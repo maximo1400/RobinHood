@@ -14,7 +14,7 @@ pub mod menu;
 
 pub use assets::{UiTextures, WidgetState};
 pub use hud::{CursorKind, Hud, HudHero, HudObjective, find_minimap_path, hero_portrait_spec};
-pub use menu::{Difficulty, Menu, MenuScreen, MenuSettings, MissionEntry, discover_missions};
+pub use menu::{Difficulty, KeySet, Menu, MenuScreen, MenuSettings, MissionEntry, SaveLoadMode, discover_missions};
 
 /// Semantic actions emitted by [`Hud::handle_event`] and [`Menu::handle_event`].
 #[derive(Debug, Clone, PartialEq)]
@@ -41,16 +41,19 @@ pub enum UiAction {
     OpenPauseMenu,
     /// Resume gameplay from the pause menu.
     ResumeGame,
-    /// "Play!": start (or continue) the campaign with its next mission (`crate::campaign`).
+    /// "Play!" / "Continue": start or continue the campaign with its next mission (`crate::campaign`).
     PlayCampaign,
+    /// "New game": reset campaign progress and start from the first mission.
+    NewCampaign,
     /// Start a mission by `.rhm` stem (e.g. `"H01_Lin_VL"`).
     StartMission(String),
     /// Restart the current mission from the pause menu.
     RestartMission,
-    /// Request saving or loading (not yet implemented in core engine).
-    SaveGame,
-    LoadGame,
-    /// Apply updated audio/graphics/difficulty settings from [`MenuScreen::Options`].
+    /// Save the active mission into `slot`.
+    SaveSlot(crate::save::SaveSlot),
+    /// Load a saved mission from `slot`.
+    LoadSlot(crate::save::SaveSlot),
+    /// Apply updated audio/graphics/difficulty/keyset settings from [`MenuScreen::Options`].
     UpdateSettings(MenuSettings),
     /// Leave the active mission and return to [`MenuScreen::Main`].
     QuitToMainMenu,
@@ -166,6 +169,7 @@ mod tests {
             MenuScreen::Pause,
             MenuScreen::Options,
             MenuScreen::MissionSelect,
+            MenuScreen::SaveLoad,
         ] {
             menu.open(screen);
             menu.draw(&mut canvas, &mut tex, &mut tr, &sys, 0).unwrap();

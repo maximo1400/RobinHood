@@ -1295,6 +1295,38 @@ impl Ai {
         true
     }
 
+    /// Script `SwitchToAlertPath` (#220, `FUN_0057ad30` → `FUN_0044cae0`, soldiers only): patrol the
+    /// BORG alert path (`path2`) from its nearest waypoint **[inf: what `FUN_0044cae0` does beyond
+    /// selecting the second path]**. False if the sprite has no AI or no alert path.
+    pub fn switch_to_alert_path(&mut self, scene: &Scene, sprite: usize) -> bool {
+        let Some(i) = self.npc_of(sprite) else { return false };
+        let Some(p2) = self.npcs[i].path2 else { return false };
+        let here = self.pos(scene, i);
+        let pts = &self.rails[p2];
+        let near = (0..pts.len()).min_by(|&a, &b| dist(pts[a].pos, here).total_cmp(&dist(pts[b].pos, here))).unwrap_or(0);
+        let n = &mut self.npcs[i];
+        (n.path, n.path2, n.cursor, n.posted, n.fails) = (Some(p2), n.path, Cursor::new(near), false, 0);
+        n_clear(n);
+        if n.main == DEFAULT {
+            n.sub = sub::GOTOROUTE;
+        }
+        true
+    }
+
+    /// Script `StareAtActor` / `StareAtLocation` (#130/#131, `FUN_00486f50`): stop and look at `at`
+    /// for `ticks`, then resume **[inf: modelled as a calm WONDERING-WATCHING without alert]**.
+    pub fn stare_at(&mut self, scene: &mut Scene, sprite: usize, at: Vec2, ticks: u64, tick: u64) -> bool {
+        let Some(i) = self.npc_of(sprite) else { return false };
+        if self.npcs[i].main != DEFAULT {
+            return false;
+        }
+        self.halt(scene, i);
+        self.face_point(scene, i, at);
+        self.npcs[i].noise = false;
+        self.set(i, DEFAULT, sub::WONDERING_WATCHING, tick + ticks.max(1));
+        true
+    }
+
     /// Stop where the NPC stands.
     fn halt(&mut self, scene: &mut Scene, i: usize) {
         let s = &mut scene.sprites[self.npcs[i].sprite];
@@ -1321,6 +1353,21 @@ impl Ai {
                 m.group = g;
                 s.group = g;
             }
+        }
+    }
+
+    pub fn rng_state(&self) -> u32 {
+        self.rng
+    }
+
+    pub fn set_rng_state(&mut self, rng: u32) {
+        self.rng = rng;
+    }
+
+    pub fn rebuild_sprite_index(&mut self) {
+        self.sprite_npc.clear();
+        for (i, n) in self.npcs.iter().enumerate() {
+            self.sprite_npc.insert(n.sprite, i);
         }
     }
 

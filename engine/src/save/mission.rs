@@ -1,0 +1,1173 @@
+//! Full mission state serialization and restoration (versioned `.rhsav` files).
+
+use crate::actions::Order;
+use crate::ai::rail::Cmd;
+use crate::ai::{AiEvent, Npc as AiNpc, Role};
+use crate::nav::PathPoint;
+use crate::orders::Mover;
+use crate::save::codec::{BinReader, BinWriter, crc32};
+use crate::save::paths::{SaveSlot, slot_path, write_atomic};
+use crate::script::ScriptRuntime;
+use crate::script::host::{Message, Outcome, SoundEvent, UiEvent, WorldOp};
+use crate::script::world::{AnimMode, AnimState, Arrival, Entity, Gate, Movement, Objective, PatchState};
+use crate::ui::Difficulty;
+use crate::world::ScrollEvent;
+use anyhow::{Context, Result, bail};
+use flate2::Compression;
+use flate2::read::ZlibDecoder;
+use flate2::write::ZlibEncoder;
+use std::io::{Read, Write};
+use std::path::Path;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+pub const SAVE_MAGIC: &[u8; 6] = b"RHSAV\0";
+pub const SAVE_VERSION: u16 = 1;
+
+/// Lightweight metadata stored in the uncompressed save header for slot listings.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SaveHeader {
+    pub version: u16,
+    pub mission_name: String,
+    pub mission_title: String,
+    pub timestamp_secs: u64,
+    pub sim_tick: u64,
+    pub in_campaign: bool,
+    pub difficulty: Difficulty,
+}
+
+/// Slot status returned by [`list_slots`].
+#[derive(Debug, Clone)]
+pub struct SaveSlotInfo {
+    pub slot: SaveSlot,
+    pub header: Option<SaveHeader>,
+}
+
+/// Window/session state outside [`crate::scene::Scene`] and [`ScriptRuntime`].
+#[derive(Debug, Clone, PartialEq)]
+pub struct SessionState {
+    pub time_bits: u64,
+    pub sim_tick: u64,
+    pub cam_x: f32,
+    pub cam_y: f32,
+    pub cam_zoom: f32,
+    pub selected_heroes: Vec<usize>,
+    pub armed: Option<Order>,
+    pub script_focus: Option<(f32, f32)>,
+    pub show_minimap: bool,
+    pub show_objectives: bool,
+    pub show_enemy_fov: bool,
+}
+
+impl Default for SessionState {
+    fn default() -> Self {
+        Self {
+            time_bits: 0,
+            sim_tick: 0,
+            cam_x: 0.0,
+            cam_y: 0.0,
+            cam_zoom: 1.0,
+            selected_heroes: Vec::new(),
+            armed: None,
+            script_focus: None,
+            show_minimap: true,
+            show_objectives: true,
+            show_enemy_fov: false,
+        }
+    }
+}
+
+pub fn now_unix_secs() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs())
+}
+
+/// Format Unix UTC seconds as `YYYY-MM-DD HH:MM`.
+pub fn format_timestamp(secs: u64) -> String {
+    let days = (secs / 86_400) as i64;
+    let rem = secs % 86_400;
+    let hour = rem / 3600;
+    let min = (rem % 3600) / 60;
+    // Howard Hinnant's civil_from_days algorithm (UTC).
+    let z = days + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = (z - era * 146_097) as u64;
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146_096) / 365;
+    let y = yoe as i64 + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = y + i64::from(m <= 2);
+    format!("{y:04}-{m:02}-{d:02} {hour:02}:{min:02}")
+}
+
+/// Encode the full mission state into versioned `.rhsav` bytes.
+pub fn encode_mission_save(
+    header: &SaveHeader,
+    session: &SessionState,
+    scene: &crate::scene::Scene,
+    script: Option<&ScriptRuntime>,
+) -> Result<Vec<u8>> {
+    let mut pw = BinWriter::new();
+    write_session(&mut pw, session);
+    write_scene(&mut pw, scene);
+    pw.opt(script.as_ref(), |w, rt| write_script(w, rt));
+    let payload = pw.into_bytes();
+    let checksum = crc32(&payload);
+
+    let mut enc = ZlibEncoder::new(Vec::new(), Compression::default());
+    enc.write_all(&payload)?;
+    let compressed = enc.finish()?;
+
+    let mut fw = BinWriter::new();
+    fw.raw(SAVE_MAGIC);
+    fw.u16(SAVE_VERSION);
+    fw.str(&header.mission_name);
+    fw.str(&header.mission_title);
+    fw.u64(header.timestamp_secs);
+    fw.u64(header.sim_tick);
+    fw.bool(header.in_campaign);
+    fw.u8(match header.difficulty {
+        Difficulty::Easy => 0,
+        Difficulty::Medium => 1,
+        Difficulty::Hard => 2,
+    });
+    fw.u32(payload.len() as u32);
+    fw.u32(checksum);
+    fw.u32(compressed.len() as u32);
+    fw.raw(&compressed);
+    Ok(fw.into_bytes())
+}
+
+/// Read only the save header from `.rhsav` bytes (no decompression).
+pub fn decode_save_header(bytes: &[u8]) -> Result<SaveHeader> {
+    let mut r = BinReader::new(bytes);
+    read_header(&mut r)
+}
+
+fn read_header(r: &mut BinReader<'_>) -> Result<SaveHeader> {
+    let magic = r.bytes(SAVE_MAGIC.len())?;
+    if magic != SAVE_MAGIC {
+        bail!("not an RHSAV file");
+    }
+    let version = r.u16()?;
+    if version != SAVE_VERSION {
+        bail!("unsupported save version {version} (expected {SAVE_VERSION})");
+    }
+    let mission_name = r.str()?;
+    let mission_title = r.str()?;
+    let timestamp_secs = r.u64()?;
+    let sim_tick = r.u64()?;
+    let in_campaign = r.bool()?;
+    let difficulty = match r.u8()? {
+        0 => Difficulty::Easy,
+        1 => Difficulty::Medium,
+        2 => Difficulty::Hard,
+        d => bail!("unknown difficulty tag {d}"),
+    };
+    Ok(SaveHeader {
+        version,
+        mission_name,
+        mission_title,
+        timestamp_secs,
+        sim_tick,
+        in_campaign,
+        difficulty,
+    })
+}
+
+/// Decoded save payload ready to restore onto a freshly loaded `Scene` and `Option<ScriptRuntime>`.
+pub struct DecodedSave {
+    pub header: SaveHeader,
+    payload: Vec<u8>,
+}
+
+/// Decode and CRC-verify a `.rhsav` byte buffer.
+pub fn decode_mission_save(bytes: &[u8]) -> Result<DecodedSave> {
+    let mut r = BinReader::new(bytes);
+    let header = read_header(&mut r)?;
+    let raw_len = r.u32()? as usize;
+    let expected_crc = r.u32()?;
+    let comp_len = r.u32()? as usize;
+    if raw_len > 64 * 1024 * 1024 {
+        bail!("save payload too large ({raw_len} bytes)");
+    }
+    let comp = r.bytes(comp_len)?;
+    let mut dec = ZlibDecoder::new(comp);
+    let mut payload = Vec::with_capacity(raw_len);
+    dec.read_to_end(&mut payload).context("decompressing save payload")?;
+    if payload.len() != raw_len {
+        bail!("save payload length mismatch (expected {raw_len}, got {})", payload.len());
+    }
+    let actual_crc = crc32(&payload);
+    if actual_crc != expected_crc {
+        bail!("save CRC32 mismatch ({actual_crc:#010x} != {expected_crc:#010x})");
+    }
+    Ok(DecodedSave { header, payload })
+}
+
+impl DecodedSave {
+    /// Apply the decoded save onto a freshly loaded `scene` and `script` for `header.mission_name`.
+    pub fn restore(
+        &self,
+        scene: &mut crate::scene::Scene,
+        script: Option<&mut ScriptRuntime>,
+    ) -> Result<SessionState> {
+        if !scene.mission_name.eq_ignore_ascii_case(&self.header.mission_name) {
+            bail!(
+                "save is for mission {:?}, but loaded scene is {:?}",
+                self.header.mission_name,
+                scene.mission_name
+            );
+        }
+        let mut r = BinReader::new(&self.payload);
+        let session = read_session(&mut r)?;
+        read_scene(&mut r, scene)?;
+        let has_script = r.bool()?;
+        match (has_script, script) {
+            (true, Some(rt)) => read_script(&mut r, rt)?,
+            (true, None) => bail!("save has script VM state, but ScriptRuntime was not loaded"),
+            (false, Some(_)) => {}
+            (false, None) => {}
+        }
+        if r.remaining() != 0 {
+            bail!("trailing {} bytes in save payload", r.remaining());
+        }
+        Ok(session)
+    }
+}
+
+pub fn save_mission_to(
+    path: &Path,
+    header: &SaveHeader,
+    session: &SessionState,
+    scene: &crate::scene::Scene,
+    script: Option<&ScriptRuntime>,
+) -> Result<()> {
+    let bytes = encode_mission_save(header, session, scene, script)?;
+    write_atomic(path, &bytes).with_context(|| format!("writing {}", path.display()))
+}
+
+pub fn load_mission_from(path: &Path) -> Result<DecodedSave> {
+    let bytes = std::fs::read(path).with_context(|| format!("reading {}", path.display()))?;
+    decode_mission_save(&bytes)
+}
+
+pub fn save_to_slot(
+    slot: SaveSlot,
+    header: &SaveHeader,
+    session: &SessionState,
+    scene: &crate::scene::Scene,
+    script: Option<&ScriptRuntime>,
+) -> Result<()> {
+    let path = slot_path(slot).context("cannot determine save directory")?;
+    save_mission_to(&path, header, session, scene, script)
+}
+
+pub fn load_from_slot(slot: SaveSlot) -> Result<DecodedSave> {
+    let path = slot_path(slot).context("cannot determine save directory")?;
+    load_mission_from(&path)
+}
+
+pub fn delete_slot(slot: SaveSlot) -> Result<()> {
+    let Some(path) = slot_path(slot) else { return Ok(()) };
+    if path.exists() {
+        std::fs::remove_file(&path).with_context(|| format!("removing {}", path.display()))?;
+    }
+    Ok(())
+}
+
+/// Scan all slots in the platform saves directory and read their headers.
+pub fn list_slots() -> Vec<SaveSlotInfo> {
+    SaveSlot::all()
+        .into_iter()
+        .map(|slot| {
+            let header = slot_path(slot)
+                .filter(|p| p.exists())
+                .and_then(|p| std::fs::read(p).ok())
+                .and_then(|b| decode_save_header(&b).ok());
+            SaveSlotInfo { slot, header }
+        })
+        .collect()
+}
+
+// ---------------------------------------------------------------------------
+// Session
+// ---------------------------------------------------------------------------
+
+fn write_session(w: &mut BinWriter, s: &SessionState) {
+    w.u64(s.time_bits);
+    w.u64(s.sim_tick);
+    w.f32(s.cam_x);
+    w.f32(s.cam_y);
+    w.f32(s.cam_zoom);
+    w.vec(&s.selected_heroes, |w, &h| w.usize(h));
+    w.opt(s.armed.as_ref(), |w, o| {
+        w.u8(match o {
+            Order::Punch => 0,
+            Order::Shoot => 1,
+            Order::Tie => 2,
+            Order::Carry => 3,
+            Order::Sword => 4,
+        });
+    });
+    w.opt(s.script_focus.as_ref(), |w, &p| w.f32_pair(p));
+    w.bool(s.show_minimap);
+    w.bool(s.show_objectives);
+    w.bool(s.show_enemy_fov);
+}
+
+fn read_session(r: &mut BinReader<'_>) -> Result<SessionState> {
+    Ok(SessionState {
+        time_bits: r.u64()?,
+        sim_tick: r.u64()?,
+        cam_x: r.f32()?,
+        cam_y: r.f32()?,
+        cam_zoom: r.f32()?,
+        selected_heroes: r.vec(|r| r.usize())?,
+        armed: r.opt(|r| {
+            Ok(match r.u8()? {
+                0 => Order::Punch,
+                1 => Order::Shoot,
+                2 => Order::Tie,
+                3 => Order::Carry,
+                4 => Order::Sword,
+                t => bail!("unknown Order tag {t}"),
+            })
+        })?,
+        script_focus: r.opt(|r| r.f32_pair())?,
+        show_minimap: r.bool()?,
+        show_objectives: r.bool()?,
+        show_enemy_fov: r.bool()?,
+    })
+}
+
+// ---------------------------------------------------------------------------
+// Scene (Sprites, Nav, Ai, Actions, WorldObjects)
+// ---------------------------------------------------------------------------
+
+fn write_scene(w: &mut BinWriter, s: &crate::scene::Scene) {
+    w.vec(&s.sprites, |w, sp| {
+        w.usize(sp.group);
+        w.i32(sp.pos.0);
+        w.i32(sp.pos.1);
+        w.i32(sp.origin.0);
+        w.i32(sp.origin.1);
+        w.i32(sp.sort_y);
+        w.u16(sp.anim);
+        w.bool(sp.walk.is_some());
+        w.bool(sp.hidden);
+        w.u64(sp.anim_start);
+        w.bool(sp.anim_hold);
+        w.opt(sp.motion.as_deref(), write_mover);
+    });
+    w.opt(s.nav.as_ref(), |w, nav| {
+        w.vec(&nav.links, |w, l| w.bool(l.enabled));
+    });
+    write_ai(w, &s.ai);
+    s.actions.serialize_state(w);
+    write_world_objects(w, &s.world);
+}
+
+fn read_scene(r: &mut BinReader<'_>, s: &mut crate::scene::Scene) -> Result<()> {
+    let n_sprites = r.u32()? as usize;
+    if n_sprites != s.sprites.len() {
+        bail!("sprite count mismatch (save {n_sprites}, scene {})", s.sprites.len());
+    }
+    for sp in &mut s.sprites {
+        sp.group = r.usize()?;
+        sp.pos = (r.i32()?, r.i32()?);
+        sp.origin = (r.i32()?, r.i32()?);
+        sp.sort_y = r.i32()?;
+        sp.anim = r.u16()?;
+        let has_walk = r.bool()?;
+        if !has_walk {
+            sp.walk = None;
+        }
+        sp.hidden = r.bool()?;
+        sp.anim_start = r.u64()?;
+        sp.anim_hold = r.bool()?;
+        sp.motion = r.opt(|r| read_mover(r).map(Box::new))?;
+    }
+    let nav_links = r.opt(|r| r.vec(|r| r.bool()))?;
+    if let (Some(nav), Some(links)) = (s.nav.as_mut(), nav_links) {
+        if links.len() != nav.links.len() {
+            bail!("nav link count mismatch (save {}, scene {})", links.len(), nav.links.len());
+        }
+        for (l, en) in nav.links.iter_mut().zip(links) {
+            l.enabled = en;
+        }
+    }
+    read_ai(r, &mut s.ai)?;
+    s.actions.restore_state(r)?;
+    read_world_objects(r, &mut s.world)?;
+    Ok(())
+}
+
+fn write_mover(w: &mut BinWriter, m: &Mover) {
+    w.f32_pair(m.pos);
+    w.opt(m.area.as_ref(), |w, &a| w.usize(a));
+    w.u16(m.layer);
+    w.u8(m.dir);
+    w.vec(&m.path, |w, pt| {
+        w.f32_pair(pt.pos);
+        w.usize(pt.area);
+        w.u16(pt.layer);
+        w.opt(pt.link.as_ref(), |w, &l| w.usize(l));
+    });
+    w.usize(m.next);
+    w.bool(m.running);
+    w.u16(m.anim);
+    w.usize(m.group);
+    w.usize(m.frame);
+    w.u16(m.frame_tick);
+    w.u64(m.anim_start);
+    w.u64(m.ticks);
+    w.bool(m.crouched);
+}
+
+fn read_mover(r: &mut BinReader<'_>) -> Result<Mover> {
+    Ok(Mover {
+        pos: r.f32_pair()?,
+        area: r.opt(|r| r.usize())?,
+        layer: r.u16()?,
+        dir: r.u8()?,
+        path: r.vec(|r| {
+            Ok(PathPoint {
+                pos: r.f32_pair()?,
+                area: r.usize()?,
+                layer: r.u16()?,
+                link: r.opt(|r| r.usize())?,
+            })
+        })?,
+        next: r.usize()?,
+        running: r.bool()?,
+        anim: r.u16()?,
+        group: r.usize()?,
+        frame: r.usize()?,
+        frame_tick: r.u16()?,
+        anim_start: r.u64()?,
+        ticks: r.u64()?,
+        crouched: r.bool()?,
+    })
+}
+
+// ---------------------------------------------------------------------------
+// AI
+// ---------------------------------------------------------------------------
+
+fn write_ai(w: &mut BinWriter, ai: &crate::ai::Ai) {
+    w.bool(ai.enabled);
+    w.bool(ai.perception);
+    w.f32(ai.range);
+    w.bool(ai.forest);
+    w.u32(ai.rng_state());
+    w.vec(&ai.events, |w, ev| match *ev {
+        AiEvent::ReachPoint { sprite, path, wp } => {
+            w.u8(0);
+            w.usize(sprite);
+            w.usize(path);
+            w.usize(wp);
+        }
+        AiEvent::Detected { npc, hero } => {
+            w.u8(1);
+            w.usize(npc);
+            w.usize(hero);
+        }
+        AiEvent::Alert { npc, pos } => {
+            w.u8(2);
+            w.usize(npc);
+            w.f32_pair(pos);
+        }
+        AiEvent::ReachedHero { npc, hero } => {
+            w.u8(3);
+            w.usize(npc);
+            w.usize(hero);
+        }
+    });
+    w.vec(&ai.npcs, write_ai_npc);
+}
+
+fn read_ai(r: &mut BinReader<'_>, ai: &mut crate::ai::Ai) -> Result<()> {
+    ai.enabled = r.bool()?;
+    ai.perception = r.bool()?;
+    ai.range = r.f32()?;
+    ai.forest = r.bool()?;
+    ai.set_rng_state(r.u32()?);
+    ai.events = r.vec(|r| {
+        Ok(match r.u8()? {
+            0 => AiEvent::ReachPoint {
+                sprite: r.usize()?,
+                path: r.usize()?,
+                wp: r.usize()?,
+            },
+            1 => AiEvent::Detected {
+                npc: r.usize()?,
+                hero: r.usize()?,
+            },
+            2 => AiEvent::Alert {
+                npc: r.usize()?,
+                pos: r.f32_pair()?,
+            },
+            3 => AiEvent::ReachedHero {
+                npc: r.usize()?,
+                hero: r.usize()?,
+            },
+            t => bail!("unknown AiEvent tag {t}"),
+        })
+    })?;
+    ai.npcs = r.vec(read_ai_npc)?;
+    ai.rebuild_sprite_index();
+    Ok(())
+}
+
+fn write_ai_npc(w: &mut BinWriter, n: &AiNpc) {
+    w.usize(n.sprite);
+    w.usize(n.actor);
+    w.u8(match n.role {
+        Role::Guard => 0,
+        Role::Friendly => 1,
+        Role::Civilian => 2,
+    });
+    w.vec(&n.squad, |w, &s| w.usize(s));
+    w.opt(n.path.as_ref(), |w, &p| w.usize(p));
+    w.opt(n.path2.as_ref(), |w, &p| w.usize(p));
+    w.usize(n.cursor.index);
+    w.usize(n.cursor.prev);
+    w.bool(n.cursor.forward);
+    w.u8(n.main);
+    w.u8(n.sub);
+    w.u64(n.until);
+    w.deque(&n.prog, write_rail_cmd);
+    w.u8(n.advance);
+    w.bool(n.posted);
+    w.f32_pair(n.home.0);
+    w.u8(n.home.1);
+    w.bool(n.running);
+    w.f32(n.head);
+    w.bool(n.tracking);
+    w.f32(n.meter);
+    w.f32(n.score);
+    w.u32(n.idle_ticks);
+    w.opt(n.target.as_ref(), |w, &t| w.usize(t));
+    w.f32_pair(n.last_seen);
+    w.u32(n.lost);
+    w.bool(n.heard);
+    w.opt(n.goal.as_ref(), |w, &g| w.f32_pair(g));
+    w.u64(n.next_repath);
+    w.bool(n.locked);
+    w.u8(n.locks);
+    w.u32(n.fails);
+    w.bool(n.contact);
+    w.bool(n.ranged);
+    w.opt(n.body.as_ref(), |w, &b| w.usize(b));
+    w.vec(&n.known, |w, &k| w.usize(k));
+    w.f32(n.body_meter);
+    w.u64(n.next_act);
+    w.bool(n.noise);
+}
+
+fn read_ai_npc(r: &mut BinReader<'_>) -> Result<AiNpc> {
+    Ok(AiNpc {
+        sprite: r.usize()?,
+        actor: r.usize()?,
+        role: match r.u8()? {
+            0 => Role::Guard,
+            1 => Role::Friendly,
+            2 => Role::Civilian,
+            t => bail!("unknown Role tag {t}"),
+        },
+        squad: r.vec(|r| r.usize())?,
+        path: r.opt(|r| r.usize())?,
+        path2: r.opt(|r| r.usize())?,
+        cursor: crate::ai::rail::Cursor {
+            index: r.usize()?,
+            prev: r.usize()?,
+            forward: r.bool()?,
+        },
+        main: r.u8()?,
+        sub: r.u8()?,
+        until: r.u64()?,
+        prog: r.deque(read_rail_cmd)?,
+        advance: r.u8()?,
+        posted: r.bool()?,
+        home: (r.f32_pair()?, r.u8()?),
+        running: r.bool()?,
+        head: r.f32()?,
+        tracking: r.bool()?,
+        meter: r.f32()?,
+        score: r.f32()?,
+        idle_ticks: r.u32()?,
+        target: r.opt(|r| r.usize())?,
+        last_seen: r.f32_pair()?,
+        lost: r.u32()?,
+        heard: r.bool()?,
+        goal: r.opt(|r| r.f32_pair())?,
+        next_repath: r.u64()?,
+        locked: r.bool()?,
+        locks: r.u8()?,
+        fails: r.u32()?,
+        contact: r.bool()?,
+        ranged: r.bool()?,
+        body: r.opt(|r| r.usize())?,
+        known: r.vec(|r| r.usize())?,
+        body_meter: r.f32()?,
+        next_act: r.u64()?,
+        noise: r.bool()?,
+    })
+}
+
+fn write_rail_cmd(w: &mut BinWriter, c: &Cmd) {
+    match *c {
+        Cmd::Reverse => w.u8(0),
+        Cmd::Skip => w.u8(1),
+        Cmd::Goto(a) => { w.u8(2); w.u16(a); }
+        Cmd::Face(a) => { w.u8(3); w.u16(a); }
+        Cmd::Wait(a) => { w.u8(4); w.u16(a); }
+        Cmd::CheckFor(a, b) => { w.u8(5); w.u16(a); w.u16(b); }
+        Cmd::CheckForSync(a, b, c) => { w.u8(6); w.u16(a); w.u16(b); w.u16(c); }
+        Cmd::Post => w.u8(7),
+        Cmd::SetPath(a) => { w.u8(8); w.u16(a); }
+        Cmd::Run => w.u8(9),
+        Cmd::Walk => w.u8(10),
+        Cmd::LookLeft => w.u8(11),
+        Cmd::LookRight => w.u8(12),
+        Cmd::Bend(a) => { w.u8(13); w.u16(a); }
+        Cmd::PatrolStop => w.u8(14),
+        Cmd::PatrolDirection(a) => { w.u8(15); w.u16(a); }
+        Cmd::PatrolStart => w.u8(16),
+        Cmd::End(a) => { w.u8(17); w.u8(a); }
+    }
+}
+
+fn read_rail_cmd(r: &mut BinReader<'_>) -> Result<Cmd> {
+    Ok(match r.u8()? {
+        0 => Cmd::Reverse,
+        1 => Cmd::Skip,
+        2 => Cmd::Goto(r.u16()?),
+        3 => Cmd::Face(r.u16()?),
+        4 => Cmd::Wait(r.u16()?),
+        5 => Cmd::CheckFor(r.u16()?, r.u16()?),
+        6 => Cmd::CheckForSync(r.u16()?, r.u16()?, r.u16()?),
+        7 => Cmd::Post,
+        8 => Cmd::SetPath(r.u16()?),
+        9 => Cmd::Run,
+        10 => Cmd::Walk,
+        11 => Cmd::LookLeft,
+        12 => Cmd::LookRight,
+        13 => Cmd::Bend(r.u16()?),
+        14 => Cmd::PatrolStop,
+        15 => Cmd::PatrolDirection(r.u16()?),
+        16 => Cmd::PatrolStart,
+        17 => Cmd::End(r.u8()?),
+        t => bail!("unknown Cmd tag {t}"),
+    })
+}
+
+// ---------------------------------------------------------------------------
+// WorldObjects (scrolls, carts, patches)
+// ---------------------------------------------------------------------------
+
+fn write_world_objects(w: &mut BinWriter, wo: &crate::world::WorldObjects) {
+    w.vec(&wo.scrolls.scrolls, |w, s| {
+        w.u8(s.status);
+        w.bool(s.collected);
+        w.opt(s.sprite.as_ref(), |w, &sp| w.usize(sp));
+    });
+    w.opt(wo.scrolls.pending.as_ref(), |w, &(h, sc)| {
+        w.usize(h);
+        w.usize(sc);
+    });
+    w.vec(&wo.scrolls.events, |w, ev| match *ev {
+        ScrollEvent::Collected { scroll, hero, text_id, consumable } => {
+            w.usize(scroll);
+            w.usize(hero);
+            w.opt(text_id.as_ref(), |w, &id| w.i32(id));
+            w.bool(consumable);
+        }
+    });
+
+    w.vec(&wo.carts.carts, |w, c| {
+        w.f32_pair(c.pos);
+        w.u8(c.facing);
+        w.usize(c.next_wp);
+        w.f32(c.speed);
+        w.bool(c.active);
+        w.bool(c.moving);
+        w.u64(c.anim_start);
+        w.vec(&c.riders, |w, &r| w.usize(r));
+    });
+
+    w.vec(&wo.patches.patches, |w, p| {
+        w.bool(p.active);
+        w.bool(p.anim_active);
+        w.bool(p.flag_c);
+        w.u64(p.activated_at);
+    });
+    w.vec(&wo.patches.mask_enabled, |w, &b| w.bool(b));
+    w.vec(&wo.patches.obstacle_enabled, |w, &b| w.bool(b));
+    w.vec(&wo.patches.door_enabled, |w, &b| w.bool(b));
+}
+
+fn read_world_objects(r: &mut BinReader<'_>, wo: &mut crate::world::WorldObjects) -> Result<()> {
+    let n_scrolls = r.u32()? as usize;
+    if n_scrolls != wo.scrolls.scrolls.len() {
+        bail!("scroll count mismatch (save {n_scrolls}, scene {})", wo.scrolls.scrolls.len());
+    }
+    for s in &mut wo.scrolls.scrolls {
+        s.status = r.u8()?;
+        s.collected = r.bool()?;
+        s.sprite = r.opt(|r| r.usize())?;
+    }
+    wo.scrolls.pending = r.opt(|r| Ok((r.usize()?, r.usize()?)))?;
+    wo.scrolls.events = r.vec(|r| {
+        Ok(ScrollEvent::Collected {
+            scroll: r.usize()?,
+            hero: r.usize()?,
+            text_id: r.opt(|r| r.i32())?,
+            consumable: r.bool()?,
+        })
+    })?;
+
+    let n_carts = r.u32()? as usize;
+    if n_carts != wo.carts.carts.len() {
+        bail!("cart count mismatch (save {n_carts}, scene {})", wo.carts.carts.len());
+    }
+    for c in &mut wo.carts.carts {
+        c.pos = r.f32_pair()?;
+        c.facing = r.u8()?;
+        c.next_wp = r.usize()?;
+        c.speed = r.f32()?;
+        c.active = r.bool()?;
+        c.moving = r.bool()?;
+        c.anim_start = r.u64()?;
+        c.riders = r.vec(|r| r.usize())?;
+    }
+
+    let n_patches = r.u32()? as usize;
+    if n_patches != wo.patches.patches.len() {
+        bail!("patch count mismatch (save {n_patches}, scene {})", wo.patches.patches.len());
+    }
+    for p in &mut wo.patches.patches {
+        p.active = r.bool()?;
+        p.anim_active = r.bool()?;
+        p.flag_c = r.bool()?;
+        p.activated_at = r.u64()?;
+    }
+    wo.patches.mask_enabled = r.vec(|r| r.bool())?;
+    wo.patches.obstacle_enabled = r.vec(|r| r.bool())?;
+    wo.patches.door_enabled = r.vec(|r| r.bool())?;
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// ScriptRuntime (VM + EngineHost + Player)
+// ---------------------------------------------------------------------------
+
+fn write_script(w: &mut BinWriter, rt: &ScriptRuntime) {
+    // VM
+    w.vec(&rt.vm.g_vars, |w, &v| w.u32(v));
+    w.vec(&rt.vm.instances, |w, inst| {
+        w.usize(inst.class_index);
+        w.vec(&inst.h_vars, |w, &v| w.u32(v));
+    });
+
+    // Host World
+    let hw = &rt.host.world;
+    w.vec(&hw.entities, write_entity);
+    w.vec(&hw.temps, |w, &p| w.f32_pair(p));
+    w.vec(&hw.gates, |w, g| {
+        for b in g.flags {
+            w.bool(b);
+        }
+        w.bool(g.activation);
+    });
+    w.vec(&hw.patches, |w, p| {
+        w.bool(p.active);
+        w.bool(p.anim_active);
+        w.bool(p.flag_c);
+        w.opt(p.entity.as_ref(), |w, &e| w.usize(e));
+    });
+    w.vec(&hw.pcs, |w, &e| w.usize(e));
+
+    // Host State
+    let h = &rt.host;
+    w.opt(h.camera.pos.as_ref(), |w, &p| w.f32_pair(p));
+    w.opt(h.camera.moving.as_ref(), |w, &(p, s)| {
+        w.f32_pair(p);
+        w.f32(s);
+    });
+    w.opt(h.camera.lock.as_ref(), |w, &e| w.usize(e));
+    w.opt(h.camera.zoom.as_ref(), |w, &z| w.f32(z));
+    w.u32(h.camera.jumps);
+
+    w.vec(&h.globals, |w, &v| w.i32(v));
+    w.hash_map_sorted(&h.campaign, |w, &k| w.i32(k), |w, &v| w.i32(v));
+    w.vec(&h.objectives, |w, o| {
+        w.i32(o.text);
+        w.bool(o.primary);
+        w.bool(o.done);
+    });
+    w.deque(&h.messages, |w, m| {
+        w.opt(m.target.as_ref(), |w, &t| w.usize(t));
+        w.i32(m.msg);
+        w.i32(m.a1);
+        w.i32(m.a2);
+    });
+    w.vec(&h.new_sequences, crate::save::codec::write_sequence);
+    w.vec(&h.ui_events, write_ui_event);
+    w.deque(&h.popups, |w, &(ser, txt)| {
+        w.u64(ser);
+        w.i32(txt);
+    });
+    w.i32(h.mission_end_state);
+    w.bool(h.end_check_requested);
+    w.opt(h.outcome.as_ref(), |w, o| {
+        w.u8(match o {
+            Outcome::Victory => 0,
+            Outcome::Defeat => 1,
+        });
+    });
+    w.bool(h.user_locked);
+    w.bool(h.frozen);
+    w.bool(h.debrief_requested);
+    w.i32(h.ransom);
+    w.hash_map_sorted(&h.blazons, |w, &k| w.usize(k), |w, &v| w.bool(v));
+    w.vec(&h.world_ops, write_world_op);
+    w.vec(&h.sound_events, write_sound_event);
+    w.i32(h.purse);
+    w.i32(h.campaign_current);
+    w.bool(h.campaign_flag_1c0);
+    w.bool(h.game_flag_57);
+    w.bool(h.engine_flag_4d84);
+    w.opt(h.context.as_ref(), |w, &c| w.usize(c));
+    w.opt(h.self_object.as_ref(), |w, &c| w.usize(c));
+    w.str(&h.current_handler);
+    w.u64(h.tick);
+    h.serialize_private_state(w);
+
+    // Player & Runtime
+    rt.player.serialize_state(w);
+    w.u64(rt.tick);
+    w.opt(rt.popup_auto_close.as_ref(), |w, &t| w.u64(t));
+    w.u64(rt.handler_calls);
+    rt.serialize_private_state(w);
+}
+
+fn read_script(r: &mut BinReader<'_>, rt: &mut ScriptRuntime) -> Result<()> {
+    rt.vm.g_vars = r.vec(|r| r.u32())?;
+    let n_inst = r.u32()? as usize;
+    if n_inst != rt.vm.instances.len() {
+        bail!("VM instance count mismatch (save {n_inst}, script {})", rt.vm.instances.len());
+    }
+    for inst in &mut rt.vm.instances {
+        let ci = r.usize()?;
+        if ci != inst.class_index {
+            bail!("VM instance class index mismatch ({ci} != {})", inst.class_index);
+        }
+        inst.h_vars = r.vec(|r| r.u32())?;
+    }
+
+    let hw = &mut rt.host.world;
+    let n_ent = r.u32()? as usize;
+    if n_ent != hw.entities.len() {
+        bail!("script entity count mismatch (save {n_ent}, scene {})", hw.entities.len());
+    }
+    for en in &mut hw.entities {
+        read_entity(r, en)?;
+    }
+    hw.temps = r.vec(|r| r.f32_pair())?;
+    hw.gates = r.vec(|r| {
+        Ok(Gate {
+            flags: [r.bool()?, r.bool()?, r.bool()?, r.bool()?],
+            activation: r.bool()?,
+        })
+    })?;
+    hw.patches = r.vec(|r| {
+        Ok(PatchState {
+            active: r.bool()?,
+            anim_active: r.bool()?,
+            flag_c: r.bool()?,
+            entity: r.opt(|r| r.usize())?,
+        })
+    })?;
+    hw.pcs = r.vec(|r| r.usize())?;
+
+    let h = &mut rt.host;
+    h.camera.pos = r.opt(|r| r.f32_pair())?;
+    h.camera.moving = r.opt(|r| Ok((r.f32_pair()?, r.f32()?)))?;
+    h.camera.lock = r.opt(|r| r.usize())?;
+    h.camera.zoom = r.opt(|r| r.f32())?;
+    h.camera.jumps = r.u32()?;
+
+    h.globals = r.vec(|r| r.i32())?;
+    h.campaign = r.hash_map(|r| r.i32(), |r| r.i32())?;
+    h.objectives = r.vec(|r| {
+        Ok(Objective {
+            text: r.i32()?,
+            primary: r.bool()?,
+            done: r.bool()?,
+        })
+    })?;
+    h.messages = r.deque(|r| {
+        Ok(Message {
+            target: r.opt(|r| r.usize())?,
+            msg: r.i32()?,
+            a1: r.i32()?,
+            a2: r.i32()?,
+        })
+    })?;
+    h.new_sequences = r.vec(crate::save::codec::read_sequence)?;
+    h.ui_events = r.vec(read_ui_event)?;
+    h.popups = r.deque(|r| Ok((r.u64()?, r.i32()?)))?;
+    h.mission_end_state = r.i32()?;
+    h.end_check_requested = r.bool()?;
+    h.outcome = r.opt(|r| {
+        Ok(match r.u8()? {
+            0 => Outcome::Victory,
+            1 => Outcome::Defeat,
+            t => bail!("unknown Outcome tag {t}"),
+        })
+    })?;
+    h.user_locked = r.bool()?;
+    h.frozen = r.bool()?;
+    h.debrief_requested = r.bool()?;
+    h.ransom = r.i32()?;
+    h.blazons = r.hash_map(|r| r.usize(), |r| r.bool())?;
+    h.world_ops = r.vec(read_world_op)?;
+    h.sound_events = r.vec(read_sound_event)?;
+    h.purse = r.i32()?;
+    h.campaign_current = r.i32()?;
+    h.campaign_flag_1c0 = r.bool()?;
+    h.game_flag_57 = r.bool()?;
+    h.engine_flag_4d84 = r.bool()?;
+    h.context = r.opt(|r| r.usize())?;
+    h.self_object = r.opt(|r| r.usize())?;
+    h.current_handler = r.str()?;
+    h.tick = r.u64()?;
+    h.restore_private_state(r)?;
+
+    rt.player.restore_state(r)?;
+    rt.tick = r.u64()?;
+    rt.popup_auto_close = r.opt(|r| r.u64())?;
+    rt.handler_calls = r.u64()?;
+    rt.restore_private_state(r)?;
+    Ok(())
+}
+
+fn write_entity(w: &mut BinWriter, e: &Entity) {
+    w.f32_pair(e.pos);
+    w.u8(e.dir);
+    w.u16(e.layer);
+    w.opt(e.sprite.as_ref(), |w, &s| w.usize(s));
+    w.bool(e.active);
+    w.bool(e.removed);
+    w.bool(e.invisible);
+    w.bool(e.blipped);
+    w.bool(e.dead);
+    w.bool(e.ko);
+    w.bool(e.tied);
+    w.bool(e.ai_locked);
+    w.bool(e.scripted);
+    w.opt(e.anim.as_ref(), |w, a| {
+        w.u16(a.id);
+        w.u64(a.start);
+        w.u8(match a.mode {
+            AnimMode::Loop => 0,
+            AnimMode::Once => 1,
+            AnimMode::Freeze => 2,
+        });
+    });
+    w.opt(e.path.as_ref(), |w, &p| w.u16(p));
+    w.i32(e.walk_style);
+    w.opt(e.post.as_ref(), |w, &(p, d)| {
+        w.f32_pair(p);
+        w.u8(d);
+    });
+    w.hash_map_sorted(&e.properties, |w, &k| w.i32(k), |w, &v| w.i32(v));
+    w.hash_map_sorted(&e.custom, |w, &k| w.i32(k), |w, &v| w.i32(v));
+    w.i32(e.alert);
+    w.i32(e.ai_state);
+    w.i32(e.posture);
+    w.i32(e.action_state);
+    w.bool(e.attentive);
+    w.opt(e.emoticon.as_ref(), |w, &(a, b)| {
+        w.i32(a);
+        w.i32(b);
+    });
+    w.i32(e.minimap);
+    w.i32(e.scroll_status);
+    w.opt(e.building.as_ref(), |w, &b| w.usize(b));
+    w.vec(&e.subordinates, |w, &s| w.usize(s));
+    w.bool(e.character_available);
+    w.opt(e.moving.as_ref(), |w, m| {
+        w.f32_pair(m.target);
+        w.f32(m.near);
+        w.f32(m.speed);
+        w.u16(m.anim);
+        match m.arrival {
+            Arrival::Stand => w.u8(0),
+            Arrival::Face(d) => { w.u8(1); w.u8(d); }
+            Arrival::EnterBuilding => w.u8(2),
+            Arrival::Message(t, msg, a1, a2) => {
+                w.u8(3);
+                w.opt(t.as_ref(), |w, &x| w.usize(x));
+                w.i32(msg);
+                w.i32(a1);
+                w.i32(a2);
+            }
+        }
+        w.bool(m.delegated);
+    });
+    w.i32(e.money);
+    w.opt(e.carried_scroll.as_ref(), |w, &s| w.usize(s));
+    w.vec(&e.forbidden_remarks, |w, &rm| w.i32(rm));
+    w.bool(e.combat_trainer);
+    w.bool(e.take_target);
+}
+
+fn read_entity(r: &mut BinReader<'_>, e: &mut Entity) -> Result<()> {
+    e.pos = r.f32_pair()?;
+    e.dir = r.u8()?;
+    e.layer = r.u16()?;
+    e.sprite = r.opt(|r| r.usize())?;
+    e.active = r.bool()?;
+    e.removed = r.bool()?;
+    e.invisible = r.bool()?;
+    e.blipped = r.bool()?;
+    e.dead = r.bool()?;
+    e.ko = r.bool()?;
+    e.tied = r.bool()?;
+    e.ai_locked = r.bool()?;
+    e.scripted = r.bool()?;
+    e.anim = r.opt(|r| {
+        Ok(AnimState {
+            id: r.u16()?,
+            start: r.u64()?,
+            mode: match r.u8()? {
+                0 => AnimMode::Loop,
+                1 => AnimMode::Once,
+                2 => AnimMode::Freeze,
+                t => bail!("unknown AnimMode tag {t}"),
+            },
+        })
+    })?;
+    e.path = r.opt(|r| r.u16())?;
+    e.walk_style = r.i32()?;
+    e.post = r.opt(|r| Ok((r.f32_pair()?, r.u8()?)))?;
+    e.properties = r.hash_map(|r| r.i32(), |r| r.i32())?;
+    e.custom = r.hash_map(|r| r.i32(), |r| r.i32())?;
+    e.alert = r.i32()?;
+    e.ai_state = r.i32()?;
+    e.posture = r.i32()?;
+    e.action_state = r.i32()?;
+    e.attentive = r.bool()?;
+    e.emoticon = r.opt(|r| Ok((r.i32()?, r.i32()?)))?;
+    e.minimap = r.i32()?;
+    e.scroll_status = r.i32()?;
+    e.building = r.opt(|r| r.usize())?;
+    e.subordinates = r.vec(|r| r.usize())?;
+    e.character_available = r.bool()?;
+    e.moving = r.opt(|r| {
+        Ok(Movement {
+            target: r.f32_pair()?,
+            near: r.f32()?,
+            speed: r.f32()?,
+            anim: r.u16()?,
+            arrival: match r.u8()? {
+                0 => Arrival::Stand,
+                1 => Arrival::Face(r.u8()?),
+                2 => Arrival::EnterBuilding,
+                3 => Arrival::Message(r.opt(|r| r.usize())?, r.i32()?, r.i32()?, r.i32()?),
+                t => bail!("unknown Arrival tag {t}"),
+            },
+            delegated: r.bool()?,
+        })
+    })?;
+    e.money = r.i32()?;
+    e.carried_scroll = r.opt(|r| r.usize())?;
+    e.forbidden_remarks = r.vec(|r| r.i32())?;
+    e.combat_trainer = r.bool()?;
+    e.take_target = r.bool()?;
+    Ok(())
+}
+
+fn write_ui_event(w: &mut BinWriter, ev: &UiEvent) {
+    match *ev {
+        UiEvent::Popup { text } => { w.u8(0); w.i32(text); }
+        UiEvent::Speech { speaker, text } => {
+            w.u8(1);
+            w.opt(speaker.as_ref(), |w, &s| w.usize(s));
+            w.i32(text);
+        }
+        UiEvent::Dialog { text } => { w.u8(2); w.i32(text); }
+        UiEvent::ObjectiveAdded { text, primary } => { w.u8(3); w.i32(text); w.bool(primary); }
+        UiEvent::ObjectiveDone { text } => { w.u8(4); w.i32(text); }
+    }
+}
+
+fn read_ui_event(r: &mut BinReader<'_>) -> Result<UiEvent> {
+    Ok(match r.u8()? {
+        0 => UiEvent::Popup { text: r.i32()? },
+        1 => UiEvent::Speech { speaker: r.opt(|r| r.usize())?, text: r.i32()? },
+        2 => UiEvent::Dialog { text: r.i32()? },
+        3 => UiEvent::ObjectiveAdded { text: r.i32()?, primary: r.bool()? },
+        4 => UiEvent::ObjectiveDone { text: r.i32()? },
+        t => bail!("unknown UiEvent tag {t}"),
+    })
+}
+
+fn write_world_op(w: &mut BinWriter, op: &WorldOp) {
+    match *op {
+        WorldOp::Patch { patch, active } => { w.u8(0); w.usize(patch); w.bool(active); }
+        WorldOp::PatchAnim { patch, active } => { w.u8(1); w.usize(patch); w.bool(active); }
+        WorldOp::PatchFlagC { patch, value } => { w.u8(2); w.usize(patch); w.bool(value); }
+        WorldOp::Door { gate, open } => { w.u8(3); w.usize(gate); w.bool(open); }
+        WorldOp::ScrollStatus { scroll, status } => { w.u8(4); w.usize(scroll); w.u8(status); }
+        WorldOp::Noise { pos, radius } => { w.u8(5); w.f32_pair(pos); w.f32(radius); }
+        WorldOp::Stare { entity, at, ticks } => { w.u8(6); w.usize(entity); w.f32_pair(at); w.u64(ticks); }
+        WorldOp::AlertPath { entity } => { w.u8(7); w.usize(entity); }
+    }
+}
+
+fn read_world_op(r: &mut BinReader<'_>) -> Result<WorldOp> {
+    Ok(match r.u8()? {
+        0 => WorldOp::Patch { patch: r.usize()?, active: r.bool()? },
+        1 => WorldOp::PatchAnim { patch: r.usize()?, active: r.bool()? },
+        2 => WorldOp::PatchFlagC { patch: r.usize()?, value: r.bool()? },
+        3 => WorldOp::Door { gate: r.usize()?, open: r.bool()? },
+        4 => WorldOp::ScrollStatus { scroll: r.usize()?, status: r.u8()? },
+        5 => WorldOp::Noise { pos: r.f32_pair()?, radius: r.f32()? },
+        6 => WorldOp::Stare { entity: r.usize()?, at: r.f32_pair()?, ticks: r.u64()? },
+        7 => WorldOp::AlertPath { entity: r.usize()? },
+        t => bail!("unknown WorldOp tag {t}"),
+    })
+}
+
+fn write_sound_event(w: &mut BinWriter, ev: &SoundEvent) {
+    match *ev {
+        SoundEvent::Play(s) => { w.u8(0); w.usize(s); }
+        SoundEvent::Stop(s) => { w.u8(1); w.usize(s); }
+        SoundEvent::Destroy(s) => { w.u8(2); w.usize(s); }
+        SoundEvent::StopAll => w.u8(3),
+        SoundEvent::RestartAmbient => w.u8(4),
+        SoundEvent::Effect { id, pos } => {
+            w.u8(5);
+            w.u32(id);
+            w.opt(pos.as_ref(), |w, &p| w.f32_pair(p));
+        }
+    }
+}
+
+fn read_sound_event(r: &mut BinReader<'_>) -> Result<SoundEvent> {
+    Ok(match r.u8()? {
+        0 => SoundEvent::Play(r.usize()?),
+        1 => SoundEvent::Stop(r.usize()?),
+        2 => SoundEvent::Destroy(r.usize()?),
+        3 => SoundEvent::StopAll,
+        4 => SoundEvent::RestartAmbient,
+        5 => SoundEvent::Effect { id: r.u32()?, pos: r.opt(|r| r.f32_pair())? },
+        t => bail!("unknown SoundEvent tag {t}"),
+    })
+}

@@ -170,6 +170,33 @@ impl ScrollSystem {
         best.map(|b| b.1)
     }
 
+    /// Apply the result of the scroll script's `IsTaken(hero)` (`FUN_004ba4e0`): a non-zero return
+    /// takes the scroll off the map (state 2, +0x8c = 0); zero leaves it there to be taken again.
+    pub fn set_taken(&mut self, scroll_idx: usize, taken: bool, sprites: &mut [Sprite]) -> bool {
+        let Some(s) = self.scrolls.get_mut(scroll_idx) else { return false };
+        (s.collected, s.consumable) = (taken, taken);
+        if let Some(sp) = s.sprite.and_then(|si| sprites.get_mut(si)) {
+            sp.hidden = taken;
+            apply_scroll_status(sp, s.status, s.facing);
+        }
+        true
+    }
+
+    /// Move scroll `scroll_idx` to map point `pos` and show or hide it (carried by an NPC with
+    /// `AttachScrollToNPC`, dropped where the NPC goes down).
+    pub fn place(&mut self, scroll_idx: usize, pos: (f32, f32), visible: bool, sprites: &mut [Sprite]) -> bool {
+        let Some(s) = self.scrolls.get_mut(scroll_idx) else { return false };
+        (s.x, s.y) = (pos.0.round() as i16, pos.1.round() as i16);
+        if let Some(sp) = s.sprite.and_then(|si| sprites.get_mut(si)) {
+            let (dx, dy) = (s.x as i32 - sp.pos.0, s.y as i32 - sp.pos.1);
+            sp.pos = (s.x as i32, s.y as i32);
+            sp.origin = (sp.origin.0 + dx, sp.origin.1 + dy);
+            sp.sort_y = s.y as i32;
+            sp.hidden = !visible || (s.collected && s.consumable);
+        }
+        true
+    }
+
     /// Collect scroll `scroll_idx` immediately with `hero`.
     pub fn collect_now(&mut self, hero: usize, scroll_idx: usize, sprites: &mut [Sprite]) -> Option<ScrollEvent> {
         let s = self.scrolls.get_mut(scroll_idx)?;

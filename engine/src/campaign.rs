@@ -184,6 +184,10 @@ pub struct Campaign {
     pub offer: Vec<usize>,
     /// Missions that dropped out unplayed (expired).
     pub expired: HashSet<String>,
+    /// Number of failed attempts per mission id.
+    pub failed: HashMap<String, u32>,
+    /// Renown / completed mission count (incremented on campaign victories).
+    pub renown: u32,
     rng: Rand,
     /// Apply the random appearance filter (off = every eligible mission appears; tests, `--campaign`).
     pub random_appearance: bool,
@@ -197,11 +201,42 @@ impl Campaign {
             age: HashMap::new(),
             offer: Vec::new(),
             expired: HashSet::new(),
+            failed: HashMap::new(),
+            renown: 0,
             rng: Rand(seed),
             random_appearance: true,
         };
         c.refresh();
         c
+    }
+
+    pub fn rng_state(&self) -> u32 {
+        self.rng.0
+    }
+
+    pub fn set_rng_state(&mut self, state: u32) {
+        self.rng.0 = state;
+    }
+
+    /// True if any mission has been won, failed, expired, or aged.
+    pub fn has_progress(&self) -> bool {
+        !self.done.is_empty()
+            || !self.expired.is_empty()
+            || !self.failed.is_empty()
+            || !self.age.is_empty()
+            || self.renown > 0
+    }
+
+    /// Reset all progress back to a fresh campaign with `seed`.
+    pub fn reset(&mut self, seed: u32) {
+        self.done.clear();
+        self.age.clear();
+        self.offer.clear();
+        self.expired.clear();
+        self.failed.clear();
+        self.renown = 0;
+        self.rng = Rand(seed);
+        self.refresh();
     }
 
     pub fn load(gd: &crate::gamedata::GameData, seed: u32) -> Result<Campaign> {
@@ -330,6 +365,7 @@ impl Campaign {
     /// Record a victory in mission `id` and advance one campaign turn.
     pub fn complete(&mut self, id: &str) {
         self.done.insert(id.to_string());
+        self.renown += 1;
         // Every mission that was on offer this turn ages by one turn, the one played included.
         for &i in &self.offer {
             *self.age.entry(self.missions[i].id.clone()).or_default() += 1;
@@ -342,6 +378,17 @@ impl Campaign {
         match self.by_file(stem).map(|m| m.id.clone()) {
             Some(id) => {
                 self.complete(&id);
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// Record a defeat by `.rhm` stem (missions outside the table are ignored).
+    pub fn fail_file(&mut self, stem: &str) -> bool {
+        match self.by_file(stem).map(|m| m.id.clone()) {
+            Some(id) => {
+                *self.failed.entry(id).or_default() += 1;
                 true
             }
             None => false,

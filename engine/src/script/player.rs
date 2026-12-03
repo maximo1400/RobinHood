@@ -6,7 +6,7 @@
 //! What "finished" means per action is listed in [`Player::start`].
 
 use super::host::{CAMERA_SPEED_UNIT, EngineHost, Message, SCROLL_SPEED, UiEvent};
-use super::world::{AnimMode, AnimState, Arrival, Movement, unhandle};
+use super::world::{AnimMode, AnimState, Arrival, EntityKind, Movement, unhandle};
 use crate::anim::{self, AnimTable};
 use crate::scene::Scene;
 use rhvm::{RecordedAction, Sequence};
@@ -292,11 +292,19 @@ impl Player {
             | A::ReplaceAnim { .. }
             | A::RestoreAnim { .. }
             | A::TakeCorpse { .. }
-            | A::LeaveCorpse { .. }
-            | A::StartMobileElement { .. }
-            | A::StopMobileElement { .. }
-            | A::ActiveMobileElement { .. }
-            | A::DeactivateMobileElement { .. } => None,
+            | A::LeaveCorpse { .. } => None,
+            // Mobile elements: `id` indexes the cart list `engine+0x497c` (`FUN_005783b0`: order types
+            // 0x9c start, 0x9e activate, ...). Start/activate let the cart drive its RAIL path,
+            // stop/deactivate hold it **[I: start/stop vs activate/deactivate; only the latter pair is
+            // used by the shipped scripts]**. The runtime pushes the cart entity's `active` into the scene.
+            A::StartMobileElement { id } | A::ActiveMobileElement { id } | A::StopMobileElement { id } | A::DeactivateMobileElement { id } => {
+                let on = matches!(a, A::StartMobileElement { .. } | A::ActiveMobileElement { .. });
+                match usize::try_from(id).ok().and_then(|k| host.world.slot_entity(EntityKind::Cart, k)) {
+                    Some(e) => host.world.entities[e].active = on,
+                    None => host.diag(format!("mobile element {id} out of range")),
+                }
+                None
+            }
         }
     }
 
@@ -356,5 +364,40 @@ pub fn step_movement(host: &mut EngineHost) {
     }
     if let Some(e) = host.camera.lock.and_then(|e| host.world.entities.get(e)) {
         host.camera.pos = Some(e.pos);
+    }
+}
+
+impl Player {
+    pub fn serialize_state(&self, w: &mut crate::save::codec::BinWriter) {
+        w.usize(self.finished);
+        w.vec(&self.running, |w, r| {
+            crate::save::codec::write_sequence(w, &r.seq);
+            w.opt(r.level.as_ref(), |w, &lv| w.u32(lv));
+            w.vec(&r.waits, |w, wt| match *wt {
+                Wait::Until(t) => { w.u8(0); w.u64(t); }
+                Wait::Popup(s) => { w.u8(1); w.u64(s); }
+                Wait::Move(e) => { w.u8(2); w.usize(e); }
+                Wait::Camera => { w.u8(3); }
+            });
+        });
+    }
+
+    pub fn restore_state(&mut self, r: &mut crate::save::codec::BinReader<'_>) -> anyhow::Result<()> {
+        self.finished = r.usize()?;
+        self.running = r.vec(|r| {
+            let seq = crate::save::codec::read_sequence(r)?;
+            let level = r.opt(|r| r.u32())?;
+            let waits = r.vec(|r| {
+                Ok(match r.u8()? {
+                    0 => Wait::Until(r.u64()?),
+                    1 => Wait::Popup(r.u64()?),
+                    2 => Wait::Move(r.usize()?),
+                    3 => Wait::Camera,
+                    t => anyhow::bail!("unknown Wait tag {t}"),
+                })
+            })?;
+            Ok(Running { seq, level, waits })
+        })?;
+        Ok(())
     }
 }

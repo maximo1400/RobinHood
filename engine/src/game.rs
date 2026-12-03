@@ -49,6 +49,12 @@ pub enum Command {
     None,
     /// (Re)load this mission (`.rhm` stem) and show its briefing.
     Load(String),
+    /// Reset campaign progress and load this first mission (`.rhm` stem).
+    NewCampaign(String),
+    /// Load a saved mission from `slot` (skips briefing and enters Playing).
+    LoadSave(crate::save::SaveSlot),
+    /// Save the active mission into `slot`.
+    SaveToSlot(crate::save::SaveSlot),
     /// Drop the current mission.
     Unload,
     /// Switch the menu to this screen.
@@ -90,12 +96,36 @@ impl GameFlow {
         Command::Load(stem.to_string())
     }
 
-    /// "Play!": the campaign's next mission (the first one on a new campaign).
+    /// "Play!" / "Continue": the campaign's next mission (the first one on a new campaign).
     pub fn play_campaign(&mut self) -> Command {
         match self.campaign.as_ref().and_then(|c| c.next()).map(|m| m.file.clone()) {
             Some(file) => self.start_mission(&file, true),
             None => Command::None,
         }
+    }
+
+    /// "New game": reset campaign progress and start from the first mission.
+    pub fn new_campaign(&mut self) -> Command {
+        if let Some(c) = self.campaign.as_mut() {
+            let next_seed = c.rng_state().wrapping_add(1).max(1);
+            c.reset(next_seed);
+        }
+        match self.campaign.as_ref().and_then(|c| c.next()).map(|m| m.file.clone()) {
+            Some(file) => {
+                self.mission = Some(file.clone());
+                self.in_campaign = true;
+                self.state = State::Briefing;
+                Command::NewCampaign(file)
+            }
+            None => Command::None,
+        }
+    }
+
+    /// Update state after a mid-mission save was loaded successfully.
+    pub fn save_loaded(&mut self, mission: String, in_campaign: bool) {
+        self.mission = Some(mission);
+        self.in_campaign = in_campaign;
+        self.state = State::Playing;
     }
 
     /// Loading the mission failed: back to the menu.
@@ -113,17 +143,23 @@ impl GameFlow {
     }
 
     /// The mission ended (script victory check, or the party is down). A campaign victory advances
-    /// the campaign by one turn.
+    /// the campaign by one turn; a defeat increments the failure counter.
     pub fn mission_over(&mut self, outcome: Outcome) {
         if self.state != State::Playing {
             return;
         }
         self.state = State::Outcome(outcome);
-        if outcome == Outcome::Victory
-            && self.in_campaign
+        if self.in_campaign
             && let (Some(c), Some(m)) = (self.campaign.as_mut(), self.mission.as_deref())
         {
-            c.complete_file(m);
+            match outcome {
+                Outcome::Victory => {
+                    c.complete_file(m);
+                }
+                Outcome::Defeat => {
+                    c.fail_file(m);
+                }
+            }
         }
     }
 
@@ -181,6 +217,9 @@ impl GameFlow {
                 self.start_mission(s, c)
             }
             (State::Menu, UiAction::PlayCampaign) => self.play_campaign(),
+            (State::Menu, UiAction::NewCampaign) => self.new_campaign(),
+            (State::Menu | State::Playing | State::Paused, UiAction::LoadSlot(slot)) => Command::LoadSave(*slot),
+            (State::Playing | State::Paused, UiAction::SaveSlot(slot)) => Command::SaveToSlot(*slot),
             (State::Playing, UiAction::OpenPauseMenu) => {
                 self.state = State::Paused;
                 Command::OpenMenu(MenuScreen::Pause)
@@ -592,6 +631,28 @@ mod tests {
         assert!(f.in_campaign);
         assert_eq!(f.load_failed(), Command::OpenMenu(MenuScreen::Main));
         assert_eq!(f.state, State::Menu);
+    }
+
+    #[test]
+    fn new_campaign_resets_and_save_load_commands_work() {
+        let mut f = flow();
+        f.on_ui(&UiAction::PlayCampaign);
+        f.briefing_closed();
+        f.mission_over(Outcome::Victory);
+        assert!(f.campaign.as_ref().unwrap().has_progress());
+        assert_eq!(f.on_ui(&UiAction::QuitToMainMenu), Command::Unload);
+        assert_eq!(f.on_ui(&UiAction::NewCampaign), Command::NewCampaign("H01_Lin_VL".into()));
+        assert!(!f.campaign.as_ref().unwrap().has_progress());
+        assert_eq!(f.state, State::Briefing);
+        f.briefing_closed();
+        assert_eq!(
+            f.on_ui(&UiAction::SaveSlot(crate::save::SaveSlot::Quicksave)),
+            Command::SaveToSlot(crate::save::SaveSlot::Quicksave)
+        );
+        assert_eq!(
+            f.on_ui(&UiAction::LoadSlot(crate::save::SaveSlot::Manual(1))),
+            Command::LoadSave(crate::save::SaveSlot::Manual(1))
+        );
     }
 
     #[test]

@@ -1574,3 +1574,353 @@ impl Scene {
         }
     }
 }
+
+impl Actions {
+    /// Serialize all mutable action/combat state (heroes, NPCs, projectiles, events, stimuli, RNG).
+    pub fn serialize_state(&self, w: &mut crate::save::codec::BinWriter) {
+        w.u64(self.now);
+        w.u32(self.rng);
+        w.vec(&self.arrow_sprites, |w, &s| w.usize(s));
+        w.hash_map_sorted(&self.heroes, |w, &k| w.usize(k), |w, h| {
+            for a in h.ammo {
+                w.u16(a);
+            }
+            w.opt(h.carrying.as_ref(), |w, &c| w.usize(c));
+            w.i32(h.health);
+            w.u16(h.max_health);
+            w.i32(h.ko);
+            w.opt(h.state.as_ref(), write_npc_state);
+            w.opt(h.sword.as_ref(), |w, &s| w.usize(s));
+            w.opt(h.recover_at.as_ref(), |w, &t| w.u64(t));
+            w.usize(h.next_strike);
+            w.deque(&h.steps, |w, st| match *st {
+                Step::Approach { target, reach } => { w.u8(0); w.usize(target); w.f32(reach); }
+                Step::Play { anim, face, effect } => {
+                    w.u8(1);
+                    w.u16(anim);
+                    w.opt(face.as_ref(), |w, &f| w.usize(f));
+                    write_effect(w, effect);
+                }
+                Step::SetCrouched(c) => { w.u8(2); w.bool(c); }
+            });
+            w.opt(h.running.as_ref(), |w, rn| {
+                w.u16(rn.anim);
+                w.u64(rn.start);
+                w.opt(rn.key.as_ref(), |w, &k| w.u64(k));
+                w.u64(rn.len);
+                write_effect(w, rn.effect);
+                w.bool(rn.fired);
+            });
+            w.opt(h.approaching.as_ref(), |w, ap| {
+                w.f32_pair(ap.goal);
+                w.i32(ap.aimed_at.0);
+                w.i32(ap.aimed_at.1);
+                w.u8(ap.tries);
+            });
+        });
+        w.hash_map_sorted(&self.npcs, |w, &k| w.usize(k), |w, n| {
+            w.i32(n.health);
+            w.u16(n.max_health);
+            w.i32(n.ko);
+            write_npc_state(w, &n.state);
+            w.bool(n.tied);
+            w.opt(n.carried_by.as_ref(), |w, &c| w.usize(c));
+            w.u8(n.dir);
+            w.opt(n.last.as_ref(), |w, &p| w.f32_pair(p));
+            w.f32_pair(n.vel);
+            w.opt(n.recover_at.as_ref(), |w, &t| w.u64(t));
+            w.opt(n.sword.as_ref(), |w, &s| w.usize(s));
+            w.deque(&n.acts, |w, act| {
+                w.u16(act.anim);
+                w.opt(act.face.as_ref(), |w, &f| w.usize(f));
+                write_npc_effect(w, act.effect);
+            });
+            w.opt(n.running.as_ref(), |w, rn| {
+                w.u16(rn.anim);
+                w.u64(rn.start);
+                w.opt(rn.key.as_ref(), |w, &k| w.u64(k));
+                w.u64(rn.len);
+                write_npc_effect(w, rn.effect);
+                w.bool(rn.fired);
+            });
+        });
+        w.vec(&self.projectiles, |w, p| {
+            w.usize(p.sprite);
+            w.usize(p.shooter);
+            w.usize(p.target);
+            w.f32(p.from.0); w.f32(p.from.1); w.f32(p.from.2);
+            w.f32(p.to.0); w.f32(p.to.1); w.f32(p.to.2);
+            w.u64(p.start);
+            w.u64(p.ticks);
+            w.f32(p.peak);
+            w.opt(p.landed.as_ref(), |w, &t| w.u64(t));
+        });
+        w.vec(&self.stimuli.noises, |w, &(pos, rad, src)| {
+            w.f32_pair(pos);
+            w.f32(rad);
+            w.usize(src);
+        });
+        w.vec(&self.stimuli.hits, |w, &(v, s)| {
+            w.usize(v);
+            w.opt(s.as_ref(), |w, &x| w.usize(x));
+        });
+        w.vec(&self.events, write_action_event);
+    }
+
+    /// Restore mutable action/combat state on top of an [`attach`]-initialized `Actions`.
+    pub fn restore_state(&mut self, r: &mut crate::save::codec::BinReader<'_>) -> anyhow::Result<()> {
+        self.now = r.u64()?;
+        self.rng = r.u32()?;
+        self.arrow_sprites = r.vec(|r| r.usize())?;
+        let hero_entries = r.vec(|r| {
+            let k = r.usize()?;
+            let ammo = [r.u16()?, r.u16()?, r.u16()?];
+            let carrying = r.opt(|r| r.usize())?;
+            let health = r.i32()?;
+            let max_health = r.u16()?;
+            let ko = r.i32()?;
+            let state = r.opt(read_npc_state)?;
+            let sword = r.opt(|r| r.usize())?;
+            let recover_at = r.opt(|r| r.u64())?;
+            let next_strike = r.usize()?;
+            let steps = r.deque(|r| {
+                Ok(match r.u8()? {
+                    0 => Step::Approach { target: r.usize()?, reach: r.f32()? },
+                    1 => Step::Play { anim: r.u16()?, face: r.opt(|r| r.usize())?, effect: read_effect(r)? },
+                    2 => Step::SetCrouched(r.bool()?),
+                    t => anyhow::bail!("unknown Step tag {t}"),
+                })
+            })?;
+            let running = r.opt(|r| {
+                Ok(Running {
+                    anim: r.u16()?,
+                    start: r.u64()?,
+                    key: r.opt(|r| r.u64())?,
+                    len: r.u64()?,
+                    effect: read_effect(r)?,
+                    fired: r.bool()?,
+                })
+            })?;
+            let approaching = r.opt(|r| {
+                Ok(Approaching {
+                    goal: r.f32_pair()?,
+                    aimed_at: (r.i32()?, r.i32()?),
+                    tries: r.u8()?,
+                })
+            })?;
+            Ok((k, (ammo, carrying, health, max_health, ko, state, sword, recover_at, next_strike, steps, running, approaching)))
+        })?;
+        for (k, (ammo, carrying, health, max_health, ko, state, sword, recover_at, next_strike, steps, running, approaching)) in hero_entries {
+            let entry = self.heroes.entry(k).or_default();
+            entry.ammo = ammo;
+            entry.carrying = carrying;
+            entry.health = health;
+            entry.max_health = max_health;
+            entry.ko = ko;
+            entry.state = state;
+            entry.sword = sword;
+            entry.recover_at = recover_at;
+            entry.next_strike = next_strike;
+            entry.steps = steps;
+            entry.running = running;
+            entry.approaching = approaching;
+        }
+        self.npcs = r.hash_map(
+            |r| r.usize(),
+            |r| {
+                Ok(Npc {
+                    health: r.i32()?,
+                    max_health: r.u16()?,
+                    ko: r.i32()?,
+                    state: read_npc_state(r)?,
+                    tied: r.bool()?,
+                    carried_by: r.opt(|r| r.usize())?,
+                    dir: r.u8()?,
+                    last: r.opt(|r| r.f32_pair())?,
+                    vel: r.f32_pair()?,
+                    recover_at: r.opt(|r| r.u64())?,
+                    sword: r.opt(|r| r.usize())?,
+                    acts: r.deque(|r| {
+                        Ok(NpcAct {
+                            anim: r.u16()?,
+                            face: r.opt(|r| r.usize())?,
+                            effect: read_npc_effect(r)?,
+                        })
+                    })?,
+                    running: r.opt(|r| {
+                        Ok(NpcRun {
+                            anim: r.u16()?,
+                            start: r.u64()?,
+                            key: r.opt(|r| r.u64())?,
+                            len: r.u64()?,
+                            effect: read_npc_effect(r)?,
+                            fired: r.bool()?,
+                        })
+                    })?,
+                })
+            },
+        )?;
+        self.projectiles = r.vec(|r| {
+            Ok(Projectile {
+                sprite: r.usize()?,
+                shooter: r.usize()?,
+                target: r.usize()?,
+                from: (r.f32()?, r.f32()?, r.f32()?),
+                to: (r.f32()?, r.f32()?, r.f32()?),
+                start: r.u64()?,
+                ticks: r.u64()?,
+                peak: r.f32()?,
+                landed: r.opt(|r| r.u64())?,
+            })
+        })?;
+        self.stimuli = Stimuli {
+            noises: r.vec(|r| Ok((r.f32_pair()?, r.f32()?, r.usize()?)))?,
+            hits: r.vec(|r| Ok((r.usize()?, r.opt(|r| r.usize())?)))?,
+        };
+        self.events = r.vec(read_action_event)?;
+        Ok(())
+    }
+}
+
+fn write_npc_state(w: &mut crate::save::codec::BinWriter, s: &NpcState) {
+    match *s {
+        NpcState::Active => w.u8(0),
+        NpcState::KnockedOut { until } => { w.u8(1); w.u64(until); }
+        NpcState::Dead => w.u8(2),
+    }
+}
+
+fn read_npc_state(r: &mut crate::save::codec::BinReader<'_>) -> anyhow::Result<NpcState> {
+    Ok(match r.u8()? {
+        0 => NpcState::Active,
+        1 => NpcState::KnockedOut { until: r.u64()? },
+        2 => NpcState::Dead,
+        t => anyhow::bail!("unknown NpcState tag {t}"),
+    })
+}
+
+fn write_effect(w: &mut crate::save::codec::BinWriter, e: Effect) {
+    match e {
+        Effect::None => w.u8(0),
+        Effect::Punch(v) => { w.u8(1); w.usize(v); }
+        Effect::Shoot(v) => { w.u8(2); w.usize(v); }
+        Effect::Lift(v) => { w.u8(3); w.usize(v); }
+        Effect::Drop => w.u8(4),
+        Effect::Tie(v) => { w.u8(5); w.usize(v); }
+        Effect::Sword(t, s) => { w.u8(6); w.usize(t); w.usize(s); }
+    }
+}
+
+fn read_effect(r: &mut crate::save::codec::BinReader<'_>) -> anyhow::Result<Effect> {
+    Ok(match r.u8()? {
+        0 => Effect::None,
+        1 => Effect::Punch(r.usize()?),
+        2 => Effect::Shoot(r.usize()?),
+        3 => Effect::Lift(r.usize()?),
+        4 => Effect::Drop,
+        5 => Effect::Tie(r.usize()?),
+        6 => Effect::Sword(r.usize()?, r.usize()?),
+        t => anyhow::bail!("unknown Effect tag {t}"),
+    })
+}
+
+fn write_npc_effect(w: &mut crate::save::codec::BinWriter, e: NpcEffect) {
+    match e {
+        NpcEffect::None => w.u8(0),
+        NpcEffect::Strike { target, slot } => { w.u8(1); w.usize(target); w.usize(slot); }
+        NpcEffect::Arrow { target } => { w.u8(2); w.usize(target); }
+        NpcEffect::Wake { target } => { w.u8(3); w.usize(target); }
+    }
+}
+
+fn read_npc_effect(r: &mut crate::save::codec::BinReader<'_>) -> anyhow::Result<NpcEffect> {
+    Ok(match r.u8()? {
+        0 => NpcEffect::None,
+        1 => NpcEffect::Strike { target: r.usize()?, slot: r.usize()? },
+        2 => NpcEffect::Arrow { target: r.usize()? },
+        3 => NpcEffect::Wake { target: r.usize()? },
+        t => anyhow::bail!("unknown NpcEffect tag {t}"),
+    })
+}
+
+fn write_action_event(w: &mut crate::save::codec::BinWriter, ev: &ActionEvent) {
+    use ActionEvent as E;
+    match *ev {
+        E::Hit { tick, target, source, hit } => {
+            w.u8(0); w.u64(tick); w.usize(target); w.opt(source.as_ref(), |w, &s| w.usize(s)); w.u16(hit.health); w.u16(hit.ko);
+        }
+        E::KnockedOut { tick, target, until } => { w.u8(1); w.u64(tick); w.usize(target); w.u64(until); }
+        E::Died { tick, target } => { w.u8(2); w.u64(tick); w.usize(target); }
+        E::WokeUp { tick, target } => { w.u8(3); w.u64(tick); w.usize(target); }
+        E::Tied { tick, target, by } => { w.u8(4); w.u64(tick); w.usize(target); w.usize(by); }
+        E::PickedUp { tick, target, by } => { w.u8(5); w.u64(tick); w.usize(target); w.usize(by); }
+        E::Dropped { tick, target, by } => { w.u8(6); w.u64(tick); w.usize(target); w.usize(by); }
+        E::Noise { tick, pos, kind, radius, source } => {
+            w.u8(7); w.u64(tick); w.f32_pair(pos);
+            w.u8(match kind {
+                NoiseKind::Punch => 0,
+                NoiseKind::Bowstring => 1,
+                NoiseKind::ArrowImpact => 2,
+                NoiseKind::BodyDrop => 3,
+                NoiseKind::Sword => 4,
+            });
+            w.f32(radius); w.usize(source);
+        }
+        E::ArrowShot { tick, by, target } => { w.u8(8); w.u64(tick); w.usize(by); w.usize(target); }
+        E::ArrowLanded { tick, pos, hit } => { w.u8(9); w.u64(tick); w.f32_pair(pos); w.opt(hit.as_ref(), |w, &h| w.usize(h)); }
+        E::Crouched { tick, hero, crouched } => { w.u8(10); w.u64(tick); w.usize(hero); w.bool(crouched); }
+        E::Cancelled { tick, hero } => { w.u8(11); w.u64(tick); w.usize(hero); }
+        E::Strike { tick, by, target, slot, health, ko, parried } => {
+            w.u8(12); w.u64(tick); w.usize(by); w.usize(target); w.usize(slot); w.u16(health); w.u16(ko); w.bool(parried);
+        }
+        E::Awakened { tick, target, by } => { w.u8(13); w.u64(tick); w.usize(target); w.usize(by); }
+    }
+}
+
+fn read_action_event(r: &mut crate::save::codec::BinReader<'_>) -> anyhow::Result<ActionEvent> {
+    use ActionEvent as E;
+    Ok(match r.u8()? {
+        0 => E::Hit {
+            tick: r.u64()?,
+            target: r.usize()?,
+            source: r.opt(|r| r.usize())?,
+            hit: Hit { health: r.u16()?, ko: r.u16()? },
+        },
+        1 => E::KnockedOut { tick: r.u64()?, target: r.usize()?, until: r.u64()? },
+        2 => E::Died { tick: r.u64()?, target: r.usize()? },
+        3 => E::WokeUp { tick: r.u64()?, target: r.usize()? },
+        4 => E::Tied { tick: r.u64()?, target: r.usize()?, by: r.usize()? },
+        5 => E::PickedUp { tick: r.u64()?, target: r.usize()?, by: r.usize()? },
+        6 => E::Dropped { tick: r.u64()?, target: r.usize()?, by: r.usize()? },
+        7 => {
+            let tick = r.u64()?;
+            let pos = r.f32_pair()?;
+            let kind = match r.u8()? {
+                0 => NoiseKind::Punch,
+                1 => NoiseKind::Bowstring,
+                2 => NoiseKind::ArrowImpact,
+                3 => NoiseKind::BodyDrop,
+                4 => NoiseKind::Sword,
+                t => anyhow::bail!("unknown NoiseKind tag {t}"),
+            };
+            let radius = r.f32()?;
+            let source = r.usize()?;
+            E::Noise { tick, pos, kind, radius, source }
+        }
+        8 => E::ArrowShot { tick: r.u64()?, by: r.usize()?, target: r.usize()? },
+        9 => E::ArrowLanded { tick: r.u64()?, pos: r.f32_pair()?, hit: r.opt(|r| r.usize())? },
+        10 => E::Crouched { tick: r.u64()?, hero: r.usize()?, crouched: r.bool()? },
+        11 => E::Cancelled { tick: r.u64()?, hero: r.usize()? },
+        12 => E::Strike {
+            tick: r.u64()?,
+            by: r.usize()?,
+            target: r.usize()?,
+            slot: r.usize()?,
+            health: r.u16()?,
+            ko: r.u16()?,
+            parried: r.bool()?,
+        },
+        13 => E::Awakened { tick: r.u64()?, target: r.usize()?, by: r.usize()? },
+        t => anyhow::bail!("unknown ActionEvent tag {t}"),
+    })
+}

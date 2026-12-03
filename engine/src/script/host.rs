@@ -31,6 +31,46 @@ pub enum UiEvent {
     ObjectiveDone { text: i32 },
 }
 
+/// Changes to scene world objects that natives request; [`super::ScriptRuntime`] applies them to
+/// the [`crate::scene::Scene`] after each tick (the host itself has no scene access).
+#[derive(Debug, Clone, PartialEq)]
+pub enum WorldOp {
+    /// `ActivatePatch` / `DeactivatePatch` (#145/#146): `Scene::set_patch_active`.
+    Patch { patch: usize, active: bool },
+    /// `SetPatchAnimationActive` (#244).
+    PatchAnim { patch: usize, active: bool },
+    /// `SetPatchFlagC` (#254).
+    PatchFlagC { patch: usize, value: bool },
+    /// `SetDoorActivation` (#191): `Scene::set_gate_open`.
+    Door { gate: usize, open: bool },
+    /// `SetScrollStatus` (#194): scroll `slot`, status 0..3 (anim 190 + status).
+    ScrollStatus { scroll: usize, status: u8 },
+    /// `MakeNoise` (#137): a noise the AI hears (`Scene::actions.stimuli`).
+    Noise { pos: (f32, f32), radius: f32 },
+    /// `StareAtActor` / `StareAtLocation` (#130/#131): entity looks at `at` for `ticks`.
+    Stare { entity: usize, at: (f32, f32), ticks: u64 },
+    /// `SwitchToAlertPath` (#220).
+    AlertPath { entity: usize },
+}
+
+/// Sound requests of scripts, for the audio layer (`crate::audio`); taken with
+/// [`super::ScriptRuntime::take_sound_events`].
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum SoundEvent {
+    /// `PlaySoundSource` (#149): LOUD source index (`GetSoundSource` #7, `FUN_005b4e00`).
+    Play(usize),
+    /// `StopSoundSource` (#150).
+    Stop(usize),
+    /// `DestroySoundSource` (#151).
+    Destroy(usize),
+    /// `StopAllScriptSounds` (#147).
+    StopAll,
+    /// `RestartAmbientSounds` (#148).
+    RestartAmbient,
+    /// A game sound effect (`FUN_005b76e0`): 0xc0 scroll taken, 0x95 / 0x94 patch on / off.
+    Effect { id: u32, pos: Option<(f32, f32)> },
+}
+
 /// Camera requests from scripts. The engine animates `target` and reports arrival via
 /// [`CameraState::pos`].
 #[derive(Debug, Clone, Default)]
@@ -92,19 +132,36 @@ pub struct EngineHost {
     pub diagnostic_count: usize,
     /// Typed handle arguments whose target has the wrong kind: (native, expected, got).
     pub kind_mismatches: Vec<(u16, ArgKind, String)>,
+    /// Scene changes for the runtime to apply ([`WorldOp`]).
+    pub world_ops: Vec<WorldOp>,
+    pub sound_events: Vec<SoundEvent>,
+    /// Money taken by `ConfiscateMoney` (#229 → `FUN_00450b60(1, n)`, the campaign purse).
+    pub purse: i32,
+    /// Campaign / game values the game shell sets (`crate::campaign` owns them): #172 the
+    /// current campaign value (`campaign+0x17c` list head), #261 `campaign+0x1c0`, #173 game
+    /// option `+0x57`. Default 0 / false.
+    pub campaign_current: i32,
+    pub campaign_flag_1c0: bool,
+    pub game_flag_57: bool,
+    /// `SetEngineFlag4d84` (#139).
+    pub engine_flag_4d84: bool,
     rng: u32,
     repulsors: usize,
     selected: i32,
     beam_me: HashMap<i32, u32>,
 }
 
-/// Natives with a real implementation (state the engine models).
+/// Natives with a real implementation (state the engine models, or a no-op in Game.exe too).
+/// The others are listed with the reason in `notes/script-runtime.md` ("Native coverage").
 pub fn is_real(index: u16) -> bool {
+    !is_stub(index)
+}
+
+/// Natives still stubbed (neutral default), see `notes/script-runtime.md`.
+pub fn is_stub(index: u16) -> bool {
     matches!(index,
-        0..=16 | 18..=21 | 24 | 26..=57 | 59..=73 | 74..=99 | 101..=103 | 109..=113 | 114..=118 | 119..=126
-        | 128 | 132..=135 | 138 | 140 | 142..=146 | 152 | 156 | 158..=161 | 163 | 164 | 175 | 177..=189
-        | 191..=198 | 201..=213 | 216..=219 | 222..=224 | 226..=237 | 239 | 240 | 243..=246 | 248..=250
-        | 252 | 259 | 260
+        17 | 22 | 23 | 25 | 100 | 104..=108 | 136 | 141 | 153 | 154 | 157 | 165..=171 | 174 | 176
+        | 190 | 199 | 200 | 225 | 238 | 241 | 242 | 251 | 257 | 258 | 262 | 263
     )
 }
 
@@ -138,6 +195,13 @@ impl EngineHost {
             diagnostics: Vec::new(),
             diagnostic_count: 0,
             kind_mismatches: Vec::new(),
+            world_ops: Vec::new(),
+            sound_events: Vec::new(),
+            purse: 0,
+            campaign_current: 0,
+            campaign_flag_1c0: false,
+            game_flag_57: false,
+            engine_flag_4d84: false,
             rng: 0x1234_5678,
             repulsors: 0,
             selected: 31,
@@ -315,8 +379,15 @@ impl EngineHost {
             30 | 31 => Value::ONE,
             32 => Value::ONE,
             33..=57 | 59..=66 | 69..=71 | 212 | 243 => Value::ONE,
-            58 => Value::ZERO,
-            67 | 68 | 72 | 73 | 203 | 226 => Value::ZERO,
+            67 | 68 | 72 | 73 => Value::ONE,
+            203 | 226 => Value::ZERO,
+            // No-ops in Game.exe: #58 (`0x6390a0`), #155 (`0x578c50`), #129 SetAILevel (`0x575f70`);
+            // #127 SetAIAttitude (`0x575ee0`) only reports "obsolete".
+            58 | 155 | 129 => Value::ZERO,
+            127 => {
+                self.diag("SetAIAttitude is obsolete".into());
+                Value::ZERO
+            }
 
             // --- context / type queries
             74 => Self::actor_handle(self.context),
@@ -448,6 +519,9 @@ impl EngineHost {
             ),
             115 => Value::ONE,
             116 => Value::from_bool(self.with_ent(h(0), "SetCharacterAvailable", |e| e.character_available = b(1)).is_some()),
+            // Property 1 = the NPC's money (+0x4f0, `FUN_00571fb0`), shared with ConfiscateMoney.
+            117 if i(1) == 1 => Value::from_bool(self.with_ent(h(0), "SetProperty", |e| e.money = i(2)).is_some()),
+            118 if i(1) == 1 => Value::from_i32(w.entity(h(0)).map_or(-1, |e| e.money)),
             117 => Value::from_bool(self.with_ent(h(0), "SetProperty", |e| e.properties.insert(i(1), i(2))).is_some()),
             118 => Value::from_i32(w.entity(h(0)).and_then(|e| e.properties.get(&i(1)).copied()).unwrap_or(0)),
             119 | 120 => {
@@ -462,7 +536,10 @@ impl EngineHost {
             124 => Value::from_i32(w.entity(h(0)).map_or(0, |e| e.alert)),
             125 => Value::from_bool(self.with_ent(h(0), "SetAIState", |e| e.ai_state = i(1)).is_some()),
             126 => Value::from_i32(w.entity(h(0)).map_or(0, |e| e.ai_state)),
-            128 => Value::from_i32(w.entity(h(0)).map_or(0, |e| e.custom.get(&-1).copied().unwrap_or(0))),
+            // GetAttitude (`FUN_00575f00`): humans only; 1 when the actor's vfunc +0x130 returns 1, else 0.
+            // Modelled as "hostile": enemy (non-ally) soldiers 1, allies and civilians 0 **[I]**.
+            // Victory checks such as Tac04's `AreAllSoldiersHSorInHoles` count attitude-1 soldiers.
+            128 => Value::from_bool(w.entity(h(0)).is_some_and(|e| e.kind == EntityKind::Soldier && !e.ally)),
             132 => {
                 let p = unhandle(h(1), tag::PATH).map(|p| p as u16);
                 self.with_ent(h(0), "SetPatrolPath", |e| e.path = p);
@@ -494,6 +571,123 @@ impl EngineHost {
             143 => Value::from_bool(self.with_ent(h(0), "SetAnimationState", |e| e.active = b(1)).is_some()),
             144 => Value::from_bool(unhandle(h(0), tag::PATCH).and_then(|p| w.patches.get(p)).is_some_and(|p| p.active)),
             145 | 146 => self.set_patch(h(0), index == 145),
+            130 | 131 => {
+                // StareAtActor(npc, actor, ticks) / StareAtLocation(npc, location, ticks): humans
+                // only (`(type & 0xf) == 4`, `FUN_00575fc0`).
+                let at = if index == 130 { w.entity(h(1)).map(|e| e.pos) } else { w.location_pos(h(1)) };
+                match (self.npc_index(h(0), "StareAt"), at) {
+                    (Some(e), Some(at)) => self.world_ops.push(WorldOp::Stare { entity: e, at, ticks: i(2).max(0) as u64 }),
+                    _ => self.diag(format!("StareAt: bad npc {:#x} or target {:#x}", h(0), h(1))),
+                }
+                Value::ZERO
+            }
+            137 => {
+                // MakeNoise(location, 0|1) → noise type 0xb / 0xc (`FUN_00571160`), hearing radius 400 /
+                // 500 (`FUN_0048cc20`).
+                let at = w.location_pos(h(0));
+                let radius = match i(1) {
+                    0 => 400.0,
+                    1 => 500.0,
+                    n => {
+                        self.diag(format!("Illegal noise ID {n}"));
+                        400.0
+                    }
+                };
+                match at {
+                    Some(pos) => self.world_ops.push(WorldOp::Noise { pos, radius }),
+                    None => self.diag("MakeNoise at NULL".into()),
+                }
+                Value::ZERO
+            }
+            139 => {
+                self.engine_flag_4d84 = b(0);
+                Value::ZERO
+            }
+            147 => {
+                self.sound_events.push(SoundEvent::StopAll);
+                Value::ONE
+            }
+            148 => {
+                self.sound_events.push(SoundEvent::RestartAmbient);
+                Value::ONE
+            }
+            149..=151 => {
+                if let Some(src) = unhandle(h(0), tag::SOUND) {
+                    self.sound_events.push(match index {
+                        149 => SoundEvent::Play(src),
+                        150 => SoundEvent::Stop(src),
+                        _ => SoundEvent::Destroy(src),
+                    });
+                }
+                Value::ONE
+            }
+            162 => {
+                self.diag(format!("DebugPrint {}", i(0)));
+                Value::ZERO
+            }
+            172 => Value::from_i32(self.campaign_current),
+            173 => Value::from_bool(self.game_flag_57),
+            261 => Value::from_bool(self.campaign_flag_1c0),
+            214 => {
+                if let Some(e) = self.soldier_index(h(0), "DeclareAsCombatTrainer") {
+                    self.world.entities[e].combat_trainer = true;
+                }
+                Value::ZERO
+            }
+            215 => {
+                // Active object with subtype 0x1a + i (i = 0..6) from the object list (`FUN_0057a950`).
+                let want = match i(0) {
+                    k @ 0..=6 => 0x1a + k as u16,
+                    _ => return Value::NULL,
+                };
+                Self::actor_handle(
+                    w.entities.iter().position(|e| e.kind == EntityKind::Bonus && e.present() && e.subtype == want),
+                )
+            }
+            220 => {
+                if let Some(e) = self.soldier_index(h(0), "SwitchToAlertPath") {
+                    self.world_ops.push(WorldOp::AlertPath { entity: e });
+                }
+                Value::ZERO
+            }
+            // IsActorRider: soldiers whose vfunc +0xf4 says rider (`FUN_0057ad90`); the rider profile
+            // class is `SDRD` **[I]**. NULL or non-soldiers: false.
+            221 => Value::from_bool(
+                w.entity(h(0)).is_some_and(|e| e.kind == EntityKind::Soldier && e.class_code.as_deref() == Some("SDRD")),
+            ),
+            247 => {
+                // Target type 9 only (`FUN_0057b450`): toggles target+0x168 bits 0x404.
+                match w.entity_mut(h(0)) {
+                    Some(e) if e.kind == EntityKind::Target => e.take_target = !e.take_target,
+                    _ => self.diag(format!("TransformHandleTargetToTakeTarget: not a target {:#x}", h(0))),
+                }
+                Value::ZERO
+            }
+            // TestPCActionTable253/255(action 0..0x1d): some PC of the PC list has skill/item
+            // `action + 1` (`FUN_0049d4f0` / `FUN_0049d560`). Skills are not modelled: any PC on the
+            // map counts **[I]**, as #209/#210.
+            253 | 255 => Value::from_bool((0..=0x1d).contains(&i(0)) && self.living_pcs().next().is_some()),
+            256 => match w.entity(h(0)) {
+                Some(e) if e.kind.is_pc() => Value::from_i32(pc_type(e.profile.as_deref().unwrap_or(""))),
+                _ => {
+                    self.diag(format!("GetPCType on a non-PC {:#x}", h(0)));
+                    Value::from_i32(-1)
+                }
+            },
+            264 => {
+                // ForbidNPCRemark(npc, id < 120, forbid) (`FUN_00573010` → `FUN_00419a40`).
+                let (id, on) = (i(1), b(2));
+                if !(0..120).contains(&id) {
+                    self.diag(format!("ForbidNPCRemark id {id} >= 120"));
+                } else if let Some(e) = self.npc_index(h(0), "ForbidNPCRemark") {
+                    let r = &mut self.world.entities[e].forbidden_remarks;
+                    r.retain(|&x| x != id);
+                    if on {
+                        r.push(id);
+                    }
+                }
+                Value::ZERO
+            }
             152 => Value::from_bool(self.with_ent(h(0), "RemoveActorFromBuilding", |e| e.building = None).is_some()),
             156 => {
                 let bld = unhandle(h(1), tag::BUILDING).unwrap_or(0);
@@ -547,6 +741,7 @@ impl EngineHost {
                     return Value::ZERO;
                 };
                 if index >= 186 {
+                    // Clearing +0x8c also sets the gate's +8 byte (`FUN_00579850`), not modelled.
                     g.flags[slot] = b(1);
                     Value::ZERO
                 } else {
@@ -554,15 +749,30 @@ impl EngineHost {
                 }
             }
             191 => {
-                if let Some(g) = unhandle(h(1), tag::GATE).and_then(|g| self.world.gates.get_mut(g)) {
-                    g.activation = b(0);
+                // SetDoorActivation(on, gate): door+0xac → +0x34 (`FUN_005787f0`).
+                match unhandle(h(1), tag::GATE).filter(|&g| g < self.world.gates.len()) {
+                    Some(g) => {
+                        self.world.gates[g].activation = b(0);
+                        self.world_ops.push(WorldOp::Door { gate: g, open: b(0) });
+                    }
+                    None => self.diag("Door for activation not found".into()),
                 }
                 Value::ZERO
             }
             192 => Self::actor_handle(self.self_object),
             193 => Value::from_i32(w.entity(h(0)).map_or(0, |e| e.scroll_status)),
             194 => {
-                self.with_ent(h(0), "SetScrollStatus", |e| e.scroll_status = i(1));
+                let st = i(1).clamp(0, 3);
+                match self.ent(h(0), "SetScrollStatus") {
+                    Some(e) if self.world.entities[e].kind == EntityKind::Scroll => {
+                        let en = &mut self.world.entities[e];
+                        en.scroll_status = st;
+                        let scroll = en.slot;
+                        self.world_ops.push(WorldOp::ScrollStatus { scroll, status: st as u8 });
+                    }
+                    Some(_) => self.diag(format!("SetScrollStatus on a non-scroll {:#x}", h(0))),
+                    None => {}
+                }
                 Value::ZERO
             }
             195 => Value::from_i32(self.campaign.get(&i(0)).copied().unwrap_or(0)),
@@ -598,8 +808,22 @@ impl EngineHost {
             },
             216 => Value::from_i32(w.pcs.len() as i32),
             218 => {
-                if let (Some(c), Some(s)) = (self.ent(h(0), "AddAsSubordinate"), self.ent(h(1), "AddAsSubordinate")) {
-                    self.world.entities[c].subordinates.push(s);
+                // AddAsSubordinate(chief, subordinate): the thunk (0x406e20) passes the first pushed
+                // NATIVEPARAM as the first argument of `FUN_0057aa70`, which appends its *second*
+                // argument to the first one's subordinate list (+0x79c) — scripts' order is right.
+                // Both must be NPC humans; the subordinate may not be a chief or subordinate itself.
+                let (c, s) = (self.npc_index(h(0), "AddAsSubordinate"), self.npc_index(h(1), "AddAsSubordinate"));
+                if let (Some(c), Some(s)) = (c, s) {
+                    let w = &self.world;
+                    if c == s {
+                        self.diag("AddAsSubordinate: a guard cannot be his own subordinate".into());
+                    } else if !w.entities[s].subordinates.is_empty() || w.entities.iter().any(|e| e.subordinates.contains(&s)) {
+                        self.diag("AddAsSubordinate: the subordinate already is a chief or subordinate".into());
+                    } else if w.entities.iter().any(|e| e.subordinates.contains(&c)) {
+                        self.diag("AddAsSubordinate: the chief is a subordinate".into());
+                    } else {
+                        self.world.entities[c].subordinates.push(s);
+                    }
                 }
                 Value::ZERO
             }
@@ -618,7 +842,17 @@ impl EngineHost {
                 Value::ZERO
             }
             229 => {
-                self.with_ent(h(0), "ConfiscateMoney", |e| e.properties.insert(1, 0));
+                // ConfiscateMoney (`FUN_005729a0`): humans only ((type & 7) == 4), otherwise a script
+                // error and nothing happens (Tac03/Tac21 pass BOOM targets). PCs keep their money;
+                // an NPC's money (+0x4f0) goes to the purse (`FUN_00450b60(1, n)`) and is zeroed.
+                match w.entity(h(0)).map(|e| e.kind) {
+                    Some(k) if k.is_pc() => {}
+                    Some(k) if k.is_character() => {
+                        let e = &mut self.world.entities[unhandle(h(0), tag::ACTOR).unwrap()];
+                        self.purse += std::mem::take(&mut e.money);
+                    }
+                    _ => self.diag(format!("Trying to confiscate money from a non-human {:#x}", h(0))),
+                }
                 Value::ZERO
             }
             230 | 246 => {
@@ -644,7 +878,27 @@ impl EngineHost {
                 }
                 Value::ZERO
             }
-            233 => Value::ZERO,
+            233 => {
+                // AttachScrollToNPC(npc, scroll|NULL) (`FUN_005785f0` → `FUN_0048ec00`): the NPC carries
+                // the scroll; it is dropped where the NPC goes down **[I: the drop]**.
+                let scroll = match unhandle(h(1), tag::ACTOR).filter(|_| h(1) != 0) {
+                    None => None,
+                    Some(s) if w.entities.get(s).is_some_and(|e| e.kind == EntityKind::Scroll) => Some(s),
+                    Some(_) => {
+                        self.diag(format!("Trying to attach a non-scroll {:#x}", h(1)));
+                        return Value::ZERO;
+                    }
+                };
+                if let Some(e) = self.npc_index(h(0), "AttachScrollToNPC") {
+                    for en in &mut self.world.entities {
+                        if scroll.is_some() && en.carried_scroll == scroll {
+                            en.carried_scroll = None;
+                        }
+                    }
+                    self.world.entities[e].carried_scroll = scroll;
+                }
+                Value::ZERO
+            }
             235 => Value::ZERO,
             236 => Value::from_i32(self.ransom),
             237 => {
@@ -657,8 +911,16 @@ impl EngineHost {
             }
             240 => Value::from_bool(w.entity(h(0)).is_some_and(|e| e.active && !e.removed)),
             244 => {
-                if let Some(p) = unhandle(h(0), tag::PATCH).and_then(|p| self.world.patches.get_mut(p)) {
-                    p.anim_active = b(1);
+                if let Some(pi) = unhandle(h(0), tag::PATCH).filter(|&p| p < self.world.patches.len()) {
+                    self.world.patches[pi].anim_active = b(1);
+                    self.world_ops.push(WorldOp::PatchAnim { patch: pi, active: b(1) });
+                }
+                Value::ZERO
+            }
+            254 => {
+                if let Some(pi) = unhandle(h(0), tag::PATCH).filter(|&p| p < self.world.patches.len()) {
+                    self.world.patches[pi].flag_c = b(1);
+                    self.world_ops.push(WorldOp::PatchFlagC { patch: pi, value: b(1) });
                 }
                 Value::ZERO
             }
@@ -690,10 +952,37 @@ impl EngineHost {
         Value::from_u32(handle(t, idx as usize))
     }
 
+    /// Entity index of an NPC human (civilian or soldier; `(type & 0xf) == 4`), else a diagnostic.
+    fn npc_index(&mut self, h: u32, what: &str) -> Option<usize> {
+        let e = self.ent(h, what)?;
+        if self.world.entities[e].kind.is_npc() {
+            Some(e)
+        } else {
+            self.diag(format!("{what}: not an NPC human {h:#x}"));
+            None
+        }
+    }
+
+    /// Entity index of a soldier (`(type & 0x1f) == 0x14`), else a diagnostic.
+    fn soldier_index(&mut self, h: u32, what: &str) -> Option<usize> {
+        let e = self.ent(h, what)?;
+        if self.world.entities[e].kind == EntityKind::Soldier {
+            Some(e)
+        } else {
+            self.diag(format!("{what}: not a soldier {h:#x}"));
+            None
+        }
+    }
+
     fn set_patch(&mut self, h: u32, on: bool) -> Value {
-        match unhandle(h, tag::PATCH).and_then(|p| self.world.patches.get_mut(p)) {
-            Some(p) => {
+        match unhandle(h, tag::PATCH).filter(|&p| p < self.world.patches.len()) {
+            Some(pi) => {
+                let p = &mut self.world.patches[pi];
                 p.active = on;
+                self.world_ops.push(WorldOp::Patch { patch: pi, active: on });
+                // `ActivatePatch` plays sound 0x95, `DeactivatePatch` 0x94.
+                let pos = p.entity.map(|e| self.world.entities[e].pos);
+                self.sound_events.push(SoundEvent::Effect { id: if on { 0x95 } else { 0x94 }, pos });
                 Value::ONE
             }
             None => {
@@ -773,6 +1062,25 @@ impl EngineHost {
     }
 }
 
+/// `GetPCType` (#256, `FUN_0057ba60`) from the PC's profile name: RobinHood / RobinTown 0,
+/// LittleJohn 1, Friar Tuck 2, Stuteley 3, WillScarlet 4, LadyMarian 5, MerryManA/B/C 6/7/8; -1 unknown.
+pub fn pc_type(profile: &str) -> i32 {
+    let p = profile.to_ascii_lowercase().replace(' ', "");
+    const NAMES: [(&str, i32); 10] = [
+        ("robinhood", 0),
+        ("robintown", 0),
+        ("littlejohn", 1),
+        ("friartuck", 2),
+        ("stuteley", 3),
+        ("willscarlet", 4),
+        ("ladymarian", 5),
+        ("merrymana", 6),
+        ("merrymanb", 7),
+        ("merrymanc", 8),
+    ];
+    NAMES.iter().find(|(n, _)| p.starts_with(n)).map_or(-1, |&(_, t)| t)
+}
+
 /// Camera scroll speed of #18 / `RecordScrollCameraTo` in px per tick **[I]** (Game.exe passes 2.0).
 pub const SCROLL_SPEED: f32 = 20.0;
 /// px per tick for one unit of the #19 / `RecordMoveCameraTo` speed argument **[I]**.
@@ -826,5 +1134,24 @@ impl NativeHost for EngineHost {
     fn enter_handler(&mut self, class_name: &str, _object_id: Option<u32>, handler_name: &str) {
         self.current_handler = format!("{class_name}.{handler_name}");
         self.self_object = self.world.entity_by_name(class_name);
+    }
+}
+
+impl EngineHost {
+    pub fn serialize_private_state(&self, w: &mut crate::save::codec::BinWriter) {
+        w.u64(self.popup_serial);
+        w.u32(self.rng);
+        w.usize(self.repulsors);
+        w.i32(self.selected);
+        w.hash_map_sorted(&self.beam_me, |w, &k| w.i32(k), |w, &v| w.u32(v));
+    }
+
+    pub fn restore_private_state(&mut self, r: &mut crate::save::codec::BinReader<'_>) -> anyhow::Result<()> {
+        self.popup_serial = r.u64()?;
+        self.rng = r.u32()?;
+        self.repulsors = r.usize()?;
+        self.selected = r.i32()?;
+        self.beam_me = r.hash_map(|r| r.i32(), |r| r.u32())?;
+        Ok(())
     }
 }

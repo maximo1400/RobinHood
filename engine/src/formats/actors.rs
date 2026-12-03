@@ -45,6 +45,8 @@ pub struct Actor {
     pub anim: u16,
     pub class_code: Option<String>,
     pub ally: bool,
+    /// Money carried (OILE / BORG `wealth`, actor+0x4f0: script property 1, `ConfiscateMoney`).
+    pub wealth: u32,
     pub path: Option<u16>,
     pub path2: Option<u16>,
     pub squad: Vec<u16>,
@@ -70,6 +72,7 @@ impl Actor {
             anim: 0,
             class_code: None,
             ally: false,
+            wealth: 0,
             path: None,
             path2: None,
             squad: Vec::new(),
@@ -134,7 +137,7 @@ pub fn parse_actors(m: &Mission, prof: &Profiles) -> Result<Vec<Actor>> {
                     let mut a = Actor::new(ActorKind::Civilian, i);
                     head(&mut r, &mut a)?;
                     a.path = path(r.s16()?);
-                    r.u32()?; // wealth
+                    a.wealth = r.u32()?;
                     let p = lookup(&prof.civilians, &a)?;
                     if p.kind == 4 {
                         for _ in 0..10 {
@@ -148,7 +151,8 @@ pub fn parse_actors(m: &Mission, prof: &Profiles) -> Result<Vec<Actor>> {
                 "BORG" => {
                     let mut a = Actor::new(ActorKind::Soldier, i);
                     head(&mut r, &mut a)?;
-                    r.skip(1 + 4 + 4 + 4)?;
+                    r.skip(1 + 4 + 4)?;
+                    a.wealth = r.u32()?;
                     a.squad = r.list(|r| r.u16())?;
                     a.path = path(r.s16()?);
                     a.path2 = path(r.s16()?);

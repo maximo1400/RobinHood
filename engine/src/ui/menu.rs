@@ -8,6 +8,7 @@ use crate::audio::Audio;
 use crate::formats::backdrop::{Image565, read_images};
 use crate::formats::sres::ResBody;
 use crate::gamedata::GameData;
+use crate::save::{SaveSlot, SaveSlotInfo, delete_slot, format_timestamp, list_slots};
 use crate::text::{TextRenderer, TextSystem, mission_to_red_code, wrap_text};
 use crate::ui::UiAction;
 use crate::ui::assets::{
@@ -32,6 +33,15 @@ pub enum MenuScreen {
     Pause,
     Options,
     MissionSelect,
+    SaveLoad,
+}
+
+/// Whether [`MenuScreen::SaveLoad`] is loading or saving a mission slot.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum SaveLoadMode {
+    #[default]
+    Load,
+    Save,
 }
 
 /// Gameplay difficulty preset exposed in the Options menu.
@@ -43,7 +53,15 @@ pub enum Difficulty {
     Hard,
 }
 
-/// Persistent audio/graphics/difficulty settings edited in [`MenuScreen::Options`].
+/// Keyboard control preset exposed in the Options menu (`Default 1` = QWERTY/arrows, `Default 2` = numpad).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum KeySet {
+    #[default]
+    Default1,
+    Default2,
+}
+
+/// Persistent audio/graphics/difficulty/keyset settings edited in [`MenuScreen::Options`].
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct MenuSettings {
     pub fx_volume: f32,
@@ -53,6 +71,7 @@ pub struct MenuSettings {
     pub alpha_fov: bool,
     pub display_outlines: bool,
     pub difficulty: Difficulty,
+    pub key_set: KeySet,
 }
 
 impl Default for MenuSettings {
@@ -65,6 +84,7 @@ impl Default for MenuSettings {
             alpha_fov: true,
             display_outlines: true,
             difficulty: Difficulty::Medium,
+            key_set: KeySet::Default1,
         }
     }
 }
@@ -83,6 +103,7 @@ pub struct MissionEntry {
 enum BtnAction {
     OpenMissionSelect,
     QuickPlay,
+    NewGame,
     LoadGame,
     SaveGame,
     OpenOptions,
@@ -93,10 +114,14 @@ enum BtnAction {
     ConfirmOptions,
     CancelOptions,
     SetDifficulty(Difficulty),
+    SetKeySet(KeySet),
     StartSelectedMission,
     BackToMain,
     ScrollMissionsUp,
     ScrollMissionsDown,
+    ConfirmSlotAction,
+    DeleteSelectedSlot,
+    BackFromSaveLoad,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -119,6 +144,7 @@ enum HoverTarget {
     Slider(SliderId),
     Toggle(ToggleId),
     MissionRow(usize),
+    SaveSlotRow(usize),
 }
 
 struct BtnSpec {
@@ -148,9 +174,10 @@ struct ScreenLayout {
     sliders: Vec<SliderSpec>,
     toggles: Vec<ToggleSpec>,
     mission_rows: Vec<(usize, RectI)>,
+    slot_rows: Vec<(usize, RectI)>,
 }
 
-/// Interactive Main, Pause, Options, and Mission-Select menus.
+/// Interactive Main, Pause, Options, Mission-Select, and Save/Load menus.
 pub struct Menu {
     pub screen: MenuScreen,
     pub return_screen: MenuScreen,
@@ -159,6 +186,10 @@ pub struct Menu {
     pub missions: Vec<MissionEntry>,
     pub selected_mission: usize,
     pub mission_scroll: usize,
+    pub has_campaign_progress: bool,
+    pub save_load_mode: SaveLoadMode,
+    pub save_slots: Vec<SaveSlotInfo>,
+    pub selected_slot: usize,
     pub start_backdrop: Option<Image565>,
     pub mouse_pos: (f32, f32),
     pub draw_cursor: bool,
@@ -184,6 +215,7 @@ impl Menu {
             .and_then(|mut imgs| (!imgs.is_empty()).then(|| imgs.swap_remove(0)));
 
         let missions = discover_missions(gd, sys);
+        let save_slots = list_slots();
         Ok(Self {
             screen,
             return_screen: MenuScreen::Main,
@@ -192,6 +224,10 @@ impl Menu {
             missions,
             selected_mission: 0,
             mission_scroll: 0,
+            has_campaign_progress: false,
+            save_load_mode: SaveLoadMode::Load,
+            save_slots,
+            selected_slot: 0,
             start_backdrop,
             mouse_pos: (512.0, 384.0),
             draw_cursor: true,
@@ -202,13 +238,53 @@ impl Menu {
         })
     }
 
+    /// Replace active and saved settings (used at startup when loading from disk).
+    pub fn set_settings(&mut self, settings: MenuSettings) {
+        self.settings = settings;
+        self.saved_settings = settings;
+    }
+
+    /// Re-scan save slot headers from the platform save directory.
+    pub fn refresh_save_slots(&mut self) {
+        self.save_slots = list_slots();
+        if self.selected_slot >= self.save_slots.len() {
+            self.selected_slot = 0;
+        }
+    }
+
+    pub fn has_any_save(&self) -> bool {
+        self.save_slots.iter().any(|s| s.header.is_some())
+    }
+
     /// Switch to `screen`, saving settings when entering [`MenuScreen::Options`].
     pub fn open(&mut self, screen: MenuScreen) {
         if screen == MenuScreen::Options && self.screen != MenuScreen::Options {
             self.return_screen = self.screen;
             self.saved_settings = self.settings;
         }
+        if matches!(screen, MenuScreen::Main | MenuScreen::Pause | MenuScreen::SaveLoad) {
+            self.refresh_save_slots();
+        }
         self.screen = screen;
+        self.hover = None;
+        self.pressed_btn = None;
+        self.dragging_slider = None;
+    }
+
+    /// Open [`MenuScreen::SaveLoad`] in Load or Save mode, remembering `self.screen`.
+    pub fn open_save_load(&mut self, mode: SaveLoadMode) {
+        if self.screen != MenuScreen::SaveLoad {
+            self.return_screen = self.screen;
+        }
+        self.save_load_mode = mode;
+        self.refresh_save_slots();
+        if mode == SaveLoadMode::Save && self.save_slots.get(self.selected_slot).is_some_and(|s| s.slot == SaveSlot::Quicksave) {
+            // Default manual Save cursor to Slot 1 rather than Quicksave.
+            if self.save_slots.len() > 1 {
+                self.selected_slot = 1;
+            }
+        }
+        self.screen = MenuScreen::SaveLoad;
         self.hover = None;
         self.pressed_btn = None;
         self.dragging_slider = None;
@@ -258,7 +334,7 @@ impl Menu {
                 }
                 None
             }
-            Event::MouseButtonDown { mouse_btn: MouseButton::Left, x, y, .. } => {
+            Event::MouseButtonDown { mouse_btn: MouseButton::Left, x, y, clicks, .. } => {
                 self.mouse_pos = (x, y);
                 let hit = self.hit_test(sys, x, y);
                 self.hover = hit;
@@ -297,6 +373,18 @@ impl Menu {
                         if idx < self.missions.len() {
                             self.selected_mission = idx;
                             play_sfx(&mut audio, SFX_MISSION_SLIDER);
+                        }
+                        None
+                    }
+                    Some(HoverTarget::SaveSlotRow(idx)) => {
+                        if idx < self.save_slots.len() {
+                            self.selected_slot = idx;
+                            play_sfx(&mut audio, SFX_MISSION_SLIDER);
+                            if clicks >= 2 && self.save_load_mode == SaveLoadMode::Load
+                                && self.save_slots[idx].header.is_some()
+                            {
+                                return self.trigger_button(BtnAction::ConfirmSlotAction, audio);
+                            }
                         }
                         None
                     }
@@ -364,6 +452,28 @@ impl Menu {
             (MenuScreen::MissionSelect, Keycode::Return) => {
                 self.trigger_button(BtnAction::StartSelectedMission, audio)
             }
+            (MenuScreen::SaveLoad, Keycode::Escape) => {
+                self.screen = self.return_screen;
+                play_sfx(&mut audio, SFX_CONFIRM);
+                None
+            }
+            (MenuScreen::SaveLoad, Keycode::Up) => {
+                if self.selected_slot > 0 {
+                    self.selected_slot -= 1;
+                    play_sfx(&mut audio, SFX_HOVER);
+                }
+                None
+            }
+            (MenuScreen::SaveLoad, Keycode::Down) => {
+                if self.selected_slot + 1 < self.save_slots.len() {
+                    self.selected_slot += 1;
+                    play_sfx(&mut audio, SFX_HOVER);
+                }
+                None
+            }
+            (MenuScreen::SaveLoad, Keycode::Return) => {
+                self.trigger_button(BtnAction::ConfirmSlotAction, audio)
+            }
             _ => None,
         }
     }
@@ -383,6 +493,10 @@ impl Menu {
                 play_sfx(&mut audio, SFX_CONFIRM);
                 Some(UiAction::PlayCampaign)
             }
+            BtnAction::NewGame => {
+                play_sfx(&mut audio, SFX_CONFIRM);
+                Some(UiAction::NewCampaign)
+            }
             BtnAction::StartSelectedMission => {
                 play_sfx(&mut audio, SFX_CONFIRM);
                 self.missions
@@ -391,11 +505,13 @@ impl Menu {
             }
             BtnAction::LoadGame => {
                 play_sfx(&mut audio, SFX_CLICK);
-                Some(UiAction::LoadGame)
+                self.open_save_load(SaveLoadMode::Load);
+                None
             }
             BtnAction::SaveGame => {
                 play_sfx(&mut audio, SFX_CLICK);
-                Some(UiAction::SaveGame)
+                self.open_save_load(SaveLoadMode::Save);
+                None
             }
             BtnAction::OpenOptions => {
                 play_sfx(&mut audio, SFX_CLICK);
@@ -436,6 +552,11 @@ impl Menu {
                 self.settings.difficulty = d;
                 Some(UiAction::UpdateSettings(self.settings))
             }
+            BtnAction::SetKeySet(k) => {
+                play_sfx(&mut audio, SFX_CLICK);
+                self.settings.key_set = k;
+                Some(UiAction::UpdateSettings(self.settings))
+            }
             BtnAction::BackToMain => {
                 play_sfx(&mut audio, SFX_CONFIRM);
                 self.open(MenuScreen::Main);
@@ -449,6 +570,37 @@ impl Menu {
             BtnAction::ScrollMissionsDown => {
                 play_sfx(&mut audio, SFX_HOVER);
                 self.scroll_missions(3);
+                None
+            }
+            BtnAction::ConfirmSlotAction => {
+                let entry = self.save_slots.get(self.selected_slot)?;
+                match self.save_load_mode {
+                    SaveLoadMode::Load => {
+                        entry.header.as_ref()?;
+                        play_sfx(&mut audio, SFX_CONFIRM);
+                        Some(UiAction::LoadSlot(entry.slot))
+                    }
+                    SaveLoadMode::Save => {
+                        play_sfx(&mut audio, SFX_CONFIRM);
+                        let slot = entry.slot;
+                        self.screen = self.return_screen;
+                        Some(UiAction::SaveSlot(slot))
+                    }
+                }
+            }
+            BtnAction::DeleteSelectedSlot => {
+                if let Some(entry) = self.save_slots.get(self.selected_slot)
+                    && entry.header.is_some()
+                {
+                    let _ = delete_slot(entry.slot);
+                    self.refresh_save_slots();
+                    play_sfx(&mut audio, SFX_CLICK);
+                }
+                None
+            }
+            BtnAction::BackFromSaveLoad => {
+                play_sfx(&mut audio, SFX_CONFIRM);
+                self.screen = self.return_screen;
                 None
             }
         }
@@ -503,6 +655,11 @@ impl Menu {
                 return Some(HoverTarget::MissionRow(idx));
             }
         }
+        for &(idx, r) in &layout.slot_rows {
+            if r.contains(x, y) {
+                return Some(HoverTarget::SaveSlotRow(idx));
+            }
+        }
         None
     }
 
@@ -521,25 +678,41 @@ impl Menu {
         let mut sliders = Vec::new();
         let mut toggles = Vec::new();
         let mut mission_rows = Vec::new();
+        let mut slot_rows = Vec::new();
 
         match self.screen {
             MenuScreen::Main => {
                 let bw = 228;
-                let bh = 39;
                 let bx = (vw - bw) / 2;
                 let start_y = (vh as f32 * 0.56).round() as i32;
-                let gap = 10;
-                let defs = [
-                    (self.label_or(sys, 0, "Play!"), BtnAction::QuickPlay, !self.missions.is_empty()),
+                let can_play = !self.missions.is_empty();
+                let can_load = self.has_any_save();
+                let (bh, gap, defs): (i32, i32, Vec<(String, BtnAction, bool)>) = if self.has_campaign_progress {
                     (
-                        self.label_or(sys, 297, "Select mission"),
-                        BtnAction::OpenMissionSelect,
-                        !self.missions.is_empty(),
-                    ),
-                    (self.label_or(sys, 10, "Load"), BtnAction::LoadGame, false),
-                    (self.label_or(sys, 12, "Options"), BtnAction::OpenOptions, true),
-                    (self.label_or(sys, 4, "Exit to windows"), BtnAction::QuitGame, true),
-                ];
+                        36,
+                        7,
+                        vec![
+                            (self.label_or(sys, 9, "Continue"), BtnAction::QuickPlay, can_play),
+                            ("New game".to_string(), BtnAction::NewGame, can_play),
+                            (self.label_or(sys, 297, "Select mission"), BtnAction::OpenMissionSelect, can_play),
+                            (self.label_or(sys, 10, "Load"), BtnAction::LoadGame, can_load),
+                            (self.label_or(sys, 12, "Options"), BtnAction::OpenOptions, true),
+                            (self.label_or(sys, 4, "Exit to windows"), BtnAction::QuitGame, true),
+                        ],
+                    )
+                } else {
+                    (
+                        39,
+                        10,
+                        vec![
+                            (self.label_or(sys, 0, "Play!"), BtnAction::QuickPlay, can_play),
+                            (self.label_or(sys, 297, "Select mission"), BtnAction::OpenMissionSelect, can_play),
+                            (self.label_or(sys, 10, "Load"), BtnAction::LoadGame, can_load),
+                            (self.label_or(sys, 12, "Options"), BtnAction::OpenOptions, true),
+                            (self.label_or(sys, 4, "Exit to windows"), BtnAction::QuitGame, true),
+                        ],
+                    )
+                };
                 for (i, (label, action, enabled)) in defs.into_iter().enumerate() {
                     buttons.push(BtnSpec {
                         rect: RectI::new(bx, start_y + i as i32 * (bh + gap), bw, bh),
@@ -562,8 +735,8 @@ impl Menu {
                 let gap = 12;
                 let defs = [
                     (self.label_or(sys, 9, "Continue"), BtnAction::ResumeGame, true),
-                    (self.label_or(sys, 10, "Load"), BtnAction::LoadGame, false),
-                    (self.label_or(sys, 11, "Save"), BtnAction::SaveGame, false),
+                    (self.label_or(sys, 10, "Load"), BtnAction::LoadGame, self.has_any_save()),
+                    (self.label_or(sys, 11, "Save"), BtnAction::SaveGame, true),
                     (self.label_or(sys, 12, "Options"), BtnAction::OpenOptions, true),
                     (self.label_or(sys, 13, "Restart"), BtnAction::RestartMission, true),
                     (self.label_or(sys, 14, "Quit"), BtnAction::ReturnFromPause, true),
@@ -580,7 +753,7 @@ impl Menu {
             }
             MenuScreen::Options => {
                 let pw = 520;
-                let ph = 568;
+                let ph = 600;
                 let px = (vw - pw) / 2;
                 let py = (vh - ph) / 2;
                 let sx = px + 244;
@@ -589,42 +762,42 @@ impl Menu {
                 sliders.push(SliderSpec {
                     id: SliderId::Fx,
                     label: self.label_or(sys, 56, "FX volume"),
-                    rect: RectI::new(sx, py + 112, sw, 26),
+                    rect: RectI::new(sx, py + 106, sw, 26),
                     value: self.settings.fx_volume,
                 });
                 sliders.push(SliderSpec {
                     id: SliderId::Music,
                     label: self.label_or(sys, 58, "Music volume"),
-                    rect: RectI::new(sx, py + 148, sw, 26),
+                    rect: RectI::new(sx, py + 140, sw, 26),
                     value: self.settings.music_volume,
                 });
                 sliders.push(SliderSpec {
                     id: SliderId::Dialogue,
                     label: self.label_or(sys, 57, "Dialogue volume"),
-                    rect: RectI::new(sx, py + 184, sw, 26),
+                    rect: RectI::new(sx, py + 174, sw, 26),
                     value: self.settings.dialogue_volume,
                 });
 
                 toggles.push(ToggleSpec {
                     id: ToggleId::TransparentShadows,
                     label: self.label_or(sys, 48, "Transparent shadows"),
-                    rect: RectI::new(sx + 162, py + 258, 44, 42),
+                    rect: RectI::new(sx + 162, py + 244, 44, 42),
                     checked: self.settings.transparent_shadows,
                 });
                 toggles.push(ToggleSpec {
                     id: ToggleId::AlphaFov,
                     label: self.label_or(sys, 47, "Alpha field of vision"),
-                    rect: RectI::new(sx + 162, py + 306, 44, 42),
+                    rect: RectI::new(sx + 162, py + 290, 44, 42),
                     checked: self.settings.alpha_fov,
                 });
                 toggles.push(ToggleSpec {
                     id: ToggleId::DisplayOutlines,
                     label: self.label_or(sys, 168, "Display outlines"),
-                    rect: RectI::new(sx + 162, py + 354, 44, 42),
+                    rect: RectI::new(sx + 162, py + 336, 44, 42),
                     checked: self.settings.display_outlines,
                 });
 
-                let diff_y = py + 414;
+                let diff_y = py + 394;
                 let dbw = 128;
                 let dx0 = px + (pw - (dbw * 3 + 20)) / 2;
                 for (i, (idx, fb, d)) in [
@@ -636,7 +809,7 @@ impl Menu {
                 .enumerate()
                 {
                     buttons.push(BtnSpec {
-                        rect: RectI::new(dx0 + i as i32 * (dbw + 10), diff_y, dbw, 36),
+                        rect: RectI::new(dx0 + i as i32 * (dbw + 10), diff_y, dbw, 34),
                         label: self.label_or(sys, idx, fb),
                         action: BtnAction::SetDifficulty(d),
                         enabled: true,
@@ -644,7 +817,26 @@ impl Menu {
                     });
                 }
 
-                let act_y = py + 470;
+                let ks_y = py + 440;
+                let kbw = 114;
+                let kx0 = px + pw - 60 - (kbw * 2 + 10);
+                for (i, (idx, fb, ks)) in [
+                    (21, "Default 1", KeySet::Default1),
+                    (22, "Default 2", KeySet::Default2),
+                ]
+                .into_iter()
+                .enumerate()
+                {
+                    buttons.push(BtnSpec {
+                        rect: RectI::new(kx0 + i as i32 * (kbw + 10), ks_y, kbw, 34),
+                        label: self.label_or(sys, idx, fb),
+                        action: BtnAction::SetKeySet(ks),
+                        enabled: true,
+                        selected: self.settings.key_set == ks,
+                    });
+                }
+
+                let act_y = py + 500;
                 buttons.push(BtnSpec {
                     rect: RectI::new(px + 78, act_y, 168, 39),
                     label: self.label_or(sys, 15, "OK"),
@@ -719,6 +911,53 @@ impl Menu {
                     selected: false,
                 });
             }
+            MenuScreen::SaveLoad => {
+                let panel_w = (vw - 64).min(760);
+                let panel_h = (vh - 64).min(560);
+                let px = (vw - panel_w) / 2;
+                let py = (vh - panel_h) / 2;
+
+                let list_x = px + 28;
+                let list_w = panel_w - 56;
+                let list_y = py + 76;
+                let row_h = 38;
+                let gap = 6;
+                for (idx, _) in self.save_slots.iter().enumerate() {
+                    if list_y + idx as i32 * (row_h + gap) + row_h > py + panel_h - 68 {
+                        break;
+                    }
+                    slot_rows.push((idx, RectI::new(list_x, list_y + idx as i32 * (row_h + gap), list_w, row_h)));
+                }
+
+                let occupied = self.save_slots.get(self.selected_slot).is_some_and(|s| s.header.is_some());
+                let valid_sel = self.selected_slot < self.save_slots.len();
+                let btn_y = py + panel_h - 56;
+                let (confirm_label, confirm_ok) = match self.save_load_mode {
+                    SaveLoadMode::Load => (self.label_or(sys, 10, "Load"), occupied),
+                    SaveLoadMode::Save => (self.label_or(sys, 11, "Save"), valid_sel),
+                };
+                buttons.push(BtnSpec {
+                    rect: RectI::new(px + 28, btn_y, 176, 39),
+                    label: confirm_label,
+                    action: BtnAction::ConfirmSlotAction,
+                    enabled: confirm_ok,
+                    selected: false,
+                });
+                buttons.push(BtnSpec {
+                    rect: RectI::new(px + 216, btn_y, 160, 39),
+                    label: self.label_or(sys, 8, "Delete"),
+                    action: BtnAction::DeleteSelectedSlot,
+                    enabled: occupied,
+                    selected: false,
+                });
+                buttons.push(BtnSpec {
+                    rect: RectI::new(px + panel_w - 194, btn_y, 166, 39),
+                    label: self.label_or(sys, 17, "Back"),
+                    action: BtnAction::BackFromSaveLoad,
+                    enabled: true,
+                    selected: false,
+                });
+            }
         }
 
         ScreenLayout {
@@ -726,6 +965,7 @@ impl Menu {
             sliders,
             toggles,
             mission_rows,
+            slot_rows,
         }
     }
 
@@ -753,6 +993,7 @@ impl Menu {
             MenuScreen::MissionSelect => {
                 self.draw_mission_select(canvas, tex, tr, sys, &layout, view)?
             }
+            MenuScreen::SaveLoad => self.draw_save_load(canvas, tex, tr, sys, &layout, view)?,
         }
 
         if self.draw_cursor {
@@ -878,10 +1119,10 @@ impl Menu {
         }
 
         let pw = 520;
-        let ph = 568;
+        let ph = 600;
         let px = (vw - pw) / 2;
         let py = (vh - ph) / 2;
-        // Stretch wide scroll 0xa2 (496x200) cleanly to 520x540 (or 496 centered)
+        // Stretch wide scroll 0xa2 (496x200) cleanly to 520x600 (or 496 centered)
         let scroll_x = (vw - 496) / 2;
         let _ = tex.draw_vertical_parchment(canvas, sys, PIC_WIDE_SCROLL, scroll_x, py, ph as u32)?;
 
@@ -898,7 +1139,7 @@ impl Menu {
                 RectI::new(px + 40, py + 24, pw - 80, 38),
             )?;
         }
-        let _ = tex.draw_pic(canvas, sys, PIC_DIVIDER, (vw - 422) / 2, py + 68)?;
+        let _ = tex.draw_pic(canvas, sys, PIC_DIVIDER, (vw - 422) / 2, py + 66)?;
 
         let label_font = sys
             .font("PopupScroll")
@@ -909,7 +1150,7 @@ impl Menu {
 
         if let Some(sf) = sec_font {
             let sounds_hdr = self.label_or(sys, 19, "Sounds");
-            tr.draw_line(canvas, sf, &sounds_hdr, px + 56, py + 82)?;
+            tr.draw_line(canvas, sf, &sounds_hdr, px + 56, py + 78)?;
         }
         for sl in &layout.sliders {
             if let Some(lf) = label_font {
@@ -920,10 +1161,10 @@ impl Menu {
             tex.draw_slider(canvas, sys, SLID_OPTIONS, sl.rect, sl.value, active)?;
         }
 
-        let _ = tex.draw_pic(canvas, sys, PIC_DIVIDER, (vw - 422) / 2, py + 220)?;
+        let _ = tex.draw_pic(canvas, sys, PIC_DIVIDER, (vw - 422) / 2, py + 208)?;
         if let Some(sf) = sec_font {
             let gfx_hdr = self.label_or(sys, 18, "Graphics");
-            tr.draw_line(canvas, sf, &gfx_hdr, px + 56, py + 230)?;
+            tr.draw_line(canvas, sf, &gfx_hdr, px + 56, py + 218)?;
         }
         for tg in &layout.toggles {
             if let Some(lf) = label_font {
@@ -935,6 +1176,118 @@ impl Menu {
                 WidgetState::Normal
             };
             let _ = tex.draw_rdo(canvas, sys, RDO_WAX, tg.checked, state, (tg.rect.x, tg.rect.y - 4))?;
+        }
+        if let Some(lf) = label_font {
+            let ks_lbl = self.label_or(sys, 20, "Shortcuts");
+            tr.draw_line(canvas, lf, &ks_lbl, px + 60, py + 448)?;
+        }
+
+        self.draw_buttons(canvas, tex, tr, sys, &layout.buttons)?;
+        Ok(())
+    }
+
+    fn draw_save_load<T: RenderTarget<Context = C>, C>(
+        &self,
+        canvas: &mut Canvas<T>,
+        tex: &mut UiTextures<'_, C>,
+        tr: &mut TextRenderer<'_, C>,
+        sys: &TextSystem,
+        layout: &ScreenLayout,
+        (vw, vh): (i32, i32),
+    ) -> Result<()> {
+        if self.return_screen == MenuScreen::Pause {
+            canvas.set_draw_color(Color::RGBA(6, 5, 4, 165));
+            let _ = canvas.fill_rect(FRect::new(0.0, 0.0, vw as f32, vh as f32));
+        } else {
+            self.draw_full_bg(canvas, tex, sys, vw, vh)?;
+        }
+
+        let panel_w = (vw - 64).min(760);
+        let panel_h = (vh - 64).min(560);
+        let px = (vw - panel_w) / 2;
+        let py = (vh - panel_h) / 2;
+
+        canvas.set_draw_color(Color::RGBA(20, 16, 11, 232));
+        let _ = canvas.fill_rect(FRect::new(px as f32, py as f32, panel_w as f32, panel_h as f32));
+        canvas.set_draw_color(Color::RGBA(154, 126, 72, 235));
+        let _ = canvas.draw_rect(FRect::new(px as f32, py as f32, panel_w as f32, panel_h as f32));
+        canvas.set_draw_color(Color::RGBA(82, 66, 38, 220));
+        let _ = canvas.draw_rect(FRect::new(
+            (px + 3) as f32,
+            (py + 3) as f32,
+            (panel_w - 6) as f32,
+            (panel_h - 6) as f32,
+        ));
+
+        if let Some(title_font) = sys
+            .font("MissionTitle")
+            .or_else(|| sys.font("MenuButtonEnabled"))
+        {
+            let title = match self.save_load_mode {
+                SaveLoadMode::Load => self.label_or(sys, 10, "Load"),
+                SaveLoadMode::Save => self.label_or(sys, 11, "Save"),
+            };
+            draw_centered_in_rect(canvas, tr, title_font, &title, RectI::new(px, py + 14, panel_w, 40))?;
+        }
+        let _ = tex.draw_pic(canvas, sys, PIC_DIVIDER, (vw - 422) / 2, py + 60)?;
+
+        let list_font = sys
+            .font("ActiveShortBriefing")
+            .or_else(|| sys.font("PopupScroll"));
+        let row_font_sel = sys
+            .font("MenuButtonEnabled")
+            .or(list_font);
+
+        for &(idx, rect) in &layout.slot_rows {
+            let entry = &self.save_slots[idx];
+            let is_sel = idx == self.selected_slot;
+            let is_hov = self.hover == Some(HoverTarget::SaveSlotRow(idx));
+
+            let slot = if is_sel { 2 } else if is_hov { 1 } else { 0 };
+            if let Some(ResBody::Masked { slots, .. }) = sys.default_res.get(NPTF_BAR).map(|e| &e.body)
+                && let Some(img) = find_slot(slots, slot).or_else(|| slots.first().map(|(_, i)| i))
+            {
+                tex.draw_res_rect(canvas, NPTF_BAR, slot, img, None, rect.to_frect())?;
+            } else {
+                canvas.set_draw_color(if is_sel {
+                    Color::RGBA(72, 58, 32, 235)
+                } else if is_hov {
+                    Color::RGBA(52, 42, 26, 220)
+                } else {
+                    Color::RGBA(32, 26, 18, 210)
+                });
+                let _ = canvas.fill_rect(rect.to_frect());
+            }
+
+            if is_sel {
+                canvas.set_draw_color(Color::RGBA(246, 212, 98, 240));
+                let _ = canvas.draw_rect(rect.to_frect());
+            } else if is_hov {
+                canvas.set_draw_color(Color::RGBA(175, 146, 86, 190));
+                let _ = canvas.draw_rect(rect.to_frect());
+            }
+
+            let label = match &entry.header {
+                Some(h) => {
+                    let secs = h.sim_tick / crate::anim::TICKS_PER_SECOND;
+                    let mm = secs / 60;
+                    let ss = secs % 60;
+                    let tag = if h.in_campaign { " [Campaign]" } else { "" };
+                    let title = if h.mission_title.is_empty() { &h.mission_name } else { &h.mission_title };
+                    format!(
+                        "{}: {title}{tag} ({mm:02}:{ss:02}) - {}",
+                        entry.slot.display_name(),
+                        format_timestamp(h.timestamp_secs)
+                    )
+                }
+                None => format!("{}: (Empty)", entry.slot.display_name()),
+            };
+            let f = if is_sel { row_font_sel } else { list_font };
+            if let Some(font) = f {
+                let fitted = fit_line(font, &label, rect.w - 24);
+                let ty = rect.y + (rect.h - font.height as i32) / 2;
+                tr.draw_line(canvas, font, &fitted, rect.x + 12, ty)?;
+            }
         }
 
         self.draw_buttons(canvas, tex, tr, sys, &layout.buttons)?;

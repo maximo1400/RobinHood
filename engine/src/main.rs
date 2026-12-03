@@ -10,11 +10,15 @@ use rhviewer::gamedata::GameData;
 use rhviewer::gamedata::GameData as Gd;
 use rhviewer::orders::ClickTracker;
 use rhviewer::render::{Camera, DrawOptions, SceneRenderer};
+use rhviewer::save::{
+    SaveHeader, SaveSlot, SessionState, load_campaign_progress, load_from_slot, load_settings,
+    now_unix_secs, save_campaign_progress, save_settings, save_to_slot,
+};
 use rhviewer::scene::{Scene, TICK_SECONDS};
 use rhviewer::script::ScriptRuntime;
 use rhviewer::script::host::Outcome;
 use rhviewer::text::{Popups, TextRenderer, TextSystem};
-use rhviewer::ui::{Hud, Menu, MenuScreen, MenuSettings, UiAction, UiTextures};
+use rhviewer::ui::{Hud, KeySet, Menu, MenuScreen, MenuSettings, SaveLoadMode, UiAction, UiTextures};
 
 use sdl3::event::Event;
 use sdl3::keyboard::{Keycode, Mod, Scancode};
@@ -38,8 +42,8 @@ usage: rhviewer [MISSION] [options]
   --skip-briefing         start --mission without its briefing
   --seed N                campaign random seed (default: time)
   --screenshot OUT.png    render one frame offscreen to OUT.png and exit (no window)
-  --ui SCREEN             with --screenshot: draw a game screen: menu, select, options (no mission
-                          needed), briefing, hud, pause, victory, defeat (need MISSION)
+  --ui SCREEN             with --screenshot: draw a game screen: menu, select, options, saveload
+                          (no mission needed), briefing, hud, pause, victory, defeat (need MISSION)
   --mouse X,Y             with --ui: mouse position (cursor and hover)
   --at X,Y                map point to centre on (default: first hero start)
   --size WxH              view / screenshot size (default 1280x720)
@@ -56,10 +60,11 @@ Game keys (keyset1): left click selects a hero (Shift adds) or walks, double cli
 box-selects, 1-5 select a hero, Q all, D none, C crouch, S stand up, G/H/J arm action 1..3 then left
 click a character; right click: context action (punch / pick up a body, Shift: tie up / put a body
 down / stop); right or middle drag pans, arrows scroll (Shift faster), wheel or +/- zoom, 0 resets
-zoom, Enter closes a script popup, Esc pause menu. HUD: portraits select, minimap moves the camera,
-buttons crouch / stand / select all / objectives / minimap / zoom / menu.
+zoom, Enter closes a script popup, Esc pause menu, F5 quicksave, F9 quickload. HUD: portraits
+select, minimap moves the camera, buttons crouch / stand / select all / objectives / minimap /
+zoom / menu.
 Debug keys (F12 toggles): F1 overlay, Shift+G pathfinder graph, L labels, O occlusion outlines,
-M wall masks, N night/fog tint, Space freeze time, F5 win, F6 lose.";
+M wall masks, N night/fog tint, Space freeze time, F7 win, F8 lose.";
 
 struct Args {
     mission: Option<String>,
@@ -211,7 +216,11 @@ fn load_campaign(gd: &Gd, seed: Option<u32>) -> Option<Campaign> {
     let seed = seed.unwrap_or_else(|| {
         std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(1, |d| d.as_secs() as u32)
     });
-    Campaign::load(gd, seed).map_err(|e| eprintln!("warning: campaign: {e:#}")).ok()
+    let mut c = Campaign::load(gd, seed).map_err(|e| eprintln!("warning: campaign: {e:#}")).ok()?;
+    if let Some(prog) = load_campaign_progress() {
+        prog.apply_to(&mut c);
+    }
+    Some(c)
 }
 
 fn shift_held(m: Mod) -> bool {
@@ -289,6 +298,79 @@ impl<'tc, C> Session<'tc, C> {
         Ok(s)
     }
 
+    #[allow(clippy::too_many_arguments)]
+    fn load_saved(
+        args: &Args,
+        gd: &Gd,
+        bank: &'tc SpriteBank,
+        creator: &'tc TextureCreator<C>,
+        sys: &mut TextSystem,
+        decoded: &rhviewer::save::DecodedSave,
+        view: (u32, u32),
+        settings: &MenuSettings,
+    ) -> Result<Self> {
+        let mut scene = load_scene(gd, &decoded.header.mission_name)?;
+        let mut script = if args.no_script { None } else { ScriptRuntime::load(gd, &scene)? };
+        let st = decoded.restore(&mut scene, script.as_mut())?;
+        sys.set_mission(&scene.mission_name);
+        let mut renderer = SceneRenderer::new(creator, bank, &scene)?;
+        renderer.outlines = settings.display_outlines;
+        let mut hud = Hud::new(gd, sys, &scene)?;
+        hud.set_view_size(view.0, view.1);
+        hud.show_minimap = st.show_minimap;
+        hud.show_objectives = st.show_objectives;
+        hud.show_enemy_fov = st.show_enemy_fov;
+        let mut cam = Camera { x: st.cam_x, y: st.cam_y, zoom: st.cam_zoom.clamp(0.25, 8.0) };
+        cam.clamp((scene.backdrop.width, scene.backdrop.height), view);
+        let sel = Selection { heroes: st.selected_heroes, ..Default::default() };
+        let mut s = Session {
+            scene,
+            script,
+            renderer,
+            hud,
+            cam,
+            sel,
+            armed: st.armed,
+            clicks: ClickTracker::default(),
+            time: f64::from_bits(st.time_bits),
+            sim_tick: st.sim_tick,
+            script_focus: st.script_focus,
+            ui_press: false,
+        };
+        s.sync_hud(sys);
+        Ok(s)
+    }
+
+    fn save_to_slot(&self, slot: SaveSlot, sys: &TextSystem, in_campaign: bool, difficulty: rhviewer::ui::Difficulty) -> Result<()> {
+        let mission_title = game::briefing_text(sys, &self.scene.mission_name)
+            .map(|(t, _, _)| t)
+            .filter(|t| !t.is_empty())
+            .unwrap_or_else(|| self.scene.mission_name.clone());
+        let header = SaveHeader {
+            version: rhviewer::save::SAVE_VERSION,
+            mission_name: self.scene.mission_name.clone(),
+            mission_title,
+            timestamp_secs: now_unix_secs(),
+            sim_tick: self.sim_tick,
+            in_campaign,
+            difficulty,
+        };
+        let st = SessionState {
+            time_bits: self.time.to_bits(),
+            sim_tick: self.sim_tick,
+            cam_x: self.cam.x,
+            cam_y: self.cam.y,
+            cam_zoom: self.cam.zoom,
+            selected_heroes: self.sel.heroes.clone(),
+            armed: self.armed,
+            script_focus: self.script_focus,
+            show_minimap: self.hud.show_minimap,
+            show_objectives: self.hud.show_objectives,
+            show_enemy_fov: self.hud.show_enemy_fov,
+        };
+        save_to_slot(slot, &header, &st, &self.scene, self.script.as_ref())
+    }
+
     fn tick(&self) -> u64 {
         (self.time / TICK_SECONDS) as u64
     }
@@ -360,8 +442,18 @@ impl<'tc, C> Session<'tc, C> {
     }
 
     /// One input event while playing: the HUD first, then the map. Returns actions for the game
-    /// flow (pause).
-    fn handle_event(&mut self, ev: &Event, sys: &TextSystem, dbg: &mut Debug, mods: Mod, now_ms: u64, view: (u32, u32)) -> Option<UiAction> {
+    /// flow (pause, quicksave/quickload).
+    #[allow(clippy::too_many_arguments)]
+    fn handle_event(
+        &mut self,
+        ev: &Event,
+        sys: &TextSystem,
+        dbg: &mut Debug,
+        mods: Mod,
+        now_ms: u64,
+        view: (u32, u32),
+        key_set: KeySet,
+    ) -> Option<UiAction> {
         let add = shift_held(mods);
         if let Some(a) = self.hud.handle_event(ev, sys) {
             if a == UiAction::OpenPauseMenu {
@@ -389,17 +481,26 @@ impl<'tc, C> Session<'tc, C> {
         match *ev {
             // Keyset1 (Data/Configuration/keyset1.cfg, DirectInput scan codes = physical keys):
             // DIK 2..6 select hero 1..5, DIK 0x10 (Q) select all, DIK 0x20 (D) unselect all.
-            Event::KeyDown { scancode: Some(sc), repeat: false, .. } if hero_key(sc).is_some() || matches!(sc, Scancode::Q | Scancode::D) => {
+            Event::KeyDown { scancode: Some(sc), repeat: false, .. }
+                if hero_key(sc, key_set).is_some() || matches!(sc, Scancode::Q | Scancode::D) =>
+            {
                 let heroes = self.scene.heroes();
                 match sc {
                     Scancode::Q => self.sel.heroes = heroes,
                     Scancode::D => self.sel.heroes.clear(),
                     _ => {
-                        if let Some(&h) = hero_key(sc).and_then(|i| heroes.get(i)) {
+                        if let Some(&h) = hero_key(sc, key_set).and_then(|i| heroes.get(i)) {
                             self.sel.pick(h, add);
                         }
                     }
                 }
+            }
+            // Quicksave (F5) / Quickload (F9)
+            Event::KeyDown { keycode: Some(Keycode::F5), repeat: false, .. } => {
+                return Some(UiAction::SaveSlot(SaveSlot::Quicksave));
+            }
+            Event::KeyDown { keycode: Some(Keycode::F9), repeat: false, .. } => {
+                return Some(UiAction::LoadSlot(SaveSlot::Quicksave));
             }
             // Debug keys first (Shift+G is the pathfinder graph, not action 1).
             Event::KeyDown { keycode: Some(k), repeat: false, .. } if dbg.keys && debug_key(k, add) => match k {
@@ -410,9 +511,9 @@ impl<'tc, C> Session<'tc, C> {
                 Keycode::M => self.renderer.occlusion = !self.renderer.occlusion,
                 Keycode::N => self.renderer.lighting = !self.renderer.lighting,
                 Keycode::Space => dbg.frozen = !dbg.frozen,
-                Keycode::F5 | Keycode::F6 => {
+                Keycode::F7 | Keycode::F8 => {
                     if let Some(rt) = self.script.as_mut() {
-                        rt.host.outcome = Some(if k == Keycode::F5 { Outcome::Victory } else { Outcome::Defeat });
+                        rt.host.outcome = Some(if k == Keycode::F7 { Outcome::Victory } else { Outcome::Defeat });
                     }
                 }
                 _ => {}
@@ -561,7 +662,7 @@ impl<'tc, C> Session<'tc, C> {
 
 /// Debug key `k` (with Shift held: `shift`); plain G stays action 1.
 fn debug_key(k: Keycode, shift: bool) -> bool {
-    matches!(k, Keycode::F1 | Keycode::L | Keycode::O | Keycode::M | Keycode::N | Keycode::Space | Keycode::F5 | Keycode::F6)
+    matches!(k, Keycode::F1 | Keycode::L | Keycode::O | Keycode::M | Keycode::N | Keycode::Space | Keycode::F7 | Keycode::F8)
         || (k == Keycode::G && shift)
 }
 
@@ -608,9 +709,11 @@ fn run_game(args: &Args, gd: &Gd, bank: &SpriteBank) -> Result<()> {
     let mut tex = UiTextures::new(&creator);
     let mut tr = TextRenderer::new(&creator);
     let mut menu = Menu::new(gd, &sys)?;
+    menu.set_settings(load_settings());
     let mut audio = rhviewer::audio::Audio::with_sdl(&sdl, gd).map_err(|e| eprintln!("warning: audio disabled: {e:#}")).ok();
     apply_settings(&menu.settings, audio.as_mut());
     let mut flow = GameFlow::new(load_campaign(gd, args.seed));
+    menu.has_campaign_progress = flow.campaign.as_ref().is_some_and(|c| c.has_progress());
     let mut dbg = Debug { keys: args.debug, opts: DrawOptions { overlay: args.overlay, labels: false }, graph: args.graph, frozen: false };
     let mut session: Option<Session<_>> = None;
     let mut pending = Vec::new();
@@ -644,7 +747,9 @@ fn run_game(args: &Args, gd: &Gd, bank: &SpriteBank) -> Result<()> {
             }
             match flow.state {
                 State::Menu | State::Paused => {
-                    if let Some(a) = menu.handle_event(&ev, &sys, audio.as_mut()) {
+                    if matches!(ev, Event::KeyDown { keycode: Some(Keycode::F9), repeat: false, .. }) {
+                        pending.push(flow.on_ui(&UiAction::LoadSlot(SaveSlot::Quicksave)));
+                    } else if let Some(a) = menu.handle_event(&ev, &sys, audio.as_mut()) {
                         pending.push(flow.on_ui(&a));
                     }
                 }
@@ -664,7 +769,7 @@ fn run_game(args: &Args, gd: &Gd, bank: &SpriteBank) -> Result<()> {
                 }
                 State::Playing => {
                     if let Some(s) = session.as_mut()
-                        && let Some(a) = s.handle_event(&ev, &sys, &mut dbg, keyboard.mod_state(), start.elapsed().as_millis() as u64, view)
+                        && let Some(a) = s.handle_event(&ev, &sys, &mut dbg, keyboard.mod_state(), start.elapsed().as_millis() as u64, view, menu.settings.key_set)
                     {
                         pending.push(flow.on_ui(&a));
                     }
@@ -687,6 +792,32 @@ fn run_game(args: &Args, gd: &Gd, bank: &SpriteBank) -> Result<()> {
         for cmd in std::mem::take(&mut pending) {
             match cmd {
                 Command::None => {}
+                Command::NewCampaign(name) => {
+                    if let Some(c) = flow.campaign.as_ref()
+                        && let Err(e) = save_campaign_progress(c)
+                    {
+                        eprintln!("warning: saving campaign: {e:#}");
+                    }
+                    menu.has_campaign_progress = flow.campaign.as_ref().is_some_and(|c| c.has_progress());
+                    session = None;
+                    match Session::load(args, gd, bank, &creator, &mut sys, &name, view, &menu.settings) {
+                        Ok(s) => {
+                            if let Some(a) = audio.as_mut() {
+                                start_level_audio(a, &s.scene);
+                            }
+                            session = Some(s);
+                            if args.skip_briefing {
+                                flow.briefing_closed();
+                            }
+                        }
+                        Err(e) => {
+                            eprintln!("error: cannot load {name}: {e:#}");
+                            if let Command::OpenMenu(m) = flow.load_failed() {
+                                menu.open(m);
+                            }
+                        }
+                    }
+                }
                 Command::Load(name) => {
                     session = None;
                     match Session::load(args, gd, bank, &creator, &mut sys, &name, view, &menu.settings) {
@@ -707,8 +838,42 @@ fn run_game(args: &Args, gd: &Gd, bank: &SpriteBank) -> Result<()> {
                         }
                     }
                 }
+                Command::SaveToSlot(slot) => {
+                    if let Some(s) = session.as_ref() {
+                        match s.save_to_slot(slot, &sys, flow.in_campaign, menu.settings.difficulty) {
+                            Ok(()) => {
+                                eprintln!("saved {} (tick {})", slot.display_name(), s.sim_tick);
+                                menu.refresh_save_slots();
+                            }
+                            Err(e) => eprintln!("error: saving {}: {e:#}", slot.display_name()),
+                        }
+                    }
+                }
+                Command::LoadSave(slot) => {
+                    match load_from_slot(slot)
+                        .and_then(|decoded| Session::load_saved(args, gd, bank, &creator, &mut sys, &decoded, view, &menu.settings).map(|s| (decoded.header, s)))
+                    {
+                        Ok((hdr, s)) => {
+                            if let Some(a) = audio.as_mut() {
+                                start_level_audio(a, &s.scene);
+                            }
+                            flow.save_loaded(hdr.mission_name.clone(), hdr.in_campaign);
+                            eprintln!("loaded {} ({}, tick {})", slot.display_name(), hdr.mission_name, s.sim_tick);
+                            session = Some(s);
+                        }
+                        Err(e) => {
+                            eprintln!("error: loading {}: {e:#}", slot.display_name());
+                            if flow.state == State::Menu
+                                && let Command::OpenMenu(m) = flow.load_failed()
+                            {
+                                menu.open(m);
+                            }
+                        }
+                    }
+                }
                 Command::Unload => {
                     session = None;
+                    menu.has_campaign_progress = flow.campaign.as_ref().is_some_and(|c| c.has_progress());
                     menu.open(MenuScreen::Main);
                     if let Some(a) = audio.as_mut() {
                         stop_level_audio(a);
@@ -719,6 +884,9 @@ fn run_game(args: &Args, gd: &Gd, bank: &SpriteBank) -> Result<()> {
                     apply_settings(&s, audio.as_mut());
                     if let Some(x) = session.as_mut() {
                         x.renderer.outlines = s.display_outlines;
+                    }
+                    if let Err(e) = save_settings(&s) {
+                        eprintln!("warning: saving settings: {e:#}");
                     }
                 }
                 Command::Quit => break 'main,
@@ -744,8 +912,30 @@ fn run_game(args: &Args, gd: &Gd, bank: &SpriteBank) -> Result<()> {
             if let Some(o) = s.outcome() {
                 eprintln!("mission {:?}: {o:?}", flow.mission);
                 flow.mission_over(o);
+                if flow.in_campaign
+                    && let Some(c) = flow.campaign.as_ref()
+                {
+                    if let Err(e) = save_campaign_progress(c) {
+                        eprintln!("warning: saving campaign: {e:#}");
+                    }
+                    menu.has_campaign_progress = c.has_progress();
+                }
             }
             if let Some(a) = audio.as_mut() {
+                // Script sound effects (scroll taken, patch on/off, ...). LOUD source control
+                // (#147-151) is not supported by the mixer yet and is only logged.
+                if let Some(rt) = s.script.as_mut() {
+                    for ev in rt.take_sound_events() {
+                        match ev {
+                            rhviewer::script::SoundEvent::Effect { id, pos } => {
+                                if let Err(e) = a.play_sfx(id, pos) {
+                                    eprintln!("warning: sfx {id:#x}: {e:#}");
+                                }
+                            }
+                            other => eprintln!("script sound (not mixed yet): {other:?}"),
+                        }
+                    }
+                }
                 a.update(s.cam.center(view), s.tick());
             }
         }
@@ -810,9 +1000,13 @@ fn ui_screenshot(args: &Args, gd: &Gd, bank: &SpriteBank, ui: &str, out: &Path) 
         "menu" => Some(MenuScreen::Main),
         "select" => Some(MenuScreen::MissionSelect),
         "options" => Some(MenuScreen::Options),
+        "saveload" | "load" => Some(MenuScreen::SaveLoad),
         _ => None,
     };
     let mut menu = Menu::with_screen(gd, &sys, menu_screen.unwrap_or(MenuScreen::Pause))?;
+    if menu_screen == Some(MenuScreen::SaveLoad) {
+        menu.open_save_load(SaveLoadMode::Load);
+    }
     menu.set_view_size(args.size.0, args.size.1);
     menu.mouse_pos = mouse;
     if menu_screen.is_some() {
@@ -1020,9 +1214,15 @@ impl Selection {
     }
 }
 
-/// Keyset1 hero keys: DIK 2..6 = top-row 1..5.
-fn hero_key(sc: Scancode) -> Option<usize> {
-    [Scancode::_1, Scancode::_2, Scancode::_3, Scancode::_4, Scancode::_5].iter().position(|&k| k == sc)
+/// Keyset1 hero keys: DIK 2..6 = top-row 1..5; Keyset2 also accepts numpad 1..5.
+fn hero_key(sc: Scancode, key_set: KeySet) -> Option<usize> {
+    if let Some(i) = [Scancode::_1, Scancode::_2, Scancode::_3, Scancode::_4, Scancode::_5].iter().position(|&k| k == sc) {
+        return Some(i);
+    }
+    if key_set == KeySet::Default2 {
+        return [Scancode::Kp1, Scancode::Kp2, Scancode::Kp3, Scancode::Kp4, Scancode::Kp5].iter().position(|&k| k == sc);
+    }
+    None
 }
 
 /// Selection marks, drag box and hero paths; with `links` doors (cyan), lifts (magenta) and jumps

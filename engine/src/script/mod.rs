@@ -13,7 +13,7 @@ pub mod player;
 pub mod runtime;
 pub mod world;
 
-pub use host::{EngineHost, Outcome, UiEvent};
+pub use host::{EngineHost, Outcome, SoundEvent, UiEvent};
 pub use runtime::ScriptRuntime;
 
 #[cfg(test)]

@@ -1,0 +1,238 @@
+use super::*;
+use crate::actions::Order;
+use crate::campaign::Campaign;
+use crate::gamedata::test_game_data;
+use crate::scene::Scene;
+use crate::script::ScriptRuntime;
+use crate::ui::{Difficulty, KeySet, MenuSettings};
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+static TEMP_SEQ: AtomicU64 = AtomicU64::new(0);
+
+struct TempDir(PathBuf);
+
+impl TempDir {
+    fn new(prefix: &str) -> Self {
+        let id = TEMP_SEQ.fetch_add(1, Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!("robinhood_rs_test_{prefix}_{}_{id}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        Self(dir)
+    }
+}
+
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+#[test]
+fn settings_round_trip() {
+    let dir = TempDir::new("settings");
+    let path = dir.0.join("nested").join("settings.toml");
+    let orig = MenuSettings {
+        fx_volume: 0.42,
+        music_volume: 0.15,
+        dialogue_volume: 0.95,
+        transparent_shadows: false,
+        alpha_fov: false,
+        display_outlines: true,
+        difficulty: Difficulty::Hard,
+        key_set: KeySet::Default2,
+    };
+    save_settings_to(&path, &orig).unwrap();
+    let loaded = load_settings_from(&path).unwrap();
+    assert!((loaded.fx_volume - orig.fx_volume).abs() < 1e-4);
+    assert!((loaded.music_volume - orig.music_volume).abs() < 1e-4);
+    assert!((loaded.dialogue_volume - orig.dialogue_volume).abs() < 1e-4);
+    assert_eq!(loaded.transparent_shadows, orig.transparent_shadows);
+    assert_eq!(loaded.alpha_fov, orig.alpha_fov);
+    assert_eq!(loaded.display_outlines, orig.display_outlines);
+    assert_eq!(loaded.difficulty, orig.difficulty);
+    assert_eq!(loaded.key_set, orig.key_set);
+
+    // Unsupported future version is rejected.
+    assert!(decode_settings("version = 999\n").is_err());
+}
+
+#[test]
+fn campaign_round_trip() {
+    let Some(gd) = test_game_data() else { return };
+    let dir = TempDir::new("campaign");
+    let path = dir.0.join("campaign.toml");
+
+    let mut orig = Campaign::load(&gd, 4242).unwrap();
+    assert!(!orig.has_progress());
+    let first = orig.next().unwrap().id.clone();
+    assert!(orig.complete_file("H01_Lin_VL"));
+    orig.fail_file("S01_Not_VL");
+    assert!(orig.complete_file("S01_Not_VL"));
+    assert!(orig.complete_file("EmbTut_FoC_EC"));
+    assert!(orig.has_progress());
+    assert_eq!(orig.renown, 3);
+    assert_eq!(orig.failed.get("SA").copied(), Some(1));
+    assert!(orig.done.contains(&first));
+
+    save_campaign_to(&path, &orig).unwrap();
+    let prog = load_campaign_from(&path).unwrap();
+
+    let mut restored = Campaign::load(&gd, 9999).unwrap();
+    prog.apply_to(&mut restored);
+
+    assert_eq!(restored.done, orig.done);
+    assert_eq!(restored.expired, orig.expired);
+    assert_eq!(restored.age, orig.age);
+    assert_eq!(restored.failed, orig.failed);
+    assert_eq!(restored.renown, orig.renown);
+    assert_eq!(restored.offer, orig.offer);
+    assert_eq!(restored.rng_state(), orig.rng_state());
+    assert_eq!(restored.next().map(|m| &m.id), orig.next().map(|m| &m.id));
+
+    // Continuing both campaigns yields identical offers and completion order.
+    for _ in 0..8 {
+        let a = orig.next().map(|m| m.id.clone());
+        let b = restored.next().map(|m| m.id.clone());
+        assert_eq!(a, b);
+        let Some(id) = a else { break };
+        orig.complete(&id);
+        restored.complete(&id);
+    }
+    assert_eq!(orig.done, restored.done);
+    assert_eq!(orig.age, restored.age);
+    assert_eq!(orig.rng_state(), restored.rng_state());
+}
+
+fn step_sim(scene: &mut Scene, rt: &mut Option<ScriptRuntime>, tick: u64) {
+    scene.step(tick);
+    if let Some(script) = rt.as_mut() {
+        while script.tick <= tick {
+            script.tick(scene);
+        }
+    }
+}
+
+fn canonical_bytes(scene: &Scene, rt: Option<&ScriptRuntime>, sim_tick: u64) -> Vec<u8> {
+    let hdr = SaveHeader {
+        version: SAVE_VERSION,
+        mission_name: scene.mission_name.clone(),
+        mission_title: scene.mission_name.clone(),
+        timestamp_secs: 0,
+        sim_tick,
+        in_campaign: true,
+        difficulty: Difficulty::Medium,
+    };
+    let st = SessionState {
+        time_bits: (sim_tick as f64 * crate::scene::TICK_SECONDS).to_bits(),
+        sim_tick,
+        cam_x: 120.5,
+        cam_y: 80.25,
+        cam_zoom: 1.5,
+        selected_heroes: scene.heroes().into_iter().take(1).collect(),
+        armed: Some(Order::Punch),
+        script_focus: Some((200.0, 300.0)),
+        show_minimap: true,
+        show_objectives: false,
+        show_enemy_fov: true,
+    };
+    encode_mission_save(&hdr, &st, scene, rt).unwrap()
+}
+
+fn verify_mission_determinism(mission: &str, n_ticks: u64, m_ticks: u64) {
+    let Some(gd) = test_game_data() else { return };
+    let dir = TempDir::new(&format!("mission_{mission}"));
+    let save_path = dir.0.join("slot_01.rhsav");
+
+    let mut scene_a = Scene::load(&gd, mission).unwrap();
+    let mut rt_a = ScriptRuntime::load(&gd, &scene_a).unwrap();
+    if let Some(rt) = rt_a.as_mut() {
+        rt.popup_auto_close = Some(10);
+        rt.start(&scene_a);
+    }
+
+    // Exercise player input: move hero 0, toggle crouch, collect scroll or toggle patch if present.
+    let heroes = scene_a.heroes();
+    if let Some(&h0) = heroes.first() {
+        let p = scene_a.sprites[h0].pos;
+        let _ = scene_a.order_move(&[h0], (p.0 as f32 + 48.0, p.1 as f32 + 24.0), false);
+        let _ = scene_a.order_crouch(h0, true);
+    }
+    if !scene_a.world.patches.patches.is_empty() {
+        let cur = scene_a.is_patch_active(0);
+        scene_a.set_patch_active(0, !cur, 0);
+    }
+
+    // Run N ticks on A.
+    step_sim(&mut scene_a, &mut rt_a, 0);
+    for t in 1..=n_ticks {
+        step_sim(&mut scene_a, &mut rt_a, t);
+    }
+
+    // Save at tick N.
+    let hdr_n = SaveHeader {
+        version: SAVE_VERSION,
+        mission_name: scene_a.mission_name.clone(),
+        mission_title: mission.to_string(),
+        timestamp_secs: 1_700_000_000,
+        sim_tick: n_ticks,
+        in_campaign: true,
+        difficulty: Difficulty::Hard,
+    };
+    let st_n = SessionState {
+        time_bits: (n_ticks as f64 * crate::scene::TICK_SECONDS).to_bits(),
+        sim_tick: n_ticks,
+        cam_x: 250.0,
+        cam_y: 175.0,
+        cam_zoom: 1.25,
+        selected_heroes: heroes.iter().copied().take(2).collect(),
+        armed: Some(Order::Shoot),
+        script_focus: None,
+        show_minimap: false,
+        show_objectives: true,
+        show_enemy_fov: true,
+    };
+    save_mission_to(&save_path, &hdr_n, &st_n, &scene_a, rt_a.as_ref()).unwrap();
+
+    // Header check & CRC tampering check.
+    let raw_bytes = std::fs::read(&save_path).unwrap();
+    let parsed_hdr = decode_save_header(&raw_bytes).unwrap();
+    assert_eq!(parsed_hdr, hdr_n);
+    let mut corrupt = raw_bytes.clone();
+    let last = corrupt.len() - 1;
+    corrupt[last] ^= 0xff;
+    assert!(decode_mission_save(&corrupt).is_err());
+
+    // Restore into a fresh scene + script (without calling start()).
+    let decoded = load_mission_from(&save_path).unwrap();
+    let mut scene_b = Scene::load(&gd, mission).unwrap();
+    let mut rt_b = ScriptRuntime::load(&gd, &scene_b).unwrap();
+    let restored_st = decoded.restore(&mut scene_b, rt_b.as_mut()).unwrap();
+    assert_eq!(restored_st, st_n);
+
+    // Advance both A and B by M more ticks.
+    for t in (n_ticks + 1)..=(n_ticks + m_ticks) {
+        step_sim(&mut scene_a, &mut rt_a, t);
+        step_sim(&mut scene_b, &mut rt_b, t);
+    }
+
+    let bytes_a = canonical_bytes(&scene_a, rt_a.as_ref(), n_ticks + m_ticks);
+    let bytes_b = canonical_bytes(&scene_b, rt_b.as_ref(), n_ticks + m_ticks);
+    assert_eq!(
+        bytes_a, bytes_b,
+        "{mission}: state diverged after {n_ticks}+{m_ticks} ticks"
+    );
+}
+
+#[test]
+fn mission_save_determinism_three_missions() {
+    // H01 (story + patrols + scripts + patches), Emb01 (carts + scrolls + 5 heroes), H03 (patrols + doors + scripts), H09 (large city + many guards)
+    for (mission, n, m) in [
+        ("H01_Lin_VL", 40, 60),
+        ("Emb01_FoA_EC", 35, 55),
+        ("H03_Der_MK", 50, 75),
+        ("H09_Not_VL", 30, 50),
+    ] {
+        verify_mission_determinism(mission, n, m);
+    }
+}

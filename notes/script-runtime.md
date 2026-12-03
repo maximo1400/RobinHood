@@ -27,8 +27,8 @@ SCOT itself (`FUN_004c2200`) does not register actors. Checked on H01 (38 FLIM +
 scripts use 19–32 with Deactivate (elements), 50/52/53 with LockAI + SetNPCCustomValue (OILE 50–56),
 79/92 (BORG 57–94), 99 (BOOM 95–99), 102–110 (ZORG 100–110), 126 with SetProperty arrows (the single
 SCOT slot). The test `all_missions_run` checks this on all 39 missions over 60 s: handles passed to
-typed natives always have the right kind, except #218 `AddAsSubordinate` (scripts pass civilians)
-and #229 `ConfiscateMoney` (scripts pass targets) — natives.json types are narrower than real use.
+typed natives always have the right kind, except #229 `ConfiscateMoney` (Tac03/Tac21 pass targets,
+a script error in Game.exe too).
 
 ### Locations: `GetLocation(i)` (#6, `FUN_005714f0`) [O]
 Table `+0x4200` / level `+0x40e4` (reverse lookup #13 `FUN_00579d70` scans `+0x40e4`), filled by the
@@ -97,17 +97,87 @@ mission's `.red` (the hint picture is the popup portrait); not confirmed (the po
 `FUN_0053a0b0` → `FUN_0053a4c0` was not traced) and the mission → `.red` mapping is still open.
 `AddObjective(text, primary)` / `CompleteObjective(text)` index the `.red` objectives list **[I]**.
 
+## World objects (round 7, workstream X)
+Natives that change scene objects queue a `host::WorldOp`; `ScriptRuntime::apply_world_ops` applies
+them to `Scene::world` / the AI / the action stimuli at the end of the tick. `sync_from_scene` reads
+patch on/off, door state and cart positions back, so the query natives see the scene's state.
+- **Patches** (#144–146, #244, #254) → `Scene::set_patch_active` / `set_patch_anim_active` /
+  `set_patch_flag_c` (masks, sight obstacles, nav doors). Initial state = TUPO/POUF `flags[0]`, as
+  `world::PatchSystem`. `ActivatePatch` / `DeactivatePatch` also emit sound 0x95 / 0x94 [O].
+  Patch *entities* hidden by `Deactivate` stay hidden; otherwise `PatchSystem` draws them.
+- **Doors**: `SetDoorActivation(on, gate)` (#191, `FUN_005787f0`) writes door+0xac→+0x34; modelled as
+  `Scene::set_gate_open` (passable in the nav mesh) **[I]**. Gate flags +0x8c..+0x8f (#182–#189) are
+  state only; clearing +0x8c also sets gate+8 in Game.exe (`FUN_00579850`, not modelled).
+- **Carts**: `Record{Start,Stop,Active,Deactivate}MobileElement(i)` (#67/#68/#72/#73) index the cart
+  list `engine+0x497c` (`FUN_005783b0`: order types 0x9c..0x9f) [O], not the actor list. The player
+  sets the cart entity's `active`; the runtime pushes it into `Scene::set_cart_active` (an inactive
+  cart holds still, stays drawn **[I]**). Shipped scripts only use Deactivate → Timer 255 → Activate.
+  #84 `IsActorCart` = entity kind Cart.
+- **Scrolls**: on pickup (`ScrollEvent::Collected`) the runtime calls the scroll class's
+  `IsTaken(hero)` (`FUN_004ba4e0`) [O]: state 3 while it runs, sound 0xc0; non-zero return → state 2,
+  +0x8c = 0 (taken off the map); zero → the scroll stays and can be taken again; no script → returns 0.
+  `ScrollSystem::set_taken` applies it (the static `consumable` guess of `world/scrolls.rs` is only the
+  fallback without a runtime). `GetSelfObject` (#192) = the entity of the running class.
+  `SetScrollStatus` (#194) → `ScrollSystem::set_status` (anim 190 + status). All 39 missions: 235
+  pickups run IsTaken, 181 take the scroll, 61 stay (test `scrolls_run_is_taken`).
+  `AttachScrollToNPC(npc, scroll|NULL)` (#233, `FUN_005785f0` → `FUN_0048ec00`): NPC humans only; the
+  scroll is hidden and follows the NPC; it drops where the NPC goes down (dead / KO / tied / removed) **[I]**.
+
+## AI, sound and other natives (round 7)
+- `MakeNoise(loc, 0|1)` (#137, `FUN_00571160`): noise type 0xb / 0xc, radius 400 / 500 (radius table
+  `FUN_0048cc20`) [O] → `Scene::actions.stimuli.noises` (heard by guards / civilians next step).
+- `StareAtActor` / `StareAtLocation` (#130/#131, `FUN_00575fc0`, humans only) → `Ai::stare_at`: halt,
+  face, calm WONDERING-WATCHING for the duration **[I]**. `SwitchToAlertPath` (#220, soldiers,
+  `FUN_0044cae0`) → `Ai::switch_to_alert_path`: patrol BORG `path2` from its nearest waypoint **[I]**.
+- `IsActorRider` (#221): soldiers whose vfunc +0xf4 is true; modelled as profile class `SDRD` **[I]**.
+- `GetAttitude` (#128, `FUN_00575f00`): humans; 1 iff vfunc +0x130 returns 1. Modelled as "enemy
+  soldier" (BORG not `ally`) **[I]**. Before this fix it returned 0, so Tac04–Tac06/Tac17–Tac19's
+  `AreAllSoldiersHSorInHoles` was vacuously true and those missions were won at second 0.
+- Property 1 (#117/#118, `FUN_00571fb0`) is the NPC's money +0x4f0 = OILE / BORG `wealth` (now parsed in
+  `formats/actors.rs`) [O]. It was 0 for everyone, which made Emb02/Emb07/Emb08 ("steal the money")
+  instant victories. Hero theft (search body, `notes/actions.md`) does not move money yet.
+- `ConfiscateMoney` (#229, `FUN_005729a0`) [O]: `(type & 7) != 4` (not a human: Tac03/Tac21 pass BOOM
+  targets) → script error, nothing happens; PCs (`& 0xf == 0xc`) keep their money; NPCs' +0x4f0 goes
+  to the purse (`FUN_00450b60(1, n)`, campaign money; `EngineHost::purse`) and is zeroed.
+- `AddAsSubordinate` (#218) [O]: the thunk 0x406e20 pops 8 bytes and calls `FUN_0057aa70(stack[sp-8],
+  stack[sp-4])`, i.e. the first pushed NATIVEPARAM is the first C argument. `FUN_0057aa70` validates
+  its *second* argument first (must be a human, not already a chief or subordinate) and appends it to
+  the first argument's list +0x79c, so (arg0 = chief, arg1 = subordinate) — the scripts' order is right;
+  the round-4 doubt came from reading the validation order. Both must be NPC humans; self → error.
+- `GetSpecialItem(i)` (#215, `FUN_0057a950`): first active object (`type & 3 == 3`) whose subtype +0xb0
+  is `0x1a + i` (i ≤ 6); modelled as ZORG bonuses with `kind == 0x1a + i` **[I: ZORG kind = subtype]**.
+- `GetPCType` (#256, `FUN_0057ba60`): RobinHood/RobinTown 0, LittleJohn 1, Friar Tuck 2, Stuteley 3,
+  WillScarlet 4, LadyMarian 5, MerryManA/B/C 6/7/8; non-PC → error, -1 [O].
+- `ForbidNPCRemark` (#264): id < 120, per-NPC list (no bark playback consults it yet).
+  `DeclareAsCombatTrainer` (#214), `TransformHandleTargetToTakeTarget` (#247, toggles target+0x168
+  bits 0x404): state only. `TestPCActionTable253/255` (#253/#255): any PC on the map **[I]** (skills /
+  items `FUN_0049d4f0` not modelled), like #209/#210.
+- Sound: #147–#151 queue `host::SoundEvent`s (play / stop / destroy a LOUD source, stop all, restart
+  ambients, plus effects 0xc0 / 0x94 / 0x95); `ScriptRuntime::take_sound_events` hands them to the
+  audio layer (not consumed by the game loop yet). `GetSoundSource` returns `FUN_005b4e00(i)` [O].
+- #172 / #173 / #261 return `EngineHost::campaign_current` / `game_flag_57` / `campaign_flag_1c0`
+  (default 0; the campaign shell should set them). #139 stores `engine+0x4d84`. #162 DebugPrint → diag.
+
 ## Native coverage
-202 of 265 natives have a real implementation (`host::is_real`); 63 are stubs that return 0 and are
-counted in `EngineHost::stub_calls`. Stubs hit by the shipped scripts in the first 60 s: 130
-StareAtActor, 137 MakeNoise, 172/173 campaign/game flags, 214 DeclareAsCombatTrainer, 215
-GetSpecialItem, 220 SwitchToAlertPath, 221 IsActorRider, 247 TransformHandleTargetToTakeTarget,
-253 TestPCActionTable, 254 SetPatchFlagC, 256 GetPCType, 261 GetCampaignFlag1c0, 264 ForbidNPCRemark.
-The rest are AI perception/attitude, sound sources (agent O), mission team/HQ, screen effects.
+229 of 265 natives are real (`host::is_real` = `!host::is_stub`), including Game.exe no-ops
+(#58, #127 obsolete error, #129, #155). 36 remain stubs returning 0 (counted in
+`EngineHost::stub_calls`):
+- Sherwood HQ / campaign team (owned by the campaign shell): 165–171, 174, 199, 200, 257, 258
+  (only `sherwood.scb` calls them), 241/242 experiences (H07 calls 241).
+- Unknown UI/screen effects called once: 17 ShowDialogBox (H05), 262 ScreenEffect262 (H04).
+- Not called by any shipped script: 22, 23, 25, 100, 104–108, 136, 141, 153, 154, 157, 176, 190, 225,
+  238, 251, 263.
+Test `all_missions_full_systems`: every mission 3 min of game time with scene step (AI, actions,
+world) + scripts: no VM errors, no stub hits outside that list (none hit in practice), no kind
+mismatches except #229. Missions that end on their own: only `SherwoodOutro` (victory at 0 s, by
+design: its CheckVictoryCondition returns 1 on the first poll).
 
 ## Open
 - Mission → `.red` file mapping; popup / dialog layout (agent N renders text).
-- Patch initial active state (viewer draws all patches; scripts activate 659 times).
+- Sound events / scroll pickup sound are produced but the game loop does not feed them to `crate::audio`.
+- `EngineHost` round-7 fields (`purse`, `world_ops`, campaign values, entity money / carried scroll /
+  remarks) need to be covered by the save/load serializer.
+- Hero theft should move NPC money (property 1) to the purse; `SetDoorActivation` vs gate flags +0x8c..f.
 - Original movement/pathfinding for scripted moves (straight lines here); what PlayAnimLoop waits for.
 - `GetMainPC` = first living hero **[I]**; PC list order (heroes then TOTO) **[I]**.
 - Camera speeds (#18 passes 2.0; unit unknown).

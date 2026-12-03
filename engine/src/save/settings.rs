@@ -1,0 +1,151 @@
+//! Persistent options (`settings.toml` in the platform config directory).
+
+use crate::save::paths::{settings_path, write_atomic};
+use crate::ui::{Difficulty, KeySet, MenuSettings};
+use anyhow::{Context, Result, bail};
+use std::path::Path;
+
+pub const SETTINGS_VERSION: u32 = 1;
+
+/// Serialize [`MenuSettings`] to a human-readable TOML string.
+pub fn encode_settings(s: &MenuSettings) -> String {
+    let diff = match s.difficulty {
+        Difficulty::Easy => "easy",
+        Difficulty::Medium => "medium",
+        Difficulty::Hard => "hard",
+    };
+    let key_set = match s.key_set {
+        KeySet::Default1 => "default1",
+        KeySet::Default2 => "default2",
+    };
+    format!(
+        "# robinhood-rs settings\n\
+         version = {SETTINGS_VERSION}\n\
+         fx_volume = {:.4}\n\
+         music_volume = {:.4}\n\
+         dialogue_volume = {:.4}\n\
+         transparent_shadows = {}\n\
+         alpha_fov = {}\n\
+         display_outlines = {}\n\
+         difficulty = \"{diff}\"\n\
+         key_set = \"{key_set}\"\n",
+        s.fx_volume.clamp(0.0, 1.0),
+        s.music_volume.clamp(0.0, 1.0),
+        s.dialogue_volume.clamp(0.0, 1.0),
+        s.transparent_shadows,
+        s.alpha_fov,
+        s.display_outlines,
+    )
+}
+
+/// Parse [`MenuSettings`] from TOML text, starting from defaults for any omitted field.
+pub fn decode_settings(text: &str) -> Result<MenuSettings> {
+    let mut out = MenuSettings::default();
+    let mut version: Option<u32> = None;
+    for (line_no, raw) in text.lines().enumerate() {
+        let line = raw.split('#').next().unwrap_or("").trim();
+        if line.is_empty() || line.starts_with('[') {
+            continue;
+        }
+        let Some((k, v)) = line.split_once('=') else {
+            bail!("settings line {}: expected key = value", line_no + 1);
+        };
+        let key = k.trim();
+        let val = v.trim();
+        let unquoted = val
+            .strip_prefix('"')
+            .and_then(|s| s.strip_suffix('"'))
+            .or_else(|| val.strip_prefix('\'').and_then(|s| s.strip_suffix('\'')))
+            .unwrap_or(val);
+        match key {
+            "version" => {
+                let ver: u32 = val.parse().with_context(|| format!("settings line {}: invalid version", line_no + 1))?;
+                if ver > SETTINGS_VERSION {
+                    bail!("unsupported settings version {ver} (expected <= {SETTINGS_VERSION})");
+                }
+                version = Some(ver);
+            }
+            "fx_volume" => {
+                out.fx_volume = parse_unit_f32(val, line_no + 1, "fx_volume")?;
+            }
+            "music_volume" => {
+                out.music_volume = parse_unit_f32(val, line_no + 1, "music_volume")?;
+            }
+            "dialogue_volume" => {
+                out.dialogue_volume = parse_unit_f32(val, line_no + 1, "dialogue_volume")?;
+            }
+            "transparent_shadows" => {
+                out.transparent_shadows = parse_bool(val, line_no + 1, "transparent_shadows")?;
+            }
+            "alpha_fov" => {
+                out.alpha_fov = parse_bool(val, line_no + 1, "alpha_fov")?;
+            }
+            "display_outlines" => {
+                out.display_outlines = parse_bool(val, line_no + 1, "display_outlines")?;
+            }
+            "difficulty" => {
+                out.difficulty = match unquoted.to_ascii_lowercase().as_str() {
+                    "easy" => Difficulty::Easy,
+                    "medium" => Difficulty::Medium,
+                    "hard" => Difficulty::Hard,
+                    other => bail!("settings line {}: unknown difficulty {other:?}", line_no + 1),
+                };
+            }
+            "key_set" => {
+                out.key_set = match unquoted.to_ascii_lowercase().as_str() {
+                    "default1" | "keyset1" | "1" => KeySet::Default1,
+                    "default2" | "keyset2" | "2" => KeySet::Default2,
+                    other => bail!("settings line {}: unknown key_set {other:?}", line_no + 1),
+                };
+            }
+            _ => {}
+        }
+    }
+    let _ = version;
+    Ok(out)
+}
+
+fn parse_unit_f32(val: &str, line: usize, name: &str) -> Result<f32> {
+    let f: f32 = val.parse().with_context(|| format!("settings line {line}: invalid {name}"))?;
+    if f.is_nan() {
+        bail!("settings line {line}: {name} is NaN");
+    }
+    Ok(f.clamp(0.0, 1.0))
+}
+
+fn parse_bool(val: &str, line: usize, name: &str) -> Result<bool> {
+    val.parse().with_context(|| format!("settings line {line}: invalid {name}"))
+}
+
+pub fn load_settings_from(path: &Path) -> Result<MenuSettings> {
+    let text = std::fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))?;
+    decode_settings(&text)
+}
+
+pub fn save_settings_to(path: &Path, s: &MenuSettings) -> Result<()> {
+    let text = encode_settings(s);
+    write_atomic(path, text.as_bytes()).with_context(|| format!("writing {}", path.display()))
+}
+
+/// Load settings from the platform config file, falling back to defaults if absent or invalid.
+pub fn load_settings() -> MenuSettings {
+    let Some(path) = settings_path() else {
+        return MenuSettings::default();
+    };
+    if !path.exists() {
+        return MenuSettings::default();
+    }
+    match load_settings_from(&path) {
+        Ok(s) => s,
+        Err(e) => {
+            eprintln!("warning: settings ({}): {e:#}", path.display());
+            MenuSettings::default()
+        }
+    }
+}
+
+/// Save settings to the platform config file.
+pub fn save_settings(s: &MenuSettings) -> Result<()> {
+    let path = settings_path().context("cannot determine config directory")?;
+    save_settings_to(&path, s)
+}

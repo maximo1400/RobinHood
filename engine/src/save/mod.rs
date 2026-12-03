@@ -1,0 +1,26 @@
+//! Persistence: settings (`settings.toml`), campaign progress (`campaign.toml`), and full
+//! mission savegames (`saves/*.rhsav`). See `notes/save-format.md`.
+
+pub mod campaign;
+pub mod codec;
+pub mod mission;
+pub mod paths;
+pub mod settings;
+
+#[cfg(test)]
+mod tests;
+
+pub use campaign::{
+    CAMPAIGN_VERSION, CampaignProgress, decode_campaign, delete_campaign_progress, encode_campaign,
+    load_campaign_from, load_campaign_progress, save_campaign_progress, save_campaign_to,
+};
+pub use mission::{
+    DecodedSave, SAVE_MAGIC, SAVE_VERSION, SaveHeader, SaveSlotInfo, SessionState, decode_mission_save,
+    decode_save_header, delete_slot, encode_mission_save, format_timestamp, list_slots,
+    load_from_slot, load_mission_from, now_unix_secs, save_mission_to, save_to_slot,
+};
+pub use paths::{SaveSlot, campaign_path, config_dir, data_dir, saves_dir, settings_path, slot_path};
+pub use settings::{
+    SETTINGS_VERSION, decode_settings, encode_settings, load_settings, load_settings_from,
+    save_settings, save_settings_to,
+};

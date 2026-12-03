@@ -1,0 +1,127 @@
+# Persistence & Save Format (`engine/src/save/`)
+
+This document specifies the clean-room persistence formats used by `rhviewer` (Workstream Y). The original 2002 retail `.sav` format is not reproduced; `robinhood-rs` uses its own versioned TOML and binary formats.
+
+## 1. File Locations
+
+Resolved via XDG Base Directory variables on Linux/Unix (and platform equivalents on macOS/Windows):
+
+| Artifact | Path | Override env var |
+| --- | --- | --- |
+| Settings | `$XDG_CONFIG_HOME/robinhood-rs/settings.toml` (fallback `~/.config/robinhood-rs/settings.toml`) | `XDG_CONFIG_HOME` |
+| Campaign progress | `$XDG_DATA_HOME/robinhood-rs/campaign.toml` (fallback `~/.local/share/robinhood-rs/campaign.toml`) | `XDG_DATA_HOME` |
+| Quicksave (`F5`/`F9`) | `$XDG_DATA_HOME/robinhood-rs/saves/quicksave.rhsav` | `XDG_DATA_HOME` |
+| Manual slots (`1..=8`) | `$XDG_DATA_HOME/robinhood-rs/saves/slot_01.rhsav` … `slot_08.rhsav` | `XDG_DATA_HOME` |
+
+All writes go through `write_atomic` (sibling `.tmp` file + atomic `rename`).
+
+---
+
+## 2. Settings (`settings.toml`, version `1`)
+
+Written whenever Options are changed/confirmed (`Command::ApplySettings`) and loaded at startup before `Menu` and `Audio` are initialized.
+
+```toml
+# robinhood-rs settings
+version = 1
+fx_volume = 0.8500
+music_volume = 0.7000
+dialogue_volume = 0.9000
+transparent_shadows = true
+alpha_fov = true
+display_outlines = true
+difficulty = "medium"   # "easy" | "medium" | "hard"
+key_set = "default1"    # "default1" | "default2"
+```
+
+- Missing file or omitted keys fall back to `MenuSettings::default()`.
+- Volumes are clamped to `[0.0, 1.0]`.
+- `version > 1` is rejected with an error (falling back to defaults with a warning on startup).
+
+---
+
+## 3. Campaign Progress (`campaign.toml`, version `1`)
+
+Tracks `crate::campaign::Campaign` across sessions:
+
+```toml
+# robinhood-rs campaign progress
+version = 1
+renown = 2
+rng = 123456789
+random_appearance = true
+done = ["HA", "SA"]
+expired = []
+offer = ["EZ"]
+
+[age]
+"HA" = 1
+"SA" = 1
+
+[failed]
+"SA" = 1
+```
+
+- `done`: mission IDs won.
+- `expired`: strategic missions that timed out unplayed.
+- `offer`: ordered list of mission IDs currently offered on this campaign turn (restored directly into `Campaign::offer`, avoiding re-rolling `rng` on load).
+- `age`: turns each mission has spent on offer.
+- `failed`: per-mission defeat counts recorded on `Outcome::Defeat`.
+- `renown`: completed campaign mission counter.
+- `rng`: 32-bit LCG state of `Campaign::rng`.
+- When `Campaign::has_progress()` is true, the Main Menu replaces `"Play!"` with `"Continue"` and `"New game"`.
+
+---
+
+## 4. Mission Savegames (`.rhsav`, version `1`)
+
+Binary little-endian stream (`engine/src/save/codec.rs`). Floating-point values (`f32`/`f64`) are encoded via `.to_bits()` / `f*::from_bits()` for bit-exact deterministic restoration.
+
+### 4.1 Container Layout
+
+Uncompressed header prefix (allows `list_slots()` to scan all slots without decompressing payloads):
+
+| Offset / Field | Type | Description |
+| --- | --- | --- |
+| `magic` | `[u8; 6]` | `"RHSAV\0"` |
+| `version` | `u16` | `1` |
+| `mission_name` | `str` | `.rhm` stem (e.g. `"H01_Lin_VL"`), encoded as `u32 len + UTF-8` |
+| `mission_title` | `str` | Localized title from `.red` for UI display |
+| `timestamp_secs` | `u64` | Save wall-clock timestamp (Unix UTC seconds) |
+| `sim_tick` | `u64` | Simulation tick at save time (`25 ticks/s`) |
+| `in_campaign` | `bool` (`u8`) | Whether victory/defeat updates `Campaign` |
+| `difficulty` | `u8` | `0 = Easy`, `1 = Medium`, `2 = Hard` |
+| `payload_raw_len` | `u32` | Uncompressed payload length in bytes (max 64 MiB) |
+| `payload_crc32` | `u32` | IEEE 802.3 CRC32 of the uncompressed payload |
+| `compressed_len` | `u32` | Zlib-compressed payload length |
+| `compressed_bytes` | `[u8; compressed_len]` | Zlib stream (`flate2`) |
+
+### 4.2 Compressed Payload Sections
+
+On load, `Scene::load` and `ScriptRuntime::load` (without `ScriptRuntime::start`) reconstruct all immutable level/mission/profile/script assets in deterministic order; the payload then restores every mutable runtime field in order:
+
+1. **`SessionState`**:
+   - `time_bits: u64`, `sim_tick: u64`
+   - Camera `(cam_x, cam_y, cam_zoom)`, `script_focus: Option<(f32, f32)>`
+   - `selected_heroes: Vec<usize>`, `armed: Option<Order>`
+   - HUD toggles (`show_minimap`, `show_objectives`, `show_enemy_fov`)
+2. **`Scene` runtime state**:
+   - `sprites`: count-verified against `Scene::sprites.len()`; per sprite: `group`, `pos`, `origin`, `sort_y`, `anim`, `has_walk` (clears `walk` if false), `hidden`, `anim_start`, `anim_hold`, `motion: Option<Mover>` (`pos`, `area`, `layer`, `dir`, `path`, `next`, `running`, `anim`, `group`, `frame`, `frame_tick`, `anim_start`, `ticks`, `crouched`).
+   - `nav`: `links[i].enabled` flags (`NavMesh`).
+   - `ai` (`crate::ai::Ai`): `enabled`, `perception`, `range`, `forest`, `rng`, pending `events` (`AiEvent`), and all `npcs` (role, squad, patrol `path`/`path2`/`cursor`, `main`/`sub` state, `until` timer, `prog` `VecDeque<Cmd>`, `home`, `head`, `tracking`, `meter`, `body_meter`, `target`, `last_seen`, `lost`, `heard`, `goal`, `next_repath`, `locks`/`locked`, `fails`, `contact`, `ranged`, `body`, `known`, `next_act`, `noise`), rebuilding `sprite_npc`.
+   - `actions` (`crate::actions::Actions`): `now`, `rng`, `arrow_sprites`, sorted `heroes` (`ammo`, `carrying`, `health`, `max_health`, `ko`, `state`, `sword`, `recover_at`, `next_strike`, `steps`, `running`, `approaching`), sorted `npcs` (`health`, `max_health`, `ko`, `state`, `tied`, `carried_by`, `dir`, `last`, `vel`, `recover_at`, `sword`, `acts`, `running`), `projectiles`, `stimuli` (`noises`, `hits`), and queued `events` (`ActionEvent`).
+   - `world` (`crate::world::WorldObjects`): `scrolls` (`status`, `collected`, `sprite`, `pending`, `events`), `carts` (`pos`, `facing`, `next_wp`, `speed`, `active`, `moving`, `anim_start`, `riders`), `patches` (`active`, `anim_active`, `flag_c`, `activated_at`, `mask_enabled`, `obstacle_enabled`, `door_enabled`).
+3. **`Option<ScriptRuntime>`**:
+   - `MissionVm`: `g_vars`, per-class `instances` (`class_index` + `h_vars`).
+   - `EngineHost::world`: per-entity state (`pos`, `dir`, `layer`, `sprite`, `active`, `removed`, `invisible`, `blipped`, `dead`, `ko`, `tied`, `ai_locked`, `scripted`, `anim`, `path`, `walk_style`, `post`, sorted `properties`, sorted `custom`, `alert`, `ai_state`, `posture`, `action_state`, `attentive`, `emoticon`, `minimap`, `scroll_status`, `building`, `subordinates`, `character_available`, `moving`, `money`, `carried_scroll`, `forbidden_remarks`, `combat_trainer`, `take_target`), `temps`, `gates`, `patches`, `pcs`.
+   - `EngineHost`: `camera`, `globals`, sorted `campaign`, `objectives`, `messages`, `new_sequences`, `ui_events`, `popups`, `mission_end_state`, `end_check_requested`, `outcome`, `user_locked`, `frozen`, `debrief_requested`, `ransom`, sorted `blazons`, `world_ops`, `sound_events`, `purse`, `campaign_current`, `campaign_flag_1c0`, `game_flag_57`, `engine_flag_4d84`, `context`, `self_object`, `current_handler`, `tick`, and private host fields (`popup_serial`, `rng`, `repulsors`, `selected`, `beam_me`).
+   - `Player`: `finished`, `running` sequences (`Sequence` with all 44 `RecordedAction` variants, `level`, active `Wait` timers/popups/moves/camera).
+   - `ScriptRuntime`: `tick`, `popup_auto_close`, `handler_calls`, `occupancy`, `popup_shown`, `started`.
+
+---
+
+## 5. Keybindings
+
+- `F5`: Quicksave (`quicksave.rhsav`) during mission gameplay.
+- `F9`: Quickload (`quicksave.rhsav`) from gameplay, Pause menu, or Main menu.
+- Debug victory/defeat keys (behind `F12` debug toggle) were moved from `F5`/`F6` to `F7`/`F8` to avoid conflicting with `F5` quicksave.

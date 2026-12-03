@@ -5,11 +5,13 @@
 //! 2. zone enter/exit events (`EnterZone`/`ExitZone`, `FUN_0057fcc0`/`FUN_0057fdb0`);
 //! 3. every 25 ticks: `StartUp.Hourglass(seconds)` and the objects' `Hourglass()`; every 3rd second
 //!    (or when #29 asked for it) `StartUp.CheckVictoryCondition(seconds)` → 1 victory, 2 defeat;
-//! 4. queued `ProcessMessage` calls (scripts' `SendMessage` is deferred to here, see notes).
+//! 4. queued `ProcessMessage` calls (scripts' `SendMessage` is deferred to here, see notes);
+//! 5. world-object requests of the natives ([`WorldOp`]) are applied to `Scene::world`, the AI and
+//!    the action stimuli; scrolls the heroes picked up run their `IsTaken(hero)` first (step 1).
 
-use super::host::{EngineHost, Outcome, UiEvent};
+use super::host::{EngineHost, Outcome, SoundEvent, UiEvent, WorldOp};
 use super::player::{Player, arrive, step_movement};
-use super::world::{AnimMode, World, handle, tag};
+use super::world::{AnimMode, EntityKind, World, handle, tag};
 use crate::anim::{self, AnimTable};
 use crate::gamedata::GameData;
 use crate::scene::Scene;
@@ -232,6 +234,7 @@ impl ScriptRuntime {
         self.host.tick = self.tick;
         self.sync_from_scene(scene);
         self.sync_ai(scene);
+        self.scrolls_taken(scene);
         self.launch_sequences();
         self.player.tick(&mut self.host, scene);
         step_movement(&mut self.host);
@@ -264,8 +267,92 @@ impl ScriptRuntime {
         self.launch_sequences();
         self.auto_close_popup();
         self.delegate_moves(scene);
+        self.apply_world_ops(scene);
+        self.drop_carried_scrolls(scene);
         self.apply(scene);
         self.tick += 1;
+    }
+
+    /// Scrolls a hero picked up this tick (`ScrollEvent::Collected` from `Scene::world.scrolls`):
+    /// runs the scroll class's `IsTaken(hero)` (`FUN_004ba4e0`, pickup sound 0xc0). A non-zero return
+    /// takes the scroll off the map; zero leaves it to be taken again. Scrolls without a script
+    /// class keep the world module's default (Game.exe: nothing happens, the scroll stays).
+    fn scrolls_taken(&mut self, scene: &mut Scene) {
+        for ev in scene.drain_scroll_events() {
+            let crate::world::ScrollEvent::Collected { scroll, hero, .. } = ev;
+            let Some(se) = self.host.world.slot_entity(EntityKind::Scroll, scroll) else { continue };
+            let pos = self.host.world.entities[se].pos;
+            self.host.sound_events.push(SoundEvent::Effect { id: 0xc0, pos: Some(pos) });
+            let Some(ci) = self.entity_class[se] else { continue };
+            let he = self.host.world.entity_of_sprite(hero);
+            let arg = he.map_or(0, |h| handle(tag::ACTOR, h) as i32);
+            let taken = self.call(ci, "IsTaken", &[arg], he).is_some_and(|v| v.as_i32() != 0);
+            scene.world.scrolls.set_taken(scroll, taken, &mut scene.sprites);
+        }
+    }
+
+    /// Apply the natives' world-object requests to the scene.
+    fn apply_world_ops(&mut self, scene: &mut Scene) {
+        for op in std::mem::take(&mut self.host.world_ops) {
+            match op {
+                WorldOp::Patch { patch, active } => {
+                    scene.set_patch_active(patch, active, self.tick);
+                }
+                WorldOp::PatchAnim { patch, active } => {
+                    scene.set_patch_anim_active(patch, active);
+                }
+                WorldOp::PatchFlagC { patch, value } => {
+                    scene.set_patch_flag_c(patch, value);
+                }
+                WorldOp::Door { gate, open } => {
+                    scene.set_gate_open(gate, open);
+                }
+                WorldOp::ScrollStatus { scroll, status } => {
+                    scene.world.scrolls.set_status(scroll, status, &mut scene.sprites);
+                }
+                WorldOp::Noise { pos, radius } => {
+                    // Heard by the AI on the next scene step (`Ai::stimuli`); no source sprite.
+                    scene.actions.stimuli.noises.push((pos, radius, usize::MAX));
+                }
+                WorldOp::Stare { entity, at, ticks } => {
+                    if let Some(s) = self.host.world.entities[entity].sprite {
+                        let mut ai = std::mem::take(&mut scene.ai);
+                        ai.stare_at(scene, s, at, ticks, self.tick);
+                        scene.ai = ai;
+                    }
+                }
+                WorldOp::AlertPath { entity } => {
+                    if let Some(s) = self.host.world.entities[entity].sprite {
+                        let mut ai = std::mem::take(&mut scene.ai);
+                        ai.switch_to_alert_path(scene, s);
+                        scene.ai = ai;
+                    }
+                }
+            }
+        }
+    }
+
+    /// Scrolls carried by NPCs (`AttachScrollToNPC`) are hidden; when the carrier goes down
+    /// (dead / knocked out / tied, or removed) the scroll drops where it stands **[I]**.
+    fn drop_carried_scrolls(&mut self, scene: &mut Scene) {
+        let w = &mut self.host.world;
+        for i in 0..w.entities.len() {
+            let Some(se) = w.entities[i].carried_scroll else { continue };
+            let carrier = &w.entities[i];
+            let down = carrier.hs() || !carrier.present();
+            let pos = carrier.pos;
+            let slot = w.entities[se].slot;
+            w.entities[se].pos = pos;
+            scene.world.scrolls.place(slot, pos, down, &mut scene.sprites);
+            if down {
+                w.entities[i].carried_scroll = None;
+            }
+        }
+    }
+
+    /// Sound requests of the scripts since the last call (for `crate::audio`).
+    pub fn take_sound_events(&mut self) -> Vec<SoundEvent> {
+        std::mem::take(&mut self.host.sound_events)
     }
 
     /// Guard/civilian AI (`crate::ai`): scripts that hold an NPC lock its AI, and NPCs that reached
@@ -320,6 +407,23 @@ impl ScriptRuntime {
             }
         }
         self.host.messages.extend(msgs);
+        // World objects the scene owns: patch on/off (patch doors too), door state, cart positions.
+        let w = &mut self.host.world;
+        for (i, p) in w.patches.iter_mut().enumerate() {
+            if i < scene.world.patches.patches.len() {
+                p.active = scene.is_patch_active(i);
+            }
+        }
+        for (i, g) in w.gates.iter_mut().enumerate() {
+            if i < scene.world.patches.door_enabled.len() {
+                g.activation = scene.is_gate_open(i);
+            }
+        }
+        for e in w.entities.iter_mut().filter(|e| e.kind == EntityKind::Cart) {
+            if let Some(c) = scene.world.carts.carts.get(e.slot) {
+                (e.pos, e.dir) = (c.pos, c.facing);
+            }
+        }
     }
 
     /// Scripted moves of heroes go through the scene's pathfinding (`Scene::order_move`).
@@ -383,8 +487,18 @@ impl ScriptRuntime {
 
     /// Push entity state (visibility, scripted position/facing/animation) into the scene sprites.
     pub fn apply(&self, scene: &mut Scene) {
+        for e in self.host.world.entities.iter().filter(|e| e.kind == EntityKind::Cart) {
+            scene.set_cart_active(e.slot, e.active && !e.removed);
+        }
         for e in &self.host.world.entities {
             let Some(sp) = e.sprite.and_then(|i| scene.sprites.get_mut(i)) else { continue };
+            if e.kind == EntityKind::Patch {
+                // `world::PatchSystem` draws present patches (on/off groups); scripts only hide them.
+                if !e.present() || e.invisible {
+                    sp.hidden = true;
+                }
+                continue;
+            }
             sp.hidden = !e.present() || e.invisible;
             if !e.scripted || e.moving.is_some_and(|m| m.delegated) {
                 continue;
@@ -426,13 +540,30 @@ impl ScriptRuntime {
                 sp.sort_y = y;
             }
         }
-        // Patches: the patch state toggles its animation sprite.
-        for p in &self.host.world.patches {
-            if let Some(sp) = p.entity.and_then(|e| self.host.world.entities[e].sprite).and_then(|i| scene.sprites.get_mut(i))
-                && !p.active
-            {
-                sp.hidden = true;
+        // Present patches: `world::PatchSystem` redraws them (idempotent; restores a re-activated one).
+        for (i, p) in self.host.world.patches.iter().enumerate() {
+            if p.entity.is_some_and(|e| {
+                let e = &self.host.world.entities[e];
+                e.present() && !e.invisible
+            }) {
+                scene.set_patch_anim_active(i, p.anim_active);
             }
         }
+    }
+
+    pub fn serialize_private_state(&self, w: &mut crate::save::codec::BinWriter) {
+        w.vec(&self.occupancy, |w, set| w.btree_set(set, |w, &v| w.usize(v)));
+        w.opt(self.popup_shown.as_ref(), |w, &(a, b)| {
+            w.u64(a);
+            w.u64(b);
+        });
+        w.bool(self.started);
+    }
+
+    pub fn restore_private_state(&mut self, r: &mut crate::save::codec::BinReader<'_>) -> anyhow::Result<()> {
+        self.occupancy = r.vec(|r| r.btree_set(|r| r.usize()))?;
+        self.popup_shown = r.opt(|r| Ok((r.u64()?, r.u64()?)))?;
+        self.started = r.bool()?;
+        Ok(())
     }
 }

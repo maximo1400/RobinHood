@@ -93,7 +93,7 @@ object: char name[32]; u16 group_count; u16 max_w; u16 max_h; u32 anchor_x; u32 
 ## Engine (Rust + SDL3) — `engine/`
 - `rhviewer` (round 2, 2026-12-03): loads any mission (`rhviewer --list`), picks the backdrop by the lighting mask, draws placed map sprites and all actors (heroes, extra PCs, civilians, soldiers, targets) animated and depth-sorted, with an F1 debug overlay. Headless `--screenshot`. 14 tests pass; build and clippy are warning-free. Details: `engine/README.md`.
 - Parsers in `engine/src/formats/` (SDL-free): backdrop (bzip2/zlib), sprite bank (both encodings, mmap + lazy decode), .rhs, .rhp/.rhm chunks incl. BOYZ actors, profile.cpf.
-- Gaps: see the Round 6 section (campaign map, save games, world-object natives not yet wired to scripts).
+- Gaps: campaign map / Sherwood HQ (36 natives still stubbed, mostly HQ/team), body searching (steal missions), LOUD source control from scripts, keyset2 remapping.
 
 ## Script VM (Rust) — `rhvm/` (round 3, agy)
 - Standalone crate, no SDL: `.scb` loader (39/39 byte-exact, 1,448 classes, 208,679 quads), all 48 opcodes, `NativeHost` trait with the 265-entry table generated from `notes/natives.json`, `TraceHost`, `BeginSequence`/`Record*` sequences as data. `rhvm-trace [--sequences] MISSION.scb`. 8 tests pass (incl. startup of all 39 missions), clippy clean. Details: `rhvm/README.md`.
@@ -128,3 +128,9 @@ object: char name[32]; u16 group_count; u16 max_w; u16 max_h; u32 anchor_x; u32 
 - **Cinematics & barks (R6-V, agy)** `engine/src/video/`, `audio/barks.rs` → `notes/video.md`, `notes/barks.md`: Intro/Outro.vid = Bink 1, 640×320, 25 fps, played via ffmpeg pipes with A/V sync, skippable; `actor*.dat` = NEUF bark tables (34/34 exact) → 1,362 exclamation WAVs.
 - **World objects (R6-W, agy)** `engine/src/world/` → `notes/world-objects.md`: SKRO scrolls (drawn, collectable, text via their script's IsTaken handler), TING carts move along RAIL (opcode 0x81 = speed) carrying their sight obstacles, BUSH/NLIP queries + overlay, TUPO/POUF patch and gate toggling incl. nav door links. Script natives for these (#4/#5/#11/#12/#67/#68/#72/#73/#144–146/#182–194/#233/#244/#254/#263) still to wire in `script/host.rs`.
 - 93 engine tests + 8 rhvm, clippy clean. Not yet played interactively in a real window.
+
+## Round 7 (2026-12-03) — scripts complete, persistence
+- **Natives (R7-X, Claude)** → `notes/script-runtime.md`: 229/265 real (was 202). World-object natives queue `WorldOp`s applied to the scene each tick; scroll pickup runs `IsTaken(hero)` (non-zero return removes it, 0x4ba4e0); cart natives take a cart index (0x5783b0); MakeNoise radius 400/500. Fixed GetAttitude (#128) and NPC money (property 1, from mission `wealth`), which made Tac04–06/17–19 and Emb02/07/08 win at 0 s. #218 order (chief, subordinate) confirmed correct; #229 on non-humans is a no-op error as in the original. 36 stubs left: Sherwood HQ/team (165–171, 174, 199, 200, 257, 258, 241/242), two one-off UI effects (17, 262), 20 never called. `all_missions_full_systems`: every mission runs 3 min with all systems, no VM errors.
+- **Persistence (R7-Y, agy)** `engine/src/save/` → `notes/save-format.md`: settings (`~/.config/robinhood-rs/settings.toml`), campaign (`~/.local/share/robinhood-rs/campaign.toml`, Continue/New game), full mission saves (quicksave + 8 slots, F5/F9; `RHSAV` header + CRC32 zlib payload). Save → load → continue is bit-exact vs. not saving on 4 missions. Debug victory/defeat moved to F7/F8.
+- Lead: script sound effects (scroll taken, patch on/off) now play through the mixer.
+- 100 engine tests, clippy clean.

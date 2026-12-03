@@ -135,6 +135,27 @@ pub struct Entity {
     pub character_available: bool,
     /// Scripted straight-line move in progress (sequence `Record*Move*`).
     pub moving: Option<Movement>,
+    /// Index inside its own kind: scroll `i` of `Scene::world.scrolls`, cart `i` of
+    /// `Scene::world.carts` (the `engine+0x497c` index of `Record*MobileElement`), ZORG bonus `i`.
+    pub slot: usize,
+    /// ZORG bonus `kind` (object subtype at +0xb0 that `GetSpecialItem` #215 matches) **[I]**.
+    pub subtype: u16,
+    /// Profile class code of soldiers (`SDRD` rider, `SDSW` swordsman, ...).
+    pub class_code: Option<String>,
+    /// Character file / label of the drawing sprite (PC type of `GetPCType` #256).
+    pub profile: Option<String>,
+    /// Money the NPC carries (actor+0x4f0, taken by `ConfiscateMoney` #229).
+    pub money: i32,
+    /// Scroll (entity index) attached by `AttachScrollToNPC` (#233); dropped when the NPC goes down.
+    pub carried_scroll: Option<usize>,
+    /// Remark ids an NPC may not shout (`ForbidNPCRemark` #264, < 120).
+    pub forbidden_remarks: Vec<i32>,
+    /// `DeclareAsCombatTrainer` (#214): soldier +0xa39 / +0x496.
+    pub combat_trainer: bool,
+    /// `TransformHandleTargetToTakeTarget` (#247) toggled target+0x168 bits 0x404.
+    pub take_target: bool,
+    /// Allied soldier (BORG `ally`, merry men): not hostile to the heroes.
+    pub ally: bool,
 }
 
 /// What happens when a scripted move arrives.
@@ -197,6 +218,16 @@ impl Entity {
             subordinates: Vec::new(),
             character_available: true,
             moving: None,
+            slot: 0,
+            subtype: 0,
+            class_code: None,
+            profile: None,
+            money: 0,
+            carried_scroll: None,
+            forbidden_remarks: Vec::new(),
+            combat_trainer: false,
+            take_target: false,
+            ally: false,
         }
     }
 
@@ -247,10 +278,18 @@ impl Location {
     }
 }
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone)]
 pub struct Gate {
+    /// Gate flags +0x8c, +0x8d, +0x8e, +0x8f (#182..#189).
     pub flags: [bool; 4],
+    /// `SetDoorActivation` (#191, door+0x34): the door can be used (passable in the nav mesh) **[I]**.
     pub activation: bool,
+}
+
+impl Default for Gate {
+    fn default() -> Gate {
+        Gate { flags: [false; 4], activation: true }
+    }
 }
 
 #[derive(Debug, Clone, Default)]
@@ -308,7 +347,13 @@ impl World {
             let e = &p.element;
             let mut en = Entity::new(EntityKind::Patch, (e.x as i32, e.y as i32));
             en.sprite = bind(SpriteKind::Patch, (e.x as i32, e.y as i32), Some(&e.object));
-            patches.push(PatchState { active: true, anim_active: true, flag_c: false, entity: Some(entities.len()) });
+            // Initial state = TUPO/POUF flags[0] (as `world::PatchSystem`).
+            patches.push(PatchState {
+                active: p.flags[0] != 0,
+                anim_active: true,
+                flag_c: false,
+                entity: Some(entities.len()),
+            });
             entities.push(en);
         }
         // BOYZ sub-chunks in file order. `scene.actors` holds SCOT, TOTO, OILE, BORG, BOOM.
@@ -328,22 +373,36 @@ impl World {
                 en.layer = a.layer;
                 en.name = a.script.clone();
                 en.path = a.path;
+                en.class_code = a.class_code.clone();
+                en.ally = a.ally;
+                en.money = a.wealth as i32;
+                en.profile = a.rhs.clone();
                 en.sprite = bind(sk, pos, None);
                 entities.push(en);
             }
         }
-        for b in &m.bonuses {
+        for (k, b) in m.bonuses.iter().enumerate() {
             let mut en = Entity::new(EntityKind::Bonus, (b.x as i32, b.y as i32));
             en.dir = (b.dir & 15) as u8;
             en.layer = b.layer;
+            en.slot = k;
+            en.subtype = b.kind;
             entities.push(en);
         }
         if let Some(c) = m.raw.iter().find(|c| c.tag == "SKRO") {
-            entities.extend(parse_scrolls(&c.data));
+            entities.extend(parse_scrolls(&c.data).into_iter().enumerate().map(|(k, mut e)| {
+                e.slot = k;
+                e
+            }));
         }
         if let Some(c) = m.raw.iter().find(|c| c.tag == "TING") {
-            let n = Reader::new(&c.data).u16().unwrap_or(0);
-            entities.extend((0..n).map(|_| Entity::new(EntityKind::Cart, (0, 0))));
+            let n = Reader::new(&c.data).u16().unwrap_or(0) as usize;
+            entities.extend((0..n).map(|k| {
+                let pos = scene.world.carts.carts.get(k).map_or((0, 0), |c| (c.pos.0 as i32, c.pos.1 as i32));
+                let mut e = Entity::new(EntityKind::Cart, pos);
+                e.slot = k;
+                e
+            }));
         }
         let mut pcs = Vec::new();
         for h in &m.heroes {
@@ -354,6 +413,7 @@ impl World {
             en.name = h.name.clone();
             en.blipped = false;
             en.sprite = bind(SpriteKind::Hero, pos, None);
+            en.profile = en.sprite.map(|s| scene.sprites[s].label.clone());
             pcs.push(entities.len());
             entities.push(en);
         }
@@ -408,6 +468,16 @@ impl World {
     pub fn temp_location(&mut self, p: (f32, f32)) -> u32 {
         self.temps.push(p);
         handle(tag::TEMP_LOCATION, self.temps.len() - 1)
+    }
+
+    /// Entity index of scroll `slot` / cart `slot` (`kind` = Scroll or Cart).
+    pub fn slot_entity(&self, kind: EntityKind, slot: usize) -> Option<usize> {
+        self.entities.iter().position(|e| e.kind == kind && e.slot == slot)
+    }
+
+    /// Entity index drawn by scene sprite `sprite`.
+    pub fn entity_of_sprite(&self, sprite: usize) -> Option<usize> {
+        self.entities.iter().position(|e| e.sprite == Some(sprite))
     }
 
     /// Entity index whose script name is `name`.
