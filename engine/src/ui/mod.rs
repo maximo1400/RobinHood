@@ -1,0 +1,173 @@
+//! In-game HUD and menus (Workstream R).
+//!
+//! Public entry points for the main game loop:
+//! - [`Hud::new`], [`Hud::draw`], [`Hud::handle_event`] — leafy frame, hero portrait bar with
+//!   selection & health bars, clickable `.min` minimap, objectives display, and context cursors.
+//! - [`Menu::new`], [`Menu::draw`], [`Menu::handle_event`] — Main, Pause, Options, and
+//!   39-mission Mission-Select screens using `DEFAULT.RES` widgets, `TEXT 0xF443B`, `.red` titles,
+//!   and `menu.fxg` sound effects.
+//! - [`UiTextures`] — shared SDL3 texture cache for `DEFAULT.RES` UI sprites and `Image565` bitmaps.
+
+pub mod assets;
+pub mod hud;
+pub mod menu;
+
+pub use assets::{UiTextures, WidgetState};
+pub use hud::{CursorKind, Hud, HudHero, HudObjective, find_minimap_path, hero_portrait_spec};
+pub use menu::{Difficulty, Menu, MenuScreen, MenuSettings, MissionEntry, discover_missions};
+
+/// Semantic actions emitted by [`Hud::handle_event`] and [`Menu::handle_event`].
+#[derive(Debug, Clone, PartialEq)]
+pub enum UiAction {
+    /// Center the camera on world coordinates `(x, y)` (e.g. from clicking/dragging the minimap).
+    MoveCamera(f32, f32),
+    /// Adjust camera zoom by `delta` (`ZoomIn` / `ZoomOut`).
+    ZoomDelta(f32),
+    /// Select hero sprite index `sprite_idx`.
+    SelectHero(usize),
+    /// Select every living hero in the mission.
+    SelectAllHeroes,
+    /// Toggle crouched posture (`true` = crouch, `false` = stand).
+    SetCrouch(bool),
+    /// Toggle display of the enemy field-of-vision cones.
+    ToggleEnemyFov,
+    /// Toggle visibility of the minimap panel.
+    ToggleMinimap,
+    /// Toggle visibility of the objectives panel.
+    ToggleObjectives,
+    /// Trigger Robin Hood's horn signal (`BTTN 0x17`).
+    SoundHorn,
+    /// Open the in-game pause menu (`BTN_MENU` or `Escape`).
+    OpenPauseMenu,
+    /// Resume gameplay from the pause menu.
+    ResumeGame,
+    /// Start a mission by `.rhm` stem (e.g. `"H01_Lin_VL"`).
+    StartMission(String),
+    /// Restart the current mission from the pause menu.
+    RestartMission,
+    /// Request saving or loading (not yet implemented in core engine).
+    SaveGame,
+    LoadGame,
+    /// Apply updated audio/graphics/difficulty settings from [`MenuScreen::Options`].
+    UpdateSettings(MenuSettings),
+    /// Leave the active mission and return to [`MenuScreen::Main`].
+    QuitToMainMenu,
+    /// Exit the application.
+    QuitGame,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::gamedata::test_game_data;
+    use crate::render::Camera;
+    use crate::scene::Scene;
+    use crate::text::{TextRenderer, TextSystem};
+    use sdl3::event::Event;
+    use sdl3::mouse::{MouseButton, MouseState};
+    use sdl3::pixels::PixelFormat;
+    use sdl3::render::Canvas;
+    use sdl3::surface::Surface;
+
+    #[test]
+    fn hud_portraits_minimap_and_click_routing() {
+        let Some(gd) = test_game_data() else { return };
+        let sys = TextSystem::load(&gd).unwrap();
+        let scene = Scene::load(&gd, "H01_Lin_VL").unwrap();
+        let mut hud = Hud::new(&gd, &sys, &scene).unwrap();
+        hud.set_view_size(1280, 720);
+
+        assert!(!hud.heroes.is_empty(), "expected heroes in H01_Lin_VL");
+        assert!(hud.minimap.is_some(), "expected .min minimap for H01_Lin_VL");
+        assert!(!hud.objectives.is_empty(), "expected briefing objectives");
+
+        let mm = hud.minimap_rect();
+        assert!(mm.w > 100 && mm.h > 100);
+        let cx = (mm.x + mm.w / 2) as f32;
+        let cy = (mm.y + mm.h / 2) as f32;
+        assert!(hud.hits_ui(cx, cy));
+
+        let ev = Event::MouseButtonDown {
+            timestamp: 0,
+            window_id: 0,
+            which: 0,
+            mouse_btn: MouseButton::Left,
+            clicks: 1,
+            x: cx,
+            y: cy,
+        };
+        let act = hud.handle_event(&ev, &sys);
+        match act {
+            Some(UiAction::MoveCamera(wx, wy)) => {
+                assert!((wx - hud.map_size.0 as f32 * 0.5).abs() < 40.0);
+                assert!((wy - hud.map_size.1 as f32 * 0.5).abs() < 40.0);
+            }
+            other => panic!("expected MoveCamera, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn menu_discovers_all_missions_and_transitions() {
+        let Some(gd) = test_game_data() else { return };
+        let sys = TextSystem::load(&gd).unwrap();
+        let mut menu = Menu::new(&gd, &sys).unwrap();
+        menu.set_view_size(1024, 768);
+
+        assert_eq!(menu.missions.len(), 39, "expected 39 .rhm missions in DATA/Levels/");
+        assert!(menu.start_backdrop.is_some(), "expected Start.sxt backdrop");
+
+        // Selecting MissionSelect & clicking "Play this mission" emits StartMission
+        menu.open(MenuScreen::MissionSelect);
+        assert_eq!(menu.screen, MenuScreen::MissionSelect);
+        let down = Event::MouseButtonDown {
+            timestamp: 0,
+            window_id: 0,
+            which: 0,
+            mouse_btn: MouseButton::Left,
+            clicks: 1,
+            x: 550.0,
+            y: 675.0,
+        };
+        let up = Event::MouseButtonUp {
+            timestamp: 1,
+            window_id: 0,
+            which: 0,
+            mouse_btn: MouseButton::Left,
+            clicks: 1,
+            x: 550.0,
+            y: 675.0,
+        };
+        assert!(menu.handle_event(&down, &sys, None).is_none());
+        let act = menu.handle_event(&up, &sys, None);
+        assert!(matches!(act, Some(UiAction::StartMission(_))), "got {act:?}");
+    }
+
+    #[test]
+    fn headless_hud_and_menu_draw_smoke() {
+        let Some(gd) = test_game_data() else { return };
+        let sys = TextSystem::load(&gd).unwrap();
+        let scene = Scene::load(&gd, "H01_Lin_VL").unwrap();
+        let mut hud = Hud::new(&gd, &sys, &scene).unwrap();
+        hud.set_cursor(CursorKind::Attack);
+        let mut menu = Menu::new(&gd, &sys).unwrap();
+
+        let surf = Surface::new(1024, 768, PixelFormat::ABGR8888).unwrap();
+        let mut canvas = Canvas::from_surface(surf).unwrap();
+        let tc = canvas.texture_creator();
+        let mut tex = UiTextures::new(&tc);
+        let mut tr = TextRenderer::new(&tc);
+        let cam = Camera::centered_on((scene.backdrop.width as f32 / 2.0, scene.backdrop.height as f32 / 2.0), (1024, 768), 1.0);
+
+        hud.draw(&mut canvas, &mut tex, &mut tr, &sys, &cam, 0).unwrap();
+        for screen in [
+            MenuScreen::Main,
+            MenuScreen::Pause,
+            MenuScreen::Options,
+            MenuScreen::MissionSelect,
+        ] {
+            menu.open(screen);
+            menu.draw(&mut canvas, &mut tex, &mut tr, &sys, 0).unwrap();
+        }
+        let _ = MouseState::from_sdl_state(0);
+    }
+}

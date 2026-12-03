@@ -67,8 +67,8 @@ climbing (19, 21, 24). That posture reading is **[inf]**: the values match the v
 GetPosture codes (0, 2, 4..16, 666) are a different encoding.
 Ladder actions 0x12a and 0x12b play anims 0x14 and 0x15 in mode 2. Actions 0x128 and 0x129 play 0x23 and 0x26.
 
-The 39 names in `notes/anim_table.json` carry a confidence: binary, data or visual. The other 231 ids only have
-their per-character availability and timing. Which characters have which ids splits as follows:
+The 108 names in `notes/anim_table.json` carry a confidence: binary, data, visual or inferred (round 5 added 74,
+see `notes/actions.md`). The other 162 ids only have their per-character availability and timing. Which characters have which ids splits as follows:
 - 0–12, 34–41, 44, 45, 47–51, 127, 215, 268–270: nearly all humans.
 - 13–18, 42, 43, 46, 81–84, 126, 134–139, 248: the 10 PC heroes.
 - 19–24: climbers (RobinHood, RobinTown, Stuteley, WillScarlet, MerryManB).
@@ -162,8 +162,36 @@ The group `point` is read into a float pair (facing vector / hot spot, not used 
   `placements()` re-sorts walkers by their current feet.
   Screenshots: `extracted/round3/anim_*.png` (`anim_S01_patrol_strip.png` = 4 moments, 0.6 s apart).
 
+## Round 5 (workstream Q): action and reaction anims
+Full addresses in `notes/actions.md`.
+
+| ids | meaning | confidence |
+|---|---|---|
+| 13 / 14 / 16 / 18 | crouch down / crouched idle / sneak walk / stand up | binary+visual |
+| 40, 41 | standing hit (alive) / standing hit, killed (`FUN_004748f0`) | binary+visual |
+| 42, 43, 46 | lying or other posture: hit / killed / knocked down | binary |
+| 44, 49 | knocked down (KO), get up (`FUN_00474ad0`, `FUN_00483d90`) | binary+visual |
+| 104, 105, 107, 110 | crouched: hit / killed / knocked down / get up | binary |
+| 111, 112, 114, 117 | bow stance: hit / killed / knocked down / get up | binary |
+| 85, 86, 93, 94 | bow draw / put away / shoot / shoot crouched (arrow at the key frame) | binary+visual |
+| 87–92 | bow aim and hold | inferred |
+| 95 | flying arrow (`ACCESSORIES_Arrow.rhs`, 16 dirs × 9 pitch frames) | binary+visual |
+| 101, 102 | take a body / leave it (`RecordTakeCorpse`/`RecordLeaveCorpse`) | binary+visual |
+| 118, 119, 178 | body lifted / on the shoulder / put down to lying (played by the carried one) | visual |
+| 120, 121, 179 | body shoulder → hanging upright, hanging, back (purpose unknown) | visual |
+| 122, 282 | search a body (takes the purse) | binary |
+| 123 | punch / knock out (KO 150 with item 3, else 80) | binary+visual |
+| 126, 248 | pick up an item standing / crouched | binary |
+| 134–137 | hide in a bush (136 = in the bush) | inferred |
+| 138, 139 | fist blow / staff blow (post 149 / 148 to the target) | binary |
+| 59–66, 67–75 | sword attacks (0x27 damage) / parries | binary / inferred |
+| 25–33 | jump / vault sequence | inferred |
+
+Little John lacks 118/119/178, so he cannot be carried. The earlier guess that 118 is "carried_body" from the
+carrier's side was wrong: these are the victim's frames, drawn at the carrier's feet.
+
 ## Open questions
-- Names of the remaining 231 anim ids. `FUN_00475bd0`'s 0x11e-entry jump table (0x4787f4) and the AI state machine
+- Names of the remaining 162 anim ids. `FUN_00475bd0`'s 0x11e-entry jump table (0x4787f4) and the AI state machine
   (RHartificialintelligence) would give the rest. Use `rhanim.py sheet` to look at the frames.
 - Real patrol behaviour (pauses at waypoints, waypoint scripts, `path2`) and walk vs run choice per soldier.
 - Skill ids behind the SCOT flag bits (profile.cpf PC numeric fields).

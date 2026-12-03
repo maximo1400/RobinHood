@@ -159,6 +159,10 @@ pub struct Scene {
     pub warnings: Vec<String>,
     /// Walk areas, pathfinder graph, doors and lifts (`None` if the graph could not be built).
     pub nav: Option<NavMesh>,
+    /// Guard and civilian AI (`crate::ai`): drives the NPC movers, see `Ai::step`.
+    pub ai: crate::ai::Ai,
+    /// Hero actions, NPC health / knocked-out / dead states, arrows (`crate::actions`).
+    pub actions: crate::actions::Actions,
 }
 
 impl Scene {
@@ -305,12 +309,21 @@ impl Scene {
         }
         // Stable sort: equal keys keep data order.
         sprites.sort_by_key(|s| s.sort_y);
-        Ok(Scene { mission_name: stem.to_string(), mission, level, backdrop, backdrop_path, sprites, actors, warnings, nav })
+        let ai = crate::ai::Ai::default();
+        let mut scene = Scene { mission_name: stem.to_string(), mission, level, backdrop, backdrop_path, sprites, actors, warnings, nav, ai, actions: Default::default() };
+        // NPCs get movers and RAIL patrols (`crate::ai`).
+        let rhm = gd.read(&["DATA", "Levels", &format!("{stem}.rhm")]).unwrap_or_default();
+        scene.ai = crate::ai::Ai::attach(&mut scene, &rhm);
+        // Combat stats, hero slots and the arrow sprite pool (`crate::actions`).
+        crate::actions::attach(&mut scene, gd);
+        Ok(scene)
     }
 
     /// Indices of the player characters that take orders.
     pub fn heroes(&self) -> Vec<usize> {
-        (0..self.sprites.len()).filter(|&i| self.sprites[i].motion.is_some() && !self.sprites[i].hidden).collect()
+        (0..self.sprites.len())
+            .filter(|&i| self.sprites[i].kind == SpriteKind::Hero && self.sprites[i].motion.is_some() && !self.sprites[i].hidden)
+            .collect()
     }
 
     /// Hero whose body covers map point `p` at `tick` (frontmost first), for click selection.
@@ -372,6 +385,10 @@ impl Scene {
 
     /// Advance ordered movement by one 40 ms tick (`tick` = the clock after this step).
     pub fn step(&mut self, tick: u64) {
+        // NPC AI first: it sets the paths the movers below follow.
+        let mut ai = std::mem::take(&mut self.ai);
+        ai.step(self, tick);
+        self.ai = ai;
         for s in &mut self.sprites {
             let Some(m) = s.motion.as_deref_mut() else { continue };
             if !m.is_moving() {
@@ -384,6 +401,8 @@ impl Scene {
             m.step(obj, &table);
             sync_motion(s);
         }
+        // Hero actions, arrows, knocked-out timers (`crate::actions`).
+        self.step_actions(tick);
     }
 }
 
@@ -578,20 +597,27 @@ mod tests {
         let s = Scene::load(&gd, "H09_Not_VL").unwrap();
         assert!(s.sprites.iter().any(|x| x.kind == SpriteKind::Hero && x.label.starts_with("LadyMarian")));
 
-        // Patrols walk their path in animation 6 at 4 px/tick (100 px/s) and turn with it.
-        let walkers: Vec<&Sprite> = s.sprites.iter().filter(|x| x.walk.is_some()).collect();
+        // Patrols (`crate::ai`): NPCs on RAIL paths walk them with movers in animation 6.
+        let mut s = s;
+        let walkers: Vec<usize> = s.ai.npcs.iter().filter(|n| n.path.is_some()).map(|n| n.sprite).collect();
         assert!(walkers.len() >= 20, "{}", walkers.len());
-        for w in walkers {
-            assert_eq!(w.anim, anim::ids::WALK);
-            let a = w.walk_state(0).unwrap();
-            let b = w.walk_state(25).unwrap();
-            let moved = (((a.pos.0 - b.pos.0).pow(2) + (a.pos.1 - b.pos.1).pow(2)) as f32).sqrt();
-            assert!(moved <= 101.0, "{} moved {moved}", w.label);
-            let dirs: std::collections::HashSet<u8> = (0..2000).step_by(10).map(|t| w.walk_state(t).unwrap().dir).collect();
-            assert!(dirs.len() >= 2, "{} never turns", w.label);
-            assert!(w.placement_at(7).is_some());
-            assert_eq!(w.object().groups[w.walk_state(13).unwrap().group].anim_id, anim::ids::WALK);
+        let before: Vec<(i32, i32)> = walkers.iter().map(|&i| s.sprites[i].pos).collect();
+        for t in 1..=25 {
+            s.step(t);
         }
+        let mut walking = 0;
+        for (&i, b) in walkers.iter().zip(&before) {
+            let w = &s.sprites[i];
+            assert!(w.walk.is_none() && w.motion.is_some(), "{}", w.label);
+            let moved = (((w.pos.0 - b.0).pow(2) + (w.pos.1 - b.1).pow(2)) as f32).sqrt();
+            assert!(moved <= 260.0, "{} moved {moved}", w.label);
+            if w.motion.as_ref().unwrap().is_moving() {
+                walking += 1;
+                assert!(w.anim == anim::ids::WALK || w.anim == anim::ids::RUN, "{} anim {}", w.label, w.anim);
+                assert!(w.placement_at(26).is_some());
+            }
+        }
+        assert!(walking >= 10, "{walking}");
         // Draw order stays sorted by the current feet.
         let ys: Vec<i32> = s.placements(300).map(|(sp, _)| sp.sort_y_at(300)).collect();
         assert!(ys.windows(2).all(|w| w[0] <= w[1]));
@@ -600,7 +626,7 @@ mod tests {
     /// Simulate until every hero stops (or `max` ticks); returns the ticks used.
     fn run_until_idle(s: &mut Scene, start: u64, max: u64) -> u64 {
         let mut t = start;
-        while t < start + max && s.sprites.iter().any(|x| x.motion.as_ref().is_some_and(|m| m.is_moving())) {
+        while t < start + max && s.sprites.iter().any(|x| x.kind == SpriteKind::Hero && x.motion.as_ref().is_some_and(|m| m.is_moving())) {
             t += 1;
             s.step(t);
         }

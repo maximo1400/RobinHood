@@ -41,6 +41,8 @@ pub struct Mover {
     pub anim_start: u64,
     /// Ticks simulated.
     pub ticks: u64,
+    /// Crouched: moves sneak-walking (16) and idles crouched (14); a run order gets up (`crate::actions`).
+    pub crouched: bool,
 }
 
 impl Mover {
@@ -59,6 +61,7 @@ impl Mover {
             frame_tick: u16::MAX,
             anim_start: 0,
             ticks: 0,
+            crouched: false,
         }
     }
 
@@ -92,7 +95,17 @@ impl Mover {
             self.next = 0;
             return false;
         }
-        let anim = if running && table.has(ids::RUN) { ids::RUN } else { ids::WALK };
+        if running {
+            self.crouched = false;
+        }
+        let sneak = crate::actions::ids::CROUCH_WALK;
+        let anim = if running && table.has(ids::RUN) {
+            ids::RUN
+        } else if self.crouched && table.has(sneak) {
+            sneak
+        } else {
+            ids::WALK
+        };
         self.running = anim == ids::RUN;
         if anim != self.anim || self.frame_tick == u16::MAX {
             self.set_anim(anim, obj, table);
@@ -116,7 +129,12 @@ impl Mover {
     }
 
     fn go_idle(&mut self, obj: &RhsObject, table: &AnimTable) {
-        let idle = [ids::IDLE_REST, ids::STAND].into_iter().find(|&a| table.has(a)).unwrap_or(self.anim);
+        let crouch_idle = crate::actions::ids::CROUCH_IDLE;
+        let idle = if self.crouched && table.has(crouch_idle) {
+            crouch_idle
+        } else {
+            [ids::IDLE_REST, ids::STAND].into_iter().find(|&a| table.has(a)).unwrap_or(self.anim)
+        };
         self.set_anim(idle, obj, table);
     }
 

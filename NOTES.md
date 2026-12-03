@@ -115,3 +115,9 @@ object: char name[32]; u16 group_count; u16 max_w; u16 max_h; u32 anchor_x; u32 
 - **Text & UI (R4-N, agy)** `engine/src/text/`, `formats/{sres,bfn,red}.rs`: SRES, fonts, briefings, popups with scroll + portrait, cursors, HUD frames → `notes/text-ui.md`. Script popup ids are `.red` hint indices (H01 popup 0 = the "Young Robin of Locksley…" intro), visually confirmed.
 - **Audio (R4-O, agy)** `engine/src/audio/`, `formats/{fxg,loud}.rs`: decodes all 2,088 sound files (Ogg + WAV PCM/ADPCM), pure-Rust mixer on SDL3, LOUD ambients, music → `notes/audio.md`.
 - Integration (lead): the viewer draws script popups with the original scroll/font and plays level ambients + music. 48 engine tests, clippy clean.
+
+## Round 5 (2026-12-03) — gameplay systems
+- **Guard/civilian AI (R5-P, Claude)** `engine/src/ai/` → `notes/ai.md`: RAIL waypoint programs (17 commands, `FUN_00410010`), ping-pong paths, ReachPoint scripts; sight cone 0.5 rad / 400 px (300 fog/night), suspicion 100 notice / 1000 detect, walking ×3 / running ×20; footstep hearing by ground material; states normal → suspicious → seeking → attacking, squad help. Chase/search after detection is a stand-in.
+- **Hero actions (R5-Q, Claude)** `engine/src/actions/` → `notes/actions.md`: actions = anim ids fired at the key frame; punch 123 (150 KO with item 3 = Little John, 80 others), KO 300 ticks, bow 85 → 93 → 86, carry 101/102 + 118/119/178; 74 more anim ids named (162 left). Keys C/S crouch, G/H/J arm actions, right-click context (inferred).
+- **HUD & menus (R5-R, agy)** `engine/src/ui/` → `notes/hud-menus.md`: frame, portrait bar with health, minimap, objectives, context cursors; main/pause/options/mission-select menus (`rhui` renders them). Layout coordinates inferred. **Not yet wired into the viewer's main loop.**
+- 70 engine tests (run with `--test-threads=4`; a full-parallel run can run out of memory), clippy clean.

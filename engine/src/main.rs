@@ -37,13 +37,15 @@ usage: rhviewer MISSION [options]
                           the screenshot shows it --time seconds later with its path
   --run                   with --order: run instead of walk
   --hero N                with --order: which hero (index among the heroes, default 0)
-  --graph                 draw the pathfinder corner graph (also key G)
+  --graph                 draw the pathfinder corner graph (also key Shift+G)
 
 Window keys: arrows scroll (Shift = faster), right/middle mouse drag pans, wheel or +/- zoom,
-0 resets zoom, Enter closes a script popup, F1 debug overlay, G pathfinder graph, L hero labels, O occlusion outlines, M wall masks, N night/fog tint, Space pause animation, Esc quit.
+0 resets zoom, Enter closes a script popup, F1 debug overlay, Shift+G pathfinder graph, L hero labels, O occlusion outlines, M wall masks, N night/fog tint, Space pause animation, Esc quit.
 Heroes (keyset1): left click selects a hero (Shift adds), left drag selects by box, 1-5 select a hero,
 Q selects all, D unselects all; left click on the ground walks there, double click runs, right click
-stops the selected heroes.";
+stops the selected heroes. Actions: C crouch (sneak), S get up; right click on an enemy knocks him
+out, on a body picks it up (Shift: ties it up), on the ground puts a carried body down; G/H/J arm
+action 1..3 (Robin's bow, Little John's knock-out), then left click a character.";
 
 struct Args {
     mission: Option<String>,
@@ -299,6 +301,8 @@ fn run_window(args: &Args, gd: &Gd, scene: &mut Scene, mut script: Option<Script
     let mut dragging = false;
     let mut title_tick = u64::MAX;
     let mut sel = Selection::default();
+    // Order armed by G/H/J (keyset1 Action 1..3), carried out on the next left click on a character.
+    let mut armed: Option<rhviewer::actions::Order> = None;
     let keyboard = sdl.keyboard();
     let mut clicks = ClickTracker::default();
     let mut sim_tick = (anim_time / TICK_SECONDS) as u64;
@@ -326,6 +330,32 @@ fn run_window(args: &Args, gd: &Gd, scene: &mut Scene, mut script: Option<Script
                             if let Some(&h) = hero_key(sc).and_then(|i| heroes.get(i)) {
                                 sel.pick(h, add);
                             }
+                        }
+                    }
+                }
+                // Keyset1: DIK 0x2e (C) crouch down, 0x1f (S) get up, 0x22/0x23/0x24 (G/H/J) action 1..3.
+                // Shift+G keeps the pathfinder-graph toggle.
+                Event::KeyDown { scancode: Some(sc), repeat: false, keymod, .. }
+                    if matches!(sc, Scancode::C | Scancode::S | Scancode::H | Scancode::J)
+                        || (sc == Scancode::G
+                            && !keymod.intersects(sdl3::keyboard::Mod::LSHIFTMOD | sdl3::keyboard::Mod::RSHIFTMOD)) =>
+                {
+                    if matches!(sc, Scancode::C | Scancode::S) {
+                        for &h in &sel.heroes {
+                            if let Err(e) = scene.order_crouch(h, sc == Scancode::C) {
+                                eprintln!("{}: {e}", scene.sprites[h].label);
+                            }
+                        }
+                    } else {
+                        let slot = match sc {
+                            Scancode::G => 0,
+                            Scancode::H => 1,
+                            _ => 2,
+                        };
+                        armed = sel.heroes.first().and_then(|&h| scene.slot_order(h, slot));
+                        match armed {
+                            Some(o) => eprintln!("action {}: {o:?} — click a character", slot + 1),
+                            None => eprintln!("action {} is not implemented for this hero", slot + 1),
                         }
                     }
                 }
@@ -380,6 +410,11 @@ fn run_window(args: &Args, gd: &Gd, scene: &mut Scene, mut script: Option<Script
                                 sel.heroes.push(i);
                             }
                         }
+                    } else if let (Some(order), Some(&h), Some(v)) = (armed, sel.heroes.first(), scene.npc_at(to_map(x, y), tick)) {
+                        armed = None;
+                        if let Err(e) = scene.order_action(h, order, v) {
+                            eprintln!("{order:?}: {e}");
+                        }
                     } else if let Some(h) = scene.hero_at(to_map(x, y), tick) {
                         sel.pick(h, add);
                     } else if !sel.heroes.is_empty() {
@@ -395,10 +430,30 @@ fn run_window(args: &Args, gd: &Gd, scene: &mut Scene, mut script: Option<Script
                 }
                 Event::MouseButtonUp { mouse_btn: MouseButton::Right | MouseButton::Middle, x, y, .. } => {
                     dragging = false;
-                    // A right click without dragging stops the selected heroes **[inf: cancel order]**.
+                    // A right click without dragging: context action on the character under the cursor
+                    // (punch / pick up a body; Shift: tie up), else put a carried body down, else stop
+                    // **[inf: mapping of the original cursor modes]**.
                     if sel.pan_from.take().is_some_and(|(px, py)| (px - x).abs() <= 4.0 && (py - y).abs() <= 4.0) {
                         let who = sel.heroes.clone();
-                        scene.order_stop(&who);
+                        let p = (cam.x + x / cam.zoom, cam.y + y / cam.zoom);
+                        let tick = (anim_time / TICK_SECONDS) as u64;
+                        let shift = keyboard.mod_state().intersects(sdl3::keyboard::Mod::LSHIFTMOD | sdl3::keyboard::Mod::RSHIFTMOD);
+                        armed = None;
+                        let carrying = |h: usize| scene.actions.heroes.get(&h).is_some_and(|x| x.carrying.is_some());
+                        match (who.first().copied(), scene.npc_at(p, tick)) {
+                            (Some(h), Some(v)) => {
+                                if let Err(e) = scene.order_context(h, v, shift) {
+                                    eprintln!("{}: {e}", scene.sprites[h].label);
+                                }
+                            }
+                            (Some(h), None) if carrying(h) => {
+                                let _ = scene.order_drop(h);
+                            }
+                            _ => {
+                                scene.cancel_actions(&who);
+                                scene.order_stop(&who);
+                            }
+                        }
                     }
                 }
                 Event::MouseMotion { xrel, yrel, .. } if dragging => {

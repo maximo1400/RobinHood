@@ -3,6 +3,8 @@
 //! `formats` holds the file-format parsers (no SDL dependency); `scene` turns a parsed mission into
 //! animated, depth-sorted drawables; `render` draws a scene with SDL3 (window or offscreen surface).
 
+pub mod actions;
+pub mod ai;
 pub mod anim;
 pub mod audio;
 pub mod formats;
@@ -14,3 +16,4 @@ pub mod render;
 pub mod scene;
 pub mod text;
 pub mod script;
+pub mod ui;

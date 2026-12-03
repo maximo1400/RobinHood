@@ -1,0 +1,1019 @@
+//! In-game HUD: leafy frame, hero portrait bar, minimap, action buttons, objectives, and context cursors.
+//!
+//! Layout coordinates combine direct `Game.exe` interface dimensions with `DEFAULT.RES` sprite sizes:
+//! - Screen corners & bottom foliage: `PIC 0x2e` (46x63), `0x2f` (46x63), `0x30` (320x165),
+//!   `0x31` (320x165), `0x33` (384x110), `0x32` (160x110 filler for viewport widths > 1024).
+//! - Hero portraits (`112x50` `BTTN` + KO `PIC`) centered in the bottom 80px HUD tray, with
+//!   `PIC 0x46` (`1x18`) darkening missing health on the right-hand green plate.
+//! - Level `.min` minimap (`DATA/Levels/{Day,Fog,Night}/{level}.min`) docked in the top-right
+//!   corner below the action buttons, leaving the top-center 496px clear for [`crate::text::Popups`].
+
+use crate::formats::backdrop::{Image565, read_images};
+use crate::formats::sres::ResImage;
+use crate::gamedata::{GameData, mode_dir};
+use crate::render::Camera;
+use crate::scene::{Scene, SpriteKind};
+use crate::script::world::Objective;
+use crate::text::{TextRenderer, TextSystem, mission_to_red_code, wrap_text};
+use crate::ui::UiAction;
+use crate::ui::assets::{
+    BTN_CROUCH, BTN_FOV, BTN_HORN, BTN_MENU, BTN_MINIMAP_TOGGLE, BTN_OBJECTIVES, BTN_SELECT_ALL,
+    BTN_STAND, BTN_ZOOM_IN, BTN_ZOOM_OUT, CUR_ATTACK, CUR_ATTACK_RED, CUR_BLOCKED, CUR_BOW,
+    CUR_CANCEL_X, CUR_DEFAULT, CUR_DOOR, CUR_HAND, CUR_HOVER_UI, CUR_KO, CUR_LOCKED, CUR_RUN,
+    CUR_SELECT_HEROES, CUR_TALK, CUR_TARGET_GREEN, CUR_TARGET_RED, CUR_WALK, HUD_BOTTOM_CENTER,
+    HUD_BOTTOM_FILLER, HUD_BOTTOM_LEFT, HUD_BOTTOM_RIGHT, HUD_TOP_LEFT, HUD_TOP_RIGHT, PIC_HP_DARK,
+    PORTRAIT_JOHN, PORTRAIT_MARIAN, PORTRAIT_MERRY_A, PORTRAIT_MERRY_B, PORTRAIT_MERRY_C,
+    PORTRAIT_ROBIN, PORTRAIT_STUTELEY, PORTRAIT_TUCK, PORTRAIT_WILL, RectI, UiTextures, WidgetState,
+    bttn_size, menu_text,
+};
+use anyhow::Result;
+use sdl3::event::Event;
+use sdl3::keyboard::Keycode;
+use sdl3::mouse::MouseButton;
+use sdl3::pixels::Color;
+use sdl3::render::{BlendMode, Canvas, FRect, RenderTarget};
+use std::path::PathBuf;
+
+/// Context-sensitive mouse cursor states mapped to `DEFAULT.RES` `CUR ` entries.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum CursorKind {
+    #[default]
+    Default,
+    HoverUi,
+    SelectHero(u8),
+    Walk,
+    Run,
+    Blocked,
+    Attack,
+    AttackRed,
+    Knockout,
+    Bow,
+    Interact,
+    Talk,
+    Door,
+    Locked,
+    Target,
+    TargetRed,
+    Cancel,
+}
+
+impl CursorKind {
+    /// `DEFAULT.RES` `CUR ` ID representing this context cursor.
+    pub fn cur_id(self) -> u32 {
+        match self {
+            Self::Default => CUR_DEFAULT,
+            Self::HoverUi => CUR_HOVER_UI,
+            Self::SelectHero(slot) => CUR_SELECT_HEROES[(slot as usize).min(4)],
+            Self::Walk => CUR_WALK,
+            Self::Run => CUR_RUN,
+            Self::Blocked => CUR_BLOCKED,
+            Self::Attack => CUR_ATTACK,
+            Self::AttackRed => CUR_ATTACK_RED,
+            Self::Knockout => CUR_KO,
+            Self::Bow => CUR_BOW,
+            Self::Interact => CUR_HAND,
+            Self::Talk => CUR_TALK,
+            Self::Door => CUR_DOOR,
+            Self::Locked => CUR_LOCKED,
+            Self::Target => CUR_TARGET_GREEN,
+            Self::TargetRed => CUR_TARGET_RED,
+            Self::Cancel => CUR_CANCEL_X,
+        }
+    }
+}
+
+/// One hero entry displayed in the bottom portrait bar and on the minimap.
+#[derive(Debug, Clone)]
+pub struct HudHero {
+    pub sprite_idx: usize,
+    pub stem: String,
+    pub display_name: String,
+    pub bttn_id: u32,
+    pub ko_pic_id: u32,
+    pub hp: f32,
+    pub max_hp: f32,
+    pub selected: bool,
+    pub world_pos: (f32, f32),
+}
+
+/// Objective line shown in the HUD objectives scroll panel.
+#[derive(Debug, Clone)]
+pub struct HudObjective {
+    pub text: String,
+    pub primary: bool,
+    pub done: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum HudBtnId {
+    Crouch,
+    Stand,
+    SelectAll,
+    Menu,
+    Objectives,
+    MinimapToggle,
+    EnemyFov,
+    ZoomIn,
+    ZoomOut,
+    Horn,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct HudButtonLayout {
+    id: HudBtnId,
+    res_id: u32,
+    rect: RectI,
+    tooltip_idx: Option<usize>,
+    fallback_tip: &'static str,
+}
+
+/// In-game HUD overlay and mouse/keyboard UI router.
+pub struct Hud {
+    pub mission_name: String,
+    pub map_size: (u32, u32),
+    pub minimap: Option<Image565>,
+    minimap_key: String,
+    pub heroes: Vec<HudHero>,
+    pub actor_dots: Vec<((f32, f32), bool)>, // (world_pos, is_ally)
+    pub objectives: Vec<HudObjective>,
+    pub show_objectives: bool,
+    pub show_minimap: bool,
+    pub crouching: bool,
+    pub show_enemy_fov: bool,
+    pub cursor: CursorKind,
+    pub draw_cursor: bool,
+    pub mouse_pos: (f32, f32),
+    last_view: (i32, i32),
+    dragging_minimap: bool,
+    pressed_btn: Option<HudBtnId>,
+    pressed_hero: Option<usize>,
+    hovered_btn: Option<HudBtnId>,
+    hovered_hero: Option<usize>,
+}
+
+impl Hud {
+    /// Construct a HUD for `scene`, loading its level `.min` minimap and initial `.red` objectives.
+    pub fn new(gd: &GameData, sys: &TextSystem, scene: &Scene) -> Result<Self> {
+        let minimap_path = find_minimap_path(gd, &scene.mission_name, scene.mission.mode, &scene.mission.level);
+        let minimap = minimap_path
+            .as_ref()
+            .and_then(|p| std::fs::read(p).ok())
+            .and_then(|bytes| read_images(&bytes).ok())
+            .and_then(|mut imgs| (!imgs.is_empty()).then(|| imgs.swap_remove(0)));
+
+        let mut hud = Self {
+            mission_name: scene.mission_name.clone(),
+            map_size: (scene.backdrop.width.max(1), scene.backdrop.height.max(1)),
+            minimap,
+            minimap_key: format!("minimap:{}:{}:{}", scene.mission_name, scene.mission.level, scene.mission.mode),
+            heroes: Vec::new(),
+            actor_dots: Vec::new(),
+            objectives: default_objectives_from_briefing(sys, &scene.mission_name),
+            show_objectives: true,
+            show_minimap: true,
+            crouching: false,
+            show_enemy_fov: false,
+            cursor: CursorKind::Default,
+            draw_cursor: true,
+            mouse_pos: (512.0, 384.0),
+            last_view: (1024, 768),
+            dragging_minimap: false,
+            pressed_btn: None,
+            pressed_hero: None,
+            hovered_btn: None,
+            hovered_hero: None,
+        };
+        hud.sync_from_scene(scene, &[], 0);
+        if let Some(first) = hud.heroes.first_mut() {
+            first.selected = true;
+        }
+        Ok(hud)
+    }
+
+    /// Set the viewport dimensions used for hit-testing before the first [`Self::draw`].
+    pub fn set_view_size(&mut self, width: u32, height: u32) {
+        self.last_view = (width.max(1) as i32, height.max(1) as i32);
+    }
+
+    /// Explicitly override the active context cursor.
+    pub fn set_cursor(&mut self, cursor: CursorKind) {
+        self.cursor = cursor;
+    }
+
+    /// Set a hero's current and maximum HP (matched by portrait slot index).
+    pub fn set_hero_health(&mut self, hero_slot: usize, hp: f32, max_hp: f32) {
+        if let Some(h) = self.heroes.get_mut(hero_slot) {
+            h.max_hp = max_hp.max(1.0);
+            h.hp = hp.clamp(0.0, h.max_hp);
+        }
+    }
+
+    /// Synchronize hero positions, selection state, and actor blips from `scene`.
+    pub fn sync_from_scene(&mut self, scene: &Scene, selected_sprites: &[usize], tick: u64) {
+        self.map_size = (scene.backdrop.width.max(1), scene.backdrop.height.max(1));
+        let prev_hp: Vec<(usize, f32, f32)> = self
+            .heroes
+            .iter()
+            .map(|h| (h.sprite_idx, h.hp, h.max_hp))
+            .collect();
+
+        self.heroes.clear();
+        for sprite_idx in scene.heroes() {
+            let s = &scene.sprites[sprite_idx];
+            if s.kind != SpriteKind::Hero {
+                continue;
+            }
+            let (bttn_id, ko_pic_id, default_name) = hero_portrait_spec(&s.label);
+            let (hp, max_hp) = prev_hp
+                .iter()
+                .find(|(id, _, _)| *id == sprite_idx)
+                .map_or((100.0, 100.0), |&(_, hp, max_hp)| (hp, max_hp));
+            let pos = s
+                .walk_state(tick)
+                .map_or((s.pos.0 as f32, s.pos.1 as f32), |w| (w.pos.0 as f32, w.pos.1 as f32));
+            let selected = selected_sprites.contains(&sprite_idx);
+            self.heroes.push(HudHero {
+                sprite_idx,
+                stem: s.label.clone(),
+                display_name: default_name.to_string(),
+                bttn_id,
+                ko_pic_id,
+                hp,
+                max_hp,
+                selected,
+                world_pos: pos,
+            });
+        }
+
+        self.actor_dots.clear();
+        for actor in &scene.actors {
+            let is_ally = actor.ally;
+            let pos = (actor.x as f32, actor.y as f32);
+            self.actor_dots.push((pos, is_ally));
+        }
+    }
+
+    /// Replace displayed objectives from live VM state (`ScriptRuntime::host.objectives`).
+    pub fn sync_objectives(&mut self, objectives: &[Objective], sys: &TextSystem) {
+        if objectives.is_empty() {
+            return;
+        }
+        let code = mission_to_red_code(&self.mission_name);
+        self.objectives = objectives
+            .iter()
+            .map(|o| {
+                let text = code
+                    .and_then(|c| sys.briefing(c))
+                    .and_then(|b| sys.text(b.objectives.text_id, o.text as usize))
+                    .map(str::to_string)
+                    .unwrap_or_else(|| format!("Objective #{}", o.text));
+                HudObjective {
+                    text,
+                    primary: o.primary,
+                    done: o.done,
+                }
+            })
+            .collect();
+    }
+
+    /// Update the context cursor based on what sits under `(mouse_pos)` in the HUD or `scene`.
+    pub fn update_cursor_for_scene(&mut self, scene: &Scene, cam: &Camera, tick: u64) {
+        let (mx, my) = self.mouse_pos;
+        if self.hits_ui(mx, my) {
+            self.cursor = CursorKind::HoverUi;
+            return;
+        }
+        let wx = cam.x + mx / cam.zoom.max(0.01);
+        let wy = cam.y + my / cam.zoom.max(0.01);
+
+        if let Some(sprite_idx) = scene.hero_at((wx, wy), tick) {
+            let slot = self
+                .heroes
+                .iter()
+                .position(|h| h.sprite_idx == sprite_idx)
+                .unwrap_or(0)
+                .min(4) as u8;
+            self.cursor = CursorKind::SelectHero(slot);
+            return;
+        }
+
+        for actor in &scene.actors {
+            let dx = actor.x as f32 - wx;
+            let dy = actor.y as f32 - wy;
+            if dx * dx + dy * dy <= 28.0 * 28.0 {
+                if actor.kind == crate::formats::actors::ActorKind::Soldier && !actor.ally {
+                    self.cursor = CursorKind::Attack;
+                    return;
+                }
+                if actor.kind == crate::formats::actors::ActorKind::Civilian {
+                    self.cursor = CursorKind::Talk;
+                    return;
+                }
+            }
+        }
+
+        if let Some(nav) = &scene.nav {
+            let near_door = nav.links.iter().any(|link| {
+                matches!(
+                    link.kind,
+                    crate::nav::LinkKind::Door | crate::nav::LinkKind::BuildingDoor
+                ) && link.door.is_some_and(|door| {
+                    let dx = door.0 - wx;
+                    let dy = door.1 - wy;
+                    dx * dx + dy * dy <= 24.0 * 24.0
+                })
+            });
+            if near_door {
+                self.cursor = CursorKind::Door;
+                return;
+            }
+            if nav.locate((wx, wy), None).is_some() {
+                self.cursor = CursorKind::Walk;
+            } else {
+                self.cursor = CursorKind::Blocked;
+            }
+        } else {
+            self.cursor = CursorKind::Walk;
+        }
+    }
+
+    /// Screen rectangle of the minimap panel `(x, y, w, h)`. Returns zero-sized if hidden/missing.
+    pub fn minimap_rect(&self) -> RectI {
+        if !self.show_minimap {
+            return RectI::default();
+        }
+        let Some(mm) = &self.minimap else {
+            return RectI::default();
+        };
+        let (vw, _) = self.last_view;
+        let mw = mm.width as i32;
+        let mh = mm.height as i32;
+        RectI::new(vw - mw - 16, 66, mw, mh)
+    }
+
+    /// True if screen coordinates `(x, y)` hit any interactive HUD control, minimap, or bottom tray.
+    pub fn hits_ui(&self, x: f32, y: f32) -> bool {
+        let (_vw, vh) = self.last_view;
+        if y >= (vh - 80) as f32 {
+            return true;
+        }
+        let mm = self.minimap_rect();
+        if mm.w > 0 && RectI::new(mm.x - 4, mm.y - 4, mm.w + 8, mm.h + 8).contains(x, y) {
+            return true;
+        }
+        // Check portrait cards & action buttons (some extend above vh - 80)
+        if self.portrait_rects().iter().any(|(_, r)| r.contains(x, y)) {
+            return true;
+        }
+        false
+    }
+
+    /// True if `(x, y)` hits the minimap, a portrait card, or any HUD action button (using `sys` sizes).
+    pub fn hits_interactive(&self, sys: &TextSystem, x: f32, y: f32) -> bool {
+        if self.hits_ui(x, y) {
+            return true;
+        }
+        self.button_layouts(sys).iter().any(|b| b.rect.contains(x, y))
+    }
+
+    /// Process an SDL3 event and emit a [`UiAction`] when the player interacts with the HUD.
+    pub fn handle_event(&mut self, event: &Event, sys: &TextSystem) -> Option<UiAction> {
+        match *event {
+            Event::Window { win_event: sdl3::event::WindowEvent::Resized(w, h), .. } => {
+                self.last_view = (w.max(1), h.max(1));
+                None
+            }
+            Event::KeyDown { keycode: Some(Keycode::Escape), repeat: false, .. } => {
+                Some(UiAction::OpenPauseMenu)
+            }
+            Event::MouseMotion { x, y, .. } => {
+                self.mouse_pos = (x, y);
+                self.refresh_hover(sys, x, y);
+                if self.dragging_minimap {
+                    return self.minimap_click_action(x, y);
+                }
+                None
+            }
+            Event::MouseButtonDown { mouse_btn: MouseButton::Left, x, y, .. } => {
+                self.mouse_pos = (x, y);
+                self.refresh_hover(sys, x, y);
+
+                let mm = self.minimap_rect();
+                if mm.w > 0 && mm.contains(x, y) {
+                    self.dragging_minimap = true;
+                    return self.minimap_click_action(x, y);
+                }
+                if let Some((slot, _)) = self.portrait_rects().into_iter().find(|(_, r)| r.contains(x, y)) {
+                    self.pressed_hero = Some(slot);
+                    return None;
+                }
+                if let Some(btn) = self.button_layouts(sys).into_iter().find(|b| b.rect.contains(x, y)) {
+                    self.pressed_btn = Some(btn.id);
+                }
+                None
+            }
+            Event::MouseButtonUp { mouse_btn: MouseButton::Left, x, y, .. } => {
+                self.mouse_pos = (x, y);
+                self.refresh_hover(sys, x, y);
+                let was_dragging_mm = std::mem::take(&mut self.dragging_minimap);
+                let pressed_hero = self.pressed_hero.take();
+                let pressed_btn = self.pressed_btn.take();
+
+                if was_dragging_mm {
+                    return None;
+                }
+                if let Some(slot) = pressed_hero
+                    && let Some((_, rect)) = self.portrait_rects().into_iter().find(|(i, _)| *i == slot)
+                    && rect.contains(x, y)
+                    && let Some(h) = self.heroes.get(slot)
+                {
+                    return Some(UiAction::SelectHero(h.sprite_idx));
+                }
+                if let Some(bid) = pressed_btn
+                    && self
+                        .button_layouts(sys)
+                        .into_iter()
+                        .any(|b| b.id == bid && b.rect.contains(x, y))
+                {
+                    return Some(self.activate_button(bid));
+                }
+                None
+            }
+            _ => None,
+        }
+    }
+
+    fn activate_button(&mut self, id: HudBtnId) -> UiAction {
+        match id {
+            HudBtnId::Crouch => {
+                self.crouching = true;
+                UiAction::SetCrouch(true)
+            }
+            HudBtnId::Stand => {
+                self.crouching = false;
+                UiAction::SetCrouch(false)
+            }
+            HudBtnId::SelectAll => UiAction::SelectAllHeroes,
+            HudBtnId::Menu => UiAction::OpenPauseMenu,
+            HudBtnId::Objectives => {
+                self.show_objectives = !self.show_objectives;
+                UiAction::ToggleObjectives
+            }
+            HudBtnId::MinimapToggle => {
+                self.show_minimap = !self.show_minimap;
+                UiAction::ToggleMinimap
+            }
+            HudBtnId::EnemyFov => {
+                self.show_enemy_fov = !self.show_enemy_fov;
+                UiAction::ToggleEnemyFov
+            }
+            HudBtnId::ZoomIn => UiAction::ZoomDelta(0.2),
+            HudBtnId::ZoomOut => UiAction::ZoomDelta(-0.2),
+            HudBtnId::Horn => UiAction::SoundHorn,
+        }
+    }
+
+    fn refresh_hover(&mut self, sys: &TextSystem, x: f32, y: f32) {
+        self.hovered_hero = self
+            .portrait_rects()
+            .into_iter()
+            .find(|(_, r)| r.contains(x, y))
+            .map(|(slot, _)| slot);
+        self.hovered_btn = self
+            .button_layouts(sys)
+            .into_iter()
+            .find(|b| b.rect.contains(x, y))
+            .map(|b| b.id);
+    }
+
+    fn minimap_click_action(&self, mx: f32, my: f32) -> Option<UiAction> {
+        let mm = self.minimap_rect();
+        if mm.w <= 0 || mm.h <= 0 {
+            return None;
+        }
+        let inner = minimap_inner_rect(mm);
+        let u = ((mx - inner.x as f32) / inner.w.max(1) as f32).clamp(0.0, 1.0);
+        let v = ((my - inner.y as f32) / inner.h.max(1) as f32).clamp(0.0, 1.0);
+        Some(UiAction::MoveCamera(
+            u * self.map_size.0 as f32,
+            v * self.map_size.1 as f32,
+        ))
+    }
+
+    fn portrait_rects(&self) -> Vec<(usize, RectI)> {
+        let (vw, vh) = self.last_view;
+        let n = self.heroes.len();
+        if n == 0 {
+            return Vec::new();
+        }
+        let card_w = 112i32;
+        let card_h = 50i32;
+        let n_i = n as i32;
+        let avail = (vw - 270).max(card_w);
+        let gap = if n_i * card_w + (n_i - 1) * 8 <= avail {
+            8
+        } else {
+            ((avail - (n_i * card_w)) / (n_i - 1).max(1)).clamp(2, 8)
+        };
+        let total_w = n_i * card_w + (n_i - 1) * gap;
+        // Nudge slightly right of exact center when wide enough so Select All never clips portrait 0.
+        let min_x = 198;
+        let start_x = ((vw - total_w) / 2).max(min_x);
+        let y = vh - 58;
+        (0..n)
+            .map(|i| (i, RectI::new(start_x + i as i32 * (card_w + gap), y, card_w, card_h)))
+            .collect()
+    }
+
+    fn button_layouts(&self, sys: &TextSystem) -> Vec<HudButtonLayout> {
+        let (vw, vh) = self.last_view;
+        let mut out = Vec::new();
+        let mut push = |id: HudBtnId, res_id: u32, x: i32, y: i32, tip: Option<usize>, fb: &'static str| {
+            let (bw, bh) = bttn_size(sys, res_id);
+            if bw > 0 && bh > 0 {
+                out.push(HudButtonLayout {
+                    id,
+                    res_id,
+                    rect: RectI::new(x, y, bw, bh),
+                    tooltip_idx: tip,
+                    fallback_tip: fb,
+                });
+            }
+        };
+
+        // Bottom-left stance & group controls
+        push(HudBtnId::Crouch, BTN_CROUCH, 18, vh - 104, Some(283), "Crouch");
+        push(HudBtnId::Stand, BTN_STAND, 64, vh - 112, Some(284), "Stand");
+        push(HudBtnId::SelectAll, BTN_SELECT_ALL, 114, vh - 68, Some(294), "Select all");
+
+        // Bottom-right horn
+        let (hw, hh) = bttn_size(sys, BTN_HORN);
+        push(HudBtnId::Horn, BTN_HORN, vw - hw - 10, vh - hh - 10, Some(155), "Sound horn");
+
+        // Top-right HUD bar (aligned to top-right leaf corner 0x2f)
+        push(HudBtnId::Menu, BTN_MENU, vw - 42, 12, Some(12), "Options / Menu");
+        push(HudBtnId::Objectives, BTN_OBJECTIVES, vw - 92, 10, Some(269), "Objectives");
+        push(HudBtnId::MinimapToggle, BTN_MINIMAP_TOGGLE, vw - 172, 6, None, "Toggle minimap");
+        push(HudBtnId::EnemyFov, BTN_FOV, vw - 252, 4, Some(288), "Enemy field of vision");
+
+        // Zoom controls sit cleanly alongside minimap when visible, or top-right margin when hidden
+        let mm = self.minimap_rect();
+        let zoom_x = if mm.w > 0 { mm.x - 34 } else { vw - 36 };
+        push(HudBtnId::ZoomIn, BTN_ZOOM_IN, zoom_x, 68, Some(289), "Zoom in");
+        push(HudBtnId::ZoomOut, BTN_ZOOM_OUT, zoom_x, 118, Some(290), "Zoom out");
+
+        out
+    }
+
+    /// Render the complete HUD overlay over the active game scene.
+    pub fn draw<T: RenderTarget<Context = C>, C>(
+        &mut self,
+        canvas: &mut Canvas<T>,
+        tex: &mut UiTextures<'_, C>,
+        tr: &mut TextRenderer<'_, C>,
+        sys: &TextSystem,
+        cam: &Camera,
+        tick: u64,
+    ) -> Result<()> {
+        let (vw, vh) = canvas.output_size().map_err(|e| anyhow::anyhow!("{e}"))?;
+        let (vw, vh) = (vw as i32, vh as i32);
+        self.last_view = (vw, vh);
+
+        // 1. Leafy border frame
+        self.draw_frame(canvas, tex, sys, vw, vh)?;
+
+        // 2. Hero portraits + HP bars
+        self.draw_portraits(canvas, tex, sys)?;
+
+        // 3. Minimap (top-right)
+        self.draw_minimap(canvas, tex, cam, vw, vh)?;
+
+        // 4. Objectives scroll (top-left)
+        if self.show_objectives {
+            self.draw_objectives(canvas, tr, sys, vw)?;
+        }
+
+        // 5. Action buttons
+        for btn in self.button_layouts(sys) {
+            let active = matches!(
+                btn.id,
+                HudBtnId::Crouch if self.crouching
+            ) || matches!(btn.id, HudBtnId::Stand if !self.crouching)
+                || matches!(btn.id, HudBtnId::Objectives if self.show_objectives)
+                || matches!(btn.id, HudBtnId::MinimapToggle if self.show_minimap)
+                || matches!(btn.id, HudBtnId::EnemyFov if self.show_enemy_fov);
+
+            let state = if self.pressed_btn == Some(btn.id) || active {
+                WidgetState::Pressed
+            } else if self.hovered_btn == Some(btn.id) {
+                WidgetState::Hover
+            } else {
+                WidgetState::Normal
+            };
+            let _ = tex.draw_bttn(canvas, sys, btn.res_id, state, btn.rect.x, btn.rect.y)?;
+        }
+
+        // 6. Hover tooltip pill
+        self.draw_tooltip(canvas, tr, sys, vw, vh)?;
+
+        // 7. Context cursor last (on top of everything)
+        if self.draw_cursor {
+            let (mx, my) = (self.mouse_pos.0.round() as i32, self.mouse_pos.1.round() as i32);
+            let _ = tex.draw_cursor(canvas, sys, self.cursor.cur_id(), mx, my, tick)?;
+        }
+        Ok(())
+    }
+
+    fn draw_frame<T: RenderTarget<Context = C>, C>(
+        &self,
+        canvas: &mut Canvas<T>,
+        tex: &mut UiTextures<'_, C>,
+        sys: &TextSystem,
+        vw: i32,
+        vh: i32,
+    ) -> Result<()> {
+        // Fillers for viewports wider than 1024px go under corner/center foliage
+        if vw > 1024
+            && let Some(filler) = sys.pic(HUD_BOTTOM_FILLER)
+        {
+            let left_w = 320;
+            let right_w = 320;
+            let center_w = 384;
+            let center_x = (vw - center_w) / 2;
+            draw_tiled_horizontal(canvas, tex, HUD_BOTTOM_FILLER, filler, left_w, center_x, vh - 110)?;
+            draw_tiled_horizontal(
+                canvas,
+                tex,
+                HUD_BOTTOM_FILLER,
+                filler,
+                center_x + center_w,
+                vw - right_w,
+                vh - 110,
+            )?;
+        }
+
+        let _ = tex.draw_pic(canvas, sys, HUD_BOTTOM_CENTER, (vw - 384) / 2, vh - 110)?;
+        let _ = tex.draw_pic(canvas, sys, HUD_BOTTOM_LEFT, 0, vh - 165)?;
+        let _ = tex.draw_pic(canvas, sys, HUD_BOTTOM_RIGHT, vw - 320, vh - 165)?;
+        let _ = tex.draw_pic(canvas, sys, HUD_TOP_LEFT, 0, 0)?;
+        let _ = tex.draw_pic(canvas, sys, HUD_TOP_RIGHT, vw - 46, 0)?;
+        Ok(())
+    }
+
+    fn draw_portraits<T: RenderTarget<Context = C>, C>(
+        &self,
+        canvas: &mut Canvas<T>,
+        tex: &mut UiTextures<'_, C>,
+        sys: &TextSystem,
+    ) -> Result<()> {
+        canvas.set_blend_mode(BlendMode::Blend);
+        for (slot, rect) in self.portrait_rects() {
+            let hero = &self.heroes[slot];
+            if hero.hp <= 0.0 {
+                let _ = tex.draw_pic(canvas, sys, hero.ko_pic_id, rect.x, rect.y)?;
+            } else {
+                let state = if self.pressed_hero == Some(slot) || hero.selected {
+                    WidgetState::Pressed
+                } else if self.hovered_hero == Some(slot) {
+                    WidgetState::Hover
+                } else {
+                    WidgetState::Normal
+                };
+                let _ = tex.draw_bttn(canvas, sys, hero.bttn_id, state, rect.x, rect.y)?;
+
+                // Darken depleted portion of the green HP bar (x + 50..106, y + 12..40) with PIC 0x46.
+                let frac = (hero.hp / hero.max_hp.max(1.0)).clamp(0.0, 1.0);
+                if frac < 0.999
+                    && let Some(dark) = sys.pic(PIC_HP_DARK)
+                {
+                    let bar_x = rect.x + 50;
+                    let bar_w = 56;
+                    let filled_w = ((frac * bar_w as f32).round() as i32).clamp(0, bar_w);
+                    let missing_w = bar_w - filled_w;
+                    if missing_w > 0 {
+                        tex.draw_res_rect(
+                            canvas,
+                            PIC_HP_DARK,
+                            0,
+                            dark,
+                            None,
+                            FRect::new((bar_x + filled_w) as f32, (rect.y + 11) as f32, missing_w as f32, 29.0),
+                        )?;
+                    }
+                }
+            }
+
+            if hero.selected {
+                canvas.set_draw_color(Color::RGBA(246, 214, 102, 235));
+                let _ = canvas.draw_rect(FRect::new(
+                    rect.x as f32 - 1.0,
+                    rect.y as f32 - 1.0,
+                    rect.w as f32 + 2.0,
+                    rect.h as f32 + 2.0,
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    fn draw_minimap<T: RenderTarget<Context = C>, C>(
+        &self,
+        canvas: &mut Canvas<T>,
+        tex: &mut UiTextures<'_, C>,
+        cam: &Camera,
+        vw: i32,
+        vh: i32,
+    ) -> Result<()> {
+        let mm_rect = self.minimap_rect();
+        if mm_rect.w <= 0 {
+            return Ok(());
+        }
+        let Some(mm_img) = &self.minimap else {
+            return Ok(());
+        };
+
+        canvas.set_blend_mode(BlendMode::Blend);
+        tex.draw_img565_keyed(canvas, &self.minimap_key, mm_img, mm_rect.to_frect())?;
+
+        let inner = minimap_inner_rect(mm_rect);
+        let sx = inner.w as f32 / self.map_size.0.max(1) as f32;
+        let sy = inner.h as f32 / self.map_size.1.max(1) as f32;
+
+        // Actor dots (soldiers red, allies blue-green)
+        for &((wx, wy), is_ally) in &self.actor_dots {
+            let mx = inner.x as f32 + (wx * sx).clamp(1.0, (inner.w - 3) as f32);
+            let my = inner.y as f32 + (wy * sy).clamp(1.0, (inner.h - 3) as f32);
+            canvas.set_draw_color(if is_ally {
+                Color::RGBA(96, 198, 224, 210)
+            } else {
+                Color::RGBA(212, 54, 42, 215)
+            });
+            let _ = canvas.fill_rect(FRect::new(mx - 1.0, my - 1.0, 3.0, 3.0));
+        }
+
+        // Hero dots
+        for hero in &self.heroes {
+            let mx = inner.x as f32 + (hero.world_pos.0 * sx).clamp(2.0, (inner.w - 4) as f32);
+            let my = inner.y as f32 + (hero.world_pos.1 * sy).clamp(2.0, (inner.h - 4) as f32);
+            canvas.set_draw_color(Color::RGBA(12, 12, 12, 240));
+            let _ = canvas.fill_rect(FRect::new(mx - 3.0, my - 3.0, 6.0, 6.0));
+            canvas.set_draw_color(if hero.hp <= 0.0 {
+                Color::RGBA(150, 70, 70, 240)
+            } else if hero.selected {
+                Color::RGBA(252, 224, 96, 255)
+            } else {
+                Color::RGBA(96, 232, 88, 255)
+            });
+            let _ = canvas.fill_rect(FRect::new(mx - 2.0, my - 2.0, 4.0, 4.0));
+        }
+
+        // Camera viewport rectangle
+        let view_w = (vw as f32 / cam.zoom.max(0.01)) * sx;
+        let view_h = (vh as f32 / cam.zoom.max(0.01)) * sy;
+        let rx0 = (inner.x as f32 + cam.x * sx).clamp(inner.x as f32, (inner.x + inner.w - 2) as f32);
+        let ry0 = (inner.y as f32 + cam.y * sy).clamp(inner.y as f32, (inner.y + inner.h - 2) as f32);
+        let rx1 = (inner.x as f32 + cam.x * sx + view_w).clamp(rx0 + 2.0, (inner.x + inner.w) as f32);
+        let ry1 = (inner.y as f32 + cam.y * sy + view_h).clamp(ry0 + 2.0, (inner.y + inner.h) as f32);
+
+        canvas.set_draw_color(Color::RGBA(250, 226, 98, 235));
+        let _ = canvas.draw_rect(FRect::new(rx0, ry0, rx1 - rx0, ry1 - ry0));
+        Ok(())
+    }
+
+    fn draw_objectives<T: RenderTarget<Context = C>, C>(
+        &self,
+        canvas: &mut Canvas<T>,
+        tr: &mut TextRenderer<'_, C>,
+        sys: &TextSystem,
+        vw: i32,
+    ) -> Result<()> {
+        if self.objectives.is_empty() {
+            return Ok(());
+        }
+        let Some(body_font) = sys
+            .font("ActiveShortBriefing")
+            .or_else(|| sys.font("PopupScroll"))
+        else {
+            return Ok(());
+        };
+        let header_font = sys
+            .font("MenuButtonEnabled")
+            .or_else(|| sys.font("PopupScroll"))
+            .unwrap_or(body_font);
+
+        // Keep right edge clear of centered Popups (x = (vw - 496)/2 => 264 at 1024px)
+        let box_w = if vw <= 1120 { 232 } else { 276 };
+        let pad_x = 12;
+        let text_w = box_w - pad_x * 2 - 14;
+        let mut wrapped: Vec<(bool, Vec<String>)> = Vec::new();
+        let mut lines_total = 0usize;
+        for obj in self.objectives.iter().take(5) {
+            let lines = wrap_text(body_font, &obj.text, text_w);
+            lines_total += lines.len().max(1);
+            wrapped.push((obj.done, lines));
+        }
+
+        let header_h = header_font.height as i32 + 8;
+        let row_h = body_font.height as i32 + 3;
+        let box_h = 12 + header_h + (lines_total as i32 * row_h) + (wrapped.len() as i32 * 4) + 8;
+        let bx = 18;
+        let by = 68;
+
+        canvas.set_blend_mode(BlendMode::Blend);
+        canvas.set_draw_color(Color::RGBA(26, 22, 15, 205));
+        let _ = canvas.fill_rect(FRect::new(bx as f32, by as f32, box_w as f32, box_h as f32));
+        canvas.set_draw_color(Color::RGBA(146, 120, 68, 220));
+        let _ = canvas.draw_rect(FRect::new(bx as f32, by as f32, box_w as f32, box_h as f32));
+
+        let raw_hdr = menu_text(sys, 272);
+        let hdr = if raw_hdr.is_empty() { "Main goals:" } else { raw_hdr };
+        tr.draw_line(canvas, header_font, hdr, bx + pad_x, by + 6)?;
+
+        let mut cy = by + 8 + header_h;
+        for (done, lines) in wrapped {
+            canvas.set_draw_color(if done {
+                Color::RGBA(88, 212, 92, 240)
+            } else {
+                Color::RGBA(224, 186, 86, 230)
+            });
+            let _ = canvas.fill_rect(FRect::new((bx + pad_x) as f32, (cy + 3) as f32, 6.0, 6.0));
+            for line in lines {
+                tr.draw_line(canvas, body_font, &line, bx + pad_x + 12, cy)?;
+                cy += row_h;
+            }
+            cy += 4;
+        }
+        Ok(())
+    }
+
+    fn draw_tooltip<T: RenderTarget<Context = C>, C>(
+        &self,
+        canvas: &mut Canvas<T>,
+        tr: &mut TextRenderer<'_, C>,
+        sys: &TextSystem,
+        vw: i32,
+        vh: i32,
+    ) -> Result<()> {
+        let label: Option<String> = if let Some(slot) = self.hovered_hero {
+            self.heroes
+                .get(slot)
+                .map(|h| format!("{} ({:.0}/{:.0})", h.display_name, h.hp.ceil(), h.max_hp.ceil()))
+        } else if let Some(bid) = self.hovered_btn {
+            self.button_layouts(sys)
+                .into_iter()
+                .find(|b| b.id == bid)
+                .map(|b| {
+                    let s = b.tooltip_idx.map(|i| menu_text(sys, i)).unwrap_or("");
+                    if s.is_empty() {
+                        b.fallback_tip.to_string()
+                    } else {
+                        s.to_string()
+                    }
+                })
+        } else {
+            None
+        };
+        let Some(text) = label else {
+            return Ok(());
+        };
+        let Some(font) = sys
+            .font("MenuButtonEnabled")
+            .or_else(|| sys.font("Tooltips"))
+            .or_else(|| sys.font("PopupScroll"))
+        else {
+            return Ok(());
+        };
+
+        let tw = font.measure_line(&text);
+        let bw = tw + 20;
+        let bh = font.height as i32 + 10;
+        let bx = ((self.mouse_pos.0 as i32 - bw / 2).clamp(16, vw - bw - 16)).max(0);
+        let by = (vh - 118 - bh).max(68);
+
+        canvas.set_blend_mode(BlendMode::Blend);
+        canvas.set_draw_color(Color::RGBA(20, 17, 12, 220));
+        let _ = canvas.fill_rect(FRect::new(bx as f32, by as f32, bw as f32, bh as f32));
+        canvas.set_draw_color(Color::RGBA(156, 128, 72, 220));
+        let _ = canvas.draw_rect(FRect::new(bx as f32, by as f32, bw as f32, bh as f32));
+        tr.draw_line(canvas, font, &text, bx + 10, by + 5)?;
+        Ok(())
+    }
+}
+
+fn minimap_inner_rect(mm: RectI) -> RectI {
+    RectI::new(
+        mm.x + 14,
+        mm.y + 12,
+        (mm.w - 28).max(16),
+        (mm.h - 24).max(16),
+    )
+}
+
+fn draw_tiled_horizontal<T: RenderTarget<Context = C>, C>(
+    canvas: &mut Canvas<T>,
+    tex: &mut UiTextures<'_, C>,
+    id: u32,
+    img: &ResImage,
+    x_start: i32,
+    x_end: i32,
+    y: i32,
+) -> Result<()> {
+    let mut x = x_start;
+    let tw = img.width as i32;
+    let th = img.height as u32;
+    if tw <= 0 {
+        return Ok(());
+    }
+    while x < x_end {
+        let w = (x_end - x).min(tw) as u32;
+        tex.draw_res_rect(
+            canvas,
+            id,
+            0,
+            img,
+            Some(sdl3::rect::Rect::new(0, 0, w, th)),
+            FRect::new(x as f32, y as f32, w as f32, th as f32),
+        )?;
+        x += w as i32;
+    }
+    Ok(())
+}
+
+/// Find the level minimap `.min` file following the same directory precedence as [`GameData::backdrop_path`].
+pub fn find_minimap_path(gd: &GameData, mission: &str, mode: u32, level_name: &str) -> Option<PathBuf> {
+    let mut dirs: Vec<&str> = mode_dir(mode).into_iter().collect();
+    if !dirs.contains(&"Day") {
+        dirs.push("Day");
+    }
+    let mut names = vec![format!("{level_name}.min")];
+    if let Some(code) = mission_to_red_code(mission) {
+        let alt = match code.get(3..6) {
+            Some("Lin") => "lincoln",
+            Some("Lei") => "leicester",
+            Some("Not") => "Nottingham",
+            Some("Der") => "Derby",
+            Some("Yor") => "york",
+            Some("She") => "sherwood",
+            _ => "",
+        };
+        if !alt.is_empty() && !alt.eq_ignore_ascii_case(level_name) {
+            names.push(format!("{alt}.min"));
+        }
+    }
+    for name in &names {
+        if let Some(p) = dirs
+            .iter()
+            .find_map(|d| gd.find(&["DATA", "Levels", d, name]))
+            .or_else(|| gd.find(&["DATA", "Levels", name]))
+        {
+            return Some(p);
+        }
+    }
+    None
+}
+
+/// Map a hero SCOT/sprite label to `(portrait BTTN id, KO PIC id, display name)`.
+pub fn hero_portrait_spec(stem: &str) -> (u32, u32, &'static str) {
+    let lower = stem.to_ascii_lowercase();
+    if lower.contains("robin") {
+        (PORTRAIT_ROBIN.0, PORTRAIT_ROBIN.1, "Robin Hood")
+    } else if lower.contains("tuck") {
+        (PORTRAIT_TUCK.0, PORTRAIT_TUCK.1, "Friar Tuck")
+    } else if lower.contains("marian") {
+        (PORTRAIT_MARIAN.0, PORTRAIT_MARIAN.1, "Lady Marian")
+    } else if lower.contains("john") {
+        (PORTRAIT_JOHN.0, PORTRAIT_JOHN.1, "Little John")
+    } else if lower.contains("scarlet") || lower.contains("will") {
+        (PORTRAIT_WILL.0, PORTRAIT_WILL.1, "Will Scarlet")
+    } else if lower.contains("stute") {
+        (PORTRAIT_STUTELEY.0, PORTRAIT_STUTELEY.1, "Stuteley")
+    } else if lower.ends_with('b') {
+        (PORTRAIT_MERRY_B.0, PORTRAIT_MERRY_B.1, "Merry Man")
+    } else if lower.ends_with('c') {
+        (PORTRAIT_MERRY_C.0, PORTRAIT_MERRY_C.1, "Merry Man")
+    } else {
+        (PORTRAIT_MERRY_A.0, PORTRAIT_MERRY_A.1, "Merry Man")
+    }
+}
+
+fn default_objectives_from_briefing(sys: &TextSystem, mission: &str) -> Vec<HudObjective> {
+    let Some(code) = mission_to_red_code(mission) else {
+        return Vec::new();
+    };
+    let Some(red) = sys.briefing(code) else {
+        return Vec::new();
+    };
+    let Some(lines) = sys.text_strings(red.objectives.text_id) else {
+        return Vec::new();
+    };
+    lines
+        .iter()
+        .filter(|s| !s.trim().is_empty())
+        .take(4)
+        .map(|s| HudObjective {
+            text: s.trim().to_string(),
+            primary: true,
+            done: false,
+        })
+        .collect()
+}

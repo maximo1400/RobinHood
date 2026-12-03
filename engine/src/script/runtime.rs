@@ -231,6 +231,7 @@ impl ScriptRuntime {
         }
         self.host.tick = self.tick;
         self.sync_from_scene(scene);
+        self.sync_ai(scene);
         self.launch_sequences();
         self.player.tick(&mut self.host, scene);
         step_movement(&mut self.host);
@@ -265,6 +266,31 @@ impl ScriptRuntime {
         self.delegate_moves(scene);
         self.apply(scene);
         self.tick += 1;
+    }
+
+    /// Guard/civilian AI (`crate::ai`): scripts that hold an NPC lock its AI, and NPCs that reached
+    /// a scripted RAIL waypoint run its `ReachPoint`.
+    fn sync_ai(&mut self, scene: &mut Scene) {
+        for e in &self.host.world.entities {
+            if let Some(s) = e.sprite {
+                let held = e.ai_locked || e.scripted || e.moving.is_some() || !e.present() || e.dead || e.ko || e.tied;
+                scene.ai.set_locked(s, held);
+            }
+        }
+        let reached: Vec<(usize, usize, usize)> = scene
+            .ai
+            .events
+            .iter()
+            .filter_map(|ev| match *ev {
+                crate::ai::AiEvent::ReachPoint { sprite, path, wp } => Some((sprite, path, wp)),
+                _ => None,
+            })
+            .collect();
+        for (sprite, path, wp) in reached {
+            if let Some(e) = self.host.world.entities.iter().position(|e| e.sprite == Some(sprite)) {
+                self.reach_point(path, wp, e);
+            }
+        }
     }
 
     /// Positions the scene owns: heroes moved by the player (`Sprite::motion`), patrol walkers and

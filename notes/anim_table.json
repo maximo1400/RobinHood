@@ -1596,9 +1596,9 @@
    }
   },
   "25": {
-   "name": null,
-   "confidence": null,
-   "evidence": null,
+   "name": "jump_1",
+   "confidence": "inferred",
+   "evidence": "25-33: jump/vault sequence; PC dispatcher 0x496510 case 3 applies z velocity 15/20/8 [inf: order of the parts]",
    "used_by": [
     "MerryManA",
     "RobinHood",
@@ -1616,9 +1616,9 @@
    }
   },
   "26": {
-   "name": null,
-   "confidence": null,
-   "evidence": null,
+   "name": "jump_2",
+   "confidence": "inferred",
+   "evidence": "jump/vault sequence (see 25)",
    "used_by": [
     "MerryManA",
     "RobinHood",
@@ -1636,9 +1636,9 @@
    }
   },
   "27": {
-   "name": null,
-   "confidence": null,
-   "evidence": null,
+   "name": "jump_3",
+   "confidence": "inferred",
+   "evidence": "jump/vault sequence (see 25)",
    "used_by": [
     "MerryManA",
     "RobinHood",
@@ -1658,9 +1658,9 @@
    }
   },
   "28": {
-   "name": null,
-   "confidence": null,
-   "evidence": null,
+   "name": "jump_4",
+   "confidence": "inferred",
+   "evidence": "jump/vault sequence (see 25)",
    "used_by": [
     "MerryManA",
     "RobinHood",
@@ -1678,9 +1678,9 @@
    }
   },
   "29": {
-   "name": null,
-   "confidence": null,
-   "evidence": null,
+   "name": "jump_5",
+   "confidence": "inferred",
+   "evidence": "jump/vault sequence (see 25)",
    "used_by": [
     "MerryManA",
     "RobinHood",
@@ -1698,9 +1698,9 @@
    }
   },
   "30": {
-   "name": null,
-   "confidence": null,
-   "evidence": null,
+   "name": "jump_6",
+   "confidence": "inferred",
+   "evidence": "jump/vault sequence (see 25)",
    "used_by": [
     "MerryManA",
     "RobinHood",
@@ -1720,9 +1720,9 @@
    }
   },
   "31": {
-   "name": null,
-   "confidence": null,
-   "evidence": null,
+   "name": "jump_7",
+   "confidence": "inferred",
+   "evidence": "jump/vault sequence (see 25)",
    "used_by": [
     "MerryManA",
     "RobinHood",
@@ -1740,9 +1740,9 @@
    }
   },
   "32": {
-   "name": null,
-   "confidence": null,
-   "evidence": null,
+   "name": "jump_8",
+   "confidence": "inferred",
+   "evidence": "jump/vault sequence (see 25)",
    "used_by": [
     "MerryManA",
     "RobinHood",
@@ -1760,9 +1760,9 @@
    }
   },
   "33": {
-   "name": null,
-   "confidence": null,
-   "evidence": null,
+   "name": "jump_9",
+   "confidence": "inferred",
+   "evidence": "jump/vault sequence (see 25)",
    "used_by": [
     "MerryManA",
     "RobinHood",
@@ -2359,8 +2359,8 @@
   },
   "40": {
    "name": "hit_stagger",
-   "confidence": "visual",
-   "evidence": "",
+   "confidence": "binary+visual",
+   "evidence": "FUN_004748f0 (blow reaction): standing and alive -> 40",
    "used_by": [
     "Allan",
     "Archer00",
@@ -2455,9 +2455,9 @@
    }
   },
   "41": {
-   "name": "fall_forward",
-   "confidence": "visual",
-   "evidence": "collapses face down",
+   "name": "hit_dead",
+   "confidence": "binary+visual",
+   "evidence": "FUN_004748f0 / FUN_00474ad0: standing and killed -> 41 (falls forward)",
    "used_by": [
     "Allan",
     "Archer00",
@@ -2552,9 +2552,9 @@
    }
   },
   "42": {
-   "name": null,
-   "confidence": null,
-   "evidence": null,
+   "name": "hit_lying",
+   "confidence": "binary",
+   "evidence": "FUN_004748f0: hit while lying/other posture, alive -> 42",
    "used_by": [
     "Friar Tuck",
     "LadyMarian",
@@ -2578,9 +2578,9 @@
    }
   },
   "43": {
-   "name": null,
-   "confidence": null,
-   "evidence": null,
+   "name": "hit_lying_dead",
+   "confidence": "binary",
+   "evidence": "FUN_004748f0 / FUN_00474ad0: lying/other posture, killed -> 43",
    "used_by": [
     "Friar Tuck",
     "LadyMarian",
@@ -2604,9 +2604,9 @@
    }
   },
   "44": {
-   "name": "fall_backward",
-   "confidence": "visual",
-   "evidence": "knocked onto the back",
+   "name": "knocked_down",
+   "confidence": "binary+visual",
+   "evidence": "FUN_00474ad0: standing, knocked out -> 44; pseudo-action 315 (FUN_00475bd0 case 0x45) plays 44; falls backward and lies",
    "used_by": [
     "Allan",
     "Archer00",
@@ -2799,9 +2799,9 @@
    }
   },
   "46": {
-   "name": null,
-   "confidence": null,
-   "evidence": null,
+   "name": "knocked_down_other",
+   "confidence": "binary",
+   "evidence": "FUN_00474ad0: other posture, knocked out -> 46; pseudo-action 318",
    "used_by": [
     "Friar Tuck",
     "LadyMarian",
@@ -3021,8 +3021,8 @@
   },
   "49": {
    "name": "get_up",
-   "confidence": "visual",
-   "evidence": "from lying on the back",
+   "confidence": "binary+visual",
+   "evidence": "FUN_00483d90 queues 0x31 after a knock-out; frames lying -> standing",
    "used_by": [
     "Allan",
     "Archer00",
@@ -3907,9 +3907,9 @@
    }
   },
   "59": {
-   "name": null,
-   "confidence": null,
-   "evidence": null,
+   "name": "sword_attack_1",
+   "confidence": "binary",
+   "evidence": "59-66: sword attacks; key frame applies element 0x27 damage (FUN_00586270), -max/10 per hit to +0x1cc",
    "used_by": [
     "Archer00",
     "Archer01",
@@ -3989,9 +3989,9 @@
    }
   },
   "60": {
-   "name": null,
-   "confidence": null,
-   "evidence": null,
+   "name": "sword_attack_2",
+   "confidence": "binary",
+   "evidence": "see 59",
    "used_by": [
     "Archer00",
     "Archer01",
@@ -4071,9 +4071,9 @@
    }
   },
   "61": {
-   "name": null,
-   "confidence": null,
-   "evidence": null,
+   "name": "sword_attack_3",
+   "confidence": "binary",
+   "evidence": "see 59",
    "used_by": [
     "Archer00",
     "Archer01",
@@ -4153,9 +4153,9 @@
    }
   },
   "62": {
-   "name": null,
-   "confidence": null,
-   "evidence": null,
+   "name": "sword_attack_4",
+   "confidence": "binary",
+   "evidence": "see 59",
    "used_by": [
     "Archer00",
     "Archer01",
@@ -4235,9 +4235,9 @@
    }
   },
   "63": {
-   "name": null,
-   "confidence": null,
-   "evidence": null,
+   "name": "sword_attack_5",
+   "confidence": "binary",
+   "evidence": "see 59",
    "used_by": [
     "Archer00",
     "Archer01",
@@ -4317,9 +4317,9 @@
    }
   },
   "64": {
-   "name": null,
-   "confidence": null,
-   "evidence": null,
+   "name": "sword_attack_6",
+   "confidence": "binary",
+   "evidence": "see 59",
    "used_by": [
     "Archer00",
     "Archer01",
@@ -4399,9 +4399,9 @@
    }
   },
   "65": {
-   "name": null,
-   "confidence": null,
-   "evidence": null,
+   "name": "sword_attack_7",
+   "confidence": "binary",
+   "evidence": "see 59",
    "used_by": [
     "Archer00",
     "Archer01",
@@ -4481,9 +4481,9 @@
    }
   },
   "66": {
-   "name": null,
-   "confidence": null,
-   "evidence": null,
+   "name": "sword_attack_8",
+   "confidence": "binary",
+   "evidence": "see 59",
    "used_by": [
     "Archer00",
     "Archer01",
@@ -4563,9 +4563,9 @@
    }
   },
   "67": {
-   "name": null,
-   "confidence": null,
-   "evidence": null,
+   "name": "sword_parry_1",
+   "confidence": "inferred",
+   "evidence": "67-75: sword parries (FUN_00475bd0 fight cases) [inf]",
    "used_by": [
     "Archer00",
     "Archer01",
@@ -4645,9 +4645,9 @@
    }
   },
   "68": {
-   "name": null,
-   "confidence": null,
-   "evidence": null,
+   "name": "sword_parry_2",
+   "confidence": "inferred",
+   "evidence": "see 67",
    "used_by": [
     "Archer00",
     "Archer01",
@@ -4729,9 +4729,9 @@
    }
   },
   "69": {
-   "name": null,
-   "confidence": null,
-   "evidence": null,
+   "name": "sword_parry_3",
+   "confidence": "inferred",
+   "evidence": "see 67",
    "used_by": [
     "Archer00",
     "Archer01",
@@ -4811,9 +4811,9 @@
    }
   },
   "70": {
-   "name": null,
-   "confidence": null,
-   "evidence": null,
+   "name": "sword_parry_4",
+   "confidence": "inferred",
+   "evidence": "see 67",
    "used_by": [
     "Archer00",
     "Archer01",
@@ -4893,9 +4893,9 @@
    }
   },
   "71": {
-   "name": null,
-   "confidence": null,
-   "evidence": null,
+   "name": "sword_parry_5",
+   "confidence": "inferred",
+   "evidence": "see 67",
    "used_by": [
     "Archer00",
     "Archer01",
@@ -4977,9 +4977,9 @@
    }
   },
   "72": {
-   "name": null,
-   "confidence": null,
-   "evidence": null,
+   "name": "sword_parry_6",
+   "confidence": "inferred",
+   "evidence": "see 67",
    "used_by": [
     "Archer00",
     "Archer01",
@@ -5061,9 +5061,9 @@
    }
   },
   "73": {
-   "name": null,
-   "confidence": null,
-   "evidence": null,
+   "name": "sword_parry_7",
+   "confidence": "inferred",
+   "evidence": "see 67",
    "used_by": [
     "Archer00",
     "Archer01",
@@ -5145,9 +5145,9 @@
    }
   },
   "74": {
-   "name": null,
-   "confidence": null,
-   "evidence": null,
+   "name": "sword_parry_8",
+   "confidence": "inferred",
+   "evidence": "see 67",
    "used_by": [
     "Archer00",
     "Archer01",
@@ -5229,9 +5229,9 @@
    }
   },
   "75": {
-   "name": null,
-   "confidence": null,
-   "evidence": null,
+   "name": "sword_parry_9",
+   "confidence": "inferred",
+   "evidence": "see 67",
    "used_by": [
     "Archer00",
     "Archer01",
@@ -5759,9 +5759,9 @@
    }
   },
   "85": {
-   "name": null,
-   "confidence": null,
-   "evidence": null,
+   "name": "bow_draw",
+   "confidence": "binary+visual",
+   "evidence": "FUN_00475bd0 case 0x11; ends with FUN_0046bd10(4) (bow stance)",
    "used_by": [
     "Archer00",
     "Archer01",
@@ -5796,9 +5796,9 @@
    }
   },
   "86": {
-   "name": null,
-   "confidence": null,
-   "evidence": null,
+   "name": "bow_put_away",
+   "confidence": "binary+visual",
+   "evidence": "FUN_00475bd0 case 0x12; FUN_0046bd10(0)",
    "used_by": [
     "Archer00",
     "Archer01",
@@ -5833,9 +5833,9 @@
    }
   },
   "87": {
-   "name": null,
-   "confidence": null,
-   "evidence": null,
+   "name": "bow_aim_1",
+   "confidence": "inferred",
+   "evidence": "87-92: bow aiming / holding in bow stance [inf]",
    "used_by": [
     "Archer00",
     "Archer01",
@@ -5868,9 +5868,9 @@
    }
   },
   "88": {
-   "name": null,
-   "confidence": null,
-   "evidence": null,
+   "name": "bow_aim_2",
+   "confidence": "inferred",
+   "evidence": "see 87",
    "used_by": [
     "Archer00",
     "Archer01",
@@ -5903,9 +5903,9 @@
    }
   },
   "89": {
-   "name": null,
-   "confidence": null,
-   "evidence": null,
+   "name": "bow_aim_3",
+   "confidence": "inferred",
+   "evidence": "see 87",
    "used_by": [
     "Archer00",
     "Archer01",
@@ -5938,9 +5938,9 @@
    }
   },
   "90": {
-   "name": null,
-   "confidence": null,
-   "evidence": null,
+   "name": "bow_aim_4",
+   "confidence": "inferred",
+   "evidence": "see 87",
    "used_by": [
     "Archer00",
     "Archer01",
@@ -5973,9 +5973,9 @@
    }
   },
   "91": {
-   "name": null,
-   "confidence": null,
-   "evidence": null,
+   "name": "bow_aim_5",
+   "confidence": "inferred",
+   "evidence": "see 87",
    "used_by": [
     "Archer00",
     "Archer01",
@@ -6008,9 +6008,9 @@
    }
   },
   "92": {
-   "name": null,
-   "confidence": null,
-   "evidence": null,
+   "name": "bow_aim_6",
+   "confidence": "inferred",
+   "evidence": "see 87",
    "used_by": [
     "Archer00",
     "Archer01",
@@ -6043,9 +6043,9 @@
    }
   },
   "93": {
-   "name": null,
-   "confidence": null,
-   "evidence": null,
+   "name": "bow_shoot",
+   "confidence": "binary+visual",
+   "evidence": "FUN_00475bd0 case 0x18: key frame spawns the arrow (FUN_0047bb60), then posture 4",
    "used_by": [
     "Archer00",
     "Archer01",
@@ -6080,9 +6080,9 @@
    }
   },
   "94": {
-   "name": null,
-   "confidence": null,
-   "evidence": null,
+   "name": "bow_shoot_crouched",
+   "confidence": "binary+visual",
+   "evidence": "FUN_00475bd0 case 0x19: as 93, crouched",
    "used_by": [
     "Archer00",
     "Archer01",
@@ -6117,9 +6117,9 @@
    }
   },
   "95": {
-   "name": null,
-   "confidence": null,
-   "evidence": null,
+   "name": "arrow_flight",
+   "confidence": "binary+visual",
+   "evidence": "ACCESSORIES_Arrow.rhs \"ACCESSOIRES Fleche\": 16 directions x 9 frames (pitch [inf]); projectile object vtable 0x678288",
    "used_by": [
     "ACCESSORIES_Arrow"
    ],
@@ -6352,9 +6352,9 @@
    }
   },
   "101": {
-   "name": null,
-   "confidence": null,
-   "evidence": null,
+   "name": "take_body",
+   "confidence": "binary+visual",
+   "evidence": "RecordTakeCorpse 0x574a70 -> action 0x65; visual: bend down and lift",
    "used_by": [
     "Archer00",
     "Archer01",
@@ -6434,9 +6434,9 @@
    }
   },
   "102": {
-   "name": null,
-   "confidence": null,
-   "evidence": null,
+   "name": "leave_body",
+   "confidence": "binary+visual",
+   "evidence": "RecordLeaveCorpse 0x574db0 -> action 0x66; visual: straighten up",
    "used_by": [
     "Archer00",
     "Archer01",
@@ -6516,9 +6516,9 @@
    }
   },
   "103": {
-   "name": null,
-   "confidence": null,
-   "evidence": null,
+   "name": "get_up_2",
+   "confidence": "binary",
+   "evidence": "FUN_00483d90 queues 0x67 (get up after 46)",
    "used_by": [
     "Archer00",
     "Archer01",
@@ -6598,9 +6598,9 @@
    }
   },
   "104": {
-   "name": null,
-   "confidence": null,
-   "evidence": null,
+   "name": "crouched_hit",
+   "confidence": "binary",
+   "evidence": "FUN_004748f0: crouched, alive -> 104",
    "used_by": [
     "Archer00",
     "Archer01",
@@ -6680,9 +6680,9 @@
    }
   },
   "105": {
-   "name": null,
-   "confidence": null,
-   "evidence": null,
+   "name": "crouched_hit_dead",
+   "confidence": "binary",
+   "evidence": "FUN_004748f0 / FUN_00474ad0: crouched, killed -> 105",
    "used_by": [
     "Archer00",
     "Archer01",
@@ -6845,9 +6845,9 @@
    }
   },
   "107": {
-   "name": null,
-   "confidence": null,
-   "evidence": null,
+   "name": "crouched_knocked_down",
+   "confidence": "binary",
+   "evidence": "FUN_00474ad0: crouched, knocked out -> 107; pseudo-action 317",
    "used_by": [
     "Archer00",
     "Archer01",
@@ -7092,9 +7092,9 @@
    }
   },
   "110": {
-   "name": null,
-   "confidence": null,
-   "evidence": null,
+   "name": "crouched_get_up",
+   "confidence": "binary",
+   "evidence": "FUN_00483d90 queues 0x6e",
    "used_by": [
     "Archer00",
     "Archer01",
@@ -7176,9 +7176,9 @@
    }
   },
   "111": {
-   "name": null,
-   "confidence": null,
-   "evidence": null,
+   "name": "bow_stance_hit",
+   "confidence": "binary",
+   "evidence": "FUN_004748f0: bow stance, alive -> 111",
    "used_by": [
     "Archer00",
     "Archer01",
@@ -7211,9 +7211,9 @@
    }
   },
   "112": {
-   "name": null,
-   "confidence": null,
-   "evidence": null,
+   "name": "bow_stance_hit_dead",
+   "confidence": "binary",
+   "evidence": "FUN_004748f0 / FUN_00474ad0: bow stance, killed -> 112",
    "used_by": [
     "Archer00",
     "Archer01",
@@ -7282,9 +7282,9 @@
    }
   },
   "114": {
-   "name": null,
-   "confidence": null,
-   "evidence": null,
+   "name": "bow_stance_knocked_down",
+   "confidence": "binary",
+   "evidence": "FUN_00474ad0: bow stance, knocked out -> 114; pseudo-action 316",
    "used_by": [
     "Archer00",
     "Archer01",
@@ -7388,9 +7388,9 @@
    }
   },
   "117": {
-   "name": null,
-   "confidence": null,
-   "evidence": null,
+   "name": "bow_stance_get_up",
+   "confidence": "binary",
+   "evidence": "FUN_00483d90 queues 0x75",
    "used_by": [
     "Archer00",
     "Archer01",
@@ -7425,9 +7425,9 @@
    }
   },
   "118": {
-   "name": "carried_body",
+   "name": "body_lifted",
    "confidence": "visual",
-   "evidence": "body over a shoulder (118..121, 178, 179 similar)",
+   "evidence": "played by the carried character: lying -> over the carrier shoulder (5 frames)",
    "used_by": [
     "Allan",
     "Archer00",
@@ -7519,9 +7519,9 @@
    }
   },
   "119": {
-   "name": null,
-   "confidence": null,
-   "evidence": null,
+   "name": "body_carried",
+   "confidence": "visual",
+   "evidence": "carried character on the shoulder (1 frame)",
    "used_by": [
     "Allan",
     "Archer00",
@@ -7613,9 +7613,9 @@
    }
   },
   "120": {
-   "name": null,
-   "confidence": null,
-   "evidence": null,
+   "name": "body_to_hanging",
+   "confidence": "visual",
+   "evidence": "carried character: shoulder -> hanging upright (purpose unknown)",
    "used_by": [
     "Allan",
     "Archer00",
@@ -7707,9 +7707,9 @@
    }
   },
   "121": {
-   "name": null,
-   "confidence": null,
-   "evidence": null,
+   "name": "body_hanging",
+   "confidence": "visual",
+   "evidence": "carried character hanging upright (1 frame; purpose unknown)",
    "used_by": [
     "Allan",
     "Archer00",
@@ -7801,9 +7801,9 @@
    }
   },
   "122": {
-   "name": null,
-   "confidence": null,
-   "evidence": null,
+   "name": "search_body",
+   "confidence": "binary",
+   "evidence": "crouched search of a body; key frame takes the purse at +0x4f0",
    "used_by": [
     "Archer00",
     "Archer01",
@@ -7876,9 +7876,9 @@
    }
   },
   "123": {
-   "name": null,
-   "confidence": null,
-   "evidence": null,
+   "name": "punch",
+   "confidence": "binary+visual",
+   "evidence": "FUN_00475bd0 case 0x2e (0x477a59): key frame FUN_00586210 KO hit 150 (item 3) / 80 / 40 (NPC)",
    "used_by": [
     "Archer00",
     "Archer01",
@@ -7968,9 +7968,9 @@
    }
   },
   "125": {
-   "name": null,
-   "confidence": null,
-   "evidence": null,
+   "name": "throw",
+   "confidence": "visual",
+   "evidence": "arm swing releasing an object (purse/apple) [inf]",
    "used_by": [
     "Friar Tuck",
     "LadyMarian",
@@ -7993,9 +7993,9 @@
    }
   },
   "126": {
-   "name": null,
-   "confidence": null,
-   "evidence": null,
+   "name": "pick_up_item",
+   "confidence": "binary",
+   "evidence": "pick up a bonus item standing",
    "used_by": [
     "Friar Tuck",
     "LadyMarian",
@@ -8317,9 +8317,9 @@
    }
   },
   "134": {
-   "name": null,
-   "confidence": null,
-   "evidence": null,
+   "name": "hide_bush_start",
+   "confidence": "inferred",
+   "evidence": "134-137 hide in a bush; mission initial action 134 seen",
    "used_by": [
     "Friar Tuck",
     "LadyMarian",
@@ -8343,9 +8343,9 @@
    }
   },
   "135": {
-   "name": null,
-   "confidence": null,
-   "evidence": null,
+   "name": "hide_bush_enter",
+   "confidence": "inferred",
+   "evidence": "see 134",
    "used_by": [
     "Friar Tuck",
     "LadyMarian",
@@ -8369,9 +8369,9 @@
    }
   },
   "136": {
-   "name": null,
-   "confidence": null,
-   "evidence": null,
+   "name": "in_bush",
+   "confidence": "inferred",
+   "evidence": "hidden in a bush; mission initial action 136 seen",
    "used_by": [
     "Friar Tuck",
     "LadyMarian",
@@ -8395,9 +8395,9 @@
    }
   },
   "137": {
-   "name": null,
-   "confidence": null,
-   "evidence": null,
+   "name": "hide_bush_exit",
+   "confidence": "inferred",
+   "evidence": "see 134",
    "used_by": [
     "Friar Tuck",
     "LadyMarian",
@@ -8424,9 +8424,9 @@
    }
   },
   "138": {
-   "name": null,
-   "confidence": null,
-   "evidence": null,
+   "name": "fist_blow",
+   "confidence": "binary",
+   "evidence": "key frame posts 149 to the target",
    "used_by": [
     "Friar Tuck",
     "LadyMarian",
@@ -8451,9 +8451,9 @@
    }
   },
   "139": {
-   "name": null,
-   "confidence": null,
-   "evidence": null,
+   "name": "staff_blow",
+   "confidence": "binary",
+   "evidence": "key frame posts 148 to the target",
    "used_by": [
     "Friar Tuck",
     "LadyMarian",
@@ -9570,9 +9570,9 @@
    }
   },
   "155": {
-   "name": null,
-   "confidence": null,
-   "evidence": null,
+   "name": "shield_over_head",
+   "confidence": "visual",
+   "evidence": "soldier holds the shield over his head",
    "used_by": [
     "Archer00",
     "Archer01",
@@ -10574,9 +10574,9 @@
    }
   },
   "178": {
-   "name": null,
-   "confidence": null,
-   "evidence": null,
+   "name": "body_put_down",
+   "confidence": "visual",
+   "evidence": "carried character: shoulder -> lying on the ground (5 frames); used as the drop",
    "used_by": [
     "Allan",
     "Archer00",
@@ -10668,9 +10668,9 @@
    }
   },
   "179": {
-   "name": null,
-   "confidence": null,
-   "evidence": null,
+   "name": "body_hanging_to_shoulder",
+   "confidence": "visual",
+   "evidence": "reverse of 120",
    "used_by": [
     "Allan",
     "Archer00",
@@ -13120,9 +13120,9 @@
    }
   },
   "248": {
-   "name": null,
-   "confidence": null,
-   "evidence": null,
+   "name": "pick_up_item_crouched",
+   "confidence": "binary",
+   "evidence": "crouched variant of 126",
    "used_by": [
     "Friar Tuck",
     "LadyMarian",
@@ -13849,9 +13849,9 @@
    }
   },
   "282": {
-   "name": null,
-   "confidence": null,
-   "evidence": null,
+   "name": "search_body_crouched",
+   "confidence": "binary",
+   "evidence": "variant of 122",
    "used_by": [
     "LadyMarian",
     "RobinHood",

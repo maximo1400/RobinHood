@@ -1,0 +1,40 @@
+//! Animation (= action) ids used by hero actions and combat. Evidence per id in `notes/anim_table.json`.
+
+/// Crouch down (`FUN_00475bd0`; keyset1 C).
+pub const CROUCH_DOWN: u16 = 13;
+/// Crouched idle loop (idle actions 0, 1, 3 and 0xe in the noise code).
+pub const CROUCH_IDLE: u16 = 14;
+/// Crouched (sneak) walk loop.
+pub const CROUCH_WALK: u16 = 16;
+/// Get up from crouching (keyset1 S).
+pub const STAND_UP: u16 = 18;
+/// Hit while standing, alive (`FUN_004748f0`).
+pub const HIT: u16 = 40;
+/// Hit while standing, killed (`FUN_004748f0` / `FUN_00474ad0`).
+pub const HIT_DEAD: u16 = 41;
+/// Knocked down while standing, knocked out (`FUN_00474ad0`; pseudo-action 315).
+pub const FALL_KO: u16 = 44;
+/// Get up after a knock-out (`FUN_00483d90` queues 0x31).
+pub const GET_UP: u16 = 49;
+/// Draw the bow (case 0x11 of `FUN_00475bd0`; ends in bow stance, posture 4).
+pub const BOW_DRAW: u16 = 85;
+/// Put the bow away (case 0x12; posture 0).
+pub const BOW_PUT_AWAY: u16 = 86;
+/// Shoot standing (case 0x18): the arrow leaves at the key frame (`FUN_0047bb60`).
+pub const BOW_SHOOT: u16 = 93;
+/// Shoot crouched (case 0x19).
+pub const BOW_SHOOT_CROUCHED: u16 = 94;
+/// Flying arrow (`ACCESSORIES_Arrow.rhs`, object "ACCESSOIRES Fleche", 16 directions × 9 frames).
+pub const ARROW: u16 = 95;
+/// Bend down and take a body (`RecordTakeCorpse` 0x574a70 → action 0x65).
+pub const TAKE_BODY: u16 = 101;
+/// Put a body down / straighten up (`RecordLeaveCorpse` 0x574db0 → action 0x66).
+pub const LEAVE_BODY: u16 = 102;
+/// Body being lifted onto a shoulder (played by the carried character).
+pub const BODY_LIFTED: u16 = 118;
+/// Body on a shoulder (one frame).
+pub const BODY_CARRIED: u16 = 119;
+/// Body put down from the shoulder, ends lying (visual: frames go shoulder → lying).
+pub const BODY_DROPPED: u16 = 178;
+/// Punch / knock out (case 0x2e of `FUN_00475bd0`).
+pub const PUNCH: u16 = 123;

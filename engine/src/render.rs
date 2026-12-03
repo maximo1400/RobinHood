@@ -250,7 +250,8 @@ impl<'tc, C> SceneRenderer<'tc, C> {
             }
             // `placements` yields references into `scene.sprites`; recover the index for `self.info`.
             let idx = (std::ptr::from_ref(s) as usize - base) / std::mem::size_of::<crate::scene::Sprite>();
-            let mut si = self.info[idx];
+            // Sprites added after the renderer was built have no info: skip them.
+            let Some(mut si) = self.info.get(idx).copied() else { continue };
             // Ordered heroes change layer on stairs/doors (workstream M): occlude with the current one.
             if let Some(m) = s.motion.as_deref() {
                 si.layer = m.layer;
@@ -475,5 +476,7 @@ pub fn draw_overlay<T: RenderTarget>(canvas: &mut Canvas<T>, scene: &Scene, cam:
         canvas.draw_line(cam.to_screen(x, y), cam.to_screen(x + 12.0 * ang.sin(), y - 6.0 * ang.cos()))?;
         dot(canvas, cam, x, y, 2.0, c)?;
     }
+    // Guard/civilian AI: sight cones, suspicion meters, states.
+    crate::ai::overlay::draw(canvas, scene, &scene.ai, cam)?;
     Ok(())
 }

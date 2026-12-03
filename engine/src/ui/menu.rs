@@ -1,0 +1,1261 @@
+//! Menus: Main Menu, Pause Menu, Options Menu, and Mission-Select Screen.
+//!
+//! Uses `DEFAULT.RES` widgets (`BTTN 0xbe`, `NPTF 0xbf`, `SLID 0xc9`, `RDO 0xd3`, `PIC 0x93`/`0xa2`/`0x135`/`0x7b`/`0x11b`),
+//! `Start.sxt` (`2047/data/Interface/Start.sxt`) for the Main Menu backdrop, `Level.res TEXT 0xF443B`
+//! localized strings, `.red` mission briefings, and `menu.fxg` SFX via [`Audio::play_menu_sfx`].
+
+use crate::audio::Audio;
+use crate::formats::backdrop::{Image565, read_images};
+use crate::formats::sres::ResBody;
+use crate::gamedata::GameData;
+use crate::text::{TextRenderer, TextSystem, mission_to_red_code, wrap_text};
+use crate::ui::UiAction;
+use crate::ui::assets::{
+    BTN_SCROLL_DOWN, BTN_SCROLL_UP, BTTN_MENU, CUR_DEFAULT, CUR_HOVER_UI, NPTF_BAR,
+    PIC_CAMPAIGN_SCROLL, PIC_DIVIDER, PIC_MENU_COLUMN, PIC_PAUSE_SCROLL, PIC_WIDE_SCROLL,
+    RDO_WAX, RectI, SFX_CLICK, SFX_CONFIRM, SFX_HOVER, SFX_MISSION_SLIDER, SLID_OPTIONS,
+    UiTextures, WidgetState, draw_centered_in_rect, find_slot, menu_text,
+};
+use anyhow::Result;
+use sdl3::event::Event;
+use sdl3::keyboard::Keycode;
+use sdl3::mouse::MouseButton;
+use sdl3::pixels::Color;
+use sdl3::render::{BlendMode, Canvas, FRect, RenderTarget};
+use std::path::Path;
+
+/// Visible menu page.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum MenuScreen {
+    #[default]
+    Main,
+    Pause,
+    Options,
+    MissionSelect,
+}
+
+/// Gameplay difficulty preset exposed in the Options menu.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Difficulty {
+    Easy,
+    #[default]
+    Medium,
+    Hard,
+}
+
+/// Persistent audio/graphics/difficulty settings edited in [`MenuScreen::Options`].
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct MenuSettings {
+    pub fx_volume: f32,
+    pub music_volume: f32,
+    pub dialogue_volume: f32,
+    pub transparent_shadows: bool,
+    pub alpha_fov: bool,
+    pub display_outlines: bool,
+    pub difficulty: Difficulty,
+}
+
+impl Default for MenuSettings {
+    fn default() -> Self {
+        Self {
+            fx_volume: 0.85,
+            music_volume: 0.70,
+            dialogue_volume: 0.90,
+            transparent_shadows: true,
+            alpha_fov: true,
+            display_outlines: true,
+            difficulty: Difficulty::Medium,
+        }
+    }
+}
+
+/// One `.rhm` campaign/skirmish mission entry discovered under `DATA/Levels/`.
+#[derive(Debug, Clone)]
+pub struct MissionEntry {
+    pub stem: String,
+    pub code: String,
+    pub title: String,
+    pub subtitle: String,
+    pub briefing_preview: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum BtnAction {
+    OpenMissionSelect,
+    QuickPlay,
+    LoadGame,
+    SaveGame,
+    OpenOptions,
+    QuitGame,
+    ResumeGame,
+    RestartMission,
+    ReturnFromPause,
+    ConfirmOptions,
+    CancelOptions,
+    SetDifficulty(Difficulty),
+    StartSelectedMission,
+    BackToMain,
+    ScrollMissionsUp,
+    ScrollMissionsDown,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SliderId {
+    Fx,
+    Music,
+    Dialogue,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ToggleId {
+    TransparentShadows,
+    AlphaFov,
+    DisplayOutlines,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum HoverTarget {
+    Button(usize),
+    Slider(SliderId),
+    Toggle(ToggleId),
+    MissionRow(usize),
+}
+
+struct BtnSpec {
+    rect: RectI,
+    label: String,
+    action: BtnAction,
+    enabled: bool,
+    selected: bool,
+}
+
+struct SliderSpec {
+    id: SliderId,
+    label: String,
+    rect: RectI,
+    value: f32,
+}
+
+struct ToggleSpec {
+    id: ToggleId,
+    label: String,
+    rect: RectI,
+    checked: bool,
+}
+
+struct ScreenLayout {
+    buttons: Vec<BtnSpec>,
+    sliders: Vec<SliderSpec>,
+    toggles: Vec<ToggleSpec>,
+    mission_rows: Vec<(usize, RectI)>,
+}
+
+/// Interactive Main, Pause, Options, and Mission-Select menus.
+pub struct Menu {
+    pub screen: MenuScreen,
+    pub return_screen: MenuScreen,
+    pub settings: MenuSettings,
+    saved_settings: MenuSettings,
+    pub missions: Vec<MissionEntry>,
+    pub selected_mission: usize,
+    pub mission_scroll: usize,
+    pub start_backdrop: Option<Image565>,
+    pub mouse_pos: (f32, f32),
+    pub draw_cursor: bool,
+    last_view: (i32, i32),
+    hover: Option<HoverTarget>,
+    pressed_btn: Option<usize>,
+    dragging_slider: Option<SliderId>,
+}
+
+impl Menu {
+    /// Build menus, loading `Start.sxt` (if present) and scanning all `.rhm` missions.
+    pub fn new(gd: &GameData, sys: &TextSystem) -> Result<Self> {
+        Self::with_screen(gd, sys, MenuScreen::Main)
+    }
+
+    /// Build menus starting on `screen`.
+    pub fn with_screen(gd: &GameData, sys: &TextSystem, screen: MenuScreen) -> Result<Self> {
+        let start_backdrop = gd
+            .find(&["2047", "data", "Interface", "Start.sxt"])
+            .or_else(|| gd.find(&["DATA", "Interface", "Start.sxt"]))
+            .and_then(|p| std::fs::read(p).ok())
+            .and_then(|bytes| read_images(&bytes).ok())
+            .and_then(|mut imgs| (!imgs.is_empty()).then(|| imgs.swap_remove(0)));
+
+        let missions = discover_missions(gd, sys);
+        Ok(Self {
+            screen,
+            return_screen: MenuScreen::Main,
+            settings: MenuSettings::default(),
+            saved_settings: MenuSettings::default(),
+            missions,
+            selected_mission: 0,
+            mission_scroll: 0,
+            start_backdrop,
+            mouse_pos: (512.0, 384.0),
+            draw_cursor: true,
+            last_view: (1024, 768),
+            hover: None,
+            pressed_btn: None,
+            dragging_slider: None,
+        })
+    }
+
+    /// Switch to `screen`, saving settings when entering [`MenuScreen::Options`].
+    pub fn open(&mut self, screen: MenuScreen) {
+        if screen == MenuScreen::Options && self.screen != MenuScreen::Options {
+            self.return_screen = self.screen;
+            self.saved_settings = self.settings;
+        }
+        self.screen = screen;
+        self.hover = None;
+        self.pressed_btn = None;
+        self.dragging_slider = None;
+    }
+
+    /// Configure the viewport dimensions before the first [`Self::draw`].
+    pub fn set_view_size(&mut self, width: u32, height: u32) {
+        self.last_view = (width.max(1) as i32, height.max(1) as i32);
+    }
+
+    /// Handle an SDL3 event, updating menu state, playing `menu.fxg` SFX, and returning any [`UiAction`].
+    pub fn handle_event(
+        &mut self,
+        event: &Event,
+        sys: &TextSystem,
+        mut audio: Option<&mut Audio>,
+    ) -> Option<UiAction> {
+        match *event {
+            Event::Window { win_event: sdl3::event::WindowEvent::Resized(w, h), .. } => {
+                self.last_view = (w.max(1), h.max(1));
+                None
+            }
+            Event::KeyDown { keycode: Some(key), repeat: false, .. } => {
+                self.handle_key(key, audio.as_deref_mut())
+            }
+            Event::MouseWheel { y, .. } => {
+                if self.screen == MenuScreen::MissionSelect && y != 0.0 {
+                    self.scroll_missions(if y > 0.0 { -2 } else { 2 });
+                    play_sfx(&mut audio, SFX_HOVER);
+                }
+                None
+            }
+            Event::MouseMotion { x, y, .. } => {
+                self.mouse_pos = (x, y);
+                if let Some(sid) = self.dragging_slider {
+                    let layout = self.layout(sys);
+                    if let Some(sl) = layout.sliders.iter().find(|s| s.id == sid) {
+                        self.set_slider_from_x(sid, sl.rect, x);
+                        return Some(UiAction::UpdateSettings(self.settings));
+                    }
+                    return None;
+                }
+                let prev = self.hover;
+                self.hover = self.hit_test(sys, x, y);
+                if self.hover.is_some() && self.hover != prev {
+                    play_sfx(&mut audio, SFX_HOVER);
+                }
+                None
+            }
+            Event::MouseButtonDown { mouse_btn: MouseButton::Left, x, y, .. } => {
+                self.mouse_pos = (x, y);
+                let hit = self.hit_test(sys, x, y);
+                self.hover = hit;
+                match hit {
+                    Some(HoverTarget::Button(i)) => {
+                        let layout = self.layout(sys);
+                        if layout.buttons.get(i).is_some_and(|b| b.enabled) {
+                            self.pressed_btn = Some(i);
+                        }
+                        None
+                    }
+                    Some(HoverTarget::Slider(sid)) => {
+                        self.dragging_slider = Some(sid);
+                        let layout = self.layout(sys);
+                        if let Some(sl) = layout.sliders.iter().find(|s| s.id == sid) {
+                            self.set_slider_from_x(sid, sl.rect, x);
+                            play_sfx(&mut audio, SFX_MISSION_SLIDER);
+                            return Some(UiAction::UpdateSettings(self.settings));
+                        }
+                        None
+                    }
+                    Some(HoverTarget::Toggle(tid)) => {
+                        match tid {
+                            ToggleId::TransparentShadows => {
+                                self.settings.transparent_shadows = !self.settings.transparent_shadows
+                            }
+                            ToggleId::AlphaFov => self.settings.alpha_fov = !self.settings.alpha_fov,
+                            ToggleId::DisplayOutlines => {
+                                self.settings.display_outlines = !self.settings.display_outlines
+                            }
+                        }
+                        play_sfx(&mut audio, SFX_CLICK);
+                        Some(UiAction::UpdateSettings(self.settings))
+                    }
+                    Some(HoverTarget::MissionRow(idx)) => {
+                        if idx < self.missions.len() {
+                            self.selected_mission = idx;
+                            play_sfx(&mut audio, SFX_MISSION_SLIDER);
+                        }
+                        None
+                    }
+                    None => None,
+                }
+            }
+            Event::MouseButtonUp { mouse_btn: MouseButton::Left, x, y, .. } => {
+                self.mouse_pos = (x, y);
+                let was_slider = self.dragging_slider.take();
+                let pressed = self.pressed_btn.take();
+                let hit = self.hit_test(sys, x, y);
+                self.hover = hit;
+                if was_slider.is_some() {
+                    return Some(UiAction::UpdateSettings(self.settings));
+                }
+                if let (Some(p_idx), Some(HoverTarget::Button(h_idx))) = (pressed, hit)
+                    && p_idx == h_idx
+                {
+                    let layout = self.layout(sys);
+                    if let Some(btn) = layout.buttons.get(p_idx)
+                        && btn.enabled
+                    {
+                        return self.trigger_button(btn.action, audio);
+                    }
+                }
+                None
+            }
+            _ => None,
+        }
+    }
+
+    fn handle_key(&mut self, key: Keycode, mut audio: Option<&mut Audio>) -> Option<UiAction> {
+        match (self.screen, key) {
+            (MenuScreen::Pause, Keycode::Escape) => {
+                play_sfx(&mut audio, SFX_CONFIRM);
+                Some(UiAction::ResumeGame)
+            }
+            (MenuScreen::Options, Keycode::Escape) => {
+                self.settings = self.saved_settings;
+                self.screen = self.return_screen;
+                play_sfx(&mut audio, SFX_CONFIRM);
+                Some(UiAction::UpdateSettings(self.settings))
+            }
+            (MenuScreen::MissionSelect, Keycode::Escape) => {
+                self.screen = MenuScreen::Main;
+                play_sfx(&mut audio, SFX_CONFIRM);
+                None
+            }
+            (MenuScreen::MissionSelect, Keycode::Up) => {
+                if self.selected_mission > 0 {
+                    self.selected_mission -= 1;
+                    self.ensure_mission_visible();
+                    play_sfx(&mut audio, SFX_HOVER);
+                }
+                None
+            }
+            (MenuScreen::MissionSelect, Keycode::Down) => {
+                if self.selected_mission + 1 < self.missions.len() {
+                    self.selected_mission += 1;
+                    self.ensure_mission_visible();
+                    play_sfx(&mut audio, SFX_HOVER);
+                }
+                None
+            }
+            (MenuScreen::MissionSelect, Keycode::Return) => {
+                self.trigger_button(BtnAction::StartSelectedMission, audio)
+            }
+            _ => None,
+        }
+    }
+
+    fn trigger_button(
+        &mut self,
+        action: BtnAction,
+        mut audio: Option<&mut Audio>,
+    ) -> Option<UiAction> {
+        match action {
+            BtnAction::OpenMissionSelect => {
+                play_sfx(&mut audio, SFX_CLICK);
+                self.open(MenuScreen::MissionSelect);
+                None
+            }
+            BtnAction::QuickPlay | BtnAction::StartSelectedMission => {
+                play_sfx(&mut audio, SFX_CONFIRM);
+                self.missions
+                    .get(self.selected_mission)
+                    .map(|m| UiAction::StartMission(m.stem.clone()))
+            }
+            BtnAction::LoadGame => {
+                play_sfx(&mut audio, SFX_CLICK);
+                Some(UiAction::LoadGame)
+            }
+            BtnAction::SaveGame => {
+                play_sfx(&mut audio, SFX_CLICK);
+                Some(UiAction::SaveGame)
+            }
+            BtnAction::OpenOptions => {
+                play_sfx(&mut audio, SFX_CLICK);
+                self.open(MenuScreen::Options);
+                None
+            }
+            BtnAction::QuitGame => {
+                play_sfx(&mut audio, SFX_CONFIRM);
+                Some(UiAction::QuitGame)
+            }
+            BtnAction::ResumeGame => {
+                play_sfx(&mut audio, SFX_CONFIRM);
+                Some(UiAction::ResumeGame)
+            }
+            BtnAction::RestartMission => {
+                play_sfx(&mut audio, SFX_CONFIRM);
+                Some(UiAction::RestartMission)
+            }
+            BtnAction::ReturnFromPause => {
+                play_sfx(&mut audio, SFX_CONFIRM);
+                self.open(MenuScreen::Main);
+                Some(UiAction::QuitToMainMenu)
+            }
+            BtnAction::ConfirmOptions => {
+                play_sfx(&mut audio, SFX_CONFIRM);
+                self.saved_settings = self.settings;
+                self.screen = self.return_screen;
+                Some(UiAction::UpdateSettings(self.settings))
+            }
+            BtnAction::CancelOptions => {
+                play_sfx(&mut audio, SFX_CLICK);
+                self.settings = self.saved_settings;
+                self.screen = self.return_screen;
+                Some(UiAction::UpdateSettings(self.settings))
+            }
+            BtnAction::SetDifficulty(d) => {
+                play_sfx(&mut audio, SFX_CLICK);
+                self.settings.difficulty = d;
+                Some(UiAction::UpdateSettings(self.settings))
+            }
+            BtnAction::BackToMain => {
+                play_sfx(&mut audio, SFX_CONFIRM);
+                self.open(MenuScreen::Main);
+                None
+            }
+            BtnAction::ScrollMissionsUp => {
+                play_sfx(&mut audio, SFX_HOVER);
+                self.scroll_missions(-3);
+                None
+            }
+            BtnAction::ScrollMissionsDown => {
+                play_sfx(&mut audio, SFX_HOVER);
+                self.scroll_missions(3);
+                None
+            }
+        }
+    }
+
+    fn scroll_missions(&mut self, delta: isize) {
+        let max_rows = 10usize;
+        let max_scroll = self.missions.len().saturating_sub(max_rows);
+        self.mission_scroll = (self.mission_scroll as isize + delta)
+            .clamp(0, max_scroll as isize) as usize;
+    }
+
+    fn ensure_mission_visible(&mut self) {
+        let max_rows = 10usize;
+        if self.selected_mission < self.mission_scroll {
+            self.mission_scroll = self.selected_mission;
+        } else if self.selected_mission >= self.mission_scroll + max_rows {
+            self.mission_scroll = self.selected_mission + 1 - max_rows;
+        }
+    }
+
+    fn set_slider_from_x(&mut self, id: SliderId, rect: RectI, mx: f32) {
+        let pad = 16.0;
+        let span = (rect.w as f32 - pad * 2.0).max(1.0);
+        let v = ((mx - (rect.x as f32 + pad)) / span).clamp(0.0, 1.0);
+        match id {
+            SliderId::Fx => self.settings.fx_volume = v,
+            SliderId::Music => self.settings.music_volume = v,
+            SliderId::Dialogue => self.settings.dialogue_volume = v,
+        }
+    }
+
+    fn hit_test(&self, sys: &TextSystem, x: f32, y: f32) -> Option<HoverTarget> {
+        let layout = self.layout(sys);
+        for (i, b) in layout.buttons.iter().enumerate() {
+            if b.rect.contains(x, y) {
+                return Some(HoverTarget::Button(i));
+            }
+        }
+        for s in &layout.sliders {
+            if s.rect.contains(x, y) {
+                return Some(HoverTarget::Slider(s.id));
+            }
+        }
+        for t in &layout.toggles {
+            if t.rect.contains(x, y) {
+                return Some(HoverTarget::Toggle(t.id));
+            }
+        }
+        for &(idx, r) in &layout.mission_rows {
+            if r.contains(x, y) {
+                return Some(HoverTarget::MissionRow(idx));
+            }
+        }
+        None
+    }
+
+    fn label_or<'a>(&self, sys: &'a TextSystem, idx: usize, fallback: &'a str) -> String {
+        let s = menu_text(sys, idx);
+        if s.trim().is_empty() {
+            fallback.to_string()
+        } else {
+            s.trim().to_string()
+        }
+    }
+
+    fn layout(&self, sys: &TextSystem) -> ScreenLayout {
+        let (vw, vh) = self.last_view;
+        let mut buttons = Vec::new();
+        let mut sliders = Vec::new();
+        let mut toggles = Vec::new();
+        let mut mission_rows = Vec::new();
+
+        match self.screen {
+            MenuScreen::Main => {
+                let bw = 228;
+                let bh = 39;
+                let bx = (vw - bw) / 2;
+                let start_y = (vh as f32 * 0.56).round() as i32;
+                let gap = 10;
+                let defs = [
+                    (self.label_or(sys, 0, "Play!"), BtnAction::QuickPlay, !self.missions.is_empty()),
+                    (
+                        self.label_or(sys, 297, "Select mission"),
+                        BtnAction::OpenMissionSelect,
+                        !self.missions.is_empty(),
+                    ),
+                    (self.label_or(sys, 10, "Load"), BtnAction::LoadGame, false),
+                    (self.label_or(sys, 12, "Options"), BtnAction::OpenOptions, true),
+                    (self.label_or(sys, 4, "Exit to windows"), BtnAction::QuitGame, true),
+                ];
+                for (i, (label, action, enabled)) in defs.into_iter().enumerate() {
+                    buttons.push(BtnSpec {
+                        rect: RectI::new(bx, start_y + i as i32 * (bh + gap), bw, bh),
+                        label,
+                        action,
+                        enabled,
+                        selected: false,
+                    });
+                }
+            }
+            MenuScreen::Pause => {
+                let sw = 496;
+                let sh = 463;
+                let sx = (vw - sw) / 2;
+                let sy = (vh - sh) / 2;
+                let bw = 220;
+                let bh = 39;
+                let bx = sx + (sw - bw) / 2;
+                let start_y = sy + 96;
+                let gap = 12;
+                let defs = [
+                    (self.label_or(sys, 9, "Continue"), BtnAction::ResumeGame, true),
+                    (self.label_or(sys, 10, "Load"), BtnAction::LoadGame, false),
+                    (self.label_or(sys, 11, "Save"), BtnAction::SaveGame, false),
+                    (self.label_or(sys, 12, "Options"), BtnAction::OpenOptions, true),
+                    (self.label_or(sys, 13, "Restart"), BtnAction::RestartMission, true),
+                    (self.label_or(sys, 14, "Quit"), BtnAction::ReturnFromPause, true),
+                ];
+                for (i, (label, action, enabled)) in defs.into_iter().enumerate() {
+                    buttons.push(BtnSpec {
+                        rect: RectI::new(bx, start_y + i as i32 * (bh + gap), bw, bh),
+                        label,
+                        action,
+                        enabled,
+                        selected: false,
+                    });
+                }
+            }
+            MenuScreen::Options => {
+                let pw = 520;
+                let ph = 568;
+                let px = (vw - pw) / 2;
+                let py = (vh - ph) / 2;
+                let sx = px + 244;
+                let sw = 210;
+
+                sliders.push(SliderSpec {
+                    id: SliderId::Fx,
+                    label: self.label_or(sys, 56, "FX volume"),
+                    rect: RectI::new(sx, py + 112, sw, 26),
+                    value: self.settings.fx_volume,
+                });
+                sliders.push(SliderSpec {
+                    id: SliderId::Music,
+                    label: self.label_or(sys, 58, "Music volume"),
+                    rect: RectI::new(sx, py + 148, sw, 26),
+                    value: self.settings.music_volume,
+                });
+                sliders.push(SliderSpec {
+                    id: SliderId::Dialogue,
+                    label: self.label_or(sys, 57, "Dialogue volume"),
+                    rect: RectI::new(sx, py + 184, sw, 26),
+                    value: self.settings.dialogue_volume,
+                });
+
+                toggles.push(ToggleSpec {
+                    id: ToggleId::TransparentShadows,
+                    label: self.label_or(sys, 48, "Transparent shadows"),
+                    rect: RectI::new(sx + 162, py + 258, 44, 42),
+                    checked: self.settings.transparent_shadows,
+                });
+                toggles.push(ToggleSpec {
+                    id: ToggleId::AlphaFov,
+                    label: self.label_or(sys, 47, "Alpha field of vision"),
+                    rect: RectI::new(sx + 162, py + 306, 44, 42),
+                    checked: self.settings.alpha_fov,
+                });
+                toggles.push(ToggleSpec {
+                    id: ToggleId::DisplayOutlines,
+                    label: self.label_or(sys, 168, "Display outlines"),
+                    rect: RectI::new(sx + 162, py + 354, 44, 42),
+                    checked: self.settings.display_outlines,
+                });
+
+                let diff_y = py + 414;
+                let dbw = 128;
+                let dx0 = px + (pw - (dbw * 3 + 20)) / 2;
+                for (i, (idx, fb, d)) in [
+                    (34, "Easy", Difficulty::Easy),
+                    (35, "Medium", Difficulty::Medium),
+                    (36, "Hard", Difficulty::Hard),
+                ]
+                .into_iter()
+                .enumerate()
+                {
+                    buttons.push(BtnSpec {
+                        rect: RectI::new(dx0 + i as i32 * (dbw + 10), diff_y, dbw, 36),
+                        label: self.label_or(sys, idx, fb),
+                        action: BtnAction::SetDifficulty(d),
+                        enabled: true,
+                        selected: self.settings.difficulty == d,
+                    });
+                }
+
+                let act_y = py + 470;
+                buttons.push(BtnSpec {
+                    rect: RectI::new(px + 78, act_y, 168, 39),
+                    label: self.label_or(sys, 15, "OK"),
+                    action: BtnAction::ConfirmOptions,
+                    enabled: true,
+                    selected: false,
+                });
+                buttons.push(BtnSpec {
+                    rect: RectI::new(px + pw - 246, act_y, 168, 39),
+                    label: self.label_or(sys, 16, "Cancel"),
+                    action: BtnAction::CancelOptions,
+                    enabled: true,
+                    selected: false,
+                });
+            }
+            MenuScreen::MissionSelect => {
+                let panel_w = (vw - 64).min(960);
+                let panel_h = (vh - 64).min(640);
+                let px = (vw - panel_w) / 2;
+                let py = (vh - panel_h) / 2;
+
+                let left_w = (panel_w * 46) / 100;
+                let list_rect = RectI::new(px + 24, py + 76, left_w - 42, panel_h - 144);
+                let row_h = 38;
+                let gap = 6;
+                let max_rows = ((list_rect.h / (row_h + gap)).max(1) as usize).min(11);
+                let end = (self.mission_scroll + max_rows).min(self.missions.len());
+                for (slot, idx) in (self.mission_scroll..end).enumerate() {
+                    mission_rows.push((
+                        idx,
+                        RectI::new(
+                            list_rect.x,
+                            list_rect.y + slot as i32 * (row_h + gap),
+                            list_rect.w,
+                            row_h,
+                        ),
+                    ));
+                }
+
+                // Scroll arrows beside mission list
+                let arrow_x = list_rect.x + list_rect.w + 8;
+                buttons.push(BtnSpec {
+                    rect: RectI::new(arrow_x, list_rect.y, 26, 26),
+                    label: String::new(),
+                    action: BtnAction::ScrollMissionsUp,
+                    enabled: self.mission_scroll > 0,
+                    selected: false,
+                });
+                buttons.push(BtnSpec {
+                    rect: RectI::new(arrow_x, list_rect.y + list_rect.h - 26, 26, 26),
+                    label: String::new(),
+                    action: BtnAction::ScrollMissionsDown,
+                    enabled: self.mission_scroll + max_rows < self.missions.len(),
+                    selected: false,
+                });
+
+                let right_x = px + left_w + 26;
+                let right_w = panel_w - left_w - 50;
+                let btn_y = py + panel_h - 56;
+                buttons.push(BtnSpec {
+                    rect: RectI::new(right_x, btn_y, (right_w - 14).min(238), 39),
+                    label: self.label_or(sys, 323, "Play this mission"),
+                    action: BtnAction::StartSelectedMission,
+                    enabled: !self.missions.is_empty(),
+                    selected: false,
+                });
+                buttons.push(BtnSpec {
+                    rect: RectI::new(px + panel_w - 190, btn_y, 166, 39),
+                    label: self.label_or(sys, 17, "Back"),
+                    action: BtnAction::BackToMain,
+                    enabled: true,
+                    selected: false,
+                });
+            }
+        }
+
+        ScreenLayout {
+            buttons,
+            sliders,
+            toggles,
+            mission_rows,
+        }
+    }
+
+    /// Render the active menu screen over the full canvas.
+    pub fn draw<T: RenderTarget<Context = C>, C>(
+        &mut self,
+        canvas: &mut Canvas<T>,
+        tex: &mut UiTextures<'_, C>,
+        tr: &mut TextRenderer<'_, C>,
+        sys: &TextSystem,
+        tick: u64,
+    ) -> Result<()> {
+        let (vw, vh) = canvas.output_size().map_err(|e| anyhow::anyhow!("{e}"))?;
+        let (vw, vh) = (vw as i32, vh as i32);
+        self.last_view = (vw, vh);
+
+        let layout = self.layout(sys);
+        canvas.set_blend_mode(BlendMode::Blend);
+
+        let view = (vw, vh);
+        match self.screen {
+            MenuScreen::Main => self.draw_main(canvas, tex, tr, sys, &layout, view)?,
+            MenuScreen::Pause => self.draw_pause(canvas, tex, tr, sys, &layout, view)?,
+            MenuScreen::Options => self.draw_options(canvas, tex, tr, sys, &layout, view)?,
+            MenuScreen::MissionSelect => {
+                self.draw_mission_select(canvas, tex, tr, sys, &layout, view)?
+            }
+        }
+
+        if self.draw_cursor {
+            let cur_id = if self.hover.is_some() { CUR_HOVER_UI } else { CUR_DEFAULT };
+            let (mx, my) = (self.mouse_pos.0.round() as i32, self.mouse_pos.1.round() as i32);
+            let _ = tex.draw_cursor(canvas, sys, cur_id, mx, my, tick)?;
+        }
+        Ok(())
+    }
+
+    fn draw_full_bg<T: RenderTarget<Context = C>, C>(
+        &self,
+        canvas: &mut Canvas<T>,
+        tex: &mut UiTextures<'_, C>,
+        sys: &TextSystem,
+        vw: i32,
+        vh: i32,
+    ) -> Result<()> {
+        canvas.set_draw_color(Color::RGB(12, 15, 10));
+        canvas.clear();
+        if let Some(start) = &self.start_backdrop {
+            let target_h = vh;
+            let target_w = (target_h as f32 * (start.width as f32 / start.height as f32)).round() as i32;
+            tex.draw_img565(
+                canvas,
+                "start.sxt",
+                start,
+                FRect::new(((vw - target_w) / 2) as f32, 0.0, target_w as f32, target_h as f32),
+            )?;
+            canvas.set_draw_color(Color::RGBA(10, 12, 8, 165));
+            let _ = canvas.fill_rect(FRect::new(0.0, 0.0, vw as f32, vh as f32));
+        }
+        if let Some(col) = sys.pic(PIC_MENU_COLUMN) {
+            tex.draw_res_rect(
+                canvas,
+                PIC_MENU_COLUMN,
+                0,
+                col,
+                None,
+                FRect::new(0.0, 0.0, vw as f32, vh as f32),
+            )?;
+        }
+        Ok(())
+    }
+
+    fn draw_main<T: RenderTarget<Context = C>, C>(
+        &self,
+        canvas: &mut Canvas<T>,
+        tex: &mut UiTextures<'_, C>,
+        tr: &mut TextRenderer<'_, C>,
+        sys: &TextSystem,
+        layout: &ScreenLayout,
+        (vw, vh): (i32, i32),
+    ) -> Result<()> {
+        canvas.set_draw_color(Color::RGB(8, 8, 6));
+        canvas.clear();
+        if let Some(start) = &self.start_backdrop {
+            // Preserve Start.sxt aspect ratio inside the window (1024x768)
+            let target_h = vh.min((vw as f32 * 0.75).round() as i32);
+            let target_w = (target_h as f32 * (start.width as f32 / start.height as f32)).round() as i32;
+            let sx = (vw - target_w) / 2;
+            let sy = (vh - target_h) / 2;
+            tex.draw_img565(
+                canvas,
+                "start.sxt",
+                start,
+                FRect::new(sx as f32, sy as f32, target_w as f32, target_h as f32),
+            )?;
+        }
+
+        self.draw_buttons(canvas, tex, tr, sys, &layout.buttons)?;
+        Ok(())
+    }
+
+    fn draw_pause<T: RenderTarget<Context = C>, C>(
+        &self,
+        canvas: &mut Canvas<T>,
+        tex: &mut UiTextures<'_, C>,
+        tr: &mut TextRenderer<'_, C>,
+        sys: &TextSystem,
+        layout: &ScreenLayout,
+        (vw, vh): (i32, i32),
+    ) -> Result<()> {
+        canvas.set_draw_color(Color::RGBA(6, 5, 4, 155));
+        let _ = canvas.fill_rect(FRect::new(0.0, 0.0, vw as f32, vh as f32));
+
+        let sx = (vw - 496) / 2;
+        let sy = (vh - 463) / 2;
+        let _ = tex.draw_pic(canvas, sys, PIC_PAUSE_SCROLL, sx, sy)?;
+        let _ = tex.draw_pic(canvas, sys, PIC_DIVIDER, sx + 37, sy + 76)?;
+
+        if let Some(title_font) = sys
+            .font("MissionTitle")
+            .or_else(|| sys.font("MenuButtonEnabled"))
+        {
+            draw_centered_in_rect(
+                canvas,
+                tr,
+                title_font,
+                "Pause",
+                RectI::new(sx + 40, sy + 30, 416, 40),
+            )?;
+        }
+
+        self.draw_buttons(canvas, tex, tr, sys, &layout.buttons)?;
+        Ok(())
+    }
+
+    fn draw_options<T: RenderTarget<Context = C>, C>(
+        &self,
+        canvas: &mut Canvas<T>,
+        tex: &mut UiTextures<'_, C>,
+        tr: &mut TextRenderer<'_, C>,
+        sys: &TextSystem,
+        layout: &ScreenLayout,
+        (vw, vh): (i32, i32),
+    ) -> Result<()> {
+        if self.return_screen == MenuScreen::Pause {
+            canvas.set_draw_color(Color::RGBA(6, 5, 4, 165));
+            let _ = canvas.fill_rect(FRect::new(0.0, 0.0, vw as f32, vh as f32));
+        } else {
+            self.draw_full_bg(canvas, tex, sys, vw, vh)?;
+        }
+
+        let pw = 520;
+        let ph = 568;
+        let px = (vw - pw) / 2;
+        let py = (vh - ph) / 2;
+        // Stretch wide scroll 0xa2 (496x200) cleanly to 520x540 (or 496 centered)
+        let scroll_x = (vw - 496) / 2;
+        let _ = tex.draw_vertical_parchment(canvas, sys, PIC_WIDE_SCROLL, scroll_x, py, ph as u32)?;
+
+        if let Some(title_font) = sys
+            .font("MissionTitle")
+            .or_else(|| sys.font("MenuButtonEnabled"))
+        {
+            let title = self.label_or(sys, 27, "Options");
+            draw_centered_in_rect(
+                canvas,
+                tr,
+                title_font,
+                &title,
+                RectI::new(px + 40, py + 24, pw - 80, 38),
+            )?;
+        }
+        let _ = tex.draw_pic(canvas, sys, PIC_DIVIDER, (vw - 422) / 2, py + 68)?;
+
+        let label_font = sys
+            .font("PopupScroll")
+            .or_else(|| sys.font("Tooltips"));
+        let sec_font = sys
+            .font("MenuButtonEnabled")
+            .or(label_font);
+
+        if let Some(sf) = sec_font {
+            let sounds_hdr = self.label_or(sys, 19, "Sounds");
+            tr.draw_line(canvas, sf, &sounds_hdr, px + 56, py + 82)?;
+        }
+        for sl in &layout.sliders {
+            if let Some(lf) = label_font {
+                tr.draw_line(canvas, lf, &sl.label, px + 60, sl.rect.y + 4)?;
+            }
+            let active = self.dragging_slider == Some(sl.id)
+                || self.hover == Some(HoverTarget::Slider(sl.id));
+            tex.draw_slider(canvas, sys, SLID_OPTIONS, sl.rect, sl.value, active)?;
+        }
+
+        let _ = tex.draw_pic(canvas, sys, PIC_DIVIDER, (vw - 422) / 2, py + 220)?;
+        if let Some(sf) = sec_font {
+            let gfx_hdr = self.label_or(sys, 18, "Graphics");
+            tr.draw_line(canvas, sf, &gfx_hdr, px + 56, py + 230)?;
+        }
+        for tg in &layout.toggles {
+            if let Some(lf) = label_font {
+                tr.draw_line(canvas, lf, &tg.label, px + 60, tg.rect.y + 10)?;
+            }
+            let state = if self.hover == Some(HoverTarget::Toggle(tg.id)) {
+                WidgetState::Hover
+            } else {
+                WidgetState::Normal
+            };
+            let _ = tex.draw_rdo(canvas, sys, RDO_WAX, tg.checked, state, (tg.rect.x, tg.rect.y - 4))?;
+        }
+
+        self.draw_buttons(canvas, tex, tr, sys, &layout.buttons)?;
+        Ok(())
+    }
+
+    fn draw_mission_select<T: RenderTarget<Context = C>, C>(
+        &self,
+        canvas: &mut Canvas<T>,
+        tex: &mut UiTextures<'_, C>,
+        tr: &mut TextRenderer<'_, C>,
+        sys: &TextSystem,
+        layout: &ScreenLayout,
+        (vw, vh): (i32, i32),
+    ) -> Result<()> {
+        self.draw_full_bg(canvas, tex, sys, vw, vh)?;
+
+        let panel_w = (vw - 64).min(960);
+        let panel_h = (vh - 64).min(640);
+        let px = (vw - panel_w) / 2;
+        let py = (vh - panel_h) / 2;
+
+        // Framed parchment-trimmed wooden board
+        canvas.set_draw_color(Color::RGBA(20, 16, 11, 228));
+        let _ = canvas.fill_rect(FRect::new(px as f32, py as f32, panel_w as f32, panel_h as f32));
+        canvas.set_draw_color(Color::RGBA(154, 126, 72, 235));
+        let _ = canvas.draw_rect(FRect::new(px as f32, py as f32, panel_w as f32, panel_h as f32));
+        canvas.set_draw_color(Color::RGBA(82, 66, 38, 220));
+        let _ = canvas.draw_rect(FRect::new(
+            (px + 3) as f32,
+            (py + 3) as f32,
+            (panel_w - 6) as f32,
+            (panel_h - 6) as f32,
+        ));
+
+        if let Some(title_font) = sys
+            .font("MissionTitle")
+            .or_else(|| sys.font("MenuButtonEnabled"))
+        {
+            let title = format!(
+                "{} ({})",
+                self.label_or(sys, 297, "Select mission"),
+                self.missions.len()
+            );
+            draw_centered_in_rect(canvas, tr, title_font, &title, RectI::new(px, py + 14, panel_w, 40))?;
+        }
+        let _ = tex.draw_pic(canvas, sys, PIC_DIVIDER, (vw - 422) / 2, py + 60)?;
+
+        // Left list rows using NPTF 0xbf bar
+        let list_font = sys
+            .font("ActiveShortBriefing")
+            .or_else(|| sys.font("PopupScroll"));
+        let row_font_sel = sys
+            .font("MenuButtonEnabled")
+            .or(list_font);
+
+        for &(idx, rect) in &layout.mission_rows {
+            let m = &self.missions[idx];
+            let is_sel = idx == self.selected_mission;
+            let is_hov = self.hover == Some(HoverTarget::MissionRow(idx));
+
+            let slot = if is_sel { 2 } else if is_hov { 1 } else { 0 };
+            if let Some(ResBody::Masked { slots, .. }) = sys.default_res.get(NPTF_BAR).map(|e| &e.body)
+                && let Some(img) = find_slot(slots, slot).or_else(|| slots.first().map(|(_, i)| i))
+            {
+                tex.draw_res_rect(canvas, NPTF_BAR, slot, img, None, rect.to_frect())?;
+            } else {
+                canvas.set_draw_color(if is_sel {
+                    Color::RGBA(72, 58, 32, 235)
+                } else if is_hov {
+                    Color::RGBA(52, 42, 26, 220)
+                } else {
+                    Color::RGBA(32, 26, 18, 210)
+                });
+                let _ = canvas.fill_rect(rect.to_frect());
+            }
+
+            if is_sel {
+                canvas.set_draw_color(Color::RGBA(246, 212, 98, 240));
+                let _ = canvas.draw_rect(rect.to_frect());
+            } else if is_hov {
+                canvas.set_draw_color(Color::RGBA(175, 146, 86, 190));
+                let _ = canvas.draw_rect(rect.to_frect());
+            }
+
+            let label = format!("{}. {}", idx + 1, m.title);
+            let f = if is_sel { row_font_sel } else { list_font };
+            if let Some(font) = f {
+                let fitted = fit_line(font, &label, rect.w - 22);
+                let ty = rect.y + (rect.h - font.height as i32) / 2;
+                tr.draw_line(canvas, font, &fitted, rect.x + 12, ty)?;
+            }
+        }
+
+        // Right detail pane with campaign scroll 0x7b + selected mission briefing
+        let left_w = (panel_w * 46) / 100;
+        let rx = px + left_w + 26;
+        let rw = panel_w - left_w - 50;
+        let ry = py + 76;
+        let rh = panel_h - 144;
+
+        if let Some(camp) = sys.pic(PIC_CAMPAIGN_SCROLL) {
+            tex.draw_res_rect(
+                canvas,
+                PIC_CAMPAIGN_SCROLL,
+                0,
+                camp,
+                None,
+                FRect::new(rx as f32, ry as f32, rw as f32, (rh / 2).max(200) as f32),
+            )?;
+        }
+
+        let box_y = ry + (rh / 2).max(200) + 10;
+        let box_h = (ry + rh - box_y).max(80);
+        canvas.set_draw_color(Color::RGBA(28, 23, 16, 215));
+        let _ = canvas.fill_rect(FRect::new(rx as f32, box_y as f32, rw as f32, box_h as f32));
+        canvas.set_draw_color(Color::RGBA(138, 112, 64, 210));
+        let _ = canvas.draw_rect(FRect::new(rx as f32, box_y as f32, rw as f32, box_h as f32));
+
+        if let Some(m) = self.missions.get(self.selected_mission) {
+            let hdr_font = sys
+                .font("MenuButtonEnabled")
+                .or_else(|| sys.font("PopupScroll"));
+            let body_font = sys
+                .font("ActiveShortBriefing")
+                .or_else(|| sys.font("PopupScroll"));
+            let mut cy = box_y + 10;
+            if let Some(hf) = hdr_font {
+                let hdr = fit_line(hf, &m.title, rw - 24);
+                tr.draw_line(canvas, hf, &hdr, rx + 12, cy)?;
+                cy += hf.height as i32 + 6;
+            }
+            if let Some(bf) = body_font {
+                let sub = if !m.subtitle.is_empty() && m.subtitle != m.title {
+                    format!("{} ({})\n{}", m.subtitle, m.stem, m.briefing_preview)
+                } else {
+                    format!("{}\n{}", m.stem, m.briefing_preview)
+                };
+                for line in wrap_text(bf, &sub, rw - 24).into_iter().take(6) {
+                    if cy + bf.height as i32 > box_y + box_h - 8 {
+                        break;
+                    }
+                    tr.draw_line(canvas, bf, &line, rx + 12, cy)?;
+                    cy += bf.height as i32 + 3;
+                }
+            }
+        }
+
+        // Scroll arrows & action buttons
+        for (i, b) in layout.buttons.iter().enumerate() {
+            let state = btn_state(self.hover, self.pressed_btn, i, b);
+            match b.action {
+                BtnAction::ScrollMissionsUp => {
+                    let _ = tex.draw_bttn(canvas, sys, BTN_SCROLL_UP, state, b.rect.x, b.rect.y)?;
+                }
+                BtnAction::ScrollMissionsDown => {
+                    let _ = tex.draw_bttn(canvas, sys, BTN_SCROLL_DOWN, state, b.rect.x, b.rect.y)?;
+                }
+                _ => self.draw_single_button(canvas, tex, tr, sys, b, state)?,
+            }
+        }
+        Ok(())
+    }
+
+    fn draw_buttons<T: RenderTarget<Context = C>, C>(
+        &self,
+        canvas: &mut Canvas<T>,
+        tex: &mut UiTextures<'_, C>,
+        tr: &mut TextRenderer<'_, C>,
+        sys: &TextSystem,
+        buttons: &[BtnSpec],
+    ) -> Result<()> {
+        for (i, b) in buttons.iter().enumerate() {
+            let state = btn_state(self.hover, self.pressed_btn, i, b);
+            self.draw_single_button(canvas, tex, tr, sys, b, state)?;
+        }
+        Ok(())
+    }
+
+    fn draw_single_button<T: RenderTarget<Context = C>, C>(
+        &self,
+        canvas: &mut Canvas<T>,
+        tex: &mut UiTextures<'_, C>,
+        tr: &mut TextRenderer<'_, C>,
+        sys: &TextSystem,
+        b: &BtnSpec,
+        state: WidgetState,
+    ) -> Result<()> {
+        let _ = tex.draw_bttn_in_rect(canvas, sys, BTTN_MENU, state, b.rect)?;
+        if b.selected {
+            canvas.set_draw_color(Color::RGBA(246, 214, 102, 235));
+            let _ = canvas.draw_rect(b.rect.to_frect());
+        }
+        let font = if !b.enabled {
+            sys.font("MenuButtonDisabled")
+                .or_else(|| sys.font("MenuButtonEnabled"))
+        } else {
+            sys.font("MenuButtonEnabled")
+                .or_else(|| sys.font("MenuButtonDisabled"))
+        };
+        if let Some(f) = font {
+            let fitted = fit_line(f, &b.label, b.rect.w - 18);
+            draw_centered_in_rect(canvas, tr, f, &fitted, b.rect)?;
+        }
+        Ok(())
+    }
+}
+
+fn btn_state(
+    hover: Option<HoverTarget>,
+    pressed: Option<usize>,
+    idx: usize,
+    b: &BtnSpec,
+) -> WidgetState {
+    if !b.enabled {
+        WidgetState::Disabled
+    } else if pressed == Some(idx) || b.selected {
+        WidgetState::Pressed
+    } else if hover == Some(HoverTarget::Button(idx)) {
+        WidgetState::Hover
+    } else {
+        WidgetState::Normal
+    }
+}
+
+fn play_sfx(audio: &mut Option<&mut Audio>, id: u32) {
+    if let Some(a) = audio.as_deref_mut() {
+        let _ = a.play_menu_sfx(id);
+    }
+}
+
+fn fit_line(font: &crate::formats::bfn::BitmapFont, s: &str, max_w: i32) -> String {
+    if font.measure_line(s) <= max_w {
+        return s.to_string();
+    }
+    let mut out = String::new();
+    for ch in s.chars() {
+        let mut next = out.clone();
+        next.push(ch);
+        next.push_str("..");
+        if font.measure_line(&next) > max_w {
+            out.push_str("..");
+            return out;
+        }
+        out.push(ch);
+    }
+    out
+}
+
+/// Discover all `.rhm` missions in `DATA/Levels/` and pair them with `.red` titles/briefings.
+pub fn discover_missions(gd: &GameData, sys: &TextSystem) -> Vec<MissionEntry> {
+    let Some(dir) = gd.find(&["DATA", "Levels"]) else {
+        return Vec::new();
+    };
+    let mut stems = Vec::new();
+    if let Ok(rd) = std::fs::read_dir(&dir) {
+        for entry in rd.flatten() {
+            let p = entry.path();
+            if p.extension()
+                .and_then(|e| e.to_str())
+                .is_some_and(|e| e.eq_ignore_ascii_case("rhm"))
+                && let Some(stem) = p.file_stem().and_then(|s| s.to_str())
+            {
+                stems.push(stem.to_string());
+            }
+        }
+    }
+    stems.sort_by_key(|s| (mission_sort_key(s), s.clone()));
+    stems
+        .into_iter()
+        .map(|stem| mission_entry_for_stem(&stem, sys))
+        .collect()
+}
+
+fn mission_entry_for_stem(stem: &str, sys: &TextSystem) -> MissionEntry {
+    let code = mission_to_red_code(stem).unwrap_or(stem);
+    let rec = sys.briefing(code);
+    let (title, subtitle, preview) = if let Some(b) = rec {
+        let strs = sys.text_strings(b.title_text_id).unwrap_or(&[]);
+        let s0 = strs.first().map(|s| s.trim()).unwrap_or("");
+        let s1 = strs.get(1).map(|s| s.trim()).unwrap_or("");
+        let s2 = strs.get(2).map(|s| s.trim()).unwrap_or("");
+        let t = if !s0.is_empty() { s0 } else { stem }.to_string();
+        let sub = s1.to_string();
+        let p = if !s2.is_empty() {
+            s2.to_string()
+        } else {
+            sys.text_strings(b.objectives.text_id)
+                .and_then(|v| v.first())
+                .map(|s| s.trim().to_string())
+                .unwrap_or_default()
+        };
+        (t, sub, p)
+    } else {
+        (pretty_stem(stem), String::new(), String::new())
+    };
+    MissionEntry {
+        stem: stem.to_string(),
+        code: code.to_string(),
+        title,
+        subtitle,
+        briefing_preview: preview,
+    }
+}
+
+fn pretty_stem(stem: &str) -> String {
+    Path::new(stem)
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or(stem)
+        .replace('_', " ")
+}
+
+fn mission_sort_key(stem: &str) -> (u8, String) {
+    let u = stem.to_ascii_uppercase();
+    let group = if u.starts_with("EMBTUT") {
+        0
+    } else if u.starts_with('H') {
+        1
+    } else if u.starts_with("EMB") {
+        2
+    } else if u.starts_with('S') && !u.starts_with("SHERWOOD") {
+        3
+    } else {
+        4
+    };
+    (group, u)
+}

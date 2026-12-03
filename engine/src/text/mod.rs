@@ -510,7 +510,7 @@ impl Popups {
     }
 }
 
-fn mission_to_red_code(mission: &str) -> Option<&'static str> {
+pub fn mission_to_red_code(mission: &str) -> Option<&'static str> {
     let prefix = mission.split('_').next().unwrap_or(mission);
     match prefix.to_ascii_lowercase().as_str() {
         "str01" => Some("aa"),
