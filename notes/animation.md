@@ -184,7 +184,9 @@ Full addresses in `notes/actions.md`.
 | 126, 248 | pick up an item standing / crouched | binary |
 | 134–137 | hide in a bush (136 = in the bush) | inferred |
 | 138, 139 | fist blow / staff blow (post 149 / 148 to the target) | binary |
-| 59–66, 67–75 | sword attacks (0x27 damage) / parries | binary / inferred |
+| 67–75 | sword strikes: slots 0, 1, 4, 3, 8, 7, 6, 5, 2 of the fighting profile (`FUN_004820e0`); round 5 called them parries | binary |
+| 59–66 | low sword strikes at a crouched / lying target (strike 0xc for 60 and 64, else 0xd: 1 damage) | binary |
+| 158–160 | kneel down / kneeling / stand up (engine: guard by a body) | visual |
 | 25–33 | jump / vault sequence | inferred |
 
 Little John lacks 118/119/178, so he cannot be carried. The earlier guess that 118 is "carried_body" from the

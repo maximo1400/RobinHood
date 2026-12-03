@@ -1,0 +1,221 @@
+//! Sword fighting data and hit resolution (`RHSword`, Game.exe).
+//!
+//! Fighting profiles are `profile.cpf` section 1: 27 records of 348 bytes, serialized field by field by
+//! `FUN_00568e00` (RHProfileManager). A character's sword object (`+0x25c`) points at one of them: PCs by
+//! the u32 at profile `+0x40` (Robin 1, RobinTown 2, Little John 3 …), soldier types by the u32 at byte 36
+//! after their three strings (sword 15, halberd 12, archer 13, crossbow 20 …) **[inf: 0-based; the
+//! "Mechant" crossbowman uses 27, one past the end]**.
+//!
+//! A strike (`0x27` sequence element, `FUN_00586270(1, 0x27, victim, attacker, sword, strike)`) is
+//! resolved by the victim in `FUN_0047e7d0`; see [`resolve`].
+
+use crate::formats::reader::Reader;
+use anyhow::Result;
+
+/// Strike slots used by the nine sword-attack actions 67..75 (`FUN_004820e0`; any other action → 0xb).
+pub const STRIKE_ANIMS: [(u16, usize); 9] = [(67, 0), (68, 1), (69, 4), (70, 3), (71, 8), (72, 7), (73, 6), (74, 5), (75, 2)];
+/// Low strikes 59..66 (case 0xb of `FUN_00475bd0`) hit a crouched / lying target with strike 0xc
+/// (actions 60 and 64) or 0xd (the others): health damage 1 (`FUN_005c1dd0`), no KO.
+pub const LOW_STRIKE_FIRST: u16 = 59;
+pub const LOW_STRIKE_LAST: u16 = 66;
+
+/// Strike slot of a sword-attack action, if it is one.
+pub fn strike_of_anim(anim: u16) -> Option<usize> {
+    STRIKE_ANIMS.iter().find(|s| s.0 == anim).map(|s| s.1)
+}
+
+/// Action (animation id) that delivers strike `slot`.
+pub fn anim_of_strike(slot: usize) -> Option<u16> {
+    STRIKE_ANIMS.iter().find(|s| s.1 == slot).map(|s| s.0)
+}
+
+/// One of the ten strikes of a fighting profile (memory `+0x1c + 0x20·i`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Strike {
+    /// `+0x1c`: 2 in every record **[unknown]**.
+    pub unk: i32,
+    /// `+0x28`: knock-out points (`FUN_005c1db0`).
+    pub ko: u16,
+    /// `+0x2a`: health damage before the attacker bonus (`FUN_005c1dd0`).
+    pub damage: u16,
+    /// `+0x2c` / `+0x2e`: reach window, distance attacker → victim (`FUN_005c1e80` / `FUN_005c1ea0`).
+    pub reach_min: u16,
+    pub reach_max: u16,
+    /// `+0x20`: strike type (`FUN_005c1d50`): 0 thrust, 1 swing, 2 ?, 3..6 sweeps (handlers
+    /// `FUN_00481ef0`, `FUN_004801d0`, `FUN_004808f0`, `FUN_00480e90` in case 0xd of `FUN_00475bd0`).
+    pub kind: i32,
+    /// `+0x24`: side of a swing for types 1 and 3..6 (0 = from the left, 1 = from the right); other
+    /// types count as 2 = straight (`FUN_005c1d70`).
+    pub side: i32,
+    /// `+0x30`: sweep arc in degrees (`FUN_005c1ed0`, ×2π/360).
+    pub arc: u16,
+    /// `+0x32..+0x3a` **[unknown; the last one grows with the strike's damage: 5, 10, 20/50]**.
+    pub extra: [u16; 5],
+}
+
+/// A fighting profile (`RHSword` data).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SwordProfile {
+    /// `+0x00..+0x06`: distances (e.g. 25, 50, 70, 150). `+0` and `+4` are the default reach window
+    /// (`FUN_005c1e80` / `FUN_005c1ea0` for an invalid strike) **[inf for +2 / +6: preferred and engage
+    /// distance]**.
+    pub dist: [u16; 4],
+    /// `+0x08`: parry chance (percent) against an attacker standing 20+ higher (`FUN_005c1b70`).
+    pub parry_above: u16,
+    /// `+0x0a`, `+0x10`, `+0x0e`, `+0x0c`: parry chance by attack sector (front, right, back, left
+    /// **[inf: sector names]**), see [`SwordProfile::parry_chance`].
+    pub parry_front: u16,
+    pub parry_left: u16,
+    pub parry_back: u16,
+    pub parry_right: u16,
+    /// `+0x12`: resistance to the knock-out part of a strike (`FUN_0047e7d0`).
+    pub ko_resist: u16,
+    /// `+0x14..+0x1a` **[unknown]**.
+    pub extra: [u16; 4],
+    pub strikes: [Strike; 10],
+}
+
+impl SwordProfile {
+    /// One 348-byte record (`FUN_00568e00` field order).
+    pub fn parse(r: &mut Reader) -> Result<SwordProfile> {
+        let mut h = [0u16; 11];
+        for v in &mut h {
+            *v = r.u16()?;
+        }
+        let _ = (r.u8()?, r.u8()?); // +0x16, +0x17
+        let (e2, e3) = (r.u16()?, r.u16()?);
+        let mut strikes = [Strike::default(); 10];
+        for s in &mut strikes {
+            s.unk = r.u32()? as i32;
+            s.ko = r.u16()?;
+            s.damage = r.u16()?;
+            s.reach_min = r.u16()?;
+            s.reach_max = r.u16()?;
+            s.kind = r.u32()? as i32;
+            s.side = r.u32()? as i32;
+            s.arc = r.u16()?;
+            for e in &mut s.extra {
+                *e = r.u16()?;
+            }
+        }
+        Ok(SwordProfile {
+            dist: [h[0], h[1], h[2], h[3]],
+            parry_above: h[4],
+            parry_front: h[5],
+            parry_right: h[6],
+            parry_back: h[7],
+            parry_left: h[8],
+            ko_resist: h[9],
+            extra: [h[10], 0, e2, e3],
+            strikes,
+        })
+    }
+
+    /// Section 1 of `profile.cpf` (at the start of the file).
+    pub fn parse_all(d: &[u8]) -> Result<Vec<SwordProfile>> {
+        let mut r = Reader::new(d);
+        let n = r.u32()? as usize;
+        (0..n).map(|_| SwordProfile::parse(&mut r)).collect()
+    }
+
+    /// Side of strike `slot` (`FUN_005c1d70`): 0 / 1 for swings, else 2 (straight).
+    pub fn side(&self, slot: usize) -> i32 {
+        match self.strikes.get(slot) {
+            Some(s) if s.kind == 1 || (3..7).contains(&s.kind) => s.side,
+            _ => 2,
+        }
+    }
+
+    /// Reach window of strike `slot` (defaults `+0` / `+4` for other slots).
+    pub fn reach(&self, slot: usize) -> (f32, f32) {
+        match self.strikes.get(slot) {
+            Some(s) => (s.reach_min as f32, s.reach_max as f32),
+            None => (self.dist[0] as f32, self.dist[2] as f32),
+        }
+    }
+
+    /// Parry chance of this (victim's) profile, `FUN_005c1b70`. `attack_dir` = direction 0..15 from the
+    /// victim to the attacker **[inf: the game builds it from two position vectors]**, `victim_dir` = the victim's facing, `side` = the strike's side.
+    pub fn parry_chance(&self, attack_dir: u8, victim_dir: u8, side: i32, from_above: bool) -> u16 {
+        if from_above {
+            return self.parry_above;
+        }
+        let a = attack_dir as i32 + if side == 0 { 4 } else if side == 1 { -4 } else { 0 };
+        if !(0..=2).contains(&side) {
+            // Another value keeps the victim's own direction: relative sector 0.
+            return self.parry_front;
+        }
+        match (a - victim_dir as i32).rem_euclid(16) {
+            0 | 1 | 15 => self.parry_front,
+            2..=5 => self.parry_left,
+            6..=10 => self.parry_back,
+            _ => self.parry_right,
+        }
+    }
+}
+
+/// Health damage of strike `slot` (`FUN_005c1dd0`): `damage × (1 + skill/100)` for a player character
+/// attacker (`skill` = vfunc `+0x124`, **[inf: not decoded, the engine passes 0]**); strikes 0xc/0xd
+/// deal 1.
+pub fn strike_damage(p: &SwordProfile, slot: usize, pc_skill: Option<u16>) -> u16 {
+    match slot {
+        0..=9 => {
+            let mult = 1.0 + pc_skill.map_or(0.0, |s| s as f32 * 0.01);
+            (p.strikes[slot].damage as f32 * mult) as u16
+        }
+        0xc | 0xd => 1,
+        _ => 0,
+    }
+}
+
+/// What a strike did, `FUN_0047e7d0` (bit 0 = health damage, bit 1 = knock-out points).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Outcome {
+    pub health: u16,
+    pub ko: u16,
+    /// The victim's sword turned the blow (parry roll lost by the attacker).
+    pub parried: bool,
+    /// The victim was out of the strike's reach (crouched / special posture, code 4).
+    pub missed: bool,
+}
+
+/// Inputs of one resolution.
+#[derive(Debug, Clone, Copy)]
+pub struct StrikeCtx {
+    pub slot: usize,
+    pub attack_dir: u8,
+    pub victim_dir: u8,
+    pub from_above: bool,
+    pub victim_crouched: bool,
+    pub pc_skill: Option<u16>,
+}
+
+/// `FUN_0047e7d0`: the victim (with `victim` profile, `None` = no sword) receives strike `c.slot` of
+/// `attacker`. `roll()` returns `rand() % 99 + 1` (1..=99).
+///
+/// - Crouched victims (posture 10) are only reached by strikes 0xc / 0xd (else code 4, nothing).
+/// - No sword: code 3 **[inf: the generic damage path then applies the strike's numbers; the engine
+///   applies damage and KO directly]**.
+/// - Health: dealt if `parry < roll`, parry from [`SwordProfile::parry_chance`].
+/// - KO points: dealt if `victim.ko_resist < roll` (a second roll).
+pub fn resolve(attacker: &SwordProfile, victim: Option<&SwordProfile>, c: StrikeCtx, mut roll: impl FnMut() -> u16) -> Outcome {
+    if c.victim_crouched && c.slot != 0xc && c.slot != 0xd {
+        return Outcome { missed: true, ..Outcome::default() };
+    }
+    let ko_of = |slot: usize| attacker.strikes.get(slot).map_or(0, |s| s.ko);
+    let dmg = strike_damage(attacker, c.slot, c.pc_skill);
+    let Some(v) = victim else {
+        return Outcome { health: dmg, ko: ko_of(c.slot), ..Outcome::default() };
+    };
+    let mut o = Outcome::default();
+    let parry = v.parry_chance(c.attack_dir, c.victim_dir, attacker.side(c.slot), c.from_above);
+    if parry < roll() {
+        o.health = dmg;
+    } else {
+        o.parried = true;
+    }
+    if v.ko_resist < roll() {
+        o.ko = ko_of(c.slot);
+    }
+    o
+}

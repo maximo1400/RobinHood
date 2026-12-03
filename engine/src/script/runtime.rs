@@ -277,6 +277,12 @@ impl ScriptRuntime {
                 scene.ai.set_locked(s, held);
             }
         }
+        // Alert level / AI state natives (#121–#126) read what the AI is doing.
+        for e in &mut self.host.world.entities {
+            if let Some((alert, state)) = e.sprite.and_then(|s| scene.ai.script_state(s)) {
+                (e.alert, e.ai_state) = (alert, state);
+            }
+        }
         let reached: Vec<(usize, usize, usize)> = scene
             .ai
             .events

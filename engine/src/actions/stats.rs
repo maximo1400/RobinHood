@@ -19,8 +19,11 @@ pub struct PcStats {
     pub ammo: [u16; 3],
     /// Skill ids `+0x5c..+0x68` (21 = climb, held by every climber) **[inf for the others]**.
     pub skills: [u32; 4],
-    /// `+0x92`: Robin 100, Will 200 **[inf: health]**.
+    /// `+0x92`: Robin 100, Will 200. This is the forest visibility factor of the AI (`notes/ai.md`), not
+    /// health; kept for reference.
     pub health: u16,
+    /// `+0x40`: fighting profile (index into `profile.cpf` section 1, see [`super::sword`]).
+    pub sword: u32,
 }
 
 impl PcStats {
@@ -39,10 +42,15 @@ pub struct Stats {
     pub pcs: Vec<PcStats>,
     /// Soldier `.rhs` stem (lower case) → health (first u16 after the three strings of a section-4 record).
     pub soldier_health: Vec<(String, u16)>,
+    /// Soldier `.rhs` stem (lower case) → fighting profile (u32 at byte 36 after the strings).
+    pub soldier_sword: Vec<(String, u32)>,
+    /// `profile.cpf` section 1.
+    pub swords: Vec<super::sword::SwordProfile>,
 }
 
 impl Stats {
     pub fn parse(d: &[u8]) -> Result<Stats> {
+        let swords = super::sword::SwordProfile::parse_all(d)?;
         let mut r = Reader::new(d);
         let n = r.u32()? as usize;
         r.skip(n * 348)?;
@@ -54,7 +62,8 @@ impl Stats {
             r.str16()?;
             r.str16()?;
             r.skip(1 + 1 + 6 + 4)?; // u8 +0x34, hero u8, u16 ×3, class code
-            r.skip(8)?; // u32 +0x40, u32 +0x44
+            let sword = r.u32()?; // +0x40
+            r.skip(4)?; // u32 +0x44
             let mut slots = [0; 3];
             let mut ammo = [0; 3];
             for i in 0..3 {
@@ -69,23 +78,33 @@ impl Stats {
             r.skip(2 + 4 + 4)?; // u16 +0x8e, u32 +0x94, u32 +0x98
             let health = r.u16()?; // +0x92
             r.skip(2)?; // +0x90
-            pcs.push(PcStats { rhs, slots, ammo, skills, health });
+            pcs.push(PcStats { rhs, slots, ammo, skills, health, sword });
         }
         let mut soldier_health = Vec::new();
+        let mut soldier_sword = Vec::new();
         for _ in 0..r.u32()? {
             let rhs = r.str16()?;
             r.str16()?;
             r.str16()?;
             let health = r.u16()?;
             r.skip(8 + 1 + 6 + 4 + 4)?; // rest of the head, class code
-            r.skip(2 + 1 + 8 + 8 + 1 + 17 + 8 + 10)?;
+            r.skip(2 + 1 + 8)?;
+            let sword = r.u32()?; // byte 36
+            r.skip(4 + 1 + 17 + 8 + 10)?;
             soldier_health.push((rhs.to_ascii_lowercase(), health));
+            soldier_sword.push((rhs.to_ascii_lowercase(), sword));
         }
-        Ok(Stats { pcs, soldier_health })
+        Ok(Stats { pcs, soldier_health, soldier_sword, swords })
     }
 
     pub fn pc(&self, rhs: &str) -> Option<&PcStats> {
         self.pcs.iter().find(|p| p.rhs.eq_ignore_ascii_case(rhs))
+    }
+
+    /// Fighting profile of a soldier type.
+    pub fn soldier_sword(&self, rhs: &str) -> Option<u32> {
+        let k = rhs.to_ascii_lowercase();
+        self.soldier_sword.iter().find(|s| s.0 == k).map(|s| s.1)
     }
 
     pub fn soldier(&self, rhs: &str) -> Option<u16> {

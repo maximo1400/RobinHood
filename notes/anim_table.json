@@ -3907,9 +3907,9 @@
    }
   },
   "59": {
-   "name": "sword_attack_1",
+   "name": "sword_low_strike_1",
    "confidence": "binary",
-   "evidence": "59-66: sword attacks; key frame applies element 0x27 damage (FUN_00586270), -max/10 per hit to +0x1cc",
+   "evidence": "Case 0xb of FUN_00475bd0: at the key frame, if the target posture +0x144 is 7..11 (crouched variants) posts element 0x27 with strike 0xc (actions 60, 64) or 0xd (others) = 1 health damage (FUN_005c1dd0); then +0x1cc -= vfunc300()/10 (stamina?). Round 5 called these the sword attacks.",
    "used_by": [
     "Archer00",
     "Archer01",
@@ -3989,9 +3989,9 @@
    }
   },
   "60": {
-   "name": "sword_attack_2",
+   "name": "sword_low_strike_2",
    "confidence": "binary",
-   "evidence": "see 59",
+   "evidence": "Case 0xb of FUN_00475bd0: at the key frame, if the target posture +0x144 is 7..11 (crouched variants) posts element 0x27 with strike 0xc (actions 60, 64) or 0xd (others) = 1 health damage (FUN_005c1dd0); then +0x1cc -= vfunc300()/10 (stamina?). Round 5 called these the sword attacks.",
    "used_by": [
     "Archer00",
     "Archer01",
@@ -4071,9 +4071,9 @@
    }
   },
   "61": {
-   "name": "sword_attack_3",
+   "name": "sword_low_strike_3",
    "confidence": "binary",
-   "evidence": "see 59",
+   "evidence": "Case 0xb of FUN_00475bd0: at the key frame, if the target posture +0x144 is 7..11 (crouched variants) posts element 0x27 with strike 0xc (actions 60, 64) or 0xd (others) = 1 health damage (FUN_005c1dd0); then +0x1cc -= vfunc300()/10 (stamina?). Round 5 called these the sword attacks.",
    "used_by": [
     "Archer00",
     "Archer01",
@@ -4153,9 +4153,9 @@
    }
   },
   "62": {
-   "name": "sword_attack_4",
+   "name": "sword_low_strike_4",
    "confidence": "binary",
-   "evidence": "see 59",
+   "evidence": "Case 0xb of FUN_00475bd0: at the key frame, if the target posture +0x144 is 7..11 (crouched variants) posts element 0x27 with strike 0xc (actions 60, 64) or 0xd (others) = 1 health damage (FUN_005c1dd0); then +0x1cc -= vfunc300()/10 (stamina?). Round 5 called these the sword attacks.",
    "used_by": [
     "Archer00",
     "Archer01",
@@ -4235,9 +4235,9 @@
    }
   },
   "63": {
-   "name": "sword_attack_5",
+   "name": "sword_low_strike_5",
    "confidence": "binary",
-   "evidence": "see 59",
+   "evidence": "Case 0xb of FUN_00475bd0: at the key frame, if the target posture +0x144 is 7..11 (crouched variants) posts element 0x27 with strike 0xc (actions 60, 64) or 0xd (others) = 1 health damage (FUN_005c1dd0); then +0x1cc -= vfunc300()/10 (stamina?). Round 5 called these the sword attacks.",
    "used_by": [
     "Archer00",
     "Archer01",
@@ -4317,9 +4317,9 @@
    }
   },
   "64": {
-   "name": "sword_attack_6",
+   "name": "sword_low_strike_6",
    "confidence": "binary",
-   "evidence": "see 59",
+   "evidence": "Case 0xb of FUN_00475bd0: at the key frame, if the target posture +0x144 is 7..11 (crouched variants) posts element 0x27 with strike 0xc (actions 60, 64) or 0xd (others) = 1 health damage (FUN_005c1dd0); then +0x1cc -= vfunc300()/10 (stamina?). Round 5 called these the sword attacks.",
    "used_by": [
     "Archer00",
     "Archer01",
@@ -4399,9 +4399,9 @@
    }
   },
   "65": {
-   "name": "sword_attack_7",
+   "name": "sword_low_strike_7",
    "confidence": "binary",
-   "evidence": "see 59",
+   "evidence": "Case 0xb of FUN_00475bd0: at the key frame, if the target posture +0x144 is 7..11 (crouched variants) posts element 0x27 with strike 0xc (actions 60, 64) or 0xd (others) = 1 health damage (FUN_005c1dd0); then +0x1cc -= vfunc300()/10 (stamina?). Round 5 called these the sword attacks.",
    "used_by": [
     "Archer00",
     "Archer01",
@@ -4481,9 +4481,9 @@
    }
   },
   "66": {
-   "name": "sword_attack_8",
+   "name": "sword_low_strike_8",
    "confidence": "binary",
-   "evidence": "see 59",
+   "evidence": "Case 0xb of FUN_00475bd0: at the key frame, if the target posture +0x144 is 7..11 (crouched variants) posts element 0x27 with strike 0xc (actions 60, 64) or 0xd (others) = 1 health damage (FUN_005c1dd0); then +0x1cc -= vfunc300()/10 (stamina?). Round 5 called these the sword attacks.",
    "used_by": [
     "Archer00",
     "Archer01",
@@ -4563,9 +4563,9 @@
    }
   },
   "67": {
-   "name": "sword_parry_1",
-   "confidence": "inferred",
-   "evidence": "67-75: sword parries (FUN_00475bd0 fight cases) [inf]",
+   "name": "sword_strike_slot0",
+   "confidence": "binary",
+   "evidence": "FUN_004820e0 maps action 67 (0x43) to strike slot 0 of the RHSword profile (profile.cpf section 1); case 0xd of FUN_00475bd0 dispatches on the strike type (FUN_00481ef0/004801d0/004808f0/00480e90) and posts element 0x27 (FUN_00586270). Round 5 called 67-75 parries: corrected.",
    "used_by": [
     "Archer00",
     "Archer01",
@@ -4645,9 +4645,9 @@
    }
   },
   "68": {
-   "name": "sword_parry_2",
-   "confidence": "inferred",
-   "evidence": "see 67",
+   "name": "sword_strike_slot1",
+   "confidence": "binary",
+   "evidence": "FUN_004820e0 maps action 68 (0x44) to strike slot 1 of the RHSword profile (profile.cpf section 1); case 0xd of FUN_00475bd0 dispatches on the strike type (FUN_00481ef0/004801d0/004808f0/00480e90) and posts element 0x27 (FUN_00586270). Round 5 called 67-75 parries: corrected.",
    "used_by": [
     "Archer00",
     "Archer01",
@@ -4729,9 +4729,9 @@
    }
   },
   "69": {
-   "name": "sword_parry_3",
-   "confidence": "inferred",
-   "evidence": "see 67",
+   "name": "sword_strike_slot4",
+   "confidence": "binary",
+   "evidence": "FUN_004820e0 maps action 69 (0x45) to strike slot 4 of the RHSword profile (profile.cpf section 1); case 0xd of FUN_00475bd0 dispatches on the strike type (FUN_00481ef0/004801d0/004808f0/00480e90) and posts element 0x27 (FUN_00586270). Round 5 called 67-75 parries: corrected.",
    "used_by": [
     "Archer00",
     "Archer01",
@@ -4811,9 +4811,9 @@
    }
   },
   "70": {
-   "name": "sword_parry_4",
-   "confidence": "inferred",
-   "evidence": "see 67",
+   "name": "sword_strike_slot3",
+   "confidence": "binary",
+   "evidence": "FUN_004820e0 maps action 70 (0x46) to strike slot 3 of the RHSword profile (profile.cpf section 1); case 0xd of FUN_00475bd0 dispatches on the strike type (FUN_00481ef0/004801d0/004808f0/00480e90) and posts element 0x27 (FUN_00586270). Round 5 called 67-75 parries: corrected.",
    "used_by": [
     "Archer00",
     "Archer01",
@@ -4893,9 +4893,9 @@
    }
   },
   "71": {
-   "name": "sword_parry_5",
-   "confidence": "inferred",
-   "evidence": "see 67",
+   "name": "sword_strike_slot8",
+   "confidence": "binary",
+   "evidence": "FUN_004820e0 maps action 71 (0x47) to strike slot 8 of the RHSword profile (profile.cpf section 1); case 0xd of FUN_00475bd0 dispatches on the strike type (FUN_00481ef0/004801d0/004808f0/00480e90) and posts element 0x27 (FUN_00586270). Round 5 called 67-75 parries: corrected.",
    "used_by": [
     "Archer00",
     "Archer01",
@@ -4977,9 +4977,9 @@
    }
   },
   "72": {
-   "name": "sword_parry_6",
-   "confidence": "inferred",
-   "evidence": "see 67",
+   "name": "sword_strike_slot7",
+   "confidence": "binary",
+   "evidence": "FUN_004820e0 maps action 72 (0x48) to strike slot 7 of the RHSword profile (profile.cpf section 1); case 0xd of FUN_00475bd0 dispatches on the strike type (FUN_00481ef0/004801d0/004808f0/00480e90) and posts element 0x27 (FUN_00586270). Round 5 called 67-75 parries: corrected.",
    "used_by": [
     "Archer00",
     "Archer01",
@@ -5061,9 +5061,9 @@
    }
   },
   "73": {
-   "name": "sword_parry_7",
-   "confidence": "inferred",
-   "evidence": "see 67",
+   "name": "sword_strike_slot6",
+   "confidence": "binary",
+   "evidence": "FUN_004820e0 maps action 73 (0x49) to strike slot 6 of the RHSword profile (profile.cpf section 1); case 0xd of FUN_00475bd0 dispatches on the strike type (FUN_00481ef0/004801d0/004808f0/00480e90) and posts element 0x27 (FUN_00586270). Round 5 called 67-75 parries: corrected.",
    "used_by": [
     "Archer00",
     "Archer01",
@@ -5145,9 +5145,9 @@
    }
   },
   "74": {
-   "name": "sword_parry_8",
-   "confidence": "inferred",
-   "evidence": "see 67",
+   "name": "sword_strike_slot5",
+   "confidence": "binary",
+   "evidence": "FUN_004820e0 maps action 74 (0x4a) to strike slot 5 of the RHSword profile (profile.cpf section 1); case 0xd of FUN_00475bd0 dispatches on the strike type (FUN_00481ef0/004801d0/004808f0/00480e90) and posts element 0x27 (FUN_00586270). Round 5 called 67-75 parries: corrected.",
    "used_by": [
     "Archer00",
     "Archer01",
@@ -5229,9 +5229,9 @@
    }
   },
   "75": {
-   "name": "sword_parry_9",
-   "confidence": "inferred",
-   "evidence": "see 67",
+   "name": "sword_strike_slot2",
+   "confidence": "binary",
+   "evidence": "FUN_004820e0 maps action 75 (0x4b) to strike slot 2 of the RHSword profile (profile.cpf section 1); case 0xd of FUN_00475bd0 dispatches on the strike type (FUN_00481ef0/004801d0/004808f0/00480e90) and posts element 0x27 (FUN_00586270). Round 5 called 67-75 parries: corrected.",
    "used_by": [
     "Archer00",
     "Archer01",
@@ -9719,7 +9719,7 @@
   "158": {
    "name": "kneel_down",
    "confidence": "visual",
-   "evidence": "scripts play 158..160 (RecordPlayAnim*)",
+   "evidence": "scripts play 158..160 (RecordPlayAnim*) Used by the engine for a guard kneeling by a body (SEEKING-BODY-AWAKENING-SLEEPER / LOOKING-DEAD-BODY) [inf].",
    "used_by": [
     "Allan",
     "Archer00",
@@ -9803,7 +9803,7 @@
   "159": {
    "name": "kneeling",
    "confidence": "data+visual",
-   "evidence": "initial action of 94 actors",
+   "evidence": "initial action of 94 actors Used by the engine for a guard kneeling by a body (SEEKING-BODY-AWAKENING-SLEEPER / LOOKING-DEAD-BODY) [inf].",
    "used_by": [
     "Allan",
     "Archer00",
@@ -9887,7 +9887,7 @@
   "160": {
    "name": "kneel_stand_up",
    "confidence": "visual",
-   "evidence": "",
+   "evidence": " Used by the engine for a guard kneeling by a body (SEEKING-BODY-AWAKENING-SLEEPER / LOOKING-DEAD-BODY) [inf].",
    "used_by": [
     "Allan",
     "Archer00",

@@ -1,58 +1,77 @@
-//! `rhviewer` — view a Robin Hood mission: backdrop, animated map sprites and hero starts.
+//! `rhviewer` — Robin Hood: The Legend of Sherwood. Main menu, campaign, missions with HUD, pause
+//! menu and victory/defeat screens (`rhviewer::game`); `--screenshot` renders one frame headless.
 
 use anyhow::{Context, Result, bail};
+use rhviewer::actions::Order;
+use rhviewer::campaign::Campaign;
 use rhviewer::formats::bank::SpriteBank;
+use rhviewer::game::{self, Command, GameFlow, OutcomeChoice, State};
 use rhviewer::gamedata::GameData;
-use rhviewer::render::{Camera, DrawOptions, SceneRenderer};
+use rhviewer::gamedata::GameData as Gd;
 use rhviewer::orders::ClickTracker;
+use rhviewer::render::{Camera, DrawOptions, SceneRenderer};
 use rhviewer::scene::{Scene, TICK_SECONDS};
 use rhviewer::script::ScriptRuntime;
+use rhviewer::script::host::Outcome;
 use rhviewer::text::{Popups, TextRenderer, TextSystem};
-use rhviewer::gamedata::GameData as Gd;
+use rhviewer::ui::{Hud, Menu, MenuScreen, MenuSettings, UiAction, UiTextures};
 
 use sdl3::event::Event;
-use sdl3::keyboard::{Keycode, Scancode};
+use sdl3::keyboard::{Keycode, Mod, Scancode};
 use sdl3::mouse::MouseButton;
 use sdl3::pixels::PixelFormat;
-use sdl3::render::Canvas;
+use sdl3::render::{Canvas, RenderTarget, TextureCreator};
 use sdl3::surface::Surface;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 const USAGE: &str = "\
-usage: rhviewer MISSION [options]
+usage: rhviewer [MISSION] [options]
        rhviewer --list [--data DIR]
 
-  MISSION                 mission name, e.g. Emb01_FoA_EC (Data/Levels/<MISSION>.rhm)
+  MISSION / --mission M   start mission M directly (e.g. H01_Lin_VL; Data/Levels/<M>.rhm), skipping
+                          the main menu (the briefing is still shown); without it the main menu opens
   --data DIR              game directory containing DATA/ (default ../game)
   --zoom Z                initial zoom factor (default 1)
-  --overlay               start with the debug overlay on (F1 toggles)
+  --debug                 start with the debug keys enabled (F12 toggles them)
+  --overlay               start with the debug overlay on (debug key F1)
+  --skip-briefing         start --mission without its briefing
+  --seed N                campaign random seed (default: time)
   --screenshot OUT.png    render one frame offscreen to OUT.png and exit (no window)
+  --ui SCREEN             with --screenshot: draw a game screen: menu, select, options (no mission
+                          needed), briefing, hud, pause, victory, defeat (need MISSION)
+  --mouse X,Y             with --ui: mouse position (cursor and hover)
   --at X,Y                map point to centre on (default: first hero start)
   --size WxH              view / screenshot size (default 1280x720)
   --full                  screenshot the whole map (ignores --at/--size)
-  --time SECONDS          animation time for the screenshot (default 0)
+  --time SECONDS          simulated time for the screenshot (default 0)
   --no-script             do not run the mission script (.scb)
   --order X,Y             headless test: order hero --hero N (default 0) to map point X,Y at time 0;
                           the screenshot shows it --time seconds later with its path
   --run                   with --order: run instead of walk
   --hero N                with --order: which hero (index among the heroes, default 0)
-  --graph                 draw the pathfinder corner graph (also key Shift+G)
+  --graph                 draw the pathfinder corner graph (debug key Shift+G)
 
-Window keys: arrows scroll (Shift = faster), right/middle mouse drag pans, wheel or +/- zoom,
-0 resets zoom, Enter closes a script popup, F1 debug overlay, Shift+G pathfinder graph, L hero labels, O occlusion outlines, M wall masks, N night/fog tint, Space pause animation, Esc quit.
-Heroes (keyset1): left click selects a hero (Shift adds), left drag selects by box, 1-5 select a hero,
-Q selects all, D unselects all; left click on the ground walks there, double click runs, right click
-stops the selected heroes. Actions: C crouch (sneak), S get up; right click on an enemy knocks him
-out, on a body picks it up (Shift: ties it up), on the ground puts a carried body down; G/H/J arm
-action 1..3 (Robin's bow, Little John's knock-out), then left click a character.";
+Game keys (keyset1): left click selects a hero (Shift adds) or walks, double click runs, left drag
+box-selects, 1-5 select a hero, Q all, D none, C crouch, S stand up, G/H/J arm action 1..3 then left
+click a character; right click: context action (punch / pick up a body, Shift: tie up / put a body
+down / stop); right or middle drag pans, arrows scroll (Shift faster), wheel or +/- zoom, 0 resets
+zoom, Enter closes a script popup, Esc pause menu. HUD: portraits select, minimap moves the camera,
+buttons crouch / stand / select all / objectives / minimap / zoom / menu.
+Debug keys (F12 toggles): F1 overlay, Shift+G pathfinder graph, L labels, O occlusion outlines,
+M wall masks, N night/fog tint, Space freeze time, F5 win, F6 lose.";
 
 struct Args {
     mission: Option<String>,
     data: PathBuf,
     zoom: f32,
     overlay: bool,
+    debug: bool,
+    skip_briefing: bool,
+    seed: Option<u32>,
     screenshot: Option<PathBuf>,
+    ui: Option<String>,
+    mouse: Option<(f32, f32)>,
     at: Option<(f32, f32)>,
     size: (u32, u32),
     full: bool,
@@ -79,7 +98,12 @@ fn parse_args() -> Result<Args> {
         data: PathBuf::from("../game"),
         zoom: 1.0,
         overlay: false,
+        debug: false,
+        skip_briefing: false,
+        seed: None,
         screenshot: None,
+        ui: None,
+        mouse: None,
         at: None,
         size: (1280, 720),
         full: false,
@@ -100,9 +124,15 @@ fn parse_args() -> Result<Args> {
                 std::process::exit(0);
             }
             "--data" => a.data = val()?.into(),
+            "--mission" => a.mission = Some(val()?),
             "--zoom" => a.zoom = val()?.parse().context("--zoom")?,
             "--overlay" => a.overlay = true,
+            "--debug" => a.debug = true,
+            "--skip-briefing" => a.skip_briefing = true,
+            "--seed" => a.seed = Some(val()?.parse().context("--seed")?),
             "--screenshot" => a.screenshot = Some(val()?.into()),
+            "--ui" => a.ui = Some(val()?),
+            "--mouse" => a.mouse = Some(parse_pair(&val()?, ',')?),
             "--at" => a.at = Some(parse_pair(&val()?, ',')?),
             "--size" => a.size = parse_pair(&val()?, 'x')?,
             "--full" => a.full = true,
@@ -136,13 +166,21 @@ fn main() -> Result<()> {
         println!("{}", names.join("\n"));
         return Ok(());
     }
-    let Some(mission) = args.mission.as_deref() else { bail!("{USAGE}") };
-    let mut scene = Scene::load(&gd, mission)?;
-    // Mission script (workstream L): startup now, then one script tick per scene tick.
-    let mut script = if args.no_script { None } else { ScriptRuntime::load(&gd, &scene)? };
-    if let Some(rt) = script.as_mut() {
-        rt.start(&scene);
+    let bank = SpriteBank::open_game(&gd)?;
+    match (&args.screenshot, &args.ui) {
+        (Some(out), None) => {
+            let Some(mission) = args.mission.as_deref() else { bail!("{USAGE}") };
+            let mut scene = load_scene(&gd, mission)?;
+            let script = load_script(&args, &gd, &scene)?;
+            screenshot(&args, &gd, &mut scene, script, &bank, out)
+        }
+        (Some(out), Some(ui)) => ui_screenshot(&args, &gd, &bank, ui, out),
+        (None, _) => run_game(&args, &gd, &bank),
     }
+}
+
+fn load_scene(gd: &Gd, mission: &str) -> Result<Scene> {
+    let scene = Scene::load(gd, mission)?;
     for w in &scene.warnings {
         eprintln!("warning: {w}");
     }
@@ -157,11 +195,684 @@ fn main() -> Result<()> {
         scene.sprites.len(),
         scene.mission.heroes.len()
     );
-    let bank = SpriteBank::open_game(&gd)?;
-    match &args.screenshot {
-        Some(out) => screenshot(&args, &gd, &mut scene, script, &bank, out),
-        None => run_window(&args, &gd, &mut scene, script, &bank),
+    Ok(scene)
+}
+
+/// Mission script (workstream L): startup now, then one script tick per scene tick.
+fn load_script(args: &Args, gd: &Gd, scene: &Scene) -> Result<Option<ScriptRuntime>> {
+    let mut script = if args.no_script { None } else { ScriptRuntime::load(gd, scene)? };
+    if let Some(rt) = script.as_mut() {
+        rt.start(scene);
     }
+    Ok(script)
+}
+
+fn load_campaign(gd: &Gd, seed: Option<u32>) -> Option<Campaign> {
+    let seed = seed.unwrap_or_else(|| {
+        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(1, |d| d.as_secs() as u32)
+    });
+    Campaign::load(gd, seed).map_err(|e| eprintln!("warning: campaign: {e:#}")).ok()
+}
+
+fn shift_held(m: Mod) -> bool {
+    m.intersects(Mod::LSHIFTMOD | Mod::RSHIFTMOD)
+}
+
+/// Debug view toggles (window: F12 enables the debug keys).
+#[derive(Default, Clone, Copy)]
+struct Debug {
+    keys: bool,
+    opts: DrawOptions,
+    graph: bool,
+    frozen: bool,
+}
+
+/// One loaded mission: scene, script, renderer, HUD, camera and the player's input state.
+struct Session<'tc, C> {
+    scene: Scene,
+    script: Option<ScriptRuntime>,
+    renderer: SceneRenderer<'tc, C>,
+    hud: Hud,
+    cam: Camera,
+    sel: Selection,
+    /// Order armed by G/H/J (keyset1 Action 1..3), carried out on the next left click on a character.
+    armed: Option<Order>,
+    clicks: ClickTracker,
+    /// Simulated time (seconds) and the last scene tick stepped.
+    time: f64,
+    sim_tick: u64,
+    script_focus: Option<(f32, f32)>,
+    /// The left button went down on the HUD (its release must not reach the map).
+    ui_press: bool,
+}
+
+impl<'tc, C> Session<'tc, C> {
+    #[allow(clippy::too_many_arguments)]
+    fn load(
+        args: &Args,
+        gd: &Gd,
+        bank: &'tc SpriteBank,
+        creator: &'tc TextureCreator<C>,
+        sys: &mut TextSystem,
+        mission: &str,
+        view: (u32, u32),
+        settings: &MenuSettings,
+    ) -> Result<Self> {
+        let scene = load_scene(gd, mission)?;
+        let script = load_script(args, gd, &scene)?;
+        sys.set_mission(&scene.mission_name);
+        let mut renderer = SceneRenderer::new(creator, bank, &scene)?;
+        renderer.outlines = settings.display_outlines;
+        let mut hud = Hud::new(gd, sys, &scene)?;
+        hud.set_view_size(view.0, view.1);
+        let focus = args.at.unwrap_or_else(|| {
+            let f = scene.default_focus();
+            (f.0 as f32, f.1 as f32)
+        });
+        let cam = game::camera_on(&scene, view, args.zoom, focus);
+        let sel = Selection { heroes: scene.heroes().into_iter().take(1).collect(), ..Default::default() };
+        let mut s = Session {
+            scene,
+            script,
+            renderer,
+            hud,
+            cam,
+            sel,
+            armed: None,
+            clicks: ClickTracker::default(),
+            time: 0.0,
+            sim_tick: 0,
+            script_focus: None,
+            ui_press: false,
+        };
+        s.sync_hud(sys);
+        Ok(s)
+    }
+
+    fn tick(&self) -> u64 {
+        (self.time / TICK_SECONDS) as u64
+    }
+
+    fn to_map(&self, sx: f32, sy: f32) -> (f32, f32) {
+        (self.cam.x + sx / self.cam.zoom, self.cam.y + sy / self.cam.zoom)
+    }
+
+    /// Run the simulation (scene steps at 25 ticks/s, script) for `dt` seconds and follow the
+    /// script camera.
+    fn advance(&mut self, dt: f64, view: (u32, u32)) {
+        self.time += dt;
+        let tick = self.tick();
+        while self.sim_tick < tick {
+            self.sim_tick += 1;
+            self.scene.step(self.sim_tick);
+        }
+        run_script(self.script.as_mut(), &mut self.scene, tick);
+        let focus = self.script.as_ref().and_then(|rt| rt.camera_focus());
+        if let Some(f) = focus
+            && focus != self.script_focus
+        {
+            self.cam = game::camera_on(&self.scene, view, self.cam.zoom, f);
+        }
+        self.script_focus = focus;
+    }
+
+    /// Script victory check, else the party being down.
+    fn outcome(&self) -> Option<Outcome> {
+        let rt = self.script.as_ref();
+        rt.and_then(|rt| rt.outcome()).or_else(|| game::party_down(&self.scene, rt).then_some(Outcome::Defeat))
+    }
+
+    /// Portraits, health, selection, objectives and the context cursor.
+    fn sync_hud(&mut self, sys: &TextSystem) {
+        let tick = self.tick();
+        self.sel.heroes.retain(|&h| !self.scene.sprites[h].hidden);
+        self.hud.sync_from_scene(&self.scene, &self.sel.heroes, tick);
+        for slot in 0..self.hud.heroes.len() {
+            let (hp, max) = game::hero_health(&self.scene, self.script.as_ref(), self.hud.heroes[slot].sprite_idx);
+            self.hud.set_hero_health(slot, hp, max);
+        }
+        self.hud.crouching = self.sel.heroes.first().is_some_and(|&h| self.scene.crouched(h));
+        if let Some(rt) = self.script.as_ref() {
+            self.hud.sync_objectives(&rt.host.objectives, sys);
+        }
+        self.hud.update_cursor_for_scene(&self.scene, &self.cam, tick, &self.sel.heroes, self.armed);
+    }
+
+    /// Scene-level HUD actions.
+    fn apply_hud(&mut self, a: &UiAction, view: (u32, u32), add: bool) {
+        match *a {
+            UiAction::MoveCamera(x, y) => self.cam = game::camera_on(&self.scene, view, self.cam.zoom, (x, y)),
+            UiAction::ZoomDelta(d) => zoom_at(&mut self.cam, view, None, 1.0 + d),
+            UiAction::SelectHero(h) => self.sel.pick(h, add),
+            UiAction::SelectAllHeroes => self.sel.heroes = self.scene.heroes(),
+            UiAction::SetCrouch(c) => self.crouch(c),
+            UiAction::SoundHorn => eprintln!("horn: not implemented yet"),
+            _ => {}
+        }
+    }
+
+    fn crouch(&mut self, crouch: bool) {
+        for &h in &self.sel.heroes {
+            if let Err(e) = self.scene.order_crouch(h, crouch) {
+                eprintln!("{}: {e}", self.scene.sprites[h].label);
+            }
+        }
+    }
+
+    /// One input event while playing: the HUD first, then the map. Returns actions for the game
+    /// flow (pause).
+    fn handle_event(&mut self, ev: &Event, sys: &TextSystem, dbg: &mut Debug, mods: Mod, now_ms: u64, view: (u32, u32)) -> Option<UiAction> {
+        let add = shift_held(mods);
+        if let Some(a) = self.hud.handle_event(ev, sys) {
+            if a == UiAction::OpenPauseMenu {
+                return Some(a);
+            }
+            self.apply_hud(&a, view, add);
+            if matches!(ev, Event::MouseButtonUp { .. }) {
+                self.ui_press = false;
+            }
+            return None;
+        }
+        match *ev {
+            Event::MouseButtonDown { mouse_btn: MouseButton::Left, x, y, .. } if self.hud.hits_interactive(sys, x, y) => {
+                self.ui_press = true;
+                return None;
+            }
+            Event::MouseButtonUp { mouse_btn: MouseButton::Left, .. } if self.ui_press => {
+                self.ui_press = false;
+                self.sel.press = None;
+                return None;
+            }
+            _ => {}
+        }
+        let tick = self.tick();
+        match *ev {
+            // Keyset1 (Data/Configuration/keyset1.cfg, DirectInput scan codes = physical keys):
+            // DIK 2..6 select hero 1..5, DIK 0x10 (Q) select all, DIK 0x20 (D) unselect all.
+            Event::KeyDown { scancode: Some(sc), repeat: false, .. } if hero_key(sc).is_some() || matches!(sc, Scancode::Q | Scancode::D) => {
+                let heroes = self.scene.heroes();
+                match sc {
+                    Scancode::Q => self.sel.heroes = heroes,
+                    Scancode::D => self.sel.heroes.clear(),
+                    _ => {
+                        if let Some(&h) = hero_key(sc).and_then(|i| heroes.get(i)) {
+                            self.sel.pick(h, add);
+                        }
+                    }
+                }
+            }
+            // Debug keys first (Shift+G is the pathfinder graph, not action 1).
+            Event::KeyDown { keycode: Some(k), repeat: false, .. } if dbg.keys && debug_key(k, add) => match k {
+                Keycode::F1 => dbg.opts.overlay = !dbg.opts.overlay,
+                Keycode::G => dbg.graph = !dbg.graph,
+                Keycode::L => dbg.opts.labels = !dbg.opts.labels,
+                Keycode::O => self.renderer.outlines = !self.renderer.outlines,
+                Keycode::M => self.renderer.occlusion = !self.renderer.occlusion,
+                Keycode::N => self.renderer.lighting = !self.renderer.lighting,
+                Keycode::Space => dbg.frozen = !dbg.frozen,
+                Keycode::F5 | Keycode::F6 => {
+                    if let Some(rt) = self.script.as_mut() {
+                        rt.host.outcome = Some(if k == Keycode::F5 { Outcome::Victory } else { Outcome::Defeat });
+                    }
+                }
+                _ => {}
+            },
+            // Keyset1: DIK 0x2e (C) crouch down, 0x1f (S) get up, 0x22/0x23/0x24 (G/H/J) action 1..3.
+            Event::KeyDown { scancode: Some(sc @ (Scancode::C | Scancode::S)), repeat: false, .. } => self.crouch(sc == Scancode::C),
+            Event::KeyDown { scancode: Some(sc @ (Scancode::G | Scancode::H | Scancode::J)), repeat: false, .. } => {
+                let slot = match sc {
+                    Scancode::G => 0,
+                    Scancode::H => 1,
+                    _ => 2,
+                };
+                self.armed = self.sel.heroes.first().and_then(|&h| self.scene.slot_order(h, slot));
+                if self.armed.is_none() {
+                    eprintln!("action {} is not available for this hero", slot + 1);
+                }
+            }
+            Event::KeyDown { keycode: Some(k), repeat: false, .. } => match k {
+                Keycode::Return | Keycode::KpEnter => {
+                    if let Some(rt) = self.script.as_mut() {
+                        rt.close_popup();
+                    }
+                }
+                Keycode::Plus | Keycode::Equals | Keycode::KpPlus => zoom_at(&mut self.cam, view, None, 2.0),
+                Keycode::Minus | Keycode::KpMinus => zoom_at(&mut self.cam, view, None, 0.5),
+                Keycode::_0 => {
+                    let f = 1.0 / self.cam.zoom;
+                    zoom_at(&mut self.cam, view, None, f)
+                }
+                _ => {}
+            },
+            Event::MouseButtonDown { mouse_btn: MouseButton::Left, x, y, .. } => self.sel.press = Some((x, y, x, y)),
+            Event::MouseMotion { x, y, .. } if self.sel.press.is_some() => {
+                if let Some(p) = self.sel.press.as_mut() {
+                    (p.2, p.3) = (x, y);
+                }
+            }
+            Event::MouseButtonUp { mouse_btn: MouseButton::Left, x, y, .. } => {
+                let (x0, y0, _, _) = self.sel.press.take()?;
+                let p = self.to_map(x, y);
+                if (x - x0).abs() > 4.0 || (y - y0).abs() > 4.0 {
+                    // Box selection by feet position.
+                    let (a, b) = (self.to_map(x0.min(x), y0.min(y)), self.to_map(x0.max(x), y0.max(y)));
+                    let inside: Vec<usize> = self
+                        .scene
+                        .heroes()
+                        .into_iter()
+                        .filter(|&i| {
+                            let f = self.scene.sprites[i].pos;
+                            (a.0..=b.0).contains(&(f.0 as f32)) && (a.1..=b.1).contains(&(f.1 as f32))
+                        })
+                        .collect();
+                    if !add {
+                        self.sel.heroes.clear();
+                    }
+                    for i in inside {
+                        if !self.sel.heroes.contains(&i) {
+                            self.sel.heroes.push(i);
+                        }
+                    }
+                } else if let (Some(order), Some(&h), Some(v)) = (self.armed, self.sel.heroes.first(), self.scene.npc_at(p, tick)) {
+                    self.armed = None;
+                    if let Err(e) = self.scene.order_action(h, order, v) {
+                        eprintln!("{order:?}: {e}");
+                    }
+                } else if let Some(h) = self.scene.hero_at(p, tick) {
+                    self.sel.pick(h, add);
+                } else if self.armed.take().is_none() && !self.sel.heroes.is_empty() {
+                    let run = self.clicks.click(now_ms, x, y);
+                    if self.scene.order_move(&self.sel.heroes, p, run) == 0 {
+                        eprintln!("no path to {p:?}");
+                    }
+                }
+            }
+            Event::MouseButtonDown { mouse_btn: MouseButton::Right | MouseButton::Middle, x, y, .. } => self.sel.pan_from = Some((x, y)),
+            Event::MouseButtonUp { mouse_btn: MouseButton::Right | MouseButton::Middle, x, y, .. } => {
+                // A right click without dragging: context action on the character under the cursor
+                // (punch / pick up a body; Shift: tie up), else put a carried body down, else stop
+                // **[inf: mapping of the original cursor modes]**.
+                if self.sel.pan_from.take().is_some_and(|(px, py)| (px - x).abs() <= 4.0 && (py - y).abs() <= 4.0) {
+                    let who = self.sel.heroes.clone();
+                    let p = self.to_map(x, y);
+                    self.armed = None;
+                    let carrying = |s: &Scene, h: usize| s.actions.heroes.get(&h).is_some_and(|x| x.carrying.is_some());
+                    match (who.first().copied(), self.scene.npc_at(p, tick)) {
+                        (Some(h), Some(v)) => {
+                            if let Err(e) = self.scene.order_context(h, v, add) {
+                                eprintln!("{}: {e}", self.scene.sprites[h].label);
+                            }
+                        }
+                        (Some(h), None) if carrying(&self.scene, h) => {
+                            let _ = self.scene.order_drop(h);
+                        }
+                        _ => {
+                            self.scene.cancel_actions(&who);
+                            self.scene.order_stop(&who);
+                        }
+                    }
+                }
+            }
+            Event::MouseMotion { xrel, yrel, mousestate, .. } if self.sel.pan_from.is_some() && (mousestate.right() || mousestate.middle()) => {
+                self.cam.x -= xrel / self.cam.zoom;
+                self.cam.y -= yrel / self.cam.zoom;
+                // A pan is not a click.
+                if let Some(p) = self.sel.pan_from.as_mut() {
+                    p.0 = f32::INFINITY;
+                }
+            }
+            Event::MouseWheel { y, mouse_x, mouse_y, .. } if y != 0.0 => zoom_at(&mut self.cam, view, Some((mouse_x, mouse_y)), if y > 0.0 { 2.0 } else { 0.5 }),
+            _ => {}
+        }
+        None
+    }
+
+    /// Scene, selection/paths, enemy view cones, script popup and HUD.
+    #[allow(clippy::too_many_arguments)]
+    fn draw<T: RenderTarget<Context = C>>(
+        &mut self,
+        canvas: &mut Canvas<T>,
+        tex: &mut UiTextures<'tc, C>,
+        tr: &mut TextRenderer<'tc, C>,
+        sys: &TextSystem,
+        dbg: &Debug,
+        hud: bool,
+        ui_tick: u64,
+    ) -> Result<()> {
+        let tick = self.tick();
+        let view = canvas.output_size()?;
+        self.cam.clamp((self.scene.backdrop.width, self.scene.backdrop.height), view);
+        self.renderer.draw(canvas, &self.scene, &self.cam, tick, dbg.opts)?;
+        draw_orders(canvas, &self.scene, &self.cam, &self.sel, dbg.opts.overlay, dbg.graph, &[])?;
+        if self.hud.show_enemy_fov {
+            rhviewer::ai::overlay::draw(canvas, &self.scene, &self.scene.ai, &self.cam)?;
+        }
+        // Script popups belong to the running mission (not under the briefing / result screens).
+        if hud && let Some(id) = self.script.as_ref().and_then(|rt| rt.popup()) {
+            script_popups(id).draw(canvas, tr, sys)?;
+        }
+        if hud {
+            self.hud.set_view_size(view.0, view.1);
+            self.hud.draw(canvas, tex, tr, sys, &self.cam, ui_tick)?;
+        }
+        Ok(())
+    }
+}
+
+/// Debug key `k` (with Shift held: `shift`); plain G stays action 1.
+fn debug_key(k: Keycode, shift: bool) -> bool {
+    matches!(k, Keycode::F1 | Keycode::L | Keycode::O | Keycode::M | Keycode::N | Keycode::Space | Keycode::F5 | Keycode::F6)
+        || (k == Keycode::G && shift)
+}
+
+/// Apply menu settings: volumes to the mixer, outlines to the renderer.
+fn apply_settings(s: &MenuSettings, audio: Option<&mut rhviewer::audio::Audio>) {
+    if let Some(a) = audio {
+        a.set_sfx_volume(s.fx_volume);
+        a.set_music_volume(s.music_volume);
+    }
+}
+
+/// Level ambients (LOUD) and music of `scene`; audio problems only warn.
+fn start_level_audio(a: &mut rhviewer::audio::Audio, scene: &Scene) {
+    let run = |a: &mut rhviewer::audio::Audio| -> Result<()> {
+        if let Some(raw) = scene.level.raw_chunk("LOUD") {
+            let loud = rhviewer::formats::loud::parse_loud_chunk(raw)?;
+            a.set_level_sources_for_mode(&loud, scene.mission.mode);
+        }
+        if let Some(track) = rhviewer::audio::level_music_name(&scene.mission.level, scene.mission.mode) {
+            a.play_music(track)?;
+        }
+        Ok(())
+    };
+    if let Err(e) = run(a) {
+        eprintln!("warning: level audio: {e:#}");
+    }
+}
+
+fn stop_level_audio(a: &mut rhviewer::audio::Audio) {
+    a.set_level_sources(&[]);
+    a.stop_music(0.5);
+}
+
+fn run_game(args: &Args, gd: &Gd, bank: &SpriteBank) -> Result<()> {
+    let sdl = sdl3::init()?;
+    let video = sdl.video()?;
+    let window = video.window("Robin Hood: The Legend of Sherwood", args.size.0, args.size.1).resizable().position_centered().build()?;
+    let mut canvas = window.into_canvas();
+    // SAFETY: plain FFI call on a live renderer.
+    unsafe { sdl3::sys::render::SDL_SetRenderVSync(canvas.raw(), 1) };
+    sdl.mouse().show_cursor(false);
+    let creator = canvas.texture_creator();
+    let mut sys = TextSystem::load(gd).context("text system (fonts, DEFAULT.RES, Level.res)")?;
+    let mut tex = UiTextures::new(&creator);
+    let mut tr = TextRenderer::new(&creator);
+    let mut menu = Menu::new(gd, &sys)?;
+    let mut audio = rhviewer::audio::Audio::with_sdl(&sdl, gd).map_err(|e| eprintln!("warning: audio disabled: {e:#}")).ok();
+    apply_settings(&menu.settings, audio.as_mut());
+    let mut flow = GameFlow::new(load_campaign(gd, args.seed));
+    let mut dbg = Debug { keys: args.debug, opts: DrawOptions { overlay: args.overlay, labels: false }, graph: args.graph, frozen: false };
+    let mut session: Option<Session<_>> = None;
+    let mut pending = Vec::new();
+    if let Some(m) = args.mission.as_deref() {
+        let in_campaign = flow.campaign.as_ref().is_some_and(|c| c.next().is_some_and(|n| n.file.eq_ignore_ascii_case(m)));
+        pending.push(flow.start_mission(m, in_campaign));
+    }
+    let mut events = sdl.event_pump()?;
+    let keyboard = sdl.keyboard();
+    let start = Instant::now();
+    let mut last = Instant::now();
+    let mut mouse = (0.0f32, 0.0f32);
+    let mut briefing_buttons = Vec::new();
+    let mut outcome_buttons = Vec::new();
+    'main: loop {
+        let view = canvas.output_size()?;
+        menu.set_view_size(view.0, view.1);
+        let ui_tick = (start.elapsed().as_secs_f64() / TICK_SECONDS) as u64;
+        for ev in events.poll_iter() {
+            if let Event::MouseMotion { x, y, .. } = ev {
+                mouse = (x, y);
+            }
+            match ev {
+                Event::Quit { .. } => break 'main,
+                Event::KeyDown { keycode: Some(Keycode::F12), repeat: false, .. } => {
+                    dbg.keys = !dbg.keys;
+                    eprintln!("debug keys {}", if dbg.keys { "on" } else { "off" });
+                    continue;
+                }
+                _ => {}
+            }
+            match flow.state {
+                State::Menu | State::Paused => {
+                    if let Some(a) = menu.handle_event(&ev, &sys, audio.as_mut()) {
+                        pending.push(flow.on_ui(&a));
+                    }
+                }
+                State::Briefing => {
+                    let start_now = match ev {
+                        Event::KeyDown { keycode: Some(Keycode::Return | Keycode::KpEnter | Keycode::Space), repeat: false, .. } => true,
+                        Event::MouseButtonUp { mouse_btn: MouseButton::Left, x, y, .. } => game::hit(&briefing_buttons, x, y).is_some(),
+                        Event::KeyDown { keycode: Some(Keycode::Escape), repeat: false, .. } => {
+                            pending.push(flow.on_ui(&UiAction::QuitToMainMenu));
+                            false
+                        }
+                        _ => false,
+                    };
+                    if start_now {
+                        flow.briefing_closed();
+                    }
+                }
+                State::Playing => {
+                    if let Some(s) = session.as_mut()
+                        && let Some(a) = s.handle_event(&ev, &sys, &mut dbg, keyboard.mod_state(), start.elapsed().as_millis() as u64, view)
+                    {
+                        pending.push(flow.on_ui(&a));
+                    }
+                }
+                State::Outcome(_) => {
+                    let choice = match ev {
+                        Event::KeyDown { keycode: Some(Keycode::Return | Keycode::KpEnter), repeat: false, .. } => flow.outcome_choices().first().copied(),
+                        Event::KeyDown { keycode: Some(Keycode::R), repeat: false, .. } => Some(OutcomeChoice::Retry),
+                        Event::KeyDown { keycode: Some(Keycode::Escape), repeat: false, .. } => Some(OutcomeChoice::Menu),
+                        Event::MouseButtonUp { mouse_btn: MouseButton::Left, x, y, .. } => game::hit(&outcome_buttons, x, y),
+                        _ => None,
+                    };
+                    if let Some(c) = choice {
+                        pending.push(flow.choose(c));
+                    }
+                }
+                State::Quit => break 'main,
+            }
+        }
+        for cmd in std::mem::take(&mut pending) {
+            match cmd {
+                Command::None => {}
+                Command::Load(name) => {
+                    session = None;
+                    match Session::load(args, gd, bank, &creator, &mut sys, &name, view, &menu.settings) {
+                        Ok(s) => {
+                            if let Some(a) = audio.as_mut() {
+                                start_level_audio(a, &s.scene);
+                            }
+                            session = Some(s);
+                            if args.skip_briefing {
+                                flow.briefing_closed();
+                            }
+                        }
+                        Err(e) => {
+                            eprintln!("error: cannot load {name}: {e:#}");
+                            if let Command::OpenMenu(m) = flow.load_failed() {
+                                menu.open(m);
+                            }
+                        }
+                    }
+                }
+                Command::Unload => {
+                    session = None;
+                    menu.open(MenuScreen::Main);
+                    if let Some(a) = audio.as_mut() {
+                        stop_level_audio(a);
+                    }
+                }
+                Command::OpenMenu(m) => menu.open(m),
+                Command::ApplySettings(s) => {
+                    apply_settings(&s, audio.as_mut());
+                    if let Some(x) = session.as_mut() {
+                        x.renderer.outlines = s.display_outlines;
+                    }
+                }
+                Command::Quit => break 'main,
+            }
+        }
+        let now = Instant::now();
+        let dt = now.duration_since(last).as_secs_f64().min(0.25);
+        last = now;
+        if flow.state == State::Playing
+            && let Some(s) = session.as_mut()
+        {
+            if !dbg.frozen {
+                // Arrow-key scrolling (Shift = faster).
+                let ks = events.keyboard_state();
+                let fast = if ks.is_scancode_pressed(Scancode::LShift) || ks.is_scancode_pressed(Scancode::RShift) { 3.0 } else { 1.0 };
+                let step = 700.0 * fast * dt as f32 / s.cam.zoom;
+                let held = |a: Scancode, b: Scancode| ks.is_scancode_pressed(a) || ks.is_scancode_pressed(b);
+                s.cam.x += step * (held(Scancode::Right, Scancode::Kp6) as i32 - held(Scancode::Left, Scancode::Kp4) as i32) as f32;
+                s.cam.y += step * (held(Scancode::Down, Scancode::Kp2) as i32 - held(Scancode::Up, Scancode::Kp8) as i32) as f32;
+                s.advance(dt, view);
+            }
+            s.sync_hud(&sys);
+            if let Some(o) = s.outcome() {
+                eprintln!("mission {:?}: {o:?}", flow.mission);
+                flow.mission_over(o);
+            }
+            if let Some(a) = audio.as_mut() {
+                a.update(s.cam.center(view), s.tick());
+            }
+        }
+        // Draw.
+        canvas.set_draw_color(sdl3::pixels::Color::RGB(0, 0, 0));
+        canvas.clear();
+        match (flow.state, session.as_mut()) {
+            (State::Menu, _) | (_, None) => {
+                menu.mouse_pos = mouse;
+                menu.draw(&mut canvas, &mut tex, &mut tr, &sys, ui_tick)?;
+            }
+            (State::Briefing, Some(s)) => {
+                s.draw(&mut canvas, &mut tex, &mut tr, &sys, &dbg, false, ui_tick)?;
+                briefing_buttons = game::draw_briefing(&mut canvas, &mut tex, &mut tr, &sys, &s.scene.mission_name, mouse)?;
+                draw_cursor(&mut canvas, &mut tex, &sys, mouse, ui_tick)?;
+            }
+            (State::Playing, Some(s)) => s.draw(&mut canvas, &mut tex, &mut tr, &sys, &dbg, true, ui_tick)?,
+            (State::Paused, Some(s)) => {
+                s.draw(&mut canvas, &mut tex, &mut tr, &sys, &dbg, false, ui_tick)?;
+                menu.mouse_pos = mouse;
+                menu.draw(&mut canvas, &mut tex, &mut tr, &sys, ui_tick)?;
+            }
+            (State::Outcome(o), Some(s)) => {
+                s.draw(&mut canvas, &mut tex, &mut tr, &sys, &dbg, false, ui_tick)?;
+                outcome_buttons = game::draw_outcome(&mut canvas, &mut tex, &mut tr, &sys, &flow, o, mouse)?;
+                draw_cursor(&mut canvas, &mut tex, &sys, mouse, ui_tick)?;
+            }
+            (State::Quit, _) => break 'main,
+        }
+        canvas.present();
+        let title = match (&flow.mission, flow.state) {
+            (Some(m), State::Playing) if dbg.keys => {
+                let c = session.as_ref().map_or((0.0, 0.0), |s| s.cam.center(view));
+                format!("Robin Hood — {m} — centre {:.0},{:.0} [debug]", c.0, c.1)
+            }
+            (Some(m), _) => format!("Robin Hood — {m}"),
+            (None, _) => "Robin Hood: The Legend of Sherwood".to_string(),
+        };
+        if canvas.window().title() != title {
+            let _ = canvas.window_mut().set_title(&title);
+        }
+    }
+    Ok(())
+}
+
+/// The default arrow cursor (screens without the HUD).
+fn draw_cursor<T: RenderTarget<Context = C>, C>(canvas: &mut Canvas<T>, tex: &mut UiTextures<'_, C>, sys: &TextSystem, at: (f32, f32), tick: u64) -> Result<()> {
+    tex.draw_cursor(canvas, sys, rhviewer::ui::CursorKind::Default.cur_id(), at.0 as i32, at.1 as i32, tick)?;
+    Ok(())
+}
+
+/// `--ui SCREEN` screenshots: the game screens rendered headless.
+fn ui_screenshot(args: &Args, gd: &Gd, bank: &SpriteBank, ui: &str, out: &Path) -> Result<()> {
+    let mut canvas = Canvas::from_surface(Surface::new(args.size.0, args.size.1, PixelFormat::RGBA32)?)?;
+    let creator = canvas.texture_creator();
+    let mut sys = TextSystem::load(gd)?;
+    let mut tex = UiTextures::new(&creator);
+    let mut tr = TextRenderer::new(&creator);
+    let mouse = args.mouse.unwrap_or((args.size.0 as f32 * 0.5, args.size.1 as f32 * 0.5));
+    let dbg = Debug { opts: DrawOptions { overlay: args.overlay, labels: false }, graph: args.graph, ..Default::default() };
+    let menu_screen = match ui {
+        "menu" => Some(MenuScreen::Main),
+        "select" => Some(MenuScreen::MissionSelect),
+        "options" => Some(MenuScreen::Options),
+        _ => None,
+    };
+    let mut menu = Menu::with_screen(gd, &sys, menu_screen.unwrap_or(MenuScreen::Pause))?;
+    menu.set_view_size(args.size.0, args.size.1);
+    menu.mouse_pos = mouse;
+    if menu_screen.is_some() {
+        menu.draw(&mut canvas, &mut tex, &mut tr, &sys, 0)?;
+        return save_png(&mut canvas, out);
+    }
+    let Some(mission) = args.mission.as_deref() else { bail!("--ui {ui} needs a MISSION") };
+    let mut s = Session::load(args, gd, bank, &creator, &mut sys, mission, args.size, &menu.settings)?;
+    if let Some(rt) = s.script.as_mut() {
+        rt.popup_auto_close = Some(50);
+    }
+    if let Some(target) = args.order {
+        let h = *s.scene.heroes().get(args.hero).context("--hero")?;
+        s.sel.heroes = vec![h];
+        s.scene.order_move(&[h], target, args.run);
+    }
+    s.advance(args.time, args.size);
+    s.hud.mouse_pos = mouse;
+    s.sync_hud(&sys);
+    let mut flow = GameFlow::new(load_campaign(gd, Some(1)));
+    let in_campaign = flow.campaign.as_ref().is_some_and(|c| c.next().is_some_and(|n| n.file.eq_ignore_ascii_case(mission)));
+    flow.start_mission(mission, in_campaign);
+    match ui {
+        "briefing" => {
+            s.draw(&mut canvas, &mut tex, &mut tr, &sys, &dbg, false, 0)?;
+            game::draw_briefing(&mut canvas, &mut tex, &mut tr, &sys, mission, mouse)?;
+            draw_cursor(&mut canvas, &mut tex, &sys, mouse, 0)?;
+        }
+        "hud" => s.draw(&mut canvas, &mut tex, &mut tr, &sys, &dbg, true, 0)?,
+        "pause" => {
+            s.draw(&mut canvas, &mut tex, &mut tr, &sys, &dbg, false, 0)?;
+            menu.draw(&mut canvas, &mut tex, &mut tr, &sys, 0)?;
+        }
+        "victory" | "defeat" => {
+            let o = if ui == "victory" { Outcome::Victory } else { Outcome::Defeat };
+            flow.briefing_closed();
+            flow.mission_over(o);
+            s.draw(&mut canvas, &mut tex, &mut tr, &sys, &dbg, false, 0)?;
+            game::draw_outcome(&mut canvas, &mut tex, &mut tr, &sys, &flow, o, mouse)?;
+            draw_cursor(&mut canvas, &mut tex, &sys, mouse, 0)?;
+        }
+        other => bail!("unknown --ui screen {other:?}"),
+    }
+    save_png(&mut canvas, out)
+}
+
+/// Write the canvas to a PNG.
+fn save_png(canvas: &mut Canvas<Surface<'static>>, out: &Path) -> Result<()> {
+    let shot = canvas.read_pixels(None)?.convert_format(PixelFormat::RGBA32)?;
+    let (w, h, pitch) = (shot.width(), shot.height(), shot.pitch() as usize);
+    let rgba: Vec<u8> = shot.with_lock(|px| (0..h as usize).flat_map(|y| px[y * pitch..y * pitch + w as usize * 4].to_vec()).collect());
+    let file = std::io::BufWriter::new(std::fs::File::create(out).with_context(|| format!("creating {}", out.display()))?);
+    let mut enc = png::Encoder::new(file, w, h);
+    enc.set_color(png::ColorType::Rgba);
+    enc.set_depth(png::BitDepth::Eight);
+    let mut wr = enc.write_header()?;
+    wr.write_image_data(&rgba)?;
+    wr.finish()?;
+    eprintln!("wrote {} ({w}x{h})", out.display());
+    Ok(())
 }
 
 /// Advance the mission script to scene tick `tick` (printing popups / speech / objectives).
@@ -274,268 +985,6 @@ fn screenshot(args: &Args, gd: &Gd, scene: &mut Scene, mut script: Option<Script
         cam.zoom,
         renderer.cached_frames()
     );
-    Ok(())
-}
-
-fn run_window(args: &Args, gd: &Gd, scene: &mut Scene, mut script: Option<ScriptRuntime>, bank: &SpriteBank) -> Result<()> {
-    let sdl = sdl3::init()?;
-    let video = sdl.video()?;
-    let window = video.window("rhviewer", args.size.0, args.size.1).resizable().position_centered().build()?;
-    let mut canvas = window.into_canvas();
-    // SAFETY: plain FFI call on a live renderer.
-    unsafe { sdl3::sys::render::SDL_SetRenderVSync(canvas.raw(), 1) };
-    let creator = canvas.texture_creator();
-    let mut renderer = SceneRenderer::new(&creator, bank, scene)?;
-    let map = (scene.backdrop.width, scene.backdrop.height);
-    let focus = args.at.unwrap_or_else(|| {
-        let f = scene.default_focus();
-        (f.0 as f32, f.1 as f32)
-    });
-    let mut cam = Camera::centered_on(focus, canvas.output_size()?, args.zoom);
-    let mut opts = DrawOptions { overlay: args.overlay, labels: false };
-    let mut events = sdl.event_pump()?;
-    let start = Instant::now();
-    let mut last = Instant::now();
-    let mut anim_time = args.time;
-    let mut paused = false;
-    let mut dragging = false;
-    let mut title_tick = u64::MAX;
-    let mut sel = Selection::default();
-    // Order armed by G/H/J (keyset1 Action 1..3), carried out on the next left click on a character.
-    let mut armed: Option<rhviewer::actions::Order> = None;
-    let keyboard = sdl.keyboard();
-    let mut clicks = ClickTracker::default();
-    let mut sim_tick = (anim_time / TICK_SECONDS) as u64;
-    let mut show_graph = args.graph;
-    let mut script_focus = None;
-    let text = load_text(gd, scene);
-    let mut text_renderer = TextRenderer::new(&creator);
-    let mut audio = start_audio(&sdl, gd, scene);
-    'main: loop {
-        let view = canvas.output_size()?;
-        for ev in events.poll_iter() {
-            match ev {
-                Event::Quit { .. } | Event::KeyDown { keycode: Some(Keycode::Escape), .. } => break 'main,
-                // Keyset1 (Data/Configuration/keyset1.cfg, DirectInput scan codes = physical keys):
-                // DIK 2..6 select hero 1..5, DIK 0x10 (Q) select all, DIK 0x20 (D) unselect all.
-                Event::KeyDown { scancode: Some(sc), repeat: false, keymod, .. }
-                    if hero_key(sc).is_some() || matches!(sc, Scancode::Q | Scancode::D) =>
-                {
-                    let heroes = scene.heroes();
-                    let add = keymod.intersects(sdl3::keyboard::Mod::LSHIFTMOD | sdl3::keyboard::Mod::RSHIFTMOD);
-                    match sc {
-                        Scancode::Q => sel.heroes = heroes,
-                        Scancode::D => sel.heroes.clear(),
-                        _ => {
-                            if let Some(&h) = hero_key(sc).and_then(|i| heroes.get(i)) {
-                                sel.pick(h, add);
-                            }
-                        }
-                    }
-                }
-                // Keyset1: DIK 0x2e (C) crouch down, 0x1f (S) get up, 0x22/0x23/0x24 (G/H/J) action 1..3.
-                // Shift+G keeps the pathfinder-graph toggle.
-                Event::KeyDown { scancode: Some(sc), repeat: false, keymod, .. }
-                    if matches!(sc, Scancode::C | Scancode::S | Scancode::H | Scancode::J)
-                        || (sc == Scancode::G
-                            && !keymod.intersects(sdl3::keyboard::Mod::LSHIFTMOD | sdl3::keyboard::Mod::RSHIFTMOD)) =>
-                {
-                    if matches!(sc, Scancode::C | Scancode::S) {
-                        for &h in &sel.heroes {
-                            if let Err(e) = scene.order_crouch(h, sc == Scancode::C) {
-                                eprintln!("{}: {e}", scene.sprites[h].label);
-                            }
-                        }
-                    } else {
-                        let slot = match sc {
-                            Scancode::G => 0,
-                            Scancode::H => 1,
-                            _ => 2,
-                        };
-                        armed = sel.heroes.first().and_then(|&h| scene.slot_order(h, slot));
-                        match armed {
-                            Some(o) => eprintln!("action {}: {o:?} — click a character", slot + 1),
-                            None => eprintln!("action {} is not implemented for this hero", slot + 1),
-                        }
-                    }
-                }
-                Event::KeyDown { keycode: Some(k), repeat: false, .. } => match k {
-                    Keycode::F1 => opts.overlay = !opts.overlay,
-                    Keycode::G => show_graph = !show_graph,
-                    Keycode::L => opts.labels = !opts.labels,
-                    Keycode::O => renderer.outlines = !renderer.outlines,
-                    Keycode::M => renderer.occlusion = !renderer.occlusion,
-                    Keycode::N => renderer.lighting = !renderer.lighting,
-                    Keycode::Space => paused = !paused,
-                    Keycode::Return | Keycode::KpEnter => {
-                        if let Some(rt) = script.as_mut() {
-                            rt.close_popup();
-                        }
-                    }
-                    Keycode::Plus | Keycode::Equals | Keycode::KpPlus => zoom_at(&mut cam, view, None, 2.0),
-                    Keycode::Minus | Keycode::KpMinus => zoom_at(&mut cam, view, None, 0.5),
-                    Keycode::_0 => {
-                        let f = 1.0 / cam.zoom;
-                        zoom_at(&mut cam, view, None, f)
-                    }
-                    _ => {}
-                },
-                Event::MouseButtonDown { mouse_btn: MouseButton::Left, x, y, .. } => sel.press = Some((x, y, x, y)),
-                Event::MouseMotion { x, y, .. } if sel.press.is_some() => {
-                    if let Some(p) = sel.press.as_mut() {
-                        (p.2, p.3) = (x, y);
-                    }
-                }
-                Event::MouseButtonUp { mouse_btn: MouseButton::Left, x, y, .. } => {
-                    let tick = (anim_time / TICK_SECONDS) as u64;
-                    let add = keyboard.mod_state().intersects(sdl3::keyboard::Mod::LSHIFTMOD | sdl3::keyboard::Mod::RSHIFTMOD);
-                    let Some((x0, y0, _, _)) = sel.press.take() else { continue };
-                    let to_map = |sx: f32, sy: f32| (cam.x + sx / cam.zoom, cam.y + sy / cam.zoom);
-                    if (x - x0).abs() > 4.0 || (y - y0).abs() > 4.0 {
-                        // Box selection by feet position.
-                        let (a, b) = (to_map(x0.min(x), y0.min(y)), to_map(x0.max(x), y0.max(y)));
-                        let inside: Vec<usize> = scene
-                            .heroes()
-                            .into_iter()
-                            .filter(|&i| {
-                                let f = scene.sprites[i].pos;
-                                (a.0..=b.0).contains(&(f.0 as f32)) && (a.1..=b.1).contains(&(f.1 as f32))
-                            })
-                            .collect();
-                        if !add {
-                            sel.heroes.clear();
-                        }
-                        for i in inside {
-                            if !sel.heroes.contains(&i) {
-                                sel.heroes.push(i);
-                            }
-                        }
-                    } else if let (Some(order), Some(&h), Some(v)) = (armed, sel.heroes.first(), scene.npc_at(to_map(x, y), tick)) {
-                        armed = None;
-                        if let Err(e) = scene.order_action(h, order, v) {
-                            eprintln!("{order:?}: {e}");
-                        }
-                    } else if let Some(h) = scene.hero_at(to_map(x, y), tick) {
-                        sel.pick(h, add);
-                    } else if !sel.heroes.is_empty() {
-                        let run = clicks.click(start.elapsed().as_millis() as u64, x, y);
-                        if scene.order_move(&sel.heroes, to_map(x, y), run) == 0 {
-                            eprintln!("no path to {:?}", to_map(x, y));
-                        }
-                    }
-                }
-                Event::MouseButtonDown { mouse_btn: MouseButton::Right | MouseButton::Middle, x, y, .. } => {
-                    dragging = true;
-                    sel.pan_from = Some((x, y));
-                }
-                Event::MouseButtonUp { mouse_btn: MouseButton::Right | MouseButton::Middle, x, y, .. } => {
-                    dragging = false;
-                    // A right click without dragging: context action on the character under the cursor
-                    // (punch / pick up a body; Shift: tie up), else put a carried body down, else stop
-                    // **[inf: mapping of the original cursor modes]**.
-                    if sel.pan_from.take().is_some_and(|(px, py)| (px - x).abs() <= 4.0 && (py - y).abs() <= 4.0) {
-                        let who = sel.heroes.clone();
-                        let p = (cam.x + x / cam.zoom, cam.y + y / cam.zoom);
-                        let tick = (anim_time / TICK_SECONDS) as u64;
-                        let shift = keyboard.mod_state().intersects(sdl3::keyboard::Mod::LSHIFTMOD | sdl3::keyboard::Mod::RSHIFTMOD);
-                        armed = None;
-                        let carrying = |h: usize| scene.actions.heroes.get(&h).is_some_and(|x| x.carrying.is_some());
-                        match (who.first().copied(), scene.npc_at(p, tick)) {
-                            (Some(h), Some(v)) => {
-                                if let Err(e) = scene.order_context(h, v, shift) {
-                                    eprintln!("{}: {e}", scene.sprites[h].label);
-                                }
-                            }
-                            (Some(h), None) if carrying(h) => {
-                                let _ = scene.order_drop(h);
-                            }
-                            _ => {
-                                scene.cancel_actions(&who);
-                                scene.order_stop(&who);
-                            }
-                        }
-                    }
-                }
-                Event::MouseMotion { xrel, yrel, .. } if dragging => {
-                    cam.x -= xrel / cam.zoom;
-                    cam.y -= yrel / cam.zoom;
-                }
-                Event::MouseWheel { y, mouse_x, mouse_y, .. } if y != 0.0 => {
-                    zoom_at(&mut cam, view, Some((mouse_x, mouse_y)), if y > 0.0 { 2.0 } else { 0.5 })
-                }
-                _ => {}
-            }
-        }
-        let now = Instant::now();
-        let dt = now.duration_since(last).as_secs_f32();
-        last = now;
-        if !paused {
-            anim_time += dt as f64;
-        }
-        let ks = events.keyboard_state();
-        let fast = if ks.is_scancode_pressed(Scancode::LShift) || ks.is_scancode_pressed(Scancode::RShift) { 3.0 } else { 1.0 };
-        let step = 700.0 * fast * dt / cam.zoom;
-        let held = |a: Scancode, b: Scancode| ks.is_scancode_pressed(a) || ks.is_scancode_pressed(b);
-        if held(Scancode::Left, Scancode::Kp4) {
-            cam.x -= step;
-        }
-        if held(Scancode::Right, Scancode::Kp6) {
-            cam.x += step;
-        }
-        if held(Scancode::Up, Scancode::Kp8) {
-            cam.y -= step;
-        }
-        if held(Scancode::Down, Scancode::Kp2) {
-            cam.y += step;
-        }
-        cam.clamp(map, view);
-        let tick = (anim_time / TICK_SECONDS) as u64;
-        // Ordered movement runs at the game rate: one step per 40 ms tick.
-        while sim_tick < tick {
-            sim_tick += 1;
-            scene.step(sim_tick);
-        }
-        run_script(script.as_mut(), scene, tick);
-        // Follow the script camera (jumps / scrolls) when it moves.
-        let focus = script.as_ref().and_then(|rt| rt.camera_focus());
-        if let Some(f) = focus
-            && focus != script_focus
-        {
-            cam = Camera::centered_on(f, view, cam.zoom);
-            cam.clamp(map, view);
-        }
-        script_focus = focus;
-        renderer.draw(&mut canvas, scene, &cam, tick, opts)?;
-        draw_orders(&mut canvas, scene, &cam, &sel, opts.overlay, show_graph, &[])?;
-        if let Some(id) = script.as_ref().and_then(|rt| rt.popup())
-            && let Some(text) = text.as_ref()
-        {
-            script_popups(id).draw(&mut canvas, &mut text_renderer, text)?;
-        }
-        if let Some(a) = audio.as_mut() {
-            a.update(cam.center(view), tick);
-        }
-        canvas.present();
-        let secs = start.elapsed().as_secs();
-        if secs != title_tick {
-            title_tick = secs;
-            let c = cam.center(view);
-            let popup = match script.as_ref().and_then(|rt| rt.popup()) {
-                Some(t) => format!(" — popup {t} (Enter)"),
-                None => String::new(),
-            };
-            let title = format!(
-                "rhviewer — {} ({}) — centre {:.0},{:.0} zoom {}{}{popup} — F1 overlay",
-                scene.mission_name,
-                scene.mission.level,
-                c.0,
-                c.1,
-                cam.zoom,
-                if paused { " [paused]" } else { "" }
-            );
-            let _ = canvas.window().set_title(&title);
-        }
-    }
     Ok(())
 }
 
@@ -691,20 +1140,4 @@ fn script_popups(id: i32) -> Popups {
     let mut p = Popups::new();
     p.push(id.max(0) as u32, None, u64::MAX);
     p
-}
-
-/// Level ambients (LOUD) and music; audio problems only warn.
-fn start_audio(sdl: &sdl3::Sdl, gd: &Gd, scene: &Scene) -> Option<rhviewer::audio::Audio> {
-    let run = || -> Result<rhviewer::audio::Audio> {
-        let mut a = rhviewer::audio::Audio::with_sdl(sdl, gd)?;
-        if let Some(raw) = scene.level.raw_chunk("LOUD") {
-            let loud = rhviewer::formats::loud::parse_loud_chunk(raw)?;
-            a.set_level_sources_for_mode(&loud, scene.mission.mode);
-        }
-        if let Some(track) = rhviewer::audio::level_music_name(&scene.mission.level, scene.mission.mode) {
-            a.play_music(track)?;
-        }
-        Ok(a)
-    };
-    run().map_err(|e| eprintln!("warning: audio disabled: {e:#}")).ok()
 }

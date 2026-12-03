@@ -30,6 +30,10 @@ pub enum SpriteKind {
     Actor,
     /// BOOM target/prop: anchored like a character when its .rhs is in Characters/, else like an element.
     Target,
+    /// SKRO scroll (`Characters/BONUS_parchment.rhs`), anchored like a character.
+    Scroll,
+    /// TING mobile cart (`Animations/<mode>/chariot*.rhs`), placed relative to cart position.
+    Cart,
 }
 
 /// One placed, animated sprite.
@@ -163,6 +167,8 @@ pub struct Scene {
     pub ai: crate::ai::Ai,
     /// Hero actions, NPC health / knocked-out / dead states, arrows (`crate::actions`).
     pub actions: crate::actions::Actions,
+    /// Interactive world objects (`crate::world`: scrolls, carts, bushes, patches).
+    pub world: crate::world::WorldObjects,
 }
 
 impl Scene {
@@ -173,7 +179,7 @@ impl Scene {
         let rhp = gd.read(&["DATA", "Levels", &format!("{}.rhp", mission.level)])?;
         let level = Level::parse(&rhp).with_context(|| format!("parsing level {}", mission.level))?;
         let mut warnings = Vec::new();
-        let nav = match NavMesh::build(&level, &rhp) {
+        let mut nav = match NavMesh::build(&level, &rhp) {
             Ok(n) => Some(n),
             Err(e) => {
                 warnings.push(format!("pathfinder graph not built: {e:#}"));
@@ -307,10 +313,12 @@ impl Scene {
                 motion: None,
             });
         }
+        let mut world = crate::world::WorldObjects::attach(gd, &level, &mission, stem, &mut sprites, nav.as_mut(), &mut warnings);
         // Stable sort: equal keys keep data order.
         sprites.sort_by_key(|s| s.sort_y);
+        world.rebind_sprites(&sprites);
         let ai = crate::ai::Ai::default();
-        let mut scene = Scene { mission_name: stem.to_string(), mission, level, backdrop, backdrop_path, sprites, actors, warnings, nav, ai, actions: Default::default() };
+        let mut scene = Scene { mission_name: stem.to_string(), mission, level, backdrop, backdrop_path, sprites, actors, warnings, nav, ai, actions: Default::default(), world };
         // NPCs get movers and RAIL patrols (`crate::ai`).
         let rhm = gd.read(&["DATA", "Levels", &format!("{stem}.rhm")]).unwrap_or_default();
         scene.ai = crate::ai::Ai::attach(&mut scene, &rhm);
@@ -403,6 +411,128 @@ impl Scene {
         }
         // Hero actions, arrows, knocked-out timers (`crate::actions`).
         self.step_actions(tick);
+        // World objects: scrolls pickup and mobile carts (`crate::world`).
+        let mut world = std::mem::take(&mut self.world);
+        world.step(tick, &mut self.sprites);
+        self.world = world;
+    }
+
+    /// Nearest `BUSH` hiding spot at map point `p` (within `BUSH_RADIUS`), ignoring layer.
+    pub fn bush_at(&self, p: (f32, f32)) -> Option<usize> {
+        self.world.bushes.bush_at(p, None)
+    }
+
+    /// Nearest `BUSH` hiding spot at map point `p` on `layer`.
+    pub fn bush_at_layer(&self, p: (f32, f32), layer: u16) -> Option<usize> {
+        self.world.bushes.bush_at(p, Some(layer))
+    }
+
+    /// True when map point `p` lies inside a `BUSH` hiding spot (for AI stealth checks).
+    pub fn is_in_bush(&self, p: (f32, f32), layer: Option<u16>) -> bool {
+        self.world.bushes.is_in_bush(p, layer)
+    }
+
+    /// Index of the `NLIP` archery path polygon containing map point `p`, if any.
+    pub fn archery_at(&self, p: (f32, f32)) -> Option<usize> {
+        self.world.bushes.archery_at(p)
+    }
+
+    /// Uncollected visible `SKRO` scroll under map point `p`.
+    pub fn scroll_at(&self, p: (f32, f32)) -> Option<usize> {
+        self.world.scrolls.scroll_at(p, &self.sprites)
+    }
+
+    /// Order `hero` to walk to and collect `scroll_idx` (or pick up immediately if already in reach).
+    pub fn order_collect_scroll(&mut self, hero: usize, scroll_idx: usize) -> bool {
+        let Some(s) = self.world.scrolls.scrolls.get(scroll_idx) else { return false };
+        if s.collected && s.consumable {
+            return false;
+        }
+        let target = (s.x as f32, s.y as f32);
+        let Some(hs) = self.sprites.get(hero) else { return false };
+        if hs.kind != SpriteKind::Hero || hs.hidden {
+            return false;
+        }
+        let hpos = hs.motion.as_deref().map_or((hs.pos.0 as f32, hs.pos.1 as f32), |m| m.pos);
+        if (hpos.0 - target.0).hypot(hpos.1 - target.1) <= crate::world::SCROLL_PICKUP_REACH {
+            return self.world.scrolls.collect_now(hero, scroll_idx, &mut self.sprites).is_some();
+        }
+        if self.order_move(&[hero], target, false) > 0 {
+            self.world.scrolls.pending = Some((hero, scroll_idx));
+            true
+        } else {
+            false
+        }
+    }
+
+    pub fn drain_scroll_events(&mut self) -> Vec<crate::world::ScrollEvent> {
+        self.world.scrolls.drain_events()
+    }
+
+    /// Display `scroll_idx`'s text via `engine/src/text/`.
+    pub fn show_scroll_text(
+        &self,
+        scroll_idx: usize,
+        text_sys: &mut crate::text::TextSystem,
+        popups: &mut crate::text::Popups,
+    ) -> bool {
+        self.world.scrolls.show_scroll_text(scroll_idx, &self.mission_name, text_sys, popups)
+    }
+
+    /// Switch a `TUPO`/`POUF` patch on/off (draw state, `FACE` cells, `WOAW` obstacles, `FARM` doors).
+    pub fn set_patch_active(&mut self, patch_idx: usize, active: bool, tick: u64) -> bool {
+        self.world.patches.set_patch_active(patch_idx, active, tick, &mut self.sprites, self.nav.as_mut())
+    }
+
+    pub fn set_patch_anim_active(&mut self, patch_idx: usize, active: bool) -> bool {
+        self.world.patches.set_patch_anim_active(patch_idx, active, &mut self.sprites)
+    }
+
+    pub fn set_patch_flag_c(&mut self, patch_idx: usize, value: bool) -> bool {
+        self.world.patches.set_patch_flag_c(patch_idx, value)
+    }
+
+    pub fn is_patch_active(&self, patch_idx: usize) -> bool {
+        self.world.patches.is_patch_active(patch_idx)
+    }
+
+    /// Open or close a `FARM` gate/door directly (updating `NavMesh` reachability).
+    pub fn set_gate_open(&mut self, gate_idx: usize, open: bool) -> bool {
+        self.world.patches.set_gate_open(gate_idx, open, self.nav.as_mut())
+    }
+
+    pub fn is_gate_open(&self, gate_idx: usize) -> bool {
+        self.world.patches.is_gate_open(gate_idx)
+    }
+
+    pub fn set_cart_active(&mut self, cart_idx: usize, active: bool) -> bool {
+        self.world.carts.set_cart_active(cart_idx, active)
+    }
+
+    pub fn cart_at(&self, p: (f32, f32)) -> Option<usize> {
+        self.world.carts.cart_at(p)
+    }
+
+    pub fn board_cart(&mut self, cart_idx: usize, hero: usize) -> bool {
+        self.world.carts.board_cart(cart_idx, hero, &mut self.sprites)
+    }
+
+    pub fn disembark_cart(&mut self, cart_idx: usize, hero: usize) -> bool {
+        self.world.carts.disembark_cart(cart_idx, hero, &mut self.sprites)
+    }
+
+    /// Active `WOAW` sight obstacles (patch-filtered level obstacles plus translated cart obstacles).
+    pub fn active_sight_obstacles(&self) -> Vec<crate::formats::level::SightObstacle> {
+        let mut obs: Vec<_> = self
+            .level
+            .obstacles
+            .iter()
+            .enumerate()
+            .filter(|&(i, _)| self.world.patches.is_obstacle_enabled(i))
+            .map(|(_, o)| o.clone())
+            .collect();
+        obs.extend(self.world.carts.sight_obstacles());
+        obs
     }
 }
 

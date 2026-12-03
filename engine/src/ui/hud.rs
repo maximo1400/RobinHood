@@ -276,65 +276,23 @@ impl Hud {
             .collect();
     }
 
-    /// Update the context cursor based on what sits under `(mouse_pos)` in the HUD or `scene`.
-    pub fn update_cursor_for_scene(&mut self, scene: &Scene, cam: &Camera, tick: u64) {
+    /// Update the context cursor from what sits under [`Self::mouse_pos`]: the HUD, else the live
+    /// scene target for the `selected` heroes and the `armed` order ([`crate::game::context_cursor`]).
+    pub fn update_cursor_for_scene(
+        &mut self,
+        scene: &Scene,
+        cam: &Camera,
+        tick: u64,
+        selected: &[usize],
+        armed: Option<crate::actions::Order>,
+    ) {
         let (mx, my) = self.mouse_pos;
         if self.hits_ui(mx, my) {
             self.cursor = CursorKind::HoverUi;
             return;
         }
-        let wx = cam.x + mx / cam.zoom.max(0.01);
-        let wy = cam.y + my / cam.zoom.max(0.01);
-
-        if let Some(sprite_idx) = scene.hero_at((wx, wy), tick) {
-            let slot = self
-                .heroes
-                .iter()
-                .position(|h| h.sprite_idx == sprite_idx)
-                .unwrap_or(0)
-                .min(4) as u8;
-            self.cursor = CursorKind::SelectHero(slot);
-            return;
-        }
-
-        for actor in &scene.actors {
-            let dx = actor.x as f32 - wx;
-            let dy = actor.y as f32 - wy;
-            if dx * dx + dy * dy <= 28.0 * 28.0 {
-                if actor.kind == crate::formats::actors::ActorKind::Soldier && !actor.ally {
-                    self.cursor = CursorKind::Attack;
-                    return;
-                }
-                if actor.kind == crate::formats::actors::ActorKind::Civilian {
-                    self.cursor = CursorKind::Talk;
-                    return;
-                }
-            }
-        }
-
-        if let Some(nav) = &scene.nav {
-            let near_door = nav.links.iter().any(|link| {
-                matches!(
-                    link.kind,
-                    crate::nav::LinkKind::Door | crate::nav::LinkKind::BuildingDoor
-                ) && link.door.is_some_and(|door| {
-                    let dx = door.0 - wx;
-                    let dy = door.1 - wy;
-                    dx * dx + dy * dy <= 24.0 * 24.0
-                })
-            });
-            if near_door {
-                self.cursor = CursorKind::Door;
-                return;
-            }
-            if nav.locate((wx, wy), None).is_some() {
-                self.cursor = CursorKind::Walk;
-            } else {
-                self.cursor = CursorKind::Blocked;
-            }
-        } else {
-            self.cursor = CursorKind::Walk;
-        }
+        let p = (cam.x + mx / cam.zoom.max(0.01), cam.y + my / cam.zoom.max(0.01));
+        self.cursor = crate::game::context_cursor(scene, self, selected, armed, p, tick);
     }
 
     /// Screen rectangle of the minimap panel `(x, y, w, h)`. Returns zero-sized if hidden/missing.

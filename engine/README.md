@@ -22,21 +22,53 @@ cargo test            # parser tests run against ../game (or $RH_GAME_DIR) and a
 
 ```sh
 cd engine
-cargo run --release -- Emb01_FoA_EC                 # open a window
-cargo run --release -- --list                       # list mission names
-cargo run --release -- H01_Lin_VL --data /path/to/game --zoom 2 --overlay
+cargo run --release                                  # main menu: Play! (campaign), Select mission, Options
+cargo run --release -- H01_Lin_VL                    # straight into a mission (briefing first); also --mission NAME
+cargo run --release -- --list                        # list mission names
+cargo run --release -- H01_Lin_VL --data /path/to/game --zoom 2 --debug --skip-briefing
 ```
 
 `--data` is the game directory that contains `DATA/`. The default is `../game`, relative to the current directory.
 
-Window keys: arrows / WASD scroll (Shift = faster), left or right mouse drag pans, mouse wheel or `+`/`-`
-zooms, `0` resets the zoom, **F1** toggles the debug overlay, `L` toggles hero labels, `O` occlusion outlines, `M` wall masks, `N` night/fog tint, Space pauses the animation, Esc quits.
+Flow: main menu → briefing → mission (HUD) → Esc pause menu (continue / options / restart / quit) →
+victory or defeat screen (next campaign mission / retry / main menu). See `notes/game-flow.md`.
+
+Game controls (keyset1):
+
+| Input | Action |
+|---|---|
+| left click hero / portrait, 1-5 | select (Shift adds) |
+| left drag | box select; Q all, D none |
+| left click ground | walk; double click runs |
+| right click | context: punch a standing enemy, pick up a body (Shift: tie up), put a carried body down, else stop |
+| C / S, HUD crouch / stand | crouch (sneak) / stand up |
+| G / H / J | arm action 1..3 (Robin's bow, Little John's knock-out), then left click a character |
+| right or middle drag, arrows (Shift faster) | scroll; minimap click/drag moves the camera |
+| wheel, + / -, 0, HUD zoom buttons | zoom, reset zoom |
+| Enter | close a script popup; start the mission from the briefing |
+| Esc, HUD menu button | pause menu (in the briefing: back to the menu) |
+| victory/defeat screen | Enter = first button, R retry, Esc main menu |
+
+The cursor shows what a click does (select, walk, blocked, attack / knockout / target, red when the
+hero cannot, pick up a body, door).
+
+Debug keys (F12 toggles them, `--debug` starts with them on): F1 overlay, Shift+G pathfinder graph,
+L hero labels, O occlusion outlines, M wall masks, N night/fog tint, Space freezes time, F5 / F6
+force victory / defeat.
 
 ### Headless screenshots
 
 ```sh
 rhviewer MISSION --screenshot out.png [--at X,Y] [--size WxH] [--zoom Z] [--time SECONDS] [--overlay]
 rhviewer MISSION --screenshot full.png --full [--zoom 0.5] [--overlay]
+```
+
+`--ui SCREEN` draws a game screen instead: `menu`, `select`, `options` (no mission needed), `briefing`,
+`hud`, `pause`, `victory`, `defeat` (`--mouse X,Y` places the cursor; `--time` runs the mission first):
+
+```sh
+rhviewer --screenshot menu.png --ui menu --size 1024x768
+rhviewer H01_Lin_VL --screenshot hud.png --ui hud --time 8 --mouse 700,330
 ```
 
 This draws one frame into an offscreen SDL surface with the software renderer and does not open a window.
@@ -60,7 +92,10 @@ src/formats/            pure-Rust parsers, no SDL
 src/gamedata.rs         case-insensitive file lookup, lighting-mode directories and fallbacks
 src/scene.rs            mission -> animated, depth-sorted sprites (TICK_SECONDS lives here)
 src/render.rs           SDL3 drawing (generic over window/surface), texture cache, debug overlay
-src/main.rs             CLI, window loop, screenshot mode
+src/game.rs             game state machine, briefing/outcome screens, context cursor, defeat check
+src/campaign.rs         campaign mission table (profile.cpf) and offer rules
+src/ui/                 HUD and menus
+src/main.rs             CLI, window loop (menus, mission session), screenshot modes
 ```
 
 ## Conventions and assumptions

@@ -261,7 +261,9 @@ impl<'tc, C> SceneRenderer<'tc, C> {
             let feet = s.walk_state(tick).map_or(s.pos, |w| w.pos);
             let feet = (feet.0 as f32, feet.1 as f32);
             let masks = if character && self.occlusion {
-                occlusion::masks_hiding(&scene.level, si.layer, (p.x, p.y, fw, fh), feet)
+                let mut m = occlusion::masks_hiding(&scene.level, si.layer, (p.x, p.y, fw, fh), feet);
+                m.retain(|&i| scene.world.patches.is_mask_enabled(i));
+                m
             } else {
                 Vec::new()
             };
@@ -327,7 +329,8 @@ fn sprite_infos(scene: &Scene) -> Vec<SpriteInfo> {
                     let st = if element_flag(s) != 0 { Style::ElementSoft } else { Style::ElementHard };
                     (st, 0, 0)
                 }
-                SpriteKind::Target => (Style::Target, 0, 0),
+                SpriteKind::Target | SpriteKind::Scroll => (Style::Target, 0, 0),
+                SpriteKind::Cart => (Style::ElementSoft, 0, 0),
                 SpriteKind::Hero => {
                     let layer = scene
                         .mission
@@ -452,6 +455,35 @@ pub fn draw_overlay<T: RenderTarget>(canvas: &mut Canvas<T>, scene: &Scene, cam:
     }
     for b in &m.bonuses {
         dot(canvas, cam, b.x as f32, b.y as f32, 3.0, Color::RGB(255, 215, 0))?;
+    }
+    // Hiding spots (BUSH): forest green cross/diamond.
+    for b in &scene.world.bushes.bushes {
+        dot(canvas, cam, b.x as f32, b.y as f32, 3.0, Color::RGB(40, 200, 80))?;
+    }
+    // Archery paths and shooting points (NLIP): amber polygon + path, bright yellow shooting points.
+    for nlip in &scene.world.bushes.archery {
+        canvas.set_draw_color(Color::RGB(255, 180, 40));
+        poly(canvas, cam, &nlip.poly, true)?;
+        let pts: Vec<Point> = nlip.points.iter().map(|pt| (pt.x as i16, pt.y as i16)).collect();
+        canvas.set_draw_color(Color::RGB(255, 130, 0));
+        poly(canvas, cam, &pts, false)?;
+        for pt in &nlip.points {
+            let col = if pt.shoot { Color::RGB(255, 255, 100) } else { Color::RGB(200, 100, 0) };
+            dot(canvas, cam, pt.x as f32, pt.y as f32, if pt.shoot { 3.5 } else { 2.0 }, col)?;
+        }
+    }
+    // Scrolls (SKRO): pale yellow marker.
+    for s in &scene.world.scrolls.scrolls {
+        if !s.collected || !s.consumable {
+            dot(canvas, cam, s.x as f32, s.y as f32, 3.0, Color::RGB(255, 255, 160))?;
+        }
+    }
+    // Carts (TING): brown footprint & centre.
+    for c in &scene.world.carts.carts {
+        let pts: Vec<Point> = c.transformed_poly().into_iter().map(|(x, y)| (x.round() as i16, y.round() as i16)).collect();
+        canvas.set_draw_color(Color::RGB(180, 110, 50));
+        poly(canvas, cam, &pts, true)?;
+        dot(canvas, cam, c.pos.0, c.pos.1, 4.0, Color::RGB(180, 110, 50))?;
     }
     for h in &m.heroes {
         dot(canvas, cam, h.x as f32, h.y as f32, 5.0, Color::RGB(255, 255, 255))?;

@@ -94,7 +94,7 @@ Order/action system of Game.exe, and what `engine/src/actions/` implements. Tags
 - Health values:
   - soldiers: profile.cpf section 4, the u16 right after the three strings (80..120) [data];
   - civilians: 50 [inf];
-  - PCs: `+0x92` (Robin 100, Will 200) [inf: meaning].
+  - PCs: unknown. `+0x92` (Robin 100, Will 200), used in round 5, is the AI's forest visibility factor (`notes/ai.md`); the engine now gives every PC 100 **[inf]** (`HERO_HEALTH`).
 
 ## 3. Hero actions
 | action | anims | effect | addresses / evidence |
@@ -108,7 +108,7 @@ Order/action system of Game.exe, and what `engine/src/actions/` implements. Tags
 | search a body | 122 (crouched 282) | key frame takes the purse `+0x4f0` | [bin] |
 | fist / staff blow | 138 / 139 | post 149 / 148 to the target | [bin] |
 | pick up an item | 126 / 248 crouched | | [bin] |
-| sword | 59–66 attacks, 67–75 parries | 0x27 element, −max/10 of `+0x1cc` per hit | [bin] / [inf] |
+| sword | 67–75 strikes, 59–66 low strikes | 0x27 element resolved by the victim, see §6 | [bin] (round 6) |
 | jump / vault | 25–33 | PC case 3 sets z velocity 15 / 20 / 8 | [bin] / [inf] order |
 
 Arrow [bin]:
@@ -240,6 +240,7 @@ Keyset1 (Level.res TEXT [151..178]):
 ## 5. Open questions
 - KO and health thresholds (vtable+0xd8, +0x164).
 - Exact arrow speed and damage, and the hit-chance table `FUN_004500c0`.
+- Strike choice of players and soldiers; vfunc `+0x124` (PC fighting skill?); parry animations; sweep arcs (`FUN_0047f520`).
 - The tie-up order id and the hero animation for it. The tied victim anims may be soldier 140–151
   (hands bound?) [vis, unsure].
 - Uses of 120/121/179 (body hanging upright).
@@ -247,3 +248,85 @@ Keyset1 (Level.res TEXT [151..178]):
 - The original right-click / cursor-mode logic.
 - Noise kinds of `FUN_005c2ec0` (kinds 2, 4 and 0xd were seen) and their radii.
 - Scripts and actions share `Ai::set_locked`. If a script locks an NPC that is then hit, the recovery unlocks it.
+
+## 6. Sword fighting (round 6, workstream U)
+
+### Fighting profiles = `profile.cpf` section 1 [bin + data]
+- 27 records of 348 bytes, serialized field by field by `FUN_00568e00` (RHProfileManager, list at manager `+0x34`).
+  A character's sword object (`+0x25c`, class `RHSword`, vtable 0x679e48) points at one; it is serialized as an
+  index (`FUN_0056d190`).
+- Who uses which:
+  - PCs: profile u32 `+0x40` (Robin 1, RobinTown 2, Little John 3, Will 4, Tuck 5, Marian 6, Stuteley 7, merry
+    men 8–10).
+  - Soldier types: the u32 at byte 36 after their three strings (halberd 12, archer 13, lancer 14, sword 15,
+    officer 16, knight 17, rider 18, VIPs 19, crossbow 20, "Mechant" variants 21–27).
+  - **[inf: 0-based; the Mechant crossbowman's 27 is one past the end]**.
+- Record layout (memory offsets):
+
+| offset | field | read by |
+|---|---|---|
+| +0x00, +0x04 | default reach window (25, 70 typical) | `FUN_005c1e80` / `FUN_005c1ea0` for slot ≥ 10 |
+| +0x02, +0x06 | 50, 150 typical **[inf: preferred / engage distance]** | |
+| +0x08 | parry % against an attacker 20+ higher | `FUN_005c1b70` |
+| +0x0a / +0x10 / +0x0e / +0x0c | parry % by relative-direction sector 0,1,15 / 2..5 / 6..10 / 11..14 | `FUN_005c1b70` |
+| +0x12 | KO resistance % | `FUN_0047e7d0` |
+| +0x14, +0x16 (u8), +0x17 (u8), +0x18, +0x1a | unknown | |
+| +0x1c + 0x20·i | strike i (10): see below | |
+
+- Strike i (memory): `+0x1c` i32 (always 2, unknown), `+0x20` i32 type (`FUN_005c1d50`), `+0x24` i32 side
+  (`FUN_005c1d70`), `+0x28` u16 KO (`FUN_005c1db0`), `+0x2a` u16 damage (`FUN_005c1dd0`), `+0x2c`/`+0x2e` u16 reach
+  min/max, `+0x30` u16 arc in degrees (`FUN_005c1ed0`), `+0x32..+0x3a` 5 × u16 unknown.
+  - The file order per strike is: i32 ?, ko, damage, min, max, type, side, arc, then the 5 × u16.
+- Examples:
+  - Robin (1): damage 20/50/100/40/40/40/40/30/30, no KO, reach 55–70.
+  - RobinTown (2): adds KO 20–150.
+  - Sword soldier (15): damage 5–50, KO 20 on slots 5–8, parry 30 % front and back.
+  - Officer (16): parry 50 % all round, KO resistance 60.
+
+### Strikes [bin]
+- Actions 67..75 → strike slots 0, 1, 4, 3, 8, 7, 6, 5, 2 (`FUN_004820e0`, case 0xd of `FUN_00475bd0`).
+  - Dispatch by strike type: 0 `FUN_00481ef0`, 1 `FUN_004801d0`, 2 `FUN_004808f0`, 3..6 `FUN_00480e90`.
+  - A sweep (`FUN_0047f520`) collects every enemy within the reach window and arc, then posts element 0x27 to each.
+- Actions 59..66 (case 0xb): low strikes at a target whose posture `+0x144` is 7..11.
+  - Strike 0xc (actions 60, 64) or 0xd (the others).
+  - After the blow `+0x1cc -= vfunc300()/10`: round 5's "−max/10" is a stamina-like counter, not health **[inf]**.
+- Element 0x27 (`FUN_00586270`): `+0x64` attacker, `+0x70` attacker's sword, `+0x74` strike slot.
+
+### Resolution by the victim, `FUN_0047e7d0` (case 0x27 of `FUN_00472070`) [bin]
+1. Victim posture 0xb → code 4 (nothing). Posture 10 (crouched): only strikes 0xc/0xd connect, else 4.
+2. Victim without a sword → code 3 **[inf: the generic path then applies the element's numbers; the engine applies
+   damage and KO directly]**.
+3. Parry `FUN_005c1b70(victim, attacker, side)`:
+   - attacker ≥ 20 higher → `+0x08`;
+   - else the direction between the two positions (`FUN_005fcc50`), ±4 for a swing from the left/right, minus the
+     victim's facing picks `+0x0a/+0x10/+0x0e/+0x0c`.
+   - **Health damage only if parry < `rand()%99+1`** → vfunc `+0xbc(damage, attacker)`.
+4. Damage `FUN_005c1dd0`: `strike.damage × (1 + 0.01 × vfunc+0x124())` for a PC attacker; 1 for 0xc/0xd.
+   `+0x124` is not decoded (engine: 0).
+5. **KO points only if `+0x12` < a second roll** → vfunc `+0xd8(ko, attacker)`.
+6. Afterwards **[unknown effects]**:
+   - strike types 2/4/6 or slot 9 call vfunc `+0xb4`;
+   - with `rand()%100 < attacker+0x124 × 0.2` a PC attacker posts element 0x46.
+
+### Engine (`actions/sword.rs`, `actions/mod.rs`)
+- `SwordProfile::parse_all`, `sword::resolve` (the rules above), `strike_of_anim` / `anim_of_strike`.
+- Heroes:
+  - `Order::Sword` walks to 0.8 × the strike's reach and plays the strike.
+  - The slot cycles through the usable strikes **[inf: the original choice is not decoded]**.
+  - `order_context` picks the sword for an alerted soldier, the punch for an unaware one.
+  - Health 100 **[inf]**, KO points and states like NPCs (`on_hero_hit`, `hero_down`): hit 40, killed 41, knocked
+    out 44 for 300 ticks then 49. A downed hero cannot act or walk.
+- NPC actions for the AI (a hit interrupts them; effects never fire on the start tick):
+  - `npc_strike` (67..75);
+  - `npc_shoot` (85 → 93 with the arrow → 86);
+  - `npc_kneel` (158 → 159 → 160, optionally waking a KO body);
+  - `npc_busy`.
+- `Scene::actions.stimuli`: noises and hits of the last tick, for the AI. New events `Strike`, `Awakened`.
+- Still inferred: strike slack 15 px, sword-clash noise radius 200, PC health 100, PC skill 0.
+
+### Round-5 values checked
+- Arrow damage 28: still **[inf]** (value posted by `FUN_004a6450`). Speed, arc, hit radius and the hit-chance table
+  `FUN_004500c0` were not traced this round.
+- Punch reach 30, noise radii, civilian health 50: not confirmed.
+- KO accumulation stays **[inf]**. The sword path shows KO points go through a separate vfunc (`+0xd8`) from health
+  (`+0xbc`), which is consistent with the engine model.

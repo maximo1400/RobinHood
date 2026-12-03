@@ -2,7 +2,7 @@ use super::*;
 use crate::formats::rhs::RhsFrame;
 use crate::gamedata::test_game_data;
 
-const MISSION: &str = "H02_Not_EC";
+pub(super) const MISSION: &str = "H02_Not_EC";
 
 fn frame(duration: u16) -> RhsFrame {
     RhsFrame { bank_frame: 0, duration, extra: 0, x: 0, y: 0, flags: 0 }
@@ -33,12 +33,12 @@ fn scene() -> Option<(Scene, u64)> {
     Some((s, 1))
 }
 
-fn hero(s: &Scene, stem: &str) -> usize {
+pub(super) fn hero(s: &Scene, stem: &str) -> usize {
     *s.actions.heroes.keys().find(|&&h| hero_stem(&s.sprites[h]) == stem).unwrap_or_else(|| panic!("no {stem}"))
 }
 
 /// An enemy soldier with all the reaction animations, standing on a walk area.
-fn soldier(s: &Scene, skip: usize) -> usize {
+pub(super) fn soldier(s: &Scene, skip: usize) -> usize {
     let mut v: Vec<usize> = s
         .actions
         .npcs
@@ -61,7 +61,7 @@ fn soldier(s: &Scene, skip: usize) -> usize {
 }
 
 /// Put hero `h` `dx` ground pixels to the right of sprite `t` (same walk area).
-fn place_near(s: &mut Scene, h: usize, t: usize, dx: f32) {
+pub(super) fn place_near(s: &mut Scene, h: usize, t: usize, dx: f32) {
     let tp = s.feet_of(t);
     let (area, layer) = s.sprites[t].motion.as_deref().map(|m| (m.area, m.layer)).unwrap();
     let p = (tp.0 + dx, tp.1);
@@ -76,7 +76,7 @@ fn place_near(s: &mut Scene, h: usize, t: usize, dx: f32) {
 }
 
 /// Step `n` ticks, recording the animation changes of `watch`.
-fn run(s: &mut Scene, t: &mut u64, n: u64, watch: &[usize], seen: &mut [Vec<u16>]) {
+pub(super) fn run(s: &mut Scene, t: &mut u64, n: u64, watch: &[usize], seen: &mut [Vec<u16>]) {
     for _ in 0..n {
         *t += 1;
         s.step(*t);

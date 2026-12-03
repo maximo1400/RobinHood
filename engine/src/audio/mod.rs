@@ -3,6 +3,7 @@
 //!
 //! Primary entry point: [`Audio`].
 
+pub mod barks;
 pub mod decode;
 pub mod mixer;
 pub mod spatial;
@@ -13,7 +14,7 @@ use crate::formats::loud::{SoundSource, SourceKind};
 use crate::gamedata::{GameData, mode_dir};
 use anyhow::{Context, Result};
 use decode::{AudioBuffer, AudioCodec, decode_bytes, sniff_codec, write_wav_i16};
-use mixer::{Mixer, OUTPUT_CHANNELS, OUTPUT_SAMPLE_RATE, VoiceId};
+use mixer::{Mixer, OUTPUT_CHANNELS, OUTPUT_SAMPLE_RATE, PcmStreamHandle, VoiceId};
 use sdl3::audio::{AudioCallback, AudioFormat, AudioSpec, AudioStream, AudioStreamWithCallback};
 use spatial::{DEFAULT_SFX_MAX_RADIUS, DEFAULT_SFX_MIN_RADIUS, attenuate_2d};
 use std::collections::HashMap;
@@ -305,6 +306,23 @@ impl Audio {
     pub fn stop_music(&self, fade_secs: f32) {
         if let Ok(mut m) = self.mixer.lock() {
             m.fade_out_music(fade_secs);
+        }
+    }
+
+    /// Open a streaming raw-PCM voice (e.g. for cinematic audio playback).
+    pub fn play_pcm_stream(
+        &self,
+        sample_rate: u32,
+        channels: u16,
+        volume: f32,
+    ) -> Result<(VoiceId, PcmStreamHandle)> {
+        let mut m = self.mixer.lock().map_err(|_| anyhow::anyhow!("mixer poisoned"))?;
+        m.play_pcm_stream(sample_rate, channels, volume)
+    }
+
+    pub fn stop_voice(&self, id: VoiceId) {
+        if let Ok(mut m) = self.mixer.lock() {
+            m.stop_voice(id);
         }
     }
 

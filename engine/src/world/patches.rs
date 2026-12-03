@@ -1,0 +1,266 @@
+//! Background patches and gates (`TUPO` / `POUF`, `FUN_0054eea0`):
+//! toggling draw state, `FACE` occlusion cells, `WOAW` sight obstacles, and `FARM` doors.
+//!
+//! Script native ids involved (`notes/natives.json`, `engine/src/script/host.rs`):
+//! - `#4 GetGate`, `#5 GetPatch`, `#11 GetGateIndex`, `#12 GetPatchIndex`
+//! - `#144 IsPatchActive`, `#145 ActivatePatch`, `#146 DeactivatePatch`
+//! - `#182..#189 Get/SetGateFlag8c/8f/8e/8d`, `#191 SetDoorActivation`
+//! - `#244 SetPatchAnimationActive`, `#254 SetPatchFlagC` (stub), `#263 LinkTargetToPatch` (stub)
+
+use crate::formats::level::{Level, Patch};
+use crate::formats::mission::Mission;
+use crate::nav::NavMesh;
+use crate::scene::{Sprite, SpriteKind};
+use std::collections::HashMap;
+
+/// Runtime state for one `TUPO` or `POUF` patch.
+#[derive(Debug, Clone)]
+pub struct PatchState {
+    pub index: usize,
+    pub name: String,
+    pub pos: (i16, i16),
+    pub sprite: Option<usize>,
+    pub initial_active: bool,
+    pub active: bool,
+    pub anim_active: bool,
+    pub flag_c: bool,
+    /// True when the patch's `.rhs` object has distinct inactive (`g0`) and active (`g1`) groups.
+    pub multi_group: bool,
+    pub activated_at: u64,
+    pub cells_on: Vec<(u16, u16)>,
+    pub obs_on: Vec<u16>,
+    pub cells_off: Vec<(u16, u16)>,
+    pub obs_off: Vec<u16>,
+    pub doors: Vec<u16>,
+}
+
+/// Manages all `TUPO` (level) + `POUF` (mission) patches and `FARM` gate/door open states.
+#[derive(Debug, Clone, Default)]
+pub struct PatchSystem {
+    pub patches: Vec<PatchState>,
+    /// Enabled flag per `Level::masks` entry.
+    pub mask_enabled: Vec<bool>,
+    /// Enabled flag per `Level::obstacles` (`WOAW`) entry.
+    pub obstacle_enabled: Vec<bool>,
+    /// Enabled/open flag per flat `FARM` door (`GetGate(i)`).
+    pub door_enabled: Vec<bool>,
+    /// Maps `(mask.layer, per_layer_mask_index)` -> global index in `Level::masks`.
+    layer_masks: HashMap<(u16, u16), usize>,
+}
+
+impl PatchSystem {
+    /// Build patch state from `level.patches` (TUPO) followed by `mission.patches` (POUF),
+    /// bind to `sprites`, and apply initial cell/obstacle/door states.
+    pub fn attach(
+        level: &Level,
+        mission: &Mission,
+        sprites: &mut [Sprite],
+        nav: Option<&mut NavMesh>,
+    ) -> Self {
+        let mut layer_counts: HashMap<u16, u16> = HashMap::new();
+        let mut layer_masks = HashMap::new();
+        for (gi, m) in level.masks.iter().enumerate() {
+            let local = layer_counts.entry(m.layer).or_insert(0);
+            layer_masks.insert((m.layer, *local), gi);
+            *local += 1;
+        }
+        let door_count: usize = level.buildings.iter().map(|b| b.doors.len()).sum();
+        let mut sys = Self {
+            patches: Vec::with_capacity(level.patches.len() + mission.patches.len()),
+            mask_enabled: vec![true; level.masks.len()],
+            obstacle_enabled: vec![true; level.obstacles.len()],
+            door_enabled: vec![true; door_count],
+            layer_masks,
+        };
+        for (i, p) in level.patches.iter().chain(&mission.patches).enumerate() {
+            let initial = p.flags[0] != 0;
+            sys.patches.push(PatchState {
+                index: i,
+                name: p.element.object.clone(),
+                pos: (p.element.x, p.element.y),
+                sprite: None,
+                initial_active: initial,
+                active: initial,
+                anim_active: true,
+                flag_c: false,
+                multi_group: false,
+                activated_at: 0,
+                cells_on: p.cells_on.clone(),
+                obs_on: p.obs_on.clone(),
+                cells_off: p.cells_off.clone(),
+                obs_off: p.obs_off.clone(),
+                doors: p.doors.clone(),
+            });
+        }
+        sys.rebind_sprites(sprites);
+        for p in &sys.patches {
+            for &d in &p.doors {
+                if let Some(slot) = sys.door_enabled.get_mut(d as usize) {
+                    *slot = p.active;
+                }
+            }
+        }
+        sys.sync_all(sprites, nav);
+        sys
+    }
+
+    /// Re-bind `PatchState::sprite` indices after `Scene::sprites` is sorted by `sort_y`.
+    pub fn rebind_sprites(&mut self, sprites: &[Sprite]) {
+        let mut used = vec![false; sprites.len()];
+        for p in &mut self.patches {
+            let pos = (p.pos.0 as i32, p.pos.1 as i32);
+            p.sprite = sprites.iter().enumerate().position(|(i, sp)| {
+                !used[i] && sp.kind == SpriteKind::Patch && sp.pos == pos && sp.label == p.name
+            });
+            if let Some(si) = p.sprite {
+                used[si] = true;
+                p.multi_group = sprites[si].object().groups.len() >= 2;
+            }
+        }
+    }
+
+    /// Switch patch `patch_idx` on (`active = true`) or off (`active = false`), updating draw
+    /// state, `FACE` cells, `WOAW` obstacles, and `FARM` doors in `nav`.
+    pub fn set_patch_active(
+        &mut self,
+        patch_idx: usize,
+        active: bool,
+        tick: u64,
+        sprites: &mut [Sprite],
+        mut nav: Option<&mut NavMesh>,
+    ) -> bool {
+        let Some(p) = self.patches.get_mut(patch_idx) else { return false };
+        if p.active != active {
+            p.active = active;
+            if active {
+                p.activated_at = tick;
+            }
+        }
+        let doors = p.doors.clone();
+        for d in doors {
+            if let Some(slot) = self.door_enabled.get_mut(d as usize) {
+                *slot = active;
+            }
+            if let Some(n) = &mut nav {
+                n.set_door_enabled(d as usize, active);
+            }
+        }
+        self.recompute_masks_and_obstacles();
+        self.apply_sprite(patch_idx, sprites);
+        true
+    }
+
+    /// Toggle whether a patch's sprite animation is visible (`SetPatchAnimationActive`, #244).
+    pub fn set_patch_anim_active(&mut self, patch_idx: usize, anim_active: bool, sprites: &mut [Sprite]) -> bool {
+        let Some(p) = self.patches.get_mut(patch_idx) else { return false };
+        p.anim_active = anim_active;
+        self.apply_sprite(patch_idx, sprites);
+        true
+    }
+
+    /// Set `patch+0xc` flag (`SetPatchFlagC`, #254).
+    pub fn set_patch_flag_c(&mut self, patch_idx: usize, value: bool) -> bool {
+        let Some(p) = self.patches.get_mut(patch_idx) else { return false };
+        p.flag_c = value;
+        true
+    }
+
+    /// Open or close a `FARM` gate/door directly (`SetDoorActivation`, #191).
+    pub fn set_gate_open(&mut self, gate_idx: usize, open: bool, nav: Option<&mut NavMesh>) -> bool {
+        let Some(slot) = self.door_enabled.get_mut(gate_idx) else { return false };
+        *slot = open;
+        if let Some(n) = nav {
+            n.set_door_enabled(gate_idx, open);
+        }
+        true
+    }
+
+    pub fn is_patch_active(&self, patch_idx: usize) -> bool {
+        self.patches.get(patch_idx).is_some_and(|p| p.active)
+    }
+
+    pub fn is_gate_open(&self, gate_idx: usize) -> bool {
+        self.door_enabled.get(gate_idx).copied().unwrap_or(false)
+    }
+
+    pub fn is_mask_enabled(&self, mask_idx: usize) -> bool {
+        self.mask_enabled.get(mask_idx).copied().unwrap_or(true)
+    }
+
+    pub fn is_obstacle_enabled(&self, obs_idx: usize) -> bool {
+        self.obstacle_enabled.get(obs_idx).copied().unwrap_or(true)
+    }
+
+    /// Apply current patch/door states to `sprites`, `mask_enabled`, `obstacle_enabled`, and `nav`.
+    pub fn sync_all(&mut self, sprites: &mut [Sprite], nav: Option<&mut NavMesh>) {
+        self.recompute_masks_and_obstacles();
+        for i in 0..self.patches.len() {
+            self.apply_sprite(i, sprites);
+        }
+        if let Some(n) = nav {
+            for (d, &open) in self.door_enabled.iter().enumerate() {
+                n.set_door_enabled(d, open);
+            }
+        }
+    }
+
+    fn recompute_masks_and_obstacles(&mut self) {
+        self.mask_enabled.fill(true);
+        self.obstacle_enabled.fill(true);
+        for p in &self.patches {
+            let (enable_cells, disable_cells) = if p.active { (&p.cells_on, &p.cells_off) } else { (&p.cells_off, &p.cells_on) };
+            for &cell in enable_cells {
+                if let Some(&mi) = self.layer_masks.get(&cell) {
+                    self.mask_enabled[mi] = true;
+                }
+            }
+            for &cell in disable_cells {
+                if let Some(&mi) = self.layer_masks.get(&cell) {
+                    self.mask_enabled[mi] = false;
+                }
+            }
+            let (enable_obs, disable_obs) = if p.active { (&p.obs_on, &p.obs_off) } else { (&p.obs_off, &p.obs_on) };
+            for &obs in enable_obs {
+                if let Some(slot) = self.obstacle_enabled.get_mut(obs as usize) {
+                    *slot = true;
+                }
+            }
+            for &obs in disable_obs {
+                if let Some(slot) = self.obstacle_enabled.get_mut(obs as usize) {
+                    *slot = false;
+                }
+            }
+        }
+    }
+
+    fn apply_sprite(&self, patch_idx: usize, sprites: &mut [Sprite]) {
+        let p = &self.patches[patch_idx];
+        let Some(si) = p.sprite else { return };
+        let Some(sp) = sprites.get_mut(si) else { return };
+        if !p.anim_active {
+            sp.hidden = true;
+            return;
+        }
+        if p.multi_group {
+            sp.hidden = false;
+            let group = if p.active { 1 } else { 0 };
+            let obj = &sp.rhs.objects[sp.object];
+            if let Some(g) = obj.groups.get(group) {
+                sp.group = group;
+                sp.anim = g.anim_id;
+                sp.anim_hold = p.active && g.frames.len() > 1;
+                sp.anim_start = if p.active { p.activated_at } else { 0 };
+            }
+        } else {
+            sp.hidden = !p.active;
+            sp.group = 0;
+            sp.anim_hold = false;
+            sp.anim_start = if p.active { p.activated_at } else { 0 };
+        }
+    }
+}
+
+/// Convenience helper for whether a parsed `Patch` starts active.
+pub fn patch_starts_active(p: &Patch) -> bool {
+    p.flags[0] != 0
+}

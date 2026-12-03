@@ -191,12 +191,58 @@ Target point height: z+30 **[I]** (target vfunc +0x30 not traced).
 
   Also: meter bar (yellow, orange past 100), `main SUBSTATE` label, cyan line to the route target.
 
+## Round 6 (workstream U): post-detection behaviour
+
+- Full substate and event name tables, read from `FUN_0041c130` / `FUN_0041f540`, are in
+  `engine/src/ai/names.rs` **[C]**; `sub::name` falls back to them.
+- Main states 5 MENACING and 6 FLEEING **[inf: numbering from the substate groups, not seen in a
+  `vfunc+0x10` call]**.
+- Engine chain (substate names **[C]**, transitions and timings **[inf]** unless noted):
+  - **Stimuli** (`Actions::stimuli`, filled by `noise()` and hits, cleared each action step):
+    - a hero hit on a guard counts as a VIEW;
+    - a sword / action noise inside its radius puts a DEFAULT guard in (2, WONDERING_WATCHING), then a
+      SEEKPOINT walk to the noise;
+    - a civilian who hears it flees or reports.
+  - **Bodies**: dead / KO / tied NPCs in the cone fill a body meter (100 × sight score every 2 ticks;
+    trigger at 1000) → BODY_REACTIONTIME 0x6d → SEEKING_BODY 0x6e (run to the body) →
+    LOOKING_DEAD_BODY 0x71 (dead) or AWAKENING_SLEEPER 0x72 (KO / tied: kneel 158/159/160, the
+    body gets up) → alert call (`AiEvent::Alert`, squad SEEKING_COMBAT_ALERT).
+  - **Missing comrade**: a squad member whose sprite is gone or down is noticed
+    (LOOKING_FOR_CHARLY 0x13 / 0x14 → DETECTED_CHARLY 0x15) → alert.
+  - **Civilians**: they see a hero in a fight or a body (CIVILIAN_ENEMY_REACTIONTIME 0x3c /
+    CIVILIAN_BODY_REACTIONTIME 0x3d). Then either RUN_TO_ALERT_SOLDIERS 0xe5 (the nearest guard gets
+    SEEKING_COMBAT_ALERT_REACTIONTIME and an `Alert` event) or FLEEING_PANIC 0xe0 away from the hero.
+  - **Melee** (RUNNING_TO_ENEMY → SWORDFIGHT 0xa0):
+    - the soldier closes to 0.9 × the longest reach of his sword profile;
+    - he picks a random usable strike, action 67..75;
+    - he waits 5..24 ticks between strikes;
+    - strikes are resolved by `actions::sword::resolve` (`FUN_0047e7d0` **[C]**).
+  - **Ranged** (`rhs` starts with archer / crossbow):
+    - 70..400 px: BOW_LOADING 0xb1 / BOW_AIMING 0xb2 / BOW_SHOOTING 0xb0 (85 → 93 + arrow → 86), with a
+      40-tick reload;
+    - closer than 70: ARCHER_RETIRE 0xb5, which backs off once, then melee.
+  - **Hero down**: MENACING_PC_IN_COMA 0xd9 for 100 ticks, then back to the route.
+  - **Hit**: GOT_HIT 0xa9 while the hit animation plays.
+- Combat lock: an NPC held only by `LockOwner::Combat` is skipped, and its state is kept. Busy NPCs
+  (an action queued in `Actions`) skip behaviour.
+- **Script feed** (`Ai::script_state`, `ScriptRuntime::sync_ai`): it sets `e.alert` (0 calm,
+  1 WONDERING/SEEKING, 2 ATTACKING or above **[inf]**) and `e.ai_state` (main state). Natives 121–126
+  read these. Script-locked or disabled NPCs are not overwritten.
+- Round-5 values checked:
+  - REACTIONTIME 0x98/0x99 and the 20 / 5-tick timers **[C]**;
+  - the 40 px "reached hero" distance is replaced by the sword reach **[inf → profile data]**;
+  - the 75-tick lost-target and 25-tick look timings, and the 300 px alert radius, stay **[inf]**.
+
 ## Open questions
 
 - `FUN_0048db80` lighting range (lit DARK zones at night/fog).
 - What `path2` is for exactly; squad patrol commands (0xe–0x10) and `PatrolCoordinate`.
-- The game's later attack substates and the search pattern after a lost target.
 - How `sight_area` is stored for OILE/BORG: it would need the BOYZ header field in `formats/actors.rs`.
-- Natives that read AI state (`e.alert`, `e.ai_state` in the script world) are not fed from `crate::ai`.
-- Dead/KO bodies (`SEESBODY`), soldiers spotting each other's absence (`SEES-CHARLY`), whistles and
-  other noise types: the registry is in place in the game, not emitted by the engine yet.
+- Not traced in the game:
+  - how a soldier chooses his strikes and their rhythm;
+  - the body meter rate;
+  - the noise radii;
+  - the archer distances and reload;
+  - alarm objects (bells, horns) and reinforcement spawns;
+  - whistles and the remaining noise types.
+- Whether main states 5 / 6 are MENACING / FLEEING, and how the script `alert` values map.

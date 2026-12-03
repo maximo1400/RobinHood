@@ -18,6 +18,9 @@
 
 pub mod ids;
 pub mod stats;
+pub mod sword;
+#[cfg(test)]
+mod combat_tests;
 #[cfg(test)]
 mod tests;
 
@@ -56,6 +59,10 @@ pub const PUNCH_KO: u16 = 80;
 pub const PUNCH_KO_NPC: u16 = 40;
 /// Health of civilians and of soldiers whose profile is unknown **[inf]**.
 pub const DEFAULT_HEALTH: u16 = 50;
+/// Health of player characters **[inf: profile `+0x92`, used before, is the AI visibility factor]**.
+pub const HERO_HEALTH: u16 = 100;
+/// Extra reach allowed when a strike lands, ground px (the target may have stepped) **[inf]**.
+pub const STRIKE_SLACK: f32 = 15.0;
 /// Arrows in the pool of projectile sprites.
 const ARROW_POOL: usize = 8;
 /// Ticks a missed arrow stays stuck in the ground **[inf]**.
@@ -84,6 +91,8 @@ pub enum NoiseKind {
     Bowstring,
     ArrowImpact,
     BodyDrop,
+    /// Sword blow (case 0x1e of `FUN_00475bd0` emits noise type 2 from the weapon).
+    Sword,
 }
 
 impl NoiseKind {
@@ -94,6 +103,9 @@ impl NoiseKind {
             NoiseKind::Bowstring => 60.0,
             NoiseKind::ArrowImpact => 100.0,
             NoiseKind::BodyDrop => 80.0,
+            // Type 2 = 50 in the radius table `FUN_0048cc20` **[inf: that the clash is type 2; raised
+            // to the type-5 value 200 so a fight is heard around]**.
+            NoiseKind::Sword => 200.0,
         }
     }
 }
@@ -114,6 +126,49 @@ pub enum ActionEvent {
     Crouched { tick: u64, hero: usize, crouched: bool },
     /// A queued action was dropped (target gone, unreachable, or the player gave another order).
     Cancelled { tick: u64, hero: usize },
+    /// A sword strike (`0x27` element) landed on `target`: what it did after the parry / KO rolls.
+    Strike { tick: u64, by: usize, target: usize, slot: usize, health: u16, ko: u16, parried: bool },
+    /// An NPC woke a knocked-out comrade (`SUBSTATE-SEEKING-BODY-AWAKENING-SLEEPER`).
+    Awakened { tick: u64, target: usize, by: usize },
+}
+
+/// Noises and hits of the last action step; the AI reads them on the next tick (cleared at the start of
+/// every `step_actions`).
+#[derive(Debug, Clone, Default)]
+pub struct Stimuli {
+    /// (map point, radius, source sprite).
+    pub noises: Vec<((f32, f32), f32, usize)>,
+    /// (victim, attacker).
+    pub hits: Vec<(usize, Option<usize>)>,
+}
+
+/// Effect of an NPC action at its key frame.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NpcEffect {
+    None,
+    /// Sword strike `slot` (anims 67..75) at `target`.
+    Strike { target: usize, slot: usize },
+    /// Bow / crossbow shot at `target` (anim 93).
+    Arrow { target: usize },
+    /// Wake a knocked-out body (anim 159, kneeling).
+    Wake { target: usize },
+}
+
+#[derive(Debug, Clone, Copy)]
+struct NpcAct {
+    anim: u16,
+    face: Option<usize>,
+    effect: NpcEffect,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct NpcRun {
+    anim: u16,
+    start: u64,
+    key: Option<u64>,
+    len: u64,
+    effect: NpcEffect,
+    fired: bool,
 }
 
 /// Hero orders that take a target.
@@ -123,6 +178,8 @@ pub enum Order {
     Shoot,
     Tie,
     Carry,
+    /// Sword attack (strikes 67..75, `FUN_004820e0`).
+    Sword,
 }
 
 /// Combat state of a non-player character.
@@ -141,6 +198,10 @@ pub struct Npc {
     vel: (f32, f32),
     /// Back to standing once a hit reaction (40) has played.
     recover_at: Option<u64>,
+    /// Fighting profile (index into [`Actions::swords`]).
+    pub sword: Option<usize>,
+    acts: VecDeque<NpcAct>,
+    running: Option<NpcRun>,
 }
 
 impl Npc {
@@ -158,6 +219,8 @@ enum Effect {
     Lift(usize),
     Drop,
     Tie(usize),
+    /// Sword strike (target, slot).
+    Sword(usize, usize),
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -192,6 +255,14 @@ pub struct Hero {
     pub stats: Option<PcStats>,
     pub ammo: [u16; 3],
     pub carrying: Option<usize>,
+    pub health: i32,
+    pub max_health: u16,
+    pub ko: i32,
+    /// Standing, knocked out, or dead (same rules as NPCs).
+    pub state: Option<NpcState>,
+    pub sword: Option<usize>,
+    recover_at: Option<u64>,
+    next_strike: usize,
     steps: VecDeque<Step>,
     running: Option<Running>,
     approaching: Option<Approaching>,
@@ -204,6 +275,10 @@ impl Hero {
     }
     pub fn busy(&self) -> bool {
         !self.steps.is_empty() || self.running.is_some()
+    }
+    /// Knocked out or dead.
+    pub fn down(&self) -> bool {
+        self.state.is_some_and(|s| s != NpcState::Active)
     }
     pub fn arrows(&self) -> u16 {
         self.stats.as_ref().and_then(|s| s.slots.iter().position(|&x| x == ITEM_BOW)).map_or(0, |i| self.ammo[i])
@@ -234,6 +309,10 @@ pub struct Actions {
     arrow_sprites: Vec<usize>,
     /// Clock of the last `step_actions`.
     pub now: u64,
+    /// Fighting profiles, `profile.cpf` section 1.
+    pub swords: Vec<sword::SwordProfile>,
+    pub stimuli: Stimuli,
+    rng: u32,
 }
 
 /// Tick (since the start of `g`) of its key frame, as `FUN_005b7720` triggers it: frame `unk`, tick 0;
@@ -279,7 +358,14 @@ impl Actions {
     fn push(&mut self, e: ActionEvent) {
         self.events.push(e);
     }
+    /// `rand() % 99 + 1` (an LCG stands in for the CRT rand).
+    fn roll99(&mut self) -> u16 {
+        self.rng = self.rng.wrapping_mul(214_013).wrapping_add(2_531_011);
+        ((self.rng >> 16) & 0x7fff) as u16 % 99 + 1
+    }
+
     fn noise(&mut self, pos: (f32, f32), kind: NoiseKind, source: usize) {
+        self.stimuli.noises.push((pos, kind.radius(), source));
         let tick = self.now;
         self.push(ActionEvent::Noise { tick, pos, kind, radius: kind.radius(), source });
     }
@@ -295,13 +381,25 @@ pub fn attach(scene: &mut Scene, gd: &GameData) {
             scene.warnings.push(format!("action stats not read: {e:#}"));
             Stats::default()
         });
-    let mut a = Actions::default();
+    let mut a = Actions { swords: stats.swords.clone(), rng: 1, ..Actions::default() };
+    let nswords = a.swords.len();
+    let sword_idx = |x: Option<u32>| x.map(|x| x as usize).filter(|&x| x < nswords);
     for (i, s) in scene.sprites.iter().enumerate() {
         match s.kind {
             SpriteKind::Hero if s.motion.is_some() => {
                 let st = stats.pc(hero_stem(s)).cloned();
                 let ammo = st.as_ref().map_or([0; 3], |p| p.ammo);
-                a.heroes.insert(i, Hero { stats: st, ammo, ..Hero::default() });
+                let sword = sword_idx(st.as_ref().map(|p| p.sword));
+                let hero = Hero {
+                    stats: st,
+                    ammo,
+                    health: HERO_HEALTH as i32,
+                    max_health: HERO_HEALTH,
+                    state: Some(NpcState::Active),
+                    sword,
+                    ..Hero::default()
+                };
+                a.heroes.insert(i, hero);
             }
             SpriteKind::Actor => {
                 let actor = scene
@@ -312,10 +410,13 @@ pub fn attach(scene: &mut Scene, gd: &GameData) {
                     Some(x) if x.kind == ActorKind::Soldier => {
                         x.rhs.as_deref().and_then(|r| stats.soldier(r)).unwrap_or(DEFAULT_HEALTH)
                     }
-                    Some(x) if x.kind == ActorKind::Pc => {
-                        x.rhs.as_deref().and_then(|r| stats.pc(r)).map_or(DEFAULT_HEALTH, |p| p.health)
-                    }
+                    Some(x) if x.kind == ActorKind::Pc => HERO_HEALTH,
                     _ => DEFAULT_HEALTH,
+                };
+                let sword = match actor {
+                    Some(x) if x.kind == ActorKind::Soldier => sword_idx(x.rhs.as_deref().and_then(|r| stats.soldier_sword(r))),
+                    Some(x) if x.kind == ActorKind::Pc => sword_idx(x.rhs.as_deref().and_then(|r| stats.pc(r)).map(|p| p.sword)),
+                    _ => None,
                 };
                 let npc = Npc {
                     health: health as i32,
@@ -328,6 +429,9 @@ pub fn attach(scene: &mut Scene, gd: &GameData) {
                     last: None,
                     vel: (0.0, 0.0),
                     recover_at: None,
+                    sword,
+                    acts: VecDeque::new(),
+                    running: None,
                 };
                 a.npcs.insert(i, npc);
             }
@@ -410,6 +514,9 @@ impl Scene {
     /// Whether hero `h` could carry out `order` on `target` now (ignores distance).
     pub fn can_order(&self, h: usize, order: Order, target: usize) -> Result<(), &'static str> {
         let hero = self.actions.heroes.get(&h).ok_or("not a hero")?;
+        if hero.down() {
+            return Err("hero is down");
+        }
         let n = self.actions.npcs.get(&target).ok_or("not a character")?;
         if n.carried_by.is_some() {
             return Err("being carried");
@@ -466,7 +573,44 @@ impl Scene {
                 }
                 tt.has(ids::BODY_CARRIED).then_some(()).ok_or("cannot be carried")
             }
+            Order::Sword => {
+                if n.down() {
+                    return Err("already down");
+                }
+                if hero.carrying.is_some() {
+                    return Err("carrying a body");
+                }
+                if self.hero_strikes(h).is_empty() {
+                    return Err("no sword");
+                }
+                Ok(())
+            }
         }
+    }
+
+    /// Strike slots hero / NPC `i` can deliver: an animation for it and some damage or KO points.
+    pub fn usable_strikes(&self, i: usize) -> Vec<usize> {
+        let Some(p) = self.sword_of(i) else { return Vec::new() };
+        let t = AnimTable::new(self.sprites[i].object());
+        (0..9)
+            .filter(|&k| {
+                let st = &p.strikes[k];
+                (st.damage > 0 || st.ko > 0) && st.reach_max > 0 && sword::anim_of_strike(k).is_some_and(|a| t.has(a))
+            })
+            .collect()
+    }
+
+    fn hero_strikes(&self, h: usize) -> Vec<usize> {
+        self.usable_strikes(h)
+    }
+
+    /// Fighting profile of hero or NPC sprite `i`.
+    pub fn sword_of(&self, i: usize) -> Option<&sword::SwordProfile> {
+        let k = match self.actions.heroes.get(&i) {
+            Some(h) => h.sword,
+            None => self.actions.npcs.get(&i).and_then(|n| n.sword),
+        }?;
+        self.actions.swords.get(k)
     }
 
     /// Queue `order` on `target` for hero `h` (walks there first). Replaces what `h` was doing.
@@ -508,6 +652,18 @@ impl Scene {
                 steps.push_back(Step::Approach { target, reach: BODY_REACH });
                 steps.push_back(Step::Play { anim: ids::TAKE_BODY, face: Some(target), effect: Effect::Lift(target) });
             }
+            Order::Sword => {
+                // The player's strike choice is not decoded: cycle through the usable strikes **[inf]**.
+                let usable = self.hero_strikes(h);
+                let hero = self.actions.heroes.get_mut(&h).unwrap();
+                let slot = usable[hero.next_strike % usable.len()];
+                hero.next_strike += 1;
+                let reach = self.sword_of(h).map_or(PUNCH_REACH, |p| p.reach(slot).1 * 0.8);
+                stand(&mut steps);
+                steps.push_back(Step::Approach { target, reach });
+                let anim = sword::anim_of_strike(slot).unwrap();
+                steps.push_back(Step::Play { anim, face: Some(target), effect: Effect::Sword(target, slot) });
+            }
         }
         self.start_steps(h, steps);
         Ok(())
@@ -517,7 +673,10 @@ impl Scene {
     /// (`tie` = tie up a knocked-out one instead) **[inf: mapping of the original cursor modes]**.
     pub fn order_context(&mut self, h: usize, target: usize, tie: bool) -> Result<Order, &'static str> {
         let down = self.actions.npcs.get(&target).ok_or("not a character")?.down();
+        // An alerted soldier is fought with the sword, an unaware one knocked out **[inf]**.
+        let alerted = self.ai.npc_of(target).is_some_and(|k| self.ai.npcs[k].main >= crate::ai::main_state::SEEKING);
         let order = match (down, tie) {
+            (false, _) if alerted && self.can_order(h, Order::Sword, target).is_ok() => Order::Sword,
             (false, _) => Order::Punch,
             (true, true) => Order::Tie,
             (true, false) => Order::Carry,
@@ -606,7 +765,11 @@ impl Scene {
             return Some(NpcState::Dead);
         }
         self.freeze(target);
+        self.actions.stimuli.hits.push((target, source));
         let n = self.actions.npcs.get_mut(&target)?;
+        // A blow interrupts what the NPC was doing.
+        n.acts.clear();
+        n.running = None;
         let was_down = n.down();
         n.health -= hit.health as i32;
         n.ko += hit.ko as i32;
@@ -644,11 +807,240 @@ impl Scene {
         Some(state)
     }
 
+    /// Damage hero or NPC sprite `target`.
+    pub fn on_hit(&mut self, target: usize, source: Option<usize>, hit: Hit) -> Option<NpcState> {
+        if self.actions.heroes.contains_key(&target) { self.on_hero_hit(target, source, hit) } else { self.on_npc_hit(target, source, hit) }
+    }
+
+    /// Damage player character `h` (soldier strikes, arrows): same health / KO rules as NPCs; the hero
+    /// drops what he was doing. Knocked out for [`KO_TICKS`], dead at 0 health.
+    pub fn on_hero_hit(&mut self, h: usize, source: Option<usize>, hit: Hit) -> Option<NpcState> {
+        let now = self.actions.now;
+        let hero = self.actions.heroes.get(&h)?;
+        if hero.state == Some(NpcState::Dead) {
+            return Some(NpcState::Dead);
+        }
+        if hero.busy() {
+            self.cancel(h);
+        }
+        self.order_stop(&[h]);
+        self.actions.stimuli.hits.push((h, source));
+        let hero = self.actions.heroes.get_mut(&h)?;
+        let was_down = hero.down();
+        hero.health -= hit.health as i32;
+        hero.ko += hit.ko as i32;
+        let mut events = vec![ActionEvent::Hit { tick: now, target: h, source, hit }];
+        let mut play = None;
+        if hero.health <= 0 {
+            hero.state = Some(NpcState::Dead);
+            hero.recover_at = None;
+            events.push(ActionEvent::Died { tick: now, target: h });
+            play = (!was_down).then_some(ids::HIT_DEAD);
+        } else if hit.ko > 0 && (was_down || hero.ko >= hero.health) {
+            let until = now + KO_TICKS;
+            hero.state = Some(NpcState::KnockedOut { until });
+            hero.recover_at = None;
+            events.push(ActionEvent::KnockedOut { tick: now, target: h, until });
+            play = (!was_down).then_some(ids::FALL_KO);
+        } else if !was_down && (hit.health > 0 || hit.ko > 0) {
+            play = Some(ids::HIT);
+        }
+        let state = self.actions.heroes[&h].state;
+        if let Some(anim) = play {
+            let dir = sprite_dir(&self.sprites[h]);
+            let len = self.play(h, anim, dir, true);
+            if anim == ids::HIT {
+                self.actions.heroes.get_mut(&h).unwrap().recover_at = Some(now + len.max(1));
+            }
+        }
+        self.actions.events.extend(events);
+        state
+    }
+
+    /// True if hero `h` is knocked out or dead.
+    pub fn hero_down(&self, h: usize) -> bool {
+        self.actions.heroes.get(&h).is_some_and(|x| x.down())
+    }
+
+    /// Hero or NPC sprite `i` lies on the ground (knocked out, dead or tied).
+    pub fn is_down(&self, i: usize) -> bool {
+        self.hero_down(i) || self.actions.npcs.get(&i).is_some_and(|n| n.down())
+    }
+
+    fn crouched_any(&self, i: usize) -> bool {
+        self.sprites[i].motion.as_deref().is_some_and(|m| m.crouched)
+    }
+
+    fn dir_of(&self, i: usize) -> u8 {
+        match self.actions.npcs.get(&i) {
+            Some(n) if self.sprites[i].motion.is_none() => n.dir,
+            _ => sprite_dir(&self.sprites[i]),
+        }
+    }
+
+    /// Key frame of a sword strike by `a` (hero or NPC) on `t`, resolved by [`sword::resolve`].
+    fn strike(&mut self, a: usize, t: usize, slot: usize) {
+        let now = self.actions.now;
+        let Some(ap) = self.sword_of(a).cloned() else { return };
+        if self.is_down(t) || self.sprites[t].hidden {
+            return;
+        }
+        let (pa, pt) = (self.feet_of(a), self.feet_of(t));
+        if ground_dist(pa, pt) > ap.reach(slot).1 + STRIKE_SLACK {
+            return; // swung at the air
+        }
+        let ctx = sword::StrikeCtx {
+            slot,
+            attack_dir: dir_from_vector(pa.0 - pt.0, pa.1 - pt.1),
+            victim_dir: self.dir_of(t),
+            from_above: false,
+            victim_crouched: self.crouched_any(t),
+            pc_skill: self.actions.heroes.contains_key(&a).then_some(0),
+        };
+        let vp = self.sword_of(t).cloned();
+        let o = sword::resolve(&ap, vp.as_ref(), ctx, || self.actions.roll99());
+        self.actions.push(ActionEvent::Strike { tick: now, by: a, target: t, slot, health: o.health, ko: o.ko, parried: o.parried });
+        self.actions.noise(pt, NoiseKind::Sword, a);
+        if o.health > 0 || o.ko > 0 {
+            self.on_hit(t, Some(a), Hit { health: o.health, ko: o.ko });
+        } else {
+            self.actions.stimuli.hits.push((t, Some(a)));
+        }
+    }
+
+    // ------------------------------------------------------------------ NPC actions (for the AI)
+
+    /// Action (animation id) NPC `i` is playing for the AI, if any.
+    pub fn npc_action(&self, i: usize) -> Option<u16> {
+        self.actions.npcs.get(&i).and_then(|n| n.running).map(|r| r.anim)
+    }
+
+    /// NPC `i` is playing or has queued an action, or is in a hit reaction / down.
+    pub fn npc_busy(&self, i: usize) -> bool {
+        self.actions.npcs.get(&i).is_some_and(|n| n.running.is_some() || !n.acts.is_empty() || n.recover_at.is_some() || n.down())
+    }
+
+    fn npc_queue(&mut self, i: usize, acts: &[NpcAct]) -> bool {
+        let t = AnimTable::new(self.sprites[i].object());
+        if acts.iter().any(|a| !t.has(a.anim)) || self.npc_busy(i) {
+            return false;
+        }
+        let Some(n) = self.actions.npcs.get_mut(&i) else { return false };
+        n.acts.extend(acts.iter().copied());
+        self.advance_npc(i);
+        true
+    }
+
+    /// NPC `i` swings strike `slot` (anims 67..75) at `target`. False if it cannot now.
+    pub fn npc_strike(&mut self, i: usize, target: usize, slot: usize) -> bool {
+        let Some(anim) = sword::anim_of_strike(slot) else { return false };
+        self.npc_queue(i, &[NpcAct { anim, face: Some(target), effect: NpcEffect::Strike { target, slot } }])
+    }
+
+    /// NPC `i` draws (85), shoots (93, arrow at the key frame) and lowers (86) its bow or crossbow.
+    pub fn npc_shoot(&mut self, i: usize, target: usize) -> bool {
+        let face = Some(target);
+        self.npc_queue(
+            i,
+            &[
+                NpcAct { anim: ids::BOW_DRAW, face, effect: NpcEffect::None },
+                NpcAct { anim: ids::BOW_SHOOT, face, effect: NpcEffect::Arrow { target } },
+                NpcAct { anim: ids::BOW_PUT_AWAY, face, effect: NpcEffect::None },
+            ],
+        )
+    }
+
+    /// NPC `i` kneels by `body` (158 → 159 → 160); `wake` = shake a knocked-out body awake at 159.
+    pub fn npc_kneel(&mut self, i: usize, body: usize, wake: bool) -> bool {
+        let face = Some(body);
+        let effect = if wake { NpcEffect::Wake { target: body } } else { NpcEffect::None };
+        self.npc_queue(
+            i,
+            &[
+                NpcAct { anim: ids::KNEEL_DOWN, face, effect: NpcEffect::None },
+                NpcAct { anim: ids::KNEELING, face, effect },
+                NpcAct { anim: ids::KNEEL_UP, face, effect: NpcEffect::None },
+            ],
+        )
+    }
+
+    /// Start or finish NPC `i`'s queued actions.
+    fn advance_npc(&mut self, i: usize) {
+        let now = self.actions.now;
+        for _ in 0..4 {
+            let Some(n) = self.actions.npcs.get(&i) else { return };
+            if n.down() {
+                return;
+            }
+            if let Some(mut r) = n.running {
+                let t = now.saturating_sub(r.start);
+                // Never on the start tick: the AI queues actions while `Scene::ai` is taken out.
+                if !r.fired && t > 0 && r.key.is_none_or(|k| t >= k) && (r.key.is_some() || t >= r.len) {
+                    r.fired = true;
+                    self.actions.npcs.get_mut(&i).unwrap().running = Some(r);
+                    self.npc_fire(i, r.effect);
+                    if self.actions.npcs.get(&i).is_none_or(|n| n.running.is_none()) {
+                        return; // interrupted by the effect
+                    }
+                }
+                if t < r.len {
+                    return;
+                }
+                let n = self.actions.npcs.get_mut(&i).unwrap();
+                n.running = None;
+                if n.acts.is_empty() {
+                    let dir = n.dir;
+                    self.play(i, anim::ids::STAND, dir, false);
+                    return;
+                }
+                continue;
+            }
+            let Some(act) = self.actions.npcs.get_mut(&i).unwrap().acts.pop_front() else { return };
+            let dir = match act.face {
+                Some(t) => {
+                    let (a, b) = (self.feet_of(i), self.feet_of(t));
+                    if (a.0 - b.0).abs() + (a.1 - b.1).abs() < 1.0 { self.dir_of(i) } else { dir_from_vector(b.0 - a.0, b.1 - a.1) }
+                }
+                None => self.dir_of(i),
+            };
+            if let Some(m) = self.sprites[i].motion.as_deref_mut() {
+                m.path.clear();
+                m.next = 0;
+            }
+            let len = self.play(i, act.anim, dir, true);
+            let s = &self.sprites[i];
+            let key = key_tick(&s.object().groups[s.group]);
+            self.actions.npcs.get_mut(&i).unwrap().running = Some(NpcRun { anim: act.anim, start: now, key, len, effect: act.effect, fired: false });
+            if len > 0 {
+                return;
+            }
+        }
+    }
+
+    fn npc_fire(&mut self, i: usize, effect: NpcEffect) {
+        let now = self.actions.now;
+        match effect {
+            NpcEffect::None => {}
+            NpcEffect::Strike { target, slot } => self.strike(i, target, slot),
+            NpcEffect::Arrow { target } => self.launch_arrow(i, target),
+            NpcEffect::Wake { target } => {
+                if let Some(n) = self.actions.npcs.get_mut(&target)
+                    && let NpcState::KnockedOut { .. } = n.state
+                    && !n.tied
+                    && n.carried_by.is_none()
+                {
+                    n.state = NpcState::KnockedOut { until: now };
+                    self.actions.push(ActionEvent::Awakened { tick: now, target, by: i });
+                }
+            }
+        }
+    }
+
     /// Stop a patrolling NPC where it is now (it is then placed by `pos`/`origin`).
     fn freeze(&mut self, i: usize) {
         let now = self.actions.now;
         // The AI leaves a locked NPC alone (unlocked again when it is back on its feet).
-        self.ai.set_locked(i, true);
+        self.ai.set_lock(i, crate::ai::LockOwner::Combat, true);
         let s = &mut self.sprites[i];
         if let Some(m) = s.motion.as_deref_mut() {
             m.path.clear();
@@ -800,7 +1192,7 @@ impl Scene {
                         self.cancel(h);
                         return;
                     }
-                    if let Effect::Punch(t) | Effect::Shoot(t) | Effect::Tie(t) | Effect::Lift(t) = effect
+                    if let Effect::Punch(t) | Effect::Shoot(t) | Effect::Tie(t) | Effect::Lift(t) | Effect::Sword(t, _) = effect
                         && self.can_still(h, effect, t).is_err()
                     {
                         self.cancel(h);
@@ -832,6 +1224,7 @@ impl Scene {
     fn can_still(&self, h: usize, effect: Effect, t: usize) -> Result<(), &'static str> {
         match effect {
             Effect::Punch(_) => self.can_order(h, Order::Punch, t),
+            Effect::Sword(..) => self.can_order(h, Order::Sword, t),
             Effect::Shoot(_) => self.can_order(h, Order::Shoot, t),
             Effect::Tie(_) => Ok(()),
             Effect::Lift(_) => self.can_order(h, Order::Carry, t),
@@ -895,6 +1288,7 @@ impl Scene {
                 }
             }
             Effect::Shoot(t) => self.shoot(h, t),
+            Effect::Sword(t, slot) => self.strike(h, t, slot),
             Effect::Lift(t) => {
                 if let Some(n) = self.actions.npcs.get_mut(&t) {
                     n.carried_by = Some(h);
@@ -946,13 +1340,18 @@ impl Scene {
     }
 
     fn shoot(&mut self, h: usize, t: usize) {
-        let now = self.actions.now;
         let Some(hero) = self.actions.heroes.get_mut(&h) else { return };
         let Some(slot) = hero.stats.as_ref().and_then(|s| s.slots.iter().position(|&x| x == ITEM_BOW)) else { return };
         if hero.ammo[slot] == 0 {
             return;
         }
         hero.ammo[slot] -= 1;
+        self.launch_arrow(h, t);
+    }
+
+    /// An arrow from `h` (hero or NPC) at `t`, leading a moving NPC target.
+    fn launch_arrow(&mut self, h: usize, t: usize) {
+        let now = self.actions.now;
         let from = self.feet_of(h);
         // Lead the target: where a patrolling target will be when the arrow arrives.
         let at = self.feet_of(t);
@@ -1028,9 +1427,45 @@ impl Scene {
         s.hidden = false;
     }
 
+    /// Hit reactions end, knocked-out heroes get up; a downed hero cannot be walked away.
+    fn hero_timers(&mut self, h: usize, tick: u64) {
+        let Some(hero) = self.actions.heroes.get(&h) else { return };
+        if let Some(at) = hero.recover_at
+            && tick >= at
+        {
+            self.actions.heroes.get_mut(&h).unwrap().recover_at = None;
+            self.hero_idle(h);
+            return;
+        }
+        match hero.state {
+            Some(NpcState::KnockedOut { until }) if tick >= until => {
+                let hero = self.actions.heroes.get_mut(&h).unwrap();
+                hero.state = Some(NpcState::Active);
+                hero.ko = 0;
+                let dir = sprite_dir(&self.sprites[h]);
+                let len = self.play(h, ids::GET_UP, dir, true);
+                self.actions.heroes.get_mut(&h).unwrap().recover_at = Some(tick + len.max(1));
+                self.actions.push(ActionEvent::WokeUp { tick, target: h });
+            }
+            Some(NpcState::KnockedOut { .. }) | Some(NpcState::Dead) if self.sprites[h].motion.as_deref().is_some_and(|m| m.is_moving()) => {
+                let anim = self.sprites[h].anim;
+                let start = self.sprites[h].anim_start;
+                self.order_stop(&[h]);
+                let dir = sprite_dir(&self.sprites[h]);
+                self.play(h, anim, dir, true);
+                self.sprites[h].anim_start = start;
+                if let Some(m) = self.sprites[h].motion.as_deref_mut() {
+                    m.anim_start = start;
+                }
+            }
+            _ => {}
+        }
+    }
+
     /// Advance actions, arrows, carried bodies and NPC timers; called at the end of `Scene::step`.
     pub fn step_actions(&mut self, tick: u64) {
         self.actions.now = tick;
+        self.actions.stimuli = Stimuli::default();
         let mut npcs: Vec<usize> = self.actions.npcs.keys().copied().collect();
         npcs.sort_unstable();
         for &i in &npcs {
@@ -1042,7 +1477,15 @@ impl Scene {
         let mut heroes: Vec<usize> = self.actions.heroes.keys().copied().collect();
         heroes.sort_unstable();
         for &h in &heroes {
-            self.advance_hero(h);
+            self.hero_timers(h, tick);
+            if !self.hero_down(h) {
+                self.advance_hero(h);
+            }
+        }
+        for &i in &npcs {
+            if self.actions.npcs[&i].running.is_some() || !self.actions.npcs[&i].acts.is_empty() {
+                self.advance_npc(i);
+            }
         }
         // Carried bodies ride on their carrier: 118 (lifted) then 119 (carried).
         for &h in &heroes {
@@ -1085,8 +1528,9 @@ impl Scene {
             let s = &self.sprites[p.target];
             let hit = !s.hidden && ground_dist(self.feet_of(p.target), aim) <= ARROW_HIT_RADIUS;
             self.actions.push(ActionEvent::ArrowLanded { tick, pos: aim, hit: hit.then_some(p.target) });
+            let hit = hit && !self.is_down(p.target);
             if hit {
-                self.on_npc_hit(p.target, Some(p.shooter), Hit { health: ARROW_DAMAGE, ko: 0 });
+                self.on_hit(p.target, Some(p.shooter), Hit { health: ARROW_DAMAGE, ko: 0 });
                 if let Some(s) = self.sprites.get_mut(p.sprite) {
                     s.hidden = true;
                 }
@@ -1109,7 +1553,7 @@ impl Scene {
                 self.actions.npcs.get_mut(&i).unwrap().recover_at = None;
                 self.play(i, anim::ids::STAND, dir, false);
                 if !self.actions.npcs[&i].down() {
-                    self.ai.set_locked(i, false);
+                    self.ai.set_lock(i, crate::ai::LockOwner::Combat, false);
                 }
                 continue;
             }

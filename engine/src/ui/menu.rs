@@ -379,7 +379,11 @@ impl Menu {
                 self.open(MenuScreen::MissionSelect);
                 None
             }
-            BtnAction::QuickPlay | BtnAction::StartSelectedMission => {
+            BtnAction::QuickPlay => {
+                play_sfx(&mut audio, SFX_CONFIRM);
+                Some(UiAction::PlayCampaign)
+            }
+            BtnAction::StartSelectedMission => {
                 play_sfx(&mut audio, SFX_CONFIRM);
                 self.missions
                     .get(self.selected_mission)

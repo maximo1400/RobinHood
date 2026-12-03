@@ -38,3 +38,11 @@ pub const BODY_CARRIED: u16 = 119;
 pub const BODY_DROPPED: u16 = 178;
 /// Punch / knock out (case 0x2e of `FUN_00475bd0`).
 pub const PUNCH: u16 = 123;
+/// Kneel down (soldiers; a guard bending over a body) **[vis]**.
+pub const KNEEL_DOWN: u16 = 158;
+/// Kneeling loop **[data+vis]**.
+pub const KNEELING: u16 = 159;
+/// Stand up from kneeling **[vis]**.
+pub const KNEEL_UP: u16 = 160;
+/// Sword strikes 67..75 (`FUN_004820e0` maps them to strike slots 0, 1, 4, 3, 8, 7, 6, 5, 2).
+pub const SWORD_STRIKE_FIRST: u16 = 67;

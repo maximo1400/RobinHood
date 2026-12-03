@@ -10,6 +10,7 @@
 //! States follow the game's `(main, substate)` pairs (`FUN_0041c130` names): main 1 DEFAULT,
 //! 2 WONDERING, 3 SEEKING, 4 ATTACKING; substates in [`sub`].
 
+pub mod names;
 pub mod overlay;
 pub mod perception;
 pub mod rail;
@@ -45,8 +46,25 @@ pub mod sub {
     pub const RUNNING_TO_ENEMY: u8 = 0x9b;
     pub const SWORDFIGHT: u8 = 0xa0;
     pub const SEEKING_HEARDSTEPS_PRE_REACTIONTIME: u8 = 0xf8;
+    pub const LOOKING_FOR_CHARLY: u8 = 0x13;
+    pub const LOOKING_SIDEWARDS_FOR_CHARLY: u8 = 0x14;
+    pub const DETECTED_CHARLY: u8 = 0x15;
+    pub const CIVILIAN_ENEMY_REACTIONTIME: u8 = 0x3c;
+    pub const CIVILIAN_BODY_REACTIONTIME: u8 = 0x3d;
+    pub const BODY_REACTIONTIME: u8 = 0x6d;
+    pub const SEEKING_BODY: u8 = 0x6e;
+    pub const LOOKING_DEAD_BODY: u8 = 0x71;
+    pub const AWAKENING_SLEEPER: u8 = 0x72;
+    pub const GOT_HIT: u8 = 0xa9;
+    pub const BOW_SHOOTING: u8 = 0xb0;
+    pub const BOW_LOADING: u8 = 0xb1;
+    pub const BOW_AIMING: u8 = 0xb2;
+    pub const ARCHER_RETIRE: u8 = 0xb5;
+    pub const MENACING_PC_IN_COMA: u8 = 0xd9;
+    pub const FLEEING_PANIC: u8 = 0xe0;
+    pub const RUN_TO_ALERT_SOLDIERS: u8 = 0xe5;
 
-    /// Short name for the overlay.
+    /// Short name for the overlay (full names: [`super::names::substate`]).
     pub fn name(s: u8) -> &'static str {
         match s {
             GOTOROUTE => "GOTOROUTE",
@@ -67,7 +85,7 @@ pub mod sub {
             RUNNING_TO_ENEMY => "RUNNING-TO-ENEMY",
             SWORDFIGHT => "SWORDFIGHT",
             SEEKING_HEARDSTEPS_PRE_REACTIONTIME => "HEARDSTEPS",
-            _ => "?",
+            _ => super::names::substate(s).map_or("?", |n| n.trim_start_matches("SUBSTATE-")),
         }
     }
 }
@@ -78,6 +96,10 @@ pub mod main_state {
     pub const WONDERING: u8 = 2;
     pub const SEEKING: u8 = 3;
     pub const ATTACKING: u8 = 4;
+    /// `SUBSTATE-MENACING-*` (0xd9) **[inf: number from the order of the name table]**.
+    pub const MENACING: u8 = 5;
+    /// `SUBSTATE-FLEEING-*` (0xdc..0xe9) **[inf: number]**.
+    pub const FLEEING: u8 = 6;
 }
 use main_state::*;
 
@@ -94,8 +116,14 @@ pub const TRACK_RANGE: f32 = 1.4;
 pub const LOOK_SIDE: f32 = 0.785;
 /// Radius of a call for help **[inf: `FUN_00439cb0(pos, 100)` call seen; the radius used here is 300]**.
 pub const CALL_RADIUS: f32 = 300.0;
-/// Distance at which a chasing guard has reached the hero **[inf]** (combat starts there).
+/// Distance at which a chasing guard has reached the hero when it has no sword strikes **[inf]**; with a
+/// fighting profile it is 0.9 × the longest strike reach.
 pub const CONTACT: f32 = 40.0;
+/// Shooting distances of bow / crossbow soldiers **[inf]**.
+pub const RANGED_MIN: f32 = 70.0;
+pub const RANGED_MAX: f32 = 400.0;
+/// Ticks between two shots of an NPC archer (load + aim) **[inf]**.
+pub const RELOAD_TICKS: u64 = 40;
 
 /// What the AI reports to the rest of the engine; cleared at the start of every [`Ai::step`].
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -156,9 +184,34 @@ pub struct Npc {
     pub heard: bool,
     pub goal: Option<Vec2>,
     pub next_repath: u64,
+    /// Some owner holds the AI off this NPC (`locks != 0`); kept in sync by [`Ai::set_lock`].
     pub locked: bool,
+    /// Lock owners as [`LockOwner`] bits: a script lock and a combat lock (hit reaction, knocked out)
+    /// are independent, so one releasing never frees the other's hold.
+    pub locks: u8,
     pub fails: u32,
     pub contact: bool,
+    /// Bow or crossbow soldier (`Archer*` / `Crossbowman*` profiles; `SUBSTATE-ATTACKING-BOW-*`).
+    pub ranged: bool,
+    /// Body (sprite) this NPC is investigating, or the event point a civilian reports.
+    pub body: Option<usize>,
+    /// Bodies and missing comrades (sprites) this NPC already reacted to.
+    pub known: Vec<usize>,
+    /// Suspicion meter for bodies (stimulus kind 1, `EVENT-SEESBODY`).
+    pub body_meter: f32,
+    /// Next tick a strike / shot may start.
+    pub next_act: u64,
+    /// The current WONDERING-WATCHING comes from a noise: walk there afterwards.
+    pub noise: bool,
+}
+
+/// Who holds an NPC's AI lock (bit flags in [`Npc::locks`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LockOwner {
+    /// The mission script (`LockAI`, `Freeze`, scripted moves, removed/dead/tied entities).
+    Script = 1,
+    /// Hero actions: hit reactions, knocked out, carried (`crate::actions`).
+    Combat = 2,
 }
 
 /// All AI state of a scene.
@@ -289,8 +342,18 @@ impl Ai {
                     goal: None,
                     next_repath: 0,
                     locked: false,
+                    locks: 0,
                     fails: 0,
                     contact: false,
+                    ranged: a.rhs.as_deref().is_some_and(|r| {
+                        let r = r.to_ascii_lowercase();
+                        r.starts_with("archer") || r.starts_with("crossbow")
+                    }),
+                    body: None,
+                    known: Vec::new(),
+                    body_meter: 0.0,
+                    next_act: 0,
+                    noise: false,
                 });
             }
         }
@@ -333,10 +396,48 @@ impl Ai {
     }
 
     /// Scripts hold this sprite (`LockAI`, `Freeze`, scripted moves/positions, removed, dead …).
+    /// Same as [`Self::set_lock`] with [`LockOwner::Script`].
     pub fn set_locked(&mut self, sprite: usize, locked: bool) {
+        self.set_lock(sprite, LockOwner::Script, locked);
+    }
+
+    /// Take (`on`) or release `owner`'s hold on this sprite's AI. The AI stays off while any owner
+    /// holds it **[inf: the original keeps one script-lock flag; combat reactions are engine-side]**.
+    pub fn set_lock(&mut self, sprite: usize, owner: LockOwner, on: bool) {
         if let Some(&i) = self.sprite_npc.get(&sprite) {
-            self.npcs[i].locked = locked;
+            let n = &mut self.npcs[i];
+            if on {
+                n.locks |= owner as u8;
+            } else {
+                n.locks &= !(owner as u8);
+            }
+            n.locked = n.locks != 0;
         }
+    }
+
+    /// Alert level and AI state the script natives read for sprite `sprite` (`GetAlertState` #124:
+    /// 0 calm, 1 suspicious, 2 alert; `GetAIState` #126: the main state 1..6), `None` while a script
+    /// holds the NPC (its own `SetAlertState` / `SetAIState` values stand) **[inf: the mapping of main
+    /// states to the 0..2 alert scale]**.
+    pub fn script_state(&self, sprite: usize) -> Option<(i32, i32)> {
+        let n = &self.npcs[*self.sprite_npc.get(&sprite)?];
+        if !self.enabled || n.locks & LockOwner::Script as u8 != 0 {
+            return None;
+        }
+        let alert = match n.main {
+            DEFAULT if n.sub == sub::LOOKING_SHADOW || n.meter >= METER_SHADOW => 1,
+            DEFAULT => 0,
+            WONDERING => 1,
+            SEEKING if matches!(n.sub, sub::SEEKING_COMBAT_ALERT | sub::SEEKING_COMBAT_ALERT_REACTIONTIME | sub::LOOKING_DEAD_BODY | sub::AWAKENING_SLEEPER) => 2,
+            SEEKING => 1,
+            _ => 2,
+        };
+        Some((alert, n.main as i32))
+    }
+
+    /// Whether any owner holds this sprite's AI (false for sprites without AI).
+    pub fn is_locked(&self, sprite: usize) -> bool {
+        self.sprite_npc.get(&sprite).is_some_and(|&i| self.npcs[i].locked)
     }
 
     fn roll(&mut self) -> u8 {
@@ -388,11 +489,17 @@ impl Ai {
         if !self.enabled || scene.nav.is_none() {
             return;
         }
-        let heroes: Vec<usize> =
-            (0..scene.sprites.len()).filter(|&i| scene.sprites[i].kind == SpriteKind::Hero && !scene.sprites[i].hidden).collect();
+        let heroes: Vec<usize> = (0..scene.sprites.len())
+            .filter(|&i| scene.sprites[i].kind == SpriteKind::Hero && !scene.sprites[i].hidden && !scene.hero_down(i))
+            .collect();
+        self.stimuli(scene, tick);
         for i in 0..self.npcs.len() {
             let si = self.npcs[i].sprite;
             if scene.sprites[si].hidden {
+                continue;
+            }
+            // A combat hold (hit reaction, knocked out) keeps the NPC's state: it fights on afterwards.
+            if self.npcs[i].locks == LockOwner::Combat as u8 || scene.npc_disabled(si) {
                 continue;
             }
             if self.npcs[i].locked {
@@ -407,6 +514,13 @@ impl Ai {
             }
             if self.perception && self.npcs[i].role != Role::Friendly {
                 self.perceive(scene, i, &heroes, tick);
+                if self.npcs[i].role != Role::Friendly {
+                    self.perceive_bodies(scene, i, tick);
+                    self.check_squad(scene, i, tick);
+                }
+            }
+            if scene.npc_busy(si) {
+                continue; // striking, shooting, kneeling: the action runs its course
             }
             self.behave(scene, i, tick);
         }
@@ -546,6 +660,132 @@ impl Ai {
         }
     }
 
+
+    /// Hits and action noises of the last tick (`Scene::actions.stimuli`).
+    fn stimuli(&mut self, scene: &mut Scene, tick: u64) {
+        if !self.perception {
+            return;
+        }
+        let st = scene.actions.stimuli.clone();
+        for (victim, source) in st.hits {
+            // A soldier struck by a hero fights back at once (`EVENT-GOTHIT`).
+            let (Some(i), Some(src)) = (self.npc_of(victim), source) else { continue };
+            if self.npcs[i].role == Role::Guard && scene.actions.heroes.contains_key(&src) && self.npcs[i].main != ATTACKING {
+                self.on_view(scene, i, src, tick);
+            }
+        }
+        for (pos, radius, src) in st.noises {
+            for i in 0..self.npcs.len() {
+                let n = &self.npcs[i];
+                if n.locked || n.role == Role::Friendly || n.sprite == src || scene.npc_disabled(n.sprite) {
+                    continue;
+                }
+                let me = self.point3(scene, n.sprite);
+                if perception::hear(me, [pos.0, pos.1, me[2]], radius, 0.0) <= 0.0 {
+                    continue;
+                }
+                match (n.role, n.main) {
+                    // `FUN_00433830`: noise types 1/2/9 in DEFAULT → (2, 0x1d), look, 50 ticks.
+                    (Role::Guard, DEFAULT) | (Role::Guard, WONDERING) => {
+                        self.halt(scene, i);
+                        self.face_point(scene, i, pos);
+                        let n = &mut self.npcs[i];
+                        (n.last_seen, n.noise) = (pos, true);
+                        self.set(i, WONDERING, sub::WONDERING_WATCHING, tick + 50);
+                    }
+                    (Role::Civilian, m) if m < FLEEING && radius >= 150.0 => self.civilian_alarm(scene, i, pos, false, tick),
+                    _ => {}
+                }
+            }
+        }
+    }
+
+    /// Bodies (knocked out, dead, tied) in sight fill meter kind 1 (`EVENT-SEESBODY`, `FUN_00487d00`).
+    /// Value per check: 100 × visibility score **[inf]**; the trigger level is the common 1000.
+    fn perceive_bodies(&mut self, scene: &mut Scene, i: usize, tick: u64) {
+        if !(tick + i as u64).is_multiple_of(2) || self.npcs[i].main >= ATTACKING || self.npcs[i].body.is_some() {
+            return;
+        }
+        let me_sprite = self.npcs[i].sprite;
+        let mut best: Option<(f32, usize)> = None;
+        for (&b, bn) in &scene.actions.npcs {
+            if b == me_sprite || !bn.down() || bn.carried_by.is_some() || scene.sprites[b].hidden || self.npcs[i].known.contains(&b) {
+                continue;
+            }
+            let score = self.visibility(scene, i, b);
+            if score > 0.0 && best.is_none_or(|x| score > x.0) {
+                best = Some((score, b));
+            }
+        }
+        // Civilians also panic at a sword fight in view.
+        if best.is_none() && self.npcs[i].role == Role::Civilian && self.npcs[i].main < FLEEING {
+            for j in 0..self.npcs.len() {
+                let o = &self.npcs[j];
+                if o.role == Role::Guard && o.sub == sub::SWORDFIGHT && self.visibility(scene, i, o.sprite) > 0.0 {
+                    let at = self.pos(scene, j);
+                    self.civilian_alarm(scene, i, at, false, tick);
+                    return;
+                }
+            }
+        }
+        let Some((score, b)) = best else { return };
+        self.npcs[i].body_meter += 100.0 * score;
+        if self.npcs[i].body_meter < METER_VIEW {
+            return;
+        }
+        let n = &mut self.npcs[i];
+        n.body_meter = 0.0;
+        n.known.push(b);
+        n.body = Some(b);
+        let bp = scene.feet_of(b);
+        self.halt(scene, i);
+        self.face_point(scene, i, bp);
+        if self.npcs[i].role == Role::Civilian {
+            self.civilian_alarm(scene, i, bp, true, tick);
+        } else {
+            self.npcs[i].last_seen = bp;
+            self.set(i, SEEKING, sub::BODY_REACTIONTIME, tick + 20);
+        }
+    }
+
+    /// A civilian saw a body, a fight or heard one: reaction time, then run to the nearest soldier to
+    /// report (`FLEEING-RUN-TO-ALERT-SOLDIERS`), or flee in panic if there is none.
+    fn civilian_alarm(&mut self, scene: &mut Scene, i: usize, at: Vec2, body: bool, tick: u64) {
+        if self.npcs[i].main >= FLEEING {
+            return;
+        }
+        self.halt(scene, i);
+        self.face_point(scene, i, at);
+        self.npcs[i].last_seen = at;
+        let s = if body { sub::CIVILIAN_BODY_REACTIONTIME } else { sub::CIVILIAN_ENEMY_REACTIONTIME };
+        self.set(i, WONDERING, s, tick + 20);
+    }
+
+    /// Squad mates gone from their post (carried off, removed) are looked for (`EVENT-MISSES-CHARLY`,
+    /// `SUBSTATE-DEFAULT-LOOKING-FOR-CHARLY`) **[inf: when the game notices; here every 25 ticks, within
+    /// 400 px of the mate's post]**.
+    fn check_squad(&mut self, scene: &mut Scene, i: usize, tick: u64) {
+        if !(tick + i as u64).is_multiple_of(25) || self.npcs[i].main != DEFAULT || self.npcs[i].role != Role::Guard {
+            return;
+        }
+        let me = self.pos(scene, i);
+        for k in 0..self.npcs[i].squad.len() {
+            let j = self.npcs[i].squad[k];
+            let sj = self.npcs[j].sprite;
+            let gone = scene.actions.npcs.get(&sj).is_some_and(|n| n.carried_by.is_some()) || (scene.sprites[sj].hidden && scene.npc_disabled(sj));
+            let home = self.npcs[j].home.0;
+            if gone && !self.npcs[i].known.contains(&sj) && dist(me, home) < 400.0 {
+                self.npcs[i].known.push(sj);
+                self.npcs[i].last_seen = home;
+                self.set(i, DEFAULT, sub::LOOKING_FOR_CHARLY, u64::MAX);
+                if !self.go(scene, i, home, false) {
+                    self.set(i, DEFAULT, sub::LOOKING_SIDEWARDS_FOR_CHARLY, tick + 50);
+                }
+                return;
+            }
+        }
+    }
+
     // ------------------------------------------------------------------ behaviour
 
     fn set(&mut self, i: usize, main: u8, s: u8, until: u64) {
@@ -576,9 +816,130 @@ impl Ai {
                     }
                 }
             }
+            sub::WONDERING_WATCHING if n.noise => {
+                if timed_out {
+                    // Go and look where the noise came from **[inf: the game's follow-up substate]**.
+                    self.npcs[i].noise = false;
+                    let at = self.npcs[i].last_seen;
+                    self.set(i, SEEKING, sub::SEEKPOINT, u64::MAX);
+                    if !self.go(scene, i, at, false) {
+                        self.search(i, tick);
+                    }
+                }
+            }
             sub::LOOKING_SHADOW | sub::CIVILIAN_ADMIRING_HERO | sub::WONDERING_WATCHING => {
                 if timed_out {
                     self.resume(scene, i);
+                }
+            }
+            sub::BODY_REACTIONTIME => {
+                if timed_out {
+                    let at = self.npcs[i].last_seen;
+                    self.set(i, SEEKING, sub::SEEKING_BODY, u64::MAX);
+                    if !self.go(scene, i, at, true) {
+                        self.at_body(scene, i, tick);
+                    }
+                }
+            }
+            sub::SEEKING_BODY => {
+                let b = self.npcs[i].body;
+                let near = b.is_some_and(|b| dist(self.pos(scene, i), scene.feet_of(b)) < 45.0);
+                if near || arrived {
+                    self.at_body(scene, i, tick);
+                }
+            }
+            sub::LOOKING_DEAD_BODY | sub::AWAKENING_SLEEPER => {
+                // Kneeling is over (the NPC action ran while `npc_busy`): raise the alarm, search.
+                let at = self.npcs[i].last_seen;
+                self.npcs[i].body = None;
+                self.call_help(scene, i, at, tick);
+                self.search(i, tick);
+            }
+            sub::LOOKING_FOR_CHARLY => {
+                if arrived {
+                    self.npcs[i].head = -LOOK_SIDE;
+                    self.set(i, DEFAULT, sub::LOOKING_SIDEWARDS_FOR_CHARLY, tick + 50);
+                }
+            }
+            sub::LOOKING_SIDEWARDS_FOR_CHARLY => {
+                if tick + 25 == n.until {
+                    self.npcs[i].head = LOOK_SIDE;
+                }
+                if timed_out {
+                    self.npcs[i].head = 0.0;
+                    self.set(i, DEFAULT, sub::DETECTED_CHARLY, tick + 10);
+                }
+            }
+            sub::DETECTED_CHARLY => {
+                if timed_out {
+                    let at = self.npcs[i].last_seen;
+                    self.call_help(scene, i, at, tick);
+                    self.search(i, tick);
+                }
+            }
+            sub::CIVILIAN_ENEMY_REACTIONTIME | sub::CIVILIAN_BODY_REACTIONTIME => {
+                if timed_out {
+                    let me = self.pos(scene, i);
+                    let guard = (0..self.npcs.len())
+                        .filter(|&j| {
+                            let o = &self.npcs[j];
+                            o.role == Role::Guard && !o.locked && o.main < ATTACKING && !scene.npc_disabled(o.sprite) && !scene.sprites[o.sprite].hidden
+                        })
+                        .map(|j| (dist(self.pos(scene, j), me), j))
+                        .filter(|x| x.0 < 800.0)
+                        .min_by(|a, b| a.0.total_cmp(&b.0));
+                    match guard {
+                        Some((_, j)) => {
+                            self.npcs[i].target = Some(self.npcs[j].sprite);
+                            let gp = self.pos(scene, j);
+                            self.set(i, FLEEING, sub::RUN_TO_ALERT_SOLDIERS, u64::MAX);
+                            if !self.go(scene, i, gp, true) {
+                                self.flee(scene, i, tick);
+                            }
+                        }
+                        None => self.flee(scene, i, tick),
+                    }
+                }
+            }
+            sub::RUN_TO_ALERT_SOLDIERS => {
+                let g = self.npcs[i].target.and_then(|s| self.npc_of(s));
+                let Some(j) = g else {
+                    self.flee(scene, i, tick);
+                    return;
+                };
+                let (me, gp) = (self.pos(scene, i), self.pos(scene, j));
+                if dist(me, gp) < 50.0 {
+                    // Report: the soldier gets the alert and goes to the spot (`SEEKING-GET-ALERTING-
+                    // REPORT-FROM-CIVILIAN` → combat alert).
+                    let at = self.npcs[i].last_seen;
+                    self.halt(scene, j);
+                    self.face_point(scene, j, me);
+                    self.npcs[j].last_seen = at;
+                    self.set(j, SEEKING, sub::SEEKING_COMBAT_ALERT_REACTIONTIME, tick + 25);
+                    self.events.push(AiEvent::Alert { npc: i, pos: at });
+                    self.npcs[i].target = None;
+                    self.flee(scene, i, tick);
+                } else if arrived || tick >= self.npcs[i].next_repath {
+                    self.npcs[i].next_repath = tick + 25;
+                    self.go(scene, i, gp, true);
+                }
+            }
+            sub::FLEEING_PANIC => {
+                if timed_out {
+                    self.npcs[i].body = None;
+                    self.resume(scene, i);
+                }
+            }
+            sub::MENACING_PC_IN_COMA => {
+                let t = self.npcs[i].target;
+                if timed_out || t.is_some_and(|h| !scene.hero_down(h)) {
+                    let n = &mut self.npcs[i];
+                    (n.target, n.contact) = (None, false);
+                    if let Some(h) = t.filter(|&h| !scene.hero_down(h)) {
+                        self.on_view(scene, i, h, tick);
+                    } else {
+                        self.resume(scene, i);
+                    }
                 }
             }
             sub::SEEKING_HEARDSTEPS_PRE_REACTIONTIME | sub::SEEKING_COMBAT_ALERT_REACTIONTIME => {
@@ -623,7 +984,9 @@ impl Ai {
                     self.npcs[i].next_repath = 0;
                 }
             }
-            sub::RUNNING_TO_ENEMY | sub::SWORDFIGHT => self.chase(scene, i, tick),
+            sub::RUNNING_TO_ENEMY | sub::SWORDFIGHT | sub::BOW_AIMING | sub::BOW_SHOOTING | sub::BOW_LOADING | sub::ARCHER_RETIRE => {
+                self.chase(scene, i, tick)
+            }
             _ => {
                 if timed_out {
                     self.resume(scene, i);
@@ -656,8 +1019,42 @@ impl Ai {
             }
             return;
         }
+        if scene.hero_down(h) {
+            // `SUBSTATE-MENACING-PC-IN-COMA`: stand over the beaten hero **[inf: 100 ticks]**.
+            self.halt(scene, i);
+            self.face_point(scene, i, hp);
+            self.set(i, MENACING, sub::MENACING_PC_IN_COMA, tick + 100);
+            return;
+        }
         let d = dist(me, hp);
-        if d <= CONTACT {
+        let si = self.npcs[i].sprite;
+        let visible = self.npcs[i].lost == 0;
+        // Bow / crossbow soldiers shoot from range (`ATTACKING-BOW-AIMING/SHOOTING/LOADING`); one that is
+        // too close falls back once (`ARCHER-RETIRE-FROM-COMBAT`), then fights with the sword.
+        if self.npcs[i].ranged && visible && d > RANGED_MIN && d <= RANGED_MAX {
+            self.halt(scene, i);
+            self.face_point(scene, i, hp);
+            if tick >= self.npcs[i].next_act && scene.npc_shoot(si, h) {
+                self.npcs[i].sub = sub::BOW_SHOOTING;
+                self.npcs[i].next_act = tick + RELOAD_TICKS;
+            } else {
+                self.npcs[i].sub = if tick < self.npcs[i].next_act { sub::BOW_LOADING } else { sub::BOW_AIMING };
+            }
+            return;
+        }
+        if self.npcs[i].ranged && d <= RANGED_MIN && self.npcs[i].sub != sub::ARCHER_RETIRE && self.npcs[i].sub != sub::SWORDFIGHT {
+            let away = (me.0 + (me.0 - hp.0) / d.max(1.0) * 120.0, me.1 + (me.1 - hp.1) / d.max(1.0) * 120.0);
+            self.npcs[i].sub = sub::ARCHER_RETIRE;
+            if self.go(scene, i, away, true) {
+                return;
+            }
+        }
+        if self.npcs[i].sub == sub::ARCHER_RETIRE && self.moving(scene, i) {
+            return;
+        }
+        let strikes = scene.usable_strikes(si);
+        let reach = strikes.iter().filter_map(|&k| scene.sword_of(si).map(|p| p.reach(k).1)).fold(0.0f32, f32::max).max(CONTACT) * 0.9;
+        if d <= reach {
             if !self.npcs[i].contact {
                 self.npcs[i].contact = true;
                 self.events.push(AiEvent::ReachedHero { npc: i, hero: h });
@@ -665,9 +1062,21 @@ impl Ai {
             self.halt(scene, i);
             self.face_point(scene, i, hp);
             self.npcs[i].sub = sub::SWORDFIGHT;
+            // Swing a strike that reaches **[inf: the game's strike choice and rhythm are not decoded;
+            // random usable strike, 5..24 ticks between blows]**.
+            if tick >= self.npcs[i].next_act {
+                let fit: Vec<usize> = strikes.iter().copied().filter(|&k| scene.sword_of(si).is_some_and(|p| d <= p.reach(k).1)).collect();
+                let pick = if fit.is_empty() { strikes.clone() } else { fit };
+                if !pick.is_empty() {
+                    let k = pick[self.roll() as usize % pick.len()];
+                    if scene.npc_strike(si, h, k) {
+                        self.npcs[i].next_act = tick + 5 + (self.roll() as u64 % 20);
+                    }
+                }
+            }
             return;
         }
-        if self.npcs[i].sub == sub::SWORDFIGHT && d < 60.0 {
+        if self.npcs[i].sub == sub::SWORDFIGHT && d < reach + 20.0 {
             self.face_point(scene, i, hp);
             return;
         }
@@ -678,6 +1087,32 @@ impl Ai {
             let target = self.npcs[i].last_seen;
             self.go(scene, i, target, true);
         }
+    }
+
+    /// Arrived by a body: kneel by it; a knocked-out (untied) comrade is woken
+    /// (`SEEKING-BODY-AWAKENING-SLEEPER`), a dead or tied one looked at (`SEEKING-BODY-LOOKING-DEAD-BODY`).
+    fn at_body(&mut self, scene: &mut Scene, i: usize, tick: u64) {
+        self.halt(scene, i);
+        let si = self.npcs[i].sprite;
+        let Some(b) = self.npcs[i].body else {
+            self.search(i, tick);
+            return;
+        };
+        let bp = scene.feet_of(b);
+        self.face_point(scene, i, bp);
+        let wake = scene.actions.npcs.get(&b).is_some_and(|n| matches!(n.state, crate::actions::NpcState::KnockedOut { .. }) && !n.tied);
+        let s = if wake { sub::AWAKENING_SLEEPER } else { sub::LOOKING_DEAD_BODY };
+        self.set(i, SEEKING, s, tick + 50);
+        scene.npc_kneel(si, b, wake);
+    }
+
+    /// `SUBSTATE-FLEEING-PANIC`: run away from the event point **[inf: 150 px, 100 ticks]**.
+    fn flee(&mut self, scene: &mut Scene, i: usize, tick: u64) {
+        let (me, at) = (self.pos(scene, i), self.npcs[i].last_seen);
+        let d = dist(me, at).max(1.0);
+        let away = (me.0 + (me.0 - at.0) / d * 150.0, me.1 + (me.1 - at.1) / d * 150.0);
+        self.set(i, FLEEING, sub::FLEEING_PANIC, tick + 100);
+        self.go(scene, i, away, true);
     }
 
     fn search(&mut self, i: usize, tick: u64) {

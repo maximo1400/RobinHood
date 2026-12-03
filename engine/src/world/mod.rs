@@ -1,0 +1,289 @@
+//! Interactive world objects (workstream W):
+//! - [`scrolls`]: `SKRO` scrolls (`BONUS_parchment.rhs`), hero walk-to-collect, `.scb` text id lookup
+//! - [`carts`]: `TING` carts (`chariot*.rhs`), `RAIL` movement, nested `WOAW` translation, rider hiding
+//! - [`bushes`]: `HIRN/BUSH` hiding spots and `HIRN/NLIP` archery paths/targets
+//! - [`patches`]: `TUPO`/`POUF` background patches and `FARM` gate/door switching
+
+pub mod bushes;
+pub mod carts;
+pub mod patches;
+pub mod scrolls;
+
+pub use bushes::{BUSH_RADIUS, BushSystem};
+pub use carts::{CART_HIT_RADIUS, Cart, CartPart, CartSystem, DEFAULT_CART_SPEED};
+pub use patches::{PatchState, PatchSystem};
+pub use scrolls::{SCROLL_BASE_ANIM, SCROLL_HIT_RADIUS, SCROLL_PICKUP_REACH, Scroll, ScrollEvent, ScrollScriptInfo, ScrollSystem};
+
+use crate::formats::level::Level;
+use crate::formats::mission::Mission;
+use crate::gamedata::GameData;
+use crate::nav::NavMesh;
+use crate::scene::Sprite;
+
+/// All non-actor world objects attached to a [`crate::scene::Scene`].
+#[derive(Debug, Clone, Default)]
+pub struct WorldObjects {
+    pub scrolls: ScrollSystem,
+    pub carts: CartSystem,
+    pub bushes: BushSystem,
+    pub patches: PatchSystem,
+}
+
+impl WorldObjects {
+    /// Spawn scroll, cart and patch state before the scene's sprite array is depth-sorted.
+    pub fn attach(
+        gd: &GameData,
+        level: &Level,
+        mission: &Mission,
+        mission_name: &str,
+        sprites: &mut Vec<Sprite>,
+        nav: Option<&mut NavMesh>,
+        warnings: &mut Vec<String>,
+    ) -> Self {
+        let scrolls = ScrollSystem::attach(gd, mission, mission_name, sprites, warnings);
+        let carts = CartSystem::attach(gd, mission, sprites, warnings);
+        let bushes = BushSystem::from_mission(mission);
+        let patches = PatchSystem::attach(level, mission, sprites, nav);
+        Self { scrolls, carts, bushes, patches }
+    }
+
+    /// Update stored sprite indices after `Scene::sprites` is sorted by `sort_y`.
+    pub fn rebind_sprites(&mut self, sprites: &[Sprite]) {
+        self.scrolls.rebind_sprites(sprites);
+        self.carts.rebind_sprites(sprites);
+        self.patches.rebind_sprites(sprites);
+    }
+
+    /// Advance scrolls and carts by one 40 ms tick.
+    pub fn step(&mut self, tick: u64, sprites: &mut [Sprite]) {
+        self.scrolls.step(sprites);
+        self.carts.step(tick, sprites);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::formats::level::SightObstacle;
+    use crate::gamedata::test_game_data;
+    use crate::scene::{Scene, SpriteKind};
+    use crate::text::{Popups, TextSystem};
+
+    #[test]
+    fn loads_all_39_missions_world_objects_and_scroll_texts() {
+        let Some(gd) = test_game_data() else { return };
+        let mut text_sys = TextSystem::load(&gd).unwrap();
+        let dir = gd.require(&["DATA", "Levels"]).unwrap();
+        let mut missions = 0usize;
+        let (mut scrolls, mut carts, mut bushes, mut archery, mut patches) = (0, 0, 0, 0, 0);
+        let mut resolved_texts = 0usize;
+
+        for e in std::fs::read_dir(dir).unwrap().flatten() {
+            if e.path().extension().is_some_and(|x| x == "rhm") {
+                let stem = e.path().file_stem().unwrap().to_str().unwrap().to_string();
+                let s = Scene::load(&gd, &stem).unwrap_or_else(|err| panic!("{stem}: {err:#}"));
+                let w = &s.world;
+                assert_eq!(w.scrolls.scrolls.len(), s.mission.scrolls.len());
+                assert_eq!(w.carts.carts.len(), s.mission.carts.len());
+                assert_eq!(w.bushes.bushes.len(), s.mission.bushes.len());
+                assert_eq!(w.bushes.archery.len(), s.mission.archery.len());
+                assert_eq!(w.patches.patches.len(), s.level.patches.len() + s.mission.patches.len());
+
+                for (si, sc) in w.scrolls.scrolls.iter().enumerate() {
+                    assert!(sc.sprite.is_some(), "{stem} scroll {si} missing sprite");
+                    if sc.primary_text_id().is_some()
+                        && w.scrolls.resolve_scroll_text(si, &stem, &mut text_sys).is_some()
+                    {
+                        resolved_texts += 1;
+                    }
+                }
+                for (ci, c) in w.carts.carts.iter().enumerate() {
+                    assert!(!c.parts.is_empty(), "{stem} cart {ci} missing sprite");
+                }
+                scrolls += w.scrolls.scrolls.len();
+                carts += w.carts.carts.len();
+                bushes += w.bushes.bushes.len();
+                archery += w.bushes.archery.len();
+                patches += w.patches.patches.len();
+                missions += 1;
+            }
+        }
+        assert_eq!(missions, 39);
+        assert_eq!((scrolls, carts, bushes, archery, patches), (242, 10, 5498, 39, 694));
+        assert!(resolved_texts >= 130, "resolved {resolved_texts} scroll texts");
+    }
+
+    #[test]
+    fn hero_walks_to_scroll_collects_and_shows_text() {
+        let Some(gd) = test_game_data() else { return };
+        let mut s = Scene::load(&gd, "EmbTut_FoC_EC").unwrap();
+        let mut text_sys = TextSystem::load(&gd).unwrap();
+        let mut popups = Popups::new();
+
+        // Scroll 0 is Archer01_8000012d at (1189, 452) with hint text id 2.
+        assert_eq!(s.world.scrolls.scrolls.len(), 6);
+        assert_eq!(s.world.scrolls.scrolls[0].primary_text_id(), Some(2));
+        let sc_pos = (s.world.scrolls.scrolls[0].x as f32, s.world.scrolls.scrolls[0].y as f32);
+        assert_eq!(s.scroll_at(sc_pos), Some(0));
+
+        // Walk hero 0 to scroll 0 (or pick up directly if in reach).
+        let h = s.heroes()[0];
+        let mut collected = false;
+        assert!(s.order_collect_scroll(h, 0));
+        for t in 1..=2000 {
+            s.step(t);
+            let evs = s.drain_scroll_events();
+            if let Some(ScrollEvent::Collected { scroll, text_id, .. }) = evs.first() {
+                assert_eq!(*scroll, 0);
+                assert_eq!(*text_id, Some(2));
+                assert!(s.show_scroll_text(*scroll, &mut text_sys, &mut popups));
+                collected = true;
+                break;
+            }
+        }
+        assert!(collected, "hero never collected scroll 0");
+        let p = popups.active().first().expect("popup pushed");
+        let resolved = text_sys.resolve_popup_entry(p);
+        assert!(resolved.text.as_deref().is_some_and(|t| !t.is_empty()));
+    }
+
+    #[test]
+    fn bush_and_archery_queries_match_real_missions() {
+        let Some(gd) = test_game_data() else { return };
+        let s = Scene::load(&gd, "H01_Lin_VL").unwrap();
+        let b0 = s.world.bushes.bushes[0];
+        assert_eq!(s.bush_at((b0.x as f32, b0.y as f32)), Some(0));
+        assert!(s.is_in_bush((b0.x as f32 + 5.0, b0.y as f32), Some(b0.layer)));
+        assert!(!s.is_in_bush((5.0, 5.0), None));
+
+        let str1 = Scene::load(&gd, "Str01_Lin_EC").unwrap();
+        assert_eq!(str1.world.bushes.archery.len(), 9);
+        let n0 = &str1.world.bushes.archery[0];
+        let pt = n0.points.iter().find(|p| p.shoot).expect("shooting point");
+        // Verify poly query or shooting point iterator finds entries.
+        let cx = n0.poly.iter().map(|p| p.0 as f32).sum::<f32>() / n0.poly.len() as f32;
+        let cy = n0.poly.iter().map(|p| p.1 as f32).sum::<f32>() / n0.poly.len() as f32;
+        if crate::formats::level::point_in_poly(&n0.poly, cx, cy) {
+            assert!(str1.archery_at((cx, cy)).is_some());
+        }
+        assert!(str1.world.bushes.shooting_points().any(|(_, p)| p.x == pt.x && p.y == pt.y));
+    }
+
+    #[test]
+    fn toggling_gate_and_patch_changes_reachability_masks_and_obstacles() {
+        let Some(gd) = test_game_data() else { return };
+        let mut s = Scene::load(&gd, "H01_Lin_VL").unwrap();
+        // TUPO[1] = Lincoln - Patch03: doors=[7], cells_on=8, cells_off=23.
+        assert!(!s.is_patch_active(1));
+        let sp = s.world.patches.patches[1].sprite.unwrap();
+        assert!(s.sprites[sp].hidden, "single-group patch starts hidden when inactive");
+
+        // Door 7 joins areas on layer 4; when disabled, direct link across door 7 is blocked.
+        let nav = s.nav.as_ref().unwrap();
+        let li = nav.door_links[7].expect("door 7 has a nav link");
+        let link = &nav.links[li];
+        let (a_area, a_pos) = (link.a.area, link.a.pos);
+        let (b_area, b_pos) = (link.b.area, link.b.pos);
+        assert!(!nav.links[li].enabled, "door 7 starts disabled with Patch03 inactive");
+        assert!(
+            nav.find_path(a_area, a_pos, b_area, b_pos)
+                .is_none_or(|p| p.iter().all(|pt| pt.link != Some(li))),
+            "path must not traverse disabled door 7"
+        );
+
+        // ActivatePatch(1): draws Patch03, toggles cells_on/cells_off, and enables door 7.
+        assert!(s.set_patch_active(1, true, 10));
+        assert!(s.is_patch_active(1));
+        assert!(!s.sprites[sp].hidden);
+        let nav = s.nav.as_ref().unwrap();
+        assert!(nav.links[li].enabled);
+        let path_open = nav.find_path(a_area, a_pos, b_area, b_pos).expect("door 7 open -> path exists");
+        assert!(!path_open.is_empty());
+
+        // Check a patch with WOAW sight obstacles (TUPO[2] Lincoln - patch08: obs_on=[462], obs_off=[463]).
+        assert!(!s.is_patch_active(2));
+        assert!(!s.world.patches.is_obstacle_enabled(462));
+        assert!(s.world.patches.is_obstacle_enabled(463));
+        assert!(s.set_patch_active(2, true, 20));
+        assert!(s.world.patches.is_obstacle_enabled(462));
+        assert!(!s.world.patches.is_obstacle_enabled(463));
+
+        // Explicitly closing an open door (e.g. door 0 on Lincoln) via set_gate_open changes reachability.
+        let (door_idx, ga, g_pos_a, gb, g_pos_b) = {
+            let nav = s.nav.as_ref().unwrap();
+            (0..s.world.patches.door_enabled.len())
+                .filter(|&d| s.is_gate_open(d))
+                .find_map(|d| {
+                    let li = nav.door_links[d]?;
+                    let gl = &nav.links[li];
+                    (gl.a.area != gl.b.area).then_some((d, gl.a.area, gl.a.pos, gl.b.area, gl.b.pos))
+                })
+                .expect("at least one open door connecting two distinct areas")
+        };
+        assert!(s.set_gate_open(door_idx, false));
+        let closed_path = s.nav.as_ref().unwrap().find_path(ga, g_pos_a, gb, g_pos_b);
+        assert!(
+            closed_path.is_none_or(|p| p.iter().all(|pt| pt.link != s.nav.as_ref().unwrap().door_links[door_idx])),
+            "closing door {door_idx} prevents traversing it"
+        );
+        assert!(s.set_gate_open(door_idx, true));
+        assert!(s.nav.as_ref().unwrap().find_path(ga, g_pos_a, gb, g_pos_b).is_some());
+    }
+
+    #[test]
+    fn carts_move_on_walkable_ground_and_translate_woaw() {
+        let Some(gd) = test_game_data() else { return };
+        for mission in ["Emb01_FoA_EC", "Emb03_FoC_MP", "Emb05_FoB_MP", "Emb06_FoC_EC", "Emb09_FoB_JMS"] {
+            let mut s = Scene::load(&gd, mission).unwrap();
+            assert_eq!(s.world.carts.carts.len(), 1);
+            let start = s.world.carts.carts[0].pos;
+            let nav = s.nav.as_ref().unwrap();
+            assert!(!nav.areas_at(start).is_empty(), "{mission}: cart start {start:?} not on walkable ground");
+
+            let (w, h) = (s.backdrop.width as f32, s.backdrop.height as f32);
+            for t in 1..=25 {
+                s.step(t);
+                let p = s.world.carts.carts[0].pos;
+                if p.0 >= 80.0 && p.0 <= w - 80.0 && p.1 >= 80.0 && p.1 <= h - 80.0 {
+                    let areas = s.nav.as_ref().unwrap().areas_at(p);
+                    assert!(!areas.is_empty(), "{mission} tick {t}: cart at {p:?} left walkable ground");
+                }
+            }
+            let after = s.world.carts.carts[0].pos;
+            assert!((after.0 - start.0).hypot(after.1 - start.1) > 50.0, "{mission}: cart did not advance");
+            let sp = s.world.carts.carts[0].parts[0].sprite;
+            assert_eq!(s.sprites[sp].kind, SpriteKind::Cart);
+            assert!(s.sprites[sp].placement_at(25).is_some());
+        }
+
+        // Verify nested WOAW obstacle translation follows cart delta.
+        let mut cart = Cart {
+            index: 0,
+            initial_pos: (100.0, 200.0),
+            pos: (150.0, 220.0),
+            facing: 4,
+            path: 0,
+            waypoints: Vec::new(),
+            next_wp: 0,
+            speed: 5.0,
+            active: true,
+            moving: false,
+            anim_start: 0,
+            parts: Vec::new(),
+            base_poly: vec![(90, 190), (110, 210)],
+            base_obstacles: vec![SightObstacle {
+                points: vec![[90.0, 190.0, 0.0, 40.0], [110.0, 210.0, 0.0, 40.0]],
+                min: [90.0, 190.0, 0.0],
+                max: [110.0, 210.0, 40.0],
+                areas: vec![0],
+            }],
+            riders: Vec::new(),
+        };
+        let obs = cart.transformed_obstacles();
+        assert_eq!(obs[0].points[0], [140.0, 210.0, 0.0, 40.0]);
+        assert_eq!(obs[0].min, [140.0, 210.0, 0.0]);
+        assert_eq!(obs[0].max, [160.0, 230.0, 40.0]);
+        cart.pos = (100.0, 200.0);
+        assert_eq!(cart.transformed_obstacles()[0].points[0], [90.0, 190.0, 0.0, 40.0]);
+    }
+}

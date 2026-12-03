@@ -10,7 +10,8 @@ use super::decode::AudioBuffer;
 use lewton::inside_ogg::OggStreamReader;
 use std::collections::VecDeque;
 use std::io::Cursor;
-use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 
 pub const OUTPUT_SAMPLE_RATE: u32 = 44_100;
 pub const OUTPUT_CHANNELS: u16 = 2;
@@ -20,6 +21,117 @@ pub type VoiceId = u64;
 enum VoiceSource {
     Buffer(Arc<AudioBuffer>),
     OggStream(Box<StreamingOgg>),
+    PcmStream(StreamingPcm),
+}
+
+struct PcmStreamInner {
+    sample_rate: u32,
+    channels: u16,
+    queue: Mutex<VecDeque<f32>>,
+    eof: AtomicBool,
+    stopped: AtomicBool,
+    played_frames: AtomicU64,
+}
+
+/// Producer handle for pushing interleaved `f32` PCM frames into a live mixer voice.
+#[derive(Clone)]
+pub struct PcmStreamHandle(Arc<PcmStreamInner>);
+
+impl PcmStreamHandle {
+    pub fn new(sample_rate: u32, channels: u16) -> Self {
+        Self(Arc::new(PcmStreamInner {
+            sample_rate: sample_rate.max(1),
+            channels: channels.max(1),
+            queue: Mutex::new(VecDeque::with_capacity(sample_rate as usize * channels as usize)),
+            eof: AtomicBool::new(false),
+            stopped: AtomicBool::new(false),
+            played_frames: AtomicU64::new(0),
+        }))
+    }
+
+    pub fn push_samples(&self, samples: &[f32]) {
+        if self.0.stopped.load(Ordering::Relaxed) {
+            return;
+        }
+        if let Ok(mut q) = self.0.queue.lock() {
+            q.extend(samples);
+        }
+    }
+
+    pub fn finish(&self) {
+        self.0.eof.store(true, Ordering::Release);
+    }
+
+    pub fn stop(&self) {
+        self.0.stopped.store(true, Ordering::Release);
+    }
+
+    pub fn is_stopped(&self) -> bool {
+        self.0.stopped.load(Ordering::Acquire)
+    }
+
+    pub fn buffered_frames(&self) -> usize {
+        let ch = self.0.channels as usize;
+        self.0.queue.lock().map_or(0, |q| q.len() / ch)
+    }
+
+    pub fn played_frames(&self) -> u64 {
+        self.0.played_frames.load(Ordering::Acquire)
+    }
+
+    pub fn played_seconds(&self) -> f64 {
+        self.played_frames() as f64 / self.0.sample_rate as f64
+    }
+}
+
+struct StreamingPcm {
+    handle: PcmStreamHandle,
+    frac: f64,
+}
+
+impl StreamingPcm {
+    fn mix_into(&mut self, out: &mut [f32], state: &mut VoiceMixState, bus_gain: f32) -> bool {
+        if self.handle.0.stopped.load(Ordering::Acquire) {
+            return false;
+        }
+        let ch = self.handle.0.channels as usize;
+        let step = self.handle.0.sample_rate as f64 / OUTPUT_SAMPLE_RATE as f64;
+        let Ok(mut q) = self.handle.0.queue.lock() else {
+            return false;
+        };
+        let mut consumed = 0u64;
+        let mut keep = true;
+        for frame in out.as_chunks_mut::<2>().0 {
+            if !state.step_envelope() {
+                keep = false;
+                break;
+            }
+            if q.len() < ch {
+                if self.handle.0.eof.load(Ordering::Acquire) {
+                    keep = false;
+                }
+                break;
+            }
+            let (l, r) = sample_queue(&q, ch, self.frac);
+            let gain = state.cur_volume * state.fade_gain * bus_gain;
+            let (gl, gr) = pan_gains(ch, state.cur_pan);
+            frame[0] += l * gain * gl;
+            frame[1] += r * gain * gr;
+
+            self.frac += step;
+            let advance = self.frac.floor() as usize;
+            if advance > 0 {
+                self.frac -= advance as f64;
+                let drop_samples = (advance * ch).min(q.len());
+                q.drain(..drop_samples);
+                consumed += (drop_samples / ch) as u64;
+            }
+        }
+        if consumed > 0 {
+            self.handle.0.played_frames.fetch_add(consumed, Ordering::Release);
+        }
+        keep
+    }
 }
 
 #[derive(Clone)]
@@ -285,6 +397,40 @@ impl Mixer {
         id
     }
 
+    /// Play a streaming raw-PCM voice fed incrementally via the returned [`PcmStreamHandle`].
+    pub fn play_pcm_stream(
+        &mut self,
+        sample_rate: u32,
+        channels: u16,
+        volume: f32,
+    ) -> anyhow::Result<(VoiceId, PcmStreamHandle)> {
+        if sample_rate == 0 || channels == 0 {
+            anyhow::bail!("invalid PCM stream parameters ({sample_rate} Hz, {channels} ch)");
+        }
+        let id = self.next_id;
+        self.next_id += 1;
+        let vol = volume.clamp(0.0, 2.0);
+        let handle = PcmStreamHandle::new(sample_rate, channels);
+        let stream = StreamingPcm { handle: handle.clone(), frac: 0.0 };
+        self.voices.push(Voice {
+            id,
+            source: VoiceSource::PcmStream(stream),
+            mix: VoiceMixState {
+                pos: 0.0,
+                step: sample_rate as f64 / OUTPUT_SAMPLE_RATE as f64,
+                cur_volume: vol,
+                target_volume: vol,
+                cur_pan: 0.0,
+                target_pan: 0.0,
+                looping: false,
+                fade_gain: 1.0,
+                fade_rate: 0.0,
+            },
+            is_music: false,
+        });
+        Ok((id, handle))
+    }
+
     /// Fade out all active music voices over `fade_secs`. Returns `true` if any were active.
     pub fn fade_out_music(&mut self, fade_secs: f32) -> bool {
         let mut any = false;
@@ -338,6 +484,7 @@ impl Mixer {
             match &mut v.source {
                 VoiceSource::Buffer(buf) => mix_buffer(buf, out, &mut v.mix, bus),
                 VoiceSource::OggStream(stream) => stream.mix_into(out, &mut v.mix, bus),
+                VoiceSource::PcmStream(stream) => stream.mix_into(out, &mut v.mix, bus),
             }
         });
 

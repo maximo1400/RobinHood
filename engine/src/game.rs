@@ -1,0 +1,656 @@
+//! Game shell: the state machine that turns the mission viewer into a game (workstream T).
+//!
+//! ```text
+//!            ┌──────────── QuitToMainMenu / "Main menu" ─────────────┐
+//!            v                                                        │
+//!   Menu (main / mission select / options) ──StartMission / Play!──> Briefing ──Enter──> Playing
+//!                                                                     ^   ^               │  ^
+//!                                                      Retry/Restart ─┘   │        Esc    v  │ Resume
+//!                                                                         │            Paused (pause menu, options)
+//!                                         "Next mission" (campaign) ──────┘               │
+//!   Outcome(Victory | Defeat) <── CheckVictoryCondition = 1/2, or the whole party down ───┘ (from Playing)
+//! ```
+//!
+//! [`GameFlow`] is pure state (no SDL) and answers every input with a [`Command`] the window loop
+//! carries out (load a mission, apply settings, quit). The SDL side lives in `main.rs`; the helpers
+//! here (texts, context cursor, defeat check, screen drawing) are shared by the window loop and the
+//! headless screenshot mode. See `notes/game-flow.md`.
+
+use crate::actions::Order;
+use crate::campaign::Campaign;
+use crate::render::Camera;
+use crate::scene::{Scene, SpriteKind};
+use crate::script::ScriptRuntime;
+use crate::script::host::Outcome;
+use crate::text::{TextRenderer, TextSystem, mission_to_red_code};
+use crate::ui::{CursorKind, Hud, MenuScreen, MenuSettings, UiAction, UiTextures};
+use anyhow::Result;
+use sdl3::pixels::Color;
+use sdl3::render::{BlendMode, Canvas, FRect, RenderTarget};
+
+/// Where the game is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum State {
+    /// Front-end menus (the [`crate::ui::Menu`] screen says which one).
+    Menu,
+    /// Mission loaded, its briefing on screen; the simulation waits.
+    Briefing,
+    Playing,
+    /// Pause menu (and the options reached from it) over the frozen mission.
+    Paused,
+    /// Victory or defeat screen over the frozen mission.
+    Outcome(Outcome),
+    Quit,
+}
+
+/// What the window loop must do after a transition.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Command {
+    None,
+    /// (Re)load this mission (`.rhm` stem) and show its briefing.
+    Load(String),
+    /// Drop the current mission.
+    Unload,
+    /// Switch the menu to this screen.
+    OpenMenu(MenuScreen),
+    ApplySettings(MenuSettings),
+    Quit,
+}
+
+/// Buttons of the victory/defeat screen.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OutcomeChoice {
+    /// Next campaign mission (victory in the campaign only).
+    Next,
+    Retry,
+    Menu,
+}
+
+/// Game state machine.
+pub struct GameFlow {
+    pub state: State,
+    /// Mission loaded (`.rhm` stem).
+    pub mission: Option<String>,
+    /// Campaign progress (`None` when `profile.cpf` has no mission table).
+    pub campaign: Option<Campaign>,
+    /// The current mission was started from the campaign (a victory advances it).
+    pub in_campaign: bool,
+}
+
+impl GameFlow {
+    pub fn new(campaign: Option<Campaign>) -> GameFlow {
+        GameFlow { state: State::Menu, mission: None, campaign, in_campaign: false }
+    }
+
+    /// Start `stem` (from mission select, `--mission` or the campaign): load it, briefing first.
+    pub fn start_mission(&mut self, stem: &str, in_campaign: bool) -> Command {
+        self.mission = Some(stem.to_string());
+        self.in_campaign = in_campaign;
+        self.state = State::Briefing;
+        Command::Load(stem.to_string())
+    }
+
+    /// "Play!": the campaign's next mission (the first one on a new campaign).
+    pub fn play_campaign(&mut self) -> Command {
+        match self.campaign.as_ref().and_then(|c| c.next()).map(|m| m.file.clone()) {
+            Some(file) => self.start_mission(&file, true),
+            None => Command::None,
+        }
+    }
+
+    /// Loading the mission failed: back to the menu.
+    pub fn load_failed(&mut self) -> Command {
+        self.mission = None;
+        self.state = State::Menu;
+        Command::OpenMenu(MenuScreen::Main)
+    }
+
+    /// The briefing was dismissed.
+    pub fn briefing_closed(&mut self) {
+        if self.state == State::Briefing {
+            self.state = State::Playing;
+        }
+    }
+
+    /// The mission ended (script victory check, or the party is down). A campaign victory advances
+    /// the campaign by one turn.
+    pub fn mission_over(&mut self, outcome: Outcome) {
+        if self.state != State::Playing {
+            return;
+        }
+        self.state = State::Outcome(outcome);
+        if outcome == Outcome::Victory
+            && self.in_campaign
+            && let (Some(c), Some(m)) = (self.campaign.as_mut(), self.mission.as_deref())
+        {
+            c.complete_file(m);
+        }
+    }
+
+    /// Whether the outcome screen offers "Next mission".
+    pub fn has_next(&self) -> bool {
+        self.state == State::Outcome(Outcome::Victory) && self.in_campaign && self.campaign.as_ref().is_some_and(|c| c.next().is_some())
+    }
+
+    /// The buttons of the outcome screen, in order.
+    pub fn outcome_choices(&self) -> Vec<OutcomeChoice> {
+        let mut v = Vec::new();
+        if self.has_next() {
+            v.push(OutcomeChoice::Next);
+        }
+        v.push(OutcomeChoice::Retry);
+        v.push(OutcomeChoice::Menu);
+        v
+    }
+
+    pub fn choose(&mut self, choice: OutcomeChoice) -> Command {
+        if !matches!(self.state, State::Outcome(_)) {
+            return Command::None;
+        }
+        match choice {
+            OutcomeChoice::Next if self.has_next() => self.play_campaign(),
+            OutcomeChoice::Next => Command::None,
+            OutcomeChoice::Retry => self.restart(),
+            OutcomeChoice::Menu => self.back_to_menu(),
+        }
+    }
+
+    fn restart(&mut self) -> Command {
+        match self.mission.clone() {
+            Some(m) => {
+                let c = self.in_campaign;
+                self.start_mission(&m, c)
+            }
+            None => Command::None,
+        }
+    }
+
+    fn back_to_menu(&mut self) -> Command {
+        self.state = State::Menu;
+        self.mission = None;
+        self.in_campaign = false;
+        Command::Unload
+    }
+
+    /// Answer a HUD/menu action. Scene-level actions (camera, selection, crouch …) are the caller's
+    /// and come back as [`Command::None`].
+    pub fn on_ui(&mut self, action: &UiAction) -> Command {
+        match (self.state, action) {
+            (State::Menu, UiAction::StartMission(s)) => {
+                let c = self.campaign.as_ref().is_some_and(|c| c.next().is_some_and(|m| m.file.eq_ignore_ascii_case(s)));
+                self.start_mission(s, c)
+            }
+            (State::Menu, UiAction::PlayCampaign) => self.play_campaign(),
+            (State::Playing, UiAction::OpenPauseMenu) => {
+                self.state = State::Paused;
+                Command::OpenMenu(MenuScreen::Pause)
+            }
+            (State::Paused, UiAction::ResumeGame) => {
+                self.state = State::Playing;
+                Command::None
+            }
+            (State::Paused | State::Outcome(_), UiAction::RestartMission) => self.restart(),
+            (State::Paused | State::Outcome(_) | State::Briefing, UiAction::QuitToMainMenu) => {
+                let c = self.back_to_menu();
+                debug_assert_eq!(c, Command::Unload);
+                Command::Unload
+            }
+            (_, UiAction::UpdateSettings(s)) => Command::ApplySettings(*s),
+            (_, UiAction::QuitGame) => {
+                self.state = State::Quit;
+                Command::Quit
+            }
+            _ => Command::None,
+        }
+    }
+}
+
+/// Mission title, subtitle and briefing body. The `.red` title `TEXT` is `[name, subtitle,
+/// paragraph]`, but most missions mark the last two `NOTUSED`; the briefing then is the first
+/// dialog (one `Speaker: line` per line), followed by the objectives.
+pub fn briefing_text(sys: &TextSystem, mission: &str) -> Option<(String, String, String)> {
+    let code = mission_to_red_code(mission)?;
+    let red = sys.briefing(code)?;
+    let t = sys.text_strings(red.title_text_id)?;
+    let get = |i: usize| {
+        let s = t.get(i).map(|s| s.trim()).unwrap_or_default();
+        if s.eq_ignore_ascii_case("NOTUSED") { String::new() } else { s.to_string() }
+    };
+    let mut body = get(2);
+    if body.is_empty() {
+        let lines: Vec<String> = (0..)
+            .map_while(|i| sys.dialog_line(code, 0, i))
+            .filter(|(_, l, _)| !l.trim().is_empty())
+            .map(|(who, l, _)| format!("{who}: {}", l.trim()))
+            .collect();
+        body = lines.join("\n");
+    }
+    let goals: Vec<String> = sys
+        .text_strings(red.objectives.text_id)
+        .unwrap_or_default()
+        .iter()
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("NOTUSED"))
+        .map(|s| format!("- {s}"))
+        .collect();
+    if !goals.is_empty() {
+        body = format!("{body}\n\nObjectives:\n{}", goals.join("\n"));
+    }
+    Some((get(0), get(1), body.trim().to_string()))
+}
+
+/// The mission's `.red` victory or defeat text (all its strings, joined).
+pub fn outcome_text(sys: &TextSystem, mission: &str, outcome: Outcome) -> Option<String> {
+    let red = sys.briefing(mission_to_red_code(mission)?)?;
+    let r = match outcome {
+        Outcome::Victory => &red.victory,
+        Outcome::Defeat => &red.defeat,
+    };
+    let t = sys.text_strings(r.text_id)?;
+    let s: Vec<&str> = t.iter().map(|s| s.trim()).filter(|s| !s.is_empty()).collect();
+    (!s.is_empty()).then(|| s.join("\n"))
+}
+
+/// Script entity of hero sprite `h`, if the script runs.
+fn hero_entity(rt: &ScriptRuntime, h: usize) -> Option<&crate::script::world::Entity> {
+    rt.host.world.entities.iter().find(|e| e.sprite == Some(h))
+}
+
+/// Hero health for the HUD: `(hp, max)`. Max is the PC's `profile.cpf` health; heroes have no damage
+/// model yet, so hp is max, 0 when dead/captured and half when knocked out **[stand-in]**.
+pub fn hero_health(scene: &Scene, script: Option<&ScriptRuntime>, h: usize) -> (f32, f32) {
+    let max = scene.actions.heroes.get(&h).and_then(|x| x.stats.as_ref()).map_or(100.0, |s| s.health.max(1) as f32);
+    match script.and_then(|rt| hero_entity(rt, h)) {
+        Some(e) if e.dead || e.tied => (0.0, max),
+        Some(e) if e.ko => (max * 0.5, max),
+        _ => (max, max),
+    }
+}
+
+/// The whole party is dead or captured (tied) — the mission is lost even if the script does not
+/// say so **[inf]**. False when the script does not run or no hero is bound to it.
+pub fn party_down(scene: &Scene, script: Option<&ScriptRuntime>) -> bool {
+    let Some(rt) = script else { return false };
+    let states: Vec<bool> = scene
+        .heroes()
+        .into_iter()
+        .filter(|&h| scene.sprites[h].kind == SpriteKind::Hero)
+        .filter_map(|h| hero_entity(rt, h))
+        .filter(|e| e.active && !e.removed)
+        .map(|e| e.dead || e.tied)
+        .collect();
+    !states.is_empty() && states.iter().all(|&d| d)
+}
+
+/// Context cursor for the map point `p` (map pixels): what a click there would do for the selected
+/// heroes. `armed` = order armed by G/H/J. HUD hits are checked by the caller **[inf: the original
+/// cursor modes, `notes/hud-menus.md`]**.
+pub fn context_cursor(scene: &Scene, hud: &Hud, selected: &[usize], armed: Option<Order>, p: (f32, f32), tick: u64) -> CursorKind {
+    if let Some(h) = scene.hero_at(p, tick) {
+        let slot = hud.heroes.iter().position(|x| x.sprite_idx == h).unwrap_or(0).min(4) as u8;
+        return CursorKind::SelectHero(slot);
+    }
+    let lead = selected.first().copied();
+    if let Some(v) = scene.npc_at(p, tick) {
+        let Some(h) = lead else { return CursorKind::Default };
+        if let Some(o) = armed {
+            let ok = scene.can_order(h, o, v).is_ok();
+            return match (o, ok) {
+                (Order::Shoot, true) => CursorKind::Target,
+                (Order::Shoot, false) => CursorKind::TargetRed,
+                (_, true) => CursorKind::Knockout,
+                (_, false) => CursorKind::AttackRed,
+            };
+        }
+        let down = scene.actions.npcs.get(&v).is_some_and(|n| n.down());
+        if down {
+            return if scene.can_order(h, Order::Carry, v).is_ok() { CursorKind::Interact } else { CursorKind::Cancel };
+        }
+        return if scene.can_order(h, Order::Punch, v).is_ok() { CursorKind::Attack } else { CursorKind::AttackRed };
+    }
+    if armed.is_some() {
+        return CursorKind::Cancel;
+    }
+    let Some(nav) = scene.nav.as_ref() else { return CursorKind::Walk };
+    let near_door = nav.links.iter().any(|l| {
+        matches!(l.kind, crate::nav::LinkKind::Door | crate::nav::LinkKind::BuildingDoor)
+            && l.door.is_some_and(|d| (d.0 - p.0).powi(2) + (d.1 - p.1).powi(2) <= 24.0 * 24.0)
+    });
+    if near_door && lead.is_some() {
+        return CursorKind::Door;
+    }
+    match (lead, nav.locate(p, None)) {
+        (None, _) => CursorKind::Default,
+        (Some(_), Some(_)) => CursorKind::Walk,
+        (Some(_), None) => CursorKind::Blocked,
+    }
+}
+
+/// A clickable button of the briefing / outcome screens.
+#[derive(Debug, Clone, Copy)]
+pub struct PanelButton<A> {
+    pub rect: FRect,
+    pub action: A,
+}
+
+fn contains(r: &FRect, x: f32, y: f32) -> bool {
+    x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h
+}
+
+/// The button under `(x, y)`.
+pub fn hit<A: Copy>(buttons: &[PanelButton<A>], x: f32, y: f32) -> Option<A> {
+    buttons.iter().find(|b| contains(&b.rect, x, y)).map(|b| b.action)
+}
+
+/// Layout of a centred parchment panel with a title, a body and a row of buttons.
+struct Panel {
+    rect: FRect,
+}
+
+/// Panel as wide as the parchment `PIC 0xa2` (one strip, stretched vertically only).
+fn panel_rect(sys: &TextSystem, view: (u32, u32), h: f32) -> Panel {
+    let w = sys.pic(0xa2).map_or(560.0, |p| p.width as f32).min(view.0 as f32 - 16.0);
+    let h = h.min(view.1 as f32 - 40.0);
+    Panel { rect: FRect::new((view.0 as f32 - w) / 2.0, (view.1 as f32 - h) / 2.0, w, h) }
+}
+
+fn button_rects(p: &Panel, n: usize) -> Vec<FRect> {
+    let (bw, bh, gap) = (130.0f32, 32.0f32, 10.0f32);
+    let total = n as f32 * bw + (n.saturating_sub(1)) as f32 * gap;
+    let x0 = p.rect.x + (p.rect.w - total) / 2.0;
+    let y = p.rect.y + p.rect.h - bh - 22.0;
+    (0..n).map(|i| FRect::new(x0 + i as f32 * (bw + gap), y, bw, bh)).collect()
+}
+
+/// Draw a panel: dimmed backdrop, parchment, title, body text, buttons (hovered one highlighted).
+#[allow(clippy::too_many_arguments)]
+fn draw_panel<T: RenderTarget<Context = C>, C>(
+    canvas: &mut Canvas<T>,
+    tex: &mut UiTextures<'_, C>,
+    tr: &mut TextRenderer<'_, C>,
+    sys: &TextSystem,
+    p: &Panel,
+    title: &str,
+    subtitle: &str,
+    body: &str,
+    buttons: &[(FRect, String)],
+    mouse: (f32, f32),
+) -> Result<()> {
+    let view = canvas.output_size()?;
+    canvas.set_blend_mode(BlendMode::Blend);
+    canvas.set_draw_color(Color::RGBA(0, 0, 0, 140));
+    canvas.fill_rect(FRect::new(0.0, 0.0, view.0 as f32, view.1 as f32))?;
+    // Parchment body (tiled `PIC 0xa2` strips across the panel width), else a brown box.
+    let r = p.rect;
+    let drawn = tex.draw_vertical_parchment(canvas, sys, 0xa2, r.x as i32, r.y as i32, r.h as u32)?.is_some();
+    if !drawn {
+        canvas.set_draw_color(Color::RGBA(196, 168, 112, 240));
+        canvas.fill_rect(r)?;
+    }
+    if !drawn {
+        canvas.set_draw_color(Color::RGB(70, 45, 20));
+        canvas.draw_rect(r)?;
+    }
+    let title_font = sys.font("MissionTitle").or_else(|| sys.font("MenuButtonEnabled")).or_else(|| sys.font("PopupScroll"));
+    let body_font = sys.font("PopupScroll").or_else(|| sys.font("ActiveShortBriefing"));
+    let mut y = r.y as i32 + 26;
+    let inner = (r.x as i32 + 40, (r.w as i32 - 80).max(40) as u32);
+    if let Some(f) = title_font {
+        let w = line_width(f, title);
+        tr.draw_line(canvas, f, title, r.x as i32 + (r.w as i32 - w) / 2, y)?;
+        y += f.height as i32 + 8;
+    }
+    if let Some(f) = body_font {
+        if !subtitle.is_empty() {
+            let w = line_width(f, subtitle);
+            tr.draw_line(canvas, f, subtitle, r.x as i32 + (r.w as i32 - w) / 2, y)?;
+            y += f.height as i32 + 12;
+        }
+        let bottom = r.y as i32 + r.h as i32 - 70;
+        for para in body.split('\n') {
+            if y >= bottom {
+                break;
+            }
+            y += tr.draw_wrapped(canvas, f, para, (inner.0, y, inner.1, (bottom - y).max(0) as u32), 2)?.max(f.height as i32 / 2) + 6;
+        }
+    }
+    let bfont = sys.font("MenuButtonEnabled").or(body_font);
+    for (br, label) in buttons {
+        let hover = contains(br, mouse.0, mouse.1);
+        canvas.set_draw_color(if hover { Color::RGBA(120, 80, 30, 230) } else { Color::RGBA(80, 52, 22, 220) });
+        canvas.fill_rect(*br)?;
+        canvas.set_draw_color(Color::RGB(230, 200, 120));
+        canvas.draw_rect(*br)?;
+        if let Some(f) = bfont {
+            let w = line_width(f, label);
+            tr.draw_line(canvas, f, label, (br.x + (br.w - w as f32) / 2.0) as i32, (br.y + (br.h - f.height as f32) / 2.0) as i32)?;
+        }
+    }
+    Ok(())
+}
+
+fn line_width(f: &crate::formats::bfn::BitmapFont, s: &str) -> i32 {
+    f.measure_line(s)
+}
+
+/// Draw the briefing screen of `mission`; returns its single button ("Start", Enter).
+#[allow(clippy::too_many_arguments)]
+pub fn draw_briefing<T: RenderTarget<Context = C>, C>(
+    canvas: &mut Canvas<T>,
+    tex: &mut UiTextures<'_, C>,
+    tr: &mut TextRenderer<'_, C>,
+    sys: &TextSystem,
+    mission: &str,
+    mouse: (f32, f32),
+) -> Result<Vec<PanelButton<()>>> {
+    let (title, sub, body) = briefing_text(sys, mission).unwrap_or_else(|| (mission.to_string(), String::new(), String::new()));
+    let p = panel_rect(sys, canvas.output_size()?, 560.0);
+    let rects = button_rects(&p, 1);
+    draw_panel(canvas, tex, tr, sys, &p, &title, &sub, &body, &[(rects[0], "Start".into())], mouse)?;
+    Ok(vec![PanelButton { rect: rects[0], action: () }])
+}
+
+/// Draw the victory/defeat screen; returns its buttons.
+#[allow(clippy::too_many_arguments)]
+pub fn draw_outcome<T: RenderTarget<Context = C>, C>(
+    canvas: &mut Canvas<T>,
+    tex: &mut UiTextures<'_, C>,
+    tr: &mut TextRenderer<'_, C>,
+    sys: &TextSystem,
+    flow: &GameFlow,
+    outcome: Outcome,
+    mouse: (f32, f32),
+) -> Result<Vec<PanelButton<OutcomeChoice>>> {
+    let mission = flow.mission.as_deref().unwrap_or("");
+    let title = match outcome {
+        Outcome::Victory => "Victory!",
+        Outcome::Defeat => "Defeat",
+    };
+    let sub = briefing_text(sys, mission).map(|t| t.0).unwrap_or_else(|| mission.to_string());
+    let body = outcome_text(sys, mission, outcome).unwrap_or_default();
+    let choices = flow.outcome_choices();
+    let p = panel_rect(sys, canvas.output_size()?, 520.0);
+    let rects = button_rects(&p, choices.len());
+    let labels: Vec<(FRect, String)> = choices
+        .iter()
+        .zip(&rects)
+        .map(|(c, r)| {
+            let l = match c {
+                OutcomeChoice::Next => "Next mission",
+                OutcomeChoice::Retry => "Retry",
+                OutcomeChoice::Menu => "Main menu",
+            };
+            (*r, l.to_string())
+        })
+        .collect();
+    draw_panel(canvas, tex, tr, sys, &p, title, &sub, &body, &labels, mouse)?;
+    Ok(choices.into_iter().zip(rects).map(|(action, rect)| PanelButton { rect, action }).collect())
+}
+
+/// Camera after a minimap click: centred on `(x, y)`, clamped to the map.
+pub fn camera_on(scene: &Scene, view: (u32, u32), zoom: f32, at: (f32, f32)) -> Camera {
+    let mut cam = Camera::centered_on(at, view, zoom);
+    cam.clamp((scene.backdrop.width, scene.backdrop.height), view);
+    cam
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::campaign::{CampaignMission, MissionType};
+
+    fn mission(id: &str, file: &str, requires: &[&str]) -> CampaignMission {
+        CampaignMission {
+            id: id.into(),
+            location: id.into(),
+            file: file.into(),
+            name: id.into(),
+            kind: MissionType::Story,
+            location_id: 0,
+            lifetime: 1,
+            obligatory: true,
+            window: (0, 1),
+            requires: requires.iter().map(|s| s.to_string()).collect(),
+            excludes: vec![id.into()],
+            chance: 100,
+            priority: 1,
+            pcs: vec![],
+            music: Default::default(),
+        }
+    }
+
+    fn flow() -> GameFlow {
+        let c = Campaign::new(vec![mission("HA", "H01_Lin_VL", &[]), mission("SA", "S01_Not_VL", &["HA"])], 1);
+        GameFlow::new(Some(c))
+    }
+
+    #[test]
+    fn menu_briefing_play_pause_resume() {
+        let mut f = flow();
+        assert_eq!(f.state, State::Menu);
+        assert_eq!(f.on_ui(&UiAction::PlayCampaign), Command::Load("H01_Lin_VL".into()));
+        assert_eq!(f.state, State::Briefing);
+        assert!(f.in_campaign);
+        // Esc in the briefing does not pause; Enter starts.
+        assert_eq!(f.on_ui(&UiAction::OpenPauseMenu), Command::None);
+        f.briefing_closed();
+        assert_eq!(f.state, State::Playing);
+        assert_eq!(f.on_ui(&UiAction::OpenPauseMenu), Command::OpenMenu(MenuScreen::Pause));
+        assert_eq!(f.state, State::Paused);
+        assert!(matches!(f.on_ui(&UiAction::UpdateSettings(MenuSettings::default())), Command::ApplySettings(_)));
+        assert_eq!(f.state, State::Paused);
+        assert_eq!(f.on_ui(&UiAction::ResumeGame), Command::None);
+        assert_eq!(f.state, State::Playing);
+        // Restart from the pause menu reloads the same mission.
+        f.on_ui(&UiAction::OpenPauseMenu);
+        assert_eq!(f.on_ui(&UiAction::RestartMission), Command::Load("H01_Lin_VL".into()));
+        assert_eq!(f.state, State::Briefing);
+        assert_eq!(f.on_ui(&UiAction::QuitToMainMenu), Command::Unload);
+        assert_eq!((f.state, f.mission.as_deref()), (State::Menu, None));
+        assert_eq!(f.on_ui(&UiAction::QuitGame), Command::Quit);
+        assert_eq!(f.state, State::Quit);
+    }
+
+    #[test]
+    fn victory_advances_the_campaign_defeat_retries() {
+        let mut f = flow();
+        f.on_ui(&UiAction::PlayCampaign);
+        f.briefing_closed();
+        f.mission_over(Outcome::Defeat);
+        assert_eq!(f.state, State::Outcome(Outcome::Defeat));
+        assert_eq!(f.outcome_choices(), vec![OutcomeChoice::Retry, OutcomeChoice::Menu]);
+        assert_eq!(f.choose(OutcomeChoice::Retry), Command::Load("H01_Lin_VL".into()));
+        f.briefing_closed();
+        f.mission_over(Outcome::Victory);
+        // A second outcome report is ignored.
+        f.mission_over(Outcome::Defeat);
+        assert_eq!(f.state, State::Outcome(Outcome::Victory));
+        assert!(f.campaign.as_ref().unwrap().done.contains("HA"));
+        assert_eq!(f.outcome_choices()[0], OutcomeChoice::Next);
+        assert_eq!(f.choose(OutcomeChoice::Next), Command::Load("S01_Not_VL".into()));
+        f.briefing_closed();
+        f.mission_over(Outcome::Victory);
+        // Campaign finished: no next mission.
+        assert!(!f.has_next());
+        assert_eq!(f.choose(OutcomeChoice::Next), Command::None);
+        assert_eq!(f.choose(OutcomeChoice::Menu), Command::Unload);
+        assert_eq!(f.state, State::Menu);
+    }
+
+    #[test]
+    fn mission_select_outside_the_campaign_does_not_advance_it() {
+        let mut f = flow();
+        assert_eq!(f.on_ui(&UiAction::StartMission("S01_Not_VL".into())), Command::Load("S01_Not_VL".into()));
+        assert!(!f.in_campaign);
+        f.briefing_closed();
+        f.mission_over(Outcome::Victory);
+        assert!(f.campaign.as_ref().unwrap().done.is_empty());
+        assert!(!f.has_next());
+        // Picking the campaign's next mission in mission select counts as campaign play.
+        let mut f = flow();
+        f.on_ui(&UiAction::StartMission("h01_lin_vl".into()));
+        assert!(f.in_campaign);
+        assert_eq!(f.load_failed(), Command::OpenMenu(MenuScreen::Main));
+        assert_eq!(f.state, State::Menu);
+    }
+
+    #[test]
+    fn combat_lock_does_not_release_script_lock() {
+        let Some(gd) = crate::gamedata::test_game_data() else { return };
+        let scene = Scene::load(&gd, "H01_Lin_VL").unwrap();
+        let mut ai = scene.ai.clone();
+        let Some(g) = ai.npcs.first().map(|n| n.sprite) else { return };
+        use crate::ai::LockOwner;
+        ai.set_locked(g, true);
+        ai.set_lock(g, LockOwner::Combat, true);
+        ai.set_lock(g, LockOwner::Combat, false);
+        assert!(ai.is_locked(g), "a hit recovering must not free the script's lock");
+        ai.set_lock(g, LockOwner::Combat, true);
+        ai.set_locked(g, false);
+        assert!(ai.is_locked(g), "the script unlocking must not free a knocked-out NPC");
+        ai.set_lock(g, LockOwner::Combat, false);
+        assert!(!ai.is_locked(g));
+        // Taking the same lock twice is still one hold.
+        ai.set_locked(g, true);
+        ai.set_locked(g, true);
+        ai.set_locked(g, false);
+        assert!(!ai.is_locked(g));
+    }
+
+    #[test]
+    fn red_texts_and_context_cursor() {
+        let Some(gd) = crate::gamedata::test_game_data() else { return };
+        let sys = TextSystem::load(&gd).unwrap();
+        let (title, _, body) = briefing_text(&sys, "H01_Lin_VL").unwrap();
+        assert!(!title.is_empty() && !body.is_empty());
+        assert!(outcome_text(&sys, "H01_Lin_VL", Outcome::Victory).is_some());
+        assert!(outcome_text(&sys, "H01_Lin_VL", Outcome::Defeat).is_some());
+        let scene = Scene::load(&gd, "H01_Lin_VL").unwrap();
+        let hud = Hud::new(&gd, &sys, &scene).unwrap();
+        let heroes = scene.heroes();
+        let h = heroes[0];
+        let feet = scene.sprites[h].pos;
+        assert!(matches!(context_cursor(&scene, &hud, &heroes, None, (feet.0 as f32, feet.1 as f32 - 20.0), 0), CursorKind::SelectHero(_)));
+        // Nothing selected over empty ground: plain cursor; far outside the walk areas: blocked.
+        assert_eq!(context_cursor(&scene, &hud, &[], None, (1.0, 1.0), 0), CursorKind::Default);
+        assert_eq!(context_cursor(&scene, &hud, &[h], None, (1.0, 1.0), 0), CursorKind::Blocked);
+        assert_eq!(context_cursor(&scene, &hud, &[h], None, (feet.0 as f32 + 3.0, feet.1 as f32 + 60.0), 0).clone(), {
+            let p = (feet.0 as f32 + 3.0, feet.1 as f32 + 60.0);
+            if scene.hero_at(p, 0).is_some() || scene.npc_at(p, 0).is_some() {
+                context_cursor(&scene, &hud, &[h], None, p, 0)
+            } else if scene.nav.as_ref().unwrap().locate(p, None).is_some() {
+                CursorKind::Walk
+            } else {
+                CursorKind::Blocked
+            }
+        });
+        // Every standing NPC under the cursor is an attack target for Robin.
+        if let Some((&v, _)) = scene.actions.npcs.iter().find(|(_, n)| !n.down()) {
+            let f = scene.feet_of(v);
+            if scene.npc_at((f.0, f.1 - 20.0), 0) == Some(v) && scene.hero_at((f.0, f.1 - 20.0), 0).is_none() {
+                let c = context_cursor(&scene, &hud, &[h], None, (f.0, f.1 - 20.0), 0);
+                assert!(matches!(c, CursorKind::Attack | CursorKind::AttackRed), "{c:?}");
+            }
+        }
+    }
+}

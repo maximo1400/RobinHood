@@ -41,6 +41,8 @@ pub enum UiAction {
     OpenPauseMenu,
     /// Resume gameplay from the pause menu.
     ResumeGame,
+    /// "Play!": start (or continue) the campaign with its next mission (`crate::campaign`).
+    PlayCampaign,
     /// Start a mission by `.rhm` stem (e.g. `"H01_Lin_VL"`).
     StartMission(String),
     /// Restart the current mission from the pause menu.

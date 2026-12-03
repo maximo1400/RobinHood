@@ -65,7 +65,16 @@ pub struct Patch {
     pub anim: [u8; 3],
     pub pos: Point,
     pub flags: [u8; 2],
+    /// `(layer, mask_index_in_layer)` pairs enabled when this patch is active.
+    pub cells_on: Vec<(u16, u16)>,
+    /// WOAW sight-obstacle indices enabled when this patch is active.
+    pub obs_on: Vec<u16>,
+    /// `(layer, mask_index_in_layer)` pairs enabled when this patch is inactive.
+    pub cells_off: Vec<(u16, u16)>,
+    /// WOAW sight-obstacle indices enabled when this patch is inactive.
+    pub obs_off: Vec<u16>,
     pub polys: Vec<Vec<Point>>,
+    pub b4: [u8; 2],
     pub doors: Vec<u16>,
 }
 
@@ -81,19 +90,23 @@ pub fn read_patch(r: &mut Reader) -> Result<Patch> {
     r.skip(4)?;
     let flags = [r.u8()?, r.u8()?];
     let mut polys = Vec::new();
-    for _ in 0..2 {
-        r.list(|r| r.skip(4))?; // cells (layer, area)
-        r.list(|r| r.u16())?; // sight obstacles
+    type PatchStateLists = (Vec<(u16, u16)>, Vec<u16>);
+    let mut read_state = |r: &mut Reader| -> Result<PatchStateLists> {
+        let cells = r.list(|r| Ok((r.u16()?, r.u16()?)))?;
+        let obs = r.list(|r| r.u16())?;
         polys.push(read_poly(r)?);
+        polys.push(read_poly(r)?);
+        Ok((cells, obs))
+    };
+    let (cells_on, obs_on) = read_state(r)?;
+    let (cells_off, obs_off) = read_state(r)?;
+    for _ in 0..2 {
         polys.push(read_poly(r)?);
     }
-    for _ in 0..2 {
-        polys.push(read_poly(r)?);
-    }
-    r.skip(2)?;
+    let b4 = [r.u8()?, r.u8()?];
     let doors = r.list(|r| r.u16())?;
     r.u16()?;
-    Ok(Patch { element, frames, anim, pos, flags, polys, doors })
+    Ok(Patch { element, frames, anim, pos, flags, cells_on, obs_on, cells_off, obs_off, polys, b4, doors })
 }
 
 #[derive(Debug, Clone)]
@@ -185,8 +198,8 @@ pub struct SightObstacle {
     pub areas: Vec<u16>,
 }
 
-fn read_woaw(r: &mut Reader) -> Result<Vec<SightObstacle>> {
-    r.list(|r| r.u16())?;
+/// Read a `WOAW` sight-obstacle list (used by `.rhp` `WOAW` after its area list, and by `.rhm` `TING`).
+pub fn read_woaw_obstacles(r: &mut Reader) -> Result<Vec<SightObstacle>> {
     r.list(|r| {
         let points = r.list(|r| Ok([r.f32()?, r.f32()?, r.f32()?, r.f32()?]))?;
         let min = [r.f32()?, r.f32()?, r.f32()?];
@@ -198,6 +211,11 @@ fn read_woaw(r: &mut Reader) -> Result<Vec<SightObstacle>> {
         let areas = r.list(|r| r.u16())?;
         Ok(SightObstacle { points, min, max, areas })
     })
+}
+
+fn read_woaw(r: &mut Reader) -> Result<Vec<SightObstacle>> {
+    r.list(|r| r.u16())?;
+    read_woaw_obstacles(r)
 }
 
 /// Connection between WOAW sight obstacles (`007 `, `level+0x4144`).
@@ -519,5 +537,36 @@ mod tests {
         assert_eq!(sher.dark_zones[0].modes, 4);
         assert!(point_in_poly(&sher.dark_zones[0].poly, 450.0, 600.0));
         assert!(!point_in_poly(&sher.dark_zones[0].poly, 5.0, 5.0));
+    }
+
+    #[test]
+    fn patches_index_valid_masks_obstacles_doors() {
+        let Some(gd) = test_game_data() else { return };
+        let dir = gd.require(&["DATA", "Levels"]).unwrap();
+        let mut total = 0usize;
+        for e in std::fs::read_dir(dir).unwrap().flatten() {
+            if e.path().extension().is_some_and(|x| x == "rhp") {
+                let lv = Level::parse(&std::fs::read(e.path()).unwrap()).unwrap();
+                let mut layer_masks = std::collections::HashMap::<u16, usize>::new();
+                for m in &lv.masks {
+                    *layer_masks.entry(m.layer).or_default() += 1;
+                }
+                let door_count: usize = lv.buildings.iter().map(|b| b.doors.len()).sum();
+                for p in &lv.patches {
+                    for &(layer, idx) in p.cells_on.iter().chain(&p.cells_off) {
+                        let max = layer_masks.get(&layer).copied().unwrap_or(0);
+                        assert!((idx as usize) < max, "{}: cell ({layer}, {idx}) >= {max}", e.path().display());
+                    }
+                    for &obs in p.obs_on.iter().chain(&p.obs_off) {
+                        assert!((obs as usize) < lv.obstacles.len(), "{}: obs {obs}", e.path().display());
+                    }
+                    for &door in &p.doors {
+                        assert!((door as usize) < door_count, "{}: door {door} >= {door_count}", e.path().display());
+                    }
+                    total += 1;
+                }
+            }
+        }
+        assert_eq!(total, 80);
     }
 }

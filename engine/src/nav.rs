@@ -61,6 +61,8 @@ pub struct Link {
     pub door: Option<Vec2>,
     /// Only usable from `a` to `b`.
     pub oneway: bool,
+    /// Can be traversed (gates/doors can be disabled by `TUPO`/`POUF` patches or `SetDoorActivation`).
+    pub enabled: bool,
 }
 
 /// One walk area with its corner graph.
@@ -134,6 +136,8 @@ pub struct PathPoint {
 pub struct NavMesh {
     pub areas: Vec<NavArea>,
     pub links: Vec<Link>,
+    /// Flat `FARM` door index (`GetGate(i)`) → link index in [`Self::links`], if connected.
+    pub door_links: Vec<Option<usize>>,
     /// Flat (area + holes) index → nav area (holes map to `None`).
     pub flat: Vec<Option<usize>>,
     /// Waypoint offset box (size class 0).
@@ -600,13 +604,14 @@ impl NavMesh {
                 }
             }
         }
-        let mut mesh = NavMesh { areas, links: Vec::new(), flat, size, half };
+        let mut mesh = NavMesh { areas, links: Vec::new(), door_links: Vec::new(), flat, size, half };
         // FARM doors and gates.
         for b in &level.buildings {
             for d in &b.doors {
                 let raw = RawDoor { kind: d.kind, a: d.a, door: d.door_point, b: d.b };
                 let kind = if b.is_building { LinkKind::BuildingDoor } else { LinkKind::Door };
-                mesh.add_door(kind, &raw);
+                let link_idx = mesh.add_door(kind, &raw);
+                mesh.door_links.push(link_idx);
             }
         }
         if let Some(raw) = level.raw_chunk(" AZ ") {
@@ -642,16 +647,30 @@ impl NavMesh {
         c.first().copied()
     }
 
-    fn add_door(&mut self, kind: LinkKind, d: &RawDoor) {
-        let (Some(aa), Some(ba)) = (self.side_area(d.a), self.side_area(d.b)) else { return };
+    fn add_door(&mut self, kind: LinkKind, d: &RawDoor) -> Option<usize> {
+        let (Some(aa), Some(ba)) = (self.side_area(d.a), self.side_area(d.b)) else { return None };
         let _ = d.kind;
+        let idx = self.links.len();
         self.links.push(Link {
             kind,
             a: LinkEnd { area: aa, pos: to_f(d.a.0) },
             b: LinkEnd { area: ba, pos: to_f(d.b.0) },
             door: Some(to_f(d.door)),
             oneway: false,
+            enabled: true,
         });
+        Some(idx)
+    }
+
+    /// Enable or disable a `FARM` door/gate link by flat `FARM` door index.
+    pub fn set_door_enabled(&mut self, door_idx: usize, enabled: bool) -> bool {
+        let Some(Some(li)) = self.door_links.get(door_idx).copied() else { return false };
+        if let Some(link) = self.links.get_mut(li) {
+            link.enabled = enabled;
+            true
+        } else {
+            false
+        }
     }
 
     /// PPPP (`FUN_004fb510`): `u16 n × {poly, u16 area, u16 id, u8}` zones, then `u16 n × {end, end, u8 kind}`,
@@ -688,6 +707,7 @@ impl NavMesh {
                 b: LinkEnd { area: ba, pos: b },
                 door: None,
                 oneway: kind == 0 && ha > hb,
+                enabled: true,
             });
         }
         Ok(())
@@ -831,6 +851,9 @@ impl NavMesh {
                 push(t, dist(pos, to), &mut heap);
             }
             for &li in &self.areas[area].links {
+                if !self.links[li].enabled {
+                    continue;
+                }
                 for side in 0..2 {
                     let k = li * 2 + side;
                     let e = end(k);
