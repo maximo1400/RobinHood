@@ -9,6 +9,7 @@
 //! - [`UiTextures`] — shared SDL3 texture cache for `DEFAULT.RES` UI sprites and `Image565` bitmaps.
 
 pub mod assets;
+pub mod campaign_map;
 pub mod hud;
 pub mod menu;
 

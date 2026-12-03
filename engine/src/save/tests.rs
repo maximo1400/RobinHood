@@ -74,6 +74,22 @@ fn campaign_round_trip() {
     assert_eq!(orig.renown, 3);
     assert_eq!(orig.failed.get("SA").copied(), Some(1));
     assert!(orig.done.contains(&first));
+    // HQ state (version 2).
+    orig.band.push(crate::campaign::Member::new(4));
+    orig.band[1].state = crate::campaign::MemberState::Wounded;
+    orig.band[1].health = 50;
+    orig.band[1].exp = [30, 70];
+    orig.lost.push(crate::campaign::Member::new(8));
+    orig.team = vec![0, 1];
+    orig.chosen = Some("SB".into());
+    orig.current = Some("HQ".into());
+    orig.previous = Some("EZ".into());
+    orig.level = Some(3);
+    orig.money = 120;
+    orig.prepare = true;
+    orig.flag_1c0 = true;
+    orig.values.insert(10, 2);
+    orig.values.insert(0, -1);
 
     save_campaign_to(&path, &orig).unwrap();
     let prog = load_campaign_from(&path).unwrap();
@@ -87,6 +103,12 @@ fn campaign_round_trip() {
     assert_eq!(restored.failed, orig.failed);
     assert_eq!(restored.renown, orig.renown);
     assert_eq!(restored.offer, orig.offer);
+    assert_eq!(restored.band, orig.band);
+    assert_eq!(restored.lost, orig.lost);
+    assert_eq!(restored.team, orig.team);
+    assert_eq!((&restored.chosen, &restored.current, &restored.previous), (&orig.chosen, &orig.current, &orig.previous));
+    assert_eq!((restored.level, restored.money, restored.prepare, restored.flag_1c0), (Some(3), 120, true, true));
+    assert_eq!(restored.values, orig.values);
     assert_eq!(restored.rng_state(), orig.rng_state());
     assert_eq!(restored.next().map(|m| &m.id), orig.next().map(|m| &m.id));
 
@@ -102,6 +124,33 @@ fn campaign_round_trip() {
     assert_eq!(orig.done, restored.done);
     assert_eq!(orig.age, restored.age);
     assert_eq!(orig.rng_state(), restored.rng_state());
+}
+
+#[test]
+fn campaign_v1_file_migrates() {
+    let Some(gd) = test_game_data() else { return };
+    // A version 1 file (round 7): no HQ state.
+    let v1 = "version = 1\nrenown = 2\nrng = 77\nrandom_appearance = true\n\
+              done = [\"HA\", \"SA\", \"SB\", \"EZ\"]\nexpired = []\noffer = [\"SC\"]\n\n[age]\n\"SC\" = 1\n\n[failed]\n";
+    let prog = decode_campaign(v1).unwrap();
+    assert_eq!(prog.version, 1);
+    let mut c = Campaign::load(&gd, 1).unwrap();
+    prog.apply_to(&mut c);
+    assert_eq!(c.renown, 2);
+    // Robin + the heroes rescued in SA (Stuteley) and SB (Will Scarlet).
+    let band: Vec<u32> = c.band.iter().map(|m| m.profile).collect();
+    assert_eq!(band, vec![0, 4, 5]);
+    assert!(c.team.is_empty() && c.chosen.is_none() && c.values.is_empty());
+    // Saved again it is version 2 and survives the round trip.
+    let text = encode_campaign(&CampaignProgress::from_campaign(&c));
+    assert!(text.contains("version = 2"));
+    let again = decode_campaign(&text).unwrap();
+    assert_eq!(again.version, CAMPAIGN_VERSION);
+    let mut d = Campaign::load(&gd, 5).unwrap();
+    again.apply_to(&mut d);
+    assert_eq!(d.band, c.band);
+    // Future versions are refused.
+    assert!(decode_campaign("version = 3\n").is_err());
 }
 
 fn step_sim(scene: &mut Scene, rt: &mut Option<ScriptRuntime>, tick: u64) {
@@ -135,6 +184,8 @@ fn canonical_bytes(scene: &Scene, rt: Option<&ScriptRuntime>, sim_tick: u64) -> 
         show_minimap: true,
         show_objectives: false,
         show_enemy_fov: true,
+        music_track: Some("Sherwood".to_string()),
+        music_pos_secs: 12.5,
     };
     encode_mission_save(&hdr, &st, scene, rt).unwrap()
 }
@@ -191,6 +242,8 @@ fn verify_mission_determinism(mission: &str, n_ticks: u64, m_ticks: u64) {
         show_minimap: false,
         show_objectives: true,
         show_enemy_fov: true,
+        music_track: Some("Lincoln_D".to_string()),
+        music_pos_secs: 4.25,
     };
     save_mission_to(&save_path, &hdr_n, &st_n, &scene_a, rt_a.as_ref()).unwrap();
 

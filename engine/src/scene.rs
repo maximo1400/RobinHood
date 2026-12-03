@@ -173,6 +173,12 @@ pub struct Scene {
 
 impl Scene {
     pub fn load(gd: &GameData, mission_name: &str) -> Result<Scene> {
+        Scene::load_with_team(gd, mission_name, None)
+    }
+
+    /// Load a mission whose free SCOT start points (`last = 0`) take `team` (`.rhs` stems, the team
+    /// chosen in the campaign, see `campaign::assign_team`); `None` = the viewer's default team.
+    pub fn load_with_team(gd: &GameData, mission_name: &str, team: Option<&[String]>) -> Result<Scene> {
         let stem = mission_name.strip_suffix(".rhm").unwrap_or(mission_name);
         let mission = Mission::parse(&gd.read(&["DATA", "Levels", &format!("{stem}.rhm")])?)
             .with_context(|| format!("parsing mission {stem}"))?;
@@ -246,8 +252,13 @@ impl Scene {
             .and_then(|d| anim::scot_last_bytes(&d))
             .unwrap_or_default();
         let lasts: Vec<u8> = (0..mission.heroes.len()).map(|i| lasts.get(i).copied().unwrap_or(0)).collect();
-        let team = anim::assign_heroes(&lasts);
+        let team: Vec<Option<String>> = match team {
+            Some(t) => crate::campaign::assign_team(&lasts, t),
+            None => anim::assign_heroes(&lasts).into_iter().map(|s| Some(s.to_string())).collect(),
+        };
         for (h, name) in mission.heroes.iter().zip(team) {
+            let Some(name) = name else { continue };
+            let name = name.as_str();
             let label = format!("{name} ({})", h.name.as_deref().unwrap_or("start"));
             let pos = (h.x as i32, h.y as i32);
             let req = CharReq { kind: SpriteKind::Hero, stem: name, label, pos, dir: h.dir as u8, action: h.b };

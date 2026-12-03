@@ -56,6 +56,8 @@ pub struct SessionState {
     pub show_minimap: bool,
     pub show_objectives: bool,
     pub show_enemy_fov: bool,
+    pub music_track: Option<String>,
+    pub music_pos_secs: f64,
 }
 
 impl Default for SessionState {
@@ -72,6 +74,8 @@ impl Default for SessionState {
             show_minimap: true,
             show_objectives: true,
             show_enemy_fov: false,
+            music_track: None,
+            music_pos_secs: 0.0,
         }
     }
 }
@@ -310,12 +314,16 @@ fn write_session(w: &mut BinWriter, s: &SessionState) {
             Order::Tie => 2,
             Order::Carry => 3,
             Order::Sword => 4,
+            Order::Search => 5,
+            Order::Pickpocket => 6,
         });
     });
     w.opt(s.script_focus.as_ref(), |w, &p| w.f32_pair(p));
     w.bool(s.show_minimap);
     w.bool(s.show_objectives);
     w.bool(s.show_enemy_fov);
+    w.opt(s.music_track.as_ref(), |w, t| w.str(t));
+    w.u64(s.music_pos_secs.to_bits());
 }
 
 fn read_session(r: &mut BinReader<'_>) -> Result<SessionState> {
@@ -333,6 +341,8 @@ fn read_session(r: &mut BinReader<'_>) -> Result<SessionState> {
                 2 => Order::Tie,
                 3 => Order::Carry,
                 4 => Order::Sword,
+                5 => Order::Search,
+                6 => Order::Pickpocket,
                 t => bail!("unknown Order tag {t}"),
             })
         })?,
@@ -340,6 +350,8 @@ fn read_session(r: &mut BinReader<'_>) -> Result<SessionState> {
         show_minimap: r.bool()?,
         show_objectives: r.bool()?,
         show_enemy_fov: r.bool()?,
+        music_track: r.opt(|r| r.str())?,
+        music_pos_secs: f64::from_bits(r.u64()?),
     })
 }
 

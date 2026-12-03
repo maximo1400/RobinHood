@@ -122,6 +122,14 @@ enum BtnAction {
     ConfirmSlotAction,
     DeleteSelectedSlot,
     BackFromSaveLoad,
+    ConfirmYes,
+    ConfirmNo,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ConfirmKind {
+    Delete(usize),
+    Overwrite(usize),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -197,6 +205,7 @@ pub struct Menu {
     hover: Option<HoverTarget>,
     pressed_btn: Option<usize>,
     dragging_slider: Option<SliderId>,
+    confirm: Option<ConfirmKind>,
 }
 
 impl Menu {
@@ -235,6 +244,7 @@ impl Menu {
             hover: None,
             pressed_btn: None,
             dragging_slider: None,
+            confirm: None,
         })
     }
 
@@ -269,6 +279,7 @@ impl Menu {
         self.hover = None;
         self.pressed_btn = None;
         self.dragging_slider = None;
+        self.confirm = None;
     }
 
     /// Open [`MenuScreen::SaveLoad`] in Load or Save mode, remembering `self.screen`.
@@ -288,6 +299,7 @@ impl Menu {
         self.hover = None;
         self.pressed_btn = None;
         self.dragging_slider = None;
+        self.confirm = None;
     }
 
     /// Configure the viewport dimensions before the first [`Self::draw`].
@@ -416,7 +428,20 @@ impl Menu {
         }
     }
 
+    pub fn pending_confirm(&self) -> bool {
+        self.confirm.is_some()
+    }
+
     fn handle_key(&mut self, key: Keycode, mut audio: Option<&mut Audio>) -> Option<UiAction> {
+        if self.confirm.is_some() {
+            return match key {
+                Keycode::Return | Keycode::KpEnter | Keycode::Y => {
+                    self.trigger_button(BtnAction::ConfirmYes, audio)
+                }
+                Keycode::Escape | Keycode::N => self.trigger_button(BtnAction::ConfirmNo, audio),
+                _ => None,
+            };
+        }
         match (self.screen, key) {
             (MenuScreen::Pause, Keycode::Escape) => {
                 play_sfx(&mut audio, SFX_CONFIRM);
@@ -581,10 +606,16 @@ impl Menu {
                         Some(UiAction::LoadSlot(entry.slot))
                     }
                     SaveLoadMode::Save => {
-                        play_sfx(&mut audio, SFX_CONFIRM);
-                        let slot = entry.slot;
-                        self.screen = self.return_screen;
-                        Some(UiAction::SaveSlot(slot))
+                        if entry.header.is_some() {
+                            play_sfx(&mut audio, SFX_CLICK);
+                            self.confirm = Some(ConfirmKind::Overwrite(self.selected_slot));
+                            None
+                        } else {
+                            play_sfx(&mut audio, SFX_CONFIRM);
+                            let slot = entry.slot;
+                            self.screen = self.return_screen;
+                            Some(UiAction::SaveSlot(slot))
+                        }
                     }
                 }
             }
@@ -592,15 +623,40 @@ impl Menu {
                 if let Some(entry) = self.save_slots.get(self.selected_slot)
                     && entry.header.is_some()
                 {
-                    let _ = delete_slot(entry.slot);
-                    self.refresh_save_slots();
                     play_sfx(&mut audio, SFX_CLICK);
+                    self.confirm = Some(ConfirmKind::Delete(self.selected_slot));
                 }
                 None
             }
             BtnAction::BackFromSaveLoad => {
                 play_sfx(&mut audio, SFX_CONFIRM);
                 self.screen = self.return_screen;
+                None
+            }
+            BtnAction::ConfirmYes => {
+                let kind = self.confirm.take()?;
+                match kind {
+                    ConfirmKind::Delete(idx) => {
+                        if let Some(entry) = self.save_slots.get(idx)
+                            && entry.header.is_some()
+                        {
+                            let _ = delete_slot(entry.slot);
+                            self.refresh_save_slots();
+                        }
+                        play_sfx(&mut audio, SFX_CONFIRM);
+                        None
+                    }
+                    ConfirmKind::Overwrite(idx) => {
+                        let slot = self.save_slots.get(idx)?.slot;
+                        play_sfx(&mut audio, SFX_CONFIRM);
+                        self.screen = self.return_screen;
+                        Some(UiAction::SaveSlot(slot))
+                    }
+                }
+            }
+            BtnAction::ConfirmNo => {
+                self.confirm = None;
+                play_sfx(&mut audio, SFX_CLICK);
                 None
             }
         }
@@ -912,51 +968,77 @@ impl Menu {
                 });
             }
             MenuScreen::SaveLoad => {
-                let panel_w = (vw - 64).min(760);
-                let panel_h = (vh - 64).min(560);
-                let px = (vw - panel_w) / 2;
-                let py = (vh - panel_h) / 2;
+                if self.confirm.is_some() {
+                    let mw = 460;
+                    let mh = 180;
+                    let mx = (vw - mw) / 2;
+                    let my = (vh - mh) / 2;
+                    let bw = 152;
+                    let bh = 38;
+                    let gap = 24;
+                    let bx = mx + (mw - (bw * 2 + gap)) / 2;
+                    let by = my + mh - bh - 20;
+                    buttons.push(BtnSpec {
+                        rect: RectI::new(bx, by, bw, bh),
+                        label: self.label_or(sys, 330, "Yes"),
+                        action: BtnAction::ConfirmYes,
+                        enabled: true,
+                        selected: false,
+                    });
+                    buttons.push(BtnSpec {
+                        rect: RectI::new(bx + bw + gap, by, bw, bh),
+                        label: self.label_or(sys, 331, "No"),
+                        action: BtnAction::ConfirmNo,
+                        enabled: true,
+                        selected: false,
+                    });
+                } else {
+                    let panel_w = (vw - 64).min(760);
+                    let panel_h = (vh - 64).min(560);
+                    let px = (vw - panel_w) / 2;
+                    let py = (vh - panel_h) / 2;
 
-                let list_x = px + 28;
-                let list_w = panel_w - 56;
-                let list_y = py + 76;
-                let row_h = 38;
-                let gap = 6;
-                for (idx, _) in self.save_slots.iter().enumerate() {
-                    if list_y + idx as i32 * (row_h + gap) + row_h > py + panel_h - 68 {
-                        break;
+                    let list_x = px + 28;
+                    let list_w = panel_w - 56;
+                    let list_y = py + 76;
+                    let row_h = 38;
+                    let gap = 6;
+                    for (idx, _) in self.save_slots.iter().enumerate() {
+                        if list_y + idx as i32 * (row_h + gap) + row_h > py + panel_h - 68 {
+                            break;
+                        }
+                        slot_rows.push((idx, RectI::new(list_x, list_y + idx as i32 * (row_h + gap), list_w, row_h)));
                     }
-                    slot_rows.push((idx, RectI::new(list_x, list_y + idx as i32 * (row_h + gap), list_w, row_h)));
-                }
 
-                let occupied = self.save_slots.get(self.selected_slot).is_some_and(|s| s.header.is_some());
-                let valid_sel = self.selected_slot < self.save_slots.len();
-                let btn_y = py + panel_h - 56;
-                let (confirm_label, confirm_ok) = match self.save_load_mode {
-                    SaveLoadMode::Load => (self.label_or(sys, 10, "Load"), occupied),
-                    SaveLoadMode::Save => (self.label_or(sys, 11, "Save"), valid_sel),
-                };
-                buttons.push(BtnSpec {
-                    rect: RectI::new(px + 28, btn_y, 176, 39),
-                    label: confirm_label,
-                    action: BtnAction::ConfirmSlotAction,
-                    enabled: confirm_ok,
-                    selected: false,
-                });
-                buttons.push(BtnSpec {
-                    rect: RectI::new(px + 216, btn_y, 160, 39),
-                    label: self.label_or(sys, 8, "Delete"),
-                    action: BtnAction::DeleteSelectedSlot,
-                    enabled: occupied,
-                    selected: false,
-                });
-                buttons.push(BtnSpec {
-                    rect: RectI::new(px + panel_w - 194, btn_y, 166, 39),
-                    label: self.label_or(sys, 17, "Back"),
-                    action: BtnAction::BackFromSaveLoad,
-                    enabled: true,
-                    selected: false,
-                });
+                    let occupied = self.save_slots.get(self.selected_slot).is_some_and(|s| s.header.is_some());
+                    let valid_sel = self.selected_slot < self.save_slots.len();
+                    let btn_y = py + panel_h - 56;
+                    let (confirm_label, confirm_ok) = match self.save_load_mode {
+                        SaveLoadMode::Load => (self.label_or(sys, 10, "Load"), occupied),
+                        SaveLoadMode::Save => (self.label_or(sys, 11, "Save"), valid_sel),
+                    };
+                    buttons.push(BtnSpec {
+                        rect: RectI::new(px + 28, btn_y, 176, 39),
+                        label: confirm_label,
+                        action: BtnAction::ConfirmSlotAction,
+                        enabled: confirm_ok,
+                        selected: false,
+                    });
+                    buttons.push(BtnSpec {
+                        rect: RectI::new(px + 216, btn_y, 160, 39),
+                        label: self.label_or(sys, 8, "Delete"),
+                        action: BtnAction::DeleteSelectedSlot,
+                        enabled: occupied,
+                        selected: false,
+                    });
+                    buttons.push(BtnSpec {
+                        rect: RectI::new(px + panel_w - 194, btn_y, 166, 39),
+                        label: self.label_or(sys, 17, "Back"),
+                        action: BtnAction::BackFromSaveLoad,
+                        enabled: true,
+                        selected: false,
+                    });
+                }
             }
         }
 
@@ -1290,6 +1372,30 @@ impl Menu {
             }
         }
 
+        if let Some(kind) = self.confirm {
+            canvas.set_draw_color(Color::RGBA(0, 0, 0, 150));
+            let _ = canvas.fill_rect(FRect::new(0.0, 0.0, vw as f32, vh as f32));
+            let mw = 460;
+            let mh = 180;
+            let mx = (vw - mw) / 2;
+            let my = (vh - mh) / 2;
+            canvas.set_draw_color(Color::RGBA(26, 21, 14, 245));
+            let _ = canvas.fill_rect(FRect::new(mx as f32, my as f32, mw as f32, mh as f32));
+            canvas.set_draw_color(Color::RGBA(198, 162, 86, 245));
+            let _ = canvas.draw_rect(FRect::new(mx as f32, my as f32, mw as f32, mh as f32));
+            let prompt = match kind {
+                ConfirmKind::Delete(_) => self.label_or(sys, 32, "Are you sure you want to delete this saved game ?"),
+                ConfirmKind::Overwrite(_) => self.label_or(sys, 33, "Are you sure you want to overwrite this saved game ?"),
+            };
+            if let Some(font) = row_font_sel.or(list_font) {
+                let mut ty = my + 24;
+                for line in wrap_text(font, &prompt, mw - 40).into_iter().take(3) {
+                    draw_centered_in_rect(canvas, tr, font, &line, RectI::new(mx + 20, ty, mw - 40, font.height as i32 + 4))?;
+                    ty += font.height as i32 + 4;
+                }
+            }
+        }
+
         self.draw_buttons(canvas, tex, tr, sys, &layout.buttons)?;
         Ok(())
     }
@@ -1615,4 +1721,82 @@ fn mission_sort_key(stem: &str) -> (u8, String) {
         4
     };
     (group, u)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::gamedata::test_game_data;
+    use crate::save::SaveHeader;
+
+    fn sample_slot(slot: SaveSlot, occupied: bool) -> SaveSlotInfo {
+        SaveSlotInfo {
+            slot,
+            header: occupied.then(|| SaveHeader {
+                version: 1,
+                mission_name: "H01_Lin_VL".to_string(),
+                mission_title: "Lincoln".to_string(),
+                timestamp_secs: 1_700_000_000,
+                sim_tick: 50,
+                in_campaign: true,
+                difficulty: Difficulty::Medium,
+            }),
+        }
+    }
+
+    #[test]
+    fn save_overwrite_and_delete_confirmation_flow() {
+        let Some(gd) = test_game_data() else { return };
+        let sys = TextSystem::load(&gd).unwrap();
+        let mut menu = Menu::new(&gd, &sys).unwrap();
+        menu.set_view_size(1024, 768);
+        menu.open_save_load(SaveLoadMode::Save);
+        menu.save_slots = vec![
+            sample_slot(SaveSlot::Quicksave, false),
+            sample_slot(SaveSlot::Manual(1), true),
+            sample_slot(SaveSlot::Manual(2), false),
+        ];
+
+        // Saving onto an empty slot (slot 2) acts immediately without confirmation.
+        menu.selected_slot = 2;
+        let act = menu.trigger_button(BtnAction::ConfirmSlotAction, None);
+        assert_eq!(act, Some(UiAction::SaveSlot(SaveSlot::Manual(2))));
+        assert!(!menu.pending_confirm());
+
+        // Saving onto an occupied slot (slot 1) opens the overwrite confirmation modal (TEXT[33]).
+        menu.open_save_load(SaveLoadMode::Save);
+        menu.save_slots = vec![
+            sample_slot(SaveSlot::Quicksave, false),
+            sample_slot(SaveSlot::Manual(1), true),
+            sample_slot(SaveSlot::Manual(2), false),
+        ];
+        menu.selected_slot = 1;
+        assert_eq!(menu.trigger_button(BtnAction::ConfirmSlotAction, None), None);
+        assert!(menu.pending_confirm());
+        assert_eq!(menu_text(&sys, 33).trim(), "Are you sure to want to overwrite this saved game ?");
+        assert_eq!(menu_text(&sys, 32).trim(), "Are you sure to want to delete this saved game ?");
+
+        // Cancelling with Escape/No keeps SaveLoad open and emits no SaveSlot.
+        assert_eq!(menu.handle_key(Keycode::Escape, None), None);
+        assert!(!menu.pending_confirm());
+        assert_eq!(menu.screen, MenuScreen::SaveLoad);
+
+        // Confirming overwrite with Return/Yes emits SaveSlot(Manual(1)).
+        assert_eq!(menu.trigger_button(BtnAction::ConfirmSlotAction, None), None);
+        assert!(menu.pending_confirm());
+        assert_eq!(menu.handle_key(Keycode::Return, None), Some(UiAction::SaveSlot(SaveSlot::Manual(1))));
+        assert!(!menu.pending_confirm());
+
+        // Deleting an occupied slot asks for confirmation and cancels cleanly on 'N'.
+        menu.open_save_load(SaveLoadMode::Load);
+        menu.save_slots = vec![
+            sample_slot(SaveSlot::Quicksave, false),
+            sample_slot(SaveSlot::Manual(1), true),
+        ];
+        menu.selected_slot = 1;
+        assert_eq!(menu.trigger_button(BtnAction::DeleteSelectedSlot, None), None);
+        assert!(menu.pending_confirm());
+        assert_eq!(menu.handle_key(Keycode::N, None), None);
+        assert!(!menu.pending_confirm());
+    }
 }

@@ -130,6 +130,8 @@ pub enum ActionEvent {
     Strike { tick: u64, by: usize, target: usize, slot: usize, health: u16, ko: u16, parried: bool },
     /// An NPC woke a knocked-out comrade (`SUBSTATE-SEEKING-BODY-AWAKENING-SLEEPER`).
     Awakened { tick: u64, target: usize, by: usize },
+    /// A hero took money from `target` (body search or pickpocket).
+    Stole { tick: u64, target: usize, by: usize, amount: i32 },
 }
 
 /// Noises and hits of the last action step; the AI reads them on the next tick (cleared at the start of
@@ -180,6 +182,10 @@ pub enum Order {
     Carry,
     /// Sword attack (strikes 67..75, `FUN_004820e0`).
     Sword,
+    /// Search a knocked-out, tied, or dead body for money (`122` / `282`).
+    Search,
+    /// Pickpocket a standing unaware NPC (`124`).
+    Pickpocket,
 }
 
 /// Combat state of a non-player character.
@@ -193,6 +199,10 @@ pub struct Npc {
     pub tied: bool,
     pub carried_by: Option<usize>,
     pub dir: u8,
+    /// Money carried (OILE / BORG `wealth`, script property 1 / `+0x4f0`).
+    pub money: i32,
+    /// True for OILE civilians (used by context-action pickpocketing).
+    pub is_civilian: bool,
     /// Feet at the previous step and the per-tick motion since (arrow lead).
     last: Option<(f32, f32)>,
     vel: (f32, f32),
@@ -221,6 +231,10 @@ enum Effect {
     Tie(usize),
     /// Sword strike (target, slot).
     Sword(usize, usize),
+    /// Search a downed body (target).
+    Search(usize),
+    /// Pickpocket a standing unaware NPC (target).
+    Pickpocket(usize),
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -312,6 +326,10 @@ pub struct Actions {
     /// Fighting profiles, `profile.cpf` section 1.
     pub swords: Vec<sword::SwordProfile>,
     pub stimuli: Stimuli,
+    /// Money taken by heroes in this scene (for headless checks without a script runtime).
+    pub purse: i32,
+    /// `(target_sprite, amount)` thefts pending sync into `ScriptRuntime`.
+    pub stolen: Vec<(usize, i32)>,
     rng: u32,
 }
 
@@ -426,6 +444,8 @@ pub fn attach(scene: &mut Scene, gd: &GameData) {
                     tied: false,
                     carried_by: None,
                     dir: sprite_dir(s),
+                    money: actor.map_or(0, |a| a.wealth as i32),
+                    is_civilian: actor.is_some_and(|a| a.kind == ActorKind::Civilian),
                     last: None,
                     vel: (0.0, 0.0),
                     recover_at: None,
@@ -585,7 +605,45 @@ impl Scene {
                 }
                 Ok(())
             }
+            Order::Search => {
+                if !n.down() {
+                    return Err("not down");
+                }
+                if hero.carrying.is_some() {
+                    return Err("carrying a body");
+                }
+                if !ht.has(ids::SEARCH_BODY) {
+                    return Err("cannot search");
+                }
+                if n.money <= 0 {
+                    return Err("no money");
+                }
+                Ok(())
+            }
+            Order::Pickpocket => {
+                if n.down() {
+                    return Err("already down");
+                }
+                if hero.carrying.is_some() {
+                    return Err("carrying a body");
+                }
+                if !ht.has(ids::PICKPOCKET) {
+                    return Err("cannot pickpocket");
+                }
+                if self.npc_alerted(target) {
+                    return Err("target is alerted");
+                }
+                if n.money <= 0 {
+                    return Err("no money");
+                }
+                Ok(())
+            }
         }
+    }
+
+    /// True if NPC `i` is alerted (AI state `SEEKING` or higher).
+    pub fn npc_alerted(&self, i: usize) -> bool {
+        self.ai.npc_of(i).is_some_and(|k| self.ai.npcs[k].main >= crate::ai::main_state::SEEKING)
     }
 
     /// Strike slots hero / NPC `i` can deliver: an animation for it and some damage or KO points.
@@ -664,22 +722,42 @@ impl Scene {
                 let anim = sword::anim_of_strike(slot).unwrap();
                 steps.push_back(Step::Play { anim, face: Some(target), effect: Effect::Sword(target, slot) });
             }
+            Order::Search => {
+                let t = AnimTable::new(self.sprites[h].object());
+                let anim = if crouched && t.has(ids::SEARCH_BODY_CROUCHED) {
+                    ids::SEARCH_BODY_CROUCHED
+                } else {
+                    stand(&mut steps);
+                    ids::SEARCH_BODY
+                };
+                steps.push_back(Step::Approach { target, reach: BODY_REACH });
+                steps.push_back(Step::Play { anim, face: Some(target), effect: Effect::Search(target) });
+            }
+            Order::Pickpocket => {
+                stand(&mut steps);
+                steps.push_back(Step::Approach { target, reach: BODY_REACH });
+                steps.push_back(Step::Play { anim: ids::PICKPOCKET, face: Some(target), effect: Effect::Pickpocket(target) });
+            }
         }
         self.start_steps(h, steps);
         Ok(())
     }
 
-    /// Right-click context action on `target`: punch a standing enemy, pick up a body
-    /// (`tie` = tie up a knocked-out one instead) **[inf: mapping of the original cursor modes]**.
+    /// Right-click context action on `target`: search/carry/tie a body, pickpocket an unaware
+    /// rich civilian (or Shift+right-click an unaware rich NPC), fight an alerted soldier, else punch.
     pub fn order_context(&mut self, h: usize, target: usize, tie: bool) -> Result<Order, &'static str> {
-        let down = self.actions.npcs.get(&target).ok_or("not a character")?.down();
-        // An alerted soldier is fought with the sword, an unaware one knocked out **[inf]**.
-        let alerted = self.ai.npc_of(target).is_some_and(|k| self.ai.npcs[k].main >= crate::ai::main_state::SEEKING);
+        let n = self.actions.npcs.get(&target).ok_or("not a character")?;
+        let down = n.down();
+        let has_money = n.money > 0;
+        let is_civ = n.is_civilian;
+        let alerted = self.npc_alerted(target);
         let order = match (down, tie) {
+            (true, true) => Order::Tie,
+            (true, false) if has_money && self.can_order(h, Order::Search, target).is_ok() => Order::Search,
+            (true, false) => Order::Carry,
+            (false, _) if !alerted && has_money && (is_civ || tie) && self.can_order(h, Order::Pickpocket, target).is_ok() => Order::Pickpocket,
             (false, _) if alerted && self.can_order(h, Order::Sword, target).is_ok() => Order::Sword,
             (false, _) => Order::Punch,
-            (true, true) => Order::Tie,
-            (true, false) => Order::Carry,
         };
         self.order_action(h, order, target).map(|_| order)
     }
@@ -1192,7 +1270,7 @@ impl Scene {
                         self.cancel(h);
                         return;
                     }
-                    if let Effect::Punch(t) | Effect::Shoot(t) | Effect::Tie(t) | Effect::Lift(t) | Effect::Sword(t, _) = effect
+                    if let Effect::Punch(t) | Effect::Shoot(t) | Effect::Tie(t) | Effect::Lift(t) | Effect::Sword(t, _) | Effect::Search(t) | Effect::Pickpocket(t) = effect
                         && self.can_still(h, effect, t).is_err()
                     {
                         self.cancel(h);
@@ -1228,6 +1306,8 @@ impl Scene {
             Effect::Shoot(_) => self.can_order(h, Order::Shoot, t),
             Effect::Tie(_) => Ok(()),
             Effect::Lift(_) => self.can_order(h, Order::Carry, t),
+            Effect::Search(_) => self.can_order(h, Order::Search, t),
+            Effect::Pickpocket(_) => self.can_order(h, Order::Pickpocket, t),
             _ => Ok(()),
         }
     }
@@ -1321,6 +1401,24 @@ impl Scene {
                     n.tied = true;
                 }
                 self.actions.push(ActionEvent::Tied { tick: now, target: t, by: h });
+            }
+            Effect::Search(t) | Effect::Pickpocket(t) => {
+                let pickpocket = matches!(effect, Effect::Pickpocket(_));
+                let slack = if pickpocket { BODY_REACH * 2.5 } else { BODY_REACH * 1.5 };
+                let in_reach = ground_dist(self.feet_of(h), self.feet_of(t)) <= slack;
+                let alerted = self.npc_alerted(t);
+                if in_reach
+                    && let Some(n) = self.actions.npcs.get_mut(&t)
+                    && n.carried_by.is_none()
+                    && if pickpocket { !n.down() && !alerted } else { n.down() }
+                {
+                    let amount = std::mem::take(&mut n.money);
+                    if amount > 0 {
+                        self.actions.purse += amount;
+                        self.actions.stolen.push((t, amount));
+                        self.actions.push(ActionEvent::Stole { tick: now, target: t, by: h, amount });
+                    }
+                }
             }
         }
     }
@@ -1626,6 +1724,8 @@ impl Actions {
             w.bool(n.tied);
             w.opt(n.carried_by.as_ref(), |w, &c| w.usize(c));
             w.u8(n.dir);
+            w.i32(n.money);
+            w.bool(n.is_civilian);
             w.opt(n.last.as_ref(), |w, &p| w.f32_pair(p));
             w.f32_pair(n.vel);
             w.opt(n.recover_at.as_ref(), |w, &t| w.u64(t));
@@ -1665,6 +1765,8 @@ impl Actions {
             w.opt(s.as_ref(), |w, &x| w.usize(x));
         });
         w.vec(&self.events, write_action_event);
+        w.i32(self.purse);
+        w.vec(&self.stolen, |w, &(t, a)| { w.usize(t); w.i32(a); });
     }
 
     /// Restore mutable action/combat state on top of an [`attach`]-initialized `Actions`.
@@ -1736,6 +1838,8 @@ impl Actions {
                     tied: r.bool()?,
                     carried_by: r.opt(|r| r.usize())?,
                     dir: r.u8()?,
+                    money: r.i32()?,
+                    is_civilian: r.bool()?,
                     last: r.opt(|r| r.f32_pair())?,
                     vel: r.f32_pair()?,
                     recover_at: r.opt(|r| r.u64())?,
@@ -1778,6 +1882,8 @@ impl Actions {
             hits: r.vec(|r| Ok((r.usize()?, r.opt(|r| r.usize())?)))?,
         };
         self.events = r.vec(read_action_event)?;
+        self.purse = r.i32()?;
+        self.stolen = r.vec(|r| Ok((r.usize()?, r.i32()?)))?;
         Ok(())
     }
 }
@@ -1808,6 +1914,8 @@ fn write_effect(w: &mut crate::save::codec::BinWriter, e: Effect) {
         Effect::Drop => w.u8(4),
         Effect::Tie(v) => { w.u8(5); w.usize(v); }
         Effect::Sword(t, s) => { w.u8(6); w.usize(t); w.usize(s); }
+        Effect::Search(t) => { w.u8(7); w.usize(t); }
+        Effect::Pickpocket(t) => { w.u8(8); w.usize(t); }
     }
 }
 
@@ -1820,6 +1928,8 @@ fn read_effect(r: &mut crate::save::codec::BinReader<'_>) -> anyhow::Result<Effe
         4 => Effect::Drop,
         5 => Effect::Tie(r.usize()?),
         6 => Effect::Sword(r.usize()?, r.usize()?),
+        7 => Effect::Search(r.usize()?),
+        8 => Effect::Pickpocket(r.usize()?),
         t => anyhow::bail!("unknown Effect tag {t}"),
     })
 }
@@ -1874,6 +1984,7 @@ fn write_action_event(w: &mut crate::save::codec::BinWriter, ev: &ActionEvent) {
             w.u8(12); w.u64(tick); w.usize(by); w.usize(target); w.usize(slot); w.u16(health); w.u16(ko); w.bool(parried);
         }
         E::Awakened { tick, target, by } => { w.u8(13); w.u64(tick); w.usize(target); w.usize(by); }
+        E::Stole { tick, target, by, amount } => { w.u8(14); w.u64(tick); w.usize(target); w.usize(by); w.i32(amount); }
     }
 }
 
@@ -1921,6 +2032,7 @@ fn read_action_event(r: &mut crate::save::codec::BinReader<'_>) -> anyhow::Resul
             parried: r.bool()?,
         },
         13 => E::Awakened { tick: r.u64()?, target: r.usize()?, by: r.usize()? },
+        14 => E::Stole { tick: r.u64()?, target: r.usize()?, by: r.usize()?, amount: r.i32()? },
         t => anyhow::bail!("unknown ActionEvent tag {t}"),
     })
 }

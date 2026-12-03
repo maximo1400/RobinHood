@@ -106,6 +106,7 @@ Order/action system of Game.exe, and what `engine/src/actions/` implements. Tags
 | leave a body | hero 102; victim 178 | drop | `RecordLeaveCorpse` 0x574db0: action 0x66 [bin]; 178 [vis] |
 | tie up | hero 101 + 102 **[inf]** | state 0x12 | only the tied state is confirmed (IsActorTied) |
 | search a body | 122 (crouched 282) | key frame takes the purse `+0x4f0` | [bin] |
+| pickpocket | 124 | standing steal from unaware NPC (RobinHood / RobinTown only) | [vis] |
 | fist / staff blow | 138 / 139 | post 149 / 148 to the target | [bin] |
 | pick up an item | 126 / 248 crouched | | [bin] |
 | sword | 67–75 strikes, 59–66 low strikes | 0x27 element resolved by the victim, see §6 | [bin] (round 6) |
@@ -178,8 +179,11 @@ Keyset1 (Level.res TEXT [151..178]):
   - `attach` runs at the end of `Scene::load`. It reads stats from profile.cpf, then appends a pool of 8 hidden arrow
     sprites, because the renderer sizes its per-sprite tables at creation.
   - `Scene::step` ends with `step_actions(tick)`.
-- Hero orders: `order_crouch`, `order_action(h, Order::{Punch, Shoot, Tie, Carry}, target)`, `order_drop`,
-  `order_context` and `slot_order`.
+- Hero orders: `order_crouch`, `order_action(h, Order::{Punch, Shoot, Tie, Carry, Sword, Search, Pickpocket}, target)`,
+  `order_drop`, `order_context` and `slot_order`.
+  - `Order::Search` (`122`, or `282` while crouched; available to Robin and Marian) approaches a knocked-out/tied/dead body and moves `Npc.money` (`Entity.money`, property 1) to `EngineHost::purse`.
+  - `Order::Pickpocket` (`124`; RobinHood / RobinTown only) approaches a standing unaware (`main < SEEKING`) NPC and takes its money without knocking it out.
+  - `order_context` prioritizes `Search` over `Carry` on downed bodies with money (once searched, right-click carries), and `Pickpocket` on unaware civilians with money (or Shift+right-click on any unaware NPC with money).
   - An action is a queue of steps: get up if crouched, approach to reach, then play anims with key-frame effects.
   - The hero walks there first, and re-paths if the target moves.
   - A new player move order cancels the action, as does a right click.

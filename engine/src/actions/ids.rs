@@ -38,6 +38,12 @@ pub const BODY_CARRIED: u16 = 119;
 pub const BODY_DROPPED: u16 = 178;
 /// Punch / knock out (case 0x2e of `FUN_00475bd0`).
 pub const PUNCH: u16 = 123;
+/// Pickpocket a standing unaware NPC (RobinHood / RobinTown only) **[vis]**.
+pub const PICKPOCKET: u16 = 124;
+/// Search a knocked-out, tied, or dead body for money (key frame takes `+0x4f0`; Robin / Marian).
+pub const SEARCH_BODY: u16 = 122;
+/// Crouched variant of [`SEARCH_BODY`] (Robin / Marian).
+pub const SEARCH_BODY_CROUCHED: u16 = 282;
 /// Kneel down (soldiers; a guard bending over a body) **[vis]**.
 pub const KNEEL_DOWN: u16 = 158;
 /// Kneeling loop **[data+vis]**.

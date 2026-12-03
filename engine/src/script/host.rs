@@ -145,6 +145,17 @@ pub struct EngineHost {
     pub game_flag_57: bool,
     /// `SetEngineFlag4d84` (#139).
     pub engine_flag_4d84: bool,
+    /// Campaign / HQ state for the team natives (#163–#171, #174, #232, #241, #242), set by the game
+    /// shell (`GameFlow::link_script`) and read back when the mission ends.
+    pub hq: crate::campaign::HqLink,
+    /// `SetProductionZone` / `AddProductionZonePoint` (#199/#200, Sherwood): zone → (kind, sector
+    /// location handle, value, point locations) (`FUN_00456a10`: `campaign+0x78 + i*0x34`).
+    pub production: BTreeMap<i32, (u32, i32, Vec<u32>)>,
+    /// `ScreenEffect262(n)` (#262): fade the screen out and back in, `n` frames each (`FUN_0057bff0`);
+    /// (start tick, n).
+    pub screen_effect: Option<(u64, u32)>,
+    /// `ShowDialogBox(i)` (#17, `FUN_0052b070`): dialog requests not shown yet.
+    pub dialog_boxes: Vec<i32>,
     rng: u32,
     repulsors: usize,
     selected: i32,
@@ -160,8 +171,7 @@ pub fn is_real(index: u16) -> bool {
 /// Natives still stubbed (neutral default), see `notes/script-runtime.md`.
 pub fn is_stub(index: u16) -> bool {
     matches!(index,
-        17 | 22 | 23 | 25 | 100 | 104..=108 | 136 | 141 | 153 | 154 | 157 | 165..=171 | 174 | 176
-        | 190 | 199 | 200 | 225 | 238 | 241 | 242 | 251 | 257 | 258 | 262 | 263
+        22 | 23 | 25 | 100 | 104..=108 | 136 | 141 | 153 | 154 | 157 | 176 | 190 | 225 | 238 | 251 | 263
     )
 }
 
@@ -202,6 +212,10 @@ impl EngineHost {
             campaign_flag_1c0: false,
             game_flag_57: false,
             engine_flag_4d84: false,
+            hq: Default::default(),
+            production: BTreeMap::new(),
+            screen_effect: None,
+            dialog_boxes: Vec::new(),
             rng: 0x1234_5678,
             repulsors: 0,
             selected: 31,
@@ -231,6 +245,23 @@ impl EngineHost {
     fn with_ent<T>(&mut self, h: u32, what: &str, f: impl FnOnce(&mut Entity) -> T) -> Option<T> {
         let i = self.ent(h, what)?;
         Some(f(&mut self.world.entities[i]))
+    }
+
+    /// PC profile index (`campaign::PC_PROFILES`) of a PC entity handle.
+    fn pc_profile(&mut self, h: u32) -> Option<u32> {
+        let e = self.ent(h, "PC")?;
+        let en = &self.world.entities[e];
+        if !en.kind.is_pc() {
+            return None;
+        }
+        en.profile.as_deref().and_then(crate::campaign::pc_index)
+    }
+
+    /// The PC entity of profile `p` on the map (`FUN_004e3090`).
+    fn pc_of_profile(&self, p: u32) -> Option<usize> {
+        self.world.pcs.iter().copied().find(|&e| {
+            self.world.entities.get(e).and_then(|en| en.profile.as_deref()).and_then(crate::campaign::pc_index).is_some_and(|q| q == p || (q <= 1 && p <= 1))
+        })
     }
 
     fn actor_handle(i: Option<usize>) -> Value {
@@ -625,6 +656,91 @@ impl EngineHost {
                 self.diag(format!("DebugPrint {}", i(0)));
                 Value::ZERO
             }
+            // --- HQ / campaign team (RHScript.cpp 0x579210..0x5795b0, `notes/campaign.md`)
+            165 | 166 => {
+                let add = index == 165;
+                match self.pc_profile(h(0)) {
+                    Some(p) => {
+                        if add {
+                            if !self.hq.team.contains(&p) {
+                                self.hq.team.push(p);
+                            }
+                        } else {
+                            self.hq.team.retain(|&x| x != p);
+                        }
+                    }
+                    None => self.diag(format!("{}: not a PC {:#x}", if add { "AddPCToNextMissionTeam" } else { "RemovePCFromNextMissionTeam" }, h(0))),
+                }
+                Value::ZERO
+            }
+            167 => Value::from_i32(self.hq.required.len() as i32),
+            168 => {
+                let want = usize::try_from(i(0)).ok().and_then(|k| self.hq.required.get(k).copied());
+                if want.is_none() {
+                    self.diag(format!("GetMissionTeamPC({}) out of range", i(0)));
+                }
+                Self::actor_handle(want.and_then(|p| self.pc_of_profile(p)))
+            }
+            169 => {
+                let p = self.pc_profile(h(0));
+                Value::from_bool(p.is_some_and(|p| self.hq.required.contains(&p)))
+            }
+            170 => {
+                let team = &self.hq.team;
+                Value::from_bool(self.hq.required.iter().all(|&r| team.iter().any(|&t| t == r || (t <= 1 && r <= 1))))
+            }
+            171 => Value::from_i32(self.hq.previous),
+            174 => {
+                if self.hq.in_hq {
+                    Value::from_i32(self.hq.hq_method)
+                } else {
+                    self.diag("HQMissionMethod outside the HQ mission".into());
+                    Value::ZERO
+                }
+            }
+            199 => {
+                let e = self.production.entry(i(0)).or_default();
+                e.0 = h(1);
+                e.1 = i(2);
+                Value::ZERO
+            }
+            200 => {
+                self.production.entry(i(0)).or_default().2.push(h(1));
+                Value::ZERO
+            }
+            241 => {
+                self.hq.recruits.push((i(0), i(1), i(2)));
+                Value::ZERO
+            }
+            242 => {
+                match self.pc_profile(h(0)) {
+                    Some(p) => self.hq.experiences.push((p, i(1), i(2))),
+                    None => self.diag(format!("SetExperiences: not a PC {:#x}", h(0))),
+                }
+                Value::ZERO
+            }
+            257 => {
+                // SelectPC(pc|NULL, add) (`FUN_0057bdb0`): UI command 0x12 (select) or 0xd (add);
+                // NULL = deselect all. Selection bits per PC slot as #112.
+                if h(0) == 0 {
+                    self.selected = 0;
+                } else if let Some(k) = self.ent(h(0), "SelectPC").and_then(|e| self.world.pcs.iter().position(|&x| x == e)) {
+                    let bit = 1i32 << k.min(30);
+                    self.selected = if b(1) { self.selected | bit } else { bit };
+                }
+                Value::ZERO
+            }
+            // HasAnyActionSelected(pc) (`FUN_0057bed0`): the PC's HUD action slot +0xa2; the engine
+            // has no per-PC armed action table **[stand-in: false]**.
+            258 => Value::ZERO,
+            17 => {
+                self.dialog_boxes.push(i(0));
+                Value::ZERO
+            }
+            262 => {
+                self.screen_effect = Some((self.tick, i(0).max(0) as u32));
+                Value::ZERO
+            }
             172 => Value::from_i32(self.campaign_current),
             173 => Value::from_bool(self.game_flag_57),
             261 => Value::from_bool(self.campaign_flag_1c0),
@@ -705,6 +821,12 @@ impl EngineHost {
             161 => {
                 let n = i(0);
                 Value::from_i32(self.random(n))
+            }
+            // In the HQ the "gang" is the next mission team (`campaign+0x1b4`, 0x5791d0 / 0x5791f0).
+            163 if self.hq.in_hq => Value::from_i32(self.hq.team.len() as i32),
+            164 if self.hq.in_hq => {
+                let p = usize::try_from(i(0)).ok().and_then(|k| self.hq.team.get(k).copied());
+                Self::actor_handle(p.and_then(|p| self.pc_of_profile(p)))
             }
             163 => Value::from_i32(w.pcs.len() as i32),
             164 | 217 | 250 => {
@@ -871,10 +993,16 @@ impl EngineHost {
                 Value::from_bool(ok)
             }
             232 => {
-                if let Some(e) = self.ent(h(0), "AddPCToGang")
-                    && !self.world.pcs.contains(&e)
-                {
-                    self.world.pcs.push(e);
+                if let Some(e) = self.ent(h(0), "AddPCToGang") {
+                    if !self.world.pcs.contains(&e) {
+                        self.world.pcs.push(e);
+                    }
+                    // The campaign band gains the member (`FUN_004522e0`).
+                    if let Some(p) = self.world.entities[e].profile.as_deref().and_then(crate::campaign::pc_index)
+                        && !self.hq.gang_added.contains(&p)
+                    {
+                        self.hq.gang_added.push(p);
+                    }
                 }
                 Value::ZERO
             }

@@ -1,4 +1,4 @@
-# Game flow and campaign (round 6, workstream T)
+# Game flow and campaign (round 6, workstream T; round 8 campaign map / HQ)
 
 Engine: `engine/src/game.rs` (state machine, briefing / outcome screens, context cursor, defeat
 check), `engine/src/campaign.rs` (mission table + offer rules), `engine/src/main.rs` (window loop).
@@ -16,10 +16,25 @@ Menu (main / mission select / options)
                                                │      │                        │ Restart → Briefing (reload)
                                                │      │                        │ Quit → Menu
 Outcome(Victory|Defeat) <─ CheckVictoryCondition 1/2, or every hero dead/tied ─┘ (from Playing)
-  ├─ Next mission (campaign victory, a next mission exists) → Briefing
+  ├─ Next mission (campaign victory, a next mission exists) → Campaign::advance (below)
   ├─ Retry (R) → Briefing (reload)
   └─ Main menu (Esc) → Menu
 ```
+
+Round 8 — campaign turn (`Campaign::advance` = Game.exe `FUN_004539f0`, details `notes/campaign.md`):
+
+```
+advance ─┬─ a mission was chosen on the map ─────────────────────────────> Briefing (team = chosen)
+         ├─ exactly one offered, table byte +0x38 == 0 (H01, S01) ───────> Briefing (whole band)
+         ├─ nothing offered and the story is won ────────────────────────> Menu
+         └─ else: load Sherwood (HQ) ─> CampaignMap ─┬─ "Select team" ─> TeamSelect ─ Send ─> advance
+                                         ^  M key    └─ "Return to Sherwood" / Esc ─> Playing (camp)
+                                         └──── Playing (camp, M) <─ "Select another mission" ┘
+```
+
+In the camp `M` opens the map (or the team screen once a mission is chosen); `sherwood.scb`
+objectives completed by the deployment zone (= script victory) also send the team. The camp has no
+outcome screen.
 
 - `GameFlow` is SDL-free and returns a `Command` (`Load`, `Unload`, `OpenMenu`, `ApplySettings`,
   `Quit`) for the window loop. Tests: `game::tests` (menu → briefing → play → pause → resume /
@@ -60,15 +75,14 @@ Offer for one campaign turn (`FUN_00451b70` and filters), confirmed in Game.exe:
    missions").
 
 Engine choices **[inf / stand-in]**:
-- Ages grow by one for every mission on offer when a mission is won (the played one included);
-  the original advances them per campaign-map turn, which also passes on HQ visits.
-- "Play!" starts the campaign's next mission and `Next mission` continues it: the first of the
-  offer sorted story first, then missions a pending story mission requires (Emb09 `EI` gates H09
-  `HG`), then priority. The original lets the player pick a location on the campaign map; that map,
-  HQ (Sherwood) visits, the renown window, defence missions fought by the strategy layer (counted as
-  won as soon as they are due, so the attack/defence chain behind H12 advances) and `FUN_00452c90`
-  (drops a mission tied to the last location) are not reproduced.
-- Campaign progress lives for the session only (no save games yet); "Play!" continues it.
+- Round 8: ages advance on the map pick (`FUN_004560d0`, see `notes/campaign.md`), not on victory.
+- The player picks the next mission on the campaign map in Sherwood (round 8). Auto-play
+  (`Campaign::autoplay_turn`, tests) takes the first of the offer sorted story first, then missions
+  a pending story mission needs (transitively: H12 ← DD ← AC), then priority. Still not reproduced:
+  the renown window, defence missions fought by the strategy layer (counted as won as soon as they
+  are due), `FUN_00452c90` (drops a mission tied to the last location).
+- A won attack mission is not offered again **[inf]** (otherwise Str02 crowds out Str03 for ever).
+- Campaign progress is saved in `campaign.toml` (version 2, `notes/campaign.md`).
 - The story order with random appearance: H01 → S01 → ambush tutorial → H02 / S02 → H03 → S03 → H04
   → H05 → S04 → H07 → S05 → (attack Str01 and tactical side missions until Emb09 shows) → H09 → H10
   → Str03 → H12

@@ -11,6 +11,7 @@ pub mod campaign;
 pub mod formats;
 pub mod game;
 pub mod gamedata;
+pub mod input;
 pub mod nav;
 pub mod occlusion;
 pub mod orders;

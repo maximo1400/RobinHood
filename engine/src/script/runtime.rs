@@ -232,6 +232,7 @@ impl ScriptRuntime {
             self.start(scene);
         }
         self.host.tick = self.tick;
+        self.sync_actions(scene);
         self.sync_from_scene(scene);
         self.sync_ai(scene);
         self.scrolls_taken(scene);
@@ -270,6 +271,7 @@ impl ScriptRuntime {
         self.apply_world_ops(scene);
         self.drop_carried_scrolls(scene);
         self.apply(scene);
+        self.sync_money_to_scene(scene);
         self.tick += 1;
     }
 
@@ -353,6 +355,59 @@ impl ScriptRuntime {
     /// Sound requests of the scripts since the last call (for `crate::audio`).
     pub fn take_sound_events(&mut self) -> Vec<SoundEvent> {
         std::mem::take(&mut self.host.sound_events)
+    }
+
+    /// Sync hero thefts and combat/KO/dead/tied states from `Scene::actions` into `EngineHost`.
+    fn sync_actions(&mut self, scene: &mut Scene) {
+        for (sprite, amount) in std::mem::take(&mut scene.actions.stolen) {
+            if let Some(e) = self.host.world.entities.iter_mut().find(|e| e.sprite == Some(sprite)) {
+                let taken = std::mem::take(&mut e.money);
+                self.host.purse += if taken > 0 { taken } else { amount };
+            } else {
+                self.host.purse += amount;
+            }
+        }
+        for e in &mut self.host.world.entities {
+            let Some(s) = e.sprite else { continue };
+            if let Some(n) = scene.actions.npcs.get(&s) {
+                match n.state {
+                    crate::actions::NpcState::Dead => {
+                        e.dead = true;
+                        e.ko = false;
+                    }
+                    crate::actions::NpcState::KnockedOut { .. } => {
+                        e.ko = true;
+                    }
+                    crate::actions::NpcState::Active => {}
+                }
+                if n.tied {
+                    e.tied = true;
+                }
+            } else if let Some(h) = scene.actions.heroes.get(&s) {
+                match h.state {
+                    Some(crate::actions::NpcState::Dead) => {
+                        e.dead = true;
+                        e.ko = false;
+                    }
+                    Some(crate::actions::NpcState::KnockedOut { .. }) => {
+                        e.ko = true;
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+
+    /// Push script `e.money` back to `Scene::actions.npcs` so `SetProperty(_, 1, _)` /
+    /// `ConfiscateMoney` stay visible to hero stealing.
+    fn sync_money_to_scene(&self, scene: &mut Scene) {
+        for e in &self.host.world.entities {
+            if let Some(s) = e.sprite
+                && let Some(n) = scene.actions.npcs.get_mut(&s)
+            {
+                n.money = e.money;
+            }
+        }
     }
 
     /// Guard/civilian AI (`crate::ai`): scripts that hold an NPC lock its AI, and NPCs that reached

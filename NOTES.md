@@ -93,7 +93,7 @@ object: char name[32]; u16 group_count; u16 max_w; u16 max_h; u32 anchor_x; u32 
 ## Engine (Rust + SDL3) — `engine/`
 - `rhviewer` (round 2, 2026-12-03): loads any mission (`rhviewer --list`), picks the backdrop by the lighting mask, draws placed map sprites and all actors (heroes, extra PCs, civilians, soldiers, targets) animated and depth-sorted, with an F1 debug overlay. Headless `--screenshot`. 14 tests pass; build and clippy are warning-free. Details: `engine/README.md`.
 - Parsers in `engine/src/formats/` (SDL-free): backdrop (bzip2/zlib), sprite bank (both encodings, mmap + lazy decode), .rhs, .rhp/.rhm chunks incl. BOYZ actors, profile.cpf.
-- Gaps: campaign map / Sherwood HQ (36 natives still stubbed, mostly HQ/team), body searching (steal missions), LOUD source control from scripts, keyset2 remapping.
+- Gaps: #170 team skill requirements, defence missions (counted as won when due), QuickActions, map description text overflows its panel; ~20 natives never called by shipped scripts remain stubs.
 
 ## Script VM (Rust) — `rhvm/` (round 3, agy)
 - Standalone crate, no SDL: `.scb` loader (39/39 byte-exact, 1,448 classes, 208,679 quads), all 48 opcodes, `NativeHost` trait with the 265-entry table generated from `notes/natives.json`, `TraceHost`, `BeginSequence`/`Record*` sequences as data. `rhvm-trace [--sequences] MISSION.scb`. 8 tests pass (incl. startup of all 39 missions), clippy clean. Details: `rhvm/README.md`.
@@ -134,3 +134,8 @@ object: char name[32]; u16 group_count; u16 max_w; u16 max_h; u32 anchor_x; u32 
 - **Persistence (R7-Y, agy)** `engine/src/save/` → `notes/save-format.md`: settings (`~/.config/robinhood-rs/settings.toml`), campaign (`~/.local/share/robinhood-rs/campaign.toml`, Continue/New game), full mission saves (quicksave + 8 slots, F5/F9; `RHSAV` header + CRC32 zlib payload). Save → load → continue is bit-exact vs. not saving on 4 missions. Debug victory/defeat moved to F7/F8.
 - Lead: script sound effects (scroll taken, patch on/off) now play through the mixer.
 - 100 engine tests, clippy clean.
+
+## Round 8 (2026-12-03) — campaign map, Sherwood, stealing, key bindings
+- **Campaign (R8-Z, Claude)** `engine/src/campaign.rs`, `ui/campaign_map.rs` → `notes/campaign.md`: next mission per `FUN_004539f0` (map pick, single auto offer when table +0x38 = 0, else Sherwood); ageing on map pick (`FUN_004560d0`); campaign object `DAT_006c07fc` layout; strategic level → Richard's banners; map screen + team screen (max 5, required heroes locked); team fills free SCOT slots; sherwood.scb deployment zone → team leaves. HQ/team natives #165–171, 174, 199, 200, 241, 242, 257, 258 implemented, #262 as fade. campaign.toml v2 with v1 migration. Engine choices: won attack missions are not re-offered; wounded/captured rules inferred.
+- **Gameplay polish (R8-AA, agy)** `actions/`, `audio/`, `input/` → `notes/keys.md`: search bodies (anim 122/282) and pickpocket (124) into the purse — Emb02 now winnable headless; scripts start/stop/destroy LOUD sources by index; keyset1/2.cfg parsed (28 slots ↔ Level.res TEXT 0xF443B[151..178]) and used for input (quicksave/quickload kept on F5/F9); save overwrite/delete confirmation, save toasts, music resumes after load.
+- 110 engine tests, clippy clean.

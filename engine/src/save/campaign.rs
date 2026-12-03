@@ -1,12 +1,17 @@
 //! Persistent campaign progression (`campaign.toml` in the platform data directory).
+//!
+//! Version 2 (round 8) adds the HQ state: chosen / current / previous mission, strategic level,
+//! money, the "Select team" flag (+0x57), flag +0x1c0, the band (members, lost members), the next
+//! mission team and the campaign values (`SetCampaignValue`). A version 1 file loads with the band
+//! rebuilt from the rescue missions it has won ([`Campaign::band_from_history`]).
 
-use crate::campaign::Campaign;
+use crate::campaign::{Campaign, Member, MemberState};
 use crate::save::paths::{campaign_path, write_atomic};
 use anyhow::{Context, Result, bail};
 use std::collections::BTreeMap;
 use std::path::Path;
 
-pub const CAMPAIGN_VERSION: u32 = 1;
+pub const CAMPAIGN_VERSION: u32 = 2;
 
 /// Serializable snapshot of [`Campaign`] progression.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -20,6 +25,37 @@ pub struct CampaignProgress {
     pub renown: u32,
     pub rng: u32,
     pub random_appearance: bool,
+    // ---- version 2 ----
+    pub chosen: Option<String>,
+    pub current: Option<String>,
+    pub previous: Option<String>,
+    pub level: Option<u8>,
+    pub money: i32,
+    pub prepare: bool,
+    pub flag_1c0: bool,
+    /// Band members as `profile:health:state:combat:archery` (state `R` ready, `W` wounded).
+    pub band: Vec<String>,
+    pub lost: Vec<String>,
+    pub team: Vec<usize>,
+    pub values: BTreeMap<i32, i32>,
+}
+
+fn fmt_member(m: &Member) -> String {
+    let st = match m.state {
+        MemberState::Ready => 'R',
+        MemberState::Wounded => 'W',
+    };
+    format!("{}:{}:{st}:{}:{}", m.profile, m.health, m.exp[0], m.exp[1])
+}
+
+fn parse_member(s: &str) -> Option<Member> {
+    let f: Vec<&str> = s.split(':').collect();
+    let [p, h, st, a, b] = f.as_slice() else { return None };
+    let mut m = Member::new(p.parse().ok()?);
+    m.health = h.parse().ok()?;
+    m.state = if *st == "W" { MemberState::Wounded } else { MemberState::Ready };
+    m.exp = [a.parse().ok()?, b.parse().ok()?];
+    Some(m)
 }
 
 impl CampaignProgress {
@@ -41,6 +77,17 @@ impl CampaignProgress {
             renown: c.renown,
             rng: c.rng_state(),
             random_appearance: c.random_appearance,
+            chosen: c.chosen.clone(),
+            current: c.current.clone(),
+            previous: c.previous.clone(),
+            level: c.level,
+            money: c.money,
+            prepare: c.prepare,
+            flag_1c0: c.flag_1c0,
+            band: c.band.iter().map(fmt_member).collect(),
+            lost: c.lost.iter().map(fmt_member).collect(),
+            team: c.team.clone(),
+            values: c.values.clone(),
         }
     }
 
@@ -57,6 +104,25 @@ impl CampaignProgress {
             .iter()
             .filter_map(|id| c.missions.iter().position(|m| &m.id == id))
             .collect();
+        if self.version >= 2 {
+            c.chosen = self.chosen.clone();
+            c.current = self.current.clone();
+            c.previous = self.previous.clone();
+            c.level = self.level;
+            c.money = self.money;
+            c.prepare = self.prepare;
+            c.flag_1c0 = self.flag_1c0;
+            let band: Vec<Member> = self.band.iter().filter_map(|s| parse_member(s)).collect();
+            if !band.is_empty() {
+                c.band = band;
+            }
+            c.lost = self.lost.iter().filter_map(|s| parse_member(s)).collect();
+            c.team = self.team.iter().copied().filter(|&b| b < c.band.len()).collect();
+            c.values = self.values.clone();
+        } else {
+            // Migration from version 1: no HQ state was kept; the band follows the rescues won.
+            c.band_from_history();
+        }
         if c.offer.is_empty() && !c.won() {
             c.refresh();
         }
@@ -73,6 +139,21 @@ pub fn encode_campaign(p: &CampaignProgress) -> String {
     out.push_str(&format!("done = {}\n", fmt_str_list(&p.done)));
     out.push_str(&format!("expired = {}\n", fmt_str_list(&p.expired)));
     out.push_str(&format!("offer = {}\n", fmt_str_list(&p.offer)));
+    for (k, v) in [("chosen", &p.chosen), ("current", &p.current), ("previous", &p.previous)] {
+        if let Some(v) = v {
+            out.push_str(&format!("{k} = {}\n", quote_str(v)));
+        }
+    }
+    if let Some(l) = p.level {
+        out.push_str(&format!("level = {l}\n"));
+    }
+    out.push_str(&format!("money = {}\n", p.money));
+    out.push_str(&format!("prepare = {}\n", p.prepare));
+    out.push_str(&format!("flag_1c0 = {}\n", p.flag_1c0));
+    out.push_str(&format!("band = {}\n", fmt_str_list(&p.band)));
+    out.push_str(&format!("lost = {}\n", fmt_str_list(&p.lost)));
+    let team: Vec<String> = p.team.iter().map(|b| b.to_string()).collect();
+    out.push_str(&format!("team = [{}]\n", team.join(", ")));
     out.push_str("\n[age]\n");
     for (k, v) in &p.age {
         out.push_str(&format!("{} = {}\n", quote_str(k), v));
@@ -80,6 +161,10 @@ pub fn encode_campaign(p: &CampaignProgress) -> String {
     out.push_str("\n[failed]\n");
     for (k, v) in &p.failed {
         out.push_str(&format!("{} = {}\n", quote_str(k), v));
+    }
+    out.push_str("\n[values]\n");
+    for (k, v) in &p.values {
+        out.push_str(&format!("{k} = {v}\n"));
     }
     out
 }
@@ -90,9 +175,10 @@ pub fn decode_campaign(text: &str) -> Result<CampaignProgress> {
         Root,
         Age,
         Failed,
+        Values,
     }
     let mut out = CampaignProgress {
-        version: CAMPAIGN_VERSION,
+        version: 1,
         random_appearance: true,
         ..Default::default()
     };
@@ -107,6 +193,7 @@ pub fn decode_campaign(text: &str) -> Result<CampaignProgress> {
             sec = match name {
                 "age" => Section::Age,
                 "failed" => Section::Failed,
+                "values" => Section::Values,
                 _ => Section::Root,
             };
             continue;
@@ -125,6 +212,11 @@ pub fn decode_campaign(text: &str) -> Result<CampaignProgress> {
                 let n: u32 = val.parse().with_context(|| format!("campaign line {}: invalid failed count", line_no + 1))?;
                 out.failed.insert(key, n);
             }
+            Section::Values => {
+                let k: i32 = key.parse().with_context(|| format!("campaign line {}: invalid value key", line_no + 1))?;
+                let n: i32 = val.parse().with_context(|| format!("campaign line {}: invalid value", line_no + 1))?;
+                out.values.insert(k, n);
+            }
             Section::Root => match key.as_str() {
                 "version" => {
                     let ver: u32 = val.parse().with_context(|| format!("campaign line {}: invalid version", line_no + 1))?;
@@ -141,6 +233,22 @@ pub fn decode_campaign(text: &str) -> Result<CampaignProgress> {
                 "done" => out.done = parse_str_list(val, line_no + 1)?,
                 "expired" => out.expired = parse_str_list(val, line_no + 1)?,
                 "offer" => out.offer = parse_str_list(val, line_no + 1)?,
+                "chosen" => out.chosen = Some(unquote_str(val)),
+                "current" => out.current = Some(unquote_str(val)),
+                "previous" => out.previous = Some(unquote_str(val)),
+                "level" => out.level = Some(val.parse().with_context(|| format!("campaign line {}: invalid level", line_no + 1))?),
+                "money" => out.money = val.parse().with_context(|| format!("campaign line {}: invalid money", line_no + 1))?,
+                "prepare" => out.prepare = val.parse().with_context(|| format!("campaign line {}: invalid bool", line_no + 1))?,
+                "flag_1c0" => out.flag_1c0 = val.parse().with_context(|| format!("campaign line {}: invalid bool", line_no + 1))?,
+                "band" => out.band = parse_str_list(val, line_no + 1)?,
+                "lost" => out.lost = parse_str_list(val, line_no + 1)?,
+                "team" => {
+                    out.team = parse_str_list(val, line_no + 1)?
+                        .iter()
+                        .map(|t| t.parse())
+                        .collect::<Result<_, _>>()
+                        .with_context(|| format!("campaign line {}: invalid team", line_no + 1))?
+                }
                 _ => {}
             },
         }

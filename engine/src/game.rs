@@ -9,6 +9,12 @@
 //!                                                                         │            Paused (pause menu, options)
 //!                                         "Next mission" (campaign) ──────┘               │
 //!   Outcome(Victory | Defeat) <── CheckVictoryCondition = 1/2, or the whole party down ───┘ (from Playing)
+//!        │ "Next" when the campaign goes through the HQ (`Campaign::advance`)
+//!        v
+//!   CampaignMap (over Sherwood.rhm) ──pick + "Select team"──> TeamSelect ──"Send"──> Briefing (next mission)
+//!        │ "Return to Sherwood" / Esc                    "Select another mission" ┘
+//!        v
+//!   Playing in the HQ (camp; M reopens the map)
 //! ```
 //!
 //! [`GameFlow`] is pure state (no SDL) and answers every input with a [`Command`] the window loop
@@ -17,7 +23,7 @@
 //! headless screenshot mode. See `notes/game-flow.md`.
 
 use crate::actions::Order;
-use crate::campaign::Campaign;
+use crate::campaign::{Campaign, Destination, HQ_FILE, HqLink};
 use crate::render::Camera;
 use crate::scene::{Scene, SpriteKind};
 use crate::script::ScriptRuntime;
@@ -40,6 +46,10 @@ pub enum State {
     Paused,
     /// Victory or defeat screen over the frozen mission.
     Outcome(Outcome),
+    /// Campaign map over the HQ (`RHMenuCampaignMap`): pick the next mission.
+    CampaignMap,
+    /// Team selection for the chosen mission (the HQ's deployment zone as a screen).
+    TeamSelect,
     Quit,
 }
 
@@ -81,11 +91,180 @@ pub struct GameFlow {
     pub campaign: Option<Campaign>,
     /// The current mission was started from the campaign (a victory advances it).
     pub in_campaign: bool,
+    /// Mission highlighted on the campaign map (index into `Campaign::missions`), not yet confirmed.
+    pub map_pick: Option<usize>,
+    /// Message line of the map / team screens (e.g. string [301]).
+    pub notice: Option<String>,
 }
 
 impl GameFlow {
     pub fn new(campaign: Option<Campaign>) -> GameFlow {
-        GameFlow { state: State::Menu, mission: None, campaign, in_campaign: false }
+        GameFlow { state: State::Menu, mission: None, campaign, in_campaign: false, map_pick: None, notice: None }
+    }
+
+    /// The loaded mission is the HQ.
+    pub fn in_hq(&self) -> bool {
+        self.mission.as_deref().is_some_and(|m| m.eq_ignore_ascii_case(HQ_FILE))
+    }
+
+    /// Team for loading `stem`: the campaign team when `stem` is the campaign's current mission.
+    pub fn team_for_load(&self, stem: &str) -> Option<Vec<String>> {
+        let c = self.campaign.as_ref().filter(|_| self.in_campaign)?;
+        let cur = c.current.as_deref().and_then(|id| c.by_id(id))?;
+        (cur.file.eq_ignore_ascii_case(stem) && cur.playable() && !c.team.is_empty()).then(|| c.team_rhs())
+    }
+
+    /// Go to the campaign's next stop (`Campaign::advance`): a mission (briefing first), the HQ with
+    /// the campaign map, or the main menu when the campaign is over.
+    pub fn advance_campaign(&mut self) -> Command {
+        let Some(c) = self.campaign.as_mut() else { return Command::None };
+        match c.advance() {
+            Destination::Mission(i) => {
+                let file = c.missions[i].file.clone();
+                self.start_mission(&file, true)
+            }
+            Destination::Hq => {
+                self.mission = Some(HQ_FILE.to_string());
+                self.in_campaign = true;
+                self.state = State::CampaignMap;
+                self.map_pick = self.campaign.as_ref().and_then(|c| c.map_marks().first().map(|m| m.mission));
+                self.notice = None;
+                Command::Load(HQ_FILE.to_string())
+            }
+            Destination::Finished => self.back_to_menu(),
+        }
+    }
+
+    /// Campaign map: highlight an offered mission.
+    pub fn map_select(&mut self, idx: usize) {
+        if self.state == State::CampaignMap && self.campaign.as_ref().is_some_and(|c| c.offer.contains(&idx)) {
+            self.map_pick = Some(idx);
+        }
+    }
+
+    /// Campaign map: confirm the highlighted mission. `prepare` = "Select team" (flag +0x57 = 1,
+    /// team screen next); otherwise back to the camp with the mission chosen (flag 0).
+    pub fn map_confirm(&mut self, prepare: bool) -> Command {
+        if self.state != State::CampaignMap {
+            return Command::None;
+        }
+        let (Some(c), Some(i)) = (self.campaign.as_mut(), self.map_pick) else { return Command::None };
+        if !c.choose(i, prepare) {
+            return Command::None;
+        }
+        self.notice = None;
+        self.state = if prepare { State::TeamSelect } else { State::Playing };
+        Command::None
+    }
+
+    /// Esc on the map: back to the camp (only in the HQ).
+    pub fn map_close(&mut self) {
+        if self.state == State::CampaignMap && self.in_hq() {
+            self.state = State::Playing;
+        }
+    }
+
+    /// In the HQ: open the campaign map (a mission already chosen goes back on offer) or, with a
+    /// chosen mission, the team screen.
+    pub fn open_map(&mut self) {
+        if self.state != State::Playing || !self.in_hq() {
+            return;
+        }
+        let Some(c) = self.campaign.as_mut() else { return };
+        if c.chosen.is_some() {
+            c.prepare = true;
+            self.state = State::TeamSelect;
+        } else {
+            self.map_pick = c.map_marks().first().map(|m| m.mission);
+            self.state = State::CampaignMap;
+        }
+    }
+
+    /// Team screen: toggle band member `b`.
+    pub fn team_toggle(&mut self, b: usize) {
+        if self.state != State::TeamSelect {
+            return;
+        }
+        let Some(c) = self.campaign.as_mut() else { return };
+        let required = c.band.get(b).is_some_and(|m| c.team.contains(&b) && c.required().iter().any(|&r| r == m.profile || (r <= 1 && m.profile <= 1)));
+        if !c.toggle_member(b) {
+            self.notice = Some(if required { NOTICE_REQUIRED } else { NOTICE_FULL }.to_string());
+        } else {
+            self.notice = None;
+        }
+    }
+
+    /// Team screen: "Select another mission".
+    pub fn team_back(&mut self) {
+        if self.state != State::TeamSelect {
+            return;
+        }
+        if let Some(c) = self.campaign.as_mut() {
+            c.unchoose();
+            self.map_pick = c.map_marks().first().map(|m| m.mission);
+        }
+        self.notice = None;
+        self.state = State::CampaignMap;
+    }
+
+    /// Team screen: "Send the selected characters on a mission".
+    pub fn team_send(&mut self) -> Command {
+        if self.state != State::TeamSelect {
+            return Command::None;
+        }
+        if !self.campaign.as_ref().is_some_and(|c| c.team_complete()) {
+            self.notice = Some(NOTICE_REQUIRED.to_string());
+            return Command::None;
+        }
+        self.notice = None;
+        self.advance_campaign()
+    }
+
+    /// Hand the campaign state to a freshly loaded mission's script host (HQ natives, #172/#173/#261,
+    /// campaign values).
+    pub fn link_script(&self, rt: &mut ScriptRuntime) {
+        let (Some(c), Some(m)) = (self.campaign.as_ref().filter(|_| self.in_campaign), self.mission.as_deref()) else { return };
+        let h = &mut rt.host;
+        h.hq = c.hq_link(m);
+        h.campaign_current = h.hq.chosen;
+        h.game_flag_57 = c.prepare;
+        h.campaign_flag_1c0 = c.flag_1c0;
+        for (k, v) in &c.values {
+            h.campaign.insert(*k, *v);
+        }
+    }
+
+    /// Refresh the HQ values a running HQ script reads after a map pick (#172, #173, #174, required PCs).
+    pub fn relink_hq(&self, rt: &mut ScriptRuntime) {
+        let Some(c) = self.campaign.as_ref().filter(|_| self.in_hq()) else { return };
+        let l = c.hq_link(HQ_FILE);
+        let h = &mut rt.host;
+        h.campaign_current = l.chosen;
+        h.game_flag_57 = c.prepare;
+        h.hq.chosen = l.chosen;
+        h.hq.hq_method = l.hq_method;
+        h.hq.required = l.required;
+        if !c.team.is_empty() || h.hq.team.is_empty() {
+            h.hq.team = l.team;
+        }
+    }
+
+    /// Take back what the mission's scripts did (team, recruits, experiences, values, money) and the
+    /// heroes' state, before the outcome is recorded or the HQ is left.
+    pub fn absorb_script(&mut self, rt: &mut ScriptRuntime, scene: &Scene) {
+        let Some(c) = self.campaign.as_mut().filter(|_| self.in_campaign) else { return };
+        let heroes: Vec<(String, bool, bool)> = scene
+            .heroes()
+            .into_iter()
+            .filter_map(|h| {
+                let e = hero_entity(rt, h)?;
+                Some((scene.sprites[h].label.clone(), e.dead || e.ko, e.tied))
+            })
+            .collect();
+        let link = std::mem::take(&mut rt.host.hq);
+        let money = std::mem::take(&mut rt.host.purse);
+        c.absorb(&link, &rt.host.campaign, money, &heroes);
+        rt.host.hq = HqLink { in_hq: link.in_hq, chosen: link.chosen, previous: link.previous, hq_method: link.hq_method, team: link.team, required: link.required, ..Default::default() };
     }
 
     /// Start `stem` (from mission select, `--mission` or the campaign): load it, briefing first.
@@ -96,12 +275,18 @@ impl GameFlow {
         Command::Load(stem.to_string())
     }
 
-    /// "Play!" / "Continue": the campaign's next mission (the first one on a new campaign).
+    /// "Play!" / "Continue": the campaign's next stop (a chosen or direct mission, else the HQ).
     pub fn play_campaign(&mut self) -> Command {
-        match self.campaign.as_ref().and_then(|c| c.next()).map(|m| m.file.clone()) {
-            Some(file) => self.start_mission(&file, true),
-            None => Command::None,
+        let Some(c) = self.campaign.as_mut() else { return Command::None };
+        // Continue an interrupted mission (quit to the menu mid-mission).
+        if let Some(m) = c.current.as_deref().and_then(|id| c.by_id(id)).filter(|m| m.playable() && !c.done.contains(&m.id)) {
+            let file = m.file.clone();
+            return self.start_mission(&file, true);
         }
+        if c.won() && c.offer.is_empty() {
+            return Command::None;
+        }
+        self.advance_campaign()
     }
 
     /// "New game": reset campaign progress and start from the first mission.
@@ -110,14 +295,9 @@ impl GameFlow {
             let next_seed = c.rng_state().wrapping_add(1).max(1);
             c.reset(next_seed);
         }
-        match self.campaign.as_ref().and_then(|c| c.next()).map(|m| m.file.clone()) {
-            Some(file) => {
-                self.mission = Some(file.clone());
-                self.in_campaign = true;
-                self.state = State::Briefing;
-                Command::NewCampaign(file)
-            }
-            None => Command::None,
+        match self.advance_campaign() {
+            Command::Load(file) => Command::NewCampaign(file),
+            other => other,
         }
     }
 
@@ -165,7 +345,7 @@ impl GameFlow {
 
     /// Whether the outcome screen offers "Next mission".
     pub fn has_next(&self) -> bool {
-        self.state == State::Outcome(Outcome::Victory) && self.in_campaign && self.campaign.as_ref().is_some_and(|c| c.next().is_some())
+        self.state == State::Outcome(Outcome::Victory) && self.in_campaign && self.campaign.as_ref().is_some_and(|c| !c.won())
     }
 
     /// The buttons of the outcome screen, in order.
@@ -184,7 +364,7 @@ impl GameFlow {
             return Command::None;
         }
         match choice {
-            OutcomeChoice::Next if self.has_next() => self.play_campaign(),
+            OutcomeChoice::Next if self.has_next() => self.advance_campaign(),
             OutcomeChoice::Next => Command::None,
             OutcomeChoice::Retry => self.restart(),
             OutcomeChoice::Menu => self.back_to_menu(),
@@ -229,7 +409,7 @@ impl GameFlow {
                 Command::None
             }
             (State::Paused | State::Outcome(_), UiAction::RestartMission) => self.restart(),
-            (State::Paused | State::Outcome(_) | State::Briefing, UiAction::QuitToMainMenu) => {
+            (State::Paused | State::Outcome(_) | State::Briefing | State::CampaignMap | State::TeamSelect, UiAction::QuitToMainMenu) => {
                 let c = self.back_to_menu();
                 debug_assert_eq!(c, Command::Unload);
                 Command::Unload
@@ -243,6 +423,10 @@ impl GameFlow {
         }
     }
 }
+
+/// Team screen messages (`Level.res TEXT 0xf443b` [301] / [303]).
+pub const NOTICE_REQUIRED: &str = "This character must take part in this mission.";
+pub const NOTICE_FULL: &str = "The team is full.";
 
 /// Mission title, subtitle and briefing body. The `.red` title `TEXT` is `[name, subtitle,
 /// paragraph]`, but most missions mark the last two `NOTUSED`; the briefing then is the first
@@ -555,6 +739,9 @@ mod tests {
             priority: 1,
             pcs: vec![],
             music: Default::default(),
+            via_hq: false,
+            level_change: [0xff; 3],
+            team_range: (0, 0),
         }
     }
 

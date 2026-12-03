@@ -152,32 +152,100 @@ struct StreamingOgg {
     queue: VecDeque<f32>,
     /// Fractional frame offset relative to frame 0 of `queue`.
     frac: f64,
+    /// Source frames consumed from the current pass of the stream.
+    played_frames: u64,
+    /// Total source frames in one pass (known once EOF is reached).
+    total_frames: Option<u64>,
+    /// Source frames decoded from the current pass so far.
+    decoded_frames: u64,
     eof: bool,
     looping: bool,
 }
 
 impl StreamingOgg {
-    fn new(data: Arc<Vec<u8>>, looping: bool) -> anyhow::Result<Self> {
+    fn new_at(data: Arc<Vec<u8>>, start_secs: f64, looping: bool) -> anyhow::Result<Self> {
         let data = SharedBytes(data);
-        let reader = OggStreamReader::new(Cursor::new(data.clone()))
+        let mut reader = OggStreamReader::new(Cursor::new(data.clone()))
             .map_err(|e| anyhow::anyhow!("Ogg stream open error: {e}"))?;
         let sample_rate = reader.ident_hdr.audio_sample_rate;
         let channels = reader.ident_hdr.audio_channels as u16;
         if sample_rate == 0 || channels == 0 {
             anyhow::bail!("invalid Ogg stream parameters");
         }
+        let ch = channels as usize;
+        let mut target_frames = (start_secs.max(0.0) * sample_rate as f64).round() as u64;
+        let mut queue = VecDeque::with_capacity(8192);
+        let mut decoded_frames = 0u64;
+        let mut total_frames = None;
+        let mut eof = false;
+
+        if target_frames > 0 {
+            let mut skipped = 0u64;
+            loop {
+                match reader.read_dec_packet_itl() {
+                    Ok(Some(pkt)) => {
+                        let pkt_frames = (pkt.len() / ch) as u64;
+                        if skipped + pkt_frames > target_frames {
+                            let offset = (target_frames - skipped) as usize * ch;
+                            queue.extend(pkt[offset..].iter().map(|&s| s as f32 / 32768.0));
+                            decoded_frames = skipped + pkt_frames;
+                            break;
+                        }
+                        skipped += pkt_frames;
+                    }
+                    Ok(None) => {
+                        total_frames = Some(skipped.max(1));
+                        if looping && skipped > 0 {
+                            target_frames %= skipped;
+                            skipped = 0;
+                            match OggStreamReader::new(Cursor::new(data.clone())) {
+                                Ok(new_reader) => reader = new_reader,
+                                Err(_) => {
+                                    eof = true;
+                                    break;
+                                }
+                            }
+                            if target_frames == 0 {
+                                break;
+                            }
+                        } else {
+                            eof = true;
+                            break;
+                        }
+                    }
+                    Err(_) => {
+                        eof = true;
+                        break;
+                    }
+                }
+            }
+        }
+
         let mut s = StreamingOgg {
             data,
             reader,
             sample_rate,
             channels,
-            queue: VecDeque::with_capacity(8192),
+            queue,
             frac: 0.0,
-            eof: false,
+            played_frames: if eof { 0 } else { target_frames },
+            total_frames,
+            decoded_frames,
+            eof,
             looping,
         };
-        s.ensure_frames(1024);
+        if !s.eof {
+            s.ensure_frames(1024);
+        }
         Ok(s)
+    }
+
+    fn position_secs(&self) -> f64 {
+        let frames = match self.total_frames {
+            Some(total) if total > 0 => self.played_frames % total,
+            _ => self.played_frames,
+        };
+        frames as f64 / self.sample_rate as f64
     }
 
     fn ensure_frames(&mut self, needed_frames: usize) {
@@ -186,13 +254,18 @@ impl StreamingOgg {
         while self.queue.len() < needed_samples && !self.eof {
             match self.reader.read_dec_packet_itl() {
                 Ok(Some(pkt)) => {
+                    self.decoded_frames += (pkt.len() / ch) as u64;
                     self.queue.extend(pkt.into_iter().map(|s| s as f32 / 32768.0));
                 }
                 Ok(None) => {
+                    if self.total_frames.is_none() && self.decoded_frames > 0 {
+                        self.total_frames = Some(self.decoded_frames);
+                    }
                     if self.looping {
                         match OggStreamReader::new(Cursor::new(self.data.clone())) {
                             Ok(new_reader) => {
                                 self.reader = new_reader;
+                                self.decoded_frames = 0;
                             }
                             Err(_) => {
                                 self.eof = true;
@@ -234,6 +307,13 @@ impl StreamingOgg {
                 self.frac -= advance as f64;
                 let drop_samples = (advance * ch).min(self.queue.len());
                 self.queue.drain(..drop_samples);
+                self.played_frames += (drop_samples / ch) as u64;
+                if let Some(total) = self.total_frames
+                    && total > 0
+                    && self.looping
+                {
+                    self.played_frames %= total;
+                }
                 if self.queue.len() < ch * 2 && !self.eof {
                     self.ensure_frames(2048);
                 }
@@ -334,7 +414,17 @@ impl Mixer {
         crossfade_secs: f32,
         looping: bool,
     ) -> anyhow::Result<VoiceId> {
-        let stream = StreamingOgg::new(ogg_bytes, looping)?;
+        self.play_music_ogg_at(ogg_bytes, 0.0, crossfade_secs, looping)
+    }
+
+    pub fn play_music_ogg_at(
+        &mut self,
+        ogg_bytes: Arc<Vec<u8>>,
+        start_secs: f64,
+        crossfade_secs: f32,
+        looping: bool,
+    ) -> anyhow::Result<VoiceId> {
+        let stream = StreamingOgg::new_at(ogg_bytes, start_secs, looping)?;
         let step = stream.sample_rate as f64 / OUTPUT_SAMPLE_RATE as f64;
         let had_music = self.fade_out_music(crossfade_secs);
         let id = self.next_id;
@@ -369,10 +459,27 @@ impl Mixer {
         crossfade_secs: f32,
         looping: bool,
     ) -> VoiceId {
+        self.play_music_buffer_at(buffer, 0.0, crossfade_secs, looping)
+    }
+
+    pub fn play_music_buffer_at(
+        &mut self,
+        buffer: Arc<AudioBuffer>,
+        start_secs: f64,
+        crossfade_secs: f32,
+        looping: bool,
+    ) -> VoiceId {
         let had_music = self.fade_out_music(crossfade_secs);
         let id = self.next_id;
         self.next_id += 1;
         let step = buffer.sample_rate as f64 / OUTPUT_SAMPLE_RATE as f64;
+        let total = buffer.frame_count();
+        let pos = if total > 0 && start_secs > 0.0 {
+            let frames = start_secs * buffer.sample_rate as f64;
+            if looping { frames % total as f64 } else { frames.min((total - 1) as f64) }
+        } else {
+            0.0
+        };
         let (fade_gain, fade_rate) = if had_music && crossfade_secs > 0.0 {
             (0.0, 1.0 / (crossfade_secs * OUTPUT_SAMPLE_RATE as f32))
         } else {
@@ -382,7 +489,7 @@ impl Mixer {
             id,
             source: VoiceSource::Buffer(buffer),
             mix: VoiceMixState {
-                pos: 0.0,
+                pos,
                 step,
                 cur_volume: 1.0,
                 target_volume: 1.0,
@@ -395,6 +502,22 @@ impl Mixer {
             is_music: true,
         });
         id
+    }
+
+    pub fn is_music_playing(&self) -> bool {
+        self.voices.iter().any(|v| v.is_music && v.mix.fade_rate >= 0.0)
+    }
+
+    pub fn music_position_secs(&self) -> Option<f64> {
+        self.voices
+            .iter()
+            .rev()
+            .find(|v| v.is_music && v.mix.fade_rate >= 0.0)
+            .and_then(|v| match &v.source {
+                VoiceSource::Buffer(buf) => Some(v.mix.pos / buf.sample_rate.max(1) as f64),
+                VoiceSource::OggStream(stream) => Some(stream.position_secs()),
+                VoiceSource::PcmStream(_) => None,
+            })
     }
 
     /// Play a streaming raw-PCM voice fed incrementally via the returned [`PcmStreamHandle`].

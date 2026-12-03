@@ -49,6 +49,9 @@ impl AudioCallback<f32> for MixerCallback {
 
 struct LevelSourceRuntime {
     source: SoundSource,
+    initial_active: bool,
+    in_mode: bool,
+    destroyed: bool,
     buffer: Option<Arc<AudioBuffer>>,
     voice: Option<VoiceId>,
     next_tick: u64,
@@ -70,6 +73,7 @@ pub struct Audio {
     fxg_menu: FxgBank,
     cache: HashMap<PathBuf, Arc<AudioBuffer>>,
     level_sources: Vec<LevelSourceRuntime>,
+    current_music: Option<String>,
     camera_center: (f32, f32),
     rng_state: u64,
 }
@@ -116,6 +120,7 @@ impl Audio {
             fxg_menu,
             cache: HashMap::new(),
             level_sources: Vec::new(),
+            current_music: None,
             camera_center: (0.0, 0.0),
             rng_state: 0x9E37_79B9_7F4A_7C15,
         })
@@ -289,21 +294,63 @@ impl Audio {
         crossfade_secs: f32,
         looping: bool,
     ) -> Result<VoiceId> {
+        self.play_music_at(name, 0.0, crossfade_secs, looping)
+    }
+
+    pub fn play_music_at(
+        &mut self,
+        name: &str,
+        start_secs: f64,
+        crossfade_secs: f32,
+        looping: bool,
+    ) -> Result<VoiceId> {
         let path = self.resolve_music_path(name)?;
         let bytes = std::fs::read(&path).with_context(|| format!("reading {}", path.display()))?;
         let mut m = self.mixer.lock().map_err(|_| anyhow::anyhow!("mixer poisoned"))?;
-        match sniff_codec(&bytes) {
+        let vid = match sniff_codec(&bytes) {
             Some(AudioCodec::OggVorbis) => {
-                m.play_music_ogg(Arc::new(bytes), crossfade_secs, looping)
+                m.play_music_ogg_at(Arc::new(bytes), start_secs, crossfade_secs, looping)?
             }
             _ => {
                 let buf = Arc::new(decode_bytes(&bytes)?);
-                Ok(m.play_music_buffer(buf, crossfade_secs, looping))
+                m.play_music_buffer_at(buf, start_secs, crossfade_secs, looping)
             }
-        }
+        };
+        drop(m);
+        self.current_music = Some(name.to_string());
+        Ok(vid)
     }
 
-    pub fn stop_music(&self, fade_secs: f32) {
+    /// Current playing music track name and elapsed position in seconds.
+    pub fn current_music(&self) -> Option<(&str, f64)> {
+        let name = self.current_music.as_deref()?;
+        let pos = self.mixer.lock().ok().and_then(|m| m.music_position_secs())?;
+        Some((name, pos))
+    }
+
+    /// Resume `name` at `saved_secs` after loading a save, or avoid restarting it if already
+    /// playing when `saved_secs` is `None` or `0.0`.
+    pub fn resume_music(&mut self, name: &str, saved_secs: Option<f64>) -> Result<()> {
+        let same_track = self.current_music.as_deref() == Some(name);
+        if let Some(pos) = saved_secs.filter(|&p| p > 0.0) {
+            if same_track
+                && let Ok(m) = self.mixer.lock()
+                && m.music_position_secs().is_some_and(|cur| (cur - pos).abs() < 0.35)
+            {
+                return Ok(());
+            }
+            self.play_music_at(name, pos, if same_track { 0.15 } else { 0.5 }, true)?;
+            return Ok(());
+        }
+        if same_track && self.mixer.lock().is_ok_and(|m| m.is_music_playing()) {
+            return Ok(());
+        }
+        self.play_music(name)?;
+        Ok(())
+    }
+
+    pub fn stop_music(&mut self, fade_secs: f32) {
+        self.current_music = None;
         if let Ok(mut m) = self.mixer.lock() {
             m.fade_out_music(fade_secs);
         }
@@ -350,7 +397,8 @@ impl Audio {
         self.set_level_sources_for_mode(sources, u32::MAX);
     }
 
-    /// Set `LOUD` level ambient sources filtered by `mission.mode`.
+    /// Set `LOUD` level ambient sources filtered by `mission.mode`, preserving original `LOUD`
+    /// indices so `GetSoundSource` (#7) and `#147..#151` address the exact source slots.
     pub fn set_level_sources_for_mode(&mut self, sources: &[SoundSource], mode: u32) {
         if let Ok(mut m) = self.mixer.lock() {
             for rt in &self.level_sources {
@@ -362,12 +410,13 @@ impl Audio {
         self.level_sources.clear();
 
         for src in sources {
-            if !src.is_active_in_mode(mode) {
-                continue;
-            }
-            let buf = self
-                .resolve_sound_path(&src.sound_filename())
-                .and_then(|p| self.load_buffer(&p).ok());
+            let in_mode = src.is_active_in_mode(mode);
+            let buf = if in_mode || src.kind == SourceKind::Triggered {
+                self.resolve_sound_path(&src.sound_filename())
+                    .and_then(|p| self.load_buffer(&p).ok())
+            } else {
+                None
+            };
             // Periodic sources start with an initial phase in [0, min.min(250)] ticks
             // so natural level ambience begins promptly without every source firing at tick 0.
             let next_tick = match src.kind {
@@ -379,12 +428,178 @@ impl Audio {
                 _ => 0,
             };
             self.level_sources.push(LevelSourceRuntime {
+                initial_active: src.active,
+                in_mode,
+                destroyed: false,
                 source: src.clone(),
                 buffer: buf,
                 voice: None,
                 next_tick,
             });
         }
+    }
+
+    fn source_gain_pan(source: &SoundSource, camera_center: (f32, f32)) -> Option<(f32, f32)> {
+        match &source.area {
+            None => Some((1.0, 0.0)),
+            Some(area) => {
+                let pt = area.closest_point(camera_center)?;
+                let sp = attenuate_2d(
+                    camera_center,
+                    pt,
+                    area.min_radius as f32,
+                    area.max_radius as f32,
+                );
+                Some((sp.gain * source.volume_scale(), sp.pan))
+            }
+        }
+    }
+
+    /// Start/activate `LOUD` source `index` (`PlaySoundSource` #149).
+    pub fn play_level_source(&mut self, index: usize) -> Option<VoiceId> {
+        let filename = {
+            let rt = self.level_sources.get(index)?;
+            if rt.destroyed {
+                return None;
+            }
+            rt.buffer.is_none().then(|| rt.source.sound_filename())
+        };
+        if let Some(name) = filename {
+            let buf = self.resolve_sound_path(&name).and_then(|p| self.load_buffer(&p).ok());
+            if let Some(rt) = self.level_sources.get_mut(index) {
+                rt.buffer = buf;
+            }
+        }
+        let cam = self.camera_center;
+        let rt = self.level_sources.get_mut(index)?;
+        rt.source.active = true;
+        rt.in_mode = true;
+        let (gain, pan) = Self::source_gain_pan(&rt.source, cam).unwrap_or((1.0, 0.0));
+        let Ok(mut m) = self.mixer.lock() else { return None };
+        match rt.source.kind {
+            SourceKind::Triggered | SourceKind::Unknown(_) => {
+                if let Some(old) = rt.voice.take() {
+                    m.stop_voice(old);
+                }
+                if let Some(buf) = &rt.buffer {
+                    let vid = m.play_buffer(Arc::clone(buf), gain, pan, false);
+                    rt.voice = Some(vid);
+                    Some(vid)
+                } else {
+                    None
+                }
+            }
+            SourceKind::Looping => {
+                if gain > 0.001 {
+                    if let Some(vid) = rt.voice.filter(|&v| m.is_voice_playing(v)) {
+                        m.set_voice_params(vid, gain, pan);
+                        Some(vid)
+                    } else if let Some(buf) = &rt.buffer {
+                        let vid = m.play_buffer(Arc::clone(buf), gain, pan, true);
+                        rt.voice = Some(vid);
+                        Some(vid)
+                    } else {
+                        None
+                    }
+                } else {
+                    None
+                }
+            }
+            SourceKind::Periodic { min_ticks, max_ticks, .. } => {
+                rt.next_tick = 0;
+                if min_ticks == 0 && max_ticks == 0 && gain > 0.001 {
+                    if let Some(vid) = rt.voice.filter(|&v| m.is_voice_playing(v)) {
+                        m.set_voice_params(vid, gain, pan);
+                        Some(vid)
+                    } else if let Some(buf) = &rt.buffer {
+                        let vid = m.play_buffer(Arc::clone(buf), gain, pan, true);
+                        rt.voice = Some(vid);
+                        Some(vid)
+                    } else {
+                        None
+                    }
+                } else {
+                    rt.voice
+                }
+            }
+        }
+    }
+
+    /// Stop `LOUD` source `index` (`StopSoundSource` #150).
+    pub fn stop_level_source(&mut self, index: usize) {
+        let Some(rt) = self.level_sources.get_mut(index) else { return };
+        rt.source.active = false;
+        if let Some(vid) = rt.voice.take()
+            && let Ok(mut m) = self.mixer.lock()
+        {
+            m.stop_voice(vid);
+        }
+    }
+
+    /// Permanently stop and destroy `LOUD` source `index` (`DestroySoundSource` #151).
+    pub fn destroy_level_source(&mut self, index: usize) {
+        self.stop_level_source(index);
+        if let Some(rt) = self.level_sources.get_mut(index) {
+            rt.destroyed = true;
+        }
+    }
+
+    /// Stop all active `LOUD` script/ambient sources (`StopAllScriptSounds` #147).
+    pub fn stop_all_level_sources(&mut self) {
+        let Ok(mut m) = self.mixer.lock() else { return };
+        for rt in &mut self.level_sources {
+            rt.source.active = false;
+            if let Some(vid) = rt.voice.take() {
+                m.stop_voice(vid);
+            }
+        }
+    }
+
+    /// Restore non-destroyed level ambient sources to their initial active state (`RestartAmbientSounds` #148).
+    pub fn restart_ambient_sources(&mut self) {
+        let Ok(mut m) = self.mixer.lock() else { return };
+        for rt in &mut self.level_sources {
+            if rt.destroyed || !rt.in_mode {
+                continue;
+            }
+            rt.source.active = rt.initial_active;
+            if !rt.source.active
+                && let Some(vid) = rt.voice.take()
+            {
+                m.stop_voice(vid);
+            }
+        }
+    }
+
+    /// Dispatch a [`crate::script::host::SoundEvent`] from `ScriptRuntime::take_sound_events`.
+    pub fn handle_script_sound(&mut self, ev: &crate::script::host::SoundEvent) {
+        use crate::script::host::SoundEvent;
+        match *ev {
+            SoundEvent::Play(idx) => {
+                self.play_level_source(idx);
+            }
+            SoundEvent::Stop(idx) => self.stop_level_source(idx),
+            SoundEvent::Destroy(idx) => self.destroy_level_source(idx),
+            SoundEvent::StopAll => self.stop_all_level_sources(),
+            SoundEvent::RestartAmbient => self.restart_ambient_sources(),
+            SoundEvent::Effect { id, pos } => {
+                if let Err(e) = self.play_sfx(id, pos) {
+                    eprintln!("warning: sfx {id:#x}: {e:#}");
+                }
+            }
+        }
+    }
+
+    pub fn level_source_active(&self, index: usize) -> Option<bool> {
+        self.level_sources.get(index).map(|rt| rt.source.active)
+    }
+
+    pub fn level_source_voice(&self, index: usize) -> Option<VoiceId> {
+        self.level_sources.get(index).and_then(|rt| rt.voice)
+    }
+
+    pub fn level_source_destroyed(&self, index: usize) -> Option<bool> {
+        self.level_sources.get(index).map(|rt| rt.destroyed)
     }
 
     /// Update 2D positional attenuation/panning and periodic ambient triggers for `tick`.
@@ -399,25 +614,15 @@ impl Audio {
 
         let Ok(mut m) = self.mixer.lock() else { return };
         for (rt, roll) in self.level_sources.iter_mut().zip(rolls) {
-            if !rt.source.active {
+            if rt.destroyed || !rt.in_mode || !rt.source.active {
                 if let Some(vid) = rt.voice.take() {
                     m.stop_voice(vid);
                 }
                 continue;
             }
 
-            let (gain, pan) = match &rt.source.area {
-                None => (1.0, 0.0), // shape == 1: global ambient
-                Some(area) => {
-                    let Some(pt) = area.closest_point(camera_center) else { continue };
-                    let sp = attenuate_2d(
-                        camera_center,
-                        pt,
-                        area.min_radius as f32,
-                        area.max_radius as f32,
-                    );
-                    (sp.gain * rt.source.volume_scale(), sp.pan)
-                }
+            let Some((gain, pan)) = Self::source_gain_pan(&rt.source, camera_center) else {
+                continue;
             };
 
             match rt.source.kind {
@@ -460,7 +665,16 @@ impl Audio {
                         }
                     }
                 }
-                SourceKind::Triggered | SourceKind::Unknown(_) => {}
+                SourceKind::Triggered | SourceKind::Unknown(_) => {
+                    if let Some(vid) = rt.voice {
+                        if m.is_voice_playing(vid) {
+                            m.set_voice_params(vid, gain, pan);
+                        } else {
+                            rt.voice = None;
+                            rt.source.active = false;
+                        }
+                    }
+                }
             }
         }
     }
@@ -567,5 +781,84 @@ mod tests {
         let frames = audio.render_frames(FRAMES_PER_TICK * 10);
         let peak = frames.iter().fold(0.0f32, |m, &s| m.max(s.abs()));
         assert!(peak > 0.01 && peak <= 1.0, "unexpected peak {peak}");
+    }
+
+    #[test]
+    fn sound_sources_start_stop_destroy_and_restart_by_index() {
+        use crate::script::host::SoundEvent;
+        let Some(gd) = test_game_data() else { return };
+        let mut audio = Audio::new_offline(&gd).unwrap();
+        let mission = Mission::parse(&gd.read(&["DATA", "Levels", "H07_Not_MK.rhm"]).unwrap()).unwrap();
+        let level = Level::parse(&gd.read(&["DATA", "Levels", &format!("{}.rhp", mission.level)]).unwrap()).unwrap();
+        let loud = parse_loud_chunk(level.raw_chunk("LOUD").unwrap()).unwrap();
+        audio.set_level_sources_for_mode(&loud, mission.mode);
+
+        // Source 18 in Nottingham is Triggered (active=false initially).
+        let pt = loud[18].area.as_ref().unwrap().closest_point((0.0, 0.0)).unwrap();
+        audio.update(pt, 0);
+        assert_eq!(audio.level_source_active(18), Some(false));
+        assert_eq!(audio.level_source_voice(18), None);
+
+        // PlaySoundSource(18) starts a live voice on index 18.
+        audio.handle_script_sound(&SoundEvent::Play(18));
+        let vid = audio.level_source_voice(18).expect("triggered voice started");
+        assert_eq!(audio.level_source_active(18), Some(true));
+        assert!(audio.is_voice_playing(vid));
+
+        // StopSoundSource(18) stops the voice and deactivates source 18.
+        audio.handle_script_sound(&SoundEvent::Stop(18));
+        assert_eq!(audio.level_source_active(18), Some(false));
+        assert_eq!(audio.level_source_voice(18), None);
+        assert!(!audio.is_voice_playing(vid));
+
+        // DestroySoundSource(18) prevents future Play(18) calls.
+        audio.handle_script_sound(&SoundEvent::Destroy(18));
+        assert_eq!(audio.level_source_destroyed(18), Some(true));
+        audio.handle_script_sound(&SoundEvent::Play(18));
+        assert_eq!(audio.level_source_voice(18), None);
+
+        // StopAll / RestartAmbient on Sherwood's active looping source 3.
+        let sherwood_m = Mission::parse(&gd.read(&["DATA", "Levels", "Sherwood.rhm"]).unwrap()).unwrap();
+        let sherwood_l = Level::parse(&gd.read(&["DATA", "Levels", &format!("{}.rhp", sherwood_m.level)]).unwrap()).unwrap();
+        let sh_loud = parse_loud_chunk(sherwood_l.raw_chunk("LOUD").unwrap()).unwrap();
+        audio.set_level_sources_for_mode(&sh_loud, sherwood_m.mode);
+        let p3 = sh_loud[3].area.as_ref().unwrap().closest_point((0.0, 0.0)).unwrap();
+        audio.update(p3, 1);
+        let v3 = audio.level_source_voice(3).expect("sherwood source 3 active");
+        assert!(audio.is_voice_playing(v3));
+
+        audio.handle_script_sound(&SoundEvent::StopAll);
+        assert_eq!(audio.level_source_active(3), Some(false));
+        assert!(!audio.is_voice_playing(v3));
+
+        audio.handle_script_sound(&SoundEvent::RestartAmbient);
+        assert_eq!(audio.level_source_active(3), Some(true));
+        audio.update(p3, 2);
+        assert!(audio.level_source_voice(3).is_some());
+    }
+
+    #[test]
+    fn music_tracks_position_and_resumes() {
+        let Some(gd) = test_game_data() else { return };
+        let mut audio = Audio::new_offline(&gd).unwrap();
+        audio.play_music("Sherwood").unwrap();
+        let _ = audio.render_frames(OUTPUT_SAMPLE_RATE as usize); // advance ~1.0s
+        let (track, pos) = audio.current_music().expect("music playing");
+        assert_eq!(track, "Sherwood");
+        assert!((pos - 1.0).abs() < 0.15, "pos={pos}");
+
+        // Resuming on a fresh audio instance seeks to ~1.0s rather than 0.0s.
+        let mut audio2 = Audio::new_offline(&gd).unwrap();
+        audio2.resume_music("Sherwood", Some(pos)).unwrap();
+        let (track2, pos2) = audio2.current_music().expect("resumed music");
+        assert_eq!(track2, "Sherwood");
+        assert!((pos2 - pos).abs() < 0.05, "pos={pos} pos2={pos2}");
+
+        // Resuming without a saved timestamp while already playing does not reset to 0.
+        let _ = audio2.render_frames(OUTPUT_SAMPLE_RATE as usize / 2);
+        let before = audio2.current_music().unwrap().1;
+        audio2.resume_music("Sherwood", None).unwrap();
+        let after = audio2.current_music().unwrap().1;
+        assert!((after - before).abs() < 0.05, "restarted unexpectedly: {before} -> {after}");
     }
 }

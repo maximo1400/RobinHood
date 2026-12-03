@@ -307,3 +307,113 @@ fn ai_leaves_a_knocked_out_soldier_alone() {
     assert_eq!(s.feet_of(v), p);
     assert_eq!(s.sprites[v].anim, ids::FALL_KO);
 }
+
+#[test]
+fn search_body_wins_emb02_steal_mission() {
+    let Some(gd) = test_game_data() else { return };
+    let mut s = Scene::load(&gd, "Emb02_FoC_MK").unwrap();
+    let mut rt = crate::script::ScriptRuntime::load(&gd, &s).unwrap().unwrap();
+    rt.popup_auto_close = Some(10);
+    rt.start(&s);
+
+    let robin = hero(&s, "RobinHood");
+    let tc = s
+        .actions
+        .npcs
+        .iter()
+        .find(|(_, n)| n.money == 4000)
+        .map(|(&i, _)| i)
+        .expect("Emb02 TaxeCollector with 4000 wealth");
+
+    // Step 1: order Robin to knock out the Tax Collector (walks via pathfinding if needed).
+    s.ai.enabled = false;
+    s.order_action(robin, Order::Punch, tc).unwrap();
+    for t in 1..=800 {
+        s.step(t);
+        rt.tick(&mut s);
+        if matches!(s.npc_state(tc), Some(NpcState::KnockedOut { .. })) {
+            break;
+        }
+    }
+    assert!(matches!(s.npc_state(tc), Some(NpcState::KnockedOut { .. })));
+
+    // Step 2: right-click context on the downed body with money picks Order::Search, steals the
+    // 4000 purse into EngineHost::purse, zeroes property 1, and triggers CheckVictoryCondition == 1.
+    assert_eq!(s.order_context(robin, tc, false), Ok(Order::Search));
+    let mut stole = false;
+    for t in (s.actions.now + 1)..=(s.actions.now + 200) {
+        s.step(t);
+        rt.tick(&mut s);
+        if s.drain_action_events().iter().any(|e| matches!(e, ActionEvent::Stole { target, amount: 4000, .. } if *target == tc)) {
+            stole = true;
+        }
+        if rt.outcome().is_some() {
+            break;
+        }
+    }
+    assert!(stole, "expected ActionEvent::Stole");
+    assert_eq!(s.actions.npcs[&tc].money, 0);
+    assert_eq!(rt.host.purse, 4000);
+    assert_eq!(rt.outcome(), Some(crate::script::host::Outcome::Victory));
+    // Now that the body has been searched, context action falls back to Carry.
+    assert_eq!(s.order_context(robin, tc, false), Ok(Order::Carry));
+}
+
+#[test]
+fn pickpocket_unaware_npc_and_crouched_search() {
+    let Some(gd) = test_game_data() else { return };
+    let mut s = Scene::load(&gd, "Emb08_FoA_JMS").unwrap();
+    s.ai.enabled = false;
+    let mut rt = crate::script::ScriptRuntime::load(&gd, &s).unwrap().unwrap();
+    rt.popup_auto_close = Some(10);
+    rt.start(&s);
+
+    let robin = hero(&s, "RobinHood");
+    let tc = s
+        .actions
+        .npcs
+        .iter()
+        .find(|(_, n)| n.money == 3000)
+        .map(|(&i, _)| i)
+        .expect("Emb08 TaxeCollector with 3000 wealth");
+
+    // Standing unaware civilian with money: context picks Order::Pickpocket (anim 124).
+    assert_eq!(s.order_context(robin, tc, false), Ok(Order::Pickpocket));
+    let mut seen_pickpocket = false;
+    for t in 1..=800 {
+        s.step(t);
+        rt.tick(&mut s);
+        if s.sprites[robin].anim == ids::PICKPOCKET {
+            seen_pickpocket = true;
+        }
+        if rt.outcome().is_some() {
+            break;
+        }
+    }
+    assert!(seen_pickpocket, "expected anim 124 (PICKPOCKET)");
+    assert_eq!(rt.host.purse, 3000);
+    assert_eq!(s.actions.npcs[&tc].money, 0);
+    assert_eq!(rt.outcome(), Some(crate::script::host::Outcome::Victory));
+
+    // Alerted NPC cannot be pickpocketed; crouched Robin uses SEARCH_BODY_CROUCHED (282).
+    let mut s2 = Scene::load(&gd, "Emb07_FoB_JMS").unwrap();
+    let robin2 = hero(&s2, "RobinHood");
+    let tc2 = s2.actions.npcs.iter().find(|(_, n)| n.money == 4500).map(|(&i, _)| i).unwrap();
+    if let Some(k) = s2.ai.npc_of(tc2) {
+        s2.ai.npcs[k].main = crate::ai::main_state::SEEKING;
+    }
+    assert_eq!(s2.can_order(robin2, Order::Pickpocket, tc2), Err("target is alerted"));
+
+    s2.ai.enabled = false;
+    place_near(&mut s2, robin2, tc2, 20.0);
+    s2.on_npc_hit(tc2, Some(robin2), Hit { health: 0, ko: 1000 });
+    s2.order_crouch(robin2, true).unwrap();
+    let mut t = 1;
+    let mut seen = vec![vec![]];
+    run(&mut s2, &mut t, 30, &[robin2], &mut seen);
+    assert!(s2.crouched(robin2));
+    s2.order_action(robin2, Order::Search, tc2).unwrap();
+    run(&mut s2, &mut t, 50, &[robin2], &mut seen);
+    assert!(seen[0].contains(&ids::SEARCH_BODY_CROUCHED), "{:?}", seen[0]);
+    assert_eq!(s2.actions.purse, 4500);
+}
