@@ -1,0 +1,553 @@
+//! Audio subsystem replacing FMOD 3: loading, `.fxg` SFX groups, `LOUD` level ambients,
+//! 2D positional mixing, music streaming with crossfade, and SDL3 output.
+//!
+//! Primary entry point: [`Audio`].
+
+pub mod decode;
+pub mod mixer;
+pub mod spatial;
+
+use crate::anim::TICK_MS;
+use crate::formats::fxg::FxgBank;
+use crate::formats::loud::{SoundSource, SourceKind};
+use crate::gamedata::{GameData, mode_dir};
+use anyhow::{Context, Result};
+use decode::{AudioBuffer, AudioCodec, decode_bytes, sniff_codec, write_wav_i16};
+use mixer::{Mixer, OUTPUT_CHANNELS, OUTPUT_SAMPLE_RATE, VoiceId};
+use sdl3::audio::{AudioCallback, AudioFormat, AudioSpec, AudioStream, AudioStreamWithCallback};
+use spatial::{DEFAULT_SFX_MAX_RADIUS, DEFAULT_SFX_MIN_RADIUS, attenuate_2d};
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+
+/// Output frames rendered per 40 ms game tick (`44100 * 0.04 = 1764`).
+pub const FRAMES_PER_TICK: usize = (OUTPUT_SAMPLE_RATE as usize * TICK_MS as usize) / 1000;
+
+struct MixerCallback {
+    mixer: Arc<Mutex<Mixer>>,
+    scratch: Vec<f32>,
+}
+
+impl AudioCallback<f32> for MixerCallback {
+    fn callback(&mut self, stream: &mut AudioStream, requested: i32) {
+        if requested <= 0 {
+            return;
+        }
+        let n = requested as usize;
+        if self.scratch.len() != n {
+            self.scratch.resize(n, 0.0);
+        }
+        if let Ok(mut mixer) = self.mixer.lock() {
+            mixer.render(&mut self.scratch);
+        } else {
+            self.scratch.fill(0.0);
+        }
+        let _ = stream.put_data_f32(&self.scratch);
+    }
+}
+
+struct LevelSourceRuntime {
+    source: SoundSource,
+    buffer: Option<Arc<AudioBuffer>>,
+    voice: Option<VoiceId>,
+    next_tick: u64,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct RenderStats {
+    pub frames: usize,
+    pub sample_rate: u32,
+    pub peak: f32,
+    pub rms: f32,
+}
+
+pub struct Audio {
+    gd: GameData,
+    mixer: Arc<Mutex<Mixer>>,
+    _sdl_stream: Option<AudioStreamWithCallback<MixerCallback>>,
+    fxg_game: FxgBank,
+    fxg_menu: FxgBank,
+    cache: HashMap<PathBuf, Arc<AudioBuffer>>,
+    level_sources: Vec<LevelSourceRuntime>,
+    camera_center: (f32, f32),
+    rng_state: u64,
+}
+
+impl Audio {
+    /// Initialize audio with SDL3 playback using a fresh SDL context.
+    pub fn new(gd: &GameData) -> Result<Self> {
+        let sdl = sdl3::init().map_err(|e| anyhow::anyhow!("SDL init failed: {e}"))?;
+        Self::with_sdl(&sdl, gd)
+    }
+
+    /// Initialize audio with SDL3 playback attached to an existing [`sdl3::Sdl`] context.
+    pub fn with_sdl(sdl: &sdl3::Sdl, gd: &GameData) -> Result<Self> {
+        let mut this = Self::new_offline(gd)?;
+        let audio_sub = sdl.audio().map_err(|e| anyhow::anyhow!("SDL audio init failed: {e}"))?;
+        let spec = AudioSpec::new(
+            Some(OUTPUT_SAMPLE_RATE as i32),
+            Some(OUTPUT_CHANNELS as i32),
+            Some(AudioFormat::f32_sys()),
+        );
+        let cb = MixerCallback {
+            mixer: Arc::clone(&this.mixer),
+            scratch: vec![0.0; 2048],
+        };
+        let stream = audio_sub
+            .open_playback_stream(&spec, cb)
+            .map_err(|e| anyhow::anyhow!("open SDL audio stream failed: {e}"))?;
+        stream
+            .resume()
+            .map_err(|e| anyhow::anyhow!("resume SDL audio stream failed: {e}"))?;
+        this._sdl_stream = Some(stream);
+        Ok(this)
+    }
+
+    /// Initialize the audio engine without opening an SDL audio device (for offline dumps/tests).
+    pub fn new_offline(gd: &GameData) -> Result<Self> {
+        let fxg_game = FxgBank::parse(&gd.read(&["DATA", "Sounds", "Robin Hood.fxg"])?)?;
+        let fxg_menu = FxgBank::parse(&gd.read(&["DATA", "Sounds", "Menu", "menu.fxg"])?)?;
+        Ok(Audio {
+            gd: gd.clone(),
+            mixer: Arc::new(Mutex::new(Mixer::new())),
+            _sdl_stream: None,
+            fxg_game,
+            fxg_menu,
+            cache: HashMap::new(),
+            level_sources: Vec::new(),
+            camera_center: (0.0, 0.0),
+            rng_state: 0x9E37_79B9_7F4A_7C15,
+        })
+    }
+
+    pub fn has_device(&self) -> bool {
+        self._sdl_stream.is_some()
+    }
+
+    pub fn game_fxg(&self) -> &FxgBank {
+        &self.fxg_game
+    }
+
+    pub fn menu_fxg(&self) -> &FxgBank {
+        &self.fxg_menu
+    }
+
+    pub fn set_seed(&mut self, seed: u64) {
+        self.rng_state = if seed == 0 { 1 } else { seed };
+    }
+
+    fn next_rand(&mut self) -> u64 {
+        let mut x = self.rng_state;
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
+        self.rng_state = x;
+        x
+    }
+
+    fn rand_range(&mut self, min: u64, max: u64) -> u64 {
+        if max <= min {
+            min
+        } else {
+            min + (self.next_rand() % (max - min + 1))
+        }
+    }
+
+    pub fn set_master_volume(&self, vol: f32) {
+        if let Ok(mut m) = self.mixer.lock() {
+            m.master_volume = vol.clamp(0.0, 2.0);
+        }
+    }
+
+    pub fn set_sfx_volume(&self, vol: f32) {
+        if let Ok(mut m) = self.mixer.lock() {
+            m.sfx_volume = vol.clamp(0.0, 2.0);
+        }
+    }
+
+    pub fn set_music_volume(&self, vol: f32) {
+        if let Ok(mut m) = self.mixer.lock() {
+            m.music_volume = vol.clamp(0.0, 2.0);
+        }
+    }
+
+    pub fn active_voices(&self) -> usize {
+        self.mixer.lock().map_or(0, |m| m.active_voice_count())
+    }
+
+    /// Load (and cache) a decoded audio buffer from a path on disk.
+    pub fn load_buffer(&mut self, path: &Path) -> Result<Arc<AudioBuffer>> {
+        if let Some(buf) = self.cache.get(path) {
+            return Ok(Arc::clone(buf));
+        }
+        let buf = Arc::new(decode::decode_file(path)?);
+        self.cache.insert(path.to_path_buf(), Arc::clone(&buf));
+        Ok(buf)
+    }
+
+    fn resolve_sound_path(&self, filename: &str) -> Option<PathBuf> {
+        let rel: Vec<&str> = filename.split(['/', '\\']).filter(|s| !s.is_empty()).collect();
+        let mut data_parts = vec!["DATA", "Sounds"];
+        data_parts.extend_from_slice(&rel);
+        if let Some(p) = self.gd.find(&data_parts) {
+            return Some(p);
+        }
+        let mut overlay_parts = vec!["2047", "data", "Sounds"];
+        overlay_parts.extend_from_slice(&rel);
+        self.gd.find(&overlay_parts)
+    }
+
+    /// Play an SFX id from `Robin Hood.fxg` (group random pick or sample), optionally positioned
+    /// in backdrop pixels relative to the current `camera_center`.
+    pub fn play_sfx(&mut self, id: u32, pos: Option<(f32, f32)>) -> Result<Option<VoiceId>> {
+        let r = self.next_rand();
+        let filename = if let Some(sample) = self.fxg_game.pick_sample(id, r) {
+            sample.filename()
+        } else {
+            let fx = format!("fx_{id:04}.wav");
+            if self.resolve_sound_path(&fx).is_some() {
+                fx
+            } else {
+                format!("snd_{id:03}.wav")
+            }
+        };
+        self.play_named_sfx(&filename, pos, 1.0)
+    }
+
+    /// Play an SFX id using a ground material index (`0..=8`) for type-0 `.fxg` footstep groups.
+    pub fn play_sfx_material(
+        &mut self,
+        id: u32,
+        material: usize,
+        pos: Option<(f32, f32)>,
+    ) -> Result<Option<VoiceId>> {
+        let r = self.next_rand();
+        let filename = if let Some(sample) = self.fxg_game.pick_sample_for_material(id, material, r) {
+            sample.filename()
+        } else {
+            return self.play_sfx(id, pos);
+        };
+        self.play_named_sfx(&filename, pos, 1.0)
+    }
+
+    /// Play a menu UI SFX id from `DATA/Sounds/Menu/menu.fxg`.
+    pub fn play_menu_sfx(&mut self, id: u32) -> Result<Option<VoiceId>> {
+        let r = self.next_rand();
+        let Some(sample) = self.fxg_menu.pick_sample(id, r) else {
+            return Ok(None);
+        };
+        let path = self.gd.require(&["DATA", "Sounds", "Menu", &sample.filename()])?;
+        let vid = self.play_file(&path, 1.0, 0.0, false)?;
+        Ok(Some(vid))
+    }
+
+    fn play_named_sfx(
+        &mut self,
+        filename: &str,
+        pos: Option<(f32, f32)>,
+        volume: f32,
+    ) -> Result<Option<VoiceId>> {
+        let (gain, pan) = match pos {
+            Some(p) => {
+                let sp = attenuate_2d(
+                    self.camera_center,
+                    p,
+                    DEFAULT_SFX_MIN_RADIUS,
+                    DEFAULT_SFX_MAX_RADIUS,
+                );
+                if sp.gain <= 0.001 {
+                    return Ok(None);
+                }
+                (volume * sp.gain, sp.pan)
+            }
+            None => (volume, 0.0),
+        };
+        let path = self
+            .resolve_sound_path(filename)
+            .with_context(|| format!("sound file {filename:?} not found"))?;
+        let vid = self.play_file(&path, gain, pan, false)?;
+        Ok(Some(vid))
+    }
+
+    /// Play any audio file by path on disk.
+    pub fn play_file(&mut self, path: &Path, volume: f32, pan: f32, looping: bool) -> Result<VoiceId> {
+        let buf = self.load_buffer(path)?;
+        let mut m = self.mixer.lock().map_err(|_| anyhow::anyhow!("mixer poisoned"))?;
+        Ok(m.play_buffer(buf, volume, pan, looping))
+    }
+
+    /// Stream/play music from `DATA/Musics/` (e.g. `"Lincoln_D"` or `"Sherwood.wav"`),
+    /// crossfading from any currently playing track over 1.5 seconds.
+    pub fn play_music(&mut self, name: &str) -> Result<VoiceId> {
+        self.play_music_with_crossfade(name, 1.5, true)
+    }
+
+    pub fn play_music_with_crossfade(
+        &mut self,
+        name: &str,
+        crossfade_secs: f32,
+        looping: bool,
+    ) -> Result<VoiceId> {
+        let path = self.resolve_music_path(name)?;
+        let bytes = std::fs::read(&path).with_context(|| format!("reading {}", path.display()))?;
+        let mut m = self.mixer.lock().map_err(|_| anyhow::anyhow!("mixer poisoned"))?;
+        match sniff_codec(&bytes) {
+            Some(AudioCodec::OggVorbis) => {
+                m.play_music_ogg(Arc::new(bytes), crossfade_secs, looping)
+            }
+            _ => {
+                let buf = Arc::new(decode_bytes(&bytes)?);
+                Ok(m.play_music_buffer(buf, crossfade_secs, looping))
+            }
+        }
+    }
+
+    pub fn stop_music(&self, fade_secs: f32) {
+        if let Ok(mut m) = self.mixer.lock() {
+            m.fade_out_music(fade_secs);
+        }
+    }
+
+    fn resolve_music_path(&self, name: &str) -> Result<PathBuf> {
+        let p = Path::new(name);
+        if p.is_file() {
+            return Ok(p.to_path_buf());
+        }
+        let stem_or_file = if name.contains('.') {
+            name.to_string()
+        } else {
+            format!("{name}.wav")
+        };
+        let parts: Vec<&str> = stem_or_file.split(['/', '\\']).filter(|s| !s.is_empty()).collect();
+        if let Some(found) = self.gd.find(&parts) {
+            return Ok(found);
+        }
+        let mut mparts = vec!["DATA", "Musics"];
+        mparts.extend_from_slice(&parts);
+        self.gd.require(&mparts)
+    }
+
+    /// Set active `LOUD` level ambient sources (all lighting modes included).
+    pub fn set_level_sources(&mut self, sources: &[SoundSource]) {
+        self.set_level_sources_for_mode(sources, u32::MAX);
+    }
+
+    /// Set `LOUD` level ambient sources filtered by `mission.mode`.
+    pub fn set_level_sources_for_mode(&mut self, sources: &[SoundSource], mode: u32) {
+        if let Ok(mut m) = self.mixer.lock() {
+            for rt in &self.level_sources {
+                if let Some(vid) = rt.voice {
+                    m.stop_voice(vid);
+                }
+            }
+        }
+        self.level_sources.clear();
+
+        for src in sources {
+            if !src.is_active_in_mode(mode) {
+                continue;
+            }
+            let buf = self
+                .resolve_sound_path(&src.sound_filename())
+                .and_then(|p| self.load_buffer(&p).ok());
+            // Periodic sources start with an initial phase in [0, min.min(250)] ticks
+            // so natural level ambience begins promptly without every source firing at tick 0.
+            let next_tick = match src.kind {
+                SourceKind::Periodic { min_ticks, max_ticks, .. } => {
+                    let cap = (max_ticks as u64).min(150);
+                    let lo = (min_ticks as u64).min(cap) / 4;
+                    self.rand_range(lo, cap.max(lo))
+                }
+                _ => 0,
+            };
+            self.level_sources.push(LevelSourceRuntime {
+                source: src.clone(),
+                buffer: buf,
+                voice: None,
+                next_tick,
+            });
+        }
+    }
+
+    /// Update 2D positional attenuation/panning and periodic ambient triggers for `tick`.
+    pub fn update(&mut self, camera_center: (f32, f32), tick: u64) {
+        self.camera_center = camera_center;
+
+        // Collect random rolls before borrowing mixer/level_sources mutably.
+        let mut rolls = Vec::with_capacity(self.level_sources.len());
+        for _ in 0..self.level_sources.len() {
+            rolls.push(self.next_rand());
+        }
+
+        let Ok(mut m) = self.mixer.lock() else { return };
+        for (rt, roll) in self.level_sources.iter_mut().zip(rolls) {
+            if !rt.source.active {
+                if let Some(vid) = rt.voice.take() {
+                    m.stop_voice(vid);
+                }
+                continue;
+            }
+
+            let (gain, pan) = match &rt.source.area {
+                None => (1.0, 0.0), // shape == 1: global ambient
+                Some(area) => {
+                    let Some(pt) = area.closest_point(camera_center) else { continue };
+                    let sp = attenuate_2d(
+                        camera_center,
+                        pt,
+                        area.min_radius as f32,
+                        area.max_radius as f32,
+                    );
+                    (sp.gain * rt.source.volume_scale(), sp.pan)
+                }
+            };
+
+            match rt.source.kind {
+                SourceKind::Looping => {
+                    if gain > 0.001 {
+                        if let Some(vid) = rt.voice
+                            && m.is_voice_playing(vid)
+                        {
+                            m.set_voice_params(vid, gain, pan);
+                        } else if let Some(buf) = &rt.buffer {
+                            rt.voice = Some(m.play_buffer(Arc::clone(buf), gain, pan, true));
+                        }
+                    } else if let Some(vid) = rt.voice.take() {
+                        m.stop_voice(vid);
+                    }
+                }
+                SourceKind::Periodic { min_ticks, max_ticks, .. } => {
+                    if min_ticks == 0 && max_ticks == 0 {
+                        // Zero interval behaves as continuous looping.
+                        if gain > 0.001 {
+                            if let Some(vid) = rt.voice
+                                && m.is_voice_playing(vid)
+                            {
+                                m.set_voice_params(vid, gain, pan);
+                            } else if let Some(buf) = &rt.buffer {
+                                rt.voice = Some(m.play_buffer(Arc::clone(buf), gain, pan, true));
+                            }
+                        } else if let Some(vid) = rt.voice.take() {
+                            m.stop_voice(vid);
+                        }
+                    } else if tick >= rt.next_tick {
+                        let lo = min_ticks.max(1) as u64;
+                        let hi = (max_ticks as u64).max(lo);
+                        let delta = lo + (roll % (hi - lo + 1));
+                        rt.next_tick = tick + delta;
+                        if gain > 0.001
+                            && let Some(buf) = &rt.buffer
+                        {
+                            m.play_buffer(Arc::clone(buf), gain, pan, false);
+                        }
+                    }
+                }
+                SourceKind::Triggered | SourceKind::Unknown(_) => {}
+            }
+        }
+    }
+
+    pub fn is_voice_playing(&self, id: VoiceId) -> bool {
+        self.mixer.lock().is_ok_and(|m| m.is_voice_playing(id))
+    }
+
+    /// Render `frames` stereo frames directly from the mixer (for headless rendering/testing).
+    pub fn render_frames(&self, frames: usize) -> Vec<f32> {
+        let mut out = vec![0.0f32; frames * OUTPUT_CHANNELS as usize];
+        if let Ok(mut m) = self.mixer.lock() {
+            m.render(&mut out);
+        }
+        out
+    }
+
+    /// Offline-render `duration_secs` of the active mix to a 16-bit stereo WAV file.
+    pub fn render_to_wav(
+        &mut self,
+        out_path: &Path,
+        duration_secs: f64,
+        camera_center: (f32, f32),
+        start_tick: u64,
+    ) -> Result<RenderStats> {
+        let total_frames = (duration_secs.max(0.0) * OUTPUT_SAMPLE_RATE as f64).round() as usize;
+        let mut all_samples = Vec::with_capacity(total_frames * OUTPUT_CHANNELS as usize);
+        let mut frames_left = total_frames;
+        let mut tick = start_tick;
+        while frames_left > 0 {
+            self.update(camera_center, tick);
+            let chunk = frames_left.min(FRAMES_PER_TICK);
+            all_samples.extend_from_slice(&self.render_frames(chunk));
+            frames_left -= chunk;
+            tick += 1;
+        }
+        write_wav_i16(out_path, OUTPUT_SAMPLE_RATE, OUTPUT_CHANNELS, &all_samples)?;
+        let peak = all_samples.iter().fold(0.0f32, |m, &s| m.max(s.abs()));
+        let sum_sq: f64 = all_samples.iter().map(|&s| (s as f64) * (s as f64)).sum();
+        let rms = if all_samples.is_empty() {
+            0.0
+        } else {
+            (sum_sq / all_samples.len() as f64).sqrt() as f32
+        };
+        Ok(RenderStats { frames: total_frames, sample_rate: OUTPUT_SAMPLE_RATE, peak, rms })
+    }
+}
+
+/// Default music track name for `(level_stem, mission_mode)` **[inf]**.
+pub fn level_music_name(level: &str, mode: u32) -> Option<&'static str> {
+    let dir = mode_dir(mode).unwrap_or("Day");
+    let nf = matches!(dir, "Fog" | "Night");
+    let lower = level.to_ascii_lowercase();
+    if lower.starts_with("croisement") {
+        Some("Cross_Amb")
+    } else if lower == "sherwood" {
+        Some("Sherwood")
+    } else if lower == "derby" {
+        Some(if nf { "Derby_NF" } else { "Derby_D" })
+    } else if lower == "leicester" {
+        Some(if nf { "Leicester_NF" } else { "Leicester_D" })
+    } else if lower == "lincoln" {
+        Some(if nf { "Lincoln_NF" } else { "Lincoln_D" })
+    } else if lower == "nottingham" {
+        Some(if nf { "Nottingham_NF" } else { "Nottingham_D" })
+    } else if lower == "york" {
+        Some(if nf { "York_NF" } else { "York_D" })
+    } else {
+        None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::formats::level::Level;
+    use crate::formats::loud::parse_loud_chunk;
+    use crate::formats::mission::Mission;
+    use crate::gamedata::test_game_data;
+
+    #[test]
+    fn offline_mixes_fxg_music_and_level_ambients() {
+        let Some(gd) = test_game_data() else { return };
+        let mut audio = Audio::new_offline(&gd).unwrap();
+
+        // Test FXG group & material pickup
+        let vid = audio.play_sfx(150, None).unwrap();
+        assert!(vid.is_some());
+        let vid_mat = audio.play_sfx_material(150, 2, Some((100.0, 100.0))).unwrap();
+        assert!(vid_mat.is_some());
+
+        // Test streaming Ogg music + crossfade + 8-bit WAV music
+        audio.play_music("Sherwood").unwrap();
+        audio.play_music_with_crossfade("The_Last_Dance", 0.25, true).unwrap();
+        audio.play_menu_sfx(2).unwrap();
+
+        // Test LOUD sources from Sherwood
+        let mission = Mission::parse(&gd.read(&["DATA", "Levels", "Sherwood.rhm"]).unwrap()).unwrap();
+        let level = Level::parse(&gd.read(&["DATA", "Levels", &format!("{}.rhp", mission.level)]).unwrap()).unwrap();
+        let loud = parse_loud_chunk(level.raw_chunk("LOUD").unwrap()).unwrap();
+        audio.set_level_sources_for_mode(&loud, mission.mode);
+        audio.update((500.0, 500.0), 0);
+
+        let frames = audio.render_frames(FRAMES_PER_TICK * 10);
+        let peak = frames.iter().fold(0.0f32, |m, &s| m.max(s.abs()));
+        assert!(peak > 0.01 && peak <= 1.0, "unexpected peak {peak}");
+    }
+}

@@ -1,0 +1,95 @@
+//! bzip2-compressed 16-bit images (`.map` backdrops, `.min` minimaps, `.pak` image packs).
+//!
+//! Repeated: `u16 w, u16 h, u32 codec (2 = bzip2, 1 = zlib), u32 compressed_size, stream of w*h RGB565 u16`.
+//! (zlib is used by `Levels/{Day,Fog}/sherwood.min`.)
+
+use anyhow::{Context, Result, bail};
+use std::io::Read;
+
+#[derive(Debug, Clone)]
+pub struct Image565 {
+    pub width: u32,
+    pub height: u32,
+    /// Codec: 2 = bzip2, 1 = zlib.
+    pub kind: u32,
+    /// Row-major RGB565 pixels.
+    pub pixels: Vec<u16>,
+}
+
+impl Image565 {
+    pub fn to_rgb888(&self) -> Vec<u8> {
+        self.pixels.iter().flat_map(|&p| super::rgb565_to_rgb888(p)).collect()
+    }
+
+    /// Little-endian byte view of the pixels (for RGB565 texture uploads).
+    pub fn as_le_bytes(&self) -> Vec<u8> {
+        self.pixels.iter().flat_map(|p| p.to_le_bytes()).collect()
+    }
+}
+
+/// Decode every image in a file.
+pub fn read_images(data: &[u8]) -> Result<Vec<Image565>> {
+    let mut out = Vec::new();
+    let mut off = 0;
+    while off + 12 <= data.len() {
+        let w = u16::from_le_bytes([data[off], data[off + 1]]) as u32;
+        let h = u16::from_le_bytes([data[off + 2], data[off + 3]]) as u32;
+        let kind = u32::from_le_bytes(data[off + 4..off + 8].try_into().unwrap());
+        let csize = u32::from_le_bytes(data[off + 8..off + 12].try_into().unwrap()) as usize;
+        let body = data
+            .get(off + 12..off + 12 + csize)
+            .with_context(|| format!("image at {off:#x} overruns file"))?;
+        let n = (w * h) as usize;
+        let mut raw = Vec::with_capacity(n * 2);
+        match kind {
+            2 => bzip2::read::BzDecoder::new(body).read_to_end(&mut raw).context("bzip2")?,
+            1 => flate2::read::ZlibDecoder::new(body).read_to_end(&mut raw).context("zlib")?,
+            _ => bail!("image at {off:#x}: unsupported codec {kind}"),
+        };
+        if raw.len() != n * 2 {
+            bail!("image at {off:#x}: {} bytes, expected {}", raw.len(), n * 2);
+        }
+        let pixels = raw.as_chunks::<2>().0.iter().map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
+        out.push(Image565 { width: w, height: h, kind, pixels });
+        off += 12 + csize;
+    }
+    if off != data.len() {
+        bail!("{} trailing bytes", data.len() - off);
+    }
+    Ok(out)
+}
+
+/// First image of a `.map` file.
+pub fn read_backdrop(data: &[u8]) -> Result<Image565> {
+    read_images(data)?.into_iter().next().context("empty image file")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::gamedata::test_game_data;
+
+    #[test]
+    fn decodes_real_backdrops() {
+        let Some(gd) = test_game_data() else { return };
+        let img = read_backdrop(&gd.read(&["DATA", "Levels", "Day", "Croisement01.map"]).unwrap()).unwrap();
+        assert_eq!(img.pixels.len(), (img.width * img.height) as usize);
+        let img = read_backdrop(&gd.read(&["DATA", "Levels", "Day", "Nottingham.map"]).unwrap()).unwrap();
+        assert_eq!((img.width, img.height), (2304, 3520));
+        // minimaps decode too
+        let m = read_images(&gd.read(&["DATA", "Levels", "Day", "Lincoln.min"]).unwrap()).unwrap();
+        assert!(!m.is_empty());
+        // zlib-coded minimap
+        let z = read_images(&gd.read(&["DATA", "Levels", "Day", "sherwood.min"]).unwrap()).unwrap();
+        assert_eq!(z[0].kind, 1);
+        // every image file decodes
+        for e in std::fs::read_dir(gd.require(&["DATA", "Levels"]).unwrap()).unwrap().flatten() {
+            if !e.path().is_dir() {
+                continue;
+            }
+            for f in std::fs::read_dir(e.path()).unwrap().flatten() {
+                read_images(&std::fs::read(f.path()).unwrap()).unwrap_or_else(|err| panic!("{}: {err:#}", f.path().display()));
+            }
+        }
+    }
+}

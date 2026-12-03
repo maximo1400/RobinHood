@@ -1,0 +1,300 @@
+# Level (.rhp) and mission (.rhm) formats
+
+Tool: `tools/rhlevel.py` (`tags`, `dump FILE [--json OUT]`, `actors RHM [--json OUT]`, `check [FILE...]`,
+`overlay RHP MAP OUT.png [--rhm RHM] [--scale N]`).
+Samples: `extracted/levels/` (JSON dumps of Croisement01.rhp, lincoln.rhp, Emb01_FoA_EC.rhm, H01_Lin_VL.rhm;
+actor lists `*.actors.json`; overlay PNGs `Croisement01_Emb01_overlay.png`, `lincoln_H01_overlay.png`, and with actors
+`Croisement01_Emb01_actors.png`, `lincoln_H01_actors.png`).
+
+Status: **everything parses to the exact byte**: all 13 `.rhp` chunk types in 9 files, all 10 `.rhm` chunk types
+and all BOYZ/HIRN sub-chunks in 39 files (`rhlevel.py check` → `48/48 files … 507 chunks ok`). Sub-chunk handlers
+raise on any leftover byte, so "ok" covers every sub-chunk. Remaining unknowns are field *meanings*, not lengths.
+`.rhm` parsing needs `DATA/Configuration/profile.cpf` (character type tables, see below) because the OILE record
+length depends on the civilian's class.
+
+Legend: **[obs]** seen in code or bytes, **[inf]** inferred, **[unk]** unknown.
+
+## Container / chunk walker [obs]
+Toolbox.cpp: `FUN_005e1d50` (open/expect chunk), `FUN_005e1d00` (peek tag), `FUN_005e2300` (skip), `FUN_005e20c0`
+(close + size check "Read size %d does not match expected"). `FUN_005f52b0(ptr,n)` = raw read, `FUN_005e0c90` = string.
+```
+chunk:  char tag[4]   // file order; the code byte-swaps and compares with e.g. 0x4D455548 'MEUH'
+        u32 size      // number of bytes after this field (version included)
+        u32 version   // checked against the expected version, mismatch = fatal
+        payload
+str16:  u16 len, char[len]   (no terminator)
+poly:   u8 junk, u16 n, n*(s16 x, s16 y), u8 junk     // FUN_0057cd60, vtable slot 1 of every sector class
+```
+- Root: `.rhp` = `MEUH` v2, `.rhm` = `DUTY` v2; the root payload is a flat chunk list in fixed order.
+- Most child payloads are custom serializations, not chunk lists. Exceptions: `BOYZ` and `HIRN` start with `u16 count`
+  followed by that many real sub-chunks.
+- The loader is the dispatch switch in `FUN_004c0510` (RHengine.cpp). Unknown chunks are skipped with "ACHTUNG : Unknown chunk skipped".
+  It also accepts a `DBGN` tag (ignored). The loading-screen strings name the chunks; they are quoted below.
+
+## Coordinate system [obs]
+All positions are **backdrop pixels**: x to the right, y down, with the origin at the top-left of the `.map` image.
+Overlays line up exactly with the art: walk-area outlines follow paths, rock tops, walls and stairs (see the PNGs).
+The isometric look is baked into the art. There is no world-to-screen transform. Height is a separate field
+(`z` on elements, the third value in PPPP jump points, `h` in WOAW), and "layers" are walk planes stacked
+on the same 2D image (ground, rock tops, wall walks, tower floors…). Polygons are clamped to `grid*64` pixels
+(`DAT_006c0a9c+0x3e98/0x3e9a` = grid size, in 64-px cells) **[obs]**.
+
+## How files link [obs unless noted]
+- The `.rhm` `FOOT` chunk gives `level` (e.g. "lincoln") and `proto_id`. The `.rhp` `SPOK.proto_id` must match it,
+  otherwise the game warns "ACHTUNG : Proto level and mission mismatch". All 39 missions match their level.
+- The engine opens `<level>.rhp` (MEUH) and `<mission>.rhm` (DUTY) from `DATA\Levels\` (`.rhp`/`.rhm` suffixes at
+  0x6af388/0x6af37c). The mission script is `<mission>.scb`, with the same base name.
+- Backdrop: `FUN_004c28c0` builds `Levels\<modeDir>\<level>.map` and `.min`. `FOOT.mode` is a bitmask that selects the directory:
+  `1=\Day\ 2=\Fog\ 4=\Night\ 8=\Attack\ 0x10=\Custom1\ 0x20..0x80=\Custom2..4\` (strings 0x6af54c..0x6af5a0).
+  If the file is missing it falls back to `\Day\`, then to `Levels\`. That explains why `Fog/` only contains some
+  `.map` files (e.g. Fog Leicester uses the Day map but has its own `.min`). H07_Not_MK uses mode 0x10 → `Custom1/Nottingham.map`.
+  The mode also sets the ambient colour: fog = RGB565(0x55,0x4d,0x5a), night = black, otherwise (0x2d,0x2d,0x23). It also sets
+  `+0x4cc0` (400 for day/custom, 300 for fog/night; probably sight range **[inf]**).
+- Lighting masks: `DARK.modes`, `LOUD.modes` and the sprite-patch masks are ANDed with `FOOT.mode`, so objects only exist in some
+  lighting variants (e.g. DARK modes=4 → night only) **[obs]**.
+- Sprites: elements and patches name an `.rhs` file stem plus an object name inside it (e.g. `Linriver` / `Lincoln - Riviere_b1`,
+  `Treecr01` / `Croisement01 - Arbre01`). These exist in `DATA/Animations/{Day,Fog,Night}/`. The engine prefixes
+  `Data\Animations` (0x6a72bc). It presumably picks the lighting subdirectory the same way as for maps **[inf]**.
+- Script hooks: many names carry a script-object id suffix, e.g. hero `hidden_pc01_800000c1`, sector `ZP06Sud_80000170`,
+  `BOOM` target `Cible1_800001bb`. These are probably references into the `.scb` symbol table **[inf]**.
+
+## .rhp chunks (`MEUH` v2), fixed order
+| Tag | ver | Loader (Game.exe) | Meaning | Status |
+|---|---|---|---|---|
+| SPOK | 3 | FUN_004c38d0 "misc info" | `u32 proto_id, u8 flag(+0x4aa8), u32 (+0x42a4)`. flag=1 for Croisement*/sherwood (forest), 0 for cities | obs |
+| STAT | 2 | FUN_004c3630 → FUN_004eb120 + FUN_00558670 "motion info" | walk areas + pathfinder graph | full parse |
+| TEXT | 2 | FUN_004eb830 "material" | `u16 n; n×{u8 material, poly}`: ground material zones (footstep sounds? **[inf]**) | obs |
+| WOAW | 3 | FUN_004ef340 / FUN_005a3810 (RHsightobstacle.cpp) "sight info" | sight obstacles (3D boxes) | full parse |
+| `007 ` | 2 | FUN_004ed9b0 / FUN_0051faf0 "bond info" | `u16 n; n×{s16 x0,y0,x1,y1; s16 a,b (-1 none); u16 layer}`: connections between WOAW sight obstacles (`level+0x4144`, `0x4eda1a`), not walk areas (review r2) | obs |
+| FACE | 2 | FUN_004fbc30 / FUN_00523df0 (RHmask.cpp) "mask and sector info" | occlusion masks (the largest chunk) | parse, mask bytes opaque |
+| FLIM | 2 | FUN_004c3680 "elements" | static `.rhs` sprites placed on the map | obs |
+| FARM | 4 | FUN_004ebc80 "buildings" | buildings and doors | obs |
+| ` AZ ` | 2 | FUN_004ebbd0 → area vfunc FUN_0057e060 "lifts" | ladders/lifts between layers | obs |
+| DARK | 2 | FUN_004ebab0 | `u16 n; n×{u16 layer, poly, u32 modeMask}`: dark/shadow zones per lighting mode | obs |
+| TUPO | 3 | FUN_004c3930(.,1) / FUN_0054eea0 "background patch" | animated/state backdrop patches (doors, gates) | parse, fields partly named |
+| LOUD | 2 | FUN_005a8470 → FUN_005b4b50 / FUN_005b3f30 "sound sources" | ambient sound emitters | obs |
+| PPPP | 4 | FUN_004fb510 (RHfastfindgrid "Jump zone") | jump zones + jump links | obs |
+
+### STAT (walk areas) [obs]
+```
+u16 nLayers
+  per layer: u16 nAreas
+    per area: u8 kind (0 → class 0xf0 FUN_0057d490, else 0x108 FUN_0057dc80 = lift-capable area)
+              u32 id(+0x54) ; poly outline
+              u16 nSeg; nSeg × (s16 x0,y0,x1,y1)        // edges (exits/borders) [inf]
+              u32 flag(+0xec != 0)
+              u16 nHoles; nHoles × {u32 id; poly}     // obstacles inside the area (rocks, trunks, houses)
+u16 n; n × (f32, f32)                                // always 1 × (6.0, 4.0) [unk; grid step?]
+graph: u16 nL; per L: u16 nA; per A: u16 nB; per B: u16 nNode;
+   node: u16 k, u8[k]; s16 pos.x,pos.y; s16 p1.x,p1.y; s16 p2.x,p2.y; u32; u16 m, u16[m] links
+u16 nEdge; nEdge × {u16 from[4] (layer,area,B,node), u16 to[4], u32, u32, u16 m, u16[m]}
+u16 nEdge (same count); nEdge × { u8 c; if c!=0xFF: u8, u16 k, u8[k], u16 k2, u8[k2] }
+```
+Layer counts: Croisement 2, derby 12, leicester 7, lincoln 14, nottingham 9, sherwood 9, york 7. The global area index
+used everywhere else (`area` fields, `DAT_006c0a9c+0x4064` list) is the running index over all layers' areas **[inf]**.
+
+### WOAW (sight obstacles) [obs]
+`u16 n; u16 areaIdx[n]` (areas marked as sight-relevant), then `u16 nObs` × {`u16 k; k×(f32 x, f32 y, f32 z(<0.1→0), f32 h)`;
+`f32 min[3], max[3]`; `u8 hasLink [u16,u16]`; `u8 ×5 flags`; `u16 m, u16 areaIdx[m]`}. Box corners are the 4 ground points.
+`h` looks like the screen-space height (y − top) **[inf]**.
+
+### FACE (masks) [obs layout]
+`u16 n` × {`u16 layer`, `u8 flags`, `[flags&1] poly`, `[flags&2] poly`, `s16 pos.x,pos.y`, `s16 size.w,size.h` **[inf]**,
+`u16 len, u8 mask[len]`, `[flags&0x10] u16 m, u16 area[m]`}. `mask` is a compressed 1-bit (or RLE) occlusion mask
+for the backdrop rectangle at pos with that size, used to draw foreground parts of the backdrop over characters **[inf]**.
+The encoding is **[unk]**; the bytes start like `0b 87 ff 04 fe 3f`.
+
+### FLIM / element (RHelement, vtable+0x38 = 0x4a9ec0) [obs]
+`str16 rhs, str16 object, s16 x, s16 y, u16 z, u8 flag(+0xa8), u8 (+0x12), u8 (+0xd0), poly`. The poly is usually 2 points,
+a horizontal line: the depth-sort baseline **[inf]**.
+
+### FARM (buildings) [obs]
+`u16 n` × {`u8 kind` (0 = door group, else building object 0x11c FUN_0057e4d0 whose vfunc+0x10 = FUN_0057e710); `u16 m`; m × door}.
+door (`FUN_0051b2a0`, partly decompiled): `u8 type(0..7)`, `u8×9 flags`, `poly`, `s16 x,y, u16 area, u16 layer`,
+`s16 doorX, doorY` (the blue dots in the overlay sit on doorways), `s16 x,y, u16 area, u16 layer` (other side; area/layer order confirmed at `0x51b41e..0x51b42b` and by value ranges).
+The exact field split beyond `type`/`poly` is **[inf]**; total length verified on all files.
+
+### ` AZ ` (lifts) [obs]
+`u16 n` × {`u16 areaIdx`, `u16 skipped`, then area vfunc+0x10: `u8 type(1..3)`, `poly`, `u16 m`, m × door (stops), `u16`}.
+
+### TUPO / POUF (background patches) [obs layout]
+`u16 n` × {element; `u8`; `u32 frames` [if ≠0: `u16,u16`]; `u8 animated, u8, u8`; `s16 x,y`; `u16,u16`; `u8 invert, u8`;
+`u16 n×(u16,u16)` cells enabled (NOT walk (layer, area) pairs: 479 exceed STAT counts; meaning open); `u16 n×u16` sight obstacles enabled; poly(0x44), poly(0x42);
+the same two lists for the "off" state; 4 polys (0x44,0x42,0x184,0x84); `u8,u8`; `u16 n×u16` door indices; `u16`}.
+These are state-switching backdrop overlays (open/closed gates) that enable or disable walk cells **[inf]**. The `.rhm` `POUF` uses the same serializer
+(mission-specific patches).
+
+### LOUD (sound sources) [obs]
+`u16 n` × {`u32 soundId`, `u8`, `u8 type` [type==2: `u16 min,max,count` timing], `u8 shape` [0: `u16 r0, u16 r1, u8`,
+`u16 k, k×(s16 x,y)`, `u8`, `u16 vol, u16, u16`], `u8`, `u32 modeMask`}.
+
+### PPPP (jumps) [obs]
+`u16 nZone` × {poly, `u16 area (-1 → default)`, `u16 id`, `u8`}; `u16 nJump` × {endA, endB, `u8 kind`},
+end = `s16 x,y,h, s16 x,y,h, u16 zone` (FUN_0051e230; index into PPPP zones, review r2).
+
+## .rhm chunks (`DUTY` v2), fixed order
+| Tag | ver | Loader | Meaning | Status |
+|---|---|---|---|---|
+| FOOT | 4 | FUN_004c1ab0 | `u32 proto_id, u32 mode (lighting bitmask, see above), str16 level, u32` (mission number? 0..51) | obs |
+| POUF | 3 | FUN_004c3930(.,0) | mission background patches (same as TUPO) | obs |
+| BOYZ | 3 | FUN_004c1be0 "actor chunk" | `u16 n` + n sub-chunks, always MEOW, SCOT, OILE, TOTO, BORG, BOOM | full parse |
+| ZORG | 2 | FUN_004c2830 → FUN_004a74f0 (RHElementBonus.cpp) | bonus pickups: `u16 n` × {u16 type, u16 value, u16 x, u16 y, u32 dir(&0xf), u32, s16 sightObs, s16 area, u16 layer} | obs |
+| HIRN | 2 | FUN_004fa8e0 | `u16 n` + sub-chunks NLIP (FUN_004fb230), BUSH (FUN_004faf40), HOLE (FUN_004fb1d0), `POW ` (FUN_004faaa0): hiding spots, archery paths | full parse |
+| RAIL | 3 | FUN_0051cd10 → FUN_0051cac0 / FUN_00551bb0 (RHpath.cpp) | patrol paths: `u16 nPath` × `u16 nWp` × {s16 x, s16 y, u16 area, u16, u8 isScript, u16 len, bytes} | obs |
+| SKRO | 4 | FUN_004c20a0 | scrolls/parchments (RHElementScroll.cpp, class 0x170, read FUN_004ba030), see below | full parse |
+| TING | 3 | FUN_004c1ee0 | mobile objects = carts (RHelementmobile.cpp, class 0x270, read FUN_004ad5f0), see below | full parse |
+| GULP | 2 | FUN_004fb8e0 | `u16 n`×{s16 x,y, s16 area, u16 layer} script points; `u16 m`×{poly, u16 id, u16 layer, u8 hasName [str16 name]} script sectors (FUN_0057f8c0) | obs |
+| CAVE | 3 | FUN_004c1f90 "building tenants" | `u16 n` (one per FARM building) × {u16 k, u16 actorIdx[k], u8} | obs |
+
+### BOYZ sub-chunks
+| Sub | ver | Loader → class, read method (vtable+0x3c) | Content | Count (39 files) |
+|---|---|---|---|---|
+| MEOW | 2 | skipped ("Unimplemented chunk") | always `u16 0` | 0 |
+| SCOT | 4 | FUN_004c2200 | player heroes / start points ("Beam me at…") | 218 |
+| OILE | 3 | FUN_004c1d20 → class 0xa9c ctor FUN_0046ffe0, vtable 0x677824, read **0x470480** (rhelementactorcivilian.cpp) | civilians + VIPs | 427 |
+| TOTO | 2 | FUN_004e35f0 → factory **FUN_004a0f10** (RHelementactorpc.cpp) | extra player characters (merry men, Marian…) | 27 |
+| BORG | 4 | FUN_004c1df0 → class 0xdd0 ctor FUN_004a1bc0, vtable 0x677ff4, read **0x4a1e90** (RHelementactorsoldier.cpp) | soldiers, incl. allied merry-men fighters | 2463 |
+| BOOM | 5 | FUN_004c2150 → class 0x18c ctor FUN_004bac30, vtable 0x6789a4, read **FUN_004bb820** (RHelementtarget.cpp) | targets / destructible props | 478 |
+
+(0x470480 and 0x4a1e90 are not Ghidra functions in the shared DB; decompile them by address.)
+
+#### Common character header (30 bytes) [obs: same read order in all three readers]
+```
+s16 x, s16 y            // backdrop pixels (feet)
+u32 dir                 // facing = dir & 15 -> sprite +0xd8/+0xda
+u32 action              // initial action/state (TOTO: FUN_004a1450 switch 0,3,14,45,47,48,134,136,159,162,219,270;
+                        //   OILE/BORG store it at vbase+0x4c4). 3 is by far the most common.
+s16 sight_area          // index into level table +0x4144 ("projection area"), -1 none; the engine warns
+                        //   "Civilian (%d,%d) map position not lying in projection area screen box"
+s16 area                // walk area, index into +0x4064 (-1 -> default +0x4184)
+u16 layer               // -> sprite +0xde
+u32 light               // -> sprite +0xfc (same as SCOT `light`)
+u32 type                // index into the profile.cpf table for this class (TOTO: PCs, OILE: civilians, BORG: soldiers)
+```
+SCOT uses the same first 26 bytes (`a`=dir, `b`=action, `c`=sight_area) without `type`. Facing **[obs+inf]**:
+.rhs character groups come 16 per animation and the group points trace an ellipse starting at (0,−r) and going
+clockwise, so dir 0 = up/north, 4 = east (screen right), 8 = south, 12 = west.
+
+Per class, after the header:
+- **TOTO** [obs]: `u32 u3c` (read, unused in loader) · `u8 hasName [str16 script]`.
+  The PC's profile byte `hero` (+0x35) selects a full hero vs a helper object.
+- **OILE** [obs]: `s16 path` (RAIL index, vbase+0x4a4, -1 none) · `u32 wealth` (+0x4f0, summed into the mission
+  total +0x4a68; money to steal **[inf]**) · if the civilian class `kind == 4` (beggar, FUN_00470ca0):
+  10 × {`u16 n`, `n × u16`} (FUN_00470a10; meaning **[unk]**, small indices) · `u8 hasName [str16 script]`.
+  Civilian kind 5 (VIPs) gets a tinted colour (FUN_00470ce0).
+- **BORG** [obs]: `u8 b_a38` · `u32 u_a20` (stored u16; 0..100) · `u32 u_4c0` (always 0) · `u32 wealth` (as OILE)
+  · `u16 n, n × u16 squad` (vbase+0x7c0; BORG indices; 63 non-empty lists, nearly all on SDOF officers or squad
+  leaders → **[inf]** the soldiers this officer commands) · `s16 path` (RAIL index, vbase+0x4a4) · `s16 path2`
+  (vbase+0x4a6, also always a valid RAIL index; **[inf]** alternative/alarm route) · `u8 hasName [str16 script]`.
+- **BOOM** [obs]: `s16 x, y, z` (z<0: none) · `u32 dir` · `u32 anim` (FUN_005b76e0 with dir) · `s16 sight_area,
+  s16 area, u16 layer` · `str16 rhs, str16 object` (sprite; rhs may be in Characters/ e.g. `TG_BowTarget` or
+  Animations/ e.g. `Trapcr01`) · `u32 u168` · `s16 hit_x, hit_y` (**[inf]** second point) · `u16, u16` · `poly`
+  (min y → +0xf8 depth line) · `u8 flag` (+0xa8) · `u8 hasName [str16 script]`.
+
+SCOT hero [obs]: `s16 x, s16 y, u32 dir (0..15 = one of the 16 sprite facings), u32 action, u16 sight_area, u16 area (-1 = default),
+u16 layer, u32 light (<9, else level default SPOK+0x42a4), u8 flags[10] (bitfield), u8 hasName [str16 scriptName], u8 last`.
+Which hero a SCOT entry is: not stored; script names such as `hidden_pc01_800000c1` / `BeamMeRobin_…` link them
+to the .scb, and `last` is 0 except one entry per mission (2/4/5) **[unk]**.
+
+### Character profiles: `DATA/Configuration/profile.cpf` [obs]
+Loaded by RHProfileManager (`FUN_00564580`, singleton `DAT_006c0e84`) as six sections, each `u32 count` + records:
+| # | Reader | Vector | Record | Content |
+|---|---|---|---|---|
+| 1 | FUN_00568e00 | +0x34 | 348 bytes (13×u16, 2×u8, 2×u16, 10×{u32,4×u16,u32,u32,6×u16}) | 27 entries, **[unk]** |
+| 2 | FUN_00569f40 | +0x44 | 81 bytes | 4 entries, **[unk]** |
+| 3 | FUN_00565490 | +0x14 | `str16 rhs, str16 name_fr, str16 label, u8, u8 hero, 3×u16, char code[4], …, bound(4×f32,u8), point(2×f32), u16,u32,u32,u16,u16` | 10 PCs (RobinHood, RobinTown, LittleJohn, Friar Tuck, Stuteley, WillScarlet, LadyMarian, MerryManA/B/C) |
+| 4 | FUN_0056a7d0 | +0x24 | `str16 rhs, name_fr, label, u16 health, 4×u16, u8, 3×u16, u32, char code[4], u16, u8, 4×u16, u32, u32, u8 light_class, bound, point, u16, u32, u32` | 68 soldier types |
+| 5 | FUN_00566570 | ? | not decoded (63 records starting with level names "Sherwood…") | skipped |
+| 6 | FUN_00564ea0 | +0x64 | `str16 rhs, name_fr, label, u32 kind, u32, char code[4]` | 24 civilian types, runs to EOF |
+
+`rhs` is the file stem in `DATA/Characters/` (e.g. `Guard A00` → `Guard A00.rhs`). Soldier `code`: SDHL halberdier,
+SDSW swordsman, SDBW archer, SDOF officer, SDKN knight, SDLN lancer, SDCB crossbowman, SDRD rider, SDMD merry man
+(**ally**, MerryManBow/Staff), SDTM trainer, VPxx VIP bosses (Guisbourne, Longchamp, Scatlock, Sheriff). Colour
+variants 00..05 = Bleu/Jaune/Orange/Rouge/Noir/Vert (from `label`), with rising `health` (80→120).
+Civilian `kind`: 0 man, 1 woman, 3 child, 4 beggar, 5 VIP (Ranulph, Godwin, PrinceJohn, Guisbourne, Sheriff…).
+The tool finds section 6 by scanning for a count whose records end exactly at EOF (section 5 is skipped).
+
+### SKRO (scrolls / parchments) [obs]
+`u16 n` × { `s16 x, y`, `u32 dir`, `u32 action` (always 190), `s16 sight_area, s16 area, u16 layer`,
+`u8[3]` (+0x16c), `u8` (+0x16f), `u8 flag` (→ FUN_004ba7a0(1)), `u8 hasName [str16 script]` }. 242 entries;
+names like `ParchArcherDebut_80000258`, `Info_biere_80000143`: readable info/hint scrolls tied to script objects.
+
+### TING (mobile objects: carts) [obs]
+`u16 n` × { nested chunk `FLIM` v2 (`u16 n` × element, same as .rhp FLIM, coords relative to the cart), nested chunk
+`WOAW` v3 (`u16 n` × sight obstacle, same record as .rhp WOAW, n=0 in all files), `poly` footprint (area object
++0xec vfunc+4), `s16 x, y` position, `u8 [s16,s16]`, `u8 [s16,s16]` optional points, `u16 path` (RAIL index the cart
+follows, FUN_00550f60), `u32 path_start` (+0x184, FUN_005505b0; **[inf]** waypoint index), `u32`, `s16 sight_area` }.
+10 entries (one `chariotNN` cart per Emb*/Tac* convoy mission).
+
+### HIRN sub-chunks [obs]
+- `HOLE` (FUN_005223f0): `{s16 x, y, u16 area, u16 a, u16 b}` (round 1).
+- `BUSH` (FUN_005215f0): `{s16 x, s16 y, s16 area, u16 layer}`, bush hiding spots (up to 609 per mission).
+- `POW ` (FUN_004faaa0): `{s16 x, y, u32 dir, u32, u16, s16 area, u16 layer}`; the area must have flags 1|2 or the
+  engine warns (RHfastfindgrid.cpp); builds a 0xbc object (door-like, FUN_0051aa00) **[unk purpose]**.
+- `NLIP` (FUN_0057f360, RHsector.cpp class 0x84): archery paths: `s16 area, u16, poly`, `u16 n` × point
+  (FUN_005225a0) `{u16 x, y, s16 area, u16, u8 shoot, u16}`; `shoot` marks shooting points ("Archery path with
+  shooting point" warning if it is first/last).
+
+### Unified actor JSON (`rhlevel.py actors RHM`, also `"actors"` in `dump --json`) [tool contract]
+A list; order = SCOT, TOTO, OILE, BORG, BOOM, SKRO, TING, each in file order. Every object has exactly these keys
+(null when not applicable) plus `extra` (all remaining raw fields of that record, names as in the parser):
+| key | meaning |
+|---|---|
+| `kind` | `hero` (SCOT), `pc` (TOTO), `civilian` (OILE), `soldier` (BORG), `target` (BOOM), `scroll` (SKRO), `cart` (TING) |
+| `chunk`, `index` | source sub-chunk tag and index inside it (BORG `squad` refers to BORG indices; which list CAVE indices use is **[unk]**) |
+| `team` | `player` (hero/pc), `neutral` (civilian), `enemy`/`ally` (soldier; ally = class SDMD/SDTM) **[inf]**; null otherwise |
+| `x`, `y` | backdrop pixels (cart: its position field) |
+| `facing` | `dir & 15`, 0 = up, clockwise (null for carts) |
+| `area`, `layer`, `sight_area` | walk-area index (-1 default), walk layer, projection-area index (-1 none) |
+| `light`, `action` | lighting class, initial action id |
+| `type` | index into the profile table of the class |
+| `rhs`, `object` | sprite: `.rhs` stem (Characters/ for people; targets/carts may use Animations/), object name (targets/carts) |
+| `class_code`, `class_kind` | profile fourcc (e.g. `SDOF`, `CVPM`) and civilian kind / PC hero flag / soldier null |
+| `script`, `script_id` | script object name and its 8-hex-digit .scb object id suffix (e.g. `80000042`) |
+| `path`, `path2` | RAIL path indices (null = none) |
+| `squad` | BORG indices commanded (soldiers only) |
+| `wealth` | money carried (civilians/soldiers) **[inf]** |
+
+### Verification (all 39 missions; point-in-polygon of each actor against its .rhp STAT area outlines minus holes)
+- On a walk area: heroes 218/218, PCs 27/27, civilians 425/427, soldiers 2431/2463 (98.7 %), scrolls 240/242,
+  targets 353/478 (targets often stand on rocks/walls outside walk areas), carts 8/10.
+- The stored `area` index equals one of the containing areas for ~50–85 % depending on class, so the index space is
+  close to but not exactly "running index over STAT layers" **[unk]**.
+- Patrollers: 715 soldiers have `path`; median distance to their RAIL polyline 6.3 px, 447 within 16 px, 511 within
+  64 px (the rest start elsewhere and walk to their route). `path2` routes start on average 100–400 px away.
+- Renders `extracted/levels/lincoln_H01_actors.png` and `Croisement01_Emb01_actors.png`: soldiers on walls and
+  courtyard sitting on their green RAIL lines; H01 archery targets in the Lincoln courtyard; Emb01 convoy soldiers
+  lined up on the forest road, merry-men allies on the ambush rocks, the cart on its path.
+  Overlay colours: hero purple, pc cyan, civilian white, enemy soldier red, ally soldier yellow-green, target orange,
+  scroll pale yellow, cart brown; a tick shows the facing; dark-green line = soldier → start of its RAIL path.
+
+## Ghidra addresses (all **[obs]**)
+- Level load: `FUN_004c0510` (RHengine.cpp); background/minimap load `FUN_004c28c0`; FOOT `FUN_004c1ab0`.
+- Chunk I/O: `FUN_005e1d50`, `FUN_005e1d00`, `FUN_005e2300`, `FUN_005e20c0`, string `FUN_005e0c90`, read `FUN_005f52b0`, tell `FUN_005f5440`.
+- Polygon serializer `FUN_0057cd60` (vtables 0x679bf4, 0x679c14, 0x679c34, 0x679c44, 0x679c58, 0x679c6c, 0x679c7c, 0x679c8c).
+- Sprite base `FUN_005bc920` + `FUN_005b6790` (RHsprite.cpp, mode 0/1 = character with two pathfinder rects, 2 = element, 3 = object).
+- Actors: OILE loader FUN_004c1d20 / read 0x470480 (+ FUN_00470a10 beggar lists, FUN_00470ca0 kind==4, FUN_00470ce0 kind==5);
+  BORG FUN_004c1df0 / read 0x4a1e90; BOOM FUN_004c2150 / FUN_004bb820; TOTO FUN_004e35f0 / FUN_004a0f10 (initial action FUN_004a1450);
+  SKRO FUN_004c20a0 / FUN_004ba030 (vtable 0x678898); TING FUN_004c1ee0 / FUN_004ad5f0 (vtable 0x678570).
+- HIRN subs: NLIP FUN_004fb230 → FUN_0057f360 + point FUN_005225a0; BUSH FUN_004faf40 → FUN_005215f0; `POW ` FUN_004faaa0.
+- profile.cpf: FUN_00564580 (ctor/load), sections FUN_00568e00, FUN_00569f40, FUN_00565490, FUN_0056a7d0, FUN_00566570, FUN_00564ea0;
+  SBGeoBound FUN_00607c70 (4×f32+u8), SBGeoPoint FUN_005fc2a0 (2×f32).
+
+## Open questions
+- FACE mask encoding; how it is composited (probably foreground occlusion of the backdrop).
+- STAT graph semantics (what the per-node byte list and the edge `extra` lists are; probably cell bitmaps or visibility).
+- Field names in door (`FUN_0051b2a0`), patch, and WOAW flags.
+- Actor field meanings still open: `action` id → behaviour names, BORG `b_a38`/`u_a20`, `path2` semantics, beggar
+  10 lists, SCOT `flags`/`last`, BOOM `u168`/`u2`, TING second u32, the `sight_area` table (+0x4144).
+- profile.cpf sections 1, 2, 5 and most numeric fields of PCs/soldiers (stats, AI parameters).
+- Inventory/equipment is not stored per actor in the mission; it seems to come from the profile class and scripts **[inf]**.
+- FOOT trailing u32 and SPOK's last u32.
+- The RAIL waypoint `isScript` payload is RHD script text ("Structural error in RHD: a Waypoint…"); not decoded here.
+
+## Corrections from the round-2 review (`review/round2-review.md`, agy, 2026-12-03)
+- Walk `area` index space (`level+0x4064`): STAT pushes each walk area followed by each of its holes (`0x4eb4d3`, `0x4eb743`); indexing that flat (area + holes) list matches 100% of on-walk-area actors in all 39 missions.
+- `sight_area` (`level+0x4144`) indexes WOAW obstacles (`0x4ef5ee`).
+- BORG `path2` is -1 on 2,152 of 2,463 soldiers (311 valid RAIL indices).
+- SCOT `last` is 0 for every entry in 26/39 missions; it selects a fixed hero when non-zero (see `notes/animation.md`).
+- CAVE: entry count = FARM entries with kind != 0 (39/39); `actorIdx` indexes `engine+0x48dc` (`0x4c2018`, `0x4d8460`).
+- TING's nested WOAW has no leading `areas[]` (unlike the `.rhp` WOAW).

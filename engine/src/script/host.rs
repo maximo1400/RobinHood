@@ -1,0 +1,830 @@
+//! `EngineHost`: the [`NativeHost`] that maps the 265 script natives onto the [`World`].
+//!
+//! Natives that change or read engine state the engine models are implemented ("real", see
+//! [`is_real`]); the others return a neutral default and are counted in [`EngineHost::stub_calls`].
+//! `Record*` natives only return success here: the VM turns them into [`Sequence`]s that the
+//! [`super::player`] plays.
+
+use super::world::{Entity, EntityKind, Movement, Objective, World, handle, tag, unhandle};
+use rhvm::{ArgKind, HostError, NativeArg, NativeHost, RecordedAction, Sequence, Value, native_sig};
+use std::collections::{BTreeMap, HashMap, VecDeque};
+
+/// A queued `ProcessMessage(msg, a1, a2)` call. `target` = entity index, `None` = StartUp.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Message {
+    pub target: Option<usize>,
+    pub msg: i32,
+    pub a1: i32,
+    pub a2: i32,
+}
+
+/// What a popup / speech line says (ids are mission text indices, see `notes/script-runtime.md`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum UiEvent {
+    /// `DisplayPopupText` / `RecordDisplayPopupText`: hint popup `text` (blocks a sequence until closed).
+    Popup { text: i32 },
+    /// `RecordSpeak` / `RecordSpeakPC`: `speaker` (entity index) says `text`.
+    Speech { speaker: Option<usize>, text: i32 },
+    /// `RecordPlayDialog`: briefing-style dialog `text`.
+    Dialog { text: i32 },
+    ObjectiveAdded { text: i32, primary: bool },
+    ObjectiveDone { text: i32 },
+}
+
+/// Camera requests from scripts. The engine animates `target` and reports arrival via
+/// [`CameraState::pos`].
+#[derive(Debug, Clone, Default)]
+pub struct CameraState {
+    /// Where the script last put (or is moving) the camera; `None` until a script touches it.
+    pub pos: Option<(f32, f32)>,
+    /// Destination and pixels per tick of a scroll/move in progress.
+    pub moving: Option<((f32, f32), f32)>,
+    /// Entity the camera follows (`RecordLockCameraOn`).
+    pub lock: Option<usize>,
+    pub zoom: Option<f32>,
+    /// Number of jumps (instant moves) so far.
+    pub jumps: u32,
+}
+
+/// Mission result from `CheckVictoryCondition` (1 victory, 2 defeat).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Outcome {
+    Victory,
+    Defeat,
+}
+
+pub struct EngineHost {
+    pub world: World,
+    pub camera: CameraState,
+    /// Script globals (#0..#2, engine+0x4c5c).
+    pub globals: Vec<i32>,
+    pub campaign: HashMap<i32, i32>,
+    pub objectives: Vec<Objective>,
+    pub messages: VecDeque<Message>,
+    /// Sequences submitted by `EndSequence`, taken by the runtime each tick.
+    pub new_sequences: Vec<Sequence>,
+    /// Popups / speech / objective changes not consumed yet.
+    pub ui_events: Vec<UiEvent>,
+    /// Open popups `(serial, text)` (FIFO; the first is shown).
+    pub popups: VecDeque<(u64, i32)>,
+    popup_serial: u64,
+    pub mission_end_state: i32,
+    /// #29: check victory on the next Hourglass second.
+    pub end_check_requested: bool,
+    pub outcome: Option<Outcome>,
+    pub user_locked: bool,
+    pub frozen: bool,
+    pub debrief_requested: bool,
+    pub ransom: i32,
+    pub blazons: HashMap<usize, bool>,
+    /// Entity the current handler is about (#74).
+    pub context: Option<usize>,
+    /// Entity of the class whose handler runs (#192).
+    pub self_object: Option<usize>,
+    pub current_handler: String,
+    pub tick: u64,
+    /// Calls per native index.
+    pub calls: BTreeMap<u16, u64>,
+    /// Calls to natives that are stubs (index → count).
+    pub stub_calls: BTreeMap<u16, u64>,
+    /// Script mistakes / unexpected handles (kept short).
+    pub diagnostics: Vec<String>,
+    pub diagnostic_count: usize,
+    /// Typed handle arguments whose target has the wrong kind: (native, expected, got).
+    pub kind_mismatches: Vec<(u16, ArgKind, String)>,
+    rng: u32,
+    repulsors: usize,
+    selected: i32,
+    beam_me: HashMap<i32, u32>,
+}
+
+/// Natives with a real implementation (state the engine models).
+pub fn is_real(index: u16) -> bool {
+    matches!(index,
+        0..=16 | 18..=21 | 24 | 26..=57 | 59..=73 | 74..=99 | 101..=103 | 109..=113 | 114..=118 | 119..=126
+        | 128 | 132..=135 | 138 | 140 | 142..=146 | 152 | 156 | 158..=161 | 163 | 164 | 175 | 177..=189
+        | 191..=198 | 201..=213 | 216..=219 | 222..=224 | 226..=237 | 239 | 240 | 243..=246 | 248..=250
+        | 252 | 259 | 260
+    )
+}
+
+impl EngineHost {
+    pub fn new(world: World) -> EngineHost {
+        EngineHost {
+            world,
+            camera: CameraState::default(),
+            globals: Vec::new(),
+            campaign: HashMap::new(),
+            objectives: Vec::new(),
+            messages: VecDeque::new(),
+            new_sequences: Vec::new(),
+            ui_events: Vec::new(),
+            popups: VecDeque::new(),
+            popup_serial: 0,
+            mission_end_state: 0,
+            end_check_requested: false,
+            outcome: None,
+            user_locked: false,
+            frozen: false,
+            debrief_requested: false,
+            ransom: 0,
+            blazons: HashMap::new(),
+            context: None,
+            self_object: None,
+            current_handler: String::new(),
+            tick: 0,
+            calls: BTreeMap::new(),
+            stub_calls: BTreeMap::new(),
+            diagnostics: Vec::new(),
+            diagnostic_count: 0,
+            kind_mismatches: Vec::new(),
+            rng: 0x1234_5678,
+            repulsors: 0,
+            selected: 31,
+            beam_me: HashMap::new(),
+        }
+    }
+
+    pub fn diag(&mut self, msg: String) {
+        self.diagnostic_count += 1;
+        if self.diagnostics.len() < 200 {
+            self.diagnostics.push(format!("[{}] {msg}", self.current_handler));
+        }
+    }
+
+    fn ent(&mut self, h: u32, what: &str) -> Option<usize> {
+        match unhandle(h, tag::ACTOR).filter(|&i| i < self.world.entities.len()) {
+            Some(i) => Some(i),
+            None => {
+                if h != 0 {
+                    self.diag(format!("{what}: bad actor handle {h:#x}"));
+                }
+                None
+            }
+        }
+    }
+
+    fn with_ent<T>(&mut self, h: u32, what: &str, f: impl FnOnce(&mut Entity) -> T) -> Option<T> {
+        let i = self.ent(h, what)?;
+        Some(f(&mut self.world.entities[i]))
+    }
+
+    fn actor_handle(i: Option<usize>) -> Value {
+        Value::from_u32(i.map_or(0, |i| handle(tag::ACTOR, i)))
+    }
+
+    fn random(&mut self, n: i32) -> i32 {
+        self.rng = self.rng.wrapping_mul(1_103_515_245).wrapping_add(12345);
+        if n <= 0 { 0 } else { ((self.rng >> 16) % n as u32) as i32 }
+    }
+
+    fn class_target(&mut self, h: u32) -> Option<Option<usize>> {
+        if h == 0 {
+            return Some(None);
+        }
+        self.ent(h, "SendMessage").map(Some)
+    }
+
+    /// Characters on the map inside sector `zone`.
+    fn inside(&self, zone: u32) -> Vec<usize> {
+        let Some(loc) = self.world.sector(zone) else { return Vec::new() };
+        self.world
+            .entities
+            .iter()
+            .enumerate()
+            .filter(|(_, e)| e.kind.is_character() && e.present() && loc.contains(e.pos))
+            .map(|(i, _)| i)
+            .collect()
+    }
+
+    fn living_pcs(&self) -> impl Iterator<Item = usize> + '_ {
+        self.world.pcs.iter().copied().filter(|&i| {
+            let e = &self.world.entities[i];
+            e.present() && !e.dead
+        })
+    }
+
+    fn handle_index(h: u32, t: u32) -> i32 {
+        unhandle(h, t).map_or(-1, |i| i as i32)
+    }
+
+    fn dispatch(&mut self, index: u16, a: &[NativeArg]) -> Value {
+        let i = |n: usize| a.get(n).map_or(0, |v| v.as_i32());
+        let h = |n: usize| a.get(n).map_or(0, |v| v.as_handle());
+        let b = |n: usize| a.get(n).is_some_and(|v| v.as_bool());
+        let f = |n: usize| a.get(n).map_or(0.0, |v| v.as_f32());
+        let w = &mut self.world;
+        let n_ent = w.entities.len();
+        match index {
+            // --- script globals
+            0 | 1 => {
+                let (id, v) = (i(0), i(1));
+                if id >= 0 {
+                    let id = id as usize;
+                    if id >= self.globals.len() {
+                        if index == 1 {
+                            self.diag(format!("SetScriptGlobal({id}) before InitScriptGlobal"));
+                        }
+                        self.globals.resize(id + 1, 0);
+                    }
+                    self.globals[id] = v;
+                }
+                Value::ZERO
+            }
+            2 => Value::from_i32(usize::try_from(i(0)).ok().and_then(|id| self.globals.get(id)).copied().unwrap_or(0)),
+
+            // --- handles by index
+            3 => {
+                let idx = i(0);
+                if idx == -1 {
+                    Value::NULL
+                } else if (0..n_ent as i32).contains(&idx) {
+                    Value::from_u32(handle(tag::ACTOR, idx as usize))
+                } else {
+                    self.diag(format!("GetActor({idx}) out of range ({n_ent})"));
+                    Value::NULL
+                }
+            }
+            4 => self.indexed(tag::GATE, i(0), self.world.gates.len(), "GetGate"),
+            5 => self.indexed(tag::PATCH, i(0), self.world.patches.len(), "GetPatch"),
+            6 => self.indexed(tag::LOCATION, i(0), self.world.locations.len(), "GetLocation"),
+            7 => self.indexed(tag::SOUND, i(0), usize::MAX >> 8, "GetSoundSource"),
+            8 => self.indexed(tag::BUILDING, i(0), self.world.building_count.max(1) + 64, "GetBuilding"),
+            9 => self.indexed(tag::PATH, i(0), self.world.path_count, "GetPath"),
+            10 => Value::from_i32(Self::handle_index(h(0), tag::ACTOR)),
+            11 => Value::from_i32(Self::handle_index(h(0), tag::GATE)),
+            12 => Value::from_i32(Self::handle_index(h(0), tag::PATCH)),
+            13 => Value::from_i32(Self::handle_index(h(0), tag::LOCATION)),
+            14 => Value::from_i32(Self::handle_index(h(0), tag::SOUND)),
+            15 => Value::from_i32(Self::handle_index(h(0), tag::BUILDING)),
+            16 => Value::from_i32(Self::handle_index(h(0), tag::PATH)),
+
+            // --- camera (immediate versions)
+            18..=20 => match w.location_pos(h(0)) {
+                Some(p) => {
+                    let speed = match index {
+                        18 => Some(SCROLL_SPEED),
+                        19 => Some(f(1).max(0.1) * CAMERA_SPEED_UNIT),
+                        _ => None,
+                    };
+                    self.camera_to(p, speed);
+                    Value::ONE
+                }
+                None => {
+                    self.diag("Trying to move the camera to NULL".into());
+                    Value::ZERO
+                }
+            },
+            21 => {
+                self.camera.zoom = Some(f(0));
+                Value::ONE
+            }
+            24 => {
+                self.with_ent(h(0), "SetMinimapDisplay", |e| e.minimap = i(1));
+                Value::ZERO
+            }
+
+            // --- objectives / mission end
+            26 => {
+                let (text, primary) = (i(0), b(1));
+                if !self.objectives.iter().any(|o| o.text == text) {
+                    self.objectives.push(Objective { text, primary, done: false });
+                    self.ui_events.push(UiEvent::ObjectiveAdded { text, primary });
+                }
+                Value::ZERO
+            }
+            27 => {
+                let text = i(0);
+                match self.objectives.iter_mut().find(|o| o.text == text) {
+                    Some(o) => o.done = true,
+                    None => self.objectives.push(Objective { text, primary: false, done: true }),
+                }
+                self.ui_events.push(UiEvent::ObjectiveDone { text });
+                Value::ZERO
+            }
+            28 => {
+                self.mission_end_state = i(0);
+                Value::ZERO
+            }
+            29 => {
+                self.end_check_requested = true;
+                Value::ZERO
+            }
+
+            // --- sequences: the VM builds them; level is reported 1-based like 0x6c0fa4
+            30 | 31 => Value::ONE,
+            32 => Value::ONE,
+            33..=57 | 59..=66 | 69..=71 | 212 | 243 => Value::ONE,
+            58 => Value::ZERO,
+            67 | 68 | 72 | 73 | 203 | 226 => Value::ZERO,
+
+            // --- context / type queries
+            74 => Self::actor_handle(self.context),
+            75 => Value::from_i32(n_ent as i32),
+            76..=84 => {
+                let k = w.entity(h(0)).map(|e| e.kind);
+                Value::from_bool(k.is_some_and(|k| match index {
+                    76 => matches!(k, EntityKind::Element | EntityKind::Patch),
+                    77 => k.is_object(),
+                    78 => k.is_character(),
+                    79 => k.is_pc(),
+                    80 => k.is_npc(),
+                    81 => k == EntityKind::Soldier,
+                    82 => k == EntityKind::Civilian,
+                    83 => false,
+                    _ => k == EntityKind::Cart,
+                }))
+            }
+            85 => Value::from_bool(h(0) == 0),
+            86 => Value::from_bool(a.first().map(|v| v.raw_u32()) == a.get(1).map(|v| v.raw_u32())),
+            87 => Value::from_bool(w.entity(h(0)).is_some_and(|e| e.dead)),
+            88 => Value::from_bool(w.entity(h(0)).is_some_and(|e| e.ko)),
+            89 => Value::from_bool(w.entity(h(0)).is_some_and(|e| e.tied)),
+            90 => Value::from_bool(w.entity(h(0)).is_some_and(|e| e.hs())),
+            91 => Value::from_i32(w.entity(h(0)).map_or(0, |e| e.posture)),
+            92 => {
+                self.with_ent(h(0), "SetPosture", |e| e.posture = i(1));
+                Value::ZERO
+            }
+            93 => Value::from_i32(w.entity(h(0)).map_or(0, |e| e.dir as i32)),
+            94 => {
+                let d = i(1);
+                Value::from_bool(
+                    self.with_ent(h(0), "SetActorDirection", |e| {
+                        if d >= 0 {
+                            e.dir = (d & 15) as u8;
+                            e.scripted = true;
+                        }
+                    })
+                    .is_some(),
+                )
+            }
+            95 => match w.entity(h(0)).map(|e| e.pos) {
+                Some(p) => Value::from_u32(self.world.temp_location(p)),
+                None => {
+                    self.diag(format!("GetActorLocation({:#x})", h(0)));
+                    Value::NULL
+                }
+            },
+            96 => {
+                let target = if h(1) == 0 { None } else { w.location_pos(h(1)) };
+                if h(1) != 0 && target.is_none() {
+                    self.diag(format!("SetActorLocation: bad location {:#x}", h(1)));
+                    return Value::ZERO;
+                }
+                Value::from_bool(
+                    self.with_ent(h(0), "SetActorLocation", |e| {
+                        match target {
+                            None => {
+                                e.active = false;
+                                e.removed = true;
+                            }
+                            Some(p) => {
+                                if e.removed {
+                                    e.active = true;
+                                    e.removed = false;
+                                }
+                                e.pos = p;
+                                e.moving = None;
+                            }
+                        }
+                        e.scripted = true;
+                    })
+                    .is_some(),
+                )
+            }
+            97 => {
+                let inside = match (w.entity(h(0)), w.sector(h(1))) {
+                    (Some(e), Some(z)) => e.present() && z.contains(e.pos),
+                    _ => false,
+                };
+                Value::from_bool(inside)
+            }
+            98 => {
+                let want = unhandle(h(1), tag::BUILDING);
+                Value::from_bool(w.entity(h(0)).is_some_and(|e| e.building.is_some() && (want.is_none() || e.building == want)))
+            }
+            99 => {
+                self.with_ent(h(0), "UnBlip", |e| e.blipped = false);
+                Value::ONE
+            }
+            101 => Value::from_i32(w.entity(h(0)).map_or(0, |e| e.action_state)),
+            102 => {
+                let (dmg, _) = (i(1), b(2));
+                self.with_ent(h(0), "InflictPain", |e| {
+                    let life = e.properties.entry(2).or_insert(100);
+                    *life -= dmg;
+                    if *life <= 0 {
+                        e.dead = true;
+                    }
+                });
+                Value::ZERO
+            }
+            103 => Value::from_bool(self.with_ent(h(0), "StopActor", |e| e.moving = None).is_some()),
+
+            // --- messages
+            109 | 110 => {
+                if let Some(target) = self.class_target(h(0)) {
+                    let (a1, a2) = if index == 110 { (i(2), i(3)) } else { (0, 0) };
+                    self.messages.push_back(Message { target, msg: i(1), a1, a2 });
+                }
+                Value::ZERO
+            }
+            111 | 159 => Value::NULL,
+            112 => {
+                self.selected = i(0);
+                Value::ONE
+            }
+
+            // --- activation / properties
+            113 | 114 => Value::from_bool(
+                self.with_ent(h(0), "Activate", |e| {
+                    e.active = index == 114;
+                    if e.active {
+                        e.removed = false;
+                    }
+                })
+                .is_some(),
+            ),
+            115 => Value::ONE,
+            116 => Value::from_bool(self.with_ent(h(0), "SetCharacterAvailable", |e| e.character_available = b(1)).is_some()),
+            117 => Value::from_bool(self.with_ent(h(0), "SetProperty", |e| e.properties.insert(i(1), i(2))).is_some()),
+            118 => Value::from_i32(w.entity(h(0)).and_then(|e| e.properties.get(&i(1)).copied()).unwrap_or(0)),
+            119 | 120 => {
+                let k = if index == 119 { EntityKind::Civilian } else { EntityKind::Soldier };
+                Value::from_bool(w.entities.iter().any(|e| e.kind == k && e.dead))
+            }
+            121 | 122 => {
+                let k = if index == 121 { EntityKind::Soldier } else { EntityKind::Civilian };
+                Value::from_i32(w.entities.iter().filter(|e| e.kind == k && e.present()).map(|e| e.alert).max().unwrap_or(0))
+            }
+            123 => Value::from_bool(self.with_ent(h(0), "SetAlertState", |e| e.alert = i(1)).is_some()),
+            124 => Value::from_i32(w.entity(h(0)).map_or(0, |e| e.alert)),
+            125 => Value::from_bool(self.with_ent(h(0), "SetAIState", |e| e.ai_state = i(1)).is_some()),
+            126 => Value::from_i32(w.entity(h(0)).map_or(0, |e| e.ai_state)),
+            128 => Value::from_i32(w.entity(h(0)).map_or(0, |e| e.custom.get(&-1).copied().unwrap_or(0))),
+            132 => {
+                let p = unhandle(h(1), tag::PATH).map(|p| p as u16);
+                self.with_ent(h(0), "SetPatrolPath", |e| e.path = p);
+                Value::ZERO
+            }
+            133 => {
+                let p = w.location_pos(h(1));
+                let d = (i(2) & 15) as u8;
+                self.with_ent(h(0), "SetPost", |e| e.post = p.map(|p| (p, d)));
+                Value::ZERO
+            }
+            134 => {
+                self.with_ent(h(0), "LockAI", |e| e.ai_locked = true);
+                Value::ZERO
+            }
+            135 => {
+                self.with_ent(h(0), "UnlockAI", |e| e.ai_locked = false);
+                Value::ZERO
+            }
+            138 => {
+                self.with_ent(h(0), "Freeze", |e| e.ai_locked = b(1));
+                Value::ZERO
+            }
+            140 => {
+                self.with_ent(h(0), "SetPathWalkingStyle", |e| e.walk_style = i(1));
+                Value::ZERO
+            }
+            142 => Value::from_bool(w.entity(h(0)).is_some_and(|e| e.active)),
+            143 => Value::from_bool(self.with_ent(h(0), "SetAnimationState", |e| e.active = b(1)).is_some()),
+            144 => Value::from_bool(unhandle(h(0), tag::PATCH).and_then(|p| w.patches.get(p)).is_some_and(|p| p.active)),
+            145 | 146 => self.set_patch(h(0), index == 145),
+            152 => Value::from_bool(self.with_ent(h(0), "RemoveActorFromBuilding", |e| e.building = None).is_some()),
+            156 => {
+                let bld = unhandle(h(1), tag::BUILDING).unwrap_or(0);
+                self.with_ent(h(0), "PutActorInBuilding", |e| e.building = Some(bld));
+                Value::ZERO
+            }
+            158 => Self::actor_handle(self.inside(h(0)).first().copied()),
+            160 => {
+                let (p, q) = (w.location_pos(h(0)), w.location_pos(h(1)));
+                Value::from_i32(match (p, q) {
+                    (Some(p), Some(q)) => ((p.0 - q.0).hypot(p.1 - q.1)) as i32,
+                    _ => 0,
+                })
+            }
+            161 => {
+                let n = i(0);
+                Value::from_i32(self.random(n))
+            }
+            163 => Value::from_i32(w.pcs.len() as i32),
+            164 | 217 | 250 => {
+                let k = i(0);
+                Self::actor_handle(usize::try_from(k).ok().and_then(|k| self.world.pcs.get(k).copied()))
+            }
+            175 => {
+                self.beam_me.insert(i(0), h(1));
+                Value::ZERO
+            }
+            201 => Value::from_u32(self.beam_me.get(&i(0)).copied().unwrap_or(0)),
+            177 => {
+                self.with_ent(h(0), "SetAlwaysAttentive", |e| e.attentive = b(1));
+                Value::ZERO
+            }
+            178 | 179 => {
+                if let Some(e) = self.ent(h(0), "WinBlazon") {
+                    self.blazons.insert(e, index == 178);
+                }
+                Value::ZERO
+            }
+            223 => Value::from_bool(unhandle(h(0), tag::ACTOR).and_then(|e| self.blazons.get(&e)).copied().unwrap_or(false)),
+            234 => Value::from_bool(!self.blazons.is_empty() && self.blazons.values().all(|&v| v)),
+            180 => {
+                self.with_ent(h(0), "SetInvisible", |e| e.invisible = b(1));
+                Value::ZERO
+            }
+            181 => Value::from_bool(w.entity(h(0)).is_some_and(|e| e.invisible)),
+            182..=189 => {
+                // 182/186 +0x8c, 183/187 +0x8f, 184/188 +0x8e, 185/189 +0x8d
+                let slot = [0usize, 3, 2, 1][((index - 182) % 4) as usize];
+                let Some(g) = unhandle(h(0), tag::GATE).and_then(|g| self.world.gates.get_mut(g)) else {
+                    self.diag(format!("gate flag on bad gate {:#x}", h(0)));
+                    return Value::ZERO;
+                };
+                if index >= 186 {
+                    g.flags[slot] = b(1);
+                    Value::ZERO
+                } else {
+                    Value::from_bool(g.flags[slot])
+                }
+            }
+            191 => {
+                if let Some(g) = unhandle(h(1), tag::GATE).and_then(|g| self.world.gates.get_mut(g)) {
+                    g.activation = b(0);
+                }
+                Value::ZERO
+            }
+            192 => Self::actor_handle(self.self_object),
+            193 => Value::from_i32(w.entity(h(0)).map_or(0, |e| e.scroll_status)),
+            194 => {
+                self.with_ent(h(0), "SetScrollStatus", |e| e.scroll_status = i(1));
+                Value::ZERO
+            }
+            195 => Value::from_i32(self.campaign.get(&i(0)).copied().unwrap_or(0)),
+            196 => {
+                self.campaign.insert(i(0), i(1));
+                Value::ZERO
+            }
+            197 => Value::from_i32(w.entity(h(0)).and_then(|e| e.custom.get(&i(1)).copied()).unwrap_or(0)),
+            198 => {
+                self.with_ent(h(0), "SetNPCCustomValue", |e| e.custom.insert(i(1), i(2)));
+                Value::ZERO
+            }
+            202 => {
+                self.open_popup(UiEvent::Popup { text: i(0) });
+                Value::ZERO
+            }
+            204 => Value::from_i32(self.inside(h(0)).len() as i32),
+            205 => {
+                let v = self.inside(h(0));
+                Self::actor_handle(usize::try_from(i(1)).ok().and_then(|k| v.get(k).copied()))
+            }
+            206 => Value::from_i32(i(0) & i(1)),
+            207 => Value::from_i32(i(0) | i(1)),
+            208 => Value::from_i32(i(0) ^ i(1)),
+            209 | 210 => Value::ONE,
+            211 => Self::actor_handle(self.living_pcs().next().or_else(|| self.world.pcs.first().copied())),
+            213 => match (w.location_pos(h(0)), w.location_pos(h(1))) {
+                (Some(p), Some(q)) => {
+                    let t = f(2);
+                    Value::from_u32(self.world.temp_location((p.0 + (q.0 - p.0) * t, p.1 + (q.1 - p.1) * t)))
+                }
+                _ => Value::NULL,
+            },
+            216 => Value::from_i32(w.pcs.len() as i32),
+            218 => {
+                if let (Some(c), Some(s)) = (self.ent(h(0), "AddAsSubordinate"), self.ent(h(1), "AddAsSubordinate")) {
+                    self.world.entities[c].subordinates.push(s);
+                }
+                Value::ZERO
+            }
+            219 => {
+                self.with_ent(h(0), "RemoveAllSubordinates", |e| e.subordinates.clear());
+                Value::ZERO
+            }
+            222 => Value::from_bool(w.entity(h(0)).is_some_and(|e| !e.blipped)),
+            224 => {
+                self.repulsors += 1;
+                Value::from_u32(handle(tag::REPULSOR, self.repulsors))
+            }
+            227 => Value::ZERO,
+            228 => {
+                self.with_ent(h(0), "SetEmoticon", |e| e.emoticon = Some((i(1), i(2))));
+                Value::ZERO
+            }
+            229 => {
+                self.with_ent(h(0), "ConfiscateMoney", |e| e.properties.insert(1, 0));
+                Value::ZERO
+            }
+            230 | 246 => {
+                let Some(z) = self.world.sector(h(0)).cloned() else { return Value::ZERO };
+                let all = self.living_pcs().all(|p| z.contains(self.world.entities[p].pos));
+                Value::from_bool(all)
+            }
+            231 => {
+                let Some(z) = self.world.sector(h(0)).cloned() else { return Value::ZERO };
+                let ok = self
+                    .world
+                    .entities
+                    .iter()
+                    .filter(|e| e.kind == EntityKind::Soldier && e.present() && z.contains(e.pos))
+                    .all(|e| e.hs());
+                Value::from_bool(ok)
+            }
+            232 => {
+                if let Some(e) = self.ent(h(0), "AddPCToGang")
+                    && !self.world.pcs.contains(&e)
+                {
+                    self.world.pcs.push(e);
+                }
+                Value::ZERO
+            }
+            233 => Value::ZERO,
+            235 => Value::ZERO,
+            236 => Value::from_i32(self.ransom),
+            237 => {
+                self.ransom = i(0);
+                Value::ZERO
+            }
+            239 => {
+                self.debrief_requested = true;
+                Value::ZERO
+            }
+            240 => Value::from_bool(w.entity(h(0)).is_some_and(|e| e.active && !e.removed)),
+            244 => {
+                if let Some(p) = unhandle(h(0), tag::PATCH).and_then(|p| self.world.patches.get_mut(p)) {
+                    p.anim_active = b(1);
+                }
+                Value::ZERO
+            }
+            245 => Value::from_i32(self.living_pcs().count() as i32),
+            248 => Value::ONE,
+            249 => Value::from_i32((self.selected.count_ones() as i32).min(self.world.pcs.len() as i32)),
+            252 => {
+                self.with_ent(h(0), "MakePCCrouched", |e| e.posture = 2);
+                Value::ZERO
+            }
+            259 => Value::from_i32(w.entity(h(0)).map_or(0, |e| e.action_state)),
+            260 => {
+                self.with_ent(h(0), "SetActionState", |e| e.action_state = i(1));
+                Value::ZERO
+            }
+            // Stubs: neutral defaults.
+            _ => Value::ZERO,
+        }
+    }
+
+    fn indexed(&mut self, t: u32, idx: i32, len: usize, what: &str) -> Value {
+        if idx == -1 {
+            return Value::NULL;
+        }
+        if idx < 0 || idx as usize >= len {
+            self.diag(format!("{what}({idx}) out of range ({len})"));
+            return Value::NULL;
+        }
+        Value::from_u32(handle(t, idx as usize))
+    }
+
+    fn set_patch(&mut self, h: u32, on: bool) -> Value {
+        match unhandle(h, tag::PATCH).and_then(|p| self.world.patches.get_mut(p)) {
+            Some(p) => {
+                p.active = on;
+                Value::ONE
+            }
+            None => {
+                self.diag(format!("patch {h:#x}"));
+                Value::ZERO
+            }
+        }
+    }
+
+    /// Records a typed handle argument that does not name an object of that kind.
+    fn check_kind(&mut self, index: u16, a: NativeArg) {
+        let NativeArg::Handle(k, h) = a else { return };
+        if h == 0 {
+            return;
+        }
+        let w = &self.world;
+        let ok = match k {
+            ArgKind::Pc => w.entity(h).is_some_and(|e| e.kind.is_pc()),
+            ArgKind::Npc => w.entity(h).is_some_and(|e| e.kind.is_npc()),
+            ArgKind::Soldier => w.entity(h).is_some_and(|e| e.kind == EntityKind::Soldier),
+            ArgKind::Human => w.entity(h).is_some_and(|e| e.kind.is_character()),
+            ArgKind::Scroll => w.entity(h).is_some_and(|e| e.kind == EntityKind::Scroll),
+            ArgKind::Target => w.entity(h).is_some_and(|e| e.kind == EntityKind::Target),
+            ArgKind::Anim => w.entity(h).is_some_and(|e| matches!(e.kind, EntityKind::Element | EntityKind::Patch)),
+            ArgKind::Actor | ArgKind::Object => w.entity(h).is_some(),
+            ArgKind::Zone => w.sector(h).is_some(),
+            ArgKind::Location => w.location_pos(h).is_some(),
+            ArgKind::Gate => unhandle(h, tag::GATE).is_some(),
+            ArgKind::Patch => unhandle(h, tag::PATCH).is_some(),
+            ArgKind::Path => unhandle(h, tag::PATH).is_some(),
+            _ => true,
+        };
+        if !ok {
+            let got = match w.entity(h) {
+                Some(e) => format!("{:?}", e.kind),
+                None => format!("{h:#x}"),
+            };
+            if self.kind_mismatches.len() < 1000 {
+                self.kind_mismatches.push((index, k, got));
+            }
+        }
+    }
+
+    /// Show a popup / dialog; returns its serial (it stays open until [`Self::close_popup`]).
+    pub fn open_popup(&mut self, ev: UiEvent) -> u64 {
+        let text = match ev {
+            UiEvent::Popup { text } | UiEvent::Dialog { text } => text,
+            _ => -1,
+        };
+        self.popup_serial += 1;
+        self.popups.push_back((self.popup_serial, text));
+        self.ui_events.push(ev);
+        self.popup_serial
+    }
+
+    /// Close the popup on screen (player click or auto-close).
+    pub fn close_popup(&mut self) -> Option<i32> {
+        self.popups.pop_front().map(|p| p.1)
+    }
+
+    /// Start a camera move (speed px/tick) or jump (`None`).
+    pub fn camera_to(&mut self, p: (f32, f32), speed: Option<f32>) {
+        match speed {
+            Some(s) if self.camera.pos.is_some() => self.camera.moving = Some((p, s)),
+            _ => {
+                self.camera.pos = Some(p);
+                self.camera.moving = None;
+                self.camera.jumps += 1;
+            }
+        }
+        self.camera.lock = None;
+    }
+
+    /// Records a `Record*` call that arrived outside a sequence (Game.exe: script error, dropped).
+    fn unsequenced(&mut self, action: &RecordedAction) {
+        self.diag(format!("Record* outside a sequence (dropped, as Game.exe): {action:?}"));
+    }
+}
+
+/// Camera scroll speed of #18 / `RecordScrollCameraTo` in px per tick **[I]** (Game.exe passes 2.0).
+pub const SCROLL_SPEED: f32 = 20.0;
+/// px per tick for one unit of the #19 / `RecordMoveCameraTo` speed argument **[I]**.
+pub const CAMERA_SPEED_UNIT: f32 = 10.0;
+
+/// Walk / run speed in px per tick (frame `extra` of anims 6 and 10).
+pub const WALK_SPEED: f32 = 4.0;
+pub const RUN_SPEED: f32 = 7.0;
+
+impl Movement {
+    pub fn new(target: (f32, f32), style: i32, arrival: super::world::Arrival) -> Movement {
+        let run = style == 1;
+        Movement {
+            target,
+            near: 0.0,
+            speed: if run { RUN_SPEED } else { WALK_SPEED },
+            anim: if run { crate::anim::ids::RUN } else { crate::anim::ids::WALK },
+            arrival,
+            delegated: false,
+        }
+    }
+}
+
+impl NativeHost for EngineHost {
+    fn call(&mut self, index: u16, args: &[NativeArg]) -> Result<Value, HostError> {
+        native_sig(index).ok_or_else(|| HostError::new(format!("unknown native #{index}")))?;
+        *self.calls.entry(index).or_default() += 1;
+        if !is_real(index) {
+            *self.stub_calls.entry(index).or_default() += 1;
+        }
+        for a in args {
+            self.check_kind(index, *a);
+        }
+        Ok(self.dispatch(index, args))
+    }
+
+    fn submit_sequence(&mut self, sequence: Sequence) -> Result<(), HostError> {
+        if sequence.is_empty() {
+            self.diag("launching an empty sequence".into());
+        } else {
+            self.new_sequences.push(sequence);
+        }
+        Ok(())
+    }
+
+    fn on_unsequenced_record(&mut self, action: RecordedAction) -> Result<(), HostError> {
+        self.unsequenced(&action);
+        Ok(())
+    }
+
+    fn enter_handler(&mut self, class_name: &str, _object_id: Option<u32>, handler_name: &str) {
+        self.current_handler = format!("{class_name}.{handler_name}");
+        self.self_object = self.world.entity_by_name(class_name);
+    }
+}

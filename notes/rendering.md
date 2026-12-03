@@ -1,0 +1,155 @@
+# Rendering: FACE occlusion masks, shadows, night/fog tint
+
+Status tags as elsewhere: **[obs]** = read in Game.exe code or verified on data, **[inf]** = inferred.
+Engine code: `engine/src/occlusion.rs` (pure maths), `engine/src/formats/level.rs` (FACE/DARK parsing),
+`engine/src/render.rs` (SDL drawing). Screenshot tool: `engine/src/bin/rhshots.rs`.
+
+## Per-character draw pipeline (`FUN_005bba00`) [obs]
+
+Callers fill a small draw struct (e.g. `FUN_00491570`, the character draw):
+
+| off | field | value for characters |
+|---|---|---|
+| +0 | frame holder | `+0x54` |
+| +4 | u8 | flash/blink state |
+| +5 | u8 outline option | `FUN_00546050()+0x17` (options singleton, ctor `FUN_00545bd0` sets 0) |
+| +8 | u32 flags | 4 (bit 2: build the selection span list `FUN_005bb640`) |
+| +0xc | mask mode | 0; 2 when `*(sprite+0x8c) == 9` |
+| +0x10 | u8 apply masks | 1 for characters, 0 for map elements (`FUN_004a9990`) |
+| +0x12 | u16 outline colour | `actor+0x94` |
+| +0x18 | tint mode | `FUN_004c7d50()`; forced to 0 when `FUN_004e9570(pos, layer)` (feet in a DARK zone) |
+
+Then:
+1. unpack the frame to a 16-bit buffer (`FUN_00504cd0`), raw frames with tint (`FUN_005046e0`); paletted
+   frames use a pre-tinted palette set (`+0x1c` normal, `+0x2c` tint 1, `+0x3c` tint 2, built by
+   `FUN_00506930` → `FUN_00504830`, same arithmetic);
+2. if `+0x10`: collect masks (mode 0: `FUN_004ede00`; modes 1/2: `FUN_004ee120`) and apply each one
+   (`FUN_005bbf20`, or `FUN_005bc3c0` when the outline option `+5` is set);
+3. blit (`FUN_005ec5f0` when `sprite+0x8e == 1`, which the base sprite ctor `FUN_00462010` sets).
+
+## FACE masks (RHmask.cpp) [obs]
+
+Loader `FUN_004fbc30`: `u16 n` × { `u16 layer`, object `FUN_00523b20` (0x90 bytes) read by `FUN_00523df0` }.
+
+```
+u8  flags                     // +4. bit0: front polyline, bit1: back polyline, bit4: obstacle list
+[flags&1] poly front          // read_poly: u8, u16 n, n×(s16 x, s16 y), u8   → +0x28 (vector at +0x2c)
+[flags&2] poly back           //                                               → +0x4c (vector at +0x50)
+s16 x, y                      // bound min (+0x8)
+s16 w, h                      // size; bound max = (x+w, y+h)
+u16 len; u8 data[len]         // +0x20 / +0x24
+[flags&0x10] u16 m; u16 obstacle[m]   // WOAW sight-obstacle indices → pointer vector +0x74
+                                      // (m == 0 is an error: "VERBOTEN: Obstacle mask with no obstacle")
+```
+`+0` u8 "enabled" = 1 (ctor). `+0x1c` = max y of the polylines (not used for drawing here).
+Registration `FUN_004eda80(mask, layer, 1)`: added to the layer's list (`level+0x3ea4`, 0xc0 per layer) and
+to a 64-px grid (`+0x3f80`, 0xa0 per cell, `+0x3e98/+0x3e9a` = grid w/h). Masks with flag bit 1 are also
+registered on the special layer index `level+0x3e9c`.
+
+### Mask data encoding [obs, verified on all 3027 masks of the 9 levels]
+`h` rows, each `u8 len` + `len` bytes of tokens. Token header `t`: `n = t & 0x7f` bytes of bitmap;
+`t & 0x80 == 0` → `n` literal bytes follow; else one byte follows, repeated `n` times. Each bitmap byte is
+8 pixels, bit 7 = leftmost. Every row decodes to exactly `ceil(w/8)` bytes; the whole blob is consumed.
+Accessor `FUN_00524800(i)` = `data[i]`. Test: `level::tests::face_masks_decode_exactly`.
+
+### Which masks hide a character (draw mode 0, `FUN_004ede00`) [obs]
+Collect masks from the grid cells covering the sprite rectangle with `(flags & 1) == 1` and enabled
+(`FUN_004edcf0(.., 1)`), on the character's layer (`sprite+0xde`). Keep a mask when its bound intersects the
+sprite bound (`FUN_00608f10`) **and** `FUN_005243a0(sprite+0x24)` is true:
+
+- `front` is sorted by x. False if `px < front[0].x` or `px > front[last].x`.
+- find the first `i ≥ 1` with `front[i].x ≥ px`; `lineY` = linear interpolation between `front[i-1]` and
+  `front[i]` (`FUN_00610520`; a flat segment returns its start y);
+- behind ⇔ `lineY > py` (strict).
+
+The point at `sprite+0x24` is taken to be the character's feet **[inf]** (the 3D variant uses `+0x10`).
+
+Modes 1/2 (`FUN_004ee120`, used when `*(sprite+0x8c) == 9`, a special actor state **[unk]**) use the masks
+with flag bit 1 registered on layer `+0x3e9c`, the `back` polyline (`FUN_00524530`), and additionally the
+mask's sight obstacles with a height test (`FUN_005246c0`, mode 2 = strict, mode 1 = +0.1 tolerance). Not
+implemented in the engine (no actor states yet).
+
+### Applying a mask (`FUN_005bbf20`) [obs]
+Offset = mask (x, y) − frame top-left; the overlap with the frame is clipped. For each covered pixel whose
+mask bit is 1, the sprite pixel is replaced with the transparent key (0x07C0 on 16-bit, 0x03E0 on 15-bit).
+So the wall is not redrawn: the hidden part of the character is simply not drawn.
+
+Outline variant (`FUN_005bc3c0`, option `+5`): for a covered pixel `x`, with `a = buf[x]`, `b = buf[x+1]`
+(the shadow colour counts as transparent), if `x` is not the last covered column and `a != b` and one of
+them is transparent, write the outline colour, else transparent. Only horizontal edges are outlined.
+Outline colours (`+0x94`): soldiers red RGB(255,0,0), or purple (0x73,0x28,0xcb) when
+`(*(a1c)+0x5c) & 8` (`FUN_004a5c30`); script overrides (`FUN_005788a0`): green (0xa5,0xff,0x52),
+red, blue (0,0xbe,0xff). Hero/civilian colours **[unk]** (engine uses blue). The engine exposes the
+option as `SceneRenderer::outlines` (default off, like the game's default).
+
+## Shadows [obs]
+
+- Bank frames: the 0x001F key is replaced by the level's *shadow colour* `+0x4aa6` (`FUN_005e3919`; real
+  pixels equal to that colour are bumped by +1). Palettes: `FUN_00504b80`.
+- `+0x4aa6` is set in `FUN_004c0510` after FOOT: fog (mode 2) RGB(0x55,0x4d,0x5a), night (mode 4) black,
+  otherwise RGB(0x2d,0x2d,0x23). (notes/levels.md called this the "ambient colour".)
+- Translucent blit `FUN_005ec5f0(src, srect, dst, dpt, key = shadow colour, pct, flags)`: alpha
+  `a = (100 − pct) * 256 / 100`; inner loops `FUN_00622028` / `FUN_00622550` (MMX, flags&1 = also skip
+  0x07C0): `src == shadow colour` → each RGB565 channel of the destination becomes `c * a >> 8`
+  (`pmulhw` with `a << 6` on channels pre-shifted by 10; verified bit by bit); other pixels are copied.
+- `pct = *(DAT_006c0b1c + 0x48)` = **40** (`FUN_00503ba0`; no other writer found) → `a = 153`, i.e. the
+  ground under a shadow keeps 153/256 ≈ 60 % of its brightness. The shadow colour itself is never mixed in.
+- Characters always use this blit (`+0x8e == 1`). Map elements (`FUN_004a9990`) use it only when their
+  FLIM flag byte 0 (`+0xa8`, read in `0x4a9ec0`) is 1; otherwise a plain colour-keyed blit
+  (`FUN_005e6440`, DDBLT_KEYSRC) draws the shadow key opaque in the shadow colour. In the shipped data the
+  flag-0 elements are effects (butterflies, candles, torches, fires, smoke, chickens) and their frames have
+  no shadow pixels, so this has no visible effect.
+- `FUN_005eaa40(..., 0x32, 1)` (used when `DAT_006c0714` is set) draws the whole sprite at 50 % **[unk: when]**.
+
+Engine: two passes per frame (colour texture with `Blend`, shadow texture with `Mod` holding 152/255 grey
+on shadow pixels, white elsewhere). Pixels are disjoint, so this equals the single original blit up to the
+8-bit vs 5/6-bit rounding.
+
+## Night / fog tint [obs]
+
+`FUN_004c7d50`: `+0x4ad0` (mission lighting mode) `== 2` (fog) → tint 2, `== 4` (night) → tint 1, else 0
+(also 0 when `DAT_006c069b == 1`). Applied to characters only (map elements and patches come pre-lit from
+`Animations/{Day,Fog,Night}`).
+
+`FUN_005046e0(buf, n, keep%, colour)`, per pixel except 0x07C0 and the shadow colour (exact 16-bit math):
+```
+q = 100 - keep
+g = (((c>>5 & 0x3e)*keep)/100 + ((col>>5 & 0x3e)*q)/100) * 0x20 & 0x7c0   // green loses its LSB
+r = (((c>>11)*keep)/100 + ((col>>11)*q)/100) * 0x800
+b = (((c & 0x1f)*keep)/100 + ((col & 0x1f)*q)/100) & 0x1f
+```
+- tint 1 (night): keep 50 %, colour `FUN_005ef320(0, 30, 60)` = 0x00E7 (dark blue);
+- tint 2 (fog): keep 60 %, colour 0xFFFF (white).
+
+**DARK zones** (`FUN_004ebab0`): `u16 n` × {`u16 layer`, poly, `u32 modeMask`}; object type `0x4000`,
+only registered when `modeMask & mode`. `FUN_004e9570(pos, layer)` returns true when the point is inside
+one; then the character's tint is cancelled. Despite the tag name these are *lit* areas (torches, fires,
+lit doorways): almost all have modes = 4 (night) **[inf: purpose]**.
+
+## Engine implementation
+
+- `level.rs`: `FaceMask` (+ `row_bits`, `is_behind`), `DarkZone`, `polyline_above`, `point_in_poly`.
+- `occlusion.rs`: `tint_pixel`, `tint_for_mode`, `shadow_color`, `darken`, `DecodedMask`, `masks_hiding`,
+  `in_lit_zone`, `apply_mask` (+ outline), with unit tests for each formula.
+- `render.rs`: per-sprite style (element soft/hard shadow, character, target), layer recovered by matching
+  SCOT/actor positions; masks/tint evaluated per tick at the walker's current feet; masked frames cached
+  by position. `SceneRenderer::{outlines, occlusion, lighting}` toggles. The debug overlay (F1) also draws
+  mask rectangles (dark purple), front polylines (light purple) and active DARK zones (yellow).
+- `bin/rhshots.rs`: before/after/outline screenshots (`rhshots OUT MISSION[@X,Y]...`).
+
+Screenshots (`extracted/round3/`, `*_before` = round-2 rendering, `*_after`, `*_outline`):
+day `H12_Not_MP_1326_389_*` (guards behind the gatehouse wall / under the arch),
+night `H05_Lin_EC_1951_781_*` (guard behind the turret spire; night tint, lit guards near the lanterns),
+fog `Str03_Yor_MK_*` (guards behind a roof ridge; fog tint). Others: `H09_Not_VL` (fog), `H02_Not_EC`,
+`H10_Yor_VL`, `S04_Der_EC` (night), `H12_Not_MP` (day, rider behind a bush).
+
+## Open questions
+- Mask flag bit 2 (0x04, present on most masks) — not read by any drawing code found; maybe used by the
+  sector / sight code. Masks with only bit 2 (no front) are never used for characters.
+- `sprite+0x8c == 9` state that switches to mask modes 1/2 (probably climbing/ladders/walls), and
+  `level+0x3e9c`.
+- Whether TUPO/POUF patches toggle mask `+0` (enabled) — e.g. opened gates. All masks are enabled here.
+- Is `sprite+0x24` exactly the feet for every actor (the frame offsets of some walking frames are large)?
+- BOOM targets: which draw path (tint/mask) they use; the engine gives them a translucent shadow only.
+- Hero / civilian outline colours; where the outline option is set in the UI.
+- `DAT_006c069b` (disables tint) and `DAT_006c0714` (50 % alpha characters).

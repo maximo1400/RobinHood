@@ -1,0 +1,215 @@
+//! Actor placements from the `.rhm` BOYZ sub-chunks (layouts in `notes/levels.md`, "BOYZ sub-chunks").
+//!
+//! [`Mission::parse`] keeps OILE/TOTO/BORG/BOOM raw; [`parse_actors`] decodes them with the
+//! [`Profiles`] tables (OILE needs the civilian kind to know the record length) into one list.
+
+use super::level::{Point, read_poly};
+use super::mission::Mission;
+use super::profile::Profiles;
+use super::reader::Reader;
+use anyhow::{Context, Result, bail};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ActorKind {
+    /// SCOT start point.
+    Hero,
+    /// TOTO: extra player character.
+    Pc,
+    /// OILE.
+    Civilian,
+    /// BORG (enemy or ally, see [`Actor::ally`]).
+    Soldier,
+    /// BOOM: target / destructible prop with its own sprite.
+    Target,
+}
+
+#[derive(Debug, Clone)]
+pub struct Actor {
+    pub kind: ActorKind,
+    /// Index inside its sub-chunk.
+    pub index: usize,
+    pub x: i16,
+    pub y: i16,
+    /// 0..15, 0 = up, clockwise (= index among the 16 groups of an animation).
+    pub facing: u8,
+    pub action: u32,
+    pub area: i16,
+    pub layer: u16,
+    /// Profile table index (PCs/civilians/soldiers).
+    pub type_idx: Option<u32>,
+    /// Sprite file stem (Characters/ for people; targets may live in Animations/).
+    pub rhs: Option<String>,
+    /// Object inside the .rhs (targets only; characters use object 0).
+    pub object: Option<String>,
+    /// Target animation id (BOOM `anim`).
+    pub anim: u16,
+    pub class_code: Option<String>,
+    pub ally: bool,
+    pub path: Option<u16>,
+    pub path2: Option<u16>,
+    pub squad: Vec<u16>,
+    pub script: Option<String>,
+    /// BOOM outline (depth line = min y).
+    pub poly: Vec<Point>,
+}
+
+impl Actor {
+    fn new(kind: ActorKind, index: usize) -> Actor {
+        Actor {
+            kind,
+            index,
+            x: 0,
+            y: 0,
+            facing: 0,
+            action: 0,
+            area: -1,
+            layer: 0,
+            type_idx: None,
+            rhs: None,
+            object: None,
+            anim: 0,
+            class_code: None,
+            ally: false,
+            path: None,
+            path2: None,
+            squad: Vec::new(),
+            script: None,
+            poly: Vec::new(),
+        }
+    }
+}
+
+/// Common 30-byte character header (TOTO/OILE/BORG).
+fn head(r: &mut Reader, a: &mut Actor) -> Result<()> {
+    a.x = r.s16()?;
+    a.y = r.s16()?;
+    a.facing = (r.u32()? & 15) as u8;
+    a.action = r.u32()?;
+    r.s16()?; // sight_area
+    a.area = r.s16()?;
+    a.layer = r.u16()?;
+    r.u32()?; // light
+    a.type_idx = Some(r.u32()?);
+    Ok(())
+}
+
+fn script(r: &mut Reader) -> Result<Option<String>> {
+    Ok(if r.u8()? != 0 { Some(r.str16()?) } else { None })
+}
+
+fn path(v: i16) -> Option<u16> {
+    (v >= 0).then_some(v as u16)
+}
+
+fn lookup<'a>(table: &'a [super::profile::ProfileEntry], a: &Actor) -> Result<&'a super::profile::ProfileEntry> {
+    let t = a.type_idx.unwrap_or(0) as usize;
+    table.get(t).with_context(|| format!("{:?} {}: profile type {t} out of range", a.kind, a.index))
+}
+
+/// All actors of a mission: SCOT, TOTO, OILE, BORG, BOOM, each in file order.
+pub fn parse_actors(m: &Mission, prof: &Profiles) -> Result<Vec<Actor>> {
+    let mut out = Vec::new();
+    for (i, h) in m.heroes.iter().enumerate() {
+        let mut a = Actor::new(ActorKind::Hero, i);
+        (a.x, a.y, a.facing, a.action) = (h.x, h.y, (h.dir & 15) as u8, h.b);
+        (a.area, a.layer, a.script) = (h.area as i16, h.layer, h.name.clone());
+        out.push(a);
+    }
+    for tag in ["TOTO", "OILE", "BORG", "BOOM"] {
+        let Some(c) = m.actor_chunk(tag) else { continue };
+        let mut r = Reader::new(&c.data);
+        let n = r.u16()? as usize;
+        for i in 0..n {
+            let a = match tag {
+                "TOTO" => {
+                    let mut a = Actor::new(ActorKind::Pc, i);
+                    head(&mut r, &mut a)?;
+                    r.u32()?;
+                    a.script = script(&mut r)?;
+                    let p = lookup(&prof.pcs, &a)?;
+                    (a.rhs, a.class_code) = (Some(p.rhs.clone()), Some(p.code.clone()));
+                    a
+                }
+                "OILE" => {
+                    let mut a = Actor::new(ActorKind::Civilian, i);
+                    head(&mut r, &mut a)?;
+                    a.path = path(r.s16()?);
+                    r.u32()?; // wealth
+                    let p = lookup(&prof.civilians, &a)?;
+                    if p.kind == 4 {
+                        for _ in 0..10 {
+                            r.list(|r| r.u16())?;
+                        }
+                    }
+                    a.script = script(&mut r)?;
+                    (a.rhs, a.class_code) = (Some(p.rhs.clone()), Some(p.code.clone()));
+                    a
+                }
+                "BORG" => {
+                    let mut a = Actor::new(ActorKind::Soldier, i);
+                    head(&mut r, &mut a)?;
+                    r.skip(1 + 4 + 4 + 4)?;
+                    a.squad = r.list(|r| r.u16())?;
+                    a.path = path(r.s16()?);
+                    a.path2 = path(r.s16()?);
+                    a.script = script(&mut r)?;
+                    let p = lookup(&prof.soldiers, &a)?;
+                    (a.rhs, a.class_code, a.ally) = (Some(p.rhs.clone()), Some(p.code.clone()), p.is_ally_soldier());
+                    a
+                }
+                _ => {
+                    let mut a = Actor::new(ActorKind::Target, i);
+                    a.x = r.s16()?;
+                    a.y = r.s16()?;
+                    r.s16()?; // z
+                    a.facing = (r.u32()? & 15) as u8;
+                    a.anim = r.u32()? as u16;
+                    r.s16()?; // sight_area
+                    a.area = r.s16()?;
+                    a.layer = r.u16()?;
+                    a.rhs = Some(r.str16()?);
+                    a.object = Some(r.str16()?);
+                    r.skip(4 + 4 + 4)?;
+                    a.poly = read_poly(&mut r)?;
+                    r.u8()?;
+                    a.script = script(&mut r)?;
+                    a
+                }
+            };
+            out.push(a);
+        }
+        if r.remaining() != 0 {
+            bail!("BOYZ/{tag}: {} bytes left", r.remaining());
+        }
+    }
+    Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::gamedata::test_game_data;
+
+    #[test]
+    fn parses_actors_of_all_missions() {
+        let Some(gd) = test_game_data() else { return };
+        let prof = Profiles::open_game(&gd).unwrap();
+        let dir = gd.require(&["DATA", "Levels"]).unwrap();
+        let mut counts = [0usize; 5];
+        for e in std::fs::read_dir(dir).unwrap().flatten() {
+            if e.path().extension().is_some_and(|x| x == "rhm") {
+                let m = Mission::parse(&std::fs::read(e.path()).unwrap()).unwrap();
+                let acts = parse_actors(&m, &prof).unwrap_or_else(|err| panic!("{}: {err:#}", e.path().display()));
+                for a in acts {
+                    counts[a.kind as usize] += 1;
+                }
+            }
+        }
+        // totals from notes/levels.md (39 missions)
+        assert_eq!(counts, [218, 27, 427, 2463, 478]);
+        let m = Mission::parse(&gd.read(&["DATA", "Levels", "H01_Lin_VL.rhm"]).unwrap()).unwrap();
+        let acts = parse_actors(&m, &prof).unwrap();
+        let s = acts.iter().find(|a| a.kind == ActorKind::Soldier).unwrap();
+        assert_eq!((s.x, s.y, s.facing, s.rhs.as_deref()), (1211, 989, 12, Some("Guard A00")));
+    }
+}

@@ -1,0 +1,690 @@
+//! A loaded mission turned into drawable, animated sprites (no SDL here).
+
+use crate::anim::{self, AnimTable, Route, Stride};
+use crate::formats::actors::{Actor, ActorKind, parse_actors};
+use crate::formats::backdrop::{Image565, read_backdrop};
+use crate::formats::profile::Profiles;
+use crate::formats::level::{Element, Level};
+use crate::formats::mission::Mission;
+use crate::formats::rhs::{Rhs, RhsGroup, RhsObject};
+use crate::gamedata::GameData;
+use crate::nav::NavMesh;
+use crate::orders::Mover;
+use anyhow::{Context, Result};
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::rc::Rc;
+
+/// Length of one game/animation tick in seconds: 40 ms (Game.exe frame limiter, see `anim`).
+pub const TICK_SECONDS: f64 = anim::TICK_MS as f64 / 1000.0;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SpriteKind {
+    /// FLIM element: frame top-left = element pos + frame offset (anchor not applied).
+    Element,
+    /// TUPO/POUF background patch, placed like an element.
+    Patch,
+    /// Character: the object's anchor (feet, usually 150,150 on a 300×300 canvas) sits at pos.
+    Hero,
+    /// Other character actor (TOTO PC, OILE civilian, BORG soldier), placed like a hero.
+    Actor,
+    /// BOOM target/prop: anchored like a character when its .rhs is in Characters/, else like an element.
+    Target,
+}
+
+/// One placed, animated sprite.
+#[derive(Clone)]
+pub struct Sprite {
+    pub kind: SpriteKind,
+    pub label: String,
+    pub rhs: Rc<Rhs>,
+    pub object: usize,
+    pub group: usize,
+    /// Map position from the level/mission data.
+    pub pos: (i32, i32),
+    /// Map position of the object canvas origin (pos, or pos − anchor for characters).
+    pub origin: (i32, i32),
+    /// Depth-sort key (map y of the sprite's ground line); smaller is drawn first.
+    pub sort_y: i32,
+    /// Animation id the sprite plays (`group` is its facing-`dir` group).
+    pub anim: u16,
+    /// Patrol movement along a mission path (characters only).
+    pub walk: Option<Rc<Walk>>,
+    /// Not drawn (script: deactivated, removed or invisible).
+    pub hidden: bool,
+    /// Tick at which the current animation started (script-set animations; 0 = map clock).
+    pub anim_start: u64,
+    /// Hold the last frame once the animation has played (script `PlayAnimFreeze`).
+    pub anim_hold: bool,    /// Player-ordered movement (heroes only; see `orders`). While it moves it drives position,
+    /// facing and frame; when idle the sprite fields above are kept in sync with it.
+    pub motion: Option<Box<Mover>>,
+}
+
+/// A character walking a mission path in the walk animation.
+pub struct Walk {
+    pub route: Route,
+    pub stride: Stride,
+    pub table: AnimTable,
+    /// Ticks of head start, so that walkers on the same path do not move in lockstep.
+    pub offset: u64,
+}
+
+/// Where a walking sprite is at a tick.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct WalkState {
+    pub pos: (i32, i32),
+    pub dir: u8,
+    pub group: usize,
+}
+
+/// A bank frame placed on the map.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Placement {
+    pub bank_frame: u32,
+    pub x: i32,
+    pub y: i32,
+}
+
+impl Sprite {
+    pub fn object(&self) -> &RhsObject {
+        &self.rhs.objects[self.object]
+    }
+    pub fn group(&self) -> &RhsGroup {
+        &self.object().groups[self.group]
+    }
+    /// Position, facing and group of a walking sprite at `tick`.
+    pub fn walk_state(&self, tick: u64) -> Option<WalkState> {
+        if let Some(m) = self.motion.as_deref().filter(|m| m.is_moving()) {
+            return Some(WalkState { pos: m.feet(), dir: m.dir, group: m.group });
+        }
+        let w = self.walk.as_ref()?;
+        let t = tick + w.offset;
+        let (pos, dir) = w.route.at(w.stride.distance_at(t));
+        let group = w.table.group(self.object(), self.anim, dir)?;
+        Some(WalkState { pos, dir, group })
+    }
+
+    /// Depth-sort key at `tick` (walkers sort by their current feet).
+    pub fn sort_y_at(&self, tick: u64) -> i32 {
+        self.walk_state(tick).map_or(self.sort_y, |w| w.pos.1)
+    }
+
+    pub fn placement_at(&self, tick: u64) -> Option<Placement> {
+        if let Some(m) = self.motion.as_deref().filter(|m| m.is_moving()) {
+            let a = self.object().anchor;
+            let g = self.object().groups.get(m.group)?;
+            let f = g.frames.get(m.frame.min(g.frames.len().saturating_sub(1)))?;
+            let (x, y) = m.feet();
+            return Some(Placement { bank_frame: f.bank_frame, x: x - a.0 as i32 + f.x as i32, y: y - a.1 as i32 + f.y as i32 });
+        }
+        let (group, origin, t) = match self.walk_state(tick) {
+            Some(w) => {
+                let a = self.object().anchor;
+                let t = tick + self.walk.as_ref().map_or(0, |w| w.offset);
+                (&self.object().groups[w.group], (w.pos.0 - a.0 as i32, w.pos.1 - a.1 as i32), t)
+            }
+            None => (self.group(), self.origin, tick.saturating_sub(self.anim_start)),
+        };
+        let fi = if self.anim_hold && t >= anim::group_ticks(group) {
+            group.frames.len().checked_sub(1)?
+        } else {
+            anim::frame_index_at(group, t)?
+        };
+        let f = &group.frames[fi];
+        Some(Placement { bank_frame: f.bank_frame, x: origin.0 + f.x as i32, y: origin.1 + f.y as i32 })
+    }
+}
+
+/// Depth-sort key for a map element: its baseline polygon if present, else its anchor, else its bottom.
+fn element_sort_y(e: &Element, obj: &RhsObject) -> i32 {
+    if let Some(max) = e.poly.iter().map(|p| p.1 as i32).max() {
+        max
+    } else if obj.anchor != (0, 0) {
+        e.y as i32 + obj.anchor.1 as i32
+    } else {
+        e.y as i32 + obj.max_size.1 as i32
+    }
+}
+
+pub struct Scene {
+    pub mission_name: String,
+    pub mission: Mission,
+    pub level: Level,
+    pub backdrop: Image565,
+    pub backdrop_path: PathBuf,
+    pub sprites: Vec<Sprite>,
+    /// Decoded BOYZ actors (empty if profile.cpf could not be read).
+    pub actors: Vec<Actor>,
+    /// Non-fatal problems (missing .rhs files/objects).
+    pub warnings: Vec<String>,
+    /// Walk areas, pathfinder graph, doors and lifts (`None` if the graph could not be built).
+    pub nav: Option<NavMesh>,
+}
+
+impl Scene {
+    pub fn load(gd: &GameData, mission_name: &str) -> Result<Scene> {
+        let stem = mission_name.strip_suffix(".rhm").unwrap_or(mission_name);
+        let mission = Mission::parse(&gd.read(&["DATA", "Levels", &format!("{stem}.rhm")])?)
+            .with_context(|| format!("parsing mission {stem}"))?;
+        let rhp = gd.read(&["DATA", "Levels", &format!("{}.rhp", mission.level)])?;
+        let level = Level::parse(&rhp).with_context(|| format!("parsing level {}", mission.level))?;
+        let mut warnings = Vec::new();
+        let nav = match NavMesh::build(&level, &rhp) {
+            Ok(n) => Some(n),
+            Err(e) => {
+                warnings.push(format!("pathfinder graph not built: {e:#}"));
+                None
+            }
+        };
+        if level.proto_id != mission.proto_id {
+            warnings.push(format!("proto level and mission mismatch ({} vs {})", level.proto_id, mission.proto_id));
+        }
+        let backdrop_path = gd
+            .backdrop_path(&mission.level, mission.mode)
+            .with_context(|| format!("no backdrop for level {} mode {:#x}", mission.level, mission.mode))?;
+        let backdrop = read_backdrop(&std::fs::read(&backdrop_path)?)
+            .with_context(|| format!("decoding {}", backdrop_path.display()))?;
+
+        let mut loader = RhsLoader { gd, mode: mission.mode, cache: HashMap::new() };
+        let mut sprites = Vec::new();
+        let elements = level
+            .elements
+            .iter()
+            .map(|e| (SpriteKind::Element, e))
+            .chain(level.patches.iter().map(|p| (SpriteKind::Patch, &p.element)))
+            .chain(mission.patches.iter().map(|p| (SpriteKind::Patch, &p.element)));
+        for (kind, e) in elements {
+            let Some(rhs) = loader.map_rhs(&e.rhs) else {
+                warnings.push(format!("missing animation file {}.rhs", e.rhs));
+                continue;
+            };
+            let Some(oi) = rhs.objects.iter().position(|o| o.name == e.object) else {
+                warnings.push(format!("{}.rhs has no object {:?}", e.rhs, e.object));
+                continue;
+            };
+            let obj = &rhs.objects[oi];
+            if obj.groups.is_empty() {
+                continue;
+            }
+            sprites.push(Sprite {
+                kind,
+                label: e.object.clone(),
+                sort_y: element_sort_y(e, obj),
+                rhs: rhs.clone(),
+                object: oi,
+                group: 0,
+                pos: (e.x as i32, e.y as i32),
+                origin: (e.x as i32, e.y as i32),
+                anim: obj.groups[0].anim_id,
+                walk: None,
+                hidden: false,
+                anim_start: 0,
+                anim_hold: false,
+                motion: None,
+            });
+        }
+        let actors = match Profiles::open_game(gd).and_then(|p| parse_actors(&mission, &p)) {
+            Ok(a) => a,
+            Err(e) => {
+                warnings.push(format!("actors not decoded: {e:#}"));
+                Vec::new()
+            }
+        };
+        // SCOT start points: the `last` byte fixes a hero, the rest get a default team (see anim::assign_heroes).
+        let lasts = gd
+            .read(&["DATA", "Levels", &format!("{stem}.rhm")])
+            .and_then(|d| anim::scot_last_bytes(&d))
+            .unwrap_or_default();
+        let lasts: Vec<u8> = (0..mission.heroes.len()).map(|i| lasts.get(i).copied().unwrap_or(0)).collect();
+        let team = anim::assign_heroes(&lasts);
+        for (h, name) in mission.heroes.iter().zip(team) {
+            let label = format!("{name} ({})", h.name.as_deref().unwrap_or("start"));
+            let pos = (h.x as i32, h.y as i32);
+            let req = CharReq { kind: SpriteKind::Hero, stem: name, label, pos, dir: h.dir as u8, action: h.b };
+            if let Some(mut s) = character_sprite(&mut loader, &mut warnings, req) {
+                let p = (pos.0 as f32, pos.1 as f32);
+                let area = nav.as_ref().and_then(|n| n.area_of(p, h.area as i16 as i32, h.layer));
+                let layer = area.and_then(|a| nav.as_ref().map(|n| n.areas[a].layer)).unwrap_or(h.layer);
+                s.motion = Some(Box::new(Mover::new(p, area, layer, h.dir as u8, s.anim, s.group)));
+                sprites.push(s);
+            }
+        }
+        for a in actors.iter().filter(|a| a.kind != ActorKind::Hero) {
+            let pos = (a.x as i32, a.y as i32);
+            let Some(stem) = a.rhs.as_deref() else { continue };
+            if a.kind != ActorKind::Target {
+                let label = format!("{} {}", a.class_code.as_deref().unwrap_or("?"), stem);
+                let req = CharReq { kind: SpriteKind::Actor, stem, label, pos, dir: a.facing, action: a.action };
+                if let Some(mut s) = character_sprite(&mut loader, &mut warnings, req) {
+                    s.walk = patrol(&mission, a, &s, sprites.len() as u64);
+                    if s.walk.is_some() {
+                        s.anim = anim::ids::WALK;
+                    }
+                    sprites.push(s);
+                }
+                continue;
+            }
+            let object = a.object.as_deref().unwrap_or("");
+            // Targets: Characters/ first (character anchoring), then Animations/<mode>/ (element anchoring).
+            let (rhs, is_char) = match loader.character_rhs(stem) {
+                Some(r) if r.object(object).is_some() => (r, true),
+                _ => match loader.map_rhs(stem) {
+                    Some(r) => (r, false),
+                    None => {
+                        warnings.push(format!("missing target file {stem}.rhs"));
+                        continue;
+                    }
+                },
+            };
+            let Some(oi) = rhs.objects.iter().position(|o| o.name == object) else {
+                warnings.push(format!("{stem}.rhs has no object {object:?}"));
+                continue;
+            };
+            let obj = &rhs.objects[oi];
+            let Some(gi) = group_index(obj, a.anim, a.facing as usize).or((!obj.groups.is_empty()).then_some(0)) else {
+                continue;
+            };
+            let origin = if is_char { (pos.0 - obj.anchor.0 as i32, pos.1 - obj.anchor.1 as i32) } else { pos };
+            let sort_y = a.poly.iter().map(|p| p.1 as i32).min().unwrap_or(pos.1);
+            sprites.push(Sprite {
+                kind: SpriteKind::Target,
+                label: object.to_string(),
+                rhs: rhs.clone(),
+                object: oi,
+                group: gi,
+                pos,
+                origin,
+                sort_y,
+                anim: a.anim,
+                walk: None,
+                hidden: false,
+                anim_start: 0,
+                anim_hold: false,
+                motion: None,
+            });
+        }
+        // Stable sort: equal keys keep data order.
+        sprites.sort_by_key(|s| s.sort_y);
+        Ok(Scene { mission_name: stem.to_string(), mission, level, backdrop, backdrop_path, sprites, actors, warnings, nav })
+    }
+
+    /// Indices of the player characters that take orders.
+    pub fn heroes(&self) -> Vec<usize> {
+        (0..self.sprites.len()).filter(|&i| self.sprites[i].motion.is_some() && !self.sprites[i].hidden).collect()
+    }
+
+    /// Hero whose body covers map point `p` at `tick` (frontmost first), for click selection.
+    pub fn hero_at(&self, p: (f32, f32), tick: u64) -> Option<usize> {
+        let mut best: Option<(i32, usize)> = None;
+        for i in self.heroes() {
+            let s = &self.sprites[i];
+            let feet = s.walk_state(tick).map_or(s.pos, |w| w.pos);
+            // Body box around the feet: 24 px wide, 70 px tall **[inf: the game hit-tests sprite pixels]**.
+            let (dx, dy) = (p.0 - feet.0 as f32, p.1 - feet.1 as f32);
+            if dx.abs() <= 14.0 && (-72.0..=8.0).contains(&dy) && best.is_none_or(|b| feet.1 > b.0) {
+                best = Some((feet.1, i));
+            }
+        }
+        best.map(|b| b.1)
+    }
+
+    /// Order heroes `who` to walk (or run) to map point `target`. Returns how many got a path.
+    pub fn order_move(&mut self, who: &[usize], target: (f32, f32), run: bool) -> usize {
+        let Some(nav) = self.nav.as_ref() else { return 0 };
+        let lead_layer = who.first().and_then(|&i| self.sprites[i].motion.as_ref()).map(|m| m.layer);
+        let Some((ta, tp)) = nav.resolve(target, lead_layer, 32) else { return 0 };
+        let targets = crate::orders::group_targets(nav, ta, tp, who.len());
+        let mut n = 0;
+        for (&i, &(area, goal)) in who.iter().zip(&targets) {
+            let s = &self.sprites[i];
+            let Some(m) = s.motion.as_deref() else { continue };
+            let from_area = m.area.or_else(|| nav.resolve(m.pos, Some(m.layer), 32).map(|r| r.0));
+            let Some(fa) = from_area else { continue };
+            let Some(path) = nav.find_path(fa, m.pos, area, goal) else { continue };
+            let rhs = s.rhs.clone();
+            let obj = &rhs.objects[s.object];
+            let table = AnimTable::new(obj);
+            let s = &mut self.sprites[i];
+            let m = s.motion.as_deref_mut().unwrap();
+            if m.follow(path, run, obj, &table) {
+                n += 1;
+                s.anim = m.anim;
+                s.anim_hold = false;
+            }
+        }
+        n
+    }
+
+    /// Stop heroes `who` where they stand.
+    pub fn order_stop(&mut self, who: &[usize]) {
+        for &i in who {
+            let s = &mut self.sprites[i];
+            let obj = &s.rhs.objects[s.object];
+            let table = AnimTable::new(obj);
+            if let Some(m) = s.motion.as_deref_mut()
+                && m.is_moving()
+            {
+                m.stop(obj, &table);
+                sync_motion(s);
+            }
+        }
+    }
+
+    /// Advance ordered movement by one 40 ms tick (`tick` = the clock after this step).
+    pub fn step(&mut self, tick: u64) {
+        for s in &mut self.sprites {
+            let Some(m) = s.motion.as_deref_mut() else { continue };
+            if !m.is_moving() {
+                m.ticks = tick;
+                continue;
+            }
+            let obj = &s.rhs.objects[s.object];
+            let table = AnimTable::new(obj);
+            m.ticks = tick.saturating_sub(1);
+            m.step(obj, &table);
+            sync_motion(s);
+        }
+    }
+}
+
+/// Copy a hero's motion state into the plain sprite fields (position, group, idle clock).
+fn sync_motion(s: &mut Sprite) {
+    let Some(m) = s.motion.as_deref() else { return };
+    let a = s.rhs.objects[s.object].anchor;
+    s.pos = m.feet();
+    s.origin = (s.pos.0 - a.0 as i32, s.pos.1 - a.1 as i32);
+    s.sort_y = s.pos.1;
+    s.group = m.group;
+    s.anim = m.anim;
+    if !m.is_moving() {
+        s.anim_start = m.anim_start;
+    }
+}
+
+impl Scene {
+
+    /// Bank frames to draw at `tick`, back to front (walkers are re-sorted by their current feet).
+    pub fn placements(&self, tick: u64) -> impl Iterator<Item = (&Sprite, Placement)> {
+        let mut v: Vec<(i32, &Sprite, Placement)> =
+            self.sprites.iter().filter(|s| !s.hidden).filter_map(|s| s.placement_at(tick).map(|p| (s.sort_y_at(tick), s, p))).collect();
+        v.sort_by_key(|e| e.0);
+        v.into_iter().map(|(_, s, p)| (s, p))
+    }
+
+    /// Map point to centre the view on by default: the first hero start, else the map centre.
+    pub fn default_focus(&self) -> (i32, i32) {
+        self.mission
+            .heroes
+            .first()
+            .map(|h| (h.x as i32, h.y as i32))
+            .unwrap_or((self.backdrop.width as i32 / 2, self.backdrop.height as i32 / 2))
+    }
+}
+
+/// Index of the `dir`-th group (facing, 0 = up, clockwise) showing animation `anim`.
+fn group_index(obj: &RhsObject, anim: u16, dir: usize) -> Option<usize> {
+    let idx: Vec<usize> = (0..obj.groups.len()).filter(|&i| obj.groups[i].anim_id == anim).collect();
+    (!idx.is_empty()).then(|| idx[dir % idx.len()])
+}
+
+/// Patrol walk for an actor standing (action 0/3) at the start of a mission path (BORG/OILE `path`).
+/// **[inf]** The original AI drives patrols; walking the RAIL back and forth is the viewer's stand-in.
+fn patrol(m: &Mission, a: &Actor, s: &Sprite, salt: u64) -> Option<Rc<Walk>> {
+    if !matches!(a.kind, ActorKind::Soldier | ActorKind::Civilian) || !matches!(a.action, 0 | 3) {
+        return None;
+    }
+    let path = m.paths.get(a.path? as usize)?;
+    let pts: Vec<(i32, i32)> = path.iter().map(|w| (w.x as i32, w.y as i32)).collect();
+    let route = Route::new(&pts)?;
+    let table = AnimTable::new(s.object());
+    let walk = &s.object().groups[table.group(s.object(), anim::ids::WALK, 0)?];
+    let stride = Stride::new(walk);
+    if stride.cycle_distance() <= 0.0 || route.length() < 1.0 {
+        return None;
+    }
+    // Start where the actor stands: the path distance closest to its position.
+    let start = (0..route.length() as u32)
+        .min_by_key(|&d| {
+            let (p, _) = route.at(d as f32);
+            (p.0 - a.x as i32).pow(2) + (p.1 - a.y as i32).pow(2)
+        })
+        .unwrap_or(0) as f32;
+    let per_tick = stride.cycle_distance() / stride.cycle_ticks() as f32;
+    let offset = (start / per_tick) as u64 + (salt % 7);
+    Some(Rc::new(Walk { route, stride, table, offset }))
+}
+
+/// What to place for a character.
+struct CharReq<'a> {
+    kind: SpriteKind,
+    stem: &'a str,
+    label: String,
+    pos: (i32, i32),
+    dir: u8,
+    /// Initial action from the mission = animation id (Game.exe plays `table[action] + facing`).
+    action: u32,
+}
+
+/// Animation a character starts in: its mission action if the sprite has it, else standing (3),
+/// else idle (0), else (e.g. "Longchamp Dead") its lowest animation id.
+pub fn initial_anim(obj: &RhsObject, action: u32) -> Option<u16> {
+    let t = AnimTable::new(obj);
+    [action, anim::ids::STAND as u32, anim::ids::IDLE_REST as u32]
+        .into_iter()
+        .filter_map(|a| u16::try_from(a).ok())
+        .find(|&a| t.has(a))
+        .or_else(|| obj.groups.iter().map(|g| g.anim_id).min())
+}
+
+/// Character sprite (object 0 of `Characters/<stem>.rhs`), feet at `pos`.
+fn character_sprite(loader: &mut RhsLoader, warnings: &mut Vec<String>, req: CharReq) -> Option<Sprite> {
+    let CharReq { kind, stem, label, pos, dir, action } = req;
+    let Some(rhs) = loader.character_rhs(stem) else {
+        warnings.push(format!("missing character {stem}.rhs"));
+        return None;
+    };
+    let obj = rhs.objects.first()?;
+    let anim = initial_anim(obj, action)?;
+    let Some(gi) = AnimTable::new(obj).group(obj, anim, dir).or_else(|| group_index(obj, anim, dir as usize)) else {
+        warnings.push(format!("{stem}.rhs has no groups"));
+        return None;
+    };
+    Some(Sprite {
+        anim,
+        walk: None,
+                hidden: false,
+                anim_start: 0,
+                anim_hold: false,
+                motion: None,
+        kind,
+        label,
+        origin: (pos.0 - obj.anchor.0 as i32, pos.1 - obj.anchor.1 as i32),
+        sort_y: pos.1,
+        rhs: rhs.clone(),
+        object: 0,
+        group: gi,
+        pos,
+    })
+}
+
+struct RhsLoader<'a> {
+    gd: &'a GameData,
+    mode: u32,
+    cache: HashMap<String, Option<Rc<Rhs>>>,
+}
+
+impl RhsLoader<'_> {
+    fn load(&mut self, key: String, path: Option<PathBuf>) -> Option<Rc<Rhs>> {
+        self.cache
+            .entry(key)
+            .or_insert_with(|| {
+                let p = path?;
+                match std::fs::read(&p).map_err(anyhow::Error::from).and_then(|d| Rhs::parse(&d)) {
+                    Ok(r) => Some(Rc::new(r)),
+                    Err(e) => {
+                        eprintln!("warning: {}: {e:#}", p.display());
+                        None
+                    }
+                }
+            })
+            .clone()
+    }
+    fn map_rhs(&mut self, stem: &str) -> Option<Rc<Rhs>> {
+        let p = self.gd.animation_path(stem, self.mode);
+        self.load(format!("anim:{}", stem.to_ascii_lowercase()), p)
+    }
+    fn character_rhs(&mut self, stem: &str) -> Option<Rc<Rhs>> {
+        let p = self.gd.character_path(stem);
+        self.load(format!("char:{}", stem.to_ascii_lowercase()), p)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::gamedata::test_game_data;
+
+    #[test]
+    fn loads_emb01() {
+        let Some(gd) = test_game_data() else { return };
+        let s = Scene::load(&gd, "Emb01_FoA_EC").unwrap();
+        assert!(s.warnings.is_empty(), "{:?}", s.warnings);
+        assert_eq!(s.sprites.iter().filter(|s| s.kind == SpriteKind::Hero).count(), 5);
+        let robin = s.sprites.iter().find(|s| s.kind == SpriteKind::Hero && s.pos == (1007, 862)).unwrap();
+        assert_eq!(robin.origin, (857, 712));
+        assert!(s.sprites.windows(2).all(|w| w[0].sort_y <= w[1].sort_y));
+        // animation advances
+        let a: Vec<_> = (0..60).filter_map(|t| robin.placement_at(t)).map(|p| p.bank_frame).collect();
+        assert!(a.iter().any(|&f| f != a[0]));
+        // Mission action = animation id: the first start point is in action 3 (standing).
+        assert_eq!(robin.anim, 3);
+    }
+
+    #[test]
+    fn fixed_heroes_and_patrols() {
+        let Some(gd) = test_game_data() else { return };
+        // H03: SCOT #2 has last = 4 -> Robin; the others get the default team without him.
+        let s = Scene::load(&gd, "H03_Der_MK").unwrap();
+        let heroes: Vec<&str> =
+            s.sprites.iter().filter(|s| s.kind == SpriteKind::Hero).map(|s| s.label.split(" (").next().unwrap()).collect();
+        assert_eq!(heroes.len(), 4);
+        let robin = s.sprites.iter().find(|x| x.kind == SpriteKind::Hero && x.pos == {
+            let h = &s.mission.heroes[2];
+            (h.x as i32, h.y as i32)
+        });
+        assert!(robin.unwrap().label.starts_with("RobinHood"));
+        assert_eq!(heroes.iter().filter(|h| **h == "RobinHood").count(), 1);
+        // H09: last = 2 -> Lady Marian
+        let s = Scene::load(&gd, "H09_Not_VL").unwrap();
+        assert!(s.sprites.iter().any(|x| x.kind == SpriteKind::Hero && x.label.starts_with("LadyMarian")));
+
+        // Patrols walk their path in animation 6 at 4 px/tick (100 px/s) and turn with it.
+        let walkers: Vec<&Sprite> = s.sprites.iter().filter(|x| x.walk.is_some()).collect();
+        assert!(walkers.len() >= 20, "{}", walkers.len());
+        for w in walkers {
+            assert_eq!(w.anim, anim::ids::WALK);
+            let a = w.walk_state(0).unwrap();
+            let b = w.walk_state(25).unwrap();
+            let moved = (((a.pos.0 - b.pos.0).pow(2) + (a.pos.1 - b.pos.1).pow(2)) as f32).sqrt();
+            assert!(moved <= 101.0, "{} moved {moved}", w.label);
+            let dirs: std::collections::HashSet<u8> = (0..2000).step_by(10).map(|t| w.walk_state(t).unwrap().dir).collect();
+            assert!(dirs.len() >= 2, "{} never turns", w.label);
+            assert!(w.placement_at(7).is_some());
+            assert_eq!(w.object().groups[w.walk_state(13).unwrap().group].anim_id, anim::ids::WALK);
+        }
+        // Draw order stays sorted by the current feet.
+        let ys: Vec<i32> = s.placements(300).map(|(sp, _)| sp.sort_y_at(300)).collect();
+        assert!(ys.windows(2).all(|w| w[0] <= w[1]));
+    }
+
+    /// Simulate until every hero stops (or `max` ticks); returns the ticks used.
+    fn run_until_idle(s: &mut Scene, start: u64, max: u64) -> u64 {
+        let mut t = start;
+        while t < start + max && s.sprites.iter().any(|x| x.motion.as_ref().is_some_and(|m| m.is_moving())) {
+            t += 1;
+            s.step(t);
+        }
+        t - start
+    }
+
+    #[test]
+    fn heroes_walk_and_run_to_orders() {
+        let Some(gd) = test_game_data() else { return };
+        let mut s = Scene::load(&gd, "Emb01_FoA_EC").unwrap();
+        let heroes = s.heroes();
+        assert_eq!(heroes.len(), 5);
+        let h = heroes[0];
+        assert!(s.sprites[h].motion.as_ref().unwrap().area.is_some(), "hero start resolved to a walk area");
+        let start = s.sprites[h].pos;
+        let target = (start.0 as f32 + 150.0, start.1 as f32 + 40.0);
+        assert_eq!(s.order_move(&[h], target, false), 1);
+        let path = s.sprites[h].motion.as_ref().unwrap().path.clone();
+        let len = crate::nav::path_length(&path);
+        let goal = path.last().unwrap().pos;
+        // Walking: anim 6 while moving; the placement follows the motion.
+        s.step(1);
+        assert_eq!(s.sprites[h].anim, anim::ids::WALK);
+        assert_eq!(s.sprites[h].object().groups[s.sprites[h].walk_state(1).unwrap().group].anim_id, anim::ids::WALK);
+        let ticks = run_until_idle(&mut s, 1, 2000) + 1;
+        let m = s.sprites[h].motion.as_ref().unwrap();
+        assert!(!m.is_moving());
+        assert_eq!(m.pos, goal);
+        assert_ne!(s.sprites[h].anim, anim::ids::WALK, "idle after arrival");
+        // 4 px per tick on average (walk cycle 88 px / 22 ticks), a little less while turning.
+        let speed = len / ticks as f32;
+        assert!((3.0..=4.2).contains(&speed), "walk speed {speed}");
+        // Running back: anim 10, about 7 px per tick.
+        let back = (start.0 as f32, start.1 as f32);
+        assert_eq!(s.order_move(&[h], back, true), 1);
+        let len = crate::nav::path_length(&s.sprites[h].motion.as_ref().unwrap().path);
+        s.step(ticks + 1);
+        assert_eq!(s.sprites[h].anim, anim::ids::RUN);
+        let t2 = run_until_idle(&mut s, ticks + 1, 2000) + 1;
+        let speed = len / t2 as f32;
+        assert!((5.5..=7.3).contains(&speed), "run speed {speed}");
+        // A group order spreads the heroes around the target.
+        let n = s.order_move(&heroes, target, false);
+        assert!(n >= 4, "{n} heroes got a path");
+        run_until_idle(&mut s, 5000, 3000);
+        let feet: Vec<(i32, i32)> = heroes.iter().map(|&i| s.sprites[i].pos).collect();
+        for (i, a) in feet.iter().enumerate() {
+            for b in &feet[i + 1..] {
+                assert!(a != b, "two heroes on the same spot {a:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn heroes_change_layer_through_doors_and_stairs() {
+        let Some(gd) = test_game_data() else { return };
+        let mut s = Scene::load(&gd, "H01_Lin_VL").unwrap();
+        let h = s.heroes()[0];
+        let nav = s.nav.as_ref().unwrap();
+        let m = s.sprites[h].motion.as_ref().unwrap();
+        let (fa, from) = (m.area.unwrap(), m.pos);
+        // Nearest reachable point on another layer (area centre-ish free point).
+        let mut best: Option<(f32, (f32, f32), u16)> = None;
+        for (ai, a) in nav.areas.iter().enumerate() {
+            if a.layer == m.layer {
+                continue;
+            }
+            let c = ((a.bbox.0 + a.bbox.2) / 2.0, (a.bbox.1 + a.bbox.3) / 2.0);
+            let Some(p) = a.nearest_free(c, nav.half, 40) else { continue };
+            let d = (p.0 - from.0).hypot(p.1 - from.1);
+            if best.is_some_and(|b| d >= b.0) || nav.locate(p, None) != Some(ai) {
+                continue;
+            }
+            if nav.find_path(fa, from, ai, p).is_some() {
+                best = Some((d, p, a.layer));
+            }
+        }
+        let (_, target, layer) = best.expect("some other layer reachable");
+        eprintln!("H01 hero {} at {:?} layer {} -> {target:?} layer {layer}", s.sprites[h].label, from, m.layer);
+        assert_eq!(s.order_move(&[h], target, false), 1);
+        run_until_idle(&mut s, 0, 5000);
+        let m = s.sprites[h].motion.as_ref().unwrap();
+        assert!(!m.is_moving());
+        assert_eq!(m.layer, layer);
+        assert!((m.pos.0 - target.0).hypot(m.pos.1 - target.1) < 2.0, "{:?}", m.pos);
+    }
+}

@@ -1,0 +1,4079 @@
+{
+ "arg_kinds": {
+  "int": "plain integer",
+  "bool": "0/1 flag",
+  "float": "IEEE float (raw 4 bytes)",
+  "actor": "any actor handle (character/animation/cart/object; type at actor+4)",
+  "pc": "player-character actor",
+  "npc": "NPC actor",
+  "human": "human character (PC or NPC)",
+  "soldier": "soldier NPC",
+  "object": "object actor",
+  "scroll": "scroll object (subtype 0xc)",
+  "target": "target actor",
+  "anim": "background animation/FX actor (type&3 == 1)",
+  "gate": "gate/door handle (#4)",
+  "patch": "patch handle (#5)",
+  "location": "location handle (#6)",
+  "zone": "sector/script-zone location (location with +0xbc == 2)",
+  "sound": "sound source (#7)",
+  "building": "building handle (#8)",
+  "path": "patrol path handle (#9)",
+  "text": "text/objective/dialog id",
+  "msg": "script message id (ProcessMessage arg 1)",
+  "anim_id": "character animation id",
+  "action": "PC action id",
+  "dir": "direction 0..15 (-1 keep)",
+  "posture": "posture code",
+  "style": "movement style (0 walk, 1 run, ...)",
+  "repulsor": "repulsive-point handle (#224)",
+  "any": "value of unknown kind"
+ },
+ "natives": [
+  {
+   "index": 0,
+   "name": "InitScriptGlobal",
+   "name_source": "inferred",
+   "args": [
+    "int",
+    "int"
+   ],
+   "returns": "void",
+   "thunk_return": "void",
+   "purpose_confidence": "observed",
+   "description": "Grow the engine script-global vector (engine+0x4c5c) to hold id and store value",
+   "used_by_scripts": 107,
+   "thunk": "0x404a80",
+   "impl": "0x577090"
+  },
+  {
+   "index": 1,
+   "name": "SetScriptGlobal",
+   "name_source": "inferred",
+   "args": [
+    "int",
+    "int"
+   ],
+   "returns": "void",
+   "thunk_return": "void",
+   "purpose_confidence": "observed",
+   "description": "Store value in script global [id]",
+   "used_by_scripts": 192,
+   "thunk": "0x404ab0",
+   "impl": "0x5770b0"
+  },
+  {
+   "index": 2,
+   "name": "GetScriptGlobal",
+   "name_source": "inferred",
+   "args": [
+    "int"
+   ],
+   "returns": "int",
+   "thunk_return": "int",
+   "purpose_confidence": "observed",
+   "description": "Read script global [id]",
+   "used_by_scripts": 201,
+   "thunk": "0x404ae0",
+   "impl": "0x577100"
+  },
+  {
+   "index": 3,
+   "name": "GetActor",
+   "name_source": "inferred",
+   "args": [
+    "int"
+   ],
+   "returns": "actor",
+   "thunk_return": "int",
+   "purpose_confidence": "observed",
+   "description": "Actor handle by level index (0x6c0f34 list, then engine+0x497c)",
+   "used_by_scripts": 9091,
+   "thunk": "0x404b00",
+   "impl": "0x571590"
+  },
+  {
+   "index": 4,
+   "name": "GetGate",
+   "name_source": "inferred",
+   "args": [
+    "int"
+   ],
+   "returns": "gate",
+   "thunk_return": "int",
+   "purpose_confidence": "observed",
+   "description": "Gate/door handle by level index",
+   "used_by_scripts": 460,
+   "thunk": "0x404b20",
+   "impl": "0x5716a0"
+  },
+  {
+   "index": 5,
+   "name": "GetPatch",
+   "name_source": "inferred",
+   "args": [
+    "int"
+   ],
+   "returns": "patch",
+   "thunk_return": "int",
+   "purpose_confidence": "observed",
+   "description": "Patch handle by level index",
+   "used_by_scripts": 896,
+   "thunk": "0x404b40",
+   "impl": "0x571700"
+  },
+  {
+   "index": 6,
+   "name": "GetLocation",
+   "name_source": "inferred",
+   "args": [
+    "int"
+   ],
+   "returns": "location",
+   "thunk_return": "int",
+   "purpose_confidence": "observed",
+   "description": "Location (point/zone) handle by level index",
+   "used_by_scripts": 2470,
+   "thunk": "0x404b60",
+   "impl": "0x5714f0"
+  },
+  {
+   "index": 7,
+   "name": "GetSoundSource",
+   "name_source": "inferred",
+   "args": [
+    "int"
+   ],
+   "returns": "sound",
+   "thunk_return": "int",
+   "purpose_confidence": "observed",
+   "description": "Sound-source handle by level index",
+   "used_by_scripts": 4,
+   "thunk": "0x404b80",
+   "impl": "0x5755f0"
+  },
+  {
+   "index": 8,
+   "name": "GetBuilding",
+   "name_source": "inferred",
+   "args": [
+    "int"
+   ],
+   "returns": "building",
+   "thunk_return": "int",
+   "purpose_confidence": "inferred",
+   "description": "Building handle by index (level+0x40c4)",
+   "used_by_scripts": 81,
+   "thunk": "0x404ba0",
+   "impl": "0x571760"
+  },
+  {
+   "index": 9,
+   "name": "GetPath",
+   "name_source": "inferred",
+   "args": [
+    "int"
+   ],
+   "returns": "path",
+   "thunk_return": "int",
+   "purpose_confidence": "inferred",
+   "description": "Patrol path handle by index (0x6c0b9c+8)",
+   "used_by_scripts": 689,
+   "thunk": "0x404bc0",
+   "impl": "0x571780"
+  },
+  {
+   "index": 10,
+   "name": "GetActorIndex",
+   "name_source": "inferred",
+   "args": [
+    "actor"
+   ],
+   "returns": "int",
+   "thunk_return": "int",
+   "purpose_confidence": "observed",
+   "description": "Reverse lookup: level index of actor, -1 if none",
+   "used_by_scripts": 342,
+   "thunk": "0x404be0",
+   "impl": "0x579bd0"
+  },
+  {
+   "index": 11,
+   "name": "GetGateIndex",
+   "name_source": "inferred",
+   "args": [
+    "gate"
+   ],
+   "returns": "int",
+   "thunk_return": "int",
+   "purpose_confidence": "observed",
+   "description": "Reverse lookup of a gate, -1 if none",
+   "used_by_scripts": 0,
+   "thunk": "0x404c00",
+   "impl": "0x579c90"
+  },
+  {
+   "index": 12,
+   "name": "GetPatchIndex",
+   "name_source": "inferred",
+   "args": [
+    "patch"
+   ],
+   "returns": "int",
+   "thunk_return": "int",
+   "purpose_confidence": "observed",
+   "description": "Reverse lookup of a patch, -1 if none",
+   "used_by_scripts": 5,
+   "thunk": "0x404c20",
+   "impl": "0x579d00"
+  },
+  {
+   "index": 13,
+   "name": "GetLocationIndex",
+   "name_source": "inferred",
+   "args": [
+    "location"
+   ],
+   "returns": "int",
+   "thunk_return": "int",
+   "purpose_confidence": "observed",
+   "description": "Reverse lookup of a location (level+0x40e4), -1 if none",
+   "used_by_scripts": 25,
+   "thunk": "0x404c40",
+   "impl": "0x579d70"
+  },
+  {
+   "index": 14,
+   "name": "GetSoundSourceIndex",
+   "name_source": "error-string",
+   "args": [
+    "sound"
+   ],
+   "returns": "int",
+   "thunk_return": "int",
+   "purpose_confidence": "observed",
+   "description": "Reverse lookup of a sound source, -1 if none",
+   "used_by_scripts": 0,
+   "thunk": "0x404c60",
+   "impl": "0x579de0"
+  },
+  {
+   "index": 15,
+   "name": "GetBuildingIndex",
+   "name_source": "inferred",
+   "args": [
+    "building"
+   ],
+   "returns": "int",
+   "thunk_return": "int",
+   "purpose_confidence": "observed",
+   "description": "Reverse lookup of a building, -1 if none",
+   "used_by_scripts": 0,
+   "thunk": "0x404c80",
+   "impl": "0x579e80"
+  },
+  {
+   "index": 16,
+   "name": "GetPathIndex",
+   "name_source": "inferred",
+   "args": [
+    "path"
+   ],
+   "returns": "int",
+   "thunk_return": "int",
+   "purpose_confidence": "observed",
+   "description": "Reverse lookup of a path, -1 if none",
+   "used_by_scripts": 3,
+   "thunk": "0x404ca0",
+   "impl": "0x579ef0"
+  },
+  {
+   "index": 17,
+   "name": "ShowDialogBox",
+   "name_source": "inferred",
+   "args": [
+    "int"
+   ],
+   "returns": "void",
+   "thunk_return": "void",
+   "purpose_confidence": "unknown",
+   "description": "Opens a UI dialog via FUN_0052b070; exact meaning unknown",
+   "used_by_scripts": 1,
+   "thunk": "0x404cc0",
+   "impl": "0x5714a0"
+  },
+  {
+   "index": 18,
+   "name": "CameraScrollTo",
+   "name_source": "inferred",
+   "args": [
+    "location"
+   ],
+   "returns": "bool",
+   "thunk_return": "bool",
+   "purpose_confidence": "observed",
+   "description": "Scroll camera to location (speed 2.0); error on NULL",
+   "used_by_scripts": 2,
+   "thunk": "0x404cf0",
+   "impl": "0x571270"
+  },
+  {
+   "index": 19,
+   "name": "CameraMoveTo",
+   "name_source": "inferred",
+   "args": [
+    "location",
+    "float"
+   ],
+   "returns": "bool",
+   "thunk_return": "bool",
+   "purpose_confidence": "observed",
+   "description": "Move camera to location at given speed",
+   "used_by_scripts": 1,
+   "thunk": "0x404d20",
+   "impl": "0x571330"
+  },
+  {
+   "index": 20,
+   "name": "CameraJumpTo",
+   "name_source": "inferred",
+   "args": [
+    "location"
+   ],
+   "returns": "bool",
+   "thunk_return": "bool",
+   "purpose_confidence": "observed",
+   "description": "Jump camera to location (\"Trying to move the camera to NULL\")",
+   "used_by_scripts": 18,
+   "thunk": "0x404d50",
+   "impl": "0x5713f0"
+  },
+  {
+   "index": 21,
+   "name": "SetZoom",
+   "name_source": "inferred",
+   "args": [
+    "float"
+   ],
+   "returns": "bool",
+   "thunk_return": "bool",
+   "purpose_confidence": "observed",
+   "description": "Set map zoom (0.5 / 1.0 / 2.0)",
+   "used_by_scripts": 8,
+   "thunk": "0x404d80",
+   "impl": "0x571200"
+  },
+  {
+   "index": 22,
+   "name": "SetScreenFade",
+   "name_source": "inferred",
+   "args": [
+    "bool"
+   ],
+   "returns": "bool",
+   "thunk_return": "bool",
+   "purpose_confidence": "unknown",
+   "description": "Toggles a display effect FUN_0054b150(p,0) (same as sequence order 9); fade guess",
+   "used_by_scripts": 0,
+   "thunk": "0x404db0",
+   "impl": "0x5714b0"
+  },
+  {
+   "index": 23,
+   "name": "PostUIEvent24",
+   "name_source": "inferred",
+   "args": [],
+   "returns": "void",
+   "thunk_return": "void",
+   "purpose_confidence": "unknown",
+   "description": "Posts UI event 0x24; purpose unknown",
+   "used_by_scripts": 0,
+   "thunk": "0x404de0",
+   "impl": "0x576170"
+  },
+  {
+   "index": 24,
+   "name": "SetMinimapDisplay",
+   "name_source": "inferred",
+   "args": [
+    "actor",
+    "int"
+   ],
+   "returns": "void",
+   "thunk_return": "void",
+   "purpose_confidence": "observed",
+   "description": "Minimap dot code for actor (0,1,100-102,111,200-202,222,300-302,333,500,666)",
+   "used_by_scripts": 16,
+   "thunk": "0x404df0",
+   "impl": "0x5788a0"
+  },
+  {
+   "index": 25,
+   "name": "ForceEmergencyBox",
+   "name_source": "inferred",
+   "args": [
+    "zone",
+    "int"
+   ],
+   "returns": "void",
+   "thunk_return": "void",
+   "purpose_confidence": "inferred",
+   "description": "Force emergency box on a zone; int converted to float",
+   "used_by_scripts": 0,
+   "thunk": "0x404e20",
+   "impl": "0x578c70"
+  },
+  {
+   "index": 26,
+   "name": "AddObjective",
+   "name_source": "inferred",
+   "args": [
+    "text",
+    "bool"
+   ],
+   "returns": "void",
+   "thunk_return": "void",
+   "purpose_confidence": "inferred",
+   "description": "Add mission objective (text id, primary flag) to engine+0x42f4",
+   "used_by_scripts": 167,
+   "thunk": "0x404e50",
+   "impl": "0x5785b0"
+  },
+  {
+   "index": 27,
+   "name": "CompleteObjective",
+   "name_source": "inferred",
+   "args": [
+    "text"
+   ],
+   "returns": "void",
+   "thunk_return": "void",
+   "purpose_confidence": "inferred",
+   "description": "Mark objective done (FUN_005a2df0)",
+   "used_by_scripts": 125,
+   "thunk": "0x404e80",
+   "impl": "0x5785d0"
+  },
+  {
+   "index": 28,
+   "name": "SetMissionEndState",
+   "name_source": "inferred",
+   "args": [
+    "int"
+   ],
+   "returns": "void",
+   "thunk_return": "void",
+   "purpose_confidence": "inferred",
+   "description": "Mission result 0 running / 1 / 2 (0x6c0fa8+0x4a58); used by CheckVictoryCondition",
+   "used_by_scripts": 55,
+   "thunk": "0x404eb0",
+   "impl": "0x570a30"
+  },
+  {
+   "index": 29,
+   "name": "SetMissionEndFlag",
+   "name_source": "inferred",
+   "args": [],
+   "returns": "void",
+   "thunk_return": "void",
+   "purpose_confidence": "unknown",
+   "description": "Sets 0x6c0fa8+0x4a56 = 1; purpose unknown",
+   "used_by_scripts": 5,
+   "thunk": "0x404ee0",
+   "impl": "0x578c60"
+  },
+  {
+   "index": 30,
+   "name": "BeginSequence",
+   "name_source": "inferred",
+   "args": [],
+   "returns": "bool",
+   "thunk_return": "bool",
+   "purpose_confidence": "observed",
+   "description": "Open a recorded sequence (error text says \"Script error in Start\")",
+   "used_by_scripts": 1615,
+   "thunk": "0x404ef0",
+   "impl": "0x570f00"
+  },
+  {
+   "index": 31,
+   "name": "EndSequence",
+   "name_source": "inferred",
+   "args": [],
+   "returns": "bool",
+   "thunk_return": "bool",
+   "purpose_confidence": "observed",
+   "description": "Close and launch the current sequence (error text \"Script Error in Thanx\")",
+   "used_by_scripts": 1615,
+   "thunk": "0x404f00",
+   "impl": "0x571020"
+  },
+  {
+   "index": 32,
+   "name": "IncrementSequenceLevel",
+   "name_source": "inferred",
+   "args": [],
+   "returns": "int",
+   "thunk_return": "int",
+   "purpose_confidence": "observed",
+   "description": "Increment sequence nesting level, returns it",
+   "used_by_scripts": 3914,
+   "thunk": "0x404f10",
+   "impl": "0x571100"
+  },
+  {
+   "index": 33,
+   "name": "RecordScrollCameraTo",
+   "name_source": "error-string",
+   "args": [
+    "location"
+   ],
+   "returns": "bool",
+   "thunk_return": "bool",
+   "purpose_confidence": "observed",
+   "description": "Sequence: scroll camera to location",
+   "used_by_scripts": 176,
+   "thunk": "0x404f20",
+   "impl": "0x572ab0"
+  },
+  {
+   "index": 34,
+   "name": "RecordJumpCameraTo",
+   "name_source": "error-string",
+   "args": [
+    "location"
+   ],
+   "returns": "bool",
+   "thunk_return": "bool",
+   "purpose_confidence": "observed",
+   "description": "Sequence: jump camera to location",
+   "used_by_scripts": 114,
+   "thunk": "0x404f50",
+   "impl": "0x572ba0"
+  },
+  {
+   "index": 35,
+   "name": "RecordSetZoom",
+   "name_source": "error-string",
+   "args": [
+    "float"
+   ],
+   "returns": "bool",
+   "thunk_return": "bool",
+   "purpose_confidence": "observed",
+   "description": "Sequence: set zoom",
+   "used_by_scripts": 85,
+   "thunk": "0x404f80",
+   "impl": "0x572d50"
+  },
+  {
+   "index": 36,
+   "name": "RecordDisplayMap",
+   "name_source": "error-string",
+   "args": [
+    "int"
+   ],
+   "returns": "bool",
+   "thunk_return": "bool",
+   "purpose_confidence": "observed",
+   "description": "Sequence: show/hide map",
+   "used_by_scripts": 0,
+   "thunk": "0x404fb0",
+   "impl": "0x572e40"
+  },
+  {
+   "index": 37,
+   "name": "RecordActionAvailable",
+   "name_source": "error-string",
+   "args": [
+    "pc",
+    "action",
+    "bool"
+   ],
+   "returns": "bool",
+   "thunk_return": "bool",
+   "purpose_confidence": "observed",
+   "description": "Sequence: enable/disable a PC action",
+   "used_by_scripts": 0,
+   "thunk": "0x404fe0",
+   "impl": "0x577d30"
+  },
+  {
+   "index": 38,
+   "name": "RecordCharacterAvailable",
+   "name_source": "error-string",
+   "args": [
+    "pc",
+    "bool"
+   ],
+   "returns": "bool",
+   "thunk_return": "bool",
+   "purpose_confidence": "observed",
+   "description": "Sequence: enable/disable a PC",
+   "used_by_scripts": 5,
+   "thunk": "0x405020",
+   "impl": "0x577e70"
+  },
+  {
+   "index": 39,
+   "name": "RecordLockCameraOn",
+   "name_source": "error-string",
+   "args": [
+    "actor"
+   ],
+   "returns": "bool",
+   "thunk_return": "bool",
+   "purpose_confidence": "observed",
+   "description": "Sequence: lock camera on actor",
+   "used_by_scripts": 7,
+   "thunk": "0x405050",
+   "impl": "0x577f30"
+  },
+  {
+   "index": 40,
+   "name": "RecordClearCameraLock",
+   "name_source": "error-string",
+   "args": [],
+   "returns": "bool",
+   "thunk_return": "bool",
+   "purpose_confidence": "observed",
+   "description": "Sequence: clear camera lock",
+   "used_by_scripts": 7,
+   "thunk": "0x405080",
+   "impl": "0x577fe0"
+  },
+  {
+   "index": 41,
+   "name": "RecordPlayDialog",
+   "name_source": "error-string",
+   "args": [
+    "text"
+   ],
+   "returns": "bool",
+   "thunk_return": "bool",
+   "purpose_confidence": "observed",
+   "description": "Sequence: play dialog id",
+   "used_by_scripts": 24,
+   "thunk": "0x405090",
+   "impl": "0x572a20"
+  },
+  {
+   "index": 42,
+   "name": "RecordMoveCameraTo",
+   "name_source": "error-string",
+   "args": [
+    "location",
+    "int"
+   ],
+   "returns": "bool",
+   "thunk_return": "bool",
+   "purpose_confidence": "observed",
+   "description": "Sequence: move camera to location at speed",
+   "used_by_scripts": 20,
+   "thunk": "0x4050c0",
+   "impl": "0x572c70"
+  },
+  {
+   "index": 43,
+   "name": "RecordSendMessage",
+   "name_source": "error-string",
+   "args": [
+    "actor",
+    "msg"
+   ],
+   "returns": "void",
+   "thunk_return": "void",
+   "purpose_confidence": "observed",
+   "description": "Sequence: send message (actor NULL = StartUp)",
+   "used_by_scripts": 949,
+   "thunk": "0x4050f0",
+   "impl": "0x578cb0"
+  },
+  {
+   "index": 44,
+   "name": "RecordSendMessageWithArguments",
+   "name_source": "error-string",
+   "args": [
+    "actor",
+    "msg",
+    "int",
+    "int"
+   ],
+   "returns": "void",
+   "thunk_return": "void",
+   "purpose_confidence": "observed",
+   "description": "Sequence: send message with two args",
+   "used_by_scripts": 507,
+   "thunk": "0x405120",
+   "impl": "0x578e50"
+  },
+  {
+   "index": 45,
+   "name": "RecordMove",
+   "name_source": "error-string",
+   "args": [
+    "actor",
+    "location",
+    "style"
+   ],
+   "returns": "bool",
+   "thunk_return": "bool",
+   "purpose_confidence": "observed",
+   "description": "Sequence: move actor to location (0 walk, 1 run, 2 ?)",
+   "used_by_scripts": 359,
+   "thunk": "0x405150",
+   "impl": "0x5740b0"
+  },
+  {
+   "index": 46,
+   "name": "RecordEnterGame",
+   "name_source": "error-string",
+   "args": [
+    "actor",
+    "location",
+    "dir",
+    "style"
+   ],
+   "returns": "bool",
+   "thunk_return": "bool",
+   "purpose_confidence": "observed",
+   "description": "Sequence: actor enters map at location",
+   "used_by_scripts": 19,
+   "thunk": "0x405180",
+   "impl": "0x577650"
+  },
+  {
+   "index": 47,
+   "name": "RecordMoveAndFace",
+   "name_source": "inferred",
+   "args": [
+    "actor",
+    "location",
+    "dir",
+    "style"
+   ],
+   "returns": "bool",
+   "thunk_return": "bool",
+   "purpose_confidence": "inferred",
+   "description": "Sequence: move to location then face direction (no name string)",
+   "used_by_scripts": 15,
+   "thunk": "0x4051c0",
+   "impl": "0x5779a0"
+  },
+  {
+   "index": 48,
+   "name": "RecordTurnTo",
+   "name_source": "error-string",
+   "args": [
+    "actor",
+    "location"
+   ],
+   "returns": "bool",
+   "thunk_return": "bool",
+   "purpose_confidence": "observed",
+   "description": "Sequence: turn actor towards location",
+   "used_by_scripts": 527,
+   "thunk": "0x405200",
+   "impl": "0x574e70"
+  },
+  {
+   "index": 49,
+   "name": "RecordPlayAnim",
+   "name_source": "error-string",
+   "args": [
+    "actor",
+    "anim_id"
+   ],
+   "returns": "bool",
+   "thunk_return": "bool",
+   "purpose_confidence": "observed",
+   "description": "Sequence: play animation once",
+   "used_by_scripts": 248,
+   "thunk": "0x405230",
+   "impl": "0x573190"
+  },
+  {
+   "index": 50,
+   "name": "RecordPlayAnimLoop",
+   "name_source": "error-string",
+   "args": [
+    "actor",
+    "anim_id"
+   ],
+   "returns": "bool",
+   "thunk_return": "bool",
+   "purpose_confidence": "observed",
+   "description": "Sequence: loop animation",
+   "used_by_scripts": 52,
+   "thunk": "0x405260",
+   "impl": "0x573280"
+  },
+  {
+   "index": 51,
+   "name": "RecordPlayAnimFreeze",
+   "name_source": "error-string",
+   "args": [
+    "actor",
+    "anim_id"
+   ],
+   "returns": "bool",
+   "thunk_return": "bool",
+   "purpose_confidence": "observed",
+   "description": "Sequence: play animation and hold last frame",
+   "used_by_scripts": 676,
+   "thunk": "0x405290",
+   "impl": "0x573370"
+  },
+  {
+   "index": 52,
+   "name": "RecordLockAI",
+   "name_source": "error-string",
+   "args": [
+    "actor"
+   ],
+   "returns": "bool",
+   "thunk_return": "bool",
+   "purpose_confidence": "observed",
+   "description": "Sequence: lock AI of actor",
+   "used_by_scripts": 108,
+   "thunk": "0x4052c0",
+   "impl": "0x575120"
+  },
+  {
+   "index": 53,
+   "name": "RecordUnlockAI",
+   "name_source": "error-string",
+   "args": [
+    "actor"
+   ],
+   "returns": "bool",
+   "thunk_return": "bool",
+   "purpose_confidence": "observed",
+   "description": "Sequence: unlock AI of actor",
+   "used_by_scripts": 393,
+   "thunk": "0x4052f0",
+   "impl": "0x5751d0"
+  },
+  {
+   "index": 54,
+   "name": "RecordLockUser",
+   "name_source": "error-string",
+   "args": [],
+   "returns": "bool",
+   "thunk_return": "bool",
+   "purpose_confidence": "observed",
+   "description": "Sequence: lock player input",
+   "used_by_scripts": 162,
+   "thunk": "0x405320",
+   "impl": "0x5753d0"
+  },
+  {
+   "index": 55,
+   "name": "RecordUnLockUser",
+   "name_source": "error-string",
+   "args": [],
+   "returns": "bool",
+   "thunk_return": "bool",
+   "purpose_confidence": "observed",
+   "description": "Sequence: unlock player input",
+   "used_by_scripts": 161,
+   "thunk": "0x405330",
+   "impl": "0x575470"
+  },
+  {
+   "index": 56,
+   "name": "RecordTimer",
+   "name_source": "error-string",
+   "args": [
+    "int"
+   ],
+   "returns": "bool",
+   "thunk_return": "bool",
+   "purpose_confidence": "observed",
+   "description": "Sequence: wait N ticks",
+   "used_by_scripts": 1604,
+   "thunk": "0x405340",
+   "impl": "0x575350"
+  },
+  {
+   "index": 57,
+   "name": "RecordSeekActor",
+   "name_source": "error-string",
+   "args": [
+    "actor",
+    "actor",
+    "style",
+    "float"
+   ],
+   "returns": "bool",
+   "thunk_return": "bool",
+   "purpose_confidence": "observed",
+   "description": "Sequence: actor walks/runs to within distance of target",
+   "used_by_scripts": 0,
+   "thunk": "0x405370",
+   "impl": "0x573d10"
+  },
+  {
+   "index": 58,
+   "name": "Stub58",
+   "name_source": "inferred",
+   "args": [
+    "any"
+   ],
+   "returns": "bool",
+   "thunk_return": "bool",
+   "purpose_confidence": "observed",
+   "description": "Stub: returns 0",
+   "used_by_scripts": 1,
+   "thunk": "0x4053b0",
+   "impl": "0x6390a0"
+  },
+  {
+   "index": 59,
+   "name": "RecordAction",
+   "name_source": "error-string",
+   "args": [
+    "actor",
+    "action",
+    "int"
+   ],
+   "returns": "bool",
+   "thunk_return": "bool",
+   "purpose_confidence": "observed",
+   "description": "Sequence: actor performs action (arg e.g. antagonist index)",
+   "used_by_scripts": 26,
+   "thunk": "0x4053e0",
+   "impl": "0x573450"
+  },
+  {
+   "index": 60,
+   "name": "RecordReplaceAnim",
+   "name_source": "error-string",
+   "args": [
+    "actor",
+    "anim_id",
+    "anim_id"
+   ],
+   "returns": "bool",
+   "thunk_return": "bool",
+   "purpose_confidence": "observed",
+   "description": "Sequence: replace one animation by another",
+   "used_by_scripts": 0,
+   "thunk": "0x405410",
+   "impl": "0x574f80"
+  },
+  {
+   "index": 61,
+   "name": "RecordRestoreAnim",
+   "name_source": "error-string",
+   "args": [
+    "actor",
+    "anim_id"
+   ],
+   "returns": "bool",
+   "thunk_return": "bool",
+   "purpose_confidence": "observed",
+   "description": "Sequence: restore replaced animation",
+   "used_by_scripts": 0,
+   "thunk": "0x405440",
+   "impl": "0x575050"
+  },
+  {
+   "index": 62,
+   "name": "RecordSpeakPC",
+   "name_source": "error-string",
+   "args": [
+    "pc",
+    "text",
+    "int"
+   ],
+   "returns": "bool",
+   "thunk_return": "bool",
+   "purpose_confidence": "observed",
+   "description": "Sequence: PC speech",
+   "used_by_scripts": 10,
+   "thunk": "0x405470",
+   "impl": "0x5730b0"
+  },
+  {
+   "index": 63,
+   "name": "RecordTakeCorpse",
+   "name_source": "error-string",
+   "args": [
+    "pc",
+    "actor",
+    "bool"
+   ],
+   "returns": "bool",
+   "thunk_return": "bool",
+   "purpose_confidence": "observed",
+   "description": "Sequence: PC picks up body (run flag)",
+   "used_by_scripts": 0,
+   "thunk": "0x4054a0",
+   "impl": "0x574a70"
+  },
+  {
+   "index": 64,
+   "name": "RecordEnterBuilding",
+   "name_source": "inferred",
+   "args": [
+    "actor",
+    "location",
+    "style"
+   ],
+   "returns": "bool",
+   "thunk_return": "bool",
+   "purpose_confidence": "inferred",
+   "description": "Sequence: enter building via door within 300 px of location",
+   "used_by_scripts": 25,
+   "thunk": "0x4054d0",
+   "impl": "0x574860"
+  },
+  {
+   "index": 65,
+   "name": "RecordLeaveCorpse",
+   "name_source": "error-string",
+   "args": [
+    "pc"
+   ],
+   "returns": "bool",
+   "thunk_return": "bool",
+   "purpose_confidence": "observed",
+   "description": "Sequence: PC drops carried body",
+   "used_by_scripts": 0,
+   "thunk": "0x405500",
+   "impl": "0x574db0"
+  },
+  {
+   "index": 66,
+   "name": "RecordRestartAnimation",
+   "name_source": "inferred",
+   "args": [
+    "anim"
+   ],
+   "returns": "bool",
+   "thunk_return": "bool",
+   "purpose_confidence": "inferred",
+   "description": "Sequence: restart/stop background animation (FUN_005bd5b0(0); SetAnimationState error text)",
+   "used_by_scripts": 0,
+   "thunk": "0x405530",
+   "impl": "0x570dd0"
+  },
+  {
+   "index": 67,
+   "name": "RecordStartMobileElement",
+   "name_source": "error-string",
+   "args": [
+    "int"
+   ],
+   "returns": "void",
+   "thunk_return": "void",
+   "purpose_confidence": "observed",
+   "description": "Sequence: start mobile element",
+   "used_by_scripts": 0,
+   "thunk": "0x405560",
+   "impl": "0x5783b0"
+  },
+  {
+   "index": 68,
+   "name": "RecordStopMobileElement",
+   "name_source": "error-string",
+   "args": [
+    "int"
+   ],
+   "returns": "void",
+   "thunk_return": "void",
+   "purpose_confidence": "observed",
+   "description": "Sequence: stop mobile element",
+   "used_by_scripts": 0,
+   "thunk": "0x405590",
+   "impl": "0x578430"
+  },
+  {
+   "index": 69,
+   "name": "RecordSpeak",
+   "name_source": "error-string",
+   "args": [
+    "human",
+    "text"
+   ],
+   "returns": "bool",
+   "thunk_return": "bool",
+   "purpose_confidence": "observed",
+   "description": "Sequence: NPC/PC speech id (<120)",
+   "used_by_scripts": 188,
+   "thunk": "0x4055c0",
+   "impl": "0x572ef0"
+  },
+  {
+   "index": 70,
+   "name": "RecordSeekActorMessage",
+   "name_source": "error-string",
+   "args": [
+    "actor",
+    "actor",
+    "style",
+    "float",
+    "actor",
+    "msg"
+   ],
+   "returns": "bool",
+   "thunk_return": "bool",
+   "purpose_confidence": "observed",
+   "description": "Sequence: seek target then send message to msgTarget",
+   "used_by_scripts": 4,
+   "thunk": "0x4055f0",
+   "impl": "0x573da0"
+  },
+  {
+   "index": 71,
+   "name": "RecordSeekActorMessageWithArguments",
+   "name_source": "error-string",
+   "args": [
+    "actor",
+    "actor",
+    "style",
+    "float",
+    "actor",
+    "msg",
+    "int",
+    "int"
+   ],
+   "returns": "bool",
+   "thunk_return": "bool",
+   "purpose_confidence": "observed",
+   "description": "Same, message >= 1000 with two args",
+   "used_by_scripts": 0,
+   "thunk": "0x405630",
+   "impl": "0x573f00"
+  },
+  {
+   "index": 72,
+   "name": "RecordActiveMobileElement",
+   "name_source": "error-string",
+   "args": [
+    "int"
+   ],
+   "returns": "void",
+   "thunk_return": "void",
+   "purpose_confidence": "observed",
+   "description": "Sequence: activate mobile element",
+   "used_by_scripts": 10,
+   "thunk": "0x405680",
+   "impl": "0x5784b0"
+  },
+  {
+   "index": 73,
+   "name": "RecordDeactivateMobileElement",
+   "name_source": "error-string",
+   "args": [
+    "int"
+   ],
+   "returns": "void",
+   "thunk_return": "void",
+   "purpose_confidence": "observed",
+   "description": "Sequence: deactivate mobile element",
+   "used_by_scripts": 11,
+   "thunk": "0x4056b0",
+   "impl": "0x578530"
+  },
+  {
+   "index": 74,
+   "name": "GetContextActor",
+   "name_source": "inferred",
+   "args": [],
+   "returns": "actor",
+   "thunk_return": "int",
+   "purpose_confidence": "observed",
+   "description": "Returns *0x6c100c: actor the current handler is about (zone enterer, activated object, ...)",
+   "used_by_scripts": 1622,
+   "thunk": "0x4056e0",
+   "impl": "0x578050"
+  },
+  {
+   "index": 75,
+   "name": "GetNumberOfActors",
+   "name_source": "inferred",
+   "args": [],
+   "returns": "int",
+   "thunk_return": "int",
+   "purpose_confidence": "observed",
+   "description": "Number of level actors",
+   "used_by_scripts": 159,
+   "thunk": "0x4056f0",
+   "impl": "0x5714d0"
+  },
+  {
+   "index": 76,
+   "name": "IsActorAnimation",
+   "name_source": "inferred",
+   "args": [
+    "actor"
+   ],
+   "returns": "bool",
+   "thunk_return": "bool",
+   "purpose_confidence": "observed",
+   "description": "actor type&3 == 1 (background animation)",
+   "used_by_scripts": 0,
+   "thunk": "0x405700",
+   "impl": "0x570a70"
+  },
+  {
+   "index": 77,
+   "name": "IsActorObject",
+   "name_source": "error-string",
+   "args": [
+    "actor"
+   ],
+   "returns": "bool",
+   "thunk_return": "bool",
+   "purpose_confidence": "observed",
+   "description": "type&3 == 3",
+   "used_by_scripts": 0,
+   "thunk": "0x405730",
+   "impl": "0x570ae0"
+  },
+  {
+   "index": 78,
+   "name": "IsActorCharacter",
+   "name_source": "error-string",
+   "args": [
+    "actor"
+   ],
+   "returns": "bool",
+   "thunk_return": "bool",
+   "purpose_confidence": "observed",
+   "description": "type&3 == 0",
+   "used_by_scripts": 0,
+   "thunk": "0x405760",
+   "impl": "0x570a90"
+  },
+  {
+   "index": 79,
+   "name": "IsActorPC",
+   "name_source": "error-string",
+   "args": [
+    "actor"
+   ],
+   "returns": "bool",
+   "thunk_return": "bool",
+   "purpose_confidence": "observed",
+   "description": "type&0xf == 0xc",
+   "used_by_scripts": 376,
+   "thunk": "0x405790",
+   "impl": "0x570b80"
+  },
+  {
+   "index": 80,
+   "name": "IsActorNPC",
+   "name_source": "error-string",
+   "args": [
+    "actor"
+   ],
+   "returns": "bool",
+   "thunk_return": "bool",
+   "purpose_confidence": "observed",
+   "description": "type&0xf == 4",
+   "used_by_scripts": 35,
+   "thunk": "0x4057c0",
+   "impl": "0x570c10"
+  },
+  {
+   "index": 81,
+   "name": "IsActorSoldier",
+   "name_source": "error-string",
+   "args": [
+    "actor"
+   ],
+   "returns": "bool",
+   "thunk_return": "bool",
+   "purpose_confidence": "observed",
+   "description": "type&0x1f == 0x14",
+   "used_by_scripts": 51,
+   "thunk": "0x4057f0",
+   "impl": "0x570c60"
+  },
+  {
+   "index": 82,
+   "name": "IsActorCivilian",
+   "name_source": "error-string",
+   "args": [
+    "actor"
+   ],
+   "returns": "bool",
+   "thunk_return": "bool",
+   "purpose_confidence": "observed",
+   "description": "type&0x1f == 4",
+   "used_by_scripts": 2,
+   "thunk": "0x405820",
+   "impl": "0x570cb0"
+  },
+  {
+   "index": 83,
+   "name": "IsActorAnimal",
+   "name_source": "error-string",
+   "args": [
+    "actor"
+   ],
+   "returns": "bool",
+   "thunk_return": "bool",
+   "purpose_confidence": "observed",
+   "description": "character with type&7 == 0",
+   "used_by_scripts": 0,
+   "thunk": "0x405850",
+   "impl": "0x570bd0"
+  },
+  {
+   "index": 84,
+   "name": "IsActorCart",
+   "name_source": "error-string",
+   "args": [
+    "actor"
+   ],
+   "returns": "bool",
+   "thunk_return": "bool",
+   "purpose_confidence": "observed",
+   "description": "type&3 == 2",
+   "used_by_scripts": 0,
+   "thunk": "0x405880",
+   "impl": "0x570b30"
+  },
+  {
+   "index": 85,
+   "name": "IsNull",
+   "name_source": "inferred",
+   "args": [
+    "any"
+   ],
+   "returns": "bool",
+   "thunk_return": "bool",
+   "purpose_confidence": "observed",
+   "description": "handle == 0",
+   "used_by_scripts": 225,
+   "thunk": "0x4058b0",
+   "impl": "0x570a50"
+  },
+  {
+   "index": 86,
+   "name": "IsSame",
+   "name_source": "inferred",
+   "args": [
+    "any",
+    "any"
+   ],
+   "returns": "bool",
+   "thunk_return": "bool",
+   "purpose_confidence": "observed",
+   "description": "handle == handle",
+   "used_by_scripts": 116,
+   "thunk": "0x4058e0",
+   "impl": "0x570a60"
+  },
+  {
+   "index": 87,
+   "name": "IsActorDead",
+   "name_source": "error-string",
+   "args": [
+    "actor"
+   ],
+   "returns": "bool",
+   "thunk_return": "bool",
+   "purpose_confidence": "observed",
+   "description": "vfunc +0x48",
+   "used_by_scripts": 25,
+   "thunk": "0x405910",
+   "impl": "0x579a70"
+  },
+  {
+   "index": 88,
+   "name": "IsActorKO",
+   "name_source": "error-string",
+   "args": [
+    "actor"
+   ],
+   "returns": "bool",
+   "thunk_return": "bool",
+   "purpose_confidence": "observed",
+   "description": "knocked out",
+   "used_by_scripts": 1,
+   "thunk": "0x405940",
+   "impl": "0x579ac0"
+  },
+  {
+   "index": 89,
+   "name": "IsActorTied",
+   "name_source": "error-string",
+   "args": [
+    "actor"
+   ],
+   "returns": "bool",
+   "thunk_return": "bool",
+   "purpose_confidence": "observed",
+   "description": "state 0x12",
+   "used_by_scripts": 3,
+   "thunk": "0x405970",
+   "impl": "0x579b10"
+  },
+  {
+   "index": 90,
+   "name": "IsActorHS",
+   "name_source": "error-string",
+   "args": [
+    "actor"
+   ],
+   "returns": "bool",
+   "thunk_return": "bool",
+   "purpose_confidence": "observed",
+   "description": "dead, tied or KO (\"hors service\")",
+   "used_by_scripts": 159,
+   "thunk": "0x4059a0",
+   "impl": "0x579b60"
+  },
+  {
+   "index": 91,
+   "name": "GetPosture",
+   "name_source": "inferred",
+   "args": [
+    "human"
+   ],
+   "returns": "posture",
+   "thunk_return": "int",
+   "purpose_confidence": "observed",
+   "description": "Posture code (0,2,4..16,666)",
+   "used_by_scripts": 1,
+   "thunk": "0x4059d0",
+   "impl": "0x5762d0"
+  },
+  {
+   "index": 92,
+   "name": "SetPosture",
+   "name_source": "inferred",
+   "args": [
+    "human",
+    "posture"
+   ],
+   "returns": "void",
+   "thunk_return": "void",
+   "purpose_confidence": "inferred",
+   "description": "Set posture",
+   "used_by_scripts": 1,
+   "thunk": "0x4059f0",
+   "impl": "0x5763e0"
+  },
+  {
+   "index": 93,
+   "name": "GetActorDirection",
+   "name_source": "inferred",
+   "args": [
+    "actor"
+   ],
+   "returns": "dir",
+   "thunk_return": "int",
+   "purpose_confidence": "observed",
+   "description": "Facing 0..15",
+   "used_by_scripts": 58,
+   "thunk": "0x405a20",
+   "impl": "0x571a70"
+  },
+  {
+   "index": 94,
+   "name": "SetActorDirection",
+   "name_source": "inferred",
+   "args": [
+    "actor",
+    "dir"
+   ],
+   "returns": "bool",
+   "thunk_return": "bool",
+   "purpose_confidence": "observed",
+   "description": "Set facing",
+   "used_by_scripts": 10,
+   "thunk": "0x405a40",
+   "impl": "0x571ab0"
+  },
+  {
+   "index": 95,
+   "name": "GetActorLocation",
+   "name_source": "error-string",
+   "args": [
+    "actor"
+   ],
+   "returns": "location",
+   "thunk_return": "int",
+   "purpose_confidence": "observed",
+   "description": "Allocates a temporary location at the actor position",
+   "used_by_scripts": 359,
+   "thunk": "0x405a70",
+   "impl": "0x5717a0"
+  },
+  {
+   "index": 96,
+   "name": "SetActorLocation",
+   "name_source": "inferred",
+   "args": [
+    "actor",
+    "location"
+   ],
+   "returns": "bool",
+   "thunk_return": "bool",
+   "purpose_confidence": "observed",
+   "description": "Teleport actor (NULL location = remove from map)",
+   "used_by_scripts": 644,
+   "thunk": "0x405a90",
+   "impl": "0x5718d0"
+  },
+  {
+   "index": 97,
+   "name": "IsCharacterInside",
+   "name_source": "inferred",
+   "args": [
+    "actor",
+    "zone"
+   ],
+   "returns": "bool",
+   "thunk_return": "bool",
+   "purpose_confidence": "observed",
+   "description": "Actor is inside zone",
+   "used_by_scripts": 179,
+   "thunk": "0x405ac0",
+   "impl": "0x571de0"
+  },
+  {
+   "index": 98,
+   "name": "IsActorInBuilding",
+   "name_source": "inferred",
+   "args": [
+    "actor",
+    "building"
+   ],
+   "returns": "bool",
+   "thunk_return": "bool",
+   "purpose_confidence": "inferred",
+   "description": "Actor inside building (0 = any interior)",
+   "used_by_scripts": 20,
+   "thunk": "0x405af0",
+   "impl": "0x577cf0"
+  },
+  {
+   "index": 99,
+   "name": "UnBlip",
+   "name_source": "error-string",
+   "args": [
+    "actor"
+   ],
+   "returns": "bool",
+   "thunk_return": "bool",
+   "purpose_confidence": "observed",
+   "description": "Clear blipped flag (actor+8)",
+   "used_by_scripts": 225,
+   "thunk": "0x405b20",
+   "impl": "0x570e70"
+  },
+  {
+   "index": 100,
+   "name": "GetMovementStyle",
+   "name_source": "error-string",
+   "args": [
+    "actor"
+   ],
+   "returns": "bool",
+   "thunk_return": "int",
+   "purpose_confidence": "observed",
+   "description": "Returns (style == 3)",
+   "used_by_scripts": 0,
+   "thunk": "0x405b50",
+   "impl": "0x571550"
+  },
+  {
+   "index": 101,
+   "name": "GetAction",
+   "name_source": "error-string",
+   "args": [
+    "actor"
+   ],
+   "returns": "action",
+   "thunk_return": "int",
+   "purpose_confidence": "observed",
+   "description": "Current action of actor",
+   "used_by_scripts": 3,
+   "thunk": "0x405b70",
+   "impl": "0x578060"
+  },
+  {
+   "index": 102,
+   "name": "InflictPain",
+   "name_source": "inferred",
+   "args": [
+    "actor",
+    "int",
+    "bool"
+   ],
+   "returns": "void",
+   "thunk_return": "void",
+   "purpose_confidence": "inferred",
+   "description": "Damage actor by amount",
+   "used_by_scripts": 39,
+   "thunk": "0x405b90",
+   "impl": "0x577500"
+  },
+  {
+   "index": 103,
+   "name": "StopActor",
+   "name_source": "inferred",
+   "args": [
+    "actor"
+   ],
+   "returns": "bool",
+   "thunk_return": "bool",
+   "purpose_confidence": "observed",
+   "description": "Stop current movement/orders",
+   "used_by_scripts": 42,
+   "thunk": "0x405bc0",
+   "impl": "0x571b30"
+  },
+  {
+   "index": 104,
+   "name": "NPCSees",
+   "name_source": "inferred",
+   "args": [
+    "npc",
+    "human"
+   ],
+   "returns": "bool",
+   "thunk_return": "bool",
+   "purpose_confidence": "observed",
+   "description": "NPC can see character",
+   "used_by_scripts": 0,
+   "thunk": "0x405bf0",
+   "impl": "0x578160"
+  },
+  {
+   "index": 105,
+   "name": "EnableViewCone",
+   "name_source": "inferred",
+   "args": [
+    "npc"
+   ],
+   "returns": "void",
+   "thunk_return": "void",
+   "purpose_confidence": "observed",
+   "description": "Enable view cone display",
+   "used_by_scripts": 0,
+   "thunk": "0x405c20",
+   "impl": "0x5786b0"
+  },
+  {
+   "index": 106,
+   "name": "GetUIFlag17",
+   "name_source": "inferred",
+   "args": [],
+   "returns": "bool",
+   "thunk_return": "bool",
+   "purpose_confidence": "unknown",
+   "description": "Reads a UI flag (+0x17); unknown",
+   "used_by_scripts": 0,
+   "thunk": "0x405c50",
+   "impl": "0x578820"
+  },
+  {
+   "index": 107,
+   "name": "SetUIFlag17",
+   "name_source": "inferred",
+   "args": [
+    "bool"
+   ],
+   "returns": "void",
+   "thunk_return": "void",
+   "purpose_confidence": "unknown",
+   "description": "Sets that UI flag and posts UI event 0x27; unknown",
+   "used_by_scripts": 0,
+   "thunk": "0x405c60",
+   "impl": "0x578830"
+  },
+  {
+   "index": 108,
+   "name": "CallFilterAIEvent",
+   "name_source": "inferred",
+   "args": [
+    "any",
+    "int",
+    "int"
+   ],
+   "returns": "bool",
+   "thunk_return": "bool",
+   "purpose_confidence": "inferred",
+   "description": "Invokes script handler FilterAIEvent(arg2,arg3)",
+   "used_by_scripts": 0,
+   "thunk": "0x405c90",
+   "impl": "0x578690"
+  },
+  {
+   "index": 109,
+   "name": "SendMessage",
+   "name_source": "inferred",
+   "args": [
+    "actor",
+    "msg"
+   ],
+   "returns": "void",
+   "thunk_return": "void",
+   "purpose_confidence": "observed",
+   "description": "Call ProcessMessage(msg,0,0) on actor script (NULL = StartUp)",
+   "used_by_scripts": 198,
+   "thunk": "0x405cc0",
+   "impl": "0x578d80"
+  },
+  {
+   "index": 110,
+   "name": "SendMessageWithArguments",
+   "name_source": "inferred",
+   "args": [
+    "actor",
+    "msg",
+    "int",
+    "int"
+   ],
+   "returns": "void",
+   "thunk_return": "void",
+   "purpose_confidence": "observed",
+   "description": "ProcessMessage(msg,a1,a2)",
+   "used_by_scripts": 21,
+   "thunk": "0x405cf0",
+   "impl": "0x578f20"
+  },
+  {
+   "index": 111,
+   "name": "GetNullActor",
+   "name_source": "inferred",
+   "args": [],
+   "returns": "actor",
+   "thunk_return": "int",
+   "purpose_confidence": "observed",
+   "description": "Returns 0 (shared thunk with #159)",
+   "used_by_scripts": 929,
+   "thunk": "0x405d20",
+   "impl": "0x579a20"
+  },
+  {
+   "index": 112,
+   "name": "Select",
+   "name_source": "error-string",
+   "args": [
+    "int"
+   ],
+   "returns": "bool",
+   "thunk_return": "bool",
+   "purpose_confidence": "observed",
+   "description": "Select PCs by mask (31 all, 0 none) (\"For the method Select\")",
+   "used_by_scripts": 4,
+   "thunk": "0x405d30",
+   "impl": "0x578710"
+  },
+  {
+   "index": 113,
+   "name": "Deactivate",
+   "name_source": "inferred",
+   "args": [
+    "actor"
+   ],
+   "returns": "bool",
+   "thunk_return": "bool",
+   "purpose_confidence": "observed",
+   "description": "Deactivate actor (actor+0x12)",
+   "used_by_scripts": 850,
+   "thunk": "0x405d60",
+   "impl": "0x575640"
+  },
+  {
+   "index": 114,
+   "name": "Activate",
+   "name_source": "error-string",
+   "args": [
+    "actor"
+   ],
+   "returns": "bool",
+   "thunk_return": "bool",
+   "purpose_confidence": "observed",
+   "description": "Activate actor",
+   "used_by_scripts": 592,
+   "thunk": "0x405d90",
+   "impl": "0x5756f0"
+  },
+  {
+   "index": 115,
+   "name": "SetActionAvailable",
+   "name_source": "inferred",
+   "args": [
+    "pc",
+    "action",
+    "bool"
+   ],
+   "returns": "bool",
+   "thunk_return": "bool",
+   "purpose_confidence": "observed",
+   "description": "Enable/disable PC action 0..5",
+   "used_by_scripts": 0,
+   "thunk": "0x405dc0",
+   "impl": "0x575760"
+  },
+  {
+   "index": 116,
+   "name": "SetCharacterAvailable",
+   "name_source": "inferred",
+   "args": [
+    "pc",
+    "bool"
+   ],
+   "returns": "bool",
+   "thunk_return": "bool",
+   "purpose_confidence": "observed",
+   "description": "Enable/disable PC",
+   "used_by_scripts": 0,
+   "thunk": "0x405e00",
+   "impl": "0x575870"
+  },
+  {
+   "index": 117,
+   "name": "SetProperty",
+   "name_source": "inferred",
+   "args": [
+    "actor",
+    "int",
+    "int"
+   ],
+   "returns": "bool",
+   "thunk_return": "bool",
+   "purpose_confidence": "observed",
+   "description": "Property 0 arrows, 1 money, 2 life, 3 concussion, ...",
+   "used_by_scripts": 40,
+   "thunk": "0x405e30",
+   "impl": "0x572300"
+  },
+  {
+   "index": 118,
+   "name": "GetProperty",
+   "name_source": "inferred",
+   "args": [
+    "actor",
+    "int"
+   ],
+   "returns": "int",
+   "thunk_return": "int",
+   "purpose_confidence": "observed",
+   "description": "Read property",
+   "used_by_scripts": 22,
+   "thunk": "0x405e60",
+   "impl": "0x571fb0"
+  },
+  {
+   "index": 119,
+   "name": "IsAnyCivilianDead",
+   "name_source": "inferred",
+   "args": [],
+   "returns": "bool",
+   "thunk_return": "bool",
+   "purpose_confidence": "observed",
+   "description": "",
+   "used_by_scripts": 1,
+   "thunk": "0x405e90",
+   "impl": "0x5761f0"
+  },
+  {
+   "index": 120,
+   "name": "IsAnySoldierDead",
+   "name_source": "inferred",
+   "args": [],
+   "returns": "bool",
+   "thunk_return": "bool",
+   "purpose_confidence": "observed",
+   "description": "",
+   "used_by_scripts": 0,
+   "thunk": "0x405ea0",
+   "impl": "0x576260"
+  },
+  {
+   "index": 121,
+   "name": "GetMaxSoldierAlertState",
+   "name_source": "inferred",
+   "args": [],
+   "returns": "int",
+   "thunk_return": "int",
+   "purpose_confidence": "observed",
+   "description": "0..2",
+   "used_by_scripts": 0,
+   "thunk": "0x405eb0",
+   "impl": "0x576a30"
+  },
+  {
+   "index": 122,
+   "name": "GetMaxCivilianAlertState",
+   "name_source": "inferred",
+   "args": [],
+   "returns": "int",
+   "thunk_return": "int",
+   "purpose_confidence": "inferred",
+   "description": "0..2",
+   "used_by_scripts": 0,
+   "thunk": "0x405ec0",
+   "impl": "0x576af0"
+  },
+  {
+   "index": 123,
+   "name": "SetAlertState",
+   "name_source": "inferred",
+   "args": [
+    "npc",
+    "int"
+   ],
+   "returns": "bool",
+   "thunk_return": "bool",
+   "purpose_confidence": "observed",
+   "description": "0 calm, 1 suspicious, 2 alert",
+   "used_by_scripts": 0,
+   "thunk": "0x405ed0",
+   "impl": "0x575af0"
+  },
+  {
+   "index": 124,
+   "name": "GetAlertState",
+   "name_source": "inferred",
+   "args": [
+    "npc"
+   ],
+   "returns": "int",
+   "thunk_return": "int",
+   "purpose_confidence": "observed",
+   "description": "",
+   "used_by_scripts": 0,
+   "thunk": "0x405f00",
+   "impl": "0x575bf0"
+  },
+  {
+   "index": 125,
+   "name": "SetAIState",
+   "name_source": "inferred",
+   "args": [
+    "npc",
+    "int"
+   ],
+   "returns": "bool",
+   "thunk_return": "bool",
+   "purpose_confidence": "observed",
+   "description": "AI state (1,3,7,...)",
+   "used_by_scripts": 65,
+   "thunk": "0x405f20",
+   "impl": "0x575c80"
+  },
+  {
+   "index": 126,
+   "name": "GetAIState",
+   "name_source": "inferred",
+   "args": [
+    "npc"
+   ],
+   "returns": "int",
+   "thunk_return": "int",
+   "purpose_confidence": "observed",
+   "description": "",
+   "used_by_scripts": 18,
+   "thunk": "0x405f50",
+   "impl": "0x575e20"
+  },
+  {
+   "index": 127,
+   "name": "SetAIAttitude",
+   "name_source": "error-string",
+   "args": [
+    "npc",
+    "int"
+   ],
+   "returns": "bool",
+   "thunk_return": "bool",
+   "purpose_confidence": "observed",
+   "description": "Obsolete: only raises an error",
+   "used_by_scripts": 0,
+   "thunk": "0x405f70",
+   "impl": "0x575ee0"
+  },
+  {
+   "index": 128,
+   "name": "GetAttitude",
+   "name_source": "inferred",
+   "args": [
+    "npc"
+   ],
+   "returns": "int",
+   "thunk_return": "int",
+   "purpose_confidence": "observed",
+   "description": "",
+   "used_by_scripts": 103,
+   "thunk": "0x405fa0",
+   "impl": "0x575f00"
+  },
+  {
+   "index": 129,
+   "name": "SetAILevel",
+   "name_source": "inferred",
+   "args": [
+    "npc",
+    "int",
+    "int"
+   ],
+   "returns": "bool",
+   "thunk_return": "bool",
+   "purpose_confidence": "observed",
+   "description": "No-op",
+   "used_by_scripts": 0,
+   "thunk": "0x405fc0",
+   "impl": "0x575f70"
+  },
+  {
+   "index": 130,
+   "name": "StareAtActor",
+   "name_source": "inferred",
+   "args": [
+    "npc",
+    "actor",
+    "int"
+   ],
+   "returns": "void",
+   "thunk_return": "void",
+   "purpose_confidence": "observed",
+   "description": "NPC stares at actor for duration",
+   "used_by_scripts": 3,
+   "thunk": "0x405ff0",
+   "impl": "0x575fc0"
+  },
+  {
+   "index": 131,
+   "name": "StareAtLocation",
+   "name_source": "inferred",
+   "args": [
+    "npc",
+    "location",
+    "int"
+   ],
+   "returns": "void",
+   "thunk_return": "void",
+   "purpose_confidence": "observed",
+   "description": "NPC stares at location",
+   "used_by_scripts": 0,
+   "thunk": "0x406020",
+   "impl": "0x5760b0"
+  },
+  {
+   "index": 132,
+   "name": "SetPatrolPath",
+   "name_source": "inferred",
+   "args": [
+    "npc",
+    "path"
+   ],
+   "returns": "void",
+   "thunk_return": "void",
+   "purpose_confidence": "observed",
+   "description": "",
+   "used_by_scripts": 455,
+   "thunk": "0x406050",
+   "impl": "0x576c50"
+  },
+  {
+   "index": 133,
+   "name": "SetPost",
+   "name_source": "inferred",
+   "args": [
+    "npc",
+    "location",
+    "dir"
+   ],
+   "returns": "void",
+   "thunk_return": "void",
+   "purpose_confidence": "observed",
+   "description": "Guard post and facing",
+   "used_by_scripts": 110,
+   "thunk": "0x406080",
+   "impl": "0x576cc0"
+  },
+  {
+   "index": 134,
+   "name": "LockAI",
+   "name_source": "inferred",
+   "args": [
+    "actor",
+    "bool"
+   ],
+   "returns": "void",
+   "thunk_return": "void",
+   "purpose_confidence": "observed",
+   "description": "",
+   "used_by_scripts": 726,
+   "thunk": "0x4060b0",
+   "impl": "0x576d80"
+  },
+  {
+   "index": 135,
+   "name": "UnlockAI",
+   "name_source": "inferred",
+   "args": [
+    "actor"
+   ],
+   "returns": "void",
+   "thunk_return": "void",
+   "purpose_confidence": "observed",
+   "description": "",
+   "used_by_scripts": 347,
+   "thunk": "0x4060e0",
+   "impl": "0x576e00"
+  },
+  {
+   "index": 136,
+   "name": "ForceBattleDecision",
+   "name_source": "inferred",
+   "args": [
+    "soldier",
+    "int"
+   ],
+   "returns": "void",
+   "thunk_return": "void",
+   "purpose_confidence": "inferred",
+   "description": "",
+   "used_by_scripts": 0,
+   "thunk": "0x406110",
+   "impl": "0x576eb0"
+  },
+  {
+   "index": 137,
+   "name": "MakeNoise",
+   "name_source": "error-string",
+   "args": [
+    "location",
+    "int"
+   ],
+   "returns": "void",
+   "thunk_return": "void",
+   "purpose_confidence": "observed",
+   "description": "Noise at location (0/1 loudness)",
+   "used_by_scripts": 43,
+   "thunk": "0x406140",
+   "impl": "0x571160"
+  },
+  {
+   "index": 138,
+   "name": "Freeze",
+   "name_source": "inferred",
+   "args": [
+    "human",
+    "bool"
+   ],
+   "returns": "void",
+   "thunk_return": "void",
+   "purpose_confidence": "observed",
+   "description": "",
+   "used_by_scripts": 0,
+   "thunk": "0x406170",
+   "impl": "0x576bb0"
+  },
+  {
+   "index": 139,
+   "name": "SetEngineFlag4d84",
+   "name_source": "inferred",
+   "args": [
+    "bool"
+   ],
+   "returns": "void",
+   "thunk_return": "void",
+   "purpose_confidence": "unknown",
+   "description": "Sets engine+0x4d84; unknown",
+   "used_by_scripts": 4,
+   "thunk": "0x4061a0",
+   "impl": "0x576c30"
+  },
+  {
+   "index": 140,
+   "name": "SetPathWalkingStyle",
+   "name_source": "inferred",
+   "args": [
+    "npc",
+    "style"
+   ],
+   "returns": "void",
+   "thunk_return": "void",
+   "purpose_confidence": "observed",
+   "description": "0 walk / 1 run",
+   "used_by_scripts": 158,
+   "thunk": "0x4061d0",
+   "impl": "0x5780d0"
+  },
+  {
+   "index": 141,
+   "name": "GetRank",
+   "name_source": "inferred",
+   "args": [
+    "soldier"
+   ],
+   "returns": "int",
+   "thunk_return": "int",
+   "purpose_confidence": "observed",
+   "description": "",
+   "used_by_scripts": 0,
+   "thunk": "0x406200",
+   "impl": "0x579a30"
+  },
+  {
+   "index": 142,
+   "name": "IsAnimationActive",
+   "name_source": "error-string",
+   "args": [
+    "anim"
+   ],
+   "returns": "bool",
+   "thunk_return": "bool",
+   "purpose_confidence": "observed",
+   "description": "",
+   "used_by_scripts": 0,
+   "thunk": "0x406220",
+   "impl": "0x570d00"
+  },
+  {
+   "index": 143,
+   "name": "SetAnimationState",
+   "name_source": "error-string",
+   "args": [
+    "anim",
+    "bool"
+   ],
+   "returns": "bool",
+   "thunk_return": "bool",
+   "purpose_confidence": "observed",
+   "description": "",
+   "used_by_scripts": 20,
+   "thunk": "0x406250",
+   "impl": "0x570d80"
+  },
+  {
+   "index": 144,
+   "name": "IsPatchActive",
+   "name_source": "inferred",
+   "args": [
+    "patch"
+   ],
+   "returns": "bool",
+   "thunk_return": "bool",
+   "purpose_confidence": "observed",
+   "description": "First byte of patch",
+   "used_by_scripts": 150,
+   "thunk": "0x406280",
+   "impl": "0x570e20"
+  },
+  {
+   "index": 145,
+   "name": "ActivatePatch",
+   "name_source": "inferred",
+   "args": [
+    "patch"
+   ],
+   "returns": "bool",
+   "thunk_return": "bool",
+   "purpose_confidence": "observed",
+   "description": "FUN_00550150, plays sound 0x95",
+   "used_by_scripts": 659,
+   "thunk": "0x4062b0",
+   "impl": "0x570e30"
+  },
+  {
+   "index": 146,
+   "name": "DeactivatePatch",
+   "name_source": "inferred",
+   "args": [
+    "patch"
+   ],
+   "returns": "bool",
+   "thunk_return": "bool",
+   "purpose_confidence": "observed",
+   "description": "Plays sound 0x94",
+   "used_by_scripts": 1,
+   "thunk": "0x4062e0",
+   "impl": "0x570e50"
+  },
+  {
+   "index": 147,
+   "name": "StopAllScriptSounds",
+   "name_source": "inferred",
+   "args": [],
+   "returns": "bool",
+   "thunk_return": "bool",
+   "purpose_confidence": "inferred",
+   "description": "",
+   "used_by_scripts": 0,
+   "thunk": "0x406310",
+   "impl": "0x575510"
+  },
+  {
+   "index": 148,
+   "name": "RestartAmbientSounds",
+   "name_source": "inferred",
+   "args": [],
+   "returns": "bool",
+   "thunk_return": "bool",
+   "purpose_confidence": "inferred",
+   "description": "",
+   "used_by_scripts": 0,
+   "thunk": "0x406320",
+   "impl": "0x575530"
+  },
+  {
+   "index": 149,
+   "name": "PlaySoundSource",
+   "name_source": "inferred",
+   "args": [
+    "sound"
+   ],
+   "returns": "bool",
+   "thunk_return": "bool",
+   "purpose_confidence": "inferred",
+   "description": "",
+   "used_by_scripts": 3,
+   "thunk": "0x406330",
+   "impl": "0x575560"
+  },
+  {
+   "index": 150,
+   "name": "StopSoundSource",
+   "name_source": "inferred",
+   "args": [
+    "sound"
+   ],
+   "returns": "bool",
+   "thunk_return": "bool",
+   "purpose_confidence": "inferred",
+   "description": "",
+   "used_by_scripts": 1,
+   "thunk": "0x406360",
+   "impl": "0x575590"
+  },
+  {
+   "index": 151,
+   "name": "DestroySoundSource",
+   "name_source": "inferred",
+   "args": [
+    "sound"
+   ],
+   "returns": "bool",
+   "thunk_return": "bool",
+   "purpose_confidence": "inferred",
+   "description": "",
+   "used_by_scripts": 0,
+   "thunk": "0x406390",
+   "impl": "0x5755c0"
+  },
+  {
+   "index": 152,
+   "name": "RemoveActorFromBuilding",
+   "name_source": "inferred",
+   "args": [
+    "actor"
+   ],
+   "returns": "bool",
+   "thunk_return": "bool",
+   "purpose_confidence": "observed",
+   "description": "",
+   "used_by_scripts": 4,
+   "thunk": "0x4063c0",
+   "impl": "0x577150"
+  },
+  {
+   "index": 153,
+   "name": "RemoveActorFromScriptZone",
+   "name_source": "inferred",
+   "args": [
+    "actor",
+    "zone"
+   ],
+   "returns": "bool",
+   "thunk_return": "bool",
+   "purpose_confidence": "observed",
+   "description": "",
+   "used_by_scripts": 0,
+   "thunk": "0x4063f0",
+   "impl": "0x577220"
+  },
+  {
+   "index": 154,
+   "name": "AddActorToScriptZone",
+   "name_source": "inferred",
+   "args": [
+    "actor",
+    "zone"
+   ],
+   "returns": "bool",
+   "thunk_return": "bool",
+   "purpose_confidence": "observed",
+   "description": "",
+   "used_by_scripts": 0,
+   "thunk": "0x406420",
+   "impl": "0x577390"
+  },
+  {
+   "index": 155,
+   "name": "Stub155",
+   "name_source": "inferred",
+   "args": [
+    "any"
+   ],
+   "returns": "void",
+   "thunk_return": "void",
+   "purpose_confidence": "observed",
+   "description": "No-op",
+   "used_by_scripts": 1,
+   "thunk": "0x406450",
+   "impl": "0x578c50"
+  },
+  {
+   "index": 156,
+   "name": "PutActorInBuilding",
+   "name_source": "inferred",
+   "args": [
+    "actor",
+    "building"
+   ],
+   "returns": "void",
+   "thunk_return": "void",
+   "purpose_confidence": "observed",
+   "description": "",
+   "used_by_scripts": 61,
+   "thunk": "0x406480",
+   "impl": "0x5781f0"
+  },
+  {
+   "index": 157,
+   "name": "SetZoneFlag",
+   "name_source": "inferred",
+   "args": [
+    "zone",
+    "bool"
+   ],
+   "returns": "void",
+   "thunk_return": "void",
+   "purpose_confidence": "unknown",
+   "description": "Sets a flag on zone and its actors; unknown",
+   "used_by_scripts": 0,
+   "thunk": "0x4064b0",
+   "impl": "0x5782a0"
+  },
+  {
+   "index": 158,
+   "name": "GetFirstActorInSector",
+   "name_source": "inferred",
+   "args": [
+    "zone"
+   ],
+   "returns": "actor",
+   "thunk_return": "int",
+   "purpose_confidence": "observed",
+   "description": "First actor inside zone (0 if empty)",
+   "used_by_scripts": 0,
+   "thunk": "0x4064e0",
+   "impl": "0x571ea0"
+  },
+  {
+   "index": 159,
+   "name": "GetNullLocation",
+   "name_source": "inferred",
+   "args": [],
+   "returns": "location",
+   "thunk_return": "int",
+   "purpose_confidence": "observed",
+   "description": "Returns 0 (shared thunk with #111)",
+   "used_by_scripts": 126,
+   "thunk": "0x405d20",
+   "impl": "0x579a20"
+  },
+  {
+   "index": 160,
+   "name": "GetDistance",
+   "name_source": "error-string",
+   "args": [
+    "location",
+    "location"
+   ],
+   "returns": "int",
+   "thunk_return": "int",
+   "purpose_confidence": "observed",
+   "description": "",
+   "used_by_scripts": 22,
+   "thunk": "0x406500",
+   "impl": "0x571b80"
+  },
+  {
+   "index": 161,
+   "name": "Random",
+   "name_source": "inferred",
+   "args": [
+    "int"
+   ],
+   "returns": "int",
+   "thunk_return": "int",
+   "purpose_confidence": "observed",
+   "description": "0..n-1",
+   "used_by_scripts": 72,
+   "thunk": "0x406530",
+   "impl": "0x578680"
+  },
+  {
+   "index": 162,
+   "name": "DebugPrint",
+   "name_source": "inferred",
+   "args": [
+    "int"
+   ],
+   "returns": "void",
+   "thunk_return": "void",
+   "purpose_confidence": "inferred",
+   "description": "printf(\"%d\\n\")",
+   "used_by_scripts": 1,
+   "thunk": "0x406550",
+   "impl": "0x579f10"
+  },
+  {
+   "index": 163,
+   "name": "GetNumberOfGangMembers",
+   "name_source": "inferred",
+   "args": [],
+   "returns": "int",
+   "thunk_return": "int",
+   "purpose_confidence": "observed",
+   "description": "",
+   "used_by_scripts": 4,
+   "thunk": "0x406580",
+   "impl": "0x5791d0"
+  },
+  {
+   "index": 164,
+   "name": "GetGangMemberPC",
+   "name_source": "inferred",
+   "args": [
+    "int"
+   ],
+   "returns": "pc",
+   "thunk_return": "int",
+   "purpose_confidence": "observed",
+   "description": "FUN_004e3020",
+   "used_by_scripts": 1,
+   "thunk": "0x406590",
+   "impl": "0x5791f0"
+  },
+  {
+   "index": 165,
+   "name": "AddPCToNextMissionTeam",
+   "name_source": "inferred",
+   "args": [
+    "pc"
+   ],
+   "returns": "void",
+   "thunk_return": "void",
+   "purpose_confidence": "observed",
+   "description": "",
+   "used_by_scripts": 1,
+   "thunk": "0x4065b0",
+   "impl": "0x579210"
+  },
+  {
+   "index": 166,
+   "name": "RemovePCFromNextMissionTeam",
+   "name_source": "inferred",
+   "args": [
+    "pc"
+   ],
+   "returns": "void",
+   "thunk_return": "void",
+   "purpose_confidence": "observed",
+   "description": "",
+   "used_by_scripts": 1,
+   "thunk": "0x4065e0",
+   "impl": "0x579280"
+  },
+  {
+   "index": 167,
+   "name": "GetNumberOfMissionTeamProfiles",
+   "name_source": "inferred",
+   "args": [],
+   "returns": "int",
+   "thunk_return": "int",
+   "purpose_confidence": "observed",
+   "description": "",
+   "used_by_scripts": 0,
+   "thunk": "0x406610",
+   "impl": "0x5792d0"
+  },
+  {
+   "index": 168,
+   "name": "GetMissionTeamPC",
+   "name_source": "inferred",
+   "args": [
+    "int"
+   ],
+   "returns": "pc",
+   "thunk_return": "int",
+   "purpose_confidence": "observed",
+   "description": "",
+   "used_by_scripts": 0,
+   "thunk": "0x406620",
+   "impl": "0x579350"
+  },
+  {
+   "index": 169,
+   "name": "IsPCInMissionTeam",
+   "name_source": "inferred",
+   "args": [
+    "pc"
+   ],
+   "returns": "bool",
+   "thunk_return": "bool",
+   "purpose_confidence": "observed",
+   "description": "",
+   "used_by_scripts": 0,
+   "thunk": "0x406640",
+   "impl": "0x5793a0"
+  },
+  {
+   "index": 170,
+   "name": "IsMissionTeamComplete",
+   "name_source": "inferred",
+   "args": [],
+   "returns": "bool",
+   "thunk_return": "bool",
+   "purpose_confidence": "inferred",
+   "description": "FUN_00453cd0",
+   "used_by_scripts": 1,
+   "thunk": "0x406670",
+   "impl": "0x5793e0"
+  },
+  {
+   "index": 171,
+   "name": "GetCampaignCurrent171",
+   "name_source": "inferred",
+   "args": [],
+   "returns": "int",
+   "thunk_return": "int",
+   "purpose_confidence": "unknown",
+   "description": "Reads a current campaign value; unknown",
+   "used_by_scripts": 0,
+   "thunk": "0x406680",
+   "impl": "0x5793f0"
+  },
+  {
+   "index": 172,
+   "name": "GetCampaignCurrent172",
+   "name_source": "inferred",
+   "args": [],
+   "returns": "int",
+   "thunk_return": "int",
+   "purpose_confidence": "unknown",
+   "description": "Reads a current campaign value; unknown",
+   "used_by_scripts": 3,
+   "thunk": "0x406690",
+   "impl": "0x579410"
+  },
+  {
+   "index": 173,
+   "name": "GetGameFlag57",
+   "name_source": "inferred",
+   "args": [],
+   "returns": "bool",
+   "thunk_return": "bool",
+   "purpose_confidence": "unknown",
+   "description": "*(0x6c0b3c)+0x57; unknown",
+   "used_by_scripts": 14,
+   "thunk": "0x4066a0",
+   "impl": "0x5795b0"
+  },
+  {
+   "index": 174,
+   "name": "HQMissionMethod",
+   "name_source": "inferred",
+   "args": [],
+   "returns": "int",
+   "thunk_return": "int",
+   "purpose_confidence": "unknown",
+   "description": "Error text mentions \"HQ mission\"",
+   "used_by_scripts": 1,
+   "thunk": "0x4066b0",
+   "impl": "0x579300"
+  },
+  {
+   "index": 175,
+   "name": "SetBeamMeLocation",
+   "name_source": "inferred",
+   "args": [
+    "int",
+    "location"
+   ],
+   "returns": "void",
+   "thunk_return": "void",
+   "purpose_confidence": "inferred",
+   "description": "Pairs with GetBeamMe",
+   "used_by_scripts": 0,
+   "thunk": "0x4066c0",
+   "impl": "0x579000"
+  },
+  {
+   "index": 176,
+   "name": "SetCompanyNumber",
+   "name_source": "inferred",
+   "args": [
+    "soldier",
+    "int"
+   ],
+   "returns": "void",
+   "thunk_return": "void",
+   "purpose_confidence": "observed",
+   "description": "",
+   "used_by_scripts": 0,
+   "thunk": "0x4066f0",
+   "impl": "0x5790b0"
+  },
+  {
+   "index": 177,
+   "name": "SetAlwaysAttentive",
+   "name_source": "error-string",
+   "args": [
+    "npc",
+    "bool"
+   ],
+   "returns": "void",
+   "thunk_return": "void",
+   "purpose_confidence": "observed",
+   "description": "",
+   "used_by_scripts": 381,
+   "thunk": "0x406720",
+   "impl": "0x5790f0"
+  },
+  {
+   "index": 178,
+   "name": "WinBlazon",
+   "name_source": "error-string",
+   "args": [
+    "actor"
+   ],
+   "returns": "void",
+   "thunk_return": "void",
+   "purpose_confidence": "observed",
+   "description": "[args/return fixed in round-2 review]",
+   "used_by_scripts": 38,
+   "thunk": "0x406750",
+   "impl": "0x5795c0"
+  },
+  {
+   "index": 179,
+   "name": "LoseBlazon",
+   "name_source": "error-string",
+   "args": [
+    "actor"
+   ],
+   "returns": "void",
+   "thunk_return": "void",
+   "purpose_confidence": "observed",
+   "description": "[args/return fixed in round-2 review]",
+   "used_by_scripts": 7,
+   "thunk": "0x406780",
+   "impl": "0x5796d0"
+  },
+  {
+   "index": 180,
+   "name": "SetInvisible",
+   "name_source": "error-string",
+   "args": [
+    "actor",
+    "bool"
+   ],
+   "returns": "void",
+   "thunk_return": "void",
+   "purpose_confidence": "observed",
+   "description": "",
+   "used_by_scripts": 41,
+   "thunk": "0x4067b0",
+   "impl": "0x579760"
+  },
+  {
+   "index": 181,
+   "name": "IsInvisible",
+   "name_source": "error-string",
+   "args": [
+    "actor"
+   ],
+   "returns": "bool",
+   "thunk_return": "bool",
+   "purpose_confidence": "observed",
+   "description": "",
+   "used_by_scripts": 0,
+   "thunk": "0x4067e0",
+   "impl": "0x5797c0"
+  },
+  {
+   "index": 182,
+   "name": "GetGateFlag8c",
+   "name_source": "inferred",
+   "args": [
+    "gate"
+   ],
+   "returns": "bool",
+   "thunk_return": "bool",
+   "purpose_confidence": "inferred",
+   "description": "gate+0x8c (locked?)",
+   "used_by_scripts": 3,
+   "thunk": "0x406810",
+   "impl": "0x579810"
+  },
+  {
+   "index": 183,
+   "name": "GetGateFlag8f",
+   "name_source": "inferred",
+   "args": [
+    "gate"
+   ],
+   "returns": "bool",
+   "thunk_return": "bool",
+   "purpose_confidence": "inferred",
+   "description": "gate+0x8f",
+   "used_by_scripts": 0,
+   "thunk": "0x406840",
+   "impl": "0x579820"
+  },
+  {
+   "index": 184,
+   "name": "GetGateFlag8e",
+   "name_source": "inferred",
+   "args": [
+    "gate"
+   ],
+   "returns": "bool",
+   "thunk_return": "bool",
+   "purpose_confidence": "inferred",
+   "description": "gate+0x8e",
+   "used_by_scripts": 0,
+   "thunk": "0x406870",
+   "impl": "0x579830"
+  },
+  {
+   "index": 185,
+   "name": "GetGateFlag8d",
+   "name_source": "inferred",
+   "args": [
+    "gate"
+   ],
+   "returns": "bool",
+   "thunk_return": "bool",
+   "purpose_confidence": "inferred",
+   "description": "gate+0x8d",
+   "used_by_scripts": 0,
+   "thunk": "0x4068a0",
+   "impl": "0x579840"
+  },
+  {
+   "index": 186,
+   "name": "SetGateFlag8c",
+   "name_source": "inferred",
+   "args": [
+    "gate",
+    "bool"
+   ],
+   "returns": "void",
+   "thunk_return": "void",
+   "purpose_confidence": "inferred",
+   "description": "gate+0x8c (used by LockDoor helpers)",
+   "used_by_scripts": 105,
+   "thunk": "0x4068d0",
+   "impl": "0x579850"
+  },
+  {
+   "index": 187,
+   "name": "SetGateFlag8f",
+   "name_source": "inferred",
+   "args": [
+    "gate",
+    "bool"
+   ],
+   "returns": "void",
+   "thunk_return": "void",
+   "purpose_confidence": "inferred",
+   "description": "gate+0x8f",
+   "used_by_scripts": 35,
+   "thunk": "0x406900",
+   "impl": "0x579870"
+  },
+  {
+   "index": 188,
+   "name": "SetGateFlag8e",
+   "name_source": "inferred",
+   "args": [
+    "gate",
+    "bool"
+   ],
+   "returns": "void",
+   "thunk_return": "void",
+   "purpose_confidence": "inferred",
+   "description": "gate+0x8e",
+   "used_by_scripts": 36,
+   "thunk": "0x406930",
+   "impl": "0x579880"
+  },
+  {
+   "index": 189,
+   "name": "SetGateFlag8d",
+   "name_source": "inferred",
+   "args": [
+    "gate",
+    "bool"
+   ],
+   "returns": "void",
+   "thunk_return": "void",
+   "purpose_confidence": "inferred",
+   "description": "gate+0x8d",
+   "used_by_scripts": 50,
+   "thunk": "0x406960",
+   "impl": "0x5798a0"
+  },
+  {
+   "index": 190,
+   "name": "SetObjectFieldB4",
+   "name_source": "inferred",
+   "args": [
+    "any",
+    "any",
+    "any"
+   ],
+   "returns": "void",
+   "thunk_return": "void",
+   "purpose_confidence": "unknown",
+   "description": "Sets +0xb4; unknown",
+   "used_by_scripts": 0,
+   "thunk": "0x406990",
+   "impl": "0x5786f0"
+  },
+  {
+   "index": 191,
+   "name": "SetDoorActivation",
+   "name_source": "inferred",
+   "args": [
+    "bool",
+    "gate"
+   ],
+   "returns": "void",
+   "thunk_return": "void",
+   "purpose_confidence": "observed",
+   "description": "\"Door for activation not found\"",
+   "used_by_scripts": 221,
+   "thunk": "0x4069c0",
+   "impl": "0x5787f0"
+  },
+  {
+   "index": 192,
+   "name": "GetSelfObject",
+   "name_source": "inferred",
+   "args": [],
+   "returns": "object",
+   "thunk_return": "int",
+   "purpose_confidence": "observed",
+   "description": "*0x6c09ec (current object; used as scroll)",
+   "used_by_scripts": 139,
+   "thunk": "0x4069f0",
+   "impl": "0x5798c0"
+  },
+  {
+   "index": 193,
+   "name": "GetScrollStatus",
+   "name_source": "error-string",
+   "args": [
+    "scroll"
+   ],
+   "returns": "int",
+   "thunk_return": "int",
+   "purpose_confidence": "observed",
+   "description": "0..3",
+   "used_by_scripts": 102,
+   "thunk": "0x406a00",
+   "impl": "0x5798f0"
+  },
+  {
+   "index": 194,
+   "name": "SetScrollStatus",
+   "name_source": "error-string",
+   "args": [
+    "scroll",
+    "int"
+   ],
+   "returns": "void",
+   "thunk_return": "void",
+   "purpose_confidence": "observed",
+   "description": "0..3",
+   "used_by_scripts": 146,
+   "thunk": "0x406a20",
+   "impl": "0x579950"
+  },
+  {
+   "index": 195,
+   "name": "GetCampaignValue",
+   "name_source": "inferred",
+   "args": [
+    "int"
+   ],
+   "returns": "int",
+   "thunk_return": "int",
+   "purpose_confidence": "observed",
+   "description": "id 0..19",
+   "used_by_scripts": 56,
+   "thunk": "0x406a50",
+   "impl": "0x579430"
+  },
+  {
+   "index": 196,
+   "name": "SetCampaignCustomValue",
+   "name_source": "inferred",
+   "args": [
+    "int",
+    "int"
+   ],
+   "returns": "void",
+   "thunk_return": "void",
+   "purpose_confidence": "observed",
+   "description": "",
+   "used_by_scripts": 44,
+   "thunk": "0x406a70",
+   "impl": "0x579470"
+  },
+  {
+   "index": 197,
+   "name": "GetNPCCustomValue",
+   "name_source": "inferred",
+   "args": [
+    "npc",
+    "int"
+   ],
+   "returns": "int",
+   "thunk_return": "int",
+   "purpose_confidence": "observed",
+   "description": "slot 0..9",
+   "used_by_scripts": 43,
+   "thunk": "0x406aa0",
+   "impl": "0x5794b0"
+  },
+  {
+   "index": 198,
+   "name": "SetNPCCustomValue",
+   "name_source": "inferred",
+   "args": [
+    "npc",
+    "int",
+    "int"
+   ],
+   "returns": "void",
+   "thunk_return": "void",
+   "purpose_confidence": "observed",
+   "description": "",
+   "used_by_scripts": 339,
+   "thunk": "0x406ad0",
+   "impl": "0x579520"
+  },
+  {
+   "index": 199,
+   "name": "SetProductionZone",
+   "name_source": "inferred",
+   "args": [
+    "int",
+    "location",
+    "int"
+   ],
+   "returns": "void",
+   "thunk_return": "void",
+   "purpose_confidence": "inferred",
+   "description": "Sherwood InitializeProductionZones",
+   "used_by_scripts": 13,
+   "thunk": "0x406b00",
+   "impl": "0x5799d0"
+  },
+  {
+   "index": 200,
+   "name": "AddProductionZonePoint",
+   "name_source": "inferred",
+   "args": [
+    "int",
+    "location"
+   ],
+   "returns": "void",
+   "thunk_return": "void",
+   "purpose_confidence": "inferred",
+   "description": "",
+   "used_by_scripts": 55,
+   "thunk": "0x406b30",
+   "impl": "0x579a00"
+  },
+  {
+   "index": 201,
+   "name": "GetBeamMe",
+   "name_source": "inferred",
+   "args": [
+    "int"
+   ],
+   "returns": "pc",
+   "thunk_return": "int",
+   "purpose_confidence": "inferred",
+   "description": "[args/return fixed in round-2 review]",
+   "used_by_scripts": 0,
+   "thunk": "0x406b60",
+   "impl": "0x571610"
+  },
+  {
+   "index": 202,
+   "name": "DisplayPopupText",
+   "name_source": "inferred",
+   "args": [
+    "text"
+   ],
+   "returns": "void",
+   "thunk_return": "void",
+   "purpose_confidence": "inferred",
+   "description": "Immediate version of #203",
+   "used_by_scripts": 242,
+   "thunk": "0x406b80",
+   "impl": "0x579f30"
+  },
+  {
+   "index": 203,
+   "name": "RecordDisplayPopupText",
+   "name_source": "error-string",
+   "args": [
+    "text"
+   ],
+   "returns": "void",
+   "thunk_return": "void",
+   "purpose_confidence": "observed",
+   "description": "",
+   "used_by_scripts": 85,
+   "thunk": "0x406bb0",
+   "impl": "0x579fa0"
+  },
+  {
+   "index": 204,
+   "name": "GetNumberOfActorsInSector",
+   "name_source": "error-string",
+   "args": [
+    "zone"
+   ],
+   "returns": "int",
+   "thunk_return": "int",
+   "purpose_confidence": "observed",
+   "description": "",
+   "used_by_scripts": 26,
+   "thunk": "0x406be0",
+   "impl": "0x57a060"
+  },
+  {
+   "index": 205,
+   "name": "GetActorInSector",
+   "name_source": "error-string",
+   "args": [
+    "zone",
+    "int"
+   ],
+   "returns": "actor",
+   "thunk_return": "int",
+   "purpose_confidence": "observed",
+   "description": "",
+   "used_by_scripts": 26,
+   "thunk": "0x406c00",
+   "impl": "0x57a0a0"
+  },
+  {
+   "index": 206,
+   "name": "BitAnd",
+   "name_source": "inferred",
+   "args": [
+    "int",
+    "int"
+   ],
+   "returns": "int",
+   "thunk_return": "int",
+   "purpose_confidence": "observed",
+   "description": "",
+   "used_by_scripts": 0,
+   "thunk": "0x406c30",
+   "impl": "0x57a280"
+  },
+  {
+   "index": 207,
+   "name": "BitOr",
+   "name_source": "inferred",
+   "args": [
+    "int",
+    "int"
+   ],
+   "returns": "int",
+   "thunk_return": "int",
+   "purpose_confidence": "observed",
+   "description": "",
+   "used_by_scripts": 0,
+   "thunk": "0x406c60",
+   "impl": "0x57a290"
+  },
+  {
+   "index": 208,
+   "name": "BitXor",
+   "name_source": "inferred",
+   "args": [
+    "int",
+    "int"
+   ],
+   "returns": "int",
+   "thunk_return": "int",
+   "purpose_confidence": "observed",
+   "description": "",
+   "used_by_scripts": 0,
+   "thunk": "0x406c90",
+   "impl": "0x57a2a0"
+  },
+  {
+   "index": 209,
+   "name": "HasPCAction",
+   "name_source": "error-string",
+   "args": [
+    "pc",
+    "action"
+   ],
+   "returns": "bool",
+   "thunk_return": "bool",
+   "purpose_confidence": "observed",
+   "description": "",
+   "used_by_scripts": 2,
+   "thunk": "0x406cc0",
+   "impl": "0x57a2b0"
+  },
+  {
+   "index": 210,
+   "name": "HasAnyPCAction",
+   "name_source": "error-string",
+   "args": [
+    "action"
+   ],
+   "returns": "bool",
+   "thunk_return": "bool",
+   "purpose_confidence": "observed",
+   "description": "",
+   "used_by_scripts": 11,
+   "thunk": "0x406cf0",
+   "impl": "0x57a4c0"
+  },
+  {
+   "index": 211,
+   "name": "GetMainPC",
+   "name_source": "inferred",
+   "args": [],
+   "returns": "pc",
+   "thunk_return": "int",
+   "purpose_confidence": "inferred",
+   "description": "First PC whose vfunc+0x168 is true",
+   "used_by_scripts": 82,
+   "thunk": "0x406d20",
+   "impl": "0x57a8e0"
+  },
+  {
+   "index": 212,
+   "name": "RecordMoveNear",
+   "name_source": "inferred",
+   "args": [
+    "actor",
+    "location",
+    "style",
+    "int"
+   ],
+   "returns": "bool",
+   "thunk_return": "bool",
+   "purpose_confidence": "inferred",
+   "description": "Sequence: move to within distance of location",
+   "used_by_scripts": 7,
+   "thunk": "0x406d30",
+   "impl": "0x5743a0"
+  },
+  {
+   "index": 213,
+   "name": "ComputeLocationBetween",
+   "name_source": "error-string",
+   "args": [
+    "location",
+    "location",
+    "float"
+   ],
+   "returns": "location",
+   "thunk_return": "int",
+   "purpose_confidence": "observed",
+   "description": "Interpolated location (t)",
+   "used_by_scripts": 14,
+   "thunk": "0x406d70",
+   "impl": "0x571c60"
+  },
+  {
+   "index": 214,
+   "name": "DeclareAsCombatTrainer",
+   "name_source": "error-string",
+   "args": [
+    "npc"
+   ],
+   "returns": "void",
+   "thunk_return": "void",
+   "purpose_confidence": "observed",
+   "description": "",
+   "used_by_scripts": 1,
+   "thunk": "0x406da0",
+   "impl": "0x579160"
+  },
+  {
+   "index": 215,
+   "name": "GetSpecialItem",
+   "name_source": "inferred",
+   "args": [
+    "int"
+   ],
+   "returns": "object",
+   "thunk_return": "int",
+   "purpose_confidence": "inferred",
+   "description": "Object with subtype 0x1a+i (0..6)",
+   "used_by_scripts": 14,
+   "thunk": "0x406dd0",
+   "impl": "0x57a950"
+  },
+  {
+   "index": 216,
+   "name": "GetNumberOfPCs",
+   "name_source": "inferred",
+   "args": [],
+   "returns": "int",
+   "thunk_return": "int",
+   "purpose_confidence": "observed",
+   "description": "",
+   "used_by_scripts": 44,
+   "thunk": "0x406df0",
+   "impl": "0x57aa20"
+  },
+  {
+   "index": 217,
+   "name": "GetPC",
+   "name_source": "inferred",
+   "args": [
+    "int"
+   ],
+   "returns": "pc",
+   "thunk_return": "int",
+   "purpose_confidence": "observed",
+   "description": "",
+   "used_by_scripts": 46,
+   "thunk": "0x406e00",
+   "impl": "0x57aa50"
+  },
+  {
+   "index": 218,
+   "name": "AddAsSubordinate",
+   "name_source": "error-string",
+   "args": [
+    "soldier",
+    "soldier"
+   ],
+   "returns": "void",
+   "thunk_return": "void",
+   "purpose_confidence": "observed",
+   "description": "chief, subordinate",
+   "used_by_scripts": 83,
+   "thunk": "0x406e20",
+   "impl": "0x57aa70"
+  },
+  {
+   "index": 219,
+   "name": "RemoveAllSubordinates",
+   "name_source": "error-string",
+   "args": [
+    "soldier"
+   ],
+   "returns": "void",
+   "thunk_return": "void",
+   "purpose_confidence": "observed",
+   "description": "",
+   "used_by_scripts": 18,
+   "thunk": "0x406e50",
+   "impl": "0x57acc0"
+  },
+  {
+   "index": 220,
+   "name": "SwitchToAlertPath",
+   "name_source": "error-string",
+   "args": [
+    "npc"
+   ],
+   "returns": "void",
+   "thunk_return": "void",
+   "purpose_confidence": "observed",
+   "description": "",
+   "used_by_scripts": 51,
+   "thunk": "0x406e80",
+   "impl": "0x57ad30"
+  },
+  {
+   "index": 221,
+   "name": "IsActorRider",
+   "name_source": "error-string",
+   "args": [
+    "actor"
+   ],
+   "returns": "bool",
+   "thunk_return": "bool",
+   "purpose_confidence": "observed",
+   "description": "",
+   "used_by_scripts": 89,
+   "thunk": "0x406eb0",
+   "impl": "0x57ad90"
+  },
+  {
+   "index": 222,
+   "name": "IsUnblipped",
+   "name_source": "error-string",
+   "args": [
+    "actor"
+   ],
+   "returns": "bool",
+   "thunk_return": "bool",
+   "purpose_confidence": "observed",
+   "description": "",
+   "used_by_scripts": 94,
+   "thunk": "0x406ee0",
+   "impl": "0x570ec0"
+  },
+  {
+   "index": 223,
+   "name": "IsBlazonWon",
+   "name_source": "inferred",
+   "args": [
+    "actor"
+   ],
+   "returns": "bool",
+   "thunk_return": "bool",
+   "purpose_confidence": "inferred",
+   "description": "Error text mentions LoseBlazon [args/return fixed in round-2 review]",
+   "used_by_scripts": 9,
+   "thunk": "0x406f10",
+   "impl": "0x579730"
+  },
+  {
+   "index": 224,
+   "name": "CreateRepulsivePoint",
+   "name_source": "inferred",
+   "args": [
+    "location",
+    "float",
+    "float",
+    "int"
+   ],
+   "returns": "repulsor",
+   "thunk_return": "int",
+   "purpose_confidence": "inferred",
+   "description": "[args/return fixed in round-2 review]",
+   "used_by_scripts": 159,
+   "thunk": "0x406f40",
+   "impl": "0x57adf0"
+  },
+  {
+   "index": 225,
+   "name": "SetEngineValue4cc0",
+   "name_source": "inferred",
+   "args": [
+    "int"
+   ],
+   "returns": "void",
+   "thunk_return": "void",
+   "purpose_confidence": "unknown",
+   "description": "Stores short in engine+0x4cc0 and updates NPCs; unknown",
+   "used_by_scripts": 0,
+   "thunk": "0x406f70",
+   "impl": "0x57ae60"
+  },
+  {
+   "index": 226,
+   "name": "RecordFreezeAll",
+   "name_source": "error-string",
+   "args": [
+    "bool"
+   ],
+   "returns": "void",
+   "thunk_return": "void",
+   "purpose_confidence": "observed",
+   "description": "",
+   "used_by_scripts": 73,
+   "thunk": "0x406fa0",
+   "impl": "0x577df0"
+  },
+  {
+   "index": 227,
+   "name": "RemoveRepulsivePoint",
+   "name_source": "inferred",
+   "args": [
+    "repulsor"
+   ],
+   "returns": "void",
+   "thunk_return": "void",
+   "purpose_confidence": "inferred",
+   "description": "FUN_004eca10",
+   "used_by_scripts": 0,
+   "thunk": "0x406fd0",
+   "impl": "0x57ae40"
+  },
+  {
+   "index": 228,
+   "name": "SetEmoticon",
+   "name_source": "inferred",
+   "args": [
+    "npc",
+    "int",
+    "int"
+   ],
+   "returns": "void",
+   "thunk_return": "void",
+   "purpose_confidence": "observed",
+   "description": "type, duration",
+   "used_by_scripts": 170,
+   "thunk": "0x407000",
+   "impl": "0x57aed0"
+  },
+  {
+   "index": 229,
+   "name": "ConfiscateMoney",
+   "name_source": "inferred",
+   "args": [
+    "human"
+   ],
+   "returns": "void",
+   "thunk_return": "void",
+   "purpose_confidence": "observed",
+   "description": "",
+   "used_by_scripts": 49,
+   "thunk": "0x407030",
+   "impl": "0x5729a0"
+  },
+  {
+   "index": 230,
+   "name": "AreAllPCsInside",
+   "name_source": "inferred",
+   "args": [
+    "zone"
+   ],
+   "returns": "bool",
+   "thunk_return": "bool",
+   "purpose_confidence": "observed",
+   "description": "",
+   "used_by_scripts": 0,
+   "thunk": "0x407060",
+   "impl": "0x571e30"
+  },
+  {
+   "index": 231,
+   "name": "AreAllEnemiesInsideHS",
+   "name_source": "error-string",
+   "args": [
+    "zone"
+   ],
+   "returns": "bool",
+   "thunk_return": "bool",
+   "purpose_confidence": "observed",
+   "description": "",
+   "used_by_scripts": 5,
+   "thunk": "0x407090",
+   "impl": "0x571ef0"
+  },
+  {
+   "index": 232,
+   "name": "AddPCToGang",
+   "name_source": "inferred",
+   "args": [
+    "pc"
+   ],
+   "returns": "void",
+   "thunk_return": "void",
+   "purpose_confidence": "inferred",
+   "description": "",
+   "used_by_scripts": 10,
+   "thunk": "0x4070c0",
+   "impl": "0x57afe0"
+  },
+  {
+   "index": 233,
+   "name": "AttachScrollToNPC",
+   "name_source": "inferred",
+   "args": [
+    "npc",
+    "scroll"
+   ],
+   "returns": "void",
+   "thunk_return": "void",
+   "purpose_confidence": "observed",
+   "description": "NULL scroll detaches",
+   "used_by_scripts": 77,
+   "thunk": "0x4070f0",
+   "impl": "0x5785f0"
+  },
+  {
+   "index": 234,
+   "name": "AreAllBlazonsWon",
+   "name_source": "inferred",
+   "args": [],
+   "returns": "bool",
+   "thunk_return": "bool",
+   "purpose_confidence": "inferred",
+   "description": "",
+   "used_by_scripts": 1,
+   "thunk": "0x407120",
+   "impl": "0x579690"
+  },
+  {
+   "index": 235,
+   "name": "IsBonusItemPickedUp",
+   "name_source": "error-string",
+   "args": [
+    "object"
+   ],
+   "returns": "bool",
+   "thunk_return": "bool",
+   "purpose_confidence": "observed",
+   "description": "",
+   "used_by_scripts": 72,
+   "thunk": "0x407130",
+   "impl": "0x57b080"
+  },
+  {
+   "index": 236,
+   "name": "GetRansomMoney",
+   "name_source": "error-string",
+   "args": [],
+   "returns": "int",
+   "thunk_return": "int",
+   "purpose_confidence": "observed",
+   "description": "",
+   "used_by_scripts": 8,
+   "thunk": "0x407160",
+   "impl": "0x57b0f0"
+  },
+  {
+   "index": 237,
+   "name": "SetRansomMoney",
+   "name_source": "error-string",
+   "args": [
+    "int"
+   ],
+   "returns": "void",
+   "thunk_return": "void",
+   "purpose_confidence": "observed",
+   "description": "",
+   "used_by_scripts": 5,
+   "thunk": "0x407170",
+   "impl": "0x57b120"
+  },
+  {
+   "index": 238,
+   "name": "GetScreenValue1c",
+   "name_source": "inferred",
+   "args": [],
+   "returns": "int",
+   "thunk_return": "int",
+   "purpose_confidence": "unknown",
+   "description": "Reads screen/camera +0x1c; unknown",
+   "used_by_scripts": 0,
+   "thunk": "0x4071a0",
+   "impl": "0x57b150"
+  },
+  {
+   "index": 239,
+   "name": "Debrief",
+   "name_source": "inferred",
+   "args": [],
+   "returns": "void",
+   "thunk_return": "void",
+   "purpose_confidence": "observed",
+   "description": "Invokes script handler \"Debrief\"",
+   "used_by_scripts": 1,
+   "thunk": "0x4071b0",
+   "impl": "0x57b160"
+  },
+  {
+   "index": 240,
+   "name": "IsActorActive",
+   "name_source": "error-string",
+   "args": [
+    "actor"
+   ],
+   "returns": "bool",
+   "thunk_return": "bool",
+   "purpose_confidence": "observed",
+   "description": "",
+   "used_by_scripts": 22,
+   "thunk": "0x4071c0",
+   "impl": "0x570d40"
+  },
+  {
+   "index": 241,
+   "name": "SetProfileExperiences",
+   "name_source": "inferred",
+   "args": [
+    "int",
+    "int",
+    "int"
+   ],
+   "returns": "void",
+   "thunk_return": "void",
+   "purpose_confidence": "inferred",
+   "description": "Profile variant of #242",
+   "used_by_scripts": 1,
+   "thunk": "0x4071f0",
+   "impl": "0x57b2b0"
+  },
+  {
+   "index": 242,
+   "name": "SetExperiences",
+   "name_source": "error-string",
+   "args": [
+    "pc",
+    "int",
+    "int"
+   ],
+   "returns": "void",
+   "thunk_return": "void",
+   "purpose_confidence": "observed",
+   "description": "",
+   "used_by_scripts": 0,
+   "thunk": "0x407220",
+   "impl": "0x57b2f0"
+  },
+  {
+   "index": 243,
+   "name": "RecordUnBlip",
+   "name_source": "error-string",
+   "args": [
+    "actor"
+   ],
+   "returns": "bool",
+   "thunk_return": "bool",
+   "purpose_confidence": "observed",
+   "description": "",
+   "used_by_scripts": 343,
+   "thunk": "0x407250",
+   "impl": "0x575290"
+  },
+  {
+   "index": 244,
+   "name": "SetPatchAnimationActive",
+   "name_source": "inferred",
+   "args": [
+    "patch",
+    "bool"
+   ],
+   "returns": "void",
+   "thunk_return": "void",
+   "purpose_confidence": "inferred",
+   "description": "patch+0x18 -> +0x12",
+   "used_by_scripts": 87,
+   "thunk": "0x407280",
+   "impl": "0x57b350"
+  },
+  {
+   "index": 245,
+   "name": "GetNumberOfLivingPCs",
+   "name_source": "inferred",
+   "args": [],
+   "returns": "int",
+   "thunk_return": "int",
+   "purpose_confidence": "inferred",
+   "description": "",
+   "used_by_scripts": 2,
+   "thunk": "0x4072b0",
+   "impl": "0x57b370"
+  },
+  {
+   "index": 246,
+   "name": "AreAllLivingPCsInside",
+   "name_source": "inferred",
+   "args": [
+    "zone"
+   ],
+   "returns": "bool",
+   "thunk_return": "bool",
+   "purpose_confidence": "inferred",
+   "description": "",
+   "used_by_scripts": 3,
+   "thunk": "0x4072c0",
+   "impl": "0x57b3d0"
+  },
+  {
+   "index": 247,
+   "name": "TransformHandleTargetToTakeTarget",
+   "name_source": "error-string",
+   "args": [
+    "target"
+   ],
+   "returns": "void",
+   "thunk_return": "void",
+   "purpose_confidence": "observed",
+   "description": "",
+   "used_by_scripts": 1,
+   "thunk": "0x4072f0",
+   "impl": "0x57b450"
+  },
+  {
+   "index": 248,
+   "name": "IsPCSelected",
+   "name_source": "error-string",
+   "args": [
+    "pc"
+   ],
+   "returns": "bool",
+   "thunk_return": "bool",
+   "purpose_confidence": "observed",
+   "description": "",
+   "used_by_scripts": 1,
+   "thunk": "0x407320",
+   "impl": "0x57b4f0"
+  },
+  {
+   "index": 249,
+   "name": "GetNumberOfSelectedPCs",
+   "name_source": "inferred",
+   "args": [],
+   "returns": "int",
+   "thunk_return": "int",
+   "purpose_confidence": "inferred",
+   "description": "",
+   "used_by_scripts": 1,
+   "thunk": "0x407350",
+   "impl": "0x57b5e0"
+  },
+  {
+   "index": 250,
+   "name": "GetSelectedPC",
+   "name_source": "error-string",
+   "args": [
+    "int"
+   ],
+   "returns": "pc",
+   "thunk_return": "int",
+   "purpose_confidence": "observed",
+   "description": "",
+   "used_by_scripts": 13,
+   "thunk": "0x407360",
+   "impl": "0x57b5f0"
+  },
+  {
+   "index": 251,
+   "name": "PlayJingle6",
+   "name_source": "inferred",
+   "args": [],
+   "returns": "void",
+   "thunk_return": "void",
+   "purpose_confidence": "inferred",
+   "description": "FUN_005a88e0(6)",
+   "used_by_scripts": 0,
+   "thunk": "0x407380",
+   "impl": "0x57b780"
+  },
+  {
+   "index": 252,
+   "name": "MakePCCrouched",
+   "name_source": "error-string",
+   "args": [
+    "pc"
+   ],
+   "returns": "void",
+   "thunk_return": "void",
+   "purpose_confidence": "observed",
+   "description": "",
+   "used_by_scripts": 1,
+   "thunk": "0x407390",
+   "impl": "0x57b7a0"
+  },
+  {
+   "index": 253,
+   "name": "TestPCActionTable253",
+   "name_source": "inferred",
+   "args": [
+    "action"
+   ],
+   "returns": "bool",
+   "thunk_return": "bool",
+   "purpose_confidence": "unknown",
+   "description": "PC-action table test like #209/#210; unknown",
+   "used_by_scripts": 7,
+   "thunk": "0x4073c0",
+   "impl": "0x57b800"
+  },
+  {
+   "index": 254,
+   "name": "SetPatchFlagC",
+   "name_source": "inferred",
+   "args": [
+    "patch",
+    "bool"
+   ],
+   "returns": "void",
+   "thunk_return": "void",
+   "purpose_confidence": "unknown",
+   "description": "Sets patch+0xc; unknown",
+   "used_by_scripts": 3,
+   "thunk": "0x4073f0",
+   "impl": "0x57ba50"
+  },
+  {
+   "index": 255,
+   "name": "TestPCActionTable255",
+   "name_source": "inferred",
+   "args": [
+    "action"
+   ],
+   "returns": "bool",
+   "thunk_return": "bool",
+   "purpose_confidence": "unknown",
+   "description": "PC-action table test like #209/#210; unknown",
+   "used_by_scripts": 7,
+   "thunk": "0x407420",
+   "impl": "0x57a6d0"
+  },
+  {
+   "index": 256,
+   "name": "GetPCType",
+   "name_source": "inferred",
+   "args": [
+    "pc"
+   ],
+   "returns": "int",
+   "thunk_return": "int",
+   "purpose_confidence": "observed",
+   "description": "Compares profile names (RobinTown, ...)",
+   "used_by_scripts": 2,
+   "thunk": "0x407450",
+   "impl": "0x57ba60"
+  },
+  {
+   "index": 257,
+   "name": "SelectPC",
+   "name_source": "inferred",
+   "args": [
+    "pc",
+    "bool"
+   ],
+   "returns": "void",
+   "thunk_return": "void",
+   "purpose_confidence": "observed",
+   "description": "NULL allowed",
+   "used_by_scripts": 0,
+   "thunk": "0x407470",
+   "impl": "0x57bdb0"
+  },
+  {
+   "index": 258,
+   "name": "HasAnyActionSelected",
+   "name_source": "error-string",
+   "args": [
+    "pc"
+   ],
+   "returns": "bool",
+   "thunk_return": "bool",
+   "purpose_confidence": "observed",
+   "description": "",
+   "used_by_scripts": 1,
+   "thunk": "0x4074a0",
+   "impl": "0x57bed0"
+  },
+  {
+   "index": 259,
+   "name": "GetActionState",
+   "name_source": "inferred",
+   "args": [
+    "human"
+   ],
+   "returns": "int",
+   "thunk_return": "int",
+   "purpose_confidence": "observed",
+   "description": "",
+   "used_by_scripts": 5,
+   "thunk": "0x4074d0",
+   "impl": "0x5766f0"
+  },
+  {
+   "index": 260,
+   "name": "SetActionState",
+   "name_source": "inferred",
+   "args": [
+    "human",
+    "int"
+   ],
+   "returns": "void",
+   "thunk_return": "void",
+   "purpose_confidence": "inferred",
+   "description": "",
+   "used_by_scripts": 0,
+   "thunk": "0x4074f0",
+   "impl": "0x576830"
+  },
+  {
+   "index": 261,
+   "name": "GetCampaignFlag1c0",
+   "name_source": "inferred",
+   "args": [],
+   "returns": "bool",
+   "thunk_return": "bool",
+   "purpose_confidence": "unknown",
+   "description": "campaign+0x1c0; unknown",
+   "used_by_scripts": 1,
+   "thunk": "0x407520",
+   "impl": "0x57bfe0"
+  },
+  {
+   "index": 262,
+   "name": "ScreenEffect262",
+   "name_source": "inferred",
+   "args": [
+    "int"
+   ],
+   "returns": "void",
+   "thunk_return": "void",
+   "purpose_confidence": "unknown",
+   "description": "Screen effect loop; unknown",
+   "used_by_scripts": 1,
+   "thunk": "0x407530",
+   "impl": "0x57bff0"
+  },
+  {
+   "index": 263,
+   "name": "LinkTargetToPatch",
+   "name_source": "error-string",
+   "args": [
+    "target",
+    "anim"
+   ],
+   "returns": "void",
+   "thunk_return": "void",
+   "purpose_confidence": "observed",
+   "description": "",
+   "used_by_scripts": 0,
+   "thunk": "0x407560",
+   "impl": "0x57c500"
+  },
+  {
+   "index": 264,
+   "name": "ForbidNPCRemark",
+   "name_source": "inferred",
+   "args": [
+    "npc",
+    "int",
+    "bool"
+   ],
+   "returns": "void",
+   "thunk_return": "void",
+   "purpose_confidence": "observed",
+   "description": "remark id < 120",
+   "used_by_scripts": 12,
+   "thunk": "0x407590",
+   "impl": "0x573010"
+  }
+ ]
+}

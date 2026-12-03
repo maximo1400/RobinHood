@@ -1,0 +1,172 @@
+# Animation timing and selection (workstream I, round 3)
+
+Sources: Ghidra 12.2 decompilation of `game/Game.exe` (all functions 0x400000–0x640000 exported with REA),
+`.rhs`/`.rhm` data. Tools: `tools/rhanim.py` (anim tables, contact sheets, JSON), engine module
+`engine/src/anim.rs`. Machine-readable table: `notes/anim_table.json`.
+
+Legend: **[bin]** read in Game.exe code · **[data]** checked against the shipped files · **[vis]** judged from the
+frames (`rhanim.py sheet`) · **[inf]** inferred, not proven.
+
+## 1. Tick length: 40 ms (25 ticks/s) [bin]
+
+- Main loop `FUN_0050f710` (RHgame): stores `GetTickCount()` at the start of every frame and, after
+  update and draw, **busy-waits until 40 ms (`0x28`) have passed**. A debug/slow flag (`FUN_00546050()+0x18`)
+  uses 400 ms instead, and `+0x1b` disables the limiter.
+- One level update per frame: `FUN_004c6ef0` (`RHengine`) increments the tick counter `level+0x4a94` once per call
+  and uses `tick % 25 == 0` / `tick / 25` as whole seconds (it calls the script hourglass with `tick/25`).
+  Other AI code uses `% 0x14`, `% 100`, `& 7` and `& 0x1f` on the same counter.
+- `timeGetTime` is only used for sound (`FUN_005a9420`) and CPU-MHz calibration (`FUN_0060f250`, RDTSC). There is no
+  QueryPerformanceCounter. The game speed is frame-locked: a slow PC runs slower.
+
+### How frame `duration` is consumed [bin]
+Per sprite: `+0x184` current group, `+0x186` frame index, `+0x188` tick counter inside the frame.
+`FUN_005b7820(mode)` runs once per tick. In the loop modes it increments `+0x188`, and if `duration[frame] < +0x188`
+it advances the frame and resets the counter to 0. Resets put `+0x188 = 0xFFFF` (−1).
+**A frame is shown for `duration + 1` ticks.** A 0 duration means 1 tick, so `duration` is not a plain tick count.
+(`engine/src/formats/rhs.rs::frame_at` still uses `max(duration,1)`. `engine/src/anim.rs` implements the
+exact rule, and scene.rs now uses it.)
+
+Play modes of `FUN_005b7820` (third argument of `FUN_005b8050`, set up by `FUN_005b7300`):
+| mode | behaviour |
+|---|---|
+| 0, 6 | loop. Mode 6 starts at frame `unk` (key frame). Returns 1 when the last frame's last tick is reached |
+| 1 | play once, then frame 0 (returns 0) |
+| 2 | one frame per tick, ignores durations (used for ladder climbing 20/21 and guard loops 35/38) |
+| 3 | advance 2 frames per step |
+| 4, 5 | idle loops that start only with probability (`rand() > 0x82` / `> 0x146` → wait) |
+| 7 | turn in place: at the key frame, rotate facing by −2 (mod 16), up to 8 times |
+| 8, 9 | play to frame n−1 / n−2 and hold |
+| 0xb | hold frame 0 |
+| 0xc | jump to the last frame |
+| 0xd | play backwards |
+| 0xe | play forward 2 frames per step and hold at n−2 |
+
+## 2. Action id → animation [bin]
+
+**There is no separate action→animation table: an action id *is* the `.rhs` `anim_id`.**
+- `FUN_005bf160` (RHSpriteScriptor.cpp, loads a character `.rhs` for a profile) allocates a **283-entry
+  (0x11b) u16 table** filled with 0xFFFF. `FUN_005bfef0` reads the groups (14-byte header each) and sets
+  `table[anim_id] = index of the first group with that anim_id`.
+- `FUN_005b8050(order, anim, mode, …)` / `FUN_005b86b0` (move variant) compute
+  **`sprite+0x184 = table[anim] + facing(sprite+0xd8)`**. If `table[anim] == 0xFFFF` the game logs
+  "Trying to play non-existing animation %i of sprite %s".
+- Orders (`RHorder`) carry the action at `+0x24`. `FUN_00475bd0` dispatches on it: ids `0x28..0x145` use a byte jump
+  table at 0x4787f4, and ids < 0x28 or unknown go to `FUN_00464b20`. Most cases call `FUN_005b8050(order, action, 0, 0)`
+  with the action id itself.
+- Script natives RecordPlayAnim/Loop/Freeze (#49–51) pass anim ids straight through. The ids 3, 54, 158–160, 206, 210,
+  211, 216, 250, 269 and 270 seen in scripts are therefore `.rhs` anim ids. The NOTES claim "anim_id 0..45" was
+  only Allan's count of animations: **anim_ids range from 0 to 282 across `Characters/*.rhs`** [data].
+- The mission `action` fields (SCOT `action`, TOTO/OILE/BORG `action`) are initial anim ids too [data].
+  Seen values: 3 (2,500+), 0, 14, 45, 47, 48, 134, 136, 159, 162 and 270.
+
+Confirmed names: **6 = walk** and **10 = run** (`RecordMove` native 0x5740b0: style 0/2 → action 6, style 1/3 → 10;
+`SetPathWalkingStyle` 0 walk / 1 run). 0 and 1 are alternating idles (`FUN_00464b20` cases 0 and 1 switch the order's
+action to each other). Posture side effects come from `FUN_0046bcf0(p)` (stores `p` at `+0x144` and calls vtable+0x44).
+After the anim ends, p = 1 for standing (2, 4, 5, 8, 12, 18, 23), 10 for crouched (13, 15, 17, 22) and 5 for
+climbing (19, 21, 24). That posture reading is **[inf]**: the values match the visuals, but the native
+GetPosture codes (0, 2, 4..16, 666) are a different encoding.
+Ladder actions 0x12a and 0x12b play anims 0x14 and 0x15 in mode 2. Actions 0x128 and 0x129 play 0x23 and 0x26.
+
+The 39 names in `notes/anim_table.json` carry a confidence: binary, data or visual. The other 231 ids only have
+their per-character availability and timing. Which characters have which ids splits as follows:
+- 0–12, 34–41, 44, 45, 47–51, 127, 215, 268–270: nearly all humans.
+- 13–18, 42, 43, 46, 81–84, 126, 134–139, 248: the 10 PC heroes.
+- 19–24: climbers (RobinHood, RobinTown, Stuteley, WillScarlet, MerryManB).
+- 25–33, 97–99, 128–132: RobinHood, RobinTown, WillScarlet and MerryManA (bow specials **[inf]**).
+- 52–79, 85–96, 100–123, 140–166, 202–209, 227–237: soldiers.
+- 180–188 and 199–201: LittleJohn.
+- 272–281: RobinTown only.
+- 190–197 and 221–226: bonus and accessory objects.
+
+Speeds [data]: walk (6) 22 frames, 88 px per cycle = 4 px/tick = 100 px/s. Run (10) 16 frames, 112 px = 7 px/tick
+= 175 px/s. Crouch-walk (16) 27 px over 32 ticks ≈ 0.84 px/tick.
+
+### Facing [bin]
+- dir → vector: `FUN_005fcd40(d, s)` = (`table_x[d]`, `s * table_y[d]`). The tables at 0x67a7a0/0x67a7e0 are
+  sin(d·22.5°) and −cos(d·22.5°). **0 = up, 4 = right, 8 = down, 12 = left (clockwise).**
+  `s` is 1.0 or `0x3f12d5e8` = 0.5736 (isometric y compression; elsewhere the inverse 1.7434468 is used).
+- vector → dir: `FUN_005fcc50(s)` rotates by 11.25°, scales x by `s` and picks the octant/half by comparisons, i.e.
+  **`dir = round(atan2(s·dx, −dy) / 22.5°) mod 16`** (60 call sites with s = 0.5736 and 24 with s = 1).
+- Movement: `FUN_005b86b0` turns `+0xd8` (current facing) toward `+0xda` (wanted facing). While they differ, the speed
+  is ×0.6 (min 0.7).
+- `FUN_005fcdf0(d)` = d/16·2π + 0.1 rad: dir → angle.
+
+## 3. `.rhs` fields [bin]
+
+Loader `FUN_005bfef0` builds a 100-byte in-memory group:
+| offset | content | from file |
+|---|---|---|
+| +0x00 u16 | **key frame** | group `unk` |
+| +0x04 f32 | average speed = Σ extra / Σ max(duration,1) | |
+| +0x10 u16 | Σ extra (total displacement) | |
+| +0x18 vec<u32> | bank frames | frame `bank_frame` |
+| +0x28 vec<u16> | durations | frame `duration` |
+| +0x38 vec<u16> | **abs(extra)** | frame `extra` |
+| +0x48 vec<pt> | frame offsets (x, y as float pair) | frame `x`, `y` |
+| +0x58 vec<u16> | **SFX ids** | frame `flags` |
+The group `point` is read into a float pair (facing vector / hot spot, not used by the code above).
+
+- **group `unk` = key ("action") frame.** `FUN_005b7720` turns it into the trigger point `(+0x18c frame, +0x18e tick)`:
+  - normally (unk, 0);
+  - if unk == 0: (1, 0) when `duration[0] == 0`, else (0, 1);
+  - if unk ≥ n−1 and n > 2: (n−2, duration[n−2]), the end of the second-to-last frame;
+  - 1-frame groups with duration < 2 never trigger.
+  `FUN_005b8050` returns 0 ("event now") when playback reaches that point. This is when an arrow leaves the bow,
+  a blow lands, and so on. 76 % of groups have unk = n−1, which is "near the end". Mode 6 starts playing at this frame.
+- **frame `extra` = movement step.** When a frame starts (counter 0), a moving character advances |extra| × speed
+  pixels (`FUN_005b86b0` via `FUN_005bdc20`; mode 3 doubles it). Negative values move the same distance.
+  The sign is dropped by the loader; **[inf]** it marks backward steps in the source data.
+- **frame `flags` = SFX id** played when the frame starts. `FUN_005bb5f0` returns it when the counter is 0 and it
+  differs from the last one (`+0x18a`). Callers (`FUN_00486a80`, `FUN_00491570`, `FUN_004a6070`, `FUN_004a8300`)
+  post it with the sprite position and `sprite+0xfc` (or 9) through `FUN_0045abf0` (event type 4). RHsoundcache
+  `FUN_005ae380(sfx, material)` warns "Incorrect material type supplied (SFX id %d). Probably due an incorrect edition of
+  the animation" when the material is > 8. Common ids: 150/159 (all footsteps), 95/104 (walk), 40/49 (run), 114/123
+  and 191/192 (ladder). **[inf]** `sprite+0xfc` is the ground material (0..8) for footsteps. It is the SCOT/actor field
+  NOTES calls `light`, which is capped at 8 with a level default — "light" is probably a misnomer.
+
+## 4. Heroes per SCOT slot [bin]
+
+- SCOT records (`FUN_004c2200`) become 0x30-byte beam points. The last byte of the file record (the
+  `last` field in notes/levels.md) is stored at **+0x18 and names a fixed hero**. `FUN_00453e60` (RHCampaign.cpp)
+  does `switch(last-1)` at 0x453f45 (jump table 0x4549f0) and finds the team member whose profile name (`+0x40 → +0x18`)
+  matches:
+  | last | profile name (Game.exe string) | `.rhs` |
+  |---|---|---|
+  | 1 | "Frere Tuck" 0x6ab988 | Friar Tuck |
+  | 2 | "Lady Marianne" 0x6ab960 | LadyMarian |
+  | 3 | "Petit Jean" 0x6ab994 | LittleJohn |
+  | 4 | "Robin des bois" 0x6ab9a0 or "Robin des villes" 0x6abb98 | RobinHood / RobinTown |
+  | 5 | "Stutely" 0x6ab980 | Stuteley |
+  | 6 | "Will Ecarlate" 0x6ab970 | WillScarlet |
+  | 0 | none: assigned below | |
+  In the data [data]: 204 × 0, 12 × 4 (Robin), 1 × 2 (H09: Marian), 1 × 5 (SherwoodOutro: Stuteley).
+- The other points are filled from the team the player chose (`+0x1b4` list) with `FUN_00454c00(point, hero)`. It
+  accepts a hero only if the hero's item/skill ids (profile +0x48..+0x50 and +0x5c..+0x68) cover the point's
+  **10 SCOT flag bits**: bit0 needs skill 0x15, bit1 0x16, bit2 0x1c, bit3 item 1, bit4 0x19/0x1a, bit5 0x1b,
+  bit6 item 2/3, bit7 9, bit8 0xd/0xe, bit9 0x17. The skill names are not identified yet.
+  When no candidate fits, the next pass takes any hero. In campaign mode 8 the points are shuffled (100 random swaps).
+- The PC object stores its beam index at `+0x4ea` (`FUN_00491fd0`). The script native at 0x571610 maps beam index →
+  PC, and `hidden_pcNN` / `BeamMe…` names are just script handles of the points.
+- profile.cpf section 3 (PCs) gives `rhs` directly (`RobinHood`, `RobinTown`, `LittleJohn`, `Friar Tuck`,
+  `Stuteley`, `WillScarlet`, `LadyMarian`, `MerryManA/B/C`). `name_fr` is the string matched above.
+- Viewer (`engine/src/anim.rs::assign_heroes`): fixed heroes from `last`. The rest come from a default team
+  (Robin, Little John, Will, Tuck, Stuteley, Marian, MerryManA) without repeats. Flag requirements are ignored.
+
+## Engine changes (round 3)
+- `engine/src/anim.rs` (new): `TICK_MS = 40`, `frame_ticks = duration + 1`, `AnimTable` (283 entries,
+  `table[anim] + dir`), `dir_vector`/`dir_from_vector`, `Stride` (|extra| per frame start), `Route` (patrol
+  polyline), SCOT `last` reader and hero assignment. 5 unit and real-data tests.
+- `engine/src/scene.rs`: `TICK_SECONDS = 0.04`. Characters start in their mission action (falling back to 3, then 0).
+  Heroes are assigned per SCOT `last`. Soldiers and civilians in action 0/3 with a RAIL path walk it in anim 6 at the
+  data speed and face along it **[inf: the patrol route is walked back and forth, or round if closed]**.
+  `placements()` re-sorts walkers by their current feet.
+  Screenshots: `extracted/round3/anim_*.png` (`anim_S01_patrol_strip.png` = 4 moments, 0.6 s apart).
+
+## Open questions
+- Names of the remaining 231 anim ids. `FUN_00475bd0`'s 0x11e-entry jump table (0x4787f4) and the AI state machine
+  (RHartificialintelligence) would give the rest. Use `rhanim.py sheet` to look at the frames.
+- Real patrol behaviour (pauses at waypoints, waypoint scripts, `path2`) and walk vs run choice per soldier.
+- Skill ids behind the SCOT flag bits (profile.cpf PC numeric fields).
+- When "Robin des villes" (RobinTown) is used instead of RobinHood (the team composition per campaign chapter).
+- The material/footstep chain from the `FUN_0045abf0` event to `FUN_005ae380` is not traced end-to-end.
+- Mode-4/5 idle randomness and when the game picks idle 0/1 vs 3 at runtime.

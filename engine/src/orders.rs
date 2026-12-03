@@ -1,0 +1,233 @@
+//! Movement orders for player characters (see `notes/movement.md`).
+//!
+//! Confirmed from Game.exe:
+//! * The move animation is the order's action: 6 walk, 10 run (`RecordMove` 0x5740b0). The sprite
+//!   plays `table[anim] + facing` (`FUN_005b86b0` → `FUN_005b8050`).
+//! * Frames advance as in `FUN_005b7820` (a frame lasts `duration + 1` ticks); when a frame starts the
+//!   character moves |extra| × speed pixels (`FUN_005bdc20`). While the facing `+0xd8` differs from
+//!   the wanted facing `+0xda` the step is × 0.6, at least 0.7 px (`FUN_005b86b0`).
+//! * Arrived (order state 2 in `FUN_00467a50`): the character switches to action 0 (idle).
+//!
+//! **[inf]** The facing turns one 1/16 step per tick toward the wanted one (turn rate not located).
+
+use crate::anim::{self, AnimTable, dir_from_vector, ids};
+use crate::formats::rhs::RhsObject;
+use crate::nav::{NavMesh, PathPoint, Vec2};
+
+/// Speed factor of a plain move order (`param_5` of `FUN_005b86b0`) **[inf: 1.0 for heroes]**.
+pub const SPEED: f32 = 1.0;
+
+/// A player character that can be ordered around.
+#[derive(Debug, Clone)]
+pub struct Mover {
+    /// Exact map position of the feet.
+    pub pos: Vec2,
+    /// Walk area (index into [`NavMesh::areas`]) and layer the character stands on.
+    pub area: Option<usize>,
+    pub layer: u16,
+    /// Current facing (0 = up, clockwise).
+    pub dir: u8,
+    /// Remaining path; `path[next]` is the point walked to.
+    pub path: Vec<PathPoint>,
+    pub next: usize,
+    pub running: bool,
+    /// Animation played and its group.
+    pub anim: u16,
+    pub group: usize,
+    /// Frame index and tick counter inside it (`+0x186` / `+0x188`); `u16::MAX` = just reset.
+    pub frame: usize,
+    pub frame_tick: u16,
+    /// Tick the current (idle) animation started at (idle loops are played from the clock).
+    pub anim_start: u64,
+    /// Ticks simulated.
+    pub ticks: u64,
+}
+
+impl Mover {
+    pub fn new(pos: Vec2, area: Option<usize>, layer: u16, dir: u8, anim: u16, group: usize) -> Mover {
+        Mover {
+            pos,
+            area,
+            layer,
+            dir: dir & 15,
+            path: Vec::new(),
+            next: 0,
+            running: false,
+            anim,
+            group,
+            frame: 0,
+            frame_tick: u16::MAX,
+            anim_start: 0,
+            ticks: 0,
+        }
+    }
+
+    pub fn is_moving(&self) -> bool {
+        self.next < self.path.len()
+    }
+
+    /// Feet rounded to map pixels.
+    pub fn feet(&self) -> (i32, i32) {
+        (self.pos.0.round() as i32, self.pos.1.round() as i32)
+    }
+
+    /// Remaining waypoints including the current position (for the overlay).
+    pub fn remaining_path(&self) -> Vec<Vec2> {
+        if !self.is_moving() {
+            return Vec::new();
+        }
+        std::iter::once(self.pos).chain(self.path[self.next..].iter().map(|p| p.pos)).collect()
+    }
+
+    /// Start following `path` (from the current position). Returns false if the path is empty.
+    pub fn follow(&mut self, path: Vec<PathPoint>, running: bool, obj: &RhsObject, table: &AnimTable) -> bool {
+        if path.is_empty() {
+            return false;
+        }
+        let first_far = path.iter().position(|p| dist(p.pos, self.pos) > 0.5).unwrap_or(path.len());
+        self.path = path;
+        self.next = first_far;
+        if !self.is_moving() {
+            self.path.clear();
+            self.next = 0;
+            return false;
+        }
+        let anim = if running && table.has(ids::RUN) { ids::RUN } else { ids::WALK };
+        self.running = anim == ids::RUN;
+        if anim != self.anim || self.frame_tick == u16::MAX {
+            self.set_anim(anim, obj, table);
+        }
+        true
+    }
+
+    /// Stop where the character stands and go idle.
+    pub fn stop(&mut self, obj: &RhsObject, table: &AnimTable) {
+        self.path.clear();
+        self.next = 0;
+        self.go_idle(obj, table);
+    }
+
+    fn set_anim(&mut self, anim: u16, obj: &RhsObject, table: &AnimTable) {
+        self.anim = anim;
+        self.group = table.group(obj, anim, self.dir).unwrap_or(self.group);
+        self.frame = 0;
+        self.frame_tick = u16::MAX;
+        self.anim_start = self.ticks;
+    }
+
+    fn go_idle(&mut self, obj: &RhsObject, table: &AnimTable) {
+        let idle = [ids::IDLE_REST, ids::STAND].into_iter().find(|&a| table.has(a)).unwrap_or(self.anim);
+        self.set_anim(idle, obj, table);
+    }
+
+    /// One 40 ms tick.
+    pub fn step(&mut self, obj: &RhsObject, table: &AnimTable) {
+        self.ticks += 1;
+        if !self.is_moving() {
+            return;
+        }
+        // Facing: wanted = direction to the next point; turn one step per tick.
+        let target = self.path[self.next].pos;
+        let wanted = dir_from_vector(target.0 - self.pos.0, target.1 - self.pos.1);
+        let turning = wanted != self.dir;
+        if turning {
+            let d = (wanted as i32 - self.dir as i32).rem_euclid(16);
+            self.dir = ((self.dir as i32 + if d <= 8 { 1 } else { -1 }).rem_euclid(16)) as u8;
+        }
+        self.group = table.group(obj, self.anim, self.dir).unwrap_or(self.group);
+        let g = &obj.groups[self.group];
+        if g.frames.is_empty() {
+            return;
+        }
+        // FUN_005b7820 loop mode.
+        self.frame %= g.frames.len();
+        self.frame_tick = self.frame_tick.wrapping_add(1);
+        if self.frame_tick != 0 && self.frame_tick > g.frames[self.frame].duration {
+            self.frame = (self.frame + 1) % g.frames.len();
+            self.frame_tick = 0;
+        }
+        if self.frame_tick != 0 {
+            return;
+        }
+        let mut step = g.frames[self.frame].extra.unsigned_abs() as f32 * SPEED;
+        if step == 0.0 {
+            return;
+        }
+        if turning {
+            step = (step * 0.6).max(0.7);
+        }
+        self.advance(step);
+        if !self.is_moving() {
+            self.path.clear();
+            self.next = 0;
+            self.go_idle(obj, table);
+        }
+    }
+
+    fn advance(&mut self, mut d: f32) {
+        while d > 0.0 && self.is_moving() {
+            let p = self.path[self.next];
+            let rem = dist(self.pos, p.pos);
+            if rem <= d {
+                self.pos = p.pos;
+                self.area = Some(p.area);
+                self.layer = p.layer;
+                d -= rem;
+                self.next += 1;
+            } else {
+                let t = d / rem;
+                self.pos = (self.pos.0 + (p.pos.0 - self.pos.0) * t, self.pos.1 + (p.pos.1 - self.pos.1) * t);
+                d = 0.0;
+            }
+        }
+    }
+}
+
+fn dist(a: Vec2, b: Vec2) -> f32 {
+    (a.0 - b.0).hypot(a.1 - b.1)
+}
+
+/// Targets for a group order: the clicked point for the first character, then free points on rings
+/// around it, so that the group does not stack up **[inf: the game's formation code is not decoded]**.
+pub fn group_targets(nav: &NavMesh, area: usize, target: Vec2, count: usize) -> Vec<(usize, Vec2)> {
+    let mut out = vec![(area, target)];
+    let a = &nav.areas[area];
+    let mut ring = 1;
+    while out.len() < count && ring < 6 {
+        let n = 6 * ring;
+        for i in 0..n {
+            if out.len() >= count {
+                break;
+            }
+            let ang = i as f32 / n as f32 * std::f32::consts::TAU;
+            let r = 18.0 * ring as f32;
+            let p = (target.0 + r * ang.cos(), target.1 + r * ang.sin() * anim::ISO_Y);
+            if a.point_free(p, nav.half) && a.find_path(target, p, nav.half).is_some() {
+                out.push((area, p));
+            }
+        }
+        ring += 1;
+    }
+    while out.len() < count {
+        out.push((area, target));
+    }
+    out
+}
+
+/// Double-click detection for "run" orders: a second click within `DOUBLE_CLICK_MS` and 8 screen px.
+#[derive(Debug, Clone, Default)]
+pub struct ClickTracker {
+    last: Option<(u64, f32, f32)>,
+}
+
+/// Windows default double-click time **[inf]** (the game uses the system's double click).
+pub const DOUBLE_CLICK_MS: u64 = 500;
+
+impl ClickTracker {
+    /// Register a click at screen `(x, y)` and time `ms`; true if it completes a double click.
+    pub fn click(&mut self, ms: u64, x: f32, y: f32) -> bool {
+        let dbl = self.last.is_some_and(|(t, lx, ly)| ms.saturating_sub(t) <= DOUBLE_CLICK_MS && (lx - x).abs() <= 8.0 && (ly - y).abs() <= 8.0);
+        self.last = if dbl { None } else { Some((ms, x, y)) };
+        dbl
+    }
+}

@@ -1,0 +1,498 @@
+//! Pure-Rust stereo `f32` audio mixer (44.1 kHz, 2 channels).
+//!
+//! Supports:
+//! - One-shot and looping [`AudioBuffer`] voices with fractional linear-interpolation resampling
+//! - Incremental Ogg Vorbis streaming (`StreamingOgg`) for music tracks
+//! - Smooth volume/pan ramping and music crossfading
+//! - Soft limiting on the master bus so dense mixes never harsh-clip
+
+use super::decode::AudioBuffer;
+use lewton::inside_ogg::OggStreamReader;
+use std::collections::VecDeque;
+use std::io::Cursor;
+use std::sync::Arc;
+
+pub const OUTPUT_SAMPLE_RATE: u32 = 44_100;
+pub const OUTPUT_CHANNELS: u16 = 2;
+
+pub type VoiceId = u64;
+
+enum VoiceSource {
+    Buffer(Arc<AudioBuffer>),
+    OggStream(Box<StreamingOgg>),
+}
+
+#[derive(Clone)]
+struct SharedBytes(Arc<Vec<u8>>);
+
+impl AsRef<[u8]> for SharedBytes {
+    fn as_ref(&self) -> &[u8] {
+        &self.0
+    }
+}
+
+struct StreamingOgg {
+    data: SharedBytes,
+    reader: OggStreamReader<Cursor<SharedBytes>>,
+    sample_rate: u32,
+    channels: u16,
+    /// Interleaved normalized f32 samples decoded ahead of the playhead.
+    queue: VecDeque<f32>,
+    /// Fractional frame offset relative to frame 0 of `queue`.
+    frac: f64,
+    eof: bool,
+    looping: bool,
+}
+
+impl StreamingOgg {
+    fn new(data: Arc<Vec<u8>>, looping: bool) -> anyhow::Result<Self> {
+        let data = SharedBytes(data);
+        let reader = OggStreamReader::new(Cursor::new(data.clone()))
+            .map_err(|e| anyhow::anyhow!("Ogg stream open error: {e}"))?;
+        let sample_rate = reader.ident_hdr.audio_sample_rate;
+        let channels = reader.ident_hdr.audio_channels as u16;
+        if sample_rate == 0 || channels == 0 {
+            anyhow::bail!("invalid Ogg stream parameters");
+        }
+        let mut s = StreamingOgg {
+            data,
+            reader,
+            sample_rate,
+            channels,
+            queue: VecDeque::with_capacity(8192),
+            frac: 0.0,
+            eof: false,
+            looping,
+        };
+        s.ensure_frames(1024);
+        Ok(s)
+    }
+
+    fn ensure_frames(&mut self, needed_frames: usize) {
+        let ch = self.channels as usize;
+        let needed_samples = needed_frames * ch;
+        while self.queue.len() < needed_samples && !self.eof {
+            match self.reader.read_dec_packet_itl() {
+                Ok(Some(pkt)) => {
+                    self.queue.extend(pkt.into_iter().map(|s| s as f32 / 32768.0));
+                }
+                Ok(None) => {
+                    if self.looping {
+                        match OggStreamReader::new(Cursor::new(self.data.clone())) {
+                            Ok(new_reader) => {
+                                self.reader = new_reader;
+                            }
+                            Err(_) => {
+                                self.eof = true;
+                            }
+                        }
+                    } else {
+                        self.eof = true;
+                    }
+                }
+                Err(_) => {
+                    self.eof = true;
+                }
+            }
+        }
+    }
+
+    fn mix_into(&mut self, out: &mut [f32], state: &mut VoiceMixState, bus_gain: f32) -> bool {
+        let ch = self.channels as usize;
+        let step = self.sample_rate as f64 / OUTPUT_SAMPLE_RATE as f64;
+        let out_frames = out.len() / 2;
+        self.ensure_frames((out_frames as f64 * step) as usize + 4);
+
+        for frame in out.as_chunks_mut::<2>().0 {
+            if !state.step_envelope() {
+                return false;
+            }
+            if self.queue.len() < ch {
+                return false;
+            }
+            let (l, r) = sample_queue(&self.queue, ch, self.frac);
+            let gain = state.cur_volume * state.fade_gain * bus_gain;
+            let (gl, gr) = pan_gains(ch, state.cur_pan);
+            frame[0] += l * gain * gl;
+            frame[1] += r * gain * gr;
+
+            self.frac += step;
+            let advance = self.frac.floor() as usize;
+            if advance > 0 {
+                self.frac -= advance as f64;
+                let drop_samples = (advance * ch).min(self.queue.len());
+                self.queue.drain(..drop_samples);
+                if self.queue.len() < ch * 2 && !self.eof {
+                    self.ensure_frames(2048);
+                }
+            }
+        }
+        true
+    }
+}
+
+struct VoiceMixState {
+    pos: f64,
+    step: f64,
+    cur_volume: f32,
+    target_volume: f32,
+    cur_pan: f32,
+    target_pan: f32,
+    looping: bool,
+    fade_gain: f32,
+    fade_rate: f32,
+}
+
+impl VoiceMixState {
+    #[inline]
+    fn step_envelope(&mut self) -> bool {
+        self.cur_volume += (self.target_volume - self.cur_volume) * 0.005;
+        self.cur_pan += (self.target_pan - self.cur_pan) * 0.005;
+        self.fade_gain = (self.fade_gain + self.fade_rate).clamp(0.0, 1.0);
+        !(self.fade_rate < 0.0 && self.fade_gain <= 0.0001)
+    }
+}
+
+struct Voice {
+    id: VoiceId,
+    source: VoiceSource,
+    mix: VoiceMixState,
+    is_music: bool,
+}
+
+pub struct Mixer {
+    next_id: VoiceId,
+    voices: Vec<Voice>,
+    pub master_volume: f32,
+    pub sfx_volume: f32,
+    pub music_volume: f32,
+}
+
+impl Default for Mixer {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Mixer {
+    pub fn new() -> Self {
+        Mixer {
+            next_id: 1,
+            voices: Vec::new(),
+            master_volume: 1.0,
+            sfx_volume: 1.0,
+            music_volume: 0.7,
+        }
+    }
+
+    pub fn play_buffer(
+        &mut self,
+        buffer: Arc<AudioBuffer>,
+        volume: f32,
+        pan: f32,
+        looping: bool,
+    ) -> VoiceId {
+        let id = self.next_id;
+        self.next_id += 1;
+        let step = buffer.sample_rate as f64 / OUTPUT_SAMPLE_RATE as f64;
+        let vol = volume.clamp(0.0, 2.0);
+        let pan = pan.clamp(-1.0, 1.0);
+        self.voices.push(Voice {
+            id,
+            source: VoiceSource::Buffer(buffer),
+            mix: VoiceMixState {
+                pos: 0.0,
+                step,
+                cur_volume: vol,
+                target_volume: vol,
+                cur_pan: pan,
+                target_pan: pan,
+                looping,
+                fade_gain: 1.0,
+                fade_rate: 0.0,
+            },
+            is_music: false,
+        });
+        id
+    }
+
+    pub fn play_music_ogg(
+        &mut self,
+        ogg_bytes: Arc<Vec<u8>>,
+        crossfade_secs: f32,
+        looping: bool,
+    ) -> anyhow::Result<VoiceId> {
+        let stream = StreamingOgg::new(ogg_bytes, looping)?;
+        let step = stream.sample_rate as f64 / OUTPUT_SAMPLE_RATE as f64;
+        let had_music = self.fade_out_music(crossfade_secs);
+        let id = self.next_id;
+        self.next_id += 1;
+        let (fade_gain, fade_rate) = if had_music && crossfade_secs > 0.0 {
+            (0.0, 1.0 / (crossfade_secs * OUTPUT_SAMPLE_RATE as f32))
+        } else {
+            (1.0, 0.0)
+        };
+        self.voices.push(Voice {
+            id,
+            source: VoiceSource::OggStream(Box::new(stream)),
+            mix: VoiceMixState {
+                pos: 0.0,
+                step,
+                cur_volume: 1.0,
+                target_volume: 1.0,
+                cur_pan: 0.0,
+                target_pan: 0.0,
+                looping,
+                fade_gain,
+                fade_rate,
+            },
+            is_music: true,
+        });
+        Ok(id)
+    }
+
+    pub fn play_music_buffer(
+        &mut self,
+        buffer: Arc<AudioBuffer>,
+        crossfade_secs: f32,
+        looping: bool,
+    ) -> VoiceId {
+        let had_music = self.fade_out_music(crossfade_secs);
+        let id = self.next_id;
+        self.next_id += 1;
+        let step = buffer.sample_rate as f64 / OUTPUT_SAMPLE_RATE as f64;
+        let (fade_gain, fade_rate) = if had_music && crossfade_secs > 0.0 {
+            (0.0, 1.0 / (crossfade_secs * OUTPUT_SAMPLE_RATE as f32))
+        } else {
+            (1.0, 0.0)
+        };
+        self.voices.push(Voice {
+            id,
+            source: VoiceSource::Buffer(buffer),
+            mix: VoiceMixState {
+                pos: 0.0,
+                step,
+                cur_volume: 1.0,
+                target_volume: 1.0,
+                cur_pan: 0.0,
+                target_pan: 0.0,
+                looping,
+                fade_gain,
+                fade_rate,
+            },
+            is_music: true,
+        });
+        id
+    }
+
+    /// Fade out all active music voices over `fade_secs`. Returns `true` if any were active.
+    pub fn fade_out_music(&mut self, fade_secs: f32) -> bool {
+        let mut any = false;
+        if fade_secs <= 0.0 {
+            let before = self.voices.len();
+            self.voices.retain(|v| !v.is_music);
+            return self.voices.len() < before;
+        }
+        let rate = -1.0 / (fade_secs * OUTPUT_SAMPLE_RATE as f32);
+        for v in &mut self.voices {
+            if v.is_music {
+                v.mix.fade_rate = rate;
+                any = true;
+            }
+        }
+        any
+    }
+
+    pub fn set_voice_params(&mut self, id: VoiceId, volume: f32, pan: f32) {
+        if let Some(v) = self.voices.iter_mut().find(|v| v.id == id) {
+            v.mix.target_volume = volume.clamp(0.0, 2.0);
+            v.mix.target_pan = pan.clamp(-1.0, 1.0);
+        }
+    }
+
+    pub fn stop_voice(&mut self, id: VoiceId) {
+        self.voices.retain(|v| v.id != id);
+    }
+
+    pub fn clear_non_music(&mut self) {
+        self.voices.retain(|v| v.is_music);
+    }
+
+    pub fn is_voice_playing(&self, id: VoiceId) -> bool {
+        self.voices.iter().any(|v| v.id == id)
+    }
+
+    pub fn active_voice_count(&self) -> usize {
+        self.voices.len()
+    }
+
+    /// Mix `out.len() / 2` stereo frames into `out`, overwriting previous contents.
+    pub fn render(&mut self, out: &mut [f32]) {
+        out.fill(0.0);
+        let master = self.master_volume;
+        let sfx_bus = self.sfx_volume * master;
+        let music_bus = self.music_volume * master;
+
+        self.voices.retain_mut(|v| {
+            let bus = if v.is_music { music_bus } else { sfx_bus };
+            match &mut v.source {
+                VoiceSource::Buffer(buf) => mix_buffer(buf, out, &mut v.mix, bus),
+                VoiceSource::OggStream(stream) => stream.mix_into(out, &mut v.mix, bus),
+            }
+        });
+
+        for s in out.iter_mut() {
+            *s = soft_clip(*s);
+        }
+    }
+}
+
+fn mix_buffer(buf: &AudioBuffer, out: &mut [f32], state: &mut VoiceMixState, bus_gain: f32) -> bool {
+    let ch = buf.channels as usize;
+    let total_frames = buf.frame_count();
+    if total_frames == 0 || ch == 0 {
+        return false;
+    }
+
+    for frame in out.as_chunks_mut::<2>().0 {
+        if !state.step_envelope() {
+            return false;
+        }
+
+        let i0 = state.pos as usize;
+        if i0 >= total_frames {
+            if state.looping {
+                state.pos %= total_frames as f64;
+            } else {
+                return false;
+            }
+        }
+        let i0 = (state.pos as usize).min(total_frames - 1);
+        let i1 = if i0 + 1 < total_frames {
+            i0 + 1
+        } else if state.looping {
+            0
+        } else {
+            i0
+        };
+        let frac = (state.pos - i0 as f64) as f32;
+
+        let (l0, r0) = frame_lr(&buf.samples, ch, i0);
+        let (l1, r1) = frame_lr(&buf.samples, ch, i1);
+        let l = l0 + (l1 - l0) * frac;
+        let r = r0 + (r1 - r0) * frac;
+
+        let gain = state.cur_volume * state.fade_gain * bus_gain;
+        let (gl, gr) = pan_gains(ch, state.cur_pan);
+        frame[0] += l * gain * gl;
+        frame[1] += r * gain * gr;
+
+        state.pos += state.step;
+        if state.pos >= total_frames as f64 {
+            if state.looping {
+                state.pos %= total_frames as f64;
+            } else {
+                return false;
+            }
+        }
+    }
+    true
+}
+
+#[inline]
+fn frame_lr(samples: &[f32], ch: usize, idx: usize) -> (f32, f32) {
+    let off = idx * ch;
+    if ch == 1 {
+        let s = samples[off];
+        (s, s)
+    } else {
+        (samples[off], samples[off + 1])
+    }
+}
+
+#[inline]
+fn sample_queue(q: &VecDeque<f32>, ch: usize, frac: f64) -> (f32, f32) {
+    let f = frac as f32;
+    let has_next = q.len() >= ch * 2;
+    if ch == 1 {
+        let s0 = q[0];
+        let s1 = if has_next { q[1] } else { s0 };
+        let s = s0 + (s1 - s0) * f;
+        (s, s)
+    } else {
+        let l0 = q[0];
+        let r0 = q[1];
+        let (l1, r1) = if has_next { (q[ch], q[ch + 1]) } else { (l0, r0) };
+        (l0 + (l1 - l0) * f, r0 + (r1 - r0) * f)
+    }
+}
+
+#[inline]
+fn pan_gains(channels: usize, pan: f32) -> (f32, f32) {
+    let p = pan.clamp(-1.0, 1.0);
+    if channels == 1 {
+        // Equal-power pan normalized so center (pan = 0) equals 1.0 on both channels.
+        let angle = (p + 1.0) * std::f32::consts::FRAC_PI_4;
+        (angle.cos() * std::f32::consts::SQRT_2, angle.sin() * std::f32::consts::SQRT_2)
+    } else {
+        ((1.0 - p).min(1.0), (1.0 + p).min(1.0))
+    }
+}
+
+/// Soft knee limiter above 0.90 to keep dense mixes strictly within `[-1.0, 1.0]`.
+#[inline]
+fn soft_clip(x: f32) -> f32 {
+    let a = x.abs();
+    if a <= 0.90 {
+        x
+    } else {
+        let excess = a - 0.90;
+        let compressed = 0.90 + 0.10 * (excess / (excess + 0.10));
+        compressed.copysign(x)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn mixer_plays_one_shot_and_stops() {
+        let buf = Arc::new(AudioBuffer {
+            sample_rate: OUTPUT_SAMPLE_RATE,
+            channels: 1,
+            samples: vec![0.5; 100],
+        });
+        let mut m = Mixer::new();
+        let id = m.play_buffer(buf, 1.0, 0.0, false);
+        assert!(m.is_voice_playing(id));
+        let mut out = vec![0.0f32; 400];
+        m.render(&mut out);
+        assert!(out[0].abs() > 0.4);
+        assert!(!m.is_voice_playing(id));
+    }
+
+    #[test]
+    fn mixer_crossfades_music_buffers() {
+        let a = Arc::new(AudioBuffer {
+            sample_rate: OUTPUT_SAMPLE_RATE,
+            channels: 2,
+            samples: vec![0.4; OUTPUT_SAMPLE_RATE as usize * 2],
+        });
+        let b = Arc::new(AudioBuffer {
+            sample_rate: OUTPUT_SAMPLE_RATE,
+            channels: 2,
+            samples: vec![-0.4; OUTPUT_SAMPLE_RATE as usize * 2],
+        });
+        let mut m = Mixer::new();
+        m.music_volume = 1.0;
+        let id_a = m.play_music_buffer(a, 0.5, true);
+        let id_b = m.play_music_buffer(b, 0.1, true);
+        assert!(m.is_voice_playing(id_a));
+        assert!(m.is_voice_playing(id_b));
+        let mut out = vec![0.0f32; OUTPUT_SAMPLE_RATE as usize / 2 * 2];
+        m.render(&mut out);
+        assert!(!m.is_voice_playing(id_a));
+        assert!(m.is_voice_playing(id_b));
+    }
+}

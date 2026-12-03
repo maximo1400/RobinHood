@@ -1,0 +1,109 @@
+# Robin Hood: The Legend of Sherwood — reverse-engineering notes
+
+Goal: open-source engine reimplementation (original game data required, not redistributed).
+
+Source: GOG installer 1.1 (v3, build 80557), extracted with `innoextract --gog --language en-US -d game`.
+Main binary: `game/Game.exe` — PE32 i386, MSVC, image base 0x400000, SHA-256
+`b0963242470d96cdd8021e2cb81ccbc5e26b4fb2cb122febdec50ad30774f08e`. ~18.9k functions (Ghidra 12.2).
+RTTI mostly stripped (only std:: classes, `CSVFileError`, `CResDataBase::SSerializeError`).
+
+## Platform layer (Game.exe imports) → port mapping
+| Original | Use | Port candidate |
+|---|---|---|
+| DDRAW (DirectDrawCreate) | 2D, 16-bit software rendering | SDL2/SDL3 texture blit |
+| DINPUT (DirectInputCreateEx) | mouse/keyboard | SDL events |
+| fmod.dll (FMOD 3.x FSOUND_*, 3D sound, streams) | sfx + music | miniaudio / SDL_mixer |
+| binkw32 | cutscenes | FFmpeg (has Bink decoder) |
+| GDI (CreateFontA, TextOutW, AddFontResourceA) | text via TTF (`.tfn` refs) | SDL_ttf / FreeType |
+| AVIFIL32 | likely video capture/screenshots | not needed |
+| ADVAPI32 Reg* | settings | config file |
+| `ddraw.dll` in game dir | GOG compatibility wrapper, not original | ignore |
+
+## Data formats (status)
+| Ext | Count | Status | Notes |
+|---|---|---|---|
+| `.map` `.min` `.pak` | 20/28/2 | **decoded** (`tools/rhimg.py`) | Repeated: `u16 w, u16 h, u32 codec (2 = bzip2, 1 = zlib), u32 csize`, stream of w*h RGB565. zlib only in `{Day,Fog}/sherwood.min`. Second .pak: `2047/data/Interface/Slideshow_in.pak`; `Start.sxt` is the same format. `.map` = level backdrop (Nottingham 2304×3520), `.min` = minimap, `.pak` = multiple images |
+| `.scb` | 39 | **decoded** (`tools/rhscript.py`) | Script VM bytecode: classes per level object, 9-byte quads, 48 opcodes. 265 natives all named + typed in `notes/natives.json` (94 names from error strings, 171 inferred; 20 purposes unknown). Timed behavior = `BeginSequence` + `Record*` natives played back by the engine. 39/39 parse exactly. → `notes/scripts.md` |
+| `.rhm` | 39 | **decoded** (`tools/rhlevel.py`, `actors` cmd) | Mission (`DUTY`): all chunks byte-exact (48/48 level files, 507 chunks). Actors via BOYZ: SCOT heroes, TOTO extra PCs, OILE civilians, BORG soldiers (patrol RAIL, squads), BOOM targets/props; type → `Configuration/profile.cpf` character table. Also SKRO scrolls, TING carts, BUSH hiding spots, NLIP archery. → `notes/levels.md` |
+| `.rhp` | 9 | **decoded** (`tools/rhlevel.py`) | Level (`MEUH`): walk areas + pathfinding graph, sight obstacles, buildings/doors, placed sprites, sounds, shadows. Coords = backdrop pixels. 9/9 exact. → `notes/levels.md` |
+| `robinhood.dic` + `.bks` | 1+1 | **decoded** (`tools/rhsprites.py` + `rhsprites_raw.py`) | 404,855 frames: 394,721 paletted (4-px entries) + 10,134 raw row-span RGB565, all byte-exact. → "Sprite bank" below, `notes/rawsprites.md` |
+| `.rhs` | 233 | **decoded** (`tools/rhsprites.py rhs/sheet`) | Animation sets over the sprite bank; 1,076 objects. See "Animations" below |
+| `.RES` | 3(+1) | **decoded** (`tools/rhres.py`) | `SRES`: 10 entry types (PIC, PICC, CUR, BTTN, SLID, NPTF, RDO, TOGL, TEXT, WAVE); 1,294 images. English text in `2047/data/Text/Level.res`. Menu strings not found yet. → `notes/ui-text-audio.md` |
+| `.red` | 57 | **decoded** (`tools/rhres.py red`) | Level briefings: IDs into Level.res text (title, dialogue + speakers, hints, objectives) |
+| `.bfn` / `.tfn` | 10/16 | **decoded** (`tools/rhmisc.py`) | Bitmap font (18-byte glyph table + color/alpha strips) / TTF descriptor (face, size, bold, color) |
+| `.sfk` | 8 | n/a | Sony Sound Forge peak files left over from authoring; not used by the game |
+| `.fxg` | 2 | **decoded** (`tools/rhmisc.py`) | SFX groups → samples (`fx_NNNN` ids). Group type 0/1 meaning open |
+| `.cfg` | 2 (+`manager.cfg`) | **decoded** (`tools/rhmisc.py`) | `keyset*.cfg`: MD5("RHKeyConfig") + keyset id + 29 DirectInput scan codes; action names likely Level.res TEXT 0xF443B [151..178]. `manager.cfg` is a different file |
+| `.wav` | 560 | standard | `Musics/*.wav` are Ogg Vorbis except `The_Last_Dance.wav` (RIFF); `Sounds/jingle_01..08`, `snd_075`, `snd_076` are also Ogg. Sniff the header, never trust the extension |
+
+## Useful strings in Game.exe
+- `SCSerialize::OpenSCB`, `File version of .scb not good expecting %f got %f.`
+- `RHOrder`, `RHPath`, `RHSeekPoint`, `RHSequence`, `RHSequenceElement` (`::Serialize*`) — gameplay order/path system
+- `Data\Text\Level.res`, `Data\Interface\Default.res`, `Data\Sounds\Exclamations\actors.res`, `\menu\menu.fxg`, `\robin hood.fxg`
+
+## Sprite bank (`Data/RobinHood.dic` + `Data/RobinHood.bks`)
+Loader: `RHframeholder.cpp` → `FUN_00504040` (index), `FUN_005069d0` (palette read), `FUN_005051a0` (palette dedup by CRC).
+All 233 .rhs + the index parse to the exact byte; 394,721 paletted frames all match the size formula.
+
+```
+dic: u32 magic 0x0003EBC9
+     u16 palette_count (134)
+     palette_count × { u16 n; n × 4 × u16 RGB565 }   // entry = colors of 4 horizontal pixels
+     u32 frame_count (404,855)
+     frame_count × { u16 w; u16 h; u32 bks_offset; u32 byte_size; u16 palette }   // 14 bytes
+bks: no header. Paletted frame: h rows × ceil(w/4) u16 entry indices  (byte_size = ceil(w/4)*h*2)
+```
+- `0x07C0` = transparent (loader rewrites `0x07E0` → `0x07C0`). If display is 15-bit (`*(DAT_006c11d0+0x10c)==15`) palettes are converted (`FUN_00506b40`).
+- `0x001F` = shadow key (confirmed): background darkened to 153/256 (`FUN_005ec5f0`, strength from `FUN_00503ba0`). → `notes/rendering.md`
+- Palette `0xFFFF` frames (10,134): per row `u16 x_start, u16 x_end` (inclusive; `0xFFFF` = empty row) + that many RGB565 pixels. Decoder `FUN_005e3730`/`FUN_005e3919`. Details: `notes/rawsprites.md`.
+
+## Animations (`.rhs`)
+```
+u32 magic 0x0003EBC9; u16 object_count
+object: char name[32]; u16 group_count; u16 max_w; u16 max_h; u32 anchor_x; u32 anchor_y   // anchor (150,150) on 148 objects, (0,0) on 635, else other
+  group: u16 frame_count; u16 unk (0 <= unk < frame_count; = frame_count-1 on 76%, loop start?); u32 point_x; u32 point_y; u16 anim_id
+    frame: u32 bank_frame; u16 duration_ticks; i16 extra; u16 x; u16 y; u16 flags   // x,y = top-left on the object canvas
+    // extra: nonzero on 272,080/948,586 frames, range -10..15, meaning unknown (offset? sound cue?)
+```
+- Characters: groups usually come in **blocks of 16 = 16 facing directions** (20 Character objects don't; `ACCESSORIES_*` use sparse anim_ids); `anim_id` = animation/action id, 0..282 across files (Allan has 46 of them × 16 dirs = 736 groups). Script/mission action ids ARE anim_ids (no mapping table). → `notes/animation.md`, `notes/anim_table.json`
+  Group `point` traces an isometric ellipse around the anchor = facing vector (radius ≈30 x, ≈14 y).
+- Map animation files (`Animations/Day|Fog|Night`) hold several objects (butterflies, torches, birds, patches).
+- Group `unk` = key frame (arrow released / blow lands). Frame `extra` = pixels moved at frame start (abs; walk 4, run 7). Frame `flags` = sound-effect id (footsteps).
+- Tick = 40 ms (25/s, `FUN_0050f710`); a frame lasts `duration + 1` ticks. Facing d: screen vector (sin(d·22.5°), −cos(d·22.5°)·0.5736), 0 = up, clockwise.
+- Known ids: 0/1 idles, 3 standing, 6 walk, 10 run. 231 of 270 ids still unnamed.
+
+## Workstream notes (detail lives there)
+- `notes/rawsprites.md` — unpaletted sprite frames, blitter/tint functions
+- `notes/levels.md` — .rhp/.rhm chunk-by-chunk layouts, loaders (`FUN_004c0510`), file linkage, lighting mask → backdrop folder
+- `notes/scripts.md` — .scb format, opcode table, VM model, full 265-entry native table
+- `notes/ui-text-audio.md` — SRES, .red, fonts, .fxg, .cfg
+
+## Open questions (round 2 candidates)
+- BORG `path2` semantics (311/2,463 set), TUPO cell pairs; `profile.cpf` sections 1, 2, 5 (walk-area index space and `sight_area` solved by review r2 → `notes/levels.md`)
+- 20 natives with unknown purpose (#17, 22, 23, 29, 106, 107, 139, 157, 171–174, 190, 225, 238, 253–255, 261, 262); params of StartUp handlers, ReachPoint, IsTaken, ActionChange, FilterAIEvent
+- ~~Action → animation table, tick length~~ solved in round 3 (`notes/animation.md`). Remaining: names for 231 anim ids (order dispatcher jump table 0x4787f4), SCOT flag bits ↔ skills, town vs forest Robin
+- Rendering leftovers: FACE flag bit 2, mask modes 1/2, TUPO gates toggling masks, BOOM draw path, outline colours
+- Menu/UI strings FOUND: Level.res TEXT 0xF443B (343 strings: menus, options, key-binding names). Keyset action order: confirm [151..178] ↔ 29 codes; .fxg group types
+
+## Reviews
+- `review/round1-review.md`: independent cross-model (agy / Gemini 4 Hydrogen) review of round-1 formats, 2026-12-03. Its confirmed problems are fixed in NOTES.md, `tools/rhimg.py` (zlib codec) and `tools/rhsprites.py` (.rhs frame layout).
+- `review/round2-review.md` (agy, 2026-12-03): fixed — native signatures #178/#179/#223 take an actor, #224 is (location, float, float, int), #201 returns pc (natives.json, rhscript.py, scripts.md, rhvm table); FARM door fields are (x, y, area, layer); `007 ` links WOAW obstacles; PPPP jump end → zone; levels.md corrections section. Engine and Python parsers agree on all 39 missions / 3,613 actors.
+
+## Engine (Rust + SDL3) — `engine/`
+- `rhviewer` (round 2, 2026-12-03): loads any mission (`rhviewer --list`), picks the backdrop by the lighting mask, draws placed map sprites and all actors (heroes, extra PCs, civilians, soldiers, targets) animated and depth-sorted, with an F1 debug overlay. Headless `--screenshot`. 14 tests pass; build and clippy are warning-free. Details: `engine/README.md`.
+- Parsers in `engine/src/formats/` (SDL-free): backdrop (bzip2/zlib), sprite bank (both encodings, mmap + lazy decode), .rhs, .rhp/.rhm chunks incl. BOYZ actors, profile.cpf.
+- Gaps: SKRO/TING not drawn; real AI/patrol behaviour; script VM (`rhvm/`) not wired in.
+
+## Script VM (Rust) — `rhvm/` (round 3, agy)
+- Standalone crate, no SDL: `.scb` loader (39/39 byte-exact, 1,448 classes, 208,679 quads), all 48 opcodes, `NativeHost` trait with the 265-entry table generated from `notes/natives.json`, `TraceHost`, `BeginSequence`/`Record*` sequences as data. `rhvm-trace [--sequences] MISSION.scb`. 8 tests pass (incl. startup of all 39 missions), clippy clean. Details: `rhvm/README.md`.
+- To confirm in Game.exe: `GOTO -1` = exit handler (H10); `Record*` after `EndSequence` (Tac17); #224 CreateRepulsivePoint args 1–2 are f32 (scripts ITOF them); handler order Initialize → objects' Initialize → PostInitialize; `RETURN` without value.
+
+## Animation & timing (round 3, R3-I) — `notes/animation.md`
+- Engine: `engine/src/anim.rs` (tick, frame timing, per-sprite anim table, facing, path walking, hero assignment). Actors start in their mission action; patrol soldiers/civilians walk their RAIL (back-and-forth placeholder, not the real AI).
+- Hero per SCOT slot: last byte of the record (`FUN_00453e60`): 1 Tuck, 2 Marian, 3 Little John, 4 Robin, 5 Stuteley, 6 Will; 0 = the team the player chose. 10 SCOT flag bits = required item/skill ids (`FUN_00454c00`).
+- Mission field `light` may actually be ground material 0..8 (footstep sound), inferred.
+
+## Rendering (round 3, R3-H) — `notes/rendering.md`
+- FACE masks (`.rhp`): 1-bpp row-RLE images (3027/3027 decode exactly). A character is hidden where it overlaps a mask on its layer and its feet are above the mask's front polyline; covered sprite pixels become transparent (`FUN_004ede00`, `FUN_005243a0`, `FUN_005bbf20`). Optional silhouette outline (`FUN_005bc3c0`, off by default).
+- Night tint: 50% colour + 50% toward RGB(0,30,60); fog: 60% + 40% toward white; characters only; DARK zones (lit areas) are exempt.
+- Engine: `engine/src/occlusion.rs`, `render.rs`; viewer keys O/M/N toggle outlines / masks / tint; `rhshots` renders before/after shots.

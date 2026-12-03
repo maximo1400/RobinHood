@@ -1,0 +1,16 @@
+//! Robin Hood: The Legend of Sherwood — open-source engine library.
+//!
+//! `formats` holds the file-format parsers (no SDL dependency); `scene` turns a parsed mission into
+//! animated, depth-sorted drawables; `render` draws a scene with SDL3 (window or offscreen surface).
+
+pub mod anim;
+pub mod audio;
+pub mod formats;
+pub mod gamedata;
+pub mod nav;
+pub mod occlusion;
+pub mod orders;
+pub mod render;
+pub mod scene;
+pub mod text;
+pub mod script;

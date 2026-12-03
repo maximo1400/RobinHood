@@ -1,0 +1,17 @@
+[package]
+name = "rhviewer"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+anyhow = "1"
+bzip2 = "0.6"
+flate2 = "1"
+lewton = "0.10"
+memmap2 = "0.9"
+png = "0.18"
+rhvm = { path = "../rhvm" }
+sdl3 = "0.23"
+
+[profile.dev]
+opt-level = 1

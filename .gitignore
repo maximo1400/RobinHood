@@ -1,0 +1,23 @@
+# Original game installers, binaries, and copyrighted game data
+*.exe
+*.bin
+*.dll
+*.pdf
+/game/
+/extracted/
+
+# Generated test renders / screenshots of game assets
+*.png
+/review/round2-scripts/rust_compare/
+
+# Rust build artifacts
+target/
+
+# Python caches
+__pycache__/
+*.py[cod]
+*$py.class
+
+# OS / editor noise
+.DS_Store
+Thumbs.db
