@@ -13,6 +13,16 @@ fn levels_dir() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..").join("game").join("DATA").join("Levels")
 }
 
+/// Tests that need the original game data skip (pass) when `../game` is absent, e.g. in CI.
+macro_rules! require_game {
+    () => {
+        if !levels_dir().is_dir() {
+            eprintln!("skipped: original game data not found at {}", levels_dir().display());
+            return;
+        }
+    };
+}
+
 fn all_scb_paths() -> Vec<PathBuf> {
     let mut paths: Vec<PathBuf> = fs::read_dir(levels_dir())
         .expect("game/DATA/Levels directory must exist")
@@ -25,6 +35,7 @@ fn all_scb_paths() -> Vec<PathBuf> {
 
 #[test]
 fn loads_all_39_scb_files_byte_exact_and_semantically_valid() {
+    require_game!();
     let paths = all_scb_paths();
     assert_eq!(paths.len(), 39, "expected 39 .scb files under game/DATA/Levels");
 
@@ -53,6 +64,7 @@ fn loads_all_39_scb_files_byte_exact_and_semantically_valid() {
 
 #[test]
 fn runs_startup_on_all_39_missions_with_trace_host() {
+    require_game!();
     let paths = all_scb_paths();
     assert_eq!(paths.len(), 39);
 
@@ -97,6 +109,7 @@ fn natives_table_matches_natives_json() {
 
 #[test]
 fn h10_unresolved_goto_minus_one_stops_cleanly() {
+    require_game!();
     let path = levels_dir().join("H10_Yor_VL.scb");
     let script = Script::from_file(path).expect("load H10_Yor_VL.scb");
     let mut vm = MissionVm::new(script);
@@ -129,6 +142,7 @@ fn h10_unresolved_goto_minus_one_stops_cleanly() {
 
 #[test]
 fn h01_lincoln_startup_and_hourglass() {
+    require_game!();
     let path = levels_dir().join("H01_Lin_VL.scb");
     let script = Script::from_file(path).expect("load H01_Lin_VL.scb");
     let mut vm = MissionVm::new(script);
@@ -169,6 +183,7 @@ fn h01_lincoln_startup_and_hourglass() {
 
 #[test]
 fn tac17_handles_unsequenced_record_without_panicking() {
+    require_game!();
     let path = levels_dir().join("Tac17_FoC_EC.scb");
     let script = Script::from_file(path).expect("load Tac17_FoC_EC.scb");
     let mut vm = MissionVm::new(script);
