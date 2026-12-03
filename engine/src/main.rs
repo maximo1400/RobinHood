@@ -7,6 +7,9 @@ use rhviewer::render::{Camera, DrawOptions, SceneRenderer};
 use rhviewer::orders::ClickTracker;
 use rhviewer::scene::{Scene, TICK_SECONDS};
 use rhviewer::script::ScriptRuntime;
+use rhviewer::text::{Popups, TextRenderer, TextSystem};
+use rhviewer::gamedata::GameData as Gd;
+
 use sdl3::event::Event;
 use sdl3::keyboard::{Keycode, Scancode};
 use sdl3::mouse::MouseButton;
@@ -154,8 +157,8 @@ fn main() -> Result<()> {
     );
     let bank = SpriteBank::open_game(&gd)?;
     match &args.screenshot {
-        Some(out) => screenshot(&args, &mut scene, script, &bank, out),
-        None => run_window(&args, &mut scene, script, &bank),
+        Some(out) => screenshot(&args, &gd, &mut scene, script, &bank, out),
+        None => run_window(&args, &gd, &mut scene, script, &bank),
     }
 }
 
@@ -173,7 +176,7 @@ fn run_script(script: Option<&mut ScriptRuntime>, scene: &mut Scene, tick: u64) 
     }
 }
 
-fn screenshot(args: &Args, scene: &mut Scene, mut script: Option<ScriptRuntime>, bank: &SpriteBank, out: &PathBuf) -> Result<()> {
+fn screenshot(args: &Args, gd: &Gd, scene: &mut Scene, mut script: Option<ScriptRuntime>, bank: &SpriteBank, out: &PathBuf) -> Result<()> {
     let tick = (args.time / TICK_SECONDS) as u64;
     if let Some(rt) = script.as_mut() {
         rt.popup_auto_close = Some(50);
@@ -242,6 +245,12 @@ fn screenshot(args: &Args, scene: &mut Scene, mut script: Option<ScriptRuntime>,
         let sel = Selection { heroes: ordered, ..Default::default() };
         draw_orders(&mut canvas, scene, &cam, &sel, args.overlay || args.order.is_some(), args.graph, &planned)?;
     }
+    if let Some(id) = script.as_ref().and_then(|rt| rt.popup())
+        && let Some(text) = load_text(gd, scene)
+    {
+        let mut tr = TextRenderer::new(&creator);
+        script_popups(id).draw(&mut canvas, &mut tr, &text)?;
+    }
     let shot = canvas.read_pixels(None)?.convert_format(PixelFormat::RGBA32)?;
     let (w, h, pitch) = (shot.width(), shot.height(), shot.pitch() as usize);
     let rgba: Vec<u8> = shot.with_lock(|px| {
@@ -266,7 +275,7 @@ fn screenshot(args: &Args, scene: &mut Scene, mut script: Option<ScriptRuntime>,
     Ok(())
 }
 
-fn run_window(args: &Args, scene: &mut Scene, mut script: Option<ScriptRuntime>, bank: &SpriteBank) -> Result<()> {
+fn run_window(args: &Args, gd: &Gd, scene: &mut Scene, mut script: Option<ScriptRuntime>, bank: &SpriteBank) -> Result<()> {
     let sdl = sdl3::init()?;
     let video = sdl.video()?;
     let window = video.window("rhviewer", args.size.0, args.size.1).resizable().position_centered().build()?;
@@ -295,6 +304,9 @@ fn run_window(args: &Args, scene: &mut Scene, mut script: Option<ScriptRuntime>,
     let mut sim_tick = (anim_time / TICK_SECONDS) as u64;
     let mut show_graph = args.graph;
     let mut script_focus = None;
+    let text = load_text(gd, scene);
+    let mut text_renderer = TextRenderer::new(&creator);
+    let mut audio = start_audio(&sdl, gd, scene);
     'main: loop {
         let view = canvas.output_size()?;
         for ev in events.poll_iter() {
@@ -440,6 +452,14 @@ fn run_window(args: &Args, scene: &mut Scene, mut script: Option<ScriptRuntime>,
         script_focus = focus;
         renderer.draw(&mut canvas, scene, &cam, tick, opts)?;
         draw_orders(&mut canvas, scene, &cam, &sel, opts.overlay, show_graph, &[])?;
+        if let Some(id) = script.as_ref().and_then(|rt| rt.popup())
+            && let Some(text) = text.as_ref()
+        {
+            script_popups(id).draw(&mut canvas, &mut text_renderer, text)?;
+        }
+        if let Some(a) = audio.as_mut() {
+            a.update(cam.center(view), tick);
+        }
         canvas.present();
         let secs = start.elapsed().as_secs();
         if secs != title_tick {
@@ -595,4 +615,41 @@ fn draw_orders<T: sdl3::render::RenderTarget>(
         canvas.draw_rect(FRect::new(x0.min(x1), y0.min(y1), (x1 - x0).abs(), (y1 - y0).abs()))?;
     }
     Ok(())
+}
+
+/// Text system for script popups; `.red` hint indices resolve through the mission's briefing.
+fn load_text(gd: &Gd, scene: &Scene) -> Option<TextSystem> {
+    match TextSystem::load(gd) {
+        Ok(mut t) => {
+            t.set_mission(&scene.mission_name);
+            Some(t)
+        }
+        Err(e) => {
+            eprintln!("warning: text system: {e:#}");
+            None
+        }
+    }
+}
+
+/// The script popup on screen as a one-entry overlay (it stays until closed with Enter).
+fn script_popups(id: i32) -> Popups {
+    let mut p = Popups::new();
+    p.push(id.max(0) as u32, None, u64::MAX);
+    p
+}
+
+/// Level ambients (LOUD) and music; audio problems only warn.
+fn start_audio(sdl: &sdl3::Sdl, gd: &Gd, scene: &Scene) -> Option<rhviewer::audio::Audio> {
+    let run = || -> Result<rhviewer::audio::Audio> {
+        let mut a = rhviewer::audio::Audio::with_sdl(sdl, gd)?;
+        if let Some(raw) = scene.level.raw_chunk("LOUD") {
+            let loud = rhviewer::formats::loud::parse_loud_chunk(raw)?;
+            a.set_level_sources_for_mode(&loud, scene.mission.mode);
+        }
+        if let Some(track) = rhviewer::audio::level_music_name(&scene.mission.level, scene.mission.mode) {
+            a.play_music(track)?;
+        }
+        Ok(a)
+    };
+    run().map_err(|e| eprintln!("warning: audio disabled: {e:#}")).ok()
 }

@@ -8,6 +8,8 @@
 
 # Generated test renders / screenshots of game assets
 *.png
+*.wav
+*.ogg
 /review/round2-scripts/rust_compare/
 
 # Rust build artifacts

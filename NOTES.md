@@ -92,7 +92,7 @@ object: char name[32]; u16 group_count; u16 max_w; u16 max_h; u32 anchor_x; u32 
 ## Engine (Rust + SDL3) — `engine/`
 - `rhviewer` (round 2, 2026-12-03): loads any mission (`rhviewer --list`), picks the backdrop by the lighting mask, draws placed map sprites and all actors (heroes, extra PCs, civilians, soldiers, targets) animated and depth-sorted, with an F1 debug overlay. Headless `--screenshot`. 14 tests pass; build and clippy are warning-free. Details: `engine/README.md`.
 - Parsers in `engine/src/formats/` (SDL-free): backdrop (bzip2/zlib), sprite bank (both encodings, mmap + lazy decode), .rhs, .rhp/.rhm chunks incl. BOYZ actors, profile.cpf.
-- Gaps: SKRO/TING not drawn; real AI/patrol behaviour; script VM (`rhvm/`) not wired in.
+- Gaps: SKRO/TING not drawn; real guard AI (patrols are a back-and-forth placeholder, `ScriptRuntime::reach_point` not called); 63 natives stubbed; no menus/HUD logic.
 
 ## Script VM (Rust) — `rhvm/` (round 3, agy)
 - Standalone crate, no SDL: `.scb` loader (39/39 byte-exact, 1,448 classes, 208,679 quads), all 48 opcodes, `NativeHost` trait with the 265-entry table generated from `notes/natives.json`, `TraceHost`, `BeginSequence`/`Record*` sequences as data. `rhvm-trace [--sequences] MISSION.scb`. 8 tests pass (incl. startup of all 39 missions), clippy clean. Details: `rhvm/README.md`.
@@ -107,3 +107,10 @@ object: char name[32]; u16 group_count; u16 max_w; u16 max_h; u32 anchor_x; u32 
 - FACE masks (`.rhp`): 1-bpp row-RLE images (3027/3027 decode exactly). A character is hidden where it overlaps a mask on its layer and its feet are above the mask's front polyline; covered sprite pixels become transparent (`FUN_004ede00`, `FUN_005243a0`, `FUN_005bbf20`). Optional silhouette outline (`FUN_005bc3c0`, off by default).
 - Night tint: 50% colour + 50% toward RGB(0,30,60); fog: 60% + 40% toward white; characters only; DARK zones (lit areas) are exempt.
 - Engine: `engine/src/occlusion.rs`, `render.rs`; viewer keys O/M/N toggle outlines / masks / tint; `rhshots` renders before/after shots.
+
+## Round 4 (2026-12-03) — the viewer becomes interactive
+- **Scripts (R4-L, Claude)** `engine/src/script/`: `EngineHost` runs every mission's .scb (startup, 40 ms ticks, Hourglass, zones, victory checks, sequence player). 202/265 natives real, 63 stubbed. `GetActor` index order and other confirmed semantics → `notes/script-runtime.md`. `--no-script` disables.
+- **Movement (R4-M, Claude; stopped by rate limit before writing notes)** `engine/src/nav.rs`, `orders.rs`: STAT corner graph + A* + string pulling (`FUN_005547c0`, `FUN_00556490`, `FUN_00556990`), doors/lifts chained, walk 6 / run 10 with per-frame `extra` steps. Controls (keyset1): left click select / move, drag box, double click run, 1-5 / Q / D, right click stop; G shows the graph. Findings are in the module docs; `notes/movement.md` not written yet.
+- **Text & UI (R4-N, agy)** `engine/src/text/`, `formats/{sres,bfn,red}.rs`: SRES, fonts, briefings, popups with scroll + portrait, cursors, HUD frames → `notes/text-ui.md`. Script popup ids are `.red` hint indices (H01 popup 0 = the "Young Robin of Locksley…" intro), visually confirmed.
+- **Audio (R4-O, agy)** `engine/src/audio/`, `formats/{fxg,loud}.rs`: decodes all 2,088 sound files (Ogg + WAV PCM/ADPCM), pure-Rust mixer on SDL3, LOUD ambients, music → `notes/audio.md`.
+- Integration (lead): the viewer draws script popups with the original scroll/font and plays level ambients + music. 48 engine tests, clippy clean.
