@@ -14,15 +14,15 @@ them are actually Ogg Vorbis streams (`OggS` magic):
 | Location | Count | Actual format |
 |---|---|---|
 | `DATA/Sounds/fx_*.wav` | 367 | RIFF PCM 16-bit mono, 22,050 Hz |
-| `DATA/Sounds/Menu/fx_*.wav` | 4 | RIFF PCM 16-bit mono, 22,050 Hz |
+| `DATA/Sounds/Menu/fx_*.wav` | 8 | RIFF PCM 16-bit mono, 22,050 Hz |
 | `DATA/Sounds/snd_001..074.wav` | 70 | RIFF PCM 16-bit mono, 44,100 Hz |
 | `DATA/Sounds/snd_075..076.wav` | 2 | Ogg Vorbis mono, 44,100 Hz |
-| `DATA/Sounds/jingle_01..08.wav` | 8 | Ogg Vorbis stereo, 44,100 Hz |
+| `DATA/Sounds/jingle_01..08.wav` | 8 | Ogg Vorbis, 3 mono (01, 04, 08) + 5 stereo, 44,100 Hz |
 | `DATA/Sounds/{iha,ila,shp,slp,ssw}*.wav` | 84 | RIFF PCM 16-bit mono, 22,050 Hz |
 | `DATA/Musics/*.wav` (20 tracks) | 20 | Ogg Vorbis stereo, 44,100 Hz |
 | `DATA/Musics/The_Last_Dance.wav` | 1 | RIFF PCM 8-bit unsigned mono, 11,025 Hz |
 | `2047/data/Sounds/Exclamations/**/*.wav` | 1,362 | RIFF PCM 16-bit mono, 22,050 Hz |
-| `2047/data/Text/Dialogues/*.wav` | 170 | Ogg Vorbis mono, 44,100 Hz |
+| `2047/data/Text/Dialogues/*.wav` | 166 | Ogg Vorbis mono, 44,100 Hz |
 
 Leftover `.sfk` files (8 total) are Sony Sound Forge peak files ignored by the engine.
 

@@ -433,8 +433,8 @@ truth is `_SIG` in `tools/rhscript.py`).
 | 215 | GetSpecialItem | I | I | int | object | 14 | 0x57a950 | Object with subtype 0x1a+i (0..6) |
 | 216 | GetNumberOfPCs | I | O |  | int | 44 | 0x57aa20 |  |
 | 217 | GetPC | I | O | int | pc | 46 | 0x57aa50 |  |
-| 218 | AddAsSubordinate | E | O | soldier, soldier | void | 83 | 0x57aa70 | chief, subordinate |
-| 219 | RemoveAllSubordinates | E | O | soldier | void | 18 | 0x57acc0 |  |
+| 218 | AddAsSubordinate | E | O | npc, npc | void | 83 | 0x57aa70 | chief, subordinate |
+| 219 | RemoveAllSubordinates | E | O | npc | void | 18 | 0x57acc0 |  |
 | 220 | SwitchToAlertPath | E | O | npc | void | 51 | 0x57ad30 |  |
 | 221 | IsActorRider | E | O | actor | bool | 89 | 0x57ad90 |  |
 | 222 | IsUnblipped | E | O | actor | bool | 94 | 0x570ec0 |  |

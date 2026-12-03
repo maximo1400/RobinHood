@@ -3373,13 +3373,13 @@
    "name": "AddAsSubordinate",
    "name_source": "error-string",
    "args": [
-    "soldier",
-    "soldier"
+    "npc",
+    "npc"
    ],
    "returns": "void",
    "thunk_return": "void",
    "purpose_confidence": "observed",
-   "description": "chief, subordinate",
+   "description": "scripts pass (chief, subordinate); Game.exe 0x57aa70 reads arg0 as subordinate - param order open (review r4)",
    "used_by_scripts": 83,
    "thunk": "0x406e20",
    "impl": "0x57aa70"
@@ -3389,7 +3389,7 @@
    "name": "RemoveAllSubordinates",
    "name_source": "error-string",
    "args": [
-    "soldier"
+    "npc"
    ],
    "returns": "void",
    "thunk_return": "void",
@@ -3549,7 +3549,7 @@
    "returns": "void",
    "thunk_return": "void",
    "purpose_confidence": "observed",
-   "description": "",
+   "description": "Game.exe requires a human ((type&7)==4); Tac03/Tac21 pass BOOM traps via IsCharacterInside (original rejects them)",
    "used_by_scripts": 49,
    "thunk": "0x407030",
    "impl": "0x5729a0"
