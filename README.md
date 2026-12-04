@@ -8,10 +8,16 @@ written in Rust + SDL3, together with the reverse-engineering notes and tools it
 
 ## Status
 
-Work in progress. Missions load and render with the original art, animations, wall occlusion, shadows and
-night/fog lighting; mission scripts run; heroes can be selected and moved with pathfinding; guards patrol,
-see and chase; heroes can crouch, punch, shoot, carry and tie up; story popups, sound, music, HUD and menus
-exist. The game flow (menus → missions → victory) is not wired up yet. See [`NOTES.md`](NOTES.md).
+Work in progress, but playable from the main menu to the end of the campaign:
+- **Presentation:** missions render with the original art, animations, wall occlusion, shadows and night/fog
+  lighting. The intro and outro cinematics play when ffmpeg is installed.
+- **Missions:** mission scripts run.
+- **Campaign:** Sherwood, the campaign map, team selection and save/load work.
+- **Heroes** can be moved RTS-style, climb ladders and stairs, jump gaps, sneak, fight with swords, punch, shoot,
+  carry and tie up bodies, revive and heal each other, and use some items: purse, apple, catapult, whistle, meat.
+- **Guards** patrol, see and hear, chase, fight, raise the alarm and wake their comrades.
+
+Many details are still approximate. See [`NOTES.md`](NOTES.md) and `notes/`.
 
 ## Requirements
 
