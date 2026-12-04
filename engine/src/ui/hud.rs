@@ -18,7 +18,7 @@ use crate::text::{TextRenderer, TextSystem, mission_to_red_code, wrap_text};
 use crate::ui::UiAction;
 use crate::ui::assets::{
     BTN_CROUCH, BTN_FOV, BTN_HORN, BTN_MENU, BTN_MINIMAP_TOGGLE, BTN_OBJECTIVES, BTN_SELECT_ALL,
-    BTN_STAND, BTN_ZOOM_IN, BTN_ZOOM_OUT, CUR_ATTACK, CUR_ATTACK_RED, CUR_BLOCKED, CUR_BOW,
+    BTN_STAND, BTN_ZOOM_IN, BTN_ZOOM_OUT, CUR_ATTACK, CUR_ATTACK_RED, CUR_BLOCKED, CUR_JUMP_DOWN, CUR_JUMP_UP,
     CUR_CANCEL_X, CUR_DEFAULT, CUR_DOOR, CUR_HAND, CUR_HOVER_UI, CUR_KO, CUR_LOCKED, CUR_RUN,
     CUR_SELECT_HEROES, CUR_TALK, CUR_TARGET_GREEN, CUR_TARGET_RED, CUR_WALK, HUD_BOTTOM_CENTER,
     HUD_BOTTOM_FILLER, HUD_BOTTOM_LEFT, HUD_BOTTOM_RIGHT, HUD_TOP_LEFT, HUD_TOP_RIGHT, PIC_HP_DARK,
@@ -55,6 +55,9 @@ pub enum CursorKind {
     Target,
     TargetRed,
     Cancel,
+    /// A jump / ladder the lead hero can take up (`CUR 0x42`) or down (`CUR 0x43`).
+    JumpUp,
+    JumpDown,
 }
 
 impl CursorKind {
@@ -70,7 +73,7 @@ impl CursorKind {
             Self::Attack => CUR_ATTACK,
             Self::AttackRed => CUR_ATTACK_RED,
             Self::Knockout => CUR_KO,
-            Self::Bow => CUR_BOW,
+            Self::Bow => CUR_TARGET_GREEN,
             Self::Interact => CUR_HAND,
             Self::Talk => CUR_TALK,
             Self::Door => CUR_DOOR,
@@ -78,6 +81,8 @@ impl CursorKind {
             Self::Target => CUR_TARGET_GREEN,
             Self::TargetRed => CUR_TARGET_RED,
             Self::Cancel => CUR_CANCEL_X,
+            Self::JumpUp => CUR_JUMP_UP,
+            Self::JumpDown => CUR_JUMP_DOWN,
         }
     }
 }

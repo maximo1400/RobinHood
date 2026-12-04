@@ -43,6 +43,8 @@ pub struct Mover {
     pub ticks: u64,
     /// Crouched: moves sneak-walking (16) and idles crouched (14); a run order gets up (`crate::actions`).
     pub crouched: bool,
+    /// Door / stairs / ladder / jump in progress ([`crate::climb`]).
+    pub climb: crate::climb::ClimbState,
 }
 
 impl Mover {
@@ -62,6 +64,7 @@ impl Mover {
             anim_start: 0,
             ticks: 0,
             crouched: false,
+            climb: Default::default(),
         }
     }
 
@@ -90,6 +93,10 @@ impl Mover {
         let first_far = path.iter().position(|p| dist(p.pos, self.pos) > 0.5).unwrap_or(path.len());
         self.path = path;
         self.next = first_far;
+        // Standing on a door / lift stop / jump end already: cross it first.
+        if first_far > 0 && first_far < self.path.len() && self.path[first_far - 1].link.is_some() && self.climb.transit.is_none() {
+            self.climb.at_link = Some(first_far - 1);
+        }
         if !self.is_moving() {
             self.path.clear();
             self.next = 0;
@@ -98,29 +105,44 @@ impl Mover {
         if running {
             self.crouched = false;
         }
-        let sneak = crate::actions::ids::CROUCH_WALK;
-        let anim = if running && table.has(ids::RUN) {
-            ids::RUN
-        } else if self.crouched && table.has(sneak) {
-            sneak
-        } else {
-            ids::WALK
-        };
+        self.running = running;
+        let anim = self.move_anim(table);
         self.running = anim == ids::RUN;
+        if self.climb.transit.is_some() {
+            // Finish the door / ladder / jump first; the new path starts from its far end.
+            return true;
+        }
         if anim != self.anim || self.frame_tick == u16::MAX {
             self.set_anim(anim, obj, table);
         }
         true
     }
 
-    /// Stop where the character stands and go idle.
+    /// Walk, run or sneak anim for the current order.
+    pub fn move_anim(&self, table: &AnimTable) -> u16 {
+        let sneak = crate::actions::ids::CROUCH_WALK;
+        if self.running && table.has(ids::RUN) {
+            ids::RUN
+        } else if self.crouched && table.has(sneak) {
+            sneak
+        } else {
+            ids::WALK
+        }
+    }
+
+    /// Stop where the character stands and go idle (a door, ladder or jump in progress is finished first).
     pub fn stop(&mut self, obj: &RhsObject, table: &AnimTable) {
+        if let Some(t) = &self.climb.transit {
+            let end = t.end_idx();
+            self.path.truncate(end + 1);
+            return;
+        }
         self.path.clear();
         self.next = 0;
         self.go_idle(obj, table);
     }
 
-    fn set_anim(&mut self, anim: u16, obj: &RhsObject, table: &AnimTable) {
+    pub(crate) fn set_anim(&mut self, anim: u16, obj: &RhsObject, table: &AnimTable) {
         self.anim = anim;
         self.group = table.group(obj, anim, self.dir).unwrap_or(self.group);
         self.frame = 0;
@@ -141,33 +163,45 @@ impl Mover {
     /// One 40 ms tick.
     pub fn step(&mut self, obj: &RhsObject, table: &AnimTable) {
         self.ticks += 1;
+        self.climb.vis_change = None;
         if !self.is_moving() {
             return;
         }
-        // Facing: wanted = direction to the next point; turn one step per tick.
+        if crate::climb::step(self, obj, table) {
+            if !self.is_moving() {
+                self.path.clear();
+                self.next = 0;
+                self.go_idle(obj, table);
+            }
+            return;
+        }
         let target = self.path[self.next].pos;
-        let wanted = dir_from_vector(target.0 - self.pos.0, target.1 - self.pos.1);
-        let turning = wanted != self.dir;
-        if turning {
+        // In a lift shaft: stairs walk, or climb up/down facing the ladder (mode 2).
+        let mut mode2 = false;
+        let mut fixed = None;
+        let base = self.move_anim(table);
+        let want = match self.climb.shaft.and_then(|s| crate::climb::shaft_anim(s, target.1 < self.pos.1, self.running, table)) {
+            Some((a, m2, d)) => {
+                mode2 = m2;
+                fixed = d;
+                a
+            }
+            None => base,
+        };
+        if want != self.anim && (crate::climb::is_transition_anim(self.anim) || crate::climb::is_transition_anim(want)) {
+            self.set_anim(want, obj, table);
+        }
+        // Facing: wanted = direction to the next point; turn one step per tick.
+        let wanted = fixed.unwrap_or_else(|| dir_from_vector(target.0 - self.pos.0, target.1 - self.pos.1));
+        let turning = wanted != self.dir && fixed.is_none();
+        if fixed.is_some() {
+            self.dir = wanted;
+        } else if turning {
             let d = (wanted as i32 - self.dir as i32).rem_euclid(16);
             self.dir = ((self.dir as i32 + if d <= 8 { 1 } else { -1 }).rem_euclid(16)) as u8;
         }
         self.group = table.group(obj, self.anim, self.dir).unwrap_or(self.group);
-        let g = &obj.groups[self.group];
-        if g.frames.is_empty() {
-            return;
-        }
-        // FUN_005b7820 loop mode.
-        self.frame %= g.frames.len();
-        self.frame_tick = self.frame_tick.wrapping_add(1);
-        if self.frame_tick != 0 && self.frame_tick > g.frames[self.frame].duration {
-            self.frame = (self.frame + 1) % g.frames.len();
-            self.frame_tick = 0;
-        }
-        if self.frame_tick != 0 {
-            return;
-        }
-        let mut step = g.frames[self.frame].extra.unsigned_abs() as f32 * SPEED;
+        let Some(mut step) = self.frame_step(obj, mode2) else { return };
         if step == 0.0 {
             return;
         }
@@ -182,6 +216,51 @@ impl Mover {
         }
     }
 
+    /// Advance the frame clock one tick (`FUN_005b7820` loop mode, or mode 2: one frame per tick);
+    /// returns the stride |extra| × speed of a frame that starts now (0 otherwise), `None` without frames.
+    pub(crate) fn frame_step(&mut self, obj: &RhsObject, mode2: bool) -> Option<f32> {
+        let g = &obj.groups[self.group];
+        if g.frames.is_empty() {
+            return None;
+        }
+        self.frame %= g.frames.len();
+        self.frame_tick = self.frame_tick.wrapping_add(1);
+        if self.frame_tick != 0 && (mode2 || self.frame_tick > g.frames[self.frame].duration) {
+            self.frame = (self.frame + 1) % g.frames.len();
+            self.frame_tick = 0;
+        }
+        if self.frame_tick != 0 {
+            return Some(0.0);
+        }
+        Some(g.frames[self.frame].extra.unsigned_abs() as f32 * SPEED)
+    }
+
+    /// Advance a play-once / hold animation one tick (mode 8: stays on the last frame).
+    pub(crate) fn play_tick(&mut self, obj: &RhsObject, hold: bool) {
+        let g = &obj.groups[self.group];
+        if g.frames.is_empty() {
+            return;
+        }
+        self.frame = self.frame.min(g.frames.len() - 1);
+        self.frame_tick = self.frame_tick.wrapping_add(1);
+        if self.frame_tick != 0 && self.frame_tick > g.frames[self.frame].duration {
+            if self.frame + 1 < g.frames.len() {
+                self.frame += 1;
+                self.frame_tick = 0;
+            } else if hold {
+                self.frame_tick = g.frames[self.frame].duration;
+            } else {
+                self.frame = 0;
+                self.frame_tick = 0;
+            }
+        }
+    }
+
+    /// Ticks of one pass of the current group.
+    pub(crate) fn group_ticks(&self, obj: &RhsObject) -> u64 {
+        obj.groups.get(self.group).map_or(0, anim::group_ticks)
+    }
+
     fn advance(&mut self, mut d: f32) {
         while d > 0.0 && self.is_moving() {
             let p = self.path[self.next];
@@ -192,6 +271,11 @@ impl Mover {
                 self.layer = p.layer;
                 d -= rem;
                 self.next += 1;
+                if p.link.is_some() && self.next < self.path.len() {
+                    // A door, lift stop or jump: `crate::climb::prepare` takes over next tick.
+                    self.climb.at_link = Some(self.next - 1);
+                    break;
+                }
             } else {
                 let t = d / rem;
                 self.pos = (self.pos.0 + (p.pos.0 - self.pos.0) * t, self.pos.1 + (p.pos.1 - self.pos.1) * t);

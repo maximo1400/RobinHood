@@ -55,6 +55,9 @@ fn settings_round_trip() {
 
     // Unsupported future version is rejected.
     assert!(decode_settings("version = 999\n").is_err());
+    // Version-1 "default1" (the old default) migrates to WASD; an explicit v2 choice is kept.
+    assert_eq!(decode_settings("version = 1\nkey_set = \"default1\"\n").unwrap().key_set, KeySet::Wasd);
+    assert_eq!(decode_settings("version = 2\nkey_set = \"default1\"\n").unwrap().key_set, KeySet::Default1);
 }
 
 #[test]

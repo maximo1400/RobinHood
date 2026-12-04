@@ -44,9 +44,9 @@ Serialized by `FUN_0051ec40` / `FUN_0051ece0` (`RHkeyconfig.cpp`):
 | 19 | 170 | Action 2 | `0x23` (`H`) | `0x48` (`NUM8`) | **[obs]** | |
 | 20 | 171 | Action 3 | `0x24` (`J`) | `0x49` (`NUM9`) | **[obs]** | |
 | 21 | 172 | Move during action (key + click) | `0x1d` (`LCTRL`) | `0x9d` (`RCTRL`) | **[obs]** | Modifier |
-| 22 | 173 | Save QuickAction | `0x1e` (`A` / AZERTY `Q`) | `0x1c` (`ENTER`) | **[obs]** | QuickActions not yet implemented in `rhviewer` |
-| 23 | 174 | Start QuickActions | `0x39` (`SPACE`) | `0x39` (`SPACE`) | **[obs]** | QuickActions not yet implemented in `rhviewer` |
-| 24 | 175 | Clear QuickActions | `0x0e` (`BACKSPACE`) | `0x0e` (`BACKSPACE`) | **[obs]** | QuickActions not yet implemented in `rhviewer` |
+| 22 | 173 | Save QuickAction | `0x1e` (`A` / AZERTY `Q`) | `0x1c` (`ENTER`) | **[obs]** | Engine captures successful orders and saves the sequence |
+| 23 | 174 | Start QuickActions | `0x39` (`SPACE`) | `0x39` (`SPACE`) | **[obs]** | Plays the saved sequence, waiting for each command to finish |
+| 24 | 175 | Clear QuickActions | `0x0e` (`BACKSPACE`) | `0x0e` (`BACKSPACE`) | **[obs]** | Clears captured / saved / queued commands |
 | 25 | 176 | Display field of vision | `0x38` (`LALT`) | `0xb8` (`RALT`) | **[obs]** | Held or toggled to show enemy sight cones |
 | 26 | 177 | Quick Savegame | `0x3b` (`F1`) | `0x3b` (`F1`) | **[obs]** | See §3 on `F5`/`F9` in `rhviewer` |
 | 27 | 178 | Quick Load | `0x3f` (`F5`) | `0x3f` (`F5`) | **[obs]** | See §3 on `F5`/`F9` in `rhviewer` |
@@ -56,6 +56,8 @@ Serialized by `FUN_0051ec40` / `FUN_0051ece0` (`RHkeyconfig.cpp`):
 
 - `KeyConfig::parse` decodes `keyset1.cfg` / `keyset2.cfg` directly (verifying the `MD5("RHKeyConfig")` header and extracting all 29 DIK codes).
 - `InputBindings::from_config` translates the DIK codes of slots `0..=27` to SDL3 `Scancode`s for the two original presets. The default `KeySet::Wasd` preset adapts the keyset1 table.
-- The default **WASD** preset scrolls the camera with WASD; the overlapping `Get up`, `Unselect all`, and unused `Save QuickAction` bindings move to E, X, and Z. Options also retains **Original keys** (`Default 1`) and the numpad preset (`Default 2`).
+- The default **WASD** preset scrolls the camera with WASD; the overlapping `Get up`, `Unselect all`, and `Save QuickAction` bindings move to E, X, and Z. Options also retains **Original keys** (`Default 1`) and the numpad preset (`Default 2`).
+- QuickActions in `rhviewer` save the successful player orders accumulated since the prior save (up to 64), replay them in order, and clear them with Backspace. This behavior is an **[inf]** implementation from the key labels; the original game's full recording state machine has not been recovered.
+- `Go behind house` uses the bound modifier with a left click near a building door to send the selected heroes through the closest door to its opposite endpoint. This is **[inf]** from the observed “key + click” control; Shift-add selection and Shift-right-click context orders remain supported.
 - **Quicksave / Quickload convention (`notes/save-format.md`):** Because the shipped `.cfg` files map slot 26 ("Quick Savegame") to `F1` and slot 27 ("Quick Load") to `F5`, while `rhviewer` uses `F1` for the debug overlay (behind `F12`) and `F5` / `F9` for quicksave / quickload, `InputBindings` binds `F5` to Quicksave and `F9` to Quickload instead of mapping `F5` to Quick Load.
 - Convenient secondary keys preserved in `main.rs`: `=`/`+` and `-` also zoom, `0` resets zoom, and Numpad 2/4/6/8 scroll alongside the arrow keys. Camera zoom is clamped to 0.75×–2×.

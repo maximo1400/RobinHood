@@ -37,8 +37,18 @@ mission ages by one (only on its first turn when lifetime ≥ 1000). The engine 
 
 Mission table extras (`FUN_00566570`): +0x38 direct flag (`via_hq` = byte != 0: only H01, S01,
 SherwoodOutro are direct), +0x60..+0x62 level on victory / defeat / expiry (HD 1, DA 2, HE/AA 3,
-DB 4, AB 5, DC 6, AC 7, DD 8, HI 9; defence also 0/1/3/5 on loss), 7 × u16 at +0x64 (first two =
-team size range **[inf]**, unused), +0x72 written at runtime only (never serialized; #174 reads it).
+DB 4, AB 5, DC 6, AC 7, DD 8, HI 9; defence also 0/1/3/5 on loss), seven `u16`s at +0x64,
+required PCs (+0x78), and nine skill flags (+0x88, skill ids 21..29). The SCOT level loader writes
+the number of deployment starts to +0x72 (read from the SCOT count at `0x56bd00`; fallback 5 for
+out-of-date mission data at `0x56bfd4` / `0x56c05f`). #174 returns this count for the selected mission,
+or 5 when no mission is selected.
+
+The four non-playable type-5 records are DA, DB, DC and DD. Their `requires` links are DB, SD, AB and
+AC respectively. `FUN_00456190` checks campaign value #3 (`campaign+0xa0`, confirmed by the getter
+`FUN_00452030`) against mission `+0x68 - +0x6a`, then counts non-hero band members (`FUN_00456270`)
+against `+0x70`. The engine resolves a due defence with these gates and the table's success/failure
+level bytes; interpreting the predicate as the battle outcome is **[inf]**, not a recovered combat
+simulation.
 
 Location ids: 1–3 forest crossroads (Croisement01..03), 4 Derby, 5 Leicester, 6 Lincoln,
 7 Nottingham, 8 Sherwood (HQ, no map slot), 9 York.
@@ -87,11 +97,11 @@ strings `Level.res TEXT 0xf443b` [253] [255] [297]–[303] [323] [324].
 | 166 | RemovePCFromNextMissionTeam | `FUN_004555f0` | [c] |
 | 167/168 | required PC count / PC i | chosen +0x78, `FUN_004e3090` by profile +0x5fc | [c] |
 | 169 | IsPCRequired | profile in +0x78 | [c] |
-| 170 | IsTeamValid | `FUN_00453cd0` (all required in team + skill list +0x88) | required only; skills **[open]** |
+| 170 | IsTeamValid | `FUN_00453cd0` (all required in team + skill list +0x88) | required PCs and profile skills (IDs 21..29); `FUN_00457480` / `FUN_004574b0` |
 | 171 | previous mission id | +0x174 | [c] |
 | 172 | chosen mission id | +0x17c, 0 none | [c] |
 | 173 | flag57 | | [c] |
-| 174 | needs location 8 else error; chosen +0x72 or 5 | 0x579300 | 0 / 5 (+0x72 never set) [inf] |
+| 174 | needs location 8 else error; chosen +0x72 or 5 | 0x579300 | deployment-start count from SCOT; 5 if no chosen mission |
 | 199/200 | SetProductionZone / AddProductionZonePoint | `FUN_00456a10`, `FUN_00580330/220` | recorded only |
 | 232 | AddPCToGang | 0x57afe0 → `FUN_004522e0` | band join [c] |
 | 241 | SetProfileExperiences(i, a, b) | 0x57b2b0 → `FUN_004524b0(i−1)` | recruit [c], see below |
@@ -128,7 +138,7 @@ Adds `chosen`, `current`, `previous`, `level`, `money`, `prepare` (flag57), `fla
 
 ## Open questions
 
-- Skill list +0x88 of #170 (which skills a mission needs) not decoded.
+- The defence predicate is confirmed, but whether it means battle success, battle eligibility, or a
+  separate strategy transition remains uncertain; no battle simulation has been recovered.
 - How the original wounds / captures band members after a defeat; healing rule.
-- +0x72 (#174's deployment count) is computed somewhere at runtime — not found.
 - Renown window (+0x64 words) and army overlays `PIC 0xe3..0xec` unused.

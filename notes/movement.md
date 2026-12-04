@@ -28,9 +28,9 @@ Confidence tags: **[obs]** observed in `Game.exe` disassembly / strings, **[data
 1. **`Door` (`FARM` outside doors/gates)**: links two outdoor walk areas across `FARM` door records (`(x, y, area, layer)`, types `0`, `3`, `7`). Bidirectional.
 2. **`BuildingDoor` (`FARM` interior doors)**: connects an outdoor door side to a walk area inside/attached to the building when `area_of` resolves its interior endpoint. Bidirectional.
 3. **`Lift { kind }` (` AZ ` stops)**: vertical connectors (`kind`: `1` stairs, `2` ladder, `3` inferred lift/passage) linking `AZ` record stops (`door` pairs). Bidirectional.
-4. **`Jump { kind }` (`PPPP` drop/climb zones)**: pairs of jump zones (`add_jumps`, [engine/src/nav.rs:660](/home/max/Projects/RobinHood/engine/src/nav.rs#L660); end `a` = higher end). `kind == 0` with `ha > hb` is marked **`oneway: true`** (drop-down only); `kind == 1` is bidirectional **[inf]**.
+4. **`Jump { kind }` (`PPPP` jumps)**: one link per jump joining the midpoints of the two end segments, heights `(ha, hb)` kept. **Both directions** can be jumped (`FUN_0049dbc0` has a jump-up and a drop-down sequence) **[obs]**; an end is closed only when it lies > 40 above the other and a zone flag is set (`FUN_0051e800` → end `+0x39`) **[inf: which zone byte]**. PCs with skill 0x16 only (`0x51b870`). See §5.
 
-- **Cross-area search (`NavMesh::find_path`, `LINK_PENALTY = 16.0`)** **[inf]**: Dijkstra over the `links` graph picks the minimum-cost sequence of `(area, entry -> exit)` legs, runs in-area `find_path` for each leg (snapping link endpoints with `nearest_free(..., 16)`), and retries up to `12` times banning any `(ka, kb)` leg pair whose internal A* finds no unobstructed corner route inside that area.
+- **Cross-area search (`NavMesh::find_path` / `find_path_caps`)**: jump crossings cost length + 200 (`FUN_0051b6e0`: link `+0x28 = |B − A| + 200.0`) **[obs]**; doors and lift stops `LINK_PENALTY = 16.0` **[inf]**. `Caps` filters links: jumps need skill 0x16 "jump", climbing walls skill 0x15 "climb" **[inf]**; NPCs (`Caps::NPC`, `ai::plan`) use doors, stairs and ladders. Then Dijkstra over the `links` graph picks the minimum-cost sequence of `(area, entry -> exit)` legs, runs in-area `find_path` for each leg (snapping link endpoints with `nearest_free(..., 16)`), and retries up to `12` times banning any `(ka, kb)` leg pair whose internal A* finds no unobstructed corner route inside that area.
 
 ---
 
@@ -82,3 +82,37 @@ Notes from geometry checks:
 | `Space` / `Enter` | Pause-resume simulation / Close active script popup |
 | `+` (`=`) / `-` / `0` / Mouse wheel | Zoom camera `×2` / `×0.5` / reset zoom to `1.0` / wheel zoom |
 | Arrow keys / Numpad `4,6,8,2` (`Shift` × 3) / Right- or Middle-drag | Pan viewport (`rhviewer --order <X> <Y> --hero <N> [--run] --graph`) |
+
+---
+
+## 5. Layer transitions (`engine/src/climb.rs`) **[obs]** unless marked
+
+Skill names: table at `0x56c700` pairs names with ids: **0x15 "climb"**, **0x16 "jump"** (also "megajump"). Climbers (skill 21) are exactly the characters with anims 19–24; jumpers (skill 22: Robin, Will, MerryManA) exactly those with 25–33.
+
+**Door / lift crossing = order 0x13 of `FUN_00467a50`.** It records the door at actor `+0xf4` and the side at `+0xf8`, then switches on the door type `door+0x88`:
+| type | handler | sequence |
+|---|---|---|
+| 0, 3, 7, 8 | inline | walk (order move action) to doorway `+0x94`; action 0x127 (change area); [PC through a low door: crouch 0xd, sneak 0x10]; walk to the far point (`+0x18` from side `+0x10`, else `+0x20`); 0x127 |
+| 1, 2 (building) | `FUN_00469300` | walk to doorway, action 0x132, 0x127, walk out, 0x127 |
+| 4/6 (top stop), 5 (bottom stop) | lift area `+0xf0`: 1 `FUN_0046a900`, 2 `FUN_00469770`, 3 `FUN_0046a000` | below |
+
+AZ data **[data]**: every lift is a walk area of its own (the stair flight / ladder shaft, `area` = flat index); stop type 5 is at the bottom (inner point above the doorway), type 4 at the top. Stop `a` = outside (other layer), `c` = inside the shaft.
+
+- **Stairs (type 1)**: the move action 6 → **7** (stairs walk, 12 frames, 5 px/tick), run 10 → 0x126 (not present in any `.rhs`; the engine keeps run) on the stair side.
+- **Ladder (type 2) / climbing wall (type 3)**, anim ids ladder (wall):
+  - bottom stop, from the ground: walk to doorway (stopping short by the mount anim's length), **34 (19)** mount, 0x127, **35 (20)** climb up into the shaft;
+  - bottom stop, from the shaft: **38 (21)** climb down to the doorway, **39 (23)** step off, 0x127, walk out;
+  - top stop, from the top: walk, 0x32 turn, 0xd crouch (PCs), **37 (24)** mount, 0x127, **38 (21)** climb down;
+  - top stop, from the shaft: **35 (20)** climb up to the doorway (distance 45 / 60), **36 (22)** get off, 0x12 stand up (PCs), 0x127, walk out.
+  - Climb anims play in mode 2 (one frame per tick): 36 px per 12 frames = 3 px/tick. Soldier variants 0xe3–0xe8 for class 0x14 with `+0xa2c` set **[obs, not used]**.
+- **Jumps (`FUN_0049dbc0`)**: take-off = actor projected on the near jump line, heights interpolated; world point = `(x, y + h, h)`, screen y = world y − z. Threshold 60 (100 in state 0x10).
+  - `kind` 0, Δh ≥ 60 (up): 25 take-off (faces the target, `FUN_005fcc50(1.0)`), 26 flight to 60 below the landing point, 27 pull up, 0x12.
+  - `kind` 0, Δh ≤ −60 (down): 28 hang, 29 fall, 30 land.
+  - otherwise (hop): 31, 32 along trajectory points (`FUN_004b6170`), 33; carrying (`+0x268`): 0x61, 0x63, 0x62; crouched: 0x84 / 0x81 / 0x83.
+  - Flight (PC dispatcher case 3, 0x496914): speed 15 (26), 20 (29), 8 (32, 0x63) px/tick (`0x6774e4`, `0x6774a0`, `0x677690`), constant 3-D velocity for `max(1, round(L·(1/speed) − 1))` ticks, anim in mode 8; at the end the actor is snapped to the target and its area recomputed (`FUN_0057d800`).
+
+Engine: `nav` keeps lift type per area (`NavArea::lift`), stop type (`Link::stop`) and jump heights; `climb::prepare` (called by `Scene::step` before each `Mover::step`) turns a reached link point into phases (walk / play / fly / switch area), `climb::step` runs them. In a shaft the mover walks with 7 or climbs with 35/38 (20/21) facing up the shaft. **[inf]**: hop arc height `clamp(L/4, 6, 24)`; the top-mount turn/crouch is skipped; building doors hide the hero while on the inner side (`Sprite::hidden`); 0x132 not decoded.
+
+Tests: `climb::tests` (Derby ladder up/down incl. an archer, Derby stairs, Croisement03 jump up / drop, Leicester hop arc, Derby building door hide/show, NPC caps avoid jumps), `climb::scene_tests` (S04 Tuck climbs the ladder via `Scene::order_move`; Emb02 Will hops a PPPP jump). Screenshots: `extracted/round10/climb_ladder_derby*.png`, `climb_hop_*.png`.
+
+Open: zone flag byte behind `+0x9c`; actions 0x127 / 0x132 / 0x124 bodies; real door costs; clicks on overlapping layers resolve to the hero's own layer, so a plain click below a ledge never asks for the jump.

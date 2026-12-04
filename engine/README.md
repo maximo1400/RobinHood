@@ -39,16 +39,16 @@ Game controls (default **WASD** preset; Options → Shortcuts also offers **Orig
 |---|---|
 | left click hero / portrait, 1-5 | select (Shift adds) |
 | left drag; Q all, X none | box-select; select / unselect all |
-| left click empty ground | deselect |
+| Esc, X (Modern keys) | cancel an armed action, else deselect the heroes |
 | right click ground | move selected heroes; double right-click runs |
 | right click character / body / scroll / door | context action: attack / knock out, search / pick up, collect, or move through door |
-| C / E, HUD crouch / stand | crouch (sneak) / stand up |
+| C / E, HUD crouch / stand | crouch (sneak) / stand up; crouch while carrying a body (or right click the carrier) puts it down |
 | G / H / J | arm action 1..3 (Robin's bow, Little John's knock-out), then left click a character |
 | WASD, arrows, or numpad 2/4/6/8 (Shift faster); right or middle drag | scroll / pan; minimap click/drag moves the camera |
 | wheel, + / -, HUD zoom buttons | zoom in small steps; range is 0.75×–2× |
 | 0 | reset zoom to 1× |
 | Enter, Space, Esc, or left click | close a story popup; while it is open, gameplay and other input pause |
-| Esc, HUD menu button | pause menu (after closing any popup; in the briefing: back to the menu) |
+| Esc, HUD menu button | pause menu (Esc only with no hero selected and no popup; in the briefing: back to the menu) |
 | victory/defeat screen | Enter = first button, R retry, Esc main menu |
 
 The cursor shows what a click does (select, walk, blocked, attack / knockout / target, red when the

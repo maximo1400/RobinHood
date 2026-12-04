@@ -43,10 +43,10 @@ impl PcStats {
 #[derive(Debug, Clone, Default)]
 pub struct Stats {
     pub pcs: Vec<PcStats>,
-    /// Soldier `.rhs` stem (lower case) → health (first u16 after the three strings of a section-4 record).
-    pub soldier_health: Vec<(String, u16)>,
-    /// Soldier `.rhs` stem (lower case) → fighting profile (u32 at byte 36 after the strings).
-    pub soldier_sword: Vec<(String, u32)>,
+    /// Soldier health by section-4 profile record index (the BORG `type_idx`).
+    pub soldier_health: Vec<u16>,
+    /// Soldier fighting profile by section-4 record index (the BORG `type_idx`).
+    pub soldier_sword: Vec<u32>,
     /// `profile.cpf` section 1.
     pub swords: Vec<super::sword::SwordProfile>,
 }
@@ -93,7 +93,7 @@ impl Stats {
         let mut soldier_health = Vec::new();
         let mut soldier_sword = Vec::new();
         for _ in 0..r.u32()? {
-            let rhs = r.str16()?;
+            r.str16()?;
             r.str16()?;
             r.str16()?;
             let health = r.u16()?;
@@ -101,8 +101,8 @@ impl Stats {
             r.skip(2 + 1 + 8)?;
             let sword = r.u32()?; // byte 36
             r.skip(4 + 1 + 17 + 8 + 10)?;
-            soldier_health.push((rhs.to_ascii_lowercase(), health));
-            soldier_sword.push((rhs.to_ascii_lowercase(), sword));
+            soldier_health.push(health);
+            soldier_sword.push(sword);
         }
         Ok(Stats {
             pcs,
@@ -116,14 +116,17 @@ impl Stats {
         self.pcs.iter().find(|p| p.rhs.eq_ignore_ascii_case(rhs))
     }
 
-    /// Fighting profile of a soldier type.
-    pub fn soldier_sword(&self, rhs: &str) -> Option<u32> {
-        let k = rhs.to_ascii_lowercase();
-        self.soldier_sword.iter().find(|s| s.0 == k).map(|s| s.1)
+    /// Fighting profile of a soldier section-4 record (`BORG.type_idx`).
+    pub fn soldier_sword(&self, profile_index: u32) -> Option<u32> {
+        self.soldier_sword
+            .get(usize::try_from(profile_index).ok()?)
+            .copied()
     }
 
-    pub fn soldier(&self, rhs: &str) -> Option<u16> {
-        let k = rhs.to_ascii_lowercase();
-        self.soldier_health.iter().find(|s| s.0 == k).map(|s| s.1)
+    /// Health of a soldier section-4 record (`BORG.type_idx`).
+    pub fn soldier(&self, profile_index: u32) -> Option<u16> {
+        self.soldier_health
+            .get(usize::try_from(profile_index).ok()?)
+            .copied()
     }
 }

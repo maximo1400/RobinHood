@@ -94,7 +94,11 @@ Order/action system of Game.exe, and what `engine/src/actions/` implements. Tags
 - Health values:
   - soldiers: profile.cpf section 4, the u16 right after the three strings (80..120) [data];
   - civilians: 50 [inf];
-  - PCs: unknown. `+0x92` (Robin 100, Will 200), used in round 5, is the AI's forest visibility factor (`notes/ai.md`); the engine now gives every PC 100 **[inf]** (`HERO_HEALTH`).
+  - PCs: unknown. `+0x92` (Robin 100, Will 200), used in round 5, is the AI's forest visibility factor (`notes/ai.md`); the engine initializes every PC to 100 **[inf]** (`HERO_HEALTH`) and the HUD / defeat check use live action health.
+- Soldier stats use each BORG actor's section-4 profile index (`type_idx`), not its `.rhs` stem:
+  duplicate names such as `Crossbowman05`, `Knight02` and `Officer02` have distinct records. `SD[51]`
+  (`Crossbowman05`) has sword index 27 although section 1 has 27 entries; the engine ignores that
+  out-of-range fighting-profile index rather than indexing past the table.
 
 ## 3. Hero actions
 | action | anims | effect | addresses / evidence |
@@ -169,8 +173,8 @@ Keyset1 (Level.res TEXT [151..178]):
 | S | Get up |
 | G / H / J | Action 1 / 2 / 3 |
 | LCTRL | move during action |
-| A / SPACE / BACKSPACE | QuickAction save / start / clear |
-| LSHIFT + click | go behind a house |
+| A / SPACE / BACKSPACE | QuickAction save / start / clear; implementation is **[inf]** |
+| LSHIFT + left-click near house door | move selected heroes through closest door **[inf]** |
 | LALT | field of vision |
 
 ## 4. Engine (`engine/src/actions/`)
@@ -187,6 +191,7 @@ Keyset1 (Level.res TEXT [151..178]):
   - An action is a queue of steps: get up if crouched, approach to reach, then play anims with key-frame effects.
   - The hero walks there first, and re-paths if the target moves.
   - A new player move order cancels the action, as does a right click.
+- QuickActions (`engine/src/actions/quick.rs`, **[inf]**): successful move, context, action and scroll orders accumulate (max 64); Save copies them to a single sequence, Start replays one command at a time after the preceding heroes become idle, and Clear erases all state. The original slot labels are confirmed, but this exact capture/replay model is not.
 - NPCs:
   - `Npc { health, ko, state: Active | KnockedOut{until} | Dead, tied, carried_by }`.
   - A hit locks the NPC away from the AI (`Ai::set_locked`) and stops its mover. It is unlocked when it is back on

@@ -187,7 +187,9 @@ Full addresses in `notes/actions.md`.
 | 67–75 | sword strikes: slots 0, 1, 4, 3, 8, 7, 6, 5, 2 of the fighting profile (`FUN_004820e0`); round 5 called them parries | binary |
 | 59–66 | low sword strikes at a crouched / lying target (strike 0xc for 60 and 64, else 0xd: 1 damage) | binary |
 | 158–160 | kneel down / kneeling / stand up (engine: guard by a body) | visual |
-| 25–33 | jump / vault sequence | inferred |
+| 25–27 / 28–30 / 31–33 | jump up / drop down / hop (`FUN_0049dbc0`, see `notes/movement.md` §5) | binary+visual |
+| 34–39 / 19–24 | ladder / climbing wall: mount bottom, up, off top, mount top, down, off bottom (`FUN_00469770`, `FUN_0046a000`) | binary+visual |
+| 7 | stairs walk (`FUN_0046a900`) | binary |
 
 Little John lacks 118/119/178, so he cannot be carried. The earlier guess that 118 is "carried_body" from the
 carrier's side was wrong: these are the victim's frames, drawn at the carrier's feet.

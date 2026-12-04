@@ -5,7 +5,8 @@ use crate::ui::{Difficulty, KeySet, MenuSettings};
 use anyhow::{Context, Result, bail};
 use std::path::Path;
 
-pub const SETTINGS_VERSION: u32 = 1;
+/// 2: the WASD key set became the default; version-1 files are migrated to it.
+pub const SETTINGS_VERSION: u32 = 2;
 
 /// Serialize [`MenuSettings`] to a human-readable TOML string.
 pub fn encode_settings(s: &MenuSettings) -> String {
@@ -103,7 +104,11 @@ pub fn decode_settings(text: &str) -> Result<MenuSettings> {
             _ => {}
         }
     }
-    let _ = version;
+    // Version-1 files (and unversioned ones) predate the WASD default: their "default1" was never chosen
+    // by the player, so move them to WASD camera keys.
+    if version.unwrap_or(1) < 2 && out.key_set == KeySet::Default1 {
+        out.key_set = KeySet::Wasd;
+    }
     Ok(out)
 }
 

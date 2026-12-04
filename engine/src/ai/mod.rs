@@ -106,6 +106,8 @@ use main_state::*;
 /// Suspicion meter thresholds (`FUN_00488f60`): crossing 100 = `EVENT-SEES-SHADOW`, 1000 = `EVENT-VIEW`.
 pub const METER_SHADOW: f32 = 100.0;
 pub const METER_VIEW: f32 = 1000.0;
+/// Extra guard suspicion for a hero visibly carrying a body **[inf: not checked in Game.exe]**.
+const CARRY_SUSPICION_MULTIPLIER: f32 = 4.0;
 /// Range of the view cone by lighting (`FUN_004c1ab0`: 400, fog/night 300).
 pub const RANGE_DAY: f32 = 400.0;
 pub const RANGE_DARK: f32 = 300.0;
@@ -546,8 +548,23 @@ impl Ai {
                     Some(m) if m.is_moving() => 3.0,
                     _ => 1.0,
                 };
+                let suspicious = if role == Role::Guard
+                    && scene
+                        .actions
+                        .heroes
+                        .get(&h)
+                        .is_some_and(|hero| hero.carrying.is_some())
+                {
+                    CARRY_SUSPICION_MULTIPLIER
+                } else {
+                    1.0
+                };
                 let vis = hero_visibility(&hs.label, self.forest);
-                let value = if role == Role::Guard { (vis * 2.0 * score * mult / 100.0).floor() } else { (16.0 * score * mult * vis / 100.0).floor() };
+                let value = if role == Role::Guard {
+                    (vis * 2.0 * score * mult * suspicious / 100.0).floor()
+                } else {
+                    (16.0 * score * mult * vis / 100.0).floor()
+                };
                 input += value;
                 if best.is_none_or(|b| score > b.0) {
                     best = Some((score, h));
@@ -1387,7 +1404,8 @@ fn n_clear(n: &mut Npc) {
 fn plan(nav: &NavMesh, m: &Mover, to: Vec2) -> Option<Vec<crate::nav::PathPoint>> {
     let fa = m.area.or_else(|| nav.resolve(m.pos, Some(m.layer), 32).map(|r| r.0))?;
     let (ta, tp) = nav.resolve(to, Some(m.layer), 48)?;
-    nav.find_path(fa, m.pos, ta, tp)
+    // Guards use doors, stairs and ladders but never jump or climb walls (`crate::nav::Caps::NPC`).
+    nav.find_path_caps(fa, m.pos, ta, tp, crate::nav::Caps::NPC)
 }
 
 /// Copy mover state into the sprite fields (as `scene::sync_motion`).

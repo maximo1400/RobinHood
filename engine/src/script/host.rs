@@ -685,10 +685,7 @@ impl EngineHost {
                 let p = self.pc_profile(h(0));
                 Value::from_bool(p.is_some_and(|p| self.hq.required.contains(&p)))
             }
-            170 => {
-                let team = &self.hq.team;
-                Value::from_bool(self.hq.required.iter().all(|&r| team.iter().any(|&t| t == r || (t <= 1 && r <= 1))))
-            }
+            170 => Value::from_bool(self.hq.team_valid()),
             171 => Value::from_i32(self.hq.previous),
             174 => {
                 if self.hq.in_hq {

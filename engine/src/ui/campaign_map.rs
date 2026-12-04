@@ -109,6 +109,12 @@ pub fn map_origin(view: (u32, u32)) -> (i32, i32) {
     (x.max(0), y)
 }
 
+fn info_panel(view: (u32, u32), origin: (i32, i32)) -> FRect {
+    let y = (origin.1 + MAP_SIZE.1 + 6).min((view.1 as i32 - 8).max(0));
+    let h = (view.1 as i32 - y - 8).clamp(0, 240);
+    FRect::new(origin.0 as f32, y as f32, MAP_SIZE.0 as f32, h as f32)
+}
+
 /// Screen rectangle of the location button of `mark`.
 pub fn mark_rect(sys: &TextSystem, view: (u32, u32), location: u32) -> Option<FRect> {
     let s = SLOTS.get(location as usize).copied().flatten()?;
@@ -215,7 +221,7 @@ pub fn draw_campaign_map<T: RenderTarget<Context = C>, C>(
         hits.push(Hit { rect: r, action: MapHit::Mission(mk.mission) });
     }
     // Info panel under the map.
-    let panel = FRect::new(ox as f32, (oy + MAP_SIZE.1 + 6) as f32, MAP_SIZE.0 as f32, (view.1 as i32 - oy - MAP_SIZE.1 - 14).clamp(120, 240) as f32);
+    let panel = info_panel(view, (ox, oy));
     canvas.set_draw_color(Color::RGBA(40, 28, 14, 225));
     canvas.fill_rect(panel)?;
     canvas.set_draw_color(Color::RGB(200, 160, 90));
@@ -242,6 +248,10 @@ pub fn draw_campaign_map<T: RenderTarget<Context = C>, C>(
                 let req: Vec<&str> = m.pcs.iter().filter_map(|&p| pc_profile(p)).collect();
                 if !req.is_empty() {
                     line.push_str(&format!("  Required: {}", req.join(", ")));
+                }
+                if !m.required_skills.is_empty() {
+                    let skills = m.required_skills.iter().map(u32::to_string).collect::<Vec<_>>().join(", ");
+                    line.push_str(&format!("  Skills: {skills}"));
                 }
                 tr.draw_line(canvas, f, &line, px, py)?;
                 py += f.height as i32 + 6;
@@ -347,6 +357,16 @@ pub fn draw_team_select<T: RenderTarget<Context = C>, C>(
         let tw = f.measure_line(n);
         tr.draw_line(canvas, f, n, x + (w - tw) / 2, y + h - 136)?;
     }
+    if let Some(f) = body_font {
+        let missing = c.missing_skills();
+        if !missing.is_empty() {
+            let s = format!(
+                "Missing skills: {}",
+                missing.iter().map(u32::to_string).collect::<Vec<_>>().join(", ")
+            );
+            tr.draw_line(canvas, f, &s, x + 24, y + h - 164)?;
+        }
+    }
     let bw = (w - 110) as f32;
     let send = FRect::new((x + 55) as f32, (y + h - 112) as f32, bw, 30.0);
     let back = FRect::new((x + 55) as f32, (y + h - 76) as f32, bw, 30.0);
@@ -368,5 +388,15 @@ mod tests {
         assert_eq!(banner_towns(Some(9)), vec![5, 6, 4, 9, 7]);
         // Every location but 0 and Sherwood has a map slot.
         assert!(SLOTS.iter().enumerate().all(|(i, s)| s.is_some() == !matches!(i, 0 | 8)));
+    }
+
+    #[test]
+    fn info_panel_stays_inside_the_viewport() {
+        for height in [480, 600, 720, 1080] {
+            let view = (1280, height);
+            let panel = info_panel(view, map_origin(view));
+            assert!(panel.y >= 0.0);
+            assert!(panel.y + panel.h <= height as f32 - 8.0);
+        }
     }
 }

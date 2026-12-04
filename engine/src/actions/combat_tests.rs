@@ -188,7 +188,7 @@ fn sword_profiles_and_resolution() {
     // Robin (forest) fights with profile 1, Little John with 3 (staff, sweeps of type 6).
     assert_eq!(st.pc("RobinHood").unwrap().sword, 1);
     assert_eq!(st.pc("LittleJohn").unwrap().sword, 3);
-    assert_eq!(st.soldier_sword("Soldier A00"), Some(15));
+    assert_eq!(st.soldier_sword(6), Some(15));
     let robin = &st.swords[1];
     assert_eq!(robin.dist, [25, 50, 70, 150]);
     assert_eq!(
@@ -469,4 +469,122 @@ fn crossbowman_shoots_a_hero() {
         s.actions.heroes[&h].health,
         HERO_HEALTH as i32 - ARROW_DAMAGE as i32
     );
+}
+
+/// A carrier remains visible to guards and can be attacked while carrying a body.
+#[test]
+fn guard_sees_and_attacks_hero_carrying_a_body() {
+    let Some(gd) = test_game_data() else { return };
+    let mut s = Scene::load(&gd, MISSION).unwrap();
+    s.ai.enabled = false;
+    s.ai.prisms.clear();
+    s.ai.area_prism.clear();
+    let h = hero(&s, "LittleJohn");
+    let body = soldier(&s, 0);
+    let guard = soldier(&s, 1);
+    place_near(&mut s, h, body, 20.0);
+    s.order_action(h, Order::Punch, body).unwrap();
+    let mut t = 0;
+    let mut seen = vec![vec![], vec![]];
+    for _ in 0..200 {
+        run(&mut s, &mut t, 1, &[h, body], &mut seen);
+        if s.is_down(body) {
+            break;
+        }
+    }
+    assert!(s.is_down(body), "Little John did not knock out the guard");
+    assert_eq!(s.order_context(h, body, false), Ok(Order::Carry));
+    s.order_action(h, Order::Carry, body).unwrap();
+    run(&mut s, &mut t, 40, &[h, body], &mut seen);
+    assert_eq!(s.actions.heroes[&h].carrying, Some(body));
+    assert!(!s.hero_down(h));
+    assert!(!s.sprites[h].hidden);
+
+    let g = s.ai.npc_of(guard).unwrap();
+    let gp = s.feet_of(guard);
+    let area = s.sprites[guard].motion.as_deref().unwrap().area.unwrap();
+    let layer = s.sprites[guard].motion.as_deref().unwrap().layer;
+    let (front, dir) = (0..16)
+        .filter_map(|dir| {
+            let gm = s.sprites[guard].motion.as_deref_mut()?;
+            gm.dir = dir;
+            let view = s.ai.view(&s, g);
+            let f = view.forward();
+            let p = (
+                gp.0 + f.0 * 35.0,
+                gp.1 + f.1 * 35.0 / crate::ai::perception::Y_STRETCH,
+            );
+            let hm = s.sprites[h].motion.as_deref_mut()?;
+            (hm.pos, hm.area, hm.layer) = (p, Some(area), layer);
+            let score = s.ai.visibility(&s, g, h);
+            (score > 0.0).then_some((score, p, dir))
+        })
+        .max_by(|a, b| a.0.total_cmp(&b.0))
+        .map(|(_, p, dir)| (p, dir))
+        .expect("guard has a visible position near its feet");
+    let sp = &mut s.sprites[h];
+    let anchor = sp.object().anchor;
+    let hm = sp.motion.as_deref_mut().unwrap();
+    hm.pos = front;
+    hm.area = Some(area);
+    hm.layer = layer;
+    hm.dir = dir;
+    sp.pos = hm.feet();
+    sp.origin = (sp.pos.0 - anchor.0 as i32, sp.pos.1 - anchor.1 as i32);
+    s.sprites[guard].motion.as_deref_mut().unwrap().dir = dir;
+
+    let gp = s.feet_of(guard);
+    let n = &mut s.ai.npcs[g];
+    (n.locked, n.locks, n.sub, n.main, n.posted, n.home) =
+        (false, 0, sub::ONPOST, 1, true, (gp, dir));
+    n.until = u64::MAX;
+    s.ai.enabled = true;
+    let mut detected = false;
+    for _ in 0..125 {
+        let hm = s.sprites[h].motion.as_deref_mut().unwrap();
+        hm.path = vec![crate::nav::PathPoint {
+            pos: front,
+            area,
+            layer,
+            link: None,
+        }];
+        hm.next = 0;
+        hm.running = false;
+        t += 1;
+        s.step(t);
+        detected |=
+            s.ai.events
+                .iter()
+                .any(|e| matches!(e, AiEvent::Detected { npc, hero } if *npc == g && *hero == h));
+        if detected {
+            break;
+        }
+    }
+    assert!(detected, "guard did not see the hero carrying a body");
+    assert!(
+        s.ai.npcs[g].main == 4 || s.ai.npcs[g].main == 3,
+        "guard did not attack or seek: {} / {}",
+        s.ai.npcs[g].main,
+        sub::name(s.ai.npcs[g].sub)
+    );
+
+    let (mut hit, mut dropped) = (false, false);
+    for _ in 0..500 {
+        t += 1;
+        s.step(t);
+        for e in s.drain_action_events() {
+            hit |= matches!(e, ActionEvent::Hit { target, source: Some(src), .. } if target == h && src == guard);
+            dropped |=
+                matches!(e, ActionEvent::Dropped { target, by, .. } if target == body && by == h);
+        }
+        if hit {
+            break;
+        }
+    }
+    assert!(hit, "guard never hit the carrier");
+    assert!(s.actions.heroes[&h].health < HERO_HEALTH as i32);
+    assert!(dropped, "the hit did not drop the carried body");
+    assert_eq!(s.actions.heroes[&h].carrying, None);
+    assert_eq!(s.actions.npcs[&body].carried_by, None);
+    assert_eq!(s.sprites[body].anim, ids::BODY_DROPPED);
 }

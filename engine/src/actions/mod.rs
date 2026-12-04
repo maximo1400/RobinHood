@@ -19,6 +19,7 @@
 #[cfg(test)]
 mod combat_tests;
 pub mod ids;
+pub mod quick;
 pub mod stats;
 pub mod sword;
 #[cfg(test)]
@@ -493,6 +494,12 @@ impl Actions {
     }
 }
 
+fn sword_index(index: Option<u32>, sword_count: usize) -> Option<usize> {
+    index
+        .and_then(|index| usize::try_from(index).ok())
+        .filter(|&index| index < sword_count)
+}
+
 /// Set up action state for a freshly loaded scene: NPC health from profile.cpf, hero slots and ammo,
 /// and a pool of hidden arrow sprites. Called at the end of `Scene::load`.
 pub fn attach(scene: &mut Scene, gd: &GameData) {
@@ -509,7 +516,7 @@ pub fn attach(scene: &mut Scene, gd: &GameData) {
         ..Actions::default()
     };
     let nswords = a.swords.len();
-    let sword_idx = |x: Option<u32>| x.map(|x| x as usize).filter(|&x| x < nswords);
+    let sword_idx = |x| sword_index(x, nswords);
     for (i, s) in scene.sprites.iter().enumerate() {
         match s.kind {
             SpriteKind::Hero if s.motion.is_some() => {
@@ -535,16 +542,15 @@ pub fn attach(scene: &mut Scene, gd: &GameData) {
                 });
                 let health = match actor {
                     Some(x) if x.kind == ActorKind::Soldier => x
-                        .rhs
-                        .as_deref()
-                        .and_then(|r| stats.soldier(r))
+                        .type_idx
+                        .and_then(|idx| stats.soldier(idx))
                         .unwrap_or(DEFAULT_HEALTH),
                     Some(x) if x.kind == ActorKind::Pc => HERO_HEALTH,
                     _ => DEFAULT_HEALTH,
                 };
                 let sword = match actor {
                     Some(x) if x.kind == ActorKind::Soldier => {
-                        sword_idx(x.rhs.as_deref().and_then(|r| stats.soldier_sword(r)))
+                        sword_idx(x.type_idx.and_then(|idx| stats.soldier_sword(idx)))
                     }
                     Some(x) if x.kind == ActorKind::Pc => {
                         sword_idx(x.rhs.as_deref().and_then(|r| stats.pc(r)).map(|p| p.sword))
@@ -1162,17 +1168,21 @@ impl Scene {
     }
 
     /// Damage player character `h` (soldier strikes, arrows): same health / KO rules as NPCs; the hero
-    /// drops what he was doing. Knocked out for [`KO_TICKS`], dead at 0 health.
+    /// drops any carried body and what he was doing. Knocked out for [`KO_TICKS`], dead at 0 health.
     pub fn on_hero_hit(&mut self, h: usize, source: Option<usize>, hit: Hit) -> Option<NpcState> {
         let now = self.actions.now;
         let hero = self.actions.heroes.get(&h)?;
         if hero.state == Some(NpcState::Dead) {
             return Some(NpcState::Dead);
         }
+        let carrying = hero.carrying.is_some();
         if hero.busy() {
             self.cancel(h);
         }
         self.order_stop(&[h]);
+        if carrying {
+            self.drop_carried_body(h);
+        }
         self.actions.stimuli.hits.push((h, source));
         let hero = self.actions.heroes.get_mut(&h)?;
         let was_down = hero.down();
@@ -1851,27 +1861,7 @@ impl Scene {
                 });
             }
             Effect::Drop => {
-                let Some(t) = self
-                    .actions
-                    .heroes
-                    .get_mut(&h)
-                    .and_then(|x| x.carrying.take())
-                else {
-                    return;
-                };
-                if let Some(n) = self.actions.npcs.get_mut(&t) {
-                    n.carried_by = None;
-                }
-                let dir = sprite_dir(&self.sprites[h]);
-                self.follow_carrier(t, h);
-                self.play(t, ids::BODY_DROPPED, dir, true);
-                let p = self.feet_of(t);
-                self.actions.noise(p, NoiseKind::BodyDrop, h);
-                self.actions.push(ActionEvent::Dropped {
-                    tick: now,
-                    target: t,
-                    by: h,
-                });
+                self.drop_carried_body(h);
             }
             Effect::Tie(t) => {
                 if let Some(n) = self.actions.npcs.get_mut(&t) {
@@ -1947,6 +1937,24 @@ impl Scene {
         s.pos = p;
         s.origin = (p.0 - a.0 as i32, p.1 - a.1 as i32);
         s.sort_y = p.1 + 1;
+    }
+
+    fn drop_carried_body(&mut self, h: usize) -> Option<usize> {
+        let t = self.actions.heroes.get_mut(&h)?.carrying.take()?;
+        if let Some(n) = self.actions.npcs.get_mut(&t) {
+            n.carried_by = None;
+        }
+        let dir = sprite_dir(&self.sprites[h]);
+        self.follow_carrier(t, h);
+        self.play(t, ids::BODY_DROPPED, dir, true);
+        let p = self.feet_of(t);
+        self.actions.noise(p, NoiseKind::BodyDrop, h);
+        self.actions.push(ActionEvent::Dropped {
+            tick: self.actions.now,
+            target: t,
+            by: h,
+        });
+        Some(t)
     }
 
     fn shoot(&mut self, h: usize, t: usize) {
@@ -2225,6 +2233,15 @@ impl Scene {
                 if !self.actions.npcs[&i].down() {
                     self.ai.set_lock(i, crate::ai::LockOwner::Combat, false);
                 }
+                continue;
+            }
+            // The knock-out clock stands still while the body is carried, so a dropped body does not
+            // get up at once [inf: playtest; the original's carry state is not decoded].
+            if let Some(n) = self.actions.npcs.get_mut(&i)
+                && n.carried_by.is_some()
+                && let NpcState::KnockedOut { until } = &mut n.state
+            {
+                *until += 1;
                 continue;
             }
             let n = &self.actions.npcs[&i];

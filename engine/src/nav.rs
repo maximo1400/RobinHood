@@ -39,11 +39,38 @@ pub enum LinkKind {
     Door,
     /// FARM building door whose inner side lies on a walk area too.
     BuildingDoor,
-    /// ` AZ ` lift stop; `kind` 1 stairs, 2 ladder, 3 **[inf]**.
+    /// ` AZ ` lift stop; `kind` 1 stairs (`FUN_0046a900`), 2 ladder (`FUN_00469770`), 3 climbing wall
+    /// (`FUN_0046a000`), dispatched on the lift area's `+0xf0` in `FUN_00467a50` case 0x13.
     Lift { kind: u8 },
-    /// PPPP jump between two zones (end A is the higher one in all shipped levels); `kind` 1 can also be
-    /// climbed up, kind 0 only jumped down **[inf]**.
+    /// PPPP jump between two zones. `kind` 0: a jump up / drop down when the heights differ by 60 or
+    /// more, else a hop; `kind` ≠ 0: always a hop (`FUN_0049dbc0`). PCs with the jump skill only.
     Jump { kind: u8 },
+}
+
+/// What a character may cross besides doors, stairs and ladders.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Caps {
+    /// PPPP jumps: player characters holding skill 0x16 "jump" (`0x51b870` calls `FUN_0049d560(0x16)`).
+    pub jump: bool,
+    /// Climbing walls (lift type 3, anims 19–24): skill 0x15 "climb" **[inf: only climbers have the anims]**.
+    pub climb: bool,
+}
+
+impl Caps {
+    pub const ALL: Caps = Caps { jump: true, climb: true };
+    /// Guards and civilians: doors, stairs and ladders only.
+    pub const NPC: Caps = Caps { jump: false, climb: false };
+    /// From a PC's skill ids (profile.cpf `+0x5c..+0x68`; names at `0x56c700`: 0x15 climb, 0x16 jump).
+    pub fn from_skills(skills: &[u32]) -> Caps {
+        Caps { jump: skills.contains(&0x16), climb: skills.contains(&0x15) }
+    }
+    pub fn allows(&self, k: LinkKind) -> bool {
+        match k {
+            LinkKind::Jump { .. } => self.jump,
+            LinkKind::Lift { kind: 3 } => self.climb,
+            _ => true,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -59,8 +86,15 @@ pub struct Link {
     pub b: LinkEnd,
     /// Doorway point (FARM door `+0x94`), drawn in the overlay.
     pub door: Option<Vec2>,
-    /// Only usable from `a` to `b`.
+    /// Only usable from `a` to `b` (`!start_ok[1]`).
     pub oneway: bool,
+    /// Whether the link can be entered from end `a` / end `b`.
+    pub start_ok: [bool; 2],
+    /// FARM / AZ door type (`door+0x88`): 4 = top lift stop, 5 = bottom stop, 0/3/7 doors, 1/2 building
+    /// doors (`FUN_00467a50` case 0x13). 0 for jumps.
+    pub stop: u8,
+    /// PPPP jump heights `h` of end `a` and end `b` (0 for other links).
+    pub heights: (i16, i16),
     /// Can be traversed (gates/doors can be disabled by `TUPO`/`POUF` patches or `SetDoorActivation`).
     pub enabled: bool,
 }
@@ -86,6 +120,8 @@ pub struct NavArea {
     pub adj: Vec<Vec<(u32, f32)>>,
     /// Link ids with an end in this area.
     pub links: Vec<usize>,
+    /// ` AZ ` lift type when this area is a lift shaft: 1 stairs, 2 ladder, 3 climbing wall (0 = none).
+    pub lift: u8,
     edges: Vec<(Vec2, Vec2)>,
     grid: EdgeGrid,
 }
@@ -541,6 +577,7 @@ impl NavMesh {
                     waypoints: Vec::new(),
                     adj: Vec::new(),
                     links: Vec::new(),
+                    lift: 0,
                     edges,
                     grid,
                 });
@@ -615,7 +652,10 @@ impl NavMesh {
             }
         }
         if let Some(raw) = level.raw_chunk(" AZ ") {
-            for (_, kind, stops) in read_lifts(&raw.data)? {
+            for (flat_idx, kind, stops) in read_lifts(&raw.data)? {
+                if let Some(Some(a)) = mesh.flat.get(flat_idx as usize) {
+                    mesh.areas[*a].lift = kind;
+                }
                 for s in &stops {
                     mesh.add_door(LinkKind::Lift { kind }, s);
                 }
@@ -649,7 +689,6 @@ impl NavMesh {
 
     fn add_door(&mut self, kind: LinkKind, d: &RawDoor) -> Option<usize> {
         let (Some(aa), Some(ba)) = (self.side_area(d.a), self.side_area(d.b)) else { return None };
-        let _ = d.kind;
         let idx = self.links.len();
         self.links.push(Link {
             kind,
@@ -657,6 +696,9 @@ impl NavMesh {
             b: LinkEnd { area: ba, pos: to_f(d.b.0) },
             door: Some(to_f(d.door)),
             oneway: false,
+            start_ok: [true, true],
+            stop: d.kind,
+            heights: (0, 0),
             enabled: true,
         });
         Some(idx)
@@ -673,40 +715,47 @@ impl NavMesh {
         }
     }
 
-    /// PPPP (`FUN_004fb510`): `u16 n × {poly, u16 area, u16 id, u8}` zones, then `u16 n × {end, end, u8 kind}`,
-    /// end = `s16 x, y, h, s16 x, y, h, u16 zone` (`FUN_0051e230`). The link joins the midpoints of the
-    /// two end segments.
+    /// PPPP (`FUN_004fb510`): `u16 n × {poly, u16 area, u16 id, u8 flag}` zones, then
+    /// `u16 n × {end, end, u8 kind}`, end = `s16 x, y, h, s16 x, y, h, u16 zone` (`FUN_0051e230`). The game
+    /// builds one link object per jump (`FUN_0051b6e0`, class 2) joining the midpoints of the two end
+    /// segments, with path cost `|B − A| + 200`. Both directions can be jumped (`FUN_0049dbc0` has a
+    /// jump-up and a drop-down sequence); an end is closed **[inf]** when it lies more than 40 above the
+    /// other one and either zone has its flag set (`FUN_0051e800` sets end `+0x39`; the crossing test
+    /// `0x51b870` then needs a special posture).
     fn add_jumps(&mut self, data: &[u8]) -> Result<()> {
         let mut r = Reader::new(data);
         let zones = r.list(|r| {
             read_poly(r)?;
             let area = r.u16()?;
-            r.skip(3)?;
-            Ok(area)
+            r.u16()?;
+            Ok((area, r.u8()?))
         })?;
         let end = |r: &mut Reader| -> Result<(Vec2, i16, u16)> {
             let (x0, y0, h0) = (r.s16()?, r.s16()?, r.s16()?);
             let (x1, y1, h1) = (r.s16()?, r.s16()?, r.s16()?);
             let zone = r.u16()?;
-            Ok((((x0 as f32 + x1 as f32) / 2.0, (y0 as f32 + y1 as f32) / 2.0), h0.max(h1), zone))
+            Ok((((x0 as f32 + x1 as f32) / 2.0, (y0 as f32 + y1 as f32) / 2.0), ((h0 as i32 + h1 as i32) / 2) as i16, zone))
         };
         let jumps = r.list(|r| Ok((end(r)?, end(r)?, r.u8()?)))?;
         r.expect_end("PPPP")?;
-        let _ = zones;
-        for ((pa, ha, _), (pb, hb, _), kind) in jumps {
+        for ((pa, ha, za), (pb, hb, zb), kind) in jumps {
             let near = |p: Vec2| self.resolve(p, None, 12).map(|x| x.0);
             let (Some(aa), Some(ba)) = (near(pa), near(pb)) else { continue };
             if aa == ba {
                 continue;
             }
-            let (a, b, ha, hb) = if ha >= hb { (pa, pb, ha, hb) } else { (pb, pa, hb, ha) };
-            let (aa, ba) = if a == pa { (aa, ba) } else { (ba, aa) };
+            let flag = |z: u16| zones.get(z as usize).is_some_and(|z| z.1 != 0);
+            let restricted = flag(za) || flag(zb);
+            let start_ok = [!(restricted && ha - hb > 40), !(restricted && hb - ha > 40)];
             self.links.push(Link {
                 kind: LinkKind::Jump { kind },
-                a: LinkEnd { area: aa, pos: a },
-                b: LinkEnd { area: ba, pos: b },
+                a: LinkEnd { area: aa, pos: pa },
+                b: LinkEnd { area: ba, pos: pb },
                 door: None,
-                oneway: kind == 0 && ha > hb,
+                oneway: !start_ok[1],
+                start_ok,
+                stop: 0,
+                heights: (ha, hb),
                 enabled: true,
             });
         }
@@ -765,14 +814,19 @@ impl NavMesh {
         self.locate(p, Some(layer))
     }
 
-    /// Full path from `from` (in area `fa`) to `to` (in area `ta`), through doors and lifts.
+    /// Full path from `from` (in area `fa`) to `to` (in area `ta`), through doors, lifts and jumps.
     pub fn find_path(&self, fa: usize, from: Vec2, ta: usize, to: Vec2) -> Option<Vec<PathPoint>> {
+        self.find_path_caps(fa, from, ta, to, Caps::ALL)
+    }
+
+    /// [`find_path`](Self::find_path) using only the links `caps` allows.
+    pub fn find_path_caps(&self, fa: usize, from: Vec2, ta: usize, to: Vec2, caps: Caps) -> Option<Vec<PathPoint>> {
         let half = self.half;
         let from = self.areas[fa].nearest_free(from, half, 16).unwrap_or(from);
         let to = self.areas[ta].nearest_free(to, half, 24)?;
         let mut banned: HashSet<(usize, usize)> = HashSet::new(); // (link end id, link end id) legs that failed
         for _ in 0..12 {
-            let route = self.area_route(fa, from, ta, to, &banned)?;
+            let route = self.area_route(fa, from, ta, to, &banned, caps)?;
             // route: list of (area, a, b, crossing link) legs
             let mut out: Vec<PathPoint> = Vec::new();
             let mut failed = None;
@@ -809,7 +863,7 @@ impl NavMesh {
     }
 
     /// Dijkstra over link ends with straight-line costs inside areas.
-    fn area_route(&self, fa: usize, from: Vec2, ta: usize, to: Vec2, banned: &HashSet<(usize, usize)>) -> Option<Vec<Leg>> {
+    fn area_route(&self, fa: usize, from: Vec2, ta: usize, to: Vec2, banned: &HashSet<(usize, usize)>, caps: Caps) -> Option<Vec<Leg>> {
         if fa == ta && !banned.contains(&(START, GOAL)) {
             return Some(vec![Leg { area: fa, a: from, b: to, ka: START, kb: GOAL, exit: None }]);
         }
@@ -851,17 +905,20 @@ impl NavMesh {
                 push(t, dist(pos, to), &mut heap);
             }
             for &li in &self.areas[area].links {
-                if !self.links[li].enabled {
+                let link = &self.links[li];
+                if !link.enabled || !caps.allows(link.kind) {
                     continue;
                 }
                 for side in 0..2 {
                     let k = li * 2 + side;
                     let e = end(k);
-                    if e.area != area || k == uid || banned.contains(&(uid, k)) || (side == 1 && self.links[li].oneway) {
+                    if e.area != area || k == uid || banned.contains(&(uid, k)) || !link.start_ok[side] {
                         continue;
                     }
-                    // Walk to end k, then cross to the other side: node k^1.
-                    let cross = dist(e.pos, end(k ^ 1).pos) + LINK_PENALTY;
+                    // Walk to end k, then cross to the other side: node k^1. A jump costs its length
+                    // + 200 (`FUN_0051b6e0`, link `+0x28`).
+                    let penalty = if matches!(link.kind, LinkKind::Jump { .. }) { JUMP_PENALTY } else { LINK_PENALTY };
+                    let cross = dist(e.pos, end(k ^ 1).pos) + penalty;
                     push(k ^ 1, dist(pos, e.pos) + cross, &mut heap);
                 }
             }
@@ -897,6 +954,8 @@ const START: usize = usize::MAX - 1;
 const GOAL: usize = usize::MAX;
 /// Extra cost for passing a door or lift stop, so that equal routes stay on one level **[inf]**.
 const LINK_PENALTY: f32 = 16.0;
+/// Extra cost of a PPPP jump (`FUN_0051b6e0`: `|B − A| + 200.0`).
+const JUMP_PENALTY: f32 = 200.0;
 
 struct Leg {
     area: usize,
@@ -1046,7 +1105,7 @@ mod tests {
         while let Some(x) = stack.pop() {
             for &li in &nav.areas[x].links {
                 let l = &nav.links[li];
-                let to = if l.a.area == x { Some(l.b.area) } else if !l.oneway { Some(l.a.area) } else { None };
+                let to = if l.a.area == x { l.start_ok[0].then_some(l.b.area) } else { l.start_ok[1].then_some(l.a.area) };
                 if let Some(t) = to.filter(|&t| !seen[t]) {
                     seen[t] = true;
                     stack.push(t);

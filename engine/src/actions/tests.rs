@@ -136,8 +136,16 @@ fn profile_stats() {
     assert!(john.has_item(ITEM_STRONG_PUNCH));
     assert!(!robin.has_item(ITEM_STRONG_PUNCH));
     assert!(!john.has_item(ITEM_BOW));
-    let hp: Vec<u16> = st.soldier_health.iter().map(|x| x.1).collect();
+    let hp = &st.soldier_health;
     assert!(hp.iter().all(|&h| (20..=400).contains(&h)), "{hp:?}");
+    assert_eq!(st.soldier(45), Some(90));
+    assert_eq!(st.soldier_sword(45), Some(21));
+    assert_eq!(st.soldier(51), Some(90));
+    assert_eq!(st.soldier_sword(51), Some(27));
+    assert_eq!(st.soldier(54), Some(125));
+    assert_eq!(st.soldier(65), Some(150));
+    assert_eq!(st.soldier_sword(6), Some(15));
+    assert_eq!(sword_index(st.soldier_sword(51), st.swords.len()), None);
 }
 
 #[test]
@@ -378,7 +386,14 @@ fn carry_and_drop_a_body() {
         let n = s.order_move(&[h], (p.0 + 50.0, p.1), false)
             + s.order_move(&[h], (p.0 - 50.0, p.1), false);
         assert!(n > 0);
+        let ko_left = |s: &Scene, t: u64| match s.npc_state(v) {
+            Some(NpcState::KnockedOut { until }) => until.saturating_sub(t),
+            other => panic!("carried body not knocked out: {other:?}"),
+        };
+        let left = ko_left(&s, t);
         run(&mut s, &mut t, 80, &[h, v], &mut seen);
+        // The knock-out clock is paused while carried.
+        assert!(ko_left(&s, t) + 2 >= left, "KO time ran while carried");
         assert_eq!(s.sprites[v].pos, s.sprites[h].pos);
         assert_ne!(s.feet_of(h), p);
         s.order_drop(h).unwrap();

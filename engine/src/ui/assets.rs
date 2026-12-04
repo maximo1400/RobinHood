@@ -76,7 +76,11 @@ pub const CUR_BLOCKED: u32 = 0x3b;
 pub const CUR_HAND: u32 = 0x5b;
 pub const CUR_HOVER_UI: u32 = 0x5d;
 pub const CUR_KO: u32 = 0x5e;
-pub const CUR_BOW: u32 = 0x60;
+/// Bunch of keys (formerly mislabelled as the bow cursor; the bow aims with `CUR_TARGET_*`).
+pub const CUR_KEYS: u32 = 0x60;
+/// Green arrows up / down: a jump or climb is possible here.
+pub const CUR_JUMP_UP: u32 = 0x42;
+pub const CUR_JUMP_DOWN: u32 = 0x43;
 pub const CUR_ATTACK: u32 = 0xc4;
 pub const CUR_ATTACK_RED: u32 = 0xc5;
 pub const CUR_SELECT_HEROES: [u32; 5] = [0xca, 0xcb, 0xcc, 0xcd, 0xce];

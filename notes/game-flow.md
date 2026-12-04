@@ -40,9 +40,9 @@ outcome screen.
   `Quit`) for the window loop. Tests: `game::tests` (menu → briefing → play → pause → resume /
   restart / quit, victory advances the campaign, defeat retries, mission select outside the campaign).
 - Victory/defeat: `ScriptRuntime::outcome()` (the `.scb` `StartUp.CheckVictoryCondition` result,
-  1 = victory, 2 = defeat, `notes/script-runtime.md`), else **[inf]** defeat when every hero bound to
-  a script entity is dead or tied (captured). Heroes have no damage model yet (HUD health is the
-  profile health, 0 when dead/tied, half when KO — stand-in).
+  1 = victory, 2 = defeat, `notes/script-runtime.md`), else **[inf]** defeat when every active hero
+  bound to a script entity is dead, tied (captured), or has zero live action health. HUD portraits use
+  live action health; PC profile `+0x92` is visibility, not health.
 - Screen texts come from the mission's `.red` record: title `TEXT [name, subtitle, paragraph]`
   (subtitle/paragraph are `NOTUSED` in most missions; the briefing body then is dialog 0, one
   `Speaker: line` per line, plus the objectives), victory / defeat `TEXT` (all strings joined).
@@ -78,9 +78,12 @@ Engine choices **[inf / stand-in]**:
 - Round 8: ages advance on the map pick (`FUN_004560d0`, see `notes/campaign.md`), not on victory.
 - The player picks the next mission on the campaign map in Sherwood (round 8). Auto-play
   (`Campaign::autoplay_turn`, tests) takes the first of the offer sorted story first, then missions
-  a pending story mission needs (transitively: H12 ← DD ← AC), then priority. Still not reproduced:
-  the renown window, defence missions fought by the strategy layer (counted as won as soon as they
-  are due), `FUN_00452c90` (drops a mission tied to the last location).
+  a pending story mission needs (transitively: H12 ← DD ← AC), then priority. The four non-playable
+  defence records (DA, DB, DC, DD) are resolved when their requirements are done: `FUN_00456190`
+  checks campaign value #3 against `+0x68 - +0x6a` and non-hero band size against `+0x70`
+  (`FUN_00456270`). Treating this predicate as the battle outcome is **[inf]**; no tactical battle
+  is simulated. Still not reproduced: the renown window and `FUN_00452c90` (drops a mission tied to
+  the last location).
 - A won attack mission is not offered again **[inf]** (otherwise Str02 crowds out Str03 for ever).
 - Campaign progress is saved in `campaign.toml` (version 2, `notes/campaign.md`).
 - The story order with random appearance: H01 → S01 → ambush tutorial → H02 / S02 → H03 → S03 → H04

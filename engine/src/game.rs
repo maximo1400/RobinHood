@@ -569,19 +569,19 @@ fn hero_entity(rt: &ScriptRuntime, h: usize) -> Option<&crate::script::world::En
     rt.host.world.entities.iter().find(|e| e.sprite == Some(h))
 }
 
-/// Hero health for the HUD: `(hp, max)`. Max is the PC's `profile.cpf` health; heroes have no damage
-/// model yet, so hp is max, 0 when dead/captured and half when knocked out **[stand-in]**.
+/// Live hero health for the HUD: `(hp, max)`. Script deaths and captures also show zero.
 pub fn hero_health(scene: &Scene, script: Option<&ScriptRuntime>, h: usize) -> (f32, f32) {
-    let max = scene
-        .actions
-        .heroes
-        .get(&h)
-        .and_then(|x| x.stats.as_ref())
-        .map_or(100.0, |s| s.health.max(1) as f32);
+    let hero = scene.actions.heroes.get(&h);
+    let max_health = hero.map_or(100, |hero| hero.max_health.max(1));
+    let max = f32::from(max_health);
     match script.and_then(|rt| hero_entity(rt, h)) {
         Some(e) if e.dead || e.tied => (0.0, max),
-        Some(e) if e.ko => (max * 0.5, max),
-        _ => (max, max),
+        _ => (
+            hero.map_or(max, |hero| {
+                hero.health.clamp(0, i32::from(max_health)) as f32
+            }),
+            max,
+        ),
     }
 }
 
@@ -593,9 +593,18 @@ pub fn party_down(scene: &Scene, script: Option<&ScriptRuntime>) -> bool {
         .heroes()
         .into_iter()
         .filter(|&h| scene.sprites[h].kind == SpriteKind::Hero)
-        .filter_map(|h| hero_entity(rt, h))
-        .filter(|e| e.active && !e.removed)
-        .map(|e| e.dead || e.tied)
+        .filter_map(|h| {
+            let e = hero_entity(rt, h)?;
+            (e.active && !e.removed).then_some(
+                e.dead
+                    || e.tied
+                    || scene
+                        .actions
+                        .heroes
+                        .get(&h)
+                        .is_some_and(|hero| hero.health <= 0),
+            )
+        })
         .collect();
     !states.is_empty() && states.iter().all(|&d| d)
 }
@@ -642,35 +651,39 @@ pub fn context_cursor(
                 CursorKind::Cancel
             };
         }
-        return if scene.can_order(h, Order::Punch, v).is_ok() {
+        return if scene.can_order(h, Order::Punch, v).is_ok()
+            || scene.can_order(h, Order::Sword, v).is_ok()
+        {
             CursorKind::Attack
         } else {
             CursorKind::AttackRed
         };
     }
-    if armed.is_some() {
-        return CursorKind::Cancel;
+    match armed {
+        // The bow keeps its aiming cursor everywhere; red where there is nothing to shoot.
+        Some(Order::Shoot) => return CursorKind::TargetRed,
+        Some(_) => return CursorKind::Cancel,
+        None => {}
     }
     if scene.scroll_at_tick(p, tick).is_some() {
         return CursorKind::Interact;
     }
+    if let Some(h) = lead
+        && let Some((_, _, up)) = scene.crossing_at(h, p)
+    {
+        return if up { CursorKind::JumpUp } else { CursorKind::JumpDown };
+    }
     let Some(nav) = scene.nav.as_ref() else {
-        return CursorKind::Walk;
+        return CursorKind::Default;
     };
-    let near_door = nav.links.iter().any(|l| {
-        matches!(
-            l.kind,
-            crate::nav::LinkKind::Door | crate::nav::LinkKind::BuildingDoor
-        ) && l
-            .door
-            .is_some_and(|d| (d.0 - p.0).powi(2) + (d.1 - p.1).powi(2) <= 24.0 * 24.0)
-    });
-    if near_door && lead.is_some() {
-        return CursorKind::Door;
+    if lead.is_some()
+        && let Some(i) = scene.door_at(p)
+    {
+        return if nav.links[i].enabled { CursorKind::Door } else { CursorKind::Locked };
     }
     match (lead, nav.locate(p, None)) {
-        (None, _) => CursorKind::Default,
-        (Some(_), Some(_)) => CursorKind::Walk,
+        // Plain arrow over walkable ground (playtest: the sandal cursor read as "no cursor").
+        (None, _) | (Some(_), Some(_)) => CursorKind::Default,
         (Some(_), None) => CursorKind::Blocked,
     }
 }
@@ -905,6 +918,35 @@ mod tests {
     use super::*;
     use crate::campaign::{CampaignMission, MissionType};
 
+    fn scene_with_team_character(gd: &crate::gamedata::GameData, rhs: &str) -> (Scene, usize) {
+        let dir = gd.find(&["DATA", "Levels"]).unwrap();
+        let mut files: Vec<_> = std::fs::read_dir(dir)
+            .unwrap()
+            .flatten()
+            .map(|entry| entry.path())
+            .filter(|path| {
+                path.extension()
+                    .is_some_and(|ext| ext.eq_ignore_ascii_case("rhm"))
+            })
+            .collect();
+        files.sort();
+        let team = vec![rhs.to_string()];
+        for path in files {
+            let stem = path.file_stem().unwrap().to_string_lossy();
+            let scene = Scene::load_with_team(gd, &stem, Some(&team)).unwrap();
+            if let Some(h) = scene
+                .actions
+                .heroes
+                .keys()
+                .copied()
+                .find(|&h| scene.sprites[h].label.starts_with(rhs))
+            {
+                return (scene, h);
+            }
+        }
+        panic!("{rhs} was not assigned to a hero start in any mission");
+    }
+
     fn mission(id: &str, file: &str, requires: &[&str]) -> CampaignMission {
         CampaignMission {
             id: id.into(),
@@ -921,10 +963,13 @@ mod tests {
             chance: 100,
             priority: 1,
             pcs: vec![],
+            required_skills: vec![],
+            deployment_count: 5,
             music: Default::default(),
             via_hq: false,
             level_change: [0xff; 3],
             team_range: (0, 0),
+            defence_gate: (0, 0, 0),
         }
     }
 
@@ -1141,7 +1186,7 @@ mod tests {
                 if scene.hero_at(p, 0).is_some() || scene.npc_at(p, 0).is_some() {
                     context_cursor(&scene, &hud, &[h], None, p, 0)
                 } else if scene.nav.as_ref().unwrap().locate(p, None).is_some() {
-                    CursorKind::Walk
+                    CursorKind::Default
                 } else {
                     CursorKind::Blocked
                 }
@@ -1160,5 +1205,54 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn hud_and_party_defeat_use_live_hero_health() {
+        let Some(gd) = crate::gamedata::test_game_data() else {
+            return;
+        };
+        let mut scene = Scene::load(&gd, "H01_Lin_VL").unwrap();
+        let h = scene.heroes()[0];
+        let max = scene.actions.heroes[&h].max_health;
+        scene.actions.heroes.get_mut(&h).unwrap().health = 37;
+        assert_eq!(hero_health(&scene, None, h), (37.0, f32::from(max)));
+
+        let rt = ScriptRuntime::load(&gd, &scene).unwrap().unwrap();
+        assert!(!party_down(&scene, Some(&rt)));
+        for hero in scene.actions.heroes.values_mut() {
+            hero.health = 0;
+        }
+        assert_eq!(hero_health(&scene, Some(&rt), h), (0.0, f32::from(max)));
+        assert!(party_down(&scene, Some(&rt)));
+    }
+
+    #[test]
+    fn context_cursor_accepts_sword_only_heroes() {
+        let Some(gd) = crate::gamedata::test_game_data() else {
+            return;
+        };
+        let (scene, h) = scene_with_team_character(&gd, "Friar Tuck");
+        let target = scene
+            .actions
+            .npcs
+            .iter()
+            .find_map(|(&v, npc)| {
+                let feet = scene.feet_of(v);
+                let p = (feet.0, feet.1 - 20.0);
+                (!npc.down()
+                    && scene.can_order(h, Order::Punch, v).is_err()
+                    && scene.can_order(h, Order::Sword, v).is_ok()
+                    && scene.npc_at(p, 0) == Some(v)
+                    && scene.hero_at(p, 0).is_none())
+                .then_some(p)
+            })
+            .expect("no visible standing sword target for Friar Tuck");
+        let sys = TextSystem::load(&gd).unwrap();
+        let hud = Hud::new(&gd, &sys, &scene).unwrap();
+        assert_eq!(
+            context_cursor(&scene, &hud, &[h], None, target, 0),
+            CursorKind::Attack
+        );
     }
 }

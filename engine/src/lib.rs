@@ -8,6 +8,7 @@ pub mod ai;
 pub mod anim;
 pub mod audio;
 pub mod campaign;
+pub mod climb;
 pub mod formats;
 pub mod game;
 pub mod gamedata;

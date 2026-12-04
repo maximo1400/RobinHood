@@ -7,7 +7,7 @@
 //! `u8` (+0x38), `u16 lifetime` (+0x4c), `u8 obligatory` (+0x5f), `u16` (+0x52), `u32 min, max`
 //! (+0x40/+0x44), `u32 n + n × u32 required ids` (+0x98), `u32 n + n × u32 excluded ids` (+0xa8),
 //! `u16` ×3 (+0x48/+0x4a/+0x4e = appearance chance %), `u16 priority` (+0x50),
-//! `u32 n + n × u32 PC index` (+0x78, required PCs), `u8` (+0x54), `u8 × 9` (+0x55), `u8 × 3` (+0x60),
+//! `u32 n + n × u32 PC index` (+0x78, required PCs), `u8` (+0x54), `u8 × 9` (+0x55, required skills 21–29), `u8 × 3` (+0x60),
 //! `u16 × 7` (+0x64), `str × 3` music (ambient, alarm, fight; +0xc4/+0xd4/+0xe4). Strings are
 //! `u16 length + bytes`.
 //!
@@ -93,8 +93,12 @@ pub struct CampaignMission {
     pub chance: u16,
     /// Lower = preferred among missions at the same location (+0x50).
     pub priority: u16,
-    /// Required player characters (indices into the PC table).
+    /// Required player characters (indices into the PC table; +0x78, confirmed).
     pub pcs: Vec<u32>,
+    /// Required skill ids 21..29, decoded from +0x55..+0x5d (#170, confirmed).
+    pub required_skills: Vec<u32>,
+    /// Number of SCOT deployment starts in the mission level (+0x72; default 5 on invalid data).
+    pub deployment_count: u16,
     /// Ambient, alarm and fight music (`DATA/Musics/<name>.wav`).
     pub music: [String; 3],
     /// Byte +0x38: 0 = loaded directly when it is the only mission on offer (H01, S01, the HQ, the
@@ -105,6 +109,8 @@ pub struct CampaignMission {
     pub level_change: [u8; 3],
     /// u16 +0x64/+0x66 **[inf: team size range; 0,0 on missions with a fixed hero]**.
     pub team_range: (u16, u16),
+    /// Defence strategy fields: mission +0x68/+0x6a threshold pair and +0x70 minimum merry men.
+    pub defence_gate: (u16, u16, u16),
 }
 
 impl CampaignMission {
@@ -149,10 +155,17 @@ fn parse_record(r: &mut Reader) -> Result<CampaignMission> {
     let chance = r.u16()?;
     let priority = r.u16()?;
     let pcs = list(r)?;
-    r.skip(1 + 9)?;
+    r.u8()?; // +0x54
+    let required_skills = r
+        .bytes(9)?
+        .iter()
+        .enumerate()
+        .filter_map(|(i, &flag)| (flag != 0).then_some(21 + i as u32))
+        .collect();
     let level_change = [r.u8()?, r.u8()?, r.u8()?];
-    let team_range = (r.u16()?, r.u16()?);
-    r.skip(5 * 2)?;
+    let extras: Vec<u16> = (0..7).map(|_| r.u16()).collect::<Result<_>>()?;
+    let team_range = (extras[0], extras[1]);
+    let defence_gate = (extras[2], extras[3], extras[6]);
     let music = [str16(r)?, str16(r)?, str16(r)?];
     Ok(CampaignMission {
         id,
@@ -169,10 +182,13 @@ fn parse_record(r: &mut Reader) -> Result<CampaignMission> {
         chance,
         priority,
         pcs,
+        required_skills,
+        deployment_count: 5,
         music,
         via_hq,
         level_change,
         team_range,
+        defence_gate,
     })
 }
 
@@ -223,8 +239,8 @@ pub const FIRST_MERRY_MAN: u32 = 7;
 pub const HQ_FILE: &str = "Sherwood";
 pub const HQ_LOCATION: u32 = 8;
 
-/// #174 `HQMissionMethod` with no mission chosen (0x579300); also the team cap the engine's team
-/// screen uses **[inf: mission +0x72 is never written by the profile serializer]**.
+/// #174's no-mission fallback (0x579300); also the engine team's conservative default capacity.
+/// A chosen mission returns its SCOT deployment-start count from mission +0x72.
 pub const MAX_TEAM: usize = 5;
 
 /// Location ids (+0x3c) = button slots of the campaign map (`RHMenuCampaignMap`, 10 slots; 0 unused).
@@ -312,18 +328,34 @@ pub struct HqLink {
     pub chosen: i32,
     /// #171: id of the mission played before the current one (`campaign+0x174`).
     pub previous: i32,
-    /// #174: team cap (`chosen +0x72`, never set from the table) or 5 with nothing chosen.
+    /// #174: chosen mission's SCOT start count (written to `campaign+0x72`) or 5 with none chosen.
     pub hq_method: i32,
     /// Next mission team (`campaign+0x1b4`) as PC profile indices; #163/#164 count it in the HQ.
     pub team: Vec<u32>,
     /// Required PCs of the chosen mission (+0x78): #167/#168/#169/#170.
     pub required: Vec<u32>,
+    /// Mission skills from +0x88 for #170.
+    pub required_skills: Vec<u32>,
+    /// PC profile skill ids, keyed by profile index.
+    pub profile_skills: HashMap<u32, [u32; 4]>,
     /// PCs added to the band by #232 `AddPCToGang` (profile indices).
     pub gang_added: Vec<u32>,
     /// #241 requests `(profile index 1-based, combat, archery)`.
     pub recruits: Vec<(i32, i32, i32)>,
     /// #242 requests `(profile, combat, archery)`.
     pub experiences: Vec<(u32, i32, i32)>,
+}
+
+impl HqLink {
+    /// #170's required-PC and required-skill checks; the game treats Robin's forest/town profiles as aliases.
+    pub fn team_valid(&self) -> bool {
+        self.required
+            .iter()
+            .all(|&required| self.team.iter().any(|&member| same_pc(member, required)))
+            && self.required_skills.iter().all(|skill| {
+                self.team.iter().any(|member| self.profile_skills.get(member).is_some_and(|skills| skills.contains(skill)))
+            })
+    }
 }
 
 /// Two-letter mission id as Game.exe stores it (`u32` little endian).
@@ -392,6 +424,8 @@ pub struct Campaign {
     pub lost: Vec<Member>,
     /// Next mission team: indices into `band` (`+0x1b4`).
     pub team: Vec<usize>,
+    /// Profile skill ids from PC records in `profile.cpf`, keyed by PC profile index.
+    pc_skills: HashMap<u32, [u32; 4]>,
     /// The player chose "Select team" for the chosen mission (game flag +0x57, #173; 0x5358d0 sets 1,
     /// 0x535910 sets 0).
     pub prepare: bool,
@@ -422,6 +456,7 @@ impl Campaign {
             band: vec![Member::new(0)],
             lost: Vec::new(),
             team: Vec::new(),
+            pc_skills: HashMap::new(),
             prepare: false,
             flag_1c0: false,
             values: BTreeMap::new(),
@@ -461,7 +496,23 @@ impl Campaign {
 
     pub fn load(gd: &crate::gamedata::GameData, seed: u32) -> Result<Campaign> {
         let d = gd.read(&["DATA", "Configuration", "profile.cpf"])?;
-        Ok(Campaign::new(parse_missions(&d).context("profile.cpf mission table")?, seed))
+        let mut campaign = Campaign::new(parse_missions(&d).context("profile.cpf mission table")?, seed);
+        let stats = crate::actions::stats::Stats::parse(&d).context("profile.cpf player skills")?;
+        campaign.pc_skills = stats
+            .pcs
+            .iter()
+            .filter_map(|pc| pc_index(&pc.rhs).map(|i| (i, pc.skills)))
+            .collect();
+        for mission in campaign.missions.iter_mut().filter(|mission| mission.playable()) {
+            let level = gd
+                .read(&["DATA", "Levels", &format!("{}.rhm", mission.file)])
+                .with_context(|| format!("mission {} level data", mission.id))?;
+            let count = crate::anim::scot_last_bytes(&level)
+                .with_context(|| format!("mission {} SCOT deployment starts", mission.id))?
+                .len();
+            mission.deployment_count = u16::try_from(count).context("too many SCOT deployment starts")?;
+        }
+        Ok(campaign)
     }
 
     pub fn by_id(&self, id: &str) -> Option<&CampaignMission> {
@@ -491,9 +542,9 @@ impl Campaign {
 
     /// Rebuild [`Self::offer`] for the current turn (the filters of `FUN_00451b70`).
     pub fn refresh(&mut self) {
-        // Defence missions have no level (the strategy layer fights them): count them as won as soon
-        // as they become due, so the attack/defence chain that gates the last story missions advances
-        // **[stand-in]**.
+        // Type-5 entries have no playable level. The strategy check at FUN_00456190 compares
+        // campaign value #3 with the +0x68/+0x6a threshold pair and counts non-hero band members
+        // against +0x70. Resolve each due defence using that deterministic gate.
         loop {
             let due: Vec<usize> = (0..self.missions.len())
                 .filter(|&i| {
@@ -505,11 +556,16 @@ impl Campaign {
                 break;
             }
             for i in due {
-                let m = &self.missions[i];
-                if m.level_change[0] != 0xff {
-                    self.level = Some(m.level_change[0]);
+                let mission = self.missions[i].clone();
+                let won = self.defence_succeeds(&mission);
+                let result = if won { mission.level_change[0] } else { mission.level_change[1] };
+                if result != 0xff {
+                    self.level = Some(result);
                 }
-                self.done.insert(m.id.clone());
+                if !won {
+                    *self.failed.entry(mission.id.clone()).or_default() += 1;
+                }
+                self.done.insert(mission.id);
             }
         }
         let mut cand: Vec<usize> = (0..self.missions.len()).filter(|&i| self.eligible(&self.missions[i])).collect();
@@ -713,6 +769,38 @@ impl Campaign {
         self.chosen.as_deref().and_then(|id| self.by_id(id)).map(|m| m.pcs.clone()).unwrap_or_default()
     }
 
+    /// Skills required by the mission selected on the campaign map.
+    pub fn required_skills(&self) -> Vec<u32> {
+        self.chosen.as_deref().and_then(|id| self.by_id(id)).map(|m| m.required_skills.clone()).unwrap_or_default()
+    }
+
+    fn defence_succeeds(&self, mission: &CampaignMission) -> bool {
+        let value_gate = i32::from(mission.defence_gate.0) - i32::from(mission.defence_gate.1);
+        let campaign_value = self.values.get(&3).copied().unwrap_or_default();
+        let merry_men = self.band.iter().filter(|member| !member.is_hero()).count();
+        campaign_value < value_gate && merry_men >= mission.defence_gate.2 as usize
+    }
+
+    /// Required skills not supplied by any ready member of the selected team.
+    pub fn missing_skills(&self) -> Vec<u32> {
+        let Some(mission) = self.chosen.as_deref().and_then(|id| self.by_id(id)) else {
+            return Vec::new();
+        };
+        mission
+            .required_skills
+            .iter()
+            .copied()
+            .filter(|skill| {
+                !self.team.iter().any(|&b| {
+                    self.band.get(b).is_some_and(|member| {
+                        member.state == MemberState::Ready
+                            && self.pc_skills.get(&member.profile).is_some_and(|skills| skills.contains(skill))
+                    })
+                })
+            })
+            .collect()
+    }
+
     /// Toggle band member `b` in the next mission team. Required PCs cannot leave ([301]); the team
     /// is capped at [`MAX_TEAM`]. Returns false when refused.
     pub fn toggle_member(&mut self, b: usize) -> bool {
@@ -734,10 +822,12 @@ impl Campaign {
         }
     }
 
-    /// `IsMissionTeamComplete` (#170, `FUN_00453cd0`): every required PC is in the team (the skill
-    /// list +0x88 is not decoded **[inf]**), and the team is not empty.
+    /// `IsMissionTeamComplete` (#170, `FUN_00453cd0`): all required PCs and mission skills are
+    /// supplied by the team, which cannot be empty.
     pub fn team_complete(&self) -> bool {
-        !self.team.is_empty() && self.required().iter().all(|&r| self.team.iter().any(|&b| self.band.get(b).is_some_and(|x| same_pc(x.profile, r))))
+        !self.team.is_empty()
+            && self.required().iter().all(|&r| self.team.iter().any(|&b| self.band.get(b).is_some_and(|x| same_pc(x.profile, r))))
+            && self.missing_skills().is_empty()
     }
 
     /// `.rhs` stems of the next mission team, for the SCOT start points ([`assign_team`]).
@@ -753,9 +843,15 @@ impl Campaign {
             in_hq,
             chosen,
             previous: self.previous.as_deref().map_or(0, id_value),
-            hq_method: if chosen == 0 { MAX_TEAM as i32 } else { 0 },
+            hq_method: self
+                .chosen
+                .as_deref()
+                .and_then(|id| self.by_id(id))
+                .map_or(MAX_TEAM as i32, |mission| i32::from(mission.deployment_count)),
             team: if in_hq { self.team.iter().filter_map(|&b| self.band.get(b)).map(|m| m.profile).collect() } else { Vec::new() },
             required: self.required(),
+            required_skills: self.required_skills(),
+            profile_skills: self.pc_skills.clone(),
             ..Default::default()
         }
     }
@@ -915,6 +1011,9 @@ mod tests {
         let ez = ms.iter().find(|m| m.id == "EZ").unwrap();
         assert_eq!((ez.file.as_str(), ez.requires.as_slice()), ("EmbTut_FoC_EC", &["SA".to_string()][..]));
         assert_eq!(ms.iter().find(|m| m.id == "HI").unwrap().music[0], "Nottingham_D");
+        for (id, skill) in [("AA", 23), ("AB", 25), ("AC", 27), ("DA", 22), ("DB", 24), ("DC", 26), ("DD", 28), ("HI", 29)] {
+            assert_eq!(ms.iter().find(|m| m.id == id).unwrap().required_skills, vec![skill], "{id}");
+        }
         // Every playable mission has its level.
         for m in ms.iter().filter(|m| m.playable()) {
             assert!(gd.find(&["DATA", "Levels", &format!("{}.rhm", m.file)]).is_some(), "{}", m.file);
@@ -949,6 +1048,11 @@ mod tests {
     fn campaign_map_turns_reach_h12() {
         let Some(gd) = test_game_data() else { return };
         let mut c = Campaign::load(&gd, 7).unwrap();
+        let ha = c.by_id("HA").unwrap();
+        let ha_level = gd.read(&["DATA", "Levels", &format!("{}.rhm", ha.file)]).unwrap();
+        let ha_starts = crate::anim::scot_last_bytes(&ha_level).unwrap();
+        assert!(!ha_starts.is_empty());
+        assert_eq!(usize::from(ha.deployment_count), ha_starts.len());
         // H01 and S01 are loaded directly (byte +0x38 = 0, the only offer).
         assert_eq!(c.advance(), Destination::Mission(c.index_of("HA").unwrap()));
         assert_eq!(c.team_rhs(), vec!["RobinHood"]);
@@ -969,6 +1073,10 @@ mod tests {
         assert!(hq.in_hq && hq.chosen == 0 && hq.hq_method == MAX_TEAM as i32);
         assert!(c.choose(marks[0].mission, true));
         assert_eq!(c.hq_link(HQ_FILE).chosen, id_value("EZ"));
+        assert_eq!(
+            c.hq_link(HQ_FILE).hq_method,
+            i32::from(c.by_id("EZ").unwrap().deployment_count)
+        );
         assert_eq!(c.team_rhs(), vec!["RobinHood", "Stuteley"]);
         assert!(c.team_complete());
         // Robin is required (+0x78 = [0]): he cannot leave the team.
@@ -995,6 +1103,7 @@ mod tests {
                     c.choose(marks[0].mission, true);
                     assert!(c.team_complete(), "{:?}", c.chosen);
                 }
+
                 Destination::Mission(i) => {
                     let id = c.missions[i].id.clone();
                     played.push(c.missions[i].file.clone());
@@ -1010,6 +1119,83 @@ mod tests {
         assert!(hq_visits >= 10);
         // Richard's banners: the strategic level reached 9 (H12 sets +0x60 = 9).
         assert_eq!(c.level, Some(9));
+    }
+
+    #[test]
+    fn hq_team_valid_checks_required_skills_and_robin_alias() {
+        let link = HqLink {
+            team: vec![1, 4],
+            required: vec![0],
+            required_skills: vec![23],
+            profile_skills: HashMap::from([(4, [21, 22, 23, 24])]),
+            ..Default::default()
+        };
+        assert!(link.team_valid());
+
+        let missing_skill = HqLink {
+            required_skills: vec![25],
+            ..link.clone()
+        };
+        assert!(!missing_skill.team_valid());
+
+        let missing_required_pc = HqLink {
+            required: vec![7],
+            ..link
+        };
+        assert!(!missing_required_pc.team_valid());
+    }
+
+    #[test]
+    fn mission_team_requires_decoded_profile_skills() {
+        let Some(gd) = test_game_data() else { return };
+        let mut c = Campaign::load(&gd, 1).unwrap();
+        let mut mission = c.missions[0].clone();
+        mission.id = "ZZ".into();
+        mission.pcs.clear();
+        mission.required_skills = vec![26];
+        c.missions.push(mission);
+        c.chosen = Some("ZZ".into());
+        c.band = vec![Member::new(0), Member::new(9)];
+        c.team = vec![0];
+        assert_eq!(c.missing_skills(), vec![26]);
+        assert!(!c.team_complete());
+        c.team.push(1);
+        assert!(c.missing_skills().is_empty());
+        assert!(c.team_complete());
+    }
+
+    #[test]
+    fn defence_missions_resolve_from_campaign_value_and_merry_man_count() {
+        let Some(gd) = test_game_data() else { return };
+        let data = gd.read(&["DATA", "Configuration", "profile.cpf"]).unwrap();
+        let missions = parse_missions(&data).unwrap();
+        let defence = missions.iter().find(|m| m.id == "DA").unwrap().clone();
+        assert_eq!(defence.defence_gate, (3, 0, 3));
+
+        let mut successful = Campaign::new(vec![defence.clone()], 1);
+        successful.done.insert("DB".into());
+        successful.band.extend([Member::new(7), Member::new(8), Member::new(9)]);
+        successful.refresh();
+        assert!(successful.done.contains("DA"));
+        assert_eq!(successful.level, Some(2));
+        assert!(successful.failed.is_empty());
+        assert_eq!(successful.renown, 0);
+
+        let mut failed = Campaign::new(vec![defence.clone()], 1);
+        failed.done.insert("DB".into());
+        failed.band.push(Member::new(7));
+        failed.refresh();
+        assert!(failed.done.contains("DA"));
+        assert_eq!(failed.level, Some(0));
+        assert_eq!(failed.failed.get("DA"), Some(&1));
+
+        let mut blocked_by_value = Campaign::new(vec![defence], 1);
+        blocked_by_value.done.insert("DB".into());
+        blocked_by_value.band.extend([Member::new(7), Member::new(8), Member::new(9)]);
+        blocked_by_value.values.insert(3, 3);
+        blocked_by_value.refresh();
+        assert_eq!(blocked_by_value.level, Some(0));
+        assert_eq!(blocked_by_value.failed.get("DA"), Some(&1));
     }
 
     #[test]

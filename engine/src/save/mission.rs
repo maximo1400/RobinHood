@@ -463,6 +463,7 @@ fn read_mover(r: &mut BinReader<'_>) -> Result<Mover> {
         anim_start: r.u64()?,
         ticks: r.u64()?,
         crouched: r.bool()?,
+        climb: Default::default(),
     })
 }
 

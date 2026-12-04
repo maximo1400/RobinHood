@@ -2,6 +2,7 @@
 //! menu and victory/defeat screens (`rhviewer::game`); `--screenshot` renders one frame headless.
 
 use anyhow::{Context, Result, bail};
+use rhviewer::actions::quick::{QuickActions, QuickCommand};
 use rhviewer::actions::Order;
 use rhviewer::campaign::Campaign;
 use rhviewer::formats::bank::SpriteBank;
@@ -59,12 +60,14 @@ usage: rhviewer [MISSION] [options]
   --hero N                with --order: which hero (index among the heroes, default 0)
   --graph                 draw the pathfinder corner graph (debug key Shift+G)
 
-Game keys (WASD): left click selects heroes (Shift adds) or drag-selects; empty left click deselects.
+Game keys (WASD): left click selects heroes (Shift adds) or drag-selects; Esc / X deselects (Esc again pauses).
 Right click ground moves selected heroes (double right-click runs); right click a character/body,
 scroll or door for its context action. G/H/J arm action 1..3, then left click a character. 1-5 select,
 Q all, X none, C crouch, E stand, WASD scroll (Shift faster), right/middle drag pans, wheel or +/- zoom,
 0 resets zoom, Enter/Space/Esc or left click closes a story popup, Esc otherwise opens pause,
-F5 quicksave, F9 quickload. HUD: portraits select, minimap moves the camera, buttons crouch / stand /
+Z saves recent orders as a QuickAction, Space plays it, Backspace clears it, Shift+left-click near a
+door moves selected heroes through the house, F5 quicksave, F9 quickload. HUD: portraits select,
+minimap moves the camera, buttons crouch / stand /
 select all / objectives / minimap / zoom / menu.
 Debug keys (F12 toggles): F1 overlay, Shift+G pathfinder graph, L labels, O occlusion outlines,
 M wall masks, N night/fog tint, Space freeze time, F7 win, F8 lose.";
@@ -239,6 +242,30 @@ fn shift_held(m: Mod) -> bool {
     m.intersects(Mod::LSHIFTMOD | Mod::RSHIFTMOD)
 }
 
+fn door_target(scene: &Scene, heroes: &[usize], point: (f32, f32), radius: f32) -> Option<(f32, f32)> {
+    let nav = scene.nav.as_ref()?;
+    let area = heroes
+        .first()
+        .and_then(|&h| scene.sprites.get(h))
+        .and_then(|s| s.motion.as_deref())
+        .and_then(|m| m.area);
+    nav.links
+        .iter()
+        .filter(|link| matches!(link.kind, rhviewer::nav::LinkKind::Door | rhviewer::nav::LinkKind::BuildingDoor))
+        .filter_map(|link| link.door.map(|door| (link, door)))
+        .filter(|(_, door)| (door.0 - point.0).powi(2) + (door.1 - point.1).powi(2) <= radius * radius)
+        .min_by(|a, b| {
+            (a.1.0 - point.0)
+                .hypot(a.1.1 - point.1)
+                .total_cmp(&(b.1.0 - point.0).hypot(b.1.1 - point.1))
+        })
+        .map(|(link, door)| match area {
+            Some(a) if a == link.a.area => link.b.pos,
+            Some(a) if a == link.b.area => link.a.pos,
+            _ => door,
+        })
+}
+
 /// Debug view toggles (window: F12 enables the debug keys).
 #[derive(Default, Clone, Copy)]
 struct Debug {
@@ -258,6 +285,8 @@ struct Session<'tc, C> {
     sel: Selection,
     /// Order armed by G/H/J (keyset1 Action 1..3), carried out on the next left click on a character.
     armed: Option<Order>,
+    quick_actions: QuickActions,
+    go_behind_house_held: bool,
     clicks: ClickTracker,
     /// Simulated time (seconds) and the last scene tick stepped.
     time: f64,
@@ -304,6 +333,8 @@ impl<'tc, C> Session<'tc, C> {
             cam,
             sel,
             armed: None,
+            quick_actions: QuickActions::default(),
+            go_behind_house_held: false,
             clicks: ClickTracker::default(),
             time: 0.0,
             sim_tick: 0,
@@ -348,6 +379,8 @@ impl<'tc, C> Session<'tc, C> {
             cam,
             sel,
             armed: st.armed,
+            quick_actions: QuickActions::default(),
+            go_behind_house_held: false,
             clicks: ClickTracker::default(),
             time: f64::from_bits(st.time_bits),
             sim_tick: st.sim_tick,
@@ -490,7 +523,10 @@ impl<'tc, C> Session<'tc, C> {
 
     fn crouch(&mut self, crouch: bool) {
         for &h in &self.sel.heroes {
-            if let Err(e) = self.scene.order_crouch(h, crouch) {
+            // Crouching while carrying a body puts it down (`order_drop`).
+            let carrying = self.scene.actions.heroes.get(&h).is_some_and(|x| x.carrying.is_some());
+            let r = if carrying && crouch { self.scene.order_drop(h) } else { self.scene.order_crouch(h, crouch) };
+            if let Err(e) = r {
                 eprintln!("{}: {e}", self.scene.sprites[h].label);
             }
         }
@@ -540,6 +576,15 @@ impl<'tc, C> Session<'tc, C> {
             self.sel.press = None;
             return None;
         }
+        // Esc first cancels an armed action, then deselects; only with nothing selected it pauses.
+        if matches!(ev, Event::KeyDown { keycode: Some(Keycode::Escape), repeat: false, .. })
+            && (self.armed.is_some() || !self.sel.heroes.is_empty())
+        {
+            if self.armed.take().is_none() {
+                self.sel.heroes.clear();
+            }
+            return None;
+        }
         let add = shift_held(mods);
         if let Some(a) = self.hud.handle_event(ev, sys) {
             if a == UiAction::OpenPauseMenu {
@@ -581,6 +626,11 @@ impl<'tc, C> Session<'tc, C> {
                 }
                 _ => {}
             },
+            Event::KeyUp { scancode: Some(sc), .. }
+                if bindings.action_for(sc) == Some(BindAction::GoBehindHouse) =>
+            {
+                self.go_behind_house_held = false;
+            }
             Event::KeyDown { scancode: Some(sc), repeat: false, .. }
                 if bindings.action_for(sc).is_some() =>
             {
@@ -588,6 +638,18 @@ impl<'tc, C> Session<'tc, C> {
                 match act {
                     BindAction::QuickSave => return Some(UiAction::SaveSlot(SaveSlot::Quicksave)),
                     BindAction::QuickLoad => return Some(UiAction::LoadSlot(SaveSlot::Quicksave)),
+                    BindAction::SaveQuickAction => {
+                        if !self.quick_actions.save() {
+                            eprintln!("no player orders to save as a QuickAction");
+                        }
+                    }
+                    BindAction::StartQuickActions => {
+                        if !self.quick_actions.start() {
+                            eprintln!("no saved QuickAction to play, or playback is already active");
+                        }
+                    }
+                    BindAction::ClearQuickActions => self.quick_actions.clear(),
+                    BindAction::GoBehindHouse => self.go_behind_house_held = true,
                     BindAction::SelectAll => self.sel.heroes = self.scene.heroes(),
                     BindAction::UnselectAll => self.sel.heroes.clear(),
                     a if a.hero_index().is_some() => {
@@ -658,14 +720,31 @@ impl<'tc, C> Session<'tc, C> {
                     }
                 } else if let (Some(order), Some(&h), Some(v)) = (self.armed, self.sel.heroes.first(), self.scene.npc_at(p, tick)) {
                     self.armed = None;
-                    if let Err(e) = self.scene.order_action(h, order, v) {
-                        eprintln!("{order:?}: {e}");
+                    match self.scene.order_action(h, order, v) {
+                        Ok(_) => {
+                            if !self.quick_actions.record(QuickCommand::Action { hero: h, order, target: v }) {
+                                eprintln!("QuickAction recording reached its 64-command limit");
+                            }
+                        }
+                        Err(e) => eprintln!("{order:?}: {e}"),
                     }
                 } else if let Some(h) = self.scene.hero_at(p, tick) {
                     self.sel.pick(h, add);
-                } else if self.armed.is_none() {
-                    self.sel.heroes.clear();
+                } else if self.armed.is_none() && (self.go_behind_house_held || add) && !self.sel.heroes.is_empty() {
+                    if let Some(target) = door_target(&self.scene, &self.sel.heroes, p, 96.0) {
+                        let who = self.sel.heroes.clone();
+                        if self.scene.order_move(&who, target, false) > 0
+                            && !self.quick_actions.record(QuickCommand::Move { heroes: who, target, run: false })
+                        {
+                            eprintln!("QuickAction recording reached its 64-command limit");
+                        }
+                    }
+                } else {
+                    // A left click away from any target cancels an armed action (the selection stays).
+                    self.armed = None;
                 }
+                // A plain left click on the ground, an NPC or a scroll keeps the selection (playtest:
+                // heroes got deselected after knock-outs and scrolls); X / the UnselectAll key deselects.
             }
             Event::MouseButtonDown { mouse_btn: MouseButton::Right | MouseButton::Middle, x, y, .. } => self.sel.pan_from = Some((x, y)),
             Event::MouseButtonUp { mouse_btn: MouseButton::Right | MouseButton::Middle, x, y, .. } => {
@@ -673,41 +752,57 @@ impl<'tc, C> Session<'tc, C> {
                     let who = self.sel.heroes.clone();
                     let p = self.to_map(x, y);
                     self.armed = None;
-                    if !who.is_empty() {
+                    let carrier = who
+                        .iter()
+                        .copied()
+                        .find(|&h| self.scene.hero_at(p, tick) == Some(h) && self.scene.actions.heroes.get(&h).is_some_and(|x| x.carrying.is_some()));
+                    if let Some(h) = carrier {
+                        // Right click on a selected hero who carries a body: put it down.
+                        if let Err(e) = self.scene.order_drop(h) {
+                            eprintln!("{}: {e}", self.scene.sprites[h].label);
+                        }
+                    } else if !who.is_empty() {
                         if let Some(v) = self.scene.npc_at(p, tick) {
                             if let Some(&h) = who.first()
-                                && let Err(e) = self.scene.order_context(h, v, add)
                             {
-                                eprintln!("{}: {e}", self.scene.sprites[h].label);
+                                match self.scene.order_context(h, v, add) {
+                                    Ok(_) => {
+                                        if !self.quick_actions.record(QuickCommand::Context { hero: h, target: v, modifier: add }) {
+                                            eprintln!("QuickAction recording reached its 64-command limit");
+                                        }
+                                    }
+                                    Err(e) => eprintln!("{}: {e}", self.scene.sprites[h].label),
+                                }
                             }
                         } else if let Some(scroll) = self.scene.scroll_at(p) {
-                            if let Some(&h) = who.first() && !self.scene.order_collect_scroll(h, scroll) {
-                                eprintln!("could not collect scroll at {p:?}");
+                            if let Some(&h) = who.first() {
+                                if self.scene.order_collect_scroll(h, scroll) {
+                                    if !self.quick_actions.record(QuickCommand::Collect { hero: h, scroll }) {
+                                        eprintln!("QuickAction recording reached its 64-command limit");
+                                    }
+                                } else {
+                                    eprintln!("could not collect scroll at {p:?}");
+                                }
+                            }
+                        } else if let Some((area, landing, _)) = who.first().and_then(|&h| self.scene.crossing_at(h, p)) {
+                            // Jump-arrow cursor: go to the ledge / ladder stop even on another layer.
+                            let run = self.clicks.click(now_ms, x, y);
+                            if self.scene.order_move_into(&who, area, landing, run) == 0 {
+                                eprintln!("no path to {landing:?}");
+                            }
+                        } else if let Some(link) = self.scene.door_at(p) {
+                            let run = self.clicks.click(now_ms, x, y);
+                            if self.scene.order_through_door(&who, link, run) == 0 {
+                                eprintln!("door {link}: locked or no path");
                             }
                         } else {
-                            let door_target = self.scene.nav.as_ref().and_then(|nav| {
-                                let area = who
-                                    .first()
-                                    .and_then(|&h| self.scene.sprites[h].motion.as_deref())
-                                    .and_then(|m| m.area);
-                                nav.links
-                                    .iter()
-                                    .filter(|l| matches!(l.kind, rhviewer::nav::LinkKind::Door | rhviewer::nav::LinkKind::BuildingDoor))
-                                    .filter_map(|l| l.door.map(|door| (l, door)))
-                                    .filter(|(_, door)| (door.0 - p.0).powi(2) + (door.1 - p.1).powi(2) <= 24.0 * 24.0)
-                                    .min_by(|a, b| {
-                                        (a.1.0 - p.0).hypot(a.1.1 - p.1).total_cmp(&(b.1.0 - p.0).hypot(b.1.1 - p.1))
-                                    })
-                                    .map(|(link, door)| match area {
-                                        Some(a) if a == link.a.area => link.b.pos,
-                                        Some(a) if a == link.b.area => link.a.pos,
-                                        _ => door,
-                                    })
-                            });
-                            let target = door_target.unwrap_or(p);
+                            let target = p;
                             let run = self.clicks.click(now_ms, x, y);
-                            if self.scene.order_move(&who, target, run) == 0 {
+                            let moved = self.scene.order_move(&who, target, run);
+                            if moved == 0 {
                                 eprintln!("no path to {target:?}");
+                            } else if !self.quick_actions.record(QuickCommand::Move { heroes: who, target, run }) {
+                                eprintln!("QuickAction recording reached its 64-command limit");
                             }
                         }
                     }
@@ -727,6 +822,32 @@ impl<'tc, C> Session<'tc, C> {
             _ => {}
         }
         None
+    }
+
+    fn step_quick_action(&mut self) {
+        let Some(command) = self.quick_actions.next(&self.scene) else { return };
+        match command {
+            QuickCommand::Move { heroes, target, run } => {
+                if self.scene.order_move(&heroes, target, run) == 0 {
+                    eprintln!("QuickAction move has no path to {target:?}");
+                }
+            }
+            QuickCommand::Action { hero, order, target } => {
+                if let Err(e) = self.scene.order_action(hero, order, target) {
+                    eprintln!("QuickAction {order:?}: {e}");
+                }
+            }
+            QuickCommand::Context { hero, target, modifier } => {
+                if let Err(e) = self.scene.order_context(hero, target, modifier) {
+                    eprintln!("QuickAction context: {e}");
+                }
+            }
+            QuickCommand::Collect { hero, scroll } => {
+                if !self.scene.order_collect_scroll(hero, scroll) {
+                    eprintln!("QuickAction could not collect scroll {scroll}");
+                }
+            }
+        }
     }
 
     /// Scene, selection/paths, enemy view cones, script popup and HUD.
@@ -1102,6 +1223,7 @@ fn run_game(args: &Args, gd: &Gd, bank: &SpriteBank) -> Result<()> {
                 s.cam.x += step * (right as i32 - left as i32) as f32;
                 s.cam.y += step * (down as i32 - up as i32) as f32;
                 s.advance(dt, view);
+                s.step_quick_action();
             }
             s.sync_hud(&sys);
             if !s.popup_open() {
@@ -1286,8 +1408,8 @@ type ShotCtx<'a, 'tc> = (
     &'a mut TextRenderer<'tc, sdl3::surface::SurfaceContext<'static>>,
 );
 
-/// `--ui map|team`: a campaign (seed 1) played until the camp offers at least three missions, the
-/// camp loaded behind the map / team screen (`--time` turns the camp, default none).
+/// `--ui map|team`: a campaign (seed 1) played until the camp offers at least three missions or,
+/// for the team shot, one with a skill requirement; the camp is behind the screen.
 #[allow(clippy::too_many_arguments)]
 fn campaign_screenshot<'tc>(args: &Args, gd: &Gd, bank: &'tc SpriteBank, ui: &str, out: &Path, ctx: ShotCtx<'_, 'tc>, mouse: (f32, f32), settings: &MenuSettings) -> Result<()> {
     use rhviewer::campaign::Destination;
@@ -1296,7 +1418,12 @@ fn campaign_screenshot<'tc>(args: &Args, gd: &Gd, bank: &'tc SpriteBank, ui: &st
     c.reset(1);
     for _ in 0..40 {
         match c.advance() {
-            Destination::Hq if c.map_marks().len() >= 3 => break,
+            Destination::Hq
+                if (ui == "map" && c.map_marks().len() >= 3)
+                    || (ui == "team" && c.offer.iter().any(|&i| !c.missions[i].required_skills.is_empty())) =>
+            {
+                break;
+            }
             Destination::Hq => {
                 let Some(p) = c.map_marks().first().map(|m| m.mission) else { break };
                 c.choose(p, true);
@@ -1318,11 +1445,14 @@ fn campaign_screenshot<'tc>(args: &Args, gd: &Gd, bank: &'tc SpriteBank, ui: &st
     flow.in_campaign = true;
     flow.state = State::Playing;
     flow.open_map();
-    if ui == "team"
-        && let Some(i) = flow.map_pick
-    {
+    if ui == "team" {
+        let skill_mission = flow.campaign.as_ref().and_then(|c| {
+            c.offer.iter().copied().find(|&i| !c.missions[i].required_skills.is_empty())
+        });
+        if let Some(i) = skill_mission.or(flow.map_pick) {
         flow.map_select(i);
         flow.map_confirm(true);
+        }
     }
     let mut s = Session::load(args, gd, bank, creator, sys, rhviewer::campaign::HQ_FILE, args.size, settings, Some(&flow))?;
     s.advance(args.time, args.size);

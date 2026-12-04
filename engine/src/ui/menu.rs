@@ -879,9 +879,9 @@ impl Menu {
                 let gap = 5;
                 let kx0 = px + pw - 20 - (kbw * 3 + gap * 2);
                 for (i, (idx, fb, ks)) in [
-                    (0, "WASD", KeySet::Wasd),
-                    (0, "Original keys", KeySet::Default1),
-                    (0, "Numpad", KeySet::Default2),
+                    (0, "Modern", KeySet::Wasd),
+                    (0, "Original", KeySet::Default1),
+                    (0, "Original numpad", KeySet::Default2),
                 ]
                 .into_iter()
                 .enumerate()

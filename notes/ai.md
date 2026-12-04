@@ -193,6 +193,7 @@ Target point height: z+30 **[I]** (target vfunc +0x30 not traced).
 
 ## Round 6 (workstream U): post-detection behaviour
 
+- Carriers remain visible hero targets: carrying does not set `hidden` or `hero_down` **[D]**. Guards build suspicion 4× faster against a carrier **[I: multiplier not checked in Game.exe]**. A shipped-data test verifies guards detect, attack, and hit a carrier; being hit drops the body **[I: plausible reaction; not verified against Game.exe]**.
 - Full substate and event name tables, read from `FUN_0041c130` / `FUN_0041f540`, are in
   `engine/src/ai/names.rs` **[C]**; `sub::name` falls back to them.
 - Main states 5 MENACING and 6 FLEEING **[inf: numbering from the substate groups, not seen in a

@@ -704,9 +704,9 @@
    }
   },
   "7": {
-   "name": "walk_2",
-   "confidence": "visual",
-   "evidence": "12-frame walk cycle, 5 px/tick; purpose unknown (FUN_00464b20 case 7 moves with order speed)",
+   "name": "stairs_walk",
+   "confidence": "binary",
+   "evidence": "FUN_0046a900 (stairs, AZ lift type 1): move action 6 walk becomes 7 on the stair side (0x126 for run 10)",
    "used_by": [
     "Allan",
     "Archer00",
@@ -1460,9 +1460,9 @@
    }
   },
   "19": {
-   "name": "ladder_mount",
+   "name": "wall_mount_bottom",
    "confidence": "binary+visual",
-   "evidence": "case 0x13: posture 5 (climbing); only climbing heroes have 19..24",
+   "evidence": "FUN_0046a000 (climbing wall, AZ lift type 3): bottom stop from the ground, after walking to the doorway (stop short by this anim's length)",
    "used_by": [
     "MerryManB",
     "RobinHood",
@@ -1481,9 +1481,9 @@
    }
   },
   "20": {
-   "name": "climb_up",
+   "name": "wall_climb_up",
    "confidence": "binary+visual",
-   "evidence": "action 0x12a plays anim 0x14 in mode 2 (frame per tick)",
+   "evidence": "FUN_0046a000 (climbing wall, AZ lift type 3): move order toward the shaft/doorway, mode 2 (one frame per tick), 3 px/frame",
    "used_by": [
     "MerryManB",
     "RobinHood",
@@ -1505,9 +1505,9 @@
    }
   },
   "21": {
-   "name": "climb_down",
+   "name": "wall_climb_down",
    "confidence": "binary+visual",
-   "evidence": "action 0x12b plays anim 0x15 in mode 2",
+   "evidence": "FUN_0046a000 (climbing wall, AZ lift type 3): move order down the shaft, mode 2",
    "used_by": [
     "MerryManB",
     "RobinHood",
@@ -1529,9 +1529,9 @@
    }
   },
   "22": {
-   "name": "ladder_exit_top",
+   "name": "wall_off_top",
    "confidence": "binary+visual",
-   "evidence": "case 0x16: posture 10 or 1",
+   "evidence": "FUN_0046a000 (climbing wall, AZ lift type 3): top stop from the shaft (0xff instead when the door type is 6)",
    "used_by": [
     "MerryManB",
     "RobinHood",
@@ -1552,9 +1552,9 @@
    }
   },
   "23": {
-   "name": "ladder_exit_bottom",
+   "name": "wall_off_bottom",
    "confidence": "binary+visual",
-   "evidence": "case 0x17: posture 1",
+   "evidence": "FUN_0046a000 (climbing wall, AZ lift type 3): bottom stop from the shaft",
    "used_by": [
     "MerryManB",
     "RobinHood",
@@ -1575,9 +1575,9 @@
    }
   },
   "24": {
-   "name": "ladder_mount_top",
+   "name": "wall_mount_top",
    "confidence": "binary+visual",
-   "evidence": "case 0x18: posture 5",
+   "evidence": "FUN_0046a000 (climbing wall, AZ lift type 3): top stop from the top, after 0x32 turn and 0xd crouch (PCs)",
    "used_by": [
     "MerryManB",
     "RobinHood",
@@ -1596,9 +1596,9 @@
    }
   },
   "25": {
-   "name": "jump_1",
-   "confidence": "inferred",
-   "evidence": "25-33: jump/vault sequence; PC dispatcher 0x496510 case 3 applies z velocity 15/20/8 [inf: order of the parts]",
+   "name": "jump_up_takeoff",
+   "confidence": "binary+visual",
+   "evidence": "FUN_0049dbc0 (PC jump planner); flight in PC dispatcher case 3 at 0x496914: kind-0 jump with dh >= 60 (100 crouched): faces the target, plays once",
    "used_by": [
     "MerryManA",
     "RobinHood",
@@ -1616,9 +1616,9 @@
    }
   },
   "26": {
-   "name": "jump_2",
-   "confidence": "inferred",
-   "evidence": "jump/vault sequence (see 25)",
+   "name": "jump_up_flight",
+   "confidence": "binary",
+   "evidence": "FUN_0049dbc0 (PC jump planner); flight in PC dispatcher case 3 at 0x496914: flies at 15 px/tick to 60 below the landing point, round(L/15-1) ticks, mode 8",
    "used_by": [
     "MerryManA",
     "RobinHood",
@@ -1636,9 +1636,9 @@
    }
   },
   "27": {
-   "name": "jump_3",
-   "confidence": "inferred",
-   "evidence": "jump/vault sequence (see 25)",
+   "name": "jump_up_pull_up",
+   "confidence": "binary+visual",
+   "evidence": "FUN_0049dbc0 (PC jump planner); flight in PC dispatcher case 3 at 0x496914: pulls up onto the landing point",
    "used_by": [
     "MerryManA",
     "RobinHood",
@@ -1658,9 +1658,9 @@
    }
   },
   "28": {
-   "name": "jump_4",
-   "confidence": "inferred",
-   "evidence": "jump/vault sequence (see 25)",
+   "name": "drop_hang",
+   "confidence": "binary+visual",
+   "evidence": "FUN_0049dbc0 (PC jump planner); flight in PC dispatcher case 3 at 0x496914: kind-0 jump with dh <= -60: hang from the edge",
    "used_by": [
     "MerryManA",
     "RobinHood",
@@ -1678,9 +1678,9 @@
    }
   },
   "29": {
-   "name": "jump_5",
-   "confidence": "inferred",
-   "evidence": "jump/vault sequence (see 25)",
+   "name": "drop_fall",
+   "confidence": "binary",
+   "evidence": "FUN_0049dbc0 (PC jump planner); flight in PC dispatcher case 3 at 0x496914: falls at 20 px/tick to the landing point",
    "used_by": [
     "MerryManA",
     "RobinHood",
@@ -1698,9 +1698,9 @@
    }
   },
   "30": {
-   "name": "jump_6",
-   "confidence": "inferred",
-   "evidence": "jump/vault sequence (see 25)",
+   "name": "drop_land",
+   "confidence": "binary+visual",
+   "evidence": "FUN_0049dbc0 (PC jump planner); flight in PC dispatcher case 3 at 0x496914: lands",
    "used_by": [
     "MerryManA",
     "RobinHood",
@@ -1720,9 +1720,9 @@
    }
   },
   "31": {
-   "name": "jump_7",
-   "confidence": "inferred",
-   "evidence": "jump/vault sequence (see 25)",
+   "name": "hop_takeoff",
+   "confidence": "binary",
+   "evidence": "FUN_0049dbc0 (PC jump planner); flight in PC dispatcher case 3 at 0x496914: small height difference or kind != 0",
    "used_by": [
     "MerryManA",
     "RobinHood",
@@ -1740,9 +1740,9 @@
    }
   },
   "32": {
-   "name": "jump_8",
-   "confidence": "inferred",
-   "evidence": "jump/vault sequence (see 25)",
+   "name": "hop_flight",
+   "confidence": "binary",
+   "evidence": "FUN_0049dbc0 (PC jump planner); flight in PC dispatcher case 3 at 0x496914: 8 px/tick along an arc (FUN_004b6170 points)",
    "used_by": [
     "MerryManA",
     "RobinHood",
@@ -1760,9 +1760,9 @@
    }
   },
   "33": {
-   "name": "jump_9",
-   "confidence": "inferred",
-   "evidence": "jump/vault sequence (see 25)",
+   "name": "hop_land",
+   "confidence": "binary",
+   "evidence": "FUN_0049dbc0 (PC jump planner); flight in PC dispatcher case 3 at 0x496914: lands (then 0xd crouch if crouched before)",
    "used_by": [
     "MerryManA",
     "RobinHood",
@@ -1784,9 +1784,9 @@
    }
   },
   "34": {
-   "name": null,
-   "confidence": null,
-   "evidence": null,
+   "name": "ladder_mount_bottom",
+   "confidence": "binary+visual",
+   "evidence": "FUN_00469770 (ladder, AZ lift type 2, order 0x13 of FUN_00467a50): bottom stop (type 5) from the ground",
    "used_by": [
     "Allan",
     "Archer00",
@@ -1878,9 +1878,9 @@
    }
   },
   "35": {
-   "name": "guard_loop",
+   "name": "ladder_climb_up",
    "confidence": "binary+visual",
-   "evidence": "played in mode 2 by action 0x128; shield/weapon raised",
+   "evidence": "FUN_00469770 (ladder, AZ lift type 2, order 0x13 of FUN_00467a50): move order up the shaft, mode 2 (0x128 in notes: action that plays it)",
    "used_by": [
     "Allan",
     "Archer00",
@@ -1975,9 +1975,9 @@
    }
   },
   "36": {
-   "name": null,
-   "confidence": null,
-   "evidence": null,
+   "name": "ladder_off_top",
+   "confidence": "binary+visual",
+   "evidence": "FUN_00469770 (ladder, AZ lift type 2, order 0x13 of FUN_00467a50): top stop (type 4) from the shaft, then 0x12 stand up (PCs)",
    "used_by": [
     "Allan",
     "Archer00",
@@ -2071,9 +2071,9 @@
    }
   },
   "37": {
-   "name": null,
-   "confidence": null,
-   "evidence": null,
+   "name": "ladder_mount_top",
+   "confidence": "binary+visual",
+   "evidence": "FUN_00469770 (ladder, AZ lift type 2, order 0x13 of FUN_00467a50): top stop from the top, after 0x32 turn and 0xd crouch (PCs)",
    "used_by": [
     "Allan",
     "Archer00",
@@ -2165,9 +2165,9 @@
    }
   },
   "38": {
-   "name": "guard_loop_2",
+   "name": "ladder_climb_down",
    "confidence": "binary+visual",
-   "evidence": "played in mode 2 by action 0x129",
+   "evidence": "FUN_00469770 (ladder, AZ lift type 2, order 0x13 of FUN_00467a50): move order down the shaft, mode 2",
    "used_by": [
     "Allan",
     "Archer00",
@@ -2262,9 +2262,9 @@
    }
   },
   "39": {
-   "name": null,
-   "confidence": null,
-   "evidence": null,
+   "name": "ladder_off_bottom",
+   "confidence": "binary+visual",
+   "evidence": "FUN_00469770 (ladder, AZ lift type 2, order 0x13 of FUN_00467a50): bottom stop from the shaft",
    "used_by": [
     "Allan",
     "Archer00",

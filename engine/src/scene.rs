@@ -184,6 +184,9 @@ pub fn sprite_contains_point(
         && p.1 <= placement.y as f32 + h as f32 + tolerance
 }
 
+/// A reachable jump / climb landing: `(walk area, landing point, upwards)`.
+pub type Crossing = (usize, (f32, f32), bool);
+
 /// Depth-sort key for a map element: its baseline polygon if present, else its anchor, else its bottom.
 fn element_sort_y(e: &Element, obj: &RhsObject) -> i32 {
     if let Some(max) = e.poly.iter().map(|p| p.1 as i32).max() {
@@ -518,6 +521,78 @@ impl Scene {
         self.actions.heroes.contains_key(&i).then_some(i)
     }
 
+    /// Movement capabilities of character `i`: PCs by their skills, everyone else doors/stairs/ladders.
+    fn caps_of(&self, i: usize) -> crate::nav::Caps {
+        self.actions
+            .heroes
+            .get(&i)
+            .and_then(|h| h.stats.as_ref())
+            .map_or(crate::nav::Caps::ALL, |st| crate::nav::Caps::from_skills(&st.skills))
+    }
+
+    /// Jump or climb landing near map point `p` that hero `h` can reach through a PPPP jump or a ladder /
+    /// climbing wall: `(area, landing point, upwards)`. Used for the jump-arrow cursor and right-click jumps,
+    /// since a plain click resolves onto the hero's own layer.
+    pub fn crossing_at(&self, h: usize, p: (f32, f32)) -> Option<Crossing> {
+        const RADIUS: f32 = 40.0;
+        let nav = self.nav.as_ref()?;
+        let m = self.sprites.get(h)?.motion.as_deref()?;
+        let cur = m.area.or_else(|| nav.resolve(m.pos, Some(m.layer), 32).map(|r| r.0));
+        let caps = self.caps_of(h);
+        let mut best: Option<(f32, Crossing)> = None;
+        for l in nav.links.iter().filter(|l| l.enabled && caps.allows(l.kind)) {
+            let ends = match l.kind {
+                crate::nav::LinkKind::Jump { .. } => [
+                    (l.b, l.heights.1 >= l.heights.0, l.start_ok[0]),
+                    (l.a, l.heights.0 >= l.heights.1, l.start_ok[1]),
+                ],
+                // Ladder / wall stops: end `a` lies outside the shaft; type 4 is the top stop (`door+0x88`).
+                crate::nav::LinkKind::Lift { kind: 2 | 3 } => [(l.a, l.stop == 4, true), (l.b, false, false)],
+                _ => continue,
+            };
+            for (end, up, ok) in ends {
+                if !ok || Some(end.area) == cur {
+                    continue;
+                }
+                let d = ((end.pos.0 - p.0).powi(2) + (end.pos.1 - p.1).powi(2)).sqrt();
+                if d <= RADIUS && best.is_none_or(|(bd, _)| d < bd) {
+                    best = Some((d, (end.area, end.pos, up)));
+                }
+            }
+        }
+        best.map(|b| b.1)
+    }
+
+    /// Door or gate link under map point `p`: the threshold point plus the door leaf drawn above it
+    /// (about 70 px high) [inf: box size from the drawn doors].
+    pub fn door_at(&self, p: (f32, f32)) -> Option<usize> {
+        let nav = self.nav.as_ref()?;
+        nav.links
+            .iter()
+            .enumerate()
+            .filter(|(_, l)| matches!(l.kind, crate::nav::LinkKind::Door | crate::nav::LinkKind::BuildingDoor))
+            .filter_map(|(i, l)| {
+                let d = l.door?;
+                let (dx, dy) = (p.0 - d.0, p.1 - d.1);
+                (dx.abs() <= 24.0 && (-72.0..=16.0).contains(&dy)).then_some((i, dx.abs() + dy.abs() * 0.25))
+            })
+            .min_by(|a, b| a.1.total_cmp(&b.1))
+            .map(|(i, _)| i)
+    }
+
+    /// Send heroes `who` through door link `link` to its far side. Returns how many got a path.
+    pub fn order_through_door(&mut self, who: &[usize], link: usize, run: bool) -> usize {
+        let Some(l) = self.nav.as_ref().and_then(|n| n.links.get(link)).cloned() else {
+            return 0;
+        };
+        let Some(m) = who.first().and_then(|&h| self.sprites[h].motion.as_deref()) else {
+            return 0;
+        };
+        let near_a = (m.pos.0 - l.a.pos.0).hypot(m.pos.1 - l.a.pos.1) <= (m.pos.0 - l.b.pos.0).hypot(m.pos.1 - l.b.pos.1);
+        let far = if m.area == Some(l.a.area) || (m.area != Some(l.b.area) && near_a) { l.b } else { l.a };
+        self.order_move_into(who, far.area, far.pos, run)
+    }
+
     /// Order heroes `who` to walk (or run) to map point `target`. Returns how many got a path.
     pub fn order_move(&mut self, who: &[usize], target: (f32, f32), run: bool) -> usize {
         let Some(nav) = self.nav.as_ref() else {
@@ -528,6 +603,14 @@ impl Scene {
             .and_then(|&i| self.sprites[i].motion.as_ref())
             .map(|m| m.layer);
         let Some((ta, tp)) = nav.resolve(target, lead_layer, 32) else {
+            return 0;
+        };
+        self.order_move_into(who, ta, tp, run)
+    }
+
+    /// Order heroes `who` to point `tp` inside walk area `ta`.
+    pub fn order_move_into(&mut self, who: &[usize], ta: usize, tp: (f32, f32), run: bool) -> usize {
+        let Some(nav) = self.nav.as_ref() else {
             return 0;
         };
         let targets = crate::orders::group_targets(nav, ta, tp, who.len());
@@ -541,7 +624,9 @@ impl Scene {
                 .area
                 .or_else(|| nav.resolve(m.pos, Some(m.layer), 32).map(|r| r.0));
             let Some(fa) = from_area else { continue };
-            let Some(path) = nav.find_path(fa, m.pos, area, goal) else {
+            // PCs cross jumps / climbing walls only with the skill (`crate::nav::Caps`).
+            let caps = self.caps_of(i);
+            let Some(path) = nav.find_path_caps(fa, m.pos, area, goal, caps) else {
                 continue;
             };
             let rhs = s.rhs.clone();
@@ -590,6 +675,9 @@ impl Scene {
             let obj = &s.rhs.objects[s.object];
             let table = AnimTable::new(obj);
             m.ticks = tick.saturating_sub(1);
+            if let Some(nav) = self.nav.as_ref() {
+                crate::climb::prepare(m, nav, &table);
+            }
             m.step(obj, &table);
             sync_motion(s);
         }
@@ -771,10 +859,14 @@ fn sync_motion(s: &mut Sprite) {
     let Some(m) = s.motion.as_deref() else { return };
     let a = s.rhs.objects[s.object].anchor;
     s.pos = m.feet();
-    s.origin = (s.pos.0 - a.0 as i32, s.pos.1 - a.1 as i32);
+    // Jump arcs lift the sprite above its feet; doors into buildings hide it (`crate::climb`).
+    s.origin = (s.pos.0 - a.0 as i32, s.pos.1 - a.1 as i32 - m.climb.lift.round() as i32);
     s.sort_y = s.pos.1;
     s.group = m.group;
     s.anim = m.anim;
+    if let Some(v) = m.climb.vis_change {
+        s.hidden = !v;
+    }
     if !m.is_moving() {
         s.anim_start = m.anim_start;
     }
