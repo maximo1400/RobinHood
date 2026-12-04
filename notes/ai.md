@@ -111,18 +111,67 @@ Seeing a human, `FUN_00489680` **[C]**:
 
 ## Suspicion meter (`FUN_00487d00`, `FUN_00488f60`, `FUN_004887a0`, `FUN_00488e00`, `FUN_00488b80`)
 
-- 6 stimulus kinds **[C]**:
+Round 12 re-check of the whole chain against Game.exe (all **[C]** unless marked).
+
+- Driver: the human tick `FUN_0048a980` (every 40 ms tick, after `FUN_00471b00`) calls the cone
+  update `FUN_00486fa0`, then `FUN_00487d00`. No other path posts `EVENT-VIEW` for a PC: the soldier
+  tick `0x4a5890` only adds `FUN_0044da40` (ENEMY-NEAR 0x43, only while in 0x98/0x99/0xa6/0xa7).
+- 6 stimulus kinds, each a list of seen objects and a u16 meter at human `+0x63c + 2k`:
   - 0 humans (`EVENT-VIEW` 0)
   - 1 bodies (`SEESBODY` 9)
   - 2 objects (0xa)
   - 3 soldiers (0xb)
   - 4 missing guard "charly" (0x12)
   - 5 beggars (0x1f)
-- Per tick, `meter[k] += Σ floor(value)`. Without input it decays by 1 every 20 ticks.
-- Meter ≥ 1000, or an immediate trigger, fires the event and resets the meter.
-- Enemy soldiers trigger kind 0 at once when their state is < 0 or > 2 (seeking/attacking) **[C]**.
-- PC seen by an enemy: value = V·2·score/100, recomputed every 2 ticks. V is the PC profile `+0x92`
-  in forest or `+0x90` in town **[C]**:
+- Per tick and kind: `sum = Σ ftol(value)` (truncation) over the list; `meter += sum`.
+- Value (`FUN_00488f60(item, tick + npc[3])`) for kind 0:
+  - enemy observer (vfunc `+0x130` == 1) seeing a PC: `V × (s + s) × 0.01`, recomputed when
+    `tick & 1 == 0` (every tick in view modes 6/7 or with `+0x658` set) and **reused from the item
+    cache (`item+0x10`) on the other ticks**, so it counts every tick;
+  - enemy observer seeing a soldier-type human (type 0x14): `s × 16`, recomputed every 16 ticks,
+    reused in between;
+  - other observers (civilians): `s × 16`, recomputed every 16 ticks, reused in between, no V.
+    In forest levels with side-0 observers `s` is the 0/1 test `FUN_0048a350` (front half-plane +
+    LOS, no cone) **[C; the engine keeps the cone score for civilians, side mapping not traced]**;
+  - V = PC profile u16 `+0x92` when `engine+0x4aa8` is set (forest), `+0x90` otherwise.
+  - PC action 0xf2 forces the value to 0; actions 0xf6/0xf7 set an NPC flag (not used by the engine).
+- `s` = `FUN_00489680` (sight test, see above): 1.0 when d² < 400; else the distance score
+  `FUN_00489d00` (1.0 when the ground distance (x, y·1.743)² ≤ 3600, else the 0.3/0.7 curve with
+  f = d / range, range = u16 `+0x6cc` = `+0x6c2` × `+0x6c8` (1.0), ×1.4 in view modes 6/7 and for
+  riders) then:
+  - target posture (`sprite+0x8c`) 10 = crouched → `× 0.5` and **return** (no movement factor);
+  - else movement state `+0x144`: {2, 8, 0xe} ×3 (walk), {3, 9} ×20 (run), {4, 5, 6} ×2 (bow
+    stance), {7, 10, 11} ×1.5, else ×1. `FUN_0046bcf0` is called with 1 at 82 sites: 1 = idle.
+- Thresholds:
+  - `EVENT-VIEW` (`FUN_00488b80` case 0) when `meter ≥ 1000`, or when `FUN_004887a0(k)` and
+    `sum ≠ 0`; then the meter is reset to 0. `FUN_004887a0(0)` for an enemy observer is
+    `main state (AI +0xc = human +0x4a8) > 2` (SEEKING, ATTACKING, …) or < 0.
+  - `EVENT-SEES-SHADOW` 0x35 (`FUN_00488e00`, before the meter add, kinds 0–2): item flag `+0xc` =
+    `value ≠ 0 && meter ≥ 100`; posted on its rising edge. The soldier dispatcher `FUN_0042e450`
+    handles 0x35 only in main state 1: `FUN_00433790` → (1, 0x19 LOOKING-SHADOW), look at the
+    point, 10-tick timer; the timer (`FUN_00424d50` case 0x19) calls AI vfunc 0 (resume) **[inf:
+    vfunc 0 = back to the route]**. No WONDERING/SEEKING follows from a shadow.
+  - Decay: when `sum == 0`, `meter != 0` and the **mission tick % 20 == 0**, `meter −= 1`.
+- No close-range or front-cone instant detection exists for DEFAULT/WONDERING soldiers: inside
+  20 px the score is only 1.0. A standing V=100 PC therefore needs ≥ 500 ticks (score 1) and about
+  1000 ticks at 100–250 px (`floor(2 × s) = 1`); the visible early reaction is the shadow look.
+- Decoded times (V = 100, 40 ms ticks). The test `guard_detection_times_match_game_formula` checks
+  them on H01_Lin_VL (Robin V = 80: stand 1000, walk 3/tick → 334, crouch 50 px 0/tick → never)
+  and H03_Der_MK (V = 100: stand 1000, walk 334, run 23/tick → 44, crouch 50 px → 1000). A run can
+  be detected sooner: heard footsteps put the guard in HEARDSTEPS (main state 3), and the first
+  non-zero sum then posts VIEW at once.
+
+  | hero | per tick | SEES-SHADOW | EVENT-VIEW |
+  |---|---|---|---|
+  | standing, 100 px (s ≈ 0.96) | 1 | ~101 (4 s) | 1000 (40 s) |
+  | standing, ≤ 60 px | 2 | ~51 | 500 (20 s) |
+  | walking, 150 px (s ≈ 0.82) | floor(4.9) = 4 | ~26 (1 s) | 250 (10 s) |
+  | running, 150 px | floor(32.8) = 32 | ~5 | 32 (1.3 s) |
+  | crouched (any speed), 150 px | floor(0.82) = 0 | never | never |
+  | crouched, ≤ 60 px | 1 | ~101 | 1000 |
+  | Will (V = 200) | ×2 | | standing 100 px: 334 |
+
+- PC table (profile `+0x92` forest / `+0x90` town):
 
   | PC | forest / town |
   |---|---|
@@ -134,10 +183,18 @@ Seeing a human, `FUN_00489680` **[C]**:
   | Marian | 50 / 100 |
   | MerryMen | 100 / 100 |
 
-- Soldier seen: ×16. Non-enemy observers: vis×16 every 16 ticks **[C]**.
-- Crossing 100 on a PC fires `EVENT-SEES-SHADOW` (0x35).
-- Consequence **[D]**: a hero standing still at mid range (score < 0.5) never raises the meter. A
-  walking hero needs about 10–20 s in view and a running one about 2 s.
+- Engine (`Ai::perceive`), round 12 fixes:
+  - crouched heroes: × 0.5 **instead of** the movement factor (was × 0.5 × walk 3 / run 20);
+  - civilians: `floor(16 × s)` every tick, no V (was `16 × s × V / 100` once per 16 ticks);
+  - decay on mission ticks % 20 == 0 without input (was after 20 idle ticks);
+  - shadow on the rising edge of `value ≠ 0 && meter ≥ 100` (was only the crossing of 100), with
+    the flag kept in `Npc::idle_ticks` bit 0;
+  - a SEEKING guard re-detects only when the sum is ≠ 0 (a far crouched hero adds 0).
+  - Still **[inf]** / not modelled: bow stance ×2 and the ×1.5 group (the engine has no hero
+    movement state), recompute cadence (the engine samples every tick), the carry ×4 and bush
+    factors.
+  - the 60 px rule now tests the ground vector (x, y·1.743) as `FUN_00489d00` does (was the 3D
+    eye–target distance, which put a crouched hero at 50 px outside it).
 
 ## Events and states
 

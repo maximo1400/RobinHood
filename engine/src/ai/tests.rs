@@ -180,10 +180,20 @@ fn find_open_melee_guard(s: &Scene) -> Option<usize> {
             && sp.motion.as_deref().is_some_and(|m| m.area.is_some())
             && !s.usable_strikes(n.sprite).is_empty()
             && {
-                let f = s.ai.view(s, i).forward();
+                // Open ground in front: walkable at 50..150 px, on the guard's layer, in sight, and
+                // walkable 80 px to both sides of the 120 px point (the hearing test walks there).
+                let v = s.ai.view(s, i);
+                let f = v.forward();
                 let gp = s.ai.pos(s, i);
-                let front = (gp.0 + 120.0 * f.0, gp.1 + 120.0 * f.1 / Y_STRETCH);
-                nav.resolve(front, Some(sp.motion.as_deref().unwrap().layer), 16).is_some()
+                let layer = sp.motion.as_deref().unwrap().layer;
+                let at = |d: f32, side: f32| (gp.0 + d * f.0 - side * f.1, gp.1 + (d * f.1 + side * f.0) / Y_STRETCH);
+                let walkable = |p: Vec2| nav.resolve(p, Some(layer), 4).is_some_and(|(a, q)| nav.areas[a].layer == layer && dist(p, q) < 4.0);
+                [50.0, 100.0, 120.0, 150.0].iter().all(|&d| {
+                    let p = at(d, 0.0);
+                    walkable(p) && v.sees_point(&s.ai.prisms, [p.0, p.1, perception::TARGET_HEIGHT]).is_some()
+                }) && walkable(at(120.0, 80.0))
+                    && walkable(at(120.0, -80.0))
+                    && walkable(at(-120.0, 0.0))
             }
     })
 }
@@ -229,7 +239,8 @@ fn place_rel(s: &mut Scene, sprite: usize, ref_sprite: usize, dist_px: f32, forw
 }
 
 /// Standing hero in front of a guard on real missions (H01_Lin_VL, H03_Der_MK): crosses shadow,
-/// detects per-tick (~40s at 100px), chases, strikes, hits, and keeps closing if hero steps back.
+/// detects (≤ 1000 ticks at 100 px, `guard_detection_times_match_game_formula`), chases, strikes,
+/// hits, and keeps closing if hero steps back.
 #[test]
 fn guard_detects_standing_hero_chases_and_hits() {
     let Some(gd) = test_game_data() else { return };
@@ -359,9 +370,11 @@ fn stealth_cone_crouch_forest_and_bushes() {
 
     let t_run = measure_ticks("Emb01_FoA_EC", 0, 150.0, "run", (1.0, 0.0)).expect("run detected");
     let t_walk = measure_ticks("Emb01_FoA_EC", 0, 150.0, "walk", (1.0, 0.0)).expect("walk detected");
-    let t_crouch = measure_ticks("Emb01_FoA_EC", 0, 150.0, "crouch_walk", (1.0, 0.0)).expect("crouch_walk detected");
     assert!(t_run < 60, "running too slow: {t_run} ticks");
-    assert!(t_run < t_walk && t_walk < t_crouch, "expected run ({t_run}) < walk ({t_walk}) < crouch ({t_crouch})");
+    assert!(t_run < t_walk, "expected run ({t_run}) < walk ({t_walk})");
+    // Crouched (posture 10): score × 0.5 with no movement factor (`FUN_00489680`), so a V=100 hero
+    // at 150 px adds floor(< 1) = 0 per tick and is never seen.
+    assert_eq!(measure_ticks("Emb01_FoA_EC", 0, 150.0, "crouch_walk", (1.0, 0.0)), None);
 
     // Outside cone (90° right) or behind (-forward) at 120 px is never detected.
     assert_eq!(measure_ticks("Emb01_FoA_EC", 0, 120.0, "walk", (0.0, 1.0)), None);
@@ -672,3 +685,115 @@ fn ranged_guard_retires_turns_and_shoots() {
     );
 }
 
+
+/// Detection times on H01_Lin_VL / H03_Der_MK follow the decoded meter (`FUN_00487d00`,
+/// `FUN_00488f60`, `FUN_00489680`): per tick `floor(V × 2 × s / 100)` with `s` = distance score ×
+/// movement (idle 1, walk 3, run 20) or × 0.5 crouched; `EVENT-SEES-SHADOW` once the meter is
+/// ≥ 100 and `EVENT-VIEW` at 1000. A hero behind the guard is never seen.
+#[test]
+fn guard_detection_times_match_game_formula() {
+    let Some(gd) = test_game_data() else { return };
+
+    // (score, value per tick, LOOKING_SHADOW tick, detection tick) within `limit` ticks.
+    let run = |mission: &str, dist_px: f32, mode: &str, back: bool, limit: u64| {
+        let mut s = Scene::load(&gd, mission).unwrap();
+        s.ai.prisms.clear();
+        s.ai.area_prism.clear();
+        let g = find_open_melee_guard(&s).expect("melee guard");
+        let gs = s.ai.npcs[g].sprite;
+        let h = s.heroes()[0];
+        lock_other_npcs(&mut s, &[g]);
+        post_guard_here(&mut s, g);
+        let f = s.ai.view(&s, g).forward();
+        let dir = if back { (-f.0, -f.1) } else { f };
+        place_rel(&mut s, h, gs, dist_px, dir);
+        let pos = s.feet_of(h);
+        let mut t = 0u64;
+        if mode == "crouch" {
+            s.order_crouch(h, true).unwrap();
+            for _ in 0..25 {
+                t += 1;
+                s.step(t);
+            }
+            assert!(s.crouched(h), "hero did not crouch");
+            let n = &mut s.ai.npcs[g];
+            (n.meter, n.main, n.sub, n.until) = (0.0, main_state::DEFAULT, sub::ONPOST, u64::MAX);
+        }
+        let score = s.ai.visibility(&s, g, h);
+        let mult = match mode {
+            "walk" => 3.0,
+            "run" => 20.0,
+            "crouch" => 0.5,
+            _ => 1.0,
+        };
+        let v = hero_visibility(&s.sprites[h].label, s.ai.forest);
+        let value = (v * 2.0 * score * mult / 100.0).floor();
+        let (mut shadow, mut det, mut heard) = (None, None, false);
+        for step in 1..=limit {
+            t += 1;
+            if mode == "walk" || mode == "run" {
+                let m = s.sprites[h].motion.as_deref_mut().unwrap();
+                m.pos = pos;
+                m.path = vec![crate::nav::PathPoint { pos, area: m.area.unwrap_or(0), layer: m.layer, link: None }; 2];
+                m.next = 0;
+                m.running = mode == "run";
+            }
+            s.step(t);
+            if shadow.is_none() && s.ai.npcs[g].sub == sub::LOOKING_SHADOW {
+                shadow = Some(step);
+            }
+            heard |= s.ai.npcs[g].sub == sub::SEEKING_HEARDSTEPS_PRE_REACTIONTIME;
+            if s.ai.events.iter().any(|e| matches!(e, AiEvent::Detected { npc, hero } if *npc == g && *hero == h)) {
+                det = Some(step);
+                break;
+            }
+        }
+        (score, value, shadow, det, heard)
+    };
+    // Ticks for the meter to reach `level` at `value` per tick (the shadow test reads the meter of
+    // the previous tick, so it lands one tick later).
+    let ticks = |level: f32, value: f32| (level / value).ceil() as u64;
+
+    for mission in ["H01_Lin_VL", "H03_Der_MK"] {
+        for (dist, mode) in [(100.0, "stand"), (150.0, "walk"), (150.0, "run")] {
+            let (score, value, shadow, det, heard) = run(mission, dist, mode, false, 1100);
+            assert!(score > 0.5 && value >= 1.0, "{mission} {mode}: score {score} value {value}");
+            let want = ticks(METER_VIEW, value);
+            let det = det.unwrap_or_else(|| panic!("{mission} {mode}: not detected (want {want})"));
+            eprintln!("{mission} {mode} {dist}px: score {score:.3}, {value}/tick, shadow {shadow:?}, heard {heard}, detected {det}");
+            if heard {
+                // Footsteps heard first: HEARDSTEPS is main state 3, and a state > 2 guard posts
+                // EVENT-VIEW on the first non-zero sum (`FUN_004887a0`), before the meter fills.
+                assert!(det <= want + 1, "{mission} {mode}: heard but detected late ({det} > {want})");
+                continue;
+            }
+            assert!(det.abs_diff(want) <= 1, "{mission} {mode} {dist}px: detected at {det}, decoded {want} (value {value}/tick)");
+            if value < METER_SHADOW {
+                let want_shadow = ticks(METER_SHADOW, value) + 1;
+                let shadow = shadow.unwrap_or_else(|| panic!("{mission} {mode}: no shadow look"));
+                assert!(shadow.abs_diff(want_shadow) <= 1, "{mission} {mode}: shadow at {shadow}, decoded {want_shadow}");
+            }
+        }
+        // Crouched at 50 px (inside 60 px: score 1): floor(V × 2 × 0.5 / 100) per tick.
+        let (score, value, _, det, _) = run(mission, 50.0, "crouch", false, 1100);
+        assert_eq!(score, 1.0, "{mission} crouch: score");
+        if value > 0.0 {
+            let want = ticks(METER_VIEW, value);
+            let det = det.unwrap_or_else(|| panic!("{mission} crouch: not detected (want {want})"));
+            assert!(det.abs_diff(want) <= 1, "{mission} crouch 50px: detected at {det}, decoded {want}");
+        } else {
+            assert_eq!(det, None);
+        }
+        eprintln!("{mission} crouch 50px: {value}/tick, detected {det:?}");
+        // Crouched at 150 px: score < 1, × 0.5 → 0 per tick for V ≤ 100.
+        let (_, value, _, det, _) = run(mission, 150.0, "crouch", false, 600);
+        if value == 0.0 {
+            assert_eq!(det, None, "{mission}: crouched hero at 150 px detected");
+        }
+        // Behind the guard (120 px, standing or walking): never seen.
+        for mode in ["stand", "walk"] {
+            let (score, _, shadow, det, _) = run(mission, 120.0, mode, true, 400);
+            assert_eq!((score, shadow, det), (0.0, None, None), "{mission}: hero behind the guard ({mode}) seen");
+        }
+    }
+}

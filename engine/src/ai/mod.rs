@@ -106,6 +106,8 @@ use main_state::*;
 /// Suspicion meter thresholds (`FUN_00488f60`): crossing 100 = `EVENT-SEES-SHADOW`, 1000 = `EVENT-VIEW`.
 pub const METER_SHADOW: f32 = 100.0;
 pub const METER_VIEW: f32 = 1000.0;
+/// Bit in [`Npc::idle_ticks`]: the `EVENT-SEES-SHADOW` condition held on the last sight tick.
+const SHADOW_FLAG: u32 = 1;
 /// Extra guard suspicion for a hero visibly carrying a body **[inf: not checked in Game.exe]**.
 const CARRY_SUSPICION_MULTIPLIER: f32 = 4.0;
 /// Range of the view cone by lighting (`FUN_004c1ab0`: 400, fog/night 300).
@@ -179,6 +181,8 @@ pub struct Npc {
     /// Suspicion meter (`EVENT-VIEW` at 1000) and the last visibility score (0..1, overlay).
     pub meter: f32,
     pub score: f32,
+    /// Sight flags (the name is kept for save compatibility): bit 0 = `EVENT-SEES-SHADOW`
+    /// condition held last tick (`FUN_00488e00` rising edge).
     pub idle_ticks: u32,
     pub target: Option<usize>,
     pub last_seen: Vec2,
@@ -509,6 +513,8 @@ impl Ai {
             [t[0], t[1], t[2] + tz],
         );
         match seen {
+            // `FUN_00489d00`: the 60 px rule tests the ground vector (x, y·1.743) only [C].
+            Some(_) if (t[0] - v.eye[0]).powi(2) + ((t[1] - v.eye[1]) * Y_STRETCH).powi(2) <= perception::NEAR2 => 1.0,
             Some(d) => perception::distance_score(d, v.range),
             None => 0.0,
         }
@@ -558,11 +564,24 @@ impl Ai {
 
     // ------------------------------------------------------------------ perception
 
+    /// Sight half of the human tick (`FUN_00487d00` → `FUN_00488f60` per seen human).
+    ///
+    /// Per tick, `meter += Σ floor(value)` over the humans in view **[C]**, where the value is
+    /// - enemy soldier seeing a PC: `V × 2 × s / 100` (`V` = profile `+0x92` forest / `+0x90`
+    ///   town; recomputed every 2 ticks and reused in between, so it counts every tick);
+    /// - other observers (civilians): `16 × s` (recomputed every 16 ticks, reused in between)
+    ///   **[C]**; the engine recomputes every tick **[inf: same rate, finer sampling]**;
+    /// - `s` = `FUN_00489680`: distance score × 0.5 for a crouched target (posture 10, no
+    ///   movement factor), else × the movement factor (walk 3, run 20, idle 1).
+    ///
+    /// Meter ≥ 1000, or a guard in SEEKING (main state > 2) with a non-zero sum, posts
+    /// `EVENT-VIEW` and resets the meter. Without input the meter loses 1 on mission ticks that
+    /// are multiples of 20. `EVENT-SEES-SHADOW` fires when a hero's value is non-zero while the
+    /// meter is ≥ 100, on the rising edge of that condition (`FUN_00488e00`).
     fn perceive(&mut self, scene: &mut Scene, i: usize, heroes: &[usize], tick: u64) {
         let role = self.npcs[i].role;
-        let period = if role == Role::Guard { 1 } else { 16 };
         let mut added_input = false;
-        if (tick + i as u64).is_multiple_of(period) {
+        {
             let me = self.pos(scene, i);
             let mut input = 0.0;
             let mut best: Option<(f32, usize)> = None;
@@ -575,12 +594,17 @@ impl Ai {
                 let mv = hs.motion.as_deref();
                 let crouched = scene.crouched(h);
                 let running = mv.is_some_and(|m| m.is_moving() && m.running);
-                let mult = match mv {
-                    Some(m) if m.is_moving() && m.running => 20.0,
-                    Some(m) if m.is_moving() => 3.0,
-                    _ => 1.0,
+                // `FUN_00489680`: posture 10 (crouched) returns score × 0.5 before the movement
+                // switch; otherwise movement state `+0x144` {2,8,0xe} ×3, {3,9} ×20, idle ×1 [C].
+                let mult = if crouched {
+                    CROUCH_VIS_MULT
+                } else {
+                    match mv {
+                        Some(m) if m.is_moving() && m.running => 20.0,
+                        Some(m) if m.is_moving() => 3.0,
+                        _ => 1.0,
+                    }
                 };
-                let posture = if crouched { CROUCH_VIS_MULT } else { 1.0 };
                 let hp_map = mv.map_or((hs.pos.0 as f32, hs.pos.1 as f32), |m| m.pos);
                 let h_layer = mv.map(|m| m.layer);
                 let bush = if !crouched && !running && scene.is_in_bush(hp_map, h_layer) && dist(me, hp_map) > 40.0 {
@@ -599,11 +623,12 @@ impl Ai {
                 } else {
                     1.0
                 };
-                let vis = hero_visibility(&hs.label, self.forest);
+                let s = score * mult * bush * suspicious;
                 let value = if role == Role::Guard {
-                    (vis * 2.0 * score * posture * bush * mult * suspicious / 100.0).floor()
+                    let vis = hero_visibility(&hs.label, self.forest);
+                    (vis * 2.0 * s / 100.0).floor()
                 } else {
-                    (16.0 * score * posture * bush * mult * vis / 100.0).floor()
+                    (16.0 * s).floor()
                 };
                 input += value;
                 if best.is_none_or(|b| score > b.0) {
@@ -612,10 +637,14 @@ impl Ai {
             }
             let n = &mut self.npcs[i];
             n.score = best.map_or(0.0, |b| b.0);
+            // Shadow flag (`FUN_00488e00`, item `+0xc`): value ≠ 0 while the meter is ≥ 100.
+            let was_shadow = n.idle_ticks & SHADOW_FLAG != 0;
+            let shadow = input > 0.0 && n.meter >= METER_SHADOW;
+            n.idle_ticks = if shadow { n.idle_ticks | SHADOW_FLAG } else { n.idle_ticks & !SHADOW_FLAG };
             if let Some((_, h)) = best {
                 let hp = scene.sprites[h].motion.as_deref().map_or((0.0, 0.0), |m| m.pos);
-                // Seeking / attacking / menacing soldiers react at once (`FUN_00488f60`: state > 2).
-                if role == Role::Guard && n.main >= SEEKING {
+                // Seeking / attacking / menacing soldiers react at once (`FUN_004887a0`: state > 2).
+                if role == Role::Guard && n.main >= SEEKING && (n.main != SEEKING || input > 0.0) {
                     if n.main == MENACING {
                         self.on_view(scene, i, h, tick);
                         return;
@@ -641,28 +670,24 @@ impl Ai {
                     }
                     return;
                 }
+                if role == Role::Guard && shadow && !was_shadow {
+                    self.on_shadow(scene, i, hp, tick);
+                }
+                let n = &mut self.npcs[i];
                 if input > 0.0 {
                     added_input = true;
-                    let before = n.meter;
                     n.meter += input;
-                    n.idle_ticks = 0;
                     if n.meter >= METER_VIEW {
                         n.meter = 0.0;
                         self.on_view(scene, i, h, tick);
-                    } else if role == Role::Guard && before < METER_SHADOW && n.meter >= METER_SHADOW {
-                        self.on_shadow(scene, i, hp, tick);
                     }
                 }
             }
         }
-        // Decay: 1 per 20 ticks without input.
-        if !added_input {
+        // Decay: −1 on mission ticks that are multiples of 20 when nothing added input.
+        if !added_input && tick.is_multiple_of(20) {
             let n = &mut self.npcs[i];
-            n.idle_ticks += 1;
-            if n.idle_ticks >= 20 {
-                n.idle_ticks = 0;
-                n.meter = (n.meter - 1.0).max(0.0);
-            }
+            n.meter = (n.meter - 1.0).max(0.0);
         }
         // Hearing (guards only, every 3 ticks while not in state 4, `FUN_0048cec0`).
         if role == Role::Guard && tick.is_multiple_of(3) {
@@ -1256,7 +1281,7 @@ impl Ai {
         let d = dist(me, hp);
         let si = self.npcs[i].sprite;
         let visible = self.npcs[i].lost == 0;
-        let strikes = scene.usable_strikes(si);
+        let strikes = scene.strikes_against(si, h);
         // Bow / crossbow soldiers shoot from range (`ATTACKING-BOW-AIMING/SHOOTING/LOADING`); one that is
         // too close falls back once (`ARCHER-RETIRE-FROM-COMBAT`), then fights with the sword (or shoots if unarmed in melee).
         if self.npcs[i].ranged && visible && d <= RANGED_MAX && (d > RANGED_MIN || (strikes.is_empty() && d > 25.0 && self.npcs[i].sub == sub::BOW_AIMING)) {
