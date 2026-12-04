@@ -317,6 +317,7 @@ fn write_session(w: &mut BinWriter, s: &SessionState) {
             Order::Sword => 4,
             Order::Search => 5,
             Order::Pickpocket => 6,
+            Order::Revive => 7,
         });
     });
     w.opt(s.script_focus.as_ref(), |w, &p| w.f32_pair(p));
@@ -344,6 +345,7 @@ fn read_session(r: &mut BinReader<'_>) -> Result<SessionState> {
                 4 => Order::Sword,
                 5 => Order::Search,
                 6 => Order::Pickpocket,
+                7 => Order::Revive,
                 t => bail!("unknown Order tag {t}"),
             })
         })?,

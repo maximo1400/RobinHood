@@ -375,7 +375,7 @@ fn guard_finds_body_and_raises_the_alarm() {
     assert!(woke, "body not woken: {names:?}");
     assert!(alert, "no alarm: {names:?}");
     assert!(
-        seen[0].contains(&ids::KNEELING),
+        seen[0].contains(&ids::WAKE_COMRADE),
         "guard anims {:?}",
         seen[0]
     );
@@ -587,4 +587,87 @@ fn guard_sees_and_attacks_hero_carrying_a_body() {
     assert_eq!(s.actions.heroes[&h].carrying, None);
     assert_eq!(s.actions.npcs[&body].carried_by, None);
     assert_eq!(s.sprites[body].anim, ids::BODY_DROPPED);
+}
+
+/// Little John (skill 24) wakes a punched-out Robin with the context action: walk to 40 px, play 189,
+/// Robin's KO meter goes to 0 at the key frame and he gets up (49). Robin cannot do it for John.
+#[test]
+fn hero_revives_a_knocked_out_teammate() {
+    let Some(gd) = test_game_data() else { return };
+    let mut s = Scene::load(&gd, MISSION).unwrap();
+    s.ai.enabled = false;
+    let robin = hero(&s, "RobinHood");
+    let john = hero(&s, "LittleJohn");
+    let anchor = soldier(&s, 0);
+    place_near(&mut s, robin, anchor, 60.0);
+    place_near(&mut s, john, anchor, 140.0);
+    s.on_hero_hit(robin, None, Hit { health: 0, ko: PUNCH_KO });
+    assert!(matches!(s.actions.heroes[&robin].state, Some(NpcState::KnockedOut { .. })));
+    // Without help Robin would lie for ~17 minutes (PC period 500).
+    assert!(ko_recovery_ticks(s.actions.heroes[&robin].ko_meter, PC_KO_PERIOD, PC_KO_PERIOD) > 20_000);
+    assert_eq!(s.can_order(robin, Order::Revive, john), Err("hero is down"));
+    assert_eq!(s.can_order(john, Order::Revive, john), Err("cannot revive oneself"));
+    assert_eq!(s.order_context(john, robin, false), Ok(Order::Revive));
+    s.drain_action_events();
+    let mut t = 1;
+    let mut seen = vec![vec![], vec![]];
+    let mut woke = (false, false);
+    for _ in 0..400 {
+        run(&mut s, &mut t, 1, &[john, robin], &mut seen);
+        for e in s.drain_action_events() {
+            woke.0 |= matches!(e, ActionEvent::Awakened { target, by, .. } if target == robin && by == john);
+            woke.1 |= matches!(e, ActionEvent::WokeUp { target, .. } if target == robin);
+        }
+        if woke.1 && !s.actions.heroes[&john].busy() {
+            break;
+        }
+    }
+    assert!(woke.0 && woke.1, "not revived: {woke:?} john {:?} robin {:?}", seen[0], seen[1]);
+    assert!(seen[0].contains(&ids::WAKE_COMRADE), "john anims {:?}", seen[0]);
+    assert!(seen[1].contains(&ids::GET_UP), "robin anims {:?}", seen[1]);
+    assert!(!s.hero_down(robin));
+    assert!(ground_dist(s.feet_of(john), s.feet_of(robin)) <= REVIVE_REACH + 1.0);
+
+    // Robin has no skill 24: he cannot wake John.
+    s.on_hero_hit(john, None, Hit { health: 0, ko: 300 });
+    assert!(s.hero_down(john));
+    assert_eq!(s.can_order(robin, Order::Revive, john), Err("cannot revive"));
+}
+
+/// A guard wakes a knocked-out (and a tied) comrade with anim 189: meter to 0, the body gets up.
+#[test]
+fn guard_wakes_a_knocked_out_comrade() {
+    let Some(gd) = test_game_data() else { return };
+    let mut s = Scene::load(&gd, MISSION).unwrap();
+    s.ai.enabled = false;
+    let body = soldier(&s, 3);
+    let guard = soldier(&s, 4);
+    for tied in [false, true] {
+        s.on_npc_hit(body, None, Hit { health: 0, ko: 1000 });
+        assert!(matches!(s.npc_state(body), Some(NpcState::KnockedOut { .. })));
+        s.actions.npcs.get_mut(&body).unwrap().tied = tied;
+        place_near(&mut s, guard, body, 30.0);
+        assert!(s.npc_kneel(guard, body, true));
+        s.drain_action_events();
+        let mut t = s.actions.now;
+        let mut seen = vec![vec![], vec![]];
+        let mut woke = (false, false);
+        for _ in 0..200 {
+            run(&mut s, &mut t, 1, &[guard, body], &mut seen);
+            for e in s.drain_action_events() {
+                woke.0 |= matches!(e, ActionEvent::Awakened { target, by, .. } if target == body && by == guard);
+                woke.1 |= matches!(e, ActionEvent::WokeUp { target, .. } if target == body);
+            }
+            if woke.1 && !s.npc_busy(guard) && s.npc_state(body) == Some(NpcState::Active) {
+                break;
+            }
+        }
+        assert!(woke.0 && woke.1, "tied={tied}: {woke:?} guard {:?} body {:?}", seen[0], seen[1]);
+        assert!(seen[0].contains(&ids::WAKE_COMRADE), "guard anims {:?}", seen[0]);
+        assert!(seen[1].contains(&ids::GET_UP), "body anims {:?}", seen[1]);
+        assert!(!s.actions.npcs[&body].tied);
+        assert_eq!(s.actions.npcs[&body].ko_meter, 0);
+        run(&mut s, &mut t, 60, &[], &mut []);
+        assert_eq!(s.npc_state(body), Some(NpcState::Active));
+    }
 }

@@ -30,6 +30,10 @@ impl PcStats {
     pub fn has_item(&self, item: u32) -> bool {
         self.slots.contains(&item)
     }
+    /// Skill check `FUN_0049d560` (the four ids at `+0x5c`).
+    pub fn has_skill(&self, skill: u32) -> bool {
+        self.skills.contains(&skill)
+    }
     /// Ammunition of the slot holding `item`.
     pub fn ammo_of(&self, item: u32) -> u16 {
         self.slots

@@ -621,6 +621,16 @@ pub fn context_cursor(
     tick: u64,
 ) -> CursorKind {
     if let Some(h) = scene.hero_at(p, tick) {
+        // A knocked-out teammate: the wake / revive action of a selected hero (`FUN_00483500`).
+        if scene.hero_down(h)
+            && let Some(&lead) = selected.iter().find(|&&x| x != h)
+        {
+            return if scene.can_order(lead, Order::Revive, h).is_ok() {
+                CursorKind::Interact
+            } else {
+                CursorKind::Cancel
+            };
+        }
         let slot = hud
             .heroes
             .iter()

@@ -48,6 +48,12 @@ const DEFAULT_KO_SCALE: u16 = 100;
 pub const PUNCH_REACH: f32 = 30.0;
 /// Reach for tying up / lifting a body **[inf]**.
 pub const BODY_REACH: f32 = 30.0;
+/// Approach distance of the wake-a-comrade action: `FUN_00483500` passes 0x28 to `FUN_0049ffe0`
+/// **[bin: value; inf: that it is the approach distance]**.
+pub const REVIVE_REACH: f32 = 40.0;
+/// PC skill that lets a hero wake a knocked-out teammate (`FUN_0049d560(0x18)` in `FUN_00483500`):
+/// Little John, Marian and MerryManB **[bin + data]**.
+pub const SKILL_REVIVE: u32 = 24;
 /// Longest bow shot, ground pixels **[inf]**.
 pub const SHOOT_RANGE: f32 = 520.0;
 /// Arrow ground speed, pixels per tick **[inf]**.
@@ -305,6 +311,8 @@ pub enum Order {
     Search,
     /// Pickpocket a standing unaware NPC (`124`).
     Pickpocket,
+    /// Wake a knocked-out teammate (order / anim 189, skill 24; element 0x4b, `FUN_00483500`).
+    Revive,
 }
 
 /// Combat state of a non-player character.
@@ -359,6 +367,8 @@ enum Effect {
     Search(usize),
     /// Pickpocket a standing unaware NPC (target).
     Pickpocket(usize),
+    /// Wake a knocked-out teammate (target hero): its KO meter goes to 0 (order 189 key frame).
+    Revive(usize),
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -728,6 +738,27 @@ impl Scene {
         if hero.down() {
             return Err("hero is down");
         }
+        if order == Order::Revive {
+            if target == h {
+                return Err("cannot revive oneself");
+            }
+            let t = self.actions.heroes.get(&target).ok_or("not a teammate")?;
+            if !matches!(t.state, Some(NpcState::KnockedOut { .. })) {
+                return Err("not knocked out");
+            }
+            if hero.carrying.is_some() {
+                return Err("carrying a body");
+            }
+            if !hero
+                .stats
+                .as_ref()
+                .is_some_and(|s| s.has_skill(SKILL_REVIVE))
+                || !AnimTable::new(self.sprites[h].object()).has(ids::WAKE_COMRADE)
+            {
+                return Err("cannot revive");
+            }
+            return Ok(());
+        }
         let n = self.actions.npcs.get(&target).ok_or("not a character")?;
         if n.carried_by.is_some() {
             return Err("being carried");
@@ -835,6 +866,7 @@ impl Scene {
                 }
                 Ok(())
             }
+            Order::Revive => unreachable!("handled above"),
         }
     }
 
@@ -1017,6 +1049,18 @@ impl Scene {
                     effect: Effect::Pickpocket(target),
                 });
             }
+            Order::Revive => {
+                stand(&mut steps);
+                steps.push_back(Step::Approach {
+                    target,
+                    reach: REVIVE_REACH,
+                });
+                steps.push_back(Step::Play {
+                    anim: ids::WAKE_COMRADE,
+                    face: Some(target),
+                    effect: Effect::Revive(target),
+                });
+            }
         }
         self.start_steps(h, steps);
         Ok(())
@@ -1030,6 +1074,12 @@ impl Scene {
         target: usize,
         tie: bool,
     ) -> Result<Order, &'static str> {
+        if self.actions.heroes.contains_key(&target) {
+            // A downed teammate: wake them (`FUN_00483500`, element 0x4b → order 189).
+            return self
+                .order_action(h, Order::Revive, target)
+                .map(|_| Order::Revive);
+        }
         let n = self.actions.npcs.get(&target).ok_or("not a character")?;
         let down = n.down();
         let has_money = n.money > 0;
@@ -1461,9 +1511,22 @@ impl Scene {
         )
     }
 
-    /// NPC `i` kneels by `body` (158 → 159 → 160); `wake` = shake a knocked-out body awake at 159.
+    /// NPC `i` kneels by `body` (158 → 159 → 160). With `wake`, NPC `i` wakes a knocked-out body
+    /// instead: the original posts element 0x4b to the waker (`FUN_00424d50`), which plays order / anim
+    /// 189 at the body (`FUN_00472070` case 0x4b) and zeroes its KO meter at the key frame
+    /// [bin]. Sprites without anim 189 fall back to kneeling with the wake at 159 **[inf]**.
     pub fn npc_kneel(&mut self, i: usize, body: usize, wake: bool) -> bool {
         let face = Some(body);
+        if wake && AnimTable::new(self.sprites[i].object()).has(ids::WAKE_COMRADE) {
+            return self.npc_queue(
+                i,
+                &[NpcAct {
+                    anim: ids::WAKE_COMRADE,
+                    face,
+                    effect: NpcEffect::Wake { target: body },
+                }],
+            );
+        }
         let effect = if wake {
             NpcEffect::Wake { target: body }
         } else {
@@ -1569,26 +1632,12 @@ impl Scene {
     }
 
     fn npc_fire(&mut self, i: usize, effect: NpcEffect) {
-        let now = self.actions.now;
         match effect {
             NpcEffect::None => {}
             NpcEffect::Strike { target, slot } => self.strike(i, target, slot),
             NpcEffect::Arrow { target } => self.launch_arrow(i, target),
             NpcEffect::Wake { target } => {
-                if let Some(n) = self.actions.npcs.get_mut(&target)
-                    && let NpcState::KnockedOut { .. } = n.state
-                    && !n.tied
-                    && n.carried_by.is_none()
-                {
-                    n.ko_meter = KO_UP_THRESHOLD - 1;
-                    n.ko_countdown = 0;
-                    n.state = NpcState::KnockedOut { until: now };
-                    self.actions.push(ActionEvent::Awakened {
-                        tick: now,
-                        target,
-                        by: i,
-                    });
-                }
+                self.wake_character(target, i);
             }
         }
     }
@@ -1790,7 +1839,8 @@ impl Scene {
                     | Effect::Lift(t)
                     | Effect::Sword(t, _)
                     | Effect::Search(t)
-                    | Effect::Pickpocket(t) = effect
+                    | Effect::Pickpocket(t)
+                    | Effect::Revive(t) = effect
                         && self.can_still(h, effect, t).is_err()
                     {
                         self.cancel(h);
@@ -1839,6 +1889,7 @@ impl Scene {
             Effect::Lift(_) => self.can_order(h, Order::Carry, t),
             Effect::Search(_) => self.can_order(h, Order::Search, t),
             Effect::Pickpocket(_) => self.can_order(h, Order::Pickpocket, t),
+            Effect::Revive(_) => self.can_order(h, Order::Revive, t),
             _ => Ok(()),
         }
     }
@@ -2025,7 +2076,49 @@ impl Scene {
                     }
                 }
             }
+            Effect::Revive(t) => {
+                if ground_dist(self.feet_of(h), self.feet_of(t)) <= REVIVE_REACH * 1.5 {
+                    self.wake_character(t, h);
+                }
+            }
         }
+    }
+
+    /// Key frame of order 189 on `target` (human dispatcher `FUN_00475bd0` case 189, 0x4779d2): unless
+    /// the target is dead, set its posture to lying (`+0x44(3)`, which also ends a tied posture) and its
+    /// KO meter to 0 (`+0xdc(0, 0, 0)`). The usual KO timer then gets it up (meter < 30).
+    fn wake_character(&mut self, target: usize, by: usize) -> bool {
+        let now = self.actions.now;
+        let woke = if let Some(x) = self.actions.heroes.get_mut(&target) {
+            if let Some(NpcState::KnockedOut { .. }) = x.state {
+                x.ko_meter = 0;
+                x.ko_countdown = 0;
+                x.state = Some(NpcState::KnockedOut { until: now });
+                true
+            } else {
+                false
+            }
+        } else if let Some(n) = self.actions.npcs.get_mut(&target)
+            && let NpcState::KnockedOut { .. } = n.state
+            && n.carried_by.is_none()
+        {
+            // The carrier pointer `+0x254` still holds the meter at 30 in `FUN_00471c00`.
+            n.tied = false;
+            n.ko_meter = 0;
+            n.ko_countdown = 0;
+            n.state = NpcState::KnockedOut { until: now };
+            true
+        } else {
+            false
+        };
+        if woke {
+            self.actions.push(ActionEvent::Awakened {
+                tick: now,
+                target,
+                by,
+            });
+        }
+        woke
     }
 
     fn retry_attack(&mut self, h: usize, target: usize, reach: f32, anim: u16, effect: Effect) {
@@ -2765,6 +2858,10 @@ fn write_effect(w: &mut crate::save::codec::BinWriter, e: Effect) {
             w.u8(8);
             w.usize(t);
         }
+        Effect::Revive(t) => {
+            w.u8(9);
+            w.usize(t);
+        }
     }
 }
 
@@ -2779,6 +2876,7 @@ fn read_effect(r: &mut crate::save::codec::BinReader<'_>) -> anyhow::Result<Effe
         6 => Effect::Sword(r.usize()?, r.usize()?),
         7 => Effect::Search(r.usize()?),
         8 => Effect::Pickpocket(r.usize()?),
+        9 => Effect::Revive(r.usize()?),
         t => anyhow::bail!("unknown Effect tag {t}"),
     })
 }

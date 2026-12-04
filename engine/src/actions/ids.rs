@@ -44,6 +44,9 @@ pub const PICKPOCKET: u16 = 124;
 pub const SEARCH_BODY: u16 = 122;
 /// Crouched variant of [`SEARCH_BODY`] (Robin / Marian).
 pub const SEARCH_BODY_CROUCHED: u16 = 282;
+/// Wake a knocked-out comrade (order 189: `FUN_00475bd0` case 189 zeroes the target's KO meter at
+/// the key frame) [bin]. Soldiers, Little John, Marian, MerryManB and a few others have it [data].
+pub const WAKE_COMRADE: u16 = 189;
 /// Kneel down (soldiers; a guard bending over a body) **[vis]**.
 pub const KNEEL_DOWN: u16 = 158;
 /// Kneeling loop **[data+vis]**.

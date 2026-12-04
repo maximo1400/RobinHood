@@ -17,7 +17,11 @@ Order/action system of Game.exe, and what `engine/src/actions/` implements. Tags
 | player character | 0x677df4 | 0x496510 | byte 0x49af1a (ids 0xe..0x147) → dword 0x49ae18 (68 cases) | `FUN_00475bd0` |
 | soldier | ≈0x677fec | 0x4a3040 | — | `FUN_0048d510` |
 
+- The byte-table addresses above are id-indexed bases (`table + id`). The code indexes from the lowest id:
+  human `[id − 0x28 + 0x47881c]`, PC `[id − 0xe + 0x49af28]` [bin, round 12].
 - Accept-order (slot 0x80): human `FUN_00472070`, PC 0x494920, soldier 0x4a2590.
+  - Their element-type switches: human `[type − 0x13 + 0x4746a0]` → dword 0x4745dc; PC `[type − 0xa + 0x495eac]` →
+    dword 0x495e10 [bin].
 - Many PC and soldier functions are missing from Ghidra's function list. I decompiled them by address.
 - Key frame [bin] (`FUN_005b7720`), from the group `unk`:
   - Normally the effect fires at (frame `unk`, tick 0).
@@ -123,6 +127,49 @@ Order/action system of Game.exe, and what `engine/src/actions/` implements. Tags
     effectively has to be revived [inf: from the numbers].
   - `+0x254` stores a carrier pointer: the setter writes the passed pointer and clears it on release, while the
     character follows the referenced sprite [bin]. It is not a boolean flag.
+- **Waking / reviving a knocked-out character** (round 12) [bin unless tagged]:
+  - In the PC vtable `0x677824` frame, these vfuncs are used:
+    - `+0x44` = `0x485e90`, set posture (`sprite+0x8c`);
+    - `+0x48` = `0x470160`, is dead (`+0xcc() < 1`);
+    - `+0xcc` = `0x48e610`, health getter (`+0x4c8`);
+    - `+0xd4` = `0x482150`, health setter.
+    - The "KO scale" above is therefore the character's health [bin].
+  - **Order / anim 189 (0xbd), "wake a comrade"**: human dispatcher `FUN_00475bd0` case 189 (0x4779d2).
+    - It plays 189 facing the target `order+0x30`.
+    - At the key frame, unless the target is dead, it calls target `+0x44(3)` (posture lying), then target
+      `+0xdc(0, 0, 0)` (**KO meter set to 0**), then `FUN_00464630(target)`, which queues order 0xa1 at `+0x138`.
+    - For a PC target it also posts order 0x17 with priority 0xff.
+    - The KO meter is not reduced through `+0xd8`; it is set to 0 outright.
+    - Setting posture 3 first replaces a tied posture (0x12), so the `FUN_00471c00` hold-at-30 rule no longer
+      applies: a tied body is freed and wakes **[inf: from the call order]**. A carried body stays held by `+0x254`.
+    - The woken character gets up through the meter < 30 rule (the usual get-up).
+  - The order is built from **element 0x4b**: human accept `FUN_00472070` case 0x4b (0x47405f).
+    - The waker (the element's receiver) gets order 0x32, turns to the element source (`+0x64`, the body), then
+      queues order 189 with `+0x30` = the body.
+  - **Who posts element 0x4b:**
+    - **PC context action** `FUN_00483500`, a method of the clicked character. It applies when the clicked
+      character is a PC (or `type & 0x1f == 0x14` on the same side, `+0x130`), its KO flag `+0x1ce` is set, and the
+      acting PC has **skill 24** (`FUN_0049d560(0x18)`, which scans the skills at `+0x5c..+0x68`).
+    - It then calls `FUN_0049ffe0(element, …, 0x28)`: approach to **40** px **[bin: value; inf: meaning]**.
+    - The cursor comes from table offset 0x17a, a separate cursor from the take-body one (0x172) **[cursor art not
+      identified]**.
+    - Skill-24 holders: Little John, Marian, MerryManB [data]. Robin, Tuck, Stuteley, Will and MerryManA/C
+      cannot revive.
+    - Otherwise the same function offers take-body (element 0x65, 39 px) to PCs with skill 25 or 26.
+    - **Soldier AI** `FUN_00424d50` posts element 0x4b to itself with the body as source (0x426dcd, 0x427704). So
+      guards wake comrades with **anim 189**, not with kneel 158–160 [bin; the substate of each call site is not
+      checked].
+  - Anim 189 exists for 59 character files: every soldier type, LittleJohn, LadyMarian, MerryManB, MerryManBow and
+    MerryManStaff [data]. Lengths (ticks / key): soldier 17 / 3, Little John 45 / 9, Marian 85 / 14 [data].
+  - **Healing (order / anim 217, 0xd9)**: PC dispatcher 0x496510 case 217 (0x497da2), with **no item check found**.
+    - It plays 217 on another target, or **238** when the target is the PC itself.
+    - At the key frame, for a PC target it calls `FUN_00484360(75)` (**health + 75, capped at 100**), then `+0xdc(0)`
+      (KO meter 0), then posts order 0x16.
+    - The order is built from element 0x57 in PC accept case 87 (0x495592). That element is posted by UI code
+      `FUN_004df550` (target-pick mode 10, approach 45 px).
+    - Anim 217 exists only for LadyMarian and MerryManB; anim 238 exists for Tuck, Marian, MerryManB and MerryManC
+      [data].
+    - Which slot item triggers mode 10 is not decoded. The engine does not implement healing yet.
 - Posture `+0x144` (`FUN_0046bcf0`): 1 standing, 10 crouched, 4–6 bow stance, 7–11 and 15 crouched variants.
 - Hit reactions, by posture:
 
@@ -307,6 +354,8 @@ Keyset1 (Level.res TEXT [151..178]):
   arrow in flight, hit, Little John's punch, KO, lift, carry, drop, tie.
 
 ## 5. Open questions
+- What order 0x16 / 0x17 (posted to a healed / woken PC) and order 0xa1 at `+0x138` (`FUN_00464630`) play;
+  which slot item opens heal mode 10 (`FUN_004df550`); the substate of each soldier-AI 0x4b call site.
 - KO and health thresholds (vtable+0xd8, +0x164).
 - Exact arrow speed and damage, and the hit-chance table `FUN_004500c0`.
 - Strike choice of players and soldiers; vfunc `+0x124` (PC fighting skill?); parry animations; sweep arcs (`FUN_0047f520`).
@@ -388,7 +437,18 @@ Keyset1 (Level.res TEXT [151..178]):
 - NPC actions for the AI (a hit interrupts them; effects never fire on the start tick):
   - `npc_strike` (67..75);
   - `npc_shoot` (85 → 93 with the arrow → 86);
-  - `npc_kneel` (158 → 159 → 160, optionally waking a KO body);
+  - `npc_kneel(i, body, wake)`: 158 → 159 → 160. With `wake`, sprites that have anim 189 play 189 instead, firing
+    the wake at its key frame [bin]; others keep kneeling with the wake at 159 **[inf]**.
+  - The wake (`NpcEffect::Wake`, hero `Effect::Revive`, shared `wake_character`) sets the target's KO meter to 0
+    and unties it (not when carried; never for the dead), then emits `Awakened { target, by }`. The KO timer then
+    plays the get-up (49) and emits `WokeUp`.
+- Hero revive (round 12): `Order::Revive`.
+  - `order_context` on a hero target (a knocked-out teammate) picks it.
+  - It needs skill 24 and anim 189. The hero stands up if crouched, walks to `REVIVE_REACH` 40, and plays 189
+    facing the body.
+  - In the viewer, a right click on a downed teammate orders the first other selected hero (`main.rs`).
+  - `context_cursor` shows `Interact` over a downed teammate the lead can revive, and `Cancel` if it cannot
+    **[inf: the original revive cursor, table offset 0x17a, is not mapped]**.
   - `npc_busy`.
 - `Scene::actions.stimuli`: noises and hits of the last tick, for the AI. New events `Strike`, `Awakened`.
 - Still inferred: strike slack 15 px, sword-clash noise radius 200, PC health 100, PC skill 0.
