@@ -735,8 +735,10 @@ fn guard_a00_hurts_robin_in_h01() {
     assert!(hero.health < before || hero.ko_meter > 0 || s.is_down(h));
 }
 
-/// Against a crouched Robin the guard plays a low strike (59 / 60). It connects (code 0 of
-/// `FUN_0047e7d0`) but a crouched victim takes nothing; the same slot at a standing target posts nothing.
+/// Against a crouched Robin the guard is offered his normal strikes plus the low strikes 59 / 60
+/// (`FUN_00485240(0)` ignores the crouch; each stance turn posts 0x37 / 0x38). A low strike connects
+/// (code 0 of `FUN_0047e7d0`) but a crouched victim takes nothing; the same slot at a standing target posts
+/// nothing.
 #[test]
 fn guard_low_strike_reaches_crouched_robin() {
     let Some((mut s, h, g)) = h01_guard_a00() else { return };
@@ -746,8 +748,11 @@ fn guard_low_strike_reaches_crouched_robin() {
     let mut seen = vec![vec![], vec![]];
     run(&mut s, &mut t, 60, &[h, g], &mut seen);
     assert!(s.crouched(h), "Robin did not crouch: {:?}", seen[0]);
-    let low = s.strikes_against(g, h);
-    assert!(!low.is_empty() && low.iter().all(|k| sword::LOW_STRIKES.contains(k)), "{low:?}");
+    let all = s.strikes_against(g, h);
+    let normal = s.usable_strikes(g);
+    assert!(normal.iter().all(|k| all.contains(k)), "{all:?} vs {normal:?}");
+    let low: Vec<usize> = all.iter().copied().filter(|k| sword::LOW_STRIKES.contains(k)).collect();
+    assert!(!low.is_empty(), "{all:?}");
     s.drain_action_events();
     let before = s.actions.heroes[&h].health;
     assert!(s.npc_strike(g, h, low[0]));
@@ -774,6 +779,7 @@ fn guard_low_strike_reaches_crouched_robin() {
     assert!(sword::LOW_STRIKES.contains(&slot));
     assert_eq!((health, ko), (0, 0));
     assert_eq!(s.actions.heroes[&h].health, before);
+    assert!(s.crouched(h), "a low strike must not floor Robin");
     // Resolution rules: a low strike on a crouched victim connects without effect, a normal strike
     // misses, and a low strike on a standing victim deals 1.
     let p = s.sword_of(g).unwrap().clone();
@@ -791,4 +797,144 @@ fn guard_low_strike_reaches_crouched_robin() {
     assert!(o.missed && !o.low_blocked);
     let o = sword::resolve(&p, None, StrikeCtx { victim_crouched: false, ..ctx }, || 50);
     assert_eq!((o.health, o.ko), (1, 0));
+}
+
+/// Knock-down strikes (`sword::knocks_down`: types 2 / 4 / 6, slot 9) on the shipped profiles: every melee
+/// soldier record has them in slots 7 and 8, the ranged records have none with any effect.
+#[test]
+fn soldier_profiles_have_knock_down_sweeps() {
+    let Some(gd) = test_game_data() else { return };
+    let d = gd.read(&["DATA", "Configuration", "profile.cpf"]).unwrap();
+    let all = SwordProfile::parse_all(&d).unwrap();
+    // Records (number − 1) of the halberd, sword, officer, knight, rider and boss soldiers.
+    for r in [11, 13, 14, 15, 16, 17] {
+        let p = &all[r];
+        assert!(
+            sword::knocks_down(p, 7) && sword::knocks_down(p, 8),
+            "record {r}: {:?}",
+            p.strikes.map(|s| s.kind)
+        );
+        assert!(!sword::knocks_down(p, 2));
+    }
+    assert!(sword::knocks_down(&all[16], 0), "officer thrust (type 2)");
+    assert!(sword::knocks_down(&all[0], 9) && !sword::knocks_down(&all[0], 0));
+}
+
+/// A crouched Robin is not invulnerable: a guard's sweep (slot 7 / 8, type 4) connects without damage
+/// but knocks him flat (`FUN_00483d90`: anim 46, posture 3). He is no longer crouched, gets up (103
+/// [inf]), and the next blow hurts him.
+#[test]
+fn guard_sweep_floors_crouched_robin() {
+    let Some((mut s, h, g)) = h01_guard_a00() else { return };
+    place_near(&mut s, h, g, 40.0);
+    let mut t = 1;
+    s.order_crouch(h, true).unwrap();
+    let mut seen = vec![vec![], vec![]];
+    run(&mut s, &mut t, 60, &[h, g], &mut seen);
+    assert!(s.crouched(h));
+    let p = s.sword_of(g).unwrap().clone();
+    let sweep = s
+        .strikes_against(g, h)
+        .into_iter()
+        .find(|&k| sword::knocks_down(&p, k))
+        .expect("Guard A00 has no knock-down strike");
+    s.drain_action_events();
+    let before = s.actions.heroes[&h].health;
+    let mut floored = false;
+    for _ in 0..12 {
+        if !s.npc_busy(g) {
+            assert!(s.npc_strike(g, h, sweep));
+        }
+        for _ in 0..120 {
+            run(&mut s, &mut t, 1, &[h, g], &mut seen);
+            floored |= s.hero_floored(h);
+            if !s.npc_busy(g) {
+                break;
+            }
+        }
+        if floored {
+            break;
+        }
+        place_near(&mut s, h, g, 40.0);
+    }
+    let events = s.drain_action_events();
+    assert!(floored, "Robin was never floored; anims {:?} events {events:?}", seen[0]);
+    assert!(!s.crouched(h));
+    assert!(
+        seen[0].contains(&ids::KNOCKED_FLAT) || seen[0].contains(&ids::FALL_KO),
+        "Robin anims {:?}",
+        seen[0]
+    );
+    let blow = events.iter().find_map(|e| match *e {
+        ActionEvent::Strike { by, target, slot, health, ko, .. } if by == g && target == h && slot == sweep => {
+            Some((health, ko))
+        }
+        _ => None,
+    });
+    assert_eq!(blow, Some((0, 0)), "the sweep itself deals nothing");
+    assert_eq!(s.actions.heroes[&h].health, before);
+    assert!(events.iter().any(|e| matches!(e, ActionEvent::Crouched { hero, crouched: false, .. } if *hero == h)));
+    // He gets up and stands.
+    for _ in 0..200 {
+        run(&mut s, &mut t, 1, &[h, g], &mut seen);
+        if !s.hero_floored(h) {
+            break;
+        }
+    }
+    assert!(!s.hero_floored(h) && !s.crouched(h) && !s.hero_down(h), "anims {:?}", seen[0]);
+    // Standing again, he is hit normally.
+    let strikes = s.usable_strikes(g);
+    let mut hurt = false;
+    for k in 0..40 {
+        place_near(&mut s, h, g, 40.0);
+        if !s.npc_busy(g) {
+            s.npc_strike(g, h, strikes[k % strikes.len()]);
+        }
+        run(&mut s, &mut t, 30, &[h, g], &mut seen);
+        let hero = &s.actions.heroes[&h];
+        if hero.health < before || hero.ko_meter > 0 {
+            hurt = true;
+            break;
+        }
+    }
+    assert!(hurt, "Robin was not hurt after getting up");
+}
+
+/// With the AI on, a guard fighting a crouched Robin eventually floors and hurts him: crouching is no
+/// melee immunity.
+#[test]
+fn ai_guard_beats_crouched_robin() {
+    let Some((mut s, h, g)) = h01_guard_a00() else { return };
+    s.ai.enabled = true;
+    place_near(&mut s, h, g, 40.0);
+    let mut t = 1;
+    s.order_crouch(h, true).unwrap();
+    let mut seen = vec![vec![], vec![]];
+    run(&mut s, &mut t, 20, &[h, g], &mut seen);
+    assert!(s.crouched(h));
+    // The guard already fights him (a crouched hero next to an unaware guard is not seen).
+    let ai = s.ai.npcs.iter().position(|n| n.sprite == g).expect("guard AI");
+    let hp = s.feet_of(h);
+    {
+        let n = &mut s.ai.npcs[ai];
+        (n.target, n.main, n.sub, n.last_seen, n.tracking) =
+            (Some(h), crate::ai::main_state::ATTACKING, sub::RUNNING_TO_ENEMY, hp, true);
+    }
+    let before = s.actions.heroes[&h].health;
+    let (mut floored, mut hurt) = (false, false);
+    for _ in 0..3000 {
+        // The player keeps him crouched whenever he can.
+        if !s.hero_floored(h) && !s.crouched(h) && !s.actions.heroes[&h].busy() && !s.hero_down(h) {
+            let _ = s.order_crouch(h, true);
+        }
+        run(&mut s, &mut t, 1, &[h, g], &mut seen);
+        floored |= s.hero_floored(h);
+        let hero = &s.actions.heroes[&h];
+        if hero.health < before || hero.ko_meter > 0 || s.hero_down(h) {
+            hurt = true;
+            break;
+        }
+    }
+    assert!(floored, "never floored; guard anims {:?}", seen[1]);
+    assert!(hurt, "crouched Robin never hurt; guard anims {:?}", seen[1]);
 }

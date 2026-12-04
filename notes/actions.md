@@ -420,35 +420,103 @@ Keyset1 (Level.res TEXT [151..178]):
 - Actions 67..75 → strike slots 0, 1, 4, 3, 8, 7, 6, 5, 2 (`FUN_004820e0`, case 0xd of `FUN_00475bd0`).
   - Dispatch by strike type: 0 `FUN_00481ef0`, 1 `FUN_004801d0`, 2 `FUN_004808f0`, 3..6 `FUN_00480e90`.
   - A sweep (`FUN_0047f520`) collects every enemy within the reach window and arc, then posts element 0x27 to each.
-- Actions 59..66 are the **"special strikes"** [bin].
+- Actions 59..66 are the **low strikes and ducks** [bin] (round 13 correction).
   - They are dispatched through the byte table at 0x47881c (index = order id − 0x28): 59, 60, 63, 64 → case 0xb;
     61, 62, 65, 66 → case 0xc; 67..75 → case 0xd.
-  - Case 0xb: at the key frame, if the target's posture `+0x144` is 7..11, it posts element 0x27 with strike 0xc
-    (60, 64) or 0xd (59, 63).
-  - Case 0xc: no blow; the mover only faces the opponent.
-  - Both end with `FUN_0046bcf0(1, 7)`, so the mover ends low (posture 7) and pays the `+0x1cc` cost.
-  - Who orders them: AI event 0x19 (an opponent's sword strike), in substates 0xa0/0xa1/0xac/0xad of
-    `FUN_0042c9c0`, calls `FUN_00442190`. That calls the chooser `FUN_00485240(1)`:
-    - it reads the opponent's current order and maps it to a slot (`FUN_004820e0`);
-    - it gates each reply by the mover's skill (vfunc +0x124) against the min table 0x6779b0
-      (0, 40, 95, 20, 20, 70, 70, 80, 80) and the max table 0x6779bc (80, 50, 0, 20, 20, 0, 0, 80, 80), compared
-      with vfunc +0x158 **[unknown: what +0x158 is]**;
-    - it scores each reply (`FUN_00485590`, with +50 to a recently used reply at `+0x240`);
-    - it returns the reply 59..67 for opponent slot 0..8, or 0x34 (52).
-  - `FUN_00442190` then sets substate 0xa1 = `SUBSTATE-ATTACKING-SWORDFIGHT-SPECIAL-STRIKE` and posts the order. The
-    name comes from jump table 0x41f148 in `FUN_0041c130`, index = substate − 1 [bin]. For 52 it sets 0xa2
-    **[inf: SWORDFIGHT-PARADE, by string order]**.
+  - Case 0xb (low strike): at the key frame, if the target's posture `+0x144` is 7..11, it posts element 0x27 with
+    strike 0xc (60, 64) or 0xd (59, 63).
+  - Case 0xc (duck): no blow; the mover only faces the opponent.
+  - Both end with `FUN_0046bcf0(1)`: **posture 1, standing**. `FUN_0046bcf0(posture)` takes one argument (vfunc
+    `+0x44(posture)` then `+0x144 = posture`); the "7" Ghidra shows as a second argument is a stale stack value.
+    Round 6 read it as "the mover ends low (posture 7)", which was wrong [bin].
+  - They are requested by **elements** in `FUN_00472070` (the higher id when the mover's z is ≥ the target's
+    z + 20) [bin]:
+
+| element | order | kind |
+|---|---|---|
+| 0x37 | 60 / 64 | low strike 0xc |
+| 0x38 | 59 / 63 | low strike 0xd |
+| 0x39 | 62 / 66 | duck |
+| 0x3a | 61 / 65 | duck |
+
+  - **Elements 0x3b..0x43 are the normal strikes**: element `0x3b + slot` queues the strike order of that slot
+    (0x3b → 67, 0x3c → 68, 0x3d → 75, 0x3e → 70, 0x3f → 69, 0x40 → 74, 0x41 → 73, 0x42 → 72, 0x43 → 71), with
+    `+0x30` = the element's source (the opponent) [bin].
+  - **Strike chooser `FUN_00485240(reply)`** returns one of these element types 0x3b..0x43, i.e. a **normal
+    strike slot 0..8**, not an order 59..67 as round 6 wrote [bin]:
+    - with `reply` = 0, it gives up when `rand()%100 ≥ max(skill +0x124, 50)`;
+    - it reads the opponent's current order (`FUN_004820e0` → slot) and the remaining ticks of its animation
+      (`FUN_005b8420`); a slot qualifies only if its strike animation (`FUN_005b84b0`) + 2 ticks is shorter, i.e. a
+      counter that lands first (any slot qualifies when the opponent is not striking);
+    - it gates each slot by skill (vfunc +0x124) against the min table 0x6779b0 (0, 40, 95, 20, 20, 70, 70, 80, 80)
+      and the max table 0x6779bc (80, 50, 0, 20, 20, 0, 0, 80, 80), compared with vfunc +0x158 **[unknown: what
+      +0x158 is]**;
+    - it scores each slot with `FUN_00485590`: the sum over the enemies the strike would reach (`FUN_00482fd0`, by
+      strike type) of the expected damage + KO (`FUN_00482240`, parry-weighted), +30 per enemy; −1 (skip) if it
+      would reach a friend; +500 for slots 7 / 8 when +0x158 ≠ 0. The per-slot counters at `+0x240` (−10 per call, floored at
+      0, +50 when chosen) enter the other scores through a float expression **[inf: presumably to vary the
+      choice]**;
+    - with `reply` = 1 and no slot, it returns 0x34 (element 52) when the opponent's blow is still long enough.
+    - It never looks at the opponent's posture.
+  - Callers [bin]:
+    - AI event 0x19 (an opponent's sword strike), in substates 0xa0/0xa1/0xac/0xad of `FUN_0042c9c0`, calls
+      `FUN_00442190` → `FUN_00485240(1)`, sets substate 0xa1 = `SUBSTATE-ATTACKING-SWORDFIGHT-SPECIAL-STRIKE` and
+      posts the element (0xa2 for 52 **[inf: SWORDFIGHT-PARADE, by string order]**). The name comes from jump table
+      0x41f148 in `FUN_0041c130`, index = substate − 1 [bin].
+    - The soldier's swordfight decision `FUN_0043db20` (called from `FUN_00424d50`) ends: if the opponent's
+      posture `+0x144` is 7..11 and its current order is not a hit reaction (102, 104..110), `FUN_00485240(0)`,
+      substate 0xa1, element posted at priority 2.
+    - The sword-stance tick `FUN_0047dc00` (case 10 of `FUN_00475bd0` = order 54), see below.
   - `FUN_0044d400` remembers the last three special moves met: 1 always, the 2nd and 3rd only with skill ≥ 50 / 80.
   - After the blow `+0x1cc -= vfunc300()/10`: round 5's "−max/10" is a stamina-like counter, not health **[inf]**.
 - Element 0x27 (`FUN_00586270`): `+0x64` attacker, `+0x70` attacker's sword, `+0x74` strike slot.
+
+### Attack turn in the sword stance, `FUN_0047dc00` [bin] (round 13)
+- Runs every tick of order 54 (case 10 of `FUN_00475bd0`) unless vfunc +0x150 or `FUN_0047d560` (a pending duck
+  `+0x28c` = 0xc / 0xd / 0xe → element 0x39 / 0x3a / 0x35) acts first.
+- No opponent → element 0x33. Opponent on another layer more than 40 z away, or beyond twice the reach `+4`, or not
+  in line of sight → both drop the fight (`FUN_0047d270`, `FUN_0047cd40`).
+- `+0x1cc` (stamina-like) ≥ 100 → element 0x44.
+- Turn taking: if the opponent is not fighting this fighter back, 90 % of ticks do nothing. Otherwise, without the
+  turn flag `+0x288` the fighter only moves (`FUN_0047e1e0`, spacing); with it, unless `+0x289`, a roll
+  `rand()%100 ≤ +0x28a` or the opponent being out of reach (`FUN_0047f420`) hands the turn over (`+0x288` cleared
+  here, set with `+0x289` on the opponent).
+- Out of reach (`+4`) → `FUN_0047e1e0` (step in).
+- A soldier (`type & 0xf == 0xc`) not in the list at `DAT_006c0a88+0x49fc` posts the `FUN_00485240(0)` strike.
+- Then, unless `FUN_0047ec10` chooses a step (element 0x14), it posts **0x38 or 0x37 (50/50): a low strike 59 or
+  60** at the opponent and remembers the duck (`FUN_0047d520`: 0xd → 0x3a, 0xc → 0x39) for the next tick.
+- The target's posture does not change any of these choices.
+
+### Crouched victims [bin] (round 13)
+- The crouch order 13 (`FUN_00464b20` case 0xd) sets posture 10 (`+0x144`, and sprite `+0x8c` through vfunc
+  `+0x44` = `FUN_00485e90` → `FUN_00462940` → `FUN_00462970`, which also keeps the previous posture at sprite
+  `+0x90`). The PC dispatcher 0x496510 handles only orders ≥ 14, so crouching has **no combat check** in the order
+  code. The input layer was not traced **[unknown: whether the C key is refused during a fight]**.
+- `FUN_0047e7d0` on posture 10: strikes 0xc / 0xd → code 0, others → code 4; nothing is dealt. The blow reaction
+  vfunc `+0xb8` (PC `0x474d60`) returns at once for code 4 at posture 10 / 11.
+- **But case 0x27 of `FUN_00472070` calls vfunc `+0xb4` before it looks at the code**, for strike types 2, 4, 6 or
+  slot 9. For a PC, `+0xb4` (vtable `0x677824+0xb4`) = `FUN_00483d90`, the knock-down:
+  - sprite posture 10 (also 0x14, 0x16) → pseudo-order **318** (case 0x48) → `FUN_00484050(…, 46)`: anim **46**,
+    pushed back along the blow; it ends in posture 3 (lying), or 13 if dead.
+  - No get-up is queued for this case (318's partner is 0x11b = none; the KO-bit get-up needs code & 2).
+  - For comparison: standing (posture 0..3, 0xc..0x11) → 315 = anim 44 (+ get-up 49 when KO points landed and
+    the KO flag is clear); bow stance → 316 = 114 (+117); posture 7..11 on a standing-like sprite → 317 = 107
+    (+110, then 103 when the KO meter > 40). **[not implemented for standing heroes]**
+  - The soldier's `+0xb4` is `FUN_00474890`, a different (element-filtering) function **[not decoded]**.
+- Once lying (posture 3) the hero is hit normally (code ≠ 4), and `FUN_00474d60` plays no blow reaction for a
+  lying sprite.
+- Every melee soldier profile has type 4 sweeps in slots 7 / 8 (anims 72 / 71; type 6 for the bosses, record 17),
+  and the officers a type 2 thrust in slot 0 [data]. Since the chooser ignores the crouch, **a guard fighting a
+  crouched hero eventually sweeps him flat and then hurts him**. That is what prevents melee immunity [bin + data].
 
 ### Resolution by the victim, `FUN_0047e7d0` (case 0x27 of `FUN_00472070`) [bin]
 1. Victim posture 0xb → code 4 (nothing). Posture 10 (crouched): strikes 0xc / 0xd connect but return **code 0
    before any roll: no damage, no KO** (0x47e959 → 0x47e987). Every other strike → 4. In case 0x27 of
    `FUN_00472070`, code 0 only plays the clash sound `FUN_005a8220` (posture 10), and `FUN_005c1d50` gives type 0
    for slots ≥ 10, so there is no vfunc +0xb4 effect either [bin].
-   **A crouched hero cannot be hurt by a sword in the original.** Low strikes deal their 1 damage only to a target
-   in posture 7–9 (a fighter who has just ducked) [bin].
+   The blow itself never hurts a crouched hero, but a type 2/4/6 strike knocks him flat first (vfunc `+0xb4`, see
+   "Crouched victims"). Low strikes deal their 1 damage only to a target in posture 7–9 (9 = falling during a
+   knock-down, `FUN_00484050`) [bin].
 2. Victim without a sword → code 3 **[inf: the generic path then applies the element's numbers; the engine applies
    damage and KO directly]**.
 3. Parry `FUN_005c1b70(victim, attacker, side)`:
@@ -459,8 +527,9 @@ Keyset1 (Level.res TEXT [151..178]):
 4. Damage `FUN_005c1dd0`: `strike.damage × (1 + 0.01 × vfunc+0x124())` for a PC attacker; 1 for 0xc/0xd.
    `+0x124` is not decoded (engine: 0).
 5. **KO points only if `+0x12` < a second roll** → vfunc `+0xd8(ko, attacker)`.
-6. Afterwards **[unknown effects]**:
-   - strike types 2/4/6 or slot 9 call vfunc `+0xb4`;
+6. Afterwards, in case 0x27 of `FUN_00472070`:
+   - strike types 2/4/6 or slot 9 call vfunc `+0xb4` (PC: `FUN_00483d90`, knock-down) whatever the code; other
+     strikes with a non-zero code call `+0xb8` (PC: `FUN_00474d60`, blow reaction) [bin];
    - with `rand()%100 < attacker+0x124 × 0.2` a PC attacker posts element 0x46.
 
 ### Engine (`actions/sword.rs`, `actions/mod.rs`)
@@ -469,10 +538,15 @@ Keyset1 (Level.res TEXT [151..178]):
 - Low strikes: `LOW_STRIKE_ANIMS` maps 59/63 → 0xd and 60/64 → 0xc, and `anim_of_strike(0xd / 0xc)` = 59 / 60.
   - `Scene::strike` posts a low strike only at a crouched target (case-0xb posture gate) [bin].
   - `sword::resolve` returns `low_blocked` (code 0, nothing dealt) for such a target [bin].
-  - `Scene::strikes_against(i, target)` offers the low strikes against a crouched target and the normal ones
-    otherwise. The AI's melee pick uses it, so guards swing 59/60 at a crouched hero. The blows connect but, as in
-    the game, deal nothing **[inf: the game plays them only as a reply to an opponent's strike; the attack choice
-    in SWORDFIGHT 0xa0 is still not decoded, nor what (if anything) makes a crouched hero stand to fight]**.
+  - `Scene::strikes_against(i, target)` offers the usable strikes, plus the low strikes against a crouched target
+    (the chooser ignores the crouch; each stance turn adds a low strike) [bin]. The AI's melee pick uses it
+    **[inf: uniform random pick, no turn taking]**.
+  - `sword::knocks_down(profile, slot)` (types 2/4/6, slot 9) [bin]. In `Scene::strike`, such a strike on a
+    crouched hero calls `Scene::knock_flat`: the hero leaves the crouch (`Crouched { crouched: false }` event), plays
+    46 (44 if missing), then gets up with 103 (49 if missing) **[inf: the game queues no get-up; the hero lies until
+    the next order]**. `Scene::hero_floored` is true meanwhile; blows on a floored hero play no hit animation
+    (`FUN_00474d60` on a lying sprite) [bin].
+  - Crouching stays allowed during a fight (no check found in the order code) [bin; input layer unknown].
 - Heroes:
   - `Order::Sword` walks to 0.8 × the strike's reach and plays the strike.
   - The slot cycles through the usable strikes **[inf: the original choice is not decoded]**.

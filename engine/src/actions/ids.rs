@@ -16,6 +16,11 @@ pub const HIT_DEAD: u16 = 41;
 pub const FALL_KO: u16 = 44;
 /// Get up after a knock-out (`FUN_00483d90` queues 0x31).
 pub const GET_UP: u16 = 49;
+/// Knocked flat from lying / crouched (pseudo-order 318 = case 0x48 of `FUN_00475bd0`,
+/// `FUN_00484050(order, 0x2e)`; ends in posture 3).
+pub const KNOCKED_FLAT: u16 = 46;
+/// Get up after [`KNOCKED_FLAT`] (`FUN_00483d90` pairs 0x67 with the crouched knock-down).
+pub const GET_UP_FLAT: u16 = 103;
 /// Draw the bow (case 0x11 of `FUN_00475bd0`; ends in bow stance, posture 4).
 pub const BOW_DRAW: u16 = 85;
 /// Put the bow away (case 0x12; posture 0).

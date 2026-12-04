@@ -896,23 +896,26 @@ impl Scene {
             .collect()
     }
 
-    /// Strike slots NPC / hero `i` can deliver at `target`. Against a crouched target only the low
-    /// strikes 0xc / 0xd connect (`FUN_0047e7d0`), so these are offered when `i` has their actions
-    /// (59 / 60). **[inf: the game plays them only as the `FUN_00485240` "special strike" reply to an
-    /// opponent's blow (AI event 0x19 → `FUN_00442190`); the attack choice in SWORDFIGHT 0xa0 is not
-    /// decoded]**.
+    /// Strike slots NPC / hero `i` can deliver at `target`.
+    ///
+    /// The game's attack choice does not look at the target's crouch: `FUN_00485240(0)` (the stance turn
+    /// `FUN_0047dc00`, and `FUN_0043db20` when the opponent's posture `+0x144` is 7..11) scores every
+    /// usable slot by expected damage (`FUN_00485590`) [bin]. Each stance turn also posts a low strike
+    /// (element 0x37 / 0x38 → 60 / 59) [bin]. So against a crouched target the usable strikes and the
+    /// low strikes (when `i` has 59 / 60) are offered. Only the low strikes connect on a crouched victim
+    /// (without effect), and the [`sword::knocks_down`] sweeps floor it (`FUN_00483d90`) [bin].
     pub fn strikes_against(&self, i: usize, target: usize) -> Vec<usize> {
-        if !self.crouched_any(target) {
-            return self.usable_strikes(i);
+        let mut v = self.usable_strikes(i);
+        if !self.crouched_any(target) || self.sword_of(i).is_none() {
+            return v;
         }
         let t = AnimTable::new(self.sprites[i].object());
-        if self.sword_of(i).is_none() {
-            return Vec::new();
-        }
-        sword::LOW_STRIKES
-            .into_iter()
-            .filter(|&k| sword::anim_of_strike(k).is_some_and(|a| t.has(a)))
-            .collect()
+        v.extend(
+            sword::LOW_STRIKES
+                .into_iter()
+                .filter(|&k| sword::anim_of_strike(k).is_some_and(|a| t.has(a))),
+        );
+        v
     }
 
     fn hero_strikes(&self, h: usize) -> Vec<usize> {
@@ -1332,6 +1335,9 @@ impl Scene {
             return Some(NpcState::Dead);
         }
         let carrying = hero.carrying.is_some();
+        // Already lying after a knock-down: the blow reaction (`FUN_00474d60`, sprite posture 3) plays
+        // nothing [bin].
+        let floored = self.hero_floored(h);
         if hero.busy() {
             self.cancel(h);
         }
@@ -1376,7 +1382,7 @@ impl Scene {
                 until,
             });
             play = (!was_down).then_some(ids::FALL_KO);
-        } else if !was_down && (hit.health > 0 || hit.ko > 0) {
+        } else if !was_down && !floored && (hit.health > 0 || hit.ko > 0) {
             play = Some(ids::HIT);
         }
         let state = self.actions.heroes[&h].state;
@@ -1441,6 +1447,11 @@ impl Scene {
             victim_crouched: self.crouched_any(t),
             pc_skill: self.actions.heroes.contains_key(&a).then_some(0),
         };
+        // Vfunc `+0xb4` runs before the resolution code is checked: a crouched hero hit by a type 2 / 4 /
+        // 6 strike is knocked flat (`FUN_00483d90`, anim 46) though the blow itself deals nothing [bin].
+        let flat = ctx.victim_crouched
+            && self.actions.heroes.contains_key(&t)
+            && sword::knocks_down(&ap, slot);
         let vp = self.sword_of(t).cloned();
         let o = sword::resolve(&ap, vp.as_ref(), ctx, || self.actions.roll99());
         self.actions.push(ActionEvent::Strike {
@@ -1453,7 +1464,9 @@ impl Scene {
             parried: o.parried,
         });
         self.actions.noise(pt, NoiseKind::Sword, a);
-        if o.health > 0 || o.ko > 0 {
+        if flat {
+            self.knock_flat(t, a);
+        } else if o.health > 0 || o.ko > 0 {
             self.on_hit(
                 t,
                 Some(a),
@@ -1465,6 +1478,49 @@ impl Scene {
         } else {
             self.actions.stimuli.hits.push((t, Some(a)));
         }
+    }
+
+    /// A crouched hero `h` floored by a knock-down strike of `by` (`FUN_00483d90`, sprite posture 10 →
+    /// pseudo-order 318 = anim 46, ending lying in posture 3) [bin]. He is no longer crouched, so later
+    /// blows resolve normally. The engine then gets him up with 103 **[inf: the game queues no get-up
+    /// here; the hero lies until the player's next order]**.
+    fn knock_flat(&mut self, h: usize, by: usize) {
+        let now = self.actions.now;
+        if self.actions.heroes.get(&h).is_none_or(|x| x.down()) {
+            return;
+        }
+        if self.actions.heroes[&h].busy() {
+            self.cancel(h);
+        }
+        self.order_stop(&[h]);
+        self.actions.stimuli.hits.push((h, Some(by)));
+        if let Some(m) = self.sprites[h].motion.as_deref_mut() {
+            m.crouched = false;
+        }
+        self.actions.push(ActionEvent::Crouched {
+            tick: now,
+            hero: h,
+            crouched: false,
+        });
+        let t = AnimTable::new(self.sprites[h].object());
+        let anim = if t.has(ids::KNOCKED_FLAT) {
+            ids::KNOCKED_FLAT
+        } else {
+            ids::FALL_KO
+        };
+        let dir = sprite_dir(&self.sprites[h]);
+        let len = self.play(h, anim, dir, true);
+        self.actions.heroes.get_mut(&h).unwrap().recover_at = Some(now + len.max(1));
+    }
+
+    /// Hero `h` is lying after [`Self::knock_flat`] (falling or getting up).
+    pub fn hero_floored(&self, h: usize) -> bool {
+        self.actions.heroes.get(&h).is_some_and(|x| x.recover_at.is_some())
+            && matches!(
+                self.sprites[h].anim,
+                ids::KNOCKED_FLAT | ids::GET_UP_FLAT | ids::FALL_KO
+            )
+            && !self.hero_down(h)
     }
 
     // ------------------------------------------------------------------ NPC actions (for the AI)
@@ -2361,7 +2417,21 @@ impl Scene {
         if let Some(at) = hero.recover_at
             && tick >= at
         {
+            let active = hero.state == Some(NpcState::Active);
             self.actions.heroes.get_mut(&h).unwrap().recover_at = None;
+            // Knocked flat (`knock_flat`): get up [inf].
+            if active
+                && matches!(self.sprites[h].anim, ids::KNOCKED_FLAT | ids::FALL_KO)
+            {
+                let t = AnimTable::new(self.sprites[h].object());
+                let up = [ids::GET_UP_FLAT, ids::GET_UP].into_iter().find(|&a| t.has(a));
+                if let Some(up) = up {
+                    let dir = sprite_dir(&self.sprites[h]);
+                    let len = self.play(h, up, dir, true);
+                    self.actions.heroes.get_mut(&h).unwrap().recover_at = Some(tick + len.max(1));
+                    return;
+                }
+            }
             self.hero_idle(h);
             return;
         }

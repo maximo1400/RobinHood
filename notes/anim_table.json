@@ -2801,7 +2801,7 @@
   "46": {
    "name": "knocked_down_other",
    "confidence": "binary",
-   "evidence": "FUN_00474ad0: other posture, knocked out -> 46; pseudo-action 318",
+   "evidence": "FUN_00474ad0: other posture, knocked out -> 46; pseudo-action 318; also a crouched PC (sprite posture 10) hit by a knock-down strike (type 2/4/6 or slot 9: vfunc +0xb4 = FUN_00483d90) -> 318, ending lying (posture 3)",
    "used_by": [
     "Friar Tuck",
     "LadyMarian",
@@ -3909,7 +3909,7 @@
   "59": {
    "name": "sword_low_strike_1",
    "confidence": "binary",
-   "evidence": "Case 0xb of FUN_00475bd0: at the key frame, if the target posture +0x144 is 7..11 (crouched variants) posts element 0x27 with strike 0xc (actions 60, 64) or 0xd (others) = 1 health damage (FUN_005c1dd0); then +0x1cc -= vfunc300()/10 (stamina?). Round 5 called these the sword attacks.",
+   "evidence": "Byte table 0x47881c: 59, 60, 63, 64 -> case 0xb of FUN_00475bd0: at the key frame, if the target posture +0x144 is 7..11 posts element 0x27 with strike 0xc (60, 64) or 0xd (59, 63) = 1 health damage (FUN_005c1dd0); a crouched victim (posture 10) takes nothing (FUN_0047e7d0 code 0). Ends standing (FUN_0046bcf0(1)); then +0x1cc -= vfunc300()/10. Requested by element 0x37 (60, or 64 when the mover is 20+ higher) / 0x38 (59 / 63), FUN_00472070, posted each sword-stance attack turn by FUN_0047dc00.",
    "used_by": [
     "Archer00",
     "Archer01",
@@ -3991,7 +3991,7 @@
   "60": {
    "name": "sword_low_strike_2",
    "confidence": "binary",
-   "evidence": "Case 0xb of FUN_00475bd0: at the key frame, if the target posture +0x144 is 7..11 (crouched variants) posts element 0x27 with strike 0xc (actions 60, 64) or 0xd (others) = 1 health damage (FUN_005c1dd0); then +0x1cc -= vfunc300()/10 (stamina?). Round 5 called these the sword attacks.",
+   "evidence": "Byte table 0x47881c: 59, 60, 63, 64 -> case 0xb of FUN_00475bd0: at the key frame, if the target posture +0x144 is 7..11 posts element 0x27 with strike 0xc (60, 64) or 0xd (59, 63) = 1 health damage (FUN_005c1dd0); a crouched victim (posture 10) takes nothing (FUN_0047e7d0 code 0). Ends standing (FUN_0046bcf0(1)); then +0x1cc -= vfunc300()/10. Requested by element 0x37 (60, or 64 when the mover is 20+ higher) / 0x38 (59 / 63), FUN_00472070, posted each sword-stance attack turn by FUN_0047dc00.",
    "used_by": [
     "Archer00",
     "Archer01",
@@ -4071,9 +4071,9 @@
    }
   },
   "61": {
-   "name": "sword_low_strike_3",
+   "name": "sword_duck_1",
    "confidence": "binary",
-   "evidence": "Case 0xb of FUN_00475bd0: at the key frame, if the target posture +0x144 is 7..11 (crouched variants) posts element 0x27 with strike 0xc (actions 60, 64) or 0xd (others) = 1 health damage (FUN_005c1dd0); then +0x1cc -= vfunc300()/10 (stamina?). Round 5 called these the sword attacks.",
+   "evidence": "Byte table 0x47881c: 61, 62, 65, 66 -> case 0xc of FUN_00475bd0: duck, no blow; ends standing (FUN_0046bcf0(1)). Requested by element 0x3a (61, or 65 when the mover is 20+ higher) / 0x39 (62 / 66), FUN_00472070; FUN_0047d560 posts it on the stance tick after the low strike 0x38 / 0x37.",
    "used_by": [
     "Archer00",
     "Archer01",
@@ -4153,9 +4153,9 @@
    }
   },
   "62": {
-   "name": "sword_low_strike_4",
+   "name": "sword_duck_2",
    "confidence": "binary",
-   "evidence": "Case 0xb of FUN_00475bd0: at the key frame, if the target posture +0x144 is 7..11 (crouched variants) posts element 0x27 with strike 0xc (actions 60, 64) or 0xd (others) = 1 health damage (FUN_005c1dd0); then +0x1cc -= vfunc300()/10 (stamina?). Round 5 called these the sword attacks.",
+   "evidence": "Byte table 0x47881c: 61, 62, 65, 66 -> case 0xc of FUN_00475bd0: duck, no blow; ends standing (FUN_0046bcf0(1)). Requested by element 0x3a (61, or 65 when the mover is 20+ higher) / 0x39 (62 / 66), FUN_00472070; FUN_0047d560 posts it on the stance tick after the low strike 0x38 / 0x37.",
    "used_by": [
     "Archer00",
     "Archer01",
@@ -4235,9 +4235,9 @@
    }
   },
   "63": {
-   "name": "sword_low_strike_5",
+   "name": "sword_low_strike_3",
    "confidence": "binary",
-   "evidence": "Case 0xb of FUN_00475bd0: at the key frame, if the target posture +0x144 is 7..11 (crouched variants) posts element 0x27 with strike 0xc (actions 60, 64) or 0xd (others) = 1 health damage (FUN_005c1dd0); then +0x1cc -= vfunc300()/10 (stamina?). Round 5 called these the sword attacks.",
+   "evidence": "Byte table 0x47881c: 59, 60, 63, 64 -> case 0xb of FUN_00475bd0: at the key frame, if the target posture +0x144 is 7..11 posts element 0x27 with strike 0xc (60, 64) or 0xd (59, 63) = 1 health damage (FUN_005c1dd0); a crouched victim (posture 10) takes nothing (FUN_0047e7d0 code 0). Ends standing (FUN_0046bcf0(1)); then +0x1cc -= vfunc300()/10. Requested by element 0x37 (60, or 64 when the mover is 20+ higher) / 0x38 (59 / 63), FUN_00472070, posted each sword-stance attack turn by FUN_0047dc00.",
    "used_by": [
     "Archer00",
     "Archer01",
@@ -4317,9 +4317,9 @@
    }
   },
   "64": {
-   "name": "sword_low_strike_6",
+   "name": "sword_low_strike_4",
    "confidence": "binary",
-   "evidence": "Case 0xb of FUN_00475bd0: at the key frame, if the target posture +0x144 is 7..11 (crouched variants) posts element 0x27 with strike 0xc (actions 60, 64) or 0xd (others) = 1 health damage (FUN_005c1dd0); then +0x1cc -= vfunc300()/10 (stamina?). Round 5 called these the sword attacks.",
+   "evidence": "Byte table 0x47881c: 59, 60, 63, 64 -> case 0xb of FUN_00475bd0: at the key frame, if the target posture +0x144 is 7..11 posts element 0x27 with strike 0xc (60, 64) or 0xd (59, 63) = 1 health damage (FUN_005c1dd0); a crouched victim (posture 10) takes nothing (FUN_0047e7d0 code 0). Ends standing (FUN_0046bcf0(1)); then +0x1cc -= vfunc300()/10. Requested by element 0x37 (60, or 64 when the mover is 20+ higher) / 0x38 (59 / 63), FUN_00472070, posted each sword-stance attack turn by FUN_0047dc00.",
    "used_by": [
     "Archer00",
     "Archer01",
@@ -4399,9 +4399,9 @@
    }
   },
   "65": {
-   "name": "sword_low_strike_7",
+   "name": "sword_duck_3",
    "confidence": "binary",
-   "evidence": "Case 0xb of FUN_00475bd0: at the key frame, if the target posture +0x144 is 7..11 (crouched variants) posts element 0x27 with strike 0xc (actions 60, 64) or 0xd (others) = 1 health damage (FUN_005c1dd0); then +0x1cc -= vfunc300()/10 (stamina?). Round 5 called these the sword attacks.",
+   "evidence": "Byte table 0x47881c: 61, 62, 65, 66 -> case 0xc of FUN_00475bd0: duck, no blow; ends standing (FUN_0046bcf0(1)). Requested by element 0x3a (61, or 65 when the mover is 20+ higher) / 0x39 (62 / 66), FUN_00472070; FUN_0047d560 posts it on the stance tick after the low strike 0x38 / 0x37.",
    "used_by": [
     "Archer00",
     "Archer01",
@@ -4481,9 +4481,9 @@
    }
   },
   "66": {
-   "name": "sword_low_strike_8",
+   "name": "sword_duck_4",
    "confidence": "binary",
-   "evidence": "Case 0xb of FUN_00475bd0: at the key frame, if the target posture +0x144 is 7..11 (crouched variants) posts element 0x27 with strike 0xc (actions 60, 64) or 0xd (others) = 1 health damage (FUN_005c1dd0); then +0x1cc -= vfunc300()/10 (stamina?). Round 5 called these the sword attacks.",
+   "evidence": "Byte table 0x47881c: 61, 62, 65, 66 -> case 0xc of FUN_00475bd0: duck, no blow; ends standing (FUN_0046bcf0(1)). Requested by element 0x3a (61, or 65 when the mover is 20+ higher) / 0x39 (62 / 66), FUN_00472070; FUN_0047d560 posts it on the stance tick after the low strike 0x38 / 0x37.",
    "used_by": [
     "Archer00",
     "Archer01",

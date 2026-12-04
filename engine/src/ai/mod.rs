@@ -1313,8 +1313,10 @@ impl Ai {
             self.halt(scene, i);
             self.face_point(scene, i, hp);
             self.npcs[i].sub = sub::SWORDFIGHT;
-            // Swing a strike that reaches **[inf: the game's strike choice and rhythm are not decoded;
-            // random usable strike, 5..24 ticks between blows]**.
+            // Swing a strike that reaches. The game's turn (`FUN_0047dc00`, sword stance) picks a slot with
+            // `FUN_00485240(0)` by expected damage, crouched target or not, then posts a low strike 59 / 60
+            // [bin]; `strikes_against` offers both. **[inf: random pick among them, 5..24 ticks between
+            // blows; the turn-taking flags `+0x288` / `+0x289` / `+0x28a` are not modelled]**.
             if tick >= self.npcs[i].next_act {
                 let fit: Vec<usize> = strikes.iter().copied().filter(|&k| scene.sword_of(si).is_some_and(|p| d <= p.reach(k).1)).collect();
                 let pick = if fit.is_empty() { strikes.clone() } else { fit };

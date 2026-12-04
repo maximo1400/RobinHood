@@ -273,9 +273,25 @@ Round 12 re-check of the whole chain against Game.exe (all **[C]** unless marked
     SEEKING_COMBAT_ALERT_REACTIONTIME and an `Alert` event) or FLEEING_PANIC 0xe0 away from the hero.
   - **Melee** (RUNNING_TO_ENEMY → SWORDFIGHT 0xa0):
     - the soldier closes to 0.9 × the longest reach of his sword profile (re-pathing every 4 ticks when < 150 px, 8 ticks otherwise, with cross-layer fallback **[inf]**); if the hero steps out of reach, he immediately resumes chasing;
-    - he picks a random usable strike, action 67..75;
-    - he waits 5..24 ticks between strikes;
-    - strikes are resolved by `actions::sword::resolve` (`FUN_0047e7d0` **[C]**).
+    - he picks a random strike from `Scene::strikes_against`: the usable strikes 67..75, plus the low strikes
+      59 / 60 when the hero is crouched **[inf: uniform pick]**;
+    - he waits 5..24 ticks between strikes **[inf]**;
+    - strikes are resolved by `actions::sword::resolve` (`FUN_0047e7d0` **[C]**). A type 2/4/6 strike knocks a
+      crouched hero flat (`FUN_00483d90`) **[C]**, so crouching does not protect a hero in melee.
+  - **SWORDFIGHT in the game** (round 13) **[C]**:
+    - `FUN_00424d50` case 0xa0 on TIMER (event 7): for every PC fighting in substate 0xa4 it calls
+      `FUN_0042c890(0x28, …)`, then `FUN_00430020` (rebuilds the list of visible enemies), substate 0xa5
+      RESERVE-OVERVIEW, timer 20. The strike itself is not chosen there.
+    - The swordfight decision `FUN_0043db20` (from 0x9c / 0xa9 and others): quits (0xa3) when the opponent is gone,
+      faces him, may switch to a closer opponent, rolls twice against `+0x24` to do nothing, may back off
+      (0xad / 0xac), and finally, **if the opponent's posture `+0x144` is 7..11** (crouched variants) and he is not
+      in a hit reaction, picks a strike with `FUN_00485240(0)` and posts it (substate 0xa1, priority 2).
+    - The strikes of a fighter in the sword stance (order 54) come from the human tick `FUN_0047dc00`: turn taking
+      (`+0x288/+0x289/+0x28a`), chooser strike for soldiers, then a low strike 59/60 and a duck 61/62 (see
+      `notes/actions.md` §6, "Attack turn").
+    - `FUN_00424d50` case 0x9e (TIMER): a soldier that is itself crouched (`+0x144` = 10) posts element 0x36 to
+      itself before going to 0xa0. In `FUN_00472070`, element 0x36 queues order 78 for a posture-10/11 fighter
+      **[meaning of 78 not decoded; 0x35 queues 320, 77, 79 for the others]**.
   - **Ranged** (`rhs` starts with archer / crossbow):
     - 70..400 px: BOW_LOADING 0xb1 / BOW_AIMING 0xb2 / BOW_SHOOTING 0xb0 (85 → 93 + arrow → 86), with a
       40-tick reload;
@@ -299,7 +315,8 @@ Round 12 re-check of the whole chain against Game.exe (all **[C]** unless marked
 - What `path2` is for exactly; squad patrol commands (0xe–0x10) and `PatrolCoordinate`.
 - How `sight_area` is stored for OILE/BORG: it would need the BOYZ header field in `formats/actors.rs`.
 - Not traced in the game:
-  - how a soldier chooses his strikes and their rhythm;
+  - the soldier's strike rhythm (the turn flags `+0x288..+0x28a` are known; who sets `+0x28a` is not; see
+    `notes/actions.md` §6);
   - the body meter rate;
   - the noise radii;
   - the archer distances and reload;

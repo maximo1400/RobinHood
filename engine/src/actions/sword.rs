@@ -27,11 +27,16 @@ pub const STRIKE_ANIMS: [(u16, usize); 9] = [
     (74, 5),
     (75, 2),
 ];
-/// Low strikes: the "special strikes" 59..66 (AI substate 0xa1 SWORDFIGHT-SPECIAL-STRIKE) dispatch on the
-/// order id through the byte table at 0x47881c: 59, 60, 63, 64 → case 0xb of `FUN_00475bd0`, 61, 62, 65,
-/// 66 → case 0xc (no blow; the fighter ends low, posture 7). At the key frame, case 0xb posts element 0x27
-/// with strike 0xc (actions 60, 64) or 0xd (59, 63) when the target's posture `+0x144` is 7..11 [bin].
+/// Low strikes: orders 59..66 dispatch on the order id through the byte table at 0x47881c: 59, 60, 63, 64 →
+/// case 0xb of `FUN_00475bd0` (low strike), 61, 62, 65, 66 → case 0xc (duck: no blow). Both end with
+/// `FUN_0046bcf0(1)`, posture 1 (standing) [bin]. At the key frame, case 0xb posts element 0x27 with strike
+/// 0xc (actions 60, 64) or 0xd (59, 63) when the target's posture `+0x144` is 7..11 [bin].
 /// Strikes 0xc / 0xd deal 1 health (`FUN_005c1dd0`) and no KO (`FUN_005c1db0`).
+///
+/// They are requested through elements 0x37 → 60 / 64, 0x38 → 59 / 63, 0x39 → 62 / 66, 0x3a → 61 / 65 (the
+/// higher id when the mover stands 20+ above the target; `FUN_00472070`). A fighter's attack turn in the
+/// sword stance (`FUN_0047dc00`, case 10 = order 54) posts 0x37 or 0x38 (50/50) and remembers the matching
+/// duck (0x39 / 0x3a), which `FUN_0047d560` posts on the next stance tick [bin].
 pub const LOW_STRIKE_ANIMS: [(u16, usize); 4] = [(59, 0xd), (60, 0xc), (63, 0xd), (64, 0xc)];
 /// The two low strike slots.
 pub const LOW_STRIKES: [usize; 2] = [0xc, 0xd];
@@ -186,6 +191,16 @@ impl SwordProfile {
     }
 }
 
+/// Strike `slot` of `p` knocks its victim down whatever the resolution code (vfunc `+0xb4` in case 0x27
+/// of `FUN_00472070`, called before the code is checked): strike types 2, 4 and 6, or slot 9 [bin]. For a
+/// player character `+0xb4` is `FUN_00483d90`; on a crouched victim (sprite posture 10) it queues
+/// pseudo-order 318 = anim 46 (`FUN_00484050`), which ends lying (posture 3) [bin]. Every melee soldier
+/// profile has type-4 (type 6 for the bosses) sweeps in slots 7 and 8 (anims 72 / 71), and the officers a
+/// type-2 thrust in slot 0 [data].
+pub fn knocks_down(p: &SwordProfile, slot: usize) -> bool {
+    slot == 9 || p.strikes.get(slot).is_some_and(|s| matches!(s.kind, 2 | 4 | 6))
+}
+
 /// Health damage of strike `slot` (`FUN_005c1dd0`): `damage × (1 + skill/100)` for a player character
 /// attacker (`skill` = vfunc `+0x124`, **[inf: not decoded, the engine passes 0]**); strikes 0xc/0xd
 /// deal 1.
@@ -229,7 +244,9 @@ pub struct StrikeCtx {
 /// `attacker`. `roll()` returns `rand() % 99 + 1` (1..=99).
 ///
 /// - Crouched victims (posture 10): strikes 0xc / 0xd connect with code 0 and deal **nothing** (0x47e959 →
-///   0x47e987 returns 0 before any damage or KO roll); any other strike misses (code 4) [bin].
+///   0x47e987 returns 0 before any damage or KO roll); any other strike misses (code 4), and the blow
+///   reaction `+0xb8` (`FUN_00474d60`) ignores code 4 at posture 10 / 11 [bin]. A [`knocks_down`] strike
+///   still floors the victim (handled by the caller).
 /// - No sword: code 3 **[inf: the generic damage path then applies the strike's numbers; the engine
 ///   applies damage and KO directly]**.
 /// - Health: dealt if `parry < roll`, parry from [`SwordProfile::parry_chance`].

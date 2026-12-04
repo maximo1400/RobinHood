@@ -185,7 +185,9 @@ Full addresses in `notes/actions.md`.
 | 134–137 | hide in a bush (136 = in the bush) | inferred |
 | 138, 139 | fist blow / staff blow (post 149 / 148 to the target) | binary |
 | 67–75 | sword strikes: slots 0, 1, 4, 3, 8, 7, 6, 5, 2 of the fighting profile (`FUN_004820e0`); round 5 called them parries | binary |
-| 59–66 | low sword strikes at a crouched / lying target (strike 0xc for 60 and 64, else 0xd: 1 damage) | binary |
+| 59, 60, 63, 64 | low sword strikes (case 0xb): strike 0xd (59, 63) / 0xc (60, 64) at a target in posture 7..11, 1 damage; nothing on a crouched (posture 10) victim. 63 / 64 when the striker stands 20+ higher | binary |
+| 61, 62, 65, 66 | sword duck (case 0xc): no blow; the follow-up of a low strike (`FUN_0047d560`). 65 / 66 when 20+ higher | binary |
+| 46 | knocked flat (pseudo-order 318); also a crouched PC hit by a type 2/4/6 strike (`FUN_00483d90`) | binary |
 | 158–160 | kneel down / kneeling / stand up (engine: guard by a body) | visual |
 | 25–27 / 28–30 / 31–33 | jump up / drop down / hop (`FUN_0049dbc0`, see `notes/movement.md` §5) | binary+visual |
 | 34–39 / 19–24 | ladder / climbing wall: mount bottom, up, off top, mount top, down, off bottom (`FUN_00469770`, `FUN_0046a000`) | binary+visual |
