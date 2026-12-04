@@ -70,7 +70,59 @@ Order/action system of Game.exe, and what `engine/src/actions/` implements. Tags
   IsActorKO 0x579ac0:
   - 1 standing, 3 lying, 10 crouched, 0x12 tied.
   - The KO flag is at `+0x1ce`.
-- Script `SetPosture(17)` = KO: mode 3 and vtable+0xdc(300, …), so **a knock-out lasts 300 ticks (12 s)**.
+- Script `SetPosture(17)` = KO: mode 3 and vtable+0xdc(300, …): it sets the KO meter to 300 (the maximum).
+- **KO meter** (round 11) [bin]:
+  - Human base vtable `0x6779d0`. Derived vtables: `0x677824` (PC [inf]), `0x677ff4` (soldier [inf]),
+    `0x677bf8` (abstract).
+  - The meter is a u16 at `+0x1c8`, clamped to 0..300.
+    - `+0x1ce` is the KO flag.
+    - `+0x1ca` is the recovery countdown.
+  - `+0xdc` set meter, `FUN_00471c00` (`0x48d990` in the derived classes wraps it):
+    - the character goes down when the meter rises above **69** (0x45);
+    - it gets up when the meter falls below **30**;
+    - **while tied (posture 0x12) or while the carrier pointer `+0x254` is non-null the meter is held at ≥ 30**, so a
+      body cannot wake while carried or tied;
+    - on going down, `+0x1ca` = vfunc `+0xc0()`.
+  - `+0xd8` add KO, `FUN_00471e50` with `FUN_00471ed0`:
+    - for a positive hit, meter += `ko × 100 / vfunc+0xcc()`;
+    - a negative value is subtracted, floored at 0.
+  - Per-tick decay, `FUN_00471b00`: while meter ≠ 0 and `+0xc0()` ≠ 0, a countdown runs. At 0 the meter drops by 1
+    (`+0xd8(-1)`) and the countdown reloads with `+0xc0()`, so 1 point per `period + 1` ticks.
+
+| class | `+0xc0` recovery period | `+0xcc` KO scale |
+|---|---|---|
+| PC (`0x677824`) | `0x470450` = **500** | `0x48f910` = 100 |
+| soldier (`0x677ff4`) | `0x4a5b90` = profile record `+0x7c` (via `+0xa1c`) | `0x48e610` = `+0x4c8` (set by `+0xc4`, `0x48e620`) |
+| generic human (`0x677bf8`) | `0x642ba3` returns **25** | shared `0x48e610` / `0x48e620` getter/setter |
+
+- Soldier `+0xc4` setup (`0x4a20a4..0x4a20ad`) passes the u16 at profile record `+0x30` into `0x48e620`
+  [bin]. In section 4, `+0x30` is the health u16 immediately after the three 16-byte strings, so soldier KO scale
+  equals its section-4 health [bin + data].
+- Soldier `+0x7c` is the recovery-period u16 (getter `0x4a5b90` reads `[+0xa1c]+0x7c`; `+0xa1c` is the section-4
+  record, set at `0x4a207c` from `DAT_006c0e84+0x24`) [bin]. The section-4 serializer `FUN_0056a7d0` reads it
+  after the SBGeoBound (17 bytes, `FUN_00607c70`) and SBGeoPoint (8 bytes, `FUN_005fc2a0`), followed by u32
+  `+0x80` and u32 `+0x84`: it is 70 bytes after the three strings, **not** the final u32 (a round-11 draft read the
+  low half of `+0x84` and got 1–2) [bin].
+  - Values: **64** for every ordinary soldier record (0–51), 3 for records 52–58, 10 for record 59 [data].
+- Decay driver: `FUN_00471b00` is the first call of the human tick `FUN_0048a980` (vtable `+0x28` of PC `0x677824`
+  and generic human `0x677bf8`); the soldier tick `0x4a5890` (soldier vtable `0x677ff4+0x28`) ends by calling
+  `FUN_0048a980` [bin]. `FUN_00471b00` itself staggers other work by `(id ^ frame) & 0x3f`, so it runs every 40 ms
+  tick [bin]. `0x4936f0` (vtable `0x677e24` [inf: an animal/other class]) also calls it.
+- On going down, the countdown `+0x1ca` is loaded with the period only if it is 0 (end of `FUN_00471c00`) [bin].
+- **Durations** (40 ms ticks): one point per 65 ticks, wake below 30.
+  - Robin's punch (KO 80) on a health-80 soldier: meter 100 → 71 × 65 = **4615 ticks ≈ 185 s**; on health 100: 80 →
+    51 × 65 = 3315 ticks ≈ 133 s; on health 120: 66, does not go down [bin + data].
+  - Strong punch (KO 150, item 3) on health 80: meter 187 → 158 × 65 = **10270 ticks ≈ 411 s** [bin + data].
+  - The previous fixed 12 s was far too short, which matches the playtest note [bin + data; playtest].
+- `.rdata` contains `0x485200` in the PC, human, generic-human and soldier vtables at
+  `0x677824+0xc8`, `0x6779d0+0xc8`, `0x677bf8+0xc8`, and `0x677ff4+0xc8` [bin]. The generic-human vfunc at
+  `0x677bf8+0xc0` returns 25, and its constructor initializes the KO scale to 100 [bin]. Civilians likely use
+  this vtable [inf].
+
+  - For PCs, recovery is nearly nil: a punch of 80 needs (80−29) × 501 ticks ≈ 17 min, so a knocked-out hero
+    effectively has to be revived [inf: from the numbers].
+  - `+0x254` stores a carrier pointer: the setter writes the passed pointer and clears it on release, while the
+    character follows the referenced sprite [bin]. It is not a boolean flag.
 - Posture `+0x144` (`FUN_0046bcf0`): 1 standing, 10 crouched, 4–6 bow stance, 7–11 and 15 crouched variants.
 - Hit reactions, by posture:
 
@@ -193,7 +245,8 @@ Keyset1 (Level.res TEXT [151..178]):
   - A new player move order cancels the action, as does a right click.
 - QuickActions (`engine/src/actions/quick.rs`, **[inf]**): successful move, context, action and scroll orders accumulate (max 64); Save copies them to a single sequence, Start replays one command at a time after the preceding heroes become idle, and Clear erases all state. The original slot labels are confirmed, but this exact capture/replay model is not.
 - NPCs:
-  - `Npc { health, ko, state: Active | KnockedOut{until} | Dead, tied, carried_by }`.
+  - `Npc { health, ko_meter, ko_countdown, ko_period, ko_scale, state: Active | KnockedOut{until} | Dead,
+    tied, carried_by }`; heroes use the same KO meter with PC period 500 and scale 100.
   - A hit locks the NPC away from the AI (`Ai::set_locked`) and stops its mover. It is unlocked when it is back on
     its feet.
 - **AI hooks:**
@@ -223,8 +276,15 @@ Keyset1 (Level.res TEXT [151..178]):
   - Carried bodies wake only after being put down.
 - Controls in the viewer (`main.rs`):
   - C / S crouch and get up.
-  - G / H / J arm slot 1..3. The bow (item 1) and the strong punch (item 3) are implemented; the next left click on a
-    character carries it out.
+  - G / H / J arm slot 1..3. The bow (item 1) and the strong punch (item 3) are implemented. The first selected hero
+    with something in that slot arms it (`Scene::armed_hero`), so Robin's bow works with Little John also selected; the
+    same key again puts it away. The next left **or right** click on a character carries it out; a click anywhere else
+    disarms (a right click then does its usual move).
+  - A shot out of range walks into range first (`approach` with reach 0.9 × bow range). The ranged approach tries
+    other stand-off points around the target (0.6 / 0.85 × reach, turned up to ±1.6 rad) before the target itself,
+    so enemies on wall walks can be shot from the ground. Coming into range on a climb or jump that cannot stop
+    midway waits for its end instead of cancelling, and a target that moves off the known paths keeps the current
+    walk instead of cancelling it.
   - Right click on a standing enemy = punch. On a body = pick it up; with Shift = tie it up. On the ground while
     carrying = put the body down. Otherwise = stop.
   - The pathfinder-graph toggle moved to Shift+G.
@@ -234,7 +294,7 @@ Keyset1 (Level.res TEXT [151..178]):
   - the key-frame rule;
   - profile stats;
   - crouch, sneak and stand for Robin and Little John (13 → 14 → 16 → 14 → 18);
-  - punches by both heroes: 123; the soldier plays 44 and holds; it wakes after 300 ticks with 49 → 3; Little John
+  - punches by both heroes: 123; the soldier plays 44 and holds; KO recovery follows its profile meter and then 49 → 3; Little John
     knocks out in one blow;
   - walk to the target, then punch;
   - Robin's arrow: 85 → 93 → 86; the arrow moves every tick; it hits; health drops by 28; the soldier plays 40;

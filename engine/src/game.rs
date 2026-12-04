@@ -635,6 +635,7 @@ pub fn context_cursor(
             return CursorKind::Default;
         };
         if let Some(o) = armed {
+            let h = scene.armed_hero(selected, o).unwrap_or(h);
             let ok = scene.can_order(h, o, v).is_ok();
             return match (o, ok) {
                 (Order::Shoot, true) => CursorKind::Target,
@@ -1225,6 +1226,59 @@ mod tests {
         }
         assert_eq!(hero_health(&scene, Some(&rt), h), (0.0, f32::from(max)));
         assert!(party_down(&scene, Some(&rt)));
+    }
+
+    /// Robin walks into bow range and shoots every enemy within a screen or two of his H01 start,
+    /// including ones on wall walks whose straight stand-off point is off the walk areas.
+    #[test]
+    fn bow_reaches_and_shoots_nearby_enemies() {
+        let Some(gd) = crate::gamedata::test_game_data() else {
+            return;
+        };
+        let base = Scene::load(&gd, "H01_Lin_VL").unwrap();
+        let robin = *base
+            .actions
+            .heroes
+            .keys()
+            .find(|&&h| base.sprites[h].label.starts_with("RobinHood"))
+            .unwrap();
+        let mut targets: Vec<usize> = base
+            .actions
+            .npcs
+            .keys()
+            .copied()
+            .filter(|&v| {
+                let d = crate::actions::ground_dist(base.feet_of(robin), base.feet_of(v));
+                d < 1100.0 && !base.sprites[v].hidden && base.can_order(robin, Order::Shoot, v).is_ok()
+            })
+            .collect();
+        targets.sort_unstable();
+        assert!(targets.len() >= 5, "{targets:?}");
+        for v in targets {
+            let mut s = Scene::load(&gd, "H01_Lin_VL").unwrap();
+            s.ai.enabled = false;
+            s.order_action(robin, Order::Shoot, v).unwrap();
+            let shot = (1..=750).any(|t| {
+                s.step(t);
+                s.actions.heroes[&robin].arrows() < 12
+            });
+            assert!(shot, "Robin never shot {v} {}", s.sprites[v].label);
+        }
+    }
+
+    #[test]
+    fn armed_bow_belongs_to_the_selected_archer() {
+        let Some(gd) = crate::gamedata::test_game_data() else {
+            return;
+        };
+        let s = Scene::load(&gd, "H02_Not_EC").unwrap();
+        let by = |stem: &str| *s.actions.heroes.keys().find(|&&h| s.sprites[h].label.starts_with(stem)).unwrap();
+        let (robin, john) = (by("RobinHood"), by("LittleJohn"));
+        assert_eq!(s.armed_hero(&[john, robin], Order::Shoot), Some(robin));
+        assert_eq!(s.armed_hero(&[john], Order::Shoot), Some(john));
+        assert_eq!(s.armed_hero(&[], Order::Shoot), None);
+        assert_eq!(s.slot_order(john, 0), None);
+        assert_eq!(s.slot_order(robin, 0), Some(Order::Shoot));
     }
 
     #[test]

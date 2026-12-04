@@ -67,6 +67,7 @@ pub(super) fn soldier(s: &Scene, skip: usize) -> usize {
             });
             let t = AnimTable::new(sp.object());
             a.is_some()
+                && s.actions.npcs.get(&i).is_some_and(|n| n.ko_period > 0)
                 && !sp.hidden
                 && sp.motion.as_deref().is_some_and(|m| m.area.is_some())
                 && [
@@ -143,6 +144,12 @@ fn profile_stats() {
     assert_eq!(st.soldier(51), Some(90));
     assert_eq!(st.soldier_sword(51), Some(27));
     assert_eq!(st.soldier(54), Some(125));
+    // KO recovery period, record +0x7c (FUN_0056a7d0): 64 for ordinary soldiers.
+    assert_eq!(st.soldier_ko_period(0), Some(64));
+    assert_eq!(st.soldier_ko_period(6), Some(64));
+    assert_eq!(st.soldier_ko_period(12), Some(64));
+    assert_eq!(st.soldier_ko_period(52), Some(3));
+    assert_eq!(st.soldier_ko_period(59), Some(10));
     assert_eq!(st.soldier(65), Some(150));
     assert_eq!(st.soldier_sword(6), Some(15));
     assert_eq!(sword_index(st.soldier_sword(51), st.swords.len()), None);
@@ -233,10 +240,19 @@ fn punches_knock_out_and_soldier_gets_up() {
                 ..
             }
         )));
-        // A knocked-out character can no longer be punched, and wakes after 300 ticks.
+        // A knocked-out character can no longer be punched; wake-up follows its KO meter.
         assert!(s.can_order(h, Order::Punch, v).is_err());
-        run(&mut s, &mut t, KO_TICKS + 40, &[h, v], &mut seen);
+        let until = match s.npc_state(v).unwrap() {
+            NpcState::KnockedOut { until } => until,
+            state => panic!("{state:?}"),
+        };
+        let remaining = until.saturating_sub(t);
+        assert!(remaining > 1, "{stem}: wake tick {until}, now {t}");
+        run(&mut s, &mut t, remaining - 1, &[h, v], &mut seen);
+        assert!(matches!(s.npc_state(v), Some(NpcState::KnockedOut { .. })));
+        run(&mut s, &mut t, 1, &[h, v], &mut seen);
         assert_eq!(s.npc_state(v), Some(NpcState::Active));
+        run(&mut s, &mut t, 40, &[h, v], &mut seen);
         assert!(
             contains_seq(&seen[1], &[ids::FALL_KO, ids::GET_UP, anim::ids::STAND]),
             "{:?}",
@@ -248,6 +264,135 @@ fn punches_knock_out_and_soldier_gets_up() {
                 .any(|e| matches!(e, ActionEvent::WokeUp { target, .. } if *target == v))
         );
     }
+}
+
+#[test]
+fn soldier_punch_duration_matches_profile_meter() {
+    let Some((mut s, mut t)) = scene() else {
+        return;
+    };
+    let h = hero(&s, "RobinHood");
+    let v = soldier(&s, 0);
+    place_near(&mut s, h, v, 20.0);
+    assert_eq!(s.actions.npcs[&v].ko_period, 64);
+    // Decoded duration: a health-80 soldier punched for 80 sits at 100 and loses one point per 65 ticks
+    // until it is below 30: 71 × 65 = 4615 ticks (184.6 s); the strong punch (150 → 187) takes 10270.
+    assert_eq!(ko_recovery_ticks(100, 64, 64), 4_615);
+    assert_eq!(ko_recovery_ticks(187, 64, 64), 10_270);
+    let expected_meter =
+        (u32::from(PUNCH_KO) * 100 / u32::from(s.actions.npcs[&v].ko_scale)) as u16;
+    assert!(expected_meter > KO_DOWN_THRESHOLD);
+
+    s.order_action(h, Order::Punch, v).unwrap();
+    let mut seen = vec![vec![], vec![]];
+    for _ in 0..40 {
+        run(&mut s, &mut t, 1, &[h, v], &mut seen);
+        if matches!(s.npc_state(v), Some(NpcState::KnockedOut { .. })) {
+            break;
+        }
+    }
+    assert!(matches!(s.npc_state(v), Some(NpcState::KnockedOut { .. })));
+    assert_eq!(s.actions.npcs[&v].ko_meter, expected_meter);
+    assert_eq!(s.actions.npcs[&v].ko_countdown, 64);
+
+    let expected = ko_recovery_ticks(
+        expected_meter,
+        s.actions.npcs[&v].ko_period,
+        s.actions.npcs[&v].ko_period,
+    );
+    let (knocked_out_tick, until) = s
+        .drain_action_events()
+        .into_iter()
+        .find_map(|e| match e {
+            ActionEvent::KnockedOut {
+                tick,
+                target,
+                until,
+            } if target == v => Some((tick, until)),
+            _ => None,
+        })
+        .expect("one knock-out event");
+    assert_eq!(until - knocked_out_tick, expected);
+    run(&mut s, &mut t, expected - 1, &[h, v], &mut seen);
+    assert!(matches!(s.npc_state(v), Some(NpcState::KnockedOut { .. })));
+    run(&mut s, &mut t, 1, &[h, v], &mut seen);
+    assert_eq!(s.npc_state(v), Some(NpcState::Active));
+}
+
+#[test]
+fn downed_character_takes_additional_ko_damage() {
+    let Some((mut s, _)) = scene() else { return };
+    let h = hero(&s, "RobinHood");
+    let v = soldier(&s, 0);
+    s.on_npc_hit(v, Some(h), Hit { health: 0, ko: 80 });
+    assert!(matches!(s.npc_state(v), Some(NpcState::KnockedOut { .. })));
+    let before = s.actions.npcs[&v].ko_meter;
+    s.on_npc_hit(v, Some(h), Hit { health: 0, ko: 40 });
+    assert!(s.actions.npcs[&v].ko_meter > before);
+    assert!(matches!(s.npc_state(v), Some(NpcState::KnockedOut { .. })));
+}
+
+#[test]
+fn downed_pc_recovers_at_pc_rate() {
+    let Some((mut s, _)) = scene() else { return };
+    let h = hero(&s, "RobinHood");
+    assert_eq!(s.actions.heroes[&h].ko_period, PC_KO_PERIOD);
+    assert_eq!(s.actions.heroes[&h].ko_scale, PC_KO_SCALE);
+    s.on_hero_hit(h, None, Hit { health: 0, ko: 80 });
+    let duration = ko_recovery_ticks(80, PC_KO_PERIOD, PC_KO_PERIOD);
+    assert_eq!(duration, 25_551);
+    for tick in 1..duration {
+        s.hero_timers(h, tick);
+        assert!(s.hero_down(h), "woke early at tick {tick}");
+    }
+    s.hero_timers(h, duration);
+    assert!(!s.hero_down(h));
+    assert!(
+        s.drain_action_events()
+            .iter()
+            .any(|e| matches!(e, ActionEvent::WokeUp { target, .. } if *target == h))
+    );
+}
+
+#[test]
+fn ko_meter_state_round_trips_save() {
+    let Some((mut s, _)) = scene() else { return };
+    let h = hero(&s, "RobinHood");
+    let v = soldier(&s, 0);
+    let npc_config = &s.actions.npcs[&v];
+    let (npc_period, npc_scale) = (npc_config.ko_period, npc_config.ko_scale);
+    {
+        let hero = s.actions.heroes.get_mut(&h).unwrap();
+        hero.ko_meter = 177;
+        hero.ko_countdown = 1;
+    }
+    {
+        let npc = s.actions.npcs.get_mut(&v).unwrap();
+        npc.ko_meter = 123;
+        npc.ko_countdown = 2;
+    }
+    let mut w = crate::save::codec::BinWriter::new();
+    s.actions.serialize_state(&mut w);
+    let bytes = w.into_bytes();
+    let mut r = crate::save::codec::BinReader::new(&bytes);
+    let mut restored = Actions::default();
+    restored.restore_state(&mut r).unwrap();
+
+    let hero = &restored.heroes[&h];
+    assert_eq!(
+        (
+            hero.ko_meter,
+            hero.ko_countdown,
+            hero.ko_period,
+            hero.ko_scale
+        ),
+        (177, 1, PC_KO_PERIOD, PC_KO_SCALE)
+    );
+    let npc = &restored.npcs[&v];
+    assert_eq!(
+        (npc.ko_meter, npc.ko_countdown, npc.ko_period, npc.ko_scale),
+        (123, 2, npc_period, npc_scale)
+    );
 }
 
 #[test]
@@ -371,7 +516,8 @@ fn carry_and_drop_a_body() {
             "body frame centre was not pickable"
         );
         s.sprites[h].hidden = false;
-        assert_eq!(s.order_context(h, v, false), Ok(Order::Carry));
+        s.can_order(h, Order::Carry, v).unwrap();
+        s.order_action(h, Order::Carry, v).unwrap();
         let mut seen = vec![vec![], vec![]];
         run(&mut s, &mut t, 40, &[h, v], &mut seen);
         assert_eq!(s.actions.heroes[&h].carrying, Some(v), "{stem}");
@@ -386,20 +532,24 @@ fn carry_and_drop_a_body() {
         let n = s.order_move(&[h], (p.0 + 50.0, p.1), false)
             + s.order_move(&[h], (p.0 - 50.0, p.1), false);
         assert!(n > 0);
-        let ko_left = |s: &Scene, t: u64| match s.npc_state(v) {
-            Some(NpcState::KnockedOut { until }) => until.saturating_sub(t),
-            other => panic!("carried body not knocked out: {other:?}"),
-        };
-        let left = ko_left(&s, t);
+        let meter_before = s.actions.npcs[&v].ko_meter;
         run(&mut s, &mut t, 80, &[h, v], &mut seen);
-        // The knock-out clock is paused while carried.
-        assert!(ko_left(&s, t) + 2 >= left, "KO time ran while carried");
+        assert!(s.actions.npcs[&v].ko_meter < meter_before);
         assert_eq!(s.sprites[v].pos, s.sprites[h].pos);
         assert_ne!(s.feet_of(h), p);
+        // A carried body never wakes: put the meter on the wake edge and keep carrying it.
+        {
+            let n = s.actions.npcs.get_mut(&v).unwrap();
+            n.ko_meter = KO_UP_THRESHOLD;
+            n.ko_countdown = 0;
+        }
+        run(&mut s, &mut t, 3 * 65, &[h, v], &mut seen);
+        assert!(matches!(s.npc_state(v), Some(NpcState::KnockedOut { .. })));
+        assert_eq!(s.actions.npcs[&v].ko_meter, KO_UP_THRESHOLD);
         s.order_drop(h).unwrap();
         run(&mut s, &mut t, 30, &[h, v], &mut seen);
         assert!(seen[0].contains(&ids::LEAVE_BODY));
-        assert_eq!(s.sprites[v].anim, ids::BODY_DROPPED);
+        assert!(seen[1].contains(&ids::BODY_DROPPED));
         assert_eq!(s.actions.heroes[&h].carrying, None);
         assert_eq!(s.actions.npcs[&v].carried_by, None);
         let ev = s.drain_action_events();
@@ -427,8 +577,15 @@ fn tied_soldier_stays_down() {
         "{:?}",
         seen[0]
     );
-    run(&mut s, &mut t, KO_TICKS + 100, &[h, v], &mut seen);
+    // A tied body never wakes: put the meter on the wake edge.
+    {
+        let n = s.actions.npcs.get_mut(&v).unwrap();
+        n.ko_meter = KO_UP_THRESHOLD;
+        n.ko_countdown = 0;
+    }
+    run(&mut s, &mut t, 3 * 65, &[h, v], &mut seen);
     assert!(matches!(s.npc_state(v), Some(NpcState::KnockedOut { .. })));
+    assert_eq!(s.actions.npcs[&v].ko_meter, KO_UP_THRESHOLD);
     assert!(s.npc_disabled(v));
     assert!(
         s.drain_action_events()

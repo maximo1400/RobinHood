@@ -10,7 +10,7 @@
 //! * Bow: 85 draw, 93 shoot (94 crouched; arrow spawned at the key frame by `FUN_0047bb60`), 86 put away.
 //! * Take a body = 101 (`RecordTakeCorpse` 0x574a70), leave it = 102 (`RecordLeaveCorpse` 0x574db0).
 //! * Hit reactions (`FUN_004748f0` / `FUN_00474ad0`): standing hit 40, death 41, knocked down 44, get
-//!   up 49. Knock-out lasts 300 ticks (script `SetPosture(17)` → vtable +0xdc(300)).
+//!   up 49. Knock-out uses the character's KO meter (`+0x1c8`) and recovery period (`+0xc0`).
 //! * Crouch: 13 down, 14 idle, 16 sneak walk, 18 stand up (keyset1 keys C / S).
 //!
 //! Hooks for the AI ([`Scene::on_npc_hit`], [`Scene::drain_action_events`], [`Scene::npc_state`]):
@@ -36,8 +36,14 @@ use std::rc::Rc;
 
 /// Ground distance of one screen pixel in y (`1 / ISO_Y`, as in the game's distance checks).
 pub const Y_STRETCH: f32 = 1.0 / anim::ISO_Y;
-/// Knock-out duration in ticks (12 s; script `SetPosture(17)` passes 300).
-pub const KO_TICKS: u64 = 300;
+/// Knock-out meter limits and transitions (`FUN_00471c00`).
+pub const KO_DOWN_THRESHOLD: u16 = 69;
+pub const KO_UP_THRESHOLD: u16 = 30;
+pub const KO_METER_MAX: u16 = 300;
+const PC_KO_PERIOD: u16 = 500;
+const PC_KO_SCALE: u16 = 100;
+const DEFAULT_KO_PERIOD: u16 = 25;
+const DEFAULT_KO_SCALE: u16 = 100;
 /// Punch reach, ground pixels **[inf]**.
 pub const PUNCH_REACH: f32 = 30.0;
 /// Reach for tying up / lifting a body **[inf]**.
@@ -76,11 +82,49 @@ pub struct Hit {
     pub ko: u16,
 }
 
+fn add_ko_damage(meter: &mut u16, damage: u16, scale: u16) {
+    let scale = scale.max(1) as u32;
+    let added = u32::from(damage) * 100 / scale;
+    *meter = (u32::from(*meter) + added).min(u32::from(KO_METER_MAX)) as u16;
+}
+
+fn tick_ko_meter(meter: &mut u16, countdown: &mut u16, period: u16, held: bool) {
+    if held && *meter < KO_UP_THRESHOLD {
+        *meter = KO_UP_THRESHOLD;
+    }
+    if period == 0 {
+        return;
+    }
+    if *meter != 0 {
+        if *countdown == 0 {
+            *meter -= 1;
+            *countdown = period;
+        } else {
+            *countdown -= 1;
+        }
+    }
+    if held && *meter < KO_UP_THRESHOLD {
+        *meter = KO_UP_THRESHOLD;
+    }
+}
+
+fn ko_recovery_ticks(meter: u16, countdown: u16, period: u16) -> u64 {
+    if meter < KO_UP_THRESHOLD {
+        return 0;
+    }
+    if period == 0 {
+        return u64::MAX;
+    }
+    u64::from(countdown)
+        .saturating_add(1)
+        .saturating_add(u64::from(meter - KO_UP_THRESHOLD).saturating_mul(u64::from(period) + 1))
+}
+
 /// What an NPC is doing as far as combat goes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NpcState {
     Active,
-    /// Knocked out until the tick given (300 ticks after the last KO hit).
+    /// Knocked out; `until` is the predicted recovery tick and can be postponed while tied/carried.
     KnockedOut {
         until: u64,
     },
@@ -268,8 +312,13 @@ pub enum Order {
 pub struct Npc {
     pub health: i32,
     pub max_health: u16,
-    /// Accumulated knock-out points; the NPC drops when they reach its health **[inf]**.
-    pub ko: i32,
+    /// KO meter, clamped to 0..300.
+    pub ko_meter: u16,
+    /// Ticks left before the next point of the meter decays.
+    pub ko_countdown: u16,
+    /// KO recovery period and hit scale for this character.
+    pub ko_period: u16,
+    pub ko_scale: u16,
     pub state: NpcState,
     pub tied: bool,
     pub carried_by: Option<usize>,
@@ -353,7 +402,10 @@ pub struct Hero {
     pub carrying: Option<usize>,
     pub health: i32,
     pub max_health: u16,
-    pub ko: i32,
+    pub ko_meter: u16,
+    pub ko_countdown: u16,
+    pub ko_period: u16,
+    pub ko_scale: u16,
     /// Standing, knocked out, or dead (same rules as NPCs).
     pub state: Option<NpcState>,
     pub sword: Option<usize>,
@@ -528,6 +580,8 @@ pub fn attach(scene: &mut Scene, gd: &GameData) {
                     ammo,
                     health: HERO_HEALTH as i32,
                     max_health: HERO_HEALTH,
+                    ko_period: PC_KO_PERIOD,
+                    ko_scale: PC_KO_SCALE,
                     state: Some(NpcState::Active),
                     sword,
                     ..Hero::default()
@@ -557,10 +611,26 @@ pub fn attach(scene: &mut Scene, gd: &GameData) {
                     }
                     _ => None,
                 };
+                let ko_period = match actor {
+                    Some(x) if x.kind == ActorKind::Soldier => x
+                        .type_idx
+                        .and_then(|idx| stats.soldier_ko_period(idx))
+                        .unwrap_or(DEFAULT_KO_PERIOD),
+                    Some(x) if x.kind == ActorKind::Pc => PC_KO_PERIOD,
+                    _ => DEFAULT_KO_PERIOD,
+                };
+                let ko_scale = match actor {
+                    Some(x) if x.kind == ActorKind::Soldier => health.max(1),
+                    Some(x) if x.kind == ActorKind::Pc => PC_KO_SCALE,
+                    _ => DEFAULT_KO_SCALE,
+                };
                 let npc = Npc {
                     health: health as i32,
                     max_health: health,
-                    ko: 0,
+                    ko_meter: 0,
+                    ko_countdown: 0,
+                    ko_period,
+                    ko_scale,
                     state: NpcState::Active,
                     tied: false,
                     carried_by: None,
@@ -998,6 +1068,16 @@ impl Scene {
         }
     }
 
+    /// Hero of `selected` who carries out an armed `order`: the first one with it in an action slot
+    /// (Robin's bow with Little John also selected), else the first selected hero.
+    pub fn armed_hero(&self, selected: &[usize], order: Order) -> Option<usize> {
+        selected
+            .iter()
+            .copied()
+            .find(|&h| (0..3).any(|k| self.slot_order(h, k) == Some(order)))
+            .or_else(|| selected.first().copied())
+    }
+
     /// Drop whatever heroes `who` were doing (a carried body stays carried).
     pub fn cancel_actions(&mut self, who: &[usize]) {
         for &h in who {
@@ -1114,7 +1194,7 @@ impl Scene {
         n.running = None;
         let was_down = n.down();
         n.health -= hit.health as i32;
-        n.ko += hit.ko as i32;
+        add_ko_damage(&mut n.ko_meter, hit.ko, n.ko_scale);
         let mut events = vec![ActionEvent::Hit {
             tick: now,
             target,
@@ -1129,8 +1209,12 @@ impl Scene {
             if !was_down {
                 play = Some((ids::HIT_DEAD, true));
             }
-        } else if hit.ko > 0 && (was_down || n.ko >= n.health) {
-            let until = now + KO_TICKS;
+        } else if hit.ko > 0 && !was_down && n.ko_meter > KO_DOWN_THRESHOLD {
+            if n.ko_countdown == 0 {
+                n.ko_countdown = n.ko_period;
+            }
+            let until =
+                now.saturating_add(ko_recovery_ticks(n.ko_meter, n.ko_countdown, n.ko_period));
             n.state = NpcState::KnockedOut { until };
             n.recover_at = None;
             events.push(ActionEvent::KnockedOut {
@@ -1168,7 +1252,7 @@ impl Scene {
     }
 
     /// Damage player character `h` (soldier strikes, arrows): same health / KO rules as NPCs; the hero
-    /// drops any carried body and what he was doing. Knocked out for [`KO_TICKS`], dead at 0 health.
+    /// drops any carried body and what he was doing. Dead at 0 health.
     pub fn on_hero_hit(&mut self, h: usize, source: Option<usize>, hit: Hit) -> Option<NpcState> {
         let now = self.actions.now;
         let hero = self.actions.heroes.get(&h)?;
@@ -1187,7 +1271,7 @@ impl Scene {
         let hero = self.actions.heroes.get_mut(&h)?;
         let was_down = hero.down();
         hero.health -= hit.health as i32;
-        hero.ko += hit.ko as i32;
+        add_ko_damage(&mut hero.ko_meter, hit.ko, hero.ko_scale);
         let mut events = vec![ActionEvent::Hit {
             tick: now,
             target: h,
@@ -1203,8 +1287,15 @@ impl Scene {
                 target: h,
             });
             play = (!was_down).then_some(ids::HIT_DEAD);
-        } else if hit.ko > 0 && (was_down || hero.ko >= hero.health) {
-            let until = now + KO_TICKS;
+        } else if hit.ko > 0 && !was_down && hero.ko_meter > KO_DOWN_THRESHOLD {
+            if hero.ko_countdown == 0 {
+                hero.ko_countdown = hero.ko_period;
+            }
+            let until = now.saturating_add(ko_recovery_ticks(
+                hero.ko_meter,
+                hero.ko_countdown,
+                hero.ko_period,
+            ));
             hero.state = Some(NpcState::KnockedOut { until });
             hero.recover_at = None;
             events.push(ActionEvent::KnockedOut {
@@ -1489,6 +1580,8 @@ impl Scene {
                     && !n.tied
                     && n.carried_by.is_none()
                 {
+                    n.ko_meter = KO_UP_THRESHOLD - 1;
+                    n.ko_countdown = 0;
                     n.state = NpcState::KnockedOut { until: now };
                     self.actions.push(ActionEvent::Awakened {
                         tick: now,
@@ -1665,6 +1758,10 @@ impl Scene {
                         return;
                     }
                     self.order_stop(&[h]);
+                    if self.hero_moving(h) {
+                        // In reach on a climb / jump that cannot stop midway: wait for its end.
+                        return;
+                    }
                     let hero = self.actions.heroes.get_mut(&h).unwrap();
                     hero.approaching = None;
                     hero.steps.pop_front();
@@ -1677,7 +1774,11 @@ impl Scene {
                             return;
                         }
                         self.order_stop(&[h]);
+                        if self.hero_moving(h) {
+                            return;
+                        }
                         self.actions.heroes.get_mut(&h).unwrap().approaching = None;
+                        continue;
                     }
                     if moving {
                         self.cancel(h);
@@ -1742,6 +1843,13 @@ impl Scene {
         }
     }
 
+    fn hero_moving(&self, h: usize) -> bool {
+        self.sprites[h]
+            .motion
+            .as_deref()
+            .is_some_and(|m| m.is_moving())
+    }
+
     /// Walk toward `target`; true once within `reach`.
     fn approach(&mut self, h: usize, target: usize, reach: f32, moving: bool) -> bool {
         let (hp, tp) = (self.feet_of(h), self.feet_of(target));
@@ -1783,7 +1891,25 @@ impl Scene {
         } else {
             state.map_or(0, |a| a.tries) + 1
         };
-        if self.order_move(&[h], goal, running) == 0 && self.order_move(&[h], tp, running) == 0 {
+        // A ranged approach (the bow) may stand anywhere in range: when the straight stand-off point
+        // cannot be reached (a target on a wall walk), try other points around the target, nearest the
+        // hero first, before walking to the target itself.
+        const AROUND: [(f32, f32); 7] =
+            [(0.85, 0.0), (0.6, 0.5), (0.6, -0.5), (0.85, 1.0), (0.85, -1.0), (0.6, 1.6), (0.6, -1.6)];
+        let ranged = reach > 100.0;
+        let around = |&(f, turn): &(f32, f32)| {
+            let (c, s) = (turn.cos(), turn.sin());
+            let (rx, ry) = (dx * c - dy * s, dx * s + dy * c);
+            (tp.0 + rx * reach * f, tp.1 + ry * reach * f / Y_STRETCH)
+        };
+        if self.order_move(&[h], goal, running) == 0
+            && !(ranged && AROUND.iter().any(|a| self.order_move(&[h], around(a), running) > 0))
+            && self.order_move(&[h], tp, running) == 0
+        {
+            if moving && state.is_some() {
+                // The target moved off the known paths: keep walking the current one, aim again later.
+                return false;
+            }
             self.cancel(h);
             return false;
         }
@@ -1841,11 +1967,6 @@ impl Scene {
             Effect::Lift(t) => {
                 if let Some(n) = self.actions.npcs.get_mut(&t) {
                     n.carried_by = Some(h);
-                    if let NpcState::KnockedOut { until } = n.state {
-                        n.state = NpcState::KnockedOut {
-                            until: until.max(now),
-                        };
-                    }
                 }
 
                 if let Some(x) = self.actions.heroes.get_mut(&h) {
@@ -2083,8 +2204,36 @@ impl Scene {
         s.hidden = false;
     }
 
-    /// Hit reactions end, knocked-out heroes get up; a downed hero cannot be walked away.
+    /// Hit reactions end, KO meters decay and knocked-out heroes get up.
     fn hero_timers(&mut self, h: usize, tick: u64) {
+        let woke = {
+            let Some(hero) = self.actions.heroes.get_mut(&h) else {
+                return;
+            };
+            if hero.state != Some(NpcState::Dead) {
+                tick_ko_meter(
+                    &mut hero.ko_meter,
+                    &mut hero.ko_countdown,
+                    hero.ko_period,
+                    false,
+                );
+            }
+            if matches!(hero.state, Some(NpcState::KnockedOut { .. }))
+                && hero.ko_meter < KO_UP_THRESHOLD
+            {
+                hero.state = Some(NpcState::Active);
+                true
+            } else {
+                false
+            }
+        };
+        if woke {
+            let dir = sprite_dir(&self.sprites[h]);
+            let len = self.play(h, ids::GET_UP, dir, true);
+            self.actions.heroes.get_mut(&h).unwrap().recover_at = Some(tick + len.max(1));
+            self.actions.push(ActionEvent::WokeUp { tick, target: h });
+            return;
+        }
         let Some(hero) = self.actions.heroes.get(&h) else {
             return;
         };
@@ -2096,15 +2245,6 @@ impl Scene {
             return;
         }
         match hero.state {
-            Some(NpcState::KnockedOut { until }) if tick >= until => {
-                let hero = self.actions.heroes.get_mut(&h).unwrap();
-                hero.state = Some(NpcState::Active);
-                hero.ko = 0;
-                let dir = sprite_dir(&self.sprites[h]);
-                let len = self.play(h, ids::GET_UP, dir, true);
-                self.actions.heroes.get_mut(&h).unwrap().recover_at = Some(tick + len.max(1));
-                self.actions.push(ActionEvent::WokeUp { tick, target: h });
-            }
             Some(NpcState::KnockedOut { .. }) | Some(NpcState::Dead)
                 if self.sprites[h]
                     .motion
@@ -2125,6 +2265,35 @@ impl Scene {
         }
     }
 
+    fn npc_ko_timer(&mut self, i: usize, tick: u64) {
+        let woke = {
+            let Some(n) = self.actions.npcs.get_mut(&i) else {
+                return;
+            };
+            if n.state == NpcState::Dead {
+                return;
+            }
+            tick_ko_meter(
+                &mut n.ko_meter,
+                &mut n.ko_countdown,
+                n.ko_period,
+                n.tied || n.carried_by.is_some(),
+            );
+            if matches!(n.state, NpcState::KnockedOut { .. }) && n.ko_meter < KO_UP_THRESHOLD {
+                n.state = NpcState::Active;
+                true
+            } else {
+                false
+            }
+        };
+        if woke {
+            let dir = self.actions.npcs[&i].dir;
+            let len = self.play(i, ids::GET_UP, dir, true);
+            self.actions.npcs.get_mut(&i).unwrap().recover_at = Some(tick + len.max(1));
+            self.actions.push(ActionEvent::WokeUp { tick, target: i });
+        }
+    }
+
     /// Advance actions, arrows, carried bodies and NPC timers; called at the end of `Scene::step`.
     pub fn step_actions(&mut self, tick: u64) {
         self.actions.now = tick;
@@ -2136,6 +2305,9 @@ impl Scene {
             let n = self.actions.npcs.get_mut(&i).unwrap();
             n.vel = n.last.map_or((0.0, 0.0), |l| (p.0 - l.0, p.1 - l.1));
             n.last = Some(p);
+        }
+        for &i in &npcs {
+            self.npc_ko_timer(i, tick);
         }
         let mut heroes: Vec<usize> = self.actions.heroes.keys().copied().collect();
         heroes.sort_unstable();
@@ -2221,7 +2393,7 @@ impl Scene {
                 i += 1;
             }
         }
-        // NPC timers: hit reactions end, knocked-out characters get up.
+        // Hit reactions end.
         for i in npcs {
             let n = &self.actions.npcs[&i];
             if let Some(at) = n.recover_at
@@ -2234,29 +2406,6 @@ impl Scene {
                     self.ai.set_lock(i, crate::ai::LockOwner::Combat, false);
                 }
                 continue;
-            }
-            // The knock-out clock stands still while the body is carried, so a dropped body does not
-            // get up at once [inf: playtest; the original's carry state is not decoded].
-            if let Some(n) = self.actions.npcs.get_mut(&i)
-                && n.carried_by.is_some()
-                && let NpcState::KnockedOut { until } = &mut n.state
-            {
-                *until += 1;
-                continue;
-            }
-            let n = &self.actions.npcs[&i];
-            if let NpcState::KnockedOut { until } = n.state
-                && tick >= until
-                && !n.tied
-                && n.carried_by.is_none()
-            {
-                let dir = n.dir;
-                let n = self.actions.npcs.get_mut(&i).unwrap();
-                n.state = NpcState::Active;
-                n.ko = 0;
-                let len = self.play(i, ids::GET_UP, dir, true);
-                self.actions.npcs.get_mut(&i).unwrap().recover_at = Some(tick + len.max(1));
-                self.actions.push(ActionEvent::WokeUp { tick, target: i });
             }
         }
     }
@@ -2278,7 +2427,10 @@ impl Actions {
                 w.opt(h.carrying.as_ref(), |w, &c| w.usize(c));
                 w.i32(h.health);
                 w.u16(h.max_health);
-                w.i32(h.ko);
+                w.u16(h.ko_meter);
+                w.u16(h.ko_countdown);
+                w.u16(h.ko_period);
+                w.u16(h.ko_scale);
                 w.opt(h.state.as_ref(), write_npc_state);
                 w.opt(h.sword.as_ref(), |w, &s| w.usize(s));
                 w.opt(h.recover_at.as_ref(), |w, &t| w.u64(t));
@@ -2322,7 +2474,10 @@ impl Actions {
             |w, n| {
                 w.i32(n.health);
                 w.u16(n.max_health);
-                w.i32(n.ko);
+                w.u16(n.ko_meter);
+                w.u16(n.ko_countdown);
+                w.u16(n.ko_period);
+                w.u16(n.ko_scale);
                 write_npc_state(w, &n.state);
                 w.bool(n.tied);
                 w.opt(n.carried_by.as_ref(), |w, &c| w.usize(c));
@@ -2394,7 +2549,10 @@ impl Actions {
             let carrying = r.opt(|r| r.usize())?;
             let health = r.i32()?;
             let max_health = r.u16()?;
-            let ko = r.i32()?;
+            let ko_meter = r.u16()?;
+            let ko_countdown = r.u16()?;
+            let ko_period = r.u16()?;
+            let ko_scale = r.u16()?;
             let state = r.opt(read_npc_state)?;
             let sword = r.opt(|r| r.usize())?;
             let recover_at = r.opt(|r| r.u64())?;
@@ -2438,7 +2596,10 @@ impl Actions {
                     carrying,
                     health,
                     max_health,
-                    ko,
+                    ko_meter,
+                    ko_countdown,
+                    ko_period,
+                    ko_scale,
                     state,
                     sword,
                     recover_at,
@@ -2456,7 +2617,10 @@ impl Actions {
                 carrying,
                 health,
                 max_health,
-                ko,
+                ko_meter,
+                ko_countdown,
+                ko_period,
+                ko_scale,
                 state,
                 sword,
                 recover_at,
@@ -2472,7 +2636,10 @@ impl Actions {
             entry.carrying = carrying;
             entry.health = health;
             entry.max_health = max_health;
-            entry.ko = ko;
+            entry.ko_meter = ko_meter;
+            entry.ko_countdown = ko_countdown;
+            entry.ko_period = ko_period;
+            entry.ko_scale = ko_scale;
             entry.state = state;
             entry.sword = sword;
             entry.recover_at = recover_at;
@@ -2487,7 +2654,10 @@ impl Actions {
                 Ok(Npc {
                     health: r.i32()?,
                     max_health: r.u16()?,
-                    ko: r.i32()?,
+                    ko_meter: r.u16()?,
+                    ko_countdown: r.u16()?,
+                    ko_period: r.u16()?,
+                    ko_scale: r.u16()?,
                     state: read_npc_state(r)?,
                     tied: r.bool()?,
                     carried_by: r.opt(|r| r.usize())?,

@@ -283,7 +283,7 @@ struct Session<'tc, C> {
     hud: Hud,
     cam: Camera,
     sel: Selection,
-    /// Order armed by G/H/J (keyset1 Action 1..3), carried out on the next left click on a character.
+    /// Order armed by G/H/J (keyset1 Action 1..3), carried out on the next left or right click on a character.
     armed: Option<Order>,
     quick_actions: QuickActions,
     go_behind_house_held: bool,
@@ -521,6 +521,19 @@ impl<'tc, C> Session<'tc, C> {
         }
     }
 
+    /// Carry out the armed `order` (e.g. Robin's bow) on character `v` with the selected hero who has it.
+    fn fire_armed(&mut self, order: Order, v: usize) {
+        let Some(h) = self.scene.armed_hero(&self.sel.heroes, order) else { return };
+        match self.scene.order_action(h, order, v) {
+            Ok(_) => {
+                if !self.quick_actions.record(QuickCommand::Action { hero: h, order, target: v }) {
+                    eprintln!("QuickAction recording reached its 64-command limit");
+                }
+            }
+            Err(e) => eprintln!("{order:?}: {e}"),
+        }
+    }
+
     fn crouch(&mut self, crouch: bool) {
         for &h in &self.sel.heroes {
             // Crouching while carrying a body puts it down (`order_drop`).
@@ -651,7 +664,10 @@ impl<'tc, C> Session<'tc, C> {
                     BindAction::ClearQuickActions => self.quick_actions.clear(),
                     BindAction::GoBehindHouse => self.go_behind_house_held = true,
                     BindAction::SelectAll => self.sel.heroes = self.scene.heroes(),
-                    BindAction::UnselectAll => self.sel.heroes.clear(),
+                    BindAction::UnselectAll => {
+                        self.sel.heroes.clear();
+                        self.armed = None;
+                    }
                     a if a.hero_index().is_some() => {
                         let heroes = self.scene.heroes();
                         if let Some(&h) = a.hero_index().and_then(|i| heroes.get(i)) {
@@ -662,11 +678,14 @@ impl<'tc, C> Session<'tc, C> {
                         self.crouch(act == BindAction::CrouchDown);
                     }
                     a if a.action_slot().is_some() => {
+                        // The first selected hero with something in that slot arms it (Robin's bow
+                        // with Little John also selected); the same key again puts it away.
                         let slot = a.action_slot().unwrap();
-                        self.armed = self.sel.heroes.first().and_then(|&h| self.scene.slot_order(h, slot));
-                        if self.armed.is_none() {
-                            eprintln!("action {} is not available for this hero", slot + 1);
+                        let order = self.sel.heroes.iter().find_map(|&h| self.scene.slot_order(h, slot));
+                        if order.is_none() {
+                            eprintln!("action {} is not available for the selected heroes", slot + 1);
                         }
+                        self.armed = if order == self.armed { None } else { order };
                     }
                     BindAction::ToggleMinimap => self.hud.show_minimap = !self.hud.show_minimap,
                     BindAction::DisplayOutlines => self.renderer.outlines = !self.renderer.outlines,
@@ -718,17 +737,11 @@ impl<'tc, C> Session<'tc, C> {
                             self.sel.heroes.push(i);
                         }
                     }
-                } else if let (Some(order), Some(&h), Some(v)) = (self.armed, self.sel.heroes.first(), self.scene.npc_at(p, tick)) {
+                } else if let (Some(order), false, Some(v)) = (self.armed, self.sel.heroes.is_empty(), self.scene.npc_at(p, tick)) {
                     self.armed = None;
-                    match self.scene.order_action(h, order, v) {
-                        Ok(_) => {
-                            if !self.quick_actions.record(QuickCommand::Action { hero: h, order, target: v }) {
-                                eprintln!("QuickAction recording reached its 64-command limit");
-                            }
-                        }
-                        Err(e) => eprintln!("{order:?}: {e}"),
-                    }
+                    self.fire_armed(order, v);
                 } else if let Some(h) = self.scene.hero_at(p, tick) {
+                    self.armed = None;
                     self.sel.pick(h, add);
                 } else if self.armed.is_none() && (self.go_behind_house_held || add) && !self.sel.heroes.is_empty() {
                     if let Some(target) = door_target(&self.scene, &self.sel.heroes, p, 96.0) {
@@ -751,7 +764,9 @@ impl<'tc, C> Session<'tc, C> {
                 if self.sel.pan_from.take().is_some_and(|(px, py)| (px - x).abs() <= 4.0 && (py - y).abs() <= 4.0) {
                     let who = self.sel.heroes.clone();
                     let p = self.to_map(x, y);
-                    self.armed = None;
+                    // An armed action (the bow) also fires on a right click; anywhere else the right
+                    // click puts it away and does its usual job.
+                    let armed = self.armed.take();
                     let carrier = who
                         .iter()
                         .copied()
@@ -762,7 +777,9 @@ impl<'tc, C> Session<'tc, C> {
                             eprintln!("{}: {e}", self.scene.sprites[h].label);
                         }
                     } else if !who.is_empty() {
-                        if let Some(v) = self.scene.npc_at(p, tick) {
+                        if let (Some(order), Some(v)) = (armed, self.scene.npc_at(p, tick)) {
+                            self.fire_armed(order, v);
+                        } else if let Some(v) = self.scene.npc_at(p, tick) {
                             if let Some(&h) = who.first()
                             {
                                 match self.scene.order_context(h, v, add) {
@@ -1717,6 +1734,142 @@ mod tests {
         assert_eq!(s.handle_event(&up, &sys, &mut dbg, Mod::empty(), 0, (1280, 720), &bindings), None);
         assert!(!s.popup_open());
         assert_eq!(s.sel.heroes, selected);
+    }
+
+    fn test_args() -> Args {
+        Args {
+            mission: Some("H01_Lin_VL".to_string()),
+            data: PathBuf::from("../game"),
+            zoom: 1.0,
+            overlay: false,
+            debug: false,
+            skip_briefing: true,
+            seed: None,
+            screenshot: None,
+            ui: None,
+            mouse: None,
+            at: None,
+            size: (1280, 720),
+            full: false,
+            time: 0.0,
+            list: false,
+            no_script: false,
+            order: None,
+            run: false,
+            hero: 0,
+            graph: false,
+        }
+    }
+
+    fn key(sc: Scancode, k: Keycode) -> Event {
+        Event::KeyDown { timestamp: 0, window_id: 0, keycode: Some(k), scancode: Some(sc), keymod: Mod::empty(), repeat: false, which: 0, raw: 0 }
+    }
+
+    fn click(btn: MouseButton, (x, y): (f32, f32)) -> [Event; 2] {
+        [
+            Event::MouseButtonDown { timestamp: 0, window_id: 0, which: 0, mouse_btn: btn, clicks: 1, x, y },
+            Event::MouseButtonUp { timestamp: 1, window_id: 0, which: 0, mouse_btn: btn, clicks: 1, x, y },
+        ]
+    }
+
+    /// Run `secs` of play, dismissing story popups.
+    fn play<C>(s: &mut Session<'_, C>, secs: f64) {
+        for _ in 0..(secs * 25.0) as usize {
+            if let Some(rt) = s.script.as_mut() {
+                rt.close_popup();
+            }
+            s.advance(TICK_SECONDS, (1280, 720));
+        }
+    }
+
+    /// H01 with Robin selected, the camera on the nearest enemy he may shoot, and the screen point
+    /// over that enemy.
+    fn shooting_session<'a>(
+        gd: &rhviewer::gamedata::GameData,
+        bank: &'a SpriteBank,
+        sys: &mut TextSystem,
+        creator: &'a sdl3::render::TextureCreator<sdl3::surface::SurfaceContext<'a>>,
+    ) -> (Session<'a, sdl3::surface::SurfaceContext<'a>>, usize, usize, (f32, f32)) {
+        let mut s = Session::load(&test_args(), gd, bank, creator, sys, "H01_Lin_VL", (1280, 720), &MenuSettings::default(), None).unwrap();
+        play(&mut s, 1.0);
+        let robin = *s.scene.actions.heroes.keys().find(|&&h| s.scene.sprites[h].label.starts_with("RobinHood")).unwrap();
+        s.sel.heroes = vec![robin];
+        let tick = s.tick();
+        let mut targets: Vec<usize> = s
+            .scene
+            .actions
+            .npcs
+            .keys()
+            .copied()
+            .filter(|&v| !s.scene.sprites[v].hidden && s.scene.can_order(robin, Order::Shoot, v).is_ok())
+            .collect();
+        targets.sort_by_key(|&v| rhviewer::actions::ground_dist(s.scene.feet_of(robin), s.scene.feet_of(v)) as i64);
+        for v in targets {
+            let f = s.scene.feet_of(v);
+            for dy in [20.0, 30.0, 40.0, 10.0] {
+                let p = (f.0, f.1 - dy);
+                if s.scene.npc_at(p, tick) == Some(v) && s.scene.hero_at(p, tick).is_none() {
+                    s.cam.zoom = 1.0;
+                    s.cam.x = p.0 - 640.0;
+                    s.cam.y = p.1 - 360.0;
+                    return (s, robin, v, (640.0, 360.0));
+                }
+            }
+        }
+        panic!("no enemy Robin can shoot in H01");
+    }
+
+    fn assert_shot<C>(s: &mut Session<'_, C>, robin: usize, v: usize) {
+        let hp0 = s.scene.actions.npcs[&v].health;
+        play(s, 20.0);
+        assert!(s.scene.actions.heroes[&robin].arrows() < 12, "Robin never shot");
+        assert!(s.scene.actions.npcs[&v].health < hp0 || s.scene.npc_state(v) == Some(rhviewer::actions::NpcState::Dead), "the arrow missed");
+    }
+
+    #[test]
+    fn bow_key_then_left_click_shoots() {
+        let Some(gd) = rhviewer::gamedata::test_game_data() else { return };
+        let bank = SpriteBank::open_game(&gd).unwrap();
+        let mut sys = TextSystem::load(&gd).unwrap();
+        let canvas = Canvas::from_surface(Surface::new(1280, 720, PixelFormat::RGBA32).unwrap()).unwrap();
+        let creator = canvas.texture_creator();
+        let (mut s, robin, v, at) = shooting_session(&gd, &bank, &mut sys, &creator);
+        let bindings = InputBindings::wasd();
+        let mut dbg = Debug::default();
+        s.handle_event(&key(Scancode::G, Keycode::G), &sys, &mut dbg, Mod::empty(), 0, (1280, 720), &bindings);
+        assert_eq!(s.armed, Some(Order::Shoot));
+        for e in click(MouseButton::Left, at) {
+            s.handle_event(&e, &sys, &mut dbg, Mod::empty(), 0, (1280, 720), &bindings);
+        }
+        assert_eq!(s.armed, None);
+        assert_shot(&mut s, robin, v);
+    }
+
+    #[test]
+    fn right_click_fires_an_armed_bow() {
+        let Some(gd) = rhviewer::gamedata::test_game_data() else { return };
+        let bank = SpriteBank::open_game(&gd).unwrap();
+        let mut sys = TextSystem::load(&gd).unwrap();
+        let canvas = Canvas::from_surface(Surface::new(1280, 720, PixelFormat::RGBA32).unwrap()).unwrap();
+        let creator = canvas.texture_creator();
+        let (mut s, robin, v, at) = shooting_session(&gd, &bank, &mut sys, &creator);
+        let bindings = InputBindings::wasd();
+        let mut dbg = Debug::default();
+        let g = key(Scancode::G, Keycode::G);
+        // G toggles the bow; the aiming cursor shows over the enemy.
+        s.handle_event(&g, &sys, &mut dbg, Mod::empty(), 0, (1280, 720), &bindings);
+        s.handle_event(&g, &sys, &mut dbg, Mod::empty(), 0, (1280, 720), &bindings);
+        assert_eq!(s.armed, None);
+        s.handle_event(&g, &sys, &mut dbg, Mod::empty(), 0, (1280, 720), &bindings);
+        assert_eq!(s.armed, Some(Order::Shoot));
+        let tick = s.tick();
+        let p = s.to_map(at.0, at.1);
+        assert_eq!(game::context_cursor(&s.scene, &s.hud, &s.sel.heroes, s.armed, p, tick), rhviewer::ui::CursorKind::Target);
+        for e in click(MouseButton::Right, at) {
+            s.handle_event(&e, &sys, &mut dbg, Mod::empty(), 0, (1280, 720), &bindings);
+        }
+        assert_eq!(s.armed, None);
+        assert_shot(&mut s, robin, v);
     }
 }
 

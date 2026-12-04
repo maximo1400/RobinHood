@@ -45,6 +45,8 @@ pub struct Stats {
     pub pcs: Vec<PcStats>,
     /// Soldier health by section-4 profile record index (the BORG `type_idx`).
     pub soldier_health: Vec<u16>,
+    /// Knock-out recovery period (`+0x7c`) by section-4 profile record index.
+    pub soldier_ko_period: Vec<u16>,
     /// Soldier fighting profile by section-4 record index (the BORG `type_idx`).
     pub soldier_sword: Vec<u32>,
     /// `profile.cpf` section 1.
@@ -91,6 +93,7 @@ impl Stats {
             });
         }
         let mut soldier_health = Vec::new();
+        let mut soldier_ko_period = Vec::new();
         let mut soldier_sword = Vec::new();
         for _ in 0..r.u32()? {
             r.str16()?;
@@ -100,13 +103,17 @@ impl Stats {
             r.skip(8 + 1 + 6 + 4 + 4)?; // rest of the head, class code
             r.skip(2 + 1 + 8)?;
             let sword = r.u32()?; // byte 36
-            r.skip(4 + 1 + 17 + 8 + 10)?;
+            r.skip(4 + 1 + 17 + 8)?; // u32 +0x4c, u8 +0x5d, bound (4 f32 + u8), point (2 f32)
+            let ko_period = r.u16()?; // profile record +0x7c (FUN_0056a7d0)
+            r.skip(4 + 4)?; // u32 +0x80, u32 +0x84
             soldier_health.push(health);
+            soldier_ko_period.push(ko_period);
             soldier_sword.push(sword);
         }
         Ok(Stats {
             pcs,
             soldier_health,
+            soldier_ko_period,
             soldier_sword,
             swords,
         })
@@ -126,6 +133,13 @@ impl Stats {
     /// Health of a soldier section-4 record (`BORG.type_idx`).
     pub fn soldier(&self, profile_index: u32) -> Option<u16> {
         self.soldier_health
+            .get(usize::try_from(profile_index).ok()?)
+            .copied()
+    }
+
+    /// KO recovery period of a soldier section-4 record (`BORG.type_idx`).
+    pub fn soldier_ko_period(&self, profile_index: u32) -> Option<u16> {
+        self.soldier_ko_period
             .get(usize::try_from(profile_index).ok()?)
             .copied()
     }
