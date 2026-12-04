@@ -378,7 +378,20 @@ Keyset1 (Level.res TEXT [151..178]):
     men 8–10).
   - Soldier types: the u32 at byte 36 after their three strings (halberd 12, archer 13, lancer 14, sword 15,
     officer 16, knight 17, rider 18, VIPs 19, crossbow 20, "Mechant" variants 21–27).
-  - **[inf: 0-based; the Mechant crossbowman's 27 is one past the end]**.
+  - **The number is 1-based [bin]** (round 11, guard-strike fix). `FUN_0048fa30` (PC set-up) calls
+    `FUN_0047ab00(pc+0x40 − 1, pc+0x44 − 1)`; `FUN_004a1e90` (soldier set-up) calls
+    `FUN_0047ab00(type+0x48 − 1, type+0x4c − 1)`. `FUN_0047ab00` builds the sword with `FUN_005c1b20(n)`, which takes
+    element `n` of the manager's `+0x34` vector. The second argument is the ranged profile at `+0x258`
+    (`FUN_00450040`); it is skipped when it is −1, so 0 = none (Robin's bow 1 → record 0, Little John 0 → none).
+  - So Robin → record 0 (KO-heavy: KO 20..100, damage on slots 2 and 5..8), RobinTown → 1 (damage only), Little
+    John → 2, Will → 3 (type-6 sweeps). For soldiers: halberd 12 → 11, sword 15 → 14, bosses 19 → 18, and so on.
+    The Mechant crossbowman's 27 → 26, the last record [bin + data].
+  - The all-zero records 12 / 19 / 21 / 26 belong to the archer (13), crossbowman (20), trainer (13) and Mechant
+    archer / crossbowman (22 / 27). These ranged troops have no melee damage [data].
+  - Before this fix the engine read the number as 0-based. Every character got the next record, so 370 of 1,670
+    melee guards (all `Guard A0x`, `Soldier B05`, the bosses) landed on a zero record and could not hurt anyone.
+    With the fix, 5 remain, all in data: four `Archer05` actors the AI treats as melee, and one officer whose actor
+    has no matched sword.
 - Record layout (memory offsets):
 
 | offset | field | read by |
@@ -395,23 +408,47 @@ Keyset1 (Level.res TEXT [151..178]):
   (`FUN_005c1d70`), `+0x28` u16 KO (`FUN_005c1db0`), `+0x2a` u16 damage (`FUN_005c1dd0`), `+0x2c`/`+0x2e` u16 reach
   min/max, `+0x30` u16 arc in degrees (`FUN_005c1ed0`), `+0x32..+0x3a` 5 × u16 unknown.
   - The file order per strike is: i32 ?, ko, damage, min, max, type, side, arc, then the 5 × u16.
-- Examples:
-  - Robin (1): damage 20/50/100/40/40/40/40/30/30, no KO, reach 55–70.
-  - RobinTown (2): adds KO 20–150.
-  - Sword soldier (15): damage 5–50, KO 20 on slots 5–8, parry 30 % front and back.
-  - Officer (16): parry 50 % all round, KO resistance 60.
+- Examples (record index = profile number − 1):
+  - Robin (1 → record 0): KO 20/30/100/50/50/60/60/60/60, damage only on slot 2 (100) and slots 5–8 (20–30).
+  - RobinTown (2 → record 1): damage 20/50/100/40/40/40/40/30/30, no KO.
+  - Halberd guard A (12 → record 11): damage 5–20, slot 9 KO 20, parry 10 %.
+  - Sword soldier (15 → record 14): damage 5–20, parry 10/10/70/10.
+  - Officer (16 → record 15): damage 5–50, KO 20 on slots 5–8, parry 30 % front and back, KO resistance 10.
+  - Bosses Guisbourne / Longchamp / Scatlock / sheriff (19 → record 18): damage 5–20, parry 25 %, KO resistance 50.
 
 ### Strikes [bin]
 - Actions 67..75 → strike slots 0, 1, 4, 3, 8, 7, 6, 5, 2 (`FUN_004820e0`, case 0xd of `FUN_00475bd0`).
   - Dispatch by strike type: 0 `FUN_00481ef0`, 1 `FUN_004801d0`, 2 `FUN_004808f0`, 3..6 `FUN_00480e90`.
   - A sweep (`FUN_0047f520`) collects every enemy within the reach window and arc, then posts element 0x27 to each.
-- Actions 59..66 (case 0xb): low strikes at a target whose posture `+0x144` is 7..11.
-  - Strike 0xc (actions 60, 64) or 0xd (the others).
+- Actions 59..66 are the **"special strikes"** [bin].
+  - They are dispatched through the byte table at 0x47881c (index = order id − 0x28): 59, 60, 63, 64 → case 0xb;
+    61, 62, 65, 66 → case 0xc; 67..75 → case 0xd.
+  - Case 0xb: at the key frame, if the target's posture `+0x144` is 7..11, it posts element 0x27 with strike 0xc
+    (60, 64) or 0xd (59, 63).
+  - Case 0xc: no blow; the mover only faces the opponent.
+  - Both end with `FUN_0046bcf0(1, 7)`, so the mover ends low (posture 7) and pays the `+0x1cc` cost.
+  - Who orders them: AI event 0x19 (an opponent's sword strike), in substates 0xa0/0xa1/0xac/0xad of
+    `FUN_0042c9c0`, calls `FUN_00442190`. That calls the chooser `FUN_00485240(1)`:
+    - it reads the opponent's current order and maps it to a slot (`FUN_004820e0`);
+    - it gates each reply by the mover's skill (vfunc +0x124) against the min table 0x6779b0
+      (0, 40, 95, 20, 20, 70, 70, 80, 80) and the max table 0x6779bc (80, 50, 0, 20, 20, 0, 0, 80, 80), compared
+      with vfunc +0x158 **[unknown: what +0x158 is]**;
+    - it scores each reply (`FUN_00485590`, with +50 to a recently used reply at `+0x240`);
+    - it returns the reply 59..67 for opponent slot 0..8, or 0x34 (52).
+  - `FUN_00442190` then sets substate 0xa1 = `SUBSTATE-ATTACKING-SWORDFIGHT-SPECIAL-STRIKE` and posts the order. The
+    name comes from jump table 0x41f148 in `FUN_0041c130`, index = substate − 1 [bin]. For 52 it sets 0xa2
+    **[inf: SWORDFIGHT-PARADE, by string order]**.
+  - `FUN_0044d400` remembers the last three special moves met: 1 always, the 2nd and 3rd only with skill ≥ 50 / 80.
   - After the blow `+0x1cc -= vfunc300()/10`: round 5's "−max/10" is a stamina-like counter, not health **[inf]**.
 - Element 0x27 (`FUN_00586270`): `+0x64` attacker, `+0x70` attacker's sword, `+0x74` strike slot.
 
 ### Resolution by the victim, `FUN_0047e7d0` (case 0x27 of `FUN_00472070`) [bin]
-1. Victim posture 0xb → code 4 (nothing). Posture 10 (crouched): only strikes 0xc/0xd connect, else 4.
+1. Victim posture 0xb → code 4 (nothing). Posture 10 (crouched): strikes 0xc / 0xd connect but return **code 0
+   before any roll: no damage, no KO** (0x47e959 → 0x47e987). Every other strike → 4. In case 0x27 of
+   `FUN_00472070`, code 0 only plays the clash sound `FUN_005a8220` (posture 10), and `FUN_005c1d50` gives type 0
+   for slots ≥ 10, so there is no vfunc +0xb4 effect either [bin].
+   **A crouched hero cannot be hurt by a sword in the original.** Low strikes deal their 1 damage only to a target
+   in posture 7–9 (a fighter who has just ducked) [bin].
 2. Victim without a sword → code 3 **[inf: the generic path then applies the element's numbers; the engine applies
    damage and KO directly]**.
 3. Parry `FUN_005c1b70(victim, attacker, side)`:
@@ -428,6 +465,14 @@ Keyset1 (Level.res TEXT [151..178]):
 
 ### Engine (`actions/sword.rs`, `actions/mod.rs`)
 - `SwordProfile::parse_all`, `sword::resolve` (the rules above), `strike_of_anim` / `anim_of_strike`.
+- `stats.rs` keeps the raw profile numbers; `actions::sword_index` turns them into the record `number − 1` [bin].
+- Low strikes: `LOW_STRIKE_ANIMS` maps 59/63 → 0xd and 60/64 → 0xc, and `anim_of_strike(0xd / 0xc)` = 59 / 60.
+  - `Scene::strike` posts a low strike only at a crouched target (case-0xb posture gate) [bin].
+  - `sword::resolve` returns `low_blocked` (code 0, nothing dealt) for such a target [bin].
+  - `Scene::strikes_against(i, target)` offers the low strikes against a crouched target and the normal ones
+    otherwise. The AI's melee pick uses it, so guards swing 59/60 at a crouched hero. The blows connect but, as in
+    the game, deal nothing **[inf: the game plays them only as a reply to an opponent's strike; the attack choice
+    in SWORDFIGHT 0xa0 is still not decoded, nor what (if anything) makes a crouched hero stand to fight]**.
 - Heroes:
   - `Order::Sword` walks to 0.8 × the strike's reach and plays the strike.
   - The slot cycles through the usable strikes **[inf: the original choice is not decoded]**.

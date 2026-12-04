@@ -152,7 +152,8 @@ fn profile_stats() {
     assert_eq!(st.soldier_ko_period(59), Some(10));
     assert_eq!(st.soldier(65), Some(150));
     assert_eq!(st.soldier_sword(6), Some(15));
-    assert_eq!(sword_index(st.soldier_sword(51), st.swords.len()), None);
+    // The "Mechant" crossbowman's 27 is the last record (1-based).
+    assert_eq!(sword_index(st.soldier_sword(51), st.swords.len()), Some(26));
 }
 
 #[test]

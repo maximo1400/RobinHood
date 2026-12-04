@@ -556,9 +556,12 @@ impl Actions {
     }
 }
 
+/// Section-1 record of a profile's fighting-profile number. The number is 1-based: both the PC
+/// (`FUN_0048fa30`) and the soldier (`FUN_004a1e90`) set-up call `FUN_0047ab00(number - 1, ...)`, which
+/// takes element `number - 1` of the profile vector (`FUN_005c1b20`).
 fn sword_index(index: Option<u32>, sword_count: usize) -> Option<usize> {
     index
-        .and_then(|index| usize::try_from(index).ok())
+        .and_then(|index| usize::try_from(index).ok()?.checked_sub(1))
         .filter(|&index| index < sword_count)
 }
 
@@ -890,6 +893,25 @@ impl Scene {
                     && st.reach_max > 0
                     && sword::anim_of_strike(k).is_some_and(|a| t.has(a))
             })
+            .collect()
+    }
+
+    /// Strike slots NPC / hero `i` can deliver at `target`. Against a crouched target only the low
+    /// strikes 0xc / 0xd connect (`FUN_0047e7d0`), so these are offered when `i` has their actions
+    /// (59 / 60). **[inf: the game plays them only as the `FUN_00485240` "special strike" reply to an
+    /// opponent's blow (AI event 0x19 → `FUN_00442190`); the attack choice in SWORDFIGHT 0xa0 is not
+    /// decoded]**.
+    pub fn strikes_against(&self, i: usize, target: usize) -> Vec<usize> {
+        if !self.crouched_any(target) {
+            return self.usable_strikes(i);
+        }
+        let t = AnimTable::new(self.sprites[i].object());
+        if self.sword_of(i).is_none() {
+            return Vec::new();
+        }
+        sword::LOW_STRIKES
+            .into_iter()
+            .filter(|&k| sword::anim_of_strike(k).is_some_and(|a| t.has(a)))
             .collect()
     }
 
@@ -1406,6 +1428,11 @@ impl Scene {
         if ground_dist(pa, pt) > ap.reach(slot).1 + STRIKE_SLACK {
             return; // swung at the air
         }
+        // Case 0xb of `FUN_00475bd0`: a low strike posts its element only at a target whose posture is
+        // 7..11 (the engine has crouched = 10 only) [bin].
+        if sword::LOW_STRIKES.contains(&slot) && !self.crouched_any(t) {
+            return;
+        }
         let ctx = sword::StrikeCtx {
             slot,
             attack_dir: dir_from_vector(pa.0 - pt.0, pa.1 - pt.1),
@@ -1471,7 +1498,8 @@ impl Scene {
         true
     }
 
-    /// NPC `i` swings strike `slot` (anims 67..75) at `target`. False if it cannot now.
+    /// NPC `i` swings strike `slot` (anims 67..75, or 59 / 60 for the low strikes 0xd / 0xc) at
+    /// `target`. False if it cannot now.
     pub fn npc_strike(&mut self, i: usize, target: usize, slot: usize) -> bool {
         let Some(anim) = sword::anim_of_strike(slot) else {
             return false;

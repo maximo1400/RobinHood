@@ -3,8 +3,11 @@
 //! Fighting profiles are `profile.cpf` section 1: 27 records of 348 bytes, serialized field by field by
 //! `FUN_00568e00` (RHProfileManager). A character's sword object (`+0x25c`) points at one of them: PCs by
 //! the u32 at profile `+0x40` (Robin 1, RobinTown 2, Little John 3 …), soldier types by the u32 at byte 36
-//! after their three strings (sword 15, halberd 12, archer 13, crossbow 20 …) **[inf: 0-based; the
-//! "Mechant" crossbowman uses 27, one past the end]**.
+//! after their three strings (sword 15, halberd 12, archer 13, crossbow 20 …). The number is **1-based**:
+//! `FUN_0048fa30` (PC) and `FUN_004a1e90` (soldier) call `FUN_0047ab00(number - 1, ranged - 1)`, and
+//! `FUN_005c1b20` takes element `number - 1` of the profile vector [bin]. So the archers (13), crossbowmen
+//! (20), the trainer (13) and their "Mechant" variants (22, 27) get the all-zero records 12 / 19 / 21 / 26:
+//! they have no melee damage [data].
 //!
 //! A strike (`0x27` sequence element, `FUN_00586270(1, 0x27, victim, attacker, sword, strike)`) is
 //! resolved by the victim in `FUN_0047e7d0`; see [`resolve`].
@@ -24,19 +27,31 @@ pub const STRIKE_ANIMS: [(u16, usize); 9] = [
     (74, 5),
     (75, 2),
 ];
-/// Low strikes 59..66 (case 0xb of `FUN_00475bd0`) hit a crouched / lying target with strike 0xc
-/// (actions 60 and 64) or 0xd (the others): health damage 1 (`FUN_005c1dd0`), no KO.
-pub const LOW_STRIKE_FIRST: u16 = 59;
-pub const LOW_STRIKE_LAST: u16 = 66;
+/// Low strikes: the "special strikes" 59..66 (AI substate 0xa1 SWORDFIGHT-SPECIAL-STRIKE) dispatch on the
+/// order id through the byte table at 0x47881c: 59, 60, 63, 64 → case 0xb of `FUN_00475bd0`, 61, 62, 65,
+/// 66 → case 0xc (no blow; the fighter ends low, posture 7). At the key frame, case 0xb posts element 0x27
+/// with strike 0xc (actions 60, 64) or 0xd (59, 63) when the target's posture `+0x144` is 7..11 [bin].
+/// Strikes 0xc / 0xd deal 1 health (`FUN_005c1dd0`) and no KO (`FUN_005c1db0`).
+pub const LOW_STRIKE_ANIMS: [(u16, usize); 4] = [(59, 0xd), (60, 0xc), (63, 0xd), (64, 0xc)];
+/// The two low strike slots.
+pub const LOW_STRIKES: [usize; 2] = [0xc, 0xd];
 
-/// Strike slot of a sword-attack action, if it is one.
+/// Strike slot of a sword-attack action (67..75, or a low strike), if it is one.
 pub fn strike_of_anim(anim: u16) -> Option<usize> {
-    STRIKE_ANIMS.iter().find(|s| s.0 == anim).map(|s| s.1)
+    STRIKE_ANIMS
+        .iter()
+        .chain(&LOW_STRIKE_ANIMS)
+        .find(|s| s.0 == anim)
+        .map(|s| s.1)
 }
 
-/// Action (animation id) that delivers strike `slot`.
+/// Action (animation id) that delivers strike `slot`: 67..75 for slots 0..8, 59 / 60 for 0xd / 0xc.
 pub fn anim_of_strike(slot: usize) -> Option<u16> {
-    STRIKE_ANIMS.iter().find(|s| s.1 == slot).map(|s| s.0)
+    STRIKE_ANIMS
+        .iter()
+        .chain(&LOW_STRIKE_ANIMS)
+        .find(|s| s.1 == slot)
+        .map(|s| s.0)
 }
 
 /// One of the ten strikes of a fighting profile (memory `+0x1c + 0x20·i`).
@@ -194,6 +209,9 @@ pub struct Outcome {
     pub parried: bool,
     /// The victim was out of the strike's reach (crouched / special posture, code 4).
     pub missed: bool,
+    /// A low strike (0xc / 0xd) reached a crouched victim: it connects (code 0, clash sound
+    /// `FUN_005a8220` in case 0x27 of `FUN_00472070`) but deals nothing.
+    pub low_blocked: bool,
 }
 
 /// Inputs of one resolution.
@@ -210,7 +228,8 @@ pub struct StrikeCtx {
 /// `FUN_0047e7d0`: the victim (with `victim` profile, `None` = no sword) receives strike `c.slot` of
 /// `attacker`. `roll()` returns `rand() % 99 + 1` (1..=99).
 ///
-/// - Crouched victims (posture 10) are only reached by strikes 0xc / 0xd (else code 4, nothing).
+/// - Crouched victims (posture 10): strikes 0xc / 0xd connect with code 0 and deal **nothing** (0x47e959 →
+///   0x47e987 returns 0 before any damage or KO roll); any other strike misses (code 4) [bin].
 /// - No sword: code 3 **[inf: the generic damage path then applies the strike's numbers; the engine
 ///   applies damage and KO directly]**.
 /// - Health: dealt if `parry < roll`, parry from [`SwordProfile::parry_chance`].
@@ -221,9 +240,11 @@ pub fn resolve(
     c: StrikeCtx,
     mut roll: impl FnMut() -> u16,
 ) -> Outcome {
-    if c.victim_crouched && c.slot != 0xc && c.slot != 0xd {
+    if c.victim_crouched {
+        let low = LOW_STRIKES.contains(&c.slot);
         return Outcome {
-            missed: true,
+            missed: !low,
+            low_blocked: low,
             ..Outcome::default()
         };
     }

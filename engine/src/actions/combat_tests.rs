@@ -185,10 +185,14 @@ fn sword_profiles_and_resolution() {
     let d = gd.read(&["DATA", "Configuration", "profile.cpf"]).unwrap();
     let st = Stats::parse(&d).unwrap();
     assert_eq!(st.swords.len(), 27);
-    // Robin (forest) fights with profile 1, Little John with 3 (staff, sweeps of type 6).
+    // Profile numbers are 1-based (`FUN_0047ab00(number - 1)`): Robin (forest) 1 → record 0, Robin
+    // in town 2 → record 1, Will 4 → record 3 (sweeps of type 6), a sword soldier 15 → record 14.
     assert_eq!(st.pc("RobinHood").unwrap().sword, 1);
-    assert_eq!(st.pc("LittleJohn").unwrap().sword, 3);
+    assert_eq!(st.pc("RobinTown").unwrap().sword, 2);
+    assert_eq!(st.pc("WillScarlet").unwrap().sword, 4);
     assert_eq!(st.soldier_sword(6), Some(15));
+    assert_eq!(sword_index(Some(1), st.swords.len()), Some(0));
+    assert_eq!(sword_index(Some(0), st.swords.len()), None);
     let robin = &st.swords[1];
     assert_eq!(robin.dist, [25, 50, 70, 150]);
     assert_eq!(
@@ -670,4 +674,121 @@ fn guard_wakes_a_knocked_out_comrade() {
         run(&mut s, &mut t, 60, &[], &mut []);
         assert_eq!(s.npc_state(body), Some(NpcState::Active));
     }
+}
+
+/// H01_Lin_VL with the AI off, Robin, and a visible "Guard A00" (halberd, profile number 12 → record 11).
+fn h01_guard_a00() -> Option<(Scene, usize, usize)> {
+    let gd = test_game_data()?;
+    let mut s = Scene::load(&gd, "H01_Lin_VL").unwrap();
+    s.ai.enabled = false;
+    let h = hero(&s, "RobinHood");
+    let g = *s
+        .actions
+        .npcs
+        .keys()
+        .filter(|&&i| {
+            let sp = &s.sprites[i];
+            !sp.hidden
+                && sp.motion.as_deref().is_some_and(|m| m.area.is_some())
+                && s.actors.iter().any(|a| {
+                    a.kind == ActorKind::Soldier
+                        && a.type_idx == Some(0)
+                        && (a.x as i32, a.y as i32) == sp.pos
+                })
+        })
+        .min()
+        .expect("no Guard A00 in H01_Lin_VL");
+    Some((s, h, g))
+}
+
+/// Guard A00 has damage on his strikes once the 1-based profile number is honoured, and hurts Robin.
+#[test]
+fn guard_a00_hurts_robin_in_h01() {
+    let Some((mut s, h, g)) = h01_guard_a00() else { return };
+    assert_eq!(s.actions.npcs[&g].sword, Some(11));
+    assert_eq!(s.actions.heroes[&h].sword, Some(0));
+    let strikes = s.usable_strikes(g);
+    assert!(!strikes.is_empty(), "Guard A00 has no usable strike");
+    place_near(&mut s, h, g, 40.0);
+    let before = s.actions.heroes[&h].health;
+    let (mut t, mut seen) = (1, vec![vec![]]);
+    let (mut landed, mut k) = (0, 0);
+    for _ in 0..600 {
+        if !s.npc_busy(g) && s.npc_strike(g, h, strikes[k % strikes.len()]) {
+            k += 1;
+        }
+        run(&mut s, &mut t, 1, &[g], &mut seen);
+        for e in s.drain_action_events() {
+            if let ActionEvent::Strike { by, health, ko, .. } = e
+                && by == g
+                && (health > 0 || ko > 0)
+            {
+                landed += 1;
+            }
+        }
+        if landed > 0 {
+            break;
+        }
+    }
+    assert!(landed > 0, "no damaging strike, anims {:?}", seen[0]);
+    let hero = &s.actions.heroes[&h];
+    assert!(hero.health < before || hero.ko_meter > 0 || s.is_down(h));
+}
+
+/// Against a crouched Robin the guard plays a low strike (59 / 60). It connects (code 0 of
+/// `FUN_0047e7d0`) but a crouched victim takes nothing; the same slot at a standing target posts nothing.
+#[test]
+fn guard_low_strike_reaches_crouched_robin() {
+    let Some((mut s, h, g)) = h01_guard_a00() else { return };
+    place_near(&mut s, h, g, 40.0);
+    let mut t = 1;
+    s.order_crouch(h, true).unwrap();
+    let mut seen = vec![vec![], vec![]];
+    run(&mut s, &mut t, 60, &[h, g], &mut seen);
+    assert!(s.crouched(h), "Robin did not crouch: {:?}", seen[0]);
+    let low = s.strikes_against(g, h);
+    assert!(!low.is_empty() && low.iter().all(|k| sword::LOW_STRIKES.contains(k)), "{low:?}");
+    s.drain_action_events();
+    let before = s.actions.heroes[&h].health;
+    assert!(s.npc_strike(g, h, low[0]));
+    let mut events = vec![];
+    for _ in 0..120 {
+        run(&mut s, &mut t, 1, &[h, g], &mut seen);
+        events.extend(s.drain_action_events());
+        if !s.npc_busy(g) {
+            break;
+        }
+    }
+    assert!(
+        seen[1].iter().any(|a| sword::LOW_STRIKE_ANIMS.iter().any(|l| l.0 == *a)),
+        "guard anims {:?}",
+        seen[1]
+    );
+    let hit = events.iter().find_map(|e| match *e {
+        ActionEvent::Strike { by, target, slot, health, ko, .. } if by == g && target == h => {
+            Some((slot, health, ko))
+        }
+        _ => None,
+    });
+    let (slot, health, ko) = hit.expect("the low strike did not reach Robin");
+    assert!(sword::LOW_STRIKES.contains(&slot));
+    assert_eq!((health, ko), (0, 0));
+    assert_eq!(s.actions.heroes[&h].health, before);
+    // Resolution rules: a low strike on a crouched victim connects without effect, a normal strike
+    // misses, and a low strike on a standing victim deals 1.
+    let p = s.sword_of(g).unwrap().clone();
+    let ctx = StrikeCtx {
+        slot: 0xc,
+        attack_dir: 0,
+        victim_dir: 8,
+        from_above: false,
+        victim_crouched: true,
+        pc_skill: None,
+    };
+    let o = sword::resolve(&p, None, ctx, || 50);
+    assert!(o.low_blocked && !o.missed && o.health == 0);
+    let o = sword::resolve(&p, None, StrikeCtx { slot: 1, ..ctx }, || 50);
+    assert!(o.missed && !o.low_blocked);
+    let o = sword::resolve(&p, None, StrikeCtx { victim_crouched: false, ..ctx }, || 50);
+    assert_eq!((o.health, o.ko), (1, 0));
 }
