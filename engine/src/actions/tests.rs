@@ -337,11 +337,14 @@ fn downed_character_takes_additional_ko_damage() {
 fn downed_pc_recovers_at_pc_rate() {
     let Some((mut s, _)) = scene() else { return };
     let h = hero(&s, "RobinHood");
-    assert_eq!(s.actions.heroes[&h].ko_period, PC_KO_PERIOD);
-    assert_eq!(s.actions.heroes[&h].ko_scale, PC_KO_SCALE);
+    // Profile `+0x8e` = 64 for every PC (PC vfunc `+0xc0`, `0x49ff60`).
+    assert_eq!(s.actions.heroes[&h].ko_period, 64);
+    assert_eq!(s.actions.heroes[&h].stats.as_ref().unwrap().ko_period, 64);
+    // Scale = current health (100): KO 80 → meter 80.
     s.on_hero_hit(h, None, Hit { health: 0, ko: 80 });
-    let duration = ko_recovery_ticks(80, PC_KO_PERIOD, PC_KO_PERIOD);
-    assert_eq!(duration, 25_551);
+    assert_eq!(s.actions.heroes[&h].ko_meter, 80);
+    let duration = ko_recovery_ticks(80, 64, 64);
+    assert_eq!(duration, 3_315);
     for tick in 1..duration {
         s.hero_timers(h, tick);
         assert!(s.hero_down(h), "woke early at tick {tick}");
@@ -353,6 +356,24 @@ fn downed_pc_recovers_at_pc_rate() {
             .iter()
             .any(|e| matches!(e, ActionEvent::WokeUp { target, .. } if *target == h))
     );
+}
+
+/// The PC KO scale is the hero's health before the blow (`+0xcc` = `0x49f500`, band member `+0x14`):
+/// a wounded hero goes down from a blow a healthy one shrugs off.
+#[test]
+fn pc_ko_scales_with_current_health() {
+    let Some((mut s, _)) = scene() else { return };
+    let h = hero(&s, "RobinHood");
+    s.on_hero_hit(h, None, Hit { health: 0, ko: 40 });
+    assert_eq!(s.actions.heroes[&h].ko_meter, 40);
+    assert!(!s.hero_down(h));
+    s.actions.heroes.get_mut(&h).unwrap().ko_meter = 0;
+    s.actions.heroes.get_mut(&h).unwrap().health = 50;
+    // KO applied before the health damage: 40 × 100 / 50 = 80 > 69.
+    s.on_hero_hit(h, None, Hit { health: 10, ko: 40 });
+    assert_eq!(s.actions.heroes[&h].ko_meter, 80);
+    assert_eq!(s.actions.heroes[&h].health, 40);
+    assert!(matches!(s.actions.heroes[&h].state, Some(NpcState::KnockedOut { .. })));
 }
 
 #[test]
@@ -381,13 +402,8 @@ fn ko_meter_state_round_trips_save() {
 
     let hero = &restored.heroes[&h];
     assert_eq!(
-        (
-            hero.ko_meter,
-            hero.ko_countdown,
-            hero.ko_period,
-            hero.ko_scale
-        ),
-        (177, 1, PC_KO_PERIOD, PC_KO_SCALE)
+        (hero.ko_meter, hero.ko_countdown, hero.ko_period),
+        (177, 1, PC_KO_PERIOD)
     );
     let npc = &restored.npcs[&v];
     assert_eq!(

@@ -40,8 +40,10 @@ pub const Y_STRETCH: f32 = 1.0 / anim::ISO_Y;
 pub const KO_DOWN_THRESHOLD: u16 = 69;
 pub const KO_UP_THRESHOLD: u16 = 30;
 pub const KO_METER_MAX: u16 = 300;
-const PC_KO_PERIOD: u16 = 500;
-const PC_KO_SCALE: u16 = 100;
+/// PC knock-out recovery period when profile.cpf has no record: the PC vfunc `+0xc0` (`0x49ff60`)
+/// returns the profile record u16 `+0x8e`, which is 64 for every PC [bin + data]. The PC hit scale
+/// (`+0xcc`, `0x49f500`) is the hero's current health (band member `+0x14`), see [`Scene::on_hero_hit`].
+const PC_KO_PERIOD: u16 = 64;
 const DEFAULT_KO_PERIOD: u16 = 25;
 const DEFAULT_KO_SCALE: u16 = 100;
 /// Punch reach, ground pixels **[inf]**.
@@ -435,21 +437,25 @@ pub struct Hero {
     pub max_health: u16,
     pub ko_meter: u16,
     pub ko_countdown: u16,
+    /// Recovery period: profile `+0x8e` (PC vfunc `+0xc0`). The hit scale is the current health.
     pub ko_period: u16,
-    pub ko_scale: u16,
     /// Standing, knocked out, or dead (same rules as NPCs).
     pub state: Option<NpcState>,
     pub sword: Option<usize>,
     recover_at: Option<u64>,
-    /// Knocked down (`knock_flat`): the fall animation while he falls or lies. The floor state below is
-    /// not saved: a hero loaded on the ground simply stands at his next order.
+    /// Knocked down (`knock_flat`): the fall animation while he falls or lies. Saved with the get-up and
+    /// resume state below (save version 4).
     flat: Option<u16>,
     /// The knock-down queued the get-up after the fall: 49 after a standing fall that dealt KO points
     /// (`FUN_00483d90`) [bin].
     get_up: bool,
     /// Get-up animation being played after a knock-down or a knock-out.
     rising: Option<u16>,
-    /// Walk ordered while the hero lay or was getting up (path, running): resumed once he stands.
+    /// Walk suspended by a blow (hit reaction 40 or knock-down), or ordered while the hero lay or was
+    /// getting up (path, running): resumed once he stands. In Game.exe a damage element (0x26 / 0x27,
+    /// class 5 in `FUN_00471f20`) arriving during a move element (class 8) gets code 2 from
+    /// `FUN_0046ad00`, so `FUN_004646e0` makes it current and chains the move after it
+    /// (`FUN_005857c0`, status 4): the move is paused and re-run, not cancelled [bin].
     resume: Option<(Vec<crate::nav::PathPoint>, bool)>,
     next_strike: usize,
     steps: VecDeque<Step>,
@@ -626,13 +632,13 @@ pub fn attach(scene: &mut Scene, gd: &GameData) {
                 let st = stats.pc(hero_stem(s)).cloned();
                 let ammo = st.as_ref().map_or([0; 3], |p| p.ammo);
                 let sword = sword_idx(st.as_ref().map(|p| p.sword));
+                let ko_period = st.as_ref().map_or(PC_KO_PERIOD, |p| p.ko_period);
                 let hero = Hero {
                     stats: st,
                     ammo,
                     health: HERO_HEALTH as i32,
                     max_health: HERO_HEALTH,
-                    ko_period: PC_KO_PERIOD,
-                    ko_scale: PC_KO_SCALE,
+                    ko_period,
                     state: Some(NpcState::Active),
                     sword,
                     ..Hero::default()
@@ -667,12 +673,16 @@ pub fn attach(scene: &mut Scene, gd: &GameData) {
                         .type_idx
                         .and_then(|idx| stats.soldier_ko_period(idx))
                         .unwrap_or(DEFAULT_KO_PERIOD),
-                    Some(x) if x.kind == ActorKind::Pc => PC_KO_PERIOD,
+                    Some(x) if x.kind == ActorKind::Pc => x
+                        .rhs
+                        .as_deref()
+                        .and_then(|r| stats.pc(r))
+                        .map_or(PC_KO_PERIOD, |p| p.ko_period),
                     _ => DEFAULT_KO_PERIOD,
                 };
                 let ko_scale = match actor {
                     Some(x) if x.kind == ActorKind::Soldier => health.max(1),
-                    Some(x) if x.kind == ActorKind::Pc => PC_KO_SCALE,
+                    Some(x) if x.kind == ActorKind::Pc => HERO_HEALTH,
                     _ => DEFAULT_KO_SCALE,
                 };
                 let npc = Npc {
@@ -1423,6 +1433,8 @@ impl Scene {
         // Already lying after a knock-down: the blow reaction (`FUN_00474d60`, sprite posture 3) plays
         // nothing [bin].
         let floored = self.hero_floored(h);
+        // A plain walk is paused by the blow and resumed after the reaction (see `Hero::resume`).
+        let walk = if hero.busy() { None } else { self.walk_left(h) };
         if hero.busy() {
             self.cancel(h);
         }
@@ -1433,8 +1445,11 @@ impl Scene {
         self.actions.stimuli.hits.push((h, source));
         let hero = self.actions.heroes.get_mut(&h)?;
         let was_down = hero.down();
+        // KO first, scaled by the health before the blow: the victim of element 0x26 calls `+0xd8(ko)`
+        // then `+0xbc(health)`, and the PC scale `+0xcc` (`0x49f500`) is the health itself [bin].
+        let scale = hero.health.clamp(1, i32::from(u16::MAX)) as u16;
+        add_ko_damage(&mut hero.ko_meter, hit.ko, scale);
         hero.health -= hit.health as i32;
-        add_ko_damage(&mut hero.ko_meter, hit.ko, hero.ko_scale);
         let mut events = vec![ActionEvent::Hit {
             tick: now,
             target: h,
@@ -1475,7 +1490,11 @@ impl Scene {
             let dir = sprite_dir(&self.sprites[h]);
             let len = self.play(h, anim, dir, true);
             if anim == ids::HIT {
-                self.actions.heroes.get_mut(&h).unwrap().recover_at = Some(now + len.max(1));
+                let hero = self.actions.heroes.get_mut(&h).unwrap();
+                hero.recover_at = Some(now + len.max(1));
+                if walk.is_some() {
+                    hero.resume = walk;
+                }
             }
         }
         self.actions.events.extend(events);
@@ -1585,7 +1604,8 @@ impl Scene {
     /// With `get_up` (a standing fall that dealt KO points) the get-up 49 follows. Otherwise the game
     /// queues nothing and a hero lies until the player's next order, which first plays the get-up
     /// (`hero_timers`, `start_steps`) **[inf: the original posture change on the next order is not
-    /// traced]**. An NPC always gets up after the fall **[inf without KO points: in the game its AI's
+    /// traced]**. A walk he was on is paused, not cancelled (see [`Hero::resume`]): he gets up and walks
+    /// on. An NPC always gets up after the fall **[inf without KO points: in the game its AI's
     /// next order does]**. Nothing happens to a character already lying or falling (sprite posture 3 /
     /// 9: the default branch of `FUN_00483d90` only re-sets the posture) [bin].
     fn knock_flat(&mut self, i: usize, by: usize, get_up: bool) {
@@ -1609,6 +1629,12 @@ impl Scene {
             return;
         }
         let h = i;
+        // The sweep (element 0x27) pauses a plain walk like any blow: he gets up and walks on.
+        let walk = if self.actions.heroes[&h].busy() {
+            None
+        } else {
+            self.walk_left(h)
+        };
         if self.actions.heroes[&h].busy() {
             self.cancel(h);
         }
@@ -1638,7 +1664,28 @@ impl Scene {
         hero.flat = Some(anim);
         hero.get_up = get_up;
         hero.rising = None;
-        hero.resume = None;
+        hero.resume = walk;
+    }
+
+    /// Rest of hero `h`'s walk (path from the next point, running), if he is walking.
+    fn walk_left(&self, h: usize) -> Option<(Vec<crate::nav::PathPoint>, bool)> {
+        self.sprites[h]
+            .motion
+            .as_deref()
+            .filter(|m| m.is_moving())
+            .map(|m| (m.path[m.next..].to_vec(), m.running))
+    }
+
+    /// Hero `h` has a walk waiting to resume after a hit reaction or a knock-down.
+    pub fn hero_walk_pending(&self, h: usize) -> bool {
+        self.actions.heroes.get(&h).is_some_and(|x| x.resume.is_some())
+    }
+
+    /// A new move order for hero `h` replaces a walk paused by a blow.
+    pub fn drop_paused_walk(&mut self, h: usize) {
+        if let Some(x) = self.actions.heroes.get_mut(&h) {
+            x.resume = None;
+        }
     }
 
     /// Hero `h` is on the ground after [`Self::knock_flat`] (falling, lying) or getting up.
@@ -2904,7 +2951,6 @@ impl Actions {
                 w.u16(h.ko_meter);
                 w.u16(h.ko_countdown);
                 w.u16(h.ko_period);
-                w.u16(h.ko_scale);
                 w.opt(h.state.as_ref(), write_npc_state);
                 w.opt(h.sword.as_ref(), |w, &s| w.usize(s));
                 w.opt(h.recover_at.as_ref(), |w, &t| w.u64(t));
@@ -2939,6 +2985,19 @@ impl Actions {
                     w.i32(ap.aimed_at.0);
                     w.i32(ap.aimed_at.1);
                     w.u8(ap.tries);
+                });
+                // Knock-down / hit-reaction state (save version 4).
+                w.opt(h.flat.as_ref(), |w, &a| w.u16(a));
+                w.bool(h.get_up);
+                w.opt(h.rising.as_ref(), |w, &a| w.u16(a));
+                w.opt(h.resume.as_ref(), |w, (path, running)| {
+                    w.vec(path, |w, pt| {
+                        w.f32_pair(pt.pos);
+                        w.usize(pt.area);
+                        w.u16(pt.layer);
+                        w.opt(pt.link.as_ref(), |w, &l| w.usize(l));
+                    });
+                    w.bool(*running);
                 });
             },
         );
@@ -3026,7 +3085,6 @@ impl Actions {
             let ko_meter = r.u16()?;
             let ko_countdown = r.u16()?;
             let ko_period = r.u16()?;
-            let ko_scale = r.u16()?;
             let state = r.opt(read_npc_state)?;
             let sword = r.opt(|r| r.usize())?;
             let recover_at = r.opt(|r| r.u64())?;
@@ -3063,6 +3121,20 @@ impl Actions {
                     tries: r.u8()?,
                 })
             })?;
+            let flat = r.opt(|r| r.u16())?;
+            let get_up = r.bool()?;
+            let rising = r.opt(|r| r.u16())?;
+            let resume = r.opt(|r| {
+                let path = r.vec(|r| {
+                    Ok(crate::nav::PathPoint {
+                        pos: r.f32_pair()?,
+                        area: r.usize()?,
+                        layer: r.u16()?,
+                        link: r.opt(|r| r.usize())?,
+                    })
+                })?;
+                Ok((path, r.bool()?))
+            })?;
             Ok((
                 k,
                 (
@@ -3073,7 +3145,6 @@ impl Actions {
                     ko_meter,
                     ko_countdown,
                     ko_period,
-                    ko_scale,
                     state,
                     sword,
                     recover_at,
@@ -3081,6 +3152,7 @@ impl Actions {
                     steps,
                     running,
                     approaching,
+                    (flat, get_up, rising, resume),
                 ),
             ))
         })?;
@@ -3094,7 +3166,6 @@ impl Actions {
                 ko_meter,
                 ko_countdown,
                 ko_period,
-                ko_scale,
                 state,
                 sword,
                 recover_at,
@@ -3102,6 +3173,7 @@ impl Actions {
                 steps,
                 running,
                 approaching,
+                (flat, get_up, rising, resume),
             ),
         ) in hero_entries
         {
@@ -3113,7 +3185,6 @@ impl Actions {
             entry.ko_meter = ko_meter;
             entry.ko_countdown = ko_countdown;
             entry.ko_period = ko_period;
-            entry.ko_scale = ko_scale;
             entry.state = state;
             entry.sword = sword;
             entry.recover_at = recover_at;
@@ -3121,6 +3192,10 @@ impl Actions {
             entry.steps = steps;
             entry.running = running;
             entry.approaching = approaching;
+            entry.flat = flat;
+            entry.get_up = get_up;
+            entry.rising = rising;
+            entry.resume = resume;
         }
         self.npcs = r.hash_map(
             |r| r.usize(),

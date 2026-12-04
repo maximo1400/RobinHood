@@ -24,6 +24,9 @@ pub struct PcStats {
     pub health: u16,
     /// `+0x40`: fighting profile (index into `profile.cpf` section 1, see [`super::sword`]).
     pub sword: u32,
+    /// `+0x8e`: knock-out recovery period, returned by the PC vfunc `+0xc0` (`0x49ff60`, profile record
+    /// `[+0x5fc]+0x8e`). 64 for every PC in the shipped file [bin + data].
+    pub ko_period: u16,
 }
 
 impl PcStats {
@@ -84,7 +87,8 @@ impl Stats {
                 *s = r.u32()?;
             }
             r.skip(1 + 17 + 8)?; // u8 +0x6c, bound (4 f32 + u8), point (2 f32)
-            r.skip(2 + 4 + 4)?; // u16 +0x8e, u32 +0x94, u32 +0x98
+            let ko_period = r.u16()?; // +0x8e
+            r.skip(4 + 4)?; // u32 +0x94, u32 +0x98
             let health = r.u16()?; // +0x92
             r.skip(2)?; // +0x90
             pcs.push(PcStats {
@@ -94,6 +98,7 @@ impl Stats {
                 skills,
                 health,
                 sword,
+                ko_period,
             });
         }
         let mut soldier_health = Vec::new();

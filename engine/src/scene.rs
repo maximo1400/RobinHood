@@ -617,6 +617,7 @@ impl Scene {
         };
         let targets = crate::orders::group_targets(nav, ta, tp, who.len());
         let mut n = 0;
+        let mut moved = Vec::new();
         for (&i, &(area, goal)) in who.iter().zip(&targets) {
             let s = &self.sprites[i];
             let Some(m) = s.motion.as_deref() else {
@@ -640,7 +641,12 @@ impl Scene {
                 n += 1;
                 s.anim = m.anim;
                 s.anim_hold = false;
+                moved.push(i);
             }
+        }
+        // The new order replaces a walk paused by a blow (`crate::actions`).
+        for i in moved {
+            self.drop_paused_walk(i);
         }
         n
     }

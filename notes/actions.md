@@ -83,9 +83,22 @@ Order/action system of Game.exe, and what `engine/src/actions/` implements. Tags
     (`0x6779d0 + 0x8c` = `FUN_00475bd0`); `+0xd8` there is the shared `0x471e50`. In it: `+0xb4` = `0x49e850`,
     `+0xb8` = `0x49e8a0`, `+0xc0` = `0x49ff60` (returns the profile record u16 `+0x8e`), `+0xcc` = `0x49f500`
     (u16 `+0x14` of the object at `+0x600`), `+0xd4` = `0x49b930`, `+0xdc` = `0x49b9c0`, `+0xe0` = `0x49f520`,
-    `+0x104` = `0x49bfd0`. What `0x677824` is stays open. The PC rows below (period 500, scale 100, the
-    `+0x44`..`+0xd4` list) were read from `0x677824` and **need re-checking against `0x677dfc`**; the engine
-    still uses 500 / 100.
+    `+0x104` = `0x49bfd0`. What `0x677824` is stays open; the round-11/12 "PC" rows read from it were wrong.
+  - **Round 14, decoded [bin + data]:** the PC constructor (`0x48f2xx`, which writes vtable `0x677dfc` at
+    `0x48f33b`) stores `[ebp+0x40]` (the section-3 profile record, fallback `DAT_006c0e84+0x14` records) at
+    `+0x5fc` and the **band member object** `ebp` at `+0x600`.
+    - `+0xc0` = `0x49ff60`: u16 `[+0x5fc]+0x8e` = the profile record field the serializer `FUN_00565490`
+      reads right after the SBGeoPoint. **64 for every PC** in profile.cpf (Robin, RobinTown, Little John,
+      Tuck, Stuteley, Will, Marian, MerryManA/B/C) — the same period as an ordinary soldier.
+    - `+0xc4` = `0x49f6a0` writes u16 `[+0x600]+0x14`; `+0xcc` = `0x49f500` reads it. `+0xd4` = `0x49b930`
+      calls the shared health setter `FUN_00482150` (which ends in `+0xc4`) and compares the result through
+      `+0xcc`, so **`[+0x600]+0x14` is the hero's health**: the band member's `+0x14` (`notes/campaign.md`),
+      set to **100** by the band-member constructors `0x55bc30` / `0x55bc90` and capped at 100 by healing.
+    - So the PC KO scale is the hero's **current** health, not a constant. The soldier vtable `0x677ff4` has
+      the same shape (`+0xc4` `0x48e620` / `+0xcc` `0x48e610` on `+0x4c8`, `+0xd4` `0x482150`), so a
+      soldier's scale is also its current health (the engine still uses the full health for NPCs).
+    - In case 0x26 of `FUN_00472070` the victim calls `+0xd8(ko)` (0x47329b) **before** `+0xbc(health)`
+      (0x4732b8): the KO is scaled by the health before the blow.
   - The meter is a u16 at `+0x1c8`, clamped to 0..300.
     - `+0x1ce` is the KO flag.
     - `+0x1ca` is the recovery countdown.
@@ -103,7 +116,7 @@ Order/action system of Game.exe, and what `engine/src/actions/` implements. Tags
 
 | class | `+0xc0` recovery period | `+0xcc` KO scale |
 |---|---|---|
-| PC (`0x677824`) | `0x470450` = **500** | `0x48f910` = 100 |
+| PC (`0x677dfc`) | `0x49ff60` = profile `+0x8e` = **64** | `0x49f500` = current health (band member `+0x14`, starts at 100) |
 | soldier (`0x677ff4`) | `0x4a5b90` = profile record `+0x7c` (via `+0xa1c`) | `0x48e610` = `+0x4c8` (set by `+0xc4`, `0x48e620`) |
 | generic human (`0x677bf8`) | `0x642ba3` returns **25** | shared `0x48e610` / `0x48e620` getter/setter |
 
@@ -131,12 +144,14 @@ Order/action system of Game.exe, and what `engine/src/actions/` implements. Tags
   `0x677bf8+0xc0` returns 25, and its constructor initializes the KO scale to 100 [bin]. Civilians likely use
   this vtable [inf].
 
-  - For PCs, recovery is nearly nil: a punch of 80 needs (80−29) × 501 ticks ≈ 17 min, so a knocked-out hero
-    effectively has to be revived [inf: from the numbers].
+  - For PCs (period 64, round 14): a KO of 80 on a healthy hero gives meter 80 → (80−29) × 65 = **3315 ticks
+    ≈ 133 s**; on a hero at 50 health the same blow gives 160 → 131 × 65 ≈ 341 s. (The round-11 "≈ 17 min"
+    came from the wrong vtable.)
   - `+0x254` stores a carrier pointer: the setter writes the passed pointer and clears it on release, while the
     character follows the referenced sprite [bin]. It is not a boolean flag.
 - **Waking / reviving a knocked-out character** (round 12) [bin unless tagged]:
-  - In the PC vtable `0x677824` frame, these vfuncs are used:
+  - In the vtable `0x677824` frame (round 12; **not** the PC vtable, see the round-14 correction above),
+    these vfuncs are used:
     - `+0x44` = `0x485e90`, set posture (`sprite+0x8c`);
     - `+0x48` = `0x470160`, is dead (`+0xcc() < 1`);
     - `+0xcc` = `0x48e610`, health getter (`+0x4c8`);
@@ -215,7 +230,9 @@ Order/action system of Game.exe, and what `engine/src/actions/` implements. Tags
 - Health values:
   - soldiers: profile.cpf section 4, the u16 right after the three strings (80..120) [data];
   - civilians: 50 [inf];
-  - PCs: unknown. `+0x92` (Robin 100, Will 200), used in round 5, is the AI's forest visibility factor (`notes/ai.md`); the engine initializes every PC to 100 **[inf]** (`HERO_HEALTH`) and the HUD / defeat check use live action health.
+  - PCs: **100**, held by the band member object (`+0x600` → `+0x14`, constructor `0x55bc30`) [bin, round 14].
+    `+0x92` (Robin 100, Will 200), used in round 5, is the AI's forest visibility factor (`notes/ai.md`). The
+    engine starts every PC at 100 (`HERO_HEALTH`); the HUD / defeat check use live action health.
 - Soldier stats use each BORG actor's section-4 profile index (`type_idx`), not its `.rhs` stem:
   duplicate names such as `Crossbowman05`, `Knight02` and `Officer02` have distinct records. `SD[51]`
   (`Crossbowman05`) has sword index 27 although section 1 has 27 entries; the engine ignores that
@@ -316,7 +333,8 @@ Keyset1 (Level.res TEXT [151..178]):
 - QuickActions (`engine/src/actions/quick.rs`, **[inf]**): successful move, context, action and scroll orders accumulate (max 64); Save copies them to a single sequence, Start replays one command at a time after the preceding heroes become idle, and Clear erases all state. The original slot labels are confirmed, but this exact capture/replay model is not.
 - NPCs:
   - `Npc { health, ko_meter, ko_countdown, ko_period, ko_scale, state: Active | KnockedOut{until} | Dead,
-    tied, carried_by }`; heroes use the same KO meter with PC period 500 and scale 100.
+    tied, carried_by }`; heroes use the same KO meter with the profile period (`PcStats::ko_period`, 64) and
+    their current health as the scale, applied before the health damage (`on_hero_hit`, round 14).
   - A hit locks the NPC away from the AI (`Ai::set_locked`) and stops its mover. It is unlocked when it is back on
     its feet.
 - **AI hooks:**
@@ -590,8 +608,18 @@ Keyset1 (Level.res TEXT [151..178]):
       during the fall makes the fall end with the get-up;
     - `Scene::hero_floored` (falling, lying or getting up) and `Scene::hero_lying` (waiting for an order);
       blows on a floored hero play no hit animation (`FUN_00474d60` on a lying sprite) [bin]. The floor state
-      (`Hero::flat`, `get_up`, `rising`, `resume`) is not saved: a hero loaded on the ground stands at his next
-      order.
+      (`Hero::flat`, `get_up`, `rising`, `resume`) is saved (save version 4, round 14).
+    - **A blow pauses a walk, it does not cancel it** [bin, round 14]. Element arbitration `FUN_004646e0`
+      (called for each new element) compares the current element (`+0x130`) with the new one through
+      `FUN_0046ad00(current, new)` on their classes `+0x5c` (`FUN_00471f20` / `FUN_0046abd0` via the PC
+      vfunc `+0x94` = `0x494850`): damage elements 0x26..0x2c and 0x44 are class **5**; moves (0x1a, 0x14
+      without flag 2, …) class **8**. Current 8 / new 5 → **code 2**: the new element becomes current and the
+      old one is chained after it (`FUN_005857c0` with `ecx` = old at 0x464845; its orders are dropped and its
+      status set to 4), so the move element is re-run after the hit / knock-down. Code 3 (e.g. new class 2
+      or 3 on a class-8 move) would abort the old element with status 6. `FUN_005d51b0` always returns 1.
+      The engine keeps the rest of the path in `Hero::resume` on a hit reaction 40 (`on_hero_hit`) and on a
+      knock-down (`knock_flat`, then the get-up, then the walk); a new move order drops it
+      (`Scene::drop_paused_walk`). An action approach (busy hero) is still cancelled **[inf]**.
   - **Healing** (round 14): `Order::Heal`, armed by the slot holding item 16 (`ITEM_HEAL`; `slot_order` → G/H/J,
     `armed_hero`) [bin]. `can_order` needs item 16 with charges (`Hero::heal_charges`), anim 217 (238 on
     oneself), a living hero target, no carried body. The healer stands up if crouched, walks to `HEAL_REACH` 45

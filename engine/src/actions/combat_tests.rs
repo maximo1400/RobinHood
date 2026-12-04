@@ -607,8 +607,8 @@ fn hero_revives_a_knocked_out_teammate() {
     place_near(&mut s, john, anchor, 140.0);
     s.on_hero_hit(robin, None, Hit { health: 0, ko: PUNCH_KO });
     assert!(matches!(s.actions.heroes[&robin].state, Some(NpcState::KnockedOut { .. })));
-    // Without help Robin would lie for ~17 minutes (PC period 500).
-    assert!(ko_recovery_ticks(s.actions.heroes[&robin].ko_meter, PC_KO_PERIOD, PC_KO_PERIOD) > 20_000);
+    // Without help Robin would lie for (80 − 29) × 65 ticks ≈ 2.2 minutes (PC period 64).
+    assert_eq!(ko_recovery_ticks(s.actions.heroes[&robin].ko_meter, PC_KO_PERIOD, PC_KO_PERIOD), 3_315);
     assert_eq!(s.can_order(robin, Order::Revive, john), Err("hero is down"));
     assert_eq!(s.can_order(john, Order::Revive, john), Err("cannot revive oneself"));
     assert_eq!(s.order_context(john, robin, false), Ok(Order::Revive));
@@ -1150,4 +1150,108 @@ fn non_healer_cannot_heal() {
     assert!((0..3).all(|k| s.slot_order(r, k) != Some(Order::Heal)));
     assert!(s.order_action(r, Order::Heal, m).is_err());
     assert_eq!(s.actions.heroes[&m].health, 30);
+}
+
+/// Robin walking at least 80 px on the H01 map near Guard A00, or None if no such walk is found.
+fn walking_robin(s: &mut Scene, h: usize, g: usize) -> Option<(f32, f32)> {
+    place_near(s, h, g, 120.0);
+    let from = s.feet_of(h);
+    for (dx, dy) in [(150.0, 0.0), (-150.0, 0.0), (0.0, 150.0), (0.0, -150.0), (100.0, 100.0), (-100.0, -100.0)] {
+        if s.order_move(&[h], (from.0 + dx, from.1 + dy), false) > 0 {
+            let m = s.sprites[h].motion.as_deref().unwrap();
+            let end = m.path.last().unwrap().pos;
+            if ground_dist(end, from) >= 80.0 {
+                return Some(end);
+            }
+        }
+        s.order_stop(&[h]);
+    }
+    None
+}
+
+/// A blow on a walking hero pauses the walk: the hit reaction 40 plays, then he walks on (the damage
+/// element, class 5, suspends the move element, class 8: `FUN_0046ad00` code 2) [bin].
+#[test]
+fn hit_reaction_pauses_the_walk() {
+    let Some((mut s, h, g)) = h01_guard_a00() else { return };
+    let Some(end) = walking_robin(&mut s, h, g) else { return };
+    let mut t = 1;
+    let mut seen = vec![vec![]];
+    run(&mut s, &mut t, 5, &[h], &mut seen);
+    s.on_hero_hit(h, Some(g), Hit { health: 5, ko: 0 });
+    assert_eq!(s.sprites[h].anim, ids::HIT);
+    assert!(s.hero_walk_pending(h));
+    let at = s.feet_of(h);
+    let mut resumed = false;
+    for _ in 0..400 {
+        run(&mut s, &mut t, 1, &[h], &mut seen);
+        resumed |= s.sprites[h].motion.as_deref().is_some_and(|m| m.is_moving());
+        if resumed && ground_dist(s.feet_of(h), end) < 5.0 {
+            break;
+        }
+    }
+    assert!(resumed, "anims {:?}", seen[0]);
+    assert!(!s.hero_walk_pending(h));
+    assert!(ground_dist(s.feet_of(h), at) > 20.0, "anims {:?}", seen[0]);
+}
+
+/// A new order during the hit reaction replaces the paused walk.
+#[test]
+fn new_order_replaces_the_paused_walk() {
+    let Some((mut s, h, g)) = h01_guard_a00() else { return };
+    let Some(_) = walking_robin(&mut s, h, g) else { return };
+    let mut t = 1;
+    let mut seen = vec![vec![]];
+    s.on_hero_hit(h, Some(g), Hit { health: 5, ko: 0 });
+    assert!(s.hero_walk_pending(h));
+    let from = s.feet_of(h);
+    if s.order_move(&[h], (from.0 + 1.0, from.1), false) == 0 {
+        return;
+    }
+    run(&mut s, &mut t, 200, &[h], &mut seen);
+    assert!(!s.hero_walk_pending(h));
+    assert!(ground_dist(s.feet_of(h), from) < 10.0, "anims {:?}", seen[0]);
+}
+
+/// A sweep floors a walking hero; once the fall ends he gets up and walks on (S05: a crouched Little
+/// John given a walk order was swept and then lay forever).
+#[test]
+fn swept_walker_gets_up_and_walks_on() {
+    let Some((mut s, h, g)) = h01_guard_a00() else { return };
+    let Some(end) = walking_robin(&mut s, h, g) else { return };
+    let mut t = 1;
+    let mut seen = vec![vec![]];
+    run(&mut s, &mut t, 3, &[h], &mut seen);
+    s.knock_flat(h, g, false);
+    assert!(s.hero_floored(h) && s.hero_walk_pending(h));
+    let at = s.feet_of(h);
+    for _ in 0..600 {
+        run(&mut s, &mut t, 1, &[h], &mut seen);
+        if !s.hero_floored(h) && ground_dist(s.feet_of(h), end) < 5.0 {
+            break;
+        }
+    }
+    assert!(seen[0].contains(&ids::GET_UP), "anims {:?}", seen[0]);
+    assert!(!s.hero_floored(h));
+    assert!(ground_dist(s.feet_of(h), at) > 20.0, "anims {:?}", seen[0]);
+}
+
+/// The knock-down state (fall, get-up, paused walk) survives a save / load.
+#[test]
+fn knock_down_state_round_trips_save() {
+    let Some((mut s, h, g)) = h01_guard_a00() else { return };
+    let Some(_) = walking_robin(&mut s, h, g) else { return };
+    s.knock_flat(h, g, true);
+    let x = &s.actions.heroes[&h];
+    let before = (x.flat, x.get_up, x.rising, x.resume.as_ref().map(|r| (r.0.len(), r.1)));
+    assert!(before.0.is_some() && before.1 && before.3.is_some());
+    let mut w = crate::save::codec::BinWriter::new();
+    s.actions.serialize_state(&mut w);
+    let bytes = w.into_bytes();
+    let mut r = crate::save::codec::BinReader::new(&bytes);
+    let mut restored = Actions::default();
+    restored.restore_state(&mut r).unwrap();
+    let y = &restored.heroes[&h];
+    assert_eq!((y.flat, y.get_up, y.rising, y.resume.as_ref().map(|r| (r.0.len(), r.1))), before);
+    assert_eq!(y.resume.as_ref().unwrap().0[0].pos, x.resume.as_ref().unwrap().0[0].pos);
 }

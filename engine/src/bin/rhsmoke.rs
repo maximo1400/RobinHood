@@ -616,6 +616,11 @@ fn run_mission(gd: &GameData, mission: &str, seed: u64, ticks: u64, no_script: b
                             ));
                         }
                     }
+                } else if scene.hero_walk_pending(h) {
+                    // A blow paused the walk (hit reaction or knock-down); it resumes afterwards,
+                    // as in Game.exe (`FUN_0046ad00` code 2 suspends the move element).
+                    tr.stall_ticks = 0;
+                    tr.last_pos = m.pos;
                 } else {
                     if tr.active_move_order {
                         let hero_busy = scene.actions.heroes.get(&h).is_some_and(|x| x.busy());

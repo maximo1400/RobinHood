@@ -19,3 +19,18 @@ script errors, stuck heroes and save/load mismatches.
     stand-up cancels the walk.
   - **Save mismatch** (H05, Str03): after a reload a hero plays anim 40 instead of the knock-down anim 44.
     The new knock-down state (round 13) is not saved yet.
+
+## Run 2026-12-04, round 14 (seeds 1 and 2, all 39 missions)
+- **78 runs, 0 flagged**: no panics, no script errors, no stuck heroes, no save mismatches. 24 runs reached an
+  outcome within 3000 ticks (15 victories, 9 defeats); four runs logged 1–3 script diagnostics.
+- **Fixed during the round:**
+  - Save mismatches (H05, Str03): the hero knock-down state (`flat`, `get_up`, `rising`, `resume`) is now
+    serialized. Save version is now 4.
+  - S05 "stand-up": the crouched Little John was not standing up on his own. A guard sweep floored him
+    (anim 46, which un-crouches) two ticks after the walk order, and with no KO points he lay until the
+    next order. In Game.exe the sweep element only suspends the move element (`FUN_0046ad00` code 2,
+    `notes/actions.md` §4), so the engine now resumes the walk after the get-up.
+  - The other "stuck" heroes were walks stopped by a hit reaction (40). That is a pause in Game.exe too, so
+    the walk now resumes after the reaction. The detector skips a hero whose walk is paused
+    (`Scene::hero_walk_pending`) instead of ignoring recent hits.
+  - PC KO: period 64 (profile `+0x8e`) and scale = current health (was 500 / 100, read from the wrong vtable).
