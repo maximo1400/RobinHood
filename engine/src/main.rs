@@ -580,6 +580,7 @@ impl<'tc, C> Session<'tc, C> {
         if let Some(rt) = self.script.as_ref() {
             self.hud.sync_objectives(&rt.host.objectives, sys);
         }
+        self.hud.sync_action_slots(&self.scene, &self.sel.heroes, self.armed);
         self.hud.update_cursor_for_scene(&self.scene, &self.cam, tick, &self.sel.heroes, self.armed);
     }
 
@@ -592,8 +593,19 @@ impl<'tc, C> Session<'tc, C> {
             UiAction::SelectAllHeroes => self.sel.heroes = self.scene.heroes(),
             UiAction::SetCrouch(c) => self.crouch(c),
             UiAction::SoundHorn => eprintln!("horn: not implemented yet"),
+            UiAction::ArmActionSlot(slot) => self.arm_slot(slot),
             _ => {}
         }
+    }
+
+    /// Action slot `slot` (G/H/J or its HUD button): the first selected hero with something in that
+    /// slot arms it (Robin's bow with Little John also selected); the same slot again puts it away.
+    fn arm_slot(&mut self, slot: usize) {
+        let order = self.sel.heroes.iter().find_map(|&h| self.scene.slot_order(h, slot));
+        if order.is_none() {
+            eprintln!("action {} is not available for the selected heroes", slot + 1);
+        }
+        self.armed = if order == self.armed { None } else { order };
     }
 
     /// Carry out the armed `order` (e.g. Robin's bow) on character `v` with the selected hero who has it.
@@ -662,11 +674,6 @@ impl<'tc, C> Session<'tc, C> {
             self.sel.press = None;
             self.sel.pan_from = None;
             self.ui_press = release_pending;
-            return None;
-        }
-        if matches!(ev, Event::MouseButtonUp { mouse_btn: MouseButton::Left, .. }) && self.ui_press {
-            self.ui_press = false;
-            self.sel.press = None;
             return None;
         }
         // Esc first cancels an armed action, then deselects; only with nothing selected it pauses.
@@ -757,16 +764,7 @@ impl<'tc, C> Session<'tc, C> {
                     BindAction::CrouchDown | BindAction::GetUp => {
                         self.crouch(act == BindAction::CrouchDown);
                     }
-                    a if a.action_slot().is_some() => {
-                        // The first selected hero with something in that slot arms it (Robin's bow
-                        // with Little John also selected); the same key again puts it away.
-                        let slot = a.action_slot().unwrap();
-                        let order = self.sel.heroes.iter().find_map(|&h| self.scene.slot_order(h, slot));
-                        if order.is_none() {
-                            eprintln!("action {} is not available for the selected heroes", slot + 1);
-                        }
-                        self.armed = if order == self.armed { None } else { order };
-                    }
+                    a if a.action_slot().is_some() => self.arm_slot(a.action_slot().unwrap()),
                     BindAction::ToggleMinimap => self.hud.show_minimap = !self.hud.show_minimap,
                     BindAction::DisplayOutlines => self.renderer.outlines = !self.renderer.outlines,
                     BindAction::ZoomIn => zoom_at(&mut self.cam, view, None, ZOOM_STEP),
@@ -1959,6 +1957,43 @@ mod tests {
         let p = s.to_map(at.0, at.1);
         assert_eq!(game::context_cursor(&s.scene, &s.hud, &s.sel.heroes, s.armed, p, tick), rhviewer::ui::CursorKind::Target);
         for e in click(MouseButton::Right, at) {
+            s.handle_event(&e, &sys, &mut dbg, Mod::empty(), 0, (1280, 720), &bindings);
+        }
+        assert_eq!(s.armed, None);
+        assert_shot(&mut s, robin, v);
+    }
+
+    #[test]
+    fn clicking_the_bow_slot_button_arms_the_bow() {
+        let Some(gd) = rhviewer::gamedata::test_game_data() else { return };
+        let bank = SpriteBank::open_game(&gd).unwrap();
+        let mut sys = TextSystem::load(&gd).unwrap();
+        let canvas = Canvas::from_surface(Surface::new(1280, 720, PixelFormat::RGBA32).unwrap()).unwrap();
+        let creator = canvas.texture_creator();
+        let (mut s, robin, v, at) = shooting_session(&gd, &bank, &mut sys, &creator);
+        let bindings = InputBindings::wasd();
+        let mut dbg = Debug::default();
+        s.sync_hud(&sys);
+        let k = (0..3).find(|&k| s.scene.slot_order(robin, k) == Some(Order::Shoot)).unwrap();
+        let slot = s.hud.action_slots.iter().find(|x| x.slot == k).copied().expect("bow slot shown");
+        assert_eq!((slot.item, slot.count, slot.armed), (1, Some(12), false));
+        let r = s.hud.action_slot_rect(k).unwrap();
+        let button = (r.x as f32 + r.w as f32 / 2.0, r.y as f32 + r.h as f32 / 2.0);
+        // The button toggles the bow like G and shows it pressed.
+        for _ in 0..2 {
+            for e in click(MouseButton::Left, button) {
+                s.handle_event(&e, &sys, &mut dbg, Mod::empty(), 0, (1280, 720), &bindings);
+            }
+        }
+        assert_eq!(s.armed, None);
+        for e in click(MouseButton::Left, button) {
+            s.handle_event(&e, &sys, &mut dbg, Mod::empty(), 0, (1280, 720), &bindings);
+        }
+        assert_eq!(s.armed, Some(Order::Shoot));
+        s.sync_hud(&sys);
+        assert!(s.hud.action_slots.iter().any(|x| x.slot == k && x.armed));
+        // Then a left click on the enemy shoots.
+        for e in click(MouseButton::Left, at) {
             s.handle_event(&e, &sys, &mut dbg, Mod::empty(), 0, (1280, 720), &bindings);
         }
         assert_eq!(s.armed, None);

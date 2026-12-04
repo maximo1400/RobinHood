@@ -74,6 +74,35 @@ Contents:
 
 Dumps: `extracted/ui/text_Level_en.txt`, `text_DEFAULT.txt`, `waves_actors.txt`, `levels_red.txt`.
 
+## HUD action slots (item buttons above the portrait)
+
+- **Layout**: the selected hero's action items are drawn **above his portrait**: tutorial `H01` hint [22]
+  "To use Robin's bow, click on the arrow drawn above his picture" [data]; [14] / [15] "select this icon"
+  for the knock-out and the purse. Exact offsets not found in `Game.exe` [unk]; the engine centres one
+  40x50 button per non-empty slot on the portrait card, overlapping its top by 4 px [inf].
+- **Arming** [bin]: HUD event 0x15 (`FUN_005460c0`, posted with the slot index by the keyset handler at
+  0x518329.. for slots 0/1/2) only acts with **exactly one** PC selected (`+0x4a00 == 1`); it reads the
+  item at profile `+0x48 + slot*4`, checks the slot enable flag (`FUN_005d9a20`: PC `+0x348/+0x430/+0x518`),
+  and posts event 0x16, which stores the item in mode `+0xa2`; event 0x17 with the same item clears it.
+  The engine keeps its G/H/J rule (first selected hero with that slot) for both keys and buttons.
+- **Tooltips** [bin]: `FUN_00492d30` maps item → `TEXT 0xF443B` index: 1 → 304 "Use bow", 2/3 → 309
+  "Knock out an enemy", 4 → 305 purse, 5 → 308 catapult, 6/7 → 314 shield, 8 → 310 strangle, 10 → 317
+  leg-up, 11 → 307 apple, 12 → 313 beer, 13/14 → 312 leg of lamb, 15 → 316 spy, 16 → 311 "Heal a character",
+  17 → 306 net, 18 → 318 beggar, 19 → 315 wasps' nest, 20 → 319 whistle.
+- **Counts**: `TEXT 0xF443B` [89..97] name the counted items (arrows, apples, wasps' nests, legs of meat,
+  medicinal herbs, stones, ale, nets, purses) [data]; the engine shows the slot ammunition (`Hero::ammo`)
+  on those items [inf: on-button display].
+- **Icons**: `PICC 0xf3` (11 frames 40x50, green plate, pale-yellow border at x 3..36, y 7..42) is the
+  action-icon strip of the mission "Required action" screen (`FUN_005db920`); `FUN_005dcb10` picks the
+  frame: item 1 → 1 (arrow + dagger), 2/3 → 7 (fist), 9 → 5, 13/14 → 9 (meat), skill 0x15 → 3 (climb),
+  0x16 → 4 (jump), 0x17 → 10, 0x19/0x1a → 2 (hand), 0x1b → 8 (rope), 0x1c → 6 (keys), else 0 ("?") [bin].
+  `PIC 0x11c..0x127` (30x38, item over a green pointer: arrow, purse, stone, apple, wasps' nest, leg of meat,
+  herb, net, ...) are registered as world overlays 0x1a..0x25 (0x5c2abd), i.e. markers over items lying in
+  the level [bin], not HUD art. The in-game slot art itself was not located [unk]; the engine uses the
+  `PICC 0xf3` frame, else the "?" plate with the item's 0x11c.. marker (pointer cropped) [inf].
+- **Engine**: `Hud::sync_action_slots` / `HudActionSlot`, button → `UiAction::ArmActionSlot(slot)` →
+  `Session::arm_slot` (shared with G/H/J); armed slot drawn pressed (sunk 1 px, darkened, gold outline).
+
 ## `.red` level briefing records (Data/Text/RHLevelXX.red) [data]
 All u32. IDs refer to Level.res. No loader located yet (string "RHLevel" at 0x6beeb0 is a candidate class name).
 ```

@@ -154,6 +154,11 @@ fn render_hud_png(
     }
     hud.set_cursor(cursor);
     hud.mouse_pos = (size.0 as f32 * 0.56, size.1 as f32 * 0.44);
+    // Action slots of the first hero, with his first usable slot armed (Robin's bow).
+    if let Some(h) = hud.heroes.first().map(|h| h.sprite_idx) {
+        let armed = (0..3).find_map(|k| scene.slot_order(h, k));
+        hud.sync_action_slots(scene, &[h], armed);
+    }
 
     let mut popups = Popups::new();
     if let Some(code) = rhviewer::text::mission_to_red_code(&scene.mission_name)

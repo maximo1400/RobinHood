@@ -5,11 +5,13 @@
 //!   `0x31` (320x165), `0x33` (384x110), `0x32` (160x110 filler for viewport widths > 1024).
 //! - Hero portraits (`112x50` `BTTN` + KO `PIC`) centered in the bottom 80px HUD tray, with
 //!   `PIC 0x46` (`1x18`) darkening missing health on the right-hand green plate.
+//! - Action-slot buttons of the lead selected hero above his portrait (`PICC 0xf3` icons, ammunition,
+//!   armed slot pressed; [`Hud::sync_action_slots`], `UiAction::ArmActionSlot`).
 //! - Level `.min` minimap (`DATA/Levels/{Day,Fog,Night}/{level}.min`) docked in the top-right
 //!   corner below the action buttons, leaving the top-center 496px clear for [`crate::text::Popups`].
 
 use crate::formats::backdrop::{Image565, read_images};
-use crate::formats::sres::ResImage;
+use crate::formats::sres::{ResBody, ResImage};
 use crate::gamedata::{GameData, mode_dir};
 use crate::render::Camera;
 use crate::scene::{Scene, SpriteKind};
@@ -22,6 +24,7 @@ use crate::ui::assets::{
     CUR_CANCEL_X, CUR_DEFAULT, CUR_DOOR, CUR_HAND, CUR_HOVER_UI, CUR_KO, CUR_LOCKED, CUR_RUN,
     CUR_SELECT_HEROES, CUR_TALK, CUR_TARGET_GREEN, CUR_TARGET_RED, CUR_WALK, HUD_BOTTOM_CENTER,
     HUD_BOTTOM_FILLER, HUD_BOTTOM_LEFT, HUD_BOTTOM_RIGHT, HUD_TOP_LEFT, HUD_TOP_RIGHT, PIC_HP_DARK,
+    PICC_ACTION_ICONS, PIC_ITEM_MARKER_ARROW,
     PORTRAIT_JOHN, PORTRAIT_MARIAN, PORTRAIT_MERRY_A, PORTRAIT_MERRY_B, PORTRAIT_MERRY_C,
     PORTRAIT_ROBIN, PORTRAIT_STUTELEY, PORTRAIT_TUCK, PORTRAIT_WILL, RectI, UiTextures, WidgetState,
     bttn_size, menu_text,
@@ -101,6 +104,83 @@ pub struct HudHero {
     pub world_pos: (f32, f32),
 }
 
+/// One action-slot button of the lead selected hero, drawn above his portrait (G/H/J).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct HudActionSlot {
+    /// Slot index 0..=2 (profile `+0x48 + slot * 4`).
+    pub slot: usize,
+    /// Item / action number in the slot (1 bow, 3 strong punch, 16 heal, ...).
+    pub item: u32,
+    /// Ammunition or charges left, for items that are used up (arrows, heal charges, ...).
+    pub count: Option<u16>,
+    /// The engine implements this slot's order (`Scene::slot_order`); others are drawn disabled.
+    pub usable: bool,
+    /// The slot's order is the armed one.
+    pub armed: bool,
+}
+
+/// Action slot button size: one `PICC 0xf3` frame.
+const SLOT_W: i32 = 40;
+const SLOT_H: i32 = 50;
+/// Pale-yellow border of the action icons (`PICC 0xf3`): x 3..=36, y 7..=42 inside the 40x50 frame.
+const SLOT_BORDER: RectI = RectI::new(3, 7, 34, 36);
+
+/// `TEXT 0xF443B` tooltip of an action item (`FUN_00492d30`: "Use bow", "Knock out an enemy", ...).
+pub fn action_item_tooltip(item: u32) -> Option<(usize, &'static str)> {
+    Some(match item {
+        1 => (304, "Use bow"),
+        2 | 3 => (309, "Knock out an enemy"),
+        4 => (305, "Throw a money purse"),
+        5 => (308, "Use the catapult"),
+        6 | 7 => (314, "Protect with the shield"),
+        8 => (310, "Strangle an enemy"),
+        10 => (317, "Give someone a leg-up"),
+        11 => (307, "Throw an apple"),
+        12 => (313, "Put down a goatskin of beer"),
+        13 | 14 => (312, "Eat a leg of lamb"),
+        15 => (316, "Spy"),
+        16 => (311, "Heal a character"),
+        17 => (306, "Throw a net"),
+        18 => (318, "Imitate a beggar"),
+        19 => (315, "Throw a wasps' nest"),
+        20 => (319, "Whistle"),
+        _ => return None,
+    })
+}
+
+/// `PICC 0xf3` frame showing an action item (`FUN_005dcb10`, the requirement-icon mapping).
+fn action_item_frame(item: u32) -> Option<usize> {
+    match item {
+        1 => Some(1),
+        2 | 3 => Some(7),
+        9 => Some(5),
+        13 | 14 => Some(9),
+        _ => None,
+    }
+}
+
+/// 30x38 item marker for items without an action frame (the order of `0x11c..` follows the
+/// `TEXT 0xF443B` [89..97] counters: arrows, purses, stones, apples, wasps' nests, meat, herbs, nets) **[inf]**.
+fn action_item_marker(item: u32) -> Option<u32> {
+    let k = match item {
+        1 => 0,
+        4 => 1,
+        5 => 2,
+        11 => 3,
+        19 => 4,
+        13 | 14 => 5,
+        16 => 6,
+        17 => 7,
+        _ => return None,
+    };
+    Some(PIC_ITEM_MARKER_ARROW + k)
+}
+
+/// Items used up as they are used, whose slot shows the ammunition left (`TEXT 0xF443B` [89..97]).
+fn action_item_counted(item: u32) -> bool {
+    matches!(item, 1 | 4 | 5 | 11 | 12 | 13 | 14 | 16 | 17 | 19)
+}
+
 /// Objective line shown in the HUD objectives scroll panel.
 #[derive(Debug, Clone)]
 pub struct HudObjective {
@@ -139,6 +219,10 @@ pub struct Hud {
     pub minimap: Option<Image565>,
     minimap_key: String,
     pub heroes: Vec<HudHero>,
+    /// Action slots of [`Self::action_owner`] ([`Self::sync_action_slots`]).
+    pub action_slots: Vec<HudActionSlot>,
+    /// Hero sprite whose action slots are shown (above his portrait).
+    pub action_owner: Option<usize>,
     pub actor_dots: Vec<((f32, f32), bool)>, // (world_pos, is_ally)
     pub objectives: Vec<HudObjective>,
     pub show_objectives: bool,
@@ -154,6 +238,8 @@ pub struct Hud {
     pressed_hero: Option<usize>,
     hovered_btn: Option<HudBtnId>,
     hovered_hero: Option<usize>,
+    pressed_slot: Option<usize>,
+    hovered_slot: Option<usize>,
 }
 
 impl Hud {
@@ -187,6 +273,10 @@ impl Hud {
             pressed_hero: None,
             hovered_btn: None,
             hovered_hero: None,
+            action_slots: Vec::new(),
+            action_owner: None,
+            pressed_slot: None,
+            hovered_slot: None,
         };
         hud.sync_from_scene(scene, &[], 0);
         if let Some(first) = hud.heroes.first_mut() {
@@ -258,6 +348,76 @@ impl Hud {
         }
     }
 
+    /// Show the action slots of the lead `selected` hero: the first one with an implemented slot (as
+    /// G/H/J arm it), else the first selected. `armed` marks the slot holding the armed order.
+    pub fn sync_action_slots(&mut self, scene: &Scene, selected: &[usize], armed: Option<crate::actions::Order>) {
+        self.action_slots.clear();
+        let lead = selected
+            .iter()
+            .copied()
+            .find(|&h| (0..3).any(|k| scene.slot_order(h, k).is_some()))
+            .or_else(|| selected.first().copied());
+        self.action_owner = lead;
+        let Some(h) = lead else { return };
+        let Some(hero) = scene.actions.heroes.get(&h) else { return };
+        let Some(stats) = hero.stats.as_ref() else { return };
+        if hero.down() {
+            return;
+        }
+        for (k, &item) in stats.slots.iter().enumerate() {
+            if item == 0 {
+                continue;
+            }
+            let order = scene.slot_order(h, k);
+            self.action_slots.push(HudActionSlot {
+                slot: k,
+                item,
+                count: action_item_counted(item).then(|| hero.ammo[k]),
+                usable: order.is_some(),
+                armed: order.is_some() && order == armed,
+            });
+        }
+    }
+
+    /// Screen rectangle of the action-slot button for `slot` (0..=2), if shown.
+    pub fn action_slot_rect(&self, slot: usize) -> Option<RectI> {
+        self.action_slot_rects().into_iter().find(|(s, _)| s.slot == slot).map(|(_, r)| r)
+    }
+
+    /// Slot buttons in a row centered just above the owner's portrait card (the tutorial: "click on
+    /// the arrow drawn above his picture", `TEXT` of `H01` [22]) **[inf: exact offsets]**.
+    fn action_slot_rects(&self) -> Vec<(HudActionSlot, RectI)> {
+        let Some(owner) = self.action_owner else { return Vec::new() };
+        let Some((_, card)) = self
+            .portrait_rects()
+            .into_iter()
+            .find(|&(i, _)| self.heroes[i].sprite_idx == owner)
+        else {
+            return Vec::new();
+        };
+        let n = self.action_slots.len() as i32;
+        let gap = 0;
+        let total = n * SLOT_W + (n - 1).max(0) * gap;
+        let x0 = card.x + (card.w - total) / 2;
+        // The icon's border starts 7px down its frame: let it sit 2px above the card.
+        let y = card.y - SLOT_H + 4;
+        self.action_slots
+            .iter()
+            .enumerate()
+            .map(|(i, &s)| (s, RectI::new(x0 + i as i32 * (SLOT_W + gap), y, SLOT_W, SLOT_H)))
+            .collect()
+    }
+
+    fn slot_hit(&self, x: f32, y: f32) -> Option<HudActionSlot> {
+        self.action_slot_rects()
+            .into_iter()
+            .find(|(_, r)| {
+                let b = RectI::new(r.x + SLOT_BORDER.x, r.y + SLOT_BORDER.y, SLOT_BORDER.w, SLOT_BORDER.h);
+                b.contains(x, y)
+            })
+            .map(|(s, _)| s)
+    }
+
     /// Replace displayed objectives from live VM state (`ScriptRuntime::host.objectives`).
     pub fn sync_objectives(&mut self, objectives: &[Objective], sys: &TextSystem) {
         if objectives.is_empty() {
@@ -292,6 +452,8 @@ impl Hud {
         armed: Option<crate::actions::Order>,
     ) {
         let (mx, my) = self.mouse_pos;
+        // Slots come and go with the selection: keep their hover current under a still mouse.
+        self.hovered_slot = self.slot_hit(mx, my).map(|s| s.slot);
         if self.hits_ui(mx, my) {
             self.cursor = CursorKind::HoverUi;
             return;
@@ -303,6 +465,7 @@ impl Hud {
     pub fn cancel_mouse_press(&mut self) {
         self.pressed_hero = None;
         self.pressed_btn = None;
+        self.pressed_slot = None;
         self.dragging_minimap = false;
     }
 
@@ -334,7 +497,7 @@ impl Hud {
         if self.portrait_rects().iter().any(|(_, r)| r.contains(x, y)) {
             return true;
         }
-        false
+        self.slot_hit(x, y).is_some()
     }
 
     /// True if `(x, y)` hits the minimap, a portrait card, or any HUD action button (using `sys` sizes).
@@ -372,6 +535,10 @@ impl Hud {
                     self.dragging_minimap = true;
                     return self.minimap_click_action(x, y);
                 }
+                if let Some(s) = self.slot_hit(x, y) {
+                    self.pressed_slot = Some(s.slot);
+                    return None;
+                }
                 if let Some((slot, _)) = self.portrait_rects().into_iter().find(|(_, r)| r.contains(x, y)) {
                     self.pressed_hero = Some(slot);
                     return None;
@@ -387,9 +554,17 @@ impl Hud {
                 let was_dragging_mm = std::mem::take(&mut self.dragging_minimap);
                 let pressed_hero = self.pressed_hero.take();
                 let pressed_btn = self.pressed_btn.take();
+                let pressed_slot = self.pressed_slot.take();
 
                 if was_dragging_mm {
                     return None;
+                }
+                if let Some(k) = pressed_slot
+                    && let Some(s) = self.slot_hit(x, y)
+                    && s.slot == k
+                    && s.usable
+                {
+                    return Some(UiAction::ArmActionSlot(k));
                 }
                 if let Some(slot) = pressed_hero
                     && let Some((_, rect)) = self.portrait_rects().into_iter().find(|(i, _)| *i == slot)
@@ -443,6 +618,7 @@ impl Hud {
     }
 
     fn refresh_hover(&mut self, sys: &TextSystem, x: f32, y: f32) {
+        self.hovered_slot = self.slot_hit(x, y).map(|s| s.slot);
         self.hovered_hero = self
             .portrait_rects()
             .into_iter()
@@ -553,6 +729,9 @@ impl Hud {
 
         // 2. Hero portraits + HP bars
         self.draw_portraits(canvas, tex, sys)?;
+
+        // 2b. Action slots of the lead selected hero, above his portrait
+        self.draw_action_slots(canvas, tex, tr, sys)?;
 
         // 3. Minimap (top-right)
         self.draw_minimap(canvas, tex, cam, vw, vh)?;
@@ -680,6 +859,85 @@ impl Hud {
                     rect.w as f32 + 2.0,
                     rect.h as f32 + 2.0,
                 ));
+            }
+        }
+        Ok(())
+    }
+
+    fn draw_action_slots<T: RenderTarget<Context = C>, C>(
+        &self,
+        canvas: &mut Canvas<T>,
+        tex: &mut UiTextures<'_, C>,
+        tr: &mut TextRenderer<'_, C>,
+        sys: &TextSystem,
+    ) -> Result<()> {
+        let frames = match sys.default_res.get(PICC_ACTION_ICONS).map(|e| &e.body) {
+            Some(ResBody::Picc(v)) => v.as_slice(),
+            _ => &[],
+        };
+        let count_font = sys.font("Tooltips").or_else(|| sys.font("PopupScroll"));
+        canvas.set_blend_mode(BlendMode::Blend);
+        for (s, r) in self.action_slot_rects() {
+            let b = FRect::new(
+                (r.x + SLOT_BORDER.x) as f32,
+                (r.y + SLOT_BORDER.y) as f32,
+                SLOT_BORDER.w as f32,
+                SLOT_BORDER.h as f32,
+            );
+            let pressed = s.armed || self.pressed_slot == Some(s.slot);
+            // Pressed: the icon sinks one pixel.
+            let d = i32::from(pressed);
+            match action_item_frame(s.item).and_then(|f| frames.get(f).map(|img| (f, img))) {
+                Some((f, img)) => {
+                    tex.draw_res_at(canvas, PICC_ACTION_ICONS, f as u8, img, r.x + d, r.y + d)?;
+                }
+                None => {
+                    // The "?" plate (frame 0); with a marker icon, the "?" covered by the item's marker.
+                    if let Some(img) = frames.first() {
+                        tex.draw_res_at(canvas, PICC_ACTION_ICONS, 0, img, r.x, r.y)?;
+                    }
+                    if let Some(id) = action_item_marker(s.item)
+                        && let Some(img) = sys.pic(id)
+                    {
+                        if !frames.is_empty() {
+                            canvas.set_draw_color(Color::RGBA(82, 121, 57, 255));
+                            let _ = canvas.fill_rect(FRect::new(b.x + 1.0, b.y + 1.0, b.w - 2.0, b.h - 2.0));
+                        }
+                        // The marker without its pointer triangle (bottom 8 rows).
+                        let h = (img.height as u32).saturating_sub(8).max(1);
+                        tex.draw_res_rect(
+                            canvas,
+                            id,
+                            0,
+                            img,
+                            Some(sdl3::rect::Rect::new(0, 0, img.width as u32, h)),
+                            FRect::new((r.x + 5 + d) as f32, (r.y + 10 + d) as f32, img.width as f32, h as f32),
+                        )?;
+                    }
+                }
+            }
+            if pressed {
+                canvas.set_draw_color(Color::RGBA(0, 0, 0, 70));
+                let _ = canvas.fill_rect(b);
+                canvas.set_draw_color(Color::RGBA(246, 214, 102, 255));
+                let _ = canvas.draw_rect(FRect::new(b.x - 1.0, b.y - 1.0, b.w + 2.0, b.h + 2.0));
+                let _ = canvas.draw_rect(FRect::new(b.x - 2.0, b.y - 2.0, b.w + 4.0, b.h + 4.0));
+            } else if self.hovered_slot == Some(s.slot) && s.usable {
+                canvas.set_draw_color(Color::RGBA(255, 243, 156, 90));
+                let _ = canvas.fill_rect(b);
+            }
+            if !s.usable || s.count == Some(0) {
+                canvas.set_draw_color(Color::RGBA(30, 30, 30, 150));
+                let _ = canvas.fill_rect(b);
+            }
+            if let (Some(n), Some(font)) = (s.count, count_font) {
+                let text = n.to_string();
+                let tw = font.measure_line(&text);
+                let tx = r.x + SLOT_BORDER.x + SLOT_BORDER.w - tw - 2;
+                let ty = r.y + SLOT_BORDER.y + SLOT_BORDER.h - font.height as i32 - 1;
+                canvas.set_draw_color(Color::RGBA(20, 17, 12, 190));
+                let _ = canvas.fill_rect(FRect::new((tx - 2) as f32, ty as f32, (tw + 3) as f32, font.height as f32 + 1.0));
+                tr.draw_line(canvas, font, &text, tx, ty)?;
             }
         }
         Ok(())
@@ -823,7 +1081,19 @@ impl Hud {
         vw: i32,
         vh: i32,
     ) -> Result<()> {
-        let label: Option<String> = if let Some(slot) = self.hovered_hero {
+        let label: Option<String> = if let Some(s) = self
+            .hovered_slot
+            .and_then(|k| self.action_slots.iter().find(|s| s.slot == k))
+        {
+            action_item_tooltip(s.item).map(|(i, fb)| {
+                let name = menu_text(sys, i);
+                let name = if name.is_empty() { fb } else { name };
+                match s.count {
+                    Some(n) => format!("{name} ({n})"),
+                    None => name.to_string(),
+                }
+            })
+        } else if let Some(slot) = self.hovered_hero {
             self.heroes
                 .get(slot)
                 .map(|h| format!("{} ({:.0}/{:.0})", h.display_name, h.hp.ceil(), h.max_hp.ceil()))

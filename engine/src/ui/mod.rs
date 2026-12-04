@@ -14,7 +14,7 @@ pub mod hud;
 pub mod menu;
 
 pub use assets::{UiTextures, WidgetState};
-pub use hud::{CursorKind, Hud, HudHero, HudObjective, find_minimap_path, hero_portrait_spec};
+pub use hud::{CursorKind, Hud, HudActionSlot, HudHero, HudObjective, find_minimap_path, hero_portrait_spec};
 pub use menu::{Difficulty, KeySet, Menu, MenuScreen, MenuSettings, MissionEntry, SaveLoadMode, discover_missions};
 
 /// Semantic actions emitted by [`Hud::handle_event`] and [`Menu::handle_event`].
@@ -36,6 +36,8 @@ pub enum UiAction {
     ToggleMinimap,
     /// Toggle visibility of the objectives panel.
     ToggleObjectives,
+    /// Arm (or put away) action slot `0..=2` of the selected heroes, like keys G/H/J (HUD slot button).
+    ArmActionSlot(usize),
     /// Trigger Robin Hood's horn signal (`BTTN 0x17`).
     SoundHorn,
     /// Open the in-game pause menu (`BTN_MENU` or `Escape`).

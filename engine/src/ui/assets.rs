@@ -34,6 +34,12 @@ pub const BTN_MENU: u32 = 0x0e;
 pub const BTN_HORN: u32 = 0x17;
 pub const BTN_FOV: u32 = 0x3c;
 pub const PIC_HP_DARK: u32 = 0x46;
+/// Action icons (`PICC`, 11 frames of 40x50, green plate with a pale-yellow border), the strip of the
+/// mission "Required action" requirement icons (`FUN_005db920`, frame by `FUN_005dcb10`).
+pub const PICC_ACTION_ICONS: u32 = 0xf3;
+/// First of the 30x38 item markers `0x11c..=0x127` (arrow, purse, stone, apple, wasps' nest, leg of
+/// meat, medicinal herb, net, ...), registered as world overlays 0x1a..0x25 (`0x5c2abd`).
+pub const PIC_ITEM_MARKER_ARROW: u32 = 0x11c;
 pub const BTN_SCROLL_UP: u32 = 0xb8;
 pub const BTN_SCROLL_DOWN: u32 = 0xb9;
 pub const BTN_SELECT_ALL_WIDE: u32 = 0xf0;

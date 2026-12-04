@@ -43,7 +43,7 @@ Game controls (default **WASD** preset; Options → Shortcuts also offers **Orig
 | right click ground | move selected heroes; double right-click runs |
 | right click character / body / scroll / door | context action: attack / knock out, search / pick up, collect, or move through door |
 | C / E, HUD crouch / stand | crouch (sneak) / stand up; crouch while carrying a body (or right click the carrier) puts it down |
-| G / H / J | arm action 1..3 (Robin's bow, Little John's knock-out; the same key again disarms), then left or right click a character; out of range, the hero walks into range first |
+| G / H / J, HUD slot buttons | arm action 1..3 (Robin's bow, Little John's knock-out, the heal; the same key or button again disarms), then left or right click a character; out of range, the hero walks into range first. The lead selected hero's slots sit above his portrait with their ammunition (arrows, heal charges); the armed one shows pressed, a tooltip names it, and slots the engine cannot use yet are greyed |
 | WASD, arrows, or numpad 2/4/6/8 (Shift faster); right or middle drag | scroll / pan; minimap click/drag moves the camera |
 | wheel, + / -, HUD zoom buttons | zoom in small steps; range is 0.75×–2× |
 | 0 | reset zoom to 1× |
