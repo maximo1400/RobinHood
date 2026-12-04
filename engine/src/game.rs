@@ -938,6 +938,26 @@ pub fn context_cursor(
     p: (f32, f32),
     tick: u64,
 ) -> CursorKind {
+    // Ground-targeting (purse, net, wasps) and self-targeting (meat, whistle, ale) armed orders
+    // fire on any map click (`main.rs::fire_armed_at`), so show an actionable cursor everywhere
+    // when the armed hero can execute them, or `Cancel` otherwise.
+    if let Some(o) = armed
+        && (o.targets_ground() || o.on_self())
+    {
+        let Some(h) = scene.armed_hero(selected, o) else {
+            return CursorKind::Cancel;
+        };
+        let target = if o.on_self() { h } else { usize::MAX };
+        return if scene.can_order(h, o, target).is_ok() {
+            if o.targets_ground() {
+                CursorKind::Target
+            } else {
+                CursorKind::Interact
+            }
+        } else {
+            CursorKind::Cancel
+        };
+    }
     if let Some(h) = scene.hero_at(p, tick) {
         // Heal armed (item 16): any hero, the healer included (`FUN_004df550`, target pick mode 0x10).
         if armed == Some(Order::Heal)
@@ -1694,6 +1714,103 @@ mod tests {
         assert_eq!(
             context_cursor(&scene, &hud, &[h], None, target, 0),
             CursorKind::Attack
+        );
+    }
+
+    #[test]
+    fn armed_item_context_cursor() {
+        let Some(gd) = crate::gamedata::test_game_data() else {
+            return;
+        };
+        let mut scene = Scene::load(&gd, "H02_Not_EC").unwrap();
+        let sys = TextSystem::load(&gd).unwrap();
+        let hud = Hud::new(&gd, &sys, &scene).unwrap();
+        let by = |stem: &str| {
+            *scene
+                .actions
+                .heroes
+                .keys()
+                .find(|&&h| scene.sprites[h].label.starts_with(stem))
+                .unwrap()
+        };
+        let (robin, will, john, tuck, stuteley) = (
+            by("RobinHood"),
+            by("WillScarlet"),
+            by("LittleJohn"),
+            by("Friar Tuck"),
+            by("Stuteley"),
+        );
+        let open = (1.0, 1.0);
+
+        // Ground-targeting orders (purse, net, wasps) → Target when executable, Cancel otherwise.
+        assert_eq!(
+            context_cursor(&scene, &hud, &[robin], Some(Order::ThrowPurse), open, 0),
+            CursorKind::Target
+        );
+        assert_eq!(
+            context_cursor(&scene, &hud, &[stuteley], Some(Order::ThrowNet), open, 0),
+            CursorKind::Target
+        );
+        assert_eq!(
+            context_cursor(&scene, &hud, &[tuck], Some(Order::ThrowWasps), open, 0),
+            CursorKind::Target
+        );
+        // Mixed selection picks the hero who owns the armed slot.
+        assert_eq!(
+            context_cursor(&scene, &hud, &[john, stuteley], Some(Order::ThrowNet), open, 0),
+            CursorKind::Target
+        );
+        // Wrong hero or empty selection → Cancel.
+        assert_eq!(
+            context_cursor(&scene, &hud, &[john], Some(Order::ThrowNet), open, 0),
+            CursorKind::Cancel
+        );
+        assert_eq!(
+            context_cursor(&scene, &hud, &[], Some(Order::ThrowPurse), open, 0),
+            CursorKind::Cancel
+        );
+
+        // Self-targeting orders (meat, whistle, ale) → Interact when executable, Cancel otherwise.
+        assert_eq!(
+            context_cursor(&scene, &hud, &[tuck], Some(Order::EatMeat), open, 0),
+            CursorKind::Interact
+        );
+        assert_eq!(
+            context_cursor(&scene, &hud, &[tuck], Some(Order::SetAle), open, 0),
+            CursorKind::Interact
+        );
+        assert_eq!(
+            context_cursor(&scene, &hud, &[john], Some(Order::Whistle), open, 0),
+            CursorKind::Interact
+        );
+        assert_eq!(
+            context_cursor(&scene, &hud, &[robin], Some(Order::Whistle), open, 0),
+            CursorKind::Cancel
+        );
+
+        // Character-targeting non-bow orders (catapult, apple) keep Cancel over open ground.
+        assert_eq!(
+            context_cursor(&scene, &hud, &[will], Some(Order::Catapult), open, 0),
+            CursorKind::Cancel
+        );
+        assert_eq!(
+            context_cursor(&scene, &hud, &[stuteley], Some(Order::ThrowApple), open, 0),
+            CursorKind::Cancel
+        );
+
+        // Out of ammo → Cancel even for ground / self orders.
+        scene.actions.heroes.get_mut(&tuck).unwrap().ammo = [0, 0, 0];
+        assert_eq!(
+            context_cursor(&scene, &hud, &[tuck], Some(Order::ThrowWasps), open, 0),
+            CursorKind::Cancel
+        );
+        assert_eq!(
+            context_cursor(&scene, &hud, &[tuck], Some(Order::SetAle), open, 0),
+            CursorKind::Cancel
+        );
+        assert_eq!(
+            context_cursor(&scene, &hud, &[tuck], Some(Order::EatMeat), open, 0),
+            CursorKind::Cancel
         );
     }
 }

@@ -442,7 +442,8 @@ Keyset1 (Level.res TEXT [151..178]):
 | +0x08 | parry % against an attacker 20+ higher | `FUN_005c1b70` |
 | +0x0a / +0x10 / +0x0e / +0x0c | parry % by relative-direction sector 0,1,15 / 2..5 / 6..10 / 11..14 | `FUN_005c1b70` |
 | +0x12 | KO resistance % | `FUN_0047e7d0` |
-| +0x14, +0x16 (u8), +0x17 (u8), +0x18, +0x1a | unknown | |
+| +0x14 | catapult stone dodge % (`rand() % 100 < +0x14` → `EVENT-APPLE`; 100 for `SDKN` foot knights & `SDRD` riders, 10 for halberdiers/lancers/officers/bosses, 0 for swordsmen/archers/crossbowmen) [bin + data] | `0x4baa30` (`0x4baa86`) |
+| +0x16 (u8), +0x17 (u8), +0x18, +0x1a | unknown | |
 | +0x1c + 0x20·i | strike i (10): see below | |
 
 - Strike i (memory): `+0x1c` i32 (always 2, unknown), `+0x20` i32 type (`FUN_005c1d50`), `+0x24` i32 side
@@ -717,9 +718,9 @@ All projectiles share the trajectory solver `FUN_004b4260`.
 
 ### Impacts [bin]
 - **Apple** (vfunc +0x78 = 0x4a6450): on a soldier it calls `FUN_004a5810(1)` (a 1500-tick timer at `+0xa3c`), then posts `FUN_004a64a0(0x1c, thrower pos +0x118)`, which is EVENT-APPLE. It does no damage.
-- **Stone** (0x4baa30): the soldier dodges when `rand%100 < swordprofile u16 +0x14`; otherwise it takes element 0x29 (health 10, KO 100). A dodge, or a vfunc 0xf8 result, gives EVENT-APPLE instead.
+- **Stone** (0x4baa30): if `vfunc 0xf8` (`0x4a5690`, armoured VIP boss) or `rand() % 100 < swordprofile u16 +0x14` (`0x4baa86`), jumps to `0x4baaf4` and sends `EVENT-APPLE` (`0x1c`, thrower pos) with no damage; otherwise element 0x29 (health 10, KO 100) [bin].
 - **Purse** landing (`FUN_004b9220`): hearing noise type 9 (radius 200), then coin objects scattered by `FUN_004a7e90` (count −5 each).
-- **Net** landing (0x4b09f0): hearing noise type 1. The capture itself is not decoded.
+- **Net** landing (0x4b09f0): hearing noise type 1; capture `FUN_004b0e50` checks `vfunc 0xf8` (armoured) / `vfunc 0xf4` (rider) on soldiers in range and plays anim 224 (`NET_TORN`) without trapping anyone if any match [bin].
 - **Wasps** landing (`FUN_004be0e0`): spawns 20 wasps (`FUN_004bc540`).
 - Event names: 0x1a EVENT-WASP, 0x1d EVENT-NET, 0x1c EVENT-APPLE, 0x37 EVENT-STONE (the soldier case goes to `FUN_004457c0`).
 
@@ -734,7 +735,7 @@ All projectiles share the trajectory solver `FUN_004b4260`.
   - `Missile::{Apple, Stone, Purse}` fly in the projectile pool. Speed 14 **[inf]**; apples and purses arc with a peak of 15 **[inf]**. They lead a moving target.
   - Thrown missiles have no sprite yet.
 - **Effects**:
-  - stone: `Hit{10,100}` [bin], without the dodge roll **[inf: not modelled]**;
+  - stone: `vfunc 0xf8` (armoured) or `rand() % 100 < swordprofile +0x14` (`stone_dodge`) → `Heard{Apple, to: target, pos: thrower}` (no damage, no apple mark); else `Hit{10, 100}` [bin];
   - apple: `Heard{Apple, to: target, pos: thrower}`;
   - purse: `Heard{Purse, radius 200}` at the landing point. No coins, and no −50 money;
   - whistle: `Heard{Whistle, 400}` at John's feet; no charge is used, because the data gives 0;
@@ -770,12 +771,12 @@ Code: `actions/items.rs` (state `Actions::items`), wiring in `actions/mod.rs`, A
 **Net** (item 17, order 168, `FUN_0049f380`) [bin]:
 - Class vtable 0x6785dc, update 0x4b0a90, capture `FUN_004b0e50`, landing 0x4b09f0 (noise type 1).
 - Capture: when the net is within 60 of the ground and falling, every active human whose 3D distance (y × 1.7434) is under 40 is caught.
-  - A soldier is checked with vfunc 0xf8 / 0xf4; if either is true, the net fails (anim 224). A PC is checked with `FUN_00470ce0`.
+  - A soldier is checked with `vfunc 0xf8` (`0x4a5690`: `(profile[+0x5c] >> 3) & 1`, armoured bosses `Guisbourne`/`Longchamp`/`Scatlock`/`sherif`) and `vfunc 0xf4` (`0x4a5680`: `(profile[+0x5c] >> 1) & 1`, mounted `Knight01..03` riders); if **any** soldier in range matches (`0x4b0f6a`, `0x4b1064`, `0x4b11b0`), the net tears (anim `0xe0` = 224, `[net+0x1c4] = 1`), clears the catch list and traps nobody [bin]. A PC is checked with `FUN_00470ce0`.
   - Each victim gets element 0x2c: the human handler `FUN_00472070` case 0x2c sets posture 0x11 and queues order 0x144 (324). Soldiers also get AI message 0x1d EVENT-NET.
   - Order 324 is case 0x4a of `FUN_00475bd0`: anim 133 looped. Each pass has a `rand() % 31` chance of the order-0x85 wriggle (random turn, speech 0x1a / 0x5b, noise type 8).
 - Victims stay caught until a comrade frees them (`notes/ai.md`, round 15).
 - Engine:
-  - The catch is resolved at the landing tick, by ground distance < 40 **[inf]**. Only NPCs are caught; heroes are not **[inf]**. Armour (net failure) is not modelled **[inf]**.
+  - The catch is resolved at the landing tick, by ground distance < 40 **[inf]**. Only NPCs are caught; heroes are not **[inf]**. If any soldier in range has `armoured || rider` (from profile `+0x5c`), the net plays anim 224 (`NET_TORN`) and catches nobody [bin].
   - Victims: `freeze`, `Npc::netted = Some(net sprite)`, anim 133 looped, combat lock held, AI (2, 0x3a). Hits on a victim play their reaction, then 133 again.
   - Wriggle: on each pass of 133, 1 in 31: a random facing and a noise (radius 60, **[inf]** for type 8).
   - The net plays 221, then 222 while it holds someone. Freed → 224, then cleared. Empty, or all its victims knocked out → 195, cleared after 100 ticks **[inf]**.
@@ -784,15 +785,17 @@ Code: `actions/items.rs` (state `Actions::items`), wiring in `actions/mod.rs`, A
 **Wasps** (item 19, order 243, `FUN_0049f210`) [bin]:
 - Nest landing `FUN_004be0e0` spawns 20 wasps (`FUN_004bc540`, vtable 0x678a0c, update 0x4bcec0).
 - Retarget every `rand() % 3 + 7` ticks (`FUN_004bcad0` / `FUN_004bcba0`): the nearest conscious enemy soldier (type 0x14) not already targeted (`+0x4f4`), within 50 px, or 150 if apple-marked (`+0xa3c`); marked soldiers are preferred. A target beyond 70 px (210 if marked) is dropped.
-- An armoured soldier (vfunc 0xf8) is immune (speech 0x76). Not modelled **[inf]**.
+- An armoured soldier (`vfunc 0xf8` = `0x4a5690`, profile `+0x5c` bit 3) is immune (`0x4bccfd..0x4bcd1f`, plays speech 0x76) [bin].
 - Within 10 px the wasp lands and waits `rand() % 60 + 1` ticks; then, if the target is conscious, it posts element 0x89 and dies.
-- Soldier accept 0x4a2590 case 0x89: AI message 0x1a EVENT-WASP; order 0xa6 (166, flailing) queued N times, N = profile u16 `+0x42`, doubled if apple-marked. No damage.
-- Engine: as above, with speed 6 px/tick **[inf]**, N = 2 **[inf: profile value not read]**, idle wasps hover within 30 px of the nest and die after 1500 ticks **[inf]**. The sting is `freeze` + anim 166 looped N times. The nest is cleared when its wasps are gone **[inf]**.
-- The apple mark is now stored: `Npc::apple_until` = hit tick + 1500.
+- Soldier accept `0x4a2590` case `0x89` (`0x4a29d1..0x4a2a8a`): posts AI message `0x1a` (`EVENT-WASP`); queues `N` copies of order `0xa6` (166, flailing), `N = profile u16 +0x42` (doubled if apple-marked `[+0xa3c] != 0`). No damage. When element `0x89` completes, `0x4a5774` → `FUN_0048d790` (`0x48d8bd..0x48d8db`) clears `[+0x4f4]` and posts AI message `0x1b` (`EVENT-WASP-AWAY`) [bin].
+- Soldier profile section 4 (`FUN_0056a7d0`, `0x56a975..0x56ab91`) [bin + data]: immediately after the 4-byte class code `+0x44`: `u16 +0x42` (`wasp_stings`: Guard A/B = 3, Soldier A/Archer/Crossbow/Trainer = 5, Officer = 7, Soldier B/VIPs = 10, Knights = 15, MerryMan = 1), `u8 +0x5c` (`flags`: bit 1 = rider `vfunc 0xf4`, bit 2 = `vfunc 0xf0`, bit 3 = armoured `vfunc 0xf8`), `u16 +0x54`, `u16 +0x52`, `u16 +0x50` (`ale_drunk`: Guard A = 75..55, Guard B = 100..80, Crossbow = 50..30, Officer = 25..5, Trainer = 100, others = 0).
+- Engine: `formats/profile.rs` parses `+0x42`, `+0x50`, `+0x5c`; wasps skip `armoured` soldiers, play `N = wasp_stings` (×2 if apple-marked) loops of anim 166 under combat lock in `(WONDERING, sub::WASP_IN_ARMOUR 0x24)` (blind, ignoring other events), and call `Ai::on_wasp_away` (`EVENT-WASP-AWAY` → `(WONDERING, WONDERING_LOOKING_1, 30 ticks)`) when flailing ends. Speed 6 px/tick, idle hover within 30 px and 1500-tick wasp lifetime remain **[inf]**.
+- The apple mark is stored in `Npc::apple_until` = hit tick + 1500 [bin].
 
 **Ale** (item 12, order 241, or 323 when crouched; played as 248) [bin]:
 - Case 0x31 of 0x496510: order 0x143 plays as 0xf8 (248). Object `FUN_004a5fe0` (vtable 0x678184, type 3, anim 195) is placed and registered with `FUN_0048c5b0(obj, 2)`. One ale is used.
-- Engine: the ale is set 25 px in front of the hero **[inf]**, crouched → 248 when the anim exists. Guards' reaction and drinking: `notes/ai.md`, round 15.
+- Drinking (`0x4a3040` case `0xa5`, `0x4a4152..0x4a417e`): adds profile `u16 +0x50` to soldier `+0x4c0` capped at 100; drunkenness never decays in `Game.exe` [bin]. Effects of `+0x4c0` (sight cone wobble/shrinkage `0x4877ed..0x487973`, ranged skill scaling `0x4a5ba0`, melee strike restrictions `0x485240`/`0x485590`): see `notes/ai.md`.
+- Engine: the ale is set 25 px in front of the hero **[inf]**, crouched → 248 when the anim exists; drinking adds `Npc::ale_drunk` (profile `+0x50`) capped at 100 [bin]. Guards' reaction, cone wobble, and combat penalties: `notes/ai.md`, round 15.
 
 **Strangle** (item 8, order 244, `FUN_004df330`) [bin]:
 - Element 0x73, approach `FUN_004a0020` with reach 25 (0x19), from behind.
@@ -807,11 +810,12 @@ Code: `actions/items.rs` (state `Actions::items`), wiring in `actions/mod.rs`, A
 
 **Save**: version 6. New: `Npc::{netted, apple_until, drunk}`, `Items` (pool, nets, wasps, nests, ales, coins), missile tags 4–6, effect tags 14–15, NPC effect tags 4–5, armed-order tags 14–17.
 
+**Armed item cursor** (`engine/src/game.rs::context_cursor`) **[inf]**:
+- Ground-targeting orders (`Order::targets_ground()`: `ThrowPurse`, `ThrowNet`, `ThrowWasps`) show `CursorKind::Target` whenever the armed hero can execute them (`can_order(h, o, usize::MAX)`), else `CursorKind::Cancel`.
+- Self-targeting orders (`Order::on_self()`: `EatMeat`, `Whistle`, `SetAle`) show `CursorKind::Interact` whenever executable (`can_order(h, o, h)`), else `CursorKind::Cancel`.
+
 **Not done**:
-- The AI reaction to EVENT-WASP (0x1a).
-- The effect of being drunk.
-- Armour (vfunc 0xf8 / 0xf4) against the net and the wasps.
-- Profile values for the sting count (`+0x42`) and the drunk amount (`+0x50`).
 - The range check in `FUN_004e04c0`.
-- Heroes caught by the net.
+- Drunk walking anim (`0x8f` / 143 at `0x4a34de`/`0x4a3565`) and lateral path stagger (`0x4a4597`).
+- Heroes caught by the net (`FUN_00470ce0`).
 - Speech lines.

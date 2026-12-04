@@ -7,6 +7,7 @@ pub mod barks;
 pub mod decode;
 pub mod mixer;
 pub mod spatial;
+pub mod triggers;
 
 use crate::anim::TICK_MS;
 use crate::formats::fxg::FxgBank;
@@ -65,12 +66,55 @@ pub struct RenderStats {
     pub rms: f32,
 }
 
+/// Melee weapon material class for hard-coded clash/impact WAV lookup (`Game.exe` `0x6b8100`, `0x6b793c`) **[obs]**.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum WeaponKind {
+    /// Wood (quarterstaff, club, bow) — `"wo"`.
+    Wood = 0,
+    /// Steel polearm (halberd, spear) — `"st"`.
+    Steel = 1,
+    /// Short iron/dagger/mace — `"ci"`.
+    Club = 2,
+    /// Sword — `"sw"`.
+    Sword = 3,
+}
+
+/// Armor class for hard-coded weapon-vs-armor impact WAV lookup (`Game.exe` `0x6b8128`, `0x6b797c`) **[obs]**.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ArmorKind {
+    /// Leather / cloth — `"lt"`.
+    Leather = 0,
+    /// Chainmail — `"cm"`.
+    Chainmail = 1,
+    /// Plate armor — `"pl"`.
+    Plate = 2,
+}
+
+/// 10 symmetric weapon-vs-weapon suffixes from `Game.exe` `0x6b8100` **[obs]**.
+const WEAPON_CLASH_PAIRS: [&str; 10] = [
+    "wowo", "wost", "woci", "wosw", "stst", "stci", "stsw", "cici", "cisw", "swsw",
+];
+
+/// Symmetric 4×4 pair index matrix from `Game.exe` `0x6b793c` **[obs]**.
+const WEAPON_PAIR_MATRIX: [[usize; 4]; 4] = [
+    [0, 1, 2, 3],
+    [1, 4, 5, 6],
+    [2, 5, 7, 8],
+    [3, 6, 8, 9],
+];
+
+/// 12 weapon-vs-armor suffixes from `Game.exe` `0x6b8128` **[obs]**.
+const ARMOR_IMPACT_PAIRS: [&str; 12] = [
+    "wolt", "wocm", "wopl", "stlt", "stcm", "stpl", "cilt", "cicm", "cipl", "swlt", "swcm", "swpl",
+];
+
 pub struct Audio {
     gd: GameData,
     mixer: Arc<Mutex<Mixer>>,
     _sdl_stream: Option<AudioStreamWithCallback<MixerCallback>>,
     fxg_game: FxgBank,
     fxg_menu: FxgBank,
+    barks: Option<barks::Barks>,
     cache: HashMap<PathBuf, Arc<AudioBuffer>>,
     level_sources: Vec<LevelSourceRuntime>,
     current_music: Option<String>,
@@ -112,12 +156,20 @@ impl Audio {
     pub fn new_offline(gd: &GameData) -> Result<Self> {
         let fxg_game = FxgBank::parse(&gd.read(&["DATA", "Sounds", "Robin Hood.fxg"])?)?;
         let fxg_menu = FxgBank::parse(&gd.read(&["DATA", "Sounds", "Menu", "menu.fxg"])?)?;
+        let barks = match barks::Barks::load(gd) {
+            Ok(b) => Some(b),
+            Err(e) => {
+                eprintln!("warning: barks disabled: {e:#}");
+                None
+            }
+        };
         Ok(Audio {
             gd: gd.clone(),
             mixer: Arc::new(Mutex::new(Mixer::new())),
             _sdl_stream: None,
             fxg_game,
             fxg_menu,
+            barks,
             cache: HashMap::new(),
             level_sources: Vec::new(),
             current_music: None,
@@ -136,6 +188,18 @@ impl Audio {
 
     pub fn menu_fxg(&self) -> &FxgBank {
         &self.fxg_menu
+    }
+
+    pub fn barks(&self) -> Option<&barks::Barks> {
+        self.barks.as_ref()
+    }
+
+    pub fn camera_center(&self) -> (f32, f32) {
+        self.camera_center
+    }
+
+    pub fn set_camera_center(&mut self, center: (f32, f32)) {
+        self.camera_center = center;
     }
 
     pub fn set_seed(&mut self, seed: u64) {
@@ -175,6 +239,16 @@ impl Audio {
         if let Ok(mut m) = self.mixer.lock() {
             m.music_volume = vol.clamp(0.0, 2.0);
         }
+    }
+
+    pub fn set_dialogue_volume(&self, vol: f32) {
+        if let Ok(mut m) = self.mixer.lock() {
+            m.dialogue_volume = vol.clamp(0.0, 2.0);
+        }
+    }
+
+    pub fn dialogue_volume(&self) -> f32 {
+        self.mixer.lock().map_or(1.0, |m| m.dialogue_volume)
     }
 
     pub fn active_voices(&self) -> usize {
@@ -284,11 +358,183 @@ impl Audio {
         Ok(Some(vid))
     }
 
-    /// Play any audio file by path on disk.
+    /// Play any audio file by path on disk on the SFX bus.
     pub fn play_file(&mut self, path: &Path, volume: f32, pan: f32, looping: bool) -> Result<VoiceId> {
         let buf = self.load_buffer(path)?;
         let mut m = self.mixer.lock().map_err(|_| anyhow::anyhow!("mixer poisoned"))?;
         Ok(m.play_buffer(buf, volume, pan, looping))
+    }
+
+    /// Play any audio file by path on disk on the dialogue bus.
+    pub fn play_dialogue_file(&mut self, path: &Path, volume: f32, pan: f32) -> Result<VoiceId> {
+        let buf = self.load_buffer(path)?;
+        let mut m = self.mixer.lock().map_err(|_| anyhow::anyhow!("mixer poisoned"))?;
+        Ok(m.play_dialogue_buffer(buf, volume, pan, false))
+    }
+
+    /// Play a dialogue/bark WAV through the dialogue bus with optional 2D attenuation & pan.
+    pub fn play_dialogue_2d(
+        &mut self,
+        path: &Path,
+        pos: Option<(f32, f32)>,
+        volume: f32,
+    ) -> Result<Option<VoiceId>> {
+        let (gain, pan) = match pos {
+            Some(p) => {
+                let sp = attenuate_2d(
+                    self.camera_center,
+                    p,
+                    DEFAULT_SFX_MIN_RADIUS,
+                    DEFAULT_SFX_MAX_RADIUS,
+                );
+                if sp.gain <= 0.001 {
+                    return Ok(None);
+                }
+                (volume * sp.gain, sp.pan)
+            }
+            None => (volume, 0.0),
+        };
+        let vid = self.play_dialogue_file(path, gain, pan)?;
+        Ok(Some(vid))
+    }
+
+    /// Check whether map point `pos` is within audible 2D SFX/bark range of `camera_center`.
+    pub fn is_audible(&self, pos: (f32, f32)) -> bool {
+        attenuate_2d(self.camera_center, pos, DEFAULT_SFX_MIN_RADIUS, DEFAULT_SFX_MAX_RADIUS).gain
+            > 0.001
+    }
+
+    /// Play a category-local actor bark (`actor_code`, `situation`) through the dialogue bus.
+    pub fn play_bark(
+        &mut self,
+        actor_code: &str,
+        situation: usize,
+        pos: Option<(f32, f32)>,
+    ) -> Result<Option<VoiceId>> {
+        let Some(path) = self.barks.as_ref().and_then(|b| b.pick(actor_code, situation)) else {
+            return Ok(None);
+        };
+        self.play_dialogue_2d(&path, pos, 1.0)
+    }
+
+    /// Play an actor bark using `Game.exe`'s global NPC ID (`0..119`) or PC ID (`0..31`) through
+    /// the dialogue bus.
+    pub fn play_bark_global(
+        &mut self,
+        actor_code: &str,
+        global_situation: usize,
+        pos: Option<(f32, f32)>,
+    ) -> Result<Option<VoiceId>> {
+        let Some(path) = self
+            .barks
+            .as_ref()
+            .and_then(|b| b.pick_global(actor_code, global_situation))
+        else {
+            return Ok(None);
+        };
+        self.play_dialogue_2d(&path, pos, 1.0)
+    }
+
+    /// Resolve a mission dialogue WAV path (`Dialogues\DLG_*.wav` or bare filename) under
+    /// `2047/data/Text/` (with fallback to `DATA/Text/`).
+    pub fn resolve_dialogue_path(&self, rel_or_name: &str) -> Option<PathBuf> {
+        let parts: Vec<&str> = rel_or_name.split(['/', '\\']).filter(|s| !s.is_empty()).collect();
+        if parts.is_empty() {
+            return None;
+        }
+        let has_dir = parts.len() > 1;
+        for root in [&["2047", "data", "Text"][..], &["DATA", "Text"][..]] {
+            let mut full: Vec<&str> = root.to_vec();
+            if !has_dir {
+                full.push("Dialogues");
+            }
+            full.extend_from_slice(&parts);
+            if let Some(p) = self.gd.find(&full) {
+                return Some(p);
+            }
+        }
+        // Fallback: scan language overlay directories (`<lcid>/data/Text/Dialogues/`).
+        let filename = *parts.last()?;
+        if let Ok(entries) = std::fs::read_dir(&self.gd.root) {
+            for e in entries.flatten() {
+                let p = e.path();
+                if p.is_dir() {
+                    for sub in ["data", "DATA"] {
+                        let candidate = p.join(sub).join("Text").join("Dialogues").join(filename);
+                        if candidate.is_file() {
+                            return Some(candidate);
+                        }
+                    }
+                }
+            }
+        }
+        None
+    }
+
+    /// Play a spoken mission dialogue WAV (`2047/data/Text/Dialogues/*.wav`) through the dialogue bus.
+    pub fn play_dialog_wav(&mut self, rel_or_name: &str) -> Result<Option<VoiceId>> {
+        let Some(path) = self.resolve_dialogue_path(rel_or_name) else {
+            return Ok(None);
+        };
+        let vid = self.play_dialogue_file(&path, 1.0, 0.0)?;
+        Ok(Some(vid))
+    }
+
+    /// Play a hard-coded melee weapon-vs-weapon clash / parry WAV (`Game.exe` `0x5a8220` / `0x6b8100`) **[obs]**.
+    ///
+    /// `kind`: `0` = swing/clash (`ssw`), `1` = light parry (`slp`), `2` = heavy parry (`shp`).
+    pub fn play_weapon_clash(
+        &mut self,
+        kind: u8,
+        weapon_a: WeaponKind,
+        weapon_b: WeaponKind,
+        pos: Option<(f32, f32)>,
+    ) -> Result<Option<VoiceId>> {
+        let prefix = match kind {
+            0 => "ssw",
+            1 => "slp",
+            _ => "shp",
+        };
+        let variant = (self.next_rand() % 2) + 1;
+        let pair_idx = WEAPON_PAIR_MATRIX[weapon_a as usize][weapon_b as usize];
+        let pair = WEAPON_CLASH_PAIRS[pair_idx];
+        let filename = format!("{prefix}{variant}{pair}.wav");
+        self.play_named_sfx(&filename, pos, 1.0)
+    }
+
+    /// Play a hard-coded weapon-vs-armor impact WAV (`Game.exe` `0x5a8330` / `0x6b8128`) **[obs]**.
+    pub fn play_armor_impact(
+        &mut self,
+        heavy: bool,
+        weapon: WeaponKind,
+        armor: ArmorKind,
+        pos: Option<(f32, f32)>,
+    ) -> Result<Option<VoiceId>> {
+        let prefix = if heavy { "iha_" } else { "ila_" };
+        let pair = ARMOR_IMPACT_PAIRS[(weapon as usize) * 3 + (armor as usize)];
+        let filename = format!("{prefix}{pair}.wav");
+        self.play_named_sfx(&filename, pos, 1.0)
+    }
+
+    /// Play an SFX id from `Robin Hood.fxg` with an explicit volume multiplier.
+    pub fn play_sfx_scaled(
+        &mut self,
+        id: u32,
+        pos: Option<(f32, f32)>,
+        volume: f32,
+    ) -> Result<Option<VoiceId>> {
+        let r = self.next_rand();
+        let filename = if let Some(sample) = self.fxg_game.pick_sample(id, r) {
+            sample.filename()
+        } else {
+            let fx = format!("fx_{id:04}.wav");
+            if self.resolve_sound_path(&fx).is_some() {
+                fx
+            } else {
+                format!("snd_{id:03}.wav")
+            }
+        };
+        self.play_named_sfx(&filename, pos, volume)
     }
 
     /// Stream/play music from `DATA/Musics/` (e.g. `"Lincoln_D"` or `"Sherwood.wav"`),
@@ -881,5 +1127,51 @@ mod tests {
         audio2.resume_music("Sherwood", None).unwrap();
         let after = audio2.current_music().unwrap().1;
         assert!((after - before).abs() < 0.05, "restarted unexpectedly: {before} -> {after}");
+    }
+
+    #[test]
+    fn dialogue_bus_barks_dialogs_and_weapon_tables_mix_offline() {
+        let Some(gd) = test_game_data() else { return };
+        let mut audio = Audio::new_offline(&gd).unwrap();
+        assert!(audio.barks().is_some(), "Barks should load from game data");
+
+        // Dialogue volume controls bark & mission dialogue WAVs independently of SFX volume.
+        audio.set_sfx_volume(1.0);
+        audio.set_dialogue_volume(0.0);
+        let b_vid = audio.play_bark("PCRH", 11, None).unwrap().expect("PCRH E11 playable");
+        assert!(audio.is_voice_playing(b_vid));
+        let silent = audio.render_frames(FRAMES_PER_TICK * 2);
+        assert!(silent.iter().all(|&s| s.abs() < 1e-6), "dialogue_volume=0 must mute barks");
+
+        audio.set_dialogue_volume(0.8);
+        assert!((audio.dialogue_volume() - 0.8).abs() < 1e-6);
+        let d_vid = audio
+            .play_dialog_wav("Dialogues\\DLG_HE_D00_S00_Robin.wav")
+            .unwrap()
+            .expect("H05 dialogue WAV should resolve and play");
+        assert!(audio.is_voice_playing(d_vid));
+        let spoken = audio.render_frames(FRAMES_PER_TICK * 10);
+        let peak = spoken.iter().fold(0.0f32, |m, &s| m.max(s.abs()));
+        assert!(peak > 0.01 && peak <= 1.0, "unexpected dialogue peak {peak}");
+
+        // Verify all hard-coded weapon clash (0x6b8100) and armor impact (0x6b8128) WAVs load.
+        let weapons = [WeaponKind::Wood, WeaponKind::Steel, WeaponKind::Club, WeaponKind::Sword];
+        let armors = [ArmorKind::Leather, ArmorKind::Chainmail, ArmorKind::Plate];
+        for &wa in &weapons {
+            for &wb in &weapons {
+                for kind in 0..=2u8 {
+                    let v = audio.play_weapon_clash(kind, wa, wb, None).unwrap();
+                    assert!(v.is_some(), "clash kind={kind} {wa:?}/{wb:?} failed");
+                }
+            }
+            for &ar in &armors {
+                for heavy in [false, true] {
+                    let v = audio.play_armor_impact(heavy, wa, ar, None).unwrap();
+                    assert!(v.is_some(), "impact heavy={heavy} {wa:?}/{ar:?} failed");
+                }
+            }
+        }
+        let mix = audio.render_frames(FRAMES_PER_TICK * 2);
+        assert!(mix.iter().any(|&s| s.abs() > 0.01));
     }
 }

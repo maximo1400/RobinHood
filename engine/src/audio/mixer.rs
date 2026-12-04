@@ -345,11 +345,18 @@ impl VoiceMixState {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum VoiceBus {
+    Sfx,
+    Music,
+    Dialogue,
+}
+
 struct Voice {
     id: VoiceId,
     source: VoiceSource,
     mix: VoiceMixState,
-    is_music: bool,
+    bus: VoiceBus,
 }
 
 pub struct Mixer {
@@ -358,6 +365,7 @@ pub struct Mixer {
     pub master_volume: f32,
     pub sfx_volume: f32,
     pub music_volume: f32,
+    pub dialogue_volume: f32,
 }
 
 impl Default for Mixer {
@@ -374,6 +382,7 @@ impl Mixer {
             master_volume: 1.0,
             sfx_volume: 1.0,
             music_volume: 0.7,
+            dialogue_volume: 1.0,
         }
     }
 
@@ -383,6 +392,27 @@ impl Mixer {
         volume: f32,
         pan: f32,
         looping: bool,
+    ) -> VoiceId {
+        self.play_buffer_on_bus(buffer, volume, pan, looping, VoiceBus::Sfx)
+    }
+
+    pub fn play_dialogue_buffer(
+        &mut self,
+        buffer: Arc<AudioBuffer>,
+        volume: f32,
+        pan: f32,
+        looping: bool,
+    ) -> VoiceId {
+        self.play_buffer_on_bus(buffer, volume, pan, looping, VoiceBus::Dialogue)
+    }
+
+    fn play_buffer_on_bus(
+        &mut self,
+        buffer: Arc<AudioBuffer>,
+        volume: f32,
+        pan: f32,
+        looping: bool,
+        bus: VoiceBus,
     ) -> VoiceId {
         let id = self.next_id;
         self.next_id += 1;
@@ -403,7 +433,7 @@ impl Mixer {
                 fade_gain: 1.0,
                 fade_rate: 0.0,
             },
-            is_music: false,
+            bus,
         });
         id
     }
@@ -448,7 +478,7 @@ impl Mixer {
                 fade_gain,
                 fade_rate,
             },
-            is_music: true,
+            bus: VoiceBus::Music,
         });
         Ok(id)
     }
@@ -499,20 +529,20 @@ impl Mixer {
                 fade_gain,
                 fade_rate,
             },
-            is_music: true,
+            bus: VoiceBus::Music,
         });
         id
     }
 
     pub fn is_music_playing(&self) -> bool {
-        self.voices.iter().any(|v| v.is_music && v.mix.fade_rate >= 0.0)
+        self.voices.iter().any(|v| v.bus == VoiceBus::Music && v.mix.fade_rate >= 0.0)
     }
 
     pub fn music_position_secs(&self) -> Option<f64> {
         self.voices
             .iter()
             .rev()
-            .find(|v| v.is_music && v.mix.fade_rate >= 0.0)
+            .find(|v| v.bus == VoiceBus::Music && v.mix.fade_rate >= 0.0)
             .and_then(|v| match &v.source {
                 VoiceSource::Buffer(buf) => Some(v.mix.pos / buf.sample_rate.max(1) as f64),
                 VoiceSource::OggStream(stream) => Some(stream.position_secs()),
@@ -549,7 +579,7 @@ impl Mixer {
                 fade_gain: 1.0,
                 fade_rate: 0.0,
             },
-            is_music: false,
+            bus: VoiceBus::Sfx,
         });
         Ok((id, handle))
     }
@@ -559,12 +589,12 @@ impl Mixer {
         let mut any = false;
         if fade_secs <= 0.0 {
             let before = self.voices.len();
-            self.voices.retain(|v| !v.is_music);
+            self.voices.retain(|v| v.bus != VoiceBus::Music);
             return self.voices.len() < before;
         }
         let rate = -1.0 / (fade_secs * OUTPUT_SAMPLE_RATE as f32);
         for v in &mut self.voices {
-            if v.is_music {
+            if v.bus == VoiceBus::Music {
                 v.mix.fade_rate = rate;
                 any = true;
             }
@@ -584,7 +614,7 @@ impl Mixer {
     }
 
     pub fn clear_non_music(&mut self) {
-        self.voices.retain(|v| v.is_music);
+        self.voices.retain(|v| v.bus == VoiceBus::Music);
     }
 
     pub fn is_voice_playing(&self, id: VoiceId) -> bool {
@@ -601,9 +631,14 @@ impl Mixer {
         let master = self.master_volume;
         let sfx_bus = self.sfx_volume * master;
         let music_bus = self.music_volume * master;
+        let dialogue_bus = self.dialogue_volume * master;
 
         self.voices.retain_mut(|v| {
-            let bus = if v.is_music { music_bus } else { sfx_bus };
+            let bus = match v.bus {
+                VoiceBus::Sfx => sfx_bus,
+                VoiceBus::Music => music_bus,
+                VoiceBus::Dialogue => dialogue_bus,
+            };
             match &mut v.source {
                 VoiceSource::Buffer(buf) => mix_buffer(buf, out, &mut v.mix, bus),
                 VoiceSource::OggStream(stream) => stream.mix_into(out, &mut v.mix, bus),
@@ -764,5 +799,37 @@ mod tests {
         m.render(&mut out);
         assert!(!m.is_voice_playing(id_a));
         assert!(m.is_voice_playing(id_b));
+    }
+
+    #[test]
+    fn mixer_dialogue_bus_scales_independently() {
+        let sfx = Arc::new(AudioBuffer {
+            sample_rate: OUTPUT_SAMPLE_RATE,
+            channels: 1,
+            samples: vec![0.5; 200],
+        });
+        let dlg = Arc::new(AudioBuffer {
+            sample_rate: OUTPUT_SAMPLE_RATE,
+            channels: 1,
+            samples: vec![0.5; 200],
+        });
+
+        let mut m = Mixer::new();
+        m.sfx_volume = 0.0;
+        m.dialogue_volume = 0.0;
+        m.play_buffer(Arc::clone(&sfx), 1.0, 0.0, false);
+        m.play_dialogue_buffer(Arc::clone(&dlg), 1.0, 0.0, false);
+        let mut out = vec![0.0f32; 64];
+        m.render(&mut out);
+        assert!(out.iter().all(|&s| s.abs() < 1e-6), "muted buses must stay silent");
+
+        m.dialogue_volume = 0.5;
+        m.render(&mut out);
+        assert!((out[0] - 0.25).abs() < 1e-4, "expected 0.25, got {}", out[0]);
+
+        m.sfx_volume = 1.0;
+        m.dialogue_volume = 0.0;
+        m.render(&mut out);
+        assert!((out[0] - 0.5).abs() < 1e-4, "expected 0.5, got {}", out[0]);
     }
 }

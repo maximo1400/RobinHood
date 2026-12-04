@@ -21,7 +21,7 @@ use crate::formats::actors::ActorKind;
 use crate::nav::{NavMesh, Vec2};
 use crate::orders::Mover;
 use crate::scene::{Scene, SpriteKind};
-use perception::{CROUCH_VIS_MULT, EYE_STANDING, HALF_ANGLE, Materials, Prism, TARGET_CROUCHED, TARGET_HEIGHT, View, Y_STRETCH};
+use perception::{CROUCH_VIS_MULT, EYE_RIDER, EYE_STANDING, HALF_ANGLE, Materials, Prism, TARGET_CROUCHED, TARGET_HEIGHT, View, Y_STRETCH};
 use rail::{Cmd, Cursor, Program, RailPoint};
 use std::collections::{HashMap, VecDeque};
 
@@ -37,6 +37,8 @@ pub mod sub {
     pub const WONDERING_LOOKING_1: u8 = 0x1e;
     pub const WONDERING_LOOKING_2: u8 = 0x20;
     pub const WONDERING_LOOKING_3: u8 = 0x22;
+    /// Stung by a wasp (`EVENT-WASP` 0x1a -> `0x410b86`: main 2, sub 0x24, sight cone off) [C].
+    pub const WASP_IN_ARMOUR: u8 = 0x24;
     pub const CIVILIAN_ADMIRING_HERO: u8 = 0x3b;
     pub const SEEKPOINT: u8 = 0x49;
     pub const SEEKPOINT_WATCHING: u8 = 0x4a;
@@ -88,6 +90,7 @@ pub mod sub {
             LOOKING_SHADOW => "LOOKING-SHADOW",
             WONDERING_WATCHING => "WONDERING-WATCHING",
             WONDERING_LOOKING_1 | WONDERING_LOOKING_2 | WONDERING_LOOKING_3 => "WONDERING-LOOKING",
+            WASP_IN_ARMOUR => "WASP-IN-ARMOUR",
             CIVILIAN_ADMIRING_HERO => "ADMIRING-HERO",
             SEEKPOINT => "SEEKPOINT",
             SEEKPOINT_WATCHING => "SEEKPOINT-WATCHING",
@@ -123,6 +126,15 @@ pub const METER_VIEW: f32 = 1000.0;
 const SHADOW_FLAG: u32 = 1;
 /// Extra guard suspicion for a hero visibly carrying a body **[inf: not checked in Game.exe]**.
 const CARRY_SUSPICION_MULTIPLIER: f32 = 4.0;
+/// Visibility multiplier for a standing hero in bow stance (`FUN_00489680`: movement states
+/// `{4, 5, 6}` -> ×2) [C].
+const BOW_VIS_MULT: f32 = 2.0;
+/// Timer for `WONDERING-LOOKING-1` after `EVENT-WASP-AWAY` (`0x1b`, `FUN_0042c9c0` `0x42d91f`) [C].
+pub const WASP_AWAY_TICKS: u64 = 30;
+/// Maximum drunkenness (`+0x4c0`, `vfunc +0x158` = `0x4701a0`) allowed for melee strike slots 0..8
+/// (`FUN_00485240` table at `0x6779bc`: slots 7/8 bypass the cap when drunk > 0 and get +500 score
+/// in `FUN_00485590` `0x4855f4`) [C].
+const STRIKE_MAX_DRUNK: [u8; 9] = [80, 50, 0, 20, 20, 0, 0, 80, 80];
 /// Range of the view cone by lighting (`FUN_004c1ab0`: 400, fog/night 300).
 pub const RANGE_DAY: f32 = 400.0;
 pub const RANGE_DARK: f32 = 300.0;
@@ -478,14 +490,35 @@ impl Ai {
         }
     }
 
-    /// The current view of NPC `i`.
+    /// The current view of NPC `i` (`FUN_00486fa0` cone update: tracking ×0.7/×1.4, rider `vfunc 0xf4`
+    /// range ×1.4 & eye +60, drunk `+0x4c0` 4-oscillator range/angle shrinkage `0x4877ed..0x487973`) [C].
     pub fn view(&self, scene: &Scene, i: usize) -> View {
         let n = &self.npcs[i];
         let f = self.point3(scene, n.sprite);
         let dir = scene.sprites[n.sprite].motion.as_deref().map_or(0, |m| m.dir);
-        let (half, range) = if n.tracking { (HALF_ANGLE * TRACK_ANGLE, self.range * TRACK_RANGE) } else { (HALF_ANGLE, self.range) };
+        let (mut half, mut range) = if n.tracking { (HALF_ANGLE * TRACK_ANGLE, self.range * TRACK_RANGE) } else { (HALF_ANGLE, self.range) };
+        let npc_act = scene.actions.npcs.get(&n.sprite);
+        let rider = npc_act.is_some_and(|x| x.rider);
+        if rider {
+            range *= TRACK_RANGE;
+        }
+        let drunk = npc_act.map_or(0, |x| x.drunk);
+        if drunk > 0 {
+            // `FUN_00486fa0` (`0x487805..0x487973`): four phase accumulators modulo 2π advance per
+            // tick by (0.1, 0.07634, 0.12321, 0.04546); range *= 1 − 0.01·drunk·(0.1·(cos p0 + sin p1) + 0.6),
+            // half_angle *= 1 − 0.01·drunk·(0.1·(sin p2 + cos p3) + 0.2), clamped ≤ 0.95 [C].
+            let t = scene.actions.now as f64;
+            let p0 = (t * 0.1) % std::f64::consts::TAU;
+            let p1 = (t * 0.076_34) % std::f64::consts::TAU;
+            let p2 = (t * 0.123_21) % std::f64::consts::TAU;
+            let p3 = (t * 0.045_46) % std::f64::consts::TAU;
+            let d = f64::from(drunk) * 0.01;
+            range *= (1.0 - d * ((p0.cos() + p1.sin()) * 0.1 + 0.6)) as f32;
+            half = (half * (1.0 - d * ((p2.sin() + p3.cos()) * 0.1 + 0.2)) as f32).min(0.95);
+        }
+        let eye_z = if rider { EYE_RIDER } else { EYE_STANDING };
         View {
-            eye: [f[0], f[1], f[2] + EYE_STANDING],
+            eye: [f[0], f[1], f[2] + eye_z],
             angle: dir as f32 * std::f32::consts::TAU / 16.0 + n.head,
             half_angle: half,
             range,
@@ -494,6 +527,10 @@ impl Ai {
 
     /// Visibility score (0..1) of sprite `h` for NPC `i` (`FUN_00489680` geometry + `FUN_00489d00`).
     pub fn visibility(&self, scene: &Scene, i: usize, h: usize) -> f32 {
+        // View mode 0 (off) while flailing at wasps (`0x410b93`) or trapped under a net (`0x410bde`) [C].
+        if matches!(self.npcs[i].sub, sub::WASP_IN_ARMOUR | sub::UNDER_NET) {
+            return 0.0;
+        }
         let v = self.view(scene, i);
         let t = self.point3(scene, h);
         let sp = &scene.sprites[h];
@@ -609,13 +646,21 @@ impl Ai {
                 let crouched = scene.crouched(h);
                 let running = mv.is_some_and(|m| m.is_moving() && m.running);
                 // `FUN_00489680`: posture 10 (crouched) returns score × 0.5 before the movement
-                // switch; otherwise movement state `+0x144` {2,8,0xe} ×3, {3,9} ×20, idle ×1 [C].
+                // switch; otherwise movement state `+0x144` {2,8,0xe} ×3, {3,9} ×20, {4,5,6} (bow
+                // stance) ×2, idle ×1 [C].
+                let bow_stance = matches!(
+                    hs.anim,
+                    crate::actions::ids::BOW_DRAW
+                        | crate::actions::ids::BOW_SHOOT
+                        | crate::actions::ids::BOW_PUT_AWAY
+                );
                 let mult = if crouched {
                     CROUCH_VIS_MULT
                 } else {
                     match mv {
                         Some(m) if m.is_moving() && m.running => 20.0,
                         Some(m) if m.is_moving() => 3.0,
+                        _ if bow_stance => BOW_VIS_MULT,
                         _ => 1.0,
                     }
                 };
@@ -867,6 +912,7 @@ impl Ai {
             let n = &self.npcs[i];
             if n.role == Role::Guard
                 && (n.locks & LockOwner::Script as u8 == 0)
+                && !matches!(n.sub, sub::WASP_IN_ARMOUR | sub::UNDER_NET)
                 && !scene.npc_disabled(victim)
                 && scene.actions.heroes.contains_key(&src)
                 && n.main != ATTACKING
@@ -1063,13 +1109,25 @@ impl Ai {
         }
     }
 
-    /// Set the state of the NPC on `sprite` from an item (net capture, release).
+    /// Set the state of the NPC on `sprite` from an item (net capture, release, wasp sting).
     pub fn set_item_state(&mut self, sprite: usize, main: u8, s: u8, until: u64) {
         let Some(i) = self.npc_of(sprite) else { return };
         let n = &mut self.npcs[i];
         (n.goal, n.target, n.tracking, n.noise, n.body, n.head) = (None, None, false, false, None, 0.0);
         n.prog.clear();
         self.set(i, main, s, until);
+    }
+
+    /// `EVENT-WASP-AWAY` (`0x1b`): posted when element `0x89` finishes (`FUN_0048d790` `0x48d8bd`)
+    /// and handled by `FUN_0042c9c0` (`0x42d8cd..0x42d92b`): if still in `WASP-IN-ARMOUR` (`0x24`),
+    /// restore sight and enter `(WONDERING, WONDERING-LOOKING-1)` for 30 ticks (`0x1e`) [C].
+    pub fn on_wasp_away(&mut self, sprite: usize, tick: u64) {
+        let Some(i) = self.npc_of(sprite) else { return };
+        if self.npcs[i].sub != sub::WASP_IN_ARMOUR {
+            return;
+        }
+        self.npcs[i].head = -LOOK_SIDE;
+        self.set(i, WONDERING, sub::WONDERING_LOOKING_1, tick + WASP_AWAY_TICKS);
     }
 
     /// Item substates (ale, money, net) in `behave`; true when handled.
@@ -1384,8 +1442,9 @@ impl Ai {
                     };
                     match next {
                         Some((s, head)) => {
+                            let main = self.npcs[i].main;
                             self.npcs[i].head = head;
-                            self.set(i, SEEKING, s, tick + 25);
+                            self.set(i, main, s, tick + 25);
                         }
                         None => {
                             let n = &mut self.npcs[i];
@@ -1470,6 +1529,7 @@ impl Ai {
         }
         let d = dist(me, hp);
         let si = self.npcs[i].sprite;
+        let drunk = scene.actions.npcs.get(&si).map_or(0, |npc| npc.drunk);
         let visible = self.npcs[i].lost == 0;
         let strikes = scene.strikes_against(si, h);
         // Bow / crossbow soldiers shoot from range (`ATTACKING-BOW-AIMING/SHOOTING/LOADING`); one that is
@@ -1479,7 +1539,10 @@ impl Ai {
             self.face_point(scene, i, hp);
             if tick >= self.npcs[i].next_act && scene.npc_shoot(si, h) {
                 self.npcs[i].sub = sub::BOW_SHOOTING;
-                self.npcs[i].next_act = tick + RELOAD_TICKS;
+                // `vfunc +0x128` (`0x4a5ba0`): drunk scales ranged skill by `(1 − 0.01·drunk)`, lengthening
+                // the aim timer (`(110 − skill) / 2` at `0x42af45` / `0x431d2c`) [C; linear reload stand-in].
+                let reload = RELOAD_TICKS + (u64::from(drunk) * RELOAD_TICKS) / 100;
+                self.npcs[i].next_act = tick + reload;
             } else {
                 self.npcs[i].sub = if tick < self.npcs[i].next_act { sub::BOW_LOADING } else { sub::BOW_AIMING };
             }
@@ -1505,11 +1568,27 @@ impl Ai {
             self.npcs[i].sub = sub::SWORDFIGHT;
             // Swing a strike that reaches. The game's turn (`FUN_0047dc00`, sword stance) picks a slot with
             // `FUN_00485240(0)` by expected damage, crouched target or not, then posts a low strike 59 / 60
-            // [bin]; `strikes_against` offers both. **[inf: random pick among them, 5..24 ticks between
-            // blows; the turn-taking flags `+0x288` / `+0x289` / `+0x28a` are not modelled]**.
+            // [bin]; `strikes_against` offers both. When drunk (`+0x4c0` via `vfunc +0x158` = `0x4701a0`),
+            // `FUN_00485240` (`0x4853bd`) rejects slots 0..=6 whose `STRIKE_MAX_DRUNK` cap is exceeded and
+            // `FUN_00485590` (`0x4855f4`) heavily favours wide sweeps 7/8 [C].
             if tick >= self.npcs[i].next_act {
                 let fit: Vec<usize> = strikes.iter().copied().filter(|&k| scene.sword_of(si).is_some_and(|p| d <= p.reach(k).1)).collect();
-                let pick = if fit.is_empty() { strikes.clone() } else { fit };
+                let mut pick = if fit.is_empty() { strikes.clone() } else { fit };
+                if drunk > 0 {
+                    let sweeps: Vec<usize> = pick.iter().copied().filter(|&k| k == 7 || k == 8).collect();
+                    if !sweeps.is_empty() {
+                        pick = sweeps;
+                    } else {
+                        let allowed: Vec<usize> = pick
+                            .iter()
+                            .copied()
+                            .filter(|&k| STRIKE_MAX_DRUNK.get(k).is_none_or(|&max| drunk <= max))
+                            .collect();
+                        if !allowed.is_empty() {
+                            pick = allowed;
+                        }
+                    }
+                }
                 if !pick.is_empty() {
                     let k = pick[self.roll() as usize % pick.len()];
                     if scene.npc_strike(si, h, k) {

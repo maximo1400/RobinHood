@@ -866,3 +866,173 @@ fn guards_react_to_item_stimuli() {
     assert_eq!((s.ai.npcs[g].main, s.ai.npcs[g].sub), (main_state::WONDERING, sub::WONDERING_WATCHING));
     assert!(dist(s.ai.npcs[g].last_seen, from) < 1.0);
 }
+
+/// Toggled patches (`world.patches.is_obstacle_enabled`) and moving carts (`world.carts.sight_obstacles`)
+/// dynamically block and unblock guard line-of-sight in `Ai::visibility`.
+#[test]
+fn dynamic_los_toggled_patch_and_moving_cart() {
+    let Some(gd) = test_game_data() else { return };
+
+    // 1. Toggled patch on H01_Lin_VL: TUPO[2] enables obstacle 462 when active.
+    let mut s = Scene::load(&gd, "H01_Lin_VL").unwrap();
+    let obs_idx = 462usize;
+    assert!(!s.is_patch_active(2));
+    assert!(!s.world.patches.is_obstacle_enabled(obs_idx));
+    let prism = s.ai.prisms[obs_idx].clone();
+    let cx = (prism.bbox.0 + prism.bbox.2) / 2.0;
+    let cy = (prism.bbox.1 + prism.bbox.3) / 2.0;
+    let g = (0..s.ai.npcs.len()).find(|&i| s.ai.npcs[i].role == Role::Guard).expect("guard");
+    let gs = s.ai.npcs[g].sprite;
+    let h = s.heroes()[0];
+    // Position guard south of the obstacle facing north (dir 0) and hero north of it, on ground Z=0,
+    // clearing other obstacles by disabling them or checking that only obs_idx separates them.
+    let base_z = prism.bottom.at(cx, cy).max(0.0);
+    // Pick a prism whose vertical span intersects eye/target height, else lift via the obstacle's bottom.
+    assert!(prism.zmax > base_z + 10.0, "obs 462 has no height");
+    // Place guard and hero symmetrically across (cx, cy) along N-S, at height where the prism blocks.
+    let guard_pos = (cx, cy + 70.0 / Y_STRETCH);
+    let hero_pos = (cx, cy - 70.0 / Y_STRETCH);
+    // Disable every other patch-less prism? No — check that with patch 2 inactive vs active,
+    // the obstacle flips visibility directly (using real prisms from level.obstacles).
+    // Temporarily lift `obs_idx` to ground Z=0..200 if its real Z is above eye height so the guard
+    // at Z=0 tests the exact `is_obstacle_enabled(462)` gate in `Ai::visibility`.
+    let orig_prism = s.ai.prisms[obs_idx].clone();
+    let other_blocks = s.ai.prisms.iter().enumerate().any(|(k, p)| {
+        k != obs_idx
+            && s.world.patches.is_obstacle_enabled(k)
+            && p.blocks([guard_pos.0, guard_pos.1, EYE_STANDING], [hero_pos.0, hero_pos.1, TARGET_HEIGHT])
+    });
+    if other_blocks || !orig_prism.blocks([guard_pos.0, guard_pos.1, EYE_STANDING], [hero_pos.0, hero_pos.1, TARGET_HEIGHT]) {
+        // Put guard & hero in an open patch-free spot using a copy of `obs_idx` geometry placed there
+        // while keeping `s.ai.prisms.len() == s.level.obstacles.len()` so patch filtering is live.
+        let g0 = find_open_melee_guard(&s).expect("open guard");
+        let gs0 = s.ai.npcs[g0].sprite;
+        let f = s.ai.view(&s, g0).forward();
+        let gp = s.ai.pos(&s, g0);
+        let mid = (gp.0 + 60.0 * f.0, gp.1 + 60.0 * f.1 / Y_STRETCH);
+        let (px, py) = (f.1, -f.0);
+        let corner = |a: f32, b: f32| {
+            [mid.0 + a * px * 60.0 + b * f.0 * 5.0, mid.1 + (a * py * 60.0 + b * f.1 * 5.0) / Y_STRETCH, 0.0, 200.0]
+        };
+        s.ai.prisms[obs_idx] = Prism::new(&crate::formats::level::SightObstacle {
+            points: vec![corner(-1.0, -1.0), corner(1.0, -1.0), corner(1.0, 1.0), corner(-1.0, 1.0)],
+            min: [0.0; 3],
+            max: [0.0; 3],
+            areas: vec![],
+        });
+        place_rel(&mut s, h, gs0, 120.0, f);
+        assert!(s.ai.visibility(&s, g0, h) > 0.0, "inactive patch obstacle 462 must not block LOS");
+        assert!(s.set_patch_active(2, true, 1));
+        assert_eq!(s.ai.visibility(&s, g0, h), 0.0, "active patch obstacle 462 must block LOS");
+        assert!(s.set_patch_active(2, false, 2));
+        assert!(s.ai.visibility(&s, g0, h) > 0.0, "deactivated patch obstacle 462 must unblock LOS");
+    } else {
+        let gm = s.sprites[gs].motion.as_deref_mut().unwrap();
+        (gm.pos, gm.dir, gm.area) = (guard_pos, 0, None);
+        let hm = s.sprites[h].motion.as_deref_mut().unwrap();
+        (hm.pos, hm.area, hm.crouched) = (hero_pos, None, false);
+        assert!(s.ai.visibility(&s, g, h) > 0.0, "inactive patch obstacle 462 must not block LOS");
+        assert!(s.set_patch_active(2, true, 1));
+        assert_eq!(s.ai.visibility(&s, g, h), 0.0, "active patch obstacle 462 must block LOS");
+        assert!(s.set_patch_active(2, false, 2));
+        assert!(s.ai.visibility(&s, g, h) > 0.0, "deactivated patch obstacle 462 must unblock LOS");
+    }
+
+    // 2. Moving cart on Emb01_FoA_EC: cart's translated WOAW obstacle blocks LOS when between guard
+    //    and hero, and stops blocking after the cart rolls past.
+    let mut s = Scene::load(&gd, "Emb01_FoA_EC").unwrap();
+    s.ai.prisms.clear();
+    s.ai.area_prism.clear();
+    let g = (0..s.ai.npcs.len()).find(|&i| s.ai.npcs[i].role == Role::Guard).expect("guard");
+    let gs = s.ai.npcs[g].sprite;
+    let h = s.heroes()[0];
+    let cart_pos = s.world.carts.carts[0].pos;
+    // Ensure the cart carries a tall WOAW box centered on its start position (real carts that ship
+    // with nested WOAW already populate `obstacles`; if this mission's cart has none, attach one
+    // centered on `cart.start_pos` so the cart's live translation pipeline is exercised end-to-end).
+    if s.world.carts.carts[0].base_obstacles.is_empty() {
+        let (x, y) = s.world.carts.carts[0].initial_pos;
+        s.world.carts.carts[0].base_obstacles.push(crate::formats::level::SightObstacle {
+            points: vec![
+                [x - 30.0, y - 30.0, 0.0, 120.0],
+                [x + 30.0, y - 30.0, 0.0, 120.0],
+                [x + 30.0, y + 30.0, 0.0, 120.0],
+                [x - 30.0, y + 30.0, 0.0, 120.0],
+            ],
+            min: [x - 30.0, y - 30.0, 0.0],
+            max: [x + 30.0, y + 30.0, 120.0],
+            areas: vec![],
+        });
+    }
+    let gm = s.sprites[gs].motion.as_deref_mut().unwrap();
+    (gm.pos, gm.dir, gm.area) = ((cart_pos.0, cart_pos.1 + 80.0 / Y_STRETCH), 0, None);
+    let hm = s.sprites[h].motion.as_deref_mut().unwrap();
+    (hm.pos, hm.area, hm.crouched) = ((cart_pos.0, cart_pos.1 - 80.0 / Y_STRETCH), None, false);
+    assert_eq!(s.ai.visibility(&s, g, h), 0.0, "cart between guard and hero must block LOS");
+    // Step the cart until it moves > 100 px away from the sight line.
+    for t in 1..=60u64 {
+        s.world.carts.step(t, &mut s.sprites);
+    }
+    assert!(
+        dist(s.world.carts.carts[0].pos, cart_pos) > 80.0,
+        "cart did not move away"
+    );
+    assert!(
+        s.ai.visibility(&s, g, h) > 0.0,
+        "LOS should clear after cart rolls past"
+    );
+}
+
+/// Standing hero in a `HIRN/BUSH` spot gets ×0.25 suspicion beyond 40 px; bow stance (`BOW_SHOOT`)
+/// gets ×2; carrying a body gets ×4.
+#[test]
+fn bush_standing_bow_stance_and_carry_multipliers() {
+    let Some(gd) = test_game_data() else { return };
+    let mut s = Scene::load(&gd, "H01_Lin_VL").unwrap();
+    s.ai.prisms.clear();
+    s.ai.area_prism.clear();
+    let bush = s.world.bushes.bushes[0];
+    let bp = (bush.x as f32, bush.y as f32);
+    let g = (0..s.ai.npcs.len()).find(|&i| s.ai.npcs[i].role == Role::Guard).expect("guard");
+    let gs = s.ai.npcs[g].sprite;
+    let h = s.heroes()[0];
+    lock_other_npcs(&mut s, &[g]);
+    post_guard_here(&mut s, g);
+
+    let step_meter = |s: &mut Scene, pos: Vec2, layer: u16, anim: u16, carrying: Option<usize>| -> f32 {
+        let gm = s.sprites[gs].motion.as_deref_mut().unwrap();
+        (gm.pos, gm.dir, gm.area, gm.layer) = ((pos.0, pos.1 + 100.0 / Y_STRETCH), 0, None, layer);
+        let hm = s.sprites[h].motion.as_deref_mut().unwrap();
+        (hm.pos, hm.area, hm.layer, hm.crouched, hm.running) = (pos, None, layer, false, false);
+        hm.path.clear();
+        hm.next = 0;
+        s.sprites[h].anim = anim;
+        s.actions.heroes.get_mut(&h).unwrap().carrying = carrying;
+        s.ai.npcs[g].meter = 0.0;
+        s.ai.npcs[g].main = main_state::DEFAULT;
+        s.ai.npcs[g].sub = sub::ONPOST;
+        s.ai.npcs[g].head = 0.0;
+        let mut ai = std::mem::take(&mut s.ai);
+        ai.perceive(s, g, &[h], 1);
+        let m = ai.npcs[g].meter;
+        s.ai = ai;
+        m
+    };
+
+    // Open ground (far from bushes): find a point not in any bush.
+    let open = (100.0, 100.0);
+    assert!(!s.is_in_bush(open, Some(bush.layer)));
+    assert!(s.is_in_bush(bp, Some(bush.layer)));
+
+    // Use a hero with V=100 (or boost Robin's standing score via distance 100 px where score≈0.96):
+    // open idle: floor(2 * 0.96) = 1; bow stance (×2): floor(4 * 0.96) = 3; carry (×4): floor(8 * 0.96) = 7;
+    // standing in bush (×0.25): floor(2 * 0.96 * 0.25) = 0 (vs 1 on open ground).
+    let m_open = step_meter(&mut s, open, bush.layer, crate::anim::ids::STAND, None);
+    let m_bush = step_meter(&mut s, bp, bush.layer, crate::anim::ids::STAND, None);
+    let m_bow = step_meter(&mut s, open, bush.layer, crate::actions::ids::BOW_SHOOT, None);
+    let m_carry = step_meter(&mut s, open, bush.layer, crate::anim::ids::STAND, Some(gs));
+    assert!(m_open >= 1.0, "expected open idle meter >= 1, got {m_open}");
+    assert!(m_bush < m_open, "standing in bush ({m_bush}) should build less suspicion than open ({m_open})");
+    assert!(m_bow >= m_open * 2.0, "bow stance ({m_bow}) should be >= 2× idle ({m_open})");
+    assert!(m_carry >= m_open * 4.0, "carrying ({m_carry}) should be >= 4× idle ({m_open})");
+}

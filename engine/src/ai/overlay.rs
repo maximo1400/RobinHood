@@ -27,7 +27,9 @@ pub fn draw<T: RenderTarget>(canvas: &mut Canvas<T>, scene: &Scene, ai: &Ai, cam
             continue;
         }
         let feet = s.motion.as_deref().map_or((s.pos.0 as f32, s.pos.1 as f32), |m| m.pos);
-        if n.role != Role::Friendly && n.sub != sub::SCRIPT_DRIVEN {
+        if n.role != Role::Friendly
+            && !matches!(n.sub, sub::SCRIPT_DRIVEN | sub::WASP_IN_ARMOUR | sub::UNDER_NET)
+        {
             let v = ai.view(scene, i);
             let c = state_color(n.main, n.role);
             // Cone on the ground plane (drawn at the feet), y de-stretched back to screen.

@@ -17,12 +17,32 @@ pub struct ProfileEntry {
     pub code: String,
     /// PCs: hero flag; civilians: kind (0 man, 1 woman, 3 child, 4 beggar, 5 VIP); soldiers: 0.
     pub kind: u32,
+    /// Soldier profile `+0x42` (`FUN_0056a7d0`): flailing orders (0xa6) queued per wasp sting
+    /// (doubled if apple-marked; 0 for non-soldiers) [bin].
+    pub wasp_stings: u16,
+    /// Soldier profile `+0x50` (`FUN_0056a7d0`): drunkenness added to `+0x4c0` per ale drunk,
+    /// capped at 100 (0 for non-soldiers) [bin].
+    pub ale_drunk: u16,
+    /// Soldier profile `+0x5c` flags byte (`FUN_0056a7d0`): bit 1 = rider (`vfunc 0xf4`, `0x4a5680`),
+    /// bit 2 = `vfunc 0xf0` (`0x4a5670`), bit 3 = armoured/boss (`vfunc 0xf8`, `0x4a5690`) [bin].
+    pub flags: u8,
 }
 
 impl ProfileEntry {
     /// Soldier classes fighting for the player (merry men, trainer) **[inf]**.
     pub fn is_ally_soldier(&self) -> bool {
         matches!(self.code.as_str(), "SDMD" | "SDTM")
+    }
+
+    /// Mounted knight / rider (`vfunc 0xf4` = `0x4a5680`: `(profile[+0x5c] >> 1) & 1`) [bin].
+    pub fn is_rider(&self) -> bool {
+        self.flags & 0x02 != 0
+    }
+
+    /// Armoured / boss soldier (`vfunc 0xf8` = `0x4a5690`: `(profile[+0x5c] >> 3) & 1`),
+    /// immune to wasp stings, Stuteley's net and catapult stones [bin].
+    pub fn is_armoured(&self) -> bool {
+        self.flags & 0x08 != 0
     }
 }
 
@@ -56,15 +76,41 @@ impl Profiles {
             r.skip(6)?;
             let code = code(&mut r)?;
             r.skip(43 + 17 + 8 + 14)?;
-            pcs.push(ProfileEntry { rhs, name_fr, label, code, kind: hero as u32 });
+            pcs.push(ProfileEntry {
+                rhs,
+                name_fr,
+                label,
+                code,
+                kind: hero as u32,
+                wasp_stings: 0,
+                ale_drunk: 0,
+                flags: 0,
+            });
         }
         let mut soldiers = Vec::new();
         for _ in 0..r.u32()? {
             let (rhs, name_fr, label) = common(&mut r)?;
             r.skip(2 + 8 + 1 + 6 + 4)?;
             let code = code(&mut r)?;
-            r.skip(2 + 1 + 8 + 8 + 1 + 17 + 8 + 10)?;
-            soldiers.push(ProfileEntry { rhs, name_fr, label, code, kind: 0 });
+            // `FUN_0056a7d0` field order after class code `+0x44`:
+            // u16 +0x42 (wasp stings), u8 +0x5c (flags), u16 +0x54, u16 +0x52, u16 +0x50 (ale drunk),
+            // u16 +0x56, u32 +0x48 (sword), u32 +0x4c (ranged), u8 +0x5d, bound (17), point (8),
+            // u16 +0x7c (ko_period), u32 +0x80, u32 +0x84.
+            let wasp_stings = r.u16()?;
+            let flags = r.u8()?;
+            r.skip(2 + 2)?; // +0x54, +0x52
+            let ale_drunk = r.u16()?; // +0x50
+            r.skip(2 + 8 + 1 + 17 + 8 + 10)?; // +0x56, sword+ranged, +0x5d, bound, point, ko_period+u32×2
+            soldiers.push(ProfileEntry {
+                rhs,
+                name_fr,
+                label,
+                code,
+                kind: 0,
+                wasp_stings,
+                ale_drunk,
+                flags,
+            });
         }
         let civilians = find_civilians(d, r.pos())?;
         Ok(Profiles { pcs, soldiers, civilians })
@@ -89,7 +135,16 @@ fn find_civilians(d: &[u8], start: usize) -> Result<Vec<ProfileEntry>> {
             if rhs.is_empty() || !rhs.chars().all(|c| (' '..='~').contains(&c)) {
                 continue 'scan;
             }
-            out.push(ProfileEntry { rhs, name_fr, label, code, kind });
+            out.push(ProfileEntry {
+                rhs,
+                name_fr,
+                label,
+                code,
+                kind,
+                wasp_stings: 0,
+                ale_drunk: 0,
+                flags: 0,
+            });
         }
         if r.remaining() == 0 {
             return Ok(out);
@@ -112,6 +167,27 @@ mod tests {
         assert_eq!(p.soldiers.len(), 68);
         assert_eq!(p.soldiers[0].rhs, "Guard A00");
         assert_eq!(p.soldiers[0].code, "SDHL");
+        assert_eq!(p.soldiers[0].wasp_stings, 3);
+        assert_eq!(p.soldiers[0].ale_drunk, 75);
+        assert!(!p.soldiers[0].is_rider());
+        assert!(!p.soldiers[0].is_armoured());
+        assert_eq!(p.soldiers[18].rhs, "Officier B00");
+        assert_eq!(p.soldiers[18].wasp_stings, 7);
+        assert_eq!(p.soldiers[18].ale_drunk, 25);
+        assert_eq!(p.soldiers[30].rhs, "Guard B00");
+        assert_eq!(p.soldiers[30].wasp_stings, 3);
+        assert_eq!(p.soldiers[30].ale_drunk, 100);
+        assert_eq!(p.soldiers[52].rhs, "Knight02");
+        assert_eq!(p.soldiers[52].wasp_stings, 15);
+        assert_eq!(p.soldiers[52].ale_drunk, 0);
+        assert!(p.soldiers[52].is_rider());
+        assert!(!p.soldiers[52].is_armoured());
+        assert_eq!(p.soldiers[59].rhs, "Guisbourne");
+        assert_eq!(p.soldiers[59].wasp_stings, 10);
+        assert!(p.soldiers[59].is_armoured());
+        assert!(!p.soldiers[59].is_rider());
+        assert_eq!(p.soldiers[62].rhs, "sherif");
+        assert!(p.soldiers[62].is_armoured());
         assert_eq!(p.civilians.len(), 24);
         for e in p.pcs.iter().chain(&p.soldiers).chain(&p.civilians) {
             assert!(gd.character_path(&e.rhs).is_some(), "missing {}.rhs", e.rhs);

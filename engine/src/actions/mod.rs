@@ -522,6 +522,16 @@ pub struct Npc {
     pub apple_until: u64,
     /// Drunkenness (soldier `+0x4c0`), raised by each ale drunk, capped at 100 [bin].
     pub drunk: u8,
+    /// Soldier profile `+0x42` (`FUN_0056a7d0`): flailing orders (0xa6) queued per wasp sting [bin].
+    pub wasp_stings: u16,
+    /// Soldier profile `+0x50` (`FUN_0056a7d0`): drunkenness added per ale drunk, capped at 100 [bin].
+    pub ale_drunk: u16,
+    /// Armoured / boss soldier (`vfunc 0xf8` = `0x4a5690`, profile `+0x5c` bit 3): immune to wasps,
+    /// tears Stuteley's net (anim 224), and dodges catapult stones (`EVENT-APPLE`) [bin].
+    pub armoured: bool,
+    /// Mounted knight / rider (`vfunc 0xf4` = `0x4a5680`, profile `+0x5c` bit 1): tears Stuteley's
+    /// net (anim 224), ×1.4 sight range, eye height +60 [bin].
+    pub rider: bool,
     /// Feet at the previous step and the per-tick motion since (arrow lead).
     last: Option<(f32, f32)>,
     vel: (f32, f32),
@@ -841,6 +851,12 @@ impl Actions {
         ((self.rng >> 16) & 0x7fff) as u16 % 99 + 1
     }
 
+    /// `rand() % 100` (0..100, e.g. catapult stone dodge `0x4baa8a`).
+    fn roll100(&mut self) -> u16 {
+        self.rng = self.rng.wrapping_mul(214_013).wrapping_add(2_531_011);
+        ((self.rng >> 16) & 0x7fff) as u16 % 100
+    }
+
     fn noise(&mut self, pos: (f32, f32), kind: NoiseKind, source: usize) {
         self.stimuli.noises.push((pos, kind.radius(), source));
         let tick = self.now;
@@ -939,6 +955,20 @@ pub fn attach(scene: &mut Scene, gd: &GameData) {
                     Some(x) if x.kind == ActorKind::Pc => HERO_HEALTH,
                     _ => DEFAULT_KO_SCALE,
                 };
+                let (wasp_stings, ale_drunk, flags) = match actor {
+                    Some(x) if x.kind == ActorKind::Soldier => (
+                        x.type_idx
+                            .and_then(|idx| stats.soldier_wasp_stings(idx))
+                            .unwrap_or(items::STING_FLAILS as u16),
+                        x.type_idx
+                            .and_then(|idx| stats.soldier_ale_drunk(idx))
+                            .unwrap_or(items::ALE_DRUNK as u16),
+                        x.type_idx
+                            .and_then(|idx| stats.soldier_flags(idx))
+                            .unwrap_or(0),
+                    ),
+                    _ => (items::STING_FLAILS as u16, items::ALE_DRUNK as u16, 0),
+                };
                 let npc = Npc {
                     health: health as i32,
                     max_health: health,
@@ -955,6 +985,10 @@ pub fn attach(scene: &mut Scene, gd: &GameData) {
                     netted: None,
                     apple_until: 0,
                     drunk: 0,
+                    wasp_stings,
+                    ale_drunk,
+                    armoured: flags & 0x08 != 0,
+                    rider: flags & 0x02 != 0,
                     last: None,
                     vel: (0.0, 0.0),
                     recover_at: None,
@@ -3271,11 +3305,30 @@ impl Scene {
                     self.heard(thrower, 0.0, p.shooter, HeardKind::Apple, Some(t));
                 }
             }
-            // Stone hit 0x4baa30: unless the victim dodges, element 0x29 with (10, 100) [bin: the
-            // dodge roll reads the victim's fighting-profile word `+0x14` (`rand() % 100 < it`); not
-            // modelled **[inf]**].
+            // Stone hit 0x4baa30: armoured (`vfunc 0xf8` = `0x4a5690`) or a soldier whose dodge roll
+            // succeeds (`rand() % 100 < swordprofile u16 +0x14`, `0x4baa86`) receives `EVENT-APPLE`
+            // (AI message 0x1c with thrower pos, `0x4baaf4`) instead of damage; otherwise element 0x29
+            // with (10, 100) [bin].
             (Missile::Stone, Some(t)) => {
-                self.on_hit(t, Some(p.shooter), STONE_HIT);
+                let (is_soldier, armoured) = self
+                    .actions
+                    .npcs
+                    .get(&t)
+                    .map_or((false, false), |n| (!n.is_civilian, n.armoured));
+                let dodge_chance = if is_soldier && !armoured {
+                    self.sword_of(t).map_or(0, |sp| sp.stone_dodge())
+                } else {
+                    0
+                };
+                let dodged = armoured
+                    || (dodge_chance > 0 && self.actions.roll100() < dodge_chance);
+                if dodged {
+                    if is_soldier {
+                        self.heard(thrower, 0.0, p.shooter, HeardKind::Apple, Some(t));
+                    }
+                } else {
+                    self.on_hit(t, Some(p.shooter), STONE_HIT);
+                }
             }
             // Purse landing `FUN_004b9220`: hearing noise type 9 at the landing point, then 5-coin
             // pieces scattered around it (`FUN_004a7e90`) [bin].
@@ -3566,9 +3619,20 @@ impl Scene {
                     self.play(i, ids::NETTED, dir, false);
                     continue;
                 }
+                let was_stung = self.sprites[i].anim == ids::STUNG;
                 self.play(i, anim::ids::STAND, dir, false);
                 if !self.actions.npcs[&i].down() {
                     self.ai.set_lock(i, crate::ai::LockOwner::Combat, false);
+                    if was_stung
+                        || self
+                            .ai
+                            .npc_of(i)
+                            .is_some_and(|k| self.ai.npcs[k].sub == crate::ai::sub::WASP_IN_ARMOUR)
+                    {
+                        // Element 0x89 completion (`FUN_0048d790` case `0x48d8bd`): posts
+                        // `EVENT-WASP-AWAY` (0x1b) -> `FUN_0042c9c0` (`0x42d8cd`) [bin].
+                        self.ai.on_wasp_away(i, tick);
+                    }
                 }
                 continue;
             }
@@ -3869,49 +3933,55 @@ impl Actions {
             entry.rising = rising;
             entry.resume = resume;
         }
-        self.npcs = r.hash_map(
-            |r| r.usize(),
-            |r| {
-                Ok(Npc {
-                    health: r.i32()?,
-                    max_health: r.u16()?,
-                    ko_meter: r.u16()?,
-                    ko_countdown: r.u16()?,
-                    ko_period: r.u16()?,
-                    ko_scale: r.u16()?,
-                    state: read_npc_state(r)?,
-                    tied: r.bool()?,
-                    carried_by: r.opt(|r| r.usize())?,
-                    dir: r.u8()?,
-                    money: r.i32()?,
-                    is_civilian: r.bool()?,
-                    netted: r.opt(|r| r.usize())?,
-                    apple_until: r.u64()?,
-                    drunk: r.u8()?,
-                    last: r.opt(|r| r.f32_pair())?,
-                    vel: r.f32_pair()?,
-                    recover_at: r.opt(|r| r.u64())?,
-                    sword: r.opt(|r| r.usize())?,
-                    acts: r.deque(|r| {
-                        Ok(NpcAct {
-                            anim: r.u16()?,
-                            face: r.opt(|r| r.usize())?,
-                            effect: read_npc_effect(r)?,
-                        })
-                    })?,
-                    running: r.opt(|r| {
-                        Ok(NpcRun {
-                            anim: r.u16()?,
-                            start: r.u64()?,
-                            key: r.opt(|r| r.u64())?,
-                            len: r.u64()?,
-                            effect: read_npc_effect(r)?,
-                            fired: r.bool()?,
-                        })
-                    })?,
-                })
-            },
-        )?;
+        let prev_npcs = std::mem::take(&mut self.npcs);
+        let npc_entries = r.vec(|r| {
+            let k = r.usize()?;
+            let prev = prev_npcs.get(&k);
+            let npc = Npc {
+                health: r.i32()?,
+                max_health: r.u16()?,
+                ko_meter: r.u16()?,
+                ko_countdown: r.u16()?,
+                ko_period: r.u16()?,
+                ko_scale: r.u16()?,
+                state: read_npc_state(r)?,
+                tied: r.bool()?,
+                carried_by: r.opt(|r| r.usize())?,
+                dir: r.u8()?,
+                money: r.i32()?,
+                is_civilian: r.bool()?,
+                netted: r.opt(|r| r.usize())?,
+                apple_until: r.u64()?,
+                drunk: r.u8()?,
+                wasp_stings: prev.map_or(items::STING_FLAILS as u16, |p| p.wasp_stings),
+                ale_drunk: prev.map_or(items::ALE_DRUNK as u16, |p| p.ale_drunk),
+                armoured: prev.is_some_and(|p| p.armoured),
+                rider: prev.is_some_and(|p| p.rider),
+                last: r.opt(|r| r.f32_pair())?,
+                vel: r.f32_pair()?,
+                recover_at: r.opt(|r| r.u64())?,
+                sword: r.opt(|r| r.usize())?,
+                acts: r.deque(|r| {
+                    Ok(NpcAct {
+                        anim: r.u16()?,
+                        face: r.opt(|r| r.usize())?,
+                        effect: read_npc_effect(r)?,
+                    })
+                })?,
+                running: r.opt(|r| {
+                    Ok(NpcRun {
+                        anim: r.u16()?,
+                        start: r.u64()?,
+                        key: r.opt(|r| r.u64())?,
+                        len: r.u64()?,
+                        effect: read_npc_effect(r)?,
+                        fired: r.bool()?,
+                    })
+                })?,
+            };
+            Ok((k, npc))
+        })?;
+        self.npcs = npc_entries.into_iter().collect();
         self.projectiles = r.vec(|r| {
             Ok(Projectile {
                 kind: read_missile(r)?,

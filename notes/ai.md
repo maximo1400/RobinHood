@@ -56,9 +56,13 @@ NPC sight state (constructor `FUN_004863f0`, cone update `FUN_00486fa0`) **[C]**
 - Half angle 0.5 rad (`+0x674`). Head turn rate π/8 per tick, limited to ±0.8.
 - Max range `+0x6c0` = level `+0x4cc0`, set in `FUN_004c1ab0`: **400** for modes 1/8/0x10–0x80,
   **300** for fog (2) and night (4). Effective range `+0x6cc` = cur ×1.4 when tracking, ×1.4 again
-  if vfunc `0xf4` (**[I]** rider).
-- BORG `u_4c0` flag = drunk wobble of the cone.
-- Eye (`FUN_00478c20`): z+45 standing (+60 if vfunc 0xf4), +25 crouched, +5 lying, +85 posture 0x10.
+  if `vfunc 0xf4` (`0x4a5680`: profile `+0x5c` bit 1 = mounted rider `Knight01..03`) **[C]**.
+- Soldier drunk byte `+0x4c0` (`0..=100`, never decays) **[C]**: in `FUN_00486fa0` (`0x4877ed..0x487973`),
+  four phase floats (`+0x6d0..+0x6dc`, mod `2π`) advance per tick by `(0.1, 0.07634, 0.12321, 0.04546)`.
+  With `d = 0.01 · drunk`:
+  - `range *= 1 − d · (0.1 · (cos p0 + sin p1) + 0.6)` (at drunk=100: 20%–60%, mean 40%);
+  - `half_angle *= 1 − d · (0.1 · (sin p2 + cos p3) + 0.2)`, clamped `≤ 0.95` (at drunk=100: 60%–100%, mean 80%).
+- Eye (`FUN_00478c20`): z+45 standing (+60 if `vfunc 0xf4` rider), +25 crouched, +5 lying, +85 posture 0x10 **[C]**.
 
 Seeing a human, `FUN_00489680` **[C]**:
 
@@ -75,10 +79,11 @@ Seeing a human, `FUN_00489680` **[C]**:
 7. Target posture 10 → ×0.5. Target movement state `+0x144` (set by `FUN_0046bcf0`/`FUN_0046bd10`,
    walk/run toggle `FUN_0046e980`): {2, 8, 0xe} ×3, {3, 9} ×20, {4, 5, 6} ×2, {7, 10, 11} ×1.5, else
    ×1 **[C]**. 2/3 are walk/run (8/9 the same in a second stance) **[I from the toggle]**.
-   Engine: idle ×1, walk ×3, run ×20.
+   Engine: idle ×1, bow stance (`BOW_DRAW | BOW_SHOOT | BOW_PUT_AWAY`) ×2 **[C]**, walk ×3, run ×20.
 
 - Target point height: z+30 standing **[I]**, z+18 crouched **[inf]** (target vfunc +0x30 not traced).
 - Bushes (`Scene::is_in_bush`) **[inf]**: a crouched hero inside a `HIRN/BUSH` spot is hidden beyond 20 px unless already in close melee (`ATTACKING` within 60 px); a standing/walking hero in a bush gets ×0.25 visibility beyond 40 px.
+- Dynamic sight obstacles (`Ai::visibility`) **[D/I]**: static `WOAW` prisms are filtered by toggled patches (`world.patches.is_obstacle_enabled`), and moving carts contribute their translated `WOAW` prisms (`world.carts.sight_obstacles()`), matching `Scene::active_sight_obstacles`.
 
 ### 3D model and occlusion
 
@@ -190,9 +195,10 @@ Round 12 re-check of the whole chain against Game.exe (all **[C]** unless marked
   - shadow on the rising edge of `value ≠ 0 && meter ≥ 100` (was only the crossing of 100), with
     the flag kept in `Npc::idle_ticks` bit 0;
   - a SEEKING guard re-detects only when the sum is ≠ 0 (a far crouched hero adds 0).
-  - Still **[inf]** / not modelled: bow stance ×2 and the ×1.5 group (the engine has no hero
-    movement state), recompute cadence (the engine samples every tick), the carry ×4 and bush
-    factors.
+  - Still **[inf]** / not modelled: the ×1.5 movement group (the engine has no hero movement state;
+    bow stance ×2 is now wired from `BOW_DRAW | BOW_SHOOT | BOW_PUT_AWAY` **[C]**), recompute cadence
+    (the engine samples every tick), the carry ×4 and bush factors (both wired in `Ai::visibility` /
+    `Ai::perceive`, exact Game.exe multipliers not verified).
   - the 60 px rule now tests the ground vector (x, y·1.743) as `FUN_00489d00` does (was the 3D
     eye–target distance, which put a crouched hero at 50 px outside it).
 
@@ -332,7 +338,7 @@ Round 12 re-check of the whole chain against Game.exe (all **[C]** unless marked
   - Engine: guards in earshot whose main ≤ WONDERING get (WONDERING, 0x1d, 50). On timeout they walk to the point (SEEKPOINT) **[inf]**.
 - **Whistle** **[C]** noise type 10 (radius 400).
   - Engine: guards in earshot whose main < ATTACKING get (SEEKING, SEEKING_JUST_WATCHING 0x52, 60), then walk to the point **[inf]**.
-- The stone dodge is not modelled.
+- **Stone dodge** (`0x4baa30`) **[C]**: armoured VIPs (`vfunc 0xf8`) or soldiers rolling `rand() % 100 < swordprofile +0x14` dodge catapult stones and receive `EVENT-APPLE` (`0x1c`, thrower pos) instead of damage (wired in `Scene::missile_landed`).
 
 ## Round 15: ale, coins, net and wasps
 
@@ -345,10 +351,18 @@ Code: `ai/mod.rs` `perceive_items` / `behave_items`; `actions/items.rs`.
     - Reaching it: if gone → walk back, (2, 0x38 ALE-AWAY), timer 30. Otherwise element 0x8d → (2, 0x37 DRINKING-ALE).
     - After drinking or ALE-AWAY: the next seen ale, or resume.
   - Soldier accept 0x8d → order 0xa5 (anim 165). Dispatcher 0x4a3040 case 0xa5 clears the ale's active flag (consumed); at the end, drunk byte `+0x4c0` += profile u16 `+0x50`, capped at 100 **[C]**.
-  - Engine: guards see an ale (visibility > 0, checked every 4 ticks **[inf]**) → (2, 0x35), 60 ticks → walk → `npc_drink` (anim 165, `NpcEffect::Drink` at the key frame) → (2, 0x37) → resume. Gone on arrival → (2, 0x38), 30 ticks. Drunk += 50 **[inf: profile value not read]**. Speech lines not played.
-  - The effect of being drunk is **not decoded** (the engine only stores `Npc::drunk`).
+  - Engine: guards see an ale (visibility > 0, checked every 4 ticks **[inf]**) → (2, 0x35), 60 ticks → walk → `npc_drink` (anim 165, `NpcEffect::Drink` at the key frame) → (2, 0x37) → resume. Gone on arrival → (2, 0x38), 30 ticks. Drunk += profile `+0x50` (`Npc::ale_drunk`, capped at 100) **[C]**. Speech lines not played.
+  - **Drunkenness effects (`+0x4c0`)** **[C]**:
+    - Sight cone (`FUN_00486fa0`, `0x4877ed..0x487973`): 4-oscillator range & half-angle shrinkage/wobble (wired in `Ai::view`).
+    - Ranged skill (`vfunc +0x128` = `0x4a5ba0`, called at `0x42af45`, `0x431d2c`, `0x47be5d`): `effective_skill = floor(skill · (1 − 0.01 · drunk))`, lengthening aim time and reducing hit chance. Engine approximates with slower ranged reload `RELOAD_TICKS + drunk · RELOAD_TICKS / 100` **[inf]**.
+    - Melee strikes (`vfunc +0x158` = `0x4701a0`; `FUN_00485240` `0x485373`/`0x4853bd`, `FUN_00485590` `0x4855f4`): rejects strike slots `0..=6` when `drunk > [80, 50, 0, 20, 20, 0, 0, 80, 80][slot]`, bypasses skill cap on wide sweeps 7/8 and adds `+500` score when `drunk > 0` (wired in `Ai::chase`).
+    - Walk (`0x4a34de`/`0x4a3565` anim `0x8f` = 143, `0x4a4597` path stagger): not modelled **[inf]**.
 - **Coins** (object type 8) and the **purse** (type 7) **[C]**: → (2, 0x29 MONEY-REACTIONTIME). Pick-up is case 0x7e: purse = value × 10, coin = 10.
   - Engine: coins only (the landing purse turns into its 5 coins). (2, 0x29), 20 ticks **[inf]** → (2, 0x2a APPROACHING-MONEY) walk → `npc_take_coin` (+10 money) → (2, 0x2c TAKING-MONEY), 20 ticks → resume **[inf: timers, no pick-up anim]**.
-- **Net** **[C]**: a caught soldier gets AI message 0x1d EVENT-NET → (2, 0x3a WONDERING-UNDER-NET). Comrades free him through (3, 0x6f SEEKING-NET), (3, 0x70 SEEKING-TAKING-NET, timer 0x1e = 30), then EVENT-NET-AWAY 0x1e.
-  - Engine: the victim is held by the combat lock in (2, 0x3a) until freed. A guard (main < ATTACKING) that sees a netted comrade runs to him (3, 0x6f) **[inf: the trigger]**, kneels (anims 158/159/160) and takes the net off at the key frame (`NpcEffect::FreeNet`), then (3, 0x70) for 30 ticks and resume. The freed victim gets (2, WATCHING 0x1d), 50 ticks, then resumes **[inf]**.
-- **Wasps** **[C]**: a sting posts AI 0x1a EVENT-WASP. The AI reaction to it is **not decoded**; the engine only plays the flailing (order 166) under the combat lock.
+- **Net** **[C]**: a caught soldier gets AI message 0x1d EVENT-NET → (2, 0x3a WONDERING-UNDER-NET), view mode 0 (off, `0x410bde`); base AI pre-filter (`0x4109b7`) drops all AI events except `0x0f` (`LOSE-CONSCIOUSNESS`) and `0x1e` (`EVENT-NET-AWAY`). Comrades free him through (3, 0x6f SEEKING-NET), (3, 0x70 SEEKING-TAKING-NET, timer 0x1e = 30), then `EVENT-NET-AWAY` 0x1e (`0x42d930` → view mode 1, `(2, 0x1e WONDERING-LOOKING-1)`, timer 30).
+  - Engine: the victim is held by the combat lock in (2, 0x3a) (blind in `visibility` and overlay, ignores `st.hits`) until freed. A guard (main < ATTACKING) that sees a netted comrade runs to him (3, 0x6f) **[inf: the trigger]**, kneels (anims 158/159/160) and takes the net off at the key frame (`NpcEffect::FreeNet`), then (3, 0x70) for 30 ticks and resume. The freed victim gets (2, WATCHING 0x1d), 50 ticks, then resumes **[inf]**.
+- **Wasps** **[C]**:
+  - Sting (`0x4a2590` case `0x89`) posts AI message `0x1a` (`EVENT-WASP`). Base AI pre-filter (`0x410ab3` → `0x410b74..0x410bc6`) clears AI state (`0x410600`), cancels timer 7 (`0x419fb0`), sets `(2 WONDERING, 0x24 SUBSTATE-WONDERING-WASP-IN-ARMOUR)`, and turns sight off (`FUN_00486f30(0)`).
+  - While in `0x24` (`0x410996..0x4109b2`), all AI events except `0x0f` (`LOSE-CONSCIOUSNESS`) and `0x1b` (`EVENT-WASP-AWAY`) are dropped.
+  - When element `0x89` finishes (`0x4a5774` → `FUN_0048d790` `0x48d8bd..0x48d8db`), `[+0x4f4]` is cleared and `0x1b` (`EVENT-WASP-AWAY`) is posted. Soldier AI `FUN_0042c9c0` (`0x42d8cd..0x42d92b`) checks substate `0x24`, calls `FUN_00486f70` (view mode 8, range regrowing from 5 at +8/tick), and enters `(2 WONDERING, 0x1e WONDERING-LOOKING-1)` with a 30-tick (`0x1e`) timer (`0x416710(30)`).
+  - Engine: sting sets `(WONDERING, sub::WASP_IN_ARMOUR 0x24)` under combat lock (blind in `visibility` and F1 overlay, ignores `st.hits`); when `ids::STUNG` finishes (`recover_at` expiry), `Ai::on_wasp_away` restores sight and enters `(WONDERING, WONDERING_LOOKING_1, tick + 30)` → `WONDERING_LOOKING_2..3` → `resume`. View-mode-8 gradual range regrowth is omitted **[inf]**.

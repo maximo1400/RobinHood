@@ -37,16 +37,17 @@ pub const WASP_SPEED: f32 = 6.0;
 pub const WASP_LIFE: u64 = 1500;
 /// Wasps hover this far around their nest while idle **[inf]**.
 pub const WASP_HOVER: f32 = 30.0;
-/// Flailing orders (0xa6) queued per sting: soldier profile u16 `+0x42` [bin], doubled when
-/// apple-marked [bin]; the profile value is not read here **[inf: 2]**.
+/// Fallback flailing orders (0xa6) queued per sting when profile `+0x42` is unavailable; real
+/// soldiers read `Npc::wasp_stings` from `profile.cpf` section 4 `+0x42` (`0x4a29d9`), doubled when
+/// apple-marked [bin].
 pub const STING_FLAILS: u64 = 2;
 
 /// Coins scattered by a landing purse (`FUN_004b9220`, 5 × `FUN_004a7e90`) [bin].
 pub const COINS_PER_PURSE: usize = 5;
 /// Money a soldier gets from one coin (case 0x7e: a coin gives 10) [bin].
 pub const COIN_VALUE: i32 = 10;
-/// Drunkenness per ale: soldier profile u16 `+0x50`, capped at 100 [bin]; the profile value is not
-/// read here **[inf: 50]**.
+/// Fallback drunkenness per ale when profile `+0x50` is unavailable; real soldiers read
+/// `Npc::ale_drunk` from `profile.cpf` section 4 `+0x50` (`0x4a416a`), capped at 100 [bin].
 pub const ALE_DRUNK: u8 = 50;
 /// The ale is set down this far in front of the hero **[inf]**.
 pub const ALE_OFFSET: f32 = 25.0;
@@ -398,9 +399,10 @@ impl Scene {
 
     /// Net landing (update 0x4b0a90, capture `FUN_004b0e50`, landing 0x4b09f0 posts noise type 1
     /// [bin]): every active character within [`NET_RADIUS`] gets element 0x2c: posture 0x11, order 324
-    /// (anim 133 looped), and a soldier `EVENT-NET` (0x1d) → `WONDERING-UNDER-NET` [bin]. Armoured
-    /// soldiers (vfunc 0xf8 / 0xf4) tear it (anim 224) [bin; not modelled **[inf]**]. Heroes are
-    /// not caught by the engine **[inf]**.
+    /// (anim 133 looped), and a soldier `EVENT-NET` (0x1d) → `WONDERING-UNDER-NET` [bin]. If any
+    /// soldier under the net is armoured (`vfunc 0xf8` = `0x4a5690`) or a rider (`vfunc 0xf4` =
+    /// `0x4a5680`), the net tears (anim 224, `[net+0x1c4] = 1` at `0x4b1064..0x4b10ba` / `0x4b11b0`)
+    /// and catches nobody [bin]. Heroes are not caught by the engine **[inf]**.
     pub(super) fn net_landed(&mut self, p: &Projectile) {
         let now = self.actions.now;
         let pos = (p.to.0, p.to.1);
@@ -417,6 +419,36 @@ impl Scene {
             .collect();
         victims.sort_unstable();
         let sprite = p.sprite;
+        // `FUN_004b0e50` (`0x4b0f75..0x4b0f9e`, `0x4b1064..0x4b10ba`): an armoured (`vfunc 0xf8`) or
+        // mounted (`vfunc 0xf4`) soldier breaks the net (anim 224 `NET_TORN`) so nobody is trapped [bin].
+        let broken = victims.iter().any(|&v| {
+            self.actions
+                .npcs
+                .get(&v)
+                .is_some_and(|n| !n.is_civilian && (n.armoured || n.rider))
+        });
+        if broken {
+            victims.clear();
+            let len = if sprite != usize::MAX {
+                self.show_prop(sprite, NET_TORN, 0, pos, 0.0, true)
+            } else {
+                0
+            };
+            self.actions.push(ActionEvent::MissileLanded {
+                tick: now,
+                kind: Missile::Net,
+                pos,
+                hit: None,
+            });
+            self.actions.items.nets.push(NetItem {
+                sprite,
+                pos,
+                victims,
+                since: now,
+                gone_at: Some(now + len.max(1)),
+            });
+            return;
+        }
         for &v in &victims {
             self.catch_in_net(v, sprite);
         }
@@ -544,7 +576,8 @@ impl Scene {
             .collect();
         let mut best: Option<(bool, f32, usize)> = None;
         for (&i, n) in &self.actions.npcs {
-            if n.is_civilian || n.down() || self.sprites[i].hidden || taken.contains(&i) {
+            // `FUN_004bcba0` (`0x4bccfd..0x4bcd1f`): armoured soldiers (`vfunc 0xf8`) are immune [bin].
+            if n.is_civilian || n.armoured || n.down() || self.sprites[i].hidden || taken.contains(&i) {
                 continue;
             }
             let marked = n.apple_until > now;
@@ -564,17 +597,21 @@ impl Scene {
         best.map(|b| b.2)
     }
 
-    /// A sting (element 0x89, soldier accept 0x4a2590): `EVENT-WASP` (0x1a) and N flailing orders
-    /// 0xa6 (166), N = profile `+0x42`, doubled if apple-marked; no damage [bin].
+    /// A sting (element 0x89, soldier accept `0x4a2590` at `0x4a29d1..0x4a2a8a`): posts `EVENT-WASP`
+    /// (0x1a) -> AI pre-filter `0x410b74` sets `(2, 0x24 SUBSTATE-WONDERING-WASP-IN-ARMOUR)` with
+    /// sight cone off (`FUN_00486f30(0)`); queues N flailing orders `0xa6` (166), N = profile `+0x42`,
+    /// doubled if apple-marked; no damage. When flailing finishes (`FUN_0048d790` case `0x48d8bd`),
+    /// `EVENT-WASP-AWAY` (0x1b) transitions to `(2, 0x1e WONDERING-LOOKING-1)` for 30 ticks [bin].
     fn sting(&mut self, t: usize) {
         let now = self.actions.now;
         let Some(n) = self.actions.npcs.get(&t) else {
             return;
         };
-        if n.down() || n.netted.is_some() {
+        if n.down() || n.netted.is_some() || n.armoured {
             return;
         }
-        let times = if n.apple_until > now { STING_FLAILS * 2 } else { STING_FLAILS };
+        let base = u64::from(n.wasp_stings.max(1));
+        let times = if n.apple_until > now { base * 2 } else { base };
         self.freeze(t);
         let dir = self.actions.npcs[&t].dir;
         let n = self.actions.npcs.get_mut(&t).unwrap();
@@ -583,6 +620,12 @@ impl Scene {
         let len = self.play(t, ids::STUNG, dir, false).max(1);
         let n = self.actions.npcs.get_mut(&t).unwrap();
         n.recover_at = Some(now + len * times);
+        self.ai.set_item_state(
+            t,
+            crate::ai::main_state::WONDERING,
+            crate::ai::sub::WASP_IN_ARMOUR,
+            u64::MAX,
+        );
         self.actions.push(ActionEvent::MissileLanded {
             tick: now,
             kind: Missile::Nest,
@@ -815,8 +858,9 @@ impl Scene {
         )
     }
 
-    /// Soldier dispatcher 0x4a3040 case 0xa5: the ale is consumed (active flag cleared) and the
-    /// drunk byte `+0x4c0` rises by the profile value, capped at 100 [bin].
+    /// Soldier dispatcher 0x4a3040 case 0xa5 (`0x4a4152..0x4a417e`): the ale is consumed (active
+    /// flag cleared) and the drunk byte `+0x4c0` rises by profile u16 `+0x50` (`Npc::ale_drunk`),
+    /// capped at 100 [bin].
     pub(crate) fn drink_ale(&mut self, i: usize, ale: usize) {
         let Some(k) = self.actions.items.ales.iter().position(|a| a.sprite == ale) else {
             return;
@@ -824,7 +868,8 @@ impl Scene {
         self.actions.items.ales.remove(k);
         self.release_prop(ale);
         if let Some(n) = self.actions.npcs.get_mut(&i) {
-            n.drunk = n.drunk.saturating_add(ALE_DRUNK).min(100);
+            let add = n.ale_drunk.min(100) as u8;
+            n.drunk = n.drunk.saturating_add(add).min(100);
         }
     }
 

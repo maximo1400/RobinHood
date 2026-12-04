@@ -44,7 +44,7 @@ Leftover `.sfk` files (8 total) are Sony Sound Forge peak files ignored by the e
 ## 3. Mixer, decoder, and 2D positional model [inf]
 
 - **Decoder (`engine/src/audio/decode.rs`)**: sniffs `OggS` (decoded via `lewton` in pure Rust) vs `RIFF`/`WAVE` (PCM 8/16/24/32-bit, IEEE float 32/64-bit, `WAVE_FORMAT_EXTENSIBLE`, IMA ADPCM `0x0011`, MS ADPCM `0x0002`).
-- **Mixer (`engine/src/audio/mixer.rs`)**: pure-Rust 44,100 Hz stereo `f32` mixer feeding a single SDL3 `AudioStreamWithCallback` (`sdl3::audio`).
+- **Mixer (`engine/src/audio/mixer.rs`)**: pure-Rust 44,100 Hz stereo `f32` mixer feeding a single SDL3 `AudioStreamWithCallback` (`sdl3::audio`) with three independent gain buses (`sfx_volume`, `music_volume`, `dialogue_volume`) scaled by `master_volume`.
   - Resampling via fractional linear interpolation (`src_rate / 44100`).
   - Music tracks using Ogg Vorbis stream incrementally packet-by-packet (`StreamingOgg`) with seamless looping and linear fade-in/fade-out crossfades (default 1.5 s).
   - Soft-knee master limiter above `0.90` keeps dense mixes inside `[-1.0, 1.0]`.
@@ -59,16 +59,36 @@ Leftover `.sfk` files (8 total) are Sony Sound Forge peak files ignored by the e
 ## 4. Public API (`rhviewer::audio`)
 
 - `Audio::new(&GameData)` / `Audio::with_sdl(&Sdl, &GameData)` / `Audio::new_offline(&GameData)`
+- `set_master_volume` / `set_sfx_volume` / `set_music_volume` / `set_dialogue_volume`
 - `play_sfx(id, Option<(f32, f32)>)` and `play_sfx_material(id, material, Option<(f32, f32)>)`
-- `play_menu_sfx(id)` / `play_file(path, volume, pan, looping)`
+- `play_menu_sfx(id)` / `play_file(path, volume, pan, looping)` / `play_dialogue_file(path, volume, pan)`
+- `play_bark(code, sit, pos)` / `play_bark_global(code, global_sit, pos)` / `play_dialog_wav(rel_or_name)`
+- `play_weapon_clash(kind, weapon_a, weapon_b, pos)` / `play_armor_impact(heavy, weapon, armor, pos)`
 - `play_music(name)` / `play_music_with_crossfade(name, crossfade_secs, looping)` / `stop_music(fade_secs)`
 - `set_level_sources(&[SoundSource])` / `set_level_sources_for_mode(&[SoundSource], mode)`
 - `update(camera_center: (f32, f32), tick: u64)`
 - `render_to_wav(out_path, duration_secs, camera_center, start_tick)`
+- `triggers::GameplayAudio`: observes animation frame `flags`, AI state transitions, hero orders, and `ActionEvent`s to drive footsteps, combat/item SFX, and rate-limited voice barks.
 
-## 5. Open questions
+## 5. Decoded combat, projectile, and frame-flag SFX (`Game.exe`) [obs]
+
+- **Animation frame-flag SFX (`FUN_005bb5f0` → `FUN_0045abf0` → `FUN_005ae380`) [obs]**:
+  - `RhsFrame::flags` stores a `.fxg` SFX ID played when the frame starts, passed with the character's ground material (`0..=8`, `Materials::at` from `.rhp` `TEXT`) to `play_sfx_material`.
+  - Covers footsteps across walk (`6`), run (`10`), crouch-walk (`16`), stairs (`7`), ladders (`20/21`: `191`/`192`), plus frame-baked action SFX: bow release (`93/94`: `178`, `205`), punch (`123`: `199`), throw net (`168`: `209`), throw apple (`218`: `210`), drink ale (`165`: `182`), eat meat (`238`: `182`/`219`), set ale (`241`: `468`), whistle (`254`: `220`/`403`), body fall (`44/102`: `368`/`378`), and hit/death (`40/41`: `472`/`375`/`440`) **[data]**.
+- **Hard-coded melee clash & armor impact tables (`0x5abc90..0x5ac920`, `0x5a8220`, `0x5a8330`) [obs]**:
+  - **Weapon clash / parry (`0x5a8220`, called from `0x47347c`)**: 10 symmetric weapon pairs at `0x6b8100` (`wowo`, `wost`, `woci`, `wosw`, `stst`, `stci`, `stsw`, `cici`, `cisw`, `swsw`) indexed via 4×4 matrix at `0x6b793c` (`0=wo`, `1=st`, `2=ci`, `3=sw`), prefixed by `ssw` (`0`, swing/clash), `slp` (`1`, light parry), or `shp` (`2`, heavy parry) + random variant `1`/`2` (60 WAVs).
+  - **Weapon-vs-armor impact (`0x5a8330`, called from `0x47340c`)**: 12 pairs at `0x6b8128` (`{wo,st,ci,sw} × {lt,cm,pl}` indexed by `weapon * 3 + armor` via `0x6b797c`), prefixed by `ila_` (light) or `iha_` (heavy) (24 WAVs).
+  - Actor-to-`WeaponKind`/`ArmorKind` mapping in `triggers.rs` is **[inf]** from actor codes and `.rhs` stems.
+- **Projectile impact SFX (`0x4b8860` → `0x5a8070` `RHSoundManager::PlaySFX`) [obs]**:
+  - Hit character (`0x4b8868`): `0x1d6 = 470` (`fx_0470.wav`).
+  - Ground landing via projectile `vtable+0x74`: purse `0x1fa = 506` (`0x4b9200`), stone `0x1fc = 508` (`0x4ba970`), apple `0x1fd = 509` (`0x4a6370`), wasps' nest `0x1fb = 507` (`0x4be1c5`).
+  - Material-dependent arrow ground landing (`0x4b9990`, jump table `0x4b9a20`): mat `0` → `481` (`0x1e1`), mat `1` → `500` (`0x1f4`), mat `2` → `493` (`0x1ed`), mat `7` → `487` (`0x1e7`), mat `3..=6`/other → `474` (`0x1da`).
+- **Spoken mission dialogues (`2047/data/Text/Dialogues/*.wav`) [data]**:
+  - `BriefingRecord::dialogs[idx].wave_id` resolves in `Level.res` `WAVE` (`166/166` paths present on disk) and plays on the dialogue bus during `ShowDialogBox` (#17), `UiEvent::Dialog`, and fallback `UiEvent::Speech`.
+
+## 6. Open questions
 
 - Exact `FSOUND_3D_Listener_SetDistanceFactor` / `SetRolloffFactor` and z-offset passed to `FSOUND_3D_*` in `Game.exe` (`FUN_005a8470`, `FUN_005b3f30`).
 - Exact meaning of `.fxg` `param` values (`0, 3, 5, 7`) and `unk` (`a`).
 - Exact units of `LOUD` `timing` `(min, max, count)` (currently interpreted as 40 ms ticks; `count` unused) and `volume_extra` (`[10, 0]` on `snd_075`/`snd_076`).
-- Hard-coded weapon/impact sound tables at `0x6b8100` / `0x6b8128` (`iha_*`, `ila_*`, `shp*`, `slp*`, `ssw*`) and `NEUF` exclamation `.dat` integration.
+- Exact `vtable+0x110` (weapon class) and `vtable+0x114` (armor class) fields in `profile.cpf` for every actor.

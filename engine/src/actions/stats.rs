@@ -56,6 +56,12 @@ pub struct Stats {
     pub soldier_ko_period: Vec<u16>,
     /// Soldier fighting profile by section-4 record index (the BORG `type_idx`).
     pub soldier_sword: Vec<u32>,
+    /// Soldier wasp sting loop count (`+0x42`) by section-4 record index [bin].
+    pub soldier_wasp_stings: Vec<u16>,
+    /// Soldier drunkenness added per ale (`+0x50`) by section-4 record index [bin].
+    pub soldier_ale_drunk: Vec<u16>,
+    /// Soldier flags byte (`+0x5c`: bit 1 = rider `vfunc 0xf4`, bit 3 = armoured `vfunc 0xf8`) [bin].
+    pub soldier_flags: Vec<u8>,
     /// `profile.cpf` section 1.
     pub swords: Vec<super::sword::SwordProfile>,
 }
@@ -104,26 +110,39 @@ impl Stats {
         let mut soldier_health = Vec::new();
         let mut soldier_ko_period = Vec::new();
         let mut soldier_sword = Vec::new();
+        let mut soldier_wasp_stings = Vec::new();
+        let mut soldier_ale_drunk = Vec::new();
+        let mut soldier_flags = Vec::new();
         for _ in 0..r.u32()? {
             r.str16()?;
             r.str16()?;
             r.str16()?;
-            let health = r.u16()?;
-            r.skip(8 + 1 + 6 + 4 + 4)?; // rest of the head, class code
-            r.skip(2 + 1 + 8)?;
-            let sword = r.u32()?; // byte 36
+            let health = r.u16()?; // +0x30
+            r.skip(8 + 1 + 6 + 4 + 4)?; // +0x32..+0x40, +0x58, class code +0x44
+            let wasp_stings = r.u16()?; // +0x42 (FUN_0056a7d0)
+            let flags = r.u8()?; // +0x5c (bit 1 = vfunc 0xf4 rider, bit 3 = vfunc 0xf8 armoured)
+            r.skip(2 + 2)?; // +0x54, +0x52
+            let ale_drunk = r.u16()?; // +0x50 (FUN_0056a7d0)
+            r.skip(2)?; // +0x56
+            let sword = r.u32()?; // +0x48 (byte 36)
             r.skip(4 + 1 + 17 + 8)?; // u32 +0x4c, u8 +0x5d, bound (4 f32 + u8), point (2 f32)
             let ko_period = r.u16()?; // profile record +0x7c (FUN_0056a7d0)
             r.skip(4 + 4)?; // u32 +0x80, u32 +0x84
             soldier_health.push(health);
             soldier_ko_period.push(ko_period);
             soldier_sword.push(sword);
+            soldier_wasp_stings.push(wasp_stings);
+            soldier_ale_drunk.push(ale_drunk);
+            soldier_flags.push(flags);
         }
         Ok(Stats {
             pcs,
             soldier_health,
             soldier_ko_period,
             soldier_sword,
+            soldier_wasp_stings,
+            soldier_ale_drunk,
+            soldier_flags,
             swords,
         })
     }
@@ -149,6 +168,28 @@ impl Stats {
     /// KO recovery period of a soldier section-4 record (`BORG.type_idx`).
     pub fn soldier_ko_period(&self, profile_index: u32) -> Option<u16> {
         self.soldier_ko_period
+            .get(usize::try_from(profile_index).ok()?)
+            .copied()
+    }
+
+    /// Wasp sting flail count (`+0x42`) of a soldier section-4 record (`BORG.type_idx`).
+    pub fn soldier_wasp_stings(&self, profile_index: u32) -> Option<u16> {
+        self.soldier_wasp_stings
+            .get(usize::try_from(profile_index).ok()?)
+            .copied()
+    }
+
+    /// Drunkenness added per ale (`+0x50`) of a soldier section-4 record (`BORG.type_idx`).
+    pub fn soldier_ale_drunk(&self, profile_index: u32) -> Option<u16> {
+        self.soldier_ale_drunk
+            .get(usize::try_from(profile_index).ok()?)
+            .copied()
+    }
+
+    /// Flags byte (`+0x5c`) of a soldier section-4 record (`BORG.type_idx`):
+    /// bit 1 = rider (`vfunc 0xf4`), bit 3 = armoured (`vfunc 0xf8`).
+    pub fn soldier_flags(&self, profile_index: u32) -> Option<u8> {
+        self.soldier_flags
             .get(usize::try_from(profile_index).ok()?)
             .copied()
     }

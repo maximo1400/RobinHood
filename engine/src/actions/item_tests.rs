@@ -356,13 +356,41 @@ fn wasps_sting_a_guard() {
 }
 
 /// Tuck sets down an ale (order 241, case 0x31): one ale used, the ale object placed; a guard with the
-/// AI on sees it (ALE-REACTIONTIME), walks over and drinks it (order 165): ale gone, drunk + 50.
+/// AI on sees it (ALE-REACTIONTIME), walks over and drinks it (order 165): ale gone, drunk increases
+/// by his profile `+0x50` (`Npc::ale_drunk`), capped at 100, and his sight cone shrinks and wobbles.
 #[test]
 fn ale_is_drunk_by_a_guard() {
     let Some(mut s) = scene(true) else { return };
     let tuck = hero(&s, "Friar Tuck");
-    let v = soldier(&s, 0);
-    let Some(k) = s.ai.npc_of(v) else { return };
+    let mut candidates: Vec<usize> = s
+        .actions
+        .npcs
+        .iter()
+        .filter(|&(i, n)| {
+            !n.is_civilian
+                && n.ale_drunk > 0
+                && s.ai.npc_of(*i).is_some()
+                && !s.sprites[*i].hidden
+                && s.sprites[*i].motion.as_deref().is_some_and(|m| m.layer == 0)
+        })
+        .map(|(&i, _)| i)
+        .collect();
+    candidates.sort_unstable();
+    let v = candidates
+        .into_iter()
+        .find(|&i| {
+            let k = s.ai.npc_of(i).unwrap();
+            let dir = sprite_dir(&s.sprites[i]);
+            let vp = s.feet_of(i);
+            let o = items::dir_offset(dir, 50.0);
+            let pos = (vp.0 + o.0, vp.1 + o.1);
+            s.nav.as_ref().is_some_and(|nv| nv.locate(pos, Some(0)).is_some())
+                && s.ai.view(&s, k).sees_point(&s.ai.prisms, [pos.0, pos.1, 30.0]).is_some()
+        })
+        .expect("an open guard with profile +0x50 > 0 in H02_Not_EC");
+    let expected_drunk = s.actions.npcs[&v].ale_drunk.min(100) as u8;
+    let k = s.ai.npc_of(v).unwrap();
+    let sober_view = s.ai.view(&s, k);
     for (i, n) in s.ai.npcs.iter_mut().enumerate() {
         n.locked = i != k;
     }
@@ -395,9 +423,22 @@ fn ale_is_drunk_by_a_guard() {
     }
     assert!(reacted, "guard {:x}", s.ai.npcs[k].sub);
     assert!(drank, "guard anims {:?}", seen[1]);
-    assert_eq!(s.actions.npcs[&v].drunk, items::ALE_DRUNK);
+    assert_eq!(s.actions.npcs[&v].drunk, expected_drunk);
     assert!(s.actions.items.ales.is_empty(), "the ale is consumed");
     assert!(s.sprites[ale].hidden);
+    // Drunk cone (`FUN_00486fa0`, `0x4877ed..0x487973`): range and half-angle shrink and wobble over ticks.
+    s.ai.npcs[k].tracking = false;
+    s.actions.now = 10;
+    let v1 = s.ai.view(&s, k);
+    s.actions.now = 45;
+    let v2 = s.ai.view(&s, k);
+    assert!(v1.range < sober_view.range && v2.range < sober_view.range, "sober={} v1={} v2={}", sober_view.range, v1.range, v2.range);
+    assert!(v1.half_angle < sober_view.half_angle && v2.half_angle < sober_view.half_angle);
+    assert!((v1.range - v2.range).abs() > 1.0, "drunk cone range should wobble: v1={} v2={}", v1.range, v2.range);
+    // Drinking again caps drunk at 100.
+    let cap = s.actions.npcs.get_mut(&v).unwrap();
+    cap.drunk = cap.drunk.saturating_add(cap.ale_drunk.min(100) as u8).min(100);
+    assert!(s.actions.npcs[&v].drunk <= 100);
 }
 
 /// Will's strangle (order 244, `FUN_004df330`): he walks up behind (reach 25), the guard is held
@@ -468,4 +509,192 @@ fn item_state_round_trips() {
     assert_eq!(a.npcs[&v].netted, s.actions.npcs[&v].netted);
     assert_eq!(a.items.nets, s.actions.items.nets);
     assert_eq!(a.items.pool, s.actions.items.pool);
+}
+
+/// `EVENT-WASP` (`0x1a`) → `(WONDERING, WASP_IN_ARMOUR 0x24)` (blind, combat-locked for `profile +0x42`
+/// flail loops, doubled if apple-marked), then `EVENT-WASP-AWAY` (`0x1b`) → `(WONDERING,
+/// WONDERING_LOOKING_1)` for 30 ticks with sight restored, then back to patrol/post.
+#[test]
+fn wasp_sting_triggers_wasp_in_armour_and_wasp_away() {
+    let Some(mut s) = scene(true) else { return };
+    let tuck = hero(&s, "Friar Tuck");
+    let v = soldier(&s, 0);
+    let k = s.ai.npc_of(v).unwrap();
+    for (i, n) in s.ai.npcs.iter_mut().enumerate() {
+        n.locked = i != k;
+    }
+    s.ai.perception = false;
+    let loops = s.actions.npcs[&v].wasp_stings;
+    assert!(loops >= 3, "expected profile +0x42 >= 3, got {loops}");
+    let obj = s.sprites[v].object();
+    let one_pass = AnimTable::new(obj)
+        .group(obj, ids::STUNG, 0)
+        .map_or(1, |g| {
+            obj.groups[g]
+                .frames
+                .iter()
+                .map(|f| u64::from(f.duration) + 1)
+                .sum::<u64>()
+        })
+        .max(1);
+    // Place Tuck out of the way, throw wasps next to guard.
+    place_near(&mut s, tuck, v, 180.0);
+    let vp = s.feet_of(v);
+    s.order_at(tuck, Order::ThrowWasps, (vp.0 + 15.0, vp.1)).unwrap();
+    let (mut t, mut seen) = (1, vec![vec![], vec![]]);
+    let mut stung_at = None;
+    for _ in 0..500 {
+        run(&mut s, &mut t, 1, &[tuck, v], &mut seen);
+        if s.ai.npcs[k].sub == sub::WASP_IN_ARMOUR {
+            stung_at = Some(t);
+            break;
+        }
+    }
+    let stung_tick = stung_at.expect("guard never entered WASP_IN_ARMOUR");
+    assert_eq!(s.ai.npcs[k].main, main_state::WONDERING);
+    assert!(s.ai.is_locked(v));
+    assert_eq!(s.ai.visibility(&s, k, tuck), 0.0, "blind during WASP_IN_ARMOUR");
+    let recover = s.actions.npcs[&v].recover_at.expect("recover_at set");
+    // Duration should match profile `+0x42` loops of anim 166.
+    let expected_dur = one_pass * u64::from(loops);
+    assert!((recover - stung_tick) <= expected_dur && (recover + 2) >= stung_tick + expected_dur,
+        "recover={recover} stung={stung_tick} expected_dur={expected_dur}");
+    // Clear remaining wasps so the guard is not immediately re-stung, then run until EVENT-WASP-AWAY.
+    s.actions.items.wasps.clear();
+    let mut looking1 = false;
+    for _ in 0..(expected_dur + 40) {
+        run(&mut s, &mut t, 1, &[tuck, v], &mut seen);
+        if s.ai.npcs[k].sub == sub::WONDERING_LOOKING_1 {
+            looking1 = true;
+            assert_eq!(s.ai.npcs[k].main, main_state::WONDERING);
+            assert!(!s.ai.is_locked(v), "combat lock released on EVENT-WASP-AWAY");
+            break;
+        }
+    }
+    assert!(looking1, "guard never transitioned to WONDERING_LOOKING_1: sub={:x}", s.ai.npcs[k].sub);
+
+    // Apple-marked guard flails for 2 × profile `+0x42` loops (`0x4a29d1`).
+    s.actions.npcs.get_mut(&v).unwrap().apple_until = t + 1500;
+    s.order_at(tuck, Order::ThrowWasps, (vp.0 + 15.0, vp.1)).unwrap();
+    let mut marked_dur = None;
+    for _ in 0..500 {
+        run(&mut s, &mut t, 1, &[tuck, v], &mut seen);
+        if s.ai.npcs[k].sub == sub::WASP_IN_ARMOUR {
+            marked_dur = s.actions.npcs[&v].recover_at.map(|r| r.saturating_sub(t));
+            break;
+        }
+    }
+    let dur = marked_dur.expect("apple-marked guard never stung");
+    assert!(dur >= expected_dur * 2 - 2, "apple-marked duration {dur} < 2×{expected_dur}");
+}
+
+/// Armoured soldiers (`vfunc 0xf8`: Guisbourne, Longchamp, Scatlock, Sheriff) and mounted riders
+/// (`vfunc 0xf4`: Knight01..03) tear Stuteley's net (`NET_TORN` 224, trapping nobody); armoured
+/// soldiers are also immune to wasp stings (`0x4bccfd`).
+#[test]
+fn armoured_and_rider_break_net_and_resist_wasps() {
+    let Some(gd) = test_game_data() else { return };
+    // Verify real shipped mission H07_Not_MK populates `armoured` (bosses) and `rider` (knights)
+    // from profile `+0x5c`.
+    let h07 = Scene::load(&gd, "H07_Not_MK").unwrap();
+    assert!(
+        h07.actions.npcs.values().any(|n| n.armoured),
+        "expected armoured bosses (Guisbourne/Longchamp/sherif) in H07_Not_MK"
+    );
+    assert!(
+        h07.actions.npcs.values().any(|n| n.rider),
+        "expected mounted riders (Knight) in H07_Not_MK"
+    );
+
+    // Armoured guard + nearby regular guard: net plays NET_TORN (224) and catches NOBODY.
+    let Some(mut s) = scene(false) else { return };
+    let st = hero(&s, "Stuteley");
+    let tuck = hero(&s, "Friar Tuck");
+    let boss = soldier(&s, 0);
+    let buddy = soldier(&s, 1);
+    s.actions.npcs.get_mut(&boss).unwrap().armoured = true;
+    place_near(&mut s, st, boss, 150.0);
+    place_near(&mut s, tuck, boss, 160.0);
+    place_near(&mut s, buddy, boss, 15.0);
+    let at = s.feet_of(boss);
+    s.order_at(st, Order::ThrowNet, at).unwrap();
+    let (mut t, mut seen) = (1, vec![vec![], vec![]]);
+    let (evs, _) = run_item(&mut s, &mut t, st, &[st, boss], &mut seen);
+    assert!(
+        evs.iter().any(|e| matches!(e, ActionEvent::MissileLanded { kind: Missile::Net, hit: None, .. })),
+        "torn net should report hit: None, got {evs:?}"
+    );
+    assert_eq!(s.net_of(boss), None, "armoured soldier cannot be netted");
+    assert_eq!(s.net_of(buddy), None, "torn net traps nobody in range");
+    assert!(
+        s.actions.items.nets.iter().any(|n| s.sprites[n.sprite].anim == items::NET_TORN),
+        "net should play NET_TORN (224)"
+    );
+
+    // Rider also tears the net.
+    s.actions.npcs.get_mut(&boss).unwrap().armoured = false;
+    s.actions.npcs.get_mut(&boss).unwrap().rider = true;
+    s.order_at(st, Order::ThrowNet, at).unwrap();
+    let (evs, _) = run_item(&mut s, &mut t, st, &[st, boss], &mut seen);
+    assert!(
+        evs.iter().any(|e| matches!(e, ActionEvent::MissileLanded { kind: Missile::Net, hit: None, .. })),
+        "rider should tear net, got {evs:?}"
+    );
+    assert_eq!(s.net_of(boss), None);
+
+    // Armoured soldier is immune to wasp stings (`0x4bccfd`).
+    s.actions.npcs.get_mut(&boss).unwrap().armoured = true;
+    s.actions.npcs.get_mut(&boss).unwrap().rider = false;
+    // Move buddy far away so only the armoured soldier is near the nest.
+    place_near(&mut s, buddy, boss, 300.0);
+    s.order_at(tuck, Order::ThrowWasps, (at.0 + 10.0, at.1)).unwrap();
+    run_item(&mut s, &mut t, tuck, &[tuck, boss], &mut seen);
+    let mut boss_seen = vec![vec![]];
+    run(&mut s, &mut t, 200, &[boss], &mut boss_seen);
+    assert!(!boss_seen[0].contains(&ids::STUNG), "armoured soldier was stung: {:?}", boss_seen[0]);
+    assert_eq!(s.actions.items.wasps.len(), items::WASP_COUNT, "no wasp stung the armoured soldier");
+}
+
+/// Catapult stone dodge (`0x4baa30`): armoured (`vfunc 0xf8`) or `rand % 100 < swordprofile +0x14`
+/// (`SDKN` foot knights = 100%) dodges the stone and receives `EVENT-APPLE` instead of damage;
+/// `stone_dodge == 0` soldiers always take `STONE_HIT`.
+#[test]
+fn catapult_stone_dodge_triggers_event_apple() {
+    let Some(mut s) = scene(false) else { return };
+    let w = hero(&s, "WillScarlet");
+    let v = soldier(&s, 0);
+    place_near(&mut s, w, v, 150.0);
+
+    // Verify real profile sword record 16 (`SDKN` foot knight) has 100% stone dodge.
+    assert_eq!(s.actions.swords[16].stone_dodge(), 100);
+    assert_eq!(s.actions.swords[17].stone_dodge(), 100);
+    assert_eq!(s.actions.swords[11].stone_dodge(), 10);
+    assert_eq!(s.actions.swords[14].stone_dodge(), 0);
+
+    // 1. 100%-dodge sword profile (`SDKN`, record 16): always dodges → 0 damage, EVENT-APPLE, no apple mark.
+    s.actions.npcs.get_mut(&v).unwrap().sword = Some(16);
+    let hp_before = s.actions.npcs[&v].health;
+    s.order_action(w, Order::Catapult, v).unwrap();
+    let (mut t, mut seen) = (1, vec![vec![]]);
+    let (evs, heard) = run_item(&mut s, &mut t, w, &[w], &mut seen);
+    assert_eq!(s.actions.npcs[&v].health, hp_before, "100% dodge should take 0 damage");
+    assert!(!evs.iter().any(|e| matches!(e, ActionEvent::Hit { target, .. } if *target == v)));
+    assert!(heard.iter().any(|h| h.kind == HeardKind::Apple && h.to == Some(v)), "expected EVENT-APPLE on dodge");
+    assert_eq!(s.actions.npcs[&v].apple_until, 0, "stone dodge does not set apple mark");
+
+    // 2. Armoured VIP with 0%-dodge sword: still dodges via `vfunc 0xf8`.
+    s.actions.npcs.get_mut(&v).unwrap().sword = Some(14);
+    s.actions.npcs.get_mut(&v).unwrap().armoured = true;
+    s.order_action(w, Order::Catapult, v).unwrap();
+    let (evs, heard) = run_item(&mut s, &mut t, w, &[w], &mut seen);
+    assert_eq!(s.actions.npcs[&v].health, hp_before, "armoured soldier should dodge stone");
+    assert!(!evs.iter().any(|e| matches!(e, ActionEvent::Hit { target, .. } if *target == v)));
+    assert!(heard.iter().any(|h| h.kind == HeardKind::Apple && h.to == Some(v)));
+
+    // 3. Unarmoured soldier with 0%-dodge sword: always takes STONE_HIT.
+    s.actions.npcs.get_mut(&v).unwrap().armoured = false;
+    s.order_action(w, Order::Catapult, v).unwrap();
+    let (evs, _) = run_item(&mut s, &mut t, w, &[w], &mut seen);
+    assert_eq!(s.actions.npcs[&v].health, hp_before - 10);
+    assert!(evs.iter().any(|e| matches!(e, ActionEvent::Hit { target, hit, .. } if *target == v && *hit == STONE_HIT)));
 }

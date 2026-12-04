@@ -100,7 +100,8 @@ pub struct SwordProfile {
     pub parry_right: u16,
     /// `+0x12`: resistance to the knock-out part of a strike (`FUN_0047e7d0`).
     pub ko_resist: u16,
-    /// `+0x14..+0x1a` **[unknown]**.
+    /// `+0x14..+0x1a`: `extra[0]` (`+0x14`) is the catapult stone dodge chance in percent (`0x4baa86`:
+    /// `rand() % 100 < +0x14` → `EVENT-APPLE` instead of damage) [bin]; the rest are unknown.
     pub extra: [u16; 4],
     pub strikes: [Strike; 10],
 }
@@ -162,6 +163,13 @@ impl SwordProfile {
             Some(s) => (s.reach_min as f32, s.reach_max as f32),
             None => (self.dist[0] as f32, self.dist[2] as f32),
         }
+    }
+
+    /// Catapult stone dodge chance in percent (`+0x14`, `0x4baa86`: `rand() % 100 < +0x14`).
+    /// Foot knights (`SDKN`) and riders (`SDRD`) have 100; halberdiers/lancers/officers/bosses 10;
+    /// swordsmen/archers/crossbowmen 0 [bin + data].
+    pub fn stone_dodge(&self) -> u16 {
+        self.extra[0]
     }
 
     /// Parry chance of this (victim's) profile, `FUN_005c1b70`. `attack_dir` = direction 0..15 from the

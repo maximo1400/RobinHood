@@ -4,6 +4,8 @@
 use anyhow::{Context, Result, bail};
 use rhviewer::actions::quick::{QuickActions, QuickCommand};
 use rhviewer::actions::Order;
+use rhviewer::audio::mixer::VoiceId;
+use rhviewer::audio::triggers::{GameplayAudio, play_script_ui_event, resolve_dialog_wav};
 use rhviewer::campaign::Campaign;
 use rhviewer::formats::bank::SpriteBank;
 use rhviewer::game::{self, Command, GameFlow, OutcomeChoice, State};
@@ -18,7 +20,7 @@ use rhviewer::save::{
 };
 use rhviewer::scene::{Scene, TICK_SECONDS};
 use rhviewer::script::ScriptRuntime;
-use rhviewer::script::host::Outcome;
+use rhviewer::script::host::{Outcome, UiEvent};
 use rhviewer::text::{Popups, Popup, TextRenderer, TextSystem, mission_to_red_code};
 use rhviewer::ui::assets::menu_text;
 use rhviewer::ui::campaign_map::{self, MapHit, TeamHit};
@@ -299,6 +301,16 @@ struct Session<'tc, C> {
     script_focus: Option<(f32, f32)>,
     /// Queued `ShowDialogBox` (#17) popup entries waiting to be dismissed.
     dialog_popups: VecDeque<Popup>,
+    /// Matching spoken dialogue WAV paths (`2047/data/Text/Dialogues/`) for `dialog_popups`.
+    dialog_wavs: VecDeque<Option<String>>,
+    /// Active spoken dialogue voice started for the front `dialog_popups` entry.
+    dialog_voice: Option<VoiceId>,
+    dialog_line_started: bool,
+    stop_dialog_voice: bool,
+    /// Gameplay bark / footstep / combat SFX observer.
+    gameplay_audio: GameplayAudio,
+    /// Script UI events (`Speech`, `Dialog`) waiting to be dispatched to `Audio`.
+    pending_ui_events: Vec<UiEvent>,
     /// The left button went down on the HUD (its release must not reach the map).
     ui_press: bool,
     /// Enemy FOV key held this frame.
@@ -332,6 +344,7 @@ impl<'tc, C> Session<'tc, C> {
         });
         let cam = game::camera_on(&scene, view, args.zoom, focus);
         let sel = Selection { heroes: scene.heroes().into_iter().take(1).collect(), ..Default::default() };
+        let gameplay_audio = GameplayAudio::new(gd, &scene);
         let mut s = Session {
             scene,
             script,
@@ -347,6 +360,12 @@ impl<'tc, C> Session<'tc, C> {
             sim_tick: 0,
             script_focus: None,
             dialog_popups: VecDeque::new(),
+            dialog_wavs: VecDeque::new(),
+            dialog_voice: None,
+            dialog_line_started: false,
+            stop_dialog_voice: false,
+            gameplay_audio,
+            pending_ui_events: Vec::new(),
             ui_press: false,
             fov_held: false,
         };
@@ -379,6 +398,7 @@ impl<'tc, C> Session<'tc, C> {
         let mut cam = Camera { x: st.cam_x, y: st.cam_y, zoom: st.cam_zoom.clamp(MIN_ZOOM, MAX_ZOOM) };
         cam.clamp((scene.backdrop.width, scene.backdrop.height), view);
         let sel = Selection { heroes: st.selected_heroes.clone(), ..Default::default() };
+        let gameplay_audio = GameplayAudio::new(gd, &scene);
         let mut s = Session {
             scene,
             script,
@@ -394,6 +414,12 @@ impl<'tc, C> Session<'tc, C> {
             sim_tick: st.sim_tick,
             script_focus: st.script_focus,
             dialog_popups: VecDeque::new(),
+            dialog_wavs: VecDeque::new(),
+            dialog_voice: None,
+            dialog_line_started: false,
+            stop_dialog_voice: false,
+            gameplay_audio,
+            pending_ui_events: Vec::new(),
             ui_press: false,
             fov_held: false,
         };
@@ -461,6 +487,8 @@ impl<'tc, C> Session<'tc, C> {
             while self.sim_tick < script_tick {
                 self.sim_tick += 1;
                 self.scene.step(self.sim_tick);
+                let action_events = self.scene.drain_action_events();
+                self.gameplay_audio.observe_tick(&self.scene, self.sim_tick, &action_events);
             }
             self.sync_script_selection();
             if let Some(rt) = self.script.as_mut() {
@@ -470,6 +498,7 @@ impl<'tc, C> Session<'tc, C> {
                 }
                 for ev in rt.take_ui_events() {
                     eprintln!("script @{:.2}s: {ev:?}", rt.tick as f64 * TICK_SECONDS);
+                    self.pending_ui_events.push(ev);
                 }
                 for e in rt.errors.drain(..) {
                     eprintln!("script error: {e}");
@@ -484,6 +513,8 @@ impl<'tc, C> Session<'tc, C> {
             while self.sim_tick < tick {
                 self.sim_tick += 1;
                 self.scene.step(self.sim_tick);
+                let action_events = self.scene.drain_action_events();
+                self.gameplay_audio.observe_tick(&self.scene, self.sim_tick, &action_events);
             }
         }
         let focus = self.script.as_ref().and_then(|rt| rt.camera_focus());
@@ -546,6 +577,12 @@ impl<'tc, C> Session<'tc, C> {
                             portrait_id: Some(portrait_id),
                             remaining_ticks: u64::MAX,
                         });
+                        self.dialog_wavs.push_back(resolve_dialog_wav(
+                            sys,
+                            &self.scene.mission_name,
+                            idx,
+                            line,
+                        ));
                         pushed = true;
                     }
                 }
@@ -559,8 +596,54 @@ impl<'tc, C> Session<'tc, C> {
                     portrait_id: None,
                     remaining_ticks: u64::MAX,
                 });
+                self.dialog_wavs.push_back(None);
             }
         }
+    }
+
+    /// Dispatch queued dialogue WAVs, script speech/dialog events, and gameplay SFX/barks to `audio`.
+    fn flush_audio(&mut self, audio: &mut rhviewer::audio::Audio, sys: &TextSystem) {
+        if self.stop_dialog_voice {
+            self.stop_dialog_voice = false;
+            if let Some(vid) = self.dialog_voice.take() {
+                audio.stop_voice(vid);
+            }
+        }
+        let script_popup_open = self.script.as_ref().is_some_and(|rt| rt.popup().is_some());
+        if !script_popup_open && !self.dialog_popups.is_empty() && !self.dialog_line_started {
+            self.dialog_line_started = true;
+            if let Some(Some(wav)) = self.dialog_wavs.front() {
+                if let Some(old) = self.dialog_voice.take() {
+                    audio.stop_voice(old);
+                }
+                match audio.play_dialog_wav(wav) {
+                    Ok(vid) => self.dialog_voice = vid,
+                    Err(e) => eprintln!("warning: dialog wav {wav:?}: {e:#}"),
+                }
+            }
+        }
+        for ev in std::mem::take(&mut self.pending_ui_events) {
+            if let Some(vid) = play_script_ui_event(
+                audio,
+                sys,
+                &self.scene,
+                self.script.as_ref(),
+                &self.gameplay_audio,
+                &ev,
+            ) && matches!(ev, UiEvent::Dialog { .. })
+            {
+                if let Some(old) = self.dialog_voice.take() {
+                    audio.stop_voice(old);
+                }
+                self.dialog_voice = Some(vid);
+            }
+        }
+        self.gameplay_audio.flush(audio);
+    }
+
+    fn discard_audio(&mut self) {
+        self.pending_ui_events.clear();
+        self.gameplay_audio.discard_pending();
     }
 
     /// Script victory check, else the party being down.
@@ -593,8 +676,19 @@ impl<'tc, C> Session<'tc, C> {
         match *a {
             UiAction::MoveCamera(x, y) => self.cam = game::camera_on(&self.scene, view, self.cam.zoom, (x, y)),
             UiAction::ZoomDelta(d) => zoom_at(&mut self.cam, view, None, 1.0 + d),
-            UiAction::SelectHero(h) => self.sel.pick(h, add),
-            UiAction::SelectAllHeroes => self.sel.heroes = self.scene.heroes(),
+            UiAction::SelectHero(h) => {
+                let was_selected = self.sel.heroes.contains(&h);
+                self.sel.pick(h, add);
+                if (!add || !was_selected) && self.sel.heroes.contains(&h) {
+                    self.gameplay_audio.on_hero_selected(&self.scene, h, self.tick());
+                }
+            }
+            UiAction::SelectAllHeroes => {
+                self.sel.heroes = self.scene.heroes();
+                if let Some(&h) = self.sel.heroes.first() {
+                    self.gameplay_audio.on_hero_selected(&self.scene, h, self.tick());
+                }
+            }
             UiAction::SetCrouch(c) => self.crouch(c),
             UiAction::SoundHorn => eprintln!("horn: not implemented yet"),
             UiAction::ArmActionSlot(slot) => self.arm_slot(slot),
@@ -617,11 +711,15 @@ impl<'tc, C> Session<'tc, C> {
         let Some(h) = self.scene.armed_hero(&self.sel.heroes, order) else { return };
         match self.scene.order_action(h, order, v) {
             Ok(_) => {
+                self.gameplay_audio.on_hero_order(&self.scene, h, order, true, self.tick());
                 if !self.quick_actions.record(QuickCommand::Action { hero: h, order, target: v }) {
                     eprintln!("QuickAction recording reached its 64-command limit");
                 }
             }
-            Err(e) => eprintln!("{order:?}: {e}"),
+            Err(e) => {
+                self.gameplay_audio.on_hero_order(&self.scene, h, order, false, self.tick());
+                eprintln!("{order:?}: {e}");
+            }
         }
     }
 
@@ -630,6 +728,7 @@ impl<'tc, C> Session<'tc, C> {
     fn fire_armed_at(&mut self, order: Order, p: (f32, f32)) {
         let Some(h) = self.scene.armed_hero(&self.sel.heroes, order) else { return };
         let r = if order.targets_ground() { self.scene.order_at(h, order, p) } else { self.scene.order_action(h, order, h) };
+        self.gameplay_audio.on_hero_order(&self.scene, h, order, r.is_ok(), self.tick());
         if let Err(e) = r {
             eprintln!("{order:?}: {e}");
         }
@@ -680,8 +779,12 @@ impl<'tc, C> Session<'tc, C> {
                     if let Some(rt) = self.script.as_mut() {
                         rt.close_popup();
                     }
+                    self.stop_dialog_voice = true;
                 } else {
                     self.dialog_popups.pop_front();
+                    self.dialog_wavs.pop_front();
+                    self.dialog_line_started = false;
+                    self.stop_dialog_voice = true;
                 }
             }
             self.hud.cancel_mouse_press();
@@ -764,7 +867,12 @@ impl<'tc, C> Session<'tc, C> {
                     }
                     BindAction::ClearQuickActions => self.quick_actions.clear(),
                     BindAction::GoBehindHouse => self.go_behind_house_held = true,
-                    BindAction::SelectAll => self.sel.heroes = self.scene.heroes(),
+                    BindAction::SelectAll => {
+                        self.sel.heroes = self.scene.heroes();
+                        if let Some(&h) = self.sel.heroes.first() {
+                            self.gameplay_audio.on_hero_selected(&self.scene, h, tick);
+                        }
+                    }
                     BindAction::UnselectAll => {
                         self.sel.heroes.clear();
                         self.armed = None;
@@ -772,7 +880,11 @@ impl<'tc, C> Session<'tc, C> {
                     a if a.hero_index().is_some() => {
                         let heroes = self.scene.heroes();
                         if let Some(&h) = a.hero_index().and_then(|i| heroes.get(i)) {
+                            let was_selected = self.sel.heroes.contains(&h);
                             self.sel.pick(h, add);
+                            if (!add || !was_selected) && self.sel.heroes.contains(&h) {
+                                self.gameplay_audio.on_hero_selected(&self.scene, h, tick);
+                            }
                         }
                     }
                     BindAction::CrouchDown | BindAction::GetUp => {
@@ -824,10 +936,17 @@ impl<'tc, C> Session<'tc, C> {
                     if !add {
                         self.sel.heroes.clear();
                     }
+                    let mut newly_selected = None;
                     for i in inside {
                         if !self.sel.heroes.contains(&i) {
+                            if newly_selected.is_none() {
+                                newly_selected = Some(i);
+                            }
                             self.sel.heroes.push(i);
                         }
+                    }
+                    if let Some(h) = newly_selected {
+                        self.gameplay_audio.on_hero_selected(&self.scene, h, tick);
                     }
                 } else if let (Some(order), false) = (self.armed, self.sel.heroes.is_empty())
                     && (order.on_self() || order.targets_ground())
@@ -839,11 +958,19 @@ impl<'tc, C> Session<'tc, C> {
                     self.fire_armed(order, v);
                 } else if let Some(h) = self.scene.hero_at(p, tick) {
                     self.armed = None;
+                    let was_selected = self.sel.heroes.contains(&h);
                     self.sel.pick(h, add);
+                    if (!add || !was_selected) && self.sel.heroes.contains(&h) {
+                        self.gameplay_audio.on_hero_selected(&self.scene, h, tick);
+                    }
                 } else if self.armed.is_none() && (self.go_behind_house_held || add) && !self.sel.heroes.is_empty() {
                     if let Some(target) = door_target(&self.scene, &self.sel.heroes, p, 96.0) {
                         let who = self.sel.heroes.clone();
-                        if self.scene.order_move(&who, target, false) > 0
+                        let moved = self.scene.order_move(&who, target, false);
+                        if let Some(&h) = who.first() {
+                            self.gameplay_audio.on_hero_move(&self.scene, h, moved > 0, tick);
+                        }
+                        if moved > 0
                             && !self.quick_actions.record(QuickCommand::Move { heroes: who, target, run: false })
                         {
                             eprintln!("QuickAction recording reached its 64-command limit");
@@ -885,45 +1012,64 @@ impl<'tc, C> Session<'tc, C> {
                             if let Some(&h) = who.iter().find(|&&h| h != v)
                             {
                                 match self.scene.order_context(h, v, add) {
-                                    Ok(_) => {
+                                    Ok(order) => {
+                                        self.gameplay_audio.on_hero_order(&self.scene, h, order, true, tick);
                                         if !self.quick_actions.record(QuickCommand::Context { hero: h, target: v, modifier: add }) {
                                             eprintln!("QuickAction recording reached its 64-command limit");
                                         }
                                     }
-                                    Err(e) => eprintln!("{}: {e}", self.scene.sprites[h].label),
+                                    Err(e) => {
+                                        self.gameplay_audio.on_hero_move(&self.scene, h, false, tick);
+                                        eprintln!("{}: {e}", self.scene.sprites[h].label);
+                                    }
                                 }
                             }
                         } else if let Some(scroll) = self.scene.scroll_at(p) {
                             if let Some(&h) = who.first() {
                                 if self.scene.order_collect_scroll(h, scroll) {
+                                    self.gameplay_audio.on_hero_move(&self.scene, h, true, tick);
                                     if !self.quick_actions.record(QuickCommand::Collect { hero: h, scroll }) {
                                         eprintln!("QuickAction recording reached its 64-command limit");
                                     }
                                 } else {
+                                    self.gameplay_audio.on_hero_move(&self.scene, h, false, tick);
                                     eprintln!("could not collect scroll at {p:?}");
                                 }
                             }
                         } else if let Some(bonus) = self.scene.bonus_at(p) {
-                            if let Some(&h) = who.first()
-                                && !self.scene.order_collect_bonus(h, bonus)
-                            {
-                                eprintln!("could not pick up bonus at {p:?}");
+                            if let Some(&h) = who.first() {
+                                let ok = self.scene.order_collect_bonus(h, bonus);
+                                self.gameplay_audio.on_hero_move(&self.scene, h, ok, tick);
+                                if !ok {
+                                    eprintln!("could not pick up bonus at {p:?}");
+                                }
                             }
                         } else if let Some((area, landing, _)) = who.first().and_then(|&h| self.scene.crossing_at(h, p)) {
                             // Jump-arrow cursor: go to the ledge / ladder stop even on another layer.
                             let run = self.clicks.click(now_ms, x, y);
-                            if self.scene.order_move_into(&who, area, landing, run) == 0 {
+                            let moved = self.scene.order_move_into(&who, area, landing, run);
+                            if let Some(&h) = who.first() {
+                                self.gameplay_audio.on_hero_move(&self.scene, h, moved > 0, tick);
+                            }
+                            if moved == 0 {
                                 eprintln!("no path to {landing:?}");
                             }
                         } else if let Some(link) = self.scene.door_at(p) {
                             let run = self.clicks.click(now_ms, x, y);
-                            if self.scene.order_through_door(&who, link, run) == 0 {
+                            let moved = self.scene.order_through_door(&who, link, run);
+                            if let Some(&h) = who.first() {
+                                self.gameplay_audio.on_hero_move(&self.scene, h, moved > 0, tick);
+                            }
+                            if moved == 0 {
                                 eprintln!("door {link}: locked or no path");
                             }
                         } else {
                             let target = p;
                             let run = self.clicks.click(now_ms, x, y);
                             let moved = self.scene.order_move(&who, target, run);
+                            if let Some(&h) = who.first() {
+                                self.gameplay_audio.on_hero_move(&self.scene, h, moved > 0, tick);
+                            }
                             if moved == 0 {
                                 eprintln!("no path to {target:?}");
                             } else if !self.quick_actions.record(QuickCommand::Move { heroes: who, target, run }) {
@@ -1034,6 +1180,21 @@ fn apply_settings(s: &MenuSettings, audio: Option<&mut rhviewer::audio::Audio>) 
     if let Some(a) = audio {
         a.set_sfx_volume(s.fx_volume);
         a.set_music_volume(s.music_volume);
+        a.set_dialogue_volume(s.dialogue_volume);
+    }
+}
+
+fn difficulty_to_level(d: rhviewer::ui::Difficulty) -> u8 {
+    match d {
+        rhviewer::ui::Difficulty::Easy => 0,
+        rhviewer::ui::Difficulty::Medium => 1,
+        rhviewer::ui::Difficulty::Hard => 2,
+    }
+}
+
+fn sync_difficulty(flow: &mut GameFlow, difficulty: rhviewer::ui::Difficulty) {
+    if let Some(c) = flow.campaign.as_mut() {
+        c.difficulty = difficulty_to_level(difficulty);
     }
 }
 
@@ -1081,6 +1242,7 @@ fn run_game(args: &Args, gd: &Gd, bank: &SpriteBank) -> Result<()> {
     let mut audio = rhviewer::audio::Audio::with_sdl(&sdl, gd).map_err(|e| eprintln!("warning: audio disabled: {e:#}")).ok();
     apply_settings(&menu.settings, audio.as_mut());
     let mut flow = GameFlow::new(load_campaign(gd, args.seed));
+    sync_difficulty(&mut flow, menu.settings.difficulty);
     flow.cinematics = !args.no_cinematics;
     menu.has_campaign_progress = flow.campaign.as_ref().is_some_and(|c| c.has_progress());
     let mut cinematic: Option<rhviewer::video::Cinematic> = None;
@@ -1228,6 +1390,7 @@ fn run_game(args: &Args, gd: &Gd, bank: &SpriteBank) -> Result<()> {
             match cmd {
                 Command::None => {}
                 Command::NewCampaign(name) => {
+                    sync_difficulty(&mut flow, menu.settings.difficulty);
                     if let Some(c) = flow.campaign.as_ref()
                         && let Err(e) = save_campaign_progress(c)
                     {
@@ -1340,6 +1503,7 @@ fn run_game(args: &Args, gd: &Gd, bank: &SpriteBank) -> Result<()> {
                 }
                 Command::ApplySettings(s) => {
                     apply_settings(&s, audio.as_mut());
+                    sync_difficulty(&mut flow, s.difficulty);
                     if let Some(x) = session.as_mut() {
                         x.renderer.outlines = s.display_outlines;
                     }
@@ -1435,6 +1599,9 @@ fn run_game(args: &Args, gd: &Gd, bank: &SpriteBank) -> Result<()> {
                     }
                 }
                 a.update(s.cam.center(view), s.tick());
+                s.flush_audio(a, &sys);
+            } else {
+                s.discard_audio();
             }
         }
         // Draw.
@@ -1787,7 +1954,6 @@ fn zoom_at(cam: &mut Camera, view: (u32, u32), anchor: Option<(f32, f32)>, facto
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rhviewer::script::host::UiEvent;
 
     #[test]
     fn camera_zoom_stays_within_the_gameplay_range() {
@@ -2149,6 +2315,58 @@ mod tests {
         s.advance(TICK_SECONDS, (1280, 720));
         assert!(s.hud.show_minimap);
         assert_eq!(s.script.as_ref().unwrap().host.map_displayed(), None);
+    }
+
+    #[test]
+    fn settings_sync_dialogue_volume_and_campaign_difficulty() {
+        let Some(gd) = rhviewer::gamedata::test_game_data() else { return };
+        let mut audio = rhviewer::audio::Audio::new_offline(&gd).unwrap();
+        let mut s = MenuSettings::default();
+        s.dialogue_volume = 0.42;
+        s.difficulty = rhviewer::ui::Difficulty::Hard;
+        apply_settings(&s, Some(&mut audio));
+        assert!((audio.dialogue_volume() - 0.42).abs() < 1e-6);
+
+        let mut flow = GameFlow::new(load_campaign(&gd, Some(1)));
+        sync_difficulty(&mut flow, rhviewer::ui::Difficulty::Easy);
+        assert_eq!(flow.campaign.as_ref().unwrap().difficulty, 0);
+        sync_difficulty(&mut flow, rhviewer::ui::Difficulty::Medium);
+        assert_eq!(flow.campaign.as_ref().unwrap().difficulty, 1);
+        sync_difficulty(&mut flow, rhviewer::ui::Difficulty::Hard);
+        assert_eq!(flow.campaign.as_ref().unwrap().difficulty, 2);
+    }
+
+    #[test]
+    fn show_dialog_box_plays_spoken_wavs_through_dialogue_channel() {
+        use rhvm::{NativeArg, NativeHost};
+
+        let Some(gd) = rhviewer::gamedata::test_game_data() else { return };
+        let bank = SpriteBank::open_game(&gd).unwrap();
+        let mut sys = TextSystem::load(&gd).unwrap();
+        let canvas = Canvas::from_surface(Surface::new(1280, 720, PixelFormat::RGBA32).unwrap()).unwrap();
+        let creator = canvas.texture_creator();
+        let mut s = Session::load(&test_args(), &gd, &bank, &creator, &mut sys, "H05_Lin_EC", (1280, 720), &MenuSettings::default(), None).unwrap();
+        play(&mut s, 0.5);
+        let mut audio = rhviewer::audio::Audio::new_offline(&gd).unwrap();
+
+        s.script.as_mut().unwrap().host.call(17, &[NativeArg::Int(0)]).unwrap();
+        s.sync_hud(&sys);
+        assert_eq!(s.dialog_wavs.len(), 4);
+        assert!(s.dialog_wavs[0].as_deref().is_some_and(|w| w.contains("DLG_HE_D00_S00")));
+
+        s.flush_audio(&mut audio, &sys);
+        let first_voice = s.dialog_voice.expect("line 0 spoken wav started");
+        assert!(audio.is_voice_playing(first_voice));
+
+        // Advancing to line 1 stops line 0 and plays line 1.
+        let bindings = InputBindings::wasd();
+        let mut dbg = Debug::default();
+        s.handle_event(&key(Scancode::Return, Keycode::Return), &sys, &mut dbg, Mod::empty(), 0, (1280, 720), &bindings);
+        s.flush_audio(&mut audio, &sys);
+        assert!(!audio.is_voice_playing(first_voice));
+        let second_voice = s.dialog_voice.expect("line 1 spoken wav started");
+        assert_ne!(first_voice, second_voice);
+        assert!(audio.is_voice_playing(second_voice));
     }
 }
 

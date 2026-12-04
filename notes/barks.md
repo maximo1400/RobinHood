@@ -76,9 +76,29 @@ of the 34 `.dat` tables:
   French remark labels from `Game.exe` (`0x6ab3d8` / `0x420d40`) **[obs]**
 - `NeufTable::parse(&[u8])` / `NeufTable::to_bytes(&self)`
 
-## 5. Open questions
+## 5. Decoded PC & NPC trigger sites and live gameplay wiring (`engine/src/audio/triggers.rs`)
 
-- Semantic label table for the 32 `PC*` situations (`E00..E31`, unlike the 120 NPC labels found
-  in `Game.exe`) — would require tracing the PC call sites or listening to `X_PC_RH_E00..E31`.
-- Exact trigger mapping between AI events (`notes/ai.md`) / hero actions (`notes/actions.md`) and
-  global exclamation IDs (`0..119` NPC, `0..31` PC) + `Comments frequency` slider (`Level.res` `0xf443b[60]`).
+- **Playback entry point (`RHSoundManager` `0x5a8b70`, global `[0x6c1070]`) [obs]**:
+  - Called from exactly two functions: NPC remarks `0x418c40` (115 callers, passes global NPC ID `0..119`) and PC remarks `0x49bfd0` (`RHelementactorpc` `vtable+0x104` at `0x677f00`, 37 callers, passes PC-local ID `0..31`).
+  - Script natives `RecordSpeak` (`0x572ef0`, checks `id < 0x78`) and `RecordSpeakPC` (`0x5730b0`) route through the same exclamation system (`UiEvent::Speech`).
+- **Decoded PC situation IDs (`RHelementactorpc` `vtable+0x104` call sites) [obs]**:
+  - `E00` (`0x49ad47`): action start
+  - `E01` (`0x49adfd`): action finished
+  - `E02` (`0x47361d`) / `E05` (`0x47362e`, `0x4737be`): combat hit taken (heavy / light)
+  - `E07` (`0x473656`): knocked down / KO
+  - `E11` (`0x4dc0cb`): hero selected (5 variants on all 9 PCs)
+  - `E12` (`0x4df04a`, `0x4d7b1c`, `0x4bb59c`): move / order acknowledged (5 variants on all 9 PCs)
+  - `E13` (`0x49bed0`, element `0x51`): attack / combat order acknowledged (5 variants on all 9 PCs)
+  - `E14` (`0x4df199`, `0x467d07`, `0x4cb280`, …): order impossible / no path (3 variants on all 9 PCs)
+  - `E20` (`0x497ad1`): item / special action use
+  - `E21` (`0x497d37`): loot body / pickpocket (zeroes victim wealth `+0x4f0`; populated only on `PCRH` & `PCLM`)
+  - `E22` (`0x497eac`): healed (`0x484360(0x4b)` +75 HP, spoken by healed hero)
+  - `E24` (`0x49f5a9` in `use_item` `0x49f520`): item charges / ammo exhausted
+- **NPC AI transition mapping (`GameplayAudio` in `engine/src/audio/triggers.rs`)**:
+  - Guards (`SD*`), civilians (`CV*`), and VIPs (`VP*`) emit positional 2D barks through the mixer's `dialogue_volume` bus on spotting a hero (`SD 4/5/9`, `VP 106/108` **[inf]**), becoming suspicious (`SD 28/33/47` **[inf]**), raising alarm (`SD 51` **[obs]**, `SDOF 67`, `CV 80` **[inf]**), searching / giving up (`SD 21/22/45` **[inf]**), finding a body (`SD 0/1/2`, `CV 78/79` **[inf]**), noticing ale/coins (`SD 34/36/40`, `CV 88/96`, `VP 115/119` **[inf]**), caught under a net (`SD 26`, `CV 83` **[inf]**), and stung by wasps (`SD 25`, `CV 93` **[obs]**, `VP 118` **[inf]**).
+  - Rate-limited with per-actor (`100` ticks NPC / `40` ticks hero) and global (`20` ticks NPC / `8` ticks high-priority alert / `12` ticks hero) cooldowns **[inf]**.
+
+## 6. Open questions
+
+- Remaining unmapped PC situations (`E03`, `E04`, `E06`, `E08..E10`, `E15..E19`, `E23`, `E25..E31`, where `E27..E31` are `PCRH`-only).
+- Exact mapping of `Comments frequency` UI slider (`Level.res` `0xf443b[60]`) to bark cooldowns / probabilities (`0x49c029` switch on `[ecx+0x4c]`).
