@@ -1156,7 +1156,7 @@ fn run_game(args: &Args, gd: &Gd, bank: &SpriteBank) -> Result<()> {
                     Event::MouseButtonUp { mouse_btn: MouseButton::Left, x, y, .. } => match campaign_map::hit_test(&map_hits, x, y) {
                         Some(MapHit::Mission(i)) => flow.map_select(i),
                         Some(h) => {
-                            pending.push(flow.map_confirm(h == MapHit::SelectTeam));
+                            pending.push(flow.map_click(h));
                             if let Some(rt) = session.as_mut().and_then(|s| s.script.as_mut()) {
                                 flow.relink_hq(rt);
                             }

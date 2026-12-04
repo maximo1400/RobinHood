@@ -77,3 +77,22 @@ pub const CATAPULT: u16 = 220;
 pub const EAT_MEAT: u16 = 238;
 /// Whistle (item 20): order 0xfe, element 0x75 (`FUN_004e1630`) [bin].
 pub const WHISTLE: u16 = 254;
+/// Throw the net (item 17): order 0xa8, element 0x5c (`FUN_004dfe70`) [bin].
+pub const THROW_NET: u16 = 168;
+/// Throw the wasps' nest (item 19): order 0xf3, element 0x5b (`FUN_004dfcf0`) [bin].
+pub const THROW_WASPS: u16 = 243;
+/// Set down an ale (item 12): order 0xf1, element 0x68 (`FUN_004e0030`) [bin].
+pub const SET_ALE: u16 = 241;
+/// Crouched variant of [`SET_ALE`]: order 0x143, played as 0xf8 = 248 by case 0x31 of 0x496510 [bin].
+pub const SET_ALE_CROUCHED: u16 = 248;
+/// Strangle (item 8): order 0xf4, element 0x73 (`FUN_004df330`) [bin].
+pub const STRANGLE: u16 = 244;
+/// A soldier stopped by `EVENT-STOP` (element 0x46 in the soldier accept 0x4a2590 queues order 0x60) [bin].
+pub const STOPPED: u16 = 96;
+/// Struggling under the net: element 0x2c → order 0x144 (pseudo case 0x4a of `FUN_00475bd0`) plays 0x85
+/// looped [bin].
+pub const NETTED: u16 = 133;
+/// Drink an ale: element 0x8d → order 0xa5 (soldier dispatcher 0x4a3040) [bin].
+pub const DRINK_ALE: u16 = 165;
+/// Flail at a wasp: element 0x89 → order 0xa6, queued `profile +0x42` times [bin].
+pub const STUNG: u16 = 166;

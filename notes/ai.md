@@ -332,4 +332,23 @@ Round 12 re-check of the whole chain against Game.exe (all **[C]** unless marked
   - Engine: guards in earshot whose main ≤ WONDERING get (WONDERING, 0x1d, 50). On timeout they walk to the point (SEEKPOINT) **[inf]**.
 - **Whistle** **[C]** noise type 10 (radius 400).
   - Engine: guards in earshot whose main < ATTACKING get (SEEKING, SEEKING_JUST_WATCHING 0x52, 60), then walk to the point **[inf]**.
-- Coins picked up, the stone dodge, EVENT-NET 0x1d and EVENT-WASP 0x1a: not modelled.
+- The stone dodge is not modelled.
+
+## Round 15: ale, coins, net and wasps
+
+Code: `ai/mod.rs` `perceive_items` / `behave_items`; `actions/items.rs`.
+
+- **Ale** (object type 3, `FUN_004a5fe0`, registered by `FUN_0048c5b0(obj, 2)` as a seen object, kind 2 → EVENT-SEESOBJECT 0xa) **[C]**.
+  - Reaction `FUN_00434710`, main states 0..3: speech 0x21, face the ale, (2, 0x35 ALE-REACTIONTIME), timer 60 **[C]**.
+  - The timer handler `FUN_00424d50` has case labels equal to substate − 4 **[C]**:
+    - 0x35 timeout: the ale still there → (2, 0x36 APPROACHING-ALE), speech 0x22, walk to it (reach 20), timer 20. Otherwise speech 0x23 / 0x73 and resume.
+    - Reaching it: if gone → walk back, (2, 0x38 ALE-AWAY), timer 30. Otherwise element 0x8d → (2, 0x37 DRINKING-ALE).
+    - After drinking or ALE-AWAY: the next seen ale, or resume.
+  - Soldier accept 0x8d → order 0xa5 (anim 165). Dispatcher 0x4a3040 case 0xa5 clears the ale's active flag (consumed); at the end, drunk byte `+0x4c0` += profile u16 `+0x50`, capped at 100 **[C]**.
+  - Engine: guards see an ale (visibility > 0, checked every 4 ticks **[inf]**) → (2, 0x35), 60 ticks → walk → `npc_drink` (anim 165, `NpcEffect::Drink` at the key frame) → (2, 0x37) → resume. Gone on arrival → (2, 0x38), 30 ticks. Drunk += 50 **[inf: profile value not read]**. Speech lines not played.
+  - The effect of being drunk is **not decoded** (the engine only stores `Npc::drunk`).
+- **Coins** (object type 8) and the **purse** (type 7) **[C]**: → (2, 0x29 MONEY-REACTIONTIME). Pick-up is case 0x7e: purse = value × 10, coin = 10.
+  - Engine: coins only (the landing purse turns into its 5 coins). (2, 0x29), 20 ticks **[inf]** → (2, 0x2a APPROACHING-MONEY) walk → `npc_take_coin` (+10 money) → (2, 0x2c TAKING-MONEY), 20 ticks → resume **[inf: timers, no pick-up anim]**.
+- **Net** **[C]**: a caught soldier gets AI message 0x1d EVENT-NET → (2, 0x3a WONDERING-UNDER-NET). Comrades free him through (3, 0x6f SEEKING-NET), (3, 0x70 SEEKING-TAKING-NET, timer 0x1e = 30), then EVENT-NET-AWAY 0x1e.
+  - Engine: the victim is held by the combat lock in (2, 0x3a) until freed. A guard (main < ATTACKING) that sees a netted comrade runs to him (3, 0x6f) **[inf: the trigger]**, kneels (anims 158/159/160) and takes the net off at the key frame (`NpcEffect::FreeNet`), then (3, 0x70) for 30 ticks and resume. The freed victim gets (2, WATCHING 0x1d), 50 ticks, then resumes **[inf]**.
+- **Wasps** **[C]**: a sting posts AI 0x1a EVENT-WASP. The AI reaction to it is **not decoded**; the engine only plays the flailing (order 166) under the combat lock.

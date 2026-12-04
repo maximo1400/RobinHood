@@ -739,4 +739,79 @@ All projectiles share the trajectory solver `FUN_004b4260`.
   - purse: `Heard{Purse, radius 200}` at the landing point. No coins, and no −50 money;
   - whistle: `Heard{Whistle, 400}` at John's feet; no charge is used, because the data gives 0;
   - meat: +80 health, capped at 100.
-- The ammo count is `Hero::ammo[slot]`, and one charge is used per throw. The save version is now 5.
+- The ammo count is `Hero::ammo[slot]`, and one charge is used per throw. The save version was 5 after round 13.
+- Round 15 replaced the stand-in range and speed; see below.
+
+### Round 15: net, wasps, ale, strangle, missile sprites, purse coins
+
+Code: `actions/items.rs` (state `Actions::items`), wiring in `actions/mod.rs`, AI in `ai/mod.rs`, tests in `actions/item_tests.rs`.
+
+**Trajectory solver `FUN_004b4260(out, delta, height, gravity, steps, target)`** [bin]:
+- With `steps == 0`: steps = 2n, where n is the smallest value with Σ_{k=1..n} k·g·16.02 ≥ height.
+- Horizontal velocity = delta·0.5 / (steps + 1); vz = dz·0.5 / (steps + 1) + steps·g·8.01. The flight time does not depend on the distance.
+- Engine (`items::flight`): flight ticks = steps + 1, arc peak = height **[inf]**.
+
+  | missile | height / gravity | steps | ticks |
+  |---|---|---|---|
+  | apple | 15 / 0.8 | 4 | 5 |
+  | purse | 15 / 0.2 | 6 | 7 |
+  | net | 30 / 0.6 | 6 | 7 |
+  | nest | 50 / 0.5 | 8 | 9 |
+  | stone | 0.001 / 0.1, flag 1 | 2 | 3 |
+  | coin | 3.0 / 0.1 | 4 | 5 |
+
+- **Throw range** [bin]: the click handlers `FUN_004df7b0` (apple) and `FUN_004dfe70` (net) post the element at once, with no approach. The engine therefore drops `THROW_RANGE` (300) and the approach for all throws. The range check inside `FUN_004e04c0` is **not decoded**.
+- **Missile sprites** [data]: `game/DATA/Characters/ACCESSORIES_{Apple,Stone,MoneyBag,Net,Wasp,WaspSting,Coin,Ale}.rhs`.
+  - 195 standing (16 directions, 1 frame); 196 in flight (16 directions × 10 frames, set when thrown, `0xc4`); 197 lying (`0xc5`).
+  - Net only: 221 falling over the victims (44 ticks), 222 holding them (loop, 79 ticks), 223, 224 torn / failed, 225, 226. Its 195 is the empty net.
+  - `ACCESSORIES_Wasp` is the nest (landed = 197). `ACCESSORIES_WaspSting` anim 190 is one wasp.
+  - Engine: pool sprites (`Items::pool`) are created at load for the items the heroes carry, sized by charges. They are hidden while free.
+
+**Net** (item 17, order 168, `FUN_0049f380`) [bin]:
+- Class vtable 0x6785dc, update 0x4b0a90, capture `FUN_004b0e50`, landing 0x4b09f0 (noise type 1).
+- Capture: when the net is within 60 of the ground and falling, every active human whose 3D distance (y × 1.7434) is under 40 is caught.
+  - A soldier is checked with vfunc 0xf8 / 0xf4; if either is true, the net fails (anim 224). A PC is checked with `FUN_00470ce0`.
+  - Each victim gets element 0x2c: the human handler `FUN_00472070` case 0x2c sets posture 0x11 and queues order 0x144 (324). Soldiers also get AI message 0x1d EVENT-NET.
+  - Order 324 is case 0x4a of `FUN_00475bd0`: anim 133 looped. Each pass has a `rand() % 31` chance of the order-0x85 wriggle (random turn, speech 0x1a / 0x5b, noise type 8).
+- Victims stay caught until a comrade frees them (`notes/ai.md`, round 15).
+- Engine:
+  - The catch is resolved at the landing tick, by ground distance < 40 **[inf]**. Only NPCs are caught; heroes are not **[inf]**. Armour (net failure) is not modelled **[inf]**.
+  - Victims: `freeze`, `Npc::netted = Some(net sprite)`, anim 133 looped, combat lock held, AI (2, 0x3a). Hits on a victim play their reaction, then 133 again.
+  - Wriggle: on each pass of 133, 1 in 31: a random facing and a noise (radius 60, **[inf]** for type 8).
+  - The net plays 221, then 222 while it holds someone. Freed → 224, then cleared. Empty, or all its victims knocked out → 195, cleared after 100 ticks **[inf]**.
+  - Landing noise: `NoiseKind::BodyDrop` **[inf: radius of type 1]**.
+
+**Wasps** (item 19, order 243, `FUN_0049f210`) [bin]:
+- Nest landing `FUN_004be0e0` spawns 20 wasps (`FUN_004bc540`, vtable 0x678a0c, update 0x4bcec0).
+- Retarget every `rand() % 3 + 7` ticks (`FUN_004bcad0` / `FUN_004bcba0`): the nearest conscious enemy soldier (type 0x14) not already targeted (`+0x4f4`), within 50 px, or 150 if apple-marked (`+0xa3c`); marked soldiers are preferred. A target beyond 70 px (210 if marked) is dropped.
+- An armoured soldier (vfunc 0xf8) is immune (speech 0x76). Not modelled **[inf]**.
+- Within 10 px the wasp lands and waits `rand() % 60 + 1` ticks; then, if the target is conscious, it posts element 0x89 and dies.
+- Soldier accept 0x4a2590 case 0x89: AI message 0x1a EVENT-WASP; order 0xa6 (166, flailing) queued N times, N = profile u16 `+0x42`, doubled if apple-marked. No damage.
+- Engine: as above, with speed 6 px/tick **[inf]**, N = 2 **[inf: profile value not read]**, idle wasps hover within 30 px of the nest and die after 1500 ticks **[inf]**. The sting is `freeze` + anim 166 looped N times. The nest is cleared when its wasps are gone **[inf]**.
+- The apple mark is now stored: `Npc::apple_until` = hit tick + 1500.
+
+**Ale** (item 12, order 241, or 323 when crouched; played as 248) [bin]:
+- Case 0x31 of 0x496510: order 0x143 plays as 0xf8 (248). Object `FUN_004a5fe0` (vtable 0x678184, type 3, anim 195) is placed and registered with `FUN_0048c5b0(obj, 2)`. One ale is used.
+- Engine: the ale is set 25 px in front of the hero **[inf]**, crouched → 248 when the anim exists. Guards' reaction and drinking: `notes/ai.md`, round 15.
+
+**Strangle** (item 8, order 244, `FUN_004df330`) [bin]:
+- Element 0x73, approach `FUN_004a0020` with reach 25 (0x19), from behind.
+- The soldier gets EVENT-STOP 0x46: accept → speech 6, order 0x60 (96). AI `FUN_0042e450` case 0x46 stops the soldier unless main is 0 or certain main-4 substates.
+- PC case 0x34: at the end of the anim, `FUN_005861c0(1, 0x26, victim, victim+0xcc(), 0)`: health damage equal to the victim's whole health (lethal). Also `FUN_0049b490(0xa4)` and speech 0x1f / 0x55.
+- Engine: approach to 25 (not specifically from behind **[inf]**). At the start of 244 the victim is frozen in anim 96 for the length of 244. At the end, if the victim is within 37.5 px and conscious, `Hit{health: its health}`. No charge is used. The main-state condition for EVENT-STOP is not checked **[inf]**.
+
+**Purse** (item 4, order 124, `FUN_0049f080`) [bin]:
+- `FUN_00450b60(1, -50)` takes 50 from the campaign purse. Purse value `+0x168` = 5.
+- Landing `FUN_004b9220`: noise type 9; then 5 coins (`FUN_004a7e90`, type 8, vtable 0x678410), each toward a random 16th direction, `(rand() & 0x1f) + 10` px away, thrown with the solver (3.0, 0.1). Purse value −5 per coin.
+- Engine: `Actions::purse −= 50` and `stolen.push((usize::MAX, −50))`, synced to the script purse. The bag sprite is removed on landing **[inf]**. Coins lie (anim 197) until a guard picks one up (+10).
+
+**Save**: version 6. New: `Npc::{netted, apple_until, drunk}`, `Items` (pool, nets, wasps, nests, ales, coins), missile tags 4–6, effect tags 14–15, NPC effect tags 4–5, armed-order tags 14–17.
+
+**Not done**:
+- The AI reaction to EVENT-WASP (0x1a).
+- The effect of being drunk.
+- Armour (vfunc 0xf8 / 0xf4) against the net and the wasps.
+- Profile values for the sting count (`+0x42`) and the drunk amount (`+0x50`).
+- The range check in `FUN_004e04c0`.
+- Heroes caught by the net.
+- Speech lines.

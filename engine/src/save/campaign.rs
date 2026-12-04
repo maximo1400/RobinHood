@@ -4,6 +4,12 @@
 //! money, the "Select team" flag (+0x57), flag +0x1c0, the band (members, lost members), the next
 //! mission team and the campaign values (`SetCampaignValue`). A version 1 file loads with the band
 //! rebuilt from the rescue missions it has won ([`Campaign::band_from_history`]).
+//!
+//! Version 3 adds the strategic state: missions lost (offer state 2), coats of arms (campaign
+//! value 3), the active strategic mission, the ambush list, the coat prices, the last defence
+//! result and the difficulty. A mission save (`.rhsav`) carries its campaign in a sidecar
+//! `<slot>.campaign.toml` ([`save_mission_campaign`]): the original's mission save holds both the
+//! campaign as it was when the mission started (`Campaign.bck`) and the live one (`FUN_00511340`).
 
 use crate::campaign::{Campaign, Member, MemberState};
 use crate::save::paths::{campaign_path, write_atomic};
@@ -11,7 +17,7 @@ use anyhow::{Context, Result, bail};
 use std::collections::BTreeMap;
 use std::path::Path;
 
-pub const CAMPAIGN_VERSION: u32 = 2;
+pub const CAMPAIGN_VERSION: u32 = 3;
 
 /// Serializable snapshot of [`Campaign`] progression.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -42,6 +48,15 @@ pub struct CampaignProgress {
     pub current_over: bool,
     /// Recently played missions ([`Campaign::history`]).
     pub history: Vec<String>,
+    // ---- version 3 ----
+    pub defeated: Vec<String>,
+    pub blazons: i32,
+    pub strategic: Option<String>,
+    pub tactical: Vec<String>,
+    pub price: BTreeMap<String, u16>,
+    /// Last defence settled: `(id, won)`.
+    pub defence_result: Option<(String, bool)>,
+    pub difficulty: u8,
 }
 
 fn fmt_member(m: &Member) -> String {
@@ -94,6 +109,17 @@ impl CampaignProgress {
             values: c.values.clone(),
             current_over: c.current_over,
             history: c.history.clone(),
+            defeated: {
+                let mut v: Vec<String> = c.defeated.iter().cloned().collect();
+                v.sort();
+                v
+            },
+            blazons: c.blazons,
+            strategic: c.strategic.clone(),
+            tactical: c.tactical.iter().filter_map(|&i| c.missions.get(i).map(|m| m.id.clone())).collect(),
+            price: c.price.iter().map(|(k, &v)| (k.clone(), v)).collect(),
+            defence_result: c.defence_result.clone(),
+            difficulty: c.difficulty,
         }
     }
 
@@ -127,6 +153,15 @@ impl CampaignProgress {
             c.values = self.values.clone();
             c.current_over = self.current_over;
             c.history = self.history.clone();
+            if self.version >= 3 {
+                c.defeated = self.defeated.iter().cloned().collect();
+                c.blazons = self.blazons;
+                c.strategic = self.strategic.clone();
+                c.tactical = self.tactical.iter().filter_map(|id| c.missions.iter().position(|m| &m.id == id)).collect();
+                c.price = self.price.iter().map(|(k, &v)| (k.clone(), v)).collect();
+                c.defence_result = self.defence_result.clone();
+                c.difficulty = self.difficulty;
+            }
         } else {
             // Migration from version 1: no HQ state was kept; the band follows the rescues won.
             c.band_from_history();
@@ -166,6 +201,16 @@ pub fn encode_campaign(p: &CampaignProgress) -> String {
     out.push_str(&format!("lost = {}\n", fmt_str_list(&p.lost)));
     let team: Vec<String> = p.team.iter().map(|b| b.to_string()).collect();
     out.push_str(&format!("team = [{}]\n", team.join(", ")));
+    out.push_str(&format!("defeated = {}\n", fmt_str_list(&p.defeated)));
+    out.push_str(&format!("blazons = {}\n", p.blazons));
+    if let Some(s) = &p.strategic {
+        out.push_str(&format!("strategic = {}\n", quote_str(s)));
+    }
+    out.push_str(&format!("tactical = {}\n", fmt_str_list(&p.tactical)));
+    if let Some((id, won)) = &p.defence_result {
+        out.push_str(&format!("defence_result = [{}, {}]\n", quote_str(id), quote_str(if *won { "won" } else { "lost" })));
+    }
+    out.push_str(&format!("difficulty = {}\n", p.difficulty));
     out.push_str("\n[age]\n");
     for (k, v) in &p.age {
         out.push_str(&format!("{} = {}\n", quote_str(k), v));
@@ -178,6 +223,10 @@ pub fn encode_campaign(p: &CampaignProgress) -> String {
     for (k, v) in &p.values {
         out.push_str(&format!("{k} = {v}\n"));
     }
+    out.push_str("\n[price]\n");
+    for (k, v) in &p.price {
+        out.push_str(&format!("{} = {}\n", quote_str(k), v));
+    }
     out
 }
 
@@ -188,6 +237,7 @@ pub fn decode_campaign(text: &str) -> Result<CampaignProgress> {
         Age,
         Failed,
         Values,
+        Price,
     }
     let mut out = CampaignProgress {
         version: 1,
@@ -206,6 +256,7 @@ pub fn decode_campaign(text: &str) -> Result<CampaignProgress> {
                 "age" => Section::Age,
                 "failed" => Section::Failed,
                 "values" => Section::Values,
+                "price" => Section::Price,
                 _ => Section::Root,
             };
             continue;
@@ -228,6 +279,10 @@ pub fn decode_campaign(text: &str) -> Result<CampaignProgress> {
                 let k: i32 = key.parse().with_context(|| format!("campaign line {}: invalid value key", line_no + 1))?;
                 let n: i32 = val.parse().with_context(|| format!("campaign line {}: invalid value", line_no + 1))?;
                 out.values.insert(k, n);
+            }
+            Section::Price => {
+                let n: u16 = val.parse().with_context(|| format!("campaign line {}: invalid price", line_no + 1))?;
+                out.price.insert(key, n);
             }
             Section::Root => match key.as_str() {
                 "version" => {
@@ -256,6 +311,16 @@ pub fn decode_campaign(text: &str) -> Result<CampaignProgress> {
                 "current_over" => out.current_over = val.parse().with_context(|| format!("campaign line {}: invalid bool", line_no + 1))?,
                 "band" => out.band = parse_str_list(val, line_no + 1)?,
                 "lost" => out.lost = parse_str_list(val, line_no + 1)?,
+                "defeated" => out.defeated = parse_str_list(val, line_no + 1)?,
+                "blazons" => out.blazons = val.parse().with_context(|| format!("campaign line {}: invalid blazons", line_no + 1))?,
+                "strategic" => out.strategic = Some(unquote_str(val)),
+                "tactical" => out.tactical = parse_str_list(val, line_no + 1)?,
+                "defence_result" => {
+                    if let [id, r] = parse_str_list(val, line_no + 1)?.as_slice() {
+                        out.defence_result = Some((id.clone(), r == "won"));
+                    }
+                }
+                "difficulty" => out.difficulty = val.parse().with_context(|| format!("campaign line {}: invalid difficulty", line_no + 1))?,
                 "team" => {
                     out.team = parse_str_list(val, line_no + 1)?
                         .iter()
@@ -385,6 +450,76 @@ pub fn save_campaign_progress(c: &Campaign) -> Result<()> {
 
 pub fn delete_campaign_progress() -> Result<()> {
     let Some(path) = campaign_path() else { return Ok(()) };
+    if path.exists() {
+        std::fs::remove_file(&path).with_context(|| format!("removing {}", path.display()))?;
+    }
+    Ok(())
+}
+
+/// Campaign state carried by a mission save (`.rhsav` sidecar).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MissionCampaign {
+    /// `.rhm` stem of the saved mission.
+    pub mission: String,
+    /// The campaign when the mission started (`Campaign.bck`, restored on defeat / restart).
+    pub start: Option<CampaignProgress>,
+    /// The campaign at the time of the save.
+    pub live: CampaignProgress,
+}
+
+const START_MARK: &str = "#--- campaign at mission start ---";
+const LIVE_MARK: &str = "#--- campaign now ---";
+
+/// Sidecar path of a mission save: `<slot>.campaign.toml`.
+pub fn mission_campaign_path(slot: &Path) -> std::path::PathBuf {
+    let mut name = slot.file_name().map(|n| n.to_os_string()).unwrap_or_default();
+    name.push(".campaign.toml");
+    slot.with_file_name(name)
+}
+
+pub fn encode_mission_campaign(m: &MissionCampaign) -> String {
+    let mut out = format!("# robinhood-rs mission save campaign\nmission = {}\n", quote_str(&m.mission));
+    if let Some(start) = &m.start {
+        out.push_str(&format!("{START_MARK}\n{}", encode_campaign(start)));
+    }
+    out.push_str(&format!("{LIVE_MARK}\n{}", encode_campaign(&m.live)));
+    out
+}
+
+pub fn decode_mission_campaign(text: &str) -> Result<MissionCampaign> {
+    let (head, live) = text.split_once(LIVE_MARK).context("mission campaign: no live campaign")?;
+    let (head, start) = match head.split_once(START_MARK) {
+        Some((h, s)) => (h, Some(decode_campaign(s)?)),
+        None => (head, None),
+    };
+    let mission = head
+        .lines()
+        .filter_map(|l| strip_comment(l).split_once('='))
+        .find(|(k, _)| k.trim() == "mission")
+        .map(|(_, v)| unquote_str(v))
+        .context("mission campaign: no mission name")?;
+    Ok(MissionCampaign { mission, start, live: decode_campaign(live)? })
+}
+
+/// Write the campaign sidecar of mission save `slot`.
+pub fn save_mission_campaign(slot: &Path, m: &MissionCampaign) -> Result<()> {
+    let path = mission_campaign_path(slot);
+    write_atomic(&path, encode_mission_campaign(m).as_bytes()).with_context(|| format!("writing {}", path.display()))
+}
+
+/// Read the campaign sidecar of mission save `slot` (`None` when the save has none).
+pub fn load_mission_campaign(slot: &Path) -> Result<Option<MissionCampaign>> {
+    let path = mission_campaign_path(slot);
+    if !path.exists() {
+        return Ok(None);
+    }
+    let text = std::fs::read_to_string(&path).with_context(|| format!("reading {}", path.display()))?;
+    decode_mission_campaign(&text).map(Some)
+}
+
+/// Remove the campaign sidecar of mission save `slot` (a save outside the campaign has none).
+pub fn delete_mission_campaign(slot: &Path) -> Result<()> {
+    let path = mission_campaign_path(slot);
     if path.exists() {
         std::fs::remove_file(&path).with_context(|| format!("removing {}", path.display()))?;
     }

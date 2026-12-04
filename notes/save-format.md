@@ -10,8 +10,8 @@ Resolved via XDG Base Directory variables on Linux/Unix (and platform equivalent
 | --- | --- | --- |
 | Settings | `$XDG_CONFIG_HOME/robinhood-rs/settings.toml` (fallback `~/.config/robinhood-rs/settings.toml`) | `XDG_CONFIG_HOME` |
 | Campaign progress | `$XDG_DATA_HOME/robinhood-rs/campaign.toml` (fallback `~/.local/share/robinhood-rs/campaign.toml`) | `XDG_DATA_HOME` |
-| Quicksave (`F5`/`F9`) | `$XDG_DATA_HOME/robinhood-rs/saves/quicksave.rhsav` | `XDG_DATA_HOME` |
-| Manual slots (`1..=8`) | `$XDG_DATA_HOME/robinhood-rs/saves/slot_01.rhsav` … `slot_08.rhsav` | `XDG_DATA_HOME` |
+| Quicksave (`F5`/`F9`) | `$XDG_DATA_HOME/robinhood-rs/saves/quicksave.rhsav` (+ `.campaign.toml` sidecar) | `XDG_DATA_HOME` |
+| Manual slots (`1..=8`) | `$XDG_DATA_HOME/robinhood-rs/saves/slot_01.rhsav` … `slot_08.rhsav` (+ `.campaign.toml` sidecars) | `XDG_DATA_HOME` |
 
 All writes go through `write_atomic` (sibling `.tmp` file + atomic `rename`).
 
@@ -40,19 +40,23 @@ key_set = "default1"    # "default1" | "default2"
 
 ---
 
-## 3. Campaign Progress (`campaign.toml`, version `2`; version 1 files are migrated on load, see `notes/campaign.md`)
+## 3. Campaign Progress (`campaign.toml`, version `3`; v1/v2 files are read/migrated on load, see `notes/campaign.md`)
 
-Tracks `crate::campaign::Campaign` across sessions:
+Tracks `crate::campaign::Campaign` across sessions (`CAMPAIGN_VERSION = 3`):
 
 ```toml
 # robinhood-rs campaign progress
-version = 1
+version = 3
 renown = 2
 rng = 123456789
 random_appearance = true
 done = ["HA", "SA"]
 expired = []
 offer = ["EZ"]
+defeated = []
+blazons = 0
+tactical = []
+difficulty = 1
 
 [age]
 "HA" = 1
@@ -63,17 +67,23 @@ offer = ["EZ"]
 ```
 
 - `done`: mission IDs won.
+- `defeated`: strategic missions lost (defeat or expiry, offer state `2`; also satisfies `requires`).
 - `expired`: strategic missions that timed out unplayed.
 - `offer`: ordered list of mission IDs currently offered on this campaign turn (restored directly into `Campaign::offer`, avoiding re-rolling `rng` on load).
 - `age`: turns each mission has spent on offer.
 - `failed`: per-mission defeat counts recorded on `Outcome::Defeat`.
 - `renown`: completed campaign mission counter.
 - `rng`: 32-bit LCG state of `Campaign::rng`.
+- `blazons`, `strategic`, `tactical`, `[price]`, `defence_result`, `difficulty`: strategic coat-of-arms state added in v3 (alongside v2 fields `chosen`, `current`, `previous`, `level`, `money`, `prepare`, `flag_1c0`, `current_over`, `history`, `band`, `lost`, `team`, `[values]`).
 - When `Campaign::has_progress()` is true, the Main Menu replaces `"Play!"` with `"Continue"` and `"New game"`.
+
+### 3.1 Mission-Save Campaign Sidecar (`<slot>.campaign.toml`)
+
+Saving a campaign mission writes a sibling `<slot>.campaign.toml` (`MissionCampaign` in `engine/src/save/campaign.rs`) containing `mission` (`.rhm` stem), optional `[start]` (`Campaign.bck` snapshot taken when the mission started for defeat/retry restoration), and `[live]` (campaign state at save time). Loading the slot restores both, and `delete_slot` removes the sidecar together with the `.rhsav`.
 
 ---
 
-## 4. Mission Savegames (`.rhsav`, version `1`)
+## 4. Mission Savegames (`.rhsav`, version `6`)
 
 Binary little-endian stream (`engine/src/save/codec.rs`). Floating-point values (`f32`/`f64`) are encoded via `.to_bits()` / `f*::from_bits()` for bit-exact deterministic restoration.
 
@@ -84,7 +94,7 @@ Uncompressed header prefix (allows `list_slots()` to scan all slots without deco
 | Offset / Field | Type | Description |
 | --- | --- | --- |
 | `magic` | `[u8; 6]` | `"RHSAV\0"` |
-| `version` | `u16` | `1` |
+| `version` | `u16` | `6` (v5: purse/apple/catapult/whistle/meat; v6: net/wasps/ale/strangle/items/missiles) |
 | `mission_name` | `str` | `.rhm` stem (e.g. `"H01_Lin_VL"`), encoded as `u32 len + UTF-8` |
 | `mission_title` | `str` | Localized title from `.red` for UI display |
 | `timestamp_secs` | `u64` | Save wall-clock timestamp (Unix UTC seconds) |
@@ -109,7 +119,7 @@ On load, `Scene::load` and `ScriptRuntime::load` (without `ScriptRuntime::start`
    - `sprites`: count-verified against `Scene::sprites.len()`; per sprite: `group`, `pos`, `origin`, `sort_y`, `anim`, `has_walk` (clears `walk` if false), `hidden`, `anim_start`, `anim_hold`, `motion: Option<Mover>` (`pos`, `area`, `layer`, `dir`, `path`, `next`, `running`, `anim`, `group`, `frame`, `frame_tick`, `anim_start`, `ticks`, `crouched`).
    - `nav`: `links[i].enabled` flags (`NavMesh`).
    - `ai` (`crate::ai::Ai`): `enabled`, `perception`, `range`, `forest`, `rng`, pending `events` (`AiEvent`), and all `npcs` (role, squad, patrol `path`/`path2`/`cursor`, `main`/`sub` state, `until` timer, `prog` `VecDeque<Cmd>`, `home`, `head`, `tracking`, `meter`, `body_meter`, `target`, `last_seen`, `lost`, `heard`, `goal`, `next_repath`, `locks`/`locked`, `fails`, `contact`, `ranged`, `body`, `known`, `next_act`, `noise`), rebuilding `sprite_npc`.
-   - `actions` (`crate::actions::Actions`): `now`, `rng`, `arrow_sprites`, sorted `heroes` (`ammo`, `carrying`, `health`, `max_health`, `ko`, `state`, `sword`, `recover_at`, `next_strike`, `steps`, `running`, `approaching`), sorted `npcs` (`health`, `max_health`, `ko`, `state`, `tied`, `carried_by`, `dir`, `last`, `vel`, `recover_at`, `sword`, `acts`, `running`), `projectiles`, `stimuli` (`noises`, `hits`), and queued `events` (`ActionEvent`).
+   - `actions` (`crate::actions::Actions`): `now`, `rng`, `arrow_sprites`, `purse`, `stolen`, `items` (`pool`, `nets`, `wasps`, `nests`, `ales`, `coins`), sorted `heroes` (`ammo`, `carrying`, `health`, `max_health`, `ko`, `state`, `sword`, `recover_at`, `next_strike`, `steps`, `running`, `approaching`), sorted `npcs` (`health`, `max_health`, `ko`, `state`, `tied`, `carried_by`, `dir`, `last`, `vel`, `recover_at`, `sword`, `acts`, `running`, `netted`, `apple_until`, `drunk`), `projectiles`, `stimuli` (`noises`, `hits`), and queued `events` (`ActionEvent`, including armed `Order` tags `0..=17` and `Missile`/`Effect`/`NpcEffect` variants).
    - `world` (`crate::world::WorldObjects`): `scrolls` (`status`, `collected`, `sprite`, `pending`, `events`), `carts` (`pos`, `facing`, `next_wp`, `speed`, `active`, `moving`, `anim_start`, `riders`), `patches` (`active`, `anim_active`, `flag_c`, `activated_at`, `mask_enabled`, `obstacle_enabled`, `door_enabled`).
 3. **`Option<ScriptRuntime>`**:
    - `MissionVm`: `g_vars`, per-class `instances` (`class_index` + `h_vars`).

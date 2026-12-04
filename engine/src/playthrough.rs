@@ -5,11 +5,18 @@
 //! defeat → retry, quitting to the menu and "Continue", and the `campaign.toml` / `settings.toml`
 //! round trips. Used by `rhsmoke --campaign` (which also loads every mission) and `playthrough::tests`.
 //! See `notes/game-flow.md` ("Playthrough check").
+//!
+//! The strategic layer is played through the map buttons: a defence on offer is settled with coats
+//! of arms bought ([`MapHit::Buy`]) or merry men converted ([`MapHit::SendMen`] + the team screen),
+//! else an ambush is set ([`MapHit::Ambush`]) and played. A forced victory stands in for what the
+//! level would have given: [`AUTOPLAY_LOOT`] in the purse, every team member alive (recruits) and,
+//! in an ambush, one coat of arms (`WinBlazon`) **[eng]**.
 
-use crate::campaign::{Campaign, MissionType, OUTRO_FILE};
+use crate::campaign::{AUTOPLAY_LOOT, Campaign, MissionType, OUTRO_FILE};
 use crate::game::{Command, GameFlow, OutcomeChoice, State};
 use crate::save::CampaignProgress;
 use crate::script::host::Outcome;
+use crate::ui::campaign_map::MapHit;
 use crate::ui::{MenuSettings, UiAction};
 use std::path::PathBuf;
 
@@ -51,6 +58,12 @@ pub struct WalkReport {
     pub saves_checked: usize,
     pub retries: usize,
     pub resumes: usize,
+    /// Strategic layer: coats of arms bought, merry men converted, ambushes set, defences won / lost.
+    pub coats_bought: usize,
+    pub men_sent: usize,
+    pub ambushes: usize,
+    pub defences_won: Vec<String>,
+    pub strategic_lost: Vec<String>,
 }
 
 /// Called when a mission is on screen (state `Playing`), before its forced outcome: `rhsmoke` loads
@@ -175,11 +188,19 @@ pub fn walk(flow: &mut GameFlow, template: &Campaign, opts: &WalkOptions, hook: 
                 }
                 for m in &marks {
                     let mission = &c.missions[m.mission];
-                    if !mission.playable() || m.location == crate::campaign::HQ_LOCATION || !(1..=9).contains(&m.location) {
+                    let settled_on_map = mission.kind == MissionType::Defence;
+                    if !(mission.playable() || settled_on_map) || m.location == crate::campaign::HQ_LOCATION || !(1..=9).contains(&m.location) {
                         issue!("map offers {} at location {}", mission.id, m.location);
                     }
+                    if !c.eligible(mission) {
+                        issue!("map offers {} outside its money / level window", mission.id);
+                    }
                 }
-                let offer: Vec<&str> = marks.iter().map(|m| c.missions[m.mission].id.as_str()).collect();
+                // Tactical missions only show through an ambush (`FUN_00455f00`).
+                if marks.iter().any(|m| c.missions[m.mission].kind == MissionType::Tactical) {
+                    issue!("a tactical mission holds a map slot");
+                }
+                let offer: Vec<String> = marks.iter().map(|m| c.missions[m.mission].id.clone()).collect();
                 r.log.push(format!("HQ #{}: offer {offer:?}", r.hq_visits));
                 // Quit to the menu from the map and continue: same HQ, same offer, no new turn.
                 if opts.quit_every > 0 && r.hq_visits.is_multiple_of(opts.quit_every) {
@@ -205,7 +226,72 @@ pub fn walk(flow: &mut GameFlow, template: &Campaign, opts: &WalkOptions, hook: 
                         issue!("map close / reopen in the camp failed ({:?})", flow.state);
                     }
                 }
-                let pick = flow.campaign.as_ref().and_then(|c| c.map_marks().first().map(|m| m.mission)).expect("offer");
+                // The active defence: coats of arms first (buy, then convert merry men).
+                if let Some(s) = flow.campaign.as_ref().and_then(Campaign::active_strategic).filter(|&s| flow.campaign.as_ref().is_some_and(|c| c.missions[s].kind == MissionType::Defence)) {
+                    flow.map_select(s);
+                    let (id, can_buy, can_send, can_ambush, before) = {
+                        let c = flow.campaign.as_ref().expect("campaign");
+                        (
+                            c.missions[s].id.clone(),
+                            c.can_buy(s),
+                            c.can_send_men(s),
+                            c.can_ambush(s),
+                            (c.blazons, c.money, c.merry_men()),
+                        )
+                    };
+                    if can_buy || can_send {
+                        if can_buy {
+                            flow.map_click(MapHit::Buy);
+                            r.coats_bought += 1;
+                        } else {
+                            flow.map_click(MapHit::SendMen);
+                            if flow.state != State::TeamSelect || !flow.campaign.as_ref().is_some_and(|c| c.sending_men) {
+                                issue!("{id}: Swap companions did not open the team screen");
+                                break;
+                            }
+                            flow.team_send();
+                            r.men_sent += 1;
+                        }
+                        let c = flow.campaign.as_ref().expect("campaign");
+                        let after = (c.blazons, c.money, c.merry_men());
+                        let won = c.done.contains(&id);
+                        if won {
+                            r.defences_won.push(id.clone());
+                            if c.offer.contains(&s) || c.blazons < 0 {
+                                issue!("{id}: won defence still on the map");
+                            }
+                        } else if after.0 <= before.0 || (can_buy && after.1 >= before.1) || (!can_buy && after.2 >= before.2) {
+                            issue!("{id}: coat-of-arms action changed nothing ({before:?} -> {after:?})");
+                        }
+                        r.log.push(format!("{id}: coats {} (money {}, merry men {}){}", after.0, after.1, after.2, if won { ", defence won" } else { "" }));
+                        if flow.state != State::CampaignMap {
+                            issue!("after a coat-of-arms action: {:?}", flow.state);
+                            break;
+                        }
+                        continue;
+                    }
+                    if can_ambush {
+                        flow.map_click(MapHit::Ambush);
+                        let c = flow.campaign.as_ref().expect("campaign");
+                        let t = c.tactical_marks();
+                        if !c.ambush_view || t.is_empty() || flow.map_pick != t.first().map(|m| m.mission) {
+                            issue!("{id}: ambush view did not show the ambush list");
+                            break;
+                        }
+                        r.ambushes += 1;
+                        r.log.push(format!("{id}: ambush {}", c.missions[t[0].mission].id));
+                        flow.map_confirm(true);
+                        if flow.state != State::TeamSelect {
+                            issue!("ambush pick did not open the team screen ({:?})", flow.state);
+                            break;
+                        }
+                        continue;
+                    }
+                }
+                let Some(pick) = flow.campaign.as_ref().and_then(|c| c.map_marks().iter().map(|m| m.mission).find(|&i| c.missions[i].playable())) else {
+                    issue!("nothing playable on the map ({offer:?})");
+                    break;
+                };
                 flow.map_select(pick);
                 if flow.map_pick != Some(pick) {
                     issue!("map pick of mission #{pick} ignored");
@@ -309,7 +395,16 @@ pub fn walk(flow: &mut GameFlow, template: &Campaign, opts: &WalkOptions, hook: 
                         }
                         a.failed = b.failed.clone();
                         if kind.strategic() {
+                            // `FUN_00456540(0)`: level +0x61, state 2, the coats of arms gone.
+                            if !a.defeated.contains(&id) || a.blazons != 0 {
+                                issue!("{id} defeat not recorded as a strategic loss");
+                            }
+                            r.strategic_lost.push(id.clone());
                             a.level = b.level;
+                            a.defeated = b.defeated.clone();
+                            a.done = b.done.clone();
+                            a.blazons = b.blazons;
+                            a.defence_result = b.defence_result.clone();
                         }
                         if a != b {
                             issue!("{stem} defeat changed the campaign beyond the failure count");
@@ -327,13 +422,40 @@ pub fn walk(flow: &mut GameFlow, template: &Campaign, opts: &WalkOptions, hook: 
                 let renown = flow.campaign.as_ref().map_or(0, |c| c.renown);
                 let defences = |f: &GameFlow| f.campaign.as_ref().map_or(0, |c| c.done.iter().filter(|d| c.by_id(d).is_some_and(|m| m.kind == MissionType::Defence)).count());
                 let defences_before = defences(flow);
+                // What the level would have given (loot, survivors, an ambush's coat of arms).
+                let mut recruits = 0;
+                if let Some(c) = flow.campaign.as_mut() {
+                    c.money += AUTOPLAY_LOOT;
+                    c.survivors = (c.team.len() as u32, 0);
+                    if kind == MissionType::Tactical && c.strategic.is_some() {
+                        c.blazons += 1;
+                    }
+                    if let Some(i) = c.missions.iter().position(|m| m.id == id) {
+                        recruits = c.victory_recruits(i);
+                    }
+                }
+                let band_before = flow.campaign.as_ref().map_or(0, |c| c.band.len());
+                // The mission save carries its campaign (sidecar of the `.rhsav`).
+                if let Some(dir) = &opts.save_dir
+                    && missions_seen.is_multiple_of(3)
+                {
+                    check_mission_campaign(flow, dir, &stem, &mut r);
+                }
                 flow.mission_over(Outcome::Victory);
+                if let Some(c) = flow.campaign.as_ref()
+                    && c.band.len() < band_before + recruits as usize
+                {
+                    issue!("{id}: {recruits} recruits expected, band {band_before} -> {}", c.band.len());
+                }
                 // The rescue scripts' #232 AddPCToGang (scripts do not run to their end here).
                 if let Some(c) = flow.campaign.as_mut() {
                     c.band_from_history();
                 }
-                // A defence resolved by this victory sets its own level (`FUN_00456190`).
+                // An ambush that fills a defence's coats of arms wins it (`FUN_00514730`), with its level.
                 let defence_resolved = defences(flow) != defences_before;
+                if defence_resolved {
+                    r.defences_won.push(flow.campaign.as_ref().and_then(|c| c.defence_result.as_ref().map(|d| d.0.clone())).unwrap_or_default());
+                }
                 let c = flow.campaign.as_ref().expect("campaign");
                 if !c.done.contains(&id) || c.renown != renown + 1 {
                     issue!("{id} victory not recorded");
@@ -434,6 +556,19 @@ fn reload(flow: &mut GameFlow, template: &Campaign, opts: &WalkOptions, r: &mut 
     }
 }
 
+/// Mission save sidecar round trip: the live and mission-start campaign come back unchanged.
+fn check_mission_campaign(flow: &GameFlow, dir: &std::path::Path, stem: &str, r: &mut WalkReport) {
+    use crate::save::campaign::{MissionCampaign, load_mission_campaign, save_mission_campaign};
+    let Some(c) = flow.campaign.as_ref() else { return };
+    let slot = dir.join("walk.rhsav");
+    let m = MissionCampaign { mission: stem.to_string(), start: Some(CampaignProgress::from_campaign(c)), live: CampaignProgress::from_campaign(c) };
+    match save_mission_campaign(&slot, &m).and_then(|()| load_mission_campaign(&slot)) {
+        Ok(Some(back)) if back == m => r.saves_checked += 1,
+        Ok(back) => r.issues.push(format!("mission save campaign round trip in {stem}: {back:?}")),
+        Err(e) => r.issues.push(format!("mission save campaign in {stem}: {e:#}")),
+    }
+}
+
 fn check_settings(dir: &std::path::Path, r: &mut WalkReport) {
     let mut s = MenuSettings::default();
     s.display_outlines = !s.display_outlines;
@@ -473,6 +608,14 @@ mod tests {
             assert!(r.retries > 0 && r.resumes > 0 && r.saves_checked > 2, "seed {seed}: {r:?}");
             assert_eq!(r.played.first().map(String::as_str), Some("HA"));
             assert_eq!(r.played.last().map(String::as_str), Some("EY"));
+            // The strategic chain: DB, DC and DD defended, AB and AC taken, on the way to H12.
+            for id in ["DB", "DC", "DD"] {
+                assert!(r.defences_won.iter().any(|d| d == id), "seed {seed}: {id} not defended: {:?}", r.defences_won);
+            }
+            for id in ["AB", "AC"] {
+                assert!(r.played.iter().any(|p| p == id), "seed {seed}: {id} not played");
+            }
+            assert!(r.coats_bought + r.men_sent > 0, "seed {seed}: {r:?}");
         }
         // Without cinematics (or without ffmpeg) the flow goes straight on.
         let mut c = template.clone();

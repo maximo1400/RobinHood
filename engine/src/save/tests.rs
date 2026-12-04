@@ -95,6 +95,14 @@ fn campaign_round_trip() {
     orig.values.insert(0, -1);
     orig.history = vec!["HA".into(), "SA".into(), "EZ".into()];
     orig.current_over = true;
+    // Strategic state (version 3).
+    orig.defeated.insert("DB".into());
+    orig.blazons = 2;
+    orig.strategic = Some("DA".into());
+    orig.tactical = vec![orig.missions.iter().position(|m| m.id == "TA").unwrap()];
+    orig.price.insert("DA".into(), 2500);
+    orig.defence_result = Some(("DB".into(), false));
+    orig.difficulty = 2;
 
     save_campaign_to(&path, &orig).unwrap();
     let prog = load_campaign_from(&path).unwrap();
@@ -116,6 +124,9 @@ fn campaign_round_trip() {
     assert_eq!(restored.values, orig.values);
     assert_eq!((&restored.history, restored.current_over), (&orig.history, true));
     assert_eq!(restored.rng_state(), orig.rng_state());
+    assert_eq!((&restored.defeated, restored.blazons, &restored.strategic), (&orig.defeated, 2, &orig.strategic));
+    assert_eq!((&restored.tactical, &restored.price, &restored.defence_result), (&orig.tactical, &orig.price, &orig.defence_result));
+    assert_eq!(restored.difficulty, 2);
     assert_eq!(restored.next().map(|m| &m.id), orig.next().map(|m| &m.id));
 
     // Continuing both campaigns yields identical offers and completion order.
@@ -147,16 +158,36 @@ fn campaign_v1_file_migrates() {
     let band: Vec<u32> = c.band.iter().map(|m| m.profile).collect();
     assert_eq!(band, vec![0, 4, 5]);
     assert!(c.team.is_empty() && c.chosen.is_none() && c.values.is_empty());
-    // Saved again it is version 2 and survives the round trip.
+    // Saved again it is the current version and survives the round trip.
     let text = encode_campaign(&CampaignProgress::from_campaign(&c));
-    assert!(text.contains("version = 2"));
+    assert!(text.contains(&format!("version = {CAMPAIGN_VERSION}")));
     let again = decode_campaign(&text).unwrap();
     assert_eq!(again.version, CAMPAIGN_VERSION);
     let mut d = Campaign::load(&gd, 5).unwrap();
     again.apply_to(&mut d);
     assert_eq!(d.band, c.band);
     // Future versions are refused.
-    assert!(decode_campaign("version = 3\n").is_err());
+    assert!(decode_campaign(&format!("version = {}\n", CAMPAIGN_VERSION + 1)).is_err());
+}
+
+#[test]
+fn mission_save_carries_its_campaign() {
+    use crate::save::campaign::{MissionCampaign, load_mission_campaign, mission_campaign_path, save_mission_campaign};
+    let Some(gd) = test_game_data() else { return };
+    let dir = TempDir::new("mission-campaign");
+    let slot = dir.0.join("slot1.rhsav");
+    let mut c = Campaign::load(&gd, 3).unwrap();
+    let start = CampaignProgress::from_campaign(&c);
+    c.complete("HA");
+    c.money = 777;
+    c.blazons = 1;
+    let m = MissionCampaign { mission: "S01_Not_VL".into(), start: Some(start.clone()), live: CampaignProgress::from_campaign(&c) };
+    save_mission_campaign(&slot, &m).unwrap();
+    assert_eq!(mission_campaign_path(&slot), dir.0.join("slot1.rhsav.campaign.toml"));
+    let back = load_mission_campaign(&slot).unwrap().unwrap();
+    assert_eq!(back, m);
+    assert_eq!(back.start.as_ref(), Some(&start));
+    assert!(load_mission_campaign(&dir.0.join("none.rhsav")).unwrap().is_none());
 }
 
 fn step_sim(scene: &mut Scene, rt: &mut Option<ScriptRuntime>, tick: u64) {

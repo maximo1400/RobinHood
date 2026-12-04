@@ -21,7 +21,7 @@ use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 pub const SAVE_MAGIC: &[u8; 6] = b"RHSAV\0";
-pub const SAVE_VERSION: u16 = 5;
+pub const SAVE_VERSION: u16 = 6;
 
 /// Lightweight metadata stored in the uncompressed save header for slot listings.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -280,6 +280,7 @@ pub fn delete_slot(slot: SaveSlot) -> Result<()> {
     if path.exists() {
         std::fs::remove_file(&path).with_context(|| format!("removing {}", path.display()))?;
     }
+    crate::save::campaign::delete_mission_campaign(&path)?;
     Ok(())
 }
 
@@ -324,6 +325,10 @@ fn write_session(w: &mut BinWriter, s: &SessionState) {
             Order::ThrowPurse => 11,
             Order::EatMeat => 12,
             Order::Whistle => 13,
+            Order::ThrowNet => 14,
+            Order::ThrowWasps => 15,
+            Order::SetAle => 16,
+            Order::Strangle => 17,
         });
     });
     w.opt(s.script_focus.as_ref(), |w, &p| w.f32_pair(p));
@@ -358,6 +363,10 @@ fn read_session(r: &mut BinReader<'_>) -> Result<SessionState> {
                 11 => Order::ThrowPurse,
                 12 => Order::EatMeat,
                 13 => Order::Whistle,
+                14 => Order::ThrowNet,
+                15 => Order::ThrowWasps,
+                16 => Order::SetAle,
+                17 => Order::Strangle,
                 t => bail!("unknown Order tag {t}"),
             })
         })?,

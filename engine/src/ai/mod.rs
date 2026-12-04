@@ -66,6 +66,16 @@ pub mod sub {
     pub const MENACING_PC_IN_COMA: u8 = 0xd9;
     pub const FLEEING_PANIC: u8 = 0xe0;
     pub const RUN_TO_ALERT_SOLDIERS: u8 = 0xe5;
+    pub const MONEY_REACTIONTIME: u8 = 0x29;
+    pub const APPROACHING_MONEY: u8 = 0x2a;
+    pub const TAKING_MONEY: u8 = 0x2c;
+    pub const ALE_REACTIONTIME: u8 = 0x35;
+    pub const APPROACHING_ALE: u8 = 0x36;
+    pub const DRINKING_ALE: u8 = 0x37;
+    pub const ALE_AWAY: u8 = 0x38;
+    pub const UNDER_NET: u8 = 0x3a;
+    pub const SEEKING_NET: u8 = 0x6f;
+    pub const TAKING_NET: u8 = 0x70;
 
     /// Short name for the overlay (full names: [`super::names::substate`]).
     pub fn name(s: u8) -> &'static str {
@@ -555,6 +565,7 @@ impl Ai {
             if self.perception && self.npcs[i].role != Role::Friendly {
                 self.perceive(scene, i, &heroes, tick);
                 self.perceive_bodies(scene, i, tick);
+                self.perceive_items(scene, i, tick);
                 self.perceive_allies(scene, i, tick);
                 self.check_squad(scene, i, tick);
             }
@@ -998,6 +1009,146 @@ impl Ai {
         }
     }
 
+    /// Placed items and netted comrades in sight (`EVENT-SEESOBJECT` 0xa for the ale, type 3, and the
+    /// coins, type 8; `EVENT-NET` for a comrade under the net) [bin]. Checked every 4 ticks **[inf]**.
+    ///
+    /// - Ale (`FUN_00434710`, main states 0..3): speech 0x21, face it, (2, 0x35 ALE-REACTIONTIME),
+    ///   timer 60 [bin].
+    /// - Coin: (2, 0x29 MONEY-REACTIONTIME) [bin]; timer 20 **[inf]**.
+    /// - Netted comrade: (3, 0x6f SEEKING-NET), run there [bin: the substates; the trigger is **[inf]**].
+    fn perceive_items(&mut self, scene: &mut Scene, i: usize, tick: u64) {
+        let n = &self.npcs[i];
+        if !(tick + i as u64).is_multiple_of(4) || n.role != Role::Guard || n.main >= ATTACKING || n.body.is_some() {
+            return;
+        }
+        let me_sprite = n.sprite;
+        let mut nets: Vec<usize> = scene
+            .actions
+            .npcs
+            .iter()
+            .filter(|(b, bn)| **b != me_sprite && bn.netted.is_some() && !bn.down())
+            .map(|(&b, _)| b)
+            .collect();
+        nets.sort_unstable();
+        for b in nets {
+            if self.npcs[i].known.contains(&b) || self.visibility(scene, i, b) <= 0.0 {
+                continue;
+            }
+            let bp = scene.feet_of(b);
+            self.halt(scene, i);
+            self.face_point(scene, i, bp);
+            let n = &mut self.npcs[i];
+            (n.body, n.last_seen, n.noise, n.head) = (Some(b), bp, false, 0.0);
+            n.known.push(b);
+            self.set(i, SEEKING, sub::SEEKING_NET, u64::MAX);
+            if !self.go(scene, i, bp, true) {
+                self.npcs[i].goal = None;
+            }
+            return;
+        }
+        for (kind, sprite, pos) in scene.seen_items() {
+            if self.npcs[i].known.contains(&sprite) || self.visibility(scene, i, sprite) <= 0.0 {
+                continue;
+            }
+            self.halt(scene, i);
+            self.face_point(scene, i, pos);
+            let n = &mut self.npcs[i];
+            (n.body, n.last_seen, n.noise, n.head) = (Some(sprite), pos, false, 0.0);
+            n.known.push(sprite);
+            match kind {
+                crate::actions::items::SeenItem::Ale => self.set(i, WONDERING, sub::ALE_REACTIONTIME, tick + 60),
+                crate::actions::items::SeenItem::Coin => self.set(i, WONDERING, sub::MONEY_REACTIONTIME, tick + 20),
+            }
+            return;
+        }
+    }
+
+    /// Set the state of the NPC on `sprite` from an item (net capture, release).
+    pub fn set_item_state(&mut self, sprite: usize, main: u8, s: u8, until: u64) {
+        let Some(i) = self.npc_of(sprite) else { return };
+        let n = &mut self.npcs[i];
+        (n.goal, n.target, n.tracking, n.noise, n.body, n.head) = (None, None, false, false, None, 0.0);
+        n.prog.clear();
+        self.set(i, main, s, until);
+    }
+
+    /// Item substates (ale, money, net) in `behave`; true when handled.
+    fn behave_items(&mut self, scene: &mut Scene, i: usize, tick: u64) -> bool {
+        let n = &self.npcs[i];
+        let timed_out = tick >= n.until;
+        let arrived = !self.moving(scene, i);
+        let si = n.sprite;
+        let obj = n.body;
+        let cur = n.sub;
+        match cur {
+            // `FUN_00424d50` (case labels = substate − 4) on the 0x35 timeout: the ale still there →
+            // (2, 0x36 APPROACHING-ALE), speech 0x22, walk to it (reach 20); else speech 0x23 and
+            // resume [bin].
+            sub::ALE_REACTIONTIME | sub::MONEY_REACTIONTIME => {
+                if timed_out {
+                    match obj.filter(|&o| scene.item_present(o)) {
+                        Some(_) => {
+                            let at = self.npcs[i].last_seen;
+                            let next = if cur == sub::ALE_REACTIONTIME { sub::APPROACHING_ALE } else { sub::APPROACHING_MONEY };
+                            self.set(i, WONDERING, next, u64::MAX);
+                            if !self.go(scene, i, at, false) {
+                                self.npcs[i].goal = None;
+                            }
+                        }
+                        None => self.resume(scene, i),
+                    }
+                }
+            }
+            // Reaching the ale: gone → (2, 0x38 ALE-AWAY), timer 30; else element 0x8d → (2, 0x37
+            // DRINKING-ALE) [bin].
+            sub::APPROACHING_ALE | sub::APPROACHING_MONEY => {
+                let present = obj.is_some_and(|o| scene.item_present(o));
+                if !present {
+                    self.halt(scene, i);
+                    self.set(i, WONDERING, sub::ALE_AWAY, tick + 30);
+                } else if arrived {
+                    let o = obj.unwrap();
+                    let at = self.npcs[i].last_seen;
+                    self.face_point(scene, i, at);
+                    if cur == sub::APPROACHING_ALE {
+                        scene.npc_drink(si, o);
+                        self.set(i, WONDERING, sub::DRINKING_ALE, tick + 1);
+                    } else {
+                        scene.npc_take_coin(si, o);
+                        self.set(i, WONDERING, sub::TAKING_MONEY, tick + 20);
+                    }
+                }
+            }
+            // After drinking (or ALE-AWAY): the next seen ale, else resume [bin]; perception finds
+            // the next one again **[inf]**.
+            sub::DRINKING_ALE | sub::ALE_AWAY | sub::TAKING_MONEY | sub::TAKING_NET => {
+                if timed_out {
+                    self.resume(scene, i);
+                }
+            }
+            sub::SEEKING_NET => {
+                let still = obj.is_some_and(|b| scene.net_of(b).is_some());
+                if !still {
+                    self.resume(scene, i);
+                } else if arrived || obj.is_some_and(|b| dist(self.pos(scene, i), scene.feet_of(b)) < CONTACT) {
+                    self.halt(scene, i);
+                    let b = obj.unwrap();
+                    let bp = scene.feet_of(b);
+                    self.face_point(scene, i, bp);
+                    if dist(self.pos(scene, i), bp) > CONTACT * 1.5 {
+                        // Could not get there.
+                        self.resume(scene, i);
+                    } else {
+                        scene.npc_free_net(si, b);
+                        self.set(i, SEEKING, sub::TAKING_NET, tick + crate::actions::items::NET_FREE_TICKS);
+                    }
+                }
+            }
+            _ => return false,
+        }
+        true
+    }
+
     /// A civilian saw a body, a fight or heard one: reaction time, then run to the nearest soldier to
     /// report (`FLEEING-RUN-TO-ALERT-SOLDIERS`), or flee in panic if there is none.
     fn civilian_alarm(&mut self, scene: &mut Scene, i: usize, at: Vec2, body: bool, tick: u64) {
@@ -1044,6 +1195,9 @@ impl Ai {
     }
 
     fn behave(&mut self, scene: &mut Scene, i: usize, tick: u64) {
+        if self.behave_items(scene, i, tick) {
+            return;
+        }
         let n = &self.npcs[i];
         let timed_out = tick >= n.until;
         let arrived = !self.moving(scene, i);

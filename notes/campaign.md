@@ -2,7 +2,7 @@
 
 Engine: `engine/src/campaign.rs` (turn, band, team, recruits), `engine/src/game.rs` (states
 `CampaignMap` / `TeamSelect`, script linking), `engine/src/ui/campaign_map.rs` (screens),
-`engine/src/script/host.rs` (natives), `engine/src/save/campaign.rs` (save v2).
+`engine/src/script/host.rs` (natives), `engine/src/save/campaign.rs` (save v3 + mission-save sidecars).
 Mission table / offer rules: `notes/game-flow.md`. **[c]** = confirmed in Game.exe, **[inf]** =
 inferred, **[eng]** = engine choice.
 
@@ -15,8 +15,11 @@ inferred, **[eng]** = engine choice.
 | +0x128 | lost members (captured); `FUN_00455bf0` returns one with health restored |
 | +0x148 | campaign mission entries, 0xc bytes each (first = HQ) |
 | +0x158/+0x15c | offer vector of `{mission*, u16 age}` |
+| +0x164 | ambush list (`Vec<mission_entry*>`, tactical type-6 missions) |
 | +0x174 / +0x178 / +0x17c | previous / current / chosen-on-map mission |
+| +0x180 | active strategic mission (`FUN_00455f00`) |
 | +0x188 | history (max 3) |
+| +0x1a8 / +0x1ac | last defence result (won/lost, mission id) |
 | +0x1b4 | next mission team (members) |
 | +0x1c0 | set when #241 brought back a lost member |
 
@@ -35,20 +38,25 @@ Map pick `FUN_004560d0`: chosen = entry, removed from the offer with age 0; ever
 mission ages by one (only on its first turn when lifetime ≥ 1000). The engine does exactly this in
 `Campaign::choose`; the old "age on victory" rule is gone.
 
-Mission table extras (`FUN_00566570`): +0x38 direct flag (`via_hq` = byte != 0: only H01, S01,
-SherwoodOutro are direct), +0x60..+0x62 level on victory / defeat / expiry (HD 1, DA 2, HE/AA 3,
-DB 4, AB 5, DC 6, AC 7, DD 8, HI 9; defence also 0/1/3/5 on loss), seven `u16`s at +0x64,
-required PCs (+0x78), and nine skill flags (+0x88, skill ids 21..29). The SCOT level loader writes
-the number of deployment starts to +0x72 (read from the SCOT count at `0x56bd00`; fallback 5 for
-out-of-date mission data at `0x56bfd4` / `0x56c05f`). #174 returns this count for the selected mission,
-or 5 when no mission is selected.
+Mission table extras (`FUN_00566570`):
+- `+0x38` direct flag (`via_hq` = byte != 0: only H01, S01, SherwoodOutro are direct).
+- `+0x40/+0x44` money window (`FUN_0054c800` checks campaign value 1, `Money: £%i`; `max == 200000` is open — this is the "renown" window from earlier guesses) **[c]**.
+- `+0x48/+0x4a` band size window (`min <= band <= max`; `0..10000` in the table, `FUN_0054c800`) **[c]**.
+- `+0x54` (1 = level-gated) and `+0x55..+0x5d` (nine strategic-level flags indexed by `campaign+0x100`; `0xff` indexes `+0x54` and passes) **[c]**.
+- `+0x60..+0x62` strategic level on victory / defeat / expiry (HD 1, DA 2, HE/AA 3, DB 4, AB 5, DC 6, AC 7, DD 8, HI 9; defence also 0/1/3/5 on loss).
+- `+0x64/+0x66` (`u16 × 2`) victory recruits (`FUN_004e3260`): `lo + (hi − lo) × f`, where `f` is the survivor share `alive / (alive + dead)` bent by difficulty (`0` easy `1 − (1 − f)/2`, `1` normal `f`, `2` hard `max(1 − 2(1 − f), 0)`), recruiting via `FUN_004524b0(0xffff)` **[c]**.
+- `+0x68..+0x70` (`u16 × 5`, `Strategy`) strategic coat-of-arms fields: `goal`, `reserve` (coats only the mission itself can win), initial `price` (entry `+6`), `price_step` (`+0x6e`), `men_per_coat` (`+0x70`) **[c]**.
+- `+0x78` required PCs; `+0x88` required skill ids (#170): populated by the SCOT loader (`FUN_0056b8d0`) from the 10 SCOT start flags (`SCOT_FLAG_SKILLS = [0x15, 0x16, 0x1c, 1, 0x19, 0x1b, 2, 9, 0xd, 0x17]`), NOT from `+0x55..+0x5d`; `FUN_004574b0` checks PC action slots (`+0x48`) and skills (`+0x5c`) with equivalences `3 → 2`, `14 → 13`, `26 → 25` **[c]**.
+- `+0x72` deployment start count from SCOT (`0x56bd00`, fallback 5 at `0x56bfd4` / `0x56c05f`); #174 returns it for the selected mission, or 5 when none is selected.
 
-The four non-playable type-5 records are DA, DB, DC and DD. Their `requires` links are DB, SD, AB and
-AC respectively. `FUN_00456190` checks campaign value #3 (`campaign+0xa0`, confirmed by the getter
-`FUN_00452030`) against mission `+0x68 - +0x6a`, then counts non-hero band members (`FUN_00456270`)
-against `+0x70`. The engine resolves a due defence with these gates and the table's success/failure
-level bytes; interpreting the predicate as the battle outcome is **[inf]**, not a recovered combat
-simulation.
+Selection and strategic layer (`FUN_00451a90`, `FUN_00451b70`, `FUN_00455f00`, `FUN_00514730`) **[c]**:
+- Candidate check (`FUN_0054c800` / `FUN_0054c6f0`): money window, band size window, strategic level gate, required entries resolved (entry `+8` = `1` won or `2` lost), excluded entries unresolved. In `FUN_00451a90` (`0x451b26`), a mission newly entering the offer resets entry `+8` to `0` (unresolved) while keeping its escalated coat price (`+6`); thus a strategic mission re-triggered after a level drop must be settled again.
+- Two-pass filter (`FUN_00451b70`): lifetime (`FUN_004526f0`; unresolved strategic missions expiring at lifetime settle as lost via `FUN_00456540(0)`), obligatory (`FUN_00452e70`), strategic chance (`FUN_00452810`), strategic split (`FUN_00455f00`: first strategic candidate becomes active at `+0x180`, other strategic candidates drop; tactical type-6 missions move to the ambush list `+0x164` while a strategic mission is active and are dropped otherwise, which resolves why `Emb09` previously appeared late), recent (`FUN_00452c90`), other chances (`FUN_00452a50`), one per location (`FUN_00452d20`), then the same lifetime/obligatory/recent/chance/location filters on the ambush list.
+- The four non-playable type-5 defence records (`DA`, `DB`, `DC`, `DD`, `Impossible_mission`) are never played directly; they are settled on the map via coats of arms ("blazons", campaign value 3, `+0xa0`):
+  - Buy coat (`FUN_00525040`, button `0x146`, `FUN_00456230`): pay `price`, add 1 coat, raise `price` by `price_step`.
+  - Swap merry men (`FUN_005145b0` + `FUN_00455a70`, button `0x145`, `FUN_00456190`): via TeamSelect (`sending_men`, flag `0x57`), convert `k × men_per_coat` non-hero members into `k` coats (`<= goal − reserve − blazons`); each man is captured to `lost` when `rand() % 200 < health`, else killed.
+  - Set an ambush (`FUN_004561d0`, button `0x147`, `FUN_004562a0`): play a tactical mission from `+0x164` (`WinBlazon` #178 → campaign value 3; capped at `goal − reserve` if below `goal`, else settles the defence/attack via `FUN_00514730`).
+  - Settling a defence at `blazons >= goal` (`FUN_00514730`) subtracts `goal`, sets `+0x60` level and state `1` (`FUN_00456540(1)`), clears it from the offer, and records `+0x1a8/+0x1ac` (`defence_result`). Losing or expiring a strategic mission sets `+0x61` level and state `2` (`FUN_00456540(0)`) and clears `blazons`.
 
 Location ids: 1–3 forest crossroads (Croisement01..03), 4 Derby, 5 Leicester, 6 Lincoln,
 7 Nottingham, 8 Sherwood (HQ, no map slot), 9 York.
@@ -75,6 +83,13 @@ mission's last turn blinks its marker (slot +0x9a). Army-arrow overlays `PIC 0xe
 and the merry-men image `BTTN 0xf0` are not drawn **[eng]**. The info panel under the map (title,
 type, location, required PCs, `.red` briefing text) and its buttons are an engine layout **[eng]**;
 strings `Level.res TEXT 0xf443b` [253] [255] [297]–[303] [323] [324].
+
+Strategic panel (`FUN_00534770`, `ui/campaign_map.rs`): shows the purse (`[244]` `Money: £%i`),
+coat-of-arms boxes (filled `[322]`, open `[320]`, mission-reserve `+0x6a` hatched `[321]`,
+engine-drawn since `BlazonBar` was not found **[eng]**), coat price `[240]`, men per coat `[242]`,
+buttons `[326]` Buy a blazon (`0x146`), `[325]` Swap companions (`0x145`), `[327]` Set an ambush
+(`0x147`, switches map markers to `+0x164`; `[324]` returns), last defence result (`[260]` won /
+`[259]` lost), and the money threshold of the next pending story mission.
 
 ## Sherwood (HQ) and `sherwood.scb` [c]
 
@@ -129,16 +144,19 @@ Rescues via #232: S01 (Stuteley), S02–S05, H04, H05, H07 (H07: two + `#241(3, 
 - Team → level: `Scene::load_with_team` fills SCOT hero slots whose `last` is 0 with the chosen team
   (`campaign::assign_team`); slots with a fixed hero keep it.
 
-## Save (`campaign.toml`, version 2)
+## Save (`campaign.toml`, version 3; mission-save sidecars)
 
-Adds `chosen`, `current`, `previous`, `level`, `money`, `prepare` (flag57), `flag_1c0`,
+Version 2 added `chosen`, `current`, `previous`, `level`, `money`, `prepare` (flag57), `flag_1c0`,
 `band`/`lost` (`profile:health:R|W:combat:archery`), `team` (band indices), `[values]`
-(`SetCampaignValue`). A version 1 file loads with defaults and `band_from_history`; tests
-`save::tests::campaign_round_trip`, `campaign_v1_file_migrates`.
+(`SetCampaignValue`), `current_over`, and `history`. Version 3 adds `defeated`, `blazons`,
+`strategic`, `tactical`, `[price]`, `defence_result`, and `difficulty`. Version 1 files migrate with
+defaults and `band_from_history`. Mission saves (`.rhsav`) write a sibling `<slot>.campaign.toml`
+sidecar (`MissionCampaign`: mission stem, mission-start `Campaign.bck`, and live campaign, matching
+`FUN_00511340`) so loading an older mission save rewinds the campaign. Tests:
+`save::tests::campaign_round_trip`, `save::tests::campaign_v1_file_migrates`,
+`save::tests::mission_save_carries_its_campaign`.
 
 ## Open questions
 
-- The defence predicate is confirmed, but whether it means battle success, battle eligibility, or a
-  separate strategy transition remains uncertain; no battle simulation has been recovered.
 - How the original wounds / captures band members after a defeat; healing rule.
-- Renown window (+0x64 words) and army overlays `PIC 0xe3..0xec` unused.
+- Army overlays `PIC 0xe3..0xec` and `BlazonBar` resource unused.

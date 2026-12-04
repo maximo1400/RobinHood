@@ -12,9 +12,9 @@ Work in progress, but playable from the main menu to the end of the campaign:
 - **Presentation:** missions render with the original art, animations, wall occlusion, shadows and night/fog
   lighting. The intro and outro cinematics play when ffmpeg is installed.
 - **Missions:** mission scripts run.
-- **Campaign:** Sherwood, the campaign map, team selection and save/load work.
+- **Campaign:** Sherwood, the campaign map (including strategic defences, coats of arms and ambushes), team selection and save/load work.
 - **Heroes** can be moved RTS-style, climb ladders and stairs, jump gaps, sneak, fight with swords, punch, shoot,
-  carry and tie up bodies, revive and heal each other, and use some items: purse, apple, catapult, whistle, meat.
+  carry and tie up bodies, revive and heal each other, and use their items: purse (scatters coins), apple, catapult, whistle, meat, net, wasps' nest, ale and strangle, with thrown missiles drawn in flight.
 - **Guards** patrol, see and hear, chase, fight, raise the alarm and wake their comrades.
 
 Many details are still approximate. See [`NOTES.md`](NOTES.md) and `notes/`.

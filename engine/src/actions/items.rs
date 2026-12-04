@@ -1,0 +1,989 @@
+//! Hero items beyond the plain throws: the net (17), the wasps' nest (19), the ale (12) and the
+//! strangle (8), the thrown-missile sprites and the purse's scattered coins (round 15).
+//!
+//! Missiles fly along the arc of the trajectory solver `FUN_004b4260` and are drawn with their
+//! `ACCESSORIES_*.rhs` objects (anim 196 in flight, 197 lying, 195 standing) [bin + data].
+
+use super::*;
+use crate::save::codec::{BinReader, BinWriter};
+
+/// Apple mark (`FUN_004a5810(1)`: a 1500-tick timer at soldier `+0xa3c`) [bin].
+pub const APPLE_MARK_TICKS: u64 = 1500;
+/// Net capture radius: 3D distance (y × 1.7434) under 40 from the falling net (`FUN_004b0e50`) [bin].
+pub const NET_RADIUS: f32 = 40.0;
+/// The net catches when within 60 of the ground and falling (`FUN_004b0e50`) [bin]; the engine
+/// resolves the catch at the landing tick **[inf]**.
+pub const NET_CATCH_HEIGHT: f32 = 60.0;
+/// Odds of the wriggle (order 0x85) on each pass of the netted loop: `rand() % 31 == 0` [bin].
+pub const WRIGGLE_ODDS: u32 = 31;
+/// Ticks a comrade spends taking the net off (`SEEKING-TAKING-NET` timer 0x1e) [bin].
+pub const NET_FREE_TICKS: u64 = 30;
+/// An empty net lies this long before it is cleared **[inf]**.
+pub const NET_EMPTY_TICKS: u64 = 100;
+
+/// Wasps spawned by a landing nest (`FUN_004be0e0`: 20 × `FUN_004bc540`) [bin].
+pub const WASP_COUNT: usize = 20;
+/// Target search radius, and ×3 for an apple-marked soldier (`FUN_004bcad0`) [bin].
+pub const WASP_REACH: f32 = 50.0;
+pub const WASP_REACH_MARKED: f32 = 150.0;
+/// A target further than this is dropped (`FUN_004bcba0`) [bin].
+pub const WASP_KEEP: f32 = 70.0;
+pub const WASP_KEEP_MARKED: f32 = 210.0;
+/// Within this the wasp lands on its target and waits `rand() % 60 + 1` ticks, then stings [bin].
+pub const WASP_LAND: f32 = 10.0;
+/// Flight speed (px / tick) **[inf]**.
+pub const WASP_SPEED: f32 = 6.0;
+/// A wasp with nothing to sting dies after this **[inf]**.
+pub const WASP_LIFE: u64 = 1500;
+/// Wasps hover this far around their nest while idle **[inf]**.
+pub const WASP_HOVER: f32 = 30.0;
+/// Flailing orders (0xa6) queued per sting: soldier profile u16 `+0x42` [bin], doubled when
+/// apple-marked [bin]; the profile value is not read here **[inf: 2]**.
+pub const STING_FLAILS: u64 = 2;
+
+/// Coins scattered by a landing purse (`FUN_004b9220`, 5 × `FUN_004a7e90`) [bin].
+pub const COINS_PER_PURSE: usize = 5;
+/// Money a soldier gets from one coin (case 0x7e: a coin gives 10) [bin].
+pub const COIN_VALUE: i32 = 10;
+/// Drunkenness per ale: soldier profile u16 `+0x50`, capped at 100 [bin]; the profile value is not
+/// read here **[inf: 50]**.
+pub const ALE_DRUNK: u8 = 50;
+/// The ale is set down this far in front of the hero **[inf]**.
+pub const ALE_OFFSET: f32 = 25.0;
+
+/// Accessory anims (`ACCESSORIES_*.rhs`): 195 standing, 196 in flight (`0xc4`), 197 lying (`0xc5`).
+pub const PROP_STAND: u16 = 195;
+pub const PROP_FLY: u16 = 196;
+pub const PROP_LYING: u16 = 197;
+/// Net: 221 falling over the victims (44 ticks), 222 holding them (loop), 224 torn / failed.
+pub const NET_FALL: u16 = 221;
+pub const NET_HOLD: u16 = 222;
+pub const NET_TORN: u16 = 224;
+/// `ACCESSORIES_WaspSting` anim 190: one wasp.
+pub const WASP_ANIM: u16 = 190;
+
+/// Accessory sprite kinds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Prop {
+    Apple,
+    Stone,
+    Purse,
+    Net,
+    Nest,
+    Coin,
+    Ale,
+    Wasp,
+}
+
+impl Prop {
+    const ALL: [Prop; 8] = [
+        Prop::Apple,
+        Prop::Stone,
+        Prop::Purse,
+        Prop::Net,
+        Prop::Nest,
+        Prop::Coin,
+        Prop::Ale,
+        Prop::Wasp,
+    ];
+
+    pub fn stem(self) -> &'static str {
+        match self {
+            Prop::Apple => "ACCESSORIES_Apple",
+            Prop::Stone => "ACCESSORIES_Stone",
+            Prop::Purse => "ACCESSORIES_MoneyBag",
+            Prop::Net => "ACCESSORIES_Net",
+            Prop::Nest => "ACCESSORIES_Wasp",
+            Prop::Coin => "ACCESSORIES_Coin",
+            Prop::Ale => "ACCESSORIES_Ale",
+            Prop::Wasp => "ACCESSORIES_WaspSting",
+        }
+    }
+
+    fn tag(self) -> u8 {
+        Prop::ALL.iter().position(|&p| p == self).unwrap() as u8
+    }
+
+    fn from_tag(t: u8) -> anyhow::Result<Prop> {
+        Prop::ALL
+            .get(t as usize)
+            .copied()
+            .ok_or_else(|| anyhow::anyhow!("unknown Prop tag {t}"))
+    }
+}
+
+/// Sprite kind of a missile (arrows use the arrow pool).
+pub fn missile_prop(kind: Missile) -> Prop {
+    match kind {
+        Missile::Arrow | Missile::Apple => Prop::Apple,
+        Missile::Stone => Prop::Stone,
+        Missile::Purse => Prop::Purse,
+        Missile::Net => Prop::Net,
+        Missile::Nest => Prop::Nest,
+        Missile::Coin => Prop::Coin,
+    }
+}
+
+/// `FUN_004b4260` with `steps == 0`: the smallest n with Σ_{k=1..n} k·g·16.02 ≥ height, steps = 2n [bin].
+pub fn solver_steps(height: f32, gravity: f32) -> u64 {
+    let mut sum = 0.0;
+    let mut n = 0u64;
+    while sum < height && n < 1000 {
+        n += 1;
+        sum += n as f32 * gravity * 16.02;
+    }
+    2 * n.max(1)
+}
+
+/// Flight of a thrown missile: (ticks, arc peak). Parameters per thrower [bin]: apple 15 / 0.8,
+/// purse 15 / 0.2, net 30 / 0.6, nest 50 / 0.5, stone 0.001 / 0.1 (flag 1), coin 3.0 / 0.1. The solver's
+/// horizontal speed is delta·0.5 / (steps + 1), so the flight time does not depend on the distance
+/// [bin]; the engine flies `steps + 1` ticks peaking at `height` **[inf]**. Arrows keep their speed.
+pub fn flight(kind: Missile) -> (u64, f32) {
+    let (h, g) = match kind {
+        Missile::Arrow => return (1, 0.0),
+        Missile::Apple => (15.0, 0.8),
+        Missile::Purse => (15.0, 0.2),
+        Missile::Net => (30.0, 0.6),
+        Missile::Nest => (50.0, 0.5),
+        Missile::Stone => (0.001, 0.1),
+        Missile::Coin => (3.0, 0.1),
+    };
+    (solver_steps(h, g) + 1, h)
+}
+
+/// Map offset of `r` ground pixels toward facing `dir` (inverse of `dir_from_vector`).
+pub fn dir_offset(dir: u8, r: f32) -> (f32, f32) {
+    let a = (dir & 15) as f32 * std::f32::consts::TAU / 16.0;
+    (r * a.sin(), -r * a.cos() * anim::ISO_Y)
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct NetItem {
+    pub sprite: usize,
+    pub pos: (f32, f32),
+    pub victims: Vec<usize>,
+    /// Landing tick.
+    pub since: u64,
+    /// Cleared (hidden) at this tick: empty, torn or freed.
+    pub gone_at: Option<u64>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Wasp {
+    pub sprite: usize,
+    /// Map x, y and height.
+    pub pos: (f32, f32, f32),
+    pub nest: (f32, f32),
+    pub target: Option<usize>,
+    pub retarget_at: u64,
+    /// Sitting on its target until this tick, then stings.
+    pub landed: Option<u64>,
+    pub born: u64,
+    pub shooter: usize,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Nest {
+    pub sprite: usize,
+    pub pos: (f32, f32),
+}
+
+/// A placed ale (object type 3, `FUN_004a5fe0`) or a scattered coin (type 8, `FUN_004a7e90`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Placed {
+    pub sprite: usize,
+    pub pos: (f32, f32),
+}
+
+/// Item state of a scene (`Actions::items`).
+#[derive(Debug, Clone, Default)]
+pub struct Items {
+    /// Accessory sprites appended to `Scene::sprites` at load; hidden = free.
+    pub pool: Vec<(Prop, usize)>,
+    pub nets: Vec<NetItem>,
+    pub wasps: Vec<Wasp>,
+    pub nests: Vec<Nest>,
+    pub ales: Vec<Placed>,
+    pub coins: Vec<Placed>,
+}
+
+/// What an AI soldier can notice among the placed items (`EVENT-SEESOBJECT`, kind 2).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SeenItem {
+    Ale,
+    Coin,
+}
+
+/// Pool sprites for the items the heroes carry (the renderer sizes its tables at load).
+pub fn attach(scene: &mut Scene, gd: &GameData, a: &mut Actions) {
+    let mut want = [0usize; 8];
+    for x in a.heroes.values() {
+        let Some(st) = x.stats.as_ref() else { continue };
+        for (slot, &item) in st.slots.iter().enumerate() {
+            let charges = x.ammo.get(slot).copied().unwrap_or(0) as usize;
+            let n = charges.clamp(1, 4);
+            let mut add = |p: Prop, k: usize| want[p.tag() as usize] += k;
+            match item {
+                ITEM_APPLE => add(Prop::Apple, n),
+                ITEM_CATAPULT => add(Prop::Stone, 3),
+                ITEM_PURSE => {
+                    add(Prop::Purse, 2);
+                    add(Prop::Coin, 2 * COINS_PER_PURSE);
+                }
+                ITEM_NET => add(Prop::Net, n),
+                ITEM_WASPS => {
+                    let n = charges.clamp(1, 3);
+                    add(Prop::Nest, n);
+                    add(Prop::Wasp, n * WASP_COUNT);
+                }
+                ITEM_ALE => add(Prop::Ale, n),
+                _ => {}
+            }
+        }
+    }
+    if want.iter().all(|&n| n == 0) {
+        return;
+    }
+    let Some(template) = scene
+        .sprites
+        .iter()
+        .find(|s| s.kind == SpriteKind::Actor || s.kind == SpriteKind::Hero)
+        .cloned()
+    else {
+        return;
+    };
+    for p in Prop::ALL {
+        let n = want[p.tag() as usize];
+        if n == 0 {
+            continue;
+        }
+        let rhs = gd
+            .character_path(p.stem())
+            .and_then(|f| std::fs::read(f).ok())
+            .and_then(|d| Rhs::parse(&d).ok());
+        let Some(rhs) = rhs.map(Rc::new) else {
+            scene
+                .warnings
+                .push(format!("{}.rhs not loaded: not drawn", p.stem()));
+            continue;
+        };
+        if rhs.objects.is_empty() {
+            continue;
+        }
+        let obj = &rhs.objects[0];
+        let t = AnimTable::new(obj);
+        let (anim, gi) = [PROP_STAND, PROP_FLY, PROP_LYING, WASP_ANIM]
+            .iter()
+            .find_map(|&an| t.group(obj, an, 0).map(|g| (an, g)))
+            .unwrap_or((obj.groups.first().map_or(0, |g| g.anim_id), 0));
+        for _ in 0..n {
+            a.items.pool.push((p, scene.sprites.len()));
+            scene.sprites.push(Sprite {
+                kind: SpriteKind::Target,
+                label: p.stem().into(),
+                rhs: rhs.clone(),
+                object: 0,
+                group: gi,
+                anim,
+                sort_y: i32::MAX,
+                walk: None,
+                hidden: true,
+                anim_hold: false,
+                motion: None,
+                ..template.clone()
+            });
+        }
+    }
+}
+
+impl Scene {
+    fn item_rand(&mut self) -> u32 {
+        let a = &mut self.actions;
+        a.rng = a.rng.wrapping_mul(214_013).wrapping_add(2_531_011);
+        (a.rng >> 16) & 0x7fff
+    }
+
+    /// A free pool sprite of `prop` (shown by the caller).
+    pub(crate) fn take_prop(&mut self, prop: Prop) -> Option<usize> {
+        let i = self
+            .actions
+            .items
+            .pool
+            .iter()
+            .find(|&&(p, i)| p == prop && self.sprites[i].hidden)
+            .map(|&(_, i)| i)?;
+        self.sprites[i].hidden = false;
+        self.sprites[i].sort_y = i32::MIN;
+        Some(i)
+    }
+
+    pub(crate) fn release_prop(&mut self, sprite: usize) {
+        if self.actions.items.pool.iter().any(|&(_, i)| i == sprite)
+            && let Some(s) = self.sprites.get_mut(sprite)
+        {
+            s.hidden = true;
+            s.sort_y = i32::MAX;
+        }
+    }
+
+    /// Show prop `sprite` playing `anim` (restarted when it changes, or when `restart`) at map
+    /// point `pos` lifted by `z`; returns the anim length (0 if missing).
+    pub(crate) fn show_prop(&mut self, sprite: usize, anim: u16, dir: u8, pos: (f32, f32), z: f32, restart: bool) -> u64 {
+        let now = self.actions.now;
+        let Some(s) = self.sprites.get_mut(sprite) else {
+            return 0;
+        };
+        let obj = &s.rhs.objects[s.object];
+        let t = AnimTable::new(obj);
+        let Some(g) = t
+            .group(obj, anim, dir)
+            .or_else(|| t.group(obj, PROP_STAND, dir))
+            .or_else(|| t.group(obj, PROP_STAND, 0))
+        else {
+            return 0;
+        };
+        let len = anim::group_ticks(&obj.groups[g]);
+        if restart || s.anim != anim || s.hidden {
+            s.anim_start = now;
+        }
+        s.anim = anim;
+        s.group = g;
+        s.anim_hold = false;
+        let a = obj.anchor;
+        let p = (pos.0.round() as i32, (pos.1 - z).round() as i32);
+        s.pos = p;
+        s.origin = (p.0 - a.0 as i32, p.1 - a.1 as i32);
+        s.sort_y = pos.1.round() as i32 + 1;
+        s.hidden = false;
+        len
+    }
+
+    /// Draw a missile in flight (arrows: their pitch frames; others: anim 196 toward the target).
+    pub(super) fn place_missile(&mut self, p: &Projectile, now: u64) {
+        if p.kind == Missile::Arrow {
+            self.place_arrow(p, now);
+            return;
+        }
+        if p.sprite == usize::MAX {
+            return;
+        }
+        let (x, y, z) = Self::arrow_at(p, now);
+        let dir = dir_from_vector(p.to.0 - p.from.0, p.to.1 - p.from.1);
+        self.show_prop(p.sprite, PROP_FLY, dir, (x, y), z, false);
+    }
+
+    /// Purse landing `FUN_004b9220`: 5 coins thrown with the solver (3.0, 0.1), each toward a random
+    /// 16th direction, `rand() & 0x1f + 10` px away; the purse value drops by 5 per coin (the bag is
+    /// then empty and removed **[inf]**) [bin].
+    pub(super) fn purse_landed(&mut self, p: &Projectile) {
+        let aim = (p.to.0, p.to.1);
+        for _ in 0..COINS_PER_PURSE {
+            let dir = (self.item_rand() % 16) as u8;
+            let r = (self.item_rand() & 0x1f) as f32 + 10.0;
+            let o = dir_offset(dir, r);
+            self.launch_from(p.shooter, Missile::Coin, usize::MAX, (aim.0, aim.1, 0.0), (aim.0 + o.0, aim.1 + o.1));
+        }
+        self.release_prop(p.sprite);
+    }
+
+    /// A coin comes to rest (anim 197); soldiers notice it as object type 8.
+    pub(super) fn coin_landed(&mut self, p: &Projectile) {
+        let pos = (p.to.0, p.to.1);
+        if p.sprite != usize::MAX {
+            self.show_prop(p.sprite, PROP_LYING, 0, pos, 0.0, true);
+        }
+        self.actions.items.coins.push(Placed { sprite: p.sprite, pos });
+    }
+
+    /// Net landing (update 0x4b0a90, capture `FUN_004b0e50`, landing 0x4b09f0 posts noise type 1
+    /// [bin]): every active character within [`NET_RADIUS`] gets element 0x2c: posture 0x11, order 324
+    /// (anim 133 looped), and a soldier `EVENT-NET` (0x1d) → `WONDERING-UNDER-NET` [bin]. Armoured
+    /// soldiers (vfunc 0xf8 / 0xf4) tear it (anim 224) [bin; not modelled **[inf]**]. Heroes are
+    /// not caught by the engine **[inf]**.
+    pub(super) fn net_landed(&mut self, p: &Projectile) {
+        let now = self.actions.now;
+        let pos = (p.to.0, p.to.1);
+        self.actions.noise(pos, NoiseKind::BodyDrop, p.shooter);
+        let mut victims: Vec<usize> = self
+            .actions
+            .npcs
+            .iter()
+            .filter(|(i, n)| {
+                !n.down() && n.netted.is_none() && n.carried_by.is_none() && !self.sprites[**i].hidden
+            })
+            .map(|(&i, _)| i)
+            .filter(|&i| ground_dist(self.feet_of(i), pos) < NET_RADIUS)
+            .collect();
+        victims.sort_unstable();
+        let sprite = p.sprite;
+        for &v in &victims {
+            self.catch_in_net(v, sprite);
+        }
+        let gone_at = if victims.is_empty() {
+            if sprite != usize::MAX {
+                self.show_prop(sprite, PROP_STAND, 0, pos, 0.0, true);
+            }
+            Some(now + NET_EMPTY_TICKS)
+        } else {
+            if sprite != usize::MAX {
+                self.show_prop(sprite, NET_FALL, 0, pos, 0.0, true);
+            }
+            None
+        };
+        self.actions.push(ActionEvent::MissileLanded {
+            tick: now,
+            kind: Missile::Net,
+            pos,
+            hit: victims.first().copied(),
+        });
+        self.actions.items.nets.push(NetItem {
+            sprite,
+            pos,
+            victims,
+            since: now,
+            gone_at,
+        });
+    }
+
+    fn catch_in_net(&mut self, v: usize, net: usize) {
+        self.freeze(v);
+        let dir = self.actions.npcs[&v].dir;
+        let n = self.actions.npcs.get_mut(&v).unwrap();
+        n.netted = Some(net);
+        n.acts.clear();
+        n.running = None;
+        n.recover_at = None;
+        self.play(v, ids::NETTED, dir, false);
+        self.ai.set_item_state(v, crate::ai::main_state::WONDERING, crate::ai::sub::UNDER_NET, u64::MAX);
+    }
+
+    /// A comrade takes the net off (`SEEKING-TAKING-NET`, then `EVENT-NET-AWAY` 0x1e to the victims)
+    /// [bin]: every victim stands, looks around (`WONDERING-WATCHING`) and resumes **[inf]**. The net
+    /// lies torn (anim 224) and is then cleared.
+    pub(crate) fn free_net(&mut self, net: usize) {
+        let now = self.actions.now;
+        let Some(k) = self.actions.items.nets.iter().position(|x| x.sprite == net && x.gone_at.is_none())
+        else {
+            return;
+        };
+        let victims = std::mem::take(&mut self.actions.items.nets[k].victims);
+        for v in victims {
+            self.release_from_net(v, now);
+        }
+        let pos = self.actions.items.nets[k].pos;
+        let len = if net != usize::MAX {
+            self.show_prop(net, NET_TORN, 0, pos, 0.0, true)
+        } else {
+            0
+        };
+        self.actions.items.nets[k].gone_at = Some(now + len.max(1));
+    }
+
+    fn release_from_net(&mut self, v: usize, now: u64) {
+        let Some(n) = self.actions.npcs.get_mut(&v) else {
+            return;
+        };
+        if n.netted.take().is_none() {
+            return;
+        }
+        if n.down() {
+            return;
+        }
+        let dir = n.dir;
+        n.recover_at = None;
+        self.play(v, anim::ids::STAND, dir, false);
+        self.ai.set_lock(v, crate::ai::LockOwner::Combat, false);
+        self.ai.set_item_state(v, crate::ai::main_state::WONDERING, crate::ai::sub::WONDERING_WATCHING, now + 50);
+    }
+
+    /// Sprite of the net holding NPC `i`, if any.
+    pub fn net_of(&self, i: usize) -> Option<usize> {
+        self.actions.npcs.get(&i).and_then(|n| n.netted)
+    }
+
+    /// Nest landing `FUN_004be0e0`: the nest lies (anim 197) and 20 wasps (`FUN_004bc540`, vtable
+    /// 0x678a0c) take off from it [bin].
+    pub(super) fn nest_landed(&mut self, p: &Projectile) {
+        let now = self.actions.now;
+        let pos = (p.to.0, p.to.1);
+        if p.sprite != usize::MAX {
+            self.show_prop(p.sprite, PROP_LYING, 0, pos, 0.0, true);
+        }
+        self.actions.items.nests.push(Nest { sprite: p.sprite, pos });
+        for _ in 0..WASP_COUNT {
+            let sprite = self.take_prop(Prop::Wasp).unwrap_or(usize::MAX);
+            let delay = (self.item_rand() % 3 + 7) as u64;
+            self.actions.items.wasps.push(Wasp {
+                sprite,
+                pos: (pos.0, pos.1, 5.0),
+                nest: pos,
+                target: None,
+                retarget_at: now + delay,
+                landed: None,
+                born: now,
+                shooter: p.shooter,
+            });
+        }
+    }
+
+    /// Wasp target choice (`FUN_004bcad0` / `FUN_004bcba0`) [bin]: the nearest conscious enemy soldier
+    /// not already targeted by another wasp, within 50 px (150 if apple-marked; marked ones first).
+    fn wasp_target(&self, k: usize) -> Option<usize> {
+        let now = self.actions.now;
+        let w = &self.actions.items.wasps[k];
+        let at = (w.pos.0, w.pos.1);
+        let taken: Vec<usize> = self
+            .actions
+            .items
+            .wasps
+            .iter()
+            .enumerate()
+            .filter(|&(j, _)| j != k)
+            .filter_map(|(_, o)| o.target)
+            .collect();
+        let mut best: Option<(bool, f32, usize)> = None;
+        for (&i, n) in &self.actions.npcs {
+            if n.is_civilian || n.down() || self.sprites[i].hidden || taken.contains(&i) {
+                continue;
+            }
+            let marked = n.apple_until > now;
+            let reach = if marked { WASP_REACH_MARKED } else { WASP_REACH };
+            let d = ground_dist(self.feet_of(i), at);
+            if d > reach {
+                continue;
+            }
+            let better = match best {
+                None => true,
+                Some((bm, bd, bi)) => (marked && !bm) || (marked == bm && (d < bd || (d == bd && i < bi))),
+            };
+            if better {
+                best = Some((marked, d, i));
+            }
+        }
+        best.map(|b| b.2)
+    }
+
+    /// A sting (element 0x89, soldier accept 0x4a2590): `EVENT-WASP` (0x1a) and N flailing orders
+    /// 0xa6 (166), N = profile `+0x42`, doubled if apple-marked; no damage [bin].
+    fn sting(&mut self, t: usize) {
+        let now = self.actions.now;
+        let Some(n) = self.actions.npcs.get(&t) else {
+            return;
+        };
+        if n.down() || n.netted.is_some() {
+            return;
+        }
+        let times = if n.apple_until > now { STING_FLAILS * 2 } else { STING_FLAILS };
+        self.freeze(t);
+        let dir = self.actions.npcs[&t].dir;
+        let n = self.actions.npcs.get_mut(&t).unwrap();
+        n.acts.clear();
+        n.running = None;
+        let len = self.play(t, ids::STUNG, dir, false).max(1);
+        let n = self.actions.npcs.get_mut(&t).unwrap();
+        n.recover_at = Some(now + len * times);
+        self.actions.push(ActionEvent::MissileLanded {
+            tick: now,
+            kind: Missile::Nest,
+            pos: self.feet_of(t),
+            hit: Some(t),
+        });
+    }
+
+    /// Per-tick item updates: wasps, netted victims, nets and props.
+    pub(crate) fn step_items(&mut self, tick: u64) {
+        self.step_wasps(tick);
+        // Nets: victims knocked out or killed drop out; netted victims wriggle.
+        for k in 0..self.actions.items.nets.len() {
+            let net = self.actions.items.nets[k].clone();
+            if let Some(at) = net.gone_at {
+                if tick >= at {
+                    self.release_prop(net.sprite);
+                }
+                continue;
+            }
+            let mut victims = net.victims.clone();
+            victims.retain(|v| {
+                let n = &self.actions.npcs[v];
+                if n.down() || n.netted != Some(net.sprite) {
+                    false
+                } else {
+                    true
+                }
+            });
+            for v in net.victims.iter().filter(|v| !victims.contains(v)) {
+                if let Some(n) = self.actions.npcs.get_mut(v)
+                    && n.netted == Some(net.sprite)
+                {
+                    n.netted = None;
+                }
+            }
+            if victims.is_empty() {
+                let len = if net.sprite != usize::MAX {
+                    self.show_prop(net.sprite, PROP_STAND, 0, net.pos, 0.0, true)
+                } else {
+                    0
+                };
+                let x = &mut self.actions.items.nets[k];
+                x.victims.clear();
+                x.gone_at = Some(tick + NET_EMPTY_TICKS.max(len));
+                continue;
+            }
+            self.actions.items.nets[k].victims = victims.clone();
+            if net.sprite != usize::MAX {
+                let s = &self.sprites[net.sprite];
+                if s.anim == NET_FALL && tick.saturating_sub(s.anim_start) >= anim::group_ticks(s.group()) {
+                    self.show_prop(net.sprite, NET_HOLD, 0, net.pos, 0.0, true);
+                }
+            }
+            for v in victims {
+                if self.actions.npcs[&v].recover_at.is_some() {
+                    continue; // a hit reaction plays; the netted loop resumes after it
+                }
+                let s = &self.sprites[v];
+                let len = anim::group_ticks(s.group()).max(1);
+                let t = tick.saturating_sub(s.anim_start);
+                if s.anim != ids::NETTED || t == 0 || !t.is_multiple_of(len) {
+                    continue;
+                }
+                // Order 0x85 wriggle: a random turn, a speech line and noise type 8 [bin].
+                if self.item_rand() % WRIGGLE_ODDS == 0 {
+                    let dir = (self.item_rand() % 16) as u8;
+                    self.play(v, ids::NETTED, dir, false);
+                    let p = self.feet_of(v);
+                    self.actions.noise(p, NoiseKind::Bowstring, v);
+                }
+            }
+        }
+        self.actions
+            .items
+            .nets
+            .retain(|n| n.gone_at.is_none_or(|at| tick < at));
+        // A nest with no wasps left is cleared **[inf]**.
+        let wasps: Vec<(f32, f32)> = self.actions.items.wasps.iter().map(|w| w.nest).collect();
+        let gone: Vec<usize> = self
+            .actions
+            .items
+            .nests
+            .iter()
+            .filter(|n| !wasps.contains(&n.pos))
+            .map(|n| n.sprite)
+            .collect();
+        for s in gone {
+            self.release_prop(s);
+        }
+        self.actions.items.nests.retain(|n| wasps.contains(&n.pos));
+    }
+
+    fn step_wasps(&mut self, tick: u64) {
+        let mut k = 0;
+        while k < self.actions.items.wasps.len() {
+            let w = self.actions.items.wasps[k].clone();
+            // Landed: wait, then sting if the target is still conscious [bin].
+            if let Some(until) = w.landed {
+                let alive = w.target.is_some_and(|t| self.npc_state(t) == Some(NpcState::Active));
+                if tick >= until || !alive {
+                    if alive && let Some(t) = w.target {
+                        self.sting(t);
+                    }
+                    self.release_prop(w.sprite);
+                    self.actions.items.wasps.remove(k);
+                    continue;
+                }
+                if let Some(t) = w.target {
+                    let p = self.feet_of(t);
+                    let wp = (p.0, p.1, 40.0);
+                    self.actions.items.wasps[k].pos = wp;
+                    self.draw_wasp(k, 0);
+                }
+                k += 1;
+                continue;
+            }
+            if tick >= w.born + WASP_LIFE && w.target.is_none() {
+                self.release_prop(w.sprite);
+                self.actions.items.wasps.remove(k);
+                continue;
+            }
+            let mut target = w.target;
+            // Drop a target out of reach or no longer conscious [bin].
+            if let Some(t) = target {
+                let marked = self.actions.npcs.get(&t).is_some_and(|n| n.apple_until > tick);
+                let keep = if marked { WASP_KEEP_MARKED } else { WASP_KEEP };
+                if self.npc_state(t) != Some(NpcState::Active)
+                    || self.sprites[t].hidden
+                    || ground_dist(self.feet_of(t), (w.pos.0, w.pos.1)) > keep
+                {
+                    target = None;
+                }
+            }
+            if tick >= w.retarget_at {
+                self.actions.items.wasps[k].target = None;
+                target = self.wasp_target(k).or(target);
+                let d = (self.item_rand() % 3 + 7) as u64;
+                self.actions.items.wasps[k].retarget_at = tick + d;
+            }
+            self.actions.items.wasps[k].target = target;
+            let goal = match target {
+                Some(t) => {
+                    let p = self.feet_of(t);
+                    (p.0, p.1, 40.0)
+                }
+                None => {
+                    // Hover around the nest **[inf]**.
+                    let a = (self.item_rand() % 16) as u8;
+                    let o = dir_offset(a, (self.item_rand() % WASP_HOVER as u32) as f32);
+                    (w.nest.0 + o.0, w.nest.1 + o.1, 15.0 + (self.item_rand() % 20) as f32)
+                }
+            };
+            let (dx, dy, dz) = (goal.0 - w.pos.0, goal.1 - w.pos.1, goal.2 - w.pos.2);
+            let dg = ground_dist((w.pos.0, w.pos.1), (goal.0, goal.1));
+            if target.is_some() && dg <= WASP_LAND {
+                let wait = (self.item_rand() % 60 + 1) as u64;
+                let x = &mut self.actions.items.wasps[k];
+                x.landed = Some(tick + wait);
+                x.pos = goal;
+            } else {
+                let f = (WASP_SPEED / dg.max(0.001)).min(1.0);
+                let x = &mut self.actions.items.wasps[k];
+                x.pos = (w.pos.0 + dx * f, w.pos.1 + dy * f, w.pos.2 + dz * f.max(0.2));
+            }
+            let dir = dir_from_vector(dx, dy);
+            self.draw_wasp(k, dir);
+            k += 1;
+        }
+    }
+
+    fn draw_wasp(&mut self, k: usize, dir: u8) {
+        let w = &self.actions.items.wasps[k];
+        let (sprite, pos) = (w.sprite, w.pos);
+        if sprite != usize::MAX {
+            self.show_prop(sprite, WASP_ANIM, dir, (pos.0, pos.1), pos.2, false);
+        }
+    }
+
+    /// Key frame of order 241 / 248 (PC dispatcher 0x496510 case 0x31) [bin]: one ale (item 12) used,
+    /// object `FUN_004a5fe0` (type 3, anim 195) set down and registered as a seen object (kind 2 →
+    /// `EVENT-SEESOBJECT`). Placed [`ALE_OFFSET`] in front of the hero **[inf]**.
+    pub(crate) fn set_ale(&mut self, h: usize) {
+        let Some(x) = self.actions.heroes.get_mut(&h) else {
+            return;
+        };
+        if !x.use_item(ITEM_ALE) {
+            return;
+        }
+        let at = self.feet_of(h);
+        let dir = sprite_dir(&self.sprites[h]);
+        let o = dir_offset(dir, ALE_OFFSET);
+        let pos = (at.0 + o.0, at.1 + o.1);
+        let sprite = self.take_prop(Prop::Ale).unwrap_or(usize::MAX);
+        if sprite != usize::MAX {
+            self.show_prop(sprite, PROP_STAND, 0, pos, 0.0, true);
+        }
+        self.actions.items.ales.push(Placed { sprite, pos });
+    }
+
+    /// Placed ales and coins (with their sprite and spot) that soldiers can notice.
+    pub fn seen_items(&self) -> Vec<(SeenItem, usize, (f32, f32))> {
+        let it = &self.actions.items;
+        it.ales
+            .iter()
+            .map(|a| (SeenItem::Ale, a.sprite, a.pos))
+            .chain(it.coins.iter().map(|c| (SeenItem::Coin, c.sprite, c.pos)))
+            .filter(|x| x.1 != usize::MAX)
+            .collect()
+    }
+
+    /// The ale or coin `sprite` is still there.
+    pub fn item_present(&self, sprite: usize) -> bool {
+        let it = &self.actions.items;
+        it.ales.iter().any(|a| a.sprite == sprite) || it.coins.iter().any(|c| c.sprite == sprite)
+    }
+
+    /// Soldier `i` drinks the ale `ale`: element 0x8d → order 0xa5 (anim 165) [bin].
+    pub fn npc_drink(&mut self, i: usize, ale: usize) -> bool {
+        if !self.item_present(ale) {
+            return false;
+        }
+        self.npc_queue(
+            i,
+            &[NpcAct {
+                anim: ids::DRINK_ALE,
+                face: Some(ale),
+                effect: NpcEffect::Drink { ale },
+            }],
+        )
+    }
+
+    /// Soldier dispatcher 0x4a3040 case 0xa5: the ale is consumed (active flag cleared) and the
+    /// drunk byte `+0x4c0` rises by the profile value, capped at 100 [bin].
+    pub(crate) fn drink_ale(&mut self, i: usize, ale: usize) {
+        let Some(k) = self.actions.items.ales.iter().position(|a| a.sprite == ale) else {
+            return;
+        };
+        self.actions.items.ales.remove(k);
+        self.release_prop(ale);
+        if let Some(n) = self.actions.npcs.get_mut(&i) {
+            n.drunk = n.drunk.saturating_add(ALE_DRUNK).min(100);
+        }
+    }
+
+    /// Soldier `i` picks up the coin `coin` (case 0x7e: a coin gives 10) [bin].
+    pub fn npc_take_coin(&mut self, i: usize, coin: usize) -> bool {
+        let Some(k) = self.actions.items.coins.iter().position(|c| c.sprite == coin) else {
+            return false;
+        };
+        self.actions.items.coins.remove(k);
+        self.release_prop(coin);
+        if let Some(n) = self.actions.npcs.get_mut(&i) {
+            n.money += COIN_VALUE;
+        }
+        true
+    }
+
+    /// Soldier `i` kneels by the netted `victim` and takes the net off at the key frame.
+    pub fn npc_free_net(&mut self, i: usize, victim: usize) -> bool {
+        let Some(net) = self.net_of(victim) else {
+            return false;
+        };
+        let face = Some(victim);
+        let effect = NpcEffect::FreeNet { net };
+        let t = AnimTable::new(self.sprites[i].object());
+        if !t.has(ids::KNEEL_DOWN) {
+            self.free_net(net);
+            return true;
+        }
+        self.npc_queue(
+            i,
+            &[
+                NpcAct {
+                    anim: ids::KNEEL_DOWN,
+                    face,
+                    effect: NpcEffect::None,
+                },
+                NpcAct {
+                    anim: ids::KNEELING,
+                    face,
+                    effect,
+                },
+                NpcAct {
+                    anim: ids::KNEEL_UP,
+                    face,
+                    effect: NpcEffect::None,
+                },
+            ],
+        )
+    }
+
+    /// Start of the strangle (order 244): the victim gets element 0x46 `EVENT-STOP`, soldier accept
+    /// → speech 6, order 0x60 (anim 96) [bin]: it stands held until the strangle ends.
+    pub(crate) fn stop_victim(&mut self, t: usize, h: usize) {
+        let now = self.actions.now;
+        if self.npc_state(t) != Some(NpcState::Active) {
+            return;
+        }
+        let hs = &self.sprites[h];
+        let obj = hs.object();
+        let len = AnimTable::new(obj)
+            .group(obj, ids::STRANGLE, sprite_dir(hs))
+            .map_or(1, |g| anim::group_ticks(&obj.groups[g]));
+        self.freeze(t);
+        let dir = self.actions.npcs[&t].dir;
+        let n = self.actions.npcs.get_mut(&t).unwrap();
+        n.acts.clear();
+        n.running = None;
+        self.play(t, ids::STOPPED, dir, true);
+        self.actions.npcs.get_mut(&t).unwrap().recover_at = Some(now + len + 2);
+    }
+
+    /// End of order 244 (PC dispatcher case 0x34): `FUN_005861c0(1, 0x26, victim, victim+0xcc(), 0)`,
+    /// health damage equal to the victim's whole health: lethal [bin].
+    pub(crate) fn strangle(&mut self, h: usize, t: usize) {
+        let Some(n) = self.actions.npcs.get(&t) else {
+            return;
+        };
+        if n.down() || ground_dist(self.feet_of(h), self.feet_of(t)) > STRANGLE_REACH * 1.5 {
+            return;
+        }
+        let health = n.health.clamp(1, u16::MAX as i32) as u16;
+        self.on_hit(t, Some(h), Hit { health, ko: 0 });
+    }
+}
+
+impl Items {
+    pub fn serialize(&self, w: &mut BinWriter) {
+        w.vec(&self.pool, |w, &(p, s)| {
+            w.u8(p.tag());
+            w.usize(s);
+        });
+        w.vec(&self.nets, |w, n| {
+            w.usize(n.sprite);
+            w.f32_pair(n.pos);
+            w.vec(&n.victims, |w, &v| w.usize(v));
+            w.u64(n.since);
+            w.opt(n.gone_at.as_ref(), |w, &t| w.u64(t));
+        });
+        w.vec(&self.wasps, |w, x| {
+            w.usize(x.sprite);
+            w.f32(x.pos.0);
+            w.f32(x.pos.1);
+            w.f32(x.pos.2);
+            w.f32_pair(x.nest);
+            w.opt(x.target.as_ref(), |w, &t| w.usize(t));
+            w.u64(x.retarget_at);
+            w.opt(x.landed.as_ref(), |w, &t| w.u64(t));
+            w.u64(x.born);
+            w.usize(x.shooter);
+        });
+        w.vec(&self.nests, |w, n| {
+            w.usize(n.sprite);
+            w.f32_pair(n.pos);
+        });
+        let placed = |w: &mut BinWriter, p: &Placed| {
+            w.usize(p.sprite);
+            w.f32_pair(p.pos);
+        };
+        w.vec(&self.ales, placed);
+        w.vec(&self.coins, placed);
+    }
+
+    pub fn restore(&mut self, r: &mut BinReader<'_>) -> anyhow::Result<()> {
+        self.pool = r.vec(|r| Ok((Prop::from_tag(r.u8()?)?, r.usize()?)))?;
+        self.nets = r.vec(|r| {
+            Ok(NetItem {
+                sprite: r.usize()?,
+                pos: r.f32_pair()?,
+                victims: r.vec(|r| r.usize())?,
+                since: r.u64()?,
+                gone_at: r.opt(|r| r.u64())?,
+            })
+        })?;
+        self.wasps = r.vec(|r| {
+            Ok(Wasp {
+                sprite: r.usize()?,
+                pos: (r.f32()?, r.f32()?, r.f32()?),
+                nest: r.f32_pair()?,
+                target: r.opt(|r| r.usize())?,
+                retarget_at: r.u64()?,
+                landed: r.opt(|r| r.u64())?,
+                born: r.u64()?,
+                shooter: r.usize()?,
+            })
+        })?;
+        self.nests = r.vec(|r| {
+            Ok(Nest {
+                sprite: r.usize()?,
+                pos: r.f32_pair()?,
+            })
+        })?;
+        let placed = |r: &mut BinReader<'_>| {
+            Ok(Placed {
+                sprite: r.usize()?,
+                pos: r.f32_pair()?,
+            })
+        };
+        self.ales = r.vec(placed)?;
+        self.coins = r.vec(placed)?;
+        Ok(())
+    }
+}

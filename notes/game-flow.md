@@ -57,36 +57,42 @@ outcome screen.
 The mission table (63 records, compiled from `Missions.csv`; serializer `FUN_00566570`, layout in
 the `campaign.rs` module doc) holds per mission: two-letter id (= `.red` code `RHLevelXX`), location,
 `.rhm` file (or `Impossible_mission`), type (0 story, 1 attack, 3 ambush, 4 HQ, 5 defence,
-6 tactical), location id, lifetime, obligatory flag, a (min, max) window (renown? **[inf]**),
-required / excluded mission ids, appearance chance %, priority, required PCs, three music names.
+6 tactical), location id, lifetime, obligatory flag, money window (`+0x40/+0x44`, campaign value 1),
+required / excluded mission ids, band size window (`+0x48/+0x4a`), appearance chance %, priority,
+required PCs, strategic level gate (`+0x54/+0x55..+0x5d`), level changes (`+0x60..+0x62`), victory
+recruit range (`+0x64/+0x66`), coat-of-arms strategy (`+0x68..+0x70`), and three music names.
 
-Offer for one campaign turn (`FUN_00451b70` and filters), confirmed in Game.exe:
-1. Candidates: all required ids done, no excluded id done. Story missions exclude themselves (played
-   once); ambush/tactical missions mostly do not (replayable side missions).
+Offer for one campaign turn (`FUN_00451a90` + `FUN_00451b70`), confirmed in Game.exe:
+1. Candidates (`FUN_0054c800` / `FUN_0054c6f0`): money window (`200000` = open), band size window,
+   strategic level gate, all required ids resolved (`1` won or `2` lost), no excluded id resolved.
+   Strategic missions newly entering the offer reset their resolved state (`0x451b26`) while keeping
+   coat price. Story missions exclude themselves; tactical/ambush missions do not.
 2. Lifetime (`FUN_004526f0`): each candidate has an age (turns on offer). A story mission whose age
    is `lifetime − 1` becomes the only candidate and every other age resets to 0. A candidate whose
    age reached its lifetime drops out *for this turn* with its age reset to 0 (it can come back); a
-   strategic one (attack 1 / defence 5) not played calls `FUN_00456540` (its consequence) — the
-   engine treats it as lost.
+   strategic one (attack 1 / defence 5) not played calls `FUN_00456540(0)` (defeated, level `+0x61`,
+   coats cleared).
 3. Obligatory (`FUN_00452e70`): an obligatory candidate is the only one.
-4. Appearance chance (`FUN_00452810`, `FUN_00452a50`): a fresh candidate (age 0) is dropped when
-   `rand() % 101 > chance`.
-5. One per location (`FUN_00452d20`): sorted by location name then priority (`FUN_0054c780`); per
+4. Strategic appearance (`FUN_00452810`) & strategic split (`FUN_00455f00`): the first strategic
+   candidate becomes the active one (`+0x180`); other strategic candidates drop, and tactical (type 6)
+   missions move to the ambush list (`+0x164`) while a strategic mission is active (or drop otherwise).
+5. Recently played (`FUN_00452c90`) & other appearance (`FUN_00452a50`): a fresh candidate (age 0) is
+   dropped when `rand() % 101 > chance`.
+6. One per location (`FUN_00452d20`): sorted by location name then priority (`FUN_0054c780`); per
    location id only the lowest priority number stays (equal priorities = assertion "two candidate
-   missions").
+   missions"). A second pass runs steps 2, 3, 5, 6 on the ambush list.
 
 Engine choices **[inf / stand-in]**:
 - Round 8: ages advance on the map pick (`FUN_004560d0`, see `notes/campaign.md`), not on victory.
-- The player picks the next mission on the campaign map in Sherwood (round 8). Auto-play
-  (`Campaign::autoplay_turn`, tests) takes the first of the offer sorted story first, then missions
-  a pending story mission needs (transitively: H12 ← DD ← AC), then priority. The four non-playable
-  defence records (DA, DB, DC, DD) are resolved when their requirements are done: `FUN_00456190`
-  checks campaign value #3 against `+0x68 - +0x6a` and non-hero band size against `+0x70`
-  (`FUN_00456270`). Treating this predicate as the battle outcome is **[inf]**; no tactical battle
-  is simulated. Still not reproduced: the renown window. `FUN_00452c90` (round 14, confirmed) is the
-  "recently played" filter (history `+0x188`, below), not a location rule.
+- Round 15: the strategic/defence coat-of-arms rules (`FUN_00514730`, `FUN_00525040`, `FUN_005145b0`,
+  `FUN_00456190`, `FUN_004561d0`, `FUN_00456230`) and victory recruits (`FUN_004e3260`) are wired
+  into the campaign map (`ui/campaign_map.rs`) and `GameFlow`. Defences (`DA`..`DD`) are settled on
+  the map (buying coats, converting merry men, or playing ambushes from `+0x164`). Tactical missions
+  no longer sit in main map slots (`FUN_00455f00`), so `Emb09` (`EI`) is no longer delayed by 10–30
+  side missions.
 - A won attack mission is not offered again **[inf]** (otherwise Str02 crowds out Str03 for ever).
-- Campaign progress is saved in `campaign.toml` (version 2, `notes/campaign.md`).
+- Campaign progress is saved in `campaign.toml` (version 3, `notes/campaign.md`), and mission saves
+  (`.rhsav`) carry `<slot>.campaign.toml` sidecars (`FUN_00511340`).
 - The story order with random appearance: H01 → S01 → ambush tutorial → H02 / S02 → H03 → S03 → H04
   → H05 → S04 → H07 → S05 → (attack Str01 and tactical side missions until Emb09 shows) → H09 → H10
   → Str03 → H12
@@ -116,21 +122,20 @@ reloads `campaign.toml` (the progress must round-trip exactly), `settings.toml` 
 map close / reopen and "Select another mission" are tried once. Rescues the scripts would make
 (#232) are applied with `band_from_history`.
 
-Result (`rhsmoke --campaign --seeds 1,7,42`, all OK, ~25 s per run with levels):
+Result (`rhsmoke --campaign --seeds 1,7,42`, round 15, all OK):
 
 | seed | won | HQ visits | levels loaded | retries | quit/continue | save round trips |
 |---|---|---|---|---|---|---|
-| 1 | 48 | 46 | 124 | 16 | 24 | 41 |
-| 7 | 40 | 38 | 101 | 12 | 19 | 33 |
-| 42 | 40 | 38 | 101 | 12 | 19 | 33 |
+| 1 | 23 | 30 | 55 | 6 | 12 | 27 |
+| 7 | 20 | 30 | 49 | 6 | 12 | 25 |
+| 42 | 20 | 30 | 49 | 6 | 12 | 25 |
 
 Story path (side missions omitted; seed 7):
 HA H01 → SA S01 → EZ EmbTut → HB H02 → SB S02 → HC H03 → SC S03 → HD H04 → HE H05 → SD S04 → HF H07 →
-SE S05 → AB Str02 (seed 42: AA Str01) → EI Emb09 → HG H09 → HH H10 → AC Str03 → HI H12 →
-`Outro.vid` → EY SherwoodOutro (epilogue, 91.8 s) → main menu. Between S05 and Emb09 the forest
-slots are held by tactical missions (priority 2–4 beat Emb09's 51 per location, as in Game.exe), so
-10–30 side missions are played there. Without scripts no merry man is recruited, so the defences
-(DA..DD) resolve as lost (`FUN_00456190` gate) and the level ends at 5 before H12 sets 9.
+SE S05 → EI Emb09 → HG H09 → HH H10 → AB Str02 (with DB/DC/DD defences settled via coats of arms on
+the campaign map) → AC Str03 → HI H12 → `Outro.vid` → EY SherwoodOutro (epilogue, 91.8 s) → main menu.
+Moving tactical missions into the ambush list per `FUN_00455f00` lets `EI` (Emb09) appear right after
+`SE` instead of waiting 10–30 side missions.
 
 Issues found and fixed:
 - **Outro never reached** — after H12 the outcome screen had no "Next" and the epilogue level was
@@ -176,15 +181,12 @@ Issues found and fixed:
 - **Campaign saved too rarely** — only at New game and at a mission's end; a pick on the map or a sent
   team was lost when the game was closed. `GameFlow::campaign_dirty` makes the window loop save
   `campaign.toml` after every campaign step.
-- **Mid-mission save of another mission** — loading a `.rhsav` marked "in campaign" for a mission
-  that is not the campaign's current one would have recorded its victory into the campaign; it now
-  plays as a free mission (the `.rhsav` holds no campaign progress).
+- **Mid-mission save of another mission** — loading a `.rhsav` now restores its `<slot>.campaign.toml`
+  sidecar (`MissionCampaign` start + live state, matching `FUN_00511340`), rewinding the campaign when
+  an older save is loaded; a save without a sidecar still plays as a free mission if it does not match
+  the current campaign mission.
 
 Left open:
-- Mission saves (`.rhsav`) do not carry the campaign, so loading an older campaign save cannot
-  rewind the campaign; such a save plays outside the campaign.
-- Defences are resolved by the `FUN_00456190` predicate only (no battle); with few merry men they
-  are lost and Richard's level drops — the story still goes on, as in the table.
-- The renown window (+0x40/+0x44) is not applied; whether the epilogue really waits for the unlock
-  in Game.exe (rather than for some other end) is not confirmed.
+- Whether the epilogue really waits for `RecordUnLockUser` in Game.exe (rather than for some other end)
+  is not confirmed.
 

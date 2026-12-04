@@ -29,6 +29,7 @@ use crate::scene::{Scene, SpriteKind};
 use crate::script::ScriptRuntime;
 use crate::script::host::Outcome;
 use crate::text::{TextRenderer, TextSystem, mission_to_red_code};
+use crate::ui::campaign_map::MapHit;
 use crate::ui::{CursorKind, Hud, MenuScreen, MenuSettings, UiAction, UiTextures};
 use anyhow::Result;
 use sdl3::pixels::Color;
@@ -114,6 +115,12 @@ pub struct GameFlow {
     pub campaign_dirty: bool,
     /// The epilogue's show locked the user (see [`Self::outcome_ready`]).
     epilogue_locked: bool,
+    /// Coats of arms (`WinBlazon`, #178) of the running mission already added to the campaign.
+    blazons_taken: usize,
+    /// Mission save slot being loaded: its campaign sidecar is applied by [`Self::save_loaded`].
+    loading_slot: Option<crate::save::SaveSlot>,
+    /// Write / read the campaign sidecar of mission saves (off in unit tests).
+    pub save_sidecars: bool,
 }
 
 /// Longest the epilogue runs when its script never locks the user (5 minutes of game time).
@@ -135,6 +142,9 @@ impl GameFlow {
             mission_start: None,
             campaign_dirty: false,
             epilogue_locked: false,
+            blazons_taken: 0,
+            loading_slot: None,
+            save_sidecars: true,
         }
     }
 
@@ -241,6 +251,10 @@ impl GameFlow {
                 self.in_campaign = true;
                 self.mission_start = None;
                 self.state = State::CampaignMap;
+                if let Some(c) = self.campaign.as_mut() {
+                    c.ambush_view = false;
+                    c.map_message = None;
+                }
                 self.map_pick = self
                     .campaign
                     .as_ref()
@@ -258,9 +272,67 @@ impl GameFlow {
             && self
                 .campaign
                 .as_ref()
-                .is_some_and(|c| c.offer.contains(&idx))
+                .is_some_and(|c| if c.ambush_view { c.tactical.contains(&idx) } else { c.offer.contains(&idx) })
         {
             self.map_pick = Some(idx);
+        }
+    }
+
+    /// Campaign map: a click on the info panel (see [`MapHit`]). Mission markers select
+    /// ([`Self::map_select`]); "Select team" / "Return to Sherwood" confirm ([`Self::map_confirm`]);
+    /// the coat-of-arms buttons of a strategic mission act on the campaign (`FUN_00534770`).
+    pub fn map_click(&mut self, hit: MapHit) -> Command {
+        if self.state != State::CampaignMap {
+            return Command::None;
+        }
+        match hit {
+            MapHit::Mission(i) => {
+                self.map_select(i);
+                Command::None
+            }
+            MapHit::SelectTeam => self.map_confirm(true),
+            MapHit::Camp => self.map_confirm(false),
+            MapHit::Buy => {
+                let (Some(c), Some(i)) = (self.campaign.as_mut(), self.map_pick) else { return Command::None };
+                let price = c.coat_price(i);
+                if c.buy_coat(i) {
+                    self.campaign_dirty = true;
+                    c.map_message = Some(format!("Coat of Arms bought for £{price}."));
+                    self.after_strategic_action();
+                }
+                Command::None
+            }
+            MapHit::SendMen => {
+                let (Some(c), Some(i)) = (self.campaign.as_mut(), self.map_pick) else { return Command::None };
+                if c.begin_send_men(i) {
+                    c.map_message = None;
+                    self.notice = None;
+                    self.state = State::TeamSelect;
+                }
+                Command::None
+            }
+            MapHit::Ambush => {
+                let Some(c) = self.campaign.as_mut() else { return Command::None };
+                if self.map_pick.is_some_and(|i| c.can_ambush(i)) {
+                    c.ambush_view = true;
+                    self.map_pick = c.tactical.first().copied();
+                }
+                Command::None
+            }
+            MapHit::BackToMap => {
+                let Some(c) = self.campaign.as_mut() else { return Command::None };
+                c.ambush_view = false;
+                self.map_pick = c.active_strategic().or_else(|| c.map_marks().first().map(|m| m.mission));
+                Command::None
+            }
+        }
+    }
+
+    /// After buying or converting: a defence that was won leaves the map (`FUN_00514730`).
+    fn after_strategic_action(&mut self) {
+        let Some(c) = self.campaign.as_ref() else { return };
+        if self.map_pick.is_none_or(|i| !c.offer.contains(&i)) {
+            self.map_pick = c.map_marks().first().map(|m| m.mission);
         }
     }
 
@@ -276,6 +348,8 @@ impl GameFlow {
         if !c.choose(i, prepare) {
             return Command::None;
         }
+        c.ambush_view = false;
+        c.map_message = None;
         self.campaign_dirty = true;
         self.notice = None;
         self.state = if prepare {
@@ -306,6 +380,7 @@ impl GameFlow {
             c.prepare = true;
             self.state = State::TeamSelect;
         } else {
+            c.ambush_view = false;
             self.map_pick = c.map_marks().first().map(|m| m.mission);
             self.state = State::CampaignMap;
         }
@@ -345,8 +420,15 @@ impl GameFlow {
             return;
         }
         if let Some(c) = self.campaign.as_mut() {
-            c.unchoose();
-            self.map_pick = c.map_marks().first().map(|m| m.mission);
+            if c.sending_men {
+                c.sending_men = false;
+                c.prepare = false;
+                c.team.clear();
+                self.map_pick = c.active_strategic().or_else(|| c.map_marks().first().map(|m| m.mission));
+            } else {
+                c.unchoose();
+                self.map_pick = c.map_marks().first().map(|m| m.mission);
+            }
         }
         self.notice = None;
         self.state = State::CampaignMap;
@@ -355,6 +437,21 @@ impl GameFlow {
     /// Team screen: "Send the selected characters on a mission".
     pub fn team_send(&mut self) -> Command {
         if self.state != State::TeamSelect {
+            return Command::None;
+        }
+        // Converting merry men into coats of arms (`FUN_005145b0`): back to the map.
+        if let Some(c) = self.campaign.as_mut().filter(|c| c.sending_men) {
+            let r = c.send_men();
+            c.map_message = Some(format!(
+                "{} Coat(s) of Arms won; {} Merry Men captured, {} killed.",
+                r.coats,
+                r.captured.len(),
+                r.killed.len()
+            ));
+            self.campaign_dirty = true;
+            self.notice = None;
+            self.state = State::CampaignMap;
+            self.map_pick = c.active_strategic().or_else(|| c.map_marks().first().map(|m| m.mission));
             return Command::None;
         }
         if !self.campaign.as_ref().is_some_and(|c| c.team_complete()) {
@@ -407,17 +504,26 @@ impl GameFlow {
         let Some(c) = self.campaign.as_mut().filter(|_| self.in_campaign) else {
             return;
         };
+        let mut survivors = (0, 0);
         let heroes: Vec<(String, bool, bool)> = scene
             .heroes()
             .into_iter()
             .filter_map(|h| {
                 let e = hero_entity(rt, h)?;
+                if e.dead { survivors.1 += 1 } else { survivors.0 += 1 }
                 Some((scene.sprites[h].label.clone(), e.dead || e.ko, e.tied))
             })
             .collect();
         let link = std::mem::take(&mut rt.host.hq);
         let money = std::mem::take(&mut rt.host.purse);
         c.absorb(&link, &rt.host.campaign, money, &heroes);
+        // Player characters alive / dead set the victory's recruits (`FUN_004e3260`) **[inf: the
+        // original counts its type-0x14 actors]**.
+        c.survivors = survivors;
+        // Coats of arms won in the level (`WinBlazon` #178 → campaign value 3; one each **[inf]**).
+        let won = rt.host.blazons.values().filter(|&&v| v).count();
+        c.blazons += i32::try_from(won.saturating_sub(self.blazons_taken)).unwrap_or(0);
+        self.blazons_taken = won;
         rt.host.hq = HqLink {
             in_hq: link.in_hq,
             chosen: link.chosen,
@@ -435,6 +541,7 @@ impl GameFlow {
         self.in_campaign = in_campaign;
         self.mission_start = self.campaign.clone().filter(|_| in_campaign);
         self.epilogue_locked = false;
+        self.blazons_taken = 0;
         // The epilogue is a cut-scene: no briefing **[eng]**.
         self.state = if self.in_epilogue() { State::Playing } else { State::Briefing };
         Command::Load(stem.to_string())
@@ -508,8 +615,40 @@ impl GameFlow {
 
     /// Update state after a mid-mission save was loaded successfully.
     pub fn save_loaded(&mut self, mission: String, in_campaign: bool) {
-        // A campaign save only counts for the campaign when it is the campaign's current mission
-        // (the `.rhsav` does not carry campaign progress): an older save plays as a free mission.
+        self.blazons_taken = 0;
+        // The save's own campaign (sidecar, as the original's mission save holds `Campaign.bck` and
+        // the live campaign, `FUN_00511340`) replaces the current one.
+        if let Some(slot) = self.loading_slot.take()
+            && in_campaign
+            && self.save_sidecars
+            && let Some(path) = crate::save::slot_path(slot)
+        {
+            match crate::save::campaign::load_mission_campaign(&path) {
+                Ok(Some(mc)) if mc.mission.eq_ignore_ascii_case(&mission) => {
+                    if let Some(c) = self.campaign.as_mut() {
+                        let mut live = c.clone();
+                        mc.live.apply_to(&mut live);
+                        let start = mc.start.map(|p| {
+                            let mut s = c.clone();
+                            p.apply_to(&mut s);
+                            s
+                        });
+                        *c = live;
+                        self.campaign_dirty = true;
+                        self.mission = Some(mission);
+                        self.in_campaign = true;
+                        self.mission_start = start.or_else(|| self.campaign.clone());
+                        self.epilogue_locked = false;
+                        self.state = State::Playing;
+                        return;
+                    }
+                }
+                Ok(_) => {}
+                Err(e) => eprintln!("warning: mission save campaign: {e:#}"),
+            }
+        }
+        // Without its campaign a save only counts for the campaign when it is the campaign's current
+        // mission: an older save plays as a free mission.
         let in_campaign = in_campaign
             && self.campaign.as_ref().is_some_and(|c| {
                 mission.eq_ignore_ascii_case(HQ_FILE) && c.current.as_deref() == Some("HQ")
@@ -610,6 +749,29 @@ impl GameFlow {
         Command::Unload
     }
 
+    /// Write the campaign sidecar of a mission save (start and live campaign), or remove a stale
+    /// one for a save outside the campaign.
+    fn save_campaign_sidecar(&self, slot: crate::save::SaveSlot) {
+        if !self.save_sidecars {
+            return;
+        }
+        let Some(path) = crate::save::slot_path(slot) else { return };
+        let res = match (self.campaign.as_ref().filter(|_| self.in_campaign), self.mission.as_ref()) {
+            (Some(c), Some(m)) => crate::save::campaign::save_mission_campaign(
+                &path,
+                &crate::save::campaign::MissionCampaign {
+                    mission: m.clone(),
+                    start: self.mission_start.as_ref().map(crate::save::CampaignProgress::from_campaign),
+                    live: crate::save::CampaignProgress::from_campaign(c),
+                },
+            ),
+            _ => crate::save::campaign::delete_mission_campaign(&path),
+        };
+        if let Err(e) = res {
+            eprintln!("warning: mission save campaign: {e:#}");
+        }
+    }
+
     /// Answer a HUD/menu action. Scene-level actions (camera, selection, crouch …) are the caller's
     /// and come back as [`Command::None`].
     pub fn on_ui(&mut self, action: &UiAction) -> Command {
@@ -624,9 +786,11 @@ impl GameFlow {
             (State::Menu, UiAction::PlayCampaign) => self.play_campaign(),
             (State::Menu, UiAction::NewCampaign) => self.new_campaign(),
             (State::Menu | State::Playing | State::Paused, UiAction::LoadSlot(slot)) => {
+                self.loading_slot = Some(*slot);
                 Command::LoadSave(*slot)
             }
             (State::Playing | State::Paused, UiAction::SaveSlot(slot)) => {
+                self.save_campaign_sidecar(*slot);
                 Command::SaveToSlot(*slot)
             }
             (State::Playing, UiAction::OpenPauseMenu) => {
@@ -1143,8 +1307,10 @@ mod tests {
             music: Default::default(),
             via_hq: false,
             level_change: [0xff; 3],
-            team_range: (0, 0),
-            defence_gate: (0, 0, 0),
+            recruits: (0, 0),
+            band_window: (0, 10000),
+            level_gate: None,
+            strategy: Default::default(),
         }
     }
 
@@ -1158,6 +1324,7 @@ mod tests {
         );
         let mut f = GameFlow::new(Some(c));
         f.cinematics = false;
+        f.save_sidecars = false;
         f
     }
 

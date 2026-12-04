@@ -12,8 +12,18 @@
 //! back to the camp (0x535910, flag 0). The team screen stands in for the HQ deployment zone: band
 //! members (portraits = HUD `BTTN`s) toggle in and out of the next mission team; strings are
 //! `Level.res TEXT 0xf443b` [298]–[303]. Panel layout and colours are the engine's **[inf]**.
+//!
+//! A strategic mission (attack / defence, `FUN_00534770`) shows its coats of arms — won [322], still
+//! to win on the map [320], only winnable in the mission itself (+0x6a) [321] — the price
+//! [240] and the men per coat [242], and the three buttons: [326] buy a blazon (0x146), [325] swap
+//! companions for blazons (0x145, the team screen picks the merry men) and [327] play a mission
+//! which earns blazons (0x147: the map then shows the ambush list, [324] returns). An attack can
+//! also be played ([299]). The purse ([244] `Money: £%i`) is the "renown" of the mission table's
+//! window (+0x40/+0x44): the panel names the money the next story mission waits for. The blazon
+//! bar is drawn by the engine (its `BlazonBar` resource was not found) **[eng]**.
 
 use crate::campaign::{Campaign, LOCATION_NAMES, MAX_TEAM, MapMark, MemberState, MissionType, pc_profile};
+use crate::formats::bfn::BitmapFont as Font;
 use crate::text::{TextRenderer, TextSystem};
 use crate::ui::assets::menu_text;
 use crate::ui::{UiTextures, WidgetState, hero_portrait_spec};
@@ -74,6 +84,14 @@ pub enum MapHit {
     SelectTeam,
     /// Back to the camp with the pick confirmed (flag 0).
     Camp,
+    /// [326] "Buy a blazon" (button 0x146).
+    Buy,
+    /// [325] "Swap companions for blazons" (button 0x145).
+    SendMen,
+    /// [327] "Play a mission which will earn you blazons" (button 0x147): show the ambush list.
+    Ambush,
+    /// [324] "Return to the mission selection map" (leave the ambush list).
+    BackToMap,
 }
 
 /// What a click on the team screen hits.
@@ -202,7 +220,7 @@ pub fn draw_campaign_map<T: RenderTarget<Context = C>, C>(
             tex.draw_pic(canvas, sys, BANNER_PIC, ox + bx, oy + by)?;
         }
     }
-    let marks: Vec<MapMark> = c.map_marks();
+    let marks: Vec<MapMark> = if c.ambush_view { c.tactical_marks() } else { c.map_marks() };
     for mk in &marks {
         let Some(s) = SLOTS.get(mk.location as usize).copied().flatten() else { continue };
         let Some(r) = mark_rect(sys, view, mk.location) else { continue };
@@ -231,7 +249,66 @@ pub fn draw_campaign_map<T: RenderTarget<Context = C>, C>(
     let (px, mut py) = (panel.x as i32 + 14, panel.y as i32 + 8);
     let bw = 190.0f32;
     let by = panel.y + panel.h - 38.0;
+    // The purse, top right ([244]).
+    if let Some(f) = body_font {
+        let money = fmt_i(menu_text(sys, 244), c.money);
+        let w = f.measure_line(&money);
+        tr.draw_line(canvas, f, &money, (panel.x + panel.w) as i32 - 14 - w, py)?;
+    }
+    let strategic = pick.filter(|&i| !c.ambush_view && c.active_strategic() == Some(i));
     match pick.filter(|i| marks.iter().any(|m| m.mission == *i)) {
+        Some(i) if strategic.is_some() => {
+            let m = &c.missions[i];
+            let (title, _) = mission_title(sys, c, i);
+            if let Some(f) = title_font {
+                tr.draw_line(canvas, f, &title, px, py)?;
+                py += f.height as i32 + 4;
+            }
+            if let Some(f) = body_font {
+                let age = c.age.get(&m.id).copied().unwrap_or(0);
+                let left = m.lifetime.saturating_sub(age);
+                let line = format!("{} - {}  ({left} turn(s) left)", kind_label(m.kind), LOCATION_NAMES.get(m.location_id as usize).copied().unwrap_or("?"));
+                tr.draw_line(canvas, f, &line, px, py)?;
+                py += f.height as i32 + 6;
+            }
+            // Coat-of-arms boxes.
+            let st = m.strategy;
+            let (bx, bs) = (px, 22);
+            let hovered = blazon_boxes(canvas, (bx, py), bs, st.goal, st.reserve, c.blazons, mouse)?;
+            py += bs + 6;
+            if let Some(f) = body_font {
+                if let Some(k) = hovered {
+                    let t = if (k as i32) < c.blazons { 322 } else if k >= st.goal.saturating_sub(st.reserve) { 321 } else { 320 };
+                    tr.draw_line(canvas, f, menu_text(sys, t), bx + i32::from(st.goal) * (bs + 4) + 10, py - bs - 6 + (bs - f.height as i32) / 2)?;
+                }
+                let lines = [
+                    fmt_i(menu_text(sys, 240), c.coat_price(i)),
+                    format!("{}  ({}: {})", fmt_i(menu_text(sys, 242), i32::from(st.men_per_coat)), menu_text(sys, 99), c.merry_men()),
+                ];
+                for l in lines {
+                    tr.draw_line(canvas, f, &l, px, py)?;
+                    py += f.height as i32 + 2;
+                }
+                status_lines(canvas, tr, sys, f, c, px, py)?;
+            }
+            let mut buttons: Vec<(MapHit, String, bool)> = vec![
+                (MapHit::Buy, menu_text(sys, 326).to_string(), c.can_buy(i)),
+                (MapHit::SendMen, menu_text(sys, 325).to_string(), c.can_send_men(i)),
+                (MapHit::Ambush, menu_text(sys, 327).to_string(), c.can_ambush(i)),
+            ];
+            if m.kind == MissionType::Attack {
+                buttons.push((MapHit::SelectTeam, menu_text(sys, 323).to_string(), true));
+            }
+            let n = buttons.len() as f32;
+            let w = (panel.w - 28.0 - (n - 1.0) * 8.0) / n;
+            for (k, (hit, label, enabled)) in buttons.into_iter().enumerate() {
+                let r = FRect::new(panel.x + 14.0 + k as f32 * (w + 8.0), by, w, 30.0);
+                button(canvas, tr, sys, r, &label, mouse, enabled)?;
+                if enabled {
+                    hits.push(Hit { rect: r, action: hit });
+                }
+            }
+        }
         Some(i) => {
             let m = &c.missions[i];
             let mk = marks.iter().find(|x| x.mission == i).copied();
@@ -255,13 +332,18 @@ pub fn draw_campaign_map<T: RenderTarget<Context = C>, C>(
                 }
                 tr.draw_line(canvas, f, &line, px, py)?;
                 py += f.height as i32 + 6;
+                py = status_lines(canvas, tr, sys, f, c, px, py)?;
                 let h = (by as i32 - 6 - py).max(0) as u32;
                 tr.draw_wrapped(canvas, f, &text.replace('\n', " "), (px, py, panel.w as u32 - 28, h), 1)?;
             }
             let r = FRect::new(panel.x + panel.w - bw - 14.0, by, bw, 30.0);
             button(canvas, tr, sys, r, menu_text(sys, 299), mouse, true)?;
             hits.push(Hit { rect: r, action: MapHit::SelectTeam });
-            if can_camp {
+            if c.ambush_view {
+                let r = FRect::new(panel.x + 14.0, by, panel.w - bw - 40.0, 30.0);
+                button(canvas, tr, sys, r, menu_text(sys, 324), mouse, true)?;
+                hits.push(Hit { rect: r, action: MapHit::BackToMap });
+            } else if can_camp {
                 let r = FRect::new(panel.x + panel.w - 2.0 * bw - 26.0, by, bw, 30.0);
                 button(canvas, tr, sys, r, "Return to Sherwood", mouse, true)?;
                 hits.push(Hit { rect: r, action: MapHit::Camp });
@@ -271,10 +353,78 @@ pub fn draw_campaign_map<T: RenderTarget<Context = C>, C>(
             if let Some(f) = body_font {
                 let msg = if marks.is_empty() { "No mission is accessible." } else { "Choose the next mission on the map." };
                 tr.draw_line(canvas, f, msg, px, py)?;
+                py += f.height as i32 + 6;
+                status_lines(canvas, tr, sys, f, c, px, py)?;
+            }
+            if c.ambush_view {
+                let r = FRect::new(panel.x + 14.0, by, panel.w - 28.0, 30.0);
+                button(canvas, tr, sys, r, menu_text(sys, 324), mouse, true)?;
+                hits.push(Hit { rect: r, action: MapHit::BackToMap });
             }
         }
     }
     Ok(hits)
+}
+
+/// A `%i` menu string with its number.
+fn fmt_i(template: &str, v: i32) -> String {
+    template.replacen("%i", &v.to_string(), 1)
+}
+
+/// Coat-of-arms boxes of a strategic mission: `won` filled, the last `reserve` hatched (only the
+/// mission itself wins them). Returns the box under the mouse.
+fn blazon_boxes<T: RenderTarget>(canvas: &mut Canvas<T>, at: (i32, i32), size: i32, goal: u16, reserve: u16, won: i32, mouse: (f32, f32)) -> Result<Option<u16>> {
+    let mut hovered = None;
+    for k in 0..goal {
+        let r = FRect::new((at.0 + i32::from(k) * (size + 4)) as f32, at.1 as f32, size as f32, size as f32);
+        let only_mission = k >= goal.saturating_sub(reserve);
+        canvas.set_draw_color(if i32::from(k) < won {
+            Color::RGB(210, 170, 40)
+        } else if only_mission {
+            Color::RGBA(90, 40, 30, 220)
+        } else {
+            Color::RGBA(70, 55, 35, 220)
+        });
+        canvas.fill_rect(r)?;
+        canvas.set_draw_color(Color::RGB(230, 200, 120));
+        canvas.draw_rect(r)?;
+        if only_mission && i32::from(k) >= won {
+            canvas.draw_line((r.x, r.y), (r.x + r.w, r.y + r.h))?;
+        }
+        if inside(&r, mouse.0, mouse.1) {
+            hovered = Some(k);
+        }
+    }
+    Ok(hovered)
+}
+
+/// Messages under a mission: the last map action, the last defence ([260] / [259]) and the money
+/// the next story mission waits for. Returns the next line's y.
+fn status_lines<T: RenderTarget<Context = C>, C>(
+    canvas: &mut Canvas<T>,
+    tr: &mut TextRenderer<'_, C>,
+    sys: &TextSystem,
+    f: &Font,
+    c: &Campaign,
+    x: i32,
+    mut y: i32,
+) -> Result<i32> {
+    let mut lines = Vec::new();
+    if let Some(m) = &c.map_message {
+        lines.push(m.clone());
+    }
+    if let Some((_, won)) = &c.defence_result {
+        lines.push(menu_text(sys, if *won { 260 } else { 259 }).to_string());
+    }
+    if let Some((id, need)) = c.money_needed() {
+        let name = c.by_id(&id).map_or(id.clone(), |m| mission_title(sys, c, c.missions.iter().position(|x| x.id == m.id).unwrap_or(0)).0);
+        lines.push(format!("{name}: £{need} needed"));
+    }
+    for l in lines {
+        tr.draw_line(canvas, f, &l, x, y)?;
+        y += f.height as i32 + 2;
+    }
+    Ok(y)
 }
 
 /// Draw the team selection screen; returns the clickable parts.
@@ -304,22 +454,31 @@ pub fn draw_team_select<T: RenderTarget<Context = C>, C>(
     let body_font = sys.font("PopupScroll").or_else(|| sys.font("ActiveShortBriefing"));
     let mut cy = y + 26;
     let chosen = c.chosen.as_deref().and_then(|id| c.missions.iter().position(|m| m.id == id));
-    if let (Some(f), Some(i)) = (title_font, chosen) {
+    let sending = c.sending_men.then(|| c.active_strategic()).flatten();
+    if let (Some(f), Some(i)) = (title_font, chosen.or(sending)) {
         let t = mission_title(sys, c, i).0;
         let tw = f.measure_line(&t);
         tr.draw_line(canvas, f, &t, x + (w - tw) / 2, cy)?;
         cy += f.height as i32 + 6;
     }
     let required = c.required();
-    if let Some(f) = body_font {
+    if let (Some(f), Some(i)) = (body_font, sending) {
+        let per = i32::from(c.missions[i].strategy.men_per_coat);
+        for s in [menu_text(sys, 241).to_string(), format!("{}  ({})", fmt_i(menu_text(sys, 242), per), c.team.len())] {
+            let tw = f.measure_line(&s);
+            tr.draw_line(canvas, f, &s, x + (w - tw) / 2, cy)?;
+            cy += f.height as i32 + 4;
+        }
+        cy += 6;
+    } else if let Some(f) = body_font {
         let s = format!("{}  ({} / {})", menu_text(sys, 299), c.team.len(), MAX_TEAM);
         let tw = f.measure_line(&s);
         tr.draw_line(canvas, f, &s, x + (w - tw) / 2, cy)?;
         cy += f.height as i32 + 10;
     }
-    // Portrait grid: 3 per row, 112×50 + name.
-    let (cw, ch) = (140, 74);
-    let cols = 3;
+    // Portrait grid: 112×50 + name, 3 per row (more for a big band) **[eng]**.
+    let cols = ((c.band.len() as i32 + 3) / 4).clamp(3, ((w - 16) / 120).max(3));
+    let (cw, ch) = ((w - 16) / cols, 74);
     let gx = x + (w - cols * cw) / 2;
     for (b, m) in c.band.iter().enumerate() {
         let (col, row) = (b as i32 % cols, b as i32 / cols);
@@ -370,8 +529,17 @@ pub fn draw_team_select<T: RenderTarget<Context = C>, C>(
     let bw = (w - 110) as f32;
     let send = FRect::new((x + 55) as f32, (y + h - 112) as f32, bw, 30.0);
     let back = FRect::new((x + 55) as f32, (y + h - 76) as f32, bw, 30.0);
-    button(canvas, tr, sys, send, menu_text(sys, 298), mouse, c.team_complete())?;
-    button(canvas, tr, sys, back, menu_text(sys, 300), mouse, true)?;
+    match sending {
+        Some(i) => {
+            let per = usize::from(c.missions[i].strategy.men_per_coat).max(1);
+            button(canvas, tr, sys, send, menu_text(sys, 325), mouse, c.team.len() >= per)?;
+            button(canvas, tr, sys, back, menu_text(sys, 324), mouse, true)?;
+        }
+        None => {
+            button(canvas, tr, sys, send, menu_text(sys, 298), mouse, c.team_complete())?;
+            button(canvas, tr, sys, back, menu_text(sys, 300), mouse, true)?;
+        }
+    }
     hits.push(Hit { rect: send, action: TeamHit::Send });
     hits.push(Hit { rect: back, action: TeamHit::Back });
     Ok(hits)
