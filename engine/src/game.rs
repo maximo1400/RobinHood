@@ -50,6 +50,8 @@ pub enum State {
     CampaignMap,
     /// Team selection for the chosen mission (the HQ's deployment zone as a screen).
     TeamSelect,
+    /// A Bink cinematic (`Intro`, `Outro`) plays full screen; [`GameFlow::cinematic_done`] resumes.
+    Cinematic,
     Quit,
 }
 
@@ -69,6 +71,9 @@ pub enum Command {
     Unload,
     /// Switch the menu to this screen.
     OpenMenu(MenuScreen),
+    /// Play this cinematic (`Data/Cinematics/<name>.vid`), then call [`GameFlow::cinematic_done`]
+    /// (also when it cannot play, e.g. without `ffmpeg`).
+    PlayCinematic(String),
     ApplySettings(MenuSettings),
     Quit,
 }
@@ -95,7 +100,24 @@ pub struct GameFlow {
     pub map_pick: Option<usize>,
     /// Message line of the map / team screens (e.g. string [301]).
     pub notice: Option<String>,
+    /// Play the cinematics (`DAT_006c0685`, on by default; off for `--mission` / tests).
+    pub cinematics: bool,
+    /// The intro already played this session (at start-up, WinMain `0x40b0b0`).
+    pub intro_seen: bool,
+    /// Cinematic on screen, and the state / command it resumes with.
+    pub cinematic: Option<String>,
+    after_cinematic: Option<(State, Command)>,
+    /// Campaign as it was when the current campaign mission started: a defeat or a restart goes
+    /// back to it (only the failure counter is kept), so a lost attempt changes nothing **[eng]**.
+    mission_start: Option<Campaign>,
+    /// The campaign changed since the window loop last saved `campaign.toml`.
+    pub campaign_dirty: bool,
+    /// The epilogue's show locked the user (see [`Self::outcome_ready`]).
+    epilogue_locked: bool,
 }
+
+/// Longest the epilogue runs when its script never locks the user (5 minutes of game time).
+pub const EPILOGUE_MAX_TICKS: u64 = 25 * 300;
 
 impl GameFlow {
     pub fn new(campaign: Option<Campaign>) -> GameFlow {
@@ -106,7 +128,75 @@ impl GameFlow {
             in_campaign: false,
             map_pick: None,
             notice: None,
+            cinematics: true,
+            intro_seen: false,
+            cinematic: None,
+            after_cinematic: None,
+            mission_start: None,
+            campaign_dirty: false,
+            epilogue_locked: false,
         }
+    }
+
+    /// Game start-up: the intro plays before the main menu (WinMain `0x40b0b0`, skipped when a
+    /// mission is launched directly).
+    pub fn startup(&mut self) -> Command {
+        self.intro_seen = true;
+        self.with_cinematic("Intro", Command::None)
+    }
+
+    /// Show cinematic `name` first, then go on with `then` (whose state transition is already done).
+    fn with_cinematic(&mut self, name: &str, then: Command) -> Command {
+        if !self.cinematics {
+            return then;
+        }
+        self.after_cinematic = Some((self.state, then));
+        self.state = State::Cinematic;
+        self.cinematic = Some(name.to_string());
+        Command::PlayCinematic(name.to_string())
+    }
+
+    /// The cinematic ended, was skipped, or could not play: carry on.
+    pub fn cinematic_done(&mut self) -> Command {
+        if self.state != State::Cinematic {
+            return Command::None;
+        }
+        self.cinematic = None;
+        match self.after_cinematic.take() {
+            Some((state, then)) => {
+                self.state = state;
+                then
+            }
+            None => {
+                self.state = State::Menu;
+                Command::None
+            }
+        }
+    }
+
+    /// The loaded mission is the epilogue (`SherwoodOutro`).
+    pub fn in_epilogue(&self) -> bool {
+        self.in_campaign
+            && self
+                .mission
+                .as_deref()
+                .is_some_and(|m| m.eq_ignore_ascii_case(crate::campaign::OUTRO_FILE))
+    }
+
+    /// Whether a script outcome may end the mission now. The epilogue's `CheckVictoryCondition`
+    /// answers 1 on its first poll, while its show runs with the user locked (`RecordLockUser` at
+    /// once, `RecordUnLockUser` ~92 s later, then looping crowd sequences); the engine lets the
+    /// victory through once the lock is released, or after [`EPILOGUE_MAX_TICKS`] **[eng]**.
+    pub fn outcome_ready(&mut self, rt: Option<&ScriptRuntime>) -> bool {
+        if !self.in_epilogue() {
+            return true;
+        }
+        let Some(rt) = rt else { return true };
+        if rt.host.user_locked {
+            self.epilogue_locked = true;
+            return false;
+        }
+        self.epilogue_locked || rt.tick >= EPILOGUE_MAX_TICKS
     }
 
     /// The loaded mission is the HQ.
@@ -130,6 +220,17 @@ impl GameFlow {
         let Some(c) = self.campaign.as_mut() else {
             return Command::None;
         };
+        self.campaign_dirty = true;
+        // The final victory: `Outro.vid` before the epilogue (WinMain 0x40b45a).
+        let outro = c.outro_due();
+        let cmd = self.advance_inner();
+        if outro { self.with_cinematic("Outro", cmd) } else { cmd }
+    }
+
+    fn advance_inner(&mut self) -> Command {
+        let Some(c) = self.campaign.as_mut() else {
+            return Command::None;
+        };
         match c.advance() {
             Destination::Mission(i) => {
                 let file = c.missions[i].file.clone();
@@ -138,6 +239,7 @@ impl GameFlow {
             Destination::Hq => {
                 self.mission = Some(HQ_FILE.to_string());
                 self.in_campaign = true;
+                self.mission_start = None;
                 self.state = State::CampaignMap;
                 self.map_pick = self
                     .campaign
@@ -174,6 +276,7 @@ impl GameFlow {
         if !c.choose(i, prepare) {
             return Command::None;
         }
+        self.campaign_dirty = true;
         self.notice = None;
         self.state = if prepare {
             State::TeamSelect
@@ -330,8 +433,21 @@ impl GameFlow {
     pub fn start_mission(&mut self, stem: &str, in_campaign: bool) -> Command {
         self.mission = Some(stem.to_string());
         self.in_campaign = in_campaign;
-        self.state = State::Briefing;
+        self.mission_start = self.campaign.clone().filter(|_| in_campaign);
+        self.epilogue_locked = false;
+        // The epilogue is a cut-scene: no briefing **[eng]**.
+        self.state = if self.in_epilogue() { State::Playing } else { State::Briefing };
         Command::Load(stem.to_string())
+    }
+
+    /// Put the campaign back as it was when the mission started, keeping the failure counts.
+    fn restore_mission_start(&mut self) {
+        if let (Some(start), Some(c)) = (self.mission_start.as_ref(), self.campaign.as_mut()) {
+            let failed = std::mem::take(&mut c.failed);
+            *c = start.clone();
+            c.failed = failed;
+            self.campaign_dirty = true;
+        }
     }
 
     /// "Play!" / "Continue": the campaign's next stop (a chosen or direct mission, else the HQ).
@@ -344,13 +460,28 @@ impl GameFlow {
             .current
             .as_deref()
             .and_then(|id| c.by_id(id))
-            .filter(|m| m.playable() && !c.done.contains(&m.id))
+            .filter(|m| m.playable() && !c.current_over && !(m.kind == crate::campaign::MissionType::Story && c.done.contains(&m.id)))
         {
             let file = m.file.clone();
             return self.start_mission(&file, true);
         }
-        if c.won() && c.offer.is_empty() {
+        if c.over() {
             return Command::None;
+        }
+        // Interrupted in the camp: back to the HQ and its map, same offer (no new turn).
+        if c.current.as_deref() == Some("HQ") && !c.outro_due() {
+            self.mission = Some(HQ_FILE.to_string());
+            self.in_campaign = true;
+            self.mission_start = None;
+            self.notice = None;
+            if c.chosen.is_some() {
+                c.prepare = true;
+                self.state = State::TeamSelect;
+            } else {
+                self.state = State::CampaignMap;
+                self.map_pick = c.map_marks().first().map(|m| m.mission);
+            }
+            return Command::Load(HQ_FILE.to_string());
         }
         self.advance_campaign()
     }
@@ -361,16 +492,33 @@ impl GameFlow {
             let next_seed = c.rng_state().wrapping_add(1).max(1);
             c.reset(next_seed);
         }
-        match self.advance_campaign() {
+        self.campaign_dirty = true;
+        let cmd = match self.advance_campaign() {
             Command::Load(file) => Command::NewCampaign(file),
             other => other,
+        };
+        // A new campaign opens with the intro unless it already played at start-up **[eng]**.
+        if self.intro_seen {
+            cmd
+        } else {
+            self.intro_seen = true;
+            self.with_cinematic("Intro", cmd)
         }
     }
 
     /// Update state after a mid-mission save was loaded successfully.
     pub fn save_loaded(&mut self, mission: String, in_campaign: bool) {
+        // A campaign save only counts for the campaign when it is the campaign's current mission
+        // (the `.rhsav` does not carry campaign progress): an older save plays as a free mission.
+        let in_campaign = in_campaign
+            && self.campaign.as_ref().is_some_and(|c| {
+                mission.eq_ignore_ascii_case(HQ_FILE) && c.current.as_deref() == Some("HQ")
+                    || c.current.as_deref().and_then(|id| c.by_id(id)).is_some_and(|m| m.file.eq_ignore_ascii_case(&mission))
+            });
         self.mission = Some(mission);
         self.in_campaign = in_campaign;
+        self.mission_start = self.campaign.clone().filter(|_| in_campaign);
+        self.epilogue_locked = false;
         self.state = State::Playing;
     }
 
@@ -395,17 +543,20 @@ impl GameFlow {
             return;
         }
         self.state = State::Outcome(outcome);
-        if self.in_campaign
-            && let (Some(c), Some(m)) = (self.campaign.as_mut(), self.mission.as_deref())
-        {
+        let Some(m) = self.mission.clone().filter(|_| self.in_campaign && self.campaign.is_some()) else {
+            return;
+        };
+        self.campaign_dirty = true;
+        if outcome == Outcome::Defeat {
+            // A lost attempt leaves the campaign as it was (band, recruits, values), apart from the
+            // failure counter and a strategic mission's defeat level.
+            self.restore_mission_start();
+        }
+        if let Some(c) = self.campaign.as_mut() {
             match outcome {
-                Outcome::Victory => {
-                    c.complete_file(m);
-                }
-                Outcome::Defeat => {
-                    c.fail_file(m);
-                }
-            }
+                Outcome::Victory => c.complete_file(&m),
+                Outcome::Defeat => c.fail_file(&m),
+            };
         }
     }
 
@@ -413,7 +564,7 @@ impl GameFlow {
     pub fn has_next(&self) -> bool {
         self.state == State::Outcome(Outcome::Victory)
             && self.in_campaign
-            && self.campaign.as_ref().is_some_and(|c| !c.won())
+            && self.campaign.as_ref().is_some_and(|c| !c.over())
     }
 
     /// The buttons of the outcome screen, in order.
@@ -443,6 +594,9 @@ impl GameFlow {
         match self.mission.clone() {
             Some(m) => {
                 let c = self.in_campaign;
+                if c && !self.in_hq() {
+                    self.restore_mission_start();
+                }
                 self.start_mission(&m, c)
             }
             None => Command::None,
@@ -1002,7 +1156,53 @@ mod tests {
             ],
             1,
         );
-        GameFlow::new(Some(c))
+        let mut f = GameFlow::new(Some(c));
+        f.cinematics = false;
+        f
+    }
+
+    #[test]
+    fn cinematics_wrap_the_flow_and_defeat_restores_the_campaign() {
+        let mut f = flow();
+        f.cinematics = true;
+        // Start-up intro, then the menu; New game does not repeat it.
+        assert_eq!(f.startup(), Command::PlayCinematic("Intro".into()));
+        assert_eq!(f.state, State::Cinematic);
+        assert_eq!(f.cinematic_done(), Command::None);
+        assert_eq!(f.state, State::Menu);
+        assert_eq!(f.on_ui(&UiAction::NewCampaign), Command::NewCampaign("H01_Lin_VL".into()));
+        // Without the start-up intro, New game plays it first and then loads H01.
+        let mut g = flow();
+        g.cinematics = true;
+        assert_eq!(g.on_ui(&UiAction::NewCampaign), Command::PlayCinematic("Intro".into()));
+        assert_eq!(g.cinematic_done(), Command::NewCampaign("H01_Lin_VL".into()));
+        assert_eq!(g.state, State::Briefing);
+        // A lost attempt leaves no trace but the failure count.
+        f.briefing_closed();
+        let before = crate::save::CampaignProgress::from_campaign(f.campaign.as_ref().unwrap());
+        f.campaign.as_mut().unwrap().recruit(1, 0, 0);
+        f.mission_over(Outcome::Defeat);
+        let c = f.campaign.as_ref().unwrap();
+        assert_eq!(c.band.len(), 1);
+        assert_eq!(c.failed.get("HA"), Some(&1));
+        let mut after = crate::save::CampaignProgress::from_campaign(c);
+        after.failed.clear();
+        assert_eq!(after, before);
+        // Quit mid-mission and Continue: the same mission again.
+        assert_eq!(f.choose(OutcomeChoice::Retry), Command::Load("H01_Lin_VL".into()));
+        f.briefing_closed();
+        assert_eq!(f.on_ui(&UiAction::OpenPauseMenu), Command::OpenMenu(MenuScreen::Pause));
+        assert_eq!(f.on_ui(&UiAction::QuitToMainMenu), Command::Unload);
+        assert_eq!(f.on_ui(&UiAction::PlayCampaign), Command::Load("H01_Lin_VL".into()));
+        // A mid-mission save of another mission does not count for the campaign.
+        f.save_loaded("S01_Not_VL".into(), true);
+        assert!(!f.in_campaign);
+        f.save_loaded("H01_Lin_VL".into(), true);
+        assert!(f.in_campaign && f.state == State::Playing);
+        f.mission_over(Outcome::Victory);
+        // Won and quit to the menu: Continue moves on instead of replaying it.
+        assert_eq!(f.choose(OutcomeChoice::Menu), Command::Unload);
+        assert_eq!(f.on_ui(&UiAction::PlayCampaign), Command::Load("S01_Not_VL".into()));
     }
 
     #[test]
@@ -1297,7 +1497,7 @@ mod tests {
         assert_eq!(s.armed_hero(&[john, robin], Order::Shoot), Some(robin));
         assert_eq!(s.armed_hero(&[john], Order::Shoot), Some(john));
         assert_eq!(s.armed_hero(&[], Order::Shoot), None);
-        assert_eq!(s.slot_order(john, 0), None);
+        assert_eq!(s.slot_order(john, 0), Some(Order::Whistle));
         assert_eq!(s.slot_order(robin, 0), Some(Order::Shoot));
     }
 

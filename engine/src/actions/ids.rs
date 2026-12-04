@@ -65,3 +65,15 @@ pub const KNEELING: u16 = 159;
 pub const KNEEL_UP: u16 = 160;
 /// Sword strikes 67..75 (`FUN_004820e0` maps them to strike slots 0, 1, 4, 3, 8, 7, 6, 5, 2).
 pub const SWORD_STRIKE_FIRST: u16 = 67;
+/// Throw a purse (item 4): order 0x7c = 124, the pickpocket animation id, built from element 0x5a
+/// (`FUN_004df950` → PC accept case 0x5a) [bin].
+pub const THROW_PURSE: u16 = 124;
+/// Throw an apple (item 11): order 0xda, element 0x58 (`FUN_004df7b0`) [bin].
+pub const THROW_APPLE: u16 = 218;
+/// Use the catapult (item 5): order 0xdc, element 0x59 (`FUN_004dfb50`) [bin].
+pub const CATAPULT: u16 = 220;
+/// Eat a leg of lamb (items 13 / 14): order 0xee, element 0x69 (`FUN_004e14a0`) [bin]; the same id as
+/// the heal-oneself animation [`HEAL_SELF`].
+pub const EAT_MEAT: u16 = 238;
+/// Whistle (item 20): order 0xfe, element 0x75 (`FUN_004e1630`) [bin].
+pub const WHISTLE: u16 = 254;

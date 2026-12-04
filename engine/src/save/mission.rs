@@ -21,7 +21,7 @@ use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 pub const SAVE_MAGIC: &[u8; 6] = b"RHSAV\0";
-pub const SAVE_VERSION: u16 = 4;
+pub const SAVE_VERSION: u16 = 5;
 
 /// Lightweight metadata stored in the uncompressed save header for slot listings.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -319,6 +319,11 @@ fn write_session(w: &mut BinWriter, s: &SessionState) {
             Order::Pickpocket => 6,
             Order::Revive => 7,
             Order::Heal => 8,
+            Order::ThrowApple => 9,
+            Order::Catapult => 10,
+            Order::ThrowPurse => 11,
+            Order::EatMeat => 12,
+            Order::Whistle => 13,
         });
     });
     w.opt(s.script_focus.as_ref(), |w, &p| w.f32_pair(p));
@@ -348,6 +353,11 @@ fn read_session(r: &mut BinReader<'_>) -> Result<SessionState> {
                 6 => Order::Pickpocket,
                 7 => Order::Revive,
                 8 => Order::Heal,
+                9 => Order::ThrowApple,
+                10 => Order::Catapult,
+                11 => Order::ThrowPurse,
+                12 => Order::EatMeat,
+                13 => Order::Whistle,
                 t => bail!("unknown Order tag {t}"),
             })
         })?,

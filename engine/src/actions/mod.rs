@@ -18,6 +18,8 @@
 
 #[cfg(test)]
 mod combat_tests;
+#[cfg(test)]
+mod item_tests;
 pub mod ids;
 pub mod quick;
 pub mod stats;
@@ -78,6 +80,37 @@ pub const ARROW_HIT_RADIUS: f32 = 22.0;
 pub const ITEM_BOW: u32 = 1;
 /// Strong punch item (`FUN_0049d4f0(3)` in the punch case).
 pub const ITEM_STRONG_PUNCH: u32 = 3;
+/// Robin's knock-out item: map-click modes 2 and 3 both run `FUN_004e0550` (element 0x56, approach
+/// 12), the same punch as item 3 without the strong-punch KO [bin].
+pub const ITEM_KNOCKOUT: u32 = 2;
+/// Throw a purse (Robin, 6): mode 4 → `FUN_004df950`, element 0x5a with a ground point → order 124;
+/// key frame `FUN_0049f080` throws a purse projectile (class 0x678800, type 7) [bin].
+pub const ITEM_PURSE: u32 = 4;
+/// Catapult (Will, 12 stones): mode 5 → `FUN_004dfb50`, element 0x59 on a character → order 220;
+/// key frame `FUN_0049eeb0` throws a stone (class 0x67890c, type 6) [bin].
+pub const ITEM_CATAPULT: u32 = 5;
+/// Apples (Stuteley, 6): mode 11 → `FUN_004df7b0`, element 0x58 on a character → order 218; key frame
+/// `FUN_0049ece0` throws an apple (class 0x6781f8, type 4) [bin].
+pub const ITEM_APPLE: u32 = 11;
+/// Leg of lamb (Tuck, 6): mode 14 → `FUN_004e14a0`, element 0x69 → order 238, eaten at once [bin].
+pub const ITEM_MEAT: u32 = 14;
+/// Whistle (Little John): mode 20 → `FUN_004e1630`, element 0x75 → order 254 [bin].
+pub const ITEM_WHISTLE: u32 = 20;
+/// Health of a leg of lamb: case 0x2e of 0x496510 adds 0x50 with item 14 (0x28 with item 13), capped
+/// at 100 through `+0xd4` [bin].
+pub const MEAT_HEALTH: i32 = 80;
+/// Whistle noise: the key frame of order 254 posts hearing noise type 10 (`FUN_0048cca0(10, …)`),
+/// radius 400 in `FUN_0048cc20` [bin].
+pub const WHISTLE_RADIUS: f32 = 400.0;
+/// Purse landing noise: `FUN_004b9220` posts hearing noise type 9 at the landing point, radius 200 [bin].
+pub const PURSE_RADIUS: f32 = 200.0;
+/// Stone hit: element 0x29 posted with (10, 100) by the stone's hit callback 0x4baa30 [bin: values;
+/// inf: health 10, KO 100].
+pub const STONE_HIT: Hit = Hit { health: 10, ko: 100 };
+/// Longest throw (apple, stone, purse) **[inf]**.
+pub const THROW_RANGE: f32 = 300.0;
+/// Thrown missile ground speed, px per tick **[inf]**.
+pub const THROW_SPEED: f32 = 14.0;
 /// KO damage of a punch: with item 3, without it, and by a non-player character (`FUN_00475bd0` 0x2e).
 pub const PUNCH_KO_STRONG: u16 = 150;
 pub const PUNCH_KO: u16 = 80;
@@ -269,6 +302,41 @@ pub enum ActionEvent {
         by: usize,
         amount: i32,
     },
+    /// A thrown item (apple, stone, purse) arrived at `pos`, hitting `hit`.
+    MissileLanded {
+        tick: u64,
+        kind: Missile,
+        pos: (f32, f32),
+        hit: Option<usize>,
+    },
+    /// Hero `by` whistled (item 20).
+    Whistled {
+        tick: u64,
+        by: usize,
+    },
+}
+
+/// What a hero item made the guards perceive (a typed AI message, unlike the plain noises).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HeardKind {
+    /// Hearing noise type 10 (the whistle): `FUN_00433830` → (3, 0x52 SEEKING-JUST-WATCHING), 60 ticks.
+    Whistle,
+    /// Hearing noise type 9 (a purse landing): `FUN_00433830` → (2, 0x1d WONDERING-WATCHING), 50 ticks.
+    Purse,
+    /// `EVENT-APPLE` (0x1c) sent to the guard hit by an apple (or that dodged a stone), carrying the
+    /// thrower's position; soldier dispatcher `FUN_0042e450` case 0x1c: main state 2, look there.
+    Apple,
+}
+
+/// A typed stimulus: `pos` is where the guard should look (the thrower for an apple), `to` limits it
+/// to one NPC sprite.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Heard {
+    pub pos: (f32, f32),
+    pub radius: f32,
+    pub source: usize,
+    pub kind: HeardKind,
+    pub to: Option<usize>,
 }
 
 /// Noises and hits of the last action step; the AI reads them on the next tick (cleared at the start of
@@ -279,6 +347,8 @@ pub struct Stimuli {
     pub noises: Vec<((f32, f32), f32, usize)>,
     /// (victim, attacker).
     pub hits: Vec<(usize, Option<usize>)>,
+    /// Item stimuli (whistle, purse, apple).
+    pub heard: Vec<Heard>,
 }
 
 /// Effect of an NPC action at its key frame.
@@ -334,6 +404,48 @@ pub enum Order {
     Revive,
     /// Heal a teammate or oneself (order 217 / 238, item 16; element 0x57, `FUN_004df550`).
     Heal,
+    /// Throw an apple at a character (order 218, item 11): a guard hit gets `EVENT-APPLE`.
+    ThrowApple,
+    /// Catapult stone at a character (order 220, item 5).
+    Catapult,
+    /// Throw a purse at a ground point (order 124, item 4): a noise lure. Use
+    /// [`Scene::order_at`]; `order_action` refuses it.
+    ThrowPurse,
+    /// Eat a leg of lamb (order 238, item 14): health + 80. The target is the hero himself.
+    EatMeat,
+    /// Whistle (order 254, item 20): noise type 10, radius 400. The target is the hero himself.
+    Whistle,
+}
+
+impl Order {
+    /// Item of the action slot behind a slot-armed order.
+    pub fn item(self) -> Option<u32> {
+        Some(match self {
+            Order::ThrowApple => ITEM_APPLE,
+            Order::Catapult => ITEM_CATAPULT,
+            Order::ThrowPurse => ITEM_PURSE,
+            Order::EatMeat => ITEM_MEAT,
+            Order::Whistle => ITEM_WHISTLE,
+            _ => return None,
+        })
+    }
+    /// Orders aimed at a ground point rather than a character.
+    pub fn targets_ground(self) -> bool {
+        self == Order::ThrowPurse
+    }
+    /// Orders the hero does on himself (fired by any click once armed).
+    pub fn on_self(self) -> bool {
+        matches!(self, Order::EatMeat | Order::Whistle)
+    }
+}
+
+/// Kind of a flying projectile.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Missile {
+    Arrow,
+    Apple,
+    Stone,
+    Purse,
 }
 
 /// Combat state of a non-player character.
@@ -392,6 +504,16 @@ enum Effect {
     Revive(usize),
     /// Heal a hero (possibly the healer): health + 75 capped at 100, KO meter 0, one charge used.
     Heal(usize),
+    /// Throw a missile at a character (`target`) or at a ground point (`target == usize::MAX`, `at`).
+    Throw {
+        kind: Missile,
+        target: usize,
+        at: (i32, i32),
+    },
+    /// Eat a leg of lamb (item 14).
+    Eat,
+    /// Whistle (item 20).
+    Whistle,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -408,6 +530,11 @@ enum Step {
         effect: Effect,
     },
     SetCrouched(bool),
+    /// Walk until within `reach` ground pixels of a map point.
+    ApproachPoint {
+        at: (i32, i32),
+        reach: f32,
+    },
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -483,15 +610,68 @@ impl Hero {
     }
     /// Charges left of the heal item (its slot's ammunition; Marian 12, MerryManB 10).
     pub fn heal_charges(&self) -> u16 {
+        self.item_count(ITEM_HEAL)
+    }
+    /// Charges left of `item` (its slot's ammunition).
+    pub fn item_count(&self, item: u32) -> u16 {
         self.stats
             .as_ref()
-            .and_then(|s| s.slots.iter().position(|&x| x == ITEM_HEAL))
+            .and_then(|s| s.slots.iter().position(|&x| x == item))
             .map_or(0, |i| self.ammo[i])
+    }
+    /// Use one charge of `item` (the PC vfunc `+0xe0(item, 1, 1)` = `FUN_0049f520`) [bin].
+    fn use_item(&mut self, item: u32) -> bool {
+        let Some(slot) = self
+            .stats
+            .as_ref()
+            .and_then(|s| s.slots.iter().position(|&x| x == item))
+        else {
+            return false;
+        };
+        if self.ammo[slot] == 0 {
+            return false;
+        }
+        self.ammo[slot] -= 1;
+        true
+    }
+}
+
+/// Item order behind an effect, re-checked when its animation starts.
+fn effect_item_order(e: Effect) -> Option<Order> {
+    match e {
+        Effect::Throw {
+            kind: Missile::Apple,
+            ..
+        } => Some(Order::ThrowApple),
+        Effect::Throw {
+            kind: Missile::Stone,
+            ..
+        } => Some(Order::Catapult),
+        Effect::Throw {
+            kind: Missile::Purse,
+            ..
+        } => Some(Order::ThrowPurse),
+        Effect::Eat => Some(Order::EatMeat),
+        Effect::Whistle => Some(Order::Whistle),
+        _ => None,
+    }
+}
+
+/// Animation of an item order.
+fn item_anim(order: Order) -> u16 {
+    match order {
+        Order::ThrowApple => ids::THROW_APPLE,
+        Order::Catapult => ids::CATAPULT,
+        Order::ThrowPurse => ids::THROW_PURSE,
+        Order::EatMeat => ids::EAT_MEAT,
+        Order::Whistle => ids::WHISTLE,
+        _ => 0,
     }
 }
 
 #[derive(Debug, Clone, Copy)]
 struct Projectile {
+    kind: Missile,
     sprite: usize,
     shooter: usize,
     target: usize,
@@ -789,6 +969,33 @@ impl Scene {
         if hero.down() {
             return Err("hero is down");
         }
+        if let Some(item) = order.item() {
+            let anim = item_anim(order);
+            if !hero.stats.as_ref().is_some_and(|s| s.has_item(item))
+                || !AnimTable::new(self.sprites[h].object()).has(anim)
+            {
+                return Err("no such item");
+            }
+            // The whistle has no ammunition (Little John's slot count is 0) and its key frame uses
+            // none [bin].
+            if order != Order::Whistle && hero.item_count(item) == 0 {
+                return Err("none left");
+            }
+            if hero.carrying.is_some() {
+                return Err("carrying a body");
+            }
+            if order.on_self() {
+                return if target == h { Ok(()) } else { Err("used on oneself") };
+            }
+            if order.targets_ground() {
+                return Ok(());
+            }
+            let n = self.actions.npcs.get(&target).ok_or("not a character")?;
+            if n.down() || n.carried_by.is_some() {
+                return Err("already down");
+            }
+            return Ok(());
+        }
         if order == Order::Revive {
             if target == h {
                 return Err("cannot revive oneself");
@@ -938,7 +1145,13 @@ impl Scene {
                 }
                 Ok(())
             }
-            Order::Revive | Order::Heal => unreachable!("handled above"),
+            Order::Revive
+            | Order::Heal
+            | Order::ThrowApple
+            | Order::Catapult
+            | Order::ThrowPurse
+            | Order::EatMeat
+            | Order::Whistle => unreachable!("handled above"),
         }
     }
 
@@ -1155,6 +1368,40 @@ impl Scene {
                     effect: Effect::Revive(target),
                 });
             }
+            Order::ThrowApple | Order::Catapult => {
+                stand(&mut steps);
+                steps.push_back(Step::Approach {
+                    target,
+                    reach: THROW_RANGE * 0.9,
+                });
+                let kind = if order == Order::Catapult {
+                    Missile::Stone
+                } else {
+                    Missile::Apple
+                };
+                steps.push_back(Step::Play {
+                    anim: item_anim(order),
+                    face: Some(target),
+                    effect: Effect::Throw {
+                        kind,
+                        target,
+                        at: (0, 0),
+                    },
+                });
+            }
+            Order::ThrowPurse => return Err("needs a ground point"),
+            Order::EatMeat | Order::Whistle => {
+                stand(&mut steps);
+                steps.push_back(Step::Play {
+                    anim: item_anim(order),
+                    face: None,
+                    effect: if order == Order::Whistle {
+                        Effect::Whistle
+                    } else {
+                        Effect::Eat
+                    },
+                });
+            }
             Order::Heal => {
                 stand(&mut steps);
                 let anim = if target == h {
@@ -1224,10 +1471,49 @@ impl Scene {
         let st = self.actions.heroes.get(&h)?.stats.as_ref()?;
         match *st.slots.get(slot)? {
             ITEM_BOW => Some(Order::Shoot),
-            ITEM_STRONG_PUNCH => Some(Order::Punch),
+            ITEM_STRONG_PUNCH | ITEM_KNOCKOUT => Some(Order::Punch),
             ITEM_HEAL => Some(Order::Heal),
+            ITEM_APPLE => Some(Order::ThrowApple),
+            ITEM_CATAPULT => Some(Order::Catapult),
+            ITEM_PURSE => Some(Order::ThrowPurse),
+            ITEM_MEAT => Some(Order::EatMeat),
+            ITEM_WHISTLE => Some(Order::Whistle),
             _ => None,
         }
+    }
+
+    /// Queue a ground-aimed item order (the purse) for hero `h` at map point `at`: walk into throwing
+    /// range, then throw. Other orders go to [`Scene::order_action`].
+    pub fn order_at(&mut self, h: usize, order: Order, at: (f32, f32)) -> Result<(), &'static str> {
+        if !order.targets_ground() {
+            return Err("needs a character");
+        }
+        self.can_order(h, order, usize::MAX)?;
+        let mut steps = VecDeque::new();
+        if self.crouched(h) {
+            steps.push_back(Step::Play {
+                anim: ids::STAND_UP,
+                face: None,
+                effect: Effect::None,
+            });
+            steps.push_back(Step::SetCrouched(false));
+        }
+        let at = (at.0.round() as i32, at.1.round() as i32);
+        steps.push_back(Step::ApproachPoint {
+            at,
+            reach: THROW_RANGE * 0.9,
+        });
+        steps.push_back(Step::Play {
+            anim: item_anim(order),
+            face: None,
+            effect: Effect::Throw {
+                kind: Missile::Purse,
+                target: usize::MAX,
+                at,
+            },
+        });
+        self.start_steps(h, steps);
+        Ok(())
     }
 
     /// Hero of `selected` who carries out an armed `order`: the first one with it in an action slot
@@ -2127,6 +2413,19 @@ impl Scene {
                         return;
                     }
                 }
+                Step::ApproachPoint { at, reach } => {
+                    let tp = (at.0 as f32, at.1 as f32);
+                    if !self.approach_to(h, tp, reach, moving) {
+                        return;
+                    }
+                    self.order_stop(&[h]);
+                    if self.hero_moving(h) {
+                        return;
+                    }
+                    let hero = self.actions.heroes.get_mut(&h).unwrap();
+                    hero.approaching = None;
+                    hero.steps.pop_front();
+                }
                 Step::Approach { target, reach } => {
                     if !self.approach(h, target, reach, moving) {
                         return;
@@ -2172,9 +2471,28 @@ impl Scene {
                         self.cancel(h);
                         return;
                     }
-                    let dir = match face {
-                        Some(t) => {
-                            let (a, b) = (self.feet_of(h), self.feet_of(t));
+                    if let Some(order) = effect_item_order(effect) {
+                        let t = match effect {
+                            Effect::Throw { target, .. } if target != usize::MAX => target,
+                            Effect::Throw { .. } => usize::MAX,
+                            _ => h,
+                        };
+                        if self.can_order(h, order, t).is_err() {
+                            self.cancel(h);
+                            return;
+                        }
+                    }
+                    let face_at = match effect {
+                        Effect::Throw {
+                            target: usize::MAX,
+                            at,
+                            ..
+                        } => Some((at.0 as f32, at.1 as f32)),
+                        _ => face.map(|t| self.feet_of(t)),
+                    };
+                    let dir = match face_at {
+                        Some(b) => {
+                            let a = self.feet_of(h);
                             if (a.0 - b.0).abs() + (a.1 - b.1).abs() < 1.0 {
                                 sprite_dir(&self.sprites[h])
                             } else {
@@ -2230,7 +2548,13 @@ impl Scene {
 
     /// Walk toward `target`; true once within `reach`.
     fn approach(&mut self, h: usize, target: usize, reach: f32, moving: bool) -> bool {
-        let (hp, tp) = (self.feet_of(h), self.feet_of(target));
+        let tp = self.feet_of(target);
+        self.approach_to(h, tp, reach, moving)
+    }
+
+    /// Walk toward map point `tp` (a target's feet or a ground point); true once within `reach`.
+    fn approach_to(&mut self, h: usize, tp: (f32, f32), reach: f32, moving: bool) -> bool {
+        let hp = self.feet_of(h);
         let d = ground_dist(hp, tp);
         if d <= reach {
             return true;
@@ -2413,7 +2737,110 @@ impl Scene {
                     self.heal(h, t);
                 }
             }
+            Effect::Throw { kind, target, at } => {
+                let item = match kind {
+                    Missile::Apple => ITEM_APPLE,
+                    Missile::Stone => ITEM_CATAPULT,
+                    Missile::Purse => ITEM_PURSE,
+                    Missile::Arrow => ITEM_BOW,
+                };
+                if self
+                    .actions
+                    .heroes
+                    .get_mut(&h)
+                    .is_some_and(|x| x.use_item(item))
+                {
+                    let to = if target == usize::MAX {
+                        (at.0 as f32, at.1 as f32)
+                    } else {
+                        self.feet_of(target)
+                    };
+                    self.launch_missile(h, kind, target, to);
+                }
+            }
+            Effect::Eat => self.eat_meat(h),
+            Effect::Whistle => {
+                // Case 0x3b of 0x496510: `FUN_0048cca0(10, hero position, …)` at the key frame [bin].
+                // No charge is used (the whistle has no ammunition) [bin: no `+0xe0` call].
+                let pos = self.feet_of(h);
+                self.heard(pos, WHISTLE_RADIUS, h, HeardKind::Whistle, None);
+                self.actions.push(ActionEvent::Whistled { tick: now, by: h });
+            }
         }
+    }
+
+    fn heard(&mut self, pos: (f32, f32), radius: f32, source: usize, kind: HeardKind, to: Option<usize>) {
+        self.actions.stimuli.heard.push(Heard {
+            pos,
+            radius,
+            source,
+            kind,
+            to,
+        });
+    }
+
+    /// Key frame of order 238 for a leg of lamb (case 0x2e of 0x496510): with item 14, `+0xec(14)`
+    /// then health + 80 (item 13: count − 1, + 40), capped at 100 through `+0xd4` [bin]. The engine
+    /// uses one charge of item 14 **[inf: `+0xec` is read as the item use]**.
+    fn eat_meat(&mut self, h: usize) {
+        let now = self.actions.now;
+        let Some(x) = self.actions.heroes.get_mut(&h) else {
+            return;
+        };
+        if !x.use_item(ITEM_MEAT) {
+            return;
+        }
+        let before = x.health;
+        x.health = (x.health + MEAT_HEALTH).min(HEAL_CAP);
+        let amount = x.health - before;
+        self.actions.push(ActionEvent::Healed {
+            tick: now,
+            target: h,
+            by: h,
+            amount,
+        });
+    }
+
+    /// A thrown missile from hero `h` toward `to` (aimed at `target`, or a ground point when
+    /// `target == usize::MAX`). Thrown missiles have no sprite yet (`ACCESSORIES_Apple/Stone/
+    /// MoneyBag.rhs` are not loaded) **[inf]**. The arc height is the first float passed to the
+    /// trajectory solver `FUN_004b4260`: apple 15, purse 15, stone 0.001 (flat, flag 1) [bin: values;
+    /// inf: meaning].
+    fn launch_missile(&mut self, h: usize, kind: Missile, target: usize, to: (f32, f32)) {
+        let now = self.actions.now;
+        let from = self.feet_of(h);
+        // Lead a moving character target as arrows do **[inf]**.
+        let mut to = to;
+        if target != usize::MAX {
+            let at = self.feet_of(target);
+            let vel = self.actions.npcs.get(&target).map_or((0.0, 0.0), |n| n.vel);
+            for _ in 0..3 {
+                let ticks = (ground_dist(from, to) / THROW_SPEED).ceil().max(1.0) as u64;
+                let s = &self.sprites[target];
+                to = match s.walk_state(now + ticks) {
+                    Some(w) if s.motion.is_none() => (w.pos.0 as f32, w.pos.1 as f32),
+                    _ => (at.0 + vel.0 * ticks as f32, at.1 + vel.1 * ticks as f32),
+                };
+            }
+        }
+        let d = ground_dist(from, to);
+        let ticks = (d / THROW_SPEED).ceil().max(1.0) as u64;
+        let peak = match kind {
+            Missile::Apple | Missile::Purse => 15.0,
+            _ => 0.0,
+        };
+        self.actions.projectiles.push(Projectile {
+            kind,
+            sprite: usize::MAX,
+            shooter: h,
+            target,
+            from: (from.0, from.1, 40.0),
+            to: (to.0, to.1, 30.0),
+            start: now,
+            ticks,
+            peak,
+            landed: None,
+        });
     }
 
     /// Key frame of order 217 / 238 (PC dispatcher 0x496510 case 0x2b, 0x497e78..0x497f12) [bin]:
@@ -2608,6 +3035,7 @@ impl Scene {
             target: t,
         });
         let p = Projectile {
+            kind: Missile::Arrow,
             sprite: sprite.unwrap_or(usize::MAX),
             shooter: h,
             target: t,
@@ -2666,6 +3094,46 @@ impl Scene {
         s.anim_start = now.saturating_sub(offset);
         s.anim_hold = false;
         s.hidden = false;
+    }
+
+    /// Arrival of a thrown missile (apple, stone, purse).
+    fn missile_landed(&mut self, p: &Projectile) {
+        let tick = self.actions.now;
+        let aim = (p.to.0, p.to.1);
+        let hit = (p.target != usize::MAX
+            && !self.sprites[p.target].hidden
+            && !self.is_down(p.target)
+            && ground_dist(self.feet_of(p.target), aim) <= ARROW_HIT_RADIUS)
+            .then_some(p.target);
+        self.actions.push(ActionEvent::MissileLanded {
+            tick,
+            kind: p.kind,
+            pos: aim,
+            hit,
+        });
+        let thrower = (p.from.0, p.from.1);
+        match (p.kind, hit) {
+            // Apple hit callback 0x4a6450: on a soldier (`type & 0x1f == 0x14`), `FUN_004a5810(1)` (a
+            // 1500-tick timer at `+0xa3c` and a marker) and `FUN_004a64a0(0x1c, +0x118)`: AI message
+            // type 2, `EVENT-APPLE`, with the thrower's position [bin].
+            (Missile::Apple, Some(t)) => {
+                if !self.actions.npcs.get(&t).is_some_and(|n| n.is_civilian) {
+                    self.heard(thrower, 0.0, p.shooter, HeardKind::Apple, Some(t));
+                }
+            }
+            // Stone hit 0x4baa30: unless the victim dodges, element 0x29 with (10, 100) [bin: the
+            // dodge roll reads the victim's fighting-profile word `+0x14` (`rand() % 100 < it`); not
+            // modelled **[inf]**].
+            (Missile::Stone, Some(t)) => {
+                self.on_hit(t, Some(p.shooter), STONE_HIT);
+            }
+            // Purse landing `FUN_004b9220`: hearing noise type 9 at the landing point, then 5-coin
+            // pieces scattered around it (`FUN_004a7e90`) [bin].
+            (Missile::Purse, _) => {
+                self.heard(aim, PURSE_RADIUS, p.shooter, HeardKind::Purse, None);
+            }
+            _ => {}
+        }
     }
 
     /// Hit reactions end, KO meters decay and knocked-out heroes get up.
@@ -2875,6 +3343,11 @@ impl Scene {
                 i += 1;
                 continue;
             }
+            if p.kind != Missile::Arrow {
+                self.actions.projectiles.remove(i);
+                self.missile_landed(&p);
+                continue;
+            }
             let aim = (p.to.0, p.to.1);
             let s = &self.sprites[p.target];
             let hit = !s.hidden && ground_dist(self.feet_of(p.target), aim) <= ARROW_HIT_RADIUS;
@@ -2971,6 +3444,12 @@ impl Actions {
                         w.u8(2);
                         w.bool(c);
                     }
+                    Step::ApproachPoint { at, reach } => {
+                        w.u8(3);
+                        w.i32(at.0);
+                        w.i32(at.1);
+                        w.f32(reach);
+                    }
                 });
                 w.opt(h.running.as_ref(), |w, rn| {
                     w.u16(rn.anim);
@@ -3037,6 +3516,7 @@ impl Actions {
             },
         );
         w.vec(&self.projectiles, |w, p| {
+            w.u8(missile_tag(p.kind));
             w.usize(p.sprite);
             w.usize(p.shooter);
             w.usize(p.target);
@@ -3059,6 +3539,18 @@ impl Actions {
         w.vec(&self.stimuli.hits, |w, &(v, s)| {
             w.usize(v);
             w.opt(s.as_ref(), |w, &x| w.usize(x));
+        });
+        // Item stimuli (save version 5).
+        w.vec(&self.stimuli.heard, |w, h| {
+            w.f32_pair(h.pos);
+            w.f32(h.radius);
+            w.usize(h.source);
+            w.u8(match h.kind {
+                HeardKind::Whistle => 0,
+                HeardKind::Purse => 1,
+                HeardKind::Apple => 2,
+            });
+            w.opt(h.to.as_ref(), |w, &t| w.usize(t));
         });
         w.vec(&self.events, write_action_event);
         w.i32(self.purse);
@@ -3101,6 +3593,10 @@ impl Actions {
                         effect: read_effect(r)?,
                     },
                     2 => Step::SetCrouched(r.bool()?),
+                    3 => Step::ApproachPoint {
+                        at: (r.i32()?, r.i32()?),
+                        reach: r.f32()?,
+                    },
                     t => anyhow::bail!("unknown Step tag {t}"),
                 })
             })?;
@@ -3239,6 +3735,7 @@ impl Actions {
         )?;
         self.projectiles = r.vec(|r| {
             Ok(Projectile {
+                kind: read_missile(r)?,
                 sprite: r.usize()?,
                 shooter: r.usize()?,
                 target: r.usize()?,
@@ -3253,6 +3750,20 @@ impl Actions {
         self.stimuli = Stimuli {
             noises: r.vec(|r| Ok((r.f32_pair()?, r.f32()?, r.usize()?)))?,
             hits: r.vec(|r| Ok((r.usize()?, r.opt(|r| r.usize())?)))?,
+            heard: r.vec(|r| {
+                Ok(Heard {
+                    pos: r.f32_pair()?,
+                    radius: r.f32()?,
+                    source: r.usize()?,
+                    kind: match r.u8()? {
+                        0 => HeardKind::Whistle,
+                        1 => HeardKind::Purse,
+                        2 => HeardKind::Apple,
+                        t => anyhow::bail!("unknown HeardKind tag {t}"),
+                    },
+                    to: r.opt(|r| r.usize())?,
+                })
+            })?,
         };
         self.events = r.vec(read_action_event)?;
         self.purse = r.i32()?;
@@ -3322,7 +3833,35 @@ fn write_effect(w: &mut crate::save::codec::BinWriter, e: Effect) {
             w.u8(10);
             w.usize(t);
         }
+        Effect::Throw { kind, target, at } => {
+            w.u8(11);
+            w.u8(missile_tag(kind));
+            w.usize(target);
+            w.i32(at.0);
+            w.i32(at.1);
+        }
+        Effect::Eat => w.u8(12),
+        Effect::Whistle => w.u8(13),
     }
+}
+
+fn missile_tag(m: Missile) -> u8 {
+    match m {
+        Missile::Arrow => 0,
+        Missile::Apple => 1,
+        Missile::Stone => 2,
+        Missile::Purse => 3,
+    }
+}
+
+fn read_missile(r: &mut crate::save::codec::BinReader<'_>) -> anyhow::Result<Missile> {
+    Ok(match r.u8()? {
+        0 => Missile::Arrow,
+        1 => Missile::Apple,
+        2 => Missile::Stone,
+        3 => Missile::Purse,
+        t => anyhow::bail!("unknown Missile tag {t}"),
+    })
 }
 
 fn read_effect(r: &mut crate::save::codec::BinReader<'_>) -> anyhow::Result<Effect> {
@@ -3338,6 +3877,13 @@ fn read_effect(r: &mut crate::save::codec::BinReader<'_>) -> anyhow::Result<Effe
         8 => Effect::Pickpocket(r.usize()?),
         9 => Effect::Revive(r.usize()?),
         10 => Effect::Heal(r.usize()?),
+        11 => Effect::Throw {
+            kind: read_missile(r)?,
+            target: r.usize()?,
+            at: (r.i32()?, r.i32()?),
+        },
+        12 => Effect::Eat,
+        13 => Effect::Whistle,
         t => anyhow::bail!("unknown Effect tag {t}"),
     })
 }
@@ -3523,6 +4069,23 @@ fn write_action_event(w: &mut crate::save::codec::BinWriter, ev: &ActionEvent) {
             w.usize(by);
             w.i32(amount);
         }
+        E::MissileLanded {
+            tick,
+            kind,
+            pos,
+            hit,
+        } => {
+            w.u8(16);
+            w.u64(tick);
+            w.u8(missile_tag(kind));
+            w.f32_pair(pos);
+            w.opt(hit.as_ref(), |w, &h| w.usize(h));
+        }
+        E::Whistled { tick, by } => {
+            w.u8(17);
+            w.u64(tick);
+            w.usize(by);
+        }
     }
 }
 
@@ -3631,6 +4194,16 @@ fn read_action_event(r: &mut crate::save::codec::BinReader<'_>) -> anyhow::Resul
             target: r.usize()?,
             by: r.usize()?,
             amount: r.i32()?,
+        },
+        16 => E::MissileLanded {
+            tick: r.u64()?,
+            kind: read_missile(r)?,
+            pos: r.f32_pair()?,
+            hit: r.opt(|r| r.usize())?,
+        },
+        17 => E::Whistled {
+            tick: r.u64()?,
+            by: r.usize()?,
         },
         t => anyhow::bail!("unknown ActionEvent tag {t}"),
     })

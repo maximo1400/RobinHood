@@ -93,6 +93,8 @@ fn campaign_round_trip() {
     orig.flag_1c0 = true;
     orig.values.insert(10, 2);
     orig.values.insert(0, -1);
+    orig.history = vec!["HA".into(), "SA".into(), "EZ".into()];
+    orig.current_over = true;
 
     save_campaign_to(&path, &orig).unwrap();
     let prog = load_campaign_from(&path).unwrap();
@@ -112,6 +114,7 @@ fn campaign_round_trip() {
     assert_eq!((&restored.chosen, &restored.current, &restored.previous), (&orig.chosen, &orig.current, &orig.previous));
     assert_eq!((restored.level, restored.money, restored.prepare, restored.flag_1c0), (Some(3), 120, true, true));
     assert_eq!(restored.values, orig.values);
+    assert_eq!((&restored.history, restored.current_over), (&orig.history, true));
     assert_eq!(restored.rng_state(), orig.rng_state());
     assert_eq!(restored.next().map(|m| &m.id), orig.next().map(|m| &m.id));
 

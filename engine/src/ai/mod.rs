@@ -15,6 +15,7 @@ pub mod overlay;
 pub mod perception;
 pub mod rail;
 
+use crate::actions::HeardKind;
 use crate::anim::{AnimTable, dir_from_vector};
 use crate::formats::actors::ActorKind;
 use crate::nav::{NavMesh, Vec2};
@@ -39,6 +40,8 @@ pub mod sub {
     pub const CIVILIAN_ADMIRING_HERO: u8 = 0x3b;
     pub const SEEKPOINT: u8 = 0x49;
     pub const SEEKPOINT_WATCHING: u8 = 0x4a;
+    /// Reaction to a whistle (hearing noise type 10, `FUN_00433830`).
+    pub const SEEKING_JUST_WATCHING: u8 = 0x52;
     pub const SEEKING_COMBAT_ALERT: u8 = 0x8c;
     pub const SEEKING_COMBAT_ALERT_REACTIONTIME: u8 = 0x8d;
     pub const ATTACKING_REACTIONTIME_TURNING: u8 = 0x98;
@@ -912,6 +915,39 @@ impl Ai {
                 }
             }
         }
+        for h in st.heard {
+            for i in 0..self.npcs.len() {
+                let n = &self.npcs[i];
+                if n.locked || n.role != Role::Guard || n.sprite == h.source || scene.npc_disabled(n.sprite) {
+                    continue;
+                }
+                if h.to.is_some_and(|t| t != n.sprite) {
+                    continue;
+                }
+                if h.to.is_none() {
+                    let me = self.point3(scene, n.sprite);
+                    if perception::hear(me, [h.pos.0, h.pos.1, me[2]], h.radius, 0.0) <= 0.0 {
+                        continue;
+                    }
+                }
+                let main = n.main;
+                let (state, s, ticks) = match h.kind {
+                    // `FUN_00433830`: hearing type 10 → (3, 0x52 SEEKING-JUST-WATCHING), 60 ticks [C].
+                    HeardKind::Whistle if main < ATTACKING => (SEEKING, sub::SEEKING_JUST_WATCHING, 60),
+                    // Types 1/2/9 in DEFAULT → (2, 0x1d), look, 50 ticks [C]; WONDERING too **[inf]**.
+                    HeardKind::Purse if main <= WONDERING => (WONDERING, sub::WONDERING_WATCHING, 50),
+                    // `EVENT-APPLE` (`FUN_0042e450` case 0x1c, main states 0..3): position stored at AI
+                    // `+0xd0`, main state 2 [C]; substate and timer reuse the noise look **[inf]**.
+                    HeardKind::Apple if main < ATTACKING => (WONDERING, sub::WONDERING_WATCHING, 50),
+                    _ => continue,
+                };
+                self.halt(scene, i);
+                self.face_point(scene, i, h.pos);
+                let n = &mut self.npcs[i];
+                (n.last_seen, n.body, n.body_meter, n.noise, n.head) = (h.pos, None, 0.0, true, 0.0);
+                self.set(i, state, s, tick + ticks);
+            }
+        }
     }
 
     /// Bodies (knocked out, dead, tied) in sight fill meter kind 1 (`EVENT-SEESBODY`, `FUN_00487d00`).
@@ -1030,7 +1066,7 @@ impl Ai {
                     }
                 }
             }
-            sub::WONDERING_WATCHING if n.noise => {
+            sub::WONDERING_WATCHING | sub::SEEKING_JUST_WATCHING if n.noise => {
                 if timed_out {
                     // Go and look where the noise came from **[inf: the game's follow-up substate]**.
                     self.npcs[i].noise = false;

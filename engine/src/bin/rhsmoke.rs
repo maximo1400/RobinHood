@@ -4,9 +4,19 @@
 //! stuck states, and save/load mismatches.
 //!
 //! Usage: `rhsmoke [--data DIR] [--mission M]... [--seeds S1,S2,...] [--ticks N] [--no-script] [-v]`
+//!
+//! `rhsmoke --campaign [--no-load] [--seeds ...] [--ticks N] [-v]` walks the whole campaign through
+//! the game state machine instead ([`rhviewer::playthrough`]): intro, map picks, teams, briefings,
+//! forced victories (some lost and retried first), quits and "Continue", `campaign.toml` reloads,
+//! the outro and the epilogue. Unless `--no-load`, every mission (and the HQ) is loaded with its
+//! team and script, linked to the campaign and run for `--ticks` ticks (default 100); the epilogue runs
+//! until its sequences end.
 
 use anyhow::{Context, Result, bail};
 use rhviewer::actions::Order;
+use rhviewer::campaign::{Campaign, pc_index};
+use rhviewer::game::GameFlow;
+use rhviewer::playthrough::{WalkOptions, walk};
 use rhviewer::gamedata::GameData;
 use rhviewer::nav::{Caps, NavMesh, Vec2};
 use rhviewer::save::{
@@ -133,6 +143,9 @@ struct Args {
     ticks: u64,
     no_script: bool,
     verbose: bool,
+    campaign: bool,
+    no_load: bool,
+    ticks_set: bool,
 }
 
 fn parse_args() -> Result<Args> {
@@ -143,6 +156,9 @@ fn parse_args() -> Result<Args> {
         ticks: DEFAULT_TICKS,
         no_script: false,
         verbose: false,
+        campaign: false,
+        no_load: false,
+        ticks_set: false,
     };
     let mut it = std::env::args().skip(1);
     while let Some(arg) = it.next() {
@@ -150,7 +166,7 @@ fn parse_args() -> Result<Args> {
         match arg.as_str() {
             "-h" | "--help" => {
                 println!(
-                    "usage: rhsmoke [--data DIR] [--mission M]... [--seeds S1,S2,...] [--ticks N] [--no-script] [-v]"
+                    "usage: rhsmoke [--data DIR] [--mission M]... [--seeds S1,S2,...] [--ticks N] [--no-script] [-v]\n       rhsmoke --campaign [--no-load] [--seeds S1,S2,...] [--ticks N] [-v]"
                 );
                 std::process::exit(0);
             }
@@ -166,7 +182,12 @@ fn parse_args() -> Result<Args> {
                     bail!("--seeds must not be empty");
                 }
             }
-            "--ticks" => a.ticks = val()?.parse().context("--ticks")?,
+            "--ticks" => {
+                a.ticks = val()?.parse().context("--ticks")?;
+                a.ticks_set = true;
+            }
+            "--campaign" => a.campaign = true,
+            "--no-load" => a.no_load = true,
             "--no-script" => a.no_script = true,
             "-v" | "--verbose" => a.verbose = true,
             s => bail!("unknown option {s}"),
@@ -970,9 +991,141 @@ fn run_mission_catching_panics(
     }
 }
 
+/// Load `stem` like the game does for the campaign (team, script linked to the campaign), run it for
+/// `ticks` ticks (the epilogue: until its sequences let the victory through) and hand the script's
+/// effects back to the campaign. Returns the epilogue length in ticks.
+fn campaign_mission(gd: &GameData, flow: &mut GameFlow, stem: &str, ticks: u64) -> std::result::Result<Option<u64>, String> {
+    let team = flow.team_for_load(stem);
+    let mut scene = Scene::load_with_team(gd, stem, team.as_deref()).map_err(|e| format!("Scene::load: {e:#}"))?;
+    if let Some(team) = &team {
+        let deployed: Vec<u32> = scene.heroes().iter().filter_map(|&h| pc_index(&scene.sprites[h].label)).collect();
+        let on_map = |n: &String| pc_index(n).is_some_and(|p| deployed.iter().any(|&d| d == p || (d <= 1 && p <= 1)));
+        if !team.iter().any(on_map) {
+            return Err(format!("none of the team {team:?} is on the map (heroes {deployed:?})"));
+        }
+    }
+    let mut rt = ScriptRuntime::load(gd, &scene).map_err(|e| format!("ScriptRuntime::load: {e:#}"))?.ok_or("no script")?;
+    rt.popup_auto_close = Some(5);
+    flow.link_script(&mut rt);
+    rt.start(&scene);
+    let epilogue = flow.in_epilogue();
+    // Epilogue: at most 10 minutes of game time.
+    let limit = if epilogue { 25 * 600 } else { ticks };
+    let mut ended = None;
+    for t in 1..=limit {
+        scene.step(t);
+        let _ = scene.drain_action_events();
+        while rt.tick <= t {
+            rt.tick(&mut scene);
+        }
+        let _ = rt.host.dialog_boxes.drain(..);
+        let _ = rt.take_ui_events();
+        let _ = rt.take_sound_events();
+        if epilogue && rt.outcome() == Some(Outcome::Victory) && flow.outcome_ready(Some(&rt)) {
+            ended = Some(t);
+            break;
+        }
+    }
+    if !rt.errors.is_empty() {
+        return Err(format!("script errors: {:?}", rt.errors));
+    }
+    if epilogue && ended.is_none() {
+        return Err(format!("the epilogue did not end within {limit} ticks"));
+    }
+    flow.absorb_script(&mut rt, &scene);
+    Ok(ended)
+}
+
+fn run_campaign(gd: &GameData, args: &Args, seed: u64) -> bool {
+    let template = match Campaign::load(gd, seed as u32) {
+        Ok(c) => c,
+        Err(e) => {
+            println!("[FAIL] campaign: {e:#}");
+            return false;
+        }
+    };
+    let mut c = template.clone();
+    c.reset((seed as u32).max(1));
+    let mut flow = GameFlow::new(Some(c));
+    let dir = std::env::temp_dir().join(format!("rhsmoke-campaign-{}-{seed}", std::process::id()));
+    if let Err(e) = std::fs::create_dir_all(&dir) {
+        println!("[FAIL] {}: {e}", dir.display());
+        return false;
+    }
+    let opts = WalkOptions { save_dir: Some(dir.clone()), ..Default::default() };
+    let ticks = if args.ticks_set { args.ticks } else { 100 };
+    let load = !args.no_load;
+    let mut loaded = 0usize;
+    let mut epilogue_ticks = None;
+    let verbose = args.verbose;
+    let mut hook = |flow: &mut GameFlow, stem: &str| -> std::result::Result<(), String> {
+        if !load {
+            return Ok(());
+        }
+        LAST_PANIC.with(|c| *c.borrow_mut() = None);
+        let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| campaign_mission(gd, flow, stem, ticks)));
+        loaded += 1;
+        match res {
+            Ok(Ok(e)) => {
+                if e.is_some() {
+                    epilogue_ticks = e;
+                }
+                if verbose {
+                    println!("  loaded {stem}");
+                }
+                Ok(())
+            }
+            Ok(Err(e)) => Err(e),
+            Err(p) => {
+                let msg = p.downcast_ref::<&str>().map(|s| s.to_string()).or_else(|| p.downcast_ref::<String>().cloned()).unwrap_or_default();
+                Err(format!("PANIC {}: {msg}", LAST_PANIC.with(|c| c.borrow_mut().take()).unwrap_or_default()))
+            }
+        }
+    };
+    let r = walk(&mut flow, &template, &opts, &mut hook);
+    let _ = std::fs::remove_dir_all(&dir);
+    if args.verbose {
+        for l in &r.log {
+            println!("  {l}");
+        }
+    }
+    let ok = r.issues.is_empty() && r.finished;
+    println!(
+        "[{}] campaign seed={seed}: {} missions won, {} HQ visits, {} levels loaded, {} retries, {} quit/continue, {} save round trips, cinematics {:?}{}",
+        if ok { "OK" } else { "FAIL" },
+        r.played.len(),
+        r.hq_visits,
+        loaded,
+        r.retries,
+        r.resumes,
+        r.saves_checked,
+        r.cinematics,
+        epilogue_ticks.map_or(String::new(), |t| format!(", epilogue {:.1} s", t as f64 * TICK_SECONDS)),
+    );
+    let story: Vec<&str> = r.played.iter().filter(|id| !id.starts_with('T') && !(id.starts_with('E') && id.as_str() != "EI" && id.as_str() != "EZ" && id.as_str() != "EY")).map(String::as_str).collect();
+    println!("  path: {}", story.join(" → "));
+    for i in &r.issues {
+        println!("  ISSUE: {i}");
+    }
+    ok
+}
+
 fn main() -> Result<()> {
     let args = parse_args()?;
     let gd = GameData::new(&args.data)?;
+    if args.campaign {
+        let mut failed = 0;
+        for &seed in &args.seeds {
+            if !run_campaign(&gd, &args, seed) {
+                failed += 1;
+            }
+        }
+        println!("Summary: {} campaign runs, {failed} failed", args.seeds.len());
+        if failed > 0 {
+            std::process::exit(1);
+        }
+        return Ok(());
+    }
     let missions = if args.missions.is_empty() {
         list_missions(&gd)?
     } else {

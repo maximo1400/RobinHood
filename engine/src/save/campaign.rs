@@ -38,6 +38,10 @@ pub struct CampaignProgress {
     pub lost: Vec<String>,
     pub team: Vec<usize>,
     pub values: BTreeMap<i32, i32>,
+    /// The current mission was won ([`Campaign::current_over`]).
+    pub current_over: bool,
+    /// Recently played missions ([`Campaign::history`]).
+    pub history: Vec<String>,
 }
 
 fn fmt_member(m: &Member) -> String {
@@ -88,6 +92,8 @@ impl CampaignProgress {
             lost: c.lost.iter().map(fmt_member).collect(),
             team: c.team.clone(),
             values: c.values.clone(),
+            current_over: c.current_over,
+            history: c.history.clone(),
         }
     }
 
@@ -119,11 +125,15 @@ impl CampaignProgress {
             c.lost = self.lost.iter().filter_map(|s| parse_member(s)).collect();
             c.team = self.team.iter().copied().filter(|&b| b < c.band.len()).collect();
             c.values = self.values.clone();
+            c.current_over = self.current_over;
+            c.history = self.history.clone();
         } else {
             // Migration from version 1: no HQ state was kept; the band follows the rescues won.
             c.band_from_history();
         }
-        if c.offer.is_empty() && !c.won() {
+        // Version 2 keeps the offer as it was (it may be empty: the only offered mission was picked);
+        // rebuilding it here would re-offer the current mission and roll the random appearance again.
+        if self.version < 2 && c.offer.is_empty() && !c.won() {
             c.refresh();
         }
     }
@@ -150,6 +160,8 @@ pub fn encode_campaign(p: &CampaignProgress) -> String {
     out.push_str(&format!("money = {}\n", p.money));
     out.push_str(&format!("prepare = {}\n", p.prepare));
     out.push_str(&format!("flag_1c0 = {}\n", p.flag_1c0));
+    out.push_str(&format!("current_over = {}\n", p.current_over));
+    out.push_str(&format!("history = {}\n", fmt_str_list(&p.history)));
     out.push_str(&format!("band = {}\n", fmt_str_list(&p.band)));
     out.push_str(&format!("lost = {}\n", fmt_str_list(&p.lost)));
     let team: Vec<String> = p.team.iter().map(|b| b.to_string()).collect();
@@ -240,6 +252,8 @@ pub fn decode_campaign(text: &str) -> Result<CampaignProgress> {
                 "money" => out.money = val.parse().with_context(|| format!("campaign line {}: invalid money", line_no + 1))?,
                 "prepare" => out.prepare = val.parse().with_context(|| format!("campaign line {}: invalid bool", line_no + 1))?,
                 "flag_1c0" => out.flag_1c0 = val.parse().with_context(|| format!("campaign line {}: invalid bool", line_no + 1))?,
+                "history" => out.history = parse_str_list(val, line_no + 1)?,
+                "current_over" => out.current_over = val.parse().with_context(|| format!("campaign line {}: invalid bool", line_no + 1))?,
                 "band" => out.band = parse_str_list(val, line_no + 1)?,
                 "lost" => out.lost = parse_str_list(val, line_no + 1)?,
                 "team" => {

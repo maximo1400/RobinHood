@@ -1,0 +1,486 @@
+//! Headless campaign playthrough: drives [`GameFlow`] from "New game" to the end of the campaign
+//! without a window (no SDL, no rendering), the way a player would — intro, map pick, team, briefing,
+//! a forced mission victory, the outcome screen, the HQ again … the outro movie, the epilogue level
+//! and back to the main menu. Along the way it checks the campaign rules and exercises
+//! defeat → retry, quitting to the menu and "Continue", and the `campaign.toml` / `settings.toml`
+//! round trips. Used by `rhsmoke --campaign` (which also loads every mission) and `playthrough::tests`.
+//! See `notes/game-flow.md` ("Playthrough check").
+
+use crate::campaign::{Campaign, MissionType, OUTRO_FILE};
+use crate::game::{Command, GameFlow, OutcomeChoice, State};
+use crate::save::CampaignProgress;
+use crate::script::host::Outcome;
+use crate::ui::{MenuSettings, UiAction};
+use std::path::PathBuf;
+
+/// What the walk exercises besides the straight path.
+#[derive(Debug, Clone)]
+pub struct WalkOptions {
+    /// Directory for `campaign.toml` / `settings.toml` round trips (`None` = skip them).
+    pub save_dir: Option<PathBuf>,
+    /// Save and reload the campaign after every n-th victory (0 = never).
+    pub save_every: usize,
+    /// Lose every n-th mission once before winning it (0 = never): defeat → retry.
+    pub defeat_every: usize,
+    /// Quit to the main menu and "Continue" at every n-th HQ visit / mission (0 = never).
+    pub quit_every: usize,
+    /// Safety cap on state-machine steps.
+    pub max_steps: usize,
+}
+
+impl Default for WalkOptions {
+    fn default() -> Self {
+        WalkOptions { save_dir: None, save_every: 3, defeat_every: 4, quit_every: 5, max_steps: 5000 }
+    }
+}
+
+/// Result of a walk.
+#[derive(Debug, Default)]
+pub struct WalkReport {
+    /// One line per notable step.
+    pub log: Vec<String>,
+    /// Mission ids won, in order.
+    pub played: Vec<String>,
+    /// Cinematics requested, in order.
+    pub cinematics: Vec<String>,
+    /// Broken rules / transitions found.
+    pub issues: Vec<String>,
+    /// The campaign ended (epilogue won, back at the main menu).
+    pub finished: bool,
+    pub hq_visits: usize,
+    pub saves_checked: usize,
+    pub retries: usize,
+    pub resumes: usize,
+}
+
+/// Called when a mission is on screen (state `Playing`), before its forced outcome: `rhsmoke` loads
+/// the level and runs its script there. An error is recorded as an issue.
+pub type MissionHook<'a> = dyn FnMut(&mut GameFlow, &str) -> Result<(), String> + 'a;
+
+/// Progress snapshot used to compare campaign states.
+fn progress(flow: &GameFlow) -> Option<CampaignProgress> {
+    flow.campaign.as_ref().map(CampaignProgress::from_campaign)
+}
+
+fn load_stem(cmd: &Command) -> Option<&str> {
+    match cmd {
+        Command::Load(s) | Command::NewCampaign(s) => Some(s),
+        _ => None,
+    }
+}
+
+/// Walk the campaign from the main menu to its end. `template` is a freshly loaded campaign (its
+/// mission table and PC skills are reused when a saved `campaign.toml` is read back).
+pub fn walk(flow: &mut GameFlow, template: &Campaign, opts: &WalkOptions, hook: &mut MissionHook<'_>) -> WalkReport {
+    let mut r = WalkReport::default();
+    macro_rules! issue {
+        ($($t:tt)*) => {{
+            let m = format!($($t)*);
+            r.log.push(format!("ISSUE: {m}"));
+            r.issues.push(m);
+        }};
+    }
+    if flow.campaign.is_none() {
+        issue!("no campaign (profile.cpf mission table missing)");
+        return r;
+    }
+    if let Some(dir) = &opts.save_dir {
+        check_settings(dir, &mut r);
+    }
+
+    // Start-up: the intro before the main menu.
+    let cmd = flow.startup();
+    if flow.cinematics {
+        if cmd != Command::PlayCinematic("Intro".into()) || flow.state != State::Cinematic {
+            issue!("start-up did not play the intro: {cmd:?} in {:?}", flow.state);
+        } else {
+            r.cinematics.push("Intro".into());
+            let after = flow.cinematic_done();
+            if after != Command::None || flow.state != State::Menu {
+                issue!("after the intro: {after:?} in {:?}, expected the main menu", flow.state);
+            }
+        }
+    }
+
+    // "New game".
+    let cmd = flow.on_ui(&UiAction::NewCampaign);
+    let first = flow.campaign.as_ref().and_then(|c| c.by_id("HA")).map(|m| m.file.clone());
+    match &cmd {
+        Command::NewCampaign(f) if Some(f) == first.as_ref() && flow.state == State::Briefing => {
+            r.log.push(format!("new campaign -> {f}"));
+        }
+        other => issue!("New game gave {other:?} in {:?}, expected NewCampaign(H01) + briefing", flow.state),
+    }
+    if flow.campaign.as_ref().is_some_and(|c| c.band.len() != 1 || !c.done.is_empty()) {
+        issue!("New game did not reset the band / progress");
+    }
+
+    let mut defeated: Option<String> = None;
+    let mut wins = 0usize;
+    let mut missions_seen = 0usize;
+    let mut tried_map_close = false;
+    let mut tried_team_back = false;
+    let mut hq_hooked = false;
+    let mut steps = 0usize;
+    while steps < opts.max_steps {
+        steps += 1;
+        match flow.state {
+            State::Cinematic => {
+                let name = flow.cinematic.clone().unwrap_or_default();
+                r.log.push(format!("cinematic {name}"));
+                r.cinematics.push(name);
+                let cmd = flow.cinematic_done();
+                if load_stem(&cmd).is_none() && flow.state != State::Menu {
+                    issue!("cinematic resumed with {cmd:?} in {:?}", flow.state);
+                }
+            }
+            State::Briefing => {
+                let stem = flow.mission.clone().unwrap_or_default();
+                let c = flow.campaign.as_ref().expect("campaign");
+                let cur = c.current.as_deref().and_then(|id| c.by_id(id));
+                if !cur.is_some_and(|m| m.file.eq_ignore_ascii_case(&stem)) {
+                    issue!("briefing for {stem} but the campaign's current mission is {:?}", c.current);
+                }
+                if !flow.in_campaign {
+                    issue!("{stem} started outside the campaign");
+                }
+                if flow.team_for_load(&stem).is_none_or(|t| t.is_empty()) {
+                    issue!("{stem}: no team to deploy");
+                }
+                flow.briefing_closed();
+                if flow.state != State::Playing {
+                    issue!("briefing for {stem} did not start the mission");
+                    break;
+                }
+            }
+            State::CampaignMap => {
+                r.hq_visits += 1;
+                if !hq_hooked {
+                    hq_hooked = true;
+                    if let Err(e) = hook(flow, crate::campaign::HQ_FILE) {
+                        issue!("{}: {e}", crate::campaign::HQ_FILE);
+                    }
+                }
+                let c = flow.campaign.as_ref().expect("campaign");
+                if !flow.in_hq() {
+                    issue!("campaign map outside the HQ ({:?})", flow.mission);
+                }
+                if c.band.iter().any(|m| m.health < 100) {
+                    issue!("band not healed in Sherwood");
+                }
+                let marks = c.map_marks();
+                if marks.is_empty() {
+                    issue!("empty campaign map (done {:?})", sorted(&c.done));
+                    break;
+                }
+                for m in &marks {
+                    let mission = &c.missions[m.mission];
+                    if !mission.playable() || m.location == crate::campaign::HQ_LOCATION || !(1..=9).contains(&m.location) {
+                        issue!("map offers {} at location {}", mission.id, m.location);
+                    }
+                }
+                let offer: Vec<&str> = marks.iter().map(|m| c.missions[m.mission].id.as_str()).collect();
+                r.log.push(format!("HQ #{}: offer {offer:?}", r.hq_visits));
+                // Quit to the menu from the map and continue: same HQ, same offer, no new turn.
+                if opts.quit_every > 0 && r.hq_visits.is_multiple_of(opts.quit_every) {
+                    let before = progress(flow);
+                    let q = flow.on_ui(&UiAction::QuitToMainMenu);
+                    reload(flow, template, opts, &mut r, "quit at the map");
+                    let cont = flow.on_ui(&UiAction::PlayCampaign);
+                    r.resumes += 1;
+                    if q != Command::Unload || load_stem(&cont) != Some(crate::campaign::HQ_FILE) || flow.state != State::CampaignMap {
+                        issue!("quit at the map / Continue: {q:?} then {cont:?} in {:?}", flow.state);
+                    }
+                    if progress(flow) != before {
+                        issue!("Continue at the map changed the campaign");
+                    }
+                }
+                if !tried_map_close {
+                    // "Return to Sherwood" and M again.
+                    tried_map_close = true;
+                    flow.map_close();
+                    let in_camp = flow.state == State::Playing;
+                    flow.open_map();
+                    if !in_camp || flow.state != State::CampaignMap {
+                        issue!("map close / reopen in the camp failed ({:?})", flow.state);
+                    }
+                }
+                let pick = flow.campaign.as_ref().and_then(|c| c.map_marks().first().map(|m| m.mission)).expect("offer");
+                flow.map_select(pick);
+                if flow.map_pick != Some(pick) {
+                    issue!("map pick of mission #{pick} ignored");
+                }
+                flow.map_confirm(true);
+                if flow.state != State::TeamSelect {
+                    issue!("Select team did not open the team screen ({:?})", flow.state);
+                    break;
+                }
+            }
+            State::TeamSelect => {
+                if !tried_team_back {
+                    tried_team_back = true;
+                    let chosen = flow.campaign.as_ref().and_then(|c| c.chosen.clone());
+                    flow.team_back();
+                    let back = flow.state == State::CampaignMap && flow.campaign.as_ref().is_some_and(|c| c.chosen.is_none());
+                    let idx = chosen.as_deref().and_then(|id| flow.campaign.as_ref()?.missions.iter().position(|m| m.id == id));
+                    let reoffered = idx.is_some_and(|i| flow.campaign.as_ref().is_some_and(|c| c.offer.contains(&i)));
+                    if !back || !reoffered {
+                        issue!("Select another mission did not put {chosen:?} back on the map");
+                    }
+                    continue;
+                }
+                let c = flow.campaign.as_mut().expect("campaign");
+                let chosen = c.chosen.clone().unwrap_or_default();
+                // Fill the team until the mission's PCs and skills are there (the player's job).
+                for b in 0..c.band.len() {
+                    if c.team_complete() {
+                        break;
+                    }
+                    if !c.team.contains(&b) {
+                        if c.team.len() >= crate::campaign::MAX_TEAM
+                            && let Some(k) = c.team.iter().rposition(|&x| x != 0)
+                        {
+                            c.team.remove(k);
+                        }
+                        c.toggle_member(b);
+                    }
+                }
+                if !c.team_complete() {
+                    issue!("{chosen}: no valid team (required PCs {:?}, missing skills {:?}, band {:?})", c.required(), c.missing_skills(), c.band.iter().map(|m| m.rhs()).collect::<Vec<_>>());
+                }
+                let file = c.by_id(&chosen).map(|m| m.file.clone());
+                let cmd = flow.team_send();
+                if load_stem(&cmd) != file.as_deref() || flow.state != State::Briefing {
+                    issue!("Send team for {chosen}: {cmd:?} in {:?}", flow.state);
+                    break;
+                }
+            }
+            State::Playing if flow.in_hq() => {
+                flow.open_map();
+                if flow.state == State::Playing {
+                    issue!("M in the camp did not open the map");
+                    break;
+                }
+            }
+            State::Playing => {
+                let stem = flow.mission.clone().unwrap_or_default();
+                let Some((id, kind, level_change)) = flow.campaign.as_ref().and_then(|c| c.by_file(&stem)).map(|m| (m.id.clone(), m.kind, m.level_change)) else {
+                    issue!("{stem} is not in the mission table");
+                    break;
+                };
+                missions_seen += 1;
+                hq_hooked = false;
+                // Baseline for the defeat check: the hook may run the script and hand its effects back.
+                let before_hook = progress(flow);
+                if let Err(e) = hook(flow, &stem) {
+                    issue!("{stem}: {e}");
+                }
+                let epilogue = stem.eq_ignore_ascii_case(OUTRO_FILE);
+                // Quit mid-mission, restart the game (campaign.toml) and Continue.
+                if opts.quit_every > 0 && missions_seen.is_multiple_of(opts.quit_every) && !epilogue {
+                    flow.on_ui(&UiAction::OpenPauseMenu);
+                    let q = flow.on_ui(&UiAction::QuitToMainMenu);
+                    reload(flow, template, opts, &mut r, "quit mid-mission");
+                    let cont = flow.on_ui(&UiAction::PlayCampaign);
+                    r.resumes += 1;
+                    if q != Command::Unload || load_stem(&cont) != Some(stem.as_str()) || flow.state != State::Briefing {
+                        issue!("quit in {stem} / Continue: {q:?} then {cont:?} in {:?}", flow.state);
+                        break;
+                    }
+                    continue;
+                }
+                // Defeat → retry restores the campaign (only the failure count moves).
+                if opts.defeat_every > 0 && missions_seen.is_multiple_of(opts.defeat_every) && defeated.as_deref() != Some(&stem) && !epilogue {
+                    defeated = Some(stem.clone());
+                    let before = before_hook;
+                    // Something the failed attempt did (a recruit) must not stick.
+                    if let Some(c) = flow.campaign.as_mut() {
+                        c.recruit(1, 5, 5);
+                    }
+                    flow.mission_over(Outcome::Defeat);
+                    let choices = flow.outcome_choices();
+                    if choices != [OutcomeChoice::Retry, OutcomeChoice::Menu] {
+                        issue!("{stem} defeat screen offers {choices:?}");
+                    }
+                    let mut after = progress(flow);
+                    if let (Some(a), Some(b)) = (after.as_mut(), before.as_ref()) {
+                        if a.failed.get(&id).copied().unwrap_or(0) != b.failed.get(&id).copied().unwrap_or(0) + 1 {
+                            issue!("{stem} defeat not counted");
+                        }
+                        a.failed = b.failed.clone();
+                        if kind.strategic() {
+                            a.level = b.level;
+                        }
+                        if a != b {
+                            issue!("{stem} defeat changed the campaign beyond the failure count");
+                        }
+                    }
+                    let cmd = flow.choose(OutcomeChoice::Retry);
+                    r.retries += 1;
+                    if load_stem(&cmd) != Some(stem.as_str()) || flow.state != State::Briefing {
+                        issue!("{stem} retry: {cmd:?} in {:?}", flow.state);
+                        break;
+                    }
+                    r.log.push(format!("{id} lost, retried"));
+                    continue;
+                }
+                let renown = flow.campaign.as_ref().map_or(0, |c| c.renown);
+                let defences = |f: &GameFlow| f.campaign.as_ref().map_or(0, |c| c.done.iter().filter(|d| c.by_id(d).is_some_and(|m| m.kind == MissionType::Defence)).count());
+                let defences_before = defences(flow);
+                flow.mission_over(Outcome::Victory);
+                // The rescue scripts' #232 AddPCToGang (scripts do not run to their end here).
+                if let Some(c) = flow.campaign.as_mut() {
+                    c.band_from_history();
+                }
+                // A defence resolved by this victory sets its own level (`FUN_00456190`).
+                let defence_resolved = defences(flow) != defences_before;
+                let c = flow.campaign.as_ref().expect("campaign");
+                if !c.done.contains(&id) || c.renown != renown + 1 {
+                    issue!("{id} victory not recorded");
+                }
+                if level_change[0] != 0xff && !defence_resolved && !(c.level == Some(level_change[0]) || (level_change[0] == 9 && c.outro_due())) {
+                    issue!("{id} victory set level {:?}, table says {}", c.level, level_change[0]);
+                }
+                if kind == MissionType::Story && c.offer.iter().any(|&i| c.missions[i].id == id) {
+                    issue!("{id} offered again after its victory");
+                }
+                wins += 1;
+                r.played.push(id.clone());
+                r.log.push(format!("{id} ({stem}) won; level {:?}, band {}", c.level, c.band.len()));
+                if opts.save_every > 0 && wins.is_multiple_of(opts.save_every) {
+                    reload(flow, template, opts, &mut r, &format!("after {id}"));
+                }
+                let over = flow.campaign.as_ref().is_some_and(Campaign::over);
+                let choices = flow.outcome_choices();
+                if over != !choices.contains(&OutcomeChoice::Next) {
+                    issue!("{id} victory screen offers {choices:?} (campaign over: {over})");
+                }
+                let cmd = flow.choose(if over { OutcomeChoice::Menu } else { OutcomeChoice::Next });
+                if over {
+                    if cmd != Command::Unload || flow.state != State::Menu {
+                        issue!("the end did not go back to the menu: {cmd:?}");
+                    }
+                } else if cmd == Command::None {
+                    issue!("{id}: Next did nothing");
+                    break;
+                }
+            }
+            State::Menu => {
+                let over = flow.campaign.as_ref().is_some_and(Campaign::over);
+                if !over {
+                    issue!("back at the main menu before the end");
+                }
+                r.finished = over;
+                break;
+            }
+            s => {
+                issue!("unexpected state {s:?}");
+                break;
+            }
+        }
+    }
+    if steps >= opts.max_steps {
+        issue!("step cap reached ({steps})");
+    }
+    // The end: every story mission, the outro movie, the epilogue, "Continue" has nothing left.
+    if let Some(c) = flow.campaign.as_ref() {
+        let missing: Vec<&str> = c.missions.iter().filter(|m| m.kind == MissionType::Story && m.playable() && !c.done.contains(&m.id)).map(|m| m.id.as_str()).collect();
+        if !missing.is_empty() {
+            issue!("story missions never played: {missing:?}");
+        }
+        if !r.played.last().is_some_and(|id| c.by_id(id).is_some_and(|m| m.file.eq_ignore_ascii_case(OUTRO_FILE))) {
+            issue!("the epilogue ({OUTRO_FILE}) was not the last mission: {:?}", r.played.last());
+        }
+    }
+    if flow.cinematics && !r.cinematics.iter().any(|c| c == "Outro") {
+        issue!("the outro movie never played");
+    }
+    if r.finished && flow.on_ui(&UiAction::PlayCampaign) != Command::None {
+        issue!("Continue after the end still starts something");
+    }
+    r
+}
+
+fn sorted(s: &std::collections::HashSet<String>) -> Vec<&str> {
+    let mut v: Vec<&str> = s.iter().map(String::as_str).collect();
+    v.sort();
+    v
+}
+
+/// Save `campaign.toml`, read it back into a fresh campaign (as a restarted game would) and swap it in.
+fn reload(flow: &mut GameFlow, template: &Campaign, opts: &WalkOptions, r: &mut WalkReport, when: &str) {
+    let Some(dir) = opts.save_dir.as_ref() else { return };
+    let Some(c) = flow.campaign.as_ref() else { return };
+    let path = dir.join("campaign.toml");
+    let res = crate::save::save_campaign_to(&path, c).and_then(|()| crate::save::load_campaign_from(&path));
+    match res {
+        Ok(p) => {
+            let mut fresh = template.clone();
+            fresh.reset(1);
+            p.apply_to(&mut fresh);
+            let (a, b) = (CampaignProgress::from_campaign(c), CampaignProgress::from_campaign(&fresh));
+            r.saves_checked += 1;
+            if a != b {
+                let m = format!("campaign.toml {when}: reloaded progress differs:\n  saved  {a:?}\n  loaded {b:?}");
+                r.log.push(format!("ISSUE: {m}"));
+                r.issues.push(m);
+            }
+            flow.campaign = Some(fresh);
+        }
+        Err(e) => {
+            let m = format!("campaign.toml {when}: {e:#}");
+            r.issues.push(m);
+        }
+    }
+}
+
+fn check_settings(dir: &std::path::Path, r: &mut WalkReport) {
+    let mut s = MenuSettings::default();
+    s.display_outlines = !s.display_outlines;
+    let path = dir.join("settings.toml");
+    match crate::save::save_settings_to(&path, &s).and_then(|()| crate::save::load_settings_from(&path)) {
+        Ok(back) if back == s => r.saves_checked += 1,
+        Ok(back) => r.issues.push(format!("settings.toml round trip: {s:?} -> {back:?}")),
+        Err(e) => r.issues.push(format!("settings.toml: {e:#}")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::gamedata::test_game_data;
+
+    /// The whole campaign through the state machine, with save/reload, defeats, quits and the
+    /// cinematics, for a few seeds (random appearance on).
+    #[test]
+    fn campaign_plays_from_new_game_to_the_outro() {
+        let Some(gd) = test_game_data() else { return };
+        let template = Campaign::load(&gd, 1).unwrap();
+        let dir = std::env::temp_dir().join(format!("rh-playthrough-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        for seed in [1, 7, 42] {
+            let mut c = template.clone();
+            c.reset(seed);
+            let mut flow = GameFlow::new(Some(c));
+            let opts = WalkOptions { save_dir: Some(dir.clone()), ..Default::default() };
+            let r = walk(&mut flow, &template, &opts, &mut |_, _| Ok(()));
+            if std::env::var_os("RH_PLAYTHROUGH_LOG").is_some() {
+                eprintln!("seed {seed}:\n{}", r.log.join("\n"));
+            }
+            assert!(r.issues.is_empty(), "seed {seed}: {:#?}\n{}", r.issues, r.log.join("\n"));
+            assert!(r.finished, "seed {seed}");
+            assert_eq!(r.cinematics, ["Intro", "Outro"], "seed {seed}");
+            assert!(r.retries > 0 && r.resumes > 0 && r.saves_checked > 2, "seed {seed}: {r:?}");
+            assert_eq!(r.played.first().map(String::as_str), Some("HA"));
+            assert_eq!(r.played.last().map(String::as_str), Some("EY"));
+        }
+        // Without cinematics (or without ffmpeg) the flow goes straight on.
+        let mut c = template.clone();
+        c.reset(3);
+        let mut flow = GameFlow::new(Some(c));
+        flow.cinematics = false;
+        let r = walk(&mut flow, &template, &WalkOptions::default(), &mut |_, _| Ok(()));
+        assert!(r.issues.is_empty() && r.finished && r.cinematics.is_empty(), "{:#?}", r.issues);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

@@ -323,3 +323,13 @@ Round 12 re-check of the whole chain against Game.exe (all **[C]** unless marked
   - alarm objects (bells, horns) and reinforcement spawns;
   - whistles and the remaining noise types.
 - Whether main states 5 / 6 are MENACING / FLEEING, and how the script `alert` values map.
+
+## Round 13: reactions to hero items
+
+- **EVENT-APPLE 0x1c** **[C]**: soldier dispatcher `FUN_0042e450`. Unless flag `+0x268` is set, it stores the thrower's position at AI `+0xd0` and sets main state 2 (WONDERING).
+  - Engine: `HeardKind::Apple` goes only to the guard hit. If main < ATTACKING, it gives (WONDERING, WATCHING 0x1d, 50 ticks), facing the thrower **[sub/ticks inf]**.
+- **Purse** **[C]** noise type 9 (radius 200).
+  - Engine: guards in earshot whose main ≤ WONDERING get (WONDERING, 0x1d, 50). On timeout they walk to the point (SEEKPOINT) **[inf]**.
+- **Whistle** **[C]** noise type 10 (radius 400).
+  - Engine: guards in earshot whose main < ATTACKING get (SEEKING, SEEKING_JUST_WATCHING 0x52, 60), then walk to the point **[inf]**.
+- Coins picked up, the stone dodge, EVENT-NET 0x1d and EVENT-WASP 0x1a: not modelled.

@@ -797,3 +797,72 @@ fn guard_detection_times_match_game_formula() {
         }
     }
 }
+
+/// Item stimuli (`Actions::stimuli.heard`): a purse landing in earshot (hearing type 9) makes a posted
+/// guard watch (2, 0x1d), then walk to it; a whistle (type 10) puts a guard in earshot in
+/// (3, 0x52 SEEKING-JUST-WATCHING) and then sends him to the spot, while a guard beyond 400 px
+/// ignores it; an apple message only reaches the guard it hit.
+#[test]
+fn guards_react_to_item_stimuli() {
+    let Some(gd) = test_game_data() else { return };
+    use crate::actions::{Heard, HeardKind, PURSE_RADIUS, WHISTLE_RADIUS};
+
+    let setup = || {
+        let mut s = Scene::load(&gd, "H01_Lin_VL").unwrap();
+        let g = find_open_melee_guard(&s).expect("guard");
+        lock_other_npcs(&mut s, &[g]);
+        post_guard_here(&mut s, g);
+        let f = s.ai.view(&s, g).forward();
+        let gp = s.ai.pos(&s, g);
+        (s, g, f, gp)
+    };
+    let heard = |pos, radius, kind, to| Heard { pos, radius, source: usize::MAX, kind, to };
+
+    // Purse 100 px in front: watch, then walk to it.
+    let (mut s, g, f, gp) = setup();
+    let at = (gp.0 + f.0 * 100.0, gp.1 + f.1 * 100.0 / Y_STRETCH);
+    s.actions.stimuli.heard.push(heard(at, PURSE_RADIUS, HeardKind::Purse, None));
+    let (mut watched, mut closest) = (false, f32::MAX);
+    for t in 1..=300u64 {
+        s.step(t);
+        let n = &s.ai.npcs[g];
+        watched |= n.main == main_state::WONDERING && n.sub == sub::WONDERING_WATCHING;
+        closest = closest.min(dist(s.ai.pos(&s, g), at));
+    }
+    assert!(watched, "purse: no WONDERING-WATCHING");
+    assert!(closest < 40.0, "purse: the guard did not walk to it (closest {closest})");
+
+    // Whistle 150 px away (open ground): heard.
+    let (mut s, g, f, gp) = setup();
+    let at = (gp.0 + f.0 * 150.0, gp.1 + f.1 * 150.0 / Y_STRETCH);
+    s.actions.stimuli.heard.push(heard(at, WHISTLE_RADIUS, HeardKind::Whistle, None));
+    let (mut watched, mut sought) = (false, false);
+    for t in 1..=200u64 {
+        s.step(t);
+        let n = &s.ai.npcs[g];
+        watched |= n.main == main_state::SEEKING && n.sub == sub::SEEKING_JUST_WATCHING;
+        sought |= watched && n.sub == sub::SEEKPOINT;
+    }
+    assert!(watched && sought, "whistle: watched={watched} sought={sought}");
+
+    // Whistle 450 px away: out of earshot.
+    let (mut s, g, f, gp) = setup();
+    let at = (gp.0 - f.0 * 450.0, gp.1);
+    s.actions.stimuli.heard.push(heard(at, WHISTLE_RADIUS, HeardKind::Whistle, None));
+    for t in 1..=20u64 {
+        s.step(t);
+        assert_eq!(s.ai.npcs[g].sub, sub::ONPOST, "whistle out of earshot");
+    }
+
+    // Apple message for another sprite: ignored; for this guard: he looks at the thrower.
+    let (mut s, g, f, gp) = setup();
+    let gs = s.ai.npcs[g].sprite;
+    let from = (gp.0 + f.0 * 150.0, gp.1 + f.1 * 150.0 / Y_STRETCH);
+    s.actions.stimuli.heard.push(heard(from, 0.0, HeardKind::Apple, Some(gs + 1)));
+    s.step(1);
+    assert_eq!(s.ai.npcs[g].sub, sub::ONPOST, "apple for someone else");
+    s.actions.stimuli.heard.push(heard(from, 0.0, HeardKind::Apple, Some(gs)));
+    s.step(2);
+    assert_eq!((s.ai.npcs[g].main, s.ai.npcs[g].sub), (main_state::WONDERING, sub::WONDERING_WATCHING));
+    assert!(dist(s.ai.npcs[g].last_seen, from) < 1.0);
+}

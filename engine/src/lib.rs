@@ -16,6 +16,7 @@ pub mod input;
 pub mod nav;
 pub mod occlusion;
 pub mod orders;
+pub mod playthrough;
 pub mod render;
 pub mod save;
 pub mod scene;

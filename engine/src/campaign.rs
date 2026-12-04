@@ -239,6 +239,19 @@ pub const FIRST_MERRY_MAN: u32 = 7;
 pub const HQ_FILE: &str = "Sherwood";
 pub const HQ_LOCATION: u32 = 8;
 
+/// The epilogue level (table record `EY`, never offered: window (1, 0)). WinMain (`0x40b436`..
+/// `0x40b726`): a won mission whose +0x60 is 9 (H12) with the strategic level at 9 plays
+/// `Outro.vid` (when cinematics are on) and sets the level to 10; level 10 loads `Sherwood` +
+/// `SherwoodOutro` with the heroes as the team (`FUN_00455810`) and sets 11; a level above 9 after a
+/// mission ends the campaign (back to the main menu).
+pub const OUTRO_FILE: &str = "SherwoodOutro";
+/// Missions remembered by the "recently played" filter (`campaign+0x188`, max 3).
+pub const HISTORY_LEN: usize = 3;
+/// Strategic level set after the final victory (`Outro.vid` due, the epilogue next).
+pub const LEVEL_OUTRO: u8 = 10;
+/// Strategic level of a finished campaign (set when the epilogue loads; also EY's +0x60).
+pub const LEVEL_OVER: u8 = 11;
+
 /// #174's no-mission fallback (0x579300); also the engine team's conservative default capacity.
 /// A chosen mission returns its SCOT deployment-start count from mission +0x72.
 pub const MAX_TEAM: usize = 5;
@@ -435,6 +448,12 @@ pub struct Campaign {
     pub values: BTreeMap<i32, i32>,
     /// Money taken by `ConfiscateMoney` (#229 → `FUN_00450b60(1, n)`).
     pub money: i32,
+    /// Last missions played, oldest first, at most [`HISTORY_LEN`] (`+0x188`): kept off the offer
+    /// while other candidates remain (`FUN_00452c90`).
+    pub history: Vec<String>,
+    /// The current mission was won (side missions repeat, so `done` alone cannot say): "Continue"
+    /// moves on instead of replaying it **[eng]**.
+    pub current_over: bool,
 }
 
 impl Campaign {
@@ -461,6 +480,8 @@ impl Campaign {
             flag_1c0: false,
             values: BTreeMap::new(),
             money: 0,
+            current_over: false,
+            history: Vec::new(),
         };
         c.refresh();
         c
@@ -489,8 +510,11 @@ impl Campaign {
     pub fn reset(&mut self, seed: u32) {
         let missions = std::mem::take(&mut self.missions);
         let random = self.random_appearance;
+        let pc_skills = std::mem::take(&mut self.pc_skills);
         *self = Campaign::new(missions, seed);
         self.random_appearance = random;
+        // The PC skill table comes from `profile.cpf`, not from progress (#170 needs it).
+        self.pc_skills = pc_skills;
         self.refresh();
     }
 
@@ -611,6 +635,17 @@ impl Campaign {
         if let Some(&o) = cand.iter().find(|&&i| self.missions[i].obligatory) {
             cand = vec![o];
         }
+        // Recently played (`FUN_00452c90`, history +0x188, newest first): each leaves the candidates
+        // with its age reset while at least two remain, so side missions rotate.
+        for id in self.history.iter().rev() {
+            if cand.len() < 2 {
+                break;
+            }
+            if let Some(p) = cand.iter().position(|&i| &self.missions[i].id == id) {
+                cand.remove(p);
+                self.age.remove(id);
+            }
+        }
         // Appearance chance for missions newly on offer.
         if self.random_appearance && cand.len() > 1 {
             let mut kept = Vec::new();
@@ -631,7 +666,18 @@ impl Campaign {
             let (ma, mb) = (&self.missions[a], &self.missions[b]);
             ma.location.to_ascii_lowercase().cmp(&mb.location.to_ascii_lowercase()).then(ma.priority.cmp(&mb.priority))
         });
-        cand.dedup_by(|b, a| self.missions[*a].location.eq_ignore_ascii_case(&self.missions[*b].location));
+        // `FUN_00452d20` also resets the age of each mission it drops.
+        let mut losers = Vec::new();
+        cand.dedup_by(|b, a| {
+            let same = self.missions[*a].location.eq_ignore_ascii_case(&self.missions[*b].location);
+            if same {
+                losers.push(*b);
+            }
+            same
+        });
+        for i in losers {
+            self.age.remove(&self.missions[i].id);
+        }
         // Story first, then missions a pending story mission requires (EI before H09), then by
         // priority, so `next()` follows the story (auto-play; the map shows them all).
         // Transitively: H12 needs DD (defence), which needs AC (attack).
@@ -713,6 +759,22 @@ impl Campaign {
     pub fn advance(&mut self) -> Destination {
         let dest = if let Some(i) = self.chosen.take().and_then(|id| self.index_of(&id)) {
             Destination::Mission(i)
+        } else if self.outro_due() || self.level.is_some_and(|l| l >= LEVEL_OUTRO) {
+            // After the final victory (WinMain 0x40b5a9): level 10 loads the epilogue with the heroes
+            // and sets 11; past that the campaign is over. The original also wants 7 production zones
+            // registered by `sherwood.scb` (campaign +0x84) — true once the HQ was visited **[inf]**.
+            match self.missions.iter().position(|m| m.file.eq_ignore_ascii_case(OUTRO_FILE)) {
+                Some(i) if self.outro_due() => {
+                    self.level = Some(LEVEL_OVER);
+                    self.offer.clear();
+                    self.team = (0..self.band.len()).filter(|&b| self.band[b].is_hero()).collect();
+                    Destination::Mission(i)
+                }
+                _ => {
+                    self.level = Some(LEVEL_OVER);
+                    Destination::Finished
+                }
+            }
         } else {
             self.refresh();
             match self.offer.as_slice() {
@@ -727,7 +789,16 @@ impl Campaign {
                 _ => Destination::Hq,
             }
         };
+        if dest == Destination::Finished {
+            return dest;
+        }
         self.previous = self.current.take();
+        self.current_over = false;
+        if let Destination::Mission(i) = dest {
+            self.history.push(self.missions[i].id.clone());
+            let n = self.history.len().saturating_sub(HISTORY_LEN);
+            self.history.drain(..n);
+        }
         self.current = Some(match dest {
             Destination::Mission(i) => self.missions[i].id.clone(),
             _ => "HQ".to_string(),
@@ -934,11 +1005,28 @@ impl Campaign {
     /// Record a victory in mission `id`.
     pub fn complete(&mut self, id: &str) {
         self.done.insert(id.to_string());
+        if self.current.as_deref() == Some(id) {
+            self.current_over = true;
+        }
         self.renown += 1;
         if let Some(l) = self.by_id(id).map(|m| m.level_change[0]).filter(|&l| l != 0xff) {
-            self.level = Some(l);
+            // The final victory (+0x60 = 9 reaching level 9) moves on to the outro (WinMain 0x40b436).
+            self.level = Some(if l == 9 { LEVEL_OUTRO } else { l });
         }
         self.refresh();
+    }
+
+    /// `Outro.vid` is due: the final mission was won and the epilogue not loaded yet.
+    /// (Also for progress saved before the outro rule: the story won at a lower level.)
+    pub fn outro_due(&self) -> bool {
+        self.level == Some(LEVEL_OUTRO) || (self.won() && self.level.is_none_or(|l| l < LEVEL_OUTRO))
+    }
+
+    /// The campaign is over: past the epilogue (strategic level above 10, WinMain `0x40b560`), or
+    /// the story won in a table without the epilogue record.
+    pub fn over(&self) -> bool {
+        let settled = self.current.as_deref().is_none_or(|id| self.done.contains(id) || id == "HQ");
+        (self.level.is_some_and(|l| l >= LEVEL_OVER) && settled) || (self.won() && self.by_file(OUTRO_FILE).is_none())
     }
 
     /// Record a victory by `.rhm` stem (missions outside the table are ignored).
@@ -1117,8 +1205,18 @@ mod tests {
         assert!(c.won(), "{played:?}");
         assert!(played.last().is_some_and(|f| f == "H12_Not_MP"), "{played:?}");
         assert!(hq_visits >= 10);
-        // Richard's banners: the strategic level reached 9 (H12 sets +0x60 = 9).
-        assert_eq!(c.level, Some(9));
+        // H12 sets +0x60 = 9: the outro is due (level 10), then the epilogue level with the heroes
+        // (level 11), then the campaign is over.
+        assert_eq!(c.level, Some(LEVEL_OUTRO));
+        assert!(c.outro_due() && !c.over());
+        let ey = c.missions.iter().position(|m| m.file == OUTRO_FILE).unwrap();
+        assert_eq!(c.advance(), Destination::Mission(ey));
+        assert!(!c.team.is_empty() && c.team.iter().all(|&b| c.band[b].is_hero()));
+        assert!(!c.over());
+        c.complete("EY");
+        assert!(c.over());
+        assert_eq!(c.advance(), Destination::Finished);
+        assert_eq!(c.level, Some(LEVEL_OVER));
     }
 
     #[test]

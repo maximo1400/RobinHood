@@ -661,3 +661,82 @@ Keyset1 (Level.res TEXT [151..178]):
 - Punch reach 30, noise radii, civilian health 50: not confirmed.
 - KO accumulation stays **[inf]**. The sword path shows KO points go through a separate vfunc (`+0xd8`) from health
   (`+0xbc`), which is consistent with the engine model.
+
+## 7. Hero items (round 13)
+
+### How often each item appears [data]
+Counted over the heroes' `profile.cpf` action slots in every mission:
+- Robin (46 missions): items 1 (bow), 2 (knock out), 4 (purse ×6).
+- Will (41): items 5 (catapult ×12), 8 (strangle), 7 (shield).
+- Little John (41): items 20 (whistle, 0 charges), 3 (knock out), 10 (leg-up).
+- Tuck (40): items 19 (wasps ×6), 12 (beer ×6), 14 (leg of lamb ×6).
+- Stuteley (35): items 17 (net ×6), 11 (apple ×6), 18 (beggar).
+- Marian (8): items 1, 16, 15 (spy).
+- MerryManA (7): items 1, 6.
+
+### Click → element → order [bin]
+- The map mouse-up handler `FUN_004de290` switches on the HUD mode `+0xa2`, which is the armed item number. The handlers are:
+
+  | mode | handler | mode | handler |
+  |---|---|---|---|
+  | 1 | `FUN_004df070` | 11 | `FUN_004df7b0` |
+  | 2/3 | `FUN_004e0550` (element 0x56, approach 12) | 12 | `FUN_004e0030` |
+  | 4 | `FUN_004df950` | 13/14 | `FUN_004e14a0` |
+  | 5 | `FUN_004dfb50` | 15 | `FUN_004e0bf0` |
+  | 6/7 | `FUN_004e0fb0` | 16 | `FUN_004df550` |
+  | 8 | `FUN_004df330` | 17 | `FUN_004dfe70` |
+  | 9 | `FUN_004e0770` | 18 | `FUN_004e09d0` |
+  | 10 | `FUN_004e0d80` | 19 | `FUN_004dfcf0` |
+  | | | 20 | `FUN_004e1630` |
+
+- The PC accept function 0x494920 maps elements to orders (anim ids):
+  - 0x58 → 218 apple
+  - 0x59 → 220 catapult
+  - 0x5a → 124 purse (ground point 0x1e)
+  - 0x5b → 243 wasps (point 0x20)
+  - 0x5c → 168 net (point 0x1f)
+  - 0x68 → 241 beer, or 323 when crouched
+  - 0x69 → 238 eat
+  - 0x73 → 244 strangle (also posts EVENT-STOP 0x46 to a soldier in main state 2..3)
+  - 0x75 → 254 whistle
+- The hero animation sets have these anims [data]: Robin 124; Will 220, 244; John 254; Tuck 238, 241, 243; Stuteley 168, 218.
+
+### Dispatcher cases (PC dispatcher 0x496510) [bin]
+| case | order | key frame | effect |
+|---|---|---|---|
+| 0x10 | 124 | `FUN_0049f080` | purse projectile: class 0x678800, type 7, solver 15.0/0.2. Uses item 4. `FUN_00450b60(1,-50)` (money −50). |
+| 0x2c | 218 | `FUN_0049ece0` | apple: class 0x6781f8, type 4, 15.0/0.8. Uses item 11. |
+| 0x2d | 220 | `FUN_0049eeb0` | stone: class 0x67890c, type 6, 0.001/0.1, flag 1. Uses item 5. |
+| 0x1c | 168 | `FUN_0049f380` | net: class 0x6785dc, type 9, 30.0/0.6. Uses item 17. |
+| 0x33 | 243 | `FUN_0049f210` | wasp nest: class 0x678aa0, type 0xb, 50.0/0.5. Uses item 19. |
+| 0x2e | 238 | — | item 14 gives +0x50 health; item 13 gives +0x28; capped at 100. |
+| 0x31 | 241/323 | object `FUN_004a5fe0` | beer set down: `FUN_0048c5b0(obj,2)`. Uses item 12. |
+| 0x3b | 254 | `FUN_0048cca0(10, pos)` | whistle: hearing noise type 10 (radius 400). |
+
+All projectiles share the trajectory solver `FUN_004b4260`.
+
+### Impacts [bin]
+- **Apple** (vfunc +0x78 = 0x4a6450): on a soldier it calls `FUN_004a5810(1)` (a 1500-tick timer at `+0xa3c`), then posts `FUN_004a64a0(0x1c, thrower pos +0x118)`, which is EVENT-APPLE. It does no damage.
+- **Stone** (0x4baa30): the soldier dodges when `rand%100 < swordprofile u16 +0x14`; otherwise it takes element 0x29 (health 10, KO 100). A dodge, or a vfunc 0xf8 result, gives EVENT-APPLE instead.
+- **Purse** landing (`FUN_004b9220`): hearing noise type 9 (radius 200), then coin objects scattered by `FUN_004a7e90` (count −5 each).
+- **Net** landing (0x4b09f0): hearing noise type 1. The capture itself is not decoded.
+- **Wasps** landing (`FUN_004be0e0`): spawns 20 wasps (`FUN_004bc540`).
+- Event names: 0x1a EVENT-WASP, 0x1d EVENT-NET, 0x1c EVENT-APPLE, 0x37 EVENT-STONE (the soldier case goes to `FUN_004457c0`).
+
+### Engine (`actions/mod.rs`, `actions/item_tests.rs`)
+- **Orders**: `ThrowApple`, `Catapult`, `ThrowPurse`, `EatMeat`, `Whistle`. Items 2/3 map to `Punch`.
+- **Firing**:
+  - Character targets (apple, stone): approach to within `THROW_RANGE` 300 **[inf]**, then play the anim and throw on the key frame.
+  - Ground targets (purse): `Scene::order_at`.
+  - Self orders (eat, whistle) need no target.
+  - In `main.rs`, a left or right click with a ground or self order armed calls `fire_armed_at`.
+- **Missiles**:
+  - `Missile::{Apple, Stone, Purse}` fly in the projectile pool. Speed 14 **[inf]**; apples and purses arc with a peak of 15 **[inf]**. They lead a moving target.
+  - Thrown missiles have no sprite yet.
+- **Effects**:
+  - stone: `Hit{10,100}` [bin], without the dodge roll **[inf: not modelled]**;
+  - apple: `Heard{Apple, to: target, pos: thrower}`;
+  - purse: `Heard{Purse, radius 200}` at the landing point. No coins, and no −50 money;
+  - whistle: `Heard{Whistle, 400}` at John's feet; no charge is used, because the data gives 0;
+  - meat: +80 health, capped at 100.
+- The ammo count is `Hero::ammo[slot]`, and one charge is used per throw. The save version is now 5.

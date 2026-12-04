@@ -45,6 +45,7 @@ usage: rhviewer [MISSION] [options]
   --debug                 start with the debug keys enabled (F12 toggles them)
   --overlay               start with the debug overlay on (debug key F1)
   --skip-briefing         start --mission without its briefing
+  --no-cinematics         do not play the intro / outro movies (they also skip without ffmpeg)
   --seed N                campaign random seed (default: time)
   --screenshot OUT.png    render one frame offscreen to OUT.png and exit (no window)
   --ui SCREEN             with --screenshot: draw a game screen: menu, select, options, saveload, map, team
@@ -84,6 +85,7 @@ struct Args {
     overlay: bool,
     debug: bool,
     skip_briefing: bool,
+    no_cinematics: bool,
     seed: Option<u32>,
     screenshot: Option<PathBuf>,
     ui: Option<String>,
@@ -116,6 +118,7 @@ fn parse_args() -> Result<Args> {
         overlay: false,
         debug: false,
         skip_briefing: false,
+        no_cinematics: false,
         seed: None,
         screenshot: None,
         ui: None,
@@ -145,6 +148,7 @@ fn parse_args() -> Result<Args> {
             "--overlay" => a.overlay = true,
             "--debug" => a.debug = true,
             "--skip-briefing" => a.skip_briefing = true,
+            "--no-cinematics" => a.no_cinematics = true,
             "--seed" => a.seed = Some(val()?.parse().context("--seed")?),
             "--screenshot" => a.screenshot = Some(val()?.into()),
             "--ui" => a.ui = Some(val()?),
@@ -621,6 +625,16 @@ impl<'tc, C> Session<'tc, C> {
         }
     }
 
+    /// Carry out an armed item order that needs no character: a ground throw (the purse) at map
+    /// point `p`, or one the hero does on himself (whistle, leg of lamb) on any click.
+    fn fire_armed_at(&mut self, order: Order, p: (f32, f32)) {
+        let Some(h) = self.scene.armed_hero(&self.sel.heroes, order) else { return };
+        let r = if order.targets_ground() { self.scene.order_at(h, order, p) } else { self.scene.order_action(h, order, h) };
+        if let Err(e) = r {
+            eprintln!("{order:?}: {e}");
+        }
+    }
+
     fn crouch(&mut self, crouch: bool) {
         for &h in &self.sel.heroes {
             // Crouching while carrying a body puts it down (`order_drop`).
@@ -815,6 +829,11 @@ impl<'tc, C> Session<'tc, C> {
                             self.sel.heroes.push(i);
                         }
                     }
+                } else if let (Some(order), false) = (self.armed, self.sel.heroes.is_empty())
+                    && (order.on_self() || order.targets_ground())
+                {
+                    self.armed = None;
+                    self.fire_armed_at(order, p);
                 } else if let (Some(order), false, Some(v)) = (self.armed, self.sel.heroes.is_empty(), self.scene.npc_at(p, tick)) {
                     self.armed = None;
                     self.fire_armed(order, v);
@@ -857,7 +876,9 @@ impl<'tc, C> Session<'tc, C> {
                     } else if !who.is_empty() {
                         // A heal is aimed at a hero, possibly the healer herself (anim 238).
                         let heal_target = armed.filter(|&o| o == Order::Heal).and_then(|_| self.scene.hero_at(p, tick));
-                        if let (Some(order), Some(v)) = (armed, heal_target.or_else(|| self.scene.npc_at(p, tick))) {
+                        if let Some(order) = armed.filter(|o| o.on_self() || o.targets_ground()) {
+                            self.fire_armed_at(order, p);
+                        } else if let (Some(order), Some(v)) = (armed, heal_target.or_else(|| self.scene.npc_at(p, tick))) {
                             self.fire_armed(order, v);
                         } else if let Some(v) = self.scene.npc_at(p, tick).or_else(|| self.scene.hero_at(p, tick).filter(|&v| self.scene.hero_down(v))) {
                             // A downed teammate is revived by the first other selected hero.
@@ -1060,7 +1081,10 @@ fn run_game(args: &Args, gd: &Gd, bank: &SpriteBank) -> Result<()> {
     let mut audio = rhviewer::audio::Audio::with_sdl(&sdl, gd).map_err(|e| eprintln!("warning: audio disabled: {e:#}")).ok();
     apply_settings(&menu.settings, audio.as_mut());
     let mut flow = GameFlow::new(load_campaign(gd, args.seed));
+    flow.cinematics = !args.no_cinematics;
     menu.has_campaign_progress = flow.campaign.as_ref().is_some_and(|c| c.has_progress());
+    let mut cinematic: Option<rhviewer::video::Cinematic> = None;
+    let mut video_cache = rhviewer::video::VideoTexture::new(&creator);
     let mut dbg = Debug { keys: args.debug, opts: DrawOptions { overlay: args.overlay, labels: false }, graph: args.graph, frozen: false };
     let mut session: Option<Session<_>> = None;
     let mut pending = Vec::new();
@@ -1068,6 +1092,9 @@ fn run_game(args: &Args, gd: &Gd, bank: &SpriteBank) -> Result<()> {
     if let Some(m) = args.mission.as_deref() {
         let in_campaign = flow.campaign.as_ref().is_some_and(|c| c.next().is_some_and(|n| n.file.eq_ignore_ascii_case(m)));
         pending.push(flow.start_mission(m, in_campaign));
+    } else {
+        // The intro plays before the main menu (WinMain 0x40b0b0).
+        pending.push(flow.startup());
     }
     let mut events = sdl.event_pump()?;
     let keyboard = sdl.keyboard();
@@ -1099,6 +1126,11 @@ fn run_game(args: &Args, gd: &Gd, bank: &SpriteBank) -> Result<()> {
                 _ => {}
             }
             match flow.state {
+                State::Cinematic => {
+                    if let Some(c) = cinematic.as_mut() {
+                        c.handle_event(&ev);
+                    }
+                }
                 State::Menu | State::Paused => {
                     if matches!(ev, Event::KeyDown { scancode: Some(sc), repeat: false, .. } if active_bindings.action_for(sc) == Some(BindAction::QuickLoad)) {
                         pending.push(flow.on_ui(&UiAction::LoadSlot(SaveSlot::Quicksave)));
@@ -1292,6 +1324,20 @@ fn run_game(args: &Args, gd: &Gd, bank: &SpriteBank) -> Result<()> {
                     }
                 }
                 Command::OpenMenu(m) => menu.open(m),
+                Command::PlayCinematic(name) => {
+                    if let Some(a) = audio.as_mut() {
+                        stop_level_audio(a);
+                    }
+                    // Without ffmpeg (or the movie) the cinematic is skipped and the flow carries on.
+                    match rhviewer::video::Cinematic::open_with_audio(gd, &name, audio.as_ref()) {
+                        Ok(c) if !c.finished() => cinematic = Some(c),
+                        Ok(_) => pending.push(flow.cinematic_done()),
+                        Err(e) => {
+                            eprintln!("warning: cinematic {name}: {e:#}");
+                            pending.push(flow.cinematic_done());
+                        }
+                    }
+                }
                 Command::ApplySettings(s) => {
                     apply_settings(&s, audio.as_mut());
                     if let Some(x) = session.as_mut() {
@@ -1307,6 +1353,24 @@ fn run_game(args: &Args, gd: &Gd, bank: &SpriteBank) -> Result<()> {
         let now = Instant::now();
         let dt = now.duration_since(last).as_secs_f64().min(0.25);
         last = now;
+        if flow.state == State::Cinematic {
+            if let Some(c) = cinematic.as_mut() {
+                c.update(dt);
+            }
+            if cinematic.as_ref().is_none_or(|c| c.finished()) {
+                cinematic = None;
+                pending.push(flow.cinematic_done());
+            }
+        }
+        // Every campaign step (map pick, team sent, mission start / end) is kept in campaign.toml.
+        if std::mem::take(&mut flow.campaign_dirty)
+            && let Some(c) = flow.campaign.as_ref()
+        {
+            if let Err(e) = save_campaign_progress(c) {
+                eprintln!("warning: saving campaign: {e:#}");
+            }
+            menu.has_campaign_progress = c.has_progress();
+        }
         if flow.state == State::Playing
             && let Some(s) = session.as_mut()
         {
@@ -1348,7 +1412,7 @@ fn run_game(args: &Args, gd: &Gd, bank: &SpriteBank) -> Result<()> {
                             }
                         }
                     }
-                } else if let Some(o) = s.outcome() {
+                } else if let Some(o) = s.outcome().filter(|_| flow.outcome_ready(s.script.as_ref())) {
                     eprintln!("mission {:?}: {o:?}", flow.mission);
                     if let Some(rt) = s.script.as_mut() {
                         flow.absorb_script(rt, &s.scene);
@@ -1377,6 +1441,11 @@ fn run_game(args: &Args, gd: &Gd, bank: &SpriteBank) -> Result<()> {
         canvas.set_draw_color(sdl3::pixels::Color::RGB(0, 0, 0));
         canvas.clear();
         match (flow.state, session.as_mut()) {
+            (State::Cinematic, _) => {
+                if let Some(c) = cinematic.as_ref() {
+                    c.draw_cached(&mut canvas, &mut video_cache)?;
+                }
+            }
             (State::Menu, _) | (_, None) => {
                 menu.mouse_pos = mouse;
                 menu.draw(&mut canvas, &mut tex, &mut tr, &sys, ui_tick)?;
@@ -1744,6 +1813,7 @@ mod tests {
             overlay: false,
             debug: false,
             skip_briefing: true,
+            no_cinematics: true,
             seed: None,
             screenshot: None,
             ui: None,
@@ -1835,6 +1905,7 @@ mod tests {
             overlay: false,
             debug: false,
             skip_briefing: true,
+            no_cinematics: true,
             seed: None,
             screenshot: None,
             ui: None,
