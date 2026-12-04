@@ -7,7 +7,7 @@
 
 use super::world::{Entity, EntityKind, Movement, Objective, World, handle, tag, unhandle};
 use rhvm::{ArgKind, HostError, NativeArg, NativeHost, RecordedAction, Sequence, Value, native_sig};
-use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 
 /// A queued `ProcessMessage(msg, a1, a2)` call. `target` = entity index, `None` = StartUp.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -86,6 +86,16 @@ pub struct CameraState {
     pub jumps: u32,
 }
 
+/// A repulsive point created by `CreateRepulsivePoint` (#224) and removed by
+/// `RemoveRepulsivePoint` (#227).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct RepulsivePoint {
+    pub pos: (f32, f32),
+    pub radius: f32,
+    pub strength: f32,
+    pub kind: i32,
+}
+
 /// Mission result from `CheckVictoryCondition` (1 victory, 2 defeat).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Outcome {
@@ -160,18 +170,29 @@ pub struct EngineHost {
     repulsors: usize,
     selected: i32,
     beam_me: HashMap<i32, u32>,
+    repulsive_points: BTreeMap<usize, RepulsivePoint>,
+    picked_up_bonuses: BTreeSet<usize>,
+    pc_tables: BTreeMap<usize, ([u32; 3], [u32; 4])>,
+    disabled_actions: BTreeMap<usize, BTreeSet<i32>>,
+    armed_pcs: i32,
+    current_actions: BTreeMap<usize, i32>,
+    anim_replacements: BTreeMap<(usize, u16), u16>,
+    carried_corpses: BTreeMap<usize, usize>,
+    map_displayed: Option<i32>,
+    logged_stubs: BTreeSet<u16>,
+    logged_record_actions: BTreeSet<i32>,
 }
 
 /// Natives with a real implementation (state the engine models, or a no-op in Game.exe too).
-/// The others are listed with the reason in `notes/script-runtime.md` ("Native coverage").
+/// The others are listed with the reason in `notes/scripts.md`.
 pub fn is_real(index: u16) -> bool {
     !is_stub(index)
 }
 
-/// Natives still stubbed (neutral default), see `notes/script-runtime.md`.
+/// Natives still stubbed (neutral default), see `notes/scripts.md`.
 pub fn is_stub(index: u16) -> bool {
     matches!(index,
-        22 | 23 | 25 | 100 | 104..=108 | 136 | 141 | 153 | 154 | 157 | 176 | 190 | 225 | 238 | 251 | 263
+        22 | 23 | 25 | 104..=108 | 136 | 141 | 153 | 154 | 157 | 176 | 190 | 225 | 238 | 251 | 263
     )
 }
 
@@ -220,6 +241,17 @@ impl EngineHost {
             repulsors: 0,
             selected: 31,
             beam_me: HashMap::new(),
+            repulsive_points: BTreeMap::new(),
+            picked_up_bonuses: BTreeSet::new(),
+            pc_tables: BTreeMap::new(),
+            disabled_actions: BTreeMap::new(),
+            armed_pcs: 0,
+            current_actions: BTreeMap::new(),
+            anim_replacements: BTreeMap::new(),
+            carried_corpses: BTreeMap::new(),
+            map_displayed: None,
+            logged_stubs: BTreeSet::new(),
+            logged_record_actions: BTreeSet::new(),
         }
     }
 
@@ -510,7 +542,14 @@ impl EngineHost {
                 self.with_ent(h(0), "UnBlip", |e| e.blipped = false);
                 Value::ONE
             }
-            101 => Value::from_i32(w.entity(h(0)).map_or(0, |e| e.action_state)),
+            100 => Value::from_bool(w.entity(h(0)).is_some_and(|e| {
+                e.action_state == 3 || e.action_state == 9 || e.moving.is_some_and(|m| m.speed > WALK_SPEED)
+            })),
+            101 => Value::from_i32(
+                unhandle(h(0), tag::ACTOR)
+                    .and_then(|e| self.current_actions.get(&e).copied())
+                    .unwrap_or(0),
+            ),
             102 => {
                 let (dmg, _) = (i(1), b(2));
                 self.with_ent(h(0), "InflictPain", |e| {
@@ -548,7 +587,17 @@ impl EngineHost {
                 })
                 .is_some(),
             ),
-            115 => Value::ONE,
+            115 => match self.ent(h(0), "SetActionAvailable") {
+                Some(e) if self.world.entities[e].kind.is_pc() => {
+                    self.set_action_available(e, i(1), b(2));
+                    Value::ONE
+                }
+                Some(_) => {
+                    self.diag(format!("SetActionAvailable on a non-PC {:#x}", h(0)));
+                    Value::ZERO
+                }
+                None => Value::ZERO,
+            },
             116 => Value::from_bool(self.with_ent(h(0), "SetCharacterAvailable", |e| e.character_available = b(1)).is_some()),
             // Property 1 = the NPC's money (+0x4f0, `FUN_00571fb0`), shared with ConfiscateMoney.
             117 if i(1) == 1 => Value::from_bool(self.with_ent(h(0), "SetProperty", |e| e.money = i(2)).is_some()),
@@ -727,9 +776,13 @@ impl EngineHost {
                 }
                 Value::ZERO
             }
-            // HasAnyActionSelected(pc) (`FUN_0057bed0`): the PC's HUD action slot +0xa2; the engine
-            // has no per-PC armed action table **[stand-in: false]**.
-            258 => Value::ZERO,
+            // HasAnyActionSelected(pc) (`FUN_0057bed0`): the PC's HUD action slot +0xa2.
+            258 => {
+                let armed = unhandle(h(0), tag::ACTOR)
+                    .and_then(|e| self.world.pcs.iter().position(|&x| x == e))
+                    .is_some_and(|k| (self.armed_pcs & (1i32 << k.min(30))) != 0);
+                Value::from_bool(armed)
+            }
             17 => {
                 self.dialog_boxes.push(i(0));
                 Value::ZERO
@@ -777,9 +830,8 @@ impl EngineHost {
                 Value::ZERO
             }
             // TestPCActionTable253/255(action 0..0x1d): some PC of the PC list has skill/item
-            // `action + 1` (`FUN_0049d4f0` / `FUN_0049d560`). Skills are not modelled: any PC on the
-            // map counts **[I]**, as #209/#210.
-            253 | 255 => Value::from_bool((0..=0x1d).contains(&i(0)) && self.living_pcs().next().is_some()),
+            // `action + 1` (`FUN_0049d4f0` / `FUN_0049d560`).
+            210 | 253 | 255 => Value::from_bool(self.any_pc_has_action(i(0))),
             256 => match w.entity(h(0)) {
                 Some(e) if e.kind.is_pc() => Value::from_i32(pc_type(e.profile.as_deref().unwrap_or(""))),
                 _ => {
@@ -826,9 +878,21 @@ impl EngineHost {
                 Self::actor_handle(p.and_then(|p| self.pc_of_profile(p)))
             }
             163 => Value::from_i32(w.pcs.len() as i32),
-            164 | 217 | 250 => {
+            164 | 217 => {
                 let k = i(0);
                 Self::actor_handle(usize::try_from(k).ok().and_then(|k| self.world.pcs.get(k).copied()))
+            }
+            250 => {
+                let found = usize::try_from(i(0)).ok().and_then(|want| {
+                    self.world
+                        .pcs
+                        .iter()
+                        .enumerate()
+                        .filter(|&(k, &e)| (self.selected & (1i32 << k.min(30))) != 0 && self.world.entities[e].present())
+                        .nth(want)
+                        .map(|(_, &e)| e)
+                });
+                Self::actor_handle(found)
             }
             175 => {
                 self.beam_me.insert(i(0), h(1));
@@ -916,7 +980,18 @@ impl EngineHost {
             206 => Value::from_i32(i(0) & i(1)),
             207 => Value::from_i32(i(0) | i(1)),
             208 => Value::from_i32(i(0) ^ i(1)),
-            209 | 210 => Value::ONE,
+            209 => {
+                let has = unhandle(h(0), tag::ACTOR).is_some_and(|e| {
+                    let en = &self.world.entities[e];
+                    en.kind.is_pc()
+                        && en.present()
+                        && !en.dead
+                        && !en.tied
+                        && en.character_available
+                        && self.pc_has_action(e, i(1))
+                });
+                Value::from_bool(has)
+            }
             211 => Self::actor_handle(self.living_pcs().next().or_else(|| self.world.pcs.first().copied())),
             213 => match (w.location_pos(h(0)), w.location_pos(h(1))) {
                 (Some(p), Some(q)) => {
@@ -952,10 +1027,24 @@ impl EngineHost {
             }
             222 => Value::from_bool(w.entity(h(0)).is_some_and(|e| !e.blipped)),
             224 => {
+                let Some(pos) = w.location_pos(h(0)) else {
+                    self.diag(format!("CreateRepulsivePoint: bad location {:#x}", h(0)));
+                    return Value::NULL;
+                };
                 self.repulsors += 1;
-                Value::from_u32(handle(tag::REPULSOR, self.repulsors))
+                let id = self.repulsors;
+                self.repulsive_points.insert(id, RepulsivePoint { pos, radius: f(1), strength: f(2), kind: i(3) });
+                Value::from_u32(handle(tag::REPULSOR, id))
             }
-            227 => Value::ZERO,
+            227 => {
+                if h(0) != 0 {
+                    match unhandle(h(0), tag::REPULSOR) {
+                        Some(id) if self.repulsive_points.remove(&id).is_some() => {}
+                        _ => self.diag(format!("RemoveRepulsivePoint: bad repulsor {:#x}", h(0))),
+                    }
+                }
+                Value::ZERO
+            }
             228 => {
                 self.with_ent(h(0), "SetEmoticon", |e| e.emoticon = Some((i(1), i(2))));
                 Value::ZERO
@@ -1024,7 +1113,16 @@ impl EngineHost {
                 }
                 Value::ZERO
             }
-            235 => Value::ZERO,
+            235 => match self.ent(h(0), "IsBonusItemPickedUp") {
+                Some(e) if self.world.entities[e].kind == EntityKind::Bonus => {
+                    Value::from_bool(self.picked_up_bonuses.contains(&e))
+                }
+                Some(_) => {
+                    self.diag(format!("IsBonusItemPickedUp on a non-bonus {:#x}", h(0)));
+                    Value::ZERO
+                }
+                None => Value::ZERO,
+            },
             236 => Value::from_i32(self.ransom),
             237 => {
                 self.ransom = i(0);
@@ -1050,8 +1148,24 @@ impl EngineHost {
                 Value::ZERO
             }
             245 => Value::from_i32(self.living_pcs().count() as i32),
-            248 => Value::ONE,
-            249 => Value::from_i32((self.selected.count_ones() as i32).min(self.world.pcs.len() as i32)),
+            248 => {
+                let sel = unhandle(h(0), tag::ACTOR)
+                    .and_then(|e| self.world.pcs.iter().position(|&x| x == e))
+                    .is_some_and(|k| {
+                        (self.selected & (1i32 << k.min(30))) != 0 && self.world.entities[self.world.pcs[k]].present()
+                    });
+                Value::from_bool(sel)
+            }
+            249 => {
+                let n = self
+                    .world
+                    .pcs
+                    .iter()
+                    .enumerate()
+                    .filter(|&(k, &e)| (self.selected & (1i32 << k.min(30))) != 0 && self.world.entities[e].present())
+                    .count();
+                Value::from_i32(n as i32)
+            }
             252 => {
                 self.with_ent(h(0), "MakePCCrouched", |e| e.posture = 2);
                 Value::ZERO
@@ -1235,6 +1349,10 @@ impl NativeHost for EngineHost {
         *self.calls.entry(index).or_default() += 1;
         if !is_real(index) {
             *self.stub_calls.entry(index).or_default() += 1;
+            if self.logged_stubs.insert(index) {
+                let name = native_sig(index).map_or("?", |s| s.name);
+                self.diag(format!("stub native #{index} ({name}) called"));
+            }
         }
         for a in args {
             self.check_kind(index, *a);
@@ -1263,12 +1381,144 @@ impl NativeHost for EngineHost {
 }
 
 impl EngineHost {
+    /// Record `slots` and `skills` from `profile.cpf` for PC entity `entity`.
+    pub fn set_pc_table(&mut self, entity: usize, slots: [u32; 3], skills: [u32; 4]) {
+        self.pc_tables.insert(entity, (slots, skills));
+    }
+
+    pub fn has_pc_table(&self, entity: usize) -> bool {
+        self.pc_tables.contains_key(&entity)
+    }
+
+    /// True when PC entity `entity` has item/skill `action + 1` and it is not disabled.
+    pub fn pc_has_action(&self, entity: usize, action: i32) -> bool {
+        if !(0..=0x1d).contains(&action) {
+            return false;
+        }
+        if self.disabled_actions.get(&entity).is_some_and(|s| s.contains(&action)) {
+            return false;
+        }
+        let want = (action + 1) as u32;
+        self.pc_tables
+            .get(&entity)
+            .is_some_and(|(slots, skills)| slots.contains(&want) || skills.contains(&want))
+    }
+
+    fn any_pc_has_action(&self, action: i32) -> bool {
+        self.world.pcs.iter().any(|&e| {
+            let en = &self.world.entities[e];
+            en.present() && !en.dead && !en.tied && en.character_available && self.pc_has_action(e, action)
+        })
+    }
+
+    pub fn set_action_available(&mut self, entity: usize, action: i32, available: bool) {
+        if available {
+            if let Some(s) = self.disabled_actions.get_mut(&entity) {
+                s.remove(&action);
+                if s.is_empty() {
+                    self.disabled_actions.remove(&entity);
+                }
+            }
+        } else {
+            self.disabled_actions.entry(entity).or_default().insert(action);
+        }
+    }
+
+    pub fn selected_mask(&self) -> i32 {
+        self.selected
+    }
+
+    pub fn set_selected_mask(&mut self, mask: i32) {
+        self.selected = mask;
+    }
+
+    pub fn set_armed_mask(&mut self, mask: i32) {
+        self.armed_pcs = mask;
+    }
+
+    pub fn repulsive_points(&self) -> &BTreeMap<usize, RepulsivePoint> {
+        &self.repulsive_points
+    }
+
+    pub fn mark_bonus_picked_up(&mut self, entity: usize) {
+        self.picked_up_bonuses.insert(entity);
+    }
+
+    pub fn is_bonus_picked_up(&self, entity: usize) -> bool {
+        self.picked_up_bonuses.contains(&entity)
+    }
+
+    pub fn set_current_action(&mut self, entity: usize, action: i32) {
+        if action == 0 {
+            self.current_actions.remove(&entity);
+        } else {
+            self.current_actions.insert(entity, action);
+        }
+    }
+
+    pub fn replace_anim(&mut self, entity: usize, from: u16, to: u16) {
+        self.anim_replacements.insert((entity, from), to);
+    }
+
+    pub fn restore_anim(&mut self, entity: usize, from: u16) {
+        self.anim_replacements.remove(&(entity, from));
+    }
+
+    pub fn resolve_anim(&self, entity: usize, id: u16) -> u16 {
+        self.anim_replacements.get(&(entity, id)).copied().unwrap_or(id)
+    }
+
+    pub fn take_corpse(&mut self, carrier: usize, corpse: usize) {
+        self.carried_corpses.insert(carrier, corpse);
+    }
+
+    pub fn leave_corpse(&mut self, carrier: usize) -> Option<usize> {
+        self.carried_corpses.remove(&carrier)
+    }
+
+    pub fn carried_corpses(&self) -> &BTreeMap<usize, usize> {
+        &self.carried_corpses
+    }
+
+    pub fn set_map_displayed(&mut self, show: i32) {
+        self.map_displayed = Some(show);
+    }
+
+    pub fn map_displayed(&self) -> Option<i32> {
+        self.map_displayed
+    }
+
+    pub fn log_unknown_record_action(&mut self, action: i32) {
+        if self.logged_record_actions.insert(action) {
+            self.diag(format!("RecordAction: unmodelled script action {action}"));
+        }
+    }
+
     pub fn serialize_private_state(&self, w: &mut crate::save::codec::BinWriter) {
         w.u64(self.popup_serial);
         w.u32(self.rng);
         w.usize(self.repulsors);
         w.i32(self.selected);
         w.hash_map_sorted(&self.beam_me, |w, &k| w.i32(k), |w, &v| w.u32(v));
+        w.btree_map(&self.repulsive_points, |w, &k| w.usize(k), |w, rp| {
+            w.f32_pair(rp.pos);
+            w.f32(rp.radius);
+            w.f32(rp.strength);
+            w.i32(rp.kind);
+        });
+        w.btree_set(&self.picked_up_bonuses, |w, &e| w.usize(e));
+        w.btree_map(&self.pc_tables, |w, &k| w.usize(k), |w, &(slots, skills)| {
+            for s in slots { w.u32(s); }
+            for sk in skills { w.u32(sk); }
+        });
+        w.btree_map(&self.disabled_actions, |w, &k| w.usize(k), |w, set| {
+            w.btree_set(set, |w, &a| w.i32(a));
+        });
+        w.i32(self.armed_pcs);
+        w.btree_map(&self.current_actions, |w, &k| w.usize(k), |w, &v| w.i32(v));
+        w.btree_map(&self.anim_replacements, |w, &(e, f)| { w.usize(e); w.u16(f); }, |w, &t| w.u16(t));
+        w.btree_map(&self.carried_corpses, |w, &c| w.usize(c), |w, &b| w.usize(b));
+        w.opt(self.map_displayed.as_ref(), |w, &m| w.i32(m));
     }
 
     pub fn restore_private_state(&mut self, r: &mut crate::save::codec::BinReader<'_>) -> anyhow::Result<()> {
@@ -1277,6 +1527,24 @@ impl EngineHost {
         self.repulsors = r.usize()?;
         self.selected = r.i32()?;
         self.beam_me = r.hash_map(|r| r.i32(), |r| r.u32())?;
+        self.repulsive_points = r.btree_map(|r| r.usize(), |r| {
+            Ok(RepulsivePoint {
+                pos: r.f32_pair()?,
+                radius: r.f32()?,
+                strength: r.f32()?,
+                kind: r.i32()?,
+            })
+        })?;
+        self.picked_up_bonuses = r.btree_set(|r| r.usize())?;
+        self.pc_tables = r.btree_map(|r| r.usize(), |r| {
+            Ok(([r.u32()?, r.u32()?, r.u32()?], [r.u32()?, r.u32()?, r.u32()?, r.u32()?]))
+        })?;
+        self.disabled_actions = r.btree_map(|r| r.usize(), |r| r.btree_set(|r| r.i32()))?;
+        self.armed_pcs = r.i32()?;
+        self.current_actions = r.btree_map(|r| r.usize(), |r| r.i32())?;
+        self.anim_replacements = r.btree_map(|r| Ok((r.usize()?, r.u16()?)), |r| r.u16())?;
+        self.carried_corpses = r.btree_map(|r| r.usize(), |r| r.usize())?;
+        self.map_displayed = r.opt(|r| r.i32())?;
         Ok(())
     }
 }

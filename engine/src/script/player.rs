@@ -285,14 +285,102 @@ impl Player {
                 }
                 None
             }
-            // Not modelled yet: PC actions, corpses, anim replacement, map display, mobile elements.
-            A::ActionAvailable { .. }
-            | A::DisplayMap { .. }
-            | A::Action { .. }
-            | A::ReplaceAnim { .. }
-            | A::RestoreAnim { .. }
-            | A::TakeCorpse { .. }
-            | A::LeaveCorpse { .. } => None,
+            A::ActionAvailable { pc, action, available } => {
+                if let Some(e) = Self::ent(host, pc) {
+                    host.set_action_available(e, action, available);
+                }
+                None
+            }
+            A::DisplayMap { state } => {
+                host.set_map_displayed(state);
+                None
+            }
+            A::Action { actor, action, arg } => {
+                let e = Self::ent(host, actor)?;
+                match action {
+                    // 1 -> order 0x1a: face direction `arg & 15`.
+                    1 => {
+                        let en = &mut host.world.entities[e];
+                        if arg >= 0 {
+                            en.dir = (arg & 15) as u8;
+                            en.scripted = true;
+                        }
+                        None
+                    }
+                    // 4 -> order 0xb2: bow shoot at antagonist `arg`.
+                    // 5 -> order 0x32: sword draw / strike against antagonist `arg`.
+                    4 | 5 => {
+                        if let Some(t) = usize::try_from(arg).ok().filter(|&t| t < host.world.entities.len()) {
+                            let (dx, dy) = (
+                                host.world.entities[t].pos.0 - host.world.entities[e].pos.0,
+                                host.world.entities[t].pos.1 - host.world.entities[e].pos.1,
+                            );
+                            if dx != 0.0 || dy != 0.0 {
+                                host.world.entities[e].dir = anim::dir_from_vector(dx, dy);
+                            }
+                        }
+                        let anim_id = if action == 4 {
+                            crate::actions::ids::BOW_SHOOT as i32
+                        } else {
+                            crate::actions::ids::SWORD_STRIKE_FIRST as i32
+                        };
+                        let t = Self::anim_ticks(host, scene, e, anim_id);
+                        if t > 0 {
+                            Self::set_anim(host, e, anim_id, AnimMode::Once);
+                            Some(Wait::Until(tick + t))
+                        } else {
+                            host.world.entities[e].scripted = true;
+                            None
+                        }
+                    }
+                    // 6 -> order 0x33: end combat / stand.
+                    6 => {
+                        let en = &mut host.world.entities[e];
+                        en.anim = None;
+                        en.scripted = true;
+                        None
+                    }
+                    _ => {
+                        host.world.entities[e].scripted = true;
+                        host.log_unknown_record_action(action);
+                        None
+                    }
+                }
+            }
+            A::ReplaceAnim { actor, old_anim_id, new_anim_id } => {
+                if let (Some(e), Ok(from), Ok(to)) =
+                    (Self::ent(host, actor), u16::try_from(old_anim_id), u16::try_from(new_anim_id))
+                {
+                    host.replace_anim(e, from, to);
+                }
+                None
+            }
+            A::RestoreAnim { actor, anim_id } => {
+                if let (Some(e), Ok(id)) = (Self::ent(host, actor), u16::try_from(anim_id)) {
+                    host.restore_anim(e, id);
+                }
+                None
+            }
+            A::TakeCorpse { pc, corpse, run } => {
+                let e = Self::ent(host, pc)?;
+                let c = Self::ent(host, corpse)?;
+                let p = host.world.entities[c].pos;
+                host.take_corpse(e, c);
+                Self::start_move(host, pc, p, i32::from(run), Arrival::Stand, 0.0)
+            }
+            A::LeaveCorpse { pc } => {
+                if let Some(e) = Self::ent(host, pc) {
+                    let pos = host.world.entities[e].pos;
+                    if let Some(c) = host.leave_corpse(e)
+                        && let Some(body) = host.world.entities.get_mut(c)
+                    {
+                        body.pos = pos;
+                        body.removed = false;
+                        body.active = true;
+                    }
+                }
+                None
+            }
             // Mobile elements: `id` indexes the cart list `engine+0x497c` (`FUN_005783b0`: order types
             // 0x9c start, 0x9e activate, ...). Start/activate let the cart drive its RAIL path,
             // stop/deactivate hold it **[I: start/stop vs activate/deactivate; only the latter pair is

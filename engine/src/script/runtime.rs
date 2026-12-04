@@ -56,7 +56,13 @@ impl ScriptRuntime {
         };
         let data = std::fs::read(&path).with_context(|| format!("reading {}", path.display()))?;
         let script = Script::from_bytes(&data).with_context(|| format!("parsing {}", path.display()))?;
-        Ok(Some(ScriptRuntime::new(script, scene)))
+        let mut rt = ScriptRuntime::new(script, scene);
+        if let Ok(d) = gd.read(&["DATA", "Configuration", "profile.cpf"])
+            && let Ok(stats) = crate::actions::stats::Stats::parse(&d)
+        {
+            rt.populate_pc_tables(&stats);
+        }
+        Ok(Some(rt))
     }
 
     pub fn new(script: Script, scene: &Scene) -> ScriptRuntime {
@@ -84,9 +90,17 @@ impl ScriptRuntime {
                 }
             }
         }
+        let mut host = EngineHost::new(world);
+        for ei in 0..host.world.entities.len() {
+            if let Some(s) = host.world.entities[ei].sprite
+                && let Some(st) = scene.actions.heroes.get(&s).and_then(|h| h.stats.as_ref())
+            {
+                host.set_pc_table(ei, st.slots, st.skills);
+            }
+        }
         ScriptRuntime {
             vm,
-            host: EngineHost::new(world),
+            host,
             player: Player::default(),
             tick: 0,
             errors: Vec::new(),
@@ -99,6 +113,20 @@ impl ScriptRuntime {
             waypoints,
             popup_shown: None,
             started: false,
+        }
+    }
+
+    /// Fill PC action/skill tables from `profile.cpf` for any PC entity missing `Hero::stats`
+    /// (for example `TOTO` extra PCs).
+    fn populate_pc_tables(&mut self, stats: &crate::actions::stats::Stats) {
+        let pcs = self.host.world.pcs.clone();
+        for ei in pcs {
+            if self.host.has_pc_table(ei) {
+                continue;
+            }
+            if let Some(st) = self.host.world.entities[ei].profile.as_deref().and_then(|p| stats.pc(p)) {
+                self.host.set_pc_table(ei, st.slots, st.skills);
+            }
         }
     }
 
@@ -396,6 +424,66 @@ impl ScriptRuntime {
                 }
             }
         }
+        let mut actions_to_sync = Vec::new();
+        for (ei, e) in self.host.world.entities.iter_mut().enumerate() {
+            let Some(s) = e.sprite else { continue };
+            let Some(sp) = scene.sprites.get(s) else { continue };
+            let crouched = scene.crouched(s);
+            let mv_state = if let Some(m) = sp.motion.as_deref() {
+                if m.is_moving() {
+                    if crouched {
+                        if m.running { 9 } else { 8 }
+                    } else if m.running {
+                        3
+                    } else {
+                        2
+                    }
+                } else if crouched {
+                    10
+                } else {
+                    1
+                }
+            } else if let Some(m) = e.moving {
+                let run = m.speed > super::host::WALK_SPEED;
+                if crouched {
+                    if run { 9 } else { 8 }
+                } else if run {
+                    3
+                } else {
+                    2
+                }
+            } else if crouched {
+                10
+            } else {
+                1
+            };
+            if sp.motion.is_some() || e.moving.is_some() {
+                e.action_state = mv_state;
+            }
+            let cur_act = if e.kind.is_pc() {
+                scene
+                    .actions
+                    .heroes
+                    .get(&s)
+                    .and_then(|h| h.action())
+                    .map(i32::from)
+                    .or_else(|| e.anim.map(|a| a.id as i32))
+                    .or_else(|| sp.motion.as_deref().filter(|m| m.is_moving()).map(|_| sp.anim as i32))
+                    .unwrap_or(0)
+            } else if let Some(a) = e.anim {
+                a.id as i32
+            } else if sp.motion.as_deref().is_some_and(|m| m.is_moving()) {
+                sp.anim as i32
+            } else if sp.anim != crate::anim::ids::STAND {
+                sp.anim as i32
+            } else {
+                0
+            };
+            actions_to_sync.push((ei, cur_act));
+        }
+        for (ei, act) in actions_to_sync {
+            self.host.set_current_action(ei, act);
+        }
     }
 
     /// Push script `e.money` back to `Scene::actions.npcs` so `SetProperty(_, 1, _)` /
@@ -545,7 +633,7 @@ impl ScriptRuntime {
         for e in self.host.world.entities.iter().filter(|e| e.kind == EntityKind::Cart) {
             scene.set_cart_active(e.slot, e.active && !e.removed);
         }
-        for e in &self.host.world.entities {
+        for (ei, e) in self.host.world.entities.iter().enumerate() {
             let Some(sp) = e.sprite.and_then(|i| scene.sprites.get_mut(i)) else { continue };
             if e.kind == EntityKind::Patch {
                 // `world::PatchSystem` draws present patches (on/off groups); scripts only hide them.
@@ -554,7 +642,8 @@ impl ScriptRuntime {
                 }
                 continue;
             }
-            sp.hidden = !e.present() || e.invisible;
+            let carried = self.host.carried_corpses().values().any(|&c| c == ei);
+            sp.hidden = !e.present() || e.invisible || carried;
             if !e.scripted || e.moving.is_some_and(|m| m.delegated) {
                 continue;
             }
@@ -583,6 +672,7 @@ impl ScriptRuntime {
             } else if e.moving.is_none() && !table.has(id) {
                 id = crate::scene::initial_anim(obj, anim::ids::STAND as u32).unwrap_or(id);
             }
+            id = self.host.resolve_anim(ei, id);
             if let Some(g) = table.group(obj, id, e.dir) {
                 sp.anim = id;
                 sp.group = g;

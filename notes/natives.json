@@ -44,7 +44,8 @@
    "description": "Grow the engine script-global vector (engine+0x4c5c) to hold id and store value",
    "used_by_scripts": 107,
    "thunk": "0x404a80",
-   "impl": "0x577090"
+   "impl": "0x577090",
+   "implemented": true
   },
   {
    "index": 1,
@@ -60,7 +61,8 @@
    "description": "Store value in script global [id]",
    "used_by_scripts": 192,
    "thunk": "0x404ab0",
-   "impl": "0x5770b0"
+   "impl": "0x5770b0",
+   "implemented": true
   },
   {
    "index": 2,
@@ -75,7 +77,8 @@
    "description": "Read script global [id]",
    "used_by_scripts": 201,
    "thunk": "0x404ae0",
-   "impl": "0x577100"
+   "impl": "0x577100",
+   "implemented": true
   },
   {
    "index": 3,
@@ -90,7 +93,8 @@
    "description": "Actor handle by level index (0x6c0f34 list, then engine+0x497c)",
    "used_by_scripts": 9091,
    "thunk": "0x404b00",
-   "impl": "0x571590"
+   "impl": "0x571590",
+   "implemented": true
   },
   {
    "index": 4,
@@ -105,7 +109,8 @@
    "description": "Gate/door handle by level index",
    "used_by_scripts": 460,
    "thunk": "0x404b20",
-   "impl": "0x5716a0"
+   "impl": "0x5716a0",
+   "implemented": true
   },
   {
    "index": 5,
@@ -120,7 +125,8 @@
    "description": "Patch handle by level index",
    "used_by_scripts": 896,
    "thunk": "0x404b40",
-   "impl": "0x571700"
+   "impl": "0x571700",
+   "implemented": true
   },
   {
    "index": 6,
@@ -135,7 +141,8 @@
    "description": "Location (point/zone) handle by level index",
    "used_by_scripts": 2470,
    "thunk": "0x404b60",
-   "impl": "0x5714f0"
+   "impl": "0x5714f0",
+   "implemented": true
   },
   {
    "index": 7,
@@ -150,7 +157,8 @@
    "description": "Sound-source handle by level index",
    "used_by_scripts": 4,
    "thunk": "0x404b80",
-   "impl": "0x5755f0"
+   "impl": "0x5755f0",
+   "implemented": true
   },
   {
    "index": 8,
@@ -165,7 +173,8 @@
    "description": "Building handle by index (level+0x40c4)",
    "used_by_scripts": 81,
    "thunk": "0x404ba0",
-   "impl": "0x571760"
+   "impl": "0x571760",
+   "implemented": true
   },
   {
    "index": 9,
@@ -180,7 +189,8 @@
    "description": "Patrol path handle by index (0x6c0b9c+8)",
    "used_by_scripts": 689,
    "thunk": "0x404bc0",
-   "impl": "0x571780"
+   "impl": "0x571780",
+   "implemented": true
   },
   {
    "index": 10,
@@ -195,7 +205,8 @@
    "description": "Reverse lookup: level index of actor, -1 if none",
    "used_by_scripts": 342,
    "thunk": "0x404be0",
-   "impl": "0x579bd0"
+   "impl": "0x579bd0",
+   "implemented": true
   },
   {
    "index": 11,
@@ -210,7 +221,8 @@
    "description": "Reverse lookup of a gate, -1 if none",
    "used_by_scripts": 0,
    "thunk": "0x404c00",
-   "impl": "0x579c90"
+   "impl": "0x579c90",
+   "implemented": true
   },
   {
    "index": 12,
@@ -225,7 +237,8 @@
    "description": "Reverse lookup of a patch, -1 if none",
    "used_by_scripts": 5,
    "thunk": "0x404c20",
-   "impl": "0x579d00"
+   "impl": "0x579d00",
+   "implemented": true
   },
   {
    "index": 13,
@@ -240,7 +253,8 @@
    "description": "Reverse lookup of a location (level+0x40e4), -1 if none",
    "used_by_scripts": 25,
    "thunk": "0x404c40",
-   "impl": "0x579d70"
+   "impl": "0x579d70",
+   "implemented": true
   },
   {
    "index": 14,
@@ -255,7 +269,8 @@
    "description": "Reverse lookup of a sound source, -1 if none",
    "used_by_scripts": 0,
    "thunk": "0x404c60",
-   "impl": "0x579de0"
+   "impl": "0x579de0",
+   "implemented": true
   },
   {
    "index": 15,
@@ -270,7 +285,8 @@
    "description": "Reverse lookup of a building, -1 if none",
    "used_by_scripts": 0,
    "thunk": "0x404c80",
-   "impl": "0x579e80"
+   "impl": "0x579e80",
+   "implemented": true
   },
   {
    "index": 16,
@@ -285,7 +301,8 @@
    "description": "Reverse lookup of a path, -1 if none",
    "used_by_scripts": 3,
    "thunk": "0x404ca0",
-   "impl": "0x579ef0"
+   "impl": "0x579ef0",
+   "implemented": true
   },
   {
    "index": 17,
@@ -300,7 +317,8 @@
    "description": "Opens a UI dialog via FUN_0052b070; exact meaning unknown",
    "used_by_scripts": 1,
    "thunk": "0x404cc0",
-   "impl": "0x5714a0"
+   "impl": "0x5714a0",
+   "implemented": true
   },
   {
    "index": 18,
@@ -315,7 +333,8 @@
    "description": "Scroll camera to location (speed 2.0); error on NULL",
    "used_by_scripts": 2,
    "thunk": "0x404cf0",
-   "impl": "0x571270"
+   "impl": "0x571270",
+   "implemented": true
   },
   {
    "index": 19,
@@ -331,7 +350,8 @@
    "description": "Move camera to location at given speed",
    "used_by_scripts": 1,
    "thunk": "0x404d20",
-   "impl": "0x571330"
+   "impl": "0x571330",
+   "implemented": true
   },
   {
    "index": 20,
@@ -346,7 +366,8 @@
    "description": "Jump camera to location (\"Trying to move the camera to NULL\")",
    "used_by_scripts": 18,
    "thunk": "0x404d50",
-   "impl": "0x5713f0"
+   "impl": "0x5713f0",
+   "implemented": true
   },
   {
    "index": 21,
@@ -361,7 +382,8 @@
    "description": "Set map zoom (0.5 / 1.0 / 2.0)",
    "used_by_scripts": 8,
    "thunk": "0x404d80",
-   "impl": "0x571200"
+   "impl": "0x571200",
+   "implemented": true
   },
   {
    "index": 22,
@@ -376,7 +398,8 @@
    "description": "Toggles a display effect FUN_0054b150(p,0) (same as sequence order 9); fade guess",
    "used_by_scripts": 0,
    "thunk": "0x404db0",
-   "impl": "0x5714b0"
+   "impl": "0x5714b0",
+   "implemented": false
   },
   {
    "index": 23,
@@ -389,7 +412,8 @@
    "description": "Posts UI event 0x24; purpose unknown",
    "used_by_scripts": 0,
    "thunk": "0x404de0",
-   "impl": "0x576170"
+   "impl": "0x576170",
+   "implemented": false
   },
   {
    "index": 24,
@@ -405,7 +429,8 @@
    "description": "Minimap dot code for actor (0,1,100-102,111,200-202,222,300-302,333,500,666)",
    "used_by_scripts": 16,
    "thunk": "0x404df0",
-   "impl": "0x5788a0"
+   "impl": "0x5788a0",
+   "implemented": true
   },
   {
    "index": 25,
@@ -421,7 +446,8 @@
    "description": "Force emergency box on a zone; int converted to float",
    "used_by_scripts": 0,
    "thunk": "0x404e20",
-   "impl": "0x578c70"
+   "impl": "0x578c70",
+   "implemented": false
   },
   {
    "index": 26,
@@ -437,7 +463,8 @@
    "description": "Add mission objective (text id, primary flag) to engine+0x42f4",
    "used_by_scripts": 167,
    "thunk": "0x404e50",
-   "impl": "0x5785b0"
+   "impl": "0x5785b0",
+   "implemented": true
   },
   {
    "index": 27,
@@ -452,7 +479,8 @@
    "description": "Mark objective done (FUN_005a2df0)",
    "used_by_scripts": 125,
    "thunk": "0x404e80",
-   "impl": "0x5785d0"
+   "impl": "0x5785d0",
+   "implemented": true
   },
   {
    "index": 28,
@@ -467,7 +495,8 @@
    "description": "Mission result 0 running / 1 / 2 (0x6c0fa8+0x4a58); used by CheckVictoryCondition",
    "used_by_scripts": 55,
    "thunk": "0x404eb0",
-   "impl": "0x570a30"
+   "impl": "0x570a30",
+   "implemented": true
   },
   {
    "index": 29,
@@ -480,7 +509,8 @@
    "description": "Sets 0x6c0fa8+0x4a56 = 1; purpose unknown",
    "used_by_scripts": 5,
    "thunk": "0x404ee0",
-   "impl": "0x578c60"
+   "impl": "0x578c60",
+   "implemented": true
   },
   {
    "index": 30,
@@ -493,7 +523,8 @@
    "description": "Open a recorded sequence (error text says \"Script error in Start\")",
    "used_by_scripts": 1615,
    "thunk": "0x404ef0",
-   "impl": "0x570f00"
+   "impl": "0x570f00",
+   "implemented": true
   },
   {
    "index": 31,
@@ -506,7 +537,8 @@
    "description": "Close and launch the current sequence (error text \"Script Error in Thanx\")",
    "used_by_scripts": 1615,
    "thunk": "0x404f00",
-   "impl": "0x571020"
+   "impl": "0x571020",
+   "implemented": true
   },
   {
    "index": 32,
@@ -519,7 +551,8 @@
    "description": "Increment sequence nesting level, returns it",
    "used_by_scripts": 3914,
    "thunk": "0x404f10",
-   "impl": "0x571100"
+   "impl": "0x571100",
+   "implemented": true
   },
   {
    "index": 33,
@@ -534,7 +567,8 @@
    "description": "Sequence: scroll camera to location",
    "used_by_scripts": 176,
    "thunk": "0x404f20",
-   "impl": "0x572ab0"
+   "impl": "0x572ab0",
+   "implemented": true
   },
   {
    "index": 34,
@@ -549,7 +583,8 @@
    "description": "Sequence: jump camera to location",
    "used_by_scripts": 114,
    "thunk": "0x404f50",
-   "impl": "0x572ba0"
+   "impl": "0x572ba0",
+   "implemented": true
   },
   {
    "index": 35,
@@ -564,7 +599,8 @@
    "description": "Sequence: set zoom",
    "used_by_scripts": 85,
    "thunk": "0x404f80",
-   "impl": "0x572d50"
+   "impl": "0x572d50",
+   "implemented": true
   },
   {
    "index": 36,
@@ -579,7 +615,8 @@
    "description": "Sequence: show/hide map",
    "used_by_scripts": 0,
    "thunk": "0x404fb0",
-   "impl": "0x572e40"
+   "impl": "0x572e40",
+   "implemented": true
   },
   {
    "index": 37,
@@ -596,7 +633,8 @@
    "description": "Sequence: enable/disable a PC action",
    "used_by_scripts": 0,
    "thunk": "0x404fe0",
-   "impl": "0x577d30"
+   "impl": "0x577d30",
+   "implemented": true
   },
   {
    "index": 38,
@@ -612,7 +650,8 @@
    "description": "Sequence: enable/disable a PC",
    "used_by_scripts": 5,
    "thunk": "0x405020",
-   "impl": "0x577e70"
+   "impl": "0x577e70",
+   "implemented": true
   },
   {
    "index": 39,
@@ -627,7 +666,8 @@
    "description": "Sequence: lock camera on actor",
    "used_by_scripts": 7,
    "thunk": "0x405050",
-   "impl": "0x577f30"
+   "impl": "0x577f30",
+   "implemented": true
   },
   {
    "index": 40,
@@ -640,7 +680,8 @@
    "description": "Sequence: clear camera lock",
    "used_by_scripts": 7,
    "thunk": "0x405080",
-   "impl": "0x577fe0"
+   "impl": "0x577fe0",
+   "implemented": true
   },
   {
    "index": 41,
@@ -655,7 +696,8 @@
    "description": "Sequence: play dialog id",
    "used_by_scripts": 24,
    "thunk": "0x405090",
-   "impl": "0x572a20"
+   "impl": "0x572a20",
+   "implemented": true
   },
   {
    "index": 42,
@@ -671,7 +713,8 @@
    "description": "Sequence: move camera to location at speed",
    "used_by_scripts": 20,
    "thunk": "0x4050c0",
-   "impl": "0x572c70"
+   "impl": "0x572c70",
+   "implemented": true
   },
   {
    "index": 43,
@@ -687,7 +730,8 @@
    "description": "Sequence: send message (actor NULL = StartUp)",
    "used_by_scripts": 949,
    "thunk": "0x4050f0",
-   "impl": "0x578cb0"
+   "impl": "0x578cb0",
+   "implemented": true
   },
   {
    "index": 44,
@@ -705,7 +749,8 @@
    "description": "Sequence: send message with two args",
    "used_by_scripts": 507,
    "thunk": "0x405120",
-   "impl": "0x578e50"
+   "impl": "0x578e50",
+   "implemented": true
   },
   {
    "index": 45,
@@ -722,7 +767,8 @@
    "description": "Sequence: move actor to location (0 walk, 1 run, 2 ?)",
    "used_by_scripts": 359,
    "thunk": "0x405150",
-   "impl": "0x5740b0"
+   "impl": "0x5740b0",
+   "implemented": true
   },
   {
    "index": 46,
@@ -740,7 +786,8 @@
    "description": "Sequence: actor enters map at location",
    "used_by_scripts": 19,
    "thunk": "0x405180",
-   "impl": "0x577650"
+   "impl": "0x577650",
+   "implemented": true
   },
   {
    "index": 47,
@@ -758,7 +805,8 @@
    "description": "Sequence: move to location then face direction (no name string)",
    "used_by_scripts": 15,
    "thunk": "0x4051c0",
-   "impl": "0x5779a0"
+   "impl": "0x5779a0",
+   "implemented": true
   },
   {
    "index": 48,
@@ -774,7 +822,8 @@
    "description": "Sequence: turn actor towards location",
    "used_by_scripts": 527,
    "thunk": "0x405200",
-   "impl": "0x574e70"
+   "impl": "0x574e70",
+   "implemented": true
   },
   {
    "index": 49,
@@ -790,7 +839,8 @@
    "description": "Sequence: play animation once",
    "used_by_scripts": 248,
    "thunk": "0x405230",
-   "impl": "0x573190"
+   "impl": "0x573190",
+   "implemented": true
   },
   {
    "index": 50,
@@ -806,7 +856,8 @@
    "description": "Sequence: loop animation",
    "used_by_scripts": 52,
    "thunk": "0x405260",
-   "impl": "0x573280"
+   "impl": "0x573280",
+   "implemented": true
   },
   {
    "index": 51,
@@ -822,7 +873,8 @@
    "description": "Sequence: play animation and hold last frame",
    "used_by_scripts": 676,
    "thunk": "0x405290",
-   "impl": "0x573370"
+   "impl": "0x573370",
+   "implemented": true
   },
   {
    "index": 52,
@@ -837,7 +889,8 @@
    "description": "Sequence: lock AI of actor",
    "used_by_scripts": 108,
    "thunk": "0x4052c0",
-   "impl": "0x575120"
+   "impl": "0x575120",
+   "implemented": true
   },
   {
    "index": 53,
@@ -852,7 +905,8 @@
    "description": "Sequence: unlock AI of actor",
    "used_by_scripts": 393,
    "thunk": "0x4052f0",
-   "impl": "0x5751d0"
+   "impl": "0x5751d0",
+   "implemented": true
   },
   {
    "index": 54,
@@ -865,7 +919,8 @@
    "description": "Sequence: lock player input",
    "used_by_scripts": 162,
    "thunk": "0x405320",
-   "impl": "0x5753d0"
+   "impl": "0x5753d0",
+   "implemented": true
   },
   {
    "index": 55,
@@ -878,7 +933,8 @@
    "description": "Sequence: unlock player input",
    "used_by_scripts": 161,
    "thunk": "0x405330",
-   "impl": "0x575470"
+   "impl": "0x575470",
+   "implemented": true
   },
   {
    "index": 56,
@@ -893,7 +949,8 @@
    "description": "Sequence: wait N ticks",
    "used_by_scripts": 1604,
    "thunk": "0x405340",
-   "impl": "0x575350"
+   "impl": "0x575350",
+   "implemented": true
   },
   {
    "index": 57,
@@ -911,7 +968,8 @@
    "description": "Sequence: actor walks/runs to within distance of target",
    "used_by_scripts": 0,
    "thunk": "0x405370",
-   "impl": "0x573d10"
+   "impl": "0x573d10",
+   "implemented": true
   },
   {
    "index": 58,
@@ -926,7 +984,8 @@
    "description": "Stub: returns 0",
    "used_by_scripts": 1,
    "thunk": "0x4053b0",
-   "impl": "0x6390a0"
+   "impl": "0x6390a0",
+   "implemented": true
   },
   {
    "index": 59,
@@ -943,7 +1002,8 @@
    "description": "Sequence: actor performs action (arg e.g. antagonist index)",
    "used_by_scripts": 26,
    "thunk": "0x4053e0",
-   "impl": "0x573450"
+   "impl": "0x573450",
+   "implemented": true
   },
   {
    "index": 60,
@@ -960,7 +1020,8 @@
    "description": "Sequence: replace one animation by another",
    "used_by_scripts": 0,
    "thunk": "0x405410",
-   "impl": "0x574f80"
+   "impl": "0x574f80",
+   "implemented": true
   },
   {
    "index": 61,
@@ -976,7 +1037,8 @@
    "description": "Sequence: restore replaced animation",
    "used_by_scripts": 0,
    "thunk": "0x405440",
-   "impl": "0x575050"
+   "impl": "0x575050",
+   "implemented": true
   },
   {
    "index": 62,
@@ -993,7 +1055,8 @@
    "description": "Sequence: PC speech",
    "used_by_scripts": 10,
    "thunk": "0x405470",
-   "impl": "0x5730b0"
+   "impl": "0x5730b0",
+   "implemented": true
   },
   {
    "index": 63,
@@ -1010,7 +1073,8 @@
    "description": "Sequence: PC picks up body (run flag)",
    "used_by_scripts": 0,
    "thunk": "0x4054a0",
-   "impl": "0x574a70"
+   "impl": "0x574a70",
+   "implemented": true
   },
   {
    "index": 64,
@@ -1027,7 +1091,8 @@
    "description": "Sequence: enter building via door within 300 px of location",
    "used_by_scripts": 25,
    "thunk": "0x4054d0",
-   "impl": "0x574860"
+   "impl": "0x574860",
+   "implemented": true
   },
   {
    "index": 65,
@@ -1042,7 +1107,8 @@
    "description": "Sequence: PC drops carried body",
    "used_by_scripts": 0,
    "thunk": "0x405500",
-   "impl": "0x574db0"
+   "impl": "0x574db0",
+   "implemented": true
   },
   {
    "index": 66,
@@ -1057,7 +1123,8 @@
    "description": "Sequence: restart/stop background animation (FUN_005bd5b0(0); SetAnimationState error text)",
    "used_by_scripts": 0,
    "thunk": "0x405530",
-   "impl": "0x570dd0"
+   "impl": "0x570dd0",
+   "implemented": true
   },
   {
    "index": 67,
@@ -1072,7 +1139,8 @@
    "description": "Sequence: start mobile element",
    "used_by_scripts": 0,
    "thunk": "0x405560",
-   "impl": "0x5783b0"
+   "impl": "0x5783b0",
+   "implemented": true
   },
   {
    "index": 68,
@@ -1087,7 +1155,8 @@
    "description": "Sequence: stop mobile element",
    "used_by_scripts": 0,
    "thunk": "0x405590",
-   "impl": "0x578430"
+   "impl": "0x578430",
+   "implemented": true
   },
   {
    "index": 69,
@@ -1103,7 +1172,8 @@
    "description": "Sequence: NPC/PC speech id (<120)",
    "used_by_scripts": 188,
    "thunk": "0x4055c0",
-   "impl": "0x572ef0"
+   "impl": "0x572ef0",
+   "implemented": true
   },
   {
    "index": 70,
@@ -1123,7 +1193,8 @@
    "description": "Sequence: seek target then send message to msgTarget",
    "used_by_scripts": 4,
    "thunk": "0x4055f0",
-   "impl": "0x573da0"
+   "impl": "0x573da0",
+   "implemented": true
   },
   {
    "index": 71,
@@ -1145,7 +1216,8 @@
    "description": "Same, message >= 1000 with two args",
    "used_by_scripts": 0,
    "thunk": "0x405630",
-   "impl": "0x573f00"
+   "impl": "0x573f00",
+   "implemented": true
   },
   {
    "index": 72,
@@ -1160,7 +1232,8 @@
    "description": "Sequence: activate mobile element",
    "used_by_scripts": 10,
    "thunk": "0x405680",
-   "impl": "0x5784b0"
+   "impl": "0x5784b0",
+   "implemented": true
   },
   {
    "index": 73,
@@ -1175,7 +1248,8 @@
    "description": "Sequence: deactivate mobile element",
    "used_by_scripts": 11,
    "thunk": "0x4056b0",
-   "impl": "0x578530"
+   "impl": "0x578530",
+   "implemented": true
   },
   {
    "index": 74,
@@ -1188,7 +1262,8 @@
    "description": "Returns *0x6c100c: actor the current handler is about (zone enterer, activated object, ...)",
    "used_by_scripts": 1622,
    "thunk": "0x4056e0",
-   "impl": "0x578050"
+   "impl": "0x578050",
+   "implemented": true
   },
   {
    "index": 75,
@@ -1201,7 +1276,8 @@
    "description": "Number of level actors",
    "used_by_scripts": 159,
    "thunk": "0x4056f0",
-   "impl": "0x5714d0"
+   "impl": "0x5714d0",
+   "implemented": true
   },
   {
    "index": 76,
@@ -1216,7 +1292,8 @@
    "description": "actor type&3 == 1 (background animation)",
    "used_by_scripts": 0,
    "thunk": "0x405700",
-   "impl": "0x570a70"
+   "impl": "0x570a70",
+   "implemented": true
   },
   {
    "index": 77,
@@ -1231,7 +1308,8 @@
    "description": "type&3 == 3",
    "used_by_scripts": 0,
    "thunk": "0x405730",
-   "impl": "0x570ae0"
+   "impl": "0x570ae0",
+   "implemented": true
   },
   {
    "index": 78,
@@ -1246,7 +1324,8 @@
    "description": "type&3 == 0",
    "used_by_scripts": 0,
    "thunk": "0x405760",
-   "impl": "0x570a90"
+   "impl": "0x570a90",
+   "implemented": true
   },
   {
    "index": 79,
@@ -1261,7 +1340,8 @@
    "description": "type&0xf == 0xc",
    "used_by_scripts": 376,
    "thunk": "0x405790",
-   "impl": "0x570b80"
+   "impl": "0x570b80",
+   "implemented": true
   },
   {
    "index": 80,
@@ -1276,7 +1356,8 @@
    "description": "type&0xf == 4",
    "used_by_scripts": 35,
    "thunk": "0x4057c0",
-   "impl": "0x570c10"
+   "impl": "0x570c10",
+   "implemented": true
   },
   {
    "index": 81,
@@ -1291,7 +1372,8 @@
    "description": "type&0x1f == 0x14",
    "used_by_scripts": 51,
    "thunk": "0x4057f0",
-   "impl": "0x570c60"
+   "impl": "0x570c60",
+   "implemented": true
   },
   {
    "index": 82,
@@ -1306,7 +1388,8 @@
    "description": "type&0x1f == 4",
    "used_by_scripts": 2,
    "thunk": "0x405820",
-   "impl": "0x570cb0"
+   "impl": "0x570cb0",
+   "implemented": true
   },
   {
    "index": 83,
@@ -1321,7 +1404,8 @@
    "description": "character with type&7 == 0",
    "used_by_scripts": 0,
    "thunk": "0x405850",
-   "impl": "0x570bd0"
+   "impl": "0x570bd0",
+   "implemented": true
   },
   {
    "index": 84,
@@ -1336,7 +1420,8 @@
    "description": "type&3 == 2",
    "used_by_scripts": 0,
    "thunk": "0x405880",
-   "impl": "0x570b30"
+   "impl": "0x570b30",
+   "implemented": true
   },
   {
    "index": 85,
@@ -1351,7 +1436,8 @@
    "description": "handle == 0",
    "used_by_scripts": 225,
    "thunk": "0x4058b0",
-   "impl": "0x570a50"
+   "impl": "0x570a50",
+   "implemented": true
   },
   {
    "index": 86,
@@ -1367,7 +1453,8 @@
    "description": "handle == handle",
    "used_by_scripts": 116,
    "thunk": "0x4058e0",
-   "impl": "0x570a60"
+   "impl": "0x570a60",
+   "implemented": true
   },
   {
    "index": 87,
@@ -1382,7 +1469,8 @@
    "description": "vfunc +0x48",
    "used_by_scripts": 25,
    "thunk": "0x405910",
-   "impl": "0x579a70"
+   "impl": "0x579a70",
+   "implemented": true
   },
   {
    "index": 88,
@@ -1397,7 +1485,8 @@
    "description": "knocked out",
    "used_by_scripts": 1,
    "thunk": "0x405940",
-   "impl": "0x579ac0"
+   "impl": "0x579ac0",
+   "implemented": true
   },
   {
    "index": 89,
@@ -1412,7 +1501,8 @@
    "description": "state 0x12",
    "used_by_scripts": 3,
    "thunk": "0x405970",
-   "impl": "0x579b10"
+   "impl": "0x579b10",
+   "implemented": true
   },
   {
    "index": 90,
@@ -1427,7 +1517,8 @@
    "description": "dead, tied or KO (\"hors service\")",
    "used_by_scripts": 159,
    "thunk": "0x4059a0",
-   "impl": "0x579b60"
+   "impl": "0x579b60",
+   "implemented": true
   },
   {
    "index": 91,
@@ -1442,7 +1533,8 @@
    "description": "Posture code (0,2,4..16,666)",
    "used_by_scripts": 1,
    "thunk": "0x4059d0",
-   "impl": "0x5762d0"
+   "impl": "0x5762d0",
+   "implemented": true
   },
   {
    "index": 92,
@@ -1458,7 +1550,8 @@
    "description": "Set posture",
    "used_by_scripts": 1,
    "thunk": "0x4059f0",
-   "impl": "0x5763e0"
+   "impl": "0x5763e0",
+   "implemented": true
   },
   {
    "index": 93,
@@ -1473,7 +1566,8 @@
    "description": "Facing 0..15",
    "used_by_scripts": 58,
    "thunk": "0x405a20",
-   "impl": "0x571a70"
+   "impl": "0x571a70",
+   "implemented": true
   },
   {
    "index": 94,
@@ -1489,7 +1583,8 @@
    "description": "Set facing",
    "used_by_scripts": 10,
    "thunk": "0x405a40",
-   "impl": "0x571ab0"
+   "impl": "0x571ab0",
+   "implemented": true
   },
   {
    "index": 95,
@@ -1504,7 +1599,8 @@
    "description": "Allocates a temporary location at the actor position",
    "used_by_scripts": 359,
    "thunk": "0x405a70",
-   "impl": "0x5717a0"
+   "impl": "0x5717a0",
+   "implemented": true
   },
   {
    "index": 96,
@@ -1520,7 +1616,8 @@
    "description": "Teleport actor (NULL location = remove from map)",
    "used_by_scripts": 644,
    "thunk": "0x405a90",
-   "impl": "0x5718d0"
+   "impl": "0x5718d0",
+   "implemented": true
   },
   {
    "index": 97,
@@ -1536,7 +1633,8 @@
    "description": "Actor is inside zone",
    "used_by_scripts": 179,
    "thunk": "0x405ac0",
-   "impl": "0x571de0"
+   "impl": "0x571de0",
+   "implemented": true
   },
   {
    "index": 98,
@@ -1552,7 +1650,8 @@
    "description": "Actor inside building (0 = any interior)",
    "used_by_scripts": 20,
    "thunk": "0x405af0",
-   "impl": "0x577cf0"
+   "impl": "0x577cf0",
+   "implemented": true
   },
   {
    "index": 99,
@@ -1567,7 +1666,8 @@
    "description": "Clear blipped flag (actor+8)",
    "used_by_scripts": 225,
    "thunk": "0x405b20",
-   "impl": "0x570e70"
+   "impl": "0x570e70",
+   "implemented": true
   },
   {
    "index": 100,
@@ -1579,10 +1679,11 @@
    "returns": "bool",
    "thunk_return": "int",
    "purpose_confidence": "observed",
-   "description": "Returns (style == 3)",
+   "description": "Returns 1 if actor+0x144 movement style == 3 (running), else 0",
    "used_by_scripts": 0,
    "thunk": "0x405b50",
-   "impl": "0x571550"
+   "impl": "0x571550",
+   "implemented": true
   },
   {
    "index": 101,
@@ -1594,10 +1695,11 @@
    "returns": "action",
    "thunk_return": "int",
    "purpose_confidence": "observed",
-   "description": "Current action of actor",
+   "description": "Current active action/order id of actor (0 when idle)",
    "used_by_scripts": 3,
    "thunk": "0x405b70",
-   "impl": "0x578060"
+   "impl": "0x578060",
+   "implemented": true
   },
   {
    "index": 102,
@@ -1614,7 +1716,8 @@
    "description": "Damage actor by amount",
    "used_by_scripts": 39,
    "thunk": "0x405b90",
-   "impl": "0x577500"
+   "impl": "0x577500",
+   "implemented": true
   },
   {
    "index": 103,
@@ -1629,7 +1732,8 @@
    "description": "Stop current movement/orders",
    "used_by_scripts": 42,
    "thunk": "0x405bc0",
-   "impl": "0x571b30"
+   "impl": "0x571b30",
+   "implemented": true
   },
   {
    "index": 104,
@@ -1645,7 +1749,8 @@
    "description": "NPC can see character",
    "used_by_scripts": 0,
    "thunk": "0x405bf0",
-   "impl": "0x578160"
+   "impl": "0x578160",
+   "implemented": false
   },
   {
    "index": 105,
@@ -1660,7 +1765,8 @@
    "description": "Enable view cone display",
    "used_by_scripts": 0,
    "thunk": "0x405c20",
-   "impl": "0x5786b0"
+   "impl": "0x5786b0",
+   "implemented": false
   },
   {
    "index": 106,
@@ -1673,7 +1779,8 @@
    "description": "Reads a UI flag (+0x17); unknown",
    "used_by_scripts": 0,
    "thunk": "0x405c50",
-   "impl": "0x578820"
+   "impl": "0x578820",
+   "implemented": false
   },
   {
    "index": 107,
@@ -1688,7 +1795,8 @@
    "description": "Sets that UI flag and posts UI event 0x27; unknown",
    "used_by_scripts": 0,
    "thunk": "0x405c60",
-   "impl": "0x578830"
+   "impl": "0x578830",
+   "implemented": false
   },
   {
    "index": 108,
@@ -1705,7 +1813,8 @@
    "description": "Invokes script handler FilterAIEvent(arg2,arg3)",
    "used_by_scripts": 0,
    "thunk": "0x405c90",
-   "impl": "0x578690"
+   "impl": "0x578690",
+   "implemented": false
   },
   {
    "index": 109,
@@ -1721,7 +1830,8 @@
    "description": "Call ProcessMessage(msg,0,0) on actor script (NULL = StartUp)",
    "used_by_scripts": 198,
    "thunk": "0x405cc0",
-   "impl": "0x578d80"
+   "impl": "0x578d80",
+   "implemented": true
   },
   {
    "index": 110,
@@ -1739,7 +1849,8 @@
    "description": "ProcessMessage(msg,a1,a2)",
    "used_by_scripts": 21,
    "thunk": "0x405cf0",
-   "impl": "0x578f20"
+   "impl": "0x578f20",
+   "implemented": true
   },
   {
    "index": 111,
@@ -1752,7 +1863,8 @@
    "description": "Returns 0 (shared thunk with #159)",
    "used_by_scripts": 929,
    "thunk": "0x405d20",
-   "impl": "0x579a20"
+   "impl": "0x579a20",
+   "implemented": true
   },
   {
    "index": 112,
@@ -1767,7 +1879,8 @@
    "description": "Select PCs by mask (31 all, 0 none) (\"For the method Select\")",
    "used_by_scripts": 4,
    "thunk": "0x405d30",
-   "impl": "0x578710"
+   "impl": "0x578710",
+   "implemented": true
   },
   {
    "index": 113,
@@ -1782,7 +1895,8 @@
    "description": "Deactivate actor (actor+0x12)",
    "used_by_scripts": 850,
    "thunk": "0x405d60",
-   "impl": "0x575640"
+   "impl": "0x575640",
+   "implemented": true
   },
   {
    "index": 114,
@@ -1797,7 +1911,8 @@
    "description": "Activate actor",
    "used_by_scripts": 592,
    "thunk": "0x405d90",
-   "impl": "0x5756f0"
+   "impl": "0x5756f0",
+   "implemented": true
   },
   {
    "index": 115,
@@ -1811,10 +1926,11 @@
    "returns": "bool",
    "thunk_return": "bool",
    "purpose_confidence": "observed",
-   "description": "Enable/disable PC action 0..5",
+   "description": "Enable/disable PC action 0..=0x1d",
    "used_by_scripts": 0,
    "thunk": "0x405dc0",
-   "impl": "0x575760"
+   "impl": "0x575760",
+   "implemented": true
   },
   {
    "index": 116,
@@ -1830,7 +1946,8 @@
    "description": "Enable/disable PC",
    "used_by_scripts": 0,
    "thunk": "0x405e00",
-   "impl": "0x575870"
+   "impl": "0x575870",
+   "implemented": true
   },
   {
    "index": 117,
@@ -1847,7 +1964,8 @@
    "description": "Property 0 arrows, 1 money, 2 life, 3 concussion, ...",
    "used_by_scripts": 40,
    "thunk": "0x405e30",
-   "impl": "0x572300"
+   "impl": "0x572300",
+   "implemented": true
   },
   {
    "index": 118,
@@ -1863,7 +1981,8 @@
    "description": "Read property",
    "used_by_scripts": 22,
    "thunk": "0x405e60",
-   "impl": "0x571fb0"
+   "impl": "0x571fb0",
+   "implemented": true
   },
   {
    "index": 119,
@@ -1876,7 +1995,8 @@
    "description": "",
    "used_by_scripts": 1,
    "thunk": "0x405e90",
-   "impl": "0x5761f0"
+   "impl": "0x5761f0",
+   "implemented": true
   },
   {
    "index": 120,
@@ -1889,7 +2009,8 @@
    "description": "",
    "used_by_scripts": 0,
    "thunk": "0x405ea0",
-   "impl": "0x576260"
+   "impl": "0x576260",
+   "implemented": true
   },
   {
    "index": 121,
@@ -1902,7 +2023,8 @@
    "description": "0..2",
    "used_by_scripts": 0,
    "thunk": "0x405eb0",
-   "impl": "0x576a30"
+   "impl": "0x576a30",
+   "implemented": true
   },
   {
    "index": 122,
@@ -1915,7 +2037,8 @@
    "description": "0..2",
    "used_by_scripts": 0,
    "thunk": "0x405ec0",
-   "impl": "0x576af0"
+   "impl": "0x576af0",
+   "implemented": true
   },
   {
    "index": 123,
@@ -1931,7 +2054,8 @@
    "description": "0 calm, 1 suspicious, 2 alert",
    "used_by_scripts": 0,
    "thunk": "0x405ed0",
-   "impl": "0x575af0"
+   "impl": "0x575af0",
+   "implemented": true
   },
   {
    "index": 124,
@@ -1946,7 +2070,8 @@
    "description": "",
    "used_by_scripts": 0,
    "thunk": "0x405f00",
-   "impl": "0x575bf0"
+   "impl": "0x575bf0",
+   "implemented": true
   },
   {
    "index": 125,
@@ -1962,7 +2087,8 @@
    "description": "AI state (1,3,7,...)",
    "used_by_scripts": 65,
    "thunk": "0x405f20",
-   "impl": "0x575c80"
+   "impl": "0x575c80",
+   "implemented": true
   },
   {
    "index": 126,
@@ -1977,7 +2103,8 @@
    "description": "",
    "used_by_scripts": 18,
    "thunk": "0x405f50",
-   "impl": "0x575e20"
+   "impl": "0x575e20",
+   "implemented": true
   },
   {
    "index": 127,
@@ -1993,7 +2120,8 @@
    "description": "Obsolete: only raises an error",
    "used_by_scripts": 0,
    "thunk": "0x405f70",
-   "impl": "0x575ee0"
+   "impl": "0x575ee0",
+   "implemented": true
   },
   {
    "index": 128,
@@ -2008,7 +2136,8 @@
    "description": "",
    "used_by_scripts": 103,
    "thunk": "0x405fa0",
-   "impl": "0x575f00"
+   "impl": "0x575f00",
+   "implemented": true
   },
   {
    "index": 129,
@@ -2025,7 +2154,8 @@
    "description": "No-op",
    "used_by_scripts": 0,
    "thunk": "0x405fc0",
-   "impl": "0x575f70"
+   "impl": "0x575f70",
+   "implemented": true
   },
   {
    "index": 130,
@@ -2042,7 +2172,8 @@
    "description": "NPC stares at actor for duration",
    "used_by_scripts": 3,
    "thunk": "0x405ff0",
-   "impl": "0x575fc0"
+   "impl": "0x575fc0",
+   "implemented": true
   },
   {
    "index": 131,
@@ -2059,7 +2190,8 @@
    "description": "NPC stares at location",
    "used_by_scripts": 0,
    "thunk": "0x406020",
-   "impl": "0x5760b0"
+   "impl": "0x5760b0",
+   "implemented": true
   },
   {
    "index": 132,
@@ -2075,7 +2207,8 @@
    "description": "",
    "used_by_scripts": 455,
    "thunk": "0x406050",
-   "impl": "0x576c50"
+   "impl": "0x576c50",
+   "implemented": true
   },
   {
    "index": 133,
@@ -2092,7 +2225,8 @@
    "description": "Guard post and facing",
    "used_by_scripts": 110,
    "thunk": "0x406080",
-   "impl": "0x576cc0"
+   "impl": "0x576cc0",
+   "implemented": true
   },
   {
    "index": 134,
@@ -2108,7 +2242,8 @@
    "description": "",
    "used_by_scripts": 726,
    "thunk": "0x4060b0",
-   "impl": "0x576d80"
+   "impl": "0x576d80",
+   "implemented": true
   },
   {
    "index": 135,
@@ -2123,7 +2258,8 @@
    "description": "",
    "used_by_scripts": 347,
    "thunk": "0x4060e0",
-   "impl": "0x576e00"
+   "impl": "0x576e00",
+   "implemented": true
   },
   {
    "index": 136,
@@ -2139,7 +2275,8 @@
    "description": "",
    "used_by_scripts": 0,
    "thunk": "0x406110",
-   "impl": "0x576eb0"
+   "impl": "0x576eb0",
+   "implemented": false
   },
   {
    "index": 137,
@@ -2155,7 +2292,8 @@
    "description": "Noise at location (0/1 loudness)",
    "used_by_scripts": 43,
    "thunk": "0x406140",
-   "impl": "0x571160"
+   "impl": "0x571160",
+   "implemented": true
   },
   {
    "index": 138,
@@ -2171,7 +2309,8 @@
    "description": "",
    "used_by_scripts": 0,
    "thunk": "0x406170",
-   "impl": "0x576bb0"
+   "impl": "0x576bb0",
+   "implemented": true
   },
   {
    "index": 139,
@@ -2186,7 +2325,8 @@
    "description": "Sets engine+0x4d84; unknown",
    "used_by_scripts": 4,
    "thunk": "0x4061a0",
-   "impl": "0x576c30"
+   "impl": "0x576c30",
+   "implemented": true
   },
   {
    "index": 140,
@@ -2202,7 +2342,8 @@
    "description": "0 walk / 1 run",
    "used_by_scripts": 158,
    "thunk": "0x4061d0",
-   "impl": "0x5780d0"
+   "impl": "0x5780d0",
+   "implemented": true
   },
   {
    "index": 141,
@@ -2217,7 +2358,8 @@
    "description": "",
    "used_by_scripts": 0,
    "thunk": "0x406200",
-   "impl": "0x579a30"
+   "impl": "0x579a30",
+   "implemented": false
   },
   {
    "index": 142,
@@ -2232,7 +2374,8 @@
    "description": "",
    "used_by_scripts": 0,
    "thunk": "0x406220",
-   "impl": "0x570d00"
+   "impl": "0x570d00",
+   "implemented": true
   },
   {
    "index": 143,
@@ -2248,7 +2391,8 @@
    "description": "",
    "used_by_scripts": 20,
    "thunk": "0x406250",
-   "impl": "0x570d80"
+   "impl": "0x570d80",
+   "implemented": true
   },
   {
    "index": 144,
@@ -2263,7 +2407,8 @@
    "description": "First byte of patch",
    "used_by_scripts": 150,
    "thunk": "0x406280",
-   "impl": "0x570e20"
+   "impl": "0x570e20",
+   "implemented": true
   },
   {
    "index": 145,
@@ -2278,7 +2423,8 @@
    "description": "FUN_00550150, plays sound 0x95",
    "used_by_scripts": 659,
    "thunk": "0x4062b0",
-   "impl": "0x570e30"
+   "impl": "0x570e30",
+   "implemented": true
   },
   {
    "index": 146,
@@ -2293,7 +2439,8 @@
    "description": "Plays sound 0x94",
    "used_by_scripts": 1,
    "thunk": "0x4062e0",
-   "impl": "0x570e50"
+   "impl": "0x570e50",
+   "implemented": true
   },
   {
    "index": 147,
@@ -2306,7 +2453,8 @@
    "description": "",
    "used_by_scripts": 0,
    "thunk": "0x406310",
-   "impl": "0x575510"
+   "impl": "0x575510",
+   "implemented": true
   },
   {
    "index": 148,
@@ -2319,7 +2467,8 @@
    "description": "",
    "used_by_scripts": 0,
    "thunk": "0x406320",
-   "impl": "0x575530"
+   "impl": "0x575530",
+   "implemented": true
   },
   {
    "index": 149,
@@ -2334,7 +2483,8 @@
    "description": "",
    "used_by_scripts": 3,
    "thunk": "0x406330",
-   "impl": "0x575560"
+   "impl": "0x575560",
+   "implemented": true
   },
   {
    "index": 150,
@@ -2349,7 +2499,8 @@
    "description": "",
    "used_by_scripts": 1,
    "thunk": "0x406360",
-   "impl": "0x575590"
+   "impl": "0x575590",
+   "implemented": true
   },
   {
    "index": 151,
@@ -2364,7 +2515,8 @@
    "description": "",
    "used_by_scripts": 0,
    "thunk": "0x406390",
-   "impl": "0x5755c0"
+   "impl": "0x5755c0",
+   "implemented": true
   },
   {
    "index": 152,
@@ -2379,7 +2531,8 @@
    "description": "",
    "used_by_scripts": 4,
    "thunk": "0x4063c0",
-   "impl": "0x577150"
+   "impl": "0x577150",
+   "implemented": true
   },
   {
    "index": 153,
@@ -2395,7 +2548,8 @@
    "description": "",
    "used_by_scripts": 0,
    "thunk": "0x4063f0",
-   "impl": "0x577220"
+   "impl": "0x577220",
+   "implemented": false
   },
   {
    "index": 154,
@@ -2411,7 +2565,8 @@
    "description": "",
    "used_by_scripts": 0,
    "thunk": "0x406420",
-   "impl": "0x577390"
+   "impl": "0x577390",
+   "implemented": false
   },
   {
    "index": 155,
@@ -2426,7 +2581,8 @@
    "description": "No-op",
    "used_by_scripts": 1,
    "thunk": "0x406450",
-   "impl": "0x578c50"
+   "impl": "0x578c50",
+   "implemented": true
   },
   {
    "index": 156,
@@ -2442,7 +2598,8 @@
    "description": "",
    "used_by_scripts": 61,
    "thunk": "0x406480",
-   "impl": "0x5781f0"
+   "impl": "0x5781f0",
+   "implemented": true
   },
   {
    "index": 157,
@@ -2458,7 +2615,8 @@
    "description": "Sets a flag on zone and its actors; unknown",
    "used_by_scripts": 0,
    "thunk": "0x4064b0",
-   "impl": "0x5782a0"
+   "impl": "0x5782a0",
+   "implemented": false
   },
   {
    "index": 158,
@@ -2473,7 +2631,8 @@
    "description": "First actor inside zone (0 if empty)",
    "used_by_scripts": 0,
    "thunk": "0x4064e0",
-   "impl": "0x571ea0"
+   "impl": "0x571ea0",
+   "implemented": true
   },
   {
    "index": 159,
@@ -2486,7 +2645,8 @@
    "description": "Returns 0 (shared thunk with #111)",
    "used_by_scripts": 126,
    "thunk": "0x405d20",
-   "impl": "0x579a20"
+   "impl": "0x579a20",
+   "implemented": true
   },
   {
    "index": 160,
@@ -2502,7 +2662,8 @@
    "description": "",
    "used_by_scripts": 22,
    "thunk": "0x406500",
-   "impl": "0x571b80"
+   "impl": "0x571b80",
+   "implemented": true
   },
   {
    "index": 161,
@@ -2517,7 +2678,8 @@
    "description": "0..n-1",
    "used_by_scripts": 72,
    "thunk": "0x406530",
-   "impl": "0x578680"
+   "impl": "0x578680",
+   "implemented": true
   },
   {
    "index": 162,
@@ -2532,7 +2694,8 @@
    "description": "printf(\"%d\\n\")",
    "used_by_scripts": 1,
    "thunk": "0x406550",
-   "impl": "0x579f10"
+   "impl": "0x579f10",
+   "implemented": true
   },
   {
    "index": 163,
@@ -2545,7 +2708,8 @@
    "description": "",
    "used_by_scripts": 4,
    "thunk": "0x406580",
-   "impl": "0x5791d0"
+   "impl": "0x5791d0",
+   "implemented": true
   },
   {
    "index": 164,
@@ -2560,7 +2724,8 @@
    "description": "FUN_004e3020",
    "used_by_scripts": 1,
    "thunk": "0x406590",
-   "impl": "0x5791f0"
+   "impl": "0x5791f0",
+   "implemented": true
   },
   {
    "index": 165,
@@ -2575,7 +2740,8 @@
    "description": "",
    "used_by_scripts": 1,
    "thunk": "0x4065b0",
-   "impl": "0x579210"
+   "impl": "0x579210",
+   "implemented": true
   },
   {
    "index": 166,
@@ -2590,7 +2756,8 @@
    "description": "",
    "used_by_scripts": 1,
    "thunk": "0x4065e0",
-   "impl": "0x579280"
+   "impl": "0x579280",
+   "implemented": true
   },
   {
    "index": 167,
@@ -2603,7 +2770,8 @@
    "description": "",
    "used_by_scripts": 0,
    "thunk": "0x406610",
-   "impl": "0x5792d0"
+   "impl": "0x5792d0",
+   "implemented": true
   },
   {
    "index": 168,
@@ -2618,7 +2786,8 @@
    "description": "",
    "used_by_scripts": 0,
    "thunk": "0x406620",
-   "impl": "0x579350"
+   "impl": "0x579350",
+   "implemented": true
   },
   {
    "index": 169,
@@ -2633,7 +2802,8 @@
    "description": "",
    "used_by_scripts": 0,
    "thunk": "0x406640",
-   "impl": "0x5793a0"
+   "impl": "0x5793a0",
+   "implemented": true
   },
   {
    "index": 170,
@@ -2646,7 +2816,8 @@
    "description": "FUN_00453cd0",
    "used_by_scripts": 1,
    "thunk": "0x406670",
-   "impl": "0x5793e0"
+   "impl": "0x5793e0",
+   "implemented": true
   },
   {
    "index": 171,
@@ -2659,7 +2830,8 @@
    "description": "Reads a current campaign value; unknown",
    "used_by_scripts": 0,
    "thunk": "0x406680",
-   "impl": "0x5793f0"
+   "impl": "0x5793f0",
+   "implemented": true
   },
   {
    "index": 172,
@@ -2672,7 +2844,8 @@
    "description": "Reads a current campaign value; unknown",
    "used_by_scripts": 3,
    "thunk": "0x406690",
-   "impl": "0x579410"
+   "impl": "0x579410",
+   "implemented": true
   },
   {
    "index": 173,
@@ -2685,7 +2858,8 @@
    "description": "*(0x6c0b3c)+0x57; unknown",
    "used_by_scripts": 14,
    "thunk": "0x4066a0",
-   "impl": "0x5795b0"
+   "impl": "0x5795b0",
+   "implemented": true
   },
   {
    "index": 174,
@@ -2698,7 +2872,8 @@
    "description": "Error text mentions \"HQ mission\"",
    "used_by_scripts": 1,
    "thunk": "0x4066b0",
-   "impl": "0x579300"
+   "impl": "0x579300",
+   "implemented": true
   },
   {
    "index": 175,
@@ -2714,7 +2889,8 @@
    "description": "Pairs with GetBeamMe",
    "used_by_scripts": 0,
    "thunk": "0x4066c0",
-   "impl": "0x579000"
+   "impl": "0x579000",
+   "implemented": true
   },
   {
    "index": 176,
@@ -2730,7 +2906,8 @@
    "description": "",
    "used_by_scripts": 0,
    "thunk": "0x4066f0",
-   "impl": "0x5790b0"
+   "impl": "0x5790b0",
+   "implemented": false
   },
   {
    "index": 177,
@@ -2746,7 +2923,8 @@
    "description": "",
    "used_by_scripts": 381,
    "thunk": "0x406720",
-   "impl": "0x5790f0"
+   "impl": "0x5790f0",
+   "implemented": true
   },
   {
    "index": 178,
@@ -2761,7 +2939,8 @@
    "description": "[args/return fixed in round-2 review]",
    "used_by_scripts": 38,
    "thunk": "0x406750",
-   "impl": "0x5795c0"
+   "impl": "0x5795c0",
+   "implemented": true
   },
   {
    "index": 179,
@@ -2776,7 +2955,8 @@
    "description": "[args/return fixed in round-2 review]",
    "used_by_scripts": 7,
    "thunk": "0x406780",
-   "impl": "0x5796d0"
+   "impl": "0x5796d0",
+   "implemented": true
   },
   {
    "index": 180,
@@ -2792,7 +2972,8 @@
    "description": "",
    "used_by_scripts": 41,
    "thunk": "0x4067b0",
-   "impl": "0x579760"
+   "impl": "0x579760",
+   "implemented": true
   },
   {
    "index": 181,
@@ -2807,7 +2988,8 @@
    "description": "",
    "used_by_scripts": 0,
    "thunk": "0x4067e0",
-   "impl": "0x5797c0"
+   "impl": "0x5797c0",
+   "implemented": true
   },
   {
    "index": 182,
@@ -2822,7 +3004,8 @@
    "description": "gate+0x8c (locked?)",
    "used_by_scripts": 3,
    "thunk": "0x406810",
-   "impl": "0x579810"
+   "impl": "0x579810",
+   "implemented": true
   },
   {
    "index": 183,
@@ -2837,7 +3020,8 @@
    "description": "gate+0x8f",
    "used_by_scripts": 0,
    "thunk": "0x406840",
-   "impl": "0x579820"
+   "impl": "0x579820",
+   "implemented": true
   },
   {
    "index": 184,
@@ -2852,7 +3036,8 @@
    "description": "gate+0x8e",
    "used_by_scripts": 0,
    "thunk": "0x406870",
-   "impl": "0x579830"
+   "impl": "0x579830",
+   "implemented": true
   },
   {
    "index": 185,
@@ -2867,7 +3052,8 @@
    "description": "gate+0x8d",
    "used_by_scripts": 0,
    "thunk": "0x4068a0",
-   "impl": "0x579840"
+   "impl": "0x579840",
+   "implemented": true
   },
   {
    "index": 186,
@@ -2883,7 +3069,8 @@
    "description": "gate+0x8c (used by LockDoor helpers)",
    "used_by_scripts": 105,
    "thunk": "0x4068d0",
-   "impl": "0x579850"
+   "impl": "0x579850",
+   "implemented": true
   },
   {
    "index": 187,
@@ -2899,7 +3086,8 @@
    "description": "gate+0x8f",
    "used_by_scripts": 35,
    "thunk": "0x406900",
-   "impl": "0x579870"
+   "impl": "0x579870",
+   "implemented": true
   },
   {
    "index": 188,
@@ -2915,7 +3103,8 @@
    "description": "gate+0x8e",
    "used_by_scripts": 36,
    "thunk": "0x406930",
-   "impl": "0x579880"
+   "impl": "0x579880",
+   "implemented": true
   },
   {
    "index": 189,
@@ -2931,7 +3120,8 @@
    "description": "gate+0x8d",
    "used_by_scripts": 50,
    "thunk": "0x406960",
-   "impl": "0x5798a0"
+   "impl": "0x5798a0",
+   "implemented": true
   },
   {
    "index": 190,
@@ -2948,7 +3138,8 @@
    "description": "Sets +0xb4; unknown",
    "used_by_scripts": 0,
    "thunk": "0x406990",
-   "impl": "0x5786f0"
+   "impl": "0x5786f0",
+   "implemented": false
   },
   {
    "index": 191,
@@ -2964,7 +3155,8 @@
    "description": "\"Door for activation not found\"",
    "used_by_scripts": 221,
    "thunk": "0x4069c0",
-   "impl": "0x5787f0"
+   "impl": "0x5787f0",
+   "implemented": true
   },
   {
    "index": 192,
@@ -2977,7 +3169,8 @@
    "description": "*0x6c09ec (current object; used as scroll)",
    "used_by_scripts": 139,
    "thunk": "0x4069f0",
-   "impl": "0x5798c0"
+   "impl": "0x5798c0",
+   "implemented": true
   },
   {
    "index": 193,
@@ -2992,7 +3185,8 @@
    "description": "0..3",
    "used_by_scripts": 102,
    "thunk": "0x406a00",
-   "impl": "0x5798f0"
+   "impl": "0x5798f0",
+   "implemented": true
   },
   {
    "index": 194,
@@ -3008,7 +3202,8 @@
    "description": "0..3",
    "used_by_scripts": 146,
    "thunk": "0x406a20",
-   "impl": "0x579950"
+   "impl": "0x579950",
+   "implemented": true
   },
   {
    "index": 195,
@@ -3023,7 +3218,8 @@
    "description": "id 0..19",
    "used_by_scripts": 56,
    "thunk": "0x406a50",
-   "impl": "0x579430"
+   "impl": "0x579430",
+   "implemented": true
   },
   {
    "index": 196,
@@ -3039,7 +3235,8 @@
    "description": "",
    "used_by_scripts": 44,
    "thunk": "0x406a70",
-   "impl": "0x579470"
+   "impl": "0x579470",
+   "implemented": true
   },
   {
    "index": 197,
@@ -3055,7 +3252,8 @@
    "description": "slot 0..9",
    "used_by_scripts": 43,
    "thunk": "0x406aa0",
-   "impl": "0x5794b0"
+   "impl": "0x5794b0",
+   "implemented": true
   },
   {
    "index": 198,
@@ -3072,7 +3270,8 @@
    "description": "",
    "used_by_scripts": 339,
    "thunk": "0x406ad0",
-   "impl": "0x579520"
+   "impl": "0x579520",
+   "implemented": true
   },
   {
    "index": 199,
@@ -3089,7 +3288,8 @@
    "description": "Sherwood InitializeProductionZones",
    "used_by_scripts": 13,
    "thunk": "0x406b00",
-   "impl": "0x5799d0"
+   "impl": "0x5799d0",
+   "implemented": true
   },
   {
    "index": 200,
@@ -3105,7 +3305,8 @@
    "description": "",
    "used_by_scripts": 55,
    "thunk": "0x406b30",
-   "impl": "0x579a00"
+   "impl": "0x579a00",
+   "implemented": true
   },
   {
    "index": 201,
@@ -3120,7 +3321,8 @@
    "description": "[args/return fixed in round-2 review]",
    "used_by_scripts": 0,
    "thunk": "0x406b60",
-   "impl": "0x571610"
+   "impl": "0x571610",
+   "implemented": true
   },
   {
    "index": 202,
@@ -3135,7 +3337,8 @@
    "description": "Immediate version of #203",
    "used_by_scripts": 242,
    "thunk": "0x406b80",
-   "impl": "0x579f30"
+   "impl": "0x579f30",
+   "implemented": true
   },
   {
    "index": 203,
@@ -3150,7 +3353,8 @@
    "description": "",
    "used_by_scripts": 85,
    "thunk": "0x406bb0",
-   "impl": "0x579fa0"
+   "impl": "0x579fa0",
+   "implemented": true
   },
   {
    "index": 204,
@@ -3165,7 +3369,8 @@
    "description": "",
    "used_by_scripts": 26,
    "thunk": "0x406be0",
-   "impl": "0x57a060"
+   "impl": "0x57a060",
+   "implemented": true
   },
   {
    "index": 205,
@@ -3181,7 +3386,8 @@
    "description": "",
    "used_by_scripts": 26,
    "thunk": "0x406c00",
-   "impl": "0x57a0a0"
+   "impl": "0x57a0a0",
+   "implemented": true
   },
   {
    "index": 206,
@@ -3197,7 +3403,8 @@
    "description": "",
    "used_by_scripts": 0,
    "thunk": "0x406c30",
-   "impl": "0x57a280"
+   "impl": "0x57a280",
+   "implemented": true
   },
   {
    "index": 207,
@@ -3213,7 +3420,8 @@
    "description": "",
    "used_by_scripts": 0,
    "thunk": "0x406c60",
-   "impl": "0x57a290"
+   "impl": "0x57a290",
+   "implemented": true
   },
   {
    "index": 208,
@@ -3229,7 +3437,8 @@
    "description": "",
    "used_by_scripts": 0,
    "thunk": "0x406c90",
-   "impl": "0x57a2a0"
+   "impl": "0x57a2a0",
+   "implemented": true
   },
   {
    "index": 209,
@@ -3242,10 +3451,11 @@
    "returns": "bool",
    "thunk_return": "bool",
    "purpose_confidence": "observed",
-   "description": "",
+   "description": "Returns 1 if PC has action+1 (in slots or skills) and it is enabled",
    "used_by_scripts": 2,
    "thunk": "0x406cc0",
-   "impl": "0x57a2b0"
+   "impl": "0x57a2b0",
+   "implemented": true
   },
   {
    "index": 210,
@@ -3257,10 +3467,11 @@
    "returns": "bool",
    "thunk_return": "bool",
    "purpose_confidence": "observed",
-   "description": "",
+   "description": "Returns 1 if any active PC has action+1 (in slots or skills) and it is enabled",
    "used_by_scripts": 11,
    "thunk": "0x406cf0",
-   "impl": "0x57a4c0"
+   "impl": "0x57a4c0",
+   "implemented": true
   },
   {
    "index": 211,
@@ -3273,7 +3484,8 @@
    "description": "First PC whose vfunc+0x168 is true",
    "used_by_scripts": 82,
    "thunk": "0x406d20",
-   "impl": "0x57a8e0"
+   "impl": "0x57a8e0",
+   "implemented": true
   },
   {
    "index": 212,
@@ -3291,7 +3503,8 @@
    "description": "Sequence: move to within distance of location",
    "used_by_scripts": 7,
    "thunk": "0x406d30",
-   "impl": "0x5743a0"
+   "impl": "0x5743a0",
+   "implemented": true
   },
   {
    "index": 213,
@@ -3308,7 +3521,8 @@
    "description": "Interpolated location (t)",
    "used_by_scripts": 14,
    "thunk": "0x406d70",
-   "impl": "0x571c60"
+   "impl": "0x571c60",
+   "implemented": true
   },
   {
    "index": 214,
@@ -3323,7 +3537,8 @@
    "description": "",
    "used_by_scripts": 1,
    "thunk": "0x406da0",
-   "impl": "0x579160"
+   "impl": "0x579160",
+   "implemented": true
   },
   {
    "index": 215,
@@ -3338,7 +3553,8 @@
    "description": "Object with subtype 0x1a+i (0..6)",
    "used_by_scripts": 14,
    "thunk": "0x406dd0",
-   "impl": "0x57a950"
+   "impl": "0x57a950",
+   "implemented": true
   },
   {
    "index": 216,
@@ -3351,7 +3567,8 @@
    "description": "",
    "used_by_scripts": 44,
    "thunk": "0x406df0",
-   "impl": "0x57aa20"
+   "impl": "0x57aa20",
+   "implemented": true
   },
   {
    "index": 217,
@@ -3366,7 +3583,8 @@
    "description": "",
    "used_by_scripts": 46,
    "thunk": "0x406e00",
-   "impl": "0x57aa50"
+   "impl": "0x57aa50",
+   "implemented": true
   },
   {
    "index": 218,
@@ -3382,7 +3600,8 @@
    "description": "scripts pass (chief, subordinate); Game.exe 0x57aa70 reads arg0 as subordinate - param order open (review r4)",
    "used_by_scripts": 83,
    "thunk": "0x406e20",
-   "impl": "0x57aa70"
+   "impl": "0x57aa70",
+   "implemented": true
   },
   {
    "index": 219,
@@ -3397,7 +3616,8 @@
    "description": "",
    "used_by_scripts": 18,
    "thunk": "0x406e50",
-   "impl": "0x57acc0"
+   "impl": "0x57acc0",
+   "implemented": true
   },
   {
    "index": 220,
@@ -3412,7 +3632,8 @@
    "description": "",
    "used_by_scripts": 51,
    "thunk": "0x406e80",
-   "impl": "0x57ad30"
+   "impl": "0x57ad30",
+   "implemented": true
   },
   {
    "index": 221,
@@ -3427,7 +3648,8 @@
    "description": "",
    "used_by_scripts": 89,
    "thunk": "0x406eb0",
-   "impl": "0x57ad90"
+   "impl": "0x57ad90",
+   "implemented": true
   },
   {
    "index": 222,
@@ -3442,7 +3664,8 @@
    "description": "",
    "used_by_scripts": 94,
    "thunk": "0x406ee0",
-   "impl": "0x570ec0"
+   "impl": "0x570ec0",
+   "implemented": true
   },
   {
    "index": 223,
@@ -3457,7 +3680,8 @@
    "description": "Error text mentions LoseBlazon [args/return fixed in round-2 review]",
    "used_by_scripts": 9,
    "thunk": "0x406f10",
-   "impl": "0x579730"
+   "impl": "0x579730",
+   "implemented": true
   },
   {
    "index": 224,
@@ -3471,11 +3695,12 @@
    ],
    "returns": "repulsor",
    "thunk_return": "int",
-   "purpose_confidence": "inferred",
-   "description": "[args/return fixed in round-2 review]",
+   "purpose_confidence": "observed",
+   "description": "Create a repulsive point (entity pos, strength, radius, kind) for path avoidance; returns handle",
    "used_by_scripts": 159,
    "thunk": "0x406f40",
-   "impl": "0x57adf0"
+   "impl": "0x57adf0",
+   "implemented": true
   },
   {
    "index": 225,
@@ -3490,7 +3715,8 @@
    "description": "Stores short in engine+0x4cc0 and updates NPCs; unknown",
    "used_by_scripts": 0,
    "thunk": "0x406f70",
-   "impl": "0x57ae60"
+   "impl": "0x57ae60",
+   "implemented": false
   },
   {
    "index": 226,
@@ -3505,7 +3731,8 @@
    "description": "",
    "used_by_scripts": 73,
    "thunk": "0x406fa0",
-   "impl": "0x577df0"
+   "impl": "0x577df0",
+   "implemented": true
   },
   {
    "index": 227,
@@ -3516,11 +3743,12 @@
    ],
    "returns": "void",
    "thunk_return": "void",
-   "purpose_confidence": "inferred",
-   "description": "FUN_004eca10",
+   "purpose_confidence": "observed",
+   "description": "Remove a previously created repulsive point by handle",
    "used_by_scripts": 0,
    "thunk": "0x406fd0",
-   "impl": "0x57ae40"
+   "impl": "0x57ae40",
+   "implemented": true
   },
   {
    "index": 228,
@@ -3537,7 +3765,8 @@
    "description": "type, duration",
    "used_by_scripts": 170,
    "thunk": "0x407000",
-   "impl": "0x57aed0"
+   "impl": "0x57aed0",
+   "implemented": true
   },
   {
    "index": 229,
@@ -3552,7 +3781,8 @@
    "description": "Game.exe requires a human ((type&7)==4); Tac03/Tac21 pass BOOM traps via IsCharacterInside (original rejects them)",
    "used_by_scripts": 49,
    "thunk": "0x407030",
-   "impl": "0x5729a0"
+   "impl": "0x5729a0",
+   "implemented": true
   },
   {
    "index": 230,
@@ -3567,7 +3797,8 @@
    "description": "",
    "used_by_scripts": 0,
    "thunk": "0x407060",
-   "impl": "0x571e30"
+   "impl": "0x571e30",
+   "implemented": true
   },
   {
    "index": 231,
@@ -3582,7 +3813,8 @@
    "description": "",
    "used_by_scripts": 5,
    "thunk": "0x407090",
-   "impl": "0x571ef0"
+   "impl": "0x571ef0",
+   "implemented": true
   },
   {
    "index": 232,
@@ -3597,7 +3829,8 @@
    "description": "",
    "used_by_scripts": 10,
    "thunk": "0x4070c0",
-   "impl": "0x57afe0"
+   "impl": "0x57afe0",
+   "implemented": true
   },
   {
    "index": 233,
@@ -3613,7 +3846,8 @@
    "description": "NULL scroll detaches",
    "used_by_scripts": 77,
    "thunk": "0x4070f0",
-   "impl": "0x5785f0"
+   "impl": "0x5785f0",
+   "implemented": true
   },
   {
    "index": 234,
@@ -3626,7 +3860,8 @@
    "description": "",
    "used_by_scripts": 1,
    "thunk": "0x407120",
-   "impl": "0x579690"
+   "impl": "0x579690",
+   "implemented": true
   },
   {
    "index": 235,
@@ -3638,10 +3873,11 @@
    "returns": "bool",
    "thunk_return": "bool",
    "purpose_confidence": "observed",
-   "description": "",
+   "description": "Returns 1 if ZORG bonus actor/item has been picked up, else 0",
    "used_by_scripts": 72,
    "thunk": "0x407130",
-   "impl": "0x57b080"
+   "impl": "0x57b080",
+   "implemented": true
   },
   {
    "index": 236,
@@ -3654,7 +3890,8 @@
    "description": "",
    "used_by_scripts": 8,
    "thunk": "0x407160",
-   "impl": "0x57b0f0"
+   "impl": "0x57b0f0",
+   "implemented": true
   },
   {
    "index": 237,
@@ -3669,7 +3906,8 @@
    "description": "",
    "used_by_scripts": 5,
    "thunk": "0x407170",
-   "impl": "0x57b120"
+   "impl": "0x57b120",
+   "implemented": true
   },
   {
    "index": 238,
@@ -3682,7 +3920,8 @@
    "description": "Reads screen/camera +0x1c; unknown",
    "used_by_scripts": 0,
    "thunk": "0x4071a0",
-   "impl": "0x57b150"
+   "impl": "0x57b150",
+   "implemented": false
   },
   {
    "index": 239,
@@ -3695,7 +3934,8 @@
    "description": "Invokes script handler \"Debrief\"",
    "used_by_scripts": 1,
    "thunk": "0x4071b0",
-   "impl": "0x57b160"
+   "impl": "0x57b160",
+   "implemented": true
   },
   {
    "index": 240,
@@ -3710,7 +3950,8 @@
    "description": "",
    "used_by_scripts": 22,
    "thunk": "0x4071c0",
-   "impl": "0x570d40"
+   "impl": "0x570d40",
+   "implemented": true
   },
   {
    "index": 241,
@@ -3727,7 +3968,8 @@
    "description": "Profile variant of #242",
    "used_by_scripts": 1,
    "thunk": "0x4071f0",
-   "impl": "0x57b2b0"
+   "impl": "0x57b2b0",
+   "implemented": true
   },
   {
    "index": 242,
@@ -3744,7 +3986,8 @@
    "description": "",
    "used_by_scripts": 0,
    "thunk": "0x407220",
-   "impl": "0x57b2f0"
+   "impl": "0x57b2f0",
+   "implemented": true
   },
   {
    "index": 243,
@@ -3759,7 +4002,8 @@
    "description": "",
    "used_by_scripts": 343,
    "thunk": "0x407250",
-   "impl": "0x575290"
+   "impl": "0x575290",
+   "implemented": true
   },
   {
    "index": 244,
@@ -3775,7 +4019,8 @@
    "description": "patch+0x18 -> +0x12",
    "used_by_scripts": 87,
    "thunk": "0x407280",
-   "impl": "0x57b350"
+   "impl": "0x57b350",
+   "implemented": true
   },
   {
    "index": 245,
@@ -3788,7 +4033,8 @@
    "description": "",
    "used_by_scripts": 2,
    "thunk": "0x4072b0",
-   "impl": "0x57b370"
+   "impl": "0x57b370",
+   "implemented": true
   },
   {
    "index": 246,
@@ -3803,7 +4049,8 @@
    "description": "",
    "used_by_scripts": 3,
    "thunk": "0x4072c0",
-   "impl": "0x57b3d0"
+   "impl": "0x57b3d0",
+   "implemented": true
   },
   {
    "index": 247,
@@ -3818,7 +4065,8 @@
    "description": "",
    "used_by_scripts": 1,
    "thunk": "0x4072f0",
-   "impl": "0x57b450"
+   "impl": "0x57b450",
+   "implemented": true
   },
   {
    "index": 248,
@@ -3830,10 +4078,11 @@
    "returns": "bool",
    "thunk_return": "bool",
    "purpose_confidence": "observed",
-   "description": "",
+   "description": "Returns 1 if PC actor is currently selected",
    "used_by_scripts": 1,
    "thunk": "0x407320",
-   "impl": "0x57b4f0"
+   "impl": "0x57b4f0",
+   "implemented": true
   },
   {
    "index": 249,
@@ -3842,11 +4091,12 @@
    "args": [],
    "returns": "int",
    "thunk_return": "int",
-   "purpose_confidence": "inferred",
-   "description": "",
+   "purpose_confidence": "observed",
+   "description": "Returns count of currently selected present PCs",
    "used_by_scripts": 1,
    "thunk": "0x407350",
-   "impl": "0x57b5e0"
+   "impl": "0x57b5e0",
+   "implemented": true
   },
   {
    "index": 250,
@@ -3858,10 +4108,11 @@
    "returns": "pc",
    "thunk_return": "int",
    "purpose_confidence": "observed",
-   "description": "",
+   "description": "Returns the kth (0-based) currently selected present PC, or null handle",
    "used_by_scripts": 13,
    "thunk": "0x407360",
-   "impl": "0x57b5f0"
+   "impl": "0x57b5f0",
+   "implemented": true
   },
   {
    "index": 251,
@@ -3874,7 +4125,8 @@
    "description": "FUN_005a88e0(6)",
    "used_by_scripts": 0,
    "thunk": "0x407380",
-   "impl": "0x57b780"
+   "impl": "0x57b780",
+   "implemented": false
   },
   {
    "index": 252,
@@ -3889,7 +4141,8 @@
    "description": "",
    "used_by_scripts": 1,
    "thunk": "0x407390",
-   "impl": "0x57b7a0"
+   "impl": "0x57b7a0",
+   "implemented": true
   },
   {
    "index": 253,
@@ -3900,11 +4153,12 @@
    ],
    "returns": "bool",
    "thunk_return": "bool",
-   "purpose_confidence": "unknown",
-   "description": "PC-action table test like #209/#210; unknown",
+   "purpose_confidence": "observed",
+   "description": "Returns 1 if any present PC has action+1 in slots/skills and it is enabled",
    "used_by_scripts": 7,
    "thunk": "0x4073c0",
-   "impl": "0x57b800"
+   "impl": "0x57b800",
+   "implemented": true
   },
   {
    "index": 254,
@@ -3920,7 +4174,8 @@
    "description": "Sets patch+0xc; unknown",
    "used_by_scripts": 3,
    "thunk": "0x4073f0",
-   "impl": "0x57ba50"
+   "impl": "0x57ba50",
+   "implemented": true
   },
   {
    "index": 255,
@@ -3931,11 +4186,12 @@
    ],
    "returns": "bool",
    "thunk_return": "bool",
-   "purpose_confidence": "unknown",
-   "description": "PC-action table test like #209/#210; unknown",
+   "purpose_confidence": "observed",
+   "description": "Returns 1 if all present PCs have action+1 in slots/skills (or action enabled)",
    "used_by_scripts": 7,
    "thunk": "0x407420",
-   "impl": "0x57a6d0"
+   "impl": "0x57a6d0",
+   "implemented": true
   },
   {
    "index": 256,
@@ -3950,7 +4206,8 @@
    "description": "Compares profile names (RobinTown, ...)",
    "used_by_scripts": 2,
    "thunk": "0x407450",
-   "impl": "0x57ba60"
+   "impl": "0x57ba60",
+   "implemented": true
   },
   {
    "index": 257,
@@ -3966,7 +4223,8 @@
    "description": "NULL allowed",
    "used_by_scripts": 0,
    "thunk": "0x407470",
-   "impl": "0x57bdb0"
+   "impl": "0x57bdb0",
+   "implemented": true
   },
   {
    "index": 258,
@@ -3978,10 +4236,11 @@
    "returns": "bool",
    "thunk_return": "bool",
    "purpose_confidence": "observed",
-   "description": "",
+   "description": "Returns 1 if any PC currently has an armed action selected",
    "used_by_scripts": 1,
    "thunk": "0x4074a0",
-   "impl": "0x57bed0"
+   "impl": "0x57bed0",
+   "implemented": true
   },
   {
    "index": 259,
@@ -3993,10 +4252,11 @@
    "returns": "int",
    "thunk_return": "int",
    "purpose_confidence": "observed",
-   "description": "",
+   "description": "Current actor movement/posture state (+0x144: 1 idle, 2/8 walk, 3/9 run, 10 crouch)",
    "used_by_scripts": 5,
    "thunk": "0x4074d0",
-   "impl": "0x5766f0"
+   "impl": "0x5766f0",
+   "implemented": true
   },
   {
    "index": 260,
@@ -4012,7 +4272,8 @@
    "description": "",
    "used_by_scripts": 0,
    "thunk": "0x4074f0",
-   "impl": "0x576830"
+   "impl": "0x576830",
+   "implemented": true
   },
   {
    "index": 261,
@@ -4025,7 +4286,8 @@
    "description": "campaign+0x1c0; unknown",
    "used_by_scripts": 1,
    "thunk": "0x407520",
-   "impl": "0x57bfe0"
+   "impl": "0x57bfe0",
+   "implemented": true
   },
   {
    "index": 262,
@@ -4040,7 +4302,8 @@
    "description": "Screen effect loop; unknown",
    "used_by_scripts": 1,
    "thunk": "0x407530",
-   "impl": "0x57bff0"
+   "impl": "0x57bff0",
+   "implemented": true
   },
   {
    "index": 263,
@@ -4056,7 +4319,8 @@
    "description": "",
    "used_by_scripts": 0,
    "thunk": "0x407560",
-   "impl": "0x57c500"
+   "impl": "0x57c500",
+   "implemented": false
   },
   {
    "index": 264,
@@ -4073,7 +4337,8 @@
    "description": "remark id < 120",
    "used_by_scripts": 12,
    "thunk": "0x407590",
-   "impl": "0x573010"
+   "impl": "0x573010",
+   "implemented": true
   }
  ]
 }

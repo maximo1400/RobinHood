@@ -233,3 +233,309 @@ fn world_natives_reach_scene() {
     assert!(rt.errors.is_empty(), "{:?}", rt.errors);
     eprintln!("Emb01 cart held {held} ticks, moved {:?} -> {:?}", start, scene.world.carts.carts[0].pos);
 }
+
+#[test]
+fn repulsive_points_recorded_and_removed() {
+    use rhvm::{ArgKind, NativeArg, NativeHost};
+    use super::world::{handle, tag};
+
+    let Some(gd) = test_game_data() else { return };
+    let (mut scene, mut rt) = runtime(&gd, "Emb01_FoA_EC");
+    rt.popup_auto_close = Some(5);
+    rt.tick(&mut scene);
+    assert!(rt.errors.is_empty(), "{:?}", rt.errors);
+    assert!(
+        rt.host.repulsive_points().len() >= 3,
+        "Emb01 StartUp.Initialize should create repulsive points: {:?}",
+        rt.host.repulsive_points()
+    );
+    let first_id = *rt.host.repulsive_points().keys().next().unwrap();
+    let count_before = rt.host.repulsive_points().len();
+    let h = handle(tag::REPULSOR, first_id);
+    rt.host
+        .call(227, &[NativeArg::Handle(ArgKind::Repulsor, h)])
+        .unwrap();
+    assert_eq!(rt.host.repulsive_points().len(), count_before - 1);
+    assert!(!rt.host.repulsive_points().contains_key(&first_id));
+}
+
+#[test]
+fn bonus_pickup_completes_emb01_objective() {
+    use rhvm::{ArgKind, NativeArg, NativeHost};
+    use super::world::{handle, tag};
+
+    let Some(gd) = test_game_data() else { return };
+    let (mut scene, mut rt) = runtime(&gd, "Emb01_FoA_EC");
+    rt.popup_auto_close = Some(5);
+    for t in 0..50 {
+        if t > 0 {
+            scene.step(t);
+        }
+        rt.tick(&mut scene);
+    }
+    assert!(rt.errors.is_empty(), "{:?}", rt.errors);
+    assert!(!rt.host.objectives.is_empty() && !rt.host.objectives[0].done);
+    for id in 73..=75 {
+        let h = handle(tag::ACTOR, id);
+        let picked = rt
+            .host
+            .call(235, &[NativeArg::Handle(ArgKind::Object, h)])
+            .unwrap()
+            .as_bool();
+        assert!(!picked, "bonus {id} should start unpicked");
+        rt.host.mark_bonus_picked_up(id);
+        let picked_now = rt
+            .host
+            .call(235, &[NativeArg::Handle(ArgKind::Object, h)])
+            .unwrap()
+            .as_bool();
+        assert!(picked_now, "bonus {id} should report picked up");
+    }
+    for t in 50..80 {
+        scene.step(t);
+        rt.tick(&mut scene);
+    }
+    assert!(rt.errors.is_empty(), "{:?}", rt.errors);
+    assert!(
+        rt.host.objectives[0].done,
+        "Emb01 Hourglass should complete objective 0 once bonus items 73..=75 are picked up"
+    );
+}
+
+#[test]
+fn pc_actions_and_skills_reflect_profile_stats() {
+    use rhvm::{ArgKind, NativeArg, NativeHost};
+    use super::world::{handle, tag};
+
+    let Some(gd) = test_game_data() else { return };
+    let (mut scene, mut rt) = runtime(&gd, "S04_Der_EC");
+    rt.popup_auto_close = Some(5);
+    rt.tick(&mut scene);
+    let pc0 = rt.host.world.pcs[0];
+    assert!(rt.host.has_pc_table(pc0), "PC 0 should have profile stats loaded");
+    let h = handle(tag::ACTOR, pc0);
+    // Find an action present on PC 0 (all heroes have basic actions in 0..=29).
+    let sample = (0..30)
+        .find(|&a| rt.host.pc_has_action(pc0, a))
+        .expect("PC 0 should have at least one action from profile.cpf");
+    assert!(rt
+        .host
+        .call(209, &[NativeArg::Handle(ArgKind::Pc, h), NativeArg::Code(ArgKind::Action, sample)])
+        .unwrap()
+        .as_bool());
+    assert!(rt
+        .host
+        .call(210, &[NativeArg::Code(ArgKind::Action, sample)])
+        .unwrap()
+        .as_bool());
+    // #115 SetActionAvailable(pc, action, false) disables the action on that PC.
+    rt.host
+        .call(
+            115,
+            &[
+                NativeArg::Handle(ArgKind::Pc, h),
+                NativeArg::Code(ArgKind::Action, sample),
+                NativeArg::Bool(false),
+            ],
+        )
+        .unwrap();
+    assert!(!rt
+        .host
+        .call(209, &[NativeArg::Handle(ArgKind::Pc, h), NativeArg::Code(ArgKind::Action, sample)])
+        .unwrap()
+        .as_bool());
+    rt.host
+        .call(
+            115,
+            &[
+                NativeArg::Handle(ArgKind::Pc, h),
+                NativeArg::Code(ArgKind::Action, sample),
+                NativeArg::Bool(true),
+            ],
+        )
+        .unwrap();
+    assert!(rt
+        .host
+        .call(209, &[NativeArg::Handle(ArgKind::Pc, h), NativeArg::Code(ArgKind::Action, sample)])
+        .unwrap()
+        .as_bool());
+
+    // H02_Not_EC tests #253 TestPCActionTable253 for Tuck/Stuteley; must not defeat immediately.
+    let (mut scene, mut rt) = runtime(&gd, "H02_Not_EC");
+    rt.popup_auto_close = Some(5);
+    for t in 0..50 {
+        if t > 0 {
+            scene.step(t);
+        }
+        rt.tick(&mut scene);
+    }
+    assert!(rt.errors.is_empty(), "{:?}", rt.errors);
+    assert!(rt.host.outcome.is_none(), "H02 should stay active with starting heroes");
+}
+
+#[test]
+fn pc_selection_and_action_state_sync() {
+    use rhvm::{ArgKind, NativeArg, NativeHost};
+    use super::world::{handle, tag};
+
+    let Some(gd) = test_game_data() else { return };
+    let (mut scene, mut rt) = runtime(&gd, "S05_Yrk_EC");
+    rt.popup_auto_close = Some(5);
+    rt.tick(&mut scene);
+    assert!(rt.host.world.pcs.len() >= 2);
+    let pc0 = rt.host.world.pcs[0];
+    let pc1 = rt.host.world.pcs[1];
+    let initial_selected = rt
+        .host
+        .world
+        .pcs
+        .iter()
+        .enumerate()
+        .filter(|&(slot, &e)| {
+            slot < 32
+                && (rt.host.selected_mask() & (1 << slot)) != 0
+                && rt.host.world.entities[e].present()
+        })
+        .count() as i32;
+    assert_eq!(rt.host.call(249, &[]).unwrap().as_i32(), initial_selected);
+
+    rt.host.set_selected_mask(1 << 1);
+    assert!(!rt
+        .host
+        .call(248, &[NativeArg::Handle(ArgKind::Pc, handle(tag::ACTOR, pc0))])
+        .unwrap()
+        .as_bool());
+    assert!(rt
+        .host
+        .call(248, &[NativeArg::Handle(ArgKind::Pc, handle(tag::ACTOR, pc1))])
+        .unwrap()
+        .as_bool());
+    assert_eq!(rt.host.call(249, &[]).unwrap().as_i32(), 1);
+    assert_eq!(
+        rt.host.call(250, &[NativeArg::Int(0)]).unwrap().as_u32(),
+        handle(tag::ACTOR, pc1)
+    );
+    assert_eq!(rt.host.call(250, &[NativeArg::Int(1)]).unwrap().as_u32(), 0);
+
+    // #258 HasAnyActionSelected reflects armed PCs.
+    assert!(!rt
+        .host
+        .call(258, &[NativeArg::Handle(ArgKind::Pc, handle(tag::ACTOR, pc0))])
+        .unwrap()
+        .as_bool());
+    rt.host.set_armed_mask(1);
+    assert!(rt
+        .host
+        .call(258, &[NativeArg::Handle(ArgKind::Pc, handle(tag::ACTOR, pc0))])
+        .unwrap()
+        .as_bool());
+
+    // #259 GetActionState / #100 GetMovementStyle / #101 GetAction sync from Scene.
+    let sprite = rt.host.world.entities[pc0].sprite.unwrap();
+    let h_pc0 = handle(tag::ACTOR, pc0);
+    scene.order_crouch(sprite, true).expect("hero can crouch");
+    for t in 1..=20 {
+        scene.step(t);
+        rt.tick(&mut scene);
+    }
+    assert_eq!(
+        rt.host
+            .call(259, &[NativeArg::Handle(ArgKind::Human, h_pc0)])
+            .unwrap()
+            .as_i32(),
+        10
+    );
+    assert!(!rt
+        .host
+        .call(100, &[NativeArg::Handle(ArgKind::Actor, h_pc0)])
+        .unwrap()
+        .as_bool());
+    assert_eq!(
+        rt.host
+            .call(101, &[NativeArg::Handle(ArgKind::Actor, h_pc0)])
+            .unwrap()
+            .as_i32(),
+        0
+    );
+
+    scene.order_crouch(sprite, false).expect("hero can stand");
+    for t in 21..=40 {
+        scene.step(t);
+        rt.tick(&mut scene);
+    }
+    let p = rt.host.world.entities[pc0].pos;
+    let moved = [(40.0, 0.0), (-40.0, 0.0), (0.0, 40.0), (0.0, -40.0)]
+        .into_iter()
+        .any(|(dx, dy)| scene.order_move(&[sprite], (p.0 + dx, p.1 + dy), true) == 1);
+    assert!(moved, "hero should find a short runnable destination");
+    scene.step(41);
+    rt.tick(&mut scene);
+    assert_eq!(
+        rt.host
+            .call(259, &[NativeArg::Handle(ArgKind::Human, h_pc0)])
+            .unwrap()
+            .as_i32(),
+        3
+    );
+    assert!(rt
+        .host
+        .call(100, &[NativeArg::Handle(ArgKind::Actor, h_pc0)])
+        .unwrap()
+        .as_bool());
+}
+
+#[test]
+fn record_action_and_stub_logging() {
+    use rhvm::{NativeHost, RecordedAction, Sequence, SequenceStep};
+    use super::world::{handle, tag};
+
+    let Some(gd) = test_game_data() else { return };
+    let (mut scene, mut rt) = runtime(&gd, "H02_Not_EC");
+    rt.popup_auto_close = Some(5);
+    let pc0 = rt.host.world.pcs[0];
+    let h = handle(tag::ACTOR, pc0);
+
+    // Sequence: face dir 5 (#59 action 1) and override anim 3 -> 5 (#60).
+    rt.host.new_sequences.push(Sequence {
+        steps: vec![
+            SequenceStep {
+                level: 1,
+                action: RecordedAction::Action { actor: h, action: 1, arg: 5 },
+            },
+            SequenceStep {
+                level: 1,
+                action: RecordedAction::ReplaceAnim {
+                    actor: h,
+                    old_anim_id: 3,
+                    new_anim_id: 5,
+                },
+            },
+        ],
+    });
+    for t in 1..=5 {
+        scene.step(t);
+        rt.tick(&mut scene);
+    }
+    assert_eq!(rt.host.world.entities[pc0].dir, 5);
+    assert_eq!(rt.host.resolve_anim(pc0, 3), 5);
+
+    // Restore anim 3 (#61).
+    rt.host.new_sequences.push(Sequence {
+        steps: vec![SequenceStep {
+            level: 1,
+            action: RecordedAction::RestoreAnim { actor: h, anim_id: 3 },
+        }],
+    });
+    for t in 6..=10 {
+        scene.step(t);
+        rt.tick(&mut scene);
+    }
+    assert_eq!(rt.host.resolve_anim(pc0, 3), 3);
+
+    // An unresolved stub native logs a diagnostic only once across repeated calls.
+    let diags_before = rt.host.diagnostics.len();
+    rt.host.call(238, &[]).unwrap();
+    rt.host.call(238, &[]).unwrap();
+    assert_eq!(rt.host.stub_calls.get(&238), Some(&2));
+    assert_eq!(rt.host.diagnostics.len(), diags_before + 1);
+}

@@ -274,7 +274,7 @@ truth is `_SIG` in `tools/rhscript.py`).
 | 56 | RecordTimer | E | O | int | bool | 1604 | 0x575350 | Sequence: wait N ticks |
 | 57 | RecordSeekActor | E | O | actor, actor, style, float | bool | 0 | 0x573d10 | Sequence: actor walks/runs to within distance of target |
 | 58 | Stub58 | I | O | any | bool | 1 | 0x6390a0 | Stub: returns 0 |
-| 59 | RecordAction | E | O | actor, action, int | bool | 26 | 0x573450 | Sequence: actor performs action (arg e.g. antagonist index) |
+| 59 | RecordAction | E | O | actor, action, int | bool | 26 | 0x573450 | Sequence: actor performs action (1=face dir, 4=bow shoot, 5=sword strike, 6=stand; others logged once) |
 | 60 | RecordReplaceAnim | E | O | actor, anim_id, anim_id | bool | 0 | 0x574f80 | Sequence: replace one animation by another |
 | 61 | RecordRestoreAnim | E | O | actor, anim_id | bool | 0 | 0x575050 | Sequence: restore replaced animation |
 | 62 | RecordSpeakPC | E | O | pc, text, int | bool | 10 | 0x5730b0 | Sequence: PC speech |
@@ -315,8 +315,8 @@ truth is `_SIG` in `tools/rhscript.py`).
 | 97 | IsCharacterInside | I | O | actor, zone | bool | 179 | 0x571de0 | Actor is inside zone |
 | 98 | IsActorInBuilding | I | I | actor, building | bool | 20 | 0x577cf0 | Actor inside building (0 = any interior) |
 | 99 | UnBlip | E | O | actor | bool | 225 | 0x570e70 | Clear blipped flag (actor+8) |
-| 100 | GetMovementStyle | E | O | actor | bool | 0 | 0x571550 | Returns (style == 3) |
-| 101 | GetAction | E | O | actor | action | 3 | 0x578060 | Current action of actor |
+| 100 | GetMovementStyle | E | O | actor | bool | 0 | 0x571550 | Returns 1 if actor+0x144 movement style == 3 (running) |
+| 101 | GetAction | E | O | actor | action | 3 | 0x578060 | Current active action/order id of actor (0 when idle) |
 | 102 | InflictPain | I | I | actor, int, bool | void | 39 | 0x577500 | Damage actor by amount |
 | 103 | StopActor | I | O | actor | bool | 42 | 0x571b30 | Stop current movement/orders |
 | 104 | NPCSees | I | O | npc, human | bool | 0 | 0x578160 | NPC can see character |
@@ -330,7 +330,7 @@ truth is `_SIG` in `tools/rhscript.py`).
 | 112 | Select | E | O | int | bool | 4 | 0x578710 | Select PCs by mask (31 all, 0 none) ("For the method Select") |
 | 113 | Deactivate | I | O | actor | bool | 850 | 0x575640 | Deactivate actor (actor+0x12) |
 | 114 | Activate | E | O | actor | bool | 592 | 0x5756f0 | Activate actor |
-| 115 | SetActionAvailable | I | O | pc, action, bool | bool | 0 | 0x575760 | Enable/disable PC action 0..5 |
+| 115 | SetActionAvailable | I | O | pc, action, bool | bool | 0 | 0x575760 | Enable/disable PC action 0..=0x1d |
 | 116 | SetCharacterAvailable | I | O | pc, bool | bool | 0 | 0x575870 | Enable/disable PC |
 | 117 | SetProperty | I | O | actor, int, int | bool | 40 | 0x572300 | Property 0 arrows, 1 money, 2 life, 3 concussion, ... |
 | 118 | GetProperty | I | O | actor, int | int | 22 | 0x571fb0 | Read property |
@@ -424,8 +424,8 @@ truth is `_SIG` in `tools/rhscript.py`).
 | 206 | BitAnd | I | O | int, int | int | 0 | 0x57a280 |  |
 | 207 | BitOr | I | O | int, int | int | 0 | 0x57a290 |  |
 | 208 | BitXor | I | O | int, int | int | 0 | 0x57a2a0 |  |
-| 209 | HasPCAction | E | O | pc, action | bool | 2 | 0x57a2b0 |  |
-| 210 | HasAnyPCAction | E | O | action | bool | 11 | 0x57a4c0 |  |
+| 209 | HasPCAction | E | O | pc, action | bool | 2 | 0x57a2b0 | Returns 1 if PC has action+1 (in slots or skills) and it is enabled |
+| 210 | HasAnyPCAction | E | O | action | bool | 11 | 0x57a4c0 | Returns 1 if any present PC has action+1 (in slots or skills) and it is enabled |
 | 211 | GetMainPC | I | I |  | pc | 82 | 0x57a8e0 | First PC whose vfunc+0x168 is true |
 | 212 | RecordMoveNear | I | I | actor, location, style, int | bool | 7 | 0x5743a0 | Sequence: move to within distance of location |
 | 213 | ComputeLocationBetween | E | O | location, location, float | location | 14 | 0x571c60 | Interpolated location (t) |
@@ -439,10 +439,10 @@ truth is `_SIG` in `tools/rhscript.py`).
 | 221 | IsActorRider | E | O | actor | bool | 89 | 0x57ad90 |  |
 | 222 | IsUnblipped | E | O | actor | bool | 94 | 0x570ec0 |  |
 | 223 | IsBlazonWon | I | I | actor | bool | 9 | 0x579730 | Error text mentions LoseBlazon |
-| 224 | CreateRepulsivePoint | I | I | location, float, float, int | repulsor | 159 | 0x57adf0 |  |
+| 224 | CreateRepulsivePoint | E | O | location, float, float, int | repulsor | 159 | 0x57adf0 | Create repulsive point (pos, strength, radius, kind) for path avoidance; returns handle |
 | 225 | SetEngineValue4cc0 | I | ? | int | void | 0 | 0x57ae60 | Stores short in engine+0x4cc0 and updates NPCs; unknown |
 | 226 | RecordFreezeAll | E | O | bool | void | 73 | 0x577df0 |  |
-| 227 | RemoveRepulsivePoint | I | I | repulsor | void | 0 | 0x57ae40 | FUN_004eca10 |
+| 227 | RemoveRepulsivePoint | E | O | repulsor | void | 0 | 0x57ae40 | Remove a previously created repulsive point (FUN_004eca10) |
 | 228 | SetEmoticon | I | O | npc, int, int | void | 170 | 0x57aed0 | type, duration |
 | 229 | ConfiscateMoney | I | O | human | void | 49 | 0x5729a0 |  |
 | 230 | AreAllPCsInside | I | O | zone | bool | 0 | 0x571e30 |  |
@@ -450,7 +450,7 @@ truth is `_SIG` in `tools/rhscript.py`).
 | 232 | AddPCToGang | I | I | pc | void | 10 | 0x57afe0 |  |
 | 233 | AttachScrollToNPC | I | O | npc, scroll | void | 77 | 0x5785f0 | NULL scroll detaches |
 | 234 | AreAllBlazonsWon | I | I |  | bool | 1 | 0x579690 |  |
-| 235 | IsBonusItemPickedUp | E | O | object | bool | 72 | 0x57b080 |  |
+| 235 | IsBonusItemPickedUp | E | O | object | bool | 72 | 0x57b080 | Returns 1 if ZORG bonus item has been picked up, else 0 |
 | 236 | GetRansomMoney | E | O |  | int | 8 | 0x57b0f0 |  |
 | 237 | SetRansomMoney | E | O | int | void | 5 | 0x57b120 |  |
 | 238 | GetScreenValue1c | I | ? |  | int | 0 | 0x57b150 | Reads screen/camera +0x1c; unknown |
@@ -463,18 +463,18 @@ truth is `_SIG` in `tools/rhscript.py`).
 | 245 | GetNumberOfLivingPCs | I | I |  | int | 2 | 0x57b370 |  |
 | 246 | AreAllLivingPCsInside | I | I | zone | bool | 3 | 0x57b3d0 |  |
 | 247 | TransformHandleTargetToTakeTarget | E | O | target | void | 1 | 0x57b450 |  |
-| 248 | IsPCSelected | E | O | pc | bool | 1 | 0x57b4f0 |  |
-| 249 | GetNumberOfSelectedPCs | I | I |  | int | 1 | 0x57b5e0 |  |
-| 250 | GetSelectedPC | E | O | int | pc | 13 | 0x57b5f0 |  |
+| 248 | IsPCSelected | E | O | pc | bool | 1 | 0x57b4f0 | Returns 1 if PC actor is currently selected |
+| 249 | GetNumberOfSelectedPCs | E | O |  | int | 1 | 0x57b5e0 | Count of currently selected present PCs |
+| 250 | GetSelectedPC | E | O | int | pc | 13 | 0x57b5f0 | Returns kth (0-based) currently selected present PC, or NULL |
 | 251 | PlayJingle6 | I | I |  | void | 0 | 0x57b780 | FUN_005a88e0(6) |
 | 252 | MakePCCrouched | E | O | pc | void | 1 | 0x57b7a0 |  |
-| 253 | TestPCActionTable253 | I | ? | action | bool | 7 | 0x57b800 | PC-action table test like #209/#210; unknown |
+| 253 | TestPCActionTable253 | E | O | action | bool | 7 | 0x57b800 | Returns 1 if any present PC has action+1 in slots/skills and it is enabled |
 | 254 | SetPatchFlagC | I | ? | patch, bool | void | 3 | 0x57ba50 | Sets patch+0xc; unknown |
-| 255 | TestPCActionTable255 | I | ? | action | bool | 7 | 0x57a6d0 | PC-action table test like #209/#210; unknown |
+| 255 | TestPCActionTable255 | E | O | action | bool | 7 | 0x57a6d0 | Returns 1 if all present PCs have action+1 in slots/skills (or enabled) |
 | 256 | GetPCType | I | O | pc | int | 2 | 0x57ba60 | Compares profile names (RobinTown, ...) |
 | 257 | SelectPC | I | O | pc, bool | void | 0 | 0x57bdb0 | NULL allowed |
-| 258 | HasAnyActionSelected | E | O | pc | bool | 1 | 0x57bed0 |  |
-| 259 | GetActionState | I | O | human | int | 5 | 0x5766f0 |  |
+| 258 | HasAnyActionSelected | E | O | pc | bool | 1 | 0x57bed0 | Returns 1 if any PC currently has an armed action selected |
+| 259 | GetActionState | E | O | human | int | 5 | 0x5766f0 | Current actor movement/posture state (+0x144: 1 idle, 2 walk, 3 run, 10 crouch) |
 | 260 | SetActionState | I | I | human, int | void | 0 | 0x576830 |  |
 | 261 | GetCampaignFlag1c0 | I | ? |  | bool | 1 | 0x57bfe0 | campaign+0x1c0; unknown |
 | 262 | ScreenEffect262 | I | ? | int | void | 1 | 0x57bff0 | Screen effect loop; unknown |
@@ -507,9 +507,14 @@ truth is `_SIG` in `tools/rhscript.py`).
 | 0x005f8030 | RHScript error reporter (file, line, message) — source of E names |
 
 ## Open questions
-- [?] 20 natives have unknown purpose (placeholder names, conf `?`): #17, #22, #23, #29, #106,
-  #107, #139, #157, #171–174, #190, #225, #238, #253–255, #261, #262. 11 of them are used by
-  scripts (#17, #29, #139, #172–174, #253–255, #261, #262), mostly 1–14 times.
+- [?] 19 natives remain stubbed in `engine/src/script/host.rs` (`is_stub`; all have 0 static uses in `game/DATA/Levels/*.scb`, and log a diagnostic once if ever invoked): #22 (`SetScreenFade`), #23 (`PostUIEvent24`), #25 (`ForceEmergencyBox`), #104 (`NPCSees`), #105 (`EnableViewCone`), #106 (`GetUIFlag17`), #107 (`SetUIFlag17`), #108 (`CallFilterAIEvent`), #136 (`ForceBattleDecision`), #141 (`GetRank`), #153 (`RemoveActorFromScriptZone`), #154 (`AddActorToScriptZone`), #157 (`SetZoneFlag`), #176 (`SetCompanyNumber`), #190 (`SetObjectFieldB4`), #225 (`SetEngineValue4cc0`), #238 (`GetScreenValue1c`), #251 (`PlayJingle6`), #263 (`LinkTargetToPatch`). (#58, #127, #129, #155 are also no-ops/stubs in `Game.exe` itself.)
+- [?] Other natives implemented on the script host whose exact downstream engine/UI/campaign semantics remain unknown (all conf `?`): #17 (`ShowDialogBox`, recorded in `dialog_boxes`), #29 (`SetMissionEndFlag`), #139, #171–#174 (campaign state), #254 (`SetPatchFlagC`), #261 (`GetCampaignFlag1c0`), #262 (`ScreenEffect262`).
+- [?] `RecordAction` (#59) order ids: `1` (face direction), `4` (bow shoot), `5` (sword strike), and `6` (stand) are wired in `player.rs`; remaining order ids (`0, 2, 3, 7..=20`, listed in [actions.md](file:///home/max/Projects/RobinHood/notes/actions.md)) still log a one-time diagnostic when encountered in a sequence.
+- [?] Cross-crate engine integration still open outside `engine/src/script/`:
+  - `world/` & `scene.rs`: `ZORG` bonus pickup detection calling `EngineHost::mark_bonus_picked_up` (#235).
+  - `nav.rs` & `ai/`: path/steering avoidance around `EngineHost::repulsive_points()` (#224, #227).
+  - `main.rs`: syncing HUD hero selection and armed action masks into `EngineHost::set_selected_mask` / `set_armed_mask` (#248–#250, #258), and consuming `dialog_boxes` (#17) / `map_displayed` (#36).
+  - `audio/` & `save/mission.rs`: adding a `SoundEvent` variant for `#251 PlayJingle6`.
 - [?] Meaning of the int parameter of StartUp Initialize/Hourglass/CheckVictoryCondition/Finalize,
   ReachPoint, IsTaken, and the two params of ActionChange/FilterAIEvent.
 - [?] Animation ids: RecordPlayAnim* take engine animation ids (e.g. 3, 54, 158–160, 206, 210,
