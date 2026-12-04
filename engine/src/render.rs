@@ -329,7 +329,7 @@ fn sprite_infos(scene: &Scene) -> Vec<SpriteInfo> {
                     let st = if element_flag(s) != 0 { Style::ElementSoft } else { Style::ElementHard };
                     (st, 0, 0)
                 }
-                SpriteKind::Target | SpriteKind::Scroll => (Style::Target, 0, 0),
+                SpriteKind::Target | SpriteKind::Scroll | SpriteKind::Bonus => (Style::Target, 0, 0),
                 SpriteKind::Cart => (Style::ElementSoft, 0, 0),
                 SpriteKind::Hero => {
                     let layer = scene
@@ -453,8 +453,10 @@ pub fn draw_overlay<T: RenderTarget>(canvas: &mut Canvas<T>, scene: &Scene, cam:
     for s in &m.script_sectors {
         poly(canvas, cam, &s.poly, true)?;
     }
-    for b in &m.bonuses {
-        dot(canvas, cam, b.x as f32, b.y as f32, 3.0, Color::RGB(255, 215, 0))?;
+    for b in &scene.world.bonuses.bonuses {
+        if !b.collected {
+            dot(canvas, cam, b.x as f32, b.y as f32, 3.0, Color::RGB(255, 215, 0))?;
+        }
     }
     // Hiding spots (BUSH): forest green cross/diamond.
     for b in &scene.world.bushes.bushes {

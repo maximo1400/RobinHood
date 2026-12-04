@@ -275,7 +275,8 @@ fn bonus_pickup_completes_emb01_objective() {
     }
     assert!(rt.errors.is_empty(), "{:?}", rt.errors);
     assert!(!rt.host.objectives.is_empty() && !rt.host.objectives[0].done);
-    for id in 73..=75 {
+    let hero = scene.heroes()[0];
+    for (bi, id) in (0..3).zip(73..=75) {
         let h = handle(tag::ACTOR, id);
         let picked = rt
             .host
@@ -283,7 +284,18 @@ fn bonus_pickup_completes_emb01_objective() {
             .unwrap()
             .as_bool();
         assert!(!picked, "bonus {id} should start unpicked");
-        rt.host.mark_bonus_picked_up(id);
+        scene
+            .world
+            .bonuses
+            .collect_now(hero, bi, &mut scene.sprites)
+            .expect("bonus collected");
+    }
+    for t in 50..80 {
+        scene.step(t);
+        rt.tick(&mut scene);
+    }
+    for id in 73..=75 {
+        let h = handle(tag::ACTOR, id);
         let picked_now = rt
             .host
             .call(235, &[NativeArg::Handle(ArgKind::Object, h)])
@@ -291,15 +303,23 @@ fn bonus_pickup_completes_emb01_objective() {
             .as_bool();
         assert!(picked_now, "bonus {id} should report picked up");
     }
-    for t in 50..80 {
-        scene.step(t);
-        rt.tick(&mut scene);
-    }
     assert!(rt.errors.is_empty(), "{:?}", rt.errors);
     assert!(
         rt.host.objectives[0].done,
         "Emb01 Hourglass should complete objective 0 once bonus items 73..=75 are picked up"
     );
+}
+
+#[test]
+fn play_jingle_6_emits_sound_event() {
+    use rhvm::NativeHost;
+    use super::host::SoundEvent;
+
+    let Some(gd) = test_game_data() else { return };
+    let (_scene, mut rt) = runtime(&gd, "H01_Lin_VL");
+    assert!(is_real(251));
+    rt.host.call(251, &[]).unwrap();
+    assert_eq!(rt.take_sound_events(), vec![SoundEvent::Jingle(6)]);
 }
 
 #[test]

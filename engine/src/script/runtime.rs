@@ -264,6 +264,7 @@ impl ScriptRuntime {
         self.sync_from_scene(scene);
         self.sync_ai(scene);
         self.scrolls_taken(scene);
+        self.bonuses_taken(scene);
         self.launch_sequences();
         self.player.tick(&mut self.host, scene);
         step_movement(&mut self.host);
@@ -318,6 +319,16 @@ impl ScriptRuntime {
             let arg = he.map_or(0, |h| handle(tag::ACTOR, h) as i32);
             let taken = self.call(ci, "IsTaken", &[arg], he).is_some_and(|v| v.as_i32() != 0);
             scene.world.scrolls.set_taken(scroll, taken, &mut scene.sprites);
+        }
+    }
+
+    /// Bonus items a hero picked up this tick (`BonusEvent::Collected` from `Scene::world.bonuses`):
+    /// marks the ZORG bonus entity picked up so `#235 IsBonusItemPickedUp` sees it.
+    fn bonuses_taken(&mut self, scene: &mut Scene) {
+        for ev in scene.drain_bonus_events() {
+            let crate::world::BonusEvent::Collected { bonus, .. } = ev;
+            let Some(be) = self.host.world.slot_entity(EntityKind::Bonus, bonus) else { continue };
+            self.host.mark_bonus_picked_up(be);
         }
     }
 
@@ -643,7 +654,8 @@ impl ScriptRuntime {
                 continue;
             }
             let carried = self.host.carried_corpses().values().any(|&c| c == ei);
-            sp.hidden = !e.present() || e.invisible || carried;
+            let picked = e.kind == EntityKind::Bonus && self.host.is_bonus_picked_up(ei);
+            sp.hidden = !e.present() || e.invisible || carried || picked;
             if !e.scripted || e.moving.is_some_and(|m| m.delegated) {
                 continue;
             }

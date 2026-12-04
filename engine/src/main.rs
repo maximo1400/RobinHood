@@ -19,7 +19,7 @@ use rhviewer::save::{
 use rhviewer::scene::{Scene, TICK_SECONDS};
 use rhviewer::script::ScriptRuntime;
 use rhviewer::script::host::Outcome;
-use rhviewer::text::{Popups, TextRenderer, TextSystem};
+use rhviewer::text::{Popups, Popup, TextRenderer, TextSystem, mission_to_red_code};
 use rhviewer::ui::assets::menu_text;
 use rhviewer::ui::campaign_map::{self, MapHit, TeamHit};
 use rhviewer::ui::{Hud, Menu, MenuScreen, MenuSettings, SaveLoadMode, UiAction, UiTextures};
@@ -30,6 +30,7 @@ use sdl3::mouse::MouseButton;
 use sdl3::pixels::PixelFormat;
 use sdl3::render::{Canvas, RenderTarget, TextureCreator};
 use sdl3::surface::Surface;
+use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
@@ -292,6 +293,8 @@ struct Session<'tc, C> {
     time: f64,
     sim_tick: u64,
     script_focus: Option<(f32, f32)>,
+    /// Queued `ShowDialogBox` (#17) popup entries waiting to be dismissed.
+    dialog_popups: VecDeque<Popup>,
     /// The left button went down on the HUD (its release must not reach the map).
     ui_press: bool,
     /// Enemy FOV key held this frame.
@@ -339,6 +342,7 @@ impl<'tc, C> Session<'tc, C> {
             time: 0.0,
             sim_tick: 0,
             script_focus: None,
+            dialog_popups: VecDeque::new(),
             ui_press: false,
             fov_held: false,
         };
@@ -385,6 +389,7 @@ impl<'tc, C> Session<'tc, C> {
             time: f64::from_bits(st.time_bits),
             sim_tick: st.sim_tick,
             script_focus: st.script_focus,
+            dialog_popups: VecDeque::new(),
             ui_press: false,
             fov_held: false,
         };
@@ -453,8 +458,12 @@ impl<'tc, C> Session<'tc, C> {
                 self.sim_tick += 1;
                 self.scene.step(self.sim_tick);
             }
+            self.sync_script_selection();
             if let Some(rt) = self.script.as_mut() {
                 rt.tick(&mut self.scene);
+                if let Some(show) = rt.host.take_map_displayed() {
+                    self.hud.show_minimap = show != 0;
+                }
                 for ev in rt.take_ui_events() {
                     eprintln!("script @{:.2}s: {ev:?}", rt.tick as f64 * TICK_SECONDS);
                 }
@@ -483,7 +492,71 @@ impl<'tc, C> Session<'tc, C> {
     }
 
     fn popup_open(&self) -> bool {
-        self.script.as_ref().is_some_and(|rt| rt.popup().is_some())
+        self.script.as_ref().is_some_and(|rt| rt.popup().is_some()) || !self.dialog_popups.is_empty()
+    }
+
+    /// Feed the player's selected heroes and armed order into `EngineHost` (#248–#250, #258).
+    fn sync_script_selection(&mut self) {
+        let Some(rt) = self.script.as_mut() else { return };
+        let mut selected_mask = 0i32;
+        for &s in &self.sel.heroes {
+            if let Some(e) = rt.host.world.entity_of_sprite(s)
+                && let Some(k) = rt.host.world.pcs.iter().position(|&pc| pc == e)
+            {
+                selected_mask |= 1i32 << k.min(30);
+            }
+        }
+        let armed_mask = self
+            .armed
+            .and_then(|order| self.scene.armed_hero(&self.sel.heroes, order))
+            .and_then(|s| rt.host.world.entity_of_sprite(s))
+            .and_then(|e| rt.host.world.pcs.iter().position(|&pc| pc == e))
+            .map_or(0, |k| 1i32 << k.min(30));
+        rt.host.set_selected_mask(selected_mask);
+        rt.host.set_armed_mask(armed_mask);
+    }
+
+    /// Consume pending `dialog_boxes` (#17) and `map_displayed` (#36) requests from the script host.
+    fn consume_script_ui(&mut self, sys: &TextSystem) {
+        let Some(rt) = self.script.as_mut() else { return };
+        if let Some(show) = rt.host.take_map_displayed() {
+            self.hud.show_minimap = show != 0;
+        }
+        let boxes = std::mem::take(&mut rt.host.dialog_boxes);
+        if boxes.is_empty() {
+            return;
+        }
+        let code = mission_to_red_code(&self.scene.mission_name);
+        for id in boxes {
+            let mut pushed = false;
+            if let (Some(code), Ok(idx)) = (code, usize::try_from(id))
+                && let Some(dlg) = sys.briefing(code).and_then(|b| b.dialogs.get(idx))
+            {
+                for line in 0..dlg.speakers.len() {
+                    if let Some((speaker, text, portrait_id)) = sys.dialog_line(code, idx, line) {
+                        self.dialog_popups.push_back(Popup {
+                            text_id: 0,
+                            line_index: None,
+                            text_override: Some(text.to_string()),
+                            speaker: Some(speaker.to_string()),
+                            portrait_id: Some(portrait_id),
+                            remaining_ticks: u64::MAX,
+                        });
+                        pushed = true;
+                    }
+                }
+            }
+            if !pushed {
+                self.dialog_popups.push_back(Popup {
+                    text_id: id.max(0) as u32,
+                    line_index: None,
+                    text_override: None,
+                    speaker: None,
+                    portrait_id: None,
+                    remaining_ticks: u64::MAX,
+                });
+            }
+        }
     }
 
     /// Script victory check, else the party being down.
@@ -496,6 +569,8 @@ impl<'tc, C> Session<'tc, C> {
     fn sync_hud(&mut self, sys: &TextSystem) {
         let tick = self.tick();
         self.sel.heroes.retain(|&h| !self.scene.sprites[h].hidden);
+        self.sync_script_selection();
+        self.consume_script_ui(sys);
         self.hud.sync_from_scene(&self.scene, &self.sel.heroes, tick);
         for slot in 0..self.hud.heroes.len() {
             let (hp, max) = game::hero_health(&self.scene, self.script.as_ref(), self.hud.heroes[slot].sprite_idx);
@@ -574,9 +649,14 @@ impl<'tc, C> Session<'tc, C> {
                     repeat: false,
                     ..
                 } | Event::MouseButtonDown { mouse_btn: MouseButton::Left, .. }
-            ) && let Some(rt) = self.script.as_mut()
-            {
-                rt.close_popup();
+            ) {
+                if self.script.as_ref().is_some_and(|rt| rt.popup().is_some()) {
+                    if let Some(rt) = self.script.as_mut() {
+                        rt.close_popup();
+                    }
+                } else {
+                    self.dialog_popups.pop_front();
+                }
             }
             self.hud.cancel_mouse_press();
             self.sel.press = None;
@@ -802,6 +882,12 @@ impl<'tc, C> Session<'tc, C> {
                                     eprintln!("could not collect scroll at {p:?}");
                                 }
                             }
+                        } else if let Some(bonus) = self.scene.bonus_at(p) {
+                            if let Some(&h) = who.first()
+                                && !self.scene.order_collect_bonus(h, bonus)
+                            {
+                                eprintln!("could not pick up bonus at {p:?}");
+                            }
                         } else if let Some((area, landing, _)) = who.first().and_then(|&h| self.scene.crossing_at(h, p)) {
                             // Jump-arrow cursor: go to the ledge / ladder stop even on another layer.
                             let run = self.clicks.click(now_ms, x, y);
@@ -889,8 +975,12 @@ impl<'tc, C> Session<'tc, C> {
             rhviewer::ai::overlay::draw(canvas, &self.scene, &self.scene.ai, &self.cam)?;
         }
         // Script popups belong to the running mission (not under the briefing / result screens).
-        if hud && let Some(id) = self.script.as_ref().and_then(|rt| rt.popup()) {
-            script_popups(id).draw(canvas, tr, sys)?;
+        if hud {
+            if let Some(id) = self.script.as_ref().and_then(|rt| rt.popup()) {
+                script_popups(id).draw(canvas, tr, sys)?;
+            } else if let Some(popup) = self.dialog_popups.front() {
+                popup_to_popups(popup).draw(canvas, tr, sys)?;
+            }
         }
         if hud {
             self.hud.set_view_size(view.0, view.1);
@@ -1872,6 +1962,86 @@ mod tests {
         assert_eq!(s.armed, None);
         assert_shot(&mut s, robin, v);
     }
+
+    #[test]
+    fn session_syncs_selection_and_armed_to_script_host() {
+        use rhviewer::script::world::{handle, tag};
+        use rhvm::{ArgKind, NativeArg, NativeHost};
+
+        let Some(gd) = rhviewer::gamedata::test_game_data() else { return };
+        let bank = SpriteBank::open_game(&gd).unwrap();
+        let mut sys = TextSystem::load(&gd).unwrap();
+        let canvas = Canvas::from_surface(Surface::new(1280, 720, PixelFormat::RGBA32).unwrap()).unwrap();
+        let creator = canvas.texture_creator();
+        let mut s = Session::load(&test_args(), &gd, &bank, &creator, &mut sys, "S05_Yrk_EC", (1280, 720), &MenuSettings::default(), None).unwrap();
+        play(&mut s, 0.5);
+
+        let pc0 = s.script.as_ref().unwrap().host.world.pcs[0];
+        let pc1 = s.script.as_ref().unwrap().host.world.pcs[1];
+        let sp0 = s.script.as_ref().unwrap().host.world.entities[pc0].sprite.unwrap();
+        let sp1 = s.script.as_ref().unwrap().host.world.entities[pc1].sprite.unwrap();
+
+        // Select only PC 1 and advance a tick: host reflects selection (#248-#250).
+        s.sel.heroes = vec![sp1];
+        s.advance(TICK_SECONDS, (1280, 720));
+        let host = &mut s.script.as_mut().unwrap().host;
+        assert!(!host.call(248, &[NativeArg::Handle(ArgKind::Pc, handle(tag::ACTOR, pc0))]).unwrap().as_bool());
+        assert!(host.call(248, &[NativeArg::Handle(ArgKind::Pc, handle(tag::ACTOR, pc1))]).unwrap().as_bool());
+        assert_eq!(host.call(249, &[]).unwrap().as_i32(), 1);
+        assert_eq!(host.call(250, &[NativeArg::Int(0)]).unwrap().as_u32(), handle(tag::ACTOR, pc1));
+
+        // Select Robin (sp0) and arm his bow (G): host reflects armed mask (#258).
+        s.sel.heroes = vec![sp0];
+        let bindings = InputBindings::wasd();
+        let mut dbg = Debug::default();
+        s.handle_event(&key(Scancode::G, Keycode::G), &sys, &mut dbg, Mod::empty(), 0, (1280, 720), &bindings);
+        assert_eq!(s.armed, Some(Order::Shoot));
+        s.advance(TICK_SECONDS, (1280, 720));
+        let host = &mut s.script.as_mut().unwrap().host;
+        assert!(host.call(258, &[NativeArg::Handle(ArgKind::Pc, handle(tag::ACTOR, pc0))]).unwrap().as_bool());
+        assert!(!host.call(258, &[NativeArg::Handle(ArgKind::Pc, handle(tag::ACTOR, pc1))]).unwrap().as_bool());
+    }
+
+    #[test]
+    fn session_consumes_dialog_boxes_and_map_displayed() {
+        use rhvm::{NativeArg, NativeHost};
+
+        let Some(gd) = rhviewer::gamedata::test_game_data() else { return };
+        let bank = SpriteBank::open_game(&gd).unwrap();
+        let mut sys = TextSystem::load(&gd).unwrap();
+        let canvas = Canvas::from_surface(Surface::new(1280, 720, PixelFormat::RGBA32).unwrap()).unwrap();
+        let creator = canvas.texture_creator();
+        let mut s = Session::load(&test_args(), &gd, &bank, &creator, &mut sys, "H05_Lin_EC", (1280, 720), &MenuSettings::default(), None).unwrap();
+        play(&mut s, 0.5);
+
+        // #17 ShowDialogBox(0) in H05 queues Godwin's liberation dialog (4 lines in RHLevelHE.red).
+        s.script.as_mut().unwrap().host.call(17, &[NativeArg::Int(0)]).unwrap();
+        s.sync_hud(&sys);
+        assert!(s.script.as_ref().unwrap().host.dialog_boxes.is_empty());
+        assert!(s.popup_open());
+        assert_eq!(s.dialog_popups.len(), 4);
+        assert_eq!(s.dialog_popups[0].speaker.as_deref(), Some("Robin"));
+        assert_eq!(s.dialog_popups[1].speaker.as_deref(), Some("Godwin"));
+
+        let bindings = InputBindings::wasd();
+        let mut dbg = Debug::default();
+        for _ in 0..4 {
+            assert!(s.popup_open());
+            s.handle_event(&key(Scancode::Return, Keycode::Return), &sys, &mut dbg, Mod::empty(), 0, (1280, 720), &bindings);
+        }
+        assert!(!s.popup_open());
+
+        // #36 RecordDisplayMap consumes map_displayed and toggles HUD minimap.
+        s.script.as_mut().unwrap().host.set_map_displayed(0);
+        s.advance(TICK_SECONDS, (1280, 720));
+        assert!(!s.hud.show_minimap);
+        assert_eq!(s.script.as_ref().unwrap().host.map_displayed(), None);
+
+        s.script.as_mut().unwrap().host.set_map_displayed(1);
+        s.advance(TICK_SECONDS, (1280, 720));
+        assert!(s.hud.show_minimap);
+        assert_eq!(s.script.as_ref().unwrap().host.map_displayed(), None);
+    }
 }
 
 /// Hero selection and mouse gesture state (window mode, workstream M).
@@ -2048,5 +2218,16 @@ fn load_text(gd: &Gd, scene: &Scene) -> Option<TextSystem> {
 fn script_popups(id: i32) -> Popups {
     let mut p = Popups::new();
     p.push(id.max(0) as u32, None, u64::MAX);
+    p
+}
+
+/// Convert a queued `ShowDialogBox` [`Popup`] into a one-entry [`Popups`] overlay.
+fn popup_to_popups(popup: &Popup) -> Popups {
+    let mut p = Popups::new();
+    if let Some(txt) = &popup.text_override {
+        p.push_custom(txt.clone(), popup.speaker.as_deref(), popup.portrait_id, u64::MAX);
+    } else {
+        p.push(popup.text_id, popup.speaker.as_deref(), u64::MAX);
+    }
     p
 }

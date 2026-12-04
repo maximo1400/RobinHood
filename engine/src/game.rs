@@ -676,7 +676,7 @@ pub fn context_cursor(
         Some(_) => return CursorKind::Cancel,
         None => {}
     }
-    if scene.scroll_at_tick(p, tick).is_some() {
+    if scene.scroll_at_tick(p, tick).is_some() || scene.bonus_at_tick(p, tick).is_some() {
         return CursorKind::Interact;
     }
     if let Some(h) = lead

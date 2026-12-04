@@ -382,11 +382,13 @@ impl World {
             }
         }
         for (k, b) in m.bonuses.iter().enumerate() {
-            let mut en = Entity::new(EntityKind::Bonus, (b.x as i32, b.y as i32));
+            let pos = (b.x as i32, b.y as i32);
+            let mut en = Entity::new(EntityKind::Bonus, pos);
             en.dir = (b.dir & 15) as u8;
             en.layer = b.layer;
             en.slot = k;
-            en.subtype = b.kind;
+            en.subtype = crate::world::bonus_subtype(b.kind);
+            en.sprite = bind(SpriteKind::Bonus, pos, None);
             entities.push(en);
         }
         if let Some(c) = m.raw.iter().find(|c| c.tag == "SKRO") {

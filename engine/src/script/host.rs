@@ -69,6 +69,8 @@ pub enum SoundEvent {
     RestartAmbient,
     /// A game sound effect (`FUN_005b76e0`): 0xc0 scroll taken, 0x95 / 0x94 patch on / off.
     Effect { id: u32, pos: Option<(f32, f32)> },
+    /// `PlayJingle6` (#251, `FUN_005a88e0(n)`): play `jingle_{n:02}.wav`.
+    Jingle(u8),
 }
 
 /// Camera requests from scripts. The engine animates `target` and reports arrival via
@@ -192,7 +194,7 @@ pub fn is_real(index: u16) -> bool {
 /// Natives still stubbed (neutral default), see `notes/scripts.md`.
 pub fn is_stub(index: u16) -> bool {
     matches!(index,
-        22 | 23 | 25 | 104..=108 | 136 | 141 | 153 | 154 | 157 | 176 | 190 | 225 | 238 | 251 | 263
+        22 | 23 | 25 | 104..=108 | 136 | 141 | 153 | 154 | 157 | 176 | 190 | 225 | 238 | 263
     )
 }
 
@@ -1166,6 +1168,10 @@ impl EngineHost {
                     .count();
                 Value::from_i32(n as i32)
             }
+            251 => {
+                self.sound_events.push(SoundEvent::Jingle(6));
+                Value::ZERO
+            }
             252 => {
                 self.with_ent(h(0), "MakePCCrouched", |e| e.posture = 2);
                 Value::ZERO
@@ -1486,6 +1492,10 @@ impl EngineHost {
 
     pub fn map_displayed(&self) -> Option<i32> {
         self.map_displayed
+    }
+
+    pub fn take_map_displayed(&mut self) -> Option<i32> {
+        self.map_displayed.take()
     }
 
     pub fn log_unknown_record_action(&mut self, action: i32) {

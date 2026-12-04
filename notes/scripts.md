@@ -507,14 +507,11 @@ truth is `_SIG` in `tools/rhscript.py`).
 | 0x005f8030 | RHScript error reporter (file, line, message) — source of E names |
 
 ## Open questions
-- [?] 19 natives remain stubbed in `engine/src/script/host.rs` (`is_stub`; all have 0 static uses in `game/DATA/Levels/*.scb`, and log a diagnostic once if ever invoked): #22 (`SetScreenFade`), #23 (`PostUIEvent24`), #25 (`ForceEmergencyBox`), #104 (`NPCSees`), #105 (`EnableViewCone`), #106 (`GetUIFlag17`), #107 (`SetUIFlag17`), #108 (`CallFilterAIEvent`), #136 (`ForceBattleDecision`), #141 (`GetRank`), #153 (`RemoveActorFromScriptZone`), #154 (`AddActorToScriptZone`), #157 (`SetZoneFlag`), #176 (`SetCompanyNumber`), #190 (`SetObjectFieldB4`), #225 (`SetEngineValue4cc0`), #238 (`GetScreenValue1c`), #251 (`PlayJingle6`), #263 (`LinkTargetToPatch`). (#58, #127, #129, #155 are also no-ops/stubs in `Game.exe` itself.)
-- [?] Other natives implemented on the script host whose exact downstream engine/UI/campaign semantics remain unknown (all conf `?`): #17 (`ShowDialogBox`, recorded in `dialog_boxes`), #29 (`SetMissionEndFlag`), #139, #171–#174 (campaign state), #254 (`SetPatchFlagC`), #261 (`GetCampaignFlag1c0`), #262 (`ScreenEffect262`).
+- [?] 18 natives remain stubbed in `engine/src/script/host.rs` (`is_stub`; all have 0 static uses in `game/DATA/Levels/*.scb`, and log a diagnostic once if ever invoked): #22 (`SetScreenFade`), #23 (`PostUIEvent24`), #25 (`ForceEmergencyBox`), #104 (`NPCSees`), #105 (`EnableViewCone`), #106 (`GetUIFlag17`), #107 (`SetUIFlag17`), #108 (`CallFilterAIEvent`), #136 (`ForceBattleDecision`), #141 (`GetRank`), #153 (`RemoveActorFromScriptZone`), #154 (`AddActorToScriptZone`), #157 (`SetZoneFlag`), #176 (`SetCompanyNumber`), #190 (`SetObjectFieldB4`), #225 (`SetEngineValue4cc0`), #238 (`GetScreenValue1c`), #263 (`LinkTargetToPatch`). (#58, #127, #129, #155 are also no-ops/stubs in `Game.exe` itself.)
+- [?] Other natives implemented on the script host whose exact downstream engine/UI/campaign semantics remain unknown (all conf `?`): #29 (`SetMissionEndFlag`), #139, #171–#174 (campaign state), #254 (`SetPatchFlagC`), #261 (`GetCampaignFlag1c0`), #262 (`ScreenEffect262`).
 - [?] `RecordAction` (#59) order ids: `1` (face direction), `4` (bow shoot), `5` (sword strike), and `6` (stand) are wired in `player.rs`; remaining order ids (`0, 2, 3, 7..=20`, listed in [actions.md](file:///home/max/Projects/RobinHood/notes/actions.md)) still log a one-time diagnostic when encountered in a sequence.
 - [?] Cross-crate engine integration still open outside `engine/src/script/`:
-  - `world/` & `scene.rs`: `ZORG` bonus pickup detection calling `EngineHost::mark_bonus_picked_up` (#235).
   - `nav.rs` & `ai/`: path/steering avoidance around `EngineHost::repulsive_points()` (#224, #227).
-  - `main.rs`: syncing HUD hero selection and armed action masks into `EngineHost::set_selected_mask` / `set_armed_mask` (#248–#250, #258), and consuming `dialog_boxes` (#17) / `map_displayed` (#36).
-  - `audio/` & `save/mission.rs`: adding a `SoundEvent` variant for `#251 PlayJingle6`.
 - [?] Meaning of the int parameter of StartUp Initialize/Hourglass/CheckVictoryCondition/Finalize,
   ReachPoint, IsTaken, and the two params of ActionChange/FilterAIEvent.
 - [?] Animation ids: RecordPlayAnim* take engine animation ids (e.g. 3, 54, 158–160, 206, 210,

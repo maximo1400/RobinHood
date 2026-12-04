@@ -1,14 +1,20 @@
 //! Interactive world objects (workstream W):
 //! - [`scrolls`]: `SKRO` scrolls (`BONUS_parchment.rhs`), hero walk-to-collect, `.scb` text id lookup
+//! - [`bonuses`]: `ZORG` bonus pickups (`BONUS_*.rhs` / `RELIC_*.rhs`), hero walk-to-collect
 //! - [`carts`]: `TING` carts (`chariot*.rhs`), `RAIL` movement, nested `WOAW` translation, rider hiding
 //! - [`bushes`]: `HIRN/BUSH` hiding spots and `HIRN/NLIP` archery paths/targets
 //! - [`patches`]: `TUPO`/`POUF` background patches and `FARM` gate/door switching
 
+pub mod bonuses;
 pub mod bushes;
 pub mod carts;
 pub mod patches;
 pub mod scrolls;
 
+pub use bonuses::{
+    BONUS_BASE_ANIM, BONUS_PICKUP_REACH, BonusEvent, BonusItem, BonusSystem, bonus_rhs_stem,
+    bonus_subtype,
+};
 pub use bushes::{BUSH_RADIUS, BushSystem};
 pub use carts::{CART_HIT_RADIUS, Cart, CartPart, CartSystem, DEFAULT_CART_SPEED};
 pub use patches::{PatchState, PatchSystem};
@@ -27,13 +33,14 @@ use crate::scene::Sprite;
 #[derive(Debug, Clone, Default)]
 pub struct WorldObjects {
     pub scrolls: ScrollSystem,
+    pub bonuses: BonusSystem,
     pub carts: CartSystem,
     pub bushes: BushSystem,
     pub patches: PatchSystem,
 }
 
 impl WorldObjects {
-    /// Spawn scroll, cart and patch state before the scene's sprite array is depth-sorted.
+    /// Spawn scroll, bonus, cart and patch state before the scene's sprite array is depth-sorted.
     pub fn attach(
         gd: &GameData,
         level: &Level,
@@ -44,11 +51,13 @@ impl WorldObjects {
         warnings: &mut Vec<String>,
     ) -> Self {
         let scrolls = ScrollSystem::attach(gd, mission, mission_name, sprites, warnings);
+        let bonuses = BonusSystem::attach(gd, mission, sprites, warnings);
         let carts = CartSystem::attach(gd, mission, sprites, warnings);
         let bushes = BushSystem::from_mission(mission);
         let patches = PatchSystem::attach(level, mission, sprites, nav);
         Self {
             scrolls,
+            bonuses,
             carts,
             bushes,
             patches,
@@ -58,13 +67,15 @@ impl WorldObjects {
     /// Update stored sprite indices after `Scene::sprites` is sorted by `sort_y`.
     pub fn rebind_sprites(&mut self, sprites: &[Sprite]) {
         self.scrolls.rebind_sprites(sprites);
+        self.bonuses.rebind_sprites(sprites);
         self.carts.rebind_sprites(sprites);
         self.patches.rebind_sprites(sprites);
     }
 
-    /// Advance scrolls and carts by one 40 ms tick.
+    /// Advance scrolls, bonuses, and carts by one 40 ms tick.
     pub fn step(&mut self, tick: u64, sprites: &mut [Sprite]) {
         self.scrolls.step(sprites);
+        self.bonuses.step(sprites);
         self.carts.step(tick, sprites);
     }
 }
@@ -109,6 +120,10 @@ mod tests {
                     {
                         resolved_texts += 1;
                     }
+                }
+                assert_eq!(w.bonuses.bonuses.len(), s.mission.bonuses.len());
+                for (bi, b) in w.bonuses.bonuses.iter().enumerate() {
+                    assert!(b.sprite.is_some(), "{stem} bonus {bi} (kind {}) missing sprite", b.kind);
                 }
                 for (ci, c) in w.carts.carts.iter().enumerate() {
                     assert!(!c.parts.is_empty(), "{stem} cart {ci} missing sprite");
@@ -392,5 +407,38 @@ mod tests {
             cart.transformed_obstacles()[0].points[0],
             [90.0, 190.0, 0.0, 40.0]
         );
+    }
+
+    #[test]
+    fn hero_walks_to_and_collects_bonus() {
+        let Some(gd) = test_game_data() else { return };
+        let mut s = Scene::load(&gd, "Emb01_FoA_EC").unwrap();
+        assert_eq!(s.world.bonuses.bonuses.len(), 3);
+        let b0 = &s.world.bonuses.bonuses[0];
+        let sprite = b0.sprite.expect("bonus 0 sprite");
+        let frame = s.sprites[sprite].placement_at(0).unwrap();
+        let (w, h) = s.frame_sizes[frame.bank_frame as usize];
+        let centre = (
+            frame.x as f32 + w as f32 / 2.0,
+            frame.y as f32 + h as f32 / 2.0,
+        );
+        assert_eq!(s.bonus_at_tick(centre, 0), Some(0));
+
+        let hero = s.heroes()[0];
+        assert!(s.order_collect_bonus(hero, 0));
+        let mut collected = false;
+        for t in 1..=2000 {
+            s.step(t);
+            let evs = s.drain_bonus_events();
+            if let Some(BonusEvent::Collected { bonus, .. }) = evs.first() {
+                assert_eq!(*bonus, 0);
+                collected = true;
+                break;
+            }
+        }
+        assert!(collected, "hero never collected Emb01 bonus 0");
+        assert!(s.world.bonuses.bonuses[0].collected);
+        assert!(s.sprites[sprite].hidden);
+        assert_eq!(s.bonus_at(centre), None);
     }
 }

@@ -34,6 +34,8 @@ pub enum SpriteKind {
     Target,
     /// SKRO scroll (`Characters/BONUS_parchment.rhs`), anchored like a character.
     Scroll,
+    /// ZORG bonus pickup (`Characters/BONUS_*.rhs` or `RELIC_*.rhs`).
+    Bonus,
     /// TING mobile cart (`Animations/<mode>/chariot*.rhs`), placed relative to cart position.
     Cart,
 }
@@ -732,22 +734,78 @@ impl Scene {
             return false;
         }
         let target = (s.x as f32, s.y as f32);
-        let Some(hs) = self.sprites.get(hero) else {
+        match self.order_walk_to_pickup(hero, target, crate::world::SCROLL_PICKUP_REACH) {
+            Some(true) => self
+                .world
+                .scrolls
+                .collect_now(hero, scroll_idx, &mut self.sprites)
+                .is_some(),
+            Some(false) => {
+                self.world.scrolls.pending = Some((hero, scroll_idx));
+                true
+            }
+            None => false,
+        }
+    }
+
+    pub fn drain_scroll_events(&mut self) -> Vec<crate::world::ScrollEvent> {
+        self.world.scrolls.drain_events()
+    }
+
+    /// Uncollected visible `ZORG` bonus under map point `p`.
+    pub fn bonus_at(&self, p: (f32, f32)) -> Option<usize> {
+        self.world
+            .bonuses
+            .bonus_at(p, &self.sprites, &self.frame_sizes, self.actions.now)
+    }
+
+    /// Bonus under map point `p` at `tick`, using the same frame and bounds as the renderer.
+    pub fn bonus_at_tick(&self, p: (f32, f32), tick: u64) -> Option<usize> {
+        self.world
+            .bonuses
+            .bonus_at(p, &self.sprites, &self.frame_sizes, tick)
+    }
+
+    /// Order `hero` to walk to and pick up `bonus_idx` (or collect immediately if already in reach).
+    pub fn order_collect_bonus(&mut self, hero: usize, bonus_idx: usize) -> bool {
+        let Some(b) = self.world.bonuses.bonuses.get(bonus_idx) else {
             return false;
         };
-        if hs.kind != SpriteKind::Hero || hs.hidden {
+        if b.collected || b.sprite.is_some_and(|si| self.sprites[si].hidden) {
             return false;
+        }
+        let target = (b.x as f32, b.y as f32);
+        match self.order_walk_to_pickup(hero, target, crate::world::BONUS_PICKUP_REACH) {
+            Some(true) => self
+                .world
+                .bonuses
+                .collect_now(hero, bonus_idx, &mut self.sprites)
+                .is_some(),
+            Some(false) => {
+                self.world.bonuses.pending = Some((hero, bonus_idx));
+                true
+            }
+            None => false,
+        }
+    }
+
+    pub fn drain_bonus_events(&mut self) -> Vec<crate::world::BonusEvent> {
+        self.world.bonuses.drain_events()
+    }
+
+    /// `Some(true)` if `hero` is already within `reach` of `target`, `Some(false)` if walking
+    /// toward `target` started, or `None` if `hero` cannot walk there.
+    fn order_walk_to_pickup(&mut self, hero: usize, target: (f32, f32), reach: f32) -> Option<bool> {
+        let hs = self.sprites.get(hero)?;
+        if hs.kind != SpriteKind::Hero || hs.hidden {
+            return None;
         }
         let hpos = hs
             .motion
             .as_deref()
             .map_or((hs.pos.0 as f32, hs.pos.1 as f32), |m| m.pos);
-        if crate::actions::ground_dist(hpos, target) <= crate::world::SCROLL_PICKUP_REACH {
-            return self
-                .world
-                .scrolls
-                .collect_now(hero, scroll_idx, &mut self.sprites)
-                .is_some();
+        if crate::actions::ground_dist(hpos, target) <= reach {
+            return Some(true);
         }
         let destination = self
             .nav
@@ -757,16 +815,7 @@ impl Scene {
                 nav.resolve(target, layer, 96).map(|(_, p)| p)
             })
             .unwrap_or(target);
-        if self.order_move(&[hero], destination, false) > 0 {
-            self.world.scrolls.pending = Some((hero, scroll_idx));
-            true
-        } else {
-            false
-        }
-    }
-
-    pub fn drain_scroll_events(&mut self) -> Vec<crate::world::ScrollEvent> {
-        self.world.scrolls.drain_events()
+        (self.order_move(&[hero], destination, false) > 0).then_some(false)
     }
 
     /// Display `scroll_idx`'s text via `engine/src/text/`.

@@ -11,7 +11,7 @@ use crate::script::ScriptRuntime;
 use crate::script::host::{Message, Outcome, SoundEvent, UiEvent, WorldOp};
 use crate::script::world::{AnimMode, AnimState, Arrival, Entity, Gate, Movement, Objective, PatchState};
 use crate::ui::Difficulty;
-use crate::world::ScrollEvent;
+use crate::world::{BonusEvent, ScrollEvent};
 use anyhow::{Context, Result, bail};
 use flate2::Compression;
 use flate2::read::ZlibDecoder;
@@ -724,6 +724,23 @@ fn write_world_objects(w: &mut BinWriter, wo: &crate::world::WorldObjects) {
     w.vec(&wo.patches.mask_enabled, |w, &b| w.bool(b));
     w.vec(&wo.patches.obstacle_enabled, |w, &b| w.bool(b));
     w.vec(&wo.patches.door_enabled, |w, &b| w.bool(b));
+
+    w.vec(&wo.bonuses.bonuses, |w, b| {
+        w.bool(b.collected);
+        w.opt(b.sprite.as_ref(), |w, &sp| w.usize(sp));
+    });
+    w.opt(wo.bonuses.pending.as_ref(), |w, &(h, bi)| {
+        w.usize(h);
+        w.usize(bi);
+    });
+    w.vec(&wo.bonuses.events, |w, ev| match *ev {
+        BonusEvent::Collected { bonus, hero, kind, value } => {
+            w.usize(bonus);
+            w.usize(hero);
+            w.u16(kind);
+            w.u16(value);
+        }
+    });
 }
 
 fn read_world_objects(r: &mut BinReader<'_>, wo: &mut crate::world::WorldObjects) -> Result<()> {
@@ -774,6 +791,24 @@ fn read_world_objects(r: &mut BinReader<'_>, wo: &mut crate::world::WorldObjects
     wo.patches.mask_enabled = r.vec(|r| r.bool())?;
     wo.patches.obstacle_enabled = r.vec(|r| r.bool())?;
     wo.patches.door_enabled = r.vec(|r| r.bool())?;
+
+    let n_bonuses = r.u32()? as usize;
+    if n_bonuses != wo.bonuses.bonuses.len() {
+        bail!("bonus count mismatch (save {n_bonuses}, scene {})", wo.bonuses.bonuses.len());
+    }
+    for b in &mut wo.bonuses.bonuses {
+        b.collected = r.bool()?;
+        b.sprite = r.opt(|r| r.usize())?;
+    }
+    wo.bonuses.pending = r.opt(|r| Ok((r.usize()?, r.usize()?)))?;
+    wo.bonuses.events = r.vec(|r| {
+        Ok(BonusEvent::Collected {
+            bonus: r.usize()?,
+            hero: r.usize()?,
+            kind: r.u16()?,
+            value: r.u16()?,
+        })
+    })?;
     Ok(())
 }
 
@@ -1173,6 +1208,7 @@ fn write_sound_event(w: &mut BinWriter, ev: &SoundEvent) {
             w.u32(id);
             w.opt(pos.as_ref(), |w, &p| w.f32_pair(p));
         }
+        SoundEvent::Jingle(id) => { w.u8(6); w.u8(id); }
     }
 }
 
@@ -1184,6 +1220,7 @@ fn read_sound_event(r: &mut BinReader<'_>) -> Result<SoundEvent> {
         3 => SoundEvent::StopAll,
         4 => SoundEvent::RestartAmbient,
         5 => SoundEvent::Effect { id: r.u32()?, pos: r.opt(|r| r.f32_pair())? },
+        6 => SoundEvent::Jingle(r.u8()?),
         t => bail!("unknown SoundEvent tag {t}"),
     })
 }

@@ -247,6 +247,15 @@ impl Audio {
         Ok(Some(vid))
     }
 
+    /// Play `DATA/Sounds/jingle_{id:02}.wav` (`PlayJingle6` #251 → `id = 6`).
+    pub fn play_jingle(&mut self, id: u8) -> Result<VoiceId> {
+        let filename = format!("jingle_{id:02}.wav");
+        let path = self
+            .resolve_sound_path(&filename)
+            .with_context(|| format!("jingle file {filename:?} not found"))?;
+        self.play_file(&path, 1.0, 0.0, false)
+    }
+
     fn play_named_sfx(
         &mut self,
         filename: &str,
@@ -587,6 +596,11 @@ impl Audio {
                     eprintln!("warning: sfx {id:#x}: {e:#}");
                 }
             }
+            SoundEvent::Jingle(id) => {
+                if let Err(e) = self.play_jingle(id) {
+                    eprintln!("warning: jingle {id}: {e:#}");
+                }
+            }
         }
     }
 
@@ -835,6 +849,13 @@ mod tests {
         assert_eq!(audio.level_source_active(3), Some(true));
         audio.update(p3, 2);
         assert!(audio.level_source_voice(3).is_some());
+
+        // PlayJingle6 (#251) emits SoundEvent::Jingle(6) and plays jingle_06.wav.
+        let voices_before = audio.active_voices();
+        audio.handle_script_sound(&SoundEvent::Jingle(6));
+        assert!(audio.active_voices() > voices_before, "jingle_06.wav should start a voice");
+        let jingle_frames = audio.render_frames(FRAMES_PER_TICK * 5);
+        assert!(jingle_frames.iter().any(|&s| s.abs() > 0.001));
     }
 
     #[test]
