@@ -1,0 +1,179 @@
+Missions listed: 39
+
+=== UI screens (no mission) ===
+  --ui menu      : rc=0 png=386887B stderr='wrote /tmp/rh8_shots/ui_menu.png (1280x720)'
+  --ui select    : rc=0 png=719232B stderr='wrote /tmp/rh8_shots/ui_select.png (1280x720)'
+  --ui options   : rc=0 png=688176B stderr='wrote /tmp/rh8_shots/ui_options.png (1280x720)'
+  --ui saveload  : rc=0 png=584988B stderr='wrote /tmp/rh8_shots/ui_saveload.png (1280x720)'
+  --ui map       : rc=0 png=1970906B stderr='Sherwood: level sherwood mode 0x1, backdrop /home/max/Projects/RobinHood/game/DATA/Levels/Day/Sherwood.map (1920x1088), 109 sprites, 50 hero starts\nwrote /tmp/rh8_shots/ui_map.png (1280x720)'
+  --ui team      : rc=0 png=1893488B stderr='Sherwood: level sherwood mode 0x1, backdrop /home/max/Projects/RobinHood/game/DATA/Levels/Day/Sherwood.map (1920x1088), 109 sprites, 50 hero starts\nwrote /tmp/rh8_shots/ui_team.png (1280x720)'
+
+=== UI screens (H01_Lin_VL) ===
+  --ui briefing  : rc=0 png=1873193B stderr='H01_Lin_VL: level lincoln mode 0x1, backdrop /home/max/Projects/RobinHood/game/DATA/Levels/Day/Lincoln.map (2944x2176), 124 sprites, 1 hero starts\nscript @0.04s: ObjectiveAdded { text: 0, primary: true }\nscript @0.04s: Popup { text: 0 }\nwrote /tmp/rh8_shots/ui_h01_briefing.png (1280x720)'
+  --ui hud       : rc=0 png=1909495B stderr='H01_Lin_VL: level lincoln mode 0x1, backdrop /home/max/Projects/RobinHood/game/DATA/Levels/Day/Lincoln.map (2944x2176), 124 sprites, 1 hero starts\nscript @0.04s: ObjectiveAdded { text: 0, primary: true }\nscript @0.04s: Popup { text: 0 }\nwrote /tmp/rh8_shots/ui_h01_hud.png (1280x720)'
+  --ui pause     : rc=0 png=2087283B stderr='H01_Lin_VL: level lincoln mode 0x1, backdrop /home/max/Projects/RobinHood/game/DATA/Levels/Day/Lincoln.map (2944x2176), 124 sprites, 1 hero starts\nscript @0.04s: ObjectiveAdded { text: 0, primary: true }\nscript @0.04s: Popup { text: 0 }\nwrote /tmp/rh8_shots/ui_h01_pause.png (1280x720)'
+  --ui victory   : rc=0 png=1930992B stderr='H01_Lin_VL: level lincoln mode 0x1, backdrop /home/max/Projects/RobinHood/game/DATA/Levels/Day/Lincoln.map (2944x2176), 124 sprites, 1 hero starts\nscript @0.04s: ObjectiveAdded { text: 0, primary: true }\nscript @0.04s: Popup { text: 0 }\nwrote /tmp/rh8_shots/ui_h01_victory.png (1280x720)'
+  --ui defeat    : rc=0 png=1839064B stderr='H01_Lin_VL: level lincoln mode 0x1, backdrop /home/max/Projects/RobinHood/game/DATA/Levels/Day/Lincoln.map (2944x2176), 124 sprites, 1 hero starts\nscript @0.04s: ObjectiveAdded { text: 0, primary: true }\nscript @0.04s: Popup { text: 0 }\nwrote /tmp/rh8_shots/ui_h01_defeat.png (1280x720)'
+
+=== All missions (--skip-briefing --time 5) ===
+  Emb01_FoA_EC    : OK rc=0 png=2298767B lines=4 warns=2
+    ! script @0.04s: Popup { text: 2 }
+    ! script @0.04s: ObjectiveAdded { text: 0, primary: false }
+  Emb02_FoC_MK    : OK rc=0 png=2280306B lines=4 warns=2
+    ! script @0.04s: ObjectiveAdded { text: 0, primary: true }
+    ! script @0.04s: Popup { text: 2 }
+  Emb03_FoC_MP    : OK rc=0 png=2323735B lines=5 warns=3
+    ! script @0.04s: ObjectiveAdded { text: 0, primary: false }
+    ! script @0.04s: Popup { text: 2 }
+    ! script @4.12s: Speech { speaker: Some(70), text: 46 }
+  Emb04_FoA_MP    : OK rc=0 png=2258390B lines=4 warns=2
+    ! script @0.04s: ObjectiveAdded { text: 0, primary: false }
+    ! script @0.04s: Popup { text: 2 }
+  Emb05_FoB_MP    : OK rc=0 png=2341172B lines=8 warns=6
+    ! script @0.04s: ObjectiveAdded { text: 0, primary: false }
+    ! script @0.04s: Popup { text: 2 }
+    ! script @3.32s: Speech { speaker: Some(73), text: 46 }
+    ! script @3.64s: Speech { speaker: Some(70), text: 46 }
+    ! script @3.96s: Speech { speaker: Some(72), text: 46 }
+    ! script @4.32s: Speech { speaker: Some(79), text: 46 }
+  Emb06_FoC_EC    : OK rc=0 png=2320409B lines=5 warns=3
+    ! script @0.04s: Popup { text: 2 }
+    ! script @0.04s: ObjectiveAdded { text: 0, primary: true }
+    ! script @5.04s: Speech { speaker: Some(57), text: 47 }
+  Emb07_FoB_JMS   : OK rc=0 png=2341140B lines=5 warns=3
+    ! script @0.04s: ObjectiveAdded { text: 0, primary: false }
+    ! script @0.04s: Popup { text: 2 }
+    ! script @4.12s: Speech { speaker: Some(57), text: 60 }
+  Emb08_FoA_JMS   : OK rc=0 png=2287352B lines=5 warns=3
+    ! script @0.04s: ObjectiveAdded { text: 0, primary: false }
+    ! script @0.04s: Popup { text: 2 }
+    ! script @2.92s: Speech { speaker: Some(41), text: 33 }
+  Emb09_FoB_JMS   : OK rc=0 png=2338172B lines=5 warns=3
+    ! script @0.04s: ObjectiveAdded { text: 0, primary: false }
+    ! script @0.04s: Popup { text: 2 }
+    ! script @0.16s: Speech { speaker: Some(55), text: 59 }
+  EmbTut_FoC_EC   : OK rc=0 png=2323379B lines=5 warns=3
+    ! script @0.04s: ObjectiveAdded { text: 0, primary: true }
+    ! script @0.04s: Popup { text: 0 }
+    ! script @4.64s: Speech { speaker: Some(52), text: 29 }
+  H01_Lin_VL      : OK rc=0 png=2112079B lines=6 warns=4
+    ! script @0.04s: ObjectiveAdded { text: 0, primary: true }
+    ! script @0.04s: Popup { text: 0 }
+    ! script @2.08s: Popup { text: 1 }
+    ! script @4.12s: Popup { text: 2 }
+  H02_Not_EC      : OK rc=0 png=1319166B lines=5 warns=3
+    ! script @0.04s: Popup { text: 0 }
+    ! script @0.04s: ObjectiveAdded { text: 0, primary: true }
+    ! script @0.04s: ObjectiveAdded { text: 1, primary: true }
+  H03_Der_MK      : OK rc=0 png=1689570B lines=3 warns=1
+    ! script @0.04s: ObjectiveAdded { text: 0, primary: true }
+  H04_Lei_VL      : OK rc=0 png=2016987B lines=7 warns=5
+    ! script @0.04s: ObjectiveAdded { text: 7, primary: false }
+    ! script @0.04s: ObjectiveAdded { text: 6, primary: false }
+    ! script @0.04s: ObjectiveAdded { text: 0, primary: true }
+    ! script @0.04s: ObjectiveAdded { text: 1, primary: true }
+    ! script @0.16s: Popup { text: 0 }
+  H05_Lin_EC      : OK rc=0 png=1577812B lines=4 warns=2
+    ! script @0.04s: ObjectiveAdded { text: 0, primary: true }
+    ! script @0.04s: Popup { text: 0 }
+  H07_Not_MK      : OK rc=0 png=2147686B lines=4 warns=2
+    ! script @0.04s: ObjectiveAdded { text: 0, primary: true }
+    ! script @1.32s: Popup { text: 0 }
+  H09_Not_VL      : OK rc=0 png=1587811B lines=4 warns=2
+    ! script @0.04s: ObjectiveAdded { text: 0, primary: true }
+    ! script @0.04s: Popup { text: 0 }
+  H10_Yor_VL      : OK rc=0 png=1681250B lines=4 warns=2
+    ! script @0.04s: ObjectiveAdded { text: 0, primary: true }
+    ! script @0.04s: Popup { text: 0 }
+  H12_Not_MP      : OK rc=0 png=2154288B lines=4 warns=2
+    ! script @0.04s: ObjectiveAdded { text: 0, primary: false }
+    ! script @0.04s: Popup { text: 0 }
+  S01_Not_VL      : OK rc=0 png=2182970B lines=4 warns=2
+    ! script @0.04s: ObjectiveAdded { text: 0, primary: true }
+    ! script @0.64s: Popup { text: 0 }
+  S02_Lei_MP      : OK rc=0 png=1430241B lines=4 warns=2
+    ! script @0.04s: ObjectiveAdded { text: 0, primary: false }
+    ! script @0.04s: Popup { text: 0 }
+  S03_FoB_MP      : OK rc=0 png=2347542B lines=5 warns=3
+    ! script @0.04s: ObjectiveAdded { text: 0, primary: true }
+    ! script @0.04s: Popup { text: 0 }
+    ! script @0.08s: Speech { speaker: Some(25), text: 86 }
+  S04_Der_EC      : OK rc=0 png=1458009B lines=4 warns=2
+    ! script @0.04s: Popup { text: 0 }
+    ! script @0.04s: ObjectiveAdded { text: 0, primary: true }
+  S05_Yrk_EC      : OK rc=0 png=2079736B lines=5 warns=3
+    ! script @0.04s: ObjectiveAdded { text: 0, primary: true }
+    ! script @0.04s: ObjectiveAdded { text: 1, primary: true }
+    ! script @0.04s: Popup { text: 0 }
+  Sherwood        : OK rc=0 png=2258695B lines=5 warns=3
+    ! script @0.04s: Popup { text: 0 }
+    ! script @0.04s: ObjectiveAdded { text: 0, primary: false }
+    ! script @0.04s: ObjectiveAdded { text: 6, primary: true }
+  SherwoodOutro   : OK rc=0 png=1554547B lines=3 warns=1
+    ! script @0.48s: Speech { speaker: Some(70), text: 7 }
+  Str01_Lin_EC    : OK rc=0 png=1618198B lines=9 warns=7
+    ! script @0.04s: Popup { text: 0 }
+    ! script @0.04s: ObjectiveAdded { text: 0, primary: true }
+    ! script @0.04s: ObjectiveAdded { text: 2, primary: false }
+    ! script @0.04s: ObjectiveAdded { text: 3, primary: false }
+    ! script @0.04s: ObjectiveAdded { text: 4, primary: false }
+    ! script @0.04s: ObjectiveAdded { text: 5, primary: false }
+    ! script @0.04s: ObjectiveAdded { text: 6, primary: false }
+  Str02_Der_MP    : OK rc=0 png=1974594B lines=5 warns=3
+    ! script @0.04s: ObjectiveAdded { text: 0, primary: false }
+    ! script @0.04s: ObjectiveAdded { text: 2, primary: false }
+    ! script @0.04s: Popup { text: 1 }
+  Str03_Yor_MK    : OK rc=0 png=1877335B lines=17 warns=15
+    ! script @0.04s: ObjectiveAdded { text: 0, primary: true }
+    ! script @0.04s: ObjectiveAdded { text: 2, primary: true }
+    ! script @0.04s: ObjectiveAdded { text: 8, primary: true }
+    ! script @0.04s: ObjectiveAdded { text: 9, primary: true }
+    ! script @0.04s: ObjectiveAdded { text: 11, primary: true }
+    ! script @0.04s: ObjectiveAdded { text: 12, primary: true }
+    ! script @0.04s: ObjectiveAdded { text: 3, primary: true }
+    ! script @0.04s: ObjectiveAdded { text: 4, primary: true }
+    ! script @0.04s: ObjectiveAdded { text: 5, primary: true }
+    ! script @0.04s: ObjectiveAdded { text: 6, primary: true }
+    ! script @0.04s: ObjectiveAdded { text: 7, primary: true }
+    ! script @0.04s: ObjectiveAdded { text: 10, primary: true }
+    ! script @0.04s: ObjectiveAdded { text: 13, primary: true }
+    ! script @0.04s: ObjectiveAdded { text: 14, primary: true }
+    ! script @0.04s: Popup { text: 0 }
+  Tac01_FoA_MP    : OK rc=0 png=2293455B lines=7 warns=5
+    ! script @0.04s: ObjectiveAdded { text: 0, primary: false }
+    ! script @0.04s: Popup { text: 0 }
+    ! script @0.04s: Speech { speaker: Some(86), text: 68 }
+    ! script @4.00s: Speech { speaker: Some(71), text: 77 }
+    ! script @4.96s: Speech { speaker: Some(86), text: 77 }
+  Tac02_FoB_EC    : OK rc=0 png=2360904B lines=5 warns=3
+    ! script @0.04s: Popup { text: 0 }
+    ! script @0.04s: ObjectiveAdded { text: 0, primary: false }
+    ! script @3.16s: Speech { speaker: Some(115), text: 65 }
+  Tac03_FoC_MP    : OK rc=0 png=2330305B lines=4 warns=2
+    ! script @0.04s: Popup { text: 0 }
+    ! script @0.04s: ObjectiveAdded { text: 0, primary: true }
+  Tac04_FoA_EC    : OK rc=0 png=2307138B lines=4 warns=2
+    ! script @0.04s: Popup { text: 0 }
+    ! script @0.04s: ObjectiveAdded { text: 0, primary: true }
+  Tac05_FoC_MP    : OK rc=0 png=2314351B lines=4 warns=2
+    ! script @0.04s: ObjectiveAdded { text: 0, primary: true }
+    ! script @0.04s: Popup { text: 0 }
+  Tac06_FoB_EC    : OK rc=0 png=2340147B lines=4 warns=2
+    ! script @0.04s: Popup { text: 0 }
+    ! script @0.04s: ObjectiveAdded { text: 0, primary: true }
+  Tac17_FoC_EC    : OK rc=0 png=2320966B lines=5 warns=3
+    ! script @0.04s: Popup { text: 0 }
+    ! script @0.04s: ObjectiveAdded { text: 0, primary: true }
+    ! script @5.04s: Speech { speaker: Some(58), text: 47 }
+  Tac18_FoA_EC    : OK rc=0 png=2259106B lines=4 warns=2
+    ! script @0.04s: Popup { text: 0 }
+    ! script @0.04s: ObjectiveAdded { text: 0, primary: true }
+  Tac19_FoB_EC    : OK rc=0 png=2334162B lines=5 warns=3
+    ! script @0.04s: Popup { text: 0 }
+    ! script @0.04s: ObjectiveAdded { text: 0, primary: false }
+    ! script @3.04s: Speech { speaker: Some(63), text: 47 }
+  Tac21_FoB_EC    : OK rc=0 png=2331452B lines=4 warns=2
+    ! script @0.04s: Popup { text: 0 }
+    ! script @0.04s: ObjectiveAdded { text: 2, primary: true }
+
+Summary: 39/39 OK, 120 warning/error lines

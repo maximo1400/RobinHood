@@ -198,7 +198,8 @@ pub fn decode_mission_save(bytes: &[u8]) -> Result<DecodedSave> {
         bail!("save payload too large ({raw_len} bytes)");
     }
     let comp = r.bytes(comp_len)?;
-    let mut dec = ZlibDecoder::new(comp);
+    // Bounded: a corrupt stream cannot inflate past the declared length (+1 to detect overruns).
+    let mut dec = ZlibDecoder::new(comp).take(raw_len as u64 + 1);
     let mut payload = Vec::with_capacity(raw_len);
     dec.read_to_end(&mut payload).context("decompressing save payload")?;
     if payload.len() != raw_len {
@@ -462,6 +463,7 @@ fn read_mover(r: &mut BinReader<'_>) -> Result<Mover> {
         anim_start: r.u64()?,
         ticks: r.u64()?,
         crouched: r.bool()?,
+        climb: Default::default(),
     })
 }
 

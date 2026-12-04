@@ -9,7 +9,7 @@ Tags: **[obs]** observed in Game.exe or game files, **[inf]** inferred, **[unk]*
 
 ## 1. Scrolls (`SKRO`)
 
-- **Count**: 242 across 39 missions (219 in missions with a `.scb` script, 23 in `Sherwood.rhm` which has no `.scb`) **[obs]**.
+- **Count**: 242 across 39 missions (219 in missions with a `.scb` script, 23 in `Sherwood.rhm`, whose `sherwood.scb` has `IsTaken` handlers for all 23 — review r8) **[obs]**.
 - **Sprite**: `DATA/Characters/BONUS_parchment.rhs`, object 0 (`"BONUS Parchemin"`), `anchor = (150, 150)` **[obs]**.
   Contains 80 groups = 5 animations × 16 facing directions: `anim_id` 190..=194 (`0xbe..0xc2`; 193 and 194 share frames starting at bank frame 58889) **[obs]**.
   All 242 `SKRO` records have `action = 190` and `dir = 0` **[obs]**.
@@ -89,7 +89,7 @@ Tags: **[obs]** observed in Game.exe or game files, **[inf]** inferred, **[unk]*
 
 ## Open questions
 
-- **Scrolls**: `SKRO.flag` (`0`/`1`) and `b16f` (`0`/`1`) exact semantics (`FUN_004ba7a0(1)` when `flag != 0`); `AttachScrollToNPC` (#233) visual/drop behavior; 7 `SKRO` entries have `script = None` and 23 belong to `Sherwood.rhm` (no `.scb`).
+- **Scrolls**: `SKRO.flag` (`0`/`1`) and `b16f` (`0`/`1`) exact semantics (`FUN_004ba7a0(1)` when `flag != 0`); `AttachScrollToNPC` (#233) visual/drop behavior; 7 `SKRO` entries have `script = None` (the 23 `Sherwood.rhm` scrolls are scripted by `sherwood.scb`).
 - **Carts**: RAIL opcode `0x82 <f32>` (`8.0`) and trailing `u16` (`1`/`2`) exact meaning in `RHelementmobile.cpp`; `TING.u` (`3`) meaning; `pos_a` / `pos_b` (always `None` in shipped data).
 - **Patches**: `TUPO.frames` (`1, 3, 5, ...` on `pixel_vert` trap/hole patches in `Croisement01..03`) vs `STAT` `switch_holes` (`hole.id` bitmasks); `b4` (`(1, 0)` vs `(0, 1)` on 4 gate patches in `leicester`/`lincoln`/`nottingham`) exact role; third animation group (`150`) on 3-group traps/mechanisms.
 - **AI / Scripts**: `crate::ai` needs to query `Scene::is_in_bush` and `Scene::active_sight_obstacles` (or patch obstacle flags); `script/runtime.rs` needs to forward `ActivatePatch`/`DeactivatePatch`/`SetDoorActivation`/`Record*MobileElement` and `IsTaken` to `Scene::world`.

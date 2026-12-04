@@ -1,0 +1,1611 @@
+=== 1. profile.cpf ===
+Section 1: count=27, end=0x24b8
+  Strikes with unk != 2: []
+  Sword[1] (Robin): header=(25, 50, 70, 150, 0, 0, 0, 0, 0, 0, 0) b16_17=(0, 0) e2_e3=(0, 0)
+    damages=[20, 50, 100, 40, 40, 40, 40, 30, 30, 0] kos=[0, 0, 0, 0, 0, 0, 0, 0, 0, 0] rmax=[65, 70, 55, 60, 60, 60, 60, 60, 60, 0]
+  Sword[2] (RobinTown): kos=[20, 30, 150, 50, 50, 60, 60, 60, 60, 0] dmgs=[0, 0, 30, 10, 10, 30, 30, 35, 35, 0]
+  Sword[15] (Sword soldier): header=(25, 50, 70, 150, 0, 30, 0, 30, 0, 10, 10), dmgs=[5, 25, 50, 10, 10, 20, 20, 20, 20, 10], kos=[0, 0, 0, 0, 0, 20, 20, 20, 20, 0]
+  Sword[16] (Officer): header=(25, 50, 70, 150, 50, 50, 50, 50, 50, 60, 100)
+Section 2: count=4, end=0x2600
+  PC[0] RobinHood    code=PCRH hero=1 sword@+0x40=1 u44=1 raw20_u32=(1, 131084, 0, 4, 1507334) raw20_u16=(1, 0, 12, 2, 0, 0, 4, 0, 6, 23) tail=(64, 0, 0, 100, 80)
+  PC[1] RobinTown    code=PCRH hero=1 sword@+0x40=2 u44=1 raw20_u32=(1, 131084, 0, 4, 1507334) raw20_u16=(1, 0, 12, 2, 0, 0, 4, 0, 6, 23) tail=(64, 1, 0, 100, 80)
+  PC[2] LittleJohn   code=PCLJ hero=1 sword@+0x40=3 u44=0 raw20_u32=(20, 196608, 0, 10, 1638400) raw20_u16=(20, 0, 0, 3, 0, 0, 10, 0, 0, 25) tail=(64, 0, 0, 100, 100)
+  PC[3] Friar Tuck   code=PCFT hero=1 sword@+0x40=5 u44=0 raw20_u32=(19, 786438, 393216, 14, 1769478) raw20_u16=(19, 0, 6, 12, 0, 6, 14, 0, 6, 27) tail=(64, 0, 0, 50, 100)
+  PC[4] Stuteley     code=PCST hero=1 sword@+0x40=7 u44=0 raw20_u32=(17, 720902, 393216, 18, 1376256) raw20_u16=(17, 0, 6, 11, 0, 6, 18, 0, 0, 21) tail=(64, 2, 0, 100, 100)
+  PC[5] WillScarlet  code=PCWS hero=1 sword@+0x40=4 u44=0 raw20_u32=(5, 524300, 0, 7, 1376256) raw20_u16=(5, 0, 12, 8, 0, 0, 7, 0, 0, 21) tail=(64, 2, 0, 200, 200)
+  PC[6] LadyMarian   code=PCLM hero=1 sword@+0x40=6 u44=2 raw20_u32=(1, 1048588, 786432, 15, 1507328) raw20_u16=(1, 0, 12, 16, 0, 12, 15, 0, 0, 23) tail=(64, 1, 0, 50, 100)
+  PC[7] MerryManA    code=PCMA hero=0 sword@+0x40=8 u44=2 raw20_u32=(1, 393226, 0, 0, 1441792) raw20_u16=(1, 0, 10, 6, 0, 0, 0, 0, 0, 22) tail=(64, 1, 0, 100, 100)
+  PC[8] MerryManB    code=PCMB hero=0 sword@+0x40=9 u44=0 raw20_u32=(11, 1048581, 655360, 0, 1376256) raw20_u16=(11, 0, 5, 16, 0, 10, 0, 0, 0, 21) tail=(64, 3, 0, 100, 100)
+  PC[9] MerryManC    code=PCMC hero=0 sword@+0x40=10 u44=0 raw20_u32=(20, 851968, 327680, 0, 1703936) raw20_u16=(20, 0, 0, 13, 0, 5, 0, 0, 0, 26) tail=(64, 0, 0, 100, 100)
+Section 4: count=68, end=0x4a60
+  SD[ 0] Guard A00              code=SDHL hp= 80 sword@36=12 next_u32=0
+  SD[ 1] Guard A01              code=SDHL hp= 90 sword@36=12 next_u32=0
+  SD[ 2] Guard A02              code=SDHL hp=100 sword@36=12 next_u32=0
+  SD[ 3] Guard A03              code=SDHL hp=110 sword@36=12 next_u32=0
+  SD[ 4] Guard A04              code=SDHL hp=120 sword@36=12 next_u32=0
+  SD[ 5] Guard A05              code=SDHL hp=100 sword@36=12 next_u32=0
+  SD[ 6] Soldier A00            code=SDSW hp= 80 sword@36=15 next_u32=0
+  SD[ 7] Soldier A01            code=SDSW hp= 90 sword@36=15 next_u32=0
+  SD[ 8] Soldier A02            code=SDSW hp=100 sword@36=15 next_u32=0
+  SD[ 9] Soldier A03            code=SDSW hp=110 sword@36=15 next_u32=0
+  SD[10] Soldier A04            code=SDSW hp=120 sword@36=15 next_u32=0
+  SD[11] Soldier A05            code=SDSW hp=100 sword@36=15 next_u32=0
+  SD[12] Archer00               code=SDBW hp= 30 sword@36=13 next_u32=3
+  SD[13] Archer01               code=SDBW hp= 40 sword@36=13 next_u32=3
+  SD[14] Archer02               code=SDBW hp= 50 sword@36=13 next_u32=3
+  SD[15] Archer03               code=SDBW hp= 60 sword@36=13 next_u32=3
+  SD[16] Archer04               code=SDBW hp= 70 sword@36=13 next_u32=3
+  SD[17] Archer05               code=SDBW hp= 50 sword@36=13 next_u32=3
+  SD[18] Officier B00           code=SDOF hp=130 sword@36=16 next_u32=0
+  SD[19] Officier B01           code=SDOF hp=140 sword@36=16 next_u32=0
+  SD[20] Officier B02           code=SDOF hp=150 sword@36=16 next_u32=0
+  SD[21] Officier B03           code=SDOF hp=160 sword@36=16 next_u32=0
+  SD[22] Officier B04           code=SDOF hp=170 sword@36=16 next_u32=0
+  SD[23] Officer05              code=SDOF hp=150 sword@36=16 next_u32=0
+  SD[24] Soldier B00            code=SDKN hp=105 sword@36=17 next_u32=0
+  SD[25] Soldier B01            code=SDKN hp=115 sword@36=17 next_u32=0
+  SD[26] Soldier B02            code=SDKN hp=125 sword@36=17 next_u32=0
+  SD[27] Soldier B03            code=SDKN hp=135 sword@36=17 next_u32=0
+  SD[28] Soldier B04            code=SDKN hp=145 sword@36=17 next_u32=0
+  SD[29] Soldier B05            code=SDKN hp=125 sword@36=17 next_u32=0
+  SD[30] Guard B00              code=SDLN hp= 45 sword@36=14 next_u32=0
+  SD[31] Guard B01              code=SDLN hp= 55 sword@36=14 next_u32=0
+  SD[32] Guard B02              code=SDLN hp= 65 sword@36=14 next_u32=0
+  SD[33] Guard B03              code=SDLN hp= 75 sword@36=14 next_u32=0
+  SD[34] Guard B04              code=SDLN hp= 85 sword@36=14 next_u32=0
+  SD[35] Guard B05              code=SDLN hp= 65 sword@36=14 next_u32=0
+  SD[36] Crossbowman00          code=SDCB hp= 80 sword@36=20 next_u32=4
+  SD[37] Crossbowman01          code=SDCB hp= 90 sword@36=20 next_u32=4
+  SD[38] Crossbowman02          code=SDCB hp=100 sword@36=20 next_u32=4
+  SD[39] Crossbowman03          code=SDCB hp=110 sword@36=20 next_u32=4
+  SD[40] Crossbowman04          code=SDCB hp=120 sword@36=20 next_u32=4
+  SD[41] Crossbowman05          code=SDCB hp=100 sword@36=20 next_u32=4
+  SD[42] MerryManBow            code=SDMD hp= 80 sword@36=13 next_u32=2
+  SD[43] MerryManStaff          code=SDMD hp= 80 sword@36=11 next_u32=0
+  SD[44] Trainer                code=SDTM hp= 80 sword@36=13 next_u32=0
+  SD[45] Guard A05              code=SDHL hp= 90 sword@36=21 next_u32=0
+  SD[46] Soldier A05            code=SDSW hp= 90 sword@36=24 next_u32=0
+  SD[47] Archer05               code=SDBW hp= 40 sword@36=22 next_u32=3
+  SD[48] Officer05              code=SDOF hp=140 sword@36=25 next_u32=0
+  SD[49] Soldier B05            code=SDKN hp=115 sword@36=26 next_u32=0
+  SD[50] Guard B05              code=SDLN hp= 55 sword@36=23 next_u32=0
+  SD[51] Crossbowman05          code=SDCB hp= 90 sword@36=27 next_u32=4
+  SD[52] Knight02               code=SDRD hp=105 sword@36=18 next_u32=0
+  SD[53] Knight01               code=SDRD hp=115 sword@36=18 next_u32=0
+  SD[54] Knight02               code=SDRD hp=125 sword@36=18 next_u32=0
+  SD[55] Knight03               code=SDRD hp=135 sword@36=18 next_u32=0
+  SD[56] Knight02               code=SDRD hp=145 sword@36=18 next_u32=0
+  SD[57] Knight02               code=SDRD hp=125 sword@36=18 next_u32=0
+  SD[58] Knight02               code=SDRD hp=125 sword@36=18 next_u32=0
+  SD[59] Guisbourne             code=VPGG hp=250 sword@36=19 next_u32=0
+  SD[60] Longchamp              code=VPGL hp=250 sword@36=19 next_u32=0
+  SD[61] Scatlock               code=VPSK hp=250 sword@36=19 next_u32=0
+  SD[62] sherif                 code=VPSN hp=250 sword@36=19 next_u32=0
+  SD[63] Officer02              code=SDOF hp=130 sword@36=16 next_u32=0
+  SD[64] Officer02              code=SDOF hp=140 sword@36=16 next_u32=0
+  SD[65] Officer02              code=SDOF hp=150 sword@36=16 next_u32=0
+  SD[66] Officer03              code=SDOF hp=160 sword@36=16 next_u32=0
+  SD[67] Officer04              code=SDOF hp=170 sword@36=16 next_u32=0
+Section 5: count=63, end=0x7218
+  b38 == 0: [('HQ', 'Sherwood', 4), ('HA', 'H01_Lin_VL', 0), ('SA', 'S01_Not_VL', 0), ('EY', 'SherwoodOutro', 3)]
+  level_change != [255,255,255]:
+    DA (Impossible_mission, kind=5): [2, 0, 0]
+    DB (Impossible_mission, kind=5): [4, 1, 1]
+    DC (Impossible_mission, kind=5): [6, 3, 3]
+    DD (Impossible_mission, kind=5): [8, 5, 5]
+    HD (H04_Lei_VL, kind=0): [1, 255, 255]
+    HE (H05_Lin_EC, kind=0): [3, 255, 255]
+    HI (H12_Not_MP, kind=0): [9, 255, 255]
+    AA (Str01_Lin_EC, kind=1): [3, 1, 1]
+    AB (Str02_Der_MP, kind=1): [5, 3, 3]
+    AC (Str03_Yor_MK, kind=1): [7, 5, 5]
+    EY (SherwoodOutro, kind=3): [11, 11, 11]
+  team_range (u64s[:2]) != (0,0): [('EZ', (3, 6), [0]), ('HB', (0, 2), [0]), ('HC', (0, 2), [0]), ('HD', (0, 3), [0]), ('HE', (1, 4), [0]), ('HF', (1, 6), [0]), ('HG', (1, 5), [6]), ('HH', (0, 2), [0]), ('SB', (0, 3), [0]), ('SC', (1, 4), [0]), ('SD', (3, 6), [0]), ('SE', (2, 5), [0]), ('AA', (2, 6), [0]), ('AB', (1, 4), [0]), ('AC', (0, 2), [0])]
+Section 6: count=24, end=0x76e9 == file_len 0x76e9
+
+=== 2. Levels, Missions, RAIL, SKRO, TING, BUSH, NLIP, TUPO, POUF ===
+Files: 9 .rhp, 39 .rhm
+TUPO=80, POUF=349, total=429
+  TUPO flags[0]!=0: [('derby', 6, 1), ('lincoln', 9, 1)]
+  POUF flags[0]!=0: []
+SKRO=242 (scb_missions=242, sherwood=0, with_script=235), actions={190: 242}, dirs={0: 242}
+TING=10: [('Emb01_FoA_EC', 1), ('Emb03_FoC_MP', 1), ('Emb04_FoA_MP', 1), ('Emb05_FoB_MP', 1), ('Emb06_FoC_EC', 1), ('Emb09_FoB_JMS', 1), ('EmbTut_FoC_EC', 1), ('Tac17_FoC_EC', 1), ('Tac18_FoA_EC', 1), ('Tac19_FoB_EC', 1)]
+BUSH=5498 (area=0..149), NLIP=39 (pts 3..43, shoot={0: 220, 1: 227})
+Actors: OILE=427 (civ_path=105), BORG=2463 (sd_path=715, sd_path2=311, valid<n_rails=311), sight_area_set=1299 (b0!=1: 0)
+RAIL non-cart programs=2859, nb={1: 2848, 2: 11}, conds={0: 2341, 2: 304, 1: 225}, prob_opts(>1)=82
+  rail_ops={0: 159, 1: 35, 2: 122, 3: 2203, 4: 3450, 5: 104, 6: 12, 7: 370, 8: 12, 9: 111, 10: 76, 11: 364, 12: 364, 13: 101, 14: 3, 15: 2, 16: 2}
+  non_cart_end_ops=[('Emb02_FoC_MK', 0, 0, ('END', 129, b'\x81\x00\x00\xc0@\x82\x00\x00\x00A\x01\x00')), ('Emb02_FoC_MK', 0, 3, ('END', 129, b'\x81\x00\x00\x00\x00')), ('Emb02_FoC_MK', 1, 0, ('END', 129, b'\x81\x00\x00\xc0@\x82\x00\x00\x00A\x01\x00')), ('Emb02_FoC_MK', 1, 3, ('END', 129, b'\x81\x00\x00\x00\x00')), ('Emb03_FoC_MP', 0, 0, ('END', 129, b'\x81\x00\x00\xc0@\x82\x00\x00\x00A\x01\x00')), ('Emb03_FoC_MP', 0, 3, ('END', 129, b'\x81\x00\x00\x00\x00')), ('Emb05_FoB_MP', 1, 0, ('END', 129, b'\x81\x00\x00\xc0@\x82\x00\x00\x00A\x01\x00')), ('Emb05_FoB_MP', 1, 3, ('END', 129, b'\x81\x00\x00\x00\x00')), ('Emb06_FoC_EC', 1, 0, ('END', 129, b'\x81\x00\x00\xc0@\x82\x00\x00\x00A\x01\x00')), ('Emb06_FoC_EC', 1, 3, ('END', 129, b'\x81\x00\x00\x00\x00')), ('Emb07_FoB_JMS', 0, 0, ('END', 129, b'\x81\x00\x00\xc0@\x82\x00\x00\x00A\x01\x00')), ('Emb07_FoB_JMS', 0, 3, ('END', 129, b'\x81\x00\x00\x00\x00')), ('Emb07_FoB_JMS', 1, 0, ('END', 129, b'\x81\x00\x00\xc0@\x82\x00\x00\x00A\x01\x00')), ('Emb07_FoB_JMS', 1, 3, ('END', 129, b'\x81\x00\x00\x00\x00')), ('Emb08_FoA_JMS', 0, 0, ('END', 129, b'\x81\x00\x00\xa0@\x82\x00\x00\x00A\x02\x00')), ('Emb08_FoA_JMS', 0, 3, ('END', 129, b'\x81\x00\x00\x00\x00')), ('Emb09_FoB_JMS', 0, 0, ('END', 129, b'\x81\x00\x00\xc0@\x82\x00\x00\x00A\x01\x00')), ('Emb09_FoB_JMS', 0, 3, ('END', 129, b'\x81\x00\x00\x00\x00')), ('EmbTut_FoC_EC', 0, 0, ('END', 129, b'\x81\x00\x00\xc0@\x82\x00\x00\x00A\x01\x00')), ('EmbTut_FoC_EC', 0, 3, ('END', 129, b'\x81\x00\x00\x00\x00')), ('Tac02_FoB_EC', 0, 0, ('END', 129, b'\x81\x00\x00\xc0@\x82\x00\x00\x00A\x01\x00')), ('Tac02_FoB_EC', 0, 3, ('END', 129, b'\x81\x00\x00\x00\x00')), ('Tac02_FoB_EC', 1, 0, ('END', 129, b'\x81\x00\x00\xc0@\x82\x00\x00\x00A\x01\x00')), ('Tac02_FoB_EC', 1, 3, ('END', 129, b'\x81\x00\x00\x00\x00')), ('Tac04_FoA_EC', 0, 0, ('END', 129, b'\x81\x00\x00\xa0@\x82\x00\x00\x00A\x02\x00')), ('Tac04_FoA_EC', 0, 3, ('END', 129, b'\x81\x00\x00\x00\x00')), ('Tac19_FoB_EC', 1, 0, ('END', 129, b'\x81\x00\x00\xc0@\x82\x00\x00\x00A\x01\x00')), ('Tac19_FoB_EC', 1, 3, ('END', 129, b'\x81\x00\x00\x00\x00')), ('Tac21_FoB_EC', 0, 0, ('END', 129, b'\x81\x00\x00\xc0@\x82\x00\x00\x00A\x01\x00')), ('Tac21_FoB_EC', 0, 3, ('END', 129, b'\x81\x00\x00\x00\x00')), ('Tac21_FoB_EC', 1, 0, ('END', 129, b'\x81\x00\x00\xc0@\x82\x00\x00\x00A\x01\x00')), ('Tac21_FoB_EC', 1, 3, ('END', 129, b'\x81\x00\x00\x00\x00'))]
+Cart RAIL waypoints (20):
+  Emb01_FoA_EC rail=0 wp=0/4: cmd_len=12 op0=0x81 spd=5.0 op2=0x82 v2=8.0 tail=0200
+  Emb01_FoA_EC rail=0 wp=3/4: cmd_len=5 op0=0x81 spd=0.0 op2=None v2=None tail=
+  Emb03_FoC_MP rail=1 wp=0/4: cmd_len=12 op0=0x81 spd=6.0 op2=0x82 v2=8.0 tail=0100
+  Emb03_FoC_MP rail=1 wp=3/4: cmd_len=5 op0=0x81 spd=0.0 op2=None v2=None tail=
+  Emb04_FoA_MP rail=0 wp=0/4: cmd_len=12 op0=0x81 spd=5.0 op2=0x82 v2=8.0 tail=0200
+  Emb04_FoA_MP rail=0 wp=3/4: cmd_len=5 op0=0x81 spd=0.0 op2=None v2=None tail=
+  Emb05_FoB_MP rail=0 wp=0/4: cmd_len=12 op0=0x81 spd=6.0 op2=0x82 v2=8.0 tail=0100
+  Emb05_FoB_MP rail=0 wp=3/4: cmd_len=5 op0=0x81 spd=0.0 op2=None v2=None tail=
+  Emb06_FoC_EC rail=0 wp=0/4: cmd_len=12 op0=0x81 spd=6.0 op2=0x82 v2=8.0 tail=0100
+  Emb06_FoC_EC rail=0 wp=3/4: cmd_len=5 op0=0x81 spd=0.0 op2=None v2=None tail=
+  Emb09_FoB_JMS rail=1 wp=0/4: cmd_len=12 op0=0x81 spd=6.0 op2=0x82 v2=8.0 tail=0100
+  Emb09_FoB_JMS rail=1 wp=3/4: cmd_len=5 op0=0x81 spd=0.0 op2=None v2=None tail=
+  EmbTut_FoC_EC rail=1 wp=0/4: cmd_len=12 op0=0x81 spd=6.0 op2=0x82 v2=8.0 tail=0100
+  EmbTut_FoC_EC rail=1 wp=3/4: cmd_len=5 op0=0x81 spd=0.0 op2=None v2=None tail=
+  Tac17_FoC_EC rail=0 wp=0/4: cmd_len=12 op0=0x81 spd=6.0 op2=0x82 v2=8.0 tail=0100
+  Tac17_FoC_EC rail=0 wp=3/4: cmd_len=5 op0=0x81 spd=0.0 op2=None v2=None tail=
+  Tac18_FoA_EC rail=0 wp=0/4: cmd_len=12 op0=0x81 spd=5.0 op2=0x82 v2=8.0 tail=0200
+  Tac18_FoA_EC rail=0 wp=3/4: cmd_len=5 op0=0x81 spd=0.0 op2=None v2=None tail=
+  Tac19_FoB_EC rail=0 wp=0/4: cmd_len=12 op0=0x81 spd=6.0 op2=0x82 v2=8.0 tail=0100
+  Tac19_FoB_EC rail=0 wp=3/4: cmd_len=5 op0=0x81 spd=0.0 op2=None v2=None tail=
+
+=== 3. .rhs Animations vs Behaviour Claims ===
+BONUS_parchment.rhs: [('BONUS Parchemin', (150, 150), 80)]
+  anim_ids: [190, 191, 192, 193, 194]
+  anim 190: count=16, bank0=58841, frames=16
+  anim 191: count=16, bank0=58857, frames=16
+  anim 192: count=16, bank0=58873, frames=16
+  anim 193: count=16, bank0=58889, frames=16
+  anim 194: count=16, bank0=58889, frames=16
+DATA/Animations/Day/chariot01.rhs: obj='chariot01_cart' anchor=(70, 150) groups=1 frames0=15
+DATA/Animations/Day/chariot02.rhs: obj='chariot02_cart' anchor=(70, 71) groups=1 frames0=15
+DATA/Animations/Day/chariot03.rhs: obj='chariot03_cart' anchor=(80, 130) groups=1 frames0=15
+DATA/Animations/Day/chariot04.rhs: obj='chariot04_cart' anchor=(80, 90) groups=1 frames0=15
+DATA/Animations/Day/chariot05.rhs: obj='chariot05_cart' anchor=(200, 71) groups=1 frames0=15
+
+-- strikes_67_75 --
+  Heroes:
+    RobinHood         : has=[67, 68, 69, 70, 71, 72, 73, 74, 75] missing=[]
+      anim  67: dirs=16,f=[6],unk=[4],ticks=15..15
+      anim  68: dirs=16,f=[7],unk=[5],ticks=22..22
+      anim  69: dirs=16,f=[6],unk=[3],ticks=13..13
+      anim  70: dirs=16,f=[6],unk=[3],ticks=13..13
+      anim  71: dirs=16,f=[10],unk=[5],ticks=20..20
+      anim  72: dirs=16,f=[10],unk=[5],ticks=20..20
+      anim  73: dirs=16,f=[10],unk=[5],ticks=20..20
+      anim  74: dirs=16,f=[10],unk=[5],ticks=20..20
+      anim  75: dirs=16,f=[13],unk=[10],ticks=43..43
+    RobinTown         : has=[67, 68, 69, 70, 71, 72, 73, 74, 75] missing=[]
+      anim  67: dirs=16,f=[5],unk=[3],ticks=13..13
+      anim  68: dirs=16,f=[7],unk=[5],ticks=22..22
+      anim  69: dirs=16,f=[6],unk=[3],ticks=13..13
+      anim  70: dirs=16,f=[6],unk=[3],ticks=13..13
+      anim  71: dirs=16,f=[10],unk=[5],ticks=20..20
+      anim  72: dirs=16,f=[10],unk=[5],ticks=20..20
+      anim  73: dirs=16,f=[10],unk=[5],ticks=20..20
+      anim  74: dirs=16,f=[10],unk=[5],ticks=20..20
+      anim  75: dirs=16,f=[13],unk=[9],ticks=46..46
+    LittleJohn        : has=[67, 68, 69, 70, 71, 72, 73, 74, 75] missing=[]
+      anim  67: dirs=16,f=[6],unk=[4],ticks=13..13
+      anim  68: dirs=16,f=[8],unk=[5],ticks=24..24
+      anim  69: dirs=16,f=[9],unk=[7],ticks=17..17
+      anim  70: dirs=16,f=[8],unk=[6],ticks=17..17
+      anim  71: dirs=16,f=[9],unk=[5],ticks=17..17
+      anim  72: dirs=16,f=[9],unk=[5],ticks=17..17
+      anim  73: dirs=16,f=[10],unk=[5],ticks=18..18
+      anim  74: dirs=16,f=[10],unk=[5],ticks=18..18
+      anim  75: dirs=16,f=[12],unk=[8],ticks=39..39
+    Friar Tuck        : has=[67, 68, 69, 70, 71, 72, 73, 74, 75] missing=[]
+      anim  67: dirs=16,f=[5],unk=[3],ticks=14..14
+      anim  68: dirs=16,f=[7],unk=[5],ticks=22..22
+      anim  69: dirs=16,f=[6],unk=[3],ticks=13..13
+      anim  70: dirs=16,f=[6],unk=[3],ticks=13..13
+      anim  71: dirs=16,f=[10],unk=[5],ticks=20..20
+      anim  72: dirs=16,f=[10],unk=[5],ticks=20..20
+      anim  73: dirs=16,f=[10],unk=[5],ticks=20..20
+      anim  74: dirs=16,f=[10],unk=[5],ticks=20..20
+      anim  75: dirs=16,f=[31],unk=[16],ticks=79..79
+    Stuteley          : has=[67, 68, 69, 70, 71, 72, 73, 74, 75] missing=[]
+      anim  67: dirs=16,f=[5],unk=[3],ticks=14..14
+      anim  68: dirs=16,f=[7],unk=[5],ticks=22..22
+      anim  69: dirs=16,f=[6],unk=[3],ticks=13..13
+      anim  70: dirs=16,f=[6],unk=[3],ticks=13..13
+      anim  71: dirs=16,f=[10],unk=[5],ticks=20..20
+      anim  72: dirs=16,f=[10],unk=[5],ticks=20..20
+      anim  73: dirs=16,f=[10],unk=[5],ticks=20..20
+      anim  74: dirs=16,f=[10],unk=[5],ticks=20..20
+      anim  75: dirs=16,f=[9],unk=[6],ticks=32..32
+    WillScarlet       : has=[67, 68, 69, 70, 71, 72, 73, 74, 75] missing=[]
+      anim  67: dirs=16,f=[5],unk=[3],ticks=14..14
+      anim  68: dirs=16,f=[6],unk=[4],ticks=17..17
+      anim  69: dirs=16,f=[7],unk=[3],ticks=16..16
+      anim  70: dirs=16,f=[7],unk=[3],ticks=16..16
+      anim  71: dirs=16,f=[13],unk=[4],ticks=37..37
+      anim  72: dirs=16,f=[12],unk=[3],ticks=36..36
+      anim  73: dirs=16,f=[10],unk=[3],ticks=27..27
+      anim  74: dirs=16,f=[10],unk=[3],ticks=29..29
+      anim  75: dirs=16,f=[13],unk=[10],ticks=38..38
+    LadyMarian        : has=[67, 68, 69, 70, 71, 72, 73, 74, 75] missing=[]
+      anim  67: dirs=16,f=[5],unk=[3],ticks=13..13
+      anim  68: dirs=16,f=[7],unk=[5],ticks=22..22
+      anim  69: dirs=16,f=[6],unk=[3],ticks=14..14
+      anim  70: dirs=16,f=[6],unk=[3],ticks=14..14
+      anim  71: dirs=16,f=[10],unk=[5],ticks=20..20
+      anim  72: dirs=16,f=[10],unk=[5],ticks=20..20
+      anim  73: dirs=16,f=[10],unk=[5],ticks=20..20
+      anim  74: dirs=16,f=[10],unk=[5],ticks=20..20
+      anim  75: dirs=16,f=[13],unk=[9],ticks=34..34
+    MerryManA         : has=[67, 68, 69, 70, 71, 72, 73, 74, 75] missing=[]
+      anim  67: dirs=16,f=[5],unk=[3],ticks=13..13
+      anim  68: dirs=16,f=[7],unk=[5],ticks=22..22
+      anim  69: dirs=16,f=[6],unk=[3],ticks=12..12
+      anim  70: dirs=16,f=[6],unk=[3],ticks=13..13
+      anim  71: dirs=16,f=[10],unk=[5],ticks=20..20
+      anim  72: dirs=16,f=[10],unk=[5],ticks=20..20
+      anim  73: dirs=16,f=[10],unk=[5],ticks=20..20
+      anim  74: dirs=16,f=[10],unk=[5],ticks=20..20
+      anim  75: dirs=16,f=[8],unk=[6],ticks=27..27
+    MerryManB         : has=[67, 68, 69, 70, 71, 72, 73, 74, 75] missing=[]
+      anim  67: dirs=16,f=[6],unk=[4],ticks=15..15
+      anim  68: dirs=16,f=[8],unk=[5],ticks=19..19
+      anim  69: dirs=16,f=[8],unk=[6],ticks=16..16
+      anim  70: dirs=16,f=[8],unk=[6],ticks=16..16
+      anim  71: dirs=16,f=[9],unk=[6],ticks=17..17
+      anim  72: dirs=16,f=[9],unk=[6],ticks=17..17
+      anim  73: dirs=16,f=[9],unk=[6],ticks=17..17
+      anim  74: dirs=16,f=[9],unk=[6],ticks=17..17
+      anim  75: dirs=16,f=[16],unk=[9],ticks=50..50
+    MerryManC         : has=[67, 68, 69, 70, 71, 72, 73, 74, 75] missing=[]
+      anim  67: dirs=16,f=[5],unk=[3],ticks=14..14
+      anim  68: dirs=16,f=[7],unk=[5],ticks=23..23
+      anim  69: dirs=16,f=[8],unk=[4],ticks=17..17
+      anim  70: dirs=16,f=[7],unk=[4],ticks=15..15
+      anim  71: dirs=16,f=[9],unk=[6],ticks=17..17
+      anim  72: dirs=16,f=[9],unk=[6],ticks=17..17
+      anim  73: dirs=16,f=[9],unk=[6],ticks=17..17
+      anim  74: dirs=16,f=[9],unk=[6],ticks=17..17
+      anim  75: dirs=16,f=[12],unk=[9],ticks=37..37
+  Soldiers:
+    Guard A00         : has=[67, 68, 69, 70, 71, 72, 73, 74, 75] missing=[]
+      anim  67: dirs=16,f=[6],unk=[4],ticks=14..14
+      anim  68: dirs=16,f=[5],unk=[3],ticks=18..18
+      anim  69: dirs=16,f=[8],unk=[5],ticks=18..18
+      anim  70: dirs=16,f=[8],unk=[5],ticks=18..18
+      anim  71: dirs=16,f=[10],unk=[5],ticks=22..22
+      anim  72: dirs=16,f=[10],unk=[5],ticks=22..22
+      anim  73: dirs=16,f=[10],unk=[5],ticks=22..22
+      anim  74: dirs=16,f=[10],unk=[5],ticks=22..22
+      anim  75: dirs=16,f=[7],unk=[5],ticks=30..30
+    Guard B00         : has=[67, 68, 69, 70, 71, 72, 73, 74, 75] missing=[]
+      anim  67: dirs=16,f=[6],unk=[4],ticks=14..14
+      anim  68: dirs=16,f=[5],unk=[3],ticks=18..18
+      anim  69: dirs=16,f=[8],unk=[5],ticks=18..18
+      anim  70: dirs=16,f=[8],unk=[5],ticks=18..18
+      anim  71: dirs=16,f=[9],unk=[5],ticks=20..20
+      anim  72: dirs=16,f=[9],unk=[5],ticks=20..20
+      anim  73: dirs=16,f=[9],unk=[5],ticks=20..20
+      anim  74: dirs=16,f=[9],unk=[5],ticks=20..20
+      anim  75: dirs=16,f=[7],unk=[5],ticks=30..30
+    Soldier A00       : has=[67, 68, 69, 70, 71, 72, 73, 74, 75] missing=[]
+      anim  67: dirs=16,f=[6],unk=[4],ticks=14..14
+      anim  68: dirs=16,f=[7],unk=[5],ticks=22..22
+      anim  69: dirs=16,f=[8],unk=[5],ticks=18..18
+      anim  70: dirs=16,f=[8],unk=[5],ticks=18..18
+      anim  71: dirs=16,f=[10],unk=[5],ticks=23..23
+      anim  72: dirs=16,f=[10],unk=[5],ticks=22..22
+      anim  73: dirs=16,f=[10],unk=[5],ticks=22..22
+      anim  74: dirs=16,f=[10],unk=[5],ticks=22..22
+      anim  75: dirs=16,f=[7],unk=[5],ticks=25..25
+    Soldier B00       : has=[67, 68, 69, 70, 71, 72, 73, 74, 75] missing=[]
+      anim  67: dirs=16,f=[9],unk=[5],ticks=19..19
+      anim  68: dirs=16,f=[7],unk=[5],ticks=21..21
+      anim  69: dirs=16,f=[8],unk=[5],ticks=18..18
+      anim  70: dirs=16,f=[8],unk=[5],ticks=18..18
+      anim  71: dirs=16,f=[9],unk=[5],ticks=21..21
+      anim  72: dirs=16,f=[9],unk=[5],ticks=21..21
+      anim  73: dirs=16,f=[9],unk=[5],ticks=21..21
+      anim  74: dirs=16,f=[9],unk=[5],ticks=21..21
+      anim  75: dirs=16,f=[16],unk=[13],ticks=46..46
+    Knight01          : has=[67, 68, 69, 70, 71, 72, 73, 74, 75] missing=[]
+      anim  67: dirs=16,f=[6],unk=[4],ticks=14..14
+      anim  68: dirs=16,f=[7],unk=[5],ticks=17..17
+      anim  69: dirs=16,f=[8],unk=[4],ticks=22..22
+      anim  70: dirs=16,f=[8],unk=[4],ticks=22..22
+      anim  71: dirs=16,f=[14],unk=[2],ticks=40..40
+      anim  72: dirs=16,f=[14],unk=[6],ticks=40..40
+      anim  73: dirs=16,f=[14],unk=[2],ticks=40..40
+      anim  74: dirs=16,f=[14],unk=[6],ticks=40..40
+      anim  75: dirs=16,f=[11],unk=[9],ticks=24..24
+    Officier B00      : has=[67, 68, 69, 70, 71, 72, 73, 74, 75] missing=[]
+      anim  67: dirs=16,f=[6],unk=[3],ticks=17..17
+      anim  68: dirs=16,f=[8],unk=[5],ticks=23..23
+      anim  69: dirs=16,f=[8],unk=[5],ticks=18..18
+      anim  70: dirs=16,f=[8],unk=[5],ticks=18..18
+      anim  71: dirs=16,f=[10],unk=[5],ticks=23..23
+      anim  72: dirs=16,f=[10],unk=[5],ticks=23..23
+      anim  73: dirs=16,f=[10],unk=[5],ticks=23..23
+      anim  74: dirs=16,f=[10],unk=[5],ticks=23..23
+      anim  75: dirs=16,f=[13],unk=[9],ticks=32..32
+    Archer00          : has=[67, 68, 69, 70, 71, 72, 73, 74, 75] missing=[]
+      anim  67: dirs=16,f=[5],unk=[3],ticks=14..14
+      anim  68: dirs=16,f=[7],unk=[5],ticks=22..22
+      anim  69: dirs=16,f=[8],unk=[5],ticks=18..18
+      anim  70: dirs=16,f=[8],unk=[5],ticks=18..18
+      anim  71: dirs=16,f=[10],unk=[5],ticks=23..23
+      anim  72: dirs=16,f=[10],unk=[5],ticks=23..23
+      anim  73: dirs=16,f=[10],unk=[5],ticks=23..23
+      anim  74: dirs=16,f=[10],unk=[5],ticks=23..23
+      anim  75: dirs=16,f=[9],unk=[7],ticks=27..27
+    Crossbowman00     : has=[67, 68, 69, 70, 71, 72, 73, 74, 75] missing=[]
+      anim  67: dirs=16,f=[6],unk=[4],ticks=14..14
+      anim  68: dirs=16,f=[7],unk=[4],ticks=19..19
+      anim  69: dirs=16,f=[8],unk=[5],ticks=18..18
+      anim  70: dirs=16,f=[8],unk=[5],ticks=18..18
+      anim  71: dirs=16,f=[10],unk=[5],ticks=22..22
+      anim  72: dirs=16,f=[10],unk=[5],ticks=22..22
+      anim  73: dirs=16,f=[10],unk=[5],ticks=22..22
+      anim  74: dirs=16,f=[10],unk=[5],ticks=22..22
+      anim  75: dirs=16,f=[9],unk=[7],ticks=30..30
+    MerryManBow       : has=[67, 68, 69, 70, 71, 72, 73, 74, 75] missing=[]
+      anim  67: dirs=16,f=[6],unk=[4],ticks=13..13
+      anim  68: dirs=16,f=[7],unk=[5],ticks=21..21
+      anim  69: dirs=16,f=[8],unk=[5],ticks=18..18
+      anim  70: dirs=16,f=[8],unk=[5],ticks=17..17
+      anim  71: dirs=16,f=[9],unk=[5],ticks=19..19
+      anim  72: dirs=16,f=[9],unk=[6],ticks=19..19
+      anim  73: dirs=16,f=[10],unk=[5],ticks=21..21
+      anim  74: dirs=16,f=[9],unk=[6],ticks=19..19
+      anim  75: dirs=16,f=[9],unk=[7],ticks=27..27
+    MerryManStaff     : has=[67, 68, 69, 70, 71, 72, 73, 74, 75] missing=[]
+      anim  67: dirs=16,f=[6],unk=[4],ticks=13..13
+      anim  68: dirs=16,f=[7],unk=[5],ticks=21..21
+      anim  69: dirs=16,f=[8],unk=[6],ticks=17..17
+      anim  70: dirs=16,f=[8],unk=[6],ticks=17..17
+      anim  71: dirs=16,f=[9],unk=[5],ticks=19..19
+      anim  72: dirs=16,f=[9],unk=[6],ticks=19..19
+      anim  73: dirs=16,f=[10],unk=[5],ticks=21..21
+      anim  74: dirs=16,f=[9],unk=[6],ticks=19..19
+      anim  75: dirs=16,f=[9],unk=[7],ticks=30..30
+    Trainer           : has=[67, 68, 69, 70, 71, 72, 73, 74, 75] missing=[]
+      anim  67: dirs=16,f=[6],unk=[4],ticks=14..14
+      anim  68: dirs=16,f=[7],unk=[5],ticks=22..22
+      anim  69: dirs=16,f=[8],unk=[5],ticks=18..18
+      anim  70: dirs=16,f=[8],unk=[5],ticks=18..18
+      anim  71: dirs=16,f=[10],unk=[5],ticks=23..23
+      anim  72: dirs=16,f=[10],unk=[5],ticks=23..23
+      anim  73: dirs=16,f=[10],unk=[5],ticks=23..23
+      anim  74: dirs=16,f=[10],unk=[5],ticks=23..23
+      anim  75: dirs=16,f=[7],unk=[5],ticks=25..25
+    Longchamp         : has=[67, 68, 69, 70, 71, 72, 73, 74, 75] missing=[]
+      anim  67: dirs=16,f=[6],unk=[4],ticks=14..14
+      anim  68: dirs=16,f=[6],unk=[4],ticks=22..22
+      anim  69: dirs=16,f=[8],unk=[5],ticks=19..19
+      anim  70: dirs=16,f=[8],unk=[5],ticks=19..19
+      anim  71: dirs=16,f=[10],unk=[5],ticks=24..24
+      anim  72: dirs=16,f=[10],unk=[5],ticks=24..24
+      anim  73: dirs=16,f=[10],unk=[5],ticks=24..24
+      anim  74: dirs=16,f=[10],unk=[5],ticks=24..24
+      anim  75: dirs=16,f=[8],unk=[5],ticks=30..30
+    PrinceJohn        : has=[] missing=[67, 68, 69, 70, 71, 72, 73, 74, 75]
+    Guisbourne        : has=[67, 68, 69, 70, 71, 72, 73, 74, 75] missing=[]
+      anim  67: dirs=16,f=[6],unk=[4],ticks=14..14
+      anim  68: dirs=16,f=[7],unk=[5],ticks=22..22
+      anim  69: dirs=16,f=[8],unk=[5],ticks=19..19
+      anim  70: dirs=16,f=[8],unk=[5],ticks=19..19
+      anim  71: dirs=16,f=[10],unk=[5],ticks=24..24
+      anim  72: dirs=16,f=[10],unk=[5],ticks=24..24
+      anim  73: dirs=16,f=[10],unk=[5],ticks=24..24
+      anim  74: dirs=16,f=[10],unk=[5],ticks=24..24
+      anim  75: dirs=16,f=[9],unk=[6],ticks=29..29
+    sherif            : has=[] missing=[67, 68, 69, 70, 71, 72, 73, 74, 75]
+  Civilians:
+    ManCivilianPoor   : has=[] missing=[67, 68, 69, 70, 71, 72, 73, 74, 75]
+    WomanCivilianPoor : has=[] missing=[67, 68, 69, 70, 71, 72, 73, 74, 75]
+    Child             : has=[] missing=[67, 68, 69, 70, 71, 72, 73, 74, 75]
+    TaxeCollector     : has=[] missing=[67, 68, 69, 70, 71, 72, 73, 74, 75]
+    Mendicant         : has=[] missing=[67, 68, 69, 70, 71, 72, 73, 74, 75]
+
+-- low_strikes_59_66 --
+  Heroes:
+    RobinHood         : has=[59, 60, 61, 62, 63, 64, 65, 66] missing=[]
+      anim  59: dirs=16,f=[6],unk=[4],ticks=14..14
+      anim  60: dirs=16,f=[6],unk=[4],ticks=14..14
+      anim  61: dirs=16,f=[6],unk=[4],ticks=14..14
+      anim  62: dirs=16,f=[6],unk=[4],ticks=14..14
+      anim  63: dirs=16,f=[6],unk=[4],ticks=14..14
+      anim  64: dirs=16,f=[6],unk=[4],ticks=14..14
+      anim  65: dirs=16,f=[6],unk=[4],ticks=14..14
+      anim  66: dirs=16,f=[6],unk=[4],ticks=14..14
+    RobinTown         : has=[59, 60, 61, 62, 63, 64, 65, 66] missing=[]
+      anim  59: dirs=16,f=[6],unk=[4],ticks=14..14
+      anim  60: dirs=16,f=[6],unk=[4],ticks=14..14
+      anim  61: dirs=16,f=[6],unk=[4],ticks=14..14
+      anim  62: dirs=16,f=[6],unk=[4],ticks=14..14
+      anim  63: dirs=16,f=[6],unk=[4],ticks=14..14
+      anim  64: dirs=16,f=[6],unk=[4],ticks=14..14
+      anim  65: dirs=16,f=[6],unk=[4],ticks=14..14
+      anim  66: dirs=16,f=[6],unk=[4],ticks=14..14
+    LittleJohn        : has=[59, 60, 61, 62, 63, 64, 65, 66] missing=[]
+      anim  59: dirs=16,f=[6],unk=[4],ticks=14..14
+      anim  60: dirs=16,f=[6],unk=[4],ticks=14..14
+      anim  61: dirs=16,f=[6],unk=[4],ticks=14..14
+      anim  62: dirs=16,f=[6],unk=[4],ticks=14..14
+      anim  63: dirs=16,f=[6],unk=[4],ticks=14..14
+      anim  64: dirs=16,f=[6],unk=[4],ticks=14..14
+      anim  65: dirs=16,f=[6],unk=[4],ticks=14..14
+      anim  66: dirs=16,f=[6],unk=[4],ticks=14..14
+    Friar Tuck        : has=[59, 60, 61, 62, 63, 64, 65, 66] missing=[]
+      anim  59: dirs=16,f=[6],unk=[4],ticks=14..14
+      anim  60: dirs=16,f=[6],unk=[4],ticks=14..14
+      anim  61: dirs=16,f=[6],unk=[4],ticks=14..14
+      anim  62: dirs=16,f=[6],unk=[4],ticks=14..14
+      anim  63: dirs=16,f=[6],unk=[4],ticks=14..14
+      anim  64: dirs=16,f=[6],unk=[4],ticks=14..14
+      anim  65: dirs=16,f=[6],unk=[4],ticks=14..14
+      anim  66: dirs=16,f=[6],unk=[4],ticks=14..14
+    Stuteley          : has=[59, 60, 61, 62, 63, 64, 65, 66] missing=[]
+      anim  59: dirs=16,f=[6],unk=[4],ticks=14..14
+      anim  60: dirs=16,f=[6],unk=[4],ticks=14..14
+      anim  61: dirs=16,f=[6],unk=[4],ticks=14..14
+      anim  62: dirs=16,f=[6],unk=[4],ticks=14..14
+      anim  63: dirs=16,f=[6],unk=[4],ticks=14..14
+      anim  64: dirs=16,f=[6],unk=[4],ticks=14..14
+      anim  65: dirs=16,f=[6],unk=[4],ticks=14..14
+      anim  66: dirs=16,f=[6],unk=[4],ticks=14..14
+    WillScarlet       : has=[59, 60, 61, 62, 63, 64, 65, 66] missing=[]
+      anim  59: dirs=16,f=[6],unk=[4],ticks=14..14
+      anim  60: dirs=16,f=[6],unk=[4],ticks=14..14
+      anim  61: dirs=16,f=[6],unk=[4],ticks=14..14
+      anim  62: dirs=16,f=[6],unk=[4],ticks=14..14
+      anim  63: dirs=16,f=[6],unk=[4],ticks=14..14
+      anim  64: dirs=16,f=[6],unk=[4],ticks=14..14
+      anim  65: dirs=16,f=[6],unk=[4],ticks=14..14
+      anim  66: dirs=16,f=[6],unk=[4],ticks=14..14
+    LadyMarian        : has=[59, 60, 61, 62, 63, 64, 65, 66] missing=[]
+      anim  59: dirs=16,f=[6],unk=[4],ticks=14..14
+      anim  60: dirs=16,f=[6],unk=[4],ticks=14..14
+      anim  61: dirs=16,f=[6],unk=[4],ticks=14..14
+      anim  62: dirs=16,f=[6],unk=[4],ticks=14..14
+      anim  63: dirs=16,f=[6],unk=[4],ticks=14..14
+      anim  64: dirs=16,f=[6],unk=[4],ticks=14..14
+      anim  65: dirs=16,f=[6],unk=[4],ticks=14..14
+      anim  66: dirs=16,f=[6],unk=[4],ticks=14..14
+    MerryManA         : has=[59, 60, 61, 62, 63, 64, 65, 66] missing=[]
+      anim  59: dirs=16,f=[6],unk=[4],ticks=14..14
+      anim  60: dirs=16,f=[6],unk=[4],ticks=14..14
+      anim  61: dirs=16,f=[6],unk=[4],ticks=14..14
+      anim  62: dirs=16,f=[6],unk=[4],ticks=14..14
+      anim  63: dirs=16,f=[6],unk=[4],ticks=14..14
+      anim  64: dirs=16,f=[6],unk=[4],ticks=14..14
+      anim  65: dirs=16,f=[6],unk=[4],ticks=14..14
+      anim  66: dirs=16,f=[6],unk=[4],ticks=14..14
+    MerryManB         : has=[59, 60, 61, 62, 63, 64, 65, 66] missing=[]
+      anim  59: dirs=16,f=[6],unk=[4],ticks=14..14
+      anim  60: dirs=16,f=[6],unk=[4],ticks=14..14
+      anim  61: dirs=16,f=[6],unk=[4],ticks=14..14
+      anim  62: dirs=16,f=[6],unk=[4],ticks=14..14
+      anim  63: dirs=16,f=[6],unk=[4],ticks=14..14
+      anim  64: dirs=16,f=[6],unk=[4],ticks=14..14
+      anim  65: dirs=16,f=[6],unk=[4],ticks=14..14
+      anim  66: dirs=16,f=[6],unk=[4],ticks=14..14
+    MerryManC         : has=[59, 60, 61, 62, 63, 64, 65, 66] missing=[]
+      anim  59: dirs=16,f=[6],unk=[4],ticks=14..14
+      anim  60: dirs=16,f=[6],unk=[4],ticks=14..14
+      anim  61: dirs=16,f=[6],unk=[4],ticks=14..14
+      anim  62: dirs=16,f=[6],unk=[4],ticks=14..14
+      anim  63: dirs=16,f=[6],unk=[4],ticks=14..14
+      anim  64: dirs=16,f=[6],unk=[4],ticks=14..14
+      anim  65: dirs=16,f=[6],unk=[4],ticks=14..14
+      anim  66: dirs=16,f=[6],unk=[4],ticks=14..14
+  Soldiers:
+    Guard A00         : has=[59, 60, 61, 62, 63, 64, 65, 66] missing=[]
+      anim  59: dirs=16,f=[6],unk=[4],ticks=14..14
+      anim  60: dirs=16,f=[6],unk=[4],ticks=14..14
+      anim  61: dirs=16,f=[6],unk=[4],ticks=14..14
+      anim  62: dirs=16,f=[6],unk=[4],ticks=14..14
+      anim  63: dirs=16,f=[6],unk=[4],ticks=14..14
+      anim  64: dirs=16,f=[6],unk=[4],ticks=14..14
+      anim  65: dirs=16,f=[6],unk=[4],ticks=14..14
+      anim  66: dirs=16,f=[6],unk=[4],ticks=14..14
+    Guard B00         : has=[59, 60, 61, 62, 63, 64, 65, 66] missing=[]
+      anim  59: dirs=16,f=[6],unk=[4],ticks=14..14
+      anim  60: dirs=16,f=[6],unk=[4],ticks=14..14
+      anim  61: dirs=16,f=[6],unk=[4],ticks=14..14
+      anim  62: dirs=16,f=[6],unk=[4],ticks=14..14
+      anim  63: dirs=16,f=[6],unk=[4],ticks=14..14
+      anim  64: dirs=16,f=[6],unk=[4],ticks=14..14
+      anim  65: dirs=16,f=[6],unk=[4],ticks=14..14
+      anim  66: dirs=16,f=[6],unk=[4],ticks=14..14
+    Soldier A00       : has=[59, 60, 61, 62, 63, 64, 65, 66] missing=[]
+      anim  59: dirs=16,f=[6],unk=[4],ticks=14..14
+      anim  60: dirs=16,f=[6],unk=[4],ticks=14..14
+      anim  61: dirs=16,f=[6],unk=[4],ticks=14..14
+      anim  62: dirs=16,f=[6],unk=[4],ticks=14..14
+      anim  63: dirs=16,f=[6],unk=[4],ticks=14..14
+      anim  64: dirs=16,f=[6],unk=[4],ticks=14..14
+      anim  65: dirs=16,f=[6],unk=[4],ticks=14..14
+      anim  66: dirs=16,f=[6],unk=[4],ticks=14..14
+    Soldier B00       : has=[59, 60, 61, 62, 63, 64, 65, 66] missing=[]
+      anim  59: dirs=16,f=[6],unk=[4],ticks=14..14
+      anim  60: dirs=16,f=[6],unk=[4],ticks=14..14
+      anim  61: dirs=16,f=[6],unk=[4],ticks=14..14
+      anim  62: dirs=16,f=[6],unk=[4],ticks=14..14
+      anim  63: dirs=16,f=[6],unk=[4],ticks=14..14
+      anim  64: dirs=16,f=[6],unk=[4],ticks=14..14
+      anim  65: dirs=16,f=[6],unk=[4],ticks=14..14
+      anim  66: dirs=16,f=[6],unk=[4],ticks=14..14
+    Knight01          : has=[59, 60, 61, 62, 63, 64, 65, 66] missing=[]
+      anim  59: dirs=16,f=[6],unk=[4],ticks=12..12
+      anim  60: dirs=16,f=[6],unk=[4],ticks=12..12
+      anim  61: dirs=16,f=[6],unk=[4],ticks=12..12
+      anim  62: dirs=16,f=[6],unk=[4],ticks=12..12
+      anim  63: dirs=16,f=[6],unk=[4],ticks=12..12
+      anim  64: dirs=16,f=[6],unk=[4],ticks=12..12
+      anim  65: dirs=16,f=[6],unk=[4],ticks=12..12
+      anim  66: dirs=16,f=[6],unk=[4],ticks=12..12
+    Officier B00      : has=[59, 60, 61, 62, 63, 64, 65, 66] missing=[]
+      anim  59: dirs=16,f=[6],unk=[4],ticks=14..14
+      anim  60: dirs=16,f=[6],unk=[4],ticks=14..14
+      anim  61: dirs=16,f=[6],unk=[4],ticks=14..14
+      anim  62: dirs=16,f=[6],unk=[4],ticks=14..14
+      anim  63: dirs=16,f=[6],unk=[4],ticks=14..14
+      anim  64: dirs=16,f=[6],unk=[4],ticks=14..14
+      anim  65: dirs=16,f=[6],unk=[4],ticks=14..14
+      anim  66: dirs=16,f=[6],unk=[4],ticks=14..14
+    Archer00          : has=[59, 60, 61, 62, 63, 64, 65, 66] missing=[]
+      anim  59: dirs=16,f=[6],unk=[4],ticks=14..14
+      anim  60: dirs=16,f=[6],unk=[4],ticks=14..14
+      anim  61: dirs=16,f=[6],unk=[4],ticks=14..14
+      anim  62: dirs=16,f=[6],unk=[4],ticks=14..14
+      anim  63: dirs=16,f=[6],unk=[4],ticks=14..14
+      anim  64: dirs=16,f=[6],unk=[4],ticks=14..14
+      anim  65: dirs=16,f=[6],unk=[4],ticks=14..14
+      anim  66: dirs=16,f=[6],unk=[5],ticks=14..14
+    Crossbowman00     : has=[59, 60, 61, 62, 63, 64, 65, 66] missing=[]
+      anim  59: dirs=16,f=[6],unk=[4],ticks=14..14
+      anim  60: dirs=16,f=[6],unk=[4],ticks=14..14
+      anim  61: dirs=16,f=[6],unk=[4],ticks=14..14
+      anim  62: dirs=16,f=[6],unk=[4],ticks=14..14
+      anim  63: dirs=16,f=[6],unk=[4],ticks=14..14
+      anim  64: dirs=16,f=[6],unk=[4],ticks=14..14
+      anim  65: dirs=16,f=[6],unk=[4],ticks=14..14
+      anim  66: dirs=16,f=[6],unk=[5],ticks=14..14
+    MerryManBow       : has=[59, 60, 61, 62, 63, 64, 65, 66] missing=[]
+      anim  59: dirs=16,f=[6],unk=[4],ticks=14..14
+      anim  60: dirs=16,f=[6],unk=[4],ticks=14..14
+      anim  61: dirs=16,f=[6],unk=[4],ticks=14..14
+      anim  62: dirs=16,f=[6],unk=[4],ticks=14..14
+      anim  63: dirs=16,f=[6],unk=[4],ticks=14..14
+      anim  64: dirs=16,f=[6],unk=[4],ticks=14..14
+      anim  65: dirs=16,f=[6],unk=[4],ticks=14..14
+      anim  66: dirs=16,f=[6],unk=[4],ticks=14..14
+    MerryManStaff     : has=[59, 60, 61, 62, 63, 64, 65, 66] missing=[]
+      anim  59: dirs=16,f=[6],unk=[4],ticks=14..14
+      anim  60: dirs=16,f=[6],unk=[4],ticks=14..14
+      anim  61: dirs=16,f=[6],unk=[4],ticks=14..14
+      anim  62: dirs=16,f=[6],unk=[4],ticks=14..14
+      anim  63: dirs=16,f=[6],unk=[4],ticks=14..14
+      anim  64: dirs=16,f=[6],unk=[4],ticks=14..14
+      anim  65: dirs=16,f=[6],unk=[4],ticks=14..14
+      anim  66: dirs=16,f=[6],unk=[4],ticks=14..14
+    Trainer           : has=[59, 60, 61, 62, 63, 64, 65, 66] missing=[]
+      anim  59: dirs=16,f=[6],unk=[4],ticks=14..14
+      anim  60: dirs=16,f=[6],unk=[4],ticks=14..14
+      anim  61: dirs=16,f=[6],unk=[4],ticks=14..14
+      anim  62: dirs=16,f=[6],unk=[4],ticks=14..14
+      anim  63: dirs=16,f=[6],unk=[4],ticks=14..14
+      anim  64: dirs=16,f=[6],unk=[4],ticks=14..14
+      anim  65: dirs=16,f=[6],unk=[4],ticks=14..14
+      anim  66: dirs=16,f=[6],unk=[4],ticks=14..14
+    Longchamp         : has=[59, 60, 61, 62, 63, 64, 65, 66] missing=[]
+      anim  59: dirs=16,f=[6],unk=[4],ticks=14..14
+      anim  60: dirs=16,f=[6],unk=[4],ticks=14..14
+      anim  61: dirs=16,f=[6],unk=[4],ticks=14..14
+      anim  62: dirs=16,f=[6],unk=[4],ticks=14..14
+      anim  63: dirs=16,f=[6],unk=[4],ticks=14..14
+      anim  64: dirs=16,f=[6],unk=[4],ticks=14..14
+      anim  65: dirs=16,f=[6],unk=[4],ticks=14..14
+      anim  66: dirs=16,f=[6],unk=[4],ticks=14..14
+    PrinceJohn        : has=[] missing=[59, 60, 61, 62, 63, 64, 65, 66]
+    Guisbourne        : has=[59, 60, 61, 62, 63, 64, 65, 66] missing=[]
+      anim  59: dirs=16,f=[6],unk=[4],ticks=14..14
+      anim  60: dirs=16,f=[6],unk=[4],ticks=14..14
+      anim  61: dirs=16,f=[6],unk=[4],ticks=14..14
+      anim  62: dirs=16,f=[6],unk=[4],ticks=14..14
+      anim  63: dirs=16,f=[6],unk=[4],ticks=14..14
+      anim  64: dirs=16,f=[6],unk=[4],ticks=14..14
+      anim  65: dirs=16,f=[6],unk=[4],ticks=14..14
+      anim  66: dirs=16,f=[6],unk=[4],ticks=14..14
+    sherif            : has=[] missing=[59, 60, 61, 62, 63, 64, 65, 66]
+  Civilians:
+    ManCivilianPoor   : has=[] missing=[59, 60, 61, 62, 63, 64, 65, 66]
+    WomanCivilianPoor : has=[] missing=[59, 60, 61, 62, 63, 64, 65, 66]
+    Child             : has=[] missing=[59, 60, 61, 62, 63, 64, 65, 66]
+    TaxeCollector     : has=[] missing=[59, 60, 61, 62, 63, 64, 65, 66]
+    Mendicant         : has=[] missing=[59, 60, 61, 62, 63, 64, 65, 66]
+
+-- search_122_282 --
+  Heroes:
+    RobinHood         : has=[122, 282] missing=[]
+      anim 122: dirs=16,f=[14],unk=[9],ticks=46..46
+      anim 282: dirs=16,f=[6],unk=[5],ticks=31..31
+    RobinTown         : has=[122, 282] missing=[]
+      anim 122: dirs=16,f=[14],unk=[9],ticks=46..46
+      anim 282: dirs=16,f=[6],unk=[5],ticks=31..31
+    LittleJohn        : has=[] missing=[122, 282]
+    Friar Tuck        : has=[] missing=[122, 282]
+    Stuteley          : has=[] missing=[122, 282]
+    WillScarlet       : has=[] missing=[122, 282]
+    LadyMarian        : has=[122, 282] missing=[]
+      anim 122: dirs=16,f=[12],unk=[7],ticks=40..40
+      anim 282: dirs=16,f=[5],unk=[4],ticks=26..26
+    MerryManA         : has=[] missing=[122, 282]
+    MerryManB         : has=[] missing=[122, 282]
+    MerryManC         : has=[] missing=[122, 282]
+  Soldiers:
+    Guard A00         : has=[122] missing=[282]
+      anim 122: dirs=16,f=[7],unk=[4],ticks=17..17
+    Guard B00         : has=[122] missing=[282]
+      anim 122: dirs=16,f=[7],unk=[4],ticks=17..17
+    Soldier A00       : has=[122] missing=[282]
+      anim 122: dirs=16,f=[7],unk=[4],ticks=17..17
+    Soldier B00       : has=[122] missing=[282]
+      anim 122: dirs=16,f=[7],unk=[4],ticks=17..17
+    Knight01          : has=[] missing=[122, 282]
+    Officier B00      : has=[122] missing=[282]
+      anim 122: dirs=16,f=[7],unk=[4],ticks=17..17
+    Archer00          : has=[122] missing=[282]
+      anim 122: dirs=16,f=[7],unk=[4],ticks=17..17
+    Crossbowman00     : has=[122] missing=[282]
+      anim 122: dirs=16,f=[7],unk=[4],ticks=17..17
+    MerryManBow       : has=[122] missing=[282]
+      anim 122: dirs=16,f=[1],unk=[0],ticks=2..2
+    MerryManStaff     : has=[122] missing=[282]
+      anim 122: dirs=16,f=[1],unk=[0],ticks=2..2
+    Trainer           : has=[122] missing=[282]
+      anim 122: dirs=16,f=[7],unk=[4],ticks=20..20
+    Longchamp         : has=[122] missing=[282]
+      anim 122: dirs=16,f=[5],unk=[3],ticks=12..12
+    PrinceJohn        : has=[] missing=[122, 282]
+    Guisbourne        : has=[122] missing=[282]
+      anim 122: dirs=16,f=[5],unk=[3],ticks=12..12
+    sherif            : has=[] missing=[122, 282]
+  Civilians:
+    ManCivilianPoor   : has=[] missing=[122, 282]
+    WomanCivilianPoor : has=[] missing=[122, 282]
+    Child             : has=[] missing=[122, 282]
+    TaxeCollector     : has=[] missing=[122, 282]
+    Mendicant         : has=[] missing=[122, 282]
+
+-- pickpocket_124 --
+  Heroes:
+    RobinHood         : has=[124] missing=[]
+      anim 124: dirs=16,f=[6],unk=[5],ticks=18..18
+    RobinTown         : has=[124] missing=[]
+      anim 124: dirs=16,f=[6],unk=[5],ticks=18..18
+    LittleJohn        : has=[] missing=[124]
+    Friar Tuck        : has=[] missing=[124]
+    Stuteley          : has=[] missing=[124]
+    WillScarlet       : has=[] missing=[124]
+    LadyMarian        : has=[] missing=[124]
+    MerryManA         : has=[] missing=[124]
+    MerryManB         : has=[] missing=[124]
+    MerryManC         : has=[] missing=[124]
+  Soldiers:
+    Guard A00         : has=[] missing=[124]
+    Guard B00         : has=[] missing=[124]
+    Soldier A00       : has=[] missing=[124]
+    Soldier B00       : has=[] missing=[124]
+    Knight01          : has=[] missing=[124]
+    Officier B00      : has=[] missing=[124]
+    Archer00          : has=[] missing=[124]
+    Crossbowman00     : has=[] missing=[124]
+    MerryManBow       : has=[] missing=[124]
+    MerryManStaff     : has=[] missing=[124]
+    Trainer           : has=[] missing=[124]
+    Longchamp         : has=[] missing=[124]
+    PrinceJohn        : has=[] missing=[124]
+    Guisbourne        : has=[] missing=[124]
+    sherif            : has=[] missing=[124]
+  Civilians:
+    ManCivilianPoor   : has=[] missing=[124]
+    WomanCivilianPoor : has=[] missing=[124]
+    Child             : has=[] missing=[124]
+    TaxeCollector     : has=[] missing=[124]
+    Mendicant         : has=[] missing=[124]
+
+-- carry_hero_101_102 --
+  Heroes:
+    RobinHood         : has=[101, 102] missing=[]
+      anim 101: dirs=16,f=[9],unk=[8],ticks=32..32
+      anim 102: dirs=16,f=[4],unk=[3],ticks=8..8
+    RobinTown         : has=[101, 102] missing=[]
+      anim 101: dirs=16,f=[9],unk=[8],ticks=32..32
+      anim 102: dirs=16,f=[4],unk=[3],ticks=8..8
+    LittleJohn        : has=[101, 102] missing=[]
+      anim 101: dirs=16,f=[8],unk=[7],ticks=29..29
+      anim 102: dirs=16,f=[4],unk=[3],ticks=8..8
+    Friar Tuck        : has=[101, 102] missing=[]
+      anim 101: dirs=16,f=[9],unk=[8],ticks=31..31
+      anim 102: dirs=16,f=[4],unk=[3],ticks=8..8
+    Stuteley          : has=[101, 102] missing=[]
+      anim 101: dirs=16,f=[9],unk=[8],ticks=31..31
+      anim 102: dirs=16,f=[4],unk=[3],ticks=8..8
+    WillScarlet       : has=[101, 102] missing=[]
+      anim 101: dirs=16,f=[9],unk=[8],ticks=31..31
+      anim 102: dirs=16,f=[4],unk=[3],ticks=8..8
+    LadyMarian        : has=[101, 102] missing=[]
+      anim 101: dirs=16,f=[9],unk=[8],ticks=32..32
+      anim 102: dirs=16,f=[4],unk=[3],ticks=8..8
+    MerryManA         : has=[101, 102] missing=[]
+      anim 101: dirs=16,f=[10],unk=[9],ticks=34..34
+      anim 102: dirs=16,f=[4],unk=[3],ticks=8..8
+    MerryManB         : has=[101, 102] missing=[]
+      anim 101: dirs=16,f=[9],unk=[8],ticks=32..32
+      anim 102: dirs=16,f=[4],unk=[3],ticks=8..8
+    MerryManC         : has=[101, 102] missing=[]
+      anim 101: dirs=16,f=[8],unk=[7],ticks=29..29
+      anim 102: dirs=16,f=[4],unk=[3],ticks=8..8
+  Soldiers:
+    Guard A00         : has=[101, 102] missing=[]
+      anim 101: dirs=16,f=[10],unk=[9],ticks=34..34
+      anim 102: dirs=16,f=[4],unk=[3],ticks=8..8
+    Guard B00         : has=[101, 102] missing=[]
+      anim 101: dirs=16,f=[10],unk=[9],ticks=34..34
+      anim 102: dirs=16,f=[4],unk=[3],ticks=8..8
+    Soldier A00       : has=[101, 102] missing=[]
+      anim 101: dirs=16,f=[9],unk=[8],ticks=32..32
+      anim 102: dirs=16,f=[4],unk=[3],ticks=8..8
+    Soldier B00       : has=[101, 102] missing=[]
+      anim 101: dirs=16,f=[8],unk=[7],ticks=29..29
+      anim 102: dirs=16,f=[4],unk=[3],ticks=8..8
+    Knight01          : has=[101, 102] missing=[]
+      anim 101: dirs=16,f=[8],unk=[7],ticks=27..27
+      anim 102: dirs=16,f=[4],unk=[3],ticks=8..8
+    Officier B00      : has=[101, 102] missing=[]
+      anim 101: dirs=16,f=[9],unk=[8],ticks=32..32
+      anim 102: dirs=16,f=[4],unk=[3],ticks=8..8
+    Archer00          : has=[101, 102] missing=[]
+      anim 101: dirs=16,f=[9],unk=[8],ticks=32..32
+      anim 102: dirs=16,f=[4],unk=[3],ticks=8..8
+    Crossbowman00     : has=[101, 102] missing=[]
+      anim 101: dirs=16,f=[9],unk=[8],ticks=32..32
+      anim 102: dirs=16,f=[4],unk=[3],ticks=9..9
+    MerryManBow       : has=[101, 102] missing=[]
+      anim 101: dirs=16,f=[6],unk=[5],ticks=24..24
+      anim 102: dirs=16,f=[4],unk=[3],ticks=8..8
+    MerryManStaff     : has=[101, 102] missing=[]
+      anim 101: dirs=16,f=[9],unk=[8],ticks=32..32
+      anim 102: dirs=16,f=[3],unk=[2],ticks=6..6
+    Trainer           : has=[101, 102] missing=[]
+      anim 101: dirs=16,f=[9],unk=[8],ticks=31..31
+      anim 102: dirs=16,f=[4],unk=[3],ticks=8..8
+    Longchamp         : has=[101, 102] missing=[]
+      anim 101: dirs=16,f=[9],unk=[8],ticks=32..32
+      anim 102: dirs=16,f=[5],unk=[4],ticks=9..9
+    PrinceJohn        : has=[] missing=[101, 102]
+    Guisbourne        : has=[101, 102] missing=[]
+      anim 101: dirs=16,f=[9],unk=[8],ticks=32..32
+      anim 102: dirs=16,f=[5],unk=[4],ticks=9..9
+    sherif            : has=[] missing=[101, 102]
+  Civilians:
+    ManCivilianPoor   : has=[] missing=[101, 102]
+    WomanCivilianPoor : has=[] missing=[101, 102]
+    Child             : has=[] missing=[101, 102]
+    TaxeCollector     : has=[] missing=[101, 102]
+    Mendicant         : has=[] missing=[101, 102]
+
+-- carry_victim_118_119_178 --
+  Heroes:
+    RobinHood         : has=[118, 119, 178] missing=[]
+      anim 118: dirs=16,f=[5],unk=[4],ticks=13..13
+      anim 119: dirs=16,f=[1],unk=[0],ticks=2..2
+      anim 178: dirs=16,f=[5],unk=[4],ticks=13..13
+    RobinTown         : has=[118, 119, 178] missing=[]
+      anim 118: dirs=16,f=[5],unk=[4],ticks=13..13
+      anim 119: dirs=16,f=[1],unk=[0],ticks=2..2
+      anim 178: dirs=16,f=[5],unk=[4],ticks=13..13
+    LittleJohn        : has=[] missing=[118, 119, 178]
+    Friar Tuck        : has=[118, 119, 178] missing=[]
+      anim 118: dirs=16,f=[5],unk=[4],ticks=13..13
+      anim 119: dirs=16,f=[1],unk=[0],ticks=2..2
+      anim 178: dirs=16,f=[5],unk=[4],ticks=13..13
+    Stuteley          : has=[118, 119, 178] missing=[]
+      anim 118: dirs=16,f=[5],unk=[4],ticks=13..13
+      anim 119: dirs=16,f=[1],unk=[0],ticks=2..2
+      anim 178: dirs=16,f=[5],unk=[4],ticks=13..13
+    WillScarlet       : has=[118, 119, 178] missing=[]
+      anim 118: dirs=16,f=[5],unk=[4],ticks=13..13
+      anim 119: dirs=16,f=[1],unk=[0],ticks=2..2
+      anim 178: dirs=16,f=[5],unk=[4],ticks=13..13
+    LadyMarian        : has=[118, 119, 178] missing=[]
+      anim 118: dirs=16,f=[5],unk=[4],ticks=13..13
+      anim 119: dirs=16,f=[1],unk=[0],ticks=2..2
+      anim 178: dirs=16,f=[5],unk=[4],ticks=13..13
+    MerryManA         : has=[118, 119, 178] missing=[]
+      anim 118: dirs=16,f=[5],unk=[4],ticks=13..13
+      anim 119: dirs=16,f=[1],unk=[0],ticks=2..2
+      anim 178: dirs=16,f=[5],unk=[1],ticks=13..13
+    MerryManB         : has=[118, 119, 178] missing=[]
+      anim 118: dirs=16,f=[5],unk=[4],ticks=13..13
+      anim 119: dirs=16,f=[1],unk=[0],ticks=2..2
+      anim 178: dirs=16,f=[5],unk=[4],ticks=13..13
+    MerryManC         : has=[118, 119, 178] missing=[]
+      anim 118: dirs=16,f=[5],unk=[4],ticks=13..13
+      anim 119: dirs=16,f=[1],unk=[0],ticks=2..2
+      anim 178: dirs=16,f=[5],unk=[1],ticks=13..13
+  Soldiers:
+    Guard A00         : has=[118, 119, 178] missing=[]
+      anim 118: dirs=16,f=[5],unk=[4],ticks=13..13
+      anim 119: dirs=16,f=[1],unk=[0],ticks=2..2
+      anim 178: dirs=16,f=[5],unk=[4],ticks=13..13
+    Guard B00         : has=[118, 119, 178] missing=[]
+      anim 118: dirs=16,f=[5],unk=[4],ticks=13..13
+      anim 119: dirs=16,f=[1],unk=[0],ticks=2..2
+      anim 178: dirs=16,f=[5],unk=[4],ticks=13..13
+    Soldier A00       : has=[118, 119, 178] missing=[]
+      anim 118: dirs=16,f=[5],unk=[4],ticks=13..13
+      anim 119: dirs=16,f=[1],unk=[0],ticks=2..2
+      anim 178: dirs=16,f=[5],unk=[4],ticks=13..13
+    Soldier B00       : has=[118, 119, 178] missing=[]
+      anim 118: dirs=16,f=[5],unk=[4],ticks=13..13
+      anim 119: dirs=16,f=[1],unk=[0],ticks=2..2
+      anim 178: dirs=16,f=[5],unk=[4],ticks=13..13
+    Knight01          : has=[] missing=[118, 119, 178]
+    Officier B00      : has=[118, 119, 178] missing=[]
+      anim 118: dirs=16,f=[5],unk=[4],ticks=13..13
+      anim 119: dirs=16,f=[1],unk=[0],ticks=2..2
+      anim 178: dirs=16,f=[5],unk=[4],ticks=13..13
+    Archer00          : has=[118, 119, 178] missing=[]
+      anim 118: dirs=16,f=[5],unk=[4],ticks=13..13
+      anim 119: dirs=16,f=[1],unk=[0],ticks=2..2
+      anim 178: dirs=16,f=[5],unk=[4],ticks=13..13
+    Crossbowman00     : has=[118, 119, 178] missing=[]
+      anim 118: dirs=16,f=[5],unk=[4],ticks=13..13
+      anim 119: dirs=16,f=[1],unk=[0],ticks=2..2
+      anim 178: dirs=16,f=[5],unk=[4],ticks=13..13
+    MerryManBow       : has=[118, 119, 178] missing=[]
+      anim 118: dirs=16,f=[5],unk=[4],ticks=13..13
+      anim 119: dirs=16,f=[1],unk=[0],ticks=2..2
+      anim 178: dirs=16,f=[5],unk=[4],ticks=13..13
+    MerryManStaff     : has=[118, 119, 178] missing=[]
+      anim 118: dirs=16,f=[5],unk=[4],ticks=13..13
+      anim 119: dirs=16,f=[1],unk=[0],ticks=2..2
+      anim 178: dirs=16,f=[5],unk=[4],ticks=13..13
+    Trainer           : has=[118, 119, 178] missing=[]
+      anim 118: dirs=16,f=[5],unk=[4],ticks=13..13
+      anim 119: dirs=16,f=[1],unk=[0],ticks=2..2
+      anim 178: dirs=16,f=[5],unk=[4],ticks=13..13
+    Longchamp         : has=[118, 119, 178] missing=[]
+      anim 118: dirs=16,f=[5],unk=[4],ticks=13..13
+      anim 119: dirs=16,f=[1],unk=[0],ticks=2..2
+      anim 178: dirs=16,f=[5],unk=[4],ticks=13..13
+    PrinceJohn        : has=[118, 119, 178] missing=[]
+      anim 118: dirs=16,f=[5],unk=[4],ticks=13..13
+      anim 119: dirs=16,f=[1],unk=[0],ticks=2..2
+      anim 178: dirs=16,f=[5],unk=[1],ticks=13..13
+    Guisbourne        : has=[118, 119, 178] missing=[]
+      anim 118: dirs=16,f=[5],unk=[4],ticks=13..13
+      anim 119: dirs=16,f=[1],unk=[0],ticks=2..2
+      anim 178: dirs=16,f=[5],unk=[4],ticks=13..13
+    sherif            : has=[] missing=[118, 119, 178]
+  Civilians:
+    ManCivilianPoor   : has=[118, 119, 178] missing=[]
+      anim 118: dirs=16,f=[5],unk=[4],ticks=13..13
+      anim 119: dirs=16,f=[1],unk=[0],ticks=2..2
+      anim 178: dirs=16,f=[5],unk=[1],ticks=13..13
+    WomanCivilianPoor : has=[118, 119, 178] missing=[]
+      anim 118: dirs=16,f=[5],unk=[4],ticks=13..13
+      anim 119: dirs=16,f=[1],unk=[0],ticks=2..2
+      anim 178: dirs=16,f=[5],unk=[1],ticks=13..13
+    Child             : has=[118, 119, 178] missing=[]
+      anim 118: dirs=16,f=[5],unk=[4],ticks=13..13
+      anim 119: dirs=16,f=[1],unk=[0],ticks=2..2
+      anim 178: dirs=16,f=[5],unk=[1],ticks=13..13
+    TaxeCollector     : has=[118, 119, 178] missing=[]
+      anim 118: dirs=16,f=[5],unk=[4],ticks=13..13
+      anim 119: dirs=16,f=[1],unk=[0],ticks=2..2
+      anim 178: dirs=16,f=[5],unk=[1],ticks=13..13
+    Mendicant         : has=[] missing=[118, 119, 178]
+
+-- punch_123 --
+  Heroes:
+    RobinHood         : has=[123] missing=[]
+      anim 123: dirs=16,f=[8],unk=[5],ticks=19..19
+    RobinTown         : has=[123] missing=[]
+      anim 123: dirs=16,f=[8],unk=[5],ticks=19..19
+    LittleJohn        : has=[123] missing=[]
+      anim 123: dirs=16,f=[8],unk=[5],ticks=19..19
+    Friar Tuck        : has=[] missing=[123]
+    Stuteley          : has=[] missing=[123]
+    WillScarlet       : has=[] missing=[123]
+    LadyMarian        : has=[] missing=[123]
+    MerryManA         : has=[] missing=[123]
+    MerryManB         : has=[] missing=[123]
+    MerryManC         : has=[] missing=[123]
+  Soldiers:
+    Guard A00         : has=[123] missing=[]
+      anim 123: dirs=16,f=[7],unk=[4],ticks=18..18
+    Guard B00         : has=[123] missing=[]
+      anim 123: dirs=16,f=[7],unk=[4],ticks=18..18
+    Soldier A00       : has=[123] missing=[]
+      anim 123: dirs=16,f=[8],unk=[4],ticks=20..20
+    Soldier B00       : has=[123] missing=[]
+      anim 123: dirs=16,f=[8],unk=[4],ticks=20..20
+    Knight01          : has=[] missing=[123]
+    Officier B00      : has=[123] missing=[]
+      anim 123: dirs=16,f=[8],unk=[4],ticks=20..20
+    Archer00          : has=[123] missing=[]
+      anim 123: dirs=16,f=[8],unk=[4],ticks=20..20
+    Crossbowman00     : has=[123] missing=[]
+      anim 123: dirs=16,f=[8],unk=[4],ticks=20..20
+    MerryManBow       : has=[123] missing=[]
+      anim 123: dirs=16,f=[1],unk=[0],ticks=2..2
+    MerryManStaff     : has=[123] missing=[]
+      anim 123: dirs=16,f=[1],unk=[0],ticks=2..2
+    Trainer           : has=[123] missing=[]
+      anim 123: dirs=16,f=[1],unk=[0],ticks=2..2
+    Longchamp         : has=[123] missing=[]
+      anim 123: dirs=16,f=[8],unk=[4],ticks=20..20
+    PrinceJohn        : has=[] missing=[123]
+    Guisbourne        : has=[123] missing=[]
+      anim 123: dirs=16,f=[8],unk=[4],ticks=20..20
+    sherif            : has=[] missing=[123]
+  Civilians:
+    ManCivilianPoor   : has=[] missing=[123]
+    WomanCivilianPoor : has=[] missing=[123]
+    Child             : has=[] missing=[123]
+    TaxeCollector     : has=[] missing=[123]
+    Mendicant         : has=[] missing=[123]
+
+-- bow_85_93_94_86 --
+  Heroes:
+    RobinHood         : has=[85, 93, 94, 86] missing=[]
+      anim  85: dirs=16,f=[10],unk=[9],ticks=20..20
+      anim  93: dirs=16,f=[4],unk=[1],ticks=5..5
+      anim  94: dirs=16,f=[4],unk=[1],ticks=5..5
+      anim  86: dirs=16,f=[8],unk=[7],ticks=16..16
+    RobinTown         : has=[85, 93, 94, 86] missing=[]
+      anim  85: dirs=16,f=[10],unk=[9],ticks=20..20
+      anim  93: dirs=16,f=[4],unk=[1],ticks=5..5
+      anim  94: dirs=16,f=[4],unk=[1],ticks=5..5
+      anim  86: dirs=16,f=[8],unk=[7],ticks=16..16
+    LittleJohn        : has=[] missing=[85, 93, 94, 86]
+    Friar Tuck        : has=[] missing=[85, 93, 94, 86]
+    Stuteley          : has=[] missing=[85, 93, 94, 86]
+    WillScarlet       : has=[] missing=[85, 93, 94, 86]
+    LadyMarian        : has=[85, 93, 94, 86] missing=[]
+      anim  85: dirs=16,f=[10],unk=[9],ticks=20..20
+      anim  93: dirs=16,f=[4],unk=[1],ticks=5..5
+      anim  94: dirs=16,f=[4],unk=[1],ticks=5..5
+      anim  86: dirs=16,f=[8],unk=[7],ticks=16..16
+    MerryManA         : has=[85, 93, 94, 86] missing=[]
+      anim  85: dirs=16,f=[9],unk=[8],ticks=19..19
+      anim  93: dirs=16,f=[4],unk=[1],ticks=5..5
+      anim  94: dirs=16,f=[4],unk=[1],ticks=5..5
+      anim  86: dirs=16,f=[8],unk=[7],ticks=16..16
+    MerryManB         : has=[] missing=[85, 93, 94, 86]
+    MerryManC         : has=[] missing=[85, 93, 94, 86]
+  Soldiers:
+    Guard A00         : has=[] missing=[85, 93, 94, 86]
+    Guard B00         : has=[] missing=[85, 93, 94, 86]
+    Soldier A00       : has=[] missing=[85, 93, 94, 86]
+    Soldier B00       : has=[] missing=[85, 93, 94, 86]
+    Knight01          : has=[] missing=[85, 93, 94, 86]
+    Officier B00      : has=[] missing=[85, 93, 94, 86]
+    Archer00          : has=[85, 93, 94, 86] missing=[]
+      anim  85: dirs=16,f=[5],unk=[4],ticks=9..9
+      anim  93: dirs=16,f=[4],unk=[1],ticks=5..5
+      anim  94: dirs=16,f=[4],unk=[1],ticks=5..5
+      anim  86: dirs=16,f=[5],unk=[4],ticks=7..7
+    Crossbowman00     : has=[85, 93, 94, 86] missing=[]
+      anim  85: dirs=16,f=[5],unk=[4],ticks=9..9
+      anim  93: dirs=16,f=[4],unk=[1],ticks=5..5
+      anim  94: dirs=16,f=[4],unk=[1],ticks=5..5
+      anim  86: dirs=16,f=[5],unk=[4],ticks=7..7
+    MerryManBow       : has=[85, 93, 94, 86] missing=[]
+      anim  85: dirs=16,f=[5],unk=[4],ticks=11..11
+      anim  93: dirs=16,f=[4],unk=[1],ticks=5..5
+      anim  94: dirs=16,f=[4],unk=[1],ticks=5..5
+      anim  86: dirs=16,f=[5],unk=[4],ticks=9..9
+    MerryManStaff     : has=[85, 93, 94, 86] missing=[]
+      anim  85: dirs=16,f=[1],unk=[0],ticks=2..2
+      anim  93: dirs=16,f=[1],unk=[0],ticks=2..2
+      anim  94: dirs=16,f=[1],unk=[0],ticks=2..2
+      anim  86: dirs=16,f=[1],unk=[0],ticks=2..2
+    Trainer           : has=[] missing=[85, 93, 94, 86]
+    Longchamp         : has=[] missing=[85, 93, 94, 86]
+    PrinceJohn        : has=[] missing=[85, 93, 94, 86]
+    Guisbourne        : has=[] missing=[85, 93, 94, 86]
+    sherif            : has=[] missing=[85, 93, 94, 86]
+  Civilians:
+    ManCivilianPoor   : has=[] missing=[85, 93, 94, 86]
+    WomanCivilianPoor : has=[] missing=[85, 93, 94, 86]
+    Child             : has=[] missing=[85, 93, 94, 86]
+    TaxeCollector     : has=[] missing=[85, 93, 94, 86]
+    Mendicant         : has=[] missing=[85, 93, 94, 86]
+
+-- kneel_158_159_160 --
+  Heroes:
+    RobinHood         : has=[] missing=[158, 159, 160]
+    RobinTown         : has=[] missing=[158, 159, 160]
+    LittleJohn        : has=[] missing=[158, 159, 160]
+    Friar Tuck        : has=[] missing=[158, 159, 160]
+    Stuteley          : has=[] missing=[158, 159, 160]
+    WillScarlet       : has=[] missing=[158, 159, 160]
+    LadyMarian        : has=[] missing=[158, 159, 160]
+    MerryManA         : has=[] missing=[158, 159, 160]
+    MerryManB         : has=[] missing=[158, 159, 160]
+    MerryManC         : has=[] missing=[158, 159, 160]
+  Soldiers:
+    Guard A00         : has=[158, 159, 160] missing=[]
+      anim 158: dirs=16,f=[5],unk=[4],ticks=10..10
+      anim 159: dirs=16,f=[1],unk=[0],ticks=2..2
+      anim 160: dirs=16,f=[5],unk=[4],ticks=12..12
+    Guard B00         : has=[158, 159, 160] missing=[]
+      anim 158: dirs=16,f=[5],unk=[4],ticks=10..10
+      anim 159: dirs=16,f=[1],unk=[0],ticks=2..2
+      anim 160: dirs=16,f=[5],unk=[4],ticks=12..12
+    Soldier A00       : has=[158, 159, 160] missing=[]
+      anim 158: dirs=16,f=[5],unk=[4],ticks=10..10
+      anim 159: dirs=16,f=[1],unk=[0],ticks=2..2
+      anim 160: dirs=16,f=[5],unk=[4],ticks=12..12
+    Soldier B00       : has=[158, 159, 160] missing=[]
+      anim 158: dirs=16,f=[5],unk=[4],ticks=10..10
+      anim 159: dirs=16,f=[1],unk=[0],ticks=2..2
+      anim 160: dirs=16,f=[5],unk=[4],ticks=12..12
+    Knight01          : has=[] missing=[158, 159, 160]
+    Officier B00      : has=[158, 159, 160] missing=[]
+      anim 158: dirs=16,f=[5],unk=[4],ticks=10..10
+      anim 159: dirs=16,f=[1],unk=[0],ticks=2..2
+      anim 160: dirs=16,f=[5],unk=[4],ticks=12..12
+    Archer00          : has=[158, 159, 160] missing=[]
+      anim 158: dirs=16,f=[6],unk=[5],ticks=18..18
+      anim 159: dirs=16,f=[1],unk=[0],ticks=2..2
+      anim 160: dirs=16,f=[6],unk=[5],ticks=18..18
+    Crossbowman00     : has=[158, 159, 160] missing=[]
+      anim 158: dirs=16,f=[5],unk=[4],ticks=10..10
+      anim 159: dirs=16,f=[1],unk=[0],ticks=2..2
+      anim 160: dirs=16,f=[5],unk=[4],ticks=12..12
+    MerryManBow       : has=[158, 159, 160] missing=[]
+      anim 158: dirs=16,f=[5],unk=[4],ticks=9..9
+      anim 159: dirs=16,f=[1],unk=[0],ticks=2..2
+      anim 160: dirs=16,f=[3],unk=[2],ticks=6..6
+    MerryManStaff     : has=[158, 159, 160] missing=[]
+      anim 158: dirs=16,f=[1],unk=[0],ticks=2..2
+      anim 159: dirs=16,f=[1],unk=[0],ticks=2..2
+      anim 160: dirs=16,f=[1],unk=[0],ticks=2..2
+    Trainer           : has=[158, 159, 160] missing=[]
+      anim 158: dirs=16,f=[5],unk=[4],ticks=10..10
+      anim 159: dirs=16,f=[1],unk=[0],ticks=2..2
+      anim 160: dirs=16,f=[5],unk=[4],ticks=12..12
+    Longchamp         : has=[158, 159, 160] missing=[]
+      anim 158: dirs=16,f=[5],unk=[4],ticks=10..10
+      anim 159: dirs=16,f=[1],unk=[0],ticks=2..2
+      anim 160: dirs=16,f=[5],unk=[4],ticks=12..12
+    PrinceJohn        : has=[158, 159, 160] missing=[]
+      anim 158: dirs=16,f=[6],unk=[5],ticks=13..13
+      anim 159: dirs=16,f=[1],unk=[0],ticks=2..2
+      anim 160: dirs=16,f=[6],unk=[5],ticks=15..15
+    Guisbourne        : has=[158, 159, 160] missing=[]
+      anim 158: dirs=16,f=[5],unk=[4],ticks=10..10
+      anim 159: dirs=16,f=[1],unk=[0],ticks=2..2
+      anim 160: dirs=16,f=[5],unk=[4],ticks=12..12
+    sherif            : has=[] missing=[158, 159, 160]
+  Civilians:
+    ManCivilianPoor   : has=[158, 159, 160] missing=[]
+      anim 158: dirs=16,f=[4],unk=[3],ticks=11..11
+      anim 159: dirs=16,f=[6],unk=[5],ticks=45..45
+      anim 160: dirs=16,f=[4],unk=[3],ticks=11..11
+    WomanCivilianPoor : has=[158, 159, 160] missing=[]
+      anim 158: dirs=16,f=[4],unk=[3],ticks=9..9
+      anim 159: dirs=16,f=[1],unk=[0],ticks=2..2
+      anim 160: dirs=16,f=[4],unk=[3],ticks=11..11
+    Child             : has=[158, 159, 160] missing=[]
+      anim 158: dirs=16,f=[4],unk=[3],ticks=9..9
+      anim 159: dirs=16,f=[1],unk=[0],ticks=2..2
+      anim 160: dirs=16,f=[4],unk=[3],ticks=11..11
+    TaxeCollector     : has=[158, 159, 160] missing=[]
+      anim 158: dirs=16,f=[4],unk=[3],ticks=9..9
+      anim 159: dirs=16,f=[1],unk=[0],ticks=2..2
+      anim 160: dirs=16,f=[4],unk=[3],ticks=11..11
+    Mendicant         : has=[] missing=[158, 159, 160]
+
+-- hit_ko_getup --
+  Heroes:
+    RobinHood         : has=[40, 41, 42, 43, 44, 46, 49, 103, 104, 105, 107, 110, 111, 112, 114, 117] missing=[]
+      anim  40: dirs=16,f=[10],unk=[9],ticks=30..30
+      anim  41: dirs=16,f=[8],unk=[7],ticks=21..21
+      anim  42: dirs=16,f=[11],unk=[10],ticks=32..32
+      anim  43: dirs=16,f=[6],unk=[5],ticks=14..14
+      anim  44: dirs=16,f=[7],unk=[6],ticks=17..17
+      anim  46: dirs=16,f=[7],unk=[6],ticks=15..15
+      anim  49: dirs=16,f=[10],unk=[9],ticks=25..25
+      anim 103: dirs=16,f=[6],unk=[5],ticks=19..19
+      anim 104: dirs=16,f=[9],unk=[8],ticks=29..29
+      anim 105: dirs=16,f=[8],unk=[7],ticks=22..22
+      anim 107: dirs=16,f=[7],unk=[6],ticks=17..17
+      anim 110: dirs=16,f=[10],unk=[9],ticks=26..26
+      anim 111: dirs=16,f=[10],unk=[9],ticks=30..30
+      anim 112: dirs=16,f=[8],unk=[7],ticks=22..22
+      anim 114: dirs=16,f=[7],unk=[6],ticks=16..16
+      anim 117: dirs=16,f=[10],unk=[9],ticks=26..26
+    RobinTown         : has=[40, 41, 42, 43, 44, 46, 49, 103, 104, 105, 107, 110, 111, 112, 114, 117] missing=[]
+      anim  40: dirs=16,f=[10],unk=[9],ticks=30..30
+      anim  41: dirs=16,f=[8],unk=[7],ticks=21..21
+      anim  42: dirs=16,f=[11],unk=[10],ticks=32..32
+      anim  43: dirs=16,f=[6],unk=[5],ticks=14..14
+      anim  44: dirs=16,f=[7],unk=[6],ticks=17..17
+      anim  46: dirs=16,f=[7],unk=[6],ticks=15..15
+      anim  49: dirs=16,f=[10],unk=[9],ticks=25..25
+      anim 103: dirs=16,f=[6],unk=[5],ticks=19..19
+      anim 104: dirs=16,f=[9],unk=[8],ticks=29..29
+      anim 105: dirs=16,f=[8],unk=[7],ticks=21..21
+      anim 107: dirs=16,f=[7],unk=[6],ticks=17..17
+      anim 110: dirs=16,f=[10],unk=[9],ticks=23..23
+      anim 111: dirs=16,f=[10],unk=[9],ticks=30..30
+      anim 112: dirs=16,f=[8],unk=[7],ticks=22..22
+      anim 114: dirs=16,f=[7],unk=[6],ticks=16..16
+      anim 117: dirs=16,f=[10],unk=[9],ticks=26..26
+    LittleJohn        : has=[40, 41, 42, 43, 44, 46, 49, 103, 104, 105, 107, 110] missing=[111, 112, 114, 117]
+      anim  40: dirs=16,f=[11],unk=[10],ticks=33..33
+      anim  41: dirs=16,f=[8],unk=[7],ticks=21..21
+      anim  42: dirs=16,f=[11],unk=[10],ticks=32..32
+      anim  43: dirs=16,f=[6],unk=[5],ticks=14..14
+      anim  44: dirs=16,f=[7],unk=[6],ticks=17..17
+      anim  46: dirs=16,f=[7],unk=[6],ticks=15..15
+      anim  49: dirs=16,f=[9],unk=[7],ticks=26..26
+      anim 103: dirs=16,f=[4],unk=[3],ticks=17..17
+      anim 104: dirs=16,f=[10],unk=[9],ticks=30..30
+      anim 105: dirs=16,f=[8],unk=[7],ticks=21..21
+      anim 107: dirs=16,f=[7],unk=[6],ticks=17..17
+      anim 110: dirs=16,f=[8],unk=[7],ticks=23..23
+    Friar Tuck        : has=[40, 41, 42, 43, 44, 46, 49, 103, 104, 105, 107, 110] missing=[111, 112, 114, 117]
+      anim  40: dirs=16,f=[10],unk=[9],ticks=31..31
+      anim  41: dirs=16,f=[8],unk=[7],ticks=21..21
+      anim  42: dirs=16,f=[11],unk=[10],ticks=33..33
+      anim  43: dirs=16,f=[7],unk=[6],ticks=18..18
+      anim  44: dirs=16,f=[7],unk=[6],ticks=17..17
+      anim  46: dirs=16,f=[8],unk=[7],ticks=17..17
+      anim  49: dirs=16,f=[8],unk=[7],ticks=24..24
+      anim 103: dirs=16,f=[4],unk=[3],ticks=17..17
+      anim 104: dirs=16,f=[10],unk=[9],ticks=30..30
+      anim 105: dirs=16,f=[8],unk=[7],ticks=21..21
+      anim 107: dirs=16,f=[7],unk=[6],ticks=17..17
+      anim 110: dirs=16,f=[8],unk=[7],ticks=23..23
+    Stuteley          : has=[40, 41, 42, 43, 44, 46, 49, 103, 104, 105, 107, 110] missing=[111, 112, 114, 117]
+      anim  40: dirs=16,f=[10],unk=[9],ticks=30..30
+      anim  41: dirs=16,f=[8],unk=[7],ticks=21..21
+      anim  42: dirs=16,f=[10],unk=[9],ticks=30..30
+      anim  43: dirs=16,f=[7],unk=[6],ticks=18..18
+      anim  44: dirs=16,f=[7],unk=[6],ticks=17..17
+      anim  46: dirs=16,f=[8],unk=[7],ticks=17..17
+      anim  49: dirs=16,f=[7],unk=[6],ticks=20..20
+      anim 103: dirs=16,f=[4],unk=[3],ticks=17..17
+      anim 104: dirs=16,f=[10],unk=[9],ticks=30..30
+      anim 105: dirs=16,f=[8],unk=[7],ticks=21..21
+      anim 107: dirs=16,f=[7],unk=[6],ticks=17..17
+      anim 110: dirs=16,f=[7],unk=[6],ticks=20..20
+    WillScarlet       : has=[40, 41, 42, 43, 44, 46, 49, 103, 104, 105, 107, 110] missing=[111, 112, 114, 117]
+      anim  40: dirs=16,f=[10],unk=[9],ticks=30..30
+      anim  41: dirs=16,f=[8],unk=[7],ticks=21..21
+      anim  42: dirs=16,f=[10],unk=[9],ticks=30..30
+      anim  43: dirs=16,f=[8],unk=[7],ticks=20..20
+      anim  44: dirs=16,f=[7],unk=[6],ticks=15..15
+      anim  46: dirs=16,f=[7],unk=[6],ticks=14..14
+      anim  49: dirs=16,f=[7],unk=[6],ticks=20..20
+      anim 103: dirs=16,f=[4],unk=[3],ticks=18..18
+      anim 104: dirs=16,f=[10],unk=[9],ticks=30..30
+      anim 105: dirs=16,f=[8],unk=[7],ticks=20..20
+      anim 107: dirs=16,f=[7],unk=[6],ticks=14..14
+      anim 110: dirs=16,f=[9],unk=[8],ticks=24..24
+    LadyMarian        : has=[40, 41, 42, 43, 44, 46, 49, 103, 104, 105, 107, 110, 111, 112, 114, 117] missing=[]
+      anim  40: dirs=16,f=[10],unk=[9],ticks=31..31
+      anim  41: dirs=16,f=[8],unk=[7],ticks=21..21
+      anim  42: dirs=16,f=[10],unk=[9],ticks=30..30
+      anim  43: dirs=16,f=[7],unk=[6],ticks=18..18
+      anim  44: dirs=16,f=[7],unk=[6],ticks=17..17
+      anim  46: dirs=16,f=[7],unk=[6],ticks=17..17
+      anim  49: dirs=16,f=[8],unk=[6],ticks=18..18
+      anim 103: dirs=16,f=[6],unk=[5],ticks=19..19
+      anim 104: dirs=16,f=[10],unk=[9],ticks=30..30
+      anim 105: dirs=16,f=[8],unk=[7],ticks=21..21
+      anim 107: dirs=16,f=[7],unk=[6],ticks=17..17
+      anim 110: dirs=16,f=[10],unk=[8],ticks=21..21
+      anim 111: dirs=16,f=[10],unk=[9],ticks=30..30
+      anim 112: dirs=16,f=[8],unk=[7],ticks=21..21
+      anim 114: dirs=16,f=[7],unk=[6],ticks=15..15
+      anim 117: dirs=16,f=[10],unk=[7],ticks=21..21
+    MerryManA         : has=[40, 41, 42, 43, 44, 46, 49, 103, 104, 105, 107, 110, 111, 112, 114, 117] missing=[]
+      anim  40: dirs=16,f=[10],unk=[9],ticks=30..30
+      anim  41: dirs=16,f=[8],unk=[7],ticks=20..20
+      anim  42: dirs=16,f=[9],unk=[8],ticks=27..27
+      anim  43: dirs=16,f=[6],unk=[5],ticks=15..15
+      anim  44: dirs=16,f=[7],unk=[6],ticks=17..17
+      anim  46: dirs=16,f=[7],unk=[6],ticks=17..17
+      anim  49: dirs=16,f=[8],unk=[7],ticks=25..25
+      anim 103: dirs=16,f=[4],unk=[3],ticks=17..17
+      anim 104: dirs=16,f=[10],unk=[9],ticks=30..30
+      anim 105: dirs=16,f=[8],unk=[7],ticks=20..20
+      anim 107: dirs=16,f=[7],unk=[6],ticks=14..14
+      anim 110: dirs=16,f=[8],unk=[7],ticks=23..23
+      anim 111: dirs=16,f=[9],unk=[8],ticks=29..29
+      anim 112: dirs=16,f=[8],unk=[7],ticks=22..22
+      anim 114: dirs=16,f=[7],unk=[6],ticks=17..17
+      anim 117: dirs=16,f=[8],unk=[7],ticks=20..20
+    MerryManB         : has=[40, 41, 42, 43, 44, 46, 49, 103, 104, 105, 107, 110] missing=[111, 112, 114, 117]
+      anim  40: dirs=16,f=[10],unk=[9],ticks=31..31
+      anim  41: dirs=16,f=[8],unk=[7],ticks=21..21
+      anim  42: dirs=16,f=[10],unk=[9],ticks=31..31
+      anim  43: dirs=16,f=[7],unk=[6],ticks=18..18
+      anim  44: dirs=16,f=[7],unk=[6],ticks=17..17
+      anim  46: dirs=16,f=[8],unk=[7],ticks=17..17
+      anim  49: dirs=16,f=[7],unk=[6],ticks=20..20
+      anim 103: dirs=16,f=[4],unk=[3],ticks=17..17
+      anim 104: dirs=16,f=[9],unk=[8],ticks=27..27
+      anim 105: dirs=16,f=[8],unk=[7],ticks=21..21
+      anim 107: dirs=16,f=[7],unk=[6],ticks=17..17
+      anim 110: dirs=16,f=[6],unk=[5],ticks=20..20
+    MerryManC         : has=[40, 41, 42, 43, 44, 46, 49, 103, 104, 105, 107, 110] missing=[111, 112, 114, 117]
+      anim  40: dirs=16,f=[10],unk=[9],ticks=30..30
+      anim  41: dirs=16,f=[8],unk=[7],ticks=20..20
+      anim  42: dirs=16,f=[11],unk=[10],ticks=32..32
+      anim  43: dirs=16,f=[7],unk=[6],ticks=17..17
+      anim  44: dirs=16,f=[7],unk=[6],ticks=17..17
+      anim  46: dirs=16,f=[7],unk=[6],ticks=17..17
+      anim  49: dirs=16,f=[9],unk=[7],ticks=26..26
+      anim 103: dirs=16,f=[4],unk=[3],ticks=17..17
+      anim 104: dirs=16,f=[10],unk=[9],ticks=30..30
+      anim 105: dirs=16,f=[8],unk=[7],ticks=20..20
+      anim 107: dirs=16,f=[7],unk=[6],ticks=17..17
+      anim 110: dirs=16,f=[10],unk=[9],ticks=27..27
+  Soldiers:
+    Guard A00         : has=[40, 41, 44, 49, 103, 104, 105, 107, 110] missing=[42, 43, 46, 111, 112, 114, 117]
+      anim  40: dirs=16,f=[10],unk=[9],ticks=31..31
+      anim  41: dirs=16,f=[8],unk=[7],ticks=21..21
+      anim  44: dirs=16,f=[7],unk=[6],ticks=17..17
+      anim  49: dirs=16,f=[7],unk=[6],ticks=22..22
+      anim 103: dirs=16,f=[4],unk=[3],ticks=17..17
+      anim 104: dirs=16,f=[8],unk=[7],ticks=25..25
+      anim 105: dirs=16,f=[8],unk=[7],ticks=21..21
+      anim 107: dirs=16,f=[7],unk=[6],ticks=17..17
+      anim 110: dirs=16,f=[7],unk=[6],ticks=21..21
+    Guard B00         : has=[40, 41, 44, 49, 103, 104, 105, 107, 110] missing=[42, 43, 46, 111, 112, 114, 117]
+      anim  40: dirs=16,f=[10],unk=[9],ticks=31..31
+      anim  41: dirs=16,f=[8],unk=[7],ticks=21..21
+      anim  44: dirs=16,f=[7],unk=[6],ticks=17..17
+      anim  49: dirs=16,f=[7],unk=[6],ticks=22..22
+      anim 103: dirs=16,f=[4],unk=[3],ticks=17..17
+      anim 104: dirs=16,f=[8],unk=[7],ticks=25..25
+      anim 105: dirs=16,f=[8],unk=[7],ticks=21..21
+      anim 107: dirs=16,f=[7],unk=[6],ticks=17..17
+      anim 110: dirs=16,f=[7],unk=[6],ticks=21..21
+    Soldier A00       : has=[40, 41, 44, 49, 103, 104, 105, 107, 110] missing=[42, 43, 46, 111, 112, 114, 117]
+      anim  40: dirs=16,f=[10],unk=[9],ticks=31..31
+      anim  41: dirs=16,f=[8],unk=[7],ticks=21..21
+      anim  44: dirs=16,f=[7],unk=[6],ticks=17..17
+      anim  49: dirs=16,f=[8],unk=[7],ticks=24..24
+      anim 103: dirs=16,f=[4],unk=[3],ticks=17..17
+      anim 104: dirs=16,f=[8],unk=[7],ticks=25..25
+      anim 105: dirs=16,f=[8],unk=[7],ticks=21..21
+      anim 107: dirs=16,f=[7],unk=[6],ticks=17..17
+      anim 110: dirs=16,f=[8],unk=[7],ticks=24..24
+    Soldier B00       : has=[40, 41, 44, 49, 103, 104, 105, 107, 110] missing=[42, 43, 46, 111, 112, 114, 117]
+      anim  40: dirs=16,f=[10],unk=[9],ticks=31..31
+      anim  41: dirs=16,f=[8],unk=[7],ticks=21..21
+      anim  44: dirs=16,f=[7],unk=[6],ticks=17..17
+      anim  49: dirs=16,f=[10],unk=[9],ticks=24..24
+      anim 103: dirs=16,f=[4],unk=[3],ticks=17..17
+      anim 104: dirs=16,f=[12],unk=[11],ticks=33..33
+      anim 105: dirs=16,f=[8],unk=[7],ticks=21..21
+      anim 107: dirs=16,f=[7],unk=[6],ticks=17..17
+      anim 110: dirs=16,f=[12],unk=[11],ticks=26..26
+    Knight01          : has=[40, 41, 44, 49, 103, 104, 105, 107, 110] missing=[42, 43, 46, 111, 112, 114, 117]
+      anim  40: dirs=16,f=[5],unk=[4],ticks=15..15
+      anim  41: dirs=16,f=[17],unk=[16],ticks=47..47
+      anim  44: dirs=16,f=[5],unk=[4],ticks=17..17
+      anim  49: dirs=16,f=[5],unk=[4],ticks=16..16
+      anim 103: dirs=16,f=[4],unk=[3],ticks=16..16
+      anim 104: dirs=16,f=[8],unk=[7],ticks=17..17
+      anim 105: dirs=16,f=[17],unk=[16],ticks=47..47
+      anim 107: dirs=16,f=[5],unk=[4],ticks=17..17
+      anim 110: dirs=16,f=[8],unk=[7],ticks=23..23
+    Officier B00      : has=[40, 41, 44, 49, 103, 104, 105, 107, 110] missing=[42, 43, 46, 111, 112, 114, 117]
+      anim  40: dirs=16,f=[10],unk=[9],ticks=31..31
+      anim  41: dirs=16,f=[8],unk=[7],ticks=21..21
+      anim  44: dirs=16,f=[7],unk=[6],ticks=17..17
+      anim  49: dirs=16,f=[8],unk=[7],ticks=24..24
+      anim 103: dirs=16,f=[5],unk=[4],ticks=19..19
+      anim 104: dirs=16,f=[9],unk=[8],ticks=28..28
+      anim 105: dirs=16,f=[8],unk=[7],ticks=21..21
+      anim 107: dirs=16,f=[7],unk=[6],ticks=17..17
+      anim 110: dirs=16,f=[8],unk=[7],ticks=25..25
+    Archer00          : has=[40, 41, 44, 49, 103, 104, 105, 107, 110, 111, 112, 114, 117] missing=[42, 43, 46]
+      anim  40: dirs=16,f=[10],unk=[9],ticks=31..31
+      anim  41: dirs=16,f=[8],unk=[7],ticks=21..21
+      anim  44: dirs=16,f=[7],unk=[6],ticks=17..17
+      anim  49: dirs=16,f=[8],unk=[7],ticks=25..25
+      anim 103: dirs=16,f=[4],unk=[3],ticks=17..17
+      anim 104: dirs=16,f=[11],unk=[10],ticks=32..32
+      anim 105: dirs=16,f=[8],unk=[7],ticks=21..21
+      anim 107: dirs=16,f=[7],unk=[6],ticks=17..17
+      anim 110: dirs=16,f=[9],unk=[8],ticks=26..26
+      anim 111: dirs=16,f=[13],unk=[12],ticks=36..36
+      anim 112: dirs=16,f=[8],unk=[7],ticks=21..21
+      anim 114: dirs=16,f=[7],unk=[6],ticks=17..17
+      anim 117: dirs=16,f=[11],unk=[10],ticks=30..30
+    Crossbowman00     : has=[40, 41, 44, 49, 103, 104, 105, 107, 110, 111, 112, 114, 117] missing=[42, 43, 46]
+      anim  40: dirs=16,f=[10],unk=[9],ticks=31..31
+      anim  41: dirs=16,f=[8],unk=[7],ticks=21..21
+      anim  44: dirs=16,f=[7],unk=[6],ticks=17..17
+      anim  49: dirs=16,f=[7],unk=[6],ticks=22..22
+      anim 103: dirs=16,f=[4],unk=[3],ticks=18..18
+      anim 104: dirs=16,f=[12],unk=[11],ticks=36..36
+      anim 105: dirs=16,f=[8],unk=[7],ticks=21..21
+      anim 107: dirs=16,f=[7],unk=[6],ticks=17..17
+      anim 110: dirs=16,f=[9],unk=[8],ticks=27..27
+      anim 111: dirs=16,f=[12],unk=[11],ticks=36..36
+      anim 112: dirs=16,f=[8],unk=[7],ticks=21..21
+      anim 114: dirs=16,f=[7],unk=[6],ticks=17..17
+      anim 117: dirs=16,f=[9],unk=[8],ticks=27..27
+    MerryManBow       : has=[40, 41, 44, 49, 103, 104, 105, 107, 110, 111, 112, 114, 117] missing=[42, 43, 46]
+      anim  40: dirs=16,f=[10],unk=[9],ticks=31..31
+      anim  41: dirs=16,f=[8],unk=[7],ticks=21..21
+      anim  44: dirs=16,f=[7],unk=[6],ticks=17..17
+      anim  49: dirs=16,f=[8],unk=[7],ticks=22..22
+      anim 103: dirs=16,f=[6],unk=[5],ticks=20..20
+      anim 104: dirs=16,f=[11],unk=[10],ticks=34..34
+      anim 105: dirs=16,f=[8],unk=[7],ticks=21..21
+      anim 107: dirs=16,f=[7],unk=[6],ticks=17..17
+      anim 110: dirs=16,f=[8],unk=[7],ticks=21..21
+      anim 111: dirs=16,f=[11],unk=[10],ticks=34..34
+      anim 112: dirs=16,f=[8],unk=[7],ticks=21..21
+      anim 114: dirs=16,f=[7],unk=[6],ticks=17..17
+      anim 117: dirs=16,f=[11],unk=[10],ticks=29..29
+    MerryManStaff     : has=[40, 41, 44, 49, 103, 104, 105, 107, 110, 111, 112, 114, 117] missing=[42, 43, 46]
+      anim  40: dirs=16,f=[10],unk=[9],ticks=31..31
+      anim  41: dirs=16,f=[8],unk=[7],ticks=21..21
+      anim  44: dirs=16,f=[7],unk=[6],ticks=17..17
+      anim  49: dirs=16,f=[8],unk=[7],ticks=22..22
+      anim 103: dirs=16,f=[5],unk=[4],ticks=21..21
+      anim 104: dirs=16,f=[11],unk=[10],ticks=34..34
+      anim 105: dirs=16,f=[8],unk=[7],ticks=21..21
+      anim 107: dirs=16,f=[7],unk=[6],ticks=17..17
+      anim 110: dirs=16,f=[8],unk=[7],ticks=21..21
+      anim 111: dirs=16,f=[1],unk=[0],ticks=2..2
+      anim 112: dirs=16,f=[1],unk=[0],ticks=2..2
+      anim 114: dirs=16,f=[1],unk=[0],ticks=2..2
+      anim 117: dirs=16,f=[1],unk=[0],ticks=2..2
+    Trainer           : has=[40, 41, 44, 49, 103, 104, 105, 107, 110] missing=[42, 43, 46, 111, 112, 114, 117]
+      anim  40: dirs=16,f=[10],unk=[9],ticks=29..29
+      anim  41: dirs=16,f=[8],unk=[7],ticks=20..20
+      anim  44: dirs=16,f=[7],unk=[6],ticks=17..17
+      anim  49: dirs=16,f=[8],unk=[7],ticks=24..24
+      anim 103: dirs=16,f=[4],unk=[3],ticks=17..17
+      anim 104: dirs=16,f=[10],unk=[9],ticks=30..30
+      anim 105: dirs=16,f=[8],unk=[7],ticks=20..20
+      anim 107: dirs=16,f=[7],unk=[6],ticks=17..17
+      anim 110: dirs=16,f=[9],unk=[8],ticks=25..25
+    Longchamp         : has=[40, 41, 44, 49, 103, 104, 105, 107, 110] missing=[42, 43, 46, 111, 112, 114, 117]
+      anim  40: dirs=16,f=[10],unk=[9],ticks=31..31
+      anim  41: dirs=16,f=[8],unk=[7],ticks=21..21
+      anim  44: dirs=16,f=[7],unk=[6],ticks=17..17
+      anim  49: dirs=16,f=[8],unk=[7],ticks=24..24
+      anim 103: dirs=16,f=[5],unk=[4],ticks=18..18
+      anim 104: dirs=16,f=[8],unk=[7],ticks=26..26
+      anim 105: dirs=16,f=[8],unk=[7],ticks=21..21
+      anim 107: dirs=16,f=[7],unk=[6],ticks=17..17
+      anim 110: dirs=16,f=[8],unk=[7],ticks=24..24
+    PrinceJohn        : has=[40, 41, 44, 49] missing=[42, 43, 46, 103, 104, 105, 107, 110, 111, 112, 114, 117]
+      anim  40: dirs=16,f=[10],unk=[9],ticks=31..31
+      anim  41: dirs=16,f=[8],unk=[7],ticks=21..21
+      anim  44: dirs=16,f=[7],unk=[6],ticks=17..17
+      anim  49: dirs=16,f=[8],unk=[7],ticks=24..24
+    Guisbourne        : has=[40, 41, 44, 49, 103, 104, 105, 107, 110] missing=[42, 43, 46, 111, 112, 114, 117]
+      anim  40: dirs=16,f=[10],unk=[9],ticks=31..31
+      anim  41: dirs=16,f=[8],unk=[7],ticks=21..21
+      anim  44: dirs=16,f=[7],unk=[6],ticks=17..17
+      anim  49: dirs=16,f=[8],unk=[7],ticks=24..24
+      anim 103: dirs=16,f=[5],unk=[4],ticks=18..18
+      anim 104: dirs=16,f=[8],unk=[7],ticks=26..26
+      anim 105: dirs=16,f=[8],unk=[7],ticks=21..21
+      anim 107: dirs=16,f=[7],unk=[6],ticks=17..17
+      anim 110: dirs=16,f=[8],unk=[7],ticks=24..24
+    sherif            : has=[] missing=[40, 41, 42, 43, 44, 46, 49, 103, 104, 105, 107, 110, 111, 112, 114, 117]
+  Civilians:
+    ManCivilianPoor   : has=[40, 41, 44, 49] missing=[42, 43, 46, 103, 104, 105, 107, 110, 111, 112, 114, 117]
+      anim  40: dirs=16,f=[10],unk=[9],ticks=30..30
+      anim  41: dirs=16,f=[8],unk=[7],ticks=21..21
+      anim  44: dirs=16,f=[7],unk=[6],ticks=17..17
+      anim  49: dirs=16,f=[8],unk=[7],ticks=24..24
+    WomanCivilianPoor : has=[40, 41, 44, 49] missing=[42, 43, 46, 103, 104, 105, 107, 110, 111, 112, 114, 117]
+      anim  40: dirs=16,f=[10],unk=[9],ticks=30..30
+      anim  41: dirs=16,f=[8],unk=[7],ticks=21..21
+      anim  44: dirs=16,f=[7],unk=[6],ticks=17..17
+      anim  49: dirs=16,f=[8],unk=[7],ticks=24..24
+    Child             : has=[40, 41, 44, 49] missing=[42, 43, 46, 103, 104, 105, 107, 110, 111, 112, 114, 117]
+      anim  40: dirs=16,f=[10],unk=[9],ticks=31..31
+      anim  41: dirs=16,f=[8],unk=[7],ticks=21..21
+      anim  44: dirs=16,f=[7],unk=[6],ticks=17..17
+      anim  49: dirs=16,f=[8],unk=[7],ticks=24..24
+    TaxeCollector     : has=[40, 41, 44, 49] missing=[42, 43, 46, 103, 104, 105, 107, 110, 111, 112, 114, 117]
+      anim  40: dirs=16,f=[10],unk=[9],ticks=31..31
+      anim  41: dirs=16,f=[8],unk=[7],ticks=21..21
+      anim  44: dirs=16,f=[7],unk=[6],ticks=17..17
+      anim  49: dirs=16,f=[8],unk=[7],ticks=24..24
+    Mendicant         : has=[] missing=[40, 41, 42, 43, 44, 46, 49, 103, 104, 105, 107, 110, 111, 112, 114, 117]
+
+-- crouch_13_14_16_18 --
+  Heroes:
+    RobinHood         : has=[13, 14, 16, 18] missing=[]
+      anim  13: dirs=16,f=[4],unk=[3],ticks=10..10
+      anim  14: dirs=16,f=[6],unk=[5],ticks=39..39
+      anim  16: dirs=16,f=[14],unk=[13],ticks=32..32
+      anim  18: dirs=16,f=[4],unk=[2],ticks=9..9
+    RobinTown         : has=[13, 14, 16, 18] missing=[]
+      anim  13: dirs=16,f=[4],unk=[3],ticks=10..10
+      anim  14: dirs=16,f=[6],unk=[5],ticks=39..39
+      anim  16: dirs=16,f=[14],unk=[13],ticks=32..32
+      anim  18: dirs=16,f=[4],unk=[2],ticks=9..9
+    LittleJohn        : has=[13, 14, 16, 18] missing=[]
+      anim  13: dirs=16,f=[5],unk=[4],ticks=11..11
+      anim  14: dirs=16,f=[6],unk=[5],ticks=40..40
+      anim  16: dirs=16,f=[14],unk=[13],ticks=32..32
+      anim  18: dirs=16,f=[5],unk=[3],ticks=10..10
+    Friar Tuck        : has=[13, 14, 16, 18] missing=[]
+      anim  13: dirs=16,f=[5],unk=[3],ticks=11..11
+      anim  14: dirs=16,f=[6],unk=[5],ticks=39..39
+      anim  16: dirs=16,f=[13],unk=[12],ticks=30..30
+      anim  18: dirs=16,f=[5],unk=[4],ticks=11..11
+    Stuteley          : has=[13, 14, 16, 18] missing=[]
+      anim  13: dirs=16,f=[4],unk=[3],ticks=10..10
+      anim  14: dirs=16,f=[6],unk=[5],ticks=39..39
+      anim  16: dirs=16,f=[12],unk=[11],ticks=28..28
+      anim  18: dirs=16,f=[4],unk=[3],ticks=12..12
+    WillScarlet       : has=[13, 14, 16, 18] missing=[]
+      anim  13: dirs=16,f=[4],unk=[3],ticks=10..10
+      anim  14: dirs=16,f=[6],unk=[5],ticks=39..39
+      anim  16: dirs=16,f=[14],unk=[13],ticks=32..32
+      anim  18: dirs=16,f=[4],unk=[3],ticks=12..12
+    LadyMarian        : has=[13, 14, 16, 18] missing=[]
+      anim  13: dirs=16,f=[4],unk=[3],ticks=8..8
+      anim  14: dirs=16,f=[6],unk=[5],ticks=39..39
+      anim  16: dirs=16,f=[14],unk=[13],ticks=31..31
+      anim  18: dirs=16,f=[4],unk=[2],ticks=9..9
+    MerryManA         : has=[13, 14, 16, 18] missing=[]
+      anim  13: dirs=16,f=[4],unk=[3],ticks=10..10
+      anim  14: dirs=16,f=[6],unk=[5],ticks=39..39
+      anim  16: dirs=16,f=[13],unk=[12],ticks=30..30
+      anim  18: dirs=16,f=[4],unk=[2],ticks=10..10
+    MerryManB         : has=[13, 14, 16, 18] missing=[]
+      anim  13: dirs=16,f=[5],unk=[3],ticks=11..11
+      anim  14: dirs=16,f=[6],unk=[5],ticks=39..39
+      anim  16: dirs=16,f=[13],unk=[12],ticks=30..30
+      anim  18: dirs=16,f=[5],unk=[2],ticks=9..9
+    MerryManC         : has=[13, 14, 16, 18] missing=[]
+      anim  13: dirs=16,f=[5],unk=[4],ticks=11..11
+      anim  14: dirs=16,f=[6],unk=[5],ticks=39..39
+      anim  16: dirs=16,f=[12],unk=[11],ticks=28..28
+      anim  18: dirs=16,f=[5],unk=[3],ticks=10..10
+  Soldiers:
+    Guard A00         : has=[] missing=[13, 14, 16, 18]
+    Guard B00         : has=[] missing=[13, 14, 16, 18]
+    Soldier A00       : has=[] missing=[13, 14, 16, 18]
+    Soldier B00       : has=[] missing=[13, 14, 16, 18]
+    Knight01          : has=[] missing=[13, 14, 16, 18]
+    Officier B00      : has=[] missing=[13, 14, 16, 18]
+    Archer00          : has=[] missing=[13, 14, 16, 18]
+    Crossbowman00     : has=[] missing=[13, 14, 16, 18]
+    MerryManBow       : has=[] missing=[13, 14, 16, 18]
+    MerryManStaff     : has=[] missing=[13, 14, 16, 18]
+    Trainer           : has=[] missing=[13, 14, 16, 18]
+    Longchamp         : has=[] missing=[13, 14, 16, 18]
+    PrinceJohn        : has=[] missing=[13, 14, 16, 18]
+    Guisbourne        : has=[] missing=[13, 14, 16, 18]
+    sherif            : has=[] missing=[13, 14, 16, 18]
+  Civilians:
+    ManCivilianPoor   : has=[] missing=[13, 14, 16, 18]
+    WomanCivilianPoor : has=[] missing=[13, 14, 16, 18]
+    Child             : has=[] missing=[13, 14, 16, 18]
+    TaxeCollector     : has=[] missing=[13, 14, 16, 18]
+    Mendicant         : has=[] missing=[13, 14, 16, 18]
+
+-- pickup_126_248 --
+  Heroes:
+    RobinHood         : has=[126, 248] missing=[]
+      anim 126: dirs=16,f=[11],unk=[6],ticks=29..29
+      anim 248: dirs=16,f=[5],unk=[3],ticks=15..15
+    RobinTown         : has=[126, 248] missing=[]
+      anim 126: dirs=16,f=[11],unk=[6],ticks=29..29
+      anim 248: dirs=16,f=[5],unk=[3],ticks=15..15
+    LittleJohn        : has=[126, 248] missing=[]
+      anim 126: dirs=16,f=[8],unk=[3],ticks=19..19
+      anim 248: dirs=16,f=[4],unk=[2],ticks=11..11
+    Friar Tuck        : has=[126, 248] missing=[]
+      anim 126: dirs=16,f=[9],unk=[4],ticks=23..23
+      anim 248: dirs=16,f=[10],unk=[4],ticks=26..26
+    Stuteley          : has=[126, 248] missing=[]
+      anim 126: dirs=16,f=[9],unk=[4],ticks=28..28
+      anim 248: dirs=16,f=[6],unk=[3],ticks=17..17
+    WillScarlet       : has=[126, 248] missing=[]
+      anim 126: dirs=16,f=[12],unk=[6],ticks=23..23
+      anim 248: dirs=16,f=[6],unk=[3],ticks=15..15
+    LadyMarian        : has=[126, 248] missing=[]
+      anim 126: dirs=16,f=[10],unk=[5],ticks=25..25
+      anim 248: dirs=16,f=[4],unk=[2],ticks=13..13
+    MerryManA         : has=[126, 248] missing=[]
+      anim 126: dirs=16,f=[10],unk=[5],ticks=28..28
+      anim 248: dirs=16,f=[5],unk=[3],ticks=14..14
+    MerryManB         : has=[126, 248] missing=[]
+      anim 126: dirs=16,f=[12],unk=[6],ticks=27..27
+      anim 248: dirs=16,f=[8],unk=[4],ticks=20..20
+    MerryManC         : has=[126, 248] missing=[]
+      anim 126: dirs=16,f=[11],unk=[6],ticks=28..28
+      anim 248: dirs=16,f=[5],unk=[2],ticks=14..14
+  Soldiers:
+    Guard A00         : has=[] missing=[126, 248]
+    Guard B00         : has=[] missing=[126, 248]
+    Soldier A00       : has=[] missing=[126, 248]
+    Soldier B00       : has=[] missing=[126, 248]
+    Knight01          : has=[] missing=[126, 248]
+    Officier B00      : has=[] missing=[126, 248]
+    Archer00          : has=[] missing=[126, 248]
+    Crossbowman00     : has=[] missing=[126, 248]
+    MerryManBow       : has=[] missing=[126, 248]
+    MerryManStaff     : has=[] missing=[126, 248]
+    Trainer           : has=[] missing=[126, 248]
+    Longchamp         : has=[] missing=[126, 248]
+    PrinceJohn        : has=[] missing=[126, 248]
+    Guisbourne        : has=[] missing=[126, 248]
+    sherif            : has=[] missing=[126, 248]
+  Civilians:
+    ManCivilianPoor   : has=[] missing=[126, 248]
+    WomanCivilianPoor : has=[] missing=[126, 248]
+    Child             : has=[] missing=[126, 248]
+    TaxeCollector     : has=[] missing=[126, 248]
+    Mendicant         : has=[] missing=[126, 248]
+
+-- fist_staff_138_139 --
+  Heroes:
+    RobinHood         : has=[138, 139] missing=[]
+      anim 138: dirs=16,f=[7],unk=[6],ticks=20..20
+      anim 139: dirs=16,f=[7],unk=[4],ticks=16..16
+    RobinTown         : has=[138, 139] missing=[]
+      anim 138: dirs=16,f=[7],unk=[6],ticks=20..20
+      anim 139: dirs=16,f=[9],unk=[7],ticks=17..17
+    LittleJohn        : has=[138, 139] missing=[]
+      anim 138: dirs=16,f=[7],unk=[6],ticks=21..21
+      anim 139: dirs=16,f=[6],unk=[4],ticks=14..14
+    Friar Tuck        : has=[138, 139] missing=[]
+      anim 138: dirs=16,f=[8],unk=[6],ticks=23..23
+      anim 139: dirs=16,f=[8],unk=[6],ticks=17..17
+    Stuteley          : has=[138, 139] missing=[]
+      anim 138: dirs=16,f=[7],unk=[6],ticks=21..21
+      anim 139: dirs=16,f=[8],unk=[6],ticks=18..18
+    WillScarlet       : has=[138, 139] missing=[]
+      anim 138: dirs=16,f=[7],unk=[6],ticks=21..21
+      anim 139: dirs=16,f=[8],unk=[6],ticks=17..17
+    LadyMarian        : has=[138, 139] missing=[]
+      anim 138: dirs=16,f=[7],unk=[6],ticks=20..20
+      anim 139: dirs=16,f=[7],unk=[5],ticks=16..16
+    MerryManA         : has=[138, 139] missing=[]
+      anim 138: dirs=16,f=[7],unk=[6],ticks=20..20
+      anim 139: dirs=16,f=[6],unk=[4],ticks=17..17
+    MerryManB         : has=[138, 139] missing=[]
+      anim 138: dirs=16,f=[7],unk=[6],ticks=21..21
+      anim 139: dirs=16,f=[5],unk=[3],ticks=11..11
+    MerryManC         : has=[138, 139] missing=[]
+      anim 138: dirs=16,f=[7],unk=[6],ticks=21..21
+      anim 139: dirs=16,f=[8],unk=[6],ticks=18..18
+  Soldiers:
+    Guard A00         : has=[] missing=[138, 139]
+    Guard B00         : has=[] missing=[138, 139]
+    Soldier A00       : has=[] missing=[138, 139]
+    Soldier B00       : has=[] missing=[138, 139]
+    Knight01          : has=[] missing=[138, 139]
+    Officier B00      : has=[] missing=[138, 139]
+    Archer00          : has=[] missing=[138, 139]
+    Crossbowman00     : has=[] missing=[138, 139]
+    MerryManBow       : has=[] missing=[138, 139]
+    MerryManStaff     : has=[138, 139] missing=[]
+      anim 138: dirs=16,f=[1],unk=[0],ticks=2..2
+      anim 139: dirs=16,f=[1],unk=[0],ticks=2..2
+    Trainer           : has=[] missing=[138, 139]
+    Longchamp         : has=[] missing=[138, 139]
+    PrinceJohn        : has=[] missing=[138, 139]
+    Guisbourne        : has=[] missing=[138, 139]
+    sherif            : has=[] missing=[138, 139]
+  Civilians:
+    ManCivilianPoor   : has=[] missing=[138, 139]
+    WomanCivilianPoor : has=[] missing=[138, 139]
+    Child             : has=[] missing=[138, 139]
+    TaxeCollector     : has=[] missing=[138, 139]
+    Mendicant         : has=[] missing=[138, 139]

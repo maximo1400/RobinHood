@@ -40,7 +40,7 @@ key_set = "default1"    # "default1" | "default2"
 
 ---
 
-## 3. Campaign Progress (`campaign.toml`, version `1`)
+## 3. Campaign Progress (`campaign.toml`, version `2`; version 1 files are migrated on load, see `notes/campaign.md`)
 
 Tracks `crate::campaign::Campaign` across sessions:
 

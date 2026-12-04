@@ -37,7 +37,7 @@ an engine stand-in.
   then turn back; backward: index−1 until 0, then forward with index 1. **Every path ping-pongs**;
   loops are made with `Goto 0` on the last point. A one-point path is a post: its program is re-run
   with a wait of 100.
-- Data over all missions **[D]**: 2,868 programs; op counts op3 2203, op4 3450, op7 370, 0xb/0xc 364
+- Data over all missions **[D]** (review r8 recount: 2,859 non-cart programs, 82 branch sets with >1 option, cond 1 ×225, cond 2 ×304, 2,463 BORG + 427 OILE actors; the figures below are the earlier count): 2,868 programs; op counts op3 2203, op4 3450, op7 370, 0xb/0xc 364
   each; 285 probabilistic options; cond 1 ×217, cond 2 ×298. Path users: soldier `path` 2686,
   soldier `path2` 1466 (311 valid indices), civilians 465.
 - `path2` **[I]**: probably the alert path (native #220 `SwitchToAlertPath`); not used yet.
