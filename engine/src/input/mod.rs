@@ -154,6 +154,7 @@ impl KeyConfig {
 
     pub fn load(gd: &GameData, key_set: KeySet) -> Result<Self> {
         let filename = match key_set {
+            KeySet::Wasd => "keyset1.cfg",
             KeySet::Default1 => "keyset1.cfg",
             KeySet::Default2 => "keyset2.cfg",
         };
@@ -168,6 +169,7 @@ impl KeyConfig {
     /// Built-in fallback matching `keyset1.cfg` / `keyset2.cfg` when game data is absent.
     pub fn fallback(key_set: KeySet) -> Self {
         match key_set {
+            KeySet::Wasd => Self::fallback(KeySet::Default1),
             KeySet::Default1 => Self {
                 keyset_id: 2,
                 keys: [
@@ -221,6 +223,28 @@ impl InputBindings {
         Self { config, action_to_sc, sc_to_action }
     }
 
+    /// Built-in WASD camera controls with non-conflicting defaults for gameplay actions.
+    pub fn wasd() -> Self {
+        let mut bindings = Self::from_config(KeyConfig::fallback(KeySet::Default1));
+        bindings.bind(BindAction::GetUp, Scancode::E);
+        bindings.bind(BindAction::UnselectAll, Scancode::X);
+        bindings.bind(BindAction::SaveQuickAction, Scancode::Z);
+        bindings.bind(BindAction::ScrollUp, Scancode::W);
+        bindings.bind(BindAction::ScrollDown, Scancode::S);
+        bindings.bind(BindAction::ScrollLeft, Scancode::A);
+        bindings.bind(BindAction::ScrollRight, Scancode::D);
+        bindings
+    }
+
+    fn bind(&mut self, action: BindAction, sc: Scancode) {
+        let slot = action.slot();
+        if let Some(old) = self.action_to_sc[slot] {
+            self.sc_to_action.remove(&old);
+        }
+        self.action_to_sc[slot] = Some(sc);
+        self.sc_to_action.insert(sc, action);
+    }
+
     pub fn load(gd: &GameData, key_set: KeySet) -> Self {
         let cfg = KeyConfig::load(gd, key_set).unwrap_or_else(|e| {
             eprintln!("warning: keyset {key_set:?}: {e:#}; using built-in table");
@@ -245,6 +269,7 @@ impl InputBindings {
 /// Both preset tables (`Default1` = `keyset1.cfg`, `Default2` = `keyset2.cfg`).
 #[derive(Debug, Clone)]
 pub struct KeyBindingSet {
+    pub wasd: InputBindings,
     pub default1: InputBindings,
     pub default2: InputBindings,
 }
@@ -252,6 +277,7 @@ pub struct KeyBindingSet {
 impl KeyBindingSet {
     pub fn load(gd: &GameData) -> Self {
         Self {
+            wasd: InputBindings::wasd(),
             default1: InputBindings::load(gd, KeySet::Default1),
             default2: InputBindings::load(gd, KeySet::Default2),
         }
@@ -259,6 +285,7 @@ impl KeyBindingSet {
 
     pub fn fallback() -> Self {
         Self {
+            wasd: InputBindings::wasd(),
             default1: InputBindings::from_config(KeyConfig::fallback(KeySet::Default1)),
             default2: InputBindings::from_config(KeyConfig::fallback(KeySet::Default2)),
         }
@@ -266,6 +293,7 @@ impl KeyBindingSet {
 
     pub fn get(&self, key_set: KeySet) -> &InputBindings {
         match key_set {
+            KeySet::Wasd => &self.wasd,
             KeySet::Default1 => &self.default1,
             KeySet::Default2 => &self.default2,
         }
@@ -387,6 +415,19 @@ mod tests {
     use crate::text::TextSystem;
 
     #[test]
+    fn wasd_preset_reserves_camera_keys() {
+        let set = KeyBindingSet::fallback();
+        let bindings = set.get(KeySet::Wasd);
+        assert_eq!(bindings.action_for(Scancode::W), Some(BindAction::ScrollUp));
+        assert_eq!(bindings.action_for(Scancode::A), Some(BindAction::ScrollLeft));
+        assert_eq!(bindings.action_for(Scancode::S), Some(BindAction::ScrollDown));
+        assert_eq!(bindings.action_for(Scancode::D), Some(BindAction::ScrollRight));
+        assert_eq!(bindings.action_for(Scancode::E), Some(BindAction::GetUp));
+        assert_eq!(bindings.action_for(Scancode::X), Some(BindAction::UnselectAll));
+        assert_eq!(bindings.action_for(Scancode::Z), Some(BindAction::SaveQuickAction));
+    }
+
+    #[test]
     fn parses_both_keyset_configs_and_maps_text_labels() {
         let Some(gd) = test_game_data() else { return };
         let k1 = KeyConfig::load(&gd, KeySet::Default1).unwrap();
@@ -434,6 +475,15 @@ mod tests {
         assert_eq!(b2.action_for(Scancode::Kp9), Some(BindAction::Action3));
         assert_eq!(b2.action_for(Scancode::KpMultiply), Some(BindAction::ToggleMinimap));
         assert_eq!(b2.action_for(Scancode::RAlt), Some(BindAction::DisplayFov));
+
+        let wasd = set.get(KeySet::Wasd);
+        assert_eq!(wasd.action_for(Scancode::W), Some(BindAction::ScrollUp));
+        assert_eq!(wasd.action_for(Scancode::A), Some(BindAction::ScrollLeft));
+        assert_eq!(wasd.action_for(Scancode::S), Some(BindAction::ScrollDown));
+        assert_eq!(wasd.action_for(Scancode::D), Some(BindAction::ScrollRight));
+        assert_eq!(wasd.action_for(Scancode::E), Some(BindAction::GetUp));
+        assert_eq!(wasd.action_for(Scancode::X), Some(BindAction::UnselectAll));
+        assert_eq!(wasd.action_for(Scancode::Z), Some(BindAction::SaveQuickAction));
 
         // Reject corrupt header/size.
         assert!(KeyConfig::parse(&[0u8; 10]).is_err());

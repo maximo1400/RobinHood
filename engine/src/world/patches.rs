@@ -129,7 +129,9 @@ impl PatchSystem {
         sprites: &mut [Sprite],
         mut nav: Option<&mut NavMesh>,
     ) -> bool {
-        let Some(p) = self.patches.get_mut(patch_idx) else { return false };
+        let Some(p) = self.patches.get_mut(patch_idx) else {
+            return false;
+        };
         if p.active != active {
             p.active = active;
             if active {
@@ -151,8 +153,15 @@ impl PatchSystem {
     }
 
     /// Toggle whether a patch's sprite animation is visible (`SetPatchAnimationActive`, #244).
-    pub fn set_patch_anim_active(&mut self, patch_idx: usize, anim_active: bool, sprites: &mut [Sprite]) -> bool {
-        let Some(p) = self.patches.get_mut(patch_idx) else { return false };
+    pub fn set_patch_anim_active(
+        &mut self,
+        patch_idx: usize,
+        anim_active: bool,
+        sprites: &mut [Sprite],
+    ) -> bool {
+        let Some(p) = self.patches.get_mut(patch_idx) else {
+            return false;
+        };
         p.anim_active = anim_active;
         self.apply_sprite(patch_idx, sprites);
         true
@@ -160,14 +169,23 @@ impl PatchSystem {
 
     /// Set `patch+0xc` flag (`SetPatchFlagC`, #254).
     pub fn set_patch_flag_c(&mut self, patch_idx: usize, value: bool) -> bool {
-        let Some(p) = self.patches.get_mut(patch_idx) else { return false };
+        let Some(p) = self.patches.get_mut(patch_idx) else {
+            return false;
+        };
         p.flag_c = value;
         true
     }
 
     /// Open or close a `FARM` gate/door directly (`SetDoorActivation`, #191).
-    pub fn set_gate_open(&mut self, gate_idx: usize, open: bool, nav: Option<&mut NavMesh>) -> bool {
-        let Some(slot) = self.door_enabled.get_mut(gate_idx) else { return false };
+    pub fn set_gate_open(
+        &mut self,
+        gate_idx: usize,
+        open: bool,
+        nav: Option<&mut NavMesh>,
+    ) -> bool {
+        let Some(slot) = self.door_enabled.get_mut(gate_idx) else {
+            return false;
+        };
         *slot = open;
         if let Some(n) = nav {
             n.set_door_enabled(gate_idx, open);
@@ -208,7 +226,11 @@ impl PatchSystem {
         self.mask_enabled.fill(true);
         self.obstacle_enabled.fill(true);
         for p in &self.patches {
-            let (enable_cells, disable_cells) = if p.active { (&p.cells_on, &p.cells_off) } else { (&p.cells_off, &p.cells_on) };
+            let (enable_cells, disable_cells) = if p.active {
+                (&p.cells_on, &p.cells_off)
+            } else {
+                (&p.cells_off, &p.cells_on)
+            };
             for &cell in enable_cells {
                 if let Some(&mi) = self.layer_masks.get(&cell) {
                     self.mask_enabled[mi] = true;
@@ -219,7 +241,11 @@ impl PatchSystem {
                     self.mask_enabled[mi] = false;
                 }
             }
-            let (enable_obs, disable_obs) = if p.active { (&p.obs_on, &p.obs_off) } else { (&p.obs_off, &p.obs_on) };
+            let (enable_obs, disable_obs) = if p.active {
+                (&p.obs_on, &p.obs_off)
+            } else {
+                (&p.obs_off, &p.obs_on)
+            };
             for &obs in enable_obs {
                 if let Some(slot) = self.obstacle_enabled.get_mut(obs as usize) {
                     *slot = true;
@@ -236,7 +262,9 @@ impl PatchSystem {
     fn apply_sprite(&self, patch_idx: usize, sprites: &mut [Sprite]) {
         let p = &self.patches[patch_idx];
         let Some(si) = p.sprite else { return };
-        let Some(sp) = sprites.get_mut(si) else { return };
+        let Some(sp) = sprites.get_mut(si) else {
+            return;
+        };
         if !p.anim_active {
             sp.hidden = true;
             return;

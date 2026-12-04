@@ -295,6 +295,12 @@ impl Hud {
         self.cursor = crate::game::context_cursor(scene, self, selected, armed, p, tick);
     }
 
+    pub fn cancel_mouse_press(&mut self) {
+        self.pressed_hero = None;
+        self.pressed_btn = None;
+        self.dragging_minimap = false;
+    }
+
     /// Screen rectangle of the minimap panel `(x, y, w, h)`. Returns zero-sized if hidden/missing.
     pub fn minimap_rect(&self) -> RectI {
         if !self.show_minimap {
@@ -425,8 +431,8 @@ impl Hud {
                 self.show_enemy_fov = !self.show_enemy_fov;
                 UiAction::ToggleEnemyFov
             }
-            HudBtnId::ZoomIn => UiAction::ZoomDelta(0.2),
-            HudBtnId::ZoomOut => UiAction::ZoomDelta(-0.2),
+            HudBtnId::ZoomIn => UiAction::ZoomDelta(0.1),
+            HudBtnId::ZoomOut => UiAction::ZoomDelta(-0.1),
             HudBtnId::Horn => UiAction::SoundHorn,
         }
     }

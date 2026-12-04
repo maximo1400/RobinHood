@@ -57,6 +57,7 @@ pub enum Difficulty {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum KeySet {
     #[default]
+    Wasd,
     Default1,
     Default2,
 }
@@ -84,7 +85,7 @@ impl Default for MenuSettings {
             alpha_fov: true,
             display_outlines: true,
             difficulty: Difficulty::Medium,
-            key_set: KeySet::Default1,
+            key_set: KeySet::Wasd,
         }
     }
 }
@@ -874,18 +875,20 @@ impl Menu {
                 }
 
                 let ks_y = py + 440;
-                let kbw = 114;
-                let kx0 = px + pw - 60 - (kbw * 2 + 10);
+                let kbw = 150;
+                let gap = 5;
+                let kx0 = px + pw - 20 - (kbw * 3 + gap * 2);
                 for (i, (idx, fb, ks)) in [
-                    (21, "Default 1", KeySet::Default1),
-                    (22, "Default 2", KeySet::Default2),
+                    (0, "WASD", KeySet::Wasd),
+                    (0, "Original keys", KeySet::Default1),
+                    (0, "Numpad", KeySet::Default2),
                 ]
                 .into_iter()
                 .enumerate()
                 {
                     buttons.push(BtnSpec {
-                        rect: RectI::new(kx0 + i as i32 * (kbw + 10), ks_y, kbw, 34),
-                        label: self.label_or(sys, idx, fb),
+                        rect: RectI::new(kx0 + i as i32 * (kbw + gap), ks_y, kbw, 34),
+                        label: if idx == 0 { fb.to_string() } else { self.label_or(sys, idx, fb) },
                         action: BtnAction::SetKeySet(ks),
                         enabled: true,
                         selected: self.settings.key_set == ks,

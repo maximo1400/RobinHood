@@ -99,25 +99,37 @@ pub struct GameFlow {
 
 impl GameFlow {
     pub fn new(campaign: Option<Campaign>) -> GameFlow {
-        GameFlow { state: State::Menu, mission: None, campaign, in_campaign: false, map_pick: None, notice: None }
+        GameFlow {
+            state: State::Menu,
+            mission: None,
+            campaign,
+            in_campaign: false,
+            map_pick: None,
+            notice: None,
+        }
     }
 
     /// The loaded mission is the HQ.
     pub fn in_hq(&self) -> bool {
-        self.mission.as_deref().is_some_and(|m| m.eq_ignore_ascii_case(HQ_FILE))
+        self.mission
+            .as_deref()
+            .is_some_and(|m| m.eq_ignore_ascii_case(HQ_FILE))
     }
 
     /// Team for loading `stem`: the campaign team when `stem` is the campaign's current mission.
     pub fn team_for_load(&self, stem: &str) -> Option<Vec<String>> {
         let c = self.campaign.as_ref().filter(|_| self.in_campaign)?;
         let cur = c.current.as_deref().and_then(|id| c.by_id(id))?;
-        (cur.file.eq_ignore_ascii_case(stem) && cur.playable() && !c.team.is_empty()).then(|| c.team_rhs())
+        (cur.file.eq_ignore_ascii_case(stem) && cur.playable() && !c.team.is_empty())
+            .then(|| c.team_rhs())
     }
 
     /// Go to the campaign's next stop (`Campaign::advance`): a mission (briefing first), the HQ with
     /// the campaign map, or the main menu when the campaign is over.
     pub fn advance_campaign(&mut self) -> Command {
-        let Some(c) = self.campaign.as_mut() else { return Command::None };
+        let Some(c) = self.campaign.as_mut() else {
+            return Command::None;
+        };
         match c.advance() {
             Destination::Mission(i) => {
                 let file = c.missions[i].file.clone();
@@ -127,7 +139,10 @@ impl GameFlow {
                 self.mission = Some(HQ_FILE.to_string());
                 self.in_campaign = true;
                 self.state = State::CampaignMap;
-                self.map_pick = self.campaign.as_ref().and_then(|c| c.map_marks().first().map(|m| m.mission));
+                self.map_pick = self
+                    .campaign
+                    .as_ref()
+                    .and_then(|c| c.map_marks().first().map(|m| m.mission));
                 self.notice = None;
                 Command::Load(HQ_FILE.to_string())
             }
@@ -137,7 +152,12 @@ impl GameFlow {
 
     /// Campaign map: highlight an offered mission.
     pub fn map_select(&mut self, idx: usize) {
-        if self.state == State::CampaignMap && self.campaign.as_ref().is_some_and(|c| c.offer.contains(&idx)) {
+        if self.state == State::CampaignMap
+            && self
+                .campaign
+                .as_ref()
+                .is_some_and(|c| c.offer.contains(&idx))
+        {
             self.map_pick = Some(idx);
         }
     }
@@ -148,12 +168,18 @@ impl GameFlow {
         if self.state != State::CampaignMap {
             return Command::None;
         }
-        let (Some(c), Some(i)) = (self.campaign.as_mut(), self.map_pick) else { return Command::None };
+        let (Some(c), Some(i)) = (self.campaign.as_mut(), self.map_pick) else {
+            return Command::None;
+        };
         if !c.choose(i, prepare) {
             return Command::None;
         }
         self.notice = None;
-        self.state = if prepare { State::TeamSelect } else { State::Playing };
+        self.state = if prepare {
+            State::TeamSelect
+        } else {
+            State::Playing
+        };
         Command::None
     }
 
@@ -170,7 +196,9 @@ impl GameFlow {
         if self.state != State::Playing || !self.in_hq() {
             return;
         }
-        let Some(c) = self.campaign.as_mut() else { return };
+        let Some(c) = self.campaign.as_mut() else {
+            return;
+        };
         if c.chosen.is_some() {
             c.prepare = true;
             self.state = State::TeamSelect;
@@ -185,10 +213,24 @@ impl GameFlow {
         if self.state != State::TeamSelect {
             return;
         }
-        let Some(c) = self.campaign.as_mut() else { return };
-        let required = c.band.get(b).is_some_and(|m| c.team.contains(&b) && c.required().iter().any(|&r| r == m.profile || (r <= 1 && m.profile <= 1)));
+        let Some(c) = self.campaign.as_mut() else {
+            return;
+        };
+        let required = c.band.get(b).is_some_and(|m| {
+            c.team.contains(&b)
+                && c.required()
+                    .iter()
+                    .any(|&r| r == m.profile || (r <= 1 && m.profile <= 1))
+        });
         if !c.toggle_member(b) {
-            self.notice = Some(if required { NOTICE_REQUIRED } else { NOTICE_FULL }.to_string());
+            self.notice = Some(
+                if required {
+                    NOTICE_REQUIRED
+                } else {
+                    NOTICE_FULL
+                }
+                .to_string(),
+            );
         } else {
             self.notice = None;
         }
@@ -223,7 +265,12 @@ impl GameFlow {
     /// Hand the campaign state to a freshly loaded mission's script host (HQ natives, #172/#173/#261,
     /// campaign values).
     pub fn link_script(&self, rt: &mut ScriptRuntime) {
-        let (Some(c), Some(m)) = (self.campaign.as_ref().filter(|_| self.in_campaign), self.mission.as_deref()) else { return };
+        let (Some(c), Some(m)) = (
+            self.campaign.as_ref().filter(|_| self.in_campaign),
+            self.mission.as_deref(),
+        ) else {
+            return;
+        };
         let h = &mut rt.host;
         h.hq = c.hq_link(m);
         h.campaign_current = h.hq.chosen;
@@ -236,7 +283,9 @@ impl GameFlow {
 
     /// Refresh the HQ values a running HQ script reads after a map pick (#172, #173, #174, required PCs).
     pub fn relink_hq(&self, rt: &mut ScriptRuntime) {
-        let Some(c) = self.campaign.as_ref().filter(|_| self.in_hq()) else { return };
+        let Some(c) = self.campaign.as_ref().filter(|_| self.in_hq()) else {
+            return;
+        };
         let l = c.hq_link(HQ_FILE);
         let h = &mut rt.host;
         h.campaign_current = l.chosen;
@@ -252,7 +301,9 @@ impl GameFlow {
     /// Take back what the mission's scripts did (team, recruits, experiences, values, money) and the
     /// heroes' state, before the outcome is recorded or the HQ is left.
     pub fn absorb_script(&mut self, rt: &mut ScriptRuntime, scene: &Scene) {
-        let Some(c) = self.campaign.as_mut().filter(|_| self.in_campaign) else { return };
+        let Some(c) = self.campaign.as_mut().filter(|_| self.in_campaign) else {
+            return;
+        };
         let heroes: Vec<(String, bool, bool)> = scene
             .heroes()
             .into_iter()
@@ -264,7 +315,15 @@ impl GameFlow {
         let link = std::mem::take(&mut rt.host.hq);
         let money = std::mem::take(&mut rt.host.purse);
         c.absorb(&link, &rt.host.campaign, money, &heroes);
-        rt.host.hq = HqLink { in_hq: link.in_hq, chosen: link.chosen, previous: link.previous, hq_method: link.hq_method, team: link.team, required: link.required, ..Default::default() };
+        rt.host.hq = HqLink {
+            in_hq: link.in_hq,
+            chosen: link.chosen,
+            previous: link.previous,
+            hq_method: link.hq_method,
+            team: link.team,
+            required: link.required,
+            ..Default::default()
+        };
     }
 
     /// Start `stem` (from mission select, `--mission` or the campaign): load it, briefing first.
@@ -277,9 +336,16 @@ impl GameFlow {
 
     /// "Play!" / "Continue": the campaign's next stop (a chosen or direct mission, else the HQ).
     pub fn play_campaign(&mut self) -> Command {
-        let Some(c) = self.campaign.as_mut() else { return Command::None };
+        let Some(c) = self.campaign.as_mut() else {
+            return Command::None;
+        };
         // Continue an interrupted mission (quit to the menu mid-mission).
-        if let Some(m) = c.current.as_deref().and_then(|id| c.by_id(id)).filter(|m| m.playable() && !c.done.contains(&m.id)) {
+        if let Some(m) = c
+            .current
+            .as_deref()
+            .and_then(|id| c.by_id(id))
+            .filter(|m| m.playable() && !c.done.contains(&m.id))
+        {
             let file = m.file.clone();
             return self.start_mission(&file, true);
         }
@@ -345,7 +411,9 @@ impl GameFlow {
 
     /// Whether the outcome screen offers "Next mission".
     pub fn has_next(&self) -> bool {
-        self.state == State::Outcome(Outcome::Victory) && self.in_campaign && self.campaign.as_ref().is_some_and(|c| !c.won())
+        self.state == State::Outcome(Outcome::Victory)
+            && self.in_campaign
+            && self.campaign.as_ref().is_some_and(|c| !c.won())
     }
 
     /// The buttons of the outcome screen, in order.
@@ -393,13 +461,20 @@ impl GameFlow {
     pub fn on_ui(&mut self, action: &UiAction) -> Command {
         match (self.state, action) {
             (State::Menu, UiAction::StartMission(s)) => {
-                let c = self.campaign.as_ref().is_some_and(|c| c.next().is_some_and(|m| m.file.eq_ignore_ascii_case(s)));
+                let c = self
+                    .campaign
+                    .as_ref()
+                    .is_some_and(|c| c.next().is_some_and(|m| m.file.eq_ignore_ascii_case(s)));
                 self.start_mission(s, c)
             }
             (State::Menu, UiAction::PlayCampaign) => self.play_campaign(),
             (State::Menu, UiAction::NewCampaign) => self.new_campaign(),
-            (State::Menu | State::Playing | State::Paused, UiAction::LoadSlot(slot)) => Command::LoadSave(*slot),
-            (State::Playing | State::Paused, UiAction::SaveSlot(slot)) => Command::SaveToSlot(*slot),
+            (State::Menu | State::Playing | State::Paused, UiAction::LoadSlot(slot)) => {
+                Command::LoadSave(*slot)
+            }
+            (State::Playing | State::Paused, UiAction::SaveSlot(slot)) => {
+                Command::SaveToSlot(*slot)
+            }
             (State::Playing, UiAction::OpenPauseMenu) => {
                 self.state = State::Paused;
                 Command::OpenMenu(MenuScreen::Pause)
@@ -409,7 +484,14 @@ impl GameFlow {
                 Command::None
             }
             (State::Paused | State::Outcome(_), UiAction::RestartMission) => self.restart(),
-            (State::Paused | State::Outcome(_) | State::Briefing | State::CampaignMap | State::TeamSelect, UiAction::QuitToMainMenu) => {
+            (
+                State::Paused
+                | State::Outcome(_)
+                | State::Briefing
+                | State::CampaignMap
+                | State::TeamSelect,
+                UiAction::QuitToMainMenu,
+            ) => {
                 let c = self.back_to_menu();
                 debug_assert_eq!(c, Command::Unload);
                 Command::Unload
@@ -437,7 +519,11 @@ pub fn briefing_text(sys: &TextSystem, mission: &str) -> Option<(String, String,
     let t = sys.text_strings(red.title_text_id)?;
     let get = |i: usize| {
         let s = t.get(i).map(|s| s.trim()).unwrap_or_default();
-        if s.eq_ignore_ascii_case("NOTUSED") { String::new() } else { s.to_string() }
+        if s.eq_ignore_ascii_case("NOTUSED") {
+            String::new()
+        } else {
+            s.to_string()
+        }
     };
     let mut body = get(2);
     if body.is_empty() {
@@ -470,7 +556,11 @@ pub fn outcome_text(sys: &TextSystem, mission: &str, outcome: Outcome) -> Option
         Outcome::Defeat => &red.defeat,
     };
     let t = sys.text_strings(r.text_id)?;
-    let s: Vec<&str> = t.iter().map(|s| s.trim()).filter(|s| !s.is_empty()).collect();
+    let s: Vec<&str> = t
+        .iter()
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty())
+        .collect();
     (!s.is_empty()).then(|| s.join("\n"))
 }
 
@@ -482,7 +572,12 @@ fn hero_entity(rt: &ScriptRuntime, h: usize) -> Option<&crate::script::world::En
 /// Hero health for the HUD: `(hp, max)`. Max is the PC's `profile.cpf` health; heroes have no damage
 /// model yet, so hp is max, 0 when dead/captured and half when knocked out **[stand-in]**.
 pub fn hero_health(scene: &Scene, script: Option<&ScriptRuntime>, h: usize) -> (f32, f32) {
-    let max = scene.actions.heroes.get(&h).and_then(|x| x.stats.as_ref()).map_or(100.0, |s| s.health.max(1) as f32);
+    let max = scene
+        .actions
+        .heroes
+        .get(&h)
+        .and_then(|x| x.stats.as_ref())
+        .map_or(100.0, |s| s.health.max(1) as f32);
     match script.and_then(|rt| hero_entity(rt, h)) {
         Some(e) if e.dead || e.tied => (0.0, max),
         Some(e) if e.ko => (max * 0.5, max),
@@ -508,14 +603,28 @@ pub fn party_down(scene: &Scene, script: Option<&ScriptRuntime>) -> bool {
 /// Context cursor for the map point `p` (map pixels): what a click there would do for the selected
 /// heroes. `armed` = order armed by G/H/J. HUD hits are checked by the caller **[inf: the original
 /// cursor modes, `notes/hud-menus.md`]**.
-pub fn context_cursor(scene: &Scene, hud: &Hud, selected: &[usize], armed: Option<Order>, p: (f32, f32), tick: u64) -> CursorKind {
+pub fn context_cursor(
+    scene: &Scene,
+    hud: &Hud,
+    selected: &[usize],
+    armed: Option<Order>,
+    p: (f32, f32),
+    tick: u64,
+) -> CursorKind {
     if let Some(h) = scene.hero_at(p, tick) {
-        let slot = hud.heroes.iter().position(|x| x.sprite_idx == h).unwrap_or(0).min(4) as u8;
+        let slot = hud
+            .heroes
+            .iter()
+            .position(|x| x.sprite_idx == h)
+            .unwrap_or(0)
+            .min(4) as u8;
         return CursorKind::SelectHero(slot);
     }
     let lead = selected.first().copied();
     if let Some(v) = scene.npc_at(p, tick) {
-        let Some(h) = lead else { return CursorKind::Default };
+        let Some(h) = lead else {
+            return CursorKind::Default;
+        };
         if let Some(o) = armed {
             let ok = scene.can_order(h, o, v).is_ok();
             return match (o, ok) {
@@ -527,17 +636,34 @@ pub fn context_cursor(scene: &Scene, hud: &Hud, selected: &[usize], armed: Optio
         }
         let down = scene.actions.npcs.get(&v).is_some_and(|n| n.down());
         if down {
-            return if scene.can_order(h, Order::Carry, v).is_ok() { CursorKind::Interact } else { CursorKind::Cancel };
+            return if scene.can_order(h, Order::Carry, v).is_ok() {
+                CursorKind::Interact
+            } else {
+                CursorKind::Cancel
+            };
         }
-        return if scene.can_order(h, Order::Punch, v).is_ok() { CursorKind::Attack } else { CursorKind::AttackRed };
+        return if scene.can_order(h, Order::Punch, v).is_ok() {
+            CursorKind::Attack
+        } else {
+            CursorKind::AttackRed
+        };
     }
     if armed.is_some() {
         return CursorKind::Cancel;
     }
-    let Some(nav) = scene.nav.as_ref() else { return CursorKind::Walk };
+    if scene.scroll_at_tick(p, tick).is_some() {
+        return CursorKind::Interact;
+    }
+    let Some(nav) = scene.nav.as_ref() else {
+        return CursorKind::Walk;
+    };
     let near_door = nav.links.iter().any(|l| {
-        matches!(l.kind, crate::nav::LinkKind::Door | crate::nav::LinkKind::BuildingDoor)
-            && l.door.is_some_and(|d| (d.0 - p.0).powi(2) + (d.1 - p.1).powi(2) <= 24.0 * 24.0)
+        matches!(
+            l.kind,
+            crate::nav::LinkKind::Door | crate::nav::LinkKind::BuildingDoor
+        ) && l
+            .door
+            .is_some_and(|d| (d.0 - p.0).powi(2) + (d.1 - p.1).powi(2) <= 24.0 * 24.0)
     });
     if near_door && lead.is_some() {
         return CursorKind::Door;
@@ -562,7 +688,10 @@ fn contains(r: &FRect, x: f32, y: f32) -> bool {
 
 /// The button under `(x, y)`.
 pub fn hit<A: Copy>(buttons: &[PanelButton<A>], x: f32, y: f32) -> Option<A> {
-    buttons.iter().find(|b| contains(&b.rect, x, y)).map(|b| b.action)
+    buttons
+        .iter()
+        .find(|b| contains(&b.rect, x, y))
+        .map(|b| b.action)
 }
 
 /// Layout of a centred parchment panel with a title, a body and a row of buttons.
@@ -572,9 +701,14 @@ struct Panel {
 
 /// Panel as wide as the parchment `PIC 0xa2` (one strip, stretched vertically only).
 fn panel_rect(sys: &TextSystem, view: (u32, u32), h: f32) -> Panel {
-    let w = sys.pic(0xa2).map_or(560.0, |p| p.width as f32).min(view.0 as f32 - 16.0);
+    let w = sys
+        .pic(0xa2)
+        .map_or(560.0, |p| p.width as f32)
+        .min(view.0 as f32 - 16.0);
     let h = h.min(view.1 as f32 - 40.0);
-    Panel { rect: FRect::new((view.0 as f32 - w) / 2.0, (view.1 as f32 - h) / 2.0, w, h) }
+    Panel {
+        rect: FRect::new((view.0 as f32 - w) / 2.0, (view.1 as f32 - h) / 2.0, w, h),
+    }
 }
 
 fn button_rects(p: &Panel, n: usize) -> Vec<FRect> {
@@ -582,7 +716,9 @@ fn button_rects(p: &Panel, n: usize) -> Vec<FRect> {
     let total = n as f32 * bw + (n.saturating_sub(1)) as f32 * gap;
     let x0 = p.rect.x + (p.rect.w - total) / 2.0;
     let y = p.rect.y + p.rect.h - bh - 22.0;
-    (0..n).map(|i| FRect::new(x0 + i as f32 * (bw + gap), y, bw, bh)).collect()
+    (0..n)
+        .map(|i| FRect::new(x0 + i as f32 * (bw + gap), y, bw, bh))
+        .collect()
 }
 
 /// Draw a panel: dimmed backdrop, parchment, title, body text, buttons (hovered one highlighted).
@@ -605,7 +741,9 @@ fn draw_panel<T: RenderTarget<Context = C>, C>(
     canvas.fill_rect(FRect::new(0.0, 0.0, view.0 as f32, view.1 as f32))?;
     // Parchment body (tiled `PIC 0xa2` strips across the panel width), else a brown box.
     let r = p.rect;
-    let drawn = tex.draw_vertical_parchment(canvas, sys, 0xa2, r.x as i32, r.y as i32, r.h as u32)?.is_some();
+    let drawn = tex
+        .draw_vertical_parchment(canvas, sys, 0xa2, r.x as i32, r.y as i32, r.h as u32)?
+        .is_some();
     if !drawn {
         canvas.set_draw_color(Color::RGBA(196, 168, 112, 240));
         canvas.fill_rect(r)?;
@@ -614,8 +752,13 @@ fn draw_panel<T: RenderTarget<Context = C>, C>(
         canvas.set_draw_color(Color::RGB(70, 45, 20));
         canvas.draw_rect(r)?;
     }
-    let title_font = sys.font("MissionTitle").or_else(|| sys.font("MenuButtonEnabled")).or_else(|| sys.font("PopupScroll"));
-    let body_font = sys.font("PopupScroll").or_else(|| sys.font("ActiveShortBriefing"));
+    let title_font = sys
+        .font("MissionTitle")
+        .or_else(|| sys.font("MenuButtonEnabled"))
+        .or_else(|| sys.font("PopupScroll"));
+    let body_font = sys
+        .font("PopupScroll")
+        .or_else(|| sys.font("ActiveShortBriefing"));
     let mut y = r.y as i32 + 26;
     let inner = (r.x as i32 + 40, (r.w as i32 - 80).max(40) as u32);
     if let Some(f) = title_font {
@@ -634,19 +777,38 @@ fn draw_panel<T: RenderTarget<Context = C>, C>(
             if y >= bottom {
                 break;
             }
-            y += tr.draw_wrapped(canvas, f, para, (inner.0, y, inner.1, (bottom - y).max(0) as u32), 2)?.max(f.height as i32 / 2) + 6;
+            y += tr
+                .draw_wrapped(
+                    canvas,
+                    f,
+                    para,
+                    (inner.0, y, inner.1, (bottom - y).max(0) as u32),
+                    2,
+                )?
+                .max(f.height as i32 / 2)
+                + 6;
         }
     }
     let bfont = sys.font("MenuButtonEnabled").or(body_font);
     for (br, label) in buttons {
         let hover = contains(br, mouse.0, mouse.1);
-        canvas.set_draw_color(if hover { Color::RGBA(120, 80, 30, 230) } else { Color::RGBA(80, 52, 22, 220) });
+        canvas.set_draw_color(if hover {
+            Color::RGBA(120, 80, 30, 230)
+        } else {
+            Color::RGBA(80, 52, 22, 220)
+        });
         canvas.fill_rect(*br)?;
         canvas.set_draw_color(Color::RGB(230, 200, 120));
         canvas.draw_rect(*br)?;
         if let Some(f) = bfont {
             let w = line_width(f, label);
-            tr.draw_line(canvas, f, label, (br.x + (br.w - w as f32) / 2.0) as i32, (br.y + (br.h - f.height as f32) / 2.0) as i32)?;
+            tr.draw_line(
+                canvas,
+                f,
+                label,
+                (br.x + (br.w - w as f32) / 2.0) as i32,
+                (br.y + (br.h - f.height as f32) / 2.0) as i32,
+            )?;
         }
     }
     Ok(())
@@ -666,11 +828,26 @@ pub fn draw_briefing<T: RenderTarget<Context = C>, C>(
     mission: &str,
     mouse: (f32, f32),
 ) -> Result<Vec<PanelButton<()>>> {
-    let (title, sub, body) = briefing_text(sys, mission).unwrap_or_else(|| (mission.to_string(), String::new(), String::new()));
+    let (title, sub, body) = briefing_text(sys, mission)
+        .unwrap_or_else(|| (mission.to_string(), String::new(), String::new()));
     let p = panel_rect(sys, canvas.output_size()?, 560.0);
     let rects = button_rects(&p, 1);
-    draw_panel(canvas, tex, tr, sys, &p, &title, &sub, &body, &[(rects[0], "Start".into())], mouse)?;
-    Ok(vec![PanelButton { rect: rects[0], action: () }])
+    draw_panel(
+        canvas,
+        tex,
+        tr,
+        sys,
+        &p,
+        &title,
+        &sub,
+        &body,
+        &[(rects[0], "Start".into())],
+        mouse,
+    )?;
+    Ok(vec![PanelButton {
+        rect: rects[0],
+        action: (),
+    }])
 }
 
 /// Draw the victory/defeat screen; returns its buttons.
@@ -689,7 +866,9 @@ pub fn draw_outcome<T: RenderTarget<Context = C>, C>(
         Outcome::Victory => "Victory!",
         Outcome::Defeat => "Defeat",
     };
-    let sub = briefing_text(sys, mission).map(|t| t.0).unwrap_or_else(|| mission.to_string());
+    let sub = briefing_text(sys, mission)
+        .map(|t| t.0)
+        .unwrap_or_else(|| mission.to_string());
     let body = outcome_text(sys, mission, outcome).unwrap_or_default();
     let choices = flow.outcome_choices();
     let p = panel_rect(sys, canvas.output_size()?, 520.0);
@@ -707,7 +886,11 @@ pub fn draw_outcome<T: RenderTarget<Context = C>, C>(
         })
         .collect();
     draw_panel(canvas, tex, tr, sys, &p, title, &sub, &body, &labels, mouse)?;
-    Ok(choices.into_iter().zip(rects).map(|(action, rect)| PanelButton { rect, action }).collect())
+    Ok(choices
+        .into_iter()
+        .zip(rects)
+        .map(|(action, rect)| PanelButton { rect, action })
+        .collect())
 }
 
 /// Camera after a minimap click: centred on `(x, y)`, clamped to the map.
@@ -746,7 +929,13 @@ mod tests {
     }
 
     fn flow() -> GameFlow {
-        let c = Campaign::new(vec![mission("HA", "H01_Lin_VL", &[]), mission("SA", "S01_Not_VL", &["HA"])], 1);
+        let c = Campaign::new(
+            vec![
+                mission("HA", "H01_Lin_VL", &[]),
+                mission("SA", "S01_Not_VL", &["HA"]),
+            ],
+            1,
+        );
         GameFlow::new(Some(c))
     }
 
@@ -754,22 +943,34 @@ mod tests {
     fn menu_briefing_play_pause_resume() {
         let mut f = flow();
         assert_eq!(f.state, State::Menu);
-        assert_eq!(f.on_ui(&UiAction::PlayCampaign), Command::Load("H01_Lin_VL".into()));
+        assert_eq!(
+            f.on_ui(&UiAction::PlayCampaign),
+            Command::Load("H01_Lin_VL".into())
+        );
         assert_eq!(f.state, State::Briefing);
         assert!(f.in_campaign);
         // Esc in the briefing does not pause; Enter starts.
         assert_eq!(f.on_ui(&UiAction::OpenPauseMenu), Command::None);
         f.briefing_closed();
         assert_eq!(f.state, State::Playing);
-        assert_eq!(f.on_ui(&UiAction::OpenPauseMenu), Command::OpenMenu(MenuScreen::Pause));
+        assert_eq!(
+            f.on_ui(&UiAction::OpenPauseMenu),
+            Command::OpenMenu(MenuScreen::Pause)
+        );
         assert_eq!(f.state, State::Paused);
-        assert!(matches!(f.on_ui(&UiAction::UpdateSettings(MenuSettings::default())), Command::ApplySettings(_)));
+        assert!(matches!(
+            f.on_ui(&UiAction::UpdateSettings(MenuSettings::default())),
+            Command::ApplySettings(_)
+        ));
         assert_eq!(f.state, State::Paused);
         assert_eq!(f.on_ui(&UiAction::ResumeGame), Command::None);
         assert_eq!(f.state, State::Playing);
         // Restart from the pause menu reloads the same mission.
         f.on_ui(&UiAction::OpenPauseMenu);
-        assert_eq!(f.on_ui(&UiAction::RestartMission), Command::Load("H01_Lin_VL".into()));
+        assert_eq!(
+            f.on_ui(&UiAction::RestartMission),
+            Command::Load("H01_Lin_VL".into())
+        );
         assert_eq!(f.state, State::Briefing);
         assert_eq!(f.on_ui(&UiAction::QuitToMainMenu), Command::Unload);
         assert_eq!((f.state, f.mission.as_deref()), (State::Menu, None));
@@ -784,8 +985,14 @@ mod tests {
         f.briefing_closed();
         f.mission_over(Outcome::Defeat);
         assert_eq!(f.state, State::Outcome(Outcome::Defeat));
-        assert_eq!(f.outcome_choices(), vec![OutcomeChoice::Retry, OutcomeChoice::Menu]);
-        assert_eq!(f.choose(OutcomeChoice::Retry), Command::Load("H01_Lin_VL".into()));
+        assert_eq!(
+            f.outcome_choices(),
+            vec![OutcomeChoice::Retry, OutcomeChoice::Menu]
+        );
+        assert_eq!(
+            f.choose(OutcomeChoice::Retry),
+            Command::Load("H01_Lin_VL".into())
+        );
         f.briefing_closed();
         f.mission_over(Outcome::Victory);
         // A second outcome report is ignored.
@@ -793,7 +1000,10 @@ mod tests {
         assert_eq!(f.state, State::Outcome(Outcome::Victory));
         assert!(f.campaign.as_ref().unwrap().done.contains("HA"));
         assert_eq!(f.outcome_choices()[0], OutcomeChoice::Next);
-        assert_eq!(f.choose(OutcomeChoice::Next), Command::Load("S01_Not_VL".into()));
+        assert_eq!(
+            f.choose(OutcomeChoice::Next),
+            Command::Load("S01_Not_VL".into())
+        );
         f.briefing_closed();
         f.mission_over(Outcome::Victory);
         // Campaign finished: no next mission.
@@ -806,7 +1016,10 @@ mod tests {
     #[test]
     fn mission_select_outside_the_campaign_does_not_advance_it() {
         let mut f = flow();
-        assert_eq!(f.on_ui(&UiAction::StartMission("S01_Not_VL".into())), Command::Load("S01_Not_VL".into()));
+        assert_eq!(
+            f.on_ui(&UiAction::StartMission("S01_Not_VL".into())),
+            Command::Load("S01_Not_VL".into())
+        );
         assert!(!f.in_campaign);
         f.briefing_closed();
         f.mission_over(Outcome::Victory);
@@ -828,7 +1041,10 @@ mod tests {
         f.mission_over(Outcome::Victory);
         assert!(f.campaign.as_ref().unwrap().has_progress());
         assert_eq!(f.on_ui(&UiAction::QuitToMainMenu), Command::Unload);
-        assert_eq!(f.on_ui(&UiAction::NewCampaign), Command::NewCampaign("H01_Lin_VL".into()));
+        assert_eq!(
+            f.on_ui(&UiAction::NewCampaign),
+            Command::NewCampaign("H01_Lin_VL".into())
+        );
         assert!(!f.campaign.as_ref().unwrap().has_progress());
         assert_eq!(f.state, State::Briefing);
         f.briefing_closed();
@@ -844,18 +1060,28 @@ mod tests {
 
     #[test]
     fn combat_lock_does_not_release_script_lock() {
-        let Some(gd) = crate::gamedata::test_game_data() else { return };
+        let Some(gd) = crate::gamedata::test_game_data() else {
+            return;
+        };
         let scene = Scene::load(&gd, "H01_Lin_VL").unwrap();
         let mut ai = scene.ai.clone();
-        let Some(g) = ai.npcs.first().map(|n| n.sprite) else { return };
+        let Some(g) = ai.npcs.first().map(|n| n.sprite) else {
+            return;
+        };
         use crate::ai::LockOwner;
         ai.set_locked(g, true);
         ai.set_lock(g, LockOwner::Combat, true);
         ai.set_lock(g, LockOwner::Combat, false);
-        assert!(ai.is_locked(g), "a hit recovering must not free the script's lock");
+        assert!(
+            ai.is_locked(g),
+            "a hit recovering must not free the script's lock"
+        );
         ai.set_lock(g, LockOwner::Combat, true);
         ai.set_locked(g, false);
-        assert!(ai.is_locked(g), "the script unlocking must not free a knocked-out NPC");
+        assert!(
+            ai.is_locked(g),
+            "the script unlocking must not free a knocked-out NPC"
+        );
         ai.set_lock(g, LockOwner::Combat, false);
         assert!(!ai.is_locked(g));
         // Taking the same lock twice is still one hold.
@@ -867,7 +1093,9 @@ mod tests {
 
     #[test]
     fn red_texts_and_context_cursor() {
-        let Some(gd) = crate::gamedata::test_game_data() else { return };
+        let Some(gd) = crate::gamedata::test_game_data() else {
+            return;
+        };
         let sys = TextSystem::load(&gd).unwrap();
         let (title, _, body) = briefing_text(&sys, "H01_Lin_VL").unwrap();
         assert!(!title.is_empty() && !body.is_empty());
@@ -878,26 +1106,58 @@ mod tests {
         let heroes = scene.heroes();
         let h = heroes[0];
         let feet = scene.sprites[h].pos;
-        assert!(matches!(context_cursor(&scene, &hud, &heroes, None, (feet.0 as f32, feet.1 as f32 - 20.0), 0), CursorKind::SelectHero(_)));
+        assert!(matches!(
+            context_cursor(
+                &scene,
+                &hud,
+                &heroes,
+                None,
+                (feet.0 as f32, feet.1 as f32 - 20.0),
+                0
+            ),
+            CursorKind::SelectHero(_)
+        ));
         // Nothing selected over empty ground: plain cursor; far outside the walk areas: blocked.
-        assert_eq!(context_cursor(&scene, &hud, &[], None, (1.0, 1.0), 0), CursorKind::Default);
-        assert_eq!(context_cursor(&scene, &hud, &[h], None, (1.0, 1.0), 0), CursorKind::Blocked);
-        assert_eq!(context_cursor(&scene, &hud, &[h], None, (feet.0 as f32 + 3.0, feet.1 as f32 + 60.0), 0).clone(), {
-            let p = (feet.0 as f32 + 3.0, feet.1 as f32 + 60.0);
-            if scene.hero_at(p, 0).is_some() || scene.npc_at(p, 0).is_some() {
-                context_cursor(&scene, &hud, &[h], None, p, 0)
-            } else if scene.nav.as_ref().unwrap().locate(p, None).is_some() {
-                CursorKind::Walk
-            } else {
-                CursorKind::Blocked
+        assert_eq!(
+            context_cursor(&scene, &hud, &[], None, (1.0, 1.0), 0),
+            CursorKind::Default
+        );
+        assert_eq!(
+            context_cursor(&scene, &hud, &[h], None, (1.0, 1.0), 0),
+            CursorKind::Blocked
+        );
+        assert_eq!(
+            context_cursor(
+                &scene,
+                &hud,
+                &[h],
+                None,
+                (feet.0 as f32 + 3.0, feet.1 as f32 + 60.0),
+                0
+            )
+            .clone(),
+            {
+                let p = (feet.0 as f32 + 3.0, feet.1 as f32 + 60.0);
+                if scene.hero_at(p, 0).is_some() || scene.npc_at(p, 0).is_some() {
+                    context_cursor(&scene, &hud, &[h], None, p, 0)
+                } else if scene.nav.as_ref().unwrap().locate(p, None).is_some() {
+                    CursorKind::Walk
+                } else {
+                    CursorKind::Blocked
+                }
             }
-        });
+        );
         // Every standing NPC under the cursor is an attack target for Robin.
         if let Some((&v, _)) = scene.actions.npcs.iter().find(|(_, n)| !n.down()) {
             let f = scene.feet_of(v);
-            if scene.npc_at((f.0, f.1 - 20.0), 0) == Some(v) && scene.hero_at((f.0, f.1 - 20.0), 0).is_none() {
+            if scene.npc_at((f.0, f.1 - 20.0), 0) == Some(v)
+                && scene.hero_at((f.0, f.1 - 20.0), 0).is_none()
+            {
                 let c = context_cursor(&scene, &hud, &[h], None, (f.0, f.1 - 20.0), 0);
-                assert!(matches!(c, CursorKind::Attack | CursorKind::AttackRed), "{c:?}");
+                assert!(
+                    matches!(c, CursorKind::Attack | CursorKind::AttackRed),
+                    "{c:?}"
+                );
             }
         }
     }

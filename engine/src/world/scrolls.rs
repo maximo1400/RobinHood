@@ -11,8 +11,8 @@ use std::collections::HashMap;
 use std::rc::Rc;
 
 /// Distance (screen/ground pixels) within which a hero can pick up a scroll.
-pub const SCROLL_PICKUP_REACH: f32 = 36.0;
-/// Click hit-test radius around a scroll's map position.
+pub const SCROLL_PICKUP_REACH: f32 = 48.0;
+/// Legacy proximity radius; scroll picking uses the rendered sprite bounds.
 pub const SCROLL_HIT_RADIUS: f32 = 22.0;
 /// Base animation id on `Characters/BONUS_parchment.rhs` (`190..=193` for status `0..=3`).
 pub const SCROLL_BASE_ANIM: u16 = 190;
@@ -113,8 +113,13 @@ impl ScrollSystem {
                 .as_deref()
                 .and_then(|name| script_info.get(name))
                 .cloned()
-                .unwrap_or_else(|| ScrollScriptInfo { text_ids: Vec::new(), consumable: rec.flag == 0 });
-            let sprite = rhs.as_ref().and_then(|r| spawn_scroll_sprite(r, rec, index, sprites));
+                .unwrap_or_else(|| ScrollScriptInfo {
+                    text_ids: Vec::new(),
+                    consumable: rec.flag == 0,
+                });
+            let sprite = rhs
+                .as_ref()
+                .and_then(|r| spawn_scroll_sprite(r, rec, index, sprites));
             scrolls.push(Scroll {
                 index,
                 x: rec.x,
@@ -132,7 +137,11 @@ impl ScrollSystem {
                 sprite,
             });
         }
-        Self { scrolls, pending: None, events: Vec::new() }
+        Self {
+            scrolls,
+            pending: None,
+            events: Vec::new(),
+        }
     }
 
     /// Re-bind `Scroll::sprite` indices after `Scene::sprites` is sorted by `sort_y`.
@@ -150,30 +159,40 @@ impl ScrollSystem {
         }
     }
 
-    /// Scroll under map point `p` (within [`SCROLL_HIT_RADIUS`]), preferring uncollected visible ones.
-    pub fn scroll_at(&self, p: (f32, f32), sprites: &[Sprite]) -> Option<usize> {
-        let mut best: Option<(f32, usize)> = None;
-        for (i, s) in self.scrolls.iter().enumerate() {
-            if s.collected {
-                continue;
-            }
-            if let Some(si) = s.sprite
-                && sprites.get(si).is_some_and(|sp| sp.hidden)
-            {
-                continue;
-            }
-            let d = (p.0 - s.x as f32).hypot(p.1 - (s.y as f32 - 6.0));
-            if d <= SCROLL_HIT_RADIUS && best.is_none_or(|b| d < b.0) {
-                best = Some((d, i));
-            }
-        }
-        best.map(|b| b.1)
+    /// Scroll whose rendered parchment covers `p`; overlapping scrolls resolve to the front-most.
+    pub fn scroll_at(
+        &self,
+        p: (f32, f32),
+        sprites: &[Sprite],
+        frame_sizes: &[(u16, u16)],
+        tick: u64,
+    ) -> Option<usize> {
+        self.scrolls
+            .iter()
+            .filter(|s| !s.collected || !s.consumable)
+            .filter_map(|s| {
+                let i = s.sprite?;
+                let sp = sprites.get(i)?;
+                (!sp.hidden
+                    && crate::scene::sprite_contains_point(
+                        sp,
+                        frame_sizes,
+                        p,
+                        tick,
+                        crate::scene::PICK_TOLERANCE,
+                    ))
+                .then_some((sp.sort_y_at(tick), i, s.index))
+            })
+            .max_by_key(|&(depth, sprite, _)| (depth, sprite))
+            .map(|(_, _, scroll)| scroll)
     }
 
     /// Apply the result of the scroll script's `IsTaken(hero)` (`FUN_004ba4e0`): a non-zero return
     /// takes the scroll off the map (state 2, +0x8c = 0); zero leaves it there to be taken again.
     pub fn set_taken(&mut self, scroll_idx: usize, taken: bool, sprites: &mut [Sprite]) -> bool {
-        let Some(s) = self.scrolls.get_mut(scroll_idx) else { return false };
+        let Some(s) = self.scrolls.get_mut(scroll_idx) else {
+            return false;
+        };
         (s.collected, s.consumable) = (taken, taken);
         if let Some(sp) = s.sprite.and_then(|si| sprites.get_mut(si)) {
             sp.hidden = taken;
@@ -184,8 +203,16 @@ impl ScrollSystem {
 
     /// Move scroll `scroll_idx` to map point `pos` and show or hide it (carried by an NPC with
     /// `AttachScrollToNPC`, dropped where the NPC goes down).
-    pub fn place(&mut self, scroll_idx: usize, pos: (f32, f32), visible: bool, sprites: &mut [Sprite]) -> bool {
-        let Some(s) = self.scrolls.get_mut(scroll_idx) else { return false };
+    pub fn place(
+        &mut self,
+        scroll_idx: usize,
+        pos: (f32, f32),
+        visible: bool,
+        sprites: &mut [Sprite],
+    ) -> bool {
+        let Some(s) = self.scrolls.get_mut(scroll_idx) else {
+            return false;
+        };
         (s.x, s.y) = (pos.0.round() as i16, pos.1.round() as i16);
         if let Some(sp) = s.sprite.and_then(|si| sprites.get_mut(si)) {
             let (dx, dy) = (s.x as i32 - sp.pos.0, s.y as i32 - sp.pos.1);
@@ -198,7 +225,12 @@ impl ScrollSystem {
     }
 
     /// Collect scroll `scroll_idx` immediately with `hero`.
-    pub fn collect_now(&mut self, hero: usize, scroll_idx: usize, sprites: &mut [Sprite]) -> Option<ScrollEvent> {
+    pub fn collect_now(
+        &mut self,
+        hero: usize,
+        scroll_idx: usize,
+        sprites: &mut [Sprite],
+    ) -> Option<ScrollEvent> {
         let s = self.scrolls.get_mut(scroll_idx)?;
         if s.collected && s.consumable {
             return None;
@@ -216,7 +248,10 @@ impl ScrollSystem {
                 apply_scroll_status(sp, s.status, s.facing);
             }
         }
-        if self.pending.is_some_and(|(h, sc)| h == hero && sc == scroll_idx) {
+        if self
+            .pending
+            .is_some_and(|(h, sc)| h == hero && sc == scroll_idx)
+        {
             self.pending = None;
         }
         let ev = ScrollEvent::Collected {
@@ -231,7 +266,9 @@ impl ScrollSystem {
 
     /// Set a scroll's visual status (`0..=3`), matching script native #194 `SetScrollStatus`.
     pub fn set_status(&mut self, scroll_idx: usize, status: u8, sprites: &mut [Sprite]) -> bool {
-        let Some(s) = self.scrolls.get_mut(scroll_idx) else { return false };
+        let Some(s) = self.scrolls.get_mut(scroll_idx) else {
+            return false;
+        };
         s.status = status.min(3);
         if let Some(si) = s.sprite
             && let Some(sp) = sprites.get_mut(si)
@@ -243,7 +280,9 @@ impl ScrollSystem {
 
     /// Advance pending hero walk-to-collect orders.
     pub fn step(&mut self, sprites: &mut [Sprite]) {
-        let Some((hero, scroll_idx)) = self.pending else { return };
+        let Some((hero, scroll_idx)) = self.pending else {
+            return;
+        };
         let Some(s) = self.scrolls.get(scroll_idx) else {
             self.pending = None;
             return;
@@ -263,8 +302,10 @@ impl ScrollSystem {
         let (hx, hy, moving) = hs
             .motion
             .as_deref()
-            .map_or((hs.pos.0 as f32, hs.pos.1 as f32, false), |m| (m.pos.0, m.pos.1, m.is_moving()));
-        let dist = (hx - s.x as f32).hypot(hy - s.y as f32);
+            .map_or((hs.pos.0 as f32, hs.pos.1 as f32, false), |m| {
+                (m.pos.0, m.pos.1, m.is_moving())
+            });
+        let dist = crate::actions::ground_dist((hx, hy), (s.x as f32, s.y as f32));
         if dist <= SCROLL_PICKUP_REACH {
             self.collect_now(hero, scroll_idx, sprites);
         } else if !moving {
@@ -285,7 +326,11 @@ impl ScrollSystem {
         text_sys: &mut TextSystem,
         popups: &mut Popups,
     ) -> bool {
-        let Some(text_id) = self.scrolls.get(scroll_idx).and_then(Scroll::primary_text_id) else {
+        let Some(text_id) = self
+            .scrolls
+            .get(scroll_idx)
+            .and_then(Scroll::primary_text_id)
+        else {
             return false;
         };
         if text_id < 0 {
@@ -299,7 +344,10 @@ impl ScrollSystem {
             .and_then(|b| text_sys.text(b.title_text_id, 0))
             .map(str::to_string);
         popups.push(text_id as u32, title.as_deref(), DEFAULT_POPUP_TICKS);
-        popups.active().last().is_some_and(|p| text_sys.resolve_popup_entry(p).text.is_some())
+        popups
+            .active()
+            .last()
+            .is_some_and(|p| text_sys.resolve_popup_entry(p).text.is_some())
     }
 
     /// Resolve the display text for `scroll_idx` via [`TextSystem`], without queueing a popup.
@@ -309,7 +357,10 @@ impl ScrollSystem {
         mission_name: &str,
         text_sys: &mut TextSystem,
     ) -> Option<String> {
-        let text_id = self.scrolls.get(scroll_idx).and_then(Scroll::primary_text_id)?;
+        let text_id = self
+            .scrolls
+            .get(scroll_idx)
+            .and_then(Scroll::primary_text_id)?;
         if text_id < 0 {
             return None;
         }
@@ -334,7 +385,12 @@ fn apply_scroll_status(sp: &mut Sprite, status: u8, facing: u8) {
     }
 }
 
-fn spawn_scroll_sprite(rhs: &Rc<Rhs>, rec: &ScrollRecord, index: usize, sprites: &mut Vec<Sprite>) -> Option<usize> {
+fn spawn_scroll_sprite(
+    rhs: &Rc<Rhs>,
+    rec: &ScrollRecord,
+    index: usize,
+    sprites: &mut Vec<Sprite>,
+) -> Option<usize> {
     let obj = rhs.objects.first()?;
     let anim = u16::try_from(rec.action).unwrap_or(SCROLL_BASE_ANIM);
     let table = AnimTable::new(obj);
@@ -369,7 +425,9 @@ fn spawn_scroll_sprite(rhs: &Rc<Rhs>, rec: &ScrollRecord, index: usize, sprites:
 pub fn extract_all_scroll_scripts(script: &Script) -> HashMap<String, ScrollScriptInfo> {
     let mut out = HashMap::new();
     for cls in &script.classes {
-        let Some(func) = cls.func("IsTaken") else { continue };
+        let Some(func) = cls.func("IsTaken") else {
+            continue;
+        };
         let mut regs: HashMap<rhvm::Operand, i32> = HashMap::new();
         let mut params: Vec<rhvm::Operand> = Vec::new();
         let mut text_ids = Vec::new();
@@ -409,7 +467,13 @@ pub fn extract_all_scroll_scripts(script: &Script) -> HashMap<String, ScrollScri
                 _ => {}
             }
         }
-        out.insert(cls.name.clone(), ScrollScriptInfo { text_ids, consumable });
+        out.insert(
+            cls.name.clone(),
+            ScrollScriptInfo {
+                text_ids,
+                consumable,
+            },
+        );
     }
     out
 }

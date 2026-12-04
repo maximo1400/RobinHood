@@ -5,11 +5,23 @@ use crate::gamedata::test_game_data;
 pub(super) const MISSION: &str = "H02_Not_EC";
 
 fn frame(duration: u16) -> RhsFrame {
-    RhsFrame { bank_frame: 0, duration, extra: 0, x: 0, y: 0, flags: 0 }
+    RhsFrame {
+        bank_frame: 0,
+        duration,
+        extra: 0,
+        x: 0,
+        y: 0,
+        flags: 0,
+    }
 }
 
 fn group(unk: u16, durs: &[u16]) -> RhsGroup {
-    RhsGroup { unk, point: (0, 0), anim_id: 0, frames: durs.iter().map(|&d| frame(d)).collect() }
+    RhsGroup {
+        unk,
+        point: (0, 0),
+        anim_id: 0,
+        frames: durs.iter().map(|&d| frame(d)).collect(),
+    }
 }
 
 #[test]
@@ -34,7 +46,11 @@ fn scene() -> Option<(Scene, u64)> {
 }
 
 pub(super) fn hero(s: &Scene, stem: &str) -> usize {
-    *s.actions.heroes.keys().find(|&&h| hero_stem(&s.sprites[h]) == stem).unwrap_or_else(|| panic!("no {stem}"))
+    *s.actions
+        .heroes
+        .keys()
+        .find(|&&h| hero_stem(&s.sprites[h]) == stem)
+        .unwrap_or_else(|| panic!("no {stem}"))
 }
 
 /// An enemy soldier with all the reaction animations, standing on a walk area.
@@ -46,14 +62,24 @@ pub(super) fn soldier(s: &Scene, skip: usize) -> usize {
         .copied()
         .filter(|&i| {
             let sp = &s.sprites[i];
-            let a = s.actors.iter().find(|a| a.kind == ActorKind::Soldier && !a.ally && (a.x as i32, a.y as i32) == sp.pos);
+            let a = s.actors.iter().find(|a| {
+                a.kind == ActorKind::Soldier && !a.ally && (a.x as i32, a.y as i32) == sp.pos
+            });
             let t = AnimTable::new(sp.object());
             a.is_some()
                 && !sp.hidden
                 && sp.motion.as_deref().is_some_and(|m| m.area.is_some())
-                && [ids::HIT, ids::HIT_DEAD, ids::FALL_KO, ids::GET_UP, ids::BODY_LIFTED, ids::BODY_CARRIED, ids::BODY_DROPPED]
-                    .iter()
-                    .all(|&x| t.has(x))
+                && [
+                    ids::HIT,
+                    ids::HIT_DEAD,
+                    ids::FALL_KO,
+                    ids::GET_UP,
+                    ids::BODY_LIFTED,
+                    ids::BODY_CARRIED,
+                    ids::BODY_DROPPED,
+                ]
+                .iter()
+                .all(|&x| t.has(x))
         })
         .collect();
     v.sort_unstable();
@@ -63,7 +89,11 @@ pub(super) fn soldier(s: &Scene, skip: usize) -> usize {
 /// Put hero `h` `dx` ground pixels to the right of sprite `t` (same walk area).
 pub(super) fn place_near(s: &mut Scene, h: usize, t: usize, dx: f32) {
     let tp = s.feet_of(t);
-    let (area, layer) = s.sprites[t].motion.as_deref().map(|m| (m.area, m.layer)).unwrap();
+    let (area, layer) = s.sprites[t]
+        .motion
+        .as_deref()
+        .map(|m| (m.area, m.layer))
+        .unwrap();
     let p = (tp.0 + dx, tp.1);
     let sp = &mut s.sprites[h];
     let a = sp.object().anchor;
@@ -112,7 +142,9 @@ fn profile_stats() {
 
 #[test]
 fn crouch_sneak_and_stand() {
-    let Some((mut s, mut t)) = scene() else { return };
+    let Some((mut s, mut t)) = scene() else {
+        return;
+    };
     for stem in ["RobinHood", "LittleJohn"] {
         let h = hero(&s, stem);
         let mut seen = vec![vec![]];
@@ -122,20 +154,42 @@ fn crouch_sneak_and_stand() {
         assert_eq!(s.sprites[h].anim, ids::CROUCH_IDLE, "{stem}");
         // Sneak: a walk order while crouched uses 16, then idles crouched.
         let p = s.feet_of(h);
-        assert!(s.order_move(&[h], (p.0 + 40.0, p.1 + 10.0), false) > 0 || s.order_move(&[h], (p.0 - 40.0, p.1 - 10.0), false) > 0);
+        assert!(
+            s.order_move(&[h], (p.0 + 40.0, p.1 + 10.0), false) > 0
+                || s.order_move(&[h], (p.0 - 40.0, p.1 - 10.0), false) > 0
+        );
         run(&mut s, &mut t, 200, &[h], &mut seen);
         assert!(s.crouched(h));
         s.order_crouch(h, false).unwrap();
         run(&mut s, &mut t, 40, &[h], &mut seen);
         assert!(!s.crouched(h));
-        assert!(contains_seq(&seen[0], &[ids::CROUCH_DOWN, ids::CROUCH_IDLE, ids::CROUCH_WALK, ids::CROUCH_IDLE, ids::STAND_UP]), "{stem}: {:?}", seen[0]);
-        assert!(matches!(seen[0].last(), Some(0 | 3)), "{stem}: {:?}", seen[0]);
+        assert!(
+            contains_seq(
+                &seen[0],
+                &[
+                    ids::CROUCH_DOWN,
+                    ids::CROUCH_IDLE,
+                    ids::CROUCH_WALK,
+                    ids::CROUCH_IDLE,
+                    ids::STAND_UP
+                ]
+            ),
+            "{stem}: {:?}",
+            seen[0]
+        );
+        assert!(
+            matches!(seen[0].last(), Some(0 | 3)),
+            "{stem}: {:?}",
+            seen[0]
+        );
     }
 }
 
 #[test]
 fn punches_knock_out_and_soldier_gets_up() {
-    let Some((mut s, mut t)) = scene() else { return };
+    let Some((mut s, mut t)) = scene() else {
+        return;
+    };
     for (k, stem) in ["LittleJohn", "RobinHood"].into_iter().enumerate() {
         let h = hero(&s, stem);
         let v = soldier(&s, k);
@@ -147,7 +201,10 @@ fn punches_knock_out_and_soldier_gets_up() {
             run(&mut s, &mut t, 40, &[h, v], &mut seen);
             punches += 1;
         }
-        assert!(matches!(s.npc_state(v), Some(NpcState::KnockedOut { .. })), "{stem}");
+        assert!(
+            matches!(s.npc_state(v), Some(NpcState::KnockedOut { .. })),
+            "{stem}"
+        );
         assert!(seen[0].contains(&ids::PUNCH), "{stem}: {:?}", seen[0]);
         assert_eq!(s.sprites[v].anim, ids::FALL_KO);
         assert!(s.sprites[v].anim_hold);
@@ -157,20 +214,39 @@ fn punches_knock_out_and_soldier_gets_up() {
             assert_eq!(punches, 1);
         }
         let ev = s.drain_action_events();
-        assert!(ev.iter().any(|e| matches!(e, ActionEvent::KnockedOut { target, .. } if *target == v)));
-        assert!(ev.iter().any(|e| matches!(e, ActionEvent::Noise { kind: NoiseKind::Punch, .. })));
+        assert!(
+            ev.iter()
+                .any(|e| matches!(e, ActionEvent::KnockedOut { target, .. } if *target == v))
+        );
+        assert!(ev.iter().any(|e| matches!(
+            e,
+            ActionEvent::Noise {
+                kind: NoiseKind::Punch,
+                ..
+            }
+        )));
         // A knocked-out character can no longer be punched, and wakes after 300 ticks.
         assert!(s.can_order(h, Order::Punch, v).is_err());
         run(&mut s, &mut t, KO_TICKS + 40, &[h, v], &mut seen);
         assert_eq!(s.npc_state(v), Some(NpcState::Active));
-        assert!(contains_seq(&seen[1], &[ids::FALL_KO, ids::GET_UP, anim::ids::STAND]), "{:?}", seen[1]);
-        assert!(s.drain_action_events().iter().any(|e| matches!(e, ActionEvent::WokeUp { target, .. } if *target == v)));
+        assert!(
+            contains_seq(&seen[1], &[ids::FALL_KO, ids::GET_UP, anim::ids::STAND]),
+            "{:?}",
+            seen[1]
+        );
+        assert!(
+            s.drain_action_events()
+                .iter()
+                .any(|e| matches!(e, ActionEvent::WokeUp { target, .. } if *target == v))
+        );
     }
 }
 
 #[test]
 fn punch_walks_to_the_target_first() {
-    let Some((mut s, mut t)) = scene() else { return };
+    let Some((mut s, mut t)) = scene() else {
+        return;
+    };
     let h = hero(&s, "LittleJohn");
     let v = soldier(&s, 2);
     // A start point 90 px away from which the soldier can be reached.
@@ -182,14 +258,20 @@ fn punch_walks_to_the_target_first() {
     let p0 = s.feet_of(h);
     let mut seen = vec![vec![]];
     run(&mut s, &mut t, 200, &[h], &mut seen);
-    assert!(contains_seq(&seen[0], &[anim::ids::WALK, ids::PUNCH]), "{:?}", seen[0]);
+    assert!(
+        contains_seq(&seen[0], &[anim::ids::WALK, ids::PUNCH]),
+        "{:?}",
+        seen[0]
+    );
     assert!(ground_dist(p0, s.feet_of(h)) > 30.0);
     assert!(matches!(s.npc_state(v), Some(NpcState::KnockedOut { .. })));
 }
 
 #[test]
 fn arrow_flies_and_hits_a_soldier() {
-    let Some((mut s, mut t)) = scene() else { return };
+    let Some((mut s, mut t)) = scene() else {
+        return;
+    };
     let h = hero(&s, "RobinHood");
     let v = soldier(&s, 0);
     place_near(&mut s, h, v, 220.0);
@@ -206,16 +288,29 @@ fn arrow_flies_and_hits_a_soldier() {
             assert!(!sp.hidden);
             flight.push(sp.pos);
         }
-        if s.drain_action_events().iter().any(|e| matches!(e, ActionEvent::ArrowLanded { hit: Some(x), .. } if *x == v)) {
+        if s.drain_action_events()
+            .iter()
+            .any(|e| matches!(e, ActionEvent::ArrowLanded { hit: Some(x), .. } if *x == v))
+        {
             break;
         }
     }
     assert!(flight.len() >= 5, "arrow flew {} ticks", flight.len());
-    assert!(flight.windows(2).all(|w| w[0] != w[1]), "arrow moves every tick");
+    assert!(
+        flight.windows(2).all(|w| w[0] != w[1]),
+        "arrow moves every tick"
+    );
     assert_eq!(s.actions.heroes[&h].arrows(), 11);
     assert_eq!(s.actions.npcs[&v].health, hp0 - ARROW_DAMAGE as i32);
     run(&mut s, &mut t, 40, &[h, v], &mut seen);
-    assert!(contains_seq(&seen[0], &[ids::BOW_DRAW, ids::BOW_SHOOT, ids::BOW_PUT_AWAY]), "{:?}", seen[0]);
+    assert!(
+        contains_seq(
+            &seen[0],
+            &[ids::BOW_DRAW, ids::BOW_SHOOT, ids::BOW_PUT_AWAY]
+        ),
+        "{:?}",
+        seen[0]
+    );
     assert!(seen[1].contains(&ids::HIT), "{:?}", seen[1]);
     // Keep shooting until he dies.
     for _ in 0..12 {
@@ -240,21 +335,48 @@ fn little_john_has_no_bow() {
 
 #[test]
 fn carry_and_drop_a_body() {
-    let Some((mut s, mut t)) = scene() else { return };
+    let Some((mut s, mut t)) = scene() else {
+        return;
+    };
     for (k, stem) in ["RobinHood", "LittleJohn"].into_iter().enumerate() {
         let h = hero(&s, stem);
         let v = soldier(&s, k);
         place_near(&mut s, h, v, 20.0);
-        s.on_npc_hit(v, Some(h), Hit { health: 0, ko: 1000 });
+        s.on_npc_hit(
+            v,
+            Some(h),
+            Hit {
+                health: 0,
+                ko: 1000,
+            },
+        );
+        let frame = s.sprites[v].placement_at(t).unwrap();
+        let (w, height) = s.frame_sizes[frame.bank_frame as usize];
+        let centre = (
+            frame.x as f32 + w as f32 / 2.0,
+            frame.y as f32 + height as f32 / 2.0,
+        );
+        s.sprites[h].hidden = true;
+        assert_eq!(
+            s.npc_at(centre, t),
+            Some(v),
+            "body frame centre was not pickable"
+        );
+        s.sprites[h].hidden = false;
         assert_eq!(s.order_context(h, v, false), Ok(Order::Carry));
         let mut seen = vec![vec![], vec![]];
         run(&mut s, &mut t, 40, &[h, v], &mut seen);
         assert_eq!(s.actions.heroes[&h].carrying, Some(v), "{stem}");
         assert!(seen[0].contains(&ids::TAKE_BODY), "{:?}", seen[0]);
-        assert!(contains_seq(&seen[1], &[ids::BODY_LIFTED, ids::BODY_CARRIED]), "{:?}", seen[1]);
+        assert!(
+            contains_seq(&seen[1], &[ids::BODY_LIFTED, ids::BODY_CARRIED]),
+            "{:?}",
+            seen[1]
+        );
         // The body rides along.
         let p = s.feet_of(h);
-        let n = s.order_move(&[h], (p.0 + 50.0, p.1), false) + s.order_move(&[h], (p.0 - 50.0, p.1), false);
+        let n = s.order_move(&[h], (p.0 + 50.0, p.1), false)
+            + s.order_move(&[h], (p.0 - 50.0, p.1), false);
         assert!(n > 0);
         run(&mut s, &mut t, 80, &[h, v], &mut seen);
         assert_eq!(s.sprites[v].pos, s.sprites[h].pos);
@@ -273,7 +395,9 @@ fn carry_and_drop_a_body() {
 
 #[test]
 fn tied_soldier_stays_down() {
-    let Some((mut s, mut t)) = scene() else { return };
+    let Some((mut s, mut t)) = scene() else {
+        return;
+    };
     let h = hero(&s, "LittleJohn");
     let v = soldier(&s, 1);
     place_near(&mut s, h, v, 20.0);
@@ -283,11 +407,19 @@ fn tied_soldier_stays_down() {
     assert_eq!(s.order_context(h, v, true), Ok(Order::Tie));
     run(&mut s, &mut t, 60, &[h, v], &mut seen);
     assert!(s.actions.npcs[&v].tied);
-    assert!(contains_seq(&seen[0], &[ids::PUNCH, ids::TAKE_BODY, ids::LEAVE_BODY]), "{:?}", seen[0]);
+    assert!(
+        contains_seq(&seen[0], &[ids::PUNCH, ids::TAKE_BODY, ids::LEAVE_BODY]),
+        "{:?}",
+        seen[0]
+    );
     run(&mut s, &mut t, KO_TICKS + 100, &[h, v], &mut seen);
     assert!(matches!(s.npc_state(v), Some(NpcState::KnockedOut { .. })));
     assert!(s.npc_disabled(v));
-    assert!(s.drain_action_events().iter().any(|e| matches!(e, ActionEvent::Tied { target, .. } if *target == v)));
+    assert!(
+        s.drain_action_events()
+            .iter()
+            .any(|e| matches!(e, ActionEvent::Tied { target, .. } if *target == v))
+    );
 }
 
 #[test]
@@ -301,7 +433,11 @@ fn ai_leaves_a_knocked_out_soldier_alone() {
     s.order_action(h, Order::Punch, v).unwrap();
     let mut seen = vec![vec![], vec![]];
     run(&mut s, &mut t, 30, &[h, v], &mut seen);
-    assert!(matches!(s.npc_state(v), Some(NpcState::KnockedOut { .. })), "{:?}", seen);
+    assert!(
+        matches!(s.npc_state(v), Some(NpcState::KnockedOut { .. })),
+        "{:?}",
+        seen
+    );
     let p = s.feet_of(v);
     run(&mut s, &mut t, 200, &[h, v], &mut seen);
     assert_eq!(s.feet_of(v), p);
@@ -312,7 +448,9 @@ fn ai_leaves_a_knocked_out_soldier_alone() {
 fn search_body_wins_emb02_steal_mission() {
     let Some(gd) = test_game_data() else { return };
     let mut s = Scene::load(&gd, "Emb02_FoC_MK").unwrap();
-    let mut rt = crate::script::ScriptRuntime::load(&gd, &s).unwrap().unwrap();
+    let mut rt = crate::script::ScriptRuntime::load(&gd, &s)
+        .unwrap()
+        .unwrap();
     rt.popup_auto_close = Some(10);
     rt.start(&s);
 
@@ -344,7 +482,10 @@ fn search_body_wins_emb02_steal_mission() {
     for t in (s.actions.now + 1)..=(s.actions.now + 200) {
         s.step(t);
         rt.tick(&mut s);
-        if s.drain_action_events().iter().any(|e| matches!(e, ActionEvent::Stole { target, amount: 4000, .. } if *target == tc)) {
+        if s.drain_action_events()
+            .iter()
+            .any(|e| matches!(e, ActionEvent::Stole { target, amount: 4000, .. } if *target == tc))
+        {
             stole = true;
         }
         if rt.outcome().is_some() {
@@ -364,7 +505,9 @@ fn pickpocket_unaware_npc_and_crouched_search() {
     let Some(gd) = test_game_data() else { return };
     let mut s = Scene::load(&gd, "Emb08_FoA_JMS").unwrap();
     s.ai.enabled = false;
-    let mut rt = crate::script::ScriptRuntime::load(&gd, &s).unwrap().unwrap();
+    let mut rt = crate::script::ScriptRuntime::load(&gd, &s)
+        .unwrap()
+        .unwrap();
     rt.popup_auto_close = Some(10);
     rt.start(&s);
 
@@ -398,15 +541,31 @@ fn pickpocket_unaware_npc_and_crouched_search() {
     // Alerted NPC cannot be pickpocketed; crouched Robin uses SEARCH_BODY_CROUCHED (282).
     let mut s2 = Scene::load(&gd, "Emb07_FoB_JMS").unwrap();
     let robin2 = hero(&s2, "RobinHood");
-    let tc2 = s2.actions.npcs.iter().find(|(_, n)| n.money == 4500).map(|(&i, _)| i).unwrap();
+    let tc2 = s2
+        .actions
+        .npcs
+        .iter()
+        .find(|(_, n)| n.money == 4500)
+        .map(|(&i, _)| i)
+        .unwrap();
     if let Some(k) = s2.ai.npc_of(tc2) {
         s2.ai.npcs[k].main = crate::ai::main_state::SEEKING;
     }
-    assert_eq!(s2.can_order(robin2, Order::Pickpocket, tc2), Err("target is alerted"));
+    assert_eq!(
+        s2.can_order(robin2, Order::Pickpocket, tc2),
+        Err("target is alerted")
+    );
 
     s2.ai.enabled = false;
     place_near(&mut s2, robin2, tc2, 20.0);
-    s2.on_npc_hit(tc2, Some(robin2), Hit { health: 0, ko: 1000 });
+    s2.on_npc_hit(
+        tc2,
+        Some(robin2),
+        Hit {
+            health: 0,
+            ko: 1000,
+        },
+    );
     s2.order_crouch(robin2, true).unwrap();
     let mut t = 1;
     let mut seen = vec![vec![]];
@@ -414,6 +573,10 @@ fn pickpocket_unaware_npc_and_crouched_search() {
     assert!(s2.crouched(robin2));
     s2.order_action(robin2, Order::Search, tc2).unwrap();
     run(&mut s2, &mut t, 50, &[robin2], &mut seen);
-    assert!(seen[0].contains(&ids::SEARCH_BODY_CROUCHED), "{:?}", seen[0]);
+    assert!(
+        seen[0].contains(&ids::SEARCH_BODY_CROUCHED),
+        "{:?}",
+        seen[0]
+    );
     assert_eq!(s2.actions.purse, 4500);
 }

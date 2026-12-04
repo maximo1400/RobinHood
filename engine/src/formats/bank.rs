@@ -62,26 +62,58 @@ impl SpriteBank {
                 bail!("frame {i} lies outside the .bks file");
             }
         }
-        Ok(SpriteBank { palettes, frames, bks })
+        Ok(SpriteBank {
+            palettes,
+            frames,
+            bks,
+        })
     }
 
     pub fn open_game(gd: &crate::gamedata::GameData) -> Result<Self> {
-        Self::open(&gd.require(&["DATA", "robinhood.dic"])?, &gd.require(&["DATA", "robinhood.bks"])?)
+        Self::open(
+            &gd.require(&["DATA", "robinhood.dic"])?,
+            &gd.require(&["DATA", "robinhood.bks"])?,
+        )
     }
 
     pub fn frame(&self, id: u32) -> Option<&FrameInfo> {
         self.frames.get(id as usize)
     }
 
+    /// Read the dimensions of every frame from a `.dic` index without opening or mapping the pixel bank.
+    pub fn frame_dimensions(d: &[u8]) -> Result<Vec<(u16, u16)>> {
+        let mut r = Reader::new(d);
+        let magic = r.u32()?;
+        if magic != MAGIC {
+            bail!("bad .dic magic {magic:#x}");
+        }
+        let palettes = r.u16()? as usize;
+        for _ in 0..palettes {
+            let colors = r.u16()? as usize * 4;
+            r.skip(colors * 2)?;
+        }
+        let n = r.u32()? as usize;
+        let mut dimensions = Vec::with_capacity(n);
+        for _ in 0..n {
+            dimensions.push((r.u16()?, r.u16()?));
+            r.skip(10)?;
+        }
+        r.expect_end(".dic")?;
+        Ok(dimensions)
+    }
+
     pub fn frame_bytes(&self, id: u32) -> Option<&[u8]> {
         let f = self.frame(id)?;
-        self.bks.get(f.offset as usize..(f.offset + f.size) as usize)
+        self.bks
+            .get(f.offset as usize..(f.offset + f.size) as usize)
     }
 
     /// Decode a frame to RGB565 with colour keys preserved (0x07E0 normalised to 0x07C0;
     /// pixels outside raw spans are 0x07C0).
     pub fn decode_565(&self, id: u32) -> Result<(u32, u32, Vec<u16>)> {
-        let f = *self.frame(id).with_context(|| format!("frame {id} out of range"))?;
+        let f = *self
+            .frame(id)
+            .with_context(|| format!("frame {id} out of range"))?;
         let data = self.frame_bytes(id).unwrap();
         let (w, h) = (f.width as usize, f.height as usize);
         let mut out = vec![KEY_TRANSPARENT; w * h];
@@ -94,7 +126,11 @@ impl SpriteBank {
                 .with_context(|| format!("frame {id}: palette {} out of range", f.palette))?;
             let stride = w.div_ceil(4);
             if data.len() < stride * h * 2 {
-                bail!("frame {id}: {} bytes, expected {}", data.len(), stride * h * 2);
+                bail!(
+                    "frame {id}: {} bytes, expected {}",
+                    data.len(),
+                    stride * h * 2
+                );
             }
             for y in 0..h {
                 for sx in 0..stride {
@@ -106,7 +142,11 @@ impl SpriteBank {
                     for (k, &c) in entry.iter().enumerate() {
                         let x = sx * 4 + k;
                         if x < w {
-                            out[y * w + x] = if c == KEY_TRANSPARENT_ALT { KEY_TRANSPARENT } else { c };
+                            out[y * w + x] = if c == KEY_TRANSPARENT_ALT {
+                                KEY_TRANSPARENT
+                            } else {
+                                c
+                            };
                         }
                     }
                 }
@@ -119,7 +159,11 @@ impl SpriteBank {
     pub fn decode_rgba(&self, id: u32) -> Result<RgbaFrame> {
         let (w, h, px) = self.decode_565(id)?;
         let rgba = px.iter().flat_map(|&c| sprite_pixel_rgba(c)).collect();
-        Ok(RgbaFrame { width: w, height: h, rgba })
+        Ok(RgbaFrame {
+            width: w,
+            height: h,
+            rgba,
+        })
     }
 }
 
@@ -132,7 +176,11 @@ fn parse_dic(d: &[u8]) -> Result<(Vec<Vec<u16>>, Vec<FrameInfo>)> {
     let palettes = r.list(|r| {
         let n = r.u16()? as usize * 4;
         let b = r.bytes(n * 2)?;
-        Ok(b.as_chunks::<2>().0.iter().map(|c| u16::from_le_bytes([c[0], c[1]])).collect::<Vec<u16>>())
+        Ok(b.as_chunks::<2>()
+            .0
+            .iter()
+            .map(|c| u16::from_le_bytes([c[0], c[1]]))
+            .collect::<Vec<u16>>())
     })?;
     let n = r.u32()? as usize;
     let mut frames = Vec::with_capacity(n);
@@ -165,7 +213,11 @@ pub fn decode_spans(data: &[u8], w: usize, h: usize, out: &mut [u16]) -> Result<
         let px = r.bytes((x1 - x0 + 1) * 2)?;
         for (i, c) in px.as_chunks::<2>().0.iter().enumerate() {
             let c = u16::from_le_bytes([c[0], c[1]]);
-            out[y * w + x0 + i] = if c == KEY_TRANSPARENT_ALT { KEY_TRANSPARENT } else { c };
+            out[y * w + x0 + i] = if c == KEY_TRANSPARENT_ALT {
+                KEY_TRANSPARENT
+            } else {
+                c
+            };
         }
     }
     r.expect_end("span frame")
@@ -187,20 +239,42 @@ mod tests {
     }
 
     #[test]
+    fn frame_dimensions_match_bank_index() {
+        let Some(gd) = test_game_data() else { return };
+        let bytes = gd.read(&["DATA", "robinhood.dic"]).unwrap();
+        let dimensions = SpriteBank::frame_dimensions(&bytes).unwrap();
+        let bank = SpriteBank::open_game(&gd).unwrap();
+        assert_eq!(dimensions.len(), bank.frames.len());
+        assert_eq!(dimensions[58_841], (16, 20));
+        assert_eq!(dimensions[0], (bank.frames[0].width, bank.frames[0].height));
+        assert_eq!(
+            dimensions[300_000],
+            (bank.frames[300_000].width, bank.frames[300_000].height)
+        );
+    }
+
+    #[test]
     fn real_bank_index_and_frames() {
         let Some(gd) = test_game_data() else { return };
         let bank = SpriteBank::open_game(&gd).unwrap();
         assert_eq!(bank.palettes.len(), 134);
         assert_eq!(bank.frames.len(), 404_855);
-        let raw: Vec<u32> = (0..bank.frames.len() as u32).filter(|&i| bank.frames[i as usize].is_raw()).collect();
+        let raw: Vec<u32> = (0..bank.frames.len() as u32)
+            .filter(|&i| bank.frames[i as usize].is_raw())
+            .collect();
         assert_eq!(raw.len(), 10_134);
         // every raw frame consumes exactly byte_size
         for &i in &raw {
-            bank.decode_565(i).unwrap_or_else(|e| panic!("frame {i}: {e:#}"));
+            bank.decode_565(i)
+                .unwrap_or_else(|e| panic!("frame {i}: {e:#}"));
         }
         // paletted frames satisfy the size formula; decode a sample
         for (i, f) in bank.frames.iter().enumerate().filter(|(_, f)| !f.is_raw()) {
-            assert_eq!(f.size as usize, (f.width as usize).div_ceil(4) * f.height as usize * 2, "frame {i}");
+            assert_eq!(
+                f.size as usize,
+                (f.width as usize).div_ceil(4) * f.height as usize * 2,
+                "frame {i}"
+            );
         }
         for i in (0..bank.frames.len() as u32).step_by(997) {
             let f = bank.decode_rgba(i).unwrap();

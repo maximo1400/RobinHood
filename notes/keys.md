@@ -55,6 +55,7 @@ Serialized by `FUN_0051ec40` / `FUN_0051ece0` (`RHkeyconfig.cpp`):
 ## 3. `rhviewer` Integration (`engine/src/input/`) **[inf]**
 
 - `KeyConfig::parse` decodes `keyset1.cfg` / `keyset2.cfg` directly (verifying the `MD5("RHKeyConfig")` header and extracting all 29 DIK codes).
-- `InputBindings::from_config` translates the DIK codes of slots `0..=27` to SDL3 `Scancode`s, selected by `MenuSettings::key_set` (`KeySet::Default1` / `KeySet::Default2`).
+- `InputBindings::from_config` translates the DIK codes of slots `0..=27` to SDL3 `Scancode`s for the two original presets. The default `KeySet::Wasd` preset adapts the keyset1 table.
+- The default **WASD** preset scrolls the camera with WASD; the overlapping `Get up`, `Unselect all`, and unused `Save QuickAction` bindings move to E, X, and Z. Options also retains **Original keys** (`Default 1`) and the numpad preset (`Default 2`).
 - **Quicksave / Quickload convention (`notes/save-format.md`):** Because the shipped `.cfg` files map slot 26 ("Quick Savegame") to `F1` and slot 27 ("Quick Load") to `F5`, while `rhviewer` uses `F1` for the debug overlay (behind `F12`) and `F5` / `F9` for quicksave / quickload, `InputBindings` binds `F5` to Quicksave and `F9` to Quickload instead of mapping `F5` to Quick Load.
-- Convenient secondary keys preserved in `main.rs`: `=`/`+` and `-` also zoom, `0` resets zoom, and `Numpad 2/4/6/8` scroll alongside the arrow keys.
+- Convenient secondary keys preserved in `main.rs`: `=`/`+` and `-` also zoom, `0` resets zoom, and Numpad 2/4/6/8 scroll alongside the arrow keys. Camera zoom is clamped to 0.75×–2×.

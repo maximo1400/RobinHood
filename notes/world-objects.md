@@ -13,6 +13,7 @@ Tags: **[obs]** observed in Game.exe or game files, **[inf]** inferred, **[unk]*
 - **Sprite**: `DATA/Characters/BONUS_parchment.rhs`, object 0 (`"BONUS Parchemin"`), `anchor = (150, 150)` **[obs]**.
   Contains 80 groups = 5 animations × 16 facing directions: `anim_id` 190..=194 (`0xbe..0xc2`; 193 and 194 share frames starting at bank frame 58889) **[obs]**.
   All 242 `SKRO` records have `action = 190` and `dir = 0` **[obs]**.
+- **Floating placement**: the `SKRO` `(x, y)` is the ground point, and the parchment is drawn with the `.rhs` character anchor and each frame's own offset; do not lower it to the ground. For example, frame 58841 is 16×20 with offset `(142, 136)`, so its top-left is `(SKRO.x - 8, SKRO.y - 14)` with anchor `(150, 150)` **[obs]**.
 - **Text ids**: `SKRO` records do **not** store a text id directly **[obs]**.
   Instead, 235/242 records carry a script class name (`<name>_<8-hex-id>`), and in the `.scb` file
   (`IsTaken` handler), 145 classes pass a `.red` hint index to `DisplayPopupText` (#202) or
@@ -20,10 +21,14 @@ Tags: **[obs]** observed in Game.exe or game files, **[inf]** inferred, **[unk]*
   `engine/src/world/scrolls.rs` (`extract_all_scroll_scripts`) scans `IsTaken` quads in `rhvm::Script`
   to extract `text_ids` and `consumable` (`ReturnV` non-zero vs 0).
   `Scene::show_scroll_text` displays the text via `TextSystem::set_mission` + `Popups::push` + `TextSystem::resolve_popup_entry`.
-- **Hero collection**: `Scene::scroll_at(p)` hit-tests uncollected scrolls (`SCROLL_HIT_RADIUS = 22.0` px **[inf]**);
-  `Scene::order_collect_scroll(hero, scroll_idx)` walks the hero via `Scene::order_move` and emits
-  `ScrollEvent::Collected` when within `SCROLL_PICKUP_REACH = 36.0` px **[inf]**.
-  Consumable scrolls hide their sprite (`hidden = true`); repeatable scrolls stay visible and advance `status` (`0..=3` → `anim = 190 + status`).
+- **Hint interaction**: scrolls are tutorial hints. Clicking a visible scroll picks the parchment by its
+  current rendered frame bounds (with a small tolerance), not by the ground point; overlapping sprites
+  resolve to the front-most one. With a hero selected, the context click orders that hero to walk to the
+  scroll's ground point. `Scene::order_collect_scroll` and the pending walk collect it within
+  `SCROLL_PICKUP_REACH = 48.0` ground px; on arrival, `ScrollEvent::Collected` runs the scroll class's
+  `IsTaken(hero)` handler, whose popup text is displayed through the regular UI popup flow.
+  The handler's non-zero return hides a consumable scroll; zero leaves it available to read again.
+  The sprite remains at its original floating height throughout.
 - **Script natives involved** (for `script/host.rs` & `script/runtime.rs` wiring):
   - `#192 GetSelfObject`, `#193 GetScrollStatus`, `#194 SetScrollStatus` (`0..=3`, anim `190 + status`)
   - `#202 DisplayPopupText`, `#203 RecordDisplayPopupText`, `#209 PlayDialog`

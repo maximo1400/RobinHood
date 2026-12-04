@@ -14,6 +14,7 @@ use std::collections::HashMap;
 pub struct TextRenderer<'tc, C> {
     creator: &'tc TextureCreator<C>,
     font_tex: HashMap<String, Texture<'tc>>,
+    font_shadow_tex: HashMap<String, Texture<'tc>>,
     pic_tex: HashMap<u32, (u16, u16, Texture<'tc>)>,
 }
 
@@ -22,6 +23,7 @@ impl<'tc, C> TextRenderer<'tc, C> {
         Self {
             creator,
             font_tex: HashMap::new(),
+            font_shadow_tex: HashMap::new(),
             pic_tex: HashMap::new(),
         }
     }
@@ -38,7 +40,16 @@ impl<'tc, C> TextRenderer<'tc, C> {
         let key = format!("{}:{}:{}", font.name, font.strip_width, font.height);
         if !self.font_tex.contains_key(&key) {
             let tex = self.upload_rgba(font.strip_width, font.height, &font.strip_rgba)?;
+            let shadow_rgba: Vec<u8> = font
+                .strip_rgba
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .flat_map(|px| [0, 0, 0, px[3] / 3])
+                .collect();
+            let shadow = self.upload_rgba(font.strip_width, font.height, &shadow_rgba)?;
             self.font_tex.insert(key.clone(), tex);
+            self.font_shadow_tex.insert(key.clone(), shadow);
         }
         Ok(&self.font_tex[&key])
     }
@@ -85,6 +96,31 @@ impl<'tc, C> TextRenderer<'tc, C> {
         Ok(pen)
     }
 
+    fn draw_line_shadowed<T: RenderTarget<Context = C>>(
+        &mut self,
+        canvas: &mut Canvas<T>,
+        font: &BitmapFont,
+        text: &str,
+        x: i32,
+        y: i32,
+    ) -> Result<()> {
+        let _ = self.font_texture(font)?;
+        let key = format!("{}:{}:{}", font.name, font.strip_width, font.height);
+        let tex = &self.font_shadow_tex[&key];
+        let mut pen = x;
+        for ch in text.chars() {
+            let Some(g) = font.glyph(ch) else { continue };
+            if ch != ' ' && g.width > 0 {
+                let src = Rect::new(g.x as i32, 0, g.width, font.height);
+                let dst = FRect::new((pen + g.pre + 1) as f32, (y + 1) as f32, g.width as f32, font.height as f32);
+                canvas.copy(tex, src, dst).map_err(|e| anyhow!("{e}"))?;
+            }
+            pen += font.advance_of(g);
+        }
+        self.draw_line(canvas, font, text, x, y)?;
+        Ok(())
+    }
+
     /// Word-wrap and draw `text` inside `rect = (x, y, w, h)` with `line_gap` pixels between lines.
     /// Returns the total pixel height consumed by all wrapped lines.
     pub fn draw_wrapped<T: RenderTarget<Context = C>>(
@@ -109,6 +145,30 @@ impl<'tc, C> TextRenderer<'tc, C> {
             cy += step;
         }
         Ok(block_height(font, lines.len(), line_gap))
+    }
+
+    fn draw_wrapped_shadowed<T: RenderTarget<Context = C>>(
+        &mut self,
+        canvas: &mut Canvas<T>,
+        font: &BitmapFont,
+        text: &str,
+        rect: (i32, i32, u32, u32),
+        line_gap: i32,
+    ) -> Result<()> {
+        let lines = wrap_text(font, text, rect.2 as i32);
+        let step = font.height as i32 + line_gap;
+        let max_y = rect.1 + rect.3 as i32;
+        let mut cy = rect.1;
+        for line in &lines {
+            if cy + font.height as i32 > max_y {
+                break;
+            }
+            if !line.is_empty() {
+                self.draw_line_shadowed(canvas, font, line, rect.0, cy)?;
+            }
+            cy += step;
+        }
+        Ok(())
     }
 
     /// Draw a `ResImage` (e.g. portrait, scroll, cursor, or HUD piece) at `(x, y)`.
@@ -263,11 +323,11 @@ impl<'tc, C> TextRenderer<'tc, C> {
                 && let Some(hf) = header_font
             {
                 let label = format!("{speaker}:");
-                self.draw_line(canvas, hf, &label, text_x, text_y)?;
+                self.draw_line_shadowed(canvas, hf, &label, text_x, text_y)?;
                 text_y += hf.height as i32 + 6;
             }
             if let Some(bf) = body_font {
-                self.draw_wrapped(
+                self.draw_wrapped_shadowed(
                     canvas,
                     bf,
                     &text,

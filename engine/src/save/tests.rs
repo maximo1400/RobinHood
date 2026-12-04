@@ -40,7 +40,7 @@ fn settings_round_trip() {
         alpha_fov: false,
         display_outlines: true,
         difficulty: Difficulty::Hard,
-        key_set: KeySet::Default2,
+        key_set: KeySet::Wasd,
     };
     save_settings_to(&path, &orig).unwrap();
     let loaded = load_settings_from(&path).unwrap();

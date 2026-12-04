@@ -59,15 +59,19 @@ usage: rhviewer [MISSION] [options]
   --hero N                with --order: which hero (index among the heroes, default 0)
   --graph                 draw the pathfinder corner graph (debug key Shift+G)
 
-Game keys (keyset1): left click selects a hero (Shift adds) or walks, double click runs, left drag
-box-selects, 1-5 select a hero, Q all, D none, C crouch, S stand up, G/H/J arm action 1..3 then left
-click a character; right click: context action (punch / pick up a body, Shift: tie up / put a body
-down / stop); right or middle drag pans, arrows scroll (Shift faster), wheel or +/- zoom, 0 resets
-zoom, Enter closes a script popup, Esc pause menu, F5 quicksave, F9 quickload. HUD: portraits
-select, minimap moves the camera, buttons crouch / stand / select all / objectives / minimap /
-zoom / menu.
+Game keys (WASD): left click selects heroes (Shift adds) or drag-selects; empty left click deselects.
+Right click ground moves selected heroes (double right-click runs); right click a character/body,
+scroll or door for its context action. G/H/J arm action 1..3, then left click a character. 1-5 select,
+Q all, X none, C crouch, E stand, WASD scroll (Shift faster), right/middle drag pans, wheel or +/- zoom,
+0 resets zoom, Enter/Space/Esc or left click closes a story popup, Esc otherwise opens pause,
+F5 quicksave, F9 quickload. HUD: portraits select, minimap moves the camera, buttons crouch / stand /
+select all / objectives / minimap / zoom / menu.
 Debug keys (F12 toggles): F1 overlay, Shift+G pathfinder graph, L labels, O occlusion outlines,
 M wall masks, N night/fog tint, Space freeze time, F7 win, F8 lose.";
+
+const MIN_ZOOM: f32 = 0.75;
+const MAX_ZOOM: f32 = 2.0;
+const ZOOM_STEP: f32 = 1.1;
 
 struct Args {
     mission: Option<String>,
@@ -159,6 +163,7 @@ fn parse_args() -> Result<Args> {
     if a.zoom.is_nan() || a.zoom <= 0.0 || a.size.0 == 0 || a.size.1 == 0 {
         bail!("invalid --zoom or --size");
     }
+    a.zoom = a.zoom.clamp(MIN_ZOOM, MAX_ZOOM);
     Ok(a)
 }
 
@@ -332,7 +337,7 @@ impl<'tc, C> Session<'tc, C> {
         hud.show_minimap = st.show_minimap;
         hud.show_objectives = st.show_objectives;
         hud.show_enemy_fov = st.show_enemy_fov;
-        let mut cam = Camera { x: st.cam_x, y: st.cam_y, zoom: st.cam_zoom.clamp(0.25, 8.0) };
+        let mut cam = Camera { x: st.cam_x, y: st.cam_y, zoom: st.cam_zoom.clamp(MIN_ZOOM, MAX_ZOOM) };
         cam.clamp((scene.backdrop.width, scene.backdrop.height), view);
         let sel = Selection { heroes: st.selected_heroes.clone(), ..Default::default() };
         let mut s = Session {
@@ -404,13 +409,37 @@ impl<'tc, C> Session<'tc, C> {
     /// Run the simulation (scene steps at 25 ticks/s, script) for `dt` seconds and follow the
     /// script camera.
     fn advance(&mut self, dt: f64, view: (u32, u32)) {
+        if self.popup_open() && self.script.as_ref().is_none_or(|rt| rt.popup_auto_close.is_none()) {
+            return;
+        }
         self.time += dt;
         let tick = self.tick();
-        while self.sim_tick < tick {
-            self.sim_tick += 1;
-            self.scene.step(self.sim_tick);
+        while self.script.as_ref().is_some_and(|rt| rt.tick <= tick) {
+            let script_tick = self.script.as_ref().unwrap().tick;
+            while self.sim_tick < script_tick {
+                self.sim_tick += 1;
+                self.scene.step(self.sim_tick);
+            }
+            if let Some(rt) = self.script.as_mut() {
+                rt.tick(&mut self.scene);
+                for ev in rt.take_ui_events() {
+                    eprintln!("script @{:.2}s: {ev:?}", rt.tick as f64 * TICK_SECONDS);
+                }
+                for e in rt.errors.drain(..) {
+                    eprintln!("script error: {e}");
+                }
+            }
+            if self.popup_open() && self.script.as_ref().is_none_or(|rt| rt.popup_auto_close.is_none()) {
+                self.time = self.script.as_ref().unwrap().tick as f64 * TICK_SECONDS;
+                break;
+            }
         }
-        run_script(self.script.as_mut(), &mut self.scene, tick);
+        if !self.popup_open() {
+            while self.sim_tick < tick {
+                self.sim_tick += 1;
+                self.scene.step(self.sim_tick);
+            }
+        }
         let focus = self.script.as_ref().and_then(|rt| rt.camera_focus());
         if let Some(f) = focus
             && focus != self.script_focus
@@ -418,6 +447,10 @@ impl<'tc, C> Session<'tc, C> {
             self.cam = game::camera_on(&self.scene, view, self.cam.zoom, f);
         }
         self.script_focus = focus;
+    }
+
+    fn popup_open(&self) -> bool {
+        self.script.as_ref().is_some_and(|rt| rt.popup().is_some())
     }
 
     /// Script victory check, else the party being down.
@@ -476,6 +509,37 @@ impl<'tc, C> Session<'tc, C> {
         view: (u32, u32),
         bindings: &InputBindings,
     ) -> Option<UiAction> {
+        if self.popup_open() {
+            let close_on_click = matches!(
+                ev,
+                Event::MouseButtonDown {
+                    mouse_btn: MouseButton::Left,
+                    ..
+                }
+            );
+            let release_pending = close_on_click || self.ui_press || self.sel.press.is_some() || self.sel.pan_from.is_some();
+            if matches!(
+                ev,
+                Event::KeyDown {
+                    keycode: Some(Keycode::Return | Keycode::KpEnter | Keycode::Space | Keycode::Escape),
+                    repeat: false,
+                    ..
+                } | Event::MouseButtonDown { mouse_btn: MouseButton::Left, .. }
+            ) && let Some(rt) = self.script.as_mut()
+            {
+                rt.close_popup();
+            }
+            self.hud.cancel_mouse_press();
+            self.sel.press = None;
+            self.sel.pan_from = None;
+            self.ui_press = release_pending;
+            return None;
+        }
+        if matches!(ev, Event::MouseButtonUp { mouse_btn: MouseButton::Left, .. }) && self.ui_press {
+            self.ui_press = false;
+            self.sel.press = None;
+            return None;
+        }
         let add = shift_held(mods);
         if let Some(a) = self.hud.handle_event(ev, sys) {
             if a == UiAction::OpenPauseMenu {
@@ -544,8 +608,8 @@ impl<'tc, C> Session<'tc, C> {
                     }
                     BindAction::ToggleMinimap => self.hud.show_minimap = !self.hud.show_minimap,
                     BindAction::DisplayOutlines => self.renderer.outlines = !self.renderer.outlines,
-                    BindAction::ZoomIn => zoom_at(&mut self.cam, view, None, 2.0),
-                    BindAction::ZoomOut => zoom_at(&mut self.cam, view, None, 0.5),
+                    BindAction::ZoomIn => zoom_at(&mut self.cam, view, None, ZOOM_STEP),
+                    BindAction::ZoomOut => zoom_at(&mut self.cam, view, None, 1.0 / ZOOM_STEP),
                     _ => {}
                 }
             }
@@ -555,8 +619,8 @@ impl<'tc, C> Session<'tc, C> {
                         rt.close_popup();
                     }
                 }
-                Keycode::Plus | Keycode::Equals | Keycode::KpPlus => zoom_at(&mut self.cam, view, None, 2.0),
-                Keycode::Minus | Keycode::KpMinus => zoom_at(&mut self.cam, view, None, 0.5),
+                Keycode::Plus | Keycode::Equals | Keycode::KpPlus => zoom_at(&mut self.cam, view, None, ZOOM_STEP),
+                Keycode::Minus | Keycode::KpMinus => zoom_at(&mut self.cam, view, None, 1.0 / ZOOM_STEP),
                 Keycode::_0 => {
                     let f = 1.0 / self.cam.zoom;
                     zoom_at(&mut self.cam, view, None, f)
@@ -599,35 +663,52 @@ impl<'tc, C> Session<'tc, C> {
                     }
                 } else if let Some(h) = self.scene.hero_at(p, tick) {
                     self.sel.pick(h, add);
-                } else if self.armed.take().is_none() && !self.sel.heroes.is_empty() {
-                    let run = self.clicks.click(now_ms, x, y);
-                    if self.scene.order_move(&self.sel.heroes, p, run) == 0 {
-                        eprintln!("no path to {p:?}");
-                    }
+                } else if self.armed.is_none() {
+                    self.sel.heroes.clear();
                 }
             }
             Event::MouseButtonDown { mouse_btn: MouseButton::Right | MouseButton::Middle, x, y, .. } => self.sel.pan_from = Some((x, y)),
             Event::MouseButtonUp { mouse_btn: MouseButton::Right | MouseButton::Middle, x, y, .. } => {
-                // A right click without dragging: context action on the character under the cursor
-                // (punch / pick up a body; Shift: tie up), else put a carried body down, else stop
-                // **[inf: mapping of the original cursor modes]**.
                 if self.sel.pan_from.take().is_some_and(|(px, py)| (px - x).abs() <= 4.0 && (py - y).abs() <= 4.0) {
                     let who = self.sel.heroes.clone();
                     let p = self.to_map(x, y);
                     self.armed = None;
-                    let carrying = |s: &Scene, h: usize| s.actions.heroes.get(&h).is_some_and(|x| x.carrying.is_some());
-                    match (who.first().copied(), self.scene.npc_at(p, tick)) {
-                        (Some(h), Some(v)) => {
-                            if let Err(e) = self.scene.order_context(h, v, add) {
+                    if !who.is_empty() {
+                        if let Some(v) = self.scene.npc_at(p, tick) {
+                            if let Some(&h) = who.first()
+                                && let Err(e) = self.scene.order_context(h, v, add)
+                            {
                                 eprintln!("{}: {e}", self.scene.sprites[h].label);
                             }
-                        }
-                        (Some(h), None) if carrying(&self.scene, h) => {
-                            let _ = self.scene.order_drop(h);
-                        }
-                        _ => {
-                            self.scene.cancel_actions(&who);
-                            self.scene.order_stop(&who);
+                        } else if let Some(scroll) = self.scene.scroll_at(p) {
+                            if let Some(&h) = who.first() && !self.scene.order_collect_scroll(h, scroll) {
+                                eprintln!("could not collect scroll at {p:?}");
+                            }
+                        } else {
+                            let door_target = self.scene.nav.as_ref().and_then(|nav| {
+                                let area = who
+                                    .first()
+                                    .and_then(|&h| self.scene.sprites[h].motion.as_deref())
+                                    .and_then(|m| m.area);
+                                nav.links
+                                    .iter()
+                                    .filter(|l| matches!(l.kind, rhviewer::nav::LinkKind::Door | rhviewer::nav::LinkKind::BuildingDoor))
+                                    .filter_map(|l| l.door.map(|door| (l, door)))
+                                    .filter(|(_, door)| (door.0 - p.0).powi(2) + (door.1 - p.1).powi(2) <= 24.0 * 24.0)
+                                    .min_by(|a, b| {
+                                        (a.1.0 - p.0).hypot(a.1.1 - p.1).total_cmp(&(b.1.0 - p.0).hypot(b.1.1 - p.1))
+                                    })
+                                    .map(|(link, door)| match area {
+                                        Some(a) if a == link.a.area => link.b.pos,
+                                        Some(a) if a == link.b.area => link.a.pos,
+                                        _ => door,
+                                    })
+                            });
+                            let target = door_target.unwrap_or(p);
+                            let run = self.clicks.click(now_ms, x, y);
+                            if self.scene.order_move(&who, target, run) == 0 {
+                                eprintln!("no path to {target:?}");
+                            }
                         }
                     }
                 }
@@ -640,7 +721,9 @@ impl<'tc, C> Session<'tc, C> {
                     p.0 = f32::INFINITY;
                 }
             }
-            Event::MouseWheel { y, mouse_x, mouse_y, .. } if y != 0.0 => zoom_at(&mut self.cam, view, Some((mouse_x, mouse_y)), if y > 0.0 { 2.0 } else { 0.5 }),
+            Event::MouseWheel { y, mouse_x, mouse_y, .. } if y != 0.0 => {
+                zoom_at(&mut self.cam, view, Some((mouse_x, mouse_y)), if y > 0.0 { ZOOM_STEP } else { 1.0 / ZOOM_STEP })
+            }
             _ => {}
         }
         None
@@ -777,7 +860,9 @@ fn run_game(args: &Args, gd: &Gd, bank: &SpriteBank) -> Result<()> {
             }
             match ev {
                 Event::Quit { .. } => break 'main,
-                Event::KeyDown { keycode: Some(Keycode::F12), repeat: false, .. } => {
+                Event::KeyDown { keycode: Some(Keycode::F12), repeat: false, .. }
+                    if !session.as_ref().is_some_and(Session::popup_open) =>
+                {
                     dbg.keys = !dbg.keys;
                     eprintln!("debug keys {}", if dbg.keys { "on" } else { "off" });
                     continue;
@@ -848,7 +933,12 @@ fn run_game(args: &Args, gd: &Gd, bank: &SpriteBank) -> Result<()> {
                         None => {}
                     }
                 }
-                State::Playing if flow.in_hq() && matches!(ev, Event::KeyDown { keycode: Some(Keycode::M), repeat: false, .. }) && !dbg.keys => {
+                State::Playing
+                    if flow.in_hq()
+                        && !session.as_ref().is_some_and(Session::popup_open)
+                        && matches!(ev, Event::KeyDown { keycode: Some(Keycode::M), repeat: false, .. })
+                        && !dbg.keys =>
+                {
                     flow.open_map();
                 }
                 State::Playing => {
@@ -993,45 +1083,55 @@ fn run_game(args: &Args, gd: &Gd, bank: &SpriteBank) -> Result<()> {
         {
             let ks = events.keyboard_state();
             s.fov_held = active_bindings.is_pressed(&ks, BindAction::DisplayFov);
-            if !dbg.frozen {
+            if !dbg.frozen && !s.popup_open() {
                 // Arrow-key / keyset scrolling (Shift = faster).
                 let fast = if ks.is_scancode_pressed(Scancode::LShift) || ks.is_scancode_pressed(Scancode::RShift) { 3.0 } else { 1.0 };
                 let step = 700.0 * fast * dt as f32 / s.cam.zoom;
-                let right = active_bindings.is_pressed(&ks, BindAction::ScrollRight) || ks.is_scancode_pressed(Scancode::Kp6);
-                let left = active_bindings.is_pressed(&ks, BindAction::ScrollLeft) || ks.is_scancode_pressed(Scancode::Kp4);
-                let down = active_bindings.is_pressed(&ks, BindAction::ScrollDown) || ks.is_scancode_pressed(Scancode::Kp2);
-                let up = active_bindings.is_pressed(&ks, BindAction::ScrollUp) || ks.is_scancode_pressed(Scancode::Kp8);
+                let right = active_bindings.is_pressed(&ks, BindAction::ScrollRight)
+                    || ks.is_scancode_pressed(Scancode::Right)
+                    || ks.is_scancode_pressed(Scancode::Kp6);
+                let left = active_bindings.is_pressed(&ks, BindAction::ScrollLeft)
+                    || ks.is_scancode_pressed(Scancode::Left)
+                    || ks.is_scancode_pressed(Scancode::Kp4);
+                let down = active_bindings.is_pressed(&ks, BindAction::ScrollDown)
+                    || ks.is_scancode_pressed(Scancode::Down)
+                    || ks.is_scancode_pressed(Scancode::Kp2);
+                let up = active_bindings.is_pressed(&ks, BindAction::ScrollUp)
+                    || ks.is_scancode_pressed(Scancode::Up)
+                    || ks.is_scancode_pressed(Scancode::Kp8);
                 s.cam.x += step * (right as i32 - left as i32) as f32;
                 s.cam.y += step * (down as i32 - up as i32) as f32;
                 s.advance(dt, view);
             }
             s.sync_hud(&sys);
-            if let Some(o) = s.outcome()
-                && flow.in_hq()
-            {
-                // The camp has no outcome screen: its deployment objectives done = the team leaves.
-                if let Some(rt) = s.script.as_mut() {
-                    rt.host.outcome = None;
-                    if o == Outcome::Victory {
-                        flow.absorb_script(rt, &s.scene);
-                        if flow.campaign.as_ref().is_some_and(|c| c.chosen.is_some() && c.team_complete()) {
-                            pending.push(flow.advance_campaign());
+            if !s.popup_open() {
+                if let Some(o) = s.outcome()
+                    && flow.in_hq()
+                {
+                    // The camp has no outcome screen: its deployment objectives done = the team leaves.
+                    if let Some(rt) = s.script.as_mut() {
+                        rt.host.outcome = None;
+                        if o == Outcome::Victory {
+                            flow.absorb_script(rt, &s.scene);
+                            if flow.campaign.as_ref().is_some_and(|c| c.chosen.is_some() && c.team_complete()) {
+                                pending.push(flow.advance_campaign());
+                            }
                         }
                     }
-                }
-            } else if let Some(o) = s.outcome() {
-                eprintln!("mission {:?}: {o:?}", flow.mission);
-                if let Some(rt) = s.script.as_mut() {
-                    flow.absorb_script(rt, &s.scene);
-                }
-                flow.mission_over(o);
-                if flow.in_campaign
-                    && let Some(c) = flow.campaign.as_ref()
-                {
-                    if let Err(e) = save_campaign_progress(c) {
-                        eprintln!("warning: saving campaign: {e:#}");
+                } else if let Some(o) = s.outcome() {
+                    eprintln!("mission {:?}: {o:?}", flow.mission);
+                    if let Some(rt) = s.script.as_mut() {
+                        flow.absorb_script(rt, &s.scene);
                     }
-                    menu.has_campaign_progress = c.has_progress();
+                    flow.mission_over(o);
+                    if flow.in_campaign
+                        && let Some(c) = flow.campaign.as_ref()
+                    {
+                        if let Err(e) = save_campaign_progress(c) {
+                            eprintln!("warning: saving campaign: {e:#}");
+                        }
+                        menu.has_campaign_progress = c.has_progress();
+                    }
                 }
             }
             if let Some(a) = audio.as_mut() {
@@ -1368,13 +1468,126 @@ fn screenshot(args: &Args, gd: &Gd, scene: &mut Scene, mut script: Option<Script
     Ok(())
 }
 
-/// Multiply zoom by `factor` (clamped to 1/4..8), keeping the map point under `anchor` (screen) fixed.
+/// Multiply zoom by `factor`, keeping the map point under `anchor` (screen) fixed.
 fn zoom_at(cam: &mut Camera, view: (u32, u32), anchor: Option<(f32, f32)>, factor: f32) {
     let (ax, ay) = anchor.unwrap_or((view.0 as f32 / 2.0, view.1 as f32 / 2.0));
     let (mx, my) = (cam.x + ax / cam.zoom, cam.y + ay / cam.zoom);
-    cam.zoom = (cam.zoom * factor).clamp(0.25, 8.0);
+    cam.zoom = (cam.zoom * factor).clamp(MIN_ZOOM, MAX_ZOOM);
     cam.x = mx - ax / cam.zoom;
     cam.y = my - ay / cam.zoom;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rhviewer::script::host::UiEvent;
+
+    #[test]
+    fn camera_zoom_stays_within_the_gameplay_range() {
+        let mut cam = Camera { x: 0.0, y: 0.0, zoom: 1.0 };
+        zoom_at(&mut cam, (1280, 720), None, 100.0);
+        assert_eq!(cam.zoom, MAX_ZOOM);
+        zoom_at(&mut cam, (1280, 720), None, 0.001);
+        assert_eq!(cam.zoom, MIN_ZOOM);
+    }
+
+    #[test]
+    fn story_popup_freezes_scene_and_script_ticks() {
+        let Some(gd) = rhviewer::gamedata::test_game_data() else { return };
+        let bank = SpriteBank::open_game(&gd).unwrap();
+        let mut sys = TextSystem::load(&gd).unwrap();
+        let surface = Surface::new(1280, 720, PixelFormat::RGBA32).unwrap();
+        let canvas = Canvas::from_surface(surface).unwrap();
+        let creator = canvas.texture_creator();
+        let args = Args {
+            mission: Some("H01_Lin_VL".to_string()),
+            data: PathBuf::from("../game"),
+            zoom: 1.0,
+            overlay: false,
+            debug: false,
+            skip_briefing: true,
+            seed: None,
+            screenshot: None,
+            ui: None,
+            mouse: None,
+            at: None,
+            size: (1280, 720),
+            full: false,
+            time: 0.0,
+            list: false,
+            no_script: false,
+            order: None,
+            run: false,
+            hero: 0,
+            graph: false,
+        };
+        let mut s = Session::load(&args, &gd, &bank, &creator, &mut sys, "H01_Lin_VL", (1280, 720), &MenuSettings::default(), None).unwrap();
+        s.script
+            .as_mut()
+            .unwrap()
+            .host
+            .open_popup(UiEvent::Popup { text: 0 });
+
+        let (time, sim_tick, script_tick, positions) = (
+            s.time,
+            s.sim_tick,
+            s.script.as_ref().unwrap().tick,
+            s.scene.sprites.iter().map(|sp| sp.pos).collect::<Vec<_>>(),
+        );
+        s.advance(1.0, (1280, 720));
+        assert_eq!(s.time, time);
+        assert_eq!(s.sim_tick, sim_tick);
+        assert_eq!(s.script.as_ref().unwrap().tick, script_tick);
+        assert_eq!(s.scene.sprites.iter().map(|sp| sp.pos).collect::<Vec<_>>(), positions);
+        s.script.as_mut().unwrap().close_popup();
+
+        let bindings = InputBindings::from_config(rhviewer::input::KeyConfig::fallback(rhviewer::ui::KeySet::Default1));
+        let mut dbg = Debug::default();
+        for (key, scancode) in [
+            (Keycode::Return, Scancode::Return),
+            (Keycode::Space, Scancode::Space),
+            (Keycode::Escape, Scancode::Escape),
+        ] {
+            s.script.as_mut().unwrap().host.open_popup(UiEvent::Popup { text: 0 });
+            let event = Event::KeyDown {
+                timestamp: 0,
+                window_id: 0,
+                keycode: Some(key),
+                scancode: Some(scancode),
+                keymod: Mod::empty(),
+                repeat: false,
+                which: 0,
+                raw: 0,
+            };
+            assert_eq!(s.handle_event(&event, &sys, &mut dbg, Mod::empty(), 0, (1280, 720), &bindings), None);
+            assert!(!s.popup_open());
+        }
+
+        s.script.as_mut().unwrap().host.open_popup(UiEvent::Popup { text: 0 });
+        let selected = s.sel.heroes.clone();
+        let down = Event::MouseButtonDown {
+            timestamp: 0,
+            window_id: 0,
+            which: 0,
+            mouse_btn: MouseButton::Left,
+            clicks: 1,
+            x: 0.0,
+            y: 0.0,
+        };
+        let up = Event::MouseButtonUp {
+            timestamp: 1,
+            window_id: 0,
+            which: 0,
+            mouse_btn: MouseButton::Left,
+            clicks: 1,
+            x: 0.0,
+            y: 0.0,
+        };
+        assert_eq!(s.handle_event(&down, &sys, &mut dbg, Mod::empty(), 0, (1280, 720), &bindings), None);
+        assert_eq!(s.handle_event(&up, &sys, &mut dbg, Mod::empty(), 0, (1280, 720), &bindings), None);
+        assert!(!s.popup_open());
+        assert_eq!(s.sel.heroes, selected);
+    }
 }
 
 /// Hero selection and mouse gesture state (window mode, workstream M).

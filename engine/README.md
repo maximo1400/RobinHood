@@ -33,20 +33,22 @@ cargo run --release -- H01_Lin_VL --data /path/to/game --zoom 2 --debug --skip-b
 Flow: main menu → briefing → mission (HUD) → Esc pause menu (continue / options / restart / quit) →
 victory or defeat screen (next campaign mission / retry / main menu). See `notes/game-flow.md`.
 
-Game controls (keyset1):
+Game controls (default **WASD** preset; Options → Shortcuts also offers **Original keys** and **Numpad**):
 
 | Input | Action |
 |---|---|
 | left click hero / portrait, 1-5 | select (Shift adds) |
-| left drag | box select; Q all, D none |
-| left click ground | walk; double click runs |
-| right click | context: punch a standing enemy, pick up a body (Shift: tie up), put a carried body down, else stop |
-| C / S, HUD crouch / stand | crouch (sneak) / stand up |
+| left drag; Q all, X none | box-select; select / unselect all |
+| left click empty ground | deselect |
+| right click ground | move selected heroes; double right-click runs |
+| right click character / body / scroll / door | context action: attack / knock out, search / pick up, collect, or move through door |
+| C / E, HUD crouch / stand | crouch (sneak) / stand up |
 | G / H / J | arm action 1..3 (Robin's bow, Little John's knock-out), then left click a character |
-| right or middle drag, arrows (Shift faster) | scroll; minimap click/drag moves the camera |
-| wheel, + / -, 0, HUD zoom buttons | zoom, reset zoom |
-| Enter | close a script popup; start the mission from the briefing |
-| Esc, HUD menu button | pause menu (in the briefing: back to the menu) |
+| WASD, arrows, or numpad 2/4/6/8 (Shift faster); right or middle drag | scroll / pan; minimap click/drag moves the camera |
+| wheel, + / -, HUD zoom buttons | zoom in small steps; range is 0.75×–2× |
+| 0 | reset zoom to 1× |
+| Enter, Space, Esc, or left click | close a story popup; while it is open, gameplay and other input pause |
+| Esc, HUD menu button | pause menu (after closing any popup; in the briefing: back to the menu) |
 | victory/defeat screen | Enter = first button, R retry, Esc main menu |
 
 The cursor shows what a click does (select, walk, blocked, attack / knockout / target, red when the

@@ -48,13 +48,19 @@ pub struct Cart {
 impl Cart {
     /// Translation from initial placement `(dx, dy)`.
     pub fn delta(&self) -> (f32, f32) {
-        (self.pos.0 - self.initial_pos.0, self.pos.1 - self.initial_pos.1)
+        (
+            self.pos.0 - self.initial_pos.0,
+            self.pos.1 - self.initial_pos.1,
+        )
     }
 
     /// Footprint polygon translated by [`Self::delta`].
     pub fn transformed_poly(&self) -> Vec<(f32, f32)> {
         let (dx, dy) = self.delta();
-        self.base_poly.iter().map(|&(x, y)| (x as f32 + dx, y as f32 + dy)).collect()
+        self.base_poly
+            .iter()
+            .map(|&(x, y)| (x as f32 + dx, y as f32 + dy))
+            .collect()
     }
 
     /// Nested `WOAW` sight obstacles translated by [`Self::delta`] so occlusion moves with the cart.
@@ -63,7 +69,11 @@ impl Cart {
         self.base_obstacles
             .iter()
             .map(|o| SightObstacle {
-                points: o.points.iter().map(|p| [p[0] + dx, p[1] + dy, p[2], p[3]]).collect(),
+                points: o
+                    .points
+                    .iter()
+                    .map(|p| [p[0] + dx, p[1] + dy, p[2], p[3]])
+                    .collect(),
                 min: [o.min[0] + dx, o.min[1] + dy, o.min[2]],
                 max: [o.max[0] + dx, o.max[1] + dy, o.max[2]],
                 areas: o.areas.clone(),
@@ -100,7 +110,10 @@ impl Cart {
                     break;
                 }
             } else {
-                self.pos = (self.pos.0 + dx * (budget / d), self.pos.1 + dy * (budget / d));
+                self.pos = (
+                    self.pos.0 + dx * (budget / d),
+                    self.pos.1 + dy * (budget / d),
+                );
                 budget = 0.0;
                 moved = true;
             }
@@ -116,7 +129,9 @@ impl Cart {
     fn sync_sprites(&self, tick: u64, sprites: &mut [Sprite]) {
         let ipos = (self.pos.0.round() as i32, self.pos.1.round() as i32);
         for part in &self.parts {
-            let Some(sp) = sprites.get_mut(part.sprite) else { continue };
+            let Some(sp) = sprites.get_mut(part.sprite) else {
+                continue;
+            };
             sp.pos = ipos;
             sp.origin = (ipos.0 + part.offset.0 as i32, ipos.1 + part.offset.1 as i32);
             sp.sort_y = ipos.1;
@@ -138,7 +153,9 @@ impl Cart {
     fn sync_riders(&self, sprites: &mut [Sprite]) {
         let ipos = (self.pos.0.round() as i32, self.pos.1.round() as i32);
         for &h in &self.riders {
-            let Some(hs) = sprites.get_mut(h) else { continue };
+            let Some(hs) = sprites.get_mut(h) else {
+                continue;
+            };
             hs.hidden = true;
             hs.pos = ipos;
             hs.sort_y = ipos.1;
@@ -173,7 +190,10 @@ impl CartSystem {
                     .entry(key)
                     .or_insert_with(|| {
                         let p = gd.animation_path(&elem.rhs, mission.mode)?;
-                        std::fs::read(&p).ok().and_then(|d| Rhs::parse(&d).ok()).map(Rc::new)
+                        std::fs::read(&p)
+                            .ok()
+                            .and_then(|d| Rhs::parse(&d).ok())
+                            .map(Rc::new)
                     })
                     .clone();
                 let Some(rhs) = rhs else {
@@ -206,7 +226,11 @@ impl CartSystem {
                     anim_hold: true,
                     motion: None,
                 });
-                parts.push(CartPart { sprite: si, label, offset: (elem.x, elem.y) });
+                parts.push(CartPart {
+                    sprite: si,
+                    label,
+                    offset: (elem.x, elem.y),
+                });
             }
             carts.push(build_cart(index, rec, mission, parts));
         }
@@ -229,7 +253,9 @@ impl CartSystem {
     }
 
     pub fn set_cart_active(&mut self, cart_idx: usize, active: bool) -> bool {
-        let Some(c) = self.carts.get_mut(cart_idx) else { return false };
+        let Some(c) = self.carts.get_mut(cart_idx) else {
+            return false;
+        };
         c.active = active;
         true
     }
@@ -240,20 +266,54 @@ impl CartSystem {
         }
     }
 
-    /// Cart under map point `p` (checking transformed footprint polygon or [`CART_HIT_RADIUS`]).
-    pub fn cart_at(&self, p: (f32, f32)) -> Option<usize> {
-        self.carts.iter().position(|c| {
-            let poly = c.transformed_poly();
-            let in_poly = poly.len() >= 3 && crate::ai::perception::point_in_poly(p, &poly);
-            in_poly || (p.0 - c.pos.0).hypot(p.1 - c.pos.1) <= CART_HIT_RADIUS
+    /// Cart whose rendered component covers `p`; footprint proximity is a fallback for interaction.
+    pub fn cart_at(
+        &self,
+        p: (f32, f32),
+        sprites: &[Sprite],
+        frame_sizes: &[(u16, u16)],
+        tick: u64,
+    ) -> Option<usize> {
+        let visible_hit = self
+            .carts
+            .iter()
+            .flat_map(|c| {
+                c.parts.iter().filter_map(move |part| {
+                    let sp = sprites.get(part.sprite)?;
+                    (!sp.hidden
+                        && crate::scene::sprite_contains_point(
+                            sp,
+                            frame_sizes,
+                            p,
+                            tick,
+                            crate::scene::PICK_TOLERANCE,
+                        ))
+                    .then_some((sp.sort_y_at(tick), part.sprite, c.index))
+                })
+            })
+            .max_by_key(|&(depth, sprite, _)| (depth, sprite))
+            .map(|(_, _, cart)| cart);
+        visible_hit.or_else(|| {
+            self.carts.iter().position(|c| {
+                let poly = c.transformed_poly();
+                let in_poly = poly.len() >= 3 && crate::ai::perception::point_in_poly(p, &poly);
+                in_poly || (p.0 - c.pos.0).hypot(p.1 - c.pos.1) <= CART_HIT_RADIUS
+            })
         })
     }
 
     /// Hide/board a hero inside `cart_idx` if within reach (`CART_HIT_RADIUS * 1.5`).
     pub fn board_cart(&mut self, cart_idx: usize, hero: usize, sprites: &mut [Sprite]) -> bool {
-        let Some(c) = self.carts.get_mut(cart_idx) else { return false };
-        let Some(hs) = sprites.get(hero) else { return false };
-        let hpos = hs.motion.as_deref().map_or((hs.pos.0 as f32, hs.pos.1 as f32), |m| m.pos);
+        let Some(c) = self.carts.get_mut(cart_idx) else {
+            return false;
+        };
+        let Some(hs) = sprites.get(hero) else {
+            return false;
+        };
+        let hpos = hs
+            .motion
+            .as_deref()
+            .map_or((hs.pos.0 as f32, hs.pos.1 as f32), |m| m.pos);
         if (hpos.0 - c.pos.0).hypot(hpos.1 - c.pos.1) > CART_HIT_RADIUS * 1.5 {
             return false;
         }
@@ -266,8 +326,12 @@ impl CartSystem {
 
     /// Disembark a hero riding `cart_idx` beside the cart's current position.
     pub fn disembark_cart(&mut self, cart_idx: usize, hero: usize, sprites: &mut [Sprite]) -> bool {
-        let Some(c) = self.carts.get_mut(cart_idx) else { return false };
-        let Some(pos_in_riders) = c.riders.iter().position(|&r| r == hero) else { return false };
+        let Some(c) = self.carts.get_mut(cart_idx) else {
+            return false;
+        };
+        let Some(pos_in_riders) = c.riders.iter().position(|&r| r == hero) else {
+            return false;
+        };
         c.riders.remove(pos_in_riders);
         if let Some(hs) = sprites.get_mut(hero) {
             hs.hidden = false;
@@ -283,7 +347,10 @@ impl CartSystem {
 
     /// All transformed nested `WOAW` sight obstacles currently carried by all carts.
     pub fn sight_obstacles(&self) -> Vec<SightObstacle> {
-        self.carts.iter().flat_map(Cart::transformed_obstacles).collect()
+        self.carts
+            .iter()
+            .flat_map(Cart::transformed_obstacles)
+            .collect()
     }
 }
 
@@ -292,14 +359,22 @@ fn build_cart(index: usize, rec: &CartRecord, mission: &Mission, parts: Vec<Cart
     let waypoints: Vec<((f32, f32), Option<f32>)> = mission
         .paths
         .get(rec.path as usize)
-        .map(|p| p.iter().map(|w| ((w.x as f32, w.y as f32), w.cart_speed)).collect())
+        .map(|p| {
+            p.iter()
+                .map(|w| ((w.x as f32, w.y as f32), w.cart_speed))
+                .collect()
+        })
         .unwrap_or_default();
     let start_idx = (rec.path_start as usize).min(waypoints.len().saturating_sub(1));
     let speed = waypoints
         .get(start_idx)
         .and_then(|w| w.1)
         .unwrap_or(DEFAULT_CART_SPEED);
-    let next_wp = if waypoints.len() > start_idx + 1 { start_idx + 1 } else { start_idx };
+    let next_wp = if waypoints.len() > start_idx + 1 {
+        start_idx + 1
+    } else {
+        start_idx
+    };
     let facing = waypoints
         .get(next_wp)
         .map(|&(p, _)| dir_from_vector(p.0 - initial_pos.0, p.1 - initial_pos.1))

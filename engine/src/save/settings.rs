@@ -15,6 +15,7 @@ pub fn encode_settings(s: &MenuSettings) -> String {
         Difficulty::Hard => "hard",
     };
     let key_set = match s.key_set {
+        KeySet::Wasd => "wasd",
         KeySet::Default1 => "default1",
         KeySet::Default2 => "default2",
     };
@@ -93,6 +94,7 @@ pub fn decode_settings(text: &str) -> Result<MenuSettings> {
             }
             "key_set" => {
                 out.key_set = match unquoted.to_ascii_lowercase().as_str() {
+                    "wasd" => KeySet::Wasd,
                     "default1" | "keyset1" | "1" => KeySet::Default1,
                     "default2" | "keyset2" | "2" => KeySet::Default2,
                     other => bail!("settings line {}: unknown key_set {other:?}", line_no + 1),

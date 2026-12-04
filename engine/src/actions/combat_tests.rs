@@ -1,13 +1,182 @@
 //! Sword fights, bodies and ranged soldiers on the shipped data (skipped when `game/` is missing).
 
-use super::sword::{self, SwordProfile, StrikeCtx};
-use super::tests::{hero, place_near, run, soldier, MISSION};
+use super::sword::{self, StrikeCtx, SwordProfile};
+use super::tests::{MISSION, hero, place_near, run, soldier};
 use super::*;
 use crate::ai::{AiEvent, Role, sub};
 use crate::gamedata::test_game_data;
 
 fn strike_anim(a: u16) -> bool {
     sword::strike_of_anim(a).is_some()
+}
+
+#[test]
+fn punch_retargets_a_moving_target_and_player_movement_cancels() {
+    let Some(gd) = test_game_data() else { return };
+    let mut s = Scene::load(&gd, MISSION).unwrap();
+    s.ai.enabled = false;
+    let h = hero(&s, "LittleJohn");
+    let v = soldier(&s, 2);
+    let started = [90.0, -90.0, 70.0, -70.0].into_iter().any(|dx| {
+        place_near(&mut s, h, v, dx);
+        s.order_action(h, Order::Punch, v).is_ok() && s.actions.heroes[&h].busy()
+    });
+    assert!(started, "could not start a walk-in punch");
+    s.drain_action_events();
+    for t in 2..=6 {
+        s.step(t);
+    }
+    let p = s.feet_of(v);
+    let away = if s.feet_of(h).0 >= p.0 { -40.0 } else { 40.0 };
+    let sp = &mut s.sprites[v];
+    let anchor = sp.object().anchor;
+    let m = sp.motion.as_deref_mut().unwrap();
+    m.pos = (p.0 + away, p.1);
+    sp.pos = m.feet();
+    sp.origin = (sp.pos.0 - anchor.0 as i32, sp.pos.1 - anchor.1 as i32);
+    sp.sort_y = sp.pos.1;
+    let mut t = 6;
+    let mut seen = vec![vec![]];
+    for _ in 0..500 {
+        run(&mut s, &mut t, 1, &[h], &mut seen);
+        if s.is_down(v) {
+            break;
+        }
+    }
+    assert!(
+        matches!(s.npc_state(v), Some(NpcState::KnockedOut { .. })),
+        "hero gave up after target moved: hero={:?} target={:?} busy={} mover={:?} events={:?}",
+        s.feet_of(h),
+        s.feet_of(v),
+        s.actions.heroes[&h].busy(),
+        s.sprites[h].motion.as_deref().map(|m| (
+            m.pos,
+            m.is_moving(),
+            m.path.last().map(|p| p.pos)
+        )),
+        s.drain_action_events()
+    );
+    assert!(seen[0].contains(&ids::PUNCH));
+
+    let v2 = soldier(&s, 3);
+    let started = [90.0, -90.0, 70.0, -70.0].into_iter().any(|dx| {
+        place_near(&mut s, h, v2, dx);
+        s.order_action(h, Order::Punch, v2).is_ok() && s.actions.heroes[&h].busy()
+    });
+    assert!(started, "could not start second walk-in punch");
+    s.drain_action_events();
+    let p = s.feet_of(h);
+    let moved = [50.0, -50.0]
+        .into_iter()
+        .any(|dx| s.order_move(&[h], (p.0 + dx, p.1), false) > 0);
+    assert!(moved, "could not replace attack with a move");
+    let mut t = s.actions.now;
+    run(&mut s, &mut t, 30, &[h], &mut seen);
+    assert_eq!(s.npc_state(v2), Some(NpcState::Active));
+    assert!(
+        s.drain_action_events()
+            .iter()
+            .any(|e| matches!(e, ActionEvent::Cancelled { hero, .. } if *hero == h))
+    );
+}
+
+#[test]
+fn distant_shot_walks_into_range_before_playing_the_bow_attack() {
+    let Some(gd) = test_game_data() else { return };
+    let mut s = Scene::load(&gd, MISSION).unwrap();
+    s.ai.enabled = false;
+    let h = hero(&s, "RobinHood");
+    let hero_mover = s.sprites[h].motion.as_deref().unwrap();
+    let nav = s.nav.as_ref().unwrap();
+    let v = s
+        .actions
+        .npcs
+        .iter()
+        .filter(|(_, n)| !n.down())
+        .filter_map(|(&i, _)| {
+            let mover = s.sprites[i].motion.as_deref()?;
+            let distance = ground_dist(hero_mover.pos, mover.pos);
+            (distance > SHOOT_RANGE
+                && nav
+                    .find_path(hero_mover.area?, hero_mover.pos, mover.area?, mover.pos)
+                    .is_some())
+            .then_some((distance, i))
+        })
+        .min_by(|a, b| a.0.total_cmp(&b.0))
+        .map(|(_, i)| i)
+        .expect("mission has no reachable target beyond bow range");
+    assert!(ground_dist(s.feet_of(h), s.feet_of(v)) > SHOOT_RANGE);
+    s.order_action(h, Order::Shoot, v).unwrap();
+    assert!(
+        s.actions.heroes[&h].busy(),
+        "far shot was ignored instead of walking into range"
+    );
+    assert!(
+        matches!(s.actions.heroes[&h].steps.front(), Some(Step::Approach { target, .. }) if *target == v)
+    );
+
+    let mut t = 0;
+    let mut seen = vec![vec![]];
+    let mut shot = false;
+    for _ in 0..800 {
+        run(&mut s, &mut t, 1, &[h], &mut seen);
+        shot |= s.drain_action_events().iter().any(
+            |e| matches!(e, ActionEvent::ArrowShot { by, target, .. } if *by == h && *target == v),
+        );
+        if shot {
+            break;
+        }
+    }
+    assert!(shot, "bow never fired after approaching");
+    assert!(
+        seen[0].contains(&ids::BOW_DRAW) && seen[0].contains(&ids::BOW_SHOOT),
+        "{:?}",
+        seen[0]
+    );
+    assert!(ground_dist(s.feet_of(h), s.feet_of(v)) <= SHOOT_RANGE);
+}
+
+#[test]
+fn punch_retries_if_target_leaves_reach_during_the_animation() {
+    let Some(gd) = test_game_data() else { return };
+    let mut s = Scene::load(&gd, MISSION).unwrap();
+    s.ai.enabled = false;
+    let h = hero(&s, "LittleJohn");
+    let v = soldier(&s, 4);
+    place_near(&mut s, h, v, 20.0);
+    s.order_action(h, Order::Punch, v).unwrap();
+    let mut t = 0;
+    let mut seen = vec![vec![]];
+    for _ in 0..100 {
+        run(&mut s, &mut t, 1, &[h], &mut seen);
+        if seen[0].contains(&ids::PUNCH) {
+            break;
+        }
+    }
+    assert!(seen[0].contains(&ids::PUNCH));
+    let p = s.feet_of(v);
+    let sp = &mut s.sprites[v];
+    let anchor = sp.object().anchor;
+    let m = sp.motion.as_deref_mut().unwrap();
+    m.pos = (p.0 - 50.0, p.1);
+    sp.pos = m.feet();
+    sp.origin = (sp.pos.0 - anchor.0 as i32, sp.pos.1 - anchor.1 as i32);
+    sp.sort_y = sp.pos.1;
+    for _ in 0..600 {
+        run(&mut s, &mut t, 1, &[h], &mut seen);
+        if s.is_down(v) {
+            break;
+        }
+    }
+    assert!(
+        matches!(s.npc_state(v), Some(NpcState::KnockedOut { .. })),
+        "punch did not reacquire the fleeing target"
+    );
+    assert!(
+        seen[0].iter().filter(|&&a| a == ids::PUNCH).count() >= 2,
+        "{:?}",
+        seen[0]
+    );
 }
 
 #[test]
@@ -22,24 +191,56 @@ fn sword_profiles_and_resolution() {
     assert_eq!(st.soldier_sword("Soldier A00"), Some(15));
     let robin = &st.swords[1];
     assert_eq!(robin.dist, [25, 50, 70, 150]);
-    assert_eq!((robin.strikes[1].damage, robin.strikes[1].reach_max), (50, 70));
+    assert_eq!(
+        (robin.strikes[1].damage, robin.strikes[1].reach_max),
+        (50, 70)
+    );
     assert!(st.swords[3].strikes[7].kind == 6 && st.swords[3].strikes[8].side == 1);
     // Every strike action maps to a slot and back.
     for a in 67..=75 {
-        assert_eq!(sword::anim_of_strike(sword::strike_of_anim(a).unwrap()), Some(a));
+        assert_eq!(
+            sword::anim_of_strike(sword::strike_of_anim(a).unwrap()),
+            Some(a)
+        );
     }
     // A soldier (profile 15: front / back parry 30) turns a frontal blow when the roll is ≤ 30.
     let soldier: &SwordProfile = &st.swords[15];
-    let ctx = StrikeCtx { slot: 1, attack_dir: 4, victim_dir: 4, from_above: false, victim_crouched: false, pc_skill: Some(0) };
+    let ctx = StrikeCtx {
+        slot: 1,
+        attack_dir: 4,
+        victim_dir: 4,
+        from_above: false,
+        victim_crouched: false,
+        pc_skill: Some(0),
+    };
     let o = sword::resolve(robin, Some(soldier), ctx, || 30);
     assert!(o.parried && o.health == 0);
     let o = sword::resolve(robin, Some(soldier), ctx, || 31);
     assert_eq!((o.health, o.ko, o.parried), (50, 0, false));
     // From the side (sector 2..5: +0x10 = 0) it always lands.
-    let o = sword::resolve(robin, Some(soldier), StrikeCtx { attack_dir: 8, ..ctx }, || 1);
+    let o = sword::resolve(
+        robin,
+        Some(soldier),
+        StrikeCtx {
+            attack_dir: 8,
+            ..ctx
+        },
+        || 1,
+    );
     assert_eq!(o.health, 50);
     // A crouched victim is only reached by the low strikes 0xc / 0xd.
-    assert!(sword::resolve(robin, Some(soldier), StrikeCtx { victim_crouched: true, ..ctx }, || 99).missed);
+    assert!(
+        sword::resolve(
+            robin,
+            Some(soldier),
+            StrikeCtx {
+                victim_crouched: true,
+                ..ctx
+            },
+            || 99
+        )
+        .missed
+    );
 }
 
 /// Robin attacks an alerted soldier with the sword; the soldier fights back (strikes 67..75, hit
@@ -57,7 +258,15 @@ fn sword_fight_robin_vs_soldier() {
     // The soldier has spotted Robin and attacks; Robin answers once the soldier has swung.
     let hp = s.feet_of(h);
     let n = &mut s.ai.npcs[g];
-    (n.locked, n.locks, n.target, n.main, n.sub, n.lost, n.last_seen) = (false, 0, Some(h), 4, sub::RUNNING_TO_ENEMY, 0, hp);
+    (
+        n.locked,
+        n.locks,
+        n.target,
+        n.main,
+        n.sub,
+        n.lost,
+        n.last_seen,
+    ) = (false, 0, Some(h), 4, sub::RUNNING_TO_ENEMY, 0, hp);
     let mut t = 1;
     let mut seen = vec![vec![], vec![]];
     let (mut by_hero, mut by_soldier, mut swordfight) = (0, 0, false);
@@ -76,18 +285,39 @@ fn sword_fight_robin_vs_soldier() {
         if s.is_down(h) || s.is_down(v) {
             break;
         }
-        if by_soldier > 0 && !s.actions.heroes[&h].busy() && s.can_order(h, Order::Sword, v).is_ok() {
+        if by_soldier > 0 && !s.actions.heroes[&h].busy() && s.can_order(h, Order::Sword, v).is_ok()
+        {
             s.order_action(h, Order::Sword, v).unwrap();
         }
     }
-    assert!(s.is_down(h) || s.is_down(v), "nobody went down: hero {:?} soldier {:?}", s.actions.heroes[&h].health, s.actions.npcs[&v].health);
-    assert!(by_hero > 0 && by_soldier > 0, "strikes: hero {by_hero}, soldier {by_soldier}");
+    assert!(
+        s.is_down(h) || s.is_down(v),
+        "nobody went down: hero {:?} soldier {:?}",
+        s.actions.heroes[&h].health,
+        s.actions.npcs[&v].health
+    );
+    assert!(
+        by_hero > 0 && by_soldier > 0,
+        "strikes: hero {by_hero}, soldier {by_soldier}"
+    );
     assert!(swordfight, "soldier never entered SWORDFIGHT");
-    assert!(seen[0].iter().any(|&a| strike_anim(a)), "hero anims {:?}", seen[0]);
-    assert!(seen[1].iter().any(|&a| strike_anim(a)), "soldier anims {:?}", seen[1]);
+    assert!(
+        seen[0].iter().any(|&a| strike_anim(a)),
+        "hero anims {:?}",
+        seen[0]
+    );
+    assert!(
+        seen[1].iter().any(|&a| strike_anim(a)),
+        "soldier anims {:?}",
+        seen[1]
+    );
     let loser = if s.is_down(v) { 1 } else { 0 };
     let last = *seen[loser].last().unwrap();
-    assert!([ids::HIT_DEAD, ids::FALL_KO].contains(&last), "loser ends in {last}: {:?}", seen[loser]);
+    assert!(
+        [ids::HIT_DEAD, ids::FALL_KO].contains(&last),
+        "loser ends in {last}: {:?}",
+        seen[loser]
+    );
     assert!(seen[loser].contains(&ids::HIT) || seen[loser].len() > 2);
 }
 
@@ -100,7 +330,14 @@ fn guard_finds_body_and_raises_the_alarm() {
     s.ai.area_prism.clear();
     let body = soldier(&s, 3);
     let guard = soldier(&s, 4);
-    s.on_npc_hit(body, None, Hit { health: 0, ko: 1000 });
+    s.on_npc_hit(
+        body,
+        None,
+        Hit {
+            health: 0,
+            ko: 1000,
+        },
+    );
     let g = s.ai.npc_of(guard).unwrap();
     // The guard stands 120 px from the body, facing it.
     let bp = s.feet_of(body);
@@ -109,7 +346,8 @@ fn guard_finds_body_and_raises_the_alarm() {
     s.sprites[guard].motion.as_deref_mut().unwrap().dir = dir;
     let gp = s.feet_of(guard);
     let n = &mut s.ai.npcs[g];
-    (n.locked, n.locks, n.sub, n.main, n.posted, n.home) = (false, 0, sub::ONPOST, 1, true, (gp, dir));
+    (n.locked, n.locks, n.sub, n.main, n.posted, n.home) =
+        (false, 0, sub::ONPOST, 1, true, (gp, dir));
     n.until = u64::MAX;
     let mut t = 1;
     let (mut subs, mut alert, mut woke) = (vec![], false, false);
@@ -120,17 +358,27 @@ fn guard_finds_body_and_raises_the_alarm() {
         if subs.last() != Some(&sb) {
             subs.push(sb);
         }
-        alert |= s.ai.events.iter().any(|e| matches!(e, AiEvent::Alert { npc, .. } if *npc == g));
+        alert |=
+            s.ai.events
+                .iter()
+                .any(|e| matches!(e, AiEvent::Alert { npc, .. } if *npc == g));
         woke |= s.drain_action_events().iter().any(|e| matches!(e, ActionEvent::Awakened { target, by, .. } if *target == body && *by == guard));
         if alert && woke {
             break;
         }
     }
     let names: Vec<&str> = subs.iter().map(|&x| sub::name(x)).collect();
-    assert!(subs.contains(&sub::BODY_REACTIONTIME) && subs.contains(&sub::AWAKENING_SLEEPER), "{names:?}");
+    assert!(
+        subs.contains(&sub::BODY_REACTIONTIME) && subs.contains(&sub::AWAKENING_SLEEPER),
+        "{names:?}"
+    );
     assert!(woke, "body not woken: {names:?}");
     assert!(alert, "no alarm: {names:?}");
-    assert!(seen[0].contains(&ids::KNEELING), "guard anims {:?}", seen[0]);
+    assert!(
+        seen[0].contains(&ids::KNEELING),
+        "guard anims {:?}",
+        seen[0]
+    );
     // The woken soldier gets up.
     run(&mut s, &mut t, 40, &[], &mut []);
     assert_eq!(s.npc_state(body), Some(NpcState::Active));
@@ -143,7 +391,13 @@ fn crossbowman_shoots_a_hero() {
     let dir = gd.find(&["DATA", "Levels"]).unwrap();
     let mut names: Vec<String> = std::fs::read_dir(dir)
         .unwrap()
-        .filter_map(|e| e.ok()?.file_name().to_str()?.strip_suffix(".rhm").map(str::to_string))
+        .filter_map(|e| {
+            e.ok()?
+                .file_name()
+                .to_str()?
+                .strip_suffix(".rhm")
+                .map(str::to_string)
+        })
         .collect();
     names.sort();
     let mut found = None;
@@ -156,14 +410,19 @@ fn crossbowman_shoots_a_hero() {
                 && n.role == Role::Guard
                 && !sp.hidden
                 && sp.motion.as_deref().is_some_and(|m| m.area.is_some())
-                && s.actors[n.actor].rhs.as_deref().is_some_and(|r| r.to_ascii_lowercase().starts_with("crossbow"))
+                && s.actors[n.actor]
+                    .rhs
+                    .as_deref()
+                    .is_some_and(|r| r.to_ascii_lowercase().starts_with("crossbow"))
         });
         if let (Some(g), false) = (pick, s.heroes().is_empty()) {
             found = Some((s, g));
             break;
         }
     }
-    let Some((mut s, g)) = found else { panic!("no mission with a crossbowman") };
+    let Some((mut s, g)) = found else {
+        panic!("no mission with a crossbowman")
+    };
     s.ai.prisms.clear();
     s.ai.area_prism.clear();
     let cb = s.ai.npcs[g].sprite;
@@ -171,22 +430,43 @@ fn crossbowman_shoots_a_hero() {
     place_near(&mut s, h, cb, 200.0);
     let hp = s.feet_of(h);
     let n = &mut s.ai.npcs[g];
-    (n.locked, n.locks, n.target, n.main, n.sub, n.lost, n.last_seen) = (false, 0, Some(h), 4, sub::RUNNING_TO_ENEMY, 0, hp);
+    (
+        n.locked,
+        n.locks,
+        n.target,
+        n.main,
+        n.sub,
+        n.lost,
+        n.last_seen,
+    ) = (false, 0, Some(h), 4, sub::RUNNING_TO_ENEMY, 0, hp);
     let mut t = 1;
     let mut seen = vec![vec![]];
     let (mut shot, mut hit) = (false, false);
     for _ in 0..400 {
         run(&mut s, &mut t, 1, &[cb], &mut seen);
         for e in s.drain_action_events() {
-            shot |= matches!(e, ActionEvent::ArrowShot { by, target, .. } if by == cb && target == h);
+            shot |=
+                matches!(e, ActionEvent::ArrowShot { by, target, .. } if by == cb && target == h);
             hit |= matches!(e, ActionEvent::Hit { target, source: Some(src), .. } if target == h && src == cb);
         }
         if hit {
             break;
         }
     }
-    assert!(shot, "no shot; anims {:?}, sub {}", seen[0], sub::name(s.ai.npcs[g].sub));
-    assert!(seen[0].contains(&ids::BOW_DRAW) && seen[0].contains(&ids::BOW_SHOOT), "{:?}", seen[0]);
+    assert!(
+        shot,
+        "no shot; anims {:?}, sub {}",
+        seen[0],
+        sub::name(s.ai.npcs[g].sub)
+    );
+    assert!(
+        seen[0].contains(&ids::BOW_DRAW) && seen[0].contains(&ids::BOW_SHOOT),
+        "{:?}",
+        seen[0]
+    );
     assert!(hit, "arrow missed the hero");
-    assert_eq!(s.actions.heroes[&h].health, HERO_HEALTH as i32 - ARROW_DAMAGE as i32);
+    assert_eq!(
+        s.actions.heroes[&h].health,
+        HERO_HEALTH as i32 - ARROW_DAMAGE as i32
+    );
 }

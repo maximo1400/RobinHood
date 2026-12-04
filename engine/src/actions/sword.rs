@@ -13,7 +13,17 @@ use crate::formats::reader::Reader;
 use anyhow::Result;
 
 /// Strike slots used by the nine sword-attack actions 67..75 (`FUN_004820e0`; any other action → 0xb).
-pub const STRIKE_ANIMS: [(u16, usize); 9] = [(67, 0), (68, 1), (69, 4), (70, 3), (71, 8), (72, 7), (73, 6), (74, 5), (75, 2)];
+pub const STRIKE_ANIMS: [(u16, usize); 9] = [
+    (67, 0),
+    (68, 1),
+    (69, 4),
+    (70, 3),
+    (71, 8),
+    (72, 7),
+    (73, 6),
+    (74, 5),
+    (75, 2),
+];
 /// Low strikes 59..66 (case 0xb of `FUN_00475bd0`) hit a crouched / lying target with strike 0xc
 /// (actions 60 and 64) or 0xd (the others): health damage 1 (`FUN_005c1dd0`), no KO.
 pub const LOW_STRIKE_FIRST: u16 = 59;
@@ -140,7 +150,14 @@ impl SwordProfile {
         if from_above {
             return self.parry_above;
         }
-        let a = attack_dir as i32 + if side == 0 { 4 } else if side == 1 { -4 } else { 0 };
+        let a = attack_dir as i32
+            + if side == 0 {
+                4
+            } else if side == 1 {
+                -4
+            } else {
+                0
+            };
         if !(0..=2).contains(&side) {
             // Another value keeps the victim's own direction: relative sector 0.
             return self.parry_front;
@@ -198,17 +215,34 @@ pub struct StrikeCtx {
 ///   applies damage and KO directly]**.
 /// - Health: dealt if `parry < roll`, parry from [`SwordProfile::parry_chance`].
 /// - KO points: dealt if `victim.ko_resist < roll` (a second roll).
-pub fn resolve(attacker: &SwordProfile, victim: Option<&SwordProfile>, c: StrikeCtx, mut roll: impl FnMut() -> u16) -> Outcome {
+pub fn resolve(
+    attacker: &SwordProfile,
+    victim: Option<&SwordProfile>,
+    c: StrikeCtx,
+    mut roll: impl FnMut() -> u16,
+) -> Outcome {
     if c.victim_crouched && c.slot != 0xc && c.slot != 0xd {
-        return Outcome { missed: true, ..Outcome::default() };
+        return Outcome {
+            missed: true,
+            ..Outcome::default()
+        };
     }
     let ko_of = |slot: usize| attacker.strikes.get(slot).map_or(0, |s| s.ko);
     let dmg = strike_damage(attacker, c.slot, c.pc_skill);
     let Some(v) = victim else {
-        return Outcome { health: dmg, ko: ko_of(c.slot), ..Outcome::default() };
+        return Outcome {
+            health: dmg,
+            ko: ko_of(c.slot),
+            ..Outcome::default()
+        };
     };
     let mut o = Outcome::default();
-    let parry = v.parry_chance(c.attack_dir, c.victim_dir, attacker.side(c.slot), c.from_above);
+    let parry = v.parry_chance(
+        c.attack_dir,
+        c.victim_dir,
+        attacker.side(c.slot),
+        c.from_above,
+    );
     if parry < roll() {
         o.health = dmg;
     } else {

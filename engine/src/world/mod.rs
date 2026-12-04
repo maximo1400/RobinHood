@@ -12,7 +12,10 @@ pub mod scrolls;
 pub use bushes::{BUSH_RADIUS, BushSystem};
 pub use carts::{CART_HIT_RADIUS, Cart, CartPart, CartSystem, DEFAULT_CART_SPEED};
 pub use patches::{PatchState, PatchSystem};
-pub use scrolls::{SCROLL_BASE_ANIM, SCROLL_HIT_RADIUS, SCROLL_PICKUP_REACH, Scroll, ScrollEvent, ScrollScriptInfo, ScrollSystem};
+pub use scrolls::{
+    SCROLL_BASE_ANIM, SCROLL_HIT_RADIUS, SCROLL_PICKUP_REACH, Scroll, ScrollEvent,
+    ScrollScriptInfo, ScrollSystem,
+};
 
 use crate::formats::level::Level;
 use crate::formats::mission::Mission;
@@ -44,7 +47,12 @@ impl WorldObjects {
         let carts = CartSystem::attach(gd, mission, sprites, warnings);
         let bushes = BushSystem::from_mission(mission);
         let patches = PatchSystem::attach(level, mission, sprites, nav);
-        Self { scrolls, carts, bushes, patches }
+        Self {
+            scrolls,
+            carts,
+            bushes,
+            patches,
+        }
     }
 
     /// Update stored sprite indices after `Scene::sprites` is sorted by `sort_y`.
@@ -87,12 +95,17 @@ mod tests {
                 assert_eq!(w.carts.carts.len(), s.mission.carts.len());
                 assert_eq!(w.bushes.bushes.len(), s.mission.bushes.len());
                 assert_eq!(w.bushes.archery.len(), s.mission.archery.len());
-                assert_eq!(w.patches.patches.len(), s.level.patches.len() + s.mission.patches.len());
+                assert_eq!(
+                    w.patches.patches.len(),
+                    s.level.patches.len() + s.mission.patches.len()
+                );
 
                 for (si, sc) in w.scrolls.scrolls.iter().enumerate() {
                     assert!(sc.sprite.is_some(), "{stem} scroll {si} missing sprite");
                     if sc.primary_text_id().is_some()
-                        && w.scrolls.resolve_scroll_text(si, &stem, &mut text_sys).is_some()
+                        && w.scrolls
+                            .resolve_scroll_text(si, &stem, &mut text_sys)
+                            .is_some()
                     {
                         resolved_texts += 1;
                     }
@@ -109,8 +122,14 @@ mod tests {
             }
         }
         assert_eq!(missions, 39);
-        assert_eq!((scrolls, carts, bushes, archery, patches), (242, 10, 5498, 39, 694));
-        assert!(resolved_texts >= 130, "resolved {resolved_texts} scroll texts");
+        assert_eq!(
+            (scrolls, carts, bushes, archery, patches),
+            (242, 10, 5498, 39, 694)
+        );
+        assert!(
+            resolved_texts >= 130,
+            "resolved {resolved_texts} scroll texts"
+        );
     }
 
     #[test]
@@ -123,7 +142,19 @@ mod tests {
         // Scroll 0 is Archer01_8000012d at (1189, 452) with hint text id 2.
         assert_eq!(s.world.scrolls.scrolls.len(), 6);
         assert_eq!(s.world.scrolls.scrolls[0].primary_text_id(), Some(2));
-        let sc_pos = (s.world.scrolls.scrolls[0].x as f32, s.world.scrolls.scrolls[0].y as f32);
+        let sc_pos = (
+            s.world.scrolls.scrolls[0].x as f32,
+            s.world.scrolls.scrolls[0].y as f32,
+        );
+        let frame = s.sprites[s.world.scrolls.scrolls[0].sprite.unwrap()]
+            .placement_at(0)
+            .unwrap();
+        let (w, h) = s.frame_sizes[frame.bank_frame as usize];
+        let centre = (
+            frame.x as f32 + w as f32 / 2.0,
+            frame.y as f32 + h as f32 / 2.0,
+        );
+        assert_eq!(s.scroll_at_tick(centre, 0), Some(0));
         assert_eq!(s.scroll_at(sc_pos), Some(0));
 
         // Walk hero 0 to scroll 0 (or pick up directly if in reach).
@@ -133,7 +164,10 @@ mod tests {
         for t in 1..=2000 {
             s.step(t);
             let evs = s.drain_scroll_events();
-            if let Some(ScrollEvent::Collected { scroll, text_id, .. }) = evs.first() {
+            if let Some(ScrollEvent::Collected {
+                scroll, text_id, ..
+            }) = evs.first()
+            {
                 assert_eq!(*scroll, 0);
                 assert_eq!(*text_id, Some(2));
                 assert!(s.show_scroll_text(*scroll, &mut text_sys, &mut popups));
@@ -145,6 +179,39 @@ mod tests {
         let p = popups.active().first().expect("popup pushed");
         let resolved = text_sys.resolve_popup_entry(p);
         assert!(resolved.text.as_deref().is_some_and(|t| !t.is_empty()));
+    }
+
+    #[test]
+    fn parchment_and_cart_frame_centres_are_pickable() {
+        let Some(gd) = test_game_data() else { return };
+        let s = Scene::load(&gd, "EmbTut_FoC_EC").unwrap();
+        for scroll in &s.world.scrolls.scrolls {
+            let sprite = scroll.sprite.expect("scroll sprite");
+            let frame = s.sprites[sprite].placement_at(0).unwrap();
+            let (w, h) = s.frame_sizes[frame.bank_frame as usize];
+            let centre = (
+                frame.x as f32 + w as f32 / 2.0,
+                frame.y as f32 + h as f32 / 2.0,
+            );
+            assert_eq!(
+                s.scroll_at_tick(centre, 0),
+                Some(scroll.index),
+                "scroll {}",
+                scroll.index
+            );
+        }
+
+        let s = Scene::load(&gd, "Emb01_FoA_EC").unwrap();
+        for cart in &s.world.carts.carts {
+            let part = cart.parts.first().expect("cart sprite");
+            let frame = s.sprites[part.sprite].placement_at(0).unwrap();
+            let (w, h) = s.frame_sizes[frame.bank_frame as usize];
+            let centre = (
+                frame.x as f32 + w as f32 / 2.0,
+                frame.y as f32 + h as f32 / 2.0,
+            );
+            assert_eq!(s.cart_at(centre), Some(cart.index), "cart {}", cart.index);
+        }
     }
 
     #[test]
@@ -166,7 +233,12 @@ mod tests {
         if crate::formats::level::point_in_poly(&n0.poly, cx, cy) {
             assert!(str1.archery_at((cx, cy)).is_some());
         }
-        assert!(str1.world.bushes.shooting_points().any(|(_, p)| p.x == pt.x && p.y == pt.y));
+        assert!(
+            str1.world
+                .bushes
+                .shooting_points()
+                .any(|(_, p)| p.x == pt.x && p.y == pt.y)
+        );
     }
 
     #[test]
@@ -176,7 +248,10 @@ mod tests {
         // TUPO[1] = Lincoln - Patch03: doors=[7], cells_on=8, cells_off=23.
         assert!(!s.is_patch_active(1));
         let sp = s.world.patches.patches[1].sprite.unwrap();
-        assert!(s.sprites[sp].hidden, "single-group patch starts hidden when inactive");
+        assert!(
+            s.sprites[sp].hidden,
+            "single-group patch starts hidden when inactive"
+        );
 
         // Door 7 joins areas on layer 4; when disabled, direct link across door 7 is blocked.
         let nav = s.nav.as_ref().unwrap();
@@ -184,7 +259,10 @@ mod tests {
         let link = &nav.links[li];
         let (a_area, a_pos) = (link.a.area, link.a.pos);
         let (b_area, b_pos) = (link.b.area, link.b.pos);
-        assert!(!nav.links[li].enabled, "door 7 starts disabled with Patch03 inactive");
+        assert!(
+            !nav.links[li].enabled,
+            "door 7 starts disabled with Patch03 inactive"
+        );
         assert!(
             nav.find_path(a_area, a_pos, b_area, b_pos)
                 .is_none_or(|p| p.iter().all(|pt| pt.link != Some(li))),
@@ -197,7 +275,9 @@ mod tests {
         assert!(!s.sprites[sp].hidden);
         let nav = s.nav.as_ref().unwrap();
         assert!(nav.links[li].enabled);
-        let path_open = nav.find_path(a_area, a_pos, b_area, b_pos).expect("door 7 open -> path exists");
+        let path_open = nav
+            .find_path(a_area, a_pos, b_area, b_pos)
+            .expect("door 7 open -> path exists");
         assert!(!path_open.is_empty());
 
         // Check a patch with WOAW sight obstacles (TUPO[2] Lincoln - patch08: obs_on=[462], obs_off=[463]).
@@ -216,29 +296,47 @@ mod tests {
                 .find_map(|d| {
                     let li = nav.door_links[d]?;
                     let gl = &nav.links[li];
-                    (gl.a.area != gl.b.area).then_some((d, gl.a.area, gl.a.pos, gl.b.area, gl.b.pos))
+                    (gl.a.area != gl.b.area)
+                        .then_some((d, gl.a.area, gl.a.pos, gl.b.area, gl.b.pos))
                 })
                 .expect("at least one open door connecting two distinct areas")
         };
         assert!(s.set_gate_open(door_idx, false));
         let closed_path = s.nav.as_ref().unwrap().find_path(ga, g_pos_a, gb, g_pos_b);
         assert!(
-            closed_path.is_none_or(|p| p.iter().all(|pt| pt.link != s.nav.as_ref().unwrap().door_links[door_idx])),
+            closed_path.is_none_or(|p| p
+                .iter()
+                .all(|pt| pt.link != s.nav.as_ref().unwrap().door_links[door_idx])),
             "closing door {door_idx} prevents traversing it"
         );
         assert!(s.set_gate_open(door_idx, true));
-        assert!(s.nav.as_ref().unwrap().find_path(ga, g_pos_a, gb, g_pos_b).is_some());
+        assert!(
+            s.nav
+                .as_ref()
+                .unwrap()
+                .find_path(ga, g_pos_a, gb, g_pos_b)
+                .is_some()
+        );
     }
 
     #[test]
     fn carts_move_on_walkable_ground_and_translate_woaw() {
         let Some(gd) = test_game_data() else { return };
-        for mission in ["Emb01_FoA_EC", "Emb03_FoC_MP", "Emb05_FoB_MP", "Emb06_FoC_EC", "Emb09_FoB_JMS"] {
+        for mission in [
+            "Emb01_FoA_EC",
+            "Emb03_FoC_MP",
+            "Emb05_FoB_MP",
+            "Emb06_FoC_EC",
+            "Emb09_FoB_JMS",
+        ] {
             let mut s = Scene::load(&gd, mission).unwrap();
             assert_eq!(s.world.carts.carts.len(), 1);
             let start = s.world.carts.carts[0].pos;
             let nav = s.nav.as_ref().unwrap();
-            assert!(!nav.areas_at(start).is_empty(), "{mission}: cart start {start:?} not on walkable ground");
+            assert!(
+                !nav.areas_at(start).is_empty(),
+                "{mission}: cart start {start:?} not on walkable ground"
+            );
 
             let (w, h) = (s.backdrop.width as f32, s.backdrop.height as f32);
             for t in 1..=25 {
@@ -246,11 +344,17 @@ mod tests {
                 let p = s.world.carts.carts[0].pos;
                 if p.0 >= 80.0 && p.0 <= w - 80.0 && p.1 >= 80.0 && p.1 <= h - 80.0 {
                     let areas = s.nav.as_ref().unwrap().areas_at(p);
-                    assert!(!areas.is_empty(), "{mission} tick {t}: cart at {p:?} left walkable ground");
+                    assert!(
+                        !areas.is_empty(),
+                        "{mission} tick {t}: cart at {p:?} left walkable ground"
+                    );
                 }
             }
             let after = s.world.carts.carts[0].pos;
-            assert!((after.0 - start.0).hypot(after.1 - start.1) > 50.0, "{mission}: cart did not advance");
+            assert!(
+                (after.0 - start.0).hypot(after.1 - start.1) > 50.0,
+                "{mission}: cart did not advance"
+            );
             let sp = s.world.carts.carts[0].parts[0].sprite;
             assert_eq!(s.sprites[sp].kind, SpriteKind::Cart);
             assert!(s.sprites[sp].placement_at(25).is_some());
@@ -284,6 +388,9 @@ mod tests {
         assert_eq!(obs[0].min, [140.0, 210.0, 0.0]);
         assert_eq!(obs[0].max, [160.0, 230.0, 40.0]);
         cart.pos = (100.0, 200.0);
-        assert_eq!(cart.transformed_obstacles()[0].points[0], [90.0, 190.0, 0.0, 40.0]);
+        assert_eq!(
+            cart.transformed_obstacles()[0].points[0],
+            [90.0, 190.0, 0.0, 40.0]
+        );
     }
 }

@@ -32,7 +32,10 @@ impl PcStats {
     }
     /// Ammunition of the slot holding `item`.
     pub fn ammo_of(&self, item: u32) -> u16 {
-        self.slots.iter().position(|&s| s == item).map_or(0, |i| self.ammo[i])
+        self.slots
+            .iter()
+            .position(|&s| s == item)
+            .map_or(0, |i| self.ammo[i])
     }
 }
 
@@ -78,7 +81,14 @@ impl Stats {
             r.skip(2 + 4 + 4)?; // u16 +0x8e, u32 +0x94, u32 +0x98
             let health = r.u16()?; // +0x92
             r.skip(2)?; // +0x90
-            pcs.push(PcStats { rhs, slots, ammo, skills, health, sword });
+            pcs.push(PcStats {
+                rhs,
+                slots,
+                ammo,
+                skills,
+                health,
+                sword,
+            });
         }
         let mut soldier_health = Vec::new();
         let mut soldier_sword = Vec::new();
@@ -94,7 +104,12 @@ impl Stats {
             soldier_health.push((rhs.to_ascii_lowercase(), health));
             soldier_sword.push((rhs.to_ascii_lowercase(), sword));
         }
-        Ok(Stats { pcs, soldier_health, soldier_sword, swords })
+        Ok(Stats {
+            pcs,
+            soldier_health,
+            soldier_sword,
+            swords,
+        })
     }
 
     pub fn pc(&self, rhs: &str) -> Option<&PcStats> {
