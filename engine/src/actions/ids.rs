@@ -52,6 +52,11 @@ pub const SEARCH_BODY_CROUCHED: u16 = 282;
 /// Wake a knocked-out comrade (order 189: `FUN_00475bd0` case 189 zeroes the target's KO meter at
 /// the key frame) [bin]. Soldiers, Little John, Marian, MerryManB and a few others have it [data].
 pub const WAKE_COMRADE: u16 = 189;
+/// Heal a teammate (order 217, PC dispatcher 0x496510 case 0x2b) [bin]; LadyMarian and MerryManB
+/// have it [data].
+pub const HEAL: u16 = 217;
+/// Heal oneself: the same order plays 238 when the target is the healer (0x497e3d) [bin].
+pub const HEAL_SELF: u16 = 238;
 /// Kneel down (soldiers; a guard bending over a body) **[vis]**.
 pub const KNEEL_DOWN: u16 = 158;
 /// Kneeling loop **[data+vis]**.

@@ -188,7 +188,7 @@ impl Mover {
             }
             None => base,
         };
-        if want != self.anim && (crate::climb::is_transition_anim(self.anim) || crate::climb::is_transition_anim(want)) {
+        if want != self.anim {
             self.set_anim(want, obj, table);
         }
         // Facing: wanted = direction to the next point; turn one step per tick.

@@ -21,7 +21,7 @@ use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 pub const SAVE_MAGIC: &[u8; 6] = b"RHSAV\0";
-pub const SAVE_VERSION: u16 = 2;
+pub const SAVE_VERSION: u16 = 3;
 
 /// Lightweight metadata stored in the uncompressed save header for slot listings.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -318,6 +318,7 @@ fn write_session(w: &mut BinWriter, s: &SessionState) {
             Order::Search => 5,
             Order::Pickpocket => 6,
             Order::Revive => 7,
+            Order::Heal => 8,
         });
     });
     w.opt(s.script_focus.as_ref(), |w, &p| w.f32_pair(p));
@@ -346,6 +347,7 @@ fn read_session(r: &mut BinReader<'_>) -> Result<SessionState> {
                 5 => Order::Search,
                 6 => Order::Pickpocket,
                 7 => Order::Revive,
+                8 => Order::Heal,
                 t => bail!("unknown Order tag {t}"),
             })
         })?,
@@ -440,6 +442,7 @@ fn write_mover(w: &mut BinWriter, m: &Mover) {
     w.u64(m.anim_start);
     w.u64(m.ticks);
     w.bool(m.crouched);
+    m.climb.serialize_state(w);
 }
 
 fn read_mover(r: &mut BinReader<'_>) -> Result<Mover> {
@@ -465,7 +468,7 @@ fn read_mover(r: &mut BinReader<'_>) -> Result<Mover> {
         anim_start: r.u64()?,
         ticks: r.u64()?,
         crouched: r.bool()?,
-        climb: Default::default(),
+        climb: crate::climb::ClimbState::restore_state(r)?,
     })
 }
 
@@ -896,6 +899,16 @@ fn write_script(w: &mut BinWriter, rt: &ScriptRuntime) {
     w.opt(h.self_object.as_ref(), |w, &c| w.usize(c));
     w.str(&h.current_handler);
     w.u64(h.tick);
+    w.btree_map(&h.production, |w, &k| w.i32(k), |w, (kind, sector, pts)| {
+        w.u32(*kind);
+        w.i32(*sector);
+        w.vec(pts, |w, &p| w.u32(p));
+    });
+    w.opt(h.screen_effect.as_ref(), |w, &(t0, n)| {
+        w.u64(t0);
+        w.u32(n);
+    });
+    w.vec(&h.dialog_boxes, |w, &d| w.i32(d));
     h.serialize_private_state(w);
 
     // Player & Runtime
@@ -997,6 +1010,12 @@ fn read_script(r: &mut BinReader<'_>, rt: &mut ScriptRuntime) -> Result<()> {
     h.self_object = r.opt(|r| r.usize())?;
     h.current_handler = r.str()?;
     h.tick = r.u64()?;
+    h.production = r.btree_map(
+        |r| r.i32(),
+        |r| Ok((r.u32()?, r.i32()?, r.vec(|r| r.u32())?)),
+    )?;
+    h.screen_effect = r.opt(|r| Ok((r.u64()?, r.u32()?)))?;
+    h.dialog_boxes = r.vec(|r| r.i32())?;
     h.restore_private_state(r)?;
 
     rt.player.restore_state(r)?;

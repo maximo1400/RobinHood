@@ -821,8 +821,9 @@ fn soldier_profiles_have_knock_down_sweeps() {
 }
 
 /// A crouched Robin is not invulnerable: a guard's sweep (slot 7 / 8, type 4) connects without damage
-/// but knocks him flat (`FUN_00483d90`: anim 46, posture 3). He is no longer crouched, gets up (103
-/// [inf]), and the next blow hurts him.
+/// but knocks him flat (`FUN_00483d90`: anim 46, posture 3). He is no longer crouched and lies until
+/// an order (pseudo-order 283, the get-up partner of 318, is handled by neither dispatcher); S gets him
+/// up (103), and the next blow hurts him.
 #[test]
 fn guard_sweep_floors_crouched_robin() {
     let Some((mut s, h, g)) = h01_guard_a00() else { return };
@@ -874,7 +875,11 @@ fn guard_sweep_floors_crouched_robin() {
     assert_eq!(blow, Some((0, 0)), "the sweep itself deals nothing");
     assert_eq!(s.actions.heroes[&h].health, before);
     assert!(events.iter().any(|e| matches!(e, ActionEvent::Crouched { hero, crouched: false, .. } if *hero == h)));
-    // He gets up and stands.
+    // No get-up is queued: he still lies 200 ticks later.
+    run(&mut s, &mut t, 200, &[h, g], &mut seen);
+    assert!(s.hero_lying(h), "Robin anims {:?}", seen[0]);
+    // S (get up) stands him up with 103.
+    s.order_crouch(h, false).unwrap();
     for _ in 0..200 {
         run(&mut s, &mut t, 1, &[h, g], &mut seen);
         if !s.hero_floored(h) {
@@ -882,6 +887,7 @@ fn guard_sweep_floors_crouched_robin() {
         }
     }
     assert!(!s.hero_floored(h) && !s.crouched(h) && !s.hero_down(h), "anims {:?}", seen[0]);
+    assert!(seen[0].contains(&ids::GET_UP_FLAT) || seen[0].contains(&ids::GET_UP), "anims {:?}", seen[0]);
     // Standing again, he is hit normally.
     let strikes = s.usable_strikes(g);
     let mut hurt = false;
@@ -937,4 +943,211 @@ fn ai_guard_beats_crouched_robin() {
     }
     assert!(floored, "never floored; guard anims {:?}", seen[1]);
     assert!(hurt, "crouched Robin never hurt; guard anims {:?}", seen[1]);
+}
+
+/// A sweep on a *standing* hero floors him too (`FUN_00483d90`, sprite posture 1 → pseudo-order 315 =
+/// anim 44). With KO points landed and no knock-out the get-up 49 follows on its own; without them he
+/// lies until an order, and a walk order first gets him up, then he walks on.
+#[test]
+fn sweep_floors_standing_hero() {
+    let Some((mut s, h, g)) = h01_guard_a00() else { return };
+    // Guard A00's own sweep deals no KO points; a shipped profile with a knock-down strike worth
+    // 1..69 KO points (no knock-out on a fresh hero) covers the other case.
+    let own = s.actions.npcs[&g].sword.unwrap();
+    let own_sweep = (0..9).find(|&k| sword::knocks_down(&s.actions.swords[own], k)).expect("no sweep");
+    let ko_case = s.actions.swords.iter().enumerate().find_map(|(i, p)| {
+        (0..9)
+            .find(|&k| sword::knocks_down(p, k) && (1..=69).contains(&p.strikes[k].ko) && p.strikes[k].reach_max > 0)
+            .map(|k| (i, k))
+    });
+    let mut t = 1;
+    let mut seen = vec![vec![]];
+    let (mut with_ko, mut without_ko) = (false, false);
+    for n in 0..400 {
+        if without_ko && (with_ko || ko_case.is_none()) {
+            break;
+        }
+        let (prof, slot) = match ko_case {
+            Some(c) if n % 2 == 1 && !with_ko => c,
+            _ => (own, own_sweep),
+        };
+        s.actions.npcs.get_mut(&g).unwrap().sword = Some(prof);
+        // Fresh, standing, healthy Robin within reach.
+        {
+            let x = s.actions.heroes.get_mut(&h).unwrap();
+            (x.health, x.ko_meter, x.state) = (100, 0, Some(NpcState::Active));
+            (x.flat, x.rising, x.recover_at, x.resume) = (None, None, None, None);
+        }
+        s.cancel_actions(&[h]);
+        s.hero_idle(h);
+        let st = s.actions.swords[prof].strikes[slot];
+        place_near(&mut s, h, g, (st.reach_min as f32 + st.reach_max as f32) / 2.0);
+        s.drain_action_events();
+        seen[0].clear();
+        s.strike(g, h, slot);
+        let ev = s.drain_action_events();
+        let Some((health, ko)) = ev.iter().find_map(|e| match *e {
+            ActionEvent::Strike { by, target, health, ko, .. } if by == g && target == h => Some((health, ko)),
+            _ => None,
+        }) else {
+            panic!("the sweep did not reach Robin: {ev:?}")
+        };
+        if s.hero_down(h) {
+            continue; // knocked out or killed: his own fall (44 / 41), no get-up
+        }
+        assert_eq!(s.sprites[h].anim, ids::FALL_KO, "health {health} ko {ko}");
+        assert!(s.hero_floored(h));
+        if ko > 0 && !with_ko {
+            with_ko = true;
+            run(&mut s, &mut t, 150, &[h], &mut seen);
+            assert!(seen[0].contains(&ids::GET_UP), "anims {:?}", seen[0]);
+            assert!(!s.hero_floored(h), "anims {:?}", seen[0]);
+        } else if ko == 0 && !without_ko {
+            without_ko = true;
+            run(&mut s, &mut t, 150, &[h], &mut seen);
+            assert!(s.hero_lying(h), "anims {:?}", seen[0]);
+            assert!(!seen[0].contains(&ids::GET_UP));
+            // A walk order: get up first, then walk.
+            let from = s.feet_of(h);
+            let to = (from.0 + 60.0, from.1);
+            let walked = s.order_move(&[h], to, false) > 0;
+            if !walked {
+                s.order_crouch(h, false).unwrap();
+            }
+            run(&mut s, &mut t, 150, &[h], &mut seen);
+            assert!(seen[0].contains(&ids::GET_UP), "anims {:?}", seen[0]);
+            assert!(!s.hero_floored(h));
+            if walked {
+                assert!(ground_dist(s.feet_of(h), from) > 20.0, "anims {:?}", seen[0]);
+            }
+        }
+    }
+    assert!(without_ko, "the sweep never floored Robin without KO points");
+    assert!(ko_case.is_some() && with_ko, "the sweep never floored Robin with KO points");
+}
+
+/// An NPC is floored by a hero's knock-down strike as well (the soldier and generic-human vtables hold
+/// `FUN_00483d90` at `+0xb4`): 44, then up again (49).
+#[test]
+fn sweep_floors_standing_soldier() {
+    let Some((mut s, h, g)) = h01_guard_a00() else { return };
+    let p = s.sword_of(g).unwrap().clone();
+    let sweep = (0..9).find(|&k| sword::knocks_down(&p, k)).expect("no sweep");
+    // Robin uses the guard's own profile here (the NPC's reaction is what is checked).
+    let sw = s.actions.npcs[&g].sword;
+    s.actions.heroes.get_mut(&h).unwrap().sword = sw;
+    let mut t = 1;
+    let mut seen = vec![vec![]];
+    for _ in 0..50 {
+        {
+            let n = s.actions.npcs.get_mut(&g).unwrap();
+            (n.health, n.ko_meter, n.state) = (1000, 0, NpcState::Active);
+        }
+        place_near(&mut s, h, g, 30.0);
+        s.strike(h, g, sweep);
+        if !s.is_down(g) {
+            break;
+        }
+    }
+    assert!(!s.is_down(g));
+    assert_eq!(s.sprites[g].anim, ids::FALL_KO);
+    assert!(s.npc_busy(g));
+    run(&mut s, &mut t, 150, &[g], &mut seen);
+    assert!(seen[0].contains(&ids::GET_UP), "anims {:?}", seen[0]);
+    assert!(!s.npc_busy(g), "anims {:?}", seen[0]);
+}
+
+/// H09_Not_VL with the AI off: Marian (heal item 16 in slot 2, 12 charges, anims 217 / 238) and Robin.
+fn h09_marian() -> Option<(Scene, usize, usize)> {
+    let gd = test_game_data()?;
+    let mut s = Scene::load(&gd, "H09_Not_VL").unwrap();
+    s.ai.enabled = false;
+    let m = hero(&s, "LadyMarian");
+    let r = hero(&s, "RobinHood");
+    place_near(&mut s, r, m, 120.0);
+    Some((s, m, r))
+}
+
+fn run_until_idle(s: &mut Scene, h: usize, t: &mut u64, seen: &mut [Vec<u16>], watch: &[usize]) {
+    for _ in 0..600 {
+        run(s, t, 1, watch, seen);
+        if !s.actions.heroes[&h].busy() {
+            break;
+        }
+    }
+}
+
+/// Marian heals a wounded, knocked-out Robin: walk to 45 px, play 217, +75 health capped at 100, KO
+/// meter 0 (he gets up), one charge used. Armed through her action slot (G/H/J).
+#[test]
+fn healer_heals_a_wounded_teammate() {
+    let Some((mut s, m, r)) = h09_marian() else { return };
+    assert_eq!(s.slot_order(m, 1), Some(Order::Heal));
+    assert_eq!(s.armed_hero(&[r, m], Order::Heal), Some(m));
+    let charges = s.actions.heroes[&m].heal_charges();
+    assert_eq!(charges, 12);
+    s.on_hero_hit(r, None, Hit { health: 60, ko: 300 });
+    assert!(s.hero_down(r));
+    assert_eq!(s.actions.heroes[&r].health, 40);
+    s.order_action(m, Order::Heal, r).unwrap();
+    let (mut t, mut seen) = (1, vec![vec![], vec![]]);
+    let mut healed = None;
+    for _ in 0..600 {
+        run(&mut s, &mut t, 1, &[m, r], &mut seen);
+        for e in s.drain_action_events() {
+            if let ActionEvent::Healed { target, by, amount, .. } = e
+                && target == r
+                && by == m
+            {
+                healed = Some(amount);
+            }
+        }
+        if healed.is_some() && !s.actions.heroes[&m].busy() && !s.hero_down(r) {
+            break;
+        }
+    }
+    assert_eq!(healed, Some(60), "marian {:?} robin {:?}", seen[0], seen[1]);
+    assert!(seen[0].contains(&ids::HEAL), "marian anims {:?}", seen[0]);
+    assert!(ground_dist(s.feet_of(m), s.feet_of(r)) <= HEAL_REACH + 1.0);
+    assert_eq!(s.actions.heroes[&r].health, 100, "capped at 100");
+    assert!(!s.hero_down(r), "the KO meter went to 0; robin anims {:?}", seen[1]);
+    assert_eq!(s.actions.heroes[&m].heal_charges(), charges - 1);
+    // A smaller wound: + 75 exactly.
+    s.actions.heroes.get_mut(&r).unwrap().health = 10;
+    s.order_action(m, Order::Heal, r).unwrap();
+    run_until_idle(&mut s, m, &mut t, &mut seen, &[m, r]);
+    assert_eq!(s.actions.heroes[&r].health, 85);
+    assert_eq!(s.actions.heroes[&m].heal_charges(), charges - 2);
+    // No charges left: refused.
+    let slot = 1;
+    s.actions.heroes.get_mut(&m).unwrap().ammo[slot] = 0;
+    assert_eq!(s.can_order(m, Order::Heal, r), Err("no charges"));
+}
+
+/// Marian heals herself: the same order on herself plays 238 in place.
+#[test]
+fn healer_heals_herself() {
+    let Some((mut s, m, _r)) = h09_marian() else { return };
+    s.actions.heroes.get_mut(&m).unwrap().health = 30;
+    let at = s.feet_of(m);
+    s.order_action(m, Order::Heal, m).unwrap();
+    let (mut t, mut seen) = (1, vec![vec![]]);
+    run_until_idle(&mut s, m, &mut t, &mut seen, &[m]);
+    assert!(seen[0].contains(&ids::HEAL_SELF), "anims {:?}", seen[0]);
+    assert!(!seen[0].contains(&ids::HEAL));
+    assert_eq!(s.actions.heroes[&m].health, 100);
+    assert_eq!(s.feet_of(m), at);
+    assert_eq!(s.actions.heroes[&m].heal_charges(), 11);
+}
+
+/// Robin has no heal item: he cannot heal, and no slot of his arms a heal.
+#[test]
+fn non_healer_cannot_heal() {
+    let Some((mut s, m, r)) = h09_marian() else { return };
+    s.actions.heroes.get_mut(&m).unwrap().health = 30;
+    assert_eq!(s.can_order(r, Order::Heal, m), Err("cannot heal"));
+    assert_eq!(s.can_order(r, Order::Heal, r), Err("cannot heal"));
+    assert!((0..3).all(|k| s.slot_order(r, k) != Some(Order::Heal)));
+    assert!(s.order_action(r, Order::Heal, m).is_err());
+    assert_eq!(s.actions.heroes[&m].health, 30);
 }

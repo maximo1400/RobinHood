@@ -621,6 +621,16 @@ pub fn context_cursor(
     tick: u64,
 ) -> CursorKind {
     if let Some(h) = scene.hero_at(p, tick) {
+        // Heal armed (item 16): any hero, the healer included (`FUN_004df550`, target pick mode 0x10).
+        if armed == Some(Order::Heal)
+            && let Some(healer) = scene.armed_hero(selected, Order::Heal)
+        {
+            return if scene.can_order(healer, Order::Heal, h).is_ok() {
+                CursorKind::Interact
+            } else {
+                CursorKind::Cancel
+            };
+        }
         // A knocked-out teammate: the wake / revive action of a selected hero (`FUN_00483500`).
         if scene.hero_down(h)
             && let Some(&lead) = selected.iter().find(|&&x| x != h)

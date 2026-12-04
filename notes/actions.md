@@ -78,6 +78,14 @@ Order/action system of Game.exe, and what `engine/src/actions/` implements. Tags
 - **KO meter** (round 11) [bin]:
   - Human base vtable `0x6779d0`. Derived vtables: `0x677824` (PC [inf]), `0x677ff4` (soldier [inf]),
     `0x677bf8` (abstract).
+  - **Round 14 correction [bin]: the PC vtable is `0x677dfc`, not `0x677824`.** The PC order dispatcher
+    `0x496510` is referenced only from `0x677e88` = `0x677dfc + 0x8c`, the dispatcher slot of the human base
+    (`0x6779d0 + 0x8c` = `FUN_00475bd0`); `+0xd8` there is the shared `0x471e50`. In it: `+0xb4` = `0x49e850`,
+    `+0xb8` = `0x49e8a0`, `+0xc0` = `0x49ff60` (returns the profile record u16 `+0x8e`), `+0xcc` = `0x49f500`
+    (u16 `+0x14` of the object at `+0x600`), `+0xd4` = `0x49b930`, `+0xdc` = `0x49b9c0`, `+0xe0` = `0x49f520`,
+    `+0x104` = `0x49bfd0`. What `0x677824` is stays open. The PC rows below (period 500, scale 100, the
+    `+0x44`..`+0xd4` list) were read from `0x677824` and **need re-checking against `0x677dfc`**; the engine
+    still uses 500 / 100.
   - The meter is a u16 at `+0x1c8`, clamped to 0..300.
     - `+0x1ce` is the KO flag.
     - `+0x1ca` is the recovery countdown.
@@ -161,15 +169,29 @@ Order/action system of Game.exe, and what `engine/src/actions/` implements. Tags
       checked].
   - Anim 189 exists for 59 character files: every soldier type, LittleJohn, LadyMarian, MerryManB, MerryManBow and
     MerryManStaff [data]. Lengths (ticks / key): soldier 17 / 3, Little John 45 / 9, Marian 85 / 14 [data].
-  - **Healing (order / anim 217, 0xd9)**: PC dispatcher 0x496510 case 217 (0x497da2), with **no item check found**.
-    - It plays 217 on another target, or **238** when the target is the PC itself.
-    - At the key frame, for a PC target it calls `FUN_00484360(75)` (**health + 75, capped at 100**), then `+0xdc(0)`
-      (KO meter 0), then posts order 0x16.
+  - **Healing (order / anim 217, 0xd9)**: PC dispatcher 0x496510 case 217 (byte table `0x49af1a` indexed by the
+    order id → case 0x2b, 0x497da2) [bin].
+    - It plays 217 on another target, or **238** when the target is the PC itself (0x497e3d).
+    - At the key frame (0x497e78..0x497f12), when the target's `type & 0xf == 0xc`: `FUN_00484360(0x4b)` **on the
+      target** (`ecx = ebp`): `+0xcc()` + 75, set through `+0xd4` when < 101, else `+0xd4(100)` (**health + 75,
+      capped at 100**); then target `+0xdc(0, 0, 0)` (KO meter 0, so a knocked-out target gets up) and target
+      `+0x104(0x16, 0, 0xff)`. A target with `type & 0xf == 9` gets element 0x9a instead **[unknown]**.
+    - Then, whatever the target, the healer's `+0xe0(0x10, 1, 1)` = `FUN_0049f520(item 16, 1, 1)`: **one charge of
+      item 16 is used** (the slot's ammunition, mirrored at `+0x4ec+0xe50`); at 0 `FUN_0049d890(slot)` runs and,
+      with the flag, order 0x18 is posted **[inf: the item is spent]**.
     - The order is built from element 0x57 in PC accept case 87 (0x495592). That element is posted by UI code
-      `FUN_004df550` (target-pick mode 10, approach 45 px).
-    - Anim 217 exists only for LadyMarian and MerryManB; anim 238 exists for Tuck, Marian, MerryManB and MerryManC
-      [data].
-    - Which slot item triggers mode 10 is not decoded. The engine does not implement healing yet.
+      `FUN_004df550`: approach 0x2d = **45** px; the target is the character under the cursor (`FUN_004e04c0` →
+      `FUN_004c7d80`, pick mode 10) or one passed by `FUN_004e17c0(target, 0x10)` (called from 0x5da16b
+      **[unknown: probably a portrait click]**). Clicking the healer herself heals herself (238).
+    - **Arming = item 16 in an action slot** [bin]: HUD event 0x15 (`FUN_005460c0`) reads the slot's item from
+      profile `+0x48 + slot × 4` and posts event 0x16, which stores the item number in the HUD mode `+0xa2`
+      (also refused when the per-slot flags `+0x508` / `+0x50b` of `FUN_0049d590(item)` are set). The map click
+      handler `FUN_004ddfb0` switches on `+0xa2`: modes 2/3, 5, 8, 9, 10, 11 and **0x10** (→ `FUN_004df550`).
+      So the "mode" is the item number, and the heal item is **16**.
+    - Item 16 holders: **LadyMarian** (slot 2, 12 charges) and **MerryManB** (slot 2, 10 charges) [data]: exactly
+      the two characters with anim 217. No skill is checked. Anim 238 also exists for Tuck and MerryManC
+      **[unknown: which of their items, if any, plays it]**.
+    - Engine: `Order::Heal` (see section 6, Engine).
 - Posture `+0x144` (`FUN_0046bcf0`): 1 standing, 10 crouched, 4–6 bow stance, 7–11 and 15 crouched variants.
 - Hit reactions, by posture:
 
@@ -260,6 +282,7 @@ Player character records, profile.cpf section 3 (`FUN_00565490`). After the thre
 
 - Skill 21 = climb: every climber has it.
 - Item 1 = bow [inf].
+- Item 16 = heal (Marian, MerryManB) [bin + data]; the HUD mode `+0xa2` is the armed slot's item number.
 - Item 3 = strong punch [bin].
 - The rest of the item → action-name mapping is not decoded. The candidate names are Level.res TEXT [304..319]
   "Use bow … Whistle" and items [89..97].
@@ -495,14 +518,27 @@ Keyset1 (Level.res TEXT [151..178]):
 - `FUN_0047e7d0` on posture 10: strikes 0xc / 0xd → code 0, others → code 4; nothing is dealt. The blow reaction
   vfunc `+0xb8` (PC `0x474d60`) returns at once for code 4 at posture 10 / 11.
 - **But case 0x27 of `FUN_00472070` calls vfunc `+0xb4` before it looks at the code**, for strike types 2, 4, 6 or
-  slot 9. For a PC, `+0xb4` (vtable `0x677824+0xb4`) = `FUN_00483d90`, the knock-down:
+  slot 9. For a PC, `+0xb4` (vtable `0x677dfc+0xb4`) = `FUN_0049e850`: sprite posture 0xb → `FUN_0049bb20(0xc,
+  1)`, posture 0xe..0x10 → `FUN_0049e8f0` **[not decoded]**, any other → `FUN_00483d90`, the knock-down (round 14
+  [bin]; round 13 read `0x677824+0xb4`, which also holds `FUN_00483d90`):
   - sprite posture 10 (also 0x14, 0x16) → pseudo-order **318** (case 0x48) → `FUN_00484050(…, 46)`: anim **46**,
     pushed back along the blow; it ends in posture 3 (lying), or 13 if dead.
-  - No get-up is queued for this case (318's partner is 0x11b = none; the KO-bit get-up needs code & 2).
-  - For comparison: standing (posture 0..3, 0xc..0x11) → 315 = anim 44 (+ get-up 49 when KO points landed and
-    the KO flag is clear); bow stance → 316 = 114 (+117); posture 7..11 on a standing-like sprite → 317 = 107
-    (+110, then 103 when the KO meter > 40). **[not implemented for standing heroes]**
-  - The soldier's `+0xb4` is `FUN_00474890`, a different (element-filtering) function **[not decoded]**.
+  - **No get-up is queued for this case** (round 14, checked) [bin]: the partner order is 0x11b = 283, queued only
+    with code & 2 (and never for a crouched victim, who takes no KO points), and order 283 is a no-op: the PC
+    dispatcher's byte table `0x49af1a` maps it to its default case 0x43 (→ `FUN_00475bd0`), whose table
+    `0x47881c` (index order − 0x28) maps it to its default 0x4c. The hero lies (posture 3) until the next order.
+  - **Standing** (sprite posture 1, 6, 8, 0xb, 0xe, 0xf, 0x13, 0x15, 0x17, 0x18 with `+0x144` 0..3, 0xc..0xe,
+    0x10, 0x11) → 315 = anim **44**, then **get-up 49 only when the victim is not dead (`+0x48`), its KO flag
+    `+0x1ce` is clear and the code has bit 2** (KO points landed: `FUN_0047e7d0` returns bit 1 for health
+    damage, bit 2 for KO points). Otherwise nothing is queued: a knocked-out victim keeps its KO lie (the
+    meter rule gets it up), and a victim that took no KO points (both rolls failed, or a 0-KO sweep) lies until
+    its next order [bin]. Bow stance → 316 = 114 (+117); posture 7..11, 0xf → 317 = 107 (+110, then 103 when the
+    KO meter `+0x1c8` > 40). Dead (`+0xf4` and `+0x48`) → order 41. Other sprite postures (lying…) → nothing,
+    the posture is only re-set (0xc dead, 3 with the KO flag); 4 / 5 → `FUN_004752d0`.
+  - **NPC victims too** [bin]: `+0xb4` is `FUN_00483d90` itself in the soldier (`0x677ff4+0xb4`, at `0x6780a8`),
+    generic-human (`0x677bf8+0xb4`) and human-base (`0x6779d0+0xb4`) vtables. Round 13's "soldier `+0xb4` =
+    `FUN_00474890`" was wrong: that function is not in the `+0xb4` slot of any of these vtables (its callers were
+    not checked).
 - Once lying (posture 3) the hero is hit normally (code ≠ 4), and `FUN_00474d60` plays no blow reaction for a
   lying sprite.
 - Every melee soldier profile has type 4 sweeps in slots 7 / 8 (anims 72 / 71; type 6 for the bosses, record 17),
@@ -541,11 +577,30 @@ Keyset1 (Level.res TEXT [151..178]):
   - `Scene::strikes_against(i, target)` offers the usable strikes, plus the low strikes against a crouched target
     (the chooser ignores the crouch; each stance turn adds a low strike) [bin]. The AI's melee pick uses it
     **[inf: uniform random pick, no turn taking]**.
-  - `sword::knocks_down(profile, slot)` (types 2/4/6, slot 9) [bin]. In `Scene::strike`, such a strike on a
-    crouched hero calls `Scene::knock_flat`: the hero leaves the crouch (`Crouched { crouched: false }` event), plays
-    46 (44 if missing), then gets up with 103 (49 if missing) **[inf: the game queues no get-up; the hero lies until
-    the next order]**. `Scene::hero_floored` is true meanwhile; blows on a floored hero play no hit animation
-    (`FUN_00474d60` on a lying sprite) [bin].
+  - `sword::knocks_down(profile, slot)` (types 2/4/6, slot 9) [bin]. In `Scene::strike` (round 14):
+    - on a crouched hero: `Scene::knock_flat(…, get_up = false)` without the blow: the hero leaves the crouch
+      (`Crouched { crouched: false }` event), plays 46 (44 if missing) and **lies** [bin];
+    - on any standing hero or NPC, after the blow's damage / KO (`on_hit`) and unless it is now down:
+      `knock_flat(…, get_up = ko > 0)`: anim 44, then 49 when KO points landed [bin], else a hero lies [bin];
+    - an NPC always gets up (49) after its fall **[inf when no KO points landed: in the game its AI's next
+      order does]**; it is `npc_busy` and AI-locked meanwhile, and blows on it play no hit reaction;
+    - a lying hero gets up on the next order **[inf: how the original order code leaves posture 3 is not
+      traced]**: `start_steps` prepends the get-up (103 after 46, 49 after 44), S (`order_crouch(h, false)`)
+      just gets up, and a walk order is held (`Hero::resume`) until the get-up ends, then resumed. A walk ordered
+      during the fall makes the fall end with the get-up;
+    - `Scene::hero_floored` (falling, lying or getting up) and `Scene::hero_lying` (waiting for an order);
+      blows on a floored hero play no hit animation (`FUN_00474d60` on a lying sprite) [bin]. The floor state
+      (`Hero::flat`, `get_up`, `rising`, `resume`) is not saved: a hero loaded on the ground stands at his next
+      order.
+  - **Healing** (round 14): `Order::Heal`, armed by the slot holding item 16 (`ITEM_HEAL`; `slot_order` → G/H/J,
+    `armed_hero`) [bin]. `can_order` needs item 16 with charges (`Hero::heal_charges`), anim 217 (238 on
+    oneself), a living hero target, no carried body. The healer stands up if crouched, walks to `HEAL_REACH` 45
+    (not for herself) and plays 217 / 238 facing the target. Key frame (`Scene::heal`): health + 75 capped at
+    100, KO meter 0 (a knocked-out target is woken through `wake_character`), one charge used, event
+    `Healed { target, by, amount }` [bin]. Only heroes are healed **[inf: the pick filter of mode 10 is not
+    decoded]**. In the viewer the armed click on a hero (the healer included) fires it (`main.rs`), and
+    `context_cursor` shows `Interact` / `Cancel` over heroes while it is armed **[inf: the original heal
+    cursor]**. The engine keeps the item at 0 charges and refuses ("no charges").
   - Crouching stays allowed during a fight (no check found in the order code) [bin; input layer unknown].
 - Heroes:
   - `Order::Sword` walks to 0.8 × the strike's reach and plays the strike.

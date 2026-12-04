@@ -857,7 +857,9 @@ impl<'tc, C> Session<'tc, C> {
                             eprintln!("{}: {e}", self.scene.sprites[h].label);
                         }
                     } else if !who.is_empty() {
-                        if let (Some(order), Some(v)) = (armed, self.scene.npc_at(p, tick)) {
+                        // A heal is aimed at a hero, possibly the healer herself (anim 238).
+                        let heal_target = armed.filter(|&o| o == Order::Heal).and_then(|_| self.scene.hero_at(p, tick));
+                        if let (Some(order), Some(v)) = (armed, heal_target.or_else(|| self.scene.npc_at(p, tick))) {
                             self.fire_armed(order, v);
                         } else if let Some(v) = self.scene.npc_at(p, tick).or_else(|| self.scene.hero_at(p, tick).filter(|&v| self.scene.hero_down(v))) {
                             // A downed teammate is revived by the first other selected hero.

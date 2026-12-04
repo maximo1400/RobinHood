@@ -119,6 +119,133 @@ pub struct ClimbState {
     pub vis_change: Option<bool>,
 }
 
+impl ClimbState {
+    pub fn serialize_state(&self, w: &mut crate::save::codec::BinWriter) {
+        w.opt(self.transit.as_ref(), |w, t| {
+            w.usize(t.link);
+            match t.kind {
+                LinkKind::Door => w.u8(0),
+                LinkKind::BuildingDoor => w.u8(1),
+                LinkKind::Lift { kind } => {
+                    w.u8(2);
+                    w.u8(kind);
+                }
+                LinkKind::Jump { kind } => {
+                    w.u8(3);
+                    w.u8(kind);
+                }
+            }
+            w.usize(t.end_idx);
+            w.f32_pair(t.end.pos);
+            w.usize(t.end.area);
+            w.u16(t.end.layer);
+            w.opt(t.end.link.as_ref(), |w, &l| w.usize(l));
+            w.deque(&t.phases, |w, ph| match *ph {
+                Phase::Walk { anim, to, mode2, dir } => {
+                    w.u8(0);
+                    w.u16(anim);
+                    w.f32_pair(to);
+                    w.bool(mode2);
+                    w.opt(dir.as_ref(), |w, &d| w.u8(d));
+                }
+                Phase::Play { anim, dir, from, to } => {
+                    w.u8(1);
+                    w.u16(anim);
+                    w.u8(dir);
+                    w.f32_pair(from);
+                    w.f32_pair(to);
+                }
+                Phase::Fly { anim, dir, from, to, ticks, arc } => {
+                    w.u8(2);
+                    w.u16(anim);
+                    w.u8(dir);
+                    w.f32_pair(from);
+                    w.f32_pair(to);
+                    w.u32(ticks);
+                    w.f32(arc);
+                }
+                Phase::Switch { area, layer, inside } => {
+                    w.u8(3);
+                    w.usize(area);
+                    w.u16(layer);
+                    w.opt(inside.as_ref(), |w, &b| w.bool(b));
+                }
+            });
+            w.bool(t.started);
+            w.u32(t.elapsed);
+        });
+        w.opt(self.at_link.as_ref(), |w, &k| w.usize(k));
+        w.opt(self.shaft.as_ref(), |w, s| {
+            w.u8(s.kind);
+            w.u8(s.up_dir);
+        });
+        w.f32(self.lift);
+        w.bool(self.inside);
+        w.opt(self.vis_change.as_ref(), |w, &v| w.bool(v));
+    }
+
+    pub fn restore_state(r: &mut crate::save::codec::BinReader<'_>) -> anyhow::Result<Self> {
+        let transit = r.opt(|r| {
+            let link = r.usize()?;
+            let kind = match r.u8()? {
+                0 => LinkKind::Door,
+                1 => LinkKind::BuildingDoor,
+                2 => LinkKind::Lift { kind: r.u8()? },
+                3 => LinkKind::Jump { kind: r.u8()? },
+                t => anyhow::bail!("unknown LinkKind tag {t}"),
+            };
+            let end_idx = r.usize()?;
+            let end = crate::nav::PathPoint {
+                pos: r.f32_pair()?,
+                area: r.usize()?,
+                layer: r.u16()?,
+                link: r.opt(|r| r.usize())?,
+            };
+            let phases = r.deque(|r| {
+                Ok(match r.u8()? {
+                    0 => Phase::Walk {
+                        anim: r.u16()?,
+                        to: r.f32_pair()?,
+                        mode2: r.bool()?,
+                        dir: r.opt(|r| r.u8())?,
+                    },
+                    1 => Phase::Play {
+                        anim: r.u16()?,
+                        dir: r.u8()?,
+                        from: r.f32_pair()?,
+                        to: r.f32_pair()?,
+                    },
+                    2 => Phase::Fly {
+                        anim: r.u16()?,
+                        dir: r.u8()?,
+                        from: r.f32_pair()?,
+                        to: r.f32_pair()?,
+                        ticks: r.u32()?,
+                        arc: r.f32()?,
+                    },
+                    3 => Phase::Switch {
+                        area: r.usize()?,
+                        layer: r.u16()?,
+                        inside: r.opt(|r| r.bool())?,
+                    },
+                    t => anyhow::bail!("unknown Phase tag {t}"),
+                })
+            })?;
+            let started = r.bool()?;
+            let elapsed = r.u32()?;
+            Ok(Transit { link, kind, end_idx, end, phases, started, elapsed })
+        })?;
+        Ok(ClimbState {
+            transit,
+            at_link: r.opt(|r| r.usize())?,
+            shaft: r.opt(|r| Ok(Shaft { kind: r.u8()?, up_dir: r.u8()? }))?,
+            lift: r.f32()?,
+            inside: r.bool()?,
+            vis_change: r.opt(|r| r.bool())?,
+        })
+    }
+}
+
 fn dist(a: Vec2, b: Vec2) -> f32 {
     (a.0 - b.0).hypot(a.1 - b.1)
 }

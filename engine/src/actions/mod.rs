@@ -54,6 +54,16 @@ pub const REVIVE_REACH: f32 = 40.0;
 /// PC skill that lets a hero wake a knocked-out teammate (`FUN_0049d560(0x18)` in `FUN_00483500`):
 /// Little John, Marian and MerryManB **[bin + data]**.
 pub const SKILL_REVIVE: u32 = 24;
+/// Heal item in the action slots: event 0x16 of `FUN_005460c0` arms UI mode `+0xa2` = the slot's
+/// item number, and mode 0x10 posts element 0x57 (`FUN_004ddfb0` → `FUN_004df550`). Marian (12
+/// charges) and MerryManB (10) carry it [bin + data].
+pub const ITEM_HEAL: u32 = 16;
+/// Approach distance of the heal: `FUN_004df550` passes 0x2d to `FUN_004a0020` [bin: value; inf:
+/// meaning, as for [`REVIVE_REACH`]].
+pub const HEAL_REACH: f32 = 45.0;
+/// Health restored by a heal and the cap (`FUN_00484360(0x4b)`: health + 75, at most 100) [bin].
+pub const HEAL_AMOUNT: i32 = 75;
+pub const HEAL_CAP: i32 = 100;
 /// Longest bow shot, ground pixels **[inf]**.
 pub const SHOOT_RANGE: f32 = 520.0;
 /// Arrow ground speed, pixels per tick **[inf]**.
@@ -250,6 +260,13 @@ pub enum ActionEvent {
         by: usize,
         amount: i32,
     },
+    /// Hero `by` healed hero `target` (possibly itself) by `amount` health points.
+    Healed {
+        tick: u64,
+        target: usize,
+        by: usize,
+        amount: i32,
+    },
 }
 
 /// Noises and hits of the last action step; the AI reads them on the next tick (cleared at the start of
@@ -313,6 +330,8 @@ pub enum Order {
     Pickpocket,
     /// Wake a knocked-out teammate (order / anim 189, skill 24; element 0x4b, `FUN_00483500`).
     Revive,
+    /// Heal a teammate or oneself (order 217 / 238, item 16; element 0x57, `FUN_004df550`).
+    Heal,
 }
 
 /// Combat state of a non-player character.
@@ -369,6 +388,8 @@ enum Effect {
     Pickpocket(usize),
     /// Wake a knocked-out teammate (target hero): its KO meter goes to 0 (order 189 key frame).
     Revive(usize),
+    /// Heal a hero (possibly the healer): health + 75 capped at 100, KO meter 0, one charge used.
+    Heal(usize),
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -420,6 +441,16 @@ pub struct Hero {
     pub state: Option<NpcState>,
     pub sword: Option<usize>,
     recover_at: Option<u64>,
+    /// Knocked down (`knock_flat`): the fall animation while he falls or lies. The floor state below is
+    /// not saved: a hero loaded on the ground simply stands at his next order.
+    flat: Option<u16>,
+    /// The knock-down queued the get-up after the fall: 49 after a standing fall that dealt KO points
+    /// (`FUN_00483d90`) [bin].
+    get_up: bool,
+    /// Get-up animation being played after a knock-down or a knock-out.
+    rising: Option<u16>,
+    /// Walk ordered while the hero lay or was getting up (path, running): resumed once he stands.
+    resume: Option<(Vec<crate::nav::PathPoint>, bool)>,
     next_strike: usize,
     steps: VecDeque<Step>,
     running: Option<Running>,
@@ -442,6 +473,13 @@ impl Hero {
         self.stats
             .as_ref()
             .and_then(|s| s.slots.iter().position(|&x| x == ITEM_BOW))
+            .map_or(0, |i| self.ammo[i])
+    }
+    /// Charges left of the heal item (its slot's ammunition; Marian 12, MerryManB 10).
+    pub fn heal_charges(&self) -> u16 {
+        self.stats
+            .as_ref()
+            .and_then(|s| s.slots.iter().position(|&x| x == ITEM_HEAL))
             .map_or(0, |i| self.ammo[i])
     }
 }
@@ -762,6 +800,27 @@ impl Scene {
             }
             return Ok(());
         }
+        if order == Order::Heal {
+            // The pick (`FUN_004c7d80`, mode 10) is not decoded; the key frame heals a target whose
+            // `type & 0xf == 0xc` (0x497e83). The engine heals heroes only **[inf]**.
+            let t = self.actions.heroes.get(&target).ok_or("not a teammate")?;
+            if t.state == Some(NpcState::Dead) {
+                return Err("dead");
+            }
+            if hero.carrying.is_some() {
+                return Err("carrying a body");
+            }
+            let anim = if target == h { ids::HEAL_SELF } else { ids::HEAL };
+            if !hero.stats.as_ref().is_some_and(|s| s.has_item(ITEM_HEAL))
+                || !AnimTable::new(self.sprites[h].object()).has(anim)
+            {
+                return Err("cannot heal");
+            }
+            if hero.heal_charges() == 0 {
+                return Err("no charges");
+            }
+            return Ok(());
+        }
         let n = self.actions.npcs.get(&target).ok_or("not a character")?;
         if n.carried_by.is_some() {
             return Err("being carried");
@@ -869,7 +928,7 @@ impl Scene {
                 }
                 Ok(())
             }
-            Order::Revive => unreachable!("handled above"),
+            Order::Revive | Order::Heal => unreachable!("handled above"),
         }
     }
 
@@ -1086,6 +1145,23 @@ impl Scene {
                     effect: Effect::Revive(target),
                 });
             }
+            Order::Heal => {
+                stand(&mut steps);
+                let anim = if target == h {
+                    ids::HEAL_SELF
+                } else {
+                    steps.push_back(Step::Approach {
+                        target,
+                        reach: HEAL_REACH,
+                    });
+                    ids::HEAL
+                };
+                steps.push_back(Step::Play {
+                    anim,
+                    face: Some(target),
+                    effect: Effect::Heal(target),
+                });
+            }
         }
         self.start_steps(h, steps);
         Ok(())
@@ -1139,6 +1215,7 @@ impl Scene {
         match *st.slots.get(slot)? {
             ITEM_BOW => Some(Order::Shoot),
             ITEM_STRONG_PUNCH => Some(Order::Punch),
+            ITEM_HEAL => Some(Order::Heal),
             _ => None,
         }
     }
@@ -1191,6 +1268,11 @@ impl Scene {
     pub fn order_crouch(&mut self, h: usize, crouch: bool) -> Result<(), &'static str> {
         if !self.actions.heroes.contains_key(&h) {
             return Err("not a hero");
+        }
+        // Get up (S) after a knock-down that queued no get-up **[inf]**.
+        if !crouch && self.hero_lying(h) {
+            self.start_steps(h, VecDeque::new());
+            return Ok(());
         }
         if self.crouched(h) == crouch {
             return Ok(());
@@ -1261,6 +1343,9 @@ impl Scene {
         if n.state == NpcState::Dead {
             return Some(NpcState::Dead);
         }
+        // Falling or getting up after a knock-down: the blow reaction plays nothing (`FUN_00474d60` on
+        // a lying sprite) [bin].
+        let floored = self.npc_floored(target);
         self.freeze(target);
         self.actions.stimuli.hits.push((target, source));
         let n = self.actions.npcs.get_mut(&target)?;
@@ -1300,7 +1385,7 @@ impl Scene {
             if !was_down {
                 play = Some((ids::FALL_KO, true));
             }
-        } else if !was_down && (hit.health > 0 || hit.ko > 0) {
+        } else if !was_down && !floored && (hit.health > 0 || hit.ko > 0) {
             play = Some((ids::HIT, true));
         }
         let state = n.state;
@@ -1449,9 +1534,8 @@ impl Scene {
         };
         // Vfunc `+0xb4` runs before the resolution code is checked: a crouched hero hit by a type 2 / 4 /
         // 6 strike is knocked flat (`FUN_00483d90`, anim 46) though the blow itself deals nothing [bin].
-        let flat = ctx.victim_crouched
-            && self.actions.heroes.contains_key(&t)
-            && sword::knocks_down(&ap, slot);
+        let knock = sword::knocks_down(&ap, slot);
+        let flat = ctx.victim_crouched && self.actions.heroes.contains_key(&t) && knock;
         let vp = self.sword_of(t).cloned();
         let o = sword::resolve(&ap, vp.as_ref(), ctx, || self.actions.roll99());
         self.actions.push(ActionEvent::Strike {
@@ -1465,62 +1549,154 @@ impl Scene {
         });
         self.actions.noise(pt, NoiseKind::Sword, a);
         if flat {
-            self.knock_flat(t, a);
-        } else if o.health > 0 || o.ko > 0 {
-            self.on_hit(
-                t,
-                Some(a),
-                Hit {
-                    health: o.health,
-                    ko: o.ko,
-                },
-            );
+            // Sprite posture 10 → pseudo-order 318 (anim 46); its get-up partner is order 283, which
+            // neither dispatcher handles (0x49af1a / 0x47881c tables → default): no get-up [bin].
+            self.knock_flat(t, a, false);
         } else {
-            self.actions.stimuli.hits.push((t, Some(a)));
+            if o.health > 0 || o.ko > 0 {
+                self.on_hit(
+                    t,
+                    Some(a),
+                    Hit {
+                        health: o.health,
+                        ko: o.ko,
+                    },
+                );
+            } else {
+                self.actions.stimuli.hits.push((t, Some(a)));
+            }
+            // A standing victim of a knock-down strike, after the damage (case 0x27 of
+            // `FUN_00472070` calls `+0xb4` with the resolution code): pseudo-order 315 = anim 44, plus
+            // the get-up 49 when KO points landed (code & 2) and the victim is not knocked out; a
+            // knocked-out or killed victim keeps its own fall [bin]. PCs, soldiers and generic humans
+            // all reach `FUN_00483d90` (PC `+0xb4` = `FUN_0049e850`, which calls it for ordinary
+            // postures; soldier / generic human vtables hold it directly) [bin].
+            if knock && !self.is_down(t) {
+                self.knock_flat(t, a, o.ko > 0);
+            }
         }
     }
 
-    /// A crouched hero `h` floored by a knock-down strike of `by` (`FUN_00483d90`, sprite posture 10 →
-    /// pseudo-order 318 = anim 46, ending lying in posture 3) [bin]. He is no longer crouched, so later
-    /// blows resolve normally. The engine then gets him up with 103 **[inf: the game queues no get-up
-    /// here; the hero lies until the player's next order]**.
-    fn knock_flat(&mut self, h: usize, by: usize) {
+    /// Hero or NPC `i` floored by a knock-down strike of `by` (`FUN_00483d90`) [bin]:
+    /// - a crouched hero (sprite posture 10): pseudo-order 318 = anim 46, ending lying (posture 3);
+    ///   he is no longer crouched, so later blows resolve normally;
+    /// - a standing character: pseudo-order 315 = anim 44, ending lying.
+    ///
+    /// With `get_up` (a standing fall that dealt KO points) the get-up 49 follows. Otherwise the game
+    /// queues nothing and a hero lies until the player's next order, which first plays the get-up
+    /// (`hero_timers`, `start_steps`) **[inf: the original posture change on the next order is not
+    /// traced]**. An NPC always gets up after the fall **[inf without KO points: in the game its AI's
+    /// next order does]**. Nothing happens to a character already lying or falling (sprite posture 3 /
+    /// 9: the default branch of `FUN_00483d90` only re-sets the posture) [bin].
+    fn knock_flat(&mut self, i: usize, by: usize, get_up: bool) {
         let now = self.actions.now;
-        if self.actions.heroes.get(&h).is_none_or(|x| x.down()) {
+        if self.actions.npcs.contains_key(&i) {
+            let n = &self.actions.npcs[&i];
+            if n.down() || self.npc_floored(i) {
+                return;
+            }
+            self.freeze(i);
+            self.actions.stimuli.hits.push((i, Some(by)));
+            let n = self.actions.npcs.get_mut(&i).unwrap();
+            n.acts.clear();
+            n.running = None;
+            let dir = n.dir;
+            let len = self.play(i, ids::FALL_KO, dir, true);
+            self.actions.npcs.get_mut(&i).unwrap().recover_at = Some(now + len.max(1));
             return;
         }
+        if self.actions.heroes.get(&i).is_none_or(|x| x.down()) || self.hero_floored(i) {
+            return;
+        }
+        let h = i;
         if self.actions.heroes[&h].busy() {
             self.cancel(h);
         }
         self.order_stop(&[h]);
         self.actions.stimuli.hits.push((h, Some(by)));
-        if let Some(m) = self.sprites[h].motion.as_deref_mut() {
-            m.crouched = false;
+        let crouched = self.crouched(h);
+        if crouched {
+            if let Some(m) = self.sprites[h].motion.as_deref_mut() {
+                m.crouched = false;
+            }
+            self.actions.push(ActionEvent::Crouched {
+                tick: now,
+                hero: h,
+                crouched: false,
+            });
         }
-        self.actions.push(ActionEvent::Crouched {
-            tick: now,
-            hero: h,
-            crouched: false,
-        });
         let t = AnimTable::new(self.sprites[h].object());
-        let anim = if t.has(ids::KNOCKED_FLAT) {
+        let anim = if crouched && t.has(ids::KNOCKED_FLAT) {
             ids::KNOCKED_FLAT
         } else {
             ids::FALL_KO
         };
         let dir = sprite_dir(&self.sprites[h]);
         let len = self.play(h, anim, dir, true);
-        self.actions.heroes.get_mut(&h).unwrap().recover_at = Some(now + len.max(1));
+        let hero = self.actions.heroes.get_mut(&h).unwrap();
+        hero.recover_at = Some(now + len.max(1));
+        hero.flat = Some(anim);
+        hero.get_up = get_up;
+        hero.rising = None;
+        hero.resume = None;
     }
 
-    /// Hero `h` is lying after [`Self::knock_flat`] (falling or getting up).
+    /// Hero `h` is on the ground after [`Self::knock_flat`] (falling, lying) or getting up.
     pub fn hero_floored(&self, h: usize) -> bool {
-        self.actions.heroes.get(&h).is_some_and(|x| x.recover_at.is_some())
-            && matches!(
-                self.sprites[h].anim,
-                ids::KNOCKED_FLAT | ids::GET_UP_FLAT | ids::FALL_KO
-            )
-            && !self.hero_down(h)
+        self.actions
+            .heroes
+            .get(&h)
+            .is_some_and(|x| !x.down() && (x.flat.is_some() || x.rising.is_some()))
+    }
+
+    /// Hero `h` lies after a knock-down with no get-up queued, waiting for an order.
+    pub fn hero_lying(&self, h: usize) -> bool {
+        self.actions
+            .heroes
+            .get(&h)
+            .is_some_and(|x| !x.down() && x.flat.is_some() && x.recover_at.is_none() && !x.busy())
+    }
+
+    /// Get-up animation of sprite `i` after the fall `fall`: 103 after 46 (`FUN_00483d90` pairs 0x67
+    /// with the crouched falls), else 49.
+    fn get_up_anim(&self, i: usize, fall: u16) -> Option<u16> {
+        let t = AnimTable::new(self.sprites[i].object());
+        let first = if fall == ids::KNOCKED_FLAT {
+            ids::GET_UP_FLAT
+        } else {
+            ids::GET_UP
+        };
+        [first, ids::GET_UP].into_iter().find(|&a| t.has(a))
+    }
+
+    /// Knocked-down hero `h` gets up from the fall `fall` now.
+    fn rise(&mut self, h: usize, fall: u16) {
+        let now = self.actions.now;
+        let up = self.get_up_anim(h, fall);
+        let dir = sprite_dir(&self.sprites[h]);
+        let len = up.map_or(0, |a| self.play(h, a, dir, true));
+        let x = self.actions.heroes.get_mut(&h).unwrap();
+        x.flat = None;
+        x.get_up = false;
+        x.rising = up;
+        x.recover_at = Some(now + len.max(1));
+    }
+
+    /// Play `anim` on sprite `i` as if it had started so as to end at tick `end`.
+    fn replay(&mut self, i: usize, anim: u16, end: u64) {
+        let dir = sprite_dir(&self.sprites[i]);
+        let len = self.play(i, anim, dir, true);
+        let start = end.saturating_sub(len);
+        self.sprites[i].anim_start = start;
+        if let Some(m) = self.sprites[i].motion.as_deref_mut() {
+            m.anim_start = start;
+        }
+    }
+
+    /// NPC `i` is falling or getting up after [`Self::knock_flat`].
+    fn npc_floored(&self, i: usize) -> bool {
+        self.actions.npcs.get(&i).is_some_and(|n| n.recover_at.is_some())
+            && matches!(self.sprites[i].anim, ids::FALL_KO | ids::GET_UP)
     }
 
     // ------------------------------------------------------------------ NPC actions (for the AI)
@@ -1803,7 +1979,25 @@ impl Scene {
         self.play(h, idle, dir, false);
     }
 
-    fn start_steps(&mut self, h: usize, steps: VecDeque<Step>) {
+    fn start_steps(&mut self, h: usize, mut steps: VecDeque<Step>) {
+        // Knocked down and lying (or still falling): get up before acting **[inf]**.
+        if let Some(fall) = self.actions.heroes.get(&h).and_then(|x| x.flat)
+            && !self.hero_down(h)
+        {
+            if let Some(anim) = self.get_up_anim(h, fall) {
+                steps.push_front(Step::Play {
+                    anim,
+                    face: None,
+                    effect: Effect::None,
+                });
+            }
+            let x = self.actions.heroes.get_mut(&h).unwrap();
+            x.flat = None;
+            x.get_up = false;
+            x.rising = None;
+            x.resume = None;
+            x.recover_at = None;
+        }
         if self.actions.heroes.get(&h).is_some_and(|x| x.busy()) {
             let tick = self.actions.now;
             self.actions.push(ActionEvent::Cancelled { tick, hero: h });
@@ -1924,7 +2118,8 @@ impl Scene {
                     | Effect::Sword(t, _)
                     | Effect::Search(t)
                     | Effect::Pickpocket(t)
-                    | Effect::Revive(t) = effect
+                    | Effect::Revive(t)
+                    | Effect::Heal(t) = effect
                         && self.can_still(h, effect, t).is_err()
                     {
                         self.cancel(h);
@@ -1974,6 +2169,7 @@ impl Scene {
             Effect::Search(_) => self.can_order(h, Order::Search, t),
             Effect::Pickpocket(_) => self.can_order(h, Order::Pickpocket, t),
             Effect::Revive(_) => self.can_order(h, Order::Revive, t),
+            Effect::Heal(_) => self.can_order(h, Order::Heal, t),
             _ => Ok(()),
         }
     }
@@ -2165,7 +2361,51 @@ impl Scene {
                     self.wake_character(t, h);
                 }
             }
+            Effect::Heal(t) => {
+                if t == h || ground_dist(self.feet_of(h), self.feet_of(t)) <= HEAL_REACH * 1.5 {
+                    self.heal(h, t);
+                }
+            }
         }
+    }
+
+    /// Key frame of order 217 / 238 (PC dispatcher 0x496510 case 0x2b, 0x497e78..0x497f12) [bin]:
+    /// `FUN_00484360(75)` on the target (health + 75, at most 100), its KO meter set to 0
+    /// (`+0xdc(0, 0, 0)`; a knocked-out target then gets up through the usual meter < 30 rule), then
+    /// the healer's `+0xe0(16, 1, 1)` = `FUN_0049f520`: one charge of item 16 used (at 0 the slot item
+    /// is dropped by `FUN_0049d890`; the engine just refuses further heals).
+    fn heal(&mut self, h: usize, t: usize) {
+        let now = self.actions.now;
+        let Some(x) = self.actions.heroes.get_mut(&t) else {
+            return;
+        };
+        if x.state == Some(NpcState::Dead) {
+            return;
+        }
+        let before = x.health;
+        x.health = (x.health + HEAL_AMOUNT).min(HEAL_CAP);
+        let amount = x.health - before;
+        if matches!(x.state, Some(NpcState::KnockedOut { .. })) {
+            self.wake_character(t, h);
+        } else {
+            let x = self.actions.heroes.get_mut(&t).unwrap();
+            x.ko_meter = 0;
+            x.ko_countdown = 0;
+        }
+        if let Some(hero) = self.actions.heroes.get_mut(&h)
+            && let Some(slot) = hero
+                .stats
+                .as_ref()
+                .and_then(|s| s.slots.iter().position(|&x| x == ITEM_HEAL))
+        {
+            hero.ammo[slot] = hero.ammo[slot].saturating_sub(1);
+        }
+        self.actions.push(ActionEvent::Healed {
+            tick: now,
+            target: t,
+            by: h,
+            amount,
+        });
     }
 
     /// Key frame of order 189 on `target` (human dispatcher `FUN_00475bd0` case 189, 0x4779d2): unless
@@ -2407,9 +2647,32 @@ impl Scene {
         if woke {
             let dir = sprite_dir(&self.sprites[h]);
             let len = self.play(h, ids::GET_UP, dir, true);
-            self.actions.heroes.get_mut(&h).unwrap().recover_at = Some(tick + len.max(1));
+            let x = self.actions.heroes.get_mut(&h).unwrap();
+            x.recover_at = Some(tick + len.max(1));
+            x.flat = None;
+            x.get_up = false;
             self.actions.push(ActionEvent::WokeUp { tick, target: h });
             return;
+        }
+        // A walk ordered while the hero lies, falls or gets up after a knock-down: he gets up first,
+        // then walks on **[inf]**.
+        if self.hero_floored(h) && self.hero_moving(h) {
+            let s = &self.sprites[h];
+            let path = s.motion.as_deref().map(|m| (m.path[m.next..].to_vec(), m.running));
+            self.order_stop(&[h]);
+            let x = &self.actions.heroes[&h];
+            let (flat, rising, at) = (x.flat, x.rising, x.recover_at);
+            match (flat, rising, at) {
+                (Some(fall), _, None) => self.rise(h, fall),
+                (Some(fall), _, Some(end)) => {
+                    self.replay(h, fall, end);
+                    // The fall ends with the get-up now that an order is waiting.
+                    self.actions.heroes.get_mut(&h).unwrap().get_up = true;
+                }
+                (None, Some(up), Some(end)) => self.replay(h, up, end),
+                _ => {}
+            }
+            self.actions.heroes.get_mut(&h).unwrap().resume = path;
         }
         let Some(hero) = self.actions.heroes.get(&h) else {
             return;
@@ -2418,21 +2681,32 @@ impl Scene {
             && tick >= at
         {
             let active = hero.state == Some(NpcState::Active);
-            self.actions.heroes.get_mut(&h).unwrap().recover_at = None;
-            // Knocked flat (`knock_flat`): get up [inf].
-            if active
-                && matches!(self.sprites[h].anim, ids::KNOCKED_FLAT | ids::FALL_KO)
-            {
-                let t = AnimTable::new(self.sprites[h].object());
-                let up = [ids::GET_UP_FLAT, ids::GET_UP].into_iter().find(|&a| t.has(a));
-                if let Some(up) = up {
-                    let dir = sprite_dir(&self.sprites[h]);
-                    let len = self.play(h, up, dir, true);
-                    self.actions.heroes.get_mut(&h).unwrap().recover_at = Some(tick + len.max(1));
+            let hero = self.actions.heroes.get_mut(&h).unwrap();
+            hero.recover_at = None;
+            hero.rising = None;
+            // End of a knock-down fall (`knock_flat`): the queued get-up, else lie until an order.
+            if active && let Some(fall) = hero.flat {
+                if hero.get_up || hero.resume.is_some() {
+                    self.rise(h, fall);
+                }
+                return;
+            }
+            if let Some((path, running)) = self.actions.heroes.get_mut(&h).unwrap().resume.take() {
+                let s = &mut self.sprites[h];
+                let obj = &s.rhs.objects[s.object];
+                let table = AnimTable::new(obj);
+                if let Some(m) = s.motion.as_deref_mut()
+                    && m.follow(path, running, obj, &table)
+                {
+                    s.anim = m.anim;
+                    s.group = m.group;
+                    s.anim_hold = false;
                     return;
                 }
             }
-            self.hero_idle(h);
+            if !self.hero_moving(h) && !self.actions.heroes[&h].busy() {
+                self.hero_idle(h);
+            }
             return;
         }
         match hero.state {
@@ -2592,6 +2866,15 @@ impl Scene {
             {
                 let dir = n.dir;
                 self.actions.npcs.get_mut(&i).unwrap().recover_at = None;
+                // End of a knock-down fall (`knock_flat`): get up (49) first.
+                if !self.actions.npcs[&i].down()
+                    && self.sprites[i].anim == ids::FALL_KO
+                    && let Some(up) = self.get_up_anim(i, ids::FALL_KO)
+                {
+                    let len = self.play(i, up, dir, true);
+                    self.actions.npcs.get_mut(&i).unwrap().recover_at = Some(tick + len.max(1));
+                    continue;
+                }
                 self.play(i, anim::ids::STAND, dir, false);
                 if !self.actions.npcs[&i].down() {
                     self.ai.set_lock(i, crate::ai::LockOwner::Combat, false);
@@ -2960,6 +3243,10 @@ fn write_effect(w: &mut crate::save::codec::BinWriter, e: Effect) {
             w.u8(9);
             w.usize(t);
         }
+        Effect::Heal(t) => {
+            w.u8(10);
+            w.usize(t);
+        }
     }
 }
 
@@ -2975,6 +3262,7 @@ fn read_effect(r: &mut crate::save::codec::BinReader<'_>) -> anyhow::Result<Effe
         7 => Effect::Search(r.usize()?),
         8 => Effect::Pickpocket(r.usize()?),
         9 => Effect::Revive(r.usize()?),
+        10 => Effect::Heal(r.usize()?),
         t => anyhow::bail!("unknown Effect tag {t}"),
     })
 }
@@ -3148,6 +3436,18 @@ fn write_action_event(w: &mut crate::save::codec::BinWriter, ev: &ActionEvent) {
             w.usize(by);
             w.i32(amount);
         }
+        E::Healed {
+            tick,
+            target,
+            by,
+            amount,
+        } => {
+            w.u8(15);
+            w.u64(tick);
+            w.usize(target);
+            w.usize(by);
+            w.i32(amount);
+        }
     }
 }
 
@@ -3246,6 +3546,12 @@ fn read_action_event(r: &mut crate::save::codec::BinReader<'_>) -> anyhow::Resul
             by: r.usize()?,
         },
         14 => E::Stole {
+            tick: r.u64()?,
+            target: r.usize()?,
+            by: r.usize()?,
+            amount: r.i32()?,
+        },
+        15 => E::Healed {
             tick: r.u64()?,
             target: r.usize()?,
             by: r.usize()?,
