@@ -299,6 +299,9 @@ pub fn draw_campaign_map<T: RenderTarget<Context = C>, C>(
             if m.kind == MissionType::Attack {
                 buttons.push((MapHit::SelectTeam, menu_text(sys, 323).to_string(), true));
             }
+            if can_camp {
+                buttons.push((MapHit::Camp, "Return to Sherwood".to_string(), true));
+            }
             let n = buttons.len() as f32;
             let w = (panel.w - 28.0 - (n - 1.0) * 8.0) / n;
             for (k, (hit, label, enabled)) in buttons.into_iter().enumerate() {
@@ -360,6 +363,10 @@ pub fn draw_campaign_map<T: RenderTarget<Context = C>, C>(
                 let r = FRect::new(panel.x + 14.0, by, panel.w - 28.0, 30.0);
                 button(canvas, tr, sys, r, menu_text(sys, 324), mouse, true)?;
                 hits.push(Hit { rect: r, action: MapHit::BackToMap });
+            } else if can_camp {
+                let r = FRect::new(panel.x + panel.w - bw - 14.0, by, bw, 30.0);
+                button(canvas, tr, sys, r, "Return to Sherwood", mouse, true)?;
+                hits.push(Hit { rect: r, action: MapHit::Camp });
             }
         }
     }
@@ -566,5 +573,37 @@ mod tests {
             assert!(panel.y >= 0.0);
             assert!(panel.y + panel.h <= height as f32 - 8.0);
         }
+    }
+
+    #[test]
+    fn strategic_panel_includes_return_to_sherwood_button() {
+        let Some(gd) = crate::gamedata::test_game_data() else { return };
+        let sys = TextSystem::load(&gd).unwrap();
+        let mut canvas = Canvas::from_surface(
+            sdl3::surface::Surface::new(1280, 720, sdl3::pixels::PixelFormat::RGBA32).unwrap(),
+        )
+        .unwrap();
+        let creator = canvas.texture_creator();
+        let mut tex = UiTextures::new(&creator);
+        let mut tr = TextRenderer::new(&creator);
+
+        let mut c = Campaign::load(&gd, 1).unwrap();
+        c.random_appearance = false;
+        c.done.extend(["HA", "SA", "EZ", "HB", "SB", "HC", "SC", "HD", "HE", "SD", "HF"].map(String::from));
+        c.level = Some(3);
+        c.refresh();
+        let db = c.active_strategic().expect("DB active at level 3");
+        let hits = draw_campaign_map(&mut canvas, &mut tex, &mut tr, &sys, &c, Some(db), true, (0.0, 0.0), 0).unwrap();
+        assert!(hits.iter().any(|h| h.action == MapHit::Camp), "expected Return to Sherwood button on Defence panel");
+        let hits_no_camp = draw_campaign_map(&mut canvas, &mut tex, &mut tr, &sys, &c, Some(db), false, (0.0, 0.0), 0).unwrap();
+        assert!(!hits_no_camp.iter().any(|h| h.action == MapHit::Camp));
+
+        c.done.insert("DB".into());
+        c.level = Some(4);
+        c.refresh();
+        let ab = c.active_strategic().expect("AB active at level 4");
+        let hits_attack = draw_campaign_map(&mut canvas, &mut tex, &mut tr, &sys, &c, Some(ab), true, (0.0, 0.0), 0).unwrap();
+        assert!(hits_attack.iter().any(|h| h.action == MapHit::Camp), "expected Return to Sherwood button on Attack panel");
+        assert!(hits_attack.iter().any(|h| h.action == MapHit::SelectTeam));
     }
 }

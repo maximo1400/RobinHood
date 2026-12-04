@@ -90,11 +90,23 @@ impl Mover {
         if path.is_empty() {
             return false;
         }
+        if self.climb.transit.is_some() {
+            // Mid-crossing: `path` was planned from the far end ([`Mover::plan_from`]); keep crossing
+            // and let `crate::climb::step` pick the path up where the link lands.
+            self.path = path;
+            self.next = 0;
+            if running {
+                self.crouched = false;
+            }
+            self.running = running;
+            self.running = self.move_anim(table) == ids::RUN;
+            return true;
+        }
         let first_far = path.iter().position(|p| dist(p.pos, self.pos) > 0.5).unwrap_or(path.len());
         self.path = path;
         self.next = first_far;
         // Standing on a door / lift stop / jump end already: cross it first.
-        if first_far > 0 && first_far < self.path.len() && self.path[first_far - 1].link.is_some() && self.climb.transit.is_none() {
+        if first_far > 0 && first_far < self.path.len() && self.path[first_far - 1].link.is_some() {
             self.climb.at_link = Some(first_far - 1);
         }
         if !self.is_moving() {
@@ -108,13 +120,46 @@ impl Mover {
         self.running = running;
         let anim = self.move_anim(table);
         self.running = anim == ids::RUN;
-        if self.climb.transit.is_some() {
-            // Finish the door / ladder / jump first; the new path starts from its far end.
-            return true;
-        }
         if anim != self.anim || self.frame_tick == u16::MAX {
             self.set_anim(anim, obj, table);
         }
+        true
+    }
+
+    /// Where a new path must start: the far end of a door / ladder / jump in progress (the crossing
+    /// is always finished first), else where the character stands.
+    pub fn plan_from(&self) -> (Option<usize>, Vec2) {
+        match &self.climb.transit {
+            Some(t) => (Some(t.end().area), t.end().pos),
+            None => (self.area, self.pos),
+        }
+    }
+
+    /// Drop a door / ladder / jump in progress on the spot (knocked out or killed mid-crossing) and
+    /// forget the order. The character keeps standing where it is if that is inside a walk area of
+    /// its layer, else it is put on the nearest one (else on the crossing's far end). Returns true
+    /// when a crossing was cancelled.
+    pub fn cancel_transit(&mut self, nav: Option<&NavMesh>) -> bool {
+        let Some(t) = self.climb.transit.take() else {
+            return false;
+        };
+        self.path.clear();
+        self.next = 0;
+        self.climb.at_link = None;
+        self.climb.lift = 0.0;
+        let inside = |a: usize| nav.and_then(|n| n.areas.get(a)).is_some_and(|x| x.layer == self.layer && x.contains(self.pos));
+        if self.area.is_some_and(inside) {
+            return true;
+        }
+        let near = nav.and_then(|n| n.resolve(self.pos, Some(self.layer), 64).map(|(a, p)| (a, p, n.areas[a].layer)));
+        match near {
+            Some((a, p, layer)) if layer == self.layer => (self.area, self.pos) = (Some(a), p),
+            _ => {
+                let end = t.end();
+                (self.area, self.pos, self.layer) = (Some(end.area), end.pos, end.layer);
+            }
+        }
+        self.climb.shaft = self.area.and_then(|a| nav.and_then(|n| crate::climb::shaft_of(n, a)));
         true
     }
 
@@ -134,7 +179,13 @@ impl Mover {
     pub fn stop(&mut self, obj: &RhsObject, table: &AnimTable) {
         if let Some(t) = &self.climb.transit {
             let end = t.end_idx();
-            self.path.truncate(end + 1);
+            if self.path.get(end) == Some(t.end()) {
+                self.path.truncate(end + 1);
+            } else {
+                // Re-ordered mid-crossing: the old index is stale; stop on the landing point.
+                self.path = vec![PathPoint { link: None, ..*t.end() }];
+                self.next = 0;
+            }
             return;
         }
         self.path.clear();

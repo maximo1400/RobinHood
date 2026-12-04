@@ -623,13 +623,14 @@ impl Scene {
             let Some(m) = s.motion.as_deref() else {
                 continue;
             };
-            let from_area = m
-                .area
-                .or_else(|| nav.resolve(m.pos, Some(m.layer), 32).map(|r| r.0));
+            // Mid-crossing the new path starts where the door / ladder / jump lands, not on the side
+            // being left (`Mover::plan_from`).
+            let (start_area, start) = m.plan_from();
+            let from_area = start_area.or_else(|| nav.resolve(start, Some(m.layer), 32).map(|r| r.0));
             let Some(fa) = from_area else { continue };
             // PCs cross jumps / climbing walls only with the skill (`crate::nav::Caps`).
             let caps = self.caps_of(i);
-            let Some(path) = nav.find_path_caps(fa, m.pos, area, goal, caps) else {
+            let Some(path) = nav.find_path_caps(fa, start, area, goal, caps) else {
                 continue;
             };
             let rhs = s.rhs.clone();
@@ -654,6 +655,18 @@ impl Scene {
     /// Stop heroes `who` where they stand.
     pub fn order_stop(&mut self, who: &[usize]) {
         for &i in who {
+            if self.hero_down(i) {
+                // Down mid-crossing: drop the door / ladder / jump instead of finishing it.
+                let s = &mut self.sprites[i];
+                if let Some(m) = s.motion.as_deref_mut() {
+                    m.path.clear();
+                    m.next = 0;
+                    if m.cancel_transit(self.nav.as_ref()) {
+                        sync_feet(s);
+                    }
+                }
+                continue;
+            }
             let s = &mut self.sprites[i];
             let obj = &s.rhs.objects[s.object];
             let table = AnimTable::new(obj);
@@ -672,10 +685,22 @@ impl Scene {
         let mut ai = std::mem::take(&mut self.ai);
         ai.step(self, tick);
         self.ai = ai;
-        for s in &mut self.sprites {
+        let down: Vec<bool> = (0..self.sprites.len()).map(|i| self.hero_down(i)).collect();
+        for (i, s) in self.sprites.iter_mut().enumerate() {
             let Some(m) = s.motion.as_deref_mut() else {
                 continue;
             };
+            if down[i] {
+                // A knocked-out or dead hero lies where he fell: a door / ladder / jump in progress is
+                // dropped on the spot, and the KO / death anim (`crate::actions`) is left alone.
+                m.ticks = tick;
+                m.path.clear();
+                m.next = 0;
+                if m.cancel_transit(self.nav.as_ref()) {
+                    sync_feet(s);
+                }
+                continue;
+            }
             if !m.is_moving() {
                 m.ticks = tick;
                 continue;
@@ -847,6 +872,13 @@ impl Scene {
         )
     }
 
+    /// `ActivatePatch` (#145, `0x550150`) semantics: on if off, off again only when repeatable.
+    pub fn activate_patch(&mut self, patch_idx: usize, tick: u64) -> Option<bool> {
+        self.world
+            .patches
+            .activate_patch(patch_idx, tick, &mut self.sprites, self.nav.as_mut())
+    }
+
     pub fn set_patch_anim_active(&mut self, patch_idx: usize, active: bool) -> bool {
         self.world
             .patches
@@ -907,6 +939,15 @@ impl Scene {
         obs.extend(self.world.carts.sight_obstacles());
         obs
     }
+}
+
+/// Copy only a mover's feet into the sprite (the anim is left to `crate::actions`).
+fn sync_feet(s: &mut Sprite) {
+    let Some(m) = s.motion.as_deref() else { return };
+    let a = s.rhs.objects[s.object].anchor;
+    s.pos = m.feet();
+    s.origin = (s.pos.0 - a.0 as i32, s.pos.1 - a.1 as i32 - m.climb.lift.round() as i32);
+    s.sort_y = s.pos.1;
 }
 
 /// Copy a hero's motion state into the plain sprite fields (position, group, idle clock).

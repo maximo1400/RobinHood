@@ -256,6 +256,42 @@ mod tests {
         );
     }
 
+    /// `Game.exe` patch semantics on real data: every patch starts inactive (`0x54ec14`); `flags[0]`
+    /// (`0x54f011..0x54f027`) only makes it repeatable, so a second `ActivatePatch` (`0x550150`)
+    /// switches it off again; one-shot patches ignore it. `DeactivatePatch` (`0x550220`) always
+    /// switches off. Repeatable patches: derby TUPO[6], lincoln TUPO[9].
+    #[test]
+    fn patches_start_inactive_and_activate_toggles_only_repeatable() {
+        let Some(gd) = test_game_data() else { return };
+        for (mission, repeatable) in [("H03_Der_MK", 6usize), ("H01_Lin_VL", 9)] {
+            let mut s = Scene::load(&gd, mission).unwrap();
+            let ps = &s.world.patches.patches;
+            assert!(ps.iter().all(|p| !p.active), "{mission}: a patch starts active");
+            let rep: Vec<usize> = ps.iter().filter(|p| p.repeatable).map(|p| p.index).collect();
+            assert_eq!(rep, vec![repeatable], "{mission}: repeatable patches");
+            for (i, p) in s.level.patches.iter().chain(&s.mission.patches).enumerate() {
+                assert_eq!(ps[i].repeatable, p.flags[0] != 0);
+            }
+            // Repeatable: on, off, on.
+            assert_eq!(s.activate_patch(repeatable, 1), Some(true));
+            assert_eq!(s.activate_patch(repeatable, 2), Some(false));
+            assert!(!s.is_patch_active(repeatable));
+            assert_eq!(s.activate_patch(repeatable, 3), Some(true));
+            // One-shot: a second activation is ignored; deactivate switches it off, then it can be
+            // activated again.
+            let one = (0..s.world.patches.patches.len()).find(|&i| i != repeatable).unwrap();
+            assert_eq!(s.activate_patch(one, 4), Some(true));
+            let at = s.world.patches.patches[one].activated_at;
+            assert_eq!(s.activate_patch(one, 5), Some(true));
+            assert!(s.is_patch_active(one));
+            assert_eq!(s.world.patches.patches[one].activated_at, at, "ignored call restarted the patch");
+            assert!(s.set_patch_active(one, false, 6));
+            assert!(!s.is_patch_active(one));
+            assert_eq!(s.activate_patch(one, 7), Some(true));
+            assert_eq!(s.activate_patch(usize::MAX, 8), None);
+        }
+    }
+
     #[test]
     fn toggling_gate_and_patch_changes_reachability_masks_and_obstacles() {
         let Some(gd) = test_game_data() else { return };

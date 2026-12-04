@@ -360,8 +360,8 @@ truth is `_SIG` in `tools/rhscript.py`).
 | 142 | IsAnimationActive | E | O | anim | bool | 0 | 0x570d00 |  |
 | 143 | SetAnimationState | E | O | anim, bool | bool | 20 | 0x570d80 |  |
 | 144 | IsPatchActive | I | O | patch | bool | 150 | 0x570e20 | First byte of patch |
-| 145 | ActivatePatch | I | O | patch | bool | 659 | 0x570e30 | FUN_00550150, plays sound 0x95 |
-| 146 | DeactivatePatch | I | O | patch | bool | 1 | 0x570e50 | Plays sound 0x94 |
+| 145 | ActivatePatch | I | O | patch | bool | 659 | 0x570e30 | `FUN_00550150`: off → on (`0x5501d1`); on + repeatable (`[patch+1] == 0`, i.e. `flags[0] != 0`) → off (`0x550174..0x5501cf`); on + one-shot → ignored (`0x550179`). `0x95` is a `SetAnimation` id (`FUN_005b76e0` at `0x550194`/`0x5501dd`), not a sound |
+| 146 | DeactivatePatch | I | O | patch | bool | 1 | 0x570e50 | `FUN_00550220`: always `[patch+0] = 0` (`0x550240`); `0x94` is a `SetAnimation` id (`0x550261`), not a sound |
 | 147 | StopAllScriptSounds | I | I |  | bool | 0 | 0x575510 |  |
 | 148 | RestartAmbientSounds | I | I |  | bool | 0 | 0x575530 |  |
 | 149 | PlaySoundSource | I | I | sound | bool | 3 | 0x575560 |  |

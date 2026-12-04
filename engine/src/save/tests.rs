@@ -326,3 +326,69 @@ fn mission_save_determinism_three_missions() {
         verify_mission_determinism(mission, n, m);
     }
 }
+
+#[test]
+fn custom_team_mission_save_round_trip() {
+    let Some(gd) = test_game_data() else { return };
+    let dir = TempDir::new("custom_team_mission");
+    let save_path = dir.0.join("slot_custom.rhsav");
+    let mission = "Emb01_FoA_EC";
+    let team: Vec<String> = ["RobinHood", "Friar Tuck", "Stuteley"]
+        .into_iter()
+        .map(String::from)
+        .collect();
+
+    let default_scene = Scene::load(&gd, mission).unwrap();
+    let mut scene_a = Scene::load_with_team(&gd, mission, Some(&team)).unwrap();
+    // Friar Tuck's item pools add sprites not present in the default SCOT hero set, so loading
+    // without the persisted team would fail with a sprite-count mismatch.
+    assert_ne!(
+        default_scene.sprites.len(),
+        scene_a.sprites.len(),
+        "expected custom team to change sprite count on {mission}"
+    );
+    let mut rt_a = ScriptRuntime::load(&gd, &scene_a).unwrap();
+    if let Some(rt) = rt_a.as_mut() {
+        rt.popup_auto_close = Some(10);
+        rt.start(&scene_a);
+    }
+    for t in 0..=25 {
+        step_sim(&mut scene_a, &mut rt_a, t);
+    }
+
+    let hdr = SaveHeader {
+        version: SAVE_VERSION,
+        mission_name: scene_a.mission_name.clone(),
+        mission_title: mission.to_string(),
+        timestamp_secs: 1_700_000_000,
+        sim_tick: 25,
+        in_campaign: true,
+        difficulty: Difficulty::Medium,
+    };
+    let st = SessionState {
+        time_bits: (25.0 * crate::scene::TICK_SECONDS).to_bits(),
+        sim_tick: 25,
+        selected_heroes: scene_a.heroes().into_iter().take(2).collect(),
+        ..Default::default()
+    };
+    save_mission_to_with_team(&save_path, &hdr, &st, &scene_a, rt_a.as_ref(), &team).unwrap();
+
+    // Self-contained load (no sidecar): decoded.team restores the exact custom team.
+    let decoded = load_mission_from(&save_path).unwrap();
+    assert_eq!(decoded.team, team);
+    assert_eq!(decoded.team_for_load(), Some(team.as_slice()));
+    let mut scene_b =
+        Scene::load_with_team(&gd, &decoded.header.mission_name, decoded.team_for_load()).unwrap();
+    assert_eq!(scene_b.sprites.len(), scene_a.sprites.len());
+    let mut rt_b = ScriptRuntime::load(&gd, &scene_b).unwrap();
+    let restored_st = decoded.restore(&mut scene_b, rt_b.as_mut()).unwrap();
+    assert_eq!(restored_st, st);
+
+    for t in 26..=50 {
+        step_sim(&mut scene_a, &mut rt_a, t);
+        step_sim(&mut scene_b, &mut rt_b, t);
+    }
+    let bytes_a = encode_mission_save_with_team(&hdr, &st, &scene_a, rt_a.as_ref(), &team).unwrap();
+    let bytes_b = encode_mission_save_with_team(&hdr, &st, &scene_b, rt_b.as_ref(), &team).unwrap();
+    assert_eq!(bytes_a, bytes_b, "custom-team restored mission diverged");
+}

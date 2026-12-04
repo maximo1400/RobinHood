@@ -1036,3 +1036,321 @@ fn bush_standing_bow_stance_and_carry_multipliers() {
     assert!(m_bow >= m_open * 2.0, "bow stance ({m_bow}) should be >= 2× idle ({m_open})");
     assert!(m_carry >= m_open * 4.0, "carrying ({m_carry}) should be >= 4× idle ({m_open})");
 }
+
+/// `Npc::known` forgets consumed/recycled pooled props and freed/woken comrades so guards notice
+/// a second ale reusing the same sprite, a re-downed comrade, and a re-netted comrade.
+#[test]
+fn known_clears_for_recycled_items_and_renetted_redowned_comrades() {
+    let Some(gd) = test_game_data() else { return };
+    use crate::actions::{Hit, NpcState, Order};
+
+    // 1. Recycled ale sprite: guard drinks ale #1, then notices & drinks ale #2 on the same sprite.
+    let mut s = Scene::load(&gd, "H02_Not_EC").unwrap();
+    let tuck = s
+        .actions
+        .heroes
+        .keys()
+        .copied()
+        .find(|&h| s.sprites[h].label.starts_with("Friar Tuck"))
+        .expect("Tuck");
+    let g = (0..s.ai.npcs.len())
+        .find(|&i| {
+            let n = &s.ai.npcs[i];
+            let sp = &s.sprites[n.sprite];
+            n.role == Role::Guard
+                && !sp.hidden
+                && s.actions.npcs.get(&n.sprite).is_some_and(|x| x.ale_drunk > 0 && x.ale_drunk < 100)
+                && sp.motion.as_deref().is_some_and(|m| m.layer == 0 && m.area.is_some())
+                && {
+                    let v = s.ai.view(&s, i);
+                    let f = v.forward();
+                    let gp = s.ai.pos(&s, i);
+                    let pos = (gp.0 + 45.0 * f.0, gp.1 + 45.0 * f.1 / Y_STRETCH);
+                    s.nav.as_ref().is_some_and(|nv| nv.locate(pos, Some(0)).is_some())
+                        && v.sees_point(&s.ai.prisms, [pos.0, pos.1, 30.0]).is_some()
+                }
+        })
+        .expect("open guard for ale");
+    let gs = s.ai.npcs[g].sprite;
+    lock_other_npcs(&mut s, &[g]);
+    post_guard_here(&mut s, g);
+    let f = s.ai.view(&s, g).forward();
+    let gp = s.ai.pos(&s, g);
+    let ale_pos = (gp.0 + 45.0 * f.0, gp.1 + 45.0 * f.1 / Y_STRETCH);
+    s.sprites[tuck].hidden = true;
+    // Place ale #1 on the first ale pool sprite.
+    let ale_sprite = s.take_prop(crate::actions::items::Prop::Ale).expect("ale sprite");
+    s.show_prop(ale_sprite, crate::actions::items::PROP_STAND, 0, ale_pos, 0.0, true);
+    s.actions.items.ales.push(crate::actions::items::Placed { sprite: ale_sprite, pos: ale_pos });
+    let mut t = 0u64;
+    for _ in 0..400 {
+        t += 1;
+        s.step(t);
+        if s.actions.items.ales.is_empty() && s.ai.npcs[g].main == main_state::DEFAULT {
+            break;
+        }
+    }
+    assert!(s.actions.items.ales.is_empty(), "guard did not drink ale #1");
+    let drunk_after_1 = s.actions.npcs[&gs].drunk;
+    assert!(drunk_after_1 > 0);
+    assert!(!s.ai.npcs[g].known.contains(&ale_sprite), "consumed ale sprite stayed in known");
+
+    // Place ale #2 reusing the exact same sprite index.
+    let ale_sprite_2 = s.take_prop(crate::actions::items::Prop::Ale).expect("ale sprite 2");
+    assert_eq!(ale_sprite_2, ale_sprite, "expected pool sprite reuse");
+    s.show_prop(ale_sprite_2, crate::actions::items::PROP_STAND, 0, ale_pos, 0.0, true);
+    s.actions.items.ales.push(crate::actions::items::Placed { sprite: ale_sprite_2, pos: ale_pos });
+    for _ in 0..400 {
+        t += 1;
+        s.step(t);
+        if s.actions.items.ales.is_empty() {
+            break;
+        }
+    }
+    assert!(s.actions.items.ales.is_empty(), "guard ignored recycled ale sprite");
+    assert!(s.actions.npcs[&gs].drunk > drunk_after_1);
+
+    // 2. Re-downed comrade: guard wakes comrade once, then notices and wakes him a second time.
+    let mut s2 = Scene::load(&gd, "H01_Lin_VL").unwrap();
+    s2.ai.prisms.clear();
+    s2.ai.area_prism.clear();
+    let g2 = find_open_melee_guard(&s2).expect("guard");
+    let b2 = (0..s2.ai.npcs.len())
+        .find(|&i| {
+            i != g2
+                && s2.ai.npcs[i].role == Role::Guard
+                && !s2.sprites[s2.ai.npcs[i].sprite].hidden
+                && s2.sprites[s2.ai.npcs[i].sprite].motion.as_deref().is_some_and(|m| m.area.is_some())
+        })
+        .expect("second guard");
+    let (gs2, bs2) = (s2.ai.npcs[g2].sprite, s2.ai.npcs[b2].sprite);
+    lock_other_npcs(&mut s2, &[g2]);
+    post_guard_here(&mut s2, g2);
+    let f2 = s2.ai.view(&s2, g2).forward();
+    place_rel(&mut s2, bs2, gs2, 100.0, f2);
+    let mut t2 = 0u64;
+    for round in 1..=2 {
+        s2.on_npc_hit(bs2, None, Hit { health: 0, ko: 1000 });
+        assert!(matches!(s2.npc_state(bs2), Some(NpcState::KnockedOut { .. })));
+        let mut woke = false;
+        for _ in 0..500 {
+            t2 += 1;
+            s2.step(t2);
+            if s2.npc_state(bs2) == Some(NpcState::Active) && s2.ai.npcs[g2].main == main_state::DEFAULT {
+                woke = true;
+                break;
+            }
+        }
+        assert!(woke, "guard failed to wake comrade on round {round}");
+        assert!(!s2.ai.npcs[g2].known.contains(&bs2), "woken comrade stayed in known after round {round}");
+        // Stop and re-post guard facing the comrade for round 2.
+        let bp2 = s2.feet_of(bs2);
+        if let Some(m) = s2.sprites[gs2].motion.as_deref_mut() {
+            m.path.clear();
+            m.next = 0;
+            m.dir = dir_from_vector(bp2.0 - m.pos.0, bp2.1 - m.pos.1);
+        }
+        post_guard_here(&mut s2, g2);
+    }
+
+    // 3. Re-netted comrade: guard frees netted comrade, then notices & frees him a second time.
+    let mut s3 = Scene::load(&gd, "H02_Not_EC").unwrap();
+    s3.ai.prisms.clear();
+    s3.ai.area_prism.clear();
+    let st = s3
+        .actions
+        .heroes
+        .keys()
+        .copied()
+        .find(|&h| s3.sprites[h].label.starts_with("Stuteley"))
+        .expect("Stuteley");
+    let g3 = find_open_melee_guard(&s3).expect("guard");
+    let b3 = (0..s3.ai.npcs.len())
+        .find(|&i| {
+            i != g3
+                && s3.ai.npcs[i].role == Role::Guard
+                && !s3.sprites[s3.ai.npcs[i].sprite].hidden
+                && s3.actions.npcs.get(&s3.ai.npcs[i].sprite).is_some_and(|n| !n.armoured && !n.rider)
+                && s3.sprites[s3.ai.npcs[i].sprite].motion.as_deref().is_some_and(|m| m.area.is_some())
+        })
+        .expect("second guard");
+    let (gs3, bs3) = (s3.ai.npcs[g3].sprite, s3.ai.npcs[b3].sprite);
+    lock_other_npcs(&mut s3, &[g3]);
+    post_guard_here(&mut s3, g3);
+    s3.sprites[st].hidden = true;
+    let f3 = s3.ai.view(&s3, g3).forward();
+    place_rel(&mut s3, bs3, gs3, 100.0, f3);
+    let mut t3 = 0u64;
+    for round in 1..=2 {
+        let bp = s3.feet_of(bs3);
+        s3.order_at(st, Order::ThrowNet, bp).unwrap();
+        let mut caught = false;
+        let mut freed = false;
+        for _ in 0..500 {
+            t3 += 1;
+            s3.step(t3);
+            if s3.net_of(bs3).is_some() {
+                caught = true;
+            } else if caught && s3.ai.npcs[g3].main == main_state::DEFAULT {
+                freed = true;
+                break;
+            }
+        }
+        assert!(caught && freed, "re-net round {round}: caught={caught} freed={freed}");
+        assert!(!s3.ai.npcs[g3].known.contains(&bs3), "freed comrade stayed in known after round {round}");
+        let bp3 = s3.feet_of(bs3);
+        if let Some(m) = s3.sprites[gs3].motion.as_deref_mut() {
+            m.path.clear();
+            m.next = 0;
+            m.dir = dir_from_vector(bp3.0 - m.pos.0, bp3.1 - m.pos.1);
+        }
+        post_guard_here(&mut s3, g3);
+    }
+}
+
+/// Guards do not telepathically drink unreachable ales, take unreachable coins, or wake unreachable
+/// bodies; civilians in `RUN_TO_ALERT_SOLDIERS` flee without overwriting disabled/locked/attacking guards.
+#[test]
+fn unreachable_item_body_checks_and_civilian_alert_guard() {
+    let Some(gd) = test_game_data() else { return };
+    use crate::actions::{Hit, NpcState};
+
+    let mut s = Scene::load(&gd, "H02_Not_EC").unwrap();
+    s.ai.prisms.clear();
+    s.ai.area_prism.clear();
+    let g = find_open_melee_guard(&s).expect("guard");
+    let gs = s.ai.npcs[g].sprite;
+    lock_other_npcs(&mut s, &[g]);
+    post_guard_here(&mut s, g);
+    // Hide heroes so guard only runs item/body behaviour.
+    for h in s.heroes() {
+        s.sprites[h].hidden = true;
+    }
+    // An off-map coordinate with no nav path (far beyond 40 px).
+    let far = (-9000.0f32, -9000.0f32);
+    let mut t = 0u64;
+
+    // 1. Unreachable ale: guard resumes instead of telepathically drinking it.
+    let ale = s.take_prop(crate::actions::items::Prop::Ale).expect("ale");
+    s.show_prop(ale, crate::actions::items::PROP_STAND, 0, far, 0.0, true);
+    s.actions.items.ales.push(crate::actions::items::Placed { sprite: ale, pos: far });
+    {
+        let n = &mut s.ai.npcs[g];
+        (n.main, n.sub, n.until, n.body, n.last_seen) = (main_state::WONDERING, sub::ALE_REACTIONTIME, 1, Some(ale), far);
+    }
+    for _ in 0..10 {
+        t += 1;
+        s.step(t);
+    }
+    assert_eq!(s.actions.npcs[&gs].drunk, 0, "guard drank unreachable ale telepathically");
+    assert!(s.item_present(ale), "unreachable ale was consumed");
+    assert_eq!(s.ai.npcs[g].main, main_state::DEFAULT);
+
+    // 2. Unreachable coin: guard resumes instead of telepathically picking it up.
+    let coin = s.take_prop(crate::actions::items::Prop::Coin).expect("coin");
+    s.show_prop(coin, crate::actions::items::PROP_LYING, 0, far, 0.0, true);
+    s.actions.items.coins.push(crate::actions::items::Placed { sprite: coin, pos: far });
+    let money_before = s.actions.npcs[&gs].money;
+    {
+        let n = &mut s.ai.npcs[g];
+        (n.main, n.sub, n.until, n.body, n.last_seen) = (main_state::WONDERING, sub::MONEY_REACTIONTIME, t + 1, Some(coin), far);
+    }
+    for _ in 0..10 {
+        t += 1;
+        s.step(t);
+    }
+    assert_eq!(s.actions.npcs[&gs].money, money_before, "guard took unreachable coin telepathically");
+    assert!(s.item_present(coin), "unreachable coin was consumed");
+    assert_eq!(s.ai.npcs[g].main, main_state::DEFAULT);
+
+    // 3. Unreachable knocked-out body: guard resumes instead of telepathically waking it.
+    let b = (0..s.ai.npcs.len())
+        .find(|&i| i != g && s.ai.npcs[i].role == Role::Guard)
+        .expect("second guard");
+    let bs = s.ai.npcs[b].sprite;
+    s.on_npc_hit(bs, None, Hit { health: 0, ko: 1000 });
+    {
+        let bm = s.sprites[bs].motion.as_deref_mut().unwrap();
+        (bm.pos, bm.area) = (far, None);
+        s.sprites[bs].pos = bm.feet();
+    }
+    {
+        let n = &mut s.ai.npcs[g];
+        (n.main, n.sub, n.until, n.body, n.last_seen) = (main_state::SEEKING, sub::BODY_REACTIONTIME, t + 1, Some(bs), far);
+    }
+    for _ in 0..20 {
+        t += 1;
+        s.step(t);
+    }
+    assert!(matches!(s.npc_state(bs), Some(NpcState::KnockedOut { .. })), "guard woke unreachable body telepathically");
+    assert_eq!(s.ai.npcs[g].main, main_state::DEFAULT);
+
+    // 4. Civilian in RUN_TO_ALERT_SOLDIERS must not overwrite a target guard that became ATTACKING, locked, or disabled.
+    let mut s2 = Scene::load(&gd, "H01_Lin_VL").unwrap();
+    let civ = (0..s2.ai.npcs.len())
+        .find(|&i| s2.ai.npcs[i].role == Role::Civilian && !s2.sprites[s2.ai.npcs[i].sprite].hidden)
+        .expect("civilian");
+    let guard = (0..s2.ai.npcs.len())
+        .find(|&i| s2.ai.npcs[i].role == Role::Guard && !s2.sprites[s2.ai.npcs[i].sprite].hidden)
+        .expect("guard");
+    let (cs, gs2) = (s2.ai.npcs[civ].sprite, s2.ai.npcs[guard].sprite);
+    let hero0 = s2.heroes()[0];
+    lock_other_npcs(&mut s2, &[civ, guard]);
+    for h in s2.heroes() {
+        s2.sprites[h].hidden = true;
+    }
+    // Place civilian right next to guard (< 50 px).
+    let gp = s2.ai.pos(&s2, guard);
+    {
+        let cm = s2.sprites[cs].motion.as_deref_mut().unwrap();
+        cm.pos = (gp.0 + 10.0, gp.1);
+        s2.sprites[cs].pos = cm.feet();
+    }
+    let mut tc = 0u64;
+    for case in 0..3 {
+        // Reset civilian to RUN_TO_ALERT_SOLDIERS pointing at guard.
+        {
+            let cn = &mut s2.ai.npcs[civ];
+            (cn.main, cn.sub, cn.until, cn.target, cn.last_seen) =
+                (main_state::FLEEING, sub::RUN_TO_ALERT_SOLDIERS, u64::MAX, Some(gs2), (gp.0 + 100.0, gp.1));
+        }
+        // Reset guard to clean state, then put into the guarded condition.
+        {
+            let gn = &mut s2.ai.npcs[guard];
+            (gn.locked, gn.locks, gn.main, gn.sub, gn.until) = (false, 0, main_state::DEFAULT, sub::ONPOST, u64::MAX);
+            s2.actions.npcs.get_mut(&gs2).unwrap().state = NpcState::Active;
+        }
+        match case {
+            0 => {
+                // Guard already ATTACKING an active hero.
+                s2.sprites[hero0].hidden = false;
+                let hp = s2.feet_of(hero0);
+                let gn = &mut s2.ai.npcs[guard];
+                (gn.main, gn.sub, gn.target, gn.last_seen, gn.lost) =
+                    (main_state::ATTACKING, sub::SWORDFIGHT, Some(hero0), hp, 0);
+            }
+            1 => {
+                // Guard script-locked.
+                s2.sprites[hero0].hidden = true;
+                s2.ai.set_lock(gs2, LockOwner::Script, true);
+                s2.ai.npcs[guard].sub = sub::SCRIPT_DRIVEN;
+            }
+            _ => {
+                // Guard knocked out / disabled.
+                s2.sprites[hero0].hidden = true;
+                s2.on_npc_hit(gs2, None, Hit { health: 0, ko: 1000 });
+            }
+        }
+        tc += 1;
+        s2.step(tc);
+        assert_eq!(s2.ai.npcs[civ].sub, sub::FLEEING_PANIC, "case {case}: civilian did not flee");
+        assert_ne!(
+            s2.ai.npcs[guard].sub,
+            sub::SEEKING_COMBAT_ALERT_REACTIONTIME,
+            "case {case}: civilian overwrote guard state"
+        );
+        if case == 0 {
+            assert_eq!(s2.ai.npcs[guard].main, main_state::ATTACKING);
+        }
+    }
+}

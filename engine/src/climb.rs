@@ -91,6 +91,10 @@ impl Transit {
     pub fn end_idx(&self) -> usize {
         self.end_idx
     }
+    /// The path point on the far side of the link, where the crossing lands.
+    pub fn end(&self) -> &crate::nav::PathPoint {
+        &self.end
+    }
     /// Short description for overlays and tests.
     pub fn label(&self) -> &'static str {
         match self.kind {
@@ -414,8 +418,9 @@ pub fn step(m: &mut Mover, obj: &RhsObject, table: &AnimTable) -> bool {
             m.next = if m.path.get(t.end_idx) == Some(&end) {
                 t.end_idx
             } else {
-                // Re-ordered mid-crossing: carry on along the new path from its first point past here.
-                m.path.iter().position(|p| dist(p.pos, end.pos) > 0.5).unwrap_or(m.path.len())
+                // Re-ordered mid-crossing: the new path was planned from `end` (`Mover::plan_from`), so
+                // carry on from its first point past here, or from a link point right here (crossed next).
+                m.path.iter().position(|p| dist(p.pos, end.pos) > 0.5 || p.link.is_some()).unwrap_or(m.path.len())
             };
             m.climb.lift = 0.0;
             let mv = m.move_anim(table);
@@ -814,6 +819,109 @@ mod scene_tests {
             }
         }
         panic!("no usable jump found");
+    }
+
+    /// Derby S04, hero 0 ordered up the ladder nearest to him: steps until he is on the ladder
+    /// (climbing anim 35 in transit), or with `mounting` until the crossing has started but he is
+    /// still in the area he leaves. Returns the scene, the hero and the ground start point.
+    fn on_ladder(mounting: bool) -> Option<(Scene, usize, (f32, f32))> {
+        let gd = test_game_data()?;
+        let mut s = Scene::load(&gd, "S04_Der_EC").unwrap();
+        let h = s.heroes()[0];
+        let nav = s.nav.clone().unwrap();
+        let start = s.sprites[h].motion.as_deref().unwrap().pos;
+        let top = nav
+            .links
+            .iter()
+            .filter(|l| l.kind == (LinkKind::Lift { kind: 2 }) && l.stop == 5)
+            .filter_map(|b| nav.links.iter().find(|t| t.kind == b.kind && t.stop == 4 && t.b.area == b.b.area))
+            .min_by(|x, y| {
+                let d = |l: &crate::nav::Link| (l.a.pos.0 - start.0).hypot(l.a.pos.1 - start.1);
+                d(x).total_cmp(&d(y))
+            })
+            .unwrap();
+        let target = nav.areas[top.a.area].nearest_free(top.a.pos, nav.half, 16).unwrap();
+        assert_eq!(s.order_move(&[h], target, false), 1);
+        for t in 1..6000 {
+            s.step(t);
+            let m = s.sprites[h].motion.as_deref().unwrap();
+            let hit = match &m.climb.transit {
+                Some(tr) if mounting => m.area != Some(tr.end().area),
+                Some(_) => m.anim == anims::LADDER[1],
+                None => false,
+            };
+            if hit {
+                return Some((s, h, start));
+            }
+            assert!(m.is_moving(), "never climbed");
+        }
+        panic!("never climbed");
+    }
+
+    /// Knocked out or killed on a ladder: the crossing is dropped on the spot, the hero stays put and
+    /// keeps the KO / death anim instead of climbing on to the far side.
+    #[test]
+    fn hero_downed_mid_climb_stops_and_keeps_anim() {
+        for (health, ko) in [(1000u16, 0u16), (0, 1000)] {
+            let Some((mut s, h, _)) = on_ladder(false) else { return };
+            let now = 7000;
+            s.on_hero_hit(h, None, crate::actions::Hit { health, ko });
+            assert!(s.hero_down(h));
+            let anim = s.sprites[h].anim;
+            assert!([crate::actions::ids::HIT_DEAD, crate::actions::ids::FALL_KO].contains(&anim), "anim {anim}");
+            s.step(now);
+            let m = s.sprites[h].motion.as_deref().unwrap();
+            assert!(m.climb.transit.is_none() && !m.is_moving(), "still crossing");
+            assert_eq!(m.climb.lift, 0.0);
+            let feet = s.sprites[h].pos;
+            for t in now + 1..now + 20 {
+                s.step(t);
+                let m = s.sprites[h].motion.as_deref().unwrap();
+                assert!(m.climb.transit.is_none() && !m.is_moving());
+                assert_eq!(s.sprites[h].pos, feet, "downed hero moved");
+                assert_eq!(s.sprites[h].anim, anim, "KO / death anim overwritten");
+                assert_eq!(m.anim, anim);
+            }
+        }
+    }
+
+    /// A new order given on the ladder is planned from where the crossing lands, so the hero never
+    /// walks back from the landing point through walls / air to the side he left.
+    #[test]
+    fn reorder_mid_climb_plans_from_landing() {
+        let Some((mut s, h, start)) = on_ladder(true) else { return };
+        let nav = s.nav.clone().unwrap();
+        let end = *s.sprites[h].motion.as_deref().unwrap().climb.transit.as_ref().unwrap().end();
+        assert_ne!(s.sprites[h].motion.as_deref().unwrap().area, Some(end.area), "still on the near side");
+        // Back down to where he started.
+        let (ga, gp) = nav.resolve(start, None, 32).unwrap();
+        assert_eq!(s.order_move_into(&[h], ga, gp, false), 1);
+        let m = s.sprites[h].motion.as_deref().unwrap();
+        assert!(m.climb.transit.is_some(), "the crossing is finished first");
+        let p0 = m.path[0];
+        assert_eq!(p0.area, end.area, "new path starts on the landing side");
+        assert!((p0.pos.0 - end.pos.0).hypot(p0.pos.1 - end.pos.1) < 16.0, "{:?} vs {:?}", p0.pos, end.pos);
+        let mut landed = false;
+        for t in 7000..13000 {
+            s.step(t);
+            let m = s.sprites[h].motion.as_deref().unwrap();
+            if m.climb.transit.is_none() {
+                if !landed {
+                    landed = true;
+                    let d = (m.pos.0 - end.pos.0).hypot(m.pos.1 - end.pos.1);
+                    assert!(d < 16.0, "warped {d} px from the landing point");
+                }
+                let a = &nav.areas[m.area.unwrap()];
+                assert_eq!(a.layer, m.layer);
+                assert!(a.contains(m.pos), "tick {t}: {:?} outside its area {:?}", m.pos, m.area);
+            }
+            if !m.is_moving() {
+                assert_eq!(m.layer, nav.areas[ga].layer);
+                assert!((m.pos.0 - gp.0).hypot(m.pos.1 - gp.1) < 24.0, "did not arrive: {:?} vs {gp:?}", m.pos);
+                return;
+            }
+        }
+        panic!("never arrived");
     }
 
     /// A hero ordered from the ground onto an upper floor of Derby climbs the shortest ladder or stairs.

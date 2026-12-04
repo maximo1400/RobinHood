@@ -40,11 +40,11 @@ mission ages by one (only on its first turn when lifetime ≥ 1000). The engine 
 
 Mission table extras (`FUN_00566570`):
 - `+0x38` direct flag (`via_hq` = byte != 0: only H01, S01, SherwoodOutro are direct).
-- `+0x40/+0x44` money window (`FUN_0054c800` checks campaign value 1, `Money: £%i`; `max == 200000` is open — this is the "renown" window from earlier guesses) **[c]**.
+- `+0x40/+0x44` money window (`FUN_0054c800` checks campaign value 1, `Money: £%i`; `max == 200000` is open — this is the "renown" window from earlier guesses) **[c]**. `FUN_00450b60(1, delta)` does not clamp value 1 itself, instead calling `FUN_00456d20` which disables each PC's purse slot whenever `[campaign+0x98] < 50` (`0x32`) **[c]**; the engine additionally clamps `Campaign::money >= 0` in `Campaign::absorb` and on load so negative money can never softlock `Campaign::eligible`.
 - `+0x48/+0x4a` band size window (`min <= band <= max`; `0..10000` in the table, `FUN_0054c800`) **[c]**.
 - `+0x54` (1 = level-gated) and `+0x55..+0x5d` (nine strategic-level flags indexed by `campaign+0x100`; `0xff` indexes `+0x54` and passes) **[c]**.
 - `+0x60..+0x62` strategic level on victory / defeat / expiry (HD 1, DA 2, HE/AA 3, DB 4, AB 5, DC 6, AC 7, DD 8, HI 9; defence also 0/1/3/5 on loss).
-- `+0x64/+0x66` (`u16 × 2`) victory recruits (`FUN_004e3260`): `lo + (hi − lo) × f`, where `f` is the survivor share `alive / (alive + dead)` bent by difficulty (`0` easy `1 − (1 − f)/2`, `1` normal `f`, `2` hard `max(1 − 2(1 − f), 0)`), recruiting via `FUN_004524b0(0xffff)` **[c]**.
+- `+0x64/+0x66` (`u16 × 2`) victory recruits (`FUN_004e3260` `0x4e32bf..0x4e349f`): counts **enemy soldiers** (`type & 0x1f == 0x14`, enemy side `vfunc +0x130() == 1`, alive `health > 0` — including KO'd/tied — vs dead `health <= 0`; engine counts `Role::Guard` in `GameFlow::absorb_script`), computing `lo + (hi − lo) × f`, where `f` is the spared enemy share `alive / (alive + dead)` bent by difficulty (`0` easy `1 − (1 − f)/2`, `1` normal `f`, `2` hard `max(1 − 2(1 − f), 0)`), recruiting via `FUN_004524b0(0xffff)` **[c]**.
 - `+0x68..+0x70` (`u16 × 5`, `Strategy`) strategic coat-of-arms fields: `goal`, `reserve` (coats only the mission itself can win), initial `price` (entry `+6`), `price_step` (`+0x6e`), `men_per_coat` (`+0x70`) **[c]**.
 - `+0x78` required PCs; `+0x88` required skill ids (#170): populated by the SCOT loader (`FUN_0056b8d0`) from the 10 SCOT start flags (`SCOT_FLAG_SKILLS = [0x15, 0x16, 0x1c, 1, 0x19, 0x1b, 2, 9, 0xd, 0x17]`), NOT from `+0x55..+0x5d`; `FUN_004574b0` checks PC action slots (`+0x48`) and skills (`+0x5c`) with equivalences `3 → 2`, `14 → 13`, `26 → 25` **[c]**.
 - `+0x72` deployment start count from SCOT (`0x56bd00`, fallback 5 at `0x56bfd4` / `0x56c05f`); #174 returns it for the selected mission, or 5 when none is selected.
@@ -54,9 +54,9 @@ Selection and strategic layer (`FUN_00451a90`, `FUN_00451b70`, `FUN_00455f00`, `
 - Two-pass filter (`FUN_00451b70`): lifetime (`FUN_004526f0`; unresolved strategic missions expiring at lifetime settle as lost via `FUN_00456540(0)`), obligatory (`FUN_00452e70`), strategic chance (`FUN_00452810`), strategic split (`FUN_00455f00`: first strategic candidate becomes active at `+0x180`, other strategic candidates drop; tactical type-6 missions move to the ambush list `+0x164` while a strategic mission is active and are dropped otherwise, which resolves why `Emb09` previously appeared late), recent (`FUN_00452c90`), other chances (`FUN_00452a50`), one per location (`FUN_00452d20`), then the same lifetime/obligatory/recent/chance/location filters on the ambush list.
 - The four non-playable type-5 defence records (`DA`, `DB`, `DC`, `DD`, `Impossible_mission`) are never played directly; they are settled on the map via coats of arms ("blazons", campaign value 3, `+0xa0`):
   - Buy coat (`FUN_00525040`, button `0x146`, `FUN_00456230`): pay `price`, add 1 coat, raise `price` by `price_step`.
-  - Swap merry men (`FUN_005145b0` + `FUN_00455a70`, button `0x145`, `FUN_00456190`): via TeamSelect (`sending_men`, flag `0x57`), convert `k × men_per_coat` non-hero members into `k` coats (`<= goal − reserve − blazons`); each man is captured to `lost` when `rand() % 200 < health`, else killed.
+  - Swap merry men (`FUN_005145b0` + `FUN_00455a70`, button `0x145`, `FUN_00456190`): via TeamSelect (`sending_men`, flag `0x57`), convert `k × men_per_coat` unique non-hero members into `k` coats (`<= goal − reserve − blazons`; team indices are deduplicated before counting/removal); each man is captured to `lost` when `rand() % 200 < health`, else killed.
   - Set an ambush (`FUN_004561d0`, button `0x147`, `FUN_004562a0`): play a tactical mission from `+0x164` (`WinBlazon` #178 → campaign value 3; capped at `goal − reserve` if below `goal`, else settles the defence/attack via `FUN_00514730`).
-  - Settling a defence at `blazons >= goal` (`FUN_00514730`) subtracts `goal`, sets `+0x60` level and state `1` (`FUN_00456540(1)`), clears it from the offer, and records `+0x1a8/+0x1ac` (`defence_result`). Losing or expiring a strategic mission sets `+0x61` level and state `2` (`FUN_00456540(0)`) and clears `blazons`.
+  - Settling a defence at `blazons >= goal` (`FUN_00514730`) subtracts `goal`, sets `+0x60` level and state `1` (`FUN_00456540(1)`), clears it from the offer, and records `+0x1a8/+0x1ac` (`defence_result`, cleared once dismissed/acted on from the map or on departing for a mission). Losing or expiring a strategic mission sets `+0x61` level and state `2` (`FUN_00456540(0)`) and clears `blazons`.
 
 Location ids: 1–3 forest crossroads (Croisement01..03), 4 Derby, 5 Leicester, 6 Lincoln,
 7 Nottingham, 8 Sherwood (HQ, no map slot), 9 York.
@@ -88,8 +88,9 @@ Strategic panel (`FUN_00534770`, `ui/campaign_map.rs`): shows the purse (`[244]`
 coat-of-arms boxes (filled `[322]`, open `[320]`, mission-reserve `+0x6a` hatched `[321]`,
 engine-drawn since `BlazonBar` was not found **[eng]**), coat price `[240]`, men per coat `[242]`,
 buttons `[326]` Buy a blazon (`0x146`), `[325]` Swap companions (`0x145`), `[327]` Set an ambush
-(`0x147`, switches map markers to `+0x164`; `[324]` returns), last defence result (`[260]` won /
-`[259]` lost), and the money threshold of the next pending story mission.
+(`0x147`, switches map markers to `+0x164`; `[324]` returns), `[323]` Play this mission (Attack only),
+`"Return to Sherwood"` (closes the map to the HQ camp), last defence result (`[260]` won /
+`[259]` lost, cleared once dismissed), and the money threshold of the next pending story mission.
 
 ## Sherwood (HQ) and `sherwood.scb` [c]
 

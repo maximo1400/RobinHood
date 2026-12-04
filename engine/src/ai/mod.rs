@@ -471,6 +471,29 @@ impl Ai {
         self.sprite_npc.get(&sprite).is_some_and(|&i| self.npcs[i].locked)
     }
 
+    /// Forget `sprite` from every NPC's `known` list (used when a pooled prop is consumed/recycled
+    /// or when a netted/knocked-out comrade is freed/woken).
+    pub fn forget_known(&mut self, sprite: usize) {
+        for n in &mut self.npcs {
+            n.known.retain(|&k| k != sprite);
+        }
+    }
+
+    /// Prune stale entries from `self.npcs[i].known` so guards react again to recycled prop sprites
+    /// and comrades that are netted or downed a second time.
+    fn prune_known(&mut self, scene: &Scene, i: usize) {
+        self.npcs[i].known.retain(|&s| {
+            if let Some(n) = scene.actions.npcs.get(&s) {
+                n.down()
+                    || n.netted.is_some()
+                    || n.carried_by.is_some()
+                    || (scene.sprites.get(s).is_some_and(|sp| sp.hidden) && scene.npc_disabled(s))
+            } else {
+                scene.item_present(s)
+            }
+        });
+    }
+
     fn roll(&mut self) -> u8 {
         // `rand() % 100 + 1` (`FUN_00419c50`); an LCG stands in for the CRT rand.
         self.rng = self.rng.wrapping_mul(214_013).wrapping_add(2_531_011);
@@ -600,6 +623,7 @@ impl Ai {
                 self.resume(scene, i);
             }
             if self.perception && self.npcs[i].role != Role::Friendly {
+                self.prune_known(scene, i);
                 self.perceive(scene, i, &heroes, tick);
                 self.perceive_bodies(scene, i, tick);
                 self.perceive_items(scene, i, tick);
@@ -1144,13 +1168,17 @@ impl Ai {
             // resume [bin].
             sub::ALE_REACTIONTIME | sub::MONEY_REACTIONTIME => {
                 if timed_out {
-                    match obj.filter(|&o| scene.item_present(o)) {
-                        Some(_) => {
-                            let at = self.npcs[i].last_seen;
+                    match obj.and_then(|o| scene.item_pos(o)) {
+                        Some(at) => {
+                            self.npcs[i].last_seen = at;
                             let next = if cur == sub::ALE_REACTIONTIME { sub::APPROACHING_ALE } else { sub::APPROACHING_MONEY };
                             self.set(i, WONDERING, next, u64::MAX);
                             if !self.go(scene, i, at, false) {
-                                self.npcs[i].goal = None;
+                                if dist(self.pos(scene, i), at) > CONTACT {
+                                    self.resume(scene, i);
+                                } else {
+                                    self.npcs[i].goal = None;
+                                }
                             }
                         }
                         None => self.resume(scene, i),
@@ -1160,20 +1188,30 @@ impl Ai {
             // Reaching the ale: gone → (2, 0x38 ALE-AWAY), timer 30; else element 0x8d → (2, 0x37
             // DRINKING-ALE) [bin].
             sub::APPROACHING_ALE | sub::APPROACHING_MONEY => {
-                let present = obj.is_some_and(|o| scene.item_present(o));
-                if !present {
+                let Some(at) = obj.and_then(|o| scene.item_pos(o)) else {
                     self.halt(scene, i);
                     self.set(i, WONDERING, sub::ALE_AWAY, tick + 30);
-                } else if arrived {
+                    return true;
+                };
+                if arrived {
                     let o = obj.unwrap();
-                    let at = self.npcs[i].last_seen;
+                    if dist(self.pos(scene, i), at) > CONTACT {
+                        // Unreachable item: resume instead of acting telepathically from afar.
+                        self.resume(scene, i);
+                        return true;
+                    }
                     self.face_point(scene, i, at);
                     if cur == sub::APPROACHING_ALE {
-                        scene.npc_drink(si, o);
-                        self.set(i, WONDERING, sub::DRINKING_ALE, tick + 1);
-                    } else {
-                        scene.npc_take_coin(si, o);
+                        if scene.npc_drink(si, o) {
+                            self.set(i, WONDERING, sub::DRINKING_ALE, tick + 1);
+                        } else {
+                            self.resume(scene, i);
+                        }
+                    } else if scene.npc_take_coin(si, o) {
+                        self.forget_known(o);
                         self.set(i, WONDERING, sub::TAKING_MONEY, tick + 20);
+                    } else {
+                        self.resume(scene, i);
                     }
                 }
             }
@@ -1198,6 +1236,9 @@ impl Ai {
                         self.resume(scene, i);
                     } else {
                         scene.npc_free_net(si, b);
+                        if scene.net_of(b).is_none() {
+                            self.forget_known(b);
+                        }
                         self.set(i, SEEKING, sub::TAKING_NET, tick + crate::actions::items::NET_FREE_TICKS);
                     }
                 }
@@ -1299,14 +1340,18 @@ impl Ai {
                     let at = self.npcs[i].last_seen;
                     self.set(i, SEEKING, sub::SEEKING_BODY, u64::MAX);
                     if !self.go(scene, i, at, true) {
-                        self.at_body(scene, i, tick);
+                        if dist(self.pos(scene, i), at) <= CONTACT {
+                            self.at_body(scene, i, tick);
+                        } else {
+                            self.resume(scene, i);
+                        }
                     }
                 }
             }
             sub::SEEKING_BODY => {
                 let b = self.npcs[i].body;
                 let gone = b.is_none_or(|b| {
-                    scene.sprites[b].hidden
+                    scene.sprites.get(b).is_none_or(|s| s.hidden)
                         || scene.actions.npcs.get(&b).is_none_or(|n| !n.down() || n.carried_by.is_some())
                 });
                 if gone {
@@ -1318,9 +1363,11 @@ impl Ai {
                     }
                     return;
                 }
-                let near = b.is_some_and(|b| dist(self.pos(scene, i), scene.feet_of(b)) < 45.0);
-                if near || arrived {
+                let near = b.is_some_and(|b| dist(self.pos(scene, i), scene.feet_of(b)) <= CONTACT);
+                if near {
                     self.at_body(scene, i, tick);
+                } else if arrived {
+                    self.resume(scene, i);
                 }
             }
             sub::LOOKING_DEAD_BODY | sub::AWAKENING_SLEEPER => {
@@ -1377,8 +1424,17 @@ impl Ai {
                 }
             }
             sub::RUN_TO_ALERT_SOLDIERS => {
-                let g = self.npcs[i].target.and_then(|s| self.npc_of(s));
+                let g = self.npcs[i].target.and_then(|s| self.npc_of(s)).filter(|&j| {
+                    let o = &self.npcs[j];
+                    o.role == Role::Guard
+                        && !o.locked
+                        && o.main < ATTACKING
+                        && !matches!(o.sub, sub::WASP_IN_ARMOUR | sub::UNDER_NET)
+                        && !scene.npc_disabled(o.sprite)
+                        && scene.sprites.get(o.sprite).is_some_and(|sp| !sp.hidden)
+                });
                 let Some(j) = g else {
+                    self.npcs[i].target = None;
                     self.flee(scene, i, tick);
                     return;
                 };
@@ -1389,14 +1445,18 @@ impl Ai {
                     let at = self.npcs[i].last_seen;
                     self.halt(scene, j);
                     self.face_point(scene, j, me);
-                    self.npcs[j].last_seen = at;
+                    let o = &mut self.npcs[j];
+                    (o.last_seen, o.body, o.body_meter, o.noise, o.head) = (at, None, 0.0, false, 0.0);
                     self.set(j, SEEKING, sub::SEEKING_COMBAT_ALERT_REACTIONTIME, tick + 25);
                     self.events.push(AiEvent::Alert { npc: i, pos: at });
                     self.npcs[i].target = None;
                     self.flee(scene, i, tick);
                 } else if arrived || tick >= self.npcs[i].next_repath {
                     self.npcs[i].next_repath = tick + 25;
-                    self.go(scene, i, gp, true);
+                    if !self.go(scene, i, gp, true) && arrived {
+                        self.npcs[i].target = None;
+                        self.flee(scene, i, tick);
+                    }
                 }
             }
             sub::FLEEING_PANIC => {
@@ -1619,6 +1679,10 @@ impl Ai {
             return;
         };
         let bp = scene.feet_of(b);
+        if dist(self.pos(scene, i), bp) > CONTACT {
+            self.resume(scene, i);
+            return;
+        }
         self.face_point(scene, i, bp);
         let wake = scene.actions.npcs.get(&b).is_some_and(|n| matches!(n.state, crate::actions::NpcState::KnockedOut { .. }) && !n.tied);
         let s = if wake { sub::AWAKENING_SLEEPER } else { sub::LOOKING_DEAD_BODY };

@@ -136,21 +136,26 @@ pub fn solver_steps(height: f32, gravity: f32) -> u64 {
     2 * n.max(1)
 }
 
+/// Ticks per trajectory node in `FUN_004b44b0` (`0x4b52b2`: `[node + 0xc] = 4`) / `0x4b82e0` [bin].
+pub const SEGMENT_TICKS: u64 = 4;
+
 /// Flight of a thrown missile: (ticks, arc peak). Parameters per thrower [bin]: apple 15 / 0.8,
-/// purse 15 / 0.2, net 30 / 0.6, nest 50 / 0.5, stone 0.001 / 0.1 (flag 1), coin 3.0 / 0.1. The solver's
-/// horizontal speed is delta·0.5 / (steps + 1), so the flight time does not depend on the distance
-/// [bin]; the engine flies `steps + 1` ticks peaking at `height` **[inf]**. Arrows keep their speed.
+/// purse 15 / 0.2, net 30 / 0.6, nest 50 / 0.5, stone 0.001 / 0.1 (`steps = 1` at `0x49efbd`), coin
+/// 3.0 / 0.1. `FUN_004b44b0` stamps 4 ticks per trajectory node (`0x4b52b2`), interpolated by
+/// `0x4b82e0`, so flight duration is `(steps + 1) × 4` ticks (`1 × 4` for the catapult stone's
+/// `cmp si, 1` special case at `0x4b42c4`) [bin]. Arrows keep their speed.
 pub fn flight(kind: Missile) -> (u64, f32) {
-    let (h, g) = match kind {
+    let (h, g, fixed_segments) = match kind {
         Missile::Arrow => return (1, 0.0),
-        Missile::Apple => (15.0, 0.8),
-        Missile::Purse => (15.0, 0.2),
-        Missile::Net => (30.0, 0.6),
-        Missile::Nest => (50.0, 0.5),
-        Missile::Stone => (0.001, 0.1),
-        Missile::Coin => (3.0, 0.1),
+        Missile::Apple => (15.0, 0.8, None),
+        Missile::Purse => (15.0, 0.2, None),
+        Missile::Net => (30.0, 0.6, None),
+        Missile::Nest => (50.0, 0.5, None),
+        Missile::Stone => (0.001, 0.1, Some(1)),
+        Missile::Coin => (3.0, 0.1, None),
     };
-    (solver_steps(h, g) + 1, h)
+    let segments = fixed_segments.unwrap_or_else(|| solver_steps(h, g) + 1);
+    (segments * SEGMENT_TICKS, h)
 }
 
 /// Map offset of `r` ground pixels toward facing `dir` (inverse of `dir_from_vector`).
@@ -223,18 +228,17 @@ pub fn attach(scene: &mut Scene, gd: &GameData, a: &mut Actions) {
         let Some(st) = x.stats.as_ref() else { continue };
         for (slot, &item) in st.slots.iter().enumerate() {
             let charges = x.ammo.get(slot).copied().unwrap_or(0) as usize;
-            let n = charges.clamp(1, 4);
+            let n = charges.max(1);
             let mut add = |p: Prop, k: usize| want[p.tag() as usize] += k;
             match item {
                 ITEM_APPLE => add(Prop::Apple, n),
-                ITEM_CATAPULT => add(Prop::Stone, 3),
+                ITEM_CATAPULT => add(Prop::Stone, charges.clamp(1, 4)),
                 ITEM_PURSE => {
-                    add(Prop::Purse, 2);
-                    add(Prop::Coin, 2 * COINS_PER_PURSE);
+                    add(Prop::Purse, n);
+                    add(Prop::Coin, n * COINS_PER_PURSE);
                 }
                 ITEM_NET => add(Prop::Net, n),
                 ITEM_WASPS => {
-                    let n = charges.clamp(1, 3);
                     add(Prop::Nest, n);
                     add(Prop::Wasp, n * WASP_COUNT);
                 }
@@ -312,10 +316,12 @@ impl Scene {
             .items
             .pool
             .iter()
-            .find(|&&(p, i)| p == prop && self.sprites[i].hidden)
+            .find(|&&(p, i)| p == prop && self.sprites.get(i).is_some_and(|s| s.hidden))
             .map(|&(_, i)| i)?;
-        self.sprites[i].hidden = false;
-        self.sprites[i].sort_y = i32::MIN;
+        let s = self.sprites.get_mut(i)?;
+        s.hidden = false;
+        s.sort_y = i32::MIN;
+        self.ai.forget_known(i);
         Some(i)
     }
 
@@ -326,6 +332,7 @@ impl Scene {
             s.hidden = true;
             s.sort_y = i32::MAX;
         }
+        self.ai.forget_known(sprite);
     }
 
     /// Show prop `sprite` playing `anim` (restarted when it changes, or when `restart`) at map
@@ -335,7 +342,9 @@ impl Scene {
         let Some(s) = self.sprites.get_mut(sprite) else {
             return 0;
         };
-        let obj = &s.rhs.objects[s.object];
+        let Some(obj) = s.rhs.objects.get(s.object) else {
+            return 0;
+        };
         let t = AnimTable::new(obj);
         let Some(g) = t
             .group(obj, anim, dir)
@@ -390,10 +399,11 @@ impl Scene {
 
     /// A coin comes to rest (anim 197); soldiers notice it as object type 8.
     pub(super) fn coin_landed(&mut self, p: &Projectile) {
-        let pos = (p.to.0, p.to.1);
-        if p.sprite != usize::MAX {
-            self.show_prop(p.sprite, PROP_LYING, 0, pos, 0.0, true);
+        if p.sprite == usize::MAX || self.sprites.get(p.sprite).is_none() {
+            return;
         }
+        let pos = (p.to.0, p.to.1);
+        self.show_prop(p.sprite, PROP_LYING, 0, pos, 0.0, true);
         self.actions.items.coins.push(Placed { sprite: p.sprite, pos });
     }
 
@@ -412,7 +422,10 @@ impl Scene {
             .npcs
             .iter()
             .filter(|(i, n)| {
-                !n.down() && n.netted.is_none() && n.carried_by.is_none() && !self.sprites[**i].hidden
+                !n.down()
+                    && n.netted.is_none()
+                    && n.carried_by.is_none()
+                    && self.sprites.get(**i).is_some_and(|s| !s.hidden)
             })
             .map(|(&i, _)| i)
             .filter(|&i| ground_dist(self.feet_of(i), pos) < NET_RADIUS)
@@ -480,8 +493,12 @@ impl Scene {
 
     fn catch_in_net(&mut self, v: usize, net: usize) {
         self.freeze(v);
-        let dir = self.actions.npcs[&v].dir;
-        let n = self.actions.npcs.get_mut(&v).unwrap();
+        let Some(dir) = self.actions.npcs.get(&v).map(|n| n.dir) else {
+            return;
+        };
+        let Some(n) = self.actions.npcs.get_mut(&v) else {
+            return;
+        };
         n.netted = Some(net);
         n.acts.clear();
         n.running = None;
@@ -527,6 +544,7 @@ impl Scene {
         self.play(v, anim::ids::STAND, dir, false);
         self.ai.set_lock(v, crate::ai::LockOwner::Combat, false);
         self.ai.set_item_state(v, crate::ai::main_state::WONDERING, crate::ai::sub::WONDERING_WATCHING, now + 50);
+        self.ai.forget_known(v);
     }
 
     /// Sprite of the net holding NPC `i`, if any.
@@ -539,10 +557,10 @@ impl Scene {
     pub(super) fn nest_landed(&mut self, p: &Projectile) {
         let now = self.actions.now;
         let pos = (p.to.0, p.to.1);
-        if p.sprite != usize::MAX {
+        if p.sprite != usize::MAX && self.sprites.get(p.sprite).is_some() {
             self.show_prop(p.sprite, PROP_LYING, 0, pos, 0.0, true);
+            self.actions.items.nests.push(Nest { sprite: p.sprite, pos });
         }
-        self.actions.items.nests.push(Nest { sprite: p.sprite, pos });
         for _ in 0..WASP_COUNT {
             let sprite = self.take_prop(Prop::Wasp).unwrap_or(usize::MAX);
             let delay = (self.item_rand() % 3 + 7) as u64;
@@ -576,8 +594,19 @@ impl Scene {
             .collect();
         let mut best: Option<(bool, f32, usize)> = None;
         for (&i, n) in &self.actions.npcs {
-            // `FUN_004bcba0` (`0x4bccfd..0x4bcd1f`): armoured soldiers (`vfunc 0xf8`) are immune [bin].
-            if n.is_civilian || n.armoured || n.down() || self.sprites[i].hidden || taken.contains(&i) {
+            // `FUN_004bcad0` / `FUN_004bcba0` (`0x4bccfd..0x4bcd1f`): enemy soldiers only
+            // (`Role::Guard`); armoured soldiers (`vfunc 0xf8`) are immune [bin].
+            let is_enemy = self
+                .ai
+                .npc_of(i)
+                .is_some_and(|idx| self.ai.npcs[idx].role == crate::ai::Role::Guard);
+            if !is_enemy
+                || n.is_civilian
+                || n.armoured
+                || n.down()
+                || self.sprites.get(i).is_none_or(|s| s.hidden)
+                || taken.contains(&i)
+            {
                 continue;
             }
             let marked = n.apple_until > now;
@@ -607,7 +636,11 @@ impl Scene {
         let Some(n) = self.actions.npcs.get(&t) else {
             return;
         };
-        if n.down() || n.netted.is_some() || n.armoured {
+        let is_enemy = self
+            .ai
+            .npc_of(t)
+            .is_some_and(|idx| self.ai.npcs[idx].role == crate::ai::Role::Guard);
+        if !is_enemy || n.is_civilian || n.down() || n.netted.is_some() || n.armoured {
             return;
         }
         let base = u64::from(n.wasp_stings.max(1));
@@ -648,12 +681,12 @@ impl Scene {
             }
             let mut victims = net.victims.clone();
             victims.retain(|v| {
-                let n = &self.actions.npcs[v];
-                if n.down() || n.netted != Some(net.sprite) {
-                    false
-                } else {
-                    true
-                }
+                self.sprites.get(*v).is_some()
+                    && self
+                        .actions
+                        .npcs
+                        .get(v)
+                        .is_some_and(|n| !n.down() && n.netted == Some(net.sprite))
             });
             for v in net.victims.iter().filter(|v| !victims.contains(v)) {
                 if let Some(n) = self.actions.npcs.get_mut(v)
@@ -661,6 +694,7 @@ impl Scene {
                 {
                     n.netted = None;
                 }
+                self.ai.forget_known(*v);
             }
             if victims.is_empty() {
                 let len = if net.sprite != usize::MAX {
@@ -674,17 +708,19 @@ impl Scene {
                 continue;
             }
             self.actions.items.nets[k].victims = victims.clone();
-            if net.sprite != usize::MAX {
-                let s = &self.sprites[net.sprite];
-                if s.anim == NET_FALL && tick.saturating_sub(s.anim_start) >= anim::group_ticks(s.group()) {
-                    self.show_prop(net.sprite, NET_HOLD, 0, net.pos, 0.0, true);
-                }
+            if let Some(s) = self.sprites.get(net.sprite)
+                && s.anim == NET_FALL
+                && tick.saturating_sub(s.anim_start) >= anim::group_ticks(s.group())
+            {
+                self.show_prop(net.sprite, NET_HOLD, 0, net.pos, 0.0, true);
             }
             for v in victims {
-                if self.actions.npcs[&v].recover_at.is_some() {
+                if self.actions.npcs.get(&v).is_none_or(|n| n.recover_at.is_some()) {
                     continue; // a hit reaction plays; the netted loop resumes after it
                 }
-                let s = &self.sprites[v];
+                let Some(s) = self.sprites.get(v) else {
+                    continue;
+                };
                 let len = anim::group_ticks(s.group()).max(1);
                 let t = tick.saturating_sub(s.anim_start);
                 if s.anim != ids::NETTED || t == 0 || !t.is_multiple_of(len) {
@@ -717,6 +753,9 @@ impl Scene {
             self.release_prop(s);
         }
         self.actions.items.nests.retain(|n| wasps.contains(&n.pos));
+        let n_sprites = self.sprites.len();
+        self.actions.items.ales.retain(|p| p.sprite < n_sprites);
+        self.actions.items.coins.retain(|p| p.sprite < n_sprites);
     }
 
     fn step_wasps(&mut self, tick: u64) {
@@ -754,7 +793,7 @@ impl Scene {
                 let marked = self.actions.npcs.get(&t).is_some_and(|n| n.apple_until > tick);
                 let keep = if marked { WASP_KEEP_MARKED } else { WASP_KEEP };
                 if self.npc_state(t) != Some(NpcState::Active)
-                    || self.sprites[t].hidden
+                    || self.sprites.get(t).is_none_or(|s| s.hidden)
                     || ground_dist(self.feet_of(t), (w.pos.0, w.pos.1)) > keep
                 {
                     target = None;
@@ -815,32 +854,48 @@ impl Scene {
         if !x.use_item(ITEM_ALE) {
             return;
         }
+        let Some(hs) = self.sprites.get(h) else {
+            return;
+        };
         let at = self.feet_of(h);
-        let dir = sprite_dir(&self.sprites[h]);
+        let dir = sprite_dir(hs);
         let o = dir_offset(dir, ALE_OFFSET);
         let pos = (at.0 + o.0, at.1 + o.1);
-        let sprite = self.take_prop(Prop::Ale).unwrap_or(usize::MAX);
-        if sprite != usize::MAX {
-            self.show_prop(sprite, PROP_STAND, 0, pos, 0.0, true);
-        }
+        let Some(sprite) = self.take_prop(Prop::Ale) else {
+            return;
+        };
+        self.show_prop(sprite, PROP_STAND, 0, pos, 0.0, true);
         self.actions.items.ales.push(Placed { sprite, pos });
     }
 
     /// Placed ales and coins (with their sprite and spot) that soldiers can notice.
     pub fn seen_items(&self) -> Vec<(SeenItem, usize, (f32, f32))> {
         let it = &self.actions.items;
+        let n = self.sprites.len();
         it.ales
             .iter()
             .map(|a| (SeenItem::Ale, a.sprite, a.pos))
             .chain(it.coins.iter().map(|c| (SeenItem::Coin, c.sprite, c.pos)))
-            .filter(|x| x.1 != usize::MAX)
+            .filter(|x| x.1 != usize::MAX && x.1 < n)
             .collect()
     }
 
     /// The ale or coin `sprite` is still there.
     pub fn item_present(&self, sprite: usize) -> bool {
+        self.item_pos(sprite).is_some()
+    }
+
+    /// Map position of a placed ale or coin, if still present.
+    pub fn item_pos(&self, sprite: usize) -> Option<(f32, f32)> {
+        if sprite >= self.sprites.len() {
+            return None;
+        }
         let it = &self.actions.items;
-        it.ales.iter().any(|a| a.sprite == sprite) || it.coins.iter().any(|c| c.sprite == sprite)
+        it.ales
+            .iter()
+            .chain(&it.coins)
+            .find(|p| p.sprite == sprite)
+            .map(|p| p.pos)
     }
 
     /// Soldier `i` drinks the ale `ale`: element 0x8d → order 0xa5 (anim 165) [bin].
@@ -893,7 +948,10 @@ impl Scene {
         };
         let face = Some(victim);
         let effect = NpcEffect::FreeNet { net };
-        let t = AnimTable::new(self.sprites[i].object());
+        let Some(sp) = self.sprites.get(i) else {
+            return false;
+        };
+        let t = AnimTable::new(sp.object());
         if !t.has(ids::KNEEL_DOWN) {
             self.free_net(net);
             return true;
@@ -927,18 +985,26 @@ impl Scene {
         if self.npc_state(t) != Some(NpcState::Active) {
             return;
         }
-        let hs = &self.sprites[h];
+        let Some(hs) = self.sprites.get(h) else {
+            return;
+        };
         let obj = hs.object();
         let len = AnimTable::new(obj)
             .group(obj, ids::STRANGLE, sprite_dir(hs))
             .map_or(1, |g| anim::group_ticks(&obj.groups[g]));
         self.freeze(t);
-        let dir = self.actions.npcs[&t].dir;
-        let n = self.actions.npcs.get_mut(&t).unwrap();
+        let Some(dir) = self.actions.npcs.get(&t).map(|n| n.dir) else {
+            return;
+        };
+        let Some(n) = self.actions.npcs.get_mut(&t) else {
+            return;
+        };
         n.acts.clear();
         n.running = None;
         self.play(t, ids::STOPPED, dir, true);
-        self.actions.npcs.get_mut(&t).unwrap().recover_at = Some(now + len + 2);
+        if let Some(n) = self.actions.npcs.get_mut(&t) {
+            n.recover_at = Some(now + len + 2);
+        }
     }
 
     /// End of order 244 (PC dispatcher case 0x34): `FUN_005861c0(1, 0x26, victim, victim+0xcc(), 0)`,

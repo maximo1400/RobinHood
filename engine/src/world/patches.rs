@@ -20,7 +20,10 @@ pub struct PatchState {
     pub name: String,
     pub pos: (i16, i16),
     pub sprite: Option<usize>,
-    pub initial_active: bool,
+    /// `TUPO`/`POUF` `flags[0] != 0`: a second `ActivatePatch` toggles the patch off again.
+    /// `Game.exe` loader `0x54f011..0x54f027` stores the inverse (`[patch+1] = flags[0] == 0`,
+    /// a one-shot guard tested by `ActivatePatch` at `0x550174`) **[C]**.
+    pub repeatable: bool,
     pub active: bool,
     pub anim_active: bool,
     pub flag_c: bool,
@@ -73,14 +76,14 @@ impl PatchSystem {
             layer_masks,
         };
         for (i, p) in level.patches.iter().chain(&mission.patches).enumerate() {
-            let initial = p.flags[0] != 0;
+            // Constructor `0x54ec14` clears `[patch+0]` for every patch: all start inactive [C].
             sys.patches.push(PatchState {
                 index: i,
                 name: p.element.object.clone(),
                 pos: (p.element.x, p.element.y),
                 sprite: None,
-                initial_active: initial,
-                active: initial,
+                repeatable: patch_repeatable(p),
+                active: false,
                 anim_active: true,
                 flag_c: false,
                 multi_group: false,
@@ -150,6 +153,25 @@ impl PatchSystem {
         self.recompute_masks_and_obstacles();
         self.apply_sprite(patch_idx, sprites);
         true
+    }
+
+    /// `ActivatePatch` (#145, `0x570e30 -> 0x550150`): an inactive patch switches on
+    /// (`0x5501d1`); an active repeatable one (`flags[0] != 0`) switches off again
+    /// (`0x550174..0x5501cf`); an active one-shot patch ignores the call (`0x550179`).
+    /// Returns the patch's resulting state, or `None` for a bad index.
+    pub fn activate_patch(
+        &mut self,
+        patch_idx: usize,
+        tick: u64,
+        sprites: &mut [Sprite],
+        nav: Option<&mut NavMesh>,
+    ) -> Option<bool> {
+        let p = self.patches.get(patch_idx)?;
+        let next = activate_result(p.active, p.repeatable);
+        if next != p.active {
+            self.set_patch_active(patch_idx, next, tick, sprites, nav);
+        }
+        Some(next)
     }
 
     /// Toggle whether a patch's sprite animation is visible (`SetPatchAnimationActive`, #244).
@@ -288,7 +310,13 @@ impl PatchSystem {
     }
 }
 
-/// Convenience helper for whether a parsed `Patch` starts active.
-pub fn patch_starts_active(p: &Patch) -> bool {
+/// Whether a parsed `Patch` may be toggled off by a repeated `ActivatePatch` (`flags[0] != 0`).
+/// Every patch starts inactive regardless (`0x54ec14`).
+pub fn patch_repeatable(p: &Patch) -> bool {
     p.flags[0] != 0
+}
+
+/// State after `ActivatePatch` (`0x550150`) on a patch that is `active` / `repeatable`.
+pub fn activate_result(active: bool, repeatable: bool) -> bool {
+    !active || !repeatable
 }

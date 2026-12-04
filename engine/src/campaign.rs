@@ -551,8 +551,8 @@ pub struct Campaign {
     /// The team screen converts merry men into coats of arms ("send men", flag 0x57 with the
     /// strategic dialog's button 0x145) instead of preparing a mission.
     pub sending_men: bool,
-    /// Player characters alive / dead at the end of the current mission (`FUN_004e3260`, values 4
-    /// and 5): their share sets the recruits of a victory.
+    /// Enemy soldiers alive / dead at the end of the current mission (`FUN_004e3260`
+    /// `0x4e32bf..0x4e3330`, campaign values 4 and 5): their share sets the recruits of a victory.
     pub survivors: (u32, u32),
     /// Difficulty (settings +0x1c): 0 easy, 1 normal, 2 hard — bends the survivors share.
     pub difficulty: u8,
@@ -1021,6 +1021,7 @@ impl Campaign {
         self.previous = self.current.take();
         self.current_over = false;
         if let Destination::Mission(i) = dest {
+            self.defence_result = None;
             self.history.push(self.missions[i].id.clone());
             let n = self.history.len().saturating_sub(HISTORY_LEN);
             self.history.drain(..n);
@@ -1176,7 +1177,7 @@ impl Campaign {
         for (k, v) in values {
             self.values.insert(*k, *v);
         }
-        self.money += money;
+        self.money = self.money.saturating_add(money).max(0);
         if link.in_hq {
             let mut team = Vec::new();
             for &p in &link.team {
@@ -1263,9 +1264,9 @@ impl Campaign {
         self.refresh();
     }
 
-    /// Recruits after winning mission `i` (`FUN_004e3260`) **[c]**: with `f` the share of player
-    /// characters alive (0 with none counted), easy uses `1 − (1 − f) / 2`, hard `max(1 − 2(1 − f), 0)`,
-    /// then `lo + (hi − lo) × f` truncated.
+    /// Recruits after winning mission `i` (`FUN_004e3260` `0x4e32bf..0x4e349f`) **[c]**: with `f`
+    /// the share of enemy soldiers spared (`alive / (alive + dead)`, 0 with none counted), easy uses
+    /// `1 − (1 − f) / 2`, hard `max(1 − 2(1 − f), 0)`, then `lo + (hi − lo) × f` truncated.
     pub fn victory_recruits(&self, i: usize) -> u32 {
         let (alive, dead) = self.survivors;
         let f = if alive + dead == 0 { 0.0 } else { alive as f32 / (alive + dead) as f32 };
@@ -1405,9 +1406,10 @@ impl Campaign {
         let per = i32::from(self.missions[idx].strategy.men_per_coat).max(1);
         let mut men: Vec<usize> = self.team.iter().copied().filter(|&b| self.band.get(b).is_some_and(|m| !m.is_hero())).collect();
         self.team.clear();
+        men.sort_unstable_by(|a, b| b.cmp(a));
+        men.dedup();
         let coats = (i32::try_from(men.len()).unwrap_or(0) / per).min(self.open_coats(idx)).max(0);
         men.truncate(usize::try_from(coats * per).unwrap_or(0));
-        men.sort_unstable_by(|a, b| b.cmp(a));
         for b in men {
             let m = self.band.remove(b);
             if self.rng.next() % 200 < u32::from(m.health) {
@@ -1928,5 +1930,45 @@ mod tests {
         assert!(c.offer.contains(&db));
         assert!(!c.done.contains("DB") && !c.defeated.contains("DB"));
         assert_eq!(c.coat_price(db), 5000);
+    }
+
+    #[test]
+    fn negative_money_is_clamped_and_keeps_missions_offered() {
+        let Some(ms) = table() else { return };
+        let mut c = Campaign::new(ms, 1);
+        c.random_appearance = false;
+        assert_eq!(c.money, 0);
+        // Throwing a purse without enough gold must never drive campaign money below zero.
+        c.absorb(&HqLink::default(), &HashMap::new(), -50, &[]);
+        assert_eq!(c.money, 0);
+        c.complete("HA");
+        c.absorb(&HqLink::default(), &HashMap::new(), -500, &[]);
+        assert_eq!(c.money, 0);
+        c.refresh();
+        assert!(!c.offer.is_empty(), "campaign map must still offer missions at 0 gold");
+        assert!(c.offer.iter().any(|&i| c.missions[i].id == "SA"));
+    }
+
+    #[test]
+    fn send_men_deduplicates_duplicate_team_indices() {
+        let Some(mut c) = defence_campaign(&[]) else { return };
+        let db = c.index_of("DB").unwrap();
+        // Add 4 merry men (indices 1..=4); DB needs 3 men per coat.
+        c.band.extend((7..11).map(Member::new));
+        c.refresh();
+        assert!(c.begin_send_men(db));
+        // Malformed / duplicate indices in team must neither panic nor award extra coats.
+        c.team = vec![1, 1, 2, 2, 3, 4, 4, 99];
+        let r = c.send_men();
+        assert_eq!(r.coats, 1);
+        assert_eq!(r.captured.len() + r.killed.len(), 3);
+        assert_eq!(c.band.len(), 2); // Robin + 1 remaining merry man
+
+        // Repeated index of a single merry man cannot mint a coat.
+        c.team = vec![1, 1, 1];
+        let r2 = c.send_men();
+        assert_eq!(r2.coats, 0);
+        assert!(r2.captured.is_empty() && r2.killed.is_empty());
+        assert_eq!(c.band.len(), 2);
     }
 }

@@ -67,7 +67,8 @@ pub enum SoundEvent {
     StopAll,
     /// `RestartAmbientSounds` (#148).
     RestartAmbient,
-    /// A game sound effect (`FUN_005b76e0`): 0xc0 scroll taken, 0x95 / 0x94 patch on / off.
+    /// A game sound effect: 0xc0 scroll taken. (Patch `0x94`/`0x95`/`0x96` passed to
+    /// `FUN_005b76e0` in `0x550070`/`0x550150` are `SetAnimation` ids, not sounds.)
     Effect { id: u32, pos: Option<(f32, f32)> },
     /// `PlayJingle6` (#251, `FUN_005a88e0(n)`): play `jingle_{n:02}.wav`.
     Jingle(u8),
@@ -1222,12 +1223,14 @@ impl EngineHost {
     fn set_patch(&mut self, h: u32, on: bool) -> Value {
         match unhandle(h, tag::PATCH).filter(|&p| p < self.world.patches.len()) {
             Some(pi) => {
+                // `ActivatePatch` (`0x570e30 -> 0x550150`): on if off; an active patch toggles
+                // off only when repeatable (`flags[0] != 0`), else the call is ignored.
+                // `DeactivatePatch` (`0x570e50 -> 0x550220`) always switches it off.
+                let repeatable = self.world.patch_repeatable.get(pi).copied().unwrap_or(false);
                 let p = &mut self.world.patches[pi];
-                p.active = on;
-                self.world_ops.push(WorldOp::Patch { patch: pi, active: on });
-                // `ActivatePatch` plays sound 0x95, `DeactivatePatch` 0x94.
-                let pos = p.entity.map(|e| self.world.entities[e].pos);
-                self.sound_events.push(SoundEvent::Effect { id: if on { 0x95 } else { 0x94 }, pos });
+                let next = if on { crate::world::patches::activate_result(p.active, repeatable) } else { false };
+                p.active = next;
+                self.world_ops.push(WorldOp::Patch { patch: pi, active: next });
                 Value::ONE
             }
             None => {

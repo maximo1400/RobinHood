@@ -291,20 +291,38 @@ impl GameFlow {
                 Command::None
             }
             MapHit::SelectTeam => self.map_confirm(true),
-            MapHit::Camp => self.map_confirm(false),
+            MapHit::Camp => {
+                let close_only = self.map_pick.is_none()
+                    || self.campaign.as_ref().is_some_and(|c| {
+                        (!c.ambush_view && c.active_strategic() == self.map_pick)
+                            || self.map_pick.is_some_and(|i| !c.missions[i].playable())
+                    });
+                if close_only {
+                    self.map_close();
+                    Command::None
+                } else {
+                    self.map_confirm(false)
+                }
+            }
             MapHit::Buy => {
                 let (Some(c), Some(i)) = (self.campaign.as_mut(), self.map_pick) else { return Command::None };
                 let price = c.coat_price(i);
+                let prev_defence = c.defence_result.take();
                 if c.buy_coat(i) {
                     self.campaign_dirty = true;
                     c.map_message = Some(format!("Coat of Arms bought for £{price}."));
                     self.after_strategic_action();
+                } else {
+                    c.defence_result = prev_defence;
                 }
                 Command::None
             }
             MapHit::SendMen => {
                 let (Some(c), Some(i)) = (self.campaign.as_mut(), self.map_pick) else { return Command::None };
                 if c.begin_send_men(i) {
+                    if c.defence_result.take().is_some() {
+                        self.campaign_dirty = true;
+                    }
                     c.map_message = None;
                     self.notice = None;
                     self.state = State::TeamSelect;
@@ -314,6 +332,9 @@ impl GameFlow {
             MapHit::Ambush => {
                 let Some(c) = self.campaign.as_mut() else { return Command::None };
                 if self.map_pick.is_some_and(|i| c.can_ambush(i)) {
+                    if c.defence_result.take().is_some() {
+                        self.campaign_dirty = true;
+                    }
                     c.ambush_view = true;
                     self.map_pick = c.tactical.first().copied();
                 }
@@ -350,6 +371,7 @@ impl GameFlow {
         }
         c.ambush_view = false;
         c.map_message = None;
+        c.defence_result = None;
         self.campaign_dirty = true;
         self.notice = None;
         self.state = if prepare {
@@ -363,6 +385,13 @@ impl GameFlow {
     /// Esc on the map: back to the camp (only in the HQ).
     pub fn map_close(&mut self) {
         if self.state == State::CampaignMap && self.in_hq() {
+            if let Some(c) = self.campaign.as_mut() {
+                c.ambush_view = false;
+                c.map_message = None;
+                if c.defence_result.take().is_some() {
+                    self.campaign_dirty = true;
+                }
+            }
             self.state = State::Playing;
         }
     }
@@ -504,21 +533,31 @@ impl GameFlow {
         let Some(c) = self.campaign.as_mut().filter(|_| self.in_campaign) else {
             return;
         };
-        let mut survivors = (0, 0);
         let heroes: Vec<(String, bool, bool)> = scene
             .heroes()
             .into_iter()
             .filter_map(|h| {
                 let e = hero_entity(rt, h)?;
-                if e.dead { survivors.1 += 1 } else { survivors.0 += 1 }
                 Some((scene.sprites[h].label.clone(), e.dead || e.ko, e.tied))
             })
             .collect();
+        // Spared vs killed enemy soldiers set the victory's recruits (`FUN_004e3260`
+        // `0x4e32bf..0x4e3330`): type & 0x1f == 0x14 (soldier) and enemy side (`Role::Guard`).
+        let mut survivors = (0u32, 0u32);
+        for npc in scene.ai.npcs.iter().filter(|n| n.role == crate::ai::Role::Guard) {
+            let dead = hero_entity(rt, npc.sprite).is_some_and(|e| e.dead)
+                || scene.actions.npcs.get(&npc.sprite).is_some_and(|a| {
+                    a.state == crate::actions::NpcState::Dead || a.health <= 0
+                });
+            if dead {
+                survivors.1 += 1;
+            } else {
+                survivors.0 += 1;
+            }
+        }
         let link = std::mem::take(&mut rt.host.hq);
         let money = std::mem::take(&mut rt.host.purse);
         c.absorb(&link, &rt.host.campaign, money, &heroes);
-        // Player characters alive / dead set the victory's recruits (`FUN_004e3260`) **[inf: the
-        // original counts its type-0x14 actors]**.
         c.survivors = survivors;
         // Coats of arms won in the level (`WinBlazon` #178 → campaign value 3; one each **[inf]**).
         let won = rt.host.blazons.values().filter(|&&v| v).count();
@@ -567,7 +606,12 @@ impl GameFlow {
             .current
             .as_deref()
             .and_then(|id| c.by_id(id))
-            .filter(|m| m.playable() && !c.current_over && !(m.kind == crate::campaign::MissionType::Story && c.done.contains(&m.id)))
+            .filter(|m| {
+                m.playable()
+                    && !c.current_over
+                    && !(m.kind == crate::campaign::MissionType::Story && c.done.contains(&m.id))
+                    && !(m.kind.strategic() && c.defeated.contains(&m.id))
+            })
         {
             let file = m.file.clone();
             return self.start_mission(&file, true);
@@ -661,8 +705,14 @@ impl GameFlow {
         self.state = State::Playing;
     }
 
+    /// Loading a mission save failed: clear any pending sidecar slot so a later load does not reuse it.
+    pub fn save_load_failed(&mut self) {
+        self.loading_slot = None;
+    }
+
     /// Loading the mission failed: back to the menu.
     pub fn load_failed(&mut self) -> Command {
+        self.loading_slot = None;
         self.mission = None;
         self.state = State::Menu;
         Command::OpenMenu(MenuScreen::Main)
@@ -699,11 +749,30 @@ impl GameFlow {
         }
     }
 
-    /// Whether the outcome screen offers "Next mission".
-    pub fn has_next(&self) -> bool {
-        self.state == State::Outcome(Outcome::Victory)
+    /// Whether the outcome screen is a lost strategic Attack mission (which settles on defeat and
+    /// can return to Sherwood via [`Self::advance_campaign`]).
+    pub fn defeated_strategic_attack(&self) -> bool {
+        self.state == State::Outcome(Outcome::Defeat)
             && self.in_campaign
-            && self.campaign.as_ref().is_some_and(|c| !c.over())
+            && self.campaign.as_ref().is_some_and(|c| {
+                !c.over()
+                    && self
+                        .mission
+                        .as_deref()
+                        .and_then(|stem| c.by_file(stem))
+                        .is_some_and(|m| {
+                            m.kind == crate::campaign::MissionType::Attack && c.defeated.contains(&m.id)
+                        })
+            })
+    }
+
+    /// Whether the outcome screen offers "Next mission" (or "Return to Sherwood" after a lost
+    /// strategic Attack mission).
+    pub fn has_next(&self) -> bool {
+        (self.state == State::Outcome(Outcome::Victory)
+            && self.in_campaign
+            && self.campaign.as_ref().is_some_and(|c| !c.over()))
+            || self.defeated_strategic_attack()
     }
 
     /// The buttons of the outcome screen, in order.
@@ -1084,7 +1153,12 @@ fn panel_rect(sys: &TextSystem, view: (u32, u32), h: f32) -> Panel {
 }
 
 fn button_rects(p: &Panel, n: usize) -> Vec<FRect> {
-    let (bw, bh, gap) = (130.0f32, 32.0f32, 10.0f32);
+    let (bh, gap) = (32.0f32, 10.0f32);
+    let bw = if n <= 1 {
+        130.0
+    } else {
+        ((p.rect.w - 36.0 - (n - 1) as f32 * gap) / n as f32).clamp(130.0, 160.0)
+    };
     let total = n as f32 * bw + (n.saturating_sub(1)) as f32 * gap;
     let x0 = p.rect.x + (p.rect.w - total) / 2.0;
     let y = p.rect.y + p.rect.h - bh - 22.0;
@@ -1250,6 +1324,7 @@ pub fn draw_outcome<T: RenderTarget<Context = C>, C>(
         .zip(&rects)
         .map(|(c, r)| {
             let l = match c {
+                OutcomeChoice::Next if outcome == Outcome::Defeat => "Return to Sherwood",
                 OutcomeChoice::Next => "Next mission",
                 OutcomeChoice::Retry => "Retry",
                 OutcomeChoice::Menu => "Main menu",
@@ -1812,5 +1887,179 @@ mod tests {
             context_cursor(&scene, &hud, &[tuck], Some(Order::EatMeat), open, 0),
             CursorKind::Cancel
         );
+    }
+
+    #[test]
+    fn victory_recruits_count_spared_enemy_soldiers_per_difficulty() {
+        let Some(gd) = crate::gamedata::test_game_data() else {
+            return;
+        };
+        let mut c = Campaign::load(&gd, 1).unwrap();
+        let ha_idx = c.missions.iter().position(|m| m.id == "HA").unwrap();
+        c.missions[ha_idx].recruits = (2, 10);
+        let mut f = GameFlow::new(Some(c));
+        f.cinematics = false;
+        f.save_sidecars = false;
+        f.on_ui(&UiAction::PlayCampaign);
+        f.briefing_closed();
+
+        let mut scene = Scene::load(&gd, "H01_Lin_VL").unwrap();
+        let mut rt = ScriptRuntime::load(&gd, &scene).unwrap().unwrap();
+        rt.start(&scene);
+
+        let guards: Vec<usize> = scene
+            .ai
+            .npcs
+            .iter()
+            .filter(|n| n.role == crate::ai::Role::Guard)
+            .map(|n| n.sprite)
+            .collect();
+        let total = guards.len() as u32;
+        assert!(total >= 4, "expected enemy guards in H01, got {total}");
+
+        // Knocking out (non-lethal) a guard still counts as spared; killing a player hero does not reduce enemy survivors.
+        if let Some(g0) = scene.actions.npcs.get_mut(&guards[0]) {
+            g0.state = crate::actions::NpcState::KnockedOut { until: 999 };
+            assert!(g0.health > 0);
+        }
+        let h0 = scene.heroes()[0];
+        if let Some(e) = rt.host.world.entities.iter_mut().find(|e| e.sprite == Some(h0)) {
+            e.dead = true;
+        }
+        f.absorb_script(&mut rt, &scene);
+        {
+            let c = f.campaign.as_mut().unwrap();
+            assert_eq!(c.survivors, (total, 0));
+            for diff in [0u8, 1, 2] {
+                c.difficulty = diff;
+                assert_eq!(c.victory_recruits(ha_idx), 10, "sparing all guards gives max recruits on diff {diff}");
+            }
+        }
+
+        // Killing half the guards reduces recruits, scaled by difficulty (Easy > Medium > Hard).
+        let kill_n = (total / 2) as usize;
+        for &g in &guards[..kill_n] {
+            if let Some(a) = scene.actions.npcs.get_mut(&g) {
+                a.state = crate::actions::NpcState::Dead;
+                a.health = 0;
+            }
+        }
+        f.absorb_script(&mut rt, &scene);
+        {
+            let c = f.campaign.as_mut().unwrap();
+            assert_eq!(c.survivors, (total - kill_n as u32, kill_n as u32));
+            c.difficulty = 0;
+            let easy = c.victory_recruits(ha_idx);
+            c.difficulty = 1;
+            let med = c.victory_recruits(ha_idx);
+            c.difficulty = 2;
+            let hard = c.victory_recruits(ha_idx);
+            assert!(easy > med && med > hard, "expected easy ({easy}) > med ({med}) > hard ({hard})");
+        }
+
+        // Killing every enemy guard gives minimum recruits on Medium/Hard.
+        for &g in &guards {
+            if let Some(a) = scene.actions.npcs.get_mut(&g) {
+                a.state = crate::actions::NpcState::Dead;
+                a.health = 0;
+            }
+        }
+        f.absorb_script(&mut rt, &scene);
+        {
+            let c = f.campaign.as_mut().unwrap();
+            assert_eq!(c.survivors, (0, total));
+            c.difficulty = 0;
+            assert_eq!(c.victory_recruits(ha_idx), 6); // 2 + 8 * 0.5
+            c.difficulty = 1;
+            assert_eq!(c.victory_recruits(ha_idx), 2);
+            c.difficulty = 2;
+            assert_eq!(c.victory_recruits(ha_idx), 2);
+        }
+    }
+
+    #[test]
+    fn defeated_strategic_attack_returns_to_sherwood_and_continue_does_not_loop() {
+        let Some(gd) = crate::gamedata::test_game_data() else {
+            return;
+        };
+        let mut c = Campaign::load(&gd, 1).unwrap();
+        c.random_appearance = false;
+        c.done.extend(["HA", "SA", "EZ", "HB", "SB", "HC", "SC", "HD", "HE", "SD", "HF", "SE", "DB"].map(String::from));
+        c.level = Some(4);
+        c.money = 10_000;
+        c.refresh();
+        let ab_idx = c.missions.iter().position(|m| m.id == "AB").unwrap();
+        assert!(c.offer.contains(&ab_idx));
+        c.choose(ab_idx, true);
+        let mut f = GameFlow::new(Some(c));
+        f.cinematics = false;
+        f.save_sidecars = false;
+        assert_eq!(f.advance_campaign(), Command::Load("Str02_Der_MP".into()));
+        f.briefing_closed();
+        f.mission_over(Outcome::Defeat);
+        assert_eq!(
+            f.outcome_choices(),
+            vec![OutcomeChoice::Next, OutcomeChoice::Retry, OutcomeChoice::Menu]
+        );
+        // Choosing Main Menu then Continue must not loop on the defeated Attack mission.
+        assert_eq!(f.choose(OutcomeChoice::Menu), Command::Unload);
+        assert_eq!(f.on_ui(&UiAction::PlayCampaign), Command::Load(HQ_FILE.into()));
+        assert_eq!(f.state, State::CampaignMap);
+
+        // Choosing Next ("Return to Sherwood") directly from Defeat also returns to HQ.
+        let mut c2 = Campaign::load(&gd, 1).unwrap();
+        c2.random_appearance = false;
+        c2.done.extend(["HA", "SA", "EZ", "HB", "SB", "HC", "SC", "HD", "HE", "SD", "HF", "SE", "DB"].map(String::from));
+        c2.level = Some(4);
+        c2.money = 10_000;
+        c2.refresh();
+        c2.choose(ab_idx, true);
+        let mut f2 = GameFlow::new(Some(c2));
+        f2.cinematics = false;
+        f2.save_sidecars = false;
+        assert_eq!(f2.advance_campaign(), Command::Load("Str02_Der_MP".into()));
+        f2.briefing_closed();
+        f2.mission_over(Outcome::Defeat);
+        assert_eq!(f2.choose(OutcomeChoice::Next), Command::Load(HQ_FILE.into()));
+        assert_eq!(f2.state, State::CampaignMap);
+    }
+
+    #[test]
+    fn defence_result_clears_on_map_dismissal_and_failed_load_clears_slot() {
+        let Some(gd) = crate::gamedata::test_game_data() else {
+            return;
+        };
+        let mut c = Campaign::load(&gd, 1).unwrap();
+        c.random_appearance = false;
+        c.done.extend(["HA", "SA", "EZ", "HB", "SB", "HC", "SC", "HD", "HE", "SD", "HF"].map(String::from));
+        c.level = Some(3);
+        c.refresh();
+        let db_idx = c.missions.iter().position(|m| m.id == "DB").unwrap();
+        assert_eq!(c.active_strategic(), Some(db_idx));
+        c.defence_result = Some(("DB".into(), false));
+
+        let mut f = GameFlow::new(Some(c));
+        f.cinematics = false;
+        f.save_sidecars = false;
+        f.mission = Some(HQ_FILE.into());
+        f.in_campaign = true;
+        f.state = State::CampaignMap;
+        f.map_pick = Some(db_idx);
+
+        // Clicking "Return to Sherwood" (MapHit::Camp) with a Defence selected closes the map and clears defence_result.
+        assert_eq!(f.map_click(MapHit::Camp), Command::None);
+        assert_eq!(f.state, State::Playing);
+        assert!(f.campaign.as_ref().unwrap().chosen.is_none());
+        assert!(f.campaign.as_ref().unwrap().defence_result.is_none());
+        assert!(f.campaign_dirty);
+
+        // Failed quickload during gameplay clears loading_slot.
+        assert_eq!(
+            f.on_ui(&UiAction::LoadSlot(crate::save::SaveSlot::Quicksave)),
+            Command::LoadSave(crate::save::SaveSlot::Quicksave)
+        );
+        assert!(f.loading_slot.is_some());
+        f.save_load_failed();
+        assert!(f.loading_slot.is_none());
     }
 }

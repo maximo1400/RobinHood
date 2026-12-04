@@ -74,7 +74,9 @@ Tags: **[obs]** observed in Game.exe or game files, **[inf]** inferred, **[unk]*
   - `obs_on` / `obs_off`: indices into `Level::obstacles` (`WOAW` sight obstacles). Verified `< obstacles.len()` for 100% of entries **[obs]**.
   - `doors`: flat indices into `Level::buildings` `FARM` doors (`GetGate(i)`), matching `NavMesh::door_links` **[obs]**.
 - **Visual & initial state**:
-  - `flags[0] != 0` sets initial `active` (`derby TUPO[6]` and `lincoln TUPO[9]` start active, matching the sole `DeactivatePatch` call in `H03_Der_MK.scb`) **[obs+inf]**.
+  - **Every patch starts inactive**: the constructor clears `[patch+0]` (`0x54ec14`) **[C, bin]**.
+  - `flags[0]` is a repeatable flag, not an initial state: the loader reads it into `[patch+1]` and inverts it (`0x54f011..0x54f027`: `test al, al; sete al`), so `[patch+1]` is a one-shot guard **[C, bin]**. `ActivatePatch` (`0x570e30 -> 0x550150`): inactive → active (`0x5501d1`); active and repeatable (`flags[0] != 0`: only `derby TUPO[6]` and `lincoln TUPO[9]`) → toggled off (`0x550174..0x5501cf`); active one-shot → ignored (`0x550179: jne 0x550218`). `DeactivatePatch` (`0x570e50 -> 0x550220`) always sets `[patch+0] = 0` (`0x550240`) **[C, bin]**. Engine: `PatchState::repeatable`, `PatchSystem::activate_patch` / `Scene::activate_patch`, script `World::patch_repeatable` (Round 17; Round 8 open issue closed).
+  - `0x94` / `0x95` / `0x96` passed to `FUN_005b76e0` in `0x5500ab`, `0x550117`, `0x550194`, `0x5501dd`, `0x550261` are **`SetAnimation` ids** (the 148 / 149 groups below), not sound effects; the script host no longer emits them as `SoundEvent::Effect` **[C, bin]**.
   - Multi-group patches (`.rhs` object has `>= 2` groups, e.g. `Pont_levis`, `Patch05`, `Patch09`, `piege01e`): inactive plays group 0 (`anim_id = 148`), active plays group 1 (`anim_id = 149`, held on last frame if multi-frame) **[obs+inf]**.
   - Single-group patches (e.g. `Lincoln - Patch03`, `pixel_vert`): hidden when inactive, shown when active **[obs+inf]**.
 - **Engine API (`Scene` / `world::PatchSystem` / `NavMesh`)**:

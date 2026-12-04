@@ -316,6 +316,9 @@ pub struct World {
     pub temps: Vec<(f32, f32)>,
     pub gates: Vec<Gate>,
     pub patches: Vec<PatchState>,
+    /// Per patch: `flags[0] != 0`, so `ActivatePatch` on an active patch toggles it off
+    /// (`0x550174`). Static level data, rebuilt on load.
+    pub patch_repeatable: Vec<bool>,
     pub path_count: usize,
     pub building_count: usize,
     /// Indices of heroes (SCOT) then TOTO PCs: the PC list (`engine+0x493c`).
@@ -343,13 +346,16 @@ impl World {
             entities.push(en);
         }
         let mut patches = Vec::new();
+        let mut patch_repeatable = Vec::new();
         for p in lv.patches.iter().chain(m.patches.iter()) {
             let e = &p.element;
             let mut en = Entity::new(EntityKind::Patch, (e.x as i32, e.y as i32));
             en.sprite = bind(SpriteKind::Patch, (e.x as i32, e.y as i32), Some(&e.object));
-            // Initial state = TUPO/POUF flags[0] (as `world::PatchSystem`).
+            // Every patch starts inactive (`0x54ec14`); flags[0] only marks it repeatable
+            // (as `world::PatchSystem`).
+            patch_repeatable.push(crate::world::patches::patch_repeatable(p));
             patches.push(PatchState {
-                active: p.flags[0] != 0,
+                active: false,
                 anim_active: true,
                 flag_c: false,
                 entity: Some(entities.len()),
@@ -442,6 +448,7 @@ impl World {
             temps: Vec::new(),
             gates,
             patches,
+            patch_repeatable,
             path_count: m.paths.len(),
             building_count: lv.buildings.len(),
             pcs,

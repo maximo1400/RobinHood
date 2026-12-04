@@ -343,12 +343,45 @@ fn guard_finds_body_and_raises_the_alarm() {
         },
     );
     let g = s.ai.npc_of(guard).unwrap();
-    // The guard stands 120 px from the body, facing it.
+    // The guard stands 90..120 px from the body on a connected walk area, facing it.
     let bp = s.feet_of(body);
-    place_near(&mut s, guard, body, 120.0);
-    let dir = anim::dir_from_vector(bp.0 - s.feet_of(guard).0, 0.0);
-    s.sprites[guard].motion.as_deref_mut().unwrap().dir = dir;
-    let gp = s.feet_of(guard);
+    let b_area = s.sprites[body].motion.as_deref().and_then(|m| m.area).unwrap();
+    let b_layer = s.sprites[body].motion.as_deref().map_or(0, |m| m.layer);
+    let (gp, g_area, g_layer) = [
+        (120.0, 0.0),
+        (-120.0, 0.0),
+        (0.0, 90.0),
+        (0.0, -90.0),
+        (80.0, 0.0),
+        (-80.0, 0.0),
+    ]
+    .into_iter()
+    .find_map(|(dx, dy)| {
+        let nav = s.nav.as_ref()?;
+        let cand = (bp.0 + dx, bp.1 + dy);
+        let (a, p) = nav.resolve(cand, Some(b_layer), 16)?;
+        if ground_dist(p, bp) >= 60.0
+            && nav
+                .find_path_caps(a, p, b_area, bp, crate::nav::Caps::NPC)
+                .is_some()
+        {
+            Some((p, Some(a), nav.areas[a].layer))
+        } else {
+            None
+        }
+    })
+    .expect("reachable spot near body for guard");
+    let dir = anim::dir_from_vector(bp.0 - gp.0, bp.1 - gp.1);
+    {
+        let sp = &mut s.sprites[guard];
+        let a = sp.object().anchor;
+        let m = sp.motion.as_deref_mut().unwrap();
+        (m.pos, m.area, m.layer, m.dir) = (gp, g_area, g_layer, dir);
+        m.path.clear();
+        m.next = 0;
+        sp.pos = m.feet();
+        sp.origin = (sp.pos.0 - a.0 as i32, sp.pos.1 - a.1 as i32);
+    }
     let n = &mut s.ai.npcs[g];
     (n.locked, n.locks, n.sub, n.main, n.posted, n.home) =
         (false, 0, sub::ONPOST, 1, true, (gp, dir));
@@ -816,7 +849,7 @@ fn soldier_profiles_have_knock_down_sweeps() {
         );
         assert!(!sword::knocks_down(p, 2));
     }
-    assert!(sword::knocks_down(&all[16], 0), "officer thrust (type 2)");
+    assert!(sword::knocks_down(&all[16], 0), "knight thrust (type 2)");
     assert!(sword::knocks_down(&all[0], 9) && !sword::knocks_down(&all[0], 0));
 }
 

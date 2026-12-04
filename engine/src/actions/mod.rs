@@ -93,13 +93,16 @@ pub const ITEM_CATAPULT: u32 = 5;
 /// Apples (Stuteley, 6): mode 11 → `FUN_004df7b0`, element 0x58 on a character → order 218; key frame
 /// `FUN_0049ece0` throws an apple (class 0x6781f8, type 4) [bin].
 pub const ITEM_APPLE: u32 = 11;
+/// Small food (MerryManC, 5): mode 13 → `FUN_004e14a0`, element 0x69 → order 238, +40 HP [bin].
+pub const ITEM_FOOD: u32 = 13;
 /// Leg of lamb (Tuck, 6): mode 14 → `FUN_004e14a0`, element 0x69 → order 238, eaten at once [bin].
 pub const ITEM_MEAT: u32 = 14;
 /// Whistle (Little John): mode 20 → `FUN_004e1630`, element 0x75 → order 254 [bin].
 pub const ITEM_WHISTLE: u32 = 20;
-/// Health of a leg of lamb: case 0x2e of 0x496510 adds 0x50 with item 14 (0x28 with item 13), capped
-/// at 100 through `+0xd4` [bin].
+/// Health of a leg of lamb (item 14) and small food (item 13): case 0x2e of 0x496510 adds 0x50 with
+/// item 14 (0x28 with item 13), capped at 100 through `+0xd4` [bin].
 pub const MEAT_HEALTH: i32 = 80;
+pub const FOOD_HEALTH: i32 = 40;
 /// Whistle noise: the key frame of order 254 posts hearing noise type 10 (`FUN_0048cca0(10, …)`),
 /// radius 400 in `FUN_0048cc20` [bin].
 pub const WHISTLE_RADIUS: f32 = 400.0;
@@ -687,6 +690,17 @@ impl Hero {
             .and_then(|s| s.slots.iter().position(|&x| x == item))
             .map_or(0, |i| self.ammo[i])
     }
+    /// Food item carried by this hero (item 14 = +80 HP, item 13 = +40 HP; case 0x2e of `0x496510`) [bin].
+    fn food_item(&self) -> Option<(u32, i32)> {
+        let st = self.stats.as_ref()?;
+        if st.has_item(ITEM_MEAT) {
+            Some((ITEM_MEAT, MEAT_HEALTH))
+        } else if st.has_item(ITEM_FOOD) {
+            Some((ITEM_FOOD, FOOD_HEALTH))
+        } else {
+            None
+        }
+    }
     /// Use one charge of `item` (the PC vfunc `+0xe0(item, 1, 1)` = `FUN_0049f520`) [bin].
     fn use_item(&mut self, item: u32) -> bool {
         let Some(slot) = self
@@ -1043,7 +1057,9 @@ pub fn attach(scene: &mut Scene, gd: &GameData) {
 impl Scene {
     /// Feet of sprite `i` at the current action clock (walkers: their patrol position).
     pub fn feet_of(&self, i: usize) -> (f32, f32) {
-        let s = &self.sprites[i];
+        let Some(s) = self.sprites.get(i) else {
+            return (0.0, 0.0);
+        };
         if let Some(m) = s.motion.as_deref() {
             return m.pos;
         }
@@ -1081,7 +1097,12 @@ impl Scene {
         if hero.down() {
             return Err("hero is down");
         }
-        if let Some(item) = order.item() {
+        if let Some(default_item) = order.item() {
+            let item = if order == Order::EatMeat {
+                hero.food_item().map_or(default_item, |(id, _)| id)
+            } else {
+                default_item
+            };
             let anim = item_anim(order);
             if !hero.stats.as_ref().is_some_and(|s| s.has_item(item))
                 || !AnimTable::new(self.sprites[h].object()).has(anim)
@@ -1622,7 +1643,7 @@ impl Scene {
             ITEM_APPLE => Some(Order::ThrowApple),
             ITEM_CATAPULT => Some(Order::Catapult),
             ITEM_PURSE => Some(Order::ThrowPurse),
-            ITEM_MEAT => Some(Order::EatMeat),
+            ITEM_FOOD | ITEM_MEAT => Some(Order::EatMeat),
             ITEM_WHISTLE => Some(Order::Whistle),
             ITEM_NET => Some(Order::ThrowNet),
             ITEM_WASPS => Some(Order::ThrowWasps),
@@ -1656,6 +1677,8 @@ impl Scene {
             Order::ThrowWasps => Missile::Nest,
             _ => Missile::Purse,
         };
+        // `face` holds a sprite index (None for ground points); `advance_hero` turns the hero
+        // toward `Effect::Throw { target: usize::MAX, at }` when playing the throw animation.
         steps.push_back(Step::Play {
             anim: item_anim(order),
             face: None,
@@ -1802,8 +1825,15 @@ impl Scene {
         n.acts.clear();
         n.running = None;
         let was_down = n.down();
+        // KO first, scaled by live health before the blow (`0x48e610` soldier vfunc `+0xcc` reads
+        // current health `+0x4c8`, matching `on_hero_hit` and `FUN_00472070` case 0x26) [bin].
+        let scale = if n.is_civilian {
+            n.ko_scale
+        } else {
+            n.health.clamp(1, i32::from(u16::MAX)) as u16
+        };
+        add_ko_damage(&mut n.ko_meter, hit.ko, scale);
         n.health -= hit.health as i32;
-        add_ko_damage(&mut n.ko_meter, hit.ko, n.ko_scale);
         let mut events = vec![ActionEvent::Hit {
             tick: now,
             target,
@@ -1899,6 +1929,7 @@ impl Scene {
         if hero.health <= 0 {
             hero.state = Some(NpcState::Dead);
             hero.recover_at = None;
+            hero.resume = None;
             events.push(ActionEvent::Died {
                 tick: now,
                 target: h,
@@ -1915,6 +1946,7 @@ impl Scene {
             ));
             hero.state = Some(NpcState::KnockedOut { until });
             hero.recover_at = None;
+            hero.resume = None;
             events.push(ActionEvent::KnockedOut {
                 tick: now,
                 target: h,
@@ -1951,16 +1983,19 @@ impl Scene {
     }
 
     fn crouched_any(&self, i: usize) -> bool {
-        self.sprites[i]
-            .motion
-            .as_deref()
+        self.sprites
+            .get(i)
+            .and_then(|s| s.motion.as_deref())
             .is_some_and(|m| m.crouched)
     }
 
     fn dir_of(&self, i: usize) -> u8 {
+        let Some(s) = self.sprites.get(i) else {
+            return self.actions.npcs.get(&i).map_or(0, |n| n.dir);
+        };
         match self.actions.npcs.get(&i) {
-            Some(n) if self.sprites[i].motion.is_none() => n.dir,
-            _ => sprite_dir(&self.sprites[i]),
+            Some(n) if s.motion.is_none() => n.dir,
+            _ => sprite_dir(s),
         }
     }
 
@@ -2069,10 +2104,12 @@ impl Scene {
         }
         let h = i;
         // The sweep (element 0x27) pauses a plain walk like any blow: he gets up and walks on.
+        // Preserve `hero.resume` if `on_hero_hit` already saved the walk and stopped the mover.
         let walk = if self.actions.heroes[&h].busy() {
             None
         } else {
             self.walk_left(h)
+                .or_else(|| self.actions.heroes.get_mut(&h).and_then(|x| x.resume.take()))
         };
         if self.actions.heroes[&h].busy() {
             self.cancel(h);
@@ -2208,7 +2245,10 @@ impl Scene {
     }
 
     fn npc_queue(&mut self, i: usize, acts: &[NpcAct]) -> bool {
-        let t = AnimTable::new(self.sprites[i].object());
+        let Some(sp) = self.sprites.get(i) else {
+            return false;
+        };
+        let t = AnimTable::new(sp.object());
         if acts.iter().any(|a| !t.has(a.anim)) || self.npc_busy(i) {
             return false;
         }
@@ -2360,12 +2400,17 @@ impl Scene {
                 }
                 None => self.dir_of(i),
             };
-            if let Some(m) = self.sprites[i].motion.as_deref_mut() {
+            let Some(s) = self.sprites.get_mut(i) else {
+                return;
+            };
+            if let Some(m) = s.motion.as_deref_mut() {
                 m.path.clear();
                 m.next = 0;
             }
             let len = self.play(i, act.anim, dir, true);
-            let s = &self.sprites[i];
+            let Some(s) = self.sprites.get(i) else {
+                return;
+            };
             let key = key_tick(&s.object().groups[s.group]);
             self.actions.npcs.get_mut(&i).unwrap().running = Some(NpcRun {
                 anim: act.anim,
@@ -2399,7 +2444,9 @@ impl Scene {
         let now = self.actions.now;
         // The AI leaves a locked NPC alone (unlocked again when it is back on its feet).
         self.ai.set_lock(i, crate::ai::LockOwner::Combat, true);
-        let s = &mut self.sprites[i];
+        let Some(s) = self.sprites.get_mut(i) else {
+            return;
+        };
         if let Some(m) = s.motion.as_deref_mut() {
             m.path.clear();
             m.next = 0;
@@ -2429,7 +2476,9 @@ impl Scene {
     /// Play `anim` on sprite `i` facing `dir` from the current clock; returns its length in ticks.
     fn play(&mut self, i: usize, anim: u16, dir: u8, hold: bool) -> u64 {
         let now = self.actions.now;
-        let s = &mut self.sprites[i];
+        let Some(s) = self.sprites.get_mut(i) else {
+            return 0;
+        };
         let obj = &s.rhs.objects[s.object];
         let t = AnimTable::new(obj);
         let Some(g) = t.group(obj, anim, dir) else {
@@ -2521,10 +2570,10 @@ impl Scene {
             let Some(hero) = self.actions.heroes.get(&h) else {
                 return;
             };
-            let moving = self.sprites[h]
-                .motion
-                .as_deref()
-                .is_some_and(|m| m.is_moving());
+            let Some(hs) = self.sprites.get(h) else {
+                return;
+            };
+            let moving = hs.motion.as_deref().is_some_and(|m| m.is_moving());
             // An animation is playing: fire its key frame, finish it.
             if let Some(mut r) = hero.running {
                 if moving {
@@ -2707,9 +2756,9 @@ impl Scene {
     }
 
     fn hero_moving(&self, h: usize) -> bool {
-        self.sprites[h]
-            .motion
-            .as_deref()
+        self.sprites
+            .get(h)
+            .and_then(|s| s.motion.as_deref())
             .is_some_and(|m| m.is_moving())
     }
 
@@ -2955,19 +3004,21 @@ impl Scene {
         });
     }
 
-    /// Key frame of order 238 for a leg of lamb (case 0x2e of 0x496510): with item 14, `+0xec(14)`
-    /// then health + 80 (item 13: count − 1, + 40), capped at 100 through `+0xd4` [bin]. The engine
-    /// uses one charge of item 14 **[inf: `+0xec` is read as the item use]**.
+    /// Key frame of order 238 for a leg of lamb / food (case 0x2e of 0x496510): item 14 adds +80 HP,
+    /// item 13 adds +40 HP, capped at 100 through `+0xd4` [bin].
     fn eat_meat(&mut self, h: usize) {
         let now = self.actions.now;
         let Some(x) = self.actions.heroes.get_mut(&h) else {
             return;
         };
-        if !x.use_item(ITEM_MEAT) {
+        let Some((item, heal)) = x.food_item() else {
+            return;
+        };
+        if !x.use_item(item) {
             return;
         }
         let before = x.health;
-        x.health = (x.health + MEAT_HEALTH).min(HEAL_CAP);
+        x.health = (x.health + heal).min(HEAL_CAP);
         let amount = x.health - before;
         self.actions.push(ActionEvent::Healed {
             tick: now,
@@ -3117,12 +3168,14 @@ impl Scene {
 
     /// Place carried body `t` on its carrier `h` (same feet, drawn just in front).
     fn follow_carrier(&mut self, t: usize, h: usize) {
-        let p = self.sprites[h].pos;
-        let hm = self.sprites[h]
-            .motion
-            .as_deref()
-            .map(|m| (m.pos, m.area, m.layer));
-        let s = &mut self.sprites[t];
+        let Some(hs) = self.sprites.get(h) else {
+            return;
+        };
+        let p = hs.pos;
+        let hm = hs.motion.as_deref().map(|m| (m.pos, m.area, m.layer));
+        let Some(s) = self.sprites.get_mut(t) else {
+            return;
+        };
         if let (Some(m), Some((pos, area, layer))) = (s.motion.as_deref_mut(), hm) {
             (m.pos, m.area, m.layer) = (pos, area, layer);
         }
@@ -3178,10 +3231,12 @@ impl Scene {
         let mut to = at;
         for _ in 0..3 {
             let ticks = (ground_dist(from, to) / ARROW_SPEED).ceil().max(1.0) as u64;
-            let s = &self.sprites[t];
-            to = match s.walk_state(now + ticks) {
-                Some(w) if s.motion.is_none() => (w.pos.0 as f32, w.pos.1 as f32),
-                _ => (at.0 + vel.0 * ticks as f32, at.1 + vel.1 * ticks as f32),
+            to = match self.sprites.get(t) {
+                Some(s) => match s.walk_state(now + ticks) {
+                    Some(w) if s.motion.is_none() => (w.pos.0 as f32, w.pos.1 as f32),
+                    _ => (at.0 + vel.0 * ticks as f32, at.1 + vel.1 * ticks as f32),
+                },
+                None => (at.0 + vel.0 * ticks as f32, at.1 + vel.1 * ticks as f32),
             };
         }
         let d = ground_dist(from, to);
@@ -3191,16 +3246,19 @@ impl Scene {
             .arrow_sprites
             .iter()
             .copied()
-            .find(|&i| self.sprites[i].hidden)
+            .find(|&i| self.sprites.get(i).is_some_and(|s| s.hidden))
         {
             Some(i) => Some(i),
             None => {
-                // Reuse the oldest arrow.
+                // Reuse the oldest arrow (never evict or steal non-arrow item missiles).
                 let old = self
                     .actions
                     .projectiles
                     .iter()
                     .enumerate()
+                    .filter(|(_, p)| {
+                        p.kind == Missile::Arrow && self.actions.arrow_sprites.contains(&p.sprite)
+                    })
                     .min_by_key(|(_, p)| p.start)
                     .map(|(k, p)| (k, p.sprite));
                 old.map(|(k, i)| {
@@ -3277,12 +3335,17 @@ impl Scene {
         s.hidden = false;
     }
 
-    /// Arrival of a thrown missile (apple, stone, purse).
+    /// Arrival of a thrown missile (apple, stone, purse, net, nest, coin).
     fn missile_landed(&mut self, p: &Projectile) {
         let tick = self.actions.now;
         let aim = (p.to.0, p.to.1);
+        // `net_landed` resolves victims/tearing and emits the single `MissileLanded` event.
+        if p.kind == Missile::Net {
+            self.net_landed(p);
+            return;
+        }
         let hit = (p.target != usize::MAX
-            && !self.sprites[p.target].hidden
+            && self.sprites.get(p.target).is_some_and(|s| !s.hidden)
             && !self.is_down(p.target)
             && ground_dist(self.feet_of(p.target), aim) <= ARROW_HIT_RADIUS)
             .then_some(p.target);
@@ -3335,10 +3398,6 @@ impl Scene {
             (Missile::Purse, _) => {
                 self.heard(aim, PURSE_RADIUS, p.shooter, HeardKind::Purse, None);
                 self.purse_landed(p);
-                return;
-            }
-            (Missile::Net, _) => {
-                self.net_landed(p);
                 return;
             }
             (Missile::Nest, _) => {
@@ -3488,6 +3547,7 @@ impl Scene {
             let dir = self.actions.npcs[&i].dir;
             let len = self.play(i, ids::GET_UP, dir, true);
             self.actions.npcs.get_mut(&i).unwrap().recover_at = Some(tick + len.max(1));
+            self.ai.forget_known(i);
             self.actions.push(ActionEvent::WokeUp { tick, target: i });
         }
     }
@@ -3526,14 +3586,22 @@ impl Scene {
                 continue;
             };
             self.follow_carrier(t, h);
-            let s = &self.sprites[t];
+            let Some(s) = self.sprites.get(t) else {
+                continue;
+            };
             if s.anim == ids::BODY_LIFTED
                 && tick.saturating_sub(s.anim_start) >= anim::group_ticks(s.group())
             {
-                let dir = sprite_dir(&self.sprites[h]);
+                let Some(hs) = self.sprites.get(h) else {
+                    continue;
+                };
+                let dir = sprite_dir(hs);
                 self.play(t, ids::BODY_CARRIED, dir, true);
             } else if s.anim == ids::BODY_CARRIED {
-                let dir = sprite_dir(&self.sprites[h]);
+                let Some(hs) = self.sprites.get(h) else {
+                    continue;
+                };
+                let dir = sprite_dir(hs);
                 if sprite_dir(s) != dir {
                     let start = s.anim_start;
                     self.play(t, ids::BODY_CARRIED, dir, true);
@@ -3567,8 +3635,8 @@ impl Scene {
                 continue;
             }
             let aim = (p.to.0, p.to.1);
-            let s = &self.sprites[p.target];
-            let hit = !s.hidden && ground_dist(self.feet_of(p.target), aim) <= ARROW_HIT_RADIUS;
+            let hit = self.sprites.get(p.target).is_some_and(|s| !s.hidden)
+                && ground_dist(self.feet_of(p.target), aim) <= ARROW_HIT_RADIUS;
             self.actions.push(ActionEvent::ArrowLanded {
                 tick,
                 pos: aim,
@@ -3607,7 +3675,7 @@ impl Scene {
                 self.actions.npcs.get_mut(&i).unwrap().recover_at = None;
                 // End of a knock-down fall (`knock_flat`): get up (49) first.
                 if !self.actions.npcs[&i].down()
-                    && self.sprites[i].anim == ids::FALL_KO
+                    && self.sprites.get(i).is_some_and(|s| s.anim == ids::FALL_KO)
                     && let Some(up) = self.get_up_anim(i, ids::FALL_KO)
                 {
                     let len = self.play(i, up, dir, true);
@@ -3619,7 +3687,7 @@ impl Scene {
                     self.play(i, ids::NETTED, dir, false);
                     continue;
                 }
-                let was_stung = self.sprites[i].anim == ids::STUNG;
+                let was_stung = self.sprites.get(i).is_some_and(|s| s.anim == ids::STUNG);
                 self.play(i, anim::ids::STAND, dir, false);
                 if !self.actions.npcs[&i].down() {
                     self.ai.set_lock(i, crate::ai::LockOwner::Combat, false);
@@ -4018,6 +4086,16 @@ impl Actions {
         self.purse = r.i32()?;
         self.stolen = r.vec(|r| Ok((r.usize()?, r.i32()?)))?;
         self.items.restore(r)?;
+        // Sanitize restored item references against the restored NPC map so malformed saves never panic.
+        for net in &mut self.items.nets {
+            net.victims.retain(|v| self.npcs.contains_key(v));
+        }
+        for w in &mut self.items.wasps {
+            if w.target.is_some_and(|t| !self.npcs.contains_key(&t)) {
+                w.target = None;
+                w.landed = None;
+            }
+        }
         Ok(())
     }
 }

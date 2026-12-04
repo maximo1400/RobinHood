@@ -213,7 +213,8 @@ fn leg_of_lamb_heals_tuck() {
 
 // ------------------------------------------------------------------ round 15: net, wasps, ale, strangle
 
-/// The solver step counts (`FUN_004b4260` with steps 0) for the thrown missiles [bin].
+/// The solver step counts (`FUN_004b4260`) and 4-tick-per-segment flight durations (`FUN_004b44b0`
+/// `0x4b52b2` / `0x4b82e0`, catapult stone `steps = 1` at `0x49efbd`) [bin].
 #[test]
 fn trajectory_solver_flight_times() {
     assert_eq!(items::solver_steps(15.0, 0.8), 4);
@@ -222,8 +223,12 @@ fn trajectory_solver_flight_times() {
     assert_eq!(items::solver_steps(50.0, 0.5), 8);
     assert_eq!(items::solver_steps(0.001, 0.1), 2);
     assert_eq!(items::solver_steps(3.0, 0.1), 4);
-    assert_eq!(items::flight(Missile::Apple), (5, 15.0));
-    assert_eq!(items::flight(Missile::Nest), (9, 50.0));
+    assert_eq!(items::flight(Missile::Apple), (20, 15.0));
+    assert_eq!(items::flight(Missile::Purse), (28, 15.0));
+    assert_eq!(items::flight(Missile::Net), (28, 30.0));
+    assert_eq!(items::flight(Missile::Nest), (36, 50.0));
+    assert_eq!(items::flight(Missile::Stone), (4, 0.001));
+    assert_eq!(items::flight(Missile::Coin), (20, 3.0));
     // A facing offset goes back to the same facing.
     for d in 0..16 {
         let o = items::dir_offset(d, 30.0);
@@ -299,7 +304,12 @@ fn net_catches_a_guard_until_freed() {
     let (evs, _) = run_item(&mut s, &mut t, st, &[st, v], &mut seen);
     assert!(seen[0].contains(&ids::THROW_NET), "anims {:?}", seen[0]);
     assert_eq!(s.actions.heroes[&st].item_count(ITEM_NET), 5);
-    assert!(evs.iter().any(|e| matches!(e, ActionEvent::MissileLanded { kind: Missile::Net, hit: Some(x), .. } if *x == v)), "{evs:?}");
+    let net_landed_evs: Vec<_> = evs
+        .iter()
+        .filter(|e| matches!(e, ActionEvent::MissileLanded { kind: Missile::Net, .. }))
+        .collect();
+    assert_eq!(net_landed_evs.len(), 1, "expected exactly 1 Net MissileLanded event, got {evs:?}");
+    assert!(matches!(net_landed_evs[0], ActionEvent::MissileLanded { kind: Missile::Net, hit: Some(x), .. } if *x == v));
     let net = s.net_of(v).expect("caught");
     assert_eq!(s.net_of(mate), None, "60 px away: outside the net");
     assert!(s.npc_busy(v));
@@ -620,8 +630,13 @@ fn armoured_and_rider_break_net_and_resist_wasps() {
     s.order_at(st, Order::ThrowNet, at).unwrap();
     let (mut t, mut seen) = (1, vec![vec![], vec![]]);
     let (evs, _) = run_item(&mut s, &mut t, st, &[st, boss], &mut seen);
+    let torn_evs: Vec<_> = evs
+        .iter()
+        .filter(|e| matches!(e, ActionEvent::MissileLanded { kind: Missile::Net, .. }))
+        .collect();
+    assert_eq!(torn_evs.len(), 1, "expected exactly 1 Net MissileLanded event on tear, got {evs:?}");
     assert!(
-        evs.iter().any(|e| matches!(e, ActionEvent::MissileLanded { kind: Missile::Net, hit: None, .. })),
+        matches!(torn_evs[0], ActionEvent::MissileLanded { kind: Missile::Net, hit: None, .. }),
         "torn net should report hit: None, got {evs:?}"
     );
     assert_eq!(s.net_of(boss), None, "armoured soldier cannot be netted");
@@ -697,4 +712,333 @@ fn catapult_stone_dodge_triggers_event_apple() {
     let (evs, _) = run_item(&mut s, &mut t, w, &[w], &mut seen);
     assert_eq!(s.actions.npcs[&v].health, hp_before - 10);
     assert!(evs.iter().any(|e| matches!(e, ActionEvent::Hit { target, hit, .. } if *target == v && *hit == STONE_HIT)));
+}
+
+/// Arrow pool eviction must only evict `Missile::Arrow` projectiles, never in-flight item missiles
+/// or their `ACCESSORIES_*.rhs` prop sprites.
+#[test]
+fn arrow_pool_eviction_preserves_item_missiles() {
+    let Some(mut s) = scene(false) else { return };
+    let r = hero(&s, "RobinHood");
+    let st = hero(&s, "Stuteley");
+    let v = soldier(&s, 0);
+    place_near(&mut s, r, v, 200.0);
+    place_near(&mut s, st, v, 150.0);
+    // Launch a Net first (oldest projectile, start = 1).
+    s.actions.now = 1;
+    let vp = s.feet_of(v);
+    s.launch_missile(st, Missile::Net, usize::MAX, vp);
+    let net_sprite = s
+        .actions
+        .projectiles
+        .iter()
+        .find(|p| p.kind == Missile::Net)
+        .expect("flying net")
+        .sprite;
+    assert_ne!(net_sprite, usize::MAX);
+    assert!(!s.actions.arrow_sprites.contains(&net_sprite));
+
+    // Fill all 8 arrow sprites with newer arrows (start = 2..=9), then fire a 9th arrow at tick 10.
+    let n_arrows = s.actions.arrow_sprites.len();
+    assert_eq!(n_arrows, 8);
+    for tick in 2..=(n_arrows as u64 + 1) {
+        s.actions.now = tick;
+        s.launch_arrow(r, v);
+    }
+    s.actions.now = n_arrows as u64 + 2;
+    s.launch_arrow(r, v);
+
+    // The older Net must still be in flight with its prop sprite untouched; only the oldest arrow (start = 2) was evicted.
+    let net = s
+        .actions
+        .projectiles
+        .iter()
+        .find(|p| p.kind == Missile::Net)
+        .expect("in-flight net was wrongly evicted by launch_arrow");
+    assert_eq!(net.sprite, net_sprite);
+    assert!(!s.sprites[net_sprite].hidden);
+    let arrows: Vec<&Projectile> = s
+        .actions
+        .projectiles
+        .iter()
+        .filter(|p| p.kind == Missile::Arrow)
+        .collect();
+    assert_eq!(arrows.len(), n_arrows);
+    assert!(arrows.iter().all(|p| s.actions.arrow_sprites.contains(&p.sprite)));
+    assert!(arrows.iter().all(|p| p.start >= 3), "oldest arrow (start=2) should be evicted");
+}
+
+/// Prop pools are sized for all carried charges (6 purses = 30 coins, 6 ales, 6 nets, 6 nests / 120 wasps)
+/// and unrendered `usize::MAX` placed items are never leaked into `items.ales` or `items.coins`.
+#[test]
+fn prop_pools_cover_all_carried_charges_without_leaking_usize_max() {
+    let Some(mut s) = scene(false) else { return };
+    let r = hero(&s, "RobinHood");
+    let tuck = hero(&s, "Friar Tuck");
+    let st = hero(&s, "Stuteley");
+    let count_pool = |s: &Scene, p: items::Prop| s.actions.items.pool.iter().filter(|x| x.0 == p).count();
+    assert!(count_pool(&s, items::Prop::Coin) >= 6 * items::COINS_PER_PURSE);
+    assert!(count_pool(&s, items::Prop::Ale) >= 6);
+    assert!(count_pool(&s, items::Prop::Net) >= 6);
+    assert!(count_pool(&s, items::Prop::Nest) >= 6);
+    assert!(count_pool(&s, items::Prop::Wasp) >= 6 * items::WASP_COUNT);
+
+    // Throw all 6 purses: all 30 scattered coins have valid sprites and are visible.
+    let base = s.feet_of(r);
+    let (mut t, mut seen) = (1, vec![vec![]]);
+    for i in 0..6 {
+        s.order_at(r, Order::ThrowPurse, (base.0 + 30.0 + i as f32 * 5.0, base.1))
+            .unwrap();
+        run_item(&mut s, &mut t, r, &[r], &mut seen);
+    }
+    assert_eq!(s.actions.items.coins.len(), 6 * items::COINS_PER_PURSE);
+    assert!(s.actions.items.coins.iter().all(|c| c.sprite < s.sprites.len() && !s.sprites[c.sprite].hidden));
+
+    // Place all 6 ales: all 6 have valid sprites.
+    for _ in 0..6 {
+        s.order_action(tuck, Order::SetAle, tuck).unwrap();
+        run_item(&mut s, &mut t, tuck, &[tuck], &mut seen);
+    }
+    assert_eq!(s.actions.items.ales.len(), 6);
+    assert!(s.actions.items.ales.iter().all(|a| a.sprite < s.sprites.len() && !s.sprites[a.sprite].hidden));
+
+    // If ammo is refilled while the pool is already full, `set_ale` and `coin_landed` must never leak `usize::MAX`.
+    let ale_slot = s.actions.heroes[&tuck]
+        .stats
+        .as_ref()
+        .unwrap()
+        .slots
+        .iter()
+        .position(|&x| x == ITEM_ALE)
+        .unwrap();
+    s.actions.heroes.get_mut(&tuck).unwrap().ammo[ale_slot] = 1;
+    s.set_ale(tuck);
+    assert_eq!(s.actions.items.ales.len(), 6, "no usize::MAX ale leaked");
+    assert!(s.actions.items.ales.iter().all(|a| a.sprite != usize::MAX));
+    let _ = st;
+}
+
+/// Wasps target enemy soldiers (`Role::Guard`) only and never sting `Role::Friendly` allies.
+#[test]
+fn wasps_ignore_friendly_soldiers() {
+    let Some(mut s) = scene(false) else { return };
+    let tuck = hero(&s, "Friar Tuck");
+    let v = soldier(&s, 0);
+    let k = s.ai.npc_of(v).unwrap();
+    s.ai.npcs[k].role = crate::ai::Role::Friendly;
+    place_near(&mut s, tuck, v, 150.0);
+    // Keep other soldiers away from the nest.
+    let vp = s.feet_of(v);
+    for (&other, _) in &s.actions.npcs {
+        if other != v && ground_dist(s.feet_of(other), vp) < 250.0 {
+            s.sprites[other].hidden = true;
+        }
+    }
+    s.order_at(tuck, Order::ThrowWasps, (vp.0 + 10.0, vp.1)).unwrap();
+    let (mut t, mut seen) = (1, vec![vec![], vec![]]);
+    run_item(&mut s, &mut t, tuck, &[tuck, v], &mut seen);
+    run(&mut s, &mut t, 200, &[tuck, v], &mut seen);
+    assert!(!seen[1].contains(&ids::STUNG), "friendly soldier was stung: {:?}", seen[1]);
+    assert_eq!(s.actions.items.wasps.len(), items::WASP_COUNT);
+}
+
+/// A damaging knock-down sweep on a standing walking hero preserves `hero.resume` saved by `on_hero_hit`
+/// so the hero gets up and resumes walking.
+#[test]
+fn damaging_sweep_preserves_hero_resume() {
+    let Some(gd) = test_game_data() else { return };
+    let mut s = Scene::load(&gd, "H01_Lin_VL").unwrap();
+    s.ai.enabled = false;
+    let h = hero(&s, "RobinHood");
+    let g = *s
+        .actions
+        .npcs
+        .keys()
+        .filter(|&&i| {
+            !s.sprites[i].hidden
+                && s.sprites[i].motion.as_deref().is_some_and(|m| m.area.is_some())
+                && s.sword_of(i).is_some_and(|p| (0..9).any(|k| sword::knocks_down(p, k) && p.strikes[k].damage > 0))
+        })
+        .min()
+        .expect("melee guard with damaging sweep");
+    let sweep = (0..9)
+        .find(|&k| {
+            let p = s.sword_of(g).unwrap();
+            sword::knocks_down(p, k) && p.strikes[k].damage > 0
+        })
+        .unwrap();
+
+    // Ensure Robin starts walking and takes a damaging sweep via `strike()` (calling `on_hero_hit` then `knock_flat`).
+    place_near(&mut s, h, g, 35.0);
+    let from = s.feet_of(h);
+    let mut end = None;
+    for (dx, dy) in [(140.0, 0.0), (-140.0, 0.0), (0.0, 140.0), (0.0, -140.0)] {
+        if s.order_move(&[h], (from.0 + dx, from.1 + dy), false) > 0 {
+            let dest = s.sprites[h].motion.as_deref().unwrap().path.last().unwrap().pos;
+            if ground_dist(dest, from) >= 60.0 {
+                end = Some(dest);
+                break;
+            }
+        }
+        s.order_stop(&[h]);
+    }
+    let Some(end) = end else { return };
+
+    // Retry until a damaging (unparried) sweep lands while Robin is walking.
+    let mut hit_and_floored = false;
+    let mut t = 1;
+    let mut seen = vec![vec![]];
+    for _ in 0..40 {
+        let hp_before = s.actions.heroes[&h].health;
+        s.strike(g, h, sweep);
+        if s.actions.heroes[&h].health < hp_before && s.hero_floored(h) && !s.hero_down(h) {
+            assert!(
+                s.hero_walk_pending(h),
+                "damaging sweep clobbered hero.resume"
+            );
+            hit_and_floored = true;
+            break;
+        }
+        // Reset hero state and re-issue the walk if parried or KO'd.
+        let x = s.actions.heroes.get_mut(&h).unwrap();
+        (x.health, x.ko_meter, x.state) = (100, 0, Some(NpcState::Active));
+        (x.flat, x.rising, x.recover_at, x.resume) = (None, None, None, None);
+        place_near(&mut s, h, g, 35.0);
+        s.order_move(&[h], end, false);
+    }
+    assert!(hit_and_floored, "never landed a damaging sweep");
+    let at = s.feet_of(h);
+    for _ in 0..600 {
+        run(&mut s, &mut t, 1, &[h], &mut seen);
+        if !s.hero_floored(h) && ground_dist(s.feet_of(h), end) < 8.0 {
+            break;
+        }
+    }
+    assert!(!s.hero_floored(h));
+    assert!(ground_dist(s.feet_of(h), at) > 20.0, "hero did not resume walk after damaging sweep");
+}
+
+/// Malformed out-of-bounds indices in `Items` / `Actions::restore_state` are sanitized and never panic.
+#[test]
+fn malformed_items_restore_does_not_panic() {
+    let Some(mut s) = scene(false) else { return };
+    let bad = 999_999usize;
+    let mut bad_actions = s.actions.clone();
+    bad_actions.items.pool.push((items::Prop::Ale, bad));
+    bad_actions.items.nets.push(items::NetItem {
+        sprite: bad,
+        pos: (100.0, 100.0),
+        victims: vec![bad],
+        since: 0,
+        gone_at: None,
+    });
+    bad_actions.items.wasps.push(items::Wasp {
+        sprite: bad,
+        pos: (100.0, 100.0, 10.0),
+        nest: (100.0, 100.0),
+        target: Some(bad),
+        retarget_at: 1,
+        landed: Some(2),
+        born: 0,
+        shooter: bad,
+    });
+    bad_actions.items.nests.push(items::Nest {
+        sprite: bad,
+        pos: (100.0, 100.0),
+    });
+    bad_actions.items.ales.push(items::Placed {
+        sprite: bad,
+        pos: (100.0, 100.0),
+    });
+    bad_actions.items.coins.push(items::Placed {
+        sprite: bad,
+        pos: (100.0, 100.0),
+    });
+    let mut w = crate::save::codec::BinWriter::new();
+    bad_actions.serialize_state(&mut w);
+    let bytes = w.into_bytes();
+    let mut r = crate::save::codec::BinReader::new(&bytes);
+    s.actions.restore_state(&mut r).unwrap();
+    assert_eq!(r.remaining(), 0);
+    // Bogus NPC victim/target indices are sanitized immediately by `restore_state`.
+    assert!(s.actions.items.nets.iter().all(|n| !n.victims.contains(&bad)));
+    assert!(s.actions.items.wasps.iter().all(|w| w.target != Some(bad)));
+    // Stepping and querying with out-of-bounds sprite indices must not panic.
+    assert!(!s.item_present(bad));
+    assert!(s.seen_items().iter().all(|x| x.1 < s.sprites.len()));
+    s.step_actions(1);
+    s.step_actions(2);
+    let _ = s.take_prop(items::Prop::Ale);
+}
+
+/// MerryManC's slot 1 (item 13, +40 HP) maps to `Order::EatMeat`, and `order_at` turns the hero
+/// toward the target ground point.
+#[test]
+fn merry_man_c_item_13_heals_40_and_ground_throw_faces_target() {
+    let Some(gd) = test_game_data() else { return };
+    let mut s = Scene::load_with_team(&gd, "Emb01_FoA_EC", Some(&["RobinHood".into(), "MerryManC".into()])).unwrap();
+    s.ai.enabled = false;
+    let mc = hero(&s, "MerryManC");
+    assert_eq!(s.slot_order(mc, 1), Some(Order::EatMeat));
+    assert_eq!(s.actions.heroes[&mc].item_count(ITEM_FOOD), 5);
+    s.actions.heroes.get_mut(&mc).unwrap().health = 20;
+    s.order_action(mc, Order::EatMeat, mc).unwrap();
+    let (mut t, mut seen) = (1, vec![vec![]]);
+    run_item(&mut s, &mut t, mc, &[mc], &mut seen);
+    assert!(seen[0].contains(&ids::EAT_MEAT), "MerryManC anims {:?}", seen[0]);
+    assert_eq!(s.actions.heroes[&mc].health, 60, "item 13 heals +40 HP");
+    assert_eq!(s.actions.heroes[&mc].item_count(ITEM_FOOD), 4);
+    // Second food caps at 100.
+    s.actions.heroes.get_mut(&mc).unwrap().health = 80;
+    s.order_action(mc, Order::EatMeat, mc).unwrap();
+    run_item(&mut s, &mut t, mc, &[mc], &mut seen);
+    assert_eq!(s.actions.heroes[&mc].health, 100);
+    assert_eq!(s.actions.heroes[&mc].item_count(ITEM_FOOD), 3);
+
+    // `order_at` turns Robin to face the ground throw target in all four cardinal directions.
+    let r = hero(&s, "RobinHood");
+    let rp = s.feet_of(r);
+    for (dx, dy) in [(100.0, 0.0), (-100.0, 0.0), (0.0, 100.0), (0.0, -100.0)] {
+        let target = (rp.0 + dx, rp.1 + dy);
+        let want_dir = anim::dir_from_vector(dx, dy);
+        s.order_at(r, Order::ThrowPurse, target).unwrap();
+        assert_eq!(
+            sprite_dir(&s.sprites[r]),
+            want_dir,
+            "hero did not turn to face ground throw target ({dx}, {dy})"
+        );
+        s.cancel_actions(&[r]);
+    }
+}
+
+/// Soldier KO scaling uses live `n.health` before the blow (`0x48e610` `+0xcc`), so a wounded soldier
+/// is knocked out by a blow a healthy soldier shrugs off.
+#[test]
+fn soldier_ko_scales_with_live_health() {
+    let Some(mut s) = scene(false) else { return };
+    let v = soldier(&s, 0);
+    // Start with 100 HP: KO 50 gives meter 50 <= 69 (not knocked out).
+    {
+        let n = s.actions.npcs.get_mut(&v).unwrap();
+        n.health = 100;
+        n.max_health = 100;
+        n.ko_scale = 100;
+        n.ko_meter = 0;
+        n.state = NpcState::Active;
+    }
+    s.on_npc_hit(v, None, Hit { health: 0, ko: 50 });
+    assert_eq!(s.actions.npcs[&v].ko_meter, 50);
+    assert_eq!(s.npc_state(v), Some(NpcState::Active));
+
+    // Wound to 50 HP and clear KO meter: KO 50 with 10 health damage scales by pre-blow 50 HP -> 100 > 69 (KO!).
+    {
+        let n = s.actions.npcs.get_mut(&v).unwrap();
+        n.health = 50;
+        n.ko_meter = 0;
+        n.state = NpcState::Active;
+    }
+    s.on_npc_hit(v, None, Hit { health: 10, ko: 50 });
+    assert_eq!(s.actions.npcs[&v].ko_meter, 100);
+    assert_eq!(s.actions.npcs[&v].health, 40);
+    assert!(matches!(s.npc_state(v), Some(NpcState::KnockedOut { .. })));
 }

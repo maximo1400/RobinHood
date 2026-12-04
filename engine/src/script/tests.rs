@@ -204,7 +204,8 @@ fn scrolls_run_is_taken() {
 #[test]
 fn world_natives_reach_scene() {
     let Some(gd) = test_game_data() else { return };
-    // H03 deactivates a patch that starts active (derby TUPO[6]); Emb01 holds its cart for 255 ticks.
+    // H03 toggles derby TUPO[6] (the repeatable patch; all start inactive); Emb01 holds its cart
+    // for 255 ticks.
     let (mut scene, mut rt) = runtime(&gd, "H03_Der_MK");
     rt.popup_auto_close = Some(5);
     for t in 0..25 * 30 {
@@ -232,6 +233,49 @@ fn world_natives_reach_scene() {
     }
     assert!(rt.errors.is_empty(), "{:?}", rt.errors);
     eprintln!("Emb01 cart held {held} ticks, moved {:?} -> {:?}", start, scene.world.carts.carts[0].pos);
+}
+
+/// `ActivatePatch` (#145, `0x550150`) / `DeactivatePatch` (#146, `0x550220`) on real data: all
+/// patches start inactive; one-shot patches ignore a repeated activation, repeatable ones (derby
+/// TUPO[6], lincoln TUPO[9]) toggle off; neither native emits a sound (`0x94`/`0x95` are anim ids).
+#[test]
+fn patch_natives_follow_game_semantics() {
+    use super::host::{SoundEvent, WorldOp};
+    use super::world::{handle, tag};
+    use rhvm::{ArgKind, NativeArg, NativeHost};
+
+    let Some(gd) = test_game_data() else { return };
+    for (mission, repeatable) in [("H03_Der_MK", 6usize), ("H01_Lin_VL", 9)] {
+        let (mut scene, mut rt) = runtime(&gd, mission);
+        assert!(rt.host.world.patches.iter().all(|p| !p.active), "{mission}: a patch starts active");
+        let rep: Vec<usize> = (0..rt.host.world.patches.len()).filter(|&i| rt.host.world.patch_repeatable[i]).collect();
+        assert_eq!(rep, vec![repeatable], "{mission}");
+        let one = (0..rt.host.world.patches.len()).find(|&i| i != repeatable).unwrap();
+        let call = |rt: &mut ScriptRuntime, native: u16, p: usize| {
+            rt.host.call(native, &[NativeArg::Handle(ArgKind::Patch, handle(tag::PATCH, p))]).unwrap();
+            let op = rt.host.world_ops.pop();
+            assert!(matches!(op, Some(WorldOp::Patch { patch, .. }) if patch == p), "{op:?}");
+            rt.host.world.patches[p].active
+        };
+        rt.host.sound_events.clear();
+        assert!(call(&mut rt, 145, one));
+        assert!(call(&mut rt, 145, one), "one-shot patch toggled off");
+        assert!(!call(&mut rt, 146, one));
+        assert!(call(&mut rt, 145, one));
+        assert!(call(&mut rt, 145, repeatable));
+        assert!(!call(&mut rt, 145, repeatable), "repeatable patch not toggled off");
+        assert!(call(&mut rt, 145, repeatable));
+        assert!(!call(&mut rt, 146, repeatable));
+        assert!(!call(&mut rt, 146, repeatable));
+        assert!(
+            !rt.host.sound_events.iter().any(|e| matches!(e, SoundEvent::Effect { id: 0x94 | 0x95, .. })),
+            "patch anim ids played as sounds"
+        );
+        // The scene follows the host.
+        rt.host.call(145, &[NativeArg::Handle(ArgKind::Patch, handle(tag::PATCH, one))]).unwrap();
+        rt.tick(&mut scene);
+        assert!(scene.is_patch_active(one));
+    }
 }
 
 #[test]

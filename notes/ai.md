@@ -269,14 +269,13 @@ Round 12 re-check of the whole chain against Game.exe (all **[C]** unless marked
     - a civilian who hears a loud noise flees or reports.
   - **Friend in trouble** (`EVENT-SEESFRIENDINTROUBLE`) **[inf]**: a guard spotting an active `ATTACKING` comrade enters `SEEKING_COMBAT_ALERT_REACTIONTIME` toward the fight.
   - **Bodies**: dead / KO / tied NPCs in the cone fill a body meter (100 × sight score every 2 ticks;
-    trigger at 1000) → BODY_REACTIONTIME 0x6d → SEEKING_BODY 0x6e (run to the body; if carried away or woken before arrival, search `last_seen`) →
+    trigger at 1000) → BODY_REACTIONTIME 0x6d → SEEKING_BODY 0x6e (run to the body; if carried away or woken before arrival, search `last_seen`; if unreachable beyond 40 px `CONTACT`, resume) →
     LOOKING_DEAD_BODY 0x71 (dead) or AWAKENING_SLEEPER 0x72 (KO / tied: kneel 158/159/160, the
-    body gets up) → alert call (`AiEvent::Alert`, squad and `CALL_RADIUS` SEEKING_COMBAT_ALERT).
+    body gets up) → alert call (`AiEvent::Alert`, squad and `CALL_RADIUS` SEEKING_COMBAT_ALERT). Woken comrades are cleared from `Npc::known` so guards react if they are downed again.
   - **Missing comrade**: a squad member whose sprite is gone or down is noticed
     (LOOKING_FOR_CHARLY 0x13 / 0x14 → DETECTED_CHARLY 0x15) → alert.
   - **Civilians**: they see a hero in a fight or a body (CIVILIAN_ENEMY_REACTIONTIME 0x3c /
-    CIVILIAN_BODY_REACTIONTIME 0x3d). Then either RUN_TO_ALERT_SOLDIERS 0xe5 (the nearest guard gets
-    SEEKING_COMBAT_ALERT_REACTIONTIME and an `Alert` event) or FLEEING_PANIC 0xe0 away from the hero.
+    CIVILIAN_BODY_REACTIONTIME 0x3d). Then either RUN_TO_ALERT_SOLDIERS 0xe5 (re-checks that the target guard is still active, unlocked, and `main < ATTACKING` before giving it SEEKING_COMBAT_ALERT_REACTIONTIME and an `Alert` event, else flees) or FLEEING_PANIC 0xe0 away from the hero.
   - **Melee** (RUNNING_TO_ENEMY → SWORDFIGHT 0xa0):
     - the soldier closes to 0.9 × the longest reach of his sword profile (re-pathing every 4 ticks when < 150 px, 8 ticks otherwise, with cross-layer fallback **[inf]**); if the hero steps out of reach, he immediately resumes chasing;
     - he picks a random strike from `Scene::strikes_against`: the usable strikes 67..75, plus the low strikes
@@ -351,16 +350,16 @@ Code: `ai/mod.rs` `perceive_items` / `behave_items`; `actions/items.rs`.
     - Reaching it: if gone → walk back, (2, 0x38 ALE-AWAY), timer 30. Otherwise element 0x8d → (2, 0x37 DRINKING-ALE).
     - After drinking or ALE-AWAY: the next seen ale, or resume.
   - Soldier accept 0x8d → order 0xa5 (anim 165). Dispatcher 0x4a3040 case 0xa5 clears the ale's active flag (consumed); at the end, drunk byte `+0x4c0` += profile u16 `+0x50`, capped at 100 **[C]**.
-  - Engine: guards see an ale (visibility > 0, checked every 4 ticks **[inf]**) → (2, 0x35), 60 ticks → walk → `npc_drink` (anim 165, `NpcEffect::Drink` at the key frame) → (2, 0x37) → resume. Gone on arrival → (2, 0x38), 30 ticks. Drunk += profile `+0x50` (`Npc::ale_drunk`, capped at 100) **[C]**. Speech lines not played.
+  - Engine: guards see an ale (visibility > 0, checked every 4 ticks **[inf]**) → (2, 0x35), 60 ticks → walk → verify ground distance ≤ 40 px (`CONTACT`; if unreachable, resume) → `npc_drink` (anim 165, `NpcEffect::Drink` at the key frame) → (2, 0x37) → resume. Gone on arrival → (2, 0x38), 30 ticks. Drunk += profile `+0x50` (`Npc::ale_drunk`, capped at 100) **[C]**. Consumed/recycled prop sprites are cleared from `Npc::known` (`Ai::forget_known` / `prune_known`) so guards notice subsequent ales/coins reusing the same sprite. Speech lines not played.
   - **Drunkenness effects (`+0x4c0`)** **[C]**:
     - Sight cone (`FUN_00486fa0`, `0x4877ed..0x487973`): 4-oscillator range & half-angle shrinkage/wobble (wired in `Ai::view`).
     - Ranged skill (`vfunc +0x128` = `0x4a5ba0`, called at `0x42af45`, `0x431d2c`, `0x47be5d`): `effective_skill = floor(skill · (1 − 0.01 · drunk))`, lengthening aim time and reducing hit chance. Engine approximates with slower ranged reload `RELOAD_TICKS + drunk · RELOAD_TICKS / 100` **[inf]**.
     - Melee strikes (`vfunc +0x158` = `0x4701a0`; `FUN_00485240` `0x485373`/`0x4853bd`, `FUN_00485590` `0x4855f4`): rejects strike slots `0..=6` when `drunk > [80, 50, 0, 20, 20, 0, 0, 80, 80][slot]`, bypasses skill cap on wide sweeps 7/8 and adds `+500` score when `drunk > 0` (wired in `Ai::chase`).
     - Walk (`0x4a34de`/`0x4a3565` anim `0x8f` = 143, `0x4a4597` path stagger): not modelled **[inf]**.
 - **Coins** (object type 8) and the **purse** (type 7) **[C]**: → (2, 0x29 MONEY-REACTIONTIME). Pick-up is case 0x7e: purse = value × 10, coin = 10.
-  - Engine: coins only (the landing purse turns into its 5 coins). (2, 0x29), 20 ticks **[inf]** → (2, 0x2a APPROACHING-MONEY) walk → `npc_take_coin` (+10 money) → (2, 0x2c TAKING-MONEY), 20 ticks → resume **[inf: timers, no pick-up anim]**.
+  - Engine: coins only (the landing purse turns into its 5 coins). (2, 0x29), 20 ticks **[inf]** → (2, 0x2a APPROACHING-MONEY) walk → verify ground distance ≤ 40 px (`CONTACT`; else resume) → `npc_take_coin` (+10 money, clears sprite from `known`) → (2, 0x2c TAKING-MONEY), 20 ticks → resume **[inf: timers, no pick-up anim]**.
 - **Net** **[C]**: a caught soldier gets AI message 0x1d EVENT-NET → (2, 0x3a WONDERING-UNDER-NET), view mode 0 (off, `0x410bde`); base AI pre-filter (`0x4109b7`) drops all AI events except `0x0f` (`LOSE-CONSCIOUSNESS`) and `0x1e` (`EVENT-NET-AWAY`). Comrades free him through (3, 0x6f SEEKING-NET), (3, 0x70 SEEKING-TAKING-NET, timer 0x1e = 30), then `EVENT-NET-AWAY` 0x1e (`0x42d930` → view mode 1, `(2, 0x1e WONDERING-LOOKING-1)`, timer 30).
-  - Engine: the victim is held by the combat lock in (2, 0x3a) (blind in `visibility` and overlay, ignores `st.hits`) until freed. A guard (main < ATTACKING) that sees a netted comrade runs to him (3, 0x6f) **[inf: the trigger]**, kneels (anims 158/159/160) and takes the net off at the key frame (`NpcEffect::FreeNet`), then (3, 0x70) for 30 ticks and resume. The freed victim gets (2, WATCHING 0x1d), 50 ticks, then resumes **[inf]**.
+  - Engine: the victim is held by the combat lock in (2, 0x3a) (blind in `visibility` and overlay, ignores `st.hits`) until freed. A guard (main < ATTACKING) that sees a netted comrade runs to him (3, 0x6f) **[inf: the trigger]**, kneels (anims 158/159/160) and takes the net off at the key frame (`NpcEffect::FreeNet`), then (3, 0x70) for 30 ticks and resume. The freed victim gets (2, WATCHING 0x1d), 50 ticks, is cleared from guards' `known` lists (so re-netting is noticed), and then resumes **[inf]**.
 - **Wasps** **[C]**:
   - Sting (`0x4a2590` case `0x89`) posts AI message `0x1a` (`EVENT-WASP`). Base AI pre-filter (`0x410ab3` → `0x410b74..0x410bc6`) clears AI state (`0x410600`), cancels timer 7 (`0x419fb0`), sets `(2 WONDERING, 0x24 SUBSTATE-WONDERING-WASP-IN-ARMOUR)`, and turns sight off (`FUN_00486f30(0)`).
   - While in `0x24` (`0x410996..0x4109b2`), all AI events except `0x0f` (`LOSE-CONSCIOUSNESS`) and `0x1b` (`EVENT-WASP-AWAY`) are dropped.

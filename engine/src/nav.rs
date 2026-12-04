@@ -86,7 +86,7 @@ pub struct Link {
     pub b: LinkEnd,
     /// Doorway point (FARM door `+0x94`), drawn in the overlay.
     pub door: Option<Vec2>,
-    /// Only usable from `a` to `b` (`!start_ok[1]`).
+    /// Usable one way only (`start_ok[0] != start_ok[1]`; see `start_ok` for which).
     pub oneway: bool,
     /// Whether the link can be entered from end `a` / end `b`.
     pub start_ok: [bool; 2],
@@ -752,7 +752,7 @@ impl NavMesh {
                 a: LinkEnd { area: aa, pos: pa },
                 b: LinkEnd { area: ba, pos: pb },
                 door: None,
-                oneway: !start_ok[1],
+                oneway: jump_oneway(start_ok),
                 start_ok,
                 stop: 0,
                 heights: (ha, hb),
@@ -972,10 +972,29 @@ pub fn path_length(p: &[PathPoint]) -> f32 {
     p.windows(2).map(|w| dist(w[0].pos, w[1].pos)).sum()
 }
 
+/// A PPPP jump is one-way when exactly one end may start it (either end, `0x51e800` drop rule).
+pub(crate) fn jump_oneway(start_ok: [bool; 2]) -> bool {
+    start_ok[0] != start_ok[1]
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::gamedata::test_game_data;
+
+    #[test]
+    fn jump_oneway_either_end() {
+        assert!(jump_oneway([true, false]));
+        assert!(jump_oneway([false, true]), "only end b may start the jump: still one-way");
+        assert!(!jump_oneway([true, true]));
+        assert!(!jump_oneway([false, false]));
+        for name in LEVELS {
+            let Some((_, nav)) = load(name) else { return };
+            for l in nav.links.iter().filter(|l| matches!(l.kind, LinkKind::Jump { .. })) {
+                assert_eq!(l.oneway, l.start_ok[0] != l.start_ok[1], "{name} {:?}", l.a.pos);
+            }
+        }
+    }
 
     pub(crate) const LEVELS: [&str; 9] =
         ["Croisement01", "Croisement02", "Croisement03", "derby", "leicester", "lincoln", "nottingham", "sherwood", "york"];

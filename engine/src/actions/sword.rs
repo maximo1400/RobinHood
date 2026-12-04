@@ -203,8 +203,8 @@ impl SwordProfile {
 /// of `FUN_00472070`, called before the code is checked): strike types 2, 4 and 6, or slot 9 [bin]. For a
 /// player character `+0xb4` is `FUN_00483d90`; on a crouched victim (sprite posture 10) it queues
 /// pseudo-order 318 = anim 46 (`FUN_00484050`), which ends lying (posture 3) [bin]. Every melee soldier
-/// profile has type-4 (type 6 for the bosses) sweeps in slots 7 and 8 (anims 72 / 71), and the officers a
-/// type-2 thrust in slot 0 [data].
+/// profile has type-4 (type 6 for riders [17] and Will [3]; bosses [18] have type 4) sweeps in slots 7
+/// and 8 (anims 72 / 71), and knights ([16] / [25], 1-based 17 / 26) a type-2 thrust in slot 0 [data].
 pub fn knocks_down(p: &SwordProfile, slot: usize) -> bool {
     slot == 9 || p.strikes.get(slot).is_some_and(|s| matches!(s.kind, 2 | 4 | 6))
 }

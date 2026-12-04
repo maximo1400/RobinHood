@@ -16,7 +16,7 @@ use rhviewer::orders::ClickTracker;
 use rhviewer::render::{Camera, DrawOptions, SceneRenderer};
 use rhviewer::save::{
     SaveHeader, SaveSlot, SessionState, load_campaign_progress, load_from_slot, load_settings,
-    now_unix_secs, save_campaign_progress, save_settings, save_to_slot,
+    now_unix_secs, save_campaign_progress, save_settings, save_to_slot_with_team,
 };
 use rhviewer::scene::{Scene, TICK_SECONDS};
 use rhviewer::script::ScriptRuntime;
@@ -285,6 +285,8 @@ struct Debug {
 /// One loaded mission: scene, script, renderer, HUD, camera and the player's input state.
 struct Session<'tc, C> {
     scene: Scene,
+    /// Deployed hero `.rhs` stems passed to `Scene::load_with_team` (empty = default SCOT heroes).
+    team: Vec<String>,
     script: Option<ScriptRuntime>,
     renderer: SceneRenderer<'tc, C>,
     hud: Hud,
@@ -347,6 +349,7 @@ impl<'tc, C> Session<'tc, C> {
         let gameplay_audio = GameplayAudio::new(gd, &scene);
         let mut s = Session {
             scene,
+            team: team.unwrap_or_default(),
             script,
             renderer,
             hud,
@@ -384,7 +387,7 @@ impl<'tc, C> Session<'tc, C> {
         view: (u32, u32),
         settings: &MenuSettings,
     ) -> Result<(Self, SessionState)> {
-        let mut scene = load_scene(gd, &decoded.header.mission_name, None)?;
+        let mut scene = load_scene(gd, &decoded.header.mission_name, decoded.team_for_load())?;
         let mut script = if args.no_script { None } else { ScriptRuntime::load(gd, &scene)? };
         let st = decoded.restore(&mut scene, script.as_mut())?;
         sys.set_mission(&scene.mission_name);
@@ -401,6 +404,7 @@ impl<'tc, C> Session<'tc, C> {
         let gameplay_audio = GameplayAudio::new(gd, &scene);
         let mut s = Session {
             scene,
+            team: decoded.team.clone(),
             script,
             renderer,
             hud,
@@ -463,7 +467,7 @@ impl<'tc, C> Session<'tc, C> {
             music_track: music.map(|(t, _)| t.to_string()),
             music_pos_secs: music.map_or(0.0, |(_, p)| p),
         };
-        save_to_slot(slot, &header, &st, &self.scene, self.script.as_ref())
+        save_to_slot_with_team(slot, &header, &st, &self.scene, self.script.as_ref(), &self.team)
     }
 
     fn tick(&self) -> u64 {
@@ -1470,6 +1474,7 @@ fn run_game(args: &Args, gd: &Gd, bank: &SpriteBank) -> Result<()> {
                         Err(e) => {
                             eprintln!("error: loading {}: {e:#}", slot.display_name());
                             toast = Some((format!("Load failed: {e}"), Instant::now()));
+                            flow.save_load_failed();
                             if flow.state == State::Menu
                                 && let Command::OpenMenu(m) = flow.load_failed()
                             {
@@ -2367,6 +2372,65 @@ mod tests {
         let second_voice = s.dialog_voice.expect("line 1 spoken wav started");
         assert_ne!(first_voice, second_voice);
         assert!(audio.is_voice_playing(second_voice));
+    }
+
+    #[test]
+    fn session_load_saved_restores_custom_campaign_team() {
+        let Some(gd) = rhviewer::gamedata::test_game_data() else { return };
+        let bank = SpriteBank::open_game(&gd).unwrap();
+        let mut sys = TextSystem::load(&gd).unwrap();
+        let canvas = Canvas::from_surface(Surface::new(1280, 720, PixelFormat::RGBA32).unwrap()).unwrap();
+        let creator = canvas.texture_creator();
+
+        let mut c = Campaign::load(&gd, 1).unwrap();
+        let mission = "Emb01_FoA_EC";
+        let mid = c.by_file(mission).unwrap().id.clone();
+        c.band = vec![
+            rhviewer::campaign::Member::new(0), // RobinHood
+            rhviewer::campaign::Member::new(3), // Friar Tuck
+            rhviewer::campaign::Member::new(4), // Stuteley
+        ];
+        c.team = vec![0, 1, 2];
+        c.current = Some(mid);
+        let mut flow = GameFlow::new(Some(c));
+        flow.in_campaign = true;
+        flow.mission = Some(mission.to_string());
+
+        let settings = MenuSettings::default();
+        let mut s = Session::load(&test_args(), &gd, &bank, &creator, &mut sys, mission, (1280, 720), &settings, Some(&flow)).unwrap();
+        assert_eq!(s.team, vec!["RobinHood", "Friar Tuck", "Stuteley"]);
+        play(&mut s, 0.5);
+
+        let hdr = SaveHeader {
+            version: rhviewer::save::SAVE_VERSION,
+            mission_name: s.scene.mission_name.clone(),
+            mission_title: mission.to_string(),
+            timestamp_secs: 0,
+            sim_tick: s.sim_tick,
+            in_campaign: true,
+            difficulty: settings.difficulty,
+        };
+        let st = SessionState {
+            time_bits: s.time.to_bits(),
+            sim_tick: s.sim_tick,
+            cam_x: s.cam.x,
+            cam_y: s.cam.y,
+            cam_zoom: s.cam.zoom,
+            selected_heroes: s.sel.heroes.clone(),
+            armed: s.armed,
+            script_focus: s.script_focus,
+            show_minimap: s.hud.show_minimap,
+            show_objectives: s.hud.show_objectives,
+            show_enemy_fov: s.hud.show_enemy_fov,
+            music_track: None,
+            music_pos_secs: 0.0,
+        };
+        let bytes = rhviewer::save::encode_mission_save_with_team(&hdr, &st, &s.scene, s.script.as_ref(), &s.team).unwrap();
+        let decoded = rhviewer::save::decode_mission_save(&bytes).unwrap();
+        let (loaded, loaded_st) = Session::load_saved(&test_args(), &gd, &bank, &creator, &mut sys, &decoded, (1280, 720), &settings).unwrap();
+        assert_eq!(loaded.team, s.team);
+        assert_eq!(loaded.scene.sprites.len(), s.scene.sprites.len());
+        assert_eq!(loaded_st, st);
     }
 }
 

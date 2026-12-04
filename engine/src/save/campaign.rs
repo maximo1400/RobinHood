@@ -141,7 +141,7 @@ impl CampaignProgress {
             c.current = self.current.clone();
             c.previous = self.previous.clone();
             c.level = self.level;
-            c.money = self.money;
+            c.money = self.money.max(0);
             c.prepare = self.prepare;
             c.flag_1c0 = self.flag_1c0;
             let band: Vec<Member> = self.band.iter().filter_map(|s| parse_member(s)).collect();

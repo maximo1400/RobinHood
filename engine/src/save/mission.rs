@@ -21,7 +21,7 @@ use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 pub const SAVE_MAGIC: &[u8; 6] = b"RHSAV\0";
-pub const SAVE_VERSION: u16 = 6;
+pub const SAVE_VERSION: u16 = 7;
 
 /// Lightweight metadata stored in the uncompressed save header for slot listings.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -106,14 +106,27 @@ pub fn format_timestamp(secs: u64) -> String {
     format!("{y:04}-{m:02}-{d:02} {hour:02}:{min:02}")
 }
 
-/// Encode the full mission state into versioned `.rhsav` bytes.
+/// Encode the full mission state into versioned `.rhsav` bytes (default SCOT heroes).
 pub fn encode_mission_save(
     header: &SaveHeader,
     session: &SessionState,
     scene: &crate::scene::Scene,
     script: Option<&ScriptRuntime>,
 ) -> Result<Vec<u8>> {
+    encode_mission_save_with_team(header, session, scene, script, &[])
+}
+
+/// Encode the full mission state into versioned `.rhsav` bytes, recording the deployed hero `.rhs`
+/// stem list (`team`, empty when loaded with default SCOT heroes) inside the CRC-verified payload.
+pub fn encode_mission_save_with_team(
+    header: &SaveHeader,
+    session: &SessionState,
+    scene: &crate::scene::Scene,
+    script: Option<&ScriptRuntime>,
+    team: &[String],
+) -> Result<Vec<u8>> {
     let mut pw = BinWriter::new();
+    pw.vec(team, |w, s| w.str(s));
     write_session(&mut pw, session);
     write_scene(&mut pw, scene);
     pw.opt(script.as_ref(), |w, rt| write_script(w, rt));
@@ -184,6 +197,8 @@ fn read_header(r: &mut BinReader<'_>) -> Result<SaveHeader> {
 /// Decoded save payload ready to restore onto a freshly loaded `Scene` and `Option<ScriptRuntime>`.
 pub struct DecodedSave {
     pub header: SaveHeader,
+    /// Deployed hero `.rhs` stems passed to `Scene::load_with_team` (empty = default SCOT heroes).
+    pub team: Vec<String>,
     payload: Vec<u8>,
 }
 
@@ -209,10 +224,17 @@ pub fn decode_mission_save(bytes: &[u8]) -> Result<DecodedSave> {
     if actual_crc != expected_crc {
         bail!("save CRC32 mismatch ({actual_crc:#010x} != {expected_crc:#010x})");
     }
-    Ok(DecodedSave { header, payload })
+    let mut pr = BinReader::new(&payload);
+    let team = pr.vec(|r| r.str())?;
+    Ok(DecodedSave { header, team, payload })
 }
 
 impl DecodedSave {
+    /// Deployed team slice for `Scene::load_with_team` (`None` when loaded with default SCOT heroes).
+    pub fn team_for_load(&self) -> Option<&[String]> {
+        (!self.team.is_empty()).then_some(self.team.as_slice())
+    }
+
     /// Apply the decoded save onto a freshly loaded `scene` and `script` for `header.mission_name`.
     pub fn restore(
         &self,
@@ -227,6 +249,7 @@ impl DecodedSave {
             );
         }
         let mut r = BinReader::new(&self.payload);
+        let _team = r.vec(|r| r.str())?;
         let session = read_session(&mut r)?;
         read_scene(&mut r, scene)?;
         let has_script = r.bool()?;
@@ -250,7 +273,18 @@ pub fn save_mission_to(
     scene: &crate::scene::Scene,
     script: Option<&ScriptRuntime>,
 ) -> Result<()> {
-    let bytes = encode_mission_save(header, session, scene, script)?;
+    save_mission_to_with_team(path, header, session, scene, script, &[])
+}
+
+pub fn save_mission_to_with_team(
+    path: &Path,
+    header: &SaveHeader,
+    session: &SessionState,
+    scene: &crate::scene::Scene,
+    script: Option<&ScriptRuntime>,
+    team: &[String],
+) -> Result<()> {
+    let bytes = encode_mission_save_with_team(header, session, scene, script, team)?;
     write_atomic(path, &bytes).with_context(|| format!("writing {}", path.display()))
 }
 
@@ -266,8 +300,19 @@ pub fn save_to_slot(
     scene: &crate::scene::Scene,
     script: Option<&ScriptRuntime>,
 ) -> Result<()> {
+    save_to_slot_with_team(slot, header, session, scene, script, &[])
+}
+
+pub fn save_to_slot_with_team(
+    slot: SaveSlot,
+    header: &SaveHeader,
+    session: &SessionState,
+    scene: &crate::scene::Scene,
+    script: Option<&ScriptRuntime>,
+    team: &[String],
+) -> Result<()> {
     let path = slot_path(slot).context("cannot determine save directory")?;
-    save_mission_to(&path, header, session, scene, script)
+    save_mission_to_with_team(&path, header, session, scene, script, team)
 }
 
 pub fn load_from_slot(slot: SaveSlot) -> Result<DecodedSave> {

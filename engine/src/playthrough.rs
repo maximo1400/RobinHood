@@ -9,7 +9,7 @@
 //! The strategic layer is played through the map buttons: a defence on offer is settled with coats
 //! of arms bought ([`MapHit::Buy`]) or merry men converted ([`MapHit::SendMen`] + the team screen),
 //! else an ambush is set ([`MapHit::Ambush`]) and played. A forced victory stands in for what the
-//! level would have given: [`AUTOPLAY_LOOT`] in the purse, every team member alive (recruits) and,
+//! level would have given: [`AUTOPLAY_LOOT`] in the purse, all enemy soldiers spared (recruits) and,
 //! in an ambush, one coat of arms (`WinBlazon`) **[eng]**.
 
 use crate::campaign::{AUTOPLAY_LOOT, Campaign, MissionType, OUTRO_FILE};
@@ -385,7 +385,12 @@ pub fn walk(flow: &mut GameFlow, template: &Campaign, opts: &WalkOptions, hook: 
                     }
                     flow.mission_over(Outcome::Defeat);
                     let choices = flow.outcome_choices();
-                    if choices != [OutcomeChoice::Retry, OutcomeChoice::Menu] {
+                    let expected = if kind == MissionType::Attack {
+                        vec![OutcomeChoice::Next, OutcomeChoice::Retry, OutcomeChoice::Menu]
+                    } else {
+                        vec![OutcomeChoice::Retry, OutcomeChoice::Menu]
+                    };
+                    if choices != expected {
                         issue!("{stem} defeat screen offers {choices:?}");
                     }
                     let mut after = progress(flow);

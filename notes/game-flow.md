@@ -16,7 +16,7 @@ Menu (main / mission select / options)
                                                │      │                        │ Restart → Briefing (reload)
                                                │      │                        │ Quit → Menu
 Outcome(Victory|Defeat) <─ CheckVictoryCondition 1/2, or every hero dead/tied ─┘ (from Playing)
-  ├─ Next mission (campaign victory, a next mission exists) → Campaign::advance (below)
+  ├─ Next mission / Return to Sherwood (campaign victory, or lost strategic Attack) → Campaign::advance (below)
   ├─ Retry (R) → Briefing (reload; the campaign goes back to how it was when the mission started)
   └─ Main menu (Esc) → Menu
 ```
@@ -181,10 +181,9 @@ Issues found and fixed:
 - **Campaign saved too rarely** — only at New game and at a mission's end; a pick on the map or a sent
   team was lost when the game was closed. `GameFlow::campaign_dirty` makes the window loop save
   `campaign.toml` after every campaign step.
-- **Mid-mission save of another mission** — loading a `.rhsav` now restores its `<slot>.campaign.toml`
-  sidecar (`MissionCampaign` start + live state, matching `FUN_00511340`), rewinding the campaign when
-  an older save is loaded; a save without a sidecar still plays as a free mission if it does not match
-  the current campaign mission.
+- **Mid-mission save of another mission** — loading a `.rhsav` (v7) restores its deployed hero team directly from the payload (passing it to `Scene::load_with_team`, preventing sprite-count mismatches on custom teams even without a sidecar) and restores its `<slot>.campaign.toml` sidecar (`MissionCampaign` start + live state, matching `FUN_00511340`), rewinding the campaign when an older save is loaded; a save without a sidecar still plays as a free mission if it does not match the current campaign mission. Failed loads clear `loading_slot`.
+- **Defeated strategic Attack loop & stale defence banner** — losing a strategic Attack mission (`AA`/`AB`/`AC`) records `defeated`, drops the strategic level, and clears blazons; `Outcome::Defeat` now offers `"Return to Sherwood"` (`OutcomeChoice::Next`) alongside `Retry` and `Main menu`, and `play_campaign` (`Continue`) skips reloading a defeated strategic mission so it returns to HQ instead of looping. `Campaign::defence_result` is cleared once dismissed/acted on from the campaign map or when departing for a mission, and the strategic map panel includes a clickable `"Return to Sherwood"` button.
+- **Victory recruits & negative money clamp** — `GameFlow::absorb_script` counts spared vs killed enemy soldiers (`Role::Guard`, matching `FUN_004e3260` `0x4e32bf..0x4e3330`) instead of player heroes; `Campaign::absorb` clamps `money >= 0` so negative purse deltas can never softlock `Campaign::eligible`.
 
 Left open:
 - Whether the epilogue really waits for `RecordUnLockUser` in Game.exe (rather than for some other end)

@@ -96,7 +96,7 @@ Order/action system of Game.exe, and what `engine/src/actions/` implements. Tags
       set to **100** by the band-member constructors `0x55bc30` / `0x55bc90` and capped at 100 by healing.
     - So the PC KO scale is the hero's **current** health, not a constant. The soldier vtable `0x677ff4` has
       the same shape (`+0xc4` `0x48e620` / `+0xcc` `0x48e610` on `+0x4c8`, `+0xd4` `0x482150`), so a
-      soldier's scale is also its current health (the engine still uses the full health for NPCs).
+      soldier's scale is also its current health (wired in `on_npc_hit` before subtracting health damage).
     - In case 0x26 of `FUN_00472070` the victim calls `+0xd8(ko)` (0x47329b) **before** `+0xbc(health)`
       (0x4732b8): the KO is scaled by the health before the blow.
   - The meter is a u16 at `+0x1c8`, clamped to 0..300.
@@ -128,7 +128,7 @@ Order/action system of Game.exe, and what `engine/src/actions/` implements. Tags
   after the SBGeoBound (17 bytes, `FUN_00607c70`) and SBGeoPoint (8 bytes, `FUN_005fc2a0`), followed by u32
   `+0x80` and u32 `+0x84`: it is 70 bytes after the three strings, **not** the final u32 (a round-11 draft read the
   low half of `+0x84` and got 1–2) [bin].
-  - Values: **64** for every ordinary soldier record (0–51), 3 for records 52–58, 10 for record 59 [data].
+  - Values: **64** for records 0–51 and 63–67 (57 records total), 3 for records 52–58, 10 for records 59–62 (4 records) [data].
 - Decay driver: `FUN_00471b00` is the first call of the human tick `FUN_0048a980` (vtable `+0x28` of PC `0x677824`
   and generic human `0x677bf8`); the soldier tick `0x4a5890` (soldier vtable `0x677ff4+0x28`) ends by calling
   `FUN_0048a980` [bin]. `FUN_00471b00` itself staggers other work by `(id ^ frame) & 0x3f`, so it runs every 40 ms
@@ -560,8 +560,8 @@ Keyset1 (Level.res TEXT [151..178]):
     not checked).
 - Once lying (posture 3) the hero is hit normally (code ≠ 4), and `FUN_00474d60` plays no blow reaction for a
   lying sprite.
-- Every melee soldier profile has type 4 sweeps in slots 7 / 8 (anims 72 / 71; type 6 for the bosses, record 17),
-  and the officers a type 2 thrust in slot 0 [data]. Since the chooser ignores the crouch, **a guard fighting a
+- Every melee soldier profile has type 4 sweeps in slots 7 / 8 (anims 72 / 71; type 6 for riders, record 17 / 1-based 18, and Will, record 3; bosses, record 18 / 1-based 19, have type 4),
+  and knights (records 16 / 25, 1-based 17 / 26) a type 2 thrust in slot 0 [data]. Since the chooser ignores the crouch, **a guard fighting a
   crouched hero eventually sweeps him flat and then hurts him**. That is what prevents melee immunity [bin + data].
 
 ### Resolution by the victim, `FUN_0047e7d0` (case 0x27 of `FUN_00472070`) [bin]
@@ -739,7 +739,7 @@ All projectiles share the trajectory solver `FUN_004b4260`.
   - apple: `Heard{Apple, to: target, pos: thrower}`;
   - purse: `Heard{Purse, radius 200}` at the landing point. No coins, and no −50 money;
   - whistle: `Heard{Whistle, 400}` at John's feet; no charge is used, because the data gives 0;
-  - meat: +80 health, capped at 100.
+  - meat / food: item 14 (+80 health, Tuck) and item 13 (+40 health, MerryManC), both mapped to `Order::EatMeat` and capped at 100.
 - The ammo count is `Hero::ammo[slot]`, and one charge is used per throw. The save version was 5 after round 13.
 - Round 15 replaced the stand-in range and speed; see below.
 
@@ -747,26 +747,27 @@ All projectiles share the trajectory solver `FUN_004b4260`.
 
 Code: `actions/items.rs` (state `Actions::items`), wiring in `actions/mod.rs`, AI in `ai/mod.rs`, tests in `actions/item_tests.rs`.
 
-**Trajectory solver `FUN_004b4260(out, delta, height, gravity, steps, target)`** [bin]:
+**Trajectory solver `FUN_004b4260(out, delta, height, gravity, steps, target)` + `FUN_004b44b0` / `0x4b82e0`** [bin]:
 - With `steps == 0`: steps = 2n, where n is the smallest value with Σ_{k=1..n} k·g·16.02 ≥ height.
 - Horizontal velocity = delta·0.5 / (steps + 1); vz = dz·0.5 / (steps + 1) + steps·g·8.01. The flight time does not depend on the distance.
-- Engine (`items::flight`): flight ticks = steps + 1, arc peak = height **[inf]**.
+- `FUN_004b44b0` (`0x4b52b2`) stamps `[node + 0xc] = 4` ticks per trajectory node, interpolated by `0x4b82e0`, so each segment takes **4 game ticks**. Catapult stone (`0x49eeb0` at `0x49efbd`) pushes `steps = 1`, hitting `cmp si, 1` (`0x4b42c4`) → 1 segment × 4 = 4 ticks.
+- Engine (`items::flight`): flight ticks = segments × 4, arc peak = height [bin].
 
-  | missile | height / gravity | steps | ticks |
-  |---|---|---|---|
-  | apple | 15 / 0.8 | 4 | 5 |
-  | purse | 15 / 0.2 | 6 | 7 |
-  | net | 30 / 0.6 | 6 | 7 |
-  | nest | 50 / 0.5 | 8 | 9 |
-  | stone | 0.001 / 0.1, flag 1 | 2 | 3 |
-  | coin | 3.0 / 0.1 | 4 | 5 |
+  | missile | height / gravity | solver steps | segments × 4 | ticks (s) |
+  |---|---|---|---|---|
+  | apple | 15 / 0.8 | 0 → 4 | 5 × 4 | 20 (0.80 s) |
+  | purse | 15 / 0.2 | 0 → 6 | 7 × 4 | 28 (1.12 s) |
+  | net | 30 / 0.6 | 0 → 6 | 7 × 4 | 28 (1.12 s) |
+  | nest | 50 / 0.5 | 0 → 8 | 9 × 4 | 36 (1.44 s) |
+  | stone | 0.001 / 0.1 | 1 (fixed) | 1 × 4 | 4 (0.16 s) |
+  | coin | 3.0 / 0.1 | 0 → 4 | 5 × 4 | 20 (0.80 s) |
 
 - **Throw range** [bin]: the click handlers `FUN_004df7b0` (apple) and `FUN_004dfe70` (net) post the element at once, with no approach. The engine therefore drops `THROW_RANGE` (300) and the approach for all throws. The range check inside `FUN_004e04c0` is **not decoded**.
 - **Missile sprites** [data]: `game/DATA/Characters/ACCESSORIES_{Apple,Stone,MoneyBag,Net,Wasp,WaspSting,Coin,Ale}.rhs`.
   - 195 standing (16 directions, 1 frame); 196 in flight (16 directions × 10 frames, set when thrown, `0xc4`); 197 lying (`0xc5`).
   - Net only: 221 falling over the victims (44 ticks), 222 holding them (loop, 79 ticks), 223, 224 torn / failed, 225, 226. Its 195 is the empty net.
   - `ACCESSORIES_Wasp` is the nest (landed = 197). `ACCESSORIES_WaspSting` anim 190 is one wasp.
-  - Engine: pool sprites (`Items::pool`) are created at load for the items the heroes carry, sized by charges. They are hidden while free.
+  - Engine: pool sprites (`Items::pool`) are created at load for the items the heroes carry, sized to cover all carried charges (`charges × COINS_PER_PURSE` coins, full `ale`/`net`/`nest`/`wasp` counts). They are hidden while free; unrendered `usize::MAX` placed items are never inserted. Arrow pool eviction filters `Missile::Arrow` only so bows never evict in-flight item missiles.
 
 **Net** (item 17, order 168, `FUN_0049f380`) [bin]:
 - Class vtable 0x6785dc, update 0x4b0a90, capture `FUN_004b0e50`, landing 0x4b09f0 (noise type 1).
@@ -789,7 +790,7 @@ Code: `actions/items.rs` (state `Actions::items`), wiring in `actions/mod.rs`, A
 - Within 10 px the wasp lands and waits `rand() % 60 + 1` ticks; then, if the target is conscious, it posts element 0x89 and dies.
 - Soldier accept `0x4a2590` case `0x89` (`0x4a29d1..0x4a2a8a`): posts AI message `0x1a` (`EVENT-WASP`); queues `N` copies of order `0xa6` (166, flailing), `N = profile u16 +0x42` (doubled if apple-marked `[+0xa3c] != 0`). No damage. When element `0x89` completes, `0x4a5774` → `FUN_0048d790` (`0x48d8bd..0x48d8db`) clears `[+0x4f4]` and posts AI message `0x1b` (`EVENT-WASP-AWAY`) [bin].
 - Soldier profile section 4 (`FUN_0056a7d0`, `0x56a975..0x56ab91`) [bin + data]: immediately after the 4-byte class code `+0x44`: `u16 +0x42` (`wasp_stings`: Guard A/B = 3, Soldier A/Archer/Crossbow/Trainer = 5, Officer = 7, Soldier B/VIPs = 10, Knights = 15, MerryMan = 1), `u8 +0x5c` (`flags`: bit 1 = rider `vfunc 0xf4`, bit 2 = `vfunc 0xf0`, bit 3 = armoured `vfunc 0xf8`), `u16 +0x54`, `u16 +0x52`, `u16 +0x50` (`ale_drunk`: Guard A = 75..55, Guard B = 100..80, Crossbow = 50..30, Officer = 25..5, Trainer = 100, others = 0).
-- Engine: `formats/profile.rs` parses `+0x42`, `+0x50`, `+0x5c`; wasps skip `armoured` soldiers, play `N = wasp_stings` (×2 if apple-marked) loops of anim 166 under combat lock in `(WONDERING, sub::WASP_IN_ARMOUR 0x24)` (blind, ignoring other events), and call `Ai::on_wasp_away` (`EVENT-WASP-AWAY` → `(WONDERING, WONDERING_LOOKING_1, 30 ticks)`) when flailing ends. Speed 6 px/tick, idle hover within 30 px and 1500-tick wasp lifetime remain **[inf]**.
+- Engine: `formats/profile.rs` parses `+0x42`, `+0x50`, `+0x5c`; wasps target enemy soldiers only (`Role::Guard`), skip `armoured` soldiers, play `N = wasp_stings` (×2 if apple-marked) loops of anim 166 under combat lock in `(WONDERING, sub::WASP_IN_ARMOUR 0x24)` (blind, ignoring other events), and call `Ai::on_wasp_away` (`EVENT-WASP-AWAY` → `(WONDERING, WONDERING_LOOKING_1, 30 ticks)`) when flailing ends. Speed 6 px/tick, idle hover within 30 px and 1500-tick wasp lifetime remain **[inf]**.
 - The apple mark is stored in `Npc::apple_until` = hit tick + 1500 [bin].
 
 **Ale** (item 12, order 241, or 323 when crouched; played as 248) [bin]:

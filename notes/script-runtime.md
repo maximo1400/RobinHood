@@ -41,7 +41,10 @@ Sectors with fewer than 3 points are rejected with a warning.
   `GetPath` (#9, `FUN_00571780`): `0x6c0b9c+8` (RAIL). The runtime assumes TUPO then POUF for
   patches and FARM doors in building order for gates **[I]**.
 - `IsPatchActive` (#144) returns the patch's first byte; `ActivatePatch` (#145, `FUN_00570e30`) calls
-  `FUN_00550150` and clears `0x6c0fa8+0x48d0`.
+  `FUN_00550150` and clears `0x6c0fa8+0x48d0`. `FUN_00550150`: an inactive patch switches on
+  (`0x5501d1`); an active one switches off only when repeatable (`[patch+1] == 0`, loader
+  `0x54f011..0x54f027` stores `flags[0] == 0` there), else the call is ignored (`0x550179`) [O].
+  `DeactivatePatch` (#146, `FUN_00570e50` → `FUN_00550220`) always clears `[patch+0]` (`0x550240`) [O].
 - `SetActorLocation(a, loc)` (#96, `FUN_005718d0`): `loc == NULL` deactivates the actor (+0x12 = 0)
   and marks it removed (+0x88 = 1); a later non-NULL location re-activates a removed actor. Only
   point locations are accepted (`loc+0x18 == 0`, else "Trying to set the actor location to a zone").
@@ -102,8 +105,11 @@ Natives that change scene objects queue a `host::WorldOp`; `ScriptRuntime::apply
 them to `Scene::world` / the AI / the action stimuli at the end of the tick. `sync_from_scene` reads
 patch on/off, door state and cart positions back, so the query natives see the scene's state.
 - **Patches** (#144–146, #244, #254) → `Scene::set_patch_active` / `set_patch_anim_active` /
-  `set_patch_flag_c` (masks, sight obstacles, nav doors). Initial state = TUPO/POUF `flags[0]`, as
-  `world::PatchSystem`. `ActivatePatch` / `DeactivatePatch` also emit sound 0x95 / 0x94 [O].
+  `set_patch_flag_c` (masks, sight obstacles, nav doors). Every patch starts inactive (constructor
+  `0x54ec14`) [O]; `flags[0] != 0` only marks it repeatable (`World::patch_repeatable`,
+  `PatchState::repeatable`). `Host::set_patch` resolves the `FUN_00550150` toggle itself and queues
+  `WorldOp::Patch` with the resulting state. The `0x94` / `0x95` ids passed to `FUN_005b76e0` there
+  are `SetAnimation` ids (the patch's 148 / 149 groups), not sounds: no `SoundEvent` is emitted [O].
   Patch *entities* hidden by `Deactivate` stay hidden; otherwise `PatchSystem` draws them.
 - **Doors**: `SetDoorActivation(on, gate)` (#191, `FUN_005787f0`) writes door+0xac→+0x34; modelled as
   `Scene::set_gate_open` (passable in the nav mesh) **[I]**. Gate flags +0x8c..+0x8f (#182–#189) are
@@ -153,7 +159,7 @@ patch on/off, door state and cart positions back, so the query natives see the s
   bits 0x404): state only. `TestPCActionTable253/255` (#253/#255): any PC on the map **[I]** (skills /
   items `FUN_0049d4f0` not modelled), like #209/#210.
 - Sound: #147–#151 queue `host::SoundEvent`s (play / stop / destroy a LOUD source, stop all, restart
-  ambients, plus effects 0xc0 / 0x94 / 0x95); `ScriptRuntime::take_sound_events` hands them to the
+  ambients, plus effect 0xc0); `ScriptRuntime::take_sound_events` hands them to the
   audio layer (not consumed by the game loop yet). `GetSoundSource` returns `FUN_005b4e00(i)` [O].
 - #172 / #173 / #261 return `EngineHost::campaign_current` / `game_flag_57` / `campaign_flag_1c0`
   (default 0; the campaign shell should set them). #139 stores `engine+0x4d84`. #162 DebugPrint → diag.

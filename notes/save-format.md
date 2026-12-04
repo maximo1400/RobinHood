@@ -83,7 +83,7 @@ Saving a campaign mission writes a sibling `<slot>.campaign.toml` (`MissionCampa
 
 ---
 
-## 4. Mission Savegames (`.rhsav`, version `6`)
+## 4. Mission Savegames (`.rhsav`, version `7`)
 
 Binary little-endian stream (`engine/src/save/codec.rs`). Floating-point values (`f32`/`f64`) are encoded via `.to_bits()` / `f*::from_bits()` for bit-exact deterministic restoration.
 
@@ -94,7 +94,7 @@ Uncompressed header prefix (allows `list_slots()` to scan all slots without deco
 | Offset / Field | Type | Description |
 | --- | --- | --- |
 | `magic` | `[u8; 6]` | `"RHSAV\0"` |
-| `version` | `u16` | `6` (v5: purse/apple/catapult/whistle/meat; v6: net/wasps/ale/strangle/items/missiles) |
+| `version` | `u16` | `7` (v5: purse/apple/catapult/whistle/meat; v6: net/wasps/ale/strangle/items/missiles; v7: deployed `team` `.rhs` stem list in payload) |
 | `mission_name` | `str` | `.rhm` stem (e.g. `"H01_Lin_VL"`), encoded as `u32 len + UTF-8` |
 | `mission_title` | `str` | Localized title from `.red` for UI display |
 | `timestamp_secs` | `u64` | Save wall-clock timestamp (Unix UTC seconds) |
@@ -108,20 +108,23 @@ Uncompressed header prefix (allows `list_slots()` to scan all slots without deco
 
 ### 4.2 Compressed Payload Sections
 
-On load, `Scene::load` and `ScriptRuntime::load` (without `ScriptRuntime::start`) reconstruct all immutable level/mission/profile/script assets in deterministic order; the payload then restores every mutable runtime field in order:
+On load, `decode_mission_save` verifies the CRC32 and reads the deployed `team` list (`Vec<String>`, empty when loaded with default SCOT heroes) from the start of the payload so the file is self-contained even without a `<slot>.campaign.toml` sidecar. `Scene::load_with_team` (passing `decoded.team_for_load()`) and `ScriptRuntime::load` (without `ScriptRuntime::start`) reconstruct all immutable level/mission/profile/script assets and per-hero item prop pools in deterministic order; the payload then restores every mutable runtime field in order:
 
-1. **`SessionState`**:
+1. **Deployed team**:
+   - `team: Vec<String>` — `.rhs` hero stems passed to `Scene::load_with_team` (empty = default SCOT heroes).
+2. **`SessionState`**:
    - `time_bits: u64`, `sim_tick: u64`
    - Camera `(cam_x, cam_y, cam_zoom)`, `script_focus: Option<(f32, f32)>`
    - `selected_heroes: Vec<usize>`, `armed: Option<Order>`
    - HUD toggles (`show_minimap`, `show_objectives`, `show_enemy_fov`)
-2. **`Scene` runtime state**:
+   - Music resume state (`music_track: Option<String>`, `music_pos_secs: f64`)
+3. **`Scene` runtime state**:
    - `sprites`: count-verified against `Scene::sprites.len()`; per sprite: `group`, `pos`, `origin`, `sort_y`, `anim`, `has_walk` (clears `walk` if false), `hidden`, `anim_start`, `anim_hold`, `motion: Option<Mover>` (`pos`, `area`, `layer`, `dir`, `path`, `next`, `running`, `anim`, `group`, `frame`, `frame_tick`, `anim_start`, `ticks`, `crouched`).
    - `nav`: `links[i].enabled` flags (`NavMesh`).
    - `ai` (`crate::ai::Ai`): `enabled`, `perception`, `range`, `forest`, `rng`, pending `events` (`AiEvent`), and all `npcs` (role, squad, patrol `path`/`path2`/`cursor`, `main`/`sub` state, `until` timer, `prog` `VecDeque<Cmd>`, `home`, `head`, `tracking`, `meter`, `body_meter`, `target`, `last_seen`, `lost`, `heard`, `goal`, `next_repath`, `locks`/`locked`, `fails`, `contact`, `ranged`, `body`, `known`, `next_act`, `noise`), rebuilding `sprite_npc`.
    - `actions` (`crate::actions::Actions`): `now`, `rng`, `arrow_sprites`, `purse`, `stolen`, `items` (`pool`, `nets`, `wasps`, `nests`, `ales`, `coins`), sorted `heroes` (`ammo`, `carrying`, `health`, `max_health`, `ko`, `state`, `sword`, `recover_at`, `next_strike`, `steps`, `running`, `approaching`), sorted `npcs` (`health`, `max_health`, `ko`, `state`, `tied`, `carried_by`, `dir`, `last`, `vel`, `recover_at`, `sword`, `acts`, `running`, `netted`, `apple_until`, `drunk`), `projectiles`, `stimuli` (`noises`, `hits`), and queued `events` (`ActionEvent`, including armed `Order` tags `0..=17` and `Missile`/`Effect`/`NpcEffect` variants).
    - `world` (`crate::world::WorldObjects`): `scrolls` (`status`, `collected`, `sprite`, `pending`, `events`), `carts` (`pos`, `facing`, `next_wp`, `speed`, `active`, `moving`, `anim_start`, `riders`), `patches` (`active`, `anim_active`, `flag_c`, `activated_at`, `mask_enabled`, `obstacle_enabled`, `door_enabled`).
-3. **`Option<ScriptRuntime>`**:
+4. **`Option<ScriptRuntime>`**:
    - `MissionVm`: `g_vars`, per-class `instances` (`class_index` + `h_vars`).
    - `EngineHost::world`: per-entity state (`pos`, `dir`, `layer`, `sprite`, `active`, `removed`, `invisible`, `blipped`, `dead`, `ko`, `tied`, `ai_locked`, `scripted`, `anim`, `path`, `walk_style`, `post`, sorted `properties`, sorted `custom`, `alert`, `ai_state`, `posture`, `action_state`, `attentive`, `emoticon`, `minimap`, `scroll_status`, `building`, `subordinates`, `character_available`, `moving`, `money`, `carried_scroll`, `forbidden_remarks`, `combat_trainer`, `take_target`), `temps`, `gates`, `patches`, `pcs`.
    - `EngineHost`: `camera`, `globals`, sorted `campaign`, `objectives`, `messages`, `new_sequences`, `ui_events`, `popups`, `mission_end_state`, `end_check_requested`, `outcome`, `user_locked`, `frozen`, `debrief_requested`, `ransom`, sorted `blazons`, `world_ops`, `sound_events`, `purse`, `campaign_current`, `campaign_flag_1c0`, `game_flag_57`, `engine_flag_4d84`, `context`, `self_object`, `current_handler`, `tick`, and private host fields (`popup_serial`, `rng`, `repulsors`, `selected`, `beam_me`).
