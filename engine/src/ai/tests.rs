@@ -168,3 +168,507 @@ fn materials_parse() {
     assert!(any > 0);
 }
 
+fn find_open_melee_guard(s: &Scene) -> Option<usize> {
+    let nav = s.nav.as_ref()?;
+    (0..s.ai.npcs.len()).find(|&i| {
+        let n = &s.ai.npcs[i];
+        let sp = &s.sprites[n.sprite];
+        n.role == Role::Guard
+            && !n.ranged
+            && !sp.hidden
+            && !n.locked
+            && sp.motion.as_deref().is_some_and(|m| m.area.is_some())
+            && !s.usable_strikes(n.sprite).is_empty()
+            && {
+                let f = s.ai.view(s, i).forward();
+                let gp = s.ai.pos(s, i);
+                let front = (gp.0 + 120.0 * f.0, gp.1 + 120.0 * f.1 / Y_STRETCH);
+                nav.resolve(front, Some(sp.motion.as_deref().unwrap().layer), 16).is_some()
+            }
+    })
+}
+
+fn lock_other_npcs(s: &mut Scene, keep: &[usize]) {
+    for (k, npc) in s.ai.npcs.iter_mut().enumerate() {
+        if !keep.contains(&k) {
+            npc.locked = true;
+            npc.locks = LockOwner::Script as u8;
+        }
+    }
+}
+
+fn post_guard_here(s: &mut Scene, g: usize) {
+    let gs = s.ai.npcs[g].sprite;
+    let dir = s.sprites[gs].motion.as_deref().unwrap().dir;
+    let gp = s.ai.pos(s, g);
+    let n = &mut s.ai.npcs[g];
+    (n.posted, n.home, n.main, n.sub, n.until) = (true, (gp, dir), main_state::DEFAULT, sub::ONPOST, u64::MAX);
+}
+
+fn place_rel(s: &mut Scene, sprite: usize, ref_sprite: usize, dist_px: f32, forward_dir: (f32, f32)) {
+    let gp = s.feet_of(ref_sprite);
+    let target = (gp.0 + dist_px * forward_dir.0, gp.1 + dist_px * forward_dir.1 / Y_STRETCH);
+    let area = s.sprites[ref_sprite].motion.as_deref().and_then(|m| m.area);
+    let layer = s.sprites[ref_sprite].motion.as_deref().map_or(0, |m| m.layer);
+    let resolved = s.nav.as_ref().and_then(|nv| nv.resolve(target, Some(layer), 32));
+    let (pos, ar, ly) = match resolved {
+        Some((a, p)) => (p, Some(a), s.nav.as_ref().unwrap().areas[a].layer),
+        None => (target, area, layer),
+    };
+    let sp = &mut s.sprites[sprite];
+    let a = sp.object().anchor;
+    let m = sp.motion.as_deref_mut().unwrap();
+    m.path.clear();
+    m.next = 0;
+    m.pos = pos;
+    m.area = ar;
+    m.layer = ly;
+    sp.pos = m.feet();
+    sp.origin = (sp.pos.0 - a.0 as i32, sp.pos.1 - a.1 as i32);
+    sp.sort_y = sp.pos.1;
+}
+
+/// Standing hero in front of a guard on real missions (H01_Lin_VL, H03_Der_MK): crosses shadow,
+/// detects per-tick (~40s at 100px), chases, strikes, hits, and keeps closing if hero steps back.
+#[test]
+fn guard_detects_standing_hero_chases_and_hits() {
+    let Some(gd) = test_game_data() else { return };
+    use crate::actions::ActionEvent;
+
+    for mission in ["H01_Lin_VL", "H03_Der_MK"] {
+        let mut s = Scene::load(&gd, mission).unwrap();
+        let g = find_open_melee_guard(&s).expect("melee guard");
+        let gs = s.ai.npcs[g].sprite;
+        let h = s.heroes()[0];
+        lock_other_npcs(&mut s, &[g]);
+        post_guard_here(&mut s, g);
+        let f = s.ai.view(&s, g).forward();
+        place_rel(&mut s, h, gs, 100.0, f);
+        assert!(s.ai.visibility(&s, g, h) > 0.7, "{mission}: guard cannot see standing hero");
+
+        let (mut shadow, mut det, mut strike, mut hit) = (None, None, None, None);
+        for t in 1..=1200u64 {
+            s.step(t);
+            if shadow.is_none() && s.ai.npcs[g].sub == sub::LOOKING_SHADOW {
+                shadow = Some(t);
+            }
+            if det.is_none()
+                && s.ai.events.iter().any(|e| matches!(e, AiEvent::Detected { npc, hero } if *npc == g && *hero == h))
+            {
+                det = Some(t);
+            }
+            for e in s.drain_action_events() {
+                if strike.is_none() && matches!(e, ActionEvent::Strike { by, .. } if by == gs) {
+                    strike = Some(t);
+                }
+                if hit.is_none() && matches!(e, ActionEvent::Hit { target, source: Some(src), .. } if target == h && src == gs) {
+                    hit = Some(t);
+                }
+            }
+            if hit.is_some() {
+                break;
+            }
+        }
+        assert!(shadow.is_some(), "{mission}: guard never entered LOOKING_SHADOW");
+        assert!(det.is_some_and(|t| t <= 1050), "{mission}: detection too slow ({det:?})");
+        assert!(strike.is_some(), "{mission}: guard never struck after detection");
+        assert!(hit.is_some(), "{mission}: guard never hit hero");
+    }
+
+    // If hero steps back slightly (12 px, previously frozen in SWORDFIGHT hysteresis), guard closes in and hits.
+    let mut s = Scene::load(&gd, "H01_Lin_VL").unwrap();
+    s.ai.prisms.clear();
+    s.ai.area_prism.clear();
+    let g = find_open_melee_guard(&s).expect("melee guard");
+    let gs = s.ai.npcs[g].sprite;
+    let h = s.heroes()[0];
+    lock_other_npcs(&mut s, &[g]);
+    let f = s.ai.view(&s, g).forward();
+    place_rel(&mut s, h, gs, 110.0, f);
+    let hp = s.feet_of(h);
+    {
+        let n = &mut s.ai.npcs[g];
+        (n.target, n.main, n.sub, n.last_seen, n.tracking) = (Some(h), main_state::ATTACKING, sub::RUNNING_TO_ENEMY, hp, true);
+    }
+    let (mut stepped, mut hits) = (false, 0);
+    for t in 1..=300u64 {
+        s.step(t);
+        if !stepped && s.ai.npcs[g].sub == sub::SWORDFIGHT {
+            stepped = true;
+            let hp = s.feet_of(h);
+            let gp = s.feet_of(gs);
+            let d = super::dist(gp, hp).max(1.0);
+            let away = (hp.0 + (hp.0 - gp.0) / d * 12.0, hp.1 + (hp.1 - gp.1) / d * 12.0 / Y_STRETCH);
+            let m = s.sprites[h].motion.as_deref_mut().unwrap();
+            m.pos = away;
+            s.sprites[h].pos = m.feet();
+        }
+        for e in s.drain_action_events() {
+            if matches!(e, ActionEvent::Hit { target, source: Some(src), .. } if target == h && src == gs) {
+                hits += 1;
+            }
+        }
+    }
+    assert!(stepped && hits >= 2, "guard froze on 12px step-back: stepped={stepped} hits={hits}");
+}
+
+/// Closer and faster-moving heroes are detected faster; behind/outside cone is unseen;
+/// crouching, forests and bushes reduce visibility.
+#[test]
+fn stealth_cone_crouch_forest_and_bushes() {
+    let Some(gd) = test_game_data() else { return };
+
+    let measure_ticks = |mission: &str, hero_idx: usize, dist_px: f32, mode: &str, angle_dir: (f32, f32)| -> Option<u64> {
+        let mut s = Scene::load(&gd, mission).unwrap();
+        s.ai.prisms.clear();
+        s.ai.area_prism.clear();
+        let g = find_open_melee_guard(&s).expect("guard");
+        let gs = s.ai.npcs[g].sprite;
+        let h = s.heroes()[hero_idx.min(s.heroes().len() - 1)];
+        lock_other_npcs(&mut s, &[g]);
+        post_guard_here(&mut s, g);
+        let f = s.ai.view(&s, g).forward();
+        let dir = (f.0 * angle_dir.0 - f.1 * angle_dir.1, f.1 * angle_dir.0 + f.0 * angle_dir.1);
+        place_rel(&mut s, h, gs, dist_px, dir);
+        let pos = s.feet_of(h);
+        let mut t = 0u64;
+        if mode == "crouch_walk" || mode == "crouch_stand" {
+            s.order_crouch(h, true).unwrap();
+            for _ in 0..25 {
+                t += 1;
+                s.step(t);
+            }
+            assert!(s.crouched(h), "hero did not crouch");
+        }
+        for step in 1..=600u64 {
+            t += 1;
+            if mode == "walk" || mode == "run" || mode == "crouch_walk" {
+                let m = s.sprites[h].motion.as_deref_mut().unwrap();
+                m.pos = pos;
+                m.path = vec![crate::nav::PathPoint { pos, area: m.area.unwrap_or(0), layer: m.layer, link: None }; 2];
+                m.next = 0;
+                m.running = mode == "run";
+            }
+            s.step(t);
+            if s.ai.events.iter().any(|e| matches!(e, AiEvent::Detected { npc, hero } if *npc == g && *hero == h)) {
+                return Some(step);
+            }
+        }
+        None
+    };
+
+    let t_run = measure_ticks("Emb01_FoA_EC", 0, 150.0, "run", (1.0, 0.0)).expect("run detected");
+    let t_walk = measure_ticks("Emb01_FoA_EC", 0, 150.0, "walk", (1.0, 0.0)).expect("walk detected");
+    let t_crouch = measure_ticks("Emb01_FoA_EC", 0, 150.0, "crouch_walk", (1.0, 0.0)).expect("crouch_walk detected");
+    assert!(t_run < 60, "running too slow: {t_run} ticks");
+    assert!(t_run < t_walk && t_walk < t_crouch, "expected run ({t_run}) < walk ({t_walk}) < crouch ({t_crouch})");
+
+    // Outside cone (90° right) or behind (-forward) at 120 px is never detected.
+    assert_eq!(measure_ticks("Emb01_FoA_EC", 0, 120.0, "walk", (0.0, 1.0)), None);
+    assert_eq!(measure_ticks("Emb01_FoA_EC", 0, 120.0, "walk", (-1.0, 0.0)), None);
+
+    // Forest reduces visibility for Tuck/Marian (V=50 in forest vs V=100 in town).
+    let mut s_for = Scene::load(&gd, "Emb01_FoA_EC").unwrap();
+    assert!(s_for.ai.forest);
+    assert_eq!(hero_visibility("Marian", true), 50.0);
+    assert_eq!(hero_visibility("Marian", false), 100.0);
+    assert_eq!(hero_visibility("FriarTuck", true), 50.0);
+    assert_eq!(hero_visibility("FriarTuck", false), 100.0);
+
+    // Crouching inside a HIRN/BUSH hiding spot hides the hero from a guard at > 20 px.
+    if let Some(bush) = s_for.world.bushes.bushes.first().copied() {
+        let g = find_open_melee_guard(&s_for).expect("guard");
+        let gs = s_for.ai.npcs[g].sprite;
+        let h = s_for.heroes()[0];
+        let bp = (bush.x as f32, bush.y as f32);
+        let m = s_for.sprites[h].motion.as_deref_mut().unwrap();
+        (m.pos, m.layer, m.crouched, m.running) = (bp, bush.layer, true, false);
+        let gm = s_for.sprites[gs].motion.as_deref_mut().unwrap();
+        gm.pos = (bp.0, bp.1 + 80.0 / Y_STRETCH);
+        gm.dir = 0; // facing up (-y) toward the bush
+        assert_eq!(s_for.ai.visibility(&s_for, g, h), 0.0, "crouched hero in bush should be hidden");
+        s_for.sprites[h].motion.as_deref_mut().unwrap().crouched = false;
+        assert!(s_for.ai.visibility(&s_for, g, h) > 0.0, "standing hero in bush is still visible");
+    }
+}
+
+/// Running behind a guard is heard and triggers SEEKING_HEARDSTEPS; crouch-sneaking behind is silent.
+#[test]
+fn hero_running_behind_guard_is_heard() {
+    let Some(gd) = test_game_data() else { return };
+
+    for (running, crouched, expect_heard) in [(true, false, true), (false, true, false)] {
+        let mut s = Scene::load(&gd, "H01_Lin_VL").unwrap();
+        let g = find_open_melee_guard(&s).expect("guard");
+        let gs = s.ai.npcs[g].sprite;
+        let h = s.heroes()[0];
+        lock_other_npcs(&mut s, &[g]);
+        post_guard_here(&mut s, g);
+        let f = s.ai.view(&s, g).forward();
+        place_rel(&mut s, h, gs, 60.0, (-f.0, -f.1));
+        let mut t = 0u64;
+        if crouched {
+            s.order_crouch(h, true).unwrap();
+            for _ in 0..25 {
+                t += 1;
+                s.step(t);
+            }
+            assert!(s.crouched(h));
+        }
+        let hp = s.feet_of(h);
+        let move_to = (hp.0 - f.1 * 80.0, hp.1 + f.0 * 80.0 / Y_STRETCH);
+        assert!(s.order_move(&[h], move_to, running) > 0);
+        let mut heard = false;
+        let mut detected = false;
+        for _ in 0..120 {
+            t += 1;
+            s.step(t);
+            heard |= s.ai.npcs[g].sub == sub::SEEKING_HEARDSTEPS_PRE_REACTIONTIME || s.ai.npcs[g].main >= main_state::SEEKING;
+            detected |= s.ai.events.iter().any(|e| matches!(e, AiEvent::Detected { npc, hero } if *npc == g && *hero == h));
+        }
+        assert_eq!(heard, expect_heard, "running={running} crouched={crouched} heard={heard}");
+        assert_eq!(detected, expect_heard, "running={running} crouched={crouched} detected={detected}");
+    }
+}
+
+/// Guard notices a knocked-out body, wakes it, calls an alert, and is not permanently locked out if interrupted.
+#[test]
+fn guard_notices_body_and_noises() {
+    let Some(gd) = test_game_data() else { return };
+    use crate::actions::{ActionEvent, Hit, NpcState};
+
+    let mut s = Scene::load(&gd, "H01_Lin_VL").unwrap();
+    let g = find_open_melee_guard(&s).expect("guard");
+    let b_idx = (0..s.ai.npcs.len())
+        .find(|&i| i != g && s.ai.npcs[i].role == Role::Guard && !s.sprites[s.ai.npcs[i].sprite].hidden && s.sprites[s.ai.npcs[i].sprite].motion.as_deref().is_some_and(|m| m.area.is_some()))
+        .expect("second guard");
+    let gs = s.ai.npcs[g].sprite;
+    let bs = s.ai.npcs[b_idx].sprite;
+    lock_other_npcs(&mut s, &[g]);
+    post_guard_here(&mut s, g);
+    let f = s.ai.view(&s, g).forward();
+    place_rel(&mut s, bs, gs, 120.0, f);
+    s.on_npc_hit(bs, None, Hit { health: 0, ko: 1000 });
+    let (mut saw_body, mut woke, mut alerted) = (false, false, false);
+    for t in 1..=500u64 {
+        s.step(t);
+        saw_body |= s.ai.npcs[g].sub == sub::BODY_REACTIONTIME;
+        alerted |= s.ai.events.iter().any(|e| matches!(e, AiEvent::Alert { npc, .. } if *npc == g));
+        for e in s.drain_action_events() {
+            woke |= matches!(e, ActionEvent::Awakened { target, .. } if target == bs);
+        }
+        if saw_body && woke && alerted && s.npc_state(bs) == Some(NpcState::Active) {
+            break;
+        }
+    }
+    assert!(saw_body && woke && alerted, "saw_body={saw_body} woke={woke} alerted={alerted}");
+    assert_eq!(s.npc_state(bs), Some(NpcState::Active));
+
+    // Action/arrow noise nearby puts guard into WONDERING_WATCHING then SEEKPOINT, then returns.
+    let mut s2 = Scene::load(&gd, "H01_Lin_VL").unwrap();
+    let g2 = find_open_melee_guard(&s2).expect("guard");
+    let gs2 = s2.ai.npcs[g2].sprite;
+    lock_other_npcs(&mut s2, &[g2]);
+    post_guard_here(&mut s2, g2);
+    let f2 = s2.ai.view(&s2, g2).forward();
+    let gp2 = s2.ai.pos(&s2, g2);
+    let noise_pt = (gp2.0 - f2.0 * 70.0, gp2.1 - f2.1 * 70.0 / Y_STRETCH);
+    s2.actions.stimuli.noises.push((noise_pt, 100.0, usize::MAX));
+    let (mut wondered, mut sought, mut returned) = (false, false, false);
+    for t in 1..=400u64 {
+        s2.step(t);
+        let n = &s2.ai.npcs[g2];
+        wondered |= n.sub == sub::WONDERING_WATCHING;
+        sought |= n.sub == sub::SEEKPOINT;
+        if sought && n.main == main_state::DEFAULT && n.sub == sub::ONPOST {
+            returned = true;
+            break;
+        }
+    }
+    assert!(wondered && sought && returned, "wondered={wondered} sought={sought} returned={returned}");
+    let _ = gs2;
+}
+
+/// Alert spreads to nearby guards (even if already wondering/seeking) and to guards who see a comrade fighting;
+/// a guard knocked out in one hit does not shout an alert.
+#[test]
+fn alerts_spread_across_guards() {
+    let Some(gd) = test_game_data() else { return };
+    use crate::actions::Hit;
+
+    let mut s = Scene::load(&gd, "H01_Lin_VL").unwrap();
+    s.ai.prisms.clear();
+    s.ai.area_prism.clear();
+    let guards: Vec<usize> = (0..s.ai.npcs.len())
+        .filter(|&i| {
+            let n = &s.ai.npcs[i];
+            n.role == Role::Guard && !n.ranged && !s.sprites[n.sprite].hidden && s.sprites[n.sprite].motion.as_deref().is_some_and(|m| m.area.is_some())
+        })
+        .collect();
+    let (g1, g2, g3) = (guards[0], guards[1], guards[2]);
+    let (gs1, gs2, gs3) = (s.ai.npcs[g1].sprite, s.ai.npcs[g2].sprite, s.ai.npcs[g3].sprite);
+    let h = s.heroes()[0];
+    lock_other_npcs(&mut s, &[g1, g2, g3]);
+    post_guard_here(&mut s, g1);
+    post_guard_here(&mut s, g2);
+    post_guard_here(&mut s, g3);
+
+    let f = s.ai.view(&s, g1).forward();
+    let dir1 = s.sprites[gs1].motion.as_deref().unwrap().dir;
+    // g2 is within CALL_RADIUS (200px behind g1) and already WONDERING; g3 is 350px away (outside CALL_RADIUS) looking at g1.
+    place_rel(&mut s, gs2, gs1, 200.0, (-f.0, -f.1));
+    s.sprites[gs2].motion.as_deref_mut().unwrap().dir = dir1;
+    {
+        let gp2 = s.ai.pos(&s, g2);
+        let n2 = &mut s.ai.npcs[g2];
+        (n2.home, n2.main, n2.sub, n2.until) = ((gp2, dir1), main_state::WONDERING, sub::WONDERING_WATCHING, 200);
+    }
+    place_rel(&mut s, gs3, gs1, 350.0, (-f.0, -f.1));
+    s.sprites[gs3].motion.as_deref_mut().unwrap().dir = dir1; // facing g1
+    {
+        let gp3 = s.ai.pos(&s, g3);
+        s.ai.npcs[g3].home = (gp3, dir1);
+    }
+    place_rel(&mut s, h, gs1, 100.0, f);
+    let hp = s.feet_of(h);
+
+    let (mut g2_alerted, mut g3_alerted) = (false, false);
+    for t in 1..=200u64 {
+        let m = s.sprites[h].motion.as_deref_mut().unwrap();
+        m.pos = hp;
+        m.path = vec![crate::nav::PathPoint { pos: hp, area: m.area.unwrap_or(0), layer: m.layer, link: None }; 2];
+        m.next = 0;
+        m.running = true;
+        s.step(t);
+        g2_alerted |= matches!(s.ai.npcs[g2].sub, sub::SEEKING_COMBAT_ALERT_REACTIONTIME | sub::SEEKING_COMBAT_ALERT) || s.ai.npcs[g2].main == main_state::ATTACKING;
+        g3_alerted |= matches!(s.ai.npcs[g3].sub, sub::SEEKING_COMBAT_ALERT_REACTIONTIME | sub::SEEKING_COMBAT_ALERT) || s.ai.npcs[g3].main == main_state::ATTACKING;
+    }
+    assert!(g2_alerted, "nearby WONDERING guard g2 did not respond to call_help");
+    assert!(g3_alerted, "guard g3 seeing g1 fighting did not react (SEESFRIENDINTROUBLE)");
+
+    // Silent one-hit KO does not cause the disabled victim to shout call_help.
+    let mut s2 = Scene::load(&gd, "H01_Lin_VL").unwrap();
+    lock_other_npcs(&mut s2, &[g1, g2]);
+    place_rel(&mut s2, gs2, gs1, 100.0, (-f.0, -f.1));
+    s2.on_npc_hit(gs1, Some(h), Hit { health: 0, ko: 1000 });
+    s2.step(1);
+    assert!(
+        !s2.ai.events.iter().any(|e| matches!(e, AiEvent::Alert { npc, .. } if *npc == g1)),
+        "knocked-out guard should not shout call_help"
+    );
+}
+
+/// An alerted guard losing the hero runs to last_seen, searches (SEEKPOINT -> WATCHING -> LOOKING_1..3),
+/// and then returns to his patrol/post.
+#[test]
+fn alerted_guard_loses_hero_searches_then_returns() {
+    let Some(gd) = test_game_data() else { return };
+
+    let mut s = Scene::load(&gd, "H01_Lin_VL").unwrap();
+    let g = (0..s.ai.npcs.len())
+        .find(|&i| {
+            let n = &s.ai.npcs[i];
+            n.role == Role::Guard && !n.ranged && n.path.is_some() && !s.sprites[n.sprite].hidden && s.sprites[n.sprite].motion.as_deref().is_some_and(|m| m.area.is_some())
+        })
+        .expect("patrolling guard");
+    let gs = s.ai.npcs[g].sprite;
+    let h = s.heroes()[0];
+    lock_other_npcs(&mut s, &[g]);
+    let f = s.ai.view(&s, g).forward();
+    place_rel(&mut s, h, gs, 100.0, f);
+    {
+        let hp = s.feet_of(h);
+        let n = &mut s.ai.npcs[g];
+        (n.target, n.main, n.sub, n.last_seen, n.tracking) = (Some(h), main_state::ATTACKING, sub::RUNNING_TO_ENEMY, hp, true);
+    }
+    for t in 1..=20u64 {
+        s.step(t);
+    }
+    s.sprites[h].hidden = true;
+    let mut subs = Vec::new();
+    let mut returned = false;
+    for t in 21..=600u64 {
+        s.step(t);
+        let sb = s.ai.npcs[g].sub;
+        if subs.last() != Some(&sb) {
+            subs.push(sb);
+        }
+        if s.ai.npcs[g].main == main_state::DEFAULT && matches!(sb, sub::ONPOST | sub::ENROUTE | sub::GOTOROUTE) {
+            returned = true;
+            break;
+        }
+    }
+    let names: Vec<&str> = subs.iter().map(|&x| sub::name(x)).collect();
+    assert!(subs.contains(&sub::SEEKPOINT_WATCHING), "did not search: {names:?}");
+    assert!(subs.contains(&sub::WONDERING_LOOKING_1) && subs.contains(&sub::WONDERING_LOOKING_2), "did not look sidewards: {names:?}");
+    assert!(returned, "did not return to patrol: {names:?}");
+}
+
+/// Ranged guard shoots at range, and retires when hero gets inside RANGED_MIN, turns back to face hero, and shoots.
+#[test]
+fn ranged_guard_retires_turns_and_shoots() {
+    let Some(gd) = test_game_data() else { return };
+    use crate::actions::ActionEvent;
+
+    // Pick a ranged guard with open walk-area space behind and in front.
+    let mut picked = None;
+    for m in ["H01_Lin_VL", "H02_Not_EC", "H03_Der_MK"] {
+        let Ok(s) = Scene::load(&gd, m) else { continue };
+        let Some(nav) = s.nav.as_ref() else { continue };
+        let g = (0..s.ai.npcs.len()).find(|&i| {
+            let n = &s.ai.npcs[i];
+            let sp = &s.sprites[n.sprite];
+            if !(n.ranged && n.role == Role::Guard && !sp.hidden && sp.motion.as_deref().is_some_and(|m| m.area.is_some())) {
+                return false;
+            }
+            let gm = sp.motion.as_deref().unwrap();
+            let f = s.ai.view(&s, i).forward();
+            let gp = s.ai.pos(&s, i);
+            let front = (gp.0 + 50.0 * f.0, gp.1 + 50.0 * f.1 / Y_STRETCH);
+            let back = (gp.0 - 120.0 * f.0, gp.1 - 120.0 * f.1 / Y_STRETCH);
+            let Some((fa, fp)) = nav.resolve(front, Some(gm.layer), 8) else { return false };
+            let Some((ba, bp)) = nav.resolve(back, Some(gm.layer), 8) else { return false };
+            super::dist(gp, fp) > 40.0
+                && super::dist(gp, bp) > 90.0
+                && nav.find_path_caps(gm.area.unwrap(), gp, fa, fp, crate::nav::Caps::NPC).is_some()
+                && nav.find_path_caps(gm.area.unwrap(), gp, ba, bp, crate::nav::Caps::NPC).is_some()
+        });
+        if let Some(g) = g {
+            picked = Some((s, g));
+            break;
+        }
+    }
+    let (mut s, g) = picked.expect("open-ground ranged guard");
+    s.ai.prisms.clear();
+    s.ai.area_prism.clear();
+    let gs = s.ai.npcs[g].sprite;
+    let h = s.heroes()[0];
+    lock_other_npcs(&mut s, &[g]);
+    let f = s.ai.view(&s, g).forward();
+    place_rel(&mut s, h, gs, 50.0, f);
+    let hp = s.feet_of(h);
+    {
+        let n = &mut s.ai.npcs[g];
+        (n.target, n.main, n.sub, n.last_seen, n.tracking) = (Some(h), main_state::ATTACKING, sub::RUNNING_TO_ENEMY, hp, true);
+    }
+    let (mut retired, mut shot, mut hit) = (false, false, false);
+    for t in 1..=300u64 {
+        s.step(t);
+        retired |= s.ai.npcs[g].sub == sub::ARCHER_RETIRE;
+        for e in s.drain_action_events() {
+            shot |= matches!(e, ActionEvent::ArrowShot { by, target, .. } if by == gs && target == h);
+            hit |= matches!(e, ActionEvent::Hit { target, source: Some(src), .. } if target == h && src == gs);
+        }
+        if retired && shot && hit {
+            break;
+        }
+    }
+    assert!(
+        retired && shot && hit,
+        "ranged guard failed to retire, turn, and hit: retired={retired} shot={shot} hit={hit} final=({}, {}) d={:.1}",
+        s.ai.npcs[g].main,
+        sub::name(s.ai.npcs[g].sub),
+        super::dist(s.feet_of(gs), s.feet_of(h)),
+    );
+}
+

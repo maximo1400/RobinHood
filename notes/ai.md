@@ -77,7 +77,8 @@ Seeing a human, `FUN_00489680` **[C]**:
    ×1 **[C]**. 2/3 are walk/run (8/9 the same in a second stance) **[I from the toggle]**.
    Engine: idle ×1, walk ×3, run ×20.
 
-Target point height: z+30 **[I]** (target vfunc +0x30 not traced).
+- Target point height: z+30 standing **[I]**, z+18 crouched **[inf]** (target vfunc +0x30 not traced).
+- Bushes (`Scene::is_in_bush`) **[inf]**: a crouched hero inside a `HIRN/BUSH` spot is hidden beyond 20 px unless already in close melee (`ATTACKING` within 60 px); a standing/walking hero in a bush gets ×0.25 visibility beyond 40 px.
 
 ### 3D model and occlusion
 
@@ -106,7 +107,7 @@ Target point height: z+30 **[I]** (target vfunc +0x30 not traced).
 - The engine takes the material from the level TEXT chunk (`u16 n × {u8 material, poly}` **[D]**:
   parses exactly in all tested levels).
 - NPCs check every 3 ticks while not in state 4. On the rising edge they get HEAR type 3 (walk) or
-  13 (run) **[C]**.
+  13 (run) **[C]**; crouched sneak-walking scales footstep noise by ×0.5 **[inf]**. Both `DEFAULT` and `WONDERING` guards react with `HEARDSTEPS`, and `SEEKING` guards (non-combat-alert) redirect to fresh footsteps **[inf]**.
 
 ## Suspicion meter (`FUN_00487d00`, `FUN_00488f60`, `FUN_004887a0`, `FUN_00488e00`, `FUN_00488b80`)
 
@@ -200,29 +201,30 @@ Target point height: z+30 **[I]** (target vfunc +0x30 not traced).
   `vfunc+0x10` call]**.
 - Engine chain (substate names **[C]**, transitions and timings **[inf]** unless noted):
   - **Stimuli** (`Actions::stimuli`, filled by `noise()` and hits, cleared each action step):
-    - a hero hit on a guard counts as a VIEW;
-    - a sword / action noise inside its radius puts a DEFAULT guard in (2, WONDERING_WATCHING), then a
-      SEEKPOINT walk to the noise;
-    - a civilian who hears it flees or reports.
+    - a hero hit on a surviving, conscious guard counts as a VIEW (disabled/KO/dead guards do not shout alerts);
+    - a sword clash (`radius >= 200`) puts nearby guards (`main < ATTACKING`) into `SEEKING_COMBAT_ALERT_REACTIONTIME` (10 ticks) to reinforce **[inf]**; smaller noises put a `DEFAULT`/`WONDERING` guard in (2, `WONDERING_WATCHING`), then a `SEEKPOINT` walk to the noise (and redirect `SEEKPOINT`/`LOOKING` searches);
+    - a civilian who hears a loud noise flees or reports.
+  - **Friend in trouble** (`EVENT-SEESFRIENDINTROUBLE`) **[inf]**: a guard spotting an active `ATTACKING` comrade enters `SEEKING_COMBAT_ALERT_REACTIONTIME` toward the fight.
   - **Bodies**: dead / KO / tied NPCs in the cone fill a body meter (100 × sight score every 2 ticks;
-    trigger at 1000) → BODY_REACTIONTIME 0x6d → SEEKING_BODY 0x6e (run to the body) →
+    trigger at 1000) → BODY_REACTIONTIME 0x6d → SEEKING_BODY 0x6e (run to the body; if carried away or woken before arrival, search `last_seen`) →
     LOOKING_DEAD_BODY 0x71 (dead) or AWAKENING_SLEEPER 0x72 (KO / tied: kneel 158/159/160, the
-    body gets up) → alert call (`AiEvent::Alert`, squad SEEKING_COMBAT_ALERT).
+    body gets up) → alert call (`AiEvent::Alert`, squad and `CALL_RADIUS` SEEKING_COMBAT_ALERT).
   - **Missing comrade**: a squad member whose sprite is gone or down is noticed
     (LOOKING_FOR_CHARLY 0x13 / 0x14 → DETECTED_CHARLY 0x15) → alert.
   - **Civilians**: they see a hero in a fight or a body (CIVILIAN_ENEMY_REACTIONTIME 0x3c /
     CIVILIAN_BODY_REACTIONTIME 0x3d). Then either RUN_TO_ALERT_SOLDIERS 0xe5 (the nearest guard gets
     SEEKING_COMBAT_ALERT_REACTIONTIME and an `Alert` event) or FLEEING_PANIC 0xe0 away from the hero.
   - **Melee** (RUNNING_TO_ENEMY → SWORDFIGHT 0xa0):
-    - the soldier closes to 0.9 × the longest reach of his sword profile;
+    - the soldier closes to 0.9 × the longest reach of his sword profile (re-pathing every 4 ticks when < 150 px, 8 ticks otherwise, with cross-layer fallback **[inf]**); if the hero steps out of reach, he immediately resumes chasing;
     - he picks a random usable strike, action 67..75;
     - he waits 5..24 ticks between strikes;
     - strikes are resolved by `actions::sword::resolve` (`FUN_0047e7d0` **[C]**).
   - **Ranged** (`rhs` starts with archer / crossbow):
     - 70..400 px: BOW_LOADING 0xb1 / BOW_AIMING 0xb2 / BOW_SHOOTING 0xb0 (85 → 93 + arrow → 86), with a
       40-tick reload;
-    - closer than 70: ARCHER_RETIRE 0xb5, which backs off once, then melee.
-  - **Hero down**: MENACING_PC_IN_COMA 0xd9 for 100 ticks, then back to the route.
+    - closer than 70: ARCHER_RETIRE 0xb5, which backs off once, then turns to face the target (`BOW_AIMING`) and shoots or engages in melee.
+  - **Hero down**: MENACING_PC_IN_COMA 0xd9 for 100 ticks (interrupted immediately if another standing hero is seen), then back to the route.
+  - **Search fallback** **[inf]**: a chasing guard arriving at `last_seen` without sight for 12 ticks begins searching immediately (`SEEKPOINT_WATCHING` → `WONDERING_LOOKING_1..3`), instead of waiting the full 75 ticks stationary.
   - **Hit**: GOT_HIT 0xa9 while the hit animation plays.
 - Combat lock: an NPC held only by `LockOwner::Combat` is skipped, and its state is kept. Busy NPCs
   (an action queued in `Actions`) skip behaviour.

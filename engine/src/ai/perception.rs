@@ -21,6 +21,10 @@ pub const EYE_STANDING: f32 = 45.0;
 pub const EYE_RIDER: f32 = 60.0;
 /// Height of the point looked at on a target **[inf: target vfunc +0x30 not traced]**.
 pub const TARGET_HEIGHT: f32 = 30.0;
+/// Lower target height when crouched (`FUN_00478c20` crouched eye +25 vs standing +45) **[inf]**.
+pub const TARGET_CROUCHED: f32 = 18.0;
+/// Visibility multiplier when crouched (`FUN_00489680`: target posture 10 -> x0.5) **[C]**.
+pub const CROUCH_VIS_MULT: f32 = 0.5;
 
 /// Plane z = p·x + q·y + r.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
@@ -258,13 +262,21 @@ pub fn distance_score(dist: f32, range: f32) -> f32 {
     v.max(0.0)
 }
 
-/// Line of sight between two 3D points through all prisms (`FUN_004eff80` / `FUN_004f0230`).
-pub fn line_of_sight(prisms: &[Prism], a: [f32; 3], b: [f32; 3]) -> bool {
+/// Line of sight between two 3D points through enabled prisms (`FUN_004eff80` / `FUN_004f0230`).
+pub fn line_of_sight_if<F>(prisms: &[Prism], enabled: F, extra: &[Prism], a: [f32; 3], b: [f32; 3]) -> bool
+where
+    F: Fn(usize) -> bool,
+{
     // Points on opposite sides of z = 0 never see each other.
     if (a[2] > 0.0 && b[2] < 0.0) || (a[2] < 0.0 && b[2] > 0.0) {
         return false;
     }
-    !prisms.iter().any(|p| p.blocks(a, b))
+    !prisms.iter().enumerate().any(|(k, p)| enabled(k) && p.blocks(a, b)) && !extra.iter().any(|p| p.blocks(a, b))
+}
+
+/// Line of sight between two 3D points through all prisms (`FUN_004eff80` / `FUN_004f0230`).
+pub fn line_of_sight(prisms: &[Prism], a: [f32; 3], b: [f32; 3]) -> bool {
+    line_of_sight_if(prisms, |_| true, &[], a, b)
 }
 
 /// The view of one NPC at one moment.
@@ -287,6 +299,14 @@ impl View {
     /// Geometric part of `FUN_00489680` / `FUN_00489eb0` for a target point: `Some(dist)` if the
     /// target is inside the view (cone, or front half plane within 60 px) and in range.
     pub fn sees_point(&self, prisms: &[Prism], target: [f32; 3]) -> Option<f32> {
+        self.sees_point_if(prisms, |_| true, &[], target)
+    }
+
+    /// Same as [`Self::sees_point`], filtering prisms by `enabled` and also checking `extra` prisms.
+    pub fn sees_point_if<F>(&self, prisms: &[Prism], enabled: F, extra: &[Prism], target: [f32; 3]) -> Option<f32>
+    where
+        F: Fn(usize) -> bool,
+    {
         let d = [target[0] - self.eye[0], (target[1] - self.eye[1]) * Y_STRETCH, target[2] - self.eye[2]];
         let d2 = d[0] * d[0] + d[1] * d[1] + d[2] * d[2];
         if d2 > self.range * self.range {
@@ -307,7 +327,7 @@ impl View {
                 return None;
             }
         }
-        line_of_sight(prisms, self.eye, target).then_some(d2.sqrt())
+        line_of_sight_if(prisms, enabled, extra, self.eye, target).then_some(d2.sqrt())
     }
 }
 
