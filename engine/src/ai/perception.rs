@@ -262,6 +262,52 @@ pub fn distance_score(dist: f32, range: f32) -> f32 {
     v.max(0.0)
 }
 
+/// Lighting boost inside `DARK` lit zones (`FUN_0048db80`, `0x48e050..0x48e2ca`) **[C]**.
+///
+/// In night/fog missions (`mode & 6 != 0`), `base_range` (300 px) scales up toward `day_range` (400 px)
+/// when the observed character stands inside an active `DARK` polygon (`light = 1.0`) or near its
+/// centroid (`d < 10 -> 1.0`, `10..110 -> 1.05 - 0.005 * d`, `>= 110 -> 0.5`).
+pub fn lit_effective_range(
+    level: &Level,
+    mode: u32,
+    layer: u16,
+    pos: (f32, f32),
+    base_range: f32,
+    day_range: f32,
+) -> f32 {
+    if mode & 6 == 0 || base_range >= day_range {
+        return base_range;
+    }
+    let mut light = 0.5f32;
+    for z in &level.dark_zones {
+        if z.layer != layer || z.modes & mode == 0 || z.poly.is_empty() {
+            continue;
+        }
+        if crate::formats::level::point_in_poly(&z.poly, pos.0, pos.1) {
+            light = 1.0;
+            break;
+        }
+        let n = z.poly.len() as f32;
+        let (sx, sy) = z
+            .poly
+            .iter()
+            .fold((0.0f32, 0.0f32), |acc, &(x, y)| (acc.0 + x as f32, acc.1 + y as f32));
+        let (cx, cy) = (sx / n, sy / n);
+        let d = (pos.0 - cx).hypot(pos.1 - cy);
+        let f = if d < 10.0 {
+            1.0
+        } else if d >= 110.0 {
+            0.5
+        } else {
+            1.05 - 0.005 * d
+        };
+        light = light.max(f);
+    }
+    light = light.clamp(0.5, 1.0);
+    let t = 2.0 * light - 1.0;
+    (1.0 - t) * base_range + t * day_range
+}
+
 /// Line of sight between two 3D points through enabled prisms (`FUN_004eff80` / `FUN_004f0230`).
 pub fn line_of_sight_if<F>(prisms: &[Prism], enabled: F, extra: &[Prism], a: [f32; 3], b: [f32; 3]) -> bool
 where

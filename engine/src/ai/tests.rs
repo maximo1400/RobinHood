@@ -1432,3 +1432,107 @@ fn ai_detours_around_script_repulsive_point() {
     let combat_path = &s.sprites[gs].motion.as_deref().unwrap().path;
     assert_eq!(combat_path.len(), 2, "ATTACKING NPC should ignore repulsor, got {combat_path:?}");
 }
+
+#[test]
+fn dark_lit_zone_extends_night_sight_range() {
+    use crate::formats::level::{DarkZone, Level};
+
+    // Formula verification (`FUN_0048db80` at `0x48e050..0x48e2ca`).
+    let mut lv = Level::default();
+    lv.dark_zones.push(DarkZone {
+        layer: 0,
+        poly: vec![(0, 0), (40, 0), (40, 40), (0, 40)],
+        modes: 4,
+    });
+    assert!((perception::lit_effective_range(&lv, 4, 0, (20.0, 20.0), 300.0, 400.0) - 400.0).abs() < 1e-4);
+    assert!((perception::lit_effective_range(&lv, 4, 0, (80.0, 20.0), 300.0, 400.0) - 350.0).abs() < 1e-4);
+    assert!((perception::lit_effective_range(&lv, 4, 0, (140.0, 20.0), 300.0, 400.0) - 300.0).abs() < 1e-4);
+    assert!((perception::lit_effective_range(&lv, 1, 0, (20.0, 20.0), 400.0, 400.0) - 400.0).abs() < 1e-4);
+    assert!((perception::lit_effective_range(&lv, 2, 0, (20.0, 20.0), 300.0, 400.0) - 300.0).abs() < 1e-4);
+
+    // Real night mission with an active DARK zone (`S04_Der_EC` / `H05_Lin_EC`).
+    let Some(gd) = test_game_data() else { return };
+    let mut found = None;
+    'search: for m in missions(&gd) {
+        let Ok(s) = Scene::load(&gd, &m) else { continue };
+        if s.mission.mode & 6 == 0 || s.level.dark_zones.is_empty() {
+            continue;
+        }
+        let Some(nav) = s.nav.as_ref() else { continue };
+        for g in 0..s.ai.npcs.len() {
+            if s.ai.npcs[g].role != Role::Guard {
+                continue;
+            }
+            let gs = s.ai.npcs[g].sprite;
+            if s.sprites[gs].hidden {
+                continue;
+            }
+            let Some(gm) = s.sprites[gs].motion.as_deref() else { continue };
+            if gm.layer != 0 {
+                continue;
+            }
+            for dz in &s.level.dark_zones {
+                if dz.layer != gm.layer || dz.modes & s.mission.mode == 0 || dz.poly.is_empty() {
+                    continue;
+                }
+                let n = dz.poly.len() as f32;
+                let center = dz.poly.iter().fold((0.0f32, 0.0f32), |acc, &(x, y)| {
+                    (acc.0 + x as f32 / n, acc.1 + y as f32 / n)
+                });
+                if !crate::formats::level::point_in_poly(&dz.poly, center.0, center.1) {
+                    continue;
+                }
+                for dir in 0..16u8 {
+                    let ang = f32::from(dir) * std::f32::consts::TAU / 16.0;
+                    let (fx, fy) = (ang.sin(), -ang.cos());
+                    // Guard stands 340 ground px from lit center, facing back toward `center`.
+                    let gx = center.0 - fx * 340.0;
+                    let gy = center.1 - fy * 340.0 / Y_STRETCH;
+                    if nav.locate((gx, gy), Some(gm.layer)).is_some()
+                        && perception::line_of_sight(
+                            &s.ai.prisms,
+                            [gx, gy, perception::EYE_STANDING],
+                            [center.0, center.1, perception::TARGET_HEIGHT],
+                        )
+                    {
+                        found = Some((m, g, gs, center, (gx, gy), dir));
+                        break 'search;
+                    }
+                }
+            }
+        }
+    }
+    let (mission, g, gs, lit_pos, guard_pos, dir) =
+        found.expect("night mission guard with clear 340px LOS into DARK zone");
+    let mut s = Scene::load(&gd, &mission).unwrap();
+    let hero = s.heroes()[0];
+    let guard_layer = s.sprites[gs].motion.as_deref().unwrap().layer;
+    {
+        let hm = s.sprites[hero].motion.as_deref_mut().unwrap();
+        hm.pos = lit_pos;
+        hm.area = s.nav.as_ref().unwrap().locate(lit_pos, Some(guard_layer));
+        hm.layer = guard_layer;
+        hm.crouched = false;
+        s.sprites[hero].hidden = false;
+    }
+    {
+        let gm = s.sprites[gs].motion.as_deref_mut().unwrap();
+        gm.pos = guard_pos;
+        gm.area = s.nav.as_ref().unwrap().locate(guard_pos, Some(guard_layer));
+        gm.layer = guard_layer;
+        gm.dir = dir;
+    }
+    s.ai.npcs[g].head = 0.0;
+    s.ai.npcs[g].tracking = false;
+
+    assert!(
+        s.ai.visibility(&s, g, hero) > 0.0,
+        "{mission}: guard at 340px should see hero standing inside DARK lit zone"
+    );
+    s.level.dark_zones.clear();
+    assert_eq!(
+        s.ai.visibility(&s, g, hero),
+        0.0,
+        "{mission}: guard at 340px should NOT see hero in unlit darkness (> 300px)"
+    );
+}

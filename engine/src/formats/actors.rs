@@ -45,6 +45,8 @@ pub struct Actor {
     pub anim: u16,
     pub class_code: Option<String>,
     pub ally: bool,
+    /// Projection sight-obstacle index (`BOYZ` `sight_area`, `-1` if none).
+    pub sight_area: i16,
     /// Money carried (OILE / BORG `wealth`, actor+0x4f0: script property 1, `ConfiscateMoney`).
     pub wealth: u32,
     pub path: Option<u16>,
@@ -78,6 +80,7 @@ impl Actor {
             anim: 0,
             class_code: None,
             ally: false,
+            sight_area: -1,
             wealth: 0,
             path: None,
             path2: None,
@@ -95,7 +98,7 @@ fn head(r: &mut Reader, a: &mut Actor) -> Result<()> {
     a.y = r.s16()?;
     a.facing = (r.u32()? & 15) as u8;
     a.action = r.u32()?;
-    r.s16()?; // sight_area
+    a.sight_area = r.s16()?;
     a.area = r.s16()?;
     a.layer = r.u16()?;
     r.u32()?; // light
@@ -123,6 +126,7 @@ pub fn parse_actors(m: &Mission, prof: &Profiles) -> Result<Vec<Actor>> {
         let mut a = Actor::new(ActorKind::Hero, i);
         (a.x, a.y, a.facing, a.action) = (h.x, h.y, (h.dir & 15) as u8, h.b);
         (a.area, a.layer, a.script) = (h.area as i16, h.layer, h.name.clone());
+        a.sight_area = h.c;
         out.push(a);
     }
     for tag in ["TOTO", "OILE", "BORG", "BOOM"] {
@@ -175,7 +179,7 @@ pub fn parse_actors(m: &Mission, prof: &Profiles) -> Result<Vec<Actor>> {
                     r.s16()?; // z
                     a.facing = (r.u32()? & 15) as u8;
                     a.anim = r.u32()? as u16;
-                    r.s16()?; // sight_area
+                    a.sight_area = r.s16()?;
                     a.area = r.s16()?;
                     a.layer = r.u16()?;
                     a.rhs = Some(r.str16()?);

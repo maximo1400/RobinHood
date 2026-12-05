@@ -586,9 +586,22 @@ impl Ai {
         if matches!(self.npcs[i].sub, sub::WASP_IN_ARMOUR | sub::UNDER_NET) {
             return 0.0;
         }
-        let v = self.view(scene, i);
+        let mut v = self.view(scene, i);
         let t = self.point3(scene, h);
         let sp = &scene.sprites[h];
+        if scene.mission.mode & 6 != 0 && self.range < RANGE_DAY && sight_regrow(&self.npcs[i]).is_none() {
+            let h_pos = sp.motion.as_deref().map_or((sp.pos.0 as f32, sp.pos.1 as f32), |m| m.pos);
+            let h_layer = sp.motion.as_deref().map_or(0, |m| m.layer);
+            let lit = perception::lit_effective_range(
+                &scene.level,
+                scene.mission.mode,
+                h_layer,
+                h_pos,
+                self.range,
+                RANGE_DAY,
+            );
+            v.range *= lit / self.range;
+        }
         let crouched = scene.crouched(h);
         if sp.kind == SpriteKind::Hero {
             let hp_map = sp.motion.as_deref().map_or((sp.pos.0 as f32, sp.pos.1 as f32), |m| m.pos);
