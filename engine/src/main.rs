@@ -6,6 +6,7 @@ use rhviewer::actions::quick::{QuickActions, QuickCommand};
 use rhviewer::actions::Order;
 use rhviewer::audio::mixer::VoiceId;
 use rhviewer::audio::triggers::{GameplayAudio, play_script_ui_event, resolve_dialog_wav};
+use rhviewer::audio::{MissionMusic, resolve_mission_music};
 use rhviewer::campaign::Campaign;
 use rhviewer::formats::bank::SpriteBank;
 use rhviewer::game::{self, Command, GameFlow, OutcomeChoice, State};
@@ -317,6 +318,12 @@ struct Session<'tc, C> {
     ui_press: bool,
     /// Enemy FOV key held this frame.
     fov_held: bool,
+    /// `MenuSettings::alpha_fov`: alpha-blended vs wireframe enemy FOV cones.
+    alpha_fov: bool,
+    /// Dynamic mission music state machine (`[ambient, alarm, fight]`).
+    music: MissionMusic,
+    /// Campaign purse at mission start when `in_campaign`, or `None` for standalone missions.
+    campaign_money: Option<i32>,
 }
 
 impl<'tc, C> Session<'tc, C> {
@@ -338,6 +345,7 @@ impl<'tc, C> Session<'tc, C> {
         sys.set_mission(&scene.mission_name);
         let mut renderer = SceneRenderer::new(creator, bank, &scene)?;
         renderer.outlines = settings.display_outlines;
+        renderer.transparent_shadows = settings.transparent_shadows;
         let mut hud = Hud::new(gd, sys, &scene)?;
         hud.set_view_size(view.0, view.1);
         let focus = args.at.unwrap_or_else(|| {
@@ -347,6 +355,16 @@ impl<'tc, C> Session<'tc, C> {
         let cam = game::camera_on(&scene, view, args.zoom, focus);
         let sel = Selection { heroes: scene.heroes().into_iter().take(1).collect(), ..Default::default() };
         let gameplay_audio = GameplayAudio::new(gd, &scene);
+        let music_tracks = resolve_mission_music(
+            flow.and_then(|f| f.campaign.as_ref()),
+            &scene.mission_name,
+            &scene.mission.level,
+            scene.mission.mode,
+        );
+        let campaign_money = flow
+            .filter(|f| f.in_campaign)
+            .and_then(|f| f.campaign.as_ref())
+            .map(|c| c.money);
         let mut s = Session {
             scene,
             team: team.unwrap_or_default(),
@@ -371,6 +389,9 @@ impl<'tc, C> Session<'tc, C> {
             pending_ui_events: Vec::new(),
             ui_press: false,
             fov_held: false,
+            alpha_fov: settings.alpha_fov,
+            music: MissionMusic::new(music_tracks),
+            campaign_money,
         };
         s.sync_hud(sys);
         Ok(s)
@@ -386,6 +407,7 @@ impl<'tc, C> Session<'tc, C> {
         decoded: &rhviewer::save::DecodedSave,
         view: (u32, u32),
         settings: &MenuSettings,
+        campaign: Option<&Campaign>,
     ) -> Result<(Self, SessionState)> {
         let mut scene = load_scene(gd, &decoded.header.mission_name, decoded.team_for_load())?;
         let mut script = if args.no_script { None } else { ScriptRuntime::load(gd, &scene)? };
@@ -393,6 +415,7 @@ impl<'tc, C> Session<'tc, C> {
         sys.set_mission(&scene.mission_name);
         let mut renderer = SceneRenderer::new(creator, bank, &scene)?;
         renderer.outlines = settings.display_outlines;
+        renderer.transparent_shadows = settings.transparent_shadows;
         let mut hud = Hud::new(gd, sys, &scene)?;
         hud.set_view_size(view.0, view.1);
         hud.show_minimap = st.show_minimap;
@@ -402,6 +425,17 @@ impl<'tc, C> Session<'tc, C> {
         cam.clamp((scene.backdrop.width, scene.backdrop.height), view);
         let sel = Selection { heroes: st.selected_heroes.clone(), ..Default::default() };
         let gameplay_audio = GameplayAudio::new(gd, &scene);
+        let music_tracks = resolve_mission_music(
+            campaign,
+            &scene.mission_name,
+            &scene.mission.level,
+            scene.mission.mode,
+        );
+        let campaign_money = decoded
+            .header
+            .in_campaign
+            .then(|| campaign.map(|c| c.money))
+            .flatten();
         let mut s = Session {
             scene,
             team: decoded.team.clone(),
@@ -426,6 +460,9 @@ impl<'tc, C> Session<'tc, C> {
             pending_ui_events: Vec::new(),
             ui_press: false,
             fov_held: false,
+            alpha_fov: settings.alpha_fov,
+            music: MissionMusic::from_restored(music_tracks, st.music_track.as_deref(), st.sim_tick),
+            campaign_money,
         };
         s.sync_hud(sys);
         Ok((s, st))
@@ -656,10 +693,64 @@ impl<'tc, C> Session<'tc, C> {
         rt.and_then(|rt| rt.outcome()).or_else(|| game::party_down(&self.scene, rt).then_some(Outcome::Defeat))
     }
 
+    fn apply_graphics_settings(&mut self, s: &MenuSettings) {
+        self.renderer.outlines = s.display_outlines;
+        self.renderer.transparent_shadows = s.transparent_shadows;
+        self.alpha_fov = s.alpha_fov;
+    }
+
+    fn set_campaign_money(&mut self, flow: &GameFlow) {
+        self.campaign_money = flow
+            .in_campaign
+            .then(|| flow.campaign.as_ref().map(|c| c.money))
+            .flatten();
+    }
+
+    /// Net money delta accumulated during the current mission (script `ConfiscateMoney` +
+    /// synced/pending thefts minus thrown purses).
+    fn session_purse_delta(&self) -> i32 {
+        if let Some(rt) = self.script.as_ref() {
+            let pending: i32 = self
+                .scene
+                .actions
+                .stolen
+                .iter()
+                .map(|&(sprite, amount)| {
+                    rt.host
+                        .world
+                        .entities
+                        .iter()
+                        .find(|e| e.sprite == Some(sprite))
+                        .filter(|e| e.money > 0)
+                        .map_or(amount, |e| e.money)
+                })
+                .sum();
+            rt.host.purse.saturating_add(pending)
+        } else {
+            self.scene.actions.purse
+        }
+    }
+
+    /// True if Robin can arm/throw a money purse (`FUN_00456d20`): requires
+    /// `campaign.money + session_purse_delta >= 50` in campaign missions; unrestricted standalone.
+    fn can_afford_purse(&self) -> bool {
+        self.campaign_money
+            .is_none_or(|m| m.saturating_add(self.session_purse_delta()) >= rhviewer::actions::PURSE_COST)
+    }
+
+    fn update_music(&mut self, audio: &mut rhviewer::audio::Audio) {
+        self.music.update(&self.scene, self.sim_tick, audio);
+    }
+
     /// Portraits, health, selection, objectives and the context cursor.
     fn sync_hud(&mut self, sys: &TextSystem) {
         let tick = self.tick();
         self.sel.heroes.retain(|&h| !self.scene.sprites[h].hidden);
+        let purse_ok = self.can_afford_purse();
+        self.hud.purse_available = purse_ok;
+        if self.armed == Some(Order::ThrowPurse) && !purse_ok {
+            self.armed = None;
+        }
         self.sync_script_selection();
         self.consume_script_ui(sys);
         self.hud.sync_from_scene(&self.scene, &self.sel.heroes, tick);
@@ -704,6 +795,13 @@ impl<'tc, C> Session<'tc, C> {
     /// slot arms it (Robin's bow with Little John also selected); the same slot again puts it away.
     fn arm_slot(&mut self, slot: usize) {
         let order = self.sel.heroes.iter().find_map(|&h| self.scene.slot_order(h, slot));
+        if order == Some(Order::ThrowPurse) && !self.can_afford_purse() {
+            eprintln!("not enough money to throw a purse (need £{})", rhviewer::actions::PURSE_COST);
+            if self.armed == Some(Order::ThrowPurse) {
+                self.armed = None;
+            }
+            return;
+        }
         if order.is_none() {
             eprintln!("action {} is not available for the selected heroes", slot + 1);
         }
@@ -731,6 +829,11 @@ impl<'tc, C> Session<'tc, C> {
     /// point `p`, or one the hero does on himself (whistle, leg of lamb) on any click.
     fn fire_armed_at(&mut self, order: Order, p: (f32, f32)) {
         let Some(h) = self.scene.armed_hero(&self.sel.heroes, order) else { return };
+        if order == Order::ThrowPurse && !self.can_afford_purse() {
+            eprintln!("not enough money to throw a purse (need £{})", rhviewer::actions::PURSE_COST);
+            self.gameplay_audio.on_hero_order(&self.scene, h, order, false, self.tick());
+            return;
+        }
         let r = if order.targets_ground() { self.scene.order_at(h, order, p) } else { self.scene.order_action(h, order, h) };
         self.gameplay_audio.on_hero_order(&self.scene, h, order, r.is_ok(), self.tick());
         if let Err(e) = r {
@@ -1143,7 +1246,7 @@ impl<'tc, C> Session<'tc, C> {
         self.renderer.draw(canvas, &self.scene, &self.cam, tick, dbg.opts)?;
         draw_orders(canvas, &self.scene, &self.cam, &self.sel, dbg.opts.overlay, dbg.graph, &[])?;
         if self.hud.show_enemy_fov || self.fov_held {
-            rhviewer::ai::overlay::draw(canvas, &self.scene, &self.scene.ai, &self.cam)?;
+            rhviewer::ai::overlay::draw_with_alpha(canvas, &self.scene, &self.scene.ai, &self.cam, self.alpha_fov)?;
         }
         // Script popups belong to the running mission (not under the briefing / result screens).
         if hud {
@@ -1203,17 +1306,26 @@ fn sync_difficulty(flow: &mut GameFlow, difficulty: rhviewer::ui::Difficulty) {
 }
 
 /// Level ambients (LOUD) and music of `scene`; audio problems only warn.
-fn start_level_audio(a: &mut rhviewer::audio::Audio, scene: &Scene) {
-    resume_level_audio(a, scene, None, 0.0);
+fn start_level_audio(a: &mut rhviewer::audio::Audio, scene: &Scene, mission_ambient: Option<&str>) {
+    resume_level_audio(a, scene, mission_ambient, None, 0.0);
 }
 
-fn resume_level_audio(a: &mut rhviewer::audio::Audio, scene: &Scene, saved_track: Option<&str>, saved_secs: f64) {
+fn resume_level_audio(
+    a: &mut rhviewer::audio::Audio,
+    scene: &Scene,
+    mission_ambient: Option<&str>,
+    saved_track: Option<&str>,
+    saved_secs: f64,
+) {
     let run = |a: &mut rhviewer::audio::Audio| -> Result<()> {
         if let Some(raw) = scene.level.raw_chunk("LOUD") {
             let loud = rhviewer::formats::loud::parse_loud_chunk(raw)?;
             a.set_level_sources_for_mode(&loud, scene.mission.mode);
         }
-        if let Some(track) = saved_track.or_else(|| rhviewer::audio::level_music_name(&scene.mission.level, scene.mission.mode)) {
+        if let Some(track) = saved_track
+            .or(mission_ambient)
+            .or_else(|| rhviewer::audio::level_music_name(&scene.mission.level, scene.mission.mode))
+        {
             a.resume_music(track, (saved_secs > 0.0).then_some(saved_secs))?;
         }
         Ok(())
@@ -1251,7 +1363,17 @@ fn run_game(args: &Args, gd: &Gd, bank: &SpriteBank) -> Result<()> {
     menu.has_campaign_progress = flow.campaign.as_ref().is_some_and(|c| c.has_progress());
     let mut cinematic: Option<rhviewer::video::Cinematic> = None;
     let mut video_cache = rhviewer::video::VideoTexture::new(&creator);
-    let mut dbg = Debug { keys: args.debug, opts: DrawOptions { overlay: args.overlay, labels: false }, graph: args.graph, frozen: false };
+    let mut dbg = Debug {
+        keys: args.debug,
+        opts: DrawOptions {
+            overlay: args.overlay,
+            labels: false,
+            transparent_shadows: menu.settings.transparent_shadows,
+            alpha_fov: menu.settings.alpha_fov,
+        },
+        graph: args.graph,
+        frozen: false,
+    };
     let mut session: Option<Session<_>> = None;
     let mut pending = Vec::new();
     let mut toast: Option<(String, Instant)> = None;
@@ -1405,7 +1527,7 @@ fn run_game(args: &Args, gd: &Gd, bank: &SpriteBank) -> Result<()> {
                     match Session::load(args, gd, bank, &creator, &mut sys, &name, view, &menu.settings, Some(&flow)) {
                         Ok(s) => {
                             if let Some(a) = audio.as_mut() {
-                                start_level_audio(a, &s.scene);
+                                start_level_audio(a, &s.scene, s.music.initial_track());
                             }
                             session = Some(s);
                             if args.skip_briefing {
@@ -1425,7 +1547,7 @@ fn run_game(args: &Args, gd: &Gd, bank: &SpriteBank) -> Result<()> {
                     match Session::load(args, gd, bank, &creator, &mut sys, &name, view, &menu.settings, Some(&flow)) {
                         Ok(s) => {
                             if let Some(a) = audio.as_mut() {
-                                start_level_audio(a, &s.scene);
+                                start_level_audio(a, &s.scene, s.music.initial_track());
                             }
                             session = Some(s);
                             if args.skip_briefing {
@@ -1459,13 +1581,15 @@ fn run_game(args: &Args, gd: &Gd, bank: &SpriteBank) -> Result<()> {
                 }
                 Command::LoadSave(slot) => {
                     match load_from_slot(slot)
-                        .and_then(|decoded| Session::load_saved(args, gd, bank, &creator, &mut sys, &decoded, view, &menu.settings).map(|(s, st)| (decoded.header, s, st)))
+                        .and_then(|decoded| Session::load_saved(args, gd, bank, &creator, &mut sys, &decoded, view, &menu.settings, flow.campaign.as_ref()).map(|(s, st)| (decoded.header, s, st)))
                     {
-                        Ok((hdr, s, st)) => {
-                            if let Some(a) = audio.as_mut() {
-                                resume_level_audio(a, &s.scene, st.music_track.as_deref(), st.music_pos_secs);
-                            }
+                        Ok((hdr, mut s, st)) => {
                             flow.save_loaded(hdr.mission_name.clone(), hdr.in_campaign);
+                            s.set_campaign_money(&flow);
+                            s.sync_hud(&sys);
+                            if let Some(a) = audio.as_mut() {
+                                resume_level_audio(a, &s.scene, s.music.initial_track(), st.music_track.as_deref(), st.music_pos_secs);
+                            }
                             eprintln!("loaded {} ({}, tick {})", slot.display_name(), hdr.mission_name, s.sim_tick);
                             let msg = non_empty_menu_text(&sys, 257, "Mission loaded!");
                             toast = Some((msg, Instant::now()));
@@ -1509,8 +1633,10 @@ fn run_game(args: &Args, gd: &Gd, bank: &SpriteBank) -> Result<()> {
                 Command::ApplySettings(s) => {
                     apply_settings(&s, audio.as_mut());
                     sync_difficulty(&mut flow, s.difficulty);
+                    dbg.opts.transparent_shadows = s.transparent_shadows;
+                    dbg.opts.alpha_fov = s.alpha_fov;
                     if let Some(x) = session.as_mut() {
-                        x.renderer.outlines = s.display_outlines;
+                        x.apply_graphics_settings(&s);
                     }
                     if let Err(e) = save_settings(&s) {
                         eprintln!("warning: saving settings: {e:#}");
@@ -1566,6 +1692,7 @@ fn run_game(args: &Args, gd: &Gd, bank: &SpriteBank) -> Result<()> {
                 s.advance(dt, view);
                 s.step_quick_action();
             }
+            s.set_campaign_money(&flow);
             s.sync_hud(&sys);
             if !s.popup_open() {
                 if let Some(o) = s.outcome()
@@ -1604,6 +1731,7 @@ fn run_game(args: &Args, gd: &Gd, bank: &SpriteBank) -> Result<()> {
                     }
                 }
                 a.update(s.cam.center(view), s.tick());
+                s.update_music(a);
                 s.flush_audio(a, &sys);
             } else {
                 s.discard_audio();
@@ -1688,7 +1816,7 @@ fn ui_screenshot(args: &Args, gd: &Gd, bank: &SpriteBank, ui: &str, out: &Path) 
     let mut tex = UiTextures::new(&creator);
     let mut tr = TextRenderer::new(&creator);
     let mouse = args.mouse.unwrap_or((args.size.0 as f32 * 0.5, args.size.1 as f32 * 0.5));
-    let dbg = Debug { opts: DrawOptions { overlay: args.overlay, labels: false }, graph: args.graph, ..Default::default() };
+    let dbg = Debug { opts: DrawOptions { overlay: args.overlay, labels: false, ..Default::default() }, graph: args.graph, ..Default::default() };
     let menu_screen = match ui {
         "menu" => Some(MenuScreen::Main),
         "select" => Some(MenuScreen::MissionSelect),
@@ -1912,7 +2040,7 @@ fn screenshot(args: &Args, gd: &Gd, scene: &mut Scene, mut script: Option<Script
     let mut canvas = Canvas::from_surface(surface)?;
     let creator = canvas.texture_creator();
     let mut renderer = SceneRenderer::new(&creator, bank, scene)?;
-    renderer.draw(&mut canvas, scene, &cam, tick, DrawOptions { overlay: args.overlay, labels: false })?;
+    renderer.draw(&mut canvas, scene, &cam, tick, DrawOptions { overlay: args.overlay, labels: false, ..Default::default() })?;
     if args.order.is_some() || args.overlay || args.graph {
         let sel = Selection { heroes: ordered, ..Default::default() };
         draw_orders(&mut canvas, scene, &cam, &sel, args.overlay || args.order.is_some(), args.graph, &planned)?;
@@ -2427,10 +2555,161 @@ mod tests {
         };
         let bytes = rhviewer::save::encode_mission_save_with_team(&hdr, &st, &s.scene, s.script.as_ref(), &s.team).unwrap();
         let decoded = rhviewer::save::decode_mission_save(&bytes).unwrap();
-        let (loaded, loaded_st) = Session::load_saved(&test_args(), &gd, &bank, &creator, &mut sys, &decoded, (1280, 720), &settings).unwrap();
+        let (loaded, loaded_st) = Session::load_saved(&test_args(), &gd, &bank, &creator, &mut sys, &decoded, (1280, 720), &settings, flow.campaign.as_ref()).unwrap();
         assert_eq!(loaded.team, s.team);
         assert_eq!(loaded.scene.sprites.len(), s.scene.sprites.len());
         assert_eq!(loaded_st, st);
+    }
+
+    #[test]
+    fn options_graphics_toggles_apply_at_load_and_live() {
+        let Some(gd) = rhviewer::gamedata::test_game_data() else { return };
+        let bank = SpriteBank::open_game(&gd).unwrap();
+        let mut sys = TextSystem::load(&gd).unwrap();
+        let canvas = Canvas::from_surface(Surface::new(1280, 720, PixelFormat::RGBA32).unwrap()).unwrap();
+        let creator = canvas.texture_creator();
+
+        let mut settings = MenuSettings::default();
+        settings.transparent_shadows = false;
+        settings.alpha_fov = false;
+        settings.display_outlines = true;
+
+        let mut s = Session::load(&test_args(), &gd, &bank, &creator, &mut sys, "H01_Lin_VL", (1280, 720), &settings, None).unwrap();
+        assert!(!s.renderer.transparent_shadows);
+        assert!(!s.alpha_fov);
+        assert!(s.renderer.outlines);
+
+        // Live toggle via ApplySettings helper updates all 3 graphics checkboxes immediately.
+        settings.transparent_shadows = true;
+        settings.alpha_fov = true;
+        settings.display_outlines = false;
+        s.apply_graphics_settings(&settings);
+        assert!(s.renderer.transparent_shadows);
+        assert!(s.alpha_fov);
+        assert!(!s.renderer.outlines);
+    }
+
+    #[test]
+    fn campaign_purse_disables_under_50_and_standalone_stays_unrestricted() {
+        let Some(gd) = rhviewer::gamedata::test_game_data() else { return };
+        let bank = SpriteBank::open_game(&gd).unwrap();
+        let mut sys = TextSystem::load(&gd).unwrap();
+        let canvas = Canvas::from_surface(Surface::new(1280, 720, PixelFormat::RGBA32).unwrap()).unwrap();
+        let creator = canvas.texture_creator();
+        let bindings = InputBindings::wasd();
+        let mut dbg = Debug::default();
+
+        // Campaign mission with £40 (< £50): purse is disabled, cannot be armed or thrown.
+        let mut c = Campaign::load(&gd, 1).unwrap();
+        c.money = 40;
+        let mut flow = GameFlow::new(Some(c));
+        flow.in_campaign = true;
+        flow.mission = Some("H01_Lin_VL".to_string());
+
+        let mut s = Session::load(&test_args(), &gd, &bank, &creator, &mut sys, "H01_Lin_VL", (1280, 720), &MenuSettings::default(), Some(&flow)).unwrap();
+        play(&mut s, 0.5);
+        let robin = *s.scene.actions.heroes.keys().find(|&&h| s.scene.sprites[h].label.starts_with("RobinHood")).unwrap();
+        let purse_slot = (0..3).find(|&k| s.scene.slot_order(robin, k) == Some(Order::ThrowPurse)).unwrap();
+        s.sel.heroes = vec![robin];
+        s.sync_hud(&sys);
+
+        assert!(!s.can_afford_purse());
+        assert!(!s.hud.purse_available);
+        assert!(!s.hud.action_slots.iter().find(|x| x.slot == purse_slot).unwrap().usable);
+
+        // Key J (action slot 3 = purse) must refuse arming.
+        s.handle_event(&key(Scancode::J, Keycode::J), &sys, &mut dbg, Mod::empty(), 0, (1280, 720), &bindings);
+        assert_eq!(s.armed, None);
+
+        // Even if ThrowPurse was somehow armed, fire_armed_at refuses to spend/throw.
+        let f = s.scene.feet_of(robin);
+        s.fire_armed_at(Order::ThrowPurse, (f.0 + 30.0, f.1));
+        assert_eq!(s.scene.actions.heroes[&robin].ammo[purse_slot], 6);
+
+        // Gaining £20 during the mission brings purse to £60 >= £50 and re-enables the slot.
+        s.script.as_mut().unwrap().host.purse += 20;
+        s.sync_hud(&sys);
+        assert!(s.can_afford_purse());
+        assert!(s.hud.purse_available);
+        assert!(s.hud.action_slots.iter().find(|x| x.slot == purse_slot).unwrap().usable);
+
+        s.handle_event(&key(Scancode::J, Keycode::J), &sys, &mut dbg, Mod::empty(), 0, (1280, 720), &bindings);
+        assert_eq!(s.armed, Some(Order::ThrowPurse));
+
+        // Standalone mission (!in_campaign) keeps purse unrestricted even with £0.
+        let mut standalone = Session::load(&test_args(), &gd, &bank, &creator, &mut sys, "H01_Lin_VL", (1280, 720), &MenuSettings::default(), None).unwrap();
+        play(&mut standalone, 0.5);
+        let r2 = *standalone.scene.actions.heroes.keys().find(|&&h| standalone.scene.sprites[h].label.starts_with("RobinHood")).unwrap();
+        standalone.sel.heroes = vec![r2];
+        standalone.sync_hud(&sys);
+        assert!(standalone.can_afford_purse());
+        standalone.handle_event(&key(Scancode::J, Keycode::J), &sys, &mut dbg, Mod::empty(), 0, (1280, 720), &bindings);
+        assert_eq!(standalone.armed, Some(Order::ThrowPurse));
+    }
+
+    #[test]
+    fn session_dynamic_music_resolves_campaign_tracks_and_respects_saved_track() {
+        let Some(gd) = rhviewer::gamedata::test_game_data() else { return };
+        let bank = SpriteBank::open_game(&gd).unwrap();
+        let mut sys = TextSystem::load(&gd).unwrap();
+        let canvas = Canvas::from_surface(Surface::new(1280, 720, PixelFormat::RGBA32).unwrap()).unwrap();
+        let creator = canvas.texture_creator();
+        let c = Campaign::load(&gd, 1).unwrap();
+        let flow = GameFlow::new(Some(c));
+
+        let mut s = Session::load(&test_args(), &gd, &bank, &creator, &mut sys, "H01_Lin_VL", (1280, 720), &MenuSettings::default(), Some(&flow)).unwrap();
+        assert_eq!(s.music.initial_track(), Some("Lincoln_D"));
+
+        // Save with Cast_Fight active and verify load_saved restores the Fight mood without thrashing.
+        let hdr = SaveHeader {
+            version: rhviewer::save::SAVE_VERSION,
+            mission_name: s.scene.mission_name.clone(),
+            mission_title: "H01".to_string(),
+            timestamp_secs: 0,
+            sim_tick: 50,
+            in_campaign: false,
+            difficulty: rhviewer::ui::Difficulty::Medium,
+        };
+        let st = SessionState {
+            time_bits: (2.0f64).to_bits(),
+            sim_tick: 50,
+            cam_x: s.cam.x,
+            cam_y: s.cam.y,
+            cam_zoom: s.cam.zoom,
+            selected_heroes: s.sel.heroes.clone(),
+            armed: None,
+            script_focus: None,
+            show_minimap: true,
+            show_objectives: true,
+            show_enemy_fov: false,
+            music_track: Some("Cast_Fight".to_string()),
+            music_pos_secs: 3.5,
+        };
+        let bytes = rhviewer::save::encode_mission_save_with_team(&hdr, &st, &s.scene, s.script.as_ref(), &s.team).unwrap();
+        let decoded = rhviewer::save::decode_mission_save(&bytes).unwrap();
+        let (mut loaded, loaded_st) = Session::load_saved(&test_args(), &gd, &bank, &creator, &mut sys, &decoded, (1280, 720), &MenuSettings::default(), flow.campaign.as_ref()).unwrap();
+        assert_eq!(loaded.music.current_mood(), rhviewer::audio::MusicMood::Fight);
+        assert_eq!(loaded.music.active_track(), Some("Cast_Fight"));
+
+        let mut audio = rhviewer::audio::Audio::new_offline(&gd).unwrap();
+        resume_level_audio(&mut audio, &loaded.scene, loaded.music.initial_track(), loaded_st.music_track.as_deref(), loaded_st.music_pos_secs);
+        assert_eq!(audio.current_music().map(|(n, _)| n), Some("Cast_Fight"));
+
+        // Advancing a few calm ticks does not immediately drop Cast_Fight (hysteresis holds).
+        loaded.sim_tick = 55;
+        loaded.update_music(&mut audio);
+        assert_eq!(audio.current_music().map(|(n, _)| n), Some("Cast_Fight"));
+
+        // Triggering an alarm on fresh session crossfades cleanly to Cast_Alarm.
+        let guard = s.scene.ai.npcs.iter().position(|n| n.role == rhviewer::ai::Role::Guard && !s.scene.sprites[n.sprite].hidden).unwrap();
+        start_level_audio(&mut audio, &s.scene, s.music.initial_track());
+        assert_eq!(audio.current_music().map(|(n, _)| n), Some("Lincoln_D"));
+        s.scene.ai.npcs[guard].main = rhviewer::ai::main_state::SEEKING;
+        s.sim_tick = 1;
+        s.update_music(&mut audio);
+        s.sim_tick = 1 + rhviewer::audio::music::ESCALATE_HOLD_TICKS;
+        s.update_music(&mut audio);
+        assert_eq!(audio.current_music().map(|(n, _)| n), Some("Cast_Alarm"));
     }
 }
 

@@ -96,3 +96,7 @@ pub const NETTED: u16 = 133;
 pub const DRINK_ALE: u16 = 165;
 /// Flail at a wasp: element 0x89 → order 0xa6, queued `profile +0x42` times [bin].
 pub const STUNG: u16 = 166;
+/// Soldier walk anim `0x8f` (143): played by soldier dispatcher `0x4a3040` case 6 when alert posture
+/// `[+0xa2c] != 0` (66 px / 22 ticks = 3 px/tick vs walk 6's 88 px / 22 ticks); used by the engine
+/// for drunk walking guards when present in `.rhs` (`0x4a34de`/`0x4a3565`).
+pub const DRUNK_WALK: u16 = 143;

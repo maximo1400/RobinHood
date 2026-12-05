@@ -52,10 +52,26 @@ impl Camera {
     }
 }
 
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Debug, Clone, Copy)]
 pub struct DrawOptions {
     pub overlay: bool,
     pub labels: bool,
+    /// Render sprite shadows as translucent darkening (`BlendMode::Mod`); `false` draws opaque
+    /// shadows in the level's shadow colour (`MenuSettings::transparent_shadows`).
+    pub transparent_shadows: bool,
+    /// Render enemy FOV cones in the F1 overlay with alpha-blended fills (`MenuSettings::alpha_fov`).
+    pub alpha_fov: bool,
+}
+
+impl Default for DrawOptions {
+    fn default() -> Self {
+        Self {
+            overlay: false,
+            labels: false,
+            transparent_shadows: true,
+            alpha_fov: true,
+        }
+    }
 }
 
 /// How a sprite is drawn (see `notes/rendering.md`).
@@ -81,14 +97,17 @@ struct SpriteInfo {
     outline: u16,
 }
 
-/// Texture cache key: frame, style and tint; masked frames also carry their map position.
+/// Texture cache key: frame, style, tint, and shadow/lighting flags; masked frames also carry
+/// their map position and outline toggle.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 struct FrameKey {
     frame: u32,
     style: Style,
     tinted: bool,
-    /// (x, y, layer, outline) of a masked placement; `None` when no mask applies.
-    masked: Option<(i32, i32, u16, u16)>,
+    transparent_shadows: bool,
+    lighting: bool,
+    /// (x, y, layer, outline, outlines_enabled) of a masked placement; `None` when no mask applies.
+    masked: Option<(i32, i32, u16, u16, bool)>,
 }
 
 /// Colour texture plus an optional multiply (`BlendMode::Mod`) texture for translucent shadows.
@@ -120,6 +139,9 @@ pub struct SceneRenderer<'tc, C> {
     pub occlusion: bool,
     /// Apply night/fog tint and the real shadow blend (on by default; off = round-2 look).
     pub lighting: bool,
+    /// Use translucent darkening (`BlendMode::Mod`) for soft shadows (`MenuSettings::transparent_shadows`);
+    /// when `false`, shadow pixels are drawn opaque in the level's shadow colour.
+    pub transparent_shadows: bool,
 }
 
 impl<'tc, C> SceneRenderer<'tc, C> {
@@ -159,6 +181,7 @@ impl<'tc, C> SceneRenderer<'tc, C> {
             outlines: false,
             occlusion: true,
             lighting: true,
+            transparent_shadows: true,
         })
     }
 
@@ -173,18 +196,18 @@ impl<'tc, C> SceneRenderer<'tc, C> {
         if w == 0 || h == 0 {
             return None;
         }
-        let lighting = self.lighting;
+        let lighting = key.lighting;
         if let Some(t) = occlusion::tint_for_mode(self.mode).filter(|_| key.tinted) {
             px.iter_mut().for_each(|c| *c = occlusion::tint_pixel(*c, t));
         }
-        if let Some((fx, fy, _, outline)) = key.masked {
-            let col = self.outlines.then_some(outline);
+        if let Some((fx, fy, _, outline, outlines_enabled)) = key.masked {
+            let col = outlines_enabled.then_some(outline);
             for m in masks.iter().filter_map(|&i| self.masks.get(i)?.as_ref()) {
                 occlusion::apply_mask(&mut px, w as i32, h as i32, fx, fy, m, col);
             }
         }
-        let hard_shadow = (key.style == Style::ElementHard && lighting).then(|| occlusion::shadow_color(self.mode));
-        let soft = lighting && key.style != Style::ElementHard;
+        let soft = lighting && key.transparent_shadows && key.style != Style::ElementHard;
+        let hard_shadow = (lighting && !soft).then(|| occlusion::shadow_color(self.mode));
         let mut rgba = Vec::with_capacity(px.len() * 4);
         let mut shadow = Vec::new();
         let mut any_shadow = false;
@@ -271,11 +294,14 @@ impl<'tc, C> SceneRenderer<'tc, C> {
                 && tints
                 && self.lighting
                 && !occlusion::in_lit_zone(&scene.level, self.mode, si.layer, feet);
+            let transparent_shadows = self.transparent_shadows && opts.transparent_shadows;
             let key = FrameKey {
                 frame: p.bank_frame,
                 style: si.style,
                 tinted,
-                masked: (!masks.is_empty()).then_some((p.x, p.y, si.layer, si.outline)),
+                transparent_shadows,
+                lighting: self.lighting,
+                masked: (!masks.is_empty()).then_some((p.x, p.y, si.layer, si.outline, self.outlines)),
             };
             let cache = if key.masked.is_some() { &self.masked } else { &self.frames };
             if !cache.contains_key(&key) {
@@ -289,7 +315,7 @@ impl<'tc, C> SceneRenderer<'tc, C> {
             }
         }
         if opts.overlay {
-            draw_overlay(canvas, scene, cam)?;
+            draw_overlay_with_alpha(canvas, scene, cam, opts.alpha_fov)?;
         }
         if opts.labels || opts.overlay {
             canvas.set_draw_color(Color::RGB(255, 255, 255));
@@ -399,6 +425,15 @@ fn dot<T: RenderTarget>(canvas: &mut Canvas<T>, cam: &Camera, x: f32, y: f32, r:
 /// script sectors magenta, bonuses gold, hero starts white/blue, actors (PC cyan, civilian white, enemy red,
 /// ally green, target orange) with a facing tick.
 pub fn draw_overlay<T: RenderTarget>(canvas: &mut Canvas<T>, scene: &Scene, cam: &Camera) -> Result<()> {
+    draw_overlay_with_alpha(canvas, scene, cam, true)
+}
+
+pub fn draw_overlay_with_alpha<T: RenderTarget>(
+    canvas: &mut Canvas<T>,
+    scene: &Scene,
+    cam: &Camera,
+    alpha_fov: bool,
+) -> Result<()> {
     let lv = &scene.level;
     canvas.set_blend_mode(BlendMode::None);
     for o in &lv.obstacles {
@@ -511,6 +546,73 @@ pub fn draw_overlay<T: RenderTarget>(canvas: &mut Canvas<T>, scene: &Scene, cam:
         dot(canvas, cam, x, y, 2.0, c)?;
     }
     // Guard/civilian AI: sight cones, suspicion meters, states.
-    crate::ai::overlay::draw(canvas, scene, &scene.ai, cam)?;
+    crate::ai::overlay::draw_with_alpha(canvas, scene, &scene.ai, cam, alpha_fov)?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::gamedata::test_game_data;
+    use sdl3::surface::Surface;
+
+    #[test]
+    fn draw_options_defaults_enable_transparent_shadows_and_alpha_fov() {
+        let opts = DrawOptions::default();
+        assert!(!opts.overlay);
+        assert!(!opts.labels);
+        assert!(opts.transparent_shadows);
+        assert!(opts.alpha_fov);
+    }
+
+    #[test]
+    fn transparent_shadows_toggle_changes_rendered_shadow_pixels_live() {
+        let Some(gd) = test_game_data() else { return };
+        let bank = SpriteBank::open_game(&gd).unwrap();
+        let scene = Scene::load(&gd, "H01_Lin_VL").unwrap();
+        let focus = scene.default_focus();
+        let cam = Camera::centered_on((focus.0 as f32, focus.1 as f32), (320, 240), 1.0);
+
+        let mut canvas = Canvas::from_surface(Surface::new(320, 240, PixelFormat::RGBA32).unwrap()).unwrap();
+        let creator = canvas.texture_creator();
+        let mut renderer = SceneRenderer::new(&creator, &bank, &scene).unwrap();
+        assert!(renderer.transparent_shadows);
+
+        fn render_pixels<'a, 'b>(
+            r: &mut SceneRenderer<'a, sdl3::surface::SurfaceContext<'b>>,
+            c: &mut Canvas<Surface<'b>>,
+            scene: &Scene,
+            cam: &Camera,
+            opts: DrawOptions,
+        ) -> Vec<u8> {
+            r.draw(c, scene, cam, 0, opts).unwrap();
+            let shot = c.read_pixels(None).unwrap().convert_format(PixelFormat::RGBA32).unwrap();
+            let (w, h, pitch) = (shot.width() as usize, shot.height() as usize, shot.pitch() as usize);
+            shot.with_lock(|px| {
+                (0..h).flat_map(|y| px[y * pitch..y * pitch + w * 4].to_vec()).collect()
+            })
+        }
+
+        let soft_px = render_pixels(&mut renderer, &mut canvas, &scene, &cam, DrawOptions::default());
+
+        // Toggle via SceneRenderer::transparent_shadows live (same renderer & cache).
+        renderer.transparent_shadows = false;
+        let hard_px = render_pixels(&mut renderer, &mut canvas, &scene, &cam, DrawOptions::default());
+        assert_ne!(soft_px, hard_px, "disabling transparent_shadows should change shadow pixels live");
+
+        // Toggling back restores exact translucent rendering.
+        renderer.transparent_shadows = true;
+        let soft_again = render_pixels(&mut renderer, &mut canvas, &scene, &cam, DrawOptions::default());
+        assert_eq!(soft_px, soft_again);
+
+        // DrawOptions::transparent_shadows = false also switches to opaque shadows.
+        let hard_via_opts = render_pixels(
+            &mut renderer,
+            &mut canvas,
+            &scene,
+            &cam,
+            DrawOptions { transparent_shadows: false, ..Default::default() },
+        );
+        assert_eq!(hard_px, hard_via_opts);
+    }
 }

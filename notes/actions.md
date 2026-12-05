@@ -762,7 +762,11 @@ Code: `actions/items.rs` (state `Actions::items`), wiring in `actions/mod.rs`, A
   | stone | 0.001 / 0.1 | 1 (fixed) | 1 × 4 | 4 (0.16 s) |
   | coin | 3.0 / 0.1 | 0 → 4 | 5 × 4 | 20 (0.80 s) |
 
-- **Throw range** [bin]: the click handlers `FUN_004df7b0` (apple) and `FUN_004dfe70` (net) post the element at once, with no approach. The engine therefore drops `THROW_RANGE` (300) and the approach for all throws. The range check inside `FUN_004e04c0` is **not decoded**.
+- **Throw range (`FUN_004e04c0` / `FUN_004a16c0`)** [bin]: the click handlers `FUN_004df7b0` (apple), `FUN_004df950` (purse), `FUN_004dfb50` (stone), `FUN_004dfcf0` (wasps), and `FUN_004dfe70` (net) post the element at once (no approach), gating on `BYTE [edi+0x471a]` set by hover cursor checks (`0x4dd91d..0x4dddd6`); `FUN_004e04c0` (`0x4e04c0..0x4e053e`) is the cursor target picker wrapper around `FUN_004c7d80`. The real maximum throw range check is **`FUN_004a16c0(proj_type, &pos, target)`** (`0x4a16c0..0x4a18b3`, also called from PC order checks `0x49cb1c..0x49ce85`):
+  - Jump table `0x4a1894` (types 4..11): catapult stone (`6`) = **`230.6`** (`0x4366999a` at `0x4a172d`); apple (`4`), purse (`7`), net (`9`), and wasps' nest (`11`) = **`345.9`** (`0x43acf333` at `0x4a1737`).
+  - `dy` is stretched by **`1.33`** (`[0x677b68]` at `0x4a17a4` / `0x4a182f`).
+  - Let `dz = hero_z - target_z`: downhill (`dz > 0`) uses radius `r = max_range + dz · tan(0.1)` (`0x3dcccccd` at `0x4a17b2`) and checks `dx² + (dy · 1.33)² < r²`; level/uphill (`dz <= 0`) checks `dx² + (dy · 1.33)² + dz² < max_range²`.
+  - Engine (`Scene::in_throw_range` in `actions/mod.rs`: `THROW_RANGE = 345.9`, `CATAPULT_RANGE = 230.6`, `THROW_Y_STRETCH = 1.33`, `THROW_DOWNHILL_SLOPE = 0.1`): enforced in `order_action` (`ThrowApple | Catapult`), `order_at` (`ThrowPurse | ThrowNet | ThrowWasps`), and key-frame launch (`Effect::Throw`), returning `Err("out of range")` past the limit [bin].
 - **Missile sprites** [data]: `game/DATA/Characters/ACCESSORIES_{Apple,Stone,MoneyBag,Net,Wasp,WaspSting,Coin,Ale}.rhs`.
   - 195 standing (16 directions, 1 frame); 196 in flight (16 directions × 10 frames, set when thrown, `0xc4`); 197 lying (`0xc5`).
   - Net only: 221 falling over the victims (44 ticks), 222 holding them (loop, 79 ticks), 223, 224 torn / failed, 225, 226. Its 195 is the empty net.
@@ -772,12 +776,16 @@ Code: `actions/items.rs` (state `Actions::items`), wiring in `actions/mod.rs`, A
 **Net** (item 17, order 168, `FUN_0049f380`) [bin]:
 - Class vtable 0x6785dc, update 0x4b0a90, capture `FUN_004b0e50`, landing 0x4b09f0 (noise type 1).
 - Capture: when the net is within 60 of the ground and falling, every active human whose 3D distance (y × 1.7434) is under 40 is caught.
-  - A soldier is checked with `vfunc 0xf8` (`0x4a5690`: `(profile[+0x5c] >> 3) & 1`, armoured bosses `Guisbourne`/`Longchamp`/`Scatlock`/`sherif`) and `vfunc 0xf4` (`0x4a5680`: `(profile[+0x5c] >> 1) & 1`, mounted `Knight01..03` riders); if **any** soldier in range matches (`0x4b0f6a`, `0x4b1064`, `0x4b11b0`), the net tears (anim `0xe0` = 224, `[net+0x1c4] = 1`), clears the catch list and traps nobody [bin]. A PC is checked with `FUN_00470ce0`.
+  - `FUN_004b0e50` (`0x4b0f6a..0x4b0fc4`) dispatches by `type & 0x1f`:
+    - `0x14` (Soldier): `vfunc 0xf8` (`0x4a5690`: `(profile[+0x5c] >> 3) & 1`, armoured bosses `Guisbourne`/`Longchamp`/`Scatlock`/`sherif`) → speech `0x74` + tear net; `vfunc 0xf4` (`0x4a5680`: `(profile[+0x5c] >> 1) & 1`, mounted `Knight01..03` riders) → tear net.
+    - `0x04` (Civilian, vtable `0x677824`): calls **`FUN_00470ce0`** (`[ecx+0x708] -> [eax+0x30] == 5`, VIP civilian in `profile.cpf` section 6; cf. `0x470ca0` `== 4` beggar, `0x470cc0` `== 3` child); if true (`0x4b0fa1`) → speech `0x74` + tear net (`0x4b1064`).
+    - `0x0c` (PC/Hero): calls `FUN_0049d4f0(0x11)` (`has_item(17 = ITEM_NET)`, i.e. Stuteley); if true (`0x4b0fbe`) → tears the net (`0x4b1081`) and catches nobody. Non-Stuteley heroes fall through to `0x4b0fc4` (element `0x2c`, posture `0x11`, anim `133`).
+    - If **any** character in range triggers a tear (`0x4b1064` / `0x4b1081` / `0x4b11b0`), the net plays anim `0xe0` (224, `NET_TORN`, `[net+0x1c4] = 1`), clears the catch list, and traps nobody [bin].
   - Each victim gets element 0x2c: the human handler `FUN_00472070` case 0x2c sets posture 0x11 and queues order 0x144 (324). Soldiers also get AI message 0x1d EVENT-NET.
   - Order 324 is case 0x4a of `FUN_00475bd0`: anim 133 looped. Each pass has a `rand() % 31` chance of the order-0x85 wriggle (random turn, speech 0x1a / 0x5b, noise type 8).
 - Victims stay caught until a comrade frees them (`notes/ai.md`, round 15).
 - Engine:
-  - The catch is resolved at the landing tick, by ground distance < 40 **[inf]**. Only NPCs are caught; heroes are not **[inf]**. If any soldier in range has `armoured || rider` (from profile `+0x5c`), the net plays anim 224 (`NET_TORN`) and catches nobody [bin].
+  - The catch is resolved at the landing tick, by ground distance < 40 **[inf]**. If any active character in range is an armoured/mounted soldier (`armoured || rider`), a VIP civilian (`Npc::vip_civilian`, `profile.cpf` section-6 kind `== 5` via `stats::Profiles::civilian_is_vip`), or a visible hero holding `ITEM_NET` (Stuteley), the net plays anim 224 (`NET_TORN`) and catches nobody [bin]. Non-Stuteley heroes are not trapped **[inf: hero net-freeing order/save state omitted to keep save format unchanged]**.
   - Victims: `freeze`, `Npc::netted = Some(net sprite)`, anim 133 looped, combat lock held, AI (2, 0x3a). Hits on a victim play their reaction, then 133 again.
   - Wriggle: on each pass of 133, 1 in 31: a random facing and a noise (radius 60, **[inf]** for type 8).
   - The net plays 221, then 222 while it holds someone. Freed → 224, then cleared. Empty, or all its victims knocked out → 195, cleared after 100 ticks **[inf]**.
@@ -816,7 +824,8 @@ Code: `actions/items.rs` (state `Actions::items`), wiring in `actions/mod.rs`, A
 - Self-targeting orders (`Order::on_self()`: `EatMeat`, `Whistle`, `SetAle`) show `CursorKind::Interact` whenever executable (`can_order(h, o, h)`), else `CursorKind::Cancel`.
 
 **Not done**:
-- The range check in `FUN_004e04c0`.
-- Drunk walking anim (`0x8f` / 143 at `0x4a34de`/`0x4a3565`) and lateral path stagger (`0x4a4597`).
-- Heroes caught by the net (`FUN_00470ce0`).
+- Non-Stuteley heroes caught by the net (element `0x2c` / hero freeing order; Stuteley's `ITEM_NET` tear and VIP civilian `FUN_00470ce0` tear are implemented).
 - Speech lines.
+
+### Round 18 follow-ups
+- **Mid-crossing path planning (`Mover::plan_from`)** in `actions/mod.rs`: `walk_left` / `resume_walk` (hit/knockdown resume) and `approach` / `approach_to` (combat/action approaches) plan from `m.plan_from()` (the landing end of an active door/ladder/jump crossing) and `advance_hero` waits for `m.climb.transit` to finish before starting `Step::Play`, preventing mid-crossing orders from warping back across walls or areas.

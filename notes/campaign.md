@@ -79,9 +79,27 @@ Per location (positions relative to the map):
 | 9 York | 0x7d (126,48) | 0xef (171,89) | (173,33) |
 
 Banners by level: 1–2 Leicester; 3–4 + Lincoln; 5–6 + Derby; 7–8 + York; 9 + Nottingham. A
-mission's last turn blinks its marker (slot +0x9a). Army-arrow overlays `PIC 0xe3..0xec` per level
-and the merry-men image `BTTN 0xf0` are not drawn **[eng]**. The info panel under the map (title,
-type, location, required PCs, `.red` briefing text) and its buttons are an engine layout **[eng]**;
+mission's last turn blinks its marker (slot +0x9a). Army-arrow overlays `PIC 0xe3..0xec` (10 slots
+at `RHMenuCampaignMap + 0x1a74`, stride `0xcc`, `FUN_00525de0` `0x526e93..0x52756c`) are drawn
+beneath banners/buttons/markers (`FUN_00527d20` `0x527e03..0x527e68`) and toggled by
+`FUN_00527a70` via town lookup `FUN_00527cc0` (`0x527cf4`): shown only when `level` is `1..=8` and
+that town's displayed map slot carries a strategic (`Attack` 1 / `Defence` 5) mission (`0xeb` level
+0 and `0xec` level 9 at `(0, 0)` map to unused slot 0 and stay hidden):
+
+| level | `PIC` | `(x, y)` | town slot (`FUN_00527cc0`) |
+|---|---|---|---|
+| 1 | `0xe3` | `(144, 173)` | 5 Leicester |
+| 2 | `0xe4` | `(493, 159)` | 6 Lincoln |
+| 3 | `0xe5` | `(255, 26)` | 6 Lincoln |
+| 4 | `0xe6` | `(141, 322)` | 4 Derby |
+| 5 | `0xe7` | `(65, 106)` | 4 Derby |
+| 6 | `0xe8` | `(77, 24)` | 9 York |
+| 7 | `0xe9` | `(250, 123)` | 9 York |
+| 8 | `0xea` | `(179, 115)` | 7 Nottingham |
+
+(`BTTN 0xf0` is actually the wide HUD `"Select All"` button at `0x50c4bf`/`0x50c53c`, not a
+campaign-map widget.) The info panel under the map (title, type, location, required PCs, wrapped
+`.red` briefing text with ellipsis clipping) and its buttons are an engine layout **[eng]**;
 strings `Level.res TEXT 0xf443b` [253] [255] [297]–[303] [323] [324].
 
 Strategic panel (`FUN_00534770`, `ui/campaign_map.rs`): shows the purse (`[244]` `Money: £%i`),
@@ -160,4 +178,4 @@ sidecar (`MissionCampaign`: mission stem, mission-start `Campaign.bck`, and live
 ## Open questions
 
 - How the original wounds / captures band members after a defeat; healing rule.
-- Army overlays `PIC 0xe3..0xec` and `BlazonBar` resource unused.
+- `BlazonBar` resource unused (coat-of-arms boxes are engine-drawn).

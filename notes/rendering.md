@@ -133,8 +133,13 @@ lit doorways): almost all have modes = 4 (night) **[inf: purpose]**.
   `in_lit_zone`, `apply_mask` (+ outline), with unit tests for each formula.
 - `render.rs`: per-sprite style (element soft/hard shadow, character, target), layer recovered by matching
   SCOT/actor positions; masks/tint evaluated per tick at the walker's current feet; masked frames cached
-  by position. `SceneRenderer::{outlines, occlusion, lighting}` toggles. The debug overlay (F1) also draws
-  mask rectangles (dark purple), front polylines (light purple) and active DARK zones (yellow).
+  by position. `SceneRenderer::{outlines, occlusion, lighting, transparent_shadows}` and
+  `DrawOptions::{overlay, labels, transparent_shadows, alpha_fov}` toggles (all 3 Options graphics
+  checkboxes — `transparent_shadows`, `alpha_fov`, and `display_outlines` — are wired live at startup,
+  mission load, and `Command::ApplySettings`; disabling `transparent_shadows` draws soft shadows opaque
+  in the level's shadow colour `+0x4aa6`, and disabling `alpha_fov` renders enemy FOV cones in
+  `ai/overlay.rs` as non-blended wireframes with mid-range arc and center sight line). The debug overlay
+  (F1) also draws mask rectangles (dark purple), front polylines (light purple) and active DARK zones (yellow).
 - `bin/rhshots.rs`: before/after/outline screenshots (`rhshots OUT MISSION[@X,Y]...`).
 
 Screenshots (`extracted/round3/`, `*_before` = round-2 rendering, `*_after`, `*_outline`):

@@ -409,10 +409,14 @@ impl Scene {
 
     /// Net landing (update 0x4b0a90, capture `FUN_004b0e50`, landing 0x4b09f0 posts noise type 1
     /// [bin]): every active character within [`NET_RADIUS`] gets element 0x2c: posture 0x11, order 324
-    /// (anim 133 looped), and a soldier `EVENT-NET` (0x1d) → `WONDERING-UNDER-NET` [bin]. If any
-    /// soldier under the net is armoured (`vfunc 0xf8` = `0x4a5690`) or a rider (`vfunc 0xf4` =
-    /// `0x4a5680`), the net tears (anim 224, `[net+0x1c4] = 1` at `0x4b1064..0x4b10ba` / `0x4b11b0`)
-    /// and catches nobody [bin]. Heroes are not caught by the engine **[inf]**.
+    /// (anim 133 looped), and a soldier `EVENT-NET` (0x1d) → `WONDERING-UNDER-NET` [bin]. The net
+    /// tears (anim 224, `[net+0x1c4] = 1` at `0x4b1064..0x4b10ba` / `0x4b11b0`) and catches nobody
+    /// if any character in range is:
+    /// - an armoured (`vfunc 0xf8` = `0x4a5690`) or mounted (`vfunc 0xf4` = `0x4a5680`) soldier
+    ///   (`0x4b0f70..0x4b0f9e`),
+    /// - a VIP civilian (`FUN_00470ce0`: `[profile + 0x30] == 5`, `0x4b0fa1..0x4b0fb1`), or
+    /// - a hero holding `ITEM_NET` (`0x11` = 17, Stuteley: `FUN_0049d4f0(0x11)` at `0x4b0fb3..0x4b0fbe`) [bin].
+    /// Other heroes are not trapped by the engine **[inf: hero-freeing UI/order not yet implemented]**.
     pub(super) fn net_landed(&mut self, p: &Projectile) {
         let now = self.actions.now;
         let pos = (p.to.0, p.to.1);
@@ -432,14 +436,25 @@ impl Scene {
             .collect();
         victims.sort_unstable();
         let sprite = p.sprite;
-        // `FUN_004b0e50` (`0x4b0f75..0x4b0f9e`, `0x4b1064..0x4b10ba`): an armoured (`vfunc 0xf8`) or
-        // mounted (`vfunc 0xf4`) soldier breaks the net (anim 224 `NET_TORN`) so nobody is trapped [bin].
-        let broken = victims.iter().any(|&v| {
-            self.actions
-                .npcs
-                .get(&v)
-                .is_some_and(|n| !n.is_civilian && (n.armoured || n.rider))
+        // `FUN_004b0e50` (`0x4b0f6a..0x4b0fbe`, `0x4b1064..0x4b10ba`): an armoured (`vfunc 0xf8`) or
+        // mounted (`vfunc 0xf4`) soldier, a VIP civilian (`FUN_00470ce0`: kind == 5), or a hero
+        // carrying item `0x11` (Stuteley) breaks the net (anim 224 `NET_TORN`) so nobody is trapped [bin].
+        let broken_by_npc = victims.iter().any(|&v| {
+            self.actions.npcs.get(&v).is_some_and(|n| {
+                if n.is_civilian {
+                    n.vip_civilian
+                } else {
+                    n.armoured || n.rider
+                }
+            })
         });
+        let broken_by_hero = self.actions.heroes.iter().any(|(&h, hero)| {
+            !hero.down()
+                && self.sprites.get(h).is_some_and(|s| !s.hidden)
+                && hero.stats.as_ref().is_some_and(|st| st.has_item(ITEM_NET))
+                && ground_dist(self.feet_of(h), pos) < NET_RADIUS
+        });
+        let broken = broken_by_npc || broken_by_hero;
         if broken {
             victims.clear();
             let len = if sprite != usize::MAX {

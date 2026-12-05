@@ -1180,6 +1180,7 @@ fn known_clears_for_recycled_items_and_renetted_redowned_comrades() {
     s3.sprites[st].hidden = true;
     let f3 = s3.ai.view(&s3, g3).forward();
     place_rel(&mut s3, bs3, gs3, 100.0, f3);
+    place_rel(&mut s3, st, bs3, 120.0, (-f3.0, -f3.1));
     let mut t3 = 0u64;
     for round in 1..=2 {
         let bp = s3.feet_of(bs3);

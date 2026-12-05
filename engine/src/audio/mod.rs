@@ -6,8 +6,14 @@
 pub mod barks;
 pub mod decode;
 pub mod mixer;
+pub mod music;
 pub mod spatial;
 pub mod triggers;
+
+pub use music::{
+    MissionMusic, MusicMood, MusicTransition, classify_mission_mood, level_music_tracks,
+    resolve_mission_music,
+};
 
 use crate::anim::TICK_MS;
 use crate::formats::fxg::FxgBank;
@@ -628,7 +634,7 @@ impl Audio {
         }
     }
 
-    fn resolve_music_path(&self, name: &str) -> Result<PathBuf> {
+    pub(crate) fn resolve_music_path(&self, name: &str) -> Result<PathBuf> {
         let p = Path::new(name);
         if p.is_file() {
             return Ok(p.to_path_buf());

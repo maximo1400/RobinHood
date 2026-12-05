@@ -62,6 +62,8 @@ pub struct Stats {
     pub soldier_ale_drunk: Vec<u16>,
     /// Soldier flags byte (`+0x5c`: bit 1 = rider `vfunc 0xf4`, bit 3 = armoured `vfunc 0xf8`) [bin].
     pub soldier_flags: Vec<u8>,
+    /// Civilian kind (`+0x30` in section 6: 0 man, 1 woman, 3 child, 4 beggar, 5 VIP; `FUN_00470ce0`) [bin].
+    pub civilian_kind: Vec<u32>,
     /// `profile.cpf` section 1.
     pub swords: Vec<super::sword::SwordProfile>,
 }
@@ -135,6 +137,9 @@ impl Stats {
             soldier_ale_drunk.push(ale_drunk);
             soldier_flags.push(flags);
         }
+        let civilian_kind = crate::formats::profile::Profiles::parse(d)
+            .map(|p| p.civilians.into_iter().map(|c| c.kind).collect())
+            .unwrap_or_default();
         Ok(Stats {
             pcs,
             soldier_health,
@@ -143,6 +148,7 @@ impl Stats {
             soldier_wasp_stings,
             soldier_ale_drunk,
             soldier_flags,
+            civilian_kind,
             swords,
         })
     }
@@ -192,5 +198,14 @@ impl Stats {
         self.soldier_flags
             .get(usize::try_from(profile_index).ok()?)
             .copied()
+    }
+
+    /// True if civilian section-6 record (`OILE.type_idx`) is a VIP (`kind == 5`, `FUN_00470ce0`:
+    /// `[profile + 0x30] == 5`), which tears Stuteley's net (`0x4b0fa1`) [bin].
+    pub fn civilian_is_vip(&self, profile_index: u32) -> bool {
+        usize::try_from(profile_index)
+            .ok()
+            .and_then(|i| self.civilian_kind.get(i))
+            .is_some_and(|&k| k == 5)
     }
 }

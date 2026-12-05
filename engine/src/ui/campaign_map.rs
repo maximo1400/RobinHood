@@ -6,7 +6,10 @@
 //! `BTTN 0x7d..0x81`, `FUN_00527c00`) and a shield marker (`PIC 0xee` forest / `0xef` town) that
 //! blinks on the mission's last turn (slot +0x9a). Richard's banner `PIC 0xe1` flies over the towns
 //! the strategic level has won (`FUN_00527ae0`: level 1–2 Leicester, 3–4 + Lincoln, 5–6 + Derby,
-//! 7–8 + York, 9 + Nottingham). All positions below are the constructor's, relative to the map.
+//! 7–8 + York, 9 + Nottingham), and army-arrow overlays `PIC 0xe3..0xec` (slots at `+0x1a74`,
+//! `FUN_00527a70` / `FUN_00527cc0`) illustrate the active strategic push at levels 1..=8 when the
+//! corresponding town slot carries an offered Attack or Defence mission. All positions below are
+//! the constructor's, relative to the map.
 //!
 //! The pick is confirmed with "Select team" (Game.exe 0x5358d0, game flag +0x57 = 1) or by going
 //! back to the camp (0x535910, flag 0). The team screen stands in for the HQ deployment zone: band
@@ -24,7 +27,7 @@
 
 use crate::campaign::{Campaign, LOCATION_NAMES, MAX_TEAM, MapMark, MemberState, MissionType, pc_profile};
 use crate::formats::bfn::BitmapFont as Font;
-use crate::text::{TextRenderer, TextSystem};
+use crate::text::{TextRenderer, TextSystem, wrap_text};
 use crate::ui::assets::menu_text;
 use crate::ui::{UiTextures, WidgetState, hero_portrait_spec};
 use anyhow::Result;
@@ -61,6 +64,49 @@ pub const SLOTS: [Option<MapSlot>; 10] = [
 
 /// Richard's banner `PIC 0xe1`.
 pub const BANNER_PIC: u32 = 0xe1;
+
+/// One army-arrow overlay slot of `RHMenuCampaignMap` (`+0x1a74`, stride `0xcc`, `FUN_00525de0`
+/// `0x526e93..0x52756c`), toggled by `FUN_00527a70` using the town lookup `FUN_00527cc0`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ArmyOverlay {
+    pub pic: u32,
+    pub pos: (i32, i32),
+    /// Town location id checked for an offered Attack/Defence mission (`FUN_00527cc0`), or `0` (none).
+    pub location: u32,
+}
+
+/// Army-arrow overlays `PIC 0xe3..0xec` indexed by strategic level `0..=9` (`FUN_00525de0`).
+/// Levels 0 and 9 map to location 0 in `FUN_00527cc0` (unused slot), so only levels `1..=8` display.
+pub const ARMY_OVERLAYS: [ArmyOverlay; 10] = [
+    ArmyOverlay { pic: 0xeb, pos: (0, 0), location: 0 },     // level 0 (inactive)
+    ArmyOverlay { pic: 0xe3, pos: (144, 173), location: 5 }, // level 1 -> Leicester
+    ArmyOverlay { pic: 0xe4, pos: (493, 159), location: 6 }, // level 2 -> Lincoln
+    ArmyOverlay { pic: 0xe5, pos: (255, 26), location: 6 },  // level 3 -> Lincoln
+    ArmyOverlay { pic: 0xe6, pos: (141, 322), location: 4 }, // level 4 -> Derby
+    ArmyOverlay { pic: 0xe7, pos: (65, 106), location: 4 },  // level 5 -> Derby
+    ArmyOverlay { pic: 0xe8, pos: (77, 24), location: 9 },   // level 6 -> York
+    ArmyOverlay { pic: 0xe9, pos: (250, 123), location: 9 }, // level 7 -> York
+    ArmyOverlay { pic: 0xea, pos: (179, 115), location: 7 }, // level 8 -> Nottingham
+    ArmyOverlay { pic: 0xec, pos: (0, 0), location: 0 },     // level 9 (inactive)
+];
+
+/// Active army-arrow overlay for `c`'s strategic level and the currently displayed `marks`
+/// (`FUN_00527a70` + `FUN_00527cc0`). Shown only when `level` is `1..=8` and its town slot carries
+/// a displayed strategic (`Attack` or `Defence`) mission.
+pub fn active_army_overlay(c: &Campaign, marks: &[MapMark]) -> Option<ArmyOverlay> {
+    let lvl = usize::from(c.level?);
+    let ov = *ARMY_OVERLAYS.get(lvl)?;
+    if ov.location == 0 {
+        return None;
+    }
+    let has_strategic = marks.iter().any(|mk| {
+        mk.location == ov.location
+            && c.missions
+                .get(mk.mission)
+                .is_some_and(|m| m.kind.strategic())
+    });
+    has_strategic.then_some(ov)
+}
 
 /// Towns showing Richard's banner at strategic level `level` (`FUN_00527ae0`, table 5, 6, 4, 9, 7).
 pub fn banner_towns(level: Option<u8>) -> Vec<u32> {
@@ -192,6 +238,84 @@ fn mission_title(sys: &TextSystem, c: &Campaign, i: usize) -> (String, String) {
     }
 }
 
+/// Wrap `text` cleanly inside a `(max_width, max_height)` campaign map text box.
+///
+/// Every returned line fits within `max_width` pixels and the stacked lines fit within
+/// `max_height` pixels. If text exceeds the vertical budget, the last fitting line is cleanly
+/// truncated with `"..."` so descriptions never overflow the panel or collide with buttons.
+pub fn wrap_panel_lines(
+    font: &Font,
+    text: &str,
+    max_width: i32,
+    max_height: i32,
+    line_gap: i32,
+) -> Vec<String> {
+    let lh = font.height as i32;
+    if max_width <= 0 || max_height < lh || lh <= 0 {
+        return Vec::new();
+    }
+    let step = (lh + line_gap).max(1);
+    let max_lines = ((max_height - lh) / step + 1) as usize;
+    let normalized = text
+        .split('\n')
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .collect::<Vec<_>>()
+        .join("\n");
+    if normalized.is_empty() {
+        return Vec::new();
+    }
+    let mut lines = wrap_text(font, &normalized, max_width);
+    if lines.len() <= max_lines {
+        return lines;
+    }
+    lines.truncate(max_lines);
+    if let Some(last) = lines.last_mut() {
+        let ell = "...";
+        let ell_w = font.measure_line(ell);
+        if ell_w <= max_width {
+            let mut trimmed = last.trim_end().to_string();
+            while !trimmed.is_empty() && font.measure_line(&format!("{trimmed}{ell}")) > max_width {
+                trimmed.pop();
+                trimmed = trimmed.trim_end().to_string();
+            }
+            if !trimmed.is_empty() {
+                trimmed.push_str(ell);
+                *last = trimmed;
+            } else {
+                *last = ell.to_string();
+            }
+        }
+    }
+    lines
+}
+
+/// Draw wrapped lines bounded by `max_width` and `max_y`, returning the next `y` position.
+#[allow(clippy::too_many_arguments)]
+fn draw_panel_wrapped<T: RenderTarget<Context = C>, C>(
+    canvas: &mut Canvas<T>,
+    tr: &mut TextRenderer<'_, C>,
+    font: &Font,
+    text: &str,
+    x: i32,
+    y: i32,
+    max_width: i32,
+    max_y: i32,
+    line_gap: i32,
+) -> Result<i32> {
+    let max_h = (max_y - y).max(0);
+    let lines = wrap_panel_lines(font, text, max_width, max_h, line_gap);
+    let step = font.height as i32 + line_gap;
+    let mut cy = y;
+    for line in &lines {
+        if !line.is_empty() {
+            tr.draw_line(canvas, font, line, x, cy)?;
+        }
+        cy += step;
+    }
+    Ok(cy)
+}
+
 /// Draw the campaign map over whatever is on screen; returns the clickable parts.
 #[allow(clippy::too_many_arguments)]
 pub fn draw_campaign_map<T: RenderTarget<Context = C>, C>(
@@ -215,12 +339,17 @@ pub fn draw_campaign_map<T: RenderTarget<Context = C>, C>(
         canvas.set_draw_color(Color::RGB(200, 170, 110));
         canvas.fill_rect(FRect::new(ox as f32, oy as f32, MAP_SIZE.0 as f32, MAP_SIZE.1 as f32))?;
     }
+    let marks: Vec<MapMark> = if c.ambush_view { c.tactical_marks() } else { c.map_marks() };
+    // Army-arrow overlay (FUN_00527a70) sits directly over PIC 0x7b and beneath banners/buttons/markers
+    // (child registration order in FUN_00527d20 0x527e03..0x527e68).
+    if let Some(ov) = active_army_overlay(c, &marks) {
+        tex.draw_pic(canvas, sys, ov.pic, ox + ov.pos.0, oy + ov.pos.1)?;
+    }
     for town in banner_towns(c.level) {
         if let Some((bx, by)) = SLOTS[town as usize].and_then(|s| s.banner_pos) {
             tex.draw_pic(canvas, sys, BANNER_PIC, ox + bx, oy + by)?;
         }
     }
-    let marks: Vec<MapMark> = if c.ambush_view { c.tactical_marks() } else { c.map_marks() };
     for mk in &marks {
         let Some(s) = SLOTS.get(mk.location as usize).copied().flatten() else { continue };
         let Some(r) = mark_rect(sys, view, mk.location) else { continue };
@@ -247,49 +376,58 @@ pub fn draw_campaign_map<T: RenderTarget<Context = C>, C>(
     let title_font = sys.font("MissionTitle").or_else(|| sys.font("MenuButtonEnabled"));
     let body_font = sys.font("ActiveShortBriefing").or_else(|| sys.font("PopupScroll"));
     let (px, mut py) = (panel.x as i32 + 14, panel.y as i32 + 8);
+    let panel_text_w = (panel.w as i32 - 28).max(1);
     let bw = 190.0f32;
     let by = panel.y + panel.h - 38.0;
+    let text_max_y = (by as i32 - 6).max(py);
     // The purse, top right ([244]).
-    if let Some(f) = body_font {
+    let money_w = if let Some(f) = body_font {
         let money = fmt_i(menu_text(sys, 244), c.money);
         let w = f.measure_line(&money);
         tr.draw_line(canvas, f, &money, (panel.x + panel.w) as i32 - 14 - w, py)?;
-    }
+        w
+    } else {
+        0
+    };
+    let title_max_w = (panel_text_w - money_w - 12).max(120);
     let strategic = pick.filter(|&i| !c.ambush_view && c.active_strategic() == Some(i));
     match pick.filter(|i| marks.iter().any(|m| m.mission == *i)) {
         Some(i) if strategic.is_some() => {
             let m = &c.missions[i];
             let (title, _) = mission_title(sys, c, i);
             if let Some(f) = title_font {
-                tr.draw_line(canvas, f, &title, px, py)?;
-                py += f.height as i32 + 4;
+                py = draw_panel_wrapped(canvas, tr, f, &title, px, py, title_max_w, text_max_y, 2)? + 2;
             }
             if let Some(f) = body_font {
                 let age = c.age.get(&m.id).copied().unwrap_or(0);
                 let left = m.lifetime.saturating_sub(age);
                 let line = format!("{} - {}  ({left} turn(s) left)", kind_label(m.kind), LOCATION_NAMES.get(m.location_id as usize).copied().unwrap_or("?"));
-                tr.draw_line(canvas, f, &line, px, py)?;
-                py += f.height as i32 + 6;
+                py = draw_panel_wrapped(canvas, tr, f, &line, px, py, panel_text_w, text_max_y, 1)? + 4;
             }
             // Coat-of-arms boxes.
             let st = m.strategy;
             let (bx, bs) = (px, 22);
-            let hovered = blazon_boxes(canvas, (bx, py), bs, st.goal, st.reserve, c.blazons, mouse)?;
+            let box_y = py;
+            let hovered = blazon_boxes(canvas, (bx, box_y), bs, st.goal, st.reserve, c.blazons, mouse)?;
             py += bs + 6;
             if let Some(f) = body_font {
                 if let Some(k) = hovered {
                     let t = if (k as i32) < c.blazons { 322 } else if k >= st.goal.saturating_sub(st.reserve) { 321 } else { 320 };
-                    tr.draw_line(canvas, f, menu_text(sys, t), bx + i32::from(st.goal) * (bs + 4) + 10, py - bs - 6 + (bs - f.height as i32) / 2)?;
+                    let tip_x = bx + i32::from(st.goal) * (bs + 4) + 10;
+                    let tip_w = (panel.x as i32 + panel.w as i32 - 14 - tip_x).max(0);
+                    if tip_w >= 60 {
+                        let tip_y = box_y + ((bs - f.height as i32) / 2).max(0);
+                        draw_panel_wrapped(canvas, tr, f, menu_text(sys, t), tip_x, tip_y, tip_w, (box_y + bs + 6).min(text_max_y), 1)?;
+                    }
                 }
                 let lines = [
                     fmt_i(menu_text(sys, 240), c.coat_price(i)),
                     format!("{}  ({}: {})", fmt_i(menu_text(sys, 242), i32::from(st.men_per_coat)), menu_text(sys, 99), c.merry_men()),
                 ];
                 for l in lines {
-                    tr.draw_line(canvas, f, &l, px, py)?;
-                    py += f.height as i32 + 2;
+                    py = draw_panel_wrapped(canvas, tr, f, &l, px, py, panel_text_w, text_max_y, 1)? + 1;
                 }
-                status_lines(canvas, tr, sys, f, c, px, py)?;
+                status_lines(canvas, tr, sys, f, c, px, py, panel_text_w, text_max_y)?;
             }
             let mut buttons: Vec<(MapHit, String, bool)> = vec![
                 (MapHit::Buy, menu_text(sys, 326).to_string(), c.can_buy(i)),
@@ -317,8 +455,7 @@ pub fn draw_campaign_map<T: RenderTarget<Context = C>, C>(
             let mk = marks.iter().find(|x| x.mission == i).copied();
             let (title, text) = mission_title(sys, c, i);
             if let Some(f) = title_font {
-                tr.draw_line(canvas, f, &title, px, py)?;
-                py += f.height as i32 + 4;
+                py = draw_panel_wrapped(canvas, tr, f, &title, px, py, title_max_w, text_max_y, 2)? + 2;
             }
             if let Some(f) = body_font {
                 let mut line = format!("{} - {}", kind_label(m.kind), LOCATION_NAMES.get(m.location_id as usize).copied().unwrap_or("?"));
@@ -333,11 +470,9 @@ pub fn draw_campaign_map<T: RenderTarget<Context = C>, C>(
                     let skills = m.required_skills.iter().map(u32::to_string).collect::<Vec<_>>().join(", ");
                     line.push_str(&format!("  Skills: {skills}"));
                 }
-                tr.draw_line(canvas, f, &line, px, py)?;
-                py += f.height as i32 + 6;
-                py = status_lines(canvas, tr, sys, f, c, px, py)?;
-                let h = (by as i32 - 6 - py).max(0) as u32;
-                tr.draw_wrapped(canvas, f, &text.replace('\n', " "), (px, py, panel.w as u32 - 28, h), 1)?;
+                py = draw_panel_wrapped(canvas, tr, f, &line, px, py, panel_text_w, text_max_y, 1)? + 4;
+                py = status_lines(canvas, tr, sys, f, c, px, py, panel_text_w, text_max_y)?;
+                draw_panel_wrapped(canvas, tr, f, &text, px, py, panel_text_w, text_max_y, 1)?;
             }
             let r = FRect::new(panel.x + panel.w - bw - 14.0, by, bw, 30.0);
             button(canvas, tr, sys, r, menu_text(sys, 299), mouse, true)?;
@@ -355,9 +490,8 @@ pub fn draw_campaign_map<T: RenderTarget<Context = C>, C>(
         None => {
             if let Some(f) = body_font {
                 let msg = if marks.is_empty() { "No mission is accessible." } else { "Choose the next mission on the map." };
-                tr.draw_line(canvas, f, msg, px, py)?;
-                py += f.height as i32 + 6;
-                status_lines(canvas, tr, sys, f, c, px, py)?;
+                py = draw_panel_wrapped(canvas, tr, f, msg, px, py, title_max_w, text_max_y, 1)? + 4;
+                status_lines(canvas, tr, sys, f, c, px, py, panel_text_w, text_max_y)?;
             }
             if c.ambush_view {
                 let r = FRect::new(panel.x + 14.0, by, panel.w - 28.0, 30.0);
@@ -407,6 +541,7 @@ fn blazon_boxes<T: RenderTarget>(canvas: &mut Canvas<T>, at: (i32, i32), size: i
 
 /// Messages under a mission: the last map action, the last defence ([260] / [259]) and the money
 /// the next story mission waits for. Returns the next line's y.
+#[allow(clippy::too_many_arguments)]
 fn status_lines<T: RenderTarget<Context = C>, C>(
     canvas: &mut Canvas<T>,
     tr: &mut TextRenderer<'_, C>,
@@ -415,6 +550,8 @@ fn status_lines<T: RenderTarget<Context = C>, C>(
     c: &Campaign,
     x: i32,
     mut y: i32,
+    max_width: i32,
+    max_y: i32,
 ) -> Result<i32> {
     let mut lines = Vec::new();
     if let Some(m) = &c.map_message {
@@ -428,8 +565,10 @@ fn status_lines<T: RenderTarget<Context = C>, C>(
         lines.push(format!("{name}: £{need} needed"));
     }
     for l in lines {
-        tr.draw_line(canvas, f, &l, x, y)?;
-        y += f.height as i32 + 2;
+        y = draw_panel_wrapped(canvas, tr, f, &l, x, y, max_width, max_y, 1)? + 2;
+        if y >= max_y {
+            break;
+        }
     }
     Ok(y)
 }
@@ -605,5 +744,110 @@ mod tests {
         let hits_attack = draw_campaign_map(&mut canvas, &mut tex, &mut tr, &sys, &c, Some(ab), true, (0.0, 0.0), 0).unwrap();
         assert!(hits_attack.iter().any(|h| h.action == MapHit::Camp), "expected Return to Sherwood button on Attack panel");
         assert!(hits_attack.iter().any(|h| h.action == MapHit::SelectTeam));
+    }
+
+    #[test]
+    fn army_overlays_follow_strategic_level_and_require_strategic_mark() {
+        let Some(gd) = crate::gamedata::test_game_data() else { return };
+        let mut c = Campaign::load(&gd, 1).unwrap();
+        c.random_appearance = false;
+
+        // Every army-arrow PIC 0xe3..0xec exists in DEFAULT.RES and fits inside the 629x480 map.
+        let sys = TextSystem::load(&gd).unwrap();
+        for ov in ARMY_OVERLAYS {
+            let pic = sys.pic(ov.pic).unwrap_or_else(|| panic!("missing PIC {:#x}", ov.pic));
+            assert!(
+                ov.pos.0 + pic.width as i32 <= MAP_SIZE.0 && ov.pos.1 + pic.height as i32 <= MAP_SIZE.1,
+                "PIC {:#x} at {:?} ({}x{}) overflows map",
+                ov.pic,
+                ov.pos,
+                pic.width,
+                pic.height
+            );
+        }
+
+        // Level None, 0, and 9 never display an army arrow (FUN_00527a70 / FUN_00527cc0).
+        c.level = None;
+        assert_eq!(active_army_overlay(&c, &c.map_marks()), None);
+        c.level = Some(0);
+        assert_eq!(active_army_overlay(&c, &c.map_marks()), None);
+        c.level = Some(9);
+        assert_eq!(active_army_overlay(&c, &c.map_marks()), None);
+
+        // Level 3 with DB (Defence of Lincoln, loc 6) offered shows PIC 0xe5 at (255, 26).
+        c.done.extend(["HA", "SA", "EZ", "HB", "SB", "HC", "SC", "HD", "HE", "SD", "HF"].map(String::from));
+        c.level = Some(3);
+        c.refresh();
+        let marks = c.map_marks();
+        let ov3 = active_army_overlay(&c, &marks).expect("level 3 DB should show army overlay 0xe5");
+        assert_eq!(ov3, ARMY_OVERLAYS[3]);
+        assert_eq!((ov3.pic, ov3.pos, ov3.location), (0xe5, (255, 26), 6));
+
+        // In ambush view (tactical marks only), no army arrow is shown.
+        assert_eq!(active_army_overlay(&c, &c.tactical_marks()), None);
+
+        // Level 4 with AB (Attack on Derby, loc 4) offered shows PIC 0xe6 at (141, 322).
+        c.done.insert("DB".into());
+        c.level = Some(4);
+        c.refresh();
+        let ov4 = active_army_overlay(&c, &c.map_marks()).expect("level 4 AB should show army overlay 0xe6");
+        assert_eq!((ov4.pic, ov4.pos, ov4.location), (0xe6, (141, 322), 4));
+
+        // Headless pixel check: drawing level 3 with DB draws PIC 0xe5 onto the map.
+        let render = |camp: &Campaign| -> Vec<u8> {
+            let mut canvas = Canvas::from_surface(
+                sdl3::surface::Surface::new(1280, 720, sdl3::pixels::PixelFormat::RGBA32).unwrap(),
+            )
+            .unwrap();
+            let creator = canvas.texture_creator();
+            let mut tex = UiTextures::new(&creator);
+            let mut tr = TextRenderer::new(&creator);
+            draw_campaign_map(&mut canvas, &mut tex, &mut tr, &sys, camp, None, true, (0.0, 0.0), 0).unwrap();
+            let shot = canvas.read_pixels(None).unwrap().convert_format(sdl3::pixels::PixelFormat::RGBA32).unwrap();
+            let (w, h, pitch) = (shot.width() as usize, shot.height() as usize, shot.pitch() as usize);
+            shot.with_lock(|px| (0..h).flat_map(|y| px[y * pitch..y * pitch + w * 4].to_vec()).collect())
+        };
+        let with_arrow = render(&c);
+        c.level = None;
+        let without_arrow = render(&c);
+        assert_ne!(with_arrow, without_arrow, "army overlay / banners should render onto the map");
+    }
+
+    #[test]
+    fn mission_descriptions_wrap_within_campaign_panel_bounds() {
+        let Some(gd) = crate::gamedata::test_game_data() else { return };
+        let sys = TextSystem::load(&gd).unwrap();
+        let c = Campaign::load(&gd, 1).unwrap();
+        let body_font = sys.font("ActiveShortBriefing").or_else(|| sys.font("PopupScroll")).unwrap();
+        let panel = info_panel((1280, 720), map_origin((1280, 720)));
+        let max_w = panel.w as i32 - 28;
+        let max_h = 80;
+
+        for i in 0..c.missions.len() {
+            let (_title, body) = mission_title(&sys, &c, i);
+            let lines = wrap_panel_lines(body_font, &body, max_w, max_h, 1);
+            for line in &lines {
+                assert!(
+                    body_font.measure_line(line) <= max_w,
+                    "mission {} line {:?} exceeded {max_w}px",
+                    c.missions[i].id,
+                    line
+                );
+            }
+            assert!(
+                crate::text::layout::block_height(body_font, lines.len(), 1) <= max_h,
+                "mission {} wrapped lines exceeded {max_h}px",
+                c.missions[i].id
+            );
+        }
+
+        // Long synthetic text triggers vertical truncation with "..." still within max_w.
+        let long = "Robin Hood and his Merry Men ride across Sherwood Forest toward Nottingham Castle. ".repeat(12);
+        let clipped = wrap_panel_lines(body_font, &long, max_w, (body_font.height as i32) * 2 + 1, 1);
+        assert_eq!(clipped.len(), 2);
+        assert!(clipped[1].ends_with("..."), "expected ellipsis on clipped line, got {:?}", clipped[1]);
+        for line in &clipped {
+            assert!(body_font.measure_line(line) <= max_w);
+        }
     }
 }

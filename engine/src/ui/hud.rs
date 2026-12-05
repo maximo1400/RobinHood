@@ -229,6 +229,9 @@ pub struct Hud {
     pub show_minimap: bool,
     pub crouching: bool,
     pub show_enemy_fov: bool,
+    /// Whether Robin's purse (`Order::ThrowPurse`) can be armed (`FUN_00456d20`: requires `£50` in
+    /// campaign missions; unrestricted in standalone missions).
+    pub purse_available: bool,
     pub cursor: CursorKind,
     pub draw_cursor: bool,
     pub mouse_pos: (f32, f32),
@@ -264,6 +267,7 @@ impl Hud {
             show_minimap: true,
             crouching: false,
             show_enemy_fov: false,
+            purse_available: true,
             cursor: CursorKind::Default,
             draw_cursor: true,
             mouse_pos: (512.0, 384.0),
@@ -369,12 +373,14 @@ impl Hud {
                 continue;
             }
             let order = scene.slot_order(h, k);
+            let usable = order.is_some()
+                && (order != Some(crate::actions::Order::ThrowPurse) || self.purse_available);
             self.action_slots.push(HudActionSlot {
                 slot: k,
                 item,
                 count: action_item_counted(item).then(|| hero.ammo[k]),
-                usable: order.is_some(),
-                armed: order.is_some() && order == armed,
+                usable,
+                armed: usable && order == armed,
             });
         }
     }
@@ -1088,9 +1094,13 @@ impl Hud {
             action_item_tooltip(s.item).map(|(i, fb)| {
                 let name = menu_text(sys, i);
                 let name = if name.is_empty() { fb } else { name };
-                match s.count {
-                    Some(n) => format!("{name} ({n})"),
-                    None => name.to_string(),
+                if s.item == crate::actions::ITEM_PURSE && !self.purse_available {
+                    format!("{name} (< £{})", crate::actions::PURSE_COST)
+                } else {
+                    match s.count {
+                        Some(n) => format!("{name} ({n})"),
+                        None => name.to_string(),
+                    }
                 }
             })
         } else if let Some(slot) = self.hovered_hero {
@@ -1255,4 +1265,82 @@ fn default_objectives_from_briefing(sys: &TextSystem, mission: &str) -> Vec<HudO
             done: false,
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::actions::{ITEM_PURSE, Order};
+    use crate::gamedata::test_game_data;
+
+    #[test]
+    fn purse_slot_disables_and_blocks_click_when_purse_unavailable() {
+        let Some(gd) = test_game_data() else { return };
+        let sys = TextSystem::load(&gd).unwrap();
+        let scene = Scene::load(&gd, "H01_Lin_VL").unwrap();
+        let robin = *scene
+            .actions
+            .heroes
+            .keys()
+            .find(|&&h| scene.sprites[h].label.starts_with("RobinHood"))
+            .expect("Robin in H01");
+        let purse_slot = (0..3)
+            .find(|&k| scene.slot_order(robin, k) == Some(Order::ThrowPurse))
+            .expect("Robin has purse slot");
+
+        let mut hud = Hud::new(&gd, &sys, &scene).unwrap();
+        hud.set_view_size(1280, 720);
+        hud.sync_from_scene(&scene, &[robin], 0);
+
+        // Unrestricted by default (standalone / sufficient money).
+        hud.purse_available = true;
+        hud.sync_action_slots(&scene, &[robin], Some(Order::ThrowPurse));
+        let slot_ok = hud
+            .action_slots
+            .iter()
+            .find(|s| s.slot == purse_slot)
+            .copied()
+            .expect("purse slot shown");
+        assert_eq!(slot_ok.item, ITEM_PURSE);
+        assert!(slot_ok.usable);
+        assert!(slot_ok.armed);
+
+        let r = hud.action_slot_rect(purse_slot).unwrap();
+        let cx = r.x as f32 + r.w as f32 / 2.0;
+        let cy = r.y as f32 + r.h as f32 / 2.0;
+        let down = Event::MouseButtonDown {
+            timestamp: 0,
+            window_id: 0,
+            which: 0,
+            mouse_btn: MouseButton::Left,
+            clicks: 1,
+            x: cx,
+            y: cy,
+        };
+        let up = Event::MouseButtonUp {
+            timestamp: 1,
+            window_id: 0,
+            which: 0,
+            mouse_btn: MouseButton::Left,
+            clicks: 1,
+            x: cx,
+            y: cy,
+        };
+        assert_eq!(hud.handle_event(&down, &sys), None);
+        assert_eq!(hud.handle_event(&up, &sys), Some(UiAction::ArmActionSlot(purse_slot)));
+
+        // Disabled when campaign money < £50 (`FUN_00456d20`): not usable, not armed, click ignored.
+        hud.purse_available = false;
+        hud.sync_action_slots(&scene, &[robin], Some(Order::ThrowPurse));
+        let slot_off = hud
+            .action_slots
+            .iter()
+            .find(|s| s.slot == purse_slot)
+            .copied()
+            .expect("purse slot still rendered disabled");
+        assert!(!slot_off.usable);
+        assert!(!slot_off.armed);
+        assert_eq!(hud.handle_event(&down, &sys), None);
+        assert_eq!(hud.handle_event(&up, &sys), None);
+    }
 }

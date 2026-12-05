@@ -69,6 +69,7 @@ Leftover `.sfk` files (8 total) are Sony Sound Forge peak files ignored by the e
 - `update(camera_center: (f32, f32), tick: u64)`
 - `render_to_wav(out_path, duration_secs, camera_center, start_tick)`
 - `triggers::GameplayAudio`: observes animation frame `flags`, AI state transitions, hero orders, and `ActionEvent`s to drive footsteps, combat/item SFX, and rate-limited voice barks.
+- `music::MissionMusic` (`engine/src/audio/music.rs`): resolves `CampaignMission::music` `[ambient, alarm, fight]` from `profile.cpf` (falling back per-slot via `level_music_tracks(level, mode)`) and drives dynamic mission crossfades between `Ambient` (`music[0]`), `Alarm` (`music[1]`, when active guards are `SEEKING` or an NPC is in `RUN_TO_ALERT_SOLDIERS`), and `Fight` (`music[2]`, when a hero is in swordfight or an active guard is `ATTACKING` / `MENACING`). Uses asymmetric hysteresis (`5` ticks / 0.2 s escalate, `125` ticks / 5.0 s de-escalate) and switch cooldowns (`25` ticks escalate, `75` ticks de-escalate) with `0.8 s` / `2.0 s` crossfades, avoids restarting identical tracks (e.g. `Sherwood`), and respects saved/restored tracks on mission load **[eng]**.
 
 ## 5. Decoded combat, projectile, and frame-flag SFX (`Game.exe`) [obs]
 

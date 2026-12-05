@@ -19,8 +19,21 @@ fn state_color(main: u8, role: Role) -> Color {
     }
 }
 
-/// Draw cones and states of every active NPC.
+/// Draw cones and states of every active NPC (with alpha-blended FOV cones).
 pub fn draw<T: RenderTarget>(canvas: &mut Canvas<T>, scene: &Scene, ai: &Ai, cam: &Camera) -> Result<()> {
+    draw_with_alpha(canvas, scene, ai, cam, true)
+}
+
+/// Draw cones and states of every active NPC. When `alpha_fov` is `true`, cones are filled with
+/// semi-transparent alpha blending (`MenuSettings::alpha_fov`); when `false`, cones render as
+/// non-blended wireframes (outer contour, mid-range arc, and center ray).
+pub fn draw_with_alpha<T: RenderTarget>(
+    canvas: &mut Canvas<T>,
+    scene: &Scene,
+    ai: &Ai,
+    cam: &Camera,
+    alpha_fov: bool,
+) -> Result<()> {
     for (i, n) in ai.npcs.iter().enumerate() {
         let s = &scene.sprites[n.sprite];
         if s.hidden {
@@ -39,16 +52,36 @@ pub fn draw<T: RenderTarget>(canvas: &mut Canvas<T>, scene: &Scene, ai: &Ai, cam
                 let a = v.angle - v.half_angle + 2.0 * v.half_angle * k as f32 / steps as f32;
                 pts.push(cam.to_screen(feet.0 + v.range * a.sin(), feet.1 - v.range * a.cos() / Y_STRETCH));
             }
-            canvas.set_blend_mode(BlendMode::Blend);
-            canvas.set_draw_color(c);
-            for w in pts[1..].windows(2) {
-                fill_triangle(canvas, pts[0], w[0], w[1])?;
+            if alpha_fov {
+                canvas.set_blend_mode(BlendMode::Blend);
+                canvas.set_draw_color(c);
+                for w in pts[1..].windows(2) {
+                    fill_triangle(canvas, pts[0], w[0], w[1])?;
+                }
             }
             canvas.set_blend_mode(BlendMode::None);
             canvas.set_draw_color(Color::RGB(c.r, c.g, c.b));
             let mut outline = pts.clone();
             outline.push(pts[0]);
             canvas.draw_lines(outline.as_slice())?;
+            if !alpha_fov {
+                // Non-alpha mode: mid-range arc and center sight line so cone depth stays legible
+                // without alpha-blending the interior.
+                let mut mid_arc = Vec::with_capacity(steps + 1);
+                for k in 0..=steps {
+                    let a = v.angle - v.half_angle + 2.0 * v.half_angle * k as f32 / steps as f32;
+                    mid_arc.push(cam.to_screen(
+                        feet.0 + 0.5 * v.range * a.sin(),
+                        feet.1 - 0.5 * v.range * a.cos() / Y_STRETCH,
+                    ));
+                }
+                canvas.draw_lines(mid_arc.as_slice())?;
+                let center_tip = cam.to_screen(
+                    feet.0 + v.range * v.angle.sin(),
+                    feet.1 - v.range * v.angle.cos() / Y_STRETCH,
+                );
+                canvas.draw_line(pts[0], center_tip)?;
+            }
         }
         // Route target.
         if let Some(g) = n.goal {
@@ -87,4 +120,61 @@ fn fill_triangle<T: RenderTarget>(canvas: &mut Canvas<T>, a: FPoint, b: FPoint, 
         y += 1.0;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::gamedata::test_game_data;
+    use sdl3::pixels::PixelFormat;
+    use sdl3::surface::Surface;
+
+    #[test]
+    fn alpha_fov_toggle_switches_between_filled_and_wireframe_cones() {
+        let Some(gd) = test_game_data() else { return };
+        let scene = Scene::load(&gd, "H01_Lin_VL").unwrap();
+        let guard_idx = scene
+            .ai
+            .npcs
+            .iter()
+            .position(|n| {
+                n.role == Role::Guard
+                    && !scene.sprites[n.sprite].hidden
+                    && !matches!(n.sub, sub::SCRIPT_DRIVEN | sub::WASP_IN_ARMOUR | sub::UNDER_NET)
+            })
+            .expect("H01 has at least one active guard");
+        let s = &scene.sprites[scene.ai.npcs[guard_idx].sprite];
+        let feet = (s.pos.0 as f32, s.pos.1 as f32);
+        let cam = Camera::centered_on(feet, (640, 480), 1.0);
+
+        let count_non_black = |alpha_fov: bool| -> usize {
+            let mut canvas =
+                Canvas::from_surface(Surface::new(640, 480, PixelFormat::RGBA32).unwrap()).unwrap();
+            canvas.set_draw_color(Color::RGB(0, 0, 0));
+            canvas.clear();
+            draw_with_alpha(&mut canvas, &scene, &scene.ai, &cam, alpha_fov).unwrap();
+            let shot = canvas.read_pixels(None).unwrap().convert_format(PixelFormat::RGBA32).unwrap();
+            let (w, h, pitch) = (shot.width() as usize, shot.height() as usize, shot.pitch() as usize);
+            shot.with_lock(|px| {
+                let mut n = 0usize;
+                for y in 0..h {
+                    let row = &px[y * pitch..y * pitch + w * 4];
+                    for chunk in row.chunks_exact(4) {
+                        if chunk[0] != 0 || chunk[1] != 0 || chunk[2] != 0 {
+                            n += 1;
+                        }
+                    }
+                }
+                n
+            })
+        };
+
+        let filled_pixels = count_non_black(true);
+        let wireframe_pixels = count_non_black(false);
+        assert!(
+            filled_pixels > wireframe_pixels * 2,
+            "expected alpha_fov=true ({filled_pixels} px) to fill significantly more cone interior than wireframe ({wireframe_pixels} px)"
+        );
+        assert!(wireframe_pixels > 100, "wireframe cone should still draw visible outline/guides");
+    }
 }

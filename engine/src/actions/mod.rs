@@ -71,6 +71,17 @@ pub const HEAL_AMOUNT: i32 = 75;
 pub const HEAL_CAP: i32 = 100;
 /// Longest bow shot, ground pixels **[inf]**.
 pub const SHOOT_RANGE: f32 = 520.0;
+/// Maximum throw distance for apple (4), purse (7), net (9) and wasps' nest (11):
+/// `FUN_004a16c0` (`0x4a1737` = `0x43acf333` = 345.9), checked with y-stretch 1.33 (`0x677b68`) [bin].
+pub const THROW_RANGE: f32 = 345.9;
+/// Maximum throw distance for Will's catapult stone (6):
+/// `FUN_004a16c0` (`0x4a172d` = `0x4366999a` = 230.6), checked with y-stretch 1.33 (`0x677b68`) [bin].
+pub const CATAPULT_RANGE: f32 = 230.6;
+/// Isometric y-stretch factor used by `FUN_004a16c0` (`[0x677b68]` at `0x4a17a4` / `0x4a182f`) [bin].
+pub const THROW_Y_STRETCH: f32 = 1.33;
+/// Downhill angle parameter in `FUN_004a16c0` (`0x4a173f` = `0x3dcccccd` = 0.1 rad;
+/// `r = max_range + (hero_z - target_z) * tan(0.1)` when `hero_z > target_z`) [bin].
+const THROW_DOWNHILL_SLOPE: f32 = 0.1;
 /// Arrow ground speed, pixels per tick **[inf]**.
 pub const ARROW_SPEED: f32 = 24.0;
 /// Arrow health damage **[inf: value 0x1c posted by the hit callback `FUN_004a6450`]**.
@@ -535,6 +546,8 @@ pub struct Npc {
     /// Mounted knight / rider (`vfunc 0xf4` = `0x4a5680`, profile `+0x5c` bit 1): tears Stuteley's
     /// net (anim 224), ×1.4 sight range, eye height +60 [bin].
     pub rider: bool,
+    /// VIP civilian (`FUN_00470ce0`: civilian profile `+0x30 == 5`): tears Stuteley's net (`0x4b0fa1`) [bin].
+    pub vip_civilian: bool,
     /// Feet at the previous step and the per-tick motion since (arrow lead).
     last: Option<(f32, f32)>,
     vel: (f32, f32),
@@ -983,6 +996,10 @@ pub fn attach(scene: &mut Scene, gd: &GameData) {
                     ),
                     _ => (items::STING_FLAILS as u16, items::ALE_DRUNK as u16, 0),
                 };
+                let vip_civilian = actor.is_some_and(|x| {
+                    x.kind == ActorKind::Civilian
+                        && x.type_idx.is_some_and(|idx| stats.civilian_is_vip(idx))
+                });
                 let npc = Npc {
                     health: health as i32,
                     max_health: health,
@@ -1003,6 +1020,7 @@ pub fn attach(scene: &mut Scene, gd: &GameData) {
                     ale_drunk,
                     armoured: flags & 0x08 != 0,
                     rider: flags & 0x02 != 0,
+                    vip_civilian,
                     last: None,
                     vel: (0.0, 0.0),
                     recover_at: None,
@@ -1089,6 +1107,56 @@ impl Scene {
     pub fn npc_at(&self, p: (f32, f32), tick: u64) -> Option<usize> {
         let i = self.character_at(p, tick)?;
         self.actions.npcs.contains_key(&i).then_some(i)
+    }
+
+    /// Maximum throw distance for a thrown-item order (`FUN_004a16c0` jump table `0x4a1894`):
+    /// catapult stone (6) = 230.6, apple (4) / purse (7) / net (9) / wasps' nest (11) = 345.9 [bin].
+    pub fn throw_range(order: Order) -> Option<f32> {
+        match order {
+            Order::Catapult => Some(CATAPULT_RANGE),
+            Order::ThrowApple | Order::ThrowPurse | Order::ThrowNet | Order::ThrowWasps => {
+                Some(THROW_RANGE)
+            }
+            _ => None,
+        }
+    }
+
+    /// True if `to` (or `target`) is within the maximum throw distance of `order` from hero `h`
+    /// (`FUN_004a16c0` at `0x4a16c0..0x4a1890`, gating click flag `[+0x471a]` in `0x4dd91d..0x4dddd6`
+    /// and PC order validation `0x49cb1c..0x49ce85`):
+    /// - `dy` is stretched by `1.33` (`[0x677b68]`);
+    /// - downhill (`hero_z > target_z`): `dx² + (dy·1.33)² < (max_range + dz·tan(0.1))²`;
+    /// - level / uphill (`hero_z <= target_z`): `dx² + (dy·1.33)² + dz² < max_range²` [bin].
+    pub fn in_throw_range(
+        &self,
+        h: usize,
+        order: Order,
+        to: (f32, f32),
+        target: Option<usize>,
+    ) -> bool {
+        let Some(max_range) = Self::throw_range(order) else {
+            return true;
+        };
+        let hp = self.ai.point3(self, h);
+        let tp = match target {
+            Some(t) => self.ai.point3(self, t),
+            None => {
+                let area = self.nav.as_ref().and_then(|nv| nv.locate(to, None));
+                match area.and_then(|a| self.ai.area_prism.get(&a)) {
+                    Some(&p) => self.ai.prisms[p].lift(to),
+                    None => [to.0, to.1, 0.0],
+                }
+            }
+        };
+        let dx = tp[0] - hp[0];
+        let dy = (tp[1] - hp[1]) * THROW_Y_STRETCH;
+        let dz = hp[2] - tp[2];
+        if dz > 0.0 {
+            let r = max_range + dz * THROW_DOWNHILL_SLOPE.tan();
+            dx * dx + dy * dy < r * r
+        } else {
+            dx * dx + dy * dy + dz * dz < max_range * max_range
+        }
     }
 
     /// Whether hero `h` could carry out `order` on `target` now (ignores distance).
@@ -1505,10 +1573,13 @@ impl Scene {
                     effect: Effect::Revive(target),
                 });
             }
-            // The click handlers post the throw element at once, without an approach
-            // (`FUN_004df7b0` / `FUN_004dfb50`); the solver gives every throw the same flight time
-            // whatever the distance [bin].
+            // The click handlers post the throw element at once without an approach
+            // (`FUN_004df7b0` / `FUN_004dfb50`), gated by `[+0x471a]` ← `FUN_004a16c0` range check
+            // (apple 345.9, catapult stone 230.6) [bin].
             Order::ThrowApple | Order::Catapult => {
+                if !self.in_throw_range(h, order, self.feet_of(target), Some(target)) {
+                    return Err("out of range");
+                }
                 stand(&mut steps);
                 let kind = if order == Order::Catapult {
                     Missile::Stone
@@ -1653,13 +1724,16 @@ impl Scene {
         }
     }
 
-    /// Queue a ground-aimed item order (the purse) for hero `h` at map point `at`: walk into throwing
-    /// range, then throw. Other orders go to [`Scene::order_action`].
+    /// Queue a ground-aimed item order (purse, net, wasps' nest) for hero `h` at map point `at` if
+    /// within [`THROW_RANGE`] (`FUN_004a16c0`). Other orders go to [`Scene::order_action`].
     pub fn order_at(&mut self, h: usize, order: Order, at: (f32, f32)) -> Result<(), &'static str> {
         if !order.targets_ground() {
             return Err("needs a character");
         }
         self.can_order(h, order, usize::MAX)?;
+        if !self.in_throw_range(h, order, at, None) {
+            return Err("out of range");
+        }
         let mut steps = VecDeque::new();
         if self.crouched(h) {
             steps.push_back(Step::Play {
@@ -2143,13 +2217,83 @@ impl Scene {
         hero.resume = walk;
     }
 
-    /// Rest of hero `h`'s walk (path from the next point, running), if he is walking.
+    /// Rest of hero `h`'s walk (path from the next point, or from the landing point of an active
+    /// crossing, plus running flag), if he is walking.
     fn walk_left(&self, h: usize) -> Option<(Vec<crate::nav::PathPoint>, bool)> {
         self.sprites[h]
             .motion
             .as_deref()
             .filter(|m| m.is_moving())
-            .map(|m| (m.path[m.next..].to_vec(), m.running))
+            .map(|m| {
+                let start = match &m.climb.transit {
+                    Some(t) if m.path.get(t.end_idx()) == Some(t.end()) && m.next < t.end_idx() => {
+                        t.end_idx()
+                    }
+                    _ => m.next,
+                };
+                (m.path[start..].to_vec(), m.running)
+            })
+    }
+
+    /// Resume a paused hero walk by replanning from [`crate::orders::Mover::plan_from`] to the saved
+    /// goal so a crossing in progress or a position change never warps back across a wall or area.
+    fn resume_walk(
+        &mut self,
+        h: usize,
+        path: Vec<crate::nav::PathPoint>,
+        running: bool,
+    ) -> bool {
+        let Some(goal) = path.last().copied() else {
+            return false;
+        };
+        let caps = self
+            .actions
+            .heroes
+            .get(&h)
+            .and_then(|x| x.stats.as_ref())
+            .map_or(crate::nav::Caps::ALL, |st| {
+                crate::nav::Caps::from_skills(&st.skills)
+            });
+        let planned = {
+            let Some(m) = self.sprites.get(h).and_then(|s| s.motion.as_deref()) else {
+                return false;
+            };
+            let (start_area, start) = m.plan_from();
+            let start_layer = m
+                .climb
+                .transit
+                .as_ref()
+                .map_or(m.layer, |t| t.end().layer);
+            match self.nav.as_ref() {
+                Some(nav) => {
+                    let fa = start_area
+                        .or_else(|| nav.resolve(start, Some(start_layer), 32).map(|r| r.0));
+                    match fa.and_then(|fa| nav.find_path_caps(fa, start, goal.area, goal.pos, caps))
+                    {
+                        Some(p) => p,
+                        None if m.climb.transit.is_none()
+                            && fa.is_some_and(|a| path[0].area == a) =>
+                        {
+                            path
+                        }
+                        None => return false,
+                    }
+                }
+                None => path,
+            }
+        };
+        let s = &mut self.sprites[h];
+        let obj = &s.rhs.objects[s.object];
+        let table = AnimTable::new(obj);
+        if let Some(m) = s.motion.as_deref_mut()
+            && m.follow(planned, running, obj, &table)
+        {
+            s.anim = m.anim;
+            s.group = m.group;
+            s.anim_hold = false;
+            return true;
+        }
+        false
     }
 
     /// Hero `h` has a walk waiting to resume after a hit reaction or a knock-down.
@@ -2450,6 +2594,7 @@ impl Scene {
         if let Some(m) = s.motion.as_deref_mut() {
             m.path.clear();
             m.next = 0;
+            m.cancel_transit(self.nav.as_ref());
             let p = m.feet();
             let a = s.rhs.objects[s.object].anchor;
             s.pos = p;
@@ -2623,7 +2768,7 @@ impl Scene {
                 }
                 Step::ApproachPoint { at, reach } => {
                     let tp = (at.0 as f32, at.1 as f32);
-                    if !self.approach_to(h, tp, reach, moving) {
+                    if !self.approach_to(h, tp, None, reach, moving) {
                         return;
                     }
                     self.order_stop(&[h]);
@@ -2662,6 +2807,14 @@ impl Scene {
                         continue;
                     }
                     if moving {
+                        if self.sprites[h]
+                            .motion
+                            .as_deref()
+                            .is_some_and(|m| m.climb.transit.is_some())
+                        {
+                            // Wait for a door / ladder / jump in progress to land before playing.
+                            return;
+                        }
                         self.cancel(h);
                         return;
                     }
@@ -2689,6 +2842,17 @@ impl Scene {
                         if self.can_order(h, order, t).is_err() {
                             self.cancel(h);
                             return;
+                        }
+                        if let Effect::Throw { target, at, .. } = effect {
+                            let (to, tgt) = if target == usize::MAX {
+                                ((at.0 as f32, at.1 as f32), None)
+                            } else {
+                                (self.feet_of(target), Some(target))
+                            };
+                            if !self.in_throw_range(h, order, to, tgt) {
+                                self.cancel(h);
+                                return;
+                            }
                         }
                     }
                     let face_at = match effect {
@@ -2765,14 +2929,58 @@ impl Scene {
     /// Walk toward `target`; true once within `reach`.
     fn approach(&mut self, h: usize, target: usize, reach: f32, moving: bool) -> bool {
         let tp = self.feet_of(target);
-        self.approach_to(h, tp, reach, moving)
+        let target_layer = self
+            .sprites
+            .get(target)
+            .and_then(|s| s.motion.as_deref())
+            .map(|m| m.layer);
+        self.approach_to(h, tp, target_layer, reach, moving)
+    }
+
+    /// Resolve `target` preferring `target_layer` (or the landing layer of an active crossing) and
+    /// issue [`Scene::order_move_into`], which plans from [`crate::orders::Mover::plan_from`].
+    fn approach_move(
+        &mut self,
+        h: usize,
+        target: (f32, f32),
+        target_layer: Option<u16>,
+        running: bool,
+    ) -> bool {
+        let Some(nav) = self.nav.as_ref() else {
+            return false;
+        };
+        let start_layer = self
+            .sprites
+            .get(h)
+            .and_then(|s| s.motion.as_deref())
+            .map(|m| m.climb.transit.as_ref().map_or(m.layer, |t| t.end().layer));
+        let Some((ta, tp)) = nav
+            .resolve(target, target_layer.or(start_layer), 32)
+            .or_else(|| nav.resolve(target, None, 32))
+        else {
+            return false;
+        };
+        self.order_move_into(&[h], ta, tp, running) > 0
     }
 
     /// Walk toward map point `tp` (a target's feet or a ground point); true once within `reach`.
-    fn approach_to(&mut self, h: usize, tp: (f32, f32), reach: f32, moving: bool) -> bool {
+    fn approach_to(
+        &mut self,
+        h: usize,
+        tp: (f32, f32),
+        target_layer: Option<u16>,
+        reach: f32,
+        moving: bool,
+    ) -> bool {
         let hp = self.feet_of(h);
+        let (in_transit, plan_pos) = self
+            .sprites
+            .get(h)
+            .and_then(|s| s.motion.as_deref())
+            .map_or((false, hp), |m| (m.climb.transit.is_some(), m.plan_from().1));
         let d = ground_dist(hp, tp);
-        if d <= reach {
+        let d_plan = ground_dist(plan_pos, tp);
+        if d <= reach && (!in_transit || d_plan <= reach) {
             return true;
         }
         let tpi = (tp.0.round() as i32, tp.1.round() as i32);
@@ -2799,8 +3007,13 @@ impl Scene {
                 return false;
             }
         }
-        // Stand-off point: `reach` × 0.6 from the target toward the hero (in ground space).
-        let (dx, dy) = ((hp.0 - tp.0) / d, (hp.1 - tp.1) * Y_STRETCH / d);
+        // Stand-off point: `reach` × 0.6 from the target toward the hero's `plan_from()` point
+        // (in ground space), so mid-crossing approaches aim from the landing side.
+        let dist_dir = d_plan.max(1e-3);
+        let (dx, dy) = (
+            (plan_pos.0 - tp.0) / dist_dir,
+            (plan_pos.1 - tp.1) * Y_STRETCH / dist_dir,
+        );
         let r = reach * 0.6;
         let goal = (tp.0 + dx * r, tp.1 + dy * r / Y_STRETCH);
         let running = self.sprites[h].motion.as_deref().is_some_and(|m| m.running);
@@ -2820,9 +3033,9 @@ impl Scene {
             let (rx, ry) = (dx * c - dy * s, dx * s + dy * c);
             (tp.0 + rx * reach * f, tp.1 + ry * reach * f / Y_STRETCH)
         };
-        if self.order_move(&[h], goal, running) == 0
-            && !(ranged && AROUND.iter().any(|a| self.order_move(&[h], around(a), running) > 0))
-            && self.order_move(&[h], tp, running) == 0
+        if !self.approach_move(h, goal, target_layer, running)
+            && !(ranged && AROUND.iter().any(|a| self.approach_move(h, around(a), target_layer, running)))
+            && !self.approach_move(h, tp, target_layer, running)
         {
             if moving && state.is_some() {
                 // The target moved off the known paths: keep walking the current one, aim again later.
@@ -3483,18 +3696,10 @@ impl Scene {
                 }
                 return;
             }
-            if let Some((path, running)) = self.actions.heroes.get_mut(&h).unwrap().resume.take() {
-                let s = &mut self.sprites[h];
-                let obj = &s.rhs.objects[s.object];
-                let table = AnimTable::new(obj);
-                if let Some(m) = s.motion.as_deref_mut()
-                    && m.follow(path, running, obj, &table)
-                {
-                    s.anim = m.anim;
-                    s.group = m.group;
-                    s.anim_hold = false;
-                    return;
-                }
+            if let Some((path, running)) = self.actions.heroes.get_mut(&h).unwrap().resume.take()
+                && self.resume_walk(h, path, running)
+            {
+                return;
             }
             if !self.hero_moving(h) && !self.actions.heroes[&h].busy() {
                 self.hero_idle(h);
@@ -3666,7 +3871,7 @@ impl Scene {
         }
         self.step_items(tick);
         // Hit reactions end.
-        for i in npcs {
+        for &i in &npcs {
             let n = &self.actions.npcs[&i];
             if let Some(at) = n.recover_at
                 && tick >= at
@@ -3703,6 +3908,40 @@ impl Scene {
                     }
                 }
                 continue;
+            }
+        }
+        // Drunk walking guards (`Npc::drunk > 0`): display walk anim `0x8f` (143) when present in
+        // `.rhs` (`0x4a34de`/`0x4a3565`), keeping `Mover::frame` advancing smoothly via the pre-step
+        // restore in `Ai::step`.
+        for i in npcs {
+            let n = &self.actions.npcs[&i];
+            if n.drunk == 0 || n.down() || self.npc_busy(i) {
+                continue;
+            }
+            let Some(s) = self.sprites.get_mut(i) else {
+                continue;
+            };
+            let Some(m) = s.motion.as_deref_mut() else {
+                continue;
+            };
+            if !m.is_moving()
+                || m.running
+                || m.climb.transit.is_some()
+                || m.climb.shaft.is_some()
+                || m.anim != anim::ids::WALK
+            {
+                continue;
+            }
+            let obj = &s.rhs.objects[s.object];
+            if let Some(g) = AnimTable::new(obj).group(obj, ids::DRUNK_WALK, m.dir) {
+                let nf = obj.groups[g].frames.len();
+                if nf > 0 {
+                    m.frame %= nf;
+                }
+                m.anim = ids::DRUNK_WALK;
+                m.group = g;
+                s.anim = ids::DRUNK_WALK;
+                s.group = g;
             }
         }
     }
@@ -4025,6 +4264,7 @@ impl Actions {
                 ale_drunk: prev.map_or(items::ALE_DRUNK as u16, |p| p.ale_drunk),
                 armoured: prev.is_some_and(|p| p.armoured),
                 rider: prev.is_some_and(|p| p.rider),
+                vip_civilian: prev.is_some_and(|p| p.vip_civilian),
                 last: r.opt(|r| r.f32_pair())?,
                 vel: r.f32_pair()?,
                 recover_at: r.opt(|r| r.u64())?,

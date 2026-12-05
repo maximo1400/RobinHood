@@ -131,6 +131,14 @@ const CARRY_SUSPICION_MULTIPLIER: f32 = 4.0;
 const BOW_VIS_MULT: f32 = 2.0;
 /// Timer for `WONDERING-LOOKING-1` after `EVENT-WASP-AWAY` (`0x1b`, `FUN_0042c9c0` `0x42d91f`) [C].
 pub const WASP_AWAY_TICKS: u64 = 30;
+/// Starting sight range in view mode 8 after `EVENT-WASP-AWAY` (`FUN_00486f70` `0x486f77`: 5) [C].
+pub const WASP_REGROW_START: u16 = 5;
+/// Per-tick sight range regrowth in view mode 8 (`FUN_00486fa0` `0x487192`: +8/tick until base range) [C].
+pub const WASP_REGROW_STEP: u16 = 8;
+/// View-mode-8 regrowing sight range packed into [`Npc::idle_ticks`] bits `8..=23` (`0` = normal
+/// view mode 1, non-zero = current regrow range), preserving the save wire format unchanged.
+const SIGHT_REGROW_SHIFT: u32 = 8;
+const SIGHT_REGROW_MASK: u32 = 0xffff << SIGHT_REGROW_SHIFT;
 /// Maximum drunkenness (`+0x4c0`, `vfunc +0x158` = `0x4701a0`) allowed for melee strike slots 0..8
 /// (`FUN_00485240` table at `0x6779bc`: slots 7/8 bypass the cap when drunk > 0 and get +500 score
 /// in `FUN_00485590` `0x4855f4`) [C].
@@ -207,7 +215,8 @@ pub struct Npc {
     pub meter: f32,
     pub score: f32,
     /// Sight flags (the name is kept for save compatibility): bit 0 = `EVENT-SEES-SHADOW`
-    /// condition held last tick (`FUN_00488e00` rising edge).
+    /// condition held last tick (`FUN_00488e00` rising edge); bits `8..=23` = view-mode-8
+    /// regrowing sight range after `EVENT-WASP-AWAY` (`0` = normal mode 1).
     pub idle_ticks: u32,
     pub target: Option<usize>,
     pub last_seen: Vec2,
@@ -494,10 +503,19 @@ impl Ai {
         });
     }
 
+    fn next_rand(&mut self) -> u16 {
+        self.rng = self.rng.wrapping_mul(214_013).wrapping_add(2_531_011);
+        ((self.rng >> 16) & 0x7fff) as u16
+    }
+
     fn roll(&mut self) -> u8 {
         // `rand() % 100 + 1` (`FUN_00419c50`); an LCG stands in for the CRT rand.
-        self.rng = self.rng.wrapping_mul(214_013).wrapping_add(2_531_011);
-        ((self.rng >> 16) % 100 + 1) as u8
+        (self.next_rand() % 100 + 1) as u8
+    }
+
+    /// Current view-mode-8 regrowing sight range (`Some(r)`), or `None` in normal view mode 1.
+    pub fn sight_regrow_range(&self, sprite: usize) -> Option<u16> {
+        self.npc_of(sprite).and_then(|i| sight_regrow(&self.npcs[i]))
     }
 
     /// 3D point of a sprite's feet (`FUN_0055f290`: lifted onto its projection obstacle).
@@ -513,13 +531,15 @@ impl Ai {
         }
     }
 
-    /// The current view of NPC `i` (`FUN_00486fa0` cone update: tracking ×0.7/×1.4, rider `vfunc 0xf4`
-    /// range ×1.4 & eye +60, drunk `+0x4c0` 4-oscillator range/angle shrinkage `0x4877ed..0x487973`) [C].
+    /// The current view of NPC `i` (`FUN_00486fa0` cone update: mode-8 wasp regrowth `0x487192`,
+    /// tracking ×0.7/×1.4, rider `vfunc 0xf4` range ×1.4 & eye +60, drunk `+0x4c0` 4-oscillator
+    /// range/angle shrinkage `0x4877ed..0x487973`) [C].
     pub fn view(&self, scene: &Scene, i: usize) -> View {
         let n = &self.npcs[i];
         let f = self.point3(scene, n.sprite);
         let dir = scene.sprites[n.sprite].motion.as_deref().map_or(0, |m| m.dir);
-        let (mut half, mut range) = if n.tracking { (HALF_ANGLE * TRACK_ANGLE, self.range * TRACK_RANGE) } else { (HALF_ANGLE, self.range) };
+        let base_range = sight_regrow(n).map_or(self.range, |r| f32::from(r).min(self.range));
+        let (mut half, mut range) = if n.tracking { (HALF_ANGLE * TRACK_ANGLE, base_range * TRACK_RANGE) } else { (HALF_ANGLE, base_range) };
         let npc_act = scene.actions.npcs.get(&n.sprite);
         let rider = npc_act.is_some_and(|x| x.rider);
         if rider {
@@ -596,6 +616,20 @@ impl Ai {
     /// One 40 ms tick, before the movers step (`tick` = the clock after this step).
     pub fn step(&mut self, scene: &mut Scene, tick: u64) {
         self.events.clear();
+        // Restore drunk walk anim `143` back to `WALK` (`6`) before `Mover::step` so `Mover::step`
+        // keeps advancing `frame` / `frame_tick` without resetting the cycle; `step_actions` swaps
+        // the displayed anim/group back to `143` right after `Mover::step`.
+        for s in &mut scene.sprites {
+            if let Some(m) = s.motion.as_deref_mut()
+                && m.anim == crate::actions::ids::DRUNK_WALK
+                && m.is_moving()
+                && !m.running
+                && m.climb.transit.is_none()
+                && m.climb.shaft.is_none()
+            {
+                m.anim = crate::anim::ids::WALK;
+            }
+        }
         if !self.enabled || scene.nav.is_none() {
             return;
         }
@@ -621,6 +655,16 @@ impl Ai {
             }
             if self.npcs[i].sub == sub::SCRIPT_DRIVEN {
                 self.resume(scene, i);
+            }
+            // View mode 8 (`FUN_00486fa0` `0x487192..0x4871bb`): after `EVENT-WASP-AWAY`, regrow
+            // sight range from 5 by +8/tick until reaching `self.range`, then return to mode 1 [C].
+            if let Some(cur) = sight_regrow(&self.npcs[i]) {
+                let next = cur.saturating_add(WASP_REGROW_STEP);
+                if f32::from(next) >= self.range {
+                    set_sight_regrow(&mut self.npcs[i], 0);
+                } else {
+                    set_sight_regrow(&mut self.npcs[i], next);
+                }
             }
             if self.perception && self.npcs[i].role != Role::Friendly {
                 self.prune_known(scene, i);
@@ -1138,18 +1182,21 @@ impl Ai {
         let Some(i) = self.npc_of(sprite) else { return };
         let n = &mut self.npcs[i];
         (n.goal, n.target, n.tracking, n.noise, n.body, n.head) = (None, None, false, false, None, 0.0);
+        set_sight_regrow(n, 0);
         n.prog.clear();
         self.set(i, main, s, until);
     }
 
     /// `EVENT-WASP-AWAY` (`0x1b`): posted when element `0x89` finishes (`FUN_0048d790` `0x48d8bd`)
     /// and handled by `FUN_0042c9c0` (`0x42d8cd..0x42d92b`): if still in `WASP-IN-ARMOUR` (`0x24`),
-    /// restore sight and enter `(WONDERING, WONDERING-LOOKING-1)` for 30 ticks (`0x1e`) [C].
+    /// start view mode 8 (`FUN_00486f70`: sight range regrows from 5 at +8/tick) and enter
+    /// `(WONDERING, WONDERING-LOOKING-1)` for 30 ticks (`0x1e`) [C].
     pub fn on_wasp_away(&mut self, sprite: usize, tick: u64) {
         let Some(i) = self.npc_of(sprite) else { return };
         if self.npcs[i].sub != sub::WASP_IN_ARMOUR {
             return;
         }
+        set_sight_regrow(&mut self.npcs[i], WASP_REGROW_START);
         self.npcs[i].head = -LOOK_SIDE;
         self.set(i, WONDERING, sub::WONDERING_LOOKING_1, tick + WASP_AWAY_TICKS);
     }
@@ -1867,9 +1914,18 @@ impl Ai {
     /// Path to `to` (optionally resolving on `to_layer`) and start walking/running.
     fn go_to(&mut self, scene: &mut Scene, i: usize, to: Vec2, to_layer: Option<u16>, run: bool) -> bool {
         let si = self.npcs[i].sprite;
-        let Some(nav) = scene.nav.as_ref() else { return false };
-        let Some(m) = scene.sprites[si].motion.as_deref() else { return false };
-        let Some(path) = plan(nav, m, to, to_layer) else { return false };
+        let drunk = scene.actions.npcs.get(&si).map_or(0, |npc| npc.drunk);
+        let mut path = {
+            let Some(nav) = scene.nav.as_ref() else { return false };
+            let Some(m) = scene.sprites[si].motion.as_deref() else { return false };
+            let Some(p) = plan(nav, m, to, to_layer) else { return false };
+            p
+        };
+        if drunk > 0
+            && let Some(nav) = scene.nav.as_ref()
+        {
+            self.stagger_drunk_path(nav, &mut path, drunk, run);
+        }
         let s = &mut scene.sprites[si];
         let rhs = s.rhs.clone();
         let obj = &rhs.objects[s.object];
@@ -1883,6 +1939,57 @@ impl Ai {
         s.anim = m.anim;
         s.anim_hold = false;
         true
+    }
+
+    /// Fractal midpoint stagger on a drunk soldier's path (`0x4a44d0`, loop `0x4a4597..0x4a4911`) [C].
+    ///
+    /// For each pass (`pass = 0; pass < drunk; pass += 30` walking, `+= 60` running), inserts a
+    /// randomly offset midpoint on every same-area non-crossing segment using
+    /// `scale = max(drunk, 30) * (0.01 walk | 0.003 run)` and up to 3 attempts of
+    /// `dir_offset(rand & 15, (rand & 15) * seg_len * scale * 0.03)` validated against the walk area.
+    fn stagger_drunk_path(&mut self, nav: &NavMesh, path: &mut Vec<crate::nav::PathPoint>, drunk: u8, run: bool) {
+        if drunk == 0 || path.len() < 2 {
+            return;
+        }
+        let step_stride = if run { 60u16 } else { 30u16 };
+        let scale = f32::from(drunk.max(30)) * if run { 0.003 } else { 0.01 };
+        let mut pass = 0u16;
+        while pass < u16::from(drunk) && path.len() < 64 {
+            let mut next = Vec::with_capacity(path.len() * 2);
+            next.push(path[0]);
+            for w in path.windows(2) {
+                let (prev, cur) = (w[0], w[1]);
+                if next.len() < 63
+                    && prev.link.is_none()
+                    && cur.link.is_none()
+                    && prev.area == cur.area
+                    && let Some(area) = nav.areas.get(prev.area)
+                    && area.lift == 0
+                {
+                    let seg_len = (cur.pos.0 - prev.pos.0).hypot(cur.pos.1 - prev.pos.1);
+                    if seg_len >= 12.0 {
+                        let mid = ((prev.pos.0 + cur.pos.0) * 0.5, (prev.pos.1 + cur.pos.1) * 0.5);
+                        for _ in 0..3 {
+                            let dir = (self.next_rand() & 0xf) as u8;
+                            let rmag = (self.next_rand() & 0xf) as f32;
+                            let mag = rmag * seg_len * scale * 0.03;
+                            let (ox, oy) = crate::actions::items::dir_offset(dir, mag);
+                            let cand = (mid.0 + ox, mid.1 + oy);
+                            if area.point_free(cand, nav.half)
+                                && area.segment_free(prev.pos, cand, nav.half)
+                                && area.segment_free(cand, cur.pos, nav.half)
+                            {
+                                next.push(crate::nav::PathPoint { pos: cand, area: cur.area, layer: cur.layer, link: None });
+                                break;
+                            }
+                        }
+                    }
+                }
+                next.push(cur);
+            }
+            *path = next;
+            pass += step_stride;
+        }
     }
 
     /// Script `SwitchToAlertPath` (#220, `FUN_0057ad30` → `FUN_0044cae0`, soldiers only): patrol the
@@ -1969,18 +2076,29 @@ impl Ai {
     }
 }
 
+fn sight_regrow(n: &Npc) -> Option<u16> {
+    let r = ((n.idle_ticks & SIGHT_REGROW_MASK) >> SIGHT_REGROW_SHIFT) as u16;
+    (r > 0).then_some(r)
+}
+
+fn set_sight_regrow(n: &mut Npc, range: u16) {
+    n.idle_ticks = (n.idle_ticks & !SIGHT_REGROW_MASK) | (u32::from(range) << SIGHT_REGROW_SHIFT);
+}
+
 fn n_clear(n: &mut Npc) {
     n.prog.clear();
     n.goal = None;
 }
 
 fn plan(nav: &NavMesh, m: &Mover, to: Vec2, to_layer: Option<u16>) -> Option<Vec<crate::nav::PathPoint>> {
-    let fa = m.area.or_else(|| nav.resolve(m.pos, Some(m.layer), 32).map(|r| r.0))?;
+    let (start_area, start_pos) = m.plan_from();
+    let start_layer = m.climb.transit.as_ref().map_or(m.layer, |t| t.end().layer);
+    let fa = start_area.or_else(|| nav.resolve(start_pos, Some(start_layer), 32).map(|r| r.0))?;
     let (ta, tp) = nav
-        .resolve(to, to_layer.or(Some(m.layer)), 48)
+        .resolve(to, to_layer.or(Some(start_layer)), 48)
         .or_else(|| nav.resolve(to, None, 48))?;
     // Guards use doors, stairs and ladders but never jump or climb walls (`crate::nav::Caps::NPC`).
-    nav.find_path_caps(fa, m.pos, ta, tp, crate::nav::Caps::NPC)
+    nav.find_path_caps(fa, start_pos, ta, tp, crate::nav::Caps::NPC)
 }
 
 /// Copy mover state into the sprite fields (as `scene::sync_motion`).
