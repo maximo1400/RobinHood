@@ -297,7 +297,41 @@ impl Player {
             }
             A::Action { actor, action, arg } => {
                 let e = Self::ent(host, actor)?;
+                let face_target = |host: &mut EngineHost| {
+                    if let Some(t) = usize::try_from(arg).ok().filter(|&t| t < host.world.entities.len()) {
+                        let (dx, dy) = (
+                            host.world.entities[t].pos.0 - host.world.entities[e].pos.0,
+                            host.world.entities[t].pos.1 - host.world.entities[e].pos.1,
+                        );
+                        if dx != 0.0 || dy != 0.0 {
+                            host.world.entities[e].dir = anim::dir_from_vector(dx, dy);
+                        }
+                    }
+                };
+                let play_once = |host: &mut EngineHost, anim_id: i32| -> Option<Wait> {
+                    let t = Self::anim_ticks(host, scene, e, anim_id);
+                    if t > 0 {
+                        Self::set_anim(host, e, anim_id, AnimMode::Once);
+                        Some(Wait::Until(tick + t))
+                    } else {
+                        host.world.entities[e].scripted = true;
+                        None
+                    }
+                };
                 match action {
+                    // 0 -> order 0xa1: stand / get up from KO.
+                    0 => {
+                        let en = &mut host.world.entities[e];
+                        let was_ko = en.ko;
+                        en.anim = None;
+                        en.ko = false;
+                        en.scripted = true;
+                        if was_ko {
+                            play_once(host, crate::actions::ids::GET_UP as i32)
+                        } else {
+                            None
+                        }
+                    }
                     // 1 -> order 0x1a: face direction `arg & 15`.
                     1 => {
                         let en = &mut host.world.entities[e];
@@ -307,39 +341,55 @@ impl Player {
                         }
                         None
                     }
+                    // 2 -> order 0x1d: crouch.
+                    2 => {
+                        host.world.entities[e].action_state = 10;
+                        play_once(host, crate::actions::ids::CROUCH_DOWN as i32)
+                    }
+                    // 3 -> order 0x22: stand up.
+                    3 => {
+                        host.world.entities[e].action_state = 1;
+                        play_once(host, crate::actions::ids::STAND_UP as i32)
+                    }
                     // 4 -> order 0xb2: bow shoot at antagonist `arg`.
                     // 5 -> order 0x32: sword draw / strike against antagonist `arg`.
                     4 | 5 => {
-                        if let Some(t) = usize::try_from(arg).ok().filter(|&t| t < host.world.entities.len()) {
-                            let (dx, dy) = (
-                                host.world.entities[t].pos.0 - host.world.entities[e].pos.0,
-                                host.world.entities[t].pos.1 - host.world.entities[e].pos.1,
-                            );
-                            if dx != 0.0 || dy != 0.0 {
-                                host.world.entities[e].dir = anim::dir_from_vector(dx, dy);
-                            }
-                        }
+                        face_target(host);
                         let anim_id = if action == 4 {
                             crate::actions::ids::BOW_SHOOT as i32
                         } else {
                             crate::actions::ids::SWORD_STRIKE_FIRST as i32
                         };
-                        let t = Self::anim_ticks(host, scene, e, anim_id);
-                        if t > 0 {
-                            Self::set_anim(host, e, anim_id, AnimMode::Once);
-                            Some(Wait::Until(tick + t))
-                        } else {
-                            host.world.entities[e].scripted = true;
-                            None
-                        }
+                        play_once(host, anim_id)
                     }
-                    // 6 -> order 0x33: end combat / stand.
-                    6 => {
+                    // 6 -> order 0x33: end combat / stand; 7 -> order 0x34: sword guard stance.
+                    6 | 7 => {
                         let en = &mut host.world.entities[e];
                         en.anim = None;
                         en.scripted = true;
                         None
                     }
+                    // 8..=16 -> orders 0x3b..=0x43: sword strike slots 0..=8 against `arg`.
+                    8..=16 => {
+                        face_target(host);
+                        let strike = crate::actions::ids::SWORD_STRIKE_FIRST as i32 + (action - 8);
+                        let anim_id = if Self::anim_ticks(host, scene, e, strike) > 0 {
+                            strike
+                        } else {
+                            crate::actions::ids::SWORD_STRIKE_FIRST as i32
+                        };
+                        play_once(host, anim_id)
+                    }
+                    // 17 -> order 0x87: draw bow; 18 -> order 0x88: put bow away.
+                    17 => play_once(host, crate::actions::ids::BOW_DRAW as i32),
+                    18 => play_once(host, crate::actions::ids::BOW_PUT_AWAY as i32),
+                    // 19 -> order 0x20: remark / talk posture.
+                    19 => {
+                        host.world.entities[e].scripted = true;
+                        None
+                    }
+                    // 20 -> order 0x4d: kneel / bend over posture.
+                    20 => play_once(host, crate::actions::ids::KNEEL_DOWN as i32),
                     _ => {
                         host.world.entities[e].scripted = true;
                         host.log_unknown_record_action(action);

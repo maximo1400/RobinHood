@@ -2114,6 +2114,74 @@ impl Ai {
         scene.sprites[self.npcs[i].sprite].motion.as_deref().is_some_and(|m| m.is_moving())
     }
 
+    /// Steer non-attacking NPC path segments around script repulsive zones (`#224`/`#227`).
+    fn avoid_repulsive_points(
+        nav: &NavMesh,
+        path: &mut Vec<crate::nav::PathPoint>,
+        repulsors: &[((f32, f32), f32, f32, i32)],
+    ) {
+        if repulsors.is_empty() || path.len() < 2 {
+            return;
+        }
+        let mut next = Vec::with_capacity(path.len() * 2);
+        next.push(path[0]);
+        for w in path.windows(2) {
+            let (prev, cur) = (w[0], w[1]);
+            if next.len() < 63
+                && prev.link.is_none()
+                && cur.link.is_none()
+                && prev.area == cur.area
+                && let Some(area) = nav.areas.get(prev.area)
+                && area.lift == 0
+            {
+                let (dx, dy) = (cur.pos.0 - prev.pos.0, cur.pos.1 - prev.pos.1);
+                let len = dx.hypot(dy);
+                if len >= 1.0
+                    && let Some((rpos, radius)) = repulsors.iter().find_map(|&(rp, rad, _, _)| {
+                        if rad <= 1.0 {
+                            return None;
+                        }
+                        let t = (((rp.0 - prev.pos.0) * dx + (rp.1 - prev.pos.1) * dy) / (len * len))
+                            .clamp(0.0, 1.0);
+                        let cp = (prev.pos.0 + t * dx, prev.pos.1 + t * dy);
+                        ((cp.0 - rp.0).hypot(cp.1 - rp.1) < rad).then_some((rp, rad))
+                    })
+                {
+                    let t = (((rpos.0 - prev.pos.0) * dx + (rpos.1 - prev.pos.1) * dy) / (len * len))
+                        .clamp(0.0, 1.0);
+                    let cp = (prev.pos.0 + t * dx, prev.pos.1 + t * dy);
+                    let perp = (-dy / len, dx / len);
+                    let to_r = (rpos.0 - cp.0) * perp.0 + (rpos.1 - cp.1) * perp.1;
+                    let prefer = if to_r >= 0.0 { -1.0f32 } else { 1.0f32 };
+                    'search: for clear in [radius + 16.0, radius + 32.0, radius + 48.0] {
+                        for side in [prefer, -prefer] {
+                            let cand = (rpos.0 + side * perp.0 * clear, rpos.1 + side * perp.1 * clear);
+                            let safe_all = !repulsors
+                                .iter()
+                                .any(|&(op, or, _, _)| or > 1.0 && (cand.0 - op.0).hypot(cand.1 - op.1) < or);
+                            if (cand.0 - rpos.0).hypot(cand.1 - rpos.1) >= radius
+                                && safe_all
+                                && area.point_free(cand, nav.half)
+                                && area.segment_free(prev.pos, cand, nav.half)
+                                && area.segment_free(cand, cur.pos, nav.half)
+                            {
+                                next.push(crate::nav::PathPoint {
+                                    pos: cand,
+                                    area: cur.area,
+                                    layer: cur.layer,
+                                    link: None,
+                                });
+                                break 'search;
+                            }
+                        }
+                    }
+                }
+            }
+            next.push(cur);
+        }
+        *path = next;
+    }
+
     /// Path to `to` and start walking/running. False if no path.
     fn go(&mut self, scene: &mut Scene, i: usize, to: Vec2, run: bool) -> bool {
         self.go_to(scene, i, to, None, run)
@@ -2129,6 +2197,12 @@ impl Ai {
             let Some(p) = plan(nav, m, to, to_layer) else { return false };
             p
         };
+        if self.npcs[i].main != ATTACKING
+            && !scene.repulsive_points.is_empty()
+            && let Some(nav) = scene.nav.as_ref()
+        {
+            Self::avoid_repulsive_points(nav, &mut path, &scene.repulsive_points);
+        }
         if drunk > 0
             && let Some(nav) = scene.nav.as_ref()
         {

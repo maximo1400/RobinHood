@@ -197,6 +197,215 @@ impl SwordProfile {
             _ => self.parry_right,
         }
     }
+
+    /// Pick the strike slot in `usable` best matching a player mouse-drag [`CombatGesture`].
+    pub fn pick_gesture_slot(&self, gesture: CombatGesture, usable: &[usize]) -> Option<usize> {
+        if usable.is_empty() {
+            return None;
+        }
+        let power = |&k: &usize| {
+            self.strikes
+                .get(k)
+                .map_or(0, |s| u32::from(s.damage) + u32::from(s.ko))
+        };
+        let pick_by_side = |want_side: i32, heavy: bool| {
+            if heavy {
+                usable
+                    .iter()
+                    .copied()
+                    .filter(|&k| {
+                        self.strikes
+                            .get(k)
+                            .is_some_and(|s| s.kind == 3 && s.side == want_side)
+                    })
+                    .max_by_key(power)
+                    .or_else(|| {
+                        usable
+                            .iter()
+                            .copied()
+                            .filter(|&k| self.strikes.get(k).is_some_and(|s| s.kind == 3))
+                            .max_by_key(power)
+                    })
+                    .or_else(|| {
+                        usable.iter().copied().find(|&k| {
+                            self.strikes
+                                .get(k)
+                                .is_some_and(|s| s.kind == 1 && s.side == want_side)
+                        })
+                    })
+                    .or_else(|| usable.iter().copied().max_by_key(power))
+            } else {
+                usable
+                    .iter()
+                    .copied()
+                    .find(|&k| {
+                        self.strikes
+                            .get(k)
+                            .is_some_and(|s| s.kind == 1 && s.side == want_side)
+                    })
+                    .or_else(|| {
+                        usable
+                            .iter()
+                            .copied()
+                            .find(|&k| self.strikes.get(k).is_some_and(|s| s.kind == 1))
+                    })
+                    .or_else(|| {
+                        usable.iter().copied().find(|&k| {
+                            self.strikes
+                                .get(k)
+                                .is_some_and(|s| s.side == want_side && (1..7).contains(&s.kind))
+                        })
+                    })
+                    .or_else(|| Some(usable[0]))
+            }
+        };
+        let pick_sweep = |want_side: i32| {
+            usable
+                .iter()
+                .copied()
+                .filter(|&k| {
+                    self.strikes
+                        .get(k)
+                        .is_some_and(|s| (4..=6).contains(&s.kind) && s.side == want_side)
+                })
+                .max_by_key(power)
+                .or_else(|| {
+                    usable
+                        .iter()
+                        .copied()
+                        .filter(|&k| self.strikes.get(k).is_some_and(|s| (4..=6).contains(&s.kind)))
+                        .max_by_key(power)
+                })
+                .or_else(|| {
+                    usable
+                        .iter()
+                        .copied()
+                        .filter(|&k| {
+                            self.strikes
+                                .get(k)
+                                .is_some_and(|s| (3..=6).contains(&s.kind) && s.side == want_side)
+                        })
+                        .max_by_key(power)
+                })
+                .or_else(|| {
+                    usable
+                        .iter()
+                        .copied()
+                        .max_by_key(|&k| self.strikes.get(k).map_or(0, |s| s.arc))
+                })
+        };
+        match gesture {
+            CombatGesture::Thrust => usable
+                .iter()
+                .copied()
+                .filter(|&k| self.strikes.get(k).is_some_and(|s| s.kind == 0))
+                .min_by_key(power)
+                .or_else(|| {
+                    usable
+                        .iter()
+                        .copied()
+                        .find(|&k| self.strikes.get(k).is_some_and(|s| s.kind == 2))
+                })
+                .or_else(|| Some(usable[0])),
+            CombatGesture::HeavyThrust => usable
+                .iter()
+                .copied()
+                .filter(|&k| self.strikes.get(k).is_some_and(|s| s.kind == 0))
+                .max_by_key(power)
+                .or_else(|| {
+                    usable
+                        .iter()
+                        .copied()
+                        .find(|&k| self.strikes.get(k).is_some_and(|s| s.kind == 2))
+                })
+                .or_else(|| usable.iter().copied().max_by_key(power)),
+            CombatGesture::SlashLeft => pick_by_side(0, false),
+            CombatGesture::SlashRight => pick_by_side(1, false),
+            CombatGesture::HeavySlashLeft => pick_by_side(0, true),
+            CombatGesture::HeavySlashRight => pick_by_side(1, true),
+            CombatGesture::SweepLeft => pick_sweep(0),
+            CombatGesture::SweepRight => pick_sweep(1),
+        }
+    }
+}
+
+/// Mouse-drag sword gesture recognized during melee combat **[inf]**.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CombatGesture {
+    Thrust,
+    HeavyThrust,
+    SlashLeft,
+    SlashRight,
+    HeavySlashLeft,
+    HeavySlashRight,
+    SweepLeft,
+    SweepRight,
+}
+
+/// Classify a sequence of screen-space drag points relative to `hero_to_target`.
+///
+/// Short drags under 28 px return `None` (treated as a normal click). Circular turns
+/// (`|total_turn| >= 2.2` rad) select a knockdown sweep; straight motions pick thrusts
+/// along the target axis or left/right slashes across it, upgraded to heavy variants at `>= 110` px.
+pub fn classify_gesture(points: &[(f32, f32)], hero_to_target: (f32, f32)) -> Option<CombatGesture> {
+    if points.len() < 2 {
+        return None;
+    }
+    let mut total_len = 0.0f32;
+    let mut prev_dir: Option<(f32, f32)> = None;
+    let mut total_turn = 0.0f32;
+    for w in points.windows(2) {
+        let dx = w[1].0 - w[0].0;
+        let dy = w[1].1 - w[0].1;
+        let d = dx.hypot(dy);
+        total_len += d;
+        if d >= 8.0 {
+            let dir = (dx / d, dy / d);
+            if let Some((px, py)) = prev_dir {
+                let cross = px * dir.1 - py * dir.0;
+                let dot = px * dir.0 + py * dir.1;
+                total_turn += cross.atan2(dot);
+            }
+            prev_dir = Some(dir);
+        }
+    }
+    if total_len < 28.0 {
+        return None;
+    }
+    if total_turn.abs() >= 2.2 {
+        return Some(if total_turn < 0.0 {
+            CombatGesture::SweepLeft
+        } else {
+            CombatGesture::SweepRight
+        });
+    }
+    let vx = points.last().unwrap().0 - points[0].0;
+    let vy = points.last().unwrap().1 - points[0].1;
+    let fn_len = hero_to_target.0.hypot(hero_to_target.1);
+    let fwd = if fn_len > 1e-3 {
+        (hero_to_target.0 / fn_len, hero_to_target.1 / fn_len)
+    } else {
+        (1.0, 0.0)
+    };
+    let right = (-fwd.1, fwd.0);
+    let along = vx * fwd.0 + vy * fwd.1;
+    let across = vx * right.0 + vy * right.1;
+    let heavy = total_len >= 110.0;
+    if along.abs() >= across.abs() {
+        Some(if heavy {
+            CombatGesture::HeavyThrust
+        } else {
+            CombatGesture::Thrust
+        })
+    } else {
+        let r = across >= 0.0;
+        Some(match (heavy, r) {
+            (true, false) => CombatGesture::HeavySlashLeft,
+            (true, true) => CombatGesture::HeavySlashRight,
+            (false, false) => CombatGesture::SlashLeft,
+            (false, true) => CombatGesture::SlashRight,
+        })
+    }
 }
 
 /// Strike `slot` of `p` knocks its victim down whatever the resolution code (vfunc `+0xb4` in case 0x27
@@ -298,4 +507,73 @@ pub fn resolve(
         o.ko = ko_of(c.slot);
     }
     o
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::actions::stats::Stats;
+    use crate::gamedata::test_game_data;
+
+    #[test]
+    fn classify_gesture_recognizes_thrusts_slashes_and_sweeps() {
+        assert_eq!(classify_gesture(&[(0.0, 0.0), (15.0, 0.0)], (1.0, 0.0)), None);
+        assert_eq!(
+            classify_gesture(&[(0.0, 0.0), (50.0, 4.0)], (1.0, 0.0)),
+            Some(CombatGesture::Thrust)
+        );
+        assert_eq!(
+            classify_gesture(&[(0.0, 0.0), (130.0, 5.0)], (1.0, 0.0)),
+            Some(CombatGesture::HeavyThrust)
+        );
+        // Right/left lateral slashes when target is to +x (right vector = +y).
+        assert_eq!(
+            classify_gesture(&[(0.0, 0.0), (0.0, -50.0)], (1.0, 0.0)),
+            Some(CombatGesture::SlashLeft)
+        );
+        assert_eq!(
+            classify_gesture(&[(0.0, 0.0), (0.0, 50.0)], (1.0, 0.0)),
+            Some(CombatGesture::SlashRight)
+        );
+        assert_eq!(
+            classify_gesture(&[(0.0, 0.0), (0.0, -130.0)], (1.0, 0.0)),
+            Some(CombatGesture::HeavySlashLeft)
+        );
+        assert_eq!(
+            classify_gesture(&[(0.0, 0.0), (0.0, 130.0)], (1.0, 0.0)),
+            Some(CombatGesture::HeavySlashRight)
+        );
+        // Circular CW / CCW sweeps.
+        let cw: Vec<(f32, f32)> = (0..=8)
+            .map(|k| {
+                let a = k as f32 * 0.45;
+                (40.0 * a.cos(), 40.0 * a.sin())
+            })
+            .collect();
+        assert_eq!(classify_gesture(&cw, (1.0, 0.0)), Some(CombatGesture::SweepRight));
+        let ccw: Vec<(f32, f32)> = cw.iter().map(|&(x, y)| (x, -y)).collect();
+        assert_eq!(classify_gesture(&ccw, (1.0, 0.0)), Some(CombatGesture::SweepLeft));
+    }
+
+    #[test]
+    fn pick_gesture_slot_matches_robin_hood_sword_slots() {
+        let Some(gd) = test_game_data() else { return };
+        let raw = gd.read(&["DATA", "Configuration", "profile.cpf"]).unwrap();
+        let stats = Stats::parse(&raw).unwrap();
+        let robin = stats
+            .pcs
+            .iter()
+            .find(|p| p.rhs.eq_ignore_ascii_case("RobinHood"))
+            .unwrap();
+        let profile = &stats.swords[(robin.sword - 1) as usize];
+        let usable = [0, 2, 3, 4, 5, 6, 7, 8];
+        assert_eq!(profile.pick_gesture_slot(CombatGesture::Thrust, &usable), Some(0));
+        assert_eq!(profile.pick_gesture_slot(CombatGesture::HeavyThrust, &usable), Some(2));
+        assert_eq!(profile.pick_gesture_slot(CombatGesture::SlashLeft, &usable), Some(3));
+        assert_eq!(profile.pick_gesture_slot(CombatGesture::SlashRight, &usable), Some(4));
+        assert_eq!(profile.pick_gesture_slot(CombatGesture::HeavySlashLeft, &usable), Some(5));
+        assert_eq!(profile.pick_gesture_slot(CombatGesture::HeavySlashRight, &usable), Some(6));
+        assert_eq!(profile.pick_gesture_slot(CombatGesture::SweepLeft, &usable), Some(7));
+        assert_eq!(profile.pick_gesture_slot(CombatGesture::SweepRight, &usable), Some(8));
+    }
 }

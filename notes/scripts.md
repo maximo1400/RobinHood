@@ -507,11 +507,13 @@ truth is `_SIG` in `tools/rhscript.py`).
 | 0x005f8030 | RHScript error reporter (file, line, message) — source of E names |
 
 ## Open questions
-- [?] 18 natives remain stubbed in `engine/src/script/host.rs` (`is_stub`; all have 0 static uses in `game/DATA/Levels/*.scb`, and log a diagnostic once if ever invoked): #22 (`SetScreenFade`), #23 (`PostUIEvent24`), #25 (`ForceEmergencyBox`), #104 (`NPCSees`), #105 (`EnableViewCone`), #106 (`GetUIFlag17`), #107 (`SetUIFlag17`), #108 (`CallFilterAIEvent`), #136 (`ForceBattleDecision`), #141 (`GetRank`), #153 (`RemoveActorFromScriptZone`), #154 (`AddActorToScriptZone`), #157 (`SetZoneFlag`), #176 (`SetCompanyNumber`), #190 (`SetObjectFieldB4`), #225 (`SetEngineValue4cc0`), #238 (`GetScreenValue1c`), #263 (`LinkTargetToPatch`). (#58, #127, #129, #155 are also no-ops/stubs in `Game.exe` itself.)
+- [?] 17 natives remain stubbed in `engine/src/script/host.rs` (`is_stub`; all have 0 static uses in `game/DATA/Levels/*.scb`, and log a diagnostic once if ever invoked): #22 (`SetScreenFade`), #23 (`PostUIEvent24`), #25 (`ForceEmergencyBox`), #104 (`NPCSees`), #105 (`EnableViewCone`), #106 (`GetUIFlag17`), #107 (`SetUIFlag17`), #108 (`CallFilterAIEvent`), #136 (`ForceBattleDecision`), #141 (`GetRank`), #153 (`RemoveActorFromScriptZone`), #154 (`AddActorToScriptZone`), #157 (`SetZoneFlag`), #176 (`SetCompanyNumber`), #190 (`SetObjectFieldB4`), #225 (`SetEngineValue4cc0`), #238 (`GetScreenValue1c`). (#58, #127, #129, #155 are also no-ops/stubs in `Game.exe` itself.)
 - [?] Other natives implemented on the script host whose exact downstream engine/UI/campaign semantics remain unknown (all conf `?`): #29 (`SetMissionEndFlag`), #139, #171–#174 (campaign state), #254 (`SetPatchFlagC`), #261 (`GetCampaignFlag1c0`), #262 (`ScreenEffect262`).
-- [?] `RecordAction` (#59) order ids: `1` (face direction), `4` (bow shoot), `5` (sword strike), and `6` (stand) are wired in `player.rs`; remaining order ids (`0, 2, 3, 7..=20`, listed in [actions.md](file:///home/max/Projects/RobinHood/notes/actions.md)) still log a one-time diagnostic when encountered in a sequence.
-- [?] Cross-crate engine integration still open outside `engine/src/script/`:
-  - `nav.rs` & `ai/`: path/steering avoidance around `EngineHost::repulsive_points()` (#224, #227).
+- [?] Implemented in Round 19 across subsystems:
+  - `RecordAction` (#59): all shipped order ids `0..=20` are handled in `engine/src/script/player.rs`.
+  - `#263 LinkTargetToPatch`: `ScriptRuntime::targets_activated` activates linked patches and elements when the linked `BOOM` target fires.
+  - `#224`/`#227` Repulsive points: `ScriptRuntime::apply_world_ops` syncs `Scene::repulsive_points`, and `Ai::avoid_repulsive_points` steers non-attacking NPCs around active zones.
+  - `#264 ForbidNPCRemark`: `GameplayAudio::sync_forbidden_remarks` blocks matching non-hero remarks.
 - [?] Meaning of the int parameter of StartUp Initialize/Hourglass/CheckVictoryCondition/Finalize,
   ReachPoint, IsTaken, and the two params of ActionChange/FilterAIEvent.
 - [?] Animation ids: RecordPlayAnim* take engine animation ids (e.g. 3, 54, 158–160, 206, 210,

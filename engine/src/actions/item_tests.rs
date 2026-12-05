@@ -1045,3 +1045,66 @@ fn soldier_ko_scales_with_live_health() {
     assert_eq!(s.actions.npcs[&v].health, 40);
     assert!(matches!(s.npc_state(v), Some(NpcState::KnockedOut { .. })));
 }
+
+#[test]
+fn net_catches_non_stuteley_hero_and_teammate_frees_them() {
+    let Some(mut s) = scene(false) else { return };
+    let robin = hero(&s, "RobinHood");
+    let stuteley = hero(&s, "Stuteley");
+    let rp = s.feet_of(robin);
+    // Keep Stuteley outside NET_RADIUS at a walkable spot so he can throw on Robin and walk in.
+    for dx in [80.0, -80.0, 120.0, -120.0] {
+        place_near(&mut s, stuteley, robin, dx);
+        if s.order_move(&[stuteley], rp, false) > 0 {
+            s.order_stop(&[stuteley]);
+            break;
+        }
+    }
+
+    s.order_at(stuteley, Order::ThrowNet, rp).unwrap();
+    let mut t = 1u64;
+    let mut seen = vec![vec![], vec![]];
+    for _ in 0..120 {
+        run(&mut s, &mut t, 1, &[robin, stuteley], &mut seen);
+        if s.hero_netted(robin) {
+            break;
+        }
+    }
+    assert!(s.hero_netted(robin), "non-Stuteley hero should be trapped by thrown net");
+    assert!(s.net_of(robin).is_some());
+    assert_eq!(s.sprites[robin].anim, ids::NETTED);
+    assert_eq!(s.order_move(&[robin], (rp.0 + 40.0, rp.1), false), 0);
+    assert_eq!(s.order_move(&[robin], (rp.0 - 40.0, rp.1), false), 0);
+    assert!(s.order_crouch(robin, true).is_err());
+
+    // Round-trip netted hero through BinWriter/BinReader save codec before rescuing.
+    let mut w = crate::save::codec::BinWriter::new();
+    s.actions.serialize_state(&mut w);
+    let mut r = crate::save::codec::BinReader::new(w.as_bytes());
+    s.actions.restore_state(&mut r).unwrap();
+    assert!(s.hero_netted(robin));
+
+    // Stuteley right-clicking/reviving Robin frees him cleanly via Order::Revive.
+    let ord = s.order_context(stuteley, robin, false).unwrap();
+    assert_eq!(ord, Order::Revive);
+    for _ in 0..300 {
+        run(&mut s, &mut t, 1, &[robin, stuteley], &mut seen);
+        if !s.hero_netted(robin) {
+            break;
+        }
+    }
+    assert!(
+        !s.hero_netted(robin),
+        "teammate failed to free netted hero: dist={:.1} stuteley_busy={} steps={:?} running={:?}",
+        crate::actions::ground_dist(s.feet_of(stuteley), s.feet_of(robin)),
+        s.actions.heroes[&stuteley].busy(),
+        s.actions.heroes[&stuteley].steps,
+        s.actions.heroes[&stuteley].running,
+    );
+    assert!(s.net_of(robin).is_none());
+    let moved = [40.0, -40.0]
+        .into_iter()
+        .any(|dx| s.order_move(&[robin], (rp.0 + dx, rp.1), false) > 0);
+    assert!(moved);
+}
+

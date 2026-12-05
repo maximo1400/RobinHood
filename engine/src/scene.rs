@@ -225,6 +225,8 @@ pub struct Scene {
     pub actions: crate::actions::Actions,
     /// Interactive world objects (`crate::world`: scrolls, carts, bushes, patches).
     pub world: crate::world::WorldObjects,
+    /// Active script repulsive points `(pos, radius, strength, kind)` (`#224`/`#227`).
+    pub repulsive_points: Vec<((f32, f32), f32, f32, i32)>,
 }
 
 impl Scene {
@@ -479,6 +481,7 @@ impl Scene {
             ai,
             actions: Default::default(),
             world,
+            repulsive_points: Vec::new(),
         };
         // NPCs get movers and RAIL patrols (`crate::ai`).
         let rhm = gd
@@ -623,7 +626,7 @@ impl Scene {
         let mut n = 0;
         let mut moved = Vec::new();
         for (&i, &(area, goal)) in who.iter().zip(&targets) {
-            if self.hero_down(i) {
+            if self.hero_down(i) || self.hero_netted(i) {
                 continue;
             }
             let s = &self.sprites[i];
@@ -948,8 +951,10 @@ impl Scene {
     /// `Some(true)` if `hero` is already within `reach` of `target`, `Some(false)` if walking
     /// toward `target` started, or `None` if `hero` cannot walk there.
     fn order_walk_to_pickup(&mut self, hero: usize, target: (f32, f32), reach: f32) -> Option<bool> {
-        let hs = self.sprites.get(hero)?;
-        if hs.kind != SpriteKind::Hero || hs.hidden {
+        let Some(hs) = self.sprites.get(hero) else {
+            return None;
+        };
+        if hs.kind != SpriteKind::Hero || hs.hidden || self.hero_down(hero) || self.hero_netted(hero) {
             return None;
         }
         let hpos = hs

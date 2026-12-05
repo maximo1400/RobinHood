@@ -741,6 +741,8 @@ pub struct Hero {
     auto_counter: Option<usize>,
     /// Option A auto-continue melee lock: `(target_sprite, exact_order, ready_at_tick)`.
     melee_lock: Option<(usize, Order, u64)>,
+    /// Sprite index of the thrown Stuteley net trapping this hero (`None` when free).
+    pub netted: Option<usize>,
 }
 
 impl Hero {
@@ -1370,6 +1372,9 @@ impl Scene {
         if hero.down() {
             return Err("hero is down");
         }
+        if hero.netted.is_some() {
+            return Err("trapped in a net");
+        }
         if let Some(default_item) = order.item() {
             let item = if order == Order::EatMeat {
                 hero.food_item().map_or(default_item, |(id, _)| id)
@@ -1407,17 +1412,19 @@ impl Scene {
                 return Err("cannot revive oneself");
             }
             let t = self.actions.heroes.get(&target).ok_or("not a teammate")?;
-            if !matches!(t.state, Some(NpcState::KnockedOut { .. })) {
+            let knocked_out = matches!(t.state, Some(NpcState::KnockedOut { .. }));
+            if !knocked_out && (t.state == Some(NpcState::Dead) || t.netted.is_none()) {
                 return Err("not knocked out");
             }
             if hero.carrying.is_some() {
                 return Err("carrying a body");
             }
-            if !hero
-                .stats
-                .as_ref()
-                .is_some_and(|s| s.has_skill(SKILL_REVIVE))
-                || !AnimTable::new(self.sprites[h].object()).has(ids::WAKE_COMRADE)
+            if knocked_out
+                && (!hero
+                    .stats
+                    .as_ref()
+                    .is_some_and(|s| s.has_skill(SKILL_REVIVE))
+                    || !AnimTable::new(self.sprites[h].object()).has(ids::WAKE_COMRADE))
             {
                 return Err("cannot revive");
             }
@@ -1678,6 +1685,9 @@ impl Scene {
         if hero.down() {
             return Err("hero is down");
         }
+        if hero.netted.is_some() {
+            return Err("trapped in a net");
+        }
         if hero.carrying.is_some() {
             return Err("carrying a body");
         }
@@ -1779,7 +1789,7 @@ impl Scene {
         v
     }
 
-    fn hero_strikes(&self, h: usize) -> Vec<usize> {
+    pub fn hero_strikes(&self, h: usize) -> Vec<usize> {
         self.usable_strikes(h)
     }
 
@@ -1941,8 +1951,16 @@ impl Scene {
                     target,
                     reach: REVIVE_REACH,
                 });
+                let table = AnimTable::new(self.sprites[h].object());
+                let anim = if table.has(ids::WAKE_COMRADE) {
+                    ids::WAKE_COMRADE
+                } else if table.has(ids::TAKE_BODY) {
+                    ids::TAKE_BODY
+                } else {
+                    ids::CROUCH_DOWN
+                };
                 steps.push_back(Step::Play {
-                    anim: ids::WAKE_COMRADE,
+                    anim,
                     face: Some(target),
                     effect: Effect::Revive(target),
                 });
@@ -2048,6 +2066,68 @@ impl Scene {
         Ok(())
     }
 
+    /// Execute a specific sword strike `slot` on `target`, arming auto-continue melee if enabled.
+    pub fn order_sword_strike(
+        &mut self,
+        h: usize,
+        target: usize,
+        slot: usize,
+    ) -> Result<(), &'static str> {
+        self.can_order(h, Order::Sword, target)?;
+        if !self.hero_strikes(h).contains(&slot) {
+            return Err("invalid strike slot");
+        }
+        let anim = sword::anim_of_strike(slot).ok_or("no strike anim")?;
+        let reach = self
+            .sword_of(h)
+            .map_or(PUNCH_REACH, |p| p.reach(slot).1 * 0.8);
+        let crouched = self.crouched(h);
+        let mut steps = VecDeque::new();
+        if crouched {
+            steps.push_back(Step::Play {
+                anim: ids::STAND_UP,
+                face: None,
+                effect: Effect::None,
+            });
+            steps.push_back(Step::SetCrouched(false));
+        }
+        steps.push_back(Step::Approach { target, reach });
+        steps.push_back(Step::Play {
+            anim,
+            face: Some(target),
+            effect: Effect::Sword(target, slot),
+        });
+        self.start_steps(h, steps);
+        if self.actions.auto_continue_melee
+            && self.is_hostile_npc(target)
+            && let Some(hero) = self.actions.heroes.get_mut(&h)
+        {
+            let ready_at = if hero.steps.is_empty() && hero.running.is_none() {
+                self.actions.now + AUTO_MELEE_CADENCE_TICKS
+            } else {
+                0
+            };
+            hero.melee_lock = Some((target, Order::Sword, ready_at));
+        }
+        Ok(())
+    }
+
+    /// Execute the sword strike slot matching mouse-drag `gesture` against `target`.
+    pub fn order_sword_gesture(
+        &mut self,
+        h: usize,
+        target: usize,
+        gesture: sword::CombatGesture,
+    ) -> Result<usize, &'static str> {
+        let usable = self.hero_strikes(h);
+        let slot = self
+            .sword_of(h)
+            .and_then(|p| p.pick_gesture_slot(gesture, &usable))
+            .ok_or("no usable sword strike")?;
+        self.order_sword_strike(h, target, slot)?;
+        Ok(slot)
+    }
+
     /// Right-click context action on `target`: search/carry/tie a body, pickpocket an unaware
     /// rich civilian (or Shift+right-click an unaware rich NPC), fight an alerted soldier, else punch.
     pub fn order_context(
@@ -2057,10 +2137,13 @@ impl Scene {
         tie: bool,
     ) -> Result<Order, &'static str> {
         if self.actions.heroes.contains_key(&target) {
-            // A downed teammate: wake them (`FUN_00483500`, element 0x4b → order 189).
-            return self
-                .order_action(h, Order::Revive, target)
-                .map(|_| Order::Revive);
+            if self.hero_down(target) || self.hero_netted(target) {
+                // Downed or netted teammate: wake / free them (`FUN_00483500`, element 0x4b → order 189).
+                return self
+                    .order_action(h, Order::Revive, target)
+                    .map(|_| Order::Revive);
+            }
+            return Err("not downed or netted");
         }
         let n = self.actions.npcs.get(&target).ok_or("not a character")?;
         let down = n.down();
@@ -2181,6 +2264,9 @@ impl Scene {
     /// Put down the carried body where hero `h` stands.
     pub fn order_drop(&mut self, h: usize) -> Result<(), &'static str> {
         let hero = self.actions.heroes.get(&h).ok_or("not a hero")?;
+        if hero.netted.is_some() {
+            return Err("trapped in a net");
+        }
         if hero.carrying.is_none() {
             return Err("not carrying");
         }
@@ -2207,6 +2293,9 @@ impl Scene {
         let Some(hero) = self.actions.heroes.get_mut(&h) else {
             return Err("not a hero");
         };
+        if hero.netted.is_some() {
+            return Err("trapped in a net");
+        }
         hero.melee_lock = None;
         // Get up (S) after a knock-down that queued no get-up **[inf]**.
         if !crouch && self.hero_lying(h) {
@@ -2402,6 +2491,7 @@ impl Scene {
             hero.recover_at = None;
             hero.resume = None;
             hero.melee_lock = None;
+            hero.netted = None;
             events.push(ActionEvent::Died {
                 tick: now,
                 target: h,
@@ -2420,6 +2510,7 @@ impl Scene {
             hero.recover_at = None;
             hero.resume = None;
             hero.melee_lock = None;
+            hero.netted = None;
             events.push(ActionEvent::KnockedOut {
                 tick: now,
                 target: h,
@@ -2455,6 +2546,14 @@ impl Scene {
     /// True if hero `h` is knocked out or dead.
     pub fn hero_down(&self, h: usize) -> bool {
         self.actions.heroes.get(&h).is_some_and(|x| x.down())
+    }
+
+    /// True if hero `h` is currently trapped under a thrown net.
+    pub fn hero_netted(&self, h: usize) -> bool {
+        self.actions
+            .heroes
+            .get(&h)
+            .is_some_and(|x| x.netted.is_some())
     }
 
     /// Hero or NPC sprite `i` lies on the ground (knocked out, dead or tied).
@@ -2868,6 +2967,9 @@ impl Scene {
         }
         if self.hero_down(h) {
             self.restore_down_pose(h);
+            return;
+        }
+        if self.hero_netted(h) {
             return;
         }
         if self.hero_floored(h) {
@@ -3771,7 +3873,12 @@ impl Scene {
             }
             Effect::Revive(t) => {
                 if ground_dist(self.feet_of(h), self.feet_of(t)) <= REVIVE_REACH * 1.5 {
-                    self.wake_character(t, h);
+                    if let Some(net) = self.actions.heroes.get(&t).and_then(|x| x.netted) {
+                        self.free_net(net);
+                    }
+                    if self.actions.heroes.get(&t).is_some_and(|x| x.down()) {
+                        self.wake_character(t, h);
+                    }
                 }
             }
             Effect::Heal(t) => {
@@ -4278,6 +4385,22 @@ impl Scene {
             self.restore_down_pose(h);
             return;
         }
+        if self.hero_netted(h) {
+            let recover_at = self.actions.heroes.get(&h).and_then(|x| x.recover_at);
+            if let Some(at) = recover_at
+                && tick >= at
+            {
+                if let Some(x) = self.actions.heroes.get_mut(&h) {
+                    x.recover_at = None;
+                }
+                let dir = sprite_dir(&self.sprites[h]);
+                self.play(h, ids::NETTED, dir, false);
+            } else if recover_at.is_none() && self.sprites[h].anim != ids::NETTED {
+                let dir = sprite_dir(&self.sprites[h]);
+                self.play(h, ids::NETTED, dir, false);
+            }
+            return;
+        }
         // A walk ordered while the hero lies, falls or gets up after a knock-down: he gets up first,
         // then walks on **[inf]**.
         if self.hero_floored(h) && self.hero_moving(h) {
@@ -4419,7 +4542,7 @@ impl Scene {
         heroes.sort_unstable();
         for &h in &heroes {
             self.hero_timers(h, tick);
-            if !self.hero_down(h) {
+            if !self.hero_down(h) && !self.hero_netted(h) {
                 self.advance_hero(h);
                 self.step_melee_lock(h, tick);
             }
@@ -4679,6 +4802,7 @@ impl Actions {
                     w.u8(o.tag());
                     w.u64(r);
                 });
+                w.opt(h.netted.as_ref(), |w, &s| w.usize(s));
             },
         );
         w.hash_map_sorted(
@@ -4845,6 +4969,7 @@ impl Actions {
             let knock_grace_until = r.u64()?;
             let auto_counter = r.opt(|r| r.usize())?;
             let melee_lock = r.opt(|r| Ok((r.usize()?, Order::from_tag(r.u8()?)?, r.u64()?)))?;
+            let netted = r.opt(|r| r.usize())?;
             Ok((
                 k,
                 (
@@ -4862,7 +4987,7 @@ impl Actions {
                     steps,
                     running,
                     approaching,
-                    (flat, get_up, rising, resume, knock_grace_until, auto_counter, melee_lock),
+                    (flat, get_up, rising, resume, knock_grace_until, auto_counter, melee_lock, netted),
                 ),
             ))
         })?;
@@ -4883,7 +5008,7 @@ impl Actions {
                 steps,
                 running,
                 approaching,
-                (flat, get_up, rising, resume, knock_grace_until, auto_counter, melee_lock),
+                (flat, get_up, rising, resume, knock_grace_until, auto_counter, melee_lock, netted),
             ),
         ) in hero_entries
         {
@@ -4909,6 +5034,7 @@ impl Actions {
             entry.knock_grace_until = knock_grace_until;
             entry.auto_counter = auto_counter;
             entry.melee_lock = melee_lock;
+            entry.netted = netted;
         }
         let prev_npcs = std::mem::take(&mut self.npcs);
         let npc_entries = r.vec(|r| {
@@ -4998,9 +5124,10 @@ impl Actions {
         self.items.restore(r)?;
         self.auto_continue_melee = r.bool()?;
         self.target_arrow_hits = r.vec(|r| Ok((r.usize()?, r.usize()?)))?;
-        // Sanitize restored item references against the restored NPC map so malformed saves never panic.
+        // Sanitize restored item references against restored characters so malformed saves never panic.
         for net in &mut self.items.nets {
-            net.victims.retain(|v| self.npcs.contains_key(v));
+            net.victims
+                .retain(|v| self.npcs.contains_key(v) || self.heroes.contains_key(v));
         }
         for w in &mut self.items.wasps {
             if w.target.is_some_and(|t| !self.npcs.contains_key(&t)) {

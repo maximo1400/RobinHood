@@ -1038,8 +1038,8 @@ pub fn context_cursor(
                 CursorKind::Cancel
             };
         }
-        // A knocked-out teammate: the wake / revive action of a selected hero (`FUN_00483500`).
-        if scene.hero_down(h)
+        // A knocked-out or netted teammate: wake / free them (`FUN_00483500`).
+        if (scene.hero_down(h) || scene.hero_netted(h))
             && let Some(&lead) = selected.iter().find(|&&x| x != h)
         {
             return if scene.can_order(lead, Order::Revive, h).is_ok() {

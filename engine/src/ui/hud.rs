@@ -232,6 +232,10 @@ pub struct Hud {
     pub show_enemy_fov: bool,
     /// Whether the accessible walk-areas & pathing-graph overlay is toggled on.
     pub show_walk_overlay: bool,
+    /// Whether a QuickAction is saved or pending save (shows ready ring on Horn button).
+    pub quick_action_ready: bool,
+    /// Whether a QuickAction sequence is currently playing.
+    pub quick_action_playing: bool,
     /// Whether gameplay is currently paused (shows a top-center `"PAUSED"` badge).
     pub paused: bool,
     /// Whether Robin's purse (`Order::ThrowPurse`) can be armed (`FUN_00456d20`: requires `£50` in
@@ -273,6 +277,8 @@ impl Hud {
             crouching: false,
             show_enemy_fov: false,
             show_walk_overlay: false,
+            quick_action_ready: false,
+            quick_action_playing: false,
             paused: false,
             purse_available: true,
             cursor: CursorKind::Default,
@@ -716,7 +722,7 @@ impl Hud {
 
         // Bottom-right horn
         let (hw, hh) = bttn_size(sys, BTN_HORN);
-        push(HudBtnId::Horn, BTN_HORN, vw - hw - 10, vh - hh - 10, Some(155), "Sound horn");
+        push(HudBtnId::Horn, BTN_HORN, vw - hw - 10, vh - hh - 10, Some(286), "Launch a QuickAction");
 
         // Top-right HUD bar (aligned to top-right leaf corner 0x2f)
         push(HudBtnId::Menu, BTN_MENU, vw - 42, 12, Some(12), "Options / Menu");
@@ -782,7 +788,8 @@ impl Hud {
                 || matches!(btn.id, HudBtnId::Objectives if self.show_objectives)
                 || matches!(btn.id, HudBtnId::MinimapToggle if self.show_minimap)
                 || matches!(btn.id, HudBtnId::EnemyFov if self.show_enemy_fov)
-                || matches!(btn.id, HudBtnId::WalkOverlay if self.show_walk_overlay);
+                || matches!(btn.id, HudBtnId::WalkOverlay if self.show_walk_overlay)
+                || matches!(btn.id, HudBtnId::Horn if self.quick_action_playing);
 
             let state = if self.pressed_btn == Some(btn.id) || active {
                 WidgetState::Pressed
@@ -793,6 +800,20 @@ impl Hud {
             };
             if let Some(res_id) = btn.res_id {
                 let _ = tex.draw_bttn(canvas, sys, res_id, state, btn.rect.x, btn.rect.y)?;
+                if btn.id == HudBtnId::Horn && (self.quick_action_ready || self.quick_action_playing) {
+                    canvas.set_blend_mode(BlendMode::Blend);
+                    canvas.set_draw_color(if self.quick_action_playing {
+                        Color::RGBA(246, 214, 102, 230)
+                    } else {
+                        Color::RGBA(205, 175, 92, 180)
+                    });
+                    let _ = canvas.draw_rect(FRect::new(
+                        btn.rect.x as f32 - 2.0,
+                        btn.rect.y as f32 - 2.0,
+                        btn.rect.w as f32 + 4.0,
+                        btn.rect.h as f32 + 4.0,
+                    ));
+                }
             } else if btn.id == HudBtnId::WalkOverlay {
                 draw_walk_overlay_button(canvas, btn.rect, state, self.show_walk_overlay)?;
             }

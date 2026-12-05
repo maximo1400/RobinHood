@@ -67,13 +67,14 @@ usage: rhviewer [MISSION] [options]
 
 Game keys (WASD): left click selects heroes (Shift adds) or drag-selects; Esc / X deselects (Esc again pauses).
 Right click ground moves selected heroes (double right-click runs); right click a character/body,
-scroll, target or door for its context action. G/H/J arm action 1..3, then left click a character or target. 1-5 select,
+scroll, target or door for its context action; right-drag on a hostile enemy performs a directional sword gesture
+(thrust, slash, or circular sweep). G/H/J arm action 1..3, then left click a character or target. 1-5 select,
 Q all, X none, C crouch, E stand, WASD scroll (Shift faster, works while paused), right/middle drag pans, wheel or +/- zoom,
 0 resets zoom, Space pauses/unpauses, Tab toggles accessible-areas overlay, Enter/Space/Esc or left click closes a story popup, Esc otherwise opens pause,
-Z saves recent orders as a QuickAction, Shift+Space plays it, Backspace clears it, Shift+left-click near a
+Z saves recent orders as a QuickAction, Shift+Space plays it (or click the HUD Horn button), Backspace clears it, Shift+left-click near a
 door moves selected heroes through the house, F5 quicksave, F9 quickload. HUD: portraits select,
 minimap moves the camera, buttons crouch / stand /
-select all / objectives / minimap / accessible overlay / zoom / menu.
+select all / objectives / minimap / accessible overlay / zoom / horn / menu.
 Debug keys (F12 toggles): F1 overlay, Shift+G pathfinder graph, L labels, O occlusion outlines,
 M wall masks, N night/fog tint, F7 win, F8 lose.";
 
@@ -358,7 +359,8 @@ impl<'tc, C> Session<'tc, C> {
         });
         let cam = game::camera_on(&scene, view, args.zoom, focus);
         let sel = Selection { heroes: scene.heroes().into_iter().take(1).collect(), ..Default::default() };
-        let gameplay_audio = GameplayAudio::new(gd, &scene);
+        let mut gameplay_audio = GameplayAudio::new(gd, &scene);
+        gameplay_audio.sync_forbidden_remarks(script.as_ref());
         let music_tracks = resolve_mission_music(
             flow.and_then(|f| f.campaign.as_ref()),
             &scene.mission_name,
@@ -431,7 +433,8 @@ impl<'tc, C> Session<'tc, C> {
         let mut cam = Camera { x: st.cam_x, y: st.cam_y, zoom: st.cam_zoom.clamp(MIN_ZOOM, MAX_ZOOM) };
         cam.clamp((scene.backdrop.width, scene.backdrop.height), view);
         let sel = Selection { heroes: st.selected_heroes.clone(), ..Default::default() };
-        let gameplay_audio = GameplayAudio::new(gd, &scene);
+        let mut gameplay_audio = GameplayAudio::new(gd, &scene);
+        gameplay_audio.sync_forbidden_remarks(script.as_ref());
         let music_tracks = resolve_mission_music(
             campaign,
             &scene.mission_name,
@@ -553,6 +556,7 @@ impl<'tc, C> Session<'tc, C> {
                     eprintln!("script error: {e}");
                 }
             }
+            self.gameplay_audio.sync_forbidden_remarks(self.script.as_ref());
             if self.popup_open() && self.script.as_ref().is_none_or(|rt| rt.popup_auto_close.is_none()) {
                 self.time = self.script.as_ref().unwrap().tick as f64 * TICK_SECONDS;
                 break;
@@ -771,6 +775,9 @@ impl<'tc, C> Session<'tc, C> {
             self.hud.set_hero_health(slot, hp, max);
         }
         self.hud.paused = self.paused;
+        self.hud.quick_action_ready =
+            self.quick_actions.has_saved() || self.quick_actions.has_pending();
+        self.hud.quick_action_playing = self.quick_actions.is_playing();
         self.hud.crouching = self.sel.heroes.first().is_some_and(|&h| self.scene.crouched(h));
         if let Some(rt) = self.script.as_ref() {
             self.hud.sync_objectives(&rt.host.objectives, sys);
@@ -798,7 +805,15 @@ impl<'tc, C> Session<'tc, C> {
                 }
             }
             UiAction::SetCrouch(c) => self.crouch(c),
-            UiAction::SoundHorn => eprintln!("horn: not implemented yet"),
+            UiAction::SoundHorn => {
+                if self.quick_actions.is_playing() {
+                    self.quick_actions.clear();
+                } else if self.quick_actions.has_saved() || self.quick_actions.save() {
+                    let _ = self.quick_actions.start();
+                } else {
+                    eprintln!("QuickAction: give orders first, then click the horn");
+                }
+            }
             UiAction::ArmActionSlot(slot) => self.arm_slot(slot),
             _ => {}
         }
@@ -1138,8 +1153,70 @@ impl<'tc, C> Session<'tc, C> {
                 // A plain left click on the ground, an NPC or a scroll keeps the selection (playtest:
                 // heroes got deselected after knock-outs and scrolls); X / the UnselectAll key deselects.
             }
-            Event::MouseButtonDown { mouse_btn: MouseButton::Right | MouseButton::Middle, x, y, .. } => self.sel.pan_from = Some((x, y)),
-            Event::MouseButtonUp { mouse_btn: MouseButton::Right | MouseButton::Middle, x, y, .. } => {
+            Event::MouseButtonDown { mouse_btn: MouseButton::Right, x, y, .. } => {
+                self.sel.combat_drag = if self.armed.is_none()
+                    && let Some(&h) = self.sel.heroes.first()
+                    && let Some(v) = self.scene.npc_at(self.to_map(x, y), tick)
+                    && self.scene.is_hostile_npc(v)
+                    && self.scene.can_order(h, Order::Sword, v).is_ok()
+                {
+                    Some(CombatDrag {
+                        hero: h,
+                        target: v,
+                        points: vec![(x, y)],
+                    })
+                } else {
+                    None
+                };
+                self.sel.pan_from = Some((x, y));
+            }
+            Event::MouseButtonDown { mouse_btn: MouseButton::Middle, x, y, .. } => {
+                self.sel.pan_from = Some((x, y));
+            }
+            Event::MouseButtonUp { mouse_btn: btn @ (MouseButton::Right | MouseButton::Middle), x, y, .. } => {
+                let combat_drag = self.sel.combat_drag.take();
+                if btn == MouseButton::Right
+                    && let Some(mut drag) = combat_drag
+                {
+                    if drag
+                        .points
+                        .last()
+                        .is_none_or(|&(lx, ly)| (x - lx).hypot(y - ly) > 0.5)
+                    {
+                        drag.points.push((x, y));
+                    }
+                    let hp_scr = {
+                        let hf = self.scene.feet_of(drag.hero);
+                        self.cam.to_screen(hf.0, hf.1)
+                    };
+                    let tp_scr = {
+                        let tf = self.scene.feet_of(drag.target);
+                        self.cam.to_screen(tf.0, tf.1)
+                    };
+                    if let Some(gesture) = rhviewer::actions::sword::classify_gesture(
+                        &drag.points,
+                        (tp_scr.x - hp_scr.x, tp_scr.y - hp_scr.y),
+                    ) {
+                        self.sel.pan_from = None;
+                        match self.scene.order_sword_gesture(drag.hero, drag.target, gesture) {
+                            Ok(_) => {
+                                self.gameplay_audio.on_hero_order(&self.scene, drag.hero, Order::Sword, true, tick);
+                                if !self.quick_actions.record(QuickCommand::Context {
+                                    hero: drag.hero,
+                                    target: drag.target,
+                                    modifier: false,
+                                }) {
+                                    eprintln!("QuickAction recording reached its 64-command limit");
+                                }
+                            }
+                            Err(e) => {
+                                self.gameplay_audio.on_hero_move(&self.scene, drag.hero, false, tick);
+                                eprintln!("{}: {e}", self.scene.sprites[drag.hero].label);
+                            }
+                        }
+                        return None;
+                    }
+                }
                 if self.sel.pan_from.take().is_some_and(|(px, py)| (px - x).abs() <= 4.0 && (py - y).abs() <= 4.0) {
                     let who = self.sel.heroes.clone();
                     let p = self.to_map(x, y);
@@ -1166,8 +1243,16 @@ impl<'tc, C> Session<'tc, C> {
                             && self.scene.world.targets.is_shootable(ti)
                         {
                             self.fire_armed_target(ti);
-                        } else if let Some(v) = self.scene.npc_at(p, tick).or_else(|| self.scene.hero_at(p, tick).filter(|&v| self.scene.hero_down(v))) {
-                            // A downed teammate is revived by the first other selected hero.
+                        } else if let Some(v) = self
+                            .scene
+                            .npc_at(p, tick)
+                            .or_else(|| {
+                                self.scene
+                                    .hero_at(p, tick)
+                                    .filter(|&v| self.scene.hero_down(v) || self.scene.hero_netted(v))
+                            })
+                        {
+                            // A downed or netted teammate is revived / freed by the first other selected hero.
                             if let Some(&h) = who.iter().find(|&&h| h != v)
                             {
                                 match self.scene.order_context(h, v, add) {
@@ -1253,6 +1338,18 @@ impl<'tc, C> Session<'tc, C> {
                                 eprintln!("QuickAction recording reached its 64-command limit");
                             }
                         }
+                    }
+                }
+            }
+            Event::MouseMotion { x, y, .. } if self.sel.combat_drag.is_some() => {
+                if let Some(drag) = self.sel.combat_drag.as_mut() {
+                    let last = *drag.points.last().unwrap_or(&(x, y));
+                    if (x - last.0).hypot(y - last.1) >= 3.0 && drag.points.len() < 64 {
+                        drag.points.push((x, y));
+                    }
+                    let start = drag.points[0];
+                    if (x - start.0).hypot(y - start.1) > 14.0 {
+                        self.sel.pan_from = None;
                     }
                 }
             }
@@ -2846,6 +2943,191 @@ mod tests {
         s.update_music(&mut audio);
         assert_eq!(audio.current_music().map(|(n, _)| n), Some("Cast_Alarm"));
     }
+
+    #[test]
+    fn horn_button_saves_and_launches_quick_action() {
+        let Some(gd) = rhviewer::gamedata::test_game_data() else { return };
+        let bank = SpriteBank::open_game(&gd).unwrap();
+        let mut sys = TextSystem::load(&gd).unwrap();
+        let canvas = Canvas::from_surface(Surface::new(1280, 720, PixelFormat::RGBA32).unwrap()).unwrap();
+        let creator = canvas.texture_creator();
+        let mut s = Session::load(&test_args(), &gd, &bank, &creator, &mut sys, "H01_Lin_VL", (1280, 720), &MenuSettings::default(), None).unwrap();
+        play(&mut s, 0.5);
+        let robin = s.sel.heroes[0];
+        let rf = s.scene.feet_of(robin);
+        let dest = (rf.0 + 60.0, rf.1);
+        let scr = s.cam.to_screen(dest.0, dest.1);
+        let bindings = InputBindings::wasd();
+        let mut dbg = Debug::default();
+        for ev in click(MouseButton::Right, (scr.x, scr.y)) {
+            s.handle_event(&ev, &sys, &mut dbg, Mod::empty(), 0, (1280, 720), &bindings);
+        }
+        s.sync_hud(&sys);
+        assert!(s.quick_actions.has_pending());
+        assert!(s.hud.quick_action_ready);
+        assert!(!s.hud.quick_action_playing);
+
+        // First horn press saves and starts QuickAction playback.
+        s.apply_hud(&UiAction::SoundHorn, (1280, 720), false);
+        s.sync_hud(&sys);
+        assert!(s.quick_actions.has_saved());
+        assert!(s.quick_actions.is_playing());
+        assert!(s.hud.quick_action_playing);
+
+        // Second horn press while playing cancels playback and clears the saved sequence.
+        s.apply_hud(&UiAction::SoundHorn, (1280, 720), false);
+        s.sync_hud(&sys);
+        assert!(!s.quick_actions.is_playing());
+        assert!(!s.quick_actions.has_saved());
+        assert!(!s.hud.quick_action_ready);
+        assert!(!s.hud.quick_action_playing);
+    }
+
+    #[test]
+    fn right_drag_on_hostile_triggers_sword_gesture() {
+        use rhviewer::actions::sword::{CombatGesture, anim_of_strike, classify_gesture};
+
+        let Some(gd) = rhviewer::gamedata::test_game_data() else { return };
+        let bank = SpriteBank::open_game(&gd).unwrap();
+        let mut sys = TextSystem::load(&gd).unwrap();
+        let canvas = Canvas::from_surface(Surface::new(1280, 720, PixelFormat::RGBA32).unwrap()).unwrap();
+        let creator = canvas.texture_creator();
+        let mut s = Session::load(&test_args(), &gd, &bank, &creator, &mut sys, "H01_Lin_VL", (1280, 720), &MenuSettings::default(), None).unwrap();
+        play(&mut s, 0.5);
+        s.scene.ai.enabled = false;
+        let robin = *s
+            .scene
+            .actions
+            .heroes
+            .keys()
+            .find(|&&h| s.scene.sprites[h].label.starts_with("RobinHood"))
+            .unwrap();
+        s.sel.heroes = vec![robin];
+        let r_layer = s.scene.sprites[robin].motion.as_deref().map(|m| m.layer);
+        let tick = s.tick();
+        let mut targets: Vec<usize> = s
+            .scene
+            .actions
+            .npcs
+            .keys()
+            .copied()
+            .filter(|&v| {
+                !s.scene.sprites[v].hidden
+                    && s.scene.is_hostile_npc(v)
+                    && s.scene.can_order(robin, Order::Sword, v).is_ok()
+                    && s.scene.sprites[v].motion.as_deref().map(|m| m.layer) == r_layer
+            })
+            .collect();
+        targets.sort_by_key(|&v| rhviewer::actions::ground_dist(s.scene.feet_of(robin), s.scene.feet_of(v)) as i64);
+        let (v, p) = targets
+            .into_iter()
+            .find_map(|v| {
+                let f = s.scene.feet_of(v);
+                [20.0, 30.0, 40.0, 10.0].into_iter().find_map(|dy| {
+                    let pt = (f.0, f.1 - dy);
+                    (s.scene.npc_at(pt, tick) == Some(v) && s.scene.hero_at(pt, tick).is_none())
+                        .then_some((v, pt))
+                })
+            })
+            .expect("hostile enemy on Robin's layer in H01");
+        s.cam.zoom = 1.0;
+        s.cam.x = p.0 - 640.0;
+        s.cam.y = p.1 - 360.0;
+        let at = (640.0, 360.0);
+
+        let hp_scr = {
+            let hf = s.scene.feet_of(robin);
+            s.cam.to_screen(hf.0, hf.1)
+        };
+        let tp_scr = {
+            let tf = s.scene.feet_of(v);
+            s.cam.to_screen(tf.0, tf.1)
+        };
+        let hero_to_target = (tp_scr.x - hp_scr.x, tp_scr.y - hp_scr.y);
+        // Drag 135 px sideways relative to hero->target so it classifies cleanly as a heavy slash.
+        let len = hero_to_target.0.hypot(hero_to_target.1).max(1.0);
+        let perp = (-hero_to_target.1 / len, hero_to_target.0 / len);
+        let pts = [
+            at,
+            (at.0 + perp.0 * 45.0, at.1 + perp.1 * 45.0),
+            (at.0 + perp.0 * 90.0, at.1 + perp.1 * 90.0),
+            (at.0 + perp.0 * 135.0, at.1 + perp.1 * 135.0),
+        ];
+        let gesture = classify_gesture(&pts, hero_to_target).expect("valid gesture");
+        assert!(matches!(gesture, CombatGesture::HeavySlashLeft | CombatGesture::HeavySlashRight));
+        let expected_slot = s
+            .scene
+            .sword_of(robin)
+            .unwrap()
+            .pick_gesture_slot(gesture, &s.scene.hero_strikes(robin))
+            .unwrap();
+        let expected_anim = anim_of_strike(expected_slot).expect("strike anim");
+
+        let bindings = InputBindings::wasd();
+        let mut dbg = Debug::default();
+        let cam0 = (s.cam.x, s.cam.y);
+        s.handle_event(
+            &Event::MouseButtonDown { timestamp: 0, window_id: 0, which: 0, mouse_btn: MouseButton::Right, clicks: 1, x: pts[0].0, y: pts[0].1 },
+            &sys,
+            &mut dbg,
+            Mod::empty(),
+            0,
+            (1280, 720),
+            &bindings,
+        );
+        assert!(s.sel.combat_drag.is_some());
+        for &(mx, my) in &pts[1..] {
+            s.handle_event(
+                &Event::MouseMotion {
+                    timestamp: 0,
+                    window_id: 0,
+                    which: 0,
+                    mousestate: sdl3::mouse::MouseState::from_sdl_state(0),
+                    x: mx,
+                    y: my,
+                    xrel: 0.0,
+                    yrel: 0.0,
+                },
+                &sys,
+                &mut dbg,
+                Mod::empty(),
+                0,
+                (1280, 720),
+                &bindings,
+            );
+        }
+        s.handle_event(
+            &Event::MouseButtonUp { timestamp: 1, window_id: 0, which: 0, mouse_btn: MouseButton::Right, clicks: 1, x: pts[3].0, y: pts[3].1 },
+            &sys,
+            &mut dbg,
+            Mod::empty(),
+            0,
+            (1280, 720),
+            &bindings,
+        );
+        assert!(s.sel.combat_drag.is_none());
+        assert_eq!((s.cam.x, s.cam.y), cam0, "combat drag must not pan the camera");
+        assert!(s.scene.actions.heroes[&robin].busy());
+
+        let mut hit_anim = false;
+        for _ in 0..200 {
+            if let Some(rt) = s.script.as_mut() {
+                rt.close_popup();
+            }
+            s.advance(TICK_SECONDS, (1280, 720));
+            if s.scene.actions.heroes[&robin].action() == Some(expected_anim) {
+                hit_anim = true;
+                break;
+            }
+        }
+        assert!(hit_anim, "expected Robin to play strike anim {expected_anim} for {gesture:?}");
+    }
+}
+
+struct CombatDrag {
+    hero: usize,
+    target: usize,
+    points: Vec<(f32, f32)>,
 }
 
 /// Hero selection and mouse gesture state (window mode, workstream M).
@@ -2856,6 +3138,8 @@ struct Selection {
     press: Option<(f32, f32, f32, f32)>,
     /// Right/middle press position (pan vs click).
     pan_from: Option<(f32, f32)>,
+    /// Right-drag sword gesture points while dragging over a hostile enemy.
+    combat_drag: Option<CombatDrag>,
 }
 
 impl Selection {
@@ -3000,6 +3284,17 @@ fn draw_orders<T: sdl3::render::RenderTarget>(
         && ((x1 - x0).abs() > 4.0 || (y1 - y0).abs() > 4.0)
     {
         canvas.draw_rect(FRect::new(x0.min(x1), y0.min(y1), (x1 - x0).abs(), (y1 - y0).abs()))?;
+    }
+    if let Some(drag) = sel.combat_drag.as_ref()
+        && drag.points.len() >= 2
+    {
+        canvas.set_blend_mode(BlendMode::Blend);
+        let pts: Vec<FPoint> = drag.points.iter().map(|&(px, py)| FPoint::new(px, py)).collect();
+        canvas.set_draw_color(Color::RGBA(246, 214, 102, 210));
+        canvas.draw_lines(pts.as_slice())?;
+        let glow: Vec<FPoint> = drag.points.iter().map(|&(px, py)| FPoint::new(px + 1.0, py + 1.0)).collect();
+        canvas.set_draw_color(Color::RGBA(255, 245, 200, 140));
+        canvas.draw_lines(glow.as_slice())?;
     }
     Ok(())
 }

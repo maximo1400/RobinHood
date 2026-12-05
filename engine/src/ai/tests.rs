@@ -1359,3 +1359,76 @@ fn unreachable_item_body_checks_and_civilian_alert_guard() {
         }
     }
 }
+
+#[test]
+fn ai_detours_around_script_repulsive_point() {
+    let Some(gd) = test_game_data() else { return };
+    let mut found = None;
+    'outer: for m in ["H01_Lin_VL", "H02_Not_EC", "Emb01_FoA_EC"] {
+        let Ok(s) = Scene::load(&gd, m) else { continue };
+        let Some(nav) = s.nav.as_ref() else { continue };
+        for g in 0..s.ai.npcs.len() {
+            if s.ai.npcs[g].role != Role::Guard {
+                continue;
+            }
+            let gs = s.ai.npcs[g].sprite;
+            if s.sprites[gs].hidden {
+                continue;
+            }
+            let Some(mtn) = s.sprites[gs].motion.as_deref() else { continue };
+            let Some(ai_idx) = mtn.area else { continue };
+            let Some(area) = nav.areas.get(ai_idx) else { continue };
+            if area.lift != 0 || !area.point_free(mtn.pos, nav.half) {
+                continue;
+            }
+            let start = mtn.pos;
+            for (dx, dy) in [(140.0, 0.0), (0.0, 140.0), (-140.0, 0.0), (0.0, -140.0)] {
+                let dest = (start.0 + dx, start.1 + dy);
+                let mid = ((start.0 + dest.0) * 0.5, (start.1 + dest.1) * 0.5);
+                if area.point_free(dest, nav.half) && area.segment_free(start, dest, nav.half) {
+                    let perp = (-dy / 140.0, dx / 140.0);
+                    let has_room = [-1.0f32, 1.0].into_iter().any(|side| {
+                        let cand = (mid.0 + side * perp.0 * 46.0, mid.1 + side * perp.1 * 46.0);
+                        area.point_free(cand, nav.half)
+                            && area.segment_free(start, cand, nav.half)
+                            && area.segment_free(cand, dest, nav.half)
+                    });
+                    if has_room {
+                        found = Some((m, g, gs, start, dest, mid));
+                        break 'outer;
+                    }
+                }
+            }
+        }
+    }
+    let (mission, g, gs, start, dest, mid) = found.expect("guard with open 140px segment for repulsive detour");
+    let mut s = Scene::load(&gd, mission).unwrap();
+    s.repulsive_points = vec![(mid, 30.0, 1.0, 0)];
+    s.ai.npcs[g].main = main_state::DEFAULT;
+
+    let mut ai = std::mem::take(&mut s.ai);
+    assert!(ai.go(&mut s, g, dest, false), "detoured path should succeed");
+    s.ai = ai;
+
+    let path = &s.sprites[gs].motion.as_deref().unwrap().path;
+    assert!(path.len() >= 3, "expected intermediate detour point around repulsor, got {path:?}");
+    for pt in &path[1..path.len() - 1] {
+        let d = (pt.pos.0 - mid.0).hypot(pt.pos.1 - mid.1);
+        assert!(d >= 30.0, "detour point {pt:?} landed inside repulsor radius 30 (d={d:.1})");
+    }
+
+    // Combat charge (`ATTACKING`) ignores repulsive zones and takes the direct line.
+    {
+        let m = s.sprites[gs].motion.as_deref_mut().unwrap();
+        m.pos = start;
+        m.path.clear();
+        m.next = 0;
+        m.climb.transit = None;
+    }
+    s.ai.npcs[g].main = main_state::ATTACKING;
+    let mut ai = std::mem::take(&mut s.ai);
+    assert!(ai.go(&mut s, g, dest, true));
+    s.ai = ai;
+    let combat_path = &s.sprites[gs].motion.as_deref().unwrap().path;
+    assert_eq!(combat_path.len(), 2, "ATTACKING NPC should ignore repulsor, got {combat_path:?}");
+}

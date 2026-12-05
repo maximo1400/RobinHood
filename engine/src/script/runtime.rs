@@ -371,6 +371,24 @@ impl ScriptRuntime {
             let Some(te) = self.host.world.slot_entity(EntityKind::Target, target) else {
                 continue;
             };
+            // `#263 LinkTargetToPatch`: activating a BOOM target activates its linked patches/elements
+            // even when the target itself defines no script handler.
+            let linked: Vec<usize> = self.host.linked_target_patches(te).to_vec();
+            for le in linked {
+                if let Some(en) = self.host.world.entities.get_mut(le) {
+                    match en.kind {
+                        EntityKind::Patch => {
+                            let slot = en.slot;
+                            en.active = true;
+                            scene.set_patch_active(slot, true, self.tick);
+                        }
+                        EntityKind::Element => {
+                            en.active = true;
+                        }
+                        _ => {}
+                    }
+                }
+            }
             let Some(ci) = self.entity_class[te] else {
                 continue;
             };
@@ -435,6 +453,12 @@ impl ScriptRuntime {
         for target in self.host.take_target_take_ops() {
             scene.world.targets.toggle_take_target(target);
         }
+        scene.repulsive_points = self
+            .host
+            .repulsive_points()
+            .values()
+            .map(|rp| (rp.pos, rp.radius, rp.strength, rp.kind))
+            .collect();
     }
 
     /// Scrolls carried by NPCs (`AttachScrollToNPC`) are hidden; when the carrier goes down

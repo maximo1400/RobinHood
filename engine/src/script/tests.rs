@@ -856,3 +856,123 @@ fn bonus_gold_credits_purse_and_preserves_action_effect_queue() {
     assert_eq!(scene.actions.purse, actions_purse_before + expected);
     assert!(scene.world.bonuses.drain_action_effects().is_empty());
 }
+
+#[test]
+fn link_target_to_patch_activates_linked_patch_on_target_activation() {
+    use rhvm::{ArgKind, NativeArg, NativeHost};
+    use super::world::{handle, tag};
+
+    let Some(gd) = test_game_data() else { return };
+    let (mut scene, mut rt) = runtime(&gd, "H01_Lin_VL");
+    rt.popup_auto_close = Some(5);
+    rt.tick(&mut scene);
+
+    let (te, target_slot) = rt
+        .host
+        .world
+        .entities
+        .iter()
+        .enumerate()
+        .find_map(|(i, e)| (e.kind == EntityKind::Target).then_some((i, e.slot)))
+        .expect("H01 target entity");
+    let (pe, patch_slot) = rt
+        .host
+        .world
+        .entities
+        .iter()
+        .enumerate()
+        .find_map(|(i, e)| (e.kind == EntityKind::Patch).then_some((i, e.slot)))
+        .expect("H01 patch entity");
+
+    scene.set_patch_active(patch_slot, false, rt.tick);
+    rt.host.world.entities[pe].active = false;
+    assert!(!scene.is_patch_active(patch_slot));
+
+    rt.host
+        .call(
+            263,
+            &[
+                NativeArg::Handle(ArgKind::Actor, handle(tag::ACTOR, te)),
+                NativeArg::Handle(ArgKind::Actor, handle(tag::ACTOR, pe)),
+            ],
+        )
+        .unwrap();
+
+    scene.world.targets.set_active(target_slot, true);
+    scene
+        .world
+        .targets
+        .set_flags(target_slot, crate::world::TARGET_FLAG_ARROW);
+    let hero = scene.heroes()[0];
+    assert!(scene.world.targets.on_arrow_hit(target_slot, hero));
+    rt.tick(&mut scene);
+
+    assert!(
+        scene.is_patch_active(patch_slot),
+        "LinkTargetToPatch (#263) should activate linked scene patch"
+    );
+    assert!(rt.host.world.entities[pe].active);
+}
+
+#[test]
+fn record_action_handles_all_shipped_order_ids_without_unknown_diag() {
+    use rhvm::{RecordedAction, Sequence, SequenceStep};
+    use super::world::{handle, tag};
+
+    let Some(gd) = test_game_data() else { return };
+    let (mut scene, mut rt) = runtime(&gd, "H02_Not_EC");
+    rt.popup_auto_close = Some(5);
+    let pc0 = rt.host.world.pcs[0];
+    let h = handle(tag::ACTOR, pc0);
+
+    let steps = (0..=20)
+        .enumerate()
+        .map(|(lvl, action)| SequenceStep {
+            level: lvl as u32,
+            action: RecordedAction::Action {
+                actor: h,
+                action,
+                arg: 0,
+            },
+        })
+        .collect();
+    rt.host.new_sequences.push(Sequence { steps });
+    for t in 1..=600 {
+        scene.step(t);
+        rt.tick(&mut scene);
+        if rt.player.is_idle() {
+            break;
+        }
+    }
+    assert!(rt.player.is_idle(), "sequence of RecordAction 0..=20 should finish cleanly");
+    assert!(
+        !rt.host
+            .diagnostics
+            .iter()
+            .any(|d| d.contains("unmodelled script action")),
+        "unexpected unknown RecordAction diagnostics: {:?}",
+        rt.host.diagnostics
+    );
+
+    // Unknown action id (99) should still report an unmodelled diagnostic once.
+    rt.host.new_sequences.push(Sequence {
+        steps: vec![SequenceStep {
+            level: 0,
+            action: RecordedAction::Action {
+                actor: h,
+                action: 99,
+                arg: 0,
+            },
+        }],
+    });
+    scene.step(601);
+    rt.tick(&mut scene);
+    assert!(
+        rt.host
+            .diagnostics
+            .iter()
+            .any(|d| d.contains("unmodelled script action 99")),
+        "expected unknown action 99 diagnostic: {:?}",
+        rt.host.diagnostics
+    );
+}

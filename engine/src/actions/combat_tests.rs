@@ -1615,3 +1615,46 @@ fn auto_continue_melee_respects_range_cap_cancels_and_toggle() {
     assert!(s.actions.heroes[&h].melee_lock.is_none());
 }
 
+#[test]
+fn sword_gesture_selects_and_fires_matching_strike_slot() {
+    let Some((mut s, h, g)) = h01_guard_a00() else { return };
+    s.actions.auto_continue_melee = false;
+    s.actions.npcs.get_mut(&g).unwrap().health = 800;
+    place_near(&mut s, h, g, 28.0);
+
+    let mut t = 1u64;
+    let mut seen = vec![vec![]];
+    for (gesture, expected_slot, expected_anim) in [
+        (sword::CombatGesture::HeavyThrust, 2usize, 75u16),
+        (sword::CombatGesture::SlashLeft, 3usize, 70u16),
+        (sword::CombatGesture::SweepRight, 8usize, 71u16),
+    ] {
+        seen[0].clear();
+        s.drain_action_events();
+        let slot = s.order_sword_gesture(h, g, gesture).unwrap();
+        assert_eq!(slot, expected_slot);
+        let mut fired_slot = None;
+        for _ in 0..40 {
+            run(&mut s, &mut t, 1, &[h], &mut seen);
+            for e in s.drain_action_events() {
+                if let ActionEvent::Strike { by, target, slot: ev_slot, .. } = e
+                    && by == h
+                    && target == g
+                {
+                    fired_slot = Some(ev_slot);
+                }
+            }
+            if fired_slot.is_some() {
+                break;
+            }
+        }
+        assert_eq!(fired_slot, Some(expected_slot), "gesture {gesture:?}");
+        assert!(
+            seen[0].contains(&expected_anim),
+            "expected anim {expected_anim} for {gesture:?}: {:?}",
+            seen[0]
+        );
+    }
+}
+
+

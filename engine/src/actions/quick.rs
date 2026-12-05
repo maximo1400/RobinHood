@@ -70,6 +70,14 @@ impl QuickActions {
         self.wait_for.clear();
     }
 
+    pub fn has_saved(&self) -> bool {
+        !self.saved.is_empty()
+    }
+
+    pub fn has_pending(&self) -> bool {
+        !self.pending_recording.is_empty()
+    }
+
     pub fn is_playing(&self) -> bool {
         !self.playback.is_empty() || !self.wait_for.is_empty()
     }

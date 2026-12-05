@@ -266,6 +266,8 @@ pub struct GameplayAudio {
     last_hero_ammo: HashMap<usize, [u16; 3]>,
     /// Last tick a given `(sprite, sfx_id)` fired from a frame flag (dedup against ActionEvents).
     recent_frame_sfx: HashMap<(usize, u32), u64>,
+    /// `#264 ForbidNPCRemark`: blocked global remark ids indexed by sprite.
+    forbidden_remarks: HashMap<usize, Vec<i32>>,
     /// Cooldown tracking.
     last_global_npc_bark: Option<u64>,
     last_global_hero_bark: Option<u64>,
@@ -302,6 +304,7 @@ impl GameplayAudio {
             last_npc,
             last_hero_ammo,
             recent_frame_sfx: HashMap::new(),
+            forbidden_remarks: HashMap::new(),
             last_global_npc_bark: None,
             last_global_hero_bark: None,
             last_actor_bark: HashMap::new(),
@@ -312,6 +315,19 @@ impl GameplayAudio {
 
     pub fn set_seed(&mut self, seed: u64) {
         self.rng = if seed == 0 { 1 } else { seed };
+    }
+
+    /// Synchronize `#264 ForbidNPCRemark` masks from the active script world onto sprite indices.
+    pub fn sync_forbidden_remarks(&mut self, script: Option<&crate::script::ScriptRuntime>) {
+        self.forbidden_remarks.clear();
+        let Some(rt) = script else { return };
+        for e in &rt.host.world.entities {
+            if let Some(s) = e.sprite
+                && !e.forbidden_remarks.is_empty()
+            {
+                self.forbidden_remarks.insert(s, e.forbidden_remarks.clone());
+            }
+        }
     }
 
     fn next_rand(&mut self) -> u64 {
@@ -974,6 +990,14 @@ impl GameplayAudio {
         is_hero: bool,
         tick: u64,
     ) -> bool {
+        if !is_hero
+            && self
+                .forbidden_remarks
+                .get(&sprite)
+                .is_some_and(|list| list.contains(&(global_sit as i32)))
+        {
+            return false;
+        }
         let Some(code) = self.actor_code(sprite).map(str::to_string) else {
             return false;
         };
@@ -1453,5 +1477,73 @@ mod tests {
             &UiEvent::Speech { speaker: None, text: 0 },
         );
         assert!(v_sp.is_some());
+    }
+
+    #[test]
+    fn forbid_npc_remark_blocks_only_forbidden_id() {
+        use crate::script::ScriptRuntime;
+        use crate::script::world::{EntityKind, handle, tag};
+        use rhvm::{ArgKind, NativeArg, NativeHost};
+
+        let Some(gd) = test_game_data() else { return };
+        let scene = Scene::load(&gd, "Emb01_FoA_EC").unwrap();
+        let mut rt = ScriptRuntime::load(&gd, &scene).unwrap().expect("Emb01 script");
+        let mut audio = Audio::new_offline(&gd).unwrap();
+        let mut trig = GameplayAudio::new(&gd, &scene);
+
+        let (npc_ent, npc_sprite) = rt
+            .host
+            .world
+            .entities
+            .iter()
+            .enumerate()
+            .find_map(|(i, e)| {
+                let s = e.sprite.filter(|&sp| trig.actor_code(sp).is_some())?;
+                (e.kind == EntityKind::Soldier).then_some((i, s))
+            })
+            .expect("Emb01 soldier entity");
+        let pos = sprite_pos(&scene, npc_sprite).unwrap();
+        audio.set_camera_center(pos);
+
+        let npc_h = handle(tag::ACTOR, npc_ent);
+        rt.host
+            .call(
+                264,
+                &[
+                    NativeArg::Handle(ArgKind::Actor, npc_h),
+                    NativeArg::Int(npc_sit::SD_WHAT as i32),
+                    NativeArg::Int(1),
+                ],
+            )
+            .unwrap();
+        trig.sync_forbidden_remarks(Some(&rt));
+
+        assert!(
+            !trig.try_play_bark(&mut audio, npc_sprite, npc_sit::SD_WHAT, pos, BarkPriority::Normal, false, 10),
+            "forbidden remark must not play"
+        );
+        let _ = audio.render_frames(FRAMES_PER_TICK * 80);
+        assert!(
+            trig.try_play_bark(&mut audio, npc_sprite, npc_sit::SD_HALT, pos, BarkPriority::Normal, false, 200),
+            "other remarks for the same NPC must still play"
+        );
+
+        // Lifting the forbid mask re-enables the remark.
+        rt.host
+            .call(
+                264,
+                &[
+                    NativeArg::Handle(ArgKind::Actor, npc_h),
+                    NativeArg::Int(npc_sit::SD_WHAT as i32),
+                    NativeArg::Int(0),
+                ],
+            )
+            .unwrap();
+        trig.sync_forbidden_remarks(Some(&rt));
+        let _ = audio.render_frames(FRAMES_PER_TICK * 80);
+        assert!(
+            trig.try_play_bark(&mut audio, npc_sprite, npc_sit::SD_WHAT, pos, BarkPriority::Normal, false, 400),
+            "clearing ForbidNPCRemark should allow the remark again"
+        );
     }
 }

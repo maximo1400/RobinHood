@@ -15,8 +15,11 @@ Work in progress, but playable from the main menu to the end of the campaign:
   and combat/item sound effects play through the mixer.
 - **Missions:** mission scripts run.
 - **Campaign:** Sherwood, the campaign map (including strategic defences, coats of arms and ambushes), team selection and save/load work.
-- **Heroes** can be moved RTS-style, climb ladders and stairs, jump gaps, sneak, fight with swords, punch, shoot,
-  carry and tie up bodies, revive and heal each other, and use their items: purse (scatters coins), apple, catapult, whistle, meat, net, wasps' nest, ale and strangle, with thrown missiles drawn in flight.
+- **Heroes** can be moved RTS-style, climb ladders and stairs, jump gaps, sneak, fight with swords
+  (context melee with optional auto-continue or directional right-drag sword gestures), punch, shoot,
+  carry and tie up bodies, revive and heal each other, free netted teammates, launch saved QuickActions
+  from the HUD Horn or hotkeys, and use their items: purse (scatters coins), apple, catapult, whistle,
+  meat, net, wasps' nest, ale and strangle, with thrown missiles drawn in flight.
 - **Guards** patrol, see and hear (with bush concealment and dynamic cart/patch line-of-sight), chase, fight,
   dodge or resist with armour, react to lures/ale/wasps/nets, raise the alarm and wake their comrades.
 
@@ -30,7 +33,7 @@ Many details are still approximate. See [`NOTES.md`](NOTES.md) and `notes/`.
 - **Rust** (edition 2024; tested with 1.99).
 - **SDL3 ≥ 3.4** installed system-wide (Arch: `pacman -S sdl3`). Many distributions do not package SDL3
   yet; build it from source there.
-- **ffmpeg** (optional, upcoming) for the Bink cutscenes.
+- **ffmpeg** (optional) for the Bink cutscenes.
 
 Without the game data the code still builds, and the tests that need the data are skipped.
 

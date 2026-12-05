@@ -434,6 +434,18 @@ impl Scene {
             .map(|(&i, _)| i)
             .filter(|&i| ground_dist(self.feet_of(i), pos) < NET_RADIUS)
             .collect();
+        victims.extend(
+            self.actions
+                .heroes
+                .iter()
+                .filter(|(i, h)| {
+                    !h.down()
+                        && h.netted.is_none()
+                        && self.sprites.get(**i).is_some_and(|s| !s.hidden)
+                })
+                .map(|(&i, _)| i)
+                .filter(|&i| ground_dist(self.feet_of(i), pos) < NET_RADIUS),
+        );
         victims.sort_unstable();
         let sprite = p.sprite;
         // `FUN_004b0e50` (`0x4b0f6a..0x4b0fbe`, `0x4b1064..0x4b10ba`): an armoured (`vfunc 0xf8`) or
@@ -507,6 +519,40 @@ impl Scene {
     }
 
     fn catch_in_net(&mut self, v: usize, net: usize) {
+        if let Some(hero) = self.actions.heroes.get(&v) {
+            let carrying = hero.carrying.is_some();
+            if hero.busy() {
+                self.cancel(v);
+            }
+            self.order_stop(&[v]);
+            if carrying {
+                self.drop_carried_body(v);
+            }
+            if let Some(m) = self.sprites[v].motion.as_deref_mut()
+                && m.crouched
+            {
+                m.crouched = false;
+                let now = self.actions.now;
+                self.actions.push(ActionEvent::Crouched {
+                    tick: now,
+                    hero: v,
+                    crouched: false,
+                });
+            }
+            let dir = sprite_dir(&self.sprites[v]);
+            if let Some(hero) = self.actions.heroes.get_mut(&v) {
+                hero.netted = Some(net);
+                hero.melee_lock = None;
+                hero.auto_counter = None;
+                hero.resume = None;
+                hero.recover_at = None;
+                hero.flat = None;
+                hero.get_up = false;
+                hero.rising = None;
+            }
+            self.play(v, ids::NETTED, dir, false);
+            return;
+        }
         self.freeze(v);
         let Some(dir) = self.actions.npcs.get(&v).map(|n| n.dir) else {
             return;
@@ -545,6 +591,17 @@ impl Scene {
     }
 
     fn release_from_net(&mut self, v: usize, now: u64) {
+        if let Some(hero) = self.actions.heroes.get_mut(&v) {
+            if hero.netted.take().is_none() {
+                return;
+            }
+            let down = hero.down();
+            hero.recover_at = None;
+            if !down {
+                self.hero_idle(v);
+            }
+            return;
+        }
         let Some(n) = self.actions.npcs.get_mut(&v) else {
             return;
         };
@@ -562,9 +619,13 @@ impl Scene {
         self.ai.forget_known(v);
     }
 
-    /// Sprite of the net holding NPC `i`, if any.
+    /// Sprite of the net holding NPC or hero `i`, if any.
     pub fn net_of(&self, i: usize) -> Option<usize> {
-        self.actions.npcs.get(&i).and_then(|n| n.netted)
+        self.actions
+            .npcs
+            .get(&i)
+            .and_then(|n| n.netted)
+            .or_else(|| self.actions.heroes.get(&i).and_then(|h| h.netted))
     }
 
     /// Nest landing `FUN_004be0e0`: the nest lies (anim 197) and 20 wasps (`FUN_004bc540`, vtable
@@ -697,17 +758,27 @@ impl Scene {
             let mut victims = net.victims.clone();
             victims.retain(|v| {
                 self.sprites.get(*v).is_some()
-                    && self
+                    && (self
                         .actions
                         .npcs
                         .get(v)
                         .is_some_and(|n| !n.down() && n.netted == Some(net.sprite))
+                        || self
+                            .actions
+                            .heroes
+                            .get(v)
+                            .is_some_and(|h| !h.down() && h.netted == Some(net.sprite)))
             });
             for v in net.victims.iter().filter(|v| !victims.contains(v)) {
                 if let Some(n) = self.actions.npcs.get_mut(v)
                     && n.netted == Some(net.sprite)
                 {
                     n.netted = None;
+                }
+                if let Some(h) = self.actions.heroes.get_mut(v)
+                    && h.netted == Some(net.sprite)
+                {
+                    h.netted = None;
                 }
                 self.ai.forget_known(*v);
             }
@@ -730,7 +801,9 @@ impl Scene {
                 self.show_prop(net.sprite, NET_HOLD, 0, net.pos, 0.0, true);
             }
             for v in victims {
-                if self.actions.npcs.get(&v).is_none_or(|n| n.recover_at.is_some()) {
+                let recovering = self.actions.npcs.get(&v).is_some_and(|n| n.recover_at.is_some())
+                    || self.actions.heroes.get(&v).is_some_and(|h| h.recover_at.is_some());
+                if recovering {
                     continue; // a hit reaction plays; the netted loop resumes after it
                 }
                 let Some(s) = self.sprites.get(v) else {
