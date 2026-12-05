@@ -603,3 +603,256 @@ fn record_action_and_stub_logging() {
     assert_eq!(rt.host.stub_calls.get(&238), Some(&2));
     assert_eq!(rt.host.diagnostics.len(), diags_before + 1);
 }
+
+/// Playtest #1 / #14: shooting hay target `Cible1` in `H01_Lin_VL` triggers `ActivatedByArrow`
+/// with Robin's handle and switches the target to its hit animation (210) with zero VM errors.
+#[test]
+fn h01_hay_target_activated_by_arrow() {
+    let Some(gd) = test_game_data() else { return };
+    let (mut scene, mut rt) = runtime(&gd, "H01_Lin_VL");
+    rt.popup_auto_close = Some(5);
+    for t in 0..80 {
+        scene.step(t);
+        rt.tick(&mut scene);
+    }
+    assert!(rt.errors.is_empty(), "{:?}", rt.errors);
+
+    let cible_slot = scene
+        .world
+        .targets
+        .targets
+        .iter()
+        .position(|t| t.script.as_deref().is_some_and(|n| n.starts_with("Cible1_")))
+        .expect("H01 Cible1 BOOM target");
+    assert!(scene.world.targets.is_shootable(cible_slot));
+    let cible_sprite = scene.world.targets.targets[cible_slot].sprite.expect("Cible1 sprite");
+    let robin_sprite = rt.host.world.entities[rt.host.world.pcs[0]].sprite.expect("Robin sprite");
+
+    assert!(scene.world.targets.on_arrow_hit_sprite(cible_sprite, robin_sprite));
+    for t in 80..95 {
+        scene.step(t);
+        rt.tick(&mut scene);
+    }
+    assert!(rt.errors.is_empty(), "{:?}", rt.errors);
+    let cible_ent = rt
+        .host
+        .world
+        .slot_entity(EntityKind::Target, cible_slot)
+        .expect("Cible1 entity");
+    assert_eq!(
+        rt.host.world.entities[cible_ent].anim.map(|a| a.id),
+        Some(210),
+        "Cible1 should switch to hit anim 210"
+    );
+}
+
+/// Playtest #7: `H07_Not_MK` Nottingham archery contest.
+/// 1. `SetInvisible(RobinHood, 1)` is AI stealth only (`actor+0x23e` at `0x489021`), so Robin
+///    remains visible on screen (`!sp.hidden`).
+/// 2. Intro sequence completes into `iMissionPhase == 1` with `iNumberOfArrowAtTheBeginning == 12`.
+/// 3. Shooting `Target_concours_01` triggers `ActivatedByArrow`, plays anim 211 freeze, sends
+///    message 3, advances `iMissionPhase` to 2, marks objective 0 done, and adds objective 1.
+#[test]
+fn h07_archery_contest_robin_visible_and_target_advances_phase() {
+    let Some(gd) = test_game_data() else { return };
+    let (mut scene, mut rt) = runtime(&gd, "H07_Not_MK");
+    rt.popup_auto_close = Some(5);
+    let startup_ci = rt.vm.startup_index().expect("StartUp class");
+
+    let robin_ent = rt.host.world.pcs[0];
+    let robin_sprite = rt.host.world.entities[robin_ent].sprite.expect("Robin sprite");
+
+    // Run until the intro cutscene finishes and hands control back to the player (iMissionPhase == 1).
+    let mut reached_phase_1 = false;
+    for t in 0..800 {
+        scene.step(t);
+        rt.tick(&mut scene);
+        if rt.vm.instances[startup_ci].h_vars[2] == 1 && !rt.host.user_locked {
+            reached_phase_1 = true;
+            break;
+        }
+    }
+    assert!(rt.errors.is_empty(), "{:?}", rt.errors);
+    assert!(reached_phase_1, "H07_Not_MK did not reach archery contest phase 1");
+    // Robin is disguised via SetInvisible(Robin, 1) -> invisible flag is true, sprite is NOT hidden.
+    assert!(rt.host.world.entities[robin_ent].invisible);
+    assert!(
+        !scene.sprites[robin_sprite].hidden,
+        "SetInvisible must NOT hide Robin's sprite"
+    );
+    // Arrow count synced to property 0 (`iNumberOfArrowAtTheBeginning` = H76 = h_vars[19]).
+    assert_eq!(rt.vm.instances[startup_ci].h_vars[19], 12);
+
+    // Shoot Target_concours_01 (BOOM target) with Robin after consuming 1 arrow (12 -> 11).
+    let target_slot = scene
+        .world
+        .targets
+        .targets
+        .iter()
+        .position(|t| t.script.as_deref().is_some_and(|n| n.starts_with("Target_concours_01")))
+        .expect("H07 Target_concours_01");
+    assert!(scene.world.targets.is_shootable(target_slot));
+    let target_sprite = scene.world.targets.targets[target_slot].sprite.expect("Target sprite");
+    if let Some(h) = scene.actions.heroes.get_mut(&robin_sprite)
+        && let Some(slot) = h.stats.as_ref().and_then(|st| st.slots.iter().position(|&id| id == 1))
+    {
+        h.ammo[slot] = h.ammo[slot].saturating_sub(1);
+    }
+    assert!(scene.world.targets.on_arrow_hit_sprite(target_sprite, robin_sprite));
+
+    let base_tick = rt.tick;
+    for dt in 0..40 {
+        scene.step(base_tick + dt);
+        rt.tick(&mut scene);
+    }
+    assert!(rt.errors.is_empty(), "{:?}", rt.errors);
+    let target_ent = rt
+        .host
+        .world
+        .slot_entity(EntityKind::Target, target_slot)
+        .expect("Target_concours_01 entity");
+    assert_eq!(
+        rt.host.world.entities[target_ent].anim.map(|a| a.id),
+        Some(211),
+        "Target_concours_01 should freeze on hit anim 211"
+    );
+    assert_eq!(
+        rt.vm.instances[startup_ci].h_vars[2], 2,
+        "shooting Target_concours_01 must advance iMissionPhase to 2"
+    );
+    assert!(
+        rt.host.objectives.iter().any(|o| o.text == 0 && o.done),
+        "objective 0 (archery contest) should be marked done"
+    );
+    assert!(
+        rt.host.objectives.iter().any(|o| o.text == 1),
+        "objective 1 should be added after winning the archery contest"
+    );
+}
+
+/// Playtest #3 & #16: `#186 SetGateFlag8c` updates `NavMesh::is_door_open_for_pc` (blocking /
+/// unblocking PC pathfinding), and `#247 TransformHandleTargetToTakeTarget` toggles `TargetSystem`
+/// flags (`0x0004` -> `0x0400`).
+#[test]
+fn gate_flag_8c_and_transform_take_target_sync_to_world() {
+    use rhvm::{ArgKind, NativeArg, NativeHost};
+    use super::world::{handle, tag};
+
+    let Some(gd) = test_game_data() else { return };
+    let (mut scene, mut rt) = runtime(&gd, "H07_Not_MK");
+    rt.popup_auto_close = Some(5);
+
+    // Before startup runs, Fleche_d_argent starts with raw BOOM flag 0x0004 (Search/Handle).
+    // H07_Not_MK's own StartUp.Initialize calls #247 TransformHandleTargetToTakeTarget on it!
+    let silver_slot = scene
+        .world
+        .targets
+        .targets
+        .iter()
+        .position(|t| t.script.as_deref().is_some_and(|n| n.starts_with("Fleche_d_argent")))
+        .expect("H07 Fleche_d_argent target");
+    assert_eq!(scene.world.targets.targets[silver_slot].flags, crate::world::TARGET_FLAG_SEARCH);
+
+    scene.step(0);
+    rt.tick(&mut scene);
+
+    assert_eq!(scene.world.targets.targets[silver_slot].flags, crate::world::TARGET_FLAG_TAKE);
+    assert_eq!(
+        scene.world.targets.interact_kind(silver_slot, |_| false, false),
+        Some(crate::world::TargetInteractKind::Take)
+    );
+
+    // Find an open PC-passable gate connecting two distinct areas.
+    let (gate_idx, link_idx) = {
+        let nav = scene.nav.as_ref().unwrap();
+        (0..scene.world.patches.door_enabled.len())
+            .find_map(|d| {
+                let li = nav.door_links[d]?;
+                (nav.is_door_open_for_pc(li) && nav.links[li].a.area != nav.links[li].b.area)
+                    .then_some((d, li))
+            })
+            .expect("open door on nottingham")
+    };
+    let h_gate = handle(tag::GATE, gate_idx);
+    // #186 SetGateFlag8c(gate, true) locks the door for PCs.
+    rt.host
+        .call(186, &[NativeArg::Handle(ArgKind::Gate, h_gate), NativeArg::Bool(true)])
+        .unwrap();
+    scene.step(1);
+    rt.tick(&mut scene);
+    assert!(!scene.nav.as_ref().unwrap().is_door_open_for_pc(link_idx));
+    assert!(scene.world.patches.gate_flag(gate_idx, 0));
+
+    // #186 SetGateFlag8c(gate, false) unlocks the door for PCs again.
+    rt.host
+        .call(186, &[NativeArg::Handle(ArgKind::Gate, h_gate), NativeArg::Bool(false)])
+        .unwrap();
+    scene.step(2);
+    rt.tick(&mut scene);
+    assert!(scene.nav.as_ref().unwrap().is_door_open_for_pc(link_idx));
+    assert!(!scene.world.patches.gate_flag(gate_idx, 0));
+
+    // A second #247 TransformHandleTargetToTakeTarget toggles Fleche_d_argent back to 0x0004.
+    let silver_ent = rt
+        .host
+        .world
+        .slot_entity(EntityKind::Target, silver_slot)
+        .expect("Fleche_d_argent entity");
+    rt.host
+        .call(
+            247,
+            &[NativeArg::Handle(ArgKind::Target, handle(tag::ACTOR, silver_ent))],
+        )
+        .unwrap();
+    scene.step(3);
+    rt.tick(&mut scene);
+    assert_eq!(scene.world.targets.targets[silver_slot].flags, crate::world::TARGET_FLAG_SEARCH);
+    assert_eq!(
+        scene.world.targets.interact_kind(silver_slot, |_| false, false),
+        Some(crate::world::TargetInteractKind::Search)
+    );
+}
+
+/// Playtest #15: collecting a `ZORG` `BONUS_GoldBagsRansom` (kind 9) credits `rt.host.purse`
+/// AND leaves the event available in `BonusSystem::drain_action_effects()`.
+#[test]
+fn bonus_gold_credits_purse_and_preserves_action_effect_queue() {
+    let Some(gd) = test_game_data() else { return };
+    // Find a mission with a GoldBagsRansom (kind 9) bonus.
+    let dir = gd.require(&["DATA", "Levels"]).unwrap();
+    let mut found = None;
+    for e in std::fs::read_dir(dir).unwrap().flatten() {
+        if e.path().extension().is_some_and(|x| x == "rhm") {
+            let stem = e.path().file_stem().unwrap().to_str().unwrap().to_string();
+            let s = Scene::load(&gd, &stem).unwrap();
+            if let Some(b) = s.world.bonuses.bonuses.iter().find(|b| b.kind == 9) {
+                found = Some((stem, b.index, b.value));
+                break;
+            }
+        }
+    }
+    let (stem, bonus_idx, value) = found.expect("at least one mission has a GoldBagsRansom bonus");
+    let (mut scene, mut rt) = runtime(&gd, &stem);
+    let hero = scene.heroes()[0];
+    let purse_before = rt.host.purse;
+    let actions_purse_before = scene.actions.purse;
+    let expected = match crate::world::bonus_effect(9, value) {
+        Some(crate::world::BonusEffect::AddMoney(m)) => m,
+        other => panic!("unexpected bonus_effect(9, {value}): {other:?}"),
+    };
+    assert!(scene.world.bonuses.collect_now(hero, bonus_idx, &mut scene.sprites).is_some());
+    // ScriptRuntime drains `events` and credits `rt.host.purse`, while leaving `pending_action_effects` intact.
+    rt.tick(&mut scene);
+    assert_eq!(rt.host.purse, purse_before + expected);
+    let expected_ev = crate::world::BonusEvent::Collected {
+        bonus: bonus_idx,
+        hero,
+        kind: 9,
+        value,
+    };
+    assert_eq!(scene.world.bonuses.pending_action_effects(), std::slice::from_ref(&expected_ev));
+    // Scene::step drains `drain_action_effects()` and applies it to `scene.actions.purse`.
+    scene.step(0);
+    assert_eq!(scene.actions.purse, actions_purse_before + expected);
+    assert!(scene.world.bonuses.drain_action_effects().is_empty());
+}

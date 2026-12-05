@@ -98,11 +98,11 @@ used everywhere else (`area` fields, `DAT_006c0a9c+0x4064` list) is the running 
 `f32 min[3], max[3]`; `u8 hasLink [u16,u16]`; `u8 ×5 flags`; `u16 m, u16 areaIdx[m]`}. Box corners are the 4 ground points.
 `h` looks like the screen-space height (y − top) **[inf]**.
 
-### FACE (masks) [obs layout]
-`u16 n` × {`u16 layer`, `u8 flags`, `[flags&1] poly`, `[flags&2] poly`, `s16 pos.x,pos.y`, `s16 size.w,size.h` **[inf]**,
-`u16 len, u8 mask[len]`, `[flags&0x10] u16 m, u16 area[m]`}. `mask` is a compressed 1-bit (or RLE) occlusion mask
-for the backdrop rectangle at pos with that size, used to draw foreground parts of the backdrop over characters **[inf]**.
-The encoding is **[unk]**; the bytes start like `0b 87 ff 04 fe 3f`.
+### FACE (masks) [obs]
+`u16 n` × {`u16 layer`, `u8 flags`, `[flags&1] poly front`, `[flags&2] poly back`, `s16 pos.x,pos.y`, `s16 size.w,size.h`,
+`u16 len, u8 mask[len]`, `[flags&0x10] u16 m, u16 obstacle[m]`}. `mask` is a row-RLE 1-bit occlusion mask (`FUN_005bbf20`).
+- **Draw mode 0 (`FUN_004ede00`, normal characters)**: tests `layer == m.layer`, `flags & 1 != 0`, rect intersection, and `FUN_005243a0` (`front` polyline, `y_front > feet.y`). **Never tests `back`.**
+- **Draw modes 1/2 (`FUN_004ee120`, 3D elevated sprites)**: masks with `flags & 2 != 0` are registered on the level's special layer (`level+0x3e9c`, `FUN_004eddb0`) and tested against `back` (`FUN_00524530`, same `y_back > py` check).
 
 ### FLIM / element (RHelement, vtable+0x38 = 0x4a9ec0) [obs]
 `str16 rhs, str16 object, s16 x, s16 y, u16 z, u8 flag(+0xa8), u8 (+0x12), u8 (+0xd0), poly`. The poly is usually 2 points,
@@ -110,9 +110,8 @@ a horizontal line: the depth-sort baseline **[inf]**.
 
 ### FARM (buildings) [obs]
 `u16 n` × {`u8 kind` (0 = door group, else building object 0x11c FUN_0057e4d0 whose vfunc+0x10 = FUN_0057e710); `u16 m`; m × door}.
-door (`FUN_0051b2a0`, partly decompiled): `u8 type(0..7)`, `u8×9 flags`, `poly`, `s16 x,y, u16 area, u16 layer`,
-`s16 doorX, doorY` (the blue dots in the overlay sit on doorways), `s16 x,y, u16 area, u16 layer` (other side; area/layer order confirmed at `0x51b41e..0x51b42b` and by value ranges).
-The exact field split beyond `type`/`poly` is **[inf]**; total length verified on all files.
+door (`FUN_0051b2a0`, `0x51b2c8..0x51b370`): `u8 type(0..7)`, `u8 active(+0x08)`, `u8 flags(+0x8c PC lock, +0x8f lockpickable skill 0x1c, +0x8d soldier lock, +0x8e civilian lock)`, `u8 alt_flags(+0x90, +0x93, +0x91, +0x92 — swapped with +0x8c..+0x8f by FUN_0051b660 when an owning patch toggles)`, `poly`, `s16 x,y, u16 area, u16 layer`,
+`s16 doorX, doorY` (the blue dots in the overlay sit on doorways), `s16 x,y, u16 area, u16 layer` (other side; area/layer order confirmed at `0x51b41e..0x51b42b`).
 
 ### ` AZ ` (lifts) [obs]
 `u16 n` × {`u16 areaIdx`, `u16 skipped`, then area vfunc+0x10: `u8 type(1..3)`, `poly`, `u16 m`, m × door (stops), `u16`}.
@@ -188,7 +187,7 @@ Per class, after the header:
   (vbase+0x4a6, also always a valid RAIL index; **[inf]** alternative/alarm route) · `u8 hasName [str16 script]`.
 - **BOOM** [obs]: `s16 x, y, z` (z<0: none) · `u32 dir` · `u32 anim` (FUN_005b76e0 with dir) · `s16 sight_area,
   s16 area, u16 layer` · `str16 rhs, str16 object` (sprite; rhs may be in Characters/ e.g. `TG_BowTarget` or
-  Animations/ e.g. `Trapcr01`) · `u32 u168` · `s16 hit_x, hit_y` (**[inf]** second point) · `u16, u16` · `poly`
+  Animations/ e.g. `Trapcr01`) · `u32 target_flags` (`+0x168`: `0x0001` arrow, `0x0002` lever/mechanism, `0x0004` handle/search, `0x0008` armoured handle, `0x0010` kick skill `0x09`, `0x0020` stone, `0x0040` apple, `0x0080` heal, `0x0100` skill `0x17`, `0x0200` listenable, `0x0400` take target; verified `0x4baf50..0x4bafea` & `0x4bb903`) · `4 × u16` · `poly`
   (min y → +0xf8 depth line) · `u8 flag` (+0xa8) · `u8 hasName [str16 script]`.
 
 SCOT hero [obs]: `s16 x, s16 y, u32 dir (0..15 = one of the 16 sprite facings), u32 action, u16 sight_area, u16 area (-1 = default),

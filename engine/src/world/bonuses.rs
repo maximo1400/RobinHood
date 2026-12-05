@@ -66,6 +66,59 @@ pub fn bonus_subtype(kind: u16) -> u16 {
     }
 }
 
+/// Concrete gameplay effect of picking up a `ZORG` bonus (`Game.exe` `0x4a7240`, `0x4a7b30`,
+/// `0x49795b..0x497b15`, `0x49fbf0`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BonusEffect {
+    /// Add `amount` units of inventory item `item_id` (1=arrows, 4=throwable money bag,
+    /// 5=stones, 11=apples, 12=ale, 13=leg of lamb, 16=plants, 17=nets, 19=wasps' nest).
+    AddItem { item_id: u32, amount: u16 },
+    /// Credit gold to the mission/campaign purse (`FUN_00450b60(1, amount)`): `BONUS_GoldBagsRansom`.
+    AddMoney(i32),
+    /// Four-leaved clover (`BONUS_FourLeavedClover`, `FUN_00450b60(0, value)`, cap 10).
+    Clover,
+    /// Shield (`BONUS_Shield`, `kind == 11`).
+    Shield,
+    /// Special relic (`kind 12..=18` → relic index `0..=6`, `RELIC_Ampulla`..`RELIC_Sword`).
+    Relic(u16),
+}
+
+/// Map a `ZORG` bonus `(kind, value)` to its gameplay effect (`Game.exe` `0x4a7240` / `0x4a7b30` /
+/// `0x49795b..0x497b15`).
+///
+/// Notable distinction verified in `Game.exe`:
+/// - `kind == 8` (`BONUS_MoneyBag`, subtype `0x16`) adds throwable money-pouch item `4` (`0x4a7288`).
+/// - `kind == 9` (`BONUS_GoldBagsRansom`, subtype `0x17`) credits campaign purse gold (`0x4a7b30`:
+///   `1 => 100`, `2 => 500`, `3 => 1000`, `4 => 2500`, `5 => 5000`, other => `value as i32`).
+pub fn bonus_effect(kind: u16, value: u16) -> Option<BonusEffect> {
+    Some(match kind {
+        0 => BonusEffect::AddItem { item_id: 1, amount: value },
+        1 => BonusEffect::AddItem { item_id: 5, amount: value },
+        2 => BonusEffect::AddItem { item_id: 11, amount: value },
+        3 => BonusEffect::AddItem { item_id: 12, amount: value },
+        4 => BonusEffect::AddItem { item_id: 13, amount: value },
+        5 => BonusEffect::AddItem { item_id: 16, amount: value },
+        6 => BonusEffect::AddItem { item_id: 17, amount: value },
+        7 => BonusEffect::AddItem { item_id: 19, amount: value },
+        8 => BonusEffect::AddItem { item_id: 4, amount: value },
+        9 => {
+            let gold = match value {
+                1 => 100,
+                2 => 500,
+                3 => 1000,
+                4 => 2500,
+                5 => 5000,
+                v => v as i32,
+            };
+            BonusEffect::AddMoney(gold)
+        }
+        10 => BonusEffect::Clover,
+        11 => BonusEffect::Shield,
+        12..=18 => BonusEffect::Relic(kind - 12),
+        _ => return None,
+    })
+}
+
 /// One placed `ZORG` bonus pickup in the scene.
 #[derive(Debug, Clone)]
 pub struct BonusItem {
@@ -98,7 +151,12 @@ pub struct BonusSystem {
     pub bonuses: Vec<BonusItem>,
     /// `(hero_sprite_idx, bonus_idx)` of an in-flight walk-to-collect order.
     pub pending: Option<(usize, usize)>,
+    /// Script-facing collection queue (drained by `ScriptRuntime::bonuses_taken`).
     pub events: Vec<BonusEvent>,
+    /// Gameplay/inventory-facing collection queue (drained by `actions` / Phase 3 via
+    /// [`Self::drain_action_effects`]) so script polling never steals pickup effects from hero
+    /// inventories.
+    pending_action_effects: Vec<BonusEvent>,
 }
 
 impl BonusSystem {
@@ -144,6 +202,7 @@ impl BonusSystem {
             bonuses,
             pending: None,
             events: Vec::new(),
+            pending_action_effects: Vec::new(),
         }
     }
 
@@ -209,6 +268,7 @@ impl BonusSystem {
             value: b.value,
         };
         self.events.push(ev.clone());
+        self.pending_action_effects.push(ev.clone());
         Some(ev)
     }
 
@@ -250,6 +310,22 @@ impl BonusSystem {
     pub fn drain_events(&mut self) -> Vec<BonusEvent> {
         std::mem::take(&mut self.events)
     }
+
+    /// Drain collected bonus events for the gameplay/inventory layer (`actions` / hero items)
+    /// independently of [`Self::drain_events`] (which [`crate::script::ScriptRuntime`] drains).
+    pub fn drain_action_effects(&mut self) -> Vec<BonusEvent> {
+        std::mem::take(&mut self.pending_action_effects)
+    }
+
+    /// Snapshot pending gameplay bonus effects for mission save determinism.
+    pub fn pending_action_effects(&self) -> &[BonusEvent] {
+        &self.pending_action_effects
+    }
+
+    /// Restore pending gameplay bonus effects from a mission save.
+    pub fn restore_pending_action_effects(&mut self, effects: Vec<BonusEvent>) {
+        self.pending_action_effects = effects;
+    }
 }
 
 fn bonus_label(index: usize) -> String {
@@ -289,4 +365,36 @@ fn spawn_bonus_sprite(
         motion: None,
     });
     Some(idx)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bonus_effect_matches_game_exe_tables() {
+        assert_eq!(bonus_effect(0, 5), Some(BonusEffect::AddItem { item_id: 1, amount: 5 }));
+        assert_eq!(bonus_effect(1, 3), Some(BonusEffect::AddItem { item_id: 5, amount: 3 }));
+        assert_eq!(bonus_effect(2, 2), Some(BonusEffect::AddItem { item_id: 11, amount: 2 }));
+        assert_eq!(bonus_effect(3, 1), Some(BonusEffect::AddItem { item_id: 12, amount: 1 }));
+        assert_eq!(bonus_effect(4, 2), Some(BonusEffect::AddItem { item_id: 13, amount: 2 }));
+        assert_eq!(bonus_effect(5, 4), Some(BonusEffect::AddItem { item_id: 16, amount: 4 }));
+        assert_eq!(bonus_effect(6, 1), Some(BonusEffect::AddItem { item_id: 17, amount: 1 }));
+        assert_eq!(bonus_effect(7, 2), Some(BonusEffect::AddItem { item_id: 19, amount: 2 }));
+        // MoneyBag (kind 8) is throwable pouch item 4, NOT purse gold.
+        assert_eq!(bonus_effect(8, 3), Some(BonusEffect::AddItem { item_id: 4, amount: 3 }));
+        // GoldBagsRansom (kind 9) maps tiers 1..=5 via 0x4a7b30.
+        assert_eq!(bonus_effect(9, 1), Some(BonusEffect::AddMoney(100)));
+        assert_eq!(bonus_effect(9, 2), Some(BonusEffect::AddMoney(500)));
+        assert_eq!(bonus_effect(9, 3), Some(BonusEffect::AddMoney(1000)));
+        assert_eq!(bonus_effect(9, 4), Some(BonusEffect::AddMoney(2500)));
+        assert_eq!(bonus_effect(9, 5), Some(BonusEffect::AddMoney(5000)));
+        assert_eq!(bonus_effect(9, 250), Some(BonusEffect::AddMoney(250)));
+        assert_eq!(bonus_effect(10, 1), Some(BonusEffect::Clover));
+        assert_eq!(bonus_effect(11, 2), Some(BonusEffect::Shield));
+        for k in 12..=18 {
+            assert_eq!(bonus_effect(k, 1), Some(BonusEffect::Relic(k - 12)));
+        }
+        assert_eq!(bonus_effect(19, 1), None);
+    }
 }

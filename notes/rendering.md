@@ -140,6 +140,24 @@ lit doorways): almost all have modes = 4 (night) **[inf: purpose]**.
   in the level's shadow colour `+0x4aa6`, and disabling `alpha_fov` renders enemy FOV cones in
   `ai/overlay.rs` as non-blended wireframes with mid-range arc and center sight line). The debug overlay
   (F1) also draws mask rectangles (dark purple), front polylines (light purple) and active DARK zones (yellow).
+- **Seam-free tiled backdrops & filtering (`render.rs`)**:
+  - Backdrop 1024×1024 tiles are uploaded with a 1-pixel neighboring/clamped border (`(w+2)×(h+2)` in
+    `Nearest`/`Linear`, or `(2w+4)×(2h+4)` with a 2-texel border in `Sharp2x`) and blitted with exact
+    shared rounded corner coordinates (`p0 = cam.to_screen(r.x, r.y)`, `p1 = cam.to_screen(r.x + r.w, r.y + r.h)`)
+    and `src = Some(tile.src)`, eliminating 1px black horizontal/vertical seams and bilinear edge bleed at
+    fractional camera positions/zooms.
+  - `UpscaleMode::{Nearest, Linear, Sharp2x}` (default `Linear`, live-switchable via
+    `SceneRenderer::set_upscale_mode` / `SceneRenderer::upscale_mode`): `Linear` enables GPU bilinear
+    filtering plus transparent-pixel RGB color bleed on sprites (`a == 0` copies nearest opaque neighbor RGB
+    to prevent dark silhouette halos); `Sharp2x` applies CPU 2× EPX / Scale2x edge-preserving upscaling on
+    backdrop tiles and sprite frames before `ScaleMode::Linear`.
+  - `Camera::clamp` adds comfortable overscroll padding (`pad = min(view * 0.35, map * 0.45)`) when the
+    viewport is smaller than the map (centering cleanly when larger) so map corners and edges can be scrolled
+    toward the center of the view.
+  - `draw_accessible_overlay(canvas, scene, cam, selected)` draws walkable `STAT` areas tinted by live
+    BFS reachability for the lead selected hero (respecting `Caps` and `link.enabled`, cyan/emerald reachable
+    vs muted amber unreachable, red hole outlines), the corner pathing graph (`waypoints`/`adj`), and
+    color-coded transitions (`nav.links`: green open doors, red locked doors, cyan lifts/ladders, gold jumps).
 - `bin/rhshots.rs`: before/after/outline screenshots (`rhshots OUT MISSION[@X,Y]...`).
 
 Screenshots (`extracted/round3/`, `*_before` = round-2 rendering, `*_after`, `*_outline`):

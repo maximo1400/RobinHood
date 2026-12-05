@@ -97,6 +97,11 @@ pub struct Link {
     pub heights: (i16, i16),
     /// Can be traversed (gates/doors can be disabled by `TUPO`/`POUF` patches or `SetDoorActivation`).
     pub enabled: bool,
+    /// `FARM` door `+0x08` active flag (default `true` for non-door links).
+    pub door_active: bool,
+    /// `FARM` door lock flags `[+0x8c, +0x8d, +0x8e, +0x8f]` (`[locked_pc, locked_soldier,
+    /// locked_civilian, lockpickable]`). All `false` for non-door links.
+    pub door_flags: [bool; 4],
 }
 
 /// One walk area with its corner graph.
@@ -263,6 +268,8 @@ fn read_stat_graph(rhp: &[u8]) -> Result<StatGraph> {
 /// Door record (`FUN_0051b2a0`): (x, y, area, layer) on each side.
 struct RawDoor {
     kind: u8,
+    active: bool,
+    flags: [bool; 4],
     a: (Point, u16, u16),
     door: Point,
     b: (Point, u16, u16),
@@ -270,12 +277,17 @@ struct RawDoor {
 
 fn read_raw_door(r: &mut Reader) -> Result<RawDoor> {
     let kind = r.u8()?;
-    r.skip(9)?;
+    let active = r.u8()? != 0;
+    let f8c = r.u8()? != 0;
+    let f8f = r.u8()? != 0;
+    let f8d = r.u8()? != 0;
+    let f8e = r.u8()? != 0;
+    r.skip(4)?; // alt flags +0x90, +0x93, +0x91, +0x92
     read_poly(r)?;
     let a = ((r.s16()?, r.s16()?), r.u16()?, r.u16()?);
     let door = (r.s16()?, r.s16()?);
     let b = ((r.s16()?, r.s16()?), r.u16()?, r.u16()?);
-    Ok(RawDoor { kind, a, door, b })
+    Ok(RawDoor { kind, active, flags: [f8c, f8d, f8e, f8f], a, door, b })
 }
 
 /// ` AZ ` lifts (`FUN_004ebbd0` → `FUN_0057e060`): `u16 area, u16, u8 type, poly, u16 n × door, u16`.
@@ -645,7 +657,14 @@ impl NavMesh {
         // FARM doors and gates.
         for b in &level.buildings {
             for d in &b.doors {
-                let raw = RawDoor { kind: d.kind, a: d.a, door: d.door_point, b: d.b };
+                let raw = RawDoor {
+                    kind: d.kind,
+                    active: d.active,
+                    flags: d.flags,
+                    a: d.a,
+                    door: d.door_point,
+                    b: d.b,
+                };
                 let kind = if b.is_building { LinkKind::BuildingDoor } else { LinkKind::Door };
                 let link_idx = mesh.add_door(kind, &raw);
                 mesh.door_links.push(link_idx);
@@ -700,11 +719,13 @@ impl NavMesh {
             stop: d.kind,
             heights: (0, 0),
             enabled: true,
+            door_active: d.active,
+            door_flags: d.flags,
         });
         Some(idx)
     }
 
-    /// Enable or disable a `FARM` door/gate link by flat `FARM` door index.
+    /// Enable or disable a `FARM` door/gate link by flat `FARM` door index (`SetDoorActivation`, #191).
     pub fn set_door_enabled(&mut self, door_idx: usize, enabled: bool) -> bool {
         let Some(Some(li)) = self.door_links.get(door_idx).copied() else { return false };
         if let Some(link) = self.links.get_mut(li) {
@@ -713,6 +734,62 @@ impl NavMesh {
         } else {
             false
         }
+    }
+
+    /// Update one lock flag (`slot`: `0`=+0x8c PC, `1`=+0x8d soldier, `2`=+0x8e civilian,
+    /// `3`=+0x8f lockpickable) on a `FARM` door (`#186..#189`).
+    ///
+    /// Matches `Game.exe` (`0x579850`, `0x579880`, `0x5798a0`): clearing any of `+0x8c..+0x8e`
+    /// also sets `door_active = true` (`door+0x08`).
+    pub fn set_door_flag(&mut self, door_idx: usize, slot: usize, value: bool) -> bool {
+        if slot >= 4 {
+            return false;
+        }
+        let Some(Some(li)) = self.door_links.get(door_idx).copied() else { return false };
+        if let Some(link) = self.links.get_mut(li) {
+            link.door_flags[slot] = value;
+            if slot <= 2 && !value {
+                link.door_active = true;
+            }
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Replace all four lock flags `[+0x8c, +0x8d, +0x8e, +0x8f]` on a `FARM` door.
+    pub fn set_door_flags(&mut self, door_idx: usize, flags: [bool; 4]) -> bool {
+        let Some(Some(li)) = self.door_links.get(door_idx).copied() else { return false };
+        if let Some(link) = self.links.get_mut(li) {
+            link.door_flags = flags;
+            true
+        } else {
+            false
+        }
+    }
+
+    /// True if link `link_idx` is open for a normal PC (`FUN_0051abe0`: `enabled`, `door_active`,
+    /// and for `Door | BuildingDoor`, `+0x8c` / `door_flags[0]` is clear).
+    pub fn is_door_open_for_pc(&self, link_idx: usize) -> bool {
+        let Some(link) = self.links.get(link_idx) else { return false };
+        if !link.enabled || !link.door_active {
+            return false;
+        }
+        match link.kind {
+            LinkKind::Door | LinkKind::BuildingDoor => !link.door_flags[0],
+            _ => true,
+        }
+    }
+
+    /// True if `link_idx` is locked for normal PCs (`+0x8c`) but lockpickable (`+0x8f`) by a PC
+    /// with skill `0x1c` (Friar Tuck / Stuteley / MerryManB).
+    pub fn is_door_lockpickable(&self, link_idx: usize) -> bool {
+        let Some(link) = self.links.get(link_idx) else { return false };
+        matches!(link.kind, LinkKind::Door | LinkKind::BuildingDoor)
+            && link.enabled
+            && link.door_active
+            && link.door_flags[0]
+            && link.door_flags[3]
     }
 
     /// PPPP (`FUN_004fb510`): `u16 n × {poly, u16 area, u16 id, u8 flag}` zones, then
@@ -757,6 +834,8 @@ impl NavMesh {
                 stop: 0,
                 heights: (ha, hb),
                 enabled: true,
+                door_active: true,
+                door_flags: [false; 4],
             });
         }
         Ok(())
@@ -906,7 +985,7 @@ impl NavMesh {
             }
             for &li in &self.areas[area].links {
                 let link = &self.links[li];
-                if !link.enabled || !caps.allows(link.kind) {
+                if !self.is_door_open_for_pc(li) || !caps.allows(link.kind) {
                     continue;
                 }
                 for side in 0..2 {
@@ -1123,6 +1202,9 @@ mod tests {
         seen[a] = true;
         while let Some(x) = stack.pop() {
             for &li in &nav.areas[x].links {
+                if !nav.is_door_open_for_pc(li) {
+                    continue;
+                }
                 let l = &nav.links[li];
                 let to = if l.a.area == x { l.start_ok[0].then_some(l.b.area) } else { l.start_ok[1].then_some(l.a.area) };
                 if let Some(t) = to.filter(|&t| !seen[t]) {

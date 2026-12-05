@@ -47,6 +47,11 @@ pub struct PatchSystem {
     pub obstacle_enabled: Vec<bool>,
     /// Enabled/open flag per flat `FARM` door (`GetGate(i)`).
     pub door_enabled: Vec<bool>,
+    /// Current lock flags `[+0x8c, +0x8d, +0x8e, +0x8f]` per flat `FARM` door.
+    pub door_flags: Vec<[bool; 4]>,
+    /// Alternate lock flags `[+0x90, +0x91, +0x92, +0x93]` swapped with `door_flags` by
+    /// `FUN_0051b660` when an owning `TUPO`/`POUF` patch toggles.
+    door_alt_flags: Vec<[bool; 4]>,
     /// Maps `(mask.layer, per_layer_mask_index)` -> global index in `Level::masks`.
     layer_masks: HashMap<(u16, u16), usize>,
 }
@@ -67,12 +72,24 @@ impl PatchSystem {
             layer_masks.insert((m.layer, *local), gi);
             *local += 1;
         }
-        let door_count: usize = level.buildings.iter().map(|b| b.doors.len()).sum();
+        let door_flags: Vec<[bool; 4]> = level
+            .buildings
+            .iter()
+            .flat_map(|b| b.doors.iter().map(|d| d.flags))
+            .collect();
+        let door_alt_flags: Vec<[bool; 4]> = level
+            .buildings
+            .iter()
+            .flat_map(|b| b.doors.iter().map(|d| d.unknown.map(|u| u != 0)))
+            .collect();
+        let door_count = door_flags.len();
         let mut sys = Self {
             patches: Vec::with_capacity(level.patches.len() + mission.patches.len()),
             mask_enabled: vec![true; level.masks.len()],
             obstacle_enabled: vec![true; level.obstacles.len()],
             door_enabled: vec![true; door_count],
+            door_flags,
+            door_alt_flags,
             layer_masks,
         };
         for (i, p) in level.patches.iter().chain(&mission.patches).enumerate() {
@@ -135,7 +152,8 @@ impl PatchSystem {
         let Some(p) = self.patches.get_mut(patch_idx) else {
             return false;
         };
-        if p.active != active {
+        let changed = p.active != active;
+        if changed {
             p.active = active;
             if active {
                 p.activated_at = tick;
@@ -143,11 +161,19 @@ impl PatchSystem {
         }
         let doors = p.doors.clone();
         for d in doors {
-            if let Some(slot) = self.door_enabled.get_mut(d as usize) {
+            let di = d as usize;
+            if let Some(slot) = self.door_enabled.get_mut(di) {
                 *slot = active;
             }
+            if changed && di < self.door_flags.len() && di < self.door_alt_flags.len() {
+                // `FUN_0051b660` (called by `0x54fe3d`): swap `+0x8c..+0x8f` with `+0x90..+0x93`.
+                std::mem::swap(&mut self.door_flags[di], &mut self.door_alt_flags[di]);
+            }
             if let Some(n) = &mut nav {
-                n.set_door_enabled(d as usize, active);
+                n.set_door_enabled(di, active);
+                if let Some(&flags) = self.door_flags.get(di) {
+                    n.set_door_flags(di, flags);
+                }
             }
         }
         self.recompute_masks_and_obstacles();
@@ -215,6 +241,54 @@ impl PatchSystem {
         true
     }
 
+    /// Update one lock flag (`slot`: `0`=+0x8c PC, `1`=+0x8d soldier, `2`=+0x8e civilian,
+    /// `3`=+0x8f lockpickable) on a `FARM` gate/door (`SetGateFlag8c..8f`, `#186..#189`).
+    pub fn set_gate_flag(
+        &mut self,
+        gate_idx: usize,
+        slot: usize,
+        value: bool,
+        nav: Option<&mut NavMesh>,
+    ) -> bool {
+        if slot >= 4 {
+            return false;
+        }
+        let Some(flags) = self.door_flags.get_mut(gate_idx) else {
+            return false;
+        };
+        flags[slot] = value;
+        if let Some(n) = nav {
+            n.set_door_flag(gate_idx, slot, value);
+        }
+        true
+    }
+
+    /// Replace all four lock flags `[+0x8c, +0x8d, +0x8e, +0x8f]` on a `FARM` gate/door.
+    pub fn set_gate_flags(
+        &mut self,
+        gate_idx: usize,
+        flags: [bool; 4],
+        nav: Option<&mut NavMesh>,
+    ) -> bool {
+        let Some(dst) = self.door_flags.get_mut(gate_idx) else {
+            return false;
+        };
+        *dst = flags;
+        if let Some(n) = nav {
+            n.set_door_flags(gate_idx, flags);
+        }
+        true
+    }
+
+    /// Read one lock flag (`0..4`) on a `FARM` gate/door.
+    pub fn gate_flag(&self, gate_idx: usize, slot: usize) -> bool {
+        self.door_flags
+            .get(gate_idx)
+            .and_then(|f| f.get(slot))
+            .copied()
+            .unwrap_or(false)
+    }
+
     pub fn is_patch_active(&self, patch_idx: usize) -> bool {
         self.patches.get(patch_idx).is_some_and(|p| p.active)
     }
@@ -231,6 +305,16 @@ impl PatchSystem {
         self.obstacle_enabled.get(obs_idx).copied().unwrap_or(true)
     }
 
+    /// Read alternate lock flags `[+0x90..+0x93]` swapped on patch toggles (for save determinism).
+    pub fn door_alt_flags(&self) -> &[[bool; 4]] {
+        &self.door_alt_flags
+    }
+
+    /// Restore alternate lock flags `[+0x90..+0x93]` from a mission save.
+    pub fn set_door_alt_flags(&mut self, flags: Vec<[bool; 4]>) {
+        self.door_alt_flags = flags;
+    }
+
     /// Apply current patch/door states to `sprites`, `mask_enabled`, `obstacle_enabled`, and `nav`.
     pub fn sync_all(&mut self, sprites: &mut [Sprite], nav: Option<&mut NavMesh>) {
         self.recompute_masks_and_obstacles();
@@ -240,6 +324,9 @@ impl PatchSystem {
         if let Some(n) = nav {
             for (d, &open) in self.door_enabled.iter().enumerate() {
                 n.set_door_enabled(d, open);
+            }
+            for (d, &flags) in self.door_flags.iter().enumerate() {
+                n.set_door_flags(d, flags);
             }
         }
     }

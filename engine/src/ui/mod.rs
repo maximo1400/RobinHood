@@ -32,6 +32,8 @@ pub enum UiAction {
     SetCrouch(bool),
     /// Toggle display of the enemy field-of-vision cones.
     ToggleEnemyFov,
+    /// Toggle display of the accessible walk-areas & pathing-graph overlay.
+    ToggleWalkOverlay,
     /// Toggle visibility of the minimap panel.
     ToggleMinimap,
     /// Toggle visibility of the objectives panel.

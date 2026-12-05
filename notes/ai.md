@@ -128,7 +128,11 @@ Round 12 re-check of the whole chain against Game.exe (all **[C]** unless marked
   - 3 soldiers (0xb)
   - 4 missing guard "charly" (0x12)
   - 5 beggars (0x1f)
-- Per tick and kind: `sum = Σ ftol(value)` (truncation) over the list; `meter += sum`.
+- Per tick and kind: `sum = Σ ftol(value * mult)` (truncation) over the list, where `FUN_00487d00`
+  multiplies `FUN_00488f60`'s return value by **`20.0`** (`0x488258`: `fmul [0x6774a0]`, normal) or
+  **`200.0`** (`0x488250`: `fmul [0x677568]`, when lookout flag `[ebx+0x654] == 1` for posture `0x13`
+  at `0x487112`) BEFORE `_ftol()` (`0x642b7c`) and adding `meter += sum` **[C]** (playtest fix: round 12
+  missed this `20.0` multiplier, causing 20× slower detection).
 - Value (`FUN_00488f60(item, tick + npc[3])`) for kind 0:
   - enemy observer (vfunc `+0x130` == 1) seeing a PC: `V × (s + s) × 0.01`, recomputed when
     `tick & 1 == 0` (every tick in view modes 6/7 or with `+0x658` set) and **reused from the item
@@ -369,3 +373,23 @@ Code: `ai/mod.rs` `perceive_items` / `behave_items`; `actions/items.rs`.
   - When element `0x89` finishes (`0x4a5774` → `FUN_0048d790` `0x48d8bd..0x48d8db`), `[+0x4f4]` is cleared and `0x1b` (`EVENT-WASP-AWAY`) is posted. Soldier AI `FUN_0042c9c0` (`0x42d8cd..0x42d92b`) checks substate `0x24`, calls `FUN_00486f70` (`0x486f70..0x486f9a`: mode `[+0x65c] = 8`, cur range `WORD [+0x6c2] = 5`, target range `WORD [+0x6c0] = [DAT_006c0a88 + 0x4cc0]`, regrowing `+8/tick` in `FUN_00486fa0` case 8 `0x487192..0x4871bb` until reaching target and returning to mode 1), and enters `(2 WONDERING, 0x1e WONDERING-LOOKING-1)` with a 30-tick (`0x1e`) timer (`0x416710(30)`).
   - Engine: sting sets `(WONDERING, sub::WASP_IN_ARMOUR 0x24)` under combat lock (blind in `visibility` and F1 overlay, ignores `st.hits`); when `ids::STUNG` finishes (`recover_at` expiry), `Ai::on_wasp_away` enters `(WONDERING, WONDERING_LOOKING_1, tick + 30)` → `WONDERING_LOOKING_2..3` → `resume` and starts view mode 8 (`WASP_REGROW_START = 5`, `WASP_REGROW_STEP = 8` per tick in `Ai::step`, packed in `Npc::idle_ticks` bits `8..=23` to preserve save format; read by `Ai::view` and F1 overlay) **[C]**.
 - **Mid-crossing path planning (`Mover::plan_from`)** in `ai/mod.rs::plan`: plans from `m.plan_from()` (and landing layer `t.end().layer`) so patrol/chase/item re-paths while crossing a door, stairs, or ladder finish the crossing cleanly instead of warping back.
+
+## Playtest fixes: perception 20× multiplier & weighted melee strike selection
+
+- **Perception 20× / 200× multiplier (`FUN_00487d00` `0x488239..0x488263`, `0x487112`)** **[C]**:
+  - After `FUN_00488f60` returns `V * 2.0 * s * 0.01` (guards) or `16.0 * s` (`0x677dcc`, civilians),
+    `FUN_00487d00` multiplies by **`20.0`** (`0x6774a0` at `0x488258`, normal) or **`200.0`** (`0x677568` at
+    `0x488250`, lookout flag `[ebx+0x654] == 1` for posture `0x13` at `0x487112`) before `_ftol()` (`0x642b7c`).
+  - Wired as `PERCEPTION_MULT = 20.0` / `PERCEPTION_LOOKOUT_MULT = 200.0` in `Ai::perceive`: standing V=100
+    hero at 100 px (~0.96 score) now fills `38/tick` (~27 ticks ≈ 1.1 s) instead of 1000 ticks (40 s), and
+    crouched in the open at 150 px fills `16/tick` (~63 ticks ≈ 2.5 s) instead of `0/tick`.
+- **Weighted melee strike chooser (`FUN_00485240`, `FUN_00485590`, `FUN_00482240`, `0x4a1cc0`)** **[C]**:
+  - Replaces uniform random strike picking in `Ai::chase` (`Ai::pick_strike`):
+    - Skill gate `STRIKE_MIN_SKILL` (`0x6779b0`: `[0, 40, 95, 20, 20, 70, 70, 80, 80]`) against soldier
+      profile `+0x3e` (`vfunc +0x124` = `0x4a1cc0`, read from `profile.cpf` section 4 `FUN_0056a7d0` `0x56aa29`).
+    - Drunk gate `STRIKE_MAX_DRUNK` (`0x6779bc`: `[80, 50, 0, 20, 20, 0, 0, 80, 80]`); drunk guards bypass
+      skill/multi-target caps on sweeps 7/8 and add `+500` (`0x1f4` at `0x4854c1`).
+    - Multi-target sweeps `5..=8` require `enemies_hit > 1` (`0x4854d0..0x4854d8`) unless drunk or target is
+      crouched (`knock_flat` fallback).
+    - Expected score (`FUN_00482240` / `FUN_00485590`): `dmg.min(target_hp) * (100 - parry) / 100 + ko * (100 - ko_resist) / 100 + 30` per hit enemy, minus `3.0 * fatigue[slot]` (`0x677480` at `0x4854b2`; per-NPC `strike_fatigue` decays `-10` per call, `+50` when chosen at `0x485511`).
+- **Responsiveness** **[I]**: searching guards (`SEEKPOINT_WATCHING` / `WONDERING_LOOKING_1..3`) re-orient to fresh footsteps, and flanked attacking guards switch target when struck by a closer hero from behind.

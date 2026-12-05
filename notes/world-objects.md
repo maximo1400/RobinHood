@@ -1,8 +1,8 @@
 # World objects: scrolls, carts, bushes/archery, gates & patches (workstream W)
 
-Implementation: `engine/src/world/` (`scrolls.rs`, `carts.rs`, `bushes.rs`, `patches.rs`, `mod.rs`),
+Implementation: `engine/src/world/` (`scrolls.rs`, `bonuses.rs`, `carts.rs`, `bushes.rs`, `patches.rs`, `targets.rs`, `mod.rs`),
 with hooks in `engine/src/scene.rs`, `engine/src/render.rs`, `engine/src/nav.rs`, and parsers in
-`engine/src/formats/{level,mission}.rs`.
+`engine/src/formats/{level,mission,actors}.rs`.
 Tags: **[obs]** observed in Game.exe or game files, **[inf]** inferred, **[unk]** unknown.
 
 ---
@@ -83,9 +83,38 @@ Tags: **[obs]** observed in Game.exe or game files, **[inf]** inferred, **[unk]*
   - `Scene::set_patch_active(patch_idx, active, tick)` / `Scene::is_patch_active(patch_idx)` — updates sprite state, `mask_enabled` (used in `render.rs`), `obstacle_enabled` (`Scene::active_sight_obstacles`), and `NavMesh::set_door_enabled` (changes `NavMesh::find_path` reachability).
   - `Scene::set_patch_anim_active(patch_idx, active)` / `Scene::set_patch_flag_c(patch_idx, value)`
   - `Scene::set_gate_open(gate_idx, open)` / `Scene::is_gate_open(gate_idx)` — toggles a `FARM` door directly in `NavMesh`.
-- **Script native ids to wire in `script/host.rs` / `script/runtime.rs`**:
-  - Patches: `#5 GetPatch`, `#12 GetPatchIndex`, `#144 IsPatchActive`, `#145 ActivatePatch`, `#146 DeactivatePatch`, `#244 SetPatchAnimationActive`, `#254 SetPatchFlagC` (stub), `#263 LinkTargetToPatch` (stub)
-  - Gates / doors: `#4 GetGate`, `#11 GetGateIndex`, `#182..#185 GetGateFlag8c/8f/8e/8d`, `#186..#189 SetGateFlag8c/8f/8e/8d`, `#191 SetDoorActivation` (needs to call `Scene::set_gate_open` / `NavMesh::set_door_enabled`)
+- **Script native ids wired in `script/host.rs` / `script/runtime.rs`**:
+  - Patches: `#5 GetPatch`, `#12 GetPatchIndex`, `#144 IsPatchActive`, `#145 ActivatePatch`, `#146 DeactivatePatch`, `#244 SetPatchAnimationActive`, `#254 SetPatchFlagC`, `#263 LinkTargetToPatch`
+  - Gates / doors: `#4 GetGate`, `#11 GetGateIndex`, `#182..#185 GetGateFlag8c/8f/8e/8d`, `#186..#189 SetGateFlag8c/8f/8e/8d`, `#191 SetDoorActivation`.
+  - **`FARM` door flags (`FUN_0051b2a0` `0x51b2c8..0x51b370`, traversal `0x51abe0..0x51ae09`, patch swap `FUN_0051b660` via `0x54fe3d`) [obs]**:
+    - 9 bytes after `kind`: `active` (`+0x08`), `flags` (`+0x8c` PC lock, `+0x8f` lockpickable by skill `0x1c`, `+0x8d` soldier lock, `+0x8e` civilian lock), and alternate flags (`+0x90`, `+0x93`, `+0x91`, `+0x92`) swapped with `+0x8c..+0x8f` when an owning patch toggles.
+    - Clearing `+0x8c`/`+0x8d`/`+0x8e` via `#186/#188/#189` also sets `door+0x08 = 1` (`0x579850..0x5798b6`).
+    - `NavMesh::is_door_open_for_pc(link_idx)` checks `enabled && door_active && !door_flags[0]`; `NavMesh::is_door_lockpickable(link_idx)` checks `door_flags[0] && door_flags[3]`.
+
+---
+
+## 5. `BOOM` Targets (`world/targets.rs`, `RHElementTarget`)
+
+- **Count**: 478 across 39 missions **[obs]**.
+- **`target_flags` (`[target+0x168]`, loader `FUN_004bb820` at `0x4bb903`, interaction priority `0x4baf50..0x4bafea`, dispatch `RHElementTarget::HandleEvent` `0x4bc1d0..0x4bc374` & `0x4bae60`) [obs]**:
+  - `0x0001`: shootable arrow target (hay bales, bullseyes, H07 `Target_concours_01..03`) → `ActivatedByArrow`
+  - `0x0002`: lever / drawbridge / portcullis mechanism (action `0x70`) → all 23 shipped `.scb` scripts implement `ActivatedBySword`
+  - `0x0004`: handle / search target (action `0x6f`) → shipped `.scb` scripts implement `ActivatedByHand`
+  - `0x0008`: armoured handle (`vfunc +0xf8`, action `0x71`)
+  - `0x0010`: kick / push rock or log (checks PC skill `0x09` — Little John / MerryManC; action `0x6e`) → all 31 shipped `.scb` scripts implement `ActivatedByLever`
+  - `0x0020`: stone (`ActivatedByStone`), `0x0040`: apple (`ActivatedByApple`), `0x0080`: heal (`ActivatedByHeal`), `0x0100`: skill `0x17` (Robin / Marian; action `0x55`), `0x0200`: listenable (`0x4bc3d0`, `ActivatedByListenable`), `0x0400`: take target (action `0x74`, toggled from `0x0004` via `xor 0x404` by `#247 TransformHandleTargetToTakeTarget`, `0x57b450..0x57b4cb`).
+  - `TargetSystem` (`Scene::world.targets`) provides `target_at`, `is_shootable`, `interact_kind`, `order_walk_to_interact`, `step`, `on_arrow_hit_sprite`, `toggle_take_target`, and `drain_events` (consumed by `ScriptRuntime::targets_activated`).
+
+---
+
+## 6. `ZORG` Bonus Pickup Effects (`world/bonuses.rs`, `RHElementBonus`)
+
+- **Verified in `Game.exe` (`0x4a7240`, `0x4a7380`, `0x4a7b30`, `0x49795b..0x497b15`, `0x49fbf0`) [obs]**:
+  - `0..=7`: inventory items `1` (Arrows), `5` (Stones), `11` (Apples), `12` (Ale), `13` (LegOfLamb), `16` (Plants), `17` (Nets), `19` (WaspsNest).
+  - `8` (`BONUS_MoneyBag`, subtype `0x16`): **throwable money pouch item `4`** (`0x4a7288`), NOT purse gold.
+  - `9` (`BONUS_GoldBagsRansom`, subtype `0x17`): credits campaign purse gold (`FUN_00450b60(1, amount)`), where `0x4a7b30` maps `value 1..=5` → `100 / 500 / 1000 / 2500 / 5000` (other values literal).
+  - `10` (`BONUS_FourLeavedClover`), `11` (`BONUS_Shield`), `12..=18` (`RELIC_*` → relic index `0..=6`).
+  - `BonusSystem::drain_action_effects()` exposes a second queue independent of `drain_events()` (consumed by `ScriptRuntime::bonuses_taken`, which also credits `AddMoney` to `host.purse`).
 
 ---
 

@@ -228,10 +228,27 @@ pub struct Bond {
     pub layer: u16,
 }
 
-/// Door (`FUN_0051b2a0`), field split partly inferred.
+/// Door (`FUN_0051b2a0`).
+///
+/// The 9 flag bytes after `kind` are read in `Game.exe` order:
+/// `active` (`+0x08`), `flags` (`+0x8c`, `+0x8f`, `+0x8d`, `+0x8e`), and alternate flags
+/// (`+0x90`, `+0x93`, `+0x91`, `+0x92`, swapped with `+0x8c..+0x8f` by `FUN_0051b660` when an
+/// owning `TUPO`/`POUF` patch toggles). Here `flags` and `unknown` are stored in normalized
+/// `[+0x8c, +0x8d, +0x8e, +0x8f]` / `[+0x90, +0x91, +0x92, +0x93]` order matching `script::world::Gate`:
+/// - `flags[0]` (`+0x8c`): locked for PCs (unless PC has skill `0x1c` and `flags[3]`)
+/// - `flags[1]` (`+0x8d`): locked for soldiers
+/// - `flags[2]` (`+0x8e`): locked for civilians
+/// - `flags[3]` (`+0x8f`): lockpickable by PCs with skill `0x1c` (Friar Tuck / Stuteley / MerryManB)
 #[derive(Debug, Clone)]
 pub struct Door {
     pub kind: u8,
+    /// `door+0x08`: door active (`0x51b2e4`).
+    pub active: bool,
+    /// Initial lock flags `[+0x8c, +0x8d, +0x8e, +0x8f]` (read from file as `8c, 8f, 8d, 8e`).
+    pub flags: [bool; 4],
+    /// Alternate lock flags `[+0x90, +0x91, +0x92, +0x93]` (read from file as `90, 93, 91, 92`),
+    /// swapped with `flags` by `FUN_0051b660` when an owning patch switches state.
+    pub unknown: [u8; 4],
     pub poly: Vec<Point>,
     pub a: (Point, u16, u16),
     pub door_point: Point,
@@ -240,12 +257,29 @@ pub struct Door {
 
 fn read_door(r: &mut Reader) -> Result<Door> {
     let kind = r.u8()?;
-    r.skip(9)?;
+    let active = r.u8()? != 0;
+    let f8c = r.u8()? != 0;
+    let f8f = r.u8()? != 0;
+    let f8d = r.u8()? != 0;
+    let f8e = r.u8()? != 0;
+    let u90 = r.u8()?;
+    let u93 = r.u8()?;
+    let u91 = r.u8()?;
+    let u92 = r.u8()?;
     let poly = read_poly(r)?;
     let a = ((r.s16()?, r.s16()?), r.u16()?, r.u16()?);
     let door_point = (r.s16()?, r.s16()?);
     let b = ((r.s16()?, r.s16()?), r.u16()?, r.u16()?);
-    Ok(Door { kind, poly, a, door_point, b })
+    Ok(Door {
+        kind,
+        active,
+        flags: [f8c, f8d, f8e, f8f],
+        unknown: [u90, u91, u92, u93],
+        poly,
+        a,
+        door_point,
+        b,
+    })
 }
 
 /// Occlusion mask (FACE, `RHmask.cpp`: loader `FUN_004fbc30`, reader `FUN_00523df0`, 0x90-byte object).
@@ -331,10 +365,18 @@ impl FaceMask {
         Ok(out)
     }
 
-    /// `FUN_005243a0`: is map point `(px, py)` behind the mask? True when `px` lies within the
-    /// x-range of `front` (inclusive) and the interpolated line y is strictly greater than `py`.
+    /// `FUN_005243a0`: is map point `(px, py)` behind the mask's `front` polyline? True when `px`
+    /// lies within the x-range of `front` (inclusive) and the interpolated line y is strictly
+    /// greater than `py`. Used for draw mode 0 (normal characters, `FUN_004ede00`).
     pub fn is_behind(&self, px: f32, py: f32) -> bool {
         polyline_above(&self.front, px, py)
+    }
+
+    /// `FUN_00524530`: is map point `(px, py)` behind the mask's `back` polyline? Same strict
+    /// `y_line > py` test as [`Self::is_behind`], used only by draw modes 1/2 (`FUN_004ee120`) on
+    /// masks with `flags & 2 != 0`.
+    pub fn is_behind_back(&self, px: f32, py: f32) -> bool {
+        polyline_above(&self.back, px, py)
     }
 }
 
@@ -497,6 +539,12 @@ mod tests {
         assert_eq!(lv.elements[0].poly, vec![(279, 569), (858, 568)]);
         let lin = Level::parse(&gd.read(&["DATA", "Levels", "lincoln.rhp"]).unwrap()).unwrap();
         assert_eq!(lin.walk.layers.len(), 14);
+        let doors: Vec<&Door> = lin.buildings.iter().flat_map(|b| &b.doors).collect();
+        assert!(doors.iter().all(|d| d.active));
+        // Lincoln door 7 (Patch03): unlocked for PCs (+0x8c=0), locked for soldiers/civilians (+0x8d=1,+0x8e=1),
+        // with alternate flags [0, 0, 0, 0] swapped in by FUN_0051b660 when Patch03 activates.
+        assert_eq!(doors[7].flags, [false, true, true, false]);
+        assert_eq!(doors[7].unknown, [0, 0, 0, 0]);
     }
 
     #[test]

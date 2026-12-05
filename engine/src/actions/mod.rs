@@ -84,10 +84,26 @@ pub const THROW_Y_STRETCH: f32 = 1.33;
 const THROW_DOWNHILL_SLOPE: f32 = 0.1;
 /// Arrow ground speed, pixels per tick **[inf]**.
 pub const ARROW_SPEED: f32 = 24.0;
-/// Arrow health damage **[inf: value 0x1c posted by the hit callback `FUN_004a6450`]**.
-pub const ARROW_DAMAGE: u16 = 28;
+/// Fallback arrow health damage when `profile.cpf` section 2 is unavailable.
+///
+/// `Game.exe` arrow hit callback `0x4a68e0` reads `ranged_profile->0x4502e0(is_arc)` (`profile.cpf`
+/// section 2, `+0x02` direct / `+0x2a` arc) and posts element `0x28` (`0x473976`): Robin = 100,
+/// Marian / MerryManA / MerryManBow = 75, enemy Archer = 10, enemy Crossbowman = 20 [bin].
+pub const ARROW_DAMAGE: u16 = 100;
 /// A shot hits if the target's feet are this close to the aim point on arrival **[inf]**.
-pub const ARROW_HIT_RADIUS: f32 = 22.0;
+pub const ARROW_HIT_RADIUS: f32 = 32.0;
+/// Brief knockdown immunity after `GET_UP` completes (~1.4s at 25 Hz) so a hero rising under a
+/// knight is not immediately re-swept back down on frame 1 in a fall/get-up loop **[inf]**.
+const KNOCK_GRACE_TICKS: u64 = 35;
+/// Maximum melee distance (ground px) at which an idle standing hero auto-counterattacks a hostile
+/// melee attacker **[inf]**.
+const AUTO_COUNTER_RANGE: f32 = 120.0;
+/// Maximum ground distance (px) from hero feet to target within which Option A auto-continue
+/// melee keeps attacking without chasing retreating foes into ambushes **[inf]**.
+pub const AUTO_MELEE_MAX_RANGE: f32 = 70.0;
+/// Cadence wait between automatic follow-up swings (~0.48s at 25 Hz) so auto-continue never
+/// outperforms manual combat timing **[inf]**.
+pub const AUTO_MELEE_CADENCE_TICKS: u64 = 12;
 /// Bow item number in the profile action slots **[inf: Robin, Marian and the bow merry men have 1]**.
 pub const ITEM_BOW: u32 = 1;
 /// Strong punch item (`FUN_0049d4f0(3)` in the punch case).
@@ -492,6 +508,53 @@ impl Order {
     pub fn uses_no_charge(self) -> bool {
         matches!(self, Order::Whistle | Order::Strangle)
     }
+
+    pub(crate) fn tag(self) -> u8 {
+        match self {
+            Order::Punch => 0,
+            Order::Shoot => 1,
+            Order::Tie => 2,
+            Order::Carry => 3,
+            Order::Sword => 4,
+            Order::Search => 5,
+            Order::Pickpocket => 6,
+            Order::Revive => 7,
+            Order::Heal => 8,
+            Order::ThrowApple => 9,
+            Order::Catapult => 10,
+            Order::ThrowPurse => 11,
+            Order::EatMeat => 12,
+            Order::Whistle => 13,
+            Order::ThrowNet => 14,
+            Order::ThrowWasps => 15,
+            Order::SetAle => 16,
+            Order::Strangle => 17,
+        }
+    }
+
+    pub(crate) fn from_tag(tag: u8) -> anyhow::Result<Self> {
+        Ok(match tag {
+            0 => Order::Punch,
+            1 => Order::Shoot,
+            2 => Order::Tie,
+            3 => Order::Carry,
+            4 => Order::Sword,
+            5 => Order::Search,
+            6 => Order::Pickpocket,
+            7 => Order::Revive,
+            8 => Order::Heal,
+            9 => Order::ThrowApple,
+            10 => Order::Catapult,
+            11 => Order::ThrowPurse,
+            12 => Order::EatMeat,
+            13 => Order::Whistle,
+            14 => Order::ThrowNet,
+            15 => Order::ThrowWasps,
+            16 => Order::SetAle,
+            17 => Order::Strangle,
+            t => anyhow::bail!("unknown Order tag {t}"),
+        })
+    }
 }
 
 /// Kind of a flying projectile.
@@ -672,6 +735,12 @@ pub struct Hero {
     steps: VecDeque<Step>,
     running: Option<Running>,
     approaching: Option<Approaching>,
+    /// Tick until which standing knock-down sweeps are ignored after finishing `GET_UP` (runtime-only).
+    knock_grace_until: u64,
+    /// Hostile melee attacker to counterattack once a hit flinch (`recover_at`) ends (runtime-only).
+    auto_counter: Option<usize>,
+    /// Option A auto-continue melee lock: `(target_sprite, exact_order, ready_at_tick)`.
+    melee_lock: Option<(usize, Order, u64)>,
 }
 
 impl Hero {
@@ -793,7 +862,7 @@ struct Projectile {
 }
 
 /// Action and combat state of a scene (`Scene::actions`).
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone)]
 pub struct Actions {
     pub heroes: HashMap<usize, Hero>,
     pub npcs: HashMap<usize, Npc>,
@@ -810,9 +879,42 @@ pub struct Actions {
     pub purse: i32,
     /// `(target_sprite, amount)` thefts pending sync into `ScriptRuntime` (`usize::MAX`: money spent).
     pub stolen: Vec<(usize, i32)>,
+    /// `(target_sprite, shooter_sprite)` arrow hits on `SpriteKind::Target` (`BOOM` barrels/targets),
+    /// drained by the game/script bridge.
+    pub target_arrow_hits: Vec<(usize, usize)>,
+    /// Option A: automatically continue melee attacks on a targeted hostile enemy while in close
+    /// range (`MenuSettings::auto_continue_melee`, default `true`).
+    pub auto_continue_melee: bool,
+    /// Per-sprite direct arrow damage from `profile.cpf` section 2 (`0x4502e0`, `+0x02`).
+    ranged_damage: HashMap<usize, u16>,
+    /// Per-soldier melee skill (`profile.cpf` section 4 `+0x3e`, `vfunc +0x124` = `0x4a1cc0`).
+    soldier_skills: HashMap<usize, u16>,
     rng: u32,
     /// Thrown items, nets, wasps, ales and coins (`items.rs`).
     pub items: items::Items,
+}
+
+impl Default for Actions {
+    fn default() -> Self {
+        Self {
+            heroes: HashMap::new(),
+            npcs: HashMap::new(),
+            events: Vec::new(),
+            projectiles: Vec::new(),
+            arrow_sprites: Vec::new(),
+            now: 0,
+            swords: Vec::new(),
+            stimuli: Stimuli::default(),
+            purse: 0,
+            stolen: Vec::new(),
+            target_arrow_hits: Vec::new(),
+            auto_continue_melee: true,
+            ranged_damage: HashMap::new(),
+            soldier_skills: HashMap::new(),
+            rng: 0,
+            items: items::Items::default(),
+        }
+    }
 }
 
 /// Tick (since the start of `g`) of its key frame, as `FUN_005b7720` triggers it: frame `unk`, tick 0;
@@ -869,6 +971,11 @@ fn sprite_dir(s: &Sprite) -> u8 {
 }
 
 impl Actions {
+    /// Drain pending `(target_sprite, shooter_sprite)` arrow hits on `SpriteKind::Target` objects.
+    pub fn drain_target_arrow_hits(&mut self) -> Vec<(usize, usize)> {
+        std::mem::take(&mut self.target_arrow_hits)
+    }
+
     fn push(&mut self, e: ActionEvent) {
         self.events.push(e);
     }
@@ -906,16 +1013,94 @@ fn sword_index(index: Option<u32>, sword_count: usize) -> Option<usize> {
         .filter(|&index| index < sword_count)
 }
 
+/// Extra combat fields from `profile.cpf` not kept in [`Stats`]:
+/// - section 2 (`0x569f40` / `0x56a0b4`, 81-byte ranged profiles): direct arrow damage (`+0x02`, `0x4502e0`),
+/// - section 3 (PCs): 1-based ranged profile index (`+0x44`),
+/// - section 4 (Soldiers): melee skill (`+0x3e`, `vfunc +0x124` = `0x4a1cc0`) and 1-based ranged profile index (`+0x4c`).
+#[derive(Default)]
+struct ProfileCombatExtras {
+    ranged_direct: Vec<u16>,
+    pc_ranged: Vec<(String, u32)>,
+    soldier_skill: Vec<u16>,
+    soldier_ranged: Vec<u32>,
+}
+
+fn parse_profile_combat_extras(d: &[u8]) -> anyhow::Result<ProfileCombatExtras> {
+    let mut r = crate::formats::reader::Reader::new(d);
+    let n1 = r.u32()? as usize;
+    r.skip(n1 * 348)?;
+    let n2 = r.u32()? as usize;
+    let mut ranged_direct = Vec::with_capacity(n2);
+    for _ in 0..n2 {
+        r.skip(0x26)?; // +0x00 range (u16) + 6×3 hit-chance u16s (`FUN_00569f40` `0x56a058..0x56a0b4`)
+        let direct = r.u16()?; // file +0x26 -> memory [rec+0x02] (`0x4502e0` when is_arc == 0)
+        r.skip(81 - 0x28)?; // remainder of 81-byte record
+        ranged_direct.push(direct);
+    }
+    let n3 = r.u32()? as usize;
+    let mut pc_ranged = Vec::with_capacity(n3);
+    for _ in 0..n3 {
+        let rhs = r.str16()?;
+        r.str16()?;
+        r.str16()?;
+        r.skip(1 + 1 + 6 + 4 + 4)?; // +0x34..+0x40 (including sword +0x40)
+        let ranged = r.u32()?; // +0x44 (1-based index into section 2)
+        r.skip(3 * (4 + 2) + 4 * 4 + 1 + 17 + 8 + 2 + 4 + 4 + 2 + 2)?;
+        pc_ranged.push((rhs, ranged));
+    }
+    let n4 = r.u32()? as usize;
+    let mut soldier_skill = Vec::with_capacity(n4);
+    let mut soldier_ranged = Vec::with_capacity(n4);
+    for _ in 0..n4 {
+        r.str16()?;
+        r.str16()?;
+        r.str16()?;
+        r.skip(2 + 8 + 1 + 2)?; // health +0x30, +0x32..+0x39, +0x3a, +0x3c
+        let skill = r.u16()?; // +0x3e (vfunc +0x124 = 0x4a1cc0)
+        r.skip(2 + 4 + 4)?; // +0x40, +0x58, class code +0x44
+        r.skip(2 + 1 + 2 + 2 + 2 + 2 + 4)?; // wasp_stings..sword +0x48
+        let ranged = r.u32()?; // +0x4c (1-based index into section 2)
+        r.skip(1 + 17 + 8 + 2 + 4 + 4)?;
+        soldier_skill.push(skill);
+        soldier_ranged.push(ranged);
+    }
+    Ok(ProfileCombatExtras {
+        ranged_direct,
+        pc_ranged,
+        soldier_skill,
+        soldier_ranged,
+    })
+}
+
 /// Set up action state for a freshly loaded scene: NPC health from profile.cpf, hero slots and ammo,
 /// and a pool of hidden arrow sprites. Called at the end of `Scene::load`.
 pub fn attach(scene: &mut Scene, gd: &GameData) {
-    let stats = gd
-        .read(&["DATA", "Configuration", "profile.cpf"])
-        .and_then(|d| Stats::parse(&d))
+    let profile_bytes = gd.read(&["DATA", "Configuration", "profile.cpf"]);
+    let stats = profile_bytes
+        .as_deref()
+        .map_err(|e| anyhow::anyhow!("{e:#}"))
+        .and_then(Stats::parse)
         .unwrap_or_else(|e| {
             scene.warnings.push(format!("action stats not read: {e:#}"));
             Stats::default()
         });
+    let extras = profile_bytes
+        .as_deref()
+        .ok()
+        .and_then(|d| parse_profile_combat_extras(d).ok())
+        .unwrap_or_default();
+    let ranged_dmg = |idx: Option<u32>| -> Option<u16> {
+        let k = usize::try_from(idx?).ok()?.checked_sub(1)?;
+        extras.ranged_direct.get(k).copied().filter(|&d| d > 0)
+    };
+    let pc_ranged_dmg = |rhs: &str| -> Option<u16> {
+        let idx = extras
+            .pc_ranged
+            .iter()
+            .find(|(name, _)| name.eq_ignore_ascii_case(rhs))
+            .map(|&(_, idx)| idx);
+        ranged_dmg(idx)
+    };
     let mut a = Actions {
         swords: stats.swords.clone(),
         rng: 1,
@@ -926,10 +1111,14 @@ pub fn attach(scene: &mut Scene, gd: &GameData) {
     for (i, s) in scene.sprites.iter().enumerate() {
         match s.kind {
             SpriteKind::Hero if s.motion.is_some() => {
-                let st = stats.pc(hero_stem(s)).cloned();
+                let stem = hero_stem(s);
+                let st = stats.pc(stem).cloned();
                 let ammo = st.as_ref().map_or([0; 3], |p| p.ammo);
                 let sword = sword_idx(st.as_ref().map(|p| p.sword));
                 let ko_period = st.as_ref().map_or(PC_KO_PERIOD, |p| p.ko_period);
+                if let Some(dmg) = pc_ranged_dmg(stem) {
+                    a.ranged_damage.insert(i, dmg);
+                }
                 let hero = Hero {
                     stats: st,
                     ammo,
@@ -948,6 +1137,22 @@ pub fn attach(scene: &mut Scene, gd: &GameData) {
                         && x.kind != ActorKind::Target
                         && (x.x as i32, x.y as i32) == s.pos
                 });
+                if let Some(x) = actor {
+                    if x.kind == ActorKind::Soldier
+                        && let Some(idx) = x.type_idx.and_then(|v| usize::try_from(v).ok())
+                    {
+                        if let Some(&skill) = extras.soldier_skill.get(idx) {
+                            a.soldier_skills.insert(i, skill);
+                        }
+                        if let Some(dmg) = ranged_dmg(extras.soldier_ranged.get(idx).copied()) {
+                            a.ranged_damage.insert(i, dmg);
+                        }
+                    } else if x.kind == ActorKind::Pc
+                        && let Some(dmg) = x.rhs.as_deref().and_then(&pc_ranged_dmg)
+                    {
+                        a.ranged_damage.insert(i, dmg);
+                    }
+                }
                 let health = match actor {
                     Some(x) if x.kind == ActorKind::Soldier => x
                         .type_idx
@@ -1367,6 +1572,175 @@ impl Scene {
             .is_some_and(|k| self.ai.npcs[k].main >= crate::ai::main_state::SEEKING)
     }
 
+    /// Melee skill (`profile.cpf` section 4 `+0x3e`, `vfunc +0x124` = `0x4a1cc0`) of soldier sprite `i`.
+    /// Defaults to `100` when profile data is absent so standalone tests remain unconstrained.
+    pub fn soldier_skill(&self, i: usize) -> u16 {
+        self.actions.soldier_skills.get(&i).copied().unwrap_or(100)
+    }
+
+    /// Direct arrow health damage of shooter `i` from `profile.cpf` section 2 (`0x4502e0`, `+0x02`).
+    pub fn arrow_damage_of(&self, shooter: usize) -> u16 {
+        self.actions
+            .ranged_damage
+            .get(&shooter)
+            .copied()
+            .filter(|&d| d > 0)
+            .unwrap_or(ARROW_DAMAGE)
+    }
+
+    /// True if sprite `v` is a hostile NPC (enemy guard/soldier; false for civilians, allies, and heroes).
+    pub fn is_hostile_npc(&self, v: usize) -> bool {
+        let Some(n) = self.actions.npcs.get(&v) else {
+            return false;
+        };
+        if n.is_civilian {
+            return false;
+        }
+        if let Some(k) = self.ai.npc_of(v) {
+            return self.ai.npcs[k].role == crate::ai::Role::Guard;
+        }
+        true
+    }
+
+    /// Drain pending `(target_sprite, shooter_sprite)` arrow hits on `SpriteKind::Target` (`BOOM`) objects.
+    pub fn drain_target_arrow_hits(&mut self) -> Vec<(usize, usize)> {
+        self.actions.drain_target_arrow_hits()
+    }
+
+    fn try_refill_hero(&mut self, h: usize, item_id: u32, amount: u16) -> bool {
+        if amount == 0 || self.sprites.get(h).is_some_and(|s| s.hidden) {
+            return false;
+        }
+        let Some(hero) = self.actions.heroes.get_mut(&h) else {
+            return false;
+        };
+        if hero.down() {
+            return false;
+        }
+        let Some(st) = hero.stats.as_ref() else {
+            return false;
+        };
+        // `FUN_0049d590`: find the slot for `item_id`, falling back between small food (13) and meat (14).
+        let slot = st
+            .slots
+            .iter()
+            .position(|&id| id == item_id)
+            .or_else(|| match item_id {
+                ITEM_FOOD => st.slots.iter().position(|&id| id == ITEM_MEAT),
+                ITEM_MEAT => st.slots.iter().position(|&id| id == ITEM_FOOD),
+                _ => None,
+            });
+        let Some(slot) = slot else {
+            return false;
+        };
+        let cap = st.ammo[slot];
+        if cap == 0 || hero.ammo[slot] >= cap {
+            return false;
+        }
+        hero.ammo[slot] = hero.ammo[slot].saturating_add(amount).min(cap);
+        true
+    }
+
+    /// Refill a hero's action-slot ammo from a collected `ZORG` bonus (`0x49fbf0` / `0x49d590` / `0x49d5e0`).
+    /// Tries the collecting `hero` first; if they don't carry `item_id` or are already full, falls back
+    /// to the first active non-hidden hero in the party with room. Returns `true` iff ammo was added.
+    pub fn apply_bonus_item(&mut self, hero: usize, item_id: u32, amount: u16) -> bool {
+        if self.try_refill_hero(hero, item_id, amount) {
+            return true;
+        }
+        let mut others: Vec<usize> = self
+            .actions
+            .heroes
+            .keys()
+            .copied()
+            .filter(|&h| h != hero)
+            .collect();
+        others.sort_unstable();
+        for h in others {
+            if self.try_refill_hero(h, item_id, amount) {
+                return true;
+            }
+        }
+        false
+    }
+
+    /// True if sprite `target` is a visible, shootable `SpriteKind::Target` (`BOOM` barrel/target),
+    /// excluding hidden arrow sprites from the projectile pool.
+    fn is_shootable_target(&self, target: usize) -> bool {
+        self.sprites
+            .get(target)
+            .is_some_and(|s| !s.hidden && s.kind == SpriteKind::Target)
+            && !self.actions.arrow_sprites.contains(&target)
+    }
+
+    fn can_shoot_target(&self, h: usize, target: usize) -> Result<(), &'static str> {
+        let hero = self.actions.heroes.get(&h).ok_or("not a hero")?;
+        if hero.down() {
+            return Err("hero is down");
+        }
+        if hero.carrying.is_some() {
+            return Err("carrying a body");
+        }
+        if !self.is_shootable_target(target) {
+            return Err("not a target");
+        }
+        let ht = AnimTable::new(self.sprites[h].object());
+        if !ht.has(ids::BOW_SHOOT) || !hero.stats.as_ref().is_some_and(|s| s.has_item(ITEM_BOW)) {
+            return Err("no bow");
+        }
+        if hero.arrows() == 0 {
+            return Err("no arrows");
+        }
+        Ok(())
+    }
+
+    /// Order hero `h` to shoot a `SpriteKind::Target` (`BOOM` barrel/target) with their bow.
+    pub fn order_shoot_target(&mut self, h: usize, target: usize) -> Result<(), &'static str> {
+        self.can_shoot_target(h, target)?;
+        let crouched = self.crouched(h);
+        let t = AnimTable::new(self.sprites[h].object());
+        let mut steps = VecDeque::new();
+        if ground_dist(self.feet_of(h), self.feet_of(target)) > SHOOT_RANGE {
+            steps.push_back(Step::Approach {
+                target,
+                reach: SHOOT_RANGE * 0.9,
+            });
+        }
+        if crouched && t.has(ids::BOW_SHOOT_CROUCHED) {
+            steps.push_back(Step::Play {
+                anim: ids::BOW_SHOOT_CROUCHED,
+                face: Some(target),
+                effect: Effect::Shoot(target),
+            });
+        } else {
+            if crouched {
+                steps.push_back(Step::Play {
+                    anim: ids::STAND_UP,
+                    face: None,
+                    effect: Effect::None,
+                });
+                steps.push_back(Step::SetCrouched(false));
+            }
+            steps.push_back(Step::Play {
+                anim: ids::BOW_DRAW,
+                face: Some(target),
+                effect: Effect::None,
+            });
+            steps.push_back(Step::Play {
+                anim: ids::BOW_SHOOT,
+                face: Some(target),
+                effect: Effect::Shoot(target),
+            });
+            steps.push_back(Step::Play {
+                anim: ids::BOW_PUT_AWAY,
+                face: Some(target),
+                effect: Effect::None,
+            });
+        }
+        self.start_steps(h, steps);
+        Ok(())
+    }
+
     /// Strike slots hero / NPC `i` can deliver: an animation for it and some damage or KO points.
     pub fn usable_strikes(&self, i: usize) -> Vec<usize> {
         let Some(p) = self.sword_of(i) else {
@@ -1659,6 +2033,18 @@ impl Scene {
             }
         }
         self.start_steps(h, steps);
+        if self.actions.auto_continue_melee
+            && matches!(order, Order::Sword | Order::Punch)
+            && self.is_hostile_npc(target)
+            && let Some(hero) = self.actions.heroes.get_mut(&h)
+        {
+            let ready_at = if hero.steps.is_empty() && hero.running.is_none() {
+                self.actions.now + AUTO_MELEE_CADENCE_TICKS
+            } else {
+                0
+            };
+            hero.melee_lock = Some((target, order, ready_at));
+        }
         Ok(())
     }
 
@@ -1694,6 +2080,9 @@ impl Scene {
                     && self.can_order(h, Order::Pickpocket, target).is_ok() =>
             {
                 Order::Pickpocket
+            }
+            (false, _) if !self.is_hostile_npc(target) => {
+                return Err("not hostile");
             }
             (false, _) if alerted && self.can_order(h, Order::Sword, target).is_ok() => {
                 Order::Sword
@@ -1779,9 +2168,12 @@ impl Scene {
     /// Drop whatever heroes `who` were doing (a carried body stays carried).
     pub fn cancel_actions(&mut self, who: &[usize]) {
         for &h in who {
-            if self.actions.heroes.get(&h).is_some_and(|x| x.busy()) {
-                self.cancel(h);
-                self.hero_idle(h);
+            if let Some(hero) = self.actions.heroes.get_mut(&h) {
+                hero.melee_lock = None;
+                if hero.busy() {
+                    self.cancel(h);
+                    self.hero_idle(h);
+                }
             }
         }
     }
@@ -1812,9 +2204,10 @@ impl Scene {
 
     /// Crouch (C) or get up (S). While walking the hero just switches gait.
     pub fn order_crouch(&mut self, h: usize, crouch: bool) -> Result<(), &'static str> {
-        if !self.actions.heroes.contains_key(&h) {
+        let Some(hero) = self.actions.heroes.get_mut(&h) else {
             return Err("not a hero");
-        }
+        };
+        hero.melee_lock = None;
         // Get up (S) after a knock-down that queued no get-up **[inf]**.
         if !crouch && self.hero_lying(h) {
             self.start_steps(h, VecDeque::new());
@@ -1851,6 +2244,9 @@ impl Scene {
             m.frame_tick = u16::MAX;
             s.anim = gait;
             s.group = m.group;
+            if crouch && let Some(hero) = self.actions.heroes.get_mut(&h) {
+                hero.knock_grace_until = 0;
+            }
             self.actions.push(ActionEvent::Crouched {
                 tick: now,
                 hero: h,
@@ -1977,6 +2373,7 @@ impl Scene {
         // nothing [bin].
         let floored = self.hero_floored(h);
         // A plain walk is paused by the blow and resumed after the reaction (see `Hero::resume`).
+        let saved_melee_lock = hero.melee_lock;
         let walk = if hero.busy() { None } else { self.walk_left(h) };
         if hero.busy() {
             self.cancel(h);
@@ -2004,6 +2401,7 @@ impl Scene {
             hero.state = Some(NpcState::Dead);
             hero.recover_at = None;
             hero.resume = None;
+            hero.melee_lock = None;
             events.push(ActionEvent::Died {
                 tick: now,
                 target: h,
@@ -2021,6 +2419,7 @@ impl Scene {
             hero.state = Some(NpcState::KnockedOut { until });
             hero.recover_at = None;
             hero.resume = None;
+            hero.melee_lock = None;
             events.push(ActionEvent::KnockedOut {
                 tick: now,
                 target: h,
@@ -2029,6 +2428,8 @@ impl Scene {
             play = (!was_down).then_some(ids::FALL_KO);
         } else if !was_down && !floored && (hit.health > 0 || hit.ko > 0) {
             play = Some(ids::HIT);
+        } else if floored {
+            hero.melee_lock = None;
         }
         let state = self.actions.heroes[&h].state;
         if let Some(anim) = play {
@@ -2039,6 +2440,11 @@ impl Scene {
                 hero.recover_at = Some(now + len.max(1));
                 if walk.is_some() {
                     hero.resume = walk;
+                }
+                if self.actions.auto_continue_melee
+                    && let Some((t, o, _)) = saved_melee_lock
+                {
+                    hero.melee_lock = Some((t, o, now + len.max(1) + 1));
                 }
             }
         }
@@ -2091,9 +2497,26 @@ impl Scene {
         if sword::LOW_STRIKES.contains(&slot) && !self.crouched_any(t) {
             return;
         }
+        let attack_dir = dir_from_vector(pa.0 - pt.0, pa.1 - pt.1);
+        // An idle standing hero attacked in melee by a hostile NPC automatically turns to face the
+        // attacker (so frontal parry applies instead of back parry) and counterattacks once ready.
+        let auto_defend = self.is_hostile_npc(a)
+            && self.actions.heroes.get(&t).is_some_and(|x| {
+                x.state == Some(NpcState::Active)
+                    && !x.busy()
+                    && x.carrying.is_none()
+                    && x.flat.is_none()
+                    && x.rising.is_none()
+                    && x.resume.is_none()
+            })
+            && !self.crouched(t)
+            && !self.hero_moving(t);
+        if auto_defend {
+            self.face_dir(t, attack_dir);
+        }
         let ctx = sword::StrikeCtx {
             slot,
-            attack_dir: dir_from_vector(pa.0 - pt.0, pa.1 - pt.1),
+            attack_dir,
             victim_dir: self.dir_of(t),
             from_above: false,
             victim_crouched: self.crouched_any(t),
@@ -2133,14 +2556,84 @@ impl Scene {
                 self.actions.stimuli.hits.push((t, Some(a)));
             }
             // A standing victim of a knock-down strike, after the damage (case 0x27 of
-            // `FUN_00472070` calls `+0xb4` with the resolution code): pseudo-order 315 = anim 44, plus
-            // the get-up 49 when KO points landed (code & 2) and the victim is not knocked out; a
-            // knocked-out or killed victim keeps its own fall [bin]. PCs, soldiers and generic humans
-            // all reach `FUN_00483d90` (PC `+0xb4` = `FUN_0049e850`, which calls it for ordinary
-            // postures; soldier / generic human vtables hold it directly) [bin].
-            if knock && !self.is_down(t) {
+            // `FUN_00472070` at `0x4732ce`): a fully parried blow (`o.health == 0 && o.ko == 0`)
+            // does NOT floor a standing victim; only an unparried hit with damage or KO calls
+            // `+0xb4` (`FUN_00483d90` -> pseudo-order 315 = anim 44, plus get-up 49 when KO
+            // landed) [bin].
+            if knock && (o.health > 0 || o.ko > 0) && !self.is_down(t) {
                 self.knock_flat(t, a, o.ko > 0);
             }
+            if auto_defend && !self.hero_down(t) && !self.hero_floored(t) {
+                if self
+                    .actions
+                    .heroes
+                    .get(&t)
+                    .is_some_and(|x| x.melee_lock.is_some())
+                {
+                    // Explicit locked duel / KO target keeps priority over auto-defend.
+                } else if self
+                    .actions
+                    .heroes
+                    .get(&t)
+                    .is_some_and(|x| x.recover_at.is_some())
+                {
+                    if let Some(hero) = self.actions.heroes.get_mut(&t) {
+                        hero.auto_counter = Some(a);
+                    }
+                } else {
+                    self.queue_auto_counter(t, a);
+                }
+            }
+        }
+    }
+
+    /// Turn sprite `i` to face `dir` (0..15) in-place without restarting its current animation.
+    fn face_dir(&mut self, i: usize, dir: u8) {
+        let dir = dir & 15;
+        let Some(s) = self.sprites.get_mut(i) else {
+            return;
+        };
+        let obj = &s.rhs.objects[s.object];
+        let t = AnimTable::new(obj);
+        if let Some(g) = t.group(obj, s.anim, dir) {
+            s.group = g;
+            if let Some(m) = s.motion.as_deref_mut() {
+                m.dir = dir;
+                m.group = g;
+            }
+        } else if let Some(m) = s.motion.as_deref_mut() {
+            m.dir = dir;
+        }
+    }
+
+    /// Queue an automatic melee counterattack for an idle standing hero `h` against hostile NPC `attacker`.
+    fn queue_auto_counter(&mut self, h: usize, attacker: usize) {
+        if !self.is_hostile_npc(attacker)
+            || self.is_down(attacker)
+            || self.sprites.get(attacker).is_none_or(|s| s.hidden)
+        {
+            return;
+        }
+        if self.actions.heroes.get(&h).is_none_or(|x| {
+            x.state != Some(NpcState::Active)
+                || x.busy()
+                || x.melee_lock.is_some()
+                || x.carrying.is_some()
+                || x.flat.is_some()
+                || x.rising.is_some()
+                || x.resume.is_some()
+        }) || self.crouched(h)
+            || self.hero_moving(h)
+        {
+            return;
+        }
+        if ground_dist(self.feet_of(h), self.feet_of(attacker)) > AUTO_COUNTER_RANGE {
+            return;
+        }
+        if self.can_order(h, Order::Sword, attacker).is_ok() {
+            let _ = self.order_action(h, Order::Sword, attacker);
+        } else if self.can_order(h, Order::Punch, attacker).is_ok() {
+            let _ = self.order_action(h, Order::Punch, attacker);
         }
     }
 
@@ -2177,6 +2670,10 @@ impl Scene {
             return;
         }
         let h = i;
+        let crouched = self.crouched(h);
+        if !crouched && self.actions.heroes[&h].knock_grace_until > now {
+            return;
+        }
         // The sweep (element 0x27) pauses a plain walk like any blow: he gets up and walks on.
         // Preserve `hero.resume` if `on_hero_hit` already saved the walk and stopped the mover.
         let walk = if self.actions.heroes[&h].busy() {
@@ -2190,7 +2687,6 @@ impl Scene {
         }
         self.order_stop(&[h]);
         self.actions.stimuli.hits.push((h, Some(by)));
-        let crouched = self.crouched(h);
         if crouched {
             if let Some(m) = self.sprites[h].motion.as_deref_mut() {
                 m.crouched = false;
@@ -2215,6 +2711,7 @@ impl Scene {
         hero.get_up = get_up;
         hero.rising = None;
         hero.resume = walk;
+        hero.auto_counter = None;
     }
 
     /// Rest of hero `h`'s walk (path from the next point, or from the landing point of an active
@@ -2301,10 +2798,87 @@ impl Scene {
         self.actions.heroes.get(&h).is_some_and(|x| x.resume.is_some())
     }
 
-    /// A new move order for hero `h` replaces a walk paused by a blow.
-    pub fn drop_paused_walk(&mut self, h: usize) {
+    /// Ensure a knocked-out or dead hero keeps their held fallen pose even if a move order ran.
+    fn restore_down_pose(&mut self, h: usize) {
+        let Some(state) = self.actions.heroes.get(&h).and_then(|x| x.state) else {
+            return;
+        };
+        let target_anim = match state {
+            NpcState::Dead => ids::HIT_DEAD,
+            NpcState::KnockedOut { .. } => ids::FALL_KO,
+            NpcState::Active => return,
+        };
+        let now = self.actions.now;
+        if let Some(m) = self.sprites[h].motion.as_deref_mut() {
+            m.path.clear();
+            m.next = 0;
+        }
+        if !matches!(
+            self.sprites[h].anim,
+            ids::HIT_DEAD | ids::FALL_KO | ids::KNOCKED_FLAT
+        ) {
+            let dir = sprite_dir(&self.sprites[h]);
+            let len = self.play(h, target_anim, dir, true);
+            // Hold at the end of the fall so ordering a move never replays the fall from frame 0.
+            let start = now.saturating_sub(len);
+            self.sprites[h].anim_start = start;
+            if let Some(m) = self.sprites[h].motion.as_deref_mut() {
+                m.anim_start = start;
+            }
+        }
         if let Some(x) = self.actions.heroes.get_mut(&h) {
             x.resume = None;
+            x.auto_counter = None;
+        }
+    }
+
+    /// Intercept a move ordered while hero `h` is floored (`flat` or `rising`): store the path in
+    /// `resume` and keep/start the fall or get-up animation without flashing `WALK` or looping.
+    fn intercept_floored_move(&mut self, h: usize) {
+        let path = self.walk_left(h);
+        let Some(path) = path else {
+            return;
+        };
+        self.order_stop(&[h]);
+        let x = &self.actions.heroes[&h];
+        let (flat, rising, at) = (x.flat, x.rising, x.recover_at);
+        match (flat, rising, at) {
+            (Some(fall), _, None) => self.rise(h, fall),
+            (Some(fall), _, Some(end)) => {
+                self.replay(h, fall, end);
+                // The fall ends with the get-up now that an order is waiting.
+                self.actions.heroes.get_mut(&h).unwrap().get_up = true;
+            }
+            (None, Some(up), Some(end)) => self.replay(h, up, end),
+            (None, Some(_), None) => {
+                self.actions.heroes.get_mut(&h).unwrap().rising = None;
+            }
+            _ => {}
+        }
+        if let Some(x) = self.actions.heroes.get_mut(&h) {
+            x.resume = Some(path);
+            x.auto_counter = None;
+        }
+    }
+
+    /// A new move order for hero `h` replaces a walk paused by a blow, or is intercepted when down/floored.
+    pub fn drop_paused_walk(&mut self, h: usize) {
+        if let Some(x) = self.actions.heroes.get_mut(&h) {
+            x.melee_lock = None;
+        }
+        if self.hero_down(h) {
+            self.restore_down_pose(h);
+            return;
+        }
+        if self.hero_floored(h) {
+            if self.hero_moving(h) {
+                self.intercept_floored_move(h);
+            }
+            return;
+        }
+        if let Some(x) = self.actions.heroes.get_mut(&h) {
+            x.resume = None;
+            x.auto_counter = None;
         }
     }
 
@@ -2683,6 +3257,12 @@ impl Scene {
             x.rising = None;
             x.resume = None;
             x.recover_at = None;
+        } else if let Some(x) = self.actions.heroes.get_mut(&h)
+            && x.rising.is_some()
+        {
+            x.rising = None;
+            x.recover_at = None;
+            x.resume = None;
         }
         if self.actions.heroes.get(&h).is_some_and(|x| x.busy()) {
             let tick = self.actions.now;
@@ -2692,6 +3272,8 @@ impl Scene {
             hero.steps = steps;
             hero.running = None;
             hero.approaching = None;
+            hero.auto_counter = None;
+            hero.melee_lock = None;
         }
         self.order_stop(&[h]);
         self.advance_hero(h);
@@ -2705,6 +3287,7 @@ impl Scene {
         hero.steps.clear();
         hero.running = None;
         hero.approaching = None;
+        hero.melee_lock = None;
         self.actions.push(ActionEvent::Cancelled { tick, hero: h });
     }
 
@@ -2741,6 +3324,9 @@ impl Scene {
                 let hero = self.actions.heroes.get_mut(&h).unwrap();
                 hero.running = None;
                 if hero.steps.is_empty() {
+                    if let Some((target, order, 0)) = hero.melee_lock {
+                        hero.melee_lock = Some((target, order, now + AUTO_MELEE_CADENCE_TICKS));
+                    }
                     self.hero_idle(h);
                     return;
                 }
@@ -2753,6 +3339,9 @@ impl Scene {
                 Step::SetCrouched(c) => {
                     if let Some(m) = self.sprites[h].motion.as_deref_mut() {
                         m.crouched = c;
+                    }
+                    if c && let Some(hero) = self.actions.heroes.get_mut(&h) {
+                        hero.knock_grace_until = 0;
                     }
                     self.actions.push(ActionEvent::Crouched {
                         tick: now,
@@ -2793,18 +3382,36 @@ impl Scene {
                     hero.steps.pop_front();
                 }
                 Step::Play { anim, face, effect } => {
-                    if let Effect::Shoot(target) = effect
-                        && ground_dist(self.feet_of(h), self.feet_of(target)) > SHOOT_RANGE
-                    {
-                        if !self.approach(h, target, SHOOT_RANGE * 0.9, moving) {
-                            return;
+                    if let Effect::Shoot(target) = effect {
+                        if ground_dist(self.feet_of(h), self.feet_of(target)) > SHOOT_RANGE {
+                            if !self.approach(h, target, SHOOT_RANGE * 0.9, moving) {
+                                return;
+                            }
+                            self.order_stop(&[h]);
+                            if self.hero_moving(h) {
+                                return;
+                            }
+                            self.actions.heroes.get_mut(&h).unwrap().approaching = None;
+                            continue;
                         }
-                        self.order_stop(&[h]);
-                        if self.hero_moving(h) {
-                            return;
+                        if moving
+                            && let Some(ap) = self.actions.heroes[&h].approaching
+                            && self.sprites[h]
+                                .motion
+                                .as_deref()
+                                .and_then(|m| m.path.last())
+                                .is_some_and(|p| {
+                                    (p.pos.0 - ap.goal.0).abs() + (p.pos.1 - ap.goal.1).abs() < 1.0
+                                })
+                        {
+                            // Our own shoot-approach brought us back inside `SHOOT_RANGE`: stop and fire.
+                            self.order_stop(&[h]);
+                            if self.hero_moving(h) {
+                                return;
+                            }
+                            self.actions.heroes.get_mut(&h).unwrap().approaching = None;
+                            continue;
                         }
-                        self.actions.heroes.get_mut(&h).unwrap().approaching = None;
-                        continue;
                     }
                     if moving {
                         if self.sprites[h]
@@ -2908,7 +3515,13 @@ impl Scene {
         match effect {
             Effect::Punch(_) => self.can_order(h, Order::Punch, t),
             Effect::Sword(..) => self.can_order(h, Order::Sword, t),
-            Effect::Shoot(_) => self.can_order(h, Order::Shoot, t),
+            Effect::Shoot(_) => {
+                if self.is_shootable_target(t) {
+                    self.can_shoot_target(h, t)
+                } else {
+                    self.can_order(h, Order::Shoot, t)
+                }
+            }
             Effect::Tie(_) => Ok(()),
             Effect::Lift(_) => self.can_order(h, Order::Carry, t),
             Effect::Search(_) => self.can_order(h, Order::Search, t),
@@ -3656,28 +4269,19 @@ impl Scene {
             x.recover_at = Some(tick + len.max(1));
             x.flat = None;
             x.get_up = false;
+            x.rising = Some(ids::GET_UP);
+            x.auto_counter = None;
             self.actions.push(ActionEvent::WokeUp { tick, target: h });
+            return;
+        }
+        if self.hero_down(h) {
+            self.restore_down_pose(h);
             return;
         }
         // A walk ordered while the hero lies, falls or gets up after a knock-down: he gets up first,
         // then walks on **[inf]**.
         if self.hero_floored(h) && self.hero_moving(h) {
-            let s = &self.sprites[h];
-            let path = s.motion.as_deref().map(|m| (m.path[m.next..].to_vec(), m.running));
-            self.order_stop(&[h]);
-            let x = &self.actions.heroes[&h];
-            let (flat, rising, at) = (x.flat, x.rising, x.recover_at);
-            match (flat, rising, at) {
-                (Some(fall), _, None) => self.rise(h, fall),
-                (Some(fall), _, Some(end)) => {
-                    self.replay(h, fall, end);
-                    // The fall ends with the get-up now that an order is waiting.
-                    self.actions.heroes.get_mut(&h).unwrap().get_up = true;
-                }
-                (None, Some(up), Some(end)) => self.replay(h, up, end),
-                _ => {}
-            }
-            self.actions.heroes.get_mut(&h).unwrap().resume = path;
+            self.intercept_floored_move(h);
         }
         let Some(hero) = self.actions.heroes.get(&h) else {
             return;
@@ -3686,9 +4290,13 @@ impl Scene {
             && tick >= at
         {
             let active = hero.state == Some(NpcState::Active);
+            let was_rising = hero.rising.is_some();
             let hero = self.actions.heroes.get_mut(&h).unwrap();
             hero.recover_at = None;
             hero.rising = None;
+            if was_rising && active {
+                hero.knock_grace_until = tick + KNOCK_GRACE_TICKS;
+            }
             // End of a knock-down fall (`knock_flat`): the queued get-up, else lie until an order.
             if active && let Some(fall) = hero.flat {
                 if hero.get_up || hero.resume.is_some() {
@@ -3701,29 +4309,64 @@ impl Scene {
             {
                 return;
             }
+            if let Some(attacker) = self.actions.heroes.get_mut(&h).unwrap().auto_counter.take() {
+                self.queue_auto_counter(h, attacker);
+                if self.actions.heroes[&h].busy() {
+                    return;
+                }
+            }
             if !self.hero_moving(h) && !self.actions.heroes[&h].busy() {
                 self.hero_idle(h);
             }
             return;
         }
-        match hero.state {
-            Some(NpcState::KnockedOut { .. }) | Some(NpcState::Dead)
-                if self.sprites[h]
-                    .motion
-                    .as_deref()
-                    .is_some_and(|m| m.is_moving()) =>
-            {
-                let anim = self.sprites[h].anim;
-                let start = self.sprites[h].anim_start;
-                self.order_stop(&[h]);
-                let dir = sprite_dir(&self.sprites[h]);
-                self.play(h, anim, dir, true);
-                self.sprites[h].anim_start = start;
-                if let Some(m) = self.sprites[h].motion.as_deref_mut() {
-                    m.anim_start = start;
-                }
+    }
+
+    fn step_melee_lock(&mut self, h: usize, tick: u64) {
+        let Some((target, order, ready_at)) = self.actions.heroes.get(&h).and_then(|x| x.melee_lock)
+        else {
+            return;
+        };
+        if !self.actions.auto_continue_melee {
+            if let Some(hero) = self.actions.heroes.get_mut(&h) {
+                hero.melee_lock = None;
             }
-            _ => {}
+            return;
+        }
+        if ready_at == 0 {
+            return;
+        }
+        let hero_ready = self.actions.heroes.get(&h).is_some_and(|x| {
+            x.state == Some(NpcState::Active)
+                && !x.busy()
+                && x.carrying.is_none()
+                && x.flat.is_none()
+                && x.rising.is_none()
+                && x.resume.is_none()
+        });
+        if !hero_ready || self.crouched(h) || self.hero_moving(h) {
+            if let Some(hero) = self.actions.heroes.get_mut(&h) {
+                hero.melee_lock = None;
+            }
+            return;
+        }
+        let target_valid = self.is_hostile_npc(target)
+            && !self.is_down(target)
+            && self.sprites.get(target).is_some_and(|s| !s.hidden)
+            && ground_dist(self.feet_of(h), self.feet_of(target)) <= AUTO_MELEE_MAX_RANGE;
+        if !target_valid {
+            if let Some(hero) = self.actions.heroes.get_mut(&h) {
+                hero.melee_lock = None;
+            }
+            return;
+        }
+        if tick < ready_at || self.actions.heroes[&h].recover_at.is_some() {
+            return;
+        }
+        if self.can_order(h, order, target).is_err() || self.order_action(h, order, target).is_err() {
+            if let Some(hero) = self.actions.heroes.get_mut(&h) {
+                hero.melee_lock = None;
+            }
         }
     }
 
@@ -3778,6 +4421,7 @@ impl Scene {
             self.hero_timers(h, tick);
             if !self.hero_down(h) {
                 self.advance_hero(h);
+                self.step_melee_lock(h, tick);
             }
         }
         for &i in &npcs {
@@ -3840,6 +4484,7 @@ impl Scene {
                 continue;
             }
             let aim = (p.to.0, p.to.1);
+            let is_target_obj = self.is_shootable_target(p.target);
             let hit = self.sprites.get(p.target).is_some_and(|s| !s.hidden)
                 && ground_dist(self.feet_of(p.target), aim) <= ARROW_HIT_RADIUS;
             self.actions.push(ActionEvent::ArrowLanded {
@@ -3847,13 +4492,20 @@ impl Scene {
                 pos: aim,
                 hit: hit.then_some(p.target),
             });
-            let hit = hit && !self.is_down(p.target);
-            if hit {
+            if hit && is_target_obj {
+                self.actions.target_arrow_hits.push((p.target, p.shooter));
+                self.actions.noise(aim, NoiseKind::ArrowImpact, p.shooter);
+                self.actions.projectiles[i].landed = Some(tick);
+                let p = self.actions.projectiles[i];
+                self.place_arrow(&p, tick);
+                i += 1;
+            } else if hit && !self.is_down(p.target) {
+                let dmg = self.arrow_damage_of(p.shooter);
                 self.on_hit(
                     p.target,
                     Some(p.shooter),
                     Hit {
-                        health: ARROW_DAMAGE,
+                        health: dmg,
                         ko: 0,
                     },
                 );
@@ -4020,6 +4672,13 @@ impl Actions {
                     });
                     w.bool(*running);
                 });
+                w.u64(h.knock_grace_until);
+                w.opt(h.auto_counter.as_ref(), |w, &c| w.usize(c));
+                w.opt(h.melee_lock.as_ref(), |w, &(t, o, r)| {
+                    w.usize(t);
+                    w.u8(o.tag());
+                    w.u64(r);
+                });
             },
         );
         w.hash_map_sorted(
@@ -4105,6 +4764,11 @@ impl Actions {
             w.i32(a);
         });
         self.items.serialize(w);
+        w.bool(self.auto_continue_melee);
+        w.vec(&self.target_arrow_hits, |w, &(t, s)| {
+            w.usize(t);
+            w.usize(s);
+        });
     }
 
     /// Restore mutable action/combat state on top of an [`attach`]-initialized `Actions`.
@@ -4178,6 +4842,9 @@ impl Actions {
                 })?;
                 Ok((path, r.bool()?))
             })?;
+            let knock_grace_until = r.u64()?;
+            let auto_counter = r.opt(|r| r.usize())?;
+            let melee_lock = r.opt(|r| Ok((r.usize()?, Order::from_tag(r.u8()?)?, r.u64()?)))?;
             Ok((
                 k,
                 (
@@ -4195,7 +4862,7 @@ impl Actions {
                     steps,
                     running,
                     approaching,
-                    (flat, get_up, rising, resume),
+                    (flat, get_up, rising, resume, knock_grace_until, auto_counter, melee_lock),
                 ),
             ))
         })?;
@@ -4216,7 +4883,7 @@ impl Actions {
                 steps,
                 running,
                 approaching,
-                (flat, get_up, rising, resume),
+                (flat, get_up, rising, resume, knock_grace_until, auto_counter, melee_lock),
             ),
         ) in hero_entries
         {
@@ -4239,6 +4906,9 @@ impl Actions {
             entry.get_up = get_up;
             entry.rising = rising;
             entry.resume = resume;
+            entry.knock_grace_until = knock_grace_until;
+            entry.auto_counter = auto_counter;
+            entry.melee_lock = melee_lock;
         }
         let prev_npcs = std::mem::take(&mut self.npcs);
         let npc_entries = r.vec(|r| {
@@ -4326,6 +4996,8 @@ impl Actions {
         self.purse = r.i32()?;
         self.stolen = r.vec(|r| Ok((r.usize()?, r.i32()?)))?;
         self.items.restore(r)?;
+        self.auto_continue_melee = r.bool()?;
+        self.target_arrow_hits = r.vec(|r| Ok((r.usize()?, r.usize()?)))?;
         // Sanitize restored item references against the restored NPC map so malformed saves never panic.
         for net in &mut self.items.nets {
             net.victims.retain(|v| self.npcs.contains_key(v));

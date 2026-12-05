@@ -34,7 +34,7 @@ use sdl3::event::Event;
 use sdl3::keyboard::Keycode;
 use sdl3::mouse::MouseButton;
 use sdl3::pixels::Color;
-use sdl3::render::{BlendMode, Canvas, FRect, RenderTarget};
+use sdl3::render::{BlendMode, Canvas, FPoint, FRect, RenderTarget};
 use std::path::PathBuf;
 
 /// Context-sensitive mouse cursor states mapped to `DEFAULT.RES` `CUR ` entries.
@@ -198,6 +198,7 @@ enum HudBtnId {
     Objectives,
     MinimapToggle,
     EnemyFov,
+    WalkOverlay,
     ZoomIn,
     ZoomOut,
     Horn,
@@ -206,7 +207,7 @@ enum HudBtnId {
 #[derive(Debug, Clone, Copy)]
 struct HudButtonLayout {
     id: HudBtnId,
-    res_id: u32,
+    res_id: Option<u32>,
     rect: RectI,
     tooltip_idx: Option<usize>,
     fallback_tip: &'static str,
@@ -229,6 +230,10 @@ pub struct Hud {
     pub show_minimap: bool,
     pub crouching: bool,
     pub show_enemy_fov: bool,
+    /// Whether the accessible walk-areas & pathing-graph overlay is toggled on.
+    pub show_walk_overlay: bool,
+    /// Whether gameplay is currently paused (shows a top-center `"PAUSED"` badge).
+    pub paused: bool,
     /// Whether Robin's purse (`Order::ThrowPurse`) can be armed (`FUN_00456d20`: requires `£50` in
     /// campaign missions; unrestricted in standalone missions).
     pub purse_available: bool,
@@ -267,6 +272,8 @@ impl Hud {
             show_minimap: true,
             crouching: false,
             show_enemy_fov: false,
+            show_walk_overlay: false,
+            paused: false,
             purse_available: true,
             cursor: CursorKind::Default,
             draw_cursor: true,
@@ -460,7 +467,7 @@ impl Hud {
         let (mx, my) = self.mouse_pos;
         // Slots come and go with the selection: keep their hover current under a still mouse.
         self.hovered_slot = self.slot_hit(mx, my).map(|s| s.slot);
-        if self.hits_ui(mx, my) {
+        if self.hits_ui(mx, my) || self.hovered_btn.is_some() {
             self.cursor = CursorKind::HoverUi;
             return;
         }
@@ -617,6 +624,10 @@ impl Hud {
                 self.show_enemy_fov = !self.show_enemy_fov;
                 UiAction::ToggleEnemyFov
             }
+            HudBtnId::WalkOverlay => {
+                self.show_walk_overlay = !self.show_walk_overlay;
+                UiAction::ToggleWalkOverlay
+            }
             HudBtnId::ZoomIn => UiAction::ZoomDelta(0.1),
             HudBtnId::ZoomOut => UiAction::ZoomDelta(-0.1),
             HudBtnId::Horn => UiAction::SoundHorn,
@@ -676,6 +687,12 @@ impl Hud {
             .collect()
     }
 
+    /// Screen rectangle of the walkable-areas & pathing-graph toggle button beside `EnemyFov`.
+    pub fn walk_overlay_button_rect(&self) -> RectI {
+        let (vw, _) = self.last_view;
+        RectI::new(vw - 304, 10, 44, 42)
+    }
+
     fn button_layouts(&self, sys: &TextSystem) -> Vec<HudButtonLayout> {
         let (vw, vh) = self.last_view;
         let mut out = Vec::new();
@@ -684,7 +701,7 @@ impl Hud {
             if bw > 0 && bh > 0 {
                 out.push(HudButtonLayout {
                     id,
-                    res_id,
+                    res_id: Some(res_id),
                     rect: RectI::new(x, y, bw, bh),
                     tooltip_idx: tip,
                     fallback_tip: fb,
@@ -712,6 +729,15 @@ impl Hud {
         let zoom_x = if mm.w > 0 { mm.x - 34 } else { vw - 36 };
         push(HudBtnId::ZoomIn, BTN_ZOOM_IN, zoom_x, 68, Some(289), "Zoom in");
         push(HudBtnId::ZoomOut, BTN_ZOOM_OUT, zoom_x, 118, Some(290), "Zoom out");
+
+        drop(push);
+        out.push(HudButtonLayout {
+            id: HudBtnId::WalkOverlay,
+            res_id: None,
+            rect: self.walk_overlay_button_rect(),
+            tooltip_idx: None,
+            fallback_tip: "Walkable areas & pathing graph",
+        });
 
         out
     }
@@ -755,7 +781,8 @@ impl Hud {
             ) || matches!(btn.id, HudBtnId::Stand if !self.crouching)
                 || matches!(btn.id, HudBtnId::Objectives if self.show_objectives)
                 || matches!(btn.id, HudBtnId::MinimapToggle if self.show_minimap)
-                || matches!(btn.id, HudBtnId::EnemyFov if self.show_enemy_fov);
+                || matches!(btn.id, HudBtnId::EnemyFov if self.show_enemy_fov)
+                || matches!(btn.id, HudBtnId::WalkOverlay if self.show_walk_overlay);
 
             let state = if self.pressed_btn == Some(btn.id) || active {
                 WidgetState::Pressed
@@ -764,7 +791,16 @@ impl Hud {
             } else {
                 WidgetState::Normal
             };
-            let _ = tex.draw_bttn(canvas, sys, btn.res_id, state, btn.rect.x, btn.rect.y)?;
+            if let Some(res_id) = btn.res_id {
+                let _ = tex.draw_bttn(canvas, sys, res_id, state, btn.rect.x, btn.rect.y)?;
+            } else if btn.id == HudBtnId::WalkOverlay {
+                draw_walk_overlay_button(canvas, btn.rect, state, self.show_walk_overlay)?;
+            }
+        }
+
+        // 5b. PAUSED indicator badge near top-center when gameplay is paused
+        if self.paused {
+            self.draw_paused_badge(canvas, tr, sys, vw)?;
         }
 
         // 6. Hover tooltip pill
@@ -1147,6 +1183,157 @@ impl Hud {
         tr.draw_line(canvas, font, &text, bx + 10, by + 5)?;
         Ok(())
     }
+
+    fn draw_paused_badge<T: RenderTarget<Context = C>, C>(
+        &self,
+        canvas: &mut Canvas<T>,
+        tr: &mut TextRenderer<'_, C>,
+        sys: &TextSystem,
+        vw: i32,
+    ) -> Result<()> {
+        let label = "PAUSED";
+        let font = sys
+            .font("MissionTitle")
+            .or_else(|| sys.font("MenuButtonEnabled"))
+            .or_else(|| sys.font("PopupScroll"));
+        let icon_w = 12i32;
+        let icon_gap = 10i32;
+        let pad_x = 20i32;
+        let pad_y = 8i32;
+        let (tw, th) = match font {
+            Some(f) => (f.measure_line(label), f.height as i32),
+            None => (label.len() as i32 * 8, 12),
+        };
+        let content_w = icon_w + icon_gap + tw;
+        let bw = (content_w + pad_x * 2).max(140);
+        let bh = (th + pad_y * 2).max(34);
+        let bx = ((vw - bw) / 2).max(8);
+        let by = 14;
+
+        canvas.set_blend_mode(BlendMode::Blend);
+        // Drop shadow
+        canvas.set_draw_color(Color::RGBA(0, 0, 0, 145));
+        let _ = canvas.fill_rect(FRect::new((bx + 2) as f32, (by + 2) as f32, bw as f32, bh as f32));
+        // Dark parchment / wood plate
+        canvas.set_draw_color(Color::RGBA(24, 18, 12, 232));
+        let _ = canvas.fill_rect(FRect::new(bx as f32, by as f32, bw as f32, bh as f32));
+        // Outer gold border + inner brass trim
+        canvas.set_draw_color(Color::RGBA(246, 214, 102, 245));
+        let _ = canvas.draw_rect(FRect::new(bx as f32, by as f32, bw as f32, bh as f32));
+        canvas.set_draw_color(Color::RGBA(156, 128, 72, 210));
+        let _ = canvas.draw_rect(FRect::new((bx + 2) as f32, (by + 2) as f32, (bw - 4) as f32, (bh - 4) as f32));
+
+        // Two gold pause bars ("||") to the left of the label
+        let cx0 = bx + (bw - content_w) / 2;
+        let bar_h = 14.min(bh - 12);
+        let bar_y = by + (bh - bar_h) / 2;
+        canvas.set_draw_color(Color::RGBA(246, 214, 102, 250));
+        let _ = canvas.fill_rect(FRect::new(cx0 as f32, bar_y as f32, 4.0, bar_h as f32));
+        let _ = canvas.fill_rect(FRect::new((cx0 + 8) as f32, bar_y as f32, 4.0, bar_h as f32));
+
+        let tx = cx0 + icon_w + icon_gap;
+        let ty = by + (bh - th) / 2;
+        if let Some(f) = font {
+            tr.draw_line(canvas, f, label, tx, ty)?;
+        } else {
+            canvas.set_draw_color(Color::RGBA(252, 236, 178, 255));
+            let _ = canvas.draw_debug_text(label, FPoint::new(tx as f32, ty as f32));
+        }
+        Ok(())
+    }
+}
+
+/// Draw the walkable-areas & pathing-graph toggle button beside `EnemyFov`, matching the dark wood
+/// and gold HUD aesthetic with a miniature polygon + connected waypoint icon.
+fn draw_walk_overlay_button<T: RenderTarget>(
+    canvas: &mut Canvas<T>,
+    rect: RectI,
+    state: WidgetState,
+    active: bool,
+) -> Result<()> {
+    let sink = i32::from(state == WidgetState::Pressed) as f32;
+    let x = rect.x as f32;
+    let y = rect.y as f32 + sink;
+    let w = rect.w as f32;
+    let h = rect.h as f32;
+
+    canvas.set_blend_mode(BlendMode::Blend);
+    // Drop shadow
+    canvas.set_draw_color(Color::RGBA(0, 0, 0, 130));
+    let _ = canvas.fill_rect(FRect::new(x + 2.0, rect.y as f32 + 2.0, w, h));
+
+    // Plate fill
+    let fill = if active || state == WidgetState::Pressed {
+        Color::RGBA(22, 74, 62, 240)
+    } else if state == WidgetState::Hover {
+        Color::RGBA(44, 72, 46, 235)
+    } else {
+        Color::RGBA(28, 38, 24, 225)
+    };
+    canvas.set_draw_color(fill);
+    let _ = canvas.fill_rect(FRect::new(x, y, w, h));
+
+    // Outer & inner brass/gold border
+    let outer = if active || state == WidgetState::Hover || state == WidgetState::Pressed {
+        Color::RGBA(246, 214, 102, 250)
+    } else {
+        Color::RGBA(156, 128, 72, 230)
+    };
+    canvas.set_draw_color(outer);
+    let _ = canvas.draw_rect(FRect::new(x, y, w, h));
+    let inner = if active {
+        Color::RGBA(72, 245, 200, 235)
+    } else {
+        Color::RGBA(96, 82, 48, 200)
+    };
+    canvas.set_draw_color(inner);
+    let _ = canvas.draw_rect(FRect::new(x + 2.0, y + 2.0, w - 4.0, h - 4.0));
+
+    // Miniature walkable polygon outline
+    let poly_pts = [
+        FPoint::new(x + 11.0, y + 11.0),
+        FPoint::new(x + w - 10.0, y + 9.0),
+        FPoint::new(x + w - 8.0, y + h - 13.0),
+        FPoint::new(x + 15.0, y + h - 9.0),
+        FPoint::new(x + 8.0, y + h - 18.0),
+        FPoint::new(x + 11.0, y + 11.0),
+    ];
+    canvas.set_draw_color(if active {
+        Color::RGBA(56, 238, 192, 130)
+    } else {
+        Color::RGBA(96, 196, 160, 80)
+    });
+    let _ = canvas.fill_rect(FRect::new(x + 11.0, y + 12.0, w - 21.0, h - 23.0));
+    canvas.set_draw_color(if active {
+        Color::RGBA(84, 250, 208, 240)
+    } else {
+        Color::RGBA(160, 224, 195, 210)
+    });
+    let _ = canvas.draw_lines(poly_pts.as_slice());
+
+    // Pathing graph edges & waypoint nodes inside the polygon
+    let n0 = FPoint::new(x + 13.0, y + h - 14.0);
+    let n1 = FPoint::new(x + w * 0.52, y + h * 0.48);
+    let n2 = FPoint::new(x + w - 12.0, y + 13.0);
+    let n3 = FPoint::new(x + 15.0, y + 14.0);
+    canvas.set_draw_color(if active {
+        Color::RGBA(235, 255, 255, 240)
+    } else {
+        Color::RGBA(225, 215, 175, 205)
+    });
+    let _ = canvas.draw_line(n0, n1);
+    let _ = canvas.draw_line(n1, n2);
+    let _ = canvas.draw_line(n1, n3);
+
+    canvas.set_draw_color(if active {
+        Color::RGBA(255, 226, 92, 255)
+    } else {
+        Color::RGBA(240, 200, 108, 235)
+    });
+    for p in [n0, n1, n2, n3] {
+        let _ = canvas.fill_rect(FRect::new(p.x - 2.0, p.y - 2.0, 4.0, 4.0));
+    }
+    Ok(())
 }
 
 fn minimap_inner_rect(mm: RectI) -> RectI {
@@ -1342,5 +1529,96 @@ mod tests {
         assert!(!slot_off.armed);
         assert_eq!(hud.handle_event(&down, &sys), None);
         assert_eq!(hud.handle_event(&up, &sys), None);
+    }
+
+    #[test]
+    fn walk_overlay_button_hits_and_toggles_cleanly() {
+        let Some(gd) = test_game_data() else { return };
+        let sys = TextSystem::load(&gd).unwrap();
+        let scene = Scene::load(&gd, "H01_Lin_VL").unwrap();
+        let mut hud = Hud::new(&gd, &sys, &scene).unwrap();
+        hud.set_view_size(1280, 720);
+
+        assert!(!hud.paused);
+        assert!(!hud.show_walk_overlay);
+
+        let layouts = hud.button_layouts(&sys);
+        let fov = layouts.iter().find(|b| b.id == HudBtnId::EnemyFov).expect("EnemyFov button");
+        let walk = layouts.iter().find(|b| b.id == HudBtnId::WalkOverlay).expect("WalkOverlay button");
+        // WalkOverlay sits cleanly to the left of EnemyFov without overlapping it.
+        assert!(walk.rect.x + walk.rect.w < fov.rect.x);
+        assert_eq!(walk.rect, hud.walk_overlay_button_rect());
+
+        let cx = walk.rect.x as f32 + walk.rect.w as f32 * 0.5;
+        let cy = walk.rect.y as f32 + walk.rect.h as f32 * 0.5;
+        assert!(hud.hits_interactive(&sys, cx, cy));
+
+        let down = Event::MouseButtonDown {
+            timestamp: 0,
+            window_id: 0,
+            which: 0,
+            mouse_btn: MouseButton::Left,
+            clicks: 1,
+            x: cx,
+            y: cy,
+        };
+        let up = Event::MouseButtonUp {
+            timestamp: 1,
+            window_id: 0,
+            which: 0,
+            mouse_btn: MouseButton::Left,
+            clicks: 1,
+            x: cx,
+            y: cy,
+        };
+        assert_eq!(hud.handle_event(&down, &sys), None);
+        assert_eq!(hud.handle_event(&up, &sys), Some(UiAction::ToggleWalkOverlay));
+        assert!(hud.show_walk_overlay);
+
+        assert_eq!(hud.handle_event(&down, &sys), None);
+        assert_eq!(hud.handle_event(&up, &sys), Some(UiAction::ToggleWalkOverlay));
+        assert!(!hud.show_walk_overlay);
+    }
+
+    #[test]
+    fn paused_badge_renders_top_center_when_paused() {
+        let Some(gd) = test_game_data() else { return };
+        let sys = TextSystem::load(&gd).unwrap();
+        let scene = Scene::load(&gd, "H01_Lin_VL").unwrap();
+        let mut hud = Hud::new(&gd, &sys, &scene).unwrap();
+        hud.draw_cursor = false;
+
+        let cam = Camera::centered_on(
+            (scene.backdrop.width as f32 / 2.0, scene.backdrop.height as f32 / 2.0),
+            (1024, 768),
+            1.0,
+        );
+        let mut render_top_center = |paused: bool, show_walk: bool| -> Vec<u8> {
+            let mut canvas = Canvas::from_surface(
+                sdl3::surface::Surface::new(1024, 768, sdl3::pixels::PixelFormat::ABGR8888).unwrap(),
+            )
+            .unwrap();
+            let tc = canvas.texture_creator();
+            let mut tex = UiTextures::new(&tc);
+            let mut tr = TextRenderer::new(&tc);
+            hud.paused = paused;
+            hud.show_walk_overlay = show_walk;
+            canvas.set_draw_color(Color::RGBA(0, 0, 0, 255));
+            canvas.clear();
+            hud.draw(&mut canvas, &mut tex, &mut tr, &sys, &cam, 0).unwrap();
+            let shot = canvas
+                .read_pixels(Some(sdl3::rect::Rect::new(400, 0, 224, 64)))
+                .unwrap()
+                .convert_format(sdl3::pixels::PixelFormat::RGBA32)
+                .unwrap();
+            let (w, h, pitch) = (shot.width() as usize, shot.height() as usize, shot.pitch() as usize);
+            shot.with_lock(|px| {
+                (0..h).flat_map(|y| px[y * pitch..y * pitch + w * 4].to_vec()).collect()
+            })
+        };
+
+        let unpaused_px = render_top_center(false, false);
+        let paused_px = render_top_center(true, true);
+        assert_ne!(unpaused_px, paused_px, "paused=true should render a visible top-center PAUSED badge");
     }
 }

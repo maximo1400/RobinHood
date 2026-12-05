@@ -166,6 +166,9 @@ fn whistle_calls_a_guard_over() {
     for (i, n) in s.ai.npcs.iter_mut().enumerate() {
         n.locked = i != k;
     }
+    // Keep Little John outside visual sight range so the guard reacts purely to the 400 px whistle
+    // rather than visually spotting him in the open the moment he turns around.
+    s.ai.range = 100.0;
     place_near(&mut s, j, v, 250.0);
     let at = s.feet_of(j);
     s.order_action(j, Order::Whistle, j).unwrap();

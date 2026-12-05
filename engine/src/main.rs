@@ -67,15 +67,15 @@ usage: rhviewer [MISSION] [options]
 
 Game keys (WASD): left click selects heroes (Shift adds) or drag-selects; Esc / X deselects (Esc again pauses).
 Right click ground moves selected heroes (double right-click runs); right click a character/body,
-scroll or door for its context action. G/H/J arm action 1..3, then left click a character. 1-5 select,
-Q all, X none, C crouch, E stand, WASD scroll (Shift faster), right/middle drag pans, wheel or +/- zoom,
-0 resets zoom, Enter/Space/Esc or left click closes a story popup, Esc otherwise opens pause,
-Z saves recent orders as a QuickAction, Space plays it, Backspace clears it, Shift+left-click near a
+scroll, target or door for its context action. G/H/J arm action 1..3, then left click a character or target. 1-5 select,
+Q all, X none, C crouch, E stand, WASD scroll (Shift faster, works while paused), right/middle drag pans, wheel or +/- zoom,
+0 resets zoom, Space pauses/unpauses, Tab toggles accessible-areas overlay, Enter/Space/Esc or left click closes a story popup, Esc otherwise opens pause,
+Z saves recent orders as a QuickAction, Shift+Space plays it, Backspace clears it, Shift+left-click near a
 door moves selected heroes through the house, F5 quicksave, F9 quickload. HUD: portraits select,
 minimap moves the camera, buttons crouch / stand /
-select all / objectives / minimap / zoom / menu.
+select all / objectives / minimap / accessible overlay / zoom / menu.
 Debug keys (F12 toggles): F1 overlay, Shift+G pathfinder graph, L labels, O occlusion outlines,
-M wall masks, N night/fog tint, Space freeze time, F7 win, F8 lose.";
+M wall masks, N night/fog tint, F7 win, F8 lose.";
 
 const MIN_ZOOM: f32 = 0.75;
 const MAX_ZOOM: f32 = 2.0;
@@ -320,6 +320,8 @@ struct Session<'tc, C> {
     fov_held: bool,
     /// `MenuSettings::alpha_fov`: alpha-blended vs wireframe enemy FOV cones.
     alpha_fov: bool,
+    /// Gameplay paused via `Space` (camera scroll/zoom still works while simulation pauses).
+    paused: bool,
     /// Dynamic mission music state machine (`[ambient, alarm, fight]`).
     music: MissionMusic,
     /// Campaign purse at mission start when `in_campaign`, or `None` for standalone missions.
@@ -340,12 +342,14 @@ impl<'tc, C> Session<'tc, C> {
         flow: Option<&GameFlow>,
     ) -> Result<Self> {
         let team = flow.and_then(|f| f.team_for_load(mission));
-        let scene = load_scene(gd, mission, team.as_deref())?;
+        let mut scene = load_scene(gd, mission, team.as_deref())?;
+        scene.actions.auto_continue_melee = settings.auto_continue_melee;
         let script = load_script(args, gd, &scene, flow)?;
         sys.set_mission(&scene.mission_name);
         let mut renderer = SceneRenderer::new(creator, bank, &scene)?;
         renderer.outlines = settings.display_outlines;
         renderer.transparent_shadows = settings.transparent_shadows;
+        renderer.set_upscale_mode(settings.upscale_mode)?;
         let mut hud = Hud::new(gd, sys, &scene)?;
         hud.set_view_size(view.0, view.1);
         let focus = args.at.unwrap_or_else(|| {
@@ -390,6 +394,7 @@ impl<'tc, C> Session<'tc, C> {
             ui_press: false,
             fov_held: false,
             alpha_fov: settings.alpha_fov,
+            paused: false,
             music: MissionMusic::new(music_tracks),
             campaign_money,
         };
@@ -412,10 +417,12 @@ impl<'tc, C> Session<'tc, C> {
         let mut scene = load_scene(gd, &decoded.header.mission_name, decoded.team_for_load())?;
         let mut script = if args.no_script { None } else { ScriptRuntime::load(gd, &scene)? };
         let st = decoded.restore(&mut scene, script.as_mut())?;
+        scene.actions.auto_continue_melee = settings.auto_continue_melee;
         sys.set_mission(&scene.mission_name);
         let mut renderer = SceneRenderer::new(creator, bank, &scene)?;
         renderer.outlines = settings.display_outlines;
         renderer.transparent_shadows = settings.transparent_shadows;
+        renderer.set_upscale_mode(settings.upscale_mode)?;
         let mut hud = Hud::new(gd, sys, &scene)?;
         hud.set_view_size(view.0, view.1);
         hud.show_minimap = st.show_minimap;
@@ -461,6 +468,7 @@ impl<'tc, C> Session<'tc, C> {
             ui_press: false,
             fov_held: false,
             alpha_fov: settings.alpha_fov,
+            paused: false,
             music: MissionMusic::from_restored(music_tracks, st.music_track.as_deref(), st.sim_tick),
             campaign_money,
         };
@@ -518,7 +526,7 @@ impl<'tc, C> Session<'tc, C> {
     /// Run the simulation (scene steps at 25 ticks/s, script) for `dt` seconds and follow the
     /// script camera.
     fn advance(&mut self, dt: f64, view: (u32, u32)) {
-        if self.popup_open() && self.script.as_ref().is_none_or(|rt| rt.popup_auto_close.is_none()) {
+        if self.paused || (self.popup_open() && self.script.as_ref().is_none_or(|rt| rt.popup_auto_close.is_none())) {
             return;
         }
         self.time += dt;
@@ -697,6 +705,10 @@ impl<'tc, C> Session<'tc, C> {
         self.renderer.outlines = s.display_outlines;
         self.renderer.transparent_shadows = s.transparent_shadows;
         self.alpha_fov = s.alpha_fov;
+        self.scene.actions.auto_continue_melee = s.auto_continue_melee;
+        if let Err(e) = self.renderer.set_upscale_mode(s.upscale_mode) {
+            eprintln!("warning: upscale mode {:?}: {e:#}", s.upscale_mode);
+        }
     }
 
     fn set_campaign_money(&mut self, flow: &GameFlow) {
@@ -758,6 +770,7 @@ impl<'tc, C> Session<'tc, C> {
             let (hp, max) = game::hero_health(&self.scene, self.script.as_ref(), self.hud.heroes[slot].sprite_idx);
             self.hud.set_hero_health(slot, hp, max);
         }
+        self.hud.paused = self.paused;
         self.hud.crouching = self.sel.heroes.first().is_some_and(|&h| self.scene.crouched(h));
         if let Some(rt) = self.script.as_ref() {
             self.hud.sync_objectives(&rt.host.objectives, sys);
@@ -821,6 +834,22 @@ impl<'tc, C> Session<'tc, C> {
             Err(e) => {
                 self.gameplay_audio.on_hero_order(&self.scene, h, order, false, self.tick());
                 eprintln!("{order:?}: {e}");
+            }
+        }
+    }
+
+    /// Fire an armed bow shot (`Order::Shoot`) at a shootable `BOOM` target (`targets` index `ti`).
+    fn fire_armed_target(&mut self, ti: usize) {
+        let Some(h) = self.scene.armed_hero(&self.sel.heroes, Order::Shoot) else { return };
+        let Some(sprite_idx) = self.scene.world.targets.targets.get(ti).and_then(|t| t.sprite) else {
+            self.gameplay_audio.on_hero_order(&self.scene, h, Order::Shoot, false, self.tick());
+            return;
+        };
+        match self.scene.order_shoot_target(h, sprite_idx) {
+            Ok(_) => self.gameplay_audio.on_hero_order(&self.scene, h, Order::Shoot, true, self.tick()),
+            Err(e) => {
+                self.gameplay_audio.on_hero_order(&self.scene, h, Order::Shoot, false, self.tick());
+                eprintln!("Shoot target: {e}");
             }
         }
     }
@@ -942,7 +971,6 @@ impl<'tc, C> Session<'tc, C> {
                 Keycode::O => self.renderer.outlines = !self.renderer.outlines,
                 Keycode::M => self.renderer.occlusion = !self.renderer.occlusion,
                 Keycode::N => self.renderer.lighting = !self.renderer.lighting,
-                Keycode::Space => dbg.frozen = !dbg.frozen,
                 Keycode::F7 | Keycode::F8 => {
                     if let Some(rt) = self.script.as_mut() {
                         rt.host.outcome = Some(if k == Keycode::F7 { Outcome::Victory } else { Outcome::Defeat });
@@ -950,6 +978,21 @@ impl<'tc, C> Session<'tc, C> {
                 }
                 _ => {}
             },
+            Event::KeyDown { keycode: Some(Keycode::Space), repeat: false, .. } => {
+                if add {
+                    if !self.quick_actions.start() {
+                        eprintln!("no saved QuickAction to play, or playback is already active");
+                    }
+                } else {
+                    self.paused = !self.paused;
+                    self.hud.paused = self.paused;
+                }
+                return None;
+            }
+            Event::KeyDown { keycode: Some(Keycode::Tab), repeat: false, .. } => {
+                self.hud.show_walk_overlay = !self.hud.show_walk_overlay;
+                return None;
+            }
             Event::KeyUp { scancode: Some(sc), .. }
                 if bindings.action_for(sc) == Some(BindAction::GoBehindHouse) =>
             {
@@ -1063,6 +1106,11 @@ impl<'tc, C> Session<'tc, C> {
                 } else if let (Some(order), false, Some(v)) = (self.armed, self.sel.heroes.is_empty(), self.scene.npc_at(p, tick)) {
                     self.armed = None;
                     self.fire_armed(order, v);
+                } else if let (Some(Order::Shoot), false, Some(ti)) = (self.armed, self.sel.heroes.is_empty(), self.scene.target_at_tick(p, tick))
+                    && self.scene.world.targets.is_shootable(ti)
+                {
+                    self.armed = None;
+                    self.fire_armed_target(ti);
                 } else if let Some(h) = self.scene.hero_at(p, tick) {
                     self.armed = None;
                     let was_selected = self.sel.heroes.contains(&h);
@@ -1114,6 +1162,10 @@ impl<'tc, C> Session<'tc, C> {
                             self.fire_armed_at(order, p);
                         } else if let (Some(order), Some(v)) = (armed, heal_target.or_else(|| self.scene.npc_at(p, tick))) {
                             self.fire_armed(order, v);
+                        } else if let (Some(Order::Shoot), Some(ti)) = (armed, self.scene.target_at_tick(p, tick))
+                            && self.scene.world.targets.is_shootable(ti)
+                        {
+                            self.fire_armed_target(ti);
                         } else if let Some(v) = self.scene.npc_at(p, tick).or_else(|| self.scene.hero_at(p, tick).filter(|&v| self.scene.hero_down(v))) {
                             // A downed teammate is revived by the first other selected hero.
                             if let Some(&h) = who.iter().find(|&&h| h != v)
@@ -1150,6 +1202,24 @@ impl<'tc, C> Session<'tc, C> {
                                 if !ok {
                                     eprintln!("could not pick up bonus at {p:?}");
                                 }
+                            }
+                        } else if let Some(ti) = self
+                            .scene
+                            .target_at_tick(p, tick)
+                            .filter(|&ti| self.scene.world.targets.targets[ti].flags != 0)
+                        {
+                            if let Some((h, kind)) = who
+                                .iter()
+                                .copied()
+                                .find_map(|h| self.scene.target_interact_kind(h, ti).map(|kind| (h, kind)))
+                            {
+                                let ok = self.scene.order_interact_target(h, ti, kind);
+                                self.gameplay_audio.on_hero_move(&self.scene, h, ok, tick);
+                                if !ok {
+                                    eprintln!("could not interact with target {ti} at {p:?}");
+                                }
+                            } else if let Some(&h) = who.first() {
+                                self.gameplay_audio.on_hero_move(&self.scene, h, false, tick);
                             }
                         } else if let Some((area, landing, _)) = who.first().and_then(|&h| self.scene.crossing_at(h, p)) {
                             // Jump-arrow cursor: go to the ledge / ladder stop even on another layer.
@@ -1244,6 +1314,9 @@ impl<'tc, C> Session<'tc, C> {
         let view = canvas.output_size()?;
         self.cam.clamp((self.scene.backdrop.width, self.scene.backdrop.height), view);
         self.renderer.draw(canvas, &self.scene, &self.cam, tick, dbg.opts)?;
+        if self.hud.show_walk_overlay {
+            rhviewer::render::draw_accessible_overlay(canvas, &self.scene, &self.cam, &self.sel.heroes)?;
+        }
         draw_orders(canvas, &self.scene, &self.cam, &self.sel, dbg.opts.overlay, dbg.graph, &[])?;
         if self.hud.show_enemy_fov || self.fov_held {
             rhviewer::ai::overlay::draw_with_alpha(canvas, &self.scene, &self.scene.ai, &self.cam, self.alpha_fov)?;
@@ -1278,7 +1351,7 @@ impl<'tc, C> Session<'tc, C> {
 
 /// Debug key `k` (with Shift held: `shift`); plain G stays action 1.
 fn debug_key(k: Keycode, shift: bool) -> bool {
-    matches!(k, Keycode::F1 | Keycode::L | Keycode::O | Keycode::M | Keycode::N | Keycode::Space | Keycode::F7 | Keycode::F8)
+    matches!(k, Keycode::F1 | Keycode::L | Keycode::O | Keycode::M | Keycode::N | Keycode::F7 | Keycode::F8)
         || (k == Keycode::G && shift)
 }
 
@@ -1671,8 +1744,8 @@ fn run_game(args: &Args, gd: &Gd, bank: &SpriteBank) -> Result<()> {
         {
             let ks = events.keyboard_state();
             s.fov_held = active_bindings.is_pressed(&ks, BindAction::DisplayFov);
-            if !dbg.frozen && !s.popup_open() {
-                // Arrow-key / keyset scrolling (Shift = faster).
+            if !s.popup_open() {
+                // Arrow-key / keyset scrolling (Shift = faster, keeps working while paused).
                 let fast = if ks.is_scancode_pressed(Scancode::LShift) || ks.is_scancode_pressed(Scancode::RShift) { 3.0 } else { 1.0 };
                 let step = 700.0 * fast * dt as f32 / s.cam.zoom;
                 let right = active_bindings.is_pressed(&ks, BindAction::ScrollRight)
@@ -1689,8 +1762,10 @@ fn run_game(args: &Args, gd: &Gd, bank: &SpriteBank) -> Result<()> {
                     || ks.is_scancode_pressed(Scancode::Kp8);
                 s.cam.x += step * (right as i32 - left as i32) as f32;
                 s.cam.y += step * (down as i32 - up as i32) as f32;
-                s.advance(dt, view);
-                s.step_quick_action();
+                if !dbg.frozen && !s.paused {
+                    s.advance(dt, view);
+                    s.step_quick_action();
+                }
             }
             s.set_campaign_money(&flow);
             s.sync_hud(&sys);
@@ -2573,20 +2648,80 @@ mod tests {
         settings.transparent_shadows = false;
         settings.alpha_fov = false;
         settings.display_outlines = true;
+        settings.auto_continue_melee = false;
+        settings.upscale_mode = rhviewer::render::UpscaleMode::Sharp2x;
 
         let mut s = Session::load(&test_args(), &gd, &bank, &creator, &mut sys, "H01_Lin_VL", (1280, 720), &settings, None).unwrap();
         assert!(!s.renderer.transparent_shadows);
         assert!(!s.alpha_fov);
         assert!(s.renderer.outlines);
+        assert!(!s.scene.actions.auto_continue_melee);
+        assert_eq!(s.renderer.upscale_mode(), rhviewer::render::UpscaleMode::Sharp2x);
 
-        // Live toggle via ApplySettings helper updates all 3 graphics checkboxes immediately.
+        // Live toggle via ApplySettings helper updates all graphics & gameplay options immediately.
         settings.transparent_shadows = true;
         settings.alpha_fov = true;
         settings.display_outlines = false;
+        settings.auto_continue_melee = true;
+        settings.upscale_mode = rhviewer::render::UpscaleMode::Nearest;
         s.apply_graphics_settings(&settings);
         assert!(s.renderer.transparent_shadows);
         assert!(s.alpha_fov);
         assert!(!s.renderer.outlines);
+        assert!(s.scene.actions.auto_continue_melee);
+        assert_eq!(s.renderer.upscale_mode(), rhviewer::render::UpscaleMode::Nearest);
+    }
+
+    #[test]
+    fn space_pauses_and_tab_toggles_walk_overlay() {
+        let Some(gd) = rhviewer::gamedata::test_game_data() else { return };
+        let bank = SpriteBank::open_game(&gd).unwrap();
+        let mut sys = TextSystem::load(&gd).unwrap();
+        let canvas = Canvas::from_surface(Surface::new(1280, 720, PixelFormat::RGBA32).unwrap()).unwrap();
+        let creator = canvas.texture_creator();
+        let bindings = InputBindings::from_config(rhviewer::input::KeyConfig::fallback(rhviewer::ui::KeySet::Default1));
+        let mut dbg = Debug { keys: true, ..Debug::default() };
+
+        let mut s = Session::load(&test_args(), &gd, &bank, &creator, &mut sys, "H01_Lin_VL", (1280, 720), &MenuSettings::default(), None).unwrap();
+        assert!(!s.paused);
+        assert!(!s.hud.paused);
+        assert!(!s.hud.show_walk_overlay);
+
+        let key_ev = |keycode: Keycode, scancode: Scancode, keymod: Mod| Event::KeyDown {
+            timestamp: 0,
+            window_id: 0,
+            keycode: Some(keycode),
+            scancode: Some(scancode),
+            keymod,
+            repeat: false,
+            which: 0,
+            raw: 0,
+        };
+
+        // Plain Space toggles pause (even with dbg.keys = true) and halts simulation ticks.
+        s.handle_event(&key_ev(Keycode::Space, Scancode::Space, Mod::empty()), &sys, &mut dbg, Mod::empty(), 0, (1280, 720), &bindings);
+        assert!(s.paused);
+        assert!(s.hud.paused);
+        assert!(!dbg.frozen);
+        let tick0 = s.sim_tick;
+        s.advance(1.0, (1280, 720));
+        assert_eq!(s.sim_tick, tick0);
+
+        // Shift+Space triggers QuickActions instead of unpausing.
+        s.handle_event(&key_ev(Keycode::Space, Scancode::Space, Mod::LSHIFTMOD), &sys, &mut dbg, Mod::LSHIFTMOD, 0, (1280, 720), &bindings);
+        assert!(s.paused);
+        assert!(s.hud.paused);
+
+        // Plain Space resumes simulation.
+        s.handle_event(&key_ev(Keycode::Space, Scancode::Space, Mod::empty()), &sys, &mut dbg, Mod::empty(), 0, (1280, 720), &bindings);
+        assert!(!s.paused);
+        assert!(!s.hud.paused);
+
+        // Tab toggles accessible-areas overlay cleanly.
+        s.handle_event(&key_ev(Keycode::Tab, Scancode::Tab, Mod::empty()), &sys, &mut dbg, Mod::empty(), 0, (1280, 720), &bindings);
+        assert!(s.hud.show_walk_overlay);
+        s.handle_event(&key_ev(Keycode::Tab, Scancode::Tab, Mod::empty()), &sys, &mut dbg, Mod::empty(), 0, (1280, 720), &bindings);
+        assert!(!s.hud.show_walk_overlay);
     }
 
     #[test]

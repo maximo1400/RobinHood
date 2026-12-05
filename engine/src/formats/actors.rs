@@ -53,6 +53,12 @@ pub struct Actor {
     pub script: Option<String>,
     /// BOOM outline (depth line = min y).
     pub poly: Vec<Point>,
+    /// BOOM interaction bitmask (`target+0x168`, loaded by `FUN_004bb820` at `0x4bb903`; 0 for
+    /// non-targets): `0x0001` shootable arrow target, `0x0002` lever/mechanism, `0x0004` handle /
+    /// search, `0x0008` armoured handle, `0x0010` kick/push (skill `0x09`), `0x0020` stone,
+    /// `0x0040` apple, `0x0080` heal, `0x0100` skill `0x17`, `0x0200` listenable, `0x0400` take
+    /// target (toggled from `0x0004` via `#247 TransformHandleTargetToTakeTarget`).
+    pub target_flags: u32,
 }
 
 impl Actor {
@@ -78,6 +84,7 @@ impl Actor {
             squad: Vec::new(),
             script: None,
             poly: Vec::new(),
+            target_flags: 0,
         }
     }
 }
@@ -173,7 +180,8 @@ pub fn parse_actors(m: &Mission, prof: &Profiles) -> Result<Vec<Actor>> {
                     a.layer = r.u16()?;
                     a.rhs = Some(r.str16()?);
                     a.object = Some(r.str16()?);
-                    r.skip(4 + 4 + 4)?;
+                    a.target_flags = r.u32()?;
+                    r.skip(8)?; // 4 × u16 target offsets/bounds (`0x4bb913..0x4bb94a`)
                     a.poly = read_poly(&mut r)?;
                     r.u8()?;
                     a.script = script(&mut r)?;
@@ -215,5 +223,28 @@ mod tests {
         let acts = parse_actors(&m, &prof).unwrap();
         let s = acts.iter().find(|a| a.kind == ActorKind::Soldier).unwrap();
         assert_eq!((s.x, s.y, s.facing, s.rhs.as_deref()), (1211, 989, 12, Some("Guard A00")));
+        let cible1 = acts
+            .iter()
+            .find(|a| a.kind == ActorKind::Target && a.script.as_deref().is_some_and(|n| n.starts_with("Cible1_")))
+            .expect("H01 Cible1 target");
+        assert_eq!(cible1.target_flags, 0x0001);
+        let drawbridge = acts
+            .iter()
+            .find(|a| a.kind == ActorKind::Target && a.script.as_deref().is_some_and(|n| n.starts_with("mecanisme_pont_levis")))
+            .expect("H01 drawbridge mechanism target");
+        assert_eq!(drawbridge.target_flags, 0x0002);
+
+        let h07 = Mission::parse(&gd.read(&["DATA", "Levels", "H07_Not_MK.rhm"]).unwrap()).unwrap();
+        let h07_acts = parse_actors(&h07, &prof).unwrap();
+        let concours = h07_acts
+            .iter()
+            .find(|a| a.kind == ActorKind::Target && a.script.as_deref().is_some_and(|n| n.starts_with("Target_concours_01")))
+            .expect("H07 Target_concours_01");
+        assert_eq!(concours.target_flags, 0x0001);
+        let silver_arrow = h07_acts
+            .iter()
+            .find(|a| a.kind == ActorKind::Target && a.script.as_deref().is_some_and(|n| n.starts_with("Fleche_d_argent")))
+            .expect("H07 Fleche_d_argent");
+        assert_eq!(silver_arrow.target_flags, 0x0004);
     }
 }

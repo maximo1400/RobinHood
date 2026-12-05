@@ -1,5 +1,6 @@
 //! Persistent options (`settings.toml` in the platform config directory).
 
+use crate::render::UpscaleMode;
 use crate::save::paths::{settings_path, write_atomic};
 use crate::ui::{Difficulty, KeySet, MenuSettings};
 use anyhow::{Context, Result, bail};
@@ -20,6 +21,11 @@ pub fn encode_settings(s: &MenuSettings) -> String {
         KeySet::Default1 => "default1",
         KeySet::Default2 => "default2",
     };
+    let upscale_mode = match s.upscale_mode {
+        UpscaleMode::Nearest => "nearest",
+        UpscaleMode::Linear => "linear",
+        UpscaleMode::Sharp2x => "sharp2x",
+    };
     format!(
         "# robinhood-rs settings\n\
          version = {SETTINGS_VERSION}\n\
@@ -29,6 +35,8 @@ pub fn encode_settings(s: &MenuSettings) -> String {
          transparent_shadows = {}\n\
          alpha_fov = {}\n\
          display_outlines = {}\n\
+         auto_continue_melee = {}\n\
+         upscale_mode = \"{upscale_mode}\"\n\
          difficulty = \"{diff}\"\n\
          key_set = \"{key_set}\"\n",
         s.fx_volume.clamp(0.0, 1.0),
@@ -37,6 +45,7 @@ pub fn encode_settings(s: &MenuSettings) -> String {
         s.transparent_shadows,
         s.alpha_fov,
         s.display_outlines,
+        s.auto_continue_melee,
     )
 }
 
@@ -84,6 +93,17 @@ pub fn decode_settings(text: &str) -> Result<MenuSettings> {
             }
             "display_outlines" => {
                 out.display_outlines = parse_bool(val, line_no + 1, "display_outlines")?;
+            }
+            "auto_continue_melee" => {
+                out.auto_continue_melee = parse_bool(val, line_no + 1, "auto_continue_melee")?;
+            }
+            "upscale_mode" => {
+                out.upscale_mode = match unquoted.to_ascii_lowercase().as_str() {
+                    "nearest" => UpscaleMode::Nearest,
+                    "linear" | "smooth" => UpscaleMode::Linear,
+                    "sharp2x" | "sharp_2x" | "2x" => UpscaleMode::Sharp2x,
+                    other => bail!("settings line {}: unknown upscale_mode {other:?}", line_no + 1),
+                };
             }
             "difficulty" => {
                 out.difficulty = match unquoted.to_ascii_lowercase().as_str() {

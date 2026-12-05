@@ -184,6 +184,13 @@ pub struct EngineHost {
     map_displayed: Option<i32>,
     logged_stubs: BTreeSet<u16>,
     logged_record_actions: BTreeSet<i32>,
+    /// Pending `#186..#189 SetGateFlag8c..8f` updates applied by `ScriptRuntime::apply_world_ops`.
+    gate_flag_ops: Vec<(usize, usize, bool)>,
+    /// Pending `#247 TransformHandleTargetToTakeTarget` target slot toggles applied by
+    /// `ScriptRuntime::apply_world_ops`.
+    target_take_ops: Vec<usize>,
+    /// `#263 LinkTargetToPatch` (`0x57c500`): target entity → linked anim/patch entities.
+    linked_target_patches: BTreeMap<usize, Vec<usize>>,
 }
 
 /// Natives with a real implementation (state the engine models, or a no-op in Game.exe too).
@@ -195,7 +202,7 @@ pub fn is_real(index: u16) -> bool {
 /// Natives still stubbed (neutral default), see `notes/scripts.md`.
 pub fn is_stub(index: u16) -> bool {
     matches!(index,
-        22 | 23 | 25 | 104..=108 | 136 | 141 | 153 | 154 | 157 | 176 | 190 | 225 | 238 | 263
+        22 | 23 | 25 | 104..=108 | 136 | 141 | 153 | 154 | 157 | 176 | 190 | 225 | 238
     )
 }
 
@@ -255,6 +262,9 @@ impl EngineHost {
             map_displayed: None,
             logged_stubs: BTreeSet::new(),
             logged_record_actions: BTreeSet::new(),
+            gate_flag_ops: Vec::new(),
+            target_take_ops: Vec::new(),
+            linked_target_patches: BTreeMap::new(),
         }
     }
 
@@ -826,9 +836,35 @@ impl EngineHost {
             ),
             247 => {
                 // Target type 9 only (`FUN_0057b450`): toggles target+0x168 bits 0x404.
-                match w.entity_mut(h(0)) {
-                    Some(e) if e.kind == EntityKind::Target => e.take_target = !e.take_target,
+                match self.world.entity_mut(h(0)) {
+                    Some(e) if e.kind == EntityKind::Target => {
+                        e.take_target = !e.take_target;
+                        let slot = e.slot;
+                        self.target_take_ops.push(slot);
+                    }
                     _ => self.diag(format!("TransformHandleTargetToTakeTarget: not a target {:#x}", h(0))),
+                }
+                Value::ZERO
+            }
+            263 => {
+                // LinkTargetToPatch(target, anim) (`FUN_0057c500`): appends an anim/patch actor
+                // (`type & 3 == 1`) to `[target+0x16c]`.
+                let t = unhandle(h(0), tag::ACTOR)
+                    .filter(|&e| self.world.entities.get(e).is_some_and(|en| en.kind == EntityKind::Target));
+                let a = unhandle(h(1), tag::ACTOR).filter(|&e| {
+                    self.world
+                        .entities
+                        .get(e)
+                        .is_some_and(|en| matches!(en.kind, EntityKind::Element | EntityKind::Patch))
+                });
+                match (t, a) {
+                    (Some(ti), Some(ai)) => {
+                        let list = self.linked_target_patches.entry(ti).or_default();
+                        if !list.contains(&ai) {
+                            list.push(ai);
+                        }
+                    }
+                    _ => self.diag(format!("LinkTargetToPatch: bad handles {:#x}, {:#x}", h(0), h(1))),
                 }
                 Value::ZERO
             }
@@ -922,16 +958,17 @@ impl EngineHost {
             182..=189 => {
                 // 182/186 +0x8c, 183/187 +0x8f, 184/188 +0x8e, 185/189 +0x8d
                 let slot = [0usize, 3, 2, 1][((index - 182) % 4) as usize];
-                let Some(g) = unhandle(h(0), tag::GATE).and_then(|g| self.world.gates.get_mut(g)) else {
+                let Some(gate_idx) = unhandle(h(0), tag::GATE).filter(|&g| g < self.world.gates.len()) else {
                     self.diag(format!("gate flag on bad gate {:#x}", h(0)));
                     return Value::ZERO;
                 };
                 if index >= 186 {
-                    // Clearing +0x8c also sets the gate's +8 byte (`FUN_00579850`), not modelled.
-                    g.flags[slot] = b(1);
+                    let val = b(1);
+                    self.world.gates[gate_idx].flags[slot] = val;
+                    self.gate_flag_ops.push((gate_idx, slot, val));
                     Value::ZERO
                 } else {
-                    Value::from_bool(g.flags[slot])
+                    Value::from_bool(self.world.gates[gate_idx].flags[slot])
                 }
             }
             191 => {
@@ -1507,6 +1544,24 @@ impl EngineHost {
         }
     }
 
+    /// Drain pending `#186..#189 SetGateFlag8c..8f` updates for `ScriptRuntime::apply_world_ops`.
+    pub fn take_gate_flag_ops(&mut self) -> Vec<(usize, usize, bool)> {
+        std::mem::take(&mut self.gate_flag_ops)
+    }
+
+    /// Drain pending `#247 TransformHandleTargetToTakeTarget` target slot toggles for
+    /// `ScriptRuntime::apply_world_ops`.
+    pub fn take_target_take_ops(&mut self) -> Vec<usize> {
+        std::mem::take(&mut self.target_take_ops)
+    }
+
+    /// Anim/patch entity indices linked to a `BOOM` target via `#263 LinkTargetToPatch`.
+    pub fn linked_target_patches(&self, target_entity: usize) -> &[usize] {
+        self.linked_target_patches
+            .get(&target_entity)
+            .map_or(&[], Vec::as_slice)
+    }
+
     pub fn serialize_private_state(&self, w: &mut crate::save::codec::BinWriter) {
         w.u64(self.popup_serial);
         w.u32(self.rng);
@@ -1532,6 +1587,13 @@ impl EngineHost {
         w.btree_map(&self.anim_replacements, |w, &(e, f)| { w.usize(e); w.u16(f); }, |w, &t| w.u16(t));
         w.btree_map(&self.carried_corpses, |w, &c| w.usize(c), |w, &b| w.usize(b));
         w.opt(self.map_displayed.as_ref(), |w, &m| w.i32(m));
+        w.vec(&self.gate_flag_ops, |w, &(g, s, v)| {
+            w.usize(g);
+            w.usize(s);
+            w.bool(v);
+        });
+        w.vec(&self.target_take_ops, |w, &t| w.usize(t));
+        w.btree_map(&self.linked_target_patches, |w, &k| w.usize(k), |w, v| w.vec(v, |w, &x| w.usize(x)));
     }
 
     pub fn restore_private_state(&mut self, r: &mut crate::save::codec::BinReader<'_>) -> anyhow::Result<()> {
@@ -1558,6 +1620,9 @@ impl EngineHost {
         self.anim_replacements = r.btree_map(|r| Ok((r.usize()?, r.u16()?)), |r| r.u16())?;
         self.carried_corpses = r.btree_map(|r| r.usize(), |r| r.usize())?;
         self.map_displayed = r.opt(|r| r.i32())?;
+        self.gate_flag_ops = r.vec(|r| Ok((r.usize()?, r.usize()?, r.bool()?)))?;
+        self.target_take_ops = r.vec(|r| r.usize())?;
+        self.linked_target_patches = r.btree_map(|r| r.usize(), |r| r.vec(|r| r.usize()))?;
         Ok(())
     }
 }

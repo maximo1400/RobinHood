@@ -372,9 +372,11 @@ fn stealth_cone_crouch_forest_and_bushes() {
     let t_walk = measure_ticks("Emb01_FoA_EC", 0, 150.0, "walk", (1.0, 0.0)).expect("walk detected");
     assert!(t_run < 60, "running too slow: {t_run} ticks");
     assert!(t_run < t_walk, "expected run ({t_run}) < walk ({t_walk})");
-    // Crouched (posture 10): score × 0.5 with no movement factor (`FUN_00489680`), so a V=100 hero
-    // at 150 px adds floor(< 1) = 0 per tick and is never seen.
-    assert_eq!(measure_ticks("Emb01_FoA_EC", 0, 150.0, "crouch_walk", (1.0, 0.0)), None);
+    // Crouched (posture 10): score × 0.5 with no movement factor (`FUN_00489680`), still slower than
+    // walking/running even with the 20× perception multiplier (`FUN_00487d00` `0x488258`).
+    let t_crouch = measure_ticks("Emb01_FoA_EC", 0, 150.0, "crouch_walk", (1.0, 0.0))
+        .expect("crouch in open eventually detected");
+    assert!(t_walk < t_crouch, "expected walk ({t_walk}) < crouch ({t_crouch})");
 
     // Outside cone (90° right) or behind (-forward) at 120 px is never detected.
     assert_eq!(measure_ticks("Emb01_FoA_EC", 0, 120.0, "walk", (0.0, 1.0)), None);
@@ -727,7 +729,7 @@ fn guard_detection_times_match_game_formula() {
             _ => 1.0,
         };
         let v = hero_visibility(&s.sprites[h].label, s.ai.forest);
-        let value = (v * 2.0 * score * mult / 100.0).floor();
+        let value = (v * 2.0 * score * mult / 100.0 * PERCEPTION_MULT).floor();
         let (mut shadow, mut det, mut heard) = (None, None, false);
         for step in 1..=limit {
             t += 1;
@@ -774,21 +776,23 @@ fn guard_detection_times_match_game_formula() {
                 assert!(shadow.abs_diff(want_shadow) <= 1, "{mission} {mode}: shadow at {shadow}, decoded {want_shadow}");
             }
         }
-        // Crouched at 50 px (inside 60 px: score 1): floor(V × 2 × 0.5 / 100) per tick.
+        // Crouched at 50 px (inside 60 px: score 1): floor(V × 2 × 0.5 / 100 × 20) per tick.
         let (score, value, _, det, _) = run(mission, 50.0, "crouch", false, 1100);
         assert_eq!(score, 1.0, "{mission} crouch: score");
-        if value > 0.0 {
-            let want = ticks(METER_VIEW, value);
-            let det = det.unwrap_or_else(|| panic!("{mission} crouch: not detected (want {want})"));
-            assert!(det.abs_diff(want) <= 1, "{mission} crouch 50px: detected at {det}, decoded {want}");
-        } else {
-            assert_eq!(det, None);
-        }
+        assert!(value > 0.0, "{mission} crouch 50px: expected positive rate, got {value}");
+        let want = ticks(METER_VIEW, value);
+        let det = det.unwrap_or_else(|| panic!("{mission} crouch: not detected (want {want})"));
+        assert!(det.abs_diff(want) <= 1, "{mission} crouch 50px: detected at {det}, decoded {want}");
         eprintln!("{mission} crouch 50px: {value}/tick, detected {det:?}");
-        // Crouched at 150 px: score < 1, × 0.5 → 0 per tick for V ≤ 100.
-        let (_, value, _, det, _) = run(mission, 150.0, "crouch", false, 600);
-        if value == 0.0 {
-            assert_eq!(det, None, "{mission}: crouched hero at 150 px detected");
+        // Crouched at 150 px: score < 1, × 0.5 × 20 → detected slower than 50 px.
+        let (_, value150, _, det150, _) = run(mission, 150.0, "crouch", false, 600);
+        if value150 > 0.0 {
+            let want150 = ticks(METER_VIEW, value150);
+            let det150 = det150.unwrap_or_else(|| panic!("{mission} crouch 150px: not detected (want {want150})"));
+            assert!(det150.abs_diff(want150) <= 1, "{mission} crouch 150px: detected at {det150}, decoded {want150}");
+            assert!(det150 > det, "{mission}: crouched at 150px ({det150}) should be slower than 50px ({det})");
+        } else {
+            assert_eq!(det150, None, "{mission}: crouched hero at 150 px detected");
         }
         // Behind the guard (120 px, standing or walking): never seen.
         for mode in ["stand", "walk"] {

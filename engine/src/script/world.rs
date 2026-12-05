@@ -364,6 +364,7 @@ impl World {
         }
         // BOYZ sub-chunks in file order. `scene.actors` holds SCOT, TOTO, OILE, BORG, BOOM.
         let by_kind = |k: ActorKind| scene.actors.iter().filter(move |a| a.kind == k);
+        let mut target_slot = 0usize;
         for c in &m.actor_chunks {
             let (ak, ek, sk) = match c.tag.as_str() {
                 "OILE" => (ActorKind::Civilian, EntityKind::Civilian, SpriteKind::Actor),
@@ -383,7 +384,13 @@ impl World {
                 en.ally = a.ally;
                 en.money = a.wealth as i32;
                 en.profile = a.rhs.clone();
-                en.sprite = bind(sk, pos, None);
+                if ek == EntityKind::Target {
+                    en.slot = target_slot;
+                    target_slot += 1;
+                    en.sprite = bind(sk, pos, a.object.as_deref()).or_else(|| bind(sk, pos, None));
+                } else {
+                    en.sprite = bind(sk, pos, None);
+                }
                 entities.push(en);
             }
         }
@@ -441,7 +448,19 @@ impl World {
                 kind: LocationKind::Sector { poly: s.poly.clone(), name: s.name.clone() },
             });
         }
-        let gates = vec![Gate::default(); lv.buildings.iter().map(|b| b.doors.len()).sum::<usize>().max(1)];
+        let mut gates: Vec<Gate> = lv
+            .buildings
+            .iter()
+            .flat_map(|b| &b.doors)
+            .enumerate()
+            .map(|(gi, d)| Gate {
+                flags: d.flags,
+                activation: scene.is_gate_open(gi),
+            })
+            .collect();
+        if gates.is_empty() {
+            gates.push(Gate::default());
+        }
         World {
             entities,
             locations,

@@ -111,9 +111,10 @@ patch on/off, door state and cart positions back, so the query natives see the s
   `WorldOp::Patch` with the resulting state. The `0x94` / `0x95` ids passed to `FUN_005b76e0` there
   are `SetAnimation` ids (the patch's 148 / 149 groups), not sounds: no `SoundEvent` is emitted [O].
   Patch *entities* hidden by `Deactivate` stay hidden; otherwise `PatchSystem` draws them.
-- **Doors**: `SetDoorActivation(on, gate)` (#191, `FUN_005787f0`) writes door+0xac→+0x34; modelled as
-  `Scene::set_gate_open` (passable in the nav mesh) **[I]**. Gate flags +0x8c..+0x8f (#182–#189) are
-  state only; clearing +0x8c also sets gate+8 in Game.exe (`FUN_00579850`, not modelled).
+- **Doors**: `SetDoorActivation(on, gate)` (#191, `FUN_005787f0`) writes door+0xac→+0x34 (`Scene::set_gate_open`). Gate lock flags `+0x8c..+0x8f` (#182–#189) are initialized from `FARM` (`FUN_0051b2a0`), swapped with `+0x90..+0x93` on patch toggle (`FUN_0051b660`), and pushed into `PatchSystem` / `NavMesh::set_door_flag` (`NavMesh::is_door_open_for_pc` gates PC pathfinding on `enabled && door_active && !door_flags[0]`; clearing `+0x8c..+0x8e` also sets `door_active = true` per `0x579850..0x5798b6`) [O].
+- **Targets (`BOOM`)**: `ScriptRuntime::targets_activated` drains `Scene::world.targets.drain_events()` and dispatches `ActivatedByArrow` / `ActivatedBySword` (for `0x0002` levers) / `ActivatedByLever` (for `0x0010` kickables) / `ActivatedByHand` (for `0x0004`/`0x0400`/`0x0008`/`0x0100`) / `ActivatedByStone` / `ActivatedByApple` / `ActivatedByHeal` (`RHElementTarget::HandleEvent`, `0x4bc1d0..0x4bc374`, `0x4bae60`) with the acting hero handle as argument and context [O]. `#247 TransformHandleTargetToTakeTarget` toggles `TargetSystem` flags `^= 0x404`; `#263 LinkTargetToPatch` (`0x57c500`) records linked anim/patch entities.
+- **`SetInvisible` (#180, `0x579760` → `BYTE [actor+0x23e]`)**: ONLY hides characters from AI sight cone checks (`0x489021`), **never** hides their rendered sprite [O]. (`H07_Not_MK` calls `SetInvisible(RobinHood, 1)` during the archery contest disguise.)
+- **Property 0 (`GetProperty`/`SetProperty` _, 0, `0x571ff4`/`0x57234f`)**: PC arrow ammo, synced with `Scene::actions.heroes` (used by `H07_Not_MK` `iNumberOfArrowAtTheBeginning`) [O].
 - **Carts**: `Record{Start,Stop,Active,Deactivate}MobileElement(i)` (#67/#68/#72/#73) index the cart
   list `engine+0x497c` (`FUN_005783b0`: order types 0x9c..0x9f) [O], not the actor list. The player
   sets the cart entity's `active`; the runtime pushes it into `Scene::set_cart_active` (an inactive
@@ -155,8 +156,9 @@ patch on/off, door state and cart positions back, so the query natives see the s
 - `GetPCType` (#256, `FUN_0057ba60`): RobinHood/RobinTown 0, LittleJohn 1, Friar Tuck 2, Stuteley 3,
   WillScarlet 4, LadyMarian 5, MerryManA/B/C 6/7/8; non-PC → error, -1 [O].
 - `ForbidNPCRemark` (#264): id < 120, per-NPC list (no bark playback consults it yet).
-  `DeclareAsCombatTrainer` (#214), `TransformHandleTargetToTakeTarget` (#247, toggles target+0x168
-  bits 0x404): state only. `TestPCActionTable253/255` (#253/#255): any PC on the map **[I]** (skills /
+  `DeclareAsCombatTrainer` (#214): state only. `TransformHandleTargetToTakeTarget` (#247, toggles target+0x168
+  bits 0x404): wired to `TargetSystem::toggle_take_target`. `LinkTargetToPatch` (#263, `0x57c500`): records
+  linked anim/patch entities on the target. `TestPCActionTable253/255` (#253/#255): any PC on the map **[I]** (skills /
   items `FUN_0049d4f0` not modelled), like #209/#210.
 - Sound: #147–#151 queue `host::SoundEvent`s (play / stop / destroy a LOUD source, stop all, restart
   ambients, plus effect 0xc0); `ScriptRuntime::take_sound_events` hands them to the

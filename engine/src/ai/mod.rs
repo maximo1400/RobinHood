@@ -122,6 +122,11 @@ use main_state::*;
 /// Suspicion meter thresholds (`FUN_00488f60`): crossing 100 = `EVENT-SEES-SHADOW`, 1000 = `EVENT-VIEW`.
 pub const METER_SHADOW: f32 = 100.0;
 pub const METER_VIEW: f32 = 1000.0;
+/// Suspicion multiplier applied in `FUN_00487d00` (`0x488258`: `fmul [0x6774a0]` = 20.0 normal;
+/// `0x488250`: `fmul [0x677568]` = 200.0 when lookout flag `[ebx+0x654] == 1` for posture `0x13`
+/// at `0x487112`) BEFORE `_ftol()` truncation and adding to the 1000-threshold meter [C].
+pub const PERCEPTION_MULT: f32 = 20.0;
+pub const PERCEPTION_LOOKOUT_MULT: f32 = 200.0;
 /// Bit in [`Npc::idle_ticks`]: the `EVENT-SEES-SHADOW` condition held on the last sight tick.
 const SHADOW_FLAG: u32 = 1;
 /// Extra guard suspicion for a hero visibly carrying a body **[inf: not checked in Game.exe]**.
@@ -139,6 +144,9 @@ pub const WASP_REGROW_STEP: u16 = 8;
 /// view mode 1, non-zero = current regrow range), preserving the save wire format unchanged.
 const SIGHT_REGROW_SHIFT: u32 = 8;
 const SIGHT_REGROW_MASK: u32 = 0xffff << SIGHT_REGROW_SHIFT;
+/// Minimum melee skill (`vfunc +0x124` = `0x4a1cc0`, profile `+0x3e`) required for melee strike
+/// slots 0..8 (`FUN_00485240` table at `0x6779b0`) [C].
+const STRIKE_MIN_SKILL: [u16; 9] = [0, 40, 95, 20, 20, 70, 70, 80, 80];
 /// Maximum drunkenness (`+0x4c0`, `vfunc +0x158` = `0x4701a0`) allowed for melee strike slots 0..8
 /// (`FUN_00485240` table at `0x6779bc`: slots 7/8 bypass the cap when drunk > 0 and get +500 score
 /// in `FUN_00485590` `0x4855f4`) [C].
@@ -271,6 +279,9 @@ pub struct Ai {
     pub events: Vec<AiEvent>,
     rng: u32,
     sprite_npc: HashMap<usize, usize>,
+    /// Per-NPC melee strike fatigue counters (`human +0x240`, 9 × u16: −10 per `FUN_00485240` call,
+    /// +50 when chosen, weighted by −3.0 in strike scoring `0x4854b2`) [C].
+    strike_fatigue: HashMap<usize, [u16; 9]>,
 }
 
 impl Default for Ai {
@@ -288,6 +299,7 @@ impl Default for Ai {
             events: Vec::new(),
             rng: 1,
             sprite_npc: HashMap::new(),
+            strike_fatigue: HashMap::new(),
         }
     }
 }
@@ -685,13 +697,15 @@ impl Ai {
 
     /// Sight half of the human tick (`FUN_00487d00` → `FUN_00488f60` per seen human).
     ///
-    /// Per tick, `meter += Σ floor(value)` over the humans in view **[C]**, where the value is
+    /// Per tick, `meter += Σ floor(raw * 20.0)` over the humans in view (`FUN_00487d00` `0x488258`:
+    /// `fmul [0x6774a0]` = 20.0 normal, `0x488250`: `fmul [0x677568]` = 200.0 when lookout posture
+    /// `0x13` sets `[ebx+0x654] == 1`) **[C]**, where `raw` from `FUN_00488f60` is:
     /// - enemy soldier seeing a PC: `V × 2 × s / 100` (`V` = profile `+0x92` forest / `+0x90`
     ///   town; recomputed every 2 ticks and reused in between, so it counts every tick);
     /// - other observers (civilians): `16 × s` (recomputed every 16 ticks, reused in between)
     ///   **[C]**; the engine recomputes every tick **[inf: same rate, finer sampling]**;
     /// - `s` = `FUN_00489680`: distance score × 0.5 for a crouched target (posture 10, no
-    ///   movement factor), else × the movement factor (walk 3, run 20, idle 1).
+    ///   movement factor), else × the movement factor (walk 3, run 20, bow 2, idle 1).
     ///
     /// Meter ≥ 1000, or a guard in SEEKING (main state > 2) with a non-zero sum, posts
     /// `EVENT-VIEW` and resets the meter. Without input the meter loses 1 on mission ticks that
@@ -751,12 +765,14 @@ impl Ai {
                     1.0
                 };
                 let s = score * mult * bush * suspicious;
-                let value = if role == Role::Guard {
+                let raw = if role == Role::Guard {
                     let vis = hero_visibility(&hs.label, self.forest);
-                    (vis * 2.0 * s / 100.0).floor()
+                    vis * 2.0 * s / 100.0
                 } else {
-                    (16.0 * s).floor()
+                    16.0 * s
                 };
+                // `FUN_00487d00` (`0x488258`): multiply by 20.0 (normal) before `_ftol()` [C].
+                let value = (raw * PERCEPTION_MULT).floor();
                 input += value;
                 if best.is_none_or(|b| score > b.0) {
                     best = Some((score, h));
@@ -838,10 +854,18 @@ impl Ai {
             }
             let rising = heard.is_some() && !self.npcs[i].heard;
             self.npcs[i].heard = heard.is_some();
-            if let Some((_, at)) = heard.filter(|_| rising) {
-                if self.npcs[i].main <= WONDERING {
+            if let Some((_, at)) = heard {
+                if rising && self.npcs[i].main <= WONDERING {
                     self.on_hear(scene, i, at, tick);
                 } else if self.npcs[i].main == SEEKING
+                    && (rising
+                        || matches!(
+                            self.npcs[i].sub,
+                            sub::SEEKPOINT_WATCHING
+                                | sub::WONDERING_LOOKING_1
+                                | sub::WONDERING_LOOKING_2
+                                | sub::WONDERING_LOOKING_3
+                        ))
                     && matches!(
                         self.npcs[i].sub,
                         sub::SEEKING_HEARDSTEPS_PRE_REACTIONTIME
@@ -983,9 +1007,22 @@ impl Ai {
                 && !matches!(n.sub, sub::WASP_IN_ARMOUR | sub::UNDER_NET)
                 && !scene.npc_disabled(victim)
                 && scene.actions.heroes.contains_key(&src)
-                && n.main != ATTACKING
             {
-                self.on_view(scene, i, src, tick);
+                if n.main != ATTACKING {
+                    self.on_view(scene, i, src, tick);
+                } else if n.target != Some(src) {
+                    // Flanked while already attacking another hero: switch to the attacker if our
+                    // current target is lost or farther away.
+                    let me = self.pos(scene, i);
+                    let src_pos = scene.feet_of(src);
+                    let switch = n.lost > 0
+                        || n.target.is_none_or(|cur| dist(me, src_pos) + 10.0 < dist(me, scene.feet_of(cur)));
+                    if switch {
+                        let n = &mut self.npcs[i];
+                        (n.target, n.last_seen, n.lost, n.contact) = (Some(src), src_pos, 0, false);
+                        self.face_point(scene, i, src_pos);
+                    }
+                }
             }
         }
         for (pos, radius, src) in st.noises {
@@ -1664,7 +1701,43 @@ impl Ai {
                 }
             }
         }
-        let reach = strikes.iter().filter_map(|&k| scene.sword_of(si).map(|p| p.reach(k).1)).fold(0.0f32, f32::max).max(CONTACT) * 0.9;
+        let skill = scene.soldier_skill(si);
+        let hero_crouched = scene.crouched(h);
+        // Count active standing/crouched heroes within close melee reach for multi-target sweep
+        // gating (`FUN_00485240` `0x4854d0..0x4854d8`: slots 5..=8 require >1 enemy in reach).
+        let max_reach = strikes
+            .iter()
+            .filter_map(|&k| scene.sword_of(si).map(|p| p.reach(k).1))
+            .fold(0.0f32, f32::max)
+            .max(CONTACT);
+        let nearby_heroes: Vec<usize> = (0..scene.sprites.len())
+            .filter(|&hi| {
+                scene.sprites[hi].kind == SpriteKind::Hero
+                    && !scene.sprites[hi].hidden
+                    && !scene.hero_down(hi)
+                    && dist(me, scene.feet_of(hi)) <= max_reach + crate::actions::STRIKE_SLACK
+            })
+            .collect();
+        // Close to 0.9 × the longest reach of strikes this guard can actually select right now,
+        // so a sober single-target guard never halts outside his usable single-target strike reach.
+        let eligible_reach = strikes
+            .iter()
+            .copied()
+            .filter(|&k| {
+                if k >= 9 {
+                    return true;
+                }
+                if drunk > 0 {
+                    k == 7 || k == 8 || drunk <= STRIKE_MAX_DRUNK[k]
+                } else if (5..=8).contains(&k) {
+                    nearby_heroes.len() > 1 || (hero_crouched && (k == 7 || k == 8))
+                } else {
+                    skill >= STRIKE_MIN_SKILL[k]
+                }
+            })
+            .filter_map(|k| scene.sword_of(si).map(|p| p.reach(k).1))
+            .fold(0.0f32, f32::max);
+        let reach = (if eligible_reach > 0.0 { eligible_reach } else { max_reach }) * 0.9;
         if d <= reach {
             if !self.npcs[i].contact {
                 self.npcs[i].contact = true;
@@ -1673,31 +1746,14 @@ impl Ai {
             self.halt(scene, i);
             self.face_point(scene, i, hp);
             self.npcs[i].sub = sub::SWORDFIGHT;
-            // Swing a strike that reaches. The game's turn (`FUN_0047dc00`, sword stance) picks a slot with
-            // `FUN_00485240(0)` by expected damage, crouched target or not, then posts a low strike 59 / 60
-            // [bin]; `strikes_against` offers both. When drunk (`+0x4c0` via `vfunc +0x158` = `0x4701a0`),
-            // `FUN_00485240` (`0x4853bd`) rejects slots 0..=6 whose `STRIKE_MAX_DRUNK` cap is exceeded and
-            // `FUN_00485590` (`0x4855f4`) heavily favours wide sweeps 7/8 [C].
+            // Choose strike following `FUN_00485240` / `FUN_00485590` / `FUN_00482240` [C]:
+            // - decay per-slot fatigue counters `-10` (floored at 0), `+50` when chosen (`-3.0 * f`);
+            // - gate slots by `STRIKE_MIN_SKILL` (`0x6779b0`) and `STRIKE_MAX_DRUNK` (`0x6779bc`);
+            // - slots 5..=8 require >1 enemy in reach when sober (unless drunk, where sweeps 7/8
+            //   bypass skill and receive `+500` at `0x4854c1`, or target is crouched so sweeps can
+            //   knock them flat).
             if tick >= self.npcs[i].next_act {
-                let fit: Vec<usize> = strikes.iter().copied().filter(|&k| scene.sword_of(si).is_some_and(|p| d <= p.reach(k).1)).collect();
-                let mut pick = if fit.is_empty() { strikes.clone() } else { fit };
-                if drunk > 0 {
-                    let sweeps: Vec<usize> = pick.iter().copied().filter(|&k| k == 7 || k == 8).collect();
-                    if !sweeps.is_empty() {
-                        pick = sweeps;
-                    } else {
-                        let allowed: Vec<usize> = pick
-                            .iter()
-                            .copied()
-                            .filter(|&k| STRIKE_MAX_DRUNK.get(k).is_none_or(|&max| drunk <= max))
-                            .collect();
-                        if !allowed.is_empty() {
-                            pick = allowed;
-                        }
-                    }
-                }
-                if !pick.is_empty() {
-                    let k = pick[self.roll() as usize % pick.len()];
+                if let Some(k) = self.pick_strike(scene, i, h, d, &strikes, &nearby_heroes, skill, drunk, hero_crouched) {
                     if scene.npc_strike(si, h, k) {
                         self.npcs[i].next_act = tick + 5 + (self.roll() as u64 % 20);
                     }
@@ -1714,6 +1770,158 @@ impl Ai {
             let layer = if visible { h_layer } else { None };
             self.go_to(scene, i, target, layer, true);
         }
+    }
+
+    /// Melee strike selector modelled on `FUN_00485240` / `FUN_00485590` / `FUN_00482240` [C].
+    ///
+    /// Scores each in-reach strike by expected parry/KO-resist-weighted damage + KO (`+30` per
+    /// enemy reached), applies per-slot fatigue (`-10` per call, `+50` when chosen, `-3.0 * f`),
+    /// enforces `STRIKE_MIN_SKILL` (`0x6779b0`) and `STRIKE_MAX_DRUNK` (`0x6779bc`), restricts
+    /// multi-target slots `5..=8` to `> 1` enemies when sober (except sweeps 7/8 against a crouched
+    /// target so guards can knock them flat), and gives drunk guards `+500` on sweeps 7/8.
+    #[allow(clippy::too_many_arguments)]
+    fn pick_strike(
+        &mut self,
+        scene: &Scene,
+        i: usize,
+        h: usize,
+        d: f32,
+        strikes: &[usize],
+        nearby_heroes: &[usize],
+        skill: u16,
+        drunk: u8,
+        hero_crouched: bool,
+    ) -> Option<usize> {
+        let si = self.npcs[i].sprite;
+        let Some(ap) = scene.sword_of(si) else {
+            return None;
+        };
+        let fit: Vec<usize> = strikes
+            .iter()
+            .copied()
+            .filter(|&k| d <= ap.reach(k).1 + crate::actions::STRIKE_SLACK)
+            .collect();
+        let pool = if fit.is_empty() { strikes } else { &fit };
+        if pool.is_empty() {
+            return None;
+        }
+        // Decay fatigue counters by 10 (`0x485332..0x485357`).
+        let fatigue = self.strike_fatigue.entry(si).or_insert([0; 9]);
+        for f in fatigue.iter_mut() {
+            *f = f.saturating_sub(10);
+        }
+        let fatigue_snap = *fatigue;
+
+        let me = self.pos(scene, i);
+        let expected_value = |slot: usize, target: usize| -> i32 {
+            let st = match ap.strikes.get(slot) {
+                Some(s) => *s,
+                None => return 1,
+            };
+            let hp = scene
+                .actions
+                .heroes
+                .get(&target)
+                .map_or(100, |x| x.health.max(0) as u16);
+            let dmg = st.damage.min(hp);
+            let ko = st.ko;
+            let (exp_dmg, exp_ko) = if let Some(vp) = scene.sword_of(target) {
+                let tp = scene.feet_of(target);
+                let atk_dir = dir_from_vector(me.0 - tp.0, me.1 - tp.1);
+                let vic_dir = scene.sprites[target]
+                    .motion
+                    .as_deref()
+                    .map_or(0, |m| m.dir);
+                let parry = vp.parry_chance(atk_dir, vic_dir, ap.side(slot), false).min(100);
+                let ed = ((u32::from(dmg) * u32::from(100 - parry)) / 100) as i32;
+                let kr = vp.ko_resist.min(100);
+                let ek = ((u32::from(ko) * u32::from(100 - kr)) / 100) as i32;
+                (ed, ek)
+            } else {
+                (i32::from(dmg), i32::from(ko))
+            };
+            exp_dmg + exp_ko
+        };
+
+        let mut best: Option<(i32, usize)> = None;
+        let mut fallback: Vec<usize> = Vec::new();
+        for &k in pool {
+            // Low strikes (0xc / 0xd) are only offered against crouched heroes; treat them as
+            // occasional stance exchanges alongside sweeps.
+            if k >= 9 {
+                let jitter = (self.roll() % 25) as i32;
+                let score = 15 + jitter;
+                if best.is_none_or(|(bs, _)| score > bs) {
+                    best = Some((score, k));
+                }
+                continue;
+            }
+            let is_sweep = k == 7 || k == 8;
+            let is_multi = (5..=8).contains(&k);
+            let mut drunk_sweep = false;
+            let allowed = if is_sweep {
+                if drunk > 0 {
+                    drunk_sweep = true;
+                    true
+                } else if hero_crouched {
+                    true
+                } else {
+                    skill >= STRIKE_MIN_SKILL[k] && nearby_heroes.len() > 1
+                }
+            } else {
+                let drunk_ok = drunk <= STRIKE_MAX_DRUNK[k];
+                let skill_ok = skill >= STRIKE_MIN_SKILL[k];
+                let multi_ok = !is_multi || nearby_heroes.len() > 1;
+                if drunk_ok && multi_ok {
+                    fallback.push(k);
+                }
+                drunk_ok && skill_ok && multi_ok
+            };
+            if !allowed {
+                continue;
+            }
+            let rmax = ap.reach(k).1 + crate::actions::STRIKE_SLACK;
+            let mut sum = 0i32;
+            let mut hits = 0usize;
+            for &hi in nearby_heroes {
+                if !is_multi && hi != h {
+                    continue;
+                }
+                if dist(me, scene.feet_of(hi)) <= rmax {
+                    let ev = expected_value(k, hi);
+                    sum += ev;
+                    if ev > 0 || hero_crouched {
+                        hits += 1;
+                        sum += 30;
+                    }
+                }
+            }
+            if hits == 0 {
+                continue;
+            }
+            let score = if drunk_sweep {
+                sum + 500
+            } else {
+                // `0x4854b2`: `score - 3.0 * fatigue[k]` plus small random tie-breaker so equal
+                // slots (e.g. left/right swings 3 & 4) vary naturally.
+                sum - 3 * i32::from(fatigue_snap[k]) + (self.roll() % 8) as i32
+            };
+            if best.is_none_or(|(bs, _)| score > bs) {
+                best = Some((score, k));
+            }
+        }
+        let chosen = if let Some((_, k)) = best {
+            k
+        } else if !fallback.is_empty() {
+            fallback[self.roll() as usize % fallback.len()]
+        } else {
+            pool[self.roll() as usize % pool.len()]
+        };
+        if chosen < 9 {
+            let f = self.strike_fatigue.entry(si).or_insert([0; 9]);
+            f[chosen] = f[chosen].saturating_add(50);
+        }
+        Some(chosen)
     }
 
     /// Arrived by a body: kneel by it; a knocked-out (untied) comrade is woken
@@ -2063,9 +2271,22 @@ impl Ai {
 
     pub fn rebuild_sprite_index(&mut self) {
         self.sprite_npc.clear();
+        self.strike_fatigue.clear();
         for (i, n) in self.npcs.iter().enumerate() {
             self.sprite_npc.insert(n.sprite, i);
         }
+    }
+
+    /// Sorted per-NPC strike fatigue counters for deterministic save/restore.
+    pub fn strike_fatigue_entries(&self) -> Vec<(usize, [u16; 9])> {
+        let mut out: Vec<_> = self.strike_fatigue.iter().map(|(&k, &v)| (k, v)).collect();
+        out.sort_unstable_by_key(|&(k, _)| k);
+        out
+    }
+
+    /// Restore per-NPC strike fatigue counters from a mission save.
+    pub fn restore_strike_fatigue(&mut self, entries: Vec<(usize, [u16; 9])>) {
+        self.strike_fatigue = entries.into_iter().collect();
     }
 
     fn face_point(&mut self, scene: &mut Scene, i: usize, p: Vec2) {

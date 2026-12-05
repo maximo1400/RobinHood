@@ -445,6 +445,11 @@ fn arrow_flies_and_hits_a_soldier() {
     let h = hero(&s, "RobinHood");
     let v = soldier(&s, 0);
     place_near(&mut s, h, v, 220.0);
+    // Robin's `profile.cpf` section 2 direct arrow damage is 100 (`0x4502e0`, file +0x26).
+    let dmg = s.arrow_damage_of(h);
+    assert_eq!(dmg, 100);
+    // Give the soldier >100 HP first so we verify exact damage, HIT flinch, and a lethal 2nd arrow.
+    s.actions.npcs.get_mut(&v).unwrap().health = 150;
     let hp0 = s.actions.npcs[&v].health;
     assert_eq!(s.actions.heroes[&h].arrows(), 12);
     s.order_action(h, Order::Shoot, v).unwrap();
@@ -471,7 +476,7 @@ fn arrow_flies_and_hits_a_soldier() {
         "arrow moves every tick"
     );
     assert_eq!(s.actions.heroes[&h].arrows(), 11);
-    assert_eq!(s.actions.npcs[&v].health, hp0 - ARROW_DAMAGE as i32);
+    assert_eq!(s.actions.npcs[&v].health, hp0 - dmg as i32);
     run(&mut s, &mut t, 40, &[h, v], &mut seen);
     assert!(
         contains_seq(
@@ -482,17 +487,20 @@ fn arrow_flies_and_hits_a_soldier() {
         seen[0]
     );
     assert!(seen[1].contains(&ids::HIT), "{:?}", seen[1]);
-    // Keep shooting until he dies.
-    for _ in 0..12 {
-        if s.npc_state(v) == Some(NpcState::Dead) {
-            break;
-        }
-        s.order_action(h, Order::Shoot, v).unwrap();
-        run(&mut s, &mut t, 60, &[h, v], &mut seen);
-    }
+    // Second arrow kills him outright.
+    s.order_action(h, Order::Shoot, v).unwrap();
+    run(&mut s, &mut t, 60, &[h, v], &mut seen);
     assert_eq!(s.npc_state(v), Some(NpcState::Dead));
     assert_eq!(s.sprites[v].anim, ids::HIT_DEAD);
     assert!(s.actions.projectiles.iter().all(|p| p.landed.is_some()));
+    // A fresh light soldier (<= 100 HP) dies in a single Robin arrow.
+    let v2 = soldier(&s, 1);
+    assert!(s.actions.npcs[&v2].health <= dmg as i32);
+    place_near(&mut s, h, v2, 200.0);
+    s.order_action(h, Order::Shoot, v2).unwrap();
+    let mut seen2 = vec![vec![], vec![]];
+    run(&mut s, &mut t, 80, &[h, v2], &mut seen2);
+    assert_eq!(s.npc_state(v2), Some(NpcState::Dead));
 }
 
 #[test]
@@ -768,4 +776,195 @@ fn pickpocket_unaware_npc_and_crouched_search() {
         seen[0]
     );
     assert_eq!(s2.actions.purse, 4500);
+}
+
+/// `order_shoot_target` shoots `SpriteKind::Target` (`BOOM` objects) and records the hit in
+/// `drain_target_arrow_hits`, and `Step::Play { effect: Effect::Shoot }` approaching back inside
+/// `SHOOT_RANGE` stops cleanly instead of self-cancelling.
+#[test]
+fn shoot_target_records_hit_and_approach_does_not_self_cancel() {
+    let Some((mut s, mut t)) = scene() else { return };
+    let h = hero(&s, "RobinHood");
+    // Spawn a visible `SpriteKind::Target` (`BOOM`) 180 px from Robin.
+    let mut target_sp = s.sprites[h].clone();
+    let hp = s.feet_of(h);
+    let tp = ((hp.0 + 180.0).round() as i32, hp.1.round() as i32);
+    target_sp.kind = SpriteKind::Target;
+    target_sp.hidden = false;
+    target_sp.motion = None;
+    target_sp.walk = None;
+    target_sp.pos = tp;
+    target_sp.origin = tp;
+    let target_idx = s.sprites.len();
+    s.sprites.push(target_sp);
+    let ti = s.world.targets.targets.len();
+    s.world.targets.targets.push(crate::world::TargetItem {
+        index: ti,
+        sprite: Some(target_idx),
+        initial_flags: crate::world::TARGET_FLAG_ARROW,
+        flags: crate::world::TARGET_FLAG_ARROW,
+        x: tp.0 as i16,
+        y: tp.1 as i16,
+        facing: 0,
+        anim: 0,
+        area: 0,
+        layer: 0,
+        rhs: String::new(),
+        object: String::new(),
+        poly: Vec::new(),
+        script: None,
+        active: true,
+    });
+
+    let arrows0 = s.actions.heroes[&h].arrows();
+    s.order_shoot_target(h, target_idx).unwrap();
+    let mut seen = vec![vec![]];
+    run(&mut s, &mut t, 120, &[h], &mut seen);
+    assert_eq!(s.actions.heroes[&h].arrows(), arrows0 - 1);
+    assert!(s.drain_target_arrow_hits().is_empty());
+    assert_eq!(
+        s.world.targets.drain_events(),
+        vec![crate::world::TargetEvent::Arrow { target: ti, hero: h }]
+    );
+
+    // Simulate `Step::Play { effect: Effect::Shoot }` when target drifts past SHOOT_RANGE during
+    // `BOW_DRAW`, triggers an approach, and then comes back inside `SHOOT_RANGE`: must shoot, not cancel.
+    let v = soldier(&s, 0);
+    let nav = s.nav.clone().unwrap();
+    let ha = s.sprites[h].motion.as_deref().unwrap().area.unwrap();
+    let hp0 = s.feet_of(h);
+    // Pick walkable, reachable near (< SHOOT_RANGE) and far (> SHOOT_RANGE) spots for `v`.
+    let place_char = |s: &mut Scene, idx: usize, area: usize, pos: (f32, f32)| {
+        let layer = nav.areas[area].layer;
+        let sp = &mut s.sprites[idx];
+        let a = sp.object().anchor;
+        if let Some(m) = sp.motion.as_deref_mut() {
+            m.pos = pos;
+            m.area = Some(area);
+            m.layer = layer;
+            m.path.clear();
+            m.next = 0;
+        }
+        sp.pos = (pos.0.round() as i32, pos.1.round() as i32);
+        sp.origin = (sp.pos.0 - a.0 as i32, sp.pos.1 - a.1 as i32);
+    };
+    let all_wps: Vec<(usize, (f32, f32))> = nav
+        .areas
+        .iter()
+        .enumerate()
+        .flat_map(|(ai, area)| area.waypoints.iter().map(move |&wp| (ai, wp)))
+        .collect();
+    let (near_a, near_p) = all_wps
+        .iter()
+        .copied()
+        .filter(|&(ai, p)| {
+            let d = ground_dist(hp0, p);
+            d > 120.0
+                && d < SHOOT_RANGE - 100.0
+                && nav.find_path_caps(ha, hp0, ai, p, crate::nav::Caps::ALL).is_some()
+        })
+        .min_by(|a, b| ground_dist(hp0, a.1).total_cmp(&ground_dist(hp0, b.1)))
+        .expect("reachable near waypoint for shoot approach test");
+    let (far_a, far_p) = all_wps
+        .iter()
+        .copied()
+        .filter(|&(ai, p)| {
+            let d = ground_dist(hp0, p);
+            d > SHOOT_RANGE + 40.0
+                && d < SHOOT_RANGE + 220.0
+                && nav.find_path_caps(ha, hp0, ai, p, crate::nav::Caps::ALL).is_some()
+        })
+        .min_by(|a, b| ground_dist(hp0, a.1).total_cmp(&ground_dist(hp0, b.1)))
+        .expect("reachable far waypoint for shoot approach test");
+    place_char(&mut s, v, near_a, near_p);
+    s.drain_action_events();
+    s.order_action(h, Order::Shoot, v).unwrap();
+    // Step until `BOW_DRAW` starts, then pull target onto walkable `far_p` beyond `SHOOT_RANGE`
+    // so `Step::Play` enters its shoot-approach, walks back in range, and shoots without cancelling.
+    let mut fired = false;
+    let mut cancelled = false;
+    let mut pulled = false;
+    for _ in 0..400 {
+        run(&mut s, &mut t, 1, &[h], &mut seen);
+        if !pulled && s.sprites[h].anim == ids::BOW_DRAW {
+            pulled = true;
+            place_char(&mut s, v, far_a, far_p);
+        }
+        for e in s.drain_action_events() {
+            fired |= matches!(e, ActionEvent::ArrowShot { by, target, .. } if by == h && target == v);
+            cancelled |= matches!(e, ActionEvent::Cancelled { hero, .. } if hero == h);
+        }
+        if fired {
+            break;
+        }
+    }
+    assert!(pulled, "BOW_DRAW never started");
+    assert!(fired && !cancelled, "shoot approach self-cancelled: fired={fired} cancelled={cancelled}");
+}
+
+/// `is_hostile_npc` distinguishes hostile enemy guards from civilians, allies, and heroes;
+/// `order_context` never punches or sword-attacks standing non-hostile NPCs.
+#[test]
+fn is_hostile_npc_and_order_context_skip_non_hostiles() {
+    let Some((mut s, _)) = scene() else { return };
+    let h = hero(&s, "RobinHood");
+    let guard = soldier(&s, 0);
+    assert!(s.is_hostile_npc(guard));
+    assert!(!s.is_hostile_npc(h));
+
+    // Any civilian in the mission is non-hostile and cannot be punched by `order_context`.
+    if let Some((&civ, _)) = s.actions.npcs.iter().find(|(_, n)| n.is_civilian) {
+        assert!(!s.is_hostile_npc(civ));
+        s.actions.npcs.get_mut(&civ).unwrap().money = 0;
+        assert_eq!(s.order_context(h, civ, false), Err("not hostile"));
+    }
+    // A friendly (ally) AI role is also non-hostile and rejected by `order_context`.
+    if let Some(k) = s.ai.npc_of(guard) {
+        s.ai.npcs[k].role = crate::ai::Role::Friendly;
+        assert!(!s.is_hostile_npc(guard));
+        assert_eq!(s.order_context(h, guard, false), Err("not hostile"));
+        // Restoring Guard role allows normal context punch/sword again.
+        s.ai.npcs[k].role = crate::ai::Role::Guard;
+        assert!(s.is_hostile_npc(guard));
+        assert!(matches!(s.order_context(h, guard, false), Ok(Order::Punch | Order::Sword)));
+    }
+}
+
+/// `apply_bonus_item` refills a hero's action slot capped at `profile.cpf` max ammo, falls back to
+/// another active hero when the collector doesn't carry the item or is full, and handles food↔meat.
+#[test]
+fn apply_bonus_item_refills_and_caps_with_party_fallback() {
+    let Some((mut s, _)) = scene() else { return };
+    let robin = hero(&s, "RobinHood");
+    let john = hero(&s, "LittleJohn");
+    let tuck = hero(&s, "Friar Tuck");
+
+    // Full arrows: returns false and leaves count unchanged.
+    assert_eq!(s.actions.heroes[&robin].arrows(), 12);
+    assert!(!s.apply_bonus_item(robin, ITEM_BOW, 5));
+    assert_eq!(s.actions.heroes[&robin].arrows(), 12);
+
+    // Spend arrows and refill directly on Robin, capped at 12.
+    s.actions.heroes.get_mut(&robin).unwrap().ammo[0] = 9;
+    assert!(s.apply_bonus_item(robin, ITEM_BOW, 5));
+    assert_eq!(s.actions.heroes[&robin].arrows(), 12);
+
+    // Collector Little John doesn't carry arrows -> falls back to Robin.
+    s.actions.heroes.get_mut(&robin).unwrap().ammo[0] = 4;
+    assert!(s.apply_bonus_item(john, ITEM_BOW, 3));
+    assert_eq!(s.actions.heroes[&robin].arrows(), 7);
+
+    // Food (item 13) refills Tuck's leg of lamb (item 14) slot via 13↔14 fallback (`0x49d590`).
+    let meat_slot = s.actions.heroes[&tuck]
+        .stats
+        .as_ref()
+        .unwrap()
+        .slots
+        .iter()
+        .position(|&id| id == ITEM_MEAT)
+        .expect("Tuck carries ITEM_MEAT");
+    let max_meat = s.actions.heroes[&tuck].stats.as_ref().unwrap().ammo[meat_slot];
+    s.actions.heroes.get_mut(&tuck).unwrap().ammo[meat_slot] = 1;
+    assert!(s.apply_bonus_item(robin, ITEM_FOOD, 2));
+    assert_eq!(s.actions.heroes[&tuck].ammo[meat_slot], 3.min(max_meat));
 }

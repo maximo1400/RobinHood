@@ -189,9 +189,13 @@ pub fn sprite_contains_point(
 /// A reachable jump / climb landing: `(walk area, landing point, upwards)`.
 pub type Crossing = (usize, (f32, f32), bool);
 
-/// Depth-sort key for a map element: its baseline polygon if present, else its anchor, else its bottom.
+/// Depth-sort key for a map element: background ground animations (`flags[2] == 0, z == 0`, empty
+/// baseline polygon — e.g. river/water animations) sort behind all characters; otherwise its
+/// baseline polygon if present, else its anchor, else its bottom.
 fn element_sort_y(e: &Element, obj: &RhsObject) -> i32 {
-    if let Some(max) = e.poly.iter().map(|p| p.1 as i32).max() {
+    if e.poly.is_empty() && e.flags[2] == 0 && e.z == 0 {
+        i32::MIN + 1
+    } else if let Some(max) = e.poly.iter().map(|p| p.1 as i32).max() {
         max
     } else if obj.anchor != (0, 0) {
         e.y as i32 + obj.anchor.1 as i32
@@ -619,6 +623,9 @@ impl Scene {
         let mut n = 0;
         let mut moved = Vec::new();
         for (&i, &(area, goal)) in who.iter().zip(&targets) {
+            if self.hero_down(i) {
+                continue;
+            }
             let s = &self.sprites[i];
             let Some(m) = s.motion.as_deref() else {
                 continue;
@@ -645,8 +652,9 @@ impl Scene {
                 moved.push(i);
             }
         }
-        // The new order replaces a walk paused by a blow (`crate::actions`).
+        // The new order replaces a walk paused by a blow (`crate::actions`) or pending target walk.
         for i in moved {
+            self.world.targets.cancel_pending(Some(i));
             self.drop_paused_walk(i);
         }
         n
@@ -716,10 +724,16 @@ impl Scene {
         }
         // Hero actions, arrows, knocked-out timers (`crate::actions`).
         self.step_actions(tick);
-        // World objects: scrolls pickup and mobile carts (`crate::world`).
+        for (target_sprite, shooter_sprite) in self.drain_target_arrow_hits() {
+            self.world
+                .targets
+                .on_arrow_hit_sprite(target_sprite, shooter_sprite);
+        }
+        // World objects: scrolls/bonuses/targets pickup and mobile carts (`crate::world`).
         let mut world = std::mem::take(&mut self.world);
         world.step(tick, &mut self.sprites);
         self.world = world;
+        self.apply_collected_bonuses();
     }
 
     /// Nearest `BUSH` hiding spot at map point `p` (within `BUSH_RADIUS`), ignoring layer.
@@ -758,6 +772,7 @@ impl Scene {
 
     /// Order `hero` to walk to and collect `scroll_idx` (or pick up immediately if already in reach).
     pub fn order_collect_scroll(&mut self, hero: usize, scroll_idx: usize) -> bool {
+        self.world.targets.cancel_pending(Some(hero));
         let Some(s) = self.world.scrolls.scrolls.get(scroll_idx) else {
             return false;
         };
@@ -799,6 +814,7 @@ impl Scene {
 
     /// Order `hero` to walk to and pick up `bonus_idx` (or collect immediately if already in reach).
     pub fn order_collect_bonus(&mut self, hero: usize, bonus_idx: usize) -> bool {
+        self.world.targets.cancel_pending(Some(hero));
         let Some(b) = self.world.bonuses.bonuses.get(bonus_idx) else {
             return false;
         };
@@ -807,16 +823,121 @@ impl Scene {
         }
         let target = (b.x as f32, b.y as f32);
         match self.order_walk_to_pickup(hero, target, crate::world::BONUS_PICKUP_REACH) {
-            Some(true) => self
-                .world
-                .bonuses
-                .collect_now(hero, bonus_idx, &mut self.sprites)
-                .is_some(),
+            Some(true) => {
+                let collected = self
+                    .world
+                    .bonuses
+                    .collect_now(hero, bonus_idx, &mut self.sprites)
+                    .is_some();
+                if collected {
+                    self.apply_collected_bonuses();
+                }
+                collected
+            }
             Some(false) => {
                 self.world.bonuses.pending = Some((hero, bonus_idx));
                 true
             }
             None => false,
+        }
+    }
+
+    /// Visible active `BOOM` target under map point `p` at `self.actions.now`.
+    pub fn target_at(&self, p: (f32, f32)) -> Option<usize> {
+        self.target_at_tick(p, self.actions.now)
+    }
+
+    /// Visible active `BOOM` target under map point `p` at `tick`.
+    pub fn target_at_tick(&self, p: (f32, f32), tick: u64) -> Option<usize> {
+        self.world
+            .targets
+            .target_at(p, &self.sprites, &self.frame_sizes, tick)
+    }
+
+    /// True if hero sprite `hero` has `profile.cpf` skill `skill`.
+    pub fn hero_has_skill(&self, hero: usize, skill: u32) -> bool {
+        self.actions
+            .heroes
+            .get(&hero)
+            .and_then(|h| h.stats.as_ref())
+            .is_some_and(|st| st.has_skill(skill))
+    }
+
+    /// Resolve the walk-up interaction kind for `BOOM` target `target` with `hero`.
+    pub fn target_interact_kind(
+        &self,
+        hero: usize,
+        target: usize,
+    ) -> Option<crate::world::TargetInteractKind> {
+        self.world
+            .targets
+            .interact_kind(target, |sk| self.hero_has_skill(hero, sk), false)
+    }
+
+    /// Order `hero` to walk to and interact with `BOOM` `target_idx` using `kind`.
+    pub fn order_interact_target(
+        &mut self,
+        hero: usize,
+        target_idx: usize,
+        kind: crate::world::TargetInteractKind,
+    ) -> bool {
+        if self.hero_down(hero) {
+            return false;
+        }
+        let target_pos = {
+            let Some(t) = self.world.targets.targets.get(target_idx) else {
+                return false;
+            };
+            if !t.active || t.sprite.is_some_and(|si| self.sprites[si].hidden) {
+                return false;
+            }
+            let hpos = self.feet_of(hero);
+            let mut best_pos = (t.x as f32, t.y as f32);
+            let mut best_d = crate::actions::ground_dist(hpos, best_pos);
+            for &(px, py) in &t.poly {
+                let cand = (px as f32, py as f32);
+                let d = crate::actions::ground_dist(hpos, cand);
+                if d < best_d {
+                    best_d = d;
+                    best_pos = cand;
+                }
+            }
+            best_pos
+        };
+        self.cancel_actions(&[hero]);
+        self.drop_paused_walk(hero);
+        match self.order_walk_to_pickup(hero, target_pos, crate::world::TARGET_INTERACT_REACH) {
+            Some(true) => {
+                self.world.targets.cancel_pending(Some(hero));
+                self.world.targets.events.push(crate::world::TargetEvent::Interact {
+                    target: target_idx,
+                    hero,
+                    kind,
+                });
+                true
+            }
+            Some(false) => self.world.targets.order_walk_to_interact_kind(hero, target_idx, kind),
+            None => false,
+        }
+    }
+
+    fn apply_collected_bonuses(&mut self) {
+        for ev in self.world.bonuses.drain_action_effects() {
+            let crate::world::BonusEvent::Collected { hero, kind, value, .. } = ev;
+            match crate::world::bonus_effect(kind, value) {
+                Some(crate::world::BonusEffect::AddItem { item_id, amount }) => {
+                    self.apply_bonus_item(hero, item_id, amount);
+                }
+                Some(crate::world::BonusEffect::AddMoney(amount)) => {
+                    self.actions.purse = self.actions.purse.saturating_add(amount);
+                }
+                Some(
+                    crate::world::BonusEffect::Clover
+                    | crate::world::BonusEffect::Shield
+                    | crate::world::BonusEffect::Relic(_),
+                )
+                | None => {}
+            }
         }
     }
 
@@ -836,6 +957,7 @@ impl Scene {
             .as_deref()
             .map_or((hs.pos.0 as f32, hs.pos.1 as f32), |m| m.pos);
         if crate::actions::ground_dist(hpos, target) <= reach {
+            self.cancel_actions(&[hero]);
             return Some(true);
         }
         let destination = self
@@ -1394,5 +1516,91 @@ mod tests {
             "{:?}",
             m.pos
         );
+    }
+
+    #[test]
+    fn ground_water_elements_sort_behind_heroes() {
+        let Some(gd) = test_game_data() else { return };
+        let s = Scene::load(&gd, "Sherwood").unwrap();
+        let hero_min_y = s
+            .sprites
+            .iter()
+            .filter(|sp| sp.kind == SpriteKind::Hero)
+            .map(|sp| sp.sort_y)
+            .min()
+            .unwrap();
+        let bg_water_count = s
+            .level
+            .elements
+            .iter()
+            .filter(|e| e.poly.is_empty() && e.flags[2] == 0 && e.z == 0)
+            .count();
+        assert!(bg_water_count > 0, "expected background FLIM elements in sherwood");
+        assert!(
+            s.sprites.iter().any(|sp| sp.kind == SpriteKind::Element && sp.sort_y == i32::MIN + 1),
+            "expected background elements to sort at i32::MIN + 1"
+        );
+        // Every background ground/water element appears before all heroes in placements().
+        let order: Vec<SpriteKind> = s
+            .placements(0)
+            .filter(|(sp, _)| {
+                (sp.kind == SpriteKind::Element && sp.sort_y == i32::MIN + 1)
+                    || sp.kind == SpriteKind::Hero
+            })
+            .map(|(sp, _)| sp.kind)
+            .collect();
+        let first_hero = order.iter().position(|&k| k == SpriteKind::Hero).unwrap();
+        let last_bg = order.iter().rposition(|&k| k == SpriteKind::Element).unwrap();
+        assert!(last_bg < first_hero, "water/ground element sorted after hero (hero_min_y={hero_min_y})");
+    }
+
+    #[test]
+    fn downed_hero_ignores_move_and_bonus_arrows_refill() {
+        let Some(gd) = test_game_data() else { return };
+        let mut s = Scene::load(&gd, "H01_Lin_VL").unwrap();
+        let h = s.heroes()[0];
+        let p = s.feet_of(h);
+        s.on_hero_hit(h, None, crate::actions::Hit { health: 0, ko: 1000 });
+        assert!(s.hero_down(h));
+        let nav = s.nav.as_ref().unwrap();
+        let (ga, gp) = nav.resolve((p.0 + 40.0, p.1), None, 32).unwrap();
+        assert_eq!(s.order_move_into(&[h], ga, gp, false), 0);
+        assert!(!s.sprites[h].motion.as_deref().unwrap().is_moving());
+
+        // Fresh scene with active hero collecting arrow bonus (kind 0).
+        let mut s2 = Scene::load(&gd, "H01_Lin_VL").unwrap();
+        let robin = *s2
+            .actions
+            .heroes
+            .keys()
+            .find(|&&i| s2.sprites[i].label.starts_with("RobinHood"))
+            .unwrap();
+        let arrow_bonus = s2
+            .world
+            .bonuses
+            .bonuses
+            .iter()
+            .position(|b| b.kind == 0)
+            .expect("H01 arrow bonus");
+        let bonus = &s2.world.bonuses.bonuses[arrow_bonus];
+        let bp = (bonus.x as f32, bonus.y as f32);
+        let ba = s2.nav.as_ref().unwrap().locate(bp, None);
+        {
+            let m = s2.sprites[robin].motion.as_deref_mut().unwrap();
+            m.pos = bp;
+            m.area = ba;
+        }
+        s2.sprites[robin].pos = (bonus.x as i32, bonus.y as i32);
+        let slot = s2.actions.heroes[&robin]
+            .stats
+            .as_ref()
+            .unwrap()
+            .slots
+            .iter()
+            .position(|&id| id == crate::actions::ITEM_BOW)
+            .unwrap();
+        s2.actions.heroes.get_mut(&robin).unwrap().ammo[slot] = 2;
+        assert!(s2.order_collect_bonus(robin, arrow_bonus));
+        assert!(s2.actions.heroes[&robin].arrows() > 2);
     }
 }

@@ -93,9 +93,14 @@ impl ScriptRuntime {
         let mut host = EngineHost::new(world);
         for ei in 0..host.world.entities.len() {
             if let Some(s) = host.world.entities[ei].sprite
-                && let Some(st) = scene.actions.heroes.get(&s).and_then(|h| h.stats.as_ref())
+                && let Some(h) = scene.actions.heroes.get(&s)
             {
-                host.set_pc_table(ei, st.slots, st.skills);
+                if let Some(st) = h.stats.as_ref() {
+                    host.set_pc_table(ei, st.slots, st.skills);
+                }
+                // Property 0 = PC arrow ammo (`GetProperty(_, 0)` at `0x571ff4`, used by H07
+                // archery contest `iNumberOfArrowAtTheBeginning`).
+                host.world.entities[ei].properties.insert(0, h.arrows() as i32);
             }
         }
         ScriptRuntime {
@@ -265,6 +270,7 @@ impl ScriptRuntime {
         self.sync_ai(scene);
         self.scrolls_taken(scene);
         self.bonuses_taken(scene);
+        self.targets_activated(scene);
         self.launch_sequences();
         self.player.tick(&mut self.host, scene);
         step_movement(&mut self.host);
@@ -323,12 +329,61 @@ impl ScriptRuntime {
     }
 
     /// Bonus items a hero picked up this tick (`BonusEvent::Collected` from `Scene::world.bonuses`):
-    /// marks the ZORG bonus entity picked up so `#235 IsBonusItemPickedUp` sees it.
+    /// marks the ZORG bonus entity picked up so `#235 IsBonusItemPickedUp` sees it, and credits
+    /// `BONUS_GoldBagsRansom` (`AddMoney`) to the script/campaign purse (`FUN_00450b60(1, amount)`).
     fn bonuses_taken(&mut self, scene: &mut Scene) {
         for ev in scene.drain_bonus_events() {
-            let crate::world::BonusEvent::Collected { bonus, .. } = ev;
+            let crate::world::BonusEvent::Collected { bonus, kind, value, .. } = ev;
+            if let Some(crate::world::BonusEffect::AddMoney(amount)) =
+                crate::world::bonus_effect(kind, value)
+            {
+                self.host.purse += amount;
+            }
             let Some(be) = self.host.world.slot_entity(EntityKind::Bonus, bonus) else { continue };
             self.host.mark_bonus_picked_up(be);
+        }
+    }
+
+    /// `BOOM` targets hit or interacted with this tick (`TargetEvent` from `Scene::world.targets`):
+    /// dispatches the target class's `ActivatedBy*` handler (`RHElementTarget::HandleEvent`,
+    /// `0x4bc1d0..0x4bc374`, `0x4bae60`) with the acting hero handle as argument and context.
+    fn targets_activated(&mut self, scene: &mut Scene) {
+        for ev in scene.world.targets.drain_events() {
+            let (target, hero, handler, fallback) = match ev {
+                crate::world::TargetEvent::Arrow { target, hero } => {
+                    (target, hero, "ActivatedByArrow", None)
+                }
+                crate::world::TargetEvent::Stone { target, hero } => {
+                    (target, hero, "ActivatedByStone", None)
+                }
+                crate::world::TargetEvent::Apple { target, hero } => {
+                    (target, hero, "ActivatedByApple", None)
+                }
+                crate::world::TargetEvent::Heal { target, hero } => {
+                    (target, hero, "ActivatedByHeal", None)
+                }
+                crate::world::TargetEvent::Interact { target, hero, kind } => {
+                    let fb = (kind == crate::world::TargetInteractKind::Search)
+                        .then_some("ActivatedBySearch");
+                    (target, hero, kind.script_handler(), fb)
+                }
+            };
+            let Some(te) = self.host.world.slot_entity(EntityKind::Target, target) else {
+                continue;
+            };
+            let Some(ci) = self.entity_class[te] else {
+                continue;
+            };
+            let he = self.host.world.entity_of_sprite(hero);
+            let arg = he.map_or(0, |h| handle(tag::ACTOR, h) as i32);
+            let chosen = if self.vm.script.classes[ci].func(handler).is_some() {
+                handler
+            } else if let Some(fb) = fallback.filter(|f| self.vm.script.classes[ci].func(f).is_some()) {
+                fb
+            } else {
+                continue;
+            };
+            self.call(ci, chosen, &[arg], he);
         }
     }
 
@@ -370,6 +425,15 @@ impl ScriptRuntime {
                     }
                 }
             }
+        }
+        for (gate, slot, value) in self.host.take_gate_flag_ops() {
+            scene
+                .world
+                .patches
+                .set_gate_flag(gate, slot, value, scene.nav.as_mut());
+        }
+        for target in self.host.take_target_take_ops() {
+            scene.world.targets.toggle_take_target(target);
         }
     }
 
@@ -433,6 +497,8 @@ impl ScriptRuntime {
                     }
                     _ => {}
                 }
+                // Keep PC arrow count synced to script property 0 (`0x571ff4`).
+                e.properties.insert(0, h.arrows() as i32);
             }
         }
         let mut actions_to_sync = Vec::new();
@@ -498,13 +564,23 @@ impl ScriptRuntime {
     }
 
     /// Push script `e.money` back to `Scene::actions.npcs` so `SetProperty(_, 1, _)` /
-    /// `ConfiscateMoney` stay visible to hero stealing.
+    /// `ConfiscateMoney` stay visible to hero stealing, and push script PC arrow property 0 back
+    /// to `Scene::actions.heroes`.
     fn sync_money_to_scene(&self, scene: &mut Scene) {
         for e in &self.host.world.entities {
-            if let Some(s) = e.sprite
-                && let Some(n) = scene.actions.npcs.get_mut(&s)
-            {
-                n.money = e.money;
+            if let Some(s) = e.sprite {
+                if let Some(n) = scene.actions.npcs.get_mut(&s) {
+                    n.money = e.money;
+                }
+                if let Some(h) = scene.actions.heroes.get_mut(&s)
+                    && let Some(&v) = e.properties.get(&0)
+                    && let Some(slot) = h
+                        .stats
+                        .as_ref()
+                        .and_then(|st| st.slots.iter().position(|&id| id == 1))
+                {
+                    h.ammo[slot] = v.max(0) as u16;
+                }
             }
         }
     }
@@ -571,6 +647,9 @@ impl ScriptRuntime {
         for (i, g) in w.gates.iter_mut().enumerate() {
             if i < scene.world.patches.door_enabled.len() {
                 g.activation = scene.is_gate_open(i);
+            }
+            if let Some(&flags) = scene.world.patches.door_flags.get(i) {
+                g.flags = flags;
             }
         }
         for e in w.entities.iter_mut().filter(|e| e.kind == EntityKind::Cart) {
@@ -644,18 +723,33 @@ impl ScriptRuntime {
         for e in self.host.world.entities.iter().filter(|e| e.kind == EntityKind::Cart) {
             scene.set_cart_active(e.slot, e.active && !e.removed);
         }
+        for e in self.host.world.entities.iter().filter(|e| e.kind == EntityKind::Target) {
+            scene.world.targets.set_active(e.slot, e.present());
+            // Keep `#247 TransformHandleTargetToTakeTarget` flag toggle in sync across save/load.
+            if e.take_target
+                && let Some(t) = scene.world.targets.targets.get(e.slot)
+                && t.flags & crate::world::TARGET_FLAG_TAKE == 0
+                && t.flags & crate::world::TARGET_FLAG_SEARCH != 0
+            {
+                scene.world.targets.toggle_take_target(e.slot);
+            }
+        }
         for (ei, e) in self.host.world.entities.iter().enumerate() {
             let Some(sp) = e.sprite.and_then(|i| scene.sprites.get_mut(i)) else { continue };
             if e.kind == EntityKind::Patch {
                 // `world::PatchSystem` draws present patches (on/off groups); scripts only hide them.
-                if !e.present() || e.invisible {
+                // Note: `SetInvisible` (`#180`, `actor+0x23e`) is AI stealth (`0x489021`), NOT sprite hidden!
+                if !e.present() {
                     sp.hidden = true;
                 }
                 continue;
             }
             let carried = self.host.carried_corpses().values().any(|&c| c == ei);
             let picked = e.kind == EntityKind::Bonus && self.host.is_bonus_picked_up(ei);
-            sp.hidden = !e.present() || e.invisible || carried || picked;
+            // `SetInvisible` (`#180`, `BYTE [actor+0x23e]`) only hides the character from AI sight
+            // checks (`0x489021`), never from rendering (e.g. H07_Not_MK disguises Robin Hood and
+            // the competing archer with `SetInvisible(..., 1)` during the archery contest).
+            sp.hidden = !e.present() || carried || picked;
             if !e.scripted || e.moving.is_some_and(|m| m.delegated) {
                 continue;
             }
@@ -699,10 +793,7 @@ impl ScriptRuntime {
         }
         // Present patches: `world::PatchSystem` redraws them (idempotent; restores a re-activated one).
         for (i, p) in self.host.world.patches.iter().enumerate() {
-            if p.entity.is_some_and(|e| {
-                let e = &self.host.world.entities[e];
-                e.present() && !e.invisible
-            }) {
+            if p.entity.is_some_and(|e| self.host.world.entities[e].present()) {
                 scene.set_patch_anim_active(i, p.anim_active);
             }
         }

@@ -71,6 +71,8 @@ pub struct MenuSettings {
     pub transparent_shadows: bool,
     pub alpha_fov: bool,
     pub display_outlines: bool,
+    pub auto_continue_melee: bool,
+    pub upscale_mode: crate::render::UpscaleMode,
     pub difficulty: Difficulty,
     pub key_set: KeySet,
 }
@@ -84,6 +86,8 @@ impl Default for MenuSettings {
             transparent_shadows: true,
             alpha_fov: true,
             display_outlines: true,
+            auto_continue_melee: true,
+            upscale_mode: crate::render::UpscaleMode::Linear,
             difficulty: Difficulty::Medium,
             key_set: KeySet::Wasd,
         }
@@ -115,6 +119,7 @@ enum BtnAction {
     ConfirmOptions,
     CancelOptions,
     SetDifficulty(Difficulty),
+    SetUpscaleMode(crate::render::UpscaleMode),
     SetKeySet(KeySet),
     StartSelectedMission,
     BackToMain,
@@ -145,6 +150,7 @@ enum ToggleId {
     TransparentShadows,
     AlphaFov,
     DisplayOutlines,
+    AutoContinueMelee,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -378,6 +384,10 @@ impl Menu {
                             ToggleId::DisplayOutlines => {
                                 self.settings.display_outlines = !self.settings.display_outlines
                             }
+                            ToggleId::AutoContinueMelee => {
+                                self.settings.auto_continue_melee =
+                                    !self.settings.auto_continue_melee
+                            }
                         }
                         play_sfx(&mut audio, SFX_CLICK);
                         Some(UiAction::UpdateSettings(self.settings))
@@ -576,6 +586,11 @@ impl Menu {
             BtnAction::SetDifficulty(d) => {
                 play_sfx(&mut audio, SFX_CLICK);
                 self.settings.difficulty = d;
+                Some(UiAction::UpdateSettings(self.settings))
+            }
+            BtnAction::SetUpscaleMode(m) => {
+                play_sfx(&mut audio, SFX_CLICK);
+                self.settings.upscale_mode = m;
                 Some(UiAction::UpdateSettings(self.settings))
             }
             BtnAction::SetKeySet(k) => {
@@ -810,7 +825,7 @@ impl Menu {
             }
             MenuScreen::Options => {
                 let pw = 520;
-                let ph = 600;
+                let ph = 640;
                 let px = (vw - pw) / 2;
                 let py = (vh - ph) / 2;
                 let sx = px + 244;
@@ -838,20 +853,26 @@ impl Menu {
                 toggles.push(ToggleSpec {
                     id: ToggleId::TransparentShadows,
                     label: self.label_or(sys, 48, "Transparent shadows"),
-                    rect: RectI::new(sx + 162, py + 244, 44, 42),
+                    rect: RectI::new(sx + 162, py + 236, 44, 38),
                     checked: self.settings.transparent_shadows,
                 });
                 toggles.push(ToggleSpec {
                     id: ToggleId::AlphaFov,
                     label: self.label_or(sys, 47, "Alpha field of vision"),
-                    rect: RectI::new(sx + 162, py + 290, 44, 42),
+                    rect: RectI::new(sx + 162, py + 274, 44, 38),
                     checked: self.settings.alpha_fov,
                 });
                 toggles.push(ToggleSpec {
                     id: ToggleId::DisplayOutlines,
                     label: self.label_or(sys, 168, "Display outlines"),
-                    rect: RectI::new(sx + 162, py + 336, 44, 42),
+                    rect: RectI::new(sx + 162, py + 312, 44, 38),
                     checked: self.settings.display_outlines,
+                });
+                toggles.push(ToggleSpec {
+                    id: ToggleId::AutoContinueMelee,
+                    label: "Auto-continue melee".to_string(),
+                    rect: RectI::new(sx + 162, py + 350, 44, 38),
+                    checked: self.settings.auto_continue_melee,
                 });
 
                 let diff_y = py + 394;
@@ -874,7 +895,28 @@ impl Menu {
                     });
                 }
 
-                let ks_y = py + 440;
+                let filter_y = py + 436;
+                let fbw = 88;
+                let fgap = 6;
+                let fx0 = px + 460 - (fbw * 3 + fgap * 2);
+                for (i, (label, mode)) in [
+                    ("Nearest", crate::render::UpscaleMode::Nearest),
+                    ("Smooth", crate::render::UpscaleMode::Linear),
+                    ("Sharp 2x", crate::render::UpscaleMode::Sharp2x),
+                ]
+                .into_iter()
+                .enumerate()
+                {
+                    buttons.push(BtnSpec {
+                        rect: RectI::new(fx0 + i as i32 * (fbw + fgap), filter_y, fbw, 34),
+                        label: label.to_string(),
+                        action: BtnAction::SetUpscaleMode(mode),
+                        enabled: true,
+                        selected: self.settings.upscale_mode == mode,
+                    });
+                }
+
+                let ks_y = py + 480;
                 let kbw = 150;
                 let gap = 5;
                 let kx0 = px + pw - 20 - (kbw * 3 + gap * 2);
@@ -895,7 +937,7 @@ impl Menu {
                     });
                 }
 
-                let act_y = py + 500;
+                let act_y = py + 536;
                 buttons.push(BtnSpec {
                     rect: RectI::new(px + 78, act_y, 168, 39),
                     label: self.label_or(sys, 15, "OK"),
@@ -1204,7 +1246,7 @@ impl Menu {
         }
 
         let pw = 520;
-        let ph = 600;
+        let ph = 640;
         let px = (vw - pw) / 2;
         let py = (vh - ph) / 2;
         // Stretch wide scroll 0xa2 (496x200) cleanly to 520x600 (or 496 centered)
@@ -1263,8 +1305,9 @@ impl Menu {
             let _ = tex.draw_rdo(canvas, sys, RDO_WAX, tg.checked, state, (tg.rect.x, tg.rect.y - 4))?;
         }
         if let Some(lf) = label_font {
+            tr.draw_line(canvas, lf, "Filtering", px + 60, py + 444)?;
             let ks_lbl = self.label_or(sys, 20, "Shortcuts");
-            tr.draw_line(canvas, lf, &ks_lbl, px + 60, py + 448)?;
+            tr.draw_line(canvas, lf, &ks_lbl, px + 60, py + 488)?;
         }
 
         self.draw_buttons(canvas, tex, tr, sys, &layout.buttons)?;

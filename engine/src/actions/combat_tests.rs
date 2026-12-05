@@ -502,9 +502,11 @@ fn crossbowman_shoots_a_hero() {
         seen[0]
     );
     assert!(hit, "arrow missed the hero");
+    // Crossbowman direct damage in `profile.cpf` section 2 record 3 (`0x4502e0`, file +0x26) is 20.
+    assert_eq!(s.arrow_damage_of(cb), 20);
     assert_eq!(
         s.actions.heroes[&h].health,
-        HERO_HEALTH as i32 - ARROW_DAMAGE as i32
+        HERO_HEALTH as i32 - s.arrow_damage_of(cb) as i32
     );
 }
 
@@ -1010,6 +1012,7 @@ fn sweep_floors_standing_hero() {
             let x = s.actions.heroes.get_mut(&h).unwrap();
             (x.health, x.ko_meter, x.state) = (100, 0, Some(NpcState::Active));
             (x.flat, x.rising, x.recover_at, x.resume) = (None, None, None, None);
+            (x.knock_grace_until, x.auto_counter) = (0, None);
         }
         s.cancel_actions(&[h]);
         s.hero_idle(h);
@@ -1027,6 +1030,12 @@ fn sweep_floors_standing_hero() {
         };
         if s.hero_down(h) {
             continue; // knocked out or killed: his own fall (44 / 41), no get-up
+        }
+        if health == 0 && ko == 0 {
+            // Fully parried blow must NOT floor a standing hero.
+            assert!(!s.hero_floored(h), "parried sweep floored standing Robin");
+            assert_ne!(s.sprites[h].anim, ids::FALL_KO);
+            continue;
         }
         assert_eq!(s.sprites[h].anim, ids::FALL_KO, "health {health} ko {ko}");
         assert!(s.hero_floored(h));
@@ -1078,7 +1087,7 @@ fn sweep_floors_standing_soldier() {
         }
         place_near(&mut s, h, g, 30.0);
         s.strike(h, g, sweep);
-        if !s.is_down(g) {
+        if !s.is_down(g) && s.sprites[g].anim == ids::FALL_KO {
             break;
         }
     }
@@ -1288,3 +1297,321 @@ fn knock_down_state_round_trips_save() {
     assert_eq!((y.flat, y.get_up, y.rising, y.resume.as_ref().map(|r| (r.0.len(), r.1))), before);
     assert_eq!(y.resume.as_ref().unwrap().0[0].pos, x.resume.as_ref().unwrap().0[0].pos);
 }
+
+/// A parried knockdown strike (`health == 0 && ko == 0`) must NOT floor a standing hero.
+#[test]
+fn parried_sweep_does_not_floor_standing_victim() {
+    let Some((mut s, h, g)) = h01_guard_a00() else { return };
+    let own = s.actions.npcs[&g].sword.unwrap();
+    let sweep = (0..9)
+        .find(|&k| sword::knocks_down(&s.actions.swords[own], k))
+        .expect("guard sweep");
+    // Give Robin 100% parry so the blow is guaranteed to be parried.
+    let hp = s.actions.heroes[&h].sword.unwrap();
+    let p = &mut s.actions.swords[hp];
+    (p.parry_front, p.parry_left, p.parry_back, p.parry_right, p.ko_resist) =
+        (100, 100, 100, 100, 100);
+    let st = s.actions.swords[own].strikes[sweep];
+    place_near(&mut s, h, g, (st.reach_min as f32 + st.reach_max as f32) / 2.0);
+    s.drain_action_events();
+    s.strike(g, h, sweep);
+    let ev = s.drain_action_events();
+    let parried = ev.iter().any(|e| {
+        matches!(*e, ActionEvent::Strike { by, target, health: 0, ko: 0, parried: true, .. } if by == g && target == h)
+    });
+    assert!(parried, "expected parried strike event: {ev:?}");
+    assert!(!s.hero_floored(h), "parried sweep floored standing hero");
+    assert_ne!(s.sprites[h].anim, ids::FALL_KO);
+}
+
+/// Ordering moves while knocked down next to an attacking knight (and while knocked out) never
+/// causes an infinite fall/get-up loop or overwrites `FALL_KO` with `WALK`.
+#[test]
+fn move_while_floored_or_knocked_out_never_loops_fall_getup() {
+    let Some((mut s, h, g)) = h01_guard_a00() else { return };
+    let Some(end) = walking_robin(&mut s, h, g) else { return };
+    let from = s.feet_of(h);
+    s.order_stop(&[h]);
+    let own = s.actions.npcs[&g].sword.unwrap();
+    let sweep = (0..9)
+        .find(|&k| sword::knocks_down(&s.actions.swords[own], k))
+        .expect("sweep");
+    let mut t = 1u64;
+    let mut seen = vec![vec![]];
+
+    // Part A: Hero is knocked flat; repeatedly spam move orders while down AND have the guard keep
+    // swinging sweeps at him while he rises. The grace window lets him rise once and walk away.
+    s.knock_flat(h, g, false);
+    assert!(s.hero_floored(h));
+    let mut get_up_starts = 0usize;
+    let mut prev_anim = s.sprites[h].anim;
+    for step in 0..120 {
+        if step % 4 == 0 && s.hero_floored(h) {
+            let _ = s.order_move(&[h], end, false);
+            assert!(
+                !matches!(s.sprites[h].anim, anim::ids::WALK | anim::ids::RUN),
+                "order_move flashed walk anim {} while floored at step {step}",
+                s.sprites[h].anim
+            );
+        }
+        // Guard tries to sweep right as Robin finishes getting up: grace period prevents re-flooring.
+        if step > 10 && !s.hero_floored(h) && step % 5 == 0 {
+            s.knock_flat(h, g, false);
+            let _ = sweep;
+        }
+        run(&mut s, &mut t, 1, &[h], &mut seen);
+        let cur = s.sprites[h].anim;
+        if cur == ids::GET_UP && prev_anim != ids::GET_UP {
+            get_up_starts += 1;
+        }
+        prev_anim = cur;
+        if !s.hero_floored(h) && ground_dist(s.feet_of(h), from) > 15.0 {
+            break;
+        }
+    }
+    assert_eq!(get_up_starts, 1, "hero looped GET_UP ({get_up_starts} times): {:?}", seen[0]);
+    assert!(!s.hero_floored(h), "hero never stood up: {:?}", seen[0]);
+    assert!(
+        ground_dist(s.feet_of(h), from) > 15.0,
+        "hero failed to walk away after rising: {:?}",
+        seen[0]
+    );
+
+    // Part B: Knocked-out hero ordered to move must never overwrite `FALL_KO` with `WALK`.
+    s.on_hero_hit(h, Some(g), Hit { health: 0, ko: 200 });
+    assert!(matches!(s.actions.heroes[&h].state, Some(NpcState::KnockedOut { .. })));
+    let _ = s.order_move(&[h], end, false);
+    assert_eq!(s.sprites[h].anim, ids::FALL_KO, "move overwrote KO FALL_KO anim");
+    run(&mut s, &mut t, 10, &[h], &mut seen);
+    assert_eq!(s.sprites[h].anim, ids::FALL_KO, "KO hero left FALL_KO after stepping");
+}
+
+/// An idle standing hero attacked in melee by a hostile guard immediately turns to face the
+/// attacker (so frontal parry applies) and automatically counterattacks; crouched heroes do not.
+#[test]
+fn idle_standing_hero_auto_faces_and_counterattacks_hostile_melee() {
+    let Some((mut s, h, g)) = h01_guard_a00() else { return };
+    // Place Robin standing idle, facing directly AWAY from the guard.
+    place_near(&mut s, h, g, 35.0);
+    let (pa, pt) = (s.feet_of(g), s.feet_of(h));
+    let toward_guard = dir_from_vector(pa.0 - pt.0, pa.1 - pt.1);
+    let away_dir = (toward_guard + 8) & 15;
+    s.face_dir(h, away_dir);
+    assert_eq!(s.dir_of(h), away_dir);
+
+    // Guard swings a non-knockdown melee strike (slot 0).
+    s.drain_action_events();
+    s.strike(g, h, 0);
+    // Robin immediately turned to face the guard before/on the blow.
+    assert_eq!(s.dir_of(h), toward_guard, "idle hero did not turn to face attacker");
+
+    // Step forward and confirm Robin automatically swings back at the guard.
+    let mut t = 1u64;
+    let mut seen = vec![vec![]];
+    let mut countered = false;
+    for _ in 0..80 {
+        run(&mut s, &mut t, 1, &[h], &mut seen);
+        for e in s.drain_action_events() {
+            if matches!(e, ActionEvent::Strike { by, target, .. } if by == h && target == g) {
+                countered = true;
+            }
+        }
+        if countered {
+            break;
+        }
+    }
+    assert!(countered, "idle hero did not auto-counterattack: anims {:?}", seen[0]);
+
+    // A crouched hero does NOT auto-counterattack when struck.
+    s.cancel_actions(&[h]);
+    s.order_crouch(h, true).unwrap();
+    run(&mut s, &mut t, 30, &[h], &mut seen);
+    assert!(s.crouched(h));
+    s.actions.npcs.get_mut(&g).unwrap().health = 200;
+    s.actions.npcs.get_mut(&g).unwrap().state = NpcState::Active;
+    s.drain_action_events();
+    s.strike(g, h, 0);
+    let mut crouched_counter = false;
+    for _ in 0..60 {
+        run(&mut s, &mut t, 1, &[h], &mut seen);
+        for e in s.drain_action_events() {
+            if matches!(e, ActionEvent::Strike { by, target, .. } if by == h && target == g) {
+                crouched_counter = true;
+            }
+        }
+    }
+    assert!(!crouched_counter, "crouched hero should not auto-counterattack");
+}
+
+#[test]
+fn auto_continue_melee_keeps_swinging_sword_and_punch_with_natural_cadence() {
+    let Some((mut s, h, g)) = h01_guard_a00() else { return };
+    // High health + zero AI intervention keeps the guard standing across multiple swings.
+    s.actions.npcs.get_mut(&g).unwrap().health = 800;
+    place_near(&mut s, h, g, 28.0);
+    s.drain_action_events();
+
+    // Safeguard 2 + 4: Order::Sword continues swinging as Sword at >= AUTO_MELEE_CADENCE_TICKS gap.
+    s.order_action(h, Order::Sword, g).unwrap();
+    let mut t = 1u64;
+    let mut seen = vec![vec![]];
+    let mut strike_ticks = Vec::new();
+    for _ in 0..160 {
+        run(&mut s, &mut t, 1, &[h], &mut seen);
+        for e in s.drain_action_events() {
+            if let ActionEvent::Strike { tick, by, target, .. } = e
+                && by == h
+                && target == g
+            {
+                strike_ticks.push(tick);
+            }
+        }
+        if strike_ticks.len() >= 3 {
+            break;
+        }
+    }
+    assert!(
+        strike_ticks.len() >= 2,
+        "Sword did not auto-continue against active hostile: ticks={strike_ticks:?} lock={:?}",
+        s.actions.heroes[&h].melee_lock
+    );
+    assert!(
+        strike_ticks[1] - strike_ticks[0] > AUTO_MELEE_CADENCE_TICKS,
+        "Auto-continue Sword swung faster than natural cadence: {strike_ticks:?}"
+    );
+    assert!(
+        seen[0].iter().all(|&a| a != ids::PUNCH),
+        "Sword lock switched to Punch: {:?}",
+        seen[0]
+    );
+
+    // Safeguard 2: Order::Punch preserves Punch (never upgrades to Sword kills) and repeats on
+    // still-conscious enemies. High guard health makes KO scale slowly so 2+ punches happen.
+    s.cancel_actions(&[h]);
+    let n = s.actions.npcs.get_mut(&g).unwrap();
+    n.health = 2000;
+    n.ko_meter = 0;
+    n.state = NpcState::Active;
+    n.recover_at = None;
+    seen[0].clear();
+    s.drain_action_events();
+    s.order_action(h, Order::Punch, g).unwrap();
+    let mut punch_hits = 0usize;
+    let mut sword_strikes = 0usize;
+    for _ in 0..180 {
+        run(&mut s, &mut t, 1, &[h], &mut seen);
+        for e in s.drain_action_events() {
+            match e {
+                ActionEvent::Hit { target, source, hit, .. }
+                    if target == g && source == Some(h) && hit.ko > 0 && hit.health == 0 =>
+                {
+                    punch_hits += 1;
+                }
+                ActionEvent::Strike { by, target, .. } if by == h && target == g => {
+                    sword_strikes += 1;
+                }
+                _ => {}
+            }
+        }
+        if punch_hits >= 2 {
+            break;
+        }
+    }
+    assert!(
+        punch_hits >= 2,
+        "Punch did not auto-continue against sturdy enemy: hits={punch_hits} anims={:?}",
+        seen[0]
+    );
+    assert_eq!(sword_strikes, 0, "Punch order must never auto-escalate into Sword strikes");
+}
+
+#[test]
+fn auto_continue_melee_respects_range_cap_cancels_and_toggle() {
+    let Some((mut s, h, g)) = h01_guard_a00() else { return };
+    s.actions.npcs.get_mut(&g).unwrap().health = 800;
+    place_near(&mut s, h, g, 28.0);
+    s.drain_action_events();
+
+    // Safeguard 1: Enemy moves out past AUTO_MELEE_MAX_RANGE (70px) after first swing -> stop,
+    // no chase into ambushes.
+    s.order_action(h, Order::Sword, g).unwrap();
+    let mut t = 1u64;
+    let mut seen = vec![vec![]];
+    for _ in 0..60 {
+        run(&mut s, &mut t, 1, &[h], &mut seen);
+        if matches!(s.actions.heroes[&h].melee_lock, Some((_, _, r)) if r > 0) {
+            break;
+        }
+    }
+    assert!(matches!(s.actions.heroes[&h].melee_lock, Some((_, Order::Sword, r)) if r > 0));
+    let hp = s.feet_of(h);
+    let sp = &mut s.sprites[g];
+    let anchor = sp.object().anchor;
+    let far = (hp.0 as i32 + 120, hp.1 as i32);
+    sp.pos = far;
+    if let Some(m) = sp.motion.as_deref_mut() {
+        m.pos = (far.0 as f32, far.1 as f32);
+    }
+    sp.origin = (far.0 - anchor.0 as i32, far.1 - anchor.1 as i32);
+    sp.sort_y = far.1;
+    s.drain_action_events();
+    run(&mut s, &mut t, 40, &[h], &mut seen);
+    assert!(s.actions.heroes[&h].melee_lock.is_none(), "melee_lock survived past 70px");
+    assert!(!s.hero_moving(h), "hero chased fleeing enemy past AUTO_MELEE_MAX_RANGE");
+    assert!(
+        !s.drain_action_events()
+            .iter()
+            .any(|e| matches!(e, ActionEvent::Strike { by, .. } if *by == h)),
+        "hero swung at enemy beyond AUTO_MELEE_MAX_RANGE"
+    );
+
+    // Safeguard 3: Instant cancel on move / crouch / cancel during the cadence pause.
+    place_near(&mut s, h, g, 28.0);
+    s.order_action(h, Order::Sword, g).unwrap();
+    for _ in 0..60 {
+        run(&mut s, &mut t, 1, &[h], &mut seen);
+        if matches!(s.actions.heroes[&h].melee_lock, Some((_, _, r)) if r > 0) {
+            break;
+        }
+    }
+    assert!(s.actions.heroes[&h].melee_lock.is_some());
+    let cur = s.feet_of(h);
+    let moved = [40.0, -40.0]
+        .into_iter()
+        .any(|dx| s.order_move(&[h], (cur.0 + dx, cur.1), false) > 0);
+    assert!(moved);
+    assert!(s.actions.heroes[&h].melee_lock.is_none(), "move order did not clear melee_lock");
+
+    // Re-arm and cancel via crouch.
+    place_near(&mut s, h, g, 28.0);
+    s.order_action(h, Order::Sword, g).unwrap();
+    for _ in 0..60 {
+        run(&mut s, &mut t, 1, &[h], &mut seen);
+        if matches!(s.actions.heroes[&h].melee_lock, Some((_, _, r)) if r > 0) {
+            break;
+        }
+    }
+    assert!(s.actions.heroes[&h].melee_lock.is_some());
+    s.order_crouch(h, true).unwrap();
+    assert!(s.actions.heroes[&h].melee_lock.is_none(), "crouch did not clear melee_lock");
+    s.order_crouch(h, false).unwrap();
+    run(&mut s, &mut t, 30, &[h], &mut seen);
+
+    // Options toggle off (`auto_continue_melee = false`): executes single swing only.
+    s.actions.auto_continue_melee = false;
+    place_near(&mut s, h, g, 28.0);
+    s.drain_action_events();
+    s.order_action(h, Order::Sword, g).unwrap();
+    let mut strikes = 0usize;
+    for _ in 0..80 {
+        run(&mut s, &mut t, 1, &[h], &mut seen);
+        strikes += s
+            .drain_action_events()
+            .into_iter()
+            .filter(|e| matches!(e, ActionEvent::Strike { by, target, .. } if *by == h && *target == g))
+            .count();
+    }
+    assert_eq!(strikes, 1, "disabled auto_continue_melee swung {strikes} times");
+    assert!(s.actions.heroes[&h].melee_lock.is_none());
+}
+

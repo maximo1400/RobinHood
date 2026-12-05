@@ -1079,12 +1079,39 @@ pub fn context_cursor(
                 CursorKind::Cancel
             };
         }
+        if !scene.is_hostile_npc(v) {
+            return if scene.can_order(h, Order::Pickpocket, v).is_ok() {
+                CursorKind::Interact
+            } else {
+                CursorKind::Default
+            };
+        }
         return if scene.can_order(h, Order::Punch, v).is_ok()
             || scene.can_order(h, Order::Sword, v).is_ok()
         {
             CursorKind::Attack
         } else {
             CursorKind::AttackRed
+        };
+    }
+    if armed == Some(Order::Shoot)
+        && let Some(ti) = scene.target_at_tick(p, tick)
+        && scene.world.targets.is_shootable(ti)
+    {
+        let can_shoot = scene.armed_hero(selected, Order::Shoot).is_some_and(|h| {
+            scene.actions.heroes.get(&h).is_some_and(|x| {
+                !x.down()
+                    && x.carrying.is_none()
+                    && x.stats
+                        .as_ref()
+                        .is_some_and(|st| st.has_item(crate::actions::ITEM_BOW))
+                    && x.arrows() > 0
+            })
+        });
+        return if can_shoot {
+            CursorKind::Target
+        } else {
+            CursorKind::TargetRed
         };
     }
     match armed {
@@ -1095,6 +1122,20 @@ pub fn context_cursor(
     }
     if scene.scroll_at_tick(p, tick).is_some() || scene.bonus_at_tick(p, tick).is_some() {
         return CursorKind::Interact;
+    }
+    if let Some(ti) = scene.target_at_tick(p, tick) {
+        if selected.iter().any(|&h| scene.target_interact_kind(h, ti).is_some()) {
+            return CursorKind::Interact;
+        }
+        if let Some(t) = scene.world.targets.targets.get(ti)
+            && t.flags != 0
+        {
+            return if t.flags & crate::world::TARGET_FLAG_ARROW != 0 {
+                CursorKind::Default
+            } else {
+                CursorKind::Cancel
+            };
+        }
     }
     if let Some(h) = lead
         && let Some((_, _, up)) = scene.crossing_at(h, p)
@@ -1107,7 +1148,11 @@ pub fn context_cursor(
     if lead.is_some()
         && let Some(i) = scene.door_at(p)
     {
-        return if nav.links[i].enabled { CursorKind::Door } else { CursorKind::Locked };
+        return if nav.is_door_open_for_pc(i) {
+            CursorKind::Door
+        } else {
+            CursorKind::Locked
+        };
     }
     match (lead, nav.locate(p, None)) {
         // Plain arrow over walkable ground (playtest: the sandal cursor read as "no cursor").
@@ -1675,8 +1720,13 @@ mod tests {
                 }
             }
         );
-        // Every standing NPC under the cursor is an attack target for Robin.
-        if let Some((&v, _)) = scene.actions.npcs.iter().find(|(_, n)| !n.down()) {
+        // Every standing hostile NPC under the cursor is an attack target for Robin.
+        if let Some((&v, _)) = scene
+            .actions
+            .npcs
+            .iter()
+            .find(|&(&v, n)| !n.down() && scene.is_hostile_npc(v))
+        {
             let f = scene.feet_of(v);
             if scene.npc_at((f.0, f.1 - 20.0), 0) == Some(v)
                 && scene.hero_at((f.0, f.1 - 20.0), 0).is_none()
@@ -1777,6 +1827,7 @@ mod tests {
                 let feet = scene.feet_of(v);
                 let p = (feet.0, feet.1 - 20.0);
                 (!npc.down()
+                    && scene.is_hostile_npc(v)
                     && scene.can_order(h, Order::Punch, v).is_err()
                     && scene.can_order(h, Order::Sword, v).is_ok()
                     && scene.npc_at(p, 0) == Some(v)
@@ -2061,5 +2112,156 @@ mod tests {
         assert!(f.loading_slot.is_some());
         f.save_load_failed();
         assert!(f.loading_slot.is_none());
+    }
+
+    #[test]
+    fn context_cursor_civilians_locked_doors_and_boom_targets() {
+        let Some(gd) = crate::gamedata::test_game_data() else {
+            return;
+        };
+        let sys = TextSystem::load(&gd).unwrap();
+
+        // 1. H01_Lin_VL: civilians never show Attack cursor; armed bow highlights hay target.
+        let mut h01 = Scene::load(&gd, "H01_Lin_VL").unwrap();
+        let hud01 = Hud::new(&gd, &sys, &h01).unwrap();
+        let robin = *h01
+            .actions
+            .heroes
+            .keys()
+            .find(|&&h| h01.sprites[h].label.starts_with("RobinHood"))
+            .unwrap();
+        let civ = h01
+            .actions
+            .npcs
+            .iter()
+            .find(|&(&v, n)| {
+                !n.down()
+                    && !h01.is_hostile_npc(v)
+                    && {
+                        let f = h01.feet_of(v);
+                        h01.npc_at((f.0, f.1 - 15.0), 0) == Some(v)
+                    }
+            })
+            .map(|(&v, _)| v);
+        if let Some(v) = civ {
+            let f = h01.feet_of(v);
+            let cur = context_cursor(&h01, &hud01, &[robin], None, (f.0, f.1 - 15.0), 0);
+            assert!(
+                matches!(cur, CursorKind::Default | CursorKind::Interact),
+                "expected non-hostile cursor, got {cur:?}"
+            );
+        }
+        let hay_idx = h01
+            .world
+            .targets
+            .targets
+            .iter()
+            .position(|t| t.active && t.flags & crate::world::TARGET_FLAG_ARROW != 0)
+            .expect("H01 shootable hay target");
+        let hay_pos = {
+            let t = &h01.world.targets.targets[hay_idx];
+            (t.x as f32, t.y as f32 - 8.0)
+        };
+        if h01.target_at_tick(hay_pos, 0) == Some(hay_idx) {
+            assert_eq!(
+                context_cursor(&h01, &hud01, &[robin], Some(Order::Shoot), hay_pos, 0),
+                CursorKind::Target
+            );
+        }
+
+        // 2. Locked vs unlocked FARM door distinguishes Locked vs Door cursor.
+        if let Some(di) = (0..h01.nav.as_ref().unwrap().links.len()).find(|&i| {
+            h01.nav.as_ref().unwrap().links[i].door.is_some()
+                && matches!(
+                    h01.nav.as_ref().unwrap().links[i].kind,
+                    crate::nav::LinkKind::Door | crate::nav::LinkKind::BuildingDoor
+                )
+        }) {
+            let door_pos = h01.nav.as_ref().unwrap().links[di].door.unwrap();
+            let pick_pos = (door_pos.0, door_pos.1 - 10.0);
+            if h01.door_at(pick_pos) == Some(di)
+                && h01.hero_at(pick_pos, 0).is_none()
+                && h01.npc_at(pick_pos, 0).is_none()
+                && h01.target_at_tick(pick_pos, 0).is_none()
+            {
+                let nav = h01.nav.as_mut().unwrap();
+                nav.links[di].enabled = true;
+                nav.links[di].door_active = true;
+                nav.links[di].door_flags[0] = true;
+                assert_eq!(
+                    context_cursor(&h01, &hud01, &[robin], None, pick_pos, 0),
+                    CursorKind::Locked
+                );
+                h01.nav.as_mut().unwrap().links[di].door_flags[0] = false;
+                assert_eq!(
+                    context_cursor(&h01, &hud01, &[robin], None, pick_pos, 0),
+                    CursorKind::Door
+                );
+            }
+        }
+
+        // 3. Kickable rock (`0x0010`) shows Interact for Little John and Cancel for Robin Hood.
+        let mut s = Scene::load_with_team(
+            &gd,
+            "Sherwood",
+            Some(&["RobinHood".into(), "LittleJohn".into()]),
+        )
+        .unwrap();
+        let john = *s
+            .actions
+            .heroes
+            .keys()
+            .find(|&&h| s.sprites[h].label.starts_with("LittleJohn"))
+            .unwrap();
+        let robin2 = *s
+            .actions
+            .heroes
+            .keys()
+            .find(|&&h| s.sprites[h].label.starts_with("RobinHood"))
+            .unwrap();
+        if let Some(ti) = s
+            .world
+            .targets
+            .targets
+            .iter()
+            .position(|t| t.active && t.flags & crate::world::TARGET_FLAG_KICK != 0)
+        {
+            let hud_s = Hud::new(&gd, &sys, &s).unwrap();
+            let t = &s.world.targets.targets[ti];
+            let p = (t.x as f32, t.y as f32);
+            if s.target_at_tick(p, 0) == Some(ti)
+                && s.hero_at(p, 0).is_none()
+                && s.npc_at(p, 0).is_none()
+            {
+                assert_eq!(
+                    context_cursor(&s, &hud_s, &[john], None, p, 0),
+                    CursorKind::Interact
+                );
+                assert_eq!(
+                    context_cursor(&s, &hud_s, &[robin2], None, p, 0),
+                    CursorKind::Cancel
+                );
+            }
+        } else {
+            // Synthetic fallback: turn target 0 into a 0x0010 rock if Sherwood has none.
+            s.world.targets.targets[0].flags = crate::world::TARGET_FLAG_KICK;
+            s.world.targets.targets[0].active = true;
+            let t0 = s.world.targets.targets[0].clone();
+            if let Some(si) = t0.sprite {
+                s.sprites[si].hidden = false;
+            }
+            let p = (t0.x as f32, t0.y as f32);
+            let hud_s = Hud::new(&gd, &sys, &s).unwrap();
+            if s.target_at_tick(p, 0) == Some(0) {
+                assert_eq!(
+                    context_cursor(&s, &hud_s, &[john], None, p, 0),
+                    CursorKind::Interact
+                );
+                assert_eq!(
+                    context_cursor(&s, &hud_s, &[robin2], None, p, 0),
+                    CursorKind::Cancel
+                );
+            }
+        }
     }
 }

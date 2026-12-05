@@ -11,7 +11,7 @@ use crate::script::ScriptRuntime;
 use crate::script::host::{Message, Outcome, SoundEvent, UiEvent, WorldOp};
 use crate::script::world::{AnimMode, AnimState, Arrival, Entity, Gate, Movement, Objective, PatchState};
 use crate::ui::Difficulty;
-use crate::world::{BonusEvent, ScrollEvent};
+use crate::world::{BonusEvent, ScrollEvent, TargetEvent, TargetInteractKind};
 use anyhow::{Context, Result, bail};
 use flate2::Compression;
 use flate2::read::ZlibDecoder;
@@ -21,7 +21,7 @@ use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 pub const SAVE_MAGIC: &[u8; 6] = b"RHSAV\0";
-pub const SAVE_VERSION: u16 = 7;
+pub const SAVE_VERSION: u16 = 8;
 
 /// Lightweight metadata stored in the uncompressed save header for slot listings.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -355,26 +355,7 @@ fn write_session(w: &mut BinWriter, s: &SessionState) {
     w.f32(s.cam_zoom);
     w.vec(&s.selected_heroes, |w, &h| w.usize(h));
     w.opt(s.armed.as_ref(), |w, o| {
-        w.u8(match o {
-            Order::Punch => 0,
-            Order::Shoot => 1,
-            Order::Tie => 2,
-            Order::Carry => 3,
-            Order::Sword => 4,
-            Order::Search => 5,
-            Order::Pickpocket => 6,
-            Order::Revive => 7,
-            Order::Heal => 8,
-            Order::ThrowApple => 9,
-            Order::Catapult => 10,
-            Order::ThrowPurse => 11,
-            Order::EatMeat => 12,
-            Order::Whistle => 13,
-            Order::ThrowNet => 14,
-            Order::ThrowWasps => 15,
-            Order::SetAle => 16,
-            Order::Strangle => 17,
-        });
+        w.u8(o.tag());
     });
     w.opt(s.script_focus.as_ref(), |w, &p| w.f32_pair(p));
     w.bool(s.show_minimap);
@@ -392,29 +373,7 @@ fn read_session(r: &mut BinReader<'_>) -> Result<SessionState> {
         cam_y: r.f32()?,
         cam_zoom: r.f32()?,
         selected_heroes: r.vec(|r| r.usize())?,
-        armed: r.opt(|r| {
-            Ok(match r.u8()? {
-                0 => Order::Punch,
-                1 => Order::Shoot,
-                2 => Order::Tie,
-                3 => Order::Carry,
-                4 => Order::Sword,
-                5 => Order::Search,
-                6 => Order::Pickpocket,
-                7 => Order::Revive,
-                8 => Order::Heal,
-                9 => Order::ThrowApple,
-                10 => Order::Catapult,
-                11 => Order::ThrowPurse,
-                12 => Order::EatMeat,
-                13 => Order::Whistle,
-                14 => Order::ThrowNet,
-                15 => Order::ThrowWasps,
-                16 => Order::SetAle,
-                17 => Order::Strangle,
-                t => bail!("unknown Order tag {t}"),
-            })
-        })?,
+        armed: r.opt(|r| Order::from_tag(r.u8()?))?,
         script_focus: r.opt(|r| r.f32_pair())?,
         show_minimap: r.bool()?,
         show_objectives: r.bool()?,
@@ -444,7 +403,13 @@ fn write_scene(w: &mut BinWriter, s: &crate::scene::Scene) {
         w.opt(sp.motion.as_deref(), write_mover);
     });
     w.opt(s.nav.as_ref(), |w, nav| {
-        w.vec(&nav.links, |w, l| w.bool(l.enabled));
+        w.vec(&nav.links, |w, l| {
+            w.bool(l.enabled);
+            w.bool(l.door_active);
+            for f in l.door_flags {
+                w.bool(f);
+            }
+        });
     });
     write_ai(w, &s.ai);
     s.actions.serialize_state(w);
@@ -471,13 +436,23 @@ fn read_scene(r: &mut BinReader<'_>, s: &mut crate::scene::Scene) -> Result<()> 
         sp.anim_hold = r.bool()?;
         sp.motion = r.opt(|r| read_mover(r).map(Box::new))?;
     }
-    let nav_links = r.opt(|r| r.vec(|r| r.bool()))?;
+    let nav_links = r.opt(|r| {
+        r.vec(|r| {
+            Ok((
+                r.bool()?,
+                r.bool()?,
+                [r.bool()?, r.bool()?, r.bool()?, r.bool()?],
+            ))
+        })
+    })?;
     if let (Some(nav), Some(links)) = (s.nav.as_mut(), nav_links) {
         if links.len() != nav.links.len() {
             bail!("nav link count mismatch (save {}, scene {})", links.len(), nav.links.len());
         }
-        for (l, en) in nav.links.iter_mut().zip(links) {
+        for (l, (en, active, flags)) in nav.links.iter_mut().zip(links) {
             l.enabled = en;
+            l.door_active = active;
+            l.door_flags = flags;
         }
     }
     read_ai(r, &mut s.ai)?;
@@ -570,6 +545,12 @@ fn write_ai(w: &mut BinWriter, ai: &crate::ai::Ai) {
         }
     });
     w.vec(&ai.npcs, write_ai_npc);
+    w.vec(&ai.strike_fatigue_entries(), |w, &(k, sf)| {
+        w.usize(k);
+        for v in sf {
+            w.u16(v);
+        }
+    });
 }
 
 fn read_ai(r: &mut BinReader<'_>, ai: &mut crate::ai::Ai) -> Result<()> {
@@ -601,7 +582,17 @@ fn read_ai(r: &mut BinReader<'_>, ai: &mut crate::ai::Ai) -> Result<()> {
         })
     })?;
     ai.npcs = r.vec(read_ai_npc)?;
+    let strike_fatigue = r.vec(|r| {
+        Ok((
+            r.usize()?,
+            [
+                r.u16()?, r.u16()?, r.u16()?, r.u16()?, r.u16()?, r.u16()?, r.u16()?, r.u16()?,
+                r.u16()?,
+            ],
+        ))
+    })?;
     ai.rebuild_sprite_index();
+    ai.restore_strike_fatigue(strike_fatigue);
     Ok(())
 }
 
@@ -791,6 +782,16 @@ fn write_world_objects(w: &mut BinWriter, wo: &crate::world::WorldObjects) {
     w.vec(&wo.patches.mask_enabled, |w, &b| w.bool(b));
     w.vec(&wo.patches.obstacle_enabled, |w, &b| w.bool(b));
     w.vec(&wo.patches.door_enabled, |w, &b| w.bool(b));
+    w.vec(&wo.patches.door_flags, |w, f| {
+        for &b in f {
+            w.bool(b);
+        }
+    });
+    w.vec(wo.patches.door_alt_flags(), |w, f| {
+        for &b in f {
+            w.bool(b);
+        }
+    });
 
     w.vec(&wo.bonuses.bonuses, |w, b| {
         w.bool(b.collected);
@@ -800,14 +801,20 @@ fn write_world_objects(w: &mut BinWriter, wo: &crate::world::WorldObjects) {
         w.usize(h);
         w.usize(bi);
     });
-    w.vec(&wo.bonuses.events, |w, ev| match *ev {
-        BonusEvent::Collected { bonus, hero, kind, value } => {
-            w.usize(bonus);
-            w.usize(hero);
-            w.u16(kind);
-            w.u16(value);
-        }
+    w.vec(&wo.bonuses.events, write_bonus_event);
+    w.vec(wo.bonuses.pending_action_effects(), write_bonus_event);
+
+    w.vec(&wo.targets.targets, |w, t| {
+        w.u32(t.flags);
+        w.bool(t.active);
+        w.opt(t.sprite.as_ref(), |w, &sp| w.usize(sp));
     });
+    w.opt(wo.targets.pending.as_ref(), |w, &(h, ti, kind)| {
+        w.usize(h);
+        w.usize(ti);
+        w.u8(target_interact_tag(kind));
+    });
+    w.vec(&wo.targets.events, write_target_event);
 }
 
 fn read_world_objects(r: &mut BinReader<'_>, wo: &mut crate::world::WorldObjects) -> Result<()> {
@@ -858,6 +865,9 @@ fn read_world_objects(r: &mut BinReader<'_>, wo: &mut crate::world::WorldObjects
     wo.patches.mask_enabled = r.vec(|r| r.bool())?;
     wo.patches.obstacle_enabled = r.vec(|r| r.bool())?;
     wo.patches.door_enabled = r.vec(|r| r.bool())?;
+    wo.patches.door_flags = r.vec(|r| Ok([r.bool()?, r.bool()?, r.bool()?, r.bool()?]))?;
+    let alt_flags = r.vec(|r| Ok([r.bool()?, r.bool()?, r.bool()?, r.bool()?]))?;
+    wo.patches.set_door_alt_flags(alt_flags);
 
     let n_bonuses = r.u32()? as usize;
     if n_bonuses != wo.bonuses.bonuses.len() {
@@ -868,15 +878,111 @@ fn read_world_objects(r: &mut BinReader<'_>, wo: &mut crate::world::WorldObjects
         b.sprite = r.opt(|r| r.usize())?;
     }
     wo.bonuses.pending = r.opt(|r| Ok((r.usize()?, r.usize()?)))?;
-    wo.bonuses.events = r.vec(|r| {
-        Ok(BonusEvent::Collected {
-            bonus: r.usize()?,
-            hero: r.usize()?,
-            kind: r.u16()?,
-            value: r.u16()?,
-        })
-    })?;
+    wo.bonuses.events = r.vec(read_bonus_event)?;
+    let action_effects = r.vec(read_bonus_event)?;
+    wo.bonuses.restore_pending_action_effects(action_effects);
+
+    let n_targets = r.u32()? as usize;
+    if n_targets != wo.targets.targets.len() {
+        bail!("target count mismatch (save {n_targets}, scene {})", wo.targets.targets.len());
+    }
+    for t in &mut wo.targets.targets {
+        t.flags = r.u32()?;
+        t.active = r.bool()?;
+        t.sprite = r.opt(|r| r.usize())?;
+    }
+    wo.targets.pending = r.opt(|r| Ok((r.usize()?, r.usize()?, read_target_interact(r)?)))?;
+    wo.targets.events = r.vec(read_target_event)?;
     Ok(())
+}
+
+fn write_bonus_event(w: &mut BinWriter, ev: &BonusEvent) {
+    match *ev {
+        BonusEvent::Collected { bonus, hero, kind, value } => {
+            w.usize(bonus);
+            w.usize(hero);
+            w.u16(kind);
+            w.u16(value);
+        }
+    }
+}
+
+fn read_bonus_event(r: &mut BinReader<'_>) -> Result<BonusEvent> {
+    Ok(BonusEvent::Collected {
+        bonus: r.usize()?,
+        hero: r.usize()?,
+        kind: r.u16()?,
+        value: r.u16()?,
+    })
+}
+
+fn target_interact_tag(k: TargetInteractKind) -> u8 {
+    match k {
+        TargetInteractKind::Skill17 => 0,
+        TargetInteractKind::Kick => 1,
+        TargetInteractKind::Lever => 2,
+        TargetInteractKind::Search => 3,
+        TargetInteractKind::Take => 4,
+        TargetInteractKind::ArmourHandle => 5,
+    }
+}
+
+fn read_target_interact(r: &mut BinReader<'_>) -> Result<TargetInteractKind> {
+    Ok(match r.u8()? {
+        0 => TargetInteractKind::Skill17,
+        1 => TargetInteractKind::Kick,
+        2 => TargetInteractKind::Lever,
+        3 => TargetInteractKind::Search,
+        4 => TargetInteractKind::Take,
+        5 => TargetInteractKind::ArmourHandle,
+        t => bail!("unknown TargetInteractKind tag {t}"),
+    })
+}
+
+fn write_target_event(w: &mut BinWriter, ev: &TargetEvent) {
+    match *ev {
+        TargetEvent::Interact { target, hero, kind } => {
+            w.u8(0);
+            w.usize(target);
+            w.usize(hero);
+            w.u8(target_interact_tag(kind));
+        }
+        TargetEvent::Arrow { target, hero } => {
+            w.u8(1);
+            w.usize(target);
+            w.usize(hero);
+        }
+        TargetEvent::Stone { target, hero } => {
+            w.u8(2);
+            w.usize(target);
+            w.usize(hero);
+        }
+        TargetEvent::Apple { target, hero } => {
+            w.u8(3);
+            w.usize(target);
+            w.usize(hero);
+        }
+        TargetEvent::Heal { target, hero } => {
+            w.u8(4);
+            w.usize(target);
+            w.usize(hero);
+        }
+    }
+}
+
+fn read_target_event(r: &mut BinReader<'_>) -> Result<TargetEvent> {
+    Ok(match r.u8()? {
+        0 => TargetEvent::Interact {
+            target: r.usize()?,
+            hero: r.usize()?,
+            kind: read_target_interact(r)?,
+        },
+        1 => TargetEvent::Arrow { target: r.usize()?, hero: r.usize()? },
+        2 => TargetEvent::Stone { target: r.usize()?, hero: r.usize()? },
+        3 => TargetEvent::Apple { target: r.usize()?, hero: r.usize()? },
+        4 => TargetEvent::Heal { target: r.usize()?, hero: r.usize()? },
+        t => bail!("unknown TargetEvent tag {t}"),
+    })
 }
 
 // ---------------------------------------------------------------------------

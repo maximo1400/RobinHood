@@ -4,16 +4,18 @@
 //! - [`carts`]: `TING` carts (`chariot*.rhs`), `RAIL` movement, nested `WOAW` translation, rider hiding
 //! - [`bushes`]: `HIRN/BUSH` hiding spots and `HIRN/NLIP` archery paths/targets
 //! - [`patches`]: `TUPO`/`POUF` background patches and `FARM` gate/door switching
+//! - [`targets`]: `BOOM` interactive targets (arrow targets, levers, kickable logs/rocks, handles)
 
 pub mod bonuses;
 pub mod bushes;
 pub mod carts;
 pub mod patches;
 pub mod scrolls;
+pub mod targets;
 
 pub use bonuses::{
-    BONUS_BASE_ANIM, BONUS_PICKUP_REACH, BonusEvent, BonusItem, BonusSystem, bonus_rhs_stem,
-    bonus_subtype,
+    BONUS_BASE_ANIM, BONUS_PICKUP_REACH, BonusEffect, BonusEvent, BonusItem, BonusSystem,
+    bonus_effect, bonus_rhs_stem, bonus_subtype,
 };
 pub use bushes::{BUSH_RADIUS, BushSystem};
 pub use carts::{CART_HIT_RADIUS, Cart, CartPart, CartSystem, DEFAULT_CART_SPEED};
@@ -21,6 +23,13 @@ pub use patches::{PatchState, PatchSystem};
 pub use scrolls::{
     SCROLL_BASE_ANIM, SCROLL_HIT_RADIUS, SCROLL_PICKUP_REACH, Scroll, ScrollEvent,
     ScrollScriptInfo, ScrollSystem,
+};
+pub use targets::{
+    SKILL_KICK, SKILL_SPECIAL_17, TARGET_FLAG_APPLE, TARGET_FLAG_ARMOUR_HANDLE, TARGET_FLAG_ARROW,
+    TARGET_FLAG_HEAL, TARGET_FLAG_KICK, TARGET_FLAG_LEVER, TARGET_FLAG_LISTENABLE,
+    TARGET_FLAG_SEARCH, TARGET_FLAG_SKILL17, TARGET_FLAG_STONE, TARGET_FLAG_TAKE,
+    TARGET_FLAG_TAKE_TOGGLE, TARGET_INTERACT_REACH, TargetEvent, TargetInteractKind, TargetItem,
+    TargetSystem,
 };
 
 use crate::formats::level::Level;
@@ -37,10 +46,11 @@ pub struct WorldObjects {
     pub carts: CartSystem,
     pub bushes: BushSystem,
     pub patches: PatchSystem,
+    pub targets: TargetSystem,
 }
 
 impl WorldObjects {
-    /// Spawn scroll, bonus, cart and patch state before the scene's sprite array is depth-sorted.
+    /// Spawn scroll, bonus, cart, patch and target state before the scene's sprite array is depth-sorted.
     pub fn attach(
         gd: &GameData,
         level: &Level,
@@ -55,12 +65,15 @@ impl WorldObjects {
         let carts = CartSystem::attach(gd, mission, sprites, warnings);
         let bushes = BushSystem::from_mission(mission);
         let patches = PatchSystem::attach(level, mission, sprites, nav);
+        let mut targets = TargetSystem::from_mission(mission);
+        targets.rebind_sprites(sprites);
         Self {
             scrolls,
             bonuses,
             carts,
             bushes,
             patches,
+            targets,
         }
     }
 
@@ -70,13 +83,15 @@ impl WorldObjects {
         self.bonuses.rebind_sprites(sprites);
         self.carts.rebind_sprites(sprites);
         self.patches.rebind_sprites(sprites);
+        self.targets.rebind_sprites(sprites);
     }
 
-    /// Advance scrolls, bonuses, and carts by one 40 ms tick.
+    /// Advance scrolls, bonuses, carts, and target walk-to-interact orders by one 40 ms tick.
     pub fn step(&mut self, tick: u64, sprites: &mut [Sprite]) {
         self.scrolls.step(sprites);
         self.bonuses.step(sprites);
         self.carts.step(tick, sprites);
+        self.targets.step(sprites);
     }
 }
 
@@ -339,13 +354,16 @@ mod tests {
         assert!(s.world.patches.is_obstacle_enabled(462));
         assert!(!s.world.patches.is_obstacle_enabled(463));
 
-        // Explicitly closing an open door (e.g. door 0 on Lincoln) via set_gate_open changes reachability.
+        // Explicitly closing an open PC-passable door via set_gate_open changes reachability.
         let (door_idx, ga, g_pos_a, gb, g_pos_b) = {
             let nav = s.nav.as_ref().unwrap();
             (0..s.world.patches.door_enabled.len())
                 .filter(|&d| s.is_gate_open(d))
                 .find_map(|d| {
                     let li = nav.door_links[d]?;
+                    if !nav.is_door_open_for_pc(li) {
+                        return None;
+                    }
                     let gl = &nav.links[li];
                     (gl.a.area != gl.b.area)
                         .then_some((d, gl.a.area, gl.a.pos, gl.b.area, gl.b.pos))

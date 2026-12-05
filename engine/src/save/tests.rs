@@ -39,6 +39,8 @@ fn settings_round_trip() {
         transparent_shadows: false,
         alpha_fov: false,
         display_outlines: true,
+        auto_continue_melee: false,
+        upscale_mode: crate::render::UpscaleMode::Sharp2x,
         difficulty: Difficulty::Hard,
         key_set: KeySet::Wasd,
     };
@@ -50,8 +52,15 @@ fn settings_round_trip() {
     assert_eq!(loaded.transparent_shadows, orig.transparent_shadows);
     assert_eq!(loaded.alpha_fov, orig.alpha_fov);
     assert_eq!(loaded.display_outlines, orig.display_outlines);
+    assert_eq!(loaded.auto_continue_melee, orig.auto_continue_melee);
+    assert_eq!(loaded.upscale_mode, orig.upscale_mode);
     assert_eq!(loaded.difficulty, orig.difficulty);
     assert_eq!(loaded.key_set, orig.key_set);
+
+    // Omitted new keys keep their safe defaults on legacy files.
+    let legacy = decode_settings("version = 2\nfx_volume = 0.5\n").unwrap();
+    assert!(legacy.auto_continue_melee);
+    assert_eq!(legacy.upscale_mode, crate::render::UpscaleMode::Linear);
 
     // Unsupported future version is rejected.
     assert!(decode_settings("version = 999\n").is_err());

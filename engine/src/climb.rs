@@ -827,6 +827,8 @@ mod scene_tests {
     fn on_ladder(mounting: bool) -> Option<(Scene, usize, (f32, f32))> {
         let gd = test_game_data()?;
         let mut s = Scene::load(&gd, "S04_Der_EC").unwrap();
+        // Pure ladder/path-replanning geometry test: isolate from Derby guard combat/spotting.
+        s.ai.perception = false;
         let h = s.heroes()[0];
         let nav = s.nav.clone().unwrap();
         let start = s.sprites[h].motion.as_deref().unwrap().pos;
