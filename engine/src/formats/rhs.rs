@@ -28,6 +28,8 @@ pub struct RhsFrame {
 #[derive(Debug, Clone)]
 pub struct RhsGroup {
     pub unk: u16,
+    /// Canvas point; on the lying anims (48, 0x6c) the head (`FUN_00478e50` reads it as in-memory
+    /// group `+8` for lying postures), elsewhere the anchor or (0,0) [bin + data].
     pub point: (u32, u32),
     pub anim_id: u16,
     pub frames: Vec<RhsFrame>,

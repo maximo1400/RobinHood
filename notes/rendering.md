@@ -187,10 +187,48 @@ he comes to."
   `PICC 0x09..0x0d` are 10-frame rings of 30×27 stars, `0x0d` the smallest, `0x09` the largest [data].
 - So meter < 50 → `0x0d` (tiny), 50..99 → `0x0c`, 100..149 → `0x0b`, 150..199 → `0x0a`, ≥ 200 → `0x09`.
 
+- Head point `FUN_00478e50` [bin] (not a per-frame hotspot): for a non-rider it is `FUN_00478c20`, the
+  3-D feet `sprite+0x10` `(x, y, z)` raised by posture `sprite+0x8c`: 1/4/5/6/9/0xb/0xe/0xf/0x15/0x17/0x18
+  standing `z + 45` (`+60` when vfunc `+0xf4`, a rider), 8/10/0x14/0x16 crouched `z + 25`, 0x10 `z + 85`,
+  0x13 `z + 45` shifted 40 along the facing; lying 3/0xc/0xd/0x11/0x12 `z + 5` (shifted along the facing
+  table `0x6ae494`). `FUN_00478e50` overrides lying 3/0x11/0x12 with the **current `.rhs` group `point`**:
+  `FUN_005bdd30(sprite+0x184)` = in-memory group `+8` (loader `FUN_005bfef0` stores the file `point` there
+  as a float pair; `FUN_005bb180` zeroes it for built groups), added to the canvas origin `sprite+0x1c`,
+  with `z + 5` added to both y and z, so on screen head = canvas origin + point [bin]. Data: only the lying
+  anims 48 (0x30) and 0x6c carry a point; it lies on an ellipse 24 × 11 px around the anchor, opposite the
+  facing (e.g. `Guard A00` 48: dir 0 → (0, +11), dir 4 → (−24, 0)); every other group's point equals the
+  anchor (150,150) or is (0,0) [data]. Riders: feet − 10·facing, `z + 65`.
+- Titbit placement (`FUN_005c3fc0` cases 1 and 2/0xd/0xe): sprite top-left `+0x1c` =
+  `(head.x, head.y − head.z − 10) − 0.5 · frame size`, i.e. centred 10 px above the projected head [bin].
+- Titbit frame timing [bin]: `FUN_005c2570` builds the groups with frame duration `2`
+  (`FUN_005bb180(group, frames, n, 2, 0, ..)`); each draw calls `FUN_005b7f60` → `FUN_005b7820` mode 0
+  (tick + 1; next frame when tick > duration), so a frame lasts **3 ticks**; the counters are kept in the
+  entry (`+0x10` frame, `+0x12` tick); the KO entry starts on `rand() % frames`; pause (`+0x4d84`)
+  freezes them. One draw per 40 ms tick **[inf]**.
+
 Engine: `render::ko_star_picc`, `ko_star_targets` (NPCs and heroes in `KnockedOut`, not carried or
-hidden), `draw_ko_stars` (called after the scene in `main.rs`, and in `rhui`). Placement uses the top
-centre of the drawn frame + 4 px since the engine has no head points; frame step every 2 ticks
-**[inf]** (the entry's frame counter `+0x10` was not traced). Tied bodies keep their stars **[inf]**.
+hidden), `draw_ko_stars` (called after the scene in `main.rs`, and in `rhui`). Titbits are centred
+`TITBIT_ABOVE_HEAD` = 10 px above `Scene::head_point` (`Sprite::head_point_at`): lying (KO, dead, tied)
+→ canvas origin + group point; the engine holds the fall anim 44 (its last frame is the 48 pose), whose
+groups have no point, so the point of anim 48 (else 0x6c) with the same facing is used **[inf]**; no
+authored point → feet − 5; crouched mover → feet − 25; else feet − 45 (exhaustion titbit) [bin]. Frame
+step every 3 ticks [bin], phase offset by sprite index instead of `rand()` **[inf]**. Tied bodies keep
+their stars **[inf]**. Test `render::tests::ko_stars_anchor_on_lying_head_point` (`RH_SHOT_DIR=dir` writes
+`ko_stars_head.png`).
+
+### Climbers and the ledge masks (playtest fix) [data + inf]
+- Mask mode 2 (`FUN_004ee120`) is **not** the climbing state: posture 9 (`sprite+0x8c`) is set only by
+  action 0x12c in the human dispatcher `FUN_00475bd0` (`0x477349`, jump-table index 260 of `0x47881c`,
+  when `+0x148` is set) [bin]. Climbers use mode 0 like everybody else.
+- Game.exe changes area/layer (element 0x127) only *after* the get-off / mount anims (22 / 24 / 36 / 37,
+  pull-up 27) [bin: element order in `FUN_0046a000`, `FUN_00469770`, `FUN_0049dbc0`]. On lincoln the
+  wall get-off 22 frames 4..8 are drawn at the doorway; tested from the doorway, the ledge masks of
+  *both* layers (196 / 206 for wall link 40, 198 for link 42) cover 60–83 % of the frame (the hero
+  vanished for ~10 ticks); tested from the hang point 60 px below, none do [data].
+- Engine: during a key-frame `Play` (`from != to`) and the tick its last frame stays on screen, the masks
+  are tested from its lower end, the hang point (`ClimbState::occlusion_feet`, used by
+  `SceneRenderer::draw`) **[inf: Game.exe's `sprite+0x24` during these anims not traced]**. Test
+  `climb::scene_tests::wall_get_off_is_not_hidden_by_the_ledge_masks`.
 
 ## Open questions
 - Mask flag bit 2 (0x04, present on most masks) — not read by any drawing code found; maybe used by the

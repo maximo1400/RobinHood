@@ -522,7 +522,11 @@ impl ScriptRuntime {
         for (sprite, amount) in std::mem::take(&mut scene.actions.stolen) {
             if let Some(e) = self.host.world.entities.iter_mut().find(|e| e.sprite == Some(sprite)) {
                 let taken = std::mem::take(&mut e.money);
-                self.host.purse += if taken > 0 { taken } else { amount };
+                let delta = if taken > 0 { taken } else { amount };
+                self.host.purse += delta;
+                if delta != amount {
+                    scene.actions.purse = scene.actions.purse.saturating_add(delta - amount);
+                }
             } else {
                 self.host.purse += amount;
             }
@@ -623,7 +627,11 @@ impl ScriptRuntime {
     /// Push script `e.money` back to `Scene::actions.npcs` so `SetProperty(_, 1, _)` /
     /// `ConfiscateMoney` stay visible to hero stealing, and push script PC arrow property 0 back
     /// to `Scene::actions.heroes`.
-    fn sync_money_to_scene(&self, scene: &mut Scene) {
+    fn sync_money_to_scene(&mut self, scene: &mut Scene) {
+        let confiscated = std::mem::take(&mut self.host.confiscated_purse);
+        if confiscated != 0 {
+            scene.actions.purse = scene.actions.purse.saturating_add(confiscated);
+        }
         for e in &self.host.world.entities {
             if let Some(s) = e.sprite {
                 if let Some(n) = scene.actions.npcs.get_mut(&s) {

@@ -319,6 +319,8 @@ struct Session<'tc, C> {
     ui_press: bool,
     /// Enemy FOV key held this frame.
     fov_held: bool,
+    /// Shift modifier held this frame (tie-up / forced pickpocket context cursor).
+    shift_held: bool,
     /// `MenuSettings::alpha_fov`: alpha-blended vs wireframe enemy FOV cones.
     alpha_fov: bool,
     /// Gameplay paused via `Space` (camera scroll/zoom still works while simulation pauses).
@@ -352,7 +354,11 @@ impl<'tc, C> Session<'tc, C> {
         let team = flow.and_then(|f| f.team_for_load(mission));
         let mut scene = load_scene(gd, mission, team.as_deref())?;
         scene.actions.auto_continue_melee = settings.auto_continue_melee;
-        scene.set_difficulty(difficulty_to_level(settings.difficulty));
+        let diff = flow
+            .filter(|f| f.in_campaign)
+            .and_then(|f| f.campaign.as_ref())
+            .map_or_else(|| difficulty_to_level(settings.difficulty), |c| c.difficulty);
+        scene.set_difficulty(diff);
         let script = load_script(args, gd, &scene, flow)?;
         sys.set_mission(&scene.mission_name);
         let mut renderer = SceneRenderer::new(creator, bank, &scene)?;
@@ -408,6 +414,7 @@ impl<'tc, C> Session<'tc, C> {
             pending_ui_events: Vec::new(),
             ui_press: false,
             fov_held: false,
+            shift_held: false,
             alpha_fov: settings.alpha_fov,
             paused: false,
             music: MissionMusic::new(music_tracks),
@@ -416,6 +423,7 @@ impl<'tc, C> Session<'tc, C> {
             pending_lucky_notices: VecDeque::new(),
             pending_clover_barks: Vec::new(),
         };
+        s.sync_scene_campaign_money();
         s.sync_hud(sys);
         Ok(s)
     }
@@ -436,7 +444,6 @@ impl<'tc, C> Session<'tc, C> {
         let mut script = if args.no_script { None } else { ScriptRuntime::load(gd, &scene)? };
         let st = decoded.restore(&mut scene, script.as_mut())?;
         scene.actions.auto_continue_melee = settings.auto_continue_melee;
-        scene.set_difficulty(difficulty_to_level(decoded.header.difficulty));
         sys.set_mission(&scene.mission_name);
         let mut renderer = SceneRenderer::new(creator, bank, &scene)?;
         renderer.outlines = settings.display_outlines;
@@ -488,6 +495,7 @@ impl<'tc, C> Session<'tc, C> {
             pending_ui_events: Vec::new(),
             ui_press: false,
             fov_held: false,
+            shift_held: false,
             alpha_fov: settings.alpha_fov,
             paused: false,
             music: MissionMusic::from_restored(music_tracks, st.music_track.as_deref(), st.sim_tick),
@@ -496,6 +504,7 @@ impl<'tc, C> Session<'tc, C> {
             pending_lucky_notices: VecDeque::new(),
             pending_clover_barks: Vec::new(),
         };
+        s.sync_scene_campaign_money();
         s.sync_hud(sys);
         Ok((s, st))
     }
@@ -640,9 +649,9 @@ impl<'tc, C> Session<'tc, C> {
     /// advances the minimap reveal queue by one tick (`FUN_0054b4c0`).
     fn observe_beggars(&mut self) {
         for ev in self.scene.world.beggars.drain_events() {
-            let rhviewer::world::BeggarEvent::Paid { beggar, revealed, bark, .. } = ev;
+            let rhviewer::world::BeggarEvent::Paid { beggar, revealed, bark, priority, .. } = ev;
             self.gameplay_audio
-                .on_npc_remark(&self.scene, beggar, bark as usize, self.sim_tick);
+                .on_npc_remark(&self.scene, beggar, bark as usize, priority, self.sim_tick);
             if !revealed.is_empty() {
                 self.hud.reveal_scrolls(&self.scene, &revealed);
             }
@@ -792,10 +801,16 @@ impl<'tc, C> Session<'tc, C> {
         self.renderer.transparent_shadows = s.transparent_shadows;
         self.alpha_fov = s.alpha_fov;
         self.scene.actions.auto_continue_melee = s.auto_continue_melee;
-        self.scene.set_difficulty(difficulty_to_level(s.difficulty));
         if let Err(e) = self.renderer.set_upscale_mode(s.upscale_mode) {
             eprintln!("warning: upscale mode {:?}: {e:#}", s.upscale_mode);
         }
+    }
+
+    fn sync_scene_campaign_money(&mut self) {
+        self.scene.campaign_money = self.campaign_money.map(|base| {
+            base.saturating_add(self.session_purse_delta())
+                .saturating_sub(self.scene.actions.purse)
+        });
     }
 
     fn set_campaign_money(&mut self, flow: &GameFlow) {
@@ -803,6 +818,7 @@ impl<'tc, C> Session<'tc, C> {
             .in_campaign
             .then(|| flow.campaign.as_ref().map(|c| c.money))
             .flatten();
+        self.sync_scene_campaign_money();
     }
 
     /// Net money delta accumulated during the current mission (script `ConfiscateMoney` +
@@ -844,6 +860,7 @@ impl<'tc, C> Session<'tc, C> {
     /// Portraits, health, selection, objectives and the context cursor.
     fn sync_hud(&mut self, sys: &TextSystem) {
         let tick = self.tick();
+        self.sync_scene_campaign_money();
         self.sel.heroes.retain(|&h| !self.scene.sprites[h].hidden);
         let purse_ok = self.can_afford_purse();
         self.hud.purse_available = purse_ok;
@@ -866,7 +883,14 @@ impl<'tc, C> Session<'tc, C> {
             self.hud.sync_objectives(&rt.host.objectives, sys);
         }
         self.hud.sync_action_slots(&self.scene, &self.sel.heroes, self.armed);
-        self.hud.update_cursor_for_scene(&self.scene, &self.cam, tick, &self.sel.heroes, self.armed);
+        self.hud.update_cursor_for_scene(
+            &self.scene,
+            &self.cam,
+            tick,
+            &self.sel.heroes,
+            self.armed,
+            self.shift_held,
+        );
     }
 
     /// Scene-level HUD actions.
@@ -1083,6 +1107,7 @@ impl<'tc, C> Session<'tc, C> {
             return None;
         }
         let add = shift_held(mods);
+        self.shift_held = add;
         if let Some(a) = self.hud.handle_event(ev, sys) {
             if a == UiAction::OpenPauseMenu {
                 return Some(a);
@@ -1605,8 +1630,20 @@ fn difficulty_to_level(d: rhviewer::ui::Difficulty) -> u8 {
     }
 }
 
+fn level_to_difficulty(level: u8) -> rhviewer::ui::Difficulty {
+    match level {
+        0 => rhviewer::ui::Difficulty::Easy,
+        2 => rhviewer::ui::Difficulty::Hard,
+        _ => rhviewer::ui::Difficulty::Medium,
+    }
+}
+
+/// Sync the Options menu difficulty into an unstarted campaign only: once a campaign is active or
+/// has progress, its difficulty stays fixed as in the original (`0x438710`).
 fn sync_difficulty(flow: &mut GameFlow, difficulty: rhviewer::ui::Difficulty) {
-    if let Some(c) = flow.campaign.as_mut() {
+    if !flow.in_campaign
+        && let Some(c) = flow.campaign.as_mut().filter(|c| !c.has_progress())
+    {
         c.difficulty = difficulty_to_level(difficulty);
     }
 }
@@ -1822,7 +1859,7 @@ fn run_game(args: &Args, gd: &Gd, bank: &SpriteBank) -> Result<()> {
             match cmd {
                 Command::None => {}
                 Command::NewCampaign(name) => {
-                    sync_difficulty(&mut flow, menu.settings.difficulty);
+                    flow.set_campaign_difficulty(difficulty_to_level(menu.settings.difficulty));
                     if let Some(c) = flow.campaign.as_ref()
                         && let Err(e) = save_campaign_progress(c)
                     {
@@ -1871,7 +1908,8 @@ fn run_game(args: &Args, gd: &Gd, bank: &SpriteBank) -> Result<()> {
                 Command::SaveToSlot(slot) => {
                     if let Some(s) = session.as_ref() {
                         let music = audio.as_ref().and_then(|a| a.current_music());
-                        match s.save_to_slot(slot, &sys, flow.in_campaign, menu.settings.difficulty, music) {
+                        let diff = level_to_difficulty(s.scene.difficulty());
+                        match s.save_to_slot(slot, &sys, flow.in_campaign, diff, music) {
                             Ok(()) => {
                                 eprintln!("saved {} (tick {})", slot.display_name(), s.sim_tick);
                                 menu.refresh_save_slots();
@@ -1977,6 +2015,7 @@ fn run_game(args: &Args, gd: &Gd, bank: &SpriteBank) -> Result<()> {
         {
             let ks = events.keyboard_state();
             s.fov_held = active_bindings.is_pressed(&ks, BindAction::DisplayFov);
+            s.shift_held = ks.is_scancode_pressed(Scancode::LShift) || ks.is_scancode_pressed(Scancode::RShift);
             if !s.popup_open() {
                 // Arrow-key / keyset scrolling (Shift = faster, keeps working while paused).
                 let fast = if ks.is_scancode_pressed(Scancode::LShift) || ks.is_scancode_pressed(Scancode::RShift) { 3.0 } else { 1.0 };
@@ -2772,12 +2811,17 @@ mod tests {
         apply_settings(&s, Some(&mut audio));
         assert!((audio.dialogue_volume() - 0.42).abs() < 1e-6);
 
-        let mut flow = GameFlow::new(load_campaign(&gd, Some(1)));
+        let mut flow = GameFlow::new(Campaign::load(&gd, 1).ok());
         sync_difficulty(&mut flow, rhviewer::ui::Difficulty::Easy);
         assert_eq!(flow.campaign.as_ref().unwrap().difficulty, 0);
         sync_difficulty(&mut flow, rhviewer::ui::Difficulty::Medium);
         assert_eq!(flow.campaign.as_ref().unwrap().difficulty, 1);
         sync_difficulty(&mut flow, rhviewer::ui::Difficulty::Hard);
+        assert_eq!(flow.campaign.as_ref().unwrap().difficulty, 2);
+
+        // Once a campaign is active, Options difficulty changes must not rewrite Campaign::difficulty.
+        flow.in_campaign = true;
+        sync_difficulty(&mut flow, rhviewer::ui::Difficulty::Easy);
         assert_eq!(flow.campaign.as_ref().unwrap().difficulty, 2);
     }
 
@@ -3272,6 +3316,74 @@ mod tests {
             }
         }
         assert!(hit_anim, "expected Robin to play strike anim {expected_anim} for {gesture:?}");
+    }
+
+    /// P2-2 regression: closing the Options menu with a different difficulty must not rescale
+    /// already-spawned soldiers' health or skills mid-mission.
+    #[test]
+    fn apply_graphics_settings_does_not_rescale_live_soldiers() {
+        let Some(gd) = rhviewer::gamedata::test_game_data() else { return };
+        let bank = SpriteBank::open_game(&gd).unwrap();
+        let mut sys = TextSystem::load(&gd).unwrap();
+        let canvas = Canvas::from_surface(Surface::new(1280, 720, PixelFormat::RGBA32).unwrap()).unwrap();
+        let creator = canvas.texture_creator();
+        let mut settings = MenuSettings::default();
+        settings.difficulty = rhviewer::ui::Difficulty::Hard;
+        let mut s = Session::load(&test_args(), &gd, &bank, &creator, &mut sys, "Emb01_FoA_EC", (1280, 720), &settings, None).unwrap();
+        assert_eq!(s.scene.difficulty(), 2);
+
+        let guard = s
+            .scene
+            .ai
+            .npcs
+            .iter()
+            .find(|n| {
+                n.role == rhviewer::ai::Role::Guard
+                    && !s.scene.actions.npcs[&n.sprite].armoured
+                    && s.scene.melee_skill(n.sprite) > 0
+            })
+            .expect("non-armoured enemy soldier")
+            .sprite;
+        // Wound the guard to 1 HP to catch both max_health rescaling and clamp drift.
+        s.scene.actions.npcs.get_mut(&guard).unwrap().health = 1;
+        let max_before = s.scene.actions.npcs[&guard].max_health;
+        let hp_before = s.scene.actions.npcs[&guard].health;
+        let skill_before = s.scene.melee_skill(guard);
+
+        settings.difficulty = rhviewer::ui::Difficulty::Easy;
+        s.apply_graphics_settings(&settings);
+
+        assert_eq!(s.scene.difficulty(), 2);
+        assert_eq!(s.scene.actions.npcs[&guard].max_health, max_before);
+        assert_eq!(s.scene.actions.npcs[&guard].health, hp_before);
+        assert_eq!(s.scene.melee_skill(guard), skill_before);
+    }
+
+    /// P1-1 regression: in a campaign session with 100 gold and mission-local `actions.purse == 0`,
+    /// `Session::load` propagates campaign money into `Scene` so `beggar_cursor` returns
+    /// `Some(true)` and `order_give_money` succeeds.
+    #[test]
+    fn session_beggar_uses_campaign_money() {
+        let Some(gd) = rhviewer::gamedata::test_game_data() else { return };
+        let bank = SpriteBank::open_game(&gd).unwrap();
+        let mut sys = TextSystem::load(&gd).unwrap();
+        let canvas = Canvas::from_surface(Surface::new(1280, 720, PixelFormat::RGBA32).unwrap()).unwrap();
+        let creator = canvas.texture_creator();
+        let mut camp = Campaign::load(&gd, 1).unwrap();
+        camp.money = 100;
+        let mut flow = GameFlow::new(Some(camp));
+        flow.in_campaign = true;
+        let mut s = Session::load(&test_args(), &gd, &bank, &creator, &mut sys, "H12_Not_MP", (1280, 720), &MenuSettings::default(), Some(&flow)).unwrap();
+        assert_eq!(s.scene.actions.purse, 0);
+        let beggar = s.scene.world.beggars.beggars.first().expect("H12 beggar").sprite;
+        let hero = s
+            .scene
+            .heroes()
+            .into_iter()
+            .find(|&h| s.scene.actions.heroes.get(&h).and_then(|x| x.stats.as_ref()).is_some_and(|st| st.named))
+            .expect("named hero");
+        assert_eq!(s.scene.beggar_cursor(hero, beggar), Some(true));
+        assert!(s.scene.order_give_money(hero, beggar).is_ok());
     }
 }
 

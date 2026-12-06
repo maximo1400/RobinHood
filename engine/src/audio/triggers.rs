@@ -378,16 +378,28 @@ impl GameplayAudio {
         }
     }
 
-    /// Queue a scripted-style NPC remark with `Game.exe`'s global NPC id (`FUN_00418c40(id, ..)`),
+    /// Queue a scripted-style NPC remark with `Game.exe`'s global NPC id (`FUN_00418c40(id, prio)`),
     /// e.g. a beggar's answer after being paid (99..102, `crate::world::BeggarEvent::Paid`) [obs].
-    /// High priority: it answers the player's own order.
-    pub fn on_npc_remark(&mut self, scene: &Scene, npc: usize, global_sit: usize, tick: u64) {
+    /// Priority `0` maps to [`BarkPriority::Low`] (`BARK_PAID_OUT`); positive priority (e.g. `10`)
+    /// maps to [`BarkPriority::High`].
+    pub fn on_npc_remark(
+        &mut self,
+        scene: &Scene,
+        npc: usize,
+        global_sit: usize,
+        priority: u8,
+        tick: u64,
+    ) {
         if let Some(pos) = sprite_pos(scene, npc) {
             self.pending.push(PendingTrigger::Bark {
                 sprite: npc,
                 global_sit,
                 pos,
-                priority: BarkPriority::High,
+                priority: if priority == 0 {
+                    BarkPriority::Low
+                } else {
+                    BarkPriority::High
+                },
                 is_hero: false,
                 tick,
             });
@@ -1585,5 +1597,38 @@ mod tests {
             trig.try_play_bark(&mut audio, npc_sprite, npc_sit::SD_WHAT, pos, BarkPriority::Normal, false, 400),
             "clearing ForbidNPCRemark should allow the remark again"
         );
+    }
+
+    /// P3-3 regression: `on_npc_remark` maps priority `0` (`BARK_PAID_OUT`) to `BarkPriority::Low`
+    /// and positive priority (`10`) to `BarkPriority::High`.
+    #[test]
+    fn paid_out_beggar_bark_uses_low_priority() {
+        let Some(gd) = crate::gamedata::test_game_data() else { return };
+        let scene = Scene::load(&gd, "H12_Not_MP").unwrap();
+        let beggar = scene.world.beggars.beggars.first().expect("H12 beggar").sprite;
+        let mut trig = GameplayAudio::new(&gd, &scene);
+        trig.on_npc_remark(
+            &scene,
+            beggar,
+            crate::world::beggars::BARK_PAID_OUT as usize,
+            crate::world::BEGGAR_PAID_OUT_PRIORITY,
+            10,
+        );
+        trig.on_npc_remark(
+            &scene,
+            beggar,
+            crate::world::beggars::BARK_REVEALED_MORE as usize,
+            crate::world::BEGGAR_BARK_PRIORITY,
+            11,
+        );
+        assert_eq!(trig.pending.len(), 2);
+        assert!(matches!(
+            trig.pending[0],
+            PendingTrigger::Bark { priority: BarkPriority::Low, .. }
+        ));
+        assert!(matches!(
+            trig.pending[1],
+            PendingTrigger::Bark { priority: BarkPriority::High, .. }
+        ));
     }
 }

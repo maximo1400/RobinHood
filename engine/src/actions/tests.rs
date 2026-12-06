@@ -1119,3 +1119,31 @@ fn difficulty_scaling_scales_enemy_soldier_stats_only() {
     s2.actions.npcs.get_mut(&archer).unwrap().drunk = 50;
     assert_eq!(s2.ranged_skill(archer), (f32::from(r_norm) * 0.5) as u16);
 }
+
+/// P1-2 regression: Friar Tuck and Will Scarlet lack punch anim 123, so right-clicking an
+/// unalerted hostile guard via `order_context` falls back to `Order::Sword` (matching
+/// `context_cursor`).
+#[test]
+fn sword_only_heroes_attack_unalerted_guard_via_order_context() {
+    let Some(gd) = test_game_data() else { return };
+    for stem in ["Friar Tuck", "WillScarlet"] {
+        let mut s = Scene::load(&gd, "H04_Lei_VL").unwrap();
+        let h = hero(&s, stem);
+        let guard = s
+            .ai
+            .npcs
+            .iter()
+            .find(|n| {
+                n.role == crate::ai::Role::Guard
+                    && !s.npc_alerted(n.sprite)
+                    && !s.sprites[n.sprite].hidden
+                    && s.actions.npcs.get(&n.sprite).is_some_and(|a| !a.down())
+            })
+            .expect("unalerted hostile guard in H04")
+            .sprite;
+        assert_eq!(s.can_order(h, Order::Punch, guard), Err("cannot punch"), "{stem}");
+        assert_eq!(s.can_order(h, Order::Sword, guard), Ok(()), "{stem}");
+        assert_eq!(s.npc_context_order(h, guard, false), Ok(Order::Sword), "{stem}");
+        assert_eq!(s.order_context(h, guard, false), Ok(Order::Sword), "{stem}");
+    }
+}

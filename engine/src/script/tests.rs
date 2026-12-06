@@ -1281,10 +1281,11 @@ fn h12_beggar_sells_scroll_locations() {
             break;
         }
     }
-    let Some(crate::world::BeggarEvent::Paid { hero, beggar, revealed, bark }) = paid else {
+    let Some(crate::world::BeggarEvent::Paid { hero, beggar, revealed, bark, priority }) = paid else {
         panic!("the hero never paid the beggar");
     };
     assert_eq!((hero, beggar), (h, b.sprite));
+    assert_eq!(priority, crate::world::BEGGAR_BARK_PRIORITY);
     assert_eq!(scene.actions.purse, 70);
     assert_eq!(scene.world.beggars.beggars[bi].paid, 1);
     assert_eq!(revealed, list0);
@@ -1295,4 +1296,78 @@ fn h12_beggar_sells_scroll_locations() {
         let e = rt.host.world.slot_entity(EntityKind::Scroll, s).unwrap();
         assert_eq!(rt.host.world.entities[e].scroll_status, 1, "script mirror of scroll {s}");
     }
+}
+
+/// P1-1 regression: beggars check and debit the campaign band money (`FUN_00452030(1)` /
+/// `FUN_00450b60(1, -50)`), not the mission-local `actions.purse` alone, and the deduction carries
+/// back into `Campaign::money` on mission absorb.
+#[test]
+fn beggar_uses_campaign_money_and_deducts_back_to_campaign() {
+    let Some(gd) = test_game_data() else { return };
+    let mut campaign = crate::campaign::Campaign::load(&gd, 1).unwrap();
+    campaign.money = 100;
+    let mut flow = crate::game::GameFlow::new(Some(campaign));
+    flow.in_campaign = true;
+
+    let (mut scene, mut rt) = runtime(&gd, "H12_Not_MP");
+    rt.popup_auto_close = Some(5);
+    rt.start(&scene);
+    scene.campaign_money = Some(100);
+    assert_eq!(scene.actions.purse, 0);
+
+    let b = scene
+        .world
+        .beggars
+        .beggars
+        .iter()
+        .find(|b| !b.info[0].is_empty())
+        .expect("H12 beggar with info")
+        .clone();
+    let h = scene
+        .heroes()
+        .into_iter()
+        .find(|&hi| scene.actions.heroes.get(&hi).and_then(|x| x.stats.as_ref()).is_some_and(|st| st.named))
+        .expect("a named hero");
+    let (bp, area, layer) = {
+        let m = scene.sprites[b.sprite].motion.as_deref().unwrap();
+        (m.pos, m.area, m.layer)
+    };
+    {
+        let sp = &mut scene.sprites[h];
+        let a = sp.object().anchor;
+        let m = sp.motion.as_deref_mut().unwrap();
+        (m.pos, m.area, m.layer) = ((bp.0 + 30.0, bp.1), area, layer);
+        m.path.clear();
+        m.next = 0;
+        sp.pos = m.feet();
+        sp.origin = (sp.pos.0 - a.0 as i32, sp.pos.1 - a.1 as i32);
+    }
+
+    // With campaign money 100 and mission-local actions.purse == 0, the beggar is payable.
+    assert_eq!(scene.beggar_cursor(h, b.sprite), Some(true));
+    scene.order_give_money(h, b.sprite).expect("give money order with campaign money");
+
+    let mut paid = false;
+    for t in 1..1000 {
+        scene.step(t);
+        rt.tick(&mut scene);
+        if !scene.world.beggars.drain_events().is_empty() {
+            paid = true;
+            break;
+        }
+    }
+    assert!(paid, "beggar payment should complete using campaign money");
+    assert_eq!(scene.actions.purse, -50);
+    assert_eq!(scene.band_money(), 50);
+    assert_eq!(rt.host.purse, -50);
+    // Still 50 left -> can pay once more; after losing another 50 (e.g. a thrown purse) -> refused.
+    assert_eq!(scene.beggar_cursor(h, b.sprite), Some(true));
+    scene.actions.purse -= 50;
+    assert_eq!(scene.band_money(), 0);
+    assert_eq!(scene.beggar_cursor(h, b.sprite), Some(false));
+    assert!(scene.order_give_money(h, b.sprite).is_err());
+
+    // Deduction carries back to Campaign::money through GameFlow::absorb_script.
+    flow.absorb_script(&mut rt, &scene);
+    assert_eq!(flow.campaign.as_ref().unwrap().money, 50);
 }

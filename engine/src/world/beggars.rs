@@ -49,6 +49,10 @@ pub const BARK_REVEALED_LAST: u16 = 101;
 pub const BARK_NOTHING_LAST: u16 = 102;
 /// Bark: already paid ten times (`0x66`) [obs].
 pub const BARK_PAID_OUT: u16 = 102;
+/// Bark priority for normal beggar replies (`FUN_00418c40(id, 10)`) [obs].
+pub const BEGGAR_BARK_PRIORITY: u8 = 10;
+/// Bark priority once paid out (`FUN_00418c40(0x66, 0)`) [obs].
+pub const BEGGAR_PAID_OUT_PRIORITY: u8 = 0;
 /// Approach of the take-scroll talk sequence (`FUN_004a0340(.., 0x1e, 0x32, ..)`: 30..50 px) [obs];
 /// the engine takes the scroll anywhere within the outer bound [inf].
 pub const NPC_SCROLL_REACH: f32 = 50.0;
@@ -77,6 +81,8 @@ pub enum BeggarEvent {
         beggar: usize,
         revealed: Vec<usize>,
         bark: u16,
+        /// `FUN_00418c40` priority: `10` for normal replies, `0` once paid out [obs].
+        priority: u8,
     },
 }
 
@@ -138,17 +144,17 @@ impl BeggarSystem {
     }
 
     /// `FUN_00471090`: beggar `sprite` was paid. `available(scroll)` tells whether a scroll is
-    /// still on the map and not taken. Returns the scrolls to reveal (with their new status)
-    /// and the bark, and counts the payment.
+    /// still on the map and not taken. Returns the scrolls to reveal (with their new status),
+    /// the bark id and its `FUN_00418c40` priority (10 normal, 0 paid-out), and counts the payment.
     pub fn sell_info(
         &mut self,
         sprite: usize,
         available: impl Fn(usize) -> bool,
-    ) -> Option<(Vec<(usize, u8)>, u16)> {
+    ) -> Option<(Vec<(usize, u8)>, u16, u8)> {
         let carried = self.carried_scrolls.clone();
         let b = self.beggars.iter_mut().find(|b| b.sprite == sprite)?;
         if b.paid >= BEGGAR_MAX_PAYMENTS {
-            return Some((Vec::new(), BARK_PAID_OUT));
+            return Some((Vec::new(), BARK_PAID_OUT, BEGGAR_PAID_OUT_PRIORITY));
         }
         let live = |list: &Vec<u16>| -> Vec<usize> {
             list.iter()
@@ -169,7 +175,7 @@ impl BeggarSystem {
             .into_iter()
             .map(|s| (s, if carried.contains(&s) { 2 } else { 1 }))
             .collect();
-        Some((reveal, bark))
+        Some((reveal, bark, BEGGAR_BARK_PRIORITY))
     }
 
     /// Scroll held by NPC `sprite` (`+0x500`), if any.
@@ -261,12 +267,27 @@ mod tests {
         let mut b = system(info);
         b.carried_scrolls = vec![2];
         let avail = |s: usize| s != 9;
-        assert_eq!(b.sell_info(7, avail), Some((vec![(1, 1), (2, 2)], BARK_REVEALED_MORE)));
-        assert_eq!(b.sell_info(7, avail), Some((vec![], BARK_NOTHING_MORE)));
-        assert_eq!(b.sell_info(7, avail), Some((vec![(3, 1)], BARK_REVEALED_LAST)));
-        assert_eq!(b.sell_info(7, avail), Some((vec![], BARK_NOTHING_LAST)));
+        assert_eq!(
+            b.sell_info(7, avail),
+            Some((vec![(1, 1), (2, 2)], BARK_REVEALED_MORE, BEGGAR_BARK_PRIORITY))
+        );
+        assert_eq!(
+            b.sell_info(7, avail),
+            Some((vec![], BARK_NOTHING_MORE, BEGGAR_BARK_PRIORITY))
+        );
+        assert_eq!(
+            b.sell_info(7, avail),
+            Some((vec![(3, 1)], BARK_REVEALED_LAST, BEGGAR_BARK_PRIORITY))
+        );
+        assert_eq!(
+            b.sell_info(7, avail),
+            Some((vec![], BARK_NOTHING_LAST, BEGGAR_BARK_PRIORITY))
+        );
         b.set_paid_counts(&[10]);
-        assert_eq!(b.sell_info(7, avail), Some((vec![], BARK_PAID_OUT)));
+        assert_eq!(
+            b.sell_info(7, avail),
+            Some((vec![], BARK_PAID_OUT, BEGGAR_PAID_OUT_PRIORITY))
+        );
         assert_eq!(b.paid_counts(), vec![10]);
         assert_eq!(b.sell_info(8, avail), None);
     }

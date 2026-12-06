@@ -326,7 +326,7 @@ Keyset1 (Level.res TEXT [151..178]):
   `order_drop`, `order_context` and `slot_order`.
   - `Order::Search` (`122`, or `282` while crouched; available to Robin and Marian) approaches a knocked-out/tied/dead body and moves `Npc.money` (`Entity.money`, property 1) to `EngineHost::purse`.
   - `Order::Pickpocket` (`124`; RobinHood / RobinTown only) approaches a standing unaware (`main < SEEKING`) NPC and takes its money without knocking it out.
-  - `order_context` prioritizes `Search` over `Carry` on downed bodies with money (once searched, right-click carries), and `Pickpocket` on unaware civilians with money (or Shift+right-click on any unaware NPC with money).
+  - `npc_context_order` (shared by `order_context` and `game::context_cursor_with_modifier`) prioritizes `Search` over `Carry` on downed bodies with money (once searched, right-click carries; Shift ties), `Pickpocket` on unaware civilians with money (or Shift+right-click on any unaware NPC with money), and falls back to `Sword` on unalerted hostiles for heroes without punch anim 123 (Friar Tuck, Will Scarlet).
   - An action is a queue of steps: get up if crouched, approach to reach, then play anims with key-frame effects.
   - The hero walks there first, and re-paths if the target moves.
   - A new player move order cancels the action, as does a right click.

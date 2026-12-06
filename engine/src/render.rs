@@ -538,6 +538,8 @@ impl<'tc, C> SceneRenderer<'tc, C> {
             // Walkers: current feet; others: their placed position.
             let feet = s.walk_state(tick).map_or(s.pos, |w| w.pos);
             let feet = (feet.0 as f32, feet.1 as f32);
+            // A key-frame step onto / off a ledge is tested from the hang point (`ClimbState::occlusion_feet`).
+            let feet = s.motion.as_deref().and_then(|m| m.climb.occlusion_feet()).unwrap_or(feet);
             let masks = if character && self.occlusion {
                 let mut m = occlusion::masks_hiding(&scene.level, si.layer, (p.x, p.y, fw, fh), feet);
                 m.retain(|&i| scene.world.patches.is_mask_enabled(i));
@@ -601,9 +603,15 @@ pub fn ko_star_picc(meter: u16) -> u32 {
 /// 30×27 stars), centred 10 px above `FUN_00478e50` (head point) [bin + data].
 pub const EXHAUSTED_TITBIT_PICC: u32 = 0x0d;
 
-/// Ticks per star-ring frame **[inf]** (`FUN_005c2570` passes duration `2`, i.e. 3 ticks/frame;
-/// the engine steps every 2 ticks).
-const KO_STAR_FRAME_TICKS: u64 = 2;
+/// Ticks per star-ring frame [bin]: `FUN_005c2570` builds every titbit group with frame duration
+/// `2` (`FUN_005bb180(.., 2, 0, ..)`), and each draw of an entry (`FUN_005c3fc0` → `FUN_005b7f60`
+/// → `FUN_005b7820` mode 0) adds one tick and moves on when the tick count exceeds the duration,
+/// so a frame lasts 3 ticks (120 ms; one draw per 40 ms tick **[inf]**), frozen while paused
+/// (`+0x4d84`). The starting frame is random per entry (`rand() % frames`).
+const KO_STAR_FRAME_TICKS: u64 = 3;
+
+/// Titbits are centred this many pixels above the head point (`FUN_005c3fc0`, `- 10.0`) [bin].
+const TITBIT_ABOVE_HEAD: f32 = 10.0;
 
 /// Knocked-out characters still lying (meter above the wake-up threshold): `(sprite, KO meter)`.
 pub fn ko_star_targets(scene: &Scene) -> Vec<(usize, u16)> {
@@ -649,8 +657,7 @@ fn draw_overhead_titbit<T: RenderTarget<Context = C>, C>(
     i: usize,
     id: u32,
 ) -> Result<()> {
-    let Some(p) = scene.sprite_placement_at(i, tick) else { return Ok(()) };
-    let fw = scene.frame_sizes.get(p.bank_frame as usize).map_or(0, |f| f.0) as f32;
+    let Some(head) = scene.head_point(i, tick) else { return Ok(()) };
     let Some(crate::formats::sres::ResBody::Picc(frames)) = sys.default_res.get(id).map(|e| &e.body) else {
         return Ok(());
     };
@@ -660,7 +667,8 @@ fn draw_overhead_titbit<T: RenderTarget<Context = C>, C>(
     let k = ((tick / KO_STAR_FRAME_TICKS) as usize + i) % frames.len();
     let img = &frames[k];
     let (w, h) = (img.width as f32 * cam.zoom, img.height as f32 * cam.zoom);
-    let c = cam.to_screen(p.x as f32 + fw * 0.5, p.y as f32 + 4.0);
+    // `FUN_005c3fc0` cases 1/2: centre (half the frame, `0.5`) on (x, y − z − 10) of the head point.
+    let c = cam.to_screen(head.0, head.1 - TITBIT_ABOVE_HEAD);
     let dst = FRect::new(c.x - w * 0.5, c.y - h * 0.5, w, h);
     if dst.x > vw || dst.y > vh || dst.x + dst.w < 0.0 || dst.y + dst.h < 0.0 {
         return Ok(());
@@ -671,8 +679,7 @@ fn draw_overhead_titbit<T: RenderTarget<Context = C>, C>(
 
 /// Draw the overhead titbits over knocked-out (titbit type 1, `FUN_005c3fc0` case 1) and
 /// melee-exhausted (titbit type 2, `FUN_005c3fc0` case 2 → `PICC 0x0d`) characters. The game
-/// centres both 10 px above the actor's head point (`FUN_00478e50`); the engine has no head points,
-/// so it uses the top centre of the drawn frame **[inf]**.
+/// centres both 10 px above the actor's head point (`FUN_00478e50`, [`Scene::head_point`]) [bin].
 pub fn draw_ko_stars<T: RenderTarget<Context = C>, C>(
     canvas: &mut Canvas<T>,
     scene: &Scene,
@@ -1651,5 +1658,65 @@ mod tests {
             blipped_dots_after < blipped_dots_before,
             "minimap blipped dot count should drop after RecordUnBlip ({blipped_dots_before} -> {blipped_dots_after})"
         );
+    }
+
+    /// Knock-out stars sit 10 px above the head point: for a lying victim that is the canvas origin
+    /// plus the lying group's `point` (`FUN_00478e50`), i.e. a few px from the feet, not the top of
+    /// the frame. `RH_SHOT_DIR=dir` also writes `ko_stars_head.png` there for a visual check.
+    #[test]
+    fn ko_stars_anchor_on_lying_head_point() {
+        let Some(gd) = test_game_data() else { return };
+        let mut scene = Scene::load(&gd, "Emb01_FoA_EC").unwrap();
+        scene.ai.enabled = false;
+        let mut ids: Vec<usize> = scene.actions.npcs.keys().copied().collect();
+        ids.sort_unstable();
+        let f = scene.default_focus();
+        ids.sort_by_key(|&i| {
+            let p = scene.feet_of(i);
+            ((p.0 - f.0 as f32).abs() + (p.1 - f.1 as f32).abs()) as i64
+        });
+        let victims: Vec<usize> = ids.into_iter().take(3).collect();
+        for (&v, ko) in victims.iter().zip([250u16, 120, 75]) {
+            let n = scene.actions.npcs.get_mut(&v).unwrap();
+            n.ko_scale = 100;
+            n.ko_period = u16::MAX;
+            scene.on_npc_hit(v, None, crate::actions::Hit { health: 0, ko });
+        }
+        for t in 1..=60 {
+            scene.step(t);
+        }
+        let tick = 60;
+        let mut checked = 0;
+        for &v in &victims {
+            if !matches!(scene.npc_state(v), Some(crate::actions::NpcState::KnockedOut { .. })) {
+                continue;
+            }
+            let feet = scene.feet_of(v);
+            let head = scene.head_point(v, tick).unwrap();
+            // Lying: the head lies within the facing ellipse (≈ 24 × 11 px) of the feet.
+            assert!((head.0 - feet.0).abs() <= 30.0 && (head.1 - feet.1).abs() <= 15.0, "{head:?} vs {feet:?}");
+            assert!(head != (feet.0, feet.1 - crate::scene::HEAD_Z_LYING), "no authored head point used");
+            checked += 1;
+        }
+        assert!(checked > 0, "no lying KO victim");
+
+        let Ok(dir) = std::env::var("RH_SHOT_DIR") else { return };
+        let bank = SpriteBank::open_game(&gd).unwrap();
+        let sys = crate::text::TextSystem::load(&gd).unwrap();
+        let (vw, vh) = (480u32, 360u32);
+        let mut canvas = Canvas::from_surface(Surface::new(vw, vh, PixelFormat::RGBA32).unwrap()).unwrap();
+        let creator = canvas.texture_creator();
+        let mut sr = SceneRenderer::new(&creator, &bank, &scene).unwrap();
+        let mut tex = crate::ui::assets::UiTextures::new(&creator);
+        let c = scene.feet_of(victims[0]);
+        let cam = Camera::centered_on(c, (vw, vh), 2.0);
+        sr.draw(&mut canvas, &scene, &cam, tick, DrawOptions::default()).unwrap();
+        draw_ko_stars(&mut canvas, &scene, &cam, tick, &mut tex, &sys).unwrap();
+        let shot = canvas.read_pixels(None).unwrap().convert_format(PixelFormat::RGBA32).unwrap();
+        let (w, h, pitch) = (shot.width(), shot.height(), shot.pitch() as usize);
+        let rgba: Vec<u8> = shot.with_lock(|px| {
+            (0..h as usize).flat_map(|y| px[y * pitch..y * pitch + w as usize * 4].to_vec()).collect()
+        });
+        crate::text::write_rgba_png(&std::path::Path::new(&dir).join("ko_stars_head.png"), w, h, &rgba).unwrap();
     }
 }

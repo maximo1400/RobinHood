@@ -779,14 +779,22 @@ impl Ai {
         for i in 0..self.npcs.len() {
             let si = self.npcs[i].sprite;
             if scene.sprites[si].hidden {
+                self.release_seek_sprite(si);
                 continue;
             }
-            // A combat hold (hit reaction, knocked out) keeps the NPC's state: it fights on afterwards.
-            if self.npcs[i].locks == LockOwner::Combat as u8 || scene.npc_disabled(si) {
+            // A downed or carried NPC releases its `RHSeekPoint` reservation so other searchers
+            // can still inspect it (a dead/tied searcher never resumes).
+            if scene.npc_disabled(si) {
+                self.release_seek_sprite(si);
+                continue;
+            }
+            // A combat hold (hit reaction) keeps the NPC's state: it fights on afterwards.
+            if self.npcs[i].locks == LockOwner::Combat as u8 {
                 continue;
             }
             if self.npcs[i].locked {
                 if self.npcs[i].sub != sub::SCRIPT_DRIVEN {
+                    self.release_seek_sprite(si);
                     let n = &mut self.npcs[i];
                     (n.sub, n.main, n.prog, n.goal, n.tracking, n.head) = (sub::SCRIPT_DRIVEN, DEFAULT, VecDeque::new(), None, false, 0.0);
                 }

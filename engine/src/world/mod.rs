@@ -16,8 +16,8 @@ pub mod scrolls;
 pub mod targets;
 
 pub use beggars::{
-    BEGGAR_PRICE, BEGGAR_REACH, BEGGAR_THANKS_ANIM, Beggar, BeggarEvent, BeggarSystem,
-    GIVE_MONEY_ANIM, NPC_SCROLL_REACH,
+    BEGGAR_BARK_PRIORITY, BEGGAR_PAID_OUT_PRIORITY, BEGGAR_PRICE, BEGGAR_REACH,
+    BEGGAR_THANKS_ANIM, Beggar, BeggarEvent, BeggarSystem, GIVE_MONEY_ANIM, NPC_SCROLL_REACH,
 };
 pub use bonuses::{
     BONUS_BASE_ANIM, BONUS_PICKUP_REACH, BonusEffect, BonusEvent, BonusItem, BonusSystem,

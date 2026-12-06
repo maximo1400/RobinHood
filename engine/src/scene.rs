@@ -165,7 +165,61 @@ impl Sprite {
             y: origin.1 + f.y as i32,
         })
     }
+
+    /// Map position of the object canvas origin (feet − anchor, lift included) and the group drawn at `tick`.
+    pub fn canvas_at(&self, tick: u64) -> Option<((i32, i32), &RhsGroup)> {
+        let a = self.object().anchor;
+        if let Some(m) = self.motion.as_deref().filter(|m| m.is_moving()) {
+            let (x, y) = m.feet();
+            return Some(((x - a.0 as i32, y - a.1 as i32), self.object().groups.get(m.group)?));
+        }
+        match self.walk_state(tick) {
+            Some(w) => Some(((w.pos.0 - a.0 as i32, w.pos.1 - a.1 as i32), self.object().groups.get(w.group)?)),
+            None => Some((self.origin, self.object().groups.get(self.group)?)),
+        }
+    }
+
+    /// Head point on the map (screen-space y, i.e. world y − z) at `tick` (`FUN_00478e50` →
+    /// `FUN_00478c20`) [bin]. The game's head point is the 3-D feet `(x, y, z)` raised by the
+    /// posture (`sprite+0x8c`): standing `z + 45` (`+60` for a rider, vfunc `+0xf4`, not modelled),
+    /// crouched (8/10/0x14/0x16) `z + 25`, posture 0x10 `z + 85`. Lying (3/0x11/0x12) it is the
+    /// canvas origin `sprite+0x1c` plus the current `.rhs` group `point` (in-memory group `+8`,
+    /// `FUN_005bdd30`; read by `FUN_005bfef0`) with `z + 5` added to both y and z, so on screen it
+    /// is exactly canvas origin + point: the head lies 24 px (x) / 11 px (y) from the feet, opposite
+    /// the facing (e.g. `Guard A00` anim 48) [bin + data]. Groups whose point is `(0,0)` (no
+    /// point authored) fall back to the feet − 5 [inf].
+    pub fn head_point_at(&self, tick: u64, lying: bool, crouched: bool) -> Option<(f32, f32)> {
+        let (o, g) = self.canvas_at(tick)?;
+        let a = self.object().anchor;
+        let feet = ((o.0 + a.0 as i32) as f32, (o.1 + a.1 as i32) as f32);
+        if lying {
+            let authored = |g: &RhsGroup| g.point != (0, 0) && g.point != a;
+            // The engine holds the fall anim (44, whose last frame is the anim-48 pose) where the
+            // game has moved on to 48 (`FUN_0047ac60` titbit gate: action 0x30 / 0x6c / 0x73); only
+            // those lying groups carry a head point, so take the one with the same facing [inf].
+            let lying_group = || {
+                let obj = self.object();
+                let gi = obj.groups.iter().position(|x| std::ptr::eq(x, g))?;
+                let dir = obj.groups[..=gi].iter().rev().take_while(|x| x.anim_id == g.anim_id).count() - 1;
+                LYING_HEAD_ANIMS.iter().find_map(|&id| obj.group_for(id, dir).filter(|x| authored(x)))
+            };
+            if let Some(g) = Some(g).filter(|g| authored(g)).or_else(lying_group) {
+                let (px, py) = (g.point.0 as i32, g.point.1 as i32);
+                return Some(((o.0 + px) as f32, (o.1 + py) as f32));
+            }
+            return Some((feet.0, feet.1 - HEAD_Z_LYING));
+        }
+        let z = if crouched { HEAD_Z_CROUCHED } else { HEAD_Z_STANDING };
+        Some((feet.0, feet.1 - z))
+    }
 }
+
+/// Head heights above the feet (`FUN_00478c20`, `0x478c20`) [bin].
+pub const HEAD_Z_STANDING: f32 = 45.0;
+pub const HEAD_Z_CROUCHED: f32 = 25.0;
+pub const HEAD_Z_LYING: f32 = 5.0;
+/// Lying anims whose groups carry the head `point` (0x30 lying on the back, 0x6c) [data].
+const LYING_HEAD_ANIMS: [u16; 2] = [48, 0x6c];
 
 /// Whether map point `p` lies inside the frame rectangle used by the renderer, with a forgiving margin.
 pub fn sprite_contains_point(
@@ -237,6 +291,9 @@ pub struct Scene {
     blipped: Vec<bool>,
     /// Per-sprite index into [`Self::actors`], parallel to [`Self::sprites`].
     sprite_actor: Vec<Option<usize>>,
+    /// Campaign band money (`Campaign::money`, campaign value 1) carried into the mission when
+    /// running inside a campaign, or `None` in standalone missions. Beggars test [`Self::band_money`].
+    pub campaign_money: Option<i32>,
 }
 
 impl Scene {
@@ -526,6 +583,7 @@ impl Scene {
             blip_table,
             blipped,
             sprite_actor,
+            campaign_money: None,
         };
         // NPCs get movers and RAIL patrols (`crate::ai`).
         let rhm = gd
@@ -997,13 +1055,22 @@ impl Scene {
             && !self.sprites.get(sprite).is_none_or(|s| s.hidden)
     }
 
+    /// Available band money (`FUN_00452030(1)`): `campaign_money + actions.purse` (floored at 0)
+    /// during a campaign, or the mission-local `actions.purse` in standalone missions.
+    pub fn band_money(&self) -> i32 {
+        match self.campaign_money {
+            Some(base) => base.saturating_add(self.actions.purse).max(0),
+            None => self.actions.purse,
+        }
+    }
+
     /// Cursor over beggar `sprite` for `hero` (`FUN_00470f70`): `Some(true)` = give money (`0x67`),
     /// `Some(false)` = purse too light (`0x68`), `None` = not a beggar deal (generic cursor) [obs].
     pub fn beggar_cursor(&self, hero: usize, sprite: usize) -> Option<bool> {
         let b = self.world.beggars.is_beggar(sprite)
             && self.named_hero(hero)
             && self.actions.npcs.get(&sprite).is_some_and(|n| !n.down());
-        b.then_some(self.actions.purse >= crate::world::BEGGAR_PRICE)
+        b.then_some(self.band_money() >= crate::world::BEGGAR_PRICE)
     }
 
     /// Scroll that NPC `npc` holds (`AttachScrollToNPC`, `+0x500`) and `hero` could take by talking
@@ -1052,7 +1119,7 @@ impl Scene {
         if !self.beggar_for(hero, beggar) {
             return Err("cannot pay this beggar");
         }
-        if self.actions.purse < crate::world::BEGGAR_PRICE {
+        if self.band_money() < crate::world::BEGGAR_PRICE {
             return Err("not enough money");
         }
         if self.hero_netted(hero) {
@@ -1075,14 +1142,14 @@ impl Scene {
         let price = crate::world::BEGGAR_PRICE;
         let near = crate::actions::ground_dist(self.feet_of(hero), self.feet_of(beggar))
             <= crate::world::BEGGAR_REACH * 2.0;
-        if !near || !self.beggar_for(hero, beggar) || self.actions.purse < price {
+        if !near || !self.beggar_for(hero, beggar) || self.band_money() < price {
             return;
         }
         self.actions.purse -= price;
         self.actions.stolen.push((usize::MAX, -price));
         // `FUN_004ba4c0`: on the map and status (`+0x164`) still 0 (not revealed nor taken) [obs].
         let scrolls = &self.world.scrolls.scrolls;
-        let Some((reveal, bark)) = self.world.beggars.sell_info(beggar, |i| {
+        let Some((reveal, bark, priority)) = self.world.beggars.sell_info(beggar, |i| {
             scrolls.get(i).is_some_and(|s| !s.collected && s.status == 0)
         }) else {
             return;
@@ -1096,6 +1163,7 @@ impl Scene {
             beggar,
             revealed: reveal.into_iter().map(|(s, _)| s).collect(),
             bark,
+            priority,
         });
         // The beggar answers with order `0x109` (anim 265) facing the hero, then idles [obs].
         self.npc_beggar_thanks(beggar, hero);
@@ -1299,6 +1367,16 @@ impl Scene {
             return Some(p);
         }
         s.placement_at(tick)
+    }
+
+    /// Head point of character `sprite_idx` at `tick` (`FUN_00478e50`): lying when knocked out, dead
+    /// or tied, crouched when its mover is crouched. See [`Sprite::head_point_at`].
+    pub fn head_point(&self, sprite_idx: usize, tick: u64) -> Option<(f32, f32)> {
+        let s = self.sprites.get(sprite_idx)?;
+        let lying = self.is_down(sprite_idx)
+            || self.actions.npcs.get(&sprite_idx).is_some_and(|n| matches!(n.state, crate::actions::NpcState::KnockedOut { .. }));
+        let crouched = s.motion.as_deref().is_some_and(|m| m.crouched);
+        s.head_point_at(tick, lying, crouched)
     }
 
     /// Bank frames to draw at `tick`, back to front (walkers are re-sorted by their current feet).

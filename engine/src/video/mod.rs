@@ -632,6 +632,27 @@ pub fn write_frame_png(path: &Path, frame: &VideoFrame) -> Result<()> {
 mod tests {
     use super::*;
     use crate::gamedata::test_game_data;
+    use std::time::Instant;
+
+    /// Poll `cin.update(0.0)` until ffmpeg delivers a frame at or past `min_index` (or a generous
+    /// deadline expires). Under heavy parallel test load, spawning ffmpeg can exceed the 250 ms
+    /// per-call recv timeout in [`Cinematic::update`].
+    fn wait_for_frame(cin: &mut Cinematic, min_index: u64, timeout: Duration) -> Option<Arc<VideoFrame>> {
+        let deadline = Instant::now() + timeout;
+        let mut latest = cin.current_frame().cloned();
+        while latest.as_ref().is_none_or(|f| f.index < min_index) {
+            if let Some(f) = cin.update(0.0) {
+                latest = Some(f);
+            }
+            if cin.finished() || Instant::now() >= deadline {
+                break;
+            }
+            if latest.as_ref().is_none_or(|f| f.index < min_index) {
+                thread::sleep(Duration::from_millis(10));
+            }
+        }
+        latest
+    }
 
     #[test]
     fn missing_ffmpeg_fails_gracefully_and_skips() {
@@ -656,7 +677,7 @@ mod tests {
         assert_eq!(cin.info().width, 640);
         assert_eq!(cin.info().height, 320);
 
-        let f0 = cin.update(0.0).expect("frame 0");
+        let f0 = wait_for_frame(&mut cin, 0, Duration::from_secs(5)).expect("frame 0");
         assert_eq!(f0.index, 0);
         assert_eq!(f0.rgba.len(), 640 * 320 * 4);
 
@@ -667,11 +688,23 @@ mod tests {
                 latest = Some(f);
             }
         }
+        if latest.as_ref().is_none_or(|f| f.index < 120) {
+            latest = wait_for_frame(&mut cin, 120, Duration::from_secs(5)).or(latest);
+        }
         let f = latest.expect("frame around 5s");
         assert!(f.index >= 120 && f.index <= 126, "unexpected index {}", f.index);
 
-        let mixed = audio.render_frames(4410);
-        let peak = mixed.iter().fold(0.0f32, |m, &s| m.max(s.abs()));
+        // Wait briefly for the audio ffmpeg subprocess to push samples under parallel load.
+        let audio_deadline = Instant::now() + Duration::from_secs(5);
+        let mut peak = 0.0f32;
+        loop {
+            let mixed = audio.render_frames(4410);
+            peak = peak.max(mixed.iter().fold(0.0f32, |m, &s| m.max(s.abs())));
+            if peak > 0.001 || Instant::now() >= audio_deadline {
+                break;
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
         assert!(peak > 0.001, "expected non-silent movie audio, peak={peak}");
 
         cin.skip();
@@ -687,7 +720,7 @@ mod tests {
         if cin.ffmpeg_missing() {
             return;
         }
-        assert!(cin.update(0.0).is_some());
+        assert!(wait_for_frame(&mut cin, 0, Duration::from_secs(5)).is_some());
         let surf = sdl3::surface::Surface::new(640, 480, PixelFormat::RGBA32).unwrap();
         let mut canvas = Canvas::from_surface(surf).unwrap();
         cin.draw(&mut canvas).unwrap();

@@ -231,17 +231,23 @@ Tags: **[obs]** observed in Game.exe or game files, **[inf]** inferred, **[unk]*
   - All `ActivatedByMoney` script handlers in the shipped `.scb` return 1 (no script side).
   - Beggars with info: H01, H02, H03, H04, H05, H07, H09, H10, H12, S01..S05, Str01, Str03 (many kind-4 civilians have
     ten empty lists). H12 actor 5: lists `[0] [1] [] [] [2] [3] …` (`MendiantScroll01..04`).
-  - Engine: `Scene::{beggar_cursor, beggar_for, order_give_money, beggar_paid}` (`scene.rs`), actions hook
-    `Effect::GiveMoney` / `start_give_money` (key frame of anim 125, save tag 16) and an `order_context` branch,
-    `game::context_cursor` beggar branch, `ScriptRuntime::sync_beggars` (held scrolls + `GetScrollStatus` mirror).
-    main.rs `observe_beggars` drains `BeggarEvent::Paid` after every sim tick: the bark goes to
-    `GameplayAudio::on_npc_remark` (global id, high priority, dialogue bus) and the revealed scrolls to
-    `Hud::reveal_scrolls` (`MinimapReveal`). Saves (v11) keep `paid_counts`, the held-scroll lists and the
-    take-scroll order; scroll statuses were already saved (`world.scrolls` + script `scroll_status`).
-    Tests: `script::tests::h12_beggar_sells_scroll_locations`, `world::beggars::tests::sell_info_barks_and_statuses`,
+  - Engine: `Scene::{band_money, beggar_cursor, beggar_for, order_give_money, beggar_paid}` (`scene.rs`;
+    beggars check and debit `Scene::band_money`, which combines `Scene::campaign_money` and the mission
+    purse delta in campaigns and mirrors `FUN_00452030(1)` / `FUN_00450b60(1, -50)` back through
+    `actions.stolen` → `EngineHost::purse` → `Campaign::money`), actions hook `Effect::GiveMoney` /
+    `start_give_money` (key frame of anim 125, save tag 16) and an `order_context` branch,
+    `game::context_cursor_with_modifier` beggar branch, `ScriptRuntime::sync_beggars` (held scrolls +
+    `GetScrollStatus` mirror). main.rs `observe_beggars` drains `BeggarEvent::Paid` after every sim tick:
+    the bark goes to `GameplayAudio::on_npc_remark` (global id + priority: `10` → high, `0` when paid
+    out → low, dialogue bus) and the revealed scrolls to `Hud::reveal_scrolls` (`MinimapReveal`). Saves
+    (v11) keep `paid_counts`, the held-scroll lists and the take-scroll order; scroll statuses were
+    already saved (`world.scrolls` + script `scroll_status`).
+    Tests: `script::tests::h12_beggar_sells_scroll_locations`,
+    `script::tests::beggar_uses_campaign_money_and_deducts_back_to_campaign`,
+    `world::beggars::tests::sell_info_barks_and_statuses`,
     `save::tests::beggar_payment_round_trip`, `ui::hud::tests::minimap_reveal_queue_timing`.
-    **Not done** **[unk/impl]**: the beggar's anim 265 (NPC anims belong to `ai`); the minimap reveal queue is
-    UI state and is not saved (the original serializes it, `FUN_00549650`).
+    **Not done** **[unk/impl]**: the minimap reveal queue is UI state and is not saved (the original
+    serializes it, `FUN_00549650`).
 - **Silver Arrow (H07_Not_MK) start** **[obs]**: `InitializePCs` does `SetInvisible(Robin 282, 1)` (#180,
   `FUN_00579760` "HollowMan": human `+0x23e`) and `SetPosture(Robin, 100)` (`FUN_005763e0` case 100:
   `FUN_0046bcf0(0x17, 0)` + element 0xf). The engine stores `Entity::invisible`/`posture` but AI perception reads

@@ -100,7 +100,8 @@ of the 34 `.dat` tables:
   - Rate-limited with per-actor (`100` ticks NPC / `40` ticks hero) and global (`20` ticks NPC / `8` ticks high-priority alert / `12` ticks hero) cooldowns **[inf]**.
   - Beggar paid (`FUN_00471090` → `FUN_00418c40(id, 10)`, paid out: `(0x66, 0)`): global 99 / 100 / 101 / 102 =
     `CV E21..E24` (revealed + more / nothing + more / revealed, last / nothing left) **[obs]**; played via
-    `GameplayAudio::on_npc_remark` (high priority) from `BeggarEvent::Paid` (main.rs `observe_beggars`).
+    `GameplayAudio::on_npc_remark` (priority `10` → `BarkPriority::High`, paid-out `0` → `BarkPriority::Low`)
+    from `BeggarEvent::Paid` (main.rs `observe_beggars`).
   - `#264 ForbidNPCRemark` suppression (`GameplayAudio::sync_forbidden_remarks`): blocks non-hero barks whose global situation ID is present in the entity's active `forbidden_remarks` mask **[bin]**.
 
 ## 6. Open questions

@@ -150,6 +150,8 @@ pub struct EngineHost {
     pub sound_events: Vec<SoundEvent>,
     /// Money taken by `ConfiscateMoney` (#229 → `FUN_00450b60(1, n)`, the campaign purse).
     pub purse: i32,
+    /// Pending `ConfiscateMoney` (#229) delta not yet mirrored into `Scene::actions.purse`.
+    pub(crate) confiscated_purse: i32,
     /// Campaign / game values the game shell sets (`crate::campaign` owns them): #172 the
     /// current campaign value (`campaign+0x17c` list head), #261 `campaign+0x1c0`, #173 game
     /// option `+0x57`. Default 0 / false.
@@ -239,6 +241,7 @@ impl EngineHost {
             world_ops: Vec::new(),
             sound_events: Vec::new(),
             purse: 0,
+            confiscated_purse: 0,
             campaign_current: 0,
             campaign_flag_1c0: false,
             game_flag_57: false,
@@ -1104,7 +1107,9 @@ impl EngineHost {
                     Some(k) if k.is_pc() => {}
                     Some(k) if k.is_character() => {
                         let e = &mut self.world.entities[unhandle(h(0), tag::ACTOR).unwrap()];
-                        self.purse += std::mem::take(&mut e.money);
+                        let taken = std::mem::take(&mut e.money);
+                        self.purse += taken;
+                        self.confiscated_purse += taken;
                     }
                     _ => self.diag(format!("Trying to confiscate money from a non-human {:#x}", h(0))),
                 }

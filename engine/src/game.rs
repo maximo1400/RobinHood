@@ -639,6 +639,18 @@ impl GameFlow {
         self.advance_campaign()
     }
 
+    /// Set the campaign difficulty (`0` Easy, `1` Normal, `2` Hard) on both the live campaign and
+    /// the current mission's defeat-rollback snapshot (used when starting a new campaign).
+    pub fn set_campaign_difficulty(&mut self, difficulty: u8) {
+        let diff = difficulty.min(2);
+        if let Some(c) = self.campaign.as_mut() {
+            c.difficulty = diff;
+        }
+        if let Some(s) = self.mission_start.as_mut() {
+            s.difficulty = diff;
+        }
+    }
+
     /// "New game": reset campaign progress and start from the first mission.
     pub fn new_campaign(&mut self) -> Command {
         if let Some(c) = self.campaign.as_mut() {
@@ -1123,6 +1135,19 @@ pub fn context_cursor(
     p: (f32, f32),
     tick: u64,
 ) -> CursorKind {
+    context_cursor_with_modifier(scene, hud, selected, armed, p, tick, false)
+}
+
+/// Like [`context_cursor`], with `modifier` (`Shift` held for tie-up / forced pickpocket).
+pub fn context_cursor_with_modifier(
+    scene: &Scene,
+    hud: &Hud,
+    selected: &[usize],
+    armed: Option<Order>,
+    p: (f32, f32),
+    tick: u64,
+    modifier: bool,
+) -> CursorKind {
     // Ground-targeting (purse, net, wasps) and self-targeting (meat, whistle, ale) armed orders
     // fire on any map click (`main.rs::fire_armed_at`), so show an actionable cursor everywhere
     // when the armed hero can execute them, or `Cancel` otherwise.
@@ -1188,40 +1213,40 @@ pub fn context_cursor(
             };
         }
         let down = scene.actions.npcs.get(&v).is_some_and(|n| n.down());
-        if down {
-            return if scene.can_order(h, Order::Carry, v).is_ok() {
-                CursorKind::Interact
-            } else {
-                CursorKind::Cancel
-            };
+        if !down && !modifier {
+            // Beggar (`FUN_00470f70`): give money `0x67`, or `0x68` when the purse holds under 50 [obs].
+            // The test ignores a scroll the beggar holds; the click then takes the scroll [obs].
+            if let Some(can_pay) = scene.beggar_cursor(h, v) {
+                return if can_pay {
+                    CursorKind::GiveMoney
+                } else {
+                    CursorKind::GiveMoneyShort
+                };
+            }
+            // An NPC holding a scroll (`AttachScrollToNPC`): talk cursor `0xf8`, the right click takes
+            // the scroll (`FUN_0048c380` / `FUN_0048be40`, `+0x500 != 0`) [obs].
+            if scene.npc_scroll_for(h, v).is_some() {
+                return CursorKind::Talk;
+            }
         }
-        // Beggar (`FUN_00470f70`): give money `0x67`, or `0x68` when the purse holds under 50 [obs].
-        // The test ignores a scroll the beggar holds; the click then takes the scroll [obs].
-        if let Some(can_pay) = scene.beggar_cursor(h, v) {
-            return if can_pay {
-                CursorKind::GiveMoney
-            } else {
-                CursorKind::GiveMoneyShort
-            };
-        }
-        // An NPC holding a scroll (`AttachScrollToNPC`): talk cursor `0xf8`, the right click takes
-        // the scroll (`FUN_0048c380` / `FUN_0048be40`, `+0x500 != 0`) [obs].
-        if scene.npc_scroll_for(h, v).is_some() {
-            return CursorKind::Talk;
-        }
-        if !scene.is_hostile_npc(v) {
-            return if scene.can_order(h, Order::Pickpocket, v).is_ok() {
-                CursorKind::Interact
-            } else {
-                CursorKind::Default
-            };
-        }
-        return if scene.can_order(h, Order::Punch, v).is_ok()
-            || scene.can_order(h, Order::Sword, v).is_ok()
-        {
-            CursorKind::Attack
-        } else {
-            CursorKind::AttackRed
+        return match scene.npc_context_order(h, v, modifier) {
+            Ok(order @ (Order::Tie | Order::Search | Order::Carry)) => {
+                if scene.can_order(h, order, v).is_ok() {
+                    CursorKind::Interact
+                } else {
+                    CursorKind::Cancel
+                }
+            }
+            Ok(Order::Pickpocket) => CursorKind::Interact,
+            Ok(order @ (Order::Punch | Order::Sword)) => {
+                if scene.can_order(h, order, v).is_ok() {
+                    CursorKind::Attack
+                } else {
+                    CursorKind::AttackRed
+                }
+            }
+            Ok(_) => CursorKind::Interact,
+            Err(_) => CursorKind::Default,
         };
     }
     if armed == Some(Order::Shoot)
@@ -2535,5 +2560,144 @@ mod tests {
         );
         assert_eq!(PC_BARK_CLOVER_LUCKY, 0x13);
         assert!(clover_saved_message("Robin Hood").contains("Robin Hood"));
+    }
+
+    /// P3-1 & P3-2 regression: `context_cursor_with_modifier` agrees with `order_context` for:
+    /// - friendly non-civilians carrying money (Default without Shift, Interact with Shift);
+    /// - Shift (tie) modifier on downed bodies (Interact when KO'd and untied, Cancel when tied/dead);
+    /// - downed bodies with money where Carry is refused but Search succeeds (Interact, not Cancel).
+    #[test]
+    fn context_cursor_matches_order_context_for_friendly_shift_and_search() {
+        let Some(gd) = crate::gamedata::test_game_data() else { return };
+        let sys = TextSystem::load(&gd).unwrap();
+        let mut scene = Scene::load(&gd, "Emb01_FoA_EC").unwrap();
+        scene.ai.enabled = false;
+        let hud = Hud::new(&gd, &sys, &scene).unwrap();
+        let robin = scene
+            .heroes()
+            .into_iter()
+            .find(|&h| scene.sprites[h].label.starts_with("RobinHood"))
+            .expect("Robin in Emb01");
+
+        // Helper: find a map point that `pick_npc` resolves to `npc`.
+        let pick_pt = |sc: &Scene, npc: usize| -> (f32, f32) {
+            let f = sc.feet_of(npc);
+            for dy in [15.0f32, 25.0, 5.0, 35.0, 0.0] {
+                let pt = (f.0, f.1 - dy);
+                if pick_npc(sc, pt, 0) == Some(npc) {
+                    return pt;
+                }
+            }
+            let pl = sc.sprites[npc].placement_at(0).expect("placement");
+            let (w, h) = sc.frame_sizes[pl.bank_frame as usize];
+            (pl.x as f32 + w as f32 * 0.5, pl.y as f32 + h as f32 * 0.5)
+        };
+
+        // P3-1: Friendly non-civilian with money -> Default without Shift, Interact with Shift.
+        let friendly = scene
+            .ai
+            .npcs
+            .iter()
+            .find(|n| {
+                n.role == crate::ai::Role::Friendly
+                    && !scene.sprites[n.sprite].hidden
+                    && scene.actions.npcs.get(&n.sprite).is_some_and(|a| !a.down() && !a.is_civilian)
+            })
+            .expect("friendly non-civilian in Emb01")
+            .sprite;
+        scene.actions.npcs.get_mut(&friendly).unwrap().money = 100;
+        let fp = pick_pt(&scene, friendly);
+        assert_eq!(pick_npc(&scene, fp, 0), Some(friendly));
+        assert_eq!(scene.order_context(robin, friendly, false), Err("not hostile"));
+        assert_eq!(context_cursor(&scene, &hud, &[robin], None, fp, 0), CursorKind::Default);
+        assert_eq!(
+            context_cursor_with_modifier(&scene, &hud, &[robin], None, fp, 0, true),
+            CursorKind::Interact
+        );
+        assert_eq!(scene.npc_context_order(robin, friendly, true), Ok(Order::Pickpocket));
+
+        // P3-2 (Shift tie): KO'd guard -> Shift shows Interact while untied, Cancel once tied.
+        let guard = scene
+            .ai
+            .npcs
+            .iter()
+            .find(|n| {
+                n.role == crate::ai::Role::Guard
+                    && !scene.sprites[n.sprite].hidden
+                    && scene.actions.npcs.get(&n.sprite).is_some_and(|a| !a.down())
+            })
+            .expect("guard in Emb01")
+            .sprite;
+        {
+            let gn = scene.actions.npcs.get_mut(&guard).unwrap();
+            gn.state = crate::actions::NpcState::KnockedOut { until: u64::MAX };
+            gn.tied = false;
+            gn.money = 0;
+        }
+        let gp = pick_pt(&scene, guard);
+        assert_eq!(pick_npc(&scene, gp, 0), Some(guard));
+        assert_eq!(scene.can_order(robin, Order::Tie, guard), Ok(()));
+        assert_eq!(
+            context_cursor_with_modifier(&scene, &hud, &[robin], None, gp, 0, true),
+            CursorKind::Interact
+        );
+        // Once tied: Carry still works (Interact without Shift), but Shift+Tie fails -> Cancel.
+        scene.actions.npcs.get_mut(&guard).unwrap().tied = true;
+        assert_eq!(scene.can_order(robin, Order::Carry, guard), Ok(()));
+        assert_eq!(scene.can_order(robin, Order::Tie, guard), Err("already tied"));
+        assert_eq!(context_cursor(&scene, &hud, &[robin], None, gp, 0), CursorKind::Interact);
+        assert_eq!(
+            context_cursor_with_modifier(&scene, &hud, &[robin], None, gp, 0, true),
+            CursorKind::Cancel
+        );
+
+        // P3-2 (Search-only body): hero who can Search but cannot Carry (e.g. Lady Marian) or
+        // body with money when Carry fails shows Interact instead of Cancel.
+        let mut checked_search_only = false;
+        let marian = scene
+            .heroes()
+            .into_iter()
+            .find(|&h| {
+                scene.can_order(h, Order::Carry, guard).is_err()
+                    && {
+                        scene.actions.npcs.get_mut(&guard).unwrap().money = 50;
+                        let ok = scene.can_order(h, Order::Search, guard).is_ok();
+                        scene.actions.npcs.get_mut(&guard).unwrap().money = 0;
+                        ok
+                    }
+            });
+        if let Some(h) = marian {
+            scene.actions.npcs.get_mut(&guard).unwrap().money = 50;
+            assert!(scene.can_order(h, Order::Carry, guard).is_err());
+            assert!(scene.can_order(h, Order::Search, guard).is_ok());
+            assert_eq!(context_cursor(&scene, &hud, &[h], None, gp, 0), CursorKind::Interact);
+            assert_eq!(scene.npc_context_order(h, guard, false), Ok(Order::Search));
+            checked_search_only = true;
+        } else {
+            let uncarryable = scene
+                .actions
+                .npcs
+                .keys()
+                .copied()
+                .find(|&i| {
+                    !scene.sprites[i].hidden
+                        && !crate::anim::AnimTable::new(scene.sprites[i].object()).has(119)
+                });
+            if let Some(u) = uncarryable {
+                {
+                    let un = scene.actions.npcs.get_mut(&u).unwrap();
+                    un.state = crate::actions::NpcState::Dead;
+                    un.money = 50;
+                }
+                let up = pick_pt(&scene, u);
+                assert_eq!(pick_npc(&scene, up, 0), Some(u));
+                assert!(scene.can_order(robin, Order::Carry, u).is_err());
+                assert!(scene.can_order(robin, Order::Search, u).is_ok());
+                assert_eq!(context_cursor(&scene, &hud, &[robin], None, up, 0), CursorKind::Interact);
+                assert_eq!(scene.npc_context_order(robin, u, false), Ok(Order::Search));
+                checked_search_only = true;
+            }
+        }
+        assert!(checked_search_only, "expected a Search-only body case in Emb01");
     }
 }

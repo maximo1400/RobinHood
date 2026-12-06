@@ -2092,3 +2092,72 @@ fn seek_point_availability_decays_on_visit_and_recovers() {
     assert_eq!(sp.availability(5100), 50);
     assert_eq!(sp.availability(10_100), 100);
 }
+
+/// P2-1 regression: a searcher who dies, is knocked out, or enters a script lock must release its
+/// `RHSeekPoint` `taken` reservation and drop its seek queue so other guards can search that point.
+#[test]
+fn seek_point_reservation_released_on_death_ko_and_script_lock() {
+    let Some(gd) = test_game_data() else { return };
+
+    let start_search = |s: &mut Scene| -> (usize, usize) {
+        s.ai.enabled = true;
+        s.ai.perception = false;
+        let g = (0..s.ai.npcs.len())
+            .find(|&idx| {
+                s.ai.npcs[idx].role == Role::Guard
+                    && !s.sprites[s.ai.npcs[idx].sprite].hidden
+                    && s.ai.seek_points.iter().any(|sp| {
+                        let p = s.feet_of(s.ai.npcs[idx].sprite);
+                        (sp.pos.0 - p.0).hypot(sp.pos.1 - p.1) < 350.0
+                    })
+            })
+            .expect("guard near a seek point in H04");
+        let gs = s.ai.npcs[g].sprite;
+        lock_other_npcs(s, &[g]);
+        let at = s.feet_of(gs);
+        let mut ai = std::mem::take(&mut s.ai);
+        ai.start_seek_search(s, g, at, BODY_SEARCH_RADIUS, 1);
+        s.ai = ai;
+        let sp_idx = s
+            .ai
+            .seek_queue_of(gs)
+            .and_then(|q| q.front())
+            .filter(|step| step.active)
+            .and_then(|step| step.point)
+            .expect("guard reserved a level seek point");
+        assert!(s.ai.seek_points[sp_idx].taken);
+        (gs, sp_idx)
+    };
+
+    // 1. Killing the searcher frees the seek point.
+    {
+        let mut s = Scene::load(&gd, "H04_Lei_VL").unwrap();
+        let (gs, sp_idx) = start_search(&mut s);
+        s.on_npc_hit(gs, None, crate::actions::Hit { health: 10_000, ko: 0 });
+        s.step(2);
+        assert_eq!(s.npc_state(gs), Some(crate::actions::NpcState::Dead));
+        assert!(!s.ai.seek_points[sp_idx].taken, "dead searcher leaked seek point {sp_idx}");
+        assert!(s.ai.seek_queue_of(gs).is_none(), "dead searcher kept seek queue");
+    }
+
+    // 2. Knocking out the searcher frees the seek point.
+    {
+        let mut s = Scene::load(&gd, "H04_Lei_VL").unwrap();
+        let (gs, sp_idx) = start_search(&mut s);
+        s.on_npc_hit(gs, None, crate::actions::Hit { health: 0, ko: 1000 });
+        s.step(2);
+        assert!(matches!(s.npc_state(gs), Some(crate::actions::NpcState::KnockedOut { .. })));
+        assert!(!s.ai.seek_points[sp_idx].taken, "KO'd searcher leaked seek point {sp_idx}");
+        assert!(s.ai.seek_queue_of(gs).is_none(), "KO'd searcher kept seek queue");
+    }
+
+    // 3. Script-locking the searcher into SCRIPT_DRIVEN frees the seek point.
+    {
+        let mut s = Scene::load(&gd, "H04_Lei_VL").unwrap();
+        let (gs, sp_idx) = start_search(&mut s);
+        s.ai.set_locked(gs, true);
+        s.step(2);
+        assert!(!s.ai.seek_points[sp_idx].taken, "script-locked searcher leaked seek point {sp_idx}");
+        assert!(s.ai.seek_queue_of(gs).is_none(), "script-locked searcher kept seek queue");
+    }
+}

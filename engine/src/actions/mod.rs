@@ -2494,28 +2494,15 @@ impl Scene {
         Ok(slot)
     }
 
-    /// Right-click context action on `target`: search/carry/tie a body, pickpocket an unaware
-    /// rich civilian (or Shift+right-click an unaware rich NPC), fight an alerted soldier, else punch.
-    pub fn order_context(
-        &mut self,
+    /// Choose the NPC context [`Order`] for right-clicking `target` (with Shift = `tie`), after
+    /// beggar and held-scroll hooks. Shared with [`crate::game::context_cursor_with_modifier`] so
+    /// the hover cursor and click dispatch always agree.
+    pub fn npc_context_order(
+        &self,
         h: usize,
         target: usize,
         tie: bool,
     ) -> Result<Order, &'static str> {
-        if self.actions.heroes.contains_key(&target) {
-            if self.hero_down(target) || self.hero_netted(target) {
-                // Downed or netted teammate: wake / free them (`FUN_00483500`, element 0x4b → order 189).
-                return self
-                    .order_action(h, Order::Revive, target)
-                    .map(|_| Order::Revive);
-            }
-            return Err("not downed or netted");
-        }
-        if !tie && self.beggar_cursor(h, target) == Some(true) && self.beggar_for(h, target) {
-            // Beggar hook (`crate::world::beggars`, `FUN_00470e50`): give 50 gold for information.
-            // There is no `Order` for it; it is reported like the other walk-up interactions.
-            return self.order_give_money(h, target).map(|()| Order::Pickpocket);
-        }
         let n = self.actions.npcs.get(&target).ok_or("not a character")?;
         let down = n.down();
         let has_money = n.money > 0;
@@ -2541,8 +2528,43 @@ impl Scene {
             (false, _) if alerted && self.can_order(h, Order::Sword, target).is_ok() => {
                 Order::Sword
             }
+            // Sword-only heroes (Friar Tuck, Will Scarlet lack punch anim 123) open with a sword
+            // strike on unalerted guards too, matching `context_cursor`.
+            (false, _)
+                if self.can_order(h, Order::Punch, target).is_err()
+                    && self.can_order(h, Order::Sword, target).is_ok() =>
+            {
+                Order::Sword
+            }
             (false, _) => Order::Punch,
         };
+        Ok(order)
+    }
+
+    /// Right-click context action on `target`: search/carry/tie a body, pickpocket an unaware
+    /// rich civilian (or Shift+right-click an unaware rich NPC), fight an alerted soldier, else punch
+    /// (or sword for heroes without a punch animation).
+    pub fn order_context(
+        &mut self,
+        h: usize,
+        target: usize,
+        tie: bool,
+    ) -> Result<Order, &'static str> {
+        if self.actions.heroes.contains_key(&target) {
+            if self.hero_down(target) || self.hero_netted(target) {
+                // Downed or netted teammate: wake / free them (`FUN_00483500`, element 0x4b → order 189).
+                return self
+                    .order_action(h, Order::Revive, target)
+                    .map(|_| Order::Revive);
+            }
+            return Err("not downed or netted");
+        }
+        if !tie && self.beggar_cursor(h, target) == Some(true) && self.beggar_for(h, target) {
+            // Beggar hook (`crate::world::beggars`, `FUN_00470e50`): give 50 gold for information.
+            // There is no `Order` for it; it is reported like the other walk-up interactions.
+            return self.order_give_money(h, target).map(|()| Order::Pickpocket);
+        }
+        let order = self.npc_context_order(h, target, tie)?;
         self.order_action(h, order, target).map(|_| order)
     }
 

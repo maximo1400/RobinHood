@@ -489,7 +489,8 @@ Code: `ai/mod.rs` `perceive_items` / `behave_items`; `actions/items.rs`.
   - Engine-only choices **[inf]**:
     - A level point the guard cannot path to is skipped.
     - An unreachable search spot is looked at from where the guard stands.
-    - Aborting a search frees the held point.
+    - Aborting a search, disabling a searcher (dead, KO, tied, carried, hidden), or script-locking it into
+      `SCRIPT_DRIVEN` frees the held `RHSeekPoint` reservation (`Ai::release_seek_sprite`).
 - **Engine** **[impl]**:
   - `Ai::start_seek_search` / `advance_seek` / `begin_seek_look` replace the old
     `SEEKPOINT_WATCHING → WONDERING_LOOKING_1..3` loop. They are used by the body search, the lost-target search,
@@ -521,7 +522,10 @@ Code: `ai/mod.rs` `perceive_items` / `behave_items`; `actions/items.rs`.
     | `0x438600` | "intel", gates the radio call in `FUN_0043a220` (`> 0x1d`) | `+0x32` | 0.5 / 2.0 / 100 |
     | `0x4a1d00` / `0x435ec6` | health, skipped for armoured actors (`vfunc +0xf8`) | `+0x30` | 0.5 / 1.5 / 10000 |
   - The bow aim timer is `(110 − ranged skill) / 2` ticks in `(4, 0xb2)` (`0x42af45`, `0x431d2c`).
-  - Engine: `sword::scale_by_difficulty`, `Scene::set_difficulty` (from settings or the save header), and
-    `Scene::soldier_skill` / `melee_skill` / `ranged_skill` / `soldier_intel` / `soldier_max_health`.
+  - Engine: `sword::scale_by_difficulty`, `Scene::set_difficulty` (applied once at mission load from
+    `Campaign::difficulty` in a campaign or `MenuSettings::difficulty` standalone; save restores keep their
+    saved soldier health and difficulty, and closing Options mid-mission does not rescale live soldiers or
+    rewrite an active campaign's difficulty), and `Scene::soldier_skill` / `melee_skill` / `ranged_skill` /
+    `soldier_intel` / `soldier_max_health`.
   - The intel radio call itself is not wired **[unk]**.
 

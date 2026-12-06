@@ -66,7 +66,7 @@ object: char name[32]; u16 group_count; u16 max_w; u16 max_h; u32 anchor_x; u32 
     // extra: nonzero on 272,080/948,586 frames, range -10..15, meaning unknown (offset? sound cue?)
 ```
 - Characters: groups usually come in **blocks of 16 = 16 facing directions** (20 Character objects don't; `ACCESSORIES_*` use sparse anim_ids); `anim_id` = animation/action id, 0..282 across files (Allan has 46 of them × 16 dirs = 736 groups). Script/mission action ids ARE anim_ids (no mapping table). → `notes/animation.md`, `notes/anim_table.json`
-  Group `point` traces an isometric ellipse around the anchor = facing vector (radius ≈30 x, ≈14 y).
+  Group `point` = head point of the lying anims 48 / 0x6c (ellipse 24 × 11 px around the anchor, opposite the facing; `FUN_00478e50`, used to place the KO stars); elsewhere the anchor or (0,0) [bin + data] (`notes/rendering.md`).
 - Map animation files (`Animations/Day|Fog|Night`) hold several objects (butterflies, torches, birds, patches).
 - Group `unk` = key frame (arrow released / blow lands). Frame `extra` = pixels moved at frame start (abs; walk 4, run 7). Frame `flags` = sound-effect id (footsteps).
 - Tick = 40 ms (25/s, `FUN_0050f710`); a frame lasts `duration + 1` ticks. Facing d: screen vector (sin(d·22.5°), −cos(d·22.5°)·0.5736), 0 = up, clockwise.

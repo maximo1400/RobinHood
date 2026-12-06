@@ -106,6 +106,9 @@ pub struct Transit {
     phases: VecDeque<Phase>,
     started: bool,
     elapsed: u32,
+    /// Hang point of a key-frame `Play` that just ended, kept for the tick its last frame is still
+    /// shown (see [`ClimbState::occlusion_feet`]); not saved (a one-tick visual detail).
+    hang: Option<Vec2>,
 }
 
 impl Transit {
@@ -146,6 +149,21 @@ pub struct ClimbState {
 }
 
 impl ClimbState {
+    /// Map point to test the FACE masks with (`FUN_005243a0`) while a key-frame step plays: during a
+    /// `Play` whose feet jump between the hang point below a ledge and the doorway (wall get-off 22,
+    /// top mounts 24 / 37, jump pull-up 27), the lower end (the hang point) [inf]. Game.exe applies
+    /// the area / layer change (0x127) only after these anims (`FUN_0046a000`, `FUN_0049dbc0`
+    /// element order) [bin]; from the doorway point both lincoln layers' ledge masks (196 / 206,
+    /// 198) cover 60–83 % of frames 4..8 of 22, from the hang point none [data]. Testing at the
+    /// hang point keeps the climber visible for those ~10 ticks.
+    pub fn occlusion_feet(&self) -> Option<Vec2> {
+        let t = self.transit.as_ref()?;
+        match t.phases.front() {
+            Some(&Phase::Play { from, to, .. }) if t.started && from != to => Some(if from.1 >= to.1 { from } else { to }),
+            _ => t.hang,
+        }
+    }
+
     pub fn serialize_state(&self, w: &mut crate::save::codec::BinWriter) {
         w.opt(self.transit.as_ref(), |w, t| {
             w.usize(t.link);
@@ -259,7 +277,7 @@ impl ClimbState {
             })?;
             let started = r.bool()?;
             let elapsed = r.u32()?;
-            Ok(Transit { link, kind, end_idx, end, phases, started, elapsed })
+            Ok(Transit { link, kind, end_idx, end, phases, started, elapsed, hang: None })
         })?;
         Ok(ClimbState {
             transit,
@@ -316,7 +334,7 @@ pub fn prepare(m: &mut Mover, nav: &NavMesh, table: &AnimTable) {
     }
     m.climb.shaft = m.area.and_then(|a| shaft_of(nav, a));
     if m.climb.at_link.is_none() {
-        wall_top_reached(m, nav);
+        top_reached(m, nav);
     }
     let Some(k) = m.climb.at_link.take() else { return };
     if k + 1 >= m.path.len() || m.next != k + 1 {
@@ -399,7 +417,7 @@ pub fn prepare(m: &mut Mover, nav: &NavMesh, table: &AnimTable) {
                     }
                 }
                 (false, false) if kind == 3 && has(off_top) => {
-                    // Wall: climb to 60 px below the ledge (usually done already by `wall_top_reached`),
+                    // Wall: climb to 60 px below the ledge (usually done already by `top_reached`),
                     // then 22 pulls up and steps onto the doorway at its key frame (`FUN_0046a000`).
                     let here = m.pos;
                     let start = if dist(here, door) > dist(below_top, door) + 0.5 { below_top } else { here };
@@ -411,13 +429,24 @@ pub fn prepare(m: &mut Mover, nav: &NavMesh, table: &AnimTable) {
                     ph.push(Phase::Walk { anim: mv, to: p1, mode2: false, dir: None });
                 }
                 (false, false) => {
-                    // Ladder: 36's first frame already stands on the top rung, so the climb goes on to
-                    // the doorway (the 45 px stop of `FUN_00469770` makes the same 22 px step).
-                    ph.push(climb(up, door));
-                    if has(off_top) {
-                        ph.push(play(off_top, door));
+                    // Ladder (`FUN_00469770(.., 1, 0)`): element 0x23 climbs toward the doorway `+0x94`
+                    // with stop distance `+4` = 45.0, then element 0x24 (36) is aimed at the doorway
+                    // [bin]. 36's frames are 22's ledge half (frames 4..8, drawn at the doorway) [data],
+                    // so it is drawn at the doorway from its first frame: the climber stops
+                    // `LADDER_TOP_REACH` below (usually done already by `top_reached`) and pulls up onto
+                    // the ledge in one step, like 22 at its key frame. The layer switch is applied with
+                    // it so that the ledge masks do not cover the get-off [inf].
+                    let here = m.pos;
+                    let start = if dist(here, door) > dist(below_top, door) + 0.5 { below_top } else { here };
+                    if start != here {
+                        ph.push(climb(up, start));
                     }
                     ph.push(switch(None));
+                    if has(off_top) {
+                        ph.push(play(off_top, door));
+                    } else {
+                        ph.push(climb(up, door));
+                    }
                     ph.push(Phase::Walk { anim: mv, to: p1, mode2: false, dir: None });
                 }
             }
@@ -449,26 +478,31 @@ pub fn prepare(m: &mut Mover, nav: &NavMesh, table: &AnimTable) {
             }
         }
     }
-    m.climb.transit = Some(Transit { link: li, kind: link.kind, end_idx: k + 1, end: m.path[k + 1], phases: ph.into(), started: false, elapsed: 0 });
+    m.climb.transit = Some(Transit { link: li, kind: link.kind, end_idx: k + 1, end: m.path[k + 1], phases: ph.into(), started: false, elapsed: 0, hang: None });
 }
 
-/// Climbing up a wall shaft toward a top stop: once the climber is `WALL_TOP_REACH` below the doorway,
-/// start the crossing there (as if the link point was reached), so that the get-off anim 22 begins at
-/// the height Game.exe stops the climb (`FUN_0046a000`, stop distance 60).
-fn wall_top_reached(m: &mut Mover, nav: &NavMesh) {
+/// Climbing up a wall or ladder shaft toward a top stop: once the climber is `top_reach` below the
+/// doorway (60 wall, 45 ladder), start the crossing there (as if the link point was reached), so that
+/// the get-off anim 22 / 36 begins at the height Game.exe stops the climb (`FUN_0046a000` /
+/// `FUN_00469770`, element stop distance `+4`).
+fn top_reached(m: &mut Mover, nav: &NavMesh) {
     let Some(shaft) = m.climb.shaft else { return };
-    if shaft.kind != 3 || m.next + 1 >= m.path.len() || !m.is_moving() {
+    if !matches!(shaft.kind, 2 | 3) || m.next + 1 >= m.path.len() || !m.is_moving() {
         return;
     }
     let pt = m.path[m.next];
     let Some(link) = pt.link.and_then(|li| nav.links.get(li)) else { return };
-    let (Some(door), LinkKind::Lift { kind: 3 }) = (link.door, link.kind) else { return };
+    let (Some(door), LinkKind::Lift { kind }) = (link.door, link.kind) else { return };
+    if kind != shaft.kind {
+        return;
+    }
+    let reach = top_reach(kind);
     // Leaving the shaft through a top stop (the point is the shaft's inner end of the link).
     if Some(pt.area) != m.area || link.b.area != pt.area || is_bottom(link.stop, door, link.b.pos) {
         return;
     }
     let d = dist(m.pos, door);
-    if d <= WALL_TOP_REACH + 0.5 && dist(pt.pos, door) < d {
+    if d <= reach + 0.5 && dist(pt.pos, door) < d {
         m.climb.at_link = Some(m.next);
         m.next += 1;
     }
@@ -511,6 +545,9 @@ pub fn step(m: &mut Mover, obj: &RhsObject, table: &AnimTable) -> bool {
         if !t.started {
             t.started = true;
             t.elapsed = 0;
+            if !matches!(phase, Phase::Switch { .. }) {
+                t.hang = None;
+            }
             match phase {
                 Phase::Walk { anim, dir, to, .. } => {
                     m.dir = dir.unwrap_or_else(|| if dist(m.pos, to) > 0.5 { dir_to(m.pos, to) } else { m.dir });
@@ -572,6 +609,11 @@ pub fn step(m: &mut Mover, obj: &RhsObject, table: &AnimTable) -> bool {
         if done {
             t.phases.pop_front();
             t.started = false;
+            if let Phase::Play { from, to, .. } = phase
+                && from != to
+            {
+                t.hang = Some(if from.1 >= to.1 { from } else { to });
+            }
             if matches!(phase, Phase::Fly { .. }) {
                 m.climb.lift = 0.0;
             }
@@ -1093,5 +1135,96 @@ mod scene_tests {
         let used: Vec<u16> = [34u16, 35, 36, anims::STAIRS_WALK].into_iter().filter(|&a| first(a).is_some()).collect();
         assert!(used.contains(&35) || used.contains(&anims::STAIRS_WALK), "no climb / stairs anim: {used:?}");
         assert_eq!(ticks.last().unwrap().3, nav.areas[top.a.area].layer);
+    }
+
+    /// Ladder get-off (`FUN_00469770(.., 1, 0)`): the climb 35 stops `LADDER_TOP_REACH` below the
+    /// doorway and 36 is drawn at the doorway from its first frame, so the body pulls up onto the
+    /// ledge (the frame top rises) instead of dropping back down.
+    #[test]
+    fn ladder_get_off_pulls_up_at_the_doorway() {
+        let Some(gd) = test_game_data() else { return };
+        let mut s = Scene::load(&gd, "S04_Der_EC").unwrap();
+        s.ai.enabled = false;
+        let h = s.heroes()[0];
+        let nav = s.nav.clone().unwrap();
+        let start = s.sprites[h].motion.as_deref().unwrap().pos;
+        let top = nav
+            .links
+            .iter()
+            .filter(|l| l.kind == (LinkKind::Lift { kind: 2 }) && l.stop == 5)
+            .filter_map(|b| nav.links.iter().find(|t| t.kind == b.kind && t.stop == 4 && t.b.area == b.b.area).map(|t| (b, t)))
+            .min_by(|x, y| {
+                let d = |l: &crate::nav::Link| (l.a.pos.0 - start.0).hypot(l.a.pos.1 - start.1);
+                d(x.0).total_cmp(&d(y.0))
+            })
+            .unwrap()
+            .1
+            .clone();
+        let door = top.door.unwrap();
+        let target = nav.areas[top.a.area].nearest_free(top.a.pos, nav.half, 16).unwrap();
+        assert_eq!(s.order_move(&[h], target, false), 1);
+        let mut last35 = None;
+        let mut first36 = None;
+        for t in 1..=6000 {
+            s.step(t);
+            let m = s.sprites[h].motion.as_deref().unwrap();
+            let p = s.sprite_placement_at(h, t).unwrap();
+            match m.anim {
+                35 => last35 = Some((m.pos, p.y)),
+                36 if first36.is_none() => first36 = Some((m.pos, p.y)),
+                _ => {}
+            }
+            if !m.is_moving() {
+                break;
+            }
+        }
+        let ((p35, y35), (p36, y36)) = (last35.unwrap(), first36.unwrap());
+        assert!((super::dist(p35, door) - super::LADDER_TOP_REACH).abs() <= 3.5, "climb stops {} px below", super::dist(p35, door));
+        assert!(super::dist(p36, door) < 0.5, "36 is drawn at the doorway");
+        assert!(y36 <= y35, "36 starts higher than the climb ends ({y36} vs {y35})");
+    }
+
+    /// Lincoln wall (link 40): while 22 pulls the climber over the ledge, the FACE masks are tested
+    /// from the hang point, so the ledge masks (196 / 206) do not hide him for its last frames.
+    #[test]
+    fn wall_get_off_is_not_hidden_by_the_ledge_masks() {
+        let Some(gd) = test_game_data() else { return };
+        let mut s = Scene::load(&gd, "H01_Lin_VL").unwrap();
+        s.ai.enabled = false;
+        let nav = s.nav.clone().unwrap();
+        let h = *s.heroes().iter().find(|&&h| crate::anim::AnimTable::new(s.sprites[h].object()).has(22)).unwrap();
+        let (b, t) = nav
+            .links
+            .iter()
+            .filter(|l| l.kind == (LinkKind::Lift { kind: 3 }) && l.stop == 5)
+            .find_map(|b| nav.links.iter().find(|t| t.kind == b.kind && t.stop != 5 && t.b.area == b.b.area).map(|t| (b.clone(), t.clone())))
+            .unwrap();
+        {
+            let sp = &mut s.sprites[h];
+            let m = sp.motion.as_deref_mut().unwrap();
+            m.pos = nav.areas[b.a.area].nearest_free(b.a.pos, nav.half, 16).unwrap();
+            m.area = Some(b.a.area);
+            m.layer = nav.areas[b.a.area].layer;
+        }
+        let target = nav.areas[t.a.area].nearest_free(t.a.pos, nav.half, 16).unwrap();
+        assert_eq!(s.order_move(&[h], target, false), 1);
+        let mut checked = 0;
+        for tk in 1..=3000 {
+            s.step(tk);
+            let m = s.sprites[h].motion.as_deref().unwrap();
+            if m.anim == anims::WALL[2] && m.pos == t.door.unwrap() {
+                let p = s.sprite_placement_at(h, tk).unwrap();
+                let (w, hh) = s.frame_sizes[p.bank_frame as usize];
+                let feet = m.climb.occlusion_feet().expect("hang point while 22 plays");
+                assert!(feet.1 > m.pos.1 + 50.0);
+                let hid = crate::occlusion::masks_hiding(&s.level, m.layer, (p.x, p.y, w as i32, hh as i32), feet);
+                assert!(hid.is_empty(), "22 hidden by {hid:?} at tick {tk}");
+                checked += 1;
+            }
+            if !m.is_moving() && checked > 0 {
+                break;
+            }
+        }
+        assert!(checked >= 8, "only {checked} ticks of 22 at the ledge");
     }
 }

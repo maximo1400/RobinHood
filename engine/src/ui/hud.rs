@@ -727,7 +727,8 @@ impl Hud {
     }
 
     /// Update the context cursor from what sits under [`Self::mouse_pos`]: the HUD, else the live
-    /// scene target for the `selected` heroes and the `armed` order ([`crate::game::context_cursor`]).
+    /// scene target for the `selected` heroes and the `armed` order
+    /// ([`crate::game::context_cursor_with_modifier`]).
     pub fn update_cursor_for_scene(
         &mut self,
         scene: &Scene,
@@ -735,6 +736,7 @@ impl Hud {
         tick: u64,
         selected: &[usize],
         armed: Option<crate::actions::Order>,
+        modifier: bool,
     ) {
         let (mx, my) = self.mouse_pos;
         // Slots come and go with the selection: keep their hover current under a still mouse.
@@ -744,7 +746,9 @@ impl Hud {
             return;
         }
         let p = (cam.x + mx / cam.zoom.max(0.01), cam.y + my / cam.zoom.max(0.01));
-        self.cursor = crate::game::context_cursor(scene, self, selected, armed, p, tick);
+        self.cursor = crate::game::context_cursor_with_modifier(
+            scene, self, selected, armed, p, tick, modifier,
+        );
     }
 
     pub fn cancel_mouse_press(&mut self) {
