@@ -56,3 +56,7 @@ script errors, stuck heroes and save/load mismatches.
   - melee fatigue and exhaustion.
 - Save version is 11.
 
+## Run 2026-12-06, round 24 (seeds 1 and 2, all 39 missions)
+- **78 runs, 0 flagged**: no panics, no script errors, no stuck heroes, and 0 save mismatches **[obs]**.
+- Save version is 12 (adds `SessionState::minimap_reveal`, `AiEvent::SearchNothingFound`, `Ai::seek_flags`, and `Ai::seek_beggars`).
+

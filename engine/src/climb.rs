@@ -15,7 +15,7 @@
 //!   up to the doorway, 36 (22) get off, 0x12 stand up, 0x127, walk out. Climb anims play in mode 2
 //!   (one frame per tick), moving abs(extra) per frame.
 //! * Jumps (`FUN_0049dbc0`, PC only): take-off point projected on the jump line, heights interpolated.
-//!   `kind` 0 and |Δh| ≥ 60 (100 when crouched): up = 25 take-off, 26 flight to 60 below the landing
+//!   `kind` 0 and |Δh| ≥ 60 (100 from Little John's hands, posture 0x10): up = 25 take-off, 26 flight to 60 below the landing
 //!   point at 15 px/tick, 27 pull up; down = 28 hang, 29 drop at 20 px/tick, 30 land. Otherwise a hop:
 //!   31, 32 along an arc at 8 px/tick, 33. Flights move a constant 3-D velocity for
 //!   `round(L / speed − 1)` ticks (PC case 3 at 0x496914), world point = (x, y + h, h).
@@ -146,6 +146,11 @@ pub struct ClimbState {
     pub inside: bool,
     /// Visibility change to apply to the sprite this tick.
     pub vis_change: Option<bool>,
+    /// Little John's leg-up ([`crate::actions::legup`]): his stance, or a hero on his hands.
+    pub legup: Option<crate::actions::legup::LegUp>,
+    /// The next PPPP jump is taken from Little John's hands (posture 0x10): 131 / 132 instead of
+    /// 25 / 31, jump-up threshold 100, take-off 40 higher (`FUN_0049dbc0`, 0x496c4a) [bin].
+    pub from_hands: bool,
 }
 
 impl ClimbState {
@@ -226,6 +231,9 @@ impl ClimbState {
         w.f32(self.lift);
         w.bool(self.inside);
         w.opt(self.vis_change.as_ref(), |w, &v| w.bool(v));
+        // Leg-up (save version 12).
+        w.opt(self.legup.as_ref(), |w, l| l.serialize(w));
+        w.bool(self.from_hands);
     }
 
     pub fn restore_state(r: &mut crate::save::codec::BinReader<'_>) -> anyhow::Result<Self> {
@@ -286,6 +294,8 @@ impl ClimbState {
             lift: r.f32()?,
             inside: r.bool()?,
             vis_change: r.opt(|r| r.bool())?,
+            legup: r.opt(crate::actions::legup::LegUp::restore)?,
+            from_hands: r.bool()?,
         })
     }
 }
@@ -455,23 +465,36 @@ pub fn prepare(m: &mut Mover, nav: &NavMesh, table: &AnimTable) {
             let (hf, ht) = if from_a { (link.heights.0, link.heights.1) } else { (link.heights.1, link.heights.0) };
             let dh = ht as i32 - hf as i32;
             let dir = dir_to(p0, p1);
-            let (set, speed, target_drop, arc) = if kind == 0 && dh >= BIG_STEP {
+            // From Little John's hands (posture 0x10, `crate::actions::legup`): the jump-up threshold
+            // is 100, the take-off anim 131 (up) / 132 (hop), and at 131's key frame the rider rises
+            // `HANDS_HEIGHT` (0x496c4a) [bin]. Drops are never taken from the hands.
+            let hands = std::mem::take(&mut m.climb.from_hands);
+            let big = if hands { crate::actions::legup::BIG_STEP_FROM_HANDS } else { BIG_STEP };
+            let (mut set, speed, target_drop, arc) = if kind == 0 && dh >= big {
                 (anims::JUMP_UP, SPEED_UP, 60.0, 0.0)
-            } else if kind == 0 && dh <= -BIG_STEP {
+            } else if kind == 0 && dh <= -BIG_STEP && !hands {
                 (anims::DROP, SPEED_DROP, 0.0, 0.0)
             } else {
                 (anims::HOP, SPEED_HOP, 0.0, 1.0)
             };
+            let raise = if hands { crate::actions::legup::HANDS_HEIGHT } else { 0.0 };
+            if hands {
+                use crate::actions::legup::anims as lu;
+                set[0] = if set == anims::JUMP_UP { lu::RIDER_LAUNCH } else { lu::RIDER_HOP };
+            }
+            let hf = hf as f32 + raise;
+            // The take-off point on the hands, `raise` up the screen.
+            let top = (p0.0, p0.1 - raise);
             // World points (x, y + h, h); the flight ends `target_drop` below the landing height.
             let land = (p1.0, p1.1 + target_drop);
             let wz = ht as f32 - target_drop;
-            let l3 = ((p1.0 - p0.0).powi(2) + (p1.1 + ht as f32 - p0.1 - hf as f32).powi(2) + (wz - hf as f32).powi(2)).sqrt();
+            let l3 = ((p1.0 - p0.0).powi(2) + (p1.1 + ht as f32 - p0.1 - hf).powi(2) + (wz - hf).powi(2)).sqrt();
             let ticks = ((l3 / speed - 1.0).round() as i32).max(1) as u32;
             let arc = arc * (l3 * 0.25).clamp(6.0, 24.0);
             if has(set[0]) {
-                ph.push(Phase::Play { anim: set[0], dir, from: p0, to: p0 });
+                ph.push(Phase::Play { anim: set[0], dir, from: p0, to: top });
             }
-            ph.push(Phase::Fly { anim: pick(set[1]), dir, from: p0, to: land, ticks, arc });
+            ph.push(Phase::Fly { anim: pick(set[1]), dir, from: top, to: land, ticks, arc });
             ph.push(switch(None));
             if has(set[2]) {
                 ph.push(Phase::Play { anim: set[2], dir, from: land, to: p1 });

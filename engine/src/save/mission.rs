@@ -21,7 +21,7 @@ use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 pub const SAVE_MAGIC: &[u8; 6] = b"RHSAV\0";
-pub const SAVE_VERSION: u16 = 11;
+pub const SAVE_VERSION: u16 = 12;
 
 /// Lightweight metadata stored in the uncompressed save header for slot listings.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -56,6 +56,7 @@ pub struct SessionState {
     pub show_minimap: bool,
     pub show_objectives: bool,
     pub show_enemy_fov: bool,
+    pub minimap_reveal: crate::ui::hud::MinimapReveal,
     pub music_track: Option<String>,
     pub music_pos_secs: f64,
 }
@@ -74,6 +75,7 @@ impl Default for SessionState {
             show_minimap: true,
             show_objectives: true,
             show_enemy_fov: false,
+            minimap_reveal: crate::ui::hud::MinimapReveal::default(),
             music_track: None,
             music_pos_secs: 0.0,
         }
@@ -361,6 +363,14 @@ fn write_session(w: &mut BinWriter, s: &SessionState) {
     w.bool(s.show_minimap);
     w.bool(s.show_objectives);
     w.bool(s.show_enemy_fov);
+    // Beggar minimap reveal queue (v12, `FUN_00549650`).
+    w.vec(&s.minimap_reveal.entries, |w, e| {
+        w.usize(e.scroll);
+        w.f32_pair(e.pos);
+        w.bool(e.shown);
+    });
+    w.u32(s.minimap_reveal.timer);
+    w.bool(s.minimap_reveal.popped);
     w.opt(s.music_track.as_ref(), |w, t| w.str(t));
     w.u64(s.music_pos_secs.to_bits());
 }
@@ -378,6 +388,17 @@ fn read_session(r: &mut BinReader<'_>) -> Result<SessionState> {
         show_minimap: r.bool()?,
         show_objectives: r.bool()?,
         show_enemy_fov: r.bool()?,
+        minimap_reveal: crate::ui::hud::MinimapReveal {
+            entries: r.vec(|r| {
+                Ok(crate::ui::hud::RevealEntry {
+                    scroll: r.usize()?,
+                    pos: r.f32_pair()?,
+                    shown: r.bool()?,
+                })
+            })?,
+            timer: r.u32()?,
+            popped: r.bool()?,
+        },
         music_track: r.opt(|r| r.str())?,
         music_pos_secs: f64::from_bits(r.u64()?),
     })
@@ -548,6 +569,10 @@ fn write_ai(w: &mut BinWriter, ai: &crate::ai::Ai) {
             w.usize(npc);
             w.usize(target);
         }
+        AiEvent::SearchNothingFound { npc } => {
+            w.u8(5);
+            w.usize(npc);
+        }
     });
     w.vec(&ai.npcs, write_ai_npc);
     w.vec(&ai.strike_fatigue_entries(), |w, &(k, sf)| {
@@ -574,6 +599,15 @@ fn write_ai(w: &mut BinWriter, ai: &crate::ai::Ai) {
     w.vec(&ai.seek_point_states(), |w, &(busy, taken)| {
         w.u64(busy);
         w.bool(taken);
+    });
+    // v12: `FUN_0043a220` search flags (`[esi+0x134]`) and intel beggar-inspection queue (`[esi+0x78]`).
+    w.vec(&ai.seek_flags_entries(), |w, &(k, f)| {
+        w.usize(k);
+        w.u16(f);
+    });
+    w.vec(&ai.seek_beggars_entries(), |w, (k, list)| {
+        w.usize(*k);
+        w.vec(list, |w, &b| w.usize(b));
     });
 }
 
@@ -606,6 +640,9 @@ fn read_ai(r: &mut BinReader<'_>, ai: &mut crate::ai::Ai) -> Result<()> {
                 npc: r.usize()?,
                 target: r.usize()?,
             },
+            5 => AiEvent::SearchNothingFound {
+                npc: r.usize()?,
+            },
             t => bail!("unknown AiEvent tag {t}"),
         })
     })?;
@@ -635,12 +672,16 @@ fn read_ai(r: &mut BinReader<'_>, ai: &mut crate::ai::Ai) -> Result<()> {
         Ok((k, steps))
     })?;
     let seek_points = r.vec(|r| Ok((r.u64()?, r.bool()?)))?;
+    let seek_flags = r.vec(|r| Ok((r.usize()?, r.u16()?)))?;
+    let seek_beggars = r.vec(|r| Ok((r.usize()?, r.vec(|r| r.usize())?)))?;
     ai.rebuild_sprite_index();
     ai.restore_strike_fatigue(strike_fatigue);
     ai.restore_invisible(invisible);
     ai.restore_turn_wait(turn_wait);
     ai.restore_seek_queue(seek_queue);
     ai.restore_seek_point_states(&seek_points);
+    ai.restore_seek_flags(seek_flags);
+    ai.restore_seek_beggars(seek_beggars);
     Ok(())
 }
 

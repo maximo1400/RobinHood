@@ -436,7 +436,9 @@ impl GameplayAudio {
                 | Order::ThrowApple
                 | Order::SetAle
                 | Order::EatMeat
-                | Order::Whistle => pc_sit::ITEM_USE,
+                | Order::Whistle
+                | Order::Shield
+                | Order::LegUp => pc_sit::ITEM_USE,
                 Order::Heal
                 | Order::Revive
                 | Order::Tie
@@ -613,6 +615,23 @@ impl GameplayAudio {
                         });
                     }
                 }
+                AiEvent::SearchNothingFound { npc: si } => {
+                    // `FUN_0043d530` (`0x43d6ca..0x43d6ee`): seek queue exhausted without quick or
+                    // quiet flags (`(flags & 0x18) == 0`) → `FUN_00418c40(0x2d, 0)` [C].
+                    if let Some(code) = self.actor_code(si)
+                        && matches!(BarkCategory::from_code(code), Some(BarkCategory::Soldier))
+                    {
+                        let pos = sprite_pos(scene, si).unwrap_or((0.0, 0.0));
+                        self.pending.push(PendingTrigger::Bark {
+                            sprite: si,
+                            global_sit: npc_sit::SD_RETURN_POST,
+                            pos,
+                            priority: BarkPriority::Low,
+                            is_hero: false,
+                            tick,
+                        });
+                    }
+                }
                 _ => {}
             }
         }
@@ -724,9 +743,7 @@ impl GameplayAudio {
                 {
                     Some((self.pick_sd_suspicious(), BarkPriority::Low))
                 }
-                sub::GOTOROUTE
-                    if matches!(prev.main, main_state::SEEKING | main_state::ATTACKING) =>
-                {
+                sub::GOTOROUTE if prev.main == main_state::ATTACKING => {
                     Some((npc_sit::SD_RETURN_POST, BarkPriority::Low))
                 }
                 sub::GOT_HIT => Some((npc_sit::SD_OUCH, BarkPriority::Normal)),

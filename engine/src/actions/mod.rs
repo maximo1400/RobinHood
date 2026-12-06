@@ -22,7 +22,9 @@ mod combat_tests;
 mod item_tests;
 pub mod ids;
 pub mod items;
+pub mod legup;
 pub mod quick;
+pub mod shield;
 pub mod stats;
 pub mod sword;
 #[cfg(test)]
@@ -485,6 +487,12 @@ pub enum Order {
     SetAle,
     /// Strangle a character (order 244, item 8): the victim stops (`EVENT-STOP`), then dies.
     Strangle,
+    /// Protect with the shield (items 6 / 7, element 0x6a → order 170): aimed at a map point to face,
+    /// a teammate to cover, or the bearer himself to lower it ([`shield`]).
+    Shield,
+    /// Give someone a leg-up (item 10, element 0x5d → order 180): Little John cups his hands or
+    /// stands back up; fired by any click once armed ([`legup`]).
+    LegUp,
 }
 
 impl Order {
@@ -505,11 +513,11 @@ impl Order {
     }
     /// Orders aimed at a ground point rather than a character.
     pub fn targets_ground(self) -> bool {
-        matches!(self, Order::ThrowPurse | Order::ThrowNet | Order::ThrowWasps)
+        matches!(self, Order::ThrowPurse | Order::ThrowNet | Order::ThrowWasps | Order::Shield)
     }
     /// Orders the hero does on himself (fired by any click once armed).
     pub fn on_self(self) -> bool {
-        matches!(self, Order::EatMeat | Order::Whistle | Order::SetAle)
+        matches!(self, Order::EatMeat | Order::Whistle | Order::SetAle | Order::LegUp)
     }
     /// Items without ammunition: the whistle and the strangle (their slot counts are 0, and their key
     /// frames use none) [bin + data].
@@ -537,6 +545,8 @@ impl Order {
             Order::ThrowWasps => 15,
             Order::SetAle => 16,
             Order::Strangle => 17,
+            Order::Shield => 20,
+            Order::LegUp => 21,
         }
     }
 
@@ -560,6 +570,8 @@ impl Order {
             15 => Order::ThrowWasps,
             16 => Order::SetAle,
             17 => Order::Strangle,
+            20 => Order::Shield,
+            21 => Order::LegUp,
             t => anyhow::bail!("unknown Order tag {t}"),
         })
     }
@@ -909,6 +921,15 @@ pub struct Actions {
     soldier_ranged_skills: HashMap<usize, u16>,
     /// Per-soldier base tactical/intel skill (`profile.cpf` section 4 `+0x32`, `0x438600`).
     soldier_intel_skills: HashMap<usize, u16>,
+    /// Per-soldier quick-search / initiative skill (`profile.cpf` section 4 `+0x36`, checked
+    /// `>= 50` by `FUN_00438cb0(10, 0)` at `0x438eb6`) [bin].
+    soldier_quick_skills: HashMap<usize, u16>,
+    /// Per-soldier AI role (`profile.cpf` section 4 `+0x58`: `0` = soldier, `1` = officer,
+    /// `2` = knight/elite; switched in `0x43cd09`) [bin].
+    soldier_ai_roles: HashMap<usize, u32>,
+    /// Per-soldier flags byte (`profile.cpf` section 4 `+0x5c`: bit `0x10` selects 150 px vs
+    /// 300 px seek radius in `0x43cd21..0x43cd44`) [bin].
+    soldier_flags: HashMap<usize, u8>,
     /// Per-soldier unscaled base health (`profile.cpf` section 4 `+0x30`, `0x4a1d00` / `0x435ec6`).
     soldier_base_health: HashMap<usize, u16>,
     /// Sprites that are enemy soldiers (`vfunc +0x130 == 1`, eligible for `0x438710` scaling).
@@ -929,6 +950,8 @@ pub struct Actions {
     rng: u32,
     /// Thrown items, nets, wasps, ales and coins (`items.rs`).
     pub items: items::Items,
+    /// Raised shields (`shield.rs`).
+    pub shields: shield::Shields,
     /// NPCs that just got up from a knock-down fall: no new knock-down before this tick (transient,
     /// like `Hero::knock_grace_until`) **[inf]**.
     npc_knock_grace: HashMap<usize, u64>,
@@ -954,6 +977,9 @@ impl Default for Actions {
             soldier_skills: HashMap::new(),
             soldier_ranged_skills: HashMap::new(),
             soldier_intel_skills: HashMap::new(),
+            soldier_quick_skills: HashMap::new(),
+            soldier_ai_roles: HashMap::new(),
+            soldier_flags: HashMap::new(),
             soldier_base_health: HashMap::new(),
             enemy_soldiers: std::collections::HashSet::new(),
             pc_skills: HashMap::new(),
@@ -962,6 +988,7 @@ impl Default for Actions {
             exhausted: HashMap::new(),
             rng: 0,
             items: items::Items::default(),
+            shields: shield::Shields::default(),
             npc_knock_grace: HashMap::new(),
         }
     }
@@ -1083,9 +1110,12 @@ struct ProfileCombatExtras {
     pc_skill: Vec<(String, u16)>,
     pc_endurance: Vec<(String, u16)>,
     soldier_intel: Vec<u16>,
+    soldier_quick_skill: Vec<u16>,
     soldier_ranged_skill: Vec<u16>,
     soldier_skill: Vec<u16>,
     soldier_endurance: Vec<u16>,
+    soldier_ai_role: Vec<u32>,
+    soldier_flags: Vec<u8>,
     soldier_ranged: Vec<u32>,
 }
 
@@ -1121,9 +1151,12 @@ fn parse_profile_combat_extras(d: &[u8]) -> anyhow::Result<ProfileCombatExtras> 
     }
     let n4 = r.u32()? as usize;
     let mut soldier_intel = Vec::with_capacity(n4);
+    let mut soldier_quick_skill = Vec::with_capacity(n4);
     let mut soldier_ranged_skill = Vec::with_capacity(n4);
     let mut soldier_skill = Vec::with_capacity(n4);
     let mut soldier_endurance = Vec::with_capacity(n4);
+    let mut soldier_ai_role = Vec::with_capacity(n4);
+    let mut soldier_flags = Vec::with_capacity(n4);
     let mut soldier_ranged = Vec::with_capacity(n4);
     for _ in 0..n4 {
         r.str16()?;
@@ -1131,18 +1164,26 @@ fn parse_profile_combat_extras(d: &[u8]) -> anyhow::Result<ProfileCombatExtras> 
         r.str16()?;
         r.skip(2)?; // health +0x30
         let intel = r.u16()?; // +0x32 (0x438600)
-        r.skip(6 + 1)?; // +0x34, +0x36, +0x38, +0x3a
+        r.skip(2)?; // +0x34
+        let quick_skill = r.u16()?; // +0x36 (`FUN_00438cb0(10, 0)` `0x438eb6`)
+        r.skip(2 + 1)?; // +0x38, +0x3a
         let ranged_skill = r.u16()?; // +0x3c (vfunc +0x128 = 0x4a5ba0)
         let skill = r.u16()?; // +0x3e (vfunc +0x124 = 0x4a1cc0)
         let endurance = r.u16()?; // +0x40 (vfunc +0x12c = 0x4a1cf0)
-        r.skip(4 + 4)?; // +0x58, class code +0x44
-        r.skip(2 + 1 + 2 + 2 + 2 + 2 + 4)?; // wasp_stings..sword +0x48
+        let ai_role = r.u32()?; // +0x58 (`0x43cd09`: 0 soldier, 1 officer, 2 knight)
+        r.skip(4)?; // class code +0x44
+        r.skip(2)?; // wasp_stings +0x42
+        let flags = r.u8()?; // +0x5c (bit 0x10 = 150 px seek radius `0x43cd21`)
+        r.skip(2 + 2 + 2 + 2 + 4)?; // +0x54, +0x52, +0x50, +0x56, sword +0x48
         let ranged = r.u32()?; // +0x4c (1-based index into section 2)
         r.skip(1 + 17 + 8 + 2 + 4 + 4)?;
         soldier_intel.push(intel);
+        soldier_quick_skill.push(quick_skill);
         soldier_ranged_skill.push(ranged_skill);
         soldier_skill.push(skill);
         soldier_endurance.push(endurance);
+        soldier_ai_role.push(ai_role);
+        soldier_flags.push(flags);
         soldier_ranged.push(ranged);
     }
     Ok(ProfileCombatExtras {
@@ -1151,9 +1192,12 @@ fn parse_profile_combat_extras(d: &[u8]) -> anyhow::Result<ProfileCombatExtras> 
         pc_skill,
         pc_endurance,
         soldier_intel,
+        soldier_quick_skill,
         soldier_ranged_skill,
         soldier_skill,
         soldier_endurance,
+        soldier_ai_role,
+        soldier_flags,
         soldier_ranged,
     })
 }
@@ -1252,6 +1296,15 @@ pub fn attach(scene: &mut Scene, gd: &GameData) {
                         }
                         if let Some(&intel) = extras.soldier_intel.get(idx) {
                             a.soldier_intel_skills.insert(i, intel);
+                        }
+                        if let Some(&qs) = extras.soldier_quick_skill.get(idx) {
+                            a.soldier_quick_skills.insert(i, qs);
+                        }
+                        if let Some(&role) = extras.soldier_ai_role.get(idx) {
+                            a.soldier_ai_roles.insert(i, role);
+                        }
+                        if let Some(&fl) = extras.soldier_flags.get(idx) {
+                            a.soldier_flags.insert(i, fl);
                         }
                         if let Some(&rskill) = extras.soldier_ranged_skill.get(idx) {
                             a.soldier_ranged_skills.insert(i, rskill);
@@ -1494,6 +1547,12 @@ impl Scene {
 
     /// Whether hero `h` could carry out `order` on `target` now (ignores distance).
     pub fn can_order(&self, h: usize, order: Order, target: usize) -> Result<(), &'static str> {
+        if order == Order::Shield {
+            return self.can_shield(h);
+        }
+        if order == Order::LegUp {
+            return self.can_legup(h);
+        }
         let hero = self.actions.heroes.get(&h).ok_or("not a hero")?;
         if hero.down() {
             return Err("hero is down");
@@ -1697,7 +1756,9 @@ impl Scene {
             | Order::ThrowNet
             | Order::ThrowWasps
             | Order::SetAle
-            | Order::Strangle => unreachable!("handled above"),
+            | Order::Strangle
+            | Order::Shield
+            | Order::LegUp => unreachable!("handled above"),
         }
     }
 
@@ -1813,6 +1874,28 @@ impl Scene {
             sword::scale_by_difficulty(base, self.actions.difficulty, 0.5, 2.0, 100)
         } else {
             base
+        }
+    }
+
+    /// Quick-search / initiative stat (`profile.cpf` section 4 `+0x36`, checked `>= 50` by
+    /// `FUN_00438cb0(10, 0)` at `0x438eb6` to pass flag `0x08` in `0x43ccc0`) [bin].
+    pub fn soldier_quick_skill(&self, i: usize) -> u16 {
+        self.actions.soldier_quick_skills.get(&i).copied().unwrap_or(0)
+    }
+
+    /// Soldier AI role (`profile.cpf` section 4 `+0x58`: `0` = soldier, `1` = officer,
+    /// `2` = knight/elite; `0x43cd09`) [bin].
+    pub fn soldier_ai_role(&self, i: usize) -> u32 {
+        self.actions.soldier_ai_roles.get(&i).copied().unwrap_or(0)
+    }
+
+    /// Seek search radius from soldier profile `+0x5c` bit `0x10`: `150.0` when set, else `300.0`
+    /// (`0x43cd21..0x43cd44`, `0x43ce1a..0x43ce31`) [bin].
+    pub fn soldier_search_radius(&self, i: usize) -> f32 {
+        if self.actions.soldier_flags.get(&i).is_some_and(|&fl| fl & 0x10 != 0) {
+            150.0
+        } else {
+            300.0
         }
     }
 
@@ -2167,6 +2250,12 @@ impl Scene {
         order: Order,
         target: usize,
     ) -> Result<(), &'static str> {
+        if order == Order::Shield {
+            return self.order_shield(h, None, (target != h).then_some(target));
+        }
+        if order == Order::LegUp {
+            return self.order_legup(h);
+        }
         self.can_order(h, order, target)?;
         let crouched = self.crouched(h);
         let mut steps = VecDeque::new();
@@ -2411,6 +2500,7 @@ impl Scene {
                     effect: Effect::Heal(target),
                 });
             }
+            Order::Shield | Order::LegUp => unreachable!("handled above"),
         }
         self.start_steps(h, steps);
         if self.actions.auto_continue_melee
@@ -2585,6 +2675,8 @@ impl Scene {
             ITEM_WASPS => Some(Order::ThrowWasps),
             ITEM_ALE => Some(Order::SetAle),
             ITEM_STRANGLE => Some(Order::Strangle),
+            shield::ITEM_SHIELD | shield::ITEM_SHIELD_A => Some(Order::Shield),
+            legup::ITEM_LEGUP => Some(Order::LegUp),
             _ => None,
         }
     }
@@ -2592,6 +2684,9 @@ impl Scene {
     /// Queue a ground-aimed item order (purse, net, wasps' nest) for hero `h` at map point `at` if
     /// within [`THROW_RANGE`] (`FUN_004a16c0`). Other orders go to [`Scene::order_action`].
     pub fn order_at(&mut self, h: usize, order: Order, at: (f32, f32)) -> Result<(), &'static str> {
+        if order == Order::Shield {
+            return self.order_shield_at(h, at);
+        }
         if !order.targets_ground() {
             return Err("needs a character");
         }
@@ -3647,6 +3742,54 @@ impl Scene {
         )
     }
 
+    /// Soldier side-glance animation pair (`FUN_0043d890` modes 2/3, called from `0x427cc9` on
+    /// entering `SUBSTATE-SEEKING-SEEKPOINT-WATCHING-SIDEWARDS` `0x4b`): queues element `0x87`
+    /// (anim `203` calm / `205` alert, `0x4a26f5`) and element `0x88` (anim `202` calm / `204`
+    /// alert, `0x4a2748`) in the chosen order [bin]. Returns `false` if the sprite lacks the anims.
+    pub fn npc_side_glance(&mut self, i: usize, left_first: bool, alert: bool) -> bool {
+        const GLANCE_RIGHT_CALM: u16 = 202;
+        const GLANCE_LEFT_CALM: u16 = 203;
+        const GLANCE_RIGHT_ALERT: u16 = 204;
+        const GLANCE_LEFT_ALERT: u16 = 205;
+        let Some(sp) = self.sprites.get(i) else {
+            return false;
+        };
+        if sp.hidden {
+            return false;
+        }
+        let t = AnimTable::new(sp.object());
+        let (left, right) = if alert && t.has(GLANCE_LEFT_ALERT) && t.has(GLANCE_RIGHT_ALERT) {
+            (GLANCE_LEFT_ALERT, GLANCE_RIGHT_ALERT)
+        } else if t.has(GLANCE_LEFT_CALM) && t.has(GLANCE_RIGHT_CALM) {
+            (GLANCE_LEFT_CALM, GLANCE_RIGHT_CALM)
+        } else {
+            return false;
+        };
+        let (first, second) = if left_first { (left, right) } else { (right, left) };
+        self.npc_queue(
+            i,
+            &[
+                NpcAct { anim: first, face: None, effect: NpcEffect::None },
+                NpcAct { anim: second, face: None, effect: NpcEffect::None },
+            ],
+        )
+    }
+
+    /// Cancel an in-progress side-glance animation (`202..=205`, `NpcEffect::None`) so an urgent
+    /// AI event (spotting a hero, alarm, body) can interrupt the glance immediately.
+    pub fn npc_cancel_glance(&mut self, i: usize) {
+        let Some(n) = self.actions.npcs.get_mut(&i) else {
+            return;
+        };
+        let is_glance = |a: u16, e: NpcEffect| (202..=205).contains(&a) && matches!(e, NpcEffect::None);
+        if n.running.is_some_and(|r| is_glance(r.anim, r.effect))
+            && n.acts.iter().all(|a| is_glance(a.anim, a.effect))
+        {
+            n.running = None;
+            n.acts.clear();
+        }
+    }
+
     /// Start or finish NPC `i`'s queued actions.
     fn advance_npc(&mut self, i: usize) {
         let now = self.actions.now;
@@ -3825,7 +3968,9 @@ impl Scene {
         let s = &self.sprites[h];
         let t = AnimTable::new(s.object());
         let crouched = self.crouched(h);
-        let idle = if crouched && t.has(ids::CROUCH_IDLE) {
+        let idle = if let Some(a) = self.shield_idle(h) {
+            a
+        } else if crouched && t.has(ids::CROUCH_IDLE) {
             ids::CROUCH_IDLE
         } else {
             [anim::ids::IDLE_REST, anim::ids::STAND]
@@ -3838,6 +3983,7 @@ impl Scene {
     }
 
     fn start_steps(&mut self, h: usize, mut steps: VecDeque<Step>) {
+        self.shield_before_steps(h, &mut steps);
         // Knocked down and lying (or still falling): get up before acting **[inf]**.
         if let Some(fall) = self.actions.heroes.get(&h).and_then(|x| x.flat)
             && !self.hero_down(h)
@@ -5115,6 +5261,20 @@ impl Scene {
                 continue;
             }
             let aim = (p.to.0, p.to.1);
+            // A raised shield whose front is across the flight path stops the arrow, which sticks in
+            // it (`FUN_004b8890`, `FUN_004a6a70`; `shield.rs`) [bin].
+            if let Some(b) = self.shield_block((p.from.0, p.from.1), aim, p.shooter) {
+                let at = self.feet_of(b);
+                self.actions.push(ActionEvent::ArrowLanded { tick, pos: at, hit: None });
+                let q = &mut self.actions.projectiles[i];
+                (q.to.0, q.to.1) = at;
+                q.landed = Some(tick);
+                let q = *q;
+                self.place_arrow(&q, tick);
+                self.shield_struck(b);
+                i += 1;
+                continue;
+            }
             let is_target_obj = self.is_shootable_target(p.target);
             let hit = self.sprites.get(p.target).is_some_and(|s| !s.hidden)
                 && ground_dist(self.feet_of(p.target), aim) <= ARROW_HIT_RADIUS;
@@ -5153,6 +5313,7 @@ impl Scene {
             }
         }
         self.step_items(tick);
+        self.step_shields(tick);
         // Hit reactions end.
         for &i in &npcs {
             let n = &self.actions.npcs[&i];
@@ -5402,6 +5563,7 @@ impl Actions {
             w.i32(a);
         });
         self.items.serialize(w);
+        self.shields.serialize(w);
         w.bool(self.auto_continue_melee);
         w.vec(&self.target_arrow_hits, |w, &(t, s)| {
             w.usize(t);
@@ -5656,6 +5818,7 @@ impl Actions {
         self.purse = r.i32()?;
         self.stolen = r.vec(|r| Ok((r.usize()?, r.i32()?)))?;
         self.items.restore(r)?;
+        self.shields.restore(r)?;
         self.auto_continue_melee = r.bool()?;
         self.target_arrow_hits = r.vec(|r| Ok((r.usize()?, r.usize()?)))?;
         self.difficulty = r.u8()?;

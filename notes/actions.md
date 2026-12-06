@@ -887,3 +887,130 @@ Code: `actions/items.rs` (state `Actions::items`), wiring in `actions/mod.rs`, A
   sprite has no anim 3. The H12 beggars sit and have only anim 0.
 - **Difficulty**: see `notes/ai.md` round 22 (`0x438710`) [bin].
 
+
+### Round 24 (WP-C): "Protect with the shield" (Will item 7, MerryManA item 6)
+
+Decoded [bin] unless marked:
+- **Click.** HUD modes 6 / 7 → `FUN_004e0fb0`. It queues element `0x6a` on the PC with the clicked point (param
+  `0x1a`), the facing short `0x1b` and the protected character (param `0x1c` = `+0x4d94`, picked by
+  `FUN_004c7e10(…, 0xc, …)` = a PC). With a protégé it first queues the escort element `0x15`
+  (`FUN_00588530(1, 0x15, pc, 10, protégé, 50.0f, 0)`). The HUD button pressed while shielded (`0x4de976`, posture
+  0xc / 0xd / 0xe) queues element `0x6b` = lower (and stops a shield walk first).
+- **PC accept 0x494920 case 0x6a.** The point goes to `+0x5d4..+0x5dc`. `FUN_004a0cc0` links the protégé
+  (bearer `+0x5e0` = protégé, protégé `+0x5e4` = bearer; with 0 it unlinks and clears the point). Unless the posture
+  `+0x144` is already 0xc or 0xe, it queues order **0xaa = 170 (raise)**. When already shielded and a protégé is
+  set, it queues the escort element 0x15 (mode 6; distance 50 without a point; distance 0 with flag 0x20000 when a
+  point is set).
+- **Human accept `FUN_00472070`** (all humans; shield soldiers use it too):
+
+  | element | order | notes |
+  |---|---|---|
+  | 0x6a | 170 raise | not when posture is 0xc |
+  | 0xb0 | 171 hold | sets posture 0xc |
+  | 0x6b | 173 lower | |
+  | 0x6c | 172 struck | |
+  | 0x6d | 319 | take cover behind the shield |
+
+- **PC dispatcher 0x496510:**
+  - Case 170 (0x499ac5) turns to the point (`FUN_0049b3f0`, 0.5736 squash) when no protégé is set, then plays 170.
+    When it ends with a protégé, it queues escort 0x15.
+  - Case 173 (0x499c8d) plays 173, then calls `FUN_004a0cc0(0)` and goes back to posture 0.
+  - Case 171 (0x499d4f) holds facing the point → posture 0xc.
+  - Case 305 (0x499cc3) is the move while shielded: posture 0xe while walking, 0xc on arrival. Its anim comes from
+    `FUN_0049f6c0`. The facing is the point, or else `self − protégé` (the bearer faces away from the protégé). The
+    angle between the walk and the facing picks:
+    - 174 (0xae) below 45° or from 315°;
+    - 176 (0xb0) below 135°;
+    - 175 (0xaf) below 225°;
+    - 177 (0xb1) otherwise.
+
+    Which side is 176 and which is 177 is **[inf]**.
+  - Case 319 (0x499e57): another hero walks behind a shield bearer and registers as its protégé. **Not in the engine.**
+- **Anims** [data]: 170 raise (4 frames, sfx 114), 171 hold (1 frame), 172 struck (sfx 203), 173 lower (sfx 123),
+  174–177 shield walk (Will / MerryManA). 170–173 also exist for Soldier A00–A05, Blip00, Trainer and the
+  MerryManBow / MerryManStaff figures. **Anims 128–132 are not the shield.** Robin has them too, and element 0x5f maps
+  to order 0x80 = 128 (a targeted Robin/Will action, still unnamed).
+- **Shield-walk speed** (`0x46de1d`, posture 0xe): 1.0 below 25, 1.5 below 100, 2.0 otherwise. The value is written to
+  mover `+0x98`. Reading the measured distance as "remaining walk" is **[inf]**.
+- **Blocking**:
+  - Each projectile flight step (`FUN_004b82e0`) first calls `FUN_004b8890` unless vfunc +0x8c says the projectile is
+    spent (for arrows that is `+0x161`; other projectiles always return 0).
+  - `FUN_004b8890` walks every human in posture 0xc / 0xd / 0xe. It blocks when the flight segment meets the
+    bearer's shape `+0x294` (`FUN_004f0230`) **and** `dot(facing × (1, 1/0.5736), velocity) < 0`, i.e. the
+    projectile comes at the front half.
+  - On a block:
+    - the projectile's vfunc +0x84 runs. Arrows (`FUN_004a6a70`) stick through `FUN_004a6b80(bearer, 1)`. For apple,
+      stone, purse, net and nest it is a no-op: they fly on, but cannot hit the bearer that step.
+    - the impact sound plays (`FUN_004b8860`).
+    - the bearer gets element 0x6c (order 172), unless order 172 is already current.
+  - The test is on the flight path, so **anyone standing behind the bearer is covered**.
+  - `FUN_004b7b30`: a PC's projectile never hits a shielding PC.
+  - **Melee is not blocked**: element 0x6c is posted only by the projectile code.
+- **How it ends**:
+  - the button again (element 0x6b → 173);
+  - any other order: the pre-order posture fix-up at `0x4128cd` queues 0x6b first, the same way crouching is undone
+    before an order;
+  - KO or death (the engine drops the state).
+- **AI**: `0x42b0f7` (soldier attack code) branches on a shielding target (posture 0xc / 0xd), and soldiers queue
+  0x6a / 0x6b themselves (`0x42b449`, `0x42b5ea`, `0x4472f3`, `0x4cd599`). **Not decoded or modelled.**
+
+Engine (`actions/shield.rs`):
+- `Order::Shield` (tag 20) is a ground-aimed slot order:
+  - a click on the map raises the shield facing that point;
+  - a click on a teammate covers him: the bearer faces away from him and follows within 50 px, or stands 30 px
+    toward the point **[inf]**;
+  - a click on the bearer lowers it. A raised shield is re-aimed without replaying 170.
+- `Shields` holds the state (bearer → dir, point, protégé, end of the block reaction) and is saved after the items
+  state in `Actions::serialize_state`.
+- `start_steps` lowers the shield before any other action (173 queued first).
+- The idle stance is 171. A move order keeps the shield up and walks with 174–177 at the speed factor above
+  (`shield::step_mover`, called from `Scene::step`). Doors, ladders and jumps use the plain walk.
+- The block check runs on the arrow landing path (`Scene::shield_block`). The bearer's shape is a 16 px ground disc
+  **[inf]**, and it is tested once at landing, not every flight step. A blocked arrow sticks at the bearer, who plays
+  172 when idle.
+- Order 319 (taking cover behind a bearer) and the soldiers' own shields are not implemented.
+
+### Round 24 (WP-B): "Give someone a leg-up" (Little John item 10)
+Engine: `engine/src/actions/legup.rs` (+ `legup/tests.rs`), jump sequence in `climb.rs`, link caps in `nav.rs`.
+Tags: [bin] from Game.exe, [data] from game files, [inf] engine choice.
+
+**Element → order (PC accept 0x494920)** [bin]:
+
+| element | order | who |
+|---|---|---|
+| 0x5d | 180 | Little John takes the stance (from `FUN_004e0d80`, HUD mode 10) |
+| 0x5e | 181; in posture 0xf with a rider: 200 then 181; in 0xf without one: 249 | Little John leaves it |
+| 0x5f | 128 (target `+0x64` = Little John) if `FUN_0049ff70` (headroom 50..90 px above him, `FUN_004eff80`) passes, else 0x5e to Little John | the rider |
+| 0x60 | 129 | the rider gets off |
+| 0x65 / 0x66 / 0x6e | 185 / 188 / 184 | Little John (body carry, see below) |
+| 0xa0 sub 11 / 14 / 15 | 186 / 182 / 199 | Little John's idles |
+
+**PC dispatcher cases** [bin] (`0x496510`; Little John's `+0x5cc` = rider or carried body, rider `+0x254` = Little John):
+- 180 (case 32, 0x497f1f): play 180, then posture 0xe and HUD event 0x16 (`FUN_005492a0(0x16, pc, 10)`).
+- 181 (case 33): play 181, posture 1, HUD event 0x17. 182 (case 34): loop 182, posture 0xe.
+- 199 (case 40, 0x498067): loop 199, posture 0xf; the rider faces Little John's dir − 8.
+- 200 (case 41, 0x49865f): Little John plays 200 and drives the rider's sprite with 129 (`+0x1dc`, frame copied); at frame 3 the rider is put on `FUN_004f5e50`'s point (else Little John's feet), posture 1, detached; `+0x5cc` = 0.
+- 128 (rider, case 19, 0x498141): Little John `+0x5cc` = rider; the rider faces him, is put on his feet position (`+0x24` copy), posture 0x10, Little John 0xf; the rider plays 128 while Little John's sprite is driven with **183**.
+- 129 (rider, case 20): rider plays 129, Little John driven with **200**; frame 3: rider posture 1, Little John 0xe, rider placed as in 200.
+- 130 (rider, case 21): idle on the hands facing Little John dir − 8; posture 0x10 at the end.
+- 131 (rider, case 22, 0x496c4a): detaches, sends Little John element 0x5e (→ 249), faces the jump target (`FUN_00587340(0x17)`), plays 131; at frame 3 the rider's height `+= 40` (`0x6774c8`).
+- 132 (rider, case 23): the hop take-off from the hands.
+- 249 (case 55, 0x4990cd): play 249, posture 1, HUD event 0x17.
+- 201 (case 42, 0x4966ea): Little John walks (move action, `FUN_005b86b0`) with the rider on his hands (rider drawn with 130), re-checking the headroom; not used by the engine [inf].
+- 185–188, 184 are **not** the leg-up: element 0x65 (take a body, offered to skill 25/26 by `0x490f10` / `FUN_00483500`) → 185 (body drawn 118 or, with skill 25, 120), 186 hold (119 / 121), 187 walk carrying, 188 put down (178 / 179, then `FUN_0049bb20(0xc, …)`); 184 = element 0x6e (from `FUN_004e0770`, mode 9). Not wired into the engine's carry yet [open].
+
+**Who climbs** [bin]: Little John's context action `0x490f10` (a PC clicked on him): if he is in posture 0xe and the clicking PC has skill 0x16, that PC gets element 0x15 (walk to within 8.0 px of him), 0x1b (turn to him) and 0x5f. Anims 128–132 exist only for Robin, RobinTown, Will and MerryManA [data], the jumpers.
+
+**Jump from the hands** [bin] (`FUN_0049dbc0`, posture 0x10): threshold 100 instead of 60. Up (Δh ≥ 100): 131, 26 (to 60 below the landing), 27, 18. Otherwise a hop: 132, 32 along the arc, 33. Δh < 100 in the up branch from the hands is unreachable code there (it would be 129 then 25).
+
+**Leg-up ledges** [bin + data]: `FUN_0051e800` flags a PPPP jump end (`+0x39`) lying more than 40 above the other when either zone flag (`+0x9c`) is set; `0x51b870` lets a skill-0x16 PC onto a flagged end only from posture 0x10. In the shipped data [data]: Croisement02 (Emb05/07/09, S03, Tac02/06/19/21) link 0, a ledge 54 higher with no other way up; Nottingham link 83 (S01, H02/07/09/12), 129 higher, no other way up; link 103 (138 higher) and Derby links 47/48 (110 higher, S04/H03/Str02) whose high areas also have other routes.
+
+**Engine** [inf unless noted]:
+- `Order::LegUp` (tag 21, `on_self`: armed by the slot, fired by any map click) → `Scene::order_legup`: stance 180 → 182 loop; again → 181. `slot_order`: item 10 → `Order::LegUp`.
+- Click on Little John in the stance with a jumper selected (`Scene::legup_rider_for`, interact cursor in `game::context_cursor_with_modifier`, `main.rs` left click) → `Scene::order_legup_mount`: walk to within 8 px, then 128 / 183 (synced, both 20 ticks [data]) → 130 / 199.
+- A move order to the rider on the hands: path planned with `Caps::legup`; if it starts with a jump whose take-off is within 40 px (`LAUNCH_REACH`) and is not a drop, he jumps from the hands (`ClimbState::from_hands` → `climb::prepare`: 131 / 26 / 27 or 132 / 32 / 33, take-off 40 higher) and Little John plays 249. Otherwise 129 / 200 first, then he walks.
+- A move order to Little John: the rider gets off first, then 181, then he walks (201 not used). A second slot click: rider off, 181.
+- A blow, KO, net or another order on either hero ends the leg-up on the spot (the rider stays on Little John's feet position).
+- State: `ClimbState::legup` / `from_hands`, saved (save version 12).
+- Not modelled: the headroom test (`FUN_0049ff70`), HUD events 0x16 / 0x17, the `FUN_004f5e50` get-off point (engine: 20 px in front of Little John, `GET_OFF_STEP`).
+- Tests: `actions::legup::tests` (Nottingham H02 jump up 131/26/27 and Croisement02 Tac02 hop 132/32/33 from the hands, the ledge closed without him, get-off then walk, toggle off, KO, save round trip, only jumpers).

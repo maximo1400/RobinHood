@@ -54,15 +54,28 @@ pub struct Caps {
     pub jump: bool,
     /// Climbing walls (lift type 3, anims 19–24): skill 0x15 "climb" **[inf: only climbers have the anims]**.
     pub climb: bool,
+    /// Standing on Little John's hands (PC posture 0x10, `crate::actions::legup`): the jump crossing
+    /// test `0x51b870` then also lets the hero jump up onto an end flagged `+0x39` (see
+    /// [`Link::legup`]) **[bin]**.
+    pub legup: bool,
 }
 
 impl Caps {
-    pub const ALL: Caps = Caps { jump: true, climb: true };
+    pub const ALL: Caps = Caps { jump: true, climb: true, legup: false };
     /// Guards and civilians: doors, stairs and ladders only.
-    pub const NPC: Caps = Caps { jump: false, climb: false };
+    pub const NPC: Caps = Caps { jump: false, climb: false, legup: false };
     /// From a PC's skill ids (profile.cpf `+0x5c..+0x68`; names at `0x56c700`: 0x15 climb, 0x16 jump).
     pub fn from_skills(skills: &[u32]) -> Caps {
-        Caps { jump: skills.contains(&0x16), climb: skills.contains(&0x15) }
+        Caps { jump: skills.contains(&0x16), climb: skills.contains(&0x15), legup: false }
+    }
+    /// These caps from Little John's hands (`legup`), see [`Caps::legup`].
+    pub fn with_legup(self, legup: bool) -> Caps {
+        Caps { legup, ..self }
+    }
+    /// Whether a link entered from end `side` (0 = a, 1 = b) can be crossed: [`Link::start_ok`], or a
+    /// leg-up jump ([`Link::legup`]) from Little John's hands.
+    pub fn can_enter(&self, link: &Link, side: usize) -> bool {
+        link.start_ok[side] || (self.legup && link.legup[side])
     }
     pub fn allows(&self, k: LinkKind) -> bool {
         match k {
@@ -90,6 +103,11 @@ pub struct Link {
     pub oneway: bool,
     /// Whether the link can be entered from end `a` / end `b`.
     pub start_ok: [bool; 2],
+    /// Jumps entered from end `a` / `b` that land on an end flagged `+0x39` (more than 40 above the
+    /// take-off end, either zone flagged; `FUN_0051e800`): only a hero on Little John's hands (posture
+    /// 0x10) may take them (`0x51b870`). `start_ok` is false for them [bin + inf: which end the test
+    /// reads, see `add_jumps`].
+    pub legup: [bool; 2],
     /// FARM / AZ door type (`door+0x88`): 4 = top lift stop, 5 = bottom stop, 0/3/7 doors, 1/2 building
     /// doors (`FUN_00467a50` case 0x13). 0 for jumps.
     pub stop: u8,
@@ -716,6 +734,7 @@ impl NavMesh {
             door: Some(to_f(d.door)),
             oneway: false,
             start_ok: [true, true],
+            legup: [false, false],
             stop: d.kind,
             heights: (0, 0),
             enabled: true,
@@ -796,9 +815,13 @@ impl NavMesh {
     /// `u16 n × {end, end, u8 kind}`, end = `s16 x, y, h, s16 x, y, h, u16 zone` (`FUN_0051e230`). The game
     /// builds one link object per jump (`FUN_0051b6e0`, class 2) joining the midpoints of the two end
     /// segments, with path cost `|B − A| + 200`. Both directions can be jumped (`FUN_0049dbc0` has a
-    /// jump-up and a drop-down sequence); an end is closed **[inf]** when it lies more than 40 above the
-    /// other one and either zone has its flag set (`FUN_0051e800` sets end `+0x39`; the crossing test
-    /// `0x51b870` then needs a special posture).
+    /// jump-up and a drop-down sequence). `FUN_0051e800` flags an end (`+0x39`) that lies more than 40
+    /// above the other one when either zone has its flag set (`+0x9c`) [bin]; the crossing test
+    /// `0x51b870` lets a PC with skill 0x16 onto a flagged end only from posture 0x10, Little John's
+    /// hands [bin]. The flag guards the **landing** (high) end: posture 0x10 only exists at the foot of
+    /// the wall, and `FUN_0049dbc0` handles posture 0x10 only for jumps up (131 / 132) **[inf: the
+    /// direction argument of `0x51b870` was not traced to a caller]**. So the jump up onto a flagged end
+    /// needs a leg-up ([`Link::legup`]); the drop down from it is free.
     fn add_jumps(&mut self, data: &[u8]) -> Result<()> {
         let mut r = Reader::new(data);
         let zones = r.list(|r| {
@@ -823,7 +846,9 @@ impl NavMesh {
             }
             let flag = |z: u16| zones.get(z as usize).is_some_and(|z| z.1 != 0);
             let restricted = flag(za) || flag(zb);
-            let start_ok = [!(restricted && ha - hb > 40), !(restricted && hb - ha > 40)];
+            // Entering from a lands on b: closed when b is the flagged (high) end, and vice versa.
+            let legup = [restricted && hb - ha > 40, restricted && ha - hb > 40];
+            let start_ok = [!legup[0], !legup[1]];
             self.links.push(Link {
                 kind: LinkKind::Jump { kind },
                 a: LinkEnd { area: aa, pos: pa },
@@ -831,6 +856,7 @@ impl NavMesh {
                 door: None,
                 oneway: jump_oneway(start_ok),
                 start_ok,
+                legup,
                 stop: 0,
                 heights: (ha, hb),
                 enabled: true,
@@ -991,7 +1017,7 @@ impl NavMesh {
                 for side in 0..2 {
                     let k = li * 2 + side;
                     let e = end(k);
-                    if e.area != area || k == uid || banned.contains(&(uid, k)) || !link.start_ok[side] {
+                    if e.area != area || k == uid || banned.contains(&(uid, k)) || !caps.can_enter(link, side) {
                         continue;
                     }
                     // Walk to end k, then cross to the other side: node k^1. A jump costs its length

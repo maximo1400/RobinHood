@@ -481,6 +481,14 @@ impl Hud {
         }
     }
 
+    /// Restore a saved beggar minimap reveal queue (`FUN_00549650` load path).
+    pub fn restore_reveal(&mut self, reveal: MinimapReveal) {
+        if reveal.popped && reveal.active() {
+            self.show_minimap = true;
+        }
+        self.reveal = reveal;
+    }
+
     /// Explicitly override the active context cursor.
     pub fn set_cursor(&mut self, cursor: CursorKind) {
         self.cursor = cursor;

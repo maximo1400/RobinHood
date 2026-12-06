@@ -1,0 +1,687 @@
+//! "Protect with the shield" (Will Scarlet item 7, MerryManA item 6; `notes/actions.md` §7).
+//!
+//! Decoded from Game.exe [bin]:
+//! * The map click handler for items 6 / 7 (`FUN_004e0fb0`) queues element `0x6a` on the hero with
+//!   the clicked point (param `0x1a`) and a protected character (param `0x1c`, `+0x4d94`, picked by
+//!   `FUN_004c7e10(…, 0xc, …)` = a player character). With a protégé it first queues the escort
+//!   element `0x15` (`FUN_00588530(1, 0x15, pc, 10, protégé, 50.0, 0)`).
+//! * PC accept 0x494920 case `0x6a`: stores the point at `+0x5d4` (facing point), links the protégé
+//!   (`FUN_004a0cc0`: bearer `+0x5e0` = protégé, protégé `+0x5e4` = bearer), then — unless the
+//!   posture `+0x144` is already 0xc / 0xe — queues order 0xaa = 170 (raise). Already shielded with
+//!   a protégé: escort element 0x15 (mode 6; distance 50 without a point, flag 0x20000 with one).
+//! * Human accept `FUN_00472070`: element 0x6a → order 170 unless posture 0xc; 0xb0 → order 171 and
+//!   posture 0xc; 0x6b → order 173 (lower); 0x6c → order 172 (a projectile hit the shield).
+//! * PC dispatcher 0x496510: case 170 (0x499ac5) turns toward the facing point
+//!   (`dir_from_vector` with the 0.5736 squash, `FUN_0049b3f0`) and plays 170; case 173 (0x499c8d)
+//!   plays 173, then unlinks the protégé and clears the point (`FUN_004a0cc0(0)`) and goes back to
+//!   posture 0; case 305 (0x499cc3) is the move while shielded: posture 0xe while walking, 0xc when
+//!   arrived. Its anim comes from `FUN_0049f6c0`: the bearer keeps facing the point (or, without
+//!   one, away from the protégé: `self − protégé`), and the angle between the walk and that facing
+//!   picks 174 (< 45° or ≥ 315°), 176 (< 135°), 175 (< 225°) or 177.
+//! * Speed while shield-walking (`0x46de1d`, posture 0xe): ×1.0 under 25 px, ×1.5 under 100 px,
+//!   else ×2.0 **[inf: the measured distance is read as the remaining walk]**.
+//! * Blocking (`FUN_004b82e0`, each projectile flight step): unless the projectile is already spent
+//!   (vfunc +0x8c; arrows `+0x161`), `FUN_004b8890` walks every human in posture 0xc / 0xd / 0xe and
+//!   tests the flight segment against its shape (`+0x294`, `FUN_004f0230`) and the facing
+//!   (`dot(facing, velocity) < 0`: the projectile comes at the front half). On a block the
+//!   projectile's vfunc +0x84 runs (arrow `FUN_004a6a70`: it sticks, `FUN_004a6b80(bearer, 1)`;
+//!   apples, stones, purses, nets and nests: no-op), the impact sound plays (`FUN_004b8860`), and
+//!   the bearer gets element 0x6c (order 172) unless 172 is already current. Melee never posts
+//!   0x6c: the shield does not stop sword blows or punches.
+//! * Anyone standing behind the bearer is covered the same way: the test is on the flight path,
+//!   not on the target. A PC's projectile also never hits a shielding PC (`FUN_004b7b30`).
+//! * How it ends: the action button again while shielded posts element 0x6b (`0x4de976`), and any
+//!   other order lowers the shield first (`0x4128cd`: posture 0xc..0xe → element 0x6b queued
+//!   before the order).
+//!
+//! Engine model: the state lives in [`Shields`] (saved with the action state). The bearer faces the
+//! clicked point, or away from the clicked teammate whom he then escorts; clicking the bearer
+//! himself lowers the shield. Arrows (and crossbow bolts) are the only projectiles aimed at heroes,
+//! so the block check runs on the arrow hit path. The shape `+0x294` is modelled as a disc of
+//! [`SHIELD_RADIUS`] ground pixels **[inf]**.
+
+use super::*;
+use crate::orders::Mover;
+use std::collections::BTreeMap;
+
+/// MerryManA's shield item (`FUN_004e0fb0` handles HUD modes 6 and 7) [bin + data].
+pub const ITEM_SHIELD_A: u32 = 6;
+/// Will Scarlet's shield item [bin + data].
+pub const ITEM_SHIELD: u32 = 7;
+/// Raise the shield: order 0xaa (element 0x6a), 4 frames [bin + data].
+pub const SHIELD_RAISE: u16 = 170;
+/// Shield held (order 0xab, element 0xb0; one frame) [bin + data].
+pub const SHIELD_HOLD: u16 = 171;
+/// A projectile struck the shield (order 0xac, element 0x6c; sfx 203) [bin + data].
+pub const SHIELD_BLOCK: u16 = 172;
+/// Lower the shield (order 0xad, element 0x6b) [bin + data].
+pub const SHIELD_LOWER: u16 = 173;
+/// Shield walk forward / backward / side / other side (`FUN_0049f6c0` returns 0xae, 0xaf, 0xb0,
+/// 0xb1) [bin]. Which side 176 and 177 are is **[inf]** (clockwise taken as 176).
+pub const SHIELD_WALK_FWD: u16 = 174;
+pub const SHIELD_WALK_BACK: u16 = 175;
+pub const SHIELD_WALK_SIDE: u16 = 176;
+pub const SHIELD_WALK_SIDE2: u16 = 177;
+/// Escort distance to the protégé (`FUN_00588530(…, 50.0f, 0)`) [bin].
+pub const ESCORT_DIST: f32 = 50.0;
+/// With a facing point the bearer stands between the protégé and the point (flag 0x20000, distance
+/// 0 in Game.exe); this offset from the protégé is **[inf]**.
+pub const COVER_DIST: f32 = 30.0;
+/// Radius of the bearer's blocking shape (`+0x294`) in ground pixels **[inf]**.
+pub const SHIELD_RADIUS: f32 = 16.0;
+
+/// One raised shield.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ShieldState {
+    /// Facing when there is neither a point nor a protégé.
+    pub dir: u8,
+    /// Point faced (`+0x5d4`).
+    pub point: Option<(f32, f32)>,
+    /// Character covered (`+0x5e0`).
+    pub protege: Option<usize>,
+    /// End of a block reaction (172) being played.
+    pub block_until: u64,
+}
+
+/// Raised shields by bearer sprite.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Shields {
+    pub raised: BTreeMap<usize, ShieldState>,
+}
+
+impl Shields {
+    pub fn serialize(&self, w: &mut crate::save::codec::BinWriter) {
+        let v: Vec<_> = self.raised.iter().collect();
+        w.vec(&v, |w, (k, s)| {
+            w.usize(**k);
+            w.u8(s.dir);
+            w.opt(s.point.as_ref(), |w, &p| w.f32_pair(p));
+            w.opt(s.protege.as_ref(), |w, &p| w.usize(p));
+            w.u64(s.block_until);
+        });
+    }
+
+    pub fn restore(&mut self, r: &mut crate::save::codec::BinReader<'_>) -> anyhow::Result<()> {
+        let v = r.vec(|r| {
+            Ok((
+                r.usize()?,
+                ShieldState {
+                    dir: r.u8()? & 15,
+                    point: r.opt(|r| r.f32_pair())?,
+                    protege: r.opt(|r| r.usize())?,
+                    block_until: r.u64()?,
+                },
+            ))
+        })?;
+        self.raised = v.into_iter().collect();
+        Ok(())
+    }
+}
+
+/// Shield-walk anim for walking in direction `walk` while facing `face` (`FUN_0049f6c0`).
+pub fn walk_anim(face: u8, walk: u8) -> u16 {
+    match (walk as i32 - face as i32).rem_euclid(16) {
+        0 | 1 | 14 | 15 => SHIELD_WALK_FWD,
+        2..=5 => SHIELD_WALK_SIDE,
+        6..=9 => SHIELD_WALK_BACK,
+        _ => SHIELD_WALK_SIDE2,
+    }
+}
+
+/// Speed factor of the shield walk with `rem` pixels left (`0x46de1d`).
+pub fn walk_speed(rem: f32) -> f32 {
+    if rem < 25.0 {
+        1.0
+    } else if rem < 100.0 {
+        1.5
+    } else {
+        2.0
+    }
+}
+
+/// Ground-scale unit vector of facing `dir` (0 = up, clockwise).
+fn facing_vec(dir: u8) -> (f32, f32) {
+    let a = dir as f32 * std::f32::consts::TAU / 16.0;
+    (a.sin(), -a.cos())
+}
+
+/// One tick of a shield-walking mover facing `face` (case 305 of 0x496510). Doors, ladders and
+/// jumps are crossed with the plain [`Mover::step`].
+pub fn step_mover(m: &mut Mover, obj: &crate::formats::rhs::RhsObject, table: &AnimTable, face: u8) {
+    if m.climb.transit.is_some()
+        || m.climb.at_link.is_some()
+        || m.climb.shaft.is_some()
+        || !table.has(SHIELD_WALK_FWD)
+        || !m.is_moving()
+    {
+        m.step(obj, table);
+        return;
+    }
+    m.ticks += 1;
+    m.climb.vis_change = None;
+    let target = m.path[m.next].pos;
+    let walk = dir_from_vector(target.0 - m.pos.0, target.1 - m.pos.1);
+    let anim = walk_anim(face, walk);
+    let anim = if table.has(anim) { anim } else { SHIELD_WALK_FWD };
+    m.dir = face & 15;
+    if anim != m.anim {
+        m.set_anim(anim, obj, table);
+    }
+    m.group = table.group(obj, m.anim, m.dir).unwrap_or(m.group);
+    let Some(step) = m.frame_step(obj, false) else { return };
+    if step == 0.0 {
+        return;
+    }
+    let mut rem = 0.0;
+    let mut at = m.pos;
+    for p in &m.path[m.next..] {
+        rem += (p.pos.0 - at.0).hypot(p.pos.1 - at.1);
+        at = p.pos;
+    }
+    m.advance(step * walk_speed(rem));
+    if !m.is_moving() {
+        m.path.clear();
+        m.next = 0;
+        m.go_idle(obj, table);
+    }
+}
+
+impl Scene {
+    /// Hero `h` holds his shield up (posture 0xc / 0xe).
+    pub fn shield_raised(&self, h: usize) -> bool {
+        self.actions.shields.raised.contains_key(&h)
+    }
+
+    /// Protégé of shield bearer `h`.
+    pub fn shield_protege(&self, h: usize) -> Option<usize> {
+        self.actions.shields.raised.get(&h).and_then(|s| s.protege)
+    }
+
+    /// Facing a raised shield is held at (`FUN_0049f6c0`).
+    pub fn shield_dir(&self, h: usize) -> Option<u8> {
+        let s = self.actions.shields.raised.get(&h)?;
+        let me = self.feet_of(h);
+        let toward = |b: (f32, f32), a: (f32, f32)| {
+            ((b.0 - a.0).abs() + (b.1 - a.1).abs() >= 1.0).then(|| dir_from_vector(b.0 - a.0, b.1 - a.1))
+        };
+        if let Some(p) = s.point
+            && let Some(d) = toward(p, me)
+        {
+            return Some(d);
+        }
+        if let Some(p) = s.protege
+            && let Some(d) = toward(me, self.feet_of(p))
+        {
+            return Some(d);
+        }
+        Some(s.dir)
+    }
+
+    /// Shield-walk facings of the bearers walking this tick (for the mover step in `Scene::step`).
+    pub fn shield_walkers(&self) -> HashMap<usize, u8> {
+        self.actions
+            .shields
+            .raised
+            .keys()
+            .filter(|&&h| !self.actions.heroes.get(&h).is_some_and(|x| x.busy()))
+            .filter_map(|&h| Some((h, self.shield_dir(h)?)))
+            .collect()
+    }
+
+    /// Whether hero `h` could raise (or lower) the shield.
+    pub(super) fn can_shield(&self, h: usize) -> Result<(), &'static str> {
+        let hero = self.actions.heroes.get(&h).ok_or("not a hero")?;
+        if hero.down() {
+            return Err("hero is down");
+        }
+        if hero.netted.is_some() {
+            return Err("trapped in a net");
+        }
+        if !hero
+            .stats
+            .as_ref()
+            .is_some_and(|s| s.has_item(ITEM_SHIELD) || s.has_item(ITEM_SHIELD_A))
+        {
+            return Err("no such item");
+        }
+        if !AnimTable::new(self.sprites[h].object()).has(SHIELD_RAISE) {
+            return Err("no such item");
+        }
+        if hero.carrying.is_some() {
+            return Err("carrying a body");
+        }
+        Ok(())
+    }
+
+    /// Armed shield fired at map point `at` (`FUN_004e0fb0`): on the bearer himself it lowers a
+    /// raised shield; on another hero it covers him (escort); elsewhere the shield faces `at`.
+    pub(super) fn order_shield_at(&mut self, h: usize, at: (f32, f32)) -> Result<(), &'static str> {
+        self.can_shield(h)?;
+        let tick = self.actions.now;
+        match crate::game::pick_hero(self, at, tick) {
+            Some(v) if v == h => self.order_shield(h, None, None),
+            Some(v) if !self.hero_down(v) => self.order_shield(h, None, Some(v)),
+            _ => self.order_shield(h, Some(at), None),
+        }
+    }
+
+    /// Shield order: no point and no protégé toggles (raise facing ahead / lower); otherwise raise
+    /// (or re-aim a raised shield) toward `point`, or cover `protege`.
+    pub fn order_shield(
+        &mut self,
+        h: usize,
+        point: Option<(f32, f32)>,
+        protege: Option<usize>,
+    ) -> Result<(), &'static str> {
+        self.can_shield(h)?;
+        if protege == Some(h) {
+            return Err("cannot cover oneself");
+        }
+        if let Some(p) = protege
+            && !self.actions.heroes.contains_key(&p)
+        {
+            return Err("not a teammate");
+        }
+        if point.is_none() && protege.is_none() {
+            if self.shield_raised(h) {
+                self.lower_shield(h);
+                return Ok(());
+            }
+        }
+        let dir = sprite_dir(&self.sprites[h]);
+        if self.shield_raised(h) {
+            // Element 0x6a on a raised shield: new point / protégé, no raise (0x494920).
+            self.cancel_actions(&[h]);
+            self.order_stop(&[h]);
+            self.unlink_protege(h);
+            let s = self.actions.shields.raised.get_mut(&h).unwrap();
+            s.point = point;
+            s.protege = protege;
+            return Ok(());
+        }
+        let mut steps = VecDeque::new();
+        if self.crouched(h) {
+            steps.push_back(Step::Play {
+                anim: ids::STAND_UP,
+                face: None,
+                effect: Effect::None,
+            });
+            steps.push_back(Step::SetCrouched(false));
+        }
+        steps.push_back(Step::Play {
+            anim: SHIELD_RAISE,
+            face: None,
+            effect: Effect::None,
+        });
+        // Case 170 (0x499ac5) turns toward the point before raising; with a protégé the bearer
+        // faces away from him (`FUN_0049f6c0`).
+        let face = point.map(|p| (p, self.feet_of(h))).or_else(|| protege.map(|v| (self.feet_of(h), self.feet_of(v))));
+        let face = face
+            .filter(|(b, a)| (b.0 - a.0).abs() + (b.1 - a.1).abs() >= 1.0)
+            .map_or(dir, |(b, a)| dir_from_vector(b.0 - a.0, b.1 - a.1));
+        self.order_stop(&[h]);
+        if let Some(m) = self.sprites[h].motion.as_deref_mut() {
+            m.dir = face;
+        }
+        self.start_steps(h, steps);
+        self.actions.shields.raised.insert(
+            h,
+            ShieldState {
+                dir: face,
+                point,
+                protege,
+                block_until: 0,
+            },
+        );
+        Ok(())
+    }
+
+    /// Lower hero `h`'s shield (order 173; case 0x499c8d unlinks the protégé).
+    pub fn lower_shield(&mut self, h: usize) {
+        if self.actions.shields.raised.remove(&h).is_none() {
+            return;
+        }
+        self.start_steps(
+            h,
+            VecDeque::from([Step::Play {
+                anim: SHIELD_LOWER,
+                face: None,
+                effect: Effect::None,
+            }]),
+        );
+    }
+
+    fn unlink_protege(&mut self, h: usize) {
+        if let Some(s) = self.actions.shields.raised.get_mut(&h) {
+            s.protege = None;
+        }
+    }
+
+    /// Any order other than the shield's own lowers a raised shield first (`0x4128cd` queues
+    /// element 0x6b ahead of it) [bin].
+    pub(super) fn shield_before_steps(&mut self, h: usize, steps: &mut VecDeque<Step>) {
+        if self.actions.shields.raised.remove(&h).is_none() {
+            return;
+        }
+        if AnimTable::new(self.sprites[h].object()).has(SHIELD_LOWER) {
+            steps.push_front(Step::Play {
+                anim: SHIELD_LOWER,
+                face: None,
+                effect: Effect::None,
+            });
+        }
+    }
+
+    /// Idle anim of a hero with his shield up (posture 0xc → 171).
+    pub(super) fn shield_idle(&self, h: usize) -> Option<u16> {
+        (self.shield_raised(h) && AnimTable::new(self.sprites[h].object()).has(SHIELD_HOLD)).then_some(SHIELD_HOLD)
+    }
+
+    /// First shield bearer, other than `shooter`, whose front a projectile flying `from` → `to`
+    /// strikes (`FUN_004b8890`).
+    pub fn shield_block(&self, from: (f32, f32), to: (f32, f32), shooter: usize) -> Option<usize> {
+        let v = (to.0 - from.0, (to.1 - from.1) * Y_STRETCH);
+        let len2 = v.0 * v.0 + v.1 * v.1;
+        let mut best: Option<(f32, usize)> = None;
+        for &b in self.actions.shields.raised.keys() {
+            if b == shooter || self.hero_down(b) || self.sprites.get(b).is_none_or(|s| s.hidden) {
+                continue;
+            }
+            let Some(dir) = self.shield_dir(b) else { continue };
+            let f = facing_vec(dir);
+            if f.0 * v.0 + f.1 * v.1 >= 0.0 {
+                continue;
+            }
+            let p = self.feet_of(b);
+            let w = (p.0 - from.0, (p.1 - from.1) * Y_STRETCH);
+            let t = if len2 > 0.0 { ((w.0 * v.0 + w.1 * v.1) / len2).clamp(0.0, 1.0) } else { 0.0 };
+            let d = (w.0 - v.0 * t).hypot(w.1 - v.1 * t);
+            if d <= SHIELD_RADIUS && best.is_none_or(|(bt, _)| t < bt) {
+                best = Some((t, b));
+            }
+        }
+        best.map(|(_, b)| b)
+    }
+
+    /// A projectile struck bearer `b`'s shield: order 172 unless it is current (element 0x6c).
+    pub(super) fn shield_struck(&mut self, b: usize) {
+        let now = self.actions.now;
+        let Some(s) = self.actions.shields.raised.get(&b) else { return };
+        if s.block_until > now
+            || self.actions.heroes.get(&b).is_some_and(|x| x.busy())
+            || self.sprites[b].motion.as_deref().is_some_and(|m| m.is_moving())
+        {
+            return;
+        }
+        let Some(dir) = self.shield_dir(b) else { return };
+        if !AnimTable::new(self.sprites[b].object()).has(SHIELD_BLOCK) {
+            return;
+        }
+        let len = self.play(b, SHIELD_BLOCK, dir, true);
+        self.actions.shields.raised.get_mut(&b).unwrap().block_until = now + len.max(1);
+    }
+
+    /// Per tick: drop shields of downed heroes, hold the stance facing the point / away from the
+    /// protégé, and escort the protégé (element 0x15).
+    pub(super) fn step_shields(&mut self, tick: u64) {
+        let bearers: Vec<usize> = self.actions.shields.raised.keys().copied().collect();
+        for b in bearers {
+            let gone = !self.actions.heroes.contains_key(&b) || self.hero_down(b) || self.hero_netted(b);
+            if gone {
+                self.actions.shields.raised.remove(&b);
+                continue;
+            }
+            if let Some(p) = self.shield_protege(b)
+                && (!self.actions.heroes.contains_key(&p) || self.hero_down(p))
+            {
+                self.unlink_protege(b);
+            }
+            if self.actions.heroes.get(&b).is_some_and(|x| x.busy()) {
+                continue;
+            }
+            let st = self.actions.shields.raised[&b];
+            let moving = self.sprites[b].motion.as_deref().is_some_and(|m| m.is_moving());
+            if let Some(p) = st.protege {
+                self.escort(b, p, st.point, moving, tick);
+            }
+            let moving = self.sprites[b].motion.as_deref().is_some_and(|m| m.is_moving());
+            if moving || st.block_until > tick {
+                continue;
+            }
+            let Some(dir) = self.shield_dir(b) else { continue };
+            if self.shield_idle(b).is_none() {
+                continue;
+            }
+            let s = &self.sprites[b];
+            if s.anim != SHIELD_HOLD || sprite_dir(s) != dir {
+                self.play(b, SHIELD_HOLD, dir, true);
+            }
+        }
+    }
+
+    /// Keep bearer `b` by protégé `p`: between him and the facing point, else within
+    /// [`ESCORT_DIST`] on the side he stands.
+    fn escort(&mut self, b: usize, p: usize, point: Option<(f32, f32)>, moving: bool, tick: u64) {
+        let (me, pp) = (self.feet_of(b), self.feet_of(p));
+        let unit = |a: (f32, f32), z: (f32, f32)| {
+            let g = (z.0 - a.0, (z.1 - a.1) * Y_STRETCH);
+            let l = g.0.hypot(g.1);
+            (l >= 1.0).then(|| (g.0 / l, g.1 / l / Y_STRETCH))
+        };
+        let spot = match point {
+            Some(pt) => unit(pp, pt).map(|u| (pp.0 + u.0 * COVER_DIST, pp.1 + u.1 * COVER_DIST)),
+            None if ground_dist(me, pp) > ESCORT_DIST + 10.0 => {
+                unit(pp, me).map(|u| (pp.0 + u.0 * ESCORT_DIST, pp.1 + u.1 * ESCORT_DIST))
+            }
+            None => None,
+        };
+        let Some(spot) = spot else { return };
+        if ground_dist(me, spot) <= 10.0 {
+            return;
+        }
+        let goal = self.sprites[b].motion.as_deref().and_then(|m| m.path.last()).map(|q| q.pos);
+        let stale = goal.is_none_or(|g| ground_dist(g, spot) > 24.0);
+        if (!moving || (stale && tick % 8 == 0)) && stale {
+            self.order_move(&[b], spot, false);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    //! Shield tests on the shipped data (skipped when `game/` is missing).
+    use super::super::tests::{MISSION, hero, place_near, run};
+    use super::*;
+    use crate::gamedata::test_game_data;
+
+    fn scene() -> Option<Scene> {
+        let gd = test_game_data()?;
+        let mut s = Scene::load(&gd, MISSION).unwrap();
+        s.ai.enabled = false;
+        Some(s)
+    }
+
+    /// An enemy soldier that can shoot (anims 85 / 93 / 86), standing on a walk area.
+    fn archer(s: &Scene) -> Option<usize> {
+        let mut v: Vec<usize> = s
+            .actions
+            .npcs
+            .keys()
+            .copied()
+            .filter(|&i| {
+                let sp = &s.sprites[i];
+                let t = AnimTable::new(sp.object());
+                !sp.hidden
+                    && !s.actions.npcs[&i].is_civilian
+                    && sp.motion.as_deref().is_some_and(|m| m.area.is_some())
+                    && [ids::BOW_DRAW, ids::BOW_SHOOT, ids::BOW_PUT_AWAY].iter().all(|&a| t.has(a))
+            })
+            .collect();
+        v.sort_unstable();
+        v.first().copied()
+    }
+
+    fn feet_dir(s: &Scene, from: usize, to: (f32, f32)) -> u8 {
+        let a = s.feet_of(from);
+        dir_from_vector(to.0 - a.0, to.1 - a.1)
+    }
+
+    #[test]
+    fn will_slot_raises_and_lowers_the_shield() {
+        let Some(mut s) = scene() else { return };
+        let w = hero(&s, "WillScarlet");
+        assert!(
+            (0..3).any(|k| s.slot_order(w, k) == Some(Order::Shield)),
+            "Will's item 7 maps to the shield order"
+        );
+        assert!(s.can_order(w, Order::Shield, usize::MAX).is_ok());
+        let r = hero(&s, "RobinHood");
+        assert_eq!(s.can_order(r, Order::Shield, usize::MAX), Err("no such item"));
+        let p = s.feet_of(w);
+        let point = (p.0 + 200.0, p.1);
+        s.order_at(w, Order::Shield, point).unwrap();
+        let (mut t, mut seen) = (1, vec![vec![]]);
+        run(&mut s, &mut t, 40, &[w], &mut seen);
+        assert!(s.shield_raised(w));
+        assert!(seen[0].contains(&SHIELD_RAISE), "anims {:?}", seen[0]);
+        assert_eq!(s.sprites[w].anim, SHIELD_HOLD, "anims {:?}", seen[0]);
+        assert_eq!(sprite_dir(&s.sprites[w]), feet_dir(&s, w, point), "faces the clicked point");
+        // Clicking the bearer lowers it (element 0x6b → 173).
+        s.order_action(w, Order::Shield, w).unwrap();
+        run(&mut s, &mut t, 40, &[w], &mut seen);
+        assert!(!s.shield_raised(w));
+        assert!(seen[0].contains(&SHIELD_LOWER), "anims {:?}", seen[0]);
+        assert_ne!(s.sprites[w].anim, SHIELD_HOLD);
+    }
+
+    #[test]
+    fn another_order_lowers_the_shield_first() {
+        let Some(mut s) = scene() else { return };
+        let w = hero(&s, "WillScarlet");
+        let p = s.feet_of(w);
+        s.order_shield(w, Some((p.0 - 100.0, p.1)), None).unwrap();
+        let (mut t, mut seen) = (1, vec![vec![]]);
+        run(&mut s, &mut t, 40, &[w], &mut seen);
+        assert!(s.shield_raised(w));
+        s.order_crouch(w, true).unwrap();
+        run(&mut s, &mut t, 60, &[w], &mut seen);
+        assert!(!s.shield_raised(w));
+        let lower = seen[0].iter().position(|&a| a == SHIELD_LOWER).expect("lowered");
+        let crouch = seen[0].iter().position(|&a| a == ids::CROUCH_DOWN).expect("crouched");
+        assert!(lower < crouch, "anims {:?}", seen[0]);
+    }
+
+    /// An arrow at the front of the shield sticks in it (172 played, no damage); from behind it
+    /// hits; a teammate behind the bearer is covered.
+    #[test]
+    fn shield_blocks_arrows_from_the_front_only() {
+        let Some(mut s) = scene() else { return };
+        let a = archer(&s).expect("an archer in H02");
+        let w = hero(&s, "WillScarlet");
+        let r = hero(&s, "RobinHood");
+        place_near(&mut s, w, a, 160.0);
+        let health = s.actions.heroes[&w].health;
+        s.order_shield(w, Some(s.feet_of(a)), None).unwrap();
+        let (mut t, mut seen) = (1, vec![vec![], vec![]]);
+        run(&mut s, &mut t, 30, &[w, a], &mut seen);
+        assert!(s.npc_shoot(a, w), "archer shoots");
+        run(&mut s, &mut t, 150, &[w, a], &mut seen);
+        assert!(seen[1].contains(&ids::BOW_SHOOT), "archer anims {:?}", seen[1]);
+        assert_eq!(s.actions.heroes[&w].health, health, "blocked from the front");
+        assert!(seen[0].contains(&SHIELD_BLOCK), "will anims {:?}", seen[0]);
+        assert!(s.shield_raised(w));
+
+        // Robin right behind Will (on the far side from the archer) is covered too.
+        place_near(&mut s, r, a, 190.0);
+        let rh = s.actions.heroes[&r].health;
+        run(&mut s, &mut t, 30, &[w, a], &mut seen);
+        assert!(s.npc_shoot(a, r));
+        run(&mut s, &mut t, 150, &[w, a], &mut seen);
+        assert_eq!(s.actions.heroes[&r].health, rh, "covered behind the shield");
+
+        // Facing away, the arrow hits.
+        let p = s.feet_of(w);
+        s.order_shield(w, Some((p.0 + 200.0, p.1)), None).unwrap();
+        run(&mut s, &mut t, 30, &[w, a], &mut seen);
+        assert!(s.npc_shoot(a, w));
+        run(&mut s, &mut t, 150, &[w, a], &mut seen);
+        assert!(s.actions.heroes[&w].health < health, "hit from behind");
+    }
+
+    #[test]
+    fn block_check_geometry() {
+        let Some(mut s) = scene() else { return };
+        let w = hero(&s, "WillScarlet");
+        let p = s.feet_of(w);
+        s.order_shield(w, Some((p.0 + 100.0, p.1)), None).unwrap();
+        // From the right (the front) through Will: blocked; passing 40 px away: not.
+        assert_eq!(s.shield_block((p.0 + 200.0, p.1), (p.0 - 50.0, p.1), usize::MAX), Some(w));
+        assert_eq!(s.shield_block((p.0 + 200.0, p.1 + 40.0), (p.0 - 50.0, p.1 + 40.0), usize::MAX), None);
+        // From the left (behind): not blocked.
+        assert_eq!(s.shield_block((p.0 - 200.0, p.1), (p.0 + 50.0, p.1), usize::MAX), None);
+        // The bearer's own projectiles are never stopped.
+        assert_eq!(s.shield_block((p.0 + 200.0, p.1), (p.0 - 50.0, p.1), w), None);
+    }
+
+    #[test]
+    fn walking_with_the_shield_keeps_facing() {
+        let Some(mut s) = scene() else { return };
+        let w = hero(&s, "WillScarlet");
+        let p = s.feet_of(w);
+        let point = (p.0 + 400.0, p.1);
+        s.order_shield(w, Some(point), None).unwrap();
+        let (mut t, mut seen) = (1, vec![vec![]]);
+        run(&mut s, &mut t, 30, &[w], &mut seen);
+        let face = sprite_dir(&s.sprites[w]);
+        // Walk away from the point: backward shield walk (175), still facing the point.
+        let n = s.order_move(&[w], (p.0 - 80.0, p.1), false);
+        assert!(n > 0, "Will can walk there");
+        let mut walked = false;
+        for _ in 0..200 {
+            run(&mut s, &mut t, 1, &[w], &mut seen);
+            if s.sprites[w].motion.as_deref().is_some_and(|m| m.is_moving()) {
+                walked = true;
+                let d = sprite_dir(&s.sprites[w]) as i32;
+                assert!((d - face as i32).rem_euclid(16) <= 1 || (face as i32 - d).rem_euclid(16) <= 1);
+            }
+        }
+        assert!(walked);
+        assert!(s.shield_raised(w));
+        assert!(
+            seen[0].iter().any(|a| (SHIELD_WALK_FWD..=SHIELD_WALK_SIDE2).contains(a)),
+            "anims {:?}",
+            seen[0]
+        );
+        assert!(!seen[0].contains(&crate::anim::ids::WALK), "anims {:?}", seen[0]);
+        assert_eq!(s.sprites[w].anim, SHIELD_HOLD);
+        assert_eq!(walk_anim(4, 12), SHIELD_WALK_BACK);
+        assert_eq!(walk_anim(4, 4), SHIELD_WALK_FWD);
+        assert_eq!(walk_anim(4, 8), SHIELD_WALK_SIDE);
+        assert_eq!(walk_anim(4, 0), SHIELD_WALK_SIDE2);
+    }
+
+    #[test]
+    fn protege_is_escorted_and_shield_state_round_trips() {
+        let Some(mut s) = scene() else { return };
+        let w = hero(&s, "WillScarlet");
+        let r = hero(&s, "RobinHood");
+        s.order_shield(w, None, Some(r)).unwrap();
+        assert_eq!(s.shield_protege(w), Some(r));
+        let mut out = crate::save::codec::BinWriter::default();
+        s.actions.shields.serialize(&mut out);
+        let bytes = out.into_bytes();
+        let mut back = Shields::default();
+        back.restore(&mut crate::save::codec::BinReader::new(&bytes)).unwrap();
+        assert_eq!(back, s.actions.shields);
+        // Robin walks off: Will follows him (element 0x15, 50 px).
+        let rp = s.feet_of(r);
+        let (mut t, mut seen) = (1, vec![vec![]]);
+        run(&mut s, &mut t, 30, &[w], &mut seen);
+        assert!(s.order_move(&[r], (rp.0 + 250.0, rp.1), false) > 0);
+        let before = ground_dist(s.feet_of(w), s.feet_of(r));
+        run(&mut s, &mut t, 400, &[w], &mut seen);
+        let after = ground_dist(s.feet_of(w), s.feet_of(r));
+        assert!(after <= ESCORT_DIST + 25.0 || after < before, "before {before} after {after}");
+        assert!(s.shield_raised(w));
+    }
+}

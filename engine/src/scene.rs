@@ -731,6 +731,9 @@ impl Scene {
 
     /// Order heroes `who` to point `tp` inside walk area `ta`.
     pub fn order_move_into(&mut self, who: &[usize], ta: usize, tp: (f32, f32), run: bool) -> usize {
+        // In a leg-up, Little John leaves the stance / the rider jumps or gets off first (`crate::actions::legup`).
+        let (taken, rest) = self.legup_take_moves(who, ta, tp, run);
+        let who = &rest[..];
         let Some(nav) = self.nav.as_ref() else {
             return 0;
         };
@@ -772,7 +775,7 @@ impl Scene {
             self.world.targets.cancel_pending(Some(i));
             self.drop_paused_walk(i);
         }
-        n
+        n + taken
     }
 
     /// Stop heroes `who` where they stand.
@@ -809,6 +812,7 @@ impl Scene {
         ai.step(self, tick);
         self.ai = ai;
         let down: Vec<bool> = (0..self.sprites.len()).map(|i| self.hero_down(i)).collect();
+        let shield_walkers = self.shield_walkers();
         for (i, s) in self.sprites.iter_mut().enumerate() {
             let Some(m) = s.motion.as_deref_mut() else {
                 continue;
@@ -834,11 +838,17 @@ impl Scene {
             if let Some(nav) = self.nav.as_ref() {
                 crate::climb::prepare(m, nav, &table);
             }
-            m.step(obj, &table);
+            match shield_walkers.get(&i) {
+                // Walking with the shield up (`crate::actions::shield`, case 305 of 0x496510).
+                Some(&face) => crate::actions::shield::step_mover(m, obj, &table, face),
+                None => m.step(obj, &table),
+            }
             sync_motion(s);
         }
         // Hero actions, arrows, knocked-out timers (`crate::actions`).
         self.step_actions(tick);
+        // Little John's leg-up (`crate::actions::legup`).
+        self.step_legup(tick);
         for (target_sprite, shooter_sprite) in self.drain_target_arrow_hits() {
             self.world
                 .targets
@@ -1074,37 +1084,55 @@ impl Scene {
     }
 
     /// Scroll that NPC `npc` holds (`AttachScrollToNPC`, `+0x500`) and `hero` could take by talking
-    /// to it (`FUN_0048be40` `+0x500` branch, element `0xaf`): a live, conscious, visible NPC that is
-    /// not hostile [inf: soldiers' own action vfuncs are not decoded], any standing hero [obs].
+    /// to it (`FUN_0048af40` `0x48b1b0` + `FUN_0048be40` `+0x500` branch, element `0xaf`): any live,
+    /// conscious, unblipped, non-disabled NPC — including allied or hostile soldiers (`0x4a4aa0`
+    /// `0x4a4bf6` delegates `+0x500 != 0` to `0x48af40`; `0x4a4c30` `0x4a4d51` falls through to
+    /// `0x48be40` whenever `+0x500 != 0`, after refusing armoured bosses `vfunc +0xf8` for non-Robin
+    /// heroes `vfunc +0x168`) [C].
     pub fn npc_scroll_for(&self, hero: usize, npc: usize) -> Option<usize> {
         let scroll = self.world.beggars.held_scroll(npc)?;
+        let npc_st = self.actions.npcs.get(&npc)?;
+        let hero_is_robin = self
+            .sprites
+            .get(hero)
+            .is_some_and(|s| s.label.starts_with("RobinHood"));
         let ok = !self.hero_down(hero)
             && !self.hero_netted(hero)
-            && self.actions.npcs.get(&npc).is_some_and(|n| !n.down())
+            && !npc_st.down()
+            && npc_st.netted.is_none()
+            && !(npc_st.armoured && !hero_is_robin)
+            && !(self.is_hostile_npc(npc) && self.is_blipped(npc))
             && !self.sprites.get(npc).is_none_or(|s| s.hidden)
-            && !self.is_hostile_npc(npc)
             && self.world.scrolls.scrolls.get(scroll).is_some_and(|s| !(s.collected && s.consumable));
         ok.then_some(scroll)
     }
 
     /// Order `hero` to walk up to `npc` and take the scroll it holds (element `0xaf`; approach
-    /// [`crate::world::NPC_SCROLL_REACH`]). The scroll is then taken like a ground pickup
-    /// (`ScrollEvent::Collected` → script `IsTaken`) [obs].
+    /// [`crate::world::NPC_SCROLL_REACH`]). During the hand-over the NPC stops and faces the hero
+    /// (`FUN_0048be40` elements `0x7f` LockAI + `0x1b` TurnTo + `0x80` UnlockAI). The scroll is
+    /// then taken like a ground pickup (`ScrollEvent::Collected` → script `IsTaken`) [C].
     pub fn order_take_npc_scroll(&mut self, hero: usize, npc: usize) -> Result<(), &'static str> {
         let scroll = self.npc_scroll_for(hero, npc).ok_or("holds no scroll to take")?;
         self.world.targets.cancel_pending(Some(hero));
         self.world.scrolls.pending = None;
         let Some(ns) = self.sprites.get(npc) else { return Err("not a character") };
         let target = ns.motion.as_deref().map_or((ns.pos.0 as f32, ns.pos.1 as f32), |m| m.pos);
+        let hero_pos = self.feet_of(hero);
         match self.order_walk_to_pickup(hero, target, crate::world::NPC_SCROLL_REACH) {
             Some(true) => {
                 self.world.beggars.take_pending = None;
+                let mut ai = std::mem::take(&mut self.ai);
+                ai.halt_and_face(self, npc, hero_pos);
+                self.ai = ai;
                 let w = &mut self.world;
                 w.beggars.take_now(hero, npc, scroll, &mut w.scrolls, &mut self.sprites);
                 Ok(())
             }
             Some(false) => {
                 self.world.beggars.take_pending = Some((hero, npc));
+                let mut ai = std::mem::take(&mut self.ai);
+                ai.halt_and_face(self, npc, hero_pos);
+                self.ai = ai;
                 Ok(())
             }
             None => Err("cannot reach"),

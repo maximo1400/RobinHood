@@ -1,0 +1,246 @@
+//! Leg-up tests on real mission data (skipped without the game files).
+
+use super::*;
+use crate::gamedata::test_game_data;
+use crate::nav::{Caps, Link, LinkKind};
+use crate::scene::Scene;
+
+/// Nottingham (H02_Not_EC: Robin, Will, Little John, Tuck, Stuteley): the PPPP jump of link 83 from
+/// the street (h 160) up to a ledge 129 higher, flagged in its zone. Its high area has no other way
+/// in, even for a jumper.
+const MISSION: &str = "H02_Not_EC";
+
+fn hero_named(s: &Scene, stem: &str) -> Option<usize> {
+    s.heroes().into_iter().find(|&h| s.actions.heroes.get(&h).and_then(|x| x.stats.as_ref()).is_some_and(|st| st.rhs == stem))
+}
+
+fn caps(s: &Scene, h: usize) -> Caps {
+    Caps::from_skills(&s.actions.heroes[&h].stats.as_ref().unwrap().skills)
+}
+
+/// The flagged jump with no other route to its high end: (link, low end side 0 = a).
+fn legup_ledge(s: &Scene, jumper: usize) -> Option<(Link, usize)> {
+    let nav = s.nav.as_ref()?;
+    nav.links.iter().find_map(|l| {
+        let side = (0..2).find(|&k| matches!(l.kind, LinkKind::Jump { .. }) && l.legup[k])?;
+        let (lo, hi) = if side == 0 { (l.a, l.b) } else { (l.b, l.a) };
+        nav.find_path_caps(lo.area, lo.pos, hi.area, hi.pos, caps(s, jumper)).is_none().then(|| (l.clone(), side))
+    })
+}
+
+/// Put hero `h` on map point `p` of walk area `area`, standing.
+fn put(s: &mut Scene, h: usize, area: usize, p: (f32, f32)) {
+    let layer = s.nav.as_ref().unwrap().areas[area].layer;
+    let sp = &mut s.sprites[h];
+    let m = sp.motion.as_deref_mut().unwrap();
+    m.path.clear();
+    m.next = 0;
+    (m.pos, m.area, m.layer) = (p, Some(area), layer);
+    let a = sp.rhs.objects[sp.object].anchor;
+    sp.pos = m.feet();
+    sp.origin = (sp.pos.0 - a.0 as i32, sp.pos.1 - a.1 as i32);
+    sp.sort_y = sp.pos.1;
+}
+
+/// Step until `done` (or `max` ticks); returns the distinct anims of `watch` in play order.
+fn run(s: &mut Scene, t: &mut u64, max: u64, watch: &[usize], mut done: impl FnMut(&Scene) -> bool) -> Vec<Vec<u16>> {
+    let mut seq: Vec<Vec<u16>> = vec![Vec::new(); watch.len()];
+    for _ in 0..max {
+        *t += 1;
+        s.step(*t);
+        for (k, &h) in watch.iter().enumerate() {
+            let a = s.sprites[h].anim;
+            if seq[k].last() != Some(&a) {
+                seq[k].push(a);
+            }
+        }
+        if done(s) {
+            break;
+        }
+    }
+    seq
+}
+
+struct Setup {
+    s: Scene,
+    john: usize,
+    robin: usize,
+    ledge: Link,
+    side: usize,
+    t: u64,
+}
+
+/// Little John standing at the foot of the leg-up ledge with his hands cupped, Robin 60 px away.
+fn setup() -> Option<Setup> {
+    setup_in(MISSION)
+}
+
+fn setup_in(mission: &str) -> Option<Setup> {
+    let gd = test_game_data()?;
+    let mut s = Scene::load(&gd, mission).ok()?;
+    // No guards in the way.
+    s.ai.enabled = false;
+    let john = hero_named(&s, "LittleJohn").expect("Little John in the team");
+    let robin = hero_named(&s, "RobinHood").expect("Robin in the team");
+    let (ledge, side) = legup_ledge(&s, robin).expect("a ledge that needs a leg-up");
+    let lo = if side == 0 { ledge.a } else { ledge.b };
+    let nav = s.nav.as_ref().unwrap();
+    let foot = nav.areas[lo.area].nearest_free(lo.pos, nav.half, 16).unwrap();
+    let away = nav.areas[lo.area].nearest_free((foot.0, foot.1 + 60.0), nav.half, 24).unwrap();
+    put(&mut s, john, lo.area, foot);
+    put(&mut s, robin, lo.area, away);
+    let mut t = 0;
+    s.order_action(john, Order::LegUp, john).expect("Little John takes the stance");
+    let seq = run(&mut s, &mut t, 40, &[john], |s| matches!(s.legup_of(john), Some(LegUp::Base { phase: BasePhase::Ready, .. })));
+    assert_eq!(&seq[0][..2], &[anims::STANCE_UP, anims::STANCE_IDLE], "stance anims {seq:?}");
+    Some(Setup { s, john, robin, ledge, side, t })
+}
+
+/// Robin walks to Little John and climbs onto his hands.
+fn mount(x: &mut Setup) {
+    let (john, robin) = (x.john, x.robin);
+    assert_eq!(x.s.legup_rider_for(&[robin], john), Some(robin));
+    assert_eq!(x.s.legup_rider_for(&[john], john), None, "Little John cannot climb on himself");
+    x.s.order_legup_mount(robin, john).unwrap();
+    let seq = run(&mut x.s, &mut x.t, 400, &[robin, john], |s| s.on_legup_hands(robin));
+    assert!(x.s.on_legup_hands(robin), "Robin on the hands: {seq:?}");
+    assert!(seq[0].ends_with(&[anims::RIDER_MOUNT, anims::RIDER_ON_HANDS]), "rider anims {:?}", seq[0]);
+    assert!(seq[1].ends_with(&[anims::BASE_MOUNT, anims::BASE_HOLD]), "base anims {:?}", seq[1]);
+    assert_eq!(x.s.feet_of(robin), x.s.feet_of(john), "the rider stands on Little John's feet position");
+    assert!(x.s.sprites[robin].sort_y > x.s.sprites[john].sort_y, "drawn in front of him");
+}
+
+#[test]
+fn legup_ledge_is_closed_without_little_john() {
+    let Some(gd) = test_game_data() else { return };
+    let s = Scene::load(&gd, MISSION).unwrap();
+    let robin = hero_named(&s, "RobinHood").unwrap();
+    let (l, side) = legup_ledge(&s, robin).expect("nottingham has a ledge that needs a leg-up");
+    let (lo, hi) = if side == 0 { (l.a, l.b) } else { (l.b, l.a) };
+    let nav = s.nav.as_ref().unwrap();
+    assert!(!l.start_ok[side] && l.start_ok[1 - side], "only the jump up is closed: {:?}", l.start_ok);
+    let up = l.heights.1 as i32 - l.heights.0 as i32;
+    assert!(if side == 0 { up } else { -up } > 100, "a big jump up: {:?}", l.heights);
+    // From the hands the jump is open; the drop down is free for everyone with the skill.
+    assert!(nav.find_path_caps(lo.area, lo.pos, hi.area, hi.pos, caps(&s, robin).with_legup(true)).is_some());
+    assert!(nav.find_path_caps(hi.area, hi.pos, lo.area, lo.pos, caps(&s, robin)).is_some());
+    // Guards never jump.
+    assert!(nav.find_path_caps(lo.area, lo.pos, hi.area, hi.pos, Caps::NPC.with_legup(true)).is_none());
+}
+
+#[test]
+fn robin_jumps_up_the_ledge_from_little_johns_hands() {
+    let Some(mut x) = setup() else { return };
+    mount(&mut x);
+    let (john, robin) = (x.john, x.robin);
+    let hi = if x.side == 0 { x.ledge.b } else { x.ledge.a };
+    let nav = x.s.nav.as_ref().unwrap();
+    let goal = nav.areas[hi.area].nearest_free(hi.pos, nav.half, 24).unwrap();
+    assert_eq!(x.s.order_move_into(&[robin], hi.area, goal, false), 1);
+    let seq = run(&mut x.s, &mut x.t, 400, &[robin, john], |s| {
+        s.sprites[robin].motion.as_deref().is_some_and(|m| !m.is_moving()) && s.legup_of(john).is_none()
+    });
+    let m = x.s.sprites[robin].motion.as_deref().unwrap();
+    assert_eq!(m.area, Some(hi.area), "Robin on the ledge: {seq:?}");
+    // 131 from the hands (Δh ≥ 100), then the usual flight and pull-up.
+    let ix = |a: u16| seq[0].iter().position(|&x| x == a);
+    let (l, f, p) = (ix(anims::RIDER_LAUNCH), ix(26), ix(27));
+    assert!(l.is_some() && l < f && f < p, "rider anims {:?}", seq[0]);
+    assert!(!seq[0].contains(&25), "no ground take-off: {:?}", seq[0]);
+    assert!(seq[1].contains(&anims::BASE_RECOVER), "Little John recovers with 249: {:?}", seq[1]);
+    assert!(x.s.legup_of(robin).is_none() && x.s.legup_of(john).is_none());
+    assert!(!x.s.sprites[robin].motion.as_deref().unwrap().climb.from_hands);
+}
+
+/// Sherwood crossing 02 (Tac02_FoB_EC; also Emb05/07/09, S03, Tac06/19/21): a flagged jump only
+/// 54 higher, so from the hands it is a hop: 132, 32 along the arc, 33.
+#[test]
+fn robin_hops_onto_the_forest_ledge_from_the_hands() {
+    let Some(mut x) = setup_in("Tac02_FoB_EC") else { return };
+    mount(&mut x);
+    let (john, robin) = (x.john, x.robin);
+    let hi = if x.side == 0 { x.ledge.b } else { x.ledge.a };
+    let nav = x.s.nav.as_ref().unwrap();
+    let goal = nav.areas[hi.area].nearest_free(hi.pos, nav.half, 24).unwrap();
+    assert_eq!(x.s.order_move_into(&[robin], hi.area, goal, false), 1);
+    let seq = run(&mut x.s, &mut x.t, 400, &[robin, john], |s| {
+        s.sprites[robin].motion.as_deref().is_some_and(|m| !m.is_moving()) && s.legup_of(john).is_none()
+    });
+    assert_eq!(x.s.sprites[robin].motion.as_deref().unwrap().area, Some(hi.area), "{seq:?}");
+    let ix = |a: u16| seq[0].iter().position(|&x| x == a);
+    let (l, f, p) = (ix(anims::RIDER_HOP), ix(32), ix(33));
+    assert!(l.is_some() && l < f && f < p, "rider anims {:?}", seq[0]);
+    assert!(!seq[0].contains(&anims::RIDER_LAUNCH) && !seq[0].contains(&31), "{:?}", seq[0]);
+}
+
+#[test]
+fn walking_away_from_the_hands_gets_off_first() {
+    let Some(mut x) = setup() else { return };
+    mount(&mut x);
+    let (john, robin) = (x.john, x.robin);
+    let lo = if x.side == 0 { x.ledge.a } else { x.ledge.b };
+    let jp = x.s.feet_of(john);
+    let nav = x.s.nav.as_ref().unwrap();
+    let goal = nav.areas[lo.area].nearest_free((jp.0 + 30.0, jp.1 + 120.0), nav.half, 32).unwrap();
+    assert_eq!(x.s.order_move_into(&[robin], lo.area, goal, false), 1);
+    let seq = run(&mut x.s, &mut x.t, 400, &[robin, john], |s| {
+        s.legup_of(robin).is_none() && s.sprites[robin].motion.as_deref().is_some_and(|m| !m.is_moving())
+    });
+    assert!(seq[0].contains(&anims::RIDER_GET_OFF), "129 first: {:?}", seq[0]);
+    assert!(seq[1].contains(&anims::BASE_GET_OFF), "Little John drives 200: {:?}", seq[1]);
+    assert!(!seq[0].contains(&anims::RIDER_LAUNCH));
+    let rp = x.s.feet_of(robin);
+    assert!((rp.0 - goal.0).hypot(rp.1 - goal.1) < 8.0, "walked on to {goal:?}, at {rp:?}");
+    // Little John keeps his hands cupped for the next one.
+    assert!(matches!(x.s.legup_of(john), Some(LegUp::Base { phase: BasePhase::Ready, rider: None, .. })));
+}
+
+#[test]
+fn second_click_drops_the_stance_and_the_rider() {
+    let Some(mut x) = setup() else { return };
+    mount(&mut x);
+    let (john, robin) = (x.john, x.robin);
+    x.s.order_action(john, Order::LegUp, john).unwrap();
+    let seq = run(&mut x.s, &mut x.t, 200, &[robin, john], |s| s.legup_of(john).is_none() && s.legup_of(robin).is_none());
+    assert!(seq[0].contains(&anims::RIDER_GET_OFF), "{:?}", seq[0]);
+    assert!(seq[1].ends_with(&[anims::BASE_GET_OFF, anims::STANCE_DOWN, *seq[1].last().unwrap()]) || seq[1].contains(&anims::STANCE_DOWN), "{:?}", seq[1]);
+    assert!(x.s.legup_of(john).is_none() && x.s.legup_of(robin).is_none());
+    assert!(x.s.feet_of(robin) != x.s.feet_of(john), "Robin stepped down in front of him");
+}
+
+#[test]
+fn knocked_out_little_john_drops_the_rider() {
+    let Some(mut x) = setup() else { return };
+    mount(&mut x);
+    let (john, robin) = (x.john, x.robin);
+    x.s.actions.heroes.get_mut(&john).unwrap().state = Some(NpcState::KnockedOut { until: u64::MAX });
+    x.t += 1;
+    x.s.step(x.t);
+    assert!(x.s.legup_of(john).is_none() && x.s.legup_of(robin).is_none());
+}
+
+#[test]
+fn legup_state_survives_a_save() {
+    let Some(mut x) = setup() else { return };
+    mount(&mut x);
+    for h in [x.john, x.robin] {
+        let c = &x.s.sprites[h].motion.as_deref().unwrap().climb;
+        let mut w = crate::save::codec::BinWriter::new();
+        c.serialize_state(&mut w);
+        let bytes = w.into_bytes();
+        let mut r = crate::save::codec::BinReader::new(&bytes);
+        let back = crate::climb::ClimbState::restore_state(&mut r).unwrap();
+        assert_eq!(&back, c);
+        assert!(back.legup.is_some());
+    }
+}
+
+#[test]
+fn only_jumpers_climb_onto_the_hands() {
+    let Some(x) = setup() else { return };
+    let tuck = hero_named(&x.s, "Friar Tuck").or_else(|| hero_named(&x.s, "FriarTuck"));
+    if let Some(tuck) = tuck {
+        assert_eq!(x.s.legup_rider_for(&[tuck], x.john), None, "Tuck has no jump skill");
+    }
+    assert_eq!(x.s.legup_rider_for(&[x.robin], x.robin), None, "Robin is not in a stance");
+}

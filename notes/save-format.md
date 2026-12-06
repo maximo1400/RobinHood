@@ -83,7 +83,7 @@ Saving a campaign mission writes a sibling `<slot>.campaign.toml` (`MissionCampa
 
 ---
 
-## 4. Mission Savegames (`.rhsav`, version `11`)
+## 4. Mission Savegames (`.rhsav`, version `12`)
 
 Binary little-endian stream (`engine/src/save/codec.rs`). Floating-point values (`f32`/`f64`) are encoded via `.to_bits()` / `f*::from_bits()` for bit-exact deterministic restoration.
 
@@ -94,7 +94,7 @@ Uncompressed header prefix (allows `list_slots()` to scan all slots without deco
 | Offset / Field | Type | Description |
 | --- | --- | --- |
 | `magic` | `[u8; 6]` | `"RHSAV\0"` |
-| `version` | `u16` | `11` (v5: purse/apple/catapult/whistle/meat; v6: net/wasps/ale/strangle/items/missiles; v7: deployed `team` `.rhs` stem list in payload; v11: beggars, see `world`) |
+| `version` | `u16` | `12` (v5: purse/apple/catapult/whistle/meat; v6: net/wasps/ale/strangle/items/missiles; v7: deployed `team` `.rhs` stem list in payload; v11: beggars; v12: `minimap_reveal` queue, `AiEvent::SearchNothingFound`, `seek_flags`, `seek_beggars`) |
 | `mission_name` | `str` | `.rhm` stem (e.g. `"H01_Lin_VL"`), encoded as `u32 len + UTF-8` |
 | `mission_title` | `str` | Localized title from `.red` for UI display |
 | `timestamp_secs` | `u64` | Save wall-clock timestamp (Unix UTC seconds) |
@@ -116,12 +116,12 @@ On load, `decode_mission_save` verifies the CRC32 and reads the deployed `team` 
    - `time_bits: u64`, `sim_tick: u64`
    - Camera `(cam_x, cam_y, cam_zoom)`, `script_focus: Option<(f32, f32)>`
    - `selected_heroes: Vec<usize>`, `armed: Option<Order>`
-   - HUD toggles (`show_minimap`, `show_objectives`, `show_enemy_fov`)
+   - HUD toggles (`show_minimap`, `show_objectives`, `show_enemy_fov`) and beggar minimap reveal queue (`minimap_reveal`: `entries: Vec<(scroll, pos, shown)>`, `timer: u32`, `popped: bool`, v12)
    - Music resume state (`music_track: Option<String>`, `music_pos_secs: f64`)
 3. **`Scene` runtime state**:
    - `sprites`: count-verified against `Scene::sprites.len()`; per sprite: `group`, `pos`, `origin`, `sort_y`, `anim`, `has_walk` (clears `walk` if false), `hidden`, `anim_start`, `anim_hold`, `motion: Option<Mover>` (`pos`, `area`, `layer`, `dir`, `path`, `next`, `running`, `anim`, `group`, `frame`, `frame_tick`, `anim_start`, `ticks`, `crouched`).
    - `nav`: `links[i].enabled` flags (`NavMesh`).
-   - `ai` (`crate::ai::Ai`): `enabled`, `perception`, `range`, `forest`, `rng`, pending `events` (`AiEvent`), and all `npcs` (role, squad, patrol `path`/`path2`/`cursor`, `main`/`sub` state, `until` timer, `prog` `VecDeque<Cmd>`, `home`, `head`, `tracking`, `meter`, `body_meter`, `target`, `last_seen`, `lost`, `heard`, `goal`, `next_repath`, `locks`/`locked`, `fails`, `contact`, `ranged`, `body`, `known`, `next_act`, `noise`), rebuilding `sprite_npc`.
+   - `ai` (`crate::ai::Ai`): `enabled`, `perception`, `range`, `forest`, `rng`, pending `events` (`AiEvent`, v12 adds tag 5 `SearchNothingFound`), all `npcs` (role, squad, patrol `path`/`path2`/`cursor`, `main`/`sub` state, `until` timer, `prog` `VecDeque<Cmd>`, `home`, `head`, `tracking`, `meter`, `body_meter`, `target`, `last_seen`, `lost`, `heard`, `goal`, `next_repath`, `locks`/`locked`, `fails`, `contact`, `ranged`, `body`, `known`, `next_act`, `noise`), `strike_fatigue`, `invisible`, `turn_wait`, `seek_queue`, `seek_points`, and (v12) `seek_flags` and `seek_beggars`, rebuilding `sprite_npc`.
    - `actions` (`crate::actions::Actions`): `now`, `rng`, `arrow_sprites`, `purse`, `stolen`, `items` (`pool`, `nets`, `wasps`, `nests`, `ales`, `coins`), sorted `heroes` (`ammo`, `carrying`, `health`, `max_health`, `ko`, `state`, `sword`, `recover_at`, `next_strike`, `steps`, `running`, `approaching`), sorted `npcs` (`health`, `max_health`, `ko`, `state`, `tied`, `carried_by`, `dir`, `last`, `vel`, `recover_at`, `sword`, `acts`, `running`, `netted`, `apple_until`, `drunk`), `projectiles`, `stimuli` (`noises`, `hits`), and queued `events` (`ActionEvent`, including armed `Order` tags `0..=17` and `Missile`/`Effect`/`NpcEffect` variants).
    - `world` (`crate::world::WorldObjects`): v11 appends `beggars` after `targets`: `paid_counts` (one `usize` per beggar, count checked on load), `holding`, `carried_scrolls`, `held` `(npc, scroll)`, `take_pending` `(hero, npc)`, `detached`, `script_sync` `(scroll, status)`; `events` are not saved (UI). `scrolls` (`status`, `collected`, `sprite`, `pending`, `events`), `carts` (`pos`, `facing`, `next_wp`, `speed`, `active`, `moving`, `anim_start`, `riders`), `patches` (`active`, `anim_active`, `flag_c`, `activated_at`, `mask_enabled`, `obstacle_enabled`, `door_enabled`).
 4. **`Option<ScriptRuntime>`**:

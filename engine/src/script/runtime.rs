@@ -24,12 +24,80 @@ pub const HANDLER_BUDGET: usize = 2_000_000;
 /// Messages processed per tick at most (guards against message ping-pong).
 const MAX_MESSAGES_PER_TICK: usize = 4096;
 
+/// Live mission statistics counters mirroring `RHMissionStat` (`0x54cf60..0x54e45b`) **[bin]**.
+#[derive(Debug, Clone, Default)]
+pub struct MissionCounters {
+    /// Initial gold in `ZORG` money coffers (`RHMissionStat +0x08`).
+    pub money_in_coffers: u32,
+    /// Initial gold carried by civilians & soldiers (`RHMissionStat +0x0c`).
+    pub money_on_characters: u32,
+    /// Total hostile enemy soldiers at mission load (`RHMissionStat +0x14`).
+    pub total_enemies: u32,
+    /// Hostile enemy soldiers killed during the mission (`+50` score each, `0x4a5a3d`).
+    pub enemies_killed: u32,
+    /// Player characters killed during the mission (`RHMissionStat +0x1c`, `0x493cc6`).
+    pub merry_men_lost: u32,
+    /// Allied soldiers killed during the mission (`RHMissionStat +0x20`, `0x4a2577`).
+    pub allied_soldiers_lost: u32,
+    /// Score from money coffers (`(amount * 10) / 100`, `0x497a68`).
+    pub coffer_score: i32,
+    /// Score from royal treasure / relic pickups (`+1000` each, `0x497ae6`).
+    pub relic_score: i32,
+    /// Score from enemy kills (`+50` each, `0x4a5a3d`).
+    pub kill_score: i32,
+    /// Score from hero experience level-ups (`+100` each, `0x49fcbb`).
+    pub xp_score: i32,
+    seen_dead_enemies: BTreeSet<usize>,
+    seen_dead_allies: BTreeSet<usize>,
+    seen_dead_heroes: BTreeSet<usize>,
+    seen_experiences: usize,
+}
+
+impl MissionCounters {
+    /// Compute initial level totals from `scene` at mission load (`0x4c1da3`, `0x4c1e89`, `0x4c2876`).
+    pub fn from_scene(scene: &Scene) -> Self {
+        let mut money_in_coffers = 0u32;
+        for b in &scene.mission.bonuses {
+            if let Some(crate::world::BonusEffect::AddMoney(amount)) =
+                crate::world::bonus_effect(b.kind, b.value)
+                && amount > 0
+            {
+                money_in_coffers = money_in_coffers.saturating_add(amount as u32);
+            }
+        }
+        let mut money_on_characters = 0u32;
+        let mut total_enemies = 0u32;
+        for a in &scene.actors {
+            match a.kind {
+                crate::formats::actors::ActorKind::Civilian => {
+                    money_on_characters = money_on_characters.saturating_add(u32::from(a.wealth));
+                }
+                crate::formats::actors::ActorKind::Soldier => {
+                    money_on_characters = money_on_characters.saturating_add(u32::from(a.wealth));
+                    if !a.ally {
+                        total_enemies += 1;
+                    }
+                }
+                _ => {}
+            }
+        }
+        Self {
+            money_in_coffers,
+            money_on_characters,
+            total_enemies,
+            ..Default::default()
+        }
+    }
+}
+
 pub struct ScriptRuntime {
     pub vm: MissionVm,
     pub host: EngineHost,
     pub player: Player,
     /// Game ticks run so far.
     pub tick: u64,
+    /// Live mission statistics counters (`RHMissionStat`).
+    pub counters: MissionCounters,
     /// VM errors (handler aborted), most recent last.
     pub errors: Vec<String>,
     /// Close popups automatically after this many ticks (headless runs); `None` = wait for the player.
@@ -103,11 +171,13 @@ impl ScriptRuntime {
                 host.world.entities[ei].properties.insert(0, h.arrows() as i32);
             }
         }
+        let counters = MissionCounters::from_scene(scene);
         ScriptRuntime {
             vm,
             host,
             player: Player::default(),
             tick: 0,
+            counters,
             errors: Vec::new(),
             popup_auto_close: None,
             handler_calls: 0,
@@ -310,7 +380,145 @@ impl ScriptRuntime {
         self.apply(scene);
         self.release_idle_npcs(scene);
         self.sync_money_to_scene(scene);
+        self.update_counters(scene);
         self.tick += 1;
+    }
+
+    /// Update live `RHMissionStat` counters from current entity deaths and hero level-ups
+    /// (`0x493cc6`, `0x4a2577`, `0x4a5a3d`, `0x49fcbb`) **[bin]**.
+    pub fn update_counters(&mut self, scene: &Scene) {
+        for (ei, e) in self.host.world.entities.iter().enumerate() {
+            match e.kind {
+                EntityKind::Soldier if !e.ally => {
+                    let dead = e.dead
+                        || e.sprite
+                            .and_then(|s| scene.actions.npcs.get(&s))
+                            .is_some_and(|n| n.state == crate::actions::NpcState::Dead || n.health <= 0);
+                    if dead && self.counters.seen_dead_enemies.insert(ei) {
+                        self.counters.enemies_killed += 1;
+                        self.counters.kill_score += crate::ui::stats::SCORE_ENEMY_KILLED;
+                    }
+                }
+                EntityKind::Soldier => {
+                    let dead = e.dead
+                        || e.sprite
+                            .and_then(|s| scene.actions.npcs.get(&s))
+                            .is_some_and(|n| n.state == crate::actions::NpcState::Dead || n.health <= 0);
+                    if dead && self.counters.seen_dead_allies.insert(ei) {
+                        self.counters.allied_soldiers_lost += 1;
+                    }
+                }
+                k if k.is_pc() => {
+                    let dead = e.dead
+                        || e.sprite
+                            .and_then(|s| scene.actions.heroes.get(&s))
+                            .is_some_and(|h| {
+                                h.state == Some(crate::actions::NpcState::Dead) || h.health <= 0
+                            });
+                    if dead && self.counters.seen_dead_heroes.insert(ei) {
+                        self.counters.merry_men_lost += 1;
+                    }
+                }
+                _ => {}
+            }
+        }
+        let exp_len = self.host.hq.experiences.len();
+        if exp_len > self.counters.seen_experiences {
+            let delta = (exp_len - self.counters.seen_experiences) as i32;
+            self.counters.xp_score += delta * crate::ui::stats::SCORE_LEVEL_UP_BONUS;
+            self.counters.seen_experiences = exp_len;
+        }
+    }
+
+    /// Build the end-of-mission [`crate::ui::stats::MissionStats`] snapshot (`RHMissionStat` +
+    /// `FUN_004e3260`) **[bin]**. Call before `GameFlow::absorb_script` drains `host.purse` / `host.hq`.
+    pub fn collect_mission_stats(
+        &mut self,
+        scene: &Scene,
+        outcome: Outcome,
+        is_ambush: bool,
+        victory_recruits: u32,
+    ) -> crate::ui::stats::MissionStats {
+        self.update_counters(scene);
+        let mut total_enemies = 0u32;
+        let mut lives_spared = 0u32;
+        let mut enemies_killed = 0u32;
+        let mut enemies_neutralized = 0u32;
+        for e in &self.host.world.entities {
+            if e.kind == EntityKind::Soldier && !e.ally {
+                total_enemies += 1;
+                let npc = e.sprite.and_then(|s| scene.actions.npcs.get(&s));
+                let dead = e.dead
+                    || npc.is_some_and(|n| n.state == crate::actions::NpcState::Dead || n.health <= 0);
+                if dead {
+                    enemies_killed += 1;
+                } else {
+                    lives_spared += 1;
+                    let ko = e.ko
+                        || npc.is_some_and(|n| {
+                            matches!(n.state, crate::actions::NpcState::KnockedOut { .. })
+                        });
+                    let tied = e.tied || npc.is_some_and(|n| n.tied);
+                    if ko || tied {
+                        enemies_neutralized += 1;
+                    }
+                }
+            }
+        }
+        if total_enemies == 0 {
+            total_enemies = self.counters.total_enemies;
+            lives_spared = total_enemies.saturating_sub(self.counters.enemies_killed);
+            enemies_killed = self.counters.enemies_killed;
+        }
+
+        // Exact score formula (`0x450b60` + `0x4e3260`) [bin].
+        let mut mission_score = self.counters.kill_score
+            + self.counters.coffer_score
+            + self.counters.relic_score
+            + self.counters.xp_score;
+        if outcome == Outcome::Victory {
+            mission_score +=
+                enemies_neutralized as i32 * crate::ui::stats::SCORE_ENEMY_NEUTRALIZED;
+            if !is_ambush {
+                mission_score += crate::ui::stats::SCORE_MISSION_WIN_BONUS;
+            }
+        }
+
+        // Named PCs recruited via #232 `AddPCToGang`, excluding any who died (`0x493ce3`).
+        let dead_profiles: BTreeSet<u32> = self
+            .host
+            .world
+            .entities
+            .iter()
+            .filter(|e| e.kind.is_pc() && e.dead)
+            .filter_map(|e| e.profile.as_deref().and_then(crate::campaign::pc_index))
+            .collect();
+        let mut joined_profiles = Vec::new();
+        for &p in &self.host.hq.gang_added {
+            if !dead_profiles.contains(&p) && !joined_profiles.contains(&p) {
+                joined_profiles.push(p);
+            }
+        }
+
+        crate::ui::stats::MissionStats {
+            outcome,
+            money_raised: self.host.purse,
+            money_in_coffers: self.counters.money_in_coffers,
+            money_on_characters: self.counters.money_on_characters,
+            lives_spared,
+            total_enemies,
+            enemies_killed,
+            enemies_neutralized,
+            new_men_recruited: if outcome == Outcome::Victory { victory_recruits } else { 0 },
+            merry_men_lost: self.counters.merry_men_lost,
+            allied_soldiers_lost: self.counters.allied_soldiers_lost,
+            mission_score,
+            duration_secs: (self.tick / anim::TICKS_PER_SECOND) as u32,
+            joined_profiles,
+            campaign_total_score: None,
+            campaign_spared_pct: None,
+            campaign_total_duration_secs: None,
+        }
     }
 
     /// Scrolls a hero picked up this tick (`ScrollEvent::Collected` from `Scene::world.scrolls`):
@@ -337,10 +545,15 @@ impl ScriptRuntime {
     fn bonuses_taken(&mut self, scene: &mut Scene) {
         for ev in scene.drain_bonus_events() {
             let crate::world::BonusEvent::Collected { bonus, kind, value, .. } = ev;
-            if let Some(crate::world::BonusEffect::AddMoney(amount)) =
-                crate::world::bonus_effect(kind, value)
-            {
-                self.host.purse += amount;
+            match crate::world::bonus_effect(kind, value) {
+                Some(crate::world::BonusEffect::AddMoney(amount)) => {
+                    self.host.purse += amount;
+                    self.counters.coffer_score += crate::ui::stats::coffer_score(amount);
+                }
+                Some(crate::world::BonusEffect::Relic(_)) => {
+                    self.counters.relic_score += crate::ui::stats::SCORE_RELIC_BONUS;
+                }
+                _ => {}
             }
             let Some(be) = self.host.world.slot_entity(EntityKind::Bonus, bonus) else { continue };
             self.host.mark_bonus_picked_up(be);

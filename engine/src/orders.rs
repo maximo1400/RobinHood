@@ -201,7 +201,7 @@ impl Mover {
         self.anim_start = self.ticks;
     }
 
-    fn go_idle(&mut self, obj: &RhsObject, table: &AnimTable) {
+    pub(crate) fn go_idle(&mut self, obj: &RhsObject, table: &AnimTable) {
         let crouch_idle = crate::actions::ids::CROUCH_IDLE;
         let idle = if self.crouched && table.has(crouch_idle) {
             crouch_idle
@@ -312,7 +312,7 @@ impl Mover {
         obj.groups.get(self.group).map_or(0, anim::group_ticks)
     }
 
-    fn advance(&mut self, mut d: f32) {
+    pub(crate) fn advance(&mut self, mut d: f32) {
         while d > 0.0 && self.is_moving() {
             let p = self.path[self.next];
             let rem = dist(self.pos, p.pos);

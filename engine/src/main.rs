@@ -9,7 +9,7 @@ use rhviewer::audio::triggers::{GameplayAudio, play_script_ui_event, resolve_dia
 use rhviewer::audio::{MissionMusic, resolve_mission_music};
 use rhviewer::campaign::Campaign;
 use rhviewer::formats::bank::SpriteBank;
-use rhviewer::game::{self, Command, GameFlow, OutcomeChoice, State};
+use rhviewer::game::{self, Command, GameFlow, OutcomeChoice, OutcomePage, State};
 use rhviewer::gamedata::GameData;
 use rhviewer::gamedata::GameData as Gd;
 use rhviewer::input::{BindAction, InputBindings, KeyBindingSet};
@@ -25,6 +25,7 @@ use rhviewer::script::host::{Outcome, UiEvent};
 use rhviewer::text::{Popups, Popup, TextRenderer, TextSystem, mission_to_red_code};
 use rhviewer::ui::assets::menu_text;
 use rhviewer::ui::campaign_map::{self, MapHit, TeamHit};
+use rhviewer::ui::loading::{self, LoadingScreen, LoadingTexture};
 use rhviewer::ui::{Hud, Menu, MenuScreen, MenuSettings, SaveLoadMode, UiAction, UiTextures};
 
 use sdl3::event::Event;
@@ -51,8 +52,9 @@ usage: rhviewer [MISSION] [options]
   --no-cinematics         do not play the intro / outro movies (they also skip without ffmpeg)
   --seed N                campaign random seed (default: time)
   --screenshot OUT.png    render one frame offscreen to OUT.png and exit (no window)
-  --ui SCREEN             with --screenshot: draw a game screen: menu, select, options, saveload, map, team
-                          (no mission needed), briefing, hud, pause, victory, defeat (need MISSION)
+  --ui SCREEN             with --screenshot: draw a game screen: menu, select, options, saveload, loading,
+                          map, team (no mission needed), briefing, hud, pause, victory, defeat, stats,
+                          stats-defeat (need MISSION)
   --mouse X,Y             with --ui: mouse position (cursor and hover)
   --at X,Y                map point to centre on (default: first hero start)
   --size WxH              view / screenshot size (default 1280x720)
@@ -351,6 +353,23 @@ impl<'tc, C> Session<'tc, C> {
         settings: &MenuSettings,
         flow: Option<&GameFlow>,
     ) -> Result<Self> {
+        Self::load_with_progress(args, gd, bank, creator, sys, mission, view, settings, flow, |_, _, _| {})
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn load_with_progress(
+        args: &Args,
+        gd: &Gd,
+        bank: &'tc SpriteBank,
+        creator: &'tc TextureCreator<C>,
+        sys: &mut TextSystem,
+        mission: &str,
+        view: (u32, u32),
+        settings: &MenuSettings,
+        flow: Option<&GameFlow>,
+        mut on_step: impl FnMut(&TextSystem, f32, usize),
+    ) -> Result<Self> {
+        on_step(sys, 0.15, loading::STEP_MAP);
         let team = flow.and_then(|f| f.team_for_load(mission));
         let mut scene = load_scene(gd, mission, team.as_deref())?;
         scene.actions.auto_continue_melee = settings.auto_continue_melee;
@@ -359,8 +378,10 @@ impl<'tc, C> Session<'tc, C> {
             .and_then(|f| f.campaign.as_ref())
             .map_or_else(|| difficulty_to_level(settings.difficulty), |c| c.difficulty);
         scene.set_difficulty(diff);
+        on_step(sys, 0.50, loading::STEP_SCRIPTS);
         let script = load_script(args, gd, &scene, flow)?;
         sys.set_mission(&scene.mission_name);
+        on_step(sys, 0.72, loading::STEP_ELEMENTS);
         let mut renderer = SceneRenderer::new(creator, bank, &scene)?;
         renderer.outlines = settings.display_outlines;
         renderer.transparent_shadows = settings.transparent_shadows;
@@ -373,6 +394,7 @@ impl<'tc, C> Session<'tc, C> {
         });
         let cam = game::camera_on(&scene, view, args.zoom, focus);
         let sel = Selection { heroes: scene.heroes().into_iter().take(1).collect(), ..Default::default() };
+        on_step(sys, 0.88, loading::STEP_SOUND);
         let mut gameplay_audio = GameplayAudio::new(gd, &scene);
         gameplay_audio.sync_forbidden_remarks(script.as_ref());
         let music_tracks = resolve_mission_music(
@@ -425,9 +447,11 @@ impl<'tc, C> Session<'tc, C> {
         };
         s.sync_scene_campaign_money();
         s.sync_hud(sys);
+        on_step(sys, 1.0, loading::STEP_BONUSES);
         Ok(s)
     }
 
+    #[cfg(test)]
     #[allow(clippy::too_many_arguments)]
     fn load_saved(
         args: &Args,
@@ -440,11 +464,30 @@ impl<'tc, C> Session<'tc, C> {
         settings: &MenuSettings,
         campaign: Option<&Campaign>,
     ) -> Result<(Self, SessionState)> {
+        Self::load_saved_with_progress(args, gd, bank, creator, sys, decoded, view, settings, campaign, |_, _, _| {})
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn load_saved_with_progress(
+        args: &Args,
+        gd: &Gd,
+        bank: &'tc SpriteBank,
+        creator: &'tc TextureCreator<C>,
+        sys: &mut TextSystem,
+        decoded: &rhviewer::save::DecodedSave,
+        view: (u32, u32),
+        settings: &MenuSettings,
+        campaign: Option<&Campaign>,
+        mut on_step: impl FnMut(&TextSystem, f32, usize),
+    ) -> Result<(Self, SessionState)> {
+        on_step(sys, 0.15, loading::STEP_MAP);
         let mut scene = load_scene(gd, &decoded.header.mission_name, decoded.team_for_load())?;
+        on_step(sys, 0.50, loading::STEP_SCRIPTS);
         let mut script = if args.no_script { None } else { ScriptRuntime::load(gd, &scene)? };
         let st = decoded.restore(&mut scene, script.as_mut())?;
         scene.actions.auto_continue_melee = settings.auto_continue_melee;
         sys.set_mission(&scene.mission_name);
+        on_step(sys, 0.75, loading::STEP_ELEMENTS);
         let mut renderer = SceneRenderer::new(creator, bank, &scene)?;
         renderer.outlines = settings.display_outlines;
         renderer.transparent_shadows = settings.transparent_shadows;
@@ -454,9 +497,11 @@ impl<'tc, C> Session<'tc, C> {
         hud.show_minimap = st.show_minimap;
         hud.show_objectives = st.show_objectives;
         hud.show_enemy_fov = st.show_enemy_fov;
+        hud.restore_reveal(st.minimap_reveal.clone());
         let mut cam = Camera { x: st.cam_x, y: st.cam_y, zoom: st.cam_zoom.clamp(MIN_ZOOM, MAX_ZOOM) };
         cam.clamp((scene.backdrop.width, scene.backdrop.height), view);
         let sel = Selection { heroes: st.selected_heroes.clone(), ..Default::default() };
+        on_step(sys, 0.92, loading::STEP_SOUND);
         let mut gameplay_audio = GameplayAudio::new(gd, &scene);
         gameplay_audio.sync_forbidden_remarks(script.as_ref());
         let music_tracks = resolve_mission_music(
@@ -542,6 +587,7 @@ impl<'tc, C> Session<'tc, C> {
             show_minimap: self.hud.show_minimap,
             show_objectives: self.hud.show_objectives,
             show_enemy_fov: self.hud.show_enemy_fov,
+            minimap_reveal: self.hud.reveal.clone(),
             music_track: music.map(|(t, _)| t.to_string()),
             music_pos_secs: music.map_or(0.0, |(_, p)| p),
         };
@@ -1280,6 +1326,14 @@ impl<'tc, C> Session<'tc, C> {
                 {
                     self.armed = None;
                     self.fire_armed_target(ti);
+                } else if let Some((r, base)) = game::pick_hero(&self.scene, p, tick)
+                    .and_then(|b| self.scene.legup_rider_for(&self.sel.heroes, b).map(|r| (r, b)))
+                {
+                    // Little John with his hands cupped: a selected jumper climbs onto them (`0x490f10`).
+                    self.armed = None;
+                    if let Err(e) = self.scene.order_legup_mount(r, base) {
+                        eprintln!("{}: {e}", self.scene.sprites[r].label);
+                    }
                 } else if let Some(h) = game::pick_hero(&self.scene, p, tick) {
                     self.armed = None;
                     let was_selected = self.sel.heroes.contains(&h);
@@ -1706,6 +1760,10 @@ fn run_game(args: &Args, gd: &Gd, bank: &SpriteBank) -> Result<()> {
     menu.has_campaign_progress = flow.campaign.as_ref().is_some_and(|c| c.has_progress());
     let mut cinematic: Option<rhviewer::video::Cinematic> = None;
     let mut video_cache = rhviewer::video::VideoTexture::new(&creator);
+    let mut loading_screen = LoadingScreen::load(gd)
+        .map_err(|e| eprintln!("warning: loading screen disabled: {e:#}"))
+        .ok();
+    let mut loading_tex = LoadingTexture::new();
     let mut dbg = Debug {
         keys: args.debug,
         opts: DrawOptions {
@@ -1840,12 +1898,37 @@ fn run_game(args: &Args, gd: &Gd, bank: &SpriteBank) -> Result<()> {
                         pending.push(flow.on_ui(&a));
                     }
                 }
-                State::Outcome(_) => {
+                State::Outcome(o) => {
+                    let on_debrief = flow.outcome_page == OutcomePage::Debrief
+                        && flow
+                            .mission
+                            .as_deref()
+                            .is_some_and(|m| game::outcome_text(&sys, m, o).is_some());
                     let choice = match ev {
-                        Event::KeyDown { keycode: Some(Keycode::Return | Keycode::KpEnter), repeat: false, .. } => flow.outcome_choices().first().copied(),
-                        Event::KeyDown { keycode: Some(Keycode::R), repeat: false, .. } => Some(OutcomeChoice::Retry),
-                        Event::KeyDown { keycode: Some(Keycode::Escape), repeat: false, .. } => Some(OutcomeChoice::Menu),
-                        Event::MouseButtonUp { mouse_btn: MouseButton::Left, x, y, .. } => game::hit(&outcome_buttons, x, y),
+                        Event::KeyDown {
+                            keycode: Some(Keycode::Return | Keycode::KpEnter | Keycode::Space),
+                            repeat: false,
+                            ..
+                        } => {
+                            if on_debrief {
+                                Some(OutcomeChoice::Continue)
+                            } else {
+                                flow.outcome_choices().first().copied()
+                            }
+                        }
+                        Event::KeyDown { keycode: Some(Keycode::R), repeat: false, .. } if !on_debrief => {
+                            Some(OutcomeChoice::Retry)
+                        }
+                        Event::KeyDown { keycode: Some(Keycode::Escape), repeat: false, .. } => {
+                            if on_debrief {
+                                Some(OutcomeChoice::Continue)
+                            } else {
+                                Some(OutcomeChoice::Menu)
+                            }
+                        }
+                        Event::MouseButtonUp { mouse_btn: MouseButton::Left, x, y, .. } => {
+                            game::hit(&outcome_buttons, x, y)
+                        }
                         _ => None,
                     };
                     if let Some(c) = choice {
@@ -1867,7 +1950,33 @@ fn run_game(args: &Args, gd: &Gd, bank: &SpriteBank) -> Result<()> {
                     }
                     menu.has_campaign_progress = flow.campaign.as_ref().is_some_and(|c| c.has_progress());
                     session = None;
-                    match Session::load(args, gd, bank, &creator, &mut sys, &name, view, &menu.settings, Some(&flow)) {
+                    let mission_title = game::briefing_text(&sys, &name)
+                        .map(|(t, _, _)| t)
+                        .filter(|t| !t.is_empty());
+                    match Session::load_with_progress(
+                        args,
+                        gd,
+                        bank,
+                        &creator,
+                        &mut sys,
+                        &name,
+                        view,
+                        &menu.settings,
+                        Some(&flow),
+                        |s, progress, step_id| {
+                            draw_loading_progress(
+                                &mut canvas,
+                                &creator,
+                                loading_screen.as_mut(),
+                                &mut loading_tex,
+                                &mut tr,
+                                s,
+                                progress,
+                                step_id,
+                                mission_title.as_deref(),
+                            );
+                        },
+                    ) {
                         Ok(s) => {
                             if let Some(a) = audio.as_mut() {
                                 start_level_audio(a, &s.scene, s.music.initial_track());
@@ -1887,7 +1996,33 @@ fn run_game(args: &Args, gd: &Gd, bank: &SpriteBank) -> Result<()> {
                 }
                 Command::Load(name) => {
                     session = None;
-                    match Session::load(args, gd, bank, &creator, &mut sys, &name, view, &menu.settings, Some(&flow)) {
+                    let mission_title = game::briefing_text(&sys, &name)
+                        .map(|(t, _, _)| t)
+                        .filter(|t| !t.is_empty());
+                    match Session::load_with_progress(
+                        args,
+                        gd,
+                        bank,
+                        &creator,
+                        &mut sys,
+                        &name,
+                        view,
+                        &menu.settings,
+                        Some(&flow),
+                        |s, progress, step_id| {
+                            draw_loading_progress(
+                                &mut canvas,
+                                &creator,
+                                loading_screen.as_mut(),
+                                &mut loading_tex,
+                                &mut tr,
+                                s,
+                                progress,
+                                step_id,
+                                mission_title.as_deref(),
+                            );
+                        },
+                    ) {
                         Ok(s) => {
                             if let Some(a) = audio.as_mut() {
                                 start_level_audio(a, &s.scene, s.music.initial_track());
@@ -1924,9 +2059,36 @@ fn run_game(args: &Args, gd: &Gd, bank: &SpriteBank) -> Result<()> {
                     }
                 }
                 Command::LoadSave(slot) => {
-                    match load_from_slot(slot)
-                        .and_then(|decoded| Session::load_saved(args, gd, bank, &creator, &mut sys, &decoded, view, &menu.settings, flow.campaign.as_ref()).map(|(s, st)| (decoded.header, s, st)))
-                    {
+                    match load_from_slot(slot).and_then(|decoded| {
+                        let mission_title = game::briefing_text(&sys, &decoded.header.mission_name)
+                            .map(|(t, _, _)| t)
+                            .filter(|t| !t.is_empty());
+                        Session::load_saved_with_progress(
+                            args,
+                            gd,
+                            bank,
+                            &creator,
+                            &mut sys,
+                            &decoded,
+                            view,
+                            &menu.settings,
+                            flow.campaign.as_ref(),
+                            |s, progress, step_id| {
+                                draw_loading_progress(
+                                    &mut canvas,
+                                    &creator,
+                                    loading_screen.as_mut(),
+                                    &mut loading_tex,
+                                    &mut tr,
+                                    s,
+                                    progress,
+                                    step_id,
+                                    mission_title.as_deref(),
+                                );
+                            },
+                        )
+                        .map(|(s, st)| (decoded.header, s, st))
+                    }) {
                         Ok((hdr, mut s, st)) => {
                             flow.save_loaded(hdr.mission_name.clone(), hdr.in_campaign);
                             s.set_campaign_money(&flow);
@@ -2153,6 +2315,29 @@ fn run_game(args: &Args, gd: &Gd, bank: &SpriteBank) -> Result<()> {
     Ok(())
 }
 
+/// Render one progressive frame of the illustrated mission loading screen (`Loading.pak`)
+/// and present it immediately so the user sees live progress while assets load.
+#[allow(clippy::too_many_arguments)]
+fn draw_loading_progress<'tc, T: RenderTarget<Context = C>, C>(
+    canvas: &mut Canvas<T>,
+    creator: &'tc TextureCreator<C>,
+    loading_screen: Option<&mut LoadingScreen>,
+    loading_tex: &mut LoadingTexture<'tc>,
+    tr: &mut TextRenderer<'_, C>,
+    sys: &TextSystem,
+    progress: f32,
+    step_id: usize,
+    mission_title: Option<&str>,
+) {
+    if let Some(ls) = loading_screen
+        && ls
+            .draw(canvas, creator, loading_tex, tr, sys, progress, step_id, mission_title)
+            .is_ok()
+    {
+        canvas.present();
+    }
+}
+
 /// The default arrow cursor (screens without the HUD).
 fn draw_cursor<T: RenderTarget<Context = C>, C>(canvas: &mut Canvas<T>, tex: &mut UiTextures<'_, C>, sys: &TextSystem, at: (f32, f32), tick: u64) -> Result<()> {
     tex.draw_cursor(canvas, sys, rhviewer::ui::CursorKind::Default.cur_id(), at.0 as i32, at.1 as i32, tick)?;
@@ -2185,6 +2370,26 @@ fn ui_screenshot(args: &Args, gd: &Gd, bank: &SpriteBank, ui: &str, out: &Path) 
         menu.draw(&mut canvas, &mut tex, &mut tr, &sys, 0)?;
         return save_png(&mut canvas, out);
     }
+    if ui == "loading" {
+        let mut ls = LoadingScreen::load(gd)?;
+        let mut cache = LoadingTexture::new();
+        let title = args
+            .mission
+            .as_deref()
+            .and_then(|m| game::briefing_text(&sys, m).map(|(t, _, _)| t))
+            .filter(|t| !t.is_empty());
+        ls.draw(
+            &mut canvas,
+            &creator,
+            &mut cache,
+            &mut tr,
+            &sys,
+            0.6,
+            loading::STEP_SCRIPTS,
+            title.as_deref().or(Some("Lincoln")),
+        )?;
+        return save_png(&mut canvas, out);
+    }
     if matches!(ui, "map" | "team") {
         return campaign_screenshot(args, gd, bank, ui, out, (&mut canvas, &creator, &mut sys, &mut tex, &mut tr), mouse, &menu.settings);
     }
@@ -2215,10 +2420,17 @@ fn ui_screenshot(args: &Args, gd: &Gd, bank: &SpriteBank, ui: &str, out: &Path) 
             s.draw(&mut canvas, &mut tex, &mut tr, &sys, &dbg, false, 0)?;
             menu.draw(&mut canvas, &mut tex, &mut tr, &sys, 0)?;
         }
-        "victory" | "defeat" => {
-            let o = if ui == "victory" { Outcome::Victory } else { Outcome::Defeat };
+        "victory" | "defeat" | "stats" | "stats-defeat" => {
+            let o = if matches!(ui, "victory" | "stats") {
+                Outcome::Victory
+            } else {
+                Outcome::Defeat
+            };
             flow.briefing_closed();
             flow.finish_mission(&mut s.scene, s.script.as_mut(), o);
+            if matches!(ui, "stats" | "stats-defeat") {
+                flow.advance_outcome_page();
+            }
             s.draw(&mut canvas, &mut tex, &mut tr, &sys, &dbg, false, 0)?;
             game::draw_outcome(&mut canvas, &mut tex, &mut tr, &sys, &flow, o, mouse)?;
             draw_cursor(&mut canvas, &mut tex, &sys, mouse, 0)?;
@@ -2906,6 +3118,7 @@ mod tests {
             show_minimap: s.hud.show_minimap,
             show_objectives: s.hud.show_objectives,
             show_enemy_fov: s.hud.show_enemy_fov,
+            minimap_reveal: s.hud.reveal.clone(),
             music_track: None,
             music_pos_secs: 0.0,
         };
@@ -3109,6 +3322,7 @@ mod tests {
             show_minimap: true,
             show_objectives: true,
             show_enemy_fov: false,
+            minimap_reveal: Default::default(),
             music_track: Some("Cast_Fight".to_string()),
             music_pos_secs: 3.5,
         };

@@ -42,8 +42,12 @@ pub mod sub {
     pub const CIVILIAN_ADMIRING_HERO: u8 = 0x3b;
     pub const SEEKPOINT: u8 = 0x49;
     pub const SEEKPOINT_WATCHING: u8 = 0x4a;
-    /// Side-look between seek-point directions (`0x427ccb`: 20-tick left/right glance) [C].
+    /// Side-look between seek-point directions (`0x427ccb`: `FUN_0043d890` modes 2/3, ends on anim DONE) [C].
     pub const SEEKPOINT_LOOKING_LEFT_OR_RIGHT: u8 = 0x4b;
+    /// Intel (`>= 30`) searcher walking up to inspect a visible beggar (`0x43d682`) [C].
+    pub const SEEKPOINT_APPROACHING_BEGGAR: u8 = 0x4f;
+    /// Intel (`>= 30`) searcher identifying a beggar (`0x427f0d`, 50 ticks) [C].
+    pub const SEEKPOINT_IDENTIFYING_BEGGAR_1: u8 = 0x50;
     /// Reaction to a whistle (hearing noise type 10, `FUN_00433830`).
     pub const SEEKING_JUST_WATCHING: u8 = 0x52;
     pub const SEEKING_COMBAT_ALERT: u8 = 0x8c;
@@ -159,6 +163,26 @@ pub const SEEK_VISIT_TICKS: u64 = 5000;
 pub const SEEK_BUSY_CAP_TICKS: u64 = 10_000;
 /// Look directions of the 4-way seek point at the search spot (`FUN_00521d50`, `rand() & 3`) [C].
 pub const SEEK_FALLBACK_DIRS: [&[u8]; 4] = [&[0, 3, 7, 11], &[2, 5, 10, 14], &[2, 7, 13], &[4, 10, 15]];
+/// `FUN_0043a220` search flags (`[esi+0x134]`):
+/// - bit 0 (`0x01`): always append 4-way look at `pos` (`0x43ae2f`) [C]
+/// - bit 3 (`0x08`): quick-search mode (`0x43a822`, `0x43a988`, `0x43a9cd`, `0x43d6d2`) [C]
+/// - bit 4 (`0x10`): suppresses the `0x2d` end-of-search bark together with bit 3 (`0x43d6d2`) [C]
+pub const SEEK_FLAG_LOOK_ORIGIN: u16 = 0x01;
+pub const SEEK_FLAG_QUICK: u16 = 0x08;
+pub const SEEK_FLAG_QUIET: u16 = 0x10;
+pub const SEEK_FLAG_DEFAULT: u16 = 0x21;
+pub const SEEK_FLAG_QUICK_DEFAULT: u16 = 0x29;
+/// Nearest-candidate availability threshold for quick-search (`0x43a81e`: `< 0x5a` clears flag 8) [C].
+pub const SEEK_QUICK_MIN_AVAIL: u8 = 90;
+/// Quick-search lower bound multiplier (`0x43a9eb`: `[0x677580] = 0.1`) [C].
+pub const SEEK_QUICK_MIN_RATIO: f32 = 0.1;
+/// Minimum `profile +0x36` stat for `FUN_00438cb0(10, 0)` (`0x438eb6`: `>= 0x32`) [C].
+pub const SEEK_QUICK_SKILL_MIN: u16 = 50;
+/// Minimum difficulty-scaled intel (`0x438600`, `profile +0x32`) to inspect beggars while
+/// searching (`0x43a2d6`: `>= 0x1e` / `> 0x1d`) [C].
+pub const SEEK_INTEL_BEGGAR_MIN: u16 = 30;
+/// Duration of `SEEKPOINT_IDENTIFYING_BEGGAR_1` (`0x50`) on a real beggar (`0x4280cb`: `0x32` = 50 ticks) [C].
+pub const SEEK_IDENTIFY_BEGGAR_TICKS: u64 = 50;
 /// `FUN_00488f60` case 1 (bodies): sight score × 24.0 [bin].
 pub const BODY_VALUE: f32 = 24.0;
 /// Suspicion multiplier applied in `FUN_00487d00` (`0x488258`: `fmul [0x6774a0]` = 20.0 normal;
@@ -223,6 +247,9 @@ pub enum AiEvent {
     /// A soldier received `EVENT-ADVERSARY-WEAK` (`0x38`, `FUN_0042c9c0` `0x42df51` → `FUN_0043db20(1)`)
     /// when its opponent hit melee exhaustion (`FUN_00481d40`) [C].
     AdversaryWeak { npc: usize, target: usize },
+    /// A soldier finished its `FUN_0043a220` / `FUN_0043d530` seek search without finding anything
+    /// and with `(flags & 0x18) == 0`, triggering bark `0x2d` (`45`, `SD_RETURN_POST`, `0x43d6df`) [C].
+    SearchNothingFound { npc: usize },
 }
 
 /// Merged level `RHSeekPoint` (`HIRN/HOLE`, `0x418390`, `0x521c10`, `0x522070`) [C].
@@ -378,6 +405,12 @@ pub struct Ai {
     turn_wait: HashMap<usize, u64>,
     /// Active `FUN_0043a220` / `FUN_0043d530` `RHSeekPoint` search queue (`sprite -> steps`).
     seek_queue: HashMap<usize, VecDeque<SeekStep>>,
+    /// Active `FUN_0043a220` search flags per searcher (`[esi+0x134]`: bit `0x08` quick-search,
+    /// bit `0x10` quiet; `0x43a3b2`, `0x43a822`, `0x43a988`, `0x43d6d2`) [C].
+    seek_flags: HashMap<usize, u16>,
+    /// Beggars queued for inspection during an `intel >= 30` seek search (`[esi+0x78]`,
+    /// `0x43a2cf..0x43a391` → `0x43d593..0x43d6ae`) [C].
+    seek_beggars: HashMap<usize, VecDeque<usize>>,
 }
 
 impl Default for Ai {
@@ -400,6 +433,8 @@ impl Default for Ai {
             invisible: HashSet::new(),
             turn_wait: HashMap::new(),
             seek_queue: HashMap::new(),
+            seek_flags: HashMap::new(),
+            seek_beggars: HashMap::new(),
         }
     }
 }
@@ -617,12 +652,14 @@ impl Ai {
     /// Prune stale entries from `self.npcs[i].known` so guards react again to recycled prop sprites
     /// and comrades that are netted or downed a second time.
     fn prune_known(&mut self, scene: &Scene, i: usize) {
+        let seeking = self.seek_queue.contains_key(&self.npcs[i].sprite);
         self.npcs[i].known.retain(|&s| {
             if let Some(n) = scene.actions.npcs.get(&s) {
                 n.down()
                     || n.netted.is_some()
                     || n.carried_by.is_some()
                     || (scene.sprites.get(s).is_some_and(|sp| sp.hidden) && scene.npc_disabled(s))
+                    || (seeking && scene.world.beggars.is_beggar(s))
             } else {
                 scene.item_present(s)
             }
@@ -803,6 +840,22 @@ impl Ai {
             if self.npcs[i].sub == sub::SCRIPT_DRIVEN {
                 self.resume(scene, i);
             }
+            // Scroll hand-over (`FUN_0048be40` `+0x500 != 0`: elements `0x7f` LockAI + `0x1b`
+            // TurnTo + `0x80` UnlockAI): while a hero approaches to take a scroll from this NPC
+            // (and the NPC is not in combat), halt and face the hero until the hand-over finishes [C].
+            if let Some((hero, target_npc)) = scene.world.beggars.take_pending
+                && target_npc == si
+                && self.npcs[i].main < ATTACKING
+                && !scene.npc_busy(si)
+            {
+                scene.npc_cancel_glance(si);
+                self.halt(scene, i);
+                if matches!(self.npcs[i].sub, sub::GOTOROUTE | sub::ENROUTE) {
+                    self.npcs[i].goal = None;
+                }
+                self.face_point(scene, i, scene.feet_of(hero));
+                continue;
+            }
             // View mode 8 (`FUN_00486fa0` `0x487192..0x4871bb`): after `EVENT-WASP-AWAY`, regrow
             // sight range from 5 by +8/tick until reaching `self.range`, then return to mode 1 [C].
             if let Some(cur) = sight_regrow(&self.npcs[i]) {
@@ -817,6 +870,7 @@ impl Ai {
                 self.prune_known(scene, i);
                 self.perceive(scene, i, &heroes, tick);
                 self.perceive_bodies(scene, i, tick);
+                self.perceive_beggars(scene, i, tick);
                 self.perceive_items(scene, i, tick);
                 self.perceive_allies(scene, i, tick);
                 self.check_squad(scene, i, tick);
@@ -1063,6 +1117,7 @@ impl Ai {
         }
         let prev_main = self.npcs[i].main;
         let si = self.npcs[i].sprite;
+        scene.npc_cancel_glance(si);
         self.release_seek_sprite(si);
         let n = &mut self.npcs[i];
         (n.target, n.last_seen, n.lost, n.tracking, n.head, n.contact, n.body, n.body_meter, n.noise) =
@@ -1128,6 +1183,9 @@ impl Ai {
                 continue;
             }
             if self.npcs[i].squad.contains(&j) || dist(self.pos(scene, j), me) <= CALL_RADIUS {
+                let os = self.npcs[j].sprite;
+                scene.npc_cancel_glance(os);
+                self.release_seek_sprite(os);
                 self.halt(scene, j);
                 self.face_point(scene, j, at);
                 let o = &mut self.npcs[j];
@@ -1841,10 +1899,16 @@ impl Ai {
                 if timed_out {
                     let si = self.npcs[i].sprite;
                     if self.seek_queue.contains_key(&si) {
-                        // `FUN_00424d50` (`0x427cc0..0x427cf1`): after the 20-tick look in the
-                        // seek-point direction, glance randomly left or right (`0x4b`) for 20 ticks [C].
-                        self.npcs[i].head = if self.next_rand() & 1 != 0 { LOOK_SIDE } else { -LOOK_SIDE };
-                        self.set(i, SEEKING, sub::SEEKPOINT_LOOKING_LEFT_OR_RIGHT, tick + SEEK_LOOK_TICKS);
+                        // `FUN_00424d50` (`0x427cc0..0x427cf1`) → `FUN_0043d890` modes 2/3: after
+                        // the 20-tick look in the seek-point direction, play the left/right glance
+                        // animations (`0x87` / `0x88` → anims `205`/`204` alert, `203`/`202` calm)
+                        // and advance when the animation finishes (`0x427cf6` event 5 DONE); fall
+                        // back to 20 ticks if the sprite lacks those animations [C].
+                        let left_first = self.next_rand() & 1 != 0;
+                        self.npcs[i].head = if left_first { -LOOK_SIDE } else { LOOK_SIDE };
+                        let started = scene.npc_side_glance(si, left_first, true);
+                        let until = if started { 0 } else { tick + SEEK_LOOK_TICKS };
+                        self.set(i, SEEKING, sub::SEEKPOINT_LOOKING_LEFT_OR_RIGHT, until);
                     } else {
                         let main = self.npcs[i].main;
                         self.npcs[i].head = -LOOK_SIDE;
@@ -1859,6 +1923,32 @@ impl Ai {
                     // (`FUN_0043d530`), or resume when exhausted [C].
                     self.npcs[i].head = 0.0;
                     self.begin_seek_look(scene, i, tick);
+                }
+            }
+            sub::SEEKPOINT_APPROACHING_BEGGAR => {
+                let beggar = self.npcs[i].body;
+                let near = beggar.is_some_and(|b| {
+                    !scene.sprites[b].hidden
+                        && !scene.npc_disabled(b)
+                        && dist(self.pos(scene, i), scene.feet_of(b)) <= 55.0
+                });
+                if near || arrived {
+                    if let Some(b) = beggar.filter(|&b| !scene.sprites[b].hidden && !scene.npc_disabled(b))
+                        && dist(self.pos(scene, i), scene.feet_of(b)) <= 120.0
+                    {
+                        self.halt(scene, i);
+                        self.face_point(scene, i, scene.feet_of(b));
+                        self.set(i, SEEKING, sub::SEEKPOINT_IDENTIFYING_BEGGAR_1, tick + SEEK_IDENTIFY_BEGGAR_TICKS);
+                    } else {
+                        self.npcs[i].body = None;
+                        self.advance_seek(scene, i, tick);
+                    }
+                }
+            }
+            sub::SEEKPOINT_IDENTIFYING_BEGGAR_1 => {
+                if timed_out {
+                    self.npcs[i].body = None;
+                    self.advance_seek(scene, i, tick);
                 }
             }
             sub::WONDERING_LOOKING_1 | sub::WONDERING_LOOKING_2 | sub::WONDERING_LOOKING_3 => {
@@ -2334,27 +2424,108 @@ impl Ai {
         self.start_body_search(scene, i, at, tick);
     }
 
-    /// Post-body search (`0x427754` / `0x427840` / `0x42753e` → `0x43ccc0` → `FUN_0043a220(at, 300,
-    /// flags, 666)`): walks level `RHSeekPoint`s within 300 px (or the 4-way fallback at `at`
-    /// when none exist), pausing `SEEK_LOOK_TICKS` (20) per look direction [C].
-    fn start_body_search(&mut self, scene: &mut Scene, i: usize, at: Vec2, tick: u64) {
-        self.start_seek_search(scene, i, at, BODY_SEARCH_RADIUS, tick);
+    /// `FUN_0043a220` (`0x43a2cf..0x43a391`) + `EVENT-SEES-BEGGAR` (`0x1f`): a searching guard
+    /// with difficulty-scaled intel `>= 30` (`0x438600`, `profile +0x32`) registers beggars in
+    /// seen-list 5 (`0x485990` / `0x48c700`) and queues visible beggars for inspection in
+    /// `FUN_0043d530` (`0x43d593..0x43d6ae`, `0x4f` → `0x50`) [C].
+    fn perceive_beggars(&mut self, scene: &mut Scene, i: usize, tick: u64) {
+        if !(tick + i as u64).is_multiple_of(4) || self.npcs[i].role != Role::Guard {
+            return;
+        }
+        let si = self.npcs[i].sprite;
+        if self.npcs[i].main != SEEKING
+            || !self.seek_queue.contains_key(&si)
+            || scene.soldier_intel(si) < SEEK_INTEL_BEGGAR_MIN
+        {
+            return;
+        }
+        self.scan_visible_beggars(scene, i);
     }
 
-    /// Queue and begin an `RHSeekPoint` search (`FUN_0043a220` with flags `0x21`, `preferred_dir =
-    /// 666` → `0x43d0c0` → `FUN_0043d530`) [C].
+    fn scan_visible_beggars(&mut self, scene: &Scene, i: usize) {
+        let si = self.npcs[i].sprite;
+        if self.npcs[i].role != Role::Guard || scene.soldier_intel(si) < SEEK_INTEL_BEGGAR_MIN {
+            return;
+        }
+        let beggars: Vec<usize> = scene
+            .world
+            .beggars
+            .beggars
+            .iter()
+            .map(|b| b.sprite)
+            .filter(|&bs| {
+                !scene.sprites[bs].hidden
+                    && !scene.npc_disabled(bs)
+                    && !self.npcs[i].known.contains(&bs)
+                    && !self.seek_beggars.get(&si).is_some_and(|q| q.contains(&bs))
+            })
+            .collect();
+        for bs in beggars {
+            if self.visibility(scene, i, bs) > 0.0 {
+                self.npcs[i].known.push(bs);
+                self.seek_beggars.entry(si).or_default().push_back(bs);
+            }
+        }
+    }
+
+    /// Post-body search (`0x427754` / `0x427840` / `0x42753e` → `0x43ccc0` → `FUN_0043a220(at, radius,
+    /// flags, 666)`): walks level `RHSeekPoint`s within `soldier_search_radius` (300 px, or 150 px
+    /// with profile `+0x5c` bit `0x10`) with flag `0x29` when `role == 0 && profile +0x36 >= 50`
+    /// (`FUN_00438cb0(10, 0)`), else `0x21` [C].
+    fn start_body_search(&mut self, scene: &mut Scene, i: usize, at: Vec2, tick: u64) {
+        let si = self.npcs[i].sprite;
+        let radius = scene.soldier_search_radius(si);
+        let flags = if scene.soldier_ai_role(si) == 0 && scene.soldier_quick_skill(si) >= SEEK_QUICK_SKILL_MIN {
+            SEEK_FLAG_QUICK_DEFAULT
+        } else {
+            SEEK_FLAG_DEFAULT
+        };
+        self.start_seek_search_with_flags(scene, i, at, radius, flags, tick);
+    }
+
+    /// Queue and begin an `RHSeekPoint` search with default flags `0x21` (`FUN_0043a220` with
+    /// `preferred_dir = 666` → `0x43d0c0` → `FUN_0043d530`) [C].
+    pub fn start_seek_search(&mut self, scene: &mut Scene, i: usize, at: Vec2, radius: f32, tick: u64) {
+        self.start_seek_search_with_flags(scene, i, at, radius, SEEK_FLAG_DEFAULT, tick);
+    }
+
+    /// Queue and begin an `RHSeekPoint` search with explicit `flags` (`FUN_0043a220`,
+    /// `preferred_dir = 666` → `0x43d0c0` → `FUN_0043d530`) [C].
     ///
+    /// - When `soldier_intel >= 30` (`0x43a2d1..0x43a391`), resets beggar sight memory so visible
+    ///   beggars encountered during this search are queued for inspection (`0x4f` → `0x50`) [C].
     /// - Level seek points scored `dx² + dy² + 100·|Δlayer|` below `1e6` are sorted nearest first.
     ///   The visit target is `(1 + #scored below radius²) × 1.2^k`, where `k` counts the other
     ///   soldiers within 500 px whose AI `+0x658` is set (`0x43a82b..0x43a9c0`) [C]; the engine
     ///   reads `+0x658` as "alerted" (main state SEEKING or above) [inf].
+    /// - Quick-search mode (`SEEK_FLAG_QUICK = 0x08`): cleared if the nearest candidate's
+    ///   availability is `< 90` (`0x43a81e`) or another seeking soldier within 500 px already
+    ///   holds flag 8 (`0x43a971..0x43a98f`); if still set, shrinks target via `FUN_00416800(0,
+    ///   floor(target * 0.1), target)` (`lo + 50 * (target - lo) / 100`, `0x43a9c7..0x43aa03`) and
+    ///   suppresses the `0x2d` end-of-search bark (`0x43d6d2`) [C].
     /// - Points are taken nearest first, each with chance `availability %`; a taken point adds
     ///   `availability / 100` to the running total until the target is met, and lands at a random
     ///   slot of the pick list (`0x43aa34..0x43ab60`).
     /// - Picks are merged into the route by cheapest insertion from `at` (`0x43d0c0`).
-    /// - Flag bit 0 always appends the 4-way look at `at` (`0x521d50`, id `0x8ae`).
-    pub fn start_seek_search(&mut self, scene: &mut Scene, i: usize, at: Vec2, radius: f32, tick: u64) {
+    /// - Flag bit 0 (`SEEK_FLAG_LOOK_ORIGIN`) or an empty route appends the 4-way look at `at`
+    ///   (`0x521d50`, id `0x8ae`, `0x43ae2f`).
+    pub fn start_seek_search_with_flags(
+        &mut self,
+        scene: &mut Scene,
+        i: usize,
+        at: Vec2,
+        radius: f32,
+        mut flags: u16,
+        tick: u64,
+    ) {
         let si = self.clear_seek(i);
+        // `0x43a2cf..0x43a391`: intel >= 30 resets seen-list 5 (beggars) so live beggars spotted
+        // during this search get queued for inspection (`0x4f` → `0x50`) [C].
+        if scene.soldier_intel(si) >= SEEK_INTEL_BEGGAR_MIN {
+            self.npcs[i]
+                .known
+                .retain(|&s| !(scene.world.beggars.is_beggar(s) && !scene.is_down(s)));
+        }
         let origin_layer = scene.sprites[si].motion.as_deref().map_or(0, |m| m.layer);
         let r2 = radius * radius;
         let mut in_radius = 1u32;
@@ -2375,6 +2546,12 @@ impl Ai {
         }
         // Stable insertion keeps the level order among equal scores (`0x43a774` stops on `<=`).
         candidates.sort_by(|a, b| a.0.total_cmp(&b.0));
+        // `0x43a7ff..0x43a829`: nearest candidate availability < 90 (`0x5a`) clears quick-search.
+        if let Some(&(_, nearest)) = candidates.first()
+            && self.seek_points[nearest].availability(tick) < SEEK_QUICK_MIN_AVAIL
+        {
+            flags &= !SEEK_FLAG_QUICK;
+        }
         let me = self.pos(scene, i);
         let mut factor = 1.0f32;
         for n in &self.npcs {
@@ -2386,9 +2563,24 @@ impl Ai {
                 && dist(scene.feet_of(n.sprite), me) < SEEK_CROWD_RADIUS
             {
                 factor *= SEEK_CROWD_FACTOR;
+                // `0x43a971..0x43a98f`: if another guard within 500 px is in seek substates
+                // `0x49..=0x51` with flag 8 set, clear flag 8 on this guard.
+                if (0x49..=0x51).contains(&n.sub)
+                    && self.seek_flags.get(&n.sprite).is_some_and(|&f| f & SEEK_FLAG_QUICK != 0)
+                {
+                    flags &= !SEEK_FLAG_QUICK;
+                }
             }
         }
-        let target = (in_radius as f32 * factor) as u32 as f32;
+        let mut target_u32 = (in_radius as f32 * factor) as u32;
+        // `0x43a9c7..0x43aa03`: quick-search shrinks target via `FUN_00416800(0, floor(t*0.1), t)`.
+        // `0x43a9d7` calls `0x486f50(0x14, 1)` (no-op `ret 8` in release `Game.exe`); `0x416740`
+        // returns 50 (`0x32`) with its zeroed globals, giving `lo + 50 * (hi - lo) / 100` [C].
+        if flags & SEEK_FLAG_QUICK != 0 {
+            let lo = (target_u32 as f32 * SEEK_QUICK_MIN_RATIO) as u32;
+            target_u32 = lo + (50 * target_u32.saturating_sub(lo)) / 100;
+        }
+        let target = target_u32 as f32;
         let mut picked: Vec<usize> = Vec::new();
         let mut total = 0.0f32;
         let mut it = candidates.into_iter();
@@ -2450,9 +2642,15 @@ impl Ai {
                 active: false,
             })
             .collect();
-        let dirs: &[u8] = SEEK_FALLBACK_DIRS[(self.next_rand() & 3) as usize];
-        queue.push_back(SeekStep { pos: at, layer: origin_layer, dirs: dirs.iter().copied().collect(), point: None, active: false });
+        if flags & SEEK_FLAG_LOOK_ORIGIN != 0 || queue.is_empty() {
+            let dirs: &[u8] = SEEK_FALLBACK_DIRS[(self.next_rand() & 3) as usize];
+            queue.push_back(SeekStep { pos: at, layer: origin_layer, dirs: dirs.iter().copied().collect(), point: None, active: false });
+        }
         self.seek_queue.insert(si, queue);
+        self.seek_flags.insert(si, flags);
+        if self.perception {
+            self.scan_visible_beggars(scene, i);
+        }
         self.advance_seek(scene, i, tick);
     }
 
@@ -2464,6 +2662,8 @@ impl Ai {
     }
 
     fn release_seek_sprite(&mut self, si: usize) {
+        self.seek_flags.remove(&si);
+        self.seek_beggars.remove(&si);
         if let Some(q) = self.seek_queue.remove(&si)
             && let Some(front) = q.front()
             && front.active
@@ -2473,13 +2673,46 @@ impl Ai {
         }
     }
 
-    /// `FUN_0043d530`: free the finished point, then take the next queued point that no other
-    /// searcher holds (`+0x39`) and that passes `rand() % 100 < availability`. Taking it adds 5000
-    /// ticks to its busy time (`FUN_00522330(0x32)`), and the guard walks there in `(3, 0x49)`.
-    /// An empty route ends the search [C]. A level point the guard cannot path to is skipped, and an
+    /// `FUN_0043d530`: free the finished point, inspect any beggar queued by an `intel >= 30`
+    /// searcher (`0x43d593..0x43d6ae`), then take the next queued point that no other searcher
+    /// holds (`+0x39`) and that passes `rand() % 100 < availability`. Taking it adds 5000 ticks
+    /// to its busy time (`FUN_00522330(0x32)`), and the guard walks there in `(3, 0x49)`.
+    /// An empty route ends the search (`vfunc 0(0)`, then bark `0x2d` when `(flags & 0x18) == 0`,
+    /// `0x43d6af..0x43d6ee`) [C]. A level point the guard cannot path to is skipped, and an
     /// unreachable search spot is looked at from where the guard stands [inf].
     fn advance_seek(&mut self, scene: &mut Scene, i: usize, tick: u64) {
         let si = self.npcs[i].sprite;
+        // Free the finished active point first so beggar inspection or the next stop starts clean.
+        if let Some(q) = self.seek_queue.get_mut(&si)
+            && q.front().is_some_and(|s| s.active)
+        {
+            let done = q.pop_front().unwrap();
+            if let Some(sp) = done.point.and_then(|k| self.seek_points.get_mut(k)) {
+                sp.taken = false;
+            }
+        }
+        // `0x43d593..0x43d6ae`: `intel >= 30` searcher inspects queued beggars (`0x4f` → `0x50`) [C].
+        while let Some(beggar) = self.seek_beggars.get_mut(&si).and_then(VecDeque::pop_front) {
+            if scene.sprites.get(beggar).is_none_or(|s| s.hidden) || scene.npc_disabled(beggar) {
+                continue;
+            }
+            let bp = scene.feet_of(beggar);
+            let bl = scene.sprites[beggar].motion.as_deref().map(|m| m.layer);
+            self.npcs[i].body = Some(beggar);
+            self.npcs[i].last_seen = bp;
+            self.npcs[i].head = 0.0;
+            if dist(self.pos(scene, i), bp) <= 50.0 {
+                self.halt(scene, i);
+                self.face_point(scene, i, bp);
+                self.set(i, SEEKING, sub::SEEKPOINT_IDENTIFYING_BEGGAR_1, tick + SEEK_IDENTIFY_BEGGAR_TICKS);
+                return;
+            }
+            if self.go_to(scene, i, bp, bl, false) {
+                self.set(i, SEEKING, sub::SEEKPOINT_APPROACHING_BEGGAR, u64::MAX);
+                return;
+            }
+            self.npcs[i].body = None;
+        }
         loop {
             let Some(q) = self.seek_queue.get_mut(&si) else { break };
             if q.front().is_some_and(|s| s.active) {
@@ -2518,10 +2751,15 @@ impl Ai {
                 return;
             }
         }
+        let flags = self.seek_flags.get(&si).copied().unwrap_or(0);
         self.release_seek_sprite(si);
         let n = &mut self.npcs[i];
         (n.head, n.tracking, n.target) = (0.0, false, None);
         self.resume(scene, i);
+        // `0x43d6d2..0x43d6ee`: emit "nothing found" bark `0x2d` (`45`) unless `(flags & 0x18) != 0` [C].
+        if (flags & (SEEK_FLAG_QUICK | SEEK_FLAG_QUIET)) == 0 {
+            self.events.push(AiEvent::SearchNothingFound { npc: si });
+        }
     }
 
     /// Arrival at a seek point (`0x427c61`) or the end of a side look (`0x427d04`): face the next
@@ -2546,6 +2784,25 @@ impl Ai {
     /// Active queued seek steps for sprite `sprite` (used by tests & diagnostics).
     pub fn seek_queue_of(&self, sprite: usize) -> Option<&VecDeque<SeekStep>> {
         self.seek_queue.get(&sprite)
+    }
+
+    /// Active `FUN_0043a220` search flags (`[esi+0x134]`) for sprite `sprite`.
+    pub fn seek_flags_of(&self, sprite: usize) -> Option<u16> {
+        self.seek_flags.get(&sprite).copied()
+    }
+
+    /// Stop NPC `sprite` and face `target` (used for immediate scroll hand-over when the hero is
+    /// already within [`crate::world::NPC_SCROLL_REACH`], `FUN_0048be40` elements `0x7f` + `0x1b`).
+    pub fn halt_and_face(&mut self, scene: &mut Scene, sprite: usize, target: Vec2) {
+        let Some(i) = self.npc_of(sprite) else { return };
+        if self.npcs[i].main < ATTACKING && !self.npcs[i].locked && !scene.npc_disabled(sprite) {
+            scene.npc_cancel_glance(sprite);
+            self.halt(scene, i);
+            if matches!(self.npcs[i].sub, sub::GOTOROUTE | sub::ENROUTE) {
+                self.npcs[i].goal = None;
+            }
+            self.face_point(scene, i, target);
+        }
     }
 
     /// Back to the patrol route (or the post).
@@ -3017,6 +3274,34 @@ impl Ai {
     /// Restore active `RHSeekPoint` search queues from a mission save.
     pub fn restore_seek_queue(&mut self, entries: Vec<(usize, Vec<SeekStep>)>) {
         self.seek_queue = entries.into_iter().map(|(k, v)| (k, v.into())).collect();
+    }
+
+    /// Sorted active `FUN_0043a220` search flags for deterministic save/restore.
+    pub fn seek_flags_entries(&self) -> Vec<(usize, u16)> {
+        let mut out: Vec<_> = self.seek_flags.iter().map(|(&k, &v)| (k, v)).collect();
+        out.sort_unstable_by_key(|&(k, _)| k);
+        out
+    }
+
+    /// Restore active `FUN_0043a220` search flags from a mission save.
+    pub fn restore_seek_flags(&mut self, entries: Vec<(usize, u16)>) {
+        self.seek_flags = entries.into_iter().collect();
+    }
+
+    /// Sorted active `intel >= 30` beggar inspection queues for deterministic save/restore.
+    pub fn seek_beggars_entries(&self) -> Vec<(usize, Vec<usize>)> {
+        let mut out: Vec<_> = self
+            .seek_beggars
+            .iter()
+            .map(|(&k, q)| (k, q.iter().copied().collect()))
+            .collect();
+        out.sort_unstable_by_key(|(k, _)| *k);
+        out
+    }
+
+    /// Restore active `intel >= 30` beggar inspection queues from a mission save.
+    pub fn restore_seek_beggars(&mut self, entries: Vec<(usize, Vec<usize>)>) {
+        self.seek_beggars = entries.into_iter().map(|(k, v)| (k, v.into())).collect();
     }
 
     /// Per level `RHSeekPoint` `(busy-until tick, taken)` for save/restore.

@@ -79,9 +79,21 @@ pub enum Command {
     Quit,
 }
 
+/// Which page of the two-step end-of-mission sequence (`0x529ab0`) is shown **[bin]**.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum OutcomePage {
+    /// Page 1 (`0x529e60`): `.red` mission victory/defeat debrief scroll.
+    #[default]
+    Debrief,
+    /// Page 2 (`0x52a090` → `0x528e00`): `RHMissionStat` statistics scroll.
+    Stats,
+}
+
 /// Buttons of the victory/defeat screen.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OutcomeChoice {
+    /// Advance from the debrief scroll to the mission statistics scroll (`0x529e60` → `0x52a090`).
+    Continue,
     /// Next campaign mission (victory in the campaign only).
     Next,
     Retry,
@@ -121,6 +133,15 @@ pub struct GameFlow {
     loading_slot: Option<crate::save::SaveSlot>,
     /// Write / read the campaign sidecar of mission saves (off in unit tests).
     pub save_sidecars: bool,
+    /// Active page of [`State::Outcome`] (`Debrief` → `Stats`).
+    pub outcome_page: OutcomePage,
+    /// Statistics collected at mission end (`RHMissionStat`), shown on [`OutcomePage::Stats`].
+    pub mission_stats: Option<crate::ui::stats::MissionStats>,
+    /// Running campaign totals across completed missions in this session (`TEXT[79]/[81]/[83]`).
+    campaign_total_score: i32,
+    campaign_total_spared: u32,
+    campaign_total_killed: u32,
+    campaign_total_duration_secs: u32,
 }
 
 /// Longest the epilogue runs when its script never locks the user (5 minutes of game time).
@@ -145,6 +166,12 @@ impl GameFlow {
             blazons_taken: 0,
             loading_slot: None,
             save_sidecars: true,
+            outcome_page: OutcomePage::Debrief,
+            mission_stats: None,
+            campaign_total_score: 0,
+            campaign_total_spared: 0,
+            campaign_total_killed: 0,
+            campaign_total_duration_secs: 0,
         }
     }
 
@@ -583,6 +610,8 @@ impl GameFlow {
         self.mission_start = self.campaign.clone().filter(|_| in_campaign);
         self.epilogue_locked = false;
         self.blazons_taken = 0;
+        self.outcome_page = OutcomePage::Debrief;
+        self.mission_stats = None;
         // The epilogue is a cut-scene: no briefing **[eng]**.
         self.state = if self.in_epilogue() { State::Playing } else { State::Briefing };
         Command::Load(stem.to_string())
@@ -657,6 +686,10 @@ impl GameFlow {
             let next_seed = c.rng_state().wrapping_add(1).max(1);
             c.reset(next_seed);
         }
+        self.campaign_total_score = 0;
+        self.campaign_total_spared = 0;
+        self.campaign_total_killed = 0;
+        self.campaign_total_duration_secs = 0;
         self.campaign_dirty = true;
         let cmd = match self.advance_campaign() {
             Command::Load(file) => Command::NewCampaign(file),
@@ -787,11 +820,62 @@ impl GameFlow {
                 }
             }
         }
+        let mission_idx = self.mission.as_deref().and_then(|stem| {
+            self.campaign
+                .as_ref()
+                .and_then(|c| c.missions.iter().position(|m| m.file.eq_ignore_ascii_case(stem)))
+        });
+        let is_ambush = mission_idx.is_some_and(|i| {
+            self.campaign
+                .as_ref()
+                .is_some_and(|c| c.missions[i].kind == crate::campaign::MissionType::Ambush)
+        });
+        let mut stats = match rt.as_deref_mut() {
+            Some(rt) => rt.collect_mission_stats(scene, outcome, is_ambush, 0),
+            None => collect_scene_mission_stats(scene, outcome, is_ambush),
+        };
         if let Some(rt) = rt {
             self.absorb_script(rt, scene);
         }
+        if outcome == Outcome::Victory
+            && self.in_campaign
+            && let (Some(c), Some(i)) = (self.campaign.as_ref(), mission_idx)
+        {
+            stats.new_men_recruited = c.victory_recruits(i);
+        }
+        if self.in_campaign {
+            if outcome == Outcome::Victory {
+                self.campaign_total_score = self.campaign_total_score.saturating_add(stats.mission_score);
+                self.campaign_total_spared = self.campaign_total_spared.saturating_add(stats.lives_spared);
+                self.campaign_total_killed = self.campaign_total_killed.saturating_add(stats.enemies_killed);
+                self.campaign_total_duration_secs = self
+                    .campaign_total_duration_secs
+                    .saturating_add(stats.duration_secs);
+            }
+            stats.campaign_total_score = Some(self.campaign_total_score);
+            let denom = self.campaign_total_spared.saturating_add(self.campaign_total_killed);
+            stats.campaign_spared_pct = Some(if denom == 0 {
+                100
+            } else {
+                ((self.campaign_total_spared as f64 * 100.0) / denom as f64).floor() as u32
+            });
+            stats.campaign_total_duration_secs = Some(self.campaign_total_duration_secs);
+        }
         self.mission_over(outcome);
+        self.outcome_page = OutcomePage::Debrief;
+        self.mission_stats = Some(stats);
         restored
+    }
+
+    /// Advance from the debrief page to the mission statistics page (`0x529e60` → `0x52a090`).
+    /// Returns `true` if the page changed.
+    pub fn advance_outcome_page(&mut self) -> bool {
+        if matches!(self.state, State::Outcome(_)) && self.outcome_page == OutcomePage::Debrief {
+            self.outcome_page = OutcomePage::Stats;
+            true
+        } else {
+            false
+        }
     }
 
     /// Whether the outcome screen is a lost strategic Attack mission (which settles on defeat and
@@ -836,6 +920,10 @@ impl GameFlow {
             return Command::None;
         }
         match choice {
+            OutcomeChoice::Continue => {
+                self.advance_outcome_page();
+                Command::None
+            }
             OutcomeChoice::Next if self.has_next() => self.advance_campaign(),
             OutcomeChoice::Next => Command::None,
             OutcomeChoice::Retry => self.restart(),
@@ -860,6 +948,8 @@ impl GameFlow {
         self.state = State::Menu;
         self.mission = None;
         self.in_campaign = false;
+        self.outcome_page = OutcomePage::Debrief;
+        self.mission_stats = None;
         Command::Unload
     }
 
@@ -1178,6 +1268,10 @@ pub fn context_cursor_with_modifier(
             } else {
                 CursorKind::Cancel
             };
+        }
+        // Little John with his hands cupped: a selected jumper climbs onto them (`0x490f10`).
+        if scene.legup_rider_for(selected, h).is_some() {
+            return CursorKind::Interact;
         }
         // A knocked-out or netted teammate: wake / free them (`FUN_00483500`).
         if (scene.hero_down(h) || scene.hero_netted(h))
@@ -1512,7 +1606,72 @@ pub fn draw_briefing<T: RenderTarget<Context = C>, C>(
     }])
 }
 
-/// Draw the victory/defeat screen; returns its buttons.
+/// Fallback mission statistics builder when running without a [`ScriptRuntime`] (`--no-script`).
+fn collect_scene_mission_stats(
+    scene: &Scene,
+    outcome: Outcome,
+    is_ambush: bool,
+) -> crate::ui::stats::MissionStats {
+    let counters = crate::script::runtime::MissionCounters::from_scene(scene);
+    let mut total_enemies = 0u32;
+    let mut lives_spared = 0u32;
+    let mut enemies_killed = 0u32;
+    let mut enemies_neutralized = 0u32;
+    for npc in scene.ai.npcs.iter().filter(|n| n.role == crate::ai::Role::Guard) {
+        total_enemies += 1;
+        if let Some(a) = scene.actions.npcs.get(&npc.sprite) {
+            if a.state == crate::actions::NpcState::Dead || a.health <= 0 {
+                enemies_killed += 1;
+            } else {
+                lives_spared += 1;
+                if matches!(a.state, crate::actions::NpcState::KnockedOut { .. }) || a.tied {
+                    enemies_neutralized += 1;
+                }
+            }
+        } else {
+            lives_spared += 1;
+        }
+    }
+    if total_enemies == 0 {
+        total_enemies = counters.total_enemies;
+        lives_spared = total_enemies;
+    }
+    let merry_men_lost = scene
+        .actions
+        .heroes
+        .values()
+        .filter(|h| h.state == Some(crate::actions::NpcState::Dead) || h.health <= 0)
+        .count() as u32;
+    let mut mission_score = enemies_killed as i32 * crate::ui::stats::SCORE_ENEMY_KILLED;
+    if outcome == Outcome::Victory {
+        mission_score += enemies_neutralized as i32 * crate::ui::stats::SCORE_ENEMY_NEUTRALIZED;
+        if !is_ambush {
+            mission_score += crate::ui::stats::SCORE_MISSION_WIN_BONUS;
+        }
+    }
+    crate::ui::stats::MissionStats {
+        outcome,
+        money_raised: scene.actions.purse,
+        money_in_coffers: counters.money_in_coffers,
+        money_on_characters: counters.money_on_characters,
+        lives_spared,
+        total_enemies,
+        enemies_killed,
+        enemies_neutralized,
+        new_men_recruited: 0,
+        merry_men_lost,
+        allied_soldiers_lost: 0,
+        mission_score,
+        duration_secs: 0,
+        joined_profiles: Vec::new(),
+        campaign_total_score: None,
+        campaign_spared_pct: None,
+        campaign_total_duration_secs: None,
+    }
+}
+
+/// Draw the two-step victory/defeat screen (`0x529ab0`): page 1 shows the `.red` debrief scroll
+/// (`0x529e60`), page 2 shows the `RHMissionStat` statistics scroll (`0x52a090` → `0x528e00`).
 #[allow(clippy::too_many_arguments)]
 pub fn draw_outcome<T: RenderTarget<Context = C>, C>(
     canvas: &mut Canvas<T>,
@@ -1524,36 +1683,29 @@ pub fn draw_outcome<T: RenderTarget<Context = C>, C>(
     mouse: (f32, f32),
 ) -> Result<Vec<PanelButton<OutcomeChoice>>> {
     let mission = flow.mission.as_deref().unwrap_or("");
-    let title = match outcome {
-        Outcome::Victory => "Victory!",
-        Outcome::Defeat => "Defeat",
-    };
     let sub = briefing_text(sys, mission)
         .map(|t| t.0)
         .unwrap_or_else(|| mission.to_string());
-    let body = outcome_text(sys, mission, outcome).unwrap_or_default();
-    let choices = flow.outcome_choices();
-    let p = panel_rect(sys, canvas.output_size()?, 520.0);
-    let rects = button_rects(&p, choices.len());
-    let labels: Vec<(FRect, String)> = choices
-        .iter()
-        .zip(&rects)
-        .map(|(c, r)| {
-            let l = match c {
-                OutcomeChoice::Next if outcome == Outcome::Defeat => "Return to Sherwood",
-                OutcomeChoice::Next => "Next mission",
-                OutcomeChoice::Retry => "Retry",
-                OutcomeChoice::Menu => "Main menu",
+    if flow.outcome_page == OutcomePage::Debrief
+        && let Some(body) = outcome_text(sys, mission, outcome)
+    {
+        return crate::ui::stats::draw_debrief_scroll(
+            canvas, tex, tr, sys, outcome, &sub, &body, mouse,
+        );
+    }
+    let fallback;
+    let stats = match flow.mission_stats.as_ref() {
+        Some(s) => s,
+        None => {
+            fallback = crate::ui::stats::MissionStats {
+                outcome,
+                ..Default::default()
             };
-            (*r, l.to_string())
-        })
-        .collect();
-    draw_panel(canvas, tex, tr, sys, &p, title, &sub, &body, &labels, mouse)?;
-    Ok(choices
-        .into_iter()
-        .zip(rects)
-        .map(|(action, rect)| PanelButton { rect, action })
-        .collect())
+            &fallback
+        }
+    };
+    let choices = flow.outcome_choices();
+    crate::ui::stats::draw_stats_screen(canvas, tex, tr, sys, stats, &sub, &choices, mouse)
 }
 
 /// Camera after a minimap click: centred on `(x, y)`, clamped to the map.
@@ -2699,5 +2851,58 @@ mod tests {
             }
         }
         assert!(checked_search_only, "expected a Search-only body case in Emb01");
+    }
+
+    #[test]
+    fn finish_mission_populates_stats_and_transitions_debrief_to_stats() {
+        let Some(gd) = crate::gamedata::test_game_data() else { return };
+        let mut scene = Scene::load(&gd, "H01_Lin_VL").unwrap();
+        let mut rt = ScriptRuntime::load(&gd, &scene).unwrap().unwrap();
+        rt.start(&scene);
+        // Simulate 1 enemy killed (+50), 1 enemy KO'd (+70 on victory), 1 coffer (+50 for 500 gold),
+        // 1 relic (+1000), 1 hero level-up (+100), and 125 seconds elapsed (00:02).
+        let mut enemies = rt
+            .host
+            .world
+            .entities
+            .iter()
+            .enumerate()
+            .filter_map(|(i, e)| (e.kind == crate::script::world::EntityKind::Soldier && !e.ally).then_some(i));
+        let killed_ei = enemies.next().expect("enemy 1 in H01");
+        let ko_ei = enemies.next().expect("enemy 2 in H01");
+        rt.host.world.entities[killed_ei].dead = true;
+        rt.host.world.entities[ko_ei].ko = true;
+        rt.host.purse += 500;
+        rt.counters.coffer_score += crate::ui::stats::coffer_score(500);
+        rt.counters.relic_score += crate::ui::stats::SCORE_RELIC_BONUS;
+        rt.host.hq.experiences.push((0, 1, 0));
+        rt.host.hq.gang_added.push(4); // Stuteley
+        rt.tick = 125 * crate::anim::TICKS_PER_SECOND;
+        rt.update_counters(&scene);
+
+        let mut f = flow();
+        f.start_mission("H01_Lin_VL", true);
+        f.briefing_closed();
+        f.finish_mission(&mut scene, Some(&mut rt), Outcome::Victory);
+
+        assert_eq!(f.state, State::Outcome(Outcome::Victory));
+        assert_eq!(f.outcome_page, OutcomePage::Debrief);
+        let stats = f.mission_stats.as_ref().expect("mission stats populated");
+        assert_eq!(stats.money_raised, 500);
+        assert!(stats.total_enemies >= 2);
+        assert_eq!(stats.enemies_killed, 1);
+        assert_eq!(stats.enemies_neutralized, 1);
+        assert_eq!(stats.lives_spared, stats.total_enemies - 1);
+        // +50 kill + 70 KO + 1000 win bonus + 50 coffer + 1000 relic + 100 xp = 2270
+        assert_eq!(stats.mission_score, 2270);
+        assert_eq!(stats.duration_secs, 125);
+        assert_eq!(stats.joined_profiles, vec![4]);
+        assert_eq!(stats.campaign_total_score, Some(2270));
+        assert_eq!(stats.campaign_total_duration_secs, Some(125));
+
+        // Clicking Continue advances Debrief -> Stats without leaving State::Outcome.
+        assert_eq!(f.choose(OutcomeChoice::Continue), Command::None);
+        assert_eq!(f.outcome_page, OutcomePage::Stats);
+        assert_eq!(f.state, State::Outcome(Outcome::Victory));
     }
 }

@@ -11,11 +11,15 @@
 pub mod assets;
 pub mod campaign_map;
 pub mod hud;
+pub mod loading;
 pub mod menu;
+pub mod stats;
 
 pub use assets::{UiTextures, WidgetState};
 pub use hud::{CursorKind, Hud, HudActionSlot, HudHero, HudObjective, find_minimap_path, hero_portrait_spec};
+pub use loading::{LoadingScreen, LoadingTexture};
 pub use menu::{Difficulty, KeySet, Menu, MenuScreen, MenuSettings, MissionEntry, SaveLoadMode, discover_missions};
+pub use stats::MissionStats;
 
 /// Semantic actions emitted by [`Hud::handle_event`] and [`Menu::handle_event`].
 #[derive(Debug, Clone, PartialEq)]

@@ -230,6 +230,7 @@ fn canonical_bytes(scene: &Scene, rt: Option<&ScriptRuntime>, sim_tick: u64) -> 
         show_minimap: true,
         show_objectives: false,
         show_enemy_fov: true,
+        minimap_reveal: Default::default(),
         music_track: Some("Sherwood".to_string()),
         music_pos_secs: 12.5,
     };
@@ -288,6 +289,7 @@ fn verify_mission_determinism(mission: &str, n_ticks: u64, m_ticks: u64) {
         show_minimap: false,
         show_objectives: true,
         show_enemy_fov: true,
+        minimap_reveal: Default::default(),
         music_track: Some("Lincoln_D".to_string()),
         music_pos_secs: 4.25,
     };
@@ -471,7 +473,7 @@ fn beggar_payment_round_trip() {
     save_mission_to(&save_path, &hdr, &st, &scene_a, rt_a.as_ref()).unwrap();
 
     let decoded = load_mission_from(&save_path).unwrap();
-    assert_eq!(decoded.header.version, 11);
+    assert_eq!(decoded.header.version, SAVE_VERSION);
     let mut scene_b = Scene::load(&gd, mission).unwrap();
     let mut rt_b = ScriptRuntime::load(&gd, &scene_b).unwrap();
     assert_eq!(scene_b.world.beggars.paid_counts()[bi], 0);
@@ -492,4 +494,80 @@ fn beggar_payment_round_trip() {
     let bytes_a = canonical_bytes(&scene_a, rt_a.as_ref(), t + 20);
     let bytes_b = canonical_bytes(&scene_b, rt_b.as_ref(), t + 20);
     assert_eq!(bytes_a, bytes_b, "beggar save diverged");
+}
+
+/// Beggar minimap reveal queue (`MinimapReveal`, `FUN_00549650`) survives a mission save/load
+/// mid-reveal (entries, shown flags, countdown timer, and popped minimap auto-close flag).
+#[test]
+fn minimap_reveal_queue_round_trip() {
+    let Some(gd) = test_game_data() else { return };
+    let mission = "H12_Not_MP";
+    let scene_a = Scene::load(&gd, mission).unwrap();
+    let rt_a = ScriptRuntime::load(&gd, &scene_a).unwrap();
+    let sys = crate::text::TextSystem::load(&gd).unwrap();
+    let mut hud_a = crate::ui::Hud::new(&gd, &sys, &scene_a).unwrap();
+
+    // Start with minimap hidden so reveal_scrolls pops it open (`popped = true`).
+    hud_a.show_minimap = false;
+    assert!(scene_a.world.scrolls.scrolls.len() >= 2);
+    hud_a.reveal_scrolls(&scene_a, &[0, 1]);
+    assert!(hud_a.show_minimap);
+    assert!(hud_a.reveal.popped);
+    assert_eq!(hud_a.reveal.entries.len(), 2);
+
+    // Advance partway so entry 0 is shown and entry 1 is still pending with a live timer.
+    for _ in 0..30 {
+        hud_a.tick_reveal();
+    }
+    assert!(hud_a.reveal.entries[0].shown);
+    assert!(!hud_a.reveal.entries[1].shown);
+    assert!(hud_a.reveal.timer > 0);
+    assert!(hud_a.reveal.popped);
+
+    let dir = TempDir::new("minimap_reveal");
+    let save_path = dir.0.join("reveal.rhsav");
+    let hdr = SaveHeader {
+        version: SAVE_VERSION,
+        mission_name: scene_a.mission_name.clone(),
+        mission_title: mission.to_string(),
+        timestamp_secs: 1_700_000_000,
+        sim_tick: 30,
+        in_campaign: false,
+        difficulty: Difficulty::Medium,
+    };
+    let st = SessionState {
+        sim_tick: 30,
+        show_minimap: hud_a.show_minimap,
+        minimap_reveal: hud_a.reveal.clone(),
+        ..Default::default()
+    };
+    save_mission_to(&save_path, &hdr, &st, &scene_a, rt_a.as_ref()).unwrap();
+
+    let decoded = load_mission_from(&save_path).unwrap();
+    assert_eq!(decoded.header.version, SAVE_VERSION);
+    let mut scene_b = Scene::load(&gd, mission).unwrap();
+    let mut rt_b = ScriptRuntime::load(&gd, &scene_b).unwrap();
+    let restored = decoded.restore(&mut scene_b, rt_b.as_mut()).unwrap();
+    assert_eq!(restored.minimap_reveal, hud_a.reveal);
+
+    let mut hud_b = crate::ui::Hud::new(&gd, &sys, &scene_b).unwrap();
+    hud_b.show_minimap = restored.show_minimap;
+    hud_b.restore_reveal(restored.minimap_reveal);
+    assert_eq!(hud_b.reveal, hud_a.reveal);
+    assert!(hud_b.show_minimap);
+
+    // Tick both queues to completion; both must stay identical and auto-close the minimap together.
+    let mut closed_tick = None;
+    for k in 1..=200 {
+        hud_a.tick_reveal();
+        hud_b.tick_reveal();
+        assert_eq!(hud_b.reveal, hud_a.reveal, "reveal diverged at step {k}");
+        assert_eq!(hud_b.show_minimap, hud_a.show_minimap, "show_minimap diverged at step {k}");
+        if !hud_a.show_minimap {
+            closed_tick = Some(k);
+            break;
+        }
+    }
+    assert!(closed_tick.is_some(), "popped minimap never auto-closed after reveal finished");
+    assert!(!hud_b.reveal.active());
 }

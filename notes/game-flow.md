@@ -47,8 +47,9 @@ outcome screen.
 - Screen texts come from the mission's `.red` record: title `TEXT [name, subtitle, paragraph]`
   (subtitle/paragraph are `NOTUSED` in most missions; the briefing body then is dialog 0, one
   `Speaker: line` per line, plus the objectives), victory / defeat `TEXT` (all strings joined).
-  The screens themselves (parchment `PIC 0xa2`, button row) are an engine layout **[inf]**; the
-  original shows the briefing as a talking-heads dialog and the result on the campaign map.
+  The briefing screen uses parchment `PIC 0xa2` **[inf]**; the end-of-mission sequence (`OutcomePage::Debrief` → `OutcomePage::Stats`, `ui/stats.rs`) follows `Game.exe` `0x529ab0` on `PIC 0x93` (`496×463`): page 1 shows the `.red` debrief text (`0x529e60`), page 2 shows `RHMissionStat::BuildSummary` (`0x54e090`) fed by `ScriptRuntime::counters` (`MissionCounters`) and `GameFlow::finish_mission`. Mission loading displays `DATA/Interface/Loading.pak` (`ui/loading.rs`, `RHloadingscreen.cpp`) progressively across load steps **[bin]**.
+- **Mission score formula (`AddCampaignValue(2, delta)` `0x450b60` + `FUN_004e3260`)** **[bin]**:
+  `+50` per hostile soldier killed (`0x4a5a3d`), `+70` per living KO'd or tied hostile soldier on victory (`0x4e3315`), `+1000` on winning a non-ambush mission (`mission_type != 3`, `0x4e33be`), `+(amount * 10) / 100` per money coffer bonus collected (`0x497a68`), `+1000` per royal treasure / relic collected (`0x497ae6`), `+100` per hero experience level-up (`0x49fcbb`). Duration is recorded in seconds (`0x50e824`) and formatted `HH:MM` (`0x5e2bf0`).
 - Settings: volumes → mixer (`set_sfx_volume`, `set_music_volume`; dialogue volume has no mixer
   channel yet), "display outlines" → `SceneRenderer::outlines`. Difficulty is stored only.
 

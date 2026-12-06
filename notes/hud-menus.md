@@ -54,9 +54,10 @@ Mapped in `Game.exe` (`0x492300..0x492b00`) and verified pixel-by-pixel against 
   `+0xe0`, the minimap closes again (`FUN_0054b150(0, 0)`, `+0x124 = 0.1` fade). Shown entries draw `PICC 0x1e`
   frame `0x12` (`19×13` red/green scroll) centred on the object position (`obj+0x50 → +0x24`) and clipped to the
   minimap (`FUN_0054b490` → `FUN_0054b5e0`). The serializer (`FUN_00549650`, version > `0x18`) saves `+0xdc`,
-  `+0xe0`, `+0xe1` and the queue. Engine: `Hud::{reveal_scrolls, tick_reveal}`, `minimap_rect` centred while
-  `reveal.popped`; the minimap toggle button cancels the pop-up; the queue is not saved **[eng]**; the minimap
-  opens without the `0x124` animation **[eng]**.
+  `+0xe0`, `+0xe1` and the queue. Engine: `Hud::{reveal_scrolls, tick_reveal, restore_reveal}`, `minimap_rect`
+  centred while `reveal.popped`; the minimap toggle button cancels the pop-up; the queue (`entries`, `timer`,
+  `popped`) is saved in `.rhsav` v12 (`SessionState::minimap_reveal`, `save::tests::minimap_reveal_queue_round_trip`);
+  the minimap opens without the `0x124` animation **[eng]**.
 - **Minimap placement & projection** **[inf]**: Top-right at `(W - mw - 16, 66)` — sits cleanly below the top-right buttons and clear of centered `Popups` (`496 px` wide, `x <= 760` at `1024×768`). World `(0..map_w, 0..map_h)` is mapped into the inner scroll area inset by `(14, 12, mw - 28, mh - 24)` to avoid plotting hero/soldier blips or the yellow camera rectangle onto the rolled parchment border. Left click/drag inside the minimap emits `UiAction::MoveCamera(wx, wy)`.
 - **HUD Action Buttons** **[inf]** (`DEFAULT.RES` native sizes):
   - Bottom-left: `0x02` (`43×45`, Crouch, tooltip `0xf443b[283]`) at `(18, H - 104)`, `0x03` (`43×62`, Stand, `[284]`) at `(64, H - 112)`, `0xf1` (`74×60`, Select all, `[294]`) at `(114, H - 68)`.
@@ -99,6 +100,12 @@ Rendered with each entry's `(hot_x, hot_y)` offset anchored at `mouse_pos` and f
 - **Debug overlays** **[inf]**: the Tab overlay draws walk areas (reachability-tinted) and one line per pair of areas joined by any `nav.links` entry, between area anchors (`render.rs::area_anchor`: box centre if inside, else the nearest inside waypoint), plus short link segments / door markers; the full corner visibility graph is no longer drawn. In the enemy-vision overlay (`ai/overlay.rs`) dead NPCs are labelled `DEAD` instead of `main SUBSTATE`.
 - **Mission Select (`MenuScreen::MissionSelect`)**: Scans all 39 `DATA/Levels/*.rhm` files, pairs each with [`mission_to_red_code`] and `BriefingRecord.title_text_id` (`[0]` title, `[1]` subtitle, `[2]` paragraph), displays a scrollable `NPTF 0xbf` list with `0xb8`/`0xb9` arrows beside `PIC 0x7b` (`629×480`) campaign map, and starts the selected mission via `UiAction::StartMission(stem)` on `[323]` `"Play this mission"`.
 - **Menu SFX (`Audio::play_menu_sfx`)**: hover `42`, button click/toggle `2`, confirm/back `11`, slider drag/mission row pick `20`.
+- **Loading screen (`RHloadingscreen.cpp` `0x5229a0..0x5239ab`, `ui/loading.rs`)**:
+  - `DATA/Interface/Loading.pak` (`0x52389a..0x52391a` fallback; per-mission `.pak` checked first at `0x5236a0`, none ship in retail) stores 3 `1024×768` bzip2 `Image565` frames **[bin] / [data]**: frame 0 = unlit progress bar `(193, 611)..(830, 622)`, frame 1 = lit progress bar, frame 2 = grayscale reveal mask (`0x522e40..0x52310a`).
+  - Mask conversion (`0x522f4f..0x52310a`): RGB565 `luma = (39*r8 + 50*g8 + 11*b8) / 100`, linearly normalized over `[min..=max]` to `0..=255` (gradient runs high→low left-to-right). At progress `p ∈ [0, 1]`, `threshold = trunc((1 - p)^2 * 256)` (`0x523387..0x5233a2`); pixels with `mask[i] > threshold` take frame 1 else frame 0 **[bin]**.
+  - Stage labels live in `DEFAULT.RES TEXT 0x25` (`0x5233e5`): `[7]` `"Loading map"`, `[9]` `"Loading actors"`, `[12]` `"Loading 3D Elements"`, `[20]` `"Loading scripts"`, `[26]` `"Loading sound"`, `[28]` `"Loading bonus items"`; fallback `Level.res TEXT 0xf443b[262]` `"Please wait a moment…"` **[bin] / [data]**. Fonts (`manager.cfg`): `"Loading"` (`dialog.fnt`), `"Version"` (`tooltips.bfn`).
+- **End-of-mission debrief & statistics (`RHMissionStat.cpp` `0x54cf60..0x54e45b`, `0x528e00..0x52a340`, `ui/stats.rs`)**:
+  - Two sequential modal screens (`0x529ab0`) centered on `DEFAULT.RES PIC 0x93` (`496×463`) with `"MissionTitle"` (`Title.bfn`) title `Level.res TEXT 0xf443b[24]` `"Mission won"` / `[25]` `"Mission lost"` (`0x52a300`) and `"Debrief"` (`Debrief.bfn`) body **[bin]**: page 1 shows the `.red` victory/defeat debrief text (`0x529e60`, `"Continue"` `TEXT[9]`), page 2 shows `RHMissionStat::BuildSummary` (`0x54e090`, `TEXT 0xf443b[73..=85]`: money raised, money in coffers/characters, lives spared, new men + `#232` joined PCs, Merry Men lost, allied soldiers lost, mission score, `HH:MM` duration from `0x5e2bf0`, plus campaign running totals `[79]/[81]/[83]` from `0x55d370`) **[bin]**. Engine uses `BTTN 0xbe` labeled buttons (`Next mission` / `Return to Sherwood`, `Retry`, `Main menu`) along `y = panel.y + 389` instead of retail icon buttons `0x91`/`0x116`/`0x115` **[eng]**.
 
 ## 6. Open Questions
 

@@ -1145,7 +1145,7 @@ fn known_clears_for_recycled_items_and_renetted_redowned_comrades() {
         s2.on_npc_hit(bs2, None, Hit { health: 0, ko: 1000 });
         assert!(matches!(s2.npc_state(bs2), Some(NpcState::KnockedOut { .. })));
         let mut woke = false;
-        for _ in 0..6000 {
+        for _ in 0..10_000 {
             t2 += 1;
             s2.step(t2);
             if s2.npc_state(bs2) == Some(NpcState::Active) && s2.ai.npcs[g2].main == main_state::DEFAULT {
@@ -2160,4 +2160,458 @@ fn seek_point_reservation_released_on_death_ko_and_script_lock() {
         assert!(!s.ai.seek_points[sp_idx].taken, "script-locked searcher leaked seek point {sp_idx}");
         assert!(s.ai.seek_queue_of(gs).is_none(), "script-locked searcher kept seek queue");
     }
+}
+
+/// `FUN_0043a220` quick-search mode (flag 8) and end-of-search bark `0x2d` (`FUN_0043d530`):
+/// - flag 8 shrinks the candidate count via `lo + 50 * (hi - lo) / 100` (`lo = floor(n * 0.1)`);
+/// - flag 8 clears when nearest candidate availability `< 90` or a nearby searcher (`0x49..=0x51`)
+///   within 500 px already holds flag 8;
+/// - normal search (`(flags & 0x18) == 0`) emits `AiEvent::SearchNothingFound` (`0x2d`) on finish
+///   and queues `npc_sit::SD_RETURN_POST` in `GameplayAudio`; quick search suppresses it.
+#[test]
+fn seek_quick_search_shrinks_clears_and_controls_nothing_found_bark() {
+    let Some(gd) = test_game_data() else { return };
+    let mut s = Scene::load(&gd, "H04_Lei_VL").unwrap();
+    s.ai.enabled = true;
+    s.ai.perception = false;
+
+    // Pick a guard with at least 4 seek points within 350 px so quick-search shrinking is visible.
+    let g = (0..s.ai.npcs.len())
+        .find(|&idx| {
+            if s.ai.npcs[idx].role != Role::Guard || s.sprites[s.ai.npcs[idx].sprite].hidden {
+                return false;
+            }
+            let p = s.feet_of(s.ai.npcs[idx].sprite);
+            s.ai.seek_points
+                .iter()
+                .filter(|sp| (sp.pos.0 - p.0).hypot(sp.pos.1 - p.1) <= 350.0)
+                .count()
+                >= 4
+        })
+        .expect("guard surrounded by >= 4 seek points in H04");
+    let gs = s.ai.npcs[g].sprite;
+    let at = s.feet_of(gs);
+    lock_other_npcs(&mut s, &[g]);
+
+    // 1. Compare normal vs quick search queue length from the same point.
+    let mut ai = std::mem::take(&mut s.ai);
+    ai.start_seek_search_with_flags(&mut s, g, at, 350.0, SEEK_FLAG_DEFAULT, 10);
+    let normal_len = ai.seek_queue_of(gs).map_or(0, |q| q.len());
+    assert_eq!(ai.seek_flags_of(gs), Some(SEEK_FLAG_DEFAULT));
+    ai.release_seek_sprite(gs);
+    for sp in &mut ai.seek_points {
+        sp.busy = 0;
+        sp.taken = false;
+    }
+    ai.start_seek_search_with_flags(&mut s, g, at, 350.0, SEEK_FLAG_QUICK_DEFAULT, 10);
+    let quick_len = ai.seek_queue_of(gs).map_or(0, |q| q.len());
+    assert_eq!(ai.seek_flags_of(gs), Some(SEEK_FLAG_QUICK_DEFAULT));
+    assert!(
+        normal_len >= 4 && quick_len < normal_len,
+        "quick search should shrink target count (normal={normal_len}, quick={quick_len})"
+    );
+
+    // 2. Nearest seek point availability < 90 (`0x43a807`) clears flag 8.
+    let nearest_sp = ai.seek_queue_of(gs).and_then(|q| q.front()).and_then(|st| st.point).unwrap();
+    ai.release_seek_sprite(gs);
+    for sp in &mut ai.seek_points {
+        sp.busy = 0;
+        sp.taken = false;
+    }
+    ai.seek_points[nearest_sp].visit(10); // availability(10) = 50 < 90
+    ai.start_seek_search_with_flags(&mut s, g, at, 350.0, SEEK_FLAG_QUICK_DEFAULT, 10);
+    assert_eq!(
+        ai.seek_flags_of(gs).unwrap_or(0) & SEEK_FLAG_QUICK,
+        0,
+        "low availability on nearest seek point must clear quick flag 8"
+    );
+
+    // 3. Peer within 500 px in seek substate holding flag 8 (`0x43a957`) clears flag 8.
+    ai.release_seek_sprite(gs);
+    for sp in &mut ai.seek_points {
+        sp.busy = 0;
+        sp.taken = false;
+    }
+    let peer = (0..ai.npcs.len())
+        .find(|&idx| {
+            idx != g
+                && ai.npcs[idx].role == Role::Guard
+                && !s.sprites[ai.npcs[idx].sprite].hidden
+                && dist(at, s.feet_of(ai.npcs[idx].sprite)) <= 500.0
+        })
+        .expect("nearby peer guard in H04");
+    let ps = ai.npcs[peer].sprite;
+    ai.npcs[peer].main = main_state::SEEKING;
+    ai.npcs[peer].sub = sub::SEEKPOINT;
+    ai.seek_flags.insert(ps, SEEK_FLAG_QUICK_DEFAULT);
+    ai.start_seek_search_with_flags(&mut s, g, at, 350.0, SEEK_FLAG_QUICK_DEFAULT, 10);
+    assert_eq!(
+        ai.seek_flags_of(gs).unwrap_or(0) & SEEK_FLAG_QUICK,
+        0,
+        "nearby quick-searching peer must clear quick flag 8"
+    );
+    ai.seek_flags.remove(&ps);
+    ai.npcs[peer].main = main_state::DEFAULT;
+    ai.npcs[peer].sub = sub::ONPOST;
+
+    // 4. End-of-search bark 0x2d: normal search emits `SearchNothingFound`, quick suppresses it.
+    ai.release_seek_sprite(gs);
+    ai.events.clear();
+    ai.seek_flags.insert(gs, SEEK_FLAG_DEFAULT);
+    ai.npcs[g].main = main_state::SEEKING;
+    ai.npcs[g].sub = sub::SEEKPOINT_WATCHING;
+    ai.advance_seek(&mut s, g, 20);
+    assert!(
+        ai.events.iter().any(|e| matches!(e, AiEvent::SearchNothingFound { npc } if *npc == gs)),
+        "normal search end must emit SearchNothingFound (bark 0x2d)"
+    );
+    s.ai = ai;
+
+    let mut ga = crate::audio::triggers::GameplayAudio::new(&gd, &s);
+    ga.observe_tick(&s, 20, &[]);
+    let mut audio = crate::audio::Audio::new_offline(&gd).unwrap();
+    audio.set_camera_center(s.feet_of(gs));
+    let fired = ga.flush(&mut audio);
+    assert!(fired > 0, "SearchNothingFound should trigger SD_RETURN_POST bark audio");
+
+    let mut ai = std::mem::take(&mut s.ai);
+    ai.events.clear();
+    ai.seek_flags.insert(gs, SEEK_FLAG_QUICK_DEFAULT);
+    ai.npcs[g].main = main_state::SEEKING;
+    ai.npcs[g].sub = sub::SEEKPOINT_WATCHING;
+    ai.advance_seek(&mut s, g, 21);
+    assert!(
+        !ai.events.iter().any(|e| matches!(e, AiEvent::SearchNothingFound { npc } if *npc == gs)),
+        "quick search (flag 8) must suppress bark 0x2d"
+    );
+    s.ai = ai;
+}
+
+/// `0x427cc0` / `0x427cf6` / `FUN_0043d890`: side glance (`SEEKPOINT_LOOKING_LEFT_OR_RIGHT`) plays
+/// the pair of soldier side-glance animations (`204`/`205` alert or `202`/`203` calm) and exits on
+/// animation completion rather than a fixed 20-tick timer.
+#[test]
+fn seek_side_glance_ends_on_animation_finish() {
+    let Some(gd) = test_game_data() else { return };
+    let mut s = Scene::load(&gd, "H04_Lei_VL").unwrap();
+    s.ai.enabled = true;
+    s.ai.perception = false;
+
+    let g = (0..s.ai.npcs.len())
+        .find(|&idx| {
+            let sp = &s.sprites[s.ai.npcs[idx].sprite];
+            let t = crate::anim::AnimTable::new(sp.object());
+            s.ai.npcs[idx].role == Role::Guard
+                && !sp.hidden
+                && t.has(204)
+                && t.has(205)
+        })
+        .expect("guard with side-glance anims 204/205 in H04");
+    let gs = s.ai.npcs[g].sprite;
+    lock_other_npcs(&mut s, &[g]);
+
+    // Clear level seek points so the guard enters the 4-way spot search immediately.
+    s.ai.seek_points.clear();
+    let at = s.feet_of(gs);
+    let mut ai = std::mem::take(&mut s.ai);
+    ai.start_seek_search(&mut s, g, at, BODY_SEARCH_RADIUS, 1);
+    s.ai = ai;
+
+    let mut glance_start: Option<u64> = None;
+    let mut glance_end: Option<u64> = None;
+    let mut saw_glance_anim = false;
+    let mut saw_until_zero = false;
+    for t in 2..=120 {
+        s.step(t);
+        let sub_now = s.ai.npcs[g].sub;
+        if sub_now == sub::SEEKPOINT_LOOKING_LEFT_OR_RIGHT {
+            if glance_start.is_none() {
+                glance_start = Some(t);
+            }
+            if s.ai.npcs[g].until == 0 {
+                saw_until_zero = true;
+            }
+            if matches!(s.sprites[gs].anim, 202..=205) {
+                saw_glance_anim = true;
+            }
+        } else if glance_start.is_some() && glance_end.is_none() {
+            glance_end = Some(t);
+            break;
+        }
+    }
+    let start = glance_start.expect("guard never entered SEEKPOINT_LOOKING_LEFT_OR_RIGHT");
+    let end = glance_end.expect("guard never exited SEEKPOINT_LOOKING_LEFT_OR_RIGHT");
+    let duration = end - start;
+    assert!(saw_until_zero, "animation-driven side glance should leave until == 0");
+    assert!(saw_glance_anim, "side glance must play soldier glance animations 202..=205");
+    assert_ne!(
+        duration, 20,
+        "side glance must end with its animation pair (26 or 46 ticks), not a fixed 20-tick timer"
+    );
+    assert!(
+        (24..=52).contains(&duration),
+        "unexpected side-glance animation duration {duration} ticks"
+    );
+}
+
+/// `FUN_0043a220` (`0x43a2cf..0x43a391`) + `FUN_0043d530` (`0x43d593..0x43d6ae`): a searching
+/// soldier with intel skill `>= 30` registers visible beggars and walks up to inspect them
+/// (`0x4f SEEKPOINT_APPROACHING_BEGGAR` → `0x50 SEEKPOINT_IDENTIFYING_BEGGAR_1`), whereas a
+/// low-intel soldier (`< 30`) does not.
+#[test]
+fn seek_intel_soldier_inspects_visible_beggar() {
+    let Some(gd) = test_game_data() else { return };
+    let mut s = Scene::load(&gd, "H12_Not_MP").unwrap();
+    s.ai.enabled = true;
+    s.ai.perception = true;
+
+    let beggar = s
+        .world
+        .beggars
+        .beggars
+        .iter()
+        .find(|b| !s.sprites[b.sprite].hidden)
+        .expect("visible beggar in H12")
+        .sprite;
+    let bpos = s.feet_of(beggar);
+    s.set_blipped(beggar, false);
+
+    // Find a high-intel (`>= 30`) guard and a low-intel (`< 30`) guard (if present).
+    let hi_g = (0..s.ai.npcs.len())
+        .find(|&idx| {
+            let sp = s.ai.npcs[idx].sprite;
+            s.ai.npcs[idx].role == Role::Guard
+                && !s.sprites[sp].hidden
+                && s.soldier_intel(sp) >= SEEK_INTEL_BEGGAR_MIN
+        })
+        .expect("soldier with intel >= 30 in H12");
+    let gs = s.ai.npcs[hi_g].sprite;
+    s.set_blipped(gs, false);
+    lock_other_npcs(&mut s, &[hi_g]);
+
+    // Place the guard nearby facing the beggar on a walkable cell.
+    let near = s
+        .nav
+        .as_ref()
+        .and_then(|nav| {
+            [(80.0, 0.0), (-80.0, 0.0), (0.0, 80.0), (0.0, -80.0), (60.0, 60.0)]
+                .into_iter()
+                .map(|(dx, dy)| (bpos.0 + dx, bpos.1 + dy))
+                .find(|&p| nav.resolve(p, None, 4).is_some())
+        })
+        .expect("walkable spot near beggar");
+    let face = dir_from_vector(bpos.0 - near.0, bpos.1 - near.1);
+    if let Some(m) = s.sprites[gs].motion.as_deref_mut() {
+        m.pos = near;
+        m.area = None;
+        m.dir = face;
+    }
+    s.sprites[gs].pos = (near.0.round() as i32, near.1.round() as i32);
+    s.ai.npcs[hi_g].home = (near, face);
+    s.ai.npcs[hi_g].head = 0.0;
+
+    // Hide heroes so the guard doesn't attack a hero instead of searching.
+    for h in s.heroes() {
+        s.sprites[h].hidden = true;
+    }
+
+    let mut ai = std::mem::take(&mut s.ai);
+    ai.start_seek_search_with_flags(&mut s, hi_g, near, BODY_SEARCH_RADIUS, SEEK_FLAG_DEFAULT, 1);
+    s.ai = ai;
+
+    let mut saw_approach = false;
+    let mut saw_identify = false;
+    for t in 2..=200 {
+        s.step(t);
+        match s.ai.npcs[hi_g].sub {
+            sub::SEEKPOINT_APPROACHING_BEGGAR => saw_approach = true,
+            sub::SEEKPOINT_IDENTIFYING_BEGGAR_1 => {
+                saw_identify = true;
+                break;
+            }
+            _ => {}
+        }
+    }
+    assert!(
+        saw_approach || saw_identify,
+        "intel >= 30 searcher did not inspect visible beggar (final sub={:#x})",
+        s.ai.npcs[hi_g].sub
+    );
+    assert!(saw_identify, "intel >= 30 searcher never reached SEEKPOINT_IDENTIFYING_BEGGAR_1");
+
+    // Verify a soldier with intel < 30 does NOT queue the beggar.
+    let mut s2 = Scene::load(&gd, "H12_Not_MP").unwrap();
+    if let Some(lo_g) = (0..s2.ai.npcs.len()).find(|&idx| {
+        let sp = s2.ai.npcs[idx].sprite;
+        s2.ai.npcs[idx].role == Role::Guard
+            && !s2.sprites[sp].hidden
+            && s2.soldier_intel(sp) < SEEK_INTEL_BEGGAR_MIN
+    }) {
+        let lo_sp = s2.ai.npcs[lo_g].sprite;
+        s2.set_blipped(beggar, false);
+        s2.set_blipped(lo_sp, false);
+        if let Some(m) = s2.sprites[lo_sp].motion.as_deref_mut() {
+            m.pos = near;
+            m.area = None;
+            m.dir = face;
+        }
+        s2.sprites[lo_sp].pos = (near.0.round() as i32, near.1.round() as i32);
+        for h in s2.heroes() {
+            s2.sprites[h].hidden = true;
+        }
+        lock_other_npcs(&mut s2, &[lo_g]);
+        let mut ai2 = std::mem::take(&mut s2.ai);
+        ai2.start_seek_search_with_flags(&mut s2, lo_g, near, BODY_SEARCH_RADIUS, SEEK_FLAG_DEFAULT, 1);
+        s2.ai = ai2;
+        for t in 2..=80 {
+            s2.step(t);
+            assert_ne!(s2.ai.npcs[lo_g].sub, sub::SEEKPOINT_APPROACHING_BEGGAR);
+            assert_ne!(s2.ai.npcs[lo_g].sub, sub::SEEKPOINT_IDENTIFYING_BEGGAR_1);
+        }
+    }
+}
+
+/// Scroll hand-over (`FUN_0048be40` + soldier vfuncs `0x4a4aa0` / `0x4a4c30`):
+/// 1. When a hero orders `order_take_npc_scroll` on a walking friendly NPC, the NPC stops and faces
+///    the hero during the hand-over.
+/// 2. Live, unblipped soldiers holding a scroll (`AttachScrollToNPC`) are talkable via
+///    `npc_scroll_for` / `order_take_npc_scroll`; blipped or downed soldiers are rejected, and
+///    armoured bosses (`vfunc +0xf8`) refuse non-Robin heroes (`vfunc +0x168`) while admitting Robin.
+#[test]
+fn scroll_handover_stops_and_faces_npc_and_allows_soldiers() {
+    let Some(gd) = test_game_data() else { return };
+    let mut s = Scene::load(&gd, "H01_Lin_VL").unwrap();
+    s.ai.enabled = true;
+    s.ai.perception = false;
+
+    let heroes = s.heroes();
+    let robin = heroes
+        .iter()
+        .copied()
+        .find(|&h| s.sprites[h].label.starts_with("RobinHood"))
+        .expect("RobinHood in H01");
+    let scroll = 0usize;
+    assert!(!s.world.scrolls.scrolls.is_empty());
+
+    // 1. Friendly/civilian NPC stops and faces hero during scroll hand-over.
+    let civ = (0..s.ai.npcs.len())
+        .find(|&idx| {
+            let sp = s.ai.npcs[idx].sprite;
+            s.ai.npcs[idx].role == Role::Civilian
+                && !s.sprites[sp].hidden
+                && s.actions.npcs.get(&sp).is_some_and(|n| !n.down())
+        })
+        .expect("visible civilian in H01");
+    let cs = s.ai.npcs[civ].sprite;
+    s.set_blipped(cs, false);
+    lock_other_npcs(&mut s, &[civ]);
+
+    let cpos = s.feet_of(cs);
+    // Place hero ~90 px away on a reachable walkable tile so take_pending is active for several ticks.
+    let hpos = s
+        .nav
+        .as_ref()
+        .and_then(|nav| {
+            [(95.0, 0.0), (-95.0, 0.0), (0.0, 95.0), (0.0, -95.0), (80.0, 80.0)]
+                .into_iter()
+                .map(|(dx, dy)| (cpos.0 + dx, cpos.1 + dy))
+                .find(|&p| nav.resolve(p, None, 4).is_some())
+        })
+        .expect("walkable hero spot near civilian");
+    if let Some(m) = s.sprites[robin].motion.as_deref_mut() {
+        m.pos = hpos;
+        m.area = None;
+    }
+    s.sprites[robin].pos = (hpos.0.round() as i32, hpos.1.round() as i32);
+    let expected_dir = dir_from_vector(hpos.0 - cpos.0, hpos.1 - cpos.1);
+    let away_dir = (expected_dir + 8) & 15;
+    if let Some(m) = s.sprites[cs].motion.as_deref_mut() {
+        m.dir = away_dir;
+    }
+
+    // Give the civilian an active walk away from the hero first.
+    let walk_dst = (cpos.0 + (cpos.0 - hpos.0), cpos.1 + (cpos.1 - hpos.1));
+    let _ = s.order_move(&[cs], walk_dst, false);
+    s.world.beggars.held.push((cs, scroll));
+
+    assert_eq!(s.npc_scroll_for(robin, cs), Some(scroll));
+    s.order_take_npc_scroll(robin, cs).expect("take scroll order on civilian");
+    assert_eq!(s.world.beggars.take_pending, Some((robin, cs)));
+
+    // Step while pending: NPC must stay halted and facing the hero.
+    s.step(1);
+    let halted = s.sprites[cs].motion.as_deref().is_none_or(|m| !m.is_moving());
+    assert!(halted, "NPC should halt during scroll hand-over");
+    let cur_dir = s.sprites[cs].motion.as_deref().map_or(away_dir, |m| m.dir);
+    assert_eq!(cur_dir, expected_dir, "NPC should turn to face the hero during scroll hand-over");
+
+    // Step until the hero reaches the NPC and takes the scroll.
+    for t in 2..=120 {
+        s.step(t);
+        if s.world.beggars.take_pending.is_none() {
+            break;
+        }
+    }
+    assert!(s.world.beggars.take_pending.is_none(), "scroll hand-over did not complete");
+    assert!(s.world.beggars.held_scroll(cs).is_none(), "NPC still holds scroll after hand-over");
+
+    // 2. Soldier click handler (`0x4a4aa0` + `0x4a4c30` → `0x48be40`): soldiers holding scrolls
+    //    can be talked to once unblipped; blipped/downed are rejected; armoured bosses require Robin.
+    let mut s2 = Scene::load(&gd, "H04_Lei_VL").unwrap();
+    let heroes2 = s2.heroes();
+    let robin2 = heroes2
+        .iter()
+        .copied()
+        .find(|&h| s2.sprites[h].label.starts_with("RobinHood"))
+        .expect("RobinHood in H04");
+    let other_hero = heroes2
+        .iter()
+        .copied()
+        .find(|&h| !s2.sprites[h].label.starts_with("RobinHood"))
+        .expect("non-Robin hero in H04");
+    let guard = s2
+        .ai
+        .npcs
+        .iter()
+        .find(|n| {
+            n.role == Role::Guard
+                && !s2.sprites[n.sprite].hidden
+                && s2.actions.npcs.get(&n.sprite).is_some_and(|st| !st.down() && !st.armoured)
+        })
+        .expect("unarmoured enemy guard in H07")
+        .sprite;
+    s2.world.beggars.held.push((guard, 0));
+
+    // Blipped soldier is rejected (`0x48b1ba`), unblipped enemy soldier is talkable (`0x4a4d51`).
+    s2.set_blipped(guard, true);
+    assert_eq!(s2.npc_scroll_for(robin2, guard), None, "blipped soldier must not be talkable");
+    s2.set_blipped(guard, false);
+    assert_eq!(
+        s2.npc_scroll_for(robin2, guard),
+        Some(0),
+        "unblipped soldier holding a scroll must be talkable"
+    );
+    assert_eq!(
+        s2.npc_scroll_for(other_hero, guard),
+        Some(0),
+        "non-Robin hero can talk to unarmoured soldier holding a scroll"
+    );
+
+    // Armoured boss (`vfunc +0xf8`) refuses non-Robin (`vfunc +0x168`) before `+0x500` (`0x4a4c4f`).
+    s2.actions.npcs.get_mut(&guard).unwrap().armoured = true;
+    assert_eq!(
+        s2.npc_scroll_for(other_hero, guard),
+        None,
+        "armoured soldier holding a scroll must refuse non-Robin hero"
+    );
+    assert_eq!(
+        s2.npc_scroll_for(robin2, guard),
+        Some(0),
+        "Robin can talk to armoured soldier holding a scroll"
+    );
+
+    // Downed soldier is rejected (`0x4860b0`).
+    s2.actions.npcs.get_mut(&guard).unwrap().armoured = false;
+    s2.on_npc_hit(guard, None, crate::actions::Hit { health: 0, ko: 1000 });
+    assert_eq!(s2.npc_scroll_for(robin2, guard), None, "KO'd soldier must not be talkable");
 }

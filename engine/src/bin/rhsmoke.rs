@@ -331,6 +331,7 @@ fn make_session_state(
         show_minimap: true,
         show_objectives: true,
         show_enemy_fov: false,
+        minimap_reveal: Default::default(),
         music_track: None,
         music_pos_secs: 0.0,
     }

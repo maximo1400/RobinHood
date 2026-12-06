@@ -196,7 +196,7 @@ Tags: **[obs]** observed in Game.exe or game files, **[inf]** inferred, **[unk]*
     Otherwise `FUN_0048c380` (generic human): conscious NPC with `+0x500 != 0` → `0xf8` (talk) **[obs]**.
     `DEFAULT.RES CUR 0x67` / `0x68` = `24×22` hand holding out a purse (normal / refused) **[data]**.
     Engine: `CursorKind::GiveMoney` / `GiveMoneyShort` (`CUR_GIVE_MONEY` / `CUR_GIVE_MONEY_SHORT`),
-    `CursorKind::Talk` over a non-hostile NPC holding a scroll (`game::context_cursor`) **[obs]**.
+    `CursorKind::Talk` over an unblipped, non-disabled NPC holding a scroll (`game::context_cursor`) **[C]**.
   - Action: not dead / KO, `+0x500 == 0` (no scroll attached by `AttachScrollToNPC` → `FUN_0048ec00`), beggar,
     named hero, purse ≥ 50 → element `0x71` (hero → beggar), approach 36 px (`0x24`), beggar `+0x6fc = 3`.
     A beggar holding a scroll falls back to `FUN_0048be40` (the generic human action) **[obs]**.
@@ -209,9 +209,23 @@ Tags: **[obs]** observed in Game.exe or game files, **[inf]** inferred, **[unk]*
     non-zero). So it is "talk", not pickpocket; a knocked-out carrier drops it (engine, **[I]**).
     Engine: `Scene::{npc_scroll_for, order_take_npc_scroll}`, `BeggarSystem::{held, take_pending, step_take,
     take_now, detached}` (reach `NPC_SCROLL_REACH` = 50), `ScriptRuntime::sync_beggars` clears the
-    entity's `carried_scroll`; main.rs `context_order` runs it before `order_context` (non-hostile NPCs only
-    **[inf]**: soldier action vfuncs not decoded). The NPC is not stopped / turned (`0x7f` / `0x80` / `0x1b`
-    are AI-side) **[unk/impl]**. Test: `world::beggars::tests::hero_takes_scroll_held_by_npc`.
+    entity's `carried_scroll`; main.rs `context_order` runs it before `order_context`. During `take_pending`
+    and immediate hand-over, `Ai::step` / `Ai::halt_and_face` stop the NPC (when `< ATTACKING`) and turn it
+    to face the hero (`0x7f` / `0x1b` / `0x80`) **[C]**.
+  - **Soldiers holding scrolls (`RHElementActorSoldier` vtable `0x677ff4`)** **[C]**:
+    - Filter `+0x18` (`0x4a4aa0`, `0x4a4bf6`): for action mode `3`, when `[esi+0x500] != 0`, delegates to
+      generic human filter `0x48af40(..., 3)` (`0x48b1b0`: admits when `+0x500 != 0`, unblipped `+0x8 == 0`,
+      and not disabled `0x4860b0 == 0`).
+    - Click `+0x20` (`0x4a4c30`): first refuses armoured bosses (`vfunc +0xf8`, `profile+0x5c & 8`) for
+      non-Robin heroes (`vfunc +0x168`, `PC+0x5f5 == 0`) with element `0x52` (`0x4a4c4f..0x4a4cbf`). Then,
+      if blipped, dead, KO, allied (`vfunc +0x130 != 1`), **or holding a scroll (`[ebp+0x500] != 0`, `0x4a4d51`)**,
+      it jumps to `0x4a5168` → `FUN_0048be40` (talk & take scroll). Thus live, unblipped soldiers holding an
+      attached scroll can be talked to (allied or hostile; armoured bosses by Robin only).
+    - Cursor `+0x1c` (`0x4a5190`): falls back to `0x48c380` only when dead/KO; live soldiers return `0x23`
+      (refused armoured boss) or `0x40` (sword) even with `+0x500 != 0`; the engine shows `CursorKind::Talk`
+      via `npc_scroll_for` **[eng]**.
+    - Tests: `world::beggars::tests::hero_takes_scroll_held_by_npc`,
+      `ai::tests::scroll_handover_stops_and_faces_npc_and_allows_soldiers`.
   - PC accept `FUN_00494920`: element `0x71` → order `0x7d` = 125. Dispatcher `FUN_00496510` case `0x11`
     (`0x49a49a`): hero turns to the beggar and plays anim 125; at its end a civilian target gets element `0x76`
     (type-9 target: `0x9b`), then `FUN_0049b520(1, -50)` + `FUN_00450b60(1, -50)`: purse − 50.
@@ -240,8 +254,9 @@ Tags: **[obs]** observed in Game.exe or game files, **[inf]** inferred, **[unk]*
     `GetScrollStatus` mirror). main.rs `observe_beggars` drains `BeggarEvent::Paid` after every sim tick:
     the bark goes to `GameplayAudio::on_npc_remark` (global id + priority: `10` → high, `0` when paid
     out → low, dialogue bus) and the revealed scrolls to `Hud::reveal_scrolls` (`MinimapReveal`). Saves
-    (v11) keep `paid_counts`, the held-scroll lists and the take-scroll order; scroll statuses were
-    already saved (`world.scrolls` + script `scroll_status`).
+    (v11+) keep `paid_counts`, the held-scroll lists and the take-scroll order; scroll statuses were
+    already saved (`world.scrolls` + script `scroll_status`); v12 also saves `Hud::reveal` (`MinimapReveal`)
+    in `SessionState::minimap_reveal` (`save::tests::minimap_reveal_queue_round_trip`).
     Tests: `script::tests::h12_beggar_sells_scroll_locations`,
     `script::tests::beggar_uses_campaign_money_and_deducts_back_to_campaign`,
     `world::beggars::tests::sell_info_barks_and_statuses`,

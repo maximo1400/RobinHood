@@ -467,8 +467,12 @@ Code: `ai/mod.rs` `perceive_items` / `behave_items`; `actions/items.rs`.
   - **Picking.** Points are popped nearest first while the running total is below the target.
     - A point is picked when `rand % 100 < availability`. It goes into a random slot of the pick list, and the
       total grows by `availability / 100`.
-    - Flag 8 makes the target `rand(target / 10 .. target)` plus bark `0x14`. This branch is not implemented
-      **[unk: flag 8 comes from `FUN_00438cb0(10, 0)`]**.
+    - Flag 8 makes the target `FUN_00416800(0, floor(target × 0.1), target)` (`lo + 50·(hi − lo)/100` in
+      release builds, since `FUN_00416740`'s 6 globals are only ever zeroed and it returns `50`), after
+      calling `0x486f50(0x14, 1)` (a release-build no-op `ret 8`, not a bark). Flag 8 is passed by `0x43ccc0`
+      when `profile +0x58 == 0`, `FUN_00438cb0(10, 0)` (`profile +0x36 >= 50`), and no chief (`[ai+0x90] == 0`),
+      and cleared in `FUN_0043a220` if the nearest candidate has availability `< 90` (`0x43a807`) or a nearby
+      alerted searcher within 500 px (`0x49..=0x51`) already holds flag 8 (`0x43a957`) **[C]**.
   - **Route order (`0x43d0c0`, cheapest insertion from `pos`).**
     - Appending costs `|last→new| + 100·(new.layer − last.layer)`.
     - Inserting before `j` costs `|prev→new| + |new→j| − |prev→j|`, plus 200 for each layer change.
@@ -483,9 +487,13 @@ Code: `ai/mod.rs` `perceive_items` / `behave_items`; `actions/items.rs`.
     the stop, sets `+0x39`, and walks there in `(3, 0x49)`.
   - At the stop (`0x427c61`), each direction gets `(3, 0x4a SEEKPOINT_WATCHING)` facing it for 20 ticks, then
     `(3, 0x4b)`, a random side glance.
-    - The glance ends on its animation in the original. The engine uses 20 ticks **[inf]**.
-  - An empty route ends the search: `vfunc 0(0)`, then bark `0x2d` when `(flags & 0x18) == 0`. The bark is not
-    wired.
+    - `0x427cc0` calls `FUN_0043d890(2 | 3)` (elements `0x87`/`0x88` → soldier accept `0x4a2590` anims
+      `205`/`204` alert or `203`/`202` calm) and `0x427cf6` ends `(3, 0x4b)` on event `5` (`DONE` = animation
+      finish) **[C]**. Engine: `Scene::npc_side_glance` queues the animation pair and exits when it finishes
+      (20-tick fallback only if an `.rhs` lacks `202..=205`).
+  - An empty route ends the search: `vfunc 0(0)`, then bark `0x2d` (`FUN_00418c40(0x2d, 0)` = global remark 45
+    `SD_RETURN_POST`, priority Low) when `(flags & 0x18) == 0` (`0x43d6ca..0x43d6ee`) **[C]**. Engine:
+    `AiEvent::SearchNothingFound` → `audio::triggers` (`npc_sit::SD_RETURN_POST`).
   - Engine-only choices **[inf]**:
     - A level point the guard cannot path to is skipped.
     - An unreachable search spot is looked at from where the guard stands.
@@ -519,7 +527,7 @@ Code: `ai/mod.rs` `perceive_items` / `behave_items`; `actions/items.rs`.
     |---|---|---|---|
     | `0x4a1cc0` (`vfunc +0x124`) | melee skill | `+0x3e` | 0.5 / 2.0 / 100 |
     | `0x4a5ba0` (`vfunc +0x128`) | ranged skill (then × `(1 − 0.01·drunk)`) | `+0x3c` | 0.5 / 2.0 / 100 |
-    | `0x438600` | "intel", gates the radio call in `FUN_0043a220` (`> 0x1d`) | `+0x32` | 0.5 / 2.0 / 100 |
+    | `0x438600` | "intel", gates beggar inspection in `FUN_0043a220` (`>= 30`) and bush checks (`0x438821`) | `+0x32` | 0.5 / 2.0 / 100 |
     | `0x4a1d00` / `0x435ec6` | health, skipped for armoured actors (`vfunc +0xf8`) | `+0x30` | 0.5 / 1.5 / 10000 |
   - The bow aim timer is `(110 − ranged skill) / 2` ticks in `(4, 0xb2)` (`0x42af45`, `0x431d2c`).
   - Engine: `sword::scale_by_difficulty`, `Scene::set_difficulty` (applied once at mission load from
@@ -527,5 +535,18 @@ Code: `ai/mod.rs` `perceive_items` / `behave_items`; `actions/items.rs`.
     saved soldier health and difficulty, and closing Options mid-mission does not rescale live soldiers or
     rewrite an active campaign's difficulty), and `Scene::soldier_skill` / `melee_skill` / `ranged_skill` /
     `soldier_intel` / `soldier_max_health`.
-  - The intel radio call itself is not wired **[unk]**.
+- **Intel beggar inspection (`0x438600` in `FUN_0043a220` `0x43a2cf..0x43a391` & `FUN_0043d530` `0x43d593..0x43d6ae`)** **[C]**:
+  - Disassembling all 5 callers of `0x438600` (`0x438821`, `0x43a2d1`, `0x440fb5`, `0x440fc8`, `0x48c660`)
+    corrects the earlier "intel radio call" assumption: `FUN_0043a220` does **not** radio other soldiers.
+  - When `intel >= 30` (`> 0x1d`) and `[esi+0x351] == 0`, `FUN_0043a220` clears the soldier's own seen-list #5
+    (`+0x608`, beggars) and registers every actor passing `(type & 7) == 4` and `FUN_00485990` (civilian beggar
+    `kind == 4` via `0x470ca0`, or PC in beggar-disguise posture `0x14`) via `FUN_0048c700(this, actor, 5)`.
+    `0x48c660` also notifies searching (`0x49..=0x51`) soldiers with `intel >= 30` when a nearby actor begs.
+  - `FUN_0043d530` drains the soldier's queued beggars (`[esi+0x78]`) before the next seek point: walking up in
+    `(3, 0x4f SEEKPOINT_APPROACHING_BEGGAR)` then inspecting in `(3, 0x50 SEEKPOINT_IDENTIFYING_BEGGAR_1)`
+    (`0x427ed8..0x4280d0`: bark `0x30`, timer `50` ticks for real beggars / `100` for disguised PCs).
+  - Engine: `Ai::perceive_beggars`, `Ai::seek_beggars`, `sub::SEEKPOINT_APPROACHING_BEGGAR` /
+    `SEEKPOINT_IDENTIFYING_BEGGAR_1`, saved in `.rhsav` v12 alongside `seek_flags`.
+  - Tests: `ai::tests::seek_quick_search_shrinks_clears_and_controls_nothing_found_bark`,
+    `ai::tests::seek_side_glance_ends_on_animation_finish`, `ai::tests::seek_intel_soldier_inspects_visible_beggar`.
 
