@@ -249,6 +249,27 @@ pub fn hear(listener: [f32; 3], source: [f32; 3], radius: f32, deafness: f32) ->
 }
 
 /// Ground distance with y stretched (`FUN_005df550` + `* 1.7434468`).
+/// Marian's listen reach test (`FUN_004a05f0`): `dx² + (1.7434·dy)² + dz² < range²` [bin].
+pub fn within_listen(a: [f32; 3], b: [f32; 3], range: f32) -> bool {
+    let d = [b[0] - a[0], (b[1] - a[1]) * Y_STRETCH, b[2] - a[2]];
+    d[0] * d[0] + d[1] * d[1] + d[2] * d[2] < range * range
+}
+
+/// Stuteley disguised as a beggar (posture 0x14, `crate::actions::disguise`) does not feed the
+/// sight meter of `observer` unless that observer saw him change (byte `+0x7e4` set by
+/// `FUN_00488f60` while order 0xf6 / 0xf7 plays in view) **[inf: the exemption itself]**.
+pub fn disguise_hides(scene: &crate::scene::Scene, observer: usize, hero: usize) -> bool {
+    scene.is_disguised(hero) && !scene.disguise_witnessed(observer, hero)
+}
+
+/// `FUN_00488f60`: an observer that sees `hero` (value > 0) while the disguise anim 246 / 247 plays
+/// remembers it saw him change [bin].
+pub fn note_disguise_change(scene: &mut crate::scene::Scene, observer: usize, hero: usize) {
+    if scene.disguise_changing(hero) {
+        scene.note_disguise_witness(observer, hero);
+    }
+}
+
 pub fn dist3(a: [f32; 3], b: [f32; 3]) -> f32 {
     let d = [b[0] - a[0], (b[1] - a[1]) * Y_STRETCH, b[2] - a[2]];
     (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt()

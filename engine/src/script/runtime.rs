@@ -338,6 +338,7 @@ impl ScriptRuntime {
         self.sync_actions(scene);
         self.sync_from_scene(scene);
         self.sync_ai(scene);
+        self.spy_unblips(scene);
         self.update_hero_sight_unblips(scene);
         self.scrolls_taken(scene);
         self.bonuses_taken(scene);
@@ -577,6 +578,9 @@ impl ScriptRuntime {
                 }
                 crate::world::TargetEvent::Heal { target, hero } => {
                     (target, hero, "ActivatedByHeal", None)
+                }
+                crate::world::TargetEvent::Listen { target, hero } => {
+                    (target, hero, "ActivatedByListenable", None)
                 }
                 crate::world::TargetEvent::Interact { target, hero, kind } => {
                     scene.play_hero_action(hero, kind.hero_action());
@@ -896,6 +900,24 @@ impl ScriptRuntime {
         for (sprite, path, wp) in reached {
             if let Some(e) = self.host.world.entities.iter().position(|e| e.sprite == Some(sprite)) {
                 self.reach_point(path, wp, e);
+            }
+        }
+    }
+
+    /// Marian's listen (`0x496510` case 0x39, `crate::actions::disguise`): blipped civilians and
+    /// soldiers within 750 iso px of her (`FUN_004a05f0`, no line of sight) are unblipped (vfunc
+    /// +0x34) [bin].
+    fn spy_unblips(&mut self, scene: &mut Scene) {
+        for h in scene.take_spy_reveals() {
+            let hp = scene.ai.point3(scene, h);
+            for e in &mut self.host.world.entities {
+                if !e.blipped || !e.present() || !matches!(e.kind, EntityKind::Soldier | EntityKind::Civilian) {
+                    continue;
+                }
+                let Some(si) = e.sprite else { continue };
+                if crate::ai::perception::within_listen(hp, scene.ai.point3(scene, si), crate::actions::disguise::LISTEN_RANGE) {
+                    e.blipped = false;
+                }
             }
         }
     }

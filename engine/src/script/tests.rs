@@ -1029,29 +1029,138 @@ fn embtut_wreck_tresor_and_gold() {
     assert_eq!(rt.outcome(), Some(super::host::Outcome::Victory), "picking up the gold wins Debut");
 }
 
-/// H02 (Nottingham) round prison tower: the cutaway interior (walk areas 6 = stair ring, 7 = floor)
-/// is reachable from the street through gate 81 and gate 83, whose patches only swap lock flags and
-/// whose `SetDoorActivation` (#191) calls only toggle door trigger sectors.
+/// Centre of flat `FARM` door `d`'s frame polygon.
+fn door_frame_centre(scene: &Scene, d: usize) -> (f32, f32) {
+    let door = scene.level.buildings.iter().flat_map(|b| b.doors.iter()).nth(d).unwrap();
+    let n = door.poly.len() as f32;
+    door.poly.iter().fold((0.0, 0.0), |a, p| (a.0 + p.0 as f32 / n, a.1 + p.1 as f32 / n))
+}
+
+/// Put hero sprite `h` at `pos` in walk area `area` (layer `layer`), standing.
+fn place_hero(scene: &mut Scene, h: usize, pos: (f32, f32), area: Option<usize>, layer: u16) {
+    let sp = &mut scene.sprites[h];
+    let a = sp.object().anchor;
+    let m = sp.motion.as_deref_mut().unwrap();
+    (m.pos, m.area, m.layer) = (pos, area, layer);
+    m.path.clear();
+    m.next = 0;
+    sp.pos = m.feet();
+    sp.origin = (sp.pos.0 - a.0 as i32, sp.pos.1 - a.1 as i32);
+}
+
+fn run_ticks(scene: &mut Scene, rt: &mut ScriptRuntime, ticks: std::ops::Range<u64>) {
+    for t in ticks {
+        scene.step(t);
+        rt.tick(scene);
+        rt.apply(scene);
+    }
+}
+
+/// H02 (Nottingham) round prison tower: StartUp switches off the trigger sectors of gates 83/84
+/// (`SetDoorActivation` #191), so the inner gate 83 shows no door cursor and refuses the
+/// click-through order until a PC steps into `prison02_800003cb` (the street-side doorstep of
+/// gate 81), whose `EnterZone` turns 83/84 on and the entrance gates 81/82 off. Route planning
+/// ignores the trigger flag (`0x51abe0`), so the interior stays reachable through 81 and 83.
 #[test]
 fn h02_prison_tower_interior_reachable() {
     let Some(gd) = test_game_data() else { return };
     let (mut scene, mut rt) = runtime(&gd, "H02_Not_EC");
     rt.popup_auto_close = Some(5);
     rt.start(&scene);
-    for t in 1..60 {
-        scene.step(t);
-        rt.tick(&mut scene);
-        rt.apply(&mut scene);
-    }
+    run_ticks(&mut scene, &mut rt, 1..60);
     assert!(rt.errors.is_empty(), "{:?}", rt.errors);
     let nav = scene.nav.as_ref().unwrap();
+    let (l81, l83) = (nav.door_links[81].unwrap(), nav.door_links[83].unwrap());
     let street = nav.locate((400.0, 2300.0), Some(0)).expect("street area");
-    let floor = nav.door_links[83].map(|li| nav.links[li].b.area).expect("gate 83 link");
+    let floor = nav.links[l83].b.area;
     let floor_pos = (470.0, 2120.0);
     assert!(nav.areas[floor].contains(floor_pos), "floor area {floor}");
     let path = nav.find_path(street, (400.0, 2300.0), floor, floor_pos).expect("tower interior reachable");
     let gates: Vec<_> = path.iter().filter_map(|p| p.link).collect();
-    assert!(gates.contains(&nav.door_links[81].unwrap()), "enters through gate 81: {gates:?}");
+    assert!(gates.contains(&l81) && gates.contains(&l83), "through gates 81 and 83: {gates:?}");
+    // Closed at start: gate 83's trigger is off, so it is not hot and the door order is refused.
+    assert!(nav.links[l81].trigger_active && !nav.links[l83].trigger_active);
+    let (c81, c83) = (door_frame_centre(&scene, 81), door_frame_centre(&scene, 83));
+    assert_eq!(scene.door_at(c81), Some(l81), "gate 81 hot");
+    assert_ne!(scene.door_at(c83), Some(l83), "gate 83 not hot at start");
+    let robin = *scene.heroes().iter().find(|&&h| scene.sprites[h].label.starts_with("RobinHood")).unwrap();
+    assert_eq!(scene.order_through_door(&[robin], l83, false), 0, "gate 83 order refused");
+    // A PC on gate 81's doorstep runs prison02's EnterZone.
+    let step = (300.0, 2258.0);
+    let area = scene.nav.as_ref().unwrap().locate(step, Some(0));
+    place_hero(&mut scene, robin, step, area, 0);
+    run_ticks(&mut scene, &mut rt, 60..64);
+    assert!(rt.errors.is_empty(), "{:?}", rt.errors);
+    assert!(scene.is_gate_open(83) && scene.is_gate_open(84), "83/84 on after prison02");
+    assert!(!scene.is_gate_open(81) && !scene.is_gate_open(82), "81/82 off after prison02");
+    assert_eq!(scene.door_at(c83), Some(l83), "gate 83 hot after prison02");
+    assert_ne!(scene.door_at(c81), Some(l81), "gate 81 no longer hot");
+}
+
+/// H01 (Lincoln) door state at mission start: StartUp's `SetDoorActivation(0)` leaves gates 8, 20,
+/// 21, 23, 25 and 37 without a hot trigger sector (gates 0, 4, 5, 22 are switched off only by a later
+/// message), and `SetGateFlag8c` (#186) PC-locks gates 20 and 28. The deactivated gate 8 shows no
+/// door cursor; the active, PC-locked, link-less building door 28 shows the padlock.
+#[test]
+fn h01_gate_start_state() {
+    let Some(gd) = test_game_data() else { return };
+    let (mut scene, mut rt) = runtime(&gd, "H01_Lin_VL");
+    rt.popup_auto_close = Some(5);
+    rt.start(&scene);
+    run_ticks(&mut scene, &mut rt, 1..60);
+    assert!(rt.errors.is_empty(), "{:?}", rt.errors);
+    for g in [8, 20, 21, 23, 25, 37] {
+        assert!(!scene.is_gate_open(g), "gate {g} trigger off at start");
+    }
+    for g in [0, 4, 5, 6, 22, 28] {
+        assert!(scene.is_gate_open(g), "gate {g} trigger on at start");
+    }
+    let p = &scene.world.patches;
+    assert!(p.gate_flag(20, 0) && p.gate_flag(28, 0), "#186 PC locks on gates 20 and 28");
+    let nav = scene.nav.as_ref().unwrap();
+    let l8 = nav.door_links[8].unwrap();
+    assert!(!nav.links[l8].trigger_active);
+    assert_eq!(scene.door_at(door_frame_centre(&scene, 8)), None, "deactivated gate 8 is not hot");
+    assert_eq!(scene.locked_door_frame_at(door_frame_centre(&scene, 28)), Some(28), "gate 28 padlock");
+    assert_eq!(scene.locked_door_frame_at(door_frame_centre(&scene, 20)), None, "gate 20 trigger off");
+}
+
+/// H01 drawbridge: the rope mechanism (BOOM target slot 4, actor 99, flag `0x0002`) starts
+/// deactivated by StartUp; a PC crossing `ZP01TourPtLevis` on the rampart in front of the tower door
+/// (gate 10) activates it (also done by the `Beggarpatch01` scroll). Robin can then cut it from the
+/// tower room (Lever order), which activates the bridge patches 4 and 3.
+#[test]
+fn h01_drawbridge_mechanism_after_tower_zone() {
+    let Some(gd) = test_game_data() else { return };
+    let (mut scene, mut rt) = runtime(&gd, "H01_Lin_VL");
+    rt.popup_auto_close = Some(5);
+    rt.start(&scene);
+    run_ticks(&mut scene, &mut rt, 1..30);
+    let ti = rt.host.world.entities[99].slot;
+    assert_eq!(rt.host.world.entities[99].name.as_deref(), Some("mecanisme_pont_levis_800001e9"));
+    let hot = (1215.0, 1740.0);
+    assert!(!scene.world.targets.targets[ti].active);
+    assert_eq!(scene.target_at_tick(hot, 30), None, "mechanism not hot before the zone");
+    // A PC on the rampart in front of the tower door (gate 10) runs ZP01TourPtLevis's EnterZone.
+    let robin = *scene.heroes().iter().find(|&&h| scene.sprites[h].label.starts_with("RobinHood")).unwrap();
+    let zone = (1361.0, 1717.0);
+    let area16 = scene.nav.as_ref().unwrap().locate(zone, Some(2));
+    place_hero(&mut scene, robin, zone, area16, 2);
+    run_ticks(&mut scene, &mut rt, 30..34);
+    assert!(rt.errors.is_empty(), "{:?}", rt.errors);
+    assert!(scene.world.targets.targets[ti].active, "ZP01TourPtLevis activated the mechanism");
+    assert_eq!(scene.target_at_tick(hot, 34), Some(ti), "mechanism hot");
+    assert_eq!(scene.target_interact_kind(robin, ti), Some(crate::world::TargetInteractKind::Lever));
+    // From the rampart Robin walks through gate 10 into the tower room (area 19, layer 2), whose
+    // closest floor is 48.2 px from the rope, not down to the ground below it.
+    assert!(scene.order_interact_target(robin, ti, crate::world::TargetInteractKind::Lever));
+    let area19 = scene.nav.as_ref().unwrap().locate((1250.0, 1760.0), Some(2));
+    let goal = scene.sprites[robin].motion.as_ref().unwrap().path.last().map(|p| p.area);
+    assert_eq!(goal, area19, "approach point in the tower room");
+    run_ticks(&mut scene, &mut rt, 34..300);
+    assert_eq!(scene.sprites[robin].motion.as_ref().unwrap().layer, 2, "cut from the tower room");
+    assert!(rt.errors.is_empty(), "{:?}", rt.errors);
+    assert!(scene.is_patch_active(4) && scene.is_patch_active(3), "drawbridge patches 4 and 3");
 }
 
 /// Leicester (H04) drawbridge mechanisms: Robin cutting a `0x0002` (Lever) target plays order/anim
@@ -1371,3 +1480,4 @@ fn beggar_uses_campaign_money_and_deducts_back_to_campaign() {
     flow.absorb_script(&mut rt, &scene);
     assert_eq!(flow.campaign.as_ref().unwrap().money, 50);
 }
+

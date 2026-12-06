@@ -1719,4 +1719,65 @@ mod tests {
         });
         crate::text::write_rgba_png(&std::path::Path::new(&dir).join("ko_stars_head.png"), w, h, &rgba).unwrap();
     }
+    /// H01 drawbridge tower (`Lincoln - Patch01`, anim flags `[1, 0, 0]`, zone `ZP01TourPtLevis`
+    /// → `ActivatePatch(5)`): inactive, the patch is the closed front wall and its first FACE list
+    /// (2,23) is on; once activated the wall sprite is hidden (`0x550150`, `+9 == 0`) and the second
+    /// list (2,24)/(2,25) is on, so a hero in the cutaway room is drawn (playtest: he vanished
+    /// behind the wall exactly when he entered). `RH_SHOT_DIR=dir` writes
+    /// `h01_tower_closed.png` / `h01_tower_cutaway.png`.
+    #[test]
+    fn h01_drawbridge_tower_cutaway_shows_the_hero() {
+        let Some(gd) = test_game_data() else { return };
+        let mut s = Scene::load(&gd, "H01_Lin_VL").unwrap();
+        s.ai.enabled = false;
+        let patch = s.world.patches.patches.iter().position(|p| p.name == "Lincoln - Patch01").unwrap();
+        let wall = s.world.patches.patches[patch].sprite.unwrap();
+        let nav = s.nav.clone().unwrap();
+        let (area, _) = nav.resolve((1260.0, 1765.0), Some(2), 32).unwrap();
+        let feet = nav.areas[area].nearest_free((1260.0, 1765.0), nav.half, 16).unwrap();
+        let h = s.heroes()[0];
+        {
+            let sp = &mut s.sprites[h];
+            let a = sp.object().anchor;
+            let m = sp.motion.as_deref_mut().unwrap();
+            (m.pos, m.area, m.layer) = (feet, Some(area), nav.areas[area].layer);
+            sp.pos = m.feet();
+            sp.origin = (sp.pos.0 - a.0 as i32, sp.pos.1 - a.1 as i32);
+            sp.sort_y = sp.pos.1;
+        }
+        let bank = SpriteBank::open_game(&gd).unwrap();
+        // Fraction of the hero's opaque pixels removed by the enabled FACE masks.
+        let hidden = |s: &Scene| {
+            let p = s.sprite_placement_at(h, 1).unwrap();
+            let (w, hh, mut px) = bank.decode_565(p.bank_frame).unwrap();
+            let opaque = |px: &[u16]| px.iter().filter(|&&c| c != crate::formats::KEY_TRANSPARENT && c != crate::formats::KEY_TRANSPARENT_ALT).count();
+            let before = opaque(&px);
+            let layer = s.sprites[h].motion.as_deref().unwrap().layer;
+            for i in occlusion::masks_hiding(&s.level, layer, (p.x, p.y, w as i32, hh as i32), feet) {
+                if s.world.patches.is_mask_enabled(i) {
+                    occlusion::apply_mask(&mut px, w as i32, hh as i32, p.x, p.y, &DecodedMask::new(&s.level.masks[i]).unwrap(), None);
+                }
+            }
+            1.0 - opaque(&px) as f32 / before as f32
+        };
+        assert!(!s.is_patch_active(patch));
+        assert!(!s.sprites[wall].hidden, "inactive single-group patch = closed wall, drawn");
+        assert!(hidden(&s) > 0.95, "inside the closed tower the hero is hidden ({})", hidden(&s));
+        let shot = |s: &Scene, name: &str| {
+            let Ok(dir) = std::env::var("RH_SHOT_DIR") else { return };
+            let (vw, vh) = (640u32, 480u32);
+            let mut canvas = Canvas::from_surface(Surface::new(vw, vh, PixelFormat::RGBA32).unwrap()).unwrap();
+            let creator = canvas.texture_creator();
+            let mut sr = SceneRenderer::new(&creator, &bank, s).unwrap();
+            let cam = Camera::centered_on(feet, (vw, vh), 1.5);
+            sr.draw(&mut canvas, s, &cam, 1, DrawOptions::default()).unwrap();
+            let (w, hh, rgba) = read_canvas_rgba(&mut canvas);
+            crate::text::write_rgba_png(&std::path::Path::new(&dir).join(name), w as u32, hh as u32, &rgba).unwrap();
+        };
+        shot(&s, "h01_tower_closed.png");
+        assert_eq!(s.activate_patch(patch, 1), Some(true));
+        assert!(s.sprites[wall].hidden, "activated single-group patch hides the wall overlay");
+        assert!(hidden(&s) < 0.5, "cutaway open: the hero is drawn ({})", hidden(&s));
+        shot(&s, "h01_tower_cutaway.png");
+    }
 }

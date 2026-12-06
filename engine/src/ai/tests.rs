@@ -881,11 +881,12 @@ fn guards_react_to_item_stimuli() {
 fn dynamic_los_toggled_patch_and_moving_cart() {
     let Some(gd) = test_game_data() else { return };
 
-    // 1. Toggled patch on H01_Lin_VL: TUPO[2] enables obstacle 462 when active.
+    // 1. Toggled patch on H01_Lin_VL: TUPO[2] (closed gate) enables its first WOAW list, obstacle
+    //    462, while inactive; activation disables it (`FUN_0054fe50(on)`: first list = `!on`).
     let mut s = Scene::load(&gd, "H01_Lin_VL").unwrap();
     let obs_idx = 462usize;
     assert!(!s.is_patch_active(2));
-    assert!(!s.world.patches.is_obstacle_enabled(obs_idx));
+    assert!(s.world.patches.is_obstacle_enabled(obs_idx));
     let prism = s.ai.prisms[obs_idx].clone();
     let cx = (prism.bbox.0 + prism.bbox.2) / 2.0;
     let cy = (prism.bbox.1 + prism.bbox.3) / 2.0;
@@ -929,21 +930,21 @@ fn dynamic_los_toggled_patch_and_moving_cart() {
             areas: vec![],
         });
         place_rel(&mut s, h, gs0, 120.0, f);
-        assert!(s.ai.visibility(&s, g0, h) > 0.0, "inactive patch obstacle 462 must not block LOS");
+        assert_eq!(s.ai.visibility(&s, g0, h), 0.0, "inactive patch obstacle 462 must block LOS");
         assert!(s.set_patch_active(2, true, 1));
-        assert_eq!(s.ai.visibility(&s, g0, h), 0.0, "active patch obstacle 462 must block LOS");
+        assert!(s.ai.visibility(&s, g0, h) > 0.0, "active patch disables obstacle 462");
         assert!(s.set_patch_active(2, false, 2));
-        assert!(s.ai.visibility(&s, g0, h) > 0.0, "deactivated patch obstacle 462 must unblock LOS");
+        assert_eq!(s.ai.visibility(&s, g0, h), 0.0, "deactivated patch obstacle 462 blocks again");
     } else {
         let gm = s.sprites[gs].motion.as_deref_mut().unwrap();
         (gm.pos, gm.dir, gm.area) = (guard_pos, 0, None);
         let hm = s.sprites[h].motion.as_deref_mut().unwrap();
         (hm.pos, hm.area, hm.crouched) = (hero_pos, None, false);
-        assert!(s.ai.visibility(&s, g, h) > 0.0, "inactive patch obstacle 462 must not block LOS");
+        assert_eq!(s.ai.visibility(&s, g, h), 0.0, "inactive patch obstacle 462 must block LOS");
         assert!(s.set_patch_active(2, true, 1));
-        assert_eq!(s.ai.visibility(&s, g, h), 0.0, "active patch obstacle 462 must block LOS");
+        assert!(s.ai.visibility(&s, g, h) > 0.0, "active patch disables obstacle 462");
         assert!(s.set_patch_active(2, false, 2));
-        assert!(s.ai.visibility(&s, g, h) > 0.0, "deactivated patch obstacle 462 must unblock LOS");
+        assert_eq!(s.ai.visibility(&s, g, h), 0.0, "deactivated patch obstacle 462 blocks again");
     }
 
     // 2. Moving cart on Emb01_FoA_EC: cart's translated WOAW obstacle blocks LOS when between guard

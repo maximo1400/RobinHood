@@ -51,6 +51,8 @@ pub enum State {
     CampaignMap,
     /// Team selection for the chosen mission (the HQ's deployment zone as a screen).
     TeamSelect,
+    /// Sherwood production report scroll (`0x57b160` `#239 Debrief` → `0x5a1c30` / `0x539530`).
+    ProductionReport,
     /// A Bink cinematic (`Intro`, `Outro`) plays full screen; [`GameFlow::cinematic_done`] resumes.
     Cinematic,
     Quit,
@@ -142,6 +144,10 @@ pub struct GameFlow {
     campaign_total_spared: u32,
     campaign_total_killed: u32,
     campaign_total_duration_secs: u32,
+    /// Sherwood production report currently shown in [`State::ProductionReport`].
+    pub production_report: Option<crate::campaign::ProductionReport>,
+    /// State to resume when [`State::ProductionReport`] is dismissed (`CampaignMap` or `Playing`).
+    production_report_return: State,
 }
 
 /// Longest the epilogue runs when its script never locks the user (5 minutes of game time).
@@ -172,6 +178,8 @@ impl GameFlow {
             campaign_total_spared: 0,
             campaign_total_killed: 0,
             campaign_total_duration_secs: 0,
+            production_report: None,
+            production_report_return: State::CampaignMap,
         }
     }
 
@@ -277,10 +285,28 @@ impl GameFlow {
                 self.mission = Some(HQ_FILE.to_string());
                 self.in_campaign = true;
                 self.mission_start = None;
-                self.state = State::CampaignMap;
-                if let Some(c) = self.campaign.as_mut() {
+                let spared_pct = self.campaign_spared_pct();
+                let show_report = if let Some(c) = self.campaign.as_mut() {
                     c.ambush_view = false;
                     c.map_message = None;
+                    if std::mem::take(&mut c.production_report_ready) {
+                        self.production_report = Some(c.production_report(
+                            self.campaign_total_score,
+                            spared_pct,
+                            self.campaign_total_duration_secs,
+                        ));
+                        true
+                    } else {
+                        false
+                    }
+                } else {
+                    false
+                };
+                if show_report {
+                    self.production_report_return = State::CampaignMap;
+                    self.state = State::ProductionReport;
+                } else {
+                    self.state = State::CampaignMap;
                 }
                 self.map_pick = self
                     .campaign
@@ -518,6 +544,80 @@ impl GameFlow {
         self.advance_campaign()
     }
 
+    /// Running percentage of enemy lives spared across completed campaign missions (`TEXT[81]`).
+    pub fn campaign_spared_pct(&self) -> u32 {
+        let denom = self.campaign_total_spared.saturating_add(self.campaign_total_killed);
+        if denom == 0 {
+            100
+        } else {
+            ((self.campaign_total_spared as f64 * 100.0) / denom as f64).floor() as u32
+        }
+    }
+
+    /// Open the Sherwood production report modal (`0x57b160` `#239 Debrief` → `0x5a1c30`),
+    /// returning to `return_to` when dismissed.
+    pub fn open_production_report(&mut self, return_to: State) {
+        let spared_pct = self.campaign_spared_pct();
+        let report = match self.campaign.as_ref() {
+            Some(c) => c.production_report(
+                self.campaign_total_score,
+                spared_pct,
+                self.campaign_total_duration_secs,
+            ),
+            None => crate::campaign::ProductionReport {
+                total_score: self.campaign_total_score,
+                spared_pct,
+                total_duration_secs: self.campaign_total_duration_secs,
+                ..Default::default()
+            },
+        };
+        self.production_report = Some(report);
+        self.production_report_return = return_to;
+        self.state = State::ProductionReport;
+    }
+
+    /// Dismiss the Sherwood production report modal and resume `production_report_return`.
+    pub fn close_production_report(&mut self) {
+        if self.state == State::ProductionReport {
+            self.state = self.production_report_return;
+        }
+    }
+
+    /// Apply campaign band health and Sherwood-restocked slot ammunition to the loaded mission's
+    /// deployed heroes (`0x49d5e0`, `0x49f520`) **[bin]**.
+    pub fn apply_campaign_to_scene(&self, scene: &mut Scene) {
+        let Some(c) = self.campaign.as_ref().filter(|_| self.in_campaign) else {
+            return;
+        };
+        if self.in_hq() {
+            return;
+        }
+        let mut used_members = Vec::new();
+        for h in scene.heroes() {
+            let Some(p) = crate::campaign::pc_index(&scene.sprites[h].label) else { continue };
+            let candidate = c
+                .team
+                .iter()
+                .copied()
+                .chain(0..c.band.len())
+                .find(|&b| {
+                    !used_members.contains(&b)
+                        && c.band.get(b).is_some_and(|m| m.profile == p || (m.profile <= 1 && p <= 1))
+                });
+            let Some(b) = candidate else { continue };
+            used_members.push(b);
+            let m = &c.band[b];
+            if let Some(hero) = scene.actions.heroes.get_mut(&h) {
+                hero.health = i32::from(m.health).clamp(1, i32::from(hero.max_health));
+                if let Some(ammo) = m.ammo {
+                    hero.ammo = ammo;
+                } else if let Some(st) = hero.stats.as_ref() {
+                    hero.ammo = st.ammo.map(|a| crate::campaign::max_slot_ammo(a, c.difficulty));
+                }
+            }
+        }
+    }
+
     /// Hand the campaign state to a freshly loaded mission's script host (HQ natives, #172/#173/#261,
     /// campaign values).
     pub fn link_script(&self, rt: &mut ScriptRuntime) {
@@ -534,6 +634,15 @@ impl GameFlow {
         h.campaign_flag_1c0 = c.flag_1c0;
         for (k, v) in &c.values {
             h.campaign.insert(*k, *v);
+        }
+        if h.hq.in_hq {
+            // `Game.exe` `0x50f8b4`: trigger `sherwood.scb` `ProcessMessage(1001)` (`InitializeProductionZones`).
+            h.messages.push_back(crate::script::host::Message {
+                target: None,
+                msg: 1001,
+                a1: 0,
+                a2: 0,
+            });
         }
     }
 
@@ -585,6 +694,42 @@ impl GameFlow {
         let link = std::mem::take(&mut rt.host.hq);
         let money = std::mem::take(&mut rt.host.purse);
         c.absorb(&link, &rt.host.campaign, money, &heroes);
+        if link.in_hq {
+            // Sync `#199`/`#200` production zone metadata and snapshot PCs standing in camp zones (`0x580520`).
+            c.sync_production_zones(&rt.host.production);
+            if !rt.host.production.is_empty() {
+                let mut assigned_members = Vec::new();
+                for h in scene.heroes() {
+                    let Some(p) = crate::campaign::pc_index(&scene.sprites[h].label) else { continue };
+                    let pos = scene.feet_of(h);
+                    let zone_kind = rt.host.production.iter().find_map(|(&sec_idx, &(loc_h, _, _))| {
+                        let kind = crate::campaign::ProductionKind::from_index(usize::try_from(sec_idx).ok()?)?;
+                        let loc_idx = crate::script::world::unhandle(loc_h, crate::script::world::tag::LOCATION)?;
+                        let loc = rt.host.world.locations.get(loc_idx)?;
+                        loc.contains(pos).then_some(kind)
+                    });
+                    if let Some(kind) = zone_kind
+                        && let Some(b) = (0..c.band.len()).find(|&b| {
+                            !assigned_members.contains(&b)
+                                && (c.band[b].profile == p || (c.band[b].profile <= 1 && p <= 1))
+                        })
+                    {
+                        assigned_members.push(b);
+                        c.assign_production(b, Some(kind));
+                    }
+                }
+            }
+        } else {
+            let inv: Vec<(String, u8, [u16; 3])> = scene
+                .heroes()
+                .into_iter()
+                .filter_map(|h| {
+                    let hero = scene.actions.heroes.get(&h)?;
+                    Some((scene.sprites[h].label.clone(), hero.health.clamp(0, 100) as u8, hero.ammo))
+                })
+                .collect();
+            c.absorb_hero_inventory(&inv);
+        }
         c.survivors = survivors;
         // Coats of arms won in the level (`WinBlazon` #178 → campaign value 3; one each **[inf]**).
         let won = rt.host.blazons.values().filter(|&&v| v).count();
@@ -1011,7 +1156,8 @@ impl GameFlow {
                 | State::Outcome(_)
                 | State::Briefing
                 | State::CampaignMap
-                | State::TeamSelect,
+                | State::TeamSelect
+                | State::ProductionReport,
                 UiAction::QuitToMainMenu,
             ) => {
                 let c = self.back_to_menu();
@@ -1419,6 +1565,9 @@ pub fn context_cursor_with_modifier(
             CursorKind::Locked
         };
     }
+    if lead.is_some() && scene.locked_door_frame_at(p).is_some() {
+        return CursorKind::Locked;
+    }
     match (lead, nav.locate(p, None)) {
         // Plain arrow over walkable ground (playtest: the sandal cursor read as "no cursor").
         (None, _) | (Some(_), Some(_)) => CursorKind::Default,
@@ -1708,6 +1857,27 @@ pub fn draw_outcome<T: RenderTarget<Context = C>, C>(
     crate::ui::stats::draw_stats_screen(canvas, tex, tr, sys, stats, &sub, &choices, mouse)
 }
 
+/// Draw the Sherwood production report modal (`0x57b160` `#239 Debrief` → `0x5a1c30` / `0x539530`).
+#[allow(clippy::too_many_arguments)]
+pub fn draw_production_report<T: RenderTarget<Context = C>, C>(
+    canvas: &mut Canvas<T>,
+    tex: &mut UiTextures<'_, C>,
+    tr: &mut TextRenderer<'_, C>,
+    sys: &TextSystem,
+    flow: &GameFlow,
+    mouse: (f32, f32),
+) -> Result<Vec<PanelButton<crate::ui::production_report::ProductionReportChoice>>> {
+    let fallback;
+    let report = match flow.production_report.as_ref() {
+        Some(r) => r,
+        None => {
+            fallback = crate::campaign::ProductionReport::default();
+            &fallback
+        }
+    };
+    crate::ui::production_report::draw_production_report(canvas, tex, tr, sys, report, mouse)
+}
+
 /// Camera after a minimap click: centred on `(x, y)`, clamped to the map.
 pub fn camera_on(scene: &Scene, view: (u32, u32), zoom: f32, at: (f32, f32)) -> Camera {
     let mut cam = Camera::centered_on(at, view, zoom);
@@ -1759,6 +1929,7 @@ mod tests {
             location_id: 0,
             lifetime: 1,
             obligatory: true,
+            effort: 600,
             window: (0, 1),
             requires: requires.iter().map(|s| s.to_string()).collect(),
             excludes: vec![id.into()],

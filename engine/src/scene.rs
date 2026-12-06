@@ -681,6 +681,9 @@ impl Scene {
     /// trigger sector (`door+0xac`) only when that polygon has points (`FUN_00610f30` = point
     /// count); the 120 polygon-less kind-0 doors are invisible connectors (bridges, open passages,
     /// NPC-only shortcuts) and show no door or padlock cursor **[obs data; cursor hit test inf]**.
+    /// A door whose trigger sector was switched off by `SetDoorActivation` (#191) is not hot either:
+    /// the sector query `FUN_004e89d0` behind the mouse pick `FUN_004debf0` skips inactive sectors
+    /// **[obs]** (`Link::trigger_active`).
     pub fn door_at(&self, p: (f32, f32)) -> Option<usize> {
         let nav = self.nav.as_ref()?;
         self.level
@@ -692,7 +695,8 @@ impl Scene {
             .filter_map(|(di, d)| {
                 let li = (*nav.door_links.get(di)?)?;
                 let l = &nav.links[li];
-                matches!(l.kind, crate::nav::LinkKind::Door | crate::nav::LinkKind::BuildingDoor).then(|| {
+                let door = matches!(l.kind, crate::nav::LinkKind::Door | crate::nav::LinkKind::BuildingDoor);
+                (door && l.trigger_active).then(|| {
                     let (dx, dy) = (p.0 - d.door_point.0 as f32, p.1 - d.door_point.1 as f32);
                     (li, dx.hypot(dy))
                 })
@@ -701,11 +705,38 @@ impl Scene {
             .map(|(i, _)| i)
     }
 
+    /// A PC-locked (`+0x8c`, #186) `FARM` door frame under map point `p` that has no walkable far side
+    /// (building doors to off-map interiors, e.g. H01 gates 20 / 28): its trigger sector is still
+    /// picked when active (`FUN_004e89d0` / `FUN_004debf0`), so the cursor shows the padlock
+    /// **[obs pick; padlock choice inf]**. Doors with a nav link are handled by [`Self::door_at`].
+    pub fn locked_door_frame_at(&self, p: (f32, f32)) -> Option<usize> {
+        let nav = self.nav.as_ref()?;
+        let patches = &self.world.patches;
+        self.level
+            .buildings
+            .iter()
+            .flat_map(|b| b.doors.iter())
+            .enumerate()
+            .find(|&(di, d)| {
+                d.poly.len() >= 3
+                    && nav.door_links.get(di).copied().flatten().is_none()
+                    && patches.is_gate_open(di)
+                    && patches.gate_flag(di, 0)
+                    && crate::formats::level::point_in_poly(&d.poly, p.0, p.1)
+            })
+            .map(|(di, _)| di)
+    }
+
     /// Send heroes `who` through door link `link` to its far side. Returns how many got a path.
+    /// Refused (0) for a door whose trigger sector is deactivated (`SetDoorActivation` #191): the
+    /// original never picks it, so the click-through-door order (`0x4cc6a0`) can't be issued **[obs]**.
     pub fn order_through_door(&mut self, who: &[usize], link: usize, run: bool) -> usize {
         let Some(l) = self.nav.as_ref().and_then(|n| n.links.get(link)).cloned() else {
             return 0;
         };
+        if !l.trigger_active {
+            return 0;
+        }
         let Some(m) = who.first().and_then(|&h| self.sprites[h].motion.as_deref()) else {
             return 0;
         };
@@ -733,6 +764,9 @@ impl Scene {
     pub fn order_move_into(&mut self, who: &[usize], ta: usize, tp: (f32, f32), run: bool) -> usize {
         // In a leg-up, Little John leaves the stance / the rider jumps or gets off first (`crate::actions::legup`).
         let (taken, rest) = self.legup_take_moves(who, ta, tp, run);
+        // Out of the beggar disguise (247) / up from a listen (253) first (`crate::actions::disguise`).
+        let (taken2, rest) = self.disguise_take_moves(&rest, ta, tp, run);
+        let taken = taken + taken2;
         let who = &rest[..];
         let Some(nav) = self.nav.as_ref() else {
             return 0;
@@ -849,6 +883,8 @@ impl Scene {
         self.step_actions(tick);
         // Little John's leg-up (`crate::actions::legup`).
         self.step_legup(tick);
+        // Stuteley's beggar disguise and Marian's listen (`crate::actions::disguise`).
+        self.step_disguise(tick);
         for (target_sprite, shooter_sprite) in self.drain_target_arrow_hits() {
             self.world
                 .targets
@@ -905,7 +941,7 @@ impl Scene {
             return false;
         }
         let target = (s.x as f32, s.y as f32);
-        match self.order_walk_to_pickup(hero, target, crate::world::SCROLL_PICKUP_REACH) {
+        match self.order_walk_to_pickup(hero, target, crate::world::SCROLL_PICKUP_REACH, crate::world::SCROLL_PICKUP_REACH) {
             Some(true) => self
                 .world
                 .scrolls
@@ -951,7 +987,7 @@ impl Scene {
             return false;
         }
         let target = (b.x as f32, b.y as f32);
-        match self.order_walk_to_pickup(hero, target, crate::world::BONUS_PICKUP_REACH) {
+        match self.order_walk_to_pickup(hero, target, crate::world::BONUS_PICKUP_REACH, crate::world::BONUS_PICKUP_REACH) {
             Some(true) => {
                 let collected = self.pick_up_bonus(hero, bonus_idx);
                 self.apply_collected_bonuses();
@@ -1029,7 +1065,12 @@ impl Scene {
         };
         self.cancel_actions(&[hero]);
         self.drop_paused_walk(hero);
-        match self.order_walk_to_pickup(hero, target_pos, crate::world::TARGET_INTERACT_REACH) {
+        match self.order_walk_to_pickup(
+            hero,
+            target_pos,
+            crate::world::TARGET_INTERACT_REACH,
+            crate::world::TARGET_APPROACH_REACH,
+        ) {
             Some(true) => {
                 self.world.targets.cancel_pending(Some(hero));
                 self.world.targets.events.push(crate::world::TargetEvent::Interact {
@@ -1118,7 +1159,7 @@ impl Scene {
         let Some(ns) = self.sprites.get(npc) else { return Err("not a character") };
         let target = ns.motion.as_deref().map_or((ns.pos.0 as f32, ns.pos.1 as f32), |m| m.pos);
         let hero_pos = self.feet_of(hero);
-        match self.order_walk_to_pickup(hero, target, crate::world::NPC_SCROLL_REACH) {
+        match self.order_walk_to_pickup(hero, target, crate::world::NPC_SCROLL_REACH, crate::world::NPC_SCROLL_REACH) {
             Some(true) => {
                 self.world.beggars.take_pending = None;
                 let mut ai = std::mem::take(&mut self.ai);
@@ -1137,6 +1178,34 @@ impl Scene {
             }
             None => Err("cannot reach"),
         }
+    }
+
+    /// Right click of `hero` on NPC `npc`, the beggar / held-scroll front of the context action
+    /// (`FUN_00470e50` and `FUN_0048be40`'s `+0x500` branch). Returns `None` when neither applies
+    /// and the generic context order should run:
+    /// * an NPC holding a scroll (`AttachScrollToNPC`) hands it over, beggars included, whatever the
+    ///   purse (`+0x500` is tested first) [obs];
+    /// * a standing beggar facing a named hero (the give-money cursor `0x67` / `0x68`) is paid,
+    ///   or, with under 50 in the band purse, nothing happens: `FUN_00470e50` returns 0 without
+    ///   falling back to the generic action (`0x470ec3`) [obs]. Never a pickpocket or a punch.
+    ///
+    /// `modifier` (Shift) skips both, like the cursor.
+    pub fn order_beggar_or_scroll(
+        &mut self,
+        hero: usize,
+        npc: usize,
+        modifier: bool,
+    ) -> Option<Result<(), &'static str>> {
+        if modifier {
+            return None;
+        }
+        if self.npc_scroll_for(hero, npc).is_some() {
+            return Some(self.order_take_npc_scroll(hero, npc));
+        }
+        if self.beggar_cursor(hero, npc).is_some() && !self.world.beggars.is_holding(npc) {
+            return Some(self.order_give_money(hero, npc));
+        }
+        None
     }
 
     /// Order `hero` to give `beggar` 50 gold for information (element `0x71` → order 125) [obs].
@@ -1214,7 +1283,9 @@ impl Scene {
 
     /// `Some(true)` if `hero` is already within `reach` of `target`, `Some(false)` if walking
     /// toward `target` started, or `None` if `hero` cannot walk there.
-    fn order_walk_to_pickup(&mut self, hero: usize, target: (f32, f32), reach: f32) -> Option<bool> {
+    /// `approach`: how far from `target` an approach point in the hero's own walk area may lie
+    /// (the arrival check must accept a stopped hero that far away).
+    fn order_walk_to_pickup(&mut self, hero: usize, target: (f32, f32), reach: f32, approach: f32) -> Option<bool> {
         let Some(hs) = self.sprites.get(hero) else {
             return None;
         };
@@ -1228,6 +1299,30 @@ impl Scene {
         if crate::actions::ground_dist(hpos, target) <= reach {
             self.cancel_actions(&[hero]);
             return Some(true);
+        }
+        // An approach point within `approach` on the hero's own layer comes first: a wall mechanism
+        // (H01 drawbridge rope, inside the tower room on layer 2) lies outside every walk area, and
+        // the nearest free point overall can be on the ground below it (layer 0).
+        let own = hs.motion.as_deref().and_then(|m| {
+            let nav = self.nav.as_ref()?;
+            nav.areas
+                .iter()
+                .enumerate()
+                .filter(|(_, ar)| ar.layer == m.layer)
+                .filter_map(|(a, ar)| {
+                    let q = ar.nearest_free(target, nav.half, 96)?;
+                    let d = crate::actions::ground_dist(q, target);
+                    (d <= approach).then_some((d, a, q))
+                })
+                .min_by(|x, y| x.0.total_cmp(&y.0))
+                .map(|(_, a, q)| (a, q))
+        });
+        if let Some((a, q)) = own {
+            if (q.0 - hpos.0).hypot(q.1 - hpos.1) < 2.0 {
+                self.cancel_actions(&[hero]);
+                return Some(true);
+            }
+            return (self.order_move_into(&[hero], a, q, false) > 0).then_some(false);
         }
         let destination = self
             .nav

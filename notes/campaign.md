@@ -1,8 +1,9 @@
 # Campaign map, Sherwood HQ and the band (round 8, workstream Z)
 
-Engine: `engine/src/campaign.rs` (turn, band, team, recruits), `engine/src/game.rs` (states
-`CampaignMap` / `TeamSelect`, script linking), `engine/src/ui/campaign_map.rs` (screens),
-`engine/src/script/host.rs` (natives), `engine/src/save/campaign.rs` (save v3 + mission-save sidecars).
+Engine: `engine/src/campaign.rs` (turn, band, team, recruits, Sherwood production), `engine/src/game.rs` (states
+`CampaignMap` / `TeamSelect` / `ProductionReport`, script linking), `engine/src/ui/campaign_map.rs` &
+`engine/src/ui/production_report.rs` (screens), `engine/src/script/host.rs` (natives), `engine/src/save/campaign.rs`
+(save v4 + mission-save sidecars).
 Mission table / offer rules: `notes/game-flow.md`. **[c]** = confirmed in Game.exe, **[inf]** =
 inferred, **[eng]** = engine choice.
 
@@ -10,6 +11,7 @@ inferred, **[eng]** = engine choice.
 
 | offset | meaning |
 |---|---|
+| +0x78 | `std::vector<RHSectorProduction>` (13 sectors, stride 0x34, `0x45689a`) |
 | +0x100 | strategic level (0xff none), set by `FUN_00456e40` from the mission's +0x60/+0x61/+0x62 |
 | +0x118 | band: member objects (+0x40 profile ptr, +0x14 health ≤ 100) |
 | +0x128 | lost members (captured); `FUN_00455bf0` returns one with health restored |
@@ -136,8 +138,9 @@ buttons `[326]` Buy a blazon (`0x146`), `[325]` Swap companions (`0x145`), `[327
 | 172 | chosen mission id | +0x17c, 0 none | [c] |
 | 173 | flag57 | | [c] |
 | 174 | needs location 8 else error; chosen +0x72 or 5 | 0x579300 | deployment-start count from SCOT; 5 if no chosen mission |
-| 199/200 | SetProductionZone / AddProductionZonePoint | `FUN_00456a10`, `FUN_00580330/220` | recorded only |
+| 199/200 | SetProductionZone / AddProductionZonePoint | `FUN_00456a10`, `FUN_00580330/220` | synced into `Campaign::production` [c] |
 | 232 | AddPCToGang | 0x57afe0 → `FUN_004522e0` | band join [c] |
+| 239 | Debrief (Sherwood production report) | `0x57b160` → `0x5a1c30` → `0x53a000` | opens `ProductionReport` modal [c] |
 | 241 | SetProfileExperiences(i, a, b) | 0x57b2b0 → `FUN_004524b0(i−1)` | recruit [c], see below |
 | 242 | SetExperiences(pc, a, b) | 0x57b2f0 → `FUN_00485220` | [c] |
 | 257 | SelectPC | 0x57bdb0 (UI cmd 0x12 / 0xd) | selection [c] |
@@ -151,31 +154,86 @@ Recruits (#241, `FUN_004524b0`): when lost members exist and `rand() & 1`, a los
 men) or a random one when out of range; then experiences (combat, archery) via `FUN_0051d540`.
 Rescues via #232: S01 (Stuteley), S02–S05, H04, H05, H07 (H07: two + `#241(3, 50, 0)`).
 
-## Band between missions [inf / eng]
+## Sherwood production (`RHSectorProduction.cpp`, `0x580050..0x581a90`) [c]
+
+`campaign+0x78` holds 13 `RHSectorProduction` sectors (stride `0x34`: `+0x00 kind`, `+0x04 rate`,
+`+0x08 zone_ptr`, `+0x0c spawn_points`, `+0x1c workers`, `+0x2c stock`, `+0x2e last_produced`,
+`+0x30 reserve_full`). On entering Sherwood (`0x50f8b4..0x50f8c9`), the engine posts
+`ProcessMessage(1001)` (`InitializeProductionZones`, `#199`/`#200`) and runs
+`RHCampaign::ApplyProduction` (`0x456a40` → `0x580d20`) with `campaign->previous` (`+0x174`). On
+leaving Sherwood (`0x512ab5` → `0x456a70`), `0x5804e0` recounts remaining ground stock (`0x580430`)
+and snapshots PCs standing inside each zone (`0x580520`; `0x580940` rejects sector 12 and requires
+bow slot 1 via `0x49d4f0` for sector 9).
+
+| sector | kind | item (`0x580350`) | rate (`#199`) | points (`#200`) / cap | leader (`0x5806c0`) | report string (`0x5a1370`/`0x5a1f80`) |
+|---|---|---|---|---|---|---|
+| 0 | Arrows | 1 | 5 | 10 / 50 | Robin (`0`/`1`) | `[89]` Arrows: %i |
+| 1 | Purses | 4 | 5 | 5 / 25 | Robin (`0`/`1`) | `[97]` Purses: %i |
+| 2 | Stones | 5 | 5 | 5 / 25 | Will Scarlet (`5`) | `[94]` Stones: %i |
+| 3 | Apples | 11 | 5 | 5 / 25 | Stuteley (`4`) | `[90]` Apples: %i |
+| 4 | Ale | 12 | 5 | 5 / 25 | Friar Tuck (`3`) | `[95]` Ale: %i |
+| 5 | Legs of Meat | 13 | 5 | 5 / 25 | Friar Tuck (`3`) | `[92]` Legs of Meat: %i |
+| 6 | Medicinal Herbs | 16 | 5 | 7 / 35 | Maid Marian (`6`) | `[93]` Medicinal Herbs: %i |
+| 7 | Nets | 17 | 5 | 3 / 15 | Stuteley (`4`) | `[96]` Nets: %i |
+| 8 | Wasps' Nests | 19 | 5 | 3 / 15 | Friar Tuck (`3`) | `[91]` Wasps Nests: %i |
+| 9 | Archery training | — | 170 | — | Robin (`0`/`1`) | `[69]` Merry Men trained in archery: %i |
+| 10 | Combat training | — | 340 | — | Little John (`2`) | `[68]` Merry Men trained in combat: %i |
+| 11 | Healing (infirmary) | — | 20 | — | Friar Tuck (`3`) | `[70]` Merry Men treated: %i |
+| 12 | Royal treasures | — | 5 | 7 | — | (spawns collected treasures, `0x580e80`) |
+
+Production runs only when the previous mission was **won** (`entry+8 == 1`) with mission effort
+`effort = mission +0x52` (0 HQ/defence, 200 tactical, 300–800 ambush, 600–800 story/attack) **[c]**:
+- **Items `0..=8`** (`0x581020`, `0x580b70`): `produced = trunc(effort × workers × mult × rate × 0.001)`
+  with `mult = 1.5` when the sector leader is assigned else `1.0`; added to `stock`, spawned in
+  stacks of up to 5 per point (`cap = points × 5`), `reserve_full = stock >= cap`.
+- **Training `9..=10`** (`0x5810c0`, `0x51d4e0`): `xp = trunc(effort × mult × rate × 0.01)` with
+  `mult = 2.0` with leader else `1.0`; `0x51d4e0` adds `xp` progress points (every 100 raises
+  `exp[skill]` by 1 up to 100, remainder kept; skill `0` combat, `1` archery if bow slot `1` via
+  `0x55bb00`).
+- **Healing `11`** (`0x581180`, `0x484360`): `heal = trunc(effort × mult × rate × 0.01)` with
+  `mult = 1.5` with Friar Tuck else `1.0`; heals each assigned worker `min(health + heal, 100)`.
+- **Hero ammo capacity (`0x49d5e0` `GetMaxItemAmmo`)** **[c]**: Easy (`0`) scales base `12 → 15`,
+  `6 → 8`; Hard (`2`) scales `12 → 9`, `6 → 4`; Normal (`1`) keeps profile base. In the engine,
+  departing team members automatically refill spent slot charges from Sherwood's `stock` up to
+  `GetMaxItemAmmo` (with item `14` drawing from sector `5` Meat) **[eng]**.
+- **Production report (`#239 Debrief`, `0x57b160` → `0x5a1c30` → `0x53a000` / `0x539530`)** **[c]**:
+  modal `PIC 0x93` (`496×463`) scroll (`ui/production_report.rs`), fonts `"MissionTitle"` /
+  `"Debrief"` (`"PopupScroll"` fallback). Lists `[72]` `"We have produced:"`, item lines with
+  `[86]` `"thanks to"` + `[98]`/`[99]`, `[87]` `" under the leadership of %s"` (when `workers > 1`),
+  and `[71]` `"(the reserve is full)"`; training/healing lines with worker count excluding leader
+  (`0x5a1fda`) + `[87]`; `[329]` `"Nothing"` when empty; and `[79]`/`[81]`/`[83]` campaign totals
+  (`0x5a1900`). Opened in Sherwood via `Production_Rapport_800001a2` (`#239`), and in the engine
+  also shown automatically on returning to Sherwood when production occurred **[eng]**.
+
+## Band between missions [c / inf / eng]
 
 - Robin starts alone; members join through #232 / #241 when the mission script ran (absorbed at
   mission end). A v1 save or the autoplay tests rebuild rescues from the won story missions
   (`band_from_history`: SA Stuteley, SB Will Scarlet, SC Little John, SD Friar Tuck, SE Marian).
 - After a mission: a hero down (dead/KO) is wounded (health 50); a tied (captured) merry man goes to
-  the lost list; tied heroes only wounded. A visit to Sherwood heals everybody. **[inf]**
+  the lost list; tied heroes only wounded **[inf]**. Wounded band members heal between missions via
+  the Sherwood infirmary (sector 11, `0x581180`) **[c]**.
 - Team cap 5 (`MAX_TEAM`) **[inf]**; required PCs (+0x78) cannot leave; Robin's two profiles
   (RobinHood / RobinTown) count as one.
 - Team → level: `Scene::load_with_team` fills SCOT hero slots whose `last` is 0 with the chosen team
   (`campaign::assign_team`); slots with a fixed hero keep it.
 
-## Save (`campaign.toml`, version 3; mission-save sidecars)
+## Save (`campaign.toml`, version 4; mission-save sidecars)
 
 Version 2 added `chosen`, `current`, `previous`, `level`, `money`, `prepare` (flag57), `flag_1c0`,
 `band`/`lost` (`profile:health:R|W:combat:archery`), `team` (band indices), `[values]`
 (`SetCampaignValue`), `current_over`, and `history`. Version 3 adds `defeated`, `blazons`,
-`strategic`, `tactical`, `[price]`, `defence_result`, and `difficulty`. Version 1 files migrate with
-defaults and `band_from_history`. Mission saves (`.rhsav`) write a sibling `<slot>.campaign.toml`
+`strategic`, `tactical`, `[price]`, `defence_result`, and `difficulty`. Version 4 adds Sherwood
+`[production]` sectors (`0..13`: `rate:spawn_points:stock:last_produced:full:workers`) and extends
+`band`/`lost` entries with `exp_progress` and optional carried `ammo` (`p:h:R|W:c:a:pc:pa[:a0:a1:a2]`).
+Version 1–3 files migrate cleanly. Mission saves (`.rhsav`) write a sibling `<slot>.campaign.toml`
 sidecar (`MissionCampaign`: mission stem, mission-start `Campaign.bck`, and live campaign, matching
 `FUN_00511340`) so loading an older mission save rewinds the campaign. Tests:
 `save::tests::campaign_round_trip`, `save::tests::campaign_v1_file_migrates`,
+`save::campaign::tests::campaign_v4_production_round_trips_and_v3_migrates`,
 `save::tests::mission_save_carries_its_campaign`.
 
 ## Open questions
 
-- How the original wounds / captures band members after a defeat; healing rule.
+- How the original wounds / captures band members after a defeat.
 - `BlazonBar` resource unused (coat-of-arms boxes are engine-drawn).

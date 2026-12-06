@@ -7,17 +7,23 @@
 //!
 //! Version 3 adds the strategic state: missions lost (offer state 2), coats of arms (campaign
 //! value 3), the active strategic mission, the ambush list, the coat prices, the last defence
-//! result and the difficulty. A mission save (`.rhsav`) carries its campaign in a sidecar
-//! `<slot>.campaign.toml` ([`save_mission_campaign`]): the original's mission save holds both the
-//! campaign as it was when the mission started (`Campaign.bck`) and the live one (`FUN_00511340`).
+//! result and the difficulty.
+//!
+//! Version 4 adds Sherwood production state (`RHSectorProduction`): per-sector rate, spawn-point
+//! count, reserve stock, last turn's output, reserve-full flag, and assigned worker band indices,
+//! plus each band member's sub-level experience progress (`0..100`) and carried slot ammunition.
+//!
+//! A mission save (`.rhsav`) carries its campaign in a sidecar `<slot>.campaign.toml`
+//! ([`save_mission_campaign`]): the original's mission save holds both the campaign as it was when
+//! the mission started (`Campaign.bck`) and the live one (`FUN_00511340`).
 
-use crate::campaign::{Campaign, Member, MemberState};
+use crate::campaign::{Campaign, Member, MemberState, PRODUCTION_SECTOR_COUNT, ProductionKind, ProductionSector};
 use crate::save::paths::{campaign_path, write_atomic};
 use anyhow::{Context, Result, bail};
 use std::collections::BTreeMap;
 use std::path::Path;
 
-pub const CAMPAIGN_VERSION: u32 = 3;
+pub const CAMPAIGN_VERSION: u32 = 4;
 
 /// Serializable snapshot of [`Campaign`] progression.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -59,6 +65,10 @@ pub struct CampaignProgress {
     /// Last defence settled: `(id, won)`.
     pub defence_result: Option<(String, bool)>,
     pub difficulty: u8,
+    // ---- version 4 ----
+    /// Sherwood production sectors `0..13` keyed by sector index as
+    /// `"rate:spawn_points:stock:last_produced:full:w0,w1,..."`.
+    pub production: BTreeMap<usize, String>,
 }
 
 fn fmt_member(m: &Member) -> String {
@@ -66,17 +76,64 @@ fn fmt_member(m: &Member) -> String {
         MemberState::Ready => 'R',
         MemberState::Wounded => 'W',
     };
-    format!("{}:{}:{st}:{}:{}", m.profile, m.health, m.exp[0], m.exp[1])
+    let mut s = format!(
+        "{}:{}:{st}:{}:{}:{}:{}",
+        m.profile, m.health, m.exp[0], m.exp[1], m.exp_progress[0], m.exp_progress[1]
+    );
+    if let Some([a0, a1, a2]) = m.ammo {
+        s.push_str(&format!(":{a0}:{a1}:{a2}"));
+    }
+    s
 }
 
 fn parse_member(s: &str) -> Option<Member> {
     let f: Vec<&str> = s.split(':').collect();
-    let [p, h, st, a, b] = f.as_slice() else { return None };
-    let mut m = Member::new(p.parse().ok()?);
-    m.health = h.parse().ok()?;
-    m.state = if *st == "W" { MemberState::Wounded } else { MemberState::Ready };
-    m.exp = [a.parse().ok()?, b.parse().ok()?];
+    if f.len() < 5 {
+        return None;
+    }
+    let mut m = Member::new(f[0].parse().ok()?);
+    m.health = f[1].parse().ok()?;
+    m.state = if f[2] == "W" { MemberState::Wounded } else { MemberState::Ready };
+    m.exp = [f[3].parse().ok()?, f[4].parse().ok()?];
+    if f.len() >= 7 {
+        m.exp_progress = [f[5].parse().ok()?, f[6].parse().ok()?];
+    }
+    if f.len() >= 10 {
+        m.ammo = Some([f[7].parse().ok()?, f[8].parse().ok()?, f[9].parse().ok()?]);
+    }
     Some(m)
+}
+
+fn fmt_sector(sec: &ProductionSector) -> String {
+    let workers: Vec<String> = sec.workers.iter().map(|w| w.to_string()).collect();
+    let full = u8::from(sec.reserve_full);
+    format!("{}:{}:{}:{}:{full}:{}", sec.rate, sec.spawn_points, sec.stock, sec.last_produced, workers.join(","))
+}
+
+fn parse_sector(kind: ProductionKind, s: &str, band_len: usize) -> Option<ProductionSector> {
+    let f: Vec<&str> = s.split(':').collect();
+    if f.len() < 5 {
+        return None;
+    }
+    let mut sec = ProductionSector::new(kind);
+    sec.rate = f[0].parse().ok()?;
+    sec.spawn_points = f[1].parse().ok()?;
+    sec.stock = f[2].parse().ok()?;
+    sec.last_produced = f[3].parse().ok()?;
+    sec.reserve_full = f[4] == "1" || f[4] == "true";
+    if let Some(wstr) = f.get(5)
+        && !wstr.is_empty()
+    {
+        for tok in wstr.split(',') {
+            if let Ok(b) = tok.trim().parse::<usize>()
+                && b < band_len
+                && !sec.workers.contains(&b)
+            {
+                sec.workers.push(b);
+            }
+        }
+    }
+    Some(sec)
 }
 
 impl CampaignProgress {
@@ -123,6 +180,7 @@ impl CampaignProgress {
             price: c.price.iter().map(|(k, &v)| (k.clone(), v)).collect(),
             defence_result: c.defence_result.clone(),
             difficulty: c.difficulty,
+            production: c.production.iter().enumerate().map(|(i, s)| (i, fmt_sector(s))).collect(),
         }
     }
 
@@ -165,6 +223,17 @@ impl CampaignProgress {
                 c.price = self.price.iter().map(|(k, &v)| (k.clone(), v)).collect();
                 c.defence_result = self.defence_result.clone();
                 c.difficulty = self.difficulty;
+                if self.version >= 4 {
+                    c.production = ProductionKind::ALL.map(ProductionSector::new);
+                    let band_len = c.band.len();
+                    for (&idx, raw) in &self.production {
+                        if let Some(kind) = ProductionKind::from_index(idx)
+                            && let Some(sec) = parse_sector(kind, raw, band_len)
+                        {
+                            c.production[idx] = sec;
+                        }
+                    }
+                }
             }
         } else {
             // Migration from version 1: no HQ state was kept; the band follows the rescues won.
@@ -232,6 +301,10 @@ pub fn encode_campaign(p: &CampaignProgress) -> String {
     for (k, v) in &p.price {
         out.push_str(&format!("{} = {}\n", quote_str(k), v));
     }
+    out.push_str("\n[production]\n");
+    for (k, v) in &p.production {
+        out.push_str(&format!("{k} = {}\n", quote_str(v)));
+    }
     out
 }
 
@@ -243,6 +316,7 @@ pub fn decode_campaign(text: &str) -> Result<CampaignProgress> {
         Failed,
         Values,
         Price,
+        Production,
     }
     let mut out = CampaignProgress {
         version: 1,
@@ -262,6 +336,7 @@ pub fn decode_campaign(text: &str) -> Result<CampaignProgress> {
                 "failed" => Section::Failed,
                 "values" => Section::Values,
                 "price" => Section::Price,
+                "production" => Section::Production,
                 _ => Section::Root,
             };
             continue;
@@ -288,6 +363,12 @@ pub fn decode_campaign(text: &str) -> Result<CampaignProgress> {
             Section::Price => {
                 let n: u16 = val.parse().with_context(|| format!("campaign line {}: invalid price", line_no + 1))?;
                 out.price.insert(key, n);
+            }
+            Section::Production => {
+                let idx: usize = key.parse().with_context(|| format!("campaign line {}: invalid production sector", line_no + 1))?;
+                if idx < PRODUCTION_SECTOR_COUNT {
+                    out.production.insert(idx, unquote_str(val));
+                }
             }
             Section::Root => match key.as_str() {
                 "version" => {
@@ -530,4 +611,60 @@ pub fn delete_mission_campaign(slot: &Path) -> Result<()> {
         std::fs::remove_file(&path).with_context(|| format!("removing {}", path.display()))?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::campaign::{Member, MemberState, ProductionKind};
+    use crate::gamedata::test_game_data;
+
+    #[test]
+    fn campaign_v4_production_round_trips_and_v3_migrates() {
+        let Some(gd) = test_game_data() else { return };
+        let mut c = Campaign::load(&gd, 17).unwrap();
+        c.band.push(Member::new(7)); // MerryManA (bow-capable)
+        c.band.push(Member::new(8)); // MerryManB
+        c.band[0].ammo = Some([9, 0, 4]);
+        c.band[1].exp = [15, 22];
+        c.band[1].exp_progress = [40, 75];
+        c.band[2].health = 60;
+        c.band[2].state = MemberState::Wounded;
+        assert!(c.assign_production(1, Some(ProductionKind::Arrows)));
+        assert!(c.assign_production(2, Some(ProductionKind::Healing)));
+        c.production[ProductionKind::Arrows.index()].stock = 18;
+        c.production[ProductionKind::Arrows.index()].last_produced = 6;
+        c.production[ProductionKind::Arrows.index()].reserve_full = false;
+        c.production[ProductionKind::Nets.index()].stock = 15;
+        c.production[ProductionKind::Nets.index()].reserve_full = true;
+
+        let encoded = encode_campaign(&CampaignProgress::from_campaign(&c));
+        assert!(encoded.contains("version = 4"));
+        assert!(encoded.contains("[production]"));
+        let decoded = decode_campaign(&encoded).unwrap();
+        assert_eq!(decoded.version, 4);
+
+        let mut back = Campaign::load(&gd, 99).unwrap();
+        decoded.apply_to(&mut back);
+        assert_eq!(back.band, c.band);
+        assert_eq!(back.production, c.production);
+
+        // A version 3 file (5-field band entries, no [production] section) migrates cleanly.
+        let v3 = "version = 3\nrenown = 1\nrng = 55\nrandom_appearance = true\n\
+                  done = [\"HA\"]\nexpired = []\noffer = [\"SA\"]\n\
+                  band = [\"0:100:R:12:34\", \"7:80:W:5:0\"]\nlost = []\nteam = [0]\n\
+                  defeated = []\nblazons = 0\nclovers = 2\ntactical = []\ndifficulty = 1\n\
+                  [age]\n[failed]\n[values]\n[price]\n";
+        let p3 = decode_campaign(v3).unwrap();
+        assert_eq!(p3.version, 3);
+        let mut migrated = Campaign::load(&gd, 1).unwrap();
+        p3.apply_to(&mut migrated);
+        assert_eq!(migrated.band.len(), 2);
+        assert_eq!(migrated.band[0].exp, [12, 34]);
+        assert_eq!(migrated.band[0].exp_progress, [0, 0]);
+        assert_eq!(migrated.band[0].ammo, None);
+        assert_eq!(migrated.band[1].health, 80);
+        assert_eq!(migrated.band[1].state, MemberState::Wounded);
+        assert!(migrated.production.iter().all(|s| s.stock == 0 && s.workers.is_empty()));
+    }
 }

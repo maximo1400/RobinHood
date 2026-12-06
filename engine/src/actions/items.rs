@@ -1215,6 +1215,44 @@ impl Scene {
         self.world.bonuses.lucky.contains(&h)
     }
 
+    /// Enemy standing over lucky hero `h`. In `Game.exe` a soldier menacing a downed PC stores him at
+    /// `+0x348` and the PC's `+0x5e8` points back (`0x447030` → `0x49fbb0`); while it is set the
+    /// portrait shows the "show captor" button (`[portrait+0x6c8]`, click → camera on him,
+    /// `FUN_004c8120`) instead of the clover button (`0x5d8dfa..0x5d8eb2`) [bin]. The engine's
+    /// equivalent is a guard in `MENACING_PC_IN_COMA` targeting the hero **[inf: mapping]**.
+    pub fn lucky_captor(&self, h: usize) -> Option<usize> {
+        if !self.world.bonuses.lucky.contains(&h) {
+            return None;
+        }
+        self.ai
+            .npcs
+            .iter()
+            .find(|n| n.sub == crate::ai::sub::MENACING_PC_IN_COMA && n.target == Some(h) && !self.is_down(n.sprite))
+            .map(|n| n.sprite)
+    }
+
+    /// Clover button on lucky hero `h`'s portrait (`RHWidgetPortrait` `0x5d8353` → `FUN_004a05a0`):
+    /// the lucky flag is cleared, the KO meter set to 0 (`+0xdc(0, 0, 1)`), health 50 (`+0xd4(0x32)`)
+    /// and he gets up (`FUN_00464630`); the caller plays PC bark `E19` (`+0x104(0x13)`) [bin]. The
+    /// button is only there while no enemy holds him ([`Self::lucky_captor`]).
+    pub fn clover_revive(&mut self, h: usize) -> bool {
+        let now = self.actions.now;
+        if self.lucky_captor(h).is_some()
+            || !self.world.bonuses.lucky.contains(&h)
+            || !self.actions.heroes.get(&h).is_some_and(|x| matches!(x.state, Some(NpcState::KnockedOut { .. })))
+        {
+            return false;
+        }
+        self.world.bonuses.lucky.remove(&h);
+        let hero = self.actions.heroes.get_mut(&h).unwrap();
+        hero.ko_meter = 0;
+        hero.ko_countdown = 0;
+        hero.health = CLOVER_RESTORED_HEALTH;
+        // The usual KO timer stands him up on the next tick (get-up anim), like a teammate's wake-up.
+        hero.state = Some(NpcState::KnockedOut { until: now });
+        true
+    }
+
     /// The health part of a blow on hero `h` (PC vfunc `+0xbc`, `0x49fa20`). A blow that would kill a
     /// named hero (profile `+0x35`, vfunc `+0xf8`) while the band holds a clover sets the lucky flag
     /// (`+0x600` → `+0x16`), leaves him `CLOVER_HEALTH`, sets his KO meter to the maximum (vfunc

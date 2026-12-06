@@ -21,6 +21,7 @@ mod combat_tests;
 #[cfg(test)]
 mod item_tests;
 pub mod ids;
+pub mod disguise;
 pub mod items;
 pub mod legup;
 pub mod quick;
@@ -493,6 +494,12 @@ pub enum Order {
     /// Give someone a leg-up (item 10, element 0x5d → order 180): Little John cups his hands or
     /// stands back up; fired by any click once armed ([`legup`]).
     LegUp,
+    /// Imitate a beggar (Stuteley item 18, element 0x61 → order 246): sit down disguised, or get up
+    /// (247); fired by any click once armed ([`disguise`]).
+    Disguise,
+    /// Spy (Marian item 15, element 0x63 → orders 251, 252, 253): kneel and listen; fired by any
+    /// click once armed ([`disguise`]).
+    Spy,
 }
 
 impl Order {
@@ -517,7 +524,7 @@ impl Order {
     }
     /// Orders the hero does on himself (fired by any click once armed).
     pub fn on_self(self) -> bool {
-        matches!(self, Order::EatMeat | Order::Whistle | Order::SetAle | Order::LegUp)
+        matches!(self, Order::EatMeat | Order::Whistle | Order::SetAle | Order::LegUp | Order::Disguise | Order::Spy)
     }
     /// Items without ammunition: the whistle and the strangle (their slot counts are 0, and their key
     /// frames use none) [bin + data].
@@ -547,6 +554,8 @@ impl Order {
             Order::Strangle => 17,
             Order::Shield => 20,
             Order::LegUp => 21,
+            Order::Disguise => 22,
+            Order::Spy => 23,
         }
     }
 
@@ -572,6 +581,8 @@ impl Order {
             17 => Order::Strangle,
             20 => Order::Shield,
             21 => Order::LegUp,
+            22 => Order::Disguise,
+            23 => Order::Spy,
             t => anyhow::bail!("unknown Order tag {t}"),
         })
     }
@@ -955,6 +966,8 @@ pub struct Actions {
     /// NPCs that just got up from a knock-down fall: no new knock-down before this tick (transient,
     /// like `Hero::knock_grace_until`) **[inf]**.
     npc_knock_grace: HashMap<usize, u64>,
+    /// Beggar disguises and listens (`disguise.rs`).
+    pub disguise: disguise::Disguises,
 }
 
 impl Default for Actions {
@@ -990,6 +1003,7 @@ impl Default for Actions {
             items: items::Items::default(),
             shields: shield::Shields::default(),
             npc_knock_grace: HashMap::new(),
+            disguise: disguise::Disguises::default(),
         }
     }
 }
@@ -1553,6 +1567,12 @@ impl Scene {
         if order == Order::LegUp {
             return self.can_legup(h);
         }
+        if order == Order::Disguise {
+            return self.can_disguise(h);
+        }
+        if order == Order::Spy {
+            return self.can_spy(h);
+        }
         let hero = self.actions.heroes.get(&h).ok_or("not a hero")?;
         if hero.down() {
             return Err("hero is down");
@@ -1758,7 +1778,9 @@ impl Scene {
             | Order::SetAle
             | Order::Strangle
             | Order::Shield
-            | Order::LegUp => unreachable!("handled above"),
+            | Order::LegUp
+            | Order::Disguise
+            | Order::Spy => unreachable!("handled above"),
         }
     }
 
@@ -2256,6 +2278,12 @@ impl Scene {
         if order == Order::LegUp {
             return self.order_legup(h);
         }
+        if order == Order::Disguise {
+            return self.order_disguise(h);
+        }
+        if order == Order::Spy {
+            return self.order_spy(h);
+        }
         self.can_order(h, order, target)?;
         let crouched = self.crouched(h);
         let mut steps = VecDeque::new();
@@ -2500,7 +2528,7 @@ impl Scene {
                     effect: Effect::Heal(target),
                 });
             }
-            Order::Shield | Order::LegUp => unreachable!("handled above"),
+            Order::Shield | Order::LegUp | Order::Disguise | Order::Spy => unreachable!("handled above"),
         }
         self.start_steps(h, steps);
         if self.actions.auto_continue_melee
@@ -2677,6 +2705,8 @@ impl Scene {
             ITEM_STRANGLE => Some(Order::Strangle),
             shield::ITEM_SHIELD | shield::ITEM_SHIELD_A => Some(Order::Shield),
             legup::ITEM_LEGUP => Some(Order::LegUp),
+            disguise::ITEM_BEGGAR => Some(Order::Disguise),
+            disguise::ITEM_SPY => Some(Order::Spy),
             _ => None,
         }
     }
@@ -5588,6 +5618,7 @@ impl Actions {
             w.usize(k);
             w.u64(v);
         });
+        self.disguise.serialize(w);
     }
 
     /// Restore mutable action/combat state on top of an [`attach`]-initialized `Actions`.
@@ -5825,6 +5856,7 @@ impl Actions {
         self.melee_fatigue = r.vec(|r| Ok((r.usize()?, r.u16()?)))?.into_iter().collect();
         self.exhausted = r.vec(|r| Ok((r.usize()?, r.u64()?)))?.into_iter().collect();
         self.npc_knock_grace = r.vec(|r| Ok((r.usize()?, r.u64()?)))?.into_iter().collect();
+        self.disguise.restore(r)?;
         // Sanitize restored item references against restored characters so malformed saves never panic.
         for net in &mut self.items.nets {
             net.victims

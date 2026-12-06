@@ -1243,3 +1243,30 @@ fn clovers_and_partial_bonuses_round_trip_through_the_save() {
     assert_eq!(s2.world.bonuses.bonuses[b].value, rest);
     assert!(!s2.world.bonuses.bonuses[b].collected);
 }
+
+/// Clover button (`0x5d8353` → `FUN_004a05a0`): a lucky hero gets up with 50 health; while a guard
+/// menaces him (`hero +0x5e8`) the button shows the captor instead and does not revive him.
+#[test]
+fn clover_button_revives_a_lucky_hero_unless_held() {
+    let Some(mut s) = scene(false) else { return };
+    let robin = hero(&s, "RobinHood");
+    s.world.bonuses.clovers = 1;
+    s.on_hero_hit(robin, None, Hit { health: 1000, ko: 0 });
+    assert!(s.hero_lucky(robin));
+    let guard = s.ai.npcs.iter().position(|n| !s.is_down(n.sprite)).expect("a guard");
+    let gs = s.ai.npcs[guard].sprite;
+    s.ai.npcs[guard].sub = crate::ai::sub::MENACING_PC_IN_COMA;
+    s.ai.npcs[guard].target = Some(robin);
+    assert_eq!(s.lucky_captor(robin), Some(gs));
+    assert!(!s.clover_revive(robin));
+    assert!(s.hero_lucky(robin));
+    s.ai.npcs[guard].target = None;
+    assert_eq!(s.lucky_captor(robin), None);
+    assert!(s.clover_revive(robin));
+    assert!(!s.hero_lucky(robin));
+    assert_eq!(s.actions.heroes[&robin].health, super::items::CLOVER_RESTORED_HEALTH);
+    let (mut t, mut seen) = (s.actions.now, vec![vec![]]);
+    run(&mut s, &mut t, 200, &[robin], &mut seen);
+    assert!(!s.actions.heroes[&robin].down(), "{:?}", s.actions.heroes[&robin].state);
+    assert!(!s.clover_revive(robin), "no longer lucky");
+}

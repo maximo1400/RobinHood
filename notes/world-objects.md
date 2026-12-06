@@ -71,6 +71,7 @@ Tags: **[obs]** observed in Game.exe or game files, **[inf]** inferred, **[unk]*
 - **Counts**: 80 `TUPO` patches across 9 `.rhp` levels + 349 `POUF` patches across 39 `.rhm` missions = 429 total **[obs]**.
 - **Index mapping (verified across all 9 levels and 39 missions)**:
   - `cells_on` / `cells_off`: `(layer, mask_index_within_layer)` pairs into `Level::masks` (`FACE` occlusion masks). Verified `< layer_face_count` for 100% of entries **[obs]**.
+  - **Semantics [bin, round 25]**: despite the names, the *first* lists (`cells_on`, `obs_on`) are enabled while the patch is **inactive** and the second (`cells_off`, `obs_off`) while it is **active** (`FUN_0054fe50(on)`: first = `!on`, second = `on`; loader `FUN_0054eea0`: first 1, second 0). See notes/rendering.md *Cutaway patches*.
   - `obs_on` / `obs_off`: indices into `Level::obstacles` (`WOAW` sight obstacles). Verified `< obstacles.len()` for 100% of entries **[obs]**.
   - `doors`: flat indices into `Level::buildings` `FARM` doors (`GetGate(i)`), matching `NavMesh::door_links` **[obs]**.
 - **Visual & initial state**:
@@ -78,7 +79,7 @@ Tags: **[obs]** observed in Game.exe or game files, **[inf]** inferred, **[unk]*
   - `flags[0]` is a repeatable flag, not an initial state: the loader reads it into `[patch+1]` and inverts it (`0x54f011..0x54f027`: `test al, al; sete al`), so `[patch+1]` is a one-shot guard **[C, bin]**. `ActivatePatch` (`0x570e30 -> 0x550150`): inactive → active (`0x5501d1`); active and repeatable (`flags[0] != 0`: only `derby TUPO[6]` and `lincoln TUPO[9]`) → toggled off (`0x550174..0x5501cf`); active one-shot → ignored (`0x550179: jne 0x550218`). `DeactivatePatch` (`0x570e50 -> 0x550220`) always sets `[patch+0] = 0` (`0x550240`) **[C, bin]**. Engine: `PatchState::repeatable`, `PatchSystem::activate_patch` / `Scene::activate_patch`, script `World::patch_repeatable` (Round 17; Round 8 open issue closed).
   - `0x94` / `0x95` / `0x96` passed to `FUN_005b76e0` in `0x5500ab`, `0x550117`, `0x550194`, `0x5501dd`, `0x550261` are **`SetAnimation` ids** (the 148 / 149 groups below), not sound effects; the script host no longer emits them as `SoundEvent::Effect` **[C, bin]**.
   - Multi-group patches (`.rhs` object has `>= 2` groups, e.g. `Pont_levis`, `Patch05`, `Patch09`, `piege01e`): inactive plays group 0 (`anim_id = 148`), active plays group 1 (`anim_id = 149`, held on last frame if multi-frame) **[obs+inf]**.
-  - Single-group patches (e.g. `Lincoln - Patch03`, `pixel_vert`): hidden when inactive, shown when active **[obs+inf]**.
+  - Single-group patches (anim flags `[1, 0, 0]`, e.g. `Lincoln - Patch01/03`, `pixel_vert`): **shown when inactive, hidden when active** (`0x550150`: `+9 == 0` → element `+0x12 = 0`). They are the closed wall of a cutaway, removed by `ActivatePatch` **[bin, round 25; earlier notes had this reversed]**.
 - **Engine API (`Scene` / `world::PatchSystem` / `NavMesh`)**:
   - `Scene::set_patch_active(patch_idx, active, tick)` / `Scene::is_patch_active(patch_idx)` — updates sprite state, `mask_enabled` (used in `render.rs`), `obstacle_enabled` (`Scene::active_sight_obstacles`), and `NavMesh::set_door_enabled` (changes `NavMesh::find_path` reachability).
   - `Scene::set_patch_anim_active(patch_idx, active)` / `Scene::set_patch_flag_c(patch_idx, value)`
@@ -127,27 +128,76 @@ Tags: **[obs]** observed in Game.exe or game files, **[inf]** inferred, **[unk]*
 
 ### 6b. Four-leaved clover (`BONUS_FourLeavedClover`, kind 10, subtype `0xe`) [bin]
 - Pickup `0x497989`: `FUN_00450b60(0, value)` adds to campaign counter 0 (`campaign+0x94`; `FUN_00452030(0)` reads it), element removed. Refused at 10.
-- Use: PC health-damage vfunc `+0xbc` (`0x49fa20`): when the blow ≥ current health, the hero is not already lucky (`+0x600` → `+0x16`, `FUN_0049f510`), is **named** (vfunc `+0xf8` → profile `+0x35`: Robin, RobinTown, LittleJohn, Tuck, Stuteley, Will, Marian; not the MerryMen) and clovers ≥ 1: set lucky, health 5 (`+0xd4`), KO 300 (`+0xdc`; `0x49b9c0` pins KO at 300 while lucky), clear the 3 action slots (`FUN_005492a0(3, self, 0..=2)` → `0x5460c0`), slide portrait (`[esi+0x4ec]->0x5d73d0`) to reveal `BTTN 0x0a5` (clover revive button, `[portrait+0x5fc]`, `0x48fd19` / `0x5d8df4..0x5d8eb2`), `+0x44(3)`, clovers − 1 (`0x49fb6a`). While lucky, lethal damage is ignored. So the clover is not a revive: it turns a death into a KO that lasts until revived via `BTTN 0x0a5` (`0x5d8353`) or mission end.
+- Use: PC health-damage vfunc `+0xbc` (`0x49fa20`): when the blow ≥ current health, the hero is not already lucky (`+0x600` → `+0x16`, `FUN_0049f510`), is **named** (vfunc `+0xf8` → profile `+0x35`: Robin, RobinTown, LittleJohn, Tuck, Stuteley, Will, Marian; not the MerryMen) and clovers ≥ 1: set lucky, health 5 (`+0xd4`), KO 300 (`+0xdc`; `0x49b9c0` pins KO at 300 while lucky), clear the 3 QuickAction slots (`FUN_005492a0(3, self, 0..=2)` → `0x5460c0`, msg 3), slide portrait (`[esi+0x4ec]->0x5d73d0`) to reveal `BTTN 0x0a5` (clover revive button, `[portrait+0x5fc]`, `0x48fd19` / `0x5d8df4..0x5d8eb2`), `+0x44(3)`, clovers − 1 (`0x49fb6a`). While lucky, lethal damage is ignored. So the clover is not a revive: it turns a death into a KO that lasts until revived via `BTTN 0x0a5` (`0x5d8353`) or mission end.
 - **HUD counter & "lucky" message/bark [bin]**:
   - `FUN_005105d0` (`0x51061b`) → `FUN_004c8140` (`0x4c8140..0x4c837a`) draws `Level.res TEXT 0xf443b[244]` (`"Money: £%i"`, counter 1) at `(0, 0)` and `Level.res TEXT 0xf443b[245]` (`"Clover: %i"`, counter 0) at `(0, 15)` via `0x5c8570` (`Titbits`/`Background`).
   - `0x6aab64` `"Oh! Quelle chance!"` is **not** a clover popup: it is NPC global bark #96 (`CV E18`, jump table `0x422990` at `0x420d5d`, case 96 = `0x4223c8`, civilian spotting coins). `0x49fa20` pushes no text popup; `Level.res` has no dedicated clover-save message string (only tutorial `TEXT 0xf42f2[14]` and `TEXT 0xf443b[245]`).
   - `FUN_004a05a0` (`0x4a05c8`: `vfunc+0x104(0x13, 0, 0xff)`) is the **sole** call site in `Game.exe` for PC bark `E19` (`0x13`, `X_PC_{RH,LJ,FT,LM,ST,WS}_E19_V00.wav`, populated exclusively for the 6 named heroes).
 - Mission end: `FUN_004e3260` (`0x4e3333..0x4e3374`) → `FUN_004a05a0`: flag cleared, KO 0, PC bark `E19` (`0x13`), health 50 (`0x32`), stand up (`0x464630`) **[bin]**.
 - Engine: `Scene::clover_saves` (hook in `on_hero_hit`), `BonusSystem::{clovers, lucky}` (mission save v10), `Campaign::clovers` (campaign text save `clovers = N`, carried into the mission by `main.rs`, absorbed by `GameFlow::absorb_script`), `Scene::restore_lucky_heroes` called via `GameFlow::finish_mission` at mission end (clearing script `e.ko` before `absorb_script`), HUD clover counter (`Hud::clovers` + `BTTN 0x0a5` + `TEXT 0xf443b[245]`) and lucky portrait badge (`HudHero::lucky`), plus non-blocking HUD toast (`game::clover_saved_message`) and PC bark `E19` (`PC_BARK_CLOVER_LUCKY`) in `main.rs`.
-- **[inf]/open**: a teammate reviving a lucky hero is allowed (the flag drops when he is up); clicking `BTTN 0x0a5` on a portrait to revive one lucky hero mid-mission when no enemy is nearby (`RHWidgetPortrait.cpp` `0x5d8353` / `0x5d8df4`) is not yet wired.
+- **Clover button [bin]**: `RHWidgetPortrait` event handler `FUN_005d7ea0`: while the portrait is slid open (`+0xca7`, set by `0x5d73d0`), a click on `[portrait+0x5fc]` (`BTTN 0x0a5`) calls `FUN_004a05a0` (flag cleared, KO 0, bark `E19`, health 50, stand up `0x464630`) then `FUN_005d7530` (slide back). No distance check: the button is simply replaced while an enemy holds the hero — soldier `+0x348` ↔ PC `+0x5e8` (`0x447030` → setter `0x49fbb0`, set in the soldier AI `FUN_00424d50` at `0x42adaf`, cleared when it leaves state 5 at `0x434e7b`): then the portrait shows `[portrait+0x6c8]` (art not identified) whose click centres the camera on the captor (`FUN_004c8120(pc+0x5e8)` → `FUN_004c7f60`) (`0x5d8dfa..0x5d8eb2`). If every living PC is held, the mission fails (`0x4c72bd..0x4c72eb` → `FUN_004e3260`). Engine: `Scene::lucky_captor` (guard in `MENACING_PC_IN_COMA` targeting the hero **[inf: mapping]**), `Scene::clover_revive`, `UiAction::CloverRevive`, greyed clover + camera jump while held **[eng: look]**. Not done: the all-held mission failure.
+- **[inf]**: a teammate reviving a lucky hero is allowed (the flag drops when he is up).
 
 ## 7. Doors, mechanisms, info scrolls, beggars (playtest round, 2026-12)
 
 - **`SetDoorActivation` #191** (`FUN_005787f0`) **[obs]**: writes `*(door+0xac)+0x34`, the activation flag of the door's
   0x5c-byte trigger sector (built by the FARM loader `FUN_0051b2a0` via `FUN_0057ed80`, back-pointer `+0x58`,
   registered by `FUN_004e8bd0`; only when the door poly has points, `FUN_00610f30`). Door traversal `0x51abe0`
-  never reads it → **not a passability switch**. Engine: `PatchSystem::set_gate_open` only records it.
+  never reads it, so it is not a route-planning switch. *Round 20 concluded "only record it"; that was wrong,
+  because it switches the door's pick (see below).*
+- **What #191 does (round 25)** **[obs]**:
+  - The sector base class (`FUN_0057ca80`, vtable `0x679bf4`) has `+0x30` flags, `+0x34` active (default 1),
+    `+0x36` layer and `+0x38` id. Door sectors (`FUN_0057ed80`, vtable `0x679c6c`) start with flags `0x1040`.
+  - `FUN_004e8bd0` registers each sector in its grid cells (`level+0x3f80`, 0xa0 per cell, list at `+0x40`).
+    `FUN_004e8070` bakes the grid into `level+0x403c` (0x28 per cell, sector list at `+0x10` / `+0x14`).
+  - The sector-at-cell query `FUN_004e89d0(out, cell, mask)` keeps a sector only when `+0x34 != 0` and
+    `(+0x30 & mask) == mask`.
+  - The point lookup `FUN_004e8fc0` uses mask `0x40` and returns a door sector (bit `0x1000`) as soon as the
+    point lies in it. It is called through `FUN_004e9760` / `FUN_004e9920` (scan the layers top-down) and
+    `FUN_004e9800`.
+  - The mouse pick `FUN_004debf0` stores the result at `view+0xc8`. The door frame highlight (`0x4d0df8`) and the
+    click-through-door order (`0x4cc6a0`: door = `sector+0x58`) read it there. So does the move-order resolver
+    `FUN_00519a90`.
+  - **A deactivated door is therefore never picked:** no door highlight or cursor, and no door order. A click there
+    falls through to whatever floor sector lies under the point.
+  - Nothing else reads `door+0xac`: the 541 `+0xac` loads were scanned, and the only `+0xac → +0x34` access is
+    the #191 writer. Route planning and traversal ignore the flag, for heroes and NPCs alike **[obs]**.
+  - Scripts flip it when a cutaway opens, so the hot door follows the visible frame. In H01, `ZP04CentralBas`
+    turns gate 37 on and the entrance gate 6 off. In H02, `prison02_800003cb` (the street-side doorstep of
+    gate 81) turns gates 83/84 on and 81/82 off. Blocking hero routes on this flag would lock heroes inside these
+    buildings **[inf]**.
+  - **Engine:** `Link::trigger_active`, set by `PatchSystem::set_gate_open` → `NavMesh::set_door_trigger`, and
+    restored from `door_enabled` by `sync_all` and the mission-save reader. `Scene::door_at` skips inactive
+    doors, so no Door / Locked cursor shows. `Scene::order_through_door` refuses them. `find_path_caps` ignores
+    the flag.
+  - Tests: `h02_prison_tower_interior_reachable` (gate 83 is off at start and on after prison02),
+    `h01_gate_start_state`.
+- **Padlock on link-less building doors** **[obs pick; inf padlock]**: kind-1 building doors with a frame but no
+  walkable far side (H01 gates 20–50) still own a trigger sector. If the door is PC-locked (`+0x8c`, H01 #186 on
+  gates 20 and 28) and its trigger is active, the engine now shows the padlock (`Scene::locked_door_frame_at`).
+  The cursor such doors show when unlocked is still unknown.
 - **Patch toggle** `FUN_0054fe10` (call `0x54fe3d`) **[obs]**: per owned door only `FUN_0051b660` = swap lock
   flags `+0x8c..8f` ↔ `+0x90..93`; never enables/disables a door. Fixes H02's prison tower (gates 81/83, test
   `h02_prison_tower_interior_reachable`).
-- **Door / padlock cursor** **[inf]**: only doors with a drawn frame poly (the ones with a trigger sector) are hot,
+- **Door / padlock cursor** **[inf; pick obs since round 25]**: only doors with a drawn frame poly and an active
+  trigger sector are hot,
   hit-tested point-in-poly (`Scene::door_at`). The 120 poly-less kind-0 connectors (open doorways, bridges) show no
   door icon. Padlock = `!is_door_open_for_pc` (flag set of the current patch state).
+- **H01 drawbridge (round 25)** **[obs script; inf reach]**:
+  - The rope mechanism is BOOM slot 4: actor 99 `mecanisme_pont_levis_800001e9`, `Lincoln - Mecanisme_target`,
+    flag `0x0002`.
+  - StartUp deactivates it. The target cursor check `0x4bb240` requires `actor+0x12`.
+  - Two things re-activate it, both guarded by `!IsPatchActive(5)`: a PC entering `ZP01TourPtLevis_80000175`
+    (the rampart, area 16, just east of the tower door gate 10), or taking the `Beggarpatch01` scroll.
+  - Its frame (1193..1237 × 1712..1771) is in the tower room (area 19, layer 2), entered only through gate 10.
+    Building door 52 from the tower stairs (area 29) lands at (1300,1722), west of the zone, so a hero who comes
+    up that way never triggers the zone. The same geometry applies in Game.exe.
+  - **Fixed:** the mechanism lies outside every walk area, and `NavMesh::resolve` picked the ground below
+    (layer 0). The Lever order then walked Robin downstairs, or failed from inside the room, because the
+    room's closest floor is 48.2 px from the rope, beyond `TARGET_INTERACT_REACH` (48).
+  - `order_walk_to_pickup` now tries an approach point on the hero's own layer first. A stopped hero within
+    `TARGET_APPROACH_REACH` (72, **[inf]**) interacts.
+  - Test: `h01_drawbridge_mechanism_after_tower_zone`.
 - **BOOM map-file targets** **[obs]**: anchored at `pos − anchor` like characters (Emb `chariot05` wreck lands on
   the road at origin (0,378); drawbridge rope/mechanism targets hang from their frames).
 - **Mechanism / rope (`0x0002`, `ActivatedBySword`)** **[inf]**: hero order switch `FUN_00464b20` plays each order id
@@ -185,7 +235,8 @@ Tags: **[obs]** observed in Game.exe or game files, **[inf]** inferred, **[unk]*
     `render::tests::blip_silhouette_swaps_to_real_sprite_on_red_scroll_unblip`.
   - `RecordSpeak` (`FUN_00572ef0`) **[obs]**: element 0x92, param 0xf = NPC bark id (< 0x78), 0x10 = 0xc — a voiced bark, no text.
 - **Beggars** **[partial]**: beggars (civilian `kind == 4`, `FUN_00470ca0`) carry their info scroll via
-  `AttachScrollToNPC` #233 (H01: actor 53 ← scroll 113). `FUN_0040dbe0` = random begging barks (0x62/0x5b/0x57
+  `AttachScrollToNPC` #233 (H01: actor 53 ← scroll 113, only in the script's stage `P0 == 5`, quad 1331;
+  actor 53 is not a beggar — H01's only beggar is actor 6 `CVMT Mendicant`, lists `[12] [11] [10] [9] [13]`). `FUN_0040dbe0` = random begging barks (0x62/0x5b/0x57
   when `+600 == 0x79`). `FUN_00483160` (actor context-action filter, param 3 = 0x10) admits a kind-4 beggar for a
   hero passing vfunc `+0xf8` (named hero).
 - **Beggars sell information** **[obs]** unless marked (Game.exe decode, 2026-12; engine `world/beggars.rs`):
@@ -200,6 +251,16 @@ Tags: **[obs]** observed in Game.exe or game files, **[inf]** inferred, **[unk]*
   - Action: not dead / KO, `+0x500 == 0` (no scroll attached by `AttachScrollToNPC` → `FUN_0048ec00`), beggar,
     named hero, purse ≥ 50 → element `0x71` (hero → beggar), approach 36 px (`0x24`), beggar `+0x6fc = 3`.
     A beggar holding a scroll falls back to `FUN_0048be40` (the generic human action) **[obs]**.
+    With a named hero and a beggar holding no scroll, a purse **under 50 returns 0 without any fallback**
+    (`0x470ec3`): the click does nothing, which the `0x68` cursor announces **[obs]** (re-checked 2026-12).
+    Engine: `Scene::order_beggar_or_scroll` (scene.rs) runs before `order_context` (main.rs `context_order`,
+    QuickActions included): held scroll → take it; beggar cursor → `order_give_money`, `Err("not enough
+    money")` when short (main.rs plays the hero's "impossible" bark, `pc_sit::IMPOSSIBLE` **[eng]**). Before
+    2026-12 a short purse fell through to the generic pickpocket / punch choice ("not hostile").
+    Playtest "paying the beggar does nothing" (H01): a campaign starts at £0 and H01's script gives no
+    money, so the beggar refuses until Robin steals ≥ 50 — faithful. Test
+    `world::beggars::tests::h01_player_pays_beggar` (cursor, click, walk-up, anim 125 / 265, reveal of
+    scroll 12, bark 99, purse − 50; standalone, campaign and stolen money; held-scroll hand-over at £0).
   - **Taking a scroll from an NPC** **[obs]** (`FUN_0048be40`, branch `+0x500 != 0`, checked before anything
     else, no hero test): a talk sequence — element `0x7f` (`FUN_00584d60(1, 0x7f, npc)`, skipped when a
     per-hero flag `npc+0x660+idx` is set), `0x1b` hero→NPC, `0x1b` NPC→hero, `0x80`, then level element `0xaf`

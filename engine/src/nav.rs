@@ -113,13 +113,24 @@ pub struct Link {
     pub stop: u8,
     /// PPPP jump heights `h` of end `a` and end `b` (0 for other links).
     pub heights: (i16, i16),
-    /// Can be traversed (gates/doors can be disabled by `TUPO`/`POUF` patches or `SetDoorActivation`).
+    /// Can be traversed (`NavMesh::set_door_enabled`; `SetDoorActivation` sets
+    /// [`Self::trigger_active`] instead).
     pub enabled: bool,
     /// `FARM` door `+0x08` active flag (default `true` for non-door links).
     pub door_active: bool,
     /// `FARM` door lock flags `[+0x8c, +0x8d, +0x8e, +0x8f]` (`[locked_pc, locked_soldier,
     /// locked_civilian, lockpickable]`). All `false` for non-door links.
     pub door_flags: [bool; 4],
+    /// Active flag (`+0x34`) of the door's trigger sector (`door+0xac`), set by `SetDoorActivation`
+    /// (#191, `FUN_005787f0`). The sector query `FUN_004e89d0` skips inactive sectors, so the mouse
+    /// pick `FUN_004debf0` never returns the door: no door highlight / cursor (`0x4d0df8`) and no
+    /// click-through-door order (`0x4cc6a0`) **[obs]**. Nothing else reads it (the only access to
+    /// `door+0xac` outside the loader is the #191 writer): the door traversal (`0x51abe0`) and route
+    /// planning ignore it, so hero and NPC routes still cross the door **[obs]**. Scripts switch it
+    /// when a cutaway opens (H01 `ZP04CentralBas`: gate 37 on, entrance gate 6 off; H02
+    /// `prison02`: 83/84 on, 81/82 off), so the hot door follows the visible frame. `true` for
+    /// every other link.
+    pub trigger_active: bool,
 }
 
 /// One walk area with its corner graph.
@@ -740,6 +751,7 @@ impl NavMesh {
             enabled: true,
             door_active: d.active,
             door_flags: d.flags,
+            trigger_active: true,
         });
         Some(idx)
     }
@@ -749,6 +761,18 @@ impl NavMesh {
         let Some(Some(li)) = self.door_links.get(door_idx).copied() else { return false };
         if let Some(link) = self.links.get_mut(li) {
             link.enabled = enabled;
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Set the trigger-sector active flag of a `FARM` door by flat door index (`SetDoorActivation`,
+    /// #191; see [`Link::trigger_active`]).
+    pub fn set_door_trigger(&mut self, door_idx: usize, active: bool) -> bool {
+        let Some(Some(li)) = self.door_links.get(door_idx).copied() else { return false };
+        if let Some(link) = self.links.get_mut(li) {
+            link.trigger_active = active;
             true
         } else {
             false
@@ -862,6 +886,7 @@ impl NavMesh {
                 enabled: true,
                 door_active: true,
                 door_flags: [false; 4],
+                trigger_active: true,
             });
         }
         Ok(())

@@ -12,7 +12,7 @@
 //! level would have given: [`AUTOPLAY_LOOT`] in the purse, all enemy soldiers spared (recruits) and,
 //! in an ambush, one coat of arms (`WinBlazon`) **[eng]**.
 
-use crate::campaign::{AUTOPLAY_LOOT, Campaign, MissionType, OUTRO_FILE};
+use crate::campaign::{AUTOPLAY_LOOT, Campaign, MemberState, MissionType, OUTRO_FILE, ProductionKind};
 use crate::game::{Command, GameFlow, OutcomeChoice, State};
 use crate::save::CampaignProgress;
 use crate::script::host::Outcome;
@@ -64,6 +64,9 @@ pub struct WalkReport {
     pub ambushes: usize,
     pub defences_won: Vec<String>,
     pub strategic_lost: Vec<String>,
+    /// Sherwood production reports shown and total items produced between missions.
+    pub production_reports: usize,
+    pub production_items_made: u32,
 }
 
 /// Called when a mission is on screen (state `Playing`), before its forced outcome: `rhsmoke` loads
@@ -134,6 +137,10 @@ pub fn walk(flow: &mut GameFlow, template: &Campaign, opts: &WalkOptions, hook: 
     let mut tried_map_close = false;
     let mut tried_team_back = false;
     let mut hq_hooked = false;
+    let mut tested_infirmary = false;
+    let mut infirmary_healed = false;
+    let mut tested_restock = false;
+    let mut restock_applied = false;
     let mut steps = 0usize;
     while steps < opts.max_steps {
         steps += 1;
@@ -166,6 +173,27 @@ pub fn walk(flow: &mut GameFlow, template: &Campaign, opts: &WalkOptions, hook: 
                     break;
                 }
             }
+            State::ProductionReport => {
+                if !flow.in_hq() || flow.production_report.is_none() {
+                    issue!("production report open outside HQ or without report data");
+                    break;
+                }
+                if let Some(rep) = flow.production_report.as_ref() {
+                    r.production_reports += 1;
+                    r.production_items_made += rep.items.iter().map(|i| u32::from(i.produced)).sum::<u32>();
+                    r.log.push(format!(
+                        "production report #{}: {} item kinds, {} activities",
+                        r.production_reports,
+                        rep.items.len(),
+                        rep.activities.len()
+                    ));
+                }
+                flow.close_production_report();
+                if flow.state != State::CampaignMap {
+                    issue!("closing production report did not return to CampaignMap ({:?})", flow.state);
+                    break;
+                }
+            }
             State::CampaignMap => {
                 r.hq_visits += 1;
                 if !hq_hooked {
@@ -178,8 +206,13 @@ pub fn walk(flow: &mut GameFlow, template: &Campaign, opts: &WalkOptions, hook: 
                 if !flow.in_hq() {
                     issue!("campaign map outside the HQ ({:?})", flow.mission);
                 }
-                if c.band.iter().any(|m| m.health < 100) {
-                    issue!("band not healed in Sherwood");
+                if tested_infirmary
+                    && c.production[ProductionKind::Healing.index()]
+                        .workers
+                        .iter()
+                        .all(|&w| c.band.get(w).is_none_or(|m| m.health == 100 && m.state == MemberState::Ready))
+                {
+                    infirmary_healed = true;
                 }
                 let marks = c.map_marks();
                 if marks.is_empty() {
@@ -334,8 +367,45 @@ pub fn walk(flow: &mut GameFlow, template: &Campaign, opts: &WalkOptions, hook: 
                 if !c.team_complete() {
                     issue!("{chosen}: no valid team (required PCs {:?}, missing skills {:?}, band {:?})", c.required(), c.missing_skills(), c.band.iter().map(|m| m.rhs()).collect::<Vec<_>>());
                 }
+                // Assign non-deployed band members to Sherwood production zones so between-mission
+                // production (items, combat/archery training, infirmary healing) runs on real turns.
+                let spare: Vec<usize> = (0..c.band.len()).filter(|b| !c.team.contains(b)).collect();
+                for (k, &b) in spare.iter().enumerate() {
+                    if !tested_infirmary && c.band[b].health == 100 {
+                        c.band[b].health = 40;
+                        c.band[b].state = MemberState::Wounded;
+                        c.assign_production(b, Some(ProductionKind::Healing));
+                        tested_infirmary = true;
+                    } else if c.band[b].health < 100 {
+                        c.assign_production(b, Some(ProductionKind::Healing));
+                    } else {
+                        let zone = match k % 3 {
+                            0 => ProductionKind::Arrows,
+                            1 => ProductionKind::Combat,
+                            _ if c.member_can_archery(b) => ProductionKind::Archery,
+                            _ => ProductionKind::Herbs,
+                        };
+                        c.assign_production(b, Some(zone));
+                    }
+                }
+                // Once Arrows stock has built up, spend 2 arrows from Robin and verify departure restocks him.
+                let stock_before = c.production[ProductionKind::Arrows.index()].stock;
+                if !tested_restock && stock_before >= 2 && c.team.contains(&0) {
+                    tested_restock = true;
+                    c.band[0].ammo = Some([10, 0, 6]);
+                }
                 let file = c.by_id(&chosen).map(|m| m.file.clone());
                 let cmd = flow.team_send();
+                if tested_restock && !restock_applied {
+                    if let Some(c) = flow.campaign.as_ref()
+                        && c.band[0].ammo == Some([12, 0, 6])
+                        && c.production[ProductionKind::Arrows.index()].stock <= stock_before - 2
+                    {
+                        restock_applied = true;
+                    } else {
+                        issue!("{chosen}: departure did not restock Robin's arrows from Sherwood reserve");
+                    }
+                }
                 if load_stem(&cmd) != file.as_deref() || flow.state != State::Briefing {
                     issue!("Send team for {chosen}: {cmd:?} in {:?}", flow.state);
                     break;
@@ -518,6 +588,18 @@ pub fn walk(flow: &mut GameFlow, template: &Campaign, opts: &WalkOptions, hook: 
         if !r.played.last().is_some_and(|id| c.by_id(id).is_some_and(|m| m.file.eq_ignore_ascii_case(OUTRO_FILE))) {
             issue!("the epilogue ({OUTRO_FILE}) was not the last mission: {:?}", r.played.last());
         }
+        if r.production_reports == 0 || r.production_items_made == 0 {
+            issue!("Sherwood production did not run (reports={}, items={})", r.production_reports, r.production_items_made);
+        }
+        if !c.band.iter().any(|m| m.exp[0] > 0 || m.exp[1] > 0) {
+            issue!("Sherwood training did not raise any band member's combat/archery experience");
+        }
+        if tested_infirmary && !infirmary_healed {
+            issue!("Sherwood infirmary did not heal the wounded member between missions");
+        }
+        if tested_restock && !restock_applied {
+            issue!("Sherwood arrow reserve did not restock Robin on mission departure");
+        }
     }
     if flow.cinematics && !r.cinematics.iter().any(|c| c == "Outro") {
         issue!("the outro movie never played");
@@ -621,6 +703,7 @@ mod tests {
                 assert!(r.played.iter().any(|p| p == id), "seed {seed}: {id} not played");
             }
             assert!(r.coats_bought + r.men_sent > 0, "seed {seed}: {r:?}");
+            assert!(r.production_reports > 0 && r.production_items_made > 0, "seed {seed}: {r:?}");
         }
         // Without cinematics (or without ffmpeg) the flow goes straight on.
         let mut c = template.clone();

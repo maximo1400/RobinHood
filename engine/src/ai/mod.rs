@@ -181,6 +181,16 @@ pub const SEEK_QUICK_SKILL_MIN: u16 = 50;
 /// Minimum difficulty-scaled intel (`0x438600`, `profile +0x32`) to inspect beggars while
 /// searching (`0x43a2d6`: `>= 0x1e` / `> 0x1d`) [C].
 pub const SEEK_INTEL_BEGGAR_MIN: u16 = 30;
+/// Look time at a queued beggar: 100 ticks for a disguised hero, else [`SEEK_IDENTIFY_BEGGAR_TICKS`]
+/// (`0x4280cb`) [C].
+fn identify_ticks(scene: &Scene, b: usize) -> u64 {
+    if scene.is_disguised(b) {
+        crate::actions::disguise::IDENTIFY_DISGUISED_TICKS
+    } else {
+        SEEK_IDENTIFY_BEGGAR_TICKS
+    }
+}
+
 /// Duration of `SEEKPOINT_IDENTIFYING_BEGGAR_1` (`0x50`) on a real beggar (`0x4280cb`: `0x32` = 50 ticks) [C].
 pub const SEEK_IDENTIFY_BEGGAR_TICKS: u64 = 50;
 /// `FUN_00488f60` case 1 (bodies): sight score × 24.0 [bin].
@@ -910,14 +920,16 @@ impl Ai {
             let me = self.pos(scene, i);
             let mut input = 0.0;
             let mut best: Option<(f32, usize)> = None;
+            let observer = self.npcs[i].sprite;
             for &h in heroes {
-                if self.invisible.contains(&h) {
+                if self.invisible.contains(&h) || perception::disguise_hides(scene, observer, h) {
                     continue;
                 }
                 let score = self.visibility(scene, i, h);
                 if score <= 0.0 {
                     continue;
                 }
+                perception::note_disguise_change(scene, observer, h);
                 let hs = &scene.sprites[h];
                 let mv = hs.motion.as_deref();
                 let crouched = scene.crouched(h);
@@ -1938,7 +1950,7 @@ impl Ai {
                     {
                         self.halt(scene, i);
                         self.face_point(scene, i, scene.feet_of(b));
-                        self.set(i, SEEKING, sub::SEEKPOINT_IDENTIFYING_BEGGAR_1, tick + SEEK_IDENTIFY_BEGGAR_TICKS);
+                        self.set(i, SEEKING, sub::SEEKPOINT_IDENTIFYING_BEGGAR_1, tick + identify_ticks(scene, b));
                     } else {
                         self.npcs[i].body = None;
                         self.advance_seek(scene, i, tick);
@@ -1947,6 +1959,15 @@ impl Ai {
             }
             sub::SEEKPOINT_IDENTIFYING_BEGGAR_1 => {
                 if timed_out {
+                    // A disguised hero looked at for 100 ticks is seen through (state 0x51: HEY, then
+                    // (3, 0x56)) **[inf]** (`crate::actions::disguise`).
+                    if let Some(h) = self.npcs[i].body.filter(|&b| scene.is_disguised(b) && !scene.hero_down(b)) {
+                        let si = self.npcs[i].sprite;
+                        scene.note_disguise_witness(si, h);
+                        self.npcs[i].body = None;
+                        self.on_view(scene, i, h, tick);
+                        return;
+                    }
                     self.npcs[i].body = None;
                     self.advance_seek(scene, i, tick);
                 }
@@ -2453,6 +2474,8 @@ impl Ai {
             .beggars
             .iter()
             .map(|b| b.sprite)
+            // `FUN_00485990`: a PC in beggar-disguise posture 0x14 counts as a beggar [C].
+            .chain(scene.heroes().into_iter().filter(|&h| scene.is_disguised(h)))
             .filter(|&bs| {
                 !scene.sprites[bs].hidden
                     && !scene.npc_disabled(bs)
@@ -2704,7 +2727,7 @@ impl Ai {
             if dist(self.pos(scene, i), bp) <= 50.0 {
                 self.halt(scene, i);
                 self.face_point(scene, i, bp);
-                self.set(i, SEEKING, sub::SEEKPOINT_IDENTIFYING_BEGGAR_1, tick + SEEK_IDENTIFY_BEGGAR_TICKS);
+                self.set(i, SEEKING, sub::SEEKPOINT_IDENTIFYING_BEGGAR_1, tick + identify_ticks(scene, beggar));
                 return;
             }
             if self.go_to(scene, i, bp, bl, false) {

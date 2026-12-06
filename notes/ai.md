@@ -143,7 +143,9 @@ Round 12 re-check of the whole chain against Game.exe (all **[C]** unless marked
     In forest levels with side-0 observers `s` is the 0/1 test `FUN_0048a350` (front half-plane +
     LOS, no cone) **[C; the engine keeps the cone score for civilians, side mapping not traced]**;
   - V = PC profile u16 `+0x92` when `engine+0x4aa8` is set (forest), `+0x90` otherwise.
-  - PC action 0xf2 forces the value to 0; actions 0xf6/0xf7 set an NPC flag (not used by the engine).
+  - PC action 0xf2 forces the value to 0; actions 0xf6/0xf7 (beggar disguise on/off) set the observer's "saw the
+    change" byte `+0x7e4` [C]. Engine: `Disguises::witnesses`; a disguised hero (posture 0x14) is skipped by
+    non-witnesses (`perception::disguise_hides`) **[I]**, see `notes/actions.md` Round 25.
 - `s` = `FUN_00489680` (sight test, see above): 1.0 when d² < 400; else the distance score
   `FUN_00489d00` (1.0 when the ground distance (x, y·1.743)² ≤ 3600, else the 0.3/0.7 curve with
   f = d / range, range = u16 `+0x6cc` = `+0x6c2` × `+0x6c8` (1.0), ×1.4 in view modes 6/7 and for

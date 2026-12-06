@@ -438,7 +438,9 @@ impl GameplayAudio {
                 | Order::EatMeat
                 | Order::Whistle
                 | Order::Shield
-                | Order::LegUp => pc_sit::ITEM_USE,
+                | Order::LegUp
+                | Order::Disguise
+                | Order::Spy => pc_sit::ITEM_USE,
                 Order::Heal
                 | Order::Revive
                 | Order::Tie

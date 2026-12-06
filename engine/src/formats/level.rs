@@ -65,13 +65,15 @@ pub struct Patch {
     pub anim: [u8; 3],
     pub pos: Point,
     pub flags: [u8; 2],
-    /// `(layer, mask_index_in_layer)` pairs enabled when this patch is active.
+    /// First FACE list: `(layer, mask_index_in_layer)` pairs enabled while this patch is
+    /// **inactive** (loader `0x54eea0` sets 1, `FUN_0054fe50(on)` sets `!on`) [bin]. The `_on` /
+    /// `_off` names are historical: `_on` = first list in the file.
     pub cells_on: Vec<(u16, u16)>,
-    /// WOAW sight-obstacle indices enabled when this patch is active.
+    /// First WOAW list: sight-obstacle indices enabled while this patch is **inactive** [bin].
     pub obs_on: Vec<u16>,
-    /// `(layer, mask_index_in_layer)` pairs enabled when this patch is inactive.
+    /// Second FACE list: pairs enabled while this patch is **active** (`FUN_0054fe50(on)` = `on`) [bin].
     pub cells_off: Vec<(u16, u16)>,
-    /// WOAW sight-obstacle indices enabled when this patch is inactive.
+    /// Second WOAW list: sight-obstacle indices enabled while this patch is **active** [bin].
     pub obs_off: Vec<u16>,
     pub polys: Vec<Vec<Point>>,
     pub b4: [u8; 2],

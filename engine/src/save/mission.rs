@@ -479,6 +479,12 @@ fn read_scene(r: &mut BinReader<'_>, s: &mut crate::scene::Scene) -> Result<()> 
     read_ai(r, &mut s.ai)?;
     s.actions.restore_state(r)?;
     read_world_objects(r, &mut s.world)?;
+    // Door trigger activation (`SetDoorActivation` #191) lives in `PatchSystem::door_enabled`.
+    if let Some(nav) = s.nav.as_mut() {
+        for (d, &on) in s.world.patches.door_enabled.iter().enumerate() {
+            nav.set_door_trigger(d, on);
+        }
+    }
     Ok(())
 }
 
@@ -1096,6 +1102,11 @@ fn write_target_event(w: &mut BinWriter, ev: &TargetEvent) {
             w.usize(target);
             w.usize(hero);
         }
+        TargetEvent::Listen { target, hero } => {
+            w.u8(5);
+            w.usize(target);
+            w.usize(hero);
+        }
     }
 }
 
@@ -1110,6 +1121,7 @@ fn read_target_event(r: &mut BinReader<'_>) -> Result<TargetEvent> {
         2 => TargetEvent::Stone { target: r.usize()?, hero: r.usize()? },
         3 => TargetEvent::Apple { target: r.usize()?, hero: r.usize()? },
         4 => TargetEvent::Heal { target: r.usize()?, hero: r.usize()? },
+        5 => TargetEvent::Listen { target: r.usize()?, hero: r.usize()? },
         t => bail!("unknown TargetEvent tag {t}"),
     })
 }

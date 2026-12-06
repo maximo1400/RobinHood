@@ -230,12 +230,50 @@ their stars **[inf]**. Test `render::tests::ko_stars_anchor_on_lying_head_point`
   `SceneRenderer::draw`) **[inf: Game.exe's `sprite+0x24` during these anims not traced]**. Test
   `climb::scene_tests::wall_get_off_is_not_hidden_by_the_ledge_masks`.
 
+### Cutaway patches (playtest fix, H01 drawbridge tower) [bin + data]
+Bug: on lincoln a hero entering the gate tower's room vanished, and the room was only visible
+while he was away. The room interior is painted in the backdrop. The closed front wall is a
+single-group `TUPO` patch (`Lincoln - Patch01`, anim flags `[1, 0, 0]`). The zone script
+`ZP01TourPtLevis` calls `ActivatePatch(5)` when a PC enters. The engine had both patch rules
+reversed:
+- **Sprite** [bin]: the patch anim bytes `[a0, a1, a2]` are loaded into `+8/+9/+10` (`FUN_0054eea0`).
+  - Inactive: the patch is drawn with group 148 (`0x94`) iff `a0`; otherwise the element's
+    visibility flag `+0x12` is 0, and `FUN_004a9990` skips elements with `+0x12 == 0`.
+  - `ActivatePatch` (`0x550150`): if `a1`, it shows and plays group 149 (`0x95`) and the patch goes
+    active when that anim finishes. Otherwise it sets `+0x12 = 0` (hidden) and goes active at once
+    (`FUN_00550070`).
+  - Active: the patch is drawn with group 150 (`0x96`) iff `a2`, else it stays hidden.
+  - Deactivation shows 148 again iff `a0`.
+  - Data, all levels: `a[i] == 1` exactly when the `.rhs` object has group `148 + i`. Every
+    single-group patch is `[1, 0, 0]`, i.e. it is the *closed* state, drawn while inactive and
+    removed by activation.
+- **FACE masks / WOAW obstacles** [bin]: `FUN_0054fe50(on)` sets the patch's first lists (`+0x20`
+  cells, `+0x68` obstacles; the engine's `cells_on` / `obs_on`) to `!on`, and the second lists
+  (`+0x44` / `+0x8c`, `cells_off` / `obs_off`) to `on`. The loader likewise sets the first lists
+  to 1 and the second to 0. So the first lists are the inactive set.
+  - Patch01: mask (2,23) is on while closed; (2,24)/(2,25) are on once open.
+  - Patch08: sight obstacle 462 blocks while inactive; 463 blocks once active.
+- Engine (`world/patches.rs`, `recompute_masks_and_obstacles` / `apply_sprite`):
+  - Single-group patches are now shown while inactive and hidden while active, and the lists are
+    swapped as above.
+  - Multi-group patches keep "inactive = group 0, active = group 1 held on its last frame".
+    Game.exe instead hides them after 149 unless `a2` is set (the backdrop holds the end state);
+    the end state and the delayed `active` flag are not modelled **[inf: visually equivalent]**.
+- Probe, lincoln, every walk area (hero frame at 12 px steps, enabled masks only):
+  - Before the fix, area 19 (the tower room) was 100 % hidden, with the patch active as well as
+    inactive. After it, the room is hidden ≥ 95 % while the patch is inactive (correct: closed
+    tower) and on average 25 % (parapet) once the cutaway is open.
+  - The round-23 ledge-mask test (`climb::scene_tests::wall_get_off_is_not_hidden_by_the_ledge_masks`)
+    still passes.
+- Test: `render::tests::h01_drawbridge_tower_cutaway_shows_the_hero`. `RH_SHOT_DIR=dir` writes
+  `h01_tower_closed.png` / `h01_tower_cutaway.png`.
+
 ## Open questions
 - Mask flag bit 2 (0x04, present on most masks) — not read by any drawing code found; maybe used by the
   sector / sight code. Masks with only bit 2 (no front) are never used for characters.
 - `sprite+0x8c == 9` state that switches to mask modes 1/2 (probably climbing/ladders/walls), and
   `level+0x3e9c`.
-- Whether TUPO/POUF patches toggle mask `+0` (enabled) — e.g. opened gates. All masks are enabled here.
+- ~~Whether TUPO/POUF patches toggle mask `+0`~~: yes, see *Cutaway patches* (`FUN_0054fe50`).
 - Is `sprite+0x24` exactly the feet for every actor (the frame offsets of some walking frames are large)?
 - BOOM targets: which draw path (tint/mask) they use; the engine gives them a translucent shadow only.
 - Hero / civilian outline colours; where the outline option is set in the UI.

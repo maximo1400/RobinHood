@@ -351,4 +351,121 @@ mod tests {
         assert_eq!(rt.host.world.entities[e].carried_scroll, None);
         assert_eq!(scene.npc_scroll_for(h, npc), None);
     }
+
+    /// H01's beggar (actor 6, `CVMT Mendicant`, lists `[12] [11] [10] [9] [13]`) as a player meets
+    /// him: Robin selected, hover, right click, then ticks until the order ends. Under 50 in the
+    /// band purse (H01 opens the campaign with £0) the cursor is `0x68` and the click does nothing
+    /// (`FUN_00470e50` returns 0); with the money (campaign or a theft) the cursor is `0x67`, Robin
+    /// walks up, plays anim 125, the purse loses 50, scroll 12 is revealed and the beggar barks 99
+    /// while playing anim 265. A beggar holding a scroll hands it over whatever the purse.
+    #[test]
+    fn h01_player_pays_beggar() {
+        use crate::game::{context_cursor, pick_npc};
+        use crate::gamedata::test_game_data;
+        use crate::scene::Scene;
+        use crate::script::ScriptRuntime;
+        use crate::text::TextSystem;
+        use crate::ui::{CursorKind, Hud};
+        let Some(gd) = test_game_data() else { return };
+        let sys = TextSystem::load(&gd).unwrap();
+        // (campaign money, mission purse, payable)
+        for (campaign, purse, payable) in [(None, 0, false), (Some(0), 0, false), (Some(30), 0, false), (Some(100), 0, true), (None, 60, true), (Some(20), 40, true)] {
+            let mut scene = Scene::load(&gd, "H01_Lin_VL").unwrap();
+            let mut rt = ScriptRuntime::load(&gd, &scene).unwrap().expect("H01 script");
+            rt.popup_auto_close = Some(5);
+            rt.start(&scene);
+            scene.campaign_money = campaign;
+            scene.actions.purse = purse;
+            let mut t = 0;
+            while t < 4 {
+                t += 1;
+                scene.step(t);
+                rt.tick(&mut scene);
+            }
+            let b = scene.world.beggars.beggars.iter().find(|b| b.actor == 6).expect("H01 beggar").sprite;
+            assert_eq!(scene.world.beggars.held_scroll(b), None);
+            let robin = scene.heroes().into_iter().find(|&h| scene.sprites[h].label.starts_with("RobinHood")).unwrap();
+            let hud = Hud::new(&gd, &sys, &scene).unwrap();
+            let feet = scene.feet_of(b);
+            let p = (0..60).map(|dy| (feet.0, feet.1 - dy as f32)).find(|&p| pick_npc(&scene, p, t) == Some(b)).expect("hover the beggar");
+            let cursor = context_cursor(&scene, &hud, &[robin], None, p, t);
+            let robin_at = scene.feet_of(robin);
+            let click = scene.order_beggar_or_scroll(robin, b, false).expect("beggar click is handled");
+            let money = scene.band_money();
+            if !payable {
+                assert_eq!(cursor, CursorKind::GiveMoneyShort, "{campaign:?}/{purse}");
+                assert_eq!(click, Err("not enough money"));
+                for _ in 0..300 {
+                    t += 1;
+                    scene.step(t);
+                    rt.tick(&mut scene);
+                }
+                assert_eq!(scene.feet_of(robin), robin_at, "Robin stays put");
+                assert!(scene.world.beggars.drain_events().is_empty());
+                assert_eq!(scene.band_money(), money);
+                continue;
+            }
+            assert_eq!(cursor, CursorKind::GiveMoney, "{campaign:?}/{purse}");
+            assert_eq!(click, Ok(()));
+            let (mut played, mut thanked, mut paid) = (false, false, None);
+            for _ in 0..1500 {
+                t += 1;
+                scene.step(t);
+                played |= scene.sprites[robin].anim == GIVE_MONEY_ANIM;
+                thanked |= scene.sprites[b].anim == BEGGAR_THANKS_ANIM;
+                rt.tick(&mut scene);
+                if let Some(ev) = scene.world.beggars.drain_events().pop() {
+                    paid = Some(ev);
+                }
+                if paid.is_some() && thanked {
+                    break;
+                }
+            }
+            assert!(played, "Robin plays anim 125");
+            assert!(thanked, "the beggar plays anim 265");
+            assert_eq!(
+                paid,
+                Some(BeggarEvent::Paid { hero: robin, beggar: b, revealed: vec![12], bark: BARK_REVEALED_MORE, priority: BEGGAR_BARK_PRIORITY })
+            );
+            assert_eq!(scene.band_money(), money - BEGGAR_PRICE);
+            assert_eq!(scene.world.scrolls.scrolls[12].status, 1);
+            assert!(crate::actions::ground_dist(scene.feet_of(robin), scene.feet_of(b)) <= BEGGAR_REACH * 2.0);
+        }
+
+        // A beggar holding a scroll (`AttachScrollToNPC`) is talked to and hands it over, even with
+        // an empty purse (cursor still `0x68`, the `+0x500` test comes first) [obs].
+        let mut scene = Scene::load(&gd, "H01_Lin_VL").unwrap();
+        let mut rt = ScriptRuntime::load(&gd, &scene).unwrap().expect("H01 script");
+        rt.popup_auto_close = Some(5);
+        rt.start(&scene);
+        let b = scene.world.beggars.beggars.iter().find(|b| b.actor == 6).unwrap().sprite;
+        let scroll = 113usize.min(scene.world.scrolls.scrolls.len() - 1);
+        let scroll = (0..=scroll).rev()
+            .find(|&i| !scene.world.scrolls.scrolls[i].collected && rt.host.world.slot_entity(crate::script::world::EntityKind::Scroll, i).is_some())
+            .expect("a scroll");
+        let se = rt.host.world.slot_entity(crate::script::world::EntityKind::Scroll, scroll).unwrap();
+        let ne = rt.host.world.entity_of_sprite(b).unwrap();
+        rt.host.world.entities[ne].carried_scroll = Some(se);
+        let mut t = 1;
+        scene.step(t);
+        rt.tick(&mut scene);
+        assert_eq!(scene.world.beggars.held_scroll(b), Some(scroll));
+        let robin = scene.heroes().into_iter().find(|&h| scene.sprites[h].label.starts_with("RobinHood")).unwrap();
+        let hud = Hud::new(&gd, &sys, &scene).unwrap();
+        let feet = scene.feet_of(b);
+        let p = (0..60).map(|dy| (feet.0, feet.1 - dy as f32)).find(|&p| pick_npc(&scene, p, t) == Some(b)).unwrap();
+        assert_eq!(context_cursor(&scene, &hud, &[robin], None, p, t), CursorKind::GiveMoneyShort);
+        assert_eq!(scene.order_beggar_or_scroll(robin, b, false), Some(Ok(())));
+        for _ in 0..1500 {
+            t += 1;
+            scene.step(t);
+            rt.tick(&mut scene);
+            if scene.world.scrolls.scrolls[scroll].collected {
+                break;
+            }
+        }
+        assert!(scene.world.scrolls.scrolls[scroll].collected, "the beggar hands his scroll over");
+        assert_eq!(scene.world.beggars.held_scroll(b), None);
+        assert_eq!(scene.band_money(), 0);
+    }
 }

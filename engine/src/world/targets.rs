@@ -25,6 +25,10 @@ use crate::scene::{PICK_TOLERANCE, Sprite, SpriteKind, sprite_contains_point};
 
 /// Distance (ground pixels) within which a hero can interact with a `BOOM` target.
 pub const TARGET_INTERACT_REACH: f32 = 48.0;
+/// A hero walking up to a `BOOM` target who has stopped this close interacts too: wall mechanisms
+/// can sit farther than [`TARGET_INTERACT_REACH`] from the closest free floor (H01 drawbridge rope:
+/// 48.2 from the tower-room floor) **[inf: the original's reach is not decoded]**.
+pub const TARGET_APPROACH_REACH: f32 = 72.0;
 
 pub const TARGET_FLAG_ARROW: u32 = 0x0001;
 pub const TARGET_FLAG_LEVER: u32 = 0x0002;
@@ -144,6 +148,11 @@ pub enum TargetEvent {
     },
     /// Heal applied by `hero` (sprite index) to `target` (`flags & 0x0080`).
     Heal {
+        target: usize,
+        hero: usize,
+    },
+    /// Marian's listen (`hero`) reached listenable `target` (`flags & 0x0200`, `FUN_004bc3d0`).
+    Listen {
         target: usize,
         hero: usize,
     },
@@ -411,7 +420,7 @@ impl TargetSystem {
                 (m.pos.0, m.pos.1, m.is_moving())
             });
         let dist = target_distance(t, (hx, hy));
-        if dist <= TARGET_INTERACT_REACH {
+        if dist <= TARGET_INTERACT_REACH || (!moving && dist <= TARGET_APPROACH_REACH) {
             self.pending = None;
             self.events.push(TargetEvent::Interact {
                 target: target_idx,
@@ -495,6 +504,24 @@ impl TargetSystem {
             return false;
         }
         self.events.push(TargetEvent::Heal {
+            target,
+            hero: hero_sprite,
+        });
+        true
+    }
+
+    /// Marian's listen scan reached `target` (`FUN_004bc3d0`, from `0x496510` case 0x39): an active
+    /// listenable target (`flags & 0x0200`) fires `ActivatedByListenable` once; the flag is cleared
+    /// (`and 0xfffffdff`) [bin].
+    pub fn on_listen(&mut self, target: usize, hero_sprite: usize) -> bool {
+        let Some(t) = self.targets.get_mut(target) else {
+            return false;
+        };
+        if !t.active || t.flags & TARGET_FLAG_LISTENABLE == 0 {
+            return false;
+        }
+        t.flags &= !TARGET_FLAG_LISTENABLE;
+        self.events.push(TargetEvent::Listen {
             target,
             hero: hero_sprite,
         });
@@ -598,6 +625,19 @@ mod tests {
             sys.interact_kind(0, |_| false, true),
             Some(TargetInteractKind::ArmourHandle)
         );
+    }
+
+    #[test]
+    fn listen_fires_once_and_clears_the_flag() {
+        let mut sys = dummy_target(TARGET_FLAG_LISTENABLE | TARGET_FLAG_SEARCH);
+        assert!(sys.on_listen(0, 7));
+        assert_eq!(sys.drain_events(), vec![TargetEvent::Listen { target: 0, hero: 7 }]);
+        assert_eq!(sys.targets[0].flags, TARGET_FLAG_SEARCH);
+        assert!(!sys.on_listen(0, 7), "one-shot");
+        let mut off = dummy_target(TARGET_FLAG_LISTENABLE);
+        off.set_active(0, false);
+        assert!(!off.on_listen(0, 7), "inactive targets are not heard");
+        assert!(off.drain_events().is_empty());
     }
 
     #[test]

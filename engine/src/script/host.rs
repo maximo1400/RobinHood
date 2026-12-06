@@ -163,9 +163,12 @@ pub struct EngineHost {
     /// Campaign / HQ state for the team natives (#163–#171, #174, #232, #241, #242), set by the game
     /// shell (`GameFlow::link_script`) and read back when the mission ends.
     pub hq: crate::campaign::HqLink,
-    /// `SetProductionZone` / `AddProductionZonePoint` (#199/#200, Sherwood): zone → (kind, sector
-    /// location handle, value, point locations) (`FUN_00456a10`: `campaign+0x78 + i*0x34`).
+    /// `SetProductionZone` / `AddProductionZonePoint` (#199/#200, Sherwood): sector index `0..13` →
+    /// `(sector_location_handle, rate, spawn_point_handles)` (`FUN_00456a10`: `campaign+0x78 + i*0x34`).
     pub production: BTreeMap<i32, (u32, i32, Vec<u32>)>,
+    /// `#239 Debrief` (`0x57b160` → `0x5a1c30` → `0x53a000`): Sherwood's `Production_Rapport_800001a2`
+    /// scroll requested the production report dialog **[bin]**.
+    pub production_report_requested: bool,
     /// `ScreenEffect262(n)` (#262): fade the screen out and back in, `n` frames each (`FUN_0057bff0`);
     /// (start tick, n).
     pub screen_effect: Option<(u64, u32)>,
@@ -248,6 +251,7 @@ impl EngineHost {
             engine_flag_4d84: false,
             hq: Default::default(),
             production: BTreeMap::new(),
+            production_report_requested: false,
             screen_effect: None,
             dialog_boxes: Vec::new(),
             rng: 0x1234_5678,
@@ -768,13 +772,25 @@ impl EngineHost {
                 }
             }
             199 => {
-                let e = self.production.entry(i(0)).or_default();
-                e.0 = h(1);
-                e.1 = i(2);
+                // `SetProductionZone(sector, zone_location, rate)` (`0x5799d0` → `0x456a10` → `0x580330`) [bin].
+                let sector = i(0);
+                if (0..crate::campaign::PRODUCTION_SECTOR_COUNT as i32).contains(&sector) {
+                    let e = self.production.entry(sector).or_default();
+                    e.0 = h(1);
+                    e.1 = i(2);
+                } else {
+                    self.diag(format!("SetProductionZone: sector {sector} out of range"));
+                }
                 Value::ZERO
             }
             200 => {
-                self.production.entry(i(0)).or_default().2.push(h(1));
+                // `AddProductionZonePoint(sector, point_location)` (`0x579a00` → `0x456a10` → `0x580220`) [bin].
+                let sector = i(0);
+                if (0..crate::campaign::PRODUCTION_SECTOR_COUNT as i32).contains(&sector) {
+                    self.production.entry(sector).or_default().2.push(h(1));
+                } else {
+                    self.diag(format!("AddProductionZonePoint: sector {sector} out of range"));
+                }
                 Value::ZERO
             }
             241 => {
@@ -1181,7 +1197,10 @@ impl EngineHost {
                 Value::ZERO
             }
             239 => {
+                // `Debrief()` (`0x57b160` → `0x5a1c30` → `0x53a000`): opens the Sherwood production
+                // report dialog (`Production_Rapport_800001a2` IsTaken) **[bin]**.
                 self.debrief_requested = true;
+                self.production_report_requested = true;
                 Value::ZERO
             }
             240 => Value::from_bool(w.entity(h(0)).is_some_and(|e| e.active && !e.removed)),

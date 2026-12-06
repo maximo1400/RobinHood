@@ -88,6 +88,9 @@ pub struct CampaignMission {
     /// Campaign turns the mission stays on offer (+0x4c).
     pub lifetime: u16,
     pub obligatory: bool,
+    /// Production effort weight (+0x52): multiplied by sector rate & workers in `RHSectorProduction`
+    /// (`0x581020`, `0x5810c0`, `0x581180`: 0 HQ/defence, 200 tactical, 300–800 ambush, 600–800 story/attack) **[bin]**.
+    pub effort: u16,
     /// Money window (+0x40, +0x44): the mission is a candidate only while campaign value 1 (the
     /// purse, `Money: £%i`) is in `min..=max`; `max` 200000 = no upper bound (`FUN_0054c800`) **[c]**.
     pub window: (u32, u32),
@@ -174,7 +177,7 @@ fn parse_record(r: &mut Reader) -> Result<CampaignMission> {
     let via_hq = r.u8()? != 0;
     let lifetime = r.u16()?;
     let obligatory = r.u8()? != 0;
-    r.u16()?;
+    let effort = r.u16()?;
     let window = (r.u32()?, r.u32()?);
     let list = |r: &mut Reader| -> Result<Vec<u32>> {
         let n = r.u32()? as usize;
@@ -207,6 +210,7 @@ fn parse_record(r: &mut Reader) -> Result<CampaignMission> {
         location_id,
         lifetime,
         obligatory,
+        effort,
         window,
         requires,
         excludes,
@@ -359,26 +363,305 @@ pub enum MemberState {
 }
 
 /// A member of Robin's band (`campaign+0x118`; the in-game object holds the profile at +0x40, health
-/// at +0x14 (≤ 100) and two experiences set by #241/#242 — combat and archery **[inf: debrief
-/// strings 68/69 "Merry Men trained in combat / archery"]**).
+/// at +0x14 (≤ 100), two experiences `[combat, archery]` with sub-level progress `[0..100)` and
+/// level `[0..=100]` (`0x51d4e0`, #241/#242), and carried slot ammunition (`+0x600`, `0x49f520`) **[bin]**).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Member {
     /// PC profile index ([`PC_PROFILES`]).
     pub profile: u32,
     pub health: u8,
     pub state: MemberState,
+    /// `[combat, archery]` experience levels (`0..=100`).
     pub exp: [i32; 2],
+    /// `[combat, archery]` sub-level experience progress (`0..100`, `0x51d4e0`) **[bin]**.
+    pub exp_progress: [u8; 2],
+    /// Carried slot charges across missions (`None` = use difficulty-adjusted profile defaults).
+    pub ammo: Option<[u16; 3]>,
 }
 
 impl Member {
     pub fn new(profile: u32) -> Member {
-        Member { profile, health: 100, state: MemberState::Ready, exp: [0, 0] }
+        Member { profile, health: 100, state: MemberState::Ready, exp: [0, 0], exp_progress: [0, 0], ammo: None }
     }
     pub fn rhs(&self) -> &'static str {
         pc_profile(self.profile).unwrap_or("MerryManA")
     }
     pub fn is_hero(&self) -> bool {
         self.profile < FIRST_MERRY_MAN
+    }
+    /// Add `points` to skill `skill` (`0` = combat, `1` = archery), mirroring `FUN_0051d4e0` **[bin]**:
+    /// every 100 progress points raise `exp[skill]` by 1 up to 100, carrying the remainder forward.
+    /// Returns the number of experience levels gained.
+    pub fn add_experience(&mut self, skill: usize, points: u32) -> i32 {
+        if skill >= 2 || points == 0 {
+            return 0;
+        }
+        let before = self.exp[skill];
+        let mut prog = u32::from(self.exp_progress[skill]).saturating_add(points);
+        let level = self.exp[skill].clamp(0, 100) as u32;
+        if level < 100 && prog >= 100 {
+            let new_level = (level + prog / 100).min(100);
+            self.exp[skill] = new_level as i32;
+            prog %= 100;
+        }
+        self.exp_progress[skill] = (prog % 100) as u8;
+        self.exp[skill] - before
+    }
+    /// Heal by `amount` HP up to 100 (`FUN_00484360`) **[bin]**, restoring [`MemberState::Ready`]
+    /// once full health is reached. Returns the actual HP gained.
+    pub fn heal(&mut self, amount: i32) -> u8 {
+        if amount <= 0 {
+            return 0;
+        }
+        let before = self.health;
+        let next = (i32::from(self.health) + amount).clamp(0, 100) as u8;
+        self.health = next;
+        if next >= 100 {
+            self.state = MemberState::Ready;
+        }
+        next.saturating_sub(before)
+    }
+}
+
+/// Per-slot maximum ammunition capacity by difficulty (`FUN_0049d5e0` `GetMaxItemAmmo`) **[bin]**:
+/// Easy (`0`) scales 12 → 15 and 6 → 8; Hard (`2`) scales 12 → 9 and 6 → 4; Normal (`1`) keeps base.
+pub fn max_slot_ammo(base: u16, difficulty: u8) -> u16 {
+    match difficulty {
+        0 => match base {
+            12 => 15,
+            6 => 8,
+            other => other,
+        },
+        2 => match base {
+            12 => 9,
+            6 => 4,
+            other => other,
+        },
+        _ => base,
+    }
+}
+
+/// Number of Sherwood production sectors (`campaign+0x78` vector of 13 `RHSectorProduction`, `0x45689a`) **[bin]**.
+pub const PRODUCTION_SECTOR_COUNT: usize = 13;
+
+/// The 13 Sherwood HQ production sector kinds (`RHSectorProduction.cpp`: `0x580350`, `0x5806c0`,
+/// `0x580d20`, `0x5a1370`, `0x5a1f80`, `sherwood.scb` `InitializeProductionZones`) **[bin + data]**.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ProductionKind {
+    /// Sector 0: Arrows (item 1, leader Robin Hood, 10 points → cap 50, rate 5).
+    Arrows = 0,
+    /// Sector 1: Purses (item 4, leader Robin Hood, 5 points → cap 25, rate 5).
+    Purses = 1,
+    /// Sector 2: Stones (item 5, leader Will Scarlet, 5 points → cap 25, rate 5).
+    Stones = 2,
+    /// Sector 3: Apples (item 11, leader Stuteley, 5 points → cap 25, rate 5).
+    Apples = 3,
+    /// Sector 4: Ale (item 12, leader Friar Tuck, 5 points → cap 25, rate 5).
+    Ale = 4,
+    /// Sector 5: Legs of Meat (item 13, leader Friar Tuck, 5 points → cap 25, rate 5).
+    Meat = 5,
+    /// Sector 6: Medicinal Herbs (item 16, leader Maid Marian, 7 points → cap 35, rate 5).
+    Herbs = 6,
+    /// Sector 7: Nets (item 17, leader Stuteley, 3 points → cap 15, rate 5).
+    Nets = 7,
+    /// Sector 8: Wasps' Nests (item 19, leader Friar Tuck, 3 points → cap 15, rate 5).
+    Wasps = 8,
+    /// Sector 9: Archery training (leader Robin Hood, rate 170, requires bow slot item 1).
+    Archery = 9,
+    /// Sector 10: Combat training (leader Little John, rate 340).
+    Combat = 10,
+    /// Sector 11: Healing / Infirmary (leader Friar Tuck, rate 20).
+    Healing = 11,
+    /// Sector 12: Royal treasure display (7 trophy spots, no workers or report line).
+    Trophies = 12,
+}
+
+impl ProductionKind {
+    pub const ALL: [ProductionKind; PRODUCTION_SECTOR_COUNT] = [
+        ProductionKind::Arrows,
+        ProductionKind::Purses,
+        ProductionKind::Stones,
+        ProductionKind::Apples,
+        ProductionKind::Ale,
+        ProductionKind::Meat,
+        ProductionKind::Herbs,
+        ProductionKind::Nets,
+        ProductionKind::Wasps,
+        ProductionKind::Archery,
+        ProductionKind::Combat,
+        ProductionKind::Healing,
+        ProductionKind::Trophies,
+    ];
+
+    pub fn from_index(i: usize) -> Option<Self> {
+        Self::ALL.get(i).copied()
+    }
+
+    pub const fn index(self) -> usize {
+        self as usize
+    }
+
+    /// Item id produced by sectors `0..=8` (`FUN_00580350`) **[bin]**.
+    pub const fn item_id(self) -> Option<u32> {
+        match self {
+            ProductionKind::Arrows => Some(1),
+            ProductionKind::Purses => Some(4),
+            ProductionKind::Stones => Some(5),
+            ProductionKind::Apples => Some(11),
+            ProductionKind::Ale => Some(12),
+            ProductionKind::Meat => Some(13),
+            ProductionKind::Herbs => Some(16),
+            ProductionKind::Nets => Some(17),
+            ProductionKind::Wasps => Some(19),
+            ProductionKind::Archery | ProductionKind::Combat | ProductionKind::Healing | ProductionKind::Trophies => None,
+        }
+    }
+
+    /// Sector producing `item_id` (inverse of [`Self::item_id`]).
+    pub fn from_item_id(item_id: u32) -> Option<Self> {
+        Self::ALL.into_iter().find(|k| k.item_id() == Some(item_id))
+    }
+
+    /// Hero profile index providing the leadership bonus in this sector (`FUN_005806c0`) **[bin]**:
+    /// Robin Hood (`0`, matches `1` via `same_pc`), Little John (`2`), Friar Tuck (`3`),
+    /// Stuteley (`4`), Will Scarlet (`5`), Maid Marian (`6`).
+    pub const fn leader_profile(self) -> Option<u32> {
+        match self {
+            ProductionKind::Arrows | ProductionKind::Purses | ProductionKind::Archery => Some(0),
+            ProductionKind::Stones => Some(5),
+            ProductionKind::Apples | ProductionKind::Nets => Some(4),
+            ProductionKind::Ale | ProductionKind::Meat | ProductionKind::Wasps | ProductionKind::Healing => Some(3),
+            ProductionKind::Herbs => Some(6),
+            ProductionKind::Combat => Some(2),
+            ProductionKind::Trophies => None,
+        }
+    }
+
+    /// Default production rate from `sherwood.scb` `InitializeProductionZones` (`#199`) **[data]**.
+    pub const fn default_rate(self) -> u16 {
+        match self {
+            ProductionKind::Archery => 170,
+            ProductionKind::Combat => 340,
+            ProductionKind::Healing => 20,
+            _ => 5,
+        }
+    }
+
+    /// Default spawn-point count from `sherwood.scb` `InitializeProductionZones` (`#200`) **[data]**.
+    /// Each spawn point holds up to 5 items (`0x580bf0`, `0x580cf4`).
+    pub const fn default_spawn_points(self) -> u16 {
+        match self {
+            ProductionKind::Arrows => 10,
+            ProductionKind::Purses
+            | ProductionKind::Stones
+            | ProductionKind::Apples
+            | ProductionKind::Ale
+            | ProductionKind::Meat => 5,
+            ProductionKind::Herbs | ProductionKind::Trophies => 7,
+            ProductionKind::Nets | ProductionKind::Wasps => 3,
+            ProductionKind::Archery | ProductionKind::Combat | ProductionKind::Healing => 0,
+        }
+    }
+
+    pub const fn is_item(self) -> bool {
+        (self as usize) <= 8
+    }
+
+    pub const fn is_training(self) -> bool {
+        matches!(self, ProductionKind::Archery | ProductionKind::Combat)
+    }
+
+    pub const fn is_healing(self) -> bool {
+        matches!(self, ProductionKind::Healing)
+    }
+}
+
+/// One Sherwood production sector (`RHSectorProduction`, 0x34 bytes, `0x580050` / `0x580970`) **[bin]**.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProductionSector {
+    pub kind: ProductionKind,
+    /// Production rate set by `#199 SetProductionZone` (`+0x04`).
+    pub rate: u16,
+    /// Number of `#200 AddProductionZonePoint` spawn points; reserve cap is `spawn_points * 5` (`0x580cf4`).
+    pub spawn_points: u16,
+    /// Band indices currently assigned to this sector (`+0x1c`).
+    pub workers: Vec<usize>,
+    /// Current reserve stock for item sectors `0..=8` (`+0x2c`).
+    pub stock: u16,
+    /// Output on the last completed mission turn (`+0x2e`: items produced for `0..=8`, XP points for
+    /// `9..=10`, HP healed for `11`).
+    pub last_produced: u16,
+    /// Reserve reached `capacity()` on the last production tick (`+0x30`, `0x580cfd`).
+    pub reserve_full: bool,
+}
+
+impl ProductionSector {
+    pub fn new(kind: ProductionKind) -> Self {
+        Self {
+            kind,
+            rate: kind.default_rate(),
+            spawn_points: kind.default_spawn_points(),
+            workers: Vec::new(),
+            stock: 0,
+            last_produced: 0,
+            reserve_full: false,
+        }
+    }
+
+    /// Reserve item capacity (`points.len() * 5`, `0x580cf4`) **[bin]**.
+    pub fn capacity(&self) -> u16 {
+        self.spawn_points.saturating_mul(5)
+    }
+
+    /// Whether the sector's leader hero is currently assigned to this sector (`FUN_005806c0`) **[bin]**.
+    pub fn leader_in_sector(&self, band: &[Member]) -> Option<u32> {
+        let want = self.kind.leader_profile()?;
+        self.workers
+            .iter()
+            .filter_map(|&b| band.get(b))
+            .find(|m| same_pc(m.profile, want))
+            .map(|m| m.profile)
+    }
+}
+
+/// One item line in [`ProductionReport`] (`0x5a1550`) **[bin]**.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProductionItemEntry {
+    pub kind: ProductionKind,
+    pub produced: u16,
+    pub stock: u16,
+    pub workers: usize,
+    pub leader: Option<u32>,
+    pub reserve_full: bool,
+}
+
+/// One training or healing line in [`ProductionReport`] (`0x5a1f80`) **[bin]**.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProductionActivityEntry {
+    pub kind: ProductionKind,
+    /// Workers excluding the leader hero (`0x5a1fd6..0x5a1fda`) **[bin]**.
+    pub men: usize,
+    pub leader: Option<u32>,
+    /// XP points gained (`Archery`/`Combat`) or HP healed (`Healing`) per worker on the last turn.
+    pub amount: u32,
+}
+
+/// Snapshot of the Sherwood production report (`0x5a1c30` + `0x5a1900`) **[bin]**.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct ProductionReport {
+    pub items: Vec<ProductionItemEntry>,
+    pub activities: Vec<ProductionActivityEntry>,
+    /// Running campaign total score (`TEXT[79]`).
+    pub total_score: i32,
+    /// Running campaign spared-lives percentage (`TEXT[81]`).
+    pub spared_pct: u32,
+    /// Running campaign total mission duration in seconds (`TEXT[83]`, formatted `HH:MM`).
+    pub total_duration_secs: u32,
+}
+
+impl ProductionReport {
+    pub fn is_empty(&self) -> bool {
+        self.items.is_empty() && self.activities.is_empty()
     }
 }
 
@@ -519,6 +802,14 @@ pub struct Campaign {
     pub team: Vec<usize>,
     /// Action slots and skill ids from PC records in `profile.cpf`, keyed by PC profile index.
     pc_skills: HashMap<u32, Vec<u32>>,
+    /// PC profile action slots (`+0x48`) and base slot ammo (`+0x54`) from `profile.cpf`, keyed by
+    /// PC profile index (used for bow eligibility in Archery training and restocking from reserve).
+    pc_slots: HashMap<u32, ([u32; 3], [u16; 3])>,
+    /// The 13 Sherwood HQ production sectors (`campaign+0x78`, `RHSectorProduction`) **[bin]**.
+    pub production: [ProductionSector; PRODUCTION_SECTOR_COUNT],
+    /// True after entering Sherwood from a won mission when production ran and its report has not
+    /// been shown yet. Screen state, not saved.
+    pub production_report_ready: bool,
     /// The player chose "Select team" for the chosen mission (game flag +0x57, #173; 0x5358d0 sets 1,
     /// 0x535910 sets 0).
     pub prepare: bool,
@@ -596,6 +887,9 @@ impl Campaign {
             lost: Vec::new(),
             team: Vec::new(),
             pc_skills: HashMap::new(),
+            pc_slots: HashMap::new(),
+            production: ProductionKind::ALL.map(ProductionSector::new),
+            production_report_ready: false,
             prepare: false,
             flag_1c0: false,
             values: BTreeMap::new(),
@@ -643,10 +937,12 @@ impl Campaign {
         let missions = std::mem::take(&mut self.missions);
         let random = self.random_appearance;
         let pc_skills = std::mem::take(&mut self.pc_skills);
+        let pc_slots = std::mem::take(&mut self.pc_slots);
         *self = Campaign::new(missions, seed);
         self.random_appearance = random;
-        // The PC skill table comes from `profile.cpf`, not from progress (#170 needs it).
+        // The PC skill and slot tables come from `profile.cpf`, not from progress (#170 / production).
         self.pc_skills = pc_skills;
+        self.pc_slots = pc_slots;
         self.refresh();
     }
 
@@ -658,6 +954,11 @@ impl Campaign {
             .pcs
             .iter()
             .filter_map(|pc| pc_index(&pc.rhs).map(|i| (i, pc.slots.iter().chain(&pc.skills).copied().filter(|&k| k != 0).collect())))
+            .collect();
+        campaign.pc_slots = stats
+            .pcs
+            .iter()
+            .filter_map(|pc| pc_index(&pc.rhs).map(|i| (i, (pc.slots, pc.ammo))))
             .collect();
         for mission in campaign.missions.iter_mut().filter(|mission| mission.playable()) {
             let level = gd
@@ -1026,6 +1327,14 @@ impl Campaign {
         self.current_over = false;
         if let Destination::Mission(i) = dest {
             self.defence_result = None;
+            self.production_report_ready = false;
+            // Deploying heroes leave Sherwood production zones (`0x580520`: only PCs left in a zone produce).
+            for &b in &self.team {
+                for sec in &mut self.production {
+                    sec.workers.retain(|&w| w != b);
+                }
+            }
+            self.restock_team_from_production();
             self.history.push(self.missions[i].id.clone());
             let n = self.history.len().saturating_sub(HISTORY_LEN);
             self.history.drain(..n);
@@ -1037,11 +1346,12 @@ impl Campaign {
         if dest == Destination::Hq {
             self.prepare = false;
             self.team.clear();
-            // Rest in Sherwood heals the wounded **[inf]**.
-            for m in &mut self.band {
-                m.state = MemberState::Ready;
-                m.health = 100;
-            }
+            // `RHCampaign::ApplyProduction` (`0x50f8c9` -> `0x456a40` -> `0x580d20`) **[bin]**:
+            // apply item production, training, and infirmary healing for the won previous mission.
+            self.production_report_ready = self
+                .previous
+                .clone()
+                .is_some_and(|prev| self.apply_production(&prev));
         }
         dest
     }
@@ -1195,7 +1505,7 @@ impl Campaign {
                 let Some(p) = pc_index(rhs) else { continue };
                 let Some(b) = self.band.iter().position(|m| same_pc(m.profile, p)) else { continue };
                 if *tied && !self.band[b].is_hero() {
-                    let m = self.band.remove(b);
+                    let m = self.remove_band_member(b);
                     self.lost.push(m);
                 } else if *down || *tied {
                     self.band[b].state = MemberState::Wounded;
@@ -1415,7 +1725,7 @@ impl Campaign {
         let coats = (i32::try_from(men.len()).unwrap_or(0) / per).min(self.open_coats(idx)).max(0);
         men.truncate(usize::try_from(coats * per).unwrap_or(0));
         for b in men {
-            let m = self.band.remove(b);
+            let m = self.remove_band_member(b);
             if self.rng.next() % 200 < u32::from(m.health) {
                 report.captured.push(m.profile);
                 self.lost.push(m);
@@ -1554,6 +1864,258 @@ impl Campaign {
             }
             break;
         }
+    }
+
+    /// Remove band member `b`, keeping `team` and `production[*].workers` indices valid.
+    fn remove_band_member(&mut self, b: usize) -> Member {
+        let m = self.band.remove(b);
+        self.team.retain(|&x| x != b);
+        for x in &mut self.team {
+            if *x > b {
+                *x -= 1;
+            }
+        }
+        for sec in &mut self.production {
+            sec.workers.retain(|&w| w != b);
+            for w in &mut sec.workers {
+                if *w > b {
+                    *w -= 1;
+                }
+            }
+        }
+        m
+    }
+
+    /// True if band member `b` carries a bow (slot item 1: Robin, Marian, MerryManA) and may train
+    /// in the Archery sector (`0x580940` → `0x49d4f0(1)`, `0x58114e` → `0x55bb00(1)`) **[bin]**.
+    pub fn member_can_archery(&self, b: usize) -> bool {
+        let Some(m) = self.band.get(b) else { return false };
+        if let Some((slots, _)) = self.pc_slots.get(&m.profile) {
+            slots.contains(&1)
+        } else if let Some(skills) = self.pc_skills.get(&m.profile) {
+            skills.contains(&1)
+        } else {
+            matches!(m.profile, 0 | 1 | 6 | 7)
+        }
+    }
+
+    /// Assign band member `b` to Sherwood production sector `kind`, or unassign (`None`).
+    /// Enforces `0x580940` **[bin]**: `Trophies` accepts no workers, and `Archery` requires bow slot 1.
+    pub fn assign_production(&mut self, b: usize, kind: Option<ProductionKind>) -> bool {
+        if b >= self.band.len() {
+            return false;
+        }
+        if let Some(k) = kind {
+            if k == ProductionKind::Trophies || (k == ProductionKind::Archery && !self.member_can_archery(b)) {
+                return false;
+            }
+        }
+        for sec in &mut self.production {
+            sec.workers.retain(|&w| w != b);
+        }
+        if let Some(k) = kind {
+            self.production[k.index()].workers.push(b);
+        }
+        true
+    }
+
+    /// Which Sherwood production sector band member `b` is currently assigned to, if any.
+    pub fn member_production_zone(&self, b: usize) -> Option<ProductionKind> {
+        self.production.iter().find(|s| s.workers.contains(&b)).map(|s| s.kind)
+    }
+
+    /// Sync sector rates and spawn-point counts recorded by `sherwood.scb` `#199 SetProductionZone` /
+    /// `#200 AddProductionZonePoint` (`EngineHost::production`) into `self.production` **[bin]**.
+    pub fn sync_production_zones(&mut self, zones: &BTreeMap<i32, (u32, i32, Vec<u32>)>) {
+        for (&idx, &(_, rate, ref pts)) in zones {
+            let Ok(i) = usize::try_from(idx) else { continue };
+            let Some(sec) = self.production.get_mut(i) else { continue };
+            if rate > 0 {
+                sec.rate = rate.min(i32::from(u16::MAX)) as u16;
+            }
+            if !pts.is_empty() {
+                sec.spawn_points = pts.len().min(usize::from(u16::MAX)) as u16;
+            }
+        }
+    }
+
+    /// Apply between-mission Sherwood production (`RHCampaign::ApplyProduction`, `0x456a40` → `0x580d20`) **[bin]**.
+    /// Runs only when `prev_mission_id` was won (`done.contains`) and has `effort > 0` (`mission +0x52`):
+    /// - Sectors `0..=8` (`0x581020`, `0x580b70`): `produced = trunc(effort * workers * leader_mult * (rate * 0.001))`,
+    ///   `leader_mult = 1.5` when the sector leader is assigned else `1.0`; added to `stock`, capped at
+    ///   `spawn_points * 5` with `reserve_full = raw_stock >= cap`.
+    /// - Sectors `9..=10` (`0x5810c0`, `0x51d4e0`): `xp = trunc(effort * leader_mult * (rate * 0.01))`,
+    ///   `leader_mult = 2.0` with leader else `1.0`; adds `xp` progress points (100 = 1 level, max 100) to
+    ///   archery (sector 9, bow-capable only) or combat (sector 10).
+    /// - Sector `11` (`0x581180`, `0x484360`): `heal = trunc(effort * leader_mult * (rate * 0.01))`,
+    ///   `leader_mult = 1.5` with Friar Tuck else `1.0`; heals each assigned worker up to 100 HP.
+    ///
+    /// Returns `true` if any sector produced items or trained/treated workers.
+    pub fn apply_production(&mut self, prev_mission_id: &str) -> bool {
+        let band_len = self.band.len();
+        for sec in &mut self.production {
+            sec.workers.retain(|&w| w < band_len);
+            sec.last_produced = 0;
+        }
+        let Some(effort) = self
+            .done
+            .contains(prev_mission_id)
+            .then(|| self.by_id(prev_mission_id).map(|m| m.effort))
+            .flatten()
+            .filter(|&e| e > 0)
+        else {
+            return false;
+        };
+
+        let mut any_activity = false;
+        for idx in 0..PRODUCTION_SECTOR_COUNT {
+            let kind = self.production[idx].kind;
+            let workers: Vec<usize> = self.production[idx].workers.clone();
+            if workers.is_empty() {
+                continue;
+            }
+            let rate = self.production[idx].rate;
+            let leader = self.production[idx].leader_in_sector(&self.band).is_some();
+            match kind {
+                ProductionKind::Arrows
+                | ProductionKind::Purses
+                | ProductionKind::Stones
+                | ProductionKind::Apples
+                | ProductionKind::Ale
+                | ProductionKind::Meat
+                | ProductionKind::Herbs
+                | ProductionKind::Nets
+                | ProductionKind::Wasps => {
+                    let mult = if leader { 1.5f64 } else { 1.0f64 };
+                    let produced = (f64::from(effort) * (workers.len() as f64) * mult * (f64::from(rate) * 0.001))
+                        .trunc()
+                        .clamp(0.0, f64::from(u16::MAX)) as u16;
+                    let sec = &mut self.production[idx];
+                    sec.last_produced = produced;
+                    let raw_stock = sec.stock.saturating_add(produced);
+                    let cap = sec.capacity();
+                    sec.reserve_full = cap > 0 && raw_stock >= cap;
+                    sec.stock = if cap > 0 { raw_stock.min(cap) } else { raw_stock };
+                    if produced > 0 {
+                        any_activity = true;
+                    }
+                }
+                ProductionKind::Archery => {
+                    let mult = if leader { 2.0f64 } else { 1.0f64 };
+                    let xp = (f64::from(effort) * mult * (f64::from(rate) * 0.01)).trunc().max(0.0) as u32;
+                    self.production[idx].last_produced = xp.min(u32::from(u16::MAX)) as u16;
+                    for &b in &workers {
+                        if self.member_can_archery(b) {
+                            self.band[b].add_experience(1, xp);
+                        }
+                    }
+                    any_activity = true;
+                }
+                ProductionKind::Combat => {
+                    let mult = if leader { 2.0f64 } else { 1.0f64 };
+                    let xp = (f64::from(effort) * mult * (f64::from(rate) * 0.01)).trunc().max(0.0) as u32;
+                    self.production[idx].last_produced = xp.min(u32::from(u16::MAX)) as u16;
+                    for &b in &workers {
+                        self.band[b].add_experience(0, xp);
+                    }
+                    any_activity = true;
+                }
+                ProductionKind::Healing => {
+                    let mult = if leader { 1.5f64 } else { 1.0f64 };
+                    let heal = (f64::from(effort) * mult * (f64::from(rate) * 0.01)).trunc().max(0.0) as i32;
+                    self.production[idx].last_produced = heal.min(i32::from(u16::MAX)) as u16;
+                    for &b in &workers {
+                        self.band[b].heal(heal);
+                    }
+                    any_activity = true;
+                }
+                ProductionKind::Trophies => {}
+            }
+        }
+        any_activity
+    }
+
+    /// Refill the departing `self.team`'s spent slot charges up to [`max_slot_ammo`] (`0x49d5e0`)
+    /// by drawing from Sherwood's produced reserve (`production[0..=8].stock`). Returns total items
+    /// drawn. Item 14 (Friar Tuck's meat) draws from [`ProductionKind::Meat`] (13), matching the
+    /// `14 → 13` equivalence (`FUN_004574b0`).
+    pub fn restock_team_from_production(&mut self) -> u32 {
+        let mut drawn = 0u32;
+        let team = self.team.clone();
+        for b in team {
+            let Some(profile) = self.band.get(b).map(|m| m.profile) else { continue };
+            let Some(&(slots, base_ammo)) = self.pc_slots.get(&profile) else { continue };
+            let mut ammo = self.band[b]
+                .ammo
+                .unwrap_or_else(|| base_ammo.map(|a| max_slot_ammo(a, self.difficulty)));
+            for s in 0..3 {
+                let cap = max_slot_ammo(base_ammo[s], self.difficulty);
+                if ammo[s] >= cap {
+                    continue;
+                }
+                let item = if slots[s] == 14 { 13 } else { slots[s] };
+                let Some(kind) = ProductionKind::from_item_id(item) else { continue };
+                let sec = &mut self.production[kind.index()];
+                let take = (cap - ammo[s]).min(sec.stock);
+                if take > 0 {
+                    ammo[s] += take;
+                    sec.stock -= take;
+                    let c = sec.capacity();
+                    sec.reserve_full = c > 0 && sec.stock >= c;
+                    drawn += u32::from(take);
+                }
+            }
+            self.band[b].ammo = Some(ammo);
+        }
+        drawn
+    }
+
+    /// Record live hero health and carried slot charges back onto `self.band` at mission end.
+    pub fn absorb_hero_inventory(&mut self, inv: &[(String, u8, [u16; 3])]) {
+        for (rhs, health, ammo) in inv {
+            let Some(p) = pc_index(rhs) else { continue };
+            if let Some(m) = self.band.iter_mut().find(|m| same_pc(m.profile, p)) {
+                m.ammo = Some(*ammo);
+                if m.state != MemberState::Wounded {
+                    m.health = (*health).min(100);
+                    if m.health < 100 {
+                        m.state = MemberState::Wounded;
+                    }
+                }
+            }
+        }
+    }
+
+    /// Build the Sherwood production report snapshot (`0x5a1c30` + `0x5a1900`) **[bin]**.
+    pub fn production_report(&self, total_score: i32, spared_pct: u32, total_duration_secs: u32) -> ProductionReport {
+        let mut items = Vec::new();
+        let mut activities = Vec::new();
+        for sec in &self.production {
+            let leader = sec.leader_in_sector(&self.band);
+            if sec.kind.is_item() {
+                if sec.last_produced > 0 {
+                    items.push(ProductionItemEntry {
+                        kind: sec.kind,
+                        produced: sec.last_produced,
+                        stock: sec.stock,
+                        workers: sec.workers.len(),
+                        leader,
+                        reserve_full: sec.reserve_full,
+                    });
+                }
+            } else if matches!(sec.kind, ProductionKind::Archery | ProductionKind::Combat | ProductionKind::Healing)
+                && !sec.workers.is_empty()
+            {
+                let men = sec.workers.len().saturating_sub(usize::from(leader.is_some()));
+                activities.push(ProductionActivityEntry {
+                    kind: sec.kind,
+                    men,
+                    leader,
+                    amount: u32::from(sec.last_produced),
+                });
+            }
+        }
+        ProductionReport { items, activities, total_score, spared_pct, total_duration_secs }
     }
 
     /// Auto-play's map pick: the first playable marker, else an ambush for the active strategic
@@ -1974,5 +2536,83 @@ mod tests {
         assert_eq!(r2.coats, 0);
         assert!(r2.captured.is_empty() && r2.killed.is_empty());
         assert_eq!(c.band.len(), 2);
+    }
+
+    #[test]
+    fn sherwood_production_formulas_and_inventory_restock() {
+        let Some(gd) = test_game_data() else { return };
+        let mut c = Campaign::load(&gd, 1).unwrap();
+        // Verify mission effort (+0x52) decoded from profile.cpf.
+        assert_eq!(c.by_id("HA").unwrap().effort, 600);
+        assert_eq!(c.by_id("TA").unwrap().effort, 200);
+        assert_eq!(c.by_id("HQ").unwrap().effort, 0);
+
+        // Band: 0 Robin, 1 LittleJohn (2), 2 FriarTuck (3), 3 MerryManA (7, bow), 4 MerryManB (8, no bow).
+        c.band.push(Member::new(2));
+        c.band.push(Member::new(3));
+        c.band.push(Member::new(7));
+        c.band.push(Member::new(8));
+
+        // Archery requires bow slot 1 (`0x580940` -> `0x49d4f0(1)`): MerryManB is rejected, MerryManA & Robin accepted.
+        assert!(!c.assign_production(4, Some(ProductionKind::Archery)));
+        assert!(!c.assign_production(1, Some(ProductionKind::Trophies)));
+        assert!(c.assign_production(0, Some(ProductionKind::Arrows)));
+        assert!(c.assign_production(3, Some(ProductionKind::Arrows)));
+        // 2 workers (Robin + MerryManA) in Arrows (rate 5, cap 50, leader Robin 1.5x):
+        // effort 600 (HA) -> trunc(600 * 2 * 1.5 * 0.005) = 9 arrows.
+        c.done.insert("HA".into());
+        assert!(c.apply_production("HA"));
+        let arrows = &c.production[ProductionKind::Arrows.index()];
+        assert_eq!((arrows.last_produced, arrows.stock, arrows.reserve_full), (9, 9, false));
+
+        // Archery training with Robin (leader 2.0x, rate 170): effort 600 -> trunc(600 * 2.0 * 1.7) = 2040 XP -> +20 lvl, 40 prog.
+        assert!(c.assign_production(0, Some(ProductionKind::Archery)));
+        assert!(c.assign_production(3, Some(ProductionKind::Archery)));
+        // Combat training with Little John (leader 2.0x, rate 340): effort 600 -> trunc(600 * 2.0 * 3.4) = 4080 XP -> +40 lvl, 80 prog.
+        assert!(c.assign_production(1, Some(ProductionKind::Combat)));
+        assert!(c.assign_production(4, Some(ProductionKind::Combat)));
+        assert!(c.apply_production("HA"));
+        assert_eq!((c.band[3].exp[1], c.band[3].exp_progress[1]), (20, 40));
+        assert_eq!((c.band[4].exp[0], c.band[4].exp_progress[0]), (40, 80));
+
+        // Healing (sector 11, rate 20): tactical effort 200 with Friar Tuck (1.5x) -> trunc(200 * 1.5 * 0.2) = +60 HP.
+        c.band[4].health = 30;
+        c.band[4].state = MemberState::Wounded;
+        assert!(c.assign_production(2, Some(ProductionKind::Healing)));
+        assert!(c.assign_production(4, Some(ProductionKind::Healing)));
+        c.done.insert("TA".into());
+        assert!(c.apply_production("TA"));
+        assert_eq!(c.band[4].health, 90);
+        // Second tactical heals +60 -> capped at 100 and Ready!
+        assert!(c.apply_production("TA"));
+        assert_eq!((c.band[4].health, c.band[4].state), (100, MemberState::Ready));
+
+        // Unwon mission does not produce.
+        assert!(!c.apply_production("HB"));
+
+        // Difficulty ammo caps (`0x49d5e0`).
+        assert_eq!((max_slot_ammo(12, 0), max_slot_ammo(12, 1), max_slot_ammo(12, 2)), (15, 12, 9));
+        assert_eq!((max_slot_ammo(6, 0), max_slot_ammo(6, 1), max_slot_ammo(6, 2)), (8, 6, 4));
+
+        // Restock departing team from Sherwood stock.
+        c.difficulty = 1;
+        c.band[0].ammo = Some([5, 0, 6]); // Robin spent 7 arrows (cap 12)
+        c.team = vec![0];
+        let drawn = c.restock_team_from_production();
+        assert_eq!(drawn, 7);
+        assert_eq!(c.band[0].ammo, Some([12, 0, 6]));
+        assert_eq!(c.production[ProductionKind::Arrows.index()].stock, 2);
+
+        // Reserve cap and reserve_full flag (`0x580cfd`).
+        c.production[ProductionKind::Nets.index()].stock = 14;
+        assert!(c.assign_production(3, Some(ProductionKind::Nets)));
+        assert!(c.apply_production("HA")); // +3 nets -> raw 17 >= 15 cap
+        let nets = &c.production[ProductionKind::Nets.index()];
+        assert_eq!((nets.last_produced, nets.stock, nets.reserve_full), (3, 15, true));
+
+        // Report matches `0x5a1c30`: leader excluded from training/healing count (`0x5a1fda`).
+        let rep = c.production_report(1200, 90, 600);
+        assert!(rep.items.iter().any(|i| i.kind == ProductionKind::Nets && i.reserve_full));
+        assert!(rep.activities.iter().any(|a| a.kind == ProductionKind::Healing && a.men == 1 && a.leader == Some(3)));
     }
 }

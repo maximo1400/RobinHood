@@ -45,8 +45,8 @@ pub struct PatchSystem {
     pub mask_enabled: Vec<bool>,
     /// Enabled flag per `Level::obstacles` (`WOAW`) entry.
     pub obstacle_enabled: Vec<bool>,
-    /// Door trigger activation per flat `FARM` door (`GetGate(i)`, `SetDoorActivation` #191).
-    /// Not a passability switch: see [`Self::set_gate_open`].
+    /// Door trigger activation per flat `FARM` door (`GetGate(i)`, `SetDoorActivation` #191),
+    /// mirrored into `NavMesh` as `Link::trigger_active`: see [`Self::set_gate_open`].
     pub door_enabled: Vec<bool>,
     /// Current lock flags `[+0x8c, +0x8d, +0x8e, +0x8f]` per flat `FARM` door.
     pub door_flags: Vec<[bool; 4]>,
@@ -218,20 +218,24 @@ impl PatchSystem {
     }
 
     /// `SetDoorActivation` (#191, `FUN_005787f0`): sets `*(door+0xac)+0x34`, the active flag of the
-    /// door's own trigger sector (a 0x5c-byte `FUN_0057ed80` object built by the FARM loader
-    /// `FUN_0051b2a0`, back-pointer at +0x58). The door traversal test (`0x51abe0`) never reads it,
-    /// so this does **not** open or close the door for pathfinding **[C, bin]**; scripts use it to
-    /// stop a door's automatic trigger when they drive a cutaway themselves (H02 `prison02`).
+    /// door's own trigger sector (a 0x5c-byte `FUN_0057ed80` object, flags `0x1040`, built by the
+    /// FARM loader `FUN_0051b2a0`, back-pointer at +0x58). The sector query `FUN_004e89d0` skips
+    /// inactive sectors, so the door drops out of the mouse pick: no door cursor and no
+    /// click-through-door order (`Link::trigger_active`) **[obs]**. Route planning and the door
+    /// traversal test (`0x51abe0`) ignore it, for heroes and NPCs alike **[obs]**.
     pub fn set_gate_open(
         &mut self,
         gate_idx: usize,
         open: bool,
-        _nav: Option<&mut NavMesh>,
+        nav: Option<&mut NavMesh>,
     ) -> bool {
         let Some(slot) = self.door_enabled.get_mut(gate_idx) else {
             return false;
         };
         *slot = open;
+        if let Some(n) = nav {
+            n.set_door_trigger(gate_idx, open);
+        }
         true
     }
 
@@ -319,17 +323,25 @@ impl PatchSystem {
             for (d, &flags) in self.door_flags.iter().enumerate() {
                 n.set_door_flags(d, flags);
             }
+            for (d, &on) in self.door_enabled.iter().enumerate() {
+                n.set_door_trigger(d, on);
+            }
         }
     }
 
+    /// `FUN_0054fe50(on)`: the patch's *first* FACE / WOAW lists (`cells_on` / `obs_on`, vectors
+    /// `+0x20` / `+0x68`) are enabled while the patch is **inactive** (`= !on`; the loader
+    /// `FUN_0054eea0` sets them to 1), the second lists (`cells_off` / `obs_off`, `+0x44` / `+0x8c`)
+    /// while it is active (`= on`; loader 0) **[bin]**. E.g. H01 `Lincoln - Patch01` (drawbridge
+    /// tower): closed wall + mask (2,23) while inactive, cutaway + masks (2,24)/(2,25) once open.
     fn recompute_masks_and_obstacles(&mut self) {
         self.mask_enabled.fill(true);
         self.obstacle_enabled.fill(true);
         for p in &self.patches {
             let (enable_cells, disable_cells) = if p.active {
-                (&p.cells_on, &p.cells_off)
-            } else {
                 (&p.cells_off, &p.cells_on)
+            } else {
+                (&p.cells_on, &p.cells_off)
             };
             for &cell in enable_cells {
                 if let Some(&mi) = self.layer_masks.get(&cell) {
@@ -342,9 +354,9 @@ impl PatchSystem {
                 }
             }
             let (enable_obs, disable_obs) = if p.active {
-                (&p.obs_on, &p.obs_off)
-            } else {
                 (&p.obs_off, &p.obs_on)
+            } else {
+                (&p.obs_on, &p.obs_off)
             };
             for &obs in enable_obs {
                 if let Some(slot) = self.obstacle_enabled.get_mut(obs as usize) {
@@ -380,7 +392,12 @@ impl PatchSystem {
                 sp.anim_start = if p.active { p.activated_at } else { 0 };
             }
         } else {
-            sp.hidden = !p.active;
+            // Single-group patches (anim flags `[1, 0, 0]`: only group 148) are the *closed* state:
+            // drawn while inactive (loader `0x54eea0`: `+8` set → `SetAnimation(0x94)`), hidden once
+            // activated (`0x550150`: `+9 == 0` → `element+0x12 = 0`, which `FUN_004a9990` skips;
+            // `FUN_00550070`: `+10 == 0` → stays hidden) **[bin]**. A zone script opening a cutaway
+            // (H01 `ZP01TourPtLevis` → `ActivatePatch(5)`) thus removes the wall overlay.
+            sp.hidden = p.active;
             sp.group = 0;
             sp.anim_hold = false;
             sp.anim_start = if p.active { p.activated_at } else { 0 };

@@ -13,6 +13,7 @@ pub mod campaign_map;
 pub mod hud;
 pub mod loading;
 pub mod menu;
+pub mod production_report;
 pub mod stats;
 
 pub use assets::{UiTextures, WidgetState};
@@ -51,6 +52,15 @@ pub enum UiAction {
     CenterOnHero(usize),
     /// Trigger Robin Hood's horn signal (`BTTN 0x17`).
     SoundHorn,
+    /// Launch QuickAction slot `.1` of hero sprite `.0`, or of every hero when `None` (msg 1).
+    LaunchQuickAction(Option<usize>, usize),
+    /// Clear QuickAction slot `.1` of hero sprite `.0`, or of every hero when `None` (msg 3).
+    ClearQuickAction(Option<usize>, usize),
+    /// Plan QuickAction slot `.0` (a portrait slot button clicked while planning), or toggle plan
+    /// mode on the first free slot when `None`.
+    PlanQuickAction(Option<usize>),
+    /// Clover button on a lucky hero's portrait (`0x5d8353` → `FUN_004a05a0`).
+    CloverRevive(usize),
     /// Open the in-game pause menu (`BTN_MENU` or `Escape`).
     OpenPauseMenu,
     /// Resume gameplay from the pause menu.

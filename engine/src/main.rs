@@ -73,7 +73,8 @@ scroll, target or door for its context action; right-drag on a hostile enemy per
 (thrust, slash, or circular sweep). G/H/J arm action 1..3, then left click a character or target. 1-5 select,
 Q all, X none, C crouch, E stand, WASD scroll (Shift faster, works while paused), right/middle drag pans, wheel or +/- zoom,
 0 resets zoom, Space pauses/unpauses, Tab toggles accessible-areas overlay, Enter/Space/Esc or left click closes a story popup, Esc otherwise opens pause,
-Z saves recent orders as a QuickAction, Shift+Space plays it (or click the HUD Horn button), Backspace clears it, Shift+left-click near a
+Z plans a QuickAction (orders go into a hero slot; Z again = next of 3 slots), Shift+Space launches the lead's first
+(double tap or the Horn: everyone's first), portrait slot buttons launch / right click clears, Backspace clears, Shift+left-click near a
 door moves selected heroes through the house, F5 quicksave, F9 quickload. HUD: portraits select,
 minimap moves the camera, buttons crouch / stand /
 select all / objectives / minimap / accessible overlay / zoom / horn / menu.
@@ -378,6 +379,9 @@ impl<'tc, C> Session<'tc, C> {
             .and_then(|f| f.campaign.as_ref())
             .map_or_else(|| difficulty_to_level(settings.difficulty), |c| c.difficulty);
         scene.set_difficulty(diff);
+        if let Some(f) = flow {
+            f.apply_campaign_to_scene(&mut scene);
+        }
         on_step(sys, 0.50, loading::STEP_SCRIPTS);
         let script = load_script(args, gd, &scene, flow)?;
         sys.set_mission(&scene.mission_name);
@@ -687,6 +691,8 @@ impl<'tc, C> Session<'tc, C> {
                 .unwrap_or("");
             self.pending_lucky_notices.push_back(game::clover_saved_message(name));
             self.queue_clover_bark(h);
+            // A clover save empties the hero's three QuickAction slots (`0x49facc..0x49fb2a`).
+            self.quick_actions.forget_hero(h);
         }
     }
 
@@ -921,9 +927,8 @@ impl<'tc, C> Session<'tc, C> {
             self.hud.set_hero_health(slot, hp, max);
         }
         self.hud.paused = self.paused;
-        self.hud.quick_action_ready =
-            self.quick_actions.has_saved() || self.quick_actions.has_pending();
-        self.hud.quick_action_playing = self.quick_actions.is_playing();
+        let q = &self.quick_actions;
+        self.hud.sync_quick_actions(|h| q.filled(h), q.planning(), q.any_first(), q.is_playing());
         self.hud.crouching = self.sel.heroes.first().is_some_and(|&h| self.scene.crouched(h));
         if let Some(rt) = self.script.as_ref() {
             self.hud.sync_objectives(&rt.host.objectives, sys);
@@ -958,13 +963,29 @@ impl<'tc, C> Session<'tc, C> {
                 }
             }
             UiAction::SetCrouch(c) => self.crouch(c),
+            // Horn (`0x510845`): msg 1 without a hero, slot 0 = every hero's first QuickAction. With
+            // nothing planned (the original's separate `[285]` plan button was not located) it
+            // enters / leaves plan mode **[eng]**.
             UiAction::SoundHorn => {
-                if self.quick_actions.is_playing() {
-                    self.quick_actions.clear();
-                } else if self.quick_actions.has_saved() || self.quick_actions.save() {
-                    let _ = self.quick_actions.start();
+                if self.quick_actions.planning().is_some() {
+                    self.quick_actions.end_plan();
+                } else if self.quick_actions.any_first() {
+                    self.launch_quick_actions(None, 0);
                 } else {
-                    eprintln!("QuickAction: give orders first, then click the horn");
+                    self.quick_actions.plan_key(&self.sel.heroes);
+                }
+            }
+            UiAction::LaunchQuickAction(h, slot) => self.launch_quick_actions(h, slot),
+            UiAction::ClearQuickAction(h, slot) => self.quick_actions.clear_slot(h, slot),
+            UiAction::PlanQuickAction(Some(slot)) => self.quick_actions.plan_slot(slot),
+            UiAction::PlanQuickAction(None) => {
+                self.quick_actions.plan_key(&self.sel.heroes);
+            }
+            UiAction::CloverRevive(h) => {
+                // `FUN_004a05a0` (bark `E19`) then the portrait slides back (`FUN_005d7530`).
+                if self.scene.clover_revive(h) {
+                    self.known_lucky.remove(&h);
+                    self.queue_clover_bark(h);
                 }
             }
             UiAction::ArmActionSlot(slot) => self.arm_slot(slot),
@@ -1028,12 +1049,12 @@ impl<'tc, C> Session<'tc, C> {
     /// Carry out the armed `order` (e.g. Robin's bow) on character `v` with the selected hero who has it.
     fn fire_armed(&mut self, order: Order, v: usize) {
         let Some(h) = self.scene.armed_hero(&self.sel.heroes, order) else { return };
+        if self.quick_actions.plan(QuickCommand::Action { hero: h, order, target: v }) {
+            return;
+        }
         match self.scene.order_action(h, order, v) {
             Ok(_) => {
                 self.gameplay_audio.on_hero_order(&self.scene, h, order, true, self.tick());
-                if !self.quick_actions.record(QuickCommand::Action { hero: h, order, target: v }) {
-                    eprintln!("QuickAction recording reached its 64-command limit");
-                }
             }
             Err(e) => {
                 self.gameplay_audio.on_hero_order(&self.scene, h, order, false, self.tick());
@@ -1195,9 +1216,7 @@ impl<'tc, C> Session<'tc, C> {
             },
             Event::KeyDown { keycode: Some(Keycode::Space), repeat: false, .. } => {
                 if add {
-                    if !self.quick_actions.start() {
-                        eprintln!("no saved QuickAction to play, or playback is already active");
-                    }
+                    self.start_quick_tap(now_ms);
                 } else {
                     self.paused = !self.paused;
                     self.hud.paused = self.paused;
@@ -1220,17 +1239,18 @@ impl<'tc, C> Session<'tc, C> {
                 match act {
                     BindAction::QuickSave => return Some(UiAction::SaveSlot(SaveSlot::Quicksave)),
                     BindAction::QuickLoad => return Some(UiAction::LoadSlot(SaveSlot::Quicksave)),
+                    // `FUN_00513ff0`: plan the first free slot, or the next slot while planning.
                     BindAction::SaveQuickAction => {
-                        if !self.quick_actions.save() {
-                            eprintln!("no player orders to save as a QuickAction");
-                        }
+                        self.quick_actions.plan_key(&self.sel.heroes);
                     }
-                    BindAction::StartQuickActions => {
-                        if !self.quick_actions.start() {
-                            eprintln!("no saved QuickAction to play, or playback is already active");
+                    BindAction::StartQuickActions => self.start_quick_tap(now_ms),
+                    // Msg 4 (clear all three slots) for the selected heroes **[inf: which heroes]**.
+                    BindAction::ClearQuickActions => {
+                        for h in self.sel.heroes.clone() {
+                            self.quick_actions.clear_all(Some(h));
                         }
+                        self.quick_actions.end_plan();
                     }
-                    BindAction::ClearQuickActions => self.quick_actions.clear(),
                     BindAction::GoBehindHouse => self.go_behind_house_held = true,
                     BindAction::SelectAll => {
                         self.sel.heroes = self.scene.heroes();
@@ -1344,14 +1364,11 @@ impl<'tc, C> Session<'tc, C> {
                 } else if self.armed.is_none() && (self.go_behind_house_held || add) && !self.sel.heroes.is_empty() {
                     if let Some(target) = door_target(&self.scene, &self.sel.heroes, p, 96.0) {
                         let who = self.sel.heroes.clone();
-                        let moved = self.scene.order_move(&who, target, false);
-                        if let Some(&h) = who.first() {
-                            self.gameplay_audio.on_hero_move(&self.scene, h, moved > 0, tick);
-                        }
-                        if moved > 0
-                            && !self.quick_actions.record(QuickCommand::Move { heroes: who, target, run: false })
-                        {
-                            eprintln!("QuickAction recording reached its 64-command limit");
+                        if !self.plan_moves(&who, target, false) {
+                            let moved = self.scene.order_move(&who, target, false);
+                            if let Some(&h) = who.first() {
+                                self.gameplay_audio.on_hero_move(&self.scene, h, moved > 0, tick);
+                            }
                         }
                     }
                 } else {
@@ -1409,13 +1426,6 @@ impl<'tc, C> Session<'tc, C> {
                         match self.scene.order_sword_gesture(drag.hero, drag.target, gesture) {
                             Ok(_) => {
                                 self.gameplay_audio.on_hero_order(&self.scene, drag.hero, Order::Sword, true, tick);
-                                if !self.quick_actions.record(QuickCommand::Context {
-                                    hero: drag.hero,
-                                    target: drag.target,
-                                    modifier: false,
-                                }) {
-                                    eprintln!("QuickAction recording reached its 64-command limit");
-                                }
                             }
                             Err(e) => {
                                 self.gameplay_audio.on_hero_move(&self.scene, drag.hero, false, tick);
@@ -1457,13 +1467,11 @@ impl<'tc, C> Session<'tc, C> {
                         }) {
                             // A downed or netted teammate is revived / freed by the first other selected hero.
                             if let Some(&h) = who.iter().find(|&&h| h != v)
+                                && !self.quick_actions.plan(QuickCommand::Context { hero: h, target: v, modifier: add })
                             {
                                 match self.context_order(h, v, add) {
                                     Ok(order) => {
                                         self.gameplay_audio.on_hero_order(&self.scene, h, order, true, tick);
-                                        if !self.quick_actions.record(QuickCommand::Context { hero: h, target: v, modifier: add }) {
-                                            eprintln!("QuickAction recording reached its 64-command limit");
-                                        }
                                     }
                                     Err(e) => {
                                         self.gameplay_audio.on_hero_move(&self.scene, h, false, tick);
@@ -1472,12 +1480,11 @@ impl<'tc, C> Session<'tc, C> {
                                 }
                             }
                         } else if let Some(scroll) = self.scene.scroll_at(p) {
-                            if let Some(&h) = who.first() {
+                            if let Some(&h) = who.first()
+                                && !self.quick_actions.plan(QuickCommand::Collect { hero: h, scroll })
+                            {
                                 if self.scene.order_collect_scroll(h, scroll) {
                                     self.gameplay_audio.on_hero_move(&self.scene, h, true, tick);
-                                    if !self.quick_actions.record(QuickCommand::Collect { hero: h, scroll }) {
-                                        eprintln!("QuickAction recording reached its 64-command limit");
-                                    }
                                 } else {
                                     self.gameplay_audio.on_hero_move(&self.scene, h, false, tick);
                                     eprintln!("could not collect scroll at {p:?}");
@@ -1531,14 +1538,14 @@ impl<'tc, C> Session<'tc, C> {
                         } else {
                             let target = p;
                             let run = self.clicks.click(now_ms, x, y);
-                            let moved = self.scene.order_move(&who, target, run);
-                            if let Some(&h) = who.first() {
-                                self.gameplay_audio.on_hero_move(&self.scene, h, moved > 0, tick);
-                            }
-                            if moved == 0 {
-                                eprintln!("no path to {target:?}");
-                            } else if !self.quick_actions.record(QuickCommand::Move { heroes: who, target, run }) {
-                                eprintln!("QuickAction recording reached its 64-command limit");
+                            if !self.plan_moves(&who, target, run) {
+                                let moved = self.scene.order_move(&who, target, run);
+                                if let Some(&h) = who.first() {
+                                    self.gameplay_audio.on_hero_move(&self.scene, h, moved > 0, tick);
+                                }
+                                if moved == 0 {
+                                    eprintln!("no path to {target:?}");
+                                }
                             }
                         }
                     }
@@ -1573,38 +1580,82 @@ impl<'tc, C> Session<'tc, C> {
     }
 
     /// Right-click context action of `h` on `v`: an NPC holding a scroll (`AttachScrollToNPC`) hands
-    /// it over (`FUN_0048be40` `+0x500` branch, element `0xaf`) before any other context order
-    /// (beggars included: their give-money action refuses while they hold one, `FUN_00470e50`).
-    /// Reported as `Order::Pickpocket`, like the other walk-up interactions.
+    /// it over (`FUN_0048be40` `+0x500` branch, element `0xaf`) and a beggar is paid, or refuses
+    /// when the purse holds under 50 (`FUN_00470e50`), before any other context order
+    /// (`Scene::order_beggar_or_scroll`). Reported as `Order::Pickpocket`, like the other walk-up
+    /// interactions.
     fn context_order(&mut self, h: usize, v: usize, modifier: bool) -> Result<Order, &'static str> {
-        if !modifier && self.scene.npc_scroll_for(h, v).is_some() {
-            return self.scene.order_take_npc_scroll(h, v).map(|()| Order::Pickpocket);
+        if let Some(r) = self.scene.order_beggar_or_scroll(h, v, modifier) {
+            return r.map(|()| Order::Pickpocket);
         }
         self.scene.order_context(h, v, modifier)
     }
 
-    fn step_quick_action(&mut self) {
-        let Some(command) = self.quick_actions.next(&self.scene) else { return };
-        match command {
-            QuickCommand::Move { heroes, target, run } => {
-                if self.scene.order_move(&heroes, target, run) == 0 {
-                    eprintln!("QuickAction move has no path to {target:?}");
-                }
-            }
-            QuickCommand::Action { hero, order, target } => {
-                if let Err(e) = self.scene.order_action(hero, order, target) {
-                    eprintln!("QuickAction {order:?}: {e}");
-                }
-            }
-            QuickCommand::Context { hero, target, modifier } => {
-                if let Err(e) = self.context_order(hero, target, modifier) {
-                    eprintln!("QuickAction context: {e}");
-                }
+    /// While planning, store a move of each hero in `who` in his planned slot. False when not planning.
+    fn plan_moves(&mut self, who: &[usize], target: (f32, f32), run: bool) -> bool {
+        if self.quick_actions.planning().is_none() || who.is_empty() {
+            return false;
+        }
+        for &h in who {
+            self.quick_actions.plan(QuickCommand::Move { hero: h, target, run });
+        }
+        true
+    }
+
+    /// Whether QuickAction `c` can still be carried out (`FUN_004904c0` checks every stored order
+    /// with the target's vfunc `+0x108` before posting the sequence) **[inf: engine checks]**.
+    fn quick_command_valid(&self, c: &QuickCommand) -> bool {
+        let hero_ok = |h: usize| !self.scene.hero_down(h) && !self.scene.is_down(h) && !self.scene.sprites[h].hidden;
+        match *c {
+            QuickCommand::Move { hero, .. } => hero_ok(hero),
+            QuickCommand::Action { hero, target, .. } | QuickCommand::Context { hero, target, .. } => {
+                hero_ok(hero) && target < self.scene.sprites.len() && !self.scene.sprites[target].hidden
             }
             QuickCommand::Collect { hero, scroll } => {
-                if !self.scene.order_collect_scroll(hero, scroll) {
-                    eprintln!("QuickAction could not collect scroll {scroll}");
-                }
+                hero_ok(hero) && self.scene.world.scrolls.scrolls.get(scroll).is_some_and(|sc| !sc.collected)
+            }
+        }
+    }
+
+    /// Msg 1: launch slot `slot` of hero `h`, or of every hero (horn, double tap).
+    fn launch_quick_actions(&mut self, h: Option<usize>, slot: usize) {
+        let mut quick = std::mem::take(&mut self.quick_actions);
+        let ok = match h {
+            Some(h) => quick.launch(h, slot, |c| self.quick_command_valid(c)) as usize,
+            None => quick.launch_all(slot, |c| self.quick_command_valid(c)),
+        };
+        self.quick_actions = quick;
+        if ok == 0 {
+            // Msg 2: the QuickAction cannot be carried out (or there is none); the slot is kept.
+            eprintln!("QuickAction {} cannot be launched", slot + 1);
+        }
+    }
+
+    /// "Start QuickActions" key (`FUN_00519c70`): a double tap launches every hero's first
+    /// QuickAction at once; a single tap launches the lead hero's after the 250 ms window.
+    fn start_quick_tap(&mut self, now_ms: u64) {
+        if self.quick_actions.start_tap(now_ms) {
+            self.launch_quick_actions(None, 0);
+        }
+    }
+
+    fn step_quick_action(&mut self, now_ms: u64) {
+        if self.quick_actions.take_single_tap(now_ms)
+            && let Some(&h) = self.sel.heroes.first()
+        {
+            self.launch_quick_actions(Some(h), 0);
+        }
+        for command in self.quick_actions.next(&self.scene) {
+            let hero = command.hero();
+            let ok = match command {
+                QuickCommand::Move { hero, target, run } => self.scene.order_move(&[hero], target, run) > 0,
+                QuickCommand::Action { hero, order, target } => self.scene.order_action(hero, order, target).is_ok(),
+                QuickCommand::Context { hero, target, modifier } => self.context_order(hero, target, modifier).is_ok(),
+                QuickCommand::Collect { hero, scroll } => self.scene.order_collect_scroll(hero, scroll),
+            };
+            if !ok {
+                eprintln!("QuickAction of {} stopped: {command:?} failed", self.scene.sprites[hero].label);
+                self.quick_actions.abort(hero);
             }
         }
     }
@@ -1792,6 +1843,7 @@ fn run_game(args: &Args, gd: &Gd, bank: &SpriteBank) -> Result<()> {
     let mut mouse = (0.0f32, 0.0f32);
     let mut briefing_buttons = Vec::new();
     let mut outcome_buttons = Vec::new();
+    let mut report_buttons = Vec::new();
     let mut map_hits: Vec<campaign_map::Hit<MapHit>> = Vec::new();
     let mut team_hits: Vec<campaign_map::Hit<TeamHit>> = Vec::new();
     'main: loop {
@@ -1861,6 +1913,22 @@ fn run_game(args: &Args, gd: &Gd, bank: &SpriteBank) -> Result<()> {
                     Event::KeyDown { keycode: Some(Keycode::Escape | Keycode::M), repeat: false, .. } => flow.map_close(),
                     _ => {}
                 },
+                State::ProductionReport => {
+                    let close = match ev {
+                        Event::KeyDown {
+                            keycode: Some(Keycode::Return | Keycode::KpEnter | Keycode::Space | Keycode::Escape),
+                            repeat: false,
+                            ..
+                        } => true,
+                        Event::MouseButtonUp { mouse_btn: MouseButton::Left, x, y, .. } => {
+                            game::hit(&report_buttons, x, y).is_some()
+                        }
+                        _ => false,
+                    };
+                    if close {
+                        flow.close_production_report();
+                    }
+                }
                 State::TeamSelect => {
                     let hit = match ev {
                         Event::MouseButtonUp { mouse_btn: MouseButton::Left, x, y, .. } => campaign_map::hit_test(&team_hits, x, y),
@@ -2198,7 +2266,7 @@ fn run_game(args: &Args, gd: &Gd, bank: &SpriteBank) -> Result<()> {
                 s.cam.y += step * (down as i32 - up as i32) as f32;
                 if !dbg.frozen && !s.paused {
                     s.advance(dt, view);
-                    s.step_quick_action();
+                    s.step_quick_action(start.elapsed().as_millis() as u64);
                 }
             }
             s.set_campaign_money(&flow);
@@ -2220,6 +2288,10 @@ fn run_game(args: &Args, gd: &Gd, bank: &SpriteBank) -> Result<()> {
                             }
                         }
                     }
+                } else if flow.in_hq()
+                    && s.script.as_mut().is_some_and(|rt| std::mem::take(&mut rt.host.production_report_requested))
+                {
+                    flow.open_production_report(State::Playing);
                 } else if let Some(o) = s.outcome().filter(|_| flow.outcome_ready(s.script.as_ref())) {
                     eprintln!("mission {:?}: {o:?}", flow.mission);
                     let restored = flow.finish_mission(&mut s.scene, s.script.as_mut(), o);
@@ -2278,6 +2350,11 @@ fn run_game(args: &Args, gd: &Gd, bank: &SpriteBank) -> Result<()> {
                         team_hits = campaign_map::draw_team_select(&mut canvas, &mut tex, &mut tr, &sys, c, flow.notice.as_deref(), mouse)?;
                     }
                 }
+                draw_cursor(&mut canvas, &mut tex, &sys, mouse, ui_tick)?;
+            }
+            (State::ProductionReport, Some(s)) => {
+                s.draw(&mut canvas, &mut tex, &mut tr, &sys, &dbg, false, ui_tick)?;
+                report_buttons = game::draw_production_report(&mut canvas, &mut tex, &mut tr, &sys, &flow, mouse)?;
                 draw_cursor(&mut canvas, &mut tex, &sys, mouse, ui_tick)?;
             }
             (State::Paused, Some(s)) => {
@@ -2433,6 +2510,12 @@ fn ui_screenshot(args: &Args, gd: &Gd, bank: &SpriteBank, ui: &str, out: &Path) 
             }
             s.draw(&mut canvas, &mut tex, &mut tr, &sys, &dbg, false, 0)?;
             game::draw_outcome(&mut canvas, &mut tex, &mut tr, &sys, &flow, o, mouse)?;
+            draw_cursor(&mut canvas, &mut tex, &sys, mouse, 0)?;
+        }
+        "production-report" => {
+            flow.open_production_report(State::CampaignMap);
+            s.draw(&mut canvas, &mut tex, &mut tr, &sys, &dbg, false, 0)?;
+            game::draw_production_report(&mut canvas, &mut tex, &mut tr, &sys, &flow, mouse)?;
             draw_cursor(&mut canvas, &mut tex, &sys, mouse, 0)?;
         }
         other => bail!("unknown --ui screen {other:?}"),
@@ -3354,7 +3437,7 @@ mod tests {
     }
 
     #[test]
-    fn horn_button_saves_and_launches_quick_action() {
+    fn horn_plans_and_launches_first_quick_actions() {
         let Some(gd) = rhviewer::gamedata::test_game_data() else { return };
         let bank = SpriteBank::open_game(&gd).unwrap();
         let mut sys = TextSystem::load(&gd).unwrap();
@@ -3368,28 +3451,36 @@ mod tests {
         let scr = s.cam.to_screen(dest.0, dest.1);
         let bindings = InputBindings::wasd();
         let mut dbg = Debug::default();
+        // Nothing planned: the horn enters plan mode on the first free slot.
+        s.apply_hud(&UiAction::SoundHorn, (1280, 720), false);
+        assert_eq!(s.quick_actions.planning(), Some(0));
         for ev in click(MouseButton::Right, (scr.x, scr.y)) {
             s.handle_event(&ev, &sys, &mut dbg, Mod::empty(), 0, (1280, 720), &bindings);
         }
         s.sync_hud(&sys);
-        assert!(s.quick_actions.has_pending());
+        // The order was stored in Robin's slot 0, not carried out.
+        assert!(s.quick_actions.has(robin, 0));
+        assert!(!s.scene.sprites[robin].motion.as_deref().is_some_and(|m| m.is_moving()));
         assert!(s.hud.quick_action_ready);
-        assert!(!s.hud.quick_action_playing);
+        assert!(s.hud.heroes.iter().any(|h| h.sprite_idx == robin && h.quick == [true, false, false]));
 
-        // First horn press saves and starts QuickAction playback.
+        // Horn while planning leaves plan mode; the next press launches every first QuickAction.
         s.apply_hud(&UiAction::SoundHorn, (1280, 720), false);
-        s.sync_hud(&sys);
-        assert!(s.quick_actions.has_saved());
+        assert_eq!(s.quick_actions.planning(), None);
+        s.apply_hud(&UiAction::SoundHorn, (1280, 720), false);
         assert!(s.quick_actions.is_playing());
-        assert!(s.hud.quick_action_playing);
-
-        // Second horn press while playing cancels playback and clears the saved sequence.
-        s.apply_hud(&UiAction::SoundHorn, (1280, 720), false);
+        assert!(!s.quick_actions.has(robin, 0), "QuickActions are one-shot");
+        s.step_quick_action(0);
         s.sync_hud(&sys);
-        assert!(!s.quick_actions.is_playing());
-        assert!(!s.quick_actions.has_saved());
-        assert!(!s.hud.quick_action_ready);
-        assert!(!s.hud.quick_action_playing);
+        assert!(s.hud.quick_action_playing);
+        assert!(s.scene.sprites[robin].motion.as_deref().is_some_and(|m| m.is_moving()) || s.scene.actions.heroes[&robin].busy());
+
+        // Plan again, then clear from the portrait slot button (right click, msg 3).
+        s.apply_hud(&UiAction::PlanQuickAction(None), (1280, 720), false);
+        assert!(s.quick_actions.plan(QuickCommand::Move { hero: robin, target: dest, run: false }));
+        s.apply_hud(&UiAction::ClearQuickAction(Some(robin), 0), (1280, 720), false);
+        assert!(!s.quick_actions.has(robin, 0));
+        assert_eq!(s.quick_actions.planning(), None);
     }
 
     #[test]

@@ -34,7 +34,7 @@ pub use targets::{
     SKILL_KICK, SKILL_SPECIAL_17, TARGET_FLAG_APPLE, TARGET_FLAG_ARMOUR_HANDLE, TARGET_FLAG_ARROW,
     TARGET_FLAG_HEAL, TARGET_FLAG_KICK, TARGET_FLAG_LEVER, TARGET_FLAG_LISTENABLE,
     TARGET_FLAG_SEARCH, TARGET_FLAG_SKILL17, TARGET_FLAG_STONE, TARGET_FLAG_TAKE,
-    TARGET_FLAG_TAKE_TOGGLE, TARGET_INTERACT_REACH, TargetEvent, TargetInteractKind, TargetItem,
+    TARGET_APPROACH_REACH, TARGET_FLAG_TAKE_TOGGLE, TARGET_INTERACT_REACH, TargetEvent, TargetInteractKind, TargetItem,
     TargetSystem,
 };
 
@@ -321,12 +321,13 @@ mod tests {
     fn toggling_gate_and_patch_swaps_door_flags_masks_and_obstacles() {
         let Some(gd) = test_game_data() else { return };
         let mut s = Scene::load(&gd, "H01_Lin_VL").unwrap();
-        // TUPO[1] = Lincoln - Patch03: doors=[7], cells_on=8, cells_off=23.
+        // TUPO[1] = Lincoln - Patch03: doors=[7], cells_on=8 (first list: on while inactive),
+        // cells_off=23 (on while active) (`FUN_0054fe50`).
         assert!(!s.is_patch_active(1));
         let sp = s.world.patches.patches[1].sprite.unwrap();
         assert!(
-            s.sprites[sp].hidden,
-            "single-group patch starts hidden when inactive"
+            !s.sprites[sp].hidden,
+            "single-group patch (closed state) is drawn while inactive"
         );
 
         // Door 7 joins areas on layer 4. A patch never disables its doors (`FUN_0054fe10` only swaps
@@ -339,10 +340,11 @@ mod tests {
         assert!(nav.links[li].enabled && nav.is_door_open_for_pc(li));
         assert_eq!(nav.links[li].door_flags, [false, true, true, false]);
 
-        // ActivatePatch(1): draws Patch03, toggles cells_on/cells_off, swaps door 7's lock flags.
+        // ActivatePatch(1): hides Patch03 (`0x550150`, anim flag `+9 == 0`), toggles
+        // cells_on/cells_off, swaps door 7's lock flags.
         assert!(s.set_patch_active(1, true, 10));
         assert!(s.is_patch_active(1));
-        assert!(!s.sprites[sp].hidden);
+        assert!(s.sprites[sp].hidden);
         let nav = s.nav.as_ref().unwrap();
         assert!(nav.links[li].enabled);
         assert_eq!(nav.links[li].door_flags, [false; 4], "alternate flags swapped in");
@@ -351,13 +353,14 @@ mod tests {
             .expect("door 7 open -> path exists");
         assert!(!path_open.is_empty());
 
-        // Check a patch with WOAW sight obstacles (TUPO[2] Lincoln - patch08: obs_on=[462], obs_off=[463]).
+        // Check a patch with WOAW sight obstacles (TUPO[2] Lincoln - patch08: obs_on=[462] is the
+        // first list, enabled while inactive; obs_off=[463] while active).
         assert!(!s.is_patch_active(2));
-        assert!(!s.world.patches.is_obstacle_enabled(462));
-        assert!(s.world.patches.is_obstacle_enabled(463));
-        assert!(s.set_patch_active(2, true, 20));
         assert!(s.world.patches.is_obstacle_enabled(462));
         assert!(!s.world.patches.is_obstacle_enabled(463));
+        assert!(s.set_patch_active(2, true, 20));
+        assert!(!s.world.patches.is_obstacle_enabled(462));
+        assert!(s.world.patches.is_obstacle_enabled(463));
 
         // SetDoorActivation (#191) only toggles the door's trigger sector: reachability is unchanged.
         let (door_idx, ga, g_pos_a, gb, g_pos_b) = {

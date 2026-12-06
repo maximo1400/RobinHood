@@ -112,7 +112,21 @@ pub struct HudHero {
     pub selected: bool,
     /// Saved by a four-leaved clover and lying knocked out (`Scene::hero_lucky`).
     pub lucky: bool,
+    /// Map position of the enemy holding this lucky hero (`Scene::lucky_captor`): the portrait shows
+    /// the "show captor" button instead of the clover button (`0x5d8dfa..0x5d8eb2`).
+    pub captor: Option<(f32, f32)>,
+    /// Filled QuickAction slots (`FUN_004d2300(pc, 0..=2)`), set by [`Hud::sync_quick_actions`].
+    pub quick: [bool; 3],
     pub world_pos: (f32, f32),
+}
+
+/// A widget on a portrait card (`RHWidgetPortrait`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PortraitWidget {
+    /// Clover / show-captor button of portrait `.0` (`[portrait+0x5fc]` / `[portrait+0x6c8]`).
+    Clover(usize),
+    /// QuickAction slot button `.1` of portrait `.0` (`[portrait+0x97c + slot * 0x104]`, `TEXT [286]`).
+    Quick(usize, usize),
 }
 
 /// One action-slot button of a selected hero, drawn above his portrait (G/H/J).
@@ -381,6 +395,8 @@ pub struct Hud {
     pub quick_action_ready: bool,
     /// Whether a QuickAction sequence is currently playing.
     pub quick_action_playing: bool,
+    /// QuickAction slot being planned (plan mode, `HUD +0x59` / `+0x355c`).
+    pub quick_planning: Option<usize>,
     /// Whether gameplay is currently paused (shows a top-center `"PAUSED"` badge).
     pub paused: bool,
     /// Whether Robin's purse (`Order::ThrowPurse`) can be armed (`FUN_00456d20`: requires `£50` in
@@ -401,6 +417,8 @@ pub struct Hud {
     /// `(hero, slot)` of the pressed / hovered action slot.
     pressed_slot: Option<(usize, usize)>,
     hovered_slot: Option<(usize, usize)>,
+    pressed_widget: Option<PortraitWidget>,
+    hovered_widget: Option<PortraitWidget>,
 }
 
 impl Hud {
@@ -429,6 +447,7 @@ impl Hud {
             show_walk_overlay: false,
             quick_action_ready: false,
             quick_action_playing: false,
+            quick_planning: None,
             paused: false,
             purse_available: true,
             clovers: scene.clovers(),
@@ -445,6 +464,8 @@ impl Hud {
             action_owner: None,
             pressed_slot: None,
             hovered_slot: None,
+            pressed_widget: None,
+            hovered_widget: None,
         };
         hud.sync_from_scene(scene, &[], 0);
         if let Some(first) = hud.heroes.first_mut() {
@@ -537,6 +558,8 @@ impl Hud {
                 max_hp,
                 selected,
                 lucky: scene.hero_lucky(sprite_idx),
+                captor: scene.lucky_captor(sprite_idx).map(|c| scene.feet_of(c)),
+                quick: [false; 3],
                 world_pos: pos,
             });
         }
@@ -840,12 +863,31 @@ impl Hud {
                     self.pressed_slot = Some((s.hero, s.slot));
                     return None;
                 }
+                if let Some(w) = self.portrait_widget_at(x, y) {
+                    self.pressed_widget = Some(w);
+                    return None;
+                }
                 if let Some((slot, _)) = self.portrait_rects().into_iter().find(|(_, r)| r.contains(x, y)) {
                     self.pressed_hero = Some(slot);
                     return None;
                 }
                 if let Some(btn) = self.button_layouts(sys).into_iter().find(|b| b.rect.contains(x, y)) {
                     self.pressed_btn = Some(btn.id);
+                }
+                None
+            }
+            // Right click on a QuickAction slot button clears it (msg 3); on the horn it clears every
+            // hero's first QuickAction (`0x510d6e`: event 4 → msg 3, no hero, slot 0) [bin].
+            Event::MouseButtonDown { mouse_btn: MouseButton::Right, x, y, .. } => {
+                self.mouse_pos = (x, y);
+                if let Some(PortraitWidget::Quick(i, s)) = self.portrait_widget_at(x, y)
+                    && let Some(h) = self.heroes.get(i)
+                    && h.quick[s]
+                {
+                    return Some(UiAction::ClearQuickAction(Some(h.sprite_idx), s));
+                }
+                if self.button_layouts(sys).iter().any(|b| b.id == HudBtnId::Horn && b.rect.contains(x, y)) {
+                    return Some(UiAction::ClearQuickAction(None, 0));
                 }
                 None
             }
@@ -856,9 +898,13 @@ impl Hud {
                 let pressed_hero = self.pressed_hero.take();
                 let pressed_btn = self.pressed_btn.take();
                 let pressed_slot = self.pressed_slot.take();
+                let pressed_widget = self.pressed_widget.take();
 
                 if was_dragging_mm {
                     return None;
+                }
+                if let Some(w) = pressed_widget {
+                    return (self.portrait_widget_at(x, y) == Some(w)).then(|| self.widget_action(w)).flatten();
                 }
                 if let Some(k) = pressed_slot
                     && let Some(s) = self.slot_hit(x, y)
@@ -930,6 +976,7 @@ impl Hud {
 
     fn refresh_hover(&mut self, sys: &TextSystem, x: f32, y: f32) {
         self.hovered_slot = self.slot_hit(x, y).map(|s| (s.hero, s.slot));
+        self.hovered_widget = self.portrait_widget_at(x, y);
         self.hovered_hero = self
             .portrait_rects()
             .into_iter()
@@ -981,6 +1028,71 @@ impl Hud {
             .collect()
     }
 
+    /// Clover (or show-captor) button inside portrait card `rect`, top-right corner.
+    fn clover_rect(rect: RectI) -> RectI {
+        RectI::new(rect.x + rect.w - 28, rect.y + 4, 24, 28)
+    }
+
+    /// The three QuickAction slot buttons of portrait card `rect`, under the health bar **[eng: layout]**.
+    fn quick_rects(rect: RectI) -> [RectI; 3] {
+        std::array::from_fn(|i| RectI::new(rect.x + 52 + i as i32 * 19, rect.y + 42, 16, 7))
+    }
+
+    /// Interactive portrait widget under `(x, y)`: the clover button of a lucky hero, or a QuickAction
+    /// slot button (shown when the slot is filled, `0x5d90c0`, or, while planning, on selected heroes).
+    fn portrait_widget_at(&self, x: f32, y: f32) -> Option<PortraitWidget> {
+        for (i, rect) in self.portrait_rects() {
+            let hero = &self.heroes[i];
+            if hero.lucky && Self::clover_rect(rect).contains(x, y) {
+                return Some(PortraitWidget::Clover(i));
+            }
+            for (s, r) in Self::quick_rects(rect).into_iter().enumerate() {
+                if (hero.quick[s] || (self.quick_planning.is_some() && hero.selected)) && r.contains(x, y) {
+                    return Some(PortraitWidget::Quick(i, s));
+                }
+            }
+        }
+        None
+    }
+
+    /// Copy the QuickAction state into the HUD: filled slots per hero (`filled(sprite)`), the slot
+    /// being planned, whether any hero has a first QuickAction (horn) and whether one is running.
+    pub fn sync_quick_actions(
+        &mut self,
+        filled: impl Fn(usize) -> [bool; 3],
+        planning: Option<usize>,
+        any_first: bool,
+        playing: bool,
+    ) {
+        for h in &mut self.heroes {
+            h.quick = filled(h.sprite_idx);
+        }
+        self.quick_planning = planning;
+        self.quick_action_ready = any_first || planning.is_some();
+        self.quick_action_playing = playing;
+    }
+
+    fn widget_action(&self, w: PortraitWidget) -> Option<UiAction> {
+        match w {
+            PortraitWidget::Clover(i) => {
+                let h = self.heroes.get(i)?;
+                Some(match h.captor {
+                    // `[portrait+0x6c8]` click: camera on the captor (`FUN_004c8120(pc+0x5e8)`).
+                    Some((x, y)) => UiAction::MoveCamera(x, y),
+                    None => UiAction::CloverRevive(h.sprite_idx),
+                })
+            }
+            PortraitWidget::Quick(i, s) => {
+                let h = self.heroes.get(i)?;
+                Some(if self.quick_planning.is_some() {
+                    UiAction::PlanQuickAction(Some(s))
+                } else {
+                    UiAction::LaunchQuickAction(Some(h.sprite_idx), s)
+                })
+            }
+        }
+    }
+
     /// Screen rectangle of the walkable-areas & pathing-graph toggle button beside `EnemyFov`.
     pub fn walk_overlay_button_rect(&self) -> RectI {
         let (vw, _) = self.last_view;
@@ -1010,7 +1122,14 @@ impl Hud {
 
         // Bottom-right horn
         let (hw, hh) = bttn_size(sys, BTN_HORN);
-        push(HudBtnId::Horn, BTN_HORN, vw - hw - 10, vh - hh - 10, Some(286), "Launch a QuickAction");
+        // `[287]` "Launch each character's first QuickAction" (`0x50dba0`); with nothing planned the
+        // engine's horn enters plan mode instead (`[285]` "Plan a QuickAction") **[eng]**.
+        let (tip, fb) = if self.quick_action_ready && self.quick_planning.is_none() {
+            (287, "Launch each character's first QuickAction")
+        } else {
+            (285, "Plan a QuickAction")
+        };
+        push(HudBtnId::Horn, BTN_HORN, vw - hw - 10, vh - hh - 10, Some(tip), fb);
 
         // Top-right HUD bar (aligned to top-right leaf corner 0x2f)
         push(HudBtnId::Menu, BTN_MENU, vw - 42, 12, Some(12), "Options / Menu");
@@ -1205,20 +1324,42 @@ impl Hud {
                 }
             }
 
+            // Clover button (`RHWidgetPortrait.cpp` `0x48fd19` / `0x5d8e14`: `BTTN 0x0a5`); while an
+            // enemy holds the hero it is greyed and shows him instead (`[portrait+0x6c8]`, art not
+            // identified **[eng]**).
+            let clover_state = if hero.captor.is_some() {
+                WidgetState::Disabled
+            } else if self.pressed_widget == Some(PortraitWidget::Clover(slot)) {
+                WidgetState::Pressed
+            } else if self.hovered_widget == Some(PortraitWidget::Clover(slot)) {
+                WidgetState::Hover
+            } else {
+                WidgetState::Normal
+            };
             if hero.lucky
                 && let Some(entry) = sys.default_res.get(BTN_CLOVER)
-                && let Some((sl, img)) = slot_for_bttn(entry, WidgetState::Normal)
+                && let Some((sl, img)) = slot_for_bttn(entry, clover_state)
+                    .or_else(|| slot_for_bttn(entry, WidgetState::Normal))
             {
-                // Clover-saved hero badge (`RHWidgetPortrait.cpp` `0x48fd19` / `0x5d8e14`: `BTTN 0x0a5`).
-                let (cw, ch) = (24.0f32, 28.0f32);
-                tex.draw_res_rect(
-                    canvas,
-                    BTN_CLOVER,
-                    sl,
-                    img,
-                    None,
-                    FRect::new(rect.x as f32 + rect.w as f32 - cw - 4.0, rect.y as f32 + 4.0, cw, ch),
-                )?;
+                let r = Self::clover_rect(rect);
+                tex.draw_res_rect(canvas, BTN_CLOVER, sl, img, None, FRect::new(r.x as f32, r.y as f32, r.w as f32, r.h as f32))?;
+            }
+
+            // QuickAction slot buttons (`[portrait+0x97c/0xa80/0xb84]`, shown when filled `0x5d90c0`;
+            // the slot being planned is highlighted, `0x5d8f20`) **[bin: behaviour] [eng: look]**.
+            for (s, r) in Self::quick_rects(rect).into_iter().enumerate() {
+                let planned = self.quick_planning == Some(s) && hero.selected;
+                if !hero.quick[s] && !planned {
+                    continue;
+                }
+                let fr = FRect::new(r.x as f32, r.y as f32, r.w as f32, r.h as f32);
+                if hero.quick[s] {
+                    let hot = self.hovered_widget == Some(PortraitWidget::Quick(slot, s));
+                    canvas.set_draw_color(if hot { Color::RGBA(250, 226, 130, 240) } else { Color::RGBA(205, 165, 70, 230) });
+                    let _ = canvas.fill_rect(fr);
+                }
+                canvas.set_draw_color(if planned { Color::RGBA(255, 250, 210, 255) } else { Color::RGBA(60, 40, 18, 230) });
+                let _ = canvas.draw_rect(fr);
             }
 
             if hero.selected {
@@ -1537,6 +1678,22 @@ impl Hud {
                         Some(w) if self.action_slots.iter().any(|x| x.hero != s.hero) => format!("{w}: {base}"),
                         _ => base,
                     }
+                }
+            })
+        } else if let Some(w) = self.hovered_widget {
+            Some(match w {
+                PortraitWidget::Clover(i) if self.heroes.get(i).is_some_and(|h| h.captor.is_some()) => {
+                    "Show the enemy holding him".to_string()
+                }
+                PortraitWidget::Clover(_) => "Use the four-leaved clover".to_string(),
+                PortraitWidget::Quick(..) => {
+                    let (i, fb) = if self.quick_planning.is_some() {
+                        (285, "Plan a QuickAction")
+                    } else {
+                        (286, "Launch a QuickAction")
+                    };
+                    let t = menu_text(sys, i);
+                    if t.is_empty() { fb } else { t }.to_string()
                 }
             })
         } else if let Some(slot) = self.hovered_hero {
