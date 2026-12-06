@@ -899,10 +899,22 @@ fn write_world_objects(w: &mut BinWriter, wo: &crate::world::WorldObjects) {
         }
     });
 
-    w.vec(&wo.bonuses.bonuses, |w, b| {
+    let base_bonuses = wo.bonuses.base_count();
+    w.vec(&wo.bonuses.bonuses[..base_bonuses], |w, b| {
         w.bool(b.collected);
         w.opt(b.sprite.as_ref(), |w, &sp| w.usize(sp));
         w.u16(b.value);
+    });
+    w.vec(&wo.bonuses.bonuses[base_bonuses..], |w, b| {
+        w.u16(b.kind);
+        w.u16(b.value);
+        w.u16(b.x);
+        w.u16(b.y);
+        w.u8(b.facing);
+        w.u16(b.layer);
+        w.i16(b.area);
+        w.bool(b.collected);
+        w.opt(b.sprite.as_ref(), |w, &sp| w.usize(sp));
     });
     w.i32(wo.bonuses.clovers);
     let lucky: Vec<usize> = wo.bonuses.lucky.iter().copied().collect();
@@ -1000,14 +1012,30 @@ fn read_world_objects(r: &mut BinReader<'_>, wo: &mut crate::world::WorldObjects
     wo.patches.set_door_alt_flags(alt_flags);
 
     let n_bonuses = r.u32()? as usize;
-    if n_bonuses != wo.bonuses.bonuses.len() {
-        bail!("bonus count mismatch (save {n_bonuses}, scene {})", wo.bonuses.bonuses.len());
+    let base_bonuses = wo.bonuses.base_count();
+    if n_bonuses != base_bonuses {
+        bail!("bonus count mismatch (save {n_bonuses}, scene {base_bonuses})");
     }
-    for b in &mut wo.bonuses.bonuses {
+    for b in &mut wo.bonuses.bonuses[..base_bonuses] {
         b.collected = r.bool()?;
         b.sprite = r.opt(|r| r.usize())?;
         b.value = r.u16()?;
     }
+    let extra_bonuses = r.vec(|r| {
+        Ok(crate::world::BonusItem {
+            index: 0,
+            kind: r.u16()?,
+            value: r.u16()?,
+            x: r.u16()?,
+            y: r.u16()?,
+            facing: r.u8()?,
+            layer: r.u16()?,
+            area: r.i16()?,
+            collected: r.bool()?,
+            sprite: r.opt(|r| r.usize())?,
+        })
+    })?;
+    wo.bonuses.restore_dynamic_bonuses(extra_bonuses);
     wo.bonuses.clovers = r.i32()?;
     wo.bonuses.lucky = r.vec(|r| r.usize())?.into_iter().collect();
     wo.bonuses.pending = r.opt(|r| Ok((r.usize()?, r.usize()?)))?;

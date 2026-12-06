@@ -44,6 +44,8 @@ pub const STING_FLAILS: u64 = 2;
 
 /// Coins scattered by a landing purse (`FUN_004b9220`, 5 × `FUN_004a7e90`) [bin].
 pub const COINS_PER_PURSE: usize = 5;
+/// Pooled coin sprites reserved per hero with `ITEM_BEGGAR` (Stuteley's alms drops) **[inf]**.
+pub const ALMS_COIN_POOL: usize = 32;
 /// Money a soldier gets from one coin (case 0x7e: a coin gives 10) [bin].
 pub const COIN_VALUE: i32 = 10;
 /// Fallback drunkenness per ale when profile `+0x50` is unavailable; real soldiers read
@@ -207,6 +209,9 @@ pub struct Nest {
 pub struct Placed {
     pub sprite: usize,
     pub pos: (f32, f32),
+    /// Coin `+0xfc` flag (`FUN_004a06e0` / `0x48eb6d`): when set, `0x489b30` returns sight value 0
+    /// so guards ignore the beggar's coins [bin].
+    pub beggar_ignored: bool,
 }
 
 /// Item state of a scene (`Actions::items`).
@@ -250,6 +255,7 @@ pub fn attach(scene: &mut Scene, gd: &GameData, a: &mut Actions) {
                     add(Prop::Wasp, n * WASP_COUNT);
                 }
                 ITEM_ALE => add(Prop::Ale, n),
+                disguise::ITEM_BEGGAR => add(Prop::Coin, ALMS_COIN_POOL),
                 _ => {}
             }
         }
@@ -404,14 +410,20 @@ impl Scene {
         self.release_prop(p.sprite);
     }
 
-    /// A coin comes to rest (anim 197); soldiers notice it as object type 8.
+    /// A coin comes to rest (anim 197); soldiers notice it as object type 8 (unless `+0xfc`
+    /// `beggar_ignored` is set) and heroes can pick it up as a 10-gold bonus (`0x497a07`) [bin].
     pub(super) fn coin_landed(&mut self, p: &Projectile) {
         if p.sprite == usize::MAX || self.sprites.get(p.sprite).is_none() {
             return;
         }
         let pos = (p.to.0, p.to.1);
         self.show_prop(p.sprite, PROP_LYING, 0, pos, 0.0, true);
-        self.actions.items.coins.push(Placed { sprite: p.sprite, pos });
+        self.actions.items.coins.push(Placed {
+            sprite: p.sprite,
+            pos,
+            beggar_ignored: p.beggar_ignored,
+        });
+        self.world.bonuses.spawn_coin_drop(p.sprite, pos, COIN_VALUE as u16);
     }
 
     /// Net landing (update 0x4b0a90, capture `FUN_004b0e50`, landing 0x4b09f0 posts noise type 1
@@ -961,17 +973,23 @@ impl Scene {
             return;
         };
         self.show_prop(sprite, PROP_STAND, 0, pos, 0.0, true);
-        self.actions.items.ales.push(Placed { sprite, pos });
+        self.actions.items.ales.push(Placed { sprite, pos, beggar_ignored: false });
     }
 
     /// Placed ales and coins (with their sprite and spot) that soldiers can notice.
+    /// Coins with `beggar_ignored` (`+0xfc != 0`, `0x489b30`) have sight value 0 and are skipped [bin].
     pub fn seen_items(&self) -> Vec<(SeenItem, usize, (f32, f32))> {
         let it = &self.actions.items;
         let n = self.sprites.len();
         it.ales
             .iter()
             .map(|a| (SeenItem::Ale, a.sprite, a.pos))
-            .chain(it.coins.iter().map(|c| (SeenItem::Coin, c.sprite, c.pos)))
+            .chain(
+                it.coins
+                    .iter()
+                    .filter(|c| !c.beggar_ignored)
+                    .map(|c| (SeenItem::Coin, c.sprite, c.pos)),
+            )
             .filter(|x| x.1 != usize::MAX && x.1 < n)
             .collect()
     }
@@ -1030,9 +1048,11 @@ impl Scene {
             return false;
         };
         self.actions.items.coins.remove(k);
+        self.world.bonuses.remove_coin_drop(coin);
         self.release_prop(coin);
         if let Some(n) = self.actions.npcs.get_mut(&i) {
             n.money += COIN_VALUE;
+            self.actions.npc_money_deltas.push((i, COIN_VALUE));
         }
         true
     }
@@ -1179,7 +1199,18 @@ impl Scene {
                 self.world.bonuses.collect_applied(h, bonus, &mut self.sprites);
             }
             _ => {
-                self.world.bonuses.collect_now(h, bonus, &mut self.sprites);
+                let coin_sprite = self
+                    .world
+                    .bonuses
+                    .is_dynamic(bonus)
+                    .then(|| self.world.bonuses.bonuses[bonus].sprite)
+                    .flatten();
+                if self.world.bonuses.collect_now(h, bonus, &mut self.sprites).is_some()
+                    && let Some(sp) = coin_sprite
+                {
+                    self.actions.items.coins.retain(|c| c.sprite != sp);
+                    self.release_prop(sp);
+                }
             }
         }
         true
@@ -1340,6 +1371,7 @@ impl Items {
         let placed = |w: &mut BinWriter, p: &Placed| {
             w.usize(p.sprite);
             w.f32_pair(p.pos);
+            w.bool(p.beggar_ignored);
         };
         w.vec(&self.ales, placed);
         w.vec(&self.coins, placed);
@@ -1378,6 +1410,7 @@ impl Items {
             Ok(Placed {
                 sprite: r.usize()?,
                 pos: r.f32_pair()?,
+                beggar_ignored: r.bool()?,
             })
         };
         self.ales = r.vec(placed)?;

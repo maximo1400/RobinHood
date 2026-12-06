@@ -1151,14 +1151,18 @@ fn h01_drawbridge_mechanism_after_tower_zone() {
     assert!(scene.world.targets.targets[ti].active, "ZP01TourPtLevis activated the mechanism");
     assert_eq!(scene.target_at_tick(hot, 34), Some(ti), "mechanism hot");
     assert_eq!(scene.target_interact_kind(robin, ti), Some(crate::world::TargetInteractKind::Lever));
-    // From the rampart Robin walks through gate 10 into the tower room (area 19, layer 2), whose
-    // closest floor is 48.2 px from the rope, not down to the ground below it.
+    // From the rampart Robin walks through gate 10 into the tower room: the rope's own BOOM area
+    // (flat 51 = area 19, layer 2), where `FUN_004bb3a0` sends him (`FUN_00582640`, reach 6 px).
     assert!(scene.order_interact_target(robin, ti, crate::world::TargetInteractKind::Lever));
     let area19 = scene.nav.as_ref().unwrap().locate((1250.0, 1760.0), Some(2));
+    let (wa, wp) = scene.world.targets.approach[ti].expect("rope walk point");
+    assert_eq!(Some(wa), area19, "the rope's own area");
     let goal = scene.sprites[robin].motion.as_ref().unwrap().path.last().map(|p| p.area);
     assert_eq!(goal, area19, "approach point in the tower room");
     run_ticks(&mut scene, &mut rt, 34..300);
     assert_eq!(scene.sprites[robin].motion.as_ref().unwrap().layer, 2, "cut from the tower room");
+    let f = scene.feet_of(robin);
+    assert!((f.0 - wp.0).hypot(f.1 - wp.1) <= crate::world::TARGET_REACH, "cut from {f:?}, walk point {wp:?}");
     assert!(rt.errors.is_empty(), "{:?}", rt.errors);
     assert!(scene.is_patch_active(4) && scene.is_patch_active(3), "drawbridge patches 4 and 3");
 }
@@ -1274,6 +1278,7 @@ fn embtut_soldiers_patrol_merry_men_join_and_gold_wins() {
         assert_eq!(rt.host.world.entities[i].kind, EntityKind::Soldier, "actor {i}");
     }
     let mut t = 1;
+    let at = |scene: &Scene, rt: &ScriptRuntime, i: usize| scene.sprites[rt.host.world.entities[i].sprite.unwrap()].pos;
     let mut run = |scene: &mut Scene, rt: &mut ScriptRuntime, n: u64| {
         for _ in 0..n {
             scene.step(t);
@@ -1281,9 +1286,25 @@ fn embtut_soldiers_patrol_merry_men_join_and_gold_wins() {
             t += 1;
         }
     };
-    run(&mut scene, &mut rt, 1000);
+    // Soldier 58 unlocks around tick 254 on 10-point `Path 11`, walks wp 9 → wp 0, and then
+    // executes `[Face(7), Post]` (`op 7` → `Game.exe` `0x41032f` → `0x418600(0xffff)`) at wp 0
+    // (`(880, 609)`), finishing around tick 520. Track his visited waypoints during the first
+    // 1000 ticks so we verify he walks the full route rather than stalling on a post.
+    let mut s58_visited = std::collections::BTreeSet::new();
+    for _ in 0..1000 {
+        run(&mut scene, &mut rt, 1);
+        if let Some(p) = rt.host.world.entities[58].path {
+            let pos = at(&scene, &rt, 58);
+            for (wi, wp) in scene.mission.paths[p as usize].iter().enumerate() {
+                let dx = (pos.0 - wp.x as i32) as f32;
+                let dy = (pos.1 - wp.y as i32) as f32;
+                if dx.hypot(dy) <= 12.0 {
+                    s58_visited.insert(wi);
+                }
+            }
+        }
+    }
     assert!(rt.errors.is_empty(), "{:?}", rt.errors);
-    let at = |scene: &Scene, rt: &ScriptRuntime, i: usize| scene.sprites[rt.host.world.entities[i].sprite.unwrap()].pos;
     let before: Vec<_> = soldiers.iter().map(|&i| at(&scene, &rt, i)).collect();
     for &i in &soldiers {
         let e = &rt.host.world.entities[i];
@@ -1292,8 +1313,8 @@ fn embtut_soldiers_patrol_merry_men_join_and_gold_wins() {
         assert!(e.path.is_some(), "soldier {i} has a patrol path");
     }
     run(&mut scene, &mut rt, 500);
-    // Eleven of the thirteen RAILs are one-point guard posts the soldiers already stand on;
-    // 49 walks to its post, 58 patrols the ten-point route 11, both under AI control.
+    // Twelve of the thirteen RAILs are one-point guard posts; 58 marches down ten-point route 11
+    // (`wp 9 -> wp 0`) and posts at `wp 0` (`Cmd::Post` + `Face(7)`).
     for (&i, &b) in soldiers.iter().zip(&before) {
         let pts = &scene.mission.paths[rt.host.world.entities[i].path.unwrap() as usize];
         let now = at(&scene, &rt, i);
@@ -1301,11 +1322,13 @@ fn embtut_soldiers_patrol_merry_men_join_and_gold_wins() {
             let d = |p: (i32, i32)| (((p.0 - pts[0].x as i32).pow(2) + (p.1 - pts[0].y as i32).pow(2)) as f32).sqrt();
             assert!(d(now) <= 8.0 || d(now) < d(b), "soldier {i} neither on nor walking to its post: {now:?}");
         } else {
-            // Before the ambush poses were unseen (posture 0x15 / 0x16), 58 "moved" because he
-            // fought the merry men waiting in 136; his own patrol stalls on a post
-            // (`review/inference-audit.md`). He must at least be on his route.
-            let on_route = pts.iter().any(|p| (((now.0 - p.x as i32).pow(2) + (now.1 - p.y as i32).pow(2)) as f32).sqrt() <= 8.0);
-            assert!(now != b || on_route, "patrolling soldier {i} neither moved nor on its route: {now:?}");
+            assert_eq!(i, 58, "unexpected multi-point soldier {i}");
+            assert!(
+                s58_visited.len() >= 8 && s58_visited.contains(&0) && s58_visited.contains(&(pts.len() - 1)),
+                "soldier 58 did not walk his 10-point route 11: visited {s58_visited:?}",
+            );
+            let d0 = (((now.0 - pts[0].x as i32).pow(2) + (now.1 - pts[0].y as i32).pow(2)) as f32).sqrt();
+            assert!(d0 <= 8.0, "soldier 58 did not end posted at wp 0 ({:?}): {now:?}", (pts[0].x, pts[0].y));
         }
     }
 

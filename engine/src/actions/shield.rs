@@ -16,10 +16,12 @@
 //!   plays 173, then unlinks the protégé and clears the point (`FUN_004a0cc0(0)`) and goes back to
 //!   posture 0; case 305 (0x499cc3) is the move while shielded: posture 0xe while walking, 0xc when
 //!   arrived. Its anim comes from `FUN_0049f6c0`: the bearer keeps facing the point (or, without
-//!   one, away from the protégé: `self − protégé`), and the angle between the walk and that facing
-//!   picks 174 (< 45° or ≥ 315°), 176 (< 135°), 175 (< 225°) or 177.
-//! * Speed while shield-walking (`0x46de1d`, posture 0xe): ×1.0 under 25 px, ×1.5 under 100 px,
-//!   else ×2.0 **[inf: the measured distance is read as the remaining walk]**.
+//!   one, away from the protégé: `self − protégé`), and the angle `atan2(M × F, M · F)` between
+//!   the walk `M` and that facing `F` picks 174 (< 45° or ≥ 315°), 176 (< 135°, a walk to his
+//!   left on screen), 175 (< 225°) or 177 (to his right) [bin].
+//! * Speed while escorting (`FUN_0046dae0` at `0x46de1d`, posture 0xe): ×1.0 under 25 px, ×1.5
+//!   under 100 px, else ×2.0 of the distance to the protégé (`+0x150`), stored in the mover's
+//!   `+0x98` [bin].
 //! * Blocking (`FUN_004b82e0`, each projectile flight step): unless the projectile is already spent
 //!   (vfunc +0x8c; arrows `+0x161`), `FUN_004b8890` walks every human in posture 0xc / 0xd / 0xe and
 //!   tests the flight segment against its shape (`+0x294`, `FUN_004f0230`) and the facing
@@ -56,8 +58,8 @@ pub const SHIELD_HOLD: u16 = 171;
 pub const SHIELD_BLOCK: u16 = 172;
 /// Lower the shield (order 0xad, element 0x6b) [bin + data].
 pub const SHIELD_LOWER: u16 = 173;
-/// Shield walk forward / backward / side / other side (`FUN_0049f6c0` returns 0xae, 0xaf, 0xb0,
-/// 0xb1) [bin]. Which side 176 and 177 are is **[inf]** (clockwise taken as 176).
+/// Shield walk forward / backward / left / right (`FUN_0049f6c0` returns 0xae, 0xaf, 0xb0, 0xb1)
+/// [bin]: 176 walks to the bearer's left, 177 to his right ([`walk_anim`]).
 pub const SHIELD_WALK_FWD: u16 = 174;
 pub const SHIELD_WALK_BACK: u16 = 175;
 pub const SHIELD_WALK_SIDE: u16 = 176;
@@ -118,25 +120,53 @@ impl Shields {
     }
 }
 
-/// Shield-walk anim for walking in direction `walk` while facing `face` (`FUN_0049f6c0`).
-pub fn walk_anim(face: u8, walk: u8) -> u16 {
-    match (walk as i32 - face as i32).rem_euclid(16) {
-        0 | 1 | 14 | 15 => SHIELD_WALK_FWD,
-        2..=5 => SHIELD_WALK_SIDE,
-        6..=9 => SHIELD_WALK_BACK,
-        _ => SHIELD_WALK_SIDE2,
+/// Shield-walk anim for walking along screen vector `walk` while facing along `face`
+/// (`FUN_0049f6c0(target)`) [bin]: `M = target − feet`, `F` = facing point − position (or self −
+/// protégé), `a = FUN_005fca90(M, F, 1.0)` = `atan2(M × F, M · F)` with `M × F = M.x·F.y − M.y·F.x`
+/// (no ground squash: the scale argument is 1.0), taken into [0, 2π): `< π/4` or `≥ 7π/4` → 174,
+/// `< 3π/4` → 176, `< 5π/4` → 175, else 177. On screen (y down) 176 is a walk to the bearer's left
+/// (anticlockwise of his facing), 177 to his right.
+pub fn walk_anim(face: (f32, f32), walk: (f32, f32)) -> u16 {
+    use std::f32::consts::PI;
+    let cross = walk.0 * face.1 - walk.1 * face.0;
+    let dot = walk.0 * face.0 + walk.1 * face.1;
+    let mut a = if cross == 0.0 {
+        if dot <= 0.0 { PI } else { 0.0 }
+    } else {
+        cross.atan2(dot)
+    };
+    if a < 0.0 {
+        a += 2.0 * PI;
+    }
+    if a < PI / 4.0 || a >= 7.0 * PI / 4.0 {
+        SHIELD_WALK_FWD
+    } else if a < 3.0 * PI / 4.0 {
+        SHIELD_WALK_SIDE
+    } else if a < 5.0 * PI / 4.0 {
+        SHIELD_WALK_BACK
+    } else {
+        SHIELD_WALK_SIDE2
     }
 }
 
-/// Speed factor of the shield walk with `rem` pixels left (`0x46de1d`).
-pub fn walk_speed(rem: f32) -> f32 {
-    if rem < 25.0 {
+/// Speed factor of an escorting shield bearer (posture 0xe) `dist` px from his protégé
+/// (`FUN_0046dae0`, the follow element: `|protégé − self|`, written to the mover's `+0x98`) [bin].
+pub fn walk_speed(dist: f32) -> f32 {
+    if dist < 25.0 {
         1.0
-    } else if rem < 100.0 {
+    } else if dist < 100.0 {
         1.5
     } else {
         2.0
     }
+}
+
+/// A bearer walking with the shield up this tick: facing dir, facing vector, speed factor.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ShieldWalk {
+    pub dir: u8,
+    pub face: (f32, f32),
+    pub speed: f32,
 }
 
 /// Ground-scale unit vector of facing `dir` (0 = up, clockwise).
@@ -147,7 +177,7 @@ fn facing_vec(dir: u8) -> (f32, f32) {
 
 /// One tick of a shield-walking mover facing `face` (case 305 of 0x496510). Doors, ladders and
 /// jumps are crossed with the plain [`Mover::step`].
-pub fn step_mover(m: &mut Mover, obj: &crate::formats::rhs::RhsObject, table: &AnimTable, face: u8) {
+pub fn step_mover(m: &mut Mover, obj: &crate::formats::rhs::RhsObject, table: &AnimTable, w: ShieldWalk) {
     if m.climb.transit.is_some()
         || m.climb.at_link.is_some()
         || m.climb.shaft.is_some()
@@ -160,10 +190,9 @@ pub fn step_mover(m: &mut Mover, obj: &crate::formats::rhs::RhsObject, table: &A
     m.ticks += 1;
     m.climb.vis_change = None;
     let target = m.path[m.next].pos;
-    let walk = dir_from_vector(target.0 - m.pos.0, target.1 - m.pos.1);
-    let anim = walk_anim(face, walk);
+    let anim = walk_anim(w.face, (target.0 - m.pos.0, target.1 - m.pos.1));
     let anim = if table.has(anim) { anim } else { SHIELD_WALK_FWD };
-    m.dir = face & 15;
+    m.dir = w.dir & 15;
     if anim != m.anim {
         m.set_anim(anim, obj, table);
     }
@@ -172,13 +201,7 @@ pub fn step_mover(m: &mut Mover, obj: &crate::formats::rhs::RhsObject, table: &A
     if step == 0.0 {
         return;
     }
-    let mut rem = 0.0;
-    let mut at = m.pos;
-    for p in &m.path[m.next..] {
-        rem += (p.pos.0 - at.0).hypot(p.pos.1 - at.1);
-        at = p.pos;
-    }
-    m.advance(step * walk_speed(rem));
+    m.advance(step * w.speed);
     if !m.is_moving() {
         m.path.clear();
         m.next = 0;
@@ -199,32 +222,48 @@ impl Scene {
 
     /// Facing a raised shield is held at (`FUN_0049f6c0`).
     pub fn shield_dir(&self, h: usize) -> Option<u8> {
+        self.shield_facing(h).map(|(d, _)| d)
+    }
+
+    /// Facing dir and screen vector of a raised shield (`FUN_0049f6c0`): toward the point, else away
+    /// from the protégé (`self − protégé`), else the kept dir.
+    fn shield_facing(&self, h: usize) -> Option<(u8, (f32, f32))> {
         let s = self.actions.shields.raised.get(&h)?;
         let me = self.feet_of(h);
         let toward = |b: (f32, f32), a: (f32, f32)| {
-            ((b.0 - a.0).abs() + (b.1 - a.1).abs() >= 1.0).then(|| dir_from_vector(b.0 - a.0, b.1 - a.1))
+            let v = (b.0 - a.0, b.1 - a.1);
+            (v.0.abs() + v.1.abs() >= 1.0).then(|| (dir_from_vector(v.0, v.1), v))
         };
         if let Some(p) = s.point
-            && let Some(d) = toward(p, me)
+            && let Some(f) = toward(p, me)
         {
-            return Some(d);
+            return Some(f);
         }
         if let Some(p) = s.protege
-            && let Some(d) = toward(me, self.feet_of(p))
+            && let Some(f) = toward(me, self.feet_of(p))
         {
-            return Some(d);
+            return Some(f);
         }
-        Some(s.dir)
+        Some((s.dir, crate::anim::dir_vector(s.dir)))
     }
 
-    /// Shield-walk facings of the bearers walking this tick (for the mover step in `Scene::step`).
-    pub fn shield_walkers(&self) -> HashMap<usize, u8> {
+    /// Shield walks of the bearers walking this tick (for the mover step in `Scene::step`). The
+    /// speed factor applies to a bearer escorting a protégé (`FUN_0046dae0`, [`walk_speed`] of the
+    /// distance between them); a plain move with the shield up keeps ×1 **[inf: `+0x98` default]**.
+    pub fn shield_walkers(&self) -> HashMap<usize, ShieldWalk> {
         self.actions
             .shields
             .raised
-            .keys()
-            .filter(|&&h| !self.actions.heroes.get(&h).is_some_and(|x| x.busy()))
-            .filter_map(|&h| Some((h, self.shield_dir(h)?)))
+            .iter()
+            .filter(|&(&h, _)| !self.actions.heroes.get(&h).is_some_and(|x| x.busy()))
+            .filter_map(|(&h, s)| {
+                let (dir, face) = self.shield_facing(h)?;
+                let speed = s.protege.map_or(1.0, |p| {
+                    let (a, b) = (self.feet_of(h), self.feet_of(p));
+                    walk_speed((a.0 - b.0).hypot(a.1 - b.1))
+                });
+                Some((h, ShieldWalk { dir, face, speed }))
+            })
             .collect()
     }
 
@@ -664,10 +703,27 @@ mod tests {
         );
         assert!(!seen[0].contains(&crate::anim::ids::WALK), "anims {:?}", seen[0]);
         assert_eq!(s.sprites[w].anim, SHIELD_HOLD);
-        assert_eq!(walk_anim(4, 12), SHIELD_WALK_BACK);
-        assert_eq!(walk_anim(4, 4), SHIELD_WALK_FWD);
-        assert_eq!(walk_anim(4, 8), SHIELD_WALK_SIDE);
-        assert_eq!(walk_anim(4, 0), SHIELD_WALK_SIDE2);
+    }
+
+    /// `FUN_0049f6c0`: the quadrant of `atan2(M × F, M · F)` (y down on screen). Facing east, a walk
+    /// north (to his left) is 176 and a walk south (to his right) is 177.
+    #[test]
+    fn shield_walk_side_follows_the_decoded_angle() {
+        let east = (1.0, 0.0);
+        assert_eq!(walk_anim(east, (5.0, 0.0)), SHIELD_WALK_FWD);
+        assert_eq!(walk_anim(east, (-5.0, 0.0)), SHIELD_WALK_BACK);
+        assert_eq!(walk_anim(east, (0.0, -5.0)), SHIELD_WALK_SIDE);
+        assert_eq!(walk_anim(east, (0.0, 5.0)), SHIELD_WALK_SIDE2);
+        // Boundaries: exactly 45° is already 176; exactly 315° is 174 again.
+        assert_eq!(walk_anim(east, (1.0, -1.0)), SHIELD_WALK_SIDE);
+        assert_eq!(walk_anim(east, (1.0, 1.0)), SHIELD_WALK_FWD);
+        // No ground squash: (2, -1) is 26.6° off the facing, forward.
+        assert_eq!(walk_anim(east, (2.0, -1.0)), SHIELD_WALK_FWD);
+        // Speed by the distance to the protégé (`FUN_0046dae0`).
+        assert_eq!(walk_speed(24.9), 1.0);
+        assert_eq!(walk_speed(25.0), 1.5);
+        assert_eq!(walk_speed(99.9), 1.5);
+        assert_eq!(walk_speed(100.0), 2.0);
     }
 
     #[test]

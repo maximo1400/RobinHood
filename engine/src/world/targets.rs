@@ -23,12 +23,15 @@ use crate::formats::mission::Mission;
 use crate::formats::reader::Reader;
 use crate::scene::{PICK_TOLERANCE, Sprite, SpriteKind, sprite_contains_point};
 
-/// Distance (ground pixels) within which a hero can interact with a `BOOM` target.
-pub const TARGET_INTERACT_REACH: f32 = 48.0;
-/// A hero walking up to a `BOOM` target who has stopped this close interacts too: wall mechanisms
-/// can sit farther than [`TARGET_INTERACT_REACH`] from the closest free floor (H01 drawbridge rope:
-/// 48.2 from the tower-room floor) **[inf: the original's reach is not decoded]**.
-pub const TARGET_APPROACH_REACH: f32 = 72.0;
+/// Reach of the walk onto a `BOOM` target's point (`FUN_004bb3a0` → `FUN_00582640` third
+/// argument, element 0x14): 6 px standing, 16 px crouched (posture 10); a call with flag 8 uses 10 [bin].
+pub const TARGET_REACH: f32 = 6.0;
+pub const TARGET_REACH_CROUCHED: f32 = 16.0;
+
+/// [`TARGET_REACH`] or [`TARGET_REACH_CROUCHED`].
+pub fn target_reach(crouched: bool) -> f32 {
+    if crouched { TARGET_REACH_CROUCHED } else { TARGET_REACH }
+}
 
 pub const TARGET_FLAG_ARROW: u32 = 0x0001;
 pub const TARGET_FLAG_LEVER: u32 = 0x0002;
@@ -165,6 +168,8 @@ pub struct TargetSystem {
     /// `(hero_sprite_idx, target_idx, kind)` of an in-flight walk-to-interact order.
     pub pending: Option<(usize, usize, TargetInteractKind)>,
     pub events: Vec<TargetEvent>,
+    /// Walk point `(area, point)` per target (`Scene::target_approaches`, static level data).
+    pub approach: Vec<Option<(usize, (f32, f32))>>,
 }
 
 impl TargetSystem {
@@ -221,6 +226,7 @@ impl TargetSystem {
             targets,
             pending: None,
             events: Vec::new(),
+            approach: Vec::new(),
         }
     }
 
@@ -413,14 +419,17 @@ impl TargetSystem {
             self.pending = None;
             return;
         }
-        let (hx, hy, moving) = hs
+        let (hx, hy, moving, crouched) = hs
             .motion
             .as_deref()
-            .map_or((hs.pos.0 as f32, hs.pos.1 as f32, false), |m| {
-                (m.pos.0, m.pos.1, m.is_moving())
+            .map_or((hs.pos.0 as f32, hs.pos.1 as f32, false, false), |m| {
+                (m.pos.0, m.pos.1, m.is_moving(), m.crouched)
             });
-        let dist = target_distance(t, (hx, hy));
-        if dist <= TARGET_INTERACT_REACH || (!moving && dist <= TARGET_APPROACH_REACH) {
+        let dist = match self.approach.get(target_idx).copied().flatten() {
+            Some((_, q)) => (q.0 - hx).hypot(q.1 - hy),
+            None => target_distance(t, (hx, hy)),
+        };
+        if dist <= target_reach(crouched) {
             self.pending = None;
             self.events.push(TargetEvent::Interact {
                 target: target_idx,
@@ -572,6 +581,7 @@ mod tests {
             }],
             pending: None,
             events: Vec::new(),
+            approach: Vec::new(),
         }
     }
 

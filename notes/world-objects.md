@@ -188,7 +188,7 @@ Tags: **[obs]** observed in Game.exe or game files, **[inf]** inferred, **[unk]*
   trigger sector are hot,
   hit-tested point-in-poly (`Scene::door_at`). The 120 poly-less kind-0 connectors (open doorways, bridges) show no
   door icon. Padlock = `!is_door_open_for_pc` (flag set of the current patch state).
-- **H01 drawbridge (round 25)** **[obs script; inf reach]**:
+- **H01 drawbridge (round 25; reach decoded round 29)** **[obs script; bin reach]**:
   - The rope mechanism is BOOM slot 4: actor 99 `mecanisme_pont_levis_800001e9`, `Lincoln - Mecanisme_target`,
     flag `0x0002`.
   - StartUp deactivates it. The target cursor check `0x4bb240` requires `actor+0x12`.
@@ -200,8 +200,10 @@ Tags: **[obs]** observed in Game.exe or game files, **[inf]** inferred, **[unk]*
   - **Fixed:** the mechanism lies outside every walk area, and `NavMesh::resolve` picked the ground below
     (layer 0). The Lever order then walked Robin downstairs, or failed from inside the room, because the
     room's closest floor is 48.2 px from the rope, beyond `TARGET_INTERACT_REACH` (48).
-  - `order_walk_to_pickup` now tries an approach point on the hero's own layer first. A stopped hero within
-    `TARGET_APPROACH_REACH` (72, **[inf]**) interacts.
+  - Round 29 **[bin]**: the PC accept `FUN_004bb3a0` → `FUN_00582640` walks to the target's own point
+    (`+0x24`), area (`+0xe0`) and layer (`+0xde`); reach 6 standing, 16 crouched (posture 10), 10 with flag 8.
+    The rope's area (flat 51) is nav area 19, layer 2, so the hero walks into the room to the nearest free point
+    (1241, 1756). Engine: `TargetSystem::approach`, `TARGET_REACH` / `TARGET_REACH_CROUCHED`.
   - Test: `h01_drawbridge_mechanism_after_tower_zone`.
 - **BOOM map-file targets** **[obs]**: anchored at `pos − anchor` like characters (Emb `chariot05` wreck lands on
   the road at origin (0,378); drawbridge rope/mechanism targets hang from their frames).

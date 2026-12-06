@@ -19,7 +19,7 @@ use crate::script::world::Objective;
 use crate::text::{TextRenderer, TextSystem, mission_to_red_code, wrap_text};
 use crate::ui::UiAction;
 use crate::ui::assets::{
-    BTN_CLOVER, BTN_CROUCH, BTN_FOV, BTN_HORN, BTN_MENU, BTN_MINIMAP_TOGGLE, BTN_OBJECTIVES,
+    BTN_CLOVER, BTN_CROUCH, BTN_FOV, BTN_HORN, BTN_MENU, BTN_MINIMAP_TOGGLE, BTN_PLAN_QUICK,
     BTN_SELECT_ALL, BTN_STAND, BTN_ZOOM_IN, BTN_ZOOM_OUT, CUR_ATTACK, CUR_ATTACK_RED, CUR_BLOCKED,
     CUR_CANCEL_X, CUR_DEFAULT, CUR_DOOR, CUR_GIVE_MONEY, CUR_GIVE_MONEY_SHORT, CUR_HAND, CUR_HAND_DISABLED, CUR_HOVER_UI, CUR_JUMP_DOWN,
     CUR_JUMP_UP, CUR_KO, CUR_LOCKED, CUR_RUN, CUR_SELECT_HEROES, CUR_TALK, CUR_TARGET_GREEN,
@@ -258,6 +258,7 @@ enum HudBtnId {
     SelectAll,
     Menu,
     Objectives,
+    PlanQuickAction,
     MinimapToggle,
     EnemyFov,
     WalkOverlay,
@@ -955,6 +956,8 @@ impl Hud {
                 self.show_objectives = !self.show_objectives;
                 UiAction::ToggleObjectives
             }
+            // `0x510891`: with a PC selected, the "Save QuickAction" key (`FUN_00513ff0`).
+            HudBtnId::PlanQuickAction => UiAction::PlanQuickAction(None),
             HudBtnId::MinimapToggle => {
                 self.show_minimap = !self.show_minimap;
                 self.reveal.popped = false;
@@ -1099,6 +1102,13 @@ impl Hud {
         RectI::new(vw - 304, 10, 44, 42)
     }
 
+    /// Objectives toggle **[eng]**: Game.exe's `BTTN 0x01` at this corner is the QuickAction plan
+    /// button, so the toggle is a drawn plate left of the walk-overlay button.
+    pub fn objectives_button_rect(&self) -> RectI {
+        let (vw, _) = self.last_view;
+        RectI::new(vw - 352, 10, 44, 42)
+    }
+
     fn button_layouts(&self, sys: &TextSystem) -> Vec<HudButtonLayout> {
         let (vw, vh) = self.last_view;
         let mut out = Vec::new();
@@ -1122,20 +1132,17 @@ impl Hud {
 
         // Bottom-right horn
         let (hw, hh) = bttn_size(sys, BTN_HORN);
-        // `[287]` "Launch each character's first QuickAction" (`0x50dba0`); with nothing planned the
-        // engine's horn enters plan mode instead (`[285]` "Plan a QuickAction") **[eng]**.
-        let (tip, fb) = if self.quick_action_ready && self.quick_planning.is_none() {
-            (287, "Launch each character's first QuickAction")
-        } else {
-            (285, "Plan a QuickAction")
-        };
-        push(HudBtnId::Horn, BTN_HORN, vw - hw - 10, vh - hh - 10, Some(tip), fb);
+        // `[287]` "Launch each character's first QuickAction" (`0x50dba0`) [bin]; planning goes
+        // through the top-right plan button.
+        push(HudBtnId::Horn, BTN_HORN, vw - hw - 10, vh - hh - 10, Some(287), "Launch each character's first QuickAction");
 
-        // Top-right HUD bar (aligned to top-right leaf corner 0x2f)
-        push(HudBtnId::Menu, BTN_MENU, vw - 42, 12, Some(12), "Options / Menu");
-        push(HudBtnId::Objectives, BTN_OBJECTIVES, vw - 92, 10, Some(269), "Objectives");
-        push(HudBtnId::MinimapToggle, BTN_MINIMAP_TOGGLE, vw - 172, 6, None, "Toggle minimap");
-        push(HudBtnId::EnemyFov, BTN_FOV, vw - 252, 4, Some(288), "Enemy field of vision");
+        // Top-right HUD bar (aligned to top-right leaf corner 0x2f). The plan button ("Clock",
+        // `BTTN 0x01`, `[285]`) sits at `(W - 60, 13)` (`FUN_0050a670`) [bin]; the rest of the row
+        // is the engine's layout **[eng]**.
+        push(HudBtnId::PlanQuickAction, BTN_PLAN_QUICK, vw - 60, 13, Some(285), "Plan a QuickAction");
+        push(HudBtnId::Menu, BTN_MENU, vw - 100, 12, Some(12), "Options / Menu");
+        push(HudBtnId::MinimapToggle, BTN_MINIMAP_TOGGLE, vw - 178, 6, None, "Toggle minimap");
+        push(HudBtnId::EnemyFov, BTN_FOV, vw - 256, 4, Some(288), "Enemy field of vision");
 
         // Zoom controls sit cleanly alongside minimap when visible, or top-right margin when hidden
         let mm = self.minimap_rect();
@@ -1150,6 +1157,13 @@ impl Hud {
             rect: self.walk_overlay_button_rect(),
             tooltip_idx: None,
             fallback_tip: "Walkable areas & pathing graph",
+        });
+        out.push(HudButtonLayout {
+            id: HudBtnId::Objectives,
+            res_id: None,
+            rect: self.objectives_button_rect(),
+            tooltip_idx: Some(269),
+            fallback_tip: "What I need to do",
         });
 
         out
@@ -1196,6 +1210,7 @@ impl Hud {
                 HudBtnId::Crouch if self.crouching
             ) || matches!(btn.id, HudBtnId::Stand if !self.crouching)
                 || matches!(btn.id, HudBtnId::Objectives if self.show_objectives)
+                || matches!(btn.id, HudBtnId::PlanQuickAction if self.quick_planning.is_some())
                 || matches!(btn.id, HudBtnId::MinimapToggle if self.show_minimap)
                 || matches!(btn.id, HudBtnId::EnemyFov if self.show_enemy_fov)
                 || matches!(btn.id, HudBtnId::WalkOverlay if self.show_walk_overlay)
@@ -1226,6 +1241,8 @@ impl Hud {
                 }
             } else if btn.id == HudBtnId::WalkOverlay {
                 draw_walk_overlay_button(canvas, btn.rect, state, self.show_walk_overlay)?;
+            } else if btn.id == HudBtnId::Objectives {
+                draw_objectives_button(canvas, btn.rect, state, self.show_objectives)?;
             }
         }
 
@@ -1895,12 +1912,13 @@ impl Hud {
 
 /// Draw the walkable-areas & pathing-graph toggle button beside `EnemyFov`, matching the dark wood
 /// and gold HUD aesthetic with a miniature polygon + connected waypoint icon.
-fn draw_walk_overlay_button<T: RenderTarget>(
+/// Dark plate with a brass border for the engine's own HUD toggles; returns the sunk `(x, y, w, h)`.
+fn draw_engine_plate<T: RenderTarget>(
     canvas: &mut Canvas<T>,
     rect: RectI,
     state: WidgetState,
     active: bool,
-) -> Result<()> {
+) -> Result<(f32, f32, f32, f32)> {
     let sink = i32::from(state == WidgetState::Pressed) as f32;
     let x = rect.x as f32;
     let y = rect.y as f32 + sink;
@@ -1938,6 +1956,16 @@ fn draw_walk_overlay_button<T: RenderTarget>(
     };
     canvas.set_draw_color(inner);
     let _ = canvas.draw_rect(FRect::new(x + 2.0, y + 2.0, w - 4.0, h - 4.0));
+    Ok((x, y, w, h))
+}
+
+fn draw_walk_overlay_button<T: RenderTarget>(
+    canvas: &mut Canvas<T>,
+    rect: RectI,
+    state: WidgetState,
+    active: bool,
+) -> Result<()> {
+    let (x, y, w, h) = draw_engine_plate(canvas, rect, state, active)?;
 
     // Miniature walkable polygon outline
     let poly_pts = [
@@ -1982,6 +2010,27 @@ fn draw_walk_overlay_button<T: RenderTarget>(
     });
     for p in [n0, n1, n2, n3] {
         let _ = canvas.fill_rect(FRect::new(p.x - 2.0, p.y - 2.0, 4.0, 4.0));
+    }
+    Ok(())
+}
+
+/// Objectives toggle **[eng]**: the engine plate with a written-list glyph.
+fn draw_objectives_button<T: RenderTarget>(
+    canvas: &mut Canvas<T>,
+    rect: RectI,
+    state: WidgetState,
+    active: bool,
+) -> Result<()> {
+    let (x, y, w, _) = draw_engine_plate(canvas, rect, state, active)?;
+    canvas.set_draw_color(if active {
+        Color::RGBA(255, 226, 92, 255)
+    } else {
+        Color::RGBA(240, 200, 108, 235)
+    });
+    for row in 0..4 {
+        let ry = y + 11.0 + row as f32 * 6.0;
+        let _ = canvas.fill_rect(FRect::new(x + 10.0, ry, 3.0, 3.0));
+        let _ = canvas.fill_rect(FRect::new(x + 16.0, ry + 1.0, w - 26.0 - (row % 2) as f32 * 6.0, 1.5));
     }
     Ok(())
 }
@@ -2205,6 +2254,41 @@ mod tests {
         assert!(!slot_off.armed);
         assert_eq!(hud.handle_event(&down, &sys), None);
         assert_eq!(hud.handle_event(&up, &sys), None);
+    }
+
+    #[test]
+    fn plan_quick_action_button_is_bttn_1_at_decoded_spot() {
+        let Some(gd) = test_game_data() else { return };
+        let sys = TextSystem::load(&gd).unwrap();
+        let scene = Scene::load(&gd, "H01_Lin_VL").unwrap();
+        let mut hud = Hud::new(&gd, &sys, &scene).unwrap();
+        hud.set_view_size(1280, 720);
+        let layouts = hud.button_layouts(&sys);
+        let plan = layouts.iter().find(|b| b.id == HudBtnId::PlanQuickAction).expect("plan button");
+        // `FUN_0050a670`: "Clock" at `(W - 60, 13)`, `BTTN 0x01`, tooltip `[285]`.
+        assert_eq!((plan.rect.x, plan.rect.y), (1280 - 60, 13));
+        assert_eq!(plan.res_id, Some(0x01));
+        assert_eq!(plan.tooltip_idx, Some(285));
+        assert_eq!(menu_text(&sys, 285), "Plan a QuickAction");
+        // The top-right row does not overlap.
+        let row: Vec<_> = layouts.iter().filter(|b| b.rect.y < 60 && b.rect.x > 1280 - 400).collect();
+        for (i, a) in row.iter().enumerate() {
+            for b in &row[i + 1..] {
+                let apart = a.rect.x + a.rect.w <= b.rect.x || b.rect.x + b.rect.w <= a.rect.x;
+                assert!(apart, "{:?} overlaps {:?}", a.id, b.id);
+            }
+        }
+        let (cx, cy) = (plan.rect.x as f32 + 10.0, plan.rect.y as f32 + 10.0);
+        let ev = |down: bool| {
+            let (mouse_btn, clicks, which, window_id) = (MouseButton::Left, 1, 0, 0);
+            if down {
+                Event::MouseButtonDown { timestamp: 0, window_id, which, mouse_btn, clicks, x: cx, y: cy }
+            } else {
+                Event::MouseButtonUp { timestamp: 1, window_id, which, mouse_btn, clicks, x: cx, y: cy }
+            }
+        };
+        assert_eq!(hud.handle_event(&ev(true), &sys), None);
+        assert_eq!(hud.handle_event(&ev(false), &sys), Some(UiAction::PlanQuickAction(None)));
     }
 
     #[test]

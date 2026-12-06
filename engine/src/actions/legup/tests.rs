@@ -205,7 +205,33 @@ fn second_click_drops_the_stance_and_the_rider() {
     assert!(seq[0].contains(&anims::RIDER_GET_OFF), "{:?}", seq[0]);
     assert!(seq[1].ends_with(&[anims::BASE_GET_OFF, anims::STANCE_DOWN, *seq[1].last().unwrap()]) || seq[1].contains(&anims::STANCE_DOWN), "{:?}", seq[1]);
     assert!(x.s.legup_of(john).is_none() && x.s.legup_of(robin).is_none());
-    assert!(x.s.feet_of(robin) != x.s.feet_of(john), "Robin stepped down in front of him");
+    // `FUN_004f5e50` from his footprint box on Little John's feet: with no wall near, the box stays
+    // there and he stands on Little John's feet position (no walk) [bin].
+    let (rp, jp) = (x.s.feet_of(robin), x.s.feet_of(john));
+    assert!((rp.0 - jp.0).hypot(rp.1 - jp.1) < 1.5, "Robin {rp:?}, Little John {jp:?}");
+}
+
+/// `FUN_004f5e50`: a wall through the box pushes it, corner by corner, to 1 px past the wall line on
+/// `pos`'s side; walls away from the box and the centre→pos segment are ignored.
+#[test]
+fn get_off_push_clears_the_box_of_walls() {
+    use super::get_off_spot;
+    // Free: the centre comes back unchanged.
+    assert_eq!(get_off_spot(&[((100.0, 0.0), (100.0, 50.0))], (-6.0, -4.0), (6.0, 4.0), (0.0, 0.0)), Some((0.0, 0.0)));
+    // A vertical wall at x = 3 through the box, `pos` on its left: the box ends with max.x = 2.
+    let wall = [((3.0, -50.0), (3.0, 50.0))];
+    let c = get_off_spot(&wall, (-6.0, -4.0), (6.0, 4.0), (-10.0, 0.0)).unwrap();
+    assert!((c.0 - (2.0 - 6.0)).abs() < 1e-4 && c.1.abs() < 1e-4, "{c:?}");
+    // `pos` on the right side: pushed right, min.x = 4.
+    let c = get_off_spot(&wall, (-6.0, -4.0), (6.0, 4.0), (10.0, 0.0)).unwrap();
+    assert!((c.0 - (4.0 + 6.0)).abs() < 1e-4, "{c:?}");
+    // A corner: two walls, the box is pushed out of both.
+    let walls = [((3.0, -50.0), (3.0, 50.0)), ((-50.0, 2.0), (50.0, 2.0))];
+    let c = get_off_spot(&walls, (-6.0, -4.0), (6.0, 4.0), (-10.0, -10.0)).unwrap();
+    assert!(c.0 + 6.0 < 3.0 && c.1 + 4.0 < 2.0, "{c:?}");
+    // A closed box narrower than the footprint never clears: 50 passes, then `None`.
+    let cell = [((-2.0, -2.0), (2.0, -2.0)), ((2.0, -2.0), (2.0, 2.0)), ((2.0, 2.0), (-2.0, 2.0)), ((-2.0, 2.0), (-2.0, -2.0))];
+    assert_eq!(get_off_spot(&cell, (-6.0, -4.0), (6.0, 4.0), (0.0, 0.0)), None);
 }
 
 #[test]

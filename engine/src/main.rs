@@ -965,16 +965,14 @@ impl<'tc, C> Session<'tc, C> {
                 }
             }
             UiAction::SetCrouch(c) => self.crouch(c),
-            // Horn (`0x510845`): msg 1 without a hero, slot 0 = every hero's first QuickAction. With
-            // nothing planned (the original's separate `[285]` plan button was not located) it
-            // enters / leaves plan mode **[eng]**.
+            // Horn (`0x510845`): msg 1 without a hero, slot 0 = every hero's first QuickAction [bin].
+            // While planning it only leaves plan mode **[eng]**; planning starts from the top-right
+            // `[285]` button (`0x510891`, `UiAction::PlanQuickAction(None)`).
             UiAction::SoundHorn => {
                 if self.quick_actions.planning().is_some() {
                     self.quick_actions.end_plan();
                 } else if self.quick_actions.any_first() {
                     self.launch_quick_actions(None, 0);
-                } else {
-                    self.quick_actions.plan_key(&self.sel.heroes);
                 }
             }
             UiAction::LaunchQuickAction(h, slot) => self.launch_quick_actions(h, slot),
@@ -3786,7 +3784,7 @@ mod tests {
     }
 
     #[test]
-    fn horn_plans_and_launches_first_quick_actions() {
+    fn plan_button_and_horn_run_first_quick_actions() {
         let Some(gd) = rhviewer::gamedata::test_game_data() else { return };
         let bank = SpriteBank::open_game(&gd).unwrap();
         let mut sys = TextSystem::load(&gd).unwrap();
@@ -3800,8 +3798,10 @@ mod tests {
         let scr = s.cam.to_screen(dest.0, dest.1);
         let bindings = InputBindings::wasd();
         let mut dbg = Debug::default();
-        // Nothing planned: the horn enters plan mode on the first free slot.
+        // Nothing planned: the horn does nothing; the plan button enters plan mode on the first free slot.
         s.apply_hud(&UiAction::SoundHorn, (1280, 720), false);
+        assert_eq!(s.quick_actions.planning(), None);
+        s.apply_hud(&UiAction::PlanQuickAction(None), (1280, 720), false);
         assert_eq!(s.quick_actions.planning(), Some(0));
         for ev in click(MouseButton::Right, (scr.x, scr.y)) {
             s.handle_event(&ev, &sys, &mut dbg, Mod::empty(), 0, (1280, 720), &bindings);

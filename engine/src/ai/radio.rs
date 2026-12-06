@@ -16,6 +16,15 @@
 //!   `0x43cec0` after a missing comrade (kind 3, from the guard's own spot), `0x43a080` (kind 5), and
 //!   the combat tactic 0xc of `FUN_004303e0` (a soldier that runs for help instead of fighting).
 //!   Officers call `FUN_0043b1b0` instead.
+//! * Round 29 [bin]: the report start `0x60` (case `0x5c`) ends on event `0x3b` — the end of the
+//!   report bark, posted with flags `0x102` on entering `0x60` — or its 150-tick timer. It sends
+//!   the report (`0x29`) to the officer and, unless the report kind and the officer's count
+//!   `+0x718` say no, enters `0x61` and posts event `0x3e` to itself; `0x61` (case `0x5d`) then
+//!   barks `0x11` and runs `FUN_004130b0(point)`: a turn (element `0x1a`) and element `0x77`, which
+//!   every soldier turns into order / anim **206** (`FUN_0048d1b0`: `0xce`), the pointing anim.
+//!   The anim's DONE (event 5) goes to `0x62` (30 ticks). The officer's `0x67` → `0x68` (case
+//!   `99`) runs the same `FUN_004130b0` and `0x68` (case `100`) acts on that DONE. `0x64` (case
+//!   `0x60`) has no time limit: it re-checks on the timer and on each member's arrival (`0x28`).
 //! * `FUN_00424d50` (case labels = substate − 4):
 //!   - `0x79` on reaching the point: if the officer is in DEFAULT (or `0x58`, `0x69`, `0x82`) and
 //!     within 70 px (`4900.0` squared), the soldier sends CALL-ALERT `0x22` and goes `(3, 0x7a)`.
@@ -43,9 +52,10 @@
 //!   the members are spread along the comrade's route instead **[not modelled]**.
 //!
 //! Engine choices **[inf]**: distances are straight lines (not `FUN_0041a0b0`'s path length);
-//! `FUN_0048a130` is read as "the other reporter is still on his way"; the pointing anim and the
-//! early `0x3b` exit are replaced by fixed times ([`REPORT_TICKS`], [`POINT_TICKS`]); barks are not
-//! emitted; a group that never gathers is released after [`GATHER_MAX_TICKS`].
+//! `FUN_0048a130` is read as "the other reporter is still on his way"; barks are not emitted, so
+//! the bark-end exit of `0x60` is a fixed [`REPORT_TICKS`]; the reporter always points (the
+//! `+0x718` skip is not modelled); a sprite without anim 206 points for [`POINT_TICKS`]; a group
+//! that never gathers is released after [`GATHER_MAX_TICKS`] (a safety net Game.exe lacks).
 
 use super::*;
 use crate::save::codec::{BinReader, BinWriter};
@@ -84,10 +94,13 @@ pub const GROUP_MAX: usize = 20;
 /// Officer's wait for the report (`FUN_004436e0`: timer 30) and group waits (20 / 10 / 30) [C].
 pub const OFFICER_REPORT_TICKS: u64 = 30;
 pub const GROUP_WAIT_TICKS: u64 = 20;
-/// Report and pointing times **[inf]** (the original ends them on messages / the anim end).
+/// Report start: stands for the report bark (event `0x3b`, at most 150 ticks) **[inf]**.
 pub const REPORT_TICKS: u64 = 30;
+/// Pointing anim (element `0x77` → order `0xce`, `FUN_0048d1b0`) [bin].
+pub const POINT_ANIM: u16 = 206;
+/// Pointing time for a sprite without [`POINT_ANIM`] **[inf]** (Game.exe waits for its DONE).
 pub const POINT_TICKS: u64 = 40;
-/// Longest wait for the group to gather before the officer gives up **[inf]**.
+/// Longest wait for the group to gather before the officer gives up **[inf: no limit in Game.exe]**.
 pub const GATHER_MAX_TICKS: u64 = 400;
 /// The group search: radius 300, flag `0x10` (no "nothing found" bark), `+2` look at the point
 /// when the officer is more than 100 px away (`0x428d3d..0x428d6b`) [C].
@@ -301,7 +314,10 @@ impl Ai {
                         self.npcs[o].last_seen = r.pos;
                         self.set(o, SEEKING, OFFICER_GET_ALERTING_REPORT, tick + OFFICER_REPORT_TICKS);
                     }
-                    self.set(i, SEEKING, GIVE_ALERTING_REPORT_POINT, tick + POINT_TICKS);
+                    // `FUN_004130b0(point)`: turn, then anim 206; DONE ends `0x61`.
+                    self.face_point(scene, i, r.pos);
+                    let started = scene.npc_point(self.npcs[i].sprite);
+                    self.set(i, SEEKING, GIVE_ALERTING_REPORT_POINT, if started { 0 } else { tick + POINT_TICKS });
                 }
             }
             GIVE_ALERTING_REPORT_POINT => {
@@ -374,7 +390,8 @@ impl Ai {
             OFFICER_INSTRUCT_GROUP => {
                 if timed_out {
                     self.face_point(scene, i, r.pos);
-                    self.set(i, SEEKING, OFFICER_INSTRUCT_GROUP_POINTING, tick + POINT_TICKS);
+                    let started = scene.npc_point(self.npcs[i].sprite);
+                    self.set(i, SEEKING, OFFICER_INSTRUCT_GROUP_POINTING, if started { 0 } else { tick + POINT_TICKS });
                 }
             }
             OFFICER_INSTRUCT_GROUP_POINTING => {

@@ -108,6 +108,46 @@ impl SpriteBank {
             .get(f.offset as usize..(f.offset + f.size) as usize)
     }
 
+    /// One pixel of frame `id` at `(x, y)`, RGB565 with colour keys preserved (as [`Self::decode_565`]);
+    /// `None` outside the frame. Used for the pixel-exact cursor pick (`FUN_005b9e30`).
+    pub fn pixel(&self, id: u32, x: i32, y: i32) -> Option<u16> {
+        let f = *self.frame(id)?;
+        let (w, h) = (f.width as usize, f.height as usize);
+        if x < 0 || y < 0 || x as usize >= w || y as usize >= h {
+            return None;
+        }
+        let (x, y) = (x as usize, y as usize);
+        let data = self.frame_bytes(id)?;
+        let c = if f.is_raw() {
+            let mut r = Reader::new(data);
+            let mut c = KEY_TRANSPARENT;
+            for row in 0..=y {
+                let x0 = r.u16().ok()? as usize;
+                let x1 = r.u16().ok()?;
+                if x1 == 0xFFFF {
+                    continue;
+                }
+                let n = (x1 as usize).checked_sub(x0)? + 1;
+                if row == y {
+                    if (x0..x0 + n).contains(&x) {
+                        let p = r.bytes(n * 2).ok()?;
+                        let i = (x - x0) * 2;
+                        c = u16::from_le_bytes([p[i], p[i + 1]]);
+                    }
+                    break;
+                }
+                r.skip(n * 2).ok()?;
+            }
+            c
+        } else {
+            let pal = self.palettes.get(f.palette as usize)?;
+            let p = (y * w.div_ceil(4) + x / 4) * 2;
+            let idx = u16::from_le_bytes([*data.get(p)?, *data.get(p + 1)?]) as usize * 4;
+            *pal.get(idx + x % 4)?
+        };
+        Some(if c == KEY_TRANSPARENT_ALT { KEY_TRANSPARENT } else { c })
+    }
+
     /// Decode a frame to RGB565 with colour keys preserved (0x07E0 normalised to 0x07C0;
     /// pixels outside raw spans are 0x07C0).
     pub fn decode_565(&self, id: u32) -> Result<(u32, u32, Vec<u16>)> {
@@ -236,6 +276,23 @@ mod tests {
         decode_spans(&d, 3, 2, &mut out).unwrap();
         assert_eq!(out, vec![0, 0x1234, 0x001f, 0, 0, 0]);
         assert!(decode_spans(&d[..10], 3, 2, &mut out).is_err());
+    }
+
+    #[test]
+    fn single_pixel_matches_full_decode() {
+        let Some(gd) = test_game_data() else { return };
+        let bank = SpriteBank::open_game(&gd).unwrap();
+        let raw = (0..bank.frames.len() as u32).find(|&i| bank.frames[i as usize].is_raw()).unwrap();
+        for id in [0, 58_841, 300_000, raw] {
+            let (w, h, px) = bank.decode_565(id).unwrap();
+            for y in 0..h as i32 {
+                for x in 0..w as i32 {
+                    assert_eq!(bank.pixel(id, x, y), Some(px[(y * w as i32 + x) as usize]), "frame {id} ({x}, {y})");
+                }
+            }
+            assert_eq!(bank.pixel(id, w as i32, 0), None);
+            assert_eq!(bank.pixel(id, 0, -1), None);
+        }
     }
 
     #[test]

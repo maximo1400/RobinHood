@@ -406,3 +406,314 @@ fn disguise_and_listen_survive_save_and_load() {
         assert_eq!(encode(&a, t), encode(&b, t), "{mission}: identical saves");
     }
 }
+
+/// Civilian `OILE` `wealth` (`+0x4f0`, `Game.exe` `0x4705f3`) loads into both `Npc::money` and
+/// `ScriptRuntime`'s `Entity::money` on real missions.
+#[test]
+fn civilian_wealth_loads_from_oile() {
+    let Some(gd) = test_game_data() else { return };
+    for mission in ["Emb02_FoC_MK", "H07_Not_MK"] {
+        let s = Scene::load(&gd, mission).unwrap();
+        let rich_npcs: Vec<(usize, i32)> = s
+            .actions
+            .npcs
+            .iter()
+            .filter(|(_, n)| n.is_civilian && n.money >= ALMS_MIN_MONEY)
+            .map(|(&sp, n)| (sp, n.money))
+            .collect();
+        assert!(!rich_npcs.is_empty(), "{mission}: expected rich OILE civilian (wealth >= {ALMS_MIN_MONEY})");
+        if let Some(rt) = ScriptRuntime::load(&gd, &s).ok().flatten() {
+            for (sp, money) in rich_npcs {
+                let e = rt
+                    .host
+                    .world
+                    .entities
+                    .iter()
+                    .find(|e| e.sprite == Some(sp))
+                    .expect("script entity for civilian");
+                assert_eq!(e.money, money, "{mission}: script entity money matches OILE wealth");
+            }
+        }
+    }
+}
+
+/// Walking `npc` from `from` to `to` (both in the same area) by setting a single-step `Mover` path.
+fn walk_npc(s: &mut Scene, npc: usize, from: (f32, f32), to: (f32, f32)) {
+    let dir = dir_from_vector(to.0 - from.0, to.1 - from.1);
+    assert!(put(s, npc, from, dir), "place npc at {from:?}");
+    let area = s.sprites[npc].motion.as_deref().unwrap().area.unwrap();
+    let nav = s.nav.as_ref().unwrap();
+    let path = nav.find_path(area, from, area, to).expect("path for npc");
+    assert!(!path.is_empty(), "non-empty path for npc");
+    let m = s.sprites[npc].motion.as_deref_mut().unwrap();
+    m.path = path;
+    m.next = 0;
+    m.running = false;
+    m.dir = dir;
+}
+
+/// `FUN_004a0670` → `FUN_0048e670` / `FUN_0048e870`: a disguised Stuteley in anim 242 gets 10-coin
+/// alms from moving non-witness civilians with purse >= 200 walking in front of him, once per
+/// civilian; dropped coins can be picked up by heroes for +10 gold.
+#[test]
+fn beggar_receives_alms_from_rich_passing_civilian_and_hero_collects_coin() {
+    let Some(gd) = test_game_data() else { return };
+    let mut s = Scene::load(&gd, STUTELEY_MISSION).unwrap();
+    s.ai.enabled = false;
+    let h = hero_named(&s, "Stuteley").expect("Stuteley");
+    let robin = hero_named(&s, "RobinHood").expect("RobinHood");
+    let civ = s
+        .actions
+        .npcs
+        .iter()
+        .find(|&(sp, n)| n.is_civilian && !n.down() && s.sprites[*sp].motion.is_some())
+        .map(|(&sp, _)| sp)
+        .expect("civilian with motion");
+    let soldier = s
+        .actions
+        .npcs
+        .iter()
+        .find(|&(sp, n)| !n.is_civilian && !n.down() && s.sprites[*sp].motion.is_some())
+        .map(|(&sp, _)| sp)
+        .expect("soldier with motion");
+
+    // Pick an open point on Stuteley's starting area with walkable room East and West.
+    let base = s.feet_of(h);
+    let area = s.sprites[h].motion.as_deref().unwrap().area.unwrap();
+    let nav = s.nav.as_ref().unwrap();
+    let east_from = nav.areas[area].nearest_free((base.0 + 35.0, base.1), nav.half, 32).unwrap();
+    let east_to = nav.areas[area].nearest_free((base.0 + 90.0, base.1), nav.half, 32).unwrap();
+    let west_from = nav.areas[area].nearest_free((base.0 - 35.0, base.1), nav.half, 32).unwrap();
+    let west_to = nav.areas[area].nearest_free((base.0 - 90.0, base.1), nav.half, 32).unwrap();
+    let face_east = dir_from_vector(east_from.0 - base.0, east_from.1 - base.1);
+    assert!(put(&mut s, h, base, face_east));
+
+    let mut t = 0u64;
+    s.order_action(h, Order::Disguise, h).unwrap();
+    run(&mut s, &mut t, 40, h, |s| s.is_disguised(h));
+    assert_eq!(s.sprites[h].anim, anims::BEG);
+
+    // 1. Poor civilian (< 200): no alms.
+    s.actions.npcs.get_mut(&civ).unwrap().money = ALMS_MIN_MONEY - 1;
+    walk_npc(&mut s, civ, east_from, east_to);
+    run(&mut s, &mut t, 5, h, |_| false);
+    assert!(s.actions.disguise.alms_given.is_empty(), "purse < 200 must not give alms");
+
+    // 2. Rich but stationary civilian: no alms.
+    s.actions.npcs.get_mut(&civ).unwrap().money = 250;
+    assert!(put(&mut s, civ, east_from, face_east));
+    s.actions.npcs.get_mut(&civ).unwrap().vel = (0.0, 0.0);
+    run(&mut s, &mut t, 5, h, |_| false);
+    assert!(s.actions.disguise.alms_given.is_empty(), "stationary civilian must not give alms");
+
+    // 3. Rich moving soldier: no alms (`type & 0x1f == 0x14`).
+    s.actions.npcs.get_mut(&soldier).unwrap().money = 500;
+    walk_npc(&mut s, soldier, east_from, east_to);
+    run(&mut s, &mut t, 5, h, |_| false);
+    assert!(s.actions.disguise.alms_given.is_empty(), "soldier must not give alms");
+
+    // 4. Rich moving civilian behind Stuteley: no alms.
+    if dir_from_vector(west_from.0 - base.0, west_from.1 - base.1) != face_east {
+        walk_npc(&mut s, civ, west_from, west_to);
+        run(&mut s, &mut t, 5, h, |_| false);
+        assert!(s.actions.disguise.alms_given.is_empty(), "civilian behind beggar must not give alms");
+    }
+
+    // 5. Rich moving witness civilian: no alms (`+0x7e4`).
+    s.note_disguise_witness(civ, h);
+    walk_npc(&mut s, civ, east_from, east_to);
+    run(&mut s, &mut t, 5, h, |_| false);
+    assert!(s.actions.disguise.alms_given.is_empty(), "disguise witness must not give alms");
+    s.actions.disguise.witnesses.remove(&(civ, h));
+
+    // 6. Eligible rich moving civilian in front of Stuteley: pays 10 and drops a coin.
+    s.actions.npcs.get_mut(&civ).unwrap().money = 250;
+    walk_npc(&mut s, civ, east_from, east_to);
+    run(&mut s, &mut t, 25, h, |s| !s.actions.items.coins.is_empty());
+    assert!(s.actions.disguise.alms_given.contains(&civ), "alms_given recorded");
+    assert_eq!(s.actions.npcs[&civ].money, 240, "civilian paid 10 gold");
+    assert_eq!(s.actions.items.coins.len(), 1, "one alms coin landed");
+    assert!(s.actions.items.coins[0].beggar_ignored, "alms coin has +0xfc set");
+
+    // Does not give a second time even if walking past again.
+    walk_npc(&mut s, civ, east_from, east_to);
+    run(&mut s, &mut t, 15, h, |_| false);
+    assert_eq!(s.actions.npcs[&civ].money, 240, "civilian only gives alms once");
+    assert_eq!(s.actions.items.coins.len(), 1);
+
+    // 7. Hero picks up the dropped coin bonus for +10 gold.
+    let coin_sp = s.actions.items.coins[0].sprite;
+    let coin_bonus = s
+        .world
+        .bonuses
+        .bonuses
+        .iter()
+        .position(|b| !b.collected && b.sprite == Some(coin_sp))
+        .expect("dynamic bonus for alms coin");
+    let coin_pos = s.actions.items.coins[0].pos;
+    let purse_before = s.actions.purse;
+    assert!(put(&mut s, robin, coin_pos, 0));
+    assert!(s.order_collect_bonus(robin, coin_bonus), "hero collects alms coin");
+    assert_eq!(s.actions.purse, purse_before + items::COIN_VALUE);
+    assert!(s.actions.items.coins.is_empty(), "coin removed from ground");
+    assert!(s.sprites[coin_sp].hidden, "coin sprite hidden after pickup");
+}
+
+/// `FUN_004a06e0`: entering beggar disguise sets `+0xfc` (`beggar_ignored`) on coins within 100 px
+/// so guards ignore them (`0x489b30`), while leaving distant coins visible; leaving disguise clears
+/// `+0xfc` so guards notice the coins again.
+#[test]
+fn beggar_disguise_flags_nearby_coins_for_guards_and_clears_on_exit() {
+    let Some(gd) = test_game_data() else { return };
+    let mut s = Scene::load(&gd, STUTELEY_MISSION).unwrap();
+    let h = hero_named(&s, "Stuteley").expect("Stuteley");
+    let base = s.feet_of(h);
+    let area = s.sprites[h].motion.as_deref().unwrap().area.unwrap();
+    let (near_pos, g_pos) = {
+        let nav = s.nav.as_ref().unwrap();
+        let near = nav.areas[area].nearest_free((base.0 + 30.0, base.1), nav.half, 24).unwrap();
+        let g = nav.areas[area].nearest_free((near.0 + 45.0, near.1), nav.half, 32).unwrap();
+        (near, g)
+    };
+    let far_pos = (base.0 + 160.0, base.1);
+
+    // Spawn two ground coins: one within 100 px of Stuteley, one beyond 100 px.
+    let near_coin = s.take_prop(items::Prop::Coin).expect("near coin");
+    s.show_prop(near_coin, items::PROP_LYING, 0, near_pos, 0.0, true);
+    s.actions.items.coins.push(items::Placed {
+        sprite: near_coin,
+        pos: near_pos,
+        beggar_ignored: false,
+    });
+    let far_coin = s.take_prop(items::Prop::Coin).expect("far coin");
+    s.show_prop(far_coin, items::PROP_LYING, 0, far_pos, 0.0, true);
+    s.actions.items.coins.push(items::Placed {
+        sprite: far_coin,
+        pos: far_pos,
+        beggar_ignored: false,
+    });
+
+    // Place a guard looking straight at `near_coin`, keeping him paused until Stuteley is disguised.
+    let g_idx = (0..s.ai.npcs.len())
+        .find(|&i| s.ai.npcs[i].role == Role::Guard && !s.npc_disabled(s.ai.npcs[i].sprite))
+        .expect("guard");
+    let g_sp = s.ai.npcs[g_idx].sprite;
+    let g_dir = dir_from_vector(near_pos.0 - g_pos.0, near_pos.1 - g_pos.1);
+    assert!(put(&mut s, g_sp, g_pos, g_dir));
+    s.ai.enabled = false;
+
+    // Enter beggar disguise (246 → 242).
+    let mut t = 0u64;
+    s.order_action(h, Order::Disguise, h).unwrap();
+    run(&mut s, &mut t, 40, h, |s| s.is_disguised(h));
+    assert!(
+        s.actions.items.coins.iter().find(|c| c.sprite == near_coin).unwrap().beggar_ignored,
+        "coin within 100 px flagged"
+    );
+    assert!(
+        !s.actions.items.coins.iter().find(|c| c.sprite == far_coin).unwrap().beggar_ignored,
+        "coin beyond 100 px not flagged"
+    );
+    assert!(!s.seen_items().iter().any(|&(_, sp, _)| sp == near_coin));
+    assert!(s.seen_items().iter().any(|&(_, sp, _)| sp == far_coin));
+
+    // Enable AI for this guard alone (lock all others, hide other heroes and far coin):
+    // guard ignores both disguised Stuteley and `near_coin`.
+    for oh in s.heroes() {
+        if oh != h {
+            s.sprites[oh].hidden = true;
+        }
+    }
+    for i in 0..s.ai.npcs.len() {
+        s.ai.npcs[i].locked = i != g_idx;
+    }
+    s.actions.items.coins.retain(|c| c.sprite == near_coin);
+    s.ai.npcs[g_idx].main = main_state::DEFAULT;
+    s.ai.npcs[g_idx].sub = sub::ONPOST;
+    s.ai.npcs[g_idx].until = u64::MAX;
+    s.ai.enabled = true;
+    for _ in 0..24 {
+        t += 1;
+        s.step(t);
+    }
+    assert_eq!(s.ai.npcs[g_idx].main, main_state::DEFAULT, "guard ignored beggar's coin");
+
+    // Leave disguise (247 finishes): `FUN_004a06e0(0)` clears +0xfc and guard notices the coin.
+    s.order_action(h, Order::Disguise, h).unwrap();
+    run(&mut s, &mut t, 40, h, |s| !s.actions.disguise.heroes.contains_key(&h));
+    assert!(
+        !s.actions.items.coins.iter().find(|c| c.sprite == near_coin).unwrap().beggar_ignored,
+        "leaving disguise clears +0xfc"
+    );
+    assert!(s.seen_items().iter().any(|&(_, sp, _)| sp == near_coin));
+    // Move Stuteley out of sight so the guard reacts to the coin rather than Stuteley.
+    s.sprites[h].hidden = true;
+    let mut noticed = false;
+    for _ in 0..24 {
+        t += 1;
+        s.step(t);
+        if s.ai.npcs[g_idx].sub == sub::MONEY_REACTIONTIME
+            || s.ai.npcs[g_idx].sub == sub::APPROACHING_MONEY
+            || !s.item_present(near_coin)
+        {
+            noticed = true;
+            break;
+        }
+    }
+    assert!(noticed, "guard noticed coin once Stuteley left disguise");
+}
+
+/// Alms state (`alms_given`, dropped coin `+0xfc`, dynamic bonus, civilian money) survives
+/// mission save and load identically.
+#[test]
+fn alms_coins_and_flags_survive_save_and_load() {
+    use crate::save::{SAVE_VERSION, SaveHeader, SessionState, decode_mission_save, encode_mission_save};
+    let Some(gd) = test_game_data() else { return };
+    let encode = |s: &Scene, t: u64| {
+        let hdr = SaveHeader {
+            version: SAVE_VERSION,
+            mission_name: s.mission_name.clone(),
+            mission_title: s.mission_name.clone(),
+            timestamp_secs: 0,
+            sim_tick: t,
+            in_campaign: false,
+            difficulty: crate::ui::Difficulty::Medium,
+        };
+        encode_mission_save(&hdr, &SessionState { sim_tick: t, ..Default::default() }, s, None).unwrap()
+    };
+    let mut a = Scene::load(&gd, STUTELEY_MISSION).unwrap();
+    a.ai.enabled = false;
+    let h = hero_named(&a, "Stuteley").unwrap();
+    let civ = a
+        .actions
+        .npcs
+        .iter()
+        .find(|&(sp, n)| n.is_civilian && !n.down() && a.sprites[*sp].motion.is_some())
+        .map(|(&sp, _)| sp)
+        .unwrap();
+    let base = a.feet_of(h);
+    let area = a.sprites[h].motion.as_deref().unwrap().area.unwrap();
+    let nav = a.nav.as_ref().unwrap();
+    let east_from = nav.areas[area].nearest_free((base.0 + 35.0, base.1), nav.half, 32).unwrap();
+    let east_to = nav.areas[area].nearest_free((base.0 + 90.0, base.1), nav.half, 32).unwrap();
+    let face_east = dir_from_vector(east_from.0 - base.0, east_from.1 - base.1);
+    assert!(put(&mut a, h, base, face_east));
+    let mut t = 0u64;
+    a.order_action(h, Order::Disguise, h).unwrap();
+    run(&mut a, &mut t, 40, h, |s| s.is_disguised(h));
+    a.actions.npcs.get_mut(&civ).unwrap().money = 300;
+    walk_npc(&mut a, civ, east_from, east_to);
+    run(&mut a, &mut t, 25, h, |s| !s.actions.items.coins.is_empty());
+    assert_eq!(a.actions.items.coins.len(), 1);
+    assert!(a.actions.items.coins[0].beggar_ignored);
+
+    let bytes = encode(&a, t);
+    let mut b = Scene::load(&gd, STUTELEY_MISSION).unwrap();
+    b.ai.enabled = false;
+    decode_mission_save(&bytes).unwrap().restore(&mut b, None).unwrap();
+    assert_eq!(b.actions.disguise, a.actions.disguise);
+    assert_eq!(b.actions.items.coins, a.actions.items.coins);
+    assert_eq!(b.actions.npcs[&civ].money, 290);
+    assert_eq!(b.world.bonuses.bonuses.len(), a.world.bonuses.bonuses.len());
+    assert_eq!(encode(&a, t), encode(&b, t));
+}

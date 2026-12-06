@@ -267,6 +267,9 @@ pub struct Scene {
     pub backdrop_path: PathBuf,
     /// Dimensions from `robinhood.dic`, used to hit-test the exact frame rectangle drawn by SDL.
     pub frame_sizes: Vec<(u16, u16)>,
+    /// Sprite bank pixels for the pixel-exact cursor pick (`FUN_005b9e30`); `None` if the bank
+    /// could not be opened (the pick then falls back to a body box).
+    pub bank: Option<Rc<crate::formats::bank::SpriteBank>>,
     pub sprites: Vec<Sprite>,
     /// Decoded BOYZ actors (empty if profile.cpf could not be read).
     pub actors: Vec<Actor>,
@@ -338,13 +341,14 @@ impl Scene {
             })?;
         let backdrop = read_backdrop(&std::fs::read(&backdrop_path)?)
             .with_context(|| format!("decoding {}", backdrop_path.display()))?;
-        let frame_sizes = gd
-            .read(&["DATA", "robinhood.dic"])
-            .and_then(|d| crate::formats::bank::SpriteBank::frame_dimensions(&d))
-            .unwrap_or_else(|e| {
-                warnings.push(format!("sprite frame dimensions not read: {e:#}"));
-                Vec::new()
-            });
+        let bank = crate::formats::bank::SpriteBank::open_game(gd)
+            .map(Rc::new)
+            .map_err(|e| warnings.push(format!("sprite bank not opened: {e:#}")))
+            .ok();
+        let frame_sizes = bank
+            .as_deref()
+            .map(|b| b.frames.iter().map(|f| (f.width, f.height)).collect())
+            .unwrap_or_default();
 
         let mut loader = RhsLoader {
             gd,
@@ -571,6 +575,7 @@ impl Scene {
             backdrop,
             backdrop_path,
             frame_sizes,
+            bank,
             sprites,
             actors,
             warnings,
@@ -590,6 +595,7 @@ impl Scene {
             .read(&["DATA", "Levels", &format!("{stem}.rhm")])
             .unwrap_or_default();
         scene.ai = crate::ai::Ai::attach(&mut scene, &rhm);
+        scene.world.targets.approach = scene.target_approaches();
         scene.world.beggars =
             crate::world::BeggarSystem::from_actors(&scene.actors, &scene.sprite_actor);
         // Combat stats, hero slots and the arrow sprite pool (`crate::actions`).
@@ -874,7 +880,7 @@ impl Scene {
             }
             match shield_walkers.get(&i) {
                 // Walking with the shield up (`crate::actions::shield`, case 305 of 0x496510).
-                Some(&face) => crate::actions::shield::step_mover(m, obj, &table, face),
+                Some(&w) => crate::actions::shield::step_mover(m, obj, &table, w),
                 None => m.step(obj, &table),
             }
             sync_motion(s);
@@ -1045,46 +1051,63 @@ impl Scene {
         if self.hero_down(hero) {
             return false;
         }
-        let target_pos = {
+        {
             let Some(t) = self.world.targets.targets.get(target_idx) else {
                 return false;
             };
             if !t.active || t.sprite.is_some_and(|si| self.sprites[si].hidden) {
                 return false;
             }
-            let hpos = self.feet_of(hero);
-            let mut best_pos = (t.x as f32, t.y as f32);
-            let mut best_d = crate::actions::ground_dist(hpos, best_pos);
-            for &(px, py) in &t.poly {
-                let cand = (px as f32, py as f32);
-                let d = crate::actions::ground_dist(hpos, cand);
-                if d < best_d {
-                    best_d = d;
-                    best_pos = cand;
-                }
-            }
-            best_pos
+        }
+        // `FUN_004bb3a0`: walk onto the target's own point on its own area (`FUN_00582640`, element
+        // 0x14 within the reach), then the action [bin].
+        let reach = crate::world::target_reach(self.sprites[hero].motion.as_deref().is_some_and(|m| m.crouched));
+        let interact_now = |s: &mut Scene| {
+            s.cancel_actions(&[hero]);
+            s.world.targets.cancel_pending(Some(hero));
+            s.world.targets.events.push(crate::world::TargetEvent::Interact { target: target_idx, hero, kind });
+            true
         };
         self.cancel_actions(&[hero]);
         self.drop_paused_walk(hero);
-        match self.order_walk_to_pickup(
-            hero,
-            target_pos,
-            crate::world::TARGET_INTERACT_REACH,
-            crate::world::TARGET_APPROACH_REACH,
-        ) {
-            Some(true) => {
-                self.world.targets.cancel_pending(Some(hero));
-                self.world.targets.events.push(crate::world::TargetEvent::Interact {
-                    target: target_idx,
-                    hero,
-                    kind,
-                });
-                true
+        match self.world.targets.approach.get(target_idx).copied().flatten() {
+            Some((a, q)) => {
+                let hpos = self.feet_of(hero);
+                if (q.0 - hpos.0).hypot(q.1 - hpos.1) <= reach {
+                    return interact_now(self);
+                }
+                self.order_move_into(&[hero], a, q, false) > 0
+                    && self.world.targets.order_walk_to_interact_kind(hero, target_idx, kind)
             }
-            Some(false) => self.world.targets.order_walk_to_interact_kind(hero, target_idx, kind),
-            None => false,
+            None => {
+                let t = &self.world.targets.targets[target_idx];
+                let target_pos = (t.x as f32, t.y as f32);
+                match self.order_walk_to_pickup(hero, target_pos, reach, reach) {
+                    Some(true) => interact_now(self),
+                    Some(false) => self.world.targets.order_walk_to_interact_kind(hero, target_idx, kind),
+                    None => false,
+                }
+            }
         }
+    }
+
+    /// Walk point of each `BOOM` target (`TargetSystem::approach`): its `(x, y)` on its own walk area
+    /// (`+0x24`, area `+0xe0`, layer `+0xde`, as `FUN_004bb3a0` passes them to `FUN_00582640`) [bin],
+    /// snapped to the nearest free point of that area when it lies off the polygon (the H01 rope
+    /// hangs on the tower-room wall) **[inf: how element 0x14 ends a walk to an off-area point]**.
+    fn target_approaches(&self) -> Vec<Option<(usize, (f32, f32))>> {
+        let Some(nav) = self.nav.as_ref() else { return Vec::new() };
+        self.world
+            .targets
+            .targets
+            .iter()
+            .map(|t| {
+                let a = nav.flat.get(usize::try_from(t.area).ok()?).copied().flatten()?;
+                let p = (t.x as f32, t.y as f32);
+                let q = nav.areas[a].nearest_free(p, nav.half, 96)?;
+                Some((a, q))
+            })
+            .collect()
     }
 
     /// True if `hero` is a named hero (`vfunc +0xf8`) who may deal with beggars.

@@ -188,6 +188,18 @@ pub const SEEK_DIR_SCORE: f32 = 65432.0;
 pub const SEEK_QUICK_MIN_AVAIL: u8 = 90;
 /// Quick-search lower bound multiplier (`0x43a9eb`: `[0x677580] = 0.1`) [C].
 pub const SEEK_QUICK_MIN_RATIO: f32 = 0.1;
+/// `FUN_00438cb0(2, 0)`, the gate on the lost-enemy directional search [bin]:
+///
+/// - a base-AI mode byte (`vbase +0x24`) above 1 fails it;
+/// - otherwise it passes unless AI `+0x351` is set or AI `+0x338` is 100 (the element `+0x12` /
+///   area-flag-13 branch passes outright).
+///
+/// Game.exe writes all three fields only in the constructors (`0x40fcd0`, `0x424874`, `0x4247f7`,
+/// each to 0), so the engine always calls it with `(0, false, 0)` and it always passes.
+pub fn lost_enemy_search_allowed(base_mode: u8, ai_351: bool, ai_338: u16) -> bool {
+    base_mode <= 1 && !ai_351 && ai_338 != 100
+}
+
 /// Minimum `profile +0x36` stat for `FUN_00438cb0(10, 0)` (`0x438eb6`: `>= 0x32`) [C].
 pub const SEEK_QUICK_SKILL_MIN: u16 = 50;
 /// Minimum difficulty-scaled intel (`0x438600`, `profile +0x32`) to inspect beggars while
@@ -859,7 +871,11 @@ impl Ai {
         self.stimuli(scene, tick);
         for i in 0..self.npcs.len() {
             let si = self.npcs[i].sprite;
-            if scene.sprites[si].hidden {
+            // Only skip truly absent/hidden sprites. An NPC crossing a `BuildingDoor` has
+            // `climb.inside == true` and `hidden == true` while traversing the interior
+            // (`Game.exe` `FUN_0051b2a0` [bin]); skipping it here freezes its patrol mid-door.
+            let climb_inside = scene.sprites[si].motion.as_deref().is_some_and(|m| m.climb.inside);
+            if scene.sprites[si].hidden && !climb_inside {
                 self.release_seek_sprite(si);
                 continue;
             }
@@ -2578,7 +2594,7 @@ impl Ai {
     /// Lost enemy (`FUN_0042c9c0` attack substates / `FUN_004303e0`): a hero is searched for
     /// toward his facing with flags `0x102`; any other foe gets the plain search [C].
     fn start_lost_enemy_search(&mut self, scene: &mut Scene, i: usize, at: Vec2, pref: Option<u8>, tick: u64) {
-        match pref {
+        match pref.filter(|_| lost_enemy_search_allowed(0, false, 0)) {
             Some(d) => self.start_seek_search_dir(scene, i, at, BODY_SEARCH_RADIUS, SEEK_FLAG_LOST_ENEMY, Some(d), tick),
             None => self.start_seek_search(scene, i, at, BODY_SEARCH_RADIUS, tick),
         }

@@ -952,10 +952,12 @@ fn malformed_items_restore_does_not_panic() {
     bad_actions.items.ales.push(items::Placed {
         sprite: bad,
         pos: (100.0, 100.0),
+        beggar_ignored: false,
     });
     bad_actions.items.coins.push(items::Placed {
         sprite: bad,
         pos: (100.0, 100.0),
+        beggar_ignored: false,
     });
     let mut w = crate::save::codec::BinWriter::new();
     bad_actions.serialize_state(&mut w);

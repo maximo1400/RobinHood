@@ -332,7 +332,7 @@ Keyset1 (Level.res TEXT [151..178]):
   - **Message handler `0x4dc2c0` (jump table `0x4dcd2c` / index `0x4dcd84`) [bin]:** msg 1 = launch slot (`[+8]`) of one PC (`[+0x10]`) or, without one, of every PC in `engine+0x48dc`; msg 3 = clear one slot (one PC / all); msg 4 = clear all three slots (one PC / all); msg 0xa = show the slot's planned path (`0x5c77f0`, hover). Msgs 1/3/4 first post msg 6 (end plan mode).
   - **Start QuickActions key `FUN_00519c70` [bin]:** double tap within 250 ms (`GetTickCount`, `+0xfa`) = msg 1 without PC, slot 0 (everyone's first QuickAction, `[287]`); a single tap, once the window has passed, = msg 1 for the selection's current hero (`engine+0x4a04`), slot 0. The branch that calls `FUN_00513ff0` from the same routine depends on key-state flags `+0x35/+0x37` **[unknown which keyset slot]**.
   - **UI [bin]:** horn `BTTN 0x17` (`HUD +0x23a4`, tooltip `[287]`): visible only when some PC has slot 0 filled (`0x5140e3`), left click msg 1 (all, slot 0), right click msg 3 (all, slot 0), hover msg 0xa. Portrait (`RHWidgetPortrait`) has three slot buttons `+0x97c/+0xa80/+0xb84` (stride `0x104`, tooltip `[286]` "Launch a QuickAction"), shown when filled (`0x5d90c0`) with the slot icon (`+0x538` → `0x5c8780`/`0x5c7fb0`). `[285]` "Plan a QuickAction" is a HUD widget built at `0x50c46c` **[position/art not identified]**. A clover save clears the PC's three slots (`0x49facc..0x49fb2a`, msg 3 × 3; earlier read as "action slots").
-  - **Engine:** `QuickActions` holds 3 slots per hero sprite; Z (WASD; `A` in Original keys) = plan key; Shift+Space = Start tap (plain Space stays pause, playtest preference); Backspace = clear all slots of the selected heroes **[inf: which heroes]**; HUD horn left click = launch everyone's first QuickAction, or enter/leave plan mode when nothing is planned **[eng: stands in for the unlocated `[285]` button]**, right click clears everyone's first; portrait pips (3 per card, under the health bar **[eng: look]**) launch / right-click clear / while planning select the slot. Validation before launch (round 27, mirrors `0x49c680` without distances): hero up and visible; every `Action` passes `Scene::can_order` (target alive / down as needed, items and charges, posture); `Context` dry-runs `context_order` (revive, scroll, beggar, `npc_context_order` + `can_order`); items check `can_order` (and the purse money); bonus / interact / shoot-target / scroll still there; while carrying only moves (and **[inf]** drop / crouch) pass. An order that fails while running stops that hero's sequence **[inf]**. Round 27: plan mode captures **every** order: `QuickCommand` tags 0–3 (move, action, context, scroll) plus 4 `ActionAt` (ground / self items: purse, net, wasps, shield point, whistle, food, ale, leg-up, disguise, spy), 5 `ShootTarget` (BOOM), 6 `Bonus`, 7 `Drop`, 8 `Crouch`, 9 `MoveInto` (jump arrow / ladder), 10 `Door`, 11 `Interact` (lever/kick/handle), 12 `Mount` (onto Little John's hands); a sword drag gesture is planned as a plain `Action Sword` **[inf]**. Any **direct** order to a hero (any order path in `handle_event`, items, crouch, drop, mount) stops his running QuickAction (`QuickActions::abort`; in Game.exe the sequence is posted into the PC's own order queue, which a new order replaces **[inf]**). `QuickActions::next` waits for a hero in an on-the-spot transition (`Scene::hero_transitioning`: disguise 246/247, listen 251–253, leg-up raise/lower/mount/release/get-off): those hold a deferred walk with no steps and no path. Not done: path preview on hover (msg 0xa), slot icons, simple-action types 1–3. Saved in the mission save since v13 (slots, plan mode, running sequences; `SessionState::quick_actions`).
+  - **Engine:** `QuickActions` holds 3 slots per hero sprite; Z (WASD; `A` in Original keys) = plan key; Shift+Space = Start tap (plain Space stays pause, playtest preference); Backspace = clear all slots of the selected heroes **[inf: which heroes]**; HUD top-right plan button (`BTTN 0x01`, `[285]`, `(W - 60, 13)`) = plan key **[bin]**; HUD horn left click = launch everyone's first QuickAction (leaves plan mode while planning **[eng]**), right click clears everyone's first; portrait pips (3 per card, under the health bar **[eng: look]**) launch / right-click clear / while planning select the slot. Validation before launch (round 27, mirrors `0x49c680` without distances): hero up and visible; every `Action` passes `Scene::can_order` (target alive / down as needed, items and charges, posture); `Context` dry-runs `context_order` (revive, scroll, beggar, `npc_context_order` + `can_order`); items check `can_order` (and the purse money); bonus / interact / shoot-target / scroll still there; while carrying only moves (and **[inf]** drop / crouch) pass. An order that fails while running stops that hero's sequence **[inf]**. Round 27: plan mode captures **every** order: `QuickCommand` tags 0–3 (move, action, context, scroll) plus 4 `ActionAt` (ground / self items: purse, net, wasps, shield point, whistle, food, ale, leg-up, disguise, spy), 5 `ShootTarget` (BOOM), 6 `Bonus`, 7 `Drop`, 8 `Crouch`, 9 `MoveInto` (jump arrow / ladder), 10 `Door`, 11 `Interact` (lever/kick/handle), 12 `Mount` (onto Little John's hands); a sword drag gesture is planned as a plain `Action Sword` **[inf]**. Any **direct** order to a hero (any order path in `handle_event`, items, crouch, drop, mount) stops his running QuickAction (`QuickActions::abort`; in Game.exe the sequence is posted into the PC's own order queue, which a new order replaces **[inf]**). `QuickActions::next` waits for a hero in an on-the-spot transition (`Scene::hero_transitioning`: disguise 246/247, listen 251–253, leg-up raise/lower/mount/release/get-off): those hold a deferred walk with no steps and no path. Not done: path preview on hover (msg 0xa), slot icons, simple-action types 1–3. Saved in the mission save since v13 (slots, plan mode, running sequences; `SessionState::quick_actions`).
 - NPCs:
   - `Npc { health, ko_meter, ko_countdown, ko_period, ko_scale, state: Active | KnockedOut{until} | Dead,
     tied, carried_by }`; heroes use the same KO meter with the profile period (`PcStats::ko_period`, 64) and
@@ -928,14 +928,17 @@ Decoded [bin] unless marked:
     - 175 (0xaf) below 225°;
     - 177 (0xb1) otherwise.
 
-    Which side is 176 and which is 177 is **[inf]**.
+    Round 29 **[bin]**: with `M = target − feet` and `F = shield point − pos`, the angle is
+    `atan2(M×F, M·F)` (`M×F = M.x·F.y − M.y·F.x`, no squash) taken into `[0, 2π)`, so 176 walks to the
+    bearer's left and 177 to his right (`shield::walk_anim`).
   - Case 319 (0x499e57): another hero walks behind a shield bearer and registers as its protégé. **Not in the engine.**
 - **Anims** [data]: 170 raise (4 frames, sfx 114), 171 hold (1 frame), 172 struck (sfx 203), 173 lower (sfx 123),
   174–177 shield walk (Will / MerryManA). 170–173 also exist for Soldier A00–A05, Blip00, Trainer and the
   MerryManBow / MerryManStaff figures. **Anims 128–132 are not the shield.** Robin has them too, and element 0x5f maps
   to order 0x80 = 128 (a targeted Robin/Will action, still unnamed).
 - **Shield-walk speed** (`0x46de1d`, posture 0xe): 1.0 below 25, 1.5 below 100, 2.0 otherwise. The value is written to
-  mover `+0x98`. Reading the measured distance as "remaining walk" is **[inf]**.
+  mover `+0x98`. The distance is to the followed protégé (`+0x150`) **[bin]** (`ShieldWalk::speed`); with no protégé
+  the engine uses 1.0 **[inf]**.
 - **Blocking**:
   - Each projectile flight step (`FUN_004b82e0`) first calls `FUN_004b8890` unless vfunc +0x8c says the projectile is
     spent (for arrows that is `+0x161`; other projectiles always return 0).
@@ -1021,10 +1024,14 @@ Tags: [bin] from Game.exe, [data] from game files, [inf] engine choice.
   point inside its footprint (a segment wholly between the planes passes). Engine: `Prism::blocks_vertical`,
   `Scene::legup_headroom`; without headroom the rider stays and Little John drops the stance (181). Test
   `actions::legup::tests::low_ceiling_refuses_the_mount`.
-- **Get-off point (round 28, decoded, not ported)**: `FUN_004f5e50(box, pos, area)` pushes the rider's footprint box out
-  of the overlapping shapes collected by `FUN_004ed370` / `FUN_004ed070` (edge normals, penetration + 1, up to 50
-  passes); on success the rider **walks** to the box centre (`+0x80`, `+0x71` = 1, `0x4985a6`), else to Little John's
-  position. The engine still puts him `GET_OFF_STEP` (20) px in front **[inf]**.
+- **Get-off point (round 28 decoded, round 29 ported) [bin]**: `FUN_004f5e50(box, pos, layer)` runs up to 50 passes.
+  Walls are the flag-2 edges (`FUN_004e99e0`) of bit-1 sectors that meet the box (`FUN_004ed070`) or cross the
+  segment from the box centre to `pos` (`FUN_004ed370`). For each wall with `n·(pos−a) > 0`, every box corner with
+  `d = n·(a−c) > −0.1` pushes the box by `(d + 1)·n`. The result is the box centre, or nothing after 50 passes.
+  Caller `0x498560`: the box is Little John's mover box (`+0x94`) at his feet, `pos` the rider's feet; on success the
+  rider **walks** there (`+0x80`, `+0x71` = 1). Engine: `legup::get_off_spot`, `rider_off` (placed on Little John's
+  feet, then `order_move_into`); the box size (`nav.size`) and the wall-normal orientation are **[inf]**. Test
+  `get_off_push_clears_the_box_of_walls`.
 - Not modelled: HUD events 0x16 / 0x17.
 - Tests: `actions::legup::tests` (Nottingham H02 jump up 131/26/27 and Croisement02 Tac02 hop 132/32/33 from the hands, the ledge closed without him, get-off then walk, toggle off, KO, save round trip, only jumpers).
 
@@ -1078,34 +1085,47 @@ element 0x62; mode 0xf with `+0x144 == 0x11` → element 100; mode 10 in posture
   0xf idles 182 / 199 follow the same rule). Dispatcher case 50 (`0x49ab05`) loops anim 242 (Stuteley's one-frame
   begging pose [data]) and calls `FUN_004a0670` each tick.
 - **Alms (`FUN_004a0670` → `FUN_0048e670` / `FUN_0048e870`) [bin]**: the first actor of list `+0x495c` that passes
-  `FUN_0048e670` gives: not yet given (`+0x652`), main state DEFAULT (1), not a tier-0 soldier (`type & 0x1f !=
-  0x14`), purse `+0x4f0` ≥ 200, walking (position ≠ destination), has not seen the change (`+0x7e4`), same area,
-  the PC within 70 of the point 20 px ahead of him, and the PC facing him (direction within ±1). He pays 10 (`+0x4f0
-  −= 10`, `+0x652` = 1) and drops a coin (kind 8) with `+0xfc` = 1 at the PC. **Not in the engine** (civilian purses
-  `+0x4f0` are not loaded).
+  `FUN_0048e670` gives: not yet given (`+0x652`), main state DEFAULT (1), not a soldier (`type & 0x1f != 0x14`,
+  i.e. civilian), purse `+0x4f0` ≥ 200 (loaded from `OILE` `wealth` at `0x4705f3`, or set by scripts via
+  `SetProperty(_, 1, val)` at `0x5723ba`), walking (`pos != dest`), has not seen the change (`+0x7e4`), same walk
+  area, `(passer.pos + 20 * forward(passer.dir)) - beggar.pos` within Chebyshev distance ≤ 70 (`0x5fc700(1.0)`) and
+  direction within ±1 of `beggar.dir`. He pays 10 (`+0x4f0 −= 10`, `+0x652` = 1) and tosses a coin (`+0xb0 == 8`,
+  solver height 1.0 / gravity 0.1) with `+0xfc` = 1 halfway to the beggar (falling back to `passer.pos + 5 * forward`
+  if unwalkable). A PC picking up any ground coin (`+0xb0 == 8`, `0x497a07`) receives +10 gold (`0x450b60(1, 10)`).
+  `FUN_004a06e0(flag)` sets/clears `+0xfc` on all coins within Chebyshev distance `< 100.0` (`0x67755c`) when entering
+  (end of 246) or leaving (end of 247) posture 0x14; `0x489b30` gives `+0xfc != 0` coins sight value 0 so guards
+  ignore them.
 
 **Data** [data]: Stuteley's `.rhs` has 246 (16 ticks) and 247 (12 ticks) and no disguised walk/idle; Marian has 251
 (11), 252 (one frame), 253 (11). Stuteley carries item 18 in 35 missions, Marian item 15 in H09 and Sherwood. **No
-shipped mission has a target with flag 0x200** (`ActivatedByListenable` appears in one script).
+shipped mission has a target with flag 0x200** (`ActivatedByListenable` appears in one script). Across the 39
+shipped missions, 10 of 427 `OILE` civilians have nonzero `wealth` (5 with 25, 5 tax collectors with 1500–4500).
 
-**Engine** (`engine/src/actions/disguise.rs`):
+**Engine** (`engine/src/actions/disguise.rs`, `engine/src/actions/items.rs`, `engine/src/world/bonuses.rs`, `engine/src/formats/actors.rs`):
 - `Order::Disguise` (tag 22) / `Order::Spy` (tag 23), both `on_self`; `slot_order`: item 18 / item 15.
 - Disguise: 246 → held on its last frame (`Scene::is_disguised` = posture 0x14) → slot again: 247. [bin]
 - Guards and civilians skip a disguised hero in their sight meters unless they saw him change
   (`ai::perception::disguise_hides`, `note_disguise_change`; `Disguises::witnesses`) [bin, round 28 above].
 - Round 28: once 246 ends the hero loops **242** (`disguise::anims::BEG`) instead of holding 246's last frame [bin].
+- Civilian money (`OILE` `wealth` → `Actor::wealth` → `Npc::money` / `Entity::money`, synced back via
+  `Actions::npc_money_deltas`), beggar alms (`Scene::step_beggar_alms`, `Disguises::alms_given`, `launch_alms_coin`),
+  coin `+0xfc` (`Placed::beggar_ignored`, `Scene::set_beggar_coins`, filtered in `Scene::seen_items`), and hero
+  10-gold pickup of dropped coins (`BonusSystem::spawn_coin_drop` / `remove_coin_drop`, pooled `ALMS_COIN_POOL` coins
+  for `ITEM_BEGGAR` **[inf]**) are implemented and saved [bin].
 - Disguised heroes join the intel ≥ 30 beggar inspection (`Ai::scan_visible_beggars`), 100-tick look
   (`IDENTIFY_DISGUISED_TICKS`) [bin]; at its end the guard becomes a witness and reacts as on sight (`on_view`) **[inf]**.
 - A move order plays 247 then walks; another order, a blow, a net or a KO drops the disguise at once **[inf]**.
 - Spy: 251 → 252 for 25 ticks → scan → 253 [bin]. The scan fires `TargetEvent::Listen` (`TargetSystem::on_listen`,
   one-shot, clears 0x200) → `ActivatedByListenable`, and `ScriptRuntime::spy_unblips` unblips civilians/soldiers
   within 750 [bin]. The slot again while listening: 253 at once [bin]; a move order: 253 then walk **[inf]**.
-- Not modelled: HUD events 0x16 / 0x17, `FUN_004a06e0`'s `+0xfc` flag on coins, alms, `FUN_0048c620`'s immediate queueing (the
-  engine's searchers pick the disguised hero up through their 4-tick beggar scan), the `+0x148` listen reset.
-- Saved: `Actions::disguise` appended to the action state (save version unchanged, 12).
-- Tests: `actions::disguise::tests` (H02 toggle, move-off, guard ignore / witness, intel inspection unmask; H09 listen:
-  251/252/253, listenable target fires once, blipped actors at 620..750 px revealed; save round trip in H02 and
-  Sherwood), `world::targets::tests::listen_fires_once_and_clears_the_flag`.
+- Not modelled: HUD events 0x16 / 0x17, `FUN_0048c620`'s immediate queueing (the engine's searchers pick the
+  disguised hero up through their 4-tick beggar scan), the `+0x148` listen reset.
+- Saved: `Actions::disguise` (including `alms_given`), `Placed::beggar_ignored`, `Projectile::beggar_ignored`,
+  `Actions::npc_money_deltas`, and dynamic coin drop bonuses in `world.bonuses`.
+- Tests: `actions::disguise::tests` (H02 toggle, move-off, guard ignore / witness, intel inspection unmask; civilian
+  `OILE` wealth loading, alms eligibility/deduction/coin drop/hero pickup, coin `+0xfc` guard ignore & exit clear,
+  alms save round trip; H09 listen: 251/252/253, listenable target fires once, blipped actors at 620..750 px revealed;
+  save round trip in H02 and Sherwood), `world::targets::tests::listen_fires_once_and_clears_the_flag`.
 
 ### WP-H: Combat reactions, decoded constants & turn rate (P2-6, P2-9, P3-10)
 

@@ -58,7 +58,19 @@ fn patrols_follow_rails_on_walk_areas() {
             let moved = super::dist(start[k], s.ai.pos(&s, i)) > 1.0 || visited[k].len() >= 2;
             let label = &s.sprites[n.sprite].label;
             assert!(off[k] < 5, "{m}: {label} left the walk areas for {} ticks", off[k]);
-            // Posted guards (a `Post` command) may stop for good once they got there.
+            // Posted guards (`Cmd::Post`) stop for good once they reach their post; every other
+            // multi-point patroller must reach at least two waypoints, or still be actively
+            // walking/waiting on a finite waypoint timer with zero nav failures.
+            assert!(
+                n.posted
+                    || visited[k].len() >= 2
+                    || (n.until > 60 * 25 && n.until < u64::MAX && n.fails == 0),
+                "{m}: {label} on path {path} stalled (visited={:?}, sub={:x}, fails={}, until={})",
+                visited[k],
+                n.sub,
+                n.fails,
+                n.until,
+            );
             assert!(moved || n.posted, "{m}: {label} on path {path} never moved ({:?})", n.sub);
             total += 1;
             if visited[k].len() >= 2 {
@@ -1096,7 +1108,7 @@ fn known_clears_for_recycled_items_and_renetted_redowned_comrades() {
     // Place ale #1 on the first ale pool sprite.
     let ale_sprite = s.take_prop(crate::actions::items::Prop::Ale).expect("ale sprite");
     s.show_prop(ale_sprite, crate::actions::items::PROP_STAND, 0, ale_pos, 0.0, true);
-    s.actions.items.ales.push(crate::actions::items::Placed { sprite: ale_sprite, pos: ale_pos });
+    s.actions.items.ales.push(crate::actions::items::Placed { sprite: ale_sprite, pos: ale_pos, beggar_ignored: false });
     let mut t = 0u64;
     for _ in 0..400 {
         t += 1;
@@ -1114,7 +1126,7 @@ fn known_clears_for_recycled_items_and_renetted_redowned_comrades() {
     let ale_sprite_2 = s.take_prop(crate::actions::items::Prop::Ale).expect("ale sprite 2");
     assert_eq!(ale_sprite_2, ale_sprite, "expected pool sprite reuse");
     s.show_prop(ale_sprite_2, crate::actions::items::PROP_STAND, 0, ale_pos, 0.0, true);
-    s.actions.items.ales.push(crate::actions::items::Placed { sprite: ale_sprite_2, pos: ale_pos });
+    s.actions.items.ales.push(crate::actions::items::Placed { sprite: ale_sprite_2, pos: ale_pos, beggar_ignored: false });
     for _ in 0..400 {
         t += 1;
         s.step(t);
@@ -1253,7 +1265,7 @@ fn unreachable_item_body_checks_and_civilian_alert_guard() {
     // 1. Unreachable ale: guard resumes instead of telepathically drinking it.
     let ale = s.take_prop(crate::actions::items::Prop::Ale).expect("ale");
     s.show_prop(ale, crate::actions::items::PROP_STAND, 0, far, 0.0, true);
-    s.actions.items.ales.push(crate::actions::items::Placed { sprite: ale, pos: far });
+    s.actions.items.ales.push(crate::actions::items::Placed { sprite: ale, pos: far, beggar_ignored: false });
     {
         let n = &mut s.ai.npcs[g];
         (n.main, n.sub, n.until, n.body, n.last_seen) = (main_state::WONDERING, sub::ALE_REACTIONTIME, 1, Some(ale), far);
@@ -1269,7 +1281,7 @@ fn unreachable_item_body_checks_and_civilian_alert_guard() {
     // 2. Unreachable coin: guard resumes instead of telepathically picking it up.
     let coin = s.take_prop(crate::actions::items::Prop::Coin).expect("coin");
     s.show_prop(coin, crate::actions::items::PROP_LYING, 0, far, 0.0, true);
-    s.actions.items.coins.push(crate::actions::items::Placed { sprite: coin, pos: far });
+    s.actions.items.coins.push(crate::actions::items::Placed { sprite: coin, pos: far, beggar_ignored: false });
     let money_before = s.actions.npcs[&gs].money;
     {
         let n = &mut s.ai.npcs[g];
@@ -2681,9 +2693,13 @@ fn soldier_reports_to_officer_who_sends_the_group_searching() {
     assert_eq!((s.ai.npcs[g].main, s.ai.npcs[g].sub), (main_state::SEEKING, radio::RUNNING_TO_OFFICER));
 
     let (mut g_subs, mut o_subs) = (Vec::new(), Vec::new());
+    let (mut g_pointed, mut o_pointed) = (false, false);
     let mut searched = None;
     for t in 1..=1500u64 {
         s.step(t);
+        // `FUN_004130b0` → element 0x77 → anim 206 in `0x61` / `0x68`.
+        g_pointed |= s.ai.npcs[g].sub == radio::GIVE_ALERTING_REPORT_POINT && s.sprites[gs].anim == radio::POINT_ANIM;
+        o_pointed |= s.ai.npcs[o].sub == radio::OFFICER_INSTRUCT_GROUP_POINTING && s.sprites[os].anim == radio::POINT_ANIM;
         for (k, subs) in [(g, &mut g_subs), (o, &mut o_subs)] {
             let sb = s.ai.npcs[k].sub;
             if subs.last() != Some(&sb) {
@@ -2702,6 +2718,9 @@ fn soldier_reports_to_officer_who_sends_the_group_searching() {
     for sb in [radio::OFFICER_WAIT_FOR_ALERTING_SOLDIER, radio::OFFICER_GET_ALERTING_REPORT, radio::OFFICER_WAIT_FOR_GROUP, radio::OFFICER_INSTRUCT_GROUP_POINTING] {
         assert!(o_subs.contains(&sb), "officer skipped {sb:#x}: {o_subs:x?}");
     }
+    let has206 = |sp: usize| crate::anim::AnimTable::new(s.sprites[sp].object()).has(radio::POINT_ANIM);
+    assert!(g_pointed || !has206(gs), "the reporter never played the pointing anim 206");
+    assert!(o_pointed || !has206(os), "the officer never played the pointing anim 206");
     assert_eq!(fl & radio::GROUP_SEARCH_FLAGS, radio::GROUP_SEARCH_FLAGS);
     assert_eq!(fl & SEEK_FLAG_LOOK_DIRECTED != 0, dist(s.ai.pos(&s, o), at) > radio::GROUP_LOOK_DIST);
     // The report chain survives a save round trip mid-way and leaves no state behind once done.
@@ -2898,4 +2917,47 @@ fn hero_hides_in_bush_and_checking_guard_finds_him() {
     t += 1;
     s.step(t);
     assert_eq!(s.ai.npcs[g].target, Some(h), "checking guard did not find the hidden hero");
+}
+
+/// Patrols that cross a `BuildingDoor` (where `climb.inside == true` hides the sprite while
+/// traversing the interior) must keep stepping their AI and advance along their RAIL.
+/// Regression for `H02_Not_EC` path 16 and `S02_Lei_MP` path 4.
+#[test]
+fn building_door_patrols_do_not_stall() {
+    let Some(gd) = test_game_data() else { return };
+    for (mission, target_path) in [("H02_Not_EC", 16usize), ("S02_Lei_MP", 4usize)] {
+        let mut s = Scene::load(&gd, mission).unwrap();
+        s.ai.perception = false;
+        let nis: Vec<usize> = (0..s.ai.npcs.len())
+            .filter(|&i| s.ai.npcs[i].path == Some(target_path))
+            .collect();
+        assert!(!nis.is_empty(), "{mission}: no NPC on path {target_path}");
+        let mut visited: Vec<std::collections::BTreeSet<usize>> = vec![Default::default(); nis.len()];
+        for t in 1..=600 {
+            s.step(t);
+            for (k, &ni) in nis.iter().enumerate() {
+                let n = &s.ai.npcs[ni];
+                if n.goal.is_none() && matches!(n.sub, sub::ONPOST | sub::ONPOST_LOOKING_SIDEWARDS | sub::ENROUTE) {
+                    visited[k].insert(n.cursor.index);
+                }
+            }
+        }
+        for (k, &ni) in nis.iter().enumerate() {
+            assert!(
+                visited[k].len() >= 2,
+                "{mission} path {target_path} npc {ni} stalled after BuildingDoor: visited {:?}",
+                visited[k],
+            );
+        }
+    }
+}
+
+#[test]
+fn lost_enemy_search_gate_matches_438cb0_case_2() {
+    use super::lost_enemy_search_allowed as ok;
+    assert!(ok(0, false, 0), "constructor values always pass");
+    assert!(ok(1, false, 99));
+    assert!(!ok(2, false, 0), "base mode > 1 fails");
+    assert!(!ok(0, true, 0), "+0x351 set fails");
+    assert!(!ok(0, false, 100), "+0x338 == 100 fails");
 }

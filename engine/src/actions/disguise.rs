@@ -79,6 +79,20 @@ pub const LISTEN_TICKS: u64 = 25;
 pub const LISTEN_RANGE: f32 = 750.0;
 /// Look time of an intel ≥ 30 searcher at a disguised PC (`0x4280cb`) [bin].
 pub const IDENTIFY_DISGUISED_TICKS: u64 = 100;
+/// Radius within which entering/leaving the beggar disguise sets/clears coin `+0xfc`
+/// (`FUN_004a06e0`: `0x67755c = 100.0`, Chebyshev map distance `< 100.0`) [bin].
+pub const BEGGAR_COIN_RADIUS: f32 = 100.0;
+/// Minimum purse (`+0x4f0`) a passer-by needs to give alms (`FUN_0048e670`: `0xc8`) [bin].
+pub const ALMS_MIN_MONEY: i32 = 200;
+/// Gold deducted from a passer-by who gives alms (`FUN_0048e870`: `0x0a`) [bin].
+pub const ALMS_AMOUNT: i32 = 10;
+/// Lookahead along the passer-by's heading (`FUN_0048e670`: `0x41a00000 = 20.0`) [bin].
+pub const ALMS_LOOKAHEAD: f32 = 20.0;
+/// Maximum Chebyshev distance from the beggar to the passer-by's lookahead point
+/// (`FUN_0048e670`: `0x677df0 = 70.0`) [bin].
+pub const ALMS_RANGE: f32 = 70.0;
+/// Forward offset of the alms coin toss start (`FUN_0048e870`: `0x40a00000 = 5.0`) [bin].
+pub const ALMS_THROW_OFFSET: f32 = 5.0;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DisguisePhase {
@@ -126,6 +140,9 @@ pub struct Disguises {
     /// Heroes whose listen fired since the script runtime last looked: it unblips actors within
     /// [`LISTEN_RANGE`] of them ([`Scene::take_spy_reveals`]).
     pub reveals: Vec<usize>,
+    /// NPC sprite indices that have already given alms (`BYTE [actor+0x652]`, `FUN_0048e670` /
+    /// `FUN_0048e870`: each civilian gives at most once per mission) [bin].
+    pub alms_given: BTreeSet<usize>,
 }
 
 fn write_goal(w: &mut BinWriter, g: &Option<Goal>) {
@@ -162,6 +179,8 @@ impl Disguises {
             write_goal(w, &s.after);
         });
         w.vec(&self.reveals, |w, &h| w.usize(h));
+        let v: Vec<_> = self.alms_given.iter().copied().collect();
+        w.vec(&v, |w, &n| w.usize(n));
     }
 
     pub fn restore(&mut self, r: &mut BinReader<'_>) -> anyhow::Result<()> {
@@ -190,6 +209,7 @@ impl Disguises {
         self.witnesses = witnesses.into_iter().collect();
         self.spies = spies.into_iter().collect();
         self.reveals = r.vec(|r| r.usize())?;
+        self.alms_given = r.vec(|r| r.usize())?.into_iter().collect();
         Ok(())
     }
 }
@@ -400,6 +420,112 @@ impl Scene {
         self.actions.disguise.reveals.push(h);
     }
 
+    /// `FUN_004a06e0(beggar, flag)`: set or clear `+0xfc` (`beggar_ignored`) on every coin
+    /// (`+0xb0 == 8`, both lying and in flight) within [`BEGGAR_COIN_RADIUS`] (Chebyshev `< 100.0`,
+    /// `0x5fc700(1.0)`) of `beggar` [bin].
+    pub(crate) fn set_beggar_coins(&mut self, beggar: usize, ignored: bool) {
+        let bp = self.feet_of(beggar);
+        for c in &mut self.actions.items.coins {
+            if (c.pos.0 - bp.0).abs().max((c.pos.1 - bp.1).abs()) < BEGGAR_COIN_RADIUS {
+                c.beggar_ignored = ignored;
+            }
+        }
+        let now = self.actions.now;
+        for p in &mut self.actions.projectiles {
+            if p.kind == Missile::Coin {
+                let (x, y, _) = Self::arrow_at(p, now);
+                if (x - bp.0).abs().max((y - bp.1).abs()) < BEGGAR_COIN_RADIUS {
+                    p.beggar_ignored = ignored;
+                }
+            }
+        }
+    }
+
+    /// `FUN_0048e670(passer, beggar)`: whether civilian `npc_sp` gives alms to disguised `beggar`
+    /// on this tick [bin].
+    fn can_give_alms(&self, npc_sp: usize, beggar: usize) -> bool {
+        if self.actions.disguise.alms_given.contains(&npc_sp) {
+            return false;
+        }
+        let Some(npc) = self.actions.npcs.get(&npc_sp) else { return false };
+        // `type & 0x1f != 0x14` (not a soldier → civilian), alive/conscious, visible, purse >= 200.
+        if !npc.is_civilian
+            || npc.down()
+            || npc.netted.is_some()
+            || npc.money < ALMS_MIN_MONEY
+            || self.sprites.get(npc_sp).is_none_or(|s| s.hidden)
+        {
+            return false;
+        }
+        // AI main state == DEFAULT (1).
+        if let Some(ni) = self.ai.npc_of(npc_sp)
+            && self.ai.npcs[ni].main != crate::ai::main_state::DEFAULT
+        {
+            return false;
+        }
+        // Must be walking (`pos != dest` at `0x48e6d4..0x48e6fc`).
+        let sp = &self.sprites[npc_sp];
+        if !sp.motion.as_deref().is_some_and(|m| m.is_moving()) {
+            return false;
+        }
+        // Must not have witnessed the disguise change (`+0x7e4 == 0`).
+        if self.disguise_witnessed(npc_sp, beggar) {
+            return false;
+        }
+        // Same walk area (`[sprite+0xe0]`).
+        let beggar_area = self.sprites[beggar].motion.as_deref().and_then(|m| m.area);
+        let passer_area = sp.motion.as_deref().and_then(|m| m.area);
+        if beggar_area.is_none() || beggar_area != passer_area {
+            return false;
+        }
+        // `v = (passer.pos + 20 * forward(passer.dir)) - beggar.pos`:
+        // `max(|vx|, |vy|) <= 70.0` (`0x5fc700(1.0)`) and `dir(v)` within ±1 of `beggar.dir`.
+        let p_pos = self.feet_of(npc_sp);
+        let p_dir = sprite_dir(sp);
+        let b_pos = self.feet_of(beggar);
+        let b_dir = sprite_dir(&self.sprites[beggar]);
+        let ahead = items::dir_offset(p_dir, ALMS_LOOKAHEAD);
+        let v = ((p_pos.0 + ahead.0) - b_pos.0, (p_pos.1 + ahead.1) - b_pos.1);
+        if v.0.abs().max(v.1.abs()) > ALMS_RANGE {
+            return false;
+        }
+        let d = dir_from_vector(v.0, v.1);
+        let diff = (d + 16 - (b_dir & 15)) & 15;
+        diff <= 1 || diff == 15
+    }
+
+    /// `FUN_004a0670` → `FUN_0048e870`: each tick in anim 242, the first eligible passing civilian
+    /// pays 10 gold (`+0x4f0 -= 10`, `+0x652 = 1`) and tosses a coin (`+0xfc = 1`) halfway to the
+    /// beggar [bin].
+    fn step_beggar_alms(&mut self, beggar: usize) {
+        let giver = (0..self.sprites.len()).find(|&si| self.can_give_alms(si, beggar));
+        let Some(npc_sp) = giver else { return };
+        self.actions.disguise.alms_given.insert(npc_sp);
+        if let Some(npc) = self.actions.npcs.get_mut(&npc_sp)
+            && npc.money >= ALMS_AMOUNT
+        {
+            npc.money -= ALMS_AMOUNT;
+            self.actions.npc_money_deltas.push((npc_sp, -ALMS_AMOUNT));
+        }
+        let p_pos = self.feet_of(npc_sp);
+        let p_dir = sprite_dir(&self.sprites[npc_sp]);
+        let b_pos = self.feet_of(beggar);
+        let beggar_layer = self.sprites[beggar].motion.as_deref().map(|m| m.layer);
+        let off = items::dir_offset(p_dir, ALMS_THROW_OFFSET);
+        let start = (p_pos.0 + off.0, p_pos.1 + off.1);
+        let mid = (start.0 + 0.5 * (b_pos.0 - start.0), start.1 + 0.5 * (b_pos.1 - start.1));
+        let target = if self
+            .nav
+            .as_ref()
+            .is_some_and(|nav| nav.resolve(mid, beggar_layer, 8).is_some())
+        {
+            mid
+        } else {
+            start
+        };
+        self.launch_alms_coin(npc_sp, (start.0, start.1, 0.0), target);
+    }
+
     /// One tick of every disguise and listen (called after `step_legup`).
     pub(crate) fn step_disguise(&mut self, tick: u64) {
         let who: Vec<usize> = self.actions.disguise.heroes.keys().copied().collect();
@@ -419,25 +545,37 @@ impl Scene {
                 || self.actions.heroes.get(&h).is_some_and(|x| x.busy());
             if broken {
                 self.actions.disguise.heroes.remove(&h);
-                continue;
-            }
-            if tick.saturating_sub(d.since) < self.self_item_len(h) {
+                if d.phase != DisguisePhase::On {
+                    self.set_beggar_coins(h, false);
+                }
                 continue;
             }
             match d.phase {
                 DisguisePhase::On => {
+                    if tick.saturating_sub(d.since) < self.self_item_len(h) {
+                        continue;
+                    }
                     self.actions.disguise.heroes.insert(h, DisguiseState { phase: DisguisePhase::Held, since: tick, after: None });
                     if let Some(g) = d.after {
                         self.disguise_off(h, Some(g));
-                    } else if AnimTable::new(self.sprites[h].object()).has(anims::BEG) {
-                        // Posture 0x14's idle (element 0xa1 → 0xa0 sub 0x14 → order 242) [bin].
-                        let dir = sprite_dir(&self.sprites[h]);
-                        self.play(h, anims::BEG, dir, false);
+                    } else {
+                        self.set_beggar_coins(h, true);
+                        if AnimTable::new(self.sprites[h].object()).has(anims::BEG) {
+                            // Posture 0x14's idle (element 0xa1 → 0xa0 sub 0x14 → order 242) [bin].
+                            let dir = sprite_dir(&self.sprites[h]);
+                            self.play(h, anims::BEG, dir, false);
+                        }
                     }
                 }
-                DisguisePhase::Held => {}
+                DisguisePhase::Held => {
+                    self.step_beggar_alms(h);
+                }
                 DisguisePhase::Off => {
+                    if tick.saturating_sub(d.since) < self.self_item_len(h) {
+                        continue;
+                    }
                     self.actions.disguise.heroes.remove(&h);
+                    self.set_beggar_coins(h, false);
                     self.hero_idle(h);
                     if let Some(g) = d.after {
                         self.order_move_into(&[h], g.area, g.pos, g.run);

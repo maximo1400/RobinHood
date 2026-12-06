@@ -25,7 +25,8 @@ pub const HUD_BOTTOM_FILLER: u32 = 0x32;
 pub const HUD_BOTTOM_CENTER: u32 = 0x33;
 
 // HUD buttons & strips
-pub const BTN_OBJECTIVES: u32 = 0x01;
+/// `[285]` "Plan a QuickAction" (HUD `+0x204c` "Clock", `0x50c3dd` create, `0x50a670` layout) [bin].
+pub const BTN_PLAN_QUICK: u32 = 0x01;
 pub const BTN_CROUCH: u32 = 0x02;
 pub const BTN_STAND: u32 = 0x03;
 pub const BTN_ZOOM_IN: u32 = 0x04;

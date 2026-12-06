@@ -748,6 +748,13 @@ impl ScriptRuntime {
                 self.host.purse += amount;
             }
         }
+        // Apply scene-side NPC money changes (beggar alms `-10`, soldier coin pickup `+10`)
+        // before `sync_money_to_scene` pushes `e.money` back.
+        for (sprite, delta) in std::mem::take(&mut scene.actions.npc_money_deltas) {
+            if let Some(e) = self.host.world.entities.iter_mut().find(|e| e.sprite == Some(sprite)) {
+                e.money = e.money.saturating_add(delta).max(0);
+            }
+        }
         for e in &mut self.host.world.entities {
             let Some(s) = e.sprite else { continue };
             if let Some(n) = scene.actions.npcs.get(&s) {

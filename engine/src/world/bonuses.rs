@@ -12,6 +12,9 @@ use std::rc::Rc;
 pub const BONUS_PICKUP_REACH: f32 = 48.0;
 /// Base animation id on `Characters/BONUS_*.rhs` and `Characters/RELIC_*.rhs`.
 pub const BONUS_BASE_ANIM: u16 = 190;
+/// `ZORG` bonus kind used for dynamically dropped coins (thrown purse / beggar alms; `bonus_effect(9, 10)`
+/// returns `BonusEffect::AddMoney(10)`, matching `Game.exe` `Coin` `+0xb0 == 8` pickup at `0x497a07`) [bin].
+pub const COIN_BONUS_KIND: u16 = 9;
 /// A four-leaved clover cannot be picked up while the band holds this many (`FUN_004a78c0`: subtype
 /// 0xe refused when campaign counter 0 `> 9`) [bin].
 pub const CLOVER_CAP: i32 = 10;
@@ -154,6 +157,9 @@ pub enum BonusEvent {
 #[derive(Debug, Clone, Default)]
 pub struct BonusSystem {
     pub bonuses: Vec<BonusItem>,
+    /// Number of static `ZORG` mission bonuses at the head of [`Self::bonuses`]; entries at
+    /// `base_count..` are dynamically spawned coin drops (purse scatter / beggar alms).
+    base_count: usize,
     /// `(hero_sprite_idx, bonus_idx)` of an in-flight walk-to-collect order.
     pub pending: Option<(usize, usize)>,
     /// Script-facing collection queue (drained by `ScriptRuntime::bonuses_taken`).
@@ -212,8 +218,10 @@ impl BonusSystem {
                 sprite,
             });
         }
+        let base_count = bonuses.len();
         Self {
             bonuses,
+            base_count,
             pending: None,
             events: Vec::new(),
             pending_action_effects: Vec::new(),
@@ -225,12 +233,64 @@ impl BonusSystem {
 
     /// Re-bind `BonusItem::sprite` indices after `Scene::sprites` is sorted by `sort_y`.
     pub fn rebind_sprites(&mut self, sprites: &[Sprite]) {
-        for b in &mut self.bonuses {
+        for b in self.bonuses.iter_mut().take(self.base_count) {
             let label = bonus_label(b.index);
             b.sprite = sprites
                 .iter()
                 .position(|sp| sp.kind == SpriteKind::Bonus && sp.label == label);
         }
+    }
+
+    /// Number of static `ZORG` bonuses loaded from the mission file.
+    pub fn base_count(&self) -> usize {
+        self.base_count
+    }
+
+    /// True if `bonus_idx` is a dynamically spawned coin drop rather than a static `ZORG` bonus.
+    pub fn is_dynamic(&self, bonus_idx: usize) -> bool {
+        bonus_idx >= self.base_count
+    }
+
+    /// Register a dropped coin sprite (thrown purse or beggar alms, `Game.exe` `Coin` `+0xb0 == 8`,
+    /// PC pickup `0x497a07`: `+10` money) as a collectible bonus pickup [bin].
+    pub fn spawn_coin_drop(&mut self, sprite: usize, pos: (f32, f32), value: u16) -> usize {
+        self.remove_coin_drop(sprite);
+        let index = self.bonuses.len();
+        self.bonuses.push(BonusItem {
+            index,
+            kind: COIN_BONUS_KIND,
+            value,
+            x: pos.0.round().clamp(0.0, u16::MAX as f32) as u16,
+            y: pos.1.round().clamp(0.0, u16::MAX as f32) as u16,
+            facing: 0,
+            layer: 0,
+            area: -1,
+            collected: false,
+            sprite: Some(sprite),
+        });
+        index
+    }
+
+    /// Mark any uncollected dynamic coin drop bound to `sprite` as gone (e.g. a guard picked it up).
+    pub fn remove_coin_drop(&mut self, sprite: usize) {
+        for b in self.bonuses.iter_mut().skip(self.base_count) {
+            if !b.collected && b.sprite == Some(sprite) {
+                b.collected = true;
+                b.sprite = None;
+                if self.pending.is_some_and(|(_, bi)| bi == b.index) {
+                    self.pending = None;
+                }
+            }
+        }
+    }
+
+    /// Replace dynamic coin drop bonuses (`base_count..`) when restoring a mission save.
+    pub fn restore_dynamic_bonuses(&mut self, mut extra: Vec<BonusItem>) {
+        self.bonuses.truncate(self.base_count);
+        for (offset, b) in extra.iter_mut().enumerate() {
+            b.index = self.base_count + offset;
+        }
+        self.bonuses.extend(extra);
     }
 
     /// Visible uncollected bonus item whose rendered frame covers `p`.
@@ -295,6 +355,9 @@ impl BonusSystem {
             && let Some(sp) = sprites.get_mut(si)
         {
             sp.hidden = true;
+        }
+        if bonus_idx >= self.base_count {
+            b.sprite = None;
         }
         if self
             .pending

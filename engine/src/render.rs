@@ -624,8 +624,25 @@ const KO_STAR_FRAME_TICKS: u64 = 3;
 /// Titbits are centred this many pixels above the head point (`FUN_005c3fc0`, `- 10.0`) [bin].
 const TITBIT_ABOVE_HEAD: f32 = 10.0;
 
-/// Knocked-out characters still lying (meter above the wake-up threshold): `(sprite, KO meter)`.
-pub fn ko_star_targets(scene: &Scene) -> Vec<(usize, u16)> {
+/// Lying KO loops that show the stars (`FUN_0047ac60`: current action 0x30, 0x6c or 0x73) [bin].
+pub const KO_STAR_ACTIONS: [u16; 3] = [crate::actions::ids::KO_LIE, crate::actions::ids::KO_LIE_SWORD, crate::actions::ids::KO_LIE_BOW];
+
+/// The type-1 titbit gate (`FUN_005c3fc0` case 1 → `FUN_0047ac60`): the actor's current action is
+/// one of [`KO_STAR_ACTIONS`], so no stars while the actor is still falling [bin]. The engine holds
+/// the fall (44 / 46, ending on the 48 pose) instead of moving on to 48, so a held fall anim that
+/// has played to its end counts as the lying loop **[inf: engine anim mapping]**.
+pub fn ko_lying_pose(scene: &Scene, i: usize, tick: u64) -> bool {
+    let Some(s) = scene.sprites.get(i) else { return false };
+    if KO_STAR_ACTIONS.contains(&s.anim) {
+        return true;
+    }
+    s.anim_hold
+        && s.object().groups.get(s.group).is_some_and(|g| tick.saturating_sub(s.anim_start) >= crate::anim::group_ticks(g))
+}
+
+/// Knocked-out characters lying in their KO loop (meter above the wake-up threshold):
+/// `(sprite, KO meter)`. See [`ko_lying_pose`].
+pub fn ko_star_targets(scene: &Scene, tick: u64) -> Vec<(usize, u16)> {
     let npcs = scene.actions.npcs.iter().filter_map(|(&i, n)| {
         (matches!(n.state, crate::actions::NpcState::KnockedOut { .. }) && n.carried_by.is_none())
             .then_some((i, n.ko_meter))
@@ -635,7 +652,7 @@ pub fn ko_star_targets(scene: &Scene) -> Vec<(usize, u16)> {
     });
     let mut v: Vec<(usize, u16)> = npcs
         .chain(heroes)
-        .filter(|&(i, _)| scene.sprites.get(i).is_some_and(|s| !s.hidden))
+        .filter(|&(i, _)| scene.sprites.get(i).is_some_and(|s| !s.hidden) && ko_lying_pose(scene, i, tick))
         .collect();
     v.sort_unstable();
     v
@@ -701,7 +718,7 @@ pub fn draw_ko_stars<T: RenderTarget<Context = C>, C>(
 ) -> Result<()> {
     let (vw, vh) = canvas.output_size()?;
     canvas.set_blend_mode(BlendMode::Blend);
-    for (i, meter) in ko_star_targets(scene) {
+    for (i, meter) in ko_star_targets(scene, tick) {
         draw_overhead_titbit(canvas, scene, cam, tick, tex, sys, vw as f32, vh as f32, i, ko_star_picc(meter))?;
     }
     for i in exhausted_titbit_targets(scene) {
@@ -1710,6 +1727,18 @@ mod tests {
             checked += 1;
         }
         assert!(checked > 0, "no lying KO victim");
+        // Stars only once the fall is over (`FUN_0047ac60`): none on the falling frames.
+        let lying = ko_star_targets(&scene, tick);
+        assert!(!lying.is_empty(), "stars over the lying victims");
+        let mut s2 = Scene::load(&gd, "Emb01_FoA_EC").unwrap();
+        s2.ai.enabled = false;
+        let v = victims[0];
+        let n = s2.actions.npcs.get_mut(&v).unwrap();
+        (n.ko_scale, n.ko_period) = (100, u16::MAX);
+        s2.on_npc_hit(v, None, crate::actions::Hit { health: 0, ko: 250 });
+        s2.step(1);
+        assert!(matches!(s2.npc_state(v), Some(crate::actions::NpcState::KnockedOut { .. })));
+        assert!(!ko_star_targets(&s2, 1).iter().any(|&(i, _)| i == v), "no stars while still falling ({})", s2.sprites[v].anim);
 
         let Ok(dir) = std::env::var("RH_SHOT_DIR") else { return };
         let bank = SpriteBank::open_game(&gd).unwrap();

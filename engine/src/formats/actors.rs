@@ -152,6 +152,9 @@ pub fn parse_actors(m: &Mission, prof: &Profiles) -> Result<Vec<Actor>> {
                     let mut a = Actor::new(ActorKind::Civilian, i);
                     head(&mut r, &mut a)?;
                     a.path = path(r.s16()?);
+                    // Civilian purse (`+0x4f0`, `Game.exe` `0x4705f3` [bin]): read right after
+                    // `path`, same field as soldier `BORG` wealth (`0x4a1f77`), used for
+                    // pickpocketing and beggar alms (`FUN_0048e670` >= 200).
                     a.wealth = r.u32()?;
                     let p = lookup(&prof.civilians, &a)?;
                     if p.kind == 4 {

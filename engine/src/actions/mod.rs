@@ -909,6 +909,9 @@ struct Projectile {
     ticks: u64,
     peak: f32,
     landed: Option<u64>,
+    /// Coin `+0xfc` flag (`FUN_004a06e0` / `FUN_0048e870` `0x48eb6d`): set on alms coins and on
+    /// coins within 100 px of a disguised beggar so guards ignore them (`0x489b30`) [bin].
+    beggar_ignored: bool,
 }
 
 /// Action and combat state of a scene (`Scene::actions`).
@@ -929,6 +932,9 @@ pub struct Actions {
     pub purse: i32,
     /// `(target_sprite, amount)` thefts pending sync into `ScriptRuntime` (`usize::MAX`: money spent).
     pub stolen: Vec<(usize, i32)>,
+    /// `(npc_sprite, delta)` scene-side NPC money changes (beggar alms `-10`, soldier coin pickup
+    /// `+10`) pending sync into `ScriptRuntime::host.world.entities` before `sync_money_to_scene`.
+    pub npc_money_deltas: Vec<(usize, i32)>,
     /// `(target_sprite, shooter_sprite)` arrow hits on `SpriteKind::Target` (`BOOM` barrels/targets),
     /// drained by the game/script bridge.
     pub target_arrow_hits: Vec<(usize, usize)>,
@@ -1004,6 +1010,7 @@ impl Default for Actions {
             stimuli: Stimuli::default(),
             purse: 0,
             stolen: Vec::new(),
+            npc_money_deltas: Vec::new(),
             target_arrow_hits: Vec::new(),
             auto_continue_melee: true,
             difficulty: 1,
@@ -3937,6 +3944,32 @@ impl Scene {
         )
     }
 
+    /// One side glance of NPC `i` (soldier elements `0x87` left / `0x88` right → anims 205 / 204
+    /// alert, 203 / 202 calm, `0x4a2590`) [bin]; false if the sprite lacks them.
+    pub fn npc_glance(&mut self, i: usize, left: bool, alert: bool) -> bool {
+        let Some(sp) = self.sprites.get(i) else {
+            return false;
+        };
+        if sp.hidden {
+            return false;
+        }
+        let t = AnimTable::new(sp.object());
+        let pick = |a: u16, c: u16| if alert && t.has(a) { Some(a) } else { t.has(c).then_some(c) };
+        let Some(anim) = (if left { pick(205, 203) } else { pick(204, 202) }) else {
+            return false;
+        };
+        self.npc_queue(i, &[NpcAct { anim, face: None, effect: NpcEffect::None }])
+    }
+
+    /// Soldier element `0x77` (`FUN_0048d1b0`: order/anim `0xce` = 206, the pointing anim), posted
+    /// by `FUN_004130b0` after the turn to the point [bin]; false if the sprite lacks it.
+    pub fn npc_point(&mut self, i: usize) -> bool {
+        if self.sprites.get(i).is_none_or(|s| s.hidden) {
+            return false;
+        }
+        self.npc_queue(i, &[NpcAct { anim: crate::ai::radio::POINT_ANIM, face: None, effect: NpcEffect::None }])
+    }
+
     /// Cancel an in-progress side-glance animation (`202..=205`, `NpcEffect::None`) so an urgent
     /// AI event (spotting a hero, alarm, body) can interrupt the glance immediately.
     pub fn npc_cancel_glance(&mut self, i: usize) {
@@ -4819,6 +4852,31 @@ impl Scene {
             ticks,
             peak,
             landed: None,
+            beggar_ignored: false,
+        };
+        self.actions.projectiles.push(p);
+        self.place_missile(&p, now);
+    }
+
+    /// Toss one alms coin (`FUN_0048e870` `0x48eae3..0x48eb6d`): solver `(height = 1.0, gravity = 0.1)`,
+    /// with `+0xfc` (`beggar_ignored = true`) set immediately so guards ignore it [bin].
+    pub(crate) fn launch_alms_coin(&mut self, giver: usize, from: (f32, f32, f32), to: (f32, f32)) {
+        let now = self.actions.now;
+        let peak = 1.0f32;
+        let ticks = (items::solver_steps(peak, 0.1) + 1) * items::SEGMENT_TICKS;
+        let sprite = self.take_prop(items::Prop::Coin);
+        let p = Projectile {
+            kind: Missile::Coin,
+            sprite: sprite.unwrap_or(usize::MAX),
+            shooter: giver,
+            target: usize::MAX,
+            from,
+            to: (to.0, to.1, 0.0),
+            start: now,
+            ticks,
+            peak,
+            landed: None,
+            beggar_ignored: true,
         };
         self.actions.projectiles.push(p);
         self.place_missile(&p, now);
@@ -5038,6 +5096,7 @@ impl Scene {
             ticks,
             peak,
             landed: None,
+            beggar_ignored: false,
         };
         self.actions.projectiles.push(p);
         self.place_arrow(&p, now);
@@ -5726,6 +5785,7 @@ impl Actions {
             w.u64(p.ticks);
             w.f32(p.peak);
             w.opt(p.landed.as_ref(), |w, &t| w.u64(t));
+            w.bool(p.beggar_ignored);
         });
         w.vec(&self.stimuli.noises, |w, &(pos, rad, src)| {
             w.f32_pair(pos);
@@ -5754,6 +5814,10 @@ impl Actions {
         w.vec(&self.stolen, |w, &(t, a)| {
             w.usize(t);
             w.i32(a);
+        });
+        w.vec(&self.npc_money_deltas, |w, &(t, d)| {
+            w.usize(t);
+            w.i32(d);
         });
         self.items.serialize(w);
         self.shields.serialize(w);
@@ -5987,6 +6051,7 @@ impl Actions {
                 ticks: r.u64()?,
                 peak: r.f32()?,
                 landed: r.opt(|r| r.u64())?,
+                beggar_ignored: r.bool()?,
             })
         })?;
         self.stimuli = Stimuli {
@@ -6011,6 +6076,7 @@ impl Actions {
         self.events = r.vec(read_action_event)?;
         self.purse = r.i32()?;
         self.stolen = r.vec(|r| Ok((r.usize()?, r.i32()?)))?;
+        self.npc_money_deltas = r.vec(|r| Ok((r.usize()?, r.i32()?)))?;
         self.items.restore(r)?;
         self.shields.restore(r)?;
         self.auto_continue_melee = r.bool()?;

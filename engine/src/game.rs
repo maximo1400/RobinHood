@@ -1363,10 +1363,9 @@ pub fn hero_held(scene: &Scene, h: usize) -> bool {
         })
 }
 
-/// Body hit box around a character's feet, intersected with its drawn frame: a standing figure is
-/// about 28×70 px, a lying one about 60×30 px. The frame rectangle alone also covers empty space,
-/// weapons and shadows, so a corpse's frame swallowed the cursor over a live enemy next to it
-/// (playtest) **[inf: sizes measured on the soldier / hero frames]**.
+/// Fallback body box around a character's feet, used only when the sprite bank is not open (the
+/// pixel-exact pick needs it): a standing figure is about 28×70 px, a lying one about 60×30 px
+/// **[eng: no pixels to test]**.
 const BODY_HALF_W: f32 = 14.0;
 const BODY_ABOVE: f32 = 64.0;
 const BODY_BELOW: f32 = 6.0;
@@ -1388,10 +1387,27 @@ fn pick_tier(scene: &Scene, i: usize) -> u8 {
     }
 }
 
-/// True if map point `p` lies on character `i`'s body (frame rectangle ∩ body box at the feet).
+/// True if map point `p` lies on character `i`'s drawn body. Every character class's cursor test
+/// (soldier `0x4a4aa0`, civilian `0x470d00`, PC `0x48af40`) ends in `FUN_005b9e30`: inside the
+/// current frame's rectangle (`FUN_00608400`), the frame is drawn into a scratch surface and the
+/// pixel under the cursor must be neither the transparent key nor the shadow tint (`game+0x4aa6`,
+/// set per lighting mode in `0x4c0510`); shadow pixels count only for a blipped element (byte `+8`,
+/// passed as the third argument) **[bin]**. So the pick is pixel-exact, with no margin and no box.
 pub fn on_body(scene: &Scene, i: usize, p: (f32, f32), tick: u64) -> bool {
     let Some(s) = scene.sprites.get(i) else { return false };
-    if s.hidden || !crate::scene::sprite_contains_point(s, &scene.frame_sizes, p, tick, crate::scene::PICK_TOLERANCE) {
+    if s.hidden {
+        return false;
+    }
+    if let Some(bank) = scene.bank.as_deref() {
+        let Some(pl) = scene.sprite_placement_at(i, tick) else { return false };
+        let (x, y) = (p.0.floor() as i32 - pl.x, p.1.floor() as i32 - pl.y);
+        return match bank.pixel(pl.bank_frame, x, y) {
+            Some(crate::formats::KEY_TRANSPARENT) | None => false,
+            Some(crate::formats::KEY_SHADOW) => scene.is_blipped(i),
+            Some(_) => true,
+        };
+    }
+    if !crate::scene::sprite_contains_point(s, &scene.frame_sizes, p, tick, crate::scene::PICK_TOLERANCE) {
         return false;
     }
     let lying = pick_tier(scene, i) == 1;
@@ -2473,8 +2489,54 @@ mod tests {
                 assert_eq!(pick_character(&scene, p, 0), Some(v), "dy {dy}: the live enemy must win");
             }
         }
-        // Far above the standing enemy's body box nothing is picked even inside his frame.
-        assert!(!on_body(&scene, v, (fv.0 + BODY_HALF_W + 2.0, fv.1 - 30.0), 0));
+    }
+
+    /// The cursor pick is pixel-exact (`FUN_005b9e30`): inside the drawn frame, a transparent or
+    /// shadow pixel misses and any other pixel hits; shadow pixels hit only a blipped element.
+    #[test]
+    fn cursor_pick_is_pixel_exact() {
+        let Some(gd) = crate::gamedata::test_game_data() else {
+            return;
+        };
+        let mut scene = Scene::load(&gd, "H01_Lin_VL").unwrap();
+        let bank = scene.bank.clone().expect("sprite bank");
+        let mut npcs: Vec<usize> = scene.actions.npcs.keys().copied().collect();
+        npcs.sort_unstable();
+        let v = npcs.into_iter().find(|&v| !scene.sprites[v].hidden).unwrap();
+        scene.set_blipped(v, false);
+        let pl = scene.sprite_placement_at(v, 0).unwrap();
+        let (w, h, px) = bank.decode_565(pl.bank_frame).unwrap();
+        let at = |k: usize| ((pl.x + (k % w as usize) as i32) as f32 + 0.5, (pl.y + (k / w as usize) as i32) as f32 + 0.5);
+        let (mut hit, mut miss, mut shadow) = (0, 0, None);
+        for (k, &c) in px.iter().enumerate() {
+            let on = on_body(&scene, v, at(k), 0);
+            match c {
+                crate::formats::KEY_TRANSPARENT => {
+                    assert!(!on, "transparent pixel {k} picked");
+                    miss += 1;
+                }
+                crate::formats::KEY_SHADOW => {
+                    assert!(!on, "shadow pixel {k} picked");
+                    shadow = Some(k);
+                }
+                _ => {
+                    assert!(on, "opaque pixel {k} missed");
+                    hit += 1;
+                }
+            }
+        }
+        assert!(hit > 0 && miss > 0, "{w}x{h}: {hit} hits, {miss} misses");
+        // Just outside the frame: no tolerance margin.
+        assert!(!on_body(&scene, v, (pl.x as f32 - 0.5, pl.y as f32 + h as f32 / 2.0), 0));
+        if let Some(k) = shadow {
+            // Same frame, blipped flag set: the shadow pixel now picks (frames swapped back so
+            // only the flag differs).
+            let blip_rhs = scene.blip_rhs.take();
+            scene.set_blipped(v, true);
+            assert_eq!(scene.sprite_placement_at(v, 0), Some(pl));
+            assert!(on_body(&scene, v, at(k), 0), "a blipped element picks on its shadow");
+            scene.blip_rhs = blip_rhs;
+        }
     }
 
     #[test]

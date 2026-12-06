@@ -596,7 +596,7 @@ around him and sends them searching. Rank is `profile.cpf` section 4 `+0x58` (0 
   gets `0x26` and searches `FUN_0043a220(point, 300, 0x10 | 2 if officer–point > 100, 666)`; officer
   `0x69` 30 ticks → duty. Kind 3 adds `0x40` and spreads points along the missing man's route **[not
   modelled]**.
-- Engine-only **[inf]**: report 30 ticks, pointing 40 ticks (the original ends them on messages / the anim);
+- Round 29 **[bin]**: 0x7a → 0x60 plays the bark (flags 0x102, timer 150) and ends on its end (event 0x3b) or the timer, sending 0x29 to the officer; the officer's 0x61 / 0x68 turn (element 0x1a) and point (element 0x77 = anim **206**, `FUN_0048d1b0`) and act on its DONE; 0x64 (gather) has no time limit. Engine: `Scene::npc_point` (`radio::POINT_ANIM`), ended on the anim; report 30 ticks stands in for the bark **[inf]**;
   a group that does not gather in 400 ticks is instructed anyway; barks are not emitted.
 
 ### P2-5: the missing search variants **[C]**
@@ -607,7 +607,7 @@ around him and sends them searching. Rank is `profile.cpf` section 4 `+0x58` (0 
   picks. Flag 2 then appends a look from `pos`: with 666 the 4-way look (`FUN_00521d50`, id `0x457`),
   else one look toward `pref` (`FUN_00521c10`).
 - **Lost enemy** (`FUN_0042c9c0` attack substates `0x99`/`0xa3`/…, `FUN_004303e0`): when the enemy is a PC
-  (`type & 0xf == 0xc`) and `FUN_00438cb0(2)` passes (engine: always **[inf]**), bark 4 and
+  (`type & 0xf == 0xc`) and `FUN_00438cb0(2, 0)` passes — base-AI byte `+0x24` ≤ 1, AI `+0x351` clear and AI `+0x338` ≠ 100, all three only ever zeroed by the constructors, so it always passes **[bin]** (`ai::lost_enemy_search_allowed`), bark 4 and
   `FUN_0043a220(last_pos, 300, 0x102, enemy facing +0xd8)`. Engine: `chase` → `start_lost_enemy_search`.
 - Flag `0x100` (`FUN_0043afc0`): the search spot jumps through the nearest door (type-1 object within
   300 px, same layer, direction within ±1 of `pref`) to its far side **[not modelled]**.
@@ -620,11 +620,28 @@ around him and sends them searching. Rank is `profile.cpf` section 4 `+0x58` (0 
   1 → visible again → `FUN_00438aa0` and 2; 2 → 0 once out of range. `FUN_00438aa0`: side = sign of
   cross(bush − guard, heading); alone → `(3, 0x4e CHECKING-AMBUSH-POINT)` with the look anim (element
   `0x86`, `FUN_0043d890`), on DONE back to `0x49`; several uncovered → `0x4c`/`0x4d`, timer 3.
-- Engine **[inf]**: `FUN_00608400` = within 150 px on the same layer; the look lasts 25 ticks.
+- Round 29 **[bin]**: `FUN_00608400` is point-in-AABB; the box (`FUN_005215f0`) is the bush ±(100, 57.358) (100 ground px), and the guard's area and layer must equal the bush's. The look `FUN_0043d890` plays element 0x87 (anim 205 alert / 203 calm) for mode 0 or 0x88 (204 / 202) for mode 1, ending on its DONE. Engine: `ambush::in_bush_box`, `Scene::npc_glance`; a bush with no area (−1) checks the layer only **[inf]**.
 - **Hidden hero**: a mission-start pose 134 / 136 is posture 0x15 / 0x16 (`FUN_004a1450`), which
   `FUN_00489680` never sees [bin] (`Scene::ambush_posture`, round 28, `notes/actions.md`). The engine's own
   crouch-dive (not in Game.exe) keeps the **[inf]** rule: a hero in pose 134–136 on a `BUSH` spot
   (`Scene::bush_hidden`) has visibility 0, except to a guard fighting him within 60 px or checking that bush
   (`0x4e`) within 120 px. `0x4bcec0` is the wasp, not a flush-out, so the original has no reveal at all; the older crouched-in-bush rule (> 20 px) still covers a crouched hero that has
   not dived in.
+
+### Patrol stall audit (all 39 missions) **[C + D]**
+
+- **EmbTut (`EmbTut_FoC_EC`) soldier 58 (`Lancier06_800000eb`, Path 11)** **[C + D]**: not a patrol stall.
+  Path 11 has 10 waypoints (`wp 9 = (474, 614)` → `wp 0 = (880, 609)`), with `[Face(7), Post]` (`op 7` = `Cmd::Post`,
+  `Game.exe` `0x41058c` → `0x41032f` → `0x418600(0xffff)`) on `wp 0`. Soldier 58 unlocks at tick 254, walks all 10
+  waypoints (`wp 9..0`), and posts permanently at `(880, 609)` facing 7 at tick 520. The earlier test sampled positions
+  only after tick 1000; `embtut_soldiers_patrol_merry_men_join_and_gold_wins` now verifies traversal during ticks
+  1..1000 and arrival at `wp 0`.
+- **`BuildingDoor` interior hide stall (`H02_Not_EC` path 16, `S02_Lei_MP` path 4)** **[C]**: in `Game.exe`
+  (`FUN_0051b2a0`, `0x51b4e4..0x51b521`), `FARM` building doors hide the actor (`inside = true`) while traversing
+  the interior walk area; `Ai::step` previously skipped any `Sprite::hidden` NPC, freezing patrols that crossed
+  `BuildingDoor` links (`climb.inside == true`). `Ai::step` now skips hidden sprites only when `!climb.inside`.
+  Across all 39 missions (`patrols_follow_rails_on_walk_areas`, `building_door_patrols_do_not_stall`), 0 patrollers
+  stall (668/685 reach ≥ 2 waypoints within 60 s; the remaining 17 are 15 `Cmd::Post` march-to-post routes and 2
+  long-distance `H05_Lin_EC` routes still on their first finite `Wait`/`Bend` timer at tick 1500).
+
 

@@ -36,10 +36,14 @@
 //! Engine choices **[inf]**: Little John does not walk with a rider (201): a move order makes the
 //! rider get off first. A rider on the hands takes a jump only
 //! when its take-off is within [`LAUNCH_REACH`] of Little John; any other move order makes him get
-//! off (129) first. The get-off point is [`GET_OFF_STEP`] px in front of Little John.
+//! off (129) first.
+//!
+//! Get-off spot **[bin]** (`0x498560..0x4985b6`, `FUN_004f5e50`): the rider is put on Little John's
+//! feet, then walks to the centre of his footprint box pushed clear of the walls; see
+//! [`get_off_spot`].
 
 use super::*;
-use crate::nav::{Caps, LinkKind, PathPoint};
+use crate::nav::{Caps, LinkKind, PathPoint, Vec2};
 use crate::save::codec::{BinReader, BinWriter};
 
 /// Item 10, Little John's third slot in 41 missions [data].
@@ -86,8 +90,88 @@ pub const HANDS_HEIGHT: f32 = 40.0;
 pub const BIG_STEP_FROM_HANDS: i32 = 100;
 /// Farthest jump take-off a rider on the hands jumps from directly **[inf]**.
 pub const LAUNCH_REACH: f32 = 40.0;
-/// Where a rider who gets off lands, in front of Little John **[inf: `FUN_004f5e50` not decoded]**.
-pub const GET_OFF_STEP: f32 = 20.0;
+/// Passes of the get-off push (`FUN_004f5e50`: `CMP CX, 0x32`) [bin].
+pub const GET_OFF_PASSES: usize = 50;
+/// A box corner within this distance behind a wall line is pushed (`0x6787f8` = −0.1f) [bin].
+const GET_OFF_SLACK: f32 = -0.1;
+/// Extra push past the wall line (`0x67749c` = 1.0f) [bin].
+const GET_OFF_CLEAR: f32 = 1.0;
+
+/// `FUN_004f5e50(box, pos, layer)` **[bin]**: push box `(min, max)` out of the wall edges of its layer
+/// until no wall edge both meets the box (`FUN_004ed070` → `FUN_0060ad50`) or crosses the segment from
+/// the box centre to `pos` (`FUN_004ed370` → `FUN_0060a990`). Each pass, for every such wall `a → b`
+/// with unit normal `n` (edge object `+0x34`) and `n · (pos − a) > 0`, each of the 4 corners `c`
+/// (min, max, (max.x, min.y), (min.x, max.y), in that order, the box moving as it goes) with
+/// `d = n · (a − c) > −0.1` moves the box by `(d + 1) · n`. Returns the box centre when a pass finds
+/// no wall, `None` after [`GET_OFF_PASSES`] passes. The walls are the walk-polygon edges with flag 2
+/// (`FUN_004e99e0`, sectors with bit 1); their normal is taken here as the side `pos` is on, which is
+/// the only side the original pushes toward **[inf: stored normal orientation]**.
+pub fn get_off_spot(walls: &[(Vec2, Vec2)], mut lo: Vec2, mut hi: Vec2, pos: Vec2) -> Option<Vec2> {
+    for _ in 0..GET_OFF_PASSES {
+        let centre = ((lo.0 + hi.0) / 2.0, (lo.1 + hi.1) / 2.0);
+        let hits: Vec<(Vec2, Vec2)> = walls
+            .iter()
+            .copied()
+            .filter(|&(a, b)| segs_cross(a, b, centre, pos) || seg_meets_box(a, b, lo, hi))
+            .collect();
+        if hits.is_empty() {
+            return Some(centre);
+        }
+        for (a, b) in hits {
+            let (dx, dy) = (b.0 - a.0, b.1 - a.1);
+            let len = (dx * dx + dy * dy).sqrt();
+            if len <= 0.0 {
+                continue;
+            }
+            let mut n = (-dy / len, dx / len);
+            let side = n.0 * (pos.0 - a.0) + n.1 * (pos.1 - a.1);
+            if side < 0.0 {
+                n = (-n.0, -n.1);
+            } else if side == 0.0 {
+                continue;
+            }
+            for k in 0..4 {
+                let c = match k {
+                    0 => lo,
+                    1 => hi,
+                    2 => (hi.0, lo.1),
+                    _ => (lo.0, hi.1),
+                };
+                let d = n.0 * (a.0 - c.0) + n.1 * (a.1 - c.1);
+                if d > GET_OFF_SLACK {
+                    let m = d + GET_OFF_CLEAR;
+                    lo = (lo.0 + n.0 * m, lo.1 + n.1 * m);
+                    hi = (hi.0 + n.0 * m, hi.1 + n.1 * m);
+                }
+            }
+        }
+    }
+    None
+}
+
+fn cross(o: Vec2, a: Vec2, b: Vec2) -> f32 {
+    (a.0 - o.0) * (b.1 - o.1) - (a.1 - o.1) * (b.0 - o.0)
+}
+
+/// Segments `a b` and `c d` meet (end points included).
+fn segs_cross(a: Vec2, b: Vec2, c: Vec2, d: Vec2) -> bool {
+    let (d1, d2, d3, d4) = (cross(c, d, a), cross(c, d, b), cross(a, b, c), cross(a, b, d));
+    if ((d1 > 0.0 && d2 < 0.0) || (d1 < 0.0 && d2 > 0.0)) && ((d3 > 0.0 && d4 < 0.0) || (d3 < 0.0 && d4 > 0.0)) {
+        return true;
+    }
+    let on = |p: Vec2, q: Vec2, r: Vec2, v: f32| v == 0.0 && r.0 >= p.0.min(q.0) && r.0 <= p.0.max(q.0) && r.1 >= p.1.min(q.1) && r.1 <= p.1.max(q.1);
+    on(c, d, a, d1) || on(c, d, b, d2) || on(a, b, c, d3) || on(a, b, d, d4)
+}
+
+/// Segment `a b` meets box `lo..hi` (inside or crossing an edge).
+fn seg_meets_box(a: Vec2, b: Vec2, lo: Vec2, hi: Vec2) -> bool {
+    let inside = |p: Vec2| p.0 >= lo.0 && p.0 <= hi.0 && p.1 >= lo.1 && p.1 <= hi.1;
+    if inside(a) || inside(b) {
+        return true;
+    }
+    let c = [lo, (hi.0, lo.1), hi, (lo.0, hi.1)];
+    (0..4).any(|i| segs_cross(a, b, c[i], c[(i + 1) % 4]))
+}
 
 /// A move order kept for after the leg-up anims: walk area, point, run.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -410,28 +494,38 @@ impl Scene {
         self.set_legup(base, Some(LegUp::Base { phase: BasePhase::Release, rider: Some(r), since: now, quit, after: base_after }));
     }
 
-    /// Rider `r` back on the ground in front of Little John: standing, free.
-    fn rider_off(&mut self, r: usize, base: usize) {
-        let dir = sprite_dir(&self.sprites[base]);
+    /// Rider `r` back on the ground: put on Little John's feet, standing and free, then (case 20/41,
+    /// `0x498560..0x4985b6`) [`get_off_spot`] from his footprint box placed on Little John's feet;
+    /// on success he walks to it (`+0x80`, `+0x71 = 1`), else he stays on Little John's feet [bin].
+    /// Returns the walk target `(area, point)`.
+    fn rider_off(&mut self, r: usize, base: usize) -> Option<(usize, Vec2)> {
         let (bp, layer) = match self.sprites[base].motion.as_deref() {
             Some(m) => (m.pos, m.layer),
-            None => return,
+            None => return None,
         };
-        let v = crate::anim::dir_vector(dir);
-        let want = (bp.0 + v.0 * GET_OFF_STEP, bp.1 + v.1 * GET_OFF_STEP);
-        let spot = self.nav.as_ref().and_then(|n| n.resolve(want, Some(layer), 16)).filter(|(a, _)| self.nav.as_ref().is_some_and(|n| n.areas[*a].layer == layer));
-        let s = &mut self.sprites[r];
-        if let Some(m) = s.motion.as_deref_mut() {
+        self.place_on(r, base);
+        if let Some(m) = self.sprites[r].motion.as_deref_mut() {
             m.climb.legup = None;
-            if let Some((a, p)) = spot {
-                (m.pos, m.area) = (p, Some(a));
-            }
-            let a = s.rhs.objects[s.object].anchor;
-            s.pos = m.feet();
-            s.origin = (s.pos.0 - a.0 as i32, s.pos.1 - a.1 as i32);
-            s.sort_y = s.pos.1;
         }
+        self.sprites[r].sort_y = self.sprites[r].pos.1;
         self.hero_idle(r);
+        let nav = self.nav.as_ref()?;
+        let walls: Vec<(Vec2, Vec2)> = nav
+            .areas
+            .iter()
+            .filter(|a| a.layer == layer)
+            .flat_map(|a| std::iter::once(&a.outline).chain(a.holes.iter()))
+            .flat_map(|poly| (0..poly.len()).map(move |i| (poly[i], poly[(i + 1) % poly.len()])))
+            .collect();
+        // Mover box `+0x94` **[inf: taken as ± the size-class-0 box]**, on Little John's anchor point
+        // (`FUN_00462920` → `FUN_005bb520`: canvas origin + group point = his feet).
+        let h = nav.size;
+        let lo = (bp.0 - h.0, bp.1 - h.1);
+        let hi = (bp.0 + h.0, bp.1 + h.1);
+        let spot = get_off_spot(&walls, lo, hi, bp)?;
+        nav.resolve(spot, Some(layer), 0)
+            .filter(|(a, _)| nav.areas[*a].layer == layer)
+            .map(|(a, _)| (a, spot))
     }
 
     /// Back to the idle loop if `h` still shows a leg-up anim (a blow or fall keeps its own).
@@ -720,7 +814,7 @@ impl Scene {
                             }
                         }
                         RiderPhase::GetOff if done => {
-                            self.rider_off(h, base);
+                            let spot = self.rider_off(h, base);
                             let (quit, bafter) = match self.legup_of(base) {
                                 Some(LegUp::Base { quit, after, .. }) => (quit, after),
                                 _ => (true, None),
@@ -734,6 +828,10 @@ impl Scene {
                             }
                             if let Some(g) = after {
                                 self.order_move_into(&[h], g.area, g.pos, g.run);
+                            } else if let Some((a, p)) = spot
+                                && ((p.0 - self.sprites[h].pos.0 as f32).abs() >= 1.0 || (p.1 - self.sprites[h].pos.1 as f32).abs() >= 1.0)
+                            {
+                                self.order_move_into(&[h], a, p, false);
                             }
                         }
                         _ => {}

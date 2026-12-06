@@ -210,7 +210,9 @@ Engine: `render::ko_star_picc`, `ko_star_targets` (NPCs and heroes in `KnockedOu
 hidden), `draw_ko_stars` (called after the scene in `main.rs`, and in `rhui`). Titbits are centred
 `TITBIT_ABOVE_HEAD` = 10 px above `Scene::head_point` (`Sprite::head_point_at`): lying (KO, dead, tied)
 → canvas origin + group point; the engine holds the fall anim 44 (its last frame is the 48 pose), whose
-groups have no point, so the point of anim 48 (else 0x6c) with the same facing is used **[inf]**; no
+groups have no point, so the point of anim 48 (else 0x6c) with the same facing is used **[inf]**. Round 29 **[bin]**:
+the type-1 titbit is drawn only while the current action is 0x30 / 0x6c / 0x73 (`FUN_0047ac60`) = KO_LIE 48 /
+KO_LIE_SWORD 108 / KO_LIE_BOW 115, not during the fall (`render::ko_lying_pose`); no
 authored point → feet − 5; crouched mover → feet − 25; else feet − 45 (exhaustion titbit) [bin]. Frame
 step every 3 ticks [bin], phase offset by sprite index instead of `rand()` **[inf]**. Tied bodies keep
 their stars **[inf]**. Test `render::tests::ko_stars_anchor_on_lying_head_point` (`RH_SHOT_DIR=dir` writes
