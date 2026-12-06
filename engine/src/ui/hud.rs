@@ -19,15 +19,15 @@ use crate::script::world::Objective;
 use crate::text::{TextRenderer, TextSystem, mission_to_red_code, wrap_text};
 use crate::ui::UiAction;
 use crate::ui::assets::{
-    BTN_CROUCH, BTN_FOV, BTN_HORN, BTN_MENU, BTN_MINIMAP_TOGGLE, BTN_OBJECTIVES, BTN_SELECT_ALL,
-    BTN_STAND, BTN_ZOOM_IN, BTN_ZOOM_OUT, CUR_ATTACK, CUR_ATTACK_RED, CUR_BLOCKED, CUR_JUMP_DOWN, CUR_JUMP_UP,
-    CUR_CANCEL_X, CUR_DEFAULT, CUR_DOOR, CUR_HAND, CUR_HOVER_UI, CUR_KO, CUR_LOCKED, CUR_RUN,
-    CUR_SELECT_HEROES, CUR_TALK, CUR_TARGET_GREEN, CUR_TARGET_RED, CUR_WALK, HUD_BOTTOM_CENTER,
-    HUD_BOTTOM_FILLER, HUD_BOTTOM_LEFT, HUD_BOTTOM_RIGHT, HUD_TOP_LEFT, HUD_TOP_RIGHT, PIC_HP_DARK,
-    PICC_ACTION_ICONS, PIC_ITEM_MARKER_ARROW,
-    PORTRAIT_JOHN, PORTRAIT_MARIAN, PORTRAIT_MERRY_A, PORTRAIT_MERRY_B, PORTRAIT_MERRY_C,
-    PORTRAIT_ROBIN, PORTRAIT_STUTELEY, PORTRAIT_TUCK, PORTRAIT_WILL, RectI, UiTextures, WidgetState,
-    bttn_size, menu_text,
+    BTN_CLOVER, BTN_CROUCH, BTN_FOV, BTN_HORN, BTN_MENU, BTN_MINIMAP_TOGGLE, BTN_OBJECTIVES,
+    BTN_SELECT_ALL, BTN_STAND, BTN_ZOOM_IN, BTN_ZOOM_OUT, CUR_ATTACK, CUR_ATTACK_RED, CUR_BLOCKED,
+    CUR_CANCEL_X, CUR_DEFAULT, CUR_DOOR, CUR_HAND, CUR_HAND_DISABLED, CUR_HOVER_UI, CUR_JUMP_DOWN,
+    CUR_JUMP_UP, CUR_KO, CUR_LOCKED, CUR_RUN, CUR_SELECT_HEROES, CUR_TALK, CUR_TARGET_GREEN,
+    CUR_TARGET_RED, CUR_WALK, HUD_BOTTOM_CENTER, HUD_BOTTOM_FILLER, HUD_BOTTOM_LEFT,
+    HUD_BOTTOM_RIGHT, HUD_TOP_LEFT, HUD_TOP_RIGHT, PIC_HP_DARK, PIC_ITEM_MARKER_ARROW,
+    PICC_ACTION_ICONS, PORTRAIT_JOHN, PORTRAIT_MARIAN, PORTRAIT_MERRY_A, PORTRAIT_MERRY_B,
+    PORTRAIT_MERRY_C, PORTRAIT_ROBIN, PORTRAIT_STUTELEY, PORTRAIT_TUCK, PORTRAIT_WILL, RectI,
+    UiTextures, WidgetState, bttn_size, menu_text, slot_for_bttn,
 };
 use anyhow::Result;
 use sdl3::event::Event;
@@ -52,6 +52,8 @@ pub enum CursorKind {
     Knockout,
     Bow,
     Interact,
+    /// Greyed-out hand with red arrow (`CUR 0x5c`): bonus the hero cannot take (`0x4b2a55`).
+    InteractDisabled,
     Talk,
     Door,
     Locked,
@@ -78,6 +80,7 @@ impl CursorKind {
             Self::Knockout => CUR_KO,
             Self::Bow => CUR_TARGET_GREEN,
             Self::Interact => CUR_HAND,
+            Self::InteractDisabled => CUR_HAND_DISABLED,
             Self::Talk => CUR_TALK,
             Self::Door => CUR_DOOR,
             Self::Locked => CUR_LOCKED,
@@ -101,6 +104,8 @@ pub struct HudHero {
     pub hp: f32,
     pub max_hp: f32,
     pub selected: bool,
+    /// Saved by a four-leaved clover and lying knocked out (`Scene::hero_lucky`).
+    pub lucky: bool,
     pub world_pos: (f32, f32),
 }
 
@@ -250,6 +255,21 @@ struct HudButtonLayout {
     fallback_tip: &'static str,
 }
 
+/// Minimap dot category (`RHminimap.cpp` `0x54b8ee..0x54bb27`, `DEFAULT.RES PICC 0x1e`) [obs].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MinimapDotKind {
+    /// Blipped NPC (`actor+8 != 0`, `PICC 0x1e` frame 3 — grey).
+    Blipped,
+    /// Unblipped enemy soldier (`PICC 0x1e` frame 4 — red).
+    Enemy,
+    /// Unblipped boss/armoured enemy (`PICC 0x1e` frame 7 — purple).
+    Boss,
+    /// Unblipped allied soldier or extra PC (`PICC 0x1e` frame 10 — green).
+    Ally,
+    /// Unblipped civilian (`PICC 0x1e` frame 13 — blue).
+    Civilian,
+}
+
 /// In-game HUD overlay and mouse/keyboard UI router.
 pub struct Hud {
     pub mission_name: String,
@@ -262,7 +282,7 @@ pub struct Hud {
     pub action_slots: Vec<HudActionSlot>,
     /// Lead hero (the one G/H/J arm first); his slots come first.
     pub action_owner: Option<usize>,
-    pub actor_dots: Vec<((f32, f32), bool)>, // (world_pos, is_ally)
+    pub actor_dots: Vec<((f32, f32), MinimapDotKind)>,
     pub objectives: Vec<HudObjective>,
     pub show_objectives: bool,
     pub show_minimap: bool,
@@ -279,6 +299,9 @@ pub struct Hud {
     /// Whether Robin's purse (`Order::ThrowPurse`) can be armed (`FUN_00456d20`: requires `£50` in
     /// campaign missions; unrestricted in standalone missions).
     pub purse_available: bool,
+    /// Four-leaved clovers held by the band (`Scene::clovers()`, campaign counter 0;
+    /// `Game.exe` `FUN_004c8140` formats `Level.res TEXT 0xf443b[245]` `"Clover: %i"`).
+    pub clovers: i32,
     pub cursor: CursorKind,
     pub draw_cursor: bool,
     pub mouse_pos: (f32, f32),
@@ -320,6 +343,7 @@ impl Hud {
             quick_action_playing: false,
             paused: false,
             purse_available: true,
+            clovers: scene.clovers(),
             cursor: CursorKind::Default,
             draw_cursor: true,
             mouse_pos: (512.0, 384.0),
@@ -359,9 +383,10 @@ impl Hud {
         }
     }
 
-    /// Synchronize hero positions, selection state, and actor blips from `scene`.
+    /// Synchronize hero positions, selection state, clovers, and actor blips from `scene`.
     pub fn sync_from_scene(&mut self, scene: &Scene, selected_sprites: &[usize], tick: u64) {
         self.map_size = (scene.backdrop.width.max(1), scene.backdrop.height.max(1));
+        self.clovers = scene.clovers();
         let prev_hp: Vec<(usize, f32, f32)> = self
             .heroes
             .iter()
@@ -392,15 +417,33 @@ impl Hud {
                 hp,
                 max_hp,
                 selected,
+                lucky: scene.hero_lucky(sprite_idx),
                 world_pos: pos,
             });
         }
 
         self.actor_dots.clear();
-        for actor in &scene.actors {
-            let is_ally = actor.ally;
-            let pos = (actor.x as f32, actor.y as f32);
-            self.actor_dots.push((pos, is_ally));
+        for (si, s) in scene.sprites.iter().enumerate() {
+            if s.kind != SpriteKind::Actor || s.hidden {
+                continue;
+            }
+            let pos = s
+                .motion
+                .as_deref()
+                .map(|m| m.pos)
+                .or_else(|| s.walk_state(tick).map(|w| (w.pos.0 as f32, w.pos.1 as f32)))
+                .unwrap_or((s.pos.0 as f32, s.pos.1 as f32));
+            let kind = if scene.is_blipped(si) {
+                MinimapDotKind::Blipped
+            } else {
+                match scene.actor_of_sprite(si) {
+                    Some(a) if a.kind == crate::formats::actors::ActorKind::Civilian => MinimapDotKind::Civilian,
+                    Some(a) if a.ally || a.kind == crate::formats::actors::ActorKind::Pc => MinimapDotKind::Ally,
+                    Some(a) if a.class_code.as_deref().is_some_and(|c| c.starts_with("VP")) => MinimapDotKind::Boss,
+                    _ => MinimapDotKind::Enemy,
+                }
+            };
+            self.actor_dots.push((pos, kind));
         }
     }
 
@@ -890,6 +933,9 @@ impl Hud {
             self.draw_objectives(canvas, tr, sys, vw)?;
         }
 
+        // 4b. Band clover counter (top-left, right of the ivy corner; `FUN_004c8140` `TEXT 0xf443b[245]`)
+        self.draw_clover_counter(canvas, tex, tr, sys)?;
+
         // 5. Action buttons
         for btn in self.button_layouts(sys) {
             let active = matches!(
@@ -1023,6 +1069,22 @@ impl Hud {
                         )?;
                     }
                 }
+            }
+
+            if hero.lucky
+                && let Some(entry) = sys.default_res.get(BTN_CLOVER)
+                && let Some((sl, img)) = slot_for_bttn(entry, WidgetState::Normal)
+            {
+                // Clover-saved hero badge (`RHWidgetPortrait.cpp` `0x48fd19` / `0x5d8e14`: `BTTN 0x0a5`).
+                let (cw, ch) = (24.0f32, 28.0f32);
+                tex.draw_res_rect(
+                    canvas,
+                    BTN_CLOVER,
+                    sl,
+                    img,
+                    None,
+                    FRect::new(rect.x as f32 + rect.w as f32 - cw - 4.0, rect.y as f32 + 4.0, cw, ch),
+                )?;
             }
 
             if hero.selected {
@@ -1175,14 +1237,17 @@ impl Hud {
         let sx = inner.w as f32 / self.map_size.0.max(1) as f32;
         let sy = inner.h as f32 / self.map_size.1.max(1) as f32;
 
-        // Actor dots (soldiers red, allies blue-green)
-        for &((wx, wy), is_ally) in &self.actor_dots {
+        // Actor dots (`RHminimap.cpp` `0x54b8ee..0x54bb27`, `DEFAULT.RES PICC 0x1e`):
+        // blipped NPCs grey (3), enemies red (4), bosses purple (7), allies green (10), civilians blue (13).
+        for &((wx, wy), kind) in &self.actor_dots {
             let mx = inner.x as f32 + (wx * sx).clamp(1.0, (inner.w - 3) as f32);
             let my = inner.y as f32 + (wy * sy).clamp(1.0, (inner.h - 3) as f32);
-            canvas.set_draw_color(if is_ally {
-                Color::RGBA(96, 198, 224, 210)
-            } else {
-                Color::RGBA(212, 54, 42, 215)
+            canvas.set_draw_color(match kind {
+                MinimapDotKind::Blipped => Color::RGBA(128, 128, 128, 220),
+                MinimapDotKind::Enemy => Color::RGBA(212, 54, 42, 215),
+                MinimapDotKind::Boss => Color::RGBA(168, 72, 220, 225),
+                MinimapDotKind::Ally => Color::RGBA(80, 200, 96, 215),
+                MinimapDotKind::Civilian => Color::RGBA(64, 176, 224, 215),
             });
             let _ = canvas.fill_rect(FRect::new(mx - 1.0, my - 1.0, 3.0, 3.0));
         }
@@ -1359,6 +1424,99 @@ impl Hud {
         canvas.set_draw_color(Color::RGBA(156, 128, 72, 220));
         let _ = canvas.draw_rect(FRect::new(bx as f32, by as f32, bw as f32, bh as f32));
         tr.draw_line(canvas, font, &text, bx + 10, by + 5)?;
+        Ok(())
+    }
+
+    /// Format the band's clover counter label from `Level.res TEXT 0xf443b[245]` (`"Clover: %i"`,
+    /// used by `FUN_004c8140` at `0x4c825f`).
+    pub fn format_clover_label(sys: &TextSystem, count: i32) -> String {
+        let tmpl = menu_text(sys, 245);
+        if tmpl.contains("%i") {
+            tmpl.replacen("%i", &count.to_string(), 1)
+        } else if tmpl.contains("%d") {
+            tmpl.replacen("%d", &count.to_string(), 1)
+        } else if !tmpl.trim().is_empty() {
+            format!("{} {count}", tmpl.trim())
+        } else {
+            format!("Clover: {count}")
+        }
+    }
+
+    /// Screen rectangle of the top-left clover counter badge (sits right of `HUD_TOP_LEFT` `46x63`
+    /// and above the Objectives panel at `y = 68`).
+    pub fn clover_counter_rect(&self, sys: &TextSystem) -> RectI {
+        let label = Self::format_clover_label(sys, self.clovers);
+        let font = sys
+            .font("MenuButtonEnabled")
+            .or_else(|| sys.font("Tooltips"))
+            .or_else(|| sys.font("PopupScroll"));
+        let tw = font.map_or(label.len() as i32 * 8, |f| f.measure_line(&label));
+        let th = font.map_or(14, |f| f.height as i32);
+        let icon_w = 22;
+        let gap = 7;
+        let pad_x = 10;
+        let bw = (pad_x * 2 + icon_w + gap + tw).max(112);
+        let bh = (th + 12).max(32);
+        RectI::new(52, 12, bw, bh)
+    }
+
+    fn draw_clover_counter<T: RenderTarget<Context = C>, C>(
+        &self,
+        canvas: &mut Canvas<T>,
+        tex: &mut UiTextures<'_, C>,
+        tr: &mut TextRenderer<'_, C>,
+        sys: &TextSystem,
+    ) -> Result<()> {
+        let rect = self.clover_counter_rect(sys);
+        let label = Self::format_clover_label(sys, self.clovers);
+        let font = sys
+            .font("MenuButtonEnabled")
+            .or_else(|| sys.font("Tooltips"))
+            .or_else(|| sys.font("PopupScroll"));
+
+        canvas.set_blend_mode(BlendMode::Blend);
+        // Dark parchment plate matching the objectives panel and paused badge
+        canvas.set_draw_color(Color::RGBA(22, 19, 13, 210));
+        let _ = canvas.fill_rect(rect.to_frect());
+        canvas.set_draw_color(if self.clovers > 0 {
+            Color::RGBA(156, 128, 72, 230)
+        } else {
+            Color::RGBA(104, 90, 62, 175)
+        });
+        let _ = canvas.draw_rect(rect.to_frect());
+
+        // Four-leaved clover icon (`DEFAULT.RES BTTN 0x0a5`, 33x39 scaled to 22x26)
+        let icon_w = 22i32;
+        let icon_h = 26i32;
+        let ix = rect.x + 10;
+        let iy = rect.y + (rect.h - icon_h) / 2;
+        let state = if self.clovers > 0 {
+            WidgetState::Normal
+        } else {
+            WidgetState::Disabled
+        };
+        if let Some(entry) = sys.default_res.get(BTN_CLOVER)
+            && let Some((sl, img)) = slot_for_bttn(entry, state)
+        {
+            tex.draw_res_rect(
+                canvas,
+                BTN_CLOVER,
+                sl,
+                img,
+                None,
+                FRect::new(ix as f32, iy as f32, icon_w as f32, icon_h as f32),
+            )?;
+        }
+
+        let tx = ix + icon_w + 7;
+        if let Some(f) = font {
+            let ty = rect.y + (rect.h - f.height as i32) / 2;
+            tr.draw_line(canvas, f, &label, tx, ty)?;
+        } else {
+            let ty = rect.y + (rect.h - 10) / 2;
+            canvas.set_draw_color(Color::RGBA(240, 224, 176, 255));
+            let _ = canvas.draw_debug_text(&label, FPoint::new(tx as f32, ty as f32));
+        }
         Ok(())
     }
 
@@ -1798,5 +1956,60 @@ mod tests {
         let unpaused_px = render_top_center(false, false);
         let paused_px = render_top_center(true, true);
         assert_ne!(unpaused_px, paused_px, "paused=true should render a visible top-center PAUSED badge");
+    }
+
+    #[test]
+    fn clover_counter_syncs_formats_and_renders_cleanly() {
+        let Some(gd) = test_game_data() else { return };
+        let sys = TextSystem::load(&gd).unwrap();
+        let mut scene = Scene::load(&gd, "H01_Lin_VL").unwrap();
+        let h = scene.heroes()[0];
+        scene.world.bonuses.clovers = 3;
+        scene.world.bonuses.lucky.insert(h);
+
+        let mut hud = Hud::new(&gd, &sys, &scene).unwrap();
+        hud.draw_cursor = false;
+        hud.set_view_size(1024, 768);
+        hud.sync_from_scene(&scene, &[h], 0);
+        assert_eq!(hud.clovers, 3);
+        assert!(hud.heroes[0].lucky);
+        assert_eq!(Hud::format_clover_label(&sys, 3), "Clover: 3");
+
+        let r = hud.clover_counter_rect(&sys);
+        // Sits right of HUD_TOP_LEFT (46x63), above Objectives (y=68), and left of Popups (x>=264 at 1024).
+        assert!(r.x >= 46 && r.y + r.h < 68 && r.x + r.w < 264, "clover rect: {r:?}");
+        assert_eq!(CursorKind::InteractDisabled.cur_id(), CUR_HAND_DISABLED);
+
+        let cam = Camera::centered_on(
+            (scene.backdrop.width as f32 / 2.0, scene.backdrop.height as f32 / 2.0),
+            (1024, 768),
+            1.0,
+        );
+        let mut render_badge = |clovers: i32| -> Vec<u8> {
+            let mut canvas = Canvas::from_surface(
+                sdl3::surface::Surface::new(1024, 768, sdl3::pixels::PixelFormat::ABGR8888).unwrap(),
+            )
+            .unwrap();
+            let tc = canvas.texture_creator();
+            let mut tex = UiTextures::new(&tc);
+            let mut tr = TextRenderer::new(&tc);
+            hud.clovers = clovers;
+            canvas.set_draw_color(Color::RGBA(0, 0, 0, 255));
+            canvas.clear();
+            hud.draw(&mut canvas, &mut tex, &mut tr, &sys, &cam, 0).unwrap();
+            let shot = canvas
+                .read_pixels(Some(sdl3::rect::Rect::new(r.x, r.y, r.w as u32, r.h as u32)))
+                .unwrap()
+                .convert_format(sdl3::pixels::PixelFormat::RGBA32)
+                .unwrap();
+            let (w, h_px, pitch) = (shot.width() as usize, shot.height() as usize, shot.pitch() as usize);
+            shot.with_lock(|px| {
+                (0..h_px).flat_map(|y| px[y * pitch..y * pitch + w * 4].to_vec()).collect()
+            })
+        };
+
+        let zero_px = render_badge(0);
+        let three_px = render_badge(3);
+        assert_ne!(zero_px, three_px, "clover counter pixels must change with clover count");
     }
 }

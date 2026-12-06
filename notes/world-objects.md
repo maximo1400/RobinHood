@@ -119,14 +119,22 @@ Tags: **[obs]** observed in Game.exe or game files, **[inf]** inferred, **[unk]*
 ### 6a. Who may take a bonus (playtest fix) [bin]
 - Bonus vfunc `+0x6c` = `FUN_004a78c0` ("can take"): a clover (subtype `0xe`) is refused when campaign counter 0 > 9 (cap **10**); then `FUN_004b2420`: a bonus without an inventory item (`FUN_004a7240` → 0: gold, clover, shield, relics) is always allowed; an item only when the hero has its slot (`FUN_0049d4f0`, profile slots `+0x48..`, item 13 falls back to 14) **and** room (`FUN_0049d5e0` max − vfunc `+0xe4` count > 0).
 - Pickup (PC dispatcher `0x497982`, jump tables `0x49b0dc` / `0x49b0c0` on subtype − 7): the default case `0x497b0b` calls `FUN_0049fbf0(item, 1)`: the taker gets `min(room, amount)`; if amount > room the element **stays** with `amount − room`, else it is removed. Only the taker gets anything (the old engine party fallback was wrong).
-- Engine: `Scene::can_collect_bonus` / `Scene::pick_up_bonus` (`actions/items.rs`); `order_collect_bonus` refuses heroes that cannot take it; arrivals of walk-to-collect orders go through `BonusSystem::take_arrivals` → `pick_up_bonus`; a partial take keeps the element (`BonusSystem::leave_rest`, the value is saved). The cursor shows `Cancel` instead of `Interact` over a bonus the first selected hero cannot take **[inf]** (the vfunc `+0x6c` caller for the cursor was not traced).
+- Engine: `Scene::can_collect_bonus` / `Scene::pick_up_bonus` (`actions/items.rs`); `order_collect_bonus` refuses heroes that cannot take it; arrivals of walk-to-collect orders go through `BonusSystem::take_arrivals` → `pick_up_bonus`; a partial take keeps the element (`BonusSystem::leave_rest`, the value is saved).
+- **Bonus cursor (`0x4cc29f..0x4cc44f` → `RHElementBonus::vfunc+0x18` `0x4a7840` → `0x4b23c0` → `vfunc+0x1c` `0x4b29c0`) [bin]**:
+  - `0x4a7851` returns false when no hero is selected (cursor falls through to ground); `0x4a785a` / `0x4b23de` also reject `[game+0x4a00] > 1` (multi-selection) and `0x4a7897` rejects subtype `0x12` (shield).
+  - `0x4b2a4a` calls `vfunc+0x6c` (`FUN_004a78c0`, `can_collect_bonus`): when false, sets **`CUR 0x5c`** (greyed-out hand with red arrow, `hot = (17, 34)` — NOT `CUR 0x1d` blue X); when true, sets `CUR 0x5b` (`CUR_HAND`) for relics (`0x4b2d70` true) or `CUR 0xca..=0xce` (hand with digits 1..5, `0x4b2aa6..0x4b2b34`) for normal bonuses `0x0e..=0x19` with value `1..=5` (else `0x5b`).
+  - Engine (`game.rs::context_cursor`): falls through when `selected` is empty (`0x4a7851`), shows `CursorKind::Interact` (`CUR 0x5b`) when `can_collect_bonus` is true and `CursorKind::InteractDisabled` (`CUR 0x5c`, `0x4b2a55`) when false **[bin]**; retains `selected.first()` for multi-selection to stay consistent with `main.rs` bonus click dispatch **[eng]**.
 
 ### 6b. Four-leaved clover (`BONUS_FourLeavedClover`, kind 10, subtype `0xe`) [bin]
 - Pickup `0x497989`: `FUN_00450b60(0, value)` adds to campaign counter 0 (`campaign+0x94`; `FUN_00452030(0)` reads it), element removed. Refused at 10.
-- Use: PC health-damage vfunc `+0xbc` (`0x49fa20`): when the blow ≥ current health, the hero is not already lucky (`+0x600` → `+0x16`, `FUN_0049f510`), is **named** (vfunc `+0xf8` → profile `+0x35`: Robin, RobinTown, LittleJohn, Tuck, Stuteley, Will, Marian; not the MerryMen) and clovers ≥ 1: set lucky, health 5 (`+0xd4`), KO 300 (`+0xdc`; `0x49b9c0` pins KO at 300 while lucky), three FX (`FUN_005492a0(3, self, i)`), `+0x44(3)`, clovers − 1 (`0x49fb6a`). While lucky, lethal damage is ignored. So the clover is not a revive: it turns a death into a KO that lasts for the rest of the mission.
-- Mission end: `FUN_004e3260` → `FUN_004a05a0`: flag cleared, KO 0, sound 0x13, health 50.
-- Engine: `Scene::clover_saves` (hook in `on_hero_hit`), `BonusSystem::{clovers, lucky}` (mission save v10), `Campaign::clovers` (campaign text save `clovers = N`, carried into the mission by `main.rs`, absorbed by `GameFlow::absorb_script`), `Scene::restore_lucky_heroes`, HUD getter `Scene::clovers()`.
-- **[inf]/open**: a teammate reviving a lucky hero is allowed (the flag drops when he is up); the "Oh! Quelle chance!" string (`0x6aab64`) and the HUD readers of counter 0 are not traced (`0x54c800` is the mission-select money window, not the HUD); the engine does not call `restore_lucky_heroes` at mission end yet (hero health is not carried between missions).
+- Use: PC health-damage vfunc `+0xbc` (`0x49fa20`): when the blow ≥ current health, the hero is not already lucky (`+0x600` → `+0x16`, `FUN_0049f510`), is **named** (vfunc `+0xf8` → profile `+0x35`: Robin, RobinTown, LittleJohn, Tuck, Stuteley, Will, Marian; not the MerryMen) and clovers ≥ 1: set lucky, health 5 (`+0xd4`), KO 300 (`+0xdc`; `0x49b9c0` pins KO at 300 while lucky), clear the 3 action slots (`FUN_005492a0(3, self, 0..=2)` → `0x5460c0`), slide portrait (`[esi+0x4ec]->0x5d73d0`) to reveal `BTTN 0x0a5` (clover revive button, `[portrait+0x5fc]`, `0x48fd19` / `0x5d8df4..0x5d8eb2`), `+0x44(3)`, clovers − 1 (`0x49fb6a`). While lucky, lethal damage is ignored. So the clover is not a revive: it turns a death into a KO that lasts until revived via `BTTN 0x0a5` (`0x5d8353`) or mission end.
+- **HUD counter & "lucky" message/bark [bin]**:
+  - `FUN_005105d0` (`0x51061b`) → `FUN_004c8140` (`0x4c8140..0x4c837a`) draws `Level.res TEXT 0xf443b[244]` (`"Money: £%i"`, counter 1) at `(0, 0)` and `Level.res TEXT 0xf443b[245]` (`"Clover: %i"`, counter 0) at `(0, 15)` via `0x5c8570` (`Titbits`/`Background`).
+  - `0x6aab64` `"Oh! Quelle chance!"` is **not** a clover popup: it is NPC global bark #96 (`CV E18`, jump table `0x422990` at `0x420d5d`, case 96 = `0x4223c8`, civilian spotting coins). `0x49fa20` pushes no text popup; `Level.res` has no dedicated clover-save message string (only tutorial `TEXT 0xf42f2[14]` and `TEXT 0xf443b[245]`).
+  - `FUN_004a05a0` (`0x4a05c8`: `vfunc+0x104(0x13, 0, 0xff)`) is the **sole** call site in `Game.exe` for PC bark `E19` (`0x13`, `X_PC_{RH,LJ,FT,LM,ST,WS}_E19_V00.wav`, populated exclusively for the 6 named heroes).
+- Mission end: `FUN_004e3260` (`0x4e3333..0x4e3374`) → `FUN_004a05a0`: flag cleared, KO 0, PC bark `E19` (`0x13`), health 50 (`0x32`), stand up (`0x464630`) **[bin]**.
+- Engine: `Scene::clover_saves` (hook in `on_hero_hit`), `BonusSystem::{clovers, lucky}` (mission save v10), `Campaign::clovers` (campaign text save `clovers = N`, carried into the mission by `main.rs`, absorbed by `GameFlow::absorb_script`), `Scene::restore_lucky_heroes` called via `GameFlow::finish_mission` at mission end (clearing script `e.ko` before `absorb_script`), HUD clover counter (`Hud::clovers` + `BTTN 0x0a5` + `TEXT 0xf443b[245]`) and lucky portrait badge (`HudHero::lucky`), plus non-blocking HUD toast (`game::clover_saved_message`) and PC bark `E19` (`PC_BARK_CLOVER_LUCKY`) in `main.rs`.
+- **[inf]/open**: a teammate reviving a lucky hero is allowed (the flag drops when he is up); clicking `BTTN 0x0a5` on a portrait to revive one lucky hero mid-mission when no enemy is nearby (`RHWidgetPortrait.cpp` `0x5d8353` / `0x5d8df4`) is not yet wired.
 
 ## 7. Doors, mechanisms, info scrolls, beggars (playtest round, 2026-12)
 
@@ -146,17 +154,70 @@ Tags: **[obs]** observed in Game.exe or game files, **[inf]** inferred, **[unk]*
   as its animation (`FUN_005b86b0(order, path, id, …)`); 0x70 has no own case (default `LAB_00466c6a`). The engine
   plays anim 112 once on interaction (`Scene::play_hero_action`, `TargetInteractKind::hero_action`); only Robin's
   `.rhs` has 112, others just fire the trigger.
-- **Info ("red") scrolls** **[obs]**: ~50 IsTaken handlers (H03/H04/H07/H09/H10/S01/Str01/Str03 …) have **no text**:
-  `RecordScrollCameraTo(enemy)`, `RecordTimer`, `RecordUnBlip(enemy)`, `RecordJumpCameraTo` back. `UnBlip`
-  (`FUN_00570e70`) calls vfunc `+0x34`; soldier `0x677ff4+0x34 = FUN_00487ce0` → `FUN_005bd8b0` toggles `+0x194`
-  so `FUN_005b5e00` picks sprite resource `+0x160` instead of `+0x15c`, then clears `+8`. `Characters/Blip00.rhs`
-  is a grey silhouette set. **[unk]** which resource is the blip one (likely: blipped actors draw/show as the
-  `Blip00` silhouette until unblipped, or the reverse); engine only records `blipped`. `RecordSpeak`
-  (`FUN_00572ef0`) **[obs]**: element 0x92, param 0xf = NPC bark id (< 0x78), 0x10 = 0xc — a voiced bark, no text.
+- **Info ("red") scrolls & blip silhouette system** **[obs]**: ~50 `IsTaken` handlers across 15 city missions
+  (H01/H03/H04/H07/H09/H10/H12/S01/S04/Str01/Str03 …) have **no text**: `RecordScrollCameraTo(enemy)`,
+  `RecordTimer`, `RecordUnBlip(enemy)`, `RecordJumpCameraTo` back. Decoded in `Game.exe`:
+  - **Initial blipped state** (`FUN_00462010` `0x46213a..0x462170`, `FUN_004863f0` `0x486449`, `FUN_0048f280` `0x48f2a5`) **[obs]**:
+    `actor+0x8 = (want_blip && level+0x4aa8 == 0) ? 1 : 0`, where `level+0x4aa8` is `SPOK.flag` (`Level::forest`:
+    `1` for `Croisement01..03`/`sherwood`, `0` for cities `derby`/`leicester`/`lincoln`/`nottingham`/`york`).
+    NPCs (soldiers `0x4a1c26`, civilians `0x470068`) pass `want_blip = 1`; PCs and non-human actors pass `0`.
+    Allied soldiers (`vfunc +0x130` = `0x4a5d30`: `profile+0x5c & 1 == 0`) auto-unblip on their first 16-tick check
+    (`0x487e52..0x487e69`). So in city missions, enemy soldiers and civilians start blipped; forest missions never blip.
+  - **Sprite resource swap** (`FUN_005bd050`, `FUN_005bd8b0`, `FUN_005b5de0`, `FUN_005b5e00`) **[obs]**:
+    primary slot (`sprite+0x154` object, `+0x15c` anim map) holds the character's real `.rhs`. When soldiers
+    (`0x4a2116`) or civilians (`0x47062d`) load in a city (`SPOK.flag == 0`), `FUN_005bd050` is called with `kind = 1`,
+    recursively loads `DATA/Characters/Blip00.rhs` object `"Blip 00"` (anchor `(150, 150)`, 2,480 groups, 154 anim ids,
+    grey silhouette) into the secondary slot (`+0x158` / `+0x160`), and calls `FUN_005bd8b0()` to toggle `sprite+0x194`
+    from `0` to `1`. While `sprite+0x194 != 0`, `FUN_005b5de0`/`FUN_005b5e00` return the `Blip 00` silhouette.
+  - **Revealing (`UnBlip`)** (`FUN_00570e70` #99, `RecordUnBlip` #243 element `0x81` → `0x48daf2`, hero LOS
+    `0x487df5..0x487f06` → `FUN_004a0a30`, Marian Listen `0x49ac82` → `FUN_004a05f0` 750 iso px, allied NPC sight
+    `0x488c44`, cheat `UBIQUITY` `0x4600e0`) **[obs]**: calls vfunc `+0x34` (`FUN_00487ce0` on Civilian/PC/Soldier
+    vtables `0x677824`/`0x677bf8`/`0x677ff4`), which calls `FUN_005bd8b0()` to flip `sprite+0x194` back to `0` (real
+    character sprite) and clears `actor+0x8 = 0`. `UnBlip` #99 returns `true` only when `actor+0x8` was non-zero.
+    Hero LOS (`0x487e2b`, every 16 ticks per NPC) checks unobstructed `WOAW` line of sight (`FUN_004eff80`) within
+    `level+0x4cc0 × 1.5` (600 px day, 450 px fog/night; `× 1.95` in lookout posture `0x10`; Easy `×1.3`, Hard `×0.7`).
+  - **Minimap** (`RHminimap.cpp` `0x54b8ee..0x54bb27`, `DEFAULT.RES PICC 0x1e`) **[obs]**: blipped soldiers (`0x54b91e`)
+    and blipped civilians (`0x54ba30`) both draw dot frame `3` (grey); unblipped actors draw red (`4..6`, enemy),
+    purple (`7..9`, boss/armoured), green (`10..12`, ally), or blue (`13..15`, civilian).
+  - **Engine**: `Scene::{blip_rhs, is_blipped, set_blipped, sprite_placement_at}` (`scene.rs`), grey occluded outline
+    `OUTLINE_BLIP` **[inf]** (`render.rs`), city-only initial `blipped` + `UnBlip` return + 16-tick hero LOS reveal +
+    `apply` sync (`script/{world,host,runtime}.rs`), and `MinimapDotKind::Blipped` (`ui/hud.rs`). Test:
+    `render::tests::blip_silhouette_swaps_to_real_sprite_on_red_scroll_unblip`.
+  - `RecordSpeak` (`FUN_00572ef0`) **[obs]**: element 0x92, param 0xf = NPC bark id (< 0x78), 0x10 = 0xc — a voiced bark, no text.
 - **Beggars** **[partial]**: beggars (civilian `kind == 4`, `FUN_00470ca0`) carry their info scroll via
   `AttachScrollToNPC` #233 (H01: actor 53 ← scroll 113). `FUN_0040dbe0` = random begging barks (0x62/0x5b/0x57
   when `+600 == 0x79`). `FUN_00483160` (actor context-action filter, param 3 = 0x10) admits a kind-4 beggar for a
-  hero passing vfunc `+0xf8` (named hero). **[unk]**: the give-money order id, cost, and how the scroll is handed over.
+  hero passing vfunc `+0xf8` (named hero).
+- **Beggars sell information** **[obs]** unless marked (Game.exe decode, 2026-12; engine `world/beggars.rs`):
+  - Civilian vtable `0x677824`: `+0x18` filter `FUN_00470d00` (param 3 refused while the beggar plays 0x108..0x10a),
+    `+0x1c` cursor `FUN_00470f70`, `+0x20` action `FUN_00470e50`.
+  - Cursor: live, conscious beggar (`+0x708 → +0x30 == 4`) and a named hero (vfunc `+0xf8`): campaign value 1
+    (purse, `FUN_00452030(1)`) `< 50` → cursor `0x68` (refused), else `0x67` (give money). No scroll test.
+    Engine: `CursorKind::Interact` / `InteractDisabled` **[inf: the 0x67 / 0x68 frames are not mapped yet]**.
+  - Action: not dead / KO, `+0x500 == 0` (no scroll attached by `AttachScrollToNPC` → `FUN_0048ec00`), beggar,
+    named hero, purse ≥ 50 → element `0x71` (hero → beggar), approach 36 px (`0x24`), beggar `+0x6fc = 3`.
+    A beggar holding a scroll falls back to `FUN_0048be40`: take the attached scroll (element `0xaf`, approach
+    30..50 px) **[engine: not implemented]**.
+  - PC accept `FUN_00494920`: element `0x71` → order `0x7d` = 125. Dispatcher `FUN_00496510` case `0x11`
+    (`0x49a49a`): hero turns to the beggar and plays anim 125; at its end a civilian target gets element `0x76`
+    (type-9 target: `0x9b`), then `FUN_0049b520(1, -50)` + `FUN_00450b60(1, -50)`: purse − 50.
+  - Beggar accept `FUN_00471240` takes only `0x76` / `0x8f` / `0xa1`; dispatcher `FUN_00470390` plays order
+    `0x109` (anim 265) and at its key frame (ret 3) calls `FUN_00471090` (`0x76` → `0x109` **[inf]**).
+  - `FUN_00471090`: payments `+0x704 == 10` → bark `0x66`. Else list `+0x700[paid]` (OILE, `levels.md`): scrolls
+    still on the map and untaken (`FUN_004ba4c0`: `+0x12 && +0x164 == 0`) are revealed by `FUN_004ba5d0`: status 1
+    (`FUN_004ba7a0(1)`), or for a scroll carried by an NPC (`FUN_004ba550`) a marker + status 2; each blinks on the
+    minimap (`FUN_0054a440`, `+0xdc = 25` ticks) and the minimap opens / centres (`FUN_00549f50`). Bark 99 (`0x63`)
+    if a later list still has such scrolls (`FUN_00470310`), else 101; nothing to reveal → 100 / 102 **[inf: split]**.
+    Then `+0x6fc = 3`, `paid += 1`. Bark via `FUN_00418c40(id, 10)`; civilian situation = id − 0x4e **[inf]**.
+  - All `ActivatedByMoney` script handlers in the shipped `.scb` return 1 (no script side).
+  - Beggars with info: H01, H02, H03, H04, H05, H07, H09, H10, H12, S01..S05, Str01, Str03 (many kind-4 civilians have
+    ten empty lists). H12 actor 5: lists `[0] [1] [] [] [2] [3] …` (`MendiantScroll01..04`).
+  - Engine: `Scene::{beggar_cursor, beggar_for, order_give_money, beggar_paid}` (`scene.rs`), actions hook
+    `Effect::GiveMoney` / `start_give_money` (key frame of anim 125, save tag 16) and an `order_context` branch,
+    `game::context_cursor` beggar branch, `ScriptRuntime::sync_beggars` (held scrolls + `GetScrollStatus` mirror).
+    Test: `script::tests::h12_beggar_sells_scroll_locations`. **Not done** **[unk/impl]**: the beggar's anim 265
+    (NPC anims belong to `ai`), the bark audio and the minimap blink / centring (`BeggarEvent::Paid` carries
+    `revealed` + `bark` for `audio` / `ui`), payment counters in saves (`BeggarSystem::paid_counts`).
 - **Silver Arrow (H07_Not_MK) start** **[obs]**: `InitializePCs` does `SetInvisible(Robin 282, 1)` (#180,
   `FUN_00579760` "HollowMan": human `+0x23e`) and `SetPosture(Robin, 100)` (`FUN_005763e0` case 100:
   `FUN_0046bcf0(0x17, 0)` + element 0xf). The engine stores `Entity::invisible`/`posture` but AI perception reads

@@ -179,7 +179,7 @@ Per class, after the header:
   The PC's profile byte `hero` (+0x35) selects a full hero vs a helper object.
 - **OILE** [obs]: `s16 path` (RAIL index, vbase+0x4a4, -1 none) · `u32 wealth` (+0x4f0, summed into the mission
   total +0x4a68; money to steal **[inf]**) · if the civilian class `kind == 4` (beggar, FUN_00470ca0):
-  10 × {`u16 n`, `n × u16`} (FUN_00470a10; meaning **[unk]**, small indices) · `u8 hasName [str16 script]`.
+  10 × {`u16 n`, `n × u16`} (FUN_00470a10 → `+0x700`: `SKRO` scroll indices, payment n reveals list n via FUN_00471090 **[obs]**; `world-objects.md` §7) · `u8 hasName [str16 script]`.
   Civilian kind 5 (VIPs) gets a tinted colour (FUN_00470ce0).
 - **BORG** [obs]: `u8 b_a38` · `u32 u_a20` (stored u16; 0..100) · `u32 u_4c0` (always 0) · `u32 wealth` (as OILE)
   · `u16 n, n × u16 squad` (vbase+0x7c0; BORG indices; 63 non-empty lists, nearly all on SDOF officers or squad
@@ -283,8 +283,7 @@ A list; order = SCOT, TOTO, OILE, BORG, BOOM, SKRO, TING, each in file order. Ev
 - FACE mask encoding; how it is composited (probably foreground occlusion of the backdrop).
 - STAT graph semantics (what the per-node byte list and the edge `extra` lists are; probably cell bitmaps or visibility).
 - Field names in door (`FUN_0051b2a0`), patch, and WOAW flags.
-- Actor field meanings still open: `action` id → behaviour names, BORG `b_a38`/`u_a20`, `path2` semantics, beggar
-  10 lists, SCOT `flags`/`last`, BOOM `u168`/`u2`, TING second u32, the `sight_area` table (+0x4144).
+- Actor field meanings still open: `action` id → behaviour names, BORG `b_a38`/`u_a20`, `path2` semantics, SCOT `flags`/`last`, BOOM `u168`/`u2`, TING second u32, the `sight_area` table (+0x4144).
 - profile.cpf sections 1, 2, 5 and most numeric fields of PCs/soldiers (stats, AI parameters).
 - Inventory/equipment is not stored per actor in the mission; it seems to come from the profile class and scripts **[inf]**.
 - FOOT trailing u32 and SPOK's last u32.

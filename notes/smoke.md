@@ -34,3 +34,16 @@ script errors, stuck heroes and save/load mismatches.
     the walk now resumes after the reaction. The detector skips a hero whose walk is paused
     (`Scene::hero_walk_pending`) instead of ignoring recent hits.
   - PC KO: period 64 (profile `+0x8e`) and scale = current health (was 500 / 100, read from the wrong vtable).
+
+## Run 2026-12-06 (seed 1, all 39 missions; Debut release + beggars round)
+- **Debut (`EmbTut_FoC_EC`) is OK.** No errors or diagnostics. Its soldiers now leave the script hold after
+  `RecordUnlockAI`: 11 of them hold one-point guard posts, while 49 and 58 walk under AI control. The merry men
+  join once `cible_merry_men02` is hit **[obs: test]**.
+- **36 of 39 runs are OK.** No panics and no script errors.
+- **3 runs flag AI save mismatches.** These come from AI fields that are not serialized yet (`ai/*`):
+  - **Emb02 and H04:** a soldier in `main=3, sub=73` with `until=u64::MAX` reloads as `main=1, sub=9`.
+  - **H07:** a `CVPM` civilian's AI `meter` reloads with a different value.
+  - **[inf]:** these may show up now because the NPCs the script released are live AI agents earlier than
+    before.
+- **Beggar payment counters** (`BeggarSystem::paid_counts`) are not saved yet. rhsmoke never pays a beggar, so
+  this run does not exercise them.

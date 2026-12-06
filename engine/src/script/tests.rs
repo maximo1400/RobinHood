@@ -153,7 +153,11 @@ fn all_missions_full_systems() {
         for (k, v) in &rt.host.stub_calls {
             *hits.entry(*k).or_default() += v;
         }
-        let bad: Vec<_> = rt.host.kind_mismatches.iter().filter(|m| !matches!(m.0, 229)).collect();
+        // #128 on a patch: Emb09's StartUp `ejectage` loops over every actor and `IsCharacterInside`
+        // (FUN_00571de0) accepts any element, so `GetAttitude` (FUN_00575f00) sees patches too; Game.exe
+        // logs "Trying to get attitude" and returns 0, as the engine does.
+        let bad: Vec<_> =
+            rt.host.kind_mismatches.iter().filter(|m| !matches!(m.0, 229) && !(m.0 == 128 && m.2 == "Patch")).collect();
         assert!(bad.is_empty(), "{name}: {bad:?}");
         outcomes.push(format!("{name}: {:?} after {} s", rt.outcome(), rt.tick / 25));
     }
@@ -925,6 +929,10 @@ fn record_action_handles_all_shipped_order_ids_without_unknown_diag() {
     let pc0 = rt.host.world.pcs[0];
     let h = handle(tag::ACTOR, pc0);
 
+    // NPCs with live AI start their own sequences (H02 idle animations); wait for ours only.
+    let ours_running = |rt: &ScriptRuntime| {
+        rt.player.running.iter().any(|r| r.seq.steps.iter().any(|s| matches!(s.action, RecordedAction::Action { actor, .. } if actor == h)))
+    };
     let steps = (0..=20)
         .enumerate()
         .map(|(lvl, action)| SequenceStep {
@@ -940,11 +948,11 @@ fn record_action_handles_all_shipped_order_ids_without_unknown_diag() {
     for t in 1..=600 {
         scene.step(t);
         rt.tick(&mut scene);
-        if rt.player.is_idle() {
+        if !ours_running(&rt) {
             break;
         }
     }
-    assert!(rt.player.is_idle(), "sequence of RecordAction 0..=20 should finish cleanly");
+    assert!(!ours_running(&rt), "sequence of RecordAction 0..=20 should finish cleanly");
     assert!(
         !rt.host
             .diagnostics
@@ -1138,4 +1146,153 @@ fn h01_archer_scroll_sequence_speaks_and_hints() {
             UiEvent::Popup { text: 22 },
         ]
     );
+}
+
+
+/// Debut (EmbTut) plays: `PostInitialize` sends message 0 to every soldier on a timer, each
+/// soldier's `ProcessMessage(0)` locks it, marches it in (`RecordMove`) and ends with
+/// `RecordUnlockAI` + `SetPatrolPath`, so all 13 soldiers end up under AI control and patrolling.
+/// Shooting the `cible_merry_men02` target sends msgs 3003..3005, which place merry men 37..39
+/// and `UnlockAI` them. The "Tresor" scroll then shows the gold, whose pickup wins.
+#[test]
+fn embtut_soldiers_patrol_merry_men_join_and_gold_wins() {
+    let Some(gd) = test_game_data() else { return };
+    let (mut scene, mut rt) = runtime(&gd, "EmbTut_FoC_EC");
+    rt.popup_auto_close = Some(5);
+    rt.start(&scene);
+    let soldiers: Vec<usize> = (46..=58).collect();
+    for &i in &soldiers {
+        assert_eq!(rt.host.world.entities[i].kind, EntityKind::Soldier, "actor {i}");
+    }
+    let mut t = 1;
+    let mut run = |scene: &mut Scene, rt: &mut ScriptRuntime, n: u64| {
+        for _ in 0..n {
+            scene.step(t);
+            rt.tick(scene);
+            t += 1;
+        }
+    };
+    run(&mut scene, &mut rt, 1000);
+    assert!(rt.errors.is_empty(), "{:?}", rt.errors);
+    let at = |scene: &Scene, rt: &ScriptRuntime, i: usize| scene.sprites[rt.host.world.entities[i].sprite.unwrap()].pos;
+    let before: Vec<_> = soldiers.iter().map(|&i| at(&scene, &rt, i)).collect();
+    for &i in &soldiers {
+        let e = &rt.host.world.entities[i];
+        assert!(!e.ai_locked && !e.scripted && e.moving.is_none(), "soldier {i} still held by the script");
+        assert!(!scene.ai.is_locked(e.sprite.unwrap()), "soldier {i} AI locked");
+        assert!(e.path.is_some(), "soldier {i} has a patrol path");
+    }
+    run(&mut scene, &mut rt, 500);
+    // Eleven of the thirteen RAILs are one-point guard posts the soldiers already stand on;
+    // 49 walks to its post, 58 patrols the ten-point route 11, both under AI control.
+    for (&i, &b) in soldiers.iter().zip(&before) {
+        let pts = &scene.mission.paths[rt.host.world.entities[i].path.unwrap() as usize];
+        let now = at(&scene, &rt, i);
+        if pts.len() == 1 {
+            let d = |p: (i32, i32)| (((p.0 - pts[0].x as i32).pow(2) + (p.1 - pts[0].y as i32).pow(2)) as f32).sqrt();
+            assert!(d(now) <= 8.0 || d(now) < d(b), "soldier {i} neither on nor walking to its post: {now:?}");
+        } else {
+            assert_ne!(now, b, "patrolling soldier {i} did not move");
+        }
+    }
+
+    // The merry men wait off the map until the arrow target is hit.
+    for i in 37..=39 {
+        let e = &rt.host.world.entities[i];
+        assert!(!e.present() && e.ai_locked, "merry man {i} hidden and locked at start");
+    }
+    let slot = scene
+        .world
+        .targets
+        .targets
+        .iter()
+        .position(|t| t.script.as_deref().is_some_and(|n| n.starts_with("cible_merry_men02_")))
+        .expect("cible_merry_men02 target");
+    let target = scene.world.targets.targets[slot].sprite.expect("target sprite");
+    let robin = rt.host.world.entities[rt.host.world.pcs[0]].sprite.unwrap();
+    assert!(scene.world.targets.on_arrow_hit_sprite(target, robin));
+    // They fight the guards once free, so check them as soon as all three are placed.
+    let mut waited = 0;
+    while !(37..=39).all(|i| rt.host.world.entities[i].present()) {
+        run(&mut scene, &mut rt, 1);
+        waited += 1;
+        assert!(waited < 25 * 20, "merry men never placed");
+    }
+    run(&mut scene, &mut rt, 2);
+    for i in 37..=39 {
+        let e = &rt.host.world.entities[i];
+        assert!(!e.ai_locked && !e.scripted && !e.dead, "merry man {i} handed to the AI");
+        assert!(!scene.ai.is_locked(e.sprite.unwrap()), "merry man {i} AI locked");
+    }
+
+    // Tresor scroll -> gold shown -> pickup wins.
+    let hero = scene.heroes()[0];
+    scene.world.scrolls.collect_now(hero, 4, &mut scene.sprites);
+    run(&mut scene, &mut rt, 20);
+    scene.world.bonuses.collect_now(hero, 0, &mut scene.sprites).expect("gold collected");
+    run(&mut scene, &mut rt, 150);
+    assert!(rt.errors.is_empty(), "{:?}", rt.errors);
+    assert_eq!(rt.outcome(), Some(super::host::Outcome::Victory));
+}
+
+
+/// Beggars sell scroll locations (`crate::world::beggars`): H12's beggar takes 50 gold from a
+/// named hero (order 125), reveals list 0 (status 1, mirrored into `GetScrollStatus`) and counts
+/// the payment; a purse under 50 shows the refused cursor and cannot pay.
+#[test]
+fn h12_beggar_sells_scroll_locations() {
+    let Some(gd) = test_game_data() else { return };
+    let (mut scene, mut rt) = runtime(&gd, "H12_Not_MP");
+    rt.popup_auto_close = Some(5);
+    rt.start(&scene);
+    let bi = scene.world.beggars.beggars.iter().position(|b| !b.info[0].is_empty()).expect("H12 beggar with info");
+    let b = scene.world.beggars.beggars[bi].clone();
+    assert_eq!(b.info.len(), 10);
+    let list0: Vec<usize> = b.info[0].iter().map(|&s| s as usize).collect();
+    assert!(!list0.is_empty());
+    let mut heroes: Vec<usize> = scene.heroes();
+    heroes.retain(|h| scene.actions.heroes.get(h).and_then(|x| x.stats.as_ref()).is_some_and(|st| st.named));
+    let h = *heroes.first().expect("a named hero");
+    // Stand the hero 80 px from the beggar (the guards on the way would knock him out).
+    let (bp, area, layer) = {
+        let m = scene.sprites[b.sprite].motion.as_deref().unwrap();
+        (m.pos, m.area, m.layer)
+    };
+    let sp = &mut scene.sprites[h];
+    let a = sp.object().anchor;
+    let m = sp.motion.as_deref_mut().unwrap();
+    (m.pos, m.area, m.layer) = ((bp.0 + 80.0, bp.1), area, layer);
+    m.path.clear();
+    m.next = 0;
+    sp.pos = m.feet();
+    sp.origin = (sp.pos.0 - a.0 as i32, sp.pos.1 - a.1 as i32);
+    scene.actions.purse = 30;
+    assert_eq!(scene.beggar_cursor(h, b.sprite), Some(false));
+    assert!(scene.order_give_money(h, b.sprite).is_err());
+    scene.actions.purse = 120;
+    assert_eq!(scene.beggar_cursor(h, b.sprite), Some(true));
+    scene.order_context(h, b.sprite, false).expect("give money order");
+    let mut paid = None;
+    for t in 1..1000 {
+        scene.step(t);
+        rt.tick(&mut scene);
+        if let Some(ev) = scene.world.beggars.drain_events().pop() {
+            paid = Some(ev);
+            break;
+        }
+    }
+    let Some(crate::world::BeggarEvent::Paid { hero, beggar, revealed, bark }) = paid else {
+        panic!("the hero never paid the beggar");
+    };
+    assert_eq!((hero, beggar), (h, b.sprite));
+    assert_eq!(scene.actions.purse, 70);
+    assert_eq!(scene.world.beggars.beggars[bi].paid, 1);
+    assert_eq!(revealed, list0);
+    assert!([99, 101].contains(&bark), "bark {bark}");
+    rt.tick(&mut scene);
+    for &s in &list0 {
+        assert_eq!(scene.world.scrolls.scrolls[s].status, 1, "scroll {s}");
+        let e = rt.host.world.slot_entity(EntityKind::Scroll, s).unwrap();
+        assert_eq!(rt.host.world.entities[e].scroll_status, 1, "script mirror of scroll {s}");
+    }
 }

@@ -52,6 +52,10 @@ Mapped in `Game.exe` (`0x492300..0x492b00`) and verified pixel-by-pixel against 
   - Zoom towers: `0x04` (`26×46`, Zoom in, `[289]`) and `0x05` (`26×54`, Zoom out, `[290]`) placed just left of the minimap (`x = minimap.x - 34`, `y = 68 / 118`), shifting to `(W - 36)` when the minimap is hidden.
   - **Pause indicator (`Hud::paused`)** **[inf]**: Pressing `Space` pauses/unpauses simulation while keeping WASD/arrow camera scrolling active (`Shift+Space` plays QuickActions); when `Hud::paused` is `true`, draws a top-center dark parchment/gold `"PAUSED"` badge (`y = 14`, with `||` pause bars) so toggling gameplay pause gives unmistakable visual feedback.
 - **Objectives display** **[inf]**: Loaded initially from `BriefingRecord.objectives.text_id` (and updated dynamically via `Hud::sync_objectives(&[Objective], &TextSystem)`) in a translucent top-left panel `(18, 68)` sized `232 px` wide at `W <= 1120` (avoiding overlap with top-center `Popups`) and `276 px` wide at wider resolutions.
+- **Clover counter & lucky portrait badge (`FUN_004c8140`, `RHWidgetPortrait.cpp`)**:
+  - In `Game.exe` (`0x5105d0` → `0x51061b` → `FUN_004c8140`), every in-game frame draws two outlined text lines via `0x5c8570` (`Titbits` foreground / `Background` 4-way 1 px outline) at top-left: `Level.res TEXT 0xf443b[244]` (`0xf4`, `"Money: £%i"`, campaign counter 1) at `(0, 0)` and `Level.res TEXT 0xf443b[245]` (`0xf5`, `"Clover: %i"`, campaign counter 0) at `(0, 15)` **[bin]**.
+  - `DEFAULT.RES BTTN 0x0a5` (`33×39`, 4 states) is the four-leaved clover sprite, loaded by `RHWidgetPortrait` (`0x48fd19` → `0x5d7930`, `[portrait+0x5fc]`) and shown on a lucky hero's portrait when unthreatened (`0x5d8df4..0x5d8eb2`; clicking calls `FUN_004a05a0` at `0x5d8353`) **[bin]**.
+  - Engine (`hud.rs`): draws the band's clover count (`Scene::clovers()`, `Hud::clovers`) in a compact top-left badge at `(52, 12)` (clear of `HUD_TOP_LEFT`, Objectives at `y = 68`, and top-center `Popups`/`PAUSED`) pairing `BTTN 0x0a5` with localized `TEXT 0xf443b[245]` (`"Clover: %i"`), and overlays `BTTN 0x0a5` on portraits of clover-saved heroes (`HudHero::lucky`) **[bin: resource/text] [eng: badge layout]**.
 
 ## 4. Context-Sensitive Mouse Cursors (`CUR `)
 
@@ -61,7 +65,7 @@ Rendered with each entry's `(hot_x, hot_y)` offset anchored at `mouse_pos` and f
 - `SelectHero(0..=4)`: `0xca..=0xce` (`hot = (17, 40)`)
 - `Walk` / `Run` / `Blocked`: `0x3a` (`(10, 31)`) / `0x112` / `0x3b` (`(10, 31)`)
 - `Attack` / `AttackRed` / `Knockout` / `Bow`: `0xc4` / `0xc5` / `0x5e` / `0x60`
-- `Interact` / `Talk` / `Door` / `Locked` / `Target` / `TargetRed` / `Cancel`: `0x5b` / `0xf8` / `0x10e` / `0x110` / `0x34` / `0x35` / `0x1d`
+- `Interact` / `InteractDisabled` / `Talk` / `Door` / `Locked` / `Target` / `TargetRed` / `Cancel`: `0x5b` / `0x5c` (`hot = (17, 34)`, greyed-out hand with red arrow for bonuses the hero cannot take, `RHElementBonus::vfunc+0x1c` `0x4b2a55` **[bin]**) / `0xf8` / `0x10e` / `0x110` / `0x34` / `0x35` / `0x1d`
 
 ## 5. Menus, Widgets, Strings & Audio (`DEFAULT.RES`, `Level.res`, `menu.fxg`)
 

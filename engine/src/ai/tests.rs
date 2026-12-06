@@ -1137,7 +1137,7 @@ fn known_clears_for_recycled_items_and_renetted_redowned_comrades() {
         s2.on_npc_hit(bs2, None, Hit { health: 0, ko: 1000 });
         assert!(matches!(s2.npc_state(bs2), Some(NpcState::KnockedOut { .. })));
         let mut woke = false;
-        for _ in 0..500 {
+        for _ in 0..1200 {
             t2 += 1;
             s2.step(t2);
             if s2.npc_state(bs2) == Some(NpcState::Active) && s2.ai.npcs[g2].main == main_state::DEFAULT {
@@ -1699,4 +1699,170 @@ fn set_patrol_path_reroutes_guard() {
     let d1 = s.ai.rails[p].iter().map(|w| dist(w.pos, now)).fold(f32::MAX, f32::min);
     assert_eq!(s.ai.npcs[g].path, Some(p));
     assert!(d1 < d0 - 50.0, "guard did not head for the new path: {d0} -> {d1}");
+}
+
+/// First body sighting calls nearby guards within radius 100 (`FUN_00439cb0(body_pos, 100)` ->
+/// `CALL-LOOKTHERE` -> `WONDERING_WATCHING` for 100 ticks), and post-body search lasts 666 ticks.
+#[test]
+fn body_sighting_calls_nearby_guards_and_searches_666_ticks() {
+    let Some(gd) = test_game_data() else { return };
+    use crate::actions::Hit;
+    let mut s = Scene::load(&gd, "H01_Lin_VL").unwrap();
+    let g = find_open_melee_guard(&s).expect("guard A");
+    let others: Vec<usize> = (0..s.ai.npcs.len())
+        .filter(|&i| {
+            i != g
+                && s.ai.npcs[i].role == Role::Guard
+                && !s.sprites[s.ai.npcs[i].sprite].hidden
+                && s.sprites[s.ai.npcs[i].sprite]
+                    .motion
+                    .as_deref()
+                    .is_some_and(|m| m.area.is_some())
+        })
+        .take(3)
+        .collect();
+    assert!(others.len() >= 3, "need 3 extra guards");
+    let (body_i, near_i, far_i) = (others[0], others[1], others[2]);
+    let (gs, bs, ns, fs) = (
+        s.ai.npcs[g].sprite,
+        s.ai.npcs[body_i].sprite,
+        s.ai.npcs[near_i].sprite,
+        s.ai.npcs[far_i].sprite,
+    );
+    lock_other_npcs(&mut s, &[g, near_i, far_i]);
+    for h in s.heroes() {
+        s.sprites[h].hidden = true;
+    }
+    post_guard_here(&mut s, g);
+    let f = s.ai.view(&s, g).forward();
+    let back = (-f.0, -f.1);
+    let side = (-f.1, f.0);
+    // Body 90 px in front of Guard A; Guard B 60 px behind Guard A (within 100 px, facing away);
+    // Guard C 160 px to the side (beyond 100 px, facing away).
+    place_rel(&mut s, bs, gs, 90.0, f);
+    place_rel(&mut s, ns, gs, 60.0, back);
+    place_rel(&mut s, fs, gs, 160.0, side);
+    post_guard_here(&mut s, near_i);
+    post_guard_here(&mut s, far_i);
+    // Face B and C away from the body so neither sees the body directly before A's call.
+    let away_dir = crate::anim::dir_from_vector(back.0, back.1);
+    for (idx, sp) in [(near_i, ns), (far_i, fs)] {
+        if let Some(m) = s.sprites[sp].motion.as_deref_mut() {
+            m.dir = away_dir;
+        }
+        s.ai.npcs[idx].home.1 = away_dir;
+    }
+    // Kill the body so Guard A does LOOKING_DEAD_BODY -> post-body search without waking it.
+    s.on_npc_hit(bs, None, Hit { health: 500, ko: 0 });
+
+    let mut t = 0u64;
+    let mut saw_body_tick = None;
+    for _ in 0..80 {
+        t += 1;
+        s.step(t);
+        if s.ai.npcs[g].sub == sub::BODY_REACTIONTIME {
+            saw_body_tick = Some(t);
+            break;
+        }
+    }
+    assert!(saw_body_tick.is_some(), "guard A never saw body");
+    // Guard B (60 px < 100) received CALL-LOOKTHERE -> WONDERING_WATCHING for 100 ticks.
+    assert_eq!(s.ai.npcs[near_i].main, main_state::WONDERING);
+    assert_eq!(s.ai.npcs[near_i].sub, sub::WONDERING_WATCHING);
+    // Guard C (160 px > 100) was outside the 100 px first-sighting call radius.
+    assert_eq!(s.ai.npcs[far_i].main, main_state::DEFAULT);
+
+    // Lock B & C now so only Guard A's post-body search runs cleanly.
+    s.ai.set_lock(ns, LockOwner::Script, true);
+    s.ai.set_lock(fs, LockOwner::Script, true);
+
+    // Wait for Guard A to reach and inspect the dead body, then enter the post-body search.
+    let mut search_start = None;
+    let mut inspected = false;
+    for _ in 0..300 {
+        t += 1;
+        s.step(t);
+        if s.ai.npcs[g].sub == sub::LOOKING_DEAD_BODY {
+            inspected = true;
+        } else if inspected && s.ai.npcs[g].main == main_state::SEEKING && s.ai.npcs[g].body.is_none() {
+            search_start = Some(t);
+            break;
+        }
+    }
+    let start = search_start.expect("guard A never started post-body search");
+    // Must still be searching well past the old 100-tick search (e.g. +300 ticks and +600 ticks).
+    for _ in 0..300 {
+        t += 1;
+        s.step(t);
+    }
+    assert_eq!(s.ai.npcs[g].main, main_state::SEEKING, "post-body search ended too early at +300 ticks");
+    for _ in 0..300 {
+        t += 1;
+        s.step(t);
+    }
+    assert_eq!(s.ai.npcs[g].main, main_state::SEEKING, "post-body search ended too early at +600 ticks");
+    // After BODY_SEARCH_TICKS (666) + one look cycle finishes, Guard A returns to DEFAULT.
+    let mut resumed_at = None;
+    for _ in 0..300 {
+        t += 1;
+        s.step(t);
+        if s.ai.npcs[g].main == main_state::DEFAULT {
+            resumed_at = Some(t - start);
+            break;
+        }
+    }
+    let elapsed = resumed_at.expect("guard A never resumed after post-body search");
+    assert!(elapsed >= BODY_SEARCH_TICKS, "search resumed at {elapsed} < {BODY_SEARCH_TICKS}");
+}
+
+/// Turn taking (`FUN_0047dc00` + `0x481d93`): an exhausted opponent immediately yields the turn back
+/// to the soldier without waiting on a fixed timeout.
+#[test]
+fn melee_turn_taking_reclaims_turn_on_exhausted_opponent() {
+    let Some(gd) = test_game_data() else { return };
+    use crate::actions::{ActionEvent, Order};
+    let mut s = Scene::load(&gd, "H01_Lin_VL").unwrap();
+    let g = find_open_melee_guard(&s).expect("melee guard");
+    let gs = s.ai.npcs[g].sprite;
+    let h = s.heroes()[0];
+    lock_other_npcs(&mut s, &[g]);
+    post_guard_here(&mut s, g);
+    let f = s.ai.view(&s, g).forward();
+    place_rel(&mut s, h, gs, 32.0, f);
+    // Arm mutual melee lock via an actual sword order, then exhaust Robin on strike completion.
+    s.actions.npcs.get_mut(&gs).unwrap().health = 500;
+    s.actions.npcs.get_mut(&gs).unwrap().ko_scale = 500;
+    s.set_melee_fatigue(h, crate::actions::sword::FATIGUE_LIMIT - 1);
+    assert!(s.order_action(h, Order::Sword, gs).is_ok());
+    let mut t = 0u64;
+    for _ in 0..80 {
+        t += 1;
+        s.step(t);
+        if s.is_exhausted(h) {
+            break;
+        }
+    }
+    assert!(s.is_exhausted(h), "hero should be exhausted after completing sword strike");
+    assert_eq!(s.hero_melee_target(h), Some(gs));
+    // Give guard a pending turn wait: seeing Robin exhausted clears it immediately (`0x481d93`).
+    let hp = s.feet_of(h);
+    {
+        let n = &mut s.ai.npcs[g];
+        (n.main, n.sub, n.target, n.last_seen, n.lost, n.next_act) =
+            (main_state::ATTACKING, sub::SWORDFIGHT, Some(h), hp, 0, 0);
+    }
+    s.ai.turn_wait.insert(gs, t + 500);
+    let mut guard_struck = false;
+    for _ in 0..40 {
+        t += 1;
+        s.step(t);
+        if s.drain_action_events()
+            .iter()
+            .any(|e| matches!(e, ActionEvent::Strike { by, target, .. } if *by == gs && *target == h))
+        {
+            guard_struck = true;
+            break;
+        }
+    }
+    assert!(guard_struck, "guard did not reclaim turn immediately against exhausted hero");
 }

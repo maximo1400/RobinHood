@@ -194,7 +194,7 @@ impl Entity {
             active: true,
             removed: false,
             invisible: false,
-            blipped: true,
+            blipped: false,
             dead: false,
             ko: false,
             tied: false,
@@ -233,6 +233,18 @@ impl Entity {
 
     pub fn ipos(&self) -> (i32, i32) {
         (self.pos.0.round() as i32, self.pos.1.round() as i32)
+    }
+
+    /// `UnlockAI` (#135 / `RecordUnlockAI` #53): the AI owns the actor again, from where the script
+    /// left it. Clears the engine-side `scripted` hold (set by scripted positions, turns and
+    /// animations) unless a scripted move is still running (it finishes under script control).
+    /// Without this, Debut's soldiers marched in by their `ProcessMessage(0)` sequences stayed
+    /// frozen after `RecordUnlockAI` **[I]** (Game.exe has no such flag: the AI simply resumes).
+    pub fn release_to_ai(&mut self) {
+        if self.moving.is_none() {
+            self.scripted = false;
+            self.anim = None;
+        }
     }
 
     /// On the map and taking part in the game (for zones, counts, ...).
@@ -382,6 +394,7 @@ impl World {
                 en.path = a.path;
                 en.class_code = a.class_code.clone();
                 en.ally = a.ally;
+                en.blipped = !lv.forest && (ek == EntityKind::Civilian || (ek == EntityKind::Soldier && !en.ally));
                 en.money = a.wealth as i32;
                 en.profile = a.rhs.clone();
                 if ek == EntityKind::Target {

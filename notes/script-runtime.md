@@ -78,6 +78,15 @@ Mission tick counter `T` (`engine+0x4a94`, one per 40 ms tick, incremented after
   run 7 px/tick, straight line), ScrollCameraTo / MoveCameraTo (until the camera arrives;
   20 px/tick, 10 px/tick per speed unit), PlayAnim / PlayAnimFreeze (one pass of the animation).
   Everything else is instant. H01 PostInitialize: popup 0 → popup 1 → popup 2 → camera jump to the main PC.
+- Handing NPCs back to the AI **[I]**: `UnlockAI` (#135) and `RecordUnlockAI` (#53) clear the engine's
+  script hold (`Entity::scripted`, the last anim) as well as `ai_locked`, unless a scripted move is still
+  running (`Entity::release_to_ai`). After each tick, `release_idle_npcs` also frees soldiers / civilians that
+  are not AI-locked and whose scripted move ended and whose play-once anim finished; looping / frozen anims stay
+  held. Without this, Debut (`EmbTut_FoC_EC`) soldiers stayed frozen after their `RecordLockAI → TurnTo → Move →
+  RecordUnlockAI + SetPatrolPath` intro and the merry men 37..39 (shown and `UnlockAI`'d by msgs 3003..3005 from
+  `cible_merry_men02`) never acted. Test: `script::tests::embtut_soldiers_patrol_merry_men_join_and_gold_wins`.
+- Emb09 `ejectage` loops over every actor with `IsCharacterInside` (`FUN_00571de0`, accepts any element) and
+  `GetAttitude` on a patch logs an error and returns 0 (`FUN_00575f00`) [O]: the kind diagnostic is faithful.
 
 ## Events
 - EnterZone / ExitZone (1 param: the actor; context actor = it): fired on transitions of the set of

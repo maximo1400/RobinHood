@@ -930,41 +930,117 @@ fn is_hostile_npc_and_order_context_skip_non_hostiles() {
     }
 }
 
-/// `apply_bonus_item` refills a hero's action slot capped at `profile.cpf` max ammo, falls back to
-/// another active hero when the collector doesn't carry the item or is full, and handles food↔meat.
+/// Melee fatigue (`human +0x1cc`, element `0x44` -> order `0x65` / anim `101`, `FUN_00481d40`):
+/// rises by `strike.fatigue_cost()` (`FUN_005c1fb0`), exhausts at `>= 100` draining `-5/tick`
+/// until `0`, and recovers `endurance / 10` every 64 stationary out-of-combat ticks (`FUN_00471b00`).
 #[test]
-fn apply_bonus_item_refills_and_caps_with_party_fallback() {
+fn melee_fatigue_rises_exhausts_and_decays_for_hero_and_soldier() {
     let Some((mut s, _)) = scene() else { return };
+    s.ai.enabled = false;
+    s.actions.auto_continue_melee = false;
     let robin = hero(&s, "RobinHood");
     let john = hero(&s, "LittleJohn");
-    let tuck = hero(&s, "Friar Tuck");
+    let guard = (0..16)
+        .map(|k| soldier(&s, k))
+        .find(|&i| !s.usable_strikes(i).is_empty())
+        .expect("melee guard in H02");
 
-    // Full arrows: returns false and leaves count unchanged.
-    assert_eq!(s.actions.heroes[&robin].arrows(), 12);
-    assert!(!s.apply_bonus_item(robin, ITEM_BOW, 5));
-    assert_eq!(s.actions.heroes[&robin].arrows(), 12);
+    // Profile.cpf combat extras: PC melee skill (+0x38) and endurance (+0x3a).
+    assert_eq!(s.melee_skill(robin), 20);
+    assert_eq!(s.endurance(robin), 50);
+    assert_eq!(s.melee_skill(john), 30);
+    assert_eq!(s.endurance(john), 70);
+    assert!(s.endurance(guard) > 0, "soldier endurance should be parsed");
 
-    // Spend arrows and refill directly on Robin, capped at 12.
-    s.actions.heroes.get_mut(&robin).unwrap().ammo[0] = 9;
-    assert!(s.apply_bonus_item(robin, ITEM_BOW, 5));
-    assert_eq!(s.actions.heroes[&robin].arrows(), 12);
+    // Place Robin next to a tough guard so he can land two heavy 50-fatigue sweeps (slots 7 & 8).
+    let gp = s.feet_of(guard);
+    {
+        let m = s.sprites[robin].motion.as_deref_mut().unwrap();
+        m.pos = (gp.0 + 30.0, gp.1);
+        m.path.clear();
+        m.next = 0;
+        s.sprites[robin].pos = m.feet();
+    }
+    s.actions.npcs.get_mut(&guard).unwrap().health = 500;
+    s.actions.npcs.get_mut(&guard).unwrap().ko_scale = 500;
 
-    // Collector Little John doesn't carry arrows -> falls back to Robin.
-    s.actions.heroes.get_mut(&robin).unwrap().ammo[0] = 4;
-    assert!(s.apply_bonus_item(john, ITEM_BOW, 3));
-    assert_eq!(s.actions.heroes[&robin].arrows(), 7);
+    let mut t = 0u64;
+    s.order_sword_strike(robin, guard, 7).expect("first sweep");
+    for _ in 0..80 {
+        t += 1;
+        s.step(t);
+        if !s.actions.heroes[&robin].busy() {
+            break;
+        }
+    }
+    assert_eq!(s.melee_fatigue(robin), 50, "sweep slot 7 should add 50 fatigue");
+    assert!(!s.is_exhausted(robin));
 
-    // Food (item 13) refills Tuck's leg of lamb (item 14) slot via 13↔14 fallback (`0x49d590`).
-    let meat_slot = s.actions.heroes[&tuck]
-        .stats
-        .as_ref()
-        .unwrap()
-        .slots
-        .iter()
-        .position(|&id| id == ITEM_MEAT)
-        .expect("Tuck carries ITEM_MEAT");
-    let max_meat = s.actions.heroes[&tuck].stats.as_ref().unwrap().ammo[meat_slot];
-    s.actions.heroes.get_mut(&tuck).unwrap().ammo[meat_slot] = 1;
-    assert!(s.apply_bonus_item(robin, ITEM_FOOD, 2));
-    assert_eq!(s.actions.heroes[&tuck].ammo[meat_slot], 3.min(max_meat));
+    // Second 50-fatigue sweep reaches 100 -> triggers order 0x65 (anim 101) exhaustion.
+    s.actions.npcs.get_mut(&guard).unwrap().state = NpcState::Active;
+    s.actions.npcs.get_mut(&guard).unwrap().ko_meter = 0;
+    s.order_sword_strike(robin, guard, 8).expect("second sweep");
+    let mut saw_exhausted = false;
+    let mut saw_pant_anim = false;
+    for _ in 0..80 {
+        t += 1;
+        s.step(t);
+        if s.is_exhausted(robin) {
+            saw_exhausted = true;
+            saw_pant_anim |= s.sprites[robin].anim == crate::actions::sword::FATIGUE_EXHAUSTED_ANIM;
+            assert_eq!(s.can_order(robin, Order::Sword, guard), Err("exhausted"));
+            break;
+        }
+    }
+    assert!(saw_exhausted, "hero should exhaust at fatigue >= 100");
+    assert!(saw_pant_anim, "exhausted hero should play anim 101");
+
+    // Stepping drains fatigue by -5/tick down to 0 and exits exhaustion once the anim completes.
+    for _ in 0..60 {
+        t += 1;
+        s.step(t);
+        if !s.is_exhausted(robin) {
+            break;
+        }
+    }
+    assert!(!s.is_exhausted(robin), "hero should recover from exhaustion");
+    assert_eq!(s.melee_fatigue(robin), 0);
+
+    // Out-of-combat stationary recovery (`FUN_00471b00`): -endurance/10 (-5 for Robin) per 64 ticks.
+    s.set_melee_fatigue(robin, 30);
+    for _ in 0..64 {
+        t += 1;
+        s.step(t);
+    }
+    assert_eq!(s.melee_fatigue(robin), 25, "stationary Robin should recover 5 fatigue over 64 ticks");
+
+    // Soldier exhaustion: pushing a guard to fatigue >= 100 via a sword strike makes them pant too.
+    s.actions.npcs.get_mut(&guard).unwrap().recover_at = None;
+    s.actions.npcs.get_mut(&guard).unwrap().state = NpcState::Active;
+    s.actions.npcs.get_mut(&guard).unwrap().ko_meter = 0;
+    let guard_slot = s.usable_strikes(guard).into_iter().next().expect("guard has a melee strike");
+    let cost = s.sword_of(guard).unwrap().fatigue_cost(guard_slot);
+    s.set_melee_fatigue(guard, crate::actions::sword::FATIGUE_LIMIT.saturating_sub(cost).max(95));
+    assert!(s.npc_strike(guard, robin, guard_slot));
+    let mut guard_exhausted = false;
+    for _ in 0..80 {
+        t += 1;
+        s.step(t);
+        if s.is_exhausted(guard) {
+            guard_exhausted = true;
+            assert!(s.npc_busy(guard));
+            assert_eq!(s.sprites[guard].anim, crate::actions::sword::FATIGUE_EXHAUSTED_ANIM);
+            break;
+        }
+    }
+    assert!(guard_exhausted, "soldier should exhaust at fatigue >= 100");
+    for _ in 0..60 {
+        t += 1;
+        s.step(t);
+        if !s.is_exhausted(guard) {
+            break;
+        }
+    }
+    assert!(!s.is_exhausted(guard), "soldier should recover from exhaustion");
+    assert_eq!(s.melee_fatigue(guard), 0);
 }

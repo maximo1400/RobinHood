@@ -45,6 +45,9 @@ pub const BTN_SCROLL_DOWN: u32 = 0xb9;
 pub const BTN_SELECT_ALL_WIDE: u32 = 0xf0;
 pub const BTN_SELECT_ALL: u32 = 0xf1;
 pub const BTN_MINIMAP_TOGGLE: u32 = 0xfb;
+/// Four-leaved clover icon button (`33x39`, 4 states; `RHWidgetPortrait.cpp` `0x48fd19` ->
+/// `[portrait+0x5fc]`, shown on a lucky hero's portrait when safe; clicking calls `FUN_004a05a0`).
+pub const BTN_CLOVER: u32 = 0x0a5;
 
 // Hero portrait buttons (112x50) and KO overlays (112x50)
 pub const PORTRAIT_ROBIN: (u32, u32) = (0x47, 0x12b);
@@ -80,6 +83,9 @@ pub const CUR_TARGET_RED: u32 = 0x35;
 pub const CUR_WALK: u32 = 0x3a;
 pub const CUR_BLOCKED: u32 = 0x3b;
 pub const CUR_HAND: u32 = 0x5b;
+/// Greyed-out hand with red arrow (`34x41`, `hot = (17, 34)`): bonus cannot be picked up
+/// (`RHElementBonus::vfunc+0x1c` `0x4b2a55`, when `vfunc+0x6c` `FUN_004a78c0` returns false).
+pub const CUR_HAND_DISABLED: u32 = 0x5c;
 pub const CUR_HOVER_UI: u32 = 0x5d;
 pub const CUR_KO: u32 = 0x5e;
 /// Bunch of keys (formerly mislabelled as the bow cursor; the bow aims with `CUR_TARGET_*`).

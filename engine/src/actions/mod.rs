@@ -661,6 +661,9 @@ enum Effect {
     SetAle,
     /// Strangle (target): fired at the end of order 244.
     Strangle(usize),
+    /// Give a beggar money (target): order 125's key frame runs `Scene::beggar_paid`
+    /// (`crate::world::beggars`, case 0x11 of `FUN_00496510`).
+    GiveMoney(usize),
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -891,6 +894,19 @@ pub struct Actions {
     ranged_damage: HashMap<usize, u16>,
     /// Per-soldier melee skill (`profile.cpf` section 4 `+0x3e`, `vfunc +0x124` = `0x4a1cc0`).
     soldier_skills: HashMap<usize, u16>,
+    /// Per-PC melee skill (`profile.cpf` section 3 `+0x38`, `vfunc +0x124` = `0x48f9b0`) [bin].
+    pc_skills: HashMap<usize, u16>,
+    /// Per-character endurance (`vfunc +0x12c`: PC `0x48f9d0` = section 3 `+0x3a`,
+    /// soldier `0x4a1cf0` = section 4 `+0x40`; governs `/10` fatigue recovery) [bin].
+    endurance: HashMap<usize, u16>,
+    /// Per-character melee fatigue (`human +0x1cc`, transient): increases by `strike.fatigue_cost()`
+    /// (`FUN_005c1fb0`) after normal strikes, decays by `endurance / 10` on low strikes or every 64
+    /// stationary out-of-combat ticks (`FUN_00471b00`), and triggers element `0x44` / order `0x65`
+    /// (`FUN_00481d40`) at `>= 100` [bin].
+    melee_fatigue: HashMap<usize, u16>,
+    /// Characters currently panting in order `0x65` (anim `101`, `FUN_00481d40`): maps sprite index
+    /// to minimum animation end tick; drains `-5/tick` and holds until `melee_fatigue == 0` [bin].
+    exhausted: HashMap<usize, u64>,
     rng: u32,
     /// Thrown items, nets, wasps, ales and coins (`items.rs`).
     pub items: items::Items,
@@ -916,6 +932,10 @@ impl Default for Actions {
             auto_continue_melee: true,
             ranged_damage: HashMap::new(),
             soldier_skills: HashMap::new(),
+            pc_skills: HashMap::new(),
+            endurance: HashMap::new(),
+            melee_fatigue: HashMap::new(),
+            exhausted: HashMap::new(),
             rng: 0,
             items: items::Items::default(),
             npc_knock_grace: HashMap::new(),
@@ -1021,13 +1041,18 @@ fn sword_index(index: Option<u32>, sword_count: usize) -> Option<usize> {
 
 /// Extra combat fields from `profile.cpf` not kept in [`Stats`]:
 /// - section 2 (`0x569f40` / `0x56a0b4`, 81-byte ranged profiles): direct arrow damage (`+0x02`, `0x4502e0`),
-/// - section 3 (PCs): 1-based ranged profile index (`+0x44`),
-/// - section 4 (Soldiers): melee skill (`+0x3e`, `vfunc +0x124` = `0x4a1cc0`) and 1-based ranged profile index (`+0x4c`).
+/// - section 3 (PCs): melee skill (`+0x38`, `vfunc +0x124` = `0x48f9b0`), endurance (`+0x3a`,
+///   `vfunc +0x12c` = `0x48f9d0`), and 1-based ranged profile index (`+0x44`),
+/// - section 4 (Soldiers): melee skill (`+0x3e`, `vfunc +0x124` = `0x4a1cc0`), endurance (`+0x40`,
+///   `vfunc +0x12c` = `0x4a1cf0`), and 1-based ranged profile index (`+0x4c`).
 #[derive(Default)]
 struct ProfileCombatExtras {
     ranged_direct: Vec<u16>,
     pc_ranged: Vec<(String, u32)>,
+    pc_skill: Vec<(String, u16)>,
+    pc_endurance: Vec<(String, u16)>,
     soldier_skill: Vec<u16>,
+    soldier_endurance: Vec<u16>,
     soldier_ranged: Vec<u32>,
 }
 
@@ -1045,17 +1070,25 @@ fn parse_profile_combat_extras(d: &[u8]) -> anyhow::Result<ProfileCombatExtras> 
     }
     let n3 = r.u32()? as usize;
     let mut pc_ranged = Vec::with_capacity(n3);
+    let mut pc_skill = Vec::with_capacity(n3);
+    let mut pc_endurance = Vec::with_capacity(n3);
     for _ in 0..n3 {
         let rhs = r.str16()?;
         r.str16()?;
         r.str16()?;
-        r.skip(1 + 1 + 6 + 4 + 4)?; // +0x34..+0x40 (including sword +0x40)
+        r.skip(1 + 1 + 2)?; // +0x34, +0x35, +0x36 (ranged skill)
+        let skill = r.u16()?; // +0x38 (vfunc +0x124 = 0x48f9b0)
+        let endurance = r.u16()?; // +0x3a (vfunc +0x12c = 0x48f9d0)
+        r.skip(4 + 4)?; // class code, sword +0x40
         let ranged = r.u32()?; // +0x44 (1-based index into section 2)
         r.skip(3 * (4 + 2) + 4 * 4 + 1 + 17 + 8 + 2 + 4 + 4 + 2 + 2)?;
+        pc_skill.push((rhs.clone(), skill));
+        pc_endurance.push((rhs.clone(), endurance));
         pc_ranged.push((rhs, ranged));
     }
     let n4 = r.u32()? as usize;
     let mut soldier_skill = Vec::with_capacity(n4);
+    let mut soldier_endurance = Vec::with_capacity(n4);
     let mut soldier_ranged = Vec::with_capacity(n4);
     for _ in 0..n4 {
         r.str16()?;
@@ -1063,17 +1096,22 @@ fn parse_profile_combat_extras(d: &[u8]) -> anyhow::Result<ProfileCombatExtras> 
         r.str16()?;
         r.skip(2 + 8 + 1 + 2)?; // health +0x30, +0x32..+0x39, +0x3a, +0x3c
         let skill = r.u16()?; // +0x3e (vfunc +0x124 = 0x4a1cc0)
-        r.skip(2 + 4 + 4)?; // +0x40, +0x58, class code +0x44
+        let endurance = r.u16()?; // +0x40 (vfunc +0x12c = 0x4a1cf0)
+        r.skip(4 + 4)?; // +0x58, class code +0x44
         r.skip(2 + 1 + 2 + 2 + 2 + 2 + 4)?; // wasp_stings..sword +0x48
         let ranged = r.u32()?; // +0x4c (1-based index into section 2)
         r.skip(1 + 17 + 8 + 2 + 4 + 4)?;
         soldier_skill.push(skill);
+        soldier_endurance.push(endurance);
         soldier_ranged.push(ranged);
     }
     Ok(ProfileCombatExtras {
         ranged_direct,
         pc_ranged,
+        pc_skill,
+        pc_endurance,
         soldier_skill,
+        soldier_endurance,
         soldier_ranged,
     })
 }
@@ -1107,6 +1145,20 @@ pub fn attach(scene: &mut Scene, gd: &GameData) {
             .map(|&(_, idx)| idx);
         ranged_dmg(idx)
     };
+    let pc_skill_of = |rhs: &str| -> Option<u16> {
+        extras
+            .pc_skill
+            .iter()
+            .find(|(name, _)| name.eq_ignore_ascii_case(rhs))
+            .map(|&(_, v)| v)
+    };
+    let pc_endurance_of = |rhs: &str| -> Option<u16> {
+        extras
+            .pc_endurance
+            .iter()
+            .find(|(name, _)| name.eq_ignore_ascii_case(rhs))
+            .map(|&(_, v)| v)
+    };
     let mut a = Actions {
         swords: stats.swords.clone(),
         rng: 1,
@@ -1124,6 +1176,12 @@ pub fn attach(scene: &mut Scene, gd: &GameData) {
                 let ko_period = st.as_ref().map_or(PC_KO_PERIOD, |p| p.ko_period);
                 if let Some(dmg) = pc_ranged_dmg(stem) {
                     a.ranged_damage.insert(i, dmg);
+                }
+                if let Some(skill) = pc_skill_of(stem) {
+                    a.pc_skills.insert(i, skill);
+                }
+                if let Some(end) = pc_endurance_of(stem) {
+                    a.endurance.insert(i, end);
                 }
                 let hero = Hero {
                     stats: st,
@@ -1150,13 +1208,22 @@ pub fn attach(scene: &mut Scene, gd: &GameData) {
                         if let Some(&skill) = extras.soldier_skill.get(idx) {
                             a.soldier_skills.insert(i, skill);
                         }
+                        if let Some(&end) = extras.soldier_endurance.get(idx) {
+                            a.endurance.insert(i, end);
+                        }
                         if let Some(dmg) = ranged_dmg(extras.soldier_ranged.get(idx).copied()) {
                             a.ranged_damage.insert(i, dmg);
                         }
-                    } else if x.kind == ActorKind::Pc
-                        && let Some(dmg) = x.rhs.as_deref().and_then(&pc_ranged_dmg)
-                    {
-                        a.ranged_damage.insert(i, dmg);
+                    } else if x.kind == ActorKind::Pc {
+                        if let Some(dmg) = x.rhs.as_deref().and_then(&pc_ranged_dmg) {
+                            a.ranged_damage.insert(i, dmg);
+                        }
+                        if let Some(skill) = x.rhs.as_deref().and_then(&pc_skill_of) {
+                            a.pc_skills.insert(i, skill);
+                        }
+                        if let Some(end) = x.rhs.as_deref().and_then(&pc_endurance_of) {
+                            a.endurance.insert(i, end);
+                        }
                     }
                 }
                 let health = match actor {
@@ -1527,6 +1594,9 @@ impl Scene {
                 if self.hero_strikes(h).is_empty() {
                     return Err("no sword");
                 }
+                if self.is_exhausted(h) {
+                    return Err("exhausted");
+                }
                 Ok(())
             }
             Order::Search => {
@@ -1589,6 +1659,184 @@ impl Scene {
         self.actions.soldier_skills.get(&i).copied().unwrap_or(100)
     }
 
+    /// Melee skill (`vfunc +0x124`: PC `0x48f9b0` = section 3 `+0x38`, soldier `0x4a1cc0` = section 4
+    /// `+0x3e`) of any fighter sprite `i`, used by `FUN_0047ebc0` (`+0x28a` turn hand-over) [bin].
+    pub fn melee_skill(&self, i: usize) -> u16 {
+        if let Some(&s) = self.actions.pc_skills.get(&i) {
+            return s;
+        }
+        if let Some(&s) = self.actions.soldier_skills.get(&i) {
+            return s;
+        }
+        0
+    }
+
+    /// Endurance (`vfunc +0x12c`: PC `0x48f9d0` = section 3 `+0x3a`, soldier `0x4a1cf0` = section 4
+    /// `+0x40`) of sprite `i`; fatigue recovers by `endurance / 10` (`FUN_00471b00`, `0x476bb5`) [bin].
+    pub fn endurance(&self, i: usize) -> u16 {
+        self.actions.endurance.get(&i).copied().unwrap_or(0)
+    }
+
+    /// Current melee fatigue (`human +0x1cc`) of sprite `i` [bin].
+    pub fn melee_fatigue(&self, i: usize) -> u16 {
+        self.actions.melee_fatigue.get(&i).copied().unwrap_or(0)
+    }
+
+    /// Set melee fatigue (`human +0x1cc`) of sprite `i` (used by tests).
+    pub fn set_melee_fatigue(&mut self, i: usize, value: u16) {
+        if value == 0 {
+            self.actions.melee_fatigue.remove(&i);
+        } else {
+            self.actions.melee_fatigue.insert(i, value);
+        }
+    }
+
+    /// True while sprite `i` is panting from melee exhaustion (`+0x1cc >= 100` -> element `0x44` ->
+    /// order `0x65` / anim `101`, `FUN_00481d40`) [bin].
+    pub fn is_exhausted(&self, i: usize) -> bool {
+        self.actions.exhausted.contains_key(&i)
+    }
+
+    /// Update melee fatigue (`human +0x1cc`) when strike `slot` finishes:
+    /// - low strikes (`0xc`/`0xd`, `FUN_00475bd0` case `0xb` `0x476bb5..0x476c1f`) recover
+    ///   `endurance / 10` (`vfunc +0x12c`);
+    /// - normal strikes (`0..=8`, `FUN_00475bd0` case `0xd` `0x476f71..0x476f7d`) add
+    ///   `RHSword::fatigue_cost(slot)` (`FUN_005c1fb0`, strike `+0x3a`) and trigger exhaustion
+    ///   (element `0x44` -> order `0x65` / anim `101`, `FUN_00481d40`) once `>= 100` [bin].
+    fn on_strike_finished(&mut self, i: usize, slot: usize) {
+        if sword::LOW_STRIKES.contains(&slot) {
+            let rec = self.endurance(i) / 10;
+            if rec > 0 {
+                let cur = self.melee_fatigue(i).saturating_sub(rec);
+                self.set_melee_fatigue(i, cur);
+            }
+            return;
+        }
+        let cost = self.sword_of(i).map_or(0, |p| p.fatigue_cost(slot));
+        if cost == 0 {
+            return;
+        }
+        let next = self.melee_fatigue(i).saturating_add(cost);
+        self.set_melee_fatigue(i, next);
+        if next >= sword::FATIGUE_LIMIT {
+            self.enter_exhausted(i);
+        }
+    }
+
+    /// Enter the exhausted/panting order (`0x65` = anim `101`, `FUN_00481d40`) when `human +0x1cc >= 100` [bin].
+    fn enter_exhausted(&mut self, i: usize) {
+        if self.is_exhausted(i) || self.is_down(i) || self.sprites.get(i).is_none_or(|s| s.hidden) {
+            return;
+        }
+        if let Some(h) = self.actions.heroes.get(&i)
+            && (h.netted.is_some() || h.flat.is_some() || h.rising.is_some() || h.recover_at.is_some())
+        {
+            return;
+        }
+        if let Some(n) = self.actions.npcs.get(&i)
+            && (n.netted.is_some() || n.recover_at.is_some())
+        {
+            return;
+        }
+        let dir = self.dir_of(i);
+        let len = if self
+            .sprites
+            .get(i)
+            .is_some_and(|s| AnimTable::new(s.object()).has(sword::FATIGUE_EXHAUSTED_ANIM))
+        {
+            self.play(i, sword::FATIGUE_EXHAUSTED_ANIM, dir, true)
+        } else {
+            0
+        };
+        let min_end = self.actions.now + len.max(1);
+        self.actions.exhausted.insert(i, min_end);
+    }
+
+    /// Advance melee fatigue (`human +0x1cc`) for all heroes and NPCs each tick:
+    /// - Exhausted fighters (`order 0x65`, `FUN_00481d40` `0x481e59..0x481ea4`) drain `-5/tick`
+    ///   and hold until `fatigue == 0` and the animation completes;
+    /// - Stationary out-of-combat fighters (`FUN_00471b00` `0x471b63..0x471bf2`) recover
+    ///   `endurance / 10` every 64 ticks (`((id & 0x1f) ^ tick) & 0x3f == 0`) [bin].
+    fn step_fatigue(&mut self, tick: u64) {
+        let mut panting: Vec<(usize, u64)> =
+            self.actions.exhausted.iter().map(|(&k, &v)| (k, v)).collect();
+        panting.sort_unstable_by_key(|&(k, _)| k);
+        for (i, end_tick) in panting {
+            let interrupted = self.is_down(i)
+                || self.sprites.get(i).is_none_or(|s| s.hidden)
+                || self.actions.heroes.get(&i).is_some_and(|h| {
+                    h.netted.is_some() || h.flat.is_some() || h.rising.is_some() || h.recover_at.is_some()
+                })
+                || self
+                    .actions
+                    .npcs
+                    .get(&i)
+                    .is_some_and(|n| n.netted.is_some() || n.recover_at.is_some());
+            if interrupted {
+                self.actions.exhausted.remove(&i);
+                continue;
+            }
+            let cur = self
+                .melee_fatigue(i)
+                .saturating_sub(sword::FATIGUE_PANT_DECAY);
+            self.set_melee_fatigue(i, cur);
+            if cur == 0 && tick >= end_tick {
+                self.actions.exhausted.remove(&i);
+                if self.actions.heroes.contains_key(&i) {
+                    if !self.hero_moving(i)
+                        && !self.actions.heroes[&i].busy()
+                        && !self.hero_floored(i)
+                    {
+                        self.hero_idle(i);
+                    }
+                } else if let Some(n) = self.actions.npcs.get(&i)
+                    && n.running.is_none()
+                    && n.acts.is_empty()
+                {
+                    let dir = n.dir;
+                    self.play(i, anim::ids::STAND, dir, false);
+                }
+            }
+        }
+        // Stationary out-of-combat recovery (`FUN_00471b00` `0x471b63..0x471bf2`):
+        // every 64 ticks (`((id & 0x1f) ^ tick) & 0x3f == 0`), subtract `endurance / 10`.
+        let mut tired: Vec<usize> = self.actions.melee_fatigue.keys().copied().collect();
+        tired.sort_unstable();
+        for i in tired {
+            if self.is_exhausted(i) || self.is_down(i) {
+                continue;
+            }
+            if (((i as u64) & 0x1f) ^ tick) & (sword::FATIGUE_IDLE_PERIOD - 1) != 0 {
+                continue;
+            }
+            let moving = self
+                .sprites
+                .get(i)
+                .and_then(|s| s.motion.as_deref())
+                .is_some_and(|m| m.is_moving());
+            if moving {
+                continue;
+            }
+            let in_combat = if let Some(h) = self.actions.heroes.get(&i) {
+                h.melee_lock.is_some() || h.busy()
+            } else {
+                self.npc_busy(i)
+                    || self
+                        .ai
+                        .npc_of(i)
+                        .is_some_and(|k| self.ai.npcs[k].main >= crate::ai::main_state::ATTACKING)
+            };
+            if in_combat {
+                continue;
+            }
+            let rec = self.endurance(i) / 10;
+            if rec > 0 {
+                let next = self.melee_fatigue(i).saturating_sub(rec);
+                self.set_melee_fatigue(i, next);
+            }
+        }
+    }
+
     /// Direct arrow health damage of shooter `i` from `profile.cpf` section 2 (`0x4502e0`, `+0x02`).
     pub fn arrow_damage_of(&self, shooter: usize) -> u16 {
         self.actions
@@ -1616,63 +1864,6 @@ impl Scene {
     /// Drain pending `(target_sprite, shooter_sprite)` arrow hits on `SpriteKind::Target` (`BOOM`) objects.
     pub fn drain_target_arrow_hits(&mut self) -> Vec<(usize, usize)> {
         self.actions.drain_target_arrow_hits()
-    }
-
-    fn try_refill_hero(&mut self, h: usize, item_id: u32, amount: u16) -> bool {
-        if amount == 0 || self.sprites.get(h).is_some_and(|s| s.hidden) {
-            return false;
-        }
-        let Some(hero) = self.actions.heroes.get_mut(&h) else {
-            return false;
-        };
-        if hero.down() {
-            return false;
-        }
-        let Some(st) = hero.stats.as_ref() else {
-            return false;
-        };
-        // `FUN_0049d590`: find the slot for `item_id`, falling back between small food (13) and meat (14).
-        let slot = st
-            .slots
-            .iter()
-            .position(|&id| id == item_id)
-            .or_else(|| match item_id {
-                ITEM_FOOD => st.slots.iter().position(|&id| id == ITEM_MEAT),
-                ITEM_MEAT => st.slots.iter().position(|&id| id == ITEM_FOOD),
-                _ => None,
-            });
-        let Some(slot) = slot else {
-            return false;
-        };
-        let cap = st.ammo[slot];
-        if cap == 0 || hero.ammo[slot] >= cap {
-            return false;
-        }
-        hero.ammo[slot] = hero.ammo[slot].saturating_add(amount).min(cap);
-        true
-    }
-
-    /// Refill a hero's action-slot ammo from a collected `ZORG` bonus (`0x49fbf0` / `0x49d590` / `0x49d5e0`).
-    /// Tries the collecting `hero` first; if they don't carry `item_id` or are already full, falls back
-    /// to the first active non-hidden hero in the party with room. Returns `true` iff ammo was added.
-    pub fn apply_bonus_item(&mut self, hero: usize, item_id: u32, amount: u16) -> bool {
-        if self.try_refill_hero(hero, item_id, amount) {
-            return true;
-        }
-        let mut others: Vec<usize> = self
-            .actions
-            .heroes
-            .keys()
-            .copied()
-            .filter(|&h| h != hero)
-            .collect();
-        others.sort_unstable();
-        for h in others {
-            if self.try_refill_hero(h, item_id, amount) {
-                return true;
-            }
-        }
-        false
     }
 
     /// True if sprite `target` is a visible, shootable `SpriteKind::Target` (`BOOM` barrel/target),
@@ -1902,6 +2093,10 @@ impl Scene {
                 });
             }
             Order::Sword => {
+                if self.melee_fatigue(h) >= sword::FATIGUE_LIMIT {
+                    self.enter_exhausted(h);
+                    return Err("exhausted");
+                }
                 // The player's strike choice is not decoded: cycle through the usable strikes **[inf]**.
                 let usable = self.hero_strikes(h);
                 let hero = self.actions.heroes.get_mut(&h).unwrap();
@@ -2078,6 +2273,10 @@ impl Scene {
         slot: usize,
     ) -> Result<(), &'static str> {
         self.can_order(h, Order::Sword, target)?;
+        if self.melee_fatigue(h) >= sword::FATIGUE_LIMIT {
+            self.enter_exhausted(h);
+            return Err("exhausted");
+        }
         if !self.hero_strikes(h).contains(&slot) {
             return Err("invalid strike slot");
         }
@@ -2148,6 +2347,11 @@ impl Scene {
                     .map(|_| Order::Revive);
             }
             return Err("not downed or netted");
+        }
+        if !tie && self.beggar_cursor(h, target) == Some(true) && self.beggar_for(h, target) {
+            // Beggar hook (`crate::world::beggars`, `FUN_00470e50`): give 50 gold for information.
+            // There is no `Order` for it; it is reported like the other walk-up interactions.
+            return self.order_give_money(h, target).map(|()| Order::Pickpocket);
         }
         let n = self.actions.npcs.get(&target).ok_or("not a character")?;
         let down = n.down();
@@ -2285,6 +2489,30 @@ impl Scene {
         true
     }
 
+    /// Beggar give-money hook (`crate::world::beggars`): stand up, walk within `reach` of `beggar`,
+    /// then play `anim` facing him; its key frame calls `Scene::beggar_paid`.
+    pub fn start_give_money(&mut self, h: usize, beggar: usize, reach: f32, anim: u16) {
+        let mut steps = VecDeque::new();
+        if self.crouched(h) {
+            steps.push_back(Step::Play {
+                anim: ids::STAND_UP,
+                face: None,
+                effect: Effect::None,
+            });
+            steps.push_back(Step::SetCrouched(false));
+        }
+        steps.push_back(Step::Approach {
+            target: beggar,
+            reach,
+        });
+        steps.push_back(Step::Play {
+            anim,
+            face: Some(beggar),
+            effect: Effect::GiveMoney(beggar),
+        });
+        self.start_steps(h, steps);
+    }
+
     /// Put down the carried body where hero `h` stands.
     pub fn order_drop(&mut self, h: usize) -> Result<(), &'static str> {
         let hero = self.actions.heroes.get(&h).ok_or("not a hero")?;
@@ -2402,6 +2630,7 @@ impl Scene {
         // a lying sprite) [bin].
         let floored = self.npc_floored(target);
         self.freeze(target);
+        self.actions.exhausted.remove(&target);
         self.actions.stimuli.hits.push((target, source));
         let n = self.actions.npcs.get_mut(&target)?;
         // A blow interrupts what the NPC was doing.
@@ -2492,6 +2721,7 @@ impl Scene {
             self.cancel(h);
         }
         self.order_stop(&[h]);
+        self.actions.exhausted.remove(&h);
         if carrying {
             self.drop_carried_body(h);
         }
@@ -2757,7 +2987,8 @@ impl Scene {
                 || x.flat.is_some()
                 || x.rising.is_some()
                 || x.resume.is_some()
-        }) || self.crouched(h)
+        }) || self.is_exhausted(h)
+            || self.crouched(h)
             || self.hero_moving(h)
         {
             return;
@@ -2792,6 +3023,7 @@ impl Scene {
                 return;
             }
             self.freeze(i);
+            self.actions.exhausted.remove(&i);
             self.actions.stimuli.hits.push((i, Some(by)));
             let n = self.actions.npcs.get_mut(&i).unwrap();
             n.acts.clear();
@@ -2821,6 +3053,7 @@ impl Scene {
             self.cancel(h);
         }
         self.order_stop(&[h]);
+        self.actions.exhausted.remove(&h);
         self.actions.stimuli.hits.push((h, Some(by)));
         if crouched {
             if let Some(m) = self.sprites[h].motion.as_deref_mut() {
@@ -3089,15 +3322,16 @@ impl Scene {
             .map(|r| r.anim)
     }
 
-    /// NPC `i` is playing or has queued an action, or is in a hit reaction / down.
+    /// NPC `i` is playing or has queued an action, or is in a hit reaction / down / exhausted.
     pub fn npc_busy(&self, i: usize) -> bool {
-        self.actions.npcs.get(&i).is_some_and(|n| {
-            n.running.is_some()
-                || !n.acts.is_empty()
-                || n.recover_at.is_some()
-                || n.down()
-                || n.netted.is_some()
-        })
+        self.actions.exhausted.contains_key(&i)
+            || self.actions.npcs.get(&i).is_some_and(|n| {
+                n.running.is_some()
+                    || !n.acts.is_empty()
+                    || n.recover_at.is_some()
+                    || n.down()
+                    || n.netted.is_some()
+            })
     }
 
     fn npc_queue(&mut self, i: usize, acts: &[NpcAct]) -> bool {
@@ -3119,6 +3353,13 @@ impl Scene {
     /// NPC `i` swings strike `slot` (anims 67..75, or 59 / 60 for the low strikes 0xd / 0xc) at
     /// `target`. False if it cannot now.
     pub fn npc_strike(&mut self, i: usize, target: usize, slot: usize) -> bool {
+        if self.is_exhausted(i) {
+            return false;
+        }
+        if self.melee_fatigue(i) >= sword::FATIGUE_LIMIT {
+            self.enter_exhausted(i);
+            return false;
+        }
         let Some(anim) = sword::anim_of_strike(slot) else {
             return false;
         };
@@ -3235,8 +3476,15 @@ impl Scene {
                 }
                 let n = self.actions.npcs.get_mut(&i).unwrap();
                 n.running = None;
-                if n.acts.is_empty() {
-                    let dir = n.dir;
+                let dir = n.dir;
+                let empty = n.acts.is_empty();
+                if let NpcEffect::Strike { slot, .. } = r.effect {
+                    self.on_strike_finished(i, slot);
+                }
+                if self.is_exhausted(i) {
+                    return;
+                }
+                if empty {
                     self.play(i, anim::ids::STAND, dir, false);
                     return;
                 }
@@ -3461,10 +3709,19 @@ impl Scene {
                 }
                 let hero = self.actions.heroes.get_mut(&h).unwrap();
                 hero.running = None;
-                if hero.steps.is_empty() {
-                    if let Some((target, order, 0)) = hero.melee_lock {
-                        hero.melee_lock = Some((target, order, now + AUTO_MELEE_CADENCE_TICKS));
-                    }
+                let empty = hero.steps.is_empty();
+                if empty
+                    && let Some((target, order, 0)) = hero.melee_lock
+                {
+                    hero.melee_lock = Some((target, order, now + AUTO_MELEE_CADENCE_TICKS));
+                }
+                if let Effect::Sword(_, slot) = r.effect {
+                    self.on_strike_finished(h, slot);
+                }
+                if self.is_exhausted(h) {
+                    return;
+                }
+                if empty {
                     self.hero_idle(h);
                     return;
                 }
@@ -3952,6 +4209,7 @@ impl Scene {
             }
             Effect::SetAle => self.set_ale(h),
             Effect::Strangle(t) => self.strangle(h, t),
+            Effect::GiveMoney(t) => self.beggar_paid(h, t),
             Effect::Eat => self.eat_meat(h),
             Effect::Whistle => {
                 // Case 0x3b of 0x496510: `FUN_0048cca0(10, hero position, …)` at the key frame [bin].
@@ -4519,7 +4777,7 @@ impl Scene {
             }
             return;
         }
-        if tick < ready_at || self.actions.heroes[&h].recover_at.is_some() {
+        if tick < ready_at || self.actions.heroes[&h].recover_at.is_some() || self.is_exhausted(h) {
             return;
         }
         if self.can_order(h, order, target).is_err() || self.order_action(h, order, target).is_err() {
@@ -4588,6 +4846,7 @@ impl Scene {
                 self.advance_npc(i);
             }
         }
+        self.step_fatigue(tick);
         // Carried bodies ride on their carrier: 118 (lifted) then 119 (carried).
         for &h in &heroes {
             let Some(t) = self.actions.heroes[&h].carrying else {
@@ -5165,6 +5424,9 @@ impl Actions {
         self.items.restore(r)?;
         self.auto_continue_melee = r.bool()?;
         self.target_arrow_hits = r.vec(|r| Ok((r.usize()?, r.usize()?)))?;
+        self.melee_fatigue.clear();
+        self.exhausted.clear();
+        self.npc_knock_grace.clear();
         // Sanitize restored item references against restored characters so malformed saves never panic.
         for net in &mut self.items.nets {
             net.victims
@@ -5255,6 +5517,10 @@ fn write_effect(w: &mut crate::save::codec::BinWriter, e: Effect) {
             w.u8(15);
             w.usize(t);
         }
+        Effect::GiveMoney(t) => {
+            w.u8(16);
+            w.usize(t);
+        }
     }
 }
 
@@ -5305,6 +5571,7 @@ fn read_effect(r: &mut crate::save::codec::BinReader<'_>) -> anyhow::Result<Effe
         13 => Effect::Whistle,
         14 => Effect::SetAle,
         15 => Effect::Strangle(r.usize()?),
+        16 => Effect::GiveMoney(r.usize()?),
         t => anyhow::bail!("unknown Effect tag {t}"),
     })
 }

@@ -268,6 +268,7 @@ impl ScriptRuntime {
         self.sync_actions(scene);
         self.sync_from_scene(scene);
         self.sync_ai(scene);
+        self.update_hero_sight_unblips(scene);
         self.scrolls_taken(scene);
         self.bonuses_taken(scene);
         self.targets_activated(scene);
@@ -305,7 +306,9 @@ impl ScriptRuntime {
         self.delegate_moves(scene);
         self.apply_world_ops(scene);
         self.drop_carried_scrolls(scene);
+        self.sync_beggars(scene);
         self.apply(scene);
+        self.release_idle_npcs(scene);
         self.sync_money_to_scene(scene);
         self.tick += 1;
     }
@@ -480,6 +483,27 @@ impl ScriptRuntime {
         }
     }
 
+    /// Beggars (`crate::world::beggars`): tell the scene which NPCs hold a scroll
+    /// (`AttachScrollToNPC`, `+0x500`) and mirror the scroll statuses a sale revealed into
+    /// `GetScrollStatus` (#193).
+    fn sync_beggars(&mut self, scene: &mut Scene) {
+        let w = &mut self.host.world;
+        for (scroll, status) in std::mem::take(&mut scene.world.beggars.script_sync) {
+            if let Some(e) = w.slot_entity(EntityKind::Scroll, scroll) {
+                w.entities[e].scroll_status = status as i32;
+            }
+        }
+        let (mut holding, mut carried) = (Vec::new(), Vec::new());
+        for e in &w.entities {
+            if let Some(se) = e.carried_scroll {
+                carried.push(w.entities[se].slot);
+                holding.extend(e.sprite);
+            }
+        }
+        scene.world.beggars.holding = holding;
+        scene.world.beggars.carried_scrolls = carried;
+    }
+
     /// Sound requests of the scripts since the last call (for `crate::audio`).
     pub fn take_sound_events(&mut self) -> Vec<SoundEvent> {
         std::mem::take(&mut self.host.sound_events)
@@ -647,6 +671,93 @@ impl ScriptRuntime {
         }
     }
 
+    /// Reveal blipped NPCs in line of sight of an active hero (`FUN_00487df5..0x487f06` ->
+    /// `FUN_004a0a30`) [obs]. Evaluated every 16 ticks per NPC (`(actor_id + tick) % 16 == 0`);
+    /// allied soldiers unblip at once (`vfunc +0x130 == 0` at `0x487e52`).
+    fn update_hero_sight_unblips(&mut self, scene: &Scene) {
+        if scene.level.forest {
+            return;
+        }
+        let tick = self.tick as usize;
+        let any_due = self.host.world.entities.iter().enumerate().any(|(ei, e)| {
+            e.blipped
+                && e.present()
+                && matches!(e.kind, EntityKind::Soldier | EntityKind::Civilian)
+                && (ei + tick).is_multiple_of(16)
+        });
+        if !any_due {
+            return;
+        }
+        let base_range: f32 = if scene.mission.mode & 6 != 0 { 300.0 } else { 400.0 };
+        let cart_prisms: Vec<crate::ai::perception::Prism> = scene
+            .world
+            .carts
+            .sight_obstacles()
+            .iter()
+            .map(crate::ai::perception::Prism::new)
+            .collect();
+        let pc_eyes: Vec<([f32; 3], f32)> = self
+            .host
+            .world
+            .pcs
+            .iter()
+            .filter_map(|&pi| {
+                let pc = self.host.world.entities.get(pi)?;
+                if !pc.present() || pc.dead || pc.ko {
+                    return None;
+                }
+                let si = pc.sprite?;
+                let mut eye = scene.ai.point3(scene, si);
+                eye[2] += crate::ai::perception::EYE_STANDING;
+                // `FUN_004a0a30`: 1.5x normally, 1.95x in lookout posture 0x10 (Normal difficulty).
+                let mult = if pc.posture == 0x10 { 1.95 } else { 1.5 };
+                Some((eye, mult))
+            })
+            .collect();
+        for (ei, e) in self.host.world.entities.iter_mut().enumerate() {
+            if !e.blipped
+                || !e.present()
+                || !matches!(e.kind, EntityKind::Soldier | EntityKind::Civilian)
+                || !(ei + tick).is_multiple_of(16)
+            {
+                continue;
+            }
+            if e.kind == EntityKind::Soldier && e.ally {
+                e.blipped = false;
+                continue;
+            }
+            if pc_eyes.is_empty() {
+                continue;
+            }
+            let Some(si) = e.sprite else { continue };
+            let mut target = scene.ai.point3(scene, si);
+            target[2] += crate::ai::perception::EYE_STANDING;
+            let seen = pc_eyes.iter().any(|&(eye, mult)| {
+                let dx = target[0] - eye[0];
+                let dy = (target[1] - eye[1]) * crate::ai::perception::Y_STRETCH;
+                let dz = target[2] - eye[2];
+                let in_range = if dz >= 0.0 {
+                    let r = base_range * mult;
+                    dx * dx + dy * dy + dz * dz < r * r
+                } else {
+                    let r = (base_range - dz) * mult;
+                    dx * dx + dy * dy < r * r
+                };
+                in_range
+                    && crate::ai::perception::line_of_sight_if(
+                        &scene.ai.prisms,
+                        |k| scene.world.patches.is_obstacle_enabled(k),
+                        &cart_prisms,
+                        eye,
+                        target,
+                    )
+            });
+            if seen {
+                e.blipped = false;
+            }
+        }
+    }
+
     /// Positions the scene owns: heroes moved by the player (`Sprite::motion`), patrol walkers and
     /// delegated scripted moves. Finished delegated moves arrive here.
     fn sync_from_scene(&mut self, scene: &Scene) {
@@ -749,6 +860,31 @@ impl ScriptRuntime {
         self.host.outcome
     }
 
+    /// NPCs the script only placed, turned or played a one-shot animation on, without `LockAI`,
+    /// go back to their AI once [`Self::apply`] has pushed that state into the sprite. Game.exe
+    /// has no separate "scripted" hold: an unlocked NPC is always driven by its AI **[I]**.
+    /// Loop / freeze animations (sleeping, sitting, tied poses) and running moves keep the hold.
+    fn release_idle_npcs(&mut self, scene: &Scene) {
+        let tick = self.tick;
+        for e in &mut self.host.world.entities {
+            if !matches!(e.kind, EntityKind::Soldier | EntityKind::Civilian) || !e.scripted || e.ai_locked || e.moving.is_some() {
+                continue;
+            }
+            let idle = match e.anim {
+                None => true,
+                Some(a) if a.mode == AnimMode::Once => e.sprite.and_then(|s| scene.sprites.get(s)).is_some_and(|sp| {
+                    let obj = sp.object();
+                    let len = AnimTable::new(obj).group(obj, a.id, e.dir).map_or(0, |g| anim::group_ticks(&obj.groups[g]));
+                    tick >= a.start + len
+                }),
+                Some(_) => false,
+            };
+            if idle {
+                e.release_to_ai();
+            }
+        }
+    }
+
     /// Push entity state (visibility, scripted position/facing/animation) into the scene sprites.
     pub fn apply(&self, scene: &mut Scene) {
         for e in self.host.world.entities.iter().filter(|e| e.kind == EntityKind::Cart) {
@@ -766,12 +902,15 @@ impl ScriptRuntime {
             }
         }
         for (ei, e) in self.host.world.entities.iter().enumerate() {
-            let Some(sp) = e.sprite.and_then(|i| scene.sprites.get_mut(i)) else { continue };
+            let Some(si) = e.sprite else { continue };
+            if si >= scene.sprites.len() {
+                continue;
+            }
             if e.kind == EntityKind::Patch {
                 // `world::PatchSystem` draws present patches (on/off groups); scripts only hide them.
                 // Note: `SetInvisible` (`#180`, `actor+0x23e`) is AI stealth (`0x489021`), NOT sprite hidden!
                 if !e.present() {
-                    sp.hidden = true;
+                    scene.sprites[si].hidden = true;
                 }
                 continue;
             }
@@ -780,7 +919,9 @@ impl ScriptRuntime {
             // `SetInvisible` (`#180`, `BYTE [actor+0x23e]`) only hides the character from AI sight
             // checks (`0x489021`), never from rendering (e.g. H07_Not_MK disguises Robin Hood and
             // the competing archer with `SetInvisible(..., 1)` during the archery contest).
-            sp.hidden = !e.present() || carried || picked;
+            scene.sprites[si].hidden = !e.present() || carried || picked;
+            scene.set_blipped(si, e.blipped);
+            let sp = &mut scene.sprites[si];
             if !e.scripted || e.moving.is_some_and(|m| m.delegated) {
                 continue;
             }

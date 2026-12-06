@@ -5,7 +5,9 @@
 //! - [`bushes`]: `HIRN/BUSH` hiding spots and `HIRN/NLIP` archery paths/targets
 //! - [`patches`]: `TUPO`/`POUF` background patches and `FARM` gate/door switching
 //! - [`targets`]: `BOOM` interactive targets (arrow targets, levers, kickable logs/rocks, handles)
+//! - [`beggars`]: beggars who sell scroll locations for 50 gold
 
+pub mod beggars;
 pub mod bonuses;
 pub mod bushes;
 pub mod carts;
@@ -13,6 +15,10 @@ pub mod patches;
 pub mod scrolls;
 pub mod targets;
 
+pub use beggars::{
+    BEGGAR_PRICE, BEGGAR_REACH, BEGGAR_THANKS_ANIM, Beggar, BeggarEvent, BeggarSystem,
+    GIVE_MONEY_ANIM,
+};
 pub use bonuses::{
     BONUS_BASE_ANIM, BONUS_PICKUP_REACH, BonusEffect, BonusEvent, BonusItem, BonusSystem,
     bonus_effect, bonus_rhs_stem, bonus_subtype,
@@ -47,6 +53,8 @@ pub struct WorldObjects {
     pub bushes: BushSystem,
     pub patches: PatchSystem,
     pub targets: TargetSystem,
+    /// Filled by `Scene::load` once sprites are sorted (needs `sprite_actor`).
+    pub beggars: BeggarSystem,
 }
 
 impl WorldObjects {
@@ -74,6 +82,7 @@ impl WorldObjects {
             bushes,
             patches,
             targets,
+            beggars: BeggarSystem::default(),
         }
     }
 

@@ -228,6 +228,15 @@ pub struct Scene {
     pub world: crate::world::WorldObjects,
     /// Active script repulsive points `(pos, radius, strength, kind)` (`#224`/`#227`).
     pub repulsive_points: Vec<((f32, f32), f32, f32, i32)>,
+    /// Grey silhouette sprite set (`DATA/Characters/Blip00.rhs`, object `"Blip 00"`) drawn for
+    /// blipped NPCs in city missions (`FUN_005bd050` / `FUN_005b5de0` when `sprite+0x194 != 0`) [obs].
+    pub blip_rhs: Option<Rc<Rhs>>,
+    blip_table: Option<AnimTable>,
+    /// Per-sprite blipped state (`actor+8` / `sprite+0x194`), parallel to [`Self::sprites`].
+    /// Starts `true` on city-level (`!level.forest`) non-ally soldiers and civilians [obs].
+    blipped: Vec<bool>,
+    /// Per-sprite index into [`Self::actors`], parallel to [`Self::sprites`].
+    sprite_actor: Vec<Option<usize>>,
 }
 
 impl Scene {
@@ -285,7 +294,14 @@ impl Scene {
             mode: mission.mode,
             cache: HashMap::new(),
         };
+        let blip_rhs = loader.character_rhs("Blip00");
+        let blip_table = blip_rhs
+            .as_deref()
+            .and_then(|r| r.objects.first())
+            .map(AnimTable::new);
         let mut sprites = Vec::new();
+        let mut blipped = Vec::new();
+        let mut sprite_actor: Vec<Option<usize>> = Vec::new();
         let elements = level
             .elements
             .iter()
@@ -331,6 +347,8 @@ impl Scene {
                 anim_hold: false,
                 motion: None,
             });
+            blipped.push(false);
+            sprite_actor.push(None);
         }
         let actors = match Profiles::open_game(gd).and_then(|p| parse_actors(&mission, &p)) {
             Ok(a) => a,
@@ -384,9 +402,14 @@ impl Scene {
                     s.group,
                 )));
                 sprites.push(s);
+                blipped.push(false);
+                sprite_actor.push(None);
             }
         }
-        for a in actors.iter().filter(|a| a.kind != ActorKind::Hero) {
+        for (ai, a) in actors.iter().enumerate() {
+            if a.kind == ActorKind::Hero {
+                continue;
+            }
             let pos = (a.x as i32, a.y as i32);
             let Some(stem) = a.rhs.as_deref() else {
                 continue;
@@ -406,7 +429,15 @@ impl Scene {
                     if s.walk.is_some() {
                         s.anim = anim::ids::WALK;
                     }
+                    // City levels (`SPOK.flag == 0`) start enemy soldiers and civilians blipped
+                    // (`FUN_00462010` + `FUN_004863f0` + `FUN_005bd050`; allies auto-unblip at
+                    // `0x487e52` because `vfunc +0x130 == 0`). Forest levels never blip [obs].
+                    let starts_blipped = !level.forest
+                        && (a.kind == ActorKind::Civilian
+                            || (a.kind == ActorKind::Soldier && !a.ally));
                     sprites.push(s);
+                    blipped.push(starts_blipped);
+                    sprite_actor.push(Some(ai));
                 }
                 continue;
             }
@@ -453,6 +484,8 @@ impl Scene {
                 anim_hold: false,
                 motion: None,
             });
+            blipped.push(false);
+            sprite_actor.push(Some(ai));
         }
         let mut world = crate::world::WorldObjects::attach(
             gd,
@@ -463,8 +496,15 @@ impl Scene {
             nav.as_mut(),
             &mut warnings,
         );
-        // Stable sort: equal keys keep data order.
-        sprites.sort_by_key(|s| s.sort_y);
+        blipped.resize(sprites.len(), false);
+        sprite_actor.resize(sprites.len(), None);
+        // Stable sort: equal keys keep data order, preserving parallel blip/actor tables.
+        let mut order: Vec<usize> = (0..sprites.len()).collect();
+        order.sort_by_key(|&i| sprites[i].sort_y);
+        let mut opt_sprites: Vec<Option<Sprite>> = sprites.into_iter().map(Some).collect();
+        let sprites: Vec<Sprite> = order.iter().map(|&i| opt_sprites[i].take().unwrap()).collect();
+        let blipped: Vec<bool> = order.iter().map(|&i| blipped[i]).collect();
+        let sprite_actor: Vec<Option<usize>> = order.iter().map(|&i| sprite_actor[i]).collect();
         world.rebind_sprites(&sprites);
         let ai = crate::ai::Ai::default();
         let mut scene = Scene {
@@ -482,12 +522,18 @@ impl Scene {
             actions: Default::default(),
             world,
             repulsive_points: Vec::new(),
+            blip_rhs,
+            blip_table,
+            blipped,
+            sprite_actor,
         };
         // NPCs get movers and RAIL patrols (`crate::ai`).
         let rhm = gd
             .read(&["DATA", "Levels", &format!("{stem}.rhm")])
             .unwrap_or_default();
         scene.ai = crate::ai::Ai::attach(&mut scene, &rhm);
+        scene.world.beggars =
+            crate::world::BeggarSystem::from_actors(&scene.actors, &scene.sprite_actor);
         // Combat stats, hero slots and the arrow sprite pool (`crate::actions`).
         crate::actions::attach(&mut scene, gd);
         Ok(scene)
@@ -930,6 +976,90 @@ impl Scene {
         }
     }
 
+    /// True if `hero` is a named hero (`vfunc +0xf8`) who may deal with beggars.
+    fn named_hero(&self, hero: usize) -> bool {
+        self.actions
+            .heroes
+            .get(&hero)
+            .and_then(|h| h.stats.as_ref())
+            .is_some_and(|st| st.named)
+    }
+
+    /// Standing beggar that `hero` can pay right now except for the purse (`FUN_00470e50`
+    /// without the 50 gold test): a named hero, the beggar alive, conscious, and holding no
+    /// scroll (`+0x500 == 0`) [obs].
+    pub fn beggar_for(&self, hero: usize, sprite: usize) -> bool {
+        self.world.beggars.is_beggar(sprite)
+            && !self.world.beggars.is_holding(sprite)
+            && self.named_hero(hero)
+            && !self.hero_down(hero)
+            && self.actions.npcs.get(&sprite).is_some_and(|n| !n.down())
+            && !self.sprites.get(sprite).is_none_or(|s| s.hidden)
+    }
+
+    /// Cursor over beggar `sprite` for `hero` (`FUN_00470f70`): `Some(true)` = give money (`0x67`),
+    /// `Some(false)` = purse too light (`0x68`), `None` = not a beggar deal (generic cursor) [obs].
+    pub fn beggar_cursor(&self, hero: usize, sprite: usize) -> Option<bool> {
+        let b = self.world.beggars.is_beggar(sprite)
+            && self.named_hero(hero)
+            && self.actions.npcs.get(&sprite).is_some_and(|n| !n.down());
+        b.then_some(self.actions.purse >= crate::world::BEGGAR_PRICE)
+    }
+
+    /// Order `hero` to give `beggar` 50 gold for information (element `0x71` → order 125) [obs].
+    pub fn order_give_money(&mut self, hero: usize, beggar: usize) -> Result<(), &'static str> {
+        if !self.world.beggars.is_beggar(beggar) {
+            return Err("not a beggar");
+        }
+        if !self.beggar_for(hero, beggar) {
+            return Err("cannot pay this beggar");
+        }
+        if self.actions.purse < crate::world::BEGGAR_PRICE {
+            return Err("not enough money");
+        }
+        if self.hero_netted(hero) {
+            return Err("trapped in a net");
+        }
+        self.world.targets.cancel_pending(Some(hero));
+        self.drop_paused_walk(hero);
+        self.start_give_money(
+            hero,
+            beggar,
+            crate::world::BEGGAR_REACH,
+            crate::world::GIVE_MONEY_ANIM,
+        );
+        Ok(())
+    }
+
+    /// Order 125's key frame: the purse loses 50 and the beggar sells his information
+    /// (case `0x11` of `FUN_00496510` → `FUN_00471090`) [obs]. Called from `crate::actions`.
+    pub(crate) fn beggar_paid(&mut self, hero: usize, beggar: usize) {
+        let price = crate::world::BEGGAR_PRICE;
+        let near = crate::actions::ground_dist(self.feet_of(hero), self.feet_of(beggar))
+            <= crate::world::BEGGAR_REACH * 2.0;
+        if !near || !self.beggar_for(hero, beggar) || self.actions.purse < price {
+            return;
+        }
+        self.actions.purse -= price;
+        self.actions.stolen.push((usize::MAX, -price));
+        let scrolls = &self.world.scrolls.scrolls;
+        let Some((reveal, bark)) = self.world.beggars.sell_info(beggar, |i| {
+            scrolls.get(i).is_some_and(|s| !s.collected)
+        }) else {
+            return;
+        };
+        for &(scroll, status) in &reveal {
+            self.world.scrolls.set_status(scroll, status, &mut self.sprites);
+            self.world.beggars.script_sync.push((scroll, status));
+        }
+        self.world.beggars.events.push(crate::world::BeggarEvent::Paid {
+            hero,
+            beggar,
+            revealed: reveal.into_iter().map(|(s, _)| s).collect(),
+            bark,
+        });
+    }
+
     fn apply_collected_bonuses(&mut self) {
         // Walk-to-collect orders that arrived: the hero takes what he can (`0x49795b`).
         for (hero, bonus) in self.world.bonuses.take_arrivals() {
@@ -1093,13 +1223,51 @@ fn sync_motion(s: &mut Sprite) {
 }
 
 impl Scene {
+    /// Whether sprite `sprite_idx` is currently blipped (drawn as a `Blip 00` grey silhouette,
+    /// `actor+8` / `sprite+0x194`) [obs].
+    pub fn is_blipped(&self, sprite_idx: usize) -> bool {
+        self.blipped.get(sprite_idx).copied().unwrap_or(false)
+    }
+
+    /// Update the blipped state of `sprite_idx` (e.g. from `UnBlip`, `RecordUnBlip`, or hero sight).
+    pub fn set_blipped(&mut self, sprite_idx: usize, blipped: bool) {
+        if sprite_idx >= self.blipped.len() {
+            if !blipped || sprite_idx >= self.sprites.len() {
+                return;
+            }
+            self.blipped.resize(sprite_idx + 1, false);
+        }
+        self.blipped[sprite_idx] = blipped;
+    }
+
+    /// Mission actor record that spawned `sprite_idx`, if any.
+    pub fn actor_of_sprite(&self, sprite_idx: usize) -> Option<&Actor> {
+        let ai = self.sprite_actor.get(sprite_idx).copied().flatten()?;
+        self.actors.get(ai)
+    }
+
+    /// Bank frame placement for `sprite_idx` at `tick`, swapping to `Blip00.rhs` (`"Blip 00"`)
+    /// while the sprite is blipped (`FUN_005b5de0` / `FUN_005b5e00`, `sprite+0x194 != 0`) [obs].
+    pub fn sprite_placement_at(&self, sprite_idx: usize, tick: u64) -> Option<Placement> {
+        let s = self.sprites.get(sprite_idx)?;
+        if self.is_blipped(sprite_idx)
+            && let (Some(blip_rhs), Some(blip_table)) = (self.blip_rhs.as_deref(), self.blip_table.as_ref())
+            && let Some(blip_obj) = blip_rhs.objects.first()
+            && let Some(p) = blip_placement_at(s, blip_obj, blip_table, tick)
+        {
+            return Some(p);
+        }
+        s.placement_at(tick)
+    }
+
     /// Bank frames to draw at `tick`, back to front (walkers are re-sorted by their current feet).
     pub fn placements(&self, tick: u64) -> impl Iterator<Item = (&Sprite, Placement)> {
         let mut v: Vec<(i32, &Sprite, Placement)> = self
             .sprites
             .iter()
-            .filter(|s| !s.hidden)
-            .filter_map(|s| s.placement_at(tick).map(|p| (s.sort_y_at(tick), s, p)))
+            .enumerate()
+            .filter(|(_, s)| !s.hidden)
+            .filter_map(|(i, s)| self.sprite_placement_at(i, tick).map(|p| (s.sort_y_at(tick), s, p)))
             .collect();
         v.sort_by_key(|e| e.0);
         v.into_iter().map(|(_, s, p)| (s, p))
@@ -1116,6 +1284,71 @@ impl Scene {
                 self.backdrop.height as i32 / 2,
             ))
     }
+}
+
+/// Resolve a blipped sprite's current frame from `Blip00.rhs` (`"Blip 00"`, `sprite+0x158/+0x160`),
+/// preserving facing, animation id (with fallback to `STAND`/`IDLE_REST`), feet position, and lift.
+fn blip_placement_at(
+    s: &Sprite,
+    blip_obj: &RhsObject,
+    blip_table: &AnimTable,
+    tick: u64,
+) -> Option<Placement> {
+    let pick_group = |anim_id: u16, dir: u8, fallback_walk: bool| -> Option<&RhsGroup> {
+        let gi = blip_table
+            .group(blip_obj, anim_id, dir)
+            .or_else(|| fallback_walk.then(|| blip_table.group(blip_obj, anim::ids::WALK, dir)).flatten())
+            .or_else(|| blip_table.group(blip_obj, anim::ids::STAND, dir))
+            .or_else(|| blip_table.group(blip_obj, anim::ids::IDLE_REST, dir))
+            .or_else(|| (!blip_obj.groups.is_empty()).then_some(0))?;
+        blip_obj.groups.get(gi)
+    };
+    let a = blip_obj.anchor;
+    if let Some(m) = s.motion.as_deref().filter(|m| m.is_moving()) {
+        let g = pick_group(m.anim, m.dir, true)?;
+        if g.frames.is_empty() {
+            return None;
+        }
+        let f = &g.frames[m.frame % g.frames.len()];
+        let (x, y) = m.feet();
+        let lift = m.climb.lift.round() as i32;
+        return Some(Placement {
+            bank_frame: f.bank_frame,
+            x: x - a.0 as i32 + f.x as i32,
+            y: y - a.1 as i32 - lift + f.y as i32,
+        });
+    }
+    let (g, pos, lift, t) = if let Some(w) = s.walk_state(tick) {
+        let g = pick_group(s.anim, w.dir, true)?;
+        let t = tick + s.walk.as_ref().map_or(0, |w| w.offset);
+        (g, w.pos, 0, t)
+    } else {
+        let dir = if let Some(m) = s.motion.as_deref() {
+            m.dir
+        } else {
+            let obj = s.object();
+            (obj.groups
+                .iter()
+                .take(s.group)
+                .filter(|g| g.anim_id == s.anim)
+                .count()
+                % 16) as u8
+        };
+        let lift = s.motion.as_deref().map_or(0, |m| m.climb.lift.round() as i32);
+        let g = pick_group(s.anim, dir, false)?;
+        (g, s.pos, lift, tick.saturating_sub(s.anim_start))
+    };
+    let fi = if s.anim_hold && t >= anim::group_ticks(g) {
+        g.frames.len().checked_sub(1)?
+    } else {
+        anim::frame_index_at(g, t)?
+    };
+    let f = &g.frames[fi];
+    Some(Placement {
+        bank_frame: f.bank_frame,
+        x: pos.0 - a.0 as i32 + f.x as i32,
+        y: pos.1 - a.1 as i32 - lift + f.y as i32,
+    })
 }
 
 /// Index of the `dir`-th group (facing, 0 = up, clockwise) showing animation `anim`.

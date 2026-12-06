@@ -751,6 +751,37 @@ impl GameFlow {
         }
     }
 
+    /// End-of-mission transition (`FUN_004e3260` `0x4e3333..0x4e3374` → `FUN_004a05a0` **[bin]**):
+    /// restore any clover-saved heroes (lucky flag cleared, KO reset, health ≥ 50) and clear their
+    /// script KO flag before absorbing mission state into the campaign and entering
+    /// [`State::Outcome`]. Returns the sprite indices of heroes restored from lucky state.
+    pub fn finish_mission(
+        &mut self,
+        scene: &mut Scene,
+        mut rt: Option<&mut ScriptRuntime>,
+        outcome: Outcome,
+    ) -> Vec<usize> {
+        if self.state != State::Playing {
+            return Vec::new();
+        }
+        let restored: Vec<usize> = scene.world.bonuses.lucky.iter().copied().collect();
+        if !restored.is_empty() {
+            scene.restore_lucky_heroes();
+            if let Some(rt) = rt.as_deref_mut() {
+                for &h in &restored {
+                    if let Some(e) = rt.host.world.entities.iter_mut().find(|e| e.sprite == Some(h)) {
+                        e.ko = false;
+                    }
+                }
+            }
+        }
+        if let Some(rt) = rt {
+            self.absorb_script(rt, scene);
+        }
+        self.mission_over(outcome);
+        restored
+    }
+
     /// Whether the outcome screen is a lost strategic Attack mission (which settles on defeat and
     /// can return to Sherwood via [`Self::advance_campaign`]).
     pub fn defeated_strategic_attack(&self) -> bool {
@@ -898,6 +929,24 @@ impl GameFlow {
 /// Team screen messages (`Level.res TEXT 0xf443b` [301] / [303]).
 pub const NOTICE_REQUIRED: &str = "This character must take part in this mission.";
 pub const NOTICE_FULL: &str = "The team is full.";
+
+/// PC-local bark situation played by `FUN_004a05a0` (`0x4a05c8`: `vfunc+0x104(0x13, 0, 0xff)`)
+/// when a clover-saved hero recovers (`X_PC_{RH,LJ,FT,LM,ST,WS}_E19_V00.wav`, populated exclusively
+/// for the 6 named heroes) **[bin]**.
+pub const PC_BARK_CLOVER_LUCKY: usize = 0x13;
+
+/// Non-blocking HUD notice shown when a four-leaved clover saves a named hero from a lethal blow.
+/// Note: `Game.exe` `0x6aab64` `"Oh! Quelle chance!"` is NPC global bark #96 (`CV E18`, `0x4223c8`),
+/// not a clover popup, and `Level.res` has no dedicated clover-save message string; the original
+/// signals the save via portrait `BTTN 0x0a5` (`0x5d73d0`) and plays PC bark `E19` on recovery
+/// (`FUN_004a05a0`) **[bin]** / **[eng]**.
+pub fn clover_saved_message(hero_name: &str) -> String {
+    if hero_name.is_empty() {
+        "Saved by a four-leaved clover!".to_string()
+    } else {
+        format!("{hero_name} was saved by a four-leaved clover!")
+    }
+}
 
 /// Mission title, subtitle and briefing body. The `.red` title `TEXT` is `[name, subtitle,
 /// paragraph]`, but most missions mark the last two `NOTUSED`; the briefing then is the first
@@ -1146,6 +1195,15 @@ pub fn context_cursor(
                 CursorKind::Cancel
             };
         }
+        // Beggar (`FUN_00470f70`): give money `0x67`, or `0x68` when the purse holds under 50
+        // [obs]; drawn with the interact cursors [inf: the 0x67 / 0x68 frames are not mapped].
+        if let Some(can_pay) = scene.beggar_cursor(h, v) {
+            return if can_pay {
+                CursorKind::Interact
+            } else {
+                CursorKind::InteractDisabled
+            };
+        }
         if !scene.is_hostile_npc(v) {
             return if scene.can_order(h, Order::Pickpocket, v).is_ok() {
                 CursorKind::Interact
@@ -1190,10 +1248,21 @@ pub fn context_cursor(
     if scene.scroll_at_tick(p, tick).is_some() {
         return CursorKind::Interact;
     }
-    // A bonus the hero sent (the first selected) cannot take (`FUN_004a78c0`) is refused **[inf]**.
-    if let Some(b) = scene.bonus_at_tick(p, tick) {
-        let ok = selected.first().is_some_and(|&h| scene.can_collect_bonus(h, b));
-        return if ok { CursorKind::Interact } else { CursorKind::Cancel };
+    // Bonus pickup cursor (`RHElementBonus::vfunc+0x18` `0x4a7840` → `vfunc+0x1c` `0x4b29c0`):
+    // with no hero selected, fall through to ground cursor (`0x4a7851`); otherwise `vfunc+0x6c`
+    // (`FUN_004a78c0` = `can_collect_bonus`) chooses `CUR 0x5b` (`Interact`) or `CUR 0x5c`
+    // (`InteractDisabled`, greyed-out hand with red arrow, `0x4b2a55`) **[bin]**.
+    // (The original restricts bonus hover to 1 selected hero `[game+0x4a00] <= 1` and uses
+    // `0xca..=0xce` for normal bonuses of value 1..=5; our engine also supports multi-select via
+    // `selected.first()`, matching `main.rs` bonus click dispatch.)
+    if let Some(h) = lead
+        && let Some(b) = scene.bonus_at_tick(p, tick)
+    {
+        return if scene.can_collect_bonus(h, b) {
+            CursorKind::Interact
+        } else {
+            CursorKind::InteractDisabled
+        };
     }
     if let Some(ti) = scene.target_at_tick(p, tick) {
         if selected.iter().any(|&h| scene.target_interact_kind(h, ti).is_some()) {
@@ -2371,5 +2440,88 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn finish_mission_restores_lucky_heroes_and_clears_script_ko() {
+        let Some(gd) = crate::gamedata::test_game_data() else {
+            return;
+        };
+        let c = Campaign::load(&gd, 1).unwrap();
+        let mut f = GameFlow::new(Some(c));
+        f.cinematics = false;
+        f.save_sidecars = false;
+        f.on_ui(&UiAction::PlayCampaign);
+        f.briefing_closed();
+
+        let mut scene = Scene::load(&gd, "H01_Lin_VL").unwrap();
+        let mut rt = ScriptRuntime::load(&gd, &scene).unwrap().unwrap();
+        rt.start(&scene);
+
+        let h = scene.heroes()[0];
+        scene.world.bonuses.clovers = 2;
+        scene.world.bonuses.lucky.insert(h);
+        if let Some(hero) = scene.actions.heroes.get_mut(&h) {
+            hero.health = 5;
+            hero.ko_meter = 300;
+            hero.state = Some(crate::actions::NpcState::KnockedOut { until: u64::MAX });
+        }
+        if let Some(e) = rt.host.world.entities.iter_mut().find(|e| e.sprite == Some(h)) {
+            e.ko = true;
+        }
+
+        let restored = f.finish_mission(&mut scene, Some(&mut rt), Outcome::Victory);
+        assert_eq!(restored, vec![h]);
+        assert_eq!(f.state, State::Outcome(Outcome::Victory));
+        assert!(!scene.hero_lucky(h));
+        let hero = &scene.actions.heroes[&h];
+        assert!(hero.health >= 50, "expected >= 50 health after restore, got {}", hero.health);
+        assert_eq!(hero.ko_meter, 0);
+        assert_eq!(hero.state, Some(crate::actions::NpcState::Active));
+        let e = hero_entity(&rt, h).unwrap();
+        assert!(!e.ko, "script KO flag cleared for restored lucky hero");
+        assert_eq!(f.campaign.as_ref().unwrap().clovers, 2);
+        // Second call is a no-op once out of State::Playing.
+        assert!(f.finish_mission(&mut scene, Some(&mut rt), Outcome::Defeat).is_empty());
+    }
+
+    #[test]
+    fn bonus_cursor_matches_game_exe_interact_and_disabled_hand() {
+        let Some(gd) = crate::gamedata::test_game_data() else {
+            return;
+        };
+        let sys = TextSystem::load(&gd).unwrap();
+        let mut scene = Scene::load(&gd, "Emb01_FoA_EC").unwrap();
+        let hud = Hud::new(&gd, &sys, &scene).unwrap();
+        let hero = scene.heroes()[0];
+        let b_idx = scene
+            .world
+            .bonuses
+            .bonuses
+            .iter()
+            .position(|b| !b.collected && b.sprite.is_some_and(|si| !scene.sprites[si].hidden))
+            .expect("Emb01 has at least one visible bonus");
+        // Make it a four-leaved clover (kind 10) so we can deterministically toggle can_collect_bonus via cap.
+        scene.world.bonuses.bonuses[b_idx].kind = 10;
+        scene.world.bonuses.bonuses[b_idx].value = 1;
+        let si = scene.world.bonuses.bonuses[b_idx].sprite.unwrap();
+        let frame = scene.sprites[si].placement_at(0).unwrap();
+        let (fw, fh) = scene.frame_sizes[frame.bank_frame as usize];
+        let p = (frame.x as f32 + fw as f32 * 0.5, frame.y as f32 + fh as f32 * 0.5);
+        assert_eq!(scene.bonus_at_tick(p, 0), Some(b_idx));
+
+        // No hero selected: falls through to default cursor (Game.exe 0x4a7851).
+        assert_eq!(context_cursor(&scene, &hud, &[], None, p, 0), CursorKind::Default);
+        // Under clover cap: golden hand Interact (CUR 0x5b).
+        scene.world.bonuses.clovers = 0;
+        assert_eq!(context_cursor(&scene, &hud, &[hero], None, p, 0), CursorKind::Interact);
+        // At clover cap (10): disabled grey/red hand InteractDisabled (CUR 0x5c, 0x4b2a55).
+        scene.world.bonuses.clovers = crate::world::bonuses::CLOVER_CAP;
+        assert_eq!(
+            context_cursor(&scene, &hud, &[hero], None, p, 0),
+            CursorKind::InteractDisabled
+        );
+        assert_eq!(PC_BARK_CLOVER_LUCKY, 0x13);
+        assert!(clover_saved_message("Robin Hood").contains("Robin Hood"));
     }
 }

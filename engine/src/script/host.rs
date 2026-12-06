@@ -552,8 +552,12 @@ impl EngineHost {
                 Value::from_bool(w.entity(h(0)).is_some_and(|e| e.building.is_some() && (want.is_none() || e.building == want)))
             }
             99 => {
-                self.with_ent(h(0), "UnBlip", |e| e.blipped = false);
-                Value::ONE
+                let mut was = false;
+                self.with_ent(h(0), "UnBlip", |e| {
+                    was = e.blipped;
+                    e.blipped = false;
+                });
+                Value::from_bool(was)
             }
             100 => Value::from_bool(w.entity(h(0)).is_some_and(|e| {
                 e.action_state == 3 || e.action_state == 9 || e.moving.is_some_and(|m| m.speed > WALK_SPEED)
@@ -649,7 +653,10 @@ impl EngineHost {
                 Value::ZERO
             }
             135 => {
-                self.with_ent(h(0), "UnlockAI", |e| e.ai_locked = false);
+                self.with_ent(h(0), "UnlockAI", |e| {
+                    e.ai_locked = false;
+                    e.release_to_ai();
+                });
                 Value::ZERO
             }
             138 => {

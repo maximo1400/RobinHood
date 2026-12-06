@@ -251,7 +251,11 @@ impl Player {
             A::LockAI { actor } | A::UnlockAI { actor } => {
                 let lock = matches!(a, A::LockAI { .. });
                 if let Some(e) = Self::ent(host, actor) {
-                    host.world.entities[e].ai_locked = lock;
+                    let en = &mut host.world.entities[e];
+                    en.ai_locked = lock;
+                    if !lock {
+                        en.release_to_ai();
+                    }
                 }
                 None
             }

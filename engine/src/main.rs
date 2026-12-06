@@ -327,6 +327,13 @@ struct Session<'tc, C> {
     music: MissionMusic,
     /// Campaign purse at mission start when `in_campaign`, or `None` for standalone missions.
     campaign_money: Option<i32>,
+    /// Heroes already known to be clover-saved (to detect newly triggered saves without repeating
+    /// notices after save/load).
+    known_lucky: std::collections::BTreeSet<usize>,
+    /// Non-blocking HUD notices queued when a clover saves a hero.
+    pending_lucky_notices: VecDeque<String>,
+    /// `(hero_sprite, pos)` queued for PC bark `E19` (`0x13`, `FUN_004a05a0` `0x4a05c8`).
+    pending_clover_barks: Vec<(usize, (f32, f32))>,
 }
 
 impl<'tc, C> Session<'tc, C> {
@@ -375,6 +382,7 @@ impl<'tc, C> Session<'tc, C> {
         if let Some(c) = flow.filter(|f| f.in_campaign).and_then(|f| f.campaign.as_ref()) {
             scene.world.bonuses.clovers = c.clovers;
         }
+        let known_lucky = scene.world.bonuses.lucky.clone();
         let mut s = Session {
             scene,
             team: team.unwrap_or_default(),
@@ -403,6 +411,9 @@ impl<'tc, C> Session<'tc, C> {
             paused: false,
             music: MissionMusic::new(music_tracks),
             campaign_money,
+            known_lucky,
+            pending_lucky_notices: VecDeque::new(),
+            pending_clover_barks: Vec::new(),
         };
         s.sync_hud(sys);
         Ok(s)
@@ -450,6 +461,7 @@ impl<'tc, C> Session<'tc, C> {
             .in_campaign
             .then(|| campaign.map(|c| c.money))
             .flatten();
+        let known_lucky = scene.world.bonuses.lucky.clone();
         let mut s = Session {
             scene,
             team: decoded.team.clone(),
@@ -478,6 +490,9 @@ impl<'tc, C> Session<'tc, C> {
             paused: false,
             music: MissionMusic::from_restored(music_tracks, st.music_track.as_deref(), st.sim_tick),
             campaign_money,
+            known_lucky,
+            pending_lucky_notices: VecDeque::new(),
+            pending_clover_barks: Vec::new(),
         };
         s.sync_hud(sys);
         Ok((s, st))
@@ -543,6 +558,7 @@ impl<'tc, C> Session<'tc, C> {
             while self.sim_tick < script_tick {
                 self.sim_tick += 1;
                 self.scene.step(self.sim_tick);
+                self.observe_clover_saves();
                 let action_events = self.scene.drain_action_events();
                 self.gameplay_audio.observe_tick(&self.scene, self.sim_tick, &action_events);
             }
@@ -570,6 +586,7 @@ impl<'tc, C> Session<'tc, C> {
             while self.sim_tick < tick {
                 self.sim_tick += 1;
                 self.scene.step(self.sim_tick);
+                self.observe_clover_saves();
                 let action_events = self.scene.drain_action_events();
                 self.gameplay_audio.observe_tick(&self.scene, self.sim_tick, &action_events);
             }
@@ -585,6 +602,42 @@ impl<'tc, C> Session<'tc, C> {
 
     fn popup_open(&self) -> bool {
         self.script.as_ref().is_some_and(|rt| rt.popup().is_some()) || !self.dialog_popups.is_empty()
+    }
+
+    /// Detect heroes newly saved by a four-leaved clover during the last tick, queuing a
+    /// non-blocking HUD notice and PC bark `E19` (`0x13`).
+    fn observe_clover_saves(&mut self) {
+        if self.scene.world.bonuses.lucky == self.known_lucky {
+            return;
+        }
+        let newly_saved: Vec<usize> = self
+            .scene
+            .world
+            .bonuses
+            .lucky
+            .difference(&self.known_lucky)
+            .copied()
+            .collect();
+        self.known_lucky = self.scene.world.bonuses.lucky.clone();
+        for h in newly_saved {
+            let name = self
+                .scene
+                .sprites
+                .get(h)
+                .map(|sp| rhviewer::ui::hero_portrait_spec(&sp.label).2)
+                .unwrap_or("");
+            self.pending_lucky_notices.push_back(game::clover_saved_message(name));
+            self.queue_clover_bark(h);
+        }
+    }
+
+    fn queue_clover_bark(&mut self, hero: usize) {
+        let pos = self.scene.feet_of(hero);
+        self.pending_clover_barks.push((hero, pos));
+    }
+
+    fn take_lucky_notice(&mut self) -> Option<String> {
+        self.pending_lucky_notices.pop_front()
     }
 
     /// Feed the player's selected heroes and armed order into `EngineHost` (#248–#250, #258).
@@ -695,11 +748,17 @@ impl<'tc, C> Session<'tc, C> {
                 self.dialog_voice = Some(vid);
             }
         }
+        for (hero, pos) in std::mem::take(&mut self.pending_clover_barks) {
+            if let Some(code) = self.gameplay_audio.actor_code(hero) {
+                let _ = audio.play_bark(code, game::PC_BARK_CLOVER_LUCKY, Some(pos));
+            }
+        }
         self.gameplay_audio.flush(audio);
     }
 
     fn discard_audio(&mut self) {
         self.pending_ui_events.clear();
+        self.pending_clover_barks.clear();
         self.gameplay_audio.discard_pending();
     }
 
@@ -1912,6 +1971,9 @@ fn run_game(args: &Args, gd: &Gd, bank: &SpriteBank) -> Result<()> {
             }
             s.set_campaign_money(&flow);
             s.sync_hud(&sys);
+            if let Some(msg) = s.take_lucky_notice() {
+                toast = Some((msg, Instant::now()));
+            }
             if !s.popup_open() {
                 if let Some(o) = s.outcome()
                     && flow.in_hq()
@@ -1928,10 +1990,11 @@ fn run_game(args: &Args, gd: &Gd, bank: &SpriteBank) -> Result<()> {
                     }
                 } else if let Some(o) = s.outcome().filter(|_| flow.outcome_ready(s.script.as_ref())) {
                     eprintln!("mission {:?}: {o:?}", flow.mission);
-                    if let Some(rt) = s.script.as_mut() {
-                        flow.absorb_script(rt, &s.scene);
+                    let restored = flow.finish_mission(&mut s.scene, s.script.as_mut(), o);
+                    for h in restored {
+                        s.queue_clover_bark(h);
                     }
-                    flow.mission_over(o);
+                    s.sync_hud(&sys);
                     if flow.in_campaign
                         && let Some(c) = flow.campaign.as_ref()
                     {
@@ -2085,7 +2148,7 @@ fn ui_screenshot(args: &Args, gd: &Gd, bank: &SpriteBank, ui: &str, out: &Path) 
         "victory" | "defeat" => {
             let o = if ui == "victory" { Outcome::Victory } else { Outcome::Defeat };
             flow.briefing_closed();
-            flow.mission_over(o);
+            flow.finish_mission(&mut s.scene, s.script.as_mut(), o);
             s.draw(&mut canvas, &mut tex, &mut tr, &sys, &dbg, false, 0)?;
             game::draw_outcome(&mut canvas, &mut tex, &mut tr, &sys, &flow, o, mouse)?;
             draw_cursor(&mut canvas, &mut tex, &sys, mouse, 0)?;

@@ -122,10 +122,24 @@ use main_state::*;
 /// Suspicion meter thresholds (`FUN_00488f60`): crossing 100 = `EVENT-SEES-SHADOW`, 1000 = `EVENT-VIEW`.
 pub const METER_SHADOW: f32 = 100.0;
 pub const METER_VIEW: f32 = 1000.0;
-/// Sword-stance turn hand-over chance (`rand()%100 ≤ +0x28a`, `FUN_0047dc00`; value **[inf]**).
-pub const TURN_HANDOVER: u8 = 50;
-/// Longest wait for the opponent's blow after handing the turn over, ticks **[inf]**.
-pub const TURN_TIMEOUT: u64 = 60;
+/// Stance-beat interval while waiting for an idle opponent to hand the melee turn back
+/// (`FUN_0047dc00` checks `+0x28a` after each stance beat; matches `AUTO_MELEE_CADENCE_TICKS`).
+pub const TURN_BEAT_TICKS: u64 = 12;
+/// Radius of `CALL-LOOKTHERE` (`0x27`) sent by `FUN_00439cb0(body_pos, 100)` when a guard first
+/// spots a body (`EVENT-SEESBODY` at `0x4345c1`: `push 0x64`) [C].
+pub const BODY_SIGHT_CALL_RADIUS: f32 = 100.0;
+/// Timer set by `CALL-LOOKTHERE` (`0x27`, `FUN_00439e70` at `0x439f48`: `push 0x64` = 100 ticks) [C].
+pub const LOOK_THERE_TICKS: u64 = 100;
+/// Post-body search duration (ticks) around the body site. In `Game.exe`, `0x42776f`/`0x42753e`/
+/// `0x43cd27`/`0x43d04d` call `FUN_0043a220(pos, 300, flags, 0x29a)` where `0x29a` (666) is the
+/// `preferred_dir = 666` sentinel ("no preferred direction / 360° search", checked at `0x43a634`
+/// & `0x43ad3b`) and the search walks level `RHSeekPoint`s within radius 300 px (`0x427caf`: 20
+/// ticks per look direction + side-looks); without parsed `RHSeekPoint`s, the engine runs a
+/// 666-tick multi-cycle 360° search within `BODY_SEARCH_RADIUS` **[inf: duration; C: radius 300,
+/// 20-tick look step]**.
+pub const BODY_SEARCH_TICKS: u64 = 666;
+/// Radius of the post-body search area (`0x12c` = 300 px in `0x427776` / `0x427547`) [C].
+pub const BODY_SEARCH_RADIUS: f32 = 300.0;
 /// `FUN_00488f60` case 1 (bodies): sight score × 24.0 [bin].
 pub const BODY_VALUE: f32 = 24.0;
 /// Suspicion multiplier applied in `FUN_00487d00` (`0x488258`: `fmul [0x6774a0]` = 20.0 normal;
@@ -291,9 +305,15 @@ pub struct Ai {
     /// Heroes the script made invisible to the AI (`SetInvisible` → PC `+0x23e`): `FUN_00488f60`
     /// kind 0 returns 0 for them, so no sight meter fills [bin].
     invisible: HashSet<usize>,
-    /// Sword-stance turn taking (`FUN_0047dc00`, flags `+0x288/+0x289`): a soldier that handed the turn
-    /// to the hero it fights waits until that hero strikes it back, or until this tick (transient).
+    /// Sword-stance turn taking (`FUN_0047dc00`, flags `+0x288/+0x289/+0x28a`): a soldier that
+    /// handed the turn to its opponent waits until the opponent strikes back, becomes exhausted
+    /// (`0x481d93`), steps out of reach (`FUN_0047f420`), or hands the turn back via its own
+    /// `+0x28a` (`FUN_0047ebc0`) on an idle stance beat (transient).
     turn_wait: HashMap<usize, u64>,
+    /// Post-body search deadline (`sprite -> tick`) for guards searching around a found body (transient).
+    body_search_until: HashMap<usize, u64>,
+    /// Origin point (`sprite -> pos`) of the active post-body search (transient).
+    body_search_origin: HashMap<usize, Vec2>,
 }
 
 impl Default for Ai {
@@ -314,6 +334,8 @@ impl Default for Ai {
             strike_fatigue: HashMap::new(),
             invisible: HashSet::new(),
             turn_wait: HashMap::new(),
+            body_search_until: HashMap::new(),
+            body_search_origin: HashMap::new(),
         }
     }
 }
@@ -963,6 +985,9 @@ impl Ai {
             return;
         }
         let prev_main = self.npcs[i].main;
+        let si = self.npcs[i].sprite;
+        self.body_search_until.remove(&si);
+        self.body_search_origin.remove(&si);
         let n = &mut self.npcs[i];
         (n.target, n.last_seen, n.lost, n.tracking, n.head, n.contact, n.body, n.body_meter, n.noise) =
             (Some(h), hp, 0, true, 0.0, false, None, 0.0, false);
@@ -975,6 +1000,38 @@ impl Ai {
         }
         if prev_main < ATTACKING {
             self.call_help(scene, i, hp, tick);
+        }
+    }
+
+    /// `FUN_00439cb0(pos, radius)` -> `CALL-LOOKTHERE` (`0x27`) -> `FUN_00439e70` [C]:
+    /// alerts same-side guards within `radius` (100 px on first body sighting, `0x4345c1`) whose
+    /// state is `DEFAULT`, `WONDERING`, or `SEEKING_JUST_WATCHING` (`0x52`/`0x53`), halting them,
+    /// facing `at`, and holding `(WONDERING, WONDERING_WATCHING)` for `LOOK_THERE_TICKS` (100).
+    fn call_look_there(&mut self, scene: &mut Scene, caller: usize, at: Vec2, radius: f32, tick: u64) {
+        let origin = self.pos(scene, caller);
+        let role = self.npcs[caller].role;
+        for j in 0..self.npcs.len() {
+            if j == caller {
+                continue;
+            }
+            let o = &self.npcs[j];
+            if o.role != role
+                || o.locked
+                || matches!(o.sub, sub::WASP_IN_ARMOUR | sub::UNDER_NET)
+                || scene.npc_disabled(o.sprite)
+                || scene.sprites[o.sprite].hidden
+            {
+                continue;
+            }
+            let eligible = o.main <= WONDERING || (o.main == SEEKING && o.sub == sub::SEEKING_JUST_WATCHING);
+            if !eligible || dist(self.pos(scene, j), origin) >= radius {
+                continue;
+            }
+            self.halt(scene, j);
+            self.face_point(scene, j, at);
+            let o = &mut self.npcs[j];
+            (o.last_seen, o.head, o.noise) = (at, 0.0, false);
+            self.set(j, WONDERING, sub::WONDERING_WATCHING, tick + LOOK_THERE_TICKS);
         }
     }
 
@@ -1205,6 +1262,8 @@ impl Ai {
         } else {
             self.npcs[i].last_seen = bp;
             self.set(i, SEEKING, sub::BODY_REACTIONTIME, tick + 20);
+            // `EVENT-SEESBODY` (`0x4345c1..0x4345d8`): call nearby guards within radius 100 to look at the body [C].
+            self.call_look_there(scene, i, bp, BODY_SIGHT_CALL_RADIUS, tick);
         }
     }
 
@@ -1297,6 +1356,8 @@ impl Ai {
     /// Set the state of the NPC on `sprite` from an item (net capture, release, wasp sting).
     pub fn set_item_state(&mut self, sprite: usize, main: u8, s: u8, until: u64) {
         let Some(i) = self.npc_of(sprite) else { return };
+        self.body_search_until.remove(&sprite);
+        self.body_search_origin.remove(&sprite);
         let n = &mut self.npcs[i];
         (n.goal, n.target, n.tracking, n.noise, n.body, n.head) = (None, None, false, false, None, 0.0);
         set_sight_regrow(n, 0);
@@ -1519,10 +1580,13 @@ impl Ai {
                         || scene.actions.npcs.get(&b).is_none_or(|n| !n.down() || n.carried_by.is_some())
                 });
                 if gone {
+                    let at = self.npcs[i].last_seen;
                     self.npcs[i].body = None;
                     if arrived {
-                        self.search(i, tick);
+                        self.start_body_search(i, at, tick);
                     } else {
+                        self.body_search_until.insert(self.npcs[i].sprite, tick + BODY_SEARCH_TICKS);
+                        self.body_search_origin.insert(self.npcs[i].sprite, at);
                         self.set(i, SEEKING, sub::SEEKPOINT, u64::MAX);
                     }
                     return;
@@ -1535,11 +1599,12 @@ impl Ai {
                 }
             }
             sub::LOOKING_DEAD_BODY | sub::AWAKENING_SLEEPER => {
-                // Kneeling is over (the NPC action ran while `npc_busy`): raise the alarm, search.
+                // Kneeling is over (the NPC action ran while `npc_busy`): raise the alarm, then
+                // run the post-body search around the body site (`0x427754` / `0x427840` -> `0x43ccc0` -> `0x43a220`).
                 let at = self.npcs[i].last_seen;
                 self.npcs[i].body = None;
                 self.call_help(scene, i, at, tick);
-                self.search(i, tick);
+                self.start_body_search(i, at, tick);
             }
             sub::LOOKING_FOR_CHARLY => {
                 if arrived {
@@ -1671,9 +1736,34 @@ impl Ai {
                             self.set(i, main, s, tick + 25);
                         }
                         None => {
-                            let n = &mut self.npcs[i];
-                            (n.head, n.tracking, n.target) = (0.0, false, None);
-                            self.resume(scene, i);
+                            let si = self.npcs[i].sprite;
+                            if self.body_search_until.get(&si).is_some_and(|&until| tick < until) {
+                                // Post-body search continues: rotate 90° (`0x521d50` 4-direction sweep)
+                                // and step to another spot within `BODY_SEARCH_RADIUS` around the body.
+                                let cur_dir = scene.sprites[si].motion.as_deref().map_or(0, |m| m.dir);
+                                let next_dir = (cur_dir + 4) & 15;
+                                self.npcs[i].head = 0.0;
+                                self.face(scene, i, next_dir);
+                                let origin = self.body_search_origin.get(&si).copied().unwrap_or(self.npcs[i].last_seen);
+                                let here = self.pos(scene, i);
+                                let (vx, vy) = crate::anim::dir_vector(next_dir);
+                                let probe = if dist(here, origin) > BODY_SEARCH_RADIUS * 0.5 {
+                                    origin
+                                } else {
+                                    (here.0 + vx * 90.0, here.1 + vy * 90.0)
+                                };
+                                if dist(probe, origin) <= BODY_SEARCH_RADIUS && dist(here, probe) > 16.0 && self.go(scene, i, probe, false) {
+                                    self.set(i, SEEKING, sub::SEEKPOINT, u64::MAX);
+                                } else {
+                                    self.set(i, SEEKING, sub::SEEKPOINT_WATCHING, tick + 20);
+                                }
+                            } else {
+                                self.body_search_until.remove(&si);
+                                self.body_search_origin.remove(&si);
+                                let n = &mut self.npcs[i];
+                                (n.head, n.tracking, n.target) = (0.0, false, None);
+                                self.resume(scene, i);
+                            }
                         }
                     }
                 }
@@ -1838,23 +1928,81 @@ impl Ai {
             // - slots 5..=8 require >1 enemy in reach when sober (unless drunk, where sweeps 7/8
             //   bypass skill and receive `+500` at `0x4854c1`, or target is crouched so sweeps can
             //   knock them flat).
-            // Turn taking (`FUN_0047dc00`) [bin; roll and timeout values inf]: against a hero who fights
-            // this soldier back, a strike hands the turn over when `rand()%100 ≤ +0x28a` (writer not
-            // traced: TURN_HANDOVER); the soldier then waits for the hero's blow (or TURN_TIMEOUT).
+            // Turn taking (`FUN_0047dc00` `0x47de5b..0x47deef`, `FUN_0047ebc0`, `FUN_0047f420`,
+            // `FUN_00481d93`) [C]:
+            // - `+0x28a` = `turn_handover_chance(my_skill, opp_skill_sum)` from `FUN_0047ebc0`
+            //   (`50` when equal, else `my_skill * 100 / (my_skill + opp_skill_sum)`).
+            // - Against an opponent fighting this soldier back, a strike hands the turn over when
+            //   `rand() % 100 <= +0x28a` or `FUN_0047f420` (opponent in their reach while outside
+            //   ours). Exhaustion (`+0x1cc >= 100`, `0x481d93`) also hands the turn over immediately.
+            // - Turn returns when the opponent strikes back (hit or parried), stops fighting back,
+            //   becomes exhausted (`0x481d93`), falls out of their reach while in ours (`0x47f420`),
+            //   or yields on an idle stance beat via their own `+0x28a`.
             let fights_back = scene.hero_melee_target(h) == Some(si) || self.npc_of(h).is_some_and(|j| self.npcs[j].target == Some(si));
-            if !fights_back || scene.actions.stimuli.hits.iter().any(|&(v, a)| v == si && a == Some(h)) {
-                self.turn_wait.remove(&si);
+            let my_skill = scene.melee_skill(si);
+            let mut opp_skill_sum: u16 = 0;
+            for &hi in scene.actions.heroes.keys() {
+                if scene.hero_melee_target(hi) == Some(si) {
+                    opp_skill_sum = opp_skill_sum.saturating_add(scene.melee_skill(hi));
+                }
             }
-            let waiting = self.turn_wait.get(&si).is_some_and(|&until| tick < until);
-            // An opponent that is not fighting this soldier back: 90 % of ticks do nothing [bin].
-            let idle_tick = !fights_back && self.roll() > 10;
+            for o in &self.npcs {
+                if o.target == Some(si) && !scene.is_down(o.sprite) {
+                    opp_skill_sum = opp_skill_sum.saturating_add(scene.melee_skill(o.sprite));
+                }
+            }
+            if opp_skill_sum == 0 {
+                opp_skill_sum = scene.melee_skill(h);
+            }
+            let handover = crate::actions::sword::turn_handover_chance(my_skill, opp_skill_sum);
+            let my_def_reach = scene.sword_of(si).map_or(CONTACT, |p| f32::from(p.dist[2]));
+            let opp_def_reach = scene.sword_of(h).map_or(CONTACT, |p| f32::from(p.dist[2]));
+            if self.turn_wait.contains_key(&si) {
+                let opp_struck = scene.actions.stimuli.hits.iter().any(|&(v, a)| v == si && a == Some(h));
+                let opp_out_my_in = d > opp_def_reach && d <= my_def_reach;
+                if !fights_back || scene.is_exhausted(h) || opp_struck || opp_out_my_in {
+                    self.turn_wait.remove(&si);
+                } else {
+                    // Respect opponent's `+0x289 = 1` (guaranteed turn): don't reclaim while they
+                    // are still recovering from a blow or mid-swing; only roll once truly idle.
+                    let opp_busy = scene
+                        .actions
+                        .heroes
+                        .get(&h)
+                        .is_some_and(|x| x.busy() || scene.hero_floored(h))
+                        || scene.npc_busy(h);
+                    if opp_busy {
+                        self.turn_wait.insert(si, tick + TURN_BEAT_TICKS * 2);
+                    } else if self.turn_wait.get(&si).is_some_and(|&beat| tick >= beat) {
+                        let opp_foe_skill_sum: u16 = self
+                            .npcs
+                            .iter()
+                            .filter(|o| o.target == Some(h) && !scene.is_down(o.sprite))
+                            .fold(0u16, |acc, o| acc.saturating_add(scene.melee_skill(o.sprite)))
+                            .max(my_skill);
+                        let opp_handover = crate::actions::sword::turn_handover_chance(scene.melee_skill(h), opp_foe_skill_sum);
+                        if (self.next_rand() % 100) <= opp_handover {
+                            self.turn_wait.remove(&si);
+                        } else {
+                            self.turn_wait.insert(si, tick + TURN_BEAT_TICKS);
+                        }
+                    }
+                }
+            }
+            let waiting = self.turn_wait.contains_key(&si);
+            // An opponent that is not fighting this soldier back: 90 % of ticks do nothing (`0x47dedf`) [C].
+            let idle_tick = !fights_back && (self.next_rand() % 100) >= 10;
             if tick >= self.npcs[i].next_act && !waiting && !idle_tick {
                 if let Some(k) = self.pick_strike(scene, i, h, d, &strikes, &nearby_heroes, skill, drunk, hero_crouched) {
                     if scene.npc_strike(si, h, k) {
                         self.npcs[i].next_act = tick + 5 + (self.roll() as u64 % 20);
-                        if fights_back && self.roll() <= TURN_HANDOVER {
-                            self.turn_wait.insert(si, tick + TURN_TIMEOUT);
+                        let my_out_opp_in = d > my_def_reach && d <= opp_def_reach;
+                        if fights_back && ((self.next_rand() % 100) <= handover || my_out_opp_in) {
+                            self.turn_wait.insert(si, tick + TURN_BEAT_TICKS * 2);
                         }
+                    } else if scene.is_exhausted(si) && fights_back {
+                        // Exhausted (`0x481d93`): immediately hand turn over to opponent.
+                        self.turn_wait.insert(si, tick + TURN_BEAT_TICKS * 2);
                     }
                 }
             }
@@ -2062,6 +2210,13 @@ impl Ai {
         self.halt(scene, i);
         self.face_point(scene, i, at);
         self.call_help(scene, i, at, tick);
+        self.start_body_search(i, at, tick);
+    }
+
+    fn start_body_search(&mut self, i: usize, at: Vec2, tick: u64) {
+        let si = self.npcs[i].sprite;
+        self.body_search_until.insert(si, tick + BODY_SEARCH_TICKS);
+        self.body_search_origin.insert(si, at);
         self.search(i, tick);
     }
 
@@ -2072,6 +2227,9 @@ impl Ai {
 
     /// Back to the patrol route (or the post).
     fn resume(&mut self, scene: &mut Scene, i: usize) {
+        let si = self.npcs[i].sprite;
+        self.body_search_until.remove(&si);
+        self.body_search_origin.remove(&si);
         let n = &mut self.npcs[i];
         (n.main, n.head, n.tracking, n.target, n.goal, n.until, n.body, n.body_meter, n.noise) =
             (DEFAULT, 0.0, false, None, None, 0, None, 0.0, false);

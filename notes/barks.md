@@ -90,6 +90,7 @@ of the 34 `.dat` tables:
   - `E12` (`0x4df04a`, `0x4d7b1c`, `0x4bb59c`): move / order acknowledged (5 variants on all 9 PCs)
   - `E13` (`0x49bed0`, element `0x51`): attack / combat order acknowledged (5 variants on all 9 PCs)
   - `E14` (`0x4df199`, `0x467d07`, `0x4cb280`, …): order impossible / no path (3 variants on all 9 PCs)
+  - `E19` (`0x4a05c8`, `FUN_004a05a0`, sole call site): four-leaved clover recovery (1 variant on the 6 named heroes only; absent on Merry Men)
   - `E20` (`0x497ad1`): item / special action use
   - `E21` (`0x497d37`): loot body / pickpocket (zeroes victim wealth `+0x4f0`; populated only on `PCRH` & `PCLM`)
   - `E22` (`0x497eac`): healed (`0x484360(0x4b)` +75 HP, spoken by healed hero)
@@ -101,5 +102,5 @@ of the 34 `.dat` tables:
 
 ## 6. Open questions
 
-- Remaining unmapped PC situations (`E03`, `E04`, `E06`, `E08..E10`, `E15..E19`, `E23`, `E25..E31`, where `E27..E31` are `PCRH`-only).
+- Remaining unmapped PC situations (`E03`, `E04`, `E06`, `E08..E10`, `E15..E18`, `E23`, `E25..E31`, where `E27..E31` are `PCRH`-only).
 - Exact mapping of `Comments frequency` UI slider (`Level.res` `0xf443b[60]`) to bark cooldowns / probabilities (`0x49c029` switch on `[ecx+0x4c]`).

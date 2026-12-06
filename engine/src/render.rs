@@ -529,6 +529,11 @@ impl<'tc, C> SceneRenderer<'tc, C> {
             if let Some(m) = s.motion.as_deref() {
                 si.layer = m.layer;
             }
+            // Blipped NPCs draw as neutral grey `Blip 00` silhouettes; keep their occluded outline
+            // grey too so it does not leak soldier vs. civilian before UnBlip [inf].
+            if scene.is_blipped(idx) {
+                si.outline = OUTLINE_BLIP;
+            }
             let character = si.style == Style::Character;
             // Walkers: current feet; others: their placed position.
             let feet = s.walk_state(tick).map_or(s.pos, |w| w.pos);
@@ -623,8 +628,7 @@ pub fn draw_ko_stars<T: RenderTarget<Context = C>, C>(
     let (vw, vh) = canvas.output_size()?;
     canvas.set_blend_mode(BlendMode::Blend);
     for (i, meter) in ko_star_targets(scene) {
-        let s = &scene.sprites[i];
-        let Some(p) = s.placement_at(tick) else { continue };
+        let Some(p) = scene.sprite_placement_at(i, tick) else { continue };
         let fw = scene.frame_sizes.get(p.bank_frame as usize).map_or(0, |f| f.0) as f32;
         let id = ko_star_picc(meter);
         let Some(crate::formats::sres::ResBody::Picc(frames)) = sys.default_res.get(id).map(|e| &e.body) else {
@@ -647,10 +651,11 @@ pub fn draw_ko_stars<T: RenderTarget<Context = C>, C>(
 }
 
 /// Outline colours (`+0x94`): soldiers red (`FUN_004a5c30`); script-customised allies green and
-/// others blue (`FUN_005788a0`). Which colour heroes/civilians get is **[inf]**.
+/// others blue (`FUN_005788a0`). Which colour heroes/civilians/blipped NPCs get is **[inf]**.
 const OUTLINE_ENEMY: u16 = occlusion::rgb565(0xff, 0, 0);
 const OUTLINE_ALLY: u16 = occlusion::rgb565(0xa5, 0xff, 0x52);
 const OUTLINE_OTHER: u16 = occlusion::rgb565(0, 0xbe, 0xff);
+const OUTLINE_BLIP: u16 = occlusion::rgb565(0x88, 0x88, 0x88);
 
 /// Recover each sprite's layer / element flag from the level and mission data (matched by position).
 fn sprite_infos(scene: &Scene) -> Vec<SpriteInfo> {
@@ -1485,5 +1490,124 @@ mod tests {
             DrawOptions { transparent_shadows: false, ..Default::default() },
         );
         assert_eq!(hard_px, hard_via_opts);
+    }
+
+    #[test]
+    fn blip_silhouette_swaps_to_real_sprite_on_red_scroll_unblip() {
+        use crate::script::ScriptRuntime;
+        use crate::text::TextSystem;
+        use crate::ui::hud::{Hud, MinimapDotKind};
+
+        let Some(gd) = test_game_data() else { return };
+        // Forest levels (`SPOK.flag == 1`) never start actors blipped (`0x462156`).
+        let forest = Scene::load(&gd, "Emb01_FoA_EC").unwrap();
+        assert!(forest.level.forest);
+        assert!(
+            (0..forest.sprites.len()).all(|i| !forest.is_blipped(i)),
+            "forest level must have no blipped sprites"
+        );
+
+        // City level (`SPOK.flag == 0`): enemy soldiers start blipped as `Blip00.rhs` silhouettes,
+        // and collecting red info scroll `Scroll_treffle_800003c1` runs `RecordUnBlip` on actors 109..=111.
+        let bank = SpriteBank::open_game(&gd).unwrap();
+        let mut scene = Scene::load(&gd, "H03_Der_MK").unwrap();
+        assert!(!scene.level.forest);
+        let blip_rhs = scene.blip_rhs.as_ref().expect("Blip00.rhs loaded").clone();
+        let blip_frames: std::collections::HashSet<u32> = blip_rhs.objects[0]
+            .groups
+            .iter()
+            .flat_map(|g| g.frames.iter().map(|f| f.bank_frame))
+            .collect();
+
+        let mut rt = ScriptRuntime::load(&gd, &scene).unwrap().expect("H03_Der_MK.scb");
+        rt.start(&scene);
+        rt.apply(&mut scene);
+
+        let target_ent = 109usize;
+        assert!(rt.host.world.entities[target_ent].blipped, "actor 109 starts blipped");
+        let target_sp = rt.host.world.entities[target_ent].sprite.expect("actor 109 sprite");
+        assert!(scene.is_blipped(target_sp));
+
+        let blipped_frame = scene.sprite_placement_at(target_sp, 0).expect("blipped placement");
+        let real_frame = scene.sprites[target_sp].placement_at(0).expect("real placement");
+        assert!(
+            blip_frames.contains(&blipped_frame.bank_frame),
+            "blipped soldier must draw a Blip00.rhs bank frame (got {})",
+            blipped_frame.bank_frame
+        );
+        assert_ne!(
+            blipped_frame.bank_frame, real_frame.bank_frame,
+            "Blip00 frame must differ from the soldier's real sprite frame"
+        );
+
+        // Minimap marks blipped NPCs with grey `MinimapDotKind::Blipped` dots before UnBlip.
+        let sys = TextSystem::load(&gd).unwrap();
+        let mut hud = Hud::new(&gd, &sys, &scene).unwrap();
+        hud.sync_from_scene(&scene, &[], 0);
+        let blipped_dots_before = hud
+            .actor_dots
+            .iter()
+            .filter(|&&(_, k)| k == MinimapDotKind::Blipped)
+            .count();
+        assert!(blipped_dots_before >= 3, "expected blipped minimap dots before UnBlip");
+
+        // Render the blipped soldier silhouette on an offscreen canvas.
+        let focus = scene.sprites[target_sp].pos;
+        let cam = Camera::centered_on((focus.0 as f32, focus.1 as f32), (160, 160), 1.0);
+        let mut canvas = Canvas::from_surface(Surface::new(160, 160, PixelFormat::RGBA32).unwrap()).unwrap();
+        let creator = canvas.texture_creator();
+        let mut renderer = SceneRenderer::new(&creator, &bank, &scene).unwrap();
+        renderer.draw(&mut canvas, &scene, &cam, 0, DrawOptions::default()).unwrap();
+        let (_, _, blipped_px) = read_canvas_rgba(&mut canvas);
+
+        // Trigger the red info scroll (`Scroll_treffle_800003c1`) and advance through `RecordUnBlip`.
+        let scroll_idx = scene
+            .world
+            .scrolls
+            .scrolls
+            .iter()
+            .position(|s| s.script.as_deref() == Some("Scroll_treffle_800003c1"))
+            .expect("Scroll_treffle_800003c1");
+        let hero = scene.heroes()[0];
+        scene.world.scrolls.collect_now(hero, scroll_idx, &mut scene.sprites);
+        for t in 1..250u64 {
+            rt.tick(&mut scene);
+            if !scene.is_blipped(target_sp) {
+                break;
+            }
+            let _ = t;
+        }
+        assert!(rt.errors.is_empty(), "{:?}", rt.errors);
+        for ent in [109usize, 110, 111] {
+            assert!(!rt.host.world.entities[ent].blipped, "actor {ent} should be unblipped by scroll");
+            let sp = rt.host.world.entities[ent].sprite.unwrap();
+            assert!(!scene.is_blipped(sp), "sprite {sp} should be unblipped in scene");
+        }
+
+        let unblipped_frame = scene.sprite_placement_at(target_sp, 0).expect("unblipped placement");
+        assert_eq!(
+            unblipped_frame.bank_frame, real_frame.bank_frame,
+            "after RecordUnBlip the soldier must draw its real sprite frame"
+        );
+
+        // Rendering the same soldier at the same camera now shows the real sprite instead of Blip00.
+        renderer.draw(&mut canvas, &scene, &cam, 0, DrawOptions::default()).unwrap();
+        let (_, _, unblipped_px) = read_canvas_rgba(&mut canvas);
+        assert_ne!(
+            blipped_px, unblipped_px,
+            "rendered pixels must change when soldier swaps from Blip00 silhouette to real sprite"
+        );
+
+        // Minimap blipped dot count drops after the three soldiers are revealed.
+        hud.sync_from_scene(&scene, &[], 0);
+        let blipped_dots_after = hud
+            .actor_dots
+            .iter()
+            .filter(|&&(_, k)| k == MinimapDotKind::Blipped)
+            .count();
+        assert!(
+            blipped_dots_after < blipped_dots_before,
+            "minimap blipped dot count should drop after RecordUnBlip ({blipped_dots_before} -> {blipped_dots_after})"
+        );
     }
 }

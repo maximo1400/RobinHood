@@ -324,8 +324,6 @@ Round 12 re-check of the whole chain against Game.exe (all **[C]** unless marked
 - What `path2` is for exactly; squad patrol commands (0xe–0x10) and `PatrolCoordinate`.
 - How `sight_area` is stored for OILE/BORG: it would need the BOYZ header field in `formats/actors.rs`.
 - Not traced in the game:
-  - the soldier's strike rhythm (the turn flags `+0x288..+0x28a` are known; who sets `+0x28a` is not; see
-    `notes/actions.md` §6);
   - the body meter rate;
   - the noise radii;
   - the archer distances and reload;
@@ -429,3 +427,20 @@ Code: `ai/mod.rs` `perceive_items` / `behave_items`; `actions/items.rs`.
   - `StartUp::ProcessMessage` msg 1 then: CompleteObjective 5; AddAsSubordinate 71 ← 68..74; and
     `SetPatrolPath` 76→51, 75→50, 77→52, 62→2, 71→38, 68→71, 69→70, 70→69, 72→68, …
   - Before this, the soldiers never left because nothing applied the new path.
+
+## Round 21 AI & melee follow-ups (body search, radius-100 call, melee fatigue, `+0x28a` turn taking)
+
+- **First body sighting call (`EVENT-SEESBODY` `0x4345c1..0x4345d8` → `FUN_00439cb0(body_pos, 100)` → `CALL-LOOKTHERE` `0x27` → `FUN_00439e70`)** **[C]**:
+  - When a guard first crosses `METER_VIEW` on a body, `0x4345c1` (`push 0x64`) calls `FUN_00439cb0(body_pos, 100)`.
+  - `FUN_00439cb0` iterates over same-side soldiers within 100 px of the caller whose state is `DEFAULT`, `WONDERING`, or `SEEKING` in substates `0x52`/`0x53` (`SEEKING_JUST_WATCHING*`), delivering `CALL-LOOKTHERE` (`0x27`).
+  - `FUN_00439e70` halts each nearby guard, faces `body_pos`, stores it at `+0xd0`, and sets `(WONDERING, WONDERING_WATCHING 0x1d)` for `100` ticks (`0x439f48`: `push 0x64`).
+  - Wired in `Ai::perceive_bodies` → `Ai::call_look_there(scene, i, bp, BODY_SIGHT_CALL_RADIUS, tick)`.
+- **Post-body search (`0x427754` / `0x427840` / `0x42753e` → `0x43ccc0` → `FUN_0043a220(pos, radius, flags, preferred_dir)`)** **[C for structure, I for engine 666-tick stand-in]**:
+  - `0x29a` (**666**) pushed at `0x42776f`/`0x42753e`/`0x43cd27`/`0x43d04d` is actually the 4th argument `preferred_dir = 666` sentinel ("no preferred direction / full 360° search", tested at `0x43a634` and `0x43ad3b`), matching Spellbound's `666` sentinel convention (`GetPosture`, `SetMinimapDisplay`) **[C]**.
+  - `FUN_0043a220` queues level `RHSeekPoint`s (`0x6c06f4`) within radius `300` (`0x12c`, or `400`/`200` in `0x43d04d`/`0x43d06c`) plus a 4-direction fallback seekpoint at `pos` (`0x521d50`), and `FUN_0043d530` walks between them pausing `20` ticks (`0x14` at `0x427caf`) in `SEEKPOINT_WATCHING` + side-looks per direction **[C]**.
+  - Without parsed `RHSeekPoint`s, the engine keeps `BODY_SEARCH_TICKS = 666` (~26.6 s) in `Ai::start_body_search`, rotating 90° and stepping to walkable spots within `BODY_SEARCH_RADIUS = 300.0` px around the body until the deadline expires **[I]**.
+- **Melee turn-taking `+0x28a` (`FUN_0047ebc0`, `FUN_0047ea20`, `FUN_0047dc00`, `FUN_0047f420`, `FUN_00481d93`)** **[C]**:
+  - `FUN_0047ebc0` (called at `0x47ceda` and `0x47d2da` on opponent-list changes) computes `my_skill = vfunc +0x124` (PC `0x48f9b0` = section 3 `+0x38`; soldier `0x4a1cc0` = difficulty-scaled section 4 `+0x3e`, `0x438710`: `×0.5` Easy / `×1.0` Normal / `×2.0` Hard capped at 100) vs `opp_skill_sum = FUN_0047ea20` (sum of `vfunc +0x124` over active melee opponents): `50` when equal (`0x47ebdc`), else `(my_skill * 100) / (my_skill + opp_skill_sum)` (`0x47ec04`).
+  - `FUN_0047dc00` (`0x47de78..0x47deac`) hands the turn over when `rand() % 100 <= +0x28a` or `FUN_0047f420` (`dist > my_reach[2] && dist <= opp_reach[2]`). There is no fixed 60-tick timeout in `Game.exe`; turn ownership returns when the opponent hands it back (`0x47de9d` / `0x4765d6`), becomes exhausted (`0x481d93`), or drops out of combat (`0x47d4c0`).
+  - Replaced `TURN_HANDOVER = 50` and `TURN_TIMEOUT = 60` in `Ai::chase` with `sword::turn_handover_chance` (`100 - turn_skill_share`, the opponent's skill share so rookie guards yield rather than stun-locking while elites press harder, since `Ai::chase` gates real damaging strikes rather than `FUN_0047dc00`'s harmless low-strike loop **[I]**), exhaustion turn-reclaim (`scene.is_exhausted(h)`), reach asymmetry (`FUN_0047f420`), and opponent-skill-driven idle stance beats (`TURN_BEAT_TICKS = 12` **[I]**).
+  - Note: `FUN_0047df57` (`type & 0xf == 0xc`) is actually a **PC** check (unselected PCs not in `DAT_006c0a88+0x49f8` call `FUN_00485240(0)`), whereas soldiers (`type & 0x1f == 0x14`) use `FUN_0043db20` / `FUN_00442190` for special strikes **[C]**.

@@ -61,6 +61,9 @@ pub struct Actor {
     /// `0x0040` apple, `0x0080` heal, `0x0100` skill `0x17`, `0x0200` listenable, `0x0400` take
     /// target (toggled from `0x0004` via `#247 TransformHandleTargetToTakeTarget`).
     pub target_flags: u32,
+    /// Beggars only (civilian kind 4, OILE, read by `FUN_00470a10` into `+0x700`): ten lists of
+    /// `SKRO` scroll indices. Payment `n` (`+0x704`) reveals list `n` (`FUN_00471090`).
+    pub beggar_info: Vec<Vec<u16>>,
 }
 
 impl Actor {
@@ -88,6 +91,7 @@ impl Actor {
             script: None,
             poly: Vec::new(),
             target_flags: 0,
+            beggar_info: Vec::new(),
         }
     }
 }
@@ -152,7 +156,7 @@ pub fn parse_actors(m: &Mission, prof: &Profiles) -> Result<Vec<Actor>> {
                     let p = lookup(&prof.civilians, &a)?;
                     if p.kind == 4 {
                         for _ in 0..10 {
-                            r.list(|r| r.u16())?;
+                            a.beggar_info.push(r.list(|r| r.u16())?);
                         }
                     }
                     a.script = script(&mut r)?;

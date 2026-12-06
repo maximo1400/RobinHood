@@ -40,6 +40,15 @@ pub const STRIKE_ANIMS: [(u16, usize); 9] = [
 pub const LOW_STRIKE_ANIMS: [(u16, usize); 4] = [(59, 0xd), (60, 0xc), (63, 0xd), (64, 0xc)];
 /// The two low strike slots.
 pub const LOW_STRIKES: [usize; 2] = [0xc, 0xd];
+/// Melee fatigue (`human +0x1cc`) threshold triggering element `0x44` (`FUN_0047dc00` `0x47dd80`) [bin].
+pub const FATIGUE_LIMIT: u16 = 100;
+/// Per-tick fatigue recovery while panting in order `0x65` (`FUN_00481d40` `0x481e60`/`0x481e7b`) [bin].
+pub const FATIGUE_PANT_DECAY: u16 = 5;
+/// Exhausted / panting animation id queued by element `0x44` (`FUN_00472070` `0x473f0d`: order `0x65`
+/// -> `FUN_00475bd0` case 28 `0x477683` -> `FUN_00481d40`) [bin].
+pub const FATIGUE_EXHAUSTED_ANIM: u16 = 101;
+/// Stationary out-of-combat fatigue decay period in ticks (`FUN_00471b00` `0x471b75`: mask `0x3f`) [bin].
+pub const FATIGUE_IDLE_PERIOD: u64 = 64;
 
 /// Strike slot of a sword-attack action (67..75, or a low strike), if it is one.
 pub fn strike_of_anim(anim: u16) -> Option<usize> {
@@ -79,7 +88,8 @@ pub struct Strike {
     pub side: i32,
     /// `+0x30`: sweep arc in degrees (`FUN_005c1ed0`, ×2π/360).
     pub arc: u16,
-    /// `+0x32..+0x3a` **[unknown; the last one grows with the strike's damage: 5, 10, 20/50]**.
+    /// `+0x32..+0x3a`: `extra[4]` (`+0x3a`) is the melee fatigue cost added to `human +0x1cc` at
+    /// the end of the strike (`FUN_005c1fb0`, called at `0x476f78`) [bin]; `extra[0..4]` are unknown.
     pub extra: [u16; 5],
 }
 
@@ -162,6 +172,15 @@ impl SwordProfile {
         match self.strikes.get(slot) {
             Some(s) => (s.reach_min as f32, s.reach_max as f32),
             None => (self.dist[0] as f32, self.dist[2] as f32),
+        }
+    }
+
+    /// Melee fatigue added to `human +0x1cc` when strike `slot` finishes (`FUN_005c1fb0`:
+    /// reads `strike +0x3a` = `extra[4]` for slots `< 10`, else `1`) [bin].
+    pub fn fatigue_cost(&self, slot: usize) -> u16 {
+        match self.strikes.get(slot) {
+            Some(s) => s.extra[4],
+            None => 1,
         }
     }
 
@@ -418,6 +437,32 @@ pub fn knocks_down(p: &SwordProfile, slot: usize) -> bool {
     slot == 9 || p.strikes.get(slot).is_some_and(|s| matches!(s.kind, 2 | 4 | 6))
 }
 
+/// Fighter's skill share stored in `+0x28a` by `FUN_0047ebc0` (called at `0x47ceda` and `0x47d2da`
+/// whenever a fighter's melee opponent list changes) [bin].
+///
+/// Computed from `my_skill` (`vfunc +0x124`: PC `0x48f9b0` = profile `+0x38`, soldier `0x4a1cc0` =
+/// difficulty-scaled profile `+0x3e`) against `opp_skill_sum` (sum of `vfunc +0x124` across active
+/// melee opponents, `FUN_0047ea20`): `50` when equal (including both 0), else
+/// `(my_skill * 100) / (my_skill + opp_skill_sum)`.
+pub fn turn_skill_share(my_skill: u16, opp_skill_sum: u16) -> u16 {
+    if my_skill == opp_skill_sum {
+        50
+    } else {
+        ((u32::from(my_skill) * 100) / (u32::from(my_skill) + u32::from(opp_skill_sum))) as u16
+    }
+}
+
+/// Turn hand-over chance used by `Ai::chase` when gating damaging soldier strikes: the opponent's
+/// skill share `100 - turn_skill_share(my_skill, opp_skill_sum)` (50 when equal; higher against a
+/// stronger opponent so rookie guards yield instead of stun-locking, lower for elites/bosses).
+///
+/// In `Game.exe`, `FUN_0047dc00` (`0x47de8e`) compares `rand() % 100 <= +0x28a` directly on the
+/// low-strike stance loop, while real soldier strikes are gated separately by `FUN_0043db20` /
+/// `FUN_00485240(0)` [bin + inf].
+pub fn turn_handover_chance(my_skill: u16, opp_skill_sum: u16) -> u16 {
+    100 - turn_skill_share(my_skill, opp_skill_sum)
+}
+
 /// Health damage of strike `slot` (`FUN_005c1dd0`): `damage × (1 + skill/100)` for a player character
 /// attacker (`skill` = vfunc `+0x124`, **[inf: not decoded, the engine passes 0]**); strikes 0xc/0xd
 /// deal 1.
@@ -575,5 +620,36 @@ mod tests {
         assert_eq!(profile.pick_gesture_slot(CombatGesture::HeavySlashRight, &usable), Some(6));
         assert_eq!(profile.pick_gesture_slot(CombatGesture::SweepLeft, &usable), Some(7));
         assert_eq!(profile.pick_gesture_slot(CombatGesture::SweepRight, &usable), Some(8));
+    }
+
+    #[test]
+    fn turn_handover_chance_matches_game_formula() {
+        // `FUN_0047ebc0`: 50 when equal (including 0, 0), else (my * 100) / (my + opp).
+        assert_eq!(turn_skill_share(0, 0), 50);
+        assert_eq!(turn_skill_share(20, 20), 50);
+        assert_eq!(turn_skill_share(20, 5), 80);
+        assert_eq!(turn_skill_share(5, 20), 20);
+        assert_eq!(turn_skill_share(100, 20), 83);
+        assert_eq!(turn_skill_share(20, 100), 16);
+        assert_eq!(turn_skill_share(20, 120), 14);
+        // Opponent share = 100 - my_share: weak guard (5) yields 80% to Robin (20), boss (100) yields 17%.
+        assert_eq!(turn_handover_chance(20, 20), 50);
+        assert_eq!(turn_handover_chance(5, 20), 80);
+        assert_eq!(turn_handover_chance(100, 20), 17);
+    }
+
+    #[test]
+    fn sword_profile_fatigue_costs_from_profile_cpf() {
+        let Some(gd) = test_game_data() else { return };
+        let raw = gd.read(&["DATA", "Configuration", "profile.cpf"]).unwrap();
+        let stats = Stats::parse(&raw).unwrap();
+        // Robin (record 0): [5, 10, 50, 10, 10, 25, 25, 50, 50] (`FUN_005c1fb0`, strike +0x3a).
+        let robin_costs: Vec<u16> = (0..9).map(|k| stats.swords[0].fatigue_cost(k)).collect();
+        assert_eq!(robin_costs, vec![5, 10, 50, 10, 10, 25, 25, 50, 50]);
+        // Halberd guard (record 11) and sword soldier (record 14): [5, 10, 20, 10, 10, 15, 15, 20, 20].
+        let guard_costs: Vec<u16> = (0..9).map(|k| stats.swords[11].fatigue_cost(k)).collect();
+        assert_eq!(guard_costs, vec![5, 10, 20, 10, 10, 15, 15, 20, 20]);
+        // Slots >= 10 return 1 (`0x5c1fc7`).
+        assert_eq!(stats.swords[0].fatigue_cost(12), 1);
     }
 }
