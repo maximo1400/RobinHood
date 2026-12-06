@@ -276,3 +276,35 @@ fn shield_bearer_climbs_onto_the_hands() {
         assert!(x.s.on_legup_hands(will));
     }
 }
+
+/// `FUN_0049ff70`: a ceiling 70 px above Little John (inside a sight prism's footprint) leaves no
+/// headroom: Robin does not climb on, and Little John drops the stance (element 0x5e → 181) [bin].
+#[test]
+fn low_ceiling_refuses_the_mount() {
+    use crate::ai::perception::{Plane, Prism};
+    let Some(mut x) = setup() else { return };
+    let (john, robin) = (x.john, x.robin);
+    assert!(x.s.legup_headroom(john), "open sky at the ledge foot");
+    let p = x.s.ai.point3(&x.s, john);
+    let ground = vec![(p[0] - 20.0, p[1] - 20.0), (p[0] + 20.0, p[1] - 20.0), (p[0] + 20.0, p[1] + 20.0), (p[0] - 20.0, p[1] + 20.0)];
+    let ceiling = Prism {
+        ground,
+        bottom: Plane { p: 0.0, q: 0.0, r: p[2] + 70.0 },
+        top: Plane { p: 0.0, q: 0.0, r: p[2] + 200.0 },
+        bbox: (p[0] - 20.0, p[1] - 20.0, p[0] + 20.0, p[1] + 20.0),
+        zmax: p[2] + 200.0,
+    };
+    // Wholly inside the slab (ceiling at 40) does not block: only a plane crossing does.
+    let low = Prism { bottom: Plane { p: 0.0, q: 0.0, r: p[2] + 40.0 }, ..ceiling.clone() };
+    assert!(!low.blocks_vertical(p[0], p[1], p[2] + 90.0, p[2] + 50.0));
+    assert!(ceiling.blocks_vertical(p[0], p[1], p[2] + 90.0, p[2] + 50.0));
+    assert!(!ceiling.blocks_vertical(p[0] + 30.0, p[1], p[2] + 90.0, p[2] + 50.0), "outside the footprint");
+    x.s.ai.prisms.push(ceiling);
+    assert!(!x.s.legup_headroom(john));
+    x.s.order_legup_mount(robin, john).unwrap();
+    let seq = run(&mut x.s, &mut x.t, 400, &[robin, john], |s| s.legup_of(john).is_none());
+    assert!(!x.s.on_legup_hands(robin), "{seq:?}");
+    assert!(!seq[0].contains(&anims::RIDER_MOUNT), "Robin did not climb: {:?}", seq[0]);
+    assert!(seq[1].contains(&anims::STANCE_DOWN), "Little John drops the stance: {:?}", seq[1]);
+    assert!(x.s.legup_of(robin).is_none());
+}

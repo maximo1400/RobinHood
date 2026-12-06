@@ -52,12 +52,23 @@ Serialized by `FUN_0051ec40` / `FUN_0051ece0` (`RHkeyconfig.cpp`):
 | 27 | 178 | Quick Load | `0x3f` (`F5`) | `0x3f` (`F5`) | **[obs]** | See §3 on `F5`/`F9` in `rhviewer` |
 | 28 | — | *(unused trailing word)* | `0x3f` (`F5`) | `0x3f` (`F5`) | **[obs]** | Outside `FUN_0051ebb0` (`0x1c` = 28) loop |
 
-## 3. `rhviewer` Integration (`engine/src/input/`) **[inf]**
+## 3. Original Shortcuts Screen & Rebinding Rules (`RHMenuShortcuts`, `0x53ff00..0x540800`, `0x5ce660..0x5cf000`) **[obs]**
 
-- `KeyConfig::parse` decodes `keyset1.cfg` / `keyset2.cfg` directly (verifying the `MD5("RHKeyConfig")` header and extracting all 29 DIK codes).
+- Each `RHPlayerProfile` stores two `RHKeyConfig` tables: active (`+0x34`) and user-defined (`+0x3c`, `0x55d212..0x55d21f`).
+- `RHMenuShortcuts` (`0x53ff00..0x540800`) displays the 28 active actions (`TEXT 0xF443B[151..=178]`) paired with key display names formatted by `FUN_005cd010` from `TEXT 0xF443B[179..=232]` (special keys), `TEXT[233]` (`"Empty!"` when DIK `0`), or printable ASCII, alongside buttons `Default 1` (`TEXT[21]`), `Default 2` (`TEXT[22]`), `User defined` (`TEXT[23]`), `OK` (`TEXT[15]`), and `Cancel` (`TEXT[16]`).
+- Switching to `Default 1` (`0x540540`) or `Default 2` (`0x540590`) saves any pending custom edits back into `profile+0x3c` first; clicking `User defined` (`0x540650`) restores `profile+0x3c`; clicking `OK` (`0x5405e0`) commits to `profile+0x34` (and `profile+0x3c` if modified) and saves the profiles archive (`0x55e160`).
+- **Reserved keys (`FUN_005ce660`, `0x5ce660..0x5ce6a8`):** 10 DIK codes are rejected with `TEXT[234]` `"Reserved!"`:
+  `0x01` (`Escape`), `0x44` (`F10`), `0x46` (`ScrollLock`), `0x57` (`F11`), `0x9c` (`KpEnter`), `0xb7` (`PrintScreen`), `0xc7` (`Home`), `0xdb` (`LWin`), `0xdc` (`RWin`), `0xdd` (`Apps`).
+- **Conflict resolution (`0x5cec03..0x5cec34`):** assigning a key already bound to another slot clears the previous slot to `0` (`TEXT[233]` `"Empty!"`).
+
+## 4. `rhviewer` Integration (`engine/src/input/`, `save/settings.rs`, `ui/menu.rs`) **[inf+eng]**
+
+- `KeyConfig::parse` / `KeyConfig::encode` round-trip `keyset1.cfg` / `keyset2.cfg` byte-for-byte (`MD5("RHKeyConfig")` + `keyset_id` + 29 DIK codes).
 - `InputBindings::from_config` translates the DIK codes of slots `0..=27` to SDL3 `Scancode`s for the two original presets. The default `KeySet::Wasd` preset adapts the keyset1 table.
-- The default **WASD** preset scrolls the camera with WASD; the overlapping `Get up`, `Unselect all`, and `Save QuickAction` bindings move to E, X, and Z. Options also retains **Original keys** (`Default 1`) and the numpad preset (`Default 2`).
+- The default **Modern** (`KeySet::Wasd`) preset scrolls the camera with WASD; the overlapping `Get up`, `Unselect all`, and `Save QuickAction` bindings move to E, X, and Z. Options also retains **Original** (`Default 1`), **Original numpad** (`Default 2`), and opens `MenuScreen::Shortcuts` to rebind any of the 28 slots on top of any preset (`KeySet::UserDefined`).
+- Rebinding (`InputBindings::rebind_slot`) enforces the exact 10 reserved DIK codes from `FUN_005ce660` (`"Reserved!"`) and clears conflicting slots (`"Empty!"`); `Escape` cancels key capture cleanly without wiping the existing key **[eng]**.
+- **Storage (`settings.toml` v4):** `SETTINGS_VERSION = 4` persists `key_set = "user_defined"` and a `[custom_keys]` section mapping each `BindAction::config_key()` to its DIK hex code (or `"none"` for unbound `0`) inside the active player profile's `settings.toml` (`profiles/Profile_%03i/settings.toml`). `KeyBindingSet::resolve` builds `InputBindings::from_dik_slots` for `UserDefined` (honouring explicit bindings on `QuickSave`/`QuickLoad` too); legacy v1–v3 files migrate cleanly.
 - QuickActions are decoded **[bin]** (`notes/actions.md`, QuickActions): Save QuickAction = plan mode on the first free of 3 per-hero slots (again = next slot), orders go into the slot instead of being carried out; Start QuickActions = lead hero's first QuickAction, double tap (250 ms) = everyone's first; slots are one-shot. In `rhviewer` Start is Shift+Space because plain Space pauses **[eng]**.
 - `Go behind house` uses the bound modifier with a left click near a building door to send the selected heroes through the closest door to its opposite endpoint. This is **[inf]** from the observed “key + click” control; Shift-add selection and Shift-right-click context orders remain supported.
-- **Quicksave / Quickload convention (`notes/save-format.md`):** Because the shipped `.cfg` files map slot 26 ("Quick Savegame") to `F1` and slot 27 ("Quick Load") to `F5`, while `rhviewer` uses `F1` for the debug overlay (behind `F12`) and `F5` / `F9` for quicksave / quickload, `InputBindings` binds `F5` to Quicksave and `F9` to Quickload instead of mapping `F5` to Quick Load.
+- **Quicksave / Quickload convention (`notes/save-format.md`):** Because the shipped `.cfg` files map slot 26 ("Quick Savegame") to `F1` and slot 27 ("Quick Load") to `F5`, while `rhviewer` uses `F1` for the debug overlay (behind `F12`) and `F5` / `F9` for quicksave / quickload, the built-in presets bind `F5` to Quicksave and `F9` to Quickload instead of mapping `F5` to Quick Load. Users can rebind both in `MenuScreen::Shortcuts`.
 - Convenient secondary keys preserved in `main.rs`: `=`/`+` and `-` also zoom, `0` resets zoom, and Numpad 2/4/6/8 scroll alongside the arrow keys. Camera zoom is clamped to 0.75×–2×.

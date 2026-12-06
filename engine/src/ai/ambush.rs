@@ -20,8 +20,9 @@
 //!
 //! Engine choices **[inf]**: `FUN_00608400` is read as "within [`AMBUSH_RANGE`] px", the area
 //! test is the layer test, the look lasts [`AMBUSH_CHECK_TICKS`], and a hero hiding in the checked
-//! bush (`Scene::bush_hidden`, orders 134–136) within [`AMBUSH_FIND_DIST`] is seen. Nothing in the
-//! decoded code reads the bush's occupant, so how the original reveals him is not known **[unk]**.
+//! bush (`Scene::bush_hidden`, orders 134–136) within [`AMBUSH_FIND_DIST`] is seen. In Game.exe the
+//! only hidden heroes are the mission-start poses (posture 0x15 / 0x16, `Scene::ambush_posture`),
+//! which no observer ever sees [bin]; the reveal applies only to the engine's own crouch-dive.
 
 use super::*;
 

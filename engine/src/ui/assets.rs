@@ -67,6 +67,13 @@ pub const PIC_WIDE_SCROLL: u32 = 0xa2;
 pub const PIC_MENU_COLUMN: u32 = 0xba;
 pub const PIC_MENU_COLUMN_ALT: u32 = 0xbc;
 pub const PIC_DIVIDER: u32 = 0x11b;
+/// Intro movie preview button (`264×134`, `RHMenuMovies` `0x53700f`) **[obs]**.
+pub const BTTN_MOVIE_INTRO: u32 = 0x129;
+/// Outro movie preview button (`264×134`, `RHMenuMovies` `0x537094`) **[obs]**.
+pub const BTTN_MOVIE_OUTRO: u32 = 0x12a;
+/// Pre-rendered scrolling credits image (`400×7659`, `FUN_0052f540` `0x52f5a6`) **[obs]**.
+pub const PIC_CREDITS_ROLL: u32 = 0x134;
+/// Credits background splash (`1024×768`, `FUN_0052f540` `0x52f567`) **[obs]**.
 pub const PIC_MAIN_SPLASH: u32 = 0x135;
 
 pub const BTTN_MENU: u32 = 0xbe;
@@ -157,6 +164,7 @@ pub struct UiTextures<'tc, C> {
     creator: &'tc TextureCreator<C>,
     res_tex: HashMap<(u32, u8), (u16, u16, Texture<'tc>)>,
     img565_tex: HashMap<String, (u32, u32, Texture<'tc>)>,
+    tall_strips: HashMap<u32, (u16, u16, Vec<(u32, u32, Texture<'tc>)>)>,
 }
 
 impl<'tc, C> UiTextures<'tc, C> {
@@ -165,7 +173,63 @@ impl<'tc, C> UiTextures<'tc, C> {
             creator,
             res_tex: HashMap::new(),
             img565_tex: HashMap::new(),
+            tall_strips: HashMap::new(),
         }
+    }
+
+    /// Draw a tall `PIC` (such as `PIC 0x134` `400×7659` credits roll) sliced into ≤1024px-tall
+    /// GPU textures so it never exceeds hardware max texture dimensions.
+    /// Places the image's top-left at `(x, top_y)` and clips to `[0, view_h)`.
+    pub fn draw_tall_pic<T: RenderTarget<Context = C>>(
+        &mut self,
+        canvas: &mut Canvas<T>,
+        sys: &TextSystem,
+        id: u32,
+        x: i32,
+        top_y: i32,
+        view_h: i32,
+    ) -> Result<Option<(u16, u16)>> {
+        if !self.tall_strips.contains_key(&id) {
+            let Some(img) = sys.pic(id) else {
+                return Ok(None);
+            };
+            let rgba = img.decode_rgba()?;
+            let w = img.width as u32;
+            let h = img.height as u32;
+            let strip_h = 1024u32;
+            let mut strips = Vec::new();
+            let mut y0 = 0u32;
+            while y0 < h {
+                let sh = strip_h.min(h - y0);
+                let mut tex = self
+                    .creator
+                    .create_texture_streaming(PixelFormat::ABGR8888, w.max(1), sh.max(1))
+                    .map_err(|e| anyhow!("{e}"))?;
+                tex.set_blend_mode(BlendMode::Blend);
+                tex.set_scale_mode(ScaleMode::Linear);
+                let byte_start = (y0 * w * 4) as usize;
+                let byte_end = ((y0 + sh) * w * 4) as usize;
+                tex.update(None, &rgba[byte_start..byte_end], w as usize * 4)
+                    .map_err(|e| anyhow!("{e}"))?;
+                strips.push((y0, sh, tex));
+                y0 += sh;
+            }
+            self.tall_strips.insert(id, (img.width, img.height, strips));
+        }
+        let Some((w, h, strips)) = self.tall_strips.get(&id) else {
+            return Ok(None);
+        };
+        let wf = *w as f32;
+        for (y0, sh, tex) in strips {
+            let sy = top_y + *y0 as i32;
+            if sy + *sh as i32 <= 0 || sy >= view_h {
+                continue;
+            }
+            canvas
+                .copy(tex, None, FRect::new(x as f32, sy as f32, wf, *sh as f32))
+                .map_err(|e| anyhow!("{e}"))?;
+        }
+        Ok(Some((*w, *h)))
     }
 
     /// Look up or upload `(id, slot)` as an `ABGR8888` blended texture.

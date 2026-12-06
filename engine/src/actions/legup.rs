@@ -11,7 +11,10 @@
 //!   the clicking PC has skill 0x16 (jump), that PC walks to within **8 px** of him (element 0x15,
 //!   `8.0f`), turns to him (0x1b) and gets element 0x5f. Its accept case (0x494e7b) checks the headroom
 //!   50..90 px above Little John (`FUN_0049ff70` → `FUN_004eff80`) and then gives the rider **order
-//!   128**; without headroom Little John drops the stance instead.
+//!   128**; without headroom Little John drops the stance instead (element 0x5e → 181). The
+//!   headroom (`FUN_0049ff70`) is `FUN_004eff80((x, y, z + 90), (x, y, z + 50), 1)` from Little
+//!   John's position: a sight prism blocks it when he stands inside its footprint and a ceiling
+//!   (its bottom or top plane) lies between 50 and 90 px above him ([`Scene::legup_headroom`]).
 //! * 128 (0x498141): Little John's `+0x5cc` = rider; the rider is attached to him (`FUN_00479920`),
 //!   faces him, is put on his feet position, posture 0x10 (rider) / 0xf (Little John); the rider plays
 //!   128 while Little John's sprite is driven frame by frame with **183**. 130 (0x4980d9): the rider
@@ -31,7 +34,7 @@
 //!   skill 25), 184 is element 0x6e, 201 walks with the rider on his hands (the body drawn 130).
 //!
 //! Engine choices **[inf]**: Little John does not walk with a rider (201): a move order makes the
-//! rider get off first. The headroom test is not modelled. A rider on the hands takes a jump only
+//! rider get off first. A rider on the hands takes a jump only
 //! when its take-off is within [`LAUNCH_REACH`] of Little John; any other move order makes him get
 //! off (129) first. The get-off point is [`GET_OFF_STEP`] px in front of Little John.
 
@@ -72,6 +75,9 @@ pub mod anims {
     pub const RIDER_HOP: u16 = 132;
 }
 
+/// Headroom segment above Little John's feet (`FUN_0049ff70`: z + 90 to z + 50) [bin].
+pub const HEADROOM_TOP: f32 = 90.0;
+pub const HEADROOM_BOTTOM: f32 = 50.0;
 /// Approach distance of the rider to Little John (element 0x15 radius `8.0f`, `0x490f10`) [bin].
 pub const MOUNT_REACH: f32 = 8.0;
 /// Height of the hands: the rider's height grows by 40 at 131's key frame (`0x6774c8`) [bin].
@@ -373,6 +379,13 @@ impl Scene {
         Ok(())
     }
 
+    /// `FUN_0049ff70`: room for a rider on Little John `base`'s hands, i.e. no sight prism plane
+    /// between 50 and 90 px above his feet (`FUN_004eff80`, [`crate::ai::perception::Prism::blocks_vertical`]) [bin].
+    pub fn legup_headroom(&self, base: usize) -> bool {
+        let p = self.ai.point3(self, base);
+        !self.ai.prisms.iter().any(|q| q.blocks_vertical(p[0], p[1], p[2] + HEADROOM_TOP, p[2] + HEADROOM_BOTTOM))
+    }
+
     /// Put rider `r` on Little John's feet (drawn just in front of him).
     fn place_on(&mut self, r: usize, base: usize) {
         let Some(bm) = self.sprites[base].motion.as_deref() else { return };
@@ -664,7 +677,14 @@ impl Scene {
                                 // Lowering his shield before he climbs (`order_legup_mount`).
                                 continue;
                             }
-                            if dist(rp, bp) <= MOUNT_REACH + 0.5 && ready {
+                            if dist(rp, bp) <= MOUNT_REACH + 0.5 && ready && !self.legup_headroom(base) {
+                                // Accept case 0x5f (0x494e7b): no headroom → element 0x5e to
+                                // Little John (181), and the rider stays where he is [bin].
+                                self.set_legup(h, None);
+                                self.order_stop(&[h]);
+                                self.legup_idle(h);
+                                self.base_lower(base, None);
+                            } else if dist(rp, bp) <= MOUNT_REACH + 0.5 && ready {
                                 // Element 0x5f → order 128: onto Little John's feet, facing him.
                                 self.order_stop(&[h]);
                                 if self.sprites[h].motion.as_deref().is_some_and(|m| m.is_moving()) {

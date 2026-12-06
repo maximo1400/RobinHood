@@ -20,7 +20,13 @@ pub use mission::{
     format_timestamp, list_slots, load_from_slot, load_mission_from, now_unix_secs,
     save_mission_to, save_mission_to_with_team, save_to_slot, save_to_slot_with_team,
 };
-pub use paths::{SaveSlot, campaign_path, config_dir, data_dir, saves_dir, settings_path, slot_path};
+pub use paths::{
+    DEFAULT_PROFILE_NAME, MAX_PROFILE_NAME_LEN, MAX_PROFILES, PROFILES_VERSION, PlayerProfile,
+    ProfileStore, SaveSlot, active_profile_id, campaign_path, campaign_progress_pct, config_dir,
+    data_dir, decode_profiles, encode_profiles, profile_dir, profile_folder_name,
+    profiles_index_path, profiles_root, sanitize_profile_name, saves_dir, set_active_profile,
+    settings_path, slot_path,
+};
 pub use settings::{
     SETTINGS_VERSION, decode_settings, encode_settings, load_settings, load_settings_from,
     save_settings, save_settings_to,

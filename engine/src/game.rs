@@ -78,6 +78,14 @@ pub enum Command {
     /// (also when it cannot play, e.g. without `ffmpeg`).
     PlayCinematic(String),
     ApplySettings(MenuSettings),
+    /// Switch active player profile to `id` (reload settings, campaign, save slots).
+    SelectProfile(u32),
+    /// Create a new player profile, activate it, and reload settings/campaign/saves.
+    CreateProfile { name: String, difficulty: crate::ui::Difficulty },
+    /// Rename player profile `id`.
+    RenameProfile { id: u32, name: String },
+    /// Delete player profile `id` and its folder (switching active profile if needed).
+    DeleteProfile(u32),
     Quit,
 }
 
@@ -199,6 +207,40 @@ impl GameFlow {
         self.state = State::Cinematic;
         self.cinematic = Some(name.to_string());
         Command::PlayCinematic(name.to_string())
+    }
+
+    /// Play a cinematic explicitly chosen in [`MenuScreen::Movies`], returning to the Movies screen
+    /// when playback ends or is skipped (`RHMenuMovies` `0x5372e0` / `0x537370`).
+    pub fn play_movie(&mut self, name: &str) -> Command {
+        self.after_cinematic = Some((State::Menu, Command::OpenMenu(MenuScreen::Movies)));
+        self.state = State::Cinematic;
+        self.cinematic = Some(name.to_string());
+        Command::PlayCinematic(name.to_string())
+    }
+
+    /// Running campaign totals `(score, spared_pct, duration_secs)` for updating the active profile.
+    pub fn campaign_profile_stats(&self) -> (i32, u32, u32) {
+        let spared_pct = if self.campaign_total_spared == 0 && self.campaign_total_killed == 0 {
+            0
+        } else {
+            self.campaign_spared_pct()
+        };
+        (self.campaign_total_score, spared_pct, self.campaign_total_duration_secs)
+    }
+
+    /// Replace the loaded campaign (used when switching or creating a player profile).
+    pub fn replace_campaign(&mut self, campaign: Option<Campaign>) {
+        self.campaign = campaign;
+        self.mission = None;
+        self.in_campaign = false;
+        self.mission_start = None;
+        self.campaign_dirty = false;
+        self.map_pick = None;
+        self.notice = None;
+        self.campaign_total_score = 0;
+        self.campaign_total_spared = 0;
+        self.campaign_total_killed = 0;
+        self.campaign_total_duration_secs = 0;
     }
 
     /// The cinematic ended, was skipped, or could not play: carry on.
@@ -1165,6 +1207,17 @@ impl GameFlow {
                 Command::Unload
             }
             (_, UiAction::UpdateSettings(s)) => Command::ApplySettings(*s),
+            (State::Menu, UiAction::PlayMovie(name)) => self.play_movie(name),
+            (State::Menu, UiAction::SelectProfile(id)) => Command::SelectProfile(*id),
+            (State::Menu, UiAction::CreateProfile { name, difficulty }) => Command::CreateProfile {
+                name: name.clone(),
+                difficulty: *difficulty,
+            },
+            (State::Menu, UiAction::RenameProfile { id, name }) => Command::RenameProfile {
+                id: *id,
+                name: name.clone(),
+            },
+            (State::Menu, UiAction::DeleteProfile(id)) => Command::DeleteProfile(*id),
             (_, UiAction::QuitGame) => {
                 self.state = State::Quit;
                 Command::Quit
@@ -2019,6 +2072,36 @@ mod tests {
         // Won and quit to the menu: Continue moves on instead of replaying it.
         assert_eq!(f.choose(OutcomeChoice::Menu), Command::Unload);
         assert_eq!(f.on_ui(&UiAction::PlayCampaign), Command::Load("S01_Not_VL".into()));
+    }
+
+    #[test]
+    fn movies_and_profile_commands() {
+        let mut f = flow();
+        assert_eq!(f.state, State::Menu);
+        assert_eq!(
+            f.on_ui(&UiAction::PlayMovie("Intro".into())),
+            Command::PlayCinematic("Intro".into())
+        );
+        assert_eq!(f.state, State::Cinematic);
+        assert_eq!(f.cinematic_done(), Command::OpenMenu(MenuScreen::Movies));
+        assert_eq!(f.state, State::Menu);
+
+        assert_eq!(f.on_ui(&UiAction::SelectProfile(2)), Command::SelectProfile(2));
+        assert_eq!(
+            f.on_ui(&UiAction::CreateProfile {
+                name: "Marian".into(),
+                difficulty: crate::ui::Difficulty::Easy,
+            }),
+            Command::CreateProfile {
+                name: "Marian".into(),
+                difficulty: crate::ui::Difficulty::Easy,
+            }
+        );
+        assert_eq!(
+            f.on_ui(&UiAction::RenameProfile { id: 2, name: "Tuck".into() }),
+            Command::RenameProfile { id: 2, name: "Tuck".into() }
+        );
+        assert_eq!(f.on_ui(&UiAction::DeleteProfile(2)), Command::DeleteProfile(2));
     }
 
     #[test]

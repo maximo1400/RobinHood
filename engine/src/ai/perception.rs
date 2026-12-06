@@ -65,7 +65,9 @@ impl Plane {
     }
 }
 
-/// Shortest ground chord (px) through a prism footprint that blocks sight **[inf]**.
+/// Shortest ground chord (px) through a prism footprint that blocks sight **[inf]**: an engine
+/// tolerance. `FUN_004f0230` has none: a footprint edge blocks whenever the segment crosses it
+/// (`FUN_0060a990`, inclusive sign tests) at a height between the prism's planes.
 pub const MIN_CHORD: f32 = 4.0;
 
 /// A WOAW sight obstacle as a prism: ground polygon, bottom and top planes.
@@ -138,6 +140,18 @@ impl Prism {
             }
         }
         Some((t0, t1))
+    }
+
+    /// `FUN_004f0230` on a vertical segment (ground point `(x, y)`, heights `z0` and `z1`): no
+    /// footprint edge can be crossed, so the prism blocks only when `(x, y)` lies in its footprint
+    /// and the segment crosses its bottom or its top plane (one end strictly beyond it, the other
+    /// not). A segment wholly between the planes is not blocked [bin].
+    pub fn blocks_vertical(&self, x: f32, y: f32, z0: f32, z1: f32) -> bool {
+        if self.clip((x, y), (x, y)).is_none() {
+            return false;
+        }
+        let (b, t) = (self.bottom.at(x, y), self.top.at(x, y));
+        ((z0 > b) != (z1 > b)) || ((z0 < t) != (z1 < t))
     }
 
     /// Does the 3D segment a→b pass through the prism (between bottom and top)?

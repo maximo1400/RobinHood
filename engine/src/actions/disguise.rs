@@ -5,8 +5,9 @@
 //! * Item 18 (`FUN_004e09d0`): a PC not in posture 0x14 gets element **0x61** (cursor class 0x22 when
 //!   armed). PC accept 0x494920 case 0x61 queues **order 246**. Dispatcher 0x496510 case 0x35 plays
 //!   246; at its end: posture **0x14** (`FUN_0046bcf0`), HUD event 0x16 for item 0x12, then
-//!   `FUN_004a06e0(1)` (flag `+0xfc` on soldier-type actors with `+0xb0 == 8` within 100 px; meaning
-//!   **[unk]**) and `FUN_0048c620` (searching soldiers, states 0x49..0x51, with intel ≥ 30 queue the
+//!   `FUN_004a06e0(1)` (flag `+0xfc` on coins — projectiles with vtable `0x678410`, `+0xb0 == 8` —
+//!   within 100 px: `0x489b30` gives such a coin sight value 0, so guards ignore the beggar's coins)
+//!   and `FUN_0048c620` (searching soldiers, states 0x49..0x51, with intel ≥ 30 queue the
 //!   PC in their beggar list, `FUN_0048c700(pc, 5)`).
 //! * Out of the disguise: `FUN_004dce20` (the item mode 0x12 being cancelled while in posture 0x14)
 //!   posts element **0x62** → **order 247**: plays 247, then posture 1, HUD event 0x17,
@@ -17,8 +18,14 @@
 //!   (3, 0x56) with bark 0x41 (`0x4271cd`) — the engine reads that as "unmasked" **[inf]**.
 //! * Sight value `FUN_00488f60` kind 0: an enemy observer that sees a PC (value > 0) whose current
 //!   order is **0xf6 / 0xf7** (246 / 247) sets its per-observer byte `+0x7e4[…]`: it saw the change.
-//! * Stuteley's `.rhs` has 246 (16 ticks) and 247 (12 ticks) and no disguised walk or idle, so the
-//!   disguised PC holds 246's last frame [data].
+//! * The disguised idle is order **242** (element 0xa1 → idle element 0xa0 with sub = posture 0x14,
+//!   `0x494ab7`): dispatcher case 50 (`0x49ab05`) loops anim 242 (Stuteley's one-frame begging pose)
+//!   and each tick `FUN_004a0670` asks passers-by for alms.
+//! * **Where the disguise works** (`FUN_00488f60` kind 0, `0x48912f..0x48917c`): when the sight value
+//!   of a PC is > 0 and the observer's byte `+0x7e4` is clear, the PC's current order decides: **242
+//!   → value 0** (unseen); 246 / 247 → the byte is set (the observer saw the change, for good: the
+//!   byte is never cleared). So a begging Stuteley is invisible to every observer that did not see him
+//!   sit down or get up.
 //!
 //! * Item 15 (`FUN_004e0bf0`): element **0x63** (cursor class 0x18). Accept case 99 sets the counter
 //!   `+0x14c` = **25** and queues **251, 252, 253** in one go. 251 (case 0x38) kneels (posture 1,
@@ -30,10 +37,10 @@
 //!   (case 0x3a) stands up (HUD event 0x17). Element 100 (`FUN_004dce20`, item mode 0xf with movement
 //!   state 0x11) cuts the listen short with 253 alone.
 //!
-//! Engine choices **[inf]**:
 //! * Guards and civilians ignore a disguised Stuteley in their sight meters unless they saw him
-//!   change (`crate::ai::perception::disguise_hides`). Game.exe's sight value has no posture-0x14
-//!   exemption (`FUN_00488f60`, `FUN_00489680`); the reader of the "saw the change" byte was not found.
+//!   change (`crate::ai::perception::disguise_hides`) [bin, above].
+//!
+//! Engine choices **[inf]**:
 //! * A move order takes the disguise off first (247) and then walks; any other order, a blow, a net
 //!   or a knock-out drops it at once. A move order during the listen stands up first (253).
 //! * A guard that finished inspecting a disguised hero has seen through it and reacts as on sight.
@@ -54,6 +61,10 @@ pub mod anims {
     pub const DISGUISE_ON: u16 = 246;
     /// Get up out of the disguise (order 0xf7, element 0x62; 12 ticks).
     pub const DISGUISE_OFF: u16 = 247;
+    /// Begging, the idle of posture 0x14 (order 0xf2 = idle element 0xa0 sub 0x14, `0x494ab7`;
+    /// dispatcher case 50 `0x49ab05` loops it and asks passers-by for alms, `FUN_004a0670`);
+    /// Stuteley's one-frame pose.
+    pub const BEG: u16 = 242;
     /// Kneel to listen (order 0xfb; 11 ticks).
     pub const LISTEN_DOWN: u16 = 251;
     /// Listening (order 0xfc; one frame, looped).
@@ -394,14 +405,17 @@ impl Scene {
         let who: Vec<usize> = self.actions.disguise.heroes.keys().copied().collect();
         for h in who {
             let Some(d) = self.actions.disguise.heroes.get(&h).copied() else { continue };
+            let anim = self.sprites[h].anim;
             let own = match d.phase {
-                DisguisePhase::On | DisguisePhase::Held => anims::DISGUISE_ON,
-                DisguisePhase::Off => anims::DISGUISE_OFF,
+                DisguisePhase::On => anim == anims::DISGUISE_ON,
+                // 246's last frame when the object lacks 242.
+                DisguisePhase::Held => anim == anims::BEG || anim == anims::DISGUISE_ON,
+                DisguisePhase::Off => anim == anims::DISGUISE_OFF,
             };
             let broken = !self.actions.heroes.contains_key(&h)
                 || self.hero_down(h)
                 || self.hero_netted(h)
-                || self.sprites[h].anim != own
+                || !own
                 || self.actions.heroes.get(&h).is_some_and(|x| x.busy());
             if broken {
                 self.actions.disguise.heroes.remove(&h);
@@ -415,6 +429,10 @@ impl Scene {
                     self.actions.disguise.heroes.insert(h, DisguiseState { phase: DisguisePhase::Held, since: tick, after: None });
                     if let Some(g) = d.after {
                         self.disguise_off(h, Some(g));
+                    } else if AnimTable::new(self.sprites[h].object()).has(anims::BEG) {
+                        // Posture 0x14's idle (element 0xa1 → 0xa0 sub 0x14 → order 242) [bin].
+                        let dir = sprite_dir(&self.sprites[h]);
+                        self.play(h, anims::BEG, dir, false);
                     }
                 }
                 DisguisePhase::Held => {}

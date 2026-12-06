@@ -782,6 +782,11 @@ impl Ai {
             v.range *= lit / self.range;
         }
         let crouched = scene.crouched(h);
+        if scene.ambush_posture(h) {
+            // Mission-start pose 134 / 136 = posture 0x15 / 0x16 (`FUN_004a1450`): `FUN_00489680`
+            // returns 0 for postures 0x15..0x17, so nobody sees him until he leaves it [bin].
+            return 0.0;
+        }
         if let Some(b) = scene.bush_hidden(h) {
             // Inside a bush (orders 134–136): only a guard fighting him at close range, or one
             // looking at that very bush (`ambush`), sees him **[inf]**.

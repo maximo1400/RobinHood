@@ -464,6 +464,11 @@ fn crossbowman_shoots_a_hero() {
     s.ai.area_prism.clear();
     let cb = s.ai.npcs[g].sprite;
     let h = s.heroes()[0];
+    // Out of a mission-start ambush pose (posture 0x15 / 0x16 is unseen).
+    if s.ambush_posture(h) {
+        s.sprites[h].anim = crate::anim::ids::STAND;
+        s.sprites[h].motion.as_deref_mut().unwrap().anim = crate::anim::ids::STAND;
+    }
     place_near(&mut s, h, cb, 200.0);
     let hp = s.feet_of(h);
     let n = &mut s.ai.npcs[g];

@@ -66,11 +66,12 @@ fn stuteley_puts_on_and_takes_off_the_beggar_disguise() {
     assert!(s.disguise_changing(h) && !s.is_disguised(h));
     let seq = run(&mut s, &mut t, 40, h, |s| s.is_disguised(h));
     assert!(s.is_disguised(h), "posture 0x14 after 246: {seq:?}");
-    assert_eq!(seq, vec![anims::DISGUISE_ON], "holds 246's last frame");
+    assert_eq!(seq, vec![anims::DISGUISE_ON, anims::BEG], "246, then posture 0x14's idle 242");
     assert!(t >= 16, "246 lasts 16 ticks (t = {t})");
-    // Sitting still: stays disguised.
+    // Sitting still: stays disguised, begging (order 242 loops).
     run(&mut s, &mut t, 50, h, |_| false);
     assert!(s.is_disguised(h));
+    assert_eq!(s.sprites[h].anim, anims::BEG);
     // The item again takes it off (element 0x62 → 247).
     s.order_action(h, Order::Disguise, h).expect("undisguise");
     let seq = run(&mut s, &mut t, 40, h, |s| !s.actions.disguise.heroes.contains_key(&h));

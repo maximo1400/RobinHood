@@ -81,6 +81,7 @@ fn guard_sees_hero_in_front_not_behind_wall() {
     s.ai.perception = false;
     let g = (0..s.ai.npcs.len()).find(|&i| s.ai.npcs[i].role == Role::Guard).expect("a guard");
     let h = s.heroes()[0];
+    stand(&mut s, h);
     // Put the hero 120 ground px in front of the guard.
     let v = s.ai.view(&s, g);
     let f = v.forward();
@@ -251,6 +252,7 @@ fn guard_detects_standing_hero_chases_and_hits() {
         let g = find_open_melee_guard(&s).expect("melee guard");
         let gs = s.ai.npcs[g].sprite;
         let h = s.heroes()[0];
+        stand(&mut s, h);
         lock_other_npcs(&mut s, &[g]);
         post_guard_here(&mut s, g);
         let f = s.ai.view(&s, g).forward();
@@ -662,6 +664,7 @@ fn ranged_guard_retires_turns_and_shoots() {
     s.ai.area_prism.clear();
     let gs = s.ai.npcs[g].sprite;
     let h = s.heroes()[0];
+    stand(&mut s, h);
     lock_other_npcs(&mut s, &[g]);
     let f = s.ai.view(&s, g).forward();
     place_rel(&mut s, h, gs, 50.0, f);
@@ -708,6 +711,7 @@ fn guard_detection_times_match_game_formula() {
         let g = find_open_melee_guard(&s).expect("melee guard");
         let gs = s.ai.npcs[g].sprite;
         let h = s.heroes()[0];
+        stand(&mut s, h);
         lock_other_npcs(&mut s, &[g]);
         post_guard_here(&mut s, g);
         let f = s.ai.view(&s, g).forward();
@@ -893,6 +897,7 @@ fn dynamic_los_toggled_patch_and_moving_cart() {
     let g = (0..s.ai.npcs.len()).find(|&i| s.ai.npcs[i].role == Role::Guard).expect("guard");
     let gs = s.ai.npcs[g].sprite;
     let h = s.heroes()[0];
+    stand(&mut s, h);
     // Position guard south of the obstacle facing north (dir 0) and hero north of it, on ground Z=0,
     // clearing other obstacles by disabling them or checking that only obs_idx separates them.
     let base_z = prism.bottom.at(cx, cy).max(0.0);
@@ -955,6 +960,7 @@ fn dynamic_los_toggled_patch_and_moving_cart() {
     let g = (0..s.ai.npcs.len()).find(|&i| s.ai.npcs[i].role == Role::Guard).expect("guard");
     let gs = s.ai.npcs[g].sprite;
     let h = s.heroes()[0];
+    stand(&mut s, h);
     let cart_pos = s.world.carts.carts[0].pos;
     // Ensure the cart carries a tall WOAW box centered on its start position (real carts that ship
     // with nested WOAW already populate `obstacles`; if this mission's cart has none, attach one
@@ -1629,6 +1635,7 @@ fn script_invisible_hero_is_not_seen() {
     let g = find_open_melee_guard(&s).expect("melee guard");
     let gs = s.ai.npcs[g].sprite;
     let h = s.heroes()[0];
+    stand(&mut s, h);
     lock_other_npcs(&mut s, &[g]);
     post_guard_here(&mut s, g);
     let f = s.ai.view(&s, g).forward();
@@ -2617,6 +2624,15 @@ fn scroll_handover_stops_and_faces_npc_and_allows_soldiers() {
     assert_eq!(s2.npc_scroll_for(robin2, guard), None, "KO'd soldier must not be talkable");
 }
 
+
+/// Take hero `h` out of a mission-start ambush pose (134 / 136 = posture 0x15 / 0x16, unseen):
+/// standing idle.
+fn stand(s: &mut Scene, h: usize) {
+    if s.ambush_posture(h) {
+        s.sprites[h].anim = crate::anim::ids::STAND;
+        s.sprites[h].motion.as_deref_mut().unwrap().anim = crate::anim::ids::STAND;
+    }
+}
 fn place_at(s: &mut Scene, sprite: usize, pos: Vec2, layer: u16) {
     let resolved = s.nav.as_ref().and_then(|nv| nv.resolve(pos, Some(layer), 32));
     let sp = &mut s.sprites[sprite];
@@ -2768,6 +2784,40 @@ fn directional_seek_search_adds_point_ahead_and_directed_look() {
     let last = s.ai.seek_queue_of(gs).unwrap().back().unwrap();
     assert_eq!(last.point, None);
     assert!(SEEK_FALLBACK_DIRS.iter().any(|d| d.len() >= last.dirs.len() && d.ends_with(&last.dirs.iter().copied().collect::<Vec<_>>())));
+}
+
+/// A merry man the mission starts in ambush (action 134 / 136, standing) has posture 0x15 / 0x16
+/// (`FUN_004a1450`): `FUN_00489680` returns 0, so even a guard fighting him at 15 px does not see
+/// him; once he stands up he is seen [bin].
+#[test]
+fn mission_ambush_pose_is_unseen_by_everyone() {
+    let Some(gd) = test_game_data() else { return };
+    let mut s = Scene::load(&gd, "H01_Lin_VL").unwrap();
+    let g = find_open_melee_guard(&s).expect("guard");
+    let gs = s.ai.npcs[g].sprite;
+    let h = s.heroes()[0];
+    lock_other_npcs(&mut s, &[g]);
+    post_guard_here(&mut s, g);
+    let f = s.ai.view(&s, g).forward();
+    place_rel(&mut s, h, gs, 60.0, f);
+    // H01 starts Robin in 134 (posture 0x15): unseen until he leaves it.
+    assert_eq!(s.sprites[h].anim, crate::actions::bush::HIDE_START);
+    assert!(s.ambush_posture(h));
+    assert_eq!(s.ai.visibility(&s, g, h), 0.0, "mission ambush pose seen");
+    s.sprites[h].anim = crate::anim::ids::STAND;
+    s.sprites[h].motion.as_deref_mut().unwrap().anim = crate::anim::ids::STAND;
+    assert!(s.ai.visibility(&s, g, h) > 0.0, "standing hero in front of him is seen");
+    for pose in [crate::actions::bush::HIDE_START, crate::actions::bush::IN_BUSH] {
+        s.sprites[h].anim = pose;
+        s.sprites[h].motion.as_deref_mut().unwrap().anim = pose;
+        assert!(s.ambush_posture(h));
+        s.ai.npcs[g].main = ATTACKING;
+        s.ai.npcs[g].target = Some(h);
+        assert_eq!(s.ai.visibility(&s, g, h), 0.0, "pose {pose} seen in combat at 60 px");
+    }
+    // Crouched (the engine's own dive) is not the mission posture.
+    s.sprites[h].motion.as_deref_mut().unwrap().crouched = true;
+    assert!(!s.ambush_posture(h));
 }
 
 /// P2-1: a crouched hero idling in a `BUSH` spot dives in (135 → 136), cannot be seen even up

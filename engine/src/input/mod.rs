@@ -5,7 +5,8 @@
 
 use crate::formats::reader::Reader;
 use crate::gamedata::GameData;
-use crate::ui::KeySet;
+use crate::text::TextSystem;
+use crate::ui::{KeySet, MenuSettings};
 use anyhow::{Result, bail};
 use sdl3::keyboard::{KeyboardState, Scancode};
 use std::collections::HashMap;
@@ -123,6 +124,55 @@ impl BindAction {
             _ => None,
         }
     }
+
+    /// Stable snake_case identifier used under `[custom_keys]` in `settings.toml` (v4+).
+    pub fn config_key(self) -> &'static str {
+        match self {
+            Self::ZoomIn => "zoom_in",
+            Self::ZoomOut => "zoom_out",
+            Self::ScrollUp => "scroll_up",
+            Self::ScrollDown => "scroll_down",
+            Self::ScrollLeft => "scroll_left",
+            Self::ScrollRight => "scroll_right",
+            Self::ToggleMinimap => "toggle_minimap",
+            Self::SelectHero1 => "select_hero_1",
+            Self::SelectHero2 => "select_hero_2",
+            Self::SelectHero3 => "select_hero_3",
+            Self::SelectHero4 => "select_hero_4",
+            Self::SelectHero5 => "select_hero_5",
+            Self::SelectAll => "select_all",
+            Self::UnselectAll => "unselect_all",
+            Self::CrouchDown => "crouch_down",
+            Self::GetUp => "get_up",
+            Self::GoBehindHouse => "go_behind_house",
+            Self::DisplayOutlines => "display_outlines",
+            Self::Action1 => "action_1",
+            Self::Action2 => "action_2",
+            Self::Action3 => "action_3",
+            Self::MoveDuringAction => "move_during_action",
+            Self::SaveQuickAction => "save_quick_action",
+            Self::StartQuickActions => "start_quick_actions",
+            Self::ClearQuickActions => "clear_quick_actions",
+            Self::DisplayFov => "display_fov",
+            Self::QuickSave => "quick_save",
+            Self::QuickLoad => "quick_load",
+        }
+    }
+
+    pub fn from_config_key(key: &str) -> Option<Self> {
+        Self::ALL.iter().copied().find(|a| a.config_key() == key)
+    }
+}
+
+/// Outcome of attempting to bind a key to an action slot (`0x5cebc3..0x5cec55`) **[obs]**.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RebindOutcome {
+    /// Key was accepted and assigned; `cleared_slot` is any other slot that previously held it.
+    Bound { cleared_slot: Option<usize> },
+    /// Key is reserved by the engine (`FUN_005ce660`) and cannot be bound (`TEXT[234]` `"Reserved!"`).
+    Reserved,
+    /// Key could not be mapped to a DirectInput scan code.
+    Unsupported,
 }
 
 /// Raw parsed contents of a `keyset{1,2}.cfg` file.
@@ -152,10 +202,20 @@ impl KeyConfig {
         Ok(Self { keyset_id, keys })
     }
 
+    /// Serialize to the exact 76-byte `RHKeyConfig` binary format (`FUN_0051ec40`) **[obs]**.
+    pub fn encode(&self) -> Vec<u8> {
+        let mut out = Vec::with_capacity(16 + 2 + NUM_RAW_KEYS * 2);
+        out.extend_from_slice(&KEYCONFIG_MD5);
+        out.extend_from_slice(&self.keyset_id.to_le_bytes());
+        for &k in &self.keys {
+            out.extend_from_slice(&k.to_le_bytes());
+        }
+        out
+    }
+
     pub fn load(gd: &GameData, key_set: KeySet) -> Result<Self> {
         let filename = match key_set {
-            KeySet::Wasd => "keyset1.cfg",
-            KeySet::Default1 => "keyset1.cfg",
+            KeySet::Wasd | KeySet::Default1 | KeySet::UserDefined => "keyset1.cfg",
             KeySet::Default2 => "keyset2.cfg",
         };
         let bytes = gd.read(&["DATA", "Configuration", filename])?;
@@ -169,7 +229,7 @@ impl KeyConfig {
     /// Built-in fallback matching `keyset1.cfg` / `keyset2.cfg` when game data is absent.
     pub fn fallback(key_set: KeySet) -> Self {
         match key_set {
-            KeySet::Wasd => Self::fallback(KeySet::Default1),
+            KeySet::Wasd | KeySet::UserDefined => Self::fallback(KeySet::Default1),
             KeySet::Default1 => Self {
                 keyset_id: 2,
                 keys: [
@@ -223,6 +283,37 @@ impl InputBindings {
         Self { config, action_to_sc, sc_to_action }
     }
 
+    /// Build user-defined bindings from 28 DirectInput scan codes (`0` = unbound/empty).
+    /// Unlike [`Self::from_config`], explicit bindings on `QuickSave` / `QuickLoad` are honoured.
+    pub fn from_dik_slots(slots: &[u16; NUM_ACTIVE_KEYS]) -> Self {
+        let mut keys = [0u16; NUM_RAW_KEYS];
+        keys[..NUM_ACTIVE_KEYS].copy_from_slice(slots);
+        keys[NUM_ACTIVE_KEYS] = slots[BindAction::QuickLoad.slot()];
+        let config = KeyConfig { keyset_id: 1, keys };
+        let mut action_to_sc = [None; NUM_ACTIVE_KEYS];
+        let mut sc_to_action = HashMap::new();
+        for action in BindAction::ALL {
+            let slot = action.slot();
+            let dik = slots[slot];
+            let sc = if dik == 0 { None } else { dik_to_scancode(dik) };
+            action_to_sc[slot] = sc;
+            if let Some(sc) = sc {
+                sc_to_action.insert(sc, action);
+            }
+        }
+        Self { config, action_to_sc, sc_to_action }
+    }
+
+    /// Export the effective bindings as 28 DIK scan codes (`0` = unbound).
+    pub fn to_dik_slots(&self) -> [u16; NUM_ACTIVE_KEYS] {
+        let mut out = [0u16; NUM_ACTIVE_KEYS];
+        for action in BindAction::ALL {
+            let slot = action.slot();
+            out[slot] = self.action_to_sc[slot].and_then(scancode_to_dik).unwrap_or(0);
+        }
+        out
+    }
+
     /// Built-in WASD camera controls with non-conflicting defaults for gameplay actions.
     pub fn wasd() -> Self {
         let mut bindings = Self::from_config(KeyConfig::fallback(KeySet::Default1));
@@ -234,6 +325,38 @@ impl InputBindings {
         bindings.bind(BindAction::ScrollLeft, Scancode::A);
         bindings.bind(BindAction::ScrollRight, Scancode::D);
         bindings
+    }
+
+    /// Default 28 DIK codes for a built-in preset (`Wasd`, `Default1`, `Default2`).
+    pub fn preset_diks(key_set: KeySet) -> [u16; NUM_ACTIVE_KEYS] {
+        match key_set {
+            KeySet::Wasd | KeySet::UserDefined => Self::wasd().to_dik_slots(),
+            KeySet::Default1 => Self::from_config(KeyConfig::fallback(KeySet::Default1)).to_dik_slots(),
+            KeySet::Default2 => Self::from_config(KeyConfig::fallback(KeySet::Default2)).to_dik_slots(),
+        }
+    }
+
+    /// Assign SDL3 `sc` to `slot` inside a 28-slot DIK array, rejecting reserved keys
+    /// (`FUN_005ce660`) and clearing any conflicting slot (`0x5cec03..0x5cec34`) **[obs]**.
+    pub fn rebind_slot(slots: &mut [u16; NUM_ACTIVE_KEYS], slot: usize, sc: Scancode) -> RebindOutcome {
+        if slot >= NUM_ACTIVE_KEYS {
+            return RebindOutcome::Unsupported;
+        }
+        let Some(dik) = scancode_to_dik(sc) else {
+            return RebindOutcome::Unsupported;
+        };
+        if is_reserved_dik(dik) {
+            return RebindOutcome::Reserved;
+        }
+        let mut cleared_slot = None;
+        for (i, existing) in slots.iter_mut().enumerate() {
+            if i != slot && *existing == dik {
+                *existing = 0;
+                cleared_slot = Some(i);
+            }
+        }
+        slots[slot] = dik;
+        RebindOutcome::Bound { cleared_slot }
     }
 
     fn bind(&mut self, action: BindAction, sc: Scancode) {
@@ -266,7 +389,7 @@ impl InputBindings {
     }
 }
 
-/// Both preset tables (`Default1` = `keyset1.cfg`, `Default2` = `keyset2.cfg`).
+/// Both preset tables (`Default1` = `keyset1.cfg`, `Default2` = `keyset2.cfg`) plus `Wasd`.
 #[derive(Debug, Clone)]
 pub struct KeyBindingSet {
     pub wasd: InputBindings,
@@ -293,9 +416,26 @@ impl KeyBindingSet {
 
     pub fn get(&self, key_set: KeySet) -> &InputBindings {
         match key_set {
-            KeySet::Wasd => &self.wasd,
+            KeySet::Wasd | KeySet::UserDefined => &self.wasd,
             KeySet::Default1 => &self.default1,
             KeySet::Default2 => &self.default2,
+        }
+    }
+
+    /// Resolve active bindings for `settings`, applying `settings.custom_keys` when
+    /// `KeySet::UserDefined` is active (or any preset otherwise).
+    pub fn resolve(&self, settings: &MenuSettings) -> InputBindings {
+        match settings.key_set {
+            KeySet::Wasd => self.wasd.clone(),
+            KeySet::Default1 => self.default1.clone(),
+            KeySet::Default2 => self.default2.clone(),
+            KeySet::UserDefined => {
+                if settings.has_custom_keys() {
+                    InputBindings::from_dik_slots(&settings.custom_keys)
+                } else {
+                    self.wasd.clone()
+                }
+            }
         }
     }
 }
@@ -404,8 +544,273 @@ pub fn dik_to_scancode(dik: u16) -> Option<Scancode> {
         0xd1 => Scancode::PageDown,
         0xd2 => Scancode::Insert,
         0xd3 => Scancode::Delete,
+        0xdb => Scancode::LGui,
+        0xdc => Scancode::RGui,
+        0xdd => Scancode::Application,
         _ => return None,
     })
+}
+
+/// Convert an SDL3 [`Scancode`] back to a DirectInput `DIK_*` scan code (`u16`).
+pub fn scancode_to_dik(sc: Scancode) -> Option<u16> {
+    Some(match sc {
+        Scancode::Escape => 0x01,
+        Scancode::_1 => 0x02,
+        Scancode::_2 => 0x03,
+        Scancode::_3 => 0x04,
+        Scancode::_4 => 0x05,
+        Scancode::_5 => 0x06,
+        Scancode::_6 => 0x07,
+        Scancode::_7 => 0x08,
+        Scancode::_8 => 0x09,
+        Scancode::_9 => 0x0a,
+        Scancode::_0 => 0x0b,
+        Scancode::Minus => 0x0c,
+        Scancode::Equals => 0x0d,
+        Scancode::Backspace => 0x0e,
+        Scancode::Tab => 0x0f,
+        Scancode::Q => 0x10,
+        Scancode::W => 0x11,
+        Scancode::E => 0x12,
+        Scancode::R => 0x13,
+        Scancode::T => 0x14,
+        Scancode::Y => 0x15,
+        Scancode::U => 0x16,
+        Scancode::I => 0x17,
+        Scancode::O => 0x18,
+        Scancode::P => 0x19,
+        Scancode::LeftBracket => 0x1a,
+        Scancode::RightBracket => 0x1b,
+        Scancode::Return => 0x1c,
+        Scancode::LCtrl => 0x1d,
+        Scancode::A => 0x1e,
+        Scancode::S => 0x1f,
+        Scancode::D => 0x20,
+        Scancode::F => 0x21,
+        Scancode::G => 0x22,
+        Scancode::H => 0x23,
+        Scancode::J => 0x24,
+        Scancode::K => 0x25,
+        Scancode::L => 0x26,
+        Scancode::Semicolon => 0x27,
+        Scancode::Apostrophe => 0x28,
+        Scancode::Grave => 0x29,
+        Scancode::LShift => 0x2a,
+        Scancode::Backslash => 0x2b,
+        Scancode::Z => 0x2c,
+        Scancode::X => 0x2d,
+        Scancode::C => 0x2e,
+        Scancode::V => 0x2f,
+        Scancode::B => 0x30,
+        Scancode::N => 0x31,
+        Scancode::M => 0x32,
+        Scancode::Comma => 0x33,
+        Scancode::Period => 0x34,
+        Scancode::Slash => 0x35,
+        Scancode::RShift => 0x36,
+        Scancode::KpMultiply => 0x37,
+        Scancode::LAlt => 0x38,
+        Scancode::Space => 0x39,
+        Scancode::CapsLock => 0x3a,
+        Scancode::F1 => 0x3b,
+        Scancode::F2 => 0x3c,
+        Scancode::F3 => 0x3d,
+        Scancode::F4 => 0x3e,
+        Scancode::F5 => 0x3f,
+        Scancode::F6 => 0x40,
+        Scancode::F7 => 0x41,
+        Scancode::F8 => 0x42,
+        Scancode::F9 => 0x43,
+        Scancode::F10 => 0x44,
+        Scancode::NumLockClear => 0x45,
+        Scancode::ScrollLock => 0x46,
+        Scancode::Kp7 => 0x47,
+        Scancode::Kp8 => 0x48,
+        Scancode::Kp9 => 0x49,
+        Scancode::KpMinus => 0x4a,
+        Scancode::Kp4 => 0x4b,
+        Scancode::Kp5 => 0x4c,
+        Scancode::Kp6 => 0x4d,
+        Scancode::KpPlus => 0x4e,
+        Scancode::Kp1 => 0x4f,
+        Scancode::Kp2 => 0x50,
+        Scancode::Kp3 => 0x51,
+        Scancode::Kp0 => 0x52,
+        Scancode::KpPeriod => 0x53,
+        Scancode::F11 => 0x57,
+        Scancode::F12 => 0x58,
+        Scancode::KpEnter => 0x9c,
+        Scancode::RCtrl => 0x9d,
+        Scancode::KpDivide => 0xb5,
+        Scancode::PrintScreen => 0xb7,
+        Scancode::RAlt => 0xb8,
+        Scancode::Pause => 0xc5,
+        Scancode::Home => 0xc7,
+        Scancode::Up => 0xc8,
+        Scancode::PageUp => 0xc9,
+        Scancode::Left => 0xcb,
+        Scancode::Right => 0xcd,
+        Scancode::End => 0xcf,
+        Scancode::Down => 0xd0,
+        Scancode::PageDown => 0xd1,
+        Scancode::Insert => 0xd2,
+        Scancode::Delete => 0xd3,
+        Scancode::LGui => 0xdb,
+        Scancode::RGui => 0xdc,
+        Scancode::Application => 0xdd,
+        _ => return None,
+    })
+}
+
+/// Keys that `Game.exe` `FUN_005ce660` (`0x5ce660..0x5ce6a8`) rejects as reserved (`TEXT[234]`) **[obs]**:
+/// `Escape` (`0x01`), `F10` (`0x44`), `ScrollLock` (`0x46`), `F11` (`0x57`), `KpEnter` (`0x9c`),
+/// `PrintScreen` (`0xb7`), `Home` (`0xc7`), `LWin` (`0xdb`), `RWin` (`0xdc`), `Apps` (`0xdd`).
+pub fn is_reserved_dik(dik: u16) -> bool {
+    matches!(dik, 0x01 | 0x44 | 0x46 | 0x57 | 0x9c | 0xb7 | 0xc7 | 0xdb | 0xdc | 0xdd)
+}
+
+pub fn is_reserved_scancode(sc: Scancode) -> bool {
+    scancode_to_dik(sc).is_some_and(is_reserved_dik)
+}
+
+/// Format a DirectInput scan code for the Shortcuts UI using `Level.res TEXT 0xF443B[179..=233]`
+/// (`FUN_005cd010`) **[obs]**.
+pub fn key_display_name(dik: u16, sys: &TextSystem) -> String {
+    let text_idx: Option<(usize, &str)> = match dik {
+        0 => Some((233, "Empty!")),
+        0xc8 => Some((179, "Up Arrow")),
+        0xd0 => Some((180, "Down Arrow")),
+        0xcb => Some((181, "Left Arrow")),
+        0xcd => Some((182, "Right Arrow")),
+        0x2a => Some((183, "Left Shift")),
+        0x36 => Some((184, "Right Shift")),
+        0x3a => Some((185, "Caps Lock")),
+        0x1d => Some((186, "Left Ctrl")),
+        0x9d => Some((187, "Right Ctrl")),
+        0x39 => Some((188, "Space")),
+        0x0e => Some((189, "Backspace")),
+        0x01 => Some((190, "Escape")),
+        0x3b => Some((191, "F1")),
+        0x3c => Some((192, "F2")),
+        0x3d => Some((193, "F3")),
+        0x3e => Some((194, "F4")),
+        0x3f => Some((195, "F5")),
+        0x40 => Some((196, "F6")),
+        0x41 => Some((197, "F7")),
+        0x42 => Some((198, "F8")),
+        0x43 => Some((199, "F9")),
+        0x44 => Some((200, "F10")),
+        0x57 => Some((201, "F11")),
+        0x58 => Some((202, "F12")),
+        0x1c => Some((203, "Return")),
+        0x45 => Some((204, "Num Lock")),
+        0xb5 => Some((205, "Num /")),
+        0x37 => Some((206, "Num *")),
+        0x4a => Some((207, "Num -")),
+        0x4e => Some((208, "Num +")),
+        0x9c => Some((209, "Num Return")),
+        0x47 => Some((210, "Num 7")),
+        0x48 => Some((211, "Num 8")),
+        0x49 => Some((212, "Num 9")),
+        0x4b => Some((213, "Num 4")),
+        0x4c => Some((214, "Num 5")),
+        0x4d => Some((215, "Num 6")),
+        0x4f => Some((216, "Num 1")),
+        0x50 => Some((217, "Num 2")),
+        0x51 => Some((218, "Num 3")),
+        0x52 => Some((219, "Num 0")),
+        0x53 => Some((220, "Num Delete")),
+        0xd2 => Some((221, "Insert")),
+        0xd3 => Some((222, "Delete")),
+        0x38 => Some((223, "Alt")),
+        0xb8 => Some((224, "Alt Gr")),
+        0x0f => Some((225, "Tab")),
+        0xc9 => Some((226, "Prev. Page")),
+        0xd1 => Some((227, "Next Page")),
+        0xc7 => Some((228, "Home")),
+        0xcf => Some((229, "End")),
+        0xb7 => Some((230, "Screen Print")),
+        0x46 => Some((231, "Scroll Lock")),
+        0xc5 => Some((232, "Pause")),
+        _ => None,
+    };
+    if let Some((idx, fb)) = text_idx {
+        let s = sys.text(0xf_443b, idx).unwrap_or("").trim();
+        return if s.is_empty() { fb.to_string() } else { s.to_string() };
+    }
+    let ch = match dik {
+        0x02 => "1",
+        0x03 => "2",
+        0x04 => "3",
+        0x05 => "4",
+        0x06 => "5",
+        0x07 => "6",
+        0x08 => "7",
+        0x09 => "8",
+        0x0a => "9",
+        0x0b => "0",
+        0x0c => "-",
+        0x0d => "=",
+        0x10 => "Q",
+        0x11 => "W",
+        0x12 => "E",
+        0x13 => "R",
+        0x14 => "T",
+        0x15 => "Y",
+        0x16 => "U",
+        0x17 => "I",
+        0x18 => "O",
+        0x19 => "P",
+        0x1a => "[",
+        0x1b => "]",
+        0x1e => "A",
+        0x1f => "S",
+        0x20 => "D",
+        0x21 => "F",
+        0x22 => "G",
+        0x23 => "H",
+        0x24 => "J",
+        0x25 => "K",
+        0x26 => "L",
+        0x27 => ";",
+        0x28 => "'",
+        0x29 => "`",
+        0x2b => "\\",
+        0x2c => "Z",
+        0x2d => "X",
+        0x2e => "C",
+        0x2f => "V",
+        0x30 => "B",
+        0x31 => "N",
+        0x32 => "M",
+        0x33 => ",",
+        0x34 => ".",
+        0x35 => "/",
+        other => return format!("0x{other:02x}"),
+    };
+    ch.to_string()
+}
+
+/// Format a DIK code as a compact hex/token string for `settings.toml` (`"none"` for 0).
+pub fn dik_to_toml(dik: u16) -> String {
+    if dik == 0 {
+        "none".to_string()
+    } else {
+        format!("0x{dik:02x}")
+    }
+}
+
+/// Parse a DIK code from `settings.toml` (`"none"` -> `0`, `0x..` hex, or decimal).
+pub fn dik_from_toml(val: &str) -> Option<u16> {
+    let t = val.trim();
+    if t.eq_ignore_ascii_case("none") || t.eq_ignore_ascii_case("empty") {
+        return Some(0);
+    }
+    if let Some(hex) = t.strip_prefix("0x").or_else(|| t.strip_prefix("0X")) {
+        u16::from_str_radix(hex, 16).ok()
+    } else {
+        t.parse::<u16>().ok()
+    }
 }
 
 #[cfg(test)]
@@ -490,5 +895,64 @@ mod tests {
         let mut bad = gd.read(&["DATA", "Configuration", "keyset1.cfg"]).unwrap();
         bad[0] ^= 0xff;
         assert!(KeyConfig::parse(&bad).is_err());
+
+        // Binary RHKeyConfig encode/parse round-trip matches shipped bytes exactly.
+        let raw1 = gd.read(&["DATA", "Configuration", "keyset1.cfg"]).unwrap();
+        assert_eq!(k1.encode(), raw1);
+        let raw2 = gd.read(&["DATA", "Configuration", "keyset2.cfg"]).unwrap();
+        assert_eq!(k2.encode(), raw2);
+    }
+
+    #[test]
+    fn custom_key_rebinding_conflict_and_reserved_rules() {
+        let mut slots = InputBindings::preset_diks(KeySet::Wasd);
+        // Reserved keys (`FUN_005ce660`) are rejected without mutating the slot.
+        let prev = slots[BindAction::CrouchDown.slot()];
+        assert_eq!(
+            InputBindings::rebind_slot(&mut slots, BindAction::CrouchDown.slot(), Scancode::Escape),
+            RebindOutcome::Reserved
+        );
+        assert_eq!(
+            InputBindings::rebind_slot(&mut slots, BindAction::CrouchDown.slot(), Scancode::Home),
+            RebindOutcome::Reserved
+        );
+        assert_eq!(
+            InputBindings::rebind_slot(&mut slots, BindAction::CrouchDown.slot(), Scancode::F10),
+            RebindOutcome::Reserved
+        );
+        assert_eq!(slots[BindAction::CrouchDown.slot()], prev);
+
+        // Binding an already-assigned key clears the previous holder (`0x5cec03..0x5cec34`).
+        let scroll_up_slot = BindAction::ScrollUp.slot();
+        assert_eq!(dik_to_scancode(slots[scroll_up_slot]), Some(Scancode::W));
+        assert_eq!(
+            InputBindings::rebind_slot(&mut slots, BindAction::CrouchDown.slot(), Scancode::W),
+            RebindOutcome::Bound { cleared_slot: Some(scroll_up_slot) }
+        );
+        assert_eq!(slots[scroll_up_slot], 0);
+        assert_eq!(dik_to_scancode(slots[BindAction::CrouchDown.slot()]), Some(Scancode::W));
+
+        // Binding a fresh key (V) leaves all other slots intact and resolves through KeyBindingSet.
+        assert_eq!(
+            InputBindings::rebind_slot(&mut slots, BindAction::Action1.slot(), Scancode::V),
+            RebindOutcome::Bound { cleared_slot: None }
+        );
+        let set = KeyBindingSet::fallback();
+        let settings = MenuSettings {
+            key_set: KeySet::UserDefined,
+            custom_keys: slots,
+            ..MenuSettings::default()
+        };
+        let resolved = set.resolve(&settings);
+        assert_eq!(resolved.action_for(Scancode::W), Some(BindAction::CrouchDown));
+        assert_eq!(resolved.action_for(Scancode::V), Some(BindAction::Action1));
+        assert_eq!(resolved.scancode_for(BindAction::ScrollUp), None);
+
+        // Every DIK code mapped by dik_to_scancode round-trips through scancode_to_dik.
+        for dik in 1u16..=0xff {
+            if let Some(sc) = dik_to_scancode(dik) {
+                assert_eq!(scancode_to_dik(sc), Some(dik), "round-trip failed for DIK 0x{dik:02x}");
+            }
+        }
     }
 }

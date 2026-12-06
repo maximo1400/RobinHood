@@ -1,5 +1,6 @@
 //! Persistent options (`settings.toml` in the platform config directory).
 
+use crate::input::{BindAction, dik_from_toml, dik_to_toml};
 use crate::render::UpscaleMode;
 use crate::save::paths::{settings_path, write_atomic};
 use crate::ui::menu::MAX_COMMENTS_FREQUENCY;
@@ -9,7 +10,8 @@ use std::path::Path;
 
 /// 2: the WASD key set became the default; version-1 files are migrated to it.
 /// 3: added `comments_volume` and `comments_frequency` (`RHSoundConfig+0x06/+0x08`).
-pub const SETTINGS_VERSION: u32 = 3;
+/// 4: added `KeySet::UserDefined` and `[custom_keys]` (`RHKeyConfig` per-slot DIK bindings).
+pub const SETTINGS_VERSION: u32 = 4;
 
 /// Serialize [`MenuSettings`] to a human-readable TOML string.
 pub fn encode_settings(s: &MenuSettings) -> String {
@@ -22,13 +24,14 @@ pub fn encode_settings(s: &MenuSettings) -> String {
         KeySet::Wasd => "wasd",
         KeySet::Default1 => "default1",
         KeySet::Default2 => "default2",
+        KeySet::UserDefined => "user_defined",
     };
     let upscale_mode = match s.upscale_mode {
         UpscaleMode::Nearest => "nearest",
         UpscaleMode::Linear => "linear",
         UpscaleMode::Sharp2x => "sharp2x",
     };
-    format!(
+    let mut out = format!(
         "# robinhood-rs settings\n\
          version = {SETTINGS_VERSION}\n\
          fx_volume = {:.4}\n\
@@ -52,16 +55,30 @@ pub fn encode_settings(s: &MenuSettings) -> String {
         s.alpha_fov,
         s.display_outlines,
         s.auto_continue_melee,
-    )
+    );
+    if s.has_custom_keys() {
+        out.push_str("\n[custom_keys]\n");
+        for action in BindAction::ALL {
+            let dik = s.custom_keys[action.slot()];
+            out.push_str(&format!("{} = \"{}\"\n", action.config_key(), dik_to_toml(dik)));
+        }
+    }
+    out
 }
 
 /// Parse [`MenuSettings`] from TOML text, starting from defaults for any omitted field.
 pub fn decode_settings(text: &str) -> Result<MenuSettings> {
     let mut out = MenuSettings::default();
     let mut version: Option<u32> = None;
+    let mut in_custom_keys = false;
     for (line_no, raw) in text.lines().enumerate() {
         let line = raw.split('#').next().unwrap_or("").trim();
-        if line.is_empty() || line.starts_with('[') {
+        if line.is_empty() {
+            continue;
+        }
+        if line.starts_with('[') && line.ends_with(']') {
+            let sec = line[1..line.len() - 1].trim();
+            in_custom_keys = sec == "custom_keys";
             continue;
         }
         let Some((k, v)) = line.split_once('=') else {
@@ -74,6 +91,14 @@ pub fn decode_settings(text: &str) -> Result<MenuSettings> {
             .and_then(|s| s.strip_suffix('"'))
             .or_else(|| val.strip_prefix('\'').and_then(|s| s.strip_suffix('\'')))
             .unwrap_or(val);
+        if in_custom_keys {
+            if let Some(action) = BindAction::from_config_key(key) {
+                let dik = dik_from_toml(unquoted)
+                    .with_context(|| format!("settings line {}: invalid custom key {unquoted:?}", line_no + 1))?;
+                out.custom_keys[action.slot()] = dik;
+            }
+            continue;
+        }
         match key {
             "version" => {
                 let ver: u32 = val.parse().with_context(|| format!("settings line {}: invalid version", line_no + 1))?;
@@ -133,6 +158,7 @@ pub fn decode_settings(text: &str) -> Result<MenuSettings> {
                     "wasd" => KeySet::Wasd,
                     "default1" | "keyset1" | "1" => KeySet::Default1,
                     "default2" | "keyset2" | "2" => KeySet::Default2,
+                    "user_defined" | "user" | "custom" => KeySet::UserDefined,
                     other => bail!("settings line {}: unknown key_set {other:?}", line_no + 1),
                 };
             }

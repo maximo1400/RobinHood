@@ -1016,7 +1016,16 @@ Tags: [bin] from Game.exe, [data] from game files, [inf] engine choice.
 - A move order to Little John: the rider gets off first, then 181, then he walks (201 not used). A second slot click: rider off, 181.
 - A blow, KO, net or another order on either hero ends the leg-up on the spot (the rider stays on Little John's feet position).
 - State: `ClimbState::legup` / `from_hands`, saved (save version 12).
-- Not modelled: the headroom test (`FUN_0049ff70`), HUD events 0x16 / 0x17, the `FUN_004f5e50` get-off point (engine: 20 px in front of Little John, `GET_OFF_STEP`).
+- **Headroom (round 28) [bin]**: `FUN_0049ff70` = `FUN_004eff80((x, y, z + 90), (x, y, z + 50), 1)` from Little John's
+  position. On a vertical segment `FUN_004f0230` can only block by crossing a prism's bottom or top plane at a ground
+  point inside its footprint (a segment wholly between the planes passes). Engine: `Prism::blocks_vertical`,
+  `Scene::legup_headroom`; without headroom the rider stays and Little John drops the stance (181). Test
+  `actions::legup::tests::low_ceiling_refuses_the_mount`.
+- **Get-off point (round 28, decoded, not ported)**: `FUN_004f5e50(box, pos, area)` pushes the rider's footprint box out
+  of the overlapping shapes collected by `FUN_004ed370` / `FUN_004ed070` (edge normals, penetration + 1, up to 50
+  passes); on success the rider **walks** to the box centre (`+0x80`, `+0x71` = 1, `0x4985a6`), else to Little John's
+  position. The engine still puts him `GET_OFF_STEP` (20) px in front **[inf]**.
+- Not modelled: HUD events 0x16 / 0x17.
 - Tests: `actions::legup::tests` (Nottingham H02 jump up 131/26/27 and Croisement02 Tac02 hop 132/32/33 from the hands, the ledge closed without him, get-off then walk, toggle off, KO, save round trip, only jumpers).
 
 ### Round 25 (WP-A): "Imitate a beggar" (Stuteley item 18) and "Spy" (Marian item 15)
@@ -1032,8 +1041,10 @@ click handling). `FUN_004e0bf0` (item 15) queues element **0x63** = 99 (cursor c
 **PC dispatcher 0x496510** [bin] (case index byte table at `0x49af1a + order`: 246 → 0x35, 247 → 0x36,
 249 → 0x37, 251 → 0x38, 252 → 0x39, 253 → 0x3a):
 - 246: play 246; at the end `FUN_0046bcf0(0x14)` (posture **0x14**, `+0x144` = 0x14), `FUN_00464630` (element 0xa1),
-  HUD event 0x16 for item 0x12, `FUN_004a06e0(1)` (byte `+0xfc` = 1 on actors with `type & 3 == 3` and `+0xb0 == 8`
-  within 100 px; meaning **[unk]**) and `FUN_0048c620` (each soldier with intel ≥ 30 in states 0x49..0x51 gets
+  HUD event 0x16 for item 0x12, `FUN_004a06e0(1)` (byte `+0xfc` = 1 on **coins** within 100 px: projectiles
+  (`type & 3 == 3`) of vtable `0x678410`, whose constructor `0x4a7e90` sets `+0xb0 = 8`, spawned by the purse landing
+  `0x4b9452` and by alms `0x48eab1`; `0x489b30`, the sight value of such an object, returns 0 when `+0xfc` is set, so
+  guards ignore a beggar's coins) [bin] and `FUN_0048c620` (each soldier with intel ≥ 30 in states 0x49..0x51 gets
   `FUN_0048c700(pc, 5)`: the PC joins its beggar list).
 - 247: play 247; at the end posture 1, HUD event 0x17 for item 0x12, `FUN_004a06e0(0)`.
 - 251: play 251; at the end posture 1 / movement state 0x11, HUD event 0x16 for item 0xf.
@@ -1058,7 +1069,20 @@ element 0x62; mode 0xf with `+0x144 == 0x11` → element 100; mode 10 in posture
 - Bounded negative [obs]: `FUN_00488f60`, `FUN_00489680` (sight test; it skips postures 0x15..0x17, not 0x14),
   `FUN_00488b80`, `FUN_0048f110`, `FUN_00432f80` and the VIEW branch of `FUN_0042e450` have no posture-0x14 test; a
   byte search for `cmp [reg+0x8c], 0x14` finds only `FUN_00485990`, `FUN_004dce20` and two UI functions. Where
-  Game.exe actually lets a disguised PC pass is **[unk]**.
+  Game.exe actually lets a disguised PC pass was open until round 28 (below).
+- **Where the disguise works (round 28) [bin]**: in `FUN_00488f60` kind 0, after the PC's value is computed and
+  only when it is > 0 and the observer's byte `+0x7e4` is clear (`0x48912f..0x48917c`), the PC's current order
+  (`+0x134 → +0x24`) decides: **0xf2 (242) → value 0**; 0xf6..0xf7 (246 / 247) → `+0x7e4` = 1. The byte is never
+  cleared (its only other reader is the alms test `FUN_0048e670`). Order 242 is posture 0x14's idle: element 0xa1 at
+  the end of 246 → idle element 0xa0 with sub = posture (0x14 → `0x494ab7` queues order 242; Little John's 0xe /
+  0xf idles 182 / 199 follow the same rule). Dispatcher case 50 (`0x49ab05`) loops anim 242 (Stuteley's one-frame
+  begging pose [data]) and calls `FUN_004a0670` each tick.
+- **Alms (`FUN_004a0670` → `FUN_0048e670` / `FUN_0048e870`) [bin]**: the first actor of list `+0x495c` that passes
+  `FUN_0048e670` gives: not yet given (`+0x652`), main state DEFAULT (1), not a tier-0 soldier (`type & 0x1f !=
+  0x14`), purse `+0x4f0` ≥ 200, walking (position ≠ destination), has not seen the change (`+0x7e4`), same area,
+  the PC within 70 of the point 20 px ahead of him, and the PC facing him (direction within ±1). He pays 10 (`+0x4f0
+  −= 10`, `+0x652` = 1) and drops a coin (kind 8) with `+0xfc` = 1 at the PC. **Not in the engine** (civilian purses
+  `+0x4f0` are not loaded).
 
 **Data** [data]: Stuteley's `.rhs` has 246 (16 ticks) and 247 (12 ticks) and no disguised walk/idle; Marian has 251
 (11), 252 (one frame), 253 (11). Stuteley carries item 18 in 35 missions, Marian item 15 in H09 and Sherwood. **No
@@ -1068,14 +1092,15 @@ shipped mission has a target with flag 0x200** (`ActivatedByListenable` appears 
 - `Order::Disguise` (tag 22) / `Order::Spy` (tag 23), both `on_self`; `slot_order`: item 18 / item 15.
 - Disguise: 246 → held on its last frame (`Scene::is_disguised` = posture 0x14) → slot again: 247. [bin]
 - Guards and civilians skip a disguised hero in their sight meters unless they saw him change
-  (`ai::perception::disguise_hides`, `note_disguise_change`; `Disguises::witnesses`) **[inf]**.
+  (`ai::perception::disguise_hides`, `note_disguise_change`; `Disguises::witnesses`) [bin, round 28 above].
+- Round 28: once 246 ends the hero loops **242** (`disguise::anims::BEG`) instead of holding 246's last frame [bin].
 - Disguised heroes join the intel ≥ 30 beggar inspection (`Ai::scan_visible_beggars`), 100-tick look
   (`IDENTIFY_DISGUISED_TICKS`) [bin]; at its end the guard becomes a witness and reacts as on sight (`on_view`) **[inf]**.
 - A move order plays 247 then walks; another order, a blow, a net or a KO drops the disguise at once **[inf]**.
 - Spy: 251 → 252 for 25 ticks → scan → 253 [bin]. The scan fires `TargetEvent::Listen` (`TargetSystem::on_listen`,
   one-shot, clears 0x200) → `ActivatedByListenable`, and `ScriptRuntime::spy_unblips` unblips civilians/soldiers
   within 750 [bin]. The slot again while listening: 253 at once [bin]; a move order: 253 then walk **[inf]**.
-- Not modelled: HUD events 0x16 / 0x17, `FUN_004a06e0`'s `+0xfc` flag, `FUN_0048c620`'s immediate queueing (the
+- Not modelled: HUD events 0x16 / 0x17, `FUN_004a06e0`'s `+0xfc` flag on coins, alms, `FUN_0048c620`'s immediate queueing (the
   engine's searchers pick the disguised hero up through their 4-tick beggar scan), the `+0x148` listen reset.
 - Saved: `Actions::disguise` appended to the action state (save version unchanged, 12).
 - Tests: `actions::disguise::tests` (H02 toggle, move-off, guard ignore / witness, intel inspection unmask; H09 listen:
@@ -1113,8 +1138,16 @@ shipped mission has a target with flag 0x200** (`ActivatedByListenable` appears 
   (`FUN_005c8120`).
 - **Anims** [data]: 134 one frame (about to dive), 135 5 frames / 17 ticks (dive in), 136 one frame (inside),
   137 5 frames / 8 ticks (come out). Missions start some merry men in 134/136 (ambushes).
-- **Flushing out** [bin]: an object within 10 px of a character waits `rand % 60 + 1` ticks and posts
-  element `0x89` = order 137 (`0x4bcec0`, `0x4bcf86`) **[not modelled]**.
+- ~~Flushing out~~ (round 28): `0x4bcec0` is the **wasp** tick (projectile kind 0xa, vtable `0x678a0c`, 20 spawned
+  by the nest kind 0xb at `0x4be0e0`, targets soldiers `type & 0x1f == 0x14` in `FUN_004bcba0`); its element `0x89`
+  goes to the stung soldier. Nothing flushes a PC out of a bush [bin].
+- **Ambush postures (round 28) [bin]**: the spawn code (`0x492251`, `0x4a1424`) runs `FUN_004a1450(start action)`:
+  134 → posture **0x15**, 136 → posture **0x16** (+ mission message 0xf). `FUN_00489680` returns 0 for postures
+  0x15..0x17, so a hero or merry man the mission starts in 134 / 136 is unseen by every observer, at any distance,
+  until he leaves the pose (135 / 137 end in posture 1; a move order changes it). No order case sets 0x15 / 0x16.
+  Engine: `Scene::ambush_posture` (134 / 136 while not crouched) → visibility 0 in `Ai::visibility`. H01 and other
+  missions start Robin in 134, so he is unseen until he moves. Test
+  `ai::tests::mission_ambush_pose_is_unseen_by_everyone`.
 - **Engine** **[inf]** (the player-side trigger was not found): a crouched, free hero idling on a `BUSH`
   spot dives in (135, then 136). A new move order keeps the pose (`Mover::follow`) and `Mover::step` first
   plays 137 on the spot (`bush::exit_before_move`), then walks. Poses set by the mission (not crouched)

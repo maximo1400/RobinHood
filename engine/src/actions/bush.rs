@@ -9,9 +9,15 @@
 //! * The anims [data]: 134 one frame (the crouched "about to dive" pose), 135 five frames / 17
 //!   ticks (dive in), 136 one frame (inside the bush), 137 five frames / 8 ticks (come out), on every
 //!   hero and merry man `.rhs`. Missions start some merry men in action 134 or 136 (ambushes).
-//! * Something outside the hero can flush him out: an object that comes within 10 px of a character
-//!   waits `rand % 60 + 1` ticks, then (if the character is free) posts element `0x89` = order 137
-//!   (`0x4bcec0`, `0x4bcf86`).
+//! * Postures: the map's start action goes through `FUN_004a1450` (from the spawn code `0x492251`
+//!   and `0x4a1424`): action 134 → posture **0x15**, 136 → posture **0x16** (`0x4a14d9`, `0x4a152e`),
+//!   each with mission message 0xf. The sight value `FUN_00489680` returns 0 for postures
+//!   0x15..0x17 (`0x4896e3..0x4896f4`), so a merry man waiting in ambush is unseen by everybody,
+//!   with no distance or combat exception, until 135 / 137 end with posture 1 [bin]. No order case
+//!   sets 0x15 / 0x16, so a hero who dives in during play has no such posture.
+//! * `0x4bcec0` (once read here as a "flush out") is the **wasp** tick (projectile kind 0xa, vtable
+//!   `0x678a0c`, 20 spawned by the nest kind 0xb at `0x4be0e0`): it targets soldiers (`type & 0x1f
+//!   == 0x14`, `FUN_004bcba0`), and element `0x89` is posted to that soldier, not to a hidden PC.
 //!
 //! Engine model **[inf]** (the player-side trigger was not found in Game.exe): a crouched hero that
 //! stands idle inside a `HIRN/BUSH` spot dives in (135, held on its last frame), then stays hidden
@@ -75,6 +81,14 @@ impl Scene {
             return None;
         }
         self.bush_at_layer(m.pos, m.layer)
+    }
+
+    /// Hero `h` holds a mission-start ambush pose (134 / 136 while not crouched): posture 0x15 /
+    /// 0x16, unseen by every observer (`FUN_004a1450`, `FUN_00489680`) [bin].
+    pub fn ambush_posture(&self, h: usize) -> bool {
+        let Some(s) = self.sprites.get(h) else { return false };
+        let Some(m) = s.motion.as_deref() else { return false };
+        matches!(s.anim, HIDE_START | IN_BUSH) && !m.crouched && !m.is_moving() && self.actions.heroes.contains_key(&h)
     }
 
     /// Dive in / stay hidden (see the module docs). Runs after the hero actions each tick.

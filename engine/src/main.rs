@@ -16,8 +16,9 @@ use rhviewer::input::{BindAction, InputBindings, KeyBindingSet};
 use rhviewer::orders::ClickTracker;
 use rhviewer::render::{Camera, DrawOptions, SceneRenderer};
 use rhviewer::save::{
-    SaveHeader, SaveSlot, SessionState, load_campaign_progress, load_from_slot, load_settings,
-    now_unix_secs, save_campaign_progress, save_settings, save_to_slot_with_team,
+    ProfileStore, SaveHeader, SaveSlot, SessionState, load_campaign_progress, load_from_slot,
+    load_settings, now_unix_secs, profiles_root, save_campaign_progress, save_settings,
+    save_to_slot_with_team, set_active_profile,
 };
 use rhviewer::scene::{Scene, TICK_SECONDS};
 use rhviewer::script::ScriptRuntime;
@@ -1888,6 +1889,34 @@ fn sync_difficulty(flow: &mut GameFlow, difficulty: rhviewer::ui::Difficulty) {
     }
 }
 
+/// Reload settings, campaign progress, save slots, and live audio/graphics options after switching
+/// or creating an active player profile (`RHPlayerProfileManager` `0x55e410`).
+fn reload_active_profile(
+    gd: &Gd,
+    seed: Option<u32>,
+    profile_store: &mut ProfileStore,
+    menu: &mut Menu,
+    flow: &mut GameFlow,
+    dbg: &mut Debug,
+    mut audio: Option<&mut rhviewer::audio::Audio>,
+) {
+    let settings = load_settings();
+    menu.set_settings(settings);
+    apply_settings(&settings, audio.as_deref_mut());
+    dbg.opts.transparent_shadows = settings.transparent_shadows;
+    dbg.opts.alpha_fov = settings.alpha_fov;
+    flow.replace_campaign(load_campaign(gd, seed));
+    sync_difficulty(flow, settings.difficulty);
+    if let Some(c) = flow.campaign.as_ref() {
+        let (sc, sp, dur) = flow.campaign_profile_stats();
+        profile_store.update_active_from_campaign(c, sc, sp, dur);
+        let _ = profile_store.save();
+    }
+    menu.has_campaign_progress = flow.campaign.as_ref().is_some_and(|c| c.has_progress());
+    menu.refresh_save_slots();
+    menu.set_profiles(profile_store.profiles.clone(), profile_store.active_id);
+}
+
 /// Level ambients (LOUD) and music of `scene`; audio problems only warn.
 fn start_level_audio(a: &mut rhviewer::audio::Audio, scene: &Scene, mission_ambient: Option<&str>) {
     resume_level_audio(a, scene, mission_ambient, None, 0.0);
@@ -1935,8 +1964,10 @@ fn run_game(args: &Args, gd: &Gd, bank: &SpriteBank) -> Result<()> {
     let mut sys = TextSystem::load(gd).context("text system (fonts, DEFAULT.RES, Level.res)")?;
     let mut tex = UiTextures::new(&creator);
     let mut tr = TextRenderer::new(&creator);
+    let mut profile_store = ProfileStore::load_or_init();
     let mut menu = Menu::new(gd, &sys)?;
     menu.set_settings(load_settings());
+    menu.set_profiles(profile_store.profiles.clone(), profile_store.active_id);
     let bindings_set = KeyBindingSet::load(gd);
     let mut audio = rhviewer::audio::Audio::with_sdl(&sdl, gd).map_err(|e| eprintln!("warning: audio disabled: {e:#}")).ok();
     apply_settings(&menu.settings, audio.as_mut());
@@ -1944,6 +1975,11 @@ fn run_game(args: &Args, gd: &Gd, bank: &SpriteBank) -> Result<()> {
     sync_difficulty(&mut flow, menu.settings.difficulty);
     flow.cinematics = !args.no_cinematics;
     menu.has_campaign_progress = flow.campaign.as_ref().is_some_and(|c| c.has_progress());
+    if let Some(c) = flow.campaign.as_ref() {
+        let (sc, sp, dur) = flow.campaign_profile_stats();
+        profile_store.update_active_from_campaign(c, sc, sp, dur);
+        menu.set_profiles(profile_store.profiles.clone(), profile_store.active_id);
+    }
     let mut cinematic: Option<rhviewer::video::Cinematic> = None;
     let mut video_cache = rhviewer::video::VideoTexture::new(&creator);
     let mut loading_screen = LoadingScreen::load(gd)
@@ -1985,7 +2021,7 @@ fn run_game(args: &Args, gd: &Gd, bank: &SpriteBank) -> Result<()> {
         let view = canvas.output_size()?;
         menu.set_view_size(view.0, view.1);
         let ui_tick = (start.elapsed().as_secs_f64() / TICK_SECONDS) as u64;
-        let active_bindings = bindings_set.get(menu.settings.key_set);
+        let active_bindings = bindings_set.resolve(&menu.settings);
         for ev in events.poll_iter() {
             if let Event::MouseMotion { x, y, .. } = ev {
                 mouse = (x, y);
@@ -1993,7 +2029,8 @@ fn run_game(args: &Args, gd: &Gd, bank: &SpriteBank) -> Result<()> {
             match ev {
                 Event::Quit { .. } => break 'main,
                 Event::KeyDown { keycode: Some(Keycode::F12), repeat: false, .. }
-                    if !session.as_ref().is_some_and(Session::popup_open) =>
+                    if !session.as_ref().is_some_and(Session::popup_open)
+                        && !(matches!(flow.state, State::Menu | State::Paused) && menu.is_capturing_input()) =>
                 {
                     dbg.keys = !dbg.keys;
                     eprintln!("debug keys {}", if dbg.keys { "on" } else { "off" });
@@ -2008,7 +2045,9 @@ fn run_game(args: &Args, gd: &Gd, bank: &SpriteBank) -> Result<()> {
                     }
                 }
                 State::Menu | State::Paused => {
-                    if matches!(ev, Event::KeyDown { scancode: Some(sc), repeat: false, .. } if active_bindings.action_for(sc) == Some(BindAction::QuickLoad)) {
+                    if !menu.is_capturing_input()
+                        && matches!(ev, Event::KeyDown { scancode: Some(sc), repeat: false, .. } if active_bindings.action_for(sc) == Some(BindAction::QuickLoad))
+                    {
                         pending.push(flow.on_ui(&UiAction::LoadSlot(SaveSlot::Quicksave)));
                     } else if let Some(a) = menu.handle_event(&ev, &sys, audio.as_mut()) {
                         pending.push(flow.on_ui(&a));
@@ -2096,7 +2135,7 @@ fn run_game(args: &Args, gd: &Gd, bank: &SpriteBank) -> Result<()> {
                 }
                 State::Playing => {
                     if let Some(s) = session.as_mut()
-                        && let Some(a) = s.handle_event(&ev, &sys, &mut dbg, keyboard.mod_state(), start.elapsed().as_millis() as u64, view, active_bindings)
+                        && let Some(a) = s.handle_event(&ev, &sys, &mut dbg, keyboard.mod_state(), start.elapsed().as_millis() as u64, view, &active_bindings)
                     {
                         pending.push(flow.on_ui(&a));
                     }
@@ -2347,8 +2386,59 @@ fn run_game(args: &Args, gd: &Gd, bank: &SpriteBank) -> Result<()> {
                     if let Some(x) = session.as_mut() {
                         x.apply_graphics_settings(&s);
                     }
+                    if let Some(p) = profile_store.active_mut() {
+                        p.difficulty = difficulty_to_level(s.difficulty);
+                    }
+                    menu.set_profiles(profile_store.profiles.clone(), profile_store.active_id);
+                    if let Err(e) = profile_store.save() {
+                        eprintln!("warning: saving profiles: {e:#}");
+                    }
                     if let Err(e) = save_settings(&s) {
                         eprintln!("warning: saving settings: {e:#}");
+                    }
+                }
+                Command::SelectProfile(id) => {
+                    if profile_store.select(id) {
+                        set_active_profile(Some(id));
+                        let _ = profile_store.save();
+                        reload_active_profile(gd, args.seed, &mut profile_store, &mut menu, &mut flow, &mut dbg, audio.as_mut());
+                    }
+                }
+                Command::CreateProfile { name, difficulty } => {
+                    if let Some(root) = profiles_root() {
+                        match profile_store.create_in(&root, &name, difficulty_to_level(difficulty)) {
+                            Ok(p) => {
+                                let new_id = p.id;
+                                set_active_profile(Some(new_id));
+                                let _ = profile_store.save();
+                                reload_active_profile(gd, args.seed, &mut profile_store, &mut menu, &mut flow, &mut dbg, audio.as_mut());
+                            }
+                            Err(e) => eprintln!("warning: create profile: {e:#}"),
+                        }
+                    }
+                }
+                Command::RenameProfile { id, name } => {
+                    if profile_store.rename(id, &name) {
+                        let _ = profile_store.save();
+                        menu.set_profiles(profile_store.profiles.clone(), profile_store.active_id);
+                    }
+                }
+                Command::DeleteProfile(id) => {
+                    if let Some(root) = profiles_root() {
+                        let was_active = profile_store.active_id == id;
+                        match profile_store.delete_in(&root, id) {
+                            Ok(true) => {
+                                set_active_profile(Some(profile_store.active_id));
+                                let _ = profile_store.save();
+                                if was_active {
+                                    reload_active_profile(gd, args.seed, &mut profile_store, &mut menu, &mut flow, &mut dbg, audio.as_mut());
+                                } else {
+                                    menu.set_profiles(profile_store.profiles.clone(), profile_store.active_id);
+                                }
+                            }
+                            Ok(false) => {}
+                            Err(e) => eprintln!("warning: delete profile: {e:#}"),
+                        }
                     }
                 }
                 Command::Quit => break 'main,
@@ -2357,6 +2447,9 @@ fn run_game(args: &Args, gd: &Gd, bank: &SpriteBank) -> Result<()> {
         let now = Instant::now();
         let dt = now.duration_since(last).as_secs_f64().min(0.25);
         last = now;
+        if flow.state == State::Menu {
+            menu.update(dt);
+        }
         if flow.state == State::Cinematic {
             if let Some(c) = cinematic.as_mut() {
                 c.update(dt);
@@ -2373,6 +2466,10 @@ fn run_game(args: &Args, gd: &Gd, bank: &SpriteBank) -> Result<()> {
             if let Err(e) = save_campaign_progress(c) {
                 eprintln!("warning: saving campaign: {e:#}");
             }
+            let (sc, sp, dur) = flow.campaign_profile_stats();
+            profile_store.update_active_from_campaign(c, sc, sp, dur);
+            let _ = profile_store.save();
+            menu.set_profiles(profile_store.profiles.clone(), profile_store.active_id);
             menu.has_campaign_progress = c.has_progress();
         }
         if flow.state == State::Playing
@@ -2571,11 +2668,18 @@ fn ui_screenshot(args: &Args, gd: &Gd, bank: &SpriteBank, ui: &str, out: &Path) 
         "select" => Some(MenuScreen::MissionSelect),
         "options" => Some(MenuScreen::Options),
         "saveload" | "load" => Some(MenuScreen::SaveLoad),
+        "profiles" => Some(MenuScreen::Profiles),
+        "movies" => Some(MenuScreen::Movies),
+        "credits" => Some(MenuScreen::Credits),
+        "shortcuts" => Some(MenuScreen::Shortcuts),
         _ => None,
     };
     let mut menu = Menu::with_screen(gd, &sys, menu_screen.unwrap_or(MenuScreen::Pause))?;
     if menu_screen == Some(MenuScreen::SaveLoad) {
         menu.open_save_load(SaveLoadMode::Load);
+    }
+    if menu_screen == Some(MenuScreen::Credits) {
+        menu.credits_scroll = 420.0;
     }
     menu.set_view_size(args.size.0, args.size.1);
     menu.mouse_pos = mouse;

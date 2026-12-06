@@ -8,18 +8,25 @@ use crate::audio::Audio;
 use crate::formats::backdrop::{Image565, read_images};
 use crate::formats::sres::ResBody;
 use crate::gamedata::GameData;
-use crate::save::{SaveSlot, SaveSlotInfo, delete_slot, format_timestamp, list_slots};
+use crate::input::{
+    BindAction, InputBindings, NUM_ACTIVE_KEYS, RebindOutcome, key_display_name,
+};
+use crate::save::{
+    DEFAULT_PROFILE_NAME, MAX_PROFILE_NAME_LEN, MAX_PROFILES, PlayerProfile, SaveSlot,
+    SaveSlotInfo, delete_slot, format_timestamp, list_slots, sanitize_profile_name,
+};
 use crate::text::{TextRenderer, TextSystem, mission_to_red_code, wrap_text};
 use crate::ui::UiAction;
 use crate::ui::assets::{
-    BTN_SCROLL_DOWN, BTN_SCROLL_UP, BTTN_MENU, CUR_DEFAULT, CUR_HOVER_UI, NPTF_BAR,
-    PIC_CAMPAIGN_SCROLL, PIC_DIVIDER, PIC_MENU_COLUMN, PIC_PAUSE_SCROLL, PIC_WIDE_SCROLL,
-    RDO_WAX, RectI, SFX_CLICK, SFX_CONFIRM, SFX_HOVER, SFX_MISSION_SLIDER, SLID_OPTIONS,
-    UiTextures, WidgetState, draw_centered_in_rect, find_slot, menu_text,
+    BTN_SCROLL_DOWN, BTN_SCROLL_UP, BTTN_MENU, BTTN_MOVIE_INTRO, BTTN_MOVIE_OUTRO, CUR_DEFAULT,
+    CUR_HOVER_UI, NPTF_BAR, PIC_CAMPAIGN_SCROLL, PIC_CREDITS_ROLL, PIC_DIVIDER, PIC_MAIN_SPLASH,
+    PIC_MENU_COLUMN, PIC_PAUSE_SCROLL, PIC_WIDE_SCROLL, RDO_WAX, RectI, SFX_CLICK, SFX_CONFIRM,
+    SFX_HOVER, SFX_MISSION_SLIDER, SLID_OPTIONS, UiTextures, WidgetState, draw_centered_in_rect,
+    find_slot, menu_text,
 };
 use anyhow::Result;
 use sdl3::event::Event;
-use sdl3::keyboard::Keycode;
+use sdl3::keyboard::{Keycode, Mod, Scancode};
 use sdl3::mouse::MouseButton;
 use sdl3::pixels::Color;
 use sdl3::render::{BlendMode, Canvas, FRect, RenderTarget};
@@ -34,6 +41,10 @@ pub enum MenuScreen {
     Options,
     MissionSelect,
     SaveLoad,
+    Profiles,
+    Movies,
+    Credits,
+    Shortcuts,
 }
 
 /// Whether [`MenuScreen::SaveLoad`] is loading or saving a mission slot.
@@ -53,21 +64,26 @@ pub enum Difficulty {
     Hard,
 }
 
-/// Keyboard control preset exposed in the Options menu (`Default 1` = QWERTY/arrows, `Default 2` = numpad).
+/// Keyboard control preset exposed in the Options menu (`Default 1` = QWERTY/arrows, `Default 2` = numpad,
+/// `UserDefined` = custom per-action DIK scan codes stored in [`MenuSettings::custom_keys`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum KeySet {
     #[default]
     Wasd,
     Default1,
     Default2,
+    UserDefined,
 }
 
 /// Default PC comments frequency notch (`0..=9`, `Game.exe` `RHSoundConfig::ctor` `0x5b2138`) **[obs]**.
 pub const DEFAULT_COMMENTS_FREQUENCY: u8 = 5;
 /// Maximum PC comments frequency notch (`Game.exe` `RHMenuSound` `0x542d1b`, 10 steps `0..=9`) **[obs]**.
 pub const MAX_COMMENTS_FREQUENCY: u8 = 9;
+/// Credits scroll speed in pixels per second (`Game.exe` `0x52fcf7`: 1 px per 20 ms = 50 px/s) **[obs]**.
+pub const CREDITS_SCROLL_PX_PER_SEC: f32 = 50.0;
 
-/// Persistent audio/graphics/difficulty/keyset settings edited in [`MenuScreen::Options`].
+/// Persistent audio/graphics/difficulty/keyset settings edited in [`MenuScreen::Options`] /
+/// [`MenuScreen::Shortcuts`].
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct MenuSettings {
     pub fx_volume: f32,
@@ -84,6 +100,15 @@ pub struct MenuSettings {
     pub upscale_mode: crate::render::UpscaleMode,
     pub difficulty: Difficulty,
     pub key_set: KeySet,
+    /// User-defined 28-slot DirectInput scan codes (`RHPlayerProfile+0x3c`, `0` = unbound) **[obs]**.
+    pub custom_keys: [u16; NUM_ACTIVE_KEYS],
+}
+
+impl MenuSettings {
+    /// Whether any custom key binding has been recorded in [`Self::custom_keys`].
+    pub fn has_custom_keys(&self) -> bool {
+        self.custom_keys.iter().any(|&k| k != 0)
+    }
 }
 
 impl Default for MenuSettings {
@@ -101,6 +126,7 @@ impl Default for MenuSettings {
             upscale_mode: crate::render::UpscaleMode::Linear,
             difficulty: Difficulty::Medium,
             key_set: KeySet::Wasd,
+            custom_keys: [0; NUM_ACTIVE_KEYS],
         }
     }
 }
@@ -123,6 +149,10 @@ enum BtnAction {
     LoadGame,
     SaveGame,
     OpenOptions,
+    OpenProfiles,
+    OpenMovies,
+    OpenCredits,
+    OpenShortcuts,
     QuitGame,
     ResumeGame,
     RestartMission,
@@ -141,12 +171,37 @@ enum BtnAction {
     BackFromSaveLoad,
     ConfirmYes,
     ConfirmNo,
+    // Profiles screen
+    SelectHighlightedProfile,
+    OpenNewProfile,
+    OpenRenameProfile,
+    OpenDeleteProfile,
+    ProfileModalDifficulty(Difficulty),
+    ProfileModalConfirm,
+    ProfileModalCancel,
+    // Movies screen
+    PlayIntroMovie,
+    PlayOutroMovie,
+    // Shortcuts screen
+    ShortcutPreset(KeySet),
+    ScrollShortcutsUp,
+    ScrollShortcutsDown,
+    ClearSelectedShortcut,
+    ConfirmShortcuts,
+    CancelShortcuts,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ConfirmKind {
     Delete(usize),
     Overwrite(usize),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum ProfileModal {
+    New { name: String, difficulty: Difficulty },
+    Rename { id: u32, name: String },
+    Delete { id: u32 },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -173,6 +228,8 @@ enum HoverTarget {
     Toggle(ToggleId),
     MissionRow(usize),
     SaveSlotRow(usize),
+    ProfileRow(usize),
+    ShortcutRow(usize),
 }
 
 struct BtnSpec {
@@ -203,9 +260,12 @@ struct ScreenLayout {
     toggles: Vec<ToggleSpec>,
     mission_rows: Vec<(usize, RectI)>,
     slot_rows: Vec<(usize, RectI)>,
+    profile_rows: Vec<(usize, RectI)>,
+    shortcut_rows: Vec<(usize, RectI)>,
 }
 
-/// Interactive Main, Pause, Options, Mission-Select, and Save/Load menus.
+/// Interactive Main, Pause, Options, Mission-Select, Save/Load, Profiles, Movies, Credits, and
+/// Shortcuts menus.
 pub struct Menu {
     pub screen: MenuScreen,
     pub return_screen: MenuScreen,
@@ -218,6 +278,19 @@ pub struct Menu {
     pub save_load_mode: SaveLoadMode,
     pub save_slots: Vec<SaveSlotInfo>,
     pub selected_slot: usize,
+    pub profiles: Vec<PlayerProfile>,
+    pub active_profile_id: u32,
+    pub selected_profile: usize,
+    profile_modal: Option<ProfileModal>,
+    pub outro_unlocked: bool,
+    pub credits_scroll: f32,
+    credits_max_scroll: f32,
+    shortcuts_keys: [u16; NUM_ACTIVE_KEYS],
+    shortcuts_key_set: KeySet,
+    shortcuts_scroll: usize,
+    shortcuts_selected: usize,
+    shortcuts_listening: Option<usize>,
+    shortcuts_status: Option<String>,
     pub start_backdrop: Option<Image565>,
     pub mouse_pos: (f32, f32),
     pub draw_cursor: bool,
@@ -243,6 +316,7 @@ impl Menu {
             .and_then(|bytes| read_images(&bytes).ok())
             .and_then(|mut imgs| (!imgs.is_empty()).then(|| imgs.swap_remove(0)));
 
+        let credits_h = sys.pic(PIC_CREDITS_ROLL).map_or(7659.0, |p| p.height as f32);
         let missions = discover_missions(gd, sys);
         let save_slots = list_slots();
         Ok(Self {
@@ -257,6 +331,19 @@ impl Menu {
             save_load_mode: SaveLoadMode::Load,
             save_slots,
             selected_slot: 0,
+            profiles: vec![PlayerProfile::new(0, DEFAULT_PROFILE_NAME, 1)],
+            active_profile_id: 0,
+            selected_profile: 0,
+            profile_modal: None,
+            outro_unlocked: false,
+            credits_scroll: 0.0,
+            credits_max_scroll: credits_h,
+            shortcuts_keys: InputBindings::preset_diks(KeySet::Wasd),
+            shortcuts_key_set: KeySet::Wasd,
+            shortcuts_scroll: 0,
+            shortcuts_selected: 0,
+            shortcuts_listening: None,
+            shortcuts_status: None,
             start_backdrop,
             mouse_pos: (512.0, 384.0),
             draw_cursor: true,
@@ -268,10 +355,51 @@ impl Menu {
         })
     }
 
-    /// Replace active and saved settings (used at startup when loading from disk).
+    /// Replace active and saved settings (used at startup or when switching player profiles).
     pub fn set_settings(&mut self, settings: MenuSettings) {
         self.settings = settings;
         self.saved_settings = settings;
+    }
+
+    /// Sync the profile list and active profile ID into the menu (and update [`Self::outro_unlocked`]).
+    pub fn set_profiles(&mut self, profiles: Vec<PlayerProfile>, active_id: u32) {
+        self.profiles = if profiles.is_empty() {
+            vec![PlayerProfile::new(0, DEFAULT_PROFILE_NAME, 1)]
+        } else {
+            profiles
+        };
+        self.active_profile_id = active_id;
+        if let Some(pos) = self.profiles.iter().position(|p| p.id == active_id) {
+            self.selected_profile = pos;
+            self.outro_unlocked = self.profiles[pos].outro_unlocked();
+        } else {
+            self.selected_profile = 0;
+            self.outro_unlocked = self.profiles[0].outro_unlocked();
+        }
+    }
+
+    /// Active player profile metadata, if present.
+    pub fn active_profile(&self) -> Option<&PlayerProfile> {
+        self.profiles
+            .iter()
+            .find(|p| p.id == self.active_profile_id)
+            .or_else(|| self.profiles.first())
+    }
+
+    /// Whether the menu is currently capturing text or key-binding input (suppressing global hotkeys).
+    pub fn is_capturing_input(&self) -> bool {
+        matches!(
+            self.profile_modal,
+            Some(ProfileModal::New { .. } | ProfileModal::Rename { .. })
+        ) || self.shortcuts_listening.is_some()
+    }
+
+    /// Advance time-driven menu animations (currently the `50 px/s` Credits scroll, `0x52fcf7`).
+    pub fn update(&mut self, dt: f64) {
+        if self.screen == MenuScreen::Credits {
+            self.credits_scroll = (self.credits_scroll + dt.max(0.0) as f32 * CREDITS_SCROLL_PX_PER_SEC)
+                .min(self.credits_max_scroll);
+        }
     }
 
     /// Re-scan save slot headers from the platform save directory.
@@ -288,18 +416,39 @@ impl Menu {
 
     /// Switch to `screen`, saving settings when entering [`MenuScreen::Options`].
     pub fn open(&mut self, screen: MenuScreen) {
-        if screen == MenuScreen::Options && self.screen != MenuScreen::Options {
+        if screen == MenuScreen::Options && !matches!(self.screen, MenuScreen::Options | MenuScreen::Shortcuts) {
             self.return_screen = self.screen;
             self.saved_settings = self.settings;
         }
         if matches!(screen, MenuScreen::Main | MenuScreen::Pause | MenuScreen::SaveLoad) {
             self.refresh_save_slots();
         }
+        if screen == MenuScreen::Credits {
+            self.credits_scroll = 0.0;
+        }
+        if screen == MenuScreen::Shortcuts {
+            self.init_shortcuts_editor();
+        }
         self.screen = screen;
         self.hover = None;
         self.pressed_btn = None;
         self.dragging_slider = None;
         self.confirm = None;
+        self.profile_modal = None;
+        self.shortcuts_listening = None;
+        self.shortcuts_status = None;
+    }
+
+    fn init_shortcuts_editor(&mut self) {
+        self.shortcuts_key_set = self.settings.key_set;
+        self.shortcuts_keys = match self.settings.key_set {
+            KeySet::UserDefined if self.settings.has_custom_keys() => self.settings.custom_keys,
+            other => InputBindings::preset_diks(other),
+        };
+        self.shortcuts_scroll = 0;
+        self.shortcuts_selected = 0;
+        self.shortcuts_listening = None;
+        self.shortcuts_status = None;
     }
 
     /// Open [`MenuScreen::SaveLoad`] in Load or Save mode, remembering `self.screen`.
@@ -320,6 +469,7 @@ impl Menu {
         self.pressed_btn = None;
         self.dragging_slider = None;
         self.confirm = None;
+        self.profile_modal = None;
     }
 
     /// Configure the viewport dimensions before the first [`Self::draw`].
@@ -334,22 +484,58 @@ impl Menu {
         sys: &TextSystem,
         mut audio: Option<&mut Audio>,
     ) -> Option<UiAction> {
-        match *event {
+        match event {
             Event::Window { win_event: sdl3::event::WindowEvent::Resized(w, h), .. } => {
-                self.last_view = (w.max(1), h.max(1));
+                self.last_view = ((*w).max(1), (*h).max(1));
                 None
             }
-            Event::KeyDown { keycode: Some(key), repeat: false, .. } => {
-                self.handle_key(key, audio.as_deref_mut())
-            }
-            Event::MouseWheel { y, .. } => {
-                if self.screen == MenuScreen::MissionSelect && y != 0.0 {
-                    self.scroll_missions(if y > 0.0 { -2 } else { 2 });
+            Event::TextInput { text, .. } => {
+                if let Some(ProfileModal::New { name, .. } | ProfileModal::Rename { name, .. }) =
+                    self.profile_modal.as_mut()
+                {
+                    for ch in text.chars() {
+                        if !ch.is_control() && name.chars().count() < MAX_PROFILE_NAME_LEN {
+                            name.push(ch);
+                        }
+                    }
                     play_sfx(&mut audio, SFX_HOVER);
                 }
                 None
             }
+            Event::KeyDown { keycode, scancode, keymod, repeat: false, .. } => {
+                if let Some(slot) = self.shortcuts_listening {
+                    return self.handle_shortcut_capture(slot, *scancode, sys, audio);
+                }
+                if self.profile_modal.is_some() {
+                    return self.handle_profile_modal_key(*keycode, *keymod, audio);
+                }
+                if let Some(key) = *keycode {
+                    return self.handle_key(key, audio.as_deref_mut());
+                }
+                None
+            }
+            Event::MouseWheel { y, .. } => {
+                if *y != 0.0 {
+                    match self.screen {
+                        MenuScreen::MissionSelect => {
+                            self.scroll_missions(if *y > 0.0 { -2 } else { 2 });
+                            play_sfx(&mut audio, SFX_HOVER);
+                        }
+                        MenuScreen::Shortcuts if self.shortcuts_listening.is_none() => {
+                            self.scroll_shortcuts(if *y > 0.0 { -2 } else { 2 });
+                            play_sfx(&mut audio, SFX_HOVER);
+                        }
+                        MenuScreen::Credits => {
+                            let step = if *y > 0.0 { -48.0 } else { 48.0 };
+                            self.credits_scroll = (self.credits_scroll + step).clamp(0.0, self.credits_max_scroll);
+                        }
+                        _ => {}
+                    }
+                }
+                None
+            }
             Event::MouseMotion { x, y, .. } => {
+                let (x, y) = (*x, *y);
                 self.mouse_pos = (x, y);
                 if let Some(sid) = self.dragging_slider {
                     let layout = self.layout(sys);
@@ -366,8 +552,33 @@ impl Menu {
                 }
                 None
             }
-            Event::MouseButtonDown { mouse_btn: MouseButton::Left, x, y, clicks, .. } => {
+            Event::MouseButtonDown { mouse_btn: MouseButton::Right, x, y, .. } => {
+                let (x, y) = (*x, *y);
                 self.mouse_pos = (x, y);
+                if self.screen == MenuScreen::Shortcuts
+                    && let Some(HoverTarget::ShortcutRow(idx)) = self.hit_test(sys, x, y)
+                    && idx < NUM_ACTIVE_KEYS
+                {
+                    self.shortcuts_selected = idx;
+                    self.shortcuts_listening = None;
+                    self.shortcuts_keys[idx] = 0;
+                    self.shortcuts_key_set = KeySet::UserDefined;
+                    self.shortcuts_status = Some(self.label_or(sys, 233, "Empty!"));
+                    play_sfx(&mut audio, SFX_CLICK);
+                }
+                None
+            }
+            Event::MouseButtonDown { mouse_btn: MouseButton::Left, x, y, clicks, .. } => {
+                let (x, y, clicks) = (*x, *y, *clicks);
+                self.mouse_pos = (x, y);
+                if self.screen == MenuScreen::Credits {
+                    play_sfx(&mut audio, SFX_CONFIRM);
+                    self.open(MenuScreen::Main);
+                    return None;
+                }
+                if self.shortcuts_listening.is_some() {
+                    self.shortcuts_listening = None;
+                }
                 let hit = self.hit_test(sys, x, y);
                 self.hover = hit;
                 match hit {
@@ -424,10 +635,30 @@ impl Menu {
                         }
                         None
                     }
+                    Some(HoverTarget::ProfileRow(idx)) => {
+                        if idx < self.profiles.len() {
+                            self.selected_profile = idx;
+                            play_sfx(&mut audio, SFX_MISSION_SLIDER);
+                            if clicks >= 2 {
+                                return self.trigger_button(BtnAction::SelectHighlightedProfile, audio);
+                            }
+                        }
+                        None
+                    }
+                    Some(HoverTarget::ShortcutRow(idx)) => {
+                        if idx < NUM_ACTIVE_KEYS {
+                            self.shortcuts_selected = idx;
+                            self.shortcuts_listening = Some(idx);
+                            self.shortcuts_status = Some("Press a key to bind (Esc to cancel)".to_string());
+                            play_sfx(&mut audio, SFX_CLICK);
+                        }
+                        None
+                    }
                     None => None,
                 }
             }
             Event::MouseButtonUp { mouse_btn: MouseButton::Left, x, y, .. } => {
+                let (x, y) = (*x, *y);
                 self.mouse_pos = (x, y);
                 let was_slider = self.dragging_slider.take();
                 let pressed = self.pressed_btn.take();
@@ -453,7 +684,99 @@ impl Menu {
     }
 
     pub fn pending_confirm(&self) -> bool {
-        self.confirm.is_some()
+        self.confirm.is_some() || matches!(self.profile_modal, Some(ProfileModal::Delete { .. }))
+    }
+
+    fn handle_shortcut_capture(
+        &mut self,
+        slot: usize,
+        scancode: Option<Scancode>,
+        sys: &TextSystem,
+        mut audio: Option<&mut Audio>,
+    ) -> Option<UiAction> {
+        let Some(sc) = scancode else {
+            return None;
+        };
+        if sc == Scancode::Escape {
+            self.shortcuts_listening = None;
+            self.shortcuts_status = None;
+            play_sfx(&mut audio, SFX_CLICK);
+            return None;
+        }
+        match InputBindings::rebind_slot(&mut self.shortcuts_keys, slot, sc) {
+            RebindOutcome::Bound { cleared_slot } => {
+                self.shortcuts_key_set = KeySet::UserDefined;
+                self.shortcuts_listening = None;
+                self.shortcuts_status = cleared_slot.and_then(|c| {
+                    BindAction::from_slot(c).map(|act| {
+                        let name = self.label_or(sys, act.text_index(), "action");
+                        let empty = self.label_or(sys, 233, "Empty!");
+                        format!("{name}: {empty}")
+                    })
+                });
+                play_sfx(&mut audio, SFX_CONFIRM);
+            }
+            RebindOutcome::Reserved => {
+                self.shortcuts_listening = None;
+                self.shortcuts_status = Some(self.label_or(sys, 234, "Reserved!"));
+                play_sfx(&mut audio, SFX_CLICK);
+            }
+            RebindOutcome::Unsupported => {
+                self.shortcuts_listening = None;
+                self.shortcuts_status = Some("Key not supported".to_string());
+                play_sfx(&mut audio, SFX_CLICK);
+            }
+        }
+        None
+    }
+
+    fn handle_profile_modal_key(
+        &mut self,
+        keycode: Option<Keycode>,
+        keymod: Mod,
+        mut audio: Option<&mut Audio>,
+    ) -> Option<UiAction> {
+        let Some(key) = keycode else {
+            return None;
+        };
+        match &self.profile_modal {
+            Some(ProfileModal::Delete { .. }) => match key {
+                Keycode::Return | Keycode::KpEnter | Keycode::Y => {
+                    self.trigger_button(BtnAction::ProfileModalConfirm, audio)
+                }
+                Keycode::Escape | Keycode::N => {
+                    self.trigger_button(BtnAction::ProfileModalCancel, audio)
+                }
+                _ => None,
+            },
+            Some(ProfileModal::New { .. } | ProfileModal::Rename { .. }) => match key {
+                Keycode::Return | Keycode::KpEnter => {
+                    self.trigger_button(BtnAction::ProfileModalConfirm, audio)
+                }
+                Keycode::Escape => self.trigger_button(BtnAction::ProfileModalCancel, audio),
+                Keycode::Backspace => {
+                    if let Some(ProfileModal::New { name, .. } | ProfileModal::Rename { name, .. }) =
+                        self.profile_modal.as_mut()
+                    {
+                        name.pop();
+                        play_sfx(&mut audio, SFX_HOVER);
+                    }
+                    None
+                }
+                other => {
+                    if let Some(ch) = keycode_to_profile_char(other, keymod)
+                        && let Some(ProfileModal::New { name, .. } | ProfileModal::Rename { name, .. }) =
+                            self.profile_modal.as_mut()
+                        && name.chars().count() < MAX_PROFILE_NAME_LEN
+                    {
+                        name.push(ch);
+                        play_sfx(&mut audio, SFX_HOVER);
+                    }
+                    None
+                }
+            },
+            None => None,
+        }
     }
 
     fn handle_key(&mut self, key: Keycode, mut audio: Option<&mut Audio>) -> Option<UiAction> {
@@ -523,6 +846,71 @@ impl Menu {
             (MenuScreen::SaveLoad, Keycode::Return) => {
                 self.trigger_button(BtnAction::ConfirmSlotAction, audio)
             }
+            (MenuScreen::Profiles, Keycode::Escape) => {
+                self.open(MenuScreen::Main);
+                play_sfx(&mut audio, SFX_CONFIRM);
+                None
+            }
+            (MenuScreen::Profiles, Keycode::Up) => {
+                if self.selected_profile > 0 {
+                    self.selected_profile -= 1;
+                    play_sfx(&mut audio, SFX_HOVER);
+                }
+                None
+            }
+            (MenuScreen::Profiles, Keycode::Down) => {
+                if self.selected_profile + 1 < self.profiles.len() {
+                    self.selected_profile += 1;
+                    play_sfx(&mut audio, SFX_HOVER);
+                }
+                None
+            }
+            (MenuScreen::Profiles, Keycode::Return | Keycode::KpEnter) => {
+                self.trigger_button(BtnAction::SelectHighlightedProfile, audio)
+            }
+            (MenuScreen::Movies, Keycode::Escape | Keycode::Return | Keycode::KpEnter) => {
+                self.open(MenuScreen::Main);
+                play_sfx(&mut audio, SFX_CONFIRM);
+                None
+            }
+            (MenuScreen::Credits, Keycode::Escape | Keycode::Space | Keycode::Return | Keycode::KpEnter) => {
+                self.open(MenuScreen::Main);
+                play_sfx(&mut audio, SFX_CONFIRM);
+                None
+            }
+            (MenuScreen::Credits, Keycode::Up) => {
+                self.credits_scroll = (self.credits_scroll - 48.0).max(0.0);
+                None
+            }
+            (MenuScreen::Credits, Keycode::Down) => {
+                self.credits_scroll = (self.credits_scroll + 48.0).min(self.credits_max_scroll);
+                None
+            }
+            (MenuScreen::Shortcuts, Keycode::Escape) => {
+                self.trigger_button(BtnAction::CancelShortcuts, audio)
+            }
+            (MenuScreen::Shortcuts, Keycode::Up) => {
+                if self.shortcuts_selected > 0 {
+                    self.shortcuts_selected -= 1;
+                    self.ensure_shortcut_visible();
+                    play_sfx(&mut audio, SFX_HOVER);
+                }
+                None
+            }
+            (MenuScreen::Shortcuts, Keycode::Down) => {
+                if self.shortcuts_selected + 1 < NUM_ACTIVE_KEYS {
+                    self.shortcuts_selected += 1;
+                    self.ensure_shortcut_visible();
+                    play_sfx(&mut audio, SFX_HOVER);
+                }
+                None
+            }
+            (MenuScreen::Shortcuts, Keycode::Return | Keycode::KpEnter) => {
+                self.shortcuts_listening = Some(self.shortcuts_selected);
+                self.shortcuts_status = Some("Press a key to bind (Esc to cancel)".to_string());
+                play_sfx(&mut audio, SFX_CLICK);
+                None
+            }
             _ => None,
         }
     }
@@ -565,6 +953,26 @@ impl Menu {
             BtnAction::OpenOptions => {
                 play_sfx(&mut audio, SFX_CLICK);
                 self.open(MenuScreen::Options);
+                None
+            }
+            BtnAction::OpenProfiles => {
+                play_sfx(&mut audio, SFX_CLICK);
+                self.open(MenuScreen::Profiles);
+                None
+            }
+            BtnAction::OpenMovies => {
+                play_sfx(&mut audio, SFX_CLICK);
+                self.open(MenuScreen::Movies);
+                None
+            }
+            BtnAction::OpenCredits => {
+                play_sfx(&mut audio, SFX_CLICK);
+                self.open(MenuScreen::Credits);
+                None
+            }
+            BtnAction::OpenShortcuts => {
+                play_sfx(&mut audio, SFX_CLICK);
+                self.open(MenuScreen::Shortcuts);
                 None
             }
             BtnAction::QuitGame => {
@@ -688,6 +1096,132 @@ impl Menu {
                 play_sfx(&mut audio, SFX_CLICK);
                 None
             }
+            BtnAction::SelectHighlightedProfile => {
+                let id = self.profiles.get(self.selected_profile)?.id;
+                play_sfx(&mut audio, SFX_CONFIRM);
+                self.active_profile_id = id;
+                self.open(MenuScreen::Main);
+                Some(UiAction::SelectProfile(id))
+            }
+            BtnAction::OpenNewProfile => {
+                if self.profiles.len() < MAX_PROFILES {
+                    play_sfx(&mut audio, SFX_CLICK);
+                    self.profile_modal = Some(ProfileModal::New {
+                        name: String::new(),
+                        difficulty: Difficulty::Medium,
+                    });
+                }
+                None
+            }
+            BtnAction::OpenRenameProfile => {
+                if let Some(p) = self.profiles.get(self.selected_profile) {
+                    play_sfx(&mut audio, SFX_CLICK);
+                    self.profile_modal = Some(ProfileModal::Rename {
+                        id: p.id,
+                        name: p.name.clone(),
+                    });
+                }
+                None
+            }
+            BtnAction::OpenDeleteProfile => {
+                if self.profiles.len() > 1
+                    && let Some(p) = self.profiles.get(self.selected_profile)
+                {
+                    play_sfx(&mut audio, SFX_CLICK);
+                    self.profile_modal = Some(ProfileModal::Delete { id: p.id });
+                }
+                None
+            }
+            BtnAction::ProfileModalDifficulty(d) => {
+                if let Some(ProfileModal::New { difficulty, .. }) = self.profile_modal.as_mut() {
+                    *difficulty = d;
+                    play_sfx(&mut audio, SFX_CLICK);
+                }
+                None
+            }
+            BtnAction::ProfileModalConfirm => {
+                let modal = self.profile_modal.take()?;
+                play_sfx(&mut audio, SFX_CONFIRM);
+                match modal {
+                    ProfileModal::New { name, difficulty } => {
+                        let clean = sanitize_profile_name(&name);
+                        Some(UiAction::CreateProfile { name: clean, difficulty })
+                    }
+                    ProfileModal::Rename { id, name } => {
+                        let clean = sanitize_profile_name(&name);
+                        Some(UiAction::RenameProfile { id, name: clean })
+                    }
+                    ProfileModal::Delete { id } => Some(UiAction::DeleteProfile(id)),
+                }
+            }
+            BtnAction::ProfileModalCancel => {
+                self.profile_modal = None;
+                play_sfx(&mut audio, SFX_CLICK);
+                None
+            }
+            BtnAction::PlayIntroMovie => {
+                play_sfx(&mut audio, SFX_CONFIRM);
+                Some(UiAction::PlayMovie("Intro".to_string()))
+            }
+            BtnAction::PlayOutroMovie => {
+                if self.outro_unlocked {
+                    play_sfx(&mut audio, SFX_CONFIRM);
+                    Some(UiAction::PlayMovie("Outro".to_string()))
+                } else {
+                    None
+                }
+            }
+            BtnAction::ShortcutPreset(ks) => {
+                play_sfx(&mut audio, SFX_CLICK);
+                self.shortcuts_listening = None;
+                self.shortcuts_status = None;
+                if self.shortcuts_key_set == KeySet::UserDefined {
+                    // Save in-progress user edits before switching presets (`0x54054d`, `0x54059d`).
+                    self.settings.custom_keys = self.shortcuts_keys;
+                }
+                self.shortcuts_key_set = ks;
+                self.shortcuts_keys = match ks {
+                    KeySet::UserDefined if self.settings.has_custom_keys() => self.settings.custom_keys,
+                    other => InputBindings::preset_diks(other),
+                };
+                None
+            }
+            BtnAction::ScrollShortcutsUp => {
+                play_sfx(&mut audio, SFX_HOVER);
+                self.scroll_shortcuts(-3);
+                None
+            }
+            BtnAction::ScrollShortcutsDown => {
+                play_sfx(&mut audio, SFX_HOVER);
+                self.scroll_shortcuts(3);
+                None
+            }
+            BtnAction::ClearSelectedShortcut => {
+                if self.shortcuts_selected < NUM_ACTIVE_KEYS {
+                    self.shortcuts_listening = None;
+                    self.shortcuts_keys[self.shortcuts_selected] = 0;
+                    self.shortcuts_key_set = KeySet::UserDefined;
+                    self.shortcuts_status = None;
+                    play_sfx(&mut audio, SFX_CLICK);
+                }
+                None
+            }
+            BtnAction::ConfirmShortcuts => {
+                play_sfx(&mut audio, SFX_CONFIRM);
+                self.shortcuts_listening = None;
+                self.settings.key_set = self.shortcuts_key_set;
+                if self.shortcuts_key_set == KeySet::UserDefined {
+                    self.settings.custom_keys = self.shortcuts_keys;
+                }
+                self.screen = MenuScreen::Options;
+                Some(UiAction::UpdateSettings(self.settings))
+            }
+            BtnAction::CancelShortcuts => {
+                play_sfx(&mut audio, SFX_CLICK);
+                self.shortcuts_listening = None;
+                self.screen = MenuScreen::Options;
+                None
+            }
         }
     }
 
@@ -704,6 +1238,22 @@ impl Menu {
             self.mission_scroll = self.selected_mission;
         } else if self.selected_mission >= self.mission_scroll + max_rows {
             self.mission_scroll = self.selected_mission + 1 - max_rows;
+        }
+    }
+
+    fn scroll_shortcuts(&mut self, delta: isize) {
+        let max_rows = 10usize;
+        let max_scroll = NUM_ACTIVE_KEYS.saturating_sub(max_rows);
+        self.shortcuts_scroll = (self.shortcuts_scroll as isize + delta)
+            .clamp(0, max_scroll as isize) as usize;
+    }
+
+    fn ensure_shortcut_visible(&mut self) {
+        let max_rows = 10usize;
+        if self.shortcuts_selected < self.shortcuts_scroll {
+            self.shortcuts_scroll = self.shortcuts_selected;
+        } else if self.shortcuts_selected >= self.shortcuts_scroll + max_rows {
+            self.shortcuts_scroll = self.shortcuts_selected + 1 - max_rows;
         }
     }
 
@@ -750,6 +1300,16 @@ impl Menu {
                 return Some(HoverTarget::SaveSlotRow(idx));
             }
         }
+        for &(idx, r) in &layout.profile_rows {
+            if r.contains(x, y) {
+                return Some(HoverTarget::ProfileRow(idx));
+            }
+        }
+        for &(idx, r) in &layout.shortcut_rows {
+            if r.contains(x, y) {
+                return Some(HoverTarget::ShortcutRow(idx));
+            }
+        }
         None
     }
 
@@ -769,43 +1329,55 @@ impl Menu {
         let mut toggles = Vec::new();
         let mut mission_rows = Vec::new();
         let mut slot_rows = Vec::new();
+        let mut profile_rows = Vec::new();
+        let mut shortcut_rows = Vec::new();
 
         match self.screen {
             MenuScreen::Main => {
-                let bw = 228;
-                let bx = (vw - bw) / 2;
-                let start_y = (vh as f32 * 0.56).round() as i32;
+                let bw = 216;
+                let bh = 36;
+                let gap_x = 16;
+                let gap_y = 8;
+                let total_w = bw * 2 + gap_x;
+                let lx = (vw - total_w) / 2;
+                let rx = lx + bw + gap_x;
+                let start_y = (vh as f32 * 0.54).round() as i32;
                 let can_play = !self.missions.is_empty();
                 let can_load = self.has_any_save();
-                let (bh, gap, defs): (i32, i32, Vec<(String, BtnAction, bool)>) = if self.has_campaign_progress {
-                    (
-                        36,
-                        7,
-                        vec![
-                            (self.label_or(sys, 9, "Continue"), BtnAction::QuickPlay, can_play),
-                            ("New game".to_string(), BtnAction::NewGame, can_play),
-                            (self.label_or(sys, 297, "Select mission"), BtnAction::OpenMissionSelect, can_play),
-                            (self.label_or(sys, 10, "Load"), BtnAction::LoadGame, can_load),
-                            (self.label_or(sys, 12, "Options"), BtnAction::OpenOptions, true),
-                            (self.label_or(sys, 4, "Exit to windows"), BtnAction::QuitGame, true),
-                        ],
-                    )
+                let left_defs: Vec<(String, BtnAction, bool)> = if self.has_campaign_progress {
+                    vec![
+                        (self.label_or(sys, 9, "Continue"), BtnAction::QuickPlay, can_play),
+                        ("New game".to_string(), BtnAction::NewGame, can_play),
+                        (self.label_or(sys, 297, "Select mission"), BtnAction::OpenMissionSelect, can_play),
+                        (self.label_or(sys, 10, "Load"), BtnAction::LoadGame, can_load),
+                        (self.label_or(sys, 4, "Exit to windows"), BtnAction::QuitGame, true),
+                    ]
                 } else {
-                    (
-                        39,
-                        10,
-                        vec![
-                            (self.label_or(sys, 0, "Play!"), BtnAction::QuickPlay, can_play),
-                            (self.label_or(sys, 297, "Select mission"), BtnAction::OpenMissionSelect, can_play),
-                            (self.label_or(sys, 10, "Load"), BtnAction::LoadGame, can_load),
-                            (self.label_or(sys, 12, "Options"), BtnAction::OpenOptions, true),
-                            (self.label_or(sys, 4, "Exit to windows"), BtnAction::QuitGame, true),
-                        ],
-                    )
+                    vec![
+                        (self.label_or(sys, 0, "Play!"), BtnAction::QuickPlay, can_play),
+                        (self.label_or(sys, 297, "Select mission"), BtnAction::OpenMissionSelect, can_play),
+                        (self.label_or(sys, 10, "Load"), BtnAction::LoadGame, can_load),
+                        (self.label_or(sys, 4, "Exit to windows"), BtnAction::QuitGame, true),
+                    ]
                 };
-                for (i, (label, action, enabled)) in defs.into_iter().enumerate() {
+                let right_defs: Vec<(String, BtnAction, bool)> = vec![
+                    (self.label_or(sys, 1, "Select player"), BtnAction::OpenProfiles, true),
+                    (self.label_or(sys, 12, "Options"), BtnAction::OpenOptions, true),
+                    (self.label_or(sys, 2, "Show movies"), BtnAction::OpenMovies, true),
+                    (self.label_or(sys, 3, "Credits"), BtnAction::OpenCredits, true),
+                ];
+                for (i, (label, action, enabled)) in left_defs.into_iter().enumerate() {
                     buttons.push(BtnSpec {
-                        rect: RectI::new(bx, start_y + i as i32 * (bh + gap), bw, bh),
+                        rect: RectI::new(lx, start_y + i as i32 * (bh + gap_y), bw, bh),
+                        label,
+                        action,
+                        enabled,
+                        selected: false,
+                    });
+                }
+                for (i, (label, action, enabled)) in right_defs.into_iter().enumerate() {
+                    buttons.push(BtnSpec {
+                        rect: RectI::new(rx, start_y + i as i32 * (bh + gap_y), bw, bh),
                         label,
                         action,
                         enabled,
@@ -969,15 +1541,30 @@ impl Menu {
                 }
 
                 let act_y = py + 550;
+                let abw = 132;
+                let agap = 10;
+                let ax0 = px + (pw - (abw * 3 + agap * 2)) / 2;
                 buttons.push(BtnSpec {
-                    rect: RectI::new(px + 78, act_y, 168, 39),
+                    rect: RectI::new(ax0, act_y, abw, 39),
                     label: self.label_or(sys, 15, "OK"),
                     action: BtnAction::ConfirmOptions,
                     enabled: true,
                     selected: false,
                 });
+                let custom_lbl = if self.settings.key_set == KeySet::UserDefined {
+                    self.label_or(sys, 23, "User defined")
+                } else {
+                    self.label_or(sys, 20, "Shortcuts")
+                };
                 buttons.push(BtnSpec {
-                    rect: RectI::new(px + pw - 246, act_y, 168, 39),
+                    rect: RectI::new(ax0 + abw + agap, act_y, abw, 39),
+                    label: custom_lbl,
+                    action: BtnAction::OpenShortcuts,
+                    enabled: true,
+                    selected: self.settings.key_set == KeySet::UserDefined,
+                });
+                buttons.push(BtnSpec {
+                    rect: RectI::new(ax0 + (abw + agap) * 2, act_y, abw, 39),
                     label: self.label_or(sys, 16, "Cancel"),
                     action: BtnAction::CancelOptions,
                     enabled: true,
@@ -1116,6 +1703,272 @@ impl Menu {
                     });
                 }
             }
+            MenuScreen::Profiles => {
+                if let Some(modal) = &self.profile_modal {
+                    match modal {
+                        ProfileModal::Delete { .. } => {
+                            let mw = 460;
+                            let mh = 180;
+                            let mx = (vw - mw) / 2;
+                            let my = (vh - mh) / 2;
+                            let bw = 152;
+                            let bh = 38;
+                            let gap = 24;
+                            let bx = mx + (mw - (bw * 2 + gap)) / 2;
+                            let by = my + mh - bh - 20;
+                            buttons.push(BtnSpec {
+                                rect: RectI::new(bx, by, bw, bh),
+                                label: self.label_or(sys, 330, "Yes"),
+                                action: BtnAction::ProfileModalConfirm,
+                                enabled: true,
+                                selected: false,
+                            });
+                            buttons.push(BtnSpec {
+                                rect: RectI::new(bx + bw + gap, by, bw, bh),
+                                label: self.label_or(sys, 331, "No"),
+                                action: BtnAction::ProfileModalCancel,
+                                enabled: true,
+                                selected: false,
+                            });
+                        }
+                        ProfileModal::New { difficulty, .. } => {
+                            let mw = 480;
+                            let mh = 280;
+                            let mx = (vw - mw) / 2;
+                            let my = (vh - mh) / 2;
+                            let dbw = 126;
+                            let dgap = 12;
+                            let dx0 = mx + (mw - (dbw * 3 + dgap * 2)) / 2;
+                            let dy = my + 166;
+                            for (i, (idx, fb, d)) in [
+                                (34, "Easy", Difficulty::Easy),
+                                (35, "Medium", Difficulty::Medium),
+                                (36, "Hard", Difficulty::Hard),
+                            ]
+                            .into_iter()
+                            .enumerate()
+                            {
+                                buttons.push(BtnSpec {
+                                    rect: RectI::new(dx0 + i as i32 * (dbw + dgap), dy, dbw, 34),
+                                    label: self.label_or(sys, idx, fb),
+                                    action: BtnAction::ProfileModalDifficulty(d),
+                                    enabled: true,
+                                    selected: *difficulty == d,
+                                });
+                            }
+                            let bw = 152;
+                            let bh = 38;
+                            let gap = 24;
+                            let bx = mx + (mw - (bw * 2 + gap)) / 2;
+                            let by = my + mh - bh - 18;
+                            buttons.push(BtnSpec {
+                                rect: RectI::new(bx, by, bw, bh),
+                                label: self.label_or(sys, 15, "OK"),
+                                action: BtnAction::ProfileModalConfirm,
+                                enabled: true,
+                                selected: false,
+                            });
+                            buttons.push(BtnSpec {
+                                rect: RectI::new(bx + bw + gap, by, bw, bh),
+                                label: self.label_or(sys, 16, "Cancel"),
+                                action: BtnAction::ProfileModalCancel,
+                                enabled: true,
+                                selected: false,
+                            });
+                        }
+                        ProfileModal::Rename { .. } => {
+                            let mw = 460;
+                            let mh = 210;
+                            let mx = (vw - mw) / 2;
+                            let my = (vh - mh) / 2;
+                            let bw = 152;
+                            let bh = 38;
+                            let gap = 24;
+                            let bx = mx + (mw - (bw * 2 + gap)) / 2;
+                            let by = my + mh - bh - 18;
+                            buttons.push(BtnSpec {
+                                rect: RectI::new(bx, by, bw, bh),
+                                label: self.label_or(sys, 15, "OK"),
+                                action: BtnAction::ProfileModalConfirm,
+                                enabled: true,
+                                selected: false,
+                            });
+                            buttons.push(BtnSpec {
+                                rect: RectI::new(bx + bw + gap, by, bw, bh),
+                                label: self.label_or(sys, 16, "Cancel"),
+                                action: BtnAction::ProfileModalCancel,
+                                enabled: true,
+                                selected: false,
+                            });
+                        }
+                    }
+                } else {
+                    let panel_w = (vw - 64).min(820);
+                    let panel_h = (vh - 64).min(560);
+                    let px = (vw - panel_w) / 2;
+                    let py = (vh - panel_h) / 2;
+
+                    let left_w = (panel_w * 52) / 100;
+                    let list_x = px + 24;
+                    let list_w = left_w - 32;
+                    let list_y = py + 76;
+                    let row_h = 36;
+                    let gap = 5;
+                    for (idx, _) in self.profiles.iter().take(MAX_PROFILES).enumerate() {
+                        if list_y + idx as i32 * (row_h + gap) + row_h > py + panel_h - 68 {
+                            break;
+                        }
+                        profile_rows.push((
+                            idx,
+                            RectI::new(list_x, list_y + idx as i32 * (row_h + gap), list_w, row_h),
+                        ));
+                    }
+
+                    let has_sel = self.selected_profile < self.profiles.len();
+                    let btn_y = py + panel_h - 56;
+                    let bw = 136;
+                    let bgap = 12;
+                    let bx0 = px + (panel_w - (bw * 5 + bgap * 4)) / 2;
+                    let defs = [
+                        (self.label_or(sys, 5, "Select"), BtnAction::SelectHighlightedProfile, has_sel),
+                        (self.label_or(sys, 6, "New"), BtnAction::OpenNewProfile, self.profiles.len() < MAX_PROFILES),
+                        (self.label_or(sys, 7, "Rename"), BtnAction::OpenRenameProfile, has_sel),
+                        (self.label_or(sys, 8, "Delete"), BtnAction::OpenDeleteProfile, has_sel && self.profiles.len() > 1),
+                        (self.label_or(sys, 17, "Back"), BtnAction::BackToMain, true),
+                    ];
+                    for (i, (label, action, enabled)) in defs.into_iter().enumerate() {
+                        buttons.push(BtnSpec {
+                            rect: RectI::new(bx0 + i as i32 * (bw + bgap), btn_y, bw, 39),
+                            label,
+                            action,
+                            enabled,
+                            selected: false,
+                        });
+                    }
+                }
+            }
+            MenuScreen::Movies => {
+                let panel_w = (vw - 64).min(680);
+                let panel_h = (vh - 64).min(380);
+                let px = (vw - panel_w) / 2;
+                let py = (vh - panel_h) / 2;
+                let mw = 264;
+                let mh = 134;
+                let mgap = 36;
+                let mx0 = px + (panel_w - (mw * 2 + mgap)) / 2;
+                let my = py + 104;
+                buttons.push(BtnSpec {
+                    rect: RectI::new(mx0, my, mw, mh),
+                    label: "Intro".to_string(),
+                    action: BtnAction::PlayIntroMovie,
+                    enabled: true,
+                    selected: false,
+                });
+                buttons.push(BtnSpec {
+                    rect: RectI::new(mx0 + mw + mgap, my, mw, mh),
+                    label: "Outro".to_string(),
+                    action: BtnAction::PlayOutroMovie,
+                    enabled: self.outro_unlocked,
+                    selected: false,
+                });
+                buttons.push(BtnSpec {
+                    rect: RectI::new(px + (panel_w - 180) / 2, py + panel_h - 58, 180, 39),
+                    label: self.label_or(sys, 15, "OK"),
+                    action: BtnAction::BackToMain,
+                    enabled: true,
+                    selected: false,
+                });
+            }
+            MenuScreen::Credits => {
+                // Full-screen scrolling credits (`FUN_0052f540`): click anywhere or press Esc/Space/Enter to exit.
+            }
+            MenuScreen::Shortcuts => {
+                let panel_w = (vw - 64).min(780);
+                let panel_h = (vh - 64).min(620);
+                let px = (vw - panel_w) / 2;
+                let py = (vh - panel_h) / 2;
+
+                // Top preset bar: Modern, Default 1, Default 2, User defined
+                let pbw = 166;
+                let pgap = 10;
+                let px0 = px + (panel_w - (pbw * 4 + pgap * 3)) / 2;
+                let preset_y = py + 72;
+                for (i, (label, ks)) in [
+                    ("Modern".to_string(), KeySet::Wasd),
+                    (self.label_or(sys, 21, "Default 1"), KeySet::Default1),
+                    (self.label_or(sys, 22, "Default 2"), KeySet::Default2),
+                    (self.label_or(sys, 23, "User defined"), KeySet::UserDefined),
+                ]
+                .into_iter()
+                .enumerate()
+                {
+                    buttons.push(BtnSpec {
+                        rect: RectI::new(px0 + i as i32 * (pbw + pgap), preset_y, pbw, 34),
+                        label,
+                        action: BtnAction::ShortcutPreset(ks),
+                        enabled: true,
+                        selected: self.shortcuts_key_set == ks,
+                    });
+                }
+
+                // Scrollable 28-action binding rows (`TEXT 0xF443B[151..=178]`)
+                let list_x = px + 28;
+                let list_w = panel_w - 92;
+                let list_y = py + 118;
+                let list_h = panel_h - 210;
+                let row_h = 34;
+                let gap = 5;
+                let max_rows = ((list_h / (row_h + gap)).max(1) as usize).min(10);
+                let end = (self.shortcuts_scroll + max_rows).min(NUM_ACTIVE_KEYS);
+                for (slot_i, idx) in (self.shortcuts_scroll..end).enumerate() {
+                    shortcut_rows.push((
+                        idx,
+                        RectI::new(list_x, list_y + slot_i as i32 * (row_h + gap), list_w, row_h),
+                    ));
+                }
+
+                let arrow_x = list_x + list_w + 10;
+                buttons.push(BtnSpec {
+                    rect: RectI::new(arrow_x, list_y, 26, 26),
+                    label: String::new(),
+                    action: BtnAction::ScrollShortcutsUp,
+                    enabled: self.shortcuts_scroll > 0,
+                    selected: false,
+                });
+                buttons.push(BtnSpec {
+                    rect: RectI::new(arrow_x, list_y + list_h - 26, 26, 26),
+                    label: String::new(),
+                    action: BtnAction::ScrollShortcutsDown,
+                    enabled: self.shortcuts_scroll + max_rows < NUM_ACTIVE_KEYS,
+                    selected: false,
+                });
+
+                let btn_y = py + panel_h - 56;
+                let bw = 166;
+                let bgap = 16;
+                let bx0 = px + (panel_w - (bw * 3 + bgap * 2)) / 2;
+                buttons.push(BtnSpec {
+                    rect: RectI::new(bx0, btn_y, bw, 39),
+                    label: self.label_or(sys, 15, "OK"),
+                    action: BtnAction::ConfirmShortcuts,
+                    enabled: true,
+                    selected: false,
+                });
+                buttons.push(BtnSpec {
+                    rect: RectI::new(bx0 + bw + bgap, btn_y, bw, 39),
+                    label: "Unbind".to_string(),
+                    action: BtnAction::ClearSelectedShortcut,
+                    enabled: self.shortcuts_selected < NUM_ACTIVE_KEYS,
+                    selected: false,
+                });
+                buttons.push(BtnSpec {
+                    rect: RectI::new(bx0 + (bw + bgap) * 2, btn_y, bw, 39),
+                    label: self.label_or(sys, 16, "Cancel"),
+                    action: BtnAction::CancelShortcuts,
+                    enabled: true,
+                    selected: false,
+                });
+            }
         }
 
         ScreenLayout {
@@ -1124,6 +1977,8 @@ impl Menu {
             toggles,
             mission_rows,
             slot_rows,
+            profile_rows,
+            shortcut_rows,
         }
     }
 
@@ -1152,9 +2007,13 @@ impl Menu {
                 self.draw_mission_select(canvas, tex, tr, sys, &layout, view)?
             }
             MenuScreen::SaveLoad => self.draw_save_load(canvas, tex, tr, sys, &layout, view)?,
+            MenuScreen::Profiles => self.draw_profiles(canvas, tex, tr, sys, &layout, view, tick)?,
+            MenuScreen::Movies => self.draw_movies(canvas, tex, tr, sys, &layout, view)?,
+            MenuScreen::Credits => self.draw_credits(canvas, tex, tr, sys, view)?,
+            MenuScreen::Shortcuts => self.draw_shortcuts(canvas, tex, tr, sys, &layout, view)?,
         }
 
-        if self.draw_cursor {
+        if self.draw_cursor && self.screen != MenuScreen::Credits {
             let cur_id = if self.hover.is_some() { CUR_HOVER_UI } else { CUR_DEFAULT };
             let (mx, my) = (self.mouse_pos.0.round() as i32, self.mouse_pos.1.round() as i32);
             let _ = tex.draw_cursor(canvas, sys, cur_id, mx, my, tick)?;
@@ -1223,6 +2082,35 @@ impl Menu {
         }
 
         self.draw_buttons(canvas, tex, tr, sys, &layout.buttons)?;
+
+        // Compact active-profile status strip at the bottom (`RHMenuMain` `0x52f180..0x52f372`).
+        if let Some(profile) = self.active_profile() {
+            let bar_w = (vw - 48).min(660);
+            let bar_h = 34;
+            let bx = (vw - bar_w) / 2;
+            let by = vh - bar_h - 14;
+            canvas.set_draw_color(Color::RGBA(18, 14, 10, 205));
+            let _ = canvas.fill_rect(FRect::new(bx as f32, by as f32, bar_w as f32, bar_h as f32));
+            canvas.set_draw_color(Color::RGBA(154, 126, 72, 210));
+            let _ = canvas.draw_rect(FRect::new(bx as f32, by as f32, bar_w as f32, bar_h as f32));
+
+            let diff_label = match profile.difficulty {
+                0 => self.label_or(sys, 34, "Easy"),
+                2 => self.label_or(sys, 36, "Hard"),
+                _ => self.label_or(sys, 35, "Medium"),
+            };
+            let money_txt = self.label_or(sys, 63, "Money: £%i").replace("%i", &profile.money.to_string());
+            let prog_lbl = self.label_or(sys, 66, "Progress");
+            let score_lbl = self.label_or(sys, 64, "Score");
+            let summary = format!(
+                "{}  |  {}  |  {}: {}%  |  {}  |  {}: {}",
+                profile.name, diff_label, prog_lbl, profile.progress_pct, money_txt, score_lbl, profile.score
+            );
+            if let Some(font) = sys.font("ActiveShortBriefing").or_else(|| sys.font("PopupScroll")) {
+                let fitted = fit_line(font, &summary, bar_w - 20);
+                draw_centered_in_rect(canvas, tr, font, &fitted, RectI::new(bx + 10, by, bar_w - 20, bar_h))?;
+            }
+        }
         Ok(())
     }
 
@@ -1276,6 +2164,7 @@ impl Menu {
                     BtnAction::SetDifficulty(d) => Some(OptionHelp::Difficulty(d)),
                     BtnAction::SetUpscaleMode(m) => Some(OptionHelp::Filtering(m)),
                     BtnAction::SetKeySet(k) => Some(OptionHelp::Keys(k)),
+                    BtnAction::OpenShortcuts => Some(OptionHelp::Keys(KeySet::UserDefined)),
                     _ => None,
                 };
             }
@@ -1523,6 +2412,473 @@ impl Menu {
         Ok(())
     }
 
+    fn draw_profiles<T: RenderTarget<Context = C>, C>(
+        &self,
+        canvas: &mut Canvas<T>,
+        tex: &mut UiTextures<'_, C>,
+        tr: &mut TextRenderer<'_, C>,
+        sys: &TextSystem,
+        layout: &ScreenLayout,
+        (vw, vh): (i32, i32),
+        tick: u64,
+    ) -> Result<()> {
+        self.draw_full_bg(canvas, tex, sys, vw, vh)?;
+
+        let panel_w = (vw - 64).min(820);
+        let panel_h = (vh - 64).min(560);
+        let px = (vw - panel_w) / 2;
+        let py = (vh - panel_h) / 2;
+
+        canvas.set_draw_color(Color::RGBA(20, 16, 11, 232));
+        let _ = canvas.fill_rect(FRect::new(px as f32, py as f32, panel_w as f32, panel_h as f32));
+        canvas.set_draw_color(Color::RGBA(154, 126, 72, 235));
+        let _ = canvas.draw_rect(FRect::new(px as f32, py as f32, panel_w as f32, panel_h as f32));
+        canvas.set_draw_color(Color::RGBA(82, 66, 38, 220));
+        let _ = canvas.draw_rect(FRect::new(
+            (px + 3) as f32,
+            (py + 3) as f32,
+            (panel_w - 6) as f32,
+            (panel_h - 6) as f32,
+        ));
+
+        if let Some(title_font) = sys
+            .font("MissionTitle")
+            .or_else(|| sys.font("MenuButtonEnabled"))
+        {
+            let title = self.label_or(sys, 1, "Select player");
+            draw_centered_in_rect(canvas, tr, title_font, &title, RectI::new(px, py + 14, panel_w, 40))?;
+        }
+        let _ = tex.draw_pic(canvas, sys, PIC_DIVIDER, (vw - 422) / 2, py + 60)?;
+
+        let list_font = sys
+            .font("ActiveShortBriefing")
+            .or_else(|| sys.font("PopupScroll"));
+        let row_font_sel = sys
+            .font("MenuButtonEnabled")
+            .or(list_font);
+
+        for &(idx, rect) in &layout.profile_rows {
+            let p = &self.profiles[idx];
+            let is_sel = idx == self.selected_profile;
+            let is_hov = self.hover == Some(HoverTarget::ProfileRow(idx));
+            let is_active = p.id == self.active_profile_id;
+
+            let slot = if is_sel { 2 } else if is_hov { 1 } else { 0 };
+            if let Some(ResBody::Masked { slots, .. }) = sys.default_res.get(NPTF_BAR).map(|e| &e.body)
+                && let Some(img) = find_slot(slots, slot).or_else(|| slots.first().map(|(_, i)| i))
+            {
+                tex.draw_res_rect(canvas, NPTF_BAR, slot, img, None, rect.to_frect())?;
+            } else {
+                canvas.set_draw_color(if is_sel {
+                    Color::RGBA(72, 58, 32, 235)
+                } else if is_hov {
+                    Color::RGBA(52, 42, 26, 220)
+                } else {
+                    Color::RGBA(32, 26, 18, 210)
+                });
+                let _ = canvas.fill_rect(rect.to_frect());
+            }
+
+            if is_sel {
+                canvas.set_draw_color(Color::RGBA(246, 212, 98, 240));
+                let _ = canvas.draw_rect(rect.to_frect());
+            } else if is_hov {
+                canvas.set_draw_color(Color::RGBA(175, 146, 86, 190));
+                let _ = canvas.draw_rect(rect.to_frect());
+            }
+
+            let marker = if is_active { "* " } else { "" };
+            let label = format!("{marker}{} ({}%)", p.name, p.progress_pct);
+            let f = if is_sel { row_font_sel } else { list_font };
+            if let Some(font) = f {
+                let fitted = fit_line(font, &label, rect.w - 22);
+                let ty = rect.y + (rect.h - font.height as i32) / 2;
+                tr.draw_line(canvas, font, &fitted, rect.x + 12, ty)?;
+            }
+        }
+
+        // Right-hand detail card for the highlighted profile (`RHMenuMain` `0x52f180..0x52f372`).
+        let left_w = (panel_w * 52) / 100;
+        let rx = px + left_w + 16;
+        let rw = panel_w - left_w - 40;
+        let ry = py + 76;
+        let rh = panel_h - 150;
+        canvas.set_draw_color(Color::RGBA(28, 23, 16, 215));
+        let _ = canvas.fill_rect(FRect::new(rx as f32, ry as f32, rw as f32, rh as f32));
+        canvas.set_draw_color(Color::RGBA(138, 112, 64, 210));
+        let _ = canvas.draw_rect(FRect::new(rx as f32, ry as f32, rw as f32, rh as f32));
+
+        if let Some(p) = self.profiles.get(self.selected_profile) {
+            let mut cy = ry + 16;
+            if let Some(hf) = row_font_sel {
+                let hdr = fit_line(hf, &p.name, rw - 24);
+                tr.draw_line(canvas, hf, &hdr, rx + 14, cy)?;
+                cy += hf.height as i32 + 12;
+            }
+            if let Some(bf) = list_font {
+                let diff = match p.difficulty {
+                    0 => self.label_or(sys, 34, "Easy"),
+                    2 => self.label_or(sys, 36, "Hard"),
+                    _ => self.label_or(sys, 35, "Medium"),
+                };
+                let hh = p.duration_secs / 3600;
+                let mm = (p.duration_secs % 3600) / 60;
+                let lines = [
+                    format!("{}: {diff}", self.label_or(sys, 67, "Difficulty level")),
+                    self.label_or(sys, 63, "Money: £%i").replace("%i", &p.money.to_string()),
+                    format!("{}: {}", self.label_or(sys, 64, "Score"), p.score),
+                    format!("{}: {}%", self.label_or(sys, 65, "Spared lives"), p.spared_pct),
+                    format!("{}: {}%", self.label_or(sys, 66, "Progress"), p.progress_pct),
+                    format!("{}: {hh:02}:{mm:02}", self.label_or(sys, 258, "Game length")),
+                    format!("Folder: {}", p.folder_name()),
+                    if p.outro_unlocked() {
+                        "Outro movie: Unlocked".to_string()
+                    } else {
+                        "Outro movie: Locked".to_string()
+                    },
+                ];
+                for line in lines {
+                    let fitted = fit_line(bf, &line, rw - 24);
+                    tr.draw_line(canvas, bf, &fitted, rx + 14, cy)?;
+                    cy += bf.height as i32 + 8;
+                }
+            }
+        }
+
+        // Modal overlays for New / Rename / Delete (`RHMenuNewPlayer` `0x537a00`, `TEXT[254]`).
+        if let Some(modal) = &self.profile_modal {
+            canvas.set_draw_color(Color::RGBA(0, 0, 0, 160));
+            let _ = canvas.fill_rect(FRect::new(0.0, 0.0, vw as f32, vh as f32));
+            match modal {
+                ProfileModal::Delete { .. } => {
+                    let mw = 460;
+                    let mh = 180;
+                    let mx = (vw - mw) / 2;
+                    let my = (vh - mh) / 2;
+                    canvas.set_draw_color(Color::RGBA(26, 21, 14, 245));
+                    let _ = canvas.fill_rect(FRect::new(mx as f32, my as f32, mw as f32, mh as f32));
+                    canvas.set_draw_color(Color::RGBA(198, 162, 86, 245));
+                    let _ = canvas.draw_rect(FRect::new(mx as f32, my as f32, mw as f32, mh as f32));
+                    let prompt = self.label_or(sys, 254, "Do you want to erase this Player Profile?");
+                    if let Some(font) = row_font_sel.or(list_font) {
+                        let mut ty = my + 26;
+                        for line in wrap_text(font, &prompt, mw - 40).into_iter().take(3) {
+                            draw_centered_in_rect(
+                                canvas,
+                                tr,
+                                font,
+                                &line,
+                                RectI::new(mx + 20, ty, mw - 40, font.height as i32 + 4),
+                            )?;
+                            ty += font.height as i32 + 4;
+                        }
+                    }
+                }
+                ProfileModal::New { name, .. } | ProfileModal::Rename { name, .. } => {
+                    let is_new = matches!(modal, ProfileModal::New { .. });
+                    let mw = if is_new { 480 } else { 460 };
+                    let mh = if is_new { 280 } else { 210 };
+                    let mx = (vw - mw) / 2;
+                    let my = (vh - mh) / 2;
+                    canvas.set_draw_color(Color::RGBA(26, 21, 14, 245));
+                    let _ = canvas.fill_rect(FRect::new(mx as f32, my as f32, mw as f32, mh as f32));
+                    canvas.set_draw_color(Color::RGBA(198, 162, 86, 245));
+                    let _ = canvas.draw_rect(FRect::new(mx as f32, my as f32, mw as f32, mh as f32));
+                    let title = if is_new {
+                        self.label_or(sys, 30, "New player")
+                    } else {
+                        self.label_or(sys, 7, "Rename")
+                    };
+                    if let Some(tf) = sys.font("MissionTitle").or(row_font_sel) {
+                        draw_centered_in_rect(canvas, tr, tf, &title, RectI::new(mx + 20, my + 14, mw - 40, 34))?;
+                    }
+                    if let Some(lf) = list_font {
+                        let name_lbl = self.label_or(sys, 61, "Name");
+                        tr.draw_line(canvas, lf, &name_lbl, mx + 28, my + 60)?;
+                    }
+                    let field_rect = RectI::new(mx + 28, my + 84, mw - 56, 36);
+                    canvas.set_draw_color(Color::RGBA(16, 13, 9, 245));
+                    let _ = canvas.fill_rect(field_rect.to_frect());
+                    canvas.set_draw_color(Color::RGBA(246, 212, 98, 240));
+                    let _ = canvas.draw_rect(field_rect.to_frect());
+                    let caret = if (tick / 12).is_multiple_of(2) { "_" } else { "" };
+                    let display = if name.is_empty() {
+                        format!("{}{caret}", self.label_or(sys, 62, "Anonymous"))
+                    } else {
+                        format!("{name}{caret}")
+                    };
+                    if let Some(ef) = sys.font("EditField").or(row_font_sel).or(list_font) {
+                        let fitted = fit_line(ef, &display, field_rect.w - 16);
+                        let ty = field_rect.y + (field_rect.h - ef.height as i32) / 2;
+                        tr.draw_line(canvas, ef, &fitted, field_rect.x + 10, ty)?;
+                    }
+                    if is_new && let Some(lf) = list_font {
+                        let dlbl = self.label_or(sys, 67, "Difficulty level");
+                        tr.draw_line(canvas, lf, &dlbl, mx + 28, my + 138)?;
+                    }
+                }
+            }
+        }
+
+        self.draw_buttons(canvas, tex, tr, sys, &layout.buttons)?;
+        Ok(())
+    }
+
+    fn draw_movies<T: RenderTarget<Context = C>, C>(
+        &self,
+        canvas: &mut Canvas<T>,
+        tex: &mut UiTextures<'_, C>,
+        tr: &mut TextRenderer<'_, C>,
+        sys: &TextSystem,
+        layout: &ScreenLayout,
+        (vw, vh): (i32, i32),
+    ) -> Result<()> {
+        self.draw_full_bg(canvas, tex, sys, vw, vh)?;
+
+        let panel_w = (vw - 64).min(680);
+        let panel_h = (vh - 64).min(380);
+        let px = (vw - panel_w) / 2;
+        let py = (vh - panel_h) / 2;
+
+        canvas.set_draw_color(Color::RGBA(20, 16, 11, 232));
+        let _ = canvas.fill_rect(FRect::new(px as f32, py as f32, panel_w as f32, panel_h as f32));
+        canvas.set_draw_color(Color::RGBA(154, 126, 72, 235));
+        let _ = canvas.draw_rect(FRect::new(px as f32, py as f32, panel_w as f32, panel_h as f32));
+        canvas.set_draw_color(Color::RGBA(82, 66, 38, 220));
+        let _ = canvas.draw_rect(FRect::new(
+            (px + 3) as f32,
+            (py + 3) as f32,
+            (panel_w - 6) as f32,
+            (panel_h - 6) as f32,
+        ));
+
+        if let Some(title_font) = sys
+            .font("MissionTitle")
+            .or_else(|| sys.font("MenuButtonEnabled"))
+        {
+            let title = self.label_or(sys, 2, "Show movies");
+            draw_centered_in_rect(canvas, tr, title_font, &title, RectI::new(px, py + 16, panel_w, 40))?;
+        }
+        let _ = tex.draw_pic(canvas, sys, PIC_DIVIDER, (vw - 422) / 2, py + 64)?;
+
+        let cap_font = sys
+            .font("MenuButtonEnabled")
+            .or_else(|| sys.font("PopupScroll"));
+        let hint_font = sys
+            .font("ActiveShortBriefing")
+            .or_else(|| sys.font("PopupScroll"));
+
+        for (i, b) in layout.buttons.iter().enumerate() {
+            let state = btn_state(self.hover, self.pressed_btn, i, b);
+            match b.action {
+                BtnAction::PlayIntroMovie | BtnAction::PlayOutroMovie => {
+                    let res_id = if b.action == BtnAction::PlayIntroMovie {
+                        BTTN_MOVIE_INTRO
+                    } else {
+                        BTTN_MOVIE_OUTRO
+                    };
+                    let _ = tex.draw_bttn(canvas, sys, res_id, state, b.rect.x, b.rect.y)?;
+                    if !b.enabled {
+                        canvas.set_draw_color(Color::RGBA(12, 10, 8, 175));
+                        let _ = canvas.fill_rect(b.rect.to_frect());
+                    } else if state == WidgetState::Hover || state == WidgetState::Pressed {
+                        canvas.set_draw_color(Color::RGBA(246, 214, 102, 235));
+                        let _ = canvas.draw_rect(b.rect.to_frect());
+                    }
+                    if let Some(cf) = cap_font {
+                        draw_centered_in_rect(
+                            canvas,
+                            tr,
+                            cf,
+                            &b.label,
+                            RectI::new(b.rect.x, b.rect.y + b.rect.h + 10, b.rect.w, 26),
+                        )?;
+                    }
+                    if !b.enabled && let Some(hf) = hint_font {
+                        draw_centered_in_rect(
+                            canvas,
+                            tr,
+                            hf,
+                            "Complete the campaign to unlock",
+                            RectI::new(b.rect.x, b.rect.y + b.rect.h + 36, b.rect.w, 22),
+                        )?;
+                    }
+                }
+                _ => self.draw_single_button(canvas, tex, tr, sys, b, state)?,
+            }
+        }
+        Ok(())
+    }
+
+    fn draw_credits<T: RenderTarget<Context = C>, C>(
+        &self,
+        canvas: &mut Canvas<T>,
+        tex: &mut UiTextures<'_, C>,
+        tr: &mut TextRenderer<'_, C>,
+        sys: &TextSystem,
+        (vw, vh): (i32, i32),
+    ) -> Result<()> {
+        canvas.set_draw_color(Color::RGB(0, 0, 0));
+        canvas.clear();
+        if let Some(bg) = sys.pic(PIC_MAIN_SPLASH) {
+            let target_h = vh.min((vw as f32 * 0.75).round() as i32);
+            let target_w = (target_h as f32 * (bg.width as f32 / bg.height as f32)).round() as i32;
+            let sx = (vw - target_w) / 2;
+            let sy = (vh - target_h) / 2;
+            tex.draw_res_rect(
+                canvas,
+                PIC_MAIN_SPLASH,
+                0,
+                bg,
+                None,
+                FRect::new(sx as f32, sy as f32, target_w as f32, target_h as f32),
+            )?;
+        }
+        let roll_w = sys.pic(PIC_CREDITS_ROLL).map_or(400, |p| p.width as i32);
+        let x = (vw - roll_w) / 2;
+        let top_y = vh - self.credits_scroll.round() as i32;
+        let _ = tex.draw_tall_pic(canvas, sys, PIC_CREDITS_ROLL, x, top_y, vh)?;
+
+        if let Some(font) = sys.font("ActiveShortBriefing").or_else(|| sys.font("Tooltips")) {
+            let hint = "Click or press Esc to return";
+            let hw = font.measure_line(hint);
+            tr.draw_line(canvas, font, hint, vw - hw - 16, vh - font.height as i32 - 10)?;
+        }
+        Ok(())
+    }
+
+    fn draw_shortcuts<T: RenderTarget<Context = C>, C>(
+        &self,
+        canvas: &mut Canvas<T>,
+        tex: &mut UiTextures<'_, C>,
+        tr: &mut TextRenderer<'_, C>,
+        sys: &TextSystem,
+        layout: &ScreenLayout,
+        (vw, vh): (i32, i32),
+    ) -> Result<()> {
+        if self.return_screen == MenuScreen::Pause {
+            canvas.set_draw_color(Color::RGBA(6, 5, 4, 165));
+            let _ = canvas.fill_rect(FRect::new(0.0, 0.0, vw as f32, vh as f32));
+        } else {
+            self.draw_full_bg(canvas, tex, sys, vw, vh)?;
+        }
+
+        let panel_w = (vw - 64).min(780);
+        let panel_h = (vh - 64).min(620);
+        let px = (vw - panel_w) / 2;
+        let py = (vh - panel_h) / 2;
+
+        canvas.set_draw_color(Color::RGBA(20, 16, 11, 236));
+        let _ = canvas.fill_rect(FRect::new(px as f32, py as f32, panel_w as f32, panel_h as f32));
+        canvas.set_draw_color(Color::RGBA(154, 126, 72, 235));
+        let _ = canvas.draw_rect(FRect::new(px as f32, py as f32, panel_w as f32, panel_h as f32));
+        canvas.set_draw_color(Color::RGBA(82, 66, 38, 220));
+        let _ = canvas.draw_rect(FRect::new(
+            (px + 3) as f32,
+            (py + 3) as f32,
+            (panel_w - 6) as f32,
+            (panel_h - 6) as f32,
+        ));
+
+        if let Some(title_font) = sys
+            .font("MissionTitle")
+            .or_else(|| sys.font("MenuButtonEnabled"))
+        {
+            let title = self.label_or(sys, 20, "Shortcuts");
+            draw_centered_in_rect(canvas, tr, title_font, &title, RectI::new(px, py + 12, panel_w, 38))?;
+        }
+        let _ = tex.draw_pic(canvas, sys, PIC_DIVIDER, (vw - 422) / 2, py + 56)?;
+
+        let list_font = sys
+            .font("ActiveShortBriefing")
+            .or_else(|| sys.font("PopupScroll"));
+        let row_font_sel = sys
+            .font("MenuButtonEnabled")
+            .or(list_font);
+
+        for &(idx, rect) in &layout.shortcut_rows {
+            let is_listen = self.shortcuts_listening == Some(idx);
+            let is_sel = idx == self.shortcuts_selected;
+            let is_hov = self.hover == Some(HoverTarget::ShortcutRow(idx));
+
+            let slot = if is_listen || is_sel { 2 } else if is_hov { 1 } else { 0 };
+            if let Some(ResBody::Masked { slots, .. }) = sys.default_res.get(NPTF_BAR).map(|e| &e.body)
+                && let Some(img) = find_slot(slots, slot).or_else(|| slots.first().map(|(_, i)| i))
+            {
+                tex.draw_res_rect(canvas, NPTF_BAR, slot, img, None, rect.to_frect())?;
+            } else {
+                canvas.set_draw_color(if is_listen {
+                    Color::RGBA(106, 78, 28, 240)
+                } else if is_sel {
+                    Color::RGBA(72, 58, 32, 235)
+                } else if is_hov {
+                    Color::RGBA(52, 42, 26, 220)
+                } else {
+                    Color::RGBA(32, 26, 18, 210)
+                });
+                let _ = canvas.fill_rect(rect.to_frect());
+            }
+
+            if is_listen {
+                canvas.set_draw_color(Color::RGBA(255, 228, 110, 255));
+                let _ = canvas.draw_rect(rect.to_frect());
+            } else if is_sel {
+                canvas.set_draw_color(Color::RGBA(246, 212, 98, 230));
+                let _ = canvas.draw_rect(rect.to_frect());
+            } else if is_hov {
+                canvas.set_draw_color(Color::RGBA(175, 146, 86, 190));
+                let _ = canvas.draw_rect(rect.to_frect());
+            }
+
+            let action_label = BindAction::from_slot(idx)
+                .map(|a| self.label_or(sys, a.text_index(), a.config_key()))
+                .unwrap_or_default();
+            let key_label = if is_listen {
+                "[ Press a key... ]".to_string()
+            } else {
+                key_display_name(self.shortcuts_keys[idx], sys)
+            };
+
+            let f = if is_sel || is_listen { row_font_sel } else { list_font };
+            if let Some(font) = f {
+                let ty = rect.y + (rect.h - font.height as i32) / 2;
+                let left_fit = fit_line(font, &action_label, rect.w - 190);
+                tr.draw_line(canvas, font, &left_fit, rect.x + 12, ty)?;
+                let kw = font.measure_line(&key_label);
+                tr.draw_line(canvas, font, &key_label, rect.x + rect.w - kw - 14, ty)?;
+            }
+        }
+
+        if let Some(sf) = list_font {
+            let status = self
+                .shortcuts_status
+                .as_deref()
+                .unwrap_or("Click an action and press a key to rebind (right-click to unbind).");
+            let fitted = fit_line(sf, status, panel_w - 56);
+            draw_centered_in_rect(
+                canvas,
+                tr,
+                sf,
+                &fitted,
+                RectI::new(px + 28, py + panel_h - 86, panel_w - 56, 24),
+            )?;
+        }
+
+        for (i, b) in layout.buttons.iter().enumerate() {
+            let state = btn_state(self.hover, self.pressed_btn, i, b);
+            match b.action {
+                BtnAction::ScrollShortcutsUp => {
+                    let _ = tex.draw_bttn(canvas, sys, BTN_SCROLL_UP, state, b.rect.x, b.rect.y)?;
+                }
+                BtnAction::ScrollShortcutsDown => {
+                    let _ = tex.draw_bttn(canvas, sys, BTN_SCROLL_DOWN, state, b.rect.x, b.rect.y)?;
+                }
+                _ => self.draw_single_button(canvas, tex, tr, sys, b, state)?,
+            }
+        }
+        Ok(())
+    }
+
     fn draw_mission_select<T: RenderTarget<Context = C>, C>(
         &self,
         canvas: &mut Canvas<T>,
@@ -1764,6 +3120,9 @@ fn option_help(target: OptionHelp) -> &'static str {
         OptionHelp::Keys(KeySet::Default2) => {
             "Original numpad keys: the game's second key set (keyset2.cfg)."
         }
+        OptionHelp::Keys(KeySet::UserDefined) => {
+            "Customize individual key bindings on top of any key set."
+        }
         OptionHelp::Volume => "Drag the knob or click the end buttons to change the volume.",
         OptionHelp::CommentsVolume => {
             "Volume of character voice barks (guards, civilians and heroes)."
@@ -1807,6 +3166,53 @@ fn play_sfx(audio: &mut Option<&mut Audio>, id: u32) {
     if let Some(a) = audio.as_deref_mut() {
         let _ = a.play_menu_sfx(id);
     }
+}
+
+fn keycode_to_profile_char(key: Keycode, keymod: Mod) -> Option<char> {
+    let shift = keymod.intersects(Mod::LSHIFTMOD | Mod::RSHIFTMOD);
+    Some(match key {
+        Keycode::A => if shift { 'A' } else { 'a' },
+        Keycode::B => if shift { 'B' } else { 'b' },
+        Keycode::C => if shift { 'C' } else { 'c' },
+        Keycode::D => if shift { 'D' } else { 'd' },
+        Keycode::E => if shift { 'E' } else { 'e' },
+        Keycode::F => if shift { 'F' } else { 'f' },
+        Keycode::G => if shift { 'G' } else { 'g' },
+        Keycode::H => if shift { 'H' } else { 'h' },
+        Keycode::I => if shift { 'I' } else { 'i' },
+        Keycode::J => if shift { 'J' } else { 'j' },
+        Keycode::K => if shift { 'K' } else { 'k' },
+        Keycode::L => if shift { 'L' } else { 'l' },
+        Keycode::M => if shift { 'M' } else { 'm' },
+        Keycode::N => if shift { 'N' } else { 'n' },
+        Keycode::O => if shift { 'O' } else { 'o' },
+        Keycode::P => if shift { 'P' } else { 'p' },
+        Keycode::Q => if shift { 'Q' } else { 'q' },
+        Keycode::R => if shift { 'R' } else { 'r' },
+        Keycode::S => if shift { 'S' } else { 's' },
+        Keycode::T => if shift { 'T' } else { 't' },
+        Keycode::U => if shift { 'U' } else { 'u' },
+        Keycode::V => if shift { 'V' } else { 'v' },
+        Keycode::W => if shift { 'W' } else { 'w' },
+        Keycode::X => if shift { 'X' } else { 'x' },
+        Keycode::Y => if shift { 'Y' } else { 'y' },
+        Keycode::Z => if shift { 'Z' } else { 'z' },
+        Keycode::_0 => '0',
+        Keycode::_1 => '1',
+        Keycode::_2 => '2',
+        Keycode::_3 => '3',
+        Keycode::_4 => '4',
+        Keycode::_5 => '5',
+        Keycode::_6 => '6',
+        Keycode::_7 => '7',
+        Keycode::_8 => '8',
+        Keycode::_9 => '9',
+        Keycode::Space => ' ',
+        Keycode::Minus => if shift { '_' } else { '-' },
+        Keycode::Period => '.',
+        Keycode::Apostrophe => '\'',
+        _ => return None,
+    })
 }
 
 fn fit_line(font: &crate::formats::bfn::BitmapFont, s: &str, max_w: i32) -> String {
@@ -1982,5 +3388,96 @@ mod tests {
         assert!(menu.pending_confirm());
         assert_eq!(menu.handle_key(Keycode::N, None), None);
         assert!(!menu.pending_confirm());
+    }
+
+    #[test]
+    fn profiles_movies_credits_and_shortcuts_flows() {
+        let Some(gd) = test_game_data() else { return };
+        let sys = TextSystem::load(&gd).unwrap();
+        let mut menu = Menu::new(&gd, &sys).unwrap();
+        menu.set_view_size(1280, 720);
+
+        // 1. Movies: Intro always unlocked; Outro locked until profile.progress_pct >= 100.
+        menu.open(MenuScreen::Movies);
+        assert_eq!(
+            menu.trigger_button(BtnAction::PlayIntroMovie, None),
+            Some(UiAction::PlayMovie("Intro".to_string()))
+        );
+        assert_eq!(menu.trigger_button(BtnAction::PlayOutroMovie, None), None);
+        let mut completed = PlayerProfile::new(0, "Robin", 1);
+        completed.progress_pct = 100;
+        menu.set_profiles(vec![completed], 0);
+        assert!(menu.outro_unlocked);
+        assert_eq!(
+            menu.trigger_button(BtnAction::PlayOutroMovie, None),
+            Some(UiAction::PlayMovie("Outro".to_string()))
+        );
+
+        // 2. Credits: scrolls at 50 px/s and returns to Main on Escape.
+        menu.open(MenuScreen::Credits);
+        assert_eq!(menu.credits_scroll, 0.0);
+        menu.update(2.0);
+        assert!((menu.credits_scroll - 100.0).abs() < 1e-3);
+        menu.handle_key(Keycode::Escape, None);
+        assert_eq!(menu.screen, MenuScreen::Main);
+
+        // 3. Profiles: New player modal captures typed name + difficulty and emits CreateProfile.
+        menu.open(MenuScreen::Profiles);
+        assert_eq!(menu.trigger_button(BtnAction::OpenNewProfile, None), None);
+        assert!(menu.is_capturing_input());
+        assert_eq!(
+            menu.trigger_button(BtnAction::ProfileModalDifficulty(Difficulty::Hard), None),
+            None
+        );
+        let ev = Event::TextInput {
+            timestamp: 0,
+            window_id: 0,
+            text: "Will".to_string(),
+        };
+        assert_eq!(menu.handle_event(&ev, &sys, None), None);
+        assert_eq!(
+            menu.trigger_button(BtnAction::ProfileModalConfirm, None),
+            Some(UiAction::CreateProfile {
+                name: "Will".to_string(),
+                difficulty: Difficulty::Hard,
+            })
+        );
+        assert!(!menu.is_capturing_input());
+
+        // 4. Shortcuts: rebind CrouchDown -> V, reject reserved key Home, commit with OK.
+        menu.open(MenuScreen::Options);
+        menu.open(MenuScreen::Shortcuts);
+        let crouch_slot = BindAction::CrouchDown.slot();
+        menu.shortcuts_listening = Some(crouch_slot);
+        assert!(menu.is_capturing_input());
+        let reserved_ev = Event::KeyDown {
+            timestamp: 0,
+            window_id: 0,
+            keycode: Some(Keycode::Home),
+            scancode: Some(Scancode::Home),
+            keymod: Mod::NOMOD,
+            repeat: false,
+            which: 0,
+            raw: 0,
+        };
+        assert_eq!(menu.handle_event(&reserved_ev, &sys, None), None);
+        assert_eq!(menu.shortcuts_status.as_deref(), Some("Reserved!"));
+
+        menu.shortcuts_listening = Some(crouch_slot);
+        let bind_v = Event::KeyDown {
+            timestamp: 1,
+            window_id: 0,
+            keycode: Some(Keycode::V),
+            scancode: Some(Scancode::V),
+            keymod: Mod::NOMOD,
+            repeat: false,
+            which: 0,
+            raw: 0,
+        };
+        assert_eq!(menu.handle_event(&bind_v, &sys, None), None);
+        assert_eq!(menu.shortcuts_key_set, KeySet::UserDefined);
+        let act = menu.trigger_button(BtnAction::ConfirmShortcuts, None);
+        assert!(matches!(act, Some(UiAction::UpdateSettings(s)) if s.key_set == KeySet::UserDefined && s.custom_keys[crouch_slot] == 0x2f));
+        assert_eq!(menu.screen, MenuScreen::Options);
     }
 }

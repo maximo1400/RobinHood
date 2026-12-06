@@ -401,7 +401,9 @@ Code: `ai/mod.rs` `perceive_items` / `behave_items`; `actions/items.rs`.
   `480 × s` per tick (`BODY_VALUE × PERCEPTION_MULT`). The engine had `100 × s` every 2 ticks (10× slow).
 - **Sight-line corner graze** [I]: H01's raised walkway (area prism 62, top 220) runs 0.8 px inside the
   corner of the rotated wall prism 289, so every guard→body line along it was blocked. `Prism::blocks`
-  ignores ground chords shorter than `MIN_CHORD` = 4 px (`FUN_004f0230`'s edge rule is not traced).
+  ignores ground chords shorter than `MIN_CHORD` = 4 px. Round 28: `FUN_004f0230`'s edge rule is traced and has no
+  tolerance (`FUN_0060a990` segment crossing with inclusive sign tests; blocked when the crossing height lies between
+  the prism's planes), so `MIN_CHORD` is an engine deviation kept for the H01 walkway (`review/inference-audit.md`).
 - **Unreachable body** [I]: when the soldier cannot path to the body (or stops short of it), `Ai::body_alarm`
   makes it call for help (`CALL_RADIUS`) and search from where it stands instead of silently resuming. The
   old behaviour was the "music changes, then they stand there" report.
@@ -619,9 +621,10 @@ around him and sends them searching. Rank is `profile.cpf` section 4 `+0x58` (0 
   cross(bush − guard, heading); alone → `(3, 0x4e CHECKING-AMBUSH-POINT)` with the look anim (element
   `0x86`, `FUN_0043d890`), on DONE back to `0x49`; several uncovered → `0x4c`/`0x4d`, timer 3.
 - Engine **[inf]**: `FUN_00608400` = within 150 px on the same layer; the look lasts 25 ticks.
-- **Hidden hero** **[inf]**: a hero in pose 134–136 on a `BUSH` spot (`Scene::bush_hidden`) has
-  visibility 0, except to a guard fighting him within 60 px or checking that bush (`0x4e`) within
-  120 px, who finds him (`on_view`). No decoded code reads a bush's occupant, so how the original reveals a
-  hidden PC is **[unk]**; the older crouched-in-bush rule (> 20 px) still covers a crouched hero that has
+- **Hidden hero**: a mission-start pose 134 / 136 is posture 0x15 / 0x16 (`FUN_004a1450`), which
+  `FUN_00489680` never sees [bin] (`Scene::ambush_posture`, round 28, `notes/actions.md`). The engine's own
+  crouch-dive (not in Game.exe) keeps the **[inf]** rule: a hero in pose 134–136 on a `BUSH` spot
+  (`Scene::bush_hidden`) has visibility 0, except to a guard fighting him within 60 px or checking that bush
+  (`0x4e`) within 120 px. `0x4bcec0` is the wasp, not a flush-out, so the original has no reveal at all; the older crouched-in-bush rule (> 20 px) still covers a crouched hero that has
   not dived in.
 

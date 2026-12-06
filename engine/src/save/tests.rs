@@ -32,6 +32,9 @@ impl Drop for TempDir {
 fn settings_round_trip() {
     let dir = TempDir::new("settings");
     let path = dir.0.join("nested").join("settings.toml");
+    let mut custom_keys = crate::input::InputBindings::preset_diks(KeySet::Wasd);
+    custom_keys[crate::input::BindAction::CrouchDown.slot()] = 0x2f; // V
+    custom_keys[crate::input::BindAction::Action1.slot()] = 0; // unbound
     let orig = MenuSettings {
         fx_volume: 0.42,
         music_volume: 0.15,
@@ -44,7 +47,8 @@ fn settings_round_trip() {
         auto_continue_melee: false,
         upscale_mode: crate::render::UpscaleMode::Sharp2x,
         difficulty: Difficulty::Hard,
-        key_set: KeySet::Wasd,
+        key_set: KeySet::UserDefined,
+        custom_keys,
     };
     save_settings_to(&path, &orig).unwrap();
     let loaded = load_settings_from(&path).unwrap();
@@ -60,19 +64,91 @@ fn settings_round_trip() {
     assert_eq!(loaded.upscale_mode, orig.upscale_mode);
     assert_eq!(loaded.difficulty, orig.difficulty);
     assert_eq!(loaded.key_set, orig.key_set);
+    assert_eq!(loaded.custom_keys, orig.custom_keys);
 
-    // Omitted new keys keep their safe defaults on legacy files.
+    // Omitted new keys keep their safe defaults on legacy files (v2 and v3).
     let legacy = decode_settings("version = 2\nfx_volume = 0.5\n").unwrap();
     assert!(legacy.auto_continue_melee);
     assert_eq!(legacy.upscale_mode, crate::render::UpscaleMode::Linear);
     assert!((legacy.comments_volume - MenuSettings::default().comments_volume).abs() < 1e-4);
     assert_eq!(legacy.comments_frequency, MenuSettings::default().comments_frequency);
+    assert!(!legacy.has_custom_keys());
+    let v3 = decode_settings("version = 3\ncomments_volume = 0.4\ncomments_frequency = 3\n").unwrap();
+    assert!((v3.comments_volume - 0.4).abs() < 1e-4);
+    assert_eq!(v3.comments_frequency, 3);
+    assert!(!v3.has_custom_keys());
 
     // Unsupported future version is rejected.
     assert!(decode_settings("version = 999\n").is_err());
     // Version-1 "default1" (the old default) migrates to WASD; an explicit v2 choice is kept.
     assert_eq!(decode_settings("version = 1\nkey_set = \"default1\"\n").unwrap().key_set, KeySet::Wasd);
     assert_eq!(decode_settings("version = 2\nkey_set = \"default1\"\n").unwrap().key_set, KeySet::Default1);
+}
+
+#[test]
+fn player_profiles_crud_migration_and_progress() {
+    let dir = TempDir::new("profiles");
+    let data_dir = dir.0.join("data");
+    let cfg_dir = dir.0.join("config");
+    std::fs::create_dir_all(data_dir.join("saves")).unwrap();
+    std::fs::create_dir_all(&cfg_dir).unwrap();
+    std::fs::write(cfg_dir.join("settings.toml"), "version = 3\nfx_volume = 0.33\n").unwrap();
+    std::fs::write(data_dir.join("campaign.toml"), "version = 4\nmoney = 500\n").unwrap();
+    std::fs::write(data_dir.join("saves").join("slot_01.rhsav"), b"dummy").unwrap();
+
+    let idx = data_dir.join("profiles.toml");
+    let root = data_dir.join("profiles");
+
+    // First init creates Profile_000 ("Anonymous") and migrates legacy files into it.
+    let mut store = ProfileStore::load_or_create_in(&idx, &root, Some(&data_dir), Some(&cfg_dir)).unwrap();
+    assert_eq!(store.profiles.len(), 1);
+    assert_eq!(store.active_id, 0);
+    assert_eq!(store.profiles[0].name, DEFAULT_PROFILE_NAME);
+    assert_eq!(store.profiles[0].folder_name(), "Profile_000");
+    assert!(root.join("Profile_000").join("settings.toml").exists());
+    assert!(root.join("Profile_000").join("campaign.toml").exists());
+    assert!(root.join("Profile_000").join("saves").join("slot_01.rhsav").exists());
+
+    // Create a second profile with Hard difficulty -> Profile_001.
+    let p1_id = store.create_in(&root, "  Robin of Locksley  ", 2).unwrap().id;
+    assert_eq!(p1_id, 1);
+    assert_eq!(store.active_id, 1);
+    assert_eq!(store.by_id(1).unwrap().name, "Robin of Locksley");
+    assert_eq!(store.by_id(1).unwrap().difficulty, 2);
+    assert!(root.join("Profile_001").join("settings.toml").exists());
+    let p1_settings = load_settings_from(&root.join("Profile_001").join("settings.toml")).unwrap();
+    assert_eq!(p1_settings.difficulty, Difficulty::Hard);
+
+    // Rename and round-trip through profiles.toml.
+    assert!(store.rename(1, "Lady Marian"));
+    assert!(!store.by_id(1).unwrap().outro_unlocked());
+    store.active_mut().unwrap().progress_pct = 100;
+    assert!(store.by_id(1).unwrap().outro_unlocked());
+    store.save_to(&idx).unwrap();
+
+    let reloaded = ProfileStore::load_or_create_in(&idx, &root, Some(&data_dir), Some(&cfg_dir)).unwrap();
+    assert_eq!(reloaded, store);
+
+    // Deleting active profile removes its folder and selects the first remaining profile.
+    assert!(store.delete_in(&root, 1).unwrap());
+    assert!(!root.join("Profile_001").exists());
+    assert_eq!(store.active_id, 0);
+    // Refuses to delete the last remaining profile.
+    assert!(!store.delete_in(&root, 0).unwrap());
+    assert_eq!(store.profiles.len(), 1);
+
+    // Campaign progress formula (`FUN_00456db0`): HI -> 100%, DD -> 95%.
+    if let Some(gd) = test_game_data() {
+        let mut c = Campaign::load(&gd, 1).unwrap();
+        assert_eq!(campaign_progress_pct(&c), 0);
+        c.done.insert("HA".to_string());
+        let p_ha = campaign_progress_pct(&c);
+        assert!(p_ha > 0 && p_ha < 95, "HA progress={p_ha}");
+        c.done.insert("DD".to_string());
+        assert_eq!(campaign_progress_pct(&c), 95);
+        c.done.insert("HI".to_string());
+        assert_eq!(campaign_progress_pct(&c), 100);
+    }
 }
 
 #[test]

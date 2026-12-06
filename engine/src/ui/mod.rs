@@ -77,8 +77,19 @@ pub enum UiAction {
     SaveSlot(crate::save::SaveSlot),
     /// Load a saved mission from `slot`.
     LoadSlot(crate::save::SaveSlot),
-    /// Apply updated audio/graphics/difficulty/keyset settings from [`MenuScreen::Options`].
+    /// Apply updated audio/graphics/difficulty/keyset settings from [`MenuScreen::Options`] /
+    /// [`MenuScreen::Shortcuts`].
     UpdateSettings(MenuSettings),
+    /// Play a cinematic from [`MenuScreen::Movies`] (`"Intro"` or `"Outro"`).
+    PlayMovie(String),
+    /// Switch active player profile to `id` (`MenuScreen::Profiles`).
+    SelectProfile(u32),
+    /// Create a new player profile (`MenuScreen::Profiles` New modal) and make it active.
+    CreateProfile { name: String, difficulty: Difficulty },
+    /// Rename player profile `id`.
+    RenameProfile { id: u32, name: String },
+    /// Delete player profile `id` and its `Profile_%03i` folder.
+    DeleteProfile(u32),
     /// Leave the active mission and return to [`MenuScreen::Main`].
     QuitToMainMenu,
     /// Exit the application.
@@ -194,6 +205,10 @@ mod tests {
             MenuScreen::Options,
             MenuScreen::MissionSelect,
             MenuScreen::SaveLoad,
+            MenuScreen::Profiles,
+            MenuScreen::Movies,
+            MenuScreen::Credits,
+            MenuScreen::Shortcuts,
         ] {
             menu.open(screen);
             menu.draw(&mut canvas, &mut tex, &mut tr, &sys, 0).unwrap();
