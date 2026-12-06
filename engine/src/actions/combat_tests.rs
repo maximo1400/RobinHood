@@ -1658,3 +1658,37 @@ fn sword_gesture_selects_and_fires_matching_strike_slot() {
 }
 
 
+
+/// A sword-stance knock-down with a KO meter over 40 gets up with 110 and then staggers dazed with
+/// 103 before he can act again (`FUN_00483d90` `0x483f1e..0x483f77`, review R26 P3-2); at 40 or
+/// under, 110 alone.
+#[test]
+fn sword_knock_down_with_ko_over_40_is_dazed_after_getting_up() {
+    for (ko, dazed) in [(60u16, true), (40, false)] {
+        let Some((mut s, h, g)) = h01_guard_a00() else { return };
+        let t0 = AnimTable::new(s.sprites[h].object());
+        if ![ids::FALL_KO_SWORD, ids::GET_UP_SWORD, ids::SWORD_DAZED].iter().all(|&a| t0.has(a)) {
+            return;
+        }
+        let dir = sprite_dir(&s.sprites[h]);
+        s.play(h, 70, dir, false); // sword stance strike: posture Sword
+        s.actions.heroes.get_mut(&h).unwrap().ko_meter = ko;
+        s.knock_flat(h, g, true);
+        assert_eq!(s.sprites[h].anim, ids::FALL_KO_SWORD);
+        let (mut t, mut seen) = (s.actions.now, vec![vec![]]);
+        let mut floored_in_daze = true;
+        for _ in 0..300 {
+            run(&mut s, &mut t, 1, &[h], &mut seen);
+            if s.sprites[h].anim == ids::SWORD_DAZED {
+                floored_in_daze &= s.hero_floored(h);
+            }
+            if !s.hero_floored(h) {
+                break;
+            }
+        }
+        assert!(!s.hero_floored(h), "up again: {:?}", seen[0]);
+        let i = seen[0].iter().position(|&a| a == ids::GET_UP_SWORD).expect("110");
+        assert_eq!(seen[0].get(i + 1) == Some(&ids::SWORD_DAZED), dazed, "ko {ko}: {:?}", seen[0]);
+        assert!(floored_in_daze, "cannot act while dazed");
+    }
+}

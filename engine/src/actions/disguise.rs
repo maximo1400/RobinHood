@@ -209,6 +209,14 @@ impl Scene {
         self.actions.disguise.spies.contains_key(&h)
     }
 
+    /// Hero `h` is between two stable poses of an on-the-spot item: sitting down as or getting up
+    /// out of a beggar (246 / 247), listening (251..253), or going into, out of or onto a leg-up
+    /// ([`Scene::legup_transitioning`]). Such a hero is neither busy nor walking while a move order
+    /// he took waits in the state's `after` goal; QuickActions wait for him.
+    pub fn hero_transitioning(&self, h: usize) -> bool {
+        self.disguise_changing(h) || self.is_spying(h) || self.legup_transitioning(h)
+    }
+
     /// Heroes whose listen scan fired since the last call (drained by the script runtime).
     pub fn take_spy_reveals(&mut self) -> Vec<usize> {
         std::mem::take(&mut self.actions.disguise.reveals)
@@ -302,6 +310,9 @@ impl Scene {
             }
             m.crouched = false;
         }
+        // The item anim replaces the shield pose; a raised shield would replay 171 over it
+        // (`step_shields`) **[inf]**.
+        self.drop_shield(h);
         Ok(())
     }
 

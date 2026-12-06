@@ -16,14 +16,14 @@ pub use music::{
 };
 
 use crate::anim::TICK_MS;
-use crate::formats::fxg::FxgBank;
+use crate::formats::fxg::{FxgBank, FxgNode};
 use crate::formats::loud::{SoundSource, SourceKind};
 use crate::gamedata::{GameData, mode_dir};
 use anyhow::{Context, Result};
 use decode::{AudioBuffer, AudioCodec, decode_bytes, sniff_codec, write_wav_i16};
 use mixer::{Mixer, OUTPUT_CHANNELS, OUTPUT_SAMPLE_RATE, PcmStreamHandle, VoiceId};
 use sdl3::audio::{AudioCallback, AudioFormat, AudioSpec, AudioStream, AudioStreamWithCallback};
-use spatial::{DEFAULT_SFX_MAX_RADIUS, DEFAULT_SFX_MIN_RADIUS, attenuate_2d};
+use spatial::{CULL_VOLUME_THRESHOLD, attenuate_2d, bark_radii_for_zoom, sfx_radii_for_zoom};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -125,6 +125,9 @@ pub struct Audio {
     level_sources: Vec<LevelSourceRuntime>,
     current_music: Option<String>,
     camera_center: (f32, f32),
+    camera_zoom: f32,
+    /// `RHSoundConfig+0x08` comments frequency (`0..=9`); `9` allows all PC comments.
+    comments_frequency: u8,
     rng_state: u64,
 }
 
@@ -180,6 +183,8 @@ impl Audio {
             level_sources: Vec::new(),
             current_music: None,
             camera_center: (0.0, 0.0),
+            camera_zoom: 1.0,
+            comments_frequency: 9,
             rng_state: 0x9E37_79B9_7F4A_7C15,
         })
     }
@@ -206,6 +211,14 @@ impl Audio {
 
     pub fn set_camera_center(&mut self, center: (f32, f32)) {
         self.camera_center = center;
+    }
+
+    pub fn camera_zoom(&self) -> f32 {
+        self.camera_zoom
+    }
+
+    pub fn set_camera_zoom(&mut self, zoom: f32) {
+        self.camera_zoom = zoom.clamp(0.25, 4.0);
     }
 
     pub fn set_seed(&mut self, seed: u64) {
@@ -257,6 +270,25 @@ impl Audio {
         self.mixer.lock().map_or(1.0, |m| m.dialogue_volume)
     }
 
+    pub fn set_comments_volume(&self, vol: f32) {
+        if let Ok(mut m) = self.mixer.lock() {
+            m.comments_volume = vol.clamp(0.0, 2.0);
+        }
+    }
+
+    pub fn comments_volume(&self) -> f32 {
+        self.mixer.lock().map_or(1.0, |m| m.comments_volume)
+    }
+
+    /// Set PC comments frequency (`0..=9`, `Game.exe` `RHSoundConfig+0x08` / `0x49c029`) **[obs]**.
+    pub fn set_comments_frequency(&mut self, freq: u8) {
+        self.comments_frequency = freq.min(9);
+    }
+
+    pub fn comments_frequency(&self) -> u8 {
+        self.comments_frequency
+    }
+
     pub fn active_voices(&self) -> usize {
         self.mixer.lock().map_or(0, |m| m.active_voice_count())
     }
@@ -283,19 +315,50 @@ impl Audio {
         self.gd.find(&overlay_parts)
     }
 
-    /// Play an SFX id from `Robin Hood.fxg` (group random pick or sample), optionally positioned
-    /// in backdrop pixels relative to the current `camera_center`.
-    pub fn play_sfx(&mut self, id: u32, pos: Option<(f32, f32)>) -> Result<Option<VoiceId>> {
-        let r = self.next_rand();
-        let filename = if let Some(sample) = self.fxg_game.pick_sample(id, r) {
-            sample.filename()
-        } else {
+    /// Pick a sample from `fxg_game` honoring type-1 `.fxg` `param` silence slots
+    /// (`Game.exe` `0x5ae40b..0x5ae43c`: rolls `0..(children + param)`, returning `Ok(None)` on silence) **[obs]**.
+    fn pick_fxg_filename(&mut self, id: u32, material: Option<usize>) -> Option<String> {
+        let mut r = self.next_rand();
+        let Some(mut cur) = self.fxg_game.node(id) else {
             let fx = format!("fx_{id:04}.wav");
-            if self.resolve_sound_path(&fx).is_some() {
+            return Some(if self.resolve_sound_path(&fx).is_some() {
                 fx
             } else {
                 format!("snd_{id:03}.wav")
+            });
+        };
+        if let Some(mat) = material
+            && let FxgNode::Group(g) = cur
+            && g.kind == 0
+            && !g.children.is_empty()
+        {
+            cur = &g.children[mat.min(g.children.len() - 1)];
+        }
+        loop {
+            match cur {
+                FxgNode::Sample(s) => return Some(s.filename()),
+                FxgNode::Group(g) => {
+                    if g.children.is_empty() {
+                        return None;
+                    }
+                    let silence = if g.kind == 1 { g.param as usize } else { 0 };
+                    let total = g.children.len() + silence;
+                    let idx = (r as usize) % total;
+                    if idx >= g.children.len() {
+                        return None;
+                    }
+                    r = r.wrapping_mul(6364136223846793005).wrapping_add(1);
+                    cur = &g.children[idx];
+                }
             }
+        }
+    }
+
+    /// Play an SFX id from `Robin Hood.fxg` (group random pick or sample), optionally positioned
+    /// in backdrop pixels relative to the current `camera_center`.
+    pub fn play_sfx(&mut self, id: u32, pos: Option<(f32, f32)>) -> Result<Option<VoiceId>> {
+        let Some(filename) = self.pick_fxg_filename(id, None) else {
+            return Ok(None);
         };
         self.play_named_sfx(&filename, pos, 1.0)
     }
@@ -307,11 +370,8 @@ impl Audio {
         material: usize,
         pos: Option<(f32, f32)>,
     ) -> Result<Option<VoiceId>> {
-        let r = self.next_rand();
-        let filename = if let Some(sample) = self.fxg_game.pick_sample_for_material(id, material, r) {
-            sample.filename()
-        } else {
-            return self.play_sfx(id, pos);
+        let Some(filename) = self.pick_fxg_filename(id, Some(material)) else {
+            return Ok(None);
         };
         self.play_named_sfx(&filename, pos, 1.0)
     }
@@ -344,13 +404,9 @@ impl Audio {
     ) -> Result<Option<VoiceId>> {
         let (gain, pan) = match pos {
             Some(p) => {
-                let sp = attenuate_2d(
-                    self.camera_center,
-                    p,
-                    DEFAULT_SFX_MIN_RADIUS,
-                    DEFAULT_SFX_MAX_RADIUS,
-                );
-                if sp.gain <= 0.001 {
+                let (r0, r1) = sfx_radii_for_zoom(self.camera_zoom);
+                let sp = attenuate_2d(self.camera_center, p, r0, r1);
+                if sp.gain < CULL_VOLUME_THRESHOLD {
                     return Ok(None);
                 }
                 (volume * sp.gain, sp.pan)
@@ -378,7 +434,14 @@ impl Audio {
         Ok(m.play_dialogue_buffer(buf, volume, pan, false))
     }
 
-    /// Play a dialogue/bark WAV through the dialogue bus with optional 2D attenuation & pan.
+    /// Play any audio file by path on disk on the comments/barks bus (`Game.exe` type 5, `RHSoundConfig+0x06`) **[obs]**.
+    pub fn play_comment_file(&mut self, path: &Path, volume: f32, pan: f32) -> Result<VoiceId> {
+        let buf = self.load_buffer(path)?;
+        let mut m = self.mixer.lock().map_err(|_| anyhow::anyhow!("mixer poisoned"))?;
+        Ok(m.play_comment_buffer(buf, volume, pan, false))
+    }
+
+    /// Play a dialogue WAV through the dialogue bus with optional 2D attenuation & pan.
     pub fn play_dialogue_2d(
         &mut self,
         path: &Path,
@@ -387,13 +450,9 @@ impl Audio {
     ) -> Result<Option<VoiceId>> {
         let (gain, pan) = match pos {
             Some(p) => {
-                let sp = attenuate_2d(
-                    self.camera_center,
-                    p,
-                    DEFAULT_SFX_MIN_RADIUS,
-                    DEFAULT_SFX_MAX_RADIUS,
-                );
-                if sp.gain <= 0.001 {
+                let (r0, r1) = bark_radii_for_zoom(self.camera_zoom);
+                let sp = attenuate_2d(self.camera_center, p, r0, r1);
+                if sp.gain < CULL_VOLUME_THRESHOLD {
                     return Ok(None);
                 }
                 (volume * sp.gain, sp.pan)
@@ -404,13 +463,41 @@ impl Audio {
         Ok(Some(vid))
     }
 
-    /// Check whether map point `pos` is within audible 2D SFX/bark range of `camera_center`.
-    pub fn is_audible(&self, pos: (f32, f32)) -> bool {
-        attenuate_2d(self.camera_center, pos, DEFAULT_SFX_MIN_RADIUS, DEFAULT_SFX_MAX_RADIUS).gain
-            > 0.001
+    /// Play an actor bark/exclamation WAV through the comments bus with optional 2D attenuation & pan.
+    pub fn play_comment_2d(
+        &mut self,
+        path: &Path,
+        pos: Option<(f32, f32)>,
+        volume: f32,
+    ) -> Result<Option<VoiceId>> {
+        let (gain, pan) = match pos {
+            Some(p) => {
+                let (r0, r1) = bark_radii_for_zoom(self.camera_zoom);
+                let sp = attenuate_2d(self.camera_center, p, r0, r1);
+                if sp.gain < CULL_VOLUME_THRESHOLD {
+                    return Ok(None);
+                }
+                (volume * sp.gain, sp.pan)
+            }
+            None => (volume, 0.0),
+        };
+        let vid = self.play_comment_file(path, gain, pan)?;
+        Ok(Some(vid))
     }
 
-    /// Play a category-local actor bark (`actor_code`, `situation`) through the dialogue bus.
+    /// Check whether map point `pos` is within audible 2D SFX range of `camera_center`.
+    pub fn is_audible(&self, pos: (f32, f32)) -> bool {
+        let (r0, r1) = sfx_radii_for_zoom(self.camera_zoom);
+        attenuate_2d(self.camera_center, pos, r0, r1).gain >= CULL_VOLUME_THRESHOLD
+    }
+
+    /// Check whether map point `pos` is within audible 2D bark/comment range of `camera_center` (`Game.exe` `0x5b2f30`) **[obs]**.
+    pub fn is_bark_audible(&self, pos: (f32, f32)) -> bool {
+        let (r0, r1) = bark_radii_for_zoom(self.camera_zoom);
+        attenuate_2d(self.camera_center, pos, r0, r1).gain >= CULL_VOLUME_THRESHOLD
+    }
+
+    /// Play a category-local actor bark (`actor_code`, `situation`) through the comments bus.
     pub fn play_bark(
         &mut self,
         actor_code: &str,
@@ -420,11 +507,11 @@ impl Audio {
         let Some(path) = self.barks.as_ref().and_then(|b| b.pick(actor_code, situation)) else {
             return Ok(None);
         };
-        self.play_dialogue_2d(&path, pos, 1.0)
+        self.play_comment_2d(&path, pos, 1.0)
     }
 
     /// Play an actor bark using `Game.exe`'s global NPC ID (`0..119`) or PC ID (`0..31`) through
-    /// the dialogue bus.
+    /// the comments bus.
     pub fn play_bark_global(
         &mut self,
         actor_code: &str,
@@ -438,7 +525,7 @@ impl Audio {
         else {
             return Ok(None);
         };
-        self.play_dialogue_2d(&path, pos, 1.0)
+        self.play_comment_2d(&path, pos, 1.0)
     }
 
     /// Resolve a mission dialogue WAV path (`Dialogues\DLG_*.wav` or bare filename) under
@@ -529,16 +616,8 @@ impl Audio {
         pos: Option<(f32, f32)>,
         volume: f32,
     ) -> Result<Option<VoiceId>> {
-        let r = self.next_rand();
-        let filename = if let Some(sample) = self.fxg_game.pick_sample(id, r) {
-            sample.filename()
-        } else {
-            let fx = format!("fx_{id:04}.wav");
-            if self.resolve_sound_path(&fx).is_some() {
-                fx
-            } else {
-                format!("snd_{id:03}.wav")
-            }
+        let Some(filename) = self.pick_fxg_filename(id, None) else {
+            return Ok(None);
         };
         self.play_named_sfx(&filename, pos, volume)
     }
@@ -1141,21 +1220,33 @@ mod tests {
         let mut audio = Audio::new_offline(&gd).unwrap();
         assert!(audio.barks().is_some(), "Barks should load from game data");
 
-        // Dialogue volume controls bark & mission dialogue WAVs independently of SFX volume.
+        // Comments volume controls actor barks independently of SFX & dialogue volume.
         audio.set_sfx_volume(1.0);
-        audio.set_dialogue_volume(0.0);
+        audio.set_dialogue_volume(1.0);
+        audio.set_comments_volume(0.0);
         let b_vid = audio.play_bark("PCRH", 11, None).unwrap().expect("PCRH E11 playable");
         assert!(audio.is_voice_playing(b_vid));
         let silent = audio.render_frames(FRAMES_PER_TICK * 2);
-        assert!(silent.iter().all(|&s| s.abs() < 1e-6), "dialogue_volume=0 must mute barks");
+        assert!(silent.iter().all(|&s| s.abs() < 1e-6), "comments_volume=0 must mute barks");
 
-        audio.set_dialogue_volume(0.8);
-        assert!((audio.dialogue_volume() - 0.8).abs() < 1e-6);
+        audio.set_comments_volume(0.75);
+        assert!((audio.comments_volume() - 0.75).abs() < 1e-6);
+        let b_loud = audio.render_frames(FRAMES_PER_TICK * 4);
+        assert!(b_loud.iter().any(|&s| s.abs() > 0.01), "comments_volume=0.75 must unmute barks");
+        audio.stop_voice(b_vid);
+
+        // Dialogue volume controls spoken mission dialogues independently of comments volume.
+        audio.set_dialogue_volume(0.0);
         let d_vid = audio
             .play_dialog_wav("Dialogues\\DLG_HE_D00_S00_Robin.wav")
             .unwrap()
             .expect("H05 dialogue WAV should resolve and play");
         assert!(audio.is_voice_playing(d_vid));
+        let dlg_silent = audio.render_frames(FRAMES_PER_TICK * 2);
+        assert!(dlg_silent.iter().all(|&s| s.abs() < 1e-6), "dialogue_volume=0 must mute dialogues");
+
+        audio.set_dialogue_volume(0.8);
+        assert!((audio.dialogue_volume() - 0.8).abs() < 1e-6);
         let spoken = audio.render_frames(FRAMES_PER_TICK * 10);
         let peak = spoken.iter().fold(0.0f32, |m, &s| m.max(s.abs()));
         assert!(peak > 0.01 && peak <= 1.0, "unexpected dialogue peak {peak}");

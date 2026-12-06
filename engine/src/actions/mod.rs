@@ -2961,6 +2961,10 @@ impl Scene {
         }
         let moving = s.motion.as_deref().is_some_and(|m| m.is_moving());
         if moving {
+            // Crouching or standing changes the posture: a raised shield is put away (the
+            // non-moving branch lowers it with 173 through `shield_before_steps`), else the bearer
+            // would crouch-walk and stand back up in 171 on arrival **[inf]**.
+            self.drop_shield(h);
             let now = self.actions.now;
             let s = &mut self.sprites[h];
             let obj = &s.rhs.objects[s.object];
@@ -3701,6 +3705,21 @@ impl Scene {
         let t = AnimTable::new(self.sprites[i].object());
         let first = sword::get_up_for_fall(fall);
         [first, ids::GET_UP].into_iter().find(|&a| t.has(a))
+    }
+
+    /// End of get-up `finished` on sprite `i`: after the sword-stance get-up (110) a KO meter over
+    /// [`sword::DAZED_KO_METER`] queues the dazed stagger 103 (`FUN_00483d90` `0x483f1e..0x483f77`),
+    /// during which he cannot act. Returns the tick it ends. Game.exe queues 103 with the fall; the
+    /// engine reads the meter when 110 ends **[inf]**.
+    fn dazed_after_get_up(&mut self, i: usize, finished: u16, ko_meter: u16, dir: u8, tick: u64) -> Option<u64> {
+        if finished != ids::GET_UP_SWORD
+            || ko_meter <= sword::DAZED_KO_METER
+            || !AnimTable::new(self.sprites[i].object()).has(ids::SWORD_DAZED)
+        {
+            return None;
+        }
+        let len = self.play(i, ids::SWORD_DAZED, dir, true);
+        Some(tick + len.max(1))
     }
 
     /// Knocked-down hero `h` gets up from the fall `fall` now.
@@ -5217,6 +5236,17 @@ impl Scene {
         if let Some(at) = hero.recover_at
             && tick >= at
         {
+            let (active, rising, ko) = (hero.state == Some(NpcState::Active), hero.rising, hero.ko_meter);
+            if active
+                && rising == Some(ids::GET_UP_SWORD)
+                && let Some(end) = self.dazed_after_get_up(h, ids::GET_UP_SWORD, ko, sprite_dir(&self.sprites[h]), tick)
+            {
+                let x = self.actions.heroes.get_mut(&h).unwrap();
+                x.rising = Some(ids::SWORD_DAZED);
+                x.recover_at = Some(end);
+                return;
+            }
+            let hero = &self.actions.heroes[&h];
             let active = hero.state == Some(NpcState::Active);
             let was_rising = hero.rising.is_some();
             let hero = self.actions.heroes.get_mut(&h).unwrap();
@@ -5488,13 +5518,19 @@ impl Scene {
                     self.actions.npcs.get_mut(&i).unwrap().recover_at = Some(tick + len.max(1));
                     continue;
                 }
+                if !self.actions.npcs[&i].down()
+                    && let Some(end) = self.dazed_after_get_up(i, cur_anim, self.actions.npcs[&i].ko_meter, dir, tick)
+                {
+                    self.actions.npcs.get_mut(&i).unwrap().recover_at = Some(end);
+                    continue;
+                }
                 if self.actions.npcs[&i].netted.is_some() {
                     // Still under the net: struggle on, the AI stays held.
                     self.play(i, ids::NETTED, dir, false);
                     continue;
                 }
                 let was_stung = self.sprites.get(i).is_some_and(|s| s.anim == ids::STUNG);
-                if sword::is_get_up_anim(cur_anim) {
+                if sword::is_get_up_anim(cur_anim) || cur_anim == ids::SWORD_DAZED {
                     // Up again after a fall: a knock-down strike cannot floor him straight back
                     // (the "falling loop" under auto-continue melee) **[inf]**.
                     self.actions.npc_knock_grace.insert(i, tick + KNOCK_GRACE_TICKS);

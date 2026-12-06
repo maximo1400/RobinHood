@@ -62,12 +62,21 @@ pub enum KeySet {
     Default2,
 }
 
+/// Default PC comments frequency notch (`0..=9`, `Game.exe` `RHSoundConfig::ctor` `0x5b2138`) **[obs]**.
+pub const DEFAULT_COMMENTS_FREQUENCY: u8 = 5;
+/// Maximum PC comments frequency notch (`Game.exe` `RHMenuSound` `0x542d1b`, 10 steps `0..=9`) **[obs]**.
+pub const MAX_COMMENTS_FREQUENCY: u8 = 9;
+
 /// Persistent audio/graphics/difficulty/keyset settings edited in [`MenuScreen::Options`].
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct MenuSettings {
     pub fx_volume: f32,
     pub music_volume: f32,
     pub dialogue_volume: f32,
+    /// Actor voice-bark volume (`Level.res TEXT 0xf443b[59]`, `RHSoundConfig+0x06`) **[obs]**.
+    pub comments_volume: f32,
+    /// Hero voice-bark frequency tier `0..=9` (`Level.res TEXT 0xf443b[60]`, `RHSoundConfig+0x08`) **[obs]**.
+    pub comments_frequency: u8,
     pub transparent_shadows: bool,
     pub alpha_fov: bool,
     pub display_outlines: bool,
@@ -83,6 +92,8 @@ impl Default for MenuSettings {
             fx_volume: 0.85,
             music_volume: 0.70,
             dialogue_volume: 0.90,
+            comments_volume: 0.90,
+            comments_frequency: DEFAULT_COMMENTS_FREQUENCY,
             transparent_shadows: true,
             alpha_fov: true,
             display_outlines: true,
@@ -143,6 +154,8 @@ enum SliderId {
     Fx,
     Music,
     Dialogue,
+    CommentsVolume,
+    CommentsFrequency,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -702,6 +715,11 @@ impl Menu {
             SliderId::Fx => self.settings.fx_volume = v,
             SliderId::Music => self.settings.music_volume = v,
             SliderId::Dialogue => self.settings.dialogue_volume = v,
+            SliderId::CommentsVolume => self.settings.comments_volume = v,
+            SliderId::CommentsFrequency => {
+                self.settings.comments_frequency =
+                    ((v * MAX_COMMENTS_FREQUENCY as f32).round() as u8).min(MAX_COMMENTS_FREQUENCY);
+            }
         }
     }
 
@@ -825,7 +843,7 @@ impl Menu {
             }
             MenuScreen::Options => {
                 let pw = 520;
-                let ph = 640;
+                let ph = 676;
                 let px = (vw - pw) / 2;
                 let py = (vh - ph) / 2;
                 let sx = px + 244;
@@ -834,48 +852,61 @@ impl Menu {
                 sliders.push(SliderSpec {
                     id: SliderId::Fx,
                     label: self.label_or(sys, 56, "FX volume"),
-                    rect: RectI::new(sx, py + 106, sw, 26),
+                    rect: RectI::new(sx, py + 100, sw, 26),
                     value: self.settings.fx_volume,
                 });
                 sliders.push(SliderSpec {
                     id: SliderId::Music,
                     label: self.label_or(sys, 58, "Music volume"),
-                    rect: RectI::new(sx, py + 140, sw, 26),
+                    rect: RectI::new(sx, py + 130, sw, 26),
                     value: self.settings.music_volume,
                 });
                 sliders.push(SliderSpec {
                     id: SliderId::Dialogue,
                     label: self.label_or(sys, 57, "Dialogue volume"),
-                    rect: RectI::new(sx, py + 174, sw, 26),
+                    rect: RectI::new(sx, py + 160, sw, 26),
                     value: self.settings.dialogue_volume,
+                });
+                sliders.push(SliderSpec {
+                    id: SliderId::CommentsVolume,
+                    label: self.label_or(sys, 59, "Comments volume"),
+                    rect: RectI::new(sx, py + 190, sw, 26),
+                    value: self.settings.comments_volume,
+                });
+                sliders.push(SliderSpec {
+                    id: SliderId::CommentsFrequency,
+                    label: self.label_or(sys, 60, "Comments frequency"),
+                    rect: RectI::new(sx, py + 220, sw, 26),
+                    value: (self.settings.comments_frequency.min(MAX_COMMENTS_FREQUENCY) as f32)
+                        / MAX_COMMENTS_FREQUENCY as f32,
                 });
 
                 toggles.push(ToggleSpec {
                     id: ToggleId::TransparentShadows,
                     label: self.label_or(sys, 48, "Transparent shadows"),
-                    rect: RectI::new(sx + 162, py + 236, 44, 38),
+                    rect: RectI::new(sx + 162, py + 278, 44, 34),
                     checked: self.settings.transparent_shadows,
                 });
                 toggles.push(ToggleSpec {
                     id: ToggleId::AlphaFov,
                     label: self.label_or(sys, 47, "Alpha field of vision"),
-                    rect: RectI::new(sx + 162, py + 274, 44, 38),
+                    rect: RectI::new(sx + 162, py + 312, 44, 34),
                     checked: self.settings.alpha_fov,
                 });
                 toggles.push(ToggleSpec {
                     id: ToggleId::DisplayOutlines,
                     label: self.label_or(sys, 168, "Display outlines"),
-                    rect: RectI::new(sx + 162, py + 312, 44, 38),
+                    rect: RectI::new(sx + 162, py + 346, 44, 34),
                     checked: self.settings.display_outlines,
                 });
                 toggles.push(ToggleSpec {
                     id: ToggleId::AutoContinueMelee,
                     label: "Auto-continue melee".to_string(),
-                    rect: RectI::new(sx + 162, py + 350, 44, 38),
+                    rect: RectI::new(sx + 162, py + 380, 44, 34),
                     checked: self.settings.auto_continue_melee,
                 });
 
-                let diff_y = py + 394;
+                let diff_y = py + 422;
                 let dbw = 128;
                 let dx0 = px + (pw - (dbw * 3 + 20)) / 2;
                 for (i, (idx, fb, d)) in [
@@ -895,7 +926,7 @@ impl Menu {
                     });
                 }
 
-                let filter_y = py + 436;
+                let filter_y = py + 464;
                 let fbw = 88;
                 let fgap = 6;
                 let fx0 = px + 460 - (fbw * 3 + fgap * 2);
@@ -916,7 +947,7 @@ impl Menu {
                     });
                 }
 
-                let ks_y = py + 480;
+                let ks_y = py + 506;
                 let kbw = 150;
                 let gap = 5;
                 let kx0 = px + pw - 20 - (kbw * 3 + gap * 2);
@@ -937,7 +968,7 @@ impl Menu {
                     });
                 }
 
-                let act_y = py + 524;
+                let act_y = py + 550;
                 buttons.push(BtnSpec {
                     rect: RectI::new(px + 78, act_y, 168, 39),
                     label: self.label_or(sys, 15, "OK"),
@@ -1249,11 +1280,18 @@ impl Menu {
                 };
             }
         }
-        layout
-            .sliders
-            .iter()
-            .any(|sl| RectI::new(px + 50, sl.rect.y, sl.rect.x + sl.rect.w - (px + 50), sl.rect.h).contains(mx, my))
-            .then_some(OptionHelp::Volume)
+        for sl in &layout.sliders {
+            if RectI::new(px + 50, sl.rect.y, sl.rect.x + sl.rect.w - (px + 50), sl.rect.h)
+                .contains(mx, my)
+            {
+                return Some(match sl.id {
+                    SliderId::CommentsVolume => OptionHelp::CommentsVolume,
+                    SliderId::CommentsFrequency => OptionHelp::CommentsFrequency,
+                    SliderId::Fx | SliderId::Music | SliderId::Dialogue => OptionHelp::Volume,
+                });
+            }
+        }
+        None
     }
 
     fn draw_options<T: RenderTarget<Context = C>, C>(
@@ -1273,10 +1311,10 @@ impl Menu {
         }
 
         let pw = 520;
-        let ph = 640;
+        let ph = 676;
         let px = (vw - pw) / 2;
         let py = (vh - ph) / 2;
-        // Stretch wide scroll 0xa2 (496x200) cleanly to 520x600 (or 496 centered)
+        // Stretch wide scroll 0xa2 (496x200) cleanly to 520x676 (or 496 centered)
         let scroll_x = (vw - 496) / 2;
         let _ = tex.draw_vertical_parchment(canvas, sys, PIC_WIDE_SCROLL, scroll_x, py, ph as u32)?;
 
@@ -1293,7 +1331,7 @@ impl Menu {
                 RectI::new(px + 40, py + 24, pw - 80, 38),
             )?;
         }
-        let _ = tex.draw_pic(canvas, sys, PIC_DIVIDER, (vw - 422) / 2, py + 66)?;
+        let _ = tex.draw_pic(canvas, sys, PIC_DIVIDER, (vw - 422) / 2, py + 64)?;
 
         let label_font = sys
             .font("PopupScroll")
@@ -1304,7 +1342,7 @@ impl Menu {
 
         if let Some(sf) = sec_font {
             let sounds_hdr = self.label_or(sys, 19, "Sounds");
-            tr.draw_line(canvas, sf, &sounds_hdr, px + 56, py + 78)?;
+            tr.draw_line(canvas, sf, &sounds_hdr, px + 56, py + 74)?;
         }
         for sl in &layout.sliders {
             if let Some(lf) = label_font {
@@ -1315,14 +1353,14 @@ impl Menu {
             tex.draw_slider(canvas, sys, SLID_OPTIONS, sl.rect, sl.value, active)?;
         }
 
-        let _ = tex.draw_pic(canvas, sys, PIC_DIVIDER, (vw - 422) / 2, py + 208)?;
+        let _ = tex.draw_pic(canvas, sys, PIC_DIVIDER, (vw - 422) / 2, py + 250)?;
         if let Some(sf) = sec_font {
             let gfx_hdr = self.label_or(sys, 18, "Graphics");
-            tr.draw_line(canvas, sf, &gfx_hdr, px + 56, py + 218)?;
+            tr.draw_line(canvas, sf, &gfx_hdr, px + 56, py + 258)?;
         }
         for tg in &layout.toggles {
             if let Some(lf) = label_font {
-                tr.draw_line(canvas, lf, &tg.label, px + 60, tg.rect.y + 10)?;
+                tr.draw_line(canvas, lf, &tg.label, px + 60, tg.rect.y + 8)?;
             }
             let state = if self.hover == Some(HoverTarget::Toggle(tg.id)) {
                 WidgetState::Hover
@@ -1332,9 +1370,9 @@ impl Menu {
             let _ = tex.draw_rdo(canvas, sys, RDO_WAX, tg.checked, state, (tg.rect.x, tg.rect.y - 4))?;
         }
         if let Some(lf) = label_font {
-            tr.draw_line(canvas, lf, "Filtering", px + 60, py + 444)?;
+            tr.draw_line(canvas, lf, "Filtering", px + 60, py + 472)?;
             let ks_lbl = self.label_or(sys, 20, "Shortcuts");
-            tr.draw_line(canvas, lf, &ks_lbl, px + 60, py + 488)?;
+            tr.draw_line(canvas, lf, &ks_lbl, px + 60, py + 514)?;
         }
 
         self.draw_buttons(canvas, tex, tr, sys, &layout.buttons)?;
@@ -1344,7 +1382,7 @@ impl Menu {
             let help = self.options_help_target(layout, px).map(option_help).filter(|t| !t.is_empty());
             let text = help.unwrap_or("Point at an option for a short explanation.");
             let lines = crate::text::wrap_text(lf, text, pw - 120);
-            let y0 = py + 572;
+            let y0 = py + 598;
             for (i, line) in lines.iter().take(2).enumerate() {
                 let w = lf.measure_line(line);
                 tr.draw_line(canvas, lf, line, px + (pw - w) / 2, y0 + i as i32 * (lf.height as i32 + 1))?;
@@ -1727,6 +1765,12 @@ fn option_help(target: OptionHelp) -> &'static str {
             "Original numpad keys: the game's second key set (keyset2.cfg)."
         }
         OptionHelp::Volume => "Drag the knob or click the end buttons to change the volume.",
+        OptionHelp::CommentsVolume => {
+            "Volume of character voice barks (guards, civilians and heroes)."
+        }
+        OptionHelp::CommentsFrequency => {
+            "How often heroes speak comments: 0 = silent, 5 = combat/status, 9 = all clicks and orders."
+        }
     }
 }
 
@@ -1738,6 +1782,8 @@ enum OptionHelp {
     Filtering(crate::render::UpscaleMode),
     Keys(KeySet),
     Volume,
+    CommentsVolume,
+    CommentsFrequency,
 }
 
 fn btn_state(

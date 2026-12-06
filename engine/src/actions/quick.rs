@@ -38,12 +38,43 @@ pub enum QuickCommand {
     Action { hero: usize, order: Order, target: usize },
     Context { hero: usize, target: usize, modifier: bool },
     Collect { hero: usize, scroll: usize },
+    /// An armed item aimed at a ground point (purse, net, wasps, shield point) or used on oneself
+    /// (whistle, food, ale, leg-up, disguise, spy): `at` is the clicked map point.
+    ActionAt { hero: usize, order: Order, at: (f32, f32) },
+    /// A bow shot at a shootable `BOOM` target (`targets` index).
+    ShootTarget { hero: usize, target: usize },
+    /// Walk to and pick up a bonus.
+    Bonus { hero: usize, bonus: usize },
+    /// Put down the carried body.
+    Drop { hero: usize },
+    /// Crouch (true) or get up (false).
+    Crouch { hero: usize, crouch: bool },
+    /// Walk to `target` in walk area `area` (a jump-arrow / ladder click, possibly on another layer).
+    MoveInto { hero: usize, area: usize, target: (f32, f32), run: bool },
+    /// Walk through door link `link`.
+    Door { hero: usize, link: usize, run: bool },
+    /// Walk to and use `BOOM` target `target` (lever, kick, handle…).
+    Interact { hero: usize, target: usize },
+    /// Climb onto Little John `base`'s cupped hands.
+    Mount { hero: usize, base: usize },
 }
 
 impl QuickCommand {
     pub fn hero(&self) -> usize {
         match *self {
-            Self::Move { hero, .. } | Self::Action { hero, .. } | Self::Context { hero, .. } | Self::Collect { hero, .. } => hero,
+            Self::Move { hero, .. }
+            | Self::Action { hero, .. }
+            | Self::Context { hero, .. }
+            | Self::Collect { hero, .. }
+            | Self::ActionAt { hero, .. }
+            | Self::ShootTarget { hero, .. }
+            | Self::Bonus { hero, .. }
+            | Self::Drop { hero }
+            | Self::Crouch { hero, .. }
+            | Self::MoveInto { hero, .. }
+            | Self::Door { hero, .. }
+            | Self::Interact { hero, .. }
+            | Self::Mount { hero, .. } => hero,
         }
     }
 }
@@ -207,10 +238,14 @@ impl QuickActions {
     }
 
     /// Next commands to carry out: the head of each hero's queue once he has finished the previous one.
+    /// A hero still sitting down / getting up out of a disguise, kneeling for a listen or going in or
+    /// out of a leg-up ([`Scene::hero_transitioning`]) has not finished: those anims hold a deferred
+    /// walk with no steps and no path.
     pub fn next(&mut self, scene: &Scene) -> Vec<QuickCommand> {
         self.next_when(|hero| {
             scene.actions.heroes.get(&hero).is_some_and(|h| h.busy())
                 || scene.sprites.get(hero).and_then(|s| s.motion.as_deref()).is_some_and(|m| m.is_moving())
+                || scene.hero_transitioning(hero)
         })
     }
 
@@ -230,7 +265,9 @@ impl QuickActions {
         out
     }
 
-    /// Stop hero `h`'s running QuickAction (one of its orders failed).
+    /// Stop hero `h`'s running QuickAction: one of its orders failed, or the player gave him a
+    /// direct order (the sequence sits in the PC's own order queue, `FUN_004904c0` → `0x58a3d0`,
+    /// which a new order replaces **[inf]**).
     pub fn abort(&mut self, h: usize) {
         self.playback.remove(&h);
         self.issued.remove(&h);
@@ -310,6 +347,54 @@ fn write_command(w: &mut BinWriter, c: &QuickCommand) {
             w.usize(hero);
             w.usize(scroll);
         }
+        QuickCommand::ActionAt { hero, order, at } => {
+            w.u8(4);
+            w.usize(hero);
+            w.u8(order.tag());
+            w.f32_pair(at);
+        }
+        QuickCommand::ShootTarget { hero, target } => {
+            w.u8(5);
+            w.usize(hero);
+            w.usize(target);
+        }
+        QuickCommand::Bonus { hero, bonus } => {
+            w.u8(6);
+            w.usize(hero);
+            w.usize(bonus);
+        }
+        QuickCommand::Drop { hero } => {
+            w.u8(7);
+            w.usize(hero);
+        }
+        QuickCommand::Crouch { hero, crouch } => {
+            w.u8(8);
+            w.usize(hero);
+            w.bool(crouch);
+        }
+        QuickCommand::MoveInto { hero, area, target, run } => {
+            w.u8(9);
+            w.usize(hero);
+            w.usize(area);
+            w.f32_pair(target);
+            w.bool(run);
+        }
+        QuickCommand::Door { hero, link, run } => {
+            w.u8(10);
+            w.usize(hero);
+            w.usize(link);
+            w.bool(run);
+        }
+        QuickCommand::Interact { hero, target } => {
+            w.u8(11);
+            w.usize(hero);
+            w.usize(target);
+        }
+        QuickCommand::Mount { hero, base } => {
+            w.u8(12);
+            w.usize(hero);
+            w.usize(base);
+        }
     }
 }
 
@@ -319,6 +404,15 @@ fn read_command(r: &mut BinReader<'_>) -> anyhow::Result<QuickCommand> {
         1 => QuickCommand::Action { hero: r.usize()?, order: Order::from_tag(r.u8()?)?, target: r.usize()? },
         2 => QuickCommand::Context { hero: r.usize()?, target: r.usize()?, modifier: r.bool()? },
         3 => QuickCommand::Collect { hero: r.usize()?, scroll: r.usize()? },
+        4 => QuickCommand::ActionAt { hero: r.usize()?, order: Order::from_tag(r.u8()?)?, at: r.f32_pair()? },
+        5 => QuickCommand::ShootTarget { hero: r.usize()?, target: r.usize()? },
+        6 => QuickCommand::Bonus { hero: r.usize()?, bonus: r.usize()? },
+        7 => QuickCommand::Drop { hero: r.usize()? },
+        8 => QuickCommand::Crouch { hero: r.usize()?, crouch: r.bool()? },
+        9 => QuickCommand::MoveInto { hero: r.usize()?, area: r.usize()?, target: r.f32_pair()?, run: r.bool()? },
+        10 => QuickCommand::Door { hero: r.usize()?, link: r.usize()?, run: r.bool()? },
+        11 => QuickCommand::Interact { hero: r.usize()?, target: r.usize()? },
+        12 => QuickCommand::Mount { hero: r.usize()?, base: r.usize()? },
         t => anyhow::bail!("bad QuickCommand tag {t}"),
     })
 }
@@ -424,6 +518,19 @@ mod tests {
         q.plan_slot(2);
         q.plan(QuickCommand::Context { hero: 1, target: 9, modifier: true });
         q.plan(QuickCommand::Collect { hero: 3, scroll: 4 });
+        for c in [
+            QuickCommand::ActionAt { hero: 3, order: Order::ThrowNet, at: (10.5, 20.0) },
+            QuickCommand::ShootTarget { hero: 3, target: 2 },
+            QuickCommand::Bonus { hero: 3, bonus: 1 },
+            QuickCommand::Drop { hero: 3 },
+            QuickCommand::Crouch { hero: 3, crouch: true },
+            QuickCommand::MoveInto { hero: 3, area: 5, target: (1.0, 2.0), run: false },
+            QuickCommand::Door { hero: 3, link: 6, run: true },
+            QuickCommand::Interact { hero: 3, target: 8 },
+            QuickCommand::Mount { hero: 3, base: 1 },
+        ] {
+            q.plan(c);
+        }
         q.end_plan();
         q.plan_slot(1);
         q.plan(QuickCommand::Move { hero: 2, target: (5.5, -2.25), run: true });

@@ -351,6 +351,12 @@ impl Scene {
         );
     }
 
+    /// Put hero `h`'s shield away without the lowering anim: another pose (a walk, an item anim, a
+    /// crouch) takes the stance over **[inf]**.
+    pub(crate) fn drop_shield(&mut self, h: usize) {
+        self.actions.shields.raised.remove(&h);
+    }
+
     fn unlink_protege(&mut self, h: usize) {
         if let Some(s) = self.actions.shields.raised.get_mut(&h) {
             s.protege = None;
@@ -426,7 +432,11 @@ impl Scene {
     pub(super) fn step_shields(&mut self, tick: u64) {
         let bearers: Vec<usize> = self.actions.shields.raised.keys().copied().collect();
         for b in bearers {
-            let gone = !self.actions.heroes.contains_key(&b) || self.hero_down(b) || self.hero_netted(b);
+            // A bearer in a leg-up (stance or rider) has his own poses: the shield is put away.
+            let gone = !self.actions.heroes.contains_key(&b)
+                || self.hero_down(b)
+                || self.hero_netted(b)
+                || self.legup_of(b).is_some();
             if gone {
                 self.actions.shields.raised.remove(&b);
                 continue;

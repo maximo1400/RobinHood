@@ -350,6 +350,7 @@ enum VoiceBus {
     Sfx,
     Music,
     Dialogue,
+    Comments,
 }
 
 struct Voice {
@@ -366,6 +367,7 @@ pub struct Mixer {
     pub sfx_volume: f32,
     pub music_volume: f32,
     pub dialogue_volume: f32,
+    pub comments_volume: f32,
 }
 
 impl Default for Mixer {
@@ -383,6 +385,7 @@ impl Mixer {
             sfx_volume: 1.0,
             music_volume: 0.7,
             dialogue_volume: 1.0,
+            comments_volume: 1.0,
         }
     }
 
@@ -404,6 +407,16 @@ impl Mixer {
         looping: bool,
     ) -> VoiceId {
         self.play_buffer_on_bus(buffer, volume, pan, looping, VoiceBus::Dialogue)
+    }
+
+    pub fn play_comment_buffer(
+        &mut self,
+        buffer: Arc<AudioBuffer>,
+        volume: f32,
+        pan: f32,
+        looping: bool,
+    ) -> VoiceId {
+        self.play_buffer_on_bus(buffer, volume, pan, looping, VoiceBus::Comments)
     }
 
     fn play_buffer_on_bus(
@@ -632,12 +645,14 @@ impl Mixer {
         let sfx_bus = self.sfx_volume * master;
         let music_bus = self.music_volume * master;
         let dialogue_bus = self.dialogue_volume * master;
+        let comments_bus = self.comments_volume * master;
 
         self.voices.retain_mut(|v| {
             let bus = match v.bus {
                 VoiceBus::Sfx => sfx_bus,
                 VoiceBus::Music => music_bus,
                 VoiceBus::Dialogue => dialogue_bus,
+                VoiceBus::Comments => comments_bus,
             };
             match &mut v.source {
                 VoiceSource::Buffer(buf) => mix_buffer(buf, out, &mut v.mix, bus),
@@ -817,8 +832,10 @@ mod tests {
         let mut m = Mixer::new();
         m.sfx_volume = 0.0;
         m.dialogue_volume = 0.0;
+        m.comments_volume = 0.0;
         m.play_buffer(Arc::clone(&sfx), 1.0, 0.0, false);
         m.play_dialogue_buffer(Arc::clone(&dlg), 1.0, 0.0, false);
+        m.play_comment_buffer(Arc::clone(&dlg), 1.0, 0.0, false);
         let mut out = vec![0.0f32; 64];
         m.render(&mut out);
         assert!(out.iter().all(|&s| s.abs() < 1e-6), "muted buses must stay silent");
@@ -827,8 +844,13 @@ mod tests {
         m.render(&mut out);
         assert!((out[0] - 0.25).abs() < 1e-4, "expected 0.25, got {}", out[0]);
 
-        m.sfx_volume = 1.0;
         m.dialogue_volume = 0.0;
+        m.comments_volume = 0.4;
+        m.render(&mut out);
+        assert!((out[0] - 0.20).abs() < 1e-4, "expected 0.20, got {}", out[0]);
+
+        m.sfx_volume = 1.0;
+        m.comments_volume = 0.0;
         m.render(&mut out);
         assert!((out[0] - 0.5).abs() < 1e-4, "expected 0.5, got {}", out[0]);
     }

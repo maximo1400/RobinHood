@@ -105,6 +105,47 @@ fn moving_takes_the_disguise_off_first() {
     assert!((end.0 - start.0).hypot(end.1 - start.1) > 20.0, "then walks: {start:?} -> {end:?}");
 }
 
+/// A QuickAction `[Move, …]` given to a disguised Stuteley waits for the walk the disguise deferred
+/// (247, then the walk) before the next order (review R26 P2-1).
+#[test]
+fn quick_action_waits_for_the_walk_a_disguise_defers() {
+    use crate::actions::quick::{QuickActions, QuickCommand};
+    let Some(gd) = test_game_data() else { return };
+    let mut s = Scene::load(&gd, STUTELEY_MISSION).unwrap();
+    s.ai.enabled = false;
+    let h = hero_named(&s, "Stuteley").unwrap();
+    let mut t = 0;
+    s.order_action(h, Order::Disguise, h).unwrap();
+    run(&mut s, &mut t, 40, h, |s| s.is_disguised(h));
+    let start = s.feet_of(h);
+    let goal = {
+        let nav = s.nav.as_ref().unwrap();
+        let a = s.sprites[h].motion.as_deref().unwrap().area.unwrap();
+        nav.areas[a].nearest_free((start.0 + 60.0, start.1), nav.half, 24).unwrap()
+    };
+    let mut q = QuickActions::default();
+    q.plan_slot(0);
+    q.plan(QuickCommand::Move { hero: h, target: goal, run: false });
+    q.plan(QuickCommand::Crouch { hero: h, crouch: true });
+    assert!(q.launch(h, 0, |_| true));
+    let first = q.next(&s);
+    assert_eq!(first, vec![QuickCommand::Move { hero: h, target: goal, run: false }]);
+    assert_eq!(s.order_move(&[h], goal, false), 1);
+    assert!(s.hero_transitioning(h), "247 holds the walk");
+    let mut second = None;
+    for _ in 0..300 {
+        t += 1;
+        s.step(t);
+        if let Some(c) = q.next(&s).pop() {
+            second = Some(c);
+            break;
+        }
+    }
+    assert_eq!(second, Some(QuickCommand::Crouch { hero: h, crouch: true }));
+    let end = s.feet_of(h);
+    assert!((end.0 - goal.0).hypot(end.1 - goal.1) < 12.0, "walked to the goal first: {end:?} vs {goal:?}");
+}
+
 /// A posted guard 80 px from Stuteley, facing him; the other heroes are hidden.
 fn guard_and_stuteley() -> Option<(Scene, usize, usize)> {
     let gd = test_game_data()?;

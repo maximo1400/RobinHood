@@ -60,3 +60,13 @@ script errors, stuck heroes and save/load mismatches.
 - **78 runs, 0 flagged**: no panics, no script errors, no stuck heroes, and 0 save mismatches **[obs]**.
 - Save version is 12 (adds `SessionState::minimap_reveal`, `AiEvent::SearchNothingFound`, `Ai::seek_flags`, and `Ai::seek_beggars`).
 
+
+## Run 2026-12-06, round 27 (seeds 1 and 2, all 39 missions)
+- `rhsmoke` now mirrors the game's second defeat path: when the script reports no outcome, `game::party_down`
+  (every living hero dead, tied or held, `0x4c72bd`) ends the run as a defeat, printed `outcome=PartyDown@t`,
+  and the summary counts `party-down defeats` (review R26 P3-4).
+- **78 runs, 0 failed** (stuck=0, savemismatch=0 everywhere). Outcomes: 8 victories, 9 script defeats,
+  **52 party-down defeats**. These were invisible before (the runs carried on with a dead party). Spot checks
+  (H01, H02, Tac06, S05 seed 1): every hero dead (health ≤ 0); none were false positives from the `hero_held`
+  rule. The random smoke orders simply get the party killed. A party-down count much higher than the death
+  count in a later run would point at `hero_held`.

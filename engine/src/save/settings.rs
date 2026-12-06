@@ -2,12 +2,14 @@
 
 use crate::render::UpscaleMode;
 use crate::save::paths::{settings_path, write_atomic};
+use crate::ui::menu::MAX_COMMENTS_FREQUENCY;
 use crate::ui::{Difficulty, KeySet, MenuSettings};
 use anyhow::{Context, Result, bail};
 use std::path::Path;
 
 /// 2: the WASD key set became the default; version-1 files are migrated to it.
-pub const SETTINGS_VERSION: u32 = 2;
+/// 3: added `comments_volume` and `comments_frequency` (`RHSoundConfig+0x06/+0x08`).
+pub const SETTINGS_VERSION: u32 = 3;
 
 /// Serialize [`MenuSettings`] to a human-readable TOML string.
 pub fn encode_settings(s: &MenuSettings) -> String {
@@ -32,6 +34,8 @@ pub fn encode_settings(s: &MenuSettings) -> String {
          fx_volume = {:.4}\n\
          music_volume = {:.4}\n\
          dialogue_volume = {:.4}\n\
+         comments_volume = {:.4}\n\
+         comments_frequency = {}\n\
          transparent_shadows = {}\n\
          alpha_fov = {}\n\
          display_outlines = {}\n\
@@ -42,6 +46,8 @@ pub fn encode_settings(s: &MenuSettings) -> String {
         s.fx_volume.clamp(0.0, 1.0),
         s.music_volume.clamp(0.0, 1.0),
         s.dialogue_volume.clamp(0.0, 1.0),
+        s.comments_volume.clamp(0.0, 1.0),
+        s.comments_frequency.min(MAX_COMMENTS_FREQUENCY),
         s.transparent_shadows,
         s.alpha_fov,
         s.display_outlines,
@@ -84,6 +90,15 @@ pub fn decode_settings(text: &str) -> Result<MenuSettings> {
             }
             "dialogue_volume" => {
                 out.dialogue_volume = parse_unit_f32(val, line_no + 1, "dialogue_volume")?;
+            }
+            "comments_volume" => {
+                out.comments_volume = parse_unit_f32(val, line_no + 1, "comments_volume")?;
+            }
+            "comments_frequency" => {
+                let n: u8 = val
+                    .parse()
+                    .with_context(|| format!("settings line {}: invalid comments_frequency", line_no + 1))?;
+                out.comments_frequency = n.min(MAX_COMMENTS_FREQUENCY);
             }
             "transparent_shadows" => {
                 out.transparent_shadows = parse_bool(val, line_no + 1, "transparent_shadows")?;

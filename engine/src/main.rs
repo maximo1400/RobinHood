@@ -1050,7 +1050,7 @@ impl<'tc, C> Session<'tc, C> {
     /// Carry out the armed `order` (e.g. Robin's bow) on character `v` with the selected hero who has it.
     fn fire_armed(&mut self, order: Order, v: usize) {
         let Some(h) = self.scene.armed_hero(&self.sel.heroes, order) else { return };
-        if self.quick_actions.plan(QuickCommand::Action { hero: h, order, target: v }) {
+        if self.plan_or_direct(QuickCommand::Action { hero: h, order, target: v }) {
             return;
         }
         match self.scene.order_action(h, order, v) {
@@ -1067,6 +1067,9 @@ impl<'tc, C> Session<'tc, C> {
     /// Fire an armed bow shot (`Order::Shoot`) at a shootable `BOOM` target (`targets` index `ti`).
     fn fire_armed_target(&mut self, ti: usize) {
         let Some(h) = self.scene.armed_hero(&self.sel.heroes, Order::Shoot) else { return };
+        if self.plan_or_direct(QuickCommand::ShootTarget { hero: h, target: ti }) {
+            return;
+        }
         let Some(sprite_idx) = self.scene.world.targets.targets.get(ti).and_then(|t| t.sprite) else {
             self.gameplay_audio.on_hero_order(&self.scene, h, Order::Shoot, false, self.tick());
             return;
@@ -1084,6 +1087,9 @@ impl<'tc, C> Session<'tc, C> {
     /// point `p`, or one the hero does on himself (whistle, leg of lamb) on any click.
     fn fire_armed_at(&mut self, order: Order, p: (f32, f32)) {
         let Some(h) = self.scene.armed_hero(&self.sel.heroes, order) else { return };
+        if self.plan_or_direct(QuickCommand::ActionAt { hero: h, order, at: p }) {
+            return;
+        }
         if order == Order::ThrowPurse && !self.can_afford_purse() {
             eprintln!("not enough money to throw a purse (need £{})", rhviewer::actions::PURSE_COST);
             self.gameplay_audio.on_hero_order(&self.scene, h, order, false, self.tick());
@@ -1097,9 +1103,13 @@ impl<'tc, C> Session<'tc, C> {
     }
 
     fn crouch(&mut self, crouch: bool) {
-        for &h in &self.sel.heroes {
+        for h in self.sel.heroes.clone() {
             // Crouching while carrying a body puts it down (`order_drop`).
             let carrying = self.scene.actions.heroes.get(&h).is_some_and(|x| x.carrying.is_some());
+            let command = if carrying && crouch { QuickCommand::Drop { hero: h } } else { QuickCommand::Crouch { hero: h, crouch } };
+            if self.plan_or_direct(command) {
+                continue;
+            }
             let r = if carrying && crouch { self.scene.order_drop(h) } else { self.scene.order_crouch(h, crouch) };
             if let Err(e) = r {
                 eprintln!("{}: {e}", self.scene.sprites[h].label);
@@ -1352,7 +1362,9 @@ impl<'tc, C> Session<'tc, C> {
                 {
                     // Little John with his hands cupped: a selected jumper climbs onto them (`0x490f10`).
                     self.armed = None;
-                    if let Err(e) = self.scene.order_legup_mount(r, base) {
+                    if !self.plan_or_direct(QuickCommand::Mount { hero: r, base })
+                        && let Err(e) = self.scene.order_legup_mount(r, base)
+                    {
                         eprintln!("{}: {e}", self.scene.sprites[r].label);
                     }
                 } else if let Some(h) = game::pick_hero(&self.scene, p, tick) {
@@ -1424,6 +1436,10 @@ impl<'tc, C> Session<'tc, C> {
                         (tp_scr.x - hp_scr.x, tp_scr.y - hp_scr.y),
                     ) {
                         self.sel.pan_from = None;
+                        // Planned as a plain sword attack on the target **[inf]**.
+                        if self.plan_or_direct(QuickCommand::Action { hero: drag.hero, order: Order::Sword, target: drag.target }) {
+                            return None;
+                        }
                         match self.scene.order_sword_gesture(drag.hero, drag.target, gesture) {
                             Ok(_) => {
                                 self.gameplay_audio.on_hero_order(&self.scene, drag.hero, Order::Sword, true, tick);
@@ -1448,7 +1464,9 @@ impl<'tc, C> Session<'tc, C> {
                         .find(|&h| game::pick_hero(&self.scene, p, tick) == Some(h) && self.scene.actions.heroes.get(&h).is_some_and(|x| x.carrying.is_some()));
                     if let Some(h) = carrier {
                         // Right click on a selected hero who carries a body: put it down.
-                        if let Err(e) = self.scene.order_drop(h) {
+                        if !self.plan_or_direct(QuickCommand::Drop { hero: h })
+                            && let Err(e) = self.scene.order_drop(h)
+                        {
                             eprintln!("{}: {e}", self.scene.sprites[h].label);
                         }
                     } else if !who.is_empty() {
@@ -1468,7 +1486,7 @@ impl<'tc, C> Session<'tc, C> {
                         }) {
                             // A downed or netted teammate is revived / freed by the first other selected hero.
                             if let Some(&h) = who.iter().find(|&&h| h != v)
-                                && !self.quick_actions.plan(QuickCommand::Context { hero: h, target: v, modifier: add })
+                                && !self.plan_or_direct(QuickCommand::Context { hero: h, target: v, modifier: add })
                             {
                                 match self.context_order(h, v, add) {
                                     Ok(order) => {
@@ -1482,7 +1500,7 @@ impl<'tc, C> Session<'tc, C> {
                             }
                         } else if let Some(scroll) = self.scene.scroll_at(p) {
                             if let Some(&h) = who.first()
-                                && !self.quick_actions.plan(QuickCommand::Collect { hero: h, scroll })
+                                && !self.plan_or_direct(QuickCommand::Collect { hero: h, scroll })
                             {
                                 if self.scene.order_collect_scroll(h, scroll) {
                                     self.gameplay_audio.on_hero_move(&self.scene, h, true, tick);
@@ -1492,7 +1510,9 @@ impl<'tc, C> Session<'tc, C> {
                                 }
                             }
                         } else if let Some(bonus) = self.scene.bonus_at(p) {
-                            if let Some(&h) = who.first() {
+                            if let Some(&h) = who.first()
+                                && !self.plan_or_direct(QuickCommand::Bonus { hero: h, bonus })
+                            {
                                 let ok = self.scene.order_collect_bonus(h, bonus);
                                 self.gameplay_audio.on_hero_move(&self.scene, h, ok, tick);
                                 if !ok {
@@ -1509,6 +1529,9 @@ impl<'tc, C> Session<'tc, C> {
                                 .copied()
                                 .find_map(|h| self.scene.target_interact_kind(h, ti).map(|kind| (h, kind)))
                             {
+                                if self.plan_or_direct(QuickCommand::Interact { hero: h, target: ti }) {
+                                    return None;
+                                }
                                 let ok = self.scene.order_interact_target(h, ti, kind);
                                 self.gameplay_audio.on_hero_move(&self.scene, h, ok, tick);
                                 if !ok {
@@ -1520,6 +1543,9 @@ impl<'tc, C> Session<'tc, C> {
                         } else if let Some((area, landing, _)) = who.first().and_then(|&h| self.scene.crossing_at(h, p)) {
                             // Jump-arrow cursor: go to the ledge / ladder stop even on another layer.
                             let run = self.clicks.click(now_ms, x, y);
+                            if self.plan_each(&who, |hero| QuickCommand::MoveInto { hero, area, target: landing, run }) {
+                                return None;
+                            }
                             let moved = self.scene.order_move_into(&who, area, landing, run);
                             if let Some(&h) = who.first() {
                                 self.gameplay_audio.on_hero_move(&self.scene, h, moved > 0, tick);
@@ -1529,6 +1555,9 @@ impl<'tc, C> Session<'tc, C> {
                             }
                         } else if let Some(link) = self.scene.door_at(p) {
                             let run = self.clicks.click(now_ms, x, y);
+                            if self.plan_each(&who, |hero| QuickCommand::Door { hero, link, run }) {
+                                return None;
+                            }
                             let moved = self.scene.order_through_door(&who, link, run);
                             if let Some(&h) = who.first() {
                                 self.gameplay_audio.on_hero_move(&self.scene, h, moved > 0, tick);
@@ -1592,30 +1621,100 @@ impl<'tc, C> Session<'tc, C> {
         self.scene.order_context(h, v, modifier)
     }
 
-    /// While planning, store a move of each hero in `who` in his planned slot. False when not planning.
+    /// While planning, store a move of each hero in `who` in his planned slot. False when not
+    /// planning: the heroes are given the move directly ([`Self::plan_each`]).
     fn plan_moves(&mut self, who: &[usize], target: (f32, f32), run: bool) -> bool {
-        if self.quick_actions.planning().is_none() || who.is_empty() {
-            return false;
-        }
-        for &h in who {
-            self.quick_actions.plan(QuickCommand::Move { hero: h, target, run });
-        }
-        true
+        self.plan_each(who, |hero| QuickCommand::Move { hero, target, run })
     }
 
-    /// Whether QuickAction `c` can still be carried out (`FUN_004904c0` checks every stored order
-    /// with the target's vfunc `+0x108` before posting the sequence) **[inf: engine checks]**.
-    fn quick_command_valid(&self, c: &QuickCommand) -> bool {
-        let hero_ok = |h: usize| !self.scene.hero_down(h) && !self.scene.is_down(h) && !self.scene.sprites[h].hidden;
-        match *c {
-            QuickCommand::Move { hero, .. } => hero_ok(hero),
-            QuickCommand::Action { hero, target, .. } | QuickCommand::Context { hero, target, .. } => {
-                hero_ok(hero) && target < self.scene.sprites.len() && !self.scene.sprites[target].hidden
+    /// While planning, store `command(h)` in the planned slot of each hero `h` of `who` (true).
+    /// Otherwise the caller gives them the order directly, which stops their running QuickAction.
+    fn plan_each(&mut self, who: &[usize], command: impl Fn(usize) -> QuickCommand) -> bool {
+        if self.quick_actions.planning().is_some() && !who.is_empty() {
+            for &h in who {
+                self.quick_actions.plan(command(h));
             }
-            QuickCommand::Collect { hero, scroll } => {
-                hero_ok(hero) && self.scene.world.scrolls.scrolls.get(scroll).is_some_and(|sc| !sc.collected)
+            return true;
+        }
+        for &h in who {
+            self.quick_actions.abort(h);
+        }
+        false
+    }
+
+    /// While planning, store `command` in its hero's planned slot (true). Otherwise the player gives
+    /// it directly: a direct order replaces the hero's running QuickAction (`abort`) and the caller
+    /// carries it out.
+    fn plan_or_direct(&mut self, command: QuickCommand) -> bool {
+        let hero = command.hero();
+        self.plan_each(&[hero], |_| command.clone())
+    }
+
+    /// Whether QuickAction `c` can be carried out now. `FUN_004904c0` checks **every** stored order
+    /// with the PC's accept vfunc `+0x108` (`0x49c680`, called with the distance flag off: target
+    /// alive / down as the order needs, item counts, posture) and refuses non-move orders (elements
+    /// other than 0x14 / 0x15) while the PC carries a body (`+0x268`) [bin]. The engine checks with
+    /// the same distance-free order preconditions ([`Scene::can_order`] and friends); a body drop
+    /// and a crouch count as moves **[inf]**.
+    fn quick_command_valid(&self, c: &QuickCommand) -> bool {
+        let sc = &self.scene;
+        let hero = c.hero();
+        if hero >= sc.sprites.len() || sc.hero_down(hero) || sc.is_down(hero) || sc.sprites[hero].hidden {
+            return false;
+        }
+        let visible = |i: usize| i < sc.sprites.len() && !sc.sprites[i].hidden;
+        let carrying = sc.actions.heroes.get(&hero).is_some_and(|x| x.carrying.is_some());
+        let is_move = matches!(
+            c,
+            QuickCommand::Move { .. }
+                | QuickCommand::MoveInto { .. }
+                | QuickCommand::Door { .. }
+                | QuickCommand::Drop { .. }
+                | QuickCommand::Crouch { .. }
+        );
+        if carrying && !is_move {
+            return false;
+        }
+        match *c {
+            QuickCommand::Move { .. }
+            | QuickCommand::MoveInto { .. }
+            | QuickCommand::Door { .. }
+            | QuickCommand::Drop { .. }
+            | QuickCommand::Crouch { .. } => true,
+            QuickCommand::Action { order, target, .. } => visible(target) && sc.can_order(hero, order, target).is_ok(),
+            QuickCommand::Context { target, modifier, .. } => visible(target) && self.context_valid(hero, target, modifier),
+            QuickCommand::Collect { scroll, .. } => sc.world.scrolls.scrolls.get(scroll).is_some_and(|sc| !sc.collected),
+            QuickCommand::ActionAt { order, .. } => {
+                let target = if order.targets_ground() { usize::MAX } else { hero };
+                (order != Order::ThrowPurse || self.can_afford_purse()) && sc.can_order(hero, order, target).is_ok()
+            }
+            QuickCommand::ShootTarget { target, .. } => {
+                sc.world.targets.is_shootable(target)
+                    && sc.world.targets.targets.get(target).and_then(|t| t.sprite).is_some_and(visible)
+                    && sc.actions.heroes.get(&hero).is_some_and(|x| x.arrows() > 0)
+            }
+            QuickCommand::Bonus { bonus, .. } => {
+                sc.world.bonuses.bonuses.get(bonus).is_some_and(|b| !b.collected) && sc.can_collect_bonus(hero, bonus)
+            }
+            QuickCommand::Interact { target, .. } => {
+                sc.world.targets.targets.get(target).is_some_and(|t| t.active) && sc.target_interact_kind(hero, target).is_some()
+            }
+            QuickCommand::Mount { base, .. } => {
+                sc.actions.heroes.contains_key(&base) && !sc.hero_down(base) && !sc.hero_netted(base)
             }
         }
+    }
+
+    /// Dry run of [`Self::context_order`]: whether the right-click action of `h` on `v` can be done.
+    fn context_valid(&self, h: usize, v: usize, modifier: bool) -> bool {
+        let sc = &self.scene;
+        if sc.actions.heroes.contains_key(&v) {
+            return (sc.hero_down(v) || sc.hero_netted(v)) && sc.can_order(h, Order::Revive, v).is_ok();
+        }
+        if sc.npc_scroll_for(h, v).is_some() || (!modifier && sc.beggar_for(h, v)) {
+            return true;
+        }
+        sc.npc_context_order(h, v, modifier).is_ok_and(|o| sc.can_order(h, o, v).is_ok())
     }
 
     /// Msg 1: launch slot `slot` of hero `h`, or of every hero (horn, double tap).
@@ -1648,16 +1747,49 @@ impl<'tc, C> Session<'tc, C> {
         }
         for command in self.quick_actions.next(&self.scene) {
             let hero = command.hero();
-            let ok = match command {
-                QuickCommand::Move { hero, target, run } => self.scene.order_move(&[hero], target, run) > 0,
-                QuickCommand::Action { hero, order, target } => self.scene.order_action(hero, order, target).is_ok(),
-                QuickCommand::Context { hero, target, modifier } => self.context_order(hero, target, modifier).is_ok(),
-                QuickCommand::Collect { hero, scroll } => self.scene.order_collect_scroll(hero, scroll),
-            };
+            let ok = self.run_quick_command(&command);
             if !ok {
                 eprintln!("QuickAction of {} stopped: {command:?} failed", self.scene.sprites[hero].label);
                 self.quick_actions.abort(hero);
             }
+        }
+    }
+
+    /// Carry out one replayed QuickAction order. False when it cannot be done (the sequence stops).
+    fn run_quick_command(&mut self, command: &QuickCommand) -> bool {
+        match *command {
+            QuickCommand::Move { hero, target, run } => self.scene.order_move(&[hero], target, run) > 0,
+            QuickCommand::Action { hero, order, target } => self.scene.order_action(hero, order, target).is_ok(),
+            QuickCommand::Context { hero, target, modifier } => self.context_order(hero, target, modifier).is_ok(),
+            QuickCommand::Collect { hero, scroll } => self.scene.order_collect_scroll(hero, scroll),
+            QuickCommand::ActionAt { hero, order, at } => {
+                if order == Order::ThrowPurse && !self.can_afford_purse() {
+                    return false;
+                }
+                if order.targets_ground() {
+                    self.scene.order_at(hero, order, at).is_ok()
+                } else {
+                    self.scene.order_action(hero, order, hero).is_ok()
+                }
+            }
+            QuickCommand::ShootTarget { hero, target } => self
+                .scene
+                .world
+                .targets
+                .targets
+                .get(target)
+                .and_then(|t| t.sprite)
+                .is_some_and(|si| self.scene.order_shoot_target(hero, si).is_ok()),
+            QuickCommand::Bonus { hero, bonus } => self.scene.order_collect_bonus(hero, bonus),
+            QuickCommand::Drop { hero } => self.scene.order_drop(hero).is_ok(),
+            QuickCommand::Crouch { hero, crouch } => self.scene.order_crouch(hero, crouch).is_ok(),
+            QuickCommand::MoveInto { hero, area, target, run } => self.scene.order_move_into(&[hero], area, target, run) > 0,
+            QuickCommand::Door { hero, link, run } => self.scene.order_through_door(&[hero], link, run) > 0,
+            QuickCommand::Interact { hero, target } => match self.scene.target_interact_kind(hero, target) {
+                Some(kind) => self.scene.order_interact_target(hero, target, kind),
+                None => false,
+            },
+            QuickCommand::Mount { hero, base } => self.scene.order_legup_mount(hero, base).is_ok(),
         }
     }
 
@@ -1719,12 +1851,14 @@ fn debug_key(k: Keycode, shift: bool) -> bool {
         || (k == Keycode::G && shift)
 }
 
-/// Apply menu settings: volumes to the mixer, outlines to the renderer.
+/// Apply menu settings: volumes and comments frequency to the mixer/audio engine.
 fn apply_settings(s: &MenuSettings, audio: Option<&mut rhviewer::audio::Audio>) {
     if let Some(a) = audio {
         a.set_sfx_volume(s.fx_volume);
         a.set_music_volume(s.music_volume);
         a.set_dialogue_volume(s.dialogue_volume);
+        a.set_comments_volume(s.comments_volume);
+        a.set_comments_frequency(s.comments_frequency);
     }
 }
 
@@ -2316,6 +2450,7 @@ fn run_game(args: &Args, gd: &Gd, bank: &SpriteBank) -> Result<()> {
                         a.handle_script_sound(&ev);
                     }
                 }
+                a.set_camera_zoom(s.cam.zoom);
                 a.update(s.cam.center(view), s.tick());
                 s.update_music(a);
                 s.flush_audio(a, &sys);
@@ -3103,9 +3238,13 @@ mod tests {
         let mut audio = rhviewer::audio::Audio::new_offline(&gd).unwrap();
         let mut s = MenuSettings::default();
         s.dialogue_volume = 0.42;
+        s.comments_volume = 0.37;
+        s.comments_frequency = 7;
         s.difficulty = rhviewer::ui::Difficulty::Hard;
         apply_settings(&s, Some(&mut audio));
         assert!((audio.dialogue_volume() - 0.42).abs() < 1e-6);
+        assert!((audio.comments_volume() - 0.37).abs() < 1e-6);
+        assert_eq!(audio.comments_frequency(), 7);
 
         let mut flow = GameFlow::new(Campaign::load(&gd, 1).ok());
         sync_difficulty(&mut flow, rhviewer::ui::Difficulty::Easy);
@@ -3444,6 +3583,102 @@ mod tests {
         s.sim_tick = 1 + rhviewer::audio::music::ESCALATE_HOLD_TICKS;
         s.update_music(&mut audio);
         assert_eq!(audio.current_music().map(|(n, _)| n), Some("Cast_Alarm"));
+    }
+
+    #[test]
+    fn plan_mode_captures_item_crouch_and_drop_orders() {
+        // Review R26 P2-3: ground / self items, crouch and drop are stored, not carried out.
+        let Some(gd) = rhviewer::gamedata::test_game_data() else { return };
+        let bank = SpriteBank::open_game(&gd).unwrap();
+        let mut sys = TextSystem::load(&gd).unwrap();
+        let canvas = Canvas::from_surface(Surface::new(1280, 720, PixelFormat::RGBA32).unwrap()).unwrap();
+        let creator = canvas.texture_creator();
+        let mut s = Session::load(&test_args(), &gd, &bank, &creator, &mut sys, "H01_Lin_VL", (1280, 720), &MenuSettings::default(), None).unwrap();
+        play(&mut s, 0.5);
+        let robin = s.sel.heroes[0];
+        s.sel.heroes = vec![robin];
+        let p = s.scene.feet_of(robin);
+        let at = (p.0 + 50.0, p.1);
+        s.quick_actions.plan_slot(0);
+        s.fire_armed_at(Order::ThrowPurse, at);
+        s.fire_armed_at(Order::Whistle, at);
+        s.crouch(true);
+        assert!(!s.scene.crouched(robin), "the crouch was planned, not done");
+        assert!(!s.scene.actions.heroes[&robin].busy(), "nothing thrown");
+        s.quick_actions.end_plan();
+        assert!(s.quick_actions.has(robin, 0));
+        // Launching replays the crouch (the purse and whistle need items Robin may lack: they
+        // fail the launch check, which keeps the slot).
+        s.quick_actions.clear_all(Some(robin));
+        s.quick_actions.plan_slot(0);
+        s.crouch(true);
+        s.quick_actions.end_plan();
+        s.launch_quick_actions(Some(robin), 0);
+        assert!(!s.quick_actions.has(robin, 0));
+        for t in 0..40u64 {
+            s.step_quick_action(t);
+            play(&mut s, 0.04);
+        }
+        assert!(s.scene.crouched(robin), "the planned crouch was carried out");
+    }
+
+    #[test]
+    fn a_direct_order_stops_the_running_quick_action() {
+        // Review R26 P2-2.
+        let Some(gd) = rhviewer::gamedata::test_game_data() else { return };
+        let bank = SpriteBank::open_game(&gd).unwrap();
+        let mut sys = TextSystem::load(&gd).unwrap();
+        let canvas = Canvas::from_surface(Surface::new(1280, 720, PixelFormat::RGBA32).unwrap()).unwrap();
+        let creator = canvas.texture_creator();
+        let mut s = Session::load(&test_args(), &gd, &bank, &creator, &mut sys, "H01_Lin_VL", (1280, 720), &MenuSettings::default(), None).unwrap();
+        play(&mut s, 0.5);
+        let robin = s.sel.heroes[0];
+        s.sel.heroes = vec![robin];
+        let rf = s.scene.feet_of(robin);
+        s.quick_actions.plan_slot(0);
+        for k in 1..=3 {
+            assert!(s.quick_actions.plan(QuickCommand::Move { hero: robin, target: (rf.0 + 40.0 * k as f32, rf.1), run: false }));
+        }
+        s.quick_actions.end_plan();
+        s.launch_quick_actions(Some(robin), 0);
+        s.step_quick_action(0);
+        assert!(s.quick_actions.is_playing());
+        // The player pulls Robin back with a right click.
+        let back = s.cam.to_screen(rf.0 - 40.0, rf.1);
+        let bindings = InputBindings::wasd();
+        let mut dbg = Debug::default();
+        for ev in click(MouseButton::Right, (back.x, back.y)) {
+            s.handle_event(&ev, &sys, &mut dbg, Mod::empty(), 0, (1280, 720), &bindings);
+        }
+        assert!(!s.quick_actions.is_playing(), "the sequence is dropped");
+        // A direct crouch does the same.
+        s.quick_actions.plan_slot(1);
+        s.quick_actions.plan(QuickCommand::Move { hero: robin, target: (rf.0 + 80.0, rf.1), run: false });
+        s.quick_actions.end_plan();
+        s.launch_quick_actions(Some(robin), 1);
+        s.crouch(true);
+        assert!(!s.quick_actions.is_playing());
+    }
+
+    #[test]
+    fn launch_keeps_a_slot_whose_order_can_no_longer_be_done() {
+        // Review R26 P3-1: `FUN_004904c0` checks every order with the PC's accept vfunc first.
+        let Some(gd) = rhviewer::gamedata::test_game_data() else { return };
+        let bank = SpriteBank::open_game(&gd).unwrap();
+        let mut sys = TextSystem::load(&gd).unwrap();
+        let canvas = Canvas::from_surface(Surface::new(1280, 720, PixelFormat::RGBA32).unwrap()).unwrap();
+        let creator = canvas.texture_creator();
+        let mut s = Session::load(&test_args(), &gd, &bank, &creator, &mut sys, "H01_Lin_VL", (1280, 720), &MenuSettings::default(), None).unwrap();
+        play(&mut s, 0.5);
+        let robin = s.sel.heroes[0];
+        let Some(&guard) = s.scene.actions.npcs.iter().find(|(_, n)| !n.is_civilian && !n.down()).map(|(k, _)| k) else { return };
+        s.quick_actions.plan_slot(0);
+        s.quick_actions.plan(QuickCommand::Action { hero: robin, order: Order::Punch, target: guard });
+        s.quick_actions.end_plan();
+        s.scene.actions.npcs.get_mut(&guard).unwrap().state = rhviewer::actions::NpcState::Dead;
+        s.launch_quick_actions(Some(robin), 0);
+        assert!(s.quick_actions.has(robin, 0), "the slot is kept (msg 2)");
+        assert!(!s.quick_actions.is_playing());
     }
 
     #[test]

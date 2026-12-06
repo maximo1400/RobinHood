@@ -36,6 +36,8 @@ fn settings_round_trip() {
         fx_volume: 0.42,
         music_volume: 0.15,
         dialogue_volume: 0.95,
+        comments_volume: 0.65,
+        comments_frequency: 7,
         transparent_shadows: false,
         alpha_fov: false,
         display_outlines: true,
@@ -49,6 +51,8 @@ fn settings_round_trip() {
     assert!((loaded.fx_volume - orig.fx_volume).abs() < 1e-4);
     assert!((loaded.music_volume - orig.music_volume).abs() < 1e-4);
     assert!((loaded.dialogue_volume - orig.dialogue_volume).abs() < 1e-4);
+    assert!((loaded.comments_volume - orig.comments_volume).abs() < 1e-4);
+    assert_eq!(loaded.comments_frequency, orig.comments_frequency);
     assert_eq!(loaded.transparent_shadows, orig.transparent_shadows);
     assert_eq!(loaded.alpha_fov, orig.alpha_fov);
     assert_eq!(loaded.display_outlines, orig.display_outlines);
@@ -61,6 +65,8 @@ fn settings_round_trip() {
     let legacy = decode_settings("version = 2\nfx_volume = 0.5\n").unwrap();
     assert!(legacy.auto_continue_melee);
     assert_eq!(legacy.upscale_mode, crate::render::UpscaleMode::Linear);
+    assert!((legacy.comments_volume - MenuSettings::default().comments_volume).abs() < 1e-4);
+    assert_eq!(legacy.comments_frequency, MenuSettings::default().comments_frequency);
 
     // Unsupported future version is rejected.
     assert!(decode_settings("version = 999\n").is_err());

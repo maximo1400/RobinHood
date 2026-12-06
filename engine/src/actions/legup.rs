@@ -226,6 +226,17 @@ impl Scene {
         matches!(self.legup_of(h), Some(LegUp::Base { .. }))
     }
 
+    /// Hero `h` is playing a leg-up change: Little John raising, lowering, taking or releasing a
+    /// rider, or a rider still on his way to, climbing onto or getting off the hands. The stable
+    /// poses (stance ready, holding a rider, standing on the hands) are not transitions.
+    pub fn legup_transitioning(&self, h: usize) -> bool {
+        match self.legup_of(h) {
+            None => false,
+            Some(LegUp::Base { phase, .. }) => !matches!(phase, BasePhase::Ready | BasePhase::Hold),
+            Some(LegUp::Rider { phase, .. }) => phase != RiderPhase::OnHands,
+        }
+    }
+
     /// Hero `h` stands on Little John's hands (posture 0x10): [`Caps::legup`].
     pub fn on_legup_hands(&self, h: usize) -> bool {
         matches!(self.legup_of(h), Some(LegUp::Rider { phase: RiderPhase::OnHands, .. }))
@@ -279,6 +290,8 @@ impl Scene {
                     }
                     m.crouched = false;
                 }
+                // The stance anim replaces the shield pose **[inf]**.
+                self.drop_shield(h);
                 let dir = sprite_dir(&self.sprites[h]);
                 self.play(h, anims::STANCE_UP, dir, true);
                 self.set_legup(h, Some(LegUp::Base { phase: BasePhase::Raise, rider: None, since: now, quit: false, after: None }));
@@ -331,6 +344,10 @@ impl Scene {
         }
         self.cancel_actions(&[r]);
         let now = self.actions.now;
+        // A raised shield comes down first (`0x4128cd` queues element 0x6b ahead of any other
+        // order) [bin]: right here when he is already at the hands (the mount waits for it, see the
+        // `Approach` phase), else the walk takes the stance over **[inf]**.
+        let raised = self.shield_raised(r);
         let (bp, barea) = {
             let m = self.sprites[base].motion.as_deref().ok_or("no motion")?;
             (m.pos, m.area.ok_or("no walk area")?)
@@ -341,6 +358,13 @@ impl Scene {
         let near = self.sprites[r].motion.as_deref().is_some_and(|m| dist(m.pos, bp) <= MOUNT_REACH + 0.5);
         if !near && self.order_move_into(&[r], barea, bp, false) == 0 {
             return Err("no path");
+        }
+        if raised {
+            if near {
+                self.lower_shield(r);
+            } else {
+                self.drop_shield(r);
+            }
         }
         self.set_legup(r, Some(LegUp::Rider { phase: RiderPhase::Approach, base, since: now, after: None }));
         if let Some(LegUp::Base { phase, quit, after, since, .. }) = self.legup_of(base) {
@@ -636,6 +660,10 @@ impl Scene {
                             };
                             let bp = self.feet_of(base);
                             let ready = matches!(self.legup_of(base), Some(LegUp::Base { phase: BasePhase::Ready, .. }));
+                            if self.actions.heroes.get(&h).is_some_and(|x| x.busy()) {
+                                // Lowering his shield before he climbs (`order_legup_mount`).
+                                continue;
+                            }
                             if dist(rp, bp) <= MOUNT_REACH + 0.5 && ready {
                                 // Element 0x5f → order 128: onto Little John's feet, facing him.
                                 self.order_stop(&[h]);

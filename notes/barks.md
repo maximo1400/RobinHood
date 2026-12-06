@@ -76,35 +76,74 @@ of the 34 `.dat` tables:
   French remark labels from `Game.exe` (`0x6ab3d8` / `0x420d40`) **[obs]**
 - `NeufTable::parse(&[u8])` / `NeufTable::to_bytes(&self)`
 
-## 5. Decoded PC & NPC trigger sites and live gameplay wiring (`engine/src/audio/triggers.rs`)
+## 5. Decoded PC & NPC trigger sites, cooldowns, and frequency tiers (`engine/src/audio/triggers.rs`)
 
 - **Playback entry point (`RHSoundManager` `0x5a8b70`, global `[0x6c1070]`) [obs]**:
-  - Called from exactly two functions: NPC remarks `0x418c40` (115 callers, passes global NPC ID `0..119`) and PC remarks `0x49bfd0` (`RHelementactorpc` `vtable+0x104` at `0x677f00`, 37 callers, passes PC-local ID `0..31`).
+  - Called from exactly two functions: NPC remarks `FUN_00418c40` (115 callers, passes global NPC ID `0..119` and `flags`) and PC remarks `0x49bfd0` (`RHelementactorpc` `vtable+0x104` at `0x677f00`, 37 callers, passes PC-local ID `0..31` and `flags`).
+  - Both entry points share the same `flags` bitmask (`0x418d51..0x418dc3`, `0x49c012..0x49c102`) **[obs]**:
+    - `0x01`: allow speaking while incapacitated
+    - `0x02`: interrupt any currently playing bark on this actor (`0x5a8d10`)
+    - `0x04`: script-originated (`RecordSpeak` / `RecordSpeakPC`)
+    - `0x08`: bypass cooldown check
   - Script natives `RecordSpeak` (`0x572ef0`, checks `id < 0x78`) and `RecordSpeakPC` (`0x5730b0`) route through the same exclamation system (`UiEvent::Speech`).
-- **Decoded PC situation IDs (`RHelementactorpc` `vtable+0x104` call sites) [obs]**:
-  - `E00` (`0x49ad47`): action start
-  - `E01` (`0x49adfd`): action finished
-  - `E02` (`0x47361d`) / `E05` (`0x47362e`, `0x4737be`): combat hit taken (heavy / light)
-  - `E07` (`0x473656`): knocked down / KO
+- **Decoded PC situation IDs (`RHelementactorpc` `vtable+0x104`, all 37 callers verified) [obs]**:
+  - `E00` (`0x49ad47`): draw sword / enter combat stance (PC order 52)
+  - `E01` (`0x49adfd`, `0x49ad6e`): hit taken reaction (PC orders 40/104/111 and 96)
+  - `E02` (`0x47361d`): heavy blow *landed* on enemy (`damage > 50`)
+  - `E03` (`0x49ada2`): low/light sword strike swing (PC orders 59/60/63/64, 50% chance)
+  - `E04` (`0x49add6`): heavy/power sword strike swing (PC orders 71/72/75, 50% chance)
+  - `E05` (`0x47362e`, `0x4737be`): light blow *landed* on enemy (`damage <= 50`)
+  - `E06` (`0x49bf03`): special combat order acknowledged (element `0x52`)
+  - `E07` (`0x473656`): enemy killed / defeated by hero
+  - `E08` (`0x49b9ac`): heavy wound taken (`> 20` HP lost in one hit)
+  - `E10` (`0x49b98c`): dying / dropped to 0 HP without clover
   - `E11` (`0x4dc0cb`): hero selected (5 variants on all 9 PCs)
-  - `E12` (`0x4df04a`, `0x4d7b1c`, `0x4bb59c`): move / order acknowledged (5 variants on all 9 PCs)
+  - `E12` (`0x4df04a`, `0x4d7b1c`, `0x4bb59c`): move / general order acknowledged (5 variants on all 9 PCs)
   - `E13` (`0x49bed0`, element `0x51`): attack / combat order acknowledged (5 variants on all 9 PCs)
   - `E14` (`0x4df199`, `0x467d07`, `0x4cb280`, …): order impossible / no path (3 variants on all 9 PCs)
+  - `E15` (`0x4a0b90`, `0x4a0c39`): hidden in bush / stealth posture `0x10`
+  - `E16` (`0x49a4f5`): throw / drop carried body (PC order 125)
   - `E19` (`0x4a05c8`, `FUN_004a05a0`, sole call site): four-leaved clover recovery (1 variant on the 6 named heroes only; absent on Merry Men)
   - `E20` (`0x497ad1`): item / special action use
   - `E21` (`0x497d37`): loot body / pickpocket (zeroes victim wealth `+0x4f0`; populated only on `PCRH` & `PCLM`)
   - `E22` (`0x497eac`): healed (`0x484360(0x4b)` +75 HP, spoken by healed hero)
+  - `E23` (`0x477a25`): freed / woken up from KO or net
   - `E24` (`0x49f5a9` in `use_item` `0x49f520`): item charges / ammo exhausted
-- **NPC AI transition mapping (`GameplayAudio` in `engine/src/audio/triggers.rs`)**:
-  - Guards (`SD*`), civilians (`CV*`), and VIPs (`VP*`) emit positional 2D barks through the mixer's `dialogue_volume` bus on spotting a hero (`SD 4/5/9`, `VP 106/108` **[inf]**), becoming suspicious (`SD 28/33/47` **[inf]**), raising alarm (`SD 51` **[obs]**, `SDOF 67`, `CV 80` **[inf]**), searching / giving up (`SD 21/22/45` **[inf]**), finding a body (`SD 0/1/2`, `CV 78/79` **[inf]**), noticing ale/coins (`SD 34/36/40`, `CV 88/96`, `VP 115/119` **[inf]**), caught under a net (`SD 26`, `CV 83` **[inf]**), and stung by wasps (`SD 25`, `CV 93` **[obs]**, `VP 118` **[inf]**).
-  - Rate-limited with per-actor (`100` ticks NPC / `40` ticks hero) and global (`20` ticks NPC / `8` ticks high-priority alert / `12` ticks hero) cooldowns **[inf]**.
-  - Beggar paid (`FUN_00471090` → `FUN_00418c40(id, 10)`, paid out: `(0x66, 0)`): global 99 / 100 / 101 / 102 =
-    `CV E21..E24` (revealed + more / nothing + more / revealed, last / nothing left) **[obs]**; played via
-    `GameplayAudio::on_npc_remark` (priority `10` → `BarkPriority::High`, paid-out `0` → `BarkPriority::Low`)
-    from `BeggarEvent::Paid` (main.rs `observe_beggars`).
-  - `#264 ForbidNPCRemark` suppression (`GameplayAudio::sync_forbidden_remarks`): blocks non-hero barks whose global situation ID is present in the entity's active `forbidden_remarks` mask **[bin]**.
+  - `E25` (`0x4744e7`): hit / stunned event reaction
+  - (`E09`, `E17`, `E18`, `E26..E31` have no native `vtable+0x104` caller in `Game.exe` — triggered via script `RecordSpeakPC` or unused **[obs]**.)
+- **PC cooldowns (`0x49c141..0x49c1ae`, `0x49c4b0`) [obs]**:
+  - Global PC bark cooldown `DAT_006c08f2 = 25` ticks (`0x19`, 1.0 s) between any two PC barks.
+  - Per-hero per-situation cooldown: `150` ticks (`0x96`, 6.0 s) for `E11` (selected), `75` ticks (`0x4b`, 3.0 s) for all other PC situations.
+- **PC `Comments frequency` filter (`RHSoundConfig+0x08`, `0..=9`, cascading switch at `0x49c029`, `0x49c1d8..0x49c269`) [obs]**:
+  - Applies exclusively to PC barks (`0x49bfd0`; NPC barks in `FUN_00418c40` do not read `[profile+0x4c]`).
+  - Cumulative tiers (minimum `freq` required to allow each PC situation `0..31`):
+    - `freq = 0`: none (`0/32` allowed)
+    - `freq >= 1`: `E26..=E31` (`6/32`)
+    - `freq >= 2`: + `E00, E08, E10, E14` (`10/32`)
+    - `freq >= 3`: + `E03, E16, E24, E25` (`14/32`)
+    - `freq >= 4`: + `E02, E05, E07, E09, E15` (`19/32`)
+    - `freq >= 5` *(default)*: + `E22, E23` (`21/32`)
+    - `freq >= 6`: + `E01, E04, E06, E17..=E21` (`29/32`)
+    - `freq >= 7`: + `E13` (`30/32`)
+    - `freq >= 8`: + `E12` (`31/32`)
+    - `freq >= 9`: + `E11` (`32/32`)
+- **Decoded NPC trigger sites (`FUN_00418c40`, all 115 callers verified) & live wiring (`GameplayAudio`)**:
+  - All barks play on the mixer's dedicated `Comments` bus (`comments_volume`), using zoom-scaled bark radii (`240..640` px at `zoom = 1.0`, `FUN_005b2f30`) **[obs]**.
+  - **Spotting / engaging**: soldiers `SD 4` (`0x4327ff`, `0x43dd37`), `SD 5` (`0x42ff40`), `SD 9` (`0x42f657`, `0x43e972`, `0x44bc28`), officer `SD 55` (`0x431b42`), VIP `VP 106` (`0x431b20`) **[obs]**; `VP 108` (`0x420d40` label) **[inf]**.
+  - **Combat hit / death**: victim hit/die (`0x48ed08..0x48ed57`, `flags = 0x02`) → `SD 29/30`, `CV 84/85`, `VP 109/110`; attacker hit/down hero (`0x42dfe2..0x42e070`) → `SD 7/10`, `VP 111/113`; VIP weak-foe press (`0x43e961`) → `VP 112` **[obs]**.
+  - **Suspicion / search / alarm**: `SD 28` (`0x4271c0`, `0x433d36`), `SD 33` (`0x4347c7`, `0x43491f`), `SD 47` (`0x4339be`…), `SD 21` (`0x4444fb`), `SD 22` (`0x43ceca`), `SD 45` (`0x43d6e3`), `SD 46` (`0x413538`, `0x432097`), `SD 51` (`0x44a38f`), officer `SD 67` (`0x43bf61`), `CV 80` (`0x40cd8e`), `CV 82` (`0x40d4ee`), `CV 83` (`0x40c28b`…) **[obs]**.
+  - **Bodies / items / traps**: `SD 0` (`0x4345b8`), `SD 1` (`0x4276ac`), `SD 2` (`0x4277ae`), `SD 27` (`0x4345b4`), `CV 78` (`0x40d863`), `CV 79` (`0x41950a`), `SD 34` (`0x4255cd`), `SD 35` (`0x425691`), `SD 36` (`0x434cf9`), `SD 40` (`0x425a77`), `SD 41` (`0x425b43`), `VP 115` (`0x425698`), `VP 119` (`0x425b39`), `SD 26` (`0x4781fe`), `CV 91` (`0x478212`, netted — NOT 83!), `SD 25` (`0x4a3ed9`), `CV 93`, `VP 118` (`0x4bcd0e`) **[obs]**; `CV 88` / `CV 96` (`0x420d40` labels) **[inf]**.
+  - **NPC scoped cooldown table (`0x41955c` / `0x419570`, global list `0x6c07b8`, `FUN_00419970` / `FUN_00419b20`) [obs]**:
+    - Scope bitmask: `0x01` same voice code, `0x02` all civilians, `0x04` all soldiers, `0x06` all NPCs, `0x08` same actor.
+    - `SD 29` (`SD_OUCH`): `10` ticks, scope `0x01`.
+    - `SD 36` (`SD_ALE_DRINK`): `200` ticks scope `0x01` + `1000` ticks scope `0x08`.
+    - `CV 78`, `CV 79` (`CV_POOR_BODY`, `CV_DEAD_BODY`): `200` ticks, scope `0x06` (all NPCs).
+    - 41 un-throttled situations (`12..=24, 30, 31, 50, 57..=60, 62..=72, 77, 84, 85, 98..=102, 109, 110`): no cooldown.
+    - All other 75 situations: `200` ticks, scope `0x01` (same voice code).
+  - **Beggar paid (`FUN_00471090` → `FUN_00418c40(id, 0x0a)`, paid out: `(0x66, 0)`) [obs]**: global 99 / 100 / 101 / 102 = `CV E21..E24` (revealed + more / nothing + more / revealed, last / nothing left); played via `GameplayAudio::on_npc_remark` passing `flags` verbatim (`0x0a = BARK_FLAG_INTERRUPT | BARK_FLAG_BYPASS_COOLDOWN`, paid-out `0`) from `BeggarEvent::Paid`.
+  - **`#264 ForbidNPCRemark` suppression (`GameplayAudio::sync_forbidden_remarks`) [obs]**: blocks non-hero barks whose global situation ID is present in the entity's active `forbidden_remarks` mask.
 
 ## 6. Open questions
 
-- Remaining unmapped PC situations (`E03`, `E04`, `E06`, `E08..E10`, `E15..E18`, `E23`, `E25..E31`, where `E27..E31` are `PCRH`-only).
-- Exact mapping of `Comments frequency` UI slider (`Level.res` `0xf443b[60]`) to bark cooldowns / probabilities (`0x49c029` switch on `[ecx+0x4c]`).
+- Script-only PC situations (`E09`, `E17`, `E18`, `E26..E31`, where `E27..E31` are `PCRH`-only): confirm which mission `.s` scripts call `RecordSpeakPC` with them.
+- Civilian ale/gold (`CV 88`, `CV 96`) and VIP engage (`VP 108`) exact runtime caller conditions beyond the `0x420d40` label table.

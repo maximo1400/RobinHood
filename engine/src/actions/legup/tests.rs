@@ -244,3 +244,35 @@ fn only_jumpers_climb_onto_the_hands() {
     }
     assert_eq!(x.s.legup_rider_for(&[x.robin], x.robin), None, "Robin is not in a stance");
 }
+
+/// A shield bearer (Will: item 7 and the jump skill) sent onto the hands puts his shield away
+/// first; `step_shields` no longer replays 171 over the mount (review R26 P2-4). Both the walk-up
+/// and the already-at-the-hands cases.
+#[test]
+fn shield_bearer_climbs_onto_the_hands() {
+    for offset in [60.0, 4.0] {
+        let Some(mut x) = setup() else { return };
+        let john = x.john;
+        let will = hero_named(&x.s, "WillScarlet").expect("Will in H02");
+        let (area, foot) = {
+            let m = x.s.sprites[john].motion.as_deref().unwrap();
+            (m.area.unwrap(), m.pos)
+        };
+        // Will by Little John (Robin waits 60 px away).
+        let nav = x.s.nav.as_ref().unwrap();
+        let spot = nav.areas[area].nearest_free((foot.0 + offset, foot.1), nav.half, 24).unwrap();
+        put(&mut x.s, will, area, spot);
+        x.s.order_shield(will, Some((foot.0 + 300.0, foot.1)), None).unwrap();
+        run(&mut x.s, &mut x.t, 40, &[will], |s| s.shield_raised(will) && s.sprites[will].anim == crate::actions::shield::SHIELD_HOLD);
+        assert!(x.s.shield_raised(will));
+        assert_eq!(x.s.legup_rider_for(&[will], john), Some(will));
+        x.s.order_legup_mount(will, john).unwrap();
+        let seq = run(&mut x.s, &mut x.t, 400, &[will, john], |s| s.on_legup_hands(will));
+        assert!(x.s.on_legup_hands(will), "Will on the hands (offset {offset}): {seq:?}");
+        assert!(!x.s.shield_raised(will), "shield put away");
+        assert!(seq[0].ends_with(&[anims::RIDER_MOUNT, anims::RIDER_ON_HANDS]), "rider anims {:?}", seq[0]);
+        // Still on the hands a while later (no 171 replayed over him).
+        run(&mut x.s, &mut x.t, 30, &[will], |_| false);
+        assert!(x.s.on_legup_hands(will));
+    }
+}

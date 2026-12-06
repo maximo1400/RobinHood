@@ -117,6 +117,9 @@ struct MissionReport {
     stuck_events: Vec<String>,
     save_mismatches: Vec<String>,
     outcome: Option<(u64, Outcome)>,
+    /// The defeat came from the game's party-down rule (`game::party_down`: every living hero
+    /// dead, tied or held, `0x4c72bd`), not from the script.
+    party_down: bool,
     orders_issued: usize,
     moves_issued: usize,
     actions_issued: usize,
@@ -543,6 +546,11 @@ fn run_mission(gd: &GameData, mission: &str, seed: u64, ticks: u64, no_script: b
                 && let Some(out) = rt.outcome()
             {
                 rep.outcome = Some((t, out));
+            }
+            // The game also fails the mission when the party is down (`main.rs` `outcome`).
+            if rep.outcome.is_none() && rhviewer::game::party_down(&scene, Some(&*rt)) {
+                rep.outcome = Some((t, Outcome::Defeat));
+                rep.party_down = true;
             }
         }
 
@@ -1145,6 +1153,7 @@ fn main() -> Result<()> {
 
     let mut total_runs = 0usize;
     let mut failed_runs = 0usize;
+    let mut party_down_runs = 0usize;
 
     for &seed in &args.seeds {
         println!("=== rhsmoke seed={seed} ticks={} missions={} ===", args.ticks, missions.len());
@@ -1157,7 +1166,9 @@ fn main() -> Result<()> {
             } else {
                 "OK"
             };
+            party_down_runs += usize::from(rep.party_down);
             let outcome_str = match rep.outcome {
+                Some((t, _)) if rep.party_down => format!(" outcome=PartyDown@{t}"),
                 Some((t, o)) => format!(" outcome={o:?}@{t}"),
                 None => String::new(),
             };
@@ -1205,7 +1216,7 @@ fn main() -> Result<()> {
         }
     }
 
-    println!("Summary: {total_runs} runs, {failed_runs} failed");
+    println!("Summary: {total_runs} runs, {failed_runs} failed, {party_down_runs} party-down defeats");
     if failed_runs > 0 {
         std::process::exit(1);
     }

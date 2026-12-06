@@ -620,6 +620,10 @@ impl HitPosture {
     }
 }
 
+/// KO meter (`+0x1c8`) above which a sword-stance knock-down queues the dazed stagger
+/// [`ids::SWORD_DAZED`] after [`ids::GET_UP_SWORD`] (`FUN_00483d90` `0x483f1e..0x483f77`) [bin].
+pub const DAZED_KO_METER: u16 = 40;
+
 /// Pick `preferred` when present in the sprite's `.rhs`, otherwise `fallback`.
 pub fn pick_reaction_anim(preferred: u16, fallback: u16, has: impl Fn(u16) -> bool) -> u16 {
     if has(preferred) {
@@ -632,7 +636,9 @@ pub fn pick_reaction_anim(preferred: u16, fallback: u16, has: impl Fn(u16) -> bo
 /// Get-up animation paired with a fall animation (`FUN_00474d60` / `FUN_00483d90`) [bin]:
 /// - `FALL_KO_BOW` (114) → `GET_UP_BOW` (117)
 /// - `FALL_KO_SWORD` (107) → `GET_UP_SWORD` (110)
-/// - `FALL_KO` (44) / `KNOCKED_FLAT` (46) → `GET_UP` (49)
+/// - `FALL_KO` (44) → `GET_UP` (49)
+/// - `KNOCKED_FLAT` (46) → `GET_UP` (49) **[inf]**: only `FUN_00474d60` pairs them; the crouched
+///   branch of `FUN_00483d90` (postures 10/20/22 → `0x483ee0`, order 0x13e) queues no get-up [bin].
 pub fn get_up_for_fall(fall: u16) -> u16 {
     match fall {
         ids::FALL_KO_BOW => ids::GET_UP_BOW,

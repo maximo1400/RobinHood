@@ -19,115 +19,171 @@ use crate::script::host::UiEvent;
 use crate::text::{TextSystem, mission_to_red_code};
 use std::collections::HashMap;
 
-/// Player character bark situation indices (`0..32`) verified in `Game.exe` (`RHelementactorpc` vtable+0x104 -> `0x49bfd0`).
+/// Player character bark situation indices (`0..32`) verified in `Game.exe`
+/// (`RHelementactorpc` `vtable+0x104` → `0x49bfd0`, all 37 callers decoded) **[obs]**.
 pub mod pc_sit {
-    /// Action start (`0x49ad47`) **[obs]**.
-    pub const ACTION_START: usize = 0;
-    /// Action finished (`0x49adfd`) **[obs]**.
-    pub const ACTION_DONE: usize = 1;
-    /// Heavy combat hit taken (`0x47361d`) **[obs]**.
-    pub const HIT_HEAVY: usize = 2;
-    /// Combat hit taken (`0x47362e`, `0x4737be`) **[obs]**.
-    pub const HIT_LIGHT: usize = 5;
-    /// Knocked down / KO (`0x473656`) **[obs]**.
-    pub const DOWNED: usize = 7;
+    /// Draw sword / enter combat stance (PC order 52, `0x49ad47`) **[obs]**.
+    pub const DRAW_WEAPON: usize = 0;
+    /// Hit taken reaction (orders 40/104/111 `0x49adfd`, order 96 `0x49ad6e`) **[obs]**.
+    pub const HIT_TAKEN: usize = 1;
+    /// Heavy blow landed on enemy (`damage > 50`, `0x47361d`) **[obs]**.
+    pub const BLOW_HEAVY: usize = 2;
+    /// Low/light sword strike swing (orders 59/60/63/64, 50% chance, `0x49ada2`) **[obs]**.
+    pub const STRIKE_LOW: usize = 3;
+    /// Heavy/power sword strike swing (orders 71/72/75, 50% chance, `0x49add6`) **[obs]**.
+    pub const STRIKE_HEAVY: usize = 4;
+    /// Light blow landed on enemy (`damage <= 50`, `0x47362e`, `0x4737be`) **[obs]**.
+    pub const BLOW_LIGHT: usize = 5;
+    /// Special combat order acknowledged (element `0x52`, `0x49bf03`) **[obs]**.
+    pub const SPECIAL_ATTACK_ORDER: usize = 6;
+    /// Enemy killed / defeated (`0x473656`) **[obs]**.
+    pub const ENEMY_DOWNED: usize = 7;
+    /// Heavy wound taken (`> 20` HP lost in one hit, `0x49b9ac`) **[obs]**.
+    pub const WOUNDED: usize = 8;
+    /// Dying / dropped to 0 HP without clover (`0x49b98c`) **[obs]**.
+    pub const DYING: usize = 10;
     /// Hero selected (`0x4dc0cb`) **[obs]**.
     pub const SELECTED: usize = 11;
     /// Move / general order acknowledged (`0x4df04a`, `0x4d7b1c`, `0x4bb59c`) **[obs]**.
     pub const MOVE_ORDER: usize = 12;
-    /// Attack / combat order acknowledged (`0x49bed0`) **[obs]**.
+    /// Attack / combat order acknowledged (element `0x51`, `0x49bed0`) **[obs]**.
     pub const ATTACK_ORDER: usize = 13;
-    /// Order impossible / unreachable (`0x4df199`, `0x467d07`) **[obs]**.
+    /// Order impossible / unreachable (`0x4df199`, `0x467d07`, `0x4cb280`, …) **[obs]**.
     pub const IMPOSSIBLE: usize = 14;
+    /// Hidden in bush / stealth posture `0x10` (`0x4a0b90`, `0x4a0c39`) **[obs]**.
+    pub const HIDDEN_BUSH: usize = 15;
+    /// Throw / drop carried body (PC order 125, `0x49a4f5`) **[obs]**.
+    pub const DROP_BODY: usize = 16;
+    /// Four-leaved clover recovery (`0x4a05c8` in `FUN_004a05a0`) **[obs]**.
+    pub const CLOVER_REVIVE: usize = 19;
     /// Special action / item use (`0x497ad1`) **[obs]**.
     pub const ITEM_USE: usize = 20;
     /// Loot / pickpocket body (`0x497d37`, `PCRH` & `PCLM`) **[obs]**.
     pub const LOOT_BODY: usize = 21;
-    /// Healed by teammate or self (`0x497eac`) **[obs]**.
+    /// Healed by teammate or self (`0x497eac`, +75 HP) **[obs]**.
     pub const HEALED: usize = 22;
+    /// Freed / woken up from KO or net (`0x477a25`) **[obs]**.
+    pub const REVIVED: usize = 23;
     /// Last item charge / ammo exhausted (`0x49f5a9` in `use_item` `0x49f520`) **[obs]**.
     pub const OUT_OF_AMMO: usize = 24;
+    /// Hit / event reaction (`0x4744e7`) **[obs]**.
+    pub const STUNNED_EVENT: usize = 25;
 }
 
-/// Global NPC bark situation indices (`0..119`) from `Game.exe` `0x420d40` / `0x6ab3d8`
+/// Global NPC bark situation indices (`0..119`) verified against all 115 callers of
+/// `FUN_00418c40` and the label table `0x420d40` / `0x6ab3d8`
 /// (`0..77` Soldiers `SD*`, `78..105` Civilians `CV*`, `106..119` VIPs `VP*`).
 pub mod npc_sit {
     // Soldiers (SD E00..E77)
-    /// "Ca va?" — checking a downed body **[inf]**.
+    /// "Ca va?" — checking a downed body (`0x4345b8`) **[obs]**.
     pub const SD_CHECK_BODY: usize = 0;
-    /// "Leve-toi!" — waking a knocked-out comrade **[inf]**.
+    /// "Leve-toi!" — waking a knocked-out comrade (`0x4276ac`, `sub::AWAKENING_SLEEPER`) **[obs]**.
     pub const SD_WAKE_BODY: usize = 1;
-    /// "Il est mort!" — inspecting a dead body **[inf]**.
+    /// "Il est mort!" — inspecting a dead body (`0x4277ae`) **[obs]**.
     pub const SD_BODY_DEAD: usize = 2;
-    /// "Halte!" — spotting a hero **[inf]**.
+    /// "Declinez votre identite!" — questioning disguised beggar (`0x433374`) **[obs]**.
+    pub const SD_IDENTIFY: usize = 3;
+    /// "Halte!" — spotting a hero (`0x4327ff`, `0x43dd37`) **[obs]**.
     pub const SD_HALT: usize = 4;
-    /// "Defends-toi !" — engaging hero **[inf]**.
+    /// "Defends-toi !" — engaging hero (`0x42ff40`) **[obs]**.
     pub const SD_DEFEND: usize = 5;
-    /// "A l'assaut!" — charging hero **[inf]**.
+    /// "Hahaaaaa!" — landing a hit on a hero in combat (`0x42e01f`) **[obs]**.
+    pub const SD_HIT_HERO: usize = 7;
+    /// "A l'assaut!" — charging / pressing weak hero (`0x42f657`, `0x43e972`, `0x44bc28`) **[obs]**.
     pub const SD_ATTACK: usize = 9;
-    /// "Où est-il?" — searching for lost hero **[inf]**.
+    /// "Un de moins!" — downing a hero in combat (`0x42e063`, `0x42aeb5`) **[obs]**.
+    pub const SD_HERO_DOWN: usize = 10;
+    /// "Il est trop fort !" — retreating from strong foe (`0x432097`) **[obs]**.
+    pub const SD_TOO_STRONG: usize = 11;
+    /// "Où est-il?" — starting search (`0x4444fb`, `sub::SEEKPOINT`) **[obs]**.
     pub const SD_WHERE: usize = 21;
-    /// "Je ne le trouve pas!" — search failed **[inf]**.
+    /// "Je ne le trouve pas!" — search failed (`0x43ceca`) **[obs]**.
     pub const SD_NOT_FOUND: usize = 22;
-    /// "Bon sang de guepe!" — stung by wasps **[obs]**.
+    /// "Bon sang de guepe!" — stung by wasps (`0x4a3ed9`) **[obs]**.
     pub const SD_WASPS: usize = 25;
-    /// "Au secours! Sortez-moi d'ici!" — caught under a net **[inf]**.
+    /// "Au secours! Sortez-moi d'ici!" — caught under a net (`0x4781fe`, order 133) **[obs]**.
     pub const SD_NETTED: usize = 26;
-    /// "Qu'est-ce ?" — suspicious / shadow **[inf]**.
+    /// "Aidons-les!" — discovering multiple downed bodies (`0x4345b4`) **[obs]**.
+    pub const SD_HELP_BODIES: usize = 27;
+    /// "Qu'est-ce ?" — suspicious / shadow (`0x4271c0`, `0x4272d5`, `0x433d36`) **[obs]**.
     pub const SD_WHAT: usize = 28;
-    /// "Ouille!" — hit **[inf]**.
+    /// "Ouille!" — hit while alive (`0x48ed57`, `flags = 0x02`) **[obs]**.
     pub const SD_OUCH: usize = 29;
-    /// "Qu'est-ce que c'est?" — suspicious / noise **[inf]**.
+    /// "Ahhhh..." — killed (`0x48ed57`, `flags = 0x02`) **[obs]**.
+    pub const SD_DIE: usize = 30;
+    /// "Mohfefour!" — strangled / gagged (`0x49a6c4`) **[obs]**.
+    pub const SD_STRANGLED: usize = 32;
+    /// "Qu'est-ce que c'est?" — suspicious object / noise (`0x4347c7`, `0x43491f`) **[obs]**.
     pub const SD_WHAT_IS_IT: usize = 33;
-    /// "Hmm! Ca c'est gentil!" — noticing ale **[inf]**.
+    /// "Hmm! Ca c'est gentil!" — noticing ale (`0x4255cd`) **[obs]**.
     pub const SD_ALE_NOTICE: usize = 34;
-    /// "HUPS On ne boit pas..." — drinking ale **[inf]**.
+    /// "On ne boit pas en service !" — refusing ale (`0x425691`) **[obs]**.
+    pub const SD_ALE_REFUSE: usize = 35;
+    /// "HUPS On ne boit pas..." — drinking ale (`0x434cf9`) **[obs]**.
     pub const SD_ALE_DRINK: usize = 36;
-    /// "Ah, de l'or!" — noticing coins / purse **[inf]**.
+    /// "Ah, de l'or!" — noticing coins / purse (`0x425a77`) **[obs]**.
     pub const SD_GOLD: usize = 40;
-    /// "Il faut que je retourne a mon poste..." — returning to post **[inf]**.
+    /// "Cet argent ne m'appartient pas!" — refusing gold (`0x425b43`) **[obs]**.
+    pub const SD_GOLD_REFUSE: usize = 41;
+    /// "Il faut que je retourne a mon poste..." — search ended (`0x43d6e3`) **[obs]**.
     pub const SD_RETURN_POST: usize = 45;
-    /// "Qui va la?..." — heard footsteps / whistle **[inf]**.
+    /// "Allons chercher des secours!" — fleeing to fetch help (`0x413538`, `0x432097`) **[obs]**.
+    pub const SD_GET_HELP: usize = 46;
+    /// "Qui va la?..." — heard footsteps / whistle (`0x4339be`, `0x433aa4`, `0x433bc4`, `0x433c99`) **[obs]**.
     pub const SD_WHO_GOES: usize = 47;
-    /// "Alerte!!! Alerte!!!" — raising alarm **[obs]**.
+    /// "Alerte!!! Alerte!!!" — raising alarm (`0x44a38f`) **[obs]**.
     pub const SD_ALARM: usize = 51;
-    /// "A moi, la garde!" — officer raising alarm **[inf]**.
+    /// "Montrez-moi ce que vous savez faire!" — officer spotting hero (`0x431b42`) **[obs]**.
+    pub const SD_OFFICER_SPOT: usize = 55;
+    /// "A moi, la garde!" — officer raising alarm (`0x43bf61`) **[obs]**.
     pub const SD_OFFICER_ALARM: usize = 67;
 
     // Civilians (CV E00..E27 -> global 78..105)
-    /// "Oh, le pauvre!" — finding downed body **[inf]**.
+    /// "Oh, le pauvre!" — finding downed body (`0x40d863`) **[obs]**.
     pub const CV_POOR_BODY: usize = 78;
-    /// "Mais il est mort!" — finding dead body **[inf]**.
+    /// "Mais il est mort!" — finding dead body (paired with `78` at `0x41950a`) **[obs]**.
     pub const CV_DEAD_BODY: usize = 79;
-    /// "Eh, le garde!" — running to alert guards **[inf]**.
+    /// "Eh, le garde!" — running to alert guards (`0x40cd8e`) **[obs]**.
     pub const CV_CALL_GUARD: usize = 80;
-    /// "Qu'il est beau!" — admiring hero **[inf]**.
+    /// "Qu'il est beau!" — admiring hero (`0x40d4ee`) **[obs]**.
     pub const CV_ADMIRE: usize = 82;
-    /// "A l'aide!" — fleeing in panic **[inf]**.
+    /// "A l'aide!" — fleeing in panic (`0x40c28b`, `0x40c308`, `0x40d289`, `0x40d589`, `0x40e7b2`, `0x413538`) **[obs]**.
     pub const CV_HELP: usize = 83;
-    /// "Pitie!" — scared / enemy reaction **[inf]**.
+    /// "Pitie!" — civilian hit while alive (`0x48ed16`, `flags = 0x02`) **[obs]**.
     pub const CV_MERCY: usize = 84;
-    /// "Une bonne chopine..." — noticing ale **[inf]**.
+    /// "hennnfff" — civilian killed (`0x48ed16`, `flags = 0x02`) **[obs]**.
+    pub const CV_DIE: usize = 85;
+    /// "Une bonne chopine..." — noticing ale (`0x420d40` label) **[inf]**.
     pub const CV_ALE: usize = 88;
+    /// "Mais qui a fait ca?" — civilian caught under a net (`0x478212`, order 133) **[obs]**.
+    pub const CV_NETTED: usize = 91;
     /// "Au secours, des guepes!" — stung by wasps **[obs]**.
     pub const CV_WASPS: usize = 93;
-    /// "Oh! Quelle chance!" — noticing coins **[inf]**.
+    /// "Oh! Quelle chance!" — noticing coins (`0x420d40` label) **[inf]**.
     pub const CV_GOLD: usize = 96;
 
     // VIPs (VP E00..E13 -> global 106..119)
-    /// "Qu'on l'echarpe!" — spotting hero **[inf]**.
+    /// "Qu'on l'echarpe!" — spotting hero (`0x431b20`) **[obs]**.
     pub const VP_ATTACK: usize = 106;
-    /// "Je vais t'ecraser!" — engaging hero **[inf]**.
+    /// "Ahhh! Poussez-vous, bande d'incapables!" — VIP stepping in (`0x42a823`) **[obs]**.
+    pub const VP_PUSH_ASIDE: usize = 107;
+    /// "Je vais t'ecraser!" — engaging hero (`0x420d40` label) **[inf]**.
     pub const VP_CRUSH: usize = 108;
-    /// "Argh!" — hit **[inf]**.
+    /// "Argh!" — VIP hit while alive (`0x48ed08`/`0x48ed49`, `flags = 0x02`) **[obs]**.
     pub const VP_HIT: usize = 109;
+    /// "Noir tout est si noir" — VIP killed (`0x48ed08`/`0x48ed49`, `flags = 0x02`) **[obs]**.
+    pub const VP_DIE: usize = 110;
+    /// "Ca fait mal, hein?" — VIP landing a hit on a hero (`0x42e00b`) **[obs]**.
+    pub const VP_HIT_HERO: usize = 111;
     /// VIP special strike / pressing weak adversary (`0x70` at `0x43e961` in `FUN_0043db20`) **[obs]**.
     pub const VP_SPECIAL_STRIKE: usize = 112;
-    /// "De la biere Tiede!..." — noticing ale **[inf]**.
+    /// "Pff trop facile" — VIP downing a hero (`0x42e052`) **[obs]**.
+    pub const VP_HERO_DOWN: usize = 113;
+    /// "De la biere Tiede!..." — noticing ale (`0x425698`) **[obs]**.
     pub const VP_ALE: usize = 115;
-    /// "Des guepes?..." — stung by wasps **[inf]**.
+    /// "Des guepes?..." — stung by wasps (`0x4bcd0e`) **[obs]**.
     pub const VP_WASPS: usize = 118;
-    /// "Hmm Si un serviteur la ramasse..." — noticing coins **[inf]**.
+    /// "Hmm Si un serviteur la ramasse..." — noticing coins (`0x425b39`) **[obs]**.
     pub const VP_GOLD: usize = 119;
 }
 
@@ -173,20 +229,92 @@ pub mod sfx_id {
     }
 }
 
-/// Global minimum ticks between regular NPC barks (0.8 s at 25 Hz) **[inf]**.
-pub const GLOBAL_NPC_BARK_COOLDOWN: u64 = 20;
-/// Global minimum ticks between high-priority alert/spot NPC barks (0.32 s) **[inf]**.
-pub const GLOBAL_ALERT_BARK_COOLDOWN: u64 = 8;
-/// Per-NPC minimum ticks between barks (4.0 s) **[inf]**.
-pub const PER_NPC_BARK_COOLDOWN: u64 = 100;
-/// Global minimum ticks between hero command barks (0.48 s) **[inf]**.
-pub const GLOBAL_HERO_BARK_COOLDOWN: u64 = 12;
-/// Per-hero minimum ticks between barks (1.6 s) **[inf]**.
-pub const PER_HERO_BARK_COOLDOWN: u64 = 40;
+/// Global minimum ticks between any two PC barks (`DAT_006c08f2 = 0x19` at `0x49c1a7`, 1.0 s) **[obs]**.
+pub const GLOBAL_HERO_BARK_COOLDOWN: u64 = 25;
+/// Per-hero cooldown for `E11` (hero selected) (`0x96` at `0x49c14f`, 6.0 s) **[obs]**.
+pub const PER_HERO_SELECTED_COOLDOWN: u64 = 150;
+/// Per-hero per-situation cooldown for all other PC barks (`0x4b` at `0x49c14c`, 3.0 s) **[obs]**.
+pub const PER_HERO_SIT_COOLDOWN: u64 = 75;
+/// Standard NPC remark cooldown (`0xc8` at `0x419502`/`0x41950c`/`0x419516`, 8.0 s) **[obs]**.
+pub const NPC_STANDARD_BARK_COOLDOWN: u64 = 200;
+/// Short cooldown for `SD_OUCH` (`29`) (`0x0a` at `0x4194fa`, 0.4 s) **[obs]**.
+pub const NPC_OUCH_BARK_COOLDOWN: u64 = 10;
+/// Long per-actor cooldown for `SD_ALE_DRINK` (`36`) (`0x3e8` at `0x419526`, 40.0 s) **[obs]**.
+pub const NPC_DRUNK_BARK_COOLDOWN: u64 = 1000;
+
+/// Bark flags matching `FUN_00418c40` (`0x418d51..0x418dc3`) and `0x49bfd0` (`0x49c012..0x49c102`) **[obs]**.
+pub const BARK_FLAG_ALLOW_INCAPACITATED: u16 = 0x01;
+/// Stop and interrupt any currently playing bark of this actor (`0x418db0`, `0x49c0f2`) **[obs]**.
+pub const BARK_FLAG_INTERRUPT: u16 = 0x02;
+/// Bypass cooldown checks (`0x418d51`, `0x49c012`) **[obs]**.
+pub const BARK_FLAG_BYPASS_COOLDOWN: u16 = 0x08;
+
+/// NPC cooldown scope bitmask matching `FUN_00419970` / `FUN_00419b20` (`0x419bd6..0x419c29`) **[obs]**.
+const COOLDOWN_SCOPE_SAME_VOICE: u8 = 0x01;
+const COOLDOWN_SCOPE_ALL_CIVILIANS: u8 = 0x02;
+const COOLDOWN_SCOPE_ALL_SOLDIERS: u8 = 0x04;
+const COOLDOWN_SCOPE_ALL_NPCS: u8 = COOLDOWN_SCOPE_ALL_CIVILIANS | COOLDOWN_SCOPE_ALL_SOLDIERS;
+const COOLDOWN_SCOPE_SAME_ACTOR: u8 = 0x08;
+
 /// Cap on simultaneous frame-flag SFX triggered on a single tick to prevent crowd flood **[inf]**.
 const MAX_FRAME_SFX_PER_TICK: usize = 6;
 /// Dedup window (ticks) between animation frame-flag SFX and matching `ActionEvent` SFX.
 const ACTION_SFX_DEDUP_TICKS: u64 = 6;
+
+/// Whether PC bark situation `sit` (`0..32`) is allowed at `comments_frequency` (`0..=9`),
+/// decoded directly from the cascading switch at `Game.exe` `0x49c029` (`0x49c1d8..0x49c269`) **[obs]**.
+pub fn pc_bark_allowed_at_frequency(sit: usize, freq: u8) -> bool {
+    if freq == 0 {
+        return false;
+    }
+    if freq >= 9 {
+        return true;
+    }
+    let min_freq: u8 = match sit {
+        11 => 9,
+        12 => 8,
+        13 => 7,
+        1 | 4 | 6 | 17..=21 => 6,
+        22 | 23 => 5,
+        2 | 5 | 7 | 9 | 15 => 4,
+        3 | 16 | 24 | 25 => 3,
+        0 | 8 | 10 | 14 => 2,
+        _ => 1, // 26..=31
+    };
+    freq >= min_freq
+}
+
+/// Decoded `Game.exe` `0x41955c` / `0x419570` NPC cooldown entries `(duration_ticks, scope_flags)`
+/// added to the global `0x6c07b8` list after `FUN_00418c40` plays `global_sit` (`0..120`) **[obs]**.
+fn npc_bark_cooldown_entries(global_sit: usize) -> &'static [(u64, u8)] {
+    match global_sit {
+        // Case 1 (0x4194f8): SD_OUCH -> 10 ticks, same voice.
+        29 => &[(NPC_OUCH_BARK_COOLDOWN, COOLDOWN_SCOPE_SAME_VOICE)],
+        // Case 2 (0x419514): SD_ALE_DRINK -> 200 ticks same voice + 1000 ticks same actor.
+        36 => &[
+            (NPC_STANDARD_BARK_COOLDOWN, COOLDOWN_SCOPE_SAME_VOICE),
+            (NPC_DRUNK_BARK_COOLDOWN, COOLDOWN_SCOPE_SAME_ACTOR),
+        ],
+        // Case 3 (0x41950a): CV_POOR_BODY / CV_DEAD_BODY -> 200 ticks across all NPCs.
+        78 | 79 => &[(NPC_STANDARD_BARK_COOLDOWN, COOLDOWN_SCOPE_ALL_NPCS)],
+        // Case 4 (0x419534): 41 un-throttled situations (officer dialogues, death groans, beggar answers).
+        12..=24
+        | 30
+        | 31
+        | 50
+        | 57..=60
+        | 62..=72
+        | 77
+        | 84
+        | 85
+        | 98..=102
+        | 109
+        | 110 => &[],
+        // Case 0 (0x419500): remaining 75 situations in 0..120 -> 200 ticks, same voice.
+        0..=119 => &[(NPC_STANDARD_BARK_COOLDOWN, COOLDOWN_SCOPE_SAME_VOICE)],
+        _ => &[],
+    }
+}
 
 #[derive(Debug, Clone)]
 struct ActorMeta {
@@ -213,11 +341,14 @@ struct NpcSnapshot {
     stung: bool,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-enum BarkPriority {
-    Low = 0,
-    Normal = 1,
-    High = 2,
+#[derive(Debug, Clone)]
+struct NpcBarkCooldown {
+    global_sit: usize,
+    scope: u8,
+    actor_code: String,
+    is_soldier: bool,
+    sprite: usize,
+    until_tick: u64,
 }
 
 #[derive(Debug, Clone)]
@@ -250,14 +381,15 @@ enum PendingTrigger {
         sprite: usize,
         global_sit: usize,
         pos: (f32, f32),
-        priority: BarkPriority,
+        /// `Game.exe` `FUN_00418c40` / `0x49bfd0` flag bitmask (`BARK_FLAG_*`).
+        flags: u16,
         is_hero: bool,
         tick: u64,
     },
 }
 
 /// Stateful observer that converts scene ticks, AI transitions, animation frame flags, and
-/// hero orders into rate-limited SFX and dialogue-bus voice barks.
+/// hero orders into rate-limited SFX and comments-bus voice barks.
 pub struct GameplayAudio {
     meta: Vec<ActorMeta>,
     /// Previous `(group_idx, frame_idx)` per sprite for frame-start edge detection.
@@ -270,10 +402,14 @@ pub struct GameplayAudio {
     recent_frame_sfx: HashMap<(usize, u32), u64>,
     /// `#264 ForbidNPCRemark`: blocked global remark ids indexed by sprite.
     forbidden_remarks: HashMap<usize, Vec<i32>>,
-    /// Cooldown tracking.
-    last_global_npc_bark: Option<u64>,
-    last_global_hero_bark: Option<u64>,
-    last_actor_bark: HashMap<usize, (u64, VoiceId)>,
+    /// Global PC bark cooldown expiry tick (`DAT_006c08f2`, 25 ticks) **[obs]**.
+    hero_global_cooldown_until: u64,
+    /// Per-hero per-situation cooldown expiry ticks (`[hero+0x560]`, 150 ticks for E11, 75 otherwise) **[obs]**.
+    hero_sit_cooldowns: HashMap<(usize, usize), u64>,
+    /// Global active NPC cooldown entries (`0x6c07b8` in `FUN_00419970` / `FUN_00419b20`) **[obs]**.
+    npc_cooldowns: Vec<NpcBarkCooldown>,
+    /// Currently playing bark voice per sprite (for `BARK_FLAG_INTERRUPT` / overlap check).
+    active_actor_voice: HashMap<usize, VoiceId>,
     pending: Vec<PendingTrigger>,
     rng: u64,
 }
@@ -307,9 +443,10 @@ impl GameplayAudio {
             last_hero_ammo,
             recent_frame_sfx: HashMap::new(),
             forbidden_remarks: HashMap::new(),
-            last_global_npc_bark: None,
-            last_global_hero_bark: None,
-            last_actor_bark: HashMap::new(),
+            hero_global_cooldown_until: 0,
+            hero_sit_cooldowns: HashMap::new(),
+            npc_cooldowns: Vec::new(),
+            active_actor_voice: HashMap::new(),
             pending: Vec::new(),
             rng: 0x517C_C1B7_2722_0A95,
         }
@@ -371,23 +508,22 @@ impl GameplayAudio {
                 sprite: hero,
                 global_sit: pc_sit::SELECTED,
                 pos,
-                priority: BarkPriority::Normal,
+                flags: 0,
                 is_hero: true,
                 tick,
             });
         }
     }
 
-    /// Queue a scripted-style NPC remark with `Game.exe`'s global NPC id (`FUN_00418c40(id, prio)`),
-    /// e.g. a beggar's answer after being paid (99..102, `crate::world::BeggarEvent::Paid`) [obs].
-    /// Priority `0` maps to [`BarkPriority::Low`] (`BARK_PAID_OUT`); positive priority (e.g. `10`)
-    /// maps to [`BarkPriority::High`].
+    /// Queue a scripted-style NPC remark with `Game.exe`'s global NPC id (`FUN_00418c40(id, flags)`),
+    /// e.g. a beggar's answer after being paid (99..102, `crate::world::BeggarEvent::Paid`) **[obs]**.
+    /// `flags` is `Game.exe`'s bitmask (`0x02` interrupt, `0x08` bypass cooldown; e.g. `10 = 0x0a`).
     pub fn on_npc_remark(
         &mut self,
         scene: &Scene,
         npc: usize,
         global_sit: usize,
-        priority: u8,
+        flags: u8,
         tick: u64,
     ) {
         if let Some(pos) = sprite_pos(scene, npc) {
@@ -395,11 +531,7 @@ impl GameplayAudio {
                 sprite: npc,
                 global_sit,
                 pos,
-                priority: if priority == 0 {
-                    BarkPriority::Low
-                } else {
-                    BarkPriority::High
-                },
+                flags: flags as u16,
                 is_hero: false,
                 tick,
             });
@@ -413,7 +545,7 @@ impl GameplayAudio {
                 sprite: hero,
                 global_sit: if ok { pc_sit::MOVE_ORDER } else { pc_sit::IMPOSSIBLE },
                 pos,
-                priority: BarkPriority::Normal,
+                flags: 0,
                 is_hero: true,
                 tick,
             });
@@ -453,7 +585,7 @@ impl GameplayAudio {
             sprite: hero,
             global_sit: sit,
             pos,
-            priority: BarkPriority::Normal,
+            flags: 0,
             is_hero: true,
             tick,
         });
@@ -531,14 +663,14 @@ impl GameplayAudio {
             };
             let pos = sprite_pos(scene, si).unwrap_or((0.0, 0.0));
 
-            if let Some((sit, priority)) =
+            if let Some((sit, flags)) =
                 self.classify_npc_transition(cat, &code, prev, cur)
             {
                 self.pending.push(PendingTrigger::Bark {
                     sprite: si,
                     global_sit: sit,
                     pos,
-                    priority,
+                    flags,
                     is_hero: false,
                     tick,
                 });
@@ -568,19 +700,25 @@ impl GameplayAudio {
                             sprite: si,
                             global_sit: sit,
                             pos,
-                            priority: BarkPriority::High,
+                            flags: BARK_FLAG_INTERRUPT,
                             is_hero: false,
                             tick,
                         });
                     }
                 }
                 AiEvent::Detected { npc: si, .. } => {
-                    if let Some(code) = self.actor_code(si)
-                        && let Some(cat) = BarkCategory::from_code(code)
+                    if let Some(code) = self.actor_code(si).map(str::to_string)
+                        && let Some(cat) = BarkCategory::from_code(&code)
                     {
                         let pos = sprite_pos(scene, si).unwrap_or((0.0, 0.0));
                         let sit = match cat {
-                            BarkCategory::Soldier => self.pick_sd_spot(),
+                            BarkCategory::Soldier => {
+                                if code.eq_ignore_ascii_case("SDOF") {
+                                    npc_sit::SD_OFFICER_SPOT
+                                } else {
+                                    self.pick_sd_spot()
+                                }
+                            }
                             BarkCategory::Civilian => npc_sit::CV_ADMIRE,
                             BarkCategory::Vip => npc_sit::VP_ATTACK,
                             BarkCategory::Pc => continue,
@@ -589,7 +727,7 @@ impl GameplayAudio {
                             sprite: si,
                             global_sit: sit,
                             pos,
-                            priority: BarkPriority::High,
+                            flags: 0,
                             is_hero: false,
                             tick,
                         });
@@ -611,7 +749,7 @@ impl GameplayAudio {
                             sprite: si,
                             global_sit: sit,
                             pos,
-                            priority: BarkPriority::High,
+                            flags: 0,
                             is_hero: false,
                             tick,
                         });
@@ -619,7 +757,7 @@ impl GameplayAudio {
                 }
                 AiEvent::SearchNothingFound { npc: si } => {
                     // `FUN_0043d530` (`0x43d6ca..0x43d6ee`): seek queue exhausted without quick or
-                    // quiet flags (`(flags & 0x18) == 0`) → `FUN_00418c40(0x2d, 0)` [C].
+                    // quiet flags (`(flags & 0x18) == 0`) → `FUN_00418c40(0x2d, 0)` [obs].
                     if let Some(code) = self.actor_code(si)
                         && matches!(BarkCategory::from_code(code), Some(BarkCategory::Soldier))
                     {
@@ -628,7 +766,7 @@ impl GameplayAudio {
                             sprite: si,
                             global_sit: npc_sit::SD_RETURN_POST,
                             pos,
-                            priority: BarkPriority::Low,
+                            flags: 0,
                             is_hero: false,
                             tick,
                         });
@@ -656,7 +794,7 @@ impl GameplayAudio {
                         sprite: si,
                         global_sit: pc_sit::OUT_OF_AMMO,
                         pos,
-                        priority: BarkPriority::Normal,
+                        flags: 0,
                         is_hero: true,
                         tick,
                     });
@@ -670,19 +808,14 @@ impl GameplayAudio {
         CHOICES[(self.next_rand() as usize) % CHOICES.len()]
     }
 
-    fn pick_sd_suspicious(&mut self) -> usize {
-        const CHOICES: [usize; 3] = [npc_sit::SD_WHAT, npc_sit::SD_WHAT_IS_IT, npc_sit::SD_WHO_GOES];
-        CHOICES[(self.next_rand() as usize) % CHOICES.len()]
-    }
-
     fn classify_npc_transition(
         &mut self,
         cat: BarkCategory,
         code: &str,
         prev: NpcSnapshot,
         cur: NpcSnapshot,
-    ) -> Option<(usize, BarkPriority)> {
-        // Stung by wasps (anim 166).
+    ) -> Option<(usize, u16)> {
+        // Stung by wasps (anim 166): `0x4a3ed9` SD 25, CV 93, `0x4bcd0e` VP 118 [obs].
         if cur.stung && !prev.stung {
             let sit = match cat {
                 BarkCategory::Soldier => npc_sit::SD_WASPS,
@@ -690,18 +823,18 @@ impl GameplayAudio {
                 BarkCategory::Vip => npc_sit::VP_WASPS,
                 BarkCategory::Pc => return None,
             };
-            return Some((sit, BarkPriority::High));
+            return Some((sit, BARK_FLAG_INTERRUPT));
         }
 
-        // Caught under a net.
+        // Caught under a net (order 133): `0x4781fe` SD 26, `0x478212` CV 91 [obs].
         if cur.netted && !prev.netted {
             let sit = match cat {
                 BarkCategory::Soldier => npc_sit::SD_NETTED,
-                BarkCategory::Civilian => npc_sit::CV_HELP,
+                BarkCategory::Civilian => npc_sit::CV_NETTED,
                 BarkCategory::Vip => npc_sit::VP_HIT,
                 BarkCategory::Pc => return None,
             };
-            return Some((sit, BarkPriority::High));
+            return Some((sit, BARK_FLAG_INTERRUPT));
         }
 
         if cur.main == prev.main && cur.sub == prev.sub {
@@ -716,52 +849,73 @@ impl GameplayAudio {
                     } else {
                         npc_sit::SD_ALARM
                     };
-                    Some((sit, BarkPriority::High))
+                    Some((sit, BARK_FLAG_INTERRUPT))
                 }
                 sub::ATTACKING_REACTIONTIME
                 | sub::ATTACKING_REACTIONTIME_TURNING
                 | sub::RUNNING_TO_ENEMY
                     if prev.main != main_state::ATTACKING =>
                 {
-                    Some((self.pick_sd_spot(), BarkPriority::High))
+                    let sit = if code.eq_ignore_ascii_case("SDOF") {
+                        npc_sit::SD_OFFICER_SPOT
+                    } else {
+                        self.pick_sd_spot()
+                    };
+                    Some((sit, 0))
                 }
                 sub::BODY_REACTIONTIME | sub::SEEKING_BODY => {
-                    Some((npc_sit::SD_CHECK_BODY, BarkPriority::Normal))
+                    Some((npc_sit::SD_CHECK_BODY, 0))
                 }
-                sub::LOOKING_DEAD_BODY => Some((npc_sit::SD_BODY_DEAD, BarkPriority::Normal)),
-                sub::AWAKENING_SLEEPER => Some((npc_sit::SD_WAKE_BODY, BarkPriority::Normal)),
-                sub::ALE_REACTIONTIME => Some((npc_sit::SD_ALE_NOTICE, BarkPriority::Normal)),
-                sub::DRINKING_ALE => Some((npc_sit::SD_ALE_DRINK, BarkPriority::Low)),
-                sub::MONEY_REACTIONTIME => Some((npc_sit::SD_GOLD, BarkPriority::Normal)),
+                sub::LOOKING_DEAD_BODY => Some((npc_sit::SD_BODY_DEAD, 0)),
+                sub::AWAKENING_SLEEPER => Some((npc_sit::SD_WAKE_BODY, 0)),
+                sub::ALE_REACTIONTIME => Some((npc_sit::SD_ALE_NOTICE, 0)),
+                sub::DRINKING_ALE => Some((npc_sit::SD_ALE_DRINK, 0)),
+                sub::MONEY_REACTIONTIME => Some((npc_sit::SD_GOLD, 0)),
                 sub::SEEKPOINT if prev.main != main_state::SEEKING => {
-                    Some((npc_sit::SD_WHERE, BarkPriority::Low))
+                    Some((npc_sit::SD_WHERE, 0))
                 }
-                sub::SEEKPOINT_WATCHING => Some((npc_sit::SD_NOT_FOUND, BarkPriority::Low)),
-                sub::LOOKING_SHADOW
-                | sub::WONDERING_WATCHING
-                | sub::SEEKING_HEARDSTEPS_PRE_REACTIONTIME
-                | sub::SEEKING_JUST_WATCHING
+                sub::SEEKPOINT_WATCHING => Some((npc_sit::SD_NOT_FOUND, 0)),
+                sub::SEEKING_HEARDSTEPS_PRE_REACTIONTIME
                     if prev.main == main_state::DEFAULT =>
                 {
-                    Some((self.pick_sd_suspicious(), BarkPriority::Low))
+                    // `0x433aa4`: heard footsteps / whistle -> SD_WHO_GOES (47) [obs].
+                    Some((npc_sit::SD_WHO_GOES, 0))
+                }
+                sub::LOOKING_SHADOW | sub::WONDERING_WATCHING
+                    if prev.main == main_state::DEFAULT =>
+                {
+                    // `0x4271c0`/`0x4272d5`/`0x433d36`: shadow / wondering -> SD_WHAT (28) [obs].
+                    Some((npc_sit::SD_WHAT, 0))
+                }
+                sub::SEEKING_JUST_WATCHING if prev.main == main_state::DEFAULT => {
+                    // `0x4347c7`/`0x43491f`: suspicious noise/object -> SD_WHAT_IS_IT (33) [obs].
+                    Some((npc_sit::SD_WHAT_IS_IT, 0))
+                }
+                sub::SEEKPOINT_IDENTIFYING_BEGGAR_1 => {
+                    // `0x433374`: questioning beggar -> SD_IDENTIFY (3) [obs].
+                    Some((npc_sit::SD_IDENTIFY, 0))
+                }
+                sub::FLEEING_PANIC => {
+                    // `0x413538`: fleeing soldier -> SD_GET_HELP (46) [obs].
+                    Some((npc_sit::SD_GET_HELP, 0))
                 }
                 sub::GOTOROUTE if prev.main == main_state::ATTACKING => {
-                    Some((npc_sit::SD_RETURN_POST, BarkPriority::Low))
+                    Some((npc_sit::SD_RETURN_POST, 0))
                 }
-                sub::GOT_HIT => Some((npc_sit::SD_OUCH, BarkPriority::Normal)),
+                sub::GOT_HIT => Some((npc_sit::SD_OUCH, BARK_FLAG_INTERRUPT)),
                 _ => None,
             },
             BarkCategory::Civilian => match cur.sub {
-                sub::CIVILIAN_ADMIRING_HERO => Some((npc_sit::CV_ADMIRE, BarkPriority::Low)),
-                sub::CIVILIAN_ENEMY_REACTIONTIME => Some((npc_sit::CV_MERCY, BarkPriority::High)),
-                sub::FLEEING_PANIC => Some((npc_sit::CV_HELP, BarkPriority::High)),
-                sub::RUN_TO_ALERT_SOLDIERS => Some((npc_sit::CV_CALL_GUARD, BarkPriority::High)),
-                sub::CIVILIAN_BODY_REACTIONTIME => {
-                    Some((npc_sit::CV_POOR_BODY, BarkPriority::Normal))
+                sub::CIVILIAN_ADMIRING_HERO => Some((npc_sit::CV_ADMIRE, 0)),
+                sub::CIVILIAN_ENEMY_REACTIONTIME | sub::FLEEING_PANIC => {
+                    // `0x40c28b`/`0x40c308`/`0x40d289`/`0x40d589`/`0x40e7b2` -> CV_HELP (83) [obs].
+                    Some((npc_sit::CV_HELP, 0))
                 }
-                sub::LOOKING_DEAD_BODY => Some((npc_sit::CV_DEAD_BODY, BarkPriority::Normal)),
-                sub::ALE_REACTIONTIME => Some((npc_sit::CV_ALE, BarkPriority::Low)),
-                sub::MONEY_REACTIONTIME => Some((npc_sit::CV_GOLD, BarkPriority::Low)),
+                sub::RUN_TO_ALERT_SOLDIERS => Some((npc_sit::CV_CALL_GUARD, 0)),
+                sub::CIVILIAN_BODY_REACTIONTIME => Some((npc_sit::CV_POOR_BODY, 0)),
+                sub::LOOKING_DEAD_BODY => Some((npc_sit::CV_DEAD_BODY, 0)),
+                sub::ALE_REACTIONTIME => Some((npc_sit::CV_ALE, 0)),
+                sub::MONEY_REACTIONTIME => Some((npc_sit::CV_GOLD, 0)),
                 _ => None,
             },
             BarkCategory::Vip => match cur.sub {
@@ -770,16 +924,17 @@ impl GameplayAudio {
                 | sub::RUNNING_TO_ENEMY
                     if prev.main != main_state::ATTACKING =>
                 {
+                    // `0x431b20` VP_ATTACK (106) / `0x42a823` VP_PUSH_ASIDE (107) [obs].
                     let sit = if self.next_rand() & 1 == 0 {
                         npc_sit::VP_ATTACK
                     } else {
-                        npc_sit::VP_CRUSH
+                        npc_sit::VP_PUSH_ASIDE
                     };
-                    Some((sit, BarkPriority::High))
+                    Some((sit, 0))
                 }
-                sub::GOT_HIT => Some((npc_sit::VP_HIT, BarkPriority::Normal)),
-                sub::ALE_REACTIONTIME => Some((npc_sit::VP_ALE, BarkPriority::Normal)),
-                sub::MONEY_REACTIONTIME => Some((npc_sit::VP_GOLD, BarkPriority::Normal)),
+                sub::GOT_HIT => Some((npc_sit::VP_HIT, BARK_FLAG_INTERRUPT)),
+                sub::ALE_REACTIONTIME => Some((npc_sit::VP_ALE, 0)),
+                sub::MONEY_REACTIONTIME => Some((npc_sit::VP_GOLD, 0)),
                 _ => None,
             },
             BarkCategory::Pc => None,
@@ -859,6 +1014,25 @@ impl GameplayAudio {
                         pos,
                     });
                 }
+                // `0x49ada2`/`0x49add6`: 50% chance for hero sword swing grunt (`E03` low / `E04` heavy) [obs].
+                if scene.actions.heroes.contains_key(&by)
+                    && (self.next_rand() & 1) == 0
+                    && let Some(hpos) = sprite_pos(scene, by)
+                {
+                    let sit = if health >= 15 {
+                        pc_sit::STRIKE_HEAVY
+                    } else {
+                        pc_sit::STRIKE_LOW
+                    };
+                    self.pending.push(PendingTrigger::Bark {
+                        sprite: by,
+                        global_sit: sit,
+                        pos: hpos,
+                        flags: 0,
+                        is_hero: true,
+                        tick,
+                    });
+                }
             }
             ActionEvent::Noise { pos, kind, source, .. } => match kind {
                 NoiseKind::Punch => {
@@ -898,7 +1072,7 @@ impl GameplayAudio {
                         sprite: target,
                         global_sit: pc_sit::HEALED,
                         pos,
-                        priority: BarkPriority::Normal,
+                        flags: 0,
                         is_hero: true,
                         tick,
                     });
@@ -917,43 +1091,170 @@ impl GameplayAudio {
                         sprite: by,
                         global_sit: pc_sit::LOOT_BODY,
                         pos,
-                        priority: BarkPriority::Normal,
+                        flags: 0,
                         is_hero: true,
                         tick,
                     });
                 }
             }
-            ActionEvent::Hit { target, hit, .. } => {
-                let is_hero = scene.actions.heroes.contains_key(&target);
+            ActionEvent::Dropped { by, .. } => {
+                // `0x49a4f5` (PC case 17, order 125): throwing/dropping a carried body -> `E16` [obs].
+                if scene.actions.heroes.contains_key(&by)
+                    && let Some(pos) = sprite_pos(scene, by)
+                {
+                    self.pending.push(PendingTrigger::Bark {
+                        sprite: by,
+                        global_sit: pc_sit::DROP_BODY,
+                        pos,
+                        flags: 0,
+                        is_hero: true,
+                        tick,
+                    });
+                }
+            }
+            ActionEvent::WokeUp { target, .. } => {
+                // `0x477a25`: hero woken up / freed from KO or net -> `E23` [obs].
+                if scene.actions.heroes.contains_key(&target)
+                    && let Some(pos) = sprite_pos(scene, target)
+                {
+                    self.pending.push(PendingTrigger::Bark {
+                        sprite: target,
+                        global_sit: pc_sit::REVIVED,
+                        pos,
+                        flags: 0,
+                        is_hero: true,
+                        tick,
+                    });
+                }
+            }
+            ActionEvent::Hit { target, source, hit, .. } => {
+                let target_is_hero = scene.actions.heroes.contains_key(&target);
                 if let Some(pos) = sprite_pos(scene, target) {
-                    if is_hero {
-                        let sit = if hit.health > 25 {
-                            pc_sit::HIT_HEAVY
+                    if target_is_hero {
+                        // `0x49b9ac` (> 20 HP lost -> E08) / `0x49adfd` (hit reaction -> E01) [obs].
+                        let sit = if hit.health > 20 {
+                            pc_sit::WOUNDED
                         } else {
-                            pc_sit::HIT_LIGHT
+                            pc_sit::HIT_TAKEN
                         };
                         self.pending.push(PendingTrigger::Bark {
                             sprite: target,
                             global_sit: sit,
                             pos,
-                            priority: BarkPriority::Normal,
+                            flags: 0,
                             is_hero: true,
                             tick,
                         });
                     } else if let Some(code) = self.actor_code(target)
                         && let Some(cat) = BarkCategory::from_code(code)
                     {
+                        // `0x48ed08..0x48ed57`: alive hit bark with `flags = 0x02` (interrupt) [obs].
+                        let dead = scene.actions.npcs.get(&target).is_some_and(|n| n.health <= 0);
                         let sit = match cat {
-                            BarkCategory::Soldier => Some(npc_sit::SD_OUCH),
-                            BarkCategory::Vip => Some(npc_sit::VP_HIT),
-                            _ => None,
+                            BarkCategory::Soldier => {
+                                Some(if dead { npc_sit::SD_DIE } else { npc_sit::SD_OUCH })
+                            }
+                            BarkCategory::Civilian => {
+                                Some(if dead { npc_sit::CV_DIE } else { npc_sit::CV_MERCY })
+                            }
+                            BarkCategory::Vip => {
+                                Some(if dead { npc_sit::VP_DIE } else { npc_sit::VP_HIT })
+                            }
+                            BarkCategory::Pc => None,
                         };
                         if let Some(global_sit) = sit {
                             self.pending.push(PendingTrigger::Bark {
                                 sprite: target,
                                 global_sit,
                                 pos,
-                                priority: BarkPriority::Normal,
+                                flags: BARK_FLAG_INTERRUPT,
+                                is_hero: false,
+                                tick,
+                            });
+                        }
+                    }
+                }
+                // Attacker bark on landing a damaging blow (`0x473608..0x473632` PC, `0x42dfe2..0x42e026` NPC) [obs].
+                if let Some(by) = source
+                    && hit.health > 0
+                    && let Some(apos) = sprite_pos(scene, by)
+                {
+                    if scene.actions.heroes.contains_key(&by) && !target_is_hero {
+                        let dead = scene.actions.npcs.get(&target).is_some_and(|n| n.health <= 0);
+                        let sit = if dead {
+                            pc_sit::ENEMY_DOWNED
+                        } else if hit.health > 50 {
+                            pc_sit::BLOW_HEAVY
+                        } else {
+                            pc_sit::BLOW_LIGHT
+                        };
+                        self.pending.push(PendingTrigger::Bark {
+                            sprite: by,
+                            global_sit: sit,
+                            pos: apos,
+                            flags: 0,
+                            is_hero: true,
+                            tick,
+                        });
+                    } else if target_is_hero
+                        && let Some(code) = self.actor_code(by)
+                        && let Some(cat) = BarkCategory::from_code(code)
+                    {
+                        let hero_down = scene.actions.heroes.get(&target).is_some_and(|h| h.health <= 0);
+                        let sit = match cat {
+                            BarkCategory::Soldier => Some(if hero_down {
+                                npc_sit::SD_HERO_DOWN
+                            } else {
+                                npc_sit::SD_HIT_HERO
+                            }),
+                            BarkCategory::Vip => Some(if hero_down {
+                                npc_sit::VP_HERO_DOWN
+                            } else {
+                                npc_sit::VP_HIT_HERO
+                            }),
+                            BarkCategory::Civilian | BarkCategory::Pc => None,
+                        };
+                        if let Some(global_sit) = sit {
+                            self.pending.push(PendingTrigger::Bark {
+                                sprite: by,
+                                global_sit,
+                                pos: apos,
+                                flags: 0,
+                                is_hero: false,
+                                tick,
+                            });
+                        }
+                    }
+                }
+            }
+            ActionEvent::Died { target, .. } => {
+                if let Some(pos) = sprite_pos(scene, target) {
+                    if scene.actions.heroes.contains_key(&target) {
+                        // `0x49b98c`: hero dropped to 0 HP without clover -> `E10` [obs].
+                        self.pending.push(PendingTrigger::Bark {
+                            sprite: target,
+                            global_sit: pc_sit::DYING,
+                            pos,
+                            flags: BARK_FLAG_INTERRUPT,
+                            is_hero: true,
+                            tick,
+                        });
+                    } else if let Some(code) = self.actor_code(target)
+                        && let Some(cat) = BarkCategory::from_code(code)
+                    {
+                        // `0x48ed08..0x48ed57`: NPC killed (`flags = 0x02`) [obs].
+                        let sit = match cat {
+                            BarkCategory::Soldier => Some(npc_sit::SD_DIE),
+                            BarkCategory::Civilian => Some(npc_sit::CV_DIE),
+                            BarkCategory::Vip => Some(npc_sit::VP_DIE),
+                            BarkCategory::Pc => None,
+                        };
+                        if let Some(global_sit) = sit {
+                            self.pending.push(PendingTrigger::Bark {
+                                sprite: target,
+                                global_sit,
+                                pos,
+                                flags: BARK_FLAG_INTERRUPT,
                                 is_hero: false,
                                 tick,
                             });
@@ -967,9 +1268,9 @@ impl GameplayAudio {
                 {
                     self.pending.push(PendingTrigger::Bark {
                         sprite: target,
-                        global_sit: pc_sit::DOWNED,
+                        global_sit: pc_sit::WOUNDED,
                         pos,
-                        priority: BarkPriority::High,
+                        flags: BARK_FLAG_INTERRUPT,
                         is_hero: true,
                         tick,
                     });
@@ -1028,8 +1329,8 @@ impl GameplayAudio {
                         played += 1;
                     }
                 }
-                PendingTrigger::Bark { sprite, global_sit, pos, priority, is_hero, tick } => {
-                    if self.try_play_bark(audio, sprite, global_sit, pos, priority, is_hero, tick) {
+                PendingTrigger::Bark { sprite, global_sit, pos, flags, is_hero, tick } => {
+                    if self.try_play_bark(audio, sprite, global_sit, pos, flags, is_hero, tick) {
                         played += 1;
                     }
                 }
@@ -1050,6 +1351,37 @@ impl GameplayAudio {
         self.flush(audio)
     }
 
+    fn is_npc_on_cooldown(
+        &mut self,
+        sprite: usize,
+        code: &str,
+        is_soldier: bool,
+        global_sit: usize,
+        tick: u64,
+    ) -> bool {
+        // Expire elapsed cooldown entries (`FUN_00419b20` at `0x419b5d`).
+        self.npc_cooldowns.retain(|cd| cd.until_tick > tick);
+        self.npc_cooldowns.iter().any(|cd| {
+            if cd.global_sit != global_sit {
+                return false;
+            }
+            if (cd.scope & COOLDOWN_SCOPE_SAME_VOICE) != 0
+                && cd.is_soldier == is_soldier
+                && cd.actor_code.eq_ignore_ascii_case(code)
+            {
+                return true;
+            }
+            if (cd.scope & COOLDOWN_SCOPE_SAME_ACTOR) != 0 && cd.sprite == sprite {
+                return true;
+            }
+            if is_soldier {
+                (cd.scope & COOLDOWN_SCOPE_ALL_SOLDIERS) != 0
+            } else {
+                (cd.scope & COOLDOWN_SCOPE_ALL_CIVILIANS) != 0
+            }
+        })
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn try_play_bark(
         &mut self,
@@ -1057,7 +1389,7 @@ impl GameplayAudio {
         sprite: usize,
         global_sit: usize,
         pos: (f32, f32),
-        priority: BarkPriority,
+        flags: u16,
         is_hero: bool,
         tick: u64,
     ) -> bool {
@@ -1072,61 +1404,80 @@ impl GameplayAudio {
         let Some(code) = self.actor_code(sprite).map(str::to_string) else {
             return false;
         };
-        // Non-hero barks must be audible at current camera before consuming cooldown.
-        let bark_pos = if is_hero { Some(pos) } else {
-            if !audio.is_audible(pos) {
-                return false;
-            }
-            Some(pos)
-        };
 
-        // Check global cooldown.
+        let bypass_cooldown = (flags & BARK_FLAG_BYPASS_COOLDOWN) != 0;
+        let interrupt = (flags & BARK_FLAG_INTERRUPT) != 0;
+
         if is_hero {
-            if let Some(last) = self.last_global_hero_bark
-                && tick.saturating_sub(last) < GLOBAL_HERO_BARK_COOLDOWN
-                && priority < BarkPriority::High
-            {
-                return false;
-            }
-        } else {
-            let min_gap = if priority >= BarkPriority::High {
-                GLOBAL_ALERT_BARK_COOLDOWN
-            } else {
-                GLOBAL_NPC_BARK_COOLDOWN
-            };
-            if let Some(last) = self.last_global_npc_bark
-                && tick.saturating_sub(last) < min_gap
-            {
-                return false;
-            }
-        }
-
-        // Check per-actor cooldown.
-        let per_actor_gap = if is_hero {
-            PER_HERO_BARK_COOLDOWN
-        } else {
-            PER_NPC_BARK_COOLDOWN
-        };
-        if let Some(&(last_t, prev_vid)) = self.last_actor_bark.get(&sprite) {
-            if tick.saturating_sub(last_t) < per_actor_gap && priority < BarkPriority::High {
-                return false;
-            }
-            if audio.is_voice_playing(prev_vid) {
-                if priority < BarkPriority::High {
+            // `0x49c005..0x49c015`: check PC cooldown (`0x49c4b0`) unless `BARK_FLAG_BYPASS_COOLDOWN` (0x08).
+            if !bypass_cooldown {
+                if tick < self.hero_global_cooldown_until {
                     return false;
                 }
-                audio.stop_voice(prev_vid);
+                if self
+                    .hero_sit_cooldowns
+                    .get(&(sprite, global_sit))
+                    .is_some_and(|&until| tick < until)
+                {
+                    return false;
+                }
+            }
+            // `0x49c029`: PC comments frequency tier filter (`RHSoundConfig+0x08`, 0..=9) [obs].
+            if !pc_bark_allowed_at_frequency(global_sit, audio.comments_frequency()) {
+                return false;
+            }
+        } else {
+            // Non-hero barks must be within 2D bark range (`0x5b2f30`, 240..640 px at zoom 1.0).
+            if !audio.is_bark_audible(pos) {
+                return false;
+            }
+            let is_soldier = matches!(BarkCategory::from_code(&code), Some(BarkCategory::Soldier));
+            // `0x418d51..0x418d60`: check NPC cooldown (`0x419b20`) unless `BARK_FLAG_BYPASS_COOLDOWN` (0x08).
+            if !bypass_cooldown
+                && self.is_npc_on_cooldown(sprite, &code, is_soldier, global_sit, tick)
+            {
+                return false;
             }
         }
 
-        match audio.play_bark_global(&code, global_sit, bark_pos) {
+        // `0x418da7..0x418dc3` / `0x49c0e7..0x49c102`: overlap handling for the same actor.
+        if let Some(&prev_vid) = self.active_actor_voice.get(&sprite)
+            && audio.is_voice_playing(prev_vid)
+        {
+            if !interrupt {
+                return false;
+            }
+            audio.stop_voice(prev_vid);
+        }
+
+        match audio.play_bark_global(&code, global_sit, Some(pos)) {
             Ok(Some(vid)) => {
                 if is_hero {
-                    self.last_global_hero_bark = Some(tick);
+                    // `0x49c141..0x49c1ae`: global 25 ticks; E11 -> 150 ticks, other PC sit -> 75 ticks [obs].
+                    let sit_cd = if global_sit == pc_sit::SELECTED {
+                        PER_HERO_SELECTED_COOLDOWN
+                    } else {
+                        PER_HERO_SIT_COOLDOWN
+                    };
+                    self.hero_global_cooldown_until = tick.saturating_add(GLOBAL_HERO_BARK_COOLDOWN);
+                    self.hero_sit_cooldowns
+                        .insert((sprite, global_sit), tick.saturating_add(sit_cd));
                 } else {
-                    self.last_global_npc_bark = Some(tick);
+                    // `0x4194eb..0x419534`: add scoped cooldown entries to `0x6c07b8` [obs].
+                    let is_soldier =
+                        matches!(BarkCategory::from_code(&code), Some(BarkCategory::Soldier));
+                    for &(dur, scope) in npc_bark_cooldown_entries(global_sit) {
+                        self.npc_cooldowns.push(NpcBarkCooldown {
+                            global_sit,
+                            scope,
+                            actor_code: code.clone(),
+                            is_soldier,
+                            sprite,
+                            until_tick: tick.saturating_add(dur),
+                        });
+                    }
                 }
-                self.last_actor_bark.insert(sprite, (tick, vid));
+                self.active_actor_voice.insert(sprite, vid);
                 true
             }
             _ => false,
@@ -1590,12 +1941,12 @@ mod tests {
         trig.sync_forbidden_remarks(Some(&rt));
 
         assert!(
-            !trig.try_play_bark(&mut audio, npc_sprite, npc_sit::SD_WHAT, pos, BarkPriority::Normal, false, 10),
+            !trig.try_play_bark(&mut audio, npc_sprite, npc_sit::SD_WHAT, pos, 0, false, 10),
             "forbidden remark must not play"
         );
         let _ = audio.render_frames(FRAMES_PER_TICK * 80);
         assert!(
-            trig.try_play_bark(&mut audio, npc_sprite, npc_sit::SD_HALT, pos, BarkPriority::Normal, false, 200),
+            trig.try_play_bark(&mut audio, npc_sprite, npc_sit::SD_HALT, pos, 0, false, 200),
             "other remarks for the same NPC must still play"
         );
 
@@ -1613,15 +1964,16 @@ mod tests {
         trig.sync_forbidden_remarks(Some(&rt));
         let _ = audio.render_frames(FRAMES_PER_TICK * 80);
         assert!(
-            trig.try_play_bark(&mut audio, npc_sprite, npc_sit::SD_WHAT, pos, BarkPriority::Normal, false, 400),
+            trig.try_play_bark(&mut audio, npc_sprite, npc_sit::SD_WHAT, pos, 0, false, 400),
             "clearing ForbidNPCRemark should allow the remark again"
         );
     }
 
-    /// P3-3 regression: `on_npc_remark` maps priority `0` (`BARK_PAID_OUT`) to `BarkPriority::Low`
-    /// and positive priority (`10`) to `BarkPriority::High`.
+    /// P3-3 / P2-7 regression: `on_npc_remark` passes `Game.exe`'s bitmask verbatim:
+    /// `0` (`BEGGAR_PAID_OUT_PRIORITY`) for paid-out remarks and `0x0a` (`BEGGAR_BARK_PRIORITY` =
+    /// `BARK_FLAG_INTERRUPT | BARK_FLAG_BYPASS_COOLDOWN`) for info-reveal remarks.
     #[test]
-    fn paid_out_beggar_bark_uses_low_priority() {
+    fn paid_out_beggar_bark_uses_exact_game_exe_flags() {
         let Some(gd) = crate::gamedata::test_game_data() else { return };
         let scene = Scene::load(&gd, "H12_Not_MP").unwrap();
         let beggar = scene.world.beggars.beggars.first().expect("H12 beggar").sprite;
@@ -1643,11 +1995,135 @@ mod tests {
         assert_eq!(trig.pending.len(), 2);
         assert!(matches!(
             trig.pending[0],
-            PendingTrigger::Bark { priority: BarkPriority::Low, .. }
+            PendingTrigger::Bark { flags: 0, .. }
         ));
         assert!(matches!(
             trig.pending[1],
-            PendingTrigger::Bark { priority: BarkPriority::High, .. }
+            PendingTrigger::Bark { flags: 0x0a, .. }
+        ));
+    }
+
+    #[test]
+    fn pc_comments_frequency_matches_game_exe_tiers() {
+        // Exact cumulative counts of allowed PC situations (0..32) from `0x49c029` [obs].
+        let expected_counts = [0usize, 6, 10, 14, 19, 21, 29, 30, 31, 32];
+        for (freq, &expected) in expected_counts.iter().enumerate() {
+            let count = (0..32)
+                .filter(|&sit| pc_bark_allowed_at_frequency(sit, freq as u8))
+                .count();
+            assert_eq!(count, expected, "freq={freq}");
+        }
+        // Spot-check key tier boundaries from `0x49c029` [obs].
+        assert!(!pc_bark_allowed_at_frequency(pc_sit::DYING, 1));
+        assert!(pc_bark_allowed_at_frequency(pc_sit::DYING, 2));
+        assert!(!pc_bark_allowed_at_frequency(pc_sit::STRIKE_LOW, 2));
+        assert!(pc_bark_allowed_at_frequency(pc_sit::STRIKE_LOW, 3));
+        assert!(!pc_bark_allowed_at_frequency(pc_sit::HEALED, 4));
+        assert!(pc_bark_allowed_at_frequency(pc_sit::HEALED, 5));
+        assert!(!pc_bark_allowed_at_frequency(pc_sit::ITEM_USE, 5));
+        assert!(pc_bark_allowed_at_frequency(pc_sit::ITEM_USE, 6));
+        assert!(!pc_bark_allowed_at_frequency(pc_sit::ATTACK_ORDER, 6));
+        assert!(pc_bark_allowed_at_frequency(pc_sit::ATTACK_ORDER, 7));
+        assert!(!pc_bark_allowed_at_frequency(pc_sit::MOVE_ORDER, 7));
+        assert!(pc_bark_allowed_at_frequency(pc_sit::MOVE_ORDER, 8));
+        assert!(!pc_bark_allowed_at_frequency(pc_sit::SELECTED, 8));
+        assert!(pc_bark_allowed_at_frequency(pc_sit::SELECTED, 9));
+    }
+
+    #[test]
+    fn pc_cooldowns_and_frequency_filter_work_end_to_end() {
+        let Some(gd) = test_game_data() else { return };
+        let scene = Scene::load(&gd, "H01_Lin_VL").unwrap();
+        let mut audio = Audio::new_offline(&gd).unwrap();
+        let mut trig = GameplayAudio::new(&gd, &scene);
+
+        let robin = scene.heroes()[0];
+        let pos = sprite_pos(&scene, robin).unwrap();
+        audio.set_camera_center(pos);
+
+        // Frequency 0 suppresses all PC barks.
+        audio.set_comments_frequency(0);
+        assert!(!trig.try_play_bark(&mut audio, robin, pc_sit::DYING, pos, 0, true, 10));
+
+        // Frequency 5 allows E22 (HEALED) but blocks E11 (SELECTED, tier 9) and E12 (MOVE_ORDER, tier 8).
+        audio.set_comments_frequency(5);
+        assert!(!trig.try_play_bark(&mut audio, robin, pc_sit::SELECTED, pos, 0, true, 10));
+        assert!(!trig.try_play_bark(&mut audio, robin, pc_sit::MOVE_ORDER, pos, 0, true, 10));
+        assert!(trig.try_play_bark(&mut audio, robin, pc_sit::HEALED, pos, 0, true, 10));
+
+        // Global 25-tick PC cooldown blocks another PC bark at tick 30 even if voice finished.
+        let _ = audio.render_frames(FRAMES_PER_TICK * 80);
+        assert!(!trig.try_play_bark(&mut audio, robin, pc_sit::DYING, pos, 0, true, 30));
+
+        // After 25 ticks (tick 35), a different allowed PC sit succeeds, while E22 is still on
+        // its 75-tick per-hero cooldown until tick 85.
+        assert!(!trig.try_play_bark(&mut audio, robin, pc_sit::HEALED, pos, 0, true, 80));
+        assert!(trig.try_play_bark(&mut audio, robin, pc_sit::DYING, pos, 0, true, 35));
+
+        // At frequency 9, E11 (SELECTED) uses its dedicated 150-tick per-hero cooldown (`0x49c14f`).
+        audio.set_comments_frequency(9);
+        let _ = audio.render_frames(FRAMES_PER_TICK * 80);
+        assert!(trig.try_play_bark(&mut audio, robin, pc_sit::SELECTED, pos, 0, true, 100));
+        let _ = audio.render_frames(FRAMES_PER_TICK * 80);
+        assert!(!trig.try_play_bark(&mut audio, robin, pc_sit::SELECTED, pos, 0, true, 249));
+        assert!(trig.try_play_bark(&mut audio, robin, pc_sit::SELECTED, pos, 0, true, 250));
+    }
+
+    #[test]
+    fn npc_scoped_cooldowns_match_game_exe_table() {
+        // Verify key cooldown entries directly against `0x419570` [obs].
+        assert_eq!(npc_bark_cooldown_entries(npc_sit::SD_OUCH), &[(10, 0x01)]);
+        assert_eq!(
+            npc_bark_cooldown_entries(npc_sit::SD_ALE_DRINK),
+            &[(200, 0x01), (1000, 0x08)]
+        );
+        assert_eq!(npc_bark_cooldown_entries(npc_sit::CV_POOR_BODY), &[(200, 0x06)]);
+        assert_eq!(npc_bark_cooldown_entries(npc_sit::CV_DEAD_BODY), &[(200, 0x06)]);
+        assert_eq!(npc_bark_cooldown_entries(npc_sit::SD_DIE), &[]);
+        assert_eq!(npc_bark_cooldown_entries(npc_sit::CV_DIE), &[]);
+        assert_eq!(npc_bark_cooldown_entries(npc_sit::VP_DIE), &[]);
+        assert_eq!(npc_bark_cooldown_entries(npc_sit::SD_HALT), &[(200, 0x01)]);
+
+        // End-to-end check on two soldiers with the same voice code vs un-throttled SD_DIE.
+        let Some(gd) = test_game_data() else { return };
+        let scene = Scene::load(&gd, "H01_Lin_VL").unwrap();
+        let mut audio = Audio::new_offline(&gd).unwrap();
+        let mut trig = GameplayAudio::new(&gd, &scene);
+
+        let mut soldiers_by_code: HashMap<String, Vec<usize>> = HashMap::new();
+        for npc in &scene.ai.npcs {
+            if let Some(code) = trig.actor_code(npc.sprite)
+                && code.starts_with("SD")
+            {
+                soldiers_by_code.entry(code.to_string()).or_default().push(npc.sprite);
+            }
+        }
+        let pair = soldiers_by_code
+            .values()
+            .find(|v| v.len() >= 2)
+            .expect("at least two soldiers sharing a voice code in H01");
+        let (s1, s2) = (pair[0], pair[1]);
+        let pos = sprite_pos(&scene, s1).unwrap();
+        audio.set_camera_center(pos);
+
+        // s1 speaks SD_HALT (200-tick same-voice cooldown).
+        assert!(trig.try_play_bark(&mut audio, s1, npc_sit::SD_HALT, pos, 0, false, 10));
+        // s2 with the same voice code is blocked from SD_HALT until tick 210.
+        assert!(!trig.try_play_bark(&mut audio, s2, npc_sit::SD_HALT, pos, 0, false, 100));
+        // s2 can still speak a different situation (e.g. SD_WHAT) at tick 100.
+        assert!(trig.try_play_bark(&mut audio, s2, npc_sit::SD_WHAT, pos, 0, false, 100));
+        // At tick 210, s2 can speak SD_HALT.
+        let _ = audio.render_frames(FRAMES_PER_TICK * 80);
+        assert!(trig.try_play_bark(&mut audio, s2, npc_sit::SD_HALT, pos, 0, false, 210));
+        // SD_DIE has no cooldown and BARK_FLAG_INTERRUPT interrupts an active voice on s2.
+        assert!(trig.try_play_bark(
+            &mut audio,
+            s2,
+            npc_sit::SD_DIE,
+            pos,
+            BARK_FLAG_INTERRUPT,
+            false,
+            211,
         ));
     }
 }
