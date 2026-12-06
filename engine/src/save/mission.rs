@@ -21,7 +21,7 @@ use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 pub const SAVE_MAGIC: &[u8; 6] = b"RHSAV\0";
-pub const SAVE_VERSION: u16 = 12;
+pub const SAVE_VERSION: u16 = 13;
 
 /// Lightweight metadata stored in the uncompressed save header for slot listings.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -59,6 +59,8 @@ pub struct SessionState {
     pub minimap_reveal: crate::ui::hud::MinimapReveal,
     pub music_track: Option<String>,
     pub music_pos_secs: f64,
+    /// Every hero's three QuickAction slots, plan mode and running sequences (v13).
+    pub quick_actions: crate::actions::quick::QuickActions,
 }
 
 impl Default for SessionState {
@@ -78,6 +80,7 @@ impl Default for SessionState {
             minimap_reveal: crate::ui::hud::MinimapReveal::default(),
             music_track: None,
             music_pos_secs: 0.0,
+            quick_actions: Default::default(),
         }
     }
 }
@@ -373,6 +376,8 @@ fn write_session(w: &mut BinWriter, s: &SessionState) {
     w.bool(s.minimap_reveal.popped);
     w.opt(s.music_track.as_ref(), |w, t| w.str(t));
     w.u64(s.music_pos_secs.to_bits());
+    // QuickAction slots (v13, saved with the PC by `0x493da0`).
+    s.quick_actions.serialize_state(w);
 }
 
 fn read_session(r: &mut BinReader<'_>) -> Result<SessionState> {
@@ -401,6 +406,7 @@ fn read_session(r: &mut BinReader<'_>) -> Result<SessionState> {
         },
         music_track: r.opt(|r| r.str())?,
         music_pos_secs: f64::from_bits(r.u64()?),
+        quick_actions: crate::actions::quick::QuickActions::deserialize_state(r)?,
     })
 }
 
@@ -615,6 +621,8 @@ fn write_ai(w: &mut BinWriter, ai: &crate::ai::Ai) {
         w.usize(*k);
         w.vec(list, |w, &b| w.usize(b));
     });
+    // Officer reports and bush checks (`crate::ai::radio`, `crate::ai::ambush`).
+    ai.serialize_radio(w);
 }
 
 fn read_ai(r: &mut BinReader<'_>, ai: &mut crate::ai::Ai) -> Result<()> {
@@ -680,6 +688,7 @@ fn read_ai(r: &mut BinReader<'_>, ai: &mut crate::ai::Ai) -> Result<()> {
     let seek_points = r.vec(|r| Ok((r.u64()?, r.bool()?)))?;
     let seek_flags = r.vec(|r| Ok((r.usize()?, r.u16()?)))?;
     let seek_beggars = r.vec(|r| Ok((r.usize()?, r.vec(|r| r.usize())?)))?;
+    ai.deserialize_radio(r)?;
     ai.rebuild_sprite_index();
     ai.restore_strike_fatigue(strike_fatigue);
     ai.restore_invisible(invisible);
@@ -873,6 +882,8 @@ fn write_world_objects(w: &mut BinWriter, wo: &crate::world::WorldObjects) {
         w.bool(p.anim_active);
         w.bool(p.flag_c);
         w.u64(p.activated_at);
+        // v13: activation animation still playing (`patch+0xb`).
+        w.bool(p.opening);
     });
     w.vec(&wo.patches.mask_enabled, |w, &b| w.bool(b));
     w.vec(&wo.patches.obstacle_enabled, |w, &b| w.bool(b));
@@ -979,6 +990,7 @@ fn read_world_objects(r: &mut BinReader<'_>, wo: &mut crate::world::WorldObjects
         p.anim_active = r.bool()?;
         p.flag_c = r.bool()?;
         p.activated_at = r.u64()?;
+        p.opening = r.bool()?;
     }
     wo.patches.mask_enabled = r.vec(|r| r.bool())?;
     wo.patches.obstacle_enabled = r.vec(|r| r.bool())?;

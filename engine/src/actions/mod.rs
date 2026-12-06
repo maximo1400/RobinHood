@@ -21,6 +21,7 @@ mod combat_tests;
 #[cfg(test)]
 mod item_tests;
 pub mod ids;
+pub mod bush;
 pub mod disguise;
 pub mod items;
 pub mod legup;
@@ -52,10 +53,15 @@ pub const KO_METER_MAX: u16 = 300;
 const PC_KO_PERIOD: u16 = 64;
 const DEFAULT_KO_PERIOD: u16 = 25;
 const DEFAULT_KO_SCALE: u16 = 100;
-/// Punch reach, ground pixels **[inf]**.
+/// Punch approach reach, ground pixels: `FUN_004e0550` (`0x4e06bf..0x4e0756`) approaches to the
+/// `.rhs` anim 123 key-frame point offset (~28–33 ground px for Robin / Little John) [bin + data].
 pub const PUNCH_REACH: f32 = 30.0;
-/// Reach for tying up / lifting a body **[inf]**.
-pub const BODY_REACH: f32 = 30.0;
+/// Maximum punch / strangle execution distance at the key frame (`FUN_0047ac90` `0x47aeb6`,
+/// `[0x6775c4] = 1600.0` = `40²` px) [bin].
+pub const PUNCH_EXEC_REACH: f32 = 40.0;
+/// Reach for lifting / tying up a body: `FUN_00483500` approaches to 39 px (`FUN_0049c7f3` /
+/// `FUN_0047b56a` execution check = 40 px) [bin].
+pub const BODY_REACH: f32 = 39.0;
 /// Approach distance of the wake-a-comrade action: `FUN_00483500` passes 0x28 to `FUN_0049ffe0`
 /// **[bin: value; inf: that it is the approach distance]**.
 pub const REVIVE_REACH: f32 = 40.0;
@@ -72,8 +78,9 @@ pub const HEAL_REACH: f32 = 45.0;
 /// Health restored by a heal and the cap (`FUN_00484360(0x4b)`: health + 75, at most 100) [bin].
 pub const HEAL_AMOUNT: i32 = 75;
 pub const HEAL_CAP: i32 = 100;
-/// Longest bow shot, ground pixels **[inf]**.
-pub const SHOOT_RANGE: f32 = 520.0;
+/// Fallback max bow range (`profile.cpf` section 2 `FUN_004500a0`: Robin / Archer / Crossbowman
+/// = 400, Marian / MerryManA / MerryManBow = 250; see [`Scene::shoot_range_of`]) [bin + data].
+pub const SHOOT_RANGE: f32 = 400.0;
 /// Maximum throw distance for apple (4), purse (7), net (9) and wasps' nest (11):
 /// `FUN_004a16c0` (`0x4a1737` = `0x43acf333` = 345.9), checked with y-stretch 1.33 (`0x677b68`) [bin].
 pub const THROW_RANGE: f32 = 345.9;
@@ -85,7 +92,9 @@ pub const THROW_Y_STRETCH: f32 = 1.33;
 /// Downhill angle parameter in `FUN_004a16c0` (`0x4a173f` = `0x3dcccccd` = 0.1 rad;
 /// `r = max_range + (hero_z - target_z) * tan(0.1)` when `hero_z > target_z`) [bin].
 const THROW_DOWNHILL_SLOPE: f32 = 0.1;
-/// Arrow ground speed, pixels per tick **[inf]**.
+/// Legacy arrow speed constant kept for callers; arrow flight now uses [`stats::arrow_flight`]
+/// (`FUN_0047bb60` + `FUN_004b4260`: direct `1 + floor(d * 0.003)` steps, arc `height = max(1, 0.1*d)`,
+/// `gravity = 0.9`, 4 ticks per segment) [bin].
 pub const ARROW_SPEED: f32 = 24.0;
 /// Fallback arrow health damage when `profile.cpf` section 2 is unavailable.
 ///
@@ -93,8 +102,8 @@ pub const ARROW_SPEED: f32 = 24.0;
 /// section 2, `+0x02` direct / `+0x2a` arc) and posts element `0x28` (`0x473976`): Robin = 100,
 /// Marian / MerryManA / MerryManBow = 75, enemy Archer = 10, enemy Crossbowman = 20 [bin].
 pub const ARROW_DAMAGE: u16 = 100;
-/// A shot hits if the target's feet are this close to the aim point on arrival **[inf]**.
-pub const ARROW_HIT_RADIUS: f32 = 32.0;
+/// Projectile-to-actor hit distance (`FUN_004b7b30` `0x4b7e25`, `[0x6774e4] = 15.0f`) [bin].
+pub const ARROW_HIT_RADIUS: f32 = 15.0;
 /// Brief knockdown immunity after `GET_UP` completes (~1.4s at 25 Hz) so a hero rising under a
 /// knight is not immediately re-swept back down on frame 1 in a fall/get-up loop **[inf]**.
 const KNOCK_GRACE_TICKS: u64 = 35;
@@ -163,12 +172,13 @@ pub const PURSE_COST: i32 = 50;
 pub const PUNCH_KO_STRONG: u16 = 150;
 pub const PUNCH_KO: u16 = 80;
 pub const PUNCH_KO_NPC: u16 = 40;
-/// Health of civilians and of soldiers whose profile is unknown **[inf]**.
-pub const DEFAULT_HEALTH: u16 = 50;
-/// Health of player characters **[inf: profile `+0x92`, used before, is the AI visibility factor]**.
+/// Default health of civilians and generic humans (`0x486453`: `mov word ptr [esi+0x4c8], 0x64`) [bin].
+pub const DEFAULT_HEALTH: u16 = 100;
+/// Health of player characters (band member `+0x14`, initialized to 100 by `0x55bc30` / `0x55bc90`) [bin].
 pub const HERO_HEALTH: u16 = 100;
-/// Extra reach allowed when a strike lands, ground px (the target may have stepped) **[inf]**.
-pub const STRIKE_SLACK: f32 = 15.0;
+/// Extra reach slack when a melee strike lands (`FUN_00481ef0` `0x482033..0x482072` checks exact
+/// `[reach_min, reach_max]` with 0 slack) [bin].
+pub const STRIKE_SLACK: f32 = 0.0;
 /// Arrows in the pool of projectile sprites.
 const ARROW_POOL: usize = 8;
 /// Ticks a missed arrow stays stuck in the ground **[inf]**.
@@ -242,15 +252,19 @@ pub enum NoiseKind {
 }
 
 impl NoiseKind {
-    /// Hearing radius in ground pixels **[inf: the emitter `FUN_005c2ec0` kinds 2/4/0xd are not mapped]**.
+    /// Hearing radius in ground pixels (`FUN_0048cc20` jump table `0x48cc64`: type 0 = 300,
+    /// 1 = 70, 2 = 50, 4 = 500, 5/6 = 200, 7 = 70, 8 = 200, 9 = 200, 10/11 = 400, 12 = 500) [bin].
     pub fn radius(self) -> f32 {
         match self {
-            NoiseKind::Punch => 150.0,
+            // NPC hit / KO / death cry (`vfunc +0x164` = `0x48ec70` at `0x48ed82`): noise type 7 = 70 [bin].
+            NoiseKind::Punch => 70.0,
+            // No `FUN_0048cca0` call in `FUN_0047bb60`; kept as engine stand-in **[inf]**.
             NoiseKind::Bowstring => 60.0,
-            NoiseKind::ArrowImpact => 100.0,
-            NoiseKind::BodyDrop => 80.0,
-            // Type 2 = 50 in the radius table `FUN_0048cc20` **[inf: that the clash is type 2; raised
-            // to the type-5 value 200 so a fight is heard around]**.
+            // Arrow landing / impact (`0x4b82c7`, projectile type 5): noise type 2 = 50 [bin].
+            NoiseKind::ArrowImpact => 50.0,
+            // Net landing (`0x4b0a75`, type 1 = 70) / drop cry (type 7 = 70) [bin].
+            NoiseKind::BodyDrop => 70.0,
+            // Table types 5 / 6 = 200 [bin: table value; inf: used for sword clash].
             NoiseKind::Sword => 200.0,
         }
     }
@@ -943,6 +957,13 @@ pub struct Actions {
     soldier_flags: HashMap<usize, u8>,
     /// Per-soldier unscaled base health (`profile.cpf` section 4 `+0x30`, `0x4a1d00` / `0x435ec6`).
     soldier_base_health: HashMap<usize, u16>,
+    /// Per-soldier rank/tier (`profile.cpf` section 4 `+0x58`: 0 = regular guard/soldier, 1 = officer,
+    /// 2 = knight/rider/boss/merryman; `FUN_005c1dd0` scales melee damage by skill only when 0) [bin].
+    soldier_tier: HashMap<usize, u32>,
+    /// `profile.cpf` section 2 ranged weapon profiles (`FUN_00569f40`) [bin].
+    ranged_profiles: Vec<stats::RangedProfile>,
+    /// Per-actor 0-based index into [`Self::ranged_profiles`] (`PC +0x44 - 1` / `soldier +0x4c - 1`) [bin].
+    actor_ranged: HashMap<usize, usize>,
     /// Sprites that are enemy soldiers (`vfunc +0x130 == 1`, eligible for `0x438710` scaling).
     enemy_soldiers: std::collections::HashSet<usize>,
     /// Per-PC melee skill (`profile.cpf` section 3 `+0x38`, `vfunc +0x124` = `0x48f9b0`) [bin].
@@ -994,6 +1015,9 @@ impl Default for Actions {
             soldier_ai_roles: HashMap::new(),
             soldier_flags: HashMap::new(),
             soldier_base_health: HashMap::new(),
+            soldier_tier: HashMap::new(),
+            ranged_profiles: Vec::new(),
+            actor_ranged: HashMap::new(),
             enemy_soldiers: std::collections::HashSet::new(),
             pc_skills: HashMap::new(),
             endurance: HashMap::new(),
@@ -1261,6 +1285,7 @@ pub fn attach(scene: &mut Scene, gd: &GameData) {
     };
     let mut a = Actions {
         swords: stats.swords.clone(),
+        ranged_profiles: stats.ranged_profiles.clone(),
         rng: 1,
         ..Actions::default()
     };
@@ -1276,6 +1301,14 @@ pub fn attach(scene: &mut Scene, gd: &GameData) {
                 let ko_period = st.as_ref().map_or(PC_KO_PERIOD, |p| p.ko_period);
                 if let Some(dmg) = pc_ranged_dmg(stem) {
                     a.ranged_damage.insert(i, dmg);
+                }
+                if let Some(ridx) = st
+                    .as_ref()
+                    .and_then(|p| p.ranged.checked_sub(1))
+                    .map(|k| k as usize)
+                    .filter(|&k| k < a.ranged_profiles.len())
+                {
+                    a.actor_ranged.insert(i, ridx);
                 }
                 if let Some(skill) = pc_skill_of(stem) {
                     a.pc_skills.insert(i, skill);
@@ -1332,9 +1365,31 @@ pub fn attach(scene: &mut Scene, gd: &GameData) {
                         if let Some(dmg) = ranged_dmg(extras.soldier_ranged.get(idx).copied()) {
                             a.ranged_damage.insert(i, dmg);
                         }
+                        if let Some(ridx) = stats
+                            .soldier_ranged
+                            .get(idx)
+                            .and_then(|&r| r.checked_sub(1))
+                            .map(|k| k as usize)
+                            .filter(|&k| k < a.ranged_profiles.len())
+                        {
+                            a.actor_ranged.insert(i, ridx);
+                        }
+                        if let Some(&tier) = stats.soldier_tier.get(idx) {
+                            a.soldier_tier.insert(i, tier);
+                        }
                     } else if x.kind == ActorKind::Pc {
                         if let Some(dmg) = x.rhs.as_deref().and_then(&pc_ranged_dmg) {
                             a.ranged_damage.insert(i, dmg);
+                        }
+                        if let Some(ridx) = x
+                            .rhs
+                            .as_deref()
+                            .and_then(|r| stats.pc(r))
+                            .and_then(|p| p.ranged.checked_sub(1))
+                            .map(|k| k as usize)
+                            .filter(|&k| k < a.ranged_profiles.len())
+                        {
+                            a.actor_ranged.insert(i, ridx);
                         }
                         if let Some(skill) = x.rhs.as_deref().and_then(&pc_skill_of) {
                             a.pc_skills.insert(i, skill);
@@ -1848,6 +1903,19 @@ impl Scene {
         }
     }
 
+    /// Ranged weapon profile (`profile.cpf` section 2, `FUN_00569f40`) of sprite `i`, if any [bin].
+    pub fn ranged_profile_of(&self, i: usize) -> Option<&stats::RangedProfile> {
+        let &idx = self.actions.actor_ranged.get(&i)?;
+        self.actions.ranged_profiles.get(idx)
+    }
+
+    /// Maximum shooting range of sprite `i` (`FUN_004500a0`: 400 for Robin / Archer / Crossbowman,
+    /// 250 for Marian / MerryManA / MerryManBow, fallback [`SHOOT_RANGE`]) [bin + data].
+    pub fn shoot_range_of(&self, i: usize) -> f32 {
+        self.ranged_profile_of(i)
+            .map_or(SHOOT_RANGE, |p| f32::from(p.max_range()))
+    }
+
     /// Melee skill (`vfunc +0x124`: PC `0x48f9b0` = section 3 `+0x38`, soldier `0x4a1cc0` =
     /// difficulty-scaled section 4 `+0x3e` via `0x438710`: `×0.5` Easy / `×1.0` Normal / `×2.0`
     /// Hard capped at 100 for enemy soldiers) of any fighter sprite `i`, used by `FUN_0047ebc0`
@@ -2173,10 +2241,11 @@ impl Scene {
         let crouched = self.crouched(h);
         let t = AnimTable::new(self.sprites[h].object());
         let mut steps = VecDeque::new();
-        if ground_dist(self.feet_of(h), self.feet_of(target)) > SHOOT_RANGE {
+        let range = self.shoot_range_of(h);
+        if ground_dist(self.feet_of(h), self.feet_of(target)) > range {
             steps.push_back(Step::Approach {
                 target,
-                reach: SHOOT_RANGE * 0.9,
+                reach: range * 0.9,
             });
         }
         if crouched && t.has(ids::BOW_SHOOT_CROUCHED) {
@@ -2312,10 +2381,11 @@ impl Scene {
             }
             Order::Shoot => {
                 let t = AnimTable::new(self.sprites[h].object());
-                if ground_dist(self.feet_of(h), self.feet_of(target)) > SHOOT_RANGE {
+                let range = self.shoot_range_of(h);
+                if ground_dist(self.feet_of(h), self.feet_of(target)) > range {
                     steps.push_back(Step::Approach {
                         target,
-                        reach: SHOOT_RANGE * 0.9,
+                        reach: range * 0.9,
                     });
                 }
                 if crouched && t.has(ids::BOW_SHOOT_CROUCHED) {
@@ -2377,16 +2447,30 @@ impl Scene {
                     self.enter_exhausted(h);
                     return Err("exhausted");
                 }
-                // The player's strike choice is not decoded: cycle through the usable strikes **[inf]**.
+                // Cycle through usable strikes, preferring one whose `reach_max` already covers
+                // `target` (`FUN_00485240` only scores strikes that reach; avoids walking closer
+                // with a short thrust and getting stun-locked by a longer-reach opponent) [bin: reach].
                 let usable = self.hero_strikes(h);
+                let dist = ground_dist(self.feet_of(h), self.feet_of(target));
+                let prof = self.sword_of(h).cloned();
                 let hero = self.actions.heroes.get_mut(&h).unwrap();
-                let slot = usable[hero.next_strike % usable.len()];
-                hero.next_strike += 1;
-                let reach = self
-                    .sword_of(h)
-                    .map_or(PUNCH_REACH, |p| p.reach(slot).1 * 0.8);
+                let start = hero.next_strike % usable.len();
+                let pick_off = (0..usable.len())
+                    .find(|&o| {
+                        let s = usable[(start + o) % usable.len()];
+                        prof.as_ref().is_some_and(|p| dist <= p.reach(s).1)
+                    })
+                    .unwrap_or(0);
+                let slot = usable[(start + pick_off) % usable.len()];
+                hero.next_strike = start + pick_off + 1;
+                let max_reach = prof.as_ref().map_or(PUNCH_REACH, |p| p.reach(slot).1);
                 stand(&mut steps);
-                steps.push_back(Step::Approach { target, reach });
+                if dist > max_reach {
+                    steps.push_back(Step::Approach {
+                        target,
+                        reach: max_reach * 0.8,
+                    });
+                }
                 let anim = sword::anim_of_strike(slot).unwrap();
                 steps.push_back(Step::Play {
                     anim,
@@ -2939,6 +3023,7 @@ impl Scene {
         // Falling or getting up after a knock-down: the blow reaction plays nothing (`FUN_00474d60` on
         // a lying sprite) [bin].
         let floored = self.npc_floored(target);
+        let posture = sword::HitPosture::from_anim(self.sprites[target].anim, false);
         self.freeze(target);
         self.actions.exhausted.remove(&target);
         self.actions.stimuli.hits.push((target, source));
@@ -2962,13 +3047,16 @@ impl Scene {
             source,
             hit,
         }];
+        let t = AnimTable::new(self.sprites[target].object());
         let mut play = None;
         if n.health <= 0 {
             n.state = NpcState::Dead;
             n.recover_at = None;
             events.push(ActionEvent::Died { tick: now, target });
             if !was_down {
-                play = Some((ids::HIT_DEAD, true));
+                let anim =
+                    sword::pick_reaction_anim(posture.killed_anim(), ids::HIT_DEAD, |a| t.has(a));
+                play = Some((anim, true));
             }
         } else if hit.ko > 0 && !was_down && n.ko_meter > KO_DOWN_THRESHOLD {
             if n.ko_countdown == 0 {
@@ -2984,16 +3072,19 @@ impl Scene {
                 until,
             });
             if !was_down {
-                play = Some((ids::FALL_KO, true));
+                let anim =
+                    sword::pick_reaction_anim(posture.fall_ko_anim(), ids::FALL_KO, |a| t.has(a));
+                play = Some((anim, true));
             }
         } else if !was_down && !floored && (hit.health > 0 || hit.ko > 0) {
-            play = Some((ids::HIT, true));
+            let anim = sword::pick_reaction_anim(posture.hit_anim(), ids::HIT, |a| t.has(a));
+            play = Some((anim, true));
         }
         let state = n.state;
         if let Some((anim, hold)) = play {
             let dir = n.dir;
             let len = self.play(target, anim, dir, hold);
-            if anim == ids::HIT
+            if sword::is_hit_reaction_anim(anim)
                 && let Some(n) = self.actions.npcs.get_mut(&target)
             {
                 n.recover_at = Some(now + len.max(1));
@@ -3022,8 +3113,10 @@ impl Scene {
         }
         let carrying = hero.carrying.is_some();
         // Already lying after a knock-down: the blow reaction (`FUN_00474d60`, sprite posture 3) plays
-        // nothing [bin].
+        // nothing [bin]. Capture posture before `cancel` / `order_stop` reset the sprite animation.
         let floored = self.hero_floored(h);
+        let was_crouched = self.crouched(h);
+        let posture = sword::HitPosture::from_anim(self.sprites[h].anim, was_crouched);
         // A plain walk is paused by the blow and resumed after the reaction (see `Hero::resume`).
         let saved_melee_lock = hero.melee_lock;
         let walk = if hero.busy() { None } else { self.walk_left(h) };
@@ -3055,18 +3148,23 @@ impl Scene {
             source,
             hit,
         }];
+        let t = AnimTable::new(self.sprites[h].object());
         let mut play = None;
+        let mut clear_crouch = false;
         if hero.health <= 0 {
             hero.state = Some(NpcState::Dead);
             hero.recover_at = None;
             hero.resume = None;
             hero.melee_lock = None;
             hero.netted = None;
+            clear_crouch = was_crouched;
             events.push(ActionEvent::Died {
                 tick: now,
                 target: h,
             });
-            play = (!was_down).then_some(ids::HIT_DEAD);
+            play = (!was_down).then(|| {
+                sword::pick_reaction_anim(posture.killed_anim(), ids::HIT_DEAD, |a| t.has(a))
+            });
         } else if (lucky || hit.ko > 0) && !was_down && hero.ko_meter > KO_DOWN_THRESHOLD {
             if hero.ko_countdown == 0 {
                 hero.ko_countdown = hero.ko_period;
@@ -3081,22 +3179,39 @@ impl Scene {
             hero.resume = None;
             hero.melee_lock = None;
             hero.netted = None;
+            clear_crouch = was_crouched;
             events.push(ActionEvent::KnockedOut {
                 tick: now,
                 target: h,
                 until,
             });
-            play = (!was_down).then_some(ids::FALL_KO);
+            play = (!was_down).then(|| {
+                sword::pick_reaction_anim(posture.fall_ko_anim(), ids::FALL_KO, |a| t.has(a))
+            });
         } else if !was_down && !floored && (hit.health > 0 || hit.ko > 0) {
-            play = Some(ids::HIT);
+            play = Some(sword::pick_reaction_anim(
+                posture.hit_anim(),
+                ids::HIT,
+                |a| t.has(a),
+            ));
         } else if floored {
             hero.melee_lock = None;
+        }
+        if clear_crouch {
+            if let Some(m) = self.sprites[h].motion.as_deref_mut() {
+                m.crouched = false;
+            }
+            events.push(ActionEvent::Crouched {
+                tick: now,
+                hero: h,
+                crouched: false,
+            });
         }
         let state = self.actions.heroes[&h].state;
         if let Some(anim) = play {
             let dir = sprite_dir(&self.sprites[h]);
             let len = self.play(h, anim, dir, true);
-            if anim == ids::HIT {
+            if sword::is_hit_reaction_anim(anim) {
                 let hero = self.actions.heroes.get_mut(&h).unwrap();
                 hero.recover_at = Some(now + len.max(1));
                 if walk.is_some() {
@@ -3195,7 +3310,10 @@ impl Scene {
             victim_dir: self.dir_of(t),
             from_above: false,
             victim_crouched: self.crouched_any(t),
-            pc_skill: self.actions.heroes.contains_key(&a).then_some(0),
+            // `FUN_005c1dd0` (`0x5c1dd7..0x5c1e11`): only regular soldiers (`type & 0x1f == 0x14`
+            // with profile tier `+0x58 == 0`) scale melee damage by `1 + 0.01 * melee_skill` [bin].
+            pc_skill: (self.actions.soldier_tier.get(&a) == Some(&0))
+                .then(|| self.melee_skill(a)),
         };
         // Vfunc `+0xb4` runs before the resolution code is checked: a crouched hero hit by a type 2 / 4 /
         // 6 strike is knocked flat (`FUN_00483d90`, anim 46) though the blow itself deals nothing [bin].
@@ -3332,6 +3450,7 @@ impl Scene {
             if n.down() || self.npc_floored(i) || self.actions.npc_knock_grace.get(&i).is_some_and(|&t| now < t) {
                 return;
             }
+            let posture = sword::HitPosture::from_anim(self.sprites[i].anim, false);
             self.freeze(i);
             self.actions.exhausted.remove(&i);
             self.actions.stimuli.hits.push((i, Some(by)));
@@ -3339,7 +3458,10 @@ impl Scene {
             n.acts.clear();
             n.running = None;
             let dir = n.dir;
-            let len = self.play(i, ids::FALL_KO, dir, true);
+            let t = AnimTable::new(self.sprites[i].object());
+            let fall =
+                sword::pick_reaction_anim(posture.fall_ko_anim(), ids::FALL_KO, |a| t.has(a));
+            let len = self.play(i, fall, dir, true);
             self.actions.npcs.get_mut(&i).unwrap().recover_at = Some(now + len.max(1));
             return;
         }
@@ -3351,6 +3473,7 @@ impl Scene {
         if !crouched && self.actions.heroes[&h].knock_grace_until > now {
             return;
         }
+        let posture = sword::HitPosture::from_anim(self.sprites[h].anim, crouched);
         // The sweep (element 0x27) pauses a plain walk like any blow: he gets up and walks on.
         // Preserve `hero.resume` if `on_hero_hit` already saved the walk and stopped the mover.
         let walk = if self.actions.heroes[&h].busy() {
@@ -3376,11 +3499,7 @@ impl Scene {
             });
         }
         let t = AnimTable::new(self.sprites[h].object());
-        let anim = if crouched && t.has(ids::KNOCKED_FLAT) {
-            ids::KNOCKED_FLAT
-        } else {
-            ids::FALL_KO
-        };
+        let anim = sword::pick_reaction_anim(posture.fall_ko_anim(), ids::FALL_KO, |a| t.has(a));
         let dir = sprite_dir(&self.sprites[h]);
         let len = self.play(h, anim, dir, true);
         let hero = self.actions.heroes.get_mut(&h).unwrap();
@@ -3491,10 +3610,7 @@ impl Scene {
             m.path.clear();
             m.next = 0;
         }
-        if !matches!(
-            self.sprites[h].anim,
-            ids::HIT_DEAD | ids::FALL_KO | ids::KNOCKED_FLAT
-        ) {
+        if !sword::is_fall_or_dead_anim(self.sprites[h].anim) {
             let dir = sprite_dir(&self.sprites[h]);
             let len = self.play(h, target_anim, dir, true);
             // Hold at the end of the fall so ordering a move never replays the fall from frame 0.
@@ -3579,15 +3695,11 @@ impl Scene {
             .is_some_and(|x| !x.down() && x.flat.is_some() && x.recover_at.is_none() && !x.busy())
     }
 
-    /// Get-up animation of sprite `i` after the fall `fall`: 103 after 46 (`FUN_00483d90` pairs 0x67
-    /// with the crouched falls), else 49.
+    /// Get-up animation of sprite `i` after the fall `fall`: `117` after `114` (bow), `110` after
+    /// `107` (sword), `49` after `44` / `46` (standing / crouched) (`FUN_00474d60` / `FUN_00483d90`) [bin].
     fn get_up_anim(&self, i: usize, fall: u16) -> Option<u16> {
         let t = AnimTable::new(self.sprites[i].object());
-        let first = if fall == ids::KNOCKED_FLAT {
-            ids::GET_UP_FLAT
-        } else {
-            ids::GET_UP
-        };
+        let first = sword::get_up_for_fall(fall);
         [first, ids::GET_UP].into_iter().find(|&a| t.has(a))
     }
 
@@ -3618,7 +3730,8 @@ impl Scene {
     /// NPC `i` is falling or getting up after [`Self::knock_flat`].
     fn npc_floored(&self, i: usize) -> bool {
         self.actions.npcs.get(&i).is_some_and(|n| n.recover_at.is_some())
-            && matches!(self.sprites[i].anim, ids::FALL_KO | ids::GET_UP)
+            && (sword::is_fall_ko_anim(self.sprites[i].anim)
+                || sword::is_get_up_anim(self.sprites[i].anim))
     }
 
     // ------------------------------------------------------------------ NPC actions (for the AI)
@@ -4166,8 +4279,9 @@ impl Scene {
                 }
                 Step::Play { anim, face, effect } => {
                     if let Effect::Shoot(target) = effect {
-                        if ground_dist(self.feet_of(h), self.feet_of(target)) > SHOOT_RANGE {
-                            if !self.approach(h, target, SHOOT_RANGE * 0.9, moving) {
+                        let range = self.shoot_range_of(h);
+                        if ground_dist(self.feet_of(h), self.feet_of(target)) > range {
+                            if !self.approach(h, target, range * 0.9, moving) {
                                 return;
                             }
                             self.order_stop(&[h]);
@@ -4461,11 +4575,11 @@ impl Scene {
             Effect::None => {}
             Effect::Punch(t) => {
                 let distance = ground_dist(self.feet_of(h), self.feet_of(t));
-                if distance > PUNCH_REACH * 1.5 && self.npc_state(t) == Some(NpcState::Active) {
+                if distance > PUNCH_EXEC_REACH && self.npc_state(t) == Some(NpcState::Active) {
                     self.retry_attack(h, t, PUNCH_REACH, ids::PUNCH, Effect::Punch(t));
                     return;
                 }
-                let in_reach = distance <= PUNCH_REACH * 1.5;
+                let in_reach = distance <= PUNCH_EXEC_REACH;
                 if in_reach && self.npc_state(t) == Some(NpcState::Active) {
                     let strong = self
                         .actions
@@ -4473,7 +4587,8 @@ impl Scene {
                         .get(&h)
                         .and_then(|x| x.stats.as_ref())
                         .is_some_and(|s| s.has_item(ITEM_STRONG_PUNCH));
-                    let ko = if strong { PUNCH_KO_STRONG } else { PUNCH_KO };
+                    let base_ko = if strong { PUNCH_KO_STRONG } else { PUNCH_KO };
+                    let ko = sword::punch_ko_for_difficulty(base_ko, self.actions.difficulty);
                     self.on_npc_hit(t, Some(h), Hit { health: 0, ko });
                     let p = self.feet_of(t);
                     self.actions.noise(p, NoiseKind::Punch, h);
@@ -4843,9 +4958,14 @@ impl Scene {
         // Lead the target: where a patrolling target will be when the arrow arrives.
         let at = self.feet_of(t);
         let vel = self.actions.npcs.get(&t).map_or((0.0, 0.0), |n| n.vel);
+        let ranged = self.ranged_profile_of(h).cloned();
+        let flight_for = |dist: f32| -> (u64, f32) {
+            let is_arc = ranged.as_ref().is_some_and(|r| r.is_arc(dist));
+            stats::arrow_flight(dist, is_arc)
+        };
         let mut to = at;
         for _ in 0..3 {
-            let ticks = (ground_dist(from, to) / ARROW_SPEED).ceil().max(1.0) as u64;
+            let (ticks, _) = flight_for(ground_dist(from, to));
             to = match self.sprites.get(t) {
                 Some(s) => match s.walk_state(now + ticks) {
                     Some(w) if s.motion.is_none() => (w.pos.0 as f32, w.pos.1 as f32),
@@ -4855,7 +4975,7 @@ impl Scene {
             };
         }
         let d = ground_dist(from, to);
-        let ticks = (d / ARROW_SPEED).ceil().max(1.0) as u64;
+        let (ticks, peak) = flight_for(d);
         let sprite = match self
             .actions
             .arrow_sprites
@@ -4897,7 +5017,7 @@ impl Scene {
             to: (to.0, to.1, 30.0),
             start: now,
             ticks,
-            peak: (d * 0.06).min(40.0),
+            peak,
             landed: None,
         };
         self.actions.projectiles.push(p);
@@ -5053,12 +5173,15 @@ impl Scene {
         };
         if woke {
             let dir = sprite_dir(&self.sprites[h]);
-            let len = self.play(h, ids::GET_UP, dir, true);
+            let up = self
+                .get_up_anim(h, self.sprites[h].anim)
+                .unwrap_or(ids::GET_UP);
+            let len = self.play(h, up, dir, true);
             let x = self.actions.heroes.get_mut(&h).unwrap();
             x.recover_at = Some(tick + len.max(1));
             x.flat = None;
             x.get_up = false;
-            x.rising = Some(ids::GET_UP);
+            x.rising = Some(up);
             x.auto_counter = None;
             self.actions.push(ActionEvent::WokeUp { tick, target: h });
             return;
@@ -5198,7 +5321,10 @@ impl Scene {
         };
         if woke {
             let dir = self.actions.npcs[&i].dir;
-            let len = self.play(i, ids::GET_UP, dir, true);
+            let up = self
+                .get_up_anim(i, self.sprites[i].anim)
+                .unwrap_or(ids::GET_UP);
+            let len = self.play(i, up, dir, true);
             self.actions.npcs.get_mut(&i).unwrap().recover_at = Some(tick + len.max(1));
             self.ai.forget_known(i);
             self.actions.push(ActionEvent::WokeUp { tick, target: i });
@@ -5352,10 +5478,11 @@ impl Scene {
             {
                 let dir = n.dir;
                 self.actions.npcs.get_mut(&i).unwrap().recover_at = None;
-                // End of a knock-down fall (`knock_flat`): get up (49) first.
+                // End of a knock-down fall (`knock_flat`): get up first.
+                let cur_anim = self.sprites.get(i).map_or(0, |s| s.anim);
                 if !self.actions.npcs[&i].down()
-                    && self.sprites.get(i).is_some_and(|s| s.anim == ids::FALL_KO)
-                    && let Some(up) = self.get_up_anim(i, ids::FALL_KO)
+                    && sword::is_fall_ko_anim(cur_anim)
+                    && let Some(up) = self.get_up_anim(i, cur_anim)
                 {
                     let len = self.play(i, up, dir, true);
                     self.actions.npcs.get_mut(&i).unwrap().recover_at = Some(tick + len.max(1));
@@ -5367,7 +5494,7 @@ impl Scene {
                     continue;
                 }
                 let was_stung = self.sprites.get(i).is_some_and(|s| s.anim == ids::STUNG);
-                if self.sprites.get(i).is_some_and(|s| s.anim == ids::GET_UP) {
+                if sword::is_get_up_anim(cur_anim) {
                     // Up again after a fall: a knock-down strike cannot floor him straight back
                     // (the "falling loop" under auto-continue melee) **[inf]**.
                     self.actions.npc_knock_grace.insert(i, tick + KNOCK_GRACE_TICKS);

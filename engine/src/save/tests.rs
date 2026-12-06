@@ -233,6 +233,7 @@ fn canonical_bytes(scene: &Scene, rt: Option<&ScriptRuntime>, sim_tick: u64) -> 
         minimap_reveal: Default::default(),
         music_track: Some("Sherwood".to_string()),
         music_pos_secs: 12.5,
+        quick_actions: Default::default(),
     };
     encode_mission_save(&hdr, &st, scene, rt).unwrap()
 }
@@ -292,6 +293,7 @@ fn verify_mission_determinism(mission: &str, n_ticks: u64, m_ticks: u64) {
         minimap_reveal: Default::default(),
         music_track: Some("Lincoln_D".to_string()),
         music_pos_secs: 4.25,
+        quick_actions: Default::default(),
     };
     save_mission_to(&save_path, &hdr_n, &st_n, &scene_a, rt_a.as_ref()).unwrap();
 

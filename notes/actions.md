@@ -207,29 +207,24 @@ Order/action system of Game.exe, and what `engine/src/actions/` implements. Tags
       the two characters with anim 217. No skill is checked. Anim 238 also exists for Tuck and MerryManC
       **[unknown: which of their items, if any, plays it]**.
     - Engine: `Order::Heal` (see section 6, Engine).
-- Posture `+0x144` (`FUN_0046bcf0`): 1 standing, 10 crouched, 4–6 bow stance, 7–11 and 15 crouched variants.
-- Hit reactions, by posture:
+- Posture pair (`FUN_0046bcf0(sprite_posture, sub_posture)`, `ret 0x8` [bin]): `sprite+0x8c` = outer posture (`1` standing, `10` crouched, `3` lying, `12`/`13` dead, `20` beggar), `human+0x144` = sub-posture (`0..3, 12..14, 16, 17` unarmed, `4..6` bow stance, `7..11, 15` sword stance). Earlier rounds swapped `human+0x144 == 7..11` (sword stance) with `sprite+0x8c == 10` (crouched).
+- Hit reactions, by posture (`FUN_004748f0`, `FUN_00474ad0`, `FUN_00474d60`, `FUN_00475bd0` cases 0–7 & 29–44) [bin + data]:
 
-| posture | blow, alive (`FUN_004748f0`) | blow, killed | knock-down, KO (`FUN_00474ad0`) | knock-down, killed |
-|---|---|---|---|---|
-| standing | 40 | 41 | 44 | 41 |
-| bow stance | 111 | 112 | 114 | 112 |
-| crouched | 104 | 105 | 107 | 105 |
-| lying / other | 42 | 43 | 46 | 43 |
+| posture | blow, alive | blow, killed | knock-down, KO | dead-hit / KO / dead-fall lie | get-up |
+|---|---|---|---|---|---|
+| standing unarmed (`sprite+0x8c == 1`, `+0x144` unarmed) | 40 | 41 | 44 (pseudo 315) | 47 / 48 / 45 | 49 |
+| crouched (`sprite+0x8c == 10`, PCs only) | 42 (stays crouched `(10, 0)`) | 43 | 46 (pseudo 318) | — (ends lying 3 / dead 13) | 49 |
+| sword stance (`sprite+0x8c == 1`, `+0x144` 7–11, 15) | 104 (heavy stagger 102) | 105 | 107 (pseudo 317) | 106 / 108 / 109 | 110 (+103 dazed when `ko_meter > 40`) |
+| bow stance (`sprite+0x8c == 1`, `+0x144` 4–6, bowmen only) | 111 | 112 | 114 (pseudo 316) | 113 / 115 / 116 | 117 |
 
-  - The crouched knock-down can also play 102.
-- `FUN_00483d90` queues pseudo-actions 315–318 (cases 0x45–0x48 → anims 44, 114, 107, 46) and the get-ups:
-  - 49 (0x31) after 44;
-  - 117 (0x75) after 114;
-  - 110 (0x6e) after 107;
-  - 103 (0x67) after 46.
+- `FUN_00483d90` queues pseudo-actions 315–318 (cases 0x45–0x48 → anims 44, 114, 107, 46) and get-ups: `49` after `44`/`46`, `117` after `114`, `110` after `107` (followed by `103` sword-dazed stagger with stars + `EVENT-ADVERSARY-WEAK` when `ko_meter > 40`, `0x4751d5` / `0x483f2a`) [bin].
 - **[inf]** The thresholds behind vtable+0xd8 and +0x164 are not decoded. The engine model:
   - KO points accumulate, and the character drops when they reach its current health;
   - health ≤ 0 = dead;
   - a hit on a lying character extends the knock-out.
 - Health values:
   - soldiers: profile.cpf section 4, the u16 right after the three strings (80..120) [data];
-  - civilians: 50 [inf];
+  - civilians / generic humans: **100** (`0x486453`: `mov word ptr [esi+0x4c8], 0x64`) [bin];
   - PCs: **100**, held by the band member object (`+0x600` → `+0x14`, constructor `0x55bc30`) [bin, round 14].
     `+0x92` (Robin 100, Will 200), used in round 5, is the AI's forest visibility factor (`notes/ai.md`). The
     engine starts every PC at 100 (`HERO_HEALTH`); the HUD / defeat check use live action health.
@@ -337,7 +332,7 @@ Keyset1 (Level.res TEXT [151..178]):
   - **Message handler `0x4dc2c0` (jump table `0x4dcd2c` / index `0x4dcd84`) [bin]:** msg 1 = launch slot (`[+8]`) of one PC (`[+0x10]`) or, without one, of every PC in `engine+0x48dc`; msg 3 = clear one slot (one PC / all); msg 4 = clear all three slots (one PC / all); msg 0xa = show the slot's planned path (`0x5c77f0`, hover). Msgs 1/3/4 first post msg 6 (end plan mode).
   - **Start QuickActions key `FUN_00519c70` [bin]:** double tap within 250 ms (`GetTickCount`, `+0xfa`) = msg 1 without PC, slot 0 (everyone's first QuickAction, `[287]`); a single tap, once the window has passed, = msg 1 for the selection's current hero (`engine+0x4a04`), slot 0. The branch that calls `FUN_00513ff0` from the same routine depends on key-state flags `+0x35/+0x37` **[unknown which keyset slot]**.
   - **UI [bin]:** horn `BTTN 0x17` (`HUD +0x23a4`, tooltip `[287]`): visible only when some PC has slot 0 filled (`0x5140e3`), left click msg 1 (all, slot 0), right click msg 3 (all, slot 0), hover msg 0xa. Portrait (`RHWidgetPortrait`) has three slot buttons `+0x97c/+0xa80/+0xb84` (stride `0x104`, tooltip `[286]` "Launch a QuickAction"), shown when filled (`0x5d90c0`) with the slot icon (`+0x538` → `0x5c8780`/`0x5c7fb0`). `[285]` "Plan a QuickAction" is a HUD widget built at `0x50c46c` **[position/art not identified]**. A clover save clears the PC's three slots (`0x49facc..0x49fb2a`, msg 3 × 3; earlier read as "action slots").
-  - **Engine:** `QuickActions` holds 3 slots per hero sprite; Z (WASD; `A` in Original keys) = plan key; Shift+Space = Start tap (plain Space stays pause, playtest preference); Backspace = clear all slots of the selected heroes **[inf: which heroes]**; HUD horn left click = launch everyone's first QuickAction, or enter/leave plan mode when nothing is planned **[eng: stands in for the unlocated `[285]` button]**, right click clears everyone's first; portrait pips (3 per card, under the health bar **[eng: look]**) launch / right-click clear / while planning select the slot. Validation before launch: hero up and visible, target sprite visible, scroll not collected **[inf]**; an order that fails while running stops that hero's sequence **[inf]**. Not done: path preview on hover (msg 0xa), slot icons, simple-action types 1–3 (crouch/stand/armed actions are carried out, not planned), saving slots in the mission save.
+  - **Engine:** `QuickActions` holds 3 slots per hero sprite; Z (WASD; `A` in Original keys) = plan key; Shift+Space = Start tap (plain Space stays pause, playtest preference); Backspace = clear all slots of the selected heroes **[inf: which heroes]**; HUD horn left click = launch everyone's first QuickAction, or enter/leave plan mode when nothing is planned **[eng: stands in for the unlocated `[285]` button]**, right click clears everyone's first; portrait pips (3 per card, under the health bar **[eng: look]**) launch / right-click clear / while planning select the slot. Validation before launch: hero up and visible, target sprite visible, scroll not collected **[inf]**; an order that fails while running stops that hero's sequence **[inf]**. Not done: path preview on hover (msg 0xa), slot icons, simple-action types 1–3 (crouch/stand/armed actions are carried out, not planned). Saved in the mission save since v13 (slots, plan mode, running sequences; `SessionState::quick_actions`).
 - NPCs:
   - `Npc { health, ko_meter, ko_countdown, ko_period, ko_scale, state: Active | KnockedOut{until} | Dead,
     tied, carried_by }`; heroes use the same KO meter with the profile period (`PcStats::ko_period`, 64) and
@@ -351,21 +346,22 @@ Keyset1 (Level.res TEXT [151..178]):
   - `npc_at(p, tick)`;
   - `drain_action_events()`, which returns `ActionEvent::{Hit, KnockedOut, Died, WokeUp, Tied, PickedUp, Dropped,
     Noise{pos, kind, radius, source}, ArrowShot, ArrowLanded, Crouched, Cancelled}`.
-- Stand-in numbers **[inf]**:
+- Combat numbers (updated in WP-H from `Game.exe` and `profile.cpf`):
 
-| quantity | value |
-|---|---|
-| punch reach | 30 ground px |
-| body reach | 30 ground px |
-| bow range | 520 |
-| arrow speed | 24 px/tick |
-| arrow arc | 6 % of the distance, at most 40 px |
-| arrow hit radius | 22 |
-| arrow aim | always hits; leads the target by its last-tick velocity |
-| noise radius: punch | 150 |
-| noise radius: bowstring | 60 |
-| noise radius: arrow impact | 100 |
-| noise radius: body drop | 80 |
+| quantity | value | source |
+|---|---|---|
+| punch reach (approach / exec) | 30 / 40 ground px | `.rhs` anim 123 key-frame offset (`FUN_004e0550`) [bin + data] / `40² = 1600` (`FUN_0047ac90` `0x47aeb6`) [bin] |
+| body / tie reach | 39 approach / 40 exec | `FUN_00483500` / `0x49c7f3` & `0x47b56a` [bin] |
+| bow range | 400 (Robin / Archer / Crossbowman), 250 (Marian / MerryManA / MerryManBow) | `profile.cpf` section 2 `FUN_004500a0` (`y_stretch = 1.33`, downhill `tan(0.3)` in `FUN_0047b8a0`) [bin + data] |
+| arrow flight & arc | direct: `1 + floor(d * 0.003)` steps (`4` ticks `<333.33`, `12` ticks `333..666`), `h = 0.001`; arc: `h = max(1, 0.1*d)`, `g = 0.9`, `2n+1` segs × 4 ticks | `FUN_0047bb60` (`0x47bd02` / `0x47bd5d`) + `FUN_004b4260` + `0x4b52b2` [bin] |
+| arrow hit radius | 15 px | `FUN_004b7b30` (`0x4b7e25`, `[0x6774e4] = 15.0f`) [bin] |
+| arrow aim | leads target; accuracy table `FUN_004500c0` parsed in `RangedProfile::hit_chance` | `[bin]` table; engine still fires accurately without miss jitter **[inf]** |
+| strike slack | 0 px | `FUN_00481ef0` (`0x482033..0x482072`) checks exact `[reach_min, reach_max]` [bin] |
+| noise radius: punch / hit cry | 70 | `FUN_0048cc20` type 7 (`vfunc +0x164` = `0x48ec70` at `0x48ed82`) [bin] |
+| noise radius: bowstring | 60 | no `FUN_0048cca0` in `FUN_0047bb60`; engine stand-in **[inf]** |
+| noise radius: arrow impact | 50 | `FUN_0048cc20` type 2 (`0x4b82c7`, projectile type 5) [bin] |
+| noise radius: body drop | 70 | `FUN_0048cc20` type 1 (net `0x4b0a75`) / type 7 (cry) [bin] |
+| noise radius: sword clash | 200 | `FUN_0048cc20` types 5/6 [bin: table; inf: mapped to clash] |
 
   - Tied bodies never wake.
   - Carried bodies wake only after being put down.
@@ -586,8 +582,9 @@ Keyset1 (Level.res TEXT [151..178]):
    - else the direction between the two positions (`FUN_005fcc50`), ±4 for a swing from the left/right, minus the
      victim's facing picks `+0x0a/+0x10/+0x0e/+0x0c`.
    - **Health damage only if parry < `rand()%99+1`** → vfunc `+0xbc(damage, attacker)`.
-4. Damage `FUN_005c1dd0`: `strike.damage × (1 + 0.01 × vfunc+0x124())` for a PC attacker; 1 for 0xc/0xd.
-   `+0x124` is not decoded (engine: 0).
+4. Damage `FUN_005c1dd0` (`0x5c1dd7..0x5c1e11`): `strike.damage × (1 + 0.01 × vfunc+0x124())` only for regular
+   soldiers (`type & 0x1f == 0x14` with profile tier `[+0x58] == 0`: Guard A/B, Soldier A; officers = 1, knights/bosses/merrymen = 2);
+   PCs, officers and knights use `1.0`; `1` for `0xc`/`0xd` [bin]. (Round 6 misread `0x14` as PC; PC is `0x0c`.)
 5. **KO points only if `+0x12` < a second roll** → vfunc `+0xd8(ko, attacker)`.
 6. Afterwards, in case 0x27 of `FUN_00472070`:
    - strike types 2/4/6 or slot 9 call vfunc `+0xb4` (PC: `FUN_00483d90`, knock-down) whatever the code; other
@@ -1084,3 +1081,44 @@ shipped mission has a target with flag 0x200** (`ActivatedByListenable` appears 
 - Tests: `actions::disguise::tests` (H02 toggle, move-off, guard ignore / witness, intel inspection unmask; H09 listen:
   251/252/253, listenable target fires once, blipped actors at 620..750 px revealed; save round trip in H02 and
   Sherwood), `world::targets::tests::listen_fires_once_and_clears_the_flag`.
+
+### WP-H: Combat reactions, decoded constants & turn rate (P2-6, P2-9, P3-10)
+
+**P2-6 — Posture-aware hit, KO, death and get-up reactions (`FUN_00475bd0` cases 0–7 & 29–44)** [bin + data]:
+- `FUN_0046bcf0(sprite_posture, sub_posture)` sets both `sprite+0x8c` and `human+0x144`; `FUN_0046bd10` sets `human+0x144` only.
+- Outer `sprite+0x8c == 10` (crouched, PCs only): light hit **42** (ends `(10, 0)`, staying crouched), killed **43**, KO/fall **46** (pseudo 318), get-up **49** (`FUN_00474d60` `0x474e8c`).
+- Standing (`sprite+0x8c == 1`) + `human+0x144` sword stance (`7..11, 15`): light hit **104** (case 31, ends `(1, 7)`), heavy non-KO stagger **102** (case 29), killed **105** (case 32), lies **106/108/109** (cases 33/35/36), KO/fall **107** (case 34, pseudo 317), get-up **110** (case 37), sword dazed stagger **103** (case 30, queued after `110` when `ko_meter > 40`, `0x4751d5` / `0x483f2a`, spawns stars + `EVENT-ADVERSARY-WEAK`).
+- Standing + `human+0x144` bow stance (`4..6`, bowmen only): light hit **111** (case 38, ends `(1, 4)`), killed **112** (case 39), lies **113/115/116** (cases 40/42/43), KO/fall **114** (case 41, pseudo 316), get-up **117** (case 44).
+- Engine (`actions/ids.rs`, `actions/sword.rs::HitPosture`, `actions/mod.rs`): `on_hero_hit`, `on_npc_hit`, `knock_flat`, `get_up_anim`, `npc_floored` and KO wake-up pick posture-specific animations with `.rhs` fallback to standing 40/41/44/49; crouched light hits keep the hero crouched.
+
+**P2-9 — Decoded combat numbers** [bin + data]:
+- `profile.cpf` section 2 (`FUN_00569f40`, `FUN_00450040..0x4504e5`, parsed by `stats::RangedProfile`): 4 × 81-byte records — Robin direct 250/100 + arc 400/100; Marian/MerryManA/MerryManBow direct 250/75 no arc; Archer direct 250/10 + arc 400/10; Crossbowman direct 400/20 no arc. `FUN_004500c0` 6×3 accuracy table decoded in `RangedProfile::hit_chance`. PC `+0x36/+0x38/+0x3a` = ranged_skill / melee_skill / endurance (`0x48f9c0`/`0x48f9b0`/`0x48f9d0`).
+- Arrow flight (`FUN_0047bb60` + `FUN_004b4260` + `0x4b52b2`, `stats::arrow_flight`): direct `1 + floor(d * 0.003)` steps (1 seg = 4 ticks `<333.33`, 3 segs = 12 ticks `333..666`), `h = 0.001`; arc `h = max(1, 0.1 * d)`, `g = 0.9`, `2n+1` segs × 4 ticks (20 ticks at 250..400 px). Arrow hit radius = **15.0** (`FUN_004b7b30` `0x4b7e25`, `[0x6774e4]`).
+- Melee damage scaling (`FUN_005c1dd0`): `1 + 0.01 * melee_skill` applies only to tier-0 regular soldiers (`type & 0x1f == 0x14`, section 4 `+0x58 == 0`), not PCs or officers/knights.
+- Strike reach slack = **0.0** (`FUN_00481ef0` `0x482033..0x482072`); `Order::Sword` prefers a usable strike already within `reach_max` (`FUN_00485240`).
+- Punch: approach ~30 px (`FUN_004e0550` anim 123 key-frame offset), exec **40.0** px (`FUN_0047ac90` `0x47aeb6`, `1600.0`), Hard-mode PC punch KO **×1.5** (`0x477ba6`, `sword::punch_ko_for_difficulty`).
+- Body/tie reach: **39.0** approach (`FUN_00483500`), **40.0** exec (`0x49c7f3`/`0x47b56a`). Civilian default health = **100** (`0x486453`).
+- Noise table (`FUN_0048cc20` jump table `0x48cc64`): type 0 = 300 (shield/wall/stone), 1 = 70 (net), 2 = 50 (arrow impact `0x4b82c7`), 4 = 500, 5/6 = 200, 7 = 70 (hit/KO/death cry `0x48ed82`), 8 = 200 (net wriggle), 9 = 200 (purse), 10/11 = 400 (whistle), 12 = 500.
+
+**P3-10 — Turn rate (`0x55f0f0`, `0x55f140`, `0x55f210`, `FUN_005b86b0`)** [bin]:
+- Normal walking (`0x55f0f0`, `orders::step_turn`): 1/16 step per tick toward wanted facing; `diff = (wanted - cur) & 15`, `< 8` → `+1`, `>= 8` → `-1` (exact 180° turns CCW).
+- Fast turn (`0x55f140`, element `0x1c`, `orders::step_turn_fast`): up to 2/16 per tick. Inertial turn (`0x55f210`, `[sprite+0x102] != 0`, `orders::step_turn_inertial`): ramps signed momentum `i8` at `+0xd9` toward ±2 before stepping ±1/tick.
+- `FUN_00464b20` calls `0x55f0f0` **before** `FUN_005b86b0` checks `dir != wanted` (`0x5b8aa5`), so only turns still misaligned after the 1/16 step get the `×0.6` (`[0x679e40]`) / min `0.7` (`[0x677db8]`) stride penalty (`orders::Mover::step`).
+
+### Round 26 (WP-F): hiding in a bush, orders 134–137 (`actions/bush.rs`)
+
+- **Dispatcher** [bin]: PC dispatcher `0x496510` (jump table `0x49ae18`, index bytes `0x49af28[order − 0xe]`):
+  134 → `0x497289` `FUN_005b8050(order, 0x86, 1, 0)` (looped pose); 136 → `0x49729f` (looped); 135 and
+  137 → `0x4972b1`: play once, then idle (`FUN_0046bcf0(1, 0)`) and post mission message `0xf`
+  (`FUN_005c8120`).
+- **Anims** [data]: 134 one frame (about to dive), 135 5 frames / 17 ticks (dive in), 136 one frame (inside),
+  137 5 frames / 8 ticks (come out). Missions start some merry men in 134/136 (ambushes).
+- **Flushing out** [bin]: an object within 10 px of a character waits `rand % 60 + 1` ticks and posts
+  element `0x89` = order 137 (`0x4bcec0`, `0x4bcf86`) **[not modelled]**.
+- **Engine** **[inf]** (the player-side trigger was not found): a crouched, free hero idling on a `BUSH`
+  spot dives in (135, then 136). A new move order keeps the pose (`Mover::follow`) and `Mover::step` first
+  plays 137 on the spot (`bush::exit_before_move`), then walks. Poses set by the mission (not crouched)
+  walk off directly as before. The state is the anim, so nothing is saved. AI side: `notes/ai.md`
+  "Round 26".
+- Test: `ai::tests::hero_hides_in_bush_and_checking_guard_finds_him`.
+

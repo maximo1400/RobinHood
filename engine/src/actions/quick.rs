@@ -20,6 +20,7 @@
 //!   slots (of one hero, or of everyone); a clover save clears the hero's 3 slots (`0x49facc`) [bin].
 
 use super::Order;
+use crate::save::codec::{BinReader, BinWriter};
 use crate::scene::Scene;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
@@ -48,7 +49,7 @@ impl QuickCommand {
 }
 
 /// Per-hero QuickAction slots, plan mode and the queues of launched sequences.
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone, PartialEq)]
 pub struct QuickActions {
     slots: BTreeMap<usize, [Vec<QuickCommand>; QUICK_SLOTS]>,
     /// Slot being planned (`HUD +0x355c` while `+0x59` is set).
@@ -234,6 +235,92 @@ impl QuickActions {
         self.playback.remove(&h);
         self.issued.remove(&h);
     }
+
+    /// Mission save (v13): the three slots of every hero (the original saves them with the PC,
+    /// `0x493da0`), plan mode, and the launched sequences still being carried out. The
+    /// "Start QuickActions" double-tap window is wall-clock UI state and is not saved.
+    pub(crate) fn serialize_state(&self, w: &mut BinWriter) {
+        let slots: Vec<(&usize, &[Vec<QuickCommand>; QUICK_SLOTS])> = self.slots.iter().collect();
+        w.vec(&slots, |w, (h, s)| {
+            w.usize(**h);
+            for list in s.iter() {
+                w.vec(list, write_command);
+            }
+        });
+        w.opt(self.planning.as_ref(), |w, &s| w.usize(s));
+        let fresh: Vec<usize> = self.fresh.iter().copied().collect();
+        w.vec(&fresh, |w, &h| w.usize(h));
+        let playback: Vec<(&usize, &VecDeque<QuickCommand>)> = self.playback.iter().collect();
+        w.vec(&playback, |w, (h, q)| {
+            w.usize(**h);
+            let q: Vec<&QuickCommand> = q.iter().collect();
+            w.vec(&q, |w, c| write_command(w, c));
+        });
+        let issued: Vec<usize> = self.issued.iter().copied().collect();
+        w.vec(&issued, |w, &h| w.usize(h));
+    }
+
+    pub(crate) fn deserialize_state(r: &mut BinReader<'_>) -> anyhow::Result<Self> {
+        let mut q = Self::default();
+        for (h, s) in r.vec(|r| {
+            let h = r.usize()?;
+            let mut s: [Vec<QuickCommand>; QUICK_SLOTS] = Default::default();
+            for list in s.iter_mut() {
+                *list = r.vec(read_command)?;
+            }
+            Ok((h, s))
+        })? {
+            q.slots.insert(h, s);
+        }
+        q.planning = r.opt(|r| r.usize())?;
+        if q.planning.is_some_and(|s| s >= QUICK_SLOTS) {
+            anyhow::bail!("bad QuickAction plan slot");
+        }
+        q.fresh = r.vec(|r| r.usize())?.into_iter().collect();
+        for (h, list) in r.vec(|r| Ok((r.usize()?, r.vec(read_command)?)))? {
+            q.playback.insert(h, list.into());
+        }
+        q.issued = r.vec(|r| r.usize())?.into_iter().collect();
+        Ok(q)
+    }
+}
+
+fn write_command(w: &mut BinWriter, c: &QuickCommand) {
+    match *c {
+        QuickCommand::Move { hero, target, run } => {
+            w.u8(0);
+            w.usize(hero);
+            w.f32_pair(target);
+            w.bool(run);
+        }
+        QuickCommand::Action { hero, order, target } => {
+            w.u8(1);
+            w.usize(hero);
+            w.u8(order.tag());
+            w.usize(target);
+        }
+        QuickCommand::Context { hero, target, modifier } => {
+            w.u8(2);
+            w.usize(hero);
+            w.usize(target);
+            w.bool(modifier);
+        }
+        QuickCommand::Collect { hero, scroll } => {
+            w.u8(3);
+            w.usize(hero);
+            w.usize(scroll);
+        }
+    }
+}
+
+fn read_command(r: &mut BinReader<'_>) -> anyhow::Result<QuickCommand> {
+    Ok(match r.u8()? {
+        0 => QuickCommand::Move { hero: r.usize()?, target: r.f32_pair()?, run: r.bool()? },
+        1 => QuickCommand::Action { hero: r.usize()?, order: Order::from_tag(r.u8()?)?, target: r.usize()? },
+        2 => QuickCommand::Context { hero: r.usize()?, target: r.usize()?, modifier: r.bool()? },
+        3 => QuickCommand::Collect { hero: r.usize()?, scroll: r.usize()? },
+        t => anyhow::bail!("bad QuickCommand tag {t}"),
+    })
 }
 
 #[cfg(test)]
@@ -326,6 +413,36 @@ mod tests {
         assert_eq!(q.filled(2), [false; 3]);
         q.forget_hero(1);
         assert_eq!(q.filled(1), [false; 3]);
+    }
+
+    #[test]
+    fn slots_plan_mode_and_playback_round_trip() {
+        let mut q = QuickActions::default();
+        q.plan_slot(0);
+        q.plan(mv(1, 1.0));
+        q.plan(QuickCommand::Action { hero: 2, order: Order::Punch, target: 7 });
+        q.plan_slot(2);
+        q.plan(QuickCommand::Context { hero: 1, target: 9, modifier: true });
+        q.plan(QuickCommand::Collect { hero: 3, scroll: 4 });
+        q.end_plan();
+        q.plan_slot(1);
+        q.plan(QuickCommand::Move { hero: 2, target: (5.5, -2.25), run: true });
+        q.plan(mv(2, 6.0));
+        assert!(q.launch(2, 1, |_| true));
+        assert_eq!(q.next_when(|_| false).len(), 1, "hero 2 carries out his first order");
+        q.plan_slot(1);
+        q.plan(mv(3, 2.0));
+        q.start_tap(1000);
+        let mut w = BinWriter::new();
+        q.serialize_state(&mut w);
+        let bytes = w.into_bytes();
+        let back = QuickActions::deserialize_state(&mut BinReader::new(&bytes)).unwrap();
+        assert_eq!(back.pending_tap, None, "the tap window is not saved");
+        q.pending_tap = None;
+        assert_eq!(back, q);
+        assert_eq!(back.planning(), Some(1));
+        assert_eq!(back.filled(1), [true, false, true]);
+        assert!(back.is_playing());
     }
 
     #[test]

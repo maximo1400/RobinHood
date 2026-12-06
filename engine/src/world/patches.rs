@@ -29,6 +29,20 @@ pub struct PatchState {
     pub flag_c: bool,
     /// True when the patch's `.rhs` object has distinct inactive (`g0`) and active (`g1`) groups.
     pub multi_group: bool,
+    /// `TUPO`/`POUF` anim bytes `[a0, a1, a2]` (`patch+8/+9/+10`, `FUN_0054eea0`): the patch draws
+    /// group 148 while inactive, plays 149 on activation and draws 150 once active. In the shipped
+    /// data `a[i] != 0` exactly when the `.rhs` object has group `148 + i`.
+    pub anim_flags: [bool; 3],
+    /// `TUPO`/`POUF` `flags[1]` (`patch+7`, read after the repeat flag by `FUN_0054eea0`, which then
+    /// calls `FUN_004aa0a0`): once open, the last frame of group 149 is painted into the backdrop
+    /// (`FUN_00550070` → `FUN_0054fc40(1)`: `SetAnimation(0x95)`, seek to the end, draw with
+    /// `FUN_004a9990`) and wiped again on deactivation (`FUN_0054fc40(0)` → `FUN_004a9df0`) [bin].
+    /// Set on every 2-group drawbridge, gate, hole, hidden archer and hiding place but one.
+    pub bakes: bool,
+    /// `patch+0xb`: the activation animation (group 149) is still playing. `FUN_004aa2f0` (the
+    /// patch element's tick) waits for it to end (`FUN_005b7f60(0xd) == 3`), then calls
+    /// `FUN_00550070`: group 150 if `a2`, else the sprite is hidden (`element+0x12 = 0`) **[bin]**.
+    pub opening: bool,
     pub activated_at: u64,
     pub cells_on: Vec<(u16, u16)>,
     pub obs_on: Vec<u16>,
@@ -105,6 +119,9 @@ impl PatchSystem {
                 anim_active: true,
                 flag_c: false,
                 multi_group: false,
+                anim_flags: p.anim.map(|a| a != 0),
+                bakes: p.flags[1] != 0,
+                opening: false,
                 activated_at: 0,
                 cells_on: p.cells_on.clone(),
                 obs_on: p.obs_on.clone(),
@@ -154,6 +171,9 @@ impl PatchSystem {
             if active {
                 p.activated_at = tick;
             }
+            // `0x550150`: with `a1` the patch shows group 149 and sets `+0xb` until it has played
+            // once; `DeactivatePatch` (`FUN_00550220`) clears it again.
+            p.opening = active && p.multi_group && p.anim_flags[1];
         }
         let doors = p.doors.clone();
         for d in doors {
@@ -191,6 +211,38 @@ impl PatchSystem {
             self.set_patch_active(patch_idx, next, tick, sprites, nav);
         }
         Some(next)
+    }
+
+    /// Patch element tick (`FUN_004aa2f0`): once the activation animation (group 149) of an opening
+    /// multi-group patch has played, it finishes opening (`FUN_00550070`): group 150 if it has one,
+    /// otherwise the sprite is hidden.
+    pub fn step(&mut self, tick: u64, sprites: &mut [Sprite]) {
+        for i in 0..self.patches.len() {
+            let p = &self.patches[i];
+            if !p.opening {
+                continue;
+            }
+            let done = p.sprite.and_then(|si| sprites.get(si)).and_then(|sp| sp.object().groups.get(1)).is_none_or(|g| {
+                tick >= p.activated_at + crate::anim::group_ticks(g)
+            });
+            if done {
+                self.patches[i].opening = false;
+                self.apply_sprite(i, sprites);
+            }
+        }
+    }
+
+    /// Patch `patch_idx` is open and its end frame belongs to the backdrop (see [`PatchState::bakes`]):
+    /// the renderer draws its sprite before every sorted sprite, so characters always pass over it.
+    pub fn is_baked(&self, patch_idx: usize) -> bool {
+        self.patches.get(patch_idx).is_some_and(|p| {
+            p.multi_group && p.active && !p.opening && p.anim_active && p.bakes && p.anim_flags[1] && !p.anim_flags[2]
+        })
+    }
+
+    /// Sprites of the baked patches ([`Self::is_baked`]).
+    pub fn baked_sprites(&self) -> Vec<usize> {
+        (0..self.patches.len()).filter(|&i| self.is_baked(i)).filter_map(|i| self.patches[i].sprite).collect()
     }
 
     /// Toggle whether a patch's sprite animation is visible (`SetPatchAnimationActive`, #244).
@@ -382,14 +434,34 @@ impl PatchSystem {
             return;
         }
         if p.multi_group {
-            sp.hidden = false;
-            let group = if p.active { 1 } else { 0 };
+            // Inactive: group 148 (`a0`); opening: 149 played once from the activation (`+0xb`);
+            // open (`FUN_00550070`): 150 if `a2` (`SetAnimation(0x96, 0)`, looped **[inf]**), else
+            // the element is hidden (`+10 == 0` → `element+0x12 = 0`) [bin]. With `bakes` the end
+            // frame of 149 was painted into the backdrop first: the engine keeps that frame and
+            // draws it in the backdrop pass instead ([`Self::is_baked`], `render.rs`).
             let obj = &sp.rhs.objects[sp.object];
-            if let Some(g) = obj.groups.get(group) {
-                sp.group = group;
-                sp.anim = g.anim_id;
-                sp.anim_hold = p.active && g.frames.len() > 1;
-                sp.anim_start = if p.active { p.activated_at } else { 0 };
+            let (group, start, hold) = if !p.active {
+                (Some(0).filter(|_| p.anim_flags[0]), 0, false)
+            } else if p.opening {
+                (Some(1), p.activated_at, true)
+            } else if p.anim_flags[2] {
+                let opened = p.activated_at
+                    + if p.anim_flags[1] { obj.groups.get(1).map_or(0, crate::anim::group_ticks) } else { 0 };
+                (Some(2), opened, false)
+            } else if p.bakes && p.anim_flags[1] {
+                (Some(1), p.activated_at, true)
+            } else {
+                (None, 0, false)
+            };
+            match group.and_then(|g| obj.groups.get(g).map(|grp| (g, grp))) {
+                Some((g, grp)) => {
+                    sp.hidden = false;
+                    sp.group = g;
+                    sp.anim = grp.anim_id;
+                    sp.anim_hold = hold && grp.frames.len() > 1;
+                    sp.anim_start = start;
+                }
+                None => sp.hidden = true,
             }
         } else {
             // Single-group patches (anim flags `[1, 0, 0]`: only group 148) are the *closed* state:

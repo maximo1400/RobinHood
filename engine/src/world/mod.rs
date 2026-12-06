@@ -102,6 +102,7 @@ impl WorldObjects {
         self.bonuses.step(sprites);
         self.carts.step(tick, sprites);
         self.targets.step(sprites);
+        self.patches.step(tick, sprites);
     }
 }
 

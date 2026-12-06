@@ -334,6 +334,7 @@ fn make_session_state(
         minimap_reveal: Default::default(),
         music_track: None,
         music_pos_secs: 0.0,
+        quick_actions: Default::default(),
     }
 }
 

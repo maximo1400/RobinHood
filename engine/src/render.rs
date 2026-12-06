@@ -514,7 +514,18 @@ impl<'tc, C> SceneRenderer<'tc, C> {
         }
         let base = scene.sprites.as_ptr() as usize;
         let tints = occlusion::tint_for_mode(self.mode).is_some();
-        for (s, p) in scene.placements(tick) {
+        // Open patches whose end frame Game.exe paints into the backdrop (`FUN_0054fc40(1)`, e.g.
+        // a lowered drawbridge) are drawn first, under every sorted sprite.
+        let baked = scene.world.patches.baked_sprites();
+        let under = baked
+            .iter()
+            .filter(|&&i| !scene.sprites[i].hidden)
+            .filter_map(|&i| scene.sprite_placement_at(i, tick).map(|p| (&scene.sprites[i], p)))
+            .collect::<Vec<_>>();
+        let sorted = scene.placements(tick).filter(|(s, _)| {
+            !baked.contains(&((std::ptr::from_ref(*s) as usize - base) / std::mem::size_of::<crate::scene::Sprite>()))
+        });
+        for (s, p) in under.into_iter().chain(sorted) {
             let Some(info) = self.bank.frame(p.bank_frame) else { continue };
             let (fw, fh) = (info.width as i32, info.height as i32);
             let dst = cam.rect(p.x as f32, p.y as f32, fw as f32, fh as f32);
@@ -1779,5 +1790,51 @@ mod tests {
         assert!(s.sprites[wall].hidden, "activated single-group patch hides the wall overlay");
         assert!(hidden(&s) < 0.5, "cutaway open: the hero is drawn ({})", hidden(&s));
         shot(&s, "h01_tower_cutaway.png");
+    }
+
+    /// Multi-group patches after `ActivatePatch` (`0x550150`): group 149 plays once (`+0xb`), then
+    /// `FUN_00550070` (from the element tick `FUN_004aa2f0`) shows group 150 when the patch has one;
+    /// otherwise the element is hidden, after painting 149's last frame into the backdrop when
+    /// `flags[1]` is set (`FUN_0054fc40(1)`). H01's drawbridge (`Pont_levis`, `[1, 1, 0]`,
+    /// `flags[1] = 1`) thus stays lowered under every character, its mechanism (`[1, 1, 1]`) shows
+    /// group 150, and Tac19's `hiding Pc` (`[1, 1, 0]`, `flags[1] = 0`) vanishes.
+    #[test]
+    fn multi_group_patches_finish_opening() {
+        let Some(gd) = test_game_data() else { return };
+        let mut s = Scene::load(&gd, "H01_Lin_VL").unwrap();
+        let find = |s: &Scene, name: &str| s.world.patches.patches.iter().position(|p| p.name == name).unwrap();
+        let (bridge, mech) = (find(&s, "Lincoln - Pont_levis"), find(&s, "Lincoln - mecanisme"));
+        let bs = s.world.patches.patches[bridge].sprite.unwrap();
+        let len = crate::anim::group_ticks(&s.sprites[bs].object().groups[1]);
+        assert!(len > 1);
+        for p in [bridge, mech] {
+            s.world.patches.set_patch_active(p, true, 10, &mut s.sprites, s.nav.as_mut());
+            assert!(s.world.patches.patches[p].opening);
+        }
+        s.world.step(10 + len - 1, &mut s.sprites);
+        assert!(s.world.patches.patches[bridge].opening, "149 still playing");
+        assert_eq!((s.sprites[bs].group, s.sprites[bs].hidden), (1, false));
+        assert!(s.world.patches.baked_sprites().is_empty());
+        s.world.step(10 + len + 100, &mut s.sprites);
+        assert!(!s.world.patches.patches[bridge].opening);
+        assert!(s.world.patches.is_baked(bridge), "bridge end frame painted into the backdrop");
+        assert_eq!(s.world.patches.baked_sprites(), vec![bs]);
+        let last = s.sprites[bs].object().groups[1].frames.last().unwrap().bank_frame;
+        assert_eq!(s.sprite_placement_at(bs, 10 + len + 500).unwrap().bank_frame, last, "lowered bridge kept");
+        let ms = s.world.patches.patches[mech].sprite.unwrap();
+        assert!(!s.world.patches.is_baked(mech));
+        assert_eq!((s.sprites[ms].group, s.sprites[ms].hidden), (2, false), "mechanism shows group 150");
+        // Deactivation wipes the baked frame (`FUN_0054fc40(0)`) and shows group 148 again.
+        s.world.patches.set_patch_active(bridge, false, 900, &mut s.sprites, s.nav.as_mut());
+        assert!(!s.world.patches.is_baked(bridge));
+        assert_eq!((s.sprites[bs].group, s.sprites[bs].hidden), (0, false));
+
+        let mut t = Scene::load(&gd, "Tac19_FoB_EC").unwrap();
+        let hide = t.world.patches.patches.iter().position(|p| p.name.ends_with("hiding Pc") && !p.bakes && p.multi_group).unwrap();
+        let hs = t.world.patches.patches[hide].sprite.unwrap();
+        t.world.patches.set_patch_active(hide, true, 5, &mut t.sprites, t.nav.as_mut());
+        assert!(!t.sprites[hs].hidden, "149 plays first");
+        t.world.step(5000, &mut t.sprites);
+        assert!(t.sprites[hs].hidden, "no 150 and nothing painted: the element is hidden");
     }
 }

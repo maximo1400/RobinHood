@@ -482,7 +482,8 @@ Code: `ai/mod.rs` `perceive_items` / `behave_items`; `actions/items.rs`.
   - **4-way look.** Flag bit 0 (or an empty route) always appends the look at `pos` (`FUN_00521d50`). Its
     directions are picked by `rand & 3` from `{0,3,7,11}`, `{2,5,10,14}`, `{2,7,13}` or `{4,10,15}`.
   - **`preferred_dir ≠ 666`** picks a same-layer point in that direction sector, plus a directional look at
-    `pos` when flag 2 is set. This path is not implemented: no engine caller passes a direction **[unk]**.
+    `pos` when flag 2 is set. Implemented in round 26 (`Ai::start_seek_search_dir`, see "Round 26" below)
+    **[C]**.
 - **Walking the route** **[C unless tagged]**:
   - `FUN_0043d530` pops the next stop and frees the previous point's `+0x39`.
   - It skips a stop that another searcher holds, or that fails `rand % 100 < availability`. Otherwise it visits
@@ -551,4 +552,76 @@ Code: `ai/mod.rs` `perceive_items` / `behave_items`; `actions/items.rs`.
     `SEEKPOINT_IDENTIFYING_BEGGAR_1`, saved in `.rhsav` v12 alongside `seek_flags`.
   - Tests: `ai::tests::seek_quick_search_shrinks_clears_and_controls_nothing_found_bark`,
     `ai::tests::seek_side_glance_ends_on_animation_finish`, `ai::tests::seek_intel_soldier_inspects_visible_beggar`.
+
+## Round 26 (WP-F): officer reports, directional searches, bush checks
+
+Engine: `ai/radio.rs`, `ai/ambush.rs`, `Ai::start_seek_search_dir`, `Ai::missing_comrade_search`,
+`Ai::start_lost_enemy_search`; saved at the end of the AI section of `.rhsav` v13 (`Ai::serialize_radio`).
+Tests: `ai::tests::soldier_reports_to_officer_who_sends_the_group_searching`,
+`directional_seek_search_adds_point_ahead_and_directed_look`, `hero_hides_in_bush_and_checking_guard_finds_him`.
+
+### P2-4: how an alarm reaches other squads **[C unless tagged]**
+
+There is no horn or radio. A soldier **runs to an officer** and reports; the officer gathers the soldiers
+around him and sends them searching. Rank is `profile.cpf` section 4 `+0x58` (0 soldier, 1 officer,
+2 lone/knight; `Scene::soldier_ai_role`).
+
+- **Who reports** (`RHReconnaissanceReport` at `+0x26c`: point, kind `+0x27c`; kinds 3 missing comrade,
+  4 body, 5 look-there, 6 officer's own call; `FUN_004439a0` merges reports by mask):
+  - Body search `0x43ccc0`: rank 0 with quick search (`FUN_00438cb0(10)`, intel ≥ 50, no chief) searches
+    itself (`0x29`); other rank 0 run to an officer (`FUN_0043c960`), else search (`0x21`); rank 1 calls
+    the group around himself (`FUN_0043b1b0(own pos, 0x20)`), else searches; rank 2 searches.
+  - Missing comrade `0x43cec0` (end of `0x81`): bark `0x16`, report kind 3 from the guard's own spot;
+    rank 0 runs, rank 1 calls the group (`0x40`), else a search around himself, radius 400 (200 with
+    profile `+0x5c & 0x10`), flags `0x42`. Engine: `DETECTED_CHARLY` → `missing_comrade_search` (the
+    engine's earlier `call_help` stays **[inf]**).
+  - Also `0x43a080` (kind 5) and combat tactic 0xc of `FUN_004303e0` **[not wired]**.
+- **`FUN_0043c960` runner**: no run if another rank-0 soldier is already in `0x5b..0x62`, `0x6a..0x6c`,
+  `0x79`, `0x7a` and `FUN_0048a130` holds (engine: any such soldier **[inf]**). Otherwise the nearest
+  officer alive (vfunc `+0x11c`), in DEFAULT, not busy (`+0x660`), cost = path length + 100·|Δlayer|
+  < 1400 (engine: straight line **[inf]**). `(3, 0x79)`, runs to within 70 px, re-path every 50 ticks.
+- **Report**: `0x79` within 70 px of an officer in DEFAULT/`0x58`/`0x69`/`0x82` → CALL-ALERT `0x22`
+  → officer `(3, 0x7b)`, timer 20, facing the runner; runner `0x7a` → `0x60` (bark `0xf`/`0xd`/`0x10`/`0xe`
+  by kind, priority `0x102`, timer 150 or the officer's `0x3b`) → `0x61` (pointing anim `0x3e`) → `0x62`
+  (30 ticks) → duty. Officer takes a report of kind ≥ 3 above his own (`FUN_004436e0`): `(3, 0x5a)`,
+  timer 30 → `FUN_0043b1b0(point, 0)`; nobody comes → duty.
+- **`FUN_0043b1b0` group call**: rank-0 soldiers of the side, alive (`+0x120`), free (`FUN_0044dc80`),
+  < 500 px, at most 20, accepting in DEFAULT/WONDERING or SEEKING `0x5f..0x62` (so the reporter joins).
+  Each: `(3, 0x6a)` facing the officer, timer 20 → walk to within 70 px `0x6b` → wait `0x6c`. Officer bark
+  `0x43`, `(3, 0x64)` timer 20 (house variant `0x65` **[not modelled]**; flag `0x80` delays via `0x63`).
+- **Instructions**: `0x64` drops members out of `0x6a..0x6c`, waits while any is still coming, then
+  `0x67` (timer 10) → `0x68` facing the point (bark `0x44`, or `0x45` for kind 3) → on anim end each member
+  gets `0x26` and searches `FUN_0043a220(point, 300, 0x10 | 2 if officer–point > 100, 666)`; officer
+  `0x69` 30 ticks → duty. Kind 3 adds `0x40` and spreads points along the missing man's route **[not
+  modelled]**.
+- Engine-only **[inf]**: report 30 ticks, pointing 40 ticks (the original ends them on messages / the anim);
+  a group that does not gather in 400 ticks is instructed anyway; barks are not emitted.
+
+### P2-5: the missing search variants **[C]**
+
+- **Directional** (`FUN_0043a220` 4th argument ≠ 666): every same-layer seek point with `dx² + dy² < 65432`
+  is binned by `((dir_from_vector(point − pos) − pref) + 16) % 15` (the `% 15` is the original's quirk):
+  bins 0/1 ahead, 2/14 to the side; the nearest ahead (else to the side) is appended after the regular
+  picks. Flag 2 then appends a look from `pos`: with 666 the 4-way look (`FUN_00521d50`, id `0x457`),
+  else one look toward `pref` (`FUN_00521c10`).
+- **Lost enemy** (`FUN_0042c9c0` attack substates `0x99`/`0xa3`/…, `FUN_004303e0`): when the enemy is a PC
+  (`type & 0xf == 0xc`) and `FUN_00438cb0(2)` passes (engine: always **[inf]**), bark 4 and
+  `FUN_0043a220(last_pos, 300, 0x102, enemy facing +0xd8)`. Engine: `chase` → `start_lost_enemy_search`.
+- Flag `0x100` (`FUN_0043afc0`): the search spot jumps through the nearest door (type-1 object within
+  300 px, same layer, direction within ±1 of `pref`) to its far side **[not modelled]**.
+
+### P2-1: guards and bushes
+
+- **Bush checks** `FUN_004387e0` **[C]**: intel (`0x438600`) ≥ 31; only in `(3, 0x49)` or `0x4c/0x4d`,
+  else the per-bush memory resets. Per bush of the guard's area/layer accepted by `FUN_00608400`: state 0 →
+  LOS to the bush eye point (z + 32, `FUN_00413e40`) via `FUN_004eff80(…, 2)`: 2 visible / 1 hidden;
+  1 → visible again → `FUN_00438aa0` and 2; 2 → 0 once out of range. `FUN_00438aa0`: side = sign of
+  cross(bush − guard, heading); alone → `(3, 0x4e CHECKING-AMBUSH-POINT)` with the look anim (element
+  `0x86`, `FUN_0043d890`), on DONE back to `0x49`; several uncovered → `0x4c`/`0x4d`, timer 3.
+- Engine **[inf]**: `FUN_00608400` = within 150 px on the same layer; the look lasts 25 ticks.
+- **Hidden hero** **[inf]**: a hero in pose 134–136 on a `BUSH` spot (`Scene::bush_hidden`) has
+  visibility 0, except to a guard fighting him within 60 px or checking that bush (`0x4e`) within
+  120 px, who finds him (`on_view`). No decoded code reads a bush's occupant, so how the original reveals a
+  hidden PC is **[unk]**; the older crouched-in-bush rule (> 20 px) still covers a crouched hero that has
+  not dived in.
 

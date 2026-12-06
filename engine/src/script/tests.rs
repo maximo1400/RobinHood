@@ -1481,3 +1481,53 @@ fn beggar_uses_campaign_money_and_deducts_back_to_campaign() {
     assert_eq!(flow.campaign.as_ref().unwrap().money, 50);
 }
 
+
+/// H01 tower balcony door (gate 22, kind 3, frame at (1739, 1009), the small round turret by the
+/// ivy east of the keep; playtest screenshot "used to be locked"). It belongs to `Lincoln - Patch07`
+/// (patch 7, single group: the closed roof drawn while inactive). Its file flags `+0x8c..` are
+/// `[0, 1, 1, 0]` (open for PCs, shut for soldiers and civilians) and its alternate set `+0x90..` is
+/// all clear. Game.exe never swaps at load (`FUN_0054fe10` is only called from the go-active
+/// `FUN_00550070` and `DeactivatePatch` `FUN_00550220`), and the kind-3 traversal test (`0x51abe0`)
+/// only refuses a PC on `+0x8c` without the lockpick skill, so heroes may walk through it from the
+/// start: it is not locked in the original either. A PC entering `ZP07Bas` / `ZP07Haut` sends
+/// msg 7: `ActivatePatch(7)` (cutaway; door flags swapped to all-open), gate 23 hot, gate 22 off.
+#[test]
+fn h01_balcony_door_22_start_state() {
+    let Some(gd) = test_game_data() else { return };
+    let (mut scene, mut rt) = runtime(&gd, "H01_Lin_VL");
+    rt.popup_auto_close = Some(5);
+    rt.start(&scene);
+    run_ticks(&mut scene, &mut rt, 1..60);
+    assert!(rt.errors.is_empty(), "{:?}", rt.errors);
+    let p7 = &scene.world.patches.patches[7];
+    assert_eq!((p7.name.as_str(), p7.doors.as_slice(), p7.multi_group), ("Lincoln - Patch07", &[22u16][..], false));
+    assert!(!scene.is_patch_active(7));
+    let d22 = scene.level.buildings.iter().flat_map(|b| b.doors.iter()).nth(22).unwrap();
+    assert_eq!((d22.kind, d22.door_point), (3, (1739, 1009)));
+    assert_eq!(scene.world.patches.door_flags[22], [false, true, true, false], "file flags +0x8c.. at start");
+    let nav = scene.nav.as_ref().unwrap();
+    let l22 = nav.door_links[22].unwrap();
+    assert!(nav.is_door_open_for_pc(l22), "heroes pass gate 22 at start");
+    assert!(!nav.is_door_lockpickable(l22));
+    assert!(nav.links[l22].trigger_active && !scene.is_gate_open(23));
+    assert_eq!(scene.door_at(door_frame_centre(&scene, 22)), Some(l22), "door cursor, no padlock");
+    assert_eq!(scene.locked_door_frame_at(door_frame_centre(&scene, 22)), None);
+    // The balcony (end a) reaches the room behind (end b) through gate 22.
+    let (a, b) = (nav.links[l22].a, nav.links[l22].b);
+    let path = nav.find_path(a.area, (1727.0, 1013.0), b.area, (1754.0, 1005.0)).expect("room reachable");
+    assert!(path.iter().any(|p| p.link == Some(l22)));
+    // A PC inside runs ZP07's EnterZone: the cutaway opens and the door's alternate set applies.
+    let robin = *scene.heroes().iter().find(|&&h| scene.sprites[h].label.starts_with("RobinHood")).unwrap();
+    let zone = rt.host.world.locations.iter().find(|l| l.name() == Some("ZP07Bas_80000178")).expect("ZP07Bas zone");
+    let crate::script::world::LocationKind::Sector { poly, .. } = &zone.kind else { panic!("ZP07Bas is a sector") };
+    let n = poly.len() as f32;
+    let inside = poly.iter().fold((0.0, 0.0), |a, p| (a.0 + p.0 as f32 / n, a.1 + p.1 as f32 / n));
+    assert!(zone.contains(inside), "{poly:?}");
+    let area = nav.locate(inside, Some(zone.layer));
+    place_hero(&mut scene, robin, inside, area, zone.layer);
+    run_ticks(&mut scene, &mut rt, 60..64);
+    assert!(rt.errors.is_empty(), "{:?}", rt.errors);
+    assert!(scene.is_patch_active(7), "ZP07 opened the cutaway");
+    assert_eq!(scene.world.patches.door_flags[22], [false; 4], "alternate flags +0x90.. swapped in");
+    assert!(scene.is_gate_open(23) && !scene.is_gate_open(22), "gate 23 hot, gate 22 off");
+}

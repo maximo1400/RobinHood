@@ -8,19 +8,78 @@ pub const CROUCH_IDLE: u16 = 14;
 pub const CROUCH_WALK: u16 = 16;
 /// Get up from crouching (keyset1 S).
 pub const STAND_UP: u16 = 18;
-/// Hit while standing, alive (`FUN_004748f0`).
+/// Hit while standing, alive (`FUN_004748f0`, `FUN_00475bd0` case 0) [bin].
 pub const HIT: u16 = 40;
-/// Hit while standing, killed (`FUN_004748f0` / `FUN_00474ad0`).
+/// Hit while standing, killed (`FUN_004748f0` / `FUN_00474ad0`, `FUN_00475bd0` case 1) [bin].
 pub const HIT_DEAD: u16 = 41;
-/// Knocked down while standing, knocked out (`FUN_00474ad0`; pseudo-action 315).
+/// Hit while crouched (`sprite+0x8c == 10`), alive (`FUN_004748f0`, `FUN_00475bd0` case 2:
+/// ends `FUN_0046bcf0(0xa, 0)`, staying crouched; PC-only) [bin + data].
+pub const HIT_CROUCHED: u16 = 42;
+/// Hit while crouched, killed (`FUN_004748f0` / `FUN_00474ad0`, `FUN_00475bd0` case 3:
+/// ends `FUN_0046bcf0(0xc, 0)`; PC-only) [bin + data].
+pub const HIT_DEAD_CROUCHED: u16 = 43;
+/// Knocked down while standing, knocked out (`FUN_00474ad0` / `FUN_00483d90` pseudo-order 315,
+/// `FUN_00475bd0` case 4) [bin].
 pub const FALL_KO: u16 = 44;
-/// Get up after a knock-out (`FUN_00483d90` queues 0x31).
-pub const GET_UP: u16 = 49;
-/// Knocked flat from lying / crouched (pseudo-order 318 = case 0x48 of `FUN_00475bd0`,
-/// `FUN_00484050(order, 0x2e)`; ends in posture 3).
+/// Dead-lie loop after a standing fall (`FUN_00475bd0` case 5: `FUN_0046bcf0(0xd, 0)`) [bin].
+pub const DEAD_FALL_LIE: u16 = 45;
+/// Knocked flat / KO while crouched (`FUN_00474ad0` / `FUN_00483d90` pseudo-order 318 = case 0x48
+/// of `FUN_00475bd0`, `FUN_00484050(order, 0x2e)`; ends in posture 3 lying or 13 dead; PC-only) [bin].
 pub const KNOCKED_FLAT: u16 = 46;
-/// Get up after [`KNOCKED_FLAT`] (`FUN_00483d90` pairs 0x67 with the crouched knock-down).
+/// Dead-lie loop after a standing hit (`FUN_00475bd0` case 6: `FUN_0046bcf0(0xc, 0)`) [bin].
+pub const DEAD_HIT_LIE: u16 = 47;
+/// Knocked-out lie loop while unarmed (`FUN_00475bd0` case 7: `FUN_0046bcf0(3, 0)`) [bin].
+pub const KO_LIE: u16 = 48;
+/// Get up after standing or crouched knock-down (`FUN_00483d90` / `FUN_00474d60` queue `0x31`;
+/// `FUN_00475bd0` case 0 ends `FUN_0046bcf0(1, 0)`) [bin].
+pub const GET_UP: u16 = 49;
+/// Legacy alias for [`SWORD_DAZED`] (`0x67 = 103`), previously mistaken for crouched get-up;
+/// `FUN_00474d60` pairs crouched `46` with [`GET_UP`] (`49`), while `103` is the sword-stance
+/// dazed stagger queued after [`GET_UP_SWORD`] (`110`) when `ko_meter > 40` [bin].
 pub const GET_UP_FLAT: u16 = 103;
+/// Heavy / sword-blow stagger in sword stance (`human+0x144` in `7..=11, 15`), alive without KO
+/// (`FUN_00474ad0` / `FUN_00474d60`, `FUN_00475bd0` case 29: ends `FUN_0046bcf0(1, 7)`) [bin].
+pub const HIT_SWORD_STAGGER: u16 = 102;
+/// Sword-stance dazed / weakened stagger queued after [`GET_UP_SWORD`] when `ko_meter > 40`
+/// (`FUN_00474d60` `0x47520b`, `FUN_00483d90` `0x483ed3`, `FUN_00475bd0` case 30: spawns titbit 2
+/// stars and ends `FUN_0046bcf0(1, 7)`) [bin].
+pub const SWORD_DAZED: u16 = 103;
+/// Light hit while in sword stance (`FUN_004748f0` `0x474983`, `FUN_00475bd0` case 31:
+/// faces opponent if fighting, ends `FUN_0046bcf0(1, 7)`) [bin].
+pub const HIT_SWORD: u16 = 104;
+/// Killed while in sword stance (`FUN_004748f0` / `FUN_00474ad0` / `FUN_00474d60`,
+/// `FUN_00475bd0` case 32: ends `vfunc+0x44(dead ? 12 : 3)`, sub-posture 7) [bin].
+pub const HIT_DEAD_SWORD: u16 = 105;
+/// Dead-lie loop after [`HIT_DEAD_SWORD`] (`FUN_00475bd0` case 33: `FUN_0046bcf0(0xc, 7)`) [bin].
+pub const DEAD_HIT_LIE_SWORD: u16 = 106;
+/// Knocked down / KO while in sword stance (`FUN_00474ad0` / `FUN_00474d60` / `FUN_00483d90`
+/// pseudo-order 317, `FUN_00475bd0` case 34: ends `FUN_0046bcf0(dead ? 13 : 3, 7)`) [bin].
+pub const FALL_KO_SWORD: u16 = 107;
+/// KO lie loop in sword stance (`FUN_00475bd0` case 35: `FUN_0046bcf0(3, 7)`) [bin].
+pub const KO_LIE_SWORD: u16 = 108;
+/// Dead-lie loop after [`FALL_KO_SWORD`] (`FUN_00475bd0` case 36: `FUN_0046bcf0(0xd, 7)`) [bin].
+pub const DEAD_FALL_LIE_SWORD: u16 = 109;
+/// Get up into sword stance after [`FALL_KO_SWORD`] (`FUN_00474d60` / `FUN_00483d90`,
+/// `FUN_00475bd0` case 37: faces opponent if fighting, ends `FUN_0046bcf0(1, 7)`) [bin].
+pub const GET_UP_SWORD: u16 = 110;
+/// Light hit while in bow stance (`human+0x144` in `4..=6`, `FUN_004748f0` `0x47498f`,
+/// `FUN_00475bd0` case 38: ends `FUN_0046bcf0(1, 4)`; bowmen only) [bin + data].
+pub const HIT_BOW: u16 = 111;
+/// Killed while in bow stance (`FUN_004748f0` / `FUN_00474ad0` / `FUN_00474d60`,
+/// `FUN_00475bd0` case 39: ends `vfunc+0x44(dead ? 12 : 3)`, sub-posture 4) [bin].
+pub const HIT_DEAD_BOW: u16 = 112;
+/// Dead-lie loop after [`HIT_DEAD_BOW`] (`FUN_00475bd0` case 40: `FUN_0046bcf0(0xc, 4)`) [bin].
+pub const DEAD_HIT_LIE_BOW: u16 = 113;
+/// Knocked down / KO while in bow stance (`FUN_00474ad0` / `FUN_00474d60` / `FUN_00483d90`
+/// pseudo-order 316, `FUN_00475bd0` case 41: ends `FUN_0046bcf0(dead ? 13 : 3, 4)`) [bin].
+pub const FALL_KO_BOW: u16 = 114;
+/// KO lie loop in bow stance (`FUN_00475bd0` case 42: `FUN_0046bcf0(3, 4)`) [bin].
+pub const KO_LIE_BOW: u16 = 115;
+/// Dead-lie loop after [`FALL_KO_BOW`] (`FUN_00475bd0` case 43: `FUN_0046bcf0(0xd, 4)`) [bin].
+pub const DEAD_FALL_LIE_BOW: u16 = 116;
+/// Get up into bow stance after [`FALL_KO_BOW`] (`FUN_00474d60` / `FUN_00483d90`,
+/// `FUN_00475bd0` case 44: calls `vfunc+0x44(1)`, keeping sub-posture 4) [bin].
+pub const GET_UP_BOW: u16 = 117;
 /// Draw the bow (case 0x11 of `FUN_00475bd0`; ends in bow stance, posture 4).
 pub const BOW_DRAW: u16 = 85;
 /// Put the bow away (case 0x12; posture 0).

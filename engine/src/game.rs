@@ -1271,8 +1271,13 @@ pub fn hero_health(scene: &Scene, script: Option<&ScriptRuntime>, h: usize) -> (
     }
 }
 
-/// The whole party is dead or captured (tied) — the mission is lost even if the script does not
-/// say so **[inf]**. False when the script does not run or no hero is bound to it.
+/// The whole party is out: no hero is both alive and free. `FUN_004c6ef0` (`0x4c72bd..0x4c72eb`)
+/// scans the PCs every tick and fails the mission (`FUN_004e3260`) unless one has `+0x4e8 != 0`
+/// (alive) and `+0x5e8 == 0` (no enemy holds him) [bin]. So a party whose living heroes are all
+/// downed and held by a guard loses, like a dead one. The engine reads "held" as a standing guard in
+/// `MENACING_PC_IN_COMA` targeting the downed hero ([`hero_held`], the same mapping as
+/// `Scene::lucky_captor`, **[inf]**) and keeps counting a tied (captured) hero as out **[inf]**.
+/// False when the script does not run or no hero is bound to it.
 pub fn party_down(scene: &Scene, script: Option<&ScriptRuntime>) -> bool {
     let Some(rt) = script else { return false };
     let states: Vec<bool> = scene
@@ -1288,11 +1293,21 @@ pub fn party_down(scene: &Scene, script: Option<&ScriptRuntime>) -> bool {
                         .actions
                         .heroes
                         .get(&h)
-                        .is_some_and(|hero| hero.health <= 0),
+                        .is_some_and(|hero| hero.health <= 0)
+                    || hero_held(scene, h),
             )
         })
         .collect();
     !states.is_empty() && states.iter().all(|&d| d)
+}
+
+/// Downed hero `h` is held by an enemy (PC `+0x5e8`, set by the soldier AI menacing a PC in a coma,
+/// `0x42adaf`, cleared when it leaves that state, `0x434e7b`) [bin; engine mapping inf].
+pub fn hero_held(scene: &Scene, h: usize) -> bool {
+    scene.actions.heroes.get(&h).is_some_and(|x| x.down())
+        && scene.ai.npcs.iter().any(|n| {
+            n.sub == crate::ai::sub::MENACING_PC_IN_COMA && n.target == Some(h) && !scene.is_down(n.sprite)
+        })
 }
 
 /// Body hit box around a character's feet, intersected with its drawn frame: a standing figure is
@@ -2250,6 +2265,41 @@ mod tests {
         }
         assert_eq!(hero_health(&scene, Some(&rt), h), (0.0, f32::from(max)));
         assert!(party_down(&scene, Some(&rt)));
+    }
+
+    /// `FUN_004c6ef0` (`0x4c72bd`): the mission fails once no hero is alive and free, so every living
+    /// hero downed and held by a guard (a lucky hero's captor) loses it; one free hero keeps it going.
+    #[test]
+    fn mission_fails_when_every_living_hero_is_held() {
+        let Some(gd) = crate::gamedata::test_game_data() else {
+            return;
+        };
+        let mut scene = Scene::load(&gd, "H01_Lin_VL").unwrap();
+        let rt = ScriptRuntime::load(&gd, &scene).unwrap().unwrap();
+        let heroes: Vec<usize> = scene
+            .heroes()
+            .into_iter()
+            .filter(|&h| scene.sprites[h].kind == SpriteKind::Hero && hero_entity(&rt, h).is_some_and(|e| e.active && !e.removed))
+            .collect();
+        assert!(!heroes.is_empty());
+        let guards: Vec<usize> = (0..scene.ai.npcs.len()).filter(|&i| !scene.is_down(scene.ai.npcs[i].sprite)).take(heroes.len()).collect();
+        assert_eq!(guards.len(), heroes.len());
+        scene.world.bonuses.clovers = heroes.len() as i32;
+        for (&h, &g) in heroes.iter().zip(&guards) {
+            scene.on_hero_hit(h, None, crate::actions::Hit { health: 1000, ko: 0 });
+            assert!(scene.hero_lucky(h), "named hero {h} saved by a clover");
+            assert!(!party_down(&scene, Some(&rt)), "hero {h} is down but nobody holds him yet");
+            scene.ai.npcs[g].sub = crate::ai::sub::MENACING_PC_IN_COMA;
+            scene.ai.npcs[g].target = Some(h);
+            assert!(hero_held(&scene, h));
+            assert_eq!(scene.lucky_captor(h), Some(scene.ai.npcs[g].sprite));
+        }
+        assert!(party_down(&scene, Some(&rt)), "every living hero is held");
+        // One captor leaves: that hero is down but free, the mission goes on.
+        scene.ai.npcs[guards[0]].target = None;
+        assert!(!party_down(&scene, Some(&rt)));
+        // A lucky hero lying alone (no captor) is not held either.
+        assert!(!hero_held(&scene, heroes[0]));
     }
 
     /// Robin walks into bow range and shoots every enemy within a screen or two of his H01 start,

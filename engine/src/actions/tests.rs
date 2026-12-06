@@ -470,7 +470,8 @@ fn arrow_flies_and_hits_a_soldier() {
             break;
         }
     }
-    assert!(flight.len() >= 5, "arrow flew {} ticks", flight.len());
+    // `FUN_0047bb60` + `FUN_004b4260` + `0x4b52b2`: direct shot at 220 px (`< 333.33`) = 1 segment × 4 ticks [bin].
+    assert_eq!(flight.len(), 4, "arrow flew {} ticks", flight.len());
     assert!(
         flight.windows(2).all(|w| w[0] != w[1]),
         "arrow moves every tick"

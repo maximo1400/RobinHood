@@ -256,9 +256,12 @@ reversed:
 - Engine (`world/patches.rs`, `recompute_masks_and_obstacles` / `apply_sprite`):
   - Single-group patches are now shown while inactive and hidden while active, and the lists are
     swapped as above.
-  - Multi-group patches keep "inactive = group 0, active = group 1 held on its last frame".
-    Game.exe instead hides them after 149 unless `a2` is set (the backdrop holds the end state);
-    the end state and the delayed `active` flag are not modelled **[inf: visually equivalent]**.
+  - Multi-group patches (round 26): 149 plays once, then group 150 if `a2`; otherwise the element
+    is hidden, but patches with `flags[1]` (`patch+7`) first paint 149's last frame into the
+    backdrop (`FUN_0054fc40(1)`), so a lowered drawbridge stays. The engine keeps that frame and
+    draws such "baked" patches before every sorted sprite (`PatchSystem::baked_sprites`), so
+    characters always pass over them. The delayed `active` flag is not modelled **[eng]**. See
+    notes/world-objects.md §4.
 - Probe, lincoln, every walk area (hero frame at 12 px steps, enabled masks only):
   - Before the fix, area 19 (the tower room) was 100 % hidden, with the patch active as well as
     inactive. After it, the room is hidden ≥ 95 % while the patch is inactive (correct: closed

@@ -529,7 +529,7 @@ impl<'tc, C> Session<'tc, C> {
             cam,
             sel,
             armed: st.armed,
-            quick_actions: QuickActions::default(),
+            quick_actions: st.quick_actions.clone(),
             go_behind_house_held: false,
             clicks: ClickTracker::default(),
             time: f64::from_bits(st.time_bits),
@@ -594,6 +594,7 @@ impl<'tc, C> Session<'tc, C> {
             minimap_reveal: self.hud.reveal.clone(),
             music_track: music.map(|(t, _)| t.to_string()),
             music_pos_secs: music.map_or(0.0, |(_, p)| p),
+            quick_actions: self.quick_actions.clone(),
         };
         save_to_slot_with_team(slot, &header, &st, &self.scene, self.script.as_ref(), &self.team)
     }
@@ -3179,6 +3180,10 @@ mod tests {
         let mut s = Session::load(&test_args(), &gd, &bank, &creator, &mut sys, mission, (1280, 720), &settings, Some(&flow)).unwrap();
         assert_eq!(s.team, vec!["RobinHood", "Friar Tuck", "Stuteley"]);
         play(&mut s, 0.5);
+        // QuickAction slots and plan mode are part of the mission save (v13).
+        let hero = s.scene.heroes()[0];
+        s.quick_actions.plan_slot(2);
+        assert!(s.quick_actions.plan(QuickCommand::Move { hero, target: (400.0, 300.0), run: true }));
 
         let hdr = SaveHeader {
             version: rhviewer::save::SAVE_VERSION,
@@ -3204,6 +3209,7 @@ mod tests {
             minimap_reveal: s.hud.reveal.clone(),
             music_track: None,
             music_pos_secs: 0.0,
+            quick_actions: s.quick_actions.clone(),
         };
         let bytes = rhviewer::save::encode_mission_save_with_team(&hdr, &st, &s.scene, s.script.as_ref(), &s.team).unwrap();
         let decoded = rhviewer::save::decode_mission_save(&bytes).unwrap();
@@ -3211,6 +3217,9 @@ mod tests {
         assert_eq!(loaded.team, s.team);
         assert_eq!(loaded.scene.sprites.len(), s.scene.sprites.len());
         assert_eq!(loaded_st, st);
+        assert_eq!(loaded.quick_actions, s.quick_actions);
+        assert!(loaded.quick_actions.has(hero, 2));
+        assert_eq!(loaded.quick_actions.planning(), Some(2));
     }
 
     #[test]
@@ -3408,6 +3417,7 @@ mod tests {
             minimap_reveal: Default::default(),
             music_track: Some("Cast_Fight".to_string()),
             music_pos_secs: 3.5,
+            quick_actions: Default::default(),
         };
         let bytes = rhviewer::save::encode_mission_save_with_team(&hdr, &st, &s.scene, s.script.as_ref(), &s.team).unwrap();
         let decoded = rhviewer::save::decode_mission_save(&bytes).unwrap();

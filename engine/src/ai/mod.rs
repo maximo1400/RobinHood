@@ -10,9 +10,11 @@
 //! States follow the game's `(main, substate)` pairs (`FUN_0041c130` names): main 1 DEFAULT,
 //! 2 WONDERING, 3 SEEKING, 4 ATTACKING; substates in [`sub`].
 
+pub mod ambush;
 pub mod names;
 pub mod overlay;
 pub mod perception;
+pub mod radio;
 pub mod rail;
 
 use crate::actions::HeardKind;
@@ -23,7 +25,7 @@ use crate::orders::Mover;
 use crate::scene::{Scene, SpriteKind};
 use perception::{CROUCH_VIS_MULT, EYE_RIDER, EYE_STANDING, HALF_ANGLE, Materials, Prism, TARGET_CROUCHED, TARGET_HEIGHT, View, Y_STRETCH};
 use rail::{Cmd, Cursor, Program, RailPoint};
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 
 /// Substate codes (names from the state-name table, `FUN_0041c130`).
 pub mod sub {
@@ -172,6 +174,16 @@ pub const SEEK_FLAG_QUICK: u16 = 0x08;
 pub const SEEK_FLAG_QUIET: u16 = 0x10;
 pub const SEEK_FLAG_DEFAULT: u16 = 0x21;
 pub const SEEK_FLAG_QUICK_DEFAULT: u16 = 0x29;
+/// `FUN_0043a220` flag bit 1 (`0x02`): also look from `pos` — the 4-way look (`FUN_00521d50`)
+/// without a preferred direction, else a single look that way (`FUN_00521c10`) [C].
+pub const SEEK_FLAG_LOOK_DIRECTED: u16 = 0x02;
+/// `FUN_0043a220` flag `0x100`: move the search spot through a door ahead (`FUN_0043afc0`) [C];
+/// not modelled (the engine passes it along unchanged).
+pub const SEEK_FLAG_DOOR: u16 = 0x100;
+/// Lost-enemy search flags (`FUN_0042c9c0` / `FUN_004303e0`: `0x102`) [C].
+pub const SEEK_FLAG_LOST_ENEMY: u16 = SEEK_FLAG_DOOR | SEEK_FLAG_LOOK_DIRECTED;
+/// A directional pick (`preferred_dir != 666`) takes same-layer points with `dx² + dy² < 65432` [C].
+pub const SEEK_DIR_SCORE: f32 = 65432.0;
 /// Nearest-candidate availability threshold for quick-search (`0x43a81e`: `< 0x5a` clears flag 8) [C].
 pub const SEEK_QUICK_MIN_AVAIL: u8 = 90;
 /// Quick-search lower bound multiplier (`0x43a9eb`: `[0x677580] = 0.1`) [C].
@@ -421,6 +433,10 @@ pub struct Ai {
     /// Beggars queued for inspection during an `intel >= 30` seek search (`[esi+0x78]`,
     /// `0x43a2cf..0x43a391` → `0x43d593..0x43d6ae`) [C].
     seek_beggars: HashMap<usize, VecDeque<usize>>,
+    /// Report chain to officers (`radio`, NPC index → link).
+    radio: BTreeMap<usize, radio::Radio>,
+    /// Per-guard bush memory of `FUN_004387e0` (`ambush`, NPC index → bush → 0/1/2).
+    ambush: BTreeMap<usize, BTreeMap<usize, u8>>,
 }
 
 impl Default for Ai {
@@ -445,6 +461,8 @@ impl Default for Ai {
             seek_queue: HashMap::new(),
             seek_flags: HashMap::new(),
             seek_beggars: HashMap::new(),
+            radio: BTreeMap::new(),
+            ambush: BTreeMap::new(),
         }
     }
 }
@@ -764,6 +782,17 @@ impl Ai {
             v.range *= lit / self.range;
         }
         let crouched = scene.crouched(h);
+        if let Some(b) = scene.bush_hidden(h) {
+            // Inside a bush (orders 134–136): only a guard fighting him at close range, or one
+            // looking at that very bush (`ambush`), sees him **[inf]**.
+            let hp_map = sp.motion.as_deref().map_or((0.0, 0.0), |m| m.pos);
+            let d_ground = dist(self.pos(scene, i), hp_map);
+            let in_combat = self.npcs[i].main == ATTACKING && self.npcs[i].target == Some(h) && d_ground <= 60.0;
+            let checking = self.checked_bush(scene, i) == Some(b) && d_ground <= ambush::AMBUSH_FIND_DIST;
+            if !in_combat && !checking {
+                return 0.0;
+            }
+        }
         if sp.kind == SpriteKind::Hero {
             let hp_map = sp.motion.as_deref().map_or((sp.pos.0 as f32, sp.pos.1 as f32), |m| m.pos);
             let h_layer = sp.motion.as_deref().map(|m| m.layer);
@@ -1698,7 +1727,7 @@ impl Ai {
     }
 
     fn behave(&mut self, scene: &mut Scene, i: usize, tick: u64) {
-        if self.behave_items(scene, i, tick) {
+        if self.behave_items(scene, i, tick) || self.behave_radio(scene, i, tick) || self.behave_ambush(scene, i, tick) {
             return;
         }
         let n = &self.npcs[i];
@@ -1805,7 +1834,7 @@ impl Ai {
                 if timed_out {
                     let at = self.npcs[i].last_seen;
                     self.call_help(scene, i, at, tick);
-                    self.start_seek_search(scene, i, at, BODY_SEARCH_RADIUS, tick);
+                    self.missing_comrade_search(scene, i, tick);
                 }
             }
             sub::CIVILIAN_ENEMY_REACTIONTIME | sub::CIVILIAN_BODY_REACTIONTIME => {
@@ -2046,15 +2075,18 @@ impl Ai {
         let at_last = !self.moving(scene, i) && dist(me, self.npcs[i].last_seen) < 20.0;
         if self.npcs[i].lost >= 75 || scene.sprites[h].hidden || (at_last && self.npcs[i].lost >= 12) {
             // Lost: search level `RHSeekPoint`s around where the hero was last seen (`FUN_0043a220`).
+            // `FUN_0042c9c0` / `FUN_004303e0`: a lost hero is searched for in the way he faced
+            // (`FUN_0043a220(last_pos, 300, 0x102, heading)`) [C].
             let at = self.npcs[i].last_seen;
+            let pref = scene.actions.heroes.contains_key(&h).then(|| scene.sprites[h].motion.as_deref().map(|m| m.dir)).flatten();
             let n = &mut self.npcs[i];
             (n.target, n.contact) = (None, false);
             if at_last {
-                self.start_seek_search(scene, i, at, BODY_SEARCH_RADIUS, tick);
+                self.start_lost_enemy_search(scene, i, at, pref, tick);
             } else {
                 self.set(i, SEEKING, sub::SEEKPOINT, u64::MAX);
                 if !self.go(scene, i, at, true) {
-                    self.start_seek_search(scene, i, at, BODY_SEARCH_RADIUS, tick);
+                    self.start_lost_enemy_search(scene, i, at, pref, tick);
                 }
             }
             return;
@@ -2495,15 +2527,56 @@ impl Ai {
     /// flags, 666)`): walks level `RHSeekPoint`s within `soldier_search_radius` (300 px, or 150 px
     /// with profile `+0x5c` bit `0x10`) with flag `0x29` when `role == 0 && profile +0x36 >= 50`
     /// (`FUN_00438cb0(10, 0)`), else `0x21` [C].
+    ///
+    /// By rank (`0x43ccc0`) [C]: a soldier without the quick search runs to report to an officer
+    /// (`FUN_0043c960`, `radio`); an officer calls the soldiers around him (`FUN_0043b1b0(own
+    /// pos, 0x20)`); when neither works, or for a knight, the guard searches himself.
     fn start_body_search(&mut self, scene: &mut Scene, i: usize, at: Vec2, tick: u64) {
         let si = self.npcs[i].sprite;
         let radius = scene.soldier_search_radius(si);
-        let flags = if scene.soldier_ai_role(si) == 0 && scene.soldier_quick_skill(si) >= SEEK_QUICK_SKILL_MIN {
-            SEEK_FLAG_QUICK_DEFAULT
-        } else {
-            SEEK_FLAG_DEFAULT
-        };
+        let rank = scene.soldier_ai_role(si);
+        let quick = rank == 0 && scene.soldier_quick_skill(si) >= SEEK_QUICK_SKILL_MIN;
+        if !quick && self.npcs[i].role == Role::Guard {
+            let me = self.pos(scene, i);
+            let reported = match rank {
+                0 => self.report_to_officer(scene, i, at, radio::REPORT_BODY, tick),
+                1 => self.officer_call_group(scene, i, me, radio::REPORT_BODY, tick),
+                _ => false,
+            };
+            if reported {
+                return;
+            }
+        }
+        let flags = if quick { SEEK_FLAG_QUICK_DEFAULT } else { SEEK_FLAG_DEFAULT };
         self.start_seek_search_with_flags(scene, i, at, radius, flags, tick);
+    }
+
+    /// `FUN_0043cec0` (`DETECTED-CHARLY`, a comrade is missing from his post): report kind 3 from
+    /// the guard's own spot — a soldier runs to an officer, an officer calls his group, anyone
+    /// else searches around himself, radius 400 (200 with profile `+0x5c & 0x10`), flags `0x42`
+    /// [C]. Flag `0x40` (spreading the searchers along the comrade's route) is not modelled.
+    fn missing_comrade_search(&mut self, scene: &mut Scene, i: usize, tick: u64) {
+        let si = self.npcs[i].sprite;
+        let me = self.pos(scene, i);
+        let reported = self.npcs[i].role == Role::Guard
+            && match scene.soldier_ai_role(si) {
+                0 => self.report_to_officer(scene, i, me, radio::REPORT_MISSING, tick),
+                1 => self.officer_call_group(scene, i, me, radio::REPORT_MISSING, tick),
+                _ => false,
+            };
+        if !reported {
+            let radius = scene.soldier_search_radius(si) * 4.0 / 3.0;
+            self.start_seek_search_with_flags(scene, i, me, radius, 0x40 | SEEK_FLAG_LOOK_DIRECTED, tick);
+        }
+    }
+
+    /// Lost enemy (`FUN_0042c9c0` attack substates / `FUN_004303e0`): a hero is searched for
+    /// toward his facing with flags `0x102`; any other foe gets the plain search [C].
+    fn start_lost_enemy_search(&mut self, scene: &mut Scene, i: usize, at: Vec2, pref: Option<u8>, tick: u64) {
+        match pref {
+            Some(d) => self.start_seek_search_dir(scene, i, at, BODY_SEARCH_RADIUS, SEEK_FLAG_LOST_ENEMY, Some(d), tick),
+            None => self.start_seek_search(scene, i, at, BODY_SEARCH_RADIUS, tick),
+        }
     }
 
     /// Queue and begin an `RHSeekPoint` search with default flags `0x21` (`FUN_0043a220` with
@@ -2538,7 +2611,29 @@ impl Ai {
         i: usize,
         at: Vec2,
         radius: f32,
+        flags: u16,
+        tick: u64,
+    ) {
+        self.start_seek_search_dir(scene, i, at, radius, flags, None, tick);
+    }
+
+    /// [`Self::start_seek_search_with_flags`] with `FUN_0043a220`'s preferred direction (`None` =
+    /// 666) [C]:
+    /// - With a direction, every same-layer point with `dx² + dy² < 65432` is binned by
+    ///   `((dir_from_vector(point − pos) − pref) + 16) % 15` (the `% 15` is the original's): bins
+    ///   0/1 are ahead, 2/14 to the side. The nearest point ahead, else the nearest to the side, is
+    ///   appended after the regular picks.
+    /// - Flag `2` appends a look from `pos`: the 4-way look without a direction (`FUN_00521d50`),
+    ///   else one look toward `pref` (`FUN_00521c10`).
+    #[allow(clippy::too_many_arguments)]
+    pub fn start_seek_search_dir(
+        &mut self,
+        scene: &mut Scene,
+        i: usize,
+        at: Vec2,
+        radius: f32,
         mut flags: u16,
+        pref: Option<u8>,
         tick: u64,
     ) {
         let si = self.clear_seek(i);
@@ -2655,6 +2750,30 @@ impl Ai {
             }
             route.insert(slot, k);
         }
+        if let Some(pref) = pref {
+            let (mut ahead, mut side): (Option<(f32, usize)>, Option<(f32, usize)>) = (None, None);
+            for (k, sp) in self.seek_points.iter().enumerate() {
+                let (dx, dy) = (sp.pos.0 - at.0, sp.pos.1 - at.1);
+                let score = dx * dx + dy * dy;
+                if sp.layer != origin_layer || score >= SEEK_DIR_SCORE {
+                    continue;
+                }
+                let bin = (i32::from(dir_from_vector(dx, dy)) - i32::from(pref & 15) + 16) % 15;
+                let slot = match bin {
+                    0 | 1 => &mut ahead,
+                    2 | 14 => &mut side,
+                    _ => continue,
+                };
+                if slot.is_none_or(|b| score < b.0) {
+                    *slot = Some((score, k));
+                }
+            }
+            if let Some((_, k)) = ahead.or(side)
+                && !route.contains(&k)
+            {
+                route.push(k);
+            }
+        }
         let mut queue: VecDeque<SeekStep> = route
             .into_iter()
             .map(|k| SeekStep {
@@ -2665,6 +2784,13 @@ impl Ai {
                 active: false,
             })
             .collect();
+        if flags & SEEK_FLAG_LOOK_DIRECTED != 0 {
+            let dirs: Vec<u8> = match pref {
+                Some(d) => vec![d & 15],
+                None => SEEK_FALLBACK_DIRS[(self.next_rand() & 3) as usize].to_vec(),
+            };
+            queue.push_back(SeekStep { pos: at, layer: origin_layer, dirs: dirs.into(), point: None, active: false });
+        }
         if flags & SEEK_FLAG_LOOK_ORIGIN != 0 || queue.is_empty() {
             let dirs: &[u8] = SEEK_FALLBACK_DIRS[(self.next_rand() & 3) as usize];
             queue.push_back(SeekStep { pos: at, layer: origin_layer, dirs: dirs.iter().copied().collect(), point: None, active: false });

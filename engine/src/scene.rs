@@ -885,6 +885,8 @@ impl Scene {
         self.step_legup(tick);
         // Stuteley's beggar disguise and Marian's listen (`crate::actions::disguise`).
         self.step_disguise(tick);
+        // Hiding in a bush, orders 134–137 (`crate::actions::bush`).
+        self.step_bush(tick);
         for (target_sprite, shooter_sprite) in self.drain_target_arrow_hits() {
             self.world
                 .targets

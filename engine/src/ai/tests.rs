@@ -2616,3 +2616,236 @@ fn scroll_handover_stops_and_faces_npc_and_allows_soldiers() {
     s2.on_npc_hit(guard, None, crate::actions::Hit { health: 0, ko: 1000 });
     assert_eq!(s2.npc_scroll_for(robin2, guard), None, "KO'd soldier must not be talkable");
 }
+
+fn place_at(s: &mut Scene, sprite: usize, pos: Vec2, layer: u16) {
+    let resolved = s.nav.as_ref().and_then(|nv| nv.resolve(pos, Some(layer), 32));
+    let sp = &mut s.sprites[sprite];
+    let a = sp.object().anchor;
+    let m = sp.motion.as_deref_mut().unwrap();
+    m.path.clear();
+    m.next = 0;
+    (m.pos, m.layer) = (resolved.map_or(pos, |r| r.1), layer);
+    m.area = resolved.map(|r| r.0);
+    sp.pos = m.feet();
+    sp.origin = (sp.pos.0 - a.0 as i32, sp.pos.1 - a.1 as i32);
+    sp.sort_y = sp.pos.1;
+}
+
+/// P2-4 (`FUN_0043c960` → `0x79/0x7a/0x60..0x62`, officer `0x7b/0x5a` → `FUN_0043b1b0` →
+/// `0x64/0x67/0x68`, members `0x6a..0x6c`): a soldier runs to the officer, reports, the officer
+/// gathers the soldiers around him (the reporter included) and sends them searching with flag
+/// `0x10` (+`2` when the point is over 100 px from him).
+#[test]
+fn soldier_reports_to_officer_who_sends_the_group_searching() {
+    let Some(gd) = test_game_data() else { return };
+    let mut s = Scene::load(&gd, "H01_Lin_VL").unwrap();
+    let g = find_open_melee_guard(&s).expect("melee guard");
+    let gs = s.ai.npcs[g].sprite;
+    let o = (0..s.ai.npcs.len())
+        .find(|&j| j != g && s.ai.npcs[j].role == Role::Guard && !s.sprites[s.ai.npcs[j].sprite].hidden)
+        .expect("second guard");
+    let os = s.ai.npcs[o].sprite;
+    lock_other_npcs(&mut s, &[g, o]);
+    for h in s.heroes() {
+        s.sprites[h].hidden = true;
+    }
+    let f = s.ai.view(&s, g).forward();
+    place_rel(&mut s, os, gs, 120.0, f);
+    post_guard_here(&mut s, g);
+    post_guard_here(&mut s, o);
+    s.set_soldier_profile_for_test(gs, Some(0), None);
+    s.set_soldier_profile_for_test(os, Some(1), None);
+    // The point to report lies 200 px behind the soldier.
+    let gp = s.ai.pos(&s, g);
+    let at = (gp.0 - 200.0 * f.0, gp.1 - 200.0 * f.1 / Y_STRETCH);
+
+    let mut ai = std::mem::take(&mut s.ai);
+    assert!(ai.report_to_officer(&mut s, g, at, radio::REPORT_BODY, 0));
+    s.ai = ai;
+    assert_eq!((s.ai.npcs[g].main, s.ai.npcs[g].sub), (main_state::SEEKING, radio::RUNNING_TO_OFFICER));
+
+    let (mut g_subs, mut o_subs) = (Vec::new(), Vec::new());
+    let mut searched = None;
+    for t in 1..=1500u64 {
+        s.step(t);
+        for (k, subs) in [(g, &mut g_subs), (o, &mut o_subs)] {
+            let sb = s.ai.npcs[k].sub;
+            if subs.last() != Some(&sb) {
+                subs.push(sb);
+            }
+        }
+        if let Some(fl) = s.ai.seek_flags_of(gs) {
+            searched = Some(fl);
+            break;
+        }
+    }
+    let fl = searched.unwrap_or_else(|| panic!("soldier never searched: soldier {g_subs:x?}, officer {o_subs:x?}"));
+    for sb in [radio::RUNNING_TO_OFFICER, radio::GIVE_ALERTING_REPORT_START, radio::GROUP_GET_INSTRUCTED] {
+        assert!(g_subs.contains(&sb), "soldier skipped {sb:#x}: {g_subs:x?}");
+    }
+    for sb in [radio::OFFICER_WAIT_FOR_ALERTING_SOLDIER, radio::OFFICER_GET_ALERTING_REPORT, radio::OFFICER_WAIT_FOR_GROUP, radio::OFFICER_INSTRUCT_GROUP_POINTING] {
+        assert!(o_subs.contains(&sb), "officer skipped {sb:#x}: {o_subs:x?}");
+    }
+    assert_eq!(fl & radio::GROUP_SEARCH_FLAGS, radio::GROUP_SEARCH_FLAGS);
+    assert_eq!(fl & SEEK_FLAG_LOOK_DIRECTED != 0, dist(s.ai.pos(&s, o), at) > radio::GROUP_LOOK_DIST);
+    // The report chain survives a save round trip mid-way and leaves no state behind once done.
+    for t in 1501..=1600u64 {
+        s.step(t);
+    }
+    assert!(!radio_busy(&s, g) && !radio_busy(&s, o), "report state left behind");
+
+    // No officer in reach: the soldier does not run.
+    s.set_soldier_profile_for_test(os, Some(0), None);
+    let mut ai = std::mem::take(&mut s.ai);
+    ai.npcs[g].main = main_state::DEFAULT;
+    assert!(!ai.report_to_officer(&mut s, g, at, radio::REPORT_BODY, 1600));
+    s.ai = ai;
+}
+
+fn radio_busy(s: &Scene, i: usize) -> bool {
+    let sb = s.ai.npcs[i].sub;
+    s.ai.npcs[i].main == main_state::SEEKING
+        && (matches!(sb, radio::OFFICER_GET_ALERTING_REPORT | radio::OFFICER_WAIT_FOR_GROUP)
+            || (radio::GIVE_ALERTING_REPORT_START..=radio::OFFICER_CALL_GROUP).contains(&sb)
+            || (radio::OFFICER_INSTRUCT_GROUP..=radio::GROUP_GET_INSTRUCTED).contains(&sb)
+            || (radio::RUNNING_TO_OFFICER..=radio::OFFICER_WAIT_FOR_ALERTING_SOLDIER).contains(&sb))
+}
+
+/// P2-5 (`FUN_0043a220` with a preferred direction): the nearest same-layer point ahead
+/// (`((dir − pref) + 16) % 15 ∈ {0, 1}`, `dx² + dy² < 65432`) joins the route, and flag 2 ends it
+/// with one look that way from the search spot.
+#[test]
+fn directional_seek_search_adds_point_ahead_and_directed_look() {
+    let Some(gd) = test_game_data() else { return };
+    let mut s = Scene::load(&gd, "H01_Lin_VL").unwrap();
+    let g = find_open_melee_guard(&s).expect("melee guard");
+    let gs = s.ai.npcs[g].sprite;
+    lock_other_npcs(&mut s, &[g]);
+    for h in s.heroes() {
+        s.sprites[h].hidden = true;
+    }
+    // A pair of seek points on one layer 60..250 px apart: search from the first toward the second.
+    let sps = s.ai.seek_points.clone();
+    let (a, b) = sps
+        .iter()
+        .enumerate()
+        .flat_map(|(x, p)| sps.iter().enumerate().map(move |(y, q)| (x, p, y, q)))
+        .find(|(x, p, y, q)| x != y && p.layer == q.layer && (60.0..250.0).contains(&dist(p.pos, q.pos)))
+        .map(|(x, _, y, _)| (x, y))
+        .expect("two close seek points");
+    let at = sps[a].pos;
+    let pref = crate::anim::dir_from_vector(sps[b].pos.0 - at.0, sps[b].pos.1 - at.1);
+    // Expected pick, by the same rule.
+    let pick = |bins: &[i32]| {
+        sps.iter()
+            .enumerate()
+            .filter(|(_, p)| p.layer == sps[a].layer)
+            .map(|(k, p)| (k, (p.pos.0 - at.0).powi(2) + (p.pos.1 - at.1).powi(2), p))
+            .filter(|&(_, d2, p)| {
+                d2 < SEEK_DIR_SCORE
+                    && bins.contains(&((i32::from(crate::anim::dir_from_vector(p.pos.0 - at.0, p.pos.1 - at.1)) - i32::from(pref) + 16) % 15))
+            })
+            .min_by(|x, y| x.1.total_cmp(&y.1))
+            .map(|x| x.0)
+    };
+    let expected = pick(&[0, 1]).or_else(|| pick(&[2, 14])).expect("a point ahead");
+    // Stand away from the spot so nothing is popped yet.
+    let far = s.ai.pos(&s, g);
+    place_at(&mut s, gs, far, sps[a].layer);
+    let mut ai = std::mem::take(&mut s.ai);
+    ai.start_seek_search_dir(&mut s, g, at, 10.0, SEEK_FLAG_LOOK_DIRECTED | SEEK_FLAG_QUIET, Some(pref), 0);
+    s.ai = ai;
+    let q = s.ai.seek_queue_of(gs).expect("queue");
+    assert!(q.iter().any(|st| st.point == Some(expected)), "directional point {expected} missing: {:?}", q.iter().map(|st| st.point).collect::<Vec<_>>());
+    let last = q.back().unwrap();
+    assert_eq!((last.point, last.pos), (None, at));
+    assert_eq!(last.dirs.iter().copied().collect::<Vec<_>>(), vec![pref]);
+
+    // Without a direction flag 2 is the 4-way look.
+    let mut ai = std::mem::take(&mut s.ai);
+    ai.start_seek_search_dir(&mut s, g, at, 10.0, SEEK_FLAG_LOOK_DIRECTED, None, 0);
+    s.ai = ai;
+    let last = s.ai.seek_queue_of(gs).unwrap().back().unwrap();
+    assert_eq!(last.point, None);
+    assert!(SEEK_FALLBACK_DIRS.iter().any(|d| d.len() >= last.dirs.len() && d.ends_with(&last.dirs.iter().copied().collect::<Vec<_>>())));
+}
+
+/// P2-1: a crouched hero idling in a `BUSH` spot dives in (135 → 136), cannot be seen even up
+/// close, comes out (137) before walking away; a searching guard with intel ≥ 31 that stops to
+/// look at that bush (`0x4e`) finds him.
+#[test]
+fn hero_hides_in_bush_and_checking_guard_finds_him() {
+    use crate::actions::bush;
+    let Some(gd) = test_game_data() else { return };
+    let mut s = Scene::load(&gd, "H01_Lin_VL").unwrap();
+    let g = find_open_melee_guard(&s).expect("guard");
+    let gs = s.ai.npcs[g].sprite;
+    lock_other_npcs(&mut s, &[]);
+    let h = s.heroes()[0];
+    let nav = s.nav.as_ref().unwrap();
+    // A bush whose spot reaches a walk area of its layer; the hero stands on that point.
+    let (bush, bp) = s
+        .world
+        .bushes
+        .bushes
+        .iter()
+        .copied()
+        .find_map(|b| {
+            let r = nav.resolve((f32::from(b.x), f32::from(b.y)), Some(b.layer), 24)?;
+            (nav.areas[r.0].layer == b.layer && s.world.bushes.bush_at(r.1, Some(b.layer)).is_some()).then_some((b, r.1))
+        })
+        .expect("bush on a walk area");
+    place_at(&mut s, h, bp, bush.layer);
+    s.order_crouch(h, true).unwrap();
+    let mut t = 0u64;
+    let mut seen = Vec::new();
+    for _ in 0..80 {
+        t += 1;
+        s.step(t);
+        if seen.last() != Some(&s.sprites[h].anim) {
+            seen.push(s.sprites[h].anim);
+        }
+    }
+    assert!(seen.contains(&bush::HIDE_ENTER), "no dive: {seen:?}");
+    assert_eq!(s.sprites[h].anim, bush::IN_BUSH, "not hidden: {seen:?}");
+    let b = s.bush_hidden(h).expect("hidden in a bush");
+
+    // A guard 15 px away does not see him.
+    place_at(&mut s, gs, (bp.0, bp.1 + 15.0 / Y_STRETCH), bush.layer);
+    s.sprites[gs].motion.as_deref_mut().unwrap().dir = 0;
+    assert_eq!(s.ai.visibility(&s, g, h), 0.0, "hidden hero seen at 15 px");
+
+    // Walking away first plays the way out; coming back crouched dives in again.
+    let away = (bp.0 + 60.0, bp.1);
+    s.order_move(&[h], away, false);
+    let mut anims = Vec::new();
+    for _ in 0..60 {
+        t += 1;
+        s.step(t);
+        let a = s.sprites[h].anim;
+        if anims.last() != Some(&a) {
+            anims.push(a);
+        }
+    }
+    assert_eq!(anims.first(), Some(&bush::HIDE_EXIT), "no way out: {anims:?}");
+    assert!(s.bush_hidden(h).is_none());
+    s.order_move(&[h], bp, false);
+    for _ in 0..150 {
+        t += 1;
+        s.step(t);
+    }
+    assert_eq!(s.bush_hidden(h), Some(b), "did not hide again ({})", s.sprites[h].anim);
+
+    // A searching guard with intel >= 31 looking at that bush (`0x4e`) finds him.
+    place_at(&mut s, gs, (bp.0, bp.1 + 70.0 / Y_STRETCH), bush.layer);
+    s.sprites[gs].motion.as_deref_mut().unwrap().dir = 0;
+    s.set_soldier_profile_for_test(gs, None, Some(100));
+    s.ai.npcs[g].locked = false;
+    s.ai.npcs[g].locks = 0;
+    let n = &mut s.ai.npcs[g];
+    (n.main, n.sub, n.until, n.last_seen) = (main_state::SEEKING, ambush::CHECKING_AMBUSH_POINT, t + 25, bp);
+    assert_eq!(s.ai.checked_bush(&s, g), Some(b));
+    t += 1;
+    s.step(t);
+    assert_eq!(s.ai.npcs[g].target, Some(h), "checking guard did not find the hidden hero");
+}

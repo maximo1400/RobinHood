@@ -12,6 +12,7 @@
 //! A strike (`0x27` sequence element, `FUN_00586270(1, 0x27, victim, attacker, sword, strike)`) is
 //! resolved by the victim in `FUN_0047e7d0`; see [`resolve`].
 
+use super::ids;
 use crate::formats::reader::Reader;
 use anyhow::Result;
 
@@ -488,9 +489,12 @@ pub fn turn_handover_chance(my_skill: u16, opp_skill_sum: u16) -> u16 {
     100 - turn_skill_share(my_skill, opp_skill_sum)
 }
 
-/// Health damage of strike `slot` (`FUN_005c1dd0`): `damage × (1 + skill/100)` for a player character
-/// attacker (`skill` = vfunc `+0x124`, **[inf: not decoded, the engine passes 0]**); strikes 0xc/0xd
-/// deal 1.
+/// Health damage of strike `slot` (`FUN_005c1dd0`): `floor(damage × (1 + skill/100))` when
+/// `skill_bonus` is `Some(skill)` — in `Game.exe` (`0x5c1dd7..0x5c1e11`), this applies to regular
+/// soldiers (`type & 0x1f == 0x14` with profile tier `+0x58 == 0`, i.e. Guard A/B and Soldier A,
+/// using their difficulty-scaled melee skill `vfunc +0x124`), while PCs (`0x0c`), officers
+/// (`+0x58 == 1`), and knights/bosses (`+0x58 == 2`) use multiplier `1.0` [bin]. Low strikes
+/// `0xc`/`0xd` always deal `1`.
 pub fn strike_damage(p: &SwordProfile, slot: usize, pc_skill: Option<u16>) -> u16 {
     match slot {
         0..=9 => {
@@ -500,6 +504,171 @@ pub fn strike_damage(p: &SwordProfile, slot: usize, pc_skill: Option<u16>) -> u1
         0xc | 0xd => 1,
         _ => 0,
     }
+}
+
+/// PC punch KO points scaled for global campaign difficulty (`FUN_00475bd0` case `0x2e`,
+/// `0x477ba6..0x477bd1`): on Hard (`difficulty == 2`), punch KO (`150` with item 3, `80` otherwise)
+/// is multiplied by `1.5` (`[0x677594] = 1.5f`) to offset enemy Hard-mode health scaling [bin].
+pub fn punch_ko_for_difficulty(base_ko: u16, difficulty: u8) -> u16 {
+    if difficulty == 2 {
+        (f32::from(base_ko) * 1.5) as u16
+    } else {
+        base_ko
+    }
+}
+
+/// Victim stance when selecting hit, death, knock-down, and get-up reaction animations
+/// (`FUN_004748f0`, `FUN_00474ad0`, `FUN_00474d60`, `FUN_00483d90`, and `FUN_00475bd0`
+/// cases 0–7 and 29–44) [bin].
+///
+/// `Game.exe` switches first on sprite posture `sprite+0x8c` (`10` / `20` / `22` = crouched) and,
+/// for standing sprites (`1`, `6`, `8`, `11`, `14`, `15`, `19`, `21`, `23`, `24`), on combat
+/// sub-posture `human+0x144` (`4..=6` = bow stance, `7..=11 | 15` = sword stance, else unarmed).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HitPosture {
+    Standing,
+    Crouched,
+    Bow,
+    Sword,
+}
+
+impl HitPosture {
+    /// Infer reaction posture from the character's current animation and crouch flag [bin + inf].
+    ///
+    /// Crouched (`sprite+0x8c == 10`) takes precedence over weapon sub-posture, matching the outer
+    /// switch in `FUN_004748f0` / `FUN_00474ad0` / `FUN_00474d60` / `FUN_00483d90` [bin].
+    pub fn from_anim(anim: u16, crouched: bool) -> HitPosture {
+        if crouched
+            || matches!(
+                anim,
+                ids::CROUCH_DOWN
+                    | ids::CROUCH_IDLE
+                    | ids::CROUCH_WALK
+                    | ids::SEARCH_BODY_CROUCHED
+                    | ids::SET_ALE_CROUCHED
+                    | ids::BOW_SHOOT_CROUCHED
+                    | ids::HIT_CROUCHED
+            )
+        {
+            return HitPosture::Crouched;
+        }
+        if matches!(
+            anim,
+            ids::BOW_DRAW
+                | ids::BOW_SHOOT
+                | ids::BOW_PUT_AWAY
+                | ids::HIT_BOW
+                | ids::FALL_KO_BOW
+                | ids::GET_UP_BOW
+        ) {
+            return HitPosture::Bow;
+        }
+        if strike_of_anim(anim).is_some()
+            || matches!(
+                anim,
+                59..=66
+                    | ids::HIT_SWORD_STAGGER
+                    | ids::SWORD_DAZED
+                    | ids::HIT_SWORD
+                    | ids::FALL_KO_SWORD
+                    | ids::GET_UP_SWORD
+            )
+        {
+            return HitPosture::Sword;
+        }
+        HitPosture::Standing
+    }
+
+    /// Light non-lethal hit reaction (`FUN_004748f0`: 40 / 42 / 111 / 104) [bin].
+    pub fn hit_anim(self) -> u16 {
+        match self {
+            HitPosture::Standing => ids::HIT,
+            HitPosture::Crouched => ids::HIT_CROUCHED,
+            HitPosture::Bow => ids::HIT_BOW,
+            HitPosture::Sword => ids::HIT_SWORD,
+        }
+    }
+
+    /// Lethal hit reaction (`FUN_004748f0` / `FUN_00474ad0` / `FUN_00474d60`: 41 / 43 / 112 / 105) [bin].
+    pub fn killed_anim(self) -> u16 {
+        match self {
+            HitPosture::Standing => ids::HIT_DEAD,
+            HitPosture::Crouched => ids::HIT_DEAD_CROUCHED,
+            HitPosture::Bow => ids::HIT_DEAD_BOW,
+            HitPosture::Sword => ids::HIT_DEAD_SWORD,
+        }
+    }
+
+    /// KO / knock-down fall reaction (`FUN_00474ad0` / `FUN_00483d90`: 44 / 46 / 114 / 107) [bin].
+    pub fn fall_ko_anim(self) -> u16 {
+        match self {
+            HitPosture::Standing => ids::FALL_KO,
+            HitPosture::Crouched => ids::KNOCKED_FLAT,
+            HitPosture::Bow => ids::FALL_KO_BOW,
+            HitPosture::Sword => ids::FALL_KO_SWORD,
+        }
+    }
+
+    /// Get-up animation after a knock-down in this posture (`FUN_00474d60` / `FUN_00483d90`:
+    /// 49 / 49 / 117 / 110) [bin].
+    pub fn get_up_anim(self) -> u16 {
+        match self {
+            HitPosture::Standing | HitPosture::Crouched => ids::GET_UP,
+            HitPosture::Bow => ids::GET_UP_BOW,
+            HitPosture::Sword => ids::GET_UP_SWORD,
+        }
+    }
+}
+
+/// Pick `preferred` when present in the sprite's `.rhs`, otherwise `fallback`.
+pub fn pick_reaction_anim(preferred: u16, fallback: u16, has: impl Fn(u16) -> bool) -> u16 {
+    if has(preferred) {
+        preferred
+    } else {
+        fallback
+    }
+}
+
+/// Get-up animation paired with a fall animation (`FUN_00474d60` / `FUN_00483d90`) [bin]:
+/// - `FALL_KO_BOW` (114) → `GET_UP_BOW` (117)
+/// - `FALL_KO_SWORD` (107) → `GET_UP_SWORD` (110)
+/// - `FALL_KO` (44) / `KNOCKED_FLAT` (46) → `GET_UP` (49)
+pub fn get_up_for_fall(fall: u16) -> u16 {
+    match fall {
+        ids::FALL_KO_BOW => ids::GET_UP_BOW,
+        ids::FALL_KO_SWORD => ids::GET_UP_SWORD,
+        _ => ids::GET_UP,
+    }
+}
+
+/// True if `anim` is a non-downing hit flinch animation (40 / 42 / 102 / 104 / 111) [bin].
+pub fn is_hit_reaction_anim(anim: u16) -> bool {
+    matches!(
+        anim,
+        ids::HIT | ids::HIT_CROUCHED | ids::HIT_SWORD_STAGGER | ids::HIT_SWORD | ids::HIT_BOW
+    )
+}
+
+/// True if `anim` is a knock-down / KO fall animation (44 / 46 / 107 / 114) [bin].
+pub fn is_fall_ko_anim(anim: u16) -> bool {
+    matches!(
+        anim,
+        ids::FALL_KO | ids::KNOCKED_FLAT | ids::FALL_KO_SWORD | ids::FALL_KO_BOW
+    )
+}
+
+/// True if `anim` is a get-up animation (49 / 110 / 117) [bin].
+pub fn is_get_up_anim(anim: u16) -> bool {
+    matches!(anim, ids::GET_UP | ids::GET_UP_SWORD | ids::GET_UP_BOW)
+}
+
+/// True if `anim` is any death or KO fall animation (41 / 43 / 44 / 46 / 105 / 107 / 112 / 114) [bin].
+pub fn is_fall_or_dead_anim(anim: u16) -> bool {
+    is_fall_ko_anim(anim)
+        || matches!(
+            anim,
+            ids::HIT_DEAD | ids::HIT_DEAD_CROUCHED | ids::HIT_DEAD_SWORD | ids::HIT_DEAD_BOW
+        )
 }
 
 /// What a strike did, `FUN_0047e7d0` (bit 0 = health damage, bit 1 = knock-out points).
@@ -676,5 +845,172 @@ mod tests {
         assert_eq!(guard_costs, vec![5, 10, 20, 10, 10, 15, 15, 20, 20]);
         // Slots >= 10 return 1 (`0x5c1fc7`).
         assert_eq!(stats.swords[0].fatigue_cost(12), 1);
+    }
+
+    #[test]
+    fn hit_posture_maps_all_four_reaction_families() {
+        // Standing (sprite+0x8c == 1, unarmed).
+        assert_eq!(HitPosture::from_anim(0, false), HitPosture::Standing);
+        assert_eq!(HitPosture::Standing.hit_anim(), ids::HIT);
+        assert_eq!(HitPosture::Standing.killed_anim(), ids::HIT_DEAD);
+        assert_eq!(HitPosture::Standing.fall_ko_anim(), ids::FALL_KO);
+        assert_eq!(HitPosture::Standing.get_up_anim(), ids::GET_UP);
+
+        // Crouched (sprite+0x8c == 10) takes priority even over crouched bow/search anims.
+        assert_eq!(HitPosture::from_anim(ids::CROUCH_IDLE, true), HitPosture::Crouched);
+        assert_eq!(HitPosture::from_anim(ids::BOW_SHOOT_CROUCHED, true), HitPosture::Crouched);
+        assert_eq!(HitPosture::Crouched.hit_anim(), ids::HIT_CROUCHED);
+        assert_eq!(HitPosture::Crouched.killed_anim(), ids::HIT_DEAD_CROUCHED);
+        assert_eq!(HitPosture::Crouched.fall_ko_anim(), ids::KNOCKED_FLAT);
+        assert_eq!(HitPosture::Crouched.get_up_anim(), ids::GET_UP);
+
+        // Bow stance (human+0x144 in 4..=6).
+        for a in [ids::BOW_DRAW, ids::BOW_SHOOT, ids::BOW_PUT_AWAY, ids::HIT_BOW, ids::FALL_KO_BOW, ids::GET_UP_BOW] {
+            assert_eq!(HitPosture::from_anim(a, false), HitPosture::Bow, "anim {a}");
+        }
+        assert_eq!(HitPosture::Bow.hit_anim(), ids::HIT_BOW);
+        assert_eq!(HitPosture::Bow.killed_anim(), ids::HIT_DEAD_BOW);
+        assert_eq!(HitPosture::Bow.fall_ko_anim(), ids::FALL_KO_BOW);
+        assert_eq!(HitPosture::Bow.get_up_anim(), ids::GET_UP_BOW);
+
+        // Sword stance (human+0x144 in 7..=11, 15).
+        for a in [59, 67, 75, ids::HIT_SWORD, ids::FALL_KO_SWORD, ids::GET_UP_SWORD, ids::SWORD_DAZED] {
+            assert_eq!(HitPosture::from_anim(a, false), HitPosture::Sword, "anim {a}");
+        }
+        assert_eq!(HitPosture::Sword.hit_anim(), ids::HIT_SWORD);
+        assert_eq!(HitPosture::Sword.killed_anim(), ids::HIT_DEAD_SWORD);
+        assert_eq!(HitPosture::Sword.fall_ko_anim(), ids::FALL_KO_SWORD);
+        assert_eq!(HitPosture::Sword.get_up_anim(), ids::GET_UP_SWORD);
+
+        // Get-up pairing (`FUN_00474d60` / `FUN_00483d90`).
+        assert_eq!(get_up_for_fall(ids::FALL_KO), ids::GET_UP);
+        assert_eq!(get_up_for_fall(ids::KNOCKED_FLAT), ids::GET_UP);
+        assert_eq!(get_up_for_fall(ids::FALL_KO_SWORD), ids::GET_UP_SWORD);
+        assert_eq!(get_up_for_fall(ids::FALL_KO_BOW), ids::GET_UP_BOW);
+
+        // Hard-mode PC punch KO scaling (`0x477ba6`: ×1.5 on Hard = 2).
+        assert_eq!(punch_ko_for_difficulty(80, 0), 80);
+        assert_eq!(punch_ko_for_difficulty(80, 1), 80);
+        assert_eq!(punch_ko_for_difficulty(80, 2), 120);
+        assert_eq!(punch_ko_for_difficulty(150, 2), 225);
+    }
+
+    /// Real mission test (P2-6): crouched, bow-aiming, and sword-swinging Robin play their posture's
+    /// hit / KO / death / get-up reactions (`FUN_00475bd0` cases 2–4, 31–44) instead of standing 40/41/44/49.
+    #[test]
+    fn hero_hit_reactions_follow_posture_on_real_data() {
+        let Some(gd) = test_game_data() else { return };
+        use crate::actions::{Hit, Order};
+        use crate::scene::Scene;
+
+        let load_h02 = || {
+            let mut s = Scene::load(&gd, "H02_Not_EC").unwrap();
+            s.ai.perception = false;
+            let h = s.heroes().into_iter().find(|&i| s.sprites[i].label.starts_with("RobinHood")).unwrap();
+            let v = (0..s.sprites.len()).find(|&i| s.is_hostile_npc(i) && !s.is_down(i)).unwrap();
+            (s, h, v)
+        };
+
+        // 1. Crouched light hit -> 42, stays crouched, recovers to 14 (CROUCH_IDLE).
+        let (mut s, h, v) = load_h02();
+        s.order_crouch(h, true).unwrap();
+        for t in 1..=30 {
+            s.step(t);
+        }
+        assert!(s.crouched(h));
+        s.on_hero_hit(h, Some(v), Hit { health: 10, ko: 0 });
+        assert_eq!(s.sprites[h].anim, ids::HIT_CROUCHED, "crouched hit plays 42");
+        assert!(s.crouched(h), "crouched light hit preserves crouch (FUN_0046bcf0(10, 0))");
+        for t in 31..=80 {
+            s.step(t);
+        }
+        assert!(s.crouched(h));
+        assert_eq!(s.sprites[h].anim, ids::CROUCH_IDLE);
+
+        // 2. Crouched KO -> 46, clears crouch, wakes with 49.
+        let (mut s, h, v) = load_h02();
+        s.order_crouch(h, true).unwrap();
+        for t in 1..=30 {
+            s.step(t);
+        }
+        s.on_hero_hit(h, Some(v), Hit { health: 0, ko: 250 });
+        assert_eq!(s.sprites[h].anim, ids::KNOCKED_FLAT, "crouched KO plays 46");
+        assert!(!s.crouched(h), "crouched KO clears crouch");
+
+        // 3. Crouched lethal hit -> 43, clears crouch.
+        let (mut s, h, v) = load_h02();
+        s.order_crouch(h, true).unwrap();
+        for t in 1..=30 {
+            s.step(t);
+        }
+        s.on_hero_hit(h, Some(v), Hit { health: 500, ko: 0 });
+        assert_eq!(s.sprites[h].anim, ids::HIT_DEAD_CROUCHED, "crouched kill plays 43");
+        assert!(!s.crouched(h));
+
+        // 4. Bow stance hit / KO / death -> 111 / 114 / 112.
+        let (mut s, h, v) = load_h02();
+        s.sprites[h].anim = ids::BOW_DRAW;
+        s.on_hero_hit(h, Some(v), Hit { health: 10, ko: 0 });
+        assert_eq!(s.sprites[h].anim, ids::HIT_BOW, "bow hit plays 111");
+
+        let (mut s, h, v) = load_h02();
+        s.sprites[h].anim = ids::BOW_SHOOT;
+        s.on_hero_hit(h, Some(v), Hit { health: 0, ko: 110 });
+        assert_eq!(s.sprites[h].anim, ids::FALL_KO_BOW, "bow KO plays 114");
+        // Fast-forward KO meter to the wake threshold and verify bow get-up 117.
+        s.actions.heroes.get_mut(&h).unwrap().ko_meter = crate::actions::KO_UP_THRESHOLD;
+        let mut woke_117 = false;
+        for t in 1..=200 {
+            s.step(t);
+            if s.sprites[h].anim == ids::GET_UP_BOW {
+                woke_117 = true;
+                break;
+            }
+        }
+        assert!(woke_117, "bow KO wakes with anim 117");
+
+        let (mut s, h, v) = load_h02();
+        s.sprites[h].anim = ids::BOW_DRAW;
+        s.on_hero_hit(h, Some(v), Hit { health: 500, ko: 0 });
+        assert_eq!(s.sprites[h].anim, ids::HIT_DEAD_BOW, "bow kill plays 112");
+
+        // 5. Sword stance hit / KO / death -> 104 / 107 / 105, and KO wakes with 110.
+        let (mut s, h, v) = load_h02();
+        s.sprites[h].anim = 67; // sword strike slot 0
+        s.on_hero_hit(h, Some(v), Hit { health: 10, ko: 0 });
+        assert_eq!(s.sprites[h].anim, ids::HIT_SWORD, "sword hit plays 104");
+
+        let (mut s, h, v) = load_h02();
+        s.sprites[h].anim = 70;
+        s.on_hero_hit(h, Some(v), Hit { health: 0, ko: 110 });
+        assert_eq!(s.sprites[h].anim, ids::FALL_KO_SWORD, "sword KO plays 107");
+        s.actions.heroes.get_mut(&h).unwrap().ko_meter = crate::actions::KO_UP_THRESHOLD;
+        let mut woke_110 = false;
+        for t in 1..=200 {
+            s.step(t);
+            if s.sprites[h].anim == ids::GET_UP_SWORD {
+                woke_110 = true;
+                break;
+            }
+        }
+        assert!(woke_110, "sword KO wakes with anim 110");
+
+        let (mut s, h, v) = load_h02();
+        s.sprites[h].anim = 70;
+        s.on_hero_hit(h, Some(v), Hit { health: 500, ko: 0 });
+        assert_eq!(s.sprites[h].anim, ids::HIT_DEAD_SWORD, "sword kill plays 105");
+
+        // Verify per-character bow ranges & decoded constants on live Scene.
+        let (s, h, _) = load_h02();
+        assert_eq!(s.shoot_range_of(h), 400.0);
+        let _ = Order::Shoot;
+        assert_eq!(crate::actions::NoiseKind::Punch.radius(), 70.0);
+        assert_eq!(crate::actions::NoiseKind::ArrowImpact.radius(), 50.0);
+        assert_eq!(crate::actions::NoiseKind::BodyDrop.radius(), 70.0);
+        assert_eq!(crate::actions::ARROW_HIT_RADIUS, 15.0);
+        assert_eq!(crate::actions::BODY_REACH, 39.0);
+        assert_eq!(crate::actions::PUNCH_EXEC_REACH, 40.0);
+        assert_eq!(crate::actions::DEFAULT_HEALTH, 100);
+        assert_eq!(crate::actions::STRIKE_SLACK, 0.0);
     }
 }
