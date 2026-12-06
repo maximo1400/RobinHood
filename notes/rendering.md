@@ -166,6 +166,32 @@ night `H05_Lin_EC_1951_781_*` (guard behind the turret spire; night tint, lit gu
 fog `Str03_Yor_MK_*` (guards behind a roof ridge; fog tint). Others: `H09_Not_VL` (fog), `H02_Not_EC`,
 `H10_Yor_VL`, `S04_Der_EC` (night), `H12_Not_MP` (day, rider behind a bush).
 
+## Knock-out stars ("titbits", `RHtitbit.cpp`) [obs unless tagged]
+
+The tutorial (`H01`): "The size of the stars over the victim's head indicates how long it will be before
+he comes to."
+
+- Titbit manager: ctor `FUN_005c2240` (global `DAT_006c10e8`, sprite at `+4` built by `FUN_005b5890(0)`),
+  list of 0x38-byte entries at `+0x24`; `FUN_005c2ec0(pos, ?, type, actor, …)` posts an entry; the draw
+  loop `FUN_005c73e0` (called from the level draw `FUN_004d0a10`) renders each through `FUN_005c3fc0`
+  (switch on the type). Serialized by `FUN_005c3a60` ("RHTitbits").
+- The KO-meter setter `FUN_00471c00`, when the meter rises above 69 and the KO flag `+0x1ce` is set, calls
+  `FUN_005c2ec0(.., 0, 1, actor, 0, 0, 0, -1)`: a **type-1** titbit attached to the actor.
+- Type 1 in `FUN_005c3fc0`: drawn only for humans (`type & 7 == 4`) whose current action
+  (`+0x134` → `+0x24`) is 0x30, 0x6c or 0x73 (`FUN_0047ac60`; 0x30 = 48 = lying on the back). Group =
+  `min(meter / 50, 4) + 1`, frame = entry `+0x10`; centred (half the frame size, `0.5`) on the actor's
+  head point from `FUN_00478e50` (for lying postures 3 / 0x11 / 0x12: a point of the current frame, z + 5)
+  shifted 10 px up.
+- The titbit sprite's 0x26 groups are filled by `FUN_005c2570` from `DEFAULT.RES` (`DAT_006c1840`):
+  group 0 and 1 `PICC 0x0d`, 2 `0x0c`, 3 `0x0b`, 4 `0x0a`, 5 `0x09`, 6 `0x10`, … 0x1a..0x25 `0x11c..0x127`.
+  `PICC 0x09..0x0d` are 10-frame rings of 30×27 stars, `0x0d` the smallest, `0x09` the largest [data].
+- So meter < 50 → `0x0d` (tiny), 50..99 → `0x0c`, 100..149 → `0x0b`, 150..199 → `0x0a`, ≥ 200 → `0x09`.
+
+Engine: `render::ko_star_picc`, `ko_star_targets` (NPCs and heroes in `KnockedOut`, not carried or
+hidden), `draw_ko_stars` (called after the scene in `main.rs`, and in `rhui`). Placement uses the top
+centre of the drawn frame + 4 px since the engine has no head points; frame step every 2 ticks
+**[inf]** (the entry's frame counter `+0x10` was not traced). Tied bodies keep their stars **[inf]**.
+
 ## Open questions
 - Mask flag bit 2 (0x04, present on most masks) — not read by any drawing code found; maybe used by the
   sector / sight code. Masks with only bit 2 (no front) are never used for characters.

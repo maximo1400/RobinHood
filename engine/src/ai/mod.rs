@@ -23,7 +23,7 @@ use crate::orders::Mover;
 use crate::scene::{Scene, SpriteKind};
 use perception::{CROUCH_VIS_MULT, EYE_RIDER, EYE_STANDING, HALF_ANGLE, Materials, Prism, TARGET_CROUCHED, TARGET_HEIGHT, View, Y_STRETCH};
 use rail::{Cmd, Cursor, Program, RailPoint};
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 
 /// Substate codes (names from the state-name table, `FUN_0041c130`).
 pub mod sub {
@@ -122,6 +122,12 @@ use main_state::*;
 /// Suspicion meter thresholds (`FUN_00488f60`): crossing 100 = `EVENT-SEES-SHADOW`, 1000 = `EVENT-VIEW`.
 pub const METER_SHADOW: f32 = 100.0;
 pub const METER_VIEW: f32 = 1000.0;
+/// Sword-stance turn hand-over chance (`rand()%100 ≤ +0x28a`, `FUN_0047dc00`; value **[inf]**).
+pub const TURN_HANDOVER: u8 = 50;
+/// Longest wait for the opponent's blow after handing the turn over, ticks **[inf]**.
+pub const TURN_TIMEOUT: u64 = 60;
+/// `FUN_00488f60` case 1 (bodies): sight score × 24.0 [bin].
+pub const BODY_VALUE: f32 = 24.0;
 /// Suspicion multiplier applied in `FUN_00487d00` (`0x488258`: `fmul [0x6774a0]` = 20.0 normal;
 /// `0x488250`: `fmul [0x677568]` = 200.0 when lookout flag `[ebx+0x654] == 1` for posture `0x13`
 /// at `0x487112`) BEFORE `_ftol()` truncation and adding to the 1000-threshold meter [C].
@@ -282,6 +288,12 @@ pub struct Ai {
     /// Per-NPC melee strike fatigue counters (`human +0x240`, 9 × u16: −10 per `FUN_00485240` call,
     /// +50 when chosen, weighted by −3.0 in strike scoring `0x4854b2`) [C].
     strike_fatigue: HashMap<usize, [u16; 9]>,
+    /// Heroes the script made invisible to the AI (`SetInvisible` → PC `+0x23e`): `FUN_00488f60`
+    /// kind 0 returns 0 for them, so no sight meter fills [bin].
+    invisible: HashSet<usize>,
+    /// Sword-stance turn taking (`FUN_0047dc00`, flags `+0x288/+0x289`): a soldier that handed the turn
+    /// to the hero it fights waits until that hero strikes it back, or until this tick (transient).
+    turn_wait: HashMap<usize, u64>,
 }
 
 impl Default for Ai {
@@ -300,6 +312,8 @@ impl Default for Ai {
             rng: 1,
             sprite_npc: HashMap::new(),
             strike_fatigue: HashMap::new(),
+            invisible: HashSet::new(),
+            turn_wait: HashMap::new(),
         }
     }
 }
@@ -449,6 +463,19 @@ impl Ai {
 
     /// Scripts hold this sprite (`LockAI`, `Freeze`, scripted moves/positions, removed, dead …).
     /// Same as [`Self::set_lock`] with [`LockOwner::Script`].
+    /// Script `SetInvisible(pc, on)` (`0x489021`): the AI's sight ignores that hero.
+    pub fn set_invisible(&mut self, sprite: usize, on: bool) {
+        if on {
+            self.invisible.insert(sprite);
+        } else {
+            self.invisible.remove(&sprite);
+        }
+    }
+
+    pub fn is_invisible(&self, sprite: usize) -> bool {
+        self.invisible.contains(&sprite)
+    }
+
     pub fn set_locked(&mut self, sprite: usize, locked: bool) {
         self.set_lock(sprite, LockOwner::Script, locked);
     }
@@ -699,6 +726,9 @@ impl Ai {
                 self.perceive_allies(scene, i, tick);
                 self.check_squad(scene, i, tick);
             }
+            if self.perception {
+                self.perceive_foes(scene, i, tick);
+            }
             if scene.npc_busy(si) {
                 continue; // striking, shooting, kneeling: the action runs its course
             }
@@ -732,6 +762,9 @@ impl Ai {
             let mut input = 0.0;
             let mut best: Option<(f32, usize)> = None;
             for &h in heroes {
+                if self.invisible.contains(&h) {
+                    continue;
+                }
                 let score = self.visibility(scene, i, h);
                 if score <= 0.0 {
                     continue;
@@ -1126,9 +1159,11 @@ impl Ai {
     }
 
     /// Bodies (knocked out, dead, tied) in sight fill meter kind 1 (`EVENT-SEESBODY`, `FUN_00487d00`).
-    /// Value per check: 100 × visibility score **[inf]**; the trigger level is the common 1000.
+    /// Value: `FUN_00488f60` case 1 returns sight score × 24 (recomputed every 8 ticks, cached between, so
+    /// it counts every tick), and `FUN_00487d00` multiplies by 20 → 480 × score per tick [bin]; the
+    /// trigger level is the common 1000.
     fn perceive_bodies(&mut self, scene: &mut Scene, i: usize, tick: u64) {
-        if !(tick + i as u64).is_multiple_of(2) || self.npcs[i].main >= ATTACKING || self.npcs[i].body.is_some() {
+        if self.npcs[i].main >= ATTACKING || self.npcs[i].body.is_some() {
             return;
         }
         let me_sprite = self.npcs[i].sprite;
@@ -1154,7 +1189,7 @@ impl Ai {
             }
         }
         let Some((score, b)) = best else { return };
-        self.npcs[i].body_meter += 100.0 * score;
+        self.npcs[i].body_meter += BODY_VALUE * PERCEPTION_MULT * score;
         if self.npcs[i].body_meter < METER_VIEW {
             return;
         }
@@ -1171,6 +1206,38 @@ impl Ai {
             self.npcs[i].last_seen = bp;
             self.set(i, SEEKING, sub::BODY_REACTIONTIME, tick + 20);
         }
+    }
+
+    /// Merry men (`Role::Friendly`: SDMD, the soldier AI with the side flipped) and guards fight each other
+    /// [bin: `FUN_00488f60` kind 0 gives an enemy observer `s × 16` (× 20 per tick) for a visible
+    /// soldier-type human (type 0x14) of the other side, so a clear sighting fills the meter in a few
+    /// ticks]. The engine checks every 4 ticks and attacks on any sighting **[inf]**; only free (not
+    /// script-locked, visible, standing) characters are targets, so scripted scenes are left alone.
+    fn perceive_foes(&mut self, scene: &mut Scene, i: usize, tick: u64) {
+        let n = &self.npcs[i];
+        if !(tick + i as u64).is_multiple_of(4) || n.main >= ATTACKING || n.role == Role::Civilian || n.body.is_some() {
+            return;
+        }
+        if n.role == Role::Friendly && scene.strikes_against(n.sprite, n.sprite).is_empty() && !n.ranged {
+            return; // unarmed allies stay out of fights
+        }
+        let foe = if n.role == Role::Friendly { Role::Guard } else { Role::Friendly };
+        let me = self.pos(scene, i);
+        let best = (0..self.npcs.len())
+            .filter(|&j| {
+                let o = &self.npcs[j];
+                o.role == foe && !o.locked && !scene.sprites[o.sprite].hidden && !scene.is_down(o.sprite) && !scene.npc_disabled(o.sprite)
+            })
+            .filter(|&j| self.visibility(scene, i, self.npcs[j].sprite) > 0.0)
+            .map(|j| (dist(self.pos(scene, j), me), j))
+            .min_by(|a, b| a.0.total_cmp(&b.0));
+        let Some((_, j)) = best else { return };
+        let (t, at) = (self.npcs[j].sprite, self.pos(scene, j));
+        self.halt(scene, i);
+        self.face_point(scene, i, at);
+        let n = &mut self.npcs[i];
+        (n.target, n.last_seen, n.lost, n.contact) = (Some(t), at, 0, false);
+        self.set(i, ATTACKING, sub::ATTACKING_REACTIONTIME, tick + 10);
     }
 
     /// Placed items and netted comrades in sight (`EVENT-SEESOBJECT` 0xa for the ale, type 3, and the
@@ -1440,7 +1507,7 @@ impl Ai {
                         if dist(self.pos(scene, i), at) <= CONTACT {
                             self.at_body(scene, i, tick);
                         } else {
-                            self.resume(scene, i);
+                            self.body_alarm(scene, i, tick);
                         }
                     }
                 }
@@ -1464,7 +1531,7 @@ impl Ai {
                 if near {
                     self.at_body(scene, i, tick);
                 } else if arrived {
-                    self.resume(scene, i);
+                    self.body_alarm(scene, i, tick);
                 }
             }
             sub::LOOKING_DEAD_BODY | sub::AWAKENING_SLEEPER => {
@@ -1614,7 +1681,7 @@ impl Ai {
             sub::ATTACKING_REACTIONTIME | sub::ATTACKING_REACTIONTIME_TURNING => {
                 if let Some(h) = n.target
                     && !scene.sprites[h].hidden
-                    && !scene.hero_down(h)
+                    && !scene.is_down(h)
                     && self.visibility(scene, i, h) > 0.0
                 {
                     let hp = scene.sprites[h].motion.as_deref().map_or((0.0, 0.0), |m| m.pos);
@@ -1675,6 +1742,12 @@ impl Ai {
                     self.search(i, tick);
                 }
             }
+            return;
+        }
+        if !scene.actions.heroes.contains_key(&h) && scene.is_down(h) {
+            // An NPC foe (merry man / guard) is down: look for the next one, else back to the post.
+            self.npcs[i].target = None;
+            self.resume(scene, i);
             return;
         }
         if scene.hero_down(h) {
@@ -1765,10 +1838,23 @@ impl Ai {
             // - slots 5..=8 require >1 enemy in reach when sober (unless drunk, where sweeps 7/8
             //   bypass skill and receive `+500` at `0x4854c1`, or target is crouched so sweeps can
             //   knock them flat).
-            if tick >= self.npcs[i].next_act {
+            // Turn taking (`FUN_0047dc00`) [bin; roll and timeout values inf]: against a hero who fights
+            // this soldier back, a strike hands the turn over when `rand()%100 ≤ +0x28a` (writer not
+            // traced: TURN_HANDOVER); the soldier then waits for the hero's blow (or TURN_TIMEOUT).
+            let fights_back = scene.hero_melee_target(h) == Some(si) || self.npc_of(h).is_some_and(|j| self.npcs[j].target == Some(si));
+            if !fights_back || scene.actions.stimuli.hits.iter().any(|&(v, a)| v == si && a == Some(h)) {
+                self.turn_wait.remove(&si);
+            }
+            let waiting = self.turn_wait.get(&si).is_some_and(|&until| tick < until);
+            // An opponent that is not fighting this soldier back: 90 % of ticks do nothing [bin].
+            let idle_tick = !fights_back && self.roll() > 10;
+            if tick >= self.npcs[i].next_act && !waiting && !idle_tick {
                 if let Some(k) = self.pick_strike(scene, i, h, d, &strikes, &nearby_heroes, skill, drunk, hero_crouched) {
                     if scene.npc_strike(si, h, k) {
                         self.npcs[i].next_act = tick + 5 + (self.roll() as u64 % 20);
+                        if fights_back && self.roll() <= TURN_HANDOVER {
+                            self.turn_wait.insert(si, tick + TURN_TIMEOUT);
+                        }
                     }
                 }
             }
@@ -1965,6 +2051,18 @@ impl Ai {
         let away = (me.0 + (me.0 - at.0) / d * 150.0, me.1 + (me.1 - at.1) / d * 150.0);
         self.set(i, FLEEING, sub::FLEEING_PANIC, tick + 100);
         self.go(scene, i, away, true);
+    }
+
+    /// The body cannot be reached (path blocked or ends short): the soldier still raises the alarm
+    /// from where it stands and searches, instead of silently going back on patrol **[inf]** (the
+    /// original's `0x6e` handler always ends in the alarm chain of `FUN_00424d50` cases 0x69..0x6b).
+    fn body_alarm(&mut self, scene: &mut Scene, i: usize, tick: u64) {
+        let at = self.npcs[i].last_seen;
+        self.npcs[i].body = None;
+        self.halt(scene, i);
+        self.face_point(scene, i, at);
+        self.call_help(scene, i, at, tick);
+        self.search(i, tick);
     }
 
     fn search(&mut self, i: usize, tick: u64) {
@@ -2298,6 +2396,31 @@ impl Ai {
         let near = (0..pts.len()).min_by(|&a, &b| dist(pts[a].pos, here).total_cmp(&dist(pts[b].pos, here))).unwrap_or(0);
         let n = &mut self.npcs[i];
         (n.path, n.path2, n.cursor, n.posted, n.fails) = (Some(p2), n.path, Cursor::new(near), false, 0);
+        n_clear(n);
+        if n.main == DEFAULT {
+            n.sub = sub::GOTOROUTE;
+        }
+        true
+    }
+
+    /// Patrol path (RAIL index) of the NPC on `sprite`, if any.
+    pub fn patrol_path(&self, sprite: usize) -> Option<usize> {
+        self.npc_of(sprite).and_then(|i| self.npcs[i].path)
+    }
+
+    /// Script `SetPatrolPath(npc, path)` (#132): the soldier walks the new RAIL from its nearest waypoint
+    /// (H01: when a straw target is shot, the level script re-routes the courtyard soldiers 62/68..77
+    /// away) **[inf: start waypoint and keeping a calm/alert state not traced]**.
+    pub fn set_patrol_path(&mut self, scene: &Scene, sprite: usize, path: usize) -> bool {
+        let Some(i) = self.npc_of(sprite) else { return false };
+        if path >= self.rails.len() || self.rails[path].is_empty() || self.npcs[i].path == Some(path) {
+            return false;
+        }
+        let here = self.pos(scene, i);
+        let pts = &self.rails[path];
+        let near = (0..pts.len()).min_by(|&a, &b| dist(pts[a].pos, here).total_cmp(&dist(pts[b].pos, here))).unwrap_or(0);
+        let n = &mut self.npcs[i];
+        (n.path, n.cursor, n.posted, n.fails) = (Some(path), Cursor::new(near), false, 0);
         n_clear(n);
         if n.main == DEFAULT {
             n.sub = sub::GOTOROUTE;

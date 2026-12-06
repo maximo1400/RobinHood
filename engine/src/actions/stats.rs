@@ -24,6 +24,10 @@ pub struct PcStats {
     pub health: u16,
     /// `+0x40`: fighting profile (index into `profile.cpf` section 1, see [`super::sword`]).
     pub sword: u32,
+    /// `+0x35`: named hero (Robin, RobinTown, Little John, Tuck, Stuteley, Will, Marian; not the Merry
+    /// Men). PC vfunc `+0xf8` (`0x48f9e0`) returns it; only these are saved by a four-leaved clover
+    /// (`0x49fa20`) [bin + data].
+    pub named: bool,
     /// `+0x8e`: knock-out recovery period, returned by the PC vfunc `+0xc0` (`0x49ff60`, profile record
     /// `[+0x5fc]+0x8e`). 64 for every PC in the shipped file [bin + data].
     pub ko_period: u16,
@@ -81,7 +85,9 @@ impl Stats {
             let rhs = r.str16()?;
             r.str16()?;
             r.str16()?;
-            r.skip(1 + 1 + 6 + 4)?; // u8 +0x34, hero u8, u16 ×3, class code
+            r.skip(1)?; // u8 +0x34
+            let named = r.u8()? != 0; // +0x35
+            r.skip(6 + 4)?; // u16 ×3, class code
             let sword = r.u32()?; // +0x40
             r.skip(4)?; // u32 +0x44
             let mut slots = [0; 3];
@@ -107,6 +113,7 @@ impl Stats {
                 health,
                 sword,
                 ko_period,
+                named,
             });
         }
         let mut soldier_health = Vec::new();

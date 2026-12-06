@@ -393,3 +393,39 @@ Code: `ai/mod.rs` `perceive_items` / `behave_items`; `actions/items.rs`.
       crouched (`knock_flat` fallback).
     - Expected score (`FUN_00482240` / `FUN_00485590`): `dmg.min(target_hp) * (100 - parry) / 100 + ko * (100 - ko_resist) / 100 + 30` per hit enemy, minus `3.0 * fatigue[slot]` (`0x677480` at `0x4854b2`; per-NPC `strike_fatigue` decays `-10` per call, `+50` when chosen at `0x485511`).
 - **Responsiveness** **[I]**: searching guards (`SEEKPOINT_WATCHING` / `WONDERING_LOOKING_1..3`) re-orient to fresh footsteps, and flanked attacking guards switch target when struck by a closer hero from behind.
+
+## Round 20 playtest fixes (bodies, H07 invisibility, turn taking, merry men, SetPatrolPath)
+
+- **Body sighting rate** [C]: `FUN_00488f60` case 1 (bodies) returns sight score × **24.0**, recomputed
+  every 8 ticks and cached in between (so it counts every tick); `FUN_00487d00` multiplies by 20 →
+  `480 × s` per tick (`BODY_VALUE × PERCEPTION_MULT`). The engine had `100 × s` every 2 ticks (10× slow).
+- **Sight-line corner graze** [I]: H01's raised walkway (area prism 62, top 220) runs 0.8 px inside the
+  corner of the rotated wall prism 289, so every guard→body line along it was blocked. `Prism::blocks`
+  ignores ground chords shorter than `MIN_CHORD` = 4 px (`FUN_004f0230`'s edge rule is not traced).
+- **Unreachable body** [I]: when the soldier cannot path to the body (or stops short of it), `Ai::body_alarm`
+  makes it call for help (`CALL_RADIUS`) and search from where it stands instead of silently resuming. The
+  old behaviour was the "music changes, then they stand there" report.
+- **SetInvisible** [C]: `FUN_00488f60` kind 0 skips a target with human `+0x23e` set (`SetInvisible` #180,
+  `FUN_00579760`) or dead. H07 `InitializePCs` sets it on Robin. `Ai::set_invisible` is synced from
+  `Entity::invisible` in `ScriptRuntime::sync_ai`. `SetPosture(Robin, 100)` (state 0x17) is not modelled
+  in perception: no read of it in `FUN_00488f60` was found.
+- **Sword-stance turn taking** (`FUN_0047dc00`, flags `+0x288/+0x289/+0x28a`) [C for the structure, I for
+  the numbers]:
+  - Opponent not fighting back: 90 % of ticks do nothing.
+  - Opponent fighting back (hero melee lock on this soldier, or an NPC targeting it): after each strike,
+    `roll ≤ TURN_HANDOVER` (50, value of `+0x28a` unknown) hands the turn over, and the soldier waits for
+    the opponent's blow (a hit in the stimuli) or `TURN_TIMEOUT` (60 ticks).
+  - This removes the stun lock (a soldier striking every 5–24 ticks against a hero with parry 0) that
+    killed Robin in auto-continue duels.
+- **Merry men vs guards** [C: kind 0 gives an enemy observer `s × 16` for a type-0x14 human of the other
+  side; I: the engine attacks on any sighting, checked every 4 ticks]: `Ai::perceive_foes`. Free Friendly
+  (SDMD) fighters attack visible free guards, and guards attack visible free merry men, through the normal
+  `chase` (NPC targets supported; a downed NPC foe → resume). Script-locked or hidden characters are not
+  targets.
+- **SetPatrolPath** (#132) [I: start waypoint]: synced to `Ai::set_patrol_path` (nearest waypoint of the
+  new RAIL).
+  - H01: each straw target (`Cible1..4`, `ActivatedByArrow`) plays anim 210 on actor 95 and sends msg 1
+    to the level.
+  - `StartUp::ProcessMessage` msg 1 then: CompleteObjective 5; AddAsSubordinate 71 ← 68..74; and
+    `SetPatrolPath` 76→51, 75→50, 77→52, 62→2, 71→38, 68→71, 69→70, 70→69, 72→68, …
+  - Before this, the soldiers never left because nothing applied the new path.

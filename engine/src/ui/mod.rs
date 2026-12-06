@@ -38,8 +38,13 @@ pub enum UiAction {
     ToggleMinimap,
     /// Toggle visibility of the objectives panel.
     ToggleObjectives,
-    /// Arm (or put away) action slot `0..=2` of the selected heroes, like keys G/H/J (HUD slot button).
+    /// Arm (or put away) action slot `0..=2` of the selected heroes, like keys G/H/J.
     ArmActionSlot(usize),
+    /// Arm (or put away) slot `.1` of hero sprite `.0` (a HUD slot button; with several heroes
+    /// selected each one shows his own slots).
+    ArmHeroSlot(usize, usize),
+    /// Centre the camera on hero sprite `sprite_idx` (double click on his portrait).
+    CenterOnHero(usize),
     /// Trigger Robin Hood's horn signal (`BTTN 0x17`).
     SoundHorn,
     /// Open the in-game pause menu (`BTN_MENU` or `Escape`).

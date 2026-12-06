@@ -104,26 +104,63 @@ pub struct HudHero {
     pub world_pos: (f32, f32),
 }
 
-/// One action-slot button of the lead selected hero, drawn above his portrait (G/H/J).
+/// One action-slot button of a selected hero, drawn above his portrait (G/H/J).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct HudActionSlot {
+    /// Hero sprite owning the slot (every selected hero shows his own group of slots).
+    pub hero: usize,
     /// Slot index 0..=2 (profile `+0x48 + slot * 4`).
     pub slot: usize,
     /// Item / action number in the slot (1 bow, 3 strong punch, 16 heal, ...).
     pub item: u32,
     /// Ammunition or charges left, for items that are used up (arrows, heal charges, ...).
     pub count: Option<u16>,
+    /// Starting ammunition of the slot (profile `+0x54 + slot * 2`), shown as `count/max`.
+    pub max: Option<u16>,
     /// The engine implements this slot's order (`Scene::slot_order`); others are drawn disabled.
     pub usable: bool,
     /// The slot's order is the armed one.
     pub armed: bool,
 }
 
-/// Action slot button size: one `PICC 0xf3` frame.
-const SLOT_W: i32 = 40;
-const SLOT_H: i32 = 50;
-/// Pale-yellow border of the action icons (`PICC 0xf3`): x 3..=36, y 7..=42 inside the 40x50 frame.
-const SLOT_BORDER: RectI = RectI::new(3, 7, 34, 36);
+/// Native action slot size: one `PICC 0xf3` frame (40x50), with the icon's pale-yellow border at
+/// x 3..=36, y 7..=42.
+const SLOT_NATIVE_W: i32 = 40;
+const SLOT_NATIVE_H: i32 = 50;
+const SLOT_NATIVE_BORDER: RectI = RectI::new(3, 7, 34, 36);
+/// Space between the slot groups of two selected heroes.
+const SLOT_GROUP_GAP: i32 = 14;
+/// Leftmost x of the slot row (right of the crouch / stand / select-all buttons).
+const SLOT_ROW_LEFT: i32 = 168;
+
+/// Drawn size of the action slots. They are drawn 1.25x their native size with a 4 px gap so the
+/// `n/max` counters stay readable (playtest: "too crammed"); when the groups of all selected heroes
+/// would not fit in one row they fall back to the native size **[inf: the original draws them 1:1]**.
+#[derive(Debug, Clone, Copy)]
+struct SlotMetrics {
+    w: i32,
+    h: i32,
+    gap: i32,
+    border: RectI,
+    scale: f32,
+}
+
+impl SlotMetrics {
+    fn new(num: i32, den: i32, gap: i32) -> Self {
+        let b = SLOT_NATIVE_BORDER;
+        SlotMetrics {
+            w: SLOT_NATIVE_W * num / den,
+            h: SLOT_NATIVE_H * num / den,
+            gap,
+            border: RectI::new(b.x * num / den, b.y * num / den, b.w * num / den, b.h * num / den),
+            scale: num as f32 / den as f32,
+        }
+    }
+    /// Width of `n` slots in one group.
+    fn group_w(&self, n: i32) -> i32 {
+        n * self.w + (n - 1).max(0) * self.gap
+    }
+}
 
 /// `TEXT 0xF443B` tooltip of an action item (`FUN_00492d30`: "Use bow", "Knock out an enemy", ...).
 pub fn action_item_tooltip(item: u32) -> Option<(usize, &'static str)> {
@@ -220,9 +257,10 @@ pub struct Hud {
     pub minimap: Option<Image565>,
     minimap_key: String,
     pub heroes: Vec<HudHero>,
-    /// Action slots of [`Self::action_owner`] ([`Self::sync_action_slots`]).
+    /// Action slots of every selected hero, grouped by hero in selection order
+    /// ([`Self::sync_action_slots`]).
     pub action_slots: Vec<HudActionSlot>,
-    /// Hero sprite whose action slots are shown (above his portrait).
+    /// Lead hero (the one G/H/J arm first); his slots come first.
     pub action_owner: Option<usize>,
     pub actor_dots: Vec<((f32, f32), bool)>, // (world_pos, is_ally)
     pub objectives: Vec<HudObjective>,
@@ -250,8 +288,9 @@ pub struct Hud {
     pressed_hero: Option<usize>,
     hovered_btn: Option<HudBtnId>,
     hovered_hero: Option<usize>,
-    pressed_slot: Option<usize>,
-    hovered_slot: Option<usize>,
+    /// `(hero, slot)` of the pressed / hovered action slot.
+    pressed_slot: Option<(usize, usize)>,
+    hovered_slot: Option<(usize, usize)>,
 }
 
 impl Hud {
@@ -365,8 +404,9 @@ impl Hud {
         }
     }
 
-    /// Show the action slots of the lead `selected` hero: the first one with an implemented slot (as
-    /// G/H/J arm it), else the first selected. `armed` marks the slot holding the armed order.
+    /// Show the action slots of every `selected` hero, grouped per hero above his portrait. The lead
+    /// (first with an implemented slot, as G/H/J arm it) comes first. `armed` marks the slot holding
+    /// the armed order (on the hero who would fire it).
     pub fn sync_action_slots(&mut self, scene: &Scene, selected: &[usize], armed: Option<crate::actions::Order>) {
         self.action_slots.clear();
         let lead = selected
@@ -375,63 +415,129 @@ impl Hud {
             .find(|&h| (0..3).any(|k| scene.slot_order(h, k).is_some()))
             .or_else(|| selected.first().copied());
         self.action_owner = lead;
-        let Some(h) = lead else { return };
-        let Some(hero) = scene.actions.heroes.get(&h) else { return };
-        let Some(stats) = hero.stats.as_ref() else { return };
-        if hero.down() {
-            return;
-        }
-        for (k, &item) in stats.slots.iter().enumerate() {
-            if item == 0 {
+        let armed_hero = armed.and_then(|o| scene.armed_hero(selected, o));
+        let mut order: Vec<usize> = lead.into_iter().collect();
+        order.extend(selected.iter().copied().filter(|&h| Some(h) != lead));
+        // Groups follow the portrait order so they sit above their own portraits.
+        order.sort_by_key(|&h| self.heroes.iter().position(|x| x.sprite_idx == h).unwrap_or(usize::MAX));
+        for h in order {
+            let Some(hero) = scene.actions.heroes.get(&h) else { continue };
+            let Some(stats) = hero.stats.as_ref() else { continue };
+            if hero.down() {
                 continue;
             }
-            let order = scene.slot_order(h, k);
-            let usable = order.is_some()
-                && (order != Some(crate::actions::Order::ThrowPurse) || self.purse_available);
-            self.action_slots.push(HudActionSlot {
-                slot: k,
-                item,
-                count: action_item_counted(item).then(|| hero.ammo[k]),
-                usable,
-                armed: usable && order == armed,
-            });
+            for (k, &item) in stats.slots.iter().enumerate() {
+                if item == 0 {
+                    continue;
+                }
+                let o = scene.slot_order(h, k);
+                let usable = o.is_some() && (o != Some(crate::actions::Order::ThrowPurse) || self.purse_available);
+                let counted = action_item_counted(item);
+                self.action_slots.push(HudActionSlot {
+                    hero: h,
+                    slot: k,
+                    item,
+                    count: counted.then(|| hero.ammo[k]),
+                    max: counted.then(|| stats.ammo[k].max(hero.ammo[k])),
+                    usable,
+                    armed: usable && o == armed && armed_hero == Some(h),
+                });
+            }
         }
     }
 
-    /// Screen rectangle of the action-slot button for `slot` (0..=2), if shown.
+    /// Screen rectangle of the lead hero's action-slot button for `slot` (0..=2), if shown.
     pub fn action_slot_rect(&self, slot: usize) -> Option<RectI> {
-        self.action_slot_rects().into_iter().find(|(s, _)| s.slot == slot).map(|(_, r)| r)
+        let owner = self.action_owner?;
+        self.action_slot_rects()
+            .into_iter()
+            .find(|(s, _)| s.hero == owner && s.slot == slot)
+            .map(|(_, r)| r)
     }
 
-    /// Slot buttons in a row centered just above the owner's portrait card (the tutorial: "click on
-    /// the arrow drawn above his picture", `TEXT` of `H01` [22]) **[inf: exact offsets]**.
-    fn action_slot_rects(&self) -> Vec<(HudActionSlot, RectI)> {
-        let Some(owner) = self.action_owner else { return Vec::new() };
-        let Some((_, card)) = self
-            .portrait_rects()
+    /// Screen rectangle of `hero`'s action-slot button for `slot`, if shown.
+    pub fn hero_slot_rect(&self, hero: usize, slot: usize) -> Option<RectI> {
+        self.action_slot_rects()
             .into_iter()
-            .find(|&(i, _)| self.heroes[i].sprite_idx == owner)
-        else {
-            return Vec::new();
-        };
-        let n = self.action_slots.len() as i32;
-        let gap = 0;
-        let total = n * SLOT_W + (n - 1).max(0) * gap;
-        let x0 = card.x + (card.w - total) / 2;
-        // The icon's border starts 7px down its frame: let it sit 2px above the card.
-        let y = card.y - SLOT_H + 4;
-        self.action_slots
-            .iter()
-            .enumerate()
-            .map(|(i, &s)| (s, RectI::new(x0 + i as i32 * (SLOT_W + gap), y, SLOT_W, SLOT_H)))
-            .collect()
+            .find(|(s, _)| s.hero == hero && s.slot == slot)
+            .map(|(_, r)| r)
+    }
+
+    /// Slot size for the current selection: enlarged when every group fits in one row.
+    fn slot_metrics(&self) -> SlotMetrics {
+        let big = SlotMetrics::new(5, 4, 4);
+        let mut counts: Vec<i32> = Vec::new();
+        let mut last = None;
+        for s in &self.action_slots {
+            if last != Some(s.hero) {
+                counts.push(0);
+                last = Some(s.hero);
+            }
+            *counts.last_mut().unwrap() += 1;
+        }
+        let total: i32 = counts.iter().map(|&n| big.group_w(n)).sum::<i32>()
+            + (counts.len() as i32 - 1).max(0) * SLOT_GROUP_GAP;
+        if total <= self.last_view.0 - 48 - SLOT_ROW_LEFT {
+            big
+        } else {
+            SlotMetrics::new(1, 1, 2)
+        }
+    }
+
+    /// Slot groups `(hero, x0, width)`: each centred above its hero's portrait card (the tutorial:
+    /// "click on the arrow drawn above his picture", `TEXT` of `H01` [22]), pushed right so groups
+    /// never overlap, and shifted back left if the row would leave the screen **[inf: exact offsets]**.
+    fn slot_groups(&self) -> Vec<(usize, i32, i32)> {
+        let m = self.slot_metrics();
+        let cards = self.portrait_rects();
+        let mut groups: Vec<(usize, i32, i32)> = Vec::new();
+        for s in &self.action_slots {
+            if groups.last().is_none_or(|g| g.0 != s.hero) {
+                groups.push((s.hero, 0, 0));
+            }
+            let g = groups.last_mut().unwrap();
+            g.2 += if g.2 == 0 { m.w } else { m.w + m.gap };
+        }
+        groups.retain(|g| cards.iter().any(|&(i, _)| self.heroes[i].sprite_idx == g.0));
+        let mut end = SLOT_ROW_LEFT - SLOT_GROUP_GAP;
+        for g in &mut groups {
+            let card = cards.iter().find(|&&(i, _)| self.heroes[i].sprite_idx == g.0).unwrap().1;
+            g.1 = (card.x + (card.w - g.2) / 2).max(end + SLOT_GROUP_GAP);
+            end = g.1 + g.2;
+        }
+        let right = self.last_view.0 - 48;
+        if end > right {
+            let left = groups.first().map_or(0, |g| g.1);
+            let shift = (end - right).min((left - SLOT_ROW_LEFT).max(0));
+            for g in &mut groups {
+                g.1 -= shift;
+            }
+        }
+        groups
+    }
+
+    /// Slot buttons, grouped per hero above the portrait cards.
+    fn action_slot_rects(&self) -> Vec<(HudActionSlot, RectI)> {
+        let m = self.slot_metrics();
+        let cards = self.portrait_rects();
+        let Some(card_y) = cards.first().map(|c| c.1.y) else { return Vec::new() };
+        // The icon's border starts 7px down its frame: let it sit just above the card.
+        let y = card_y - m.h + 3;
+        let mut out = Vec::with_capacity(self.action_slots.len());
+        for (hero, x0, _) in self.slot_groups() {
+            for (i, &s) in self.action_slots.iter().filter(|s| s.hero == hero).enumerate() {
+                out.push((s, RectI::new(x0 + i as i32 * (m.w + m.gap), y, m.w, m.h)));
+            }
+        }
+        out
     }
 
     fn slot_hit(&self, x: f32, y: f32) -> Option<HudActionSlot> {
+        let bd = self.slot_metrics().border;
         self.action_slot_rects()
             .into_iter()
             .find(|(_, r)| {
-                let b = RectI::new(r.x + SLOT_BORDER.x, r.y + SLOT_BORDER.y, SLOT_BORDER.w, SLOT_BORDER.h);
+                let b = RectI::new(r.x + bd.x, r.y + bd.y, bd.w, bd.h);
                 b.contains(x, y)
             })
             .map(|(s, _)| s)
@@ -472,7 +578,7 @@ impl Hud {
     ) {
         let (mx, my) = self.mouse_pos;
         // Slots come and go with the selection: keep their hover current under a still mouse.
-        self.hovered_slot = self.slot_hit(mx, my).map(|s| s.slot);
+        self.hovered_slot = self.slot_hit(mx, my).map(|s| (s.hero, s.slot));
         if self.hits_ui(mx, my) || self.hovered_btn.is_some() {
             self.cursor = CursorKind::HoverUi;
             return;
@@ -555,7 +661,7 @@ impl Hud {
                     return self.minimap_click_action(x, y);
                 }
                 if let Some(s) = self.slot_hit(x, y) {
-                    self.pressed_slot = Some(s.slot);
+                    self.pressed_slot = Some((s.hero, s.slot));
                     return None;
                 }
                 if let Some((slot, _)) = self.portrait_rects().into_iter().find(|(_, r)| r.contains(x, y)) {
@@ -567,7 +673,7 @@ impl Hud {
                 }
                 None
             }
-            Event::MouseButtonUp { mouse_btn: MouseButton::Left, x, y, .. } => {
+            Event::MouseButtonUp { mouse_btn: MouseButton::Left, x, y, clicks, .. } => {
                 self.mouse_pos = (x, y);
                 self.refresh_hover(sys, x, y);
                 let was_dragging_mm = std::mem::take(&mut self.dragging_minimap);
@@ -580,17 +686,22 @@ impl Hud {
                 }
                 if let Some(k) = pressed_slot
                     && let Some(s) = self.slot_hit(x, y)
-                    && s.slot == k
+                    && (s.hero, s.slot) == k
                     && s.usable
                 {
-                    return Some(UiAction::ArmActionSlot(k));
+                    return Some(UiAction::ArmHeroSlot(s.hero, s.slot));
                 }
                 if let Some(slot) = pressed_hero
                     && let Some((_, rect)) = self.portrait_rects().into_iter().find(|(i, _)| *i == slot)
                     && rect.contains(x, y)
                     && let Some(h) = self.heroes.get(slot)
                 {
-                    return Some(UiAction::SelectHero(h.sprite_idx));
+                    // Double click on a portrait: centre the camera on that hero.
+                    return Some(if clicks >= 2 {
+                        UiAction::CenterOnHero(h.sprite_idx)
+                    } else {
+                        UiAction::SelectHero(h.sprite_idx)
+                    });
                 }
                 if let Some(bid) = pressed_btn
                     && self
@@ -641,7 +752,7 @@ impl Hud {
     }
 
     fn refresh_hover(&mut self, sys: &TextSystem, x: f32, y: f32) {
-        self.hovered_slot = self.slot_hit(x, y).map(|s| s.slot);
+        self.hovered_slot = self.slot_hit(x, y).map(|s| (s.hero, s.slot));
         self.hovered_hero = self
             .portrait_rects()
             .into_iter()
@@ -940,24 +1051,55 @@ impl Hud {
         };
         let count_font = sys.font("Tooltips").or_else(|| sys.font("PopupScroll"));
         canvas.set_blend_mode(BlendMode::Blend);
-        for (s, r) in self.action_slot_rects() {
+        let m = self.slot_metrics();
+        let rects = self.action_slot_rects();
+        // With several heroes selected, a dark plate behind each hero's group keeps them apart.
+        let groups = self.slot_groups();
+        if groups.len() > 1
+            && let Some(&(_, r0)) = rects.first()
+        {
+            for &(hero, x0, w) in &groups {
+                let plate = FRect::new(
+                    (x0 + m.border.x - 4) as f32,
+                    (r0.y + m.border.y - 4) as f32,
+                    (w - m.w + m.border.w + 8) as f32,
+                    (m.border.h + 8) as f32,
+                );
+                canvas.set_draw_color(Color::RGBA(20, 17, 12, 120));
+                let _ = canvas.fill_rect(plate);
+                let lead = self.action_owner == Some(hero);
+                canvas.set_draw_color(if lead {
+                    Color::RGBA(246, 214, 102, 220)
+                } else {
+                    Color::RGBA(170, 150, 96, 170)
+                });
+                let _ = canvas.draw_rect(plate);
+            }
+        }
+        // Native frame rectangle → drawn rectangle.
+        let scaled = |r: RectI, dx: f32, dy: f32, x: f32, y: f32, w: f32, h: f32| {
+            FRect::new(r.x as f32 + (x + dx) * m.scale, r.y as f32 + (y + dy) * m.scale, w * m.scale, h * m.scale)
+        };
+        for (s, r) in rects {
             let b = FRect::new(
-                (r.x + SLOT_BORDER.x) as f32,
-                (r.y + SLOT_BORDER.y) as f32,
-                SLOT_BORDER.w as f32,
-                SLOT_BORDER.h as f32,
+                (r.x + m.border.x) as f32,
+                (r.y + m.border.y) as f32,
+                m.border.w as f32,
+                m.border.h as f32,
             );
-            let pressed = s.armed || self.pressed_slot == Some(s.slot);
+            let key = Some((s.hero, s.slot));
+            let pressed = s.armed || self.pressed_slot == key;
             // Pressed: the icon sinks one pixel.
-            let d = i32::from(pressed);
+            let d = f32::from(u8::from(pressed));
+            let (nw, nh) = (SLOT_NATIVE_W as f32, SLOT_NATIVE_H as f32);
             match action_item_frame(s.item).and_then(|f| frames.get(f).map(|img| (f, img))) {
                 Some((f, img)) => {
-                    tex.draw_res_at(canvas, PICC_ACTION_ICONS, f as u8, img, r.x + d, r.y + d)?;
+                    tex.draw_res_rect(canvas, PICC_ACTION_ICONS, f as u8, img, None, scaled(r, d, d, 0.0, 0.0, nw, nh))?;
                 }
                 None => {
                     // The "?" plate (frame 0); with a marker icon, the "?" covered by the item's marker.
                     if let Some(img) = frames.first() {
-                        tex.draw_res_at(canvas, PICC_ACTION_ICONS, 0, img, r.x, r.y)?;
+                        tex.draw_res_rect(canvas, PICC_ACTION_ICONS, 0, img, None, scaled(r, 0.0, 0.0, 0.0, 0.0, nw, nh))?;
                     }
                     if let Some(id) = action_item_marker(s.item)
                         && let Some(img) = sys.pic(id)
@@ -974,7 +1116,7 @@ impl Hud {
                             0,
                             img,
                             Some(sdl3::rect::Rect::new(0, 0, img.width as u32, h)),
-                            FRect::new((r.x + 5 + d) as f32, (r.y + 10 + d) as f32, img.width as f32, h as f32),
+                            scaled(r, d, d, 5.0, 10.0, img.width as f32, h as f32),
                         )?;
                     }
                 }
@@ -985,7 +1127,7 @@ impl Hud {
                 canvas.set_draw_color(Color::RGBA(246, 214, 102, 255));
                 let _ = canvas.draw_rect(FRect::new(b.x - 1.0, b.y - 1.0, b.w + 2.0, b.h + 2.0));
                 let _ = canvas.draw_rect(FRect::new(b.x - 2.0, b.y - 2.0, b.w + 4.0, b.h + 4.0));
-            } else if self.hovered_slot == Some(s.slot) && s.usable {
+            } else if self.hovered_slot == key && s.usable {
                 canvas.set_draw_color(Color::RGBA(255, 243, 156, 90));
                 let _ = canvas.fill_rect(b);
             }
@@ -994,12 +1136,16 @@ impl Hud {
                 let _ = canvas.fill_rect(b);
             }
             if let (Some(n), Some(font)) = (s.count, count_font) {
-                let text = n.to_string();
+                let text = match s.max {
+                    Some(m) => format!("{n}/{m}"),
+                    None => n.to_string(),
+                };
                 let tw = font.measure_line(&text);
-                let tx = r.x + SLOT_BORDER.x + SLOT_BORDER.w - tw - 2;
-                let ty = r.y + SLOT_BORDER.y + SLOT_BORDER.h - font.height as i32 - 1;
-                canvas.set_draw_color(Color::RGBA(20, 17, 12, 190));
-                let _ = canvas.fill_rect(FRect::new((tx - 2) as f32, ty as f32, (tw + 3) as f32, font.height as f32 + 1.0));
+                // Bottom-right of the icon, on a dark strip spanning the border so it never hides it.
+                let tx = (r.x + m.border.x + m.border.w - tw - 2).max(r.x + m.border.x + 1);
+                let ty = r.y + m.border.y + m.border.h - font.height as i32 + 1;
+                canvas.set_draw_color(Color::RGBA(20, 17, 12, 200));
+                let _ = canvas.fill_rect(FRect::new((tx - 2) as f32, (ty - 1) as f32, (tw + 4) as f32, font.height as f32 + 1.0));
                 tr.draw_line(canvas, font, &text, tx, ty)?;
             }
         }
@@ -1146,7 +1292,7 @@ impl Hud {
     ) -> Result<()> {
         let label: Option<String> = if let Some(s) = self
             .hovered_slot
-            .and_then(|k| self.action_slots.iter().find(|s| s.slot == k))
+            .and_then(|k| self.action_slots.iter().find(|s| (s.hero, s.slot) == k))
         {
             action_item_tooltip(s.item).map(|(i, fb)| {
                 let name = menu_text(sys, i);
@@ -1154,9 +1300,20 @@ impl Hud {
                 if s.item == crate::actions::ITEM_PURSE && !self.purse_available {
                     format!("{name} (< £{})", crate::actions::PURSE_COST)
                 } else {
-                    match s.count {
-                        Some(n) => format!("{name} ({n})"),
-                        None => name.to_string(),
+                    let who = self
+                        .heroes
+                        .iter()
+                        .find(|h| h.sprite_idx == s.hero)
+                        .map(|h| h.display_name.as_str())
+                        .filter(|n| !n.is_empty());
+                    let base = match (s.count, s.max) {
+                        (Some(n), Some(m)) => format!("{name} ({n}/{m})"),
+                        (Some(n), None) => format!("{name} ({n})"),
+                        _ => name.to_string(),
+                    };
+                    match who {
+                        Some(w) if self.action_slots.iter().any(|x| x.hero != s.hero) => format!("{w}: {base}"),
+                        _ => base,
                     }
                 }
             })
@@ -1535,7 +1692,7 @@ mod tests {
             y: cy,
         };
         assert_eq!(hud.handle_event(&down, &sys), None);
-        assert_eq!(hud.handle_event(&up, &sys), Some(UiAction::ArmActionSlot(purse_slot)));
+        assert_eq!(hud.handle_event(&up, &sys), Some(UiAction::ArmHeroSlot(robin, purse_slot)));
 
         // Disabled when campaign money < £50 (`FUN_00456d20`): not usable, not armed, click ignored.
         hud.purse_available = false;

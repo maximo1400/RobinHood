@@ -53,7 +53,7 @@ fn main() -> Result<()> {
     let bank = SpriteBank::open_game(&gd)?;
 
     // Ensure night_mission really uses Night lighting; fall back cleanly if customized
-    let day_scene = Scene::load(&gd, &day_mission)?;
+    let mut day_scene = Scene::load(&gd, &day_mission)?;
     let night_scene = Scene::load(&gd, &night_mission)?;
     println!(
         "Loaded day={} (mode={:?}, heroes={}), night={} (mode={:?}, heroes={})",
@@ -65,10 +65,43 @@ fn main() -> Result<()> {
         night_scene.heroes().len()
     );
 
+    // Knock out the NPCs nearest the view centre (meters 250 / 120 / 40) to preview the KO stars.
+    {
+        let f = day_scene.default_focus();
+        let mut near: Vec<usize> = day_scene.actions.npcs.keys().copied().collect();
+        near.sort_by_key(|&i| {
+            let p = day_scene.feet_of(i);
+            ((p.0 - f.0 as f32).abs() + (p.1 - f.1 as f32).abs()) as i64
+        });
+        for (&i, meter) in near.iter().zip([250u16, 120, 40]) {
+            let n = day_scene.actions.npcs.get_mut(&i).unwrap();
+            n.state = rhviewer::actions::NpcState::KnockedOut { until: u64::MAX };
+            n.ko_meter = meter;
+        }
+    }
+
     // 1. Day mission HUD (1280x720 to exercise PIC 0x32 horizontal filler)
     let day_path = out_dir.join("ui_hud_day.png");
     render_hud_png(&gd, &bank, &mut sys, &day_scene, (1280, 720), CursorKind::Attack, &day_path)?;
     println!("wrote {}", day_path.display());
+
+    // 1b. Walk-area / pathing overlay (areas + one line per adjacent area pair) over the day scene.
+    {
+        let size = (1280u32, 720u32);
+        let surf = Surface::new(size.0, size.1, PixelFormat::ABGR8888).map_err(|e| anyhow::anyhow!("{e}"))?;
+        let mut canvas = Canvas::from_surface(surf).map_err(|e| anyhow::anyhow!("{e}"))?;
+        let tc = canvas.texture_creator();
+        let mut sr = SceneRenderer::new(&tc, &bank, &day_scene)?;
+        let f = day_scene.default_focus();
+        let mut cam = Camera::centered_on((f.0 as f32, f.1 as f32), size, 1.0);
+        cam.clamp((day_scene.backdrop.width, day_scene.backdrop.height), size);
+        sr.draw(&mut canvas, &day_scene, &cam, 0, DrawOptions::default())?;
+        let heroes = day_scene.heroes();
+        rhviewer::render::draw_accessible_overlay(&mut canvas, &day_scene, &cam, &heroes)?;
+        let path = out_dir.join("ui_walk_overlay.png");
+        save_canvas_png(&canvas, &path)?;
+        println!("wrote {}", path.display());
+    }
 
     // 2. Night mission HUD (1024x768)
     let night_path = out_dir.join("ui_hud_night.png");
@@ -88,6 +121,10 @@ fn main() -> Result<()> {
     ] {
         if screen == MenuScreen::Options {
             menu.screen = MenuScreen::Main;
+            // Point at the "Auto-continue melee" row to show its help line.
+            menu.mouse_pos = (380.0, 64.0 + 360.0);
+        } else {
+            menu.mouse_pos = (512.0, 450.0);
         }
         menu.open(screen);
         let surf = Surface::new(1024, 768, PixelFormat::ABGR8888).map_err(|e| anyhow::anyhow!("{e}"))?;
@@ -142,6 +179,7 @@ fn render_hud_png(
     sr.draw(&mut canvas, scene, &cam, 0, DrawOptions::default())?;
 
     let mut hud = Hud::new(gd, sys, scene)?;
+    rhviewer::render::draw_ko_stars(&mut canvas, scene, &cam, 0, &mut tex, sys)?;
     hud.set_view_size(size.0, size.1);
     if !hud.heroes.is_empty() {
         hud.set_hero_health(0, 82.0, 100.0);
@@ -154,10 +192,12 @@ fn render_hud_png(
     }
     hud.set_cursor(cursor);
     hud.mouse_pos = (size.0 as f32 * 0.56, size.1 as f32 * 0.44);
-    // Action slots of the first hero, with his first usable slot armed (Robin's bow).
-    if let Some(h) = hud.heroes.first().map(|h| h.sprite_idx) {
+    // Action slots of every hero (grouped per hero), the first one's first usable slot armed.
+    let all: Vec<usize> = hud.heroes.iter().map(|h| h.sprite_idx).collect();
+    if let Some(&h) = all.first() {
         let armed = (0..3).find_map(|k| scene.slot_order(h, k));
-        hud.sync_action_slots(scene, &[h], armed);
+        hud.sync_from_scene(scene, &all, 0);
+        hud.sync_action_slots(scene, &all, armed);
     }
 
     let mut popups = Popups::new();

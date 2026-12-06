@@ -578,6 +578,74 @@ impl<'tc, C> SceneRenderer<'tc, C> {
     }
 }
 
+/// `DEFAULT.RES` `PICC` of the knock-out stars for KO meter `meter` (`RHtitbit.cpp`): the titbit
+/// renderer (`FUN_005c3fc0`, titbit type 1, posted by the KO setter `FUN_00471c00` through
+/// `FUN_005c2ec0(.., 1, actor, ..)` when the meter passes 69) shows group `min(meter / 50, 4) + 1`,
+/// and the titbit sprite's groups 1..=5 are built from `PICC 0x0d, 0x0c, 0x0b, 0x0a, 0x09`
+/// (`FUN_005c2570`), each a 10-frame ring of 30×27 stars from small to large [bin + data]. So the
+/// bigger the stars, the longer until the victim comes to.
+pub fn ko_star_picc(meter: u16) -> u32 {
+    const PICCS: [u32; 5] = [0x0d, 0x0c, 0x0b, 0x0a, 0x09];
+    PICCS[(meter / 50).min(4) as usize]
+}
+
+/// Ticks per star-ring frame **[inf]** (the frame counter of the titbit entry is not decoded).
+const KO_STAR_FRAME_TICKS: u64 = 2;
+
+/// Knocked-out characters still lying (meter above the wake-up threshold): `(sprite, KO meter)`.
+pub fn ko_star_targets(scene: &Scene) -> Vec<(usize, u16)> {
+    let npcs = scene.actions.npcs.iter().filter_map(|(&i, n)| {
+        (matches!(n.state, crate::actions::NpcState::KnockedOut { .. }) && n.carried_by.is_none())
+            .then_some((i, n.ko_meter))
+    });
+    let heroes = scene.actions.heroes.iter().filter_map(|(&i, h)| {
+        matches!(h.state, Some(crate::actions::NpcState::KnockedOut { .. })).then_some((i, h.ko_meter))
+    });
+    let mut v: Vec<(usize, u16)> = npcs
+        .chain(heroes)
+        .filter(|&(i, _)| scene.sprites.get(i).is_some_and(|s| !s.hidden))
+        .collect();
+    v.sort_unstable();
+    v
+}
+
+/// Draw the spinning stars over every knocked-out character (`FUN_005c3fc0` case 1). The game
+/// centres them 10 px above the head point of the lying frame (`FUN_00478e50`); the engine has no
+/// head points, so it uses the top centre of the drawn frame **[inf]**.
+pub fn draw_ko_stars<T: RenderTarget<Context = C>, C>(
+    canvas: &mut Canvas<T>,
+    scene: &Scene,
+    cam: &Camera,
+    tick: u64,
+    tex: &mut crate::ui::assets::UiTextures<'_, C>,
+    sys: &crate::text::TextSystem,
+) -> Result<()> {
+    let (vw, vh) = canvas.output_size()?;
+    canvas.set_blend_mode(BlendMode::Blend);
+    for (i, meter) in ko_star_targets(scene) {
+        let s = &scene.sprites[i];
+        let Some(p) = s.placement_at(tick) else { continue };
+        let fw = scene.frame_sizes.get(p.bank_frame as usize).map_or(0, |f| f.0) as f32;
+        let id = ko_star_picc(meter);
+        let Some(crate::formats::sres::ResBody::Picc(frames)) = sys.default_res.get(id).map(|e| &e.body) else {
+            continue;
+        };
+        if frames.is_empty() {
+            continue;
+        }
+        let k = ((tick / KO_STAR_FRAME_TICKS) as usize + i) % frames.len();
+        let img = &frames[k];
+        let (w, h) = (img.width as f32 * cam.zoom, img.height as f32 * cam.zoom);
+        let c = cam.to_screen(p.x as f32 + fw * 0.5, p.y as f32 + 4.0);
+        let dst = FRect::new(c.x - w * 0.5, c.y - h * 0.5, w, h);
+        if dst.x > vw as f32 || dst.y > vh as f32 || dst.x + dst.w < 0.0 || dst.y + dst.h < 0.0 {
+            continue;
+        }
+        tex.draw_res_rect(canvas, id, k as u8, img, None, dst)?;
+    }
+    Ok(())
+}
+
 /// Outline colours (`+0x94`): soldiers red (`FUN_004a5c30`); script-customised allies green and
 /// others blue (`FUN_005788a0`). Which colour heroes/civilians get is **[inf]**.
 const OUTLINE_ENEMY: u16 = occlusion::rgb565(0xff, 0, 0);
@@ -883,6 +951,24 @@ fn draw_screen_ring<T: RenderTarget>(canvas: &mut Canvas<T>, pts: &[FPoint]) -> 
 /// Draw a toggleable overlay of walkable `STAT` areas (coloured by reachability for the lead
 /// selected hero), obstacle holes, the corner pathing graph (`waypoints` / `adj`), and transitions
 /// (doors, locked doors, stairs, ladders, climbing walls, and jumps).
+/// A representative point inside a walk area for the pathing overlay: its box centre when that lies
+/// inside the area, else the waypoint closest to it, else the first outline vertex.
+fn area_anchor(area: &crate::nav::NavArea) -> (f32, f32) {
+    let c = ((area.bbox.0 + area.bbox.2) * 0.5, (area.bbox.1 + area.bbox.3) * 0.5);
+    if area.contains(c) {
+        return c;
+    }
+    let d2 = |p: &(f32, f32)| (p.0 - c.0).powi(2) + (p.1 - c.1).powi(2);
+    area.waypoints
+        .iter()
+        .filter(|p| area.contains(**p))
+        .min_by(|p, q| d2(p).total_cmp(&d2(q)))
+        .or_else(|| area.waypoints.iter().min_by(|p, q| d2(p).total_cmp(&d2(q))))
+        .or_else(|| area.outline.first())
+        .copied()
+        .unwrap_or(c)
+}
+
 pub fn draw_accessible_overlay<T: RenderTarget>(
     canvas: &mut Canvas<T>,
     scene: &Scene,
@@ -1031,47 +1117,42 @@ pub fn draw_accessible_overlay<T: RenderTarget>(
         draw_screen_ring(canvas, h)?;
     }
 
-    // 2. Pathing corner graph (`waypoints` and `adj`) inside visible areas.
-    for (ai, area) in nav.areas.iter().enumerate() {
-        let b0 = cam.to_screen(area.bbox.0, area.bbox.1);
-        let b1 = cam.to_screen(area.bbox.2, area.bbox.3);
-        if b1.x < 0.0 || b0.x > vw as f32 || b1.y < 0.0 || b0.y > vh as f32 {
+    // 2. One connection per pair of adjacent areas (linked by any door / stair / ladder / jump),
+    // drawn between the areas' anchor points instead of the full corner visibility graph.
+    let anchors: Vec<(f32, f32)> = nav.areas.iter().map(area_anchor).collect();
+    let mut pairs: HashMap<(usize, usize), bool> = HashMap::new();
+    for link in &nav.links {
+        let (a, b) = (link.a.area.min(link.b.area), link.a.area.max(link.b.area));
+        if a == b || a >= anchors.len() || b >= anchors.len() {
             continue;
         }
-        let line_col = if reachable[ai] {
-            Color::RGBA(215, 250, 255, 78)
-        } else {
-            Color::RGBA(255, 218, 155, 50)
-        };
-        let wp_col = if reachable[ai] {
-            Color::RGBA(225, 255, 255, 120)
-        } else {
-            Color::RGBA(255, 218, 155, 80)
-        };
-        let screen_wps: Vec<FPoint> = area.waypoints.iter().map(|&(x, y)| cam.to_screen(x, y)).collect();
-        canvas.set_draw_color(line_col);
-        for (u, edges) in area.adj.iter().enumerate() {
-            let pu = screen_wps[u];
-            for &(v_u32, _) in edges {
-                let v = v_u32 as usize;
-                if v >= screen_wps.len() {
-                    continue;
-                }
-                if u > v && area.adj[v].iter().any(|&(w, _)| w as usize == u) {
-                    continue;
-                }
-                let pv = screen_wps[v];
-                if !on_screen(pu, 32.0) && !on_screen(pv, 32.0) {
-                    continue;
-                }
-                canvas.draw_line(pu, pv)?;
-            }
+        let usable = link.enabled && caps.allows(link.kind);
+        *pairs.entry((a, b)).or_insert(false) |= usable;
+    }
+    let mut pair_list: Vec<_> = pairs.into_iter().collect();
+    pair_list.sort_unstable_by_key(|&(k, _)| k);
+    for ((a, b), usable) in pair_list {
+        let pa = cam.to_screen(anchors[a].0, anchors[a].1);
+        let pb = cam.to_screen(anchors[b].0, anchors[b].1);
+        if !on_screen(pa, 64.0) && !on_screen(pb, 64.0) {
+            continue;
         }
-        canvas.set_draw_color(wp_col);
-        for &p in &screen_wps {
-            if on_screen(p, 4.0) {
-                canvas.fill_rect(FRect::new(p.x - 1.0, p.y - 1.0, 2.0, 2.0))?;
-            }
+        canvas.set_draw_color(if usable && reachable[a] {
+            Color::RGBA(215, 250, 255, 150)
+        } else {
+            Color::RGBA(255, 218, 155, 110)
+        });
+        canvas.draw_line(pa, pb)?;
+    }
+    for (ai, &(x, y)) in anchors.iter().enumerate() {
+        let p = cam.to_screen(x, y);
+        if on_screen(p, 4.0) {
+            canvas.set_draw_color(if reachable[ai] {
+                Color::RGBA(225, 255, 255, 220)
+            } else {
+                Color::RGBA(255, 218, 155, 180)
+            });
+            canvas.fill_rect(FRect::new(p.x - 2.5, p.y - 2.5, 5.0, 5.0))?;
         }
     }
 
@@ -1112,13 +1193,12 @@ pub fn draw_accessible_overlay<T: RenderTarget>(
             }
         };
         canvas.set_draw_color(col);
+        // The transition itself: a short segment between its two ends (plus the door marker);
+        // the area-to-area connection is the single pair line drawn above.
         if let Some(m) = pm {
-            canvas.draw_line(pa, m)?;
-            canvas.draw_line(m, pb)?;
             canvas.fill_rect(FRect::new(m.x - 3.5, m.y - 3.5, 7.0, 7.0))?;
-        } else {
-            canvas.draw_line(pa, pb)?;
         }
+        canvas.draw_line(pa, pb)?;
         canvas.fill_rect(FRect::new(pa.x - 2.5, pa.y - 2.5, 5.0, 5.0))?;
         canvas.fill_rect(FRect::new(pb.x - 2.5, pb.y - 2.5, 5.0, 5.0))?;
         if link.oneway {

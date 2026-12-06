@@ -937,7 +937,7 @@ impl Menu {
                     });
                 }
 
-                let act_y = py + 536;
+                let act_y = py + 524;
                 buttons.push(BtnSpec {
                     rect: RectI::new(px + 78, act_y, 168, 39),
                     label: self.label_or(sys, 15, "OK"),
@@ -1229,6 +1229,33 @@ impl Menu {
         Ok(())
     }
 
+    /// Options entry under the mouse: a toggle row (label or wax seal), a difficulty / filtering /
+    /// key-set button, or a volume slider.
+    fn options_help_target(&self, layout: &ScreenLayout, px: i32) -> Option<OptionHelp> {
+        let (mx, my) = self.mouse_pos;
+        for tg in &layout.toggles {
+            let row = RectI::new(px + 50, tg.rect.y - 4, tg.rect.x + tg.rect.w - (px + 50), tg.rect.h);
+            if row.contains(mx, my) {
+                return Some(OptionHelp::Toggle(tg.id));
+            }
+        }
+        for b in &layout.buttons {
+            if b.rect.contains(mx, my) {
+                return match b.action {
+                    BtnAction::SetDifficulty(d) => Some(OptionHelp::Difficulty(d)),
+                    BtnAction::SetUpscaleMode(m) => Some(OptionHelp::Filtering(m)),
+                    BtnAction::SetKeySet(k) => Some(OptionHelp::Keys(k)),
+                    _ => None,
+                };
+            }
+        }
+        layout
+            .sliders
+            .iter()
+            .any(|sl| RectI::new(px + 50, sl.rect.y, sl.rect.x + sl.rect.w - (px + 50), sl.rect.h).contains(mx, my))
+            .then_some(OptionHelp::Volume)
+    }
+
     fn draw_options<T: RenderTarget<Context = C>, C>(
         &self,
         canvas: &mut Canvas<T>,
@@ -1311,6 +1338,18 @@ impl Menu {
         }
 
         self.draw_buttons(canvas, tex, tr, sys, &layout.buttons)?;
+
+        // Help line at the foot of the scroll for the option under the mouse.
+        if let Some(lf) = label_font {
+            let help = self.options_help_target(layout, px).map(option_help).filter(|t| !t.is_empty());
+            let text = help.unwrap_or("Point at an option for a short explanation.");
+            let lines = crate::text::wrap_text(lf, text, pw - 120);
+            let y0 = py + 572;
+            for (i, line) in lines.iter().take(2).enumerate() {
+                let w = lf.measure_line(line);
+                tr.draw_line(canvas, lf, line, px + (pw - w) / 2, y0 + i as i32 * (lf.height as i32 + 1))?;
+            }
+        }
         Ok(())
     }
 
@@ -1646,6 +1685,59 @@ impl Menu {
         }
         Ok(())
     }
+}
+
+/// One-line explanation of an Options entry, shown at the foot of the Options scroll while the
+/// mouse is over it (playtest: the new options needed explaining).
+fn option_help(target: OptionHelp) -> &'static str {
+    match target {
+        OptionHelp::Toggle(ToggleId::TransparentShadows) => {
+            "Shadows darken the ground under them. Off: shadows are drawn solid."
+        }
+        OptionHelp::Toggle(ToggleId::AlphaFov) => {
+            "Enemy vision cones are filled see-through. Off: only their outlines are drawn."
+        }
+        OptionHelp::Toggle(ToggleId::DisplayOutlines) => {
+            "Show the outline of characters hidden behind walls, roofs and trees."
+        }
+        OptionHelp::Toggle(ToggleId::AutoContinueMelee) => {
+            "After a sword blow, your hero keeps fighting the same enemy until you order otherwise."
+        }
+        OptionHelp::Difficulty(Difficulty::Easy) => {
+            "Easy: more of the spared soldiers join your band after a victory."
+        }
+        OptionHelp::Difficulty(Difficulty::Medium) => "Medium: the normal campaign balance.",
+        OptionHelp::Difficulty(Difficulty::Hard) => {
+            "Hard: every soldier you kill costs you more recruits after a victory."
+        }
+        OptionHelp::Filtering(crate::render::UpscaleMode::Nearest) => {
+            "Nearest: crisp square pixels when zoomed, no smoothing."
+        }
+        OptionHelp::Filtering(crate::render::UpscaleMode::Linear) => {
+            "Smooth: soft bilinear filtering when zoomed (default)."
+        }
+        OptionHelp::Filtering(crate::render::UpscaleMode::Sharp2x) => {
+            "Sharp 2x: edge-preserving 2x upscale of the art, then smoothing."
+        }
+        OptionHelp::Keys(KeySet::Wasd) => {
+            "Modern keys: WASD moves the camera, E stands up, X deselects, Z saves a QuickAction."
+        }
+        OptionHelp::Keys(KeySet::Default1) => "Original keys: the game's first key set (keyset1.cfg).",
+        OptionHelp::Keys(KeySet::Default2) => {
+            "Original numpad keys: the game's second key set (keyset2.cfg)."
+        }
+        OptionHelp::Volume => "Drag the knob or click the end buttons to change the volume.",
+    }
+}
+
+/// Options entry under the mouse, for [`option_help`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum OptionHelp {
+    Toggle(ToggleId),
+    Difficulty(Difficulty),
+    Filtering(crate::render::UpscaleMode),
+    Keys(KeySet),
+    Volume,
 }
 
 fn btn_state(

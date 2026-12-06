@@ -52,6 +52,13 @@ pub const ALE_DRUNK: u8 = 50;
 /// The ale is set down this far in front of the hero **[inf]**.
 pub const ALE_OFFSET: f32 = 25.0;
 
+/// Health a clover leaves a hero with after a lethal blow (`0x49fa20`: vfunc `+0xd4(5)` →
+/// `FUN_00482150` sets health) [bin].
+pub const CLOVER_HEALTH: i32 = 5;
+/// Health a clover-saved hero gets back at the end of the mission (`FUN_004a05a0`, called from the
+/// mission tally `FUN_004e3260`: KO 0, health 0x32) [bin].
+pub const CLOVER_RESTORED_HEALTH: i32 = 50;
+
 /// Accessory anims (`ACCESSORIES_*.rhs`): 195 standing, 196 in flight (`0xc4`), 197 lying (`0xc5`).
 pub const PROP_STAND: u16 = 195;
 pub const PROP_FLY: u16 = 196;
@@ -746,6 +753,7 @@ impl Scene {
     /// Per-tick item updates: wasps, netted victims, nets and props.
     pub(crate) fn step_items(&mut self, tick: u64) {
         self.step_wasps(tick);
+        self.hold_lucky_heroes();
         // Nets: victims knocked out or killed drop out; netted victims wriggle.
         for k in 0..self.actions.items.nets.len() {
             let net = self.actions.items.nets[k].clone();
@@ -1106,6 +1114,159 @@ impl Scene {
         }
         let health = n.health.clamp(1, u16::MAX as i32) as u16;
         self.on_hit(t, Some(h), Hit { health, ko: 0 });
+    }
+}
+
+/// Bonus pickups and the four-leaved clover (`RHElementBonus`, PC dispatcher `0x49795b..0x497b15`).
+impl Scene {
+    /// Slot of `item_id` in hero `h`'s profile (`FUN_0049d590`: small food 13 falls back to the meat
+    /// slot 14) and the room left in it (`FUN_0049d5e0` max − vfunc `+0xe4` count) [bin].
+    fn bonus_slot_room(&self, h: usize, item_id: u32) -> Option<(usize, u16)> {
+        let hero = self.actions.heroes.get(&h)?;
+        let st = hero.stats.as_ref()?;
+        let slot = st
+            .slots
+            .iter()
+            .position(|&id| id == item_id)
+            .or_else(|| (item_id == ITEM_FOOD).then(|| st.slots.iter().position(|&id| id == ITEM_MEAT)).flatten())?;
+        Some((slot, st.ammo[slot].saturating_sub(hero.ammo[slot])))
+    }
+
+    /// Can hero `h` pick up bonus `bonus` now? `FUN_004a78c0` (bonus vfunc `+0x6c`): a clover is
+    /// refused once the band holds [`crate::world::bonuses::CLOVER_CAP`]; then `FUN_004b2420`: a bonus with
+    /// no inventory item (gold, clover, shield, relics: `FUN_004a7240` → 0) always, an item only when
+    /// the hero has its slot (`FUN_0049d4f0`, 13 → 14) with room left [bin]. Only the clicked hero is
+    /// considered: nobody else gets the item (`FUN_0049fbf0` adds to the taker alone) [bin].
+    pub fn can_collect_bonus(&self, h: usize, bonus: usize) -> bool {
+        let Some(b) = self.world.bonuses.bonuses.get(bonus) else { return false };
+        let Some(hero) = self.actions.heroes.get(&h) else { return false };
+        if b.collected || hero.down() || hero.netted.is_some() || self.sprites.get(h).is_none_or(|s| s.hidden) {
+            return false;
+        }
+        match crate::world::bonus_effect(b.kind, b.value) {
+            Some(crate::world::BonusEffect::AddItem { item_id, .. }) => {
+                self.bonus_slot_room(h, item_id).is_some_and(|(_, room)| room > 0)
+            }
+            Some(crate::world::BonusEffect::Clover) => self.world.bonuses.clovers < crate::world::bonuses::CLOVER_CAP,
+            Some(_) => true,
+            None => false,
+        }
+    }
+
+    /// Hero `h` reached bonus `bonus` (PC dispatcher `0x49795b`): take what he can. An item adds
+    /// `min(room, amount)` to his slot; the rest stays on the ground (`FUN_0049fbf0`). A clover adds
+    /// its value to the band's clovers (`0x497989`: `FUN_00450b60(0, value)`). Gold, shield and relics
+    /// go through the usual collected-bonus effects. Returns false when he cannot take it.
+    pub fn pick_up_bonus(&mut self, h: usize, bonus: usize) -> bool {
+        if !self.can_collect_bonus(h, bonus) {
+            return false;
+        }
+        let b = &self.world.bonuses.bonuses[bonus];
+        match crate::world::bonus_effect(b.kind, b.value) {
+            Some(crate::world::BonusEffect::AddItem { item_id, amount }) => {
+                let Some((slot, room)) = self.bonus_slot_room(h, item_id) else { return false };
+                let taken = room.min(amount);
+                let hero = self.actions.heroes.get_mut(&h).unwrap();
+                hero.ammo[slot] = hero.ammo[slot].saturating_add(taken);
+                if taken < amount {
+                    self.world.bonuses.leave_rest(bonus, amount - taken);
+                } else {
+                    self.world.bonuses.collect_applied(h, bonus, &mut self.sprites);
+                }
+            }
+            Some(crate::world::BonusEffect::Clover) => {
+                self.world.bonuses.clovers = self.world.bonuses.clovers.saturating_add(i32::from(b.value));
+                self.world.bonuses.collect_applied(h, bonus, &mut self.sprites);
+            }
+            _ => {
+                self.world.bonuses.collect_now(h, bonus, &mut self.sprites);
+            }
+        }
+        true
+    }
+
+    /// Effect of a bonus collected by other means (`BonusSystem::collect_now` from scripts or
+    /// tests): the item goes to the collecting hero only, capped at his slot's room.
+    pub(crate) fn apply_bonus_effect(&mut self, h: usize, kind: u16, value: u16) {
+        match crate::world::bonus_effect(kind, value) {
+            Some(crate::world::BonusEffect::AddItem { item_id, amount }) => {
+                if let Some((slot, room)) = self.bonus_slot_room(h, item_id) {
+                    let hero = self.actions.heroes.get_mut(&h).unwrap();
+                    hero.ammo[slot] = hero.ammo[slot].saturating_add(room.min(amount));
+                }
+            }
+            Some(crate::world::BonusEffect::AddMoney(amount)) => {
+                self.actions.purse = self.actions.purse.saturating_add(amount);
+            }
+            Some(crate::world::BonusEffect::Clover) => {
+                self.world.bonuses.clovers = self.world.bonuses.clovers.saturating_add(i32::from(value));
+            }
+            _ => {}
+        }
+    }
+
+    /// Clovers the band holds (HUD counter, campaign counter 0).
+    pub fn clovers(&self) -> i32 {
+        self.world.bonuses.clovers
+    }
+
+    /// Hero `h` was saved by a clover and lies knocked out until the end of the mission.
+    pub fn hero_lucky(&self, h: usize) -> bool {
+        self.world.bonuses.lucky.contains(&h)
+    }
+
+    /// The health part of a blow on hero `h` (PC vfunc `+0xbc`, `0x49fa20`). A blow that would kill a
+    /// named hero (profile `+0x35`, vfunc `+0xf8`) while the band holds a clover sets the lucky flag
+    /// (`+0x600` → `+0x16`), leaves him `CLOVER_HEALTH`, sets his KO meter to the maximum (vfunc
+    /// `+0xdc(300)`, held at 300 while lucky by `0x49b9c0`) and spends one clover. A lethal blow on a
+    /// hero already lucky does nothing. Returns true when the blow must not kill (the caller then sets
+    /// `CLOVER_HEALTH` / `KO_METER_MAX` and knocks him out).
+    pub(crate) fn clover_saves(&mut self, h: usize, hit: Hit) -> bool {
+        let Some(hero) = self.actions.heroes.get(&h) else { return false };
+        if hero.state == Some(NpcState::Dead) || hit.health == 0 || hero.health > i32::from(hit.health) {
+            return false;
+        }
+        // A teammate woke him (`Order::Revive`): the flag no longer applies **[inf]**.
+        if self.world.bonuses.lucky.contains(&h) && !hero.down() {
+            self.world.bonuses.lucky.remove(&h);
+        }
+        if self.world.bonuses.lucky.contains(&h) {
+            return true;
+        }
+        if !hero.stats.as_ref().is_some_and(|st| st.named) || self.world.bonuses.clovers < 1 {
+            return false;
+        }
+        self.world.bonuses.clovers -= 1;
+        self.world.bonuses.lucky.insert(h);
+        true
+    }
+
+    /// Lucky heroes stay knocked out: their KO meter is held at the maximum (`0x49b9c0` forces 300
+    /// on every KO change while the flag is set) [bin].
+    fn hold_lucky_heroes(&mut self) {
+        let lucky: Vec<usize> = self.world.bonuses.lucky.iter().copied().collect();
+        for h in lucky {
+            let Some(hero) = self.actions.heroes.get_mut(&h) else { continue };
+            if matches!(hero.state, Some(NpcState::KnockedOut { .. })) {
+                hero.ko_meter = KO_METER_MAX;
+            } else {
+                // Woken by a teammate or dead by other means: the flag is gone **[inf]**.
+                self.world.bonuses.lucky.remove(&h);
+            }
+        }
+    }
+
+    /// End of the mission (`FUN_004e3260` → `FUN_004a05a0` for each lucky hero): the flag is
+    /// cleared, the KO meter reset and the hero gets `CLOVER_RESTORED_HEALTH` back.
+    pub fn restore_lucky_heroes(&mut self) {
+        let lucky: Vec<usize> = std::mem::take(&mut self.world.bonuses.lucky).into_iter().collect();
+        for h in lucky {
+            if let Some(hero) = self.actions.heroes.get_mut(&h) {
+                hero.ko_meter = 0;
+                hero.health = CLOVER_RESTORED_HEALTH;
+                hero.state = Some(NpcState::Active);
+            }
+        }
     }
 }
 

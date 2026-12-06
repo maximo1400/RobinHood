@@ -363,6 +363,7 @@ impl ScriptRuntime {
                     (target, hero, "ActivatedByHeal", None)
                 }
                 crate::world::TargetEvent::Interact { target, hero, kind } => {
+                    scene.play_hero_action(hero, kind.hero_action());
                     let fb = (kind == crate::world::TargetInteractKind::Search)
                         .then_some("ActivatedBySearch");
                     (target, hero, kind.script_handler(), fb)
@@ -616,6 +617,12 @@ impl ScriptRuntime {
             if let Some(s) = e.sprite {
                 let held = e.ai_locked || e.scripted || e.moving.is_some() || !e.present() || e.dead || e.ko || e.tied;
                 scene.ai.set_locked(s, held);
+                scene.ai.set_invisible(s, e.invisible);
+                if let Some(p) = e.path.map(usize::from).filter(|&p| scene.ai.patrol_path(s) != Some(p)) {
+                    let mut ai = std::mem::take(&mut scene.ai);
+                    ai.set_patrol_path(scene, s, p);
+                    scene.ai = ai;
+                }
             }
         }
         // Alert level / AI state natives (#121–#126) read what the AI is doing.

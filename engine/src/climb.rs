@@ -51,6 +51,25 @@ const SPEED_DROP: f32 = 20.0;
 const SPEED_HOP: f32 = 8.0;
 /// Height difference that makes a kind-0 jump a climb/drop instead of a hop (`FUN_0049dbc0`).
 const BIG_STEP: i32 = 60;
+/// Distance below the top doorway where the climb up ends and the get-off anim starts: the element 0x14
+/// / 0x23 "climb up to the doorway" carries a stop distance `+4` of 60.0 for a climbing wall
+/// (`FUN_0046a000`, `0x46a4fa`) and 45.0 for a ladder (`FUN_00469770`, `0x469a49`) **[bin]**.
+pub const WALL_TOP_REACH: f32 = 60.0;
+pub const LADDER_TOP_REACH: f32 = 45.0;
+
+/// Top-stop reach of lift `kind` (2 ladder, 3 climbing wall).
+fn top_reach(kind: u8) -> f32 {
+    if kind == 3 { WALL_TOP_REACH } else { LADDER_TOP_REACH }
+}
+
+/// `door` moved `d` px toward `inner` (down the shaft from a top stop).
+fn toward(door: Vec2, inner: Vec2, d: f32) -> Vec2 {
+    let l = dist(door, inner);
+    if l < 1e-3 {
+        return door;
+    }
+    (door.0 + (inner.0 - door.0) / l * d, door.1 + (inner.1 - door.1) / l * d)
+}
 
 /// A lift shaft the character is in.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -64,7 +83,10 @@ pub struct Shaft {
 enum Phase {
     /// Move to `to` with stride steps; `mode2`: one frame per tick; `dir`: fixed facing.
     Walk { anim: u16, to: Vec2, mode2: bool, dir: Option<u8> },
-    /// Play once in place (or sliding from `from` to `to` over the anim).
+    /// Play once at `from`; the character is set on `to` when playback reaches the group's key frame
+    /// (`RhsGroup::unk`). The wall get-off 22 / jump pull-up 27 (key 4) start 60 px below the ledge
+    /// and their frames 3 → 4 line up exactly once the feet move onto the ledge; the top mounts 24 / 37
+    /// (key 5) do the reverse **[data + inf: the key-frame move itself is not traced in Game.exe]**.
     Play { anim: u16, dir: u8, from: Vec2, to: Vec2 },
     /// Straight flight over `ticks` (anim held on its last frame), lifted by an arc of `arc` px.
     Fly { anim: u16, dir: u8, from: Vec2, to: Vec2, ticks: u32, arc: f32 },
@@ -293,6 +315,9 @@ pub fn prepare(m: &mut Mover, nav: &NavMesh, table: &AnimTable) {
         return;
     }
     m.climb.shaft = m.area.and_then(|a| shaft_of(nav, a));
+    if m.climb.at_link.is_none() {
+        wall_top_reached(m, nav);
+    }
     let Some(k) = m.climb.at_link.take() else { return };
     if k + 1 >= m.path.len() || m.next != k + 1 {
         return;
@@ -340,6 +365,8 @@ pub fn prepare(m: &mut Mover, nav: &NavMesh, table: &AnimTable) {
                 }
             };
             let play = |anim: u16, at: Vec2| Phase::Play { anim, dir: up_dir, from: at, to: at };
+            // Where the climb up ends below a top stop (and a top mount lets go), see `top_reach`.
+            let below_top = toward(door, inner, top_reach(kind));
             match (from_a, bottom) {
                 (true, true) => {
                     ph.push(Phase::Walk { anim: mv, to: door, mode2: false, dir: None });
@@ -360,12 +387,32 @@ pub fn prepare(m: &mut Mover, nav: &NavMesh, table: &AnimTable) {
                 (true, false) => {
                     ph.push(Phase::Walk { anim: mv, to: door, mode2: false, dir: None });
                     if has(mount_top) {
-                        ph.push(play(mount_top, door));
+                        // 24 / 37: kneel at the edge, then (key frame) hang `top_reach` below it.
+                        ph.push(Phase::Play { anim: mount_top, dir: up_dir, from: door, to: below_top });
+                        ph.push(switch(None));
+                        if dist(door, p1) > dist(door, below_top) + 0.5 {
+                            ph.push(climb(down, p1));
+                        }
+                    } else {
+                        ph.push(switch(None));
+                        ph.push(climb(down, p1));
                     }
+                }
+                (false, false) if kind == 3 && has(off_top) => {
+                    // Wall: climb to 60 px below the ledge (usually done already by `wall_top_reached`),
+                    // then 22 pulls up and steps onto the doorway at its key frame (`FUN_0046a000`).
+                    let here = m.pos;
+                    let start = if dist(here, door) > dist(below_top, door) + 0.5 { below_top } else { here };
+                    if start != here {
+                        ph.push(climb(up, start));
+                    }
+                    ph.push(Phase::Play { anim: off_top, dir: up_dir, from: start, to: door });
                     ph.push(switch(None));
-                    ph.push(climb(down, p1));
+                    ph.push(Phase::Walk { anim: mv, to: p1, mode2: false, dir: None });
                 }
                 (false, false) => {
+                    // Ladder: 36's first frame already stands on the top rung, so the climb goes on to
+                    // the doorway (the 45 px stop of `FUN_00469770` makes the same 22 px step).
                     ph.push(climb(up, door));
                     if has(off_top) {
                         ph.push(play(off_top, door));
@@ -405,6 +452,28 @@ pub fn prepare(m: &mut Mover, nav: &NavMesh, table: &AnimTable) {
     m.climb.transit = Some(Transit { link: li, kind: link.kind, end_idx: k + 1, end: m.path[k + 1], phases: ph.into(), started: false, elapsed: 0 });
 }
 
+/// Climbing up a wall shaft toward a top stop: once the climber is `WALL_TOP_REACH` below the doorway,
+/// start the crossing there (as if the link point was reached), so that the get-off anim 22 begins at
+/// the height Game.exe stops the climb (`FUN_0046a000`, stop distance 60).
+fn wall_top_reached(m: &mut Mover, nav: &NavMesh) {
+    let Some(shaft) = m.climb.shaft else { return };
+    if shaft.kind != 3 || m.next + 1 >= m.path.len() || !m.is_moving() {
+        return;
+    }
+    let pt = m.path[m.next];
+    let Some(link) = pt.link.and_then(|li| nav.links.get(li)) else { return };
+    let (Some(door), LinkKind::Lift { kind: 3 }) = (link.door, link.kind) else { return };
+    // Leaving the shaft through a top stop (the point is the shaft's inner end of the link).
+    if Some(pt.area) != m.area || link.b.area != pt.area || is_bottom(link.stop, door, link.b.pos) {
+        return;
+    }
+    let d = dist(m.pos, door);
+    if d <= WALL_TOP_REACH + 0.5 && dist(pt.pos, door) < d {
+        m.climb.at_link = Some(m.next);
+        m.next += 1;
+    }
+}
+
 /// One tick of the current transition. Returns false when there is none.
 pub fn step(m: &mut Mover, obj: &RhsObject, table: &AnimTable) -> bool {
     let Some(mut t) = m.climb.transit.take() else { return false };
@@ -412,10 +481,22 @@ pub fn step(m: &mut Mover, obj: &RhsObject, table: &AnimTable) -> bool {
         let Some(&phase) = t.phases.front() else {
             // Done: stand on the far end and carry on along the path.
             let end = t.end;
-            m.pos = end.pos;
+            // A top mount lets go below the shaft's inner point: keep that spot and climb on down from
+            // the next path point instead of snapping back up.
+            let past = matches!(t.kind, LinkKind::Lift { kind: 2 | 3 })
+                && m.area == Some(end.area)
+                && m.path.get(t.end_idx) == Some(&end)
+                && t.end_idx + 1 < m.path.len()
+                && dist(m.pos, end.pos) > 0.5
+                && dist(m.pos, m.path[t.end_idx + 1].pos) < dist(end.pos, m.path[t.end_idx + 1].pos);
+            if !past {
+                m.pos = end.pos;
+            }
             m.area = Some(end.area);
             m.layer = end.layer;
-            m.next = if m.path.get(t.end_idx) == Some(&end) {
+            m.next = if past {
+                t.end_idx + 1
+            } else if m.path.get(t.end_idx) == Some(&end) {
                 t.end_idx
             } else {
                 // Re-ordered mid-crossing: the new path was planned from `end` (`Mover::plan_from`), so
@@ -462,10 +543,21 @@ pub fn step(m: &mut Mover, obj: &RhsObject, table: &AnimTable) -> bool {
             Phase::Play { from, to, .. } => {
                 let total = m.group_ticks(obj).max(1);
                 t.elapsed += 1;
-                let f = (t.elapsed as f32 / total as f32).min(1.0);
-                m.pos = (from.0 + (to.0 - from.0) * f, from.1 + (to.1 - from.1) * f);
                 m.play_tick(obj, true);
-                t.elapsed as u64 >= total
+                let key = obj.groups.get(m.group).map_or(0, |g| g.unk as usize);
+                let done = t.elapsed as u64 >= total;
+                let moved = done || m.frame >= key;
+                m.pos = if moved { to } else { from };
+                // Moved onto the ledge (or off it): the layer change that follows takes effect now, so the
+                // wall in front of the shaft does not hide the rest of the anim **[inf]**.
+                if moved
+                    && from != to
+                    && let Some(&Phase::Switch { area, layer, .. }) = t.phases.get(1)
+                {
+                    m.area = Some(area);
+                    m.layer = layer;
+                }
+                done
             }
             Phase::Fly { from, to, ticks, arc, .. } => {
                 t.elapsed += 1;
@@ -669,6 +761,55 @@ mod tests {
             let g = run(&nav, &s, ground, upper, Caps::NPC).unwrap();
             assert!(anim_seq(&g).contains(&anims::LADDER[1]));
         }
+    }
+
+    /// Lincoln's climbing walls (lift type 3, top stops type 6): the climb up ends `WALL_TOP_REACH`
+    /// below the doorway, 22 starts there and steps onto the doorway at its key frame (4); going down,
+    /// 24 kneels at the doorway and lets go to the same hang point, and 21 climbs on down from there.
+    #[test]
+    fn wall_climb_stops_below_the_ledge() {
+        let (Some(nav), Some(robin)) = (level("lincoln"), character("RobinHood")) else { return };
+        let (b, t) = nav
+            .links
+            .iter()
+            .filter(|l| l.kind == (LinkKind::Lift { kind: 3 }) && l.stop == 5)
+            .find_map(|b| nav.links.iter().find(|t| t.kind == b.kind && t.stop != 5 && t.b.area == b.b.area).map(|t| (b, t)))
+            .unwrap();
+        let door = t.door.unwrap();
+        let table = AnimTable::new(&robin);
+        let key = |anim: u16| robin.groups[table.group(&robin, anim, 0).unwrap()].unk as usize;
+        assert_eq!((key(anims::WALL[2]), key(anims::WALL[3])), (4, 5));
+        let ground = (near(&nav, b.a.area, b.a.pos), b.a.area);
+        let upper = (near(&nav, t.a.area, t.a.pos), t.a.area);
+        let up = run(&nav, &robin, ground, upper, Caps::ALL).unwrap();
+        assert!(subseq(&anim_seq(&up), &anims::WALL[..3]), "wall up: {:?}", anim_seq(&up));
+        let off: Vec<&Tick> = up.iter().filter(|x| x.anim == anims::WALL[2]).collect();
+        let d0 = dist(off[0].pos, door);
+        assert!((d0 - WALL_TOP_REACH).abs() <= 3.5, "22 starts {d0} px below the ledge");
+        assert!(dist(off.last().unwrap().pos, door) < 0.5, "22 ends on the doorway");
+        // One jump of the feet, no slide.
+        let moves = off.windows(2).filter(|w| dist(w[0].pos, w[1].pos) > 0.1).count();
+        assert_eq!(moves, 1);
+        assert_eq!(up.last().unwrap().layer, nav.areas[t.a.area].layer);
+
+        let down = run(&nav, &robin, upper, ground, Caps::ALL).unwrap();
+        assert!(subseq(&anim_seq(&down), &anims::WALL[3..]), "wall down: {:?}", anim_seq(&down));
+        let mount: Vec<&Tick> = down.iter().filter(|x| x.anim == anims::WALL[3]).collect();
+        assert!(dist(mount[0].pos, door) < 0.5);
+        let hang = mount.last().unwrap().pos;
+        assert!((dist(hang, door) - WALL_TOP_REACH).abs() < 0.5);
+        // Climbing down never goes back up toward the ledge (no snap to the shaft's inner point).
+        let first_down = down.iter().position(|x| x.anim == anims::WALL[4]).unwrap();
+        let mut last = dist(hang, door);
+        for x in &down[first_down..] {
+            if x.anim != anims::WALL[4] {
+                break;
+            }
+            let d = dist(x.pos, door);
+            assert!(d + 0.01 >= last, "climbed back up: {d} < {last}");
+            last = d;
+        }
+        assert_eq!(down.last().unwrap().layer, nav.areas[b.a.area].layer);
     }
 
     #[test]

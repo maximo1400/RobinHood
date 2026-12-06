@@ -563,6 +563,8 @@ impl GameFlow {
         let won = rt.host.blazons.values().filter(|&&v| v).count();
         c.blazons += i32::try_from(won.saturating_sub(self.blazons_taken)).unwrap_or(0);
         self.blazons_taken = won;
+        // Clovers picked up or spent in the mission (campaign value 0).
+        c.clovers = scene.world.bonuses.clovers;
         rt.host.hq = HqLink {
             in_hq: link.in_hq,
             chosen: link.chosen,
@@ -996,6 +998,71 @@ pub fn party_down(scene: &Scene, script: Option<&ScriptRuntime>) -> bool {
     !states.is_empty() && states.iter().all(|&d| d)
 }
 
+/// Body hit box around a character's feet, intersected with its drawn frame: a standing figure is
+/// about 28×70 px, a lying one about 60×30 px. The frame rectangle alone also covers empty space,
+/// weapons and shadows, so a corpse's frame swallowed the cursor over a live enemy next to it
+/// (playtest) **[inf: sizes measured on the soldier / hero frames]**.
+const BODY_HALF_W: f32 = 14.0;
+const BODY_ABOVE: f32 = 64.0;
+const BODY_BELOW: f32 = 6.0;
+const LYING_HALF_W: f32 = 32.0;
+const LYING_ABOVE: f32 = 26.0;
+const LYING_BELOW: f32 = 8.0;
+
+/// Pick priority: standing hostile NPCs and standing heroes first, then other standing NPCs, then
+/// bodies (knocked out, tied, dead, netted).
+fn pick_tier(scene: &Scene, i: usize) -> u8 {
+    if let Some(h) = scene.actions.heroes.get(&i) {
+        return if h.down() || h.netted.is_some() { 1 } else { 3 };
+    }
+    match scene.actions.npcs.get(&i) {
+        Some(n) if n.down() || n.tied || n.netted.is_some() => 1,
+        Some(_) if scene.is_hostile_npc(i) => 3,
+        Some(_) => 2,
+        None => 0,
+    }
+}
+
+/// True if map point `p` lies on character `i`'s body (frame rectangle ∩ body box at the feet).
+pub fn on_body(scene: &Scene, i: usize, p: (f32, f32), tick: u64) -> bool {
+    let Some(s) = scene.sprites.get(i) else { return false };
+    if s.hidden || !crate::scene::sprite_contains_point(s, &scene.frame_sizes, p, tick, crate::scene::PICK_TOLERANCE) {
+        return false;
+    }
+    let lying = pick_tier(scene, i) == 1;
+    let (hw, above, below) = if lying {
+        (LYING_HALF_W, LYING_ABOVE, LYING_BELOW)
+    } else {
+        (BODY_HALF_W, BODY_ABOVE, BODY_BELOW)
+    };
+    let f = scene.feet_of(i);
+    (p.0 - f.0).abs() <= hw && p.1 >= f.1 - above && p.1 <= f.1 + below
+}
+
+/// Character under map point `p` for the cursor and clicks: the highest [`pick_tier`] among those
+/// whose body covers `p` (a live enemy beats the corpse he stands on), then the front-most.
+pub fn pick_character(scene: &Scene, p: (f32, f32), tick: u64) -> Option<usize> {
+    scene
+        .actions
+        .heroes
+        .keys()
+        .chain(scene.actions.npcs.keys())
+        .copied()
+        .filter(|&i| !scene.actions.npcs.get(&i).is_some_and(|n| n.carried_by.is_some()))
+        .filter(|&i| on_body(scene, i, p, tick))
+        .max_by_key(|&i| (pick_tier(scene, i), scene.sprites[i].sort_y_at(tick), i))
+}
+
+/// Hero picked at `p` ([`pick_character`]).
+pub fn pick_hero(scene: &Scene, p: (f32, f32), tick: u64) -> Option<usize> {
+    pick_character(scene, p, tick).filter(|i| scene.actions.heroes.contains_key(i))
+}
+
+/// NPC (or body) picked at `p` ([`pick_character`]).
+pub fn pick_npc(scene: &Scene, p: (f32, f32), tick: u64) -> Option<usize> {
+    pick_character(scene, p, tick).filter(|i| scene.actions.npcs.contains_key(i))
+}
+
 /// Context cursor for the map point `p` (map pixels): what a click there would do for the selected
 /// heroes. `armed` = order armed by G/H/J. HUD hits are checked by the caller **[inf: the original
 /// cursor modes, `notes/hud-menus.md`]**.
@@ -1027,7 +1094,7 @@ pub fn context_cursor(
             CursorKind::Cancel
         };
     }
-    if let Some(h) = scene.hero_at(p, tick) {
+    if let Some(h) = pick_hero(scene, p, tick) {
         // Heal armed (item 16): any hero, the healer included (`FUN_004df550`, target pick mode 0x10).
         if armed == Some(Order::Heal)
             && let Some(healer) = scene.armed_hero(selected, Order::Heal)
@@ -1057,7 +1124,7 @@ pub fn context_cursor(
         return CursorKind::SelectHero(slot);
     }
     let lead = selected.first().copied();
-    if let Some(v) = scene.npc_at(p, tick) {
+    if let Some(v) = pick_npc(scene, p, tick) {
         let Some(h) = lead else {
             return CursorKind::Default;
         };
@@ -1120,8 +1187,13 @@ pub fn context_cursor(
         Some(_) => return CursorKind::Cancel,
         None => {}
     }
-    if scene.scroll_at_tick(p, tick).is_some() || scene.bonus_at_tick(p, tick).is_some() {
+    if scene.scroll_at_tick(p, tick).is_some() {
         return CursorKind::Interact;
+    }
+    // A bonus the hero sent (the first selected) cannot take (`FUN_004a78c0`) is refused **[inf]**.
+    if let Some(b) = scene.bonus_at_tick(p, tick) {
+        let ok = selected.first().is_some_and(|&h| scene.can_collect_bonus(h, b));
+        return if ok { CursorKind::Interact } else { CursorKind::Cancel };
     }
     if let Some(ti) = scene.target_at_tick(p, tick) {
         if selected.iter().any(|&h| scene.target_interact_kind(h, ti).is_some()) {
@@ -1728,9 +1800,7 @@ mod tests {
             .find(|&(&v, n)| !n.down() && scene.is_hostile_npc(v))
         {
             let f = scene.feet_of(v);
-            if scene.npc_at((f.0, f.1 - 20.0), 0) == Some(v)
-                && scene.hero_at((f.0, f.1 - 20.0), 0).is_none()
-            {
+            if pick_npc(&scene, (f.0, f.1 - 20.0), 0) == Some(v) {
                 let c = context_cursor(&scene, &hud, &[h], None, (f.0, f.1 - 20.0), 0);
                 assert!(
                     matches!(c, CursorKind::Attack | CursorKind::AttackRed),
@@ -1813,6 +1883,45 @@ mod tests {
         assert_eq!(s.slot_order(robin, 0), Some(Order::Shoot));
     }
 
+    /// A corpse lying on / next to a live enemy never steals the cursor: picking prefers living,
+    /// hostile, standing characters (playtest: the attack cursor was displaced by a body).
+    #[test]
+    fn picking_prefers_the_live_enemy_over_a_corpse_in_front() {
+        let Some(gd) = crate::gamedata::test_game_data() else {
+            return;
+        };
+        let mut scene = Scene::load(&gd, "H01_Lin_VL").unwrap();
+        let mut live: Vec<usize> = scene
+            .actions
+            .npcs
+            .iter()
+            .filter(|&(&v, n)| !n.down() && scene.is_hostile_npc(v) && !scene.sprites[v].hidden)
+            .map(|(&v, _)| v)
+            .collect();
+        live.sort_unstable();
+        let Some((&v, rest)) = live.split_first() else { return };
+        let Some(&b) = rest.first() else { return };
+        // Kill `b` and move it just in front of `v` (larger y sorts in front).
+        scene.actions.npcs.get_mut(&b).unwrap().state = crate::actions::NpcState::Dead;
+        let (fv, fb) = (scene.feet_of(v), scene.feet_of(b));
+        let d = ((fv.0 - fb.0 + 6.0) as i32, (fv.1 - fb.1 + 4.0) as i32);
+        let sb = &mut scene.sprites[b];
+        sb.origin = (sb.origin.0 + d.0, sb.origin.1 + d.1);
+        sb.pos = (sb.pos.0 + d.0, sb.pos.1 + d.1);
+        sb.sort_y += d.1;
+        if let Some(m) = sb.motion.as_deref_mut() {
+            m.pos = (m.pos.0 + d.0 as f32, m.pos.1 + d.1 as f32);
+        }
+        for dy in [8.0, 20.0, 40.0] {
+            let p = (fv.0, fv.1 - dy);
+            if on_body(&scene, v, p, 0) {
+                assert_eq!(pick_character(&scene, p, 0), Some(v), "dy {dy}: the live enemy must win");
+            }
+        }
+        // Far above the standing enemy's body box nothing is picked even inside his frame.
+        assert!(!on_body(&scene, v, (fv.0 + BODY_HALF_W + 2.0, fv.1 - 30.0), 0));
+    }
+
     #[test]
     fn context_cursor_accepts_sword_only_heroes() {
         let Some(gd) = crate::gamedata::test_game_data() else {
@@ -1830,8 +1939,7 @@ mod tests {
                     && scene.is_hostile_npc(v)
                     && scene.can_order(h, Order::Punch, v).is_err()
                     && scene.can_order(h, Order::Sword, v).is_ok()
-                    && scene.npc_at(p, 0) == Some(v)
-                    && scene.hero_at(p, 0).is_none())
+                    && pick_npc(&scene, p, 0) == Some(v))
                 .then_some(p)
             })
             .expect("no visible standing sword target for Friar Tuck");
@@ -2139,7 +2247,7 @@ mod tests {
                     && !h01.is_hostile_npc(v)
                     && {
                         let f = h01.feet_of(v);
-                        h01.npc_at((f.0, f.1 - 15.0), 0) == Some(v)
+                        pick_npc(&h01, (f.0, f.1 - 15.0), 0) == Some(v)
                     }
             })
             .map(|(&v, _)| v);

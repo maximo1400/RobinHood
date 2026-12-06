@@ -21,7 +21,7 @@ use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 pub const SAVE_MAGIC: &[u8; 6] = b"RHSAV\0";
-pub const SAVE_VERSION: u16 = 9;
+pub const SAVE_VERSION: u16 = 10;
 
 /// Lightweight metadata stored in the uncompressed save header for slot listings.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -796,7 +796,11 @@ fn write_world_objects(w: &mut BinWriter, wo: &crate::world::WorldObjects) {
     w.vec(&wo.bonuses.bonuses, |w, b| {
         w.bool(b.collected);
         w.opt(b.sprite.as_ref(), |w, &sp| w.usize(sp));
+        w.u16(b.value);
     });
+    w.i32(wo.bonuses.clovers);
+    let lucky: Vec<usize> = wo.bonuses.lucky.iter().copied().collect();
+    w.vec(&lucky, |w, &h| w.usize(h));
     w.opt(wo.bonuses.pending.as_ref(), |w, &(h, bi)| {
         w.usize(h);
         w.usize(bi);
@@ -876,7 +880,10 @@ fn read_world_objects(r: &mut BinReader<'_>, wo: &mut crate::world::WorldObjects
     for b in &mut wo.bonuses.bonuses {
         b.collected = r.bool()?;
         b.sprite = r.opt(|r| r.usize())?;
+        b.value = r.u16()?;
     }
+    wo.bonuses.clovers = r.i32()?;
+    wo.bonuses.lucky = r.vec(|r| r.usize())?.into_iter().collect();
     wo.bonuses.pending = r.opt(|r| Ok((r.usize()?, r.usize()?)))?;
     wo.bonuses.events = r.vec(read_bonus_event)?;
     let action_effects = r.vec(read_bonus_event)?;

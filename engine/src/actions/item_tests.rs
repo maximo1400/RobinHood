@@ -1108,3 +1108,138 @@ fn net_catches_non_stuteley_hero_and_teammate_frees_them() {
     assert!(moved);
 }
 
+
+/// Turn bonus 0 of the mission into `kind`/`value` (a real H02 bonus element) and return its index.
+fn bonus_as(s: &mut Scene, kind: u16, value: u16) -> usize {
+    let b = &mut s.world.bonuses.bonuses[0];
+    (b.kind, b.value, b.collected) = (kind, value, false);
+    0
+}
+
+/// `FUN_004a78c0` → `FUN_004b2420`: an arrow bundle (bonus kind 0 → item 1) only goes to a hero with
+/// the bow slot and room in it; he takes `min(room, amount)` and the rest stays on the ground
+/// (`FUN_0049fbf0`). Nobody else gets it.
+#[test]
+fn bonus_pickup_needs_the_slot_and_room() {
+    let Some(mut s) = scene(false) else { return };
+    if s.world.bonuses.bonuses.is_empty() {
+        return;
+    }
+    let b = bonus_as(&mut s, 0, 5);
+    let no_bow = *s
+        .actions
+        .heroes
+        .iter()
+        .find(|(_, x)| x.stats.as_ref().is_some_and(|st| !st.has_item(ITEM_BOW)))
+        .expect("a hero without the bow")
+        .0;
+    assert!(!s.can_collect_bonus(no_bow, b));
+    assert!(!s.order_collect_bonus(no_bow, b));
+    assert!(!s.pick_up_bonus(no_bow, b));
+
+    let robin = hero(&s, "RobinHood");
+    let slot = s.actions.heroes[&robin].stats.as_ref().unwrap().slots.iter().position(|&i| i == ITEM_BOW).unwrap();
+    let cap = s.actions.heroes[&robin].stats.as_ref().unwrap().ammo[slot];
+    let others: Vec<(usize, [u16; 3])> = s.actions.heroes.iter().map(|(&h, x)| (h, x.ammo)).collect();
+    s.actions.heroes.get_mut(&robin).unwrap().ammo[slot] = cap;
+    assert!(!s.can_collect_bonus(robin, b), "full quiver");
+    s.actions.heroes.get_mut(&robin).unwrap().ammo[slot] = cap - 2;
+    assert!(s.can_collect_bonus(robin, b));
+    assert!(s.pick_up_bonus(robin, b));
+    assert_eq!(s.actions.heroes[&robin].ammo[slot], cap);
+    let left = &s.world.bonuses.bonuses[b];
+    assert!(!left.collected, "the rest stays on the ground");
+    assert_eq!(left.value, 3);
+    for (h, ammo) in others.into_iter().filter(|&(h, _)| h != robin) {
+        assert_eq!(s.actions.heroes[&h].ammo, ammo, "hero {h} got some of Robin's bonus");
+    }
+    // Empty quiver: the remaining 3 are all taken and the bonus goes.
+    s.actions.heroes.get_mut(&robin).unwrap().ammo[slot] = 0;
+    assert!(s.pick_up_bonus(robin, b));
+    assert_eq!(s.actions.heroes[&robin].ammo[slot], 3);
+    assert!(s.world.bonuses.bonuses[b].collected);
+}
+
+/// Clover pickup (`0x497989`: `FUN_00450b60(0, value)`), refused at 10 (`FUN_004a78c0`).
+#[test]
+fn clover_pickup_counts_and_caps() {
+    let Some(mut s) = scene(false) else { return };
+    if s.world.bonuses.bonuses.is_empty() {
+        return;
+    }
+    let b = bonus_as(&mut s, 10, 1);
+    let robin = hero(&s, "RobinHood");
+    s.world.bonuses.clovers = crate::world::bonuses::CLOVER_CAP;
+    assert!(!s.can_collect_bonus(robin, b));
+    s.world.bonuses.clovers = 3;
+    assert!(s.pick_up_bonus(robin, b));
+    assert_eq!(s.clovers(), 4);
+    assert!(s.world.bonuses.bonuses[b].collected);
+    // The script queue still sees the pickup; the gameplay queue does not apply it twice.
+    assert!(s.world.bonuses.drain_action_effects().is_empty());
+}
+
+/// `0x49fa20`: a lethal blow on a named hero spends a clover, leaves him at 5 health and knocked
+/// out with the KO meter held at 300; further lethal blows do nothing. Without a clover he dies.
+#[test]
+fn clover_saves_a_named_hero_from_a_lethal_blow() {
+    let Some(mut s) = scene(false) else { return };
+    let robin = hero(&s, "RobinHood");
+    assert!(s.actions.heroes[&robin].stats.as_ref().unwrap().named);
+    s.world.bonuses.clovers = 1;
+    let lethal = Hit { health: 1000, ko: 0 };
+    s.on_hero_hit(robin, None, lethal);
+    let x = &s.actions.heroes[&robin];
+    assert!(matches!(x.state, Some(NpcState::KnockedOut { .. })), "{:?}", x.state);
+    assert_eq!(x.health, super::items::CLOVER_HEALTH);
+    assert_eq!(s.clovers(), 0);
+    assert!(s.hero_lucky(robin));
+    let (mut t, mut seen) = (s.actions.now, vec![vec![]]);
+    run(&mut s, &mut t, 400, &[robin], &mut seen);
+    assert!(matches!(s.actions.heroes[&robin].state, Some(NpcState::KnockedOut { .. })));
+    assert_eq!(s.actions.heroes[&robin].ko_meter, KO_METER_MAX);
+    s.on_hero_hit(robin, None, lethal);
+    assert!(matches!(s.actions.heroes[&robin].state, Some(NpcState::KnockedOut { .. })), "lucky hero died");
+    // Mission end (`FUN_004a05a0`): flag cleared, 50 health.
+    s.restore_lucky_heroes();
+    assert!(!s.hero_lucky(robin));
+    assert_eq!(s.actions.heroes[&robin].health, super::items::CLOVER_RESTORED_HEALTH);
+    // No clover left: the next named hero dies.
+    let other = *s.actions.heroes.keys().find(|&&h| h != robin).unwrap();
+    s.on_hero_hit(other, None, lethal);
+    assert_eq!(s.actions.heroes[&other].state, Some(NpcState::Dead));
+}
+
+/// Clovers, lucky heroes and partly taken bonuses survive a mission save.
+#[test]
+fn clovers_and_partial_bonuses_round_trip_through_the_save() {
+    let Some(mut s) = scene(false) else { return };
+    if s.world.bonuses.bonuses.is_empty() {
+        return;
+    }
+    let robin = hero(&s, "RobinHood");
+    let b = bonus_as(&mut s, 0, 40);
+    let slot = s.actions.heroes[&robin].stats.as_ref().unwrap().slots.iter().position(|&i| i == ITEM_BOW).unwrap();
+    s.actions.heroes.get_mut(&robin).unwrap().ammo[slot] = 0;
+    assert!(s.pick_up_bonus(robin, b));
+    let rest = s.world.bonuses.bonuses[b].value;
+    assert!(rest > 0 && rest < 40);
+    s.world.bonuses.clovers = 2;
+    s.on_hero_hit(robin, None, Hit { health: 1000, ko: 0 });
+    let header = crate::save::SaveHeader {
+        version: crate::save::SAVE_VERSION,
+        mission_name: s.mission_name.clone(),
+        mission_title: String::new(),
+        timestamp_secs: 0,
+        sim_tick: 0,
+        in_campaign: false,
+        difficulty: Default::default(),
+    };
+    let bytes = crate::save::encode_mission_save(&header, &Default::default(), &s, None).unwrap();
+    let mut s2 = scene(false).unwrap();
+    crate::save::decode_mission_save(&bytes).unwrap().restore(&mut s2, None).unwrap();
+    assert_eq!(s2.clovers(), 1);
+    assert!(s2.hero_lucky(robin));
+    assert_eq!(s2.world.bonuses.bonuses[b].value, rest);
+    assert!(!s2.world.bonuses.bonuses[b].collected);
+}

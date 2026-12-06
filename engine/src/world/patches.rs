@@ -45,7 +45,8 @@ pub struct PatchSystem {
     pub mask_enabled: Vec<bool>,
     /// Enabled flag per `Level::obstacles` (`WOAW`) entry.
     pub obstacle_enabled: Vec<bool>,
-    /// Enabled/open flag per flat `FARM` door (`GetGate(i)`).
+    /// Door trigger activation per flat `FARM` door (`GetGate(i)`, `SetDoorActivation` #191).
+    /// Not a passability switch: see [`Self::set_gate_open`].
     pub door_enabled: Vec<bool>,
     /// Current lock flags `[+0x8c, +0x8d, +0x8e, +0x8f]` per flat `FARM` door.
     pub door_flags: Vec<[bool; 4]>,
@@ -113,13 +114,8 @@ impl PatchSystem {
             });
         }
         sys.rebind_sprites(sprites);
-        for p in &sys.patches {
-            for &d in &p.doors {
-                if let Some(slot) = sys.door_enabled.get_mut(d as usize) {
-                    *slot = p.active;
-                }
-            }
-        }
+        // A patch never enables or disables its doors: toggling it only swaps their lock flags
+        // (`FUN_0054fe10` -> `FUN_0051b660`), so every door starts passable per its own flags.
         sys.sync_all(sprites, nav);
         sys
     }
@@ -162,15 +158,12 @@ impl PatchSystem {
         let doors = p.doors.clone();
         for d in doors {
             let di = d as usize;
-            if let Some(slot) = self.door_enabled.get_mut(di) {
-                *slot = active;
-            }
             if changed && di < self.door_flags.len() && di < self.door_alt_flags.len() {
-                // `FUN_0051b660` (called by `0x54fe3d`): swap `+0x8c..+0x8f` with `+0x90..+0x93`.
+                // `FUN_0054fe10` (called by `0x54fe3d`) runs `FUN_0051b660` on each door: swap
+                // `+0x8c..+0x8f` with `+0x90..+0x93`. Nothing else about the door changes.
                 std::mem::swap(&mut self.door_flags[di], &mut self.door_alt_flags[di]);
             }
             if let Some(n) = &mut nav {
-                n.set_door_enabled(di, active);
                 if let Some(&flags) = self.door_flags.get(di) {
                     n.set_door_flags(di, flags);
                 }
@@ -224,20 +217,21 @@ impl PatchSystem {
         true
     }
 
-    /// Open or close a `FARM` gate/door directly (`SetDoorActivation`, #191).
+    /// `SetDoorActivation` (#191, `FUN_005787f0`): sets `*(door+0xac)+0x34`, the active flag of the
+    /// door's own trigger sector (a 0x5c-byte `FUN_0057ed80` object built by the FARM loader
+    /// `FUN_0051b2a0`, back-pointer at +0x58). The door traversal test (`0x51abe0`) never reads it,
+    /// so this does **not** open or close the door for pathfinding **[C, bin]**; scripts use it to
+    /// stop a door's automatic trigger when they drive a cutaway themselves (H02 `prison02`).
     pub fn set_gate_open(
         &mut self,
         gate_idx: usize,
         open: bool,
-        nav: Option<&mut NavMesh>,
+        _nav: Option<&mut NavMesh>,
     ) -> bool {
         let Some(slot) = self.door_enabled.get_mut(gate_idx) else {
             return false;
         };
         *slot = open;
-        if let Some(n) = nav {
-            n.set_door_enabled(gate_idx, open);
-        }
         true
     }
 
@@ -322,9 +316,6 @@ impl PatchSystem {
             self.apply_sprite(i, sprites);
         }
         if let Some(n) = nav {
-            for (d, &open) in self.door_enabled.iter().enumerate() {
-                n.set_door_enabled(d, open);
-            }
             for (d, &flags) in self.door_flags.iter().enumerate() {
                 n.set_door_flags(d, flags);
             }

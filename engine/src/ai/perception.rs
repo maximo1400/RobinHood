@@ -65,6 +65,9 @@ impl Plane {
     }
 }
 
+/// Shortest ground chord (px) through a prism footprint that blocks sight **[inf]**.
+pub const MIN_CHORD: f32 = 4.0;
+
 /// A WOAW sight obstacle as a prism: ground polygon, bottom and top planes.
 #[derive(Debug, Clone)]
 pub struct Prism {
@@ -145,6 +148,12 @@ impl Prism {
             return false;
         }
         let Some((t0, t1)) = self.clip((a[0], a[1]), (b[0], b[1])) else { return false };
+        // A sight line that only grazes a footprint corner does not block: H01's platform edge runs
+        // 0.8 px inside a rotated wall corner (a ~3 px chord), which hid every body on that walkway
+        // **[inf]** (`FUN_004f0230`'s exact edge rule is not traced).
+        if (t1 - t0) * (b[0] - a[0]).hypot(b[1] - a[1]) < MIN_CHORD {
+            return false;
+        }
         // Along the segment z, bottom and top are linear in t: z − bottom > 0 and top − z > 0.
         let at = |t: f32| {
             let (x, y, z) = (a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t);
@@ -317,7 +326,7 @@ where
     if (a[2] > 0.0 && b[2] < 0.0) || (a[2] < 0.0 && b[2] > 0.0) {
         return false;
     }
-    !prisms.iter().enumerate().any(|(k, p)| enabled(k) && p.blocks(a, b)) && !extra.iter().any(|p| p.blocks(a, b))
+    !prisms.iter().enumerate().any(|(k, p)| p.blocks(a, b) && enabled(k)) && !extra.iter().any(|p| p.blocks(a, b))
 }
 
 /// Line of sight between two 3D points through all prisms (`FUN_004eff80` / `FUN_004f0230`).

@@ -308,7 +308,7 @@ mod tests {
     }
 
     #[test]
-    fn toggling_gate_and_patch_changes_reachability_masks_and_obstacles() {
+    fn toggling_gate_and_patch_swaps_door_flags_masks_and_obstacles() {
         let Some(gd) = test_game_data() else { return };
         let mut s = Scene::load(&gd, "H01_Lin_VL").unwrap();
         // TUPO[1] = Lincoln - Patch03: doors=[7], cells_on=8, cells_off=23.
@@ -319,28 +319,23 @@ mod tests {
             "single-group patch starts hidden when inactive"
         );
 
-        // Door 7 joins areas on layer 4; when disabled, direct link across door 7 is blocked.
+        // Door 7 joins areas on layer 4. A patch never disables its doors (`FUN_0054fe10` only swaps
+        // lock flags), so door 7 is passable for PCs throughout: flags [pc 0, soldier 1, civ 1, 0].
         let nav = s.nav.as_ref().unwrap();
         let li = nav.door_links[7].expect("door 7 has a nav link");
         let link = &nav.links[li];
         let (a_area, a_pos) = (link.a.area, link.a.pos);
         let (b_area, b_pos) = (link.b.area, link.b.pos);
-        assert!(
-            !nav.links[li].enabled,
-            "door 7 starts disabled with Patch03 inactive"
-        );
-        assert!(
-            nav.find_path(a_area, a_pos, b_area, b_pos)
-                .is_none_or(|p| p.iter().all(|pt| pt.link != Some(li))),
-            "path must not traverse disabled door 7"
-        );
+        assert!(nav.links[li].enabled && nav.is_door_open_for_pc(li));
+        assert_eq!(nav.links[li].door_flags, [false, true, true, false]);
 
-        // ActivatePatch(1): draws Patch03, toggles cells_on/cells_off, and enables door 7.
+        // ActivatePatch(1): draws Patch03, toggles cells_on/cells_off, swaps door 7's lock flags.
         assert!(s.set_patch_active(1, true, 10));
         assert!(s.is_patch_active(1));
         assert!(!s.sprites[sp].hidden);
         let nav = s.nav.as_ref().unwrap();
         assert!(nav.links[li].enabled);
+        assert_eq!(nav.links[li].door_flags, [false; 4], "alternate flags swapped in");
         let path_open = nav
             .find_path(a_area, a_pos, b_area, b_pos)
             .expect("door 7 open -> path exists");
@@ -354,11 +349,10 @@ mod tests {
         assert!(s.world.patches.is_obstacle_enabled(462));
         assert!(!s.world.patches.is_obstacle_enabled(463));
 
-        // Explicitly closing an open PC-passable door via set_gate_open changes reachability.
+        // SetDoorActivation (#191) only toggles the door's trigger sector: reachability is unchanged.
         let (door_idx, ga, g_pos_a, gb, g_pos_b) = {
             let nav = s.nav.as_ref().unwrap();
             (0..s.world.patches.door_enabled.len())
-                .filter(|&d| s.is_gate_open(d))
                 .find_map(|d| {
                     let li = nav.door_links[d]?;
                     if !nav.is_door_open_for_pc(li) {
@@ -371,21 +365,10 @@ mod tests {
                 .expect("at least one open door connecting two distinct areas")
         };
         assert!(s.set_gate_open(door_idx, false));
-        let closed_path = s.nav.as_ref().unwrap().find_path(ga, g_pos_a, gb, g_pos_b);
-        assert!(
-            closed_path.is_none_or(|p| p
-                .iter()
-                .all(|pt| pt.link != s.nav.as_ref().unwrap().door_links[door_idx])),
-            "closing door {door_idx} prevents traversing it"
-        );
+        assert!(!s.is_gate_open(door_idx));
+        assert!(s.nav.as_ref().unwrap().find_path(ga, g_pos_a, gb, g_pos_b).is_some());
         assert!(s.set_gate_open(door_idx, true));
-        assert!(
-            s.nav
-                .as_ref()
-                .unwrap()
-                .find_path(ga, g_pos_a, gb, g_pos_b)
-                .is_some()
-        );
+        assert!(s.is_gate_open(door_idx));
     }
 
     #[test]

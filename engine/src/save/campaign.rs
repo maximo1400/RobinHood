@@ -51,6 +51,8 @@ pub struct CampaignProgress {
     // ---- version 3 ----
     pub defeated: Vec<String>,
     pub blazons: i32,
+    /// Absent in older files (= 0).
+    pub clovers: i32,
     pub strategic: Option<String>,
     pub tactical: Vec<String>,
     pub price: BTreeMap<String, u16>,
@@ -115,6 +117,7 @@ impl CampaignProgress {
                 v
             },
             blazons: c.blazons,
+            clovers: c.clovers,
             strategic: c.strategic.clone(),
             tactical: c.tactical.iter().filter_map(|&i| c.missions.get(i).map(|m| m.id.clone())).collect(),
             price: c.price.iter().map(|(k, &v)| (k.clone(), v)).collect(),
@@ -156,6 +159,7 @@ impl CampaignProgress {
             if self.version >= 3 {
                 c.defeated = self.defeated.iter().cloned().collect();
                 c.blazons = self.blazons;
+                c.clovers = self.clovers;
                 c.strategic = self.strategic.clone();
                 c.tactical = self.tactical.iter().filter_map(|id| c.missions.iter().position(|m| &m.id == id)).collect();
                 c.price = self.price.iter().map(|(k, &v)| (k.clone(), v)).collect();
@@ -203,6 +207,7 @@ pub fn encode_campaign(p: &CampaignProgress) -> String {
     out.push_str(&format!("team = [{}]\n", team.join(", ")));
     out.push_str(&format!("defeated = {}\n", fmt_str_list(&p.defeated)));
     out.push_str(&format!("blazons = {}\n", p.blazons));
+    out.push_str(&format!("clovers = {}\n", p.clovers));
     if let Some(s) = &p.strategic {
         out.push_str(&format!("strategic = {}\n", quote_str(s)));
     }
@@ -312,6 +317,7 @@ pub fn decode_campaign(text: &str) -> Result<CampaignProgress> {
                 "band" => out.band = parse_str_list(val, line_no + 1)?,
                 "lost" => out.lost = parse_str_list(val, line_no + 1)?,
                 "defeated" => out.defeated = parse_str_list(val, line_no + 1)?,
+                "clovers" => out.clovers = val.parse().with_context(|| format!("campaign line {}: invalid clovers", line_no + 1))?,
                 "blazons" => out.blazons = val.parse().with_context(|| format!("campaign line {}: invalid blazons", line_no + 1))?,
                 "strategic" => out.strategic = Some(unquote_str(val)),
                 "tactical" => out.tactical = parse_str_list(val, line_no + 1)?,

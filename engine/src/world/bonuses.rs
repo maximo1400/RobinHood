@@ -12,6 +12,9 @@ use std::rc::Rc;
 pub const BONUS_PICKUP_REACH: f32 = 48.0;
 /// Base animation id on `Characters/BONUS_*.rhs` and `Characters/RELIC_*.rhs`.
 pub const BONUS_BASE_ANIM: u16 = 190;
+/// A four-leaved clover cannot be picked up while the band holds this many (`FUN_004a78c0`: subtype
+/// 0xe refused when campaign counter 0 `> 9`) [bin].
+pub const CLOVER_CAP: i32 = 10;
 
 /// Character `.rhs` stem for a `ZORG` bonus `kind` (`0..=18`, `Game.exe` `0x4a7389` / `0x4e2aa6`).
 pub fn bonus_rhs_stem(kind: u16) -> Option<&'static str> {
@@ -75,7 +78,9 @@ pub enum BonusEffect {
     AddItem { item_id: u32, amount: u16 },
     /// Credit gold to the mission/campaign purse (`FUN_00450b60(1, amount)`): `BONUS_GoldBagsRansom`.
     AddMoney(i32),
-    /// Four-leaved clover (`BONUS_FourLeavedClover`, `FUN_00450b60(0, value)`, cap 10).
+    /// Four-leaved clover (`BONUS_FourLeavedClover`): adds `value` to campaign counter 0
+    /// (`0x497989`: `FUN_00450b60(0, value)`); refused at [`CLOVER_CAP`]. A clover turns a lethal
+    /// blow on a named hero into a knock-out (`0x49fa20`, see `Scene::clover_saves`).
     Clover,
     /// Shield (`BONUS_Shield`, `kind == 11`).
     Shield,
@@ -157,6 +162,15 @@ pub struct BonusSystem {
     /// [`Self::drain_action_effects`]) so script polling never steals pickup effects from hero
     /// inventories.
     pending_action_effects: Vec<BonusEvent>,
+    /// Four-leaved clovers the band holds (campaign counter 0, `+0x94` of the campaign object; read by
+    /// `FUN_00452030(0)`) [bin].
+    pub clovers: i32,
+    /// `(hero, bonus)` walk-to-collect orders that reached their bonus this tick; the scene decides
+    /// what the hero can take (`Scene::pick_up_bonus`).
+    arrived: Vec<(usize, usize)>,
+    /// Heroes saved by a clover (`+0x600` → `+0x16`, `FUN_0049f510`): knocked out with the KO meter
+    /// held at 300 until the end of the mission [bin].
+    pub lucky: std::collections::BTreeSet<usize>,
 }
 
 impl BonusSystem {
@@ -203,6 +217,9 @@ impl BonusSystem {
             pending: None,
             events: Vec::new(),
             pending_action_effects: Vec::new(),
+            clovers: 0,
+            arrived: Vec::new(),
+            lucky: Default::default(),
         }
     }
 
@@ -236,6 +253,30 @@ impl BonusSystem {
             })
             .max_by_key(|&(depth, sprite, _)| (depth, sprite))
             .map(|(_, _, bonus)| bonus)
+    }
+
+    /// Mark bonus `bonus_idx` taken by `hero` whose effect the caller already applied (no
+    /// [`Self::drain_action_effects`] entry; the script event is still queued).
+    pub fn collect_applied(&mut self, hero: usize, bonus_idx: usize, sprites: &mut [Sprite]) -> Option<BonusEvent> {
+        let ev = self.collect_now(hero, bonus_idx, sprites)?;
+        if self.pending_action_effects.last() == Some(&ev) {
+            self.pending_action_effects.pop();
+        }
+        Some(ev)
+    }
+
+    /// The hero took only part of the bonus: `rest` units stay on the ground (`FUN_0049fbf0`: vfunc
+    /// `+0x70(amount − room)`, the element is not removed) [bin].
+    pub fn leave_rest(&mut self, bonus_idx: usize, rest: u16) {
+        if let Some(b) = self.bonuses.get_mut(bonus_idx) {
+            b.value = rest;
+        }
+        self.pending = None;
+    }
+
+    /// Walk-to-collect orders that arrived since the last call.
+    pub fn take_arrivals(&mut self) -> Vec<(usize, usize)> {
+        std::mem::take(&mut self.arrived)
     }
 
     /// Pick up bonus `bonus_idx` immediately with `hero`.
@@ -301,7 +342,8 @@ impl BonusSystem {
             });
         let dist = crate::actions::ground_dist((hx, hy), (b.x as f32, b.y as f32));
         if dist <= BONUS_PICKUP_REACH {
-            self.collect_now(hero, bonus_idx, sprites);
+            self.pending = None;
+            self.arrived.push((hero, bonus_idx));
         } else if !moving {
             self.pending = None;
         }

@@ -539,6 +539,9 @@ pub struct Campaign {
     pub defeated: HashSet<String>,
     /// Coats of arms (campaign value 3, `+0xa0`) towards the active strategic mission.
     pub blazons: i32,
+    /// Four-leaved clovers the band holds (campaign value 0, `+0x94`; `FUN_00450b60(0, n)` on pickup,
+    /// −1 per lethal blow saved by `0x49fa20`, at most 10) [bin].
+    pub clovers: i32,
     /// The active strategic mission (`+0x180`, `FUN_00455f00`).
     pub strategic: Option<String>,
     /// Ambush list (`+0x164`): tactical missions offered through the strategic mission's
@@ -601,6 +604,7 @@ impl Campaign {
             history: Vec::new(),
             defeated: HashSet::new(),
             blazons: 0,
+            clovers: 0,
             strategic: None,
             tactical: Vec::new(),
             price: HashMap::new(),

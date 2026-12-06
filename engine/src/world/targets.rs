@@ -71,6 +71,18 @@ impl TargetInteractKind {
     /// - `0x0010` (`Kick` logs/rocks) → `ActivatedByLever` (all 31 kickable targets in shipped data)
     /// - `0x0004`/`0x0400`/`0x0008`/`0x0100` (`Search`/`Take`/`ArmourHandle`/`Skill17`) →
     ///   `ActivatedByHand`
+    /// Hero action (= animation) id played for this interaction (`FUN_00464b20` order ids).
+    pub fn hero_action(self) -> u16 {
+        match self {
+            Self::Skill17 => 0x55,
+            Self::Kick => 0x6e,
+            Self::Lever => 0x70,
+            Self::Search => 0x6f,
+            Self::Take => 0x74,
+            Self::ArmourHandle => 0x71,
+        }
+    }
+
     pub fn script_handler(self) -> &'static str {
         match self {
             Self::Lever => "ActivatedBySword",

@@ -1288,7 +1288,9 @@ fn unreachable_item_body_checks_and_civilian_alert_guard() {
         s.step(t);
     }
     assert!(matches!(s.npc_state(bs), Some(NpcState::KnockedOut { .. })), "guard woke unreachable body telepathically");
-    assert_eq!(s.ai.npcs[g].main, main_state::DEFAULT);
+    // It still raises the alarm and searches from where it stands (`Ai::body_alarm`), not silently resume.
+    assert_eq!(s.ai.npcs[g].main, main_state::SEEKING);
+    assert_eq!(s.ai.npcs[g].body, None);
 
     // 4. Civilian in RUN_TO_ALERT_SOLDIERS must not overwrite a target guard that became ATTACKING, locked, or disabled.
     let mut s2 = Scene::load(&gd, "H01_Lin_VL").unwrap();
@@ -1535,4 +1537,166 @@ fn dark_lit_zone_extends_night_sight_range() {
         0.0,
         "{mission}: guard at 340px should NOT see hero in unlit darkness (> 300px)"
     );
+}
+
+/// 1v1 sword duel with auto-continue melee (H01 Guard 109, sturdy): the sword-stance turn taking
+/// (`FUN_0047dc00`) lets Robin answer every blow, so he KOs the guard instead of being stun-locked.
+#[test]
+fn auto_melee_duel_turn_taking_hero_wins() {
+    let Some(gd) = test_game_data() else { return };
+    use crate::actions::{ActionEvent, Order};
+    let mut s = Scene::load(&gd, "H01_Lin_VL").unwrap();
+    let Some(g) = s.ai.npc_of(109).filter(|&g| s.ai.npcs[g].role == Role::Guard) else { return };
+    let gs = s.ai.npcs[g].sprite;
+    let h = s.heroes().into_iter().find(|&h| s.sprites[h].label.starts_with("RobinHood")).unwrap();
+    lock_other_npcs(&mut s, &[g]);
+    s.actions.auto_continue_melee = true;
+    s.actions.npcs.get_mut(&gs).unwrap().health = 400;
+    place_rel(&mut s, h, gs, 30.0, (1.0, 0.0));
+    s.order_action(h, Order::Sword, gs).unwrap();
+    let (mut by_hero, mut by_guard, mut ko) = (0, 0, false);
+    for t in 1..=1500 {
+        s.step(t);
+        for e in s.drain_action_events() {
+            match e {
+                ActionEvent::Strike { by, target, .. } if by == h && target == gs => by_hero += 1,
+                ActionEvent::Strike { by, target, .. } if by == gs && target == h => by_guard += 1,
+                ActionEvent::KnockedOut { target, .. } | ActionEvent::Died { target, .. } if target == gs => ko = true,
+                _ => {}
+            }
+        }
+        if ko || s.hero_down(h) {
+            break;
+        }
+    }
+    assert!(ko && !s.hero_down(h), "duel lost: hero strikes {by_hero}, guard strikes {by_guard}");
+    assert!(by_hero > by_guard, "no turn taking: hero {by_hero} vs guard {by_guard}");
+}
+
+/// H01: a guard on the raised walkway sees a knocked-out comrade 120 px away (the sight line grazes a
+/// wall corner by < 1 px), walks over, wakes him and searches.
+#[test]
+fn guard_sees_body_on_raised_walkway_and_wakes_it() {
+    let Some(gd) = test_game_data() else { return };
+    use crate::actions::Order;
+    let mut s = Scene::load(&gd, "H01_Lin_VL").unwrap();
+    let (Some(b), Some(g)) = (s.ai.npc_of(109), s.ai.npc_of(115)) else { return };
+    let (bs, gs) = (109, 115);
+    lock_other_npcs(&mut s, &[b, g]);
+    let h = s.heroes().into_iter().find(|&h| s.sprites[h].label.starts_with("RobinHood")).unwrap();
+    place_rel(&mut s, h, bs, 30.0, (1.0, 0.0));
+    s.order_action(h, Order::Punch, bs).unwrap();
+    let mut t = 0;
+    while t < 200 && !s.is_down(bs) {
+        t += 1;
+        s.step(t);
+    }
+    assert!(s.is_down(bs), "punch did not knock the guard out");
+    s.ai.npcs[b].locked = true;
+    s.ai.npcs[b].locks = LockOwner::Script as u8;
+    place_rel(&mut s, gs, bs, 120.0, (1.0, 0.0));
+    s.sprites[gs].motion.as_deref_mut().unwrap().dir = 12;
+    post_guard_here(&mut s, g);
+    place_rel(&mut s, h, bs, 400.0, (-1.0, 0.0));
+    let (mut seen, mut woke) = (false, false);
+    for _ in 0..400 {
+        t += 1;
+        s.step(t);
+        seen |= s.ai.npcs[g].body == Some(bs);
+        woke |= s.ai.npcs[g].sub == sub::AWAKENING_SLEEPER;
+        if woke {
+            break;
+        }
+    }
+    assert!(seen, "guard never noticed the body");
+    assert!(woke, "guard did not go and wake the body: sub {}", sub::name(s.ai.npcs[g].sub));
+}
+
+/// H07: `SetInvisible(Robin, 1)` in `InitializePCs` hides him from the AI's sight (`FUN_00488f60`).
+#[test]
+fn script_invisible_hero_is_not_seen() {
+    let Some(gd) = test_game_data() else { return };
+    let Ok(mut s) = Scene::load(&gd, "H01_Lin_VL") else { return };
+    let g = find_open_melee_guard(&s).expect("melee guard");
+    let gs = s.ai.npcs[g].sprite;
+    let h = s.heroes()[0];
+    lock_other_npcs(&mut s, &[g]);
+    post_guard_here(&mut s, g);
+    let f = s.ai.view(&s, g).forward();
+    place_rel(&mut s, h, gs, 100.0, f);
+    s.ai.set_invisible(h, true);
+    for t in 1..=200 {
+        s.step(t);
+    }
+    assert!(s.ai.npcs[g].main < ATTACKING && s.ai.npcs[g].meter == 0.0, "invisible hero was seen");
+    s.ai.set_invisible(h, false);
+    for t in 201..=600 {
+        s.step(t);
+    }
+    assert!(s.ai.npcs[g].main >= SEEKING, "visible hero was not seen");
+}
+
+/// EmbTut ("debut"): a free merry man (SDMD) and a free guard in sight of each other fight
+/// (`FUN_00488f60` kind 0: other-side soldier-type humans are seen like PCs).
+#[test]
+fn merry_man_and_guard_fight_each_other() {
+    let Some(gd) = test_game_data() else { return };
+    use crate::actions::ActionEvent;
+    let Ok(mut s) = Scene::load(&gd, "EmbTut_FoC_EC") else { return };
+    let Some(m) = (0..s.ai.npcs.len()).find(|&k| s.ai.npcs[k].role == Role::Friendly && !s.ai.npcs[k].ranged && !s.usable_strikes(s.ai.npcs[k].sprite).is_empty()) else { return };
+    let Some(g) = find_open_melee_guard(&s).or_else(|| (0..s.ai.npcs.len()).find(|&k| s.ai.npcs[k].role == Role::Guard && !s.ai.npcs[k].ranged)) else { return };
+    let (ms, gs) = (s.ai.npcs[m].sprite, s.ai.npcs[g].sprite);
+    lock_other_npcs(&mut s, &[m, g]);
+    for k in [m, g] {
+        let n = &mut s.ai.npcs[k];
+        (n.locked, n.locks) = (false, 0);
+        s.sprites[n.sprite].hidden = false;
+    }
+    for h in s.heroes() {
+        s.sprites[h].hidden = true;
+    }
+    post_guard_here(&mut s, g);
+    let f = s.ai.view(&s, g).forward();
+    place_rel(&mut s, ms, gs, 120.0, f);
+    post_guard_here(&mut s, m);
+    let (mut by_m, mut by_g) = (0, 0);
+    for t in 1..=800 {
+        s.step(t);
+        for e in s.drain_action_events() {
+            if let ActionEvent::Strike { by, target, .. } = e {
+                by_m += usize::from(by == ms && target == gs);
+                by_g += usize::from(by == gs && target == ms);
+            }
+        }
+        if std::env::var("MMDBG").is_ok() && t % 10 == 0 { eprintln!("t={t} g anim={} m anim={} gst={:?} gsub={} mko={} gko={}", s.sprites[gs].anim, s.sprites[ms].anim, s.actions.npcs[&gs].state, sub::name(s.ai.npcs[g].sub), s.actions.npcs[&ms].ko_meter, s.actions.npcs[&gs].ko_meter); }
+        if by_m > 0 && by_g > 0 && std::env::var("MMDBG").is_err() {
+            break;
+        }
+    }
+    assert!(by_m > 0 && by_g > 0, "no fight: merry man strikes {by_m}, guard strikes {by_g}; m {:?}/{} g {:?}/{}", s.ai.npcs[m].target, sub::name(s.ai.npcs[m].sub), s.ai.npcs[g].target, sub::name(s.ai.npcs[g].sub));
+}
+
+/// Script `SetPatrolPath` (H01: shooting a straw target re-routes the soldiers away): the guard
+/// leaves its post/route and walks the new RAIL.
+#[test]
+fn set_patrol_path_reroutes_guard() {
+    let Some(gd) = test_game_data() else { return };
+    let mut s = Scene::load(&gd, "H01_Lin_VL").unwrap();
+    s.ai.perception = false;
+    let Some(g) = (0..s.ai.npcs.len()).find(|&k| s.ai.npcs[k].role == Role::Guard && !s.ai.npcs[k].locked && !s.sprites[s.ai.npcs[k].sprite].hidden) else { return };
+    let gs = s.ai.npcs[g].sprite;
+    let here = s.ai.pos(&s, g);
+    // A different rail whose nearest waypoint is far enough to see the walk.
+    let Some(p) = (0..s.ai.rails.len()).filter(|&p| Some(p) != s.ai.npcs[g].path && s.ai.rails[p].len() >= 2).find(|&p| s.ai.rails[p].iter().all(|w| dist(w.pos, here) > 150.0)) else { return };
+    let mut ai = std::mem::take(&mut s.ai);
+    assert!(ai.set_patrol_path(&s, gs, p));
+    s.ai = ai;
+    let d0 = s.ai.rails[p].iter().map(|w| dist(w.pos, here)).fold(f32::MAX, f32::min);
+    for t in 1..=400 {
+        s.step(t);
+    }
+    let now = s.ai.pos(&s, g);
+    let d1 = s.ai.rails[p].iter().map(|w| dist(w.pos, now)).fold(f32::MAX, f32::min);
+    assert_eq!(s.ai.npcs[g].path, Some(p));
+    assert!(d1 < d0 - 50.0, "guard did not head for the new path: {d0} -> {d1}");
 }

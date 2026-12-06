@@ -98,7 +98,12 @@ pub fn draw_with_alpha<T: RenderTarget>(
             canvas.set_draw_color(if n.meter >= super::METER_SHADOW { Color::RGB(255, 120, 0) } else { Color::RGB(255, 255, 0) });
             canvas.fill_rect(sdl3::render::FRect::new(head.x - w / 2.0, head.y, w * f, 3.0))?;
         }
-        let label = format!("{} {}", n.main, sub::name(n.sub));
+        // A dead NPC keeps its last AI state: label it DEAD instead (UI playtest hook).
+        let label = if scene.npc_state(n.sprite) == Some(crate::actions::NpcState::Dead) {
+            "DEAD".to_string()
+        } else {
+            format!("{} {}", n.main, sub::name(n.sub))
+        };
         canvas.set_draw_color(Color::RGB(255, 255, 255));
         canvas.draw_debug_text(&label, FPoint::new(head.x - 4.0 * label.len() as f32, head.y - 10.0))?;
     }

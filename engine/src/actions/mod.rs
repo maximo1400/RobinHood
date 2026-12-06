@@ -894,6 +894,9 @@ pub struct Actions {
     rng: u32,
     /// Thrown items, nets, wasps, ales and coins (`items.rs`).
     pub items: items::Items,
+    /// NPCs that just got up from a knock-down fall: no new knock-down before this tick (transient,
+    /// like `Hero::knock_grace_until`) **[inf]**.
+    npc_knock_grace: HashMap<usize, u64>,
 }
 
 impl Default for Actions {
@@ -915,6 +918,7 @@ impl Default for Actions {
             soldier_skills: HashMap::new(),
             rng: 0,
             items: items::Items::default(),
+            npc_knock_grace: HashMap::new(),
         }
     }
 }
@@ -2261,6 +2265,26 @@ impl Scene {
         }
     }
 
+    /// Hero `h` plays the target-interaction action `anim` once (the hero order switch
+    /// `FUN_00464b20` plays each order's id as its animation; lever/rope = 0x70) **[inf]**.
+    /// Skipped when he is down or his `.rhs` lacks the animation (only Robin has 112).
+    pub fn play_hero_action(&mut self, h: usize, anim: u16) -> bool {
+        if !self.actions.heroes.contains_key(&h)
+            || self.hero_down(h)
+            || !AnimTable::new(self.sprites[h].object()).has(anim)
+        {
+            return false;
+        }
+        let mut steps = VecDeque::new();
+        steps.push_back(Step::Play {
+            anim,
+            face: None,
+            effect: Effect::None,
+        });
+        self.start_steps(h, steps);
+        true
+    }
+
     /// Put down the carried body where hero `h` stands.
     pub fn order_drop(&mut self, h: usize) -> Result<(), &'static str> {
         let hero = self.actions.heroes.get(&h).ok_or("not a hero")?;
@@ -2472,6 +2496,8 @@ impl Scene {
             self.drop_carried_body(h);
         }
         self.actions.stimuli.hits.push((h, source));
+        // Four-leaved clover (`0x49fa20`, see `items.rs`): a lethal blow leaves a named hero KO'd.
+        let lucky = self.clover_saves(h, hit);
         let hero = self.actions.heroes.get_mut(&h)?;
         let was_down = hero.down();
         // KO first, scaled by the health before the blow: the victim of element 0x26 calls `+0xd8(ko)`
@@ -2479,6 +2505,10 @@ impl Scene {
         let scale = hero.health.clamp(1, i32::from(u16::MAX)) as u16;
         add_ko_damage(&mut hero.ko_meter, hit.ko, scale);
         hero.health -= hit.health as i32;
+        if lucky {
+            hero.health = crate::actions::items::CLOVER_HEALTH;
+            hero.ko_meter = KO_METER_MAX;
+        }
         let mut events = vec![ActionEvent::Hit {
             tick: now,
             target: h,
@@ -2497,15 +2527,15 @@ impl Scene {
                 target: h,
             });
             play = (!was_down).then_some(ids::HIT_DEAD);
-        } else if hit.ko > 0 && !was_down && hero.ko_meter > KO_DOWN_THRESHOLD {
+        } else if (lucky || hit.ko > 0) && !was_down && hero.ko_meter > KO_DOWN_THRESHOLD {
             if hero.ko_countdown == 0 {
                 hero.ko_countdown = hero.ko_period;
             }
-            let until = now.saturating_add(ko_recovery_ticks(
-                hero.ko_meter,
-                hero.ko_countdown,
-                hero.ko_period,
-            ));
+            let until = if lucky {
+                u64::MAX
+            } else {
+                now.saturating_add(ko_recovery_ticks(hero.ko_meter, hero.ko_countdown, hero.ko_period))
+            };
             hero.state = Some(NpcState::KnockedOut { until });
             hero.recover_at = None;
             hero.resume = None;
@@ -2557,6 +2587,12 @@ impl Scene {
     }
 
     /// Hero or NPC sprite `i` lies on the ground (knocked out, dead or tied).
+    /// The NPC a hero is locked onto in melee (explicit attack order or auto-continue), if any: the AI's
+    /// sword-stance turn taking (`FUN_0047dc00`) treats that NPC's opponent as "fighting back".
+    pub fn hero_melee_target(&self, h: usize) -> Option<usize> {
+        self.actions.heroes.get(&h).and_then(|x| x.melee_lock.map(|l| l.0))
+    }
+
     pub fn is_down(&self, i: usize) -> bool {
         self.hero_down(i) || self.actions.npcs.get(&i).is_some_and(|n| n.down())
     }
@@ -2752,7 +2788,7 @@ impl Scene {
         let now = self.actions.now;
         if self.actions.npcs.contains_key(&i) {
             let n = &self.actions.npcs[&i];
-            if n.down() || self.npc_floored(i) {
+            if n.down() || self.npc_floored(i) || self.actions.npc_knock_grace.get(&i).is_some_and(|&t| now < t) {
                 return;
             }
             self.freeze(i);
@@ -4668,6 +4704,11 @@ impl Scene {
                     continue;
                 }
                 let was_stung = self.sprites.get(i).is_some_and(|s| s.anim == ids::STUNG);
+                if self.sprites.get(i).is_some_and(|s| s.anim == ids::GET_UP) {
+                    // Up again after a fall: a knock-down strike cannot floor him straight back
+                    // (the "falling loop" under auto-continue melee) **[inf]**.
+                    self.actions.npc_knock_grace.insert(i, tick + KNOCK_GRACE_TICKS);
+                }
                 self.play(i, anim::ids::STAND, dir, false);
                 if !self.actions.npcs[&i].down() {
                     self.ai.set_lock(i, crate::ai::LockOwner::Combat, false);

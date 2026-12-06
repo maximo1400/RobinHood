@@ -976,3 +976,166 @@ fn record_action_handles_all_shipped_order_ids_without_unknown_diag() {
         rt.host.diagnostics
     );
 }
+
+/// Debut (EmbTut): the crashed carriage wreck (BOOM `chariot05`, anchor 400,300) is drawn on the road
+/// next to the two ZORG gold bags, msg 2 reveals the "Tresor" scroll, and taking it activates the gold
+/// (actors 73/74), whose pickup wins the mission.
+#[test]
+fn embtut_wreck_tresor_and_gold() {
+    let Some(gd) = test_game_data() else { return };
+    let (mut scene, mut rt) = runtime(&gd, "EmbTut_FoC_EC");
+    rt.popup_auto_close = Some(5);
+    rt.start(&scene);
+    // The wreck canvas covers the gold spawn points (168,702) / (174,716).
+    let wreck = scene.sprites.iter().find(|s| s.label == "chariot05").expect("wreck sprite");
+    assert_eq!(wreck.origin, (0, 378));
+    for t in 1..400 {
+        scene.step(t);
+        rt.tick(&mut scene);
+        rt.apply(&mut scene);
+    }
+    assert!(rt.errors.is_empty(), "{:?}", rt.errors);
+    for id in [73, 74] {
+        assert_eq!(rt.host.world.entities[id].kind, EntityKind::Bonus);
+        assert!(!rt.host.world.entities[id].active, "gold {id} starts deactivated");
+    }
+    assert_eq!(scene.world.scrolls.scrolls[4].script.as_deref(), Some("Tresor_80000134"));
+    assert_eq!(scene.world.scrolls.scrolls[4].status, 1, "msg 2 sets the Tresor scroll status");
+    let hero = scene.heroes()[0];
+    scene.world.scrolls.collect_now(hero, 4, &mut scene.sprites);
+    for t in 400..420 {
+        scene.step(t);
+        rt.tick(&mut scene);
+        rt.apply(&mut scene);
+    }
+    for id in [73, 74] {
+        let e = &rt.host.world.entities[id];
+        assert!(e.active && e.sprite.is_some_and(|s| !scene.sprites[s].hidden), "gold {id} shown");
+    }
+    scene.world.bonuses.collect_now(hero, 0, &mut scene.sprites).expect("gold collected");
+    for t in 420..600 {
+        scene.step(t);
+        rt.tick(&mut scene);
+    }
+    assert!(rt.errors.is_empty(), "{:?}", rt.errors);
+    assert_eq!(rt.outcome(), Some(super::host::Outcome::Victory), "picking up the gold wins Debut");
+}
+
+/// H02 (Nottingham) round prison tower: the cutaway interior (walk areas 6 = stair ring, 7 = floor)
+/// is reachable from the street through gate 81 and gate 83, whose patches only swap lock flags and
+/// whose `SetDoorActivation` (#191) calls only toggle door trigger sectors.
+#[test]
+fn h02_prison_tower_interior_reachable() {
+    let Some(gd) = test_game_data() else { return };
+    let (mut scene, mut rt) = runtime(&gd, "H02_Not_EC");
+    rt.popup_auto_close = Some(5);
+    rt.start(&scene);
+    for t in 1..60 {
+        scene.step(t);
+        rt.tick(&mut scene);
+        rt.apply(&mut scene);
+    }
+    assert!(rt.errors.is_empty(), "{:?}", rt.errors);
+    let nav = scene.nav.as_ref().unwrap();
+    let street = nav.locate((400.0, 2300.0), Some(0)).expect("street area");
+    let floor = nav.door_links[83].map(|li| nav.links[li].b.area).expect("gate 83 link");
+    let floor_pos = (470.0, 2120.0);
+    assert!(nav.areas[floor].contains(floor_pos), "floor area {floor}");
+    let path = nav.find_path(street, (400.0, 2300.0), floor, floor_pos).expect("tower interior reachable");
+    let gates: Vec<_> = path.iter().filter_map(|p| p.link).collect();
+    assert!(gates.contains(&nav.door_links[81].unwrap()), "enters through gate 81: {gates:?}");
+}
+
+/// Leicester (H04) drawbridge mechanisms: Robin cutting a `0x0002` (Lever) target plays order/anim
+/// 0x70 = 112 and dispatches `ActivatedBySword` without script errors.
+#[test]
+fn h04_mechanism_cut_plays_robin_action() {
+    let Some(gd) = test_game_data() else { return };
+    let (mut scene, mut rt) = runtime(&gd, "H04_Lei_VL");
+    rt.popup_auto_close = Some(5);
+    rt.start(&scene);
+    for t in 1..10 {
+        scene.step(t);
+        rt.tick(&mut scene);
+        rt.apply(&mut scene);
+    }
+    let robin = *scene.heroes().iter().find(|&&h| scene.sprites[h].label.starts_with("RobinHood")).unwrap();
+    let target = (0..scene.world.targets.targets.len())
+        .find(|&t| {
+            scene.world.targets.targets[t].active
+                && scene.target_interact_kind(robin, t) == Some(crate::world::TargetInteractKind::Lever)
+        })
+        .expect("an active Lever mechanism");
+    scene.world.targets.events.push(crate::world::TargetEvent::Interact {
+        target,
+        hero: robin,
+        kind: crate::world::TargetInteractKind::Lever,
+    });
+    rt.tick(&mut scene);
+    rt.apply(&mut scene);
+    assert!(rt.errors.is_empty(), "{:?}", rt.errors);
+    scene.step(11);
+    assert_eq!(scene.actions.heroes[&robin].action(), Some(112), "Robin plays the cut action");
+}
+
+/// Door / padlock cursor (`Scene::door_at`): only FARM doors with a drawn frame polygon (the ones
+/// `FUN_0051b2a0` gives a trigger sector) are hot; poly-less connectors (open doorways, bridges) are not.
+#[test]
+fn door_cursor_only_over_drawn_door_frames() {
+    let Some(gd) = test_game_data() else { return };
+    let scene = Scene::load(&gd, "H02_Not_EC").unwrap();
+    let nav = scene.nav.as_ref().unwrap();
+    let doors: Vec<_> = scene.level.buildings.iter().flat_map(|b| b.doors.iter()).collect();
+    let g81 = doors[81];
+    assert!(g81.poly.len() >= 3);
+    let n = g81.poly.len() as f32;
+    let c = g81.poly.iter().fold((0.0, 0.0), |a, p| (a.0 + p.0 as f32 / n, a.1 + p.1 as f32 / n));
+    assert_eq!(scene.door_at(c), nav.door_links[81], "gate 81 frame is hot");
+    let mut checked = 0;
+    for (i, d) in doors.iter().enumerate() {
+        if d.poly.is_empty() && nav.door_links.get(i).copied().flatten().is_some() {
+            let p = (d.door_point.0 as f32, d.door_point.1 as f32);
+            if scene.door_at(p).is_none() {
+                checked += 1;
+            }
+        }
+    }
+    assert!(checked > 0, "some poly-less connector point shows no door cursor");
+}
+
+/// H01 "ParchArcherDebut" scroll: its recorded sequence pans to the archer (actor 71), plays his bark
+/// (`RecordSpeak` `FUN_00572ef0`: speak id < 0x78, element 0x92) and then hint popups 5 and 22.
+#[test]
+fn h01_archer_scroll_sequence_speaks_and_hints() {
+    let Some(gd) = test_game_data() else { return };
+    let (mut scene, mut rt) = runtime(&gd, "H01_Lin_VL");
+    rt.popup_auto_close = Some(5);
+    rt.start(&scene);
+    for t in 1..100 {
+        scene.step(t);
+        rt.tick(&mut scene);
+        rt.apply(&mut scene);
+    }
+    let si = scene.world.scrolls.scrolls.iter()
+        .position(|s| s.script.as_deref().is_some_and(|n| n.starts_with("ParchArcherDebut")))
+        .expect("archer scroll");
+    let hero = scene.heroes()[0];
+    scene.world.scrolls.collect_now(hero, si, &mut scene.sprites);
+    let mut evs = Vec::new();
+    for t in 100..600 {
+        scene.step(t);
+        rt.tick(&mut scene);
+        rt.apply(&mut scene);
+        evs.extend(rt.take_ui_events());
+    }
+    assert!(rt.errors.is_empty(), "{:?}", rt.errors);
+    let tail: Vec<_> = evs.into_iter().skip_while(|e| !matches!(e, UiEvent::Speech { .. })).collect();
+    assert_eq!(
+        tail,
+        vec![
+            UiEvent::Speech { speaker: Some(71), text: 61 },
+            UiEvent::Popup { text: 5 },
+            UiEvent::Popup { text: 22 },
+        ]
+    );
+}

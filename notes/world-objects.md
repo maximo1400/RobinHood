@@ -116,6 +116,52 @@ Tags: **[obs]** observed in Game.exe or game files, **[inf]** inferred, **[unk]*
   - `10` (`BONUS_FourLeavedClover`), `11` (`BONUS_Shield`), `12..=18` (`RELIC_*` → relic index `0..=6`).
   - `BonusSystem::drain_action_effects()` exposes a second queue independent of `drain_events()` (consumed by `ScriptRuntime::bonuses_taken`, which also credits `AddMoney` to `host.purse`).
 
+### 6a. Who may take a bonus (playtest fix) [bin]
+- Bonus vfunc `+0x6c` = `FUN_004a78c0` ("can take"): a clover (subtype `0xe`) is refused when campaign counter 0 > 9 (cap **10**); then `FUN_004b2420`: a bonus without an inventory item (`FUN_004a7240` → 0: gold, clover, shield, relics) is always allowed; an item only when the hero has its slot (`FUN_0049d4f0`, profile slots `+0x48..`, item 13 falls back to 14) **and** room (`FUN_0049d5e0` max − vfunc `+0xe4` count > 0).
+- Pickup (PC dispatcher `0x497982`, jump tables `0x49b0dc` / `0x49b0c0` on subtype − 7): the default case `0x497b0b` calls `FUN_0049fbf0(item, 1)`: the taker gets `min(room, amount)`; if amount > room the element **stays** with `amount − room`, else it is removed. Only the taker gets anything (the old engine party fallback was wrong).
+- Engine: `Scene::can_collect_bonus` / `Scene::pick_up_bonus` (`actions/items.rs`); `order_collect_bonus` refuses heroes that cannot take it; arrivals of walk-to-collect orders go through `BonusSystem::take_arrivals` → `pick_up_bonus`; a partial take keeps the element (`BonusSystem::leave_rest`, the value is saved). The cursor shows `Cancel` instead of `Interact` over a bonus the first selected hero cannot take **[inf]** (the vfunc `+0x6c` caller for the cursor was not traced).
+
+### 6b. Four-leaved clover (`BONUS_FourLeavedClover`, kind 10, subtype `0xe`) [bin]
+- Pickup `0x497989`: `FUN_00450b60(0, value)` adds to campaign counter 0 (`campaign+0x94`; `FUN_00452030(0)` reads it), element removed. Refused at 10.
+- Use: PC health-damage vfunc `+0xbc` (`0x49fa20`): when the blow ≥ current health, the hero is not already lucky (`+0x600` → `+0x16`, `FUN_0049f510`), is **named** (vfunc `+0xf8` → profile `+0x35`: Robin, RobinTown, LittleJohn, Tuck, Stuteley, Will, Marian; not the MerryMen) and clovers ≥ 1: set lucky, health 5 (`+0xd4`), KO 300 (`+0xdc`; `0x49b9c0` pins KO at 300 while lucky), three FX (`FUN_005492a0(3, self, i)`), `+0x44(3)`, clovers − 1 (`0x49fb6a`). While lucky, lethal damage is ignored. So the clover is not a revive: it turns a death into a KO that lasts for the rest of the mission.
+- Mission end: `FUN_004e3260` → `FUN_004a05a0`: flag cleared, KO 0, sound 0x13, health 50.
+- Engine: `Scene::clover_saves` (hook in `on_hero_hit`), `BonusSystem::{clovers, lucky}` (mission save v10), `Campaign::clovers` (campaign text save `clovers = N`, carried into the mission by `main.rs`, absorbed by `GameFlow::absorb_script`), `Scene::restore_lucky_heroes`, HUD getter `Scene::clovers()`.
+- **[inf]/open**: a teammate reviving a lucky hero is allowed (the flag drops when he is up); the "Oh! Quelle chance!" string (`0x6aab64`) and the HUD readers of counter 0 are not traced (`0x54c800` is the mission-select money window, not the HUD); the engine does not call `restore_lucky_heroes` at mission end yet (hero health is not carried between missions).
+
+## 7. Doors, mechanisms, info scrolls, beggars (playtest round, 2026-12)
+
+- **`SetDoorActivation` #191** (`FUN_005787f0`) **[obs]**: writes `*(door+0xac)+0x34`, the activation flag of the door's
+  0x5c-byte trigger sector (built by the FARM loader `FUN_0051b2a0` via `FUN_0057ed80`, back-pointer `+0x58`,
+  registered by `FUN_004e8bd0`; only when the door poly has points, `FUN_00610f30`). Door traversal `0x51abe0`
+  never reads it → **not a passability switch**. Engine: `PatchSystem::set_gate_open` only records it.
+- **Patch toggle** `FUN_0054fe10` (call `0x54fe3d`) **[obs]**: per owned door only `FUN_0051b660` = swap lock
+  flags `+0x8c..8f` ↔ `+0x90..93`; never enables/disables a door. Fixes H02's prison tower (gates 81/83, test
+  `h02_prison_tower_interior_reachable`).
+- **Door / padlock cursor** **[inf]**: only doors with a drawn frame poly (the ones with a trigger sector) are hot,
+  hit-tested point-in-poly (`Scene::door_at`). The 120 poly-less kind-0 connectors (open doorways, bridges) show no
+  door icon. Padlock = `!is_door_open_for_pc` (flag set of the current patch state).
+- **BOOM map-file targets** **[obs]**: anchored at `pos − anchor` like characters (Emb `chariot05` wreck lands on
+  the road at origin (0,378); drawbridge rope/mechanism targets hang from their frames).
+- **Mechanism / rope (`0x0002`, `ActivatedBySword`)** **[inf]**: hero order switch `FUN_00464b20` plays each order id
+  as its animation (`FUN_005b86b0(order, path, id, …)`); 0x70 has no own case (default `LAB_00466c6a`). The engine
+  plays anim 112 once on interaction (`Scene::play_hero_action`, `TargetInteractKind::hero_action`); only Robin's
+  `.rhs` has 112, others just fire the trigger.
+- **Info ("red") scrolls** **[obs]**: ~50 IsTaken handlers (H03/H04/H07/H09/H10/S01/Str01/Str03 …) have **no text**:
+  `RecordScrollCameraTo(enemy)`, `RecordTimer`, `RecordUnBlip(enemy)`, `RecordJumpCameraTo` back. `UnBlip`
+  (`FUN_00570e70`) calls vfunc `+0x34`; soldier `0x677ff4+0x34 = FUN_00487ce0` → `FUN_005bd8b0` toggles `+0x194`
+  so `FUN_005b5e00` picks sprite resource `+0x160` instead of `+0x15c`, then clears `+8`. `Characters/Blip00.rhs`
+  is a grey silhouette set. **[unk]** which resource is the blip one (likely: blipped actors draw/show as the
+  `Blip00` silhouette until unblipped, or the reverse); engine only records `blipped`. `RecordSpeak`
+  (`FUN_00572ef0`) **[obs]**: element 0x92, param 0xf = NPC bark id (< 0x78), 0x10 = 0xc — a voiced bark, no text.
+- **Beggars** **[partial]**: beggars (civilian `kind == 4`, `FUN_00470ca0`) carry their info scroll via
+  `AttachScrollToNPC` #233 (H01: actor 53 ← scroll 113). `FUN_0040dbe0` = random begging barks (0x62/0x5b/0x57
+  when `+600 == 0x79`). `FUN_00483160` (actor context-action filter, param 3 = 0x10) admits a kind-4 beggar for a
+  hero passing vfunc `+0xf8` (named hero). **[unk]**: the give-money order id, cost, and how the scroll is handed over.
+- **Silver Arrow (H07_Not_MK) start** **[obs]**: `InitializePCs` does `SetInvisible(Robin 282, 1)` (#180,
+  `FUN_00579760` "HollowMan": human `+0x23e`) and `SetPosture(Robin, 100)` (`FUN_005763e0` case 100:
+  `FUN_0046bcf0(0x17, 0)` + element 0xf). The engine stores `Entity::invisible`/`posture` but AI perception reads
+  neither → Robin is seen at once (AI side).
+
 ---
 
 ## Open questions

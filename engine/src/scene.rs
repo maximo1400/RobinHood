@@ -30,7 +30,8 @@ pub enum SpriteKind {
     Hero,
     /// Other character actor (TOTO PC, OILE civilian, BORG soldier), placed like a hero.
     Actor,
-    /// BOOM target/prop: anchored like a character when its .rhs is in Characters/, else like an element.
+    /// BOOM target/prop: anchored like a character (pos - anchor), whether its .rhs is in Characters/ or
+    /// Animations/<mode>/ (`chariot05` wreck, drawbridge mechanisms) **[obs, visual]**.
     Target,
     /// SKRO scroll (`Characters/BONUS_parchment.rhs`), anchored like a character.
     Scroll,
@@ -410,11 +411,11 @@ impl Scene {
                 continue;
             }
             let object = a.object.as_deref().unwrap_or("");
-            // Targets: Characters/ first (character anchoring), then Animations/<mode>/ (element anchoring).
-            let (rhs, is_char) = match loader.character_rhs(stem) {
-                Some(r) if r.object(object).is_some() => (r, true),
+            // Targets: Characters/ first, then Animations/<mode>/; both anchored at pos - anchor.
+            let rhs = match loader.character_rhs(stem) {
+                Some(r) if r.object(object).is_some() => r,
                 _ => match loader.map_rhs(stem) {
-                    Some(r) => (r, false),
+                    Some(r) => r,
                     None => {
                         warnings.push(format!("missing target file {stem}.rhs"));
                         continue;
@@ -431,11 +432,10 @@ impl Scene {
             else {
                 continue;
             };
-            let origin = if is_char {
-                (pos.0 - obj.anchor.0 as i32, pos.1 - obj.anchor.1 as i32)
-            } else {
-                pos
-            };
+            // Map-file targets are anchored too: the Emb wreck `chariot05` (anchor 400,300) lands
+            // on the road next to its ZORG gold only at pos - anchor, as the TING cart element
+            // offset (= -anchor) does; element anchoring put it off the map's south edge.
+            let origin = (pos.0 - obj.anchor.0 as i32, pos.1 - obj.anchor.1 as i32);
             let sort_y = a.poly.iter().map(|p| p.1 as i32).min().unwrap_or(pos.1);
             sprites.push(Sprite {
                 kind: SpriteKind::Target,
@@ -572,18 +572,26 @@ impl Scene {
         best.map(|b| b.1)
     }
 
-    /// Door or gate link under map point `p`: the threshold point plus the door leaf drawn above it
-    /// (about 70 px high) [inf: box size from the drawn doors].
+    /// Door or gate link under map point `p`: a `FARM` door whose outline polygon (the drawn door
+    /// frame rising from its threshold) contains `p`. The FARM loader `FUN_0051b2a0` keeps a door's
+    /// trigger sector (`door+0xac`) only when that polygon has points (`FUN_00610f30` = point
+    /// count); the 120 polygon-less kind-0 doors are invisible connectors (bridges, open passages,
+    /// NPC-only shortcuts) and show no door or padlock cursor **[obs data; cursor hit test inf]**.
     pub fn door_at(&self, p: (f32, f32)) -> Option<usize> {
         let nav = self.nav.as_ref()?;
-        nav.links
+        self.level
+            .buildings
             .iter()
+            .flat_map(|b| b.doors.iter())
             .enumerate()
-            .filter(|(_, l)| matches!(l.kind, crate::nav::LinkKind::Door | crate::nav::LinkKind::BuildingDoor))
-            .filter_map(|(i, l)| {
-                let d = l.door?;
-                let (dx, dy) = (p.0 - d.0, p.1 - d.1);
-                (dx.abs() <= 24.0 && (-72.0..=16.0).contains(&dy)).then_some((i, dx.abs() + dy.abs() * 0.25))
+            .filter(|(_, d)| d.poly.len() >= 3 && crate::formats::level::point_in_poly(&d.poly, p.0, p.1))
+            .filter_map(|(di, d)| {
+                let li = (*nav.door_links.get(di)?)?;
+                let l = &nav.links[li];
+                matches!(l.kind, crate::nav::LinkKind::Door | crate::nav::LinkKind::BuildingDoor).then(|| {
+                    let (dx, dy) = (p.0 - d.door_point.0 as f32, p.1 - d.door_point.1 as f32);
+                    (li, dx.hypot(dy))
+                })
             })
             .min_by(|a, b| a.1.total_cmp(&b.1))
             .map(|(i, _)| i)
@@ -824,17 +832,15 @@ impl Scene {
         if b.collected || b.sprite.is_some_and(|si| self.sprites[si].hidden) {
             return false;
         }
+        // Bonus vfunc `+0x6c` (`FUN_004a78c0`): a hero who cannot take it is not sent.
+        if !self.can_collect_bonus(hero, bonus_idx) {
+            return false;
+        }
         let target = (b.x as f32, b.y as f32);
         match self.order_walk_to_pickup(hero, target, crate::world::BONUS_PICKUP_REACH) {
             Some(true) => {
-                let collected = self
-                    .world
-                    .bonuses
-                    .collect_now(hero, bonus_idx, &mut self.sprites)
-                    .is_some();
-                if collected {
-                    self.apply_collected_bonuses();
-                }
+                let collected = self.pick_up_bonus(hero, bonus_idx);
+                self.apply_collected_bonuses();
                 collected
             }
             Some(false) => {
@@ -925,22 +931,13 @@ impl Scene {
     }
 
     fn apply_collected_bonuses(&mut self) {
+        // Walk-to-collect orders that arrived: the hero takes what he can (`0x49795b`).
+        for (hero, bonus) in self.world.bonuses.take_arrivals() {
+            self.pick_up_bonus(hero, bonus);
+        }
         for ev in self.world.bonuses.drain_action_effects() {
             let crate::world::BonusEvent::Collected { hero, kind, value, .. } = ev;
-            match crate::world::bonus_effect(kind, value) {
-                Some(crate::world::BonusEffect::AddItem { item_id, amount }) => {
-                    self.apply_bonus_item(hero, item_id, amount);
-                }
-                Some(crate::world::BonusEffect::AddMoney(amount)) => {
-                    self.actions.purse = self.actions.purse.saturating_add(amount);
-                }
-                Some(
-                    crate::world::BonusEffect::Clover
-                    | crate::world::BonusEffect::Shield
-                    | crate::world::BonusEffect::Relic(_),
-                )
-                | None => {}
-            }
+            self.apply_bonus_effect(hero, kind, value);
         }
     }
 

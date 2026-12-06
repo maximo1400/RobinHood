@@ -371,6 +371,10 @@ impl<'tc, C> Session<'tc, C> {
             .filter(|f| f.in_campaign)
             .and_then(|f| f.campaign.as_ref())
             .map(|c| c.money);
+        // The band's clovers (campaign value 0) carry into the mission.
+        if let Some(c) = flow.filter(|f| f.in_campaign).and_then(|f| f.campaign.as_ref()) {
+            scene.world.bonuses.clovers = c.clovers;
+        }
         let mut s = Session {
             scene,
             team: team.unwrap_or_default(),
@@ -815,8 +819,44 @@ impl<'tc, C> Session<'tc, C> {
                 }
             }
             UiAction::ArmActionSlot(slot) => self.arm_slot(slot),
+            UiAction::ArmHeroSlot(h, slot) => self.arm_hero_slot(h, slot),
+            UiAction::CenterOnHero(h) => {
+                if !self.sel.heroes.contains(&h) {
+                    self.sel.pick(h, add);
+                }
+                let f = self.scene.feet_of(h);
+                self.cam = game::camera_on(&self.scene, view, self.cam.zoom, f);
+            }
             _ => {}
         }
+    }
+
+    /// HUD slot button of hero `h`: arm his slot `slot` (or put it away). He becomes the lead of the
+    /// selection so the armed order is fired by him, not by another selected hero with the same item.
+    fn arm_hero_slot(&mut self, h: usize, slot: usize) {
+        let Some(order) = self.scene.slot_order(h, slot) else {
+            eprintln!("action {} is not available for {}", slot + 1, self.scene.sprites[h].label);
+            return;
+        };
+        if order == Order::ThrowPurse && !self.can_afford_purse() {
+            eprintln!("not enough money to throw a purse (need £{})", rhviewer::actions::PURSE_COST);
+            if self.armed == Some(Order::ThrowPurse) {
+                self.armed = None;
+            }
+            return;
+        }
+        if let Some(pos) = self.sel.heroes.iter().position(|&x| x == h) {
+            let lead_already = self.scene.armed_hero(&self.sel.heroes, order) == Some(h);
+            if self.armed == Some(order) && lead_already {
+                self.armed = None;
+                return;
+            }
+            let x = self.sel.heroes.remove(pos);
+            self.sel.heroes.insert(0, x);
+        } else {
+            self.sel.heroes.insert(0, h);
+        }
+        self.armed = Some(order);
     }
 
     /// Action slot `slot` (G/H/J or its HUD button): the first selected hero with something in that
@@ -944,13 +984,23 @@ impl<'tc, C> Session<'tc, C> {
             self.ui_press = release_pending;
             return None;
         }
-        // Esc first cancels an armed action, then deselects; only with nothing selected it pauses.
+        // Esc first cancels an armed action, then closes the pathing / enemy-vision overlays, then
+        // deselects; only with nothing of that left it pauses.
         if matches!(ev, Event::KeyDown { keycode: Some(Keycode::Escape), repeat: false, .. })
-            && (self.armed.is_some() || !self.sel.heroes.is_empty())
+            && (self.armed.is_some()
+                || self.hud.show_walk_overlay
+                || self.hud.show_enemy_fov
+                || !self.sel.heroes.is_empty())
         {
-            if self.armed.take().is_none() {
-                self.sel.heroes.clear();
+            if self.armed.take().is_some() {
+                return None;
             }
+            if self.hud.show_walk_overlay || self.hud.show_enemy_fov {
+                self.hud.show_walk_overlay = false;
+                self.hud.show_enemy_fov = false;
+                return None;
+            }
+            self.sel.heroes.clear();
             return None;
         }
         let add = shift_held(mods);
@@ -1118,7 +1168,7 @@ impl<'tc, C> Session<'tc, C> {
                 {
                     self.armed = None;
                     self.fire_armed_at(order, p);
-                } else if let (Some(order), false, Some(v)) = (self.armed, self.sel.heroes.is_empty(), self.scene.npc_at(p, tick)) {
+                } else if let (Some(order), false, Some(v)) = (self.armed, self.sel.heroes.is_empty(), game::pick_npc(&self.scene, p, tick)) {
                     self.armed = None;
                     self.fire_armed(order, v);
                 } else if let (Some(Order::Shoot), false, Some(ti)) = (self.armed, self.sel.heroes.is_empty(), self.scene.target_at_tick(p, tick))
@@ -1126,7 +1176,7 @@ impl<'tc, C> Session<'tc, C> {
                 {
                     self.armed = None;
                     self.fire_armed_target(ti);
-                } else if let Some(h) = self.scene.hero_at(p, tick) {
+                } else if let Some(h) = game::pick_hero(&self.scene, p, tick) {
                     self.armed = None;
                     let was_selected = self.sel.heroes.contains(&h);
                     self.sel.pick(h, add);
@@ -1156,7 +1206,7 @@ impl<'tc, C> Session<'tc, C> {
             Event::MouseButtonDown { mouse_btn: MouseButton::Right, x, y, .. } => {
                 self.sel.combat_drag = if self.armed.is_none()
                     && let Some(&h) = self.sel.heroes.first()
-                    && let Some(v) = self.scene.npc_at(self.to_map(x, y), tick)
+                    && let Some(v) = game::pick_npc(&self.scene, self.to_map(x, y), tick)
                     && self.scene.is_hostile_npc(v)
                     && self.scene.can_order(h, Order::Sword, v).is_ok()
                 {
@@ -1226,7 +1276,7 @@ impl<'tc, C> Session<'tc, C> {
                     let carrier = who
                         .iter()
                         .copied()
-                        .find(|&h| self.scene.hero_at(p, tick) == Some(h) && self.scene.actions.heroes.get(&h).is_some_and(|x| x.carrying.is_some()));
+                        .find(|&h| game::pick_hero(&self.scene, p, tick) == Some(h) && self.scene.actions.heroes.get(&h).is_some_and(|x| x.carrying.is_some()));
                     if let Some(h) = carrier {
                         // Right click on a selected hero who carries a body: put it down.
                         if let Err(e) = self.scene.order_drop(h) {
@@ -1234,24 +1284,19 @@ impl<'tc, C> Session<'tc, C> {
                         }
                     } else if !who.is_empty() {
                         // A heal is aimed at a hero, possibly the healer herself (anim 238).
-                        let heal_target = armed.filter(|&o| o == Order::Heal).and_then(|_| self.scene.hero_at(p, tick));
+                        let heal_target = armed.filter(|&o| o == Order::Heal).and_then(|_| game::pick_hero(&self.scene, p, tick));
                         if let Some(order) = armed.filter(|o| o.on_self() || o.targets_ground()) {
                             self.fire_armed_at(order, p);
-                        } else if let (Some(order), Some(v)) = (armed, heal_target.or_else(|| self.scene.npc_at(p, tick))) {
+                        } else if let (Some(order), Some(v)) = (armed, heal_target.or_else(|| game::pick_npc(&self.scene, p, tick))) {
                             self.fire_armed(order, v);
                         } else if let (Some(Order::Shoot), Some(ti)) = (armed, self.scene.target_at_tick(p, tick))
                             && self.scene.world.targets.is_shootable(ti)
                         {
                             self.fire_armed_target(ti);
-                        } else if let Some(v) = self
-                            .scene
-                            .npc_at(p, tick)
-                            .or_else(|| {
-                                self.scene
-                                    .hero_at(p, tick)
-                                    .filter(|&v| self.scene.hero_down(v) || self.scene.hero_netted(v))
-                            })
-                        {
+                        } else if let Some(v) = game::pick_npc(&self.scene, p, tick).or_else(|| {
+                            game::pick_hero(&self.scene, p, tick)
+                                .filter(|&v| self.scene.hero_down(v) || self.scene.hero_netted(v))
+                        }) {
                             // A downed or netted teammate is revived / freed by the first other selected hero.
                             if let Some(&h) = who.iter().find(|&&h| h != v)
                             {
@@ -1411,6 +1456,7 @@ impl<'tc, C> Session<'tc, C> {
         let view = canvas.output_size()?;
         self.cam.clamp((self.scene.backdrop.width, self.scene.backdrop.height), view);
         self.renderer.draw(canvas, &self.scene, &self.cam, tick, dbg.opts)?;
+        rhviewer::render::draw_ko_stars(canvas, &self.scene, &self.cam, tick, tex, sys)?;
         if self.hud.show_walk_overlay {
             rhviewer::render::draw_accessible_overlay(canvas, &self.scene, &self.cam, &self.sel.heroes)?;
         }
@@ -2441,7 +2487,7 @@ mod tests {
             let f = s.scene.feet_of(v);
             for dy in [20.0, 30.0, 40.0, 10.0] {
                 let p = (f.0, f.1 - dy);
-                if s.scene.npc_at(p, tick) == Some(v) && s.scene.hero_at(p, tick).is_none() {
+                if game::pick_npc(&s.scene, p, tick) == Some(v) {
                     s.cam.zoom = 1.0;
                     s.cam.x = p.0 - 640.0;
                     s.cam.y = p.1 - 360.0;
@@ -2819,6 +2865,17 @@ mod tests {
         assert!(s.hud.show_walk_overlay);
         s.handle_event(&key_ev(Keycode::Tab, Scancode::Tab, Mod::empty()), &sys, &mut dbg, Mod::empty(), 0, (1280, 720), &bindings);
         assert!(!s.hud.show_walk_overlay);
+
+        // Esc closes the pathing and enemy-vision overlays before deselecting or pausing.
+        s.sel.heroes = s.scene.heroes();
+        s.hud.show_walk_overlay = true;
+        s.hud.show_enemy_fov = true;
+        let esc = key_ev(Keycode::Escape, Scancode::Escape, Mod::empty());
+        assert!(s.handle_event(&esc, &sys, &mut dbg, Mod::empty(), 0, (1280, 720), &bindings).is_none());
+        assert!(!s.hud.show_walk_overlay && !s.hud.show_enemy_fov);
+        assert!(!s.sel.heroes.is_empty(), "the first Esc only closes the overlays");
+        s.handle_event(&esc, &sys, &mut dbg, Mod::empty(), 0, (1280, 720), &bindings);
+        assert!(s.sel.heroes.is_empty());
     }
 
     #[test]
@@ -3025,7 +3082,7 @@ mod tests {
                 let f = s.scene.feet_of(v);
                 [20.0, 30.0, 40.0, 10.0].into_iter().find_map(|dy| {
                     let pt = (f.0, f.1 - dy);
-                    (s.scene.npc_at(pt, tick) == Some(v) && s.scene.hero_at(pt, tick).is_none())
+                    (game::pick_npc(&s.scene, pt, tick) == Some(v))
                         .then_some((v, pt))
                 })
             })
