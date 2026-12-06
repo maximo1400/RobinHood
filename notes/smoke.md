@@ -47,3 +47,12 @@ script errors, stuck heroes and save/load mismatches.
     before.
 - **Beggar payment counters** (`BeggarSystem::paid_counts`) are not saved yet. rhsmoke never pays a beggar, so
   this run does not exercise them.
+
+## Run 2026-12-06, round 22 (seeds 1 and 2, all 39 missions)
+- **78 runs, 0 flagged**: no panics, no script errors, no stuck heroes, and no save mismatches.
+- The Emb02, H04 and H07 mismatches from the earlier run are fixed. They came from AI state that was not saved:
+  - the seek-point route and the `RHSeekPoint` busy/taken state;
+  - the `invisible` set and `turn_wait`;
+  - melee fatigue and exhaustion.
+- Save version is 11.
+

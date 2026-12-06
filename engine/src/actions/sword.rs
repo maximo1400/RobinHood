@@ -437,6 +437,31 @@ pub fn knocks_down(p: &SwordProfile, slot: usize) -> bool {
     slot == 9 || p.strikes.get(slot).is_some_and(|s| matches!(s.kind, 2 | 4 | 6))
 }
 
+/// Scale a soldier stat by global campaign difficulty (`0x438710`: `vfunc +0x130 == 1` enemy
+/// soldiers only; `0` Easy -> `min(max_val, floor(base * easy_mult))`, `1` Normal -> `base`,
+/// `2` Hard -> `min(max_val, floor(base * hard_mult))`) [bin].
+///
+/// Used by:
+/// - `0x4a1cc0` (`vfunc +0x124`, melee skill `+0x3e`): `easy = 0.5, hard = 2.0, max = 100`
+/// - `0x4a5ba0` (`vfunc +0x128`, ranged skill `+0x3c`): `easy = 0.5, hard = 2.0, max = 100`
+/// - `0x438600` (tactical/intel skill `+0x32`): `easy = 0.5, hard = 2.0, max = 100`
+/// - `0x4a1d00` / `0x435ec6` (`vfunc +0xd0`, max/initial health `+0x30`, non-armoured): `easy = 0.5, hard = 1.5, max = 10000`
+pub fn scale_by_difficulty(
+    base: u16,
+    difficulty: u8,
+    easy_mult: f32,
+    hard_mult: f32,
+    max_val: u16,
+) -> u16 {
+    let mult = match difficulty {
+        0 => easy_mult,
+        2 => hard_mult,
+        _ => return base,
+    };
+    let scaled = (f32::from(base) * mult).min(f32::from(max_val));
+    scaled.max(0.0) as u16
+}
+
 /// Fighter's skill share stored in `+0x28a` by `FUN_0047ebc0` (called at `0x47ceda` and `0x47d2da`
 /// whenever a fighter's melee opponent list changes) [bin].
 ///

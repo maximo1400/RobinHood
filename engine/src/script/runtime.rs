@@ -493,15 +493,23 @@ impl ScriptRuntime {
                 w.entities[e].scroll_status = status as i32;
             }
         }
-        let (mut holding, mut carried) = (Vec::new(), Vec::new());
+        // A hero took the scroll an NPC was holding (element `0xaf`): detach it (`+0x500 = 0`).
+        for npc in std::mem::take(&mut scene.world.beggars.detached) {
+            if let Some(e) = w.entity_of_sprite(npc) {
+                w.entities[e].carried_scroll = None;
+            }
+        }
+        let (mut holding, mut carried, mut held) = (Vec::new(), Vec::new(), Vec::new());
         for e in &w.entities {
             if let Some(se) = e.carried_scroll {
                 carried.push(w.entities[se].slot);
                 holding.extend(e.sprite);
+                held.extend(e.sprite.map(|s| (s, w.entities[se].slot)));
             }
         }
         scene.world.beggars.holding = holding;
         scene.world.beggars.carried_scrolls = carried;
+        scene.world.beggars.held = held;
     }
 
     /// Sound requests of the scripts since the last call (for `crate::audio`).

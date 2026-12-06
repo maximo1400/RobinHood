@@ -44,6 +44,19 @@ Mapped in `Game.exe` (`0x492300..0x492b00`) and verified pixel-by-pixel against 
 ## 3. Minimap & HUD Action Buttons
 
 - **Minimap source**: `DATA/Levels/{Day,Fog,Night}/{level}.min` (same mode/fallback lookup as [`GameData::backdrop_path`]), loaded with `formats::backdrop::read_images`. Corners contain chroma-green (`0x07e0`) transparent keys around a rolled parchment scroll (`158×246` up to `225×246`), so `UiTextures::ensure_img565_keyed` decodes `.min` into `ABGR8888` with green transparency.
+- **Beggar scroll reveal (`Hud::reveal`, `MinimapReveal`)** **[obs]** (`RHminimap.cpp`): `RHMinimap +0xd0` is a
+  vector of 8-byte `(object, shown)` entries. `FUN_0054a440(obj)` appends an object not yet queued
+  (`FUN_0054ae90`) and sets the timer `+0xdc = 25`. `FUN_00549f50`: `+0xe0 = !visible(+0x120)`; if the minimap
+  was hidden it stores its rect at `+0xe4..+0xf0`, sets `+0xe1` and moves it to `((screen_w − w) / 2,
+  (screen_h − h) / 2)` — the minimap pops up in the screen centre (no camera move) — then `FUN_0054b150(1, 0)`
+  shows it (animated, `+0x124 = 1.0`). Per tick `FUN_0054b4c0`: when the timer is 0, the first entry not yet shown
+  gets `shown = 1` and the timer 25 (50 if it is the last entry); with none left the queue empties and, if
+  `+0xe0`, the minimap closes again (`FUN_0054b150(0, 0)`, `+0x124 = 0.1` fade). Shown entries draw `PICC 0x1e`
+  frame `0x12` (`19×13` red/green scroll) centred on the object position (`obj+0x50 → +0x24`) and clipped to the
+  minimap (`FUN_0054b490` → `FUN_0054b5e0`). The serializer (`FUN_00549650`, version > `0x18`) saves `+0xdc`,
+  `+0xe0`, `+0xe1` and the queue. Engine: `Hud::{reveal_scrolls, tick_reveal}`, `minimap_rect` centred while
+  `reveal.popped`; the minimap toggle button cancels the pop-up; the queue is not saved **[eng]**; the minimap
+  opens without the `0x124` animation **[eng]**.
 - **Minimap placement & projection** **[inf]**: Top-right at `(W - mw - 16, 66)` — sits cleanly below the top-right buttons and clear of centered `Popups` (`496 px` wide, `x <= 760` at `1024×768`). World `(0..map_w, 0..map_h)` is mapped into the inner scroll area inset by `(14, 12, mw - 28, mh - 24)` to avoid plotting hero/soldier blips or the yellow camera rectangle onto the rolled parchment border. Left click/drag inside the minimap emits `UiAction::MoveCamera(wx, wy)`.
 - **HUD Action Buttons** **[inf]** (`DEFAULT.RES` native sizes):
   - Bottom-left: `0x02` (`43×45`, Crouch, tooltip `0xf443b[283]`) at `(18, H - 104)`, `0x03` (`43×62`, Stand, `[284]`) at `(64, H - 112)`, `0xf1` (`74×60`, Select all, `[294]`) at `(114, H - 68)`.
@@ -64,6 +77,8 @@ Rendered with each entry's `(hot_x, hot_y)` offset anchored at `mouse_pos` and f
 - `HoverUi`: `0x5d` (`hot = (1, 1)`)
 - `SelectHero(0..=4)`: `0xca..=0xce` (`hot = (17, 40)`)
 - `Walk` / `Run` / `Blocked`: `0x3a` (`(10, 31)`) / `0x112` / `0x3b` (`(10, 31)`)
+- `GiveMoney` / `GiveMoneyShort`: `0x67` / `0x68` (`24×22`, hand holding out a purse; pay a beggar / purse under 50,
+  `FUN_00470f70`) **[obs]**
 - `Attack` / `AttackRed` / `Knockout` / `Bow`: `0xc4` / `0xc5` / `0x5e` / `0x60`
 - `Interact` / `InteractDisabled` / `Talk` / `Door` / `Locked` / `Target` / `TargetRed` / `Cancel`: `0x5b` / `0x5c` (`hot = (17, 34)`, greyed-out hand with red arrow for bonuses the hero cannot take, `RHElementBonus::vfunc+0x1c` `0x4b2a55` **[bin]**) / `0xf8` / `0x10e` / `0x110` / `0x34` / `0x35` / `0x1d`
 

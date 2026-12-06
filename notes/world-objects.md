@@ -193,31 +193,55 @@ Tags: **[obs]** observed in Game.exe or game files, **[inf]** inferred, **[unk]*
     `+0x1c` cursor `FUN_00470f70`, `+0x20` action `FUN_00470e50`.
   - Cursor: live, conscious beggar (`+0x708 → +0x30 == 4`) and a named hero (vfunc `+0xf8`): campaign value 1
     (purse, `FUN_00452030(1)`) `< 50` → cursor `0x68` (refused), else `0x67` (give money). No scroll test.
-    Engine: `CursorKind::Interact` / `InteractDisabled` **[inf: the 0x67 / 0x68 frames are not mapped yet]**.
+    Otherwise `FUN_0048c380` (generic human): conscious NPC with `+0x500 != 0` → `0xf8` (talk) **[obs]**.
+    `DEFAULT.RES CUR 0x67` / `0x68` = `24×22` hand holding out a purse (normal / refused) **[data]**.
+    Engine: `CursorKind::GiveMoney` / `GiveMoneyShort` (`CUR_GIVE_MONEY` / `CUR_GIVE_MONEY_SHORT`),
+    `CursorKind::Talk` over a non-hostile NPC holding a scroll (`game::context_cursor`) **[obs]**.
   - Action: not dead / KO, `+0x500 == 0` (no scroll attached by `AttachScrollToNPC` → `FUN_0048ec00`), beggar,
     named hero, purse ≥ 50 → element `0x71` (hero → beggar), approach 36 px (`0x24`), beggar `+0x6fc = 3`.
-    A beggar holding a scroll falls back to `FUN_0048be40`: take the attached scroll (element `0xaf`, approach
-    30..50 px) **[engine: not implemented]**.
+    A beggar holding a scroll falls back to `FUN_0048be40` (the generic human action) **[obs]**.
+  - **Taking a scroll from an NPC** **[obs]** (`FUN_0048be40`, branch `+0x500 != 0`, checked before anything
+    else, no hero test): a talk sequence — element `0x7f` (`FUN_00584d60(1, 0x7f, npc)`, skipped when a
+    per-hero flag `npc+0x660+idx` is set), `0x1b` hero→NPC, `0x1b` NPC→hero, `0x80`, then level element `0xaf`
+    with params `0x28` = scroll, `0x29` = hero, `0x2a` = NPC; approach `FUN_004a0340(.., 0x1e, 0x32, npc, 1)`
+    (30..50 px). Level dispatcher `FUN_004ca410` case `0xaf` calls `FUN_004ba4e0(hero)` on the scroll — the
+    ground-pickup "taken" routine (`+0x164 = 3`, sound `0xc0`, script `IsTaken`, `+0x164 = 2` when it returns
+    non-zero). So it is "talk", not pickpocket; a knocked-out carrier drops it (engine, **[I]**).
+    Engine: `Scene::{npc_scroll_for, order_take_npc_scroll}`, `BeggarSystem::{held, take_pending, step_take,
+    take_now, detached}` (reach `NPC_SCROLL_REACH` = 50), `ScriptRuntime::sync_beggars` clears the
+    entity's `carried_scroll`; main.rs `context_order` runs it before `order_context` (non-hostile NPCs only
+    **[inf]**: soldier action vfuncs not decoded). The NPC is not stopped / turned (`0x7f` / `0x80` / `0x1b`
+    are AI-side) **[unk/impl]**. Test: `world::beggars::tests::hero_takes_scroll_held_by_npc`.
   - PC accept `FUN_00494920`: element `0x71` → order `0x7d` = 125. Dispatcher `FUN_00496510` case `0x11`
     (`0x49a49a`): hero turns to the beggar and plays anim 125; at its end a civilian target gets element `0x76`
     (type-9 target: `0x9b`), then `FUN_0049b520(1, -50)` + `FUN_00450b60(1, -50)`: purse − 50.
   - Beggar accept `FUN_00471240` takes only `0x76` / `0x8f` / `0xa1`; dispatcher `FUN_00470390` plays order
     `0x109` (anim 265) and at its key frame (ret 3) calls `FUN_00471090` (`0x76` → `0x109` **[inf]**).
-  - `FUN_00471090`: payments `+0x704 == 10` → bark `0x66`. Else list `+0x700[paid]` (OILE, `levels.md`): scrolls
-    still on the map and untaken (`FUN_004ba4c0`: `+0x12 && +0x164 == 0`) are revealed by `FUN_004ba5d0`: status 1
-    (`FUN_004ba7a0(1)`), or for a scroll carried by an NPC (`FUN_004ba550`) a marker + status 2; each blinks on the
-    minimap (`FUN_0054a440`, `+0xdc = 25` ticks) and the minimap opens / centres (`FUN_00549f50`). Bark 99 (`0x63`)
-    if a later list still has such scrolls (`FUN_00470310`), else 101; nothing to reveal → 100 / 102 **[inf: split]**.
-    Then `+0x6fc = 3`, `paid += 1`. Bark via `FUN_00418c40(id, 10)`; civilian situation = id − 0x4e **[inf]**.
+  - `FUN_00471090`: payments `+0x704 == 10` → bark `FUN_00418c40(0x66, 0)` and return. Else list `+0x700[paid]`
+    (OILE, `levels.md`): scrolls still on the map and unrevealed (`FUN_004ba4c0`: `+0x12 && +0x164 == 0`;
+    `+0x164` is the scroll status, `FUN_004ba7a0` writes it) are counted; if any, every scroll of the list goes
+    through `FUN_00471060` → `FUN_004ba5d0`: status 1 (`FUN_004ba7a0(1)`) and the scroll itself, or for a scroll
+    carried by an NPC (`FUN_004ba550`) a new marker element (`FUN_004a7150(10, 0, 1)`) attached to the carrier
+    and status 2; the result is queued on the minimap (`FUN_0054a440`) and the minimap pops up
+    (`FUN_00549f50`, see `hud-menus.md` §3). Bark 99 (`0x63`) if a list from `paid` on still has such a
+    scroll (`FUN_00470310` → `FUN_00470350`), else 101 (`0x65`); nothing to reveal → 100 / 102 (`0x66`)
+    **[obs]**. All but the paid-out bark use `FUN_00418c40(id, 10)`. Then `+0x6fc = 3`, `paid += 1`.
+    Global NPC remark ids 99..102 = civilian situations `E21..E24` of the `CVMT` (Mendicant) table
+    (`barks.md`, CV range 78..105) **[obs]**.
   - All `ActivatedByMoney` script handlers in the shipped `.scb` return 1 (no script side).
   - Beggars with info: H01, H02, H03, H04, H05, H07, H09, H10, H12, S01..S05, Str01, Str03 (many kind-4 civilians have
     ten empty lists). H12 actor 5: lists `[0] [1] [] [] [2] [3] …` (`MendiantScroll01..04`).
   - Engine: `Scene::{beggar_cursor, beggar_for, order_give_money, beggar_paid}` (`scene.rs`), actions hook
     `Effect::GiveMoney` / `start_give_money` (key frame of anim 125, save tag 16) and an `order_context` branch,
     `game::context_cursor` beggar branch, `ScriptRuntime::sync_beggars` (held scrolls + `GetScrollStatus` mirror).
-    Test: `script::tests::h12_beggar_sells_scroll_locations`. **Not done** **[unk/impl]**: the beggar's anim 265
-    (NPC anims belong to `ai`), the bark audio and the minimap blink / centring (`BeggarEvent::Paid` carries
-    `revealed` + `bark` for `audio` / `ui`), payment counters in saves (`BeggarSystem::paid_counts`).
+    main.rs `observe_beggars` drains `BeggarEvent::Paid` after every sim tick: the bark goes to
+    `GameplayAudio::on_npc_remark` (global id, high priority, dialogue bus) and the revealed scrolls to
+    `Hud::reveal_scrolls` (`MinimapReveal`). Saves (v11) keep `paid_counts`, the held-scroll lists and the
+    take-scroll order; scroll statuses were already saved (`world.scrolls` + script `scroll_status`).
+    Tests: `script::tests::h12_beggar_sells_scroll_locations`, `world::beggars::tests::sell_info_barks_and_statuses`,
+    `save::tests::beggar_payment_round_trip`, `ui::hud::tests::minimap_reveal_queue_timing`.
+    **Not done** **[unk/impl]**: the beggar's anim 265 (NPC anims belong to `ai`); the minimap reveal queue is
+    UI state and is not saved (the original serializes it, `FUN_00549650`).
 - **Silver Arrow (H07_Not_MK) start** **[obs]**: `InitializePCs` does `SetInvisible(Robin 282, 1)` (#180,
   `FUN_00579760` "HollowMan": human `+0x23e`) and `SetPosture(Robin, 100)` (`FUN_005763e0` case 100:
   `FUN_0046bcf0(0x17, 0)` + element 0xf). The engine stores `Entity::invisible`/`posture` but AI perception reads

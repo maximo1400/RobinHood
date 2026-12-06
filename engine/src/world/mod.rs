@@ -17,7 +17,7 @@ pub mod targets;
 
 pub use beggars::{
     BEGGAR_PRICE, BEGGAR_REACH, BEGGAR_THANKS_ANIM, Beggar, BeggarEvent, BeggarSystem,
-    GIVE_MONEY_ANIM,
+    GIVE_MONEY_ANIM, NPC_SCROLL_REACH,
 };
 pub use bonuses::{
     BONUS_BASE_ANIM, BONUS_PICKUP_REACH, BonusEffect, BonusEvent, BonusItem, BonusSystem,
@@ -98,6 +98,7 @@ impl WorldObjects {
     /// Advance scrolls, bonuses, carts, and target walk-to-interact orders by one 40 ms tick.
     pub fn step(&mut self, tick: u64, sprites: &mut [Sprite]) {
         self.scrolls.step(sprites);
+        self.beggars.step_take(&mut self.scrolls, sprites);
         self.bonuses.step(sprites);
         self.carts.step(tick, sprites);
         self.targets.step(sprites);

@@ -401,3 +401,95 @@ fn custom_team_mission_save_round_trip() {
     let bytes_b = encode_mission_save_with_team(&hdr, &st, &scene_b, rt_b.as_ref(), &team).unwrap();
     assert_eq!(bytes_a, bytes_b, "custom-team restored mission diverged");
 }
+
+/// Stand hero `h` `dx` px east of sprite `npc` on the NPC's walk area (test setup helper).
+fn place_hero_near(scene: &mut Scene, h: usize, npc: usize, dx: f32) {
+    let (np, area, layer) = {
+        let m = scene.sprites[npc].motion.as_deref().unwrap();
+        (m.pos, m.area, m.layer)
+    };
+    let sp = &mut scene.sprites[h];
+    let a = sp.object().anchor;
+    let m = sp.motion.as_deref_mut().unwrap();
+    (m.pos, m.area, m.layer) = ((np.0 + dx, np.1), area, layer);
+    m.path.clear();
+    m.next = 0;
+    sp.pos = m.feet();
+    sp.origin = (sp.pos.0 - a.0 as i32, sp.pos.1 - a.1 as i32);
+}
+
+/// Save v11 keeps beggar payments (`BeggarSystem::paid_counts`) and the scroll statuses a sale
+/// revealed (scene status and the script's `GetScrollStatus` mirror) across save / load.
+#[test]
+fn beggar_payment_round_trip() {
+    let Some(gd) = test_game_data() else { return };
+    let mission = "H12_Not_MP";
+    let dir = TempDir::new("beggar_payment");
+    let save_path = dir.0.join("slot_beggar.rhsav");
+    let mut scene_a = Scene::load(&gd, mission).unwrap();
+    let mut rt_a = ScriptRuntime::load(&gd, &scene_a).unwrap();
+    if let Some(rt) = rt_a.as_mut() {
+        rt.popup_auto_close = Some(5);
+        rt.start(&scene_a);
+    }
+    let bi = scene_a.world.beggars.beggars.iter().position(|b| !b.info[0].is_empty()).expect("H12 beggar with info");
+    let b = scene_a.world.beggars.beggars[bi].clone();
+    let list0: Vec<usize> = b.info[0].iter().map(|&s| s as usize).collect();
+    let h = scene_a
+        .heroes()
+        .into_iter()
+        .find(|h| scene_a.actions.heroes.get(h).and_then(|x| x.stats.as_ref()).is_some_and(|st| st.named))
+        .expect("a named hero");
+    place_hero_near(&mut scene_a, h, b.sprite, 80.0);
+    scene_a.actions.purse = 120;
+    scene_a.order_give_money(h, b.sprite).expect("give money order");
+    let mut t = 0;
+    let mut paid = false;
+    while t < 1000 && !paid {
+        t += 1;
+        step_sim(&mut scene_a, &mut rt_a, t);
+        paid = !scene_a.world.beggars.drain_events().is_empty();
+    }
+    assert!(paid, "the hero never paid the beggar");
+    // Let the script mirror the revealed statuses.
+    for _ in 0..3 {
+        t += 1;
+        step_sim(&mut scene_a, &mut rt_a, t);
+    }
+    assert_eq!(scene_a.world.beggars.paid_counts()[bi], 1);
+
+    let hdr = SaveHeader {
+        version: SAVE_VERSION,
+        mission_name: scene_a.mission_name.clone(),
+        mission_title: mission.to_string(),
+        timestamp_secs: 1_700_000_000,
+        sim_tick: t,
+        in_campaign: false,
+        difficulty: Difficulty::Medium,
+    };
+    let st = SessionState { sim_tick: t, ..Default::default() };
+    save_mission_to(&save_path, &hdr, &st, &scene_a, rt_a.as_ref()).unwrap();
+
+    let decoded = load_mission_from(&save_path).unwrap();
+    assert_eq!(decoded.header.version, 11);
+    let mut scene_b = Scene::load(&gd, mission).unwrap();
+    let mut rt_b = ScriptRuntime::load(&gd, &scene_b).unwrap();
+    assert_eq!(scene_b.world.beggars.paid_counts()[bi], 0);
+    decoded.restore(&mut scene_b, rt_b.as_mut()).unwrap();
+    assert_eq!(scene_b.world.beggars.paid_counts(), scene_a.world.beggars.paid_counts());
+    for &s in &list0 {
+        assert_eq!(scene_b.world.scrolls.scrolls[s].status, 1, "scroll {s}");
+        if let Some(rt) = rt_b.as_ref() {
+            let e = rt.host.world.slot_entity(crate::script::world::EntityKind::Scroll, s).unwrap();
+            assert_eq!(rt.host.world.entities[e].scroll_status, 1, "script mirror of scroll {s}");
+        }
+    }
+    // Both runs stay identical afterwards.
+    for tt in (t + 1)..=(t + 20) {
+        step_sim(&mut scene_a, &mut rt_a, tt);
+        step_sim(&mut scene_b, &mut rt_b, tt);
+    }
+    let bytes_a = canonical_bytes(&scene_a, rt_a.as_ref(), t + 20);
+    let bytes_b = canonical_bytes(&scene_b, rt_b.as_ref(), t + 20);
+    assert_eq!(bytes_a, bytes_b, "beggar save diverged");
+}

@@ -88,6 +88,14 @@ pub const CUR_HAND: u32 = 0x5b;
 pub const CUR_HAND_DISABLED: u32 = 0x5c;
 pub const CUR_HOVER_UI: u32 = 0x5d;
 pub const CUR_KO: u32 = 0x5e;
+/// Hand holding out a coin purse (`24x22`): pay a beggar 50 gold for information (`FUN_00470f70`).
+pub const CUR_GIVE_MONEY: u32 = 0x67;
+/// Same purse, refused (`24x22`): the purse holds less than 50 (`FUN_00470f70`).
+pub const CUR_GIVE_MONEY_SHORT: u32 = 0x68;
+/// Minimap symbols (`PICC`, 21 frames): actor dots `3..=15`, revealed-scroll marker `18` (`19x13`).
+pub const PICC_MINIMAP: u32 = 0x1e;
+/// `PICC_MINIMAP` frame drawn on a scroll a beggar revealed (`FUN_0054b490` → `FUN_0054b5e0(pos, 0x12)`).
+pub const MINIMAP_SCROLL_FRAME: usize = 0x12;
 /// Bunch of keys (formerly mislabelled as the bow cursor; the bow aims with `CUR_TARGET_*`).
 pub const CUR_KEYS: u32 = 0x60;
 /// Green arrows up / down: a jump or climb is possible here.

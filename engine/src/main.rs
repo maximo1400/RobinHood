@@ -352,6 +352,7 @@ impl<'tc, C> Session<'tc, C> {
         let team = flow.and_then(|f| f.team_for_load(mission));
         let mut scene = load_scene(gd, mission, team.as_deref())?;
         scene.actions.auto_continue_melee = settings.auto_continue_melee;
+        scene.set_difficulty(difficulty_to_level(settings.difficulty));
         let script = load_script(args, gd, &scene, flow)?;
         sys.set_mission(&scene.mission_name);
         let mut renderer = SceneRenderer::new(creator, bank, &scene)?;
@@ -435,6 +436,7 @@ impl<'tc, C> Session<'tc, C> {
         let mut script = if args.no_script { None } else { ScriptRuntime::load(gd, &scene)? };
         let st = decoded.restore(&mut scene, script.as_mut())?;
         scene.actions.auto_continue_melee = settings.auto_continue_melee;
+        scene.set_difficulty(difficulty_to_level(decoded.header.difficulty));
         sys.set_mission(&scene.mission_name);
         let mut renderer = SceneRenderer::new(creator, bank, &scene)?;
         renderer.outlines = settings.display_outlines;
@@ -559,6 +561,7 @@ impl<'tc, C> Session<'tc, C> {
                 self.sim_tick += 1;
                 self.scene.step(self.sim_tick);
                 self.observe_clover_saves();
+                self.observe_beggars();
                 let action_events = self.scene.drain_action_events();
                 self.gameplay_audio.observe_tick(&self.scene, self.sim_tick, &action_events);
             }
@@ -587,6 +590,7 @@ impl<'tc, C> Session<'tc, C> {
                 self.sim_tick += 1;
                 self.scene.step(self.sim_tick);
                 self.observe_clover_saves();
+                self.observe_beggars();
                 let action_events = self.scene.drain_action_events();
                 self.gameplay_audio.observe_tick(&self.scene, self.sim_tick, &action_events);
             }
@@ -629,6 +633,21 @@ impl<'tc, C> Session<'tc, C> {
             self.pending_lucky_notices.push_back(game::clover_saved_message(name));
             self.queue_clover_bark(h);
         }
+    }
+
+    /// Beggars paid this tick (`BeggarEvent::Paid`, `FUN_00471090`): the bark through the NPC bark
+    /// system and the revealed scrolls on the minimap (`FUN_0054a440` / `FUN_00549f50`). Also
+    /// advances the minimap reveal queue by one tick (`FUN_0054b4c0`).
+    fn observe_beggars(&mut self) {
+        for ev in self.scene.world.beggars.drain_events() {
+            let rhviewer::world::BeggarEvent::Paid { beggar, revealed, bark, .. } = ev;
+            self.gameplay_audio
+                .on_npc_remark(&self.scene, beggar, bark as usize, self.sim_tick);
+            if !revealed.is_empty() {
+                self.hud.reveal_scrolls(&self.scene, &revealed);
+            }
+        }
+        self.hud.tick_reveal();
     }
 
     fn queue_clover_bark(&mut self, hero: usize) {
@@ -773,6 +792,7 @@ impl<'tc, C> Session<'tc, C> {
         self.renderer.transparent_shadows = s.transparent_shadows;
         self.alpha_fov = s.alpha_fov;
         self.scene.actions.auto_continue_melee = s.auto_continue_melee;
+        self.scene.set_difficulty(difficulty_to_level(s.difficulty));
         if let Err(e) = self.renderer.set_upscale_mode(s.upscale_mode) {
             eprintln!("warning: upscale mode {:?}: {e:#}", s.upscale_mode);
         }
@@ -1359,7 +1379,7 @@ impl<'tc, C> Session<'tc, C> {
                             // A downed or netted teammate is revived / freed by the first other selected hero.
                             if let Some(&h) = who.iter().find(|&&h| h != v)
                             {
-                                match self.scene.order_context(h, v, add) {
+                                match self.context_order(h, v, add) {
                                     Ok(order) => {
                                         self.gameplay_audio.on_hero_order(&self.scene, h, order, true, tick);
                                         if !self.quick_actions.record(QuickCommand::Context { hero: h, target: v, modifier: add }) {
@@ -1473,6 +1493,17 @@ impl<'tc, C> Session<'tc, C> {
         None
     }
 
+    /// Right-click context action of `h` on `v`: an NPC holding a scroll (`AttachScrollToNPC`) hands
+    /// it over (`FUN_0048be40` `+0x500` branch, element `0xaf`) before any other context order
+    /// (beggars included: their give-money action refuses while they hold one, `FUN_00470e50`).
+    /// Reported as `Order::Pickpocket`, like the other walk-up interactions.
+    fn context_order(&mut self, h: usize, v: usize, modifier: bool) -> Result<Order, &'static str> {
+        if !modifier && self.scene.npc_scroll_for(h, v).is_some() {
+            return self.scene.order_take_npc_scroll(h, v).map(|()| Order::Pickpocket);
+        }
+        self.scene.order_context(h, v, modifier)
+    }
+
     fn step_quick_action(&mut self) {
         let Some(command) = self.quick_actions.next(&self.scene) else { return };
         match command {
@@ -1487,7 +1518,7 @@ impl<'tc, C> Session<'tc, C> {
                 }
             }
             QuickCommand::Context { hero, target, modifier } => {
-                if let Err(e) = self.scene.order_context(hero, target, modifier) {
+                if let Err(e) = self.context_order(hero, target, modifier) {
                     eprintln!("QuickAction context: {e}");
                 }
             }

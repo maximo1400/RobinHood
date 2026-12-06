@@ -594,7 +594,15 @@ pub fn ko_star_picc(meter: u16) -> u32 {
     PICCS[(meter / 50).min(4) as usize]
 }
 
-/// Ticks per star-ring frame **[inf]** (the frame counter of the titbit entry is not decoded).
+/// `DEFAULT.RES` `PICC` of the melee-exhaustion titbit (`RHtitbit.cpp`, titbit type 2):
+/// `FUN_00481d40` (`0x481d8e`) spawns titbit type 2 when `human +0x1cc >= 100` (panting order
+/// `0x65`), and `FUN_005c3fc0` case 2 (`0x5c44d9` → `0x5c452a`) sets sprite group `1`, which
+/// `FUN_005c2570` (`0x5c2618`) fills from `DEFAULT.RES PICC 0x0d` (the smallest 10-frame ring of
+/// 30×27 stars), centred 10 px above `FUN_00478e50` (head point) [bin + data].
+pub const EXHAUSTED_TITBIT_PICC: u32 = 0x0d;
+
+/// Ticks per star-ring frame **[inf]** (`FUN_005c2570` passes duration `2`, i.e. 3 ticks/frame;
+/// the engine steps every 2 ticks).
 const KO_STAR_FRAME_TICKS: u64 = 2;
 
 /// Knocked-out characters still lying (meter above the wake-up threshold): `(sprite, KO meter)`.
@@ -614,9 +622,57 @@ pub fn ko_star_targets(scene: &Scene) -> Vec<(usize, u16)> {
     v
 }
 
-/// Draw the spinning stars over every knocked-out character (`FUN_005c3fc0` case 1). The game
-/// centres them 10 px above the head point of the lying frame (`FUN_00478e50`); the engine has no
-/// head points, so it uses the top centre of the drawn frame **[inf]**.
+/// Fighters currently panting from melee exhaustion (`human +0x1cc >= 100` -> order `0x65`,
+/// `FUN_00481d40`), eligible for titbit type 2 (`FUN_005c3fc0` case 2 at `0x5c44d9`) [bin].
+pub fn exhausted_titbit_targets(scene: &Scene) -> Vec<usize> {
+    let mut v: Vec<usize> = scene
+        .actions
+        .exhausted_sprites()
+        .into_iter()
+        .filter(|&i| !scene.is_down(i) && scene.sprites.get(i).is_some_and(|s| !s.hidden))
+        .collect();
+    v.sort_unstable();
+    v
+}
+
+/// Draw one overhead titbit `PICC` sprite (`id`) centred above character `i`.
+#[allow(clippy::too_many_arguments)]
+fn draw_overhead_titbit<T: RenderTarget<Context = C>, C>(
+    canvas: &mut Canvas<T>,
+    scene: &Scene,
+    cam: &Camera,
+    tick: u64,
+    tex: &mut crate::ui::assets::UiTextures<'_, C>,
+    sys: &crate::text::TextSystem,
+    vw: f32,
+    vh: f32,
+    i: usize,
+    id: u32,
+) -> Result<()> {
+    let Some(p) = scene.sprite_placement_at(i, tick) else { return Ok(()) };
+    let fw = scene.frame_sizes.get(p.bank_frame as usize).map_or(0, |f| f.0) as f32;
+    let Some(crate::formats::sres::ResBody::Picc(frames)) = sys.default_res.get(id).map(|e| &e.body) else {
+        return Ok(());
+    };
+    if frames.is_empty() {
+        return Ok(());
+    }
+    let k = ((tick / KO_STAR_FRAME_TICKS) as usize + i) % frames.len();
+    let img = &frames[k];
+    let (w, h) = (img.width as f32 * cam.zoom, img.height as f32 * cam.zoom);
+    let c = cam.to_screen(p.x as f32 + fw * 0.5, p.y as f32 + 4.0);
+    let dst = FRect::new(c.x - w * 0.5, c.y - h * 0.5, w, h);
+    if dst.x > vw || dst.y > vh || dst.x + dst.w < 0.0 || dst.y + dst.h < 0.0 {
+        return Ok(());
+    }
+    tex.draw_res_rect(canvas, id, k as u8, img, None, dst)?;
+    Ok(())
+}
+
+/// Draw the overhead titbits over knocked-out (titbit type 1, `FUN_005c3fc0` case 1) and
+/// melee-exhausted (titbit type 2, `FUN_005c3fc0` case 2 → `PICC 0x0d`) characters. The game
+/// centres both 10 px above the actor's head point (`FUN_00478e50`); the engine has no head points,
+/// so it uses the top centre of the drawn frame **[inf]**.
 pub fn draw_ko_stars<T: RenderTarget<Context = C>, C>(
     canvas: &mut Canvas<T>,
     scene: &Scene,
@@ -628,24 +684,10 @@ pub fn draw_ko_stars<T: RenderTarget<Context = C>, C>(
     let (vw, vh) = canvas.output_size()?;
     canvas.set_blend_mode(BlendMode::Blend);
     for (i, meter) in ko_star_targets(scene) {
-        let Some(p) = scene.sprite_placement_at(i, tick) else { continue };
-        let fw = scene.frame_sizes.get(p.bank_frame as usize).map_or(0, |f| f.0) as f32;
-        let id = ko_star_picc(meter);
-        let Some(crate::formats::sres::ResBody::Picc(frames)) = sys.default_res.get(id).map(|e| &e.body) else {
-            continue;
-        };
-        if frames.is_empty() {
-            continue;
-        }
-        let k = ((tick / KO_STAR_FRAME_TICKS) as usize + i) % frames.len();
-        let img = &frames[k];
-        let (w, h) = (img.width as f32 * cam.zoom, img.height as f32 * cam.zoom);
-        let c = cam.to_screen(p.x as f32 + fw * 0.5, p.y as f32 + 4.0);
-        let dst = FRect::new(c.x - w * 0.5, c.y - h * 0.5, w, h);
-        if dst.x > vw as f32 || dst.y > vh as f32 || dst.x + dst.w < 0.0 || dst.y + dst.h < 0.0 {
-            continue;
-        }
-        tex.draw_res_rect(canvas, id, k as u8, img, None, dst)?;
+        draw_overhead_titbit(canvas, scene, cam, tick, tex, sys, vw as f32, vh as f32, i, ko_star_picc(meter))?;
+    }
+    for i in exhausted_titbit_targets(scene) {
+        draw_overhead_titbit(canvas, scene, cam, tick, tex, sys, vw as f32, vh as f32, i, EXHAUSTED_TITBIT_PICC)?;
     }
     Ok(())
 }

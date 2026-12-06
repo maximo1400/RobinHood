@@ -485,12 +485,16 @@ fn guard_notices_body_and_noises() {
     let gs2 = s2.ai.npcs[g2].sprite;
     lock_other_npcs(&mut s2, &[g2]);
     post_guard_here(&mut s2, g2);
+    // The seek-point route can lead far from the post; keep the heroes out of it.
+    for h in s2.heroes() {
+        s2.sprites[h].hidden = true;
+    }
     let f2 = s2.ai.view(&s2, g2).forward();
     let gp2 = s2.ai.pos(&s2, g2);
     let noise_pt = (gp2.0 - f2.0 * 70.0, gp2.1 - f2.1 * 70.0 / Y_STRETCH);
     s2.actions.stimuli.noises.push((noise_pt, 100.0, usize::MAX));
     let (mut wondered, mut sought, mut returned) = (false, false, false);
-    for t in 1..=400u64 {
+    for t in 1..=4000u64 {
         s2.step(t);
         let n = &s2.ai.npcs[g2];
         wondered |= n.sub == sub::WONDERING_WATCHING;
@@ -573,8 +577,8 @@ fn alerts_spread_across_guards() {
     );
 }
 
-/// An alerted guard losing the hero runs to last_seen, searches (SEEKPOINT -> WATCHING -> LOOKING_1..3),
-/// and then returns to his patrol/post.
+/// An alerted guard losing the hero runs to last_seen, walks the `RHSeekPoint` route there
+/// (SEEKPOINT -> SEEKPOINT_WATCHING -> SEEKPOINT_LOOKING per direction), then returns to his patrol/post.
 #[test]
 fn alerted_guard_loses_hero_searches_then_returns() {
     let Some(gd) = test_game_data() else { return };
@@ -602,7 +606,7 @@ fn alerted_guard_loses_hero_searches_then_returns() {
     s.sprites[h].hidden = true;
     let mut subs = Vec::new();
     let mut returned = false;
-    for t in 21..=600u64 {
+    for t in 21..=4000u64 {
         s.step(t);
         let sb = s.ai.npcs[g].sub;
         if subs.last() != Some(&sb) {
@@ -615,7 +619,7 @@ fn alerted_guard_loses_hero_searches_then_returns() {
     }
     let names: Vec<&str> = subs.iter().map(|&x| sub::name(x)).collect();
     assert!(subs.contains(&sub::SEEKPOINT_WATCHING), "did not search: {names:?}");
-    assert!(subs.contains(&sub::WONDERING_LOOKING_1) && subs.contains(&sub::WONDERING_LOOKING_2), "did not look sidewards: {names:?}");
+    assert!(subs.contains(&sub::SEEKPOINT_LOOKING_LEFT_OR_RIGHT), "did not look sidewards: {names:?}");
     assert!(returned, "did not return to patrol: {names:?}");
 }
 
@@ -1130,6 +1134,10 @@ fn known_clears_for_recycled_items_and_renetted_redowned_comrades() {
     let (gs2, bs2) = (s2.ai.npcs[g2].sprite, s2.ai.npcs[b2].sprite);
     lock_other_npcs(&mut s2, &[g2]);
     post_guard_here(&mut s2, g2);
+    // The seek-point route can lead far from the post; keep the heroes out of it.
+    for h in s2.heroes() {
+        s2.sprites[h].hidden = true;
+    }
     let f2 = s2.ai.view(&s2, g2).forward();
     place_rel(&mut s2, bs2, gs2, 100.0, f2);
     let mut t2 = 0u64;
@@ -1137,7 +1145,7 @@ fn known_clears_for_recycled_items_and_renetted_redowned_comrades() {
         s2.on_npc_hit(bs2, None, Hit { health: 0, ko: 1000 });
         assert!(matches!(s2.npc_state(bs2), Some(NpcState::KnockedOut { .. })));
         let mut woke = false;
-        for _ in 0..1200 {
+        for _ in 0..6000 {
             t2 += 1;
             s2.step(t2);
             if s2.npc_state(bs2) == Some(NpcState::Active) && s2.ai.npcs[g2].main == main_state::DEFAULT {
@@ -1776,7 +1784,7 @@ fn body_sighting_calls_nearby_guards_and_searches_666_ticks() {
     s.ai.set_lock(ns, LockOwner::Script, true);
     s.ai.set_lock(fs, LockOwner::Script, true);
 
-    // Wait for Guard A to reach and inspect the dead body, then enter the post-body search.
+    // Wait for Guard A to reach and inspect the dead body, then enter the post-body `RHSeekPoint` search.
     let mut search_start = None;
     let mut inspected = false;
     for _ in 0..300 {
@@ -1790,29 +1798,231 @@ fn body_sighting_calls_nearby_guards_and_searches_666_ticks() {
         }
     }
     let start = search_start.expect("guard A never started post-body search");
-    // Must still be searching well past the old 100-tick search (e.g. +300 ticks and +600 ticks).
-    for _ in 0..300 {
-        t += 1;
-        s.step(t);
-    }
-    assert_eq!(s.ai.npcs[g].main, main_state::SEEKING, "post-body search ended too early at +300 ticks");
-    for _ in 0..300 {
-        t += 1;
-        s.step(t);
-    }
-    assert_eq!(s.ai.npcs[g].main, main_state::SEEKING, "post-body search ended too early at +600 ticks");
-    // After BODY_SEARCH_TICKS (666) + one look cycle finishes, Guard A returns to DEFAULT.
+    assert!(
+        s.ai.seek_queue_of(gs).is_some_and(|q| !q.is_empty()),
+        "post-body search should queue RHSeekPoint steps"
+    );
+    // Guard A visits the queued seek points with 20-tick look pauses and eventually resumes DEFAULT.
+    let mut saw_watching = false;
+    let mut saw_side_look = false;
     let mut resumed_at = None;
-    for _ in 0..300 {
+    for _ in 0..5000 {
         t += 1;
         s.step(t);
+        if s.ai.npcs[g].sub == sub::SEEKPOINT_WATCHING {
+            saw_watching = true;
+        }
+        if s.ai.npcs[g].sub == sub::SEEKPOINT_LOOKING_LEFT_OR_RIGHT {
+            saw_side_look = true;
+        }
         if s.ai.npcs[g].main == main_state::DEFAULT {
             resumed_at = Some(t - start);
             break;
         }
     }
-    let elapsed = resumed_at.expect("guard A never resumed after post-body search");
-    assert!(elapsed >= BODY_SEARCH_TICKS, "search resumed at {elapsed} < {BODY_SEARCH_TICKS}");
+    assert!(saw_watching, "guard A never paused in SEEKPOINT_WATCHING");
+    assert!(saw_side_look, "guard A never glanced in SEEKPOINT_LOOKING_LEFT_OR_RIGHT");
+    let elapsed = resumed_at.expect("guard A never resumed after RHSeekPoint search");
+    assert!(elapsed >= SEEK_LOOK_TICKS * 2, "search resumed too quickly at {elapsed} ticks");
+}
+
+/// `HIRN/HOLE` → `RHSeekPoint` (`FUN_0043a220` / `FUN_0043d530`):
+/// - shipped mission `H01_Lin_VL` parses `HOLE` records and merges them within 10 px (`0x522070`);
+/// - `start_seek_search` walks level `RHSeekPoint`s within 300 px with 20-tick look pauses;
+/// - when no level `RHSeekPoint`s lie within 300 px, it falls back to a 4-way look at the search spot.
+#[test]
+fn seek_points_walk_level_hole_points_and_fallback_when_none() {
+    let Some(gd) = test_game_data() else { return };
+    let mut s = Scene::load(&gd, "H01_Lin_VL").unwrap();
+    assert_eq!(s.mission.seek_points.len(), 95, "H01_Lin_VL HOLE record count");
+    assert_eq!(s.ai.seek_points.len(), 42, "H01_Lin_VL merged RHSeekPoint count");
+
+    let g = find_open_melee_guard(&s).expect("melee guard");
+    let gs = s.ai.npcs[g].sprite;
+    lock_other_npcs(&mut s, &[g]);
+    for h in s.heroes() {
+        s.sprites[h].hidden = true;
+    }
+    post_guard_here(&mut s, g);
+
+    // Pick a level RHSeekPoint cluster on layer 0 and place the guard right at it.
+    let anchor = s
+        .ai
+        .seek_points
+        .iter()
+        .find(|sp| sp.layer == 0 && !sp.dirs.is_empty())
+        .expect("layer-0 seek point")
+        .clone();
+    {
+        let m = s.sprites[gs].motion.as_deref_mut().unwrap();
+        m.pos = anchor.pos;
+        m.layer = anchor.layer;
+        m.area = s.nav.as_ref().and_then(|nv| nv.resolve(anchor.pos, Some(anchor.layer), 48).map(|r| r.0));
+        m.path.clear();
+        m.next = 0;
+        s.sprites[gs].pos = m.feet();
+    }
+    s.ai.npcs[g].home.0 = anchor.pos;
+
+    let mut ai = std::mem::take(&mut s.ai);
+    ai.start_seek_search(&mut s, g, anchor.pos, BODY_SEARCH_RADIUS, 0);
+    s.ai = ai;
+    let queued = s.ai.seek_queue_of(gs).expect("level seek queue").len();
+    assert!(queued >= 1, "expected at least one level RHSeekPoint within 300 px");
+    // Verify 20-tick look pause (`SEEK_LOOK_TICKS = 20`) on SEEKPOINT_WATCHING.
+    assert_eq!(s.ai.npcs[g].sub, sub::SEEKPOINT_WATCHING);
+    assert_eq!(s.ai.npcs[g].until, SEEK_LOOK_TICKS);
+
+    let mut t = 0u64;
+    let mut visited_watching = 0usize;
+    let mut prev_sub = s.ai.npcs[g].sub;
+    let mut resumed = false;
+    for _ in 0..2000 {
+        t += 1;
+        s.step(t);
+        let cur_sub = s.ai.npcs[g].sub;
+        if cur_sub == sub::SEEKPOINT_WATCHING && prev_sub != sub::SEEKPOINT_WATCHING {
+            visited_watching += 1;
+        }
+        prev_sub = cur_sub;
+        if s.ai.npcs[g].main == main_state::DEFAULT {
+            resumed = true;
+            break;
+        }
+    }
+    assert!(resumed, "guard never resumed after walking level RHSeekPoints");
+    assert!(visited_watching >= 1, "guard should look at queued seek-point directions");
+
+    // 4-way fallback (`0x521d50`) when no level RHSeekPoint lies within 300 px.
+    s.ai.seek_points.clear();
+    let here = s.feet_of(gs);
+    let mut ai = std::mem::take(&mut s.ai);
+    ai.start_seek_search(&mut s, g, here, BODY_SEARCH_RADIUS, t);
+    s.ai = ai;
+    // Only the look at the search spot is queued; its first direction is already active.
+    let q = s.ai.seek_queue_of(gs).expect("fallback queue");
+    assert_eq!(q.len(), 1);
+    let st = q.front().unwrap();
+    assert_eq!(st.point, None);
+    assert!(SEEK_FALLBACK_DIRS.iter().any(|d| d.len() == st.dirs.len() + 1 && d.ends_with(&st.dirs.iter().copied().collect::<Vec<_>>())));
+    assert_eq!(s.ai.npcs[g].sub, sub::SEEKPOINT_WATCHING);
+    assert_eq!(s.ai.npcs[g].until, t + SEEK_LOOK_TICKS);
+    let mut fallback_resumed = false;
+    for _ in 0..300 {
+        t += 1;
+        s.step(t);
+        if s.ai.npcs[g].main == main_state::DEFAULT {
+            fallback_resumed = true;
+            break;
+        }
+    }
+    assert!(fallback_resumed, "4-way fallback search should finish cleanly and resume DEFAULT");
+}
+
+/// Exhaustion visuals (`RHtitbit.cpp` type 2 → `PICC 0x0d`), `EVENT-ADVERSARY-WEAK` (`0x38`),
+/// AI reaction (`FUN_0042c9c0` `0x42df51` → `FUN_0043db20(1)`), and combat bark (`0x09` / `0x70`).
+#[test]
+fn exhaustion_titbit_and_adversary_weak_reaction_and_bark() {
+    let Some(gd) = test_game_data() else { return };
+    use crate::actions::Order;
+    let mut s = Scene::load(&gd, "H01_Lin_VL").unwrap();
+    let g = find_open_melee_guard(&s).expect("melee guard");
+    let gs = s.ai.npcs[g].sprite;
+    let h = s.heroes()[0];
+    lock_other_npcs(&mut s, &[g]);
+    post_guard_here(&mut s, g);
+    let f = s.ai.view(&s, g).forward();
+    place_rel(&mut s, h, gs, 32.0, f);
+    s.actions.npcs.get_mut(&gs).unwrap().health = 500;
+    s.actions.npcs.get_mut(&gs).unwrap().ko_scale = 500;
+    let hp = s.feet_of(h);
+    {
+        let n = &mut s.ai.npcs[g];
+        (n.main, n.sub, n.target, n.last_seen, n.lost, n.next_act) =
+            (main_state::ATTACKING, sub::SWORDFIGHT, Some(h), hp, 0, 500);
+    }
+    s.ai.turn_wait.insert(gs, 500);
+
+    let mut trig = crate::audio::triggers::GameplayAudio::new(&gd, &s);
+    s.set_melee_fatigue(h, crate::actions::sword::FATIGUE_LIMIT - 1);
+    assert!(s.order_action(h, Order::Sword, gs).is_ok());
+
+    let mut t = 0u64;
+    let mut saw_titbit = false;
+    let mut saw_weak_event = false;
+    for _ in 0..80 {
+        t += 1;
+        s.step(t);
+        let aev = s.drain_action_events();
+        trig.observe_tick(&s, t, &aev);
+        if s.is_exhausted(h) {
+            let targets = crate::render::exhausted_titbit_targets(&s);
+            assert!(targets.contains(&h), "exhausted hero should be in titbit 2 target list");
+            assert_eq!(crate::render::EXHAUSTED_TITBIT_PICC, 0x0d);
+            saw_titbit = true;
+        }
+        if s.ai.events.iter().any(|e| matches!(e, AiEvent::AdversaryWeak { npc, target } if *npc == gs && *target == h)) {
+            saw_weak_event = true;
+            assert!(!s.ai.turn_wait.contains_key(&gs), "EVENT-ADVERSARY-WEAK should clear turn_wait");
+            assert!(s.ai.npcs[g].next_act <= t + 25, "EVENT-ADVERSARY-WEAK should clear strike cooldown");
+            break;
+        }
+    }
+    assert!(saw_titbit, "exhausted fighter should show titbit 2");
+    assert!(saw_weak_event, "guard should receive EVENT-ADVERSARY-WEAK (0x38)");
+    assert!(trig.pending_count() > 0, "EVENT-ADVERSARY-WEAK should queue a guard attack bark");
+}
+
+/// Paying a beggar (`Scene::beggar_paid` + `BeggarEvent::Paid`) plays `BEGGAR_THANKS_ANIM` (265)
+/// facing the hero and returns the beggar to its idle anim on completion.
+#[test]
+fn beggar_paid_plays_anim_265_and_returns_to_idle() {
+    let Some(gd) = test_game_data() else { return };
+    let mut s = Scene::load(&gd, "H12_Not_MP").unwrap();
+    let beggar = s.world.beggars.beggars.first().expect("H12 beggar").sprite;
+    let h = s
+        .heroes()
+        .into_iter()
+        .find(|&hi| s.actions.heroes.get(&hi).and_then(|x| x.stats.as_ref()).is_some_and(|st| st.named))
+        .expect("named hero");
+    s.ai.enabled = true;
+    s.ai.perception = false;
+    // Place hero right next to the beggar and give enough gold.
+    let bp = s.feet_of(beggar);
+    {
+        let m = s.sprites[h].motion.as_deref_mut().unwrap();
+        m.pos = (bp.0 + 24.0, bp.1);
+        m.path.clear();
+        m.next = 0;
+        s.sprites[h].pos = m.feet();
+    }
+    s.actions.purse = 200;
+    // H12 beggars sit: no anim 3, idle is anim 0.
+    let idle = s.sprites[beggar].anim;
+    assert!(!crate::anim::AnimTable::new(s.sprites[beggar].object()).has(crate::anim::ids::STAND));
+    s.beggar_paid(h, beggar);
+    assert!(
+        s.world
+            .beggars
+            .events
+            .iter()
+            .any(|e| matches!(e, crate::world::BeggarEvent::Paid { hero, beggar: b, .. } if *hero == h && *b == beggar))
+    );
+    let mut t = 0u64;
+    let mut saw_265 = false;
+    let mut returned_idle = false;
+    for _ in 0..150 {
+        t += 1;
+        s.step(t);
+        if s.sprites[beggar].anim == crate::world::BEGGAR_THANKS_ANIM {
+            saw_265 = true;
+        } else if saw_265 && !s.npc_busy(beggar) && s.sprites[beggar].anim == idle {
+            returned_idle = true;
+            break;
+        }
+    }
+    assert!(saw_265, "paid beggar should play anim 265");
+    assert!(returned_idle, "beggar should return to its idle anim {idle} after anim 265");
 }
 
 /// Turn taking (`FUN_0047dc00` + `0x481d93`): an exhausted opponent immediately yields the turn back
@@ -1865,4 +2075,20 @@ fn melee_turn_taking_reclaims_turn_on_exhausted_opponent() {
         }
     }
     assert!(guard_struck, "guard did not reclaim turn immediately against exhausted hero");
+}
+
+/// `FUN_00522330(0x32)` / `FUN_005222e0`: a visit halves a seek point's availability, a second
+/// visit hits the 10000-tick cap (0 %), and it recovers linearly to 100 %.
+#[test]
+fn seek_point_availability_decays_on_visit_and_recovers() {
+    let mut sp = SeekPoint { pos: (0.0, 0.0), area: 0, layer: 0, dirs: vec![0], busy: 0, taken: false };
+    assert_eq!(sp.availability(100), 100);
+    sp.visit(100);
+    assert_eq!(sp.busy, 5100);
+    assert_eq!(sp.availability(100), 50);
+    sp.visit(100);
+    assert_eq!(sp.busy, 10_100);
+    assert_eq!(sp.availability(100), 0);
+    assert_eq!(sp.availability(5100), 50);
+    assert_eq!(sp.availability(10_100), 100);
 }

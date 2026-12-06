@@ -110,6 +110,18 @@ pub struct BushRecord {
     pub layer: u16,
 }
 
+/// Guard search look-point (`HIRN/HOLE`, `FUN_004fb1d0` → `FUN_005223f0` → `RHSeekPoint`
+/// `0x418390`) [obs]. Records within 10 px on the same layer are merged into one `RHSeekPoint`
+/// holding all deduplicated look directions (`dir & 15`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SeekPointRecord {
+    pub x: i16,
+    pub y: i16,
+    pub area: i16,
+    pub layer: u16,
+    pub dir: u16,
+}
+
 /// Point along an archery path (`HIRN/NLIP`, `FUN_005225a0`).
 #[derive(Debug, Clone, Copy)]
 pub struct ArcheryPoint {
@@ -184,9 +196,14 @@ fn read_carts(r: &mut Reader) -> Result<Vec<CartRecord>> {
     })
 }
 
-fn read_hirn(data: &[u8], start: usize, end: usize) -> Result<(Vec<BushRecord>, Vec<ArcheryPath>)> {
+fn read_hirn(
+    data: &[u8],
+    start: usize,
+    end: usize,
+) -> Result<(Vec<BushRecord>, Vec<ArcheryPath>, Vec<SeekPointRecord>)> {
     let mut bushes = Vec::new();
     let mut archery = Vec::new();
+    let mut seek_points = Vec::new();
     for sub in chunk::subchunks(data, start, end)? {
         let mut sr = Reader::range(data, sub.start, sub.end);
         let tag = sub.tag_str();
@@ -213,7 +230,15 @@ fn read_hirn(data: &[u8], start: usize, end: usize) -> Result<(Vec<BushRecord>, 
                 })?;
             }
             b"HOLE" => {
-                sr.list(|r| r.skip(10))?;
+                seek_points = sr.list(|r| {
+                    Ok(SeekPointRecord {
+                        x: r.s16()?,
+                        y: r.s16()?,
+                        area: r.s16()?,
+                        layer: r.u16()?,
+                        dir: r.u16()?,
+                    })
+                })?;
             }
             b"POW " => {
                 sr.list(|r| r.skip(18))?;
@@ -222,7 +247,7 @@ fn read_hirn(data: &[u8], start: usize, end: usize) -> Result<(Vec<BushRecord>, 
         }
         sr.expect_end(&format!("HIRN/{tag}"))?;
     }
-    Ok((bushes, archery))
+    Ok((bushes, archery, seek_points))
 }
 
 fn extract_cart_speed(prog: &[u8]) -> Option<f32> {
@@ -267,6 +292,8 @@ pub struct Mission {
     pub carts: Vec<CartRecord>,
     pub bushes: Vec<BushRecord>,
     pub archery: Vec<ArcheryPath>,
+    /// Guard search look-points (`HIRN/HOLE`, `FUN_004fb1d0` → `RHSeekPoint`).
+    pub seek_points: Vec<SeekPointRecord>,
     pub script_points: Vec<(Point, i16, u16)>,
     pub script_sectors: Vec<ScriptSector>,
     /// Root chunks kept raw (including SKRO/TING copies for script world binding, and CAVE).
@@ -343,9 +370,10 @@ impl Mission {
                         m.raw.push(RawChunk::from_chunk(c, data));
                     }
                     b"HIRN" => {
-                        let (bushes, archery) = read_hirn(data, c.start, c.end)?;
+                        let (bushes, archery, seek_points) = read_hirn(data, c.start, c.end)?;
                         m.bushes = bushes;
                         m.archery = archery;
+                        m.seek_points = seek_points;
                         return Ok(true);
                     }
                     b"GULP" => {

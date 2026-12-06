@@ -21,11 +21,11 @@ use crate::ui::UiAction;
 use crate::ui::assets::{
     BTN_CLOVER, BTN_CROUCH, BTN_FOV, BTN_HORN, BTN_MENU, BTN_MINIMAP_TOGGLE, BTN_OBJECTIVES,
     BTN_SELECT_ALL, BTN_STAND, BTN_ZOOM_IN, BTN_ZOOM_OUT, CUR_ATTACK, CUR_ATTACK_RED, CUR_BLOCKED,
-    CUR_CANCEL_X, CUR_DEFAULT, CUR_DOOR, CUR_HAND, CUR_HAND_DISABLED, CUR_HOVER_UI, CUR_JUMP_DOWN,
+    CUR_CANCEL_X, CUR_DEFAULT, CUR_DOOR, CUR_GIVE_MONEY, CUR_GIVE_MONEY_SHORT, CUR_HAND, CUR_HAND_DISABLED, CUR_HOVER_UI, CUR_JUMP_DOWN,
     CUR_JUMP_UP, CUR_KO, CUR_LOCKED, CUR_RUN, CUR_SELECT_HEROES, CUR_TALK, CUR_TARGET_GREEN,
     CUR_TARGET_RED, CUR_WALK, HUD_BOTTOM_CENTER, HUD_BOTTOM_FILLER, HUD_BOTTOM_LEFT,
-    HUD_BOTTOM_RIGHT, HUD_TOP_LEFT, HUD_TOP_RIGHT, PIC_HP_DARK, PIC_ITEM_MARKER_ARROW,
-    PICC_ACTION_ICONS, PORTRAIT_JOHN, PORTRAIT_MARIAN, PORTRAIT_MERRY_A, PORTRAIT_MERRY_B,
+    HUD_BOTTOM_RIGHT, HUD_TOP_LEFT, HUD_TOP_RIGHT, MINIMAP_SCROLL_FRAME, PIC_HP_DARK,
+    PIC_ITEM_MARKER_ARROW, PICC_ACTION_ICONS, PICC_MINIMAP, PORTRAIT_JOHN, PORTRAIT_MARIAN, PORTRAIT_MERRY_A, PORTRAIT_MERRY_B,
     PORTRAIT_MERRY_C, PORTRAIT_ROBIN, PORTRAIT_STUTELEY, PORTRAIT_TUCK, PORTRAIT_WILL, RectI,
     UiTextures, WidgetState, bttn_size, menu_text, slot_for_bttn,
 };
@@ -63,6 +63,10 @@ pub enum CursorKind {
     /// A jump / ladder the lead hero can take up (`CUR 0x42`) or down (`CUR 0x43`).
     JumpUp,
     JumpDown,
+    /// Pay a beggar for information (`CUR 0x67`, `FUN_00470f70`) [obs].
+    GiveMoney,
+    /// Beggar, but the purse holds less than 50 (`CUR 0x68`, `FUN_00470f70`) [obs].
+    GiveMoneyShort,
 }
 
 impl CursorKind {
@@ -89,6 +93,8 @@ impl CursorKind {
             Self::Cancel => CUR_CANCEL_X,
             Self::JumpUp => CUR_JUMP_UP,
             Self::JumpDown => CUR_JUMP_DOWN,
+            Self::GiveMoney => CUR_GIVE_MONEY,
+            Self::GiveMoneyShort => CUR_GIVE_MONEY_SHORT,
         }
     }
 }
@@ -270,6 +276,85 @@ pub enum MinimapDotKind {
     Civilian,
 }
 
+/// Reveal delay of one minimap entry (`FUN_0054a440` / `FUN_0054b4c0`: `+0xdc = 0x19`) [obs].
+pub const REVEAL_STEP_TICKS: u32 = 25;
+/// Delay after the last entry of the queue (`+0xdc = 0x32`) [obs].
+pub const REVEAL_LAST_TICKS: u32 = 50;
+
+/// One scroll on the minimap reveal queue (`RHMinimap +0xd0`, 8-byte `(object, shown)` entries).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct RevealEntry {
+    /// `SKRO` scroll index.
+    pub scroll: usize,
+    /// Map position (follows an NPC carrying the scroll, `FUN_004ba5d0` marker) [inf].
+    pub pos: (f32, f32),
+    /// Marker drawn (`entry+4`).
+    pub shown: bool,
+}
+
+/// Scroll locations a beggar sold, revealed one by one on the minimap (`RHminimap.cpp`).
+///
+/// `FUN_0054a440` queues each scroll once (`FUN_0054ae90`) and sets the timer to 25 ticks;
+/// `FUN_00549f50` opens a hidden minimap in the screen centre (`+0xe0` / `+0xe1`, rect `+0xe4`
+/// placed at `(screen - size) / 2`; `FUN_0054b150(1, 0)` = animated show). Each tick
+/// (`FUN_0054b4c0`) the timer counts down; at 0 the next hidden entry is shown with 25 ticks
+/// (50 for the last one); with all shown, the queue is cleared and a minimap opened for it closes
+/// again (`FUN_0054b150(0, 0)`). Shown entries draw `PICC 0x1e` frame `0x12` at their position
+/// (`FUN_0054b490` → `FUN_0054b5e0`) [obs]. The original does not move the camera [obs].
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct MinimapReveal {
+    pub entries: Vec<RevealEntry>,
+    /// Ticks to the next step (`+0xdc`).
+    pub timer: u32,
+    /// The minimap was hidden and is shown centred for this reveal (`+0xe0` / `+0xe1`).
+    pub popped: bool,
+}
+
+impl MinimapReveal {
+    /// True while scrolls are queued.
+    pub fn active(&self) -> bool {
+        !self.entries.is_empty()
+    }
+
+    /// Queue `scrolls` (`FUN_0054a440` per scroll); returns true if any was new.
+    pub fn push(&mut self, scrolls: &[(usize, (f32, f32))]) -> bool {
+        let mut added = false;
+        for &(scroll, pos) in scrolls {
+            if self.entries.iter().any(|e| e.scroll == scroll) {
+                continue;
+            }
+            self.entries.push(RevealEntry { scroll, pos, shown: false });
+            self.timer = REVEAL_STEP_TICKS;
+            added = true;
+        }
+        added
+    }
+
+    /// One 40 ms tick (`FUN_0054b4c0`). Returns true when the queue just finished and a minimap
+    /// popped open for it must close.
+    pub fn tick(&mut self) -> bool {
+        let mut close = false;
+        if self.timer == 0 && !self.entries.is_empty() {
+            match self.entries.iter().position(|e| !e.shown) {
+                None => {
+                    self.entries.clear();
+                    close = std::mem::take(&mut self.popped);
+                }
+                Some(i) => {
+                    self.entries[i].shown = true;
+                    self.timer = if i + 1 == self.entries.len() {
+                        REVEAL_LAST_TICKS
+                    } else {
+                        REVEAL_STEP_TICKS
+                    };
+                }
+            }
+        }
+        self.timer = self.timer.saturating_sub(1);
+        close
+    }
+}
+
 /// In-game HUD overlay and mouse/keyboard UI router.
 pub struct Hud {
     pub mission_name: String,
@@ -286,6 +371,8 @@ pub struct Hud {
     pub objectives: Vec<HudObjective>,
     pub show_objectives: bool,
     pub show_minimap: bool,
+    /// Beggar scroll reveal on the minimap ([`MinimapReveal`]).
+    pub reveal: MinimapReveal,
     pub crouching: bool,
     pub show_enemy_fov: bool,
     /// Whether the accessible walk-areas & pathing-graph overlay is toggled on.
@@ -336,6 +423,7 @@ impl Hud {
             objectives: default_objectives_from_briefing(sys, &scene.mission_name),
             show_objectives: true,
             show_minimap: true,
+            reveal: MinimapReveal::default(),
             crouching: false,
             show_enemy_fov: false,
             show_walk_overlay: false,
@@ -368,6 +456,29 @@ impl Hud {
     /// Set the viewport dimensions used for hit-testing before the first [`Self::draw`].
     pub fn set_view_size(&mut self, width: u32, height: u32) {
         self.last_view = (width.max(1) as i32, height.max(1) as i32);
+    }
+
+    /// A beggar sold scroll locations (`BeggarEvent::Paid`): queue them on the minimap and, if the
+    /// minimap is hidden, open it centred on the screen until the reveal ends (`FUN_00549f50`).
+    pub fn reveal_scrolls(&mut self, scene: &Scene, scrolls: &[usize]) {
+        let items: Vec<(usize, (f32, f32))> = scrolls
+            .iter()
+            .filter_map(|&i| scene.world.scrolls.scrolls.get(i).map(|s| (i, (s.x as f32, s.y as f32))))
+            .collect();
+        if !self.reveal.push(&items) {
+            return;
+        }
+        if !self.show_minimap {
+            self.show_minimap = true;
+            self.reveal.popped = true;
+        }
+    }
+
+    /// Advance the minimap reveal by one simulation tick (`FUN_0054b4c0`).
+    pub fn tick_reveal(&mut self) {
+        if self.reveal.tick() {
+            self.show_minimap = false;
+        }
     }
 
     /// Explicitly override the active context cursor.
@@ -420,6 +531,12 @@ impl Hud {
                 lucky: scene.hero_lucky(sprite_idx),
                 world_pos: pos,
             });
+        }
+
+        for e in &mut self.reveal.entries {
+            if let Some(sc) = scene.world.scrolls.scrolls.get(e.scroll) {
+                e.pos = (sc.x as f32, sc.y as f32);
+            }
         }
 
         self.actor_dots.clear();
@@ -645,9 +762,13 @@ impl Hud {
         let Some(mm) = &self.minimap else {
             return RectI::default();
         };
-        let (vw, _) = self.last_view;
+        let (vw, vh) = self.last_view;
         let mw = mm.width as i32;
         let mh = mm.height as i32;
+        if self.reveal.popped {
+            // Opened by a beggar's reveal: centred on the screen (`FUN_00549f50`) [obs].
+            return RectI::new((vw - mw) / 2, (vh - mh) / 2, mw, mh);
+        }
         RectI::new(vw - mw - 16, 66, mw, mh)
     }
 
@@ -778,6 +899,7 @@ impl Hud {
             }
             HudBtnId::MinimapToggle => {
                 self.show_minimap = !self.show_minimap;
+                self.reveal.popped = false;
                 UiAction::ToggleMinimap
             }
             HudBtnId::EnemyFov => {
@@ -926,7 +1048,7 @@ impl Hud {
         self.draw_action_slots(canvas, tex, tr, sys)?;
 
         // 3. Minimap (top-right)
-        self.draw_minimap(canvas, tex, cam, vw, vh)?;
+        self.draw_minimap(canvas, tex, sys, cam, vw, vh)?;
 
         // 4. Objectives scroll (top-left)
         if self.show_objectives {
@@ -1218,6 +1340,7 @@ impl Hud {
         &self,
         canvas: &mut Canvas<T>,
         tex: &mut UiTextures<'_, C>,
+        sys: &TextSystem,
         cam: &Camera,
         vw: i32,
         vh: i32,
@@ -1266,6 +1389,28 @@ impl Hud {
                 Color::RGBA(96, 232, 88, 255)
             });
             let _ = canvas.fill_rect(FRect::new(mx - 2.0, my - 2.0, 4.0, 4.0));
+        }
+
+        // Scrolls a beggar revealed (`FUN_0054b490` → `FUN_0054b5e0`: `PICC 0x1e` frame `0x12`,
+        // centred on the scroll and clipped to the minimap) [obs].
+        let marker = match sys.default_res.get(PICC_MINIMAP).map(|e| &e.body) {
+            Some(ResBody::Picc(v)) => v.get(MINIMAP_SCROLL_FRAME),
+            _ => None,
+        };
+        for e in self.reveal.entries.iter().filter(|e| e.shown) {
+            let mx = inner.x as f32 + (e.pos.0 * sx).clamp(0.0, inner.w as f32);
+            let my = inner.y as f32 + (e.pos.1 * sy).clamp(0.0, inner.h as f32);
+            match marker {
+                Some(img) => {
+                    let (w, h) = (img.width as f32, img.height as f32);
+                    let dst = FRect::new((mx - w / 2.0).round(), (my - h / 2.0).round(), w, h);
+                    tex.draw_res_rect(canvas, PICC_MINIMAP, MINIMAP_SCROLL_FRAME as u8, img, None, dst)?;
+                }
+                None => {
+                    canvas.set_draw_color(Color::RGBA(236, 208, 120, 255));
+                    let _ = canvas.fill_rect(FRect::new(mx - 4.0, my - 3.0, 8.0, 6.0));
+                }
+            }
         }
 
         // Camera viewport rectangle
@@ -1795,6 +1940,32 @@ mod tests {
     use super::*;
     use crate::actions::{ITEM_PURSE, Order};
     use crate::gamedata::test_game_data;
+
+    /// `FUN_0054a440` / `FUN_0054b4c0` timing: 25 ticks before the first marker, one marker per 25
+    /// ticks, 50 after the last; then the queue clears and a popped-open minimap closes.
+    #[test]
+    fn minimap_reveal_queue_timing() {
+        let mut r = MinimapReveal::default();
+        assert!(r.push(&[(4, (10.0, 10.0)), (5, (20.0, 20.0)), (4, (0.0, 0.0))]));
+        assert!(!r.push(&[(5, (0.0, 0.0))]));
+        assert_eq!(r.entries.len(), 2);
+        r.popped = true;
+        let mut shown_at = Vec::new();
+        let mut closed_at = None;
+        for t in 1..=200 {
+            let before = r.entries.iter().filter(|e| e.shown).count();
+            if r.tick() {
+                closed_at = Some(t);
+                break;
+            }
+            if r.entries.iter().filter(|e| e.shown).count() > before {
+                shown_at.push(t);
+            }
+        }
+        assert_eq!(shown_at, vec![26, 51]);
+        assert_eq!(closed_at, Some(101));
+        assert!(!r.active() && !r.popped);
+    }
 
     #[test]
     fn purse_slot_disables_and_blocks_click_when_purse_unavailable() {

@@ -866,3 +866,24 @@ Code: `actions/items.rs` (state `Actions::items`), wiring in `actions/mod.rs`, A
   - **Engine**: implemented in `actions/sword.rs` (`FATIGUE_LIMIT`, `FATIGUE_PANT_DECAY`, `FATIGUE_EXHAUSTED_ANIM`, `SwordProfile::fatigue_cost`) and `actions/mod.rs` (`Scene::melee_skill`, `endurance`, `melee_fatigue`, `is_exhausted`, `on_strike_finished`, `enter_exhausted`, `step_fatigue`) for both heroes and soldiers; `auto_continue_melee` pauses cleanly while panting and resumes once recovered.
 - **PC melee skill (`vfunc +0x124 = 0x48f9b0`, section 3 `u16 +0x38`)** [bin + data]: LittleJohn 30, Robin/Will/Marian/MerryManB 20, Tuck/Stuteley/MerryManA/C 1. Parsed in `parse_profile_combat_extras` and used with soldier `+0x3e` in `sword::turn_handover_chance` (`FUN_0047ebc0`).
 - **Cleanup**: removed obsolete `Scene::apply_bonus_item`, `Scene::try_refill_hero`, and `apply_bonus_item_refills_and_caps_with_party_fallback` (superseded by `actions/items.rs`).
+
+### Round 22: exhaustion visuals and reaction, beggar thanks, NPC idle [bin + impl]
+- **Exhaustion titbit** [bin + data]:
+  - `FUN_00481d40` spawns titbit type 2 (`0x5c2ec0`). `FUN_005c3fc0` case 2 (`0x5c44d9`) selects sprite group 1,
+    which `FUN_005c2570` fills from `DEFAULT.RES` `PICC 0x0d` (a 10-frame ring of small stars).
+  - Engine: `render::exhausted_titbit_targets` (fighters in `Actions::exhausted` who are standing and visible)
+    and `EXHAUSTED_TITBIT_PICC`. `draw_ko_stars` draws both titbit types through `draw_overhead_titbit`, at the
+    same head anchor as the KO stars **[inf: head point]**.
+- **Opponent reaction**: `ActionEvent::Exhausted` plus `Stimuli::exhausted` → `EVENT-ADVERSARY-WEAK` (0x38) in
+  the AI (`notes/ai.md` round 22) [bin].
+- **Save**: the melee fatigue, panting deadlines, knock grace and difficulty are now saved; they were cleared on
+  load before [impl].
+- **Beggar thanks** [obs + inf]:
+  - `Scene::beggar_paid` (the scroll reveal, `FUN_00471090`) queues the beggar's order `0x109` (anim 265)
+    facing the hero, through `Scene::npc_beggar_thanks`.
+  - In Game.exe the reveal runs at the key frame of anim 265, after the hero's anim 125 ends. The engine
+    reveals at the hero's key frame and then plays 265 **[inf: ordering]**.
+- **NPC idle after a queued action** [inf]: `advance_npc` returns to anim 3 (standing), or to anim 0 when the
+  sprite has no anim 3. The H12 beggars sit and have only anim 0.
+- **Difficulty**: see `notes/ai.md` round 22 (`0x438710`) [bin].
+

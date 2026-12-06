@@ -21,7 +21,7 @@ use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 pub const SAVE_MAGIC: &[u8; 6] = b"RHSAV\0";
-pub const SAVE_VERSION: u16 = 10;
+pub const SAVE_VERSION: u16 = 11;
 
 /// Lightweight metadata stored in the uncompressed save header for slot listings.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -543,6 +543,11 @@ fn write_ai(w: &mut BinWriter, ai: &crate::ai::Ai) {
             w.usize(npc);
             w.usize(hero);
         }
+        AiEvent::AdversaryWeak { npc, target } => {
+            w.u8(4);
+            w.usize(npc);
+            w.usize(target);
+        }
     });
     w.vec(&ai.npcs, write_ai_npc);
     w.vec(&ai.strike_fatigue_entries(), |w, &(k, sf)| {
@@ -550,6 +555,25 @@ fn write_ai(w: &mut BinWriter, ai: &crate::ai::Ai) {
         for v in sf {
             w.u16(v);
         }
+    });
+    w.vec(&ai.invisible_sprites(), |w, &s| w.usize(s));
+    w.vec(&ai.turn_wait_entries(), |w, &(k, t)| {
+        w.usize(k);
+        w.u64(t);
+    });
+    w.vec(&ai.seek_queue_entries(), |w, (k, steps)| {
+        w.usize(*k);
+        w.vec(steps, |w, st| {
+            w.f32_pair(st.pos);
+            w.u16(st.layer);
+            w.deque(&st.dirs, |w, &d| w.u8(d));
+            w.opt(st.point.as_ref(), |w, &k| w.usize(k));
+            w.bool(st.active);
+        });
+    });
+    w.vec(&ai.seek_point_states(), |w, &(busy, taken)| {
+        w.u64(busy);
+        w.bool(taken);
     });
 }
 
@@ -578,6 +602,10 @@ fn read_ai(r: &mut BinReader<'_>, ai: &mut crate::ai::Ai) -> Result<()> {
                 npc: r.usize()?,
                 hero: r.usize()?,
             },
+            4 => AiEvent::AdversaryWeak {
+                npc: r.usize()?,
+                target: r.usize()?,
+            },
             t => bail!("unknown AiEvent tag {t}"),
         })
     })?;
@@ -591,8 +619,28 @@ fn read_ai(r: &mut BinReader<'_>, ai: &mut crate::ai::Ai) -> Result<()> {
             ],
         ))
     })?;
+    let invisible = r.vec(|r| r.usize())?;
+    let turn_wait = r.vec(|r| Ok((r.usize()?, r.u64()?)))?;
+    let seek_queue = r.vec(|r| {
+        let k = r.usize()?;
+        let steps = r.vec(|r| {
+            Ok(crate::ai::SeekStep {
+                pos: r.f32_pair()?,
+                layer: r.u16()?,
+                dirs: r.deque(|r| r.u8())?,
+                point: r.opt(|r| r.usize())?,
+                active: r.bool()?,
+            })
+        })?;
+        Ok((k, steps))
+    })?;
+    let seek_points = r.vec(|r| Ok((r.u64()?, r.bool()?)))?;
     ai.rebuild_sprite_index();
     ai.restore_strike_fatigue(strike_fatigue);
+    ai.restore_invisible(invisible);
+    ai.restore_turn_wait(turn_wait);
+    ai.restore_seek_queue(seek_queue);
+    ai.restore_seek_point_states(&seek_points);
     Ok(())
 }
 
@@ -819,6 +867,25 @@ fn write_world_objects(w: &mut BinWriter, wo: &crate::world::WorldObjects) {
         w.u8(target_interact_tag(kind));
     });
     w.vec(&wo.targets.events, write_target_event);
+
+    // Beggars (v11): payments per beggar (`+0x704`), NPC-held scrolls and the take-scroll order.
+    let bg = &wo.beggars;
+    w.vec(&bg.paid_counts(), |w, &n| w.usize(n));
+    w.vec(&bg.holding, |w, &s| w.usize(s));
+    w.vec(&bg.carried_scrolls, |w, &s| w.usize(s));
+    w.vec(&bg.held, |w, &(n, s)| {
+        w.usize(n);
+        w.usize(s);
+    });
+    w.opt(bg.take_pending.as_ref(), |w, &(h, n)| {
+        w.usize(h);
+        w.usize(n);
+    });
+    w.vec(&bg.detached, |w, &s| w.usize(s));
+    w.vec(&bg.script_sync, |w, &(s, st)| {
+        w.usize(s);
+        w.u8(st);
+    });
 }
 
 fn read_world_objects(r: &mut BinReader<'_>, wo: &mut crate::world::WorldObjects) -> Result<()> {
@@ -900,6 +967,20 @@ fn read_world_objects(r: &mut BinReader<'_>, wo: &mut crate::world::WorldObjects
     }
     wo.targets.pending = r.opt(|r| Ok((r.usize()?, r.usize()?, read_target_interact(r)?)))?;
     wo.targets.events = r.vec(read_target_event)?;
+
+    let paid = r.vec(|r| r.usize())?;
+    if paid.len() != wo.beggars.beggars.len() {
+        bail!("beggar count mismatch (save {}, scene {})", paid.len(), wo.beggars.beggars.len());
+    }
+    let bg = &mut wo.beggars;
+    bg.set_paid_counts(&paid);
+    bg.holding = r.vec(|r| r.usize())?;
+    bg.carried_scrolls = r.vec(|r| r.usize())?;
+    bg.held = r.vec(|r| Ok((r.usize()?, r.usize()?)))?;
+    bg.take_pending = r.opt(|r| Ok((r.usize()?, r.usize()?)))?;
+    bg.detached = r.vec(|r| r.usize())?;
+    bg.script_sync = r.vec(|r| Ok((r.usize()?, r.u8()?)))?;
+    bg.events.clear();
     Ok(())
 }
 

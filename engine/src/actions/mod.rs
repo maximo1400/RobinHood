@@ -359,6 +359,11 @@ pub enum ActionEvent {
         tick: u64,
         by: usize,
     },
+    /// Fighter `sprite` hit melee fatigue 100 (`FUN_00481d40`: titbit 2 + `EVENT-ADVERSARY-WEAK`).
+    Exhausted {
+        tick: u64,
+        sprite: usize,
+    },
 }
 
 /// What a hero item made the guards perceive (a typed AI message, unlike the plain noises).
@@ -394,6 +399,9 @@ pub struct Stimuli {
     pub hits: Vec<(usize, Option<usize>)>,
     /// Item stimuli (whistle, purse, apple).
     pub heard: Vec<Heard>,
+    /// Fighters that just entered melee exhaustion (`FUN_00481d40` → `EVENT-ADVERSARY-WEAK` 0x38).
+    /// Unlike the other stimuli it persists until the AI reads it.
+    pub exhausted: Vec<usize>,
 }
 
 /// Effect of an NPC action at its key frame.
@@ -890,10 +898,21 @@ pub struct Actions {
     /// Option A: automatically continue melee attacks on a targeted hostile enemy while in close
     /// range (`MenuSettings::auto_continue_melee`, default `true`).
     pub auto_continue_melee: bool,
+    /// Campaign difficulty (`0` Easy, `1` Normal/Medium, `2` Hard; `0x55dbb0` `[+0x1c]` read by
+    /// `0x438710` to scale enemy soldier stats) [bin].
+    pub difficulty: u8,
     /// Per-sprite direct arrow damage from `profile.cpf` section 2 (`0x4502e0`, `+0x02`).
     ranged_damage: HashMap<usize, u16>,
-    /// Per-soldier melee skill (`profile.cpf` section 4 `+0x3e`, `vfunc +0x124` = `0x4a1cc0`).
+    /// Per-soldier base melee skill (`profile.cpf` section 4 `+0x3e`, `vfunc +0x124` = `0x4a1cc0`).
     soldier_skills: HashMap<usize, u16>,
+    /// Per-soldier base ranged skill (`profile.cpf` section 4 `+0x3c`, `vfunc +0x128` = `0x4a5ba0`).
+    soldier_ranged_skills: HashMap<usize, u16>,
+    /// Per-soldier base tactical/intel skill (`profile.cpf` section 4 `+0x32`, `0x438600`).
+    soldier_intel_skills: HashMap<usize, u16>,
+    /// Per-soldier unscaled base health (`profile.cpf` section 4 `+0x30`, `0x4a1d00` / `0x435ec6`).
+    soldier_base_health: HashMap<usize, u16>,
+    /// Sprites that are enemy soldiers (`vfunc +0x130 == 1`, eligible for `0x438710` scaling).
+    enemy_soldiers: std::collections::HashSet<usize>,
     /// Per-PC melee skill (`profile.cpf` section 3 `+0x38`, `vfunc +0x124` = `0x48f9b0`) [bin].
     pc_skills: HashMap<usize, u16>,
     /// Per-character endurance (`vfunc +0x12c`: PC `0x48f9d0` = section 3 `+0x3a`,
@@ -930,8 +949,13 @@ impl Default for Actions {
             stolen: Vec::new(),
             target_arrow_hits: Vec::new(),
             auto_continue_melee: true,
+            difficulty: 1,
             ranged_damage: HashMap::new(),
             soldier_skills: HashMap::new(),
+            soldier_ranged_skills: HashMap::new(),
+            soldier_intel_skills: HashMap::new(),
+            soldier_base_health: HashMap::new(),
+            enemy_soldiers: std::collections::HashSet::new(),
             pc_skills: HashMap::new(),
             endurance: HashMap::new(),
             melee_fatigue: HashMap::new(),
@@ -997,6 +1021,13 @@ fn sprite_dir(s: &Sprite) -> u8 {
 }
 
 impl Actions {
+    /// Sprites currently panting from melee exhaustion (`FUN_00481d40` / titbit type 2).
+    pub fn exhausted_sprites(&self) -> Vec<usize> {
+        let mut out: Vec<usize> = self.exhausted.keys().copied().collect();
+        out.sort_unstable();
+        out
+    }
+
     /// Drain pending `(target_sprite, shooter_sprite)` arrow hits on `SpriteKind::Target` objects.
     pub fn drain_target_arrow_hits(&mut self) -> Vec<(usize, usize)> {
         std::mem::take(&mut self.target_arrow_hits)
@@ -1051,6 +1082,8 @@ struct ProfileCombatExtras {
     pc_ranged: Vec<(String, u32)>,
     pc_skill: Vec<(String, u16)>,
     pc_endurance: Vec<(String, u16)>,
+    soldier_intel: Vec<u16>,
+    soldier_ranged_skill: Vec<u16>,
     soldier_skill: Vec<u16>,
     soldier_endurance: Vec<u16>,
     soldier_ranged: Vec<u32>,
@@ -1087,6 +1120,8 @@ fn parse_profile_combat_extras(d: &[u8]) -> anyhow::Result<ProfileCombatExtras> 
         pc_ranged.push((rhs, ranged));
     }
     let n4 = r.u32()? as usize;
+    let mut soldier_intel = Vec::with_capacity(n4);
+    let mut soldier_ranged_skill = Vec::with_capacity(n4);
     let mut soldier_skill = Vec::with_capacity(n4);
     let mut soldier_endurance = Vec::with_capacity(n4);
     let mut soldier_ranged = Vec::with_capacity(n4);
@@ -1094,13 +1129,18 @@ fn parse_profile_combat_extras(d: &[u8]) -> anyhow::Result<ProfileCombatExtras> 
         r.str16()?;
         r.str16()?;
         r.str16()?;
-        r.skip(2 + 8 + 1 + 2)?; // health +0x30, +0x32..+0x39, +0x3a, +0x3c
+        r.skip(2)?; // health +0x30
+        let intel = r.u16()?; // +0x32 (0x438600)
+        r.skip(6 + 1)?; // +0x34, +0x36, +0x38, +0x3a
+        let ranged_skill = r.u16()?; // +0x3c (vfunc +0x128 = 0x4a5ba0)
         let skill = r.u16()?; // +0x3e (vfunc +0x124 = 0x4a1cc0)
         let endurance = r.u16()?; // +0x40 (vfunc +0x12c = 0x4a1cf0)
         r.skip(4 + 4)?; // +0x58, class code +0x44
         r.skip(2 + 1 + 2 + 2 + 2 + 2 + 4)?; // wasp_stings..sword +0x48
         let ranged = r.u32()?; // +0x4c (1-based index into section 2)
         r.skip(1 + 17 + 8 + 2 + 4 + 4)?;
+        soldier_intel.push(intel);
+        soldier_ranged_skill.push(ranged_skill);
         soldier_skill.push(skill);
         soldier_endurance.push(endurance);
         soldier_ranged.push(ranged);
@@ -1110,6 +1150,8 @@ fn parse_profile_combat_extras(d: &[u8]) -> anyhow::Result<ProfileCombatExtras> 
         pc_ranged,
         pc_skill,
         pc_endurance,
+        soldier_intel,
+        soldier_ranged_skill,
         soldier_skill,
         soldier_endurance,
         soldier_ranged,
@@ -1205,6 +1247,15 @@ pub fn attach(scene: &mut Scene, gd: &GameData) {
                     if x.kind == ActorKind::Soldier
                         && let Some(idx) = x.type_idx.and_then(|v| usize::try_from(v).ok())
                     {
+                        if !x.ally {
+                            a.enemy_soldiers.insert(i);
+                        }
+                        if let Some(&intel) = extras.soldier_intel.get(idx) {
+                            a.soldier_intel_skills.insert(i, intel);
+                        }
+                        if let Some(&rskill) = extras.soldier_ranged_skill.get(idx) {
+                            a.soldier_ranged_skills.insert(i, rskill);
+                        }
                         if let Some(&skill) = extras.soldier_skill.get(idx) {
                             a.soldier_skills.insert(i, skill);
                         }
@@ -1227,10 +1278,14 @@ pub fn attach(scene: &mut Scene, gd: &GameData) {
                     }
                 }
                 let health = match actor {
-                    Some(x) if x.kind == ActorKind::Soldier => x
-                        .type_idx
-                        .and_then(|idx| stats.soldier(idx))
-                        .unwrap_or(DEFAULT_HEALTH),
+                    Some(x) if x.kind == ActorKind::Soldier => {
+                        let base = x
+                            .type_idx
+                            .and_then(|idx| stats.soldier(idx))
+                            .unwrap_or(DEFAULT_HEALTH);
+                        a.soldier_base_health.insert(i, base);
+                        base
+                    }
                     Some(x) if x.kind == ActorKind::Pc => HERO_HEALTH,
                     _ => DEFAULT_HEALTH,
                 };
@@ -1653,22 +1708,126 @@ impl Scene {
             .is_some_and(|k| self.ai.npcs[k].main >= crate::ai::main_state::SEEKING)
     }
 
-    /// Melee skill (`profile.cpf` section 4 `+0x3e`, `vfunc +0x124` = `0x4a1cc0`) of soldier sprite `i`.
-    /// Defaults to `100` when profile data is absent so standalone tests remain unconstrained.
-    pub fn soldier_skill(&self, i: usize) -> u16 {
-        self.actions.soldier_skills.get(&i).copied().unwrap_or(100)
+    /// Current difficulty level (`0` Easy, `1` Normal/Medium, `2` Hard; `0x438710`).
+    pub fn difficulty(&self) -> u8 {
+        self.actions.difficulty
     }
 
-    /// Melee skill (`vfunc +0x124`: PC `0x48f9b0` = section 3 `+0x38`, soldier `0x4a1cc0` = section 4
-    /// `+0x3e`) of any fighter sprite `i`, used by `FUN_0047ebc0` (`+0x28a` turn hand-over) [bin].
+    /// Set campaign difficulty (`0` Easy, `1` Normal/Medium, `2` Hard) and rescale non-armoured
+    /// enemy soldiers' health (`0x435ec6` / `0x4a1d00`: `0x438710(base, 0.5, 1.5, 10000)`; skips
+    /// armoured VIPs per `0x435e92` and allied soldiers per `0x438721`) [bin].
+    pub fn set_difficulty(&mut self, difficulty: u8) {
+        let diff = difficulty.min(2);
+        self.actions.difficulty = diff;
+        let ids: Vec<(usize, u16)> = self
+            .actions
+            .soldier_base_health
+            .iter()
+            .map(|(&i, &hp)| (i, hp))
+            .collect();
+        for (i, base) in ids {
+            if !self.actions.enemy_soldiers.contains(&i) {
+                continue;
+            }
+            let Some(npc) = self.actions.npcs.get_mut(&i) else {
+                continue;
+            };
+            if npc.armoured {
+                continue;
+            }
+            let new_max = sword::scale_by_difficulty(base, diff, 0.5, 1.5, 10_000).max(1);
+            let old_max = npc.max_health.max(1);
+            npc.max_health = new_max;
+            if npc.state != NpcState::Dead {
+                let scaled_cur = if npc.health >= i32::from(old_max) {
+                    i32::from(new_max)
+                } else {
+                    ((npc.health.max(0) as f32) * (f32::from(new_max) / f32::from(old_max)))
+                        .round() as i32
+                };
+                npc.health = scaled_cur.clamp(1, i32::from(new_max));
+                npc.ko_scale = (npc.health as u16).max(1);
+            }
+        }
+    }
+
+    /// Melee skill (`profile.cpf` section 4 `+0x3e`, `vfunc +0x124` = `0x4a1cc0` → `0x438710`
+    /// `×0.5 / ×1.0 / ×2.0` capped at 100 for enemy soldiers) of soldier sprite `i`.
+    /// Defaults to `100` when profile data is absent so standalone tests remain unconstrained.
+    pub fn soldier_skill(&self, i: usize) -> u16 {
+        let Some(&base) = self.actions.soldier_skills.get(&i) else {
+            return 100;
+        };
+        if self.actions.enemy_soldiers.contains(&i) {
+            sword::scale_by_difficulty(base, self.actions.difficulty, 0.5, 2.0, 100)
+        } else {
+            base
+        }
+    }
+
+    /// Melee skill (`vfunc +0x124`: PC `0x48f9b0` = section 3 `+0x38`, soldier `0x4a1cc0` =
+    /// difficulty-scaled section 4 `+0x3e` via `0x438710`: `×0.5` Easy / `×1.0` Normal / `×2.0`
+    /// Hard capped at 100 for enemy soldiers) of any fighter sprite `i`, used by `FUN_0047ebc0`
+    /// (`+0x28a` turn hand-over) [bin].
     pub fn melee_skill(&self, i: usize) -> u16 {
         if let Some(&s) = self.actions.pc_skills.get(&i) {
             return s;
         }
-        if let Some(&s) = self.actions.soldier_skills.get(&i) {
-            return s;
+        if let Some(&base) = self.actions.soldier_skills.get(&i) {
+            return if self.actions.enemy_soldiers.contains(&i) {
+                sword::scale_by_difficulty(base, self.actions.difficulty, 0.5, 2.0, 100)
+            } else {
+                base
+            };
         }
         0
+    }
+
+    /// Ranged skill (`vfunc +0x128` = `0x4a5ba0`: section 4 `+0x3c` scaled by `0x438710`
+    /// `×0.5 / ×1.0 / ×2.0` capped at 100 for enemy soldiers, then `floor(skill * (1 - 0.01 * drunk))`
+    /// when drunk > 0) [bin].
+    pub fn ranged_skill(&self, i: usize) -> u16 {
+        let Some(&base) = self.actions.soldier_ranged_skills.get(&i) else {
+            return 0;
+        };
+        let scaled = if self.actions.enemy_soldiers.contains(&i) {
+            sword::scale_by_difficulty(base, self.actions.difficulty, 0.5, 2.0, 100)
+        } else {
+            base
+        };
+        let drunk = self.actions.npcs.get(&i).map_or(0, |n| n.drunk);
+        if drunk > 0 {
+            (f32::from(scaled) * (1.0 - 0.01 * f32::from(drunk))).max(0.0) as u16
+        } else {
+            scaled
+        }
+    }
+
+    /// Tactical/intel skill (`0x438600`: section 4 `+0x32` scaled by `0x438710`
+    /// `×0.5 / ×1.0 / ×2.0` capped at 100 for enemy soldiers) [bin].
+    pub fn soldier_intel(&self, i: usize) -> u16 {
+        let Some(&base) = self.actions.soldier_intel_skills.get(&i) else {
+            return 0;
+        };
+        if self.actions.enemy_soldiers.contains(&i) {
+            sword::scale_by_difficulty(base, self.actions.difficulty, 0.5, 2.0, 100)
+        } else {
+            base
+        }
+    }
+
+    /// Difficulty-scaled max health (`0x4a1d00`: section 4 `+0x30` via `0x438710`
+    /// `×0.5 / ×1.0 / ×1.5` capped at 10000 for non-armoured enemy soldiers) [bin].
+    pub fn soldier_max_health(&self, i: usize) -> u16 {
+        let Some(&base) = self.actions.soldier_base_health.get(&i) else {
+            return self.actions.npcs.get(&i).map_or(DEFAULT_HEALTH, |n| n.max_health);
+        };
+        let armoured = self.actions.npcs.get(&i).is_some_and(|n| n.armoured);
+        if self.actions.enemy_soldiers.contains(&i) && !armoured {
+            sword::scale_by_difficulty(base, self.actions.difficulty, 0.5, 1.5, 10_000)
+        } else {
+            base
+        }
     }
 
     /// Endurance (`vfunc +0x12c`: PC `0x48f9d0` = section 3 `+0x3a`, soldier `0x4a1cf0` = section 4
@@ -1750,6 +1909,10 @@ impl Scene {
         };
         let min_end = self.actions.now + len.max(1);
         self.actions.exhausted.insert(i, min_end);
+        // `FUN_00481d40` (`0x481df4..0x481e2e`): notify opposing soldiers via `EVENT-ADVERSARY-WEAK` (0x38).
+        self.actions.stimuli.exhausted.push(i);
+        let tick = self.actions.now;
+        self.actions.push(ActionEvent::Exhausted { tick, sprite: i });
     }
 
     /// Advance melee fatigue (`human +0x1cc`) for all heroes and NPCs each tick:
@@ -3441,6 +3604,27 @@ impl Scene {
         )
     }
 
+    /// Paid beggar plays order `0x109` (`BEGGAR_THANKS_ANIM` = 265) facing `hero`, then returns
+    /// to idle `STAND` when `advance_npc` finishes (`FUN_00471090` / element `0x76`) [obs].
+    pub fn npc_beggar_thanks(&mut self, beggar: usize, hero: usize) -> bool {
+        if !self.sprites.get(beggar).is_some_and(|s| {
+            !s.hidden && AnimTable::new(s.object()).has(crate::world::BEGGAR_THANKS_ANIM)
+        }) {
+            return false;
+        }
+        if self.actions.npcs.get(&beggar).is_none_or(|n| n.down() || n.netted.is_some()) {
+            return false;
+        }
+        self.npc_queue(
+            beggar,
+            &[NpcAct {
+                anim: crate::world::BEGGAR_THANKS_ANIM,
+                face: Some(hero),
+                effect: NpcEffect::None,
+            }],
+        )
+    }
+
     /// Start or finish NPC `i`'s queued actions.
     fn advance_npc(&mut self, i: usize) {
         let now = self.actions.now;
@@ -3485,7 +3669,13 @@ impl Scene {
                     return;
                 }
                 if empty {
-                    self.play(i, anim::ids::STAND, dir, false);
+                    // Back to the idle stance: standing (3), else rest idle (0) for sprites such as
+                    // the sitting beggars that have no anim 3 [inf].
+                    let idle = self.sprites.get(i).map_or(anim::ids::STAND, |s| {
+                        let t = AnimTable::new(s.object());
+                        if t.has(anim::ids::STAND) || !t.has(anim::ids::IDLE_REST) { anim::ids::STAND } else { anim::ids::IDLE_REST }
+                    });
+                    self.play(i, idle, dir, false);
                     return;
                 }
                 continue;
@@ -4820,7 +5010,8 @@ impl Scene {
     /// Advance actions, arrows, carried bodies and NPC timers; called at the end of `Scene::step`.
     pub fn step_actions(&mut self, tick: u64) {
         self.actions.now = tick;
-        self.actions.stimuli = Stimuli::default();
+        let exhausted = std::mem::take(&mut self.actions.stimuli.exhausted);
+        self.actions.stimuli = Stimuli { exhausted, ..Stimuli::default() };
         let mut npcs: Vec<usize> = self.actions.npcs.keys().copied().collect();
         npcs.sort_unstable();
         for &i in &npcs {
@@ -5181,6 +5372,7 @@ impl Actions {
             });
             w.opt(h.to.as_ref(), |w, &t| w.usize(t));
         });
+        w.vec(&self.stimuli.exhausted, |w, &s| w.usize(s));
         w.vec(&self.events, write_action_event);
         w.i32(self.purse);
         w.vec(&self.stolen, |w, &(t, a)| {
@@ -5192,6 +5384,25 @@ impl Actions {
         w.vec(&self.target_arrow_hits, |w, &(t, s)| {
             w.usize(t);
             w.usize(s);
+        });
+        w.u8(self.difficulty);
+        let mut fatigue: Vec<_> = self.melee_fatigue.iter().map(|(&k, &v)| (k, v)).collect();
+        fatigue.sort_unstable();
+        w.vec(&fatigue, |w, &(k, v)| {
+            w.usize(k);
+            w.u16(v);
+        });
+        let mut exh: Vec<_> = self.exhausted.iter().map(|(&k, &v)| (k, v)).collect();
+        exh.sort_unstable();
+        w.vec(&exh, |w, &(k, v)| {
+            w.usize(k);
+            w.u64(v);
+        });
+        let mut grace: Vec<_> = self.npc_knock_grace.iter().map(|(&k, &v)| (k, v)).collect();
+        grace.sort_unstable();
+        w.vec(&grace, |w, &(k, v)| {
+            w.usize(k);
+            w.u64(v);
         });
     }
 
@@ -5417,6 +5628,7 @@ impl Actions {
                     to: r.opt(|r| r.usize())?,
                 })
             })?,
+            exhausted: r.vec(|r| r.usize())?,
         };
         self.events = r.vec(read_action_event)?;
         self.purse = r.i32()?;
@@ -5424,9 +5636,10 @@ impl Actions {
         self.items.restore(r)?;
         self.auto_continue_melee = r.bool()?;
         self.target_arrow_hits = r.vec(|r| Ok((r.usize()?, r.usize()?)))?;
-        self.melee_fatigue.clear();
-        self.exhausted.clear();
-        self.npc_knock_grace.clear();
+        self.difficulty = r.u8()?;
+        self.melee_fatigue = r.vec(|r| Ok((r.usize()?, r.u16()?)))?.into_iter().collect();
+        self.exhausted = r.vec(|r| Ok((r.usize()?, r.u64()?)))?.into_iter().collect();
+        self.npc_knock_grace = r.vec(|r| Ok((r.usize()?, r.u64()?)))?.into_iter().collect();
         // Sanitize restored item references against restored characters so malformed saves never panic.
         for net in &mut self.items.nets {
             net.victims
@@ -5784,6 +5997,11 @@ fn write_action_event(w: &mut crate::save::codec::BinWriter, ev: &ActionEvent) {
             w.u64(tick);
             w.usize(by);
         }
+        E::Exhausted { tick, sprite } => {
+            w.u8(18);
+            w.u64(tick);
+            w.usize(sprite);
+        }
     }
 }
 
@@ -5902,6 +6120,10 @@ fn read_action_event(r: &mut crate::save::codec::BinReader<'_>) -> anyhow::Resul
         17 => E::Whistled {
             tick: r.u64()?,
             by: r.usize()?,
+        },
+        18 => E::Exhausted {
+            tick: r.u64()?,
+            sprite: r.usize()?,
         },
         t => anyhow::bail!("unknown ActionEvent tag {t}"),
     })

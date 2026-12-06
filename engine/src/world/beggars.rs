@@ -9,16 +9,23 @@
 //! frame `FUN_00471090` reveals the scrolls of list `paid` (`+0x704`) and barks [obs]
 //! (element `0x76` → order `0x109` [inf]).
 //!
-//! `FUN_00471090`: after ten payments the beggar barks `0x66`. Otherwise list `paid` is checked
-//! for scrolls still on the map and not taken (`FUN_004ba4c0`: `+0x12 && +0x164 == 0`); each one
-//! gets status 1 (`FUN_004ba7a0(1)`) or, when an NPC carries it, status 2 (`FUN_004ba550`), and a
-//! minimap blink (`FUN_0054a440`, 25 ticks) [obs]. The bark is 99 when a later list still holds
-//! such a scroll (`FUN_00470310`), else 101; with nothing to reveal it is 100 / 102 [obs: ids;
-//! inf: the 100 / 102 split mirrors 99 / 101]. Then `paid += 1` [obs].
+//! `FUN_00471090`: after ten payments the beggar barks `0x66` (`FUN_00418c40(0x66, 0)`). Otherwise
+//! list `paid` is checked for scrolls still on the map and unrevealed (`FUN_004ba4c0`: `+0x12 &&
+//! +0x164 == 0`, `+0x164` = scroll status); each one gets status 1 (`FUN_004ba7a0(1)`) or, when an
+//! NPC carries it, status 2 and a marker on the carrier (`FUN_004ba550` / `FUN_004ba5d0`), and is
+//! queued on the minimap (`FUN_0054a440`, see `crate::ui::hud::MinimapReveal`) [obs]. The bark is 99
+//! when a list from `paid` on still holds such a scroll (`FUN_00470310`), else 101; with nothing to
+//! reveal it is 100 / 102 (`FUN_00418c40(id, 10)`) [obs]. Then `+0x6fc = 3`, `paid += 1` [obs].
 //!
-//! A beggar holding a scroll (`AttachScrollToNPC`, `+0x500`) is not paid: the click falls back to
-//! taking that scroll (`FUN_0048be40`, element `0xaf`) [obs]; here that branch is refused [unk:
-//! the take-scroll order is not implemented].
+//! Any NPC holding a scroll (`AttachScrollToNPC`, `+0x500`), a beggar included, is not paid: the
+//! action vfunc falls back to `FUN_0048be40`, whose `+0x500 != 0` branch builds a talk sequence
+//! (elements `0x7f`, `0x1b` hero→NPC and NPC→hero, `0x80`, then `0xaf` with params `0x28` scroll,
+//! `0x29` hero, `0x2a` NPC; approach 30..50 px, `FUN_004a0340(.., 0x1e, 0x32, ..)`) [obs]. Element
+//! `0xaf` (`FUN_004ca410` case `0xaf`) calls `FUN_004ba4e0(hero)` on the scroll: the same "taken"
+//! routine as a ground pickup (status 3, sound `0xc0`, script `IsTaken`) [obs]. The NPC's cursor is
+//! `0xf8` (talk, `FUN_0048c380`) except a beggar facing a named hero, who keeps `0x67` / `0x68` [obs].
+//! Engine: [`BeggarSystem::take_pending`] / [`BeggarSystem::step_take`]; the NPC keeps walking
+//! (elements `0x7f` / `0x80` / `0x1b` are AI-side) [unk/impl].
 
 use crate::formats::actors::Actor;
 
@@ -34,14 +41,17 @@ pub const BEGGAR_THANKS_ANIM: u16 = 265;
 pub const BEGGAR_MAX_PAYMENTS: usize = 10;
 /// Bark: scrolls revealed, more to come later [obs].
 pub const BARK_REVEALED_MORE: u16 = 99;
-/// Bark: nothing to reveal now, more later [inf].
+/// Bark: nothing to reveal now, more later [obs].
 pub const BARK_NOTHING_MORE: u16 = 100;
 /// Bark: scrolls revealed, the last of them [obs].
 pub const BARK_REVEALED_LAST: u16 = 101;
-/// Bark: nothing to reveal, nothing left [inf].
+/// Bark: nothing to reveal, nothing left [obs].
 pub const BARK_NOTHING_LAST: u16 = 102;
 /// Bark: already paid ten times (`0x66`) [obs].
 pub const BARK_PAID_OUT: u16 = 102;
+/// Approach of the take-scroll talk sequence (`FUN_004a0340(.., 0x1e, 0x32, ..)`: 30..50 px) [obs];
+/// the engine takes the scroll anywhere within the outer bound [inf].
+pub const NPC_SCROLL_REACH: f32 = 50.0;
 
 /// One beggar of the mission.
 #[derive(Debug, Clone)]
@@ -60,7 +70,8 @@ pub struct Beggar {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum BeggarEvent {
     /// `hero` paid `beggar` (sprite) [`BEGGAR_PRICE`]; `revealed` scrolls got shown on the map
-    /// (minimap blink) and the beggar barked `bark` (civilian situation `bark - 0x4e` [inf]).
+    /// (minimap reveal queue) and the beggar barks `bark`, a global NPC remark id (civilian
+    /// situation `bark - 78`, `notes/barks.md`).
     Paid {
         hero: usize,
         beggar: usize,
@@ -77,6 +88,12 @@ pub struct BeggarSystem {
     pub carried_scrolls: Vec<usize>,
     /// Beggar sprites holding a scroll (`AttachScrollToNPC`), synced by `crate::script`.
     pub holding: Vec<usize>,
+    /// `(npc sprite, scroll index)` of every NPC holding a scroll, synced by `crate::script`.
+    pub held: Vec<(usize, usize)>,
+    /// Walk-up take-scroll order `(hero, npc)` (`FUN_0048be40` `+0x500` branch).
+    pub take_pending: Option<(usize, usize)>,
+    /// NPC sprites that handed their scroll over; `crate::script` clears `carried_scroll`.
+    pub detached: Vec<usize>,
     pub events: Vec<BeggarEvent>,
     /// Scroll status changes for the script mirror (`GetScrollStatus`), drained by `crate::script`.
     pub script_sync: Vec<(usize, u8)>,
@@ -155,6 +172,57 @@ impl BeggarSystem {
         Some((reveal, bark))
     }
 
+    /// Scroll held by NPC `sprite` (`+0x500`), if any.
+    pub fn held_scroll(&self, sprite: usize) -> Option<usize> {
+        self.held.iter().find(|&&(n, _)| n == sprite).map(|&(_, s)| s)
+    }
+
+    /// Advance the take-scroll order: within [`NPC_SCROLL_REACH`] of the NPC the hero takes its
+    /// scroll (element `0xaf` → `FUN_004ba4e0`, as a ground pickup); the order is dropped when the
+    /// hero stops short, the NPC no longer holds a scroll or either one goes away.
+    pub fn step_take(&mut self, scrolls: &mut super::ScrollSystem, sprites: &mut [crate::scene::Sprite]) {
+        let Some((hero, npc)) = self.take_pending else { return };
+        let pos = |sp: &crate::scene::Sprite| {
+            sp.motion
+                .as_deref()
+                .map_or((sp.pos.0 as f32, sp.pos.1 as f32, false), |m| (m.pos.0, m.pos.1, m.is_moving()))
+        };
+        let (Some(hs), Some(ns), Some(scroll)) = (sprites.get(hero), sprites.get(npc), self.held_scroll(npc)) else {
+            self.take_pending = None;
+            return;
+        };
+        if hs.hidden || ns.hidden {
+            self.take_pending = None;
+            return;
+        }
+        let ((hx, hy, moving), (nx, ny, _)) = (pos(hs), pos(ns));
+        if crate::actions::ground_dist((hx, hy), (nx, ny)) <= NPC_SCROLL_REACH {
+            self.take_pending = None;
+            self.take_now(hero, npc, scroll, scrolls, sprites);
+        } else if !moving {
+            self.take_pending = None;
+        }
+    }
+
+    /// `hero` takes `npc`'s scroll at once (element `0xaf`).
+    pub fn take_now(
+        &mut self,
+        hero: usize,
+        npc: usize,
+        scroll: usize,
+        scrolls: &mut super::ScrollSystem,
+        sprites: &mut [crate::scene::Sprite],
+    ) -> bool {
+        if scrolls.collect_now(hero, scroll, sprites).is_none() {
+            return false;
+        }
+        self.held.retain(|&(n, _)| n != npc);
+        self.holding.retain(|&n| n != npc);
+        self.carried_scrolls.retain(|&s| s != scroll);
+        self.detached.push(npc);
+        true
+    }
+
     pub fn drain_events(&mut self) -> Vec<BeggarEvent> {
         std::mem::take(&mut self.events)
     }
@@ -169,5 +237,97 @@ impl BeggarSystem {
         for (b, &n) in self.beggars.iter_mut().zip(counts) {
             b.paid = n.min(BEGGAR_MAX_PAYMENTS);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn system(info: Vec<Vec<u16>>) -> BeggarSystem {
+        BeggarSystem {
+            beggars: vec![Beggar { sprite: 7, actor: 0, info, paid: 0 }],
+            ..BeggarSystem::default()
+        }
+    }
+
+    /// `FUN_00471090` bark selection: 99 / 101 with a reveal, 100 / 102 without, `0x66` when
+    /// paid out; carried scrolls get status 2.
+    #[test]
+    fn sell_info_barks_and_statuses() {
+        let mut info = vec![Vec::new(); 10];
+        info[0] = vec![1, 2];
+        info[2] = vec![3];
+        let mut b = system(info);
+        b.carried_scrolls = vec![2];
+        let avail = |s: usize| s != 9;
+        assert_eq!(b.sell_info(7, avail), Some((vec![(1, 1), (2, 2)], BARK_REVEALED_MORE)));
+        assert_eq!(b.sell_info(7, avail), Some((vec![], BARK_NOTHING_MORE)));
+        assert_eq!(b.sell_info(7, avail), Some((vec![(3, 1)], BARK_REVEALED_LAST)));
+        assert_eq!(b.sell_info(7, avail), Some((vec![], BARK_NOTHING_LAST)));
+        b.set_paid_counts(&[10]);
+        assert_eq!(b.sell_info(7, avail), Some((vec![], BARK_PAID_OUT)));
+        assert_eq!(b.paid_counts(), vec![10]);
+        assert_eq!(b.sell_info(8, avail), None);
+    }
+
+    /// An NPC holding a scroll (`AttachScrollToNPC`) hands it over to a hero who talks to it
+    /// (element `0xaf`): the scroll is taken like a ground pickup and the script detaches it from
+    /// the NPC.
+    #[test]
+    fn hero_takes_scroll_held_by_npc() {
+        use crate::gamedata::test_game_data;
+        use crate::scene::Scene;
+        use crate::script::ScriptRuntime;
+        let Some(gd) = test_game_data() else { return };
+        let mut scene = Scene::load(&gd, "H01_Lin_VL").unwrap();
+        let mut rt = ScriptRuntime::load(&gd, &scene).unwrap().expect("H01 script");
+        rt.popup_auto_close = Some(5);
+        rt.start(&scene);
+        // Attach a scroll to a civilian, as `AttachScrollToNPC` (#233) does.
+        let npc = (0..scene.sprites.len())
+            .find(|&s| {
+                scene.actions.npcs.get(&s).is_some_and(|n| n.is_civilian && !n.down())
+                    && !scene.is_hostile_npc(s)
+                    && !scene.sprites[s].hidden
+                    && scene.sprites[s].motion.is_some()
+                    && rt.host.world.entity_of_sprite(s).is_some()
+            })
+            .expect("a civilian");
+        let scroll = (0..scene.world.scrolls.scrolls.len())
+            .find(|&i| !scene.world.scrolls.scrolls[i].collected && rt.host.world.slot_entity(crate::script::world::EntityKind::Scroll, i).is_some())
+            .expect("a scroll");
+        let se = rt.host.world.slot_entity(crate::script::world::EntityKind::Scroll, scroll).unwrap();
+        let ne = rt.host.world.entity_of_sprite(npc).unwrap();
+        rt.host.world.entities[ne].carried_scroll = Some(se);
+        let mut t = 1;
+        scene.step(t);
+        rt.tick(&mut scene);
+        assert_eq!(scene.world.beggars.held_scroll(npc), Some(scroll));
+        assert!(!scene.world.scrolls.scrolls[scroll].collected);
+        let h = scene.heroes()[0];
+        // Stand the hero 30 px from the NPC.
+        let (np, area, layer) = {
+            let m = scene.sprites[npc].motion.as_deref().unwrap();
+            (m.pos, m.area, m.layer)
+        };
+        let sp = &mut scene.sprites[h];
+        let a = sp.object().anchor;
+        let m = sp.motion.as_deref_mut().unwrap();
+        (m.pos, m.area, m.layer) = ((np.0 + 30.0, np.1), area, layer);
+        m.path.clear();
+        m.next = 0;
+        sp.pos = m.feet();
+        sp.origin = (sp.pos.0 - a.0 as i32, sp.pos.1 - a.1 as i32);
+        assert_eq!(scene.npc_scroll_for(h, npc), Some(scroll));
+        scene.order_take_npc_scroll(h, npc).expect("take the scroll");
+        assert!(scene.world.scrolls.scrolls[scroll].collected);
+        t += 1;
+        scene.step(t);
+        rt.tick(&mut scene);
+        assert_eq!(scene.world.beggars.held_scroll(npc), None);
+        let e = rt.host.world.entity_of_sprite(npc).unwrap();
+        assert_eq!(rt.host.world.entities[e].carried_scroll, None);
+        assert_eq!(scene.npc_scroll_for(h, npc), None);
     }
 }

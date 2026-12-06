@@ -438,9 +438,90 @@ Code: `ai/mod.rs` `perceive_items` / `behave_items`; `actions/items.rs`.
 - **Post-body search (`0x427754` / `0x427840` / `0x42753e` → `0x43ccc0` → `FUN_0043a220(pos, radius, flags, preferred_dir)`)** **[C for structure, I for engine 666-tick stand-in]**:
   - `0x29a` (**666**) pushed at `0x42776f`/`0x42753e`/`0x43cd27`/`0x43d04d` is actually the 4th argument `preferred_dir = 666` sentinel ("no preferred direction / full 360° search", tested at `0x43a634` and `0x43ad3b`), matching Spellbound's `666` sentinel convention (`GetPosture`, `SetMinimapDisplay`) **[C]**.
   - `FUN_0043a220` queues level `RHSeekPoint`s (`0x6c06f4`) within radius `300` (`0x12c`, or `400`/`200` in `0x43d04d`/`0x43d06c`) plus a 4-direction fallback seekpoint at `pos` (`0x521d50`), and `FUN_0043d530` walks between them pausing `20` ticks (`0x14` at `0x427caf`) in `SEEKPOINT_WATCHING` + side-looks per direction **[C]**.
-  - Without parsed `RHSeekPoint`s, the engine keeps `BODY_SEARCH_TICKS = 666` (~26.6 s) in `Ai::start_body_search`, rotating 90° and stepping to walkable spots within `BODY_SEARCH_RADIUS = 300.0` px around the body until the deadline expires **[I]**.
+  - *(Superseded in round 22: the `BODY_SEARCH_TICKS = 666` stand-in is gone; see "Round 22: `RHSeekPoint` searches" below.)*
 - **Melee turn-taking `+0x28a` (`FUN_0047ebc0`, `FUN_0047ea20`, `FUN_0047dc00`, `FUN_0047f420`, `FUN_00481d93`)** **[C]**:
   - `FUN_0047ebc0` (called at `0x47ceda` and `0x47d2da` on opponent-list changes) computes `my_skill = vfunc +0x124` (PC `0x48f9b0` = section 3 `+0x38`; soldier `0x4a1cc0` = difficulty-scaled section 4 `+0x3e`, `0x438710`: `×0.5` Easy / `×1.0` Normal / `×2.0` Hard capped at 100) vs `opp_skill_sum = FUN_0047ea20` (sum of `vfunc +0x124` over active melee opponents): `50` when equal (`0x47ebdc`), else `(my_skill * 100) / (my_skill + opp_skill_sum)` (`0x47ec04`).
   - `FUN_0047dc00` (`0x47de78..0x47deac`) hands the turn over when `rand() % 100 <= +0x28a` or `FUN_0047f420` (`dist > my_reach[2] && dist <= opp_reach[2]`). There is no fixed 60-tick timeout in `Game.exe`; turn ownership returns when the opponent hands it back (`0x47de9d` / `0x4765d6`), becomes exhausted (`0x481d93`), or drops out of combat (`0x47d4c0`).
   - Replaced `TURN_HANDOVER = 50` and `TURN_TIMEOUT = 60` in `Ai::chase` with `sword::turn_handover_chance` (`100 - turn_skill_share`, the opponent's skill share so rookie guards yield rather than stun-locking while elites press harder, since `Ai::chase` gates real damaging strikes rather than `FUN_0047dc00`'s harmless low-strike loop **[I]**), exhaustion turn-reclaim (`scene.is_exhausted(h)`), reach asymmetry (`FUN_0047f420`), and opponent-skill-driven idle stance beats (`TURN_BEAT_TICKS = 12` **[I]**).
   - Note: `FUN_0047df57` (`type & 0xf == 0xc`) is actually a **PC** check (unselected PCs not in `DAT_006c0a88+0x49f8` call `FUN_00485240(0)`), whereas soldiers (`type & 0x1f == 0x14`) use `FUN_0043db20` / `FUN_00442190` for special strikes **[C]**.
+
+## Round 22: `RHSeekPoint` searches, `EVENT-ADVERSARY-WEAK`, difficulty
+
+- **Seek points (`HIRN/HOLE`)** **[C]**:
+  - Each 10-byte record is `s16 x, s16 y, s16 area, u16 layer, u16 dir` (`FUN_005223f0`). `FUN_00522070` merges
+    records within 10 px into one `RHSeekPoint`, whose list holds the deduplicated look directions (`dir & 15`).
+  - Runtime fields: `+0x14` busy-until mission tick, `+0x38` availability %, `+0x39` taken by a searcher.
+  - H01_Lin_VL has 95 records, which merge into 42 points **[obs: test]**.
+  - Engine: `Mission::seek_points` → `ai::build_seek_points` → `Ai::seek_points` (`SeekPoint`).
+- **Availability** **[C]**:
+  - `FUN_005222e0`: 100 once `busy <= now`, else `100 + (now − busy) × 100 / 10000`, and 0 below −10000.
+  - `FUN_00522330(0x32)` runs on each visit. It sets `busy = min(max(busy, now) + 5000, now + 10000)`.
+  - `+0x4a94` is the mission tick counter, so one visit halves the chance and it recovers over 200 s.
+- **`FUN_0043a220(pos, radius, flags, preferred_dir)`** **[C unless tagged]**:
+  - The body search (`0x43ccc0`) passes `flags 0x21` or `0x29`, `radius 300` (150 with an actor flag `0x10`),
+    and `preferred_dir 666`. 666 means "no preferred direction" and is not a duration.
+  - **Candidates.** Every seek point with score `dx² + dy² + 100·|Δlayer|` below `1e6` is sorted nearest first.
+  - **Target count.** `count = 1 + #(score < radius²)`.
+    - Every other soldier within 500 px with AI `+0x658 > 0` multiplies the count by 1.2.
+    - The engine reads `+0x658` as "alerted" and counts guards in SEEKING or above **[inf]**.
+  - **Picking.** Points are popped nearest first while the running total is below the target.
+    - A point is picked when `rand % 100 < availability`. It goes into a random slot of the pick list, and the
+      total grows by `availability / 100`.
+    - Flag 8 makes the target `rand(target / 10 .. target)` plus bark `0x14`. This branch is not implemented
+      **[unk: flag 8 comes from `FUN_00438cb0(10, 0)`]**.
+  - **Route order (`0x43d0c0`, cheapest insertion from `pos`).**
+    - Appending costs `|last→new| + 100·(new.layer − last.layer)`.
+    - Inserting before `j` costs `|prev→new| + |new→j| − |prev→j|`, plus 200 for each layer change.
+    - A strictly smaller cost wins, so appending wins ties.
+  - **4-way look.** Flag bit 0 (or an empty route) always appends the look at `pos` (`FUN_00521d50`). Its
+    directions are picked by `rand & 3` from `{0,3,7,11}`, `{2,5,10,14}`, `{2,7,13}` or `{4,10,15}`.
+  - **`preferred_dir ≠ 666`** picks a same-layer point in that direction sector, plus a directional look at
+    `pos` when flag 2 is set. This path is not implemented: no engine caller passes a direction **[unk]**.
+- **Walking the route** **[C unless tagged]**:
+  - `FUN_0043d530` pops the next stop and frees the previous point's `+0x39`.
+  - It skips a stop that another searcher holds, or that fails `rand % 100 < availability`. Otherwise it visits
+    the stop, sets `+0x39`, and walks there in `(3, 0x49)`.
+  - At the stop (`0x427c61`), each direction gets `(3, 0x4a SEEKPOINT_WATCHING)` facing it for 20 ticks, then
+    `(3, 0x4b)`, a random side glance.
+    - The glance ends on its animation in the original. The engine uses 20 ticks **[inf]**.
+  - An empty route ends the search: `vfunc 0(0)`, then bark `0x2d` when `(flags & 0x18) == 0`. The bark is not
+    wired.
+  - Engine-only choices **[inf]**:
+    - A level point the guard cannot path to is skipped.
+    - An unreachable search spot is looked at from where the guard stands.
+    - Aborting a search frees the held point.
+- **Engine** **[impl]**:
+  - `Ai::start_seek_search` / `advance_seek` / `begin_seek_look` replace the old
+    `SEEKPOINT_WATCHING → WONDERING_LOOKING_1..3` loop. They are used by the body search, the lost-target search,
+    the noise and `CALL-LOOKTHERE` follow-ups, and arrival at a `SEEKPOINT` goal.
+  - The route (`SeekStep`), the per-point `busy` / `taken` state and the related AI fields
+    (`invisible`, `turn_wait`) are saved.
+  - These saves fixed the rhsmoke mismatches:
+    - Emb02 / H04: a soldier in `3/73` reloaded as `1/9` because the body-search state was dropped **[inf]**.
+    - H07: a civilian's meter diverged after the reload because unsaved AI state changed later ticks **[inf]**.
+  - The rhsmoke run of 2026-12-06 is clean: 78 runs (seeds 1 and 2), 0 mismatches **[obs]**.
+- **`EVENT-ADVERSARY-WEAK` (`0x38`)** **[C]**:
+  - `FUN_00481d40` posts it to the opponents when a fighter starts panting at fatigue 100.
+  - `FUN_0042c9c0` (`0x42df51`) handles it in the swordfight substates by calling `FUN_0043db20(1)`, which
+    attacks at once.
+  - Engine: `Stimuli::exhausted` (kept until the AI reads it, because an NPC can exhaust inside the AI step).
+    - Every non-script-locked guard or friendly NPC targeting the fighter in `SWORDFIGHT` / `RUNNING_TO_ENEMY`
+      drops its turn wait and may strike now. A hit-reaction (combat) lock does not block the message **[inf]**.
+    - It emits `AiEvent::AdversaryWeak`. `audio::triggers` turns that into the attack bark (`0x09` / `0x70`).
+- **Difficulty (`FUN_00438710(base, easy, hard, cap)`)** **[C]**:
+  - Only enemy soldiers are scaled (`vfunc +0x130 == 1`). The campaign difficulty is `FUN_0055dbb0() +0x1c`.
+    - Easy (0): `base × easy`.
+    - Normal (1): `base`.
+    - Hard (2): `min(base × hard, cap)`.
+  - Callers:
+    | Function | Stat | Section 4 field | easy / hard / cap |
+    |---|---|---|---|
+    | `0x4a1cc0` (`vfunc +0x124`) | melee skill | `+0x3e` | 0.5 / 2.0 / 100 |
+    | `0x4a5ba0` (`vfunc +0x128`) | ranged skill (then × `(1 − 0.01·drunk)`) | `+0x3c` | 0.5 / 2.0 / 100 |
+    | `0x438600` | "intel", gates the radio call in `FUN_0043a220` (`> 0x1d`) | `+0x32` | 0.5 / 2.0 / 100 |
+    | `0x4a1d00` / `0x435ec6` | health, skipped for armoured actors (`vfunc +0xf8`) | `+0x30` | 0.5 / 1.5 / 10000 |
+  - The bow aim timer is `(110 − ranged skill) / 2` ticks in `(4, 0xb2)` (`0x42af45`, `0x431d2c`).
+  - Engine: `sword::scale_by_difficulty`, `Scene::set_difficulty` (from settings or the save header), and
+    `Scene::soldier_skill` / `melee_skill` / `ranged_skill` / `soldier_intel` / `soldier_max_health`.
+  - The intel radio call itself is not wired **[unk]**.
+

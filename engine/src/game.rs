@@ -1195,14 +1195,19 @@ pub fn context_cursor(
                 CursorKind::Cancel
             };
         }
-        // Beggar (`FUN_00470f70`): give money `0x67`, or `0x68` when the purse holds under 50
-        // [obs]; drawn with the interact cursors [inf: the 0x67 / 0x68 frames are not mapped].
+        // Beggar (`FUN_00470f70`): give money `0x67`, or `0x68` when the purse holds under 50 [obs].
+        // The test ignores a scroll the beggar holds; the click then takes the scroll [obs].
         if let Some(can_pay) = scene.beggar_cursor(h, v) {
             return if can_pay {
-                CursorKind::Interact
+                CursorKind::GiveMoney
             } else {
-                CursorKind::InteractDisabled
+                CursorKind::GiveMoneyShort
             };
+        }
+        // An NPC holding a scroll (`AttachScrollToNPC`): talk cursor `0xf8`, the right click takes
+        // the scroll (`FUN_0048c380` / `FUN_0048be40`, `+0x500 != 0`) [obs].
+        if scene.npc_scroll_for(h, v).is_some() {
+            return CursorKind::Talk;
         }
         if !scene.is_hostile_npc(v) {
             return if scene.can_order(h, Order::Pickpocket, v).is_ok() {
@@ -2324,7 +2329,14 @@ mod tests {
             let f = h01.feet_of(v);
             let cur = context_cursor(&h01, &hud01, &[robin], None, (f.0, f.1 - 15.0), 0);
             assert!(
-                matches!(cur, CursorKind::Default | CursorKind::Interact),
+                matches!(
+                    cur,
+                    CursorKind::Default
+                        | CursorKind::Interact
+                        | CursorKind::Talk
+                        | CursorKind::GiveMoney
+                        | CursorKind::GiveMoneyShort
+                ),
                 "expected non-hostile cursor, got {cur:?}"
             );
         }

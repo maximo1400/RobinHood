@@ -1044,3 +1044,78 @@ fn melee_fatigue_rises_exhausts_and_decays_for_hero_and_soldier() {
     assert!(!s.is_exhausted(guard), "soldier should recover from exhaustion");
     assert_eq!(s.melee_fatigue(guard), 0);
 }
+
+/// Difficulty scaling (`0x438710`): scales enemy soldiers' melee skill (`0x4a1cc0`, ×0.5/1.0/2.0
+/// capped at 100), ranged skill (`0x4a5ba0`, ×0.5/1.0/2.0 capped at 100), tactical/intel skill
+/// (`0x438600`, ×0.5/1.0/2.0 capped at 100), and non-armoured health (`0x4a1d00`/`0x435ec6`,
+/// ×0.5/1.0/1.5), leaving PCs and allied soldiers (`vfunc +0x130 == 0`) untouched.
+#[test]
+fn difficulty_scaling_scales_enemy_soldier_stats_only() {
+    let Some(gd) = test_game_data() else { return };
+    // Emb01 has PCs, enemy melee guards, enemy archers, and allied Merry Men (`SDMD`).
+    let mut s = Scene::load(&gd, "Emb01_FoA_EC").unwrap();
+    let robin = hero(&s, "RobinHood");
+    let enemy_melee = s
+        .ai
+        .npcs
+        .iter()
+        .find(|n| n.role == crate::ai::Role::Guard && !n.ranged && s.melee_skill(n.sprite) > 0 && !s.actions.npcs[&n.sprite].armoured)
+        .expect("enemy melee guard")
+        .sprite;
+    let ally = s
+        .ai
+        .npcs
+        .iter()
+        .find(|n| n.role == crate::ai::Role::Friendly && s.melee_skill(n.sprite) > 0)
+        .expect("allied merry man")
+        .sprite;
+
+    // Normal (difficulty 1): baseline values.
+    assert_eq!(s.difficulty(), 1);
+    let robin_normal = s.melee_skill(robin);
+    let ally_normal = s.melee_skill(ally);
+    let ally_hp_normal = s.actions.npcs[&ally].max_health;
+    let guard_skill_normal = s.melee_skill(enemy_melee);
+    let guard_intel_normal = s.soldier_intel(enemy_melee);
+    let guard_hp_normal = s.actions.npcs[&enemy_melee].max_health;
+
+    // Easy (difficulty 0): enemy melee/intel ×0.5, non-armoured enemy health ×0.5; PC & ally unchanged.
+    s.set_difficulty(0);
+    assert_eq!(s.melee_skill(robin), robin_normal);
+    assert_eq!(s.melee_skill(ally), ally_normal);
+    assert_eq!(s.actions.npcs[&ally].max_health, ally_hp_normal);
+    assert_eq!(s.melee_skill(enemy_melee), guard_skill_normal / 2);
+    assert_eq!(s.soldier_skill(enemy_melee), guard_skill_normal / 2);
+    assert_eq!(s.soldier_intel(enemy_melee), guard_intel_normal / 2);
+    assert_eq!(s.actions.npcs[&enemy_melee].max_health, guard_hp_normal / 2);
+    assert_eq!(s.actions.npcs[&enemy_melee].health, i32::from(guard_hp_normal / 2));
+
+    // Hard (difficulty 2): enemy melee/intel ×2.0 capped at 100, non-armoured enemy health ×1.5.
+    s.set_difficulty(2);
+    assert_eq!(s.melee_skill(robin), robin_normal);
+    assert_eq!(s.melee_skill(ally), ally_normal);
+    assert_eq!(s.actions.npcs[&ally].max_health, ally_hp_normal);
+    assert_eq!(s.melee_skill(enemy_melee), (guard_skill_normal * 2).min(100));
+    assert_eq!(s.soldier_intel(enemy_melee), (guard_intel_normal * 2).min(100));
+    let expected_hard_hp = (f32::from(guard_hp_normal) * 1.5) as u16;
+    assert_eq!(s.actions.npcs[&enemy_melee].max_health, expected_hard_hp);
+    assert_eq!(s.actions.npcs[&enemy_melee].health, i32::from(expected_hard_hp));
+
+    // Ranged skill (`0x4a5ba0`) on an enemy archer in H02_Not_EC: ×0.5 / ×1.0 / ×2.0 capped at 100 + drunk.
+    let mut s2 = Scene::load(&gd, "H02_Not_EC").unwrap();
+    let archer = s2
+        .ai
+        .npcs
+        .iter()
+        .find(|n| n.role == crate::ai::Role::Guard && s2.ranged_skill(n.sprite) > 0)
+        .expect("enemy archer in H02")
+        .sprite;
+    let r_norm = s2.ranged_skill(archer);
+    s2.set_difficulty(0);
+    assert_eq!(s2.ranged_skill(archer), r_norm / 2);
+    s2.set_difficulty(2);
+    assert_eq!(s2.ranged_skill(archer), (r_norm * 2).min(100));
+    s2.set_difficulty(1);
+    s2.actions.npcs.get_mut(&archer).unwrap().drunk = 50;
+    assert_eq!(s2.ranged_skill(archer), (f32::from(r_norm) * 0.5) as u16);
+}

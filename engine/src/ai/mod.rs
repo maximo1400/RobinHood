@@ -42,6 +42,8 @@ pub mod sub {
     pub const CIVILIAN_ADMIRING_HERO: u8 = 0x3b;
     pub const SEEKPOINT: u8 = 0x49;
     pub const SEEKPOINT_WATCHING: u8 = 0x4a;
+    /// Side-look between seek-point directions (`0x427ccb`: 20-tick left/right glance) [C].
+    pub const SEEKPOINT_LOOKING_LEFT_OR_RIGHT: u8 = 0x4b;
     /// Reaction to a whistle (hearing noise type 10, `FUN_00433830`).
     pub const SEEKING_JUST_WATCHING: u8 = 0x52;
     pub const SEEKING_COMBAT_ALERT: u8 = 0x8c;
@@ -94,6 +96,7 @@ pub mod sub {
             CIVILIAN_ADMIRING_HERO => "ADMIRING-HERO",
             SEEKPOINT => "SEEKPOINT",
             SEEKPOINT_WATCHING => "SEEKPOINT-WATCHING",
+            SEEKPOINT_LOOKING_LEFT_OR_RIGHT => "SEEKPOINT-LOOKING",
             SEEKING_COMBAT_ALERT => "COMBAT-ALERT",
             SEEKING_COMBAT_ALERT_REACTIONTIME => "COMBAT-ALERT-RT",
             ATTACKING_REACTIONTIME_TURNING => "REACTIONTIME-TURNING",
@@ -130,16 +133,32 @@ pub const TURN_BEAT_TICKS: u64 = 12;
 pub const BODY_SIGHT_CALL_RADIUS: f32 = 100.0;
 /// Timer set by `CALL-LOOKTHERE` (`0x27`, `FUN_00439e70` at `0x439f48`: `push 0x64` = 100 ticks) [C].
 pub const LOOK_THERE_TICKS: u64 = 100;
-/// Post-body search duration (ticks) around the body site. In `Game.exe`, `0x42776f`/`0x42753e`/
-/// `0x43cd27`/`0x43d04d` call `FUN_0043a220(pos, 300, flags, 0x29a)` where `0x29a` (666) is the
-/// `preferred_dir = 666` sentinel ("no preferred direction / 360° search", checked at `0x43a634`
-/// & `0x43ad3b`) and the search walks level `RHSeekPoint`s within radius 300 px (`0x427caf`: 20
-/// ticks per look direction + side-looks); without parsed `RHSeekPoint`s, the engine runs a
-/// 666-tick multi-cycle 360° search within `BODY_SEARCH_RADIUS` **[inf: duration; C: radius 300,
-/// 20-tick look step]**.
-pub const BODY_SEARCH_TICKS: u64 = 666;
-/// Radius of the post-body search area (`0x12c` = 300 px in `0x427776` / `0x427547`) [C].
+/// `FUN_0043a220` 4th-argument sentinel (`0x29a` = 666, tested at `0x43a634` & `0x43ad3b`):
+/// "no preferred direction / full 360° search" (NOT a tick duration) [C].
+pub const SEEK_NO_PREFERRED_DIR: u16 = 666;
+/// Radius of the post-body / lost-target `RHSeekPoint` search (`0x12c` = 300 px in `0x427776` /
+/// `0x427547` / `0x43dd52`) [C].
 pub const BODY_SEARCH_RADIUS: f32 = 300.0;
+/// Look pause per direction during an `RHSeekPoint` search (`0x14` = 20 ticks at `0x427caf` and
+/// `0x427d5e`) [C].
+pub const SEEK_LOOK_TICKS: u64 = 20;
+/// Distance within which `HIRN/HOLE` records on the same layer merge into one `RHSeekPoint`
+/// (`[0x677438] = 10.0` in `0x522070`) [C].
+pub const SEEK_MERGE_RADIUS: f32 = 10.0;
+/// Seek points scored (`dx² + dy² + 100·|Δlayer|`) below `[0x67758c] = 1e6` enter the
+/// `FUN_0043a220` candidate list (`0x43a755`) [C].
+pub const SEEK_CANDIDATE_SCORE: f32 = 1.0e6;
+/// Other soldiers within `sqrt([0x677588] = 250000)` = 500 px each scale the visit target by
+/// `[0x677584] = 1.2` (`0x43a92c` / `0x43a964`) [C].
+pub const SEEK_CROWD_RADIUS: f32 = 500.0;
+pub const SEEK_CROWD_FACTOR: f32 = 1.2;
+/// `FUN_00522330(0x32)`: a visit pushes the point's busy time (`+0x14`, mission ticks) by
+/// `0x32 × 100` ticks, capped at `now + 10000`; `FUN_005222e0` then gives availability
+/// `100 + (now − busy) × 100 / 10000` (100 once `busy <= now`) [C].
+pub const SEEK_VISIT_TICKS: u64 = 5000;
+pub const SEEK_BUSY_CAP_TICKS: u64 = 10_000;
+/// Look directions of the 4-way seek point at the search spot (`FUN_00521d50`, `rand() & 3`) [C].
+pub const SEEK_FALLBACK_DIRS: [&[u8]; 4] = [&[0, 3, 7, 11], &[2, 5, 10, 14], &[2, 7, 13], &[4, 10, 15]];
 /// `FUN_00488f60` case 1 (bodies): sight score × 24.0 [bin].
 pub const BODY_VALUE: f32 = 24.0;
 /// Suspicion multiplier applied in `FUN_00487d00` (`0x488258`: `fmul [0x6774a0]` = 20.0 normal;
@@ -201,6 +220,51 @@ pub enum AiEvent {
     Alert { npc: usize, pos: Vec2 },
     /// A chasing guard got within [`CONTACT`] of the hero: combat hook.
     ReachedHero { npc: usize, hero: usize },
+    /// A soldier received `EVENT-ADVERSARY-WEAK` (`0x38`, `FUN_0042c9c0` `0x42df51` → `FUN_0043db20(1)`)
+    /// when its opponent hit melee exhaustion (`FUN_00481d40`) [C].
+    AdversaryWeak { npc: usize, target: usize },
+}
+
+/// Merged level `RHSeekPoint` (`HIRN/HOLE`, `0x418390`, `0x521c10`, `0x522070`) [C].
+#[derive(Debug, Clone, PartialEq)]
+pub struct SeekPoint {
+    pub pos: Vec2,
+    pub area: i16,
+    pub layer: u16,
+    pub dirs: Vec<u8>,
+    /// Busy-until mission tick (`+0x14`, `FUN_00522330`).
+    pub busy: u64,
+    /// A searcher is heading for or looking from this point (`+0x39`).
+    pub taken: bool,
+}
+
+impl SeekPoint {
+    /// `FUN_005222e0`: visit chance in percent.
+    pub fn availability(&self, now: u64) -> u8 {
+        if self.busy <= now {
+            100
+        } else {
+            let late = self.busy - now;
+            if late > SEEK_BUSY_CAP_TICKS { 0 } else { (100 - late * 100 / SEEK_BUSY_CAP_TICKS) as u8 }
+        }
+    }
+
+    /// `FUN_00522330(0x32)`.
+    pub fn visit(&mut self, now: u64) {
+        self.busy = (self.busy.max(now) + SEEK_VISIT_TICKS).min(now + SEEK_BUSY_CAP_TICKS);
+    }
+}
+
+/// One queued stop of an active `FUN_0043a220` / `FUN_0043d530` search.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SeekStep {
+    pub pos: Vec2,
+    pub layer: u16,
+    pub dirs: VecDeque<u8>,
+    /// Level seek point index; `None` for the 4-way look at the search spot (`0x521d50`).
+    pub point: Option<usize>,
+    /// The guard took this stop (walking there or looking from it).
+    pub active: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -290,6 +354,8 @@ pub struct Ai {
     pub perception: bool,
     pub npcs: Vec<Npc>,
     pub rails: Vec<Vec<RailPoint>>,
+    /// Level `RHSeekPoint`s merged from `HIRN/HOLE` (`0x6c06f4`, `0x418390`, `0x522070`) [C].
+    pub seek_points: Vec<SeekPoint>,
     pub prisms: Vec<Prism>,
     /// Walk area → WOAW projection obstacle the characters on it stand on (`sight_area`).
     pub area_prism: HashMap<usize, usize>,
@@ -310,10 +376,8 @@ pub struct Ai {
     /// (`0x481d93`), steps out of reach (`FUN_0047f420`), or hands the turn back via its own
     /// `+0x28a` (`FUN_0047ebc0`) on an idle stance beat (transient).
     turn_wait: HashMap<usize, u64>,
-    /// Post-body search deadline (`sprite -> tick`) for guards searching around a found body (transient).
-    body_search_until: HashMap<usize, u64>,
-    /// Origin point (`sprite -> pos`) of the active post-body search (transient).
-    body_search_origin: HashMap<usize, Vec2>,
+    /// Active `FUN_0043a220` / `FUN_0043d530` `RHSeekPoint` search queue (`sprite -> steps`).
+    seek_queue: HashMap<usize, VecDeque<SeekStep>>,
 }
 
 impl Default for Ai {
@@ -323,6 +387,7 @@ impl Default for Ai {
             perception: false,
             npcs: Vec::new(),
             rails: Vec::new(),
+            seek_points: Vec::new(),
             prisms: Vec::new(),
             area_prism: HashMap::new(),
             materials: Materials::default(),
@@ -334,8 +399,7 @@ impl Default for Ai {
             strike_fatigue: HashMap::new(),
             invisible: HashSet::new(),
             turn_wait: HashMap::new(),
-            body_search_until: HashMap::new(),
-            body_search_origin: HashMap::new(),
+            seek_queue: HashMap::new(),
         }
     }
 }
@@ -362,6 +426,7 @@ impl Ai {
             enabled: true,
             perception: true,
             rails: rail::read_rails(rhm).unwrap_or_default(),
+            seek_points: build_seek_points(&scene.mission.seek_points),
             prisms: scene.level.obstacles.iter().map(Prism::new).collect(),
             materials: Materials::new(&scene.level),
             range: if scene.mission.mode & 6 != 0 { RANGE_DARK } else { RANGE_DAY },
@@ -930,6 +995,7 @@ impl Ai {
                         || matches!(
                             self.npcs[i].sub,
                             sub::SEEKPOINT_WATCHING
+                                | sub::SEEKPOINT_LOOKING_LEFT_OR_RIGHT
                                 | sub::WONDERING_LOOKING_1
                                 | sub::WONDERING_LOOKING_2
                                 | sub::WONDERING_LOOKING_3
@@ -939,17 +1005,20 @@ impl Ai {
                         sub::SEEKING_HEARDSTEPS_PRE_REACTIONTIME
                             | sub::SEEKPOINT
                             | sub::SEEKPOINT_WATCHING
+                            | sub::SEEKPOINT_LOOKING_LEFT_OR_RIGHT
                             | sub::WONDERING_LOOKING_1
                             | sub::WONDERING_LOOKING_2
                             | sub::WONDERING_LOOKING_3
                     )
                 {
+                    let si = self.npcs[i].sprite;
+                    self.release_seek_sprite(si);
                     self.face_point(scene, i, at);
                     self.npcs[i].last_seen = at;
                     if !matches!(self.npcs[i].sub, sub::SEEKING_HEARDSTEPS_PRE_REACTIONTIME | sub::SEEKPOINT) {
                         self.set(i, SEEKING, sub::SEEKPOINT, u64::MAX);
                         if !self.go(scene, i, at, false) {
-                            self.search(i, tick);
+                            self.start_seek_search(scene, i, at, BODY_SEARCH_RADIUS, tick);
                         }
                     }
                 }
@@ -986,8 +1055,7 @@ impl Ai {
         }
         let prev_main = self.npcs[i].main;
         let si = self.npcs[i].sprite;
-        self.body_search_until.remove(&si);
-        self.body_search_origin.remove(&si);
+        self.release_seek_sprite(si);
         let n = &mut self.npcs[i];
         (n.target, n.last_seen, n.lost, n.tracking, n.head, n.contact, n.body, n.body_meter, n.noise) =
             (Some(h), hp, 0, true, 0.0, false, None, 0.0, false);
@@ -1097,10 +1165,37 @@ impl Ai {
 
     /// Hits and action noises of the last tick (`Scene::actions.stimuli`).
     fn stimuli(&mut self, scene: &mut Scene, tick: u64) {
+        // Exhaustion is queued until read: it can also start inside the AI step (an NPC strike).
+        let exhausted = std::mem::take(&mut scene.actions.stimuli.exhausted);
         if !self.perception {
             return;
         }
         let st = scene.actions.stimuli.clone();
+        // `EVENT-ADVERSARY-WEAK` (`0x38`): `FUN_00481d40` (`0x481df4..0x481e2e`) notifies opposing
+        // soldiers when a fighter reaches melee exhaustion; `FUN_0042c9c0` (`0x42df51`) handles it
+        // in swordfight substates (`0xa0/0xa1/0xa2/0xac/0xad/0xec`) by calling `FUN_0043db20(1)`
+        // (reclaiming the melee turn immediately, exploiting the opening, and emitting the
+        // `0x09`/`0x70` attack bark) [C].
+        // A fighter frozen by its own hit reaction (combat lock) still takes the message [inf].
+        for weak in exhausted {
+            for i in 0..self.npcs.len() {
+                let n = &self.npcs[i];
+                if n.locks & LockOwner::Script as u8 != 0
+                    || n.role == Role::Civilian
+                    || n.sprite == weak
+                    || n.main != ATTACKING
+                    || n.target != Some(weak)
+                    || scene.npc_disabled(n.sprite)
+                    || !matches!(n.sub, sub::SWORDFIGHT | sub::RUNNING_TO_ENEMY)
+                {
+                    continue;
+                }
+                let si = n.sprite;
+                self.turn_wait.remove(&si);
+                self.npcs[i].next_act = tick;
+                self.events.push(AiEvent::AdversaryWeak { npc: si, target: weak });
+            }
+        }
         for (victim, source) in st.hits {
             // A surviving, conscious soldier struck by a hero fights back at once (`EVENT-GOTHIT`).
             let (Some(i), Some(src)) = (self.npc_of(victim), source) else { continue };
@@ -1162,16 +1257,23 @@ impl Ai {
                     (Role::Guard, SEEKING)
                         if matches!(
                             self.npcs[i].sub,
-                            sub::SEEKPOINT | sub::SEEKPOINT_WATCHING | sub::WONDERING_LOOKING_1 | sub::WONDERING_LOOKING_2 | sub::WONDERING_LOOKING_3
+                            sub::SEEKPOINT
+                                | sub::SEEKPOINT_WATCHING
+                                | sub::SEEKPOINT_LOOKING_LEFT_OR_RIGHT
+                                | sub::WONDERING_LOOKING_1
+                                | sub::WONDERING_LOOKING_2
+                                | sub::WONDERING_LOOKING_3
                         ) =>
                     {
+                        let si = self.npcs[i].sprite;
+                        self.release_seek_sprite(si);
                         self.face_point(scene, i, pos);
                         self.npcs[i].last_seen = pos;
                         self.npcs[i].head = 0.0;
                         if self.npcs[i].sub != sub::SEEKPOINT {
                             self.set(i, SEEKING, sub::SEEKPOINT, u64::MAX);
                             if !self.go(scene, i, pos, false) {
-                                self.search(i, tick);
+                                self.start_seek_search(scene, i, pos, BODY_SEARCH_RADIUS, tick);
                             }
                         }
                     }
@@ -1356,8 +1458,7 @@ impl Ai {
     /// Set the state of the NPC on `sprite` from an item (net capture, release, wasp sting).
     pub fn set_item_state(&mut self, sprite: usize, main: u8, s: u8, until: u64) {
         let Some(i) = self.npc_of(sprite) else { return };
-        self.body_search_until.remove(&sprite);
-        self.body_search_origin.remove(&sprite);
+        self.release_seek_sprite(sprite);
         let n = &mut self.npcs[i];
         (n.goal, n.target, n.tracking, n.noise, n.body, n.head) = (None, None, false, false, None, 0.0);
         set_sight_regrow(n, 0);
@@ -1546,12 +1647,12 @@ impl Ai {
             }
             sub::WONDERING_WATCHING | sub::SEEKING_JUST_WATCHING if n.noise => {
                 if timed_out {
-                    // Go and look where the noise came from **[inf: the game's follow-up substate]**.
+                    // Go and look where the noise came from (`FUN_0043a220` seek-point search).
                     self.npcs[i].noise = false;
                     let at = self.npcs[i].last_seen;
                     self.set(i, SEEKING, sub::SEEKPOINT, u64::MAX);
                     if !self.go(scene, i, at, false) {
-                        self.search(i, tick);
+                        self.start_seek_search(scene, i, at, BODY_SEARCH_RADIUS, tick);
                     }
                 }
             }
@@ -1583,11 +1684,12 @@ impl Ai {
                     let at = self.npcs[i].last_seen;
                     self.npcs[i].body = None;
                     if arrived {
-                        self.start_body_search(i, at, tick);
+                        self.start_body_search(scene, i, at, tick);
                     } else {
-                        self.body_search_until.insert(self.npcs[i].sprite, tick + BODY_SEARCH_TICKS);
-                        self.body_search_origin.insert(self.npcs[i].sprite, at);
                         self.set(i, SEEKING, sub::SEEKPOINT, u64::MAX);
+                        if !self.go(scene, i, at, false) {
+                            self.start_body_search(scene, i, at, tick);
+                        }
                     }
                     return;
                 }
@@ -1600,11 +1702,11 @@ impl Ai {
             }
             sub::LOOKING_DEAD_BODY | sub::AWAKENING_SLEEPER => {
                 // Kneeling is over (the NPC action ran while `npc_busy`): raise the alarm, then
-                // run the post-body search around the body site (`0x427754` / `0x427840` -> `0x43ccc0` -> `0x43a220`).
+                // walk level `RHSeekPoint`s around the body site (`0x427754` / `0x427840` -> `0x43ccc0` -> `0x43a220`).
                 let at = self.npcs[i].last_seen;
                 self.npcs[i].body = None;
                 self.call_help(scene, i, at, tick);
-                self.start_body_search(i, at, tick);
+                self.start_body_search(scene, i, at, tick);
             }
             sub::LOOKING_FOR_CHARLY => {
                 if arrived {
@@ -1625,7 +1727,7 @@ impl Ai {
                 if timed_out {
                     let at = self.npcs[i].last_seen;
                     self.call_help(scene, i, at, tick);
-                    self.search(i, tick);
+                    self.start_seek_search(scene, i, at, BODY_SEARCH_RADIUS, tick);
                 }
             }
             sub::CIVILIAN_ENEMY_REACTIONTIME | sub::CIVILIAN_BODY_REACTIONTIME => {
@@ -1712,19 +1814,48 @@ impl Ai {
                     let s = if run { sub::SEEKING_COMBAT_ALERT } else { sub::SEEKPOINT };
                     self.set(i, SEEKING, s, u64::MAX);
                     if !self.go(scene, i, at, run) {
-                        self.search(i, tick);
+                        self.start_seek_search(scene, i, at, BODY_SEARCH_RADIUS, tick);
                     }
                 }
             }
             sub::SEEKPOINT | sub::SEEKING_COMBAT_ALERT => {
                 if arrived {
-                    self.search(i, tick);
+                    let si = self.npcs[i].sprite;
+                    if self.seek_queue.contains_key(&si) {
+                        self.begin_seek_look(scene, i, tick);
+                    } else {
+                        let at = self.npcs[i].last_seen;
+                        self.start_seek_search(scene, i, at, BODY_SEARCH_RADIUS, tick);
+                    }
                 }
             }
-            sub::SEEKPOINT_WATCHING | sub::WONDERING_LOOKING_1 | sub::WONDERING_LOOKING_2 | sub::WONDERING_LOOKING_3 => {
+            sub::SEEKPOINT_WATCHING => {
+                if timed_out {
+                    let si = self.npcs[i].sprite;
+                    if self.seek_queue.contains_key(&si) {
+                        // `FUN_00424d50` (`0x427cc0..0x427cf1`): after the 20-tick look in the
+                        // seek-point direction, glance randomly left or right (`0x4b`) for 20 ticks [C].
+                        self.npcs[i].head = if self.next_rand() & 1 != 0 { LOOK_SIDE } else { -LOOK_SIDE };
+                        self.set(i, SEEKING, sub::SEEKPOINT_LOOKING_LEFT_OR_RIGHT, tick + SEEK_LOOK_TICKS);
+                    } else {
+                        let main = self.npcs[i].main;
+                        self.npcs[i].head = -LOOK_SIDE;
+                        self.set(i, main, sub::WONDERING_LOOKING_1, tick + 25);
+                    }
+                }
+            }
+            sub::SEEKPOINT_LOOKING_LEFT_OR_RIGHT => {
+                if timed_out {
+                    // `FUN_00424d50` (`0x427cf6..0x427d6a` & `0x4282a7`): step to the next look
+                    // direction at this `RHSeekPoint`, or advance to the next queued `RHSeekPoint`
+                    // (`FUN_0043d530`), or resume when exhausted [C].
+                    self.npcs[i].head = 0.0;
+                    self.begin_seek_look(scene, i, tick);
+                }
+            }
+            sub::WONDERING_LOOKING_1 | sub::WONDERING_LOOKING_2 | sub::WONDERING_LOOKING_3 => {
                 if timed_out {
                     let next = match n.sub {
-                        sub::SEEKPOINT_WATCHING => Some((sub::WONDERING_LOOKING_1, -LOOK_SIDE)),
                         sub::WONDERING_LOOKING_1 => Some((sub::WONDERING_LOOKING_2, LOOK_SIDE)),
                         sub::WONDERING_LOOKING_2 => Some((sub::WONDERING_LOOKING_3, 0.0)),
                         _ => None,
@@ -1736,34 +1867,9 @@ impl Ai {
                             self.set(i, main, s, tick + 25);
                         }
                         None => {
-                            let si = self.npcs[i].sprite;
-                            if self.body_search_until.get(&si).is_some_and(|&until| tick < until) {
-                                // Post-body search continues: rotate 90° (`0x521d50` 4-direction sweep)
-                                // and step to another spot within `BODY_SEARCH_RADIUS` around the body.
-                                let cur_dir = scene.sprites[si].motion.as_deref().map_or(0, |m| m.dir);
-                                let next_dir = (cur_dir + 4) & 15;
-                                self.npcs[i].head = 0.0;
-                                self.face(scene, i, next_dir);
-                                let origin = self.body_search_origin.get(&si).copied().unwrap_or(self.npcs[i].last_seen);
-                                let here = self.pos(scene, i);
-                                let (vx, vy) = crate::anim::dir_vector(next_dir);
-                                let probe = if dist(here, origin) > BODY_SEARCH_RADIUS * 0.5 {
-                                    origin
-                                } else {
-                                    (here.0 + vx * 90.0, here.1 + vy * 90.0)
-                                };
-                                if dist(probe, origin) <= BODY_SEARCH_RADIUS && dist(here, probe) > 16.0 && self.go(scene, i, probe, false) {
-                                    self.set(i, SEEKING, sub::SEEKPOINT, u64::MAX);
-                                } else {
-                                    self.set(i, SEEKING, sub::SEEKPOINT_WATCHING, tick + 20);
-                                }
-                            } else {
-                                self.body_search_until.remove(&si);
-                                self.body_search_origin.remove(&si);
-                                let n = &mut self.npcs[i];
-                                (n.head, n.tracking, n.target) = (0.0, false, None);
-                                self.resume(scene, i);
-                            }
+                            let n = &mut self.npcs[i];
+                            (n.head, n.tracking, n.target) = (0.0, false, None);
+                            self.resume(scene, i);
                         }
                     }
                 }
@@ -1820,16 +1926,16 @@ impl Ai {
         }
         let at_last = !self.moving(scene, i) && dist(me, self.npcs[i].last_seen) < 20.0;
         if self.npcs[i].lost >= 75 || scene.sprites[h].hidden || (at_last && self.npcs[i].lost >= 12) {
-            // Lost: search where the hero was last seen.
+            // Lost: search level `RHSeekPoint`s around where the hero was last seen (`FUN_0043a220`).
             let at = self.npcs[i].last_seen;
             let n = &mut self.npcs[i];
             (n.target, n.contact) = (None, false);
             if at_last {
-                self.search(i, tick);
+                self.start_seek_search(scene, i, at, BODY_SEARCH_RADIUS, tick);
             } else {
                 self.set(i, SEEKING, sub::SEEKPOINT, u64::MAX);
                 if !self.go(scene, i, at, true) {
-                    self.search(i, tick);
+                    self.start_seek_search(scene, i, at, BODY_SEARCH_RADIUS, tick);
                 }
             }
             return;
@@ -1859,9 +1965,15 @@ impl Ai {
             self.face_point(scene, i, hp);
             if tick >= self.npcs[i].next_act && scene.npc_shoot(si, h) {
                 self.npcs[i].sub = sub::BOW_SHOOTING;
-                // `vfunc +0x128` (`0x4a5ba0`): drunk scales ranged skill by `(1 − 0.01·drunk)`, lengthening
-                // the aim timer (`(110 − skill) / 2` at `0x42af45` / `0x431d2c`) [C; linear reload stand-in].
-                let reload = RELOAD_TICKS + (u64::from(drunk) * RELOAD_TICKS) / 100;
+                // `vfunc +0x128` (`0x4a5ba0`): difficulty (`0x438710`) + drunk `(1 − 0.01·drunk)`
+                // scaled ranged skill feeds the aim timer (`(110 − skill) / 2` at `0x42af45` /
+                // `0x431d2c`) [C]. Fall back to `RELOAD_TICKS` when profile ranged skill is 0.
+                let rskill = scene.ranged_skill(si);
+                let reload = if rskill > 0 {
+                    u64::from(110u16.saturating_sub(rskill) / 2)
+                } else {
+                    RELOAD_TICKS + (u64::from(drunk) * RELOAD_TICKS) / 100
+                };
                 self.npcs[i].next_act = tick + reload;
             } else {
                 self.npcs[i].sub = if tick < self.npcs[i].next_act { sub::BOW_LOADING } else { sub::BOW_AIMING };
@@ -2177,7 +2289,8 @@ impl Ai {
         self.halt(scene, i);
         let si = self.npcs[i].sprite;
         let Some(b) = self.npcs[i].body else {
-            self.search(i, tick);
+            let at = self.npcs[i].last_seen;
+            self.start_seek_search(scene, i, at, BODY_SEARCH_RADIUS, tick);
             return;
         };
         let bp = scene.feet_of(b);
@@ -2210,26 +2323,227 @@ impl Ai {
         self.halt(scene, i);
         self.face_point(scene, i, at);
         self.call_help(scene, i, at, tick);
-        self.start_body_search(i, at, tick);
+        self.start_body_search(scene, i, at, tick);
     }
 
-    fn start_body_search(&mut self, i: usize, at: Vec2, tick: u64) {
+    /// Post-body search (`0x427754` / `0x427840` / `0x42753e` → `0x43ccc0` → `FUN_0043a220(at, 300,
+    /// flags, 666)`): walks level `RHSeekPoint`s within 300 px (or the 4-way fallback at `at`
+    /// when none exist), pausing `SEEK_LOOK_TICKS` (20) per look direction [C].
+    fn start_body_search(&mut self, scene: &mut Scene, i: usize, at: Vec2, tick: u64) {
+        self.start_seek_search(scene, i, at, BODY_SEARCH_RADIUS, tick);
+    }
+
+    /// Queue and begin an `RHSeekPoint` search (`FUN_0043a220` with flags `0x21`, `preferred_dir =
+    /// 666` → `0x43d0c0` → `FUN_0043d530`) [C].
+    ///
+    /// - Level seek points scored `dx² + dy² + 100·|Δlayer|` below `1e6` are sorted nearest first.
+    ///   The visit target is `(1 + #scored below radius²) × 1.2^k`, where `k` counts the other
+    ///   soldiers within 500 px whose AI `+0x658` is set (`0x43a82b..0x43a9c0`) [C]; the engine
+    ///   reads `+0x658` as "alerted" (main state SEEKING or above) [inf].
+    /// - Points are taken nearest first, each with chance `availability %`; a taken point adds
+    ///   `availability / 100` to the running total until the target is met, and lands at a random
+    ///   slot of the pick list (`0x43aa34..0x43ab60`).
+    /// - Picks are merged into the route by cheapest insertion from `at` (`0x43d0c0`).
+    /// - Flag bit 0 always appends the 4-way look at `at` (`0x521d50`, id `0x8ae`).
+    pub fn start_seek_search(&mut self, scene: &mut Scene, i: usize, at: Vec2, radius: f32, tick: u64) {
+        let si = self.clear_seek(i);
+        let origin_layer = scene.sprites[si].motion.as_deref().map_or(0, |m| m.layer);
+        let r2 = radius * radius;
+        let mut in_radius = 1u32;
+        let mut candidates: Vec<(f32, usize)> = Vec::new();
+        for (k, sp) in self.seek_points.iter().enumerate() {
+            let dx = sp.pos.0 - at.0;
+            let dy = sp.pos.1 - at.1;
+            let mut score = dx * dx + dy * dy;
+            if sp.layer != origin_layer {
+                score += (i32::from(sp.layer) - i32::from(origin_layer)).unsigned_abs() as f32 * 100.0;
+            }
+            if score < r2 {
+                in_radius += 1;
+            }
+            if score < SEEK_CANDIDATE_SCORE {
+                candidates.push((score, k));
+            }
+        }
+        // Stable insertion keeps the level order among equal scores (`0x43a774` stops on `<=`).
+        candidates.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let me = self.pos(scene, i);
+        let mut factor = 1.0f32;
+        for n in &self.npcs {
+            if n.sprite != si
+                && n.role == Role::Guard
+                && n.main >= SEEKING
+                && !scene.is_down(n.sprite)
+                && !scene.sprites[n.sprite].hidden
+                && dist(scene.feet_of(n.sprite), me) < SEEK_CROWD_RADIUS
+            {
+                factor *= SEEK_CROWD_FACTOR;
+            }
+        }
+        let target = (in_radius as f32 * factor) as u32 as f32;
+        let mut picked: Vec<usize> = Vec::new();
+        let mut total = 0.0f32;
+        let mut it = candidates.into_iter();
+        while total < target {
+            let Some((_, k)) = it.next() else { break };
+            let avail = self.seek_points[k].availability(tick);
+            if u32::from(self.next_rand()) % 100 < u32::from(avail) {
+                let slots = picked.len() + 1;
+                let r = usize::from(self.next_rand()) % slots;
+                if r == picked.len() {
+                    picked.push(k);
+                } else {
+                    picked.insert(r, k);
+                }
+                total += f32::from(avail) * 0.01;
+            }
+        }
+        // Cheapest insertion (`0x43d0c0`): appending costs `|last→new| + 100·(new.layer −
+        // last.layer)`; inserting before `j` costs `|prev→new| + |new→j| − |prev→j|` plus 200 per
+        // layer change. A strictly smaller cost wins, so appending wins ties.
+        let mut route: Vec<usize> = Vec::with_capacity(picked.len());
+        for k in picked {
+            let (p, l) = (self.seek_points[k].pos, self.seek_points[k].layer);
+            let Some(&last) = route.last() else {
+                route.push(k);
+                continue;
+            };
+            let lp = &self.seek_points[last];
+            let mut best = dist(p, lp.pos);
+            if l != lp.layer {
+                best += ((i32::from(l) - i32::from(lp.layer)) * 100) as f32;
+            }
+            let mut slot = route.len();
+            let (mut prev_pos, mut prev_layer) = (at, origin_layer);
+            for (j, &q) in route.iter().enumerate() {
+                let (qp, ql) = (self.seek_points[q].pos, self.seek_points[q].layer);
+                let mut cost = dist(prev_pos, p) + dist(p, qp) - dist(prev_pos, qp);
+                if l != prev_layer {
+                    cost += 200.0;
+                }
+                if l != ql {
+                    cost += 200.0;
+                }
+                if cost < best {
+                    best = cost;
+                    slot = j;
+                }
+                (prev_pos, prev_layer) = (qp, ql);
+            }
+            route.insert(slot, k);
+        }
+        let mut queue: VecDeque<SeekStep> = route
+            .into_iter()
+            .map(|k| SeekStep {
+                pos: self.seek_points[k].pos,
+                layer: self.seek_points[k].layer,
+                dirs: self.seek_points[k].dirs.iter().copied().collect(),
+                point: Some(k),
+                active: false,
+            })
+            .collect();
+        let dirs: &[u8] = SEEK_FALLBACK_DIRS[(self.next_rand() & 3) as usize];
+        queue.push_back(SeekStep { pos: at, layer: origin_layer, dirs: dirs.iter().copied().collect(), point: None, active: false });
+        self.seek_queue.insert(si, queue);
+        self.advance_seek(scene, i, tick);
+    }
+
+    /// Drop NPC `i`'s seek route and free the level point it was heading for (`+0x39`) [inf].
+    fn clear_seek(&mut self, i: usize) -> usize {
         let si = self.npcs[i].sprite;
-        self.body_search_until.insert(si, tick + BODY_SEARCH_TICKS);
-        self.body_search_origin.insert(si, at);
-        self.search(i, tick);
+        self.release_seek_sprite(si);
+        si
     }
 
-    fn search(&mut self, i: usize, tick: u64) {
-        self.npcs[i].head = 0.0;
-        self.set(i, SEEKING, sub::SEEKPOINT_WATCHING, tick + 25);
+    fn release_seek_sprite(&mut self, si: usize) {
+        if let Some(q) = self.seek_queue.remove(&si)
+            && let Some(front) = q.front()
+            && front.active
+            && let Some(sp) = front.point.and_then(|k| self.seek_points.get_mut(k))
+        {
+            sp.taken = false;
+        }
+    }
+
+    /// `FUN_0043d530`: free the finished point, then take the next queued point that no other
+    /// searcher holds (`+0x39`) and that passes `rand() % 100 < availability`. Taking it adds 5000
+    /// ticks to its busy time (`FUN_00522330(0x32)`), and the guard walks there in `(3, 0x49)`.
+    /// An empty route ends the search [C]. A level point the guard cannot path to is skipped, and an
+    /// unreachable search spot is looked at from where the guard stands [inf].
+    fn advance_seek(&mut self, scene: &mut Scene, i: usize, tick: u64) {
+        let si = self.npcs[i].sprite;
+        loop {
+            let Some(q) = self.seek_queue.get_mut(&si) else { break };
+            if q.front().is_some_and(|s| s.active) {
+                let done = q.pop_front().unwrap();
+                if let Some(sp) = done.point.and_then(|k| self.seek_points.get_mut(k)) {
+                    sp.taken = false;
+                }
+                continue;
+            }
+            let Some(step) = q.front() else { break };
+            let (pos, layer, point) = (step.pos, step.layer, step.point);
+            if let Some(k) = point {
+                let avail = self.seek_points[k].availability(tick);
+                if self.seek_points[k].taken || u32::from(self.next_rand()) % 100 >= u32::from(avail) {
+                    self.seek_queue.get_mut(&si).unwrap().pop_front();
+                    continue;
+                }
+                let sp = &mut self.seek_points[k];
+                sp.visit(tick);
+                sp.taken = true;
+            }
+            self.seek_queue.get_mut(&si).unwrap().front_mut().unwrap().active = true;
+            self.npcs[i].last_seen = pos;
+            self.npcs[i].head = 0.0;
+            if dist(self.pos(scene, i), pos) <= 16.0 {
+                self.begin_seek_look(scene, i, tick);
+                return;
+            }
+            if self.go_to(scene, i, pos, Some(layer), false) {
+                self.set(i, SEEKING, sub::SEEKPOINT, u64::MAX);
+                return;
+            }
+            if point.is_none() {
+                // The search spot itself is out of reach: look around from here [inf].
+                self.begin_seek_look(scene, i, tick);
+                return;
+            }
+        }
+        self.release_seek_sprite(si);
+        let n = &mut self.npcs[i];
+        (n.head, n.tracking, n.target) = (0.0, false, None);
+        self.resume(scene, i);
+    }
+
+    /// Arrival at a seek point (`0x427c61`) or the end of a side look (`0x427d04`): face the next
+    /// look direction for 20 ticks in `SEEKPOINT_WATCHING`, or go on to the next point [C].
+    fn begin_seek_look(&mut self, scene: &mut Scene, i: usize, tick: u64) {
+        let si = self.npcs[i].sprite;
+        let next_dir = self
+            .seek_queue
+            .get_mut(&si)
+            .and_then(|q| q.front_mut())
+            .and_then(|step| step.dirs.pop_front());
+        if let Some(dir) = next_dir {
+            self.halt(scene, i);
+            self.face(scene, i, dir);
+            self.npcs[i].head = 0.0;
+            self.set(i, SEEKING, sub::SEEKPOINT_WATCHING, tick + SEEK_LOOK_TICKS);
+        } else {
+            self.advance_seek(scene, i, tick);
+        }
+    }
+
+    /// Active queued seek steps for sprite `sprite` (used by tests & diagnostics).
+    pub fn seek_queue_of(&self, sprite: usize) -> Option<&VecDeque<SeekStep>> {
+        self.seek_queue.get(&sprite)
     }
 
     /// Back to the patrol route (or the post).
     fn resume(&mut self, scene: &mut Scene, i: usize) {
         let si = self.npcs[i].sprite;
-        self.body_search_until.remove(&si);
-        self.body_search_origin.remove(&si);
+        self.release_seek_sprite(si);
         let n = &mut self.npcs[i];
         (n.main, n.head, n.tracking, n.target, n.goal, n.until, n.body, n.body_meter, n.noise) =
             (DEFAULT, 0.0, false, None, None, 0, None, 0.0, false);
@@ -2657,12 +2971,99 @@ impl Ai {
         self.strike_fatigue = entries.into_iter().collect();
     }
 
+    /// Sorted invisible sprite set (`SetInvisible` #180) for deterministic save/restore.
+    pub fn invisible_sprites(&self) -> Vec<usize> {
+        let mut out: Vec<_> = self.invisible.iter().copied().collect();
+        out.sort_unstable();
+        out
+    }
+
+    /// Restore invisible sprite set from a mission save.
+    pub fn restore_invisible(&mut self, sprites: Vec<usize>) {
+        self.invisible = sprites.into_iter().collect();
+    }
+
+    /// Sorted melee turn-wait deadlines for deterministic save/restore.
+    pub fn turn_wait_entries(&self) -> Vec<(usize, u64)> {
+        let mut out: Vec<_> = self.turn_wait.iter().map(|(&k, &v)| (k, v)).collect();
+        out.sort_unstable_by_key(|&(k, _)| k);
+        out
+    }
+
+    /// Restore melee turn-wait deadlines from a mission save.
+    pub fn restore_turn_wait(&mut self, entries: Vec<(usize, u64)>) {
+        self.turn_wait = entries.into_iter().collect();
+    }
+
+    /// Sorted active `RHSeekPoint` search queues for deterministic save/restore.
+    pub fn seek_queue_entries(&self) -> Vec<(usize, Vec<SeekStep>)> {
+        let mut out: Vec<_> = self
+            .seek_queue
+            .iter()
+            .map(|(&k, q)| (k, q.iter().cloned().collect()))
+            .collect();
+        out.sort_unstable_by_key(|(k, _)| *k);
+        out
+    }
+
+    /// Restore active `RHSeekPoint` search queues from a mission save.
+    pub fn restore_seek_queue(&mut self, entries: Vec<(usize, Vec<SeekStep>)>) {
+        self.seek_queue = entries.into_iter().map(|(k, v)| (k, v.into())).collect();
+    }
+
+    /// Per level `RHSeekPoint` `(busy-until tick, taken)` for save/restore.
+    pub fn seek_point_states(&self) -> Vec<(u64, bool)> {
+        self.seek_points.iter().map(|sp| (sp.busy, sp.taken)).collect()
+    }
+
+    /// Restore level `RHSeekPoint` state; entries beyond the level's points are ignored.
+    pub fn restore_seek_point_states(&mut self, states: &[(u64, bool)]) {
+        for (sp, &(busy, taken)) in self.seek_points.iter_mut().zip(states) {
+            (sp.busy, sp.taken) = (busy, taken);
+        }
+        let n = self.seek_points.len();
+        for q in self.seek_queue.values_mut() {
+            for st in q.iter_mut() {
+                st.point = st.point.filter(|&k| k < n);
+            }
+        }
+    }
+
     fn face_point(&mut self, scene: &mut Scene, i: usize, p: Vec2) {
         let me = self.pos(scene, i);
         if dist(me, p) > 1.0 {
             self.face(scene, i, dir_from_vector(p.0 - me.0, p.1 - me.1));
         }
     }
+}
+
+/// Merge raw `HIRN/HOLE` records within [`SEEK_MERGE_RADIUS`] (10 px) on the same layer into
+/// level `RHSeekPoint`s (`0x418390`, `0x521c10`, `0x522070`) [C].
+pub fn build_seek_points(raw: &[crate::formats::mission::SeekPointRecord]) -> Vec<SeekPoint> {
+    let mut out: Vec<SeekPoint> = Vec::new();
+    for rec in raw {
+        let pos = (f32::from(rec.x), f32::from(rec.y));
+        let dir = (rec.dir & 15) as u8;
+        if let Some(existing) = out
+            .iter_mut()
+            .rev()
+            .find(|sp| sp.layer == rec.layer && (sp.pos.0 - pos.0).hypot(sp.pos.1 - pos.1) <= SEEK_MERGE_RADIUS)
+        {
+            if !existing.dirs.contains(&dir) {
+                existing.dirs.push(dir);
+            }
+        } else {
+            out.push(SeekPoint {
+                pos,
+                area: rec.area,
+                layer: rec.layer,
+                dirs: vec![dir],
+                busy: 0,
+                taken: false,
+            });
+        }
+    }
+    out
 }
 
 fn sight_regrow(n: &Npc) -> Option<u16> {

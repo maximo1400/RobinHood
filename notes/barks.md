@@ -98,6 +98,9 @@ of the 34 `.dat` tables:
 - **NPC AI transition mapping (`GameplayAudio` in `engine/src/audio/triggers.rs`)**:
   - Guards (`SD*`), civilians (`CV*`), and VIPs (`VP*`) emit positional 2D barks through the mixer's `dialogue_volume` bus on spotting a hero (`SD 4/5/9`, `VP 106/108` **[inf]**), becoming suspicious (`SD 28/33/47` **[inf]**), raising alarm (`SD 51` **[obs]**, `SDOF 67`, `CV 80` **[inf]**), searching / giving up (`SD 21/22/45` **[inf]**), finding a body (`SD 0/1/2`, `CV 78/79` **[inf]**), noticing ale/coins (`SD 34/36/40`, `CV 88/96`, `VP 115/119` **[inf]**), caught under a net (`SD 26`, `CV 83` **[inf]**), and stung by wasps (`SD 25`, `CV 93` **[obs]**, `VP 118` **[inf]**).
   - Rate-limited with per-actor (`100` ticks NPC / `40` ticks hero) and global (`20` ticks NPC / `8` ticks high-priority alert / `12` ticks hero) cooldowns **[inf]**.
+  - Beggar paid (`FUN_00471090` → `FUN_00418c40(id, 10)`, paid out: `(0x66, 0)`): global 99 / 100 / 101 / 102 =
+    `CV E21..E24` (revealed + more / nothing + more / revealed, last / nothing left) **[obs]**; played via
+    `GameplayAudio::on_npc_remark` (high priority) from `BeggarEvent::Paid` (main.rs `observe_beggars`).
   - `#264 ForbidNPCRemark` suppression (`GameplayAudio::sync_forbidden_remarks`): blocks non-hero barks whose global situation ID is present in the entity's active `forbidden_remarks` mask **[bin]**.
 
 ## 6. Open questions

@@ -1006,6 +1006,44 @@ impl Scene {
         b.then_some(self.actions.purse >= crate::world::BEGGAR_PRICE)
     }
 
+    /// Scroll that NPC `npc` holds (`AttachScrollToNPC`, `+0x500`) and `hero` could take by talking
+    /// to it (`FUN_0048be40` `+0x500` branch, element `0xaf`): a live, conscious, visible NPC that is
+    /// not hostile [inf: soldiers' own action vfuncs are not decoded], any standing hero [obs].
+    pub fn npc_scroll_for(&self, hero: usize, npc: usize) -> Option<usize> {
+        let scroll = self.world.beggars.held_scroll(npc)?;
+        let ok = !self.hero_down(hero)
+            && !self.hero_netted(hero)
+            && self.actions.npcs.get(&npc).is_some_and(|n| !n.down())
+            && !self.sprites.get(npc).is_none_or(|s| s.hidden)
+            && !self.is_hostile_npc(npc)
+            && self.world.scrolls.scrolls.get(scroll).is_some_and(|s| !(s.collected && s.consumable));
+        ok.then_some(scroll)
+    }
+
+    /// Order `hero` to walk up to `npc` and take the scroll it holds (element `0xaf`; approach
+    /// [`crate::world::NPC_SCROLL_REACH`]). The scroll is then taken like a ground pickup
+    /// (`ScrollEvent::Collected` → script `IsTaken`) [obs].
+    pub fn order_take_npc_scroll(&mut self, hero: usize, npc: usize) -> Result<(), &'static str> {
+        let scroll = self.npc_scroll_for(hero, npc).ok_or("holds no scroll to take")?;
+        self.world.targets.cancel_pending(Some(hero));
+        self.world.scrolls.pending = None;
+        let Some(ns) = self.sprites.get(npc) else { return Err("not a character") };
+        let target = ns.motion.as_deref().map_or((ns.pos.0 as f32, ns.pos.1 as f32), |m| m.pos);
+        match self.order_walk_to_pickup(hero, target, crate::world::NPC_SCROLL_REACH) {
+            Some(true) => {
+                self.world.beggars.take_pending = None;
+                let w = &mut self.world;
+                w.beggars.take_now(hero, npc, scroll, &mut w.scrolls, &mut self.sprites);
+                Ok(())
+            }
+            Some(false) => {
+                self.world.beggars.take_pending = Some((hero, npc));
+                Ok(())
+            }
+            None => Err("cannot reach"),
+        }
+    }
+
     /// Order `hero` to give `beggar` 50 gold for information (element `0x71` → order 125) [obs].
     pub fn order_give_money(&mut self, hero: usize, beggar: usize) -> Result<(), &'static str> {
         if !self.world.beggars.is_beggar(beggar) {
@@ -1042,9 +1080,10 @@ impl Scene {
         }
         self.actions.purse -= price;
         self.actions.stolen.push((usize::MAX, -price));
+        // `FUN_004ba4c0`: on the map and status (`+0x164`) still 0 (not revealed nor taken) [obs].
         let scrolls = &self.world.scrolls.scrolls;
         let Some((reveal, bark)) = self.world.beggars.sell_info(beggar, |i| {
-            scrolls.get(i).is_some_and(|s| !s.collected)
+            scrolls.get(i).is_some_and(|s| !s.collected && s.status == 0)
         }) else {
             return;
         };
@@ -1058,6 +1097,8 @@ impl Scene {
             revealed: reveal.into_iter().map(|(s, _)| s).collect(),
             bark,
         });
+        // The beggar answers with order `0x109` (anim 265) facing the hero, then idles [obs].
+        self.npc_beggar_thanks(beggar, hero);
     }
 
     fn apply_collected_bonuses(&mut self) {

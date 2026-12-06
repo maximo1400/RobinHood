@@ -121,6 +121,8 @@ pub mod npc_sit {
     pub const VP_CRUSH: usize = 108;
     /// "Argh!" — hit **[inf]**.
     pub const VP_HIT: usize = 109;
+    /// VIP special strike / pressing weak adversary (`0x70` at `0x43e961` in `FUN_0043db20`) **[obs]**.
+    pub const VP_SPECIAL_STRIKE: usize = 112;
     /// "De la biere Tiede!..." — noticing ale **[inf]**.
     pub const VP_ALE: usize = 115;
     /// "Des guepes?..." — stung by wasps **[inf]**.
@@ -376,6 +378,22 @@ impl GameplayAudio {
         }
     }
 
+    /// Queue a scripted-style NPC remark with `Game.exe`'s global NPC id (`FUN_00418c40(id, ..)`),
+    /// e.g. a beggar's answer after being paid (99..102, `crate::world::BeggarEvent::Paid`) [obs].
+    /// High priority: it answers the player's own order.
+    pub fn on_npc_remark(&mut self, scene: &Scene, npc: usize, global_sit: usize, tick: u64) {
+        if let Some(pos) = sprite_pos(scene, npc) {
+            self.pending.push(PendingTrigger::Bark {
+                sprite: npc,
+                global_sit,
+                pos,
+                priority: BarkPriority::High,
+                is_hero: false,
+                tick,
+            });
+        }
+    }
+
     /// Queue a hero movement bark (`PC E12` on valid path, `PC E14` on no path) **[obs]**.
     pub fn on_hero_move(&mut self, scene: &Scene, hero: usize, ok: bool, tick: u64) {
         if let Some(pos) = sprite_pos(scene, hero) {
@@ -550,6 +568,28 @@ impl GameplayAudio {
                             BarkCategory::Civilian => npc_sit::CV_ADMIRE,
                             BarkCategory::Vip => npc_sit::VP_ATTACK,
                             BarkCategory::Pc => continue,
+                        };
+                        self.pending.push(PendingTrigger::Bark {
+                            sprite: si,
+                            global_sit: sit,
+                            pos,
+                            priority: BarkPriority::High,
+                            is_hero: false,
+                            tick,
+                        });
+                    }
+                }
+                AiEvent::AdversaryWeak { npc: si, .. } => {
+                    // `FUN_0043db20(1)` (`0x43e946..0x43e972`): soldier presses weak/exhausted foe
+                    // with bark `0x09` ("A l'assaut!") or armoured VIP bark `0x70` (112) [obs].
+                    if let Some(code) = self.actor_code(si)
+                        && let Some(cat) = BarkCategory::from_code(code)
+                    {
+                        let pos = sprite_pos(scene, si).unwrap_or((0.0, 0.0));
+                        let sit = match cat {
+                            BarkCategory::Soldier => npc_sit::SD_ATTACK,
+                            BarkCategory::Vip => npc_sit::VP_SPECIAL_STRIKE,
+                            BarkCategory::Civilian | BarkCategory::Pc => continue,
                         };
                         self.pending.push(PendingTrigger::Bark {
                             sprite: si,
