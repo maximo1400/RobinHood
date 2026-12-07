@@ -667,6 +667,18 @@ pub fn slot_for_rdo(entry: &ResEntry, checked: bool, state: WidgetState) -> Opti
     slots.first().map(|(i, img)| (*i, img))
 }
 
+/// Image `want` of a masked `RDO ` entry (such as the 7-state HUD slot buttons `0x2b..0xc3`), else
+/// its normal image `s1`, else the first one.
+pub fn slot_for_rdo_index(entry: &ResEntry, want: u8) -> Option<(u8, &ResImage)> {
+    let ResBody::Masked { slots, .. } = &entry.body else {
+        return None;
+    };
+    [want, 1]
+        .into_iter()
+        .find_map(|i| find_slot(slots, i).map(|img| (i, img)))
+        .or_else(|| slots.first().map(|(i, img)| (*i, img)))
+}
+
 /// Safe lookup into `Level.res TEXT 0xF443B` menu/HUD string table.
 pub fn menu_text(sys: &TextSystem, idx: usize) -> &str {
     sys.text(TEXT_MENU_STRINGS, idx).unwrap_or("")

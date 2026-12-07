@@ -86,7 +86,8 @@ pub mod npc_sit {
     pub const SD_IDENTIFY: usize = 3;
     /// "Halte!" — spotting a hero (`0x4327ff`, `0x43dd37`) **[obs]**.
     pub const SD_HALT: usize = 4;
-    /// "Defends-toi !" — engaging hero (`0x42ff40`) **[obs]**.
+    /// "Defends-toi !" — soldier entering the swordfight (`FUN_0042fe00` `0x42ff40`; armoured VIPs
+    /// say [`VP_CRUSH`] instead) [bin].
     pub const SD_DEFEND: usize = 5;
     /// "Hahaaaaa!" — landing a hit on a hero in combat (`0x42e01f`) **[obs]**.
     pub const SD_HIT_HERO: usize = 7;
@@ -168,13 +169,16 @@ pub mod npc_sit {
     pub const CV_MERCY: usize = 84;
     /// "hennnfff" — civilian killed (`0x48ed16`, `flags = 0x02`) **[obs]**.
     pub const CV_DIE: usize = 85;
-    /// "Une bonne chopine..." — noticing ale (`0x420d40` label) **[inf]**.
+    /// "Une bonne chopine..." — civilian ale line: label only (`0x420d40` debug-name table); no
+    /// `FUN_00418c40` caller pushes `0x58` and civilians never take the ale reaction, so Game.exe
+    /// never plays it [bin: call-site scan]. Kept for the table; the engine does not trigger it.
     pub const CV_ALE: usize = 88;
     /// "Mais qui a fait ca?" — civilian caught under a net (`0x478212`, order 133) **[obs]**.
     pub const CV_NETTED: usize = 91;
     /// "Au secours, des guepes!" — stung by wasps **[obs]**.
     pub const CV_WASPS: usize = 93;
-    /// "Oh! Quelle chance!" — noticing coins (`0x420d40` label) **[inf]**.
+    /// "Oh! Quelle chance!" — civilian coin line: label only (`0x420d40`); no `FUN_00418c40` caller
+    /// pushes `0x60`, so Game.exe never plays it [bin: call-site scan]. Not triggered by the engine.
     pub const CV_GOLD: usize = 96;
 
     // VIPs (VP E00..E13 -> global 106..119)
@@ -182,7 +186,8 @@ pub mod npc_sit {
     pub const VP_ATTACK: usize = 106;
     /// "Ahhh! Poussez-vous, bande d'incapables!" — VIP stepping in (`0x42a823`) **[obs]**.
     pub const VP_PUSH_ASIDE: usize = 107;
-    /// "Je vais t'ecraser!" — engaging hero (`0x420d40` label) **[inf]**.
+    /// "Je vais t'ecraser!" — armoured VIP entering the swordfight (`FUN_0042fe00` `0x42ff35`:
+    /// `vfunc +0xf8` ? `0x6c` : `0x05`, then `(4, 0xa0)`, timer 20) [bin].
     pub const VP_CRUSH: usize = 108;
     /// "Argh!" — VIP hit while alive (`0x48ed08`/`0x48ed49`, `flags = 0x02`) **[obs]**.
     pub const VP_HIT: usize = 109;
@@ -927,6 +932,8 @@ impl GameplayAudio {
                     };
                     Some((sit, 0))
                 }
+                // `FUN_0042fe00` (`0x42ff40`): entering `(4, 0xa0)` SWORDFIGHT -> speech 5 [bin].
+                sub::SWORDFIGHT if prev.sub != sub::SWORDFIGHT => Some((npc_sit::SD_DEFEND, 0)),
                 sub::BODY_REACTIONTIME | sub::SEEKING_BODY => {
                     Some((npc_sit::SD_CHECK_BODY, 0))
                 }
@@ -978,8 +985,7 @@ impl GameplayAudio {
                 sub::RUN_TO_ALERT_SOLDIERS => Some((npc_sit::CV_CALL_GUARD, 0)),
                 sub::CIVILIAN_BODY_REACTIONTIME => Some((npc_sit::CV_POOR_BODY, 0)),
                 sub::LOOKING_DEAD_BODY => Some((npc_sit::CV_DEAD_BODY, 0)),
-                sub::ALE_REACTIONTIME => Some((npc_sit::CV_ALE, 0)),
-                sub::MONEY_REACTIONTIME => Some((npc_sit::CV_GOLD, 0)),
+                // `CV_ALE` / `CV_GOLD` have no caller in Game.exe [bin]: civilians stay silent.
                 _ => None,
             },
             BarkCategory::Vip => match cur.sub {
@@ -996,6 +1002,8 @@ impl GameplayAudio {
                     };
                     Some((sit, 0))
                 }
+                // `FUN_0042fe00` (`0x42ff35`): armoured VIP entering SWORDFIGHT -> 0x6c [bin].
+                sub::SWORDFIGHT if prev.sub != sub::SWORDFIGHT => Some((npc_sit::VP_CRUSH, 0)),
                 sub::GOT_HIT => Some((npc_sit::VP_HIT, BARK_FLAG_INTERRUPT)),
                 sub::ALE_REACTIONTIME => Some((npc_sit::VP_ALE, 0)),
                 sub::MONEY_REACTIONTIME => Some((npc_sit::VP_GOLD, 0)),

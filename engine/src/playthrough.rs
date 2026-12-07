@@ -9,8 +9,9 @@
 //! The strategic layer is played through the map buttons: a defence on offer is settled with coats
 //! of arms bought ([`MapHit::Buy`]) or merry men converted ([`MapHit::SendMen`] + the team screen),
 //! else an ambush is set ([`MapHit::Ambush`]) and played. A forced victory stands in for what the
-//! level would have given: [`AUTOPLAY_LOOT`] in the purse, all enemy soldiers spared (recruits) and,
-//! in an ambush, one coat of arms (`WinBlazon`) **[eng]**.
+//! level would have given: [`AUTOPLAY_LOOT`] in the purse, all enemy soldiers spared (recruits), the
+//! mission's royal treasure (`Campaign::autoplay_relics`, needed for the epilogue) and, in an
+//! ambush, one coat of arms (`WinBlazon`) **[eng]**.
 
 use crate::campaign::{AUTOPLAY_LOOT, Campaign, MemberState, MissionType, OUTRO_FILE, ProductionKind};
 use crate::game::{Command, GameFlow, OutcomeChoice, State};
@@ -507,6 +508,7 @@ pub fn walk(flow: &mut GameFlow, template: &Campaign, opts: &WalkOptions, hook: 
                     }
                     if let Some(i) = c.missions.iter().position(|m| m.id == id) {
                         recruits = c.victory_recruits(i);
+                        c.autoplay_relics(i);
                     }
                 }
                 let band_before = flow.campaign.as_ref().map_or(0, |c| c.band.len());

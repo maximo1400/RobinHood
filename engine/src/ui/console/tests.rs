@@ -197,3 +197,31 @@ fn immunity_and_pam_survive_save_and_load() {
     assert_eq!(b.actions.invulnerable, a.actions.invulnerable);
     assert!(!b.actions.invulnerable.is_empty());
 }
+
+/// `WINNER` adds the value of every coat of arms (`BONUS_Shield`, subtype `0x12`) still live in the
+/// level to campaign value 3 (`0x45d4eb`); one picked up or won by `WinBlazon` no longer counts [bin].
+#[test]
+fn winner_awards_the_coats_of_arms_left_in_the_level() {
+    let Some(gd) = test_game_data() else { return };
+    let stem = "Str02_Der_MP";
+    let Some((mut scene, mut rt)) = mission(stem) else { return };
+    let shields: Vec<(usize, u16)> = scene
+        .world
+        .bonuses
+        .bonuses
+        .iter()
+        .filter(|b| b.kind == crate::world::bonuses::SHIELD_BONUS_KIND)
+        .map(|b| (b.index, b.value))
+        .collect();
+    assert_eq!(shields.iter().map(|s| s.1).sum::<u16>(), 12, "3+2+1+2+3+1");
+    // The first is picked up, the second won by `WinBlazon`.
+    let hero = scene.heroes()[0];
+    scene.world.bonuses.collect_now(hero, shields[0].0, &mut scene.sprites).unwrap();
+    let e = rt.host.world.slot_entity(crate::script::world::EntityKind::Bonus, shields[1].0).unwrap();
+    rt.host.blazons.insert(e, true);
+    let mut c = Campaign::load(&gd, 1).unwrap();
+    c.blazons = 1;
+    let mut obs = false;
+    run("winner", &mut scene, &mut rt, Some(&mut c), stem, &mut obs);
+    assert_eq!(c.blazons, 1 + 12 - shields[0].1 as i32 - shields[1].1 as i32);
+}

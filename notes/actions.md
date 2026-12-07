@@ -395,6 +395,13 @@ Keyset1 (Level.res TEXT [151..178]):
     with something in that slot arms it (`Scene::armed_hero`), so Robin's bow works with Little John also selected; the
     same key again puts it away. The next left **or right** click on a character carries it out; a click anywhere else
     disarms (a right click then does its usual move).
+  - **Bow range at `BOOM` targets [bin]** (`FUN_0047b760`, called by the bow click `0x4df070` before posting
+    element 0x23): for a non-human target (`type & 7 != 4`) the range check `FUN_0047b8a0(pos, &arc, flag)` gets
+    `flag` = the SPOK forest byte `[level+0x4aa8]`; `flag` doubles the profile range (`fVar7 + fVar7`, also on
+    the downhill branch) and skips the line-of-sight test `FUN_004eff80`. Humans always use `flag = 0`. So in
+    forest levels (Debut / Croisement*) Robin shoots cages / nets / bullseyes from 800 px, in town from 400.
+    Engine: `Scene::shoot_range_at` (used by `order_shoot_target` and the `Effect::Shoot` launch check); the
+    LOS skip needs no code (the engine has no bow LOS test yet).
   - A shot out of range walks into range first (`approach` with reach 0.9 × bow range). The ranged approach tries
     other stand-off points around the target (0.6 / 0.85 × reach, turned up to ±1.6 rad) before the target itself,
     so enemies on wall walks can be shot from the ground. Coming into range on a climb or jump that cannot stop
@@ -688,8 +695,8 @@ Keyset1 (Level.res TEXT [151..178]):
 - Arrow damage 28: still **[inf]** (value posted by `FUN_004a6450`). Speed, arc, hit radius and the hit-chance table
   `FUN_004500c0` were not traced this round.
 - Punch reach 30, noise radii, civilian health 50: not confirmed.
-- KO accumulation stays **[inf]**. The sword path shows KO points go through a separate vfunc (`+0xd8`) from health
-  (`+0xbc`), which is consistent with the engine model.
+- KO accumulation: decoded later (round 11/14, §"KO meter" above) [bin]: `+0xd8` adds `ko × 100 / scale` (scale =
+  current health), down above 69, up below 30, decay 1 point per `period + 1` ticks. Superseded round-5 note.
 
 ## 7. Hero items (round 13)
 
@@ -760,7 +767,7 @@ All projectiles share the trajectory solver `FUN_004b4260`.
   - Self orders (eat, whistle) need no target.
   - In `main.rs`, a left or right click with a ground or self order armed calls `fire_armed_at`.
 - **Missiles**:
-  - `Missile::{Apple, Stone, Purse}` fly in the projectile pool. Speed 14 **[inf]**; apples and purses arc with a peak of 15 **[inf]**. They lead a moving target.
+  - `Missile::{Apple, Stone, Purse}` fly in the projectile pool. (Superseded by round 15: flight time and arc come from the solver `FUN_004b4260`, table below [bin].) They lead a moving target.
   - Thrown missiles have no sprite yet.
 - **Effects**:
   - stone: `vfunc 0xf8` (armoured) or `rand() % 100 < swordprofile +0x14` (`stone_dodge`) → `Heard{Apple, to: target, pos: thrower}` (no damage, no apple mark); else `Hit{10, 100}` [bin];
@@ -816,7 +823,8 @@ Code: `actions/items.rs` (state `Actions::items`), wiring in `actions/mod.rs`, A
   - The catch is resolved at the landing tick, by ground distance < 40 **[inf]**. If any active character in range is an armoured/mounted soldier (`armoured || rider`), a VIP civilian (`Npc::vip_civilian`, `profile.cpf` section-6 kind `== 5` via `stats::Profiles::civilian_is_vip`), or a visible hero holding `ITEM_NET` (Stuteley), the net plays anim 224 (`NET_TORN`) and catches nobody [bin]. Otherwise caught guards, civilians, and non-Stuteley heroes (`Hero::netted`) struggle in `NETTED` (133) until freed.
   - Victims: `freeze`, `Npc::netted = Some(net sprite)`, anim 133 looped, combat lock held, AI (2, 0x3a). Hits on a victim play their reaction, then 133 again.
   - Wriggle: on each pass of 133, 1 in 31: a random facing and a noise (radius 60, **[inf]** for type 8).
-  - The net plays 221, then 222 while it holds someone. Freed → 224, then cleared. Empty, or all its victims knocked out → 195, cleared after 100 ticks **[inf]**.
+  - The net plays 221, then 222 while it holds someone. Freed → 224, then cleared. Empty, or all its victims knocked out → 195, cleared after 100 ticks **[inf]** (WP-8: not traced; the net element's
+    removal path was not reached this round).
   - Landing noise: `NoiseKind::BodyDrop` **[inf: radius of type 1]**.
 
 **Wasps** (item 19, order 243, `FUN_0049f210`) [bin]:
@@ -826,7 +834,20 @@ Code: `actions/items.rs` (state `Actions::items`), wiring in `actions/mod.rs`, A
 - Within 10 px the wasp lands and waits `rand() % 60 + 1` ticks; then, if the target is conscious, it posts element 0x89 and dies.
 - Soldier accept `0x4a2590` case `0x89` (`0x4a29d1..0x4a2a8a`): posts AI message `0x1a` (`EVENT-WASP`); queues `N` copies of order `0xa6` (166, flailing), `N = profile u16 +0x42` (doubled if apple-marked `[+0xa3c] != 0`). No damage. When element `0x89` completes, `0x4a5774` → `FUN_0048d790` (`0x48d8bd..0x48d8db`) clears `[+0x4f4]` and posts AI message `0x1b` (`EVENT-WASP-AWAY`) [bin].
 - Soldier profile section 4 (`FUN_0056a7d0`, `0x56a975..0x56ab91`) [bin + data]: immediately after the 4-byte class code `+0x44`: `u16 +0x42` (`wasp_stings`: Guard A/B = 3, Soldier A/Archer/Crossbow/Trainer = 5, Officer = 7, Soldier B/VIPs = 10, Knights = 15, MerryMan = 1), `u8 +0x5c` (`flags`: bit 1 = rider `vfunc 0xf4`, bit 2 = `vfunc 0xf0`, bit 3 = armoured `vfunc 0xf8`), `u16 +0x54`, `u16 +0x52`, `u16 +0x50` (`ale_drunk`: Guard A = 75..55, Guard B = 100..80, Crossbow = 50..30, Officer = 25..5, Trainer = 100, others = 0).
-- Engine: `formats/profile.rs` parses `+0x42`, `+0x50`, `+0x5c`; wasps target enemy soldiers only (`Role::Guard`), skip `armoured` soldiers, play `N = wasp_stings` (×2 if apple-marked) loops of anim 166 under combat lock in `(WONDERING, sub::WASP_IN_ARMOUR 0x24)` (blind, ignoring other events), and call `Ai::on_wasp_away` (`EVENT-WASP-AWAY` → `(WONDERING, WONDERING_LOOKING_1, 30 ticks)`) when flailing ends. Speed 6 px/tick, idle hover within 30 px and 1500-tick wasp lifetime remain **[inf]**.
+- Engine: `formats/profile.rs` parses `+0x42`, `+0x50`, `+0x5c`; wasps target enemy soldiers only (`Role::Guard`), skip `armoured` soldiers, play `N = wasp_stings` (×2 if apple-marked) loops of anim 166 under combat lock in `(WONDERING, sub::WASP_IN_ARMOUR 0x24)` (blind, ignoring other events), and call `Ai::on_wasp_away` (`EVENT-WASP-AWAY` → `(WONDERING, WONDERING_LOOKING_1, 30 ticks)`) when flailing ends. 
+- **Wasp flight (WP-8) [bin]:** update `0x4bcec0` (vtable `0x678a0c` slot 10) counts down `+0x164`; at 0 it runs the
+  target keep/drop `FUN_004bcad0` and the steering `FUN_004bc660`, then reloads `rand() % 3 + 7` (the constructor
+  `FUN_004bc540` leaves it 0, so a new wasp steers at once). Every tick the heading `+0x16c` is added to the position.
+  Steering, up to 10 tries: a random `rand() % 11 − 6` vector; if the wasp is within 20 of the nest's height
+  (`|Δz| < 0x14`) its z is made positive; scaled to 5 (`[0x67748c]`); without a target and more than 50
+  (`[0x677484]`) from the nest, `(nest − wasp) × 0.08` (`[0x678a9c]`) is added; with a target the heading is the
+  vector to `FUN_00478c20(target, 0)`; rescaled to 5, then a probe of 7 steps (`[0x677b40]`) through
+  `FUN_004eff80`; after 10 blocked tries the wasp dies (`0x4bcaa2`). Within 10 (3D) of the target point it lands
+  where it is (`+0x168 = 1`) and waits `rand() % 60 + 1`, then stings if the target is conscious and dies.
+  **There is no lifetime**: wasps without a target hover around the nest until they sting. The nest
+  (`0x4be1a0`, vtable `0x678aa0`) keeps the live count `+0x15c` (20, −1 per death `FUN_004be290`) and loops sound
+  `0x1fb` while it is non-zero. Engine (`items::step_wasps` / `wasp_heading`, save v19 `Wasp::vel`): all of the
+  above in ground metric; the obstacle probe is not modelled and the aim point is feet + 40 **[inf]**.
 - The apple mark is stored in `Npc::apple_until` = hit tick + 1500 [bin].
 
 **Ale** (item 12, order 241, or 323 when crouched; played as 248) [bin]:
@@ -965,13 +986,18 @@ Decoded [bin] unless marked:
     319 links the protégé (`FUN_004a0cc0`); when more than **25 px** from the bearer and the bearer is reachable
     (`FUN_004f9260`) it queues element 0x15 (mode 0x10, distance 0, flag 0x400) and 0x6d again. The bearer gets no
     escort. No UI path posting 0x6d to a PC was found (only `0x49a054`, the case itself) **[unk]**.
-    Engine: `Scene::order_take_cover` / `can_take_cover`; the protégé stops 20 px behind the bearer
-    (`COVER_BEHIND` **[inf]**); `ShieldState::cover` (save v17) skips the escort.
+    Engine: `Scene::order_take_cover` / `can_take_cover`; the protégé stops [`COVER_GAP`] 20 px from the bearer on
+    the side he comes from, arriving within 4 px [bin/eng, see below]; `ShieldState::cover` (save v17) skips the escort.
     WP-8 trail **[bin, partial]**: element 0x15 is built by `FUN_00588530` (vtable `0x679d88`: `+0x94` distance,
     `+0x84` **target character pointer** (not a mode), `+0x8c`, `+0x88` flags) and run by `FUN_00467a50`;
     with flags `4 | 0x400` the target pointer is not passed to the path request (`0x46812f` / `0x4681b5`), so
-    the walk goes to the stored point `+0x6c` with distance 0. Where that point lies relative to the bearer was
-    not traced, so `COVER_BEHIND` stays **[inf]**.
+    the walk goes to the stored point `+0x6c` with distance 0.
+    **WP-8 resolved [bin]:** the constructor call at `0x499fe2` is `FUN_00588530(1, 0x15, protégé, 0x10, bearer, 0,
+    0x400)`. `FUN_00467a50` case 0x15 sets the follow distance `+0x160 = max(+0x8c, 4.0)`, `+0x14c = 25`, and calls
+    `FUN_0046bea0(bearer, 0x10)`; with flag 0x400 that takes the walker's footprint (`FUN_00462920`) and asks
+    `FUN_004f5e50` for the free spot nearest the **bearer's own position** (`bearer +0x24`, his layer), then paths there.
+    There is no "behind" offset: the protégé ends up against the bearer on the side he approached from, and 319
+    re-checks the 25 px link distance. Engine: `COVER_GAP` 20 px (no footprint search) [eng], `COVER_ARRIVE` 4 [bin].
 - **Anims** [data]: 170 raise (4 frames, sfx 114), 171 hold (1 frame), 172 struck (sfx 203), 173 lower (sfx 123),
   174–177 shield walk (Will / MerryManA). 170–173 also exist for Soldier A00–A05, Blip00, Trainer and the
   MerryManBow / MerryManStaff figures. **Anims 128–132 are not the shield.** Robin has them too, and element 0x5f maps

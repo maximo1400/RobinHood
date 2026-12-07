@@ -388,7 +388,7 @@ impl World {
         for c in &m.actor_chunks {
             let (ak, ek, sk) = match c.tag.as_str() {
                 "OILE" => (ActorKind::Civilian, EntityKind::Civilian, SpriteKind::Actor),
-                "TOTO" => (ActorKind::Pc, EntityKind::Pc, SpriteKind::Actor),
+                "TOTO" => (ActorKind::Pc, EntityKind::Pc, SpriteKind::Hero),
                 "BORG" => (ActorKind::Soldier, EntityKind::Soldier, SpriteKind::Actor),
                 "BOOM" => (ActorKind::Target, EntityKind::Target, SpriteKind::Target),
                 _ => continue,
@@ -409,6 +409,11 @@ impl World {
                     en.slot = target_slot;
                     target_slot += 1;
                     en.sprite = bind(sk, pos, a.object.as_deref()).or_else(|| bind(sk, pos, None));
+                } else if ek == EntityKind::Pc {
+                    // TOTO PCs are hero sprites labelled `<rhs> (<class>)` (`Scene::load`); the label
+                    // keeps a SCOT hero standing on the same spot from being taken.
+                    let label = a.rhs.as_deref().map(|r| format!("{r} ({})", a.class_code.as_deref().unwrap_or("toto")));
+                    en.sprite = bind(sk, pos, label.as_deref());
                 } else {
                     en.sprite = bind(sk, pos, None);
                 }

@@ -12,6 +12,7 @@ inferred, **[eng]** = engine choice.
 | offset | meaning |
 |---|---|
 | +0x78 | `std::vector<RHSectorProduction>` (13 sectors, stride 0x34, `0x45689a`) |
+| +0x84 | royal treasures collected: `std::vector<u32>` of relic object subtypes `0x1a..=0x20` (begin `+0x88`, end `+0x8c`, cap `+0x90`), pushed in pickup order with no duplicate check (`FUN_00456af0`) **[bin]** — see "Royal treasures" |
 | +0x100 | strategic level (0xff none), set by `FUN_00456e40` from the mission's +0x60/+0x61/+0x62 |
 | +0x118 | band: member objects (+0x40 profile ptr, +0x14 health ≤ 100) |
 | +0x128 | lost members (captured); `FUN_00455bf0` returns one with health restored |
@@ -189,8 +190,9 @@ Production runs only when the previous mission was **won** (`entry+8 == 1`) with
 - **Reserve piles on the ground (WP-7) [bin]:** `FUN_00580b70` walks the sector's `#200` points
   (16-byte records: pos, `+8` layer → `element+0xde`, `+0xc` sector) and lays one bonus object
   `FUN_004a70c0(item, 0, min(5, left))` per point (`FUN_004d8460(obj, 0, 1)`) until the stock is used
-  up; `reserve_full = points × 5 <= stock`. Sector 12 (`FUN_00580e80`) lays one collected relic per
-  point (`FUN_004a71d0(relic, 0, 1)`); the engine does not track collected relics yet **[unk/impl]**.
+  up; `reserve_full = points × 5 <= stock`. Sector 12 (`FUN_00580e80`) lays the collected relic
+  list (`campaign+0x84`) one per point in list order (`FUN_004a71d0(subtype, 0, 1)`,
+  `FUN_004d8460(obj, 1, 1)`) **[bin]** — see "Royal treasures".
   On leaving, `FUN_00580430` sets `stock` = the sum of `+0xae` (count) of the live bonus objects
   (`type & 0xf == 3`) of that item still in the world, plus, for arrows, each live arrow lying
   around (`type 7`, `+0xb0 == 5`, not kept by the engine **[eng]**). So piles the heroes pick up
@@ -257,3 +259,27 @@ sidecar (`MissionCampaign`: mission stem, mission-start `Campaign.bck`, and live
 
 - How the original wounds / captures band members after a defeat.
 - `BlazonBar` resource unused (coat-of-arms boxes are engine-drawn).
+
+## Royal treasures (relics) [bin]
+
+- Seven relics, `ZORG` bonus kinds `12..=18` (`RELIC_Ampulla`, `_Spoon`, `_Crown`, `_Stamp`, `_Sceptre`,
+  `_Book`, `_Sword`; object subtypes `0x1a..=0x20`, `0x4a7389`). One lies in each of S05 (Ampulla),
+  S04 (Spoon), H10 (Crown), H09 (Stamp), H03 (Sceptre), H04 (Book), H07 (Sword); `SherwoodOutro`
+  shows all seven **[data: `tools/rhlevel.py dump`]**.
+- Pickup (`0x49795b`: `subtype − 7` indexes byte table `0x49b0dc`; `0x1a..=0x20` → case 5 at
+  `0x497ade`): `FUN_00456af0(obj)` pushes `obj+0xb0` onto `campaign+0x84`, then
+  `FUN_00450b60(2, 1000)` (+1000 score), then the object leaves the world. No duplicate check, no
+  rollback on defeat (the engine's retry restores the campaign as it was **[eng]**).
+- Sherwood display: `FUN_00580e80` (sector 12) lays the list one relic per `#200` point in order
+  until points or relics run out. Engine: `BonusSystem::spawn_trophies` (one hidden pool sprite per
+  relic, so a duplicate is shown once **[eng]**). The laid relic is an ordinary bonus in Game.exe and
+  picking it up would push it again; the engine makes trophies display only **[eng]**.
+- **Epilogue gate** (WinMain `0x40b5a9..0x40b735`): when the strategic level is 10 (after
+  `Outro.vid`), `SherwoodOutro` loads (heroes as the team, level 11) only if `campaign+0x84` holds
+  **7 or more** entries; otherwise the game returns to the main menu. The engine's
+  `Campaign::advance` checks `relics.len() >= RELICS_FOR_EPILOGUE` (before R35 an [inf] note
+  guessed `+0x84` was the production-zone list).
+- Campaign save v6 keeps `relics` (indices `0..=6`); older saves credit the relics of relic missions
+  already won (`Campaign::relics_from_history`) **[eng]**. Auto-play credits a won mission's relic
+  (`Campaign::autoplay_relics`) **[eng]**.
+

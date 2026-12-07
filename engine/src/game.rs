@@ -139,6 +139,8 @@ pub struct GameFlow {
     epilogue_locked: bool,
     /// Coats of arms (`WinBlazon`, #178) of the running mission already added to the campaign.
     blazons_taken: usize,
+    /// Mission relics (static `ZORG` bonus indices) already pushed onto `Campaign::relics`.
+    relics_taken: Vec<usize>,
     /// Mission save slot being loaded: its campaign sidecar is applied by [`Self::save_loaded`].
     loading_slot: Option<crate::save::SaveSlot>,
     /// Write / read the campaign sidecar of mission saves (off in unit tests).
@@ -178,6 +180,7 @@ impl GameFlow {
             campaign_dirty: false,
             epilogue_locked: false,
             blazons_taken: 0,
+            relics_taken: Vec::new(),
             loading_slot: None,
             save_sidecars: true,
             outcome_page: OutcomePage::Debrief,
@@ -804,10 +807,32 @@ impl GameFlow {
             c.absorb_hero_experience(&exp);
         }
         c.survivors = survivors;
-        // Coats of arms won in the level (`WinBlazon` #178 → campaign value 3; one each **[inf]**).
-        let won = rt.host.blazons.values().filter(|&&v| v).count();
+        // Coats of arms won in the level: `WinBlazon` #178 adds the bonus' `+0xae` value to campaign
+        // value 3 (`0x5795c0`: `FUN_00450b60(3, +0xae)`), `LoseBlazon` #179 takes it back **[bin]**.
+        let won: usize = rt
+            .host
+            .blazons
+            .iter()
+            .filter(|&(_, &v)| v)
+            .map(|(&e, _)| {
+                rt.host
+                    .world
+                    .entities
+                    .get(e)
+                    .filter(|ent| ent.kind == crate::script::world::EntityKind::Bonus)
+                    .and_then(|ent| scene.world.bonuses.bonuses.get(ent.slot))
+                    .map_or(1, |b| usize::from(b.value))
+            })
+            .sum();
         c.blazons += i32::try_from(won.saturating_sub(self.blazons_taken)).unwrap_or(0);
         self.blazons_taken = won;
+        // Relics picked up (`0x497ade` → `FUN_00456af0`: pushed onto `campaign+0x84`) **[bin]**.
+        for (bi, relic) in scene.world.bonuses.relics_collected() {
+            if !self.relics_taken.contains(&bi) {
+                self.relics_taken.push(bi);
+                c.relics.push(relic);
+            }
+        }
         // Clovers picked up or spent in the mission (campaign value 0).
         c.clovers = scene.world.bonuses.clovers;
         rt.host.hq = HqLink {
@@ -828,6 +853,7 @@ impl GameFlow {
         self.mission_start = self.campaign.clone().filter(|_| in_campaign);
         self.epilogue_locked = false;
         self.blazons_taken = 0;
+        self.relics_taken.clear();
         self.outcome_page = OutcomePage::Debrief;
         self.mission_stats = None;
         // The epilogue is a cut-scene: no briefing **[eng]**.
@@ -925,6 +951,7 @@ impl GameFlow {
     /// Update state after a mid-mission save was loaded successfully.
     pub fn save_loaded(&mut self, mission: String, in_campaign: bool) {
         self.blazons_taken = 0;
+        self.relics_taken.clear();
         // The save's own campaign (sidecar, as the original's mission save holds `Campaign.bck` and
         // the live campaign, `FUN_00511340`) replaces the current one.
         if let Some(slot) = self.loading_slot.take()

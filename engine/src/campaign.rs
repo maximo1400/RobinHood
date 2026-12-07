@@ -325,6 +325,15 @@ pub const HQ_LOCATION: u32 = 8;
 pub const OUTRO_FILE: &str = "SherwoodOutro";
 /// Missions remembered by the "recently played" filter (`campaign+0x188`, max 3).
 pub const HISTORY_LEN: usize = 3;
+/// Relics the band must hold for the epilogue (WinMain `0x40b5c3..0x40b5d9`: at level 10 the
+/// `SherwoodOutro` level loads only when `campaign+0x84` holds 7 or more entries; otherwise the
+/// campaign ends after `Outro.vid`) **[bin]**.
+pub const RELICS_FOR_EPILOGUE: usize = 7;
+
+/// Mission holding each relic `0..=6` (one `ZORG` record of kind `12..=18` each; `SherwoodOutro`
+/// shows all seven) **[data]**. Used where no level runs: auto-play and the v<6 save migration [eng].
+pub const RELIC_MISSIONS: [&str; 7] = ["S05_Yrk_EC", "S04_Der_EC", "H10_Yor_VL", "H09_Not_VL", "H03_Der_MK", "H04_Lei_VL", "H07_Not_MK"];
+
 /// Strategic level set after the final victory (`Outro.vid` due, the epilogue next).
 pub const LEVEL_OUTRO: u8 = 10;
 /// Strategic level of a finished campaign (set when the epilogue loads; also EY's +0x60).
@@ -732,6 +741,8 @@ pub struct HqLink {
     /// HQ: per item sector, the piles still on the ground once they were laid out (`0x580430`
     /// recount); [`Campaign::absorb`] makes it the new stock.
     pub reserve_left: Option<Vec<u16>>,
+    /// HQ: the collected relics (`campaign+0x84`) to lay out on sector 12's points (`0x580e80`).
+    pub relics: Vec<u16>,
 }
 
 impl HqLink {
@@ -854,6 +865,12 @@ pub struct Campaign {
     /// Four-leaved clovers the band holds (campaign value 0, `+0x94`; `FUN_00450b60(0, n)` on pickup,
     /// −1 per lethal blow saved by `0x49fa20`, at most 10) [bin].
     pub clovers: i32,
+    /// Royal treasures collected (`campaign+0x84`, `std::vector` of object subtypes `0x1a..=0x20`,
+    /// here relic indices `0..=6`), in collection order and without a duplicate check: a relic
+    /// pickup pushes `+0xb0` (`0x497ade` → `FUN_00456af0`) **[bin]**. Sherwood lays them out on
+    /// sector 12's points (`0x580e80`) and the epilogue needs at least [`RELICS_FOR_EPILOGUE`]
+    /// (WinMain `0x40b5d6`).
+    pub relics: Vec<u16>,
     /// The active strategic mission (`+0x180`, `FUN_00455f00`).
     pub strategic: Option<String>,
     /// Ambush list (`+0x164`): tactical missions offered through the strategic mission's
@@ -921,6 +938,7 @@ impl Campaign {
             defeated: HashSet::new(),
             blazons: 0,
             clovers: 0,
+            relics: Vec::new(),
             strategic: None,
             tactical: Vec::new(),
             price: HashMap::new(),
@@ -1323,10 +1341,10 @@ impl Campaign {
             Destination::Mission(i)
         } else if self.outro_due() || self.level.is_some_and(|l| l >= LEVEL_OUTRO) {
             // After the final victory (WinMain 0x40b5a9): level 10 loads the epilogue with the heroes
-            // and sets 11; past that the campaign is over. The original also wants 7 production zones
-            // registered by `sherwood.scb` (campaign +0x84) — true once the HQ was visited **[inf]**.
+            // and sets 11 — only with all the royal treasures (`campaign+0x84` holds >= 7, 0x40b5d6);
+            // otherwise, and past that, the campaign is over **[bin]**.
             match self.missions.iter().position(|m| m.file.eq_ignore_ascii_case(OUTRO_FILE)) {
-                Some(i) if self.outro_due() => {
+                Some(i) if self.outro_due() && self.relics.len() >= RELICS_FOR_EPILOGUE => {
                     self.level = Some(LEVEL_OVER);
                     self.offer.clear();
                     self.team = (0..self.band.len()).filter(|&b| self.band[b].is_hero()).collect();
@@ -1512,6 +1530,7 @@ impl Campaign {
             required_skills: self.required_skills(),
             profile_skills: self.pc_skills.clone(),
             reserve: if in_hq { self.production.iter().filter(|s| s.kind.is_item()).map(|s| s.stock).collect() } else { Vec::new() },
+            relics: if in_hq { self.relics.clone() } else { Vec::new() },
             ..Default::default()
         }
     }
@@ -1916,8 +1935,30 @@ impl Campaign {
         }
         self.money += AUTOPLAY_LOOT;
         self.survivors = (self.team.len() as u32, 0);
+        self.autoplay_relics(idx);
         self.complete(&id);
         Some(self.missions[idx].file.clone())
+    }
+
+    /// Auto-play: a won mission's relic (the one [`RELIC_MISSIONS`] places there) is picked up [eng].
+    pub fn autoplay_relics(&mut self, idx: usize) {
+        let file = &self.missions[idx].file;
+        if let Some(r) = RELIC_MISSIONS.iter().position(|m| m.eq_ignore_ascii_case(file))
+            && !self.relics.contains(&(r as u16))
+        {
+            self.relics.push(r as u16);
+        }
+    }
+
+    /// Credit the relics of the relic missions already won (campaign saves before version 6 did
+    /// not keep `campaign+0x84`) [eng].
+    pub fn relics_from_history(&mut self) {
+        for (r, file) in RELIC_MISSIONS.iter().enumerate() {
+            let won = self.missions.iter().any(|m| m.file.eq_ignore_ascii_case(file) && self.done.contains(&m.id));
+            if won && !self.relics.contains(&(r as u16)) {
+                self.relics.push(r as u16);
+            }
+        }
     }
 
     /// Auto-play: spend money and merry men on the active defence.
@@ -2369,6 +2410,7 @@ mod tests {
                     }
                     c.money += AUTOPLAY_LOOT;
                     c.survivors = (c.team.len() as u32, 0);
+                    c.autoplay_relics(i);
                     let id = c.missions[i].id.clone();
                     played.push(c.missions[i].file.clone());
                     c.complete(&id);
@@ -2385,6 +2427,13 @@ mod tests {
         // (level 11), then the campaign is over.
         assert_eq!(c.level, Some(LEVEL_OUTRO));
         assert!(c.outro_due() && !c.over());
+        // Every relic mission is on the story path: the epilogue is open (0x40b5d6).
+        assert_eq!(c.relics.len(), RELICS_FOR_EPILOGUE, "{:?}", c.relics);
+        // Without all seven relics the campaign ends after the outro movie.
+        let mut short = c.clone();
+        short.relics.pop();
+        assert_eq!(short.advance(), Destination::Finished);
+        assert_eq!(short.level, Some(LEVEL_OVER));
         let ey = c.missions.iter().position(|m| m.file == OUTRO_FILE).unwrap();
         assert_eq!(c.advance(), Destination::Mission(ey));
         assert!(!c.team.is_empty() && c.team.iter().all(|&b| c.band[b].is_hero()));

@@ -140,7 +140,15 @@ impl Player {
         match *a {
             A::Timer { ticks } => Some(Wait::Until(tick + ticks.max(0) as u64)),
             A::DisplayPopupText { text_id } => Some(Wait::Popup(host.open_popup(UiEvent::Popup { text: text_id }))),
-            A::PlayDialog { text_id } => Some(Wait::Popup(host.open_popup(UiEvent::Dialog { text: text_id }))),
+            // Order 0xc (`RecordPlayDialog` 0x572a20, field 0x12 = dialogue index) runs
+            // `FUN_0052b100` from the sequence executor `FUN_004ca410`: the same modal `.red`
+            // dialogue menu as `ShowDialogBox` (#17, `FUN_0052b070` → `FUN_0052b260`), then the
+            // element ends at once [bin]. It is not a hint popup: queue it as a dialogue box (the
+            // session pauses the simulation while the menu is open).
+            A::PlayDialog { text_id } => {
+                host.dialog_boxes.push(text_id);
+                None
+            }
             A::Speak { human: actor, text_id } | A::SpeakPC { pc: actor, text_id, .. } => {
                 let speaker = Self::ent(host, actor);
                 host.ui_events.push(UiEvent::Speech { speaker, text: text_id });

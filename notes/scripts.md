@@ -164,7 +164,7 @@ dispatching, the engine stores the relevant actor in `*0x6c100c`, read by native
 | CheckVictoryCondition | 1 | int | 0x404280 ← 0x4c71e6 (same routine, right after Hourglass); scripts set #28 SetMissionEndState |
 | Finalize | 1 | no | 0x404480 ← 0x4c7036, 0x4c70c5 (mission end) |
 | ProcessMessage | 3: msg, arg1, arg2 | no | objects 0x4033b0 ← 0x467861 (order type 0xf in FUN_00467230); StartUp 0x404380 ← 0x4caa03. Args = order fields 3/4/5 set by #109/#110/#43/#44/#70/#71 |
-| ActionChange | 2 | no | 0x403190 ← 0x4644f4 [I: PC action change] |
+| ActionChange | 2: new action id, previous action id | no | 0x403190 ← 0x4644f4 (`FUN_00464230`, any character whose current element's action id changes; 283 = none) [bin], see `notes/script-runtime.md` |
 | FilterAIEvent | 2 | int | 0x4032a0 ← 0x40ddc4, 0x4108bc, 0x434fc7 (NPC AI) and native #108 |
 | ActivatedBy{Arrow,Sword,Hand,Lever,Search,Stone,Apple,Heal,Money} | 1: acting actor | bool (ignored) | wrappers 0x4035d0..0x403dd0, jump table 0x4bc374 on order types 0x93..0x9b via FUN_004bae60; only if scripting enabled (`*0x6c0691`) and object+0x154 |
 | ActivatedByListenable | 1 | bool | 0x403ed0 ← 0x4bc3f9 |

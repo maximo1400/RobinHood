@@ -82,6 +82,24 @@ pub const MAX_COMMENTS_FREQUENCY: u8 = 9;
 /// Credits scroll speed in pixels per second (`Game.exe` `0x52fcf7`: 1 px per 20 ms = 50 px/s) **[obs]**.
 pub const CREDITS_SCROLL_PX_PER_SEC: f32 = 50.0;
 
+/// Options scroll geometry (`MenuScreen::Options`): the original's `PIC 0xa2` scroll is 3-sliced
+/// to 568 px (`notes/hud-menus.md`), so the whole panel fits the 800x600 minimum window. Offsets
+/// are from the panel top [eng: rows packed to fit].
+const OPT_W: i32 = 520;
+const OPT_H: i32 = 568;
+const OPT_SLIDER_Y: i32 = 90;
+const OPT_SLIDER_STEP: i32 = 26;
+const OPT_GFX_Y: i32 = 236;
+const OPT_TOGGLE_Y: i32 = 262;
+const OPT_TOGGLE_STEP: i32 = 32;
+const OPT_TOGGLE_X0: i32 = 40;
+const OPT_TOGGLE_COL_W: i32 = 220;
+const OPT_DIFF_Y: i32 = 372;
+const OPT_FILTER_Y: i32 = 412;
+const OPT_KEYS_Y: i32 = 452;
+const OPT_ACTIONS_Y: i32 = 494;
+const OPT_HELP_Y: i32 = 538;
+
 /// Persistent audio/graphics/difficulty/keyset settings edited in [`MenuScreen::Options`] /
 /// [`MenuScreen::Shortcuts`].
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -1438,83 +1456,55 @@ impl Menu {
                 }
             }
             MenuScreen::Options => {
-                let pw = 520;
-                let ph = 696;
+                let (pw, ph) = (OPT_W, OPT_H);
                 let px = (vw - pw) / 2;
-                let py = (vh - ph) / 2;
+                let py = ((vh - ph) / 2).max(0);
                 let sx = px + 244;
                 let sw = 210;
 
-                sliders.push(SliderSpec {
-                    id: SliderId::Fx,
-                    label: self.label_or(sys, 56, "FX volume"),
-                    rect: RectI::new(sx, py + 92, sw, 26),
-                    value: self.settings.fx_volume,
-                });
-                sliders.push(SliderSpec {
-                    id: SliderId::Music,
-                    label: self.label_or(sys, 58, "Music volume"),
-                    rect: RectI::new(sx, py + 120, sw, 26),
-                    value: self.settings.music_volume,
-                });
-                sliders.push(SliderSpec {
-                    id: SliderId::Dialogue,
-                    label: self.label_or(sys, 57, "Dialogue volume"),
-                    rect: RectI::new(sx, py + 148, sw, 26),
-                    value: self.settings.dialogue_volume,
-                });
-                sliders.push(SliderSpec {
-                    id: SliderId::CommentsVolume,
-                    label: self.label_or(sys, 59, "Comments volume"),
-                    rect: RectI::new(sx, py + 176, sw, 26),
-                    value: self.settings.comments_volume,
-                });
-                sliders.push(SliderSpec {
-                    id: SliderId::CommentsFrequency,
-                    label: self.label_or(sys, 60, "Comments frequency"),
-                    rect: RectI::new(sx, py + 204, sw, 26),
-                    value: (self.settings.comments_frequency.min(MAX_COMMENTS_FREQUENCY) as f32)
-                        / MAX_COMMENTS_FREQUENCY as f32,
-                });
+                let slider_defs = [
+                    (SliderId::Fx, 56, "FX volume", self.settings.fx_volume),
+                    (SliderId::Music, 58, "Music volume", self.settings.music_volume),
+                    (SliderId::Dialogue, 57, "Dialogue volume", self.settings.dialogue_volume),
+                    (SliderId::CommentsVolume, 59, "Comments volume", self.settings.comments_volume),
+                    (
+                        SliderId::CommentsFrequency,
+                        60,
+                        "Comments frequency",
+                        (self.settings.comments_frequency.min(MAX_COMMENTS_FREQUENCY) as f32) / MAX_COMMENTS_FREQUENCY as f32,
+                    ),
+                ];
+                for (i, (id, idx, fb, value)) in slider_defs.into_iter().enumerate() {
+                    sliders.push(SliderSpec {
+                        id,
+                        label: self.label_or(sys, idx, fb),
+                        rect: RectI::new(sx, py + OPT_SLIDER_Y + i as i32 * OPT_SLIDER_STEP, sw, 26),
+                        value,
+                    });
+                }
 
-                toggles.push(ToggleSpec {
-                    id: ToggleId::TransparentShadows,
-                    label: self.label_or(sys, 48, "Transparent shadows"),
-                    rect: RectI::new(sx + 162, py + 264, 44, 30),
-                    checked: self.settings.transparent_shadows,
-                });
-                toggles.push(ToggleSpec {
-                    id: ToggleId::AlphaFov,
-                    label: self.label_or(sys, 47, "Alpha field of vision"),
-                    rect: RectI::new(sx + 162, py + 296, 44, 30),
-                    checked: self.settings.alpha_fov,
-                });
-                toggles.push(ToggleSpec {
-                    id: ToggleId::BackgroundAnimations,
-                    label: self.label_or(sys, 50, "Background animations"),
-                    rect: RectI::new(sx + 162, py + 328, 44, 30),
-                    checked: self.settings.background_animations,
-                });
-                toggles.push(ToggleSpec {
-                    id: ToggleId::EffectAnimations,
-                    label: self.label_or(sys, 49, "Effect animations"),
-                    rect: RectI::new(sx + 162, py + 360, 44, 30),
-                    checked: self.settings.effect_animations,
-                });
-                toggles.push(ToggleSpec {
-                    id: ToggleId::DisplayOutlines,
-                    label: self.label_or(sys, 168, "Display outlines"),
-                    rect: RectI::new(sx + 162, py + 392, 44, 30),
-                    checked: self.settings.display_outlines,
-                });
-                toggles.push(ToggleSpec {
-                    id: ToggleId::AutoContinueMelee,
-                    label: "Auto-continue melee".to_string(),
-                    rect: RectI::new(sx + 162, py + 424, 44, 30),
-                    checked: self.settings.auto_continue_melee,
-                });
+                // Graphics toggles: two columns of three rows (the original scroll is 568 px tall,
+                // which a single column of six no longer fits next to the 800x600 minimum) [eng].
+                let toggle_defs = [
+                    (ToggleId::TransparentShadows, self.label_or(sys, 48, "Transparent shadows"), self.settings.transparent_shadows),
+                    (ToggleId::AlphaFov, self.label_or(sys, 47, "Alpha field of vision"), self.settings.alpha_fov),
+                    (ToggleId::DisplayOutlines, self.label_or(sys, 168, "Display outlines"), self.settings.display_outlines),
+                    (ToggleId::BackgroundAnimations, self.label_or(sys, 50, "Background animations"), self.settings.background_animations),
+                    (ToggleId::EffectAnimations, self.label_or(sys, 49, "Effect animations"), self.settings.effect_animations),
+                    (ToggleId::AutoContinueMelee, "Auto-continue melee".to_string(), self.settings.auto_continue_melee),
+                ];
+                for (i, (id, label, checked)) in toggle_defs.into_iter().enumerate() {
+                    let (col, row) = (i as i32 / 3, i as i32 % 3);
+                    let col_x = px + OPT_TOGGLE_X0 + col * OPT_TOGGLE_COL_W;
+                    toggles.push(ToggleSpec {
+                        id,
+                        label,
+                        rect: RectI::new(col_x + OPT_TOGGLE_COL_W - 50, py + OPT_TOGGLE_Y + row * OPT_TOGGLE_STEP, 44, 30),
+                        checked,
+                    });
+                }
 
-                let diff_y = py + 462;
+                let diff_y = py + OPT_DIFF_Y;
                 let dbw = 128;
                 let dx0 = px + (pw - (dbw * 3 + 20)) / 2;
                 for (i, (idx, fb, d)) in [
@@ -1534,7 +1524,7 @@ impl Menu {
                     });
                 }
 
-                let filter_y = py + 502;
+                let filter_y = py + OPT_FILTER_Y;
                 let fbw = 88;
                 let fgap = 6;
                 let fx0 = px + 460 - (fbw * 3 + fgap * 2);
@@ -1555,10 +1545,10 @@ impl Menu {
                     });
                 }
 
-                let ks_y = py + 542;
-                let kbw = 150;
+                let ks_y = py + OPT_KEYS_Y;
+                let kbw = 132;
                 let gap = 5;
-                let kx0 = px + pw - 20 - (kbw * 3 + gap * 2);
+                let kx0 = px + (pw - (kbw * 3 + gap * 2)) / 2;
                 for (i, (idx, fb, ks)) in [
                     (0, "Modern", KeySet::Wasd),
                     (0, "Original", KeySet::Default1),
@@ -1576,7 +1566,7 @@ impl Menu {
                     });
                 }
 
-                let act_y = py + 584;
+                let act_y = py + OPT_ACTIONS_Y;
                 let abw = 132;
                 let agap = 10;
                 let ax0 = px + (pw - (abw * 3 + agap * 2)) / 2;
@@ -2189,7 +2179,7 @@ impl Menu {
     fn options_help_target(&self, layout: &ScreenLayout, px: i32) -> Option<OptionHelp> {
         let (mx, my) = self.mouse_pos;
         for tg in &layout.toggles {
-            let row = RectI::new(px + 50, tg.rect.y, tg.rect.x + tg.rect.w - (px + 50), tg.rect.h);
+            let row = RectI::new(tg.rect.x + 50 - OPT_TOGGLE_COL_W, tg.rect.y, OPT_TOGGLE_COL_W - 6, tg.rect.h);
             if row.contains(mx, my) {
                 return Some(OptionHelp::Toggle(tg.id));
             }
@@ -2235,11 +2225,10 @@ impl Menu {
             self.draw_full_bg(canvas, tex, sys, vw, vh)?;
         }
 
-        let pw = 520;
-        let ph = 696;
+        let (pw, ph) = (OPT_W, OPT_H);
         let px = (vw - pw) / 2;
-        let py = (vh - ph) / 2;
-        // Stretch wide scroll 0xa2 (496x200) cleanly to 520x696 (or 496 centered)
+        let py = ((vh - ph) / 2).max(0);
+        // Wide scroll 0xa2 (496 px wide) 3-sliced to the original's 568 px height
         let scroll_x = (vw - 496) / 2;
         let _ = tex.draw_vertical_parchment(canvas, sys, PIC_WIDE_SCROLL, scroll_x, py, ph as u32)?;
 
@@ -2278,14 +2267,15 @@ impl Menu {
             tex.draw_slider(canvas, sys, SLID_OPTIONS, sl.rect, sl.value, active)?;
         }
 
-        let _ = tex.draw_pic(canvas, sys, PIC_DIVIDER, (vw - 422) / 2, py + 234)?;
+        let _ = tex.draw_pic(canvas, sys, PIC_DIVIDER, (vw - 422) / 2, py + OPT_GFX_Y - 8)?;
         if let Some(sf) = sec_font {
             let gfx_hdr = self.label_or(sys, 18, "Graphics");
-            tr.draw_line(canvas, sf, &gfx_hdr, px + 56, py + 242)?;
+            tr.draw_line(canvas, sf, &gfx_hdr, px + 56, py + OPT_GFX_Y)?;
         }
         for tg in &layout.toggles {
             if let Some(lf) = label_font {
-                tr.draw_line(canvas, lf, &tg.label, px + 60, tg.rect.y + 6)?;
+                let label = fit_line(lf, &tg.label, OPT_TOGGLE_COL_W - 58);
+                tr.draw_line(canvas, lf, &label, tg.rect.x + 50 - OPT_TOGGLE_COL_W + 4, tg.rect.y + 6)?;
             }
             let state = if self.hover == Some(HoverTarget::Toggle(tg.id)) {
                 WidgetState::Hover
@@ -2295,9 +2285,7 @@ impl Menu {
             let _ = tex.draw_rdo(canvas, sys, RDO_WAX, tg.checked, state, (tg.rect.x, tg.rect.y - 6))?;
         }
         if let Some(lf) = label_font {
-            tr.draw_line(canvas, lf, "Filtering", px + 60, py + 510)?;
-            let ks_lbl = self.label_or(sys, 20, "Shortcuts");
-            tr.draw_line(canvas, lf, &ks_lbl, px + 60, py + 550)?;
+            tr.draw_line(canvas, lf, "Filtering", px + 60, py + OPT_FILTER_Y + 8)?;
         }
 
         self.draw_buttons(canvas, tex, tr, sys, &layout.buttons)?;
@@ -2307,7 +2295,7 @@ impl Menu {
             let help = self.options_help_target(layout, px).map(option_help).filter(|t| !t.is_empty());
             let text = help.unwrap_or("Point at an option for a short explanation.");
             let lines = crate::text::wrap_text(lf, text, pw - 120);
-            let y0 = py + 630;
+            let y0 = py + OPT_HELP_Y;
             for (i, line) in lines.iter().take(2).enumerate() {
                 let w = lf.measure_line(line);
                 tr.draw_line(canvas, lf, line, px + (pw - w) / 2, y0 + i as i32 * (lf.height as i32 + 1))?;
@@ -3430,6 +3418,38 @@ mod tests {
         assert!(menu.pending_confirm());
         assert_eq!(menu.handle_key(Keycode::N, None), None);
         assert!(!menu.pending_confirm());
+    }
+
+    /// Review R33 L2: every Options widget (toggle hit rows, sliders, buttons) lies inside an
+    /// 800x600 window without overlapping, and the help line stays on the scroll.
+    #[test]
+    fn options_fit_the_minimum_window() {
+        let Some(gd) = test_game_data() else { return };
+        let sys = TextSystem::load(&gd).unwrap();
+        let mut menu = Menu::new(&gd, &sys).unwrap();
+        menu.set_view_size(800, 600);
+        menu.open(MenuScreen::Options);
+        let l = menu.layout(&sys);
+        assert_eq!(l.sliders.len(), 5);
+        assert_eq!(l.toggles.len(), 6);
+        let py = (600 - OPT_H) / 2;
+        assert!(py >= 0 && py + OPT_HELP_Y + 30 <= 600);
+        let rects: Vec<RectI> = l
+            .sliders
+            .iter()
+            .map(|s| s.rect)
+            .chain(l.toggles.iter().map(|t| RectI::new(t.rect.x + 50 - OPT_TOGGLE_COL_W, t.rect.y, OPT_TOGGLE_COL_W - 6, t.rect.h)))
+            .chain(l.buttons.iter().map(|b| b.rect))
+            .collect();
+        for r in &rects {
+            assert!(r.x >= 0 && r.y >= 0 && r.x + r.w <= 800 && r.y + r.h <= 600, "{r:?} off screen");
+        }
+        for (i, a) in rects.iter().enumerate() {
+            for b in &rects[i + 1..] {
+                let overlap = a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h;
+                assert!(!overlap, "{a:?} overlaps {b:?}");
+            }
+        }
     }
 
     #[test]

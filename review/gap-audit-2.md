@@ -214,8 +214,12 @@ hooks are isolated to follow-up waves.
   `multi_group_patches_finish_opening`.
 - **P2-8** ✅ — Sherwood reserve piles `FUN_00580b70` [bin]: `min(5, left)` per `#200` point, laid
   as ordinary bonus pickups (hidden pile pool allocated at HQ load [eng]); leaving recounts the
-  stock from the piles left (`FUN_00580430`) [bin]. Trophy relics (sector 12, `FUN_00580e80`) not laid:
-  the engine does not track collected relics [unk/impl]. Test `sherwood_reserve_piles_and_recount`.
+  stock from the piles left (`FUN_00580430`) [bin]. Test `sherwood_reserve_piles_and_recount`.
+  **R35:** the trophy relics are done. A pickup pushes the relic subtype onto `campaign+0x84` (`0x497ade` →
+  `FUN_00456af0`) [bin], and `Campaign::relics` is saved in campaign v6. Sector 12 lays them in order
+  (`FUN_00580e80`, `BonusSystem::spawn_trophies`, display only [eng]). The `SherwoodOutro` epilogue loads
+  only with 7 or more relics (WinMain `0x40b5d6`) [bin]. Tests: `sherwood_lays_collected_relics_as_trophies`, and
+  `campaign::tests::parses_mission_table_and_follows_the_story` (epilogue gate), `save::campaign` v6 round trip and v5 migration.
 - **P3-4** ✅ — stale comments fixed (`items.rs` net doc, `patches.rs` header, notes), `ALLOWED_STUB_HITS`
   now empty (all remaining stubs have 0 static calls). Net rescue: the net holds while any victim
   still runs order `0x85` (`FUN_004b19d0`, state `0xde` in the net tick `0x4b0a90`) [bin]; the PC-side
@@ -278,8 +282,19 @@ hooks are isolated to follow-up waves.
     beyond `max_radius`), deafness radius `+0x16` (0 in all data), altitude `+0x40` (`FUN_005b32e0`, zoom-dependent
     gain), periodic `count` has no effect and the countdown runs only while silent (`formats/loud.rs`,
     `audio/mod.rs`, `notes/audio.md` §6).
-- **Partial:** `COVER_BEHIND` 20 px — element 0x15 / `FUN_00467a50` traced (target pointer dropped by flags
-  `4 | 0x400`, walk to a stored point with distance 0) but the point's origin is untraced, stays [inf].
-- **Not done:** thrown-missile speeds/arcs, net catch/empty timers, wasp speed/life/hover, KO accumulation, AI
-  search/look timers; `CV_ALE` / `CV_GOLD` / `VP_CRUSH` bark labels; P3-5 (17 uncalled natives, item 9) untouched.
-- No save-format change (mission save stays v18).
+- **Done in the WP-8 continuation [bin]:**
+  - Take-cover spot: `FUN_00588530(1, 0x15, protégé, 0x10, bearer, 0, 0x400)` → `FUN_0046bea0`: the free spot
+    nearest the bearer's own feet (`FUN_004f5e50`), arrival 4 px. There is no "behind" offset. `COVER_BEHIND` is replaced by
+    `COVER_GAP` 20 px on the approach side [eng, no footprint search] + `COVER_ARRIVE` 4 (`actions/shield.rs`).
+  - Wasps: speed 5, random `rand() % 11 − 6` heading, climb within 20 of the nest's height, pull `× 0.08` beyond 50 px,
+    steer every `rand() % 3 + 7`, land where they are, **no lifetime** (die only by stinging or after 10 blocked
+    headings). `actions/items.rs` `step_wasps` / `wasp_heading`; `Wasp::vel` → **mission save v19**.
+  - WONDERING-LOOKING chain: first timer 30; TIMER → SIDEWARDS glance (0x1f / 0x21 / 0x23); DONE → turn
+    +5 sixteenths, timer `30 + rand() & 7`; the last SIDEWARDS → resume (`ai/mod.rs`, `notes/ai.md`).
+  - Bark labels: `VP_CRUSH` = armoured VIP entering SWORDFIGHT (`0x42ff35`, soldiers say `SD_DEFEND` 5). Both
+    are now wired. `CV_ALE` / `CV_GOLD` have no caller in Game.exe, so the engine stops playing them.
+  - Already [bin] before this round (the notes were stale and are now corrected): missile flight/arcs (solver table, round 15) and
+    KO accumulation (`+0xd8`, round 11/14).
+- **Still open:** net empty-clear 100 ticks and catch-at-landing [inf]; lost-target 75 / 12-tick chase give-up
+  [inf] (Game.exe works from perception events, not traced); wasp aim point (`FUN_00478c20`, engine feet + 40)
+  and its obstacle probe `FUN_004eff80` (not modelled); P3-5 (17 uncalled natives, item 9) untouched.

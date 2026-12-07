@@ -1035,7 +1035,8 @@ mod scene_tests {
         let mut s = Scene::load(&gd, "S04_Der_EC").unwrap();
         // Pure ladder/path-replanning geometry test: isolate from Derby guard combat/spotting.
         s.ai.perception = false;
-        let h = s.heroes()[0];
+        // A SCOT start hero (TOTO PCs have a BOYZ actor and wait for their script).
+        let h = s.heroes().into_iter().find(|&h| s.actor_of_sprite(h).is_none()).unwrap();
         let nav = s.nav.clone().unwrap();
         let start = s.sprites[h].motion.as_deref().unwrap().pos;
         let top = nav
@@ -1137,7 +1138,8 @@ mod scene_tests {
     fn hero_climbs_to_upper_floor_in_derby() {
         let Some(gd) = test_game_data() else { return };
         let mut s = Scene::load(&gd, "S04_Der_EC").unwrap();
-        let h = s.heroes()[0];
+        // A SCOT start hero (TOTO PCs have a BOYZ actor and wait for their script).
+        let h = s.heroes().into_iter().find(|&h| s.actor_of_sprite(h).is_none()).unwrap();
         let nav = s.nav.clone().unwrap();
         let start = s.sprites[h].motion.as_deref().unwrap().pos;
         // The ladder (lift type 2) whose bottom stop is closest to the hero; target its top stop.
@@ -1168,7 +1170,8 @@ mod scene_tests {
         let Some(gd) = test_game_data() else { return };
         let mut s = Scene::load(&gd, "S04_Der_EC").unwrap();
         s.ai.enabled = false;
-        let h = s.heroes()[0];
+        // A SCOT start hero (TOTO PCs have a BOYZ actor and wait for their script).
+        let h = s.heroes().into_iter().find(|&h| s.actor_of_sprite(h).is_none()).unwrap();
         let nav = s.nav.clone().unwrap();
         let start = s.sprites[h].motion.as_deref().unwrap().pos;
         let top = nav

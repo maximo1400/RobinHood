@@ -1641,6 +1641,43 @@ fn sherwood_reserve_piles_and_recount() {
     assert_eq!(scene.world.bonuses.bonuses.len(), first + 4);
 }
 
+/// WP-7 / P2-8: entering Sherwood lays the collected relics (`campaign+0x84`, in order) one per
+/// sector-12 `#200` point (`0x580e80`) [bin]; the engine shows a relic listed twice once and keeps
+/// the trophies out of reach (picking one up would push it again, `0x497ade`) [eng].
+#[test]
+fn sherwood_lays_collected_relics_as_trophies() {
+    let Some(gd) = test_game_data() else { return };
+    let (mut scene, mut rt) = runtime(&gd, "Sherwood");
+    rt.host.hq.in_hq = true;
+    rt.host.hq.reserve = vec![0; 9];
+    rt.host.hq.relics = vec![3, 0, 3];
+    rt.host.messages.push_back(super::host::Message { target: None, msg: 1001, a1: 0, a2: 0 });
+    rt.start(&scene);
+    run_ticks(&mut scene, &mut rt, 1..5);
+    assert!(rt.errors.is_empty(), "{:?}", rt.errors);
+    let pts: Vec<(f32, f32)> = rt.host.production[&12]
+        .2
+        .iter()
+        .filter_map(|&h| rt.host.world.locations.get(super::world::unhandle(h, super::world::tag::LOCATION)?).map(|l| l.pos))
+        .collect();
+    assert_eq!(pts.len(), 7, "sherwood.scb names 7 trophy points");
+    let base = scene.world.bonuses.base_count();
+    let laid: Vec<(u16, u16, u16)> = scene.world.bonuses.bonuses[base..].iter().map(|b| (b.kind, b.x, b.y)).collect();
+    let at = |i: usize| (pts[i].0.round() as u16, pts[i].1.round() as u16);
+    assert_eq!(laid, vec![(15, at(0).0, at(0).1), (12, at(1).0, at(1).1)], "RELIC_Stamp then RELIC_Ampulla");
+    for i in base..base + 2 {
+        let b = &scene.world.bonuses.bonuses[i];
+        let si = b.sprite.unwrap();
+        assert!(!scene.sprites[si].hidden);
+        assert!(scene.world.bonuses.is_trophy(i));
+        assert_eq!(scene.bonus_at((f32::from(b.x), f32::from(b.y) - 4.0)), None, "display only");
+    }
+    let hero = scene.heroes()[0];
+    assert!(scene.world.bonuses.collect_now(hero, base, &mut scene.sprites).is_none());
+    run_ticks(&mut scene, &mut rt, 5..7);
+    assert_eq!(scene.world.bonuses.bonuses.len(), base + 2, "laid once");
+}
+
 /// WP-7 / P2-7: `DeclareAsCombatTrainer` (#214, `FUN_00579160`) sets the soldier's `+0x496`
 /// (blows leave health and KO meter: `0x471e54`, `0x482203`) and `+0xa39` [bin]. Sherwood declares
 /// actor 21.
@@ -1659,4 +1696,208 @@ fn sherwood_combat_trainer_is_invulnerable() {
     scene.on_npc_hit(si, None, crate::actions::Hit { health: 40, ko: 200 });
     let n = scene.actions.npcs.get(&si).unwrap();
     assert_eq!((n.health, n.ko_meter), (hp, ko));
+}
+
+/// Playtest (Silver Arrow, `H07_Not_MK`): "no dialog, trapped in the start area, I can kill the
+/// Sheriff, guards ignore me". Plays the contest with a real bow shot, then the duel:
+/// 1. msg 3 → msg 4 → the Sheriff walks path 0; its waypoint 23 (`Sheriff__23___800005a7`
+///    `ReachPoint`) sends msg 5: phase 3, `SetInvisible(Robin, 0)` and `RecordPlayDialog(0)`, which is
+///    the `.red` dialogue 0 (order 0xc → `FUN_0052b100`, the `ShowDialogBox` menu), not hint popup 0.
+/// 2. In the duel the Sheriff's `ActionChange` (`FUN_00403190` ← `0x4644f4`) makes him flee once his
+///    health is <= 150 (msg 6: phase 5, dialogue 2, soldiers unlocked) instead of dying; without it
+///    the phase stays 3, the arena exit keeps pushing Robin back (msg 16) and the guards stay locked.
+#[test]
+fn h07_silver_arrow_contest_dialogue_and_sheriff_duel() {
+    use crate::actions::Order;
+    let Some(gd) = test_game_data() else { return };
+    let (mut scene, mut rt) = runtime(&gd, "H07_Not_MK");
+    rt.popup_auto_close = Some(5);
+    let startup_ci = rt.vm.startup_index().expect("StartUp class");
+    let phase = |rt: &ScriptRuntime| rt.vm.instances[startup_ci].h_vars[2];
+    let robin_ent = rt.host.world.pcs[0];
+    let robin = rt.host.world.entities[robin_ent].sprite.expect("Robin sprite");
+    let sheriff_ent = 140usize;
+    let sheriff = rt.host.world.entities[sheriff_ent].sprite.expect("Sheriff sprite");
+    let mut t = 0u64;
+    let mut dialogs: Vec<i32> = Vec::new();
+    let step = |scene: &mut Scene, rt: &mut ScriptRuntime, t: &mut u64, dialogs: &mut Vec<i32>| {
+        scene.step(*t);
+        rt.tick(scene);
+        dialogs.extend(rt.host.dialog_boxes.drain(..));
+        *t += 1;
+    };
+    while t < 800 && !(phase(&rt) == 1 && !rt.host.user_locked) {
+        step(&mut scene, &mut rt, &mut t, &mut dialogs);
+    }
+    assert_eq!(phase(&rt), 1, "contest phase");
+    assert!(rt.host.world.entities[robin_ent].invisible, "Robin is disguised during the contest");
+
+    // A real bow shot at the contest target.
+    let target = scene.world.targets.targets.iter()
+        .position(|t| t.script.as_deref().is_some_and(|n| n.starts_with("Target_concours_01")))
+        .expect("H07 Target_concours_01");
+    let target_sprite = scene.world.targets.targets[target].sprite.expect("target sprite");
+    scene.order_shoot_target(robin, target_sprite).expect("shoot the contest target");
+    let t0 = t;
+    while t < t0 + 1500 && phase(&rt) < 3 {
+        step(&mut scene, &mut rt, &mut t, &mut dialogs);
+    }
+    assert!(rt.errors.is_empty(), "{:?}", rt.errors);
+    assert_eq!(phase(&rt), 3, "the Sheriff's waypoint 23 starts the duel (msg 5)");
+    assert!(!rt.host.world.entities[robin_ent].invisible, "msg 5 drops Robin's disguise");
+    assert!(dialogs.contains(&0), "RecordPlayDialog(0) opens .red dialogue 0: {dialogs:?}");
+    assert!(rt.popup().is_none(), "RecordPlayDialog is not a hint popup");
+
+    // The duel: Robin keeps striking the Sheriff (250 health from msg 5).
+    let t1 = t;
+    while t < t1 + 4000 && phase(&rt) == 3 {
+        if t % 10 == 0 {
+            let _ = scene.order_action(robin, Order::Sword, sheriff);
+        }
+        step(&mut scene, &mut rt, &mut t, &mut dialogs);
+    }
+    assert_eq!(phase(&rt), 5, "the Sheriff flees at <= 150 health (ActionChange → msg 6)");
+    for _ in 0..20 {
+        step(&mut scene, &mut rt, &mut t, &mut dialogs);
+    }
+    assert!(rt.errors.is_empty(), "{:?}", rt.errors);
+    assert!(!rt.host.world.entities[sheriff_ent].dead, "the Sheriff cannot be killed in the duel");
+    assert!(dialogs.contains(&2), "msg 6 plays dialogue 2: {dialogs:?}");
+    // msg 6 → `LockAllSoldierAI(0)`: the contest guards are no longer held.
+    let g = 146usize;
+    assert!(!rt.host.world.entities[g].ai_locked, "soldier 146 unlocked after the duel");
+}
+
+/// Playtest (S01 "after untying the heroes nothing changes"): S01's Stutely and merry men are TOTO
+/// actors, i.e. `RHPC` player characters (`FUN_004d8460` files every type `& 0xf == 0xc` element in
+/// the level PC list `+0x4940`). StartUp removes and deactivates them; cutting a merry man loose
+/// (`MMaTarget.ActivatedBySword` → sequence → msg 1) puts him back (`SetActorLocation` +
+/// `Activate`) and `AddPCToGang`s him. He must then be a hero the player commands.
+#[test]
+fn s01_untied_merry_man_joins_as_controllable_hero() {
+    let Some(gd) = test_game_data() else { return };
+    let (mut scene, mut rt) = runtime(&gd, "S01_Not_VL");
+    rt.popup_auto_close = Some(5);
+    rt.start(&scene);
+    run_ticks(&mut scene, &mut rt, 1..20);
+    let mm = 100usize;
+    assert_eq!(rt.host.world.entities[mm].kind, EntityKind::Pc);
+    let s = rt.host.world.entities[mm].sprite.expect("merry man sprite");
+    assert_eq!(scene.sprites[s].kind, crate::scene::SpriteKind::Hero, "TOTO PCs load as heroes");
+    assert!(scene.sprites[s].hidden && !scene.heroes().contains(&s), "removed at start");
+    let robin = scene.heroes()[0];
+    let ti = scene.world.targets.targets.iter()
+        .position(|t| t.script.as_deref().is_some_and(|n| n.starts_with("MMaTarget")))
+        .expect("MMaTarget");
+    scene.world.targets.events.push(crate::world::TargetEvent::Interact {
+        target: ti,
+        hero: robin,
+        kind: crate::world::TargetInteractKind::Lever,
+    });
+    // The prison guards would attack him (Robin clears them first in play): keep them out of it.
+    scene.ai.enabled = false;
+    run_ticks(&mut scene, &mut rt, 20..220);
+    assert!(rt.errors.is_empty(), "{:?}", rt.errors);
+    let e = &rt.host.world.entities[mm];
+    assert!(e.present() && !e.scripted, "freed and handed to the player");
+    assert!(scene.heroes().contains(&s), "MerryManA is a selectable hero");
+    assert!(scene.actions.heroes.contains_key(&s), "MerryManA has hero combat state");
+    assert!(rt.host.hq.gang_added.contains(&crate::campaign::pc_index("MerryManA").unwrap()));
+    // He takes a move order and walks.
+    let from = scene.feet_of(s);
+    // The cell is closed by the portcullis (`mecanisme_herse`), so walk inside it.
+    let nav = scene.nav.clone().unwrap();
+    let (fa, _) = nav.resolve(from, None, 32).unwrap();
+    let goal = [(40.0, 0.0), (-40.0, 0.0), (0.0, 25.0), (0.0, -25.0)]
+        .iter()
+        .map(|d| (from.0 + d.0, from.1 + d.1))
+        .find(|&p| nav.resolve(p, None, 4).is_some_and(|(a, _)| a == fa))
+        .expect("walkable spot next to the merry man");
+    assert_eq!(scene.order_move(&[s], goal, false), 1, "path from {from:?} to {goal:?}");
+    run_ticks(&mut scene, &mut rt, 220..300);
+    let to = scene.feet_of(s);
+    assert!((to.0 - from.0).hypot(to.1 - from.1) > 15.0, "MerryManA walked: {from:?} -> {to:?}");
+}
+
+/// Playtest (Debut "the traps with people require getting too close to shoot them"): `FUN_0047b760`
+/// checks a bow shot at a non-human target with `FUN_0047b8a0(.., forest)`, the SPOK forest byte
+/// `[level+0x4aa8]` doubling the profile range. Debut (Croisement03) is a forest level, so Robin
+/// shoots `cible_merry_men02` from 800 px (approach to 0.9 × 800), not 400.
+#[test]
+fn embtut_forest_bow_targets_use_double_range() {
+    let Some(gd) = test_game_data() else { return };
+    let (mut scene, mut rt) = runtime(&gd, "EmbTut_FoC_EC");
+    rt.popup_auto_close = Some(5);
+    rt.start(&scene);
+    assert!(scene.level.forest);
+    let robin = rt.host.world.entities[rt.host.world.pcs[0]].sprite.unwrap();
+    let slot = scene.world.targets.targets.iter()
+        .position(|t| t.script.as_deref().is_some_and(|n| n.starts_with("cible_merry_men02_")))
+        .unwrap();
+    let target = scene.world.targets.targets[slot].sprite.unwrap();
+    let base = scene.shoot_range_of(robin);
+    assert_eq!(scene.shoot_range_at(robin, target), 2.0 * base);
+    let guard = rt.host.world.entities[46].sprite.unwrap();
+    assert_eq!(scene.shoot_range_at(robin, guard), base, "humans keep the plain range");
+
+    let d = |scene: &Scene| {
+        let (a, b) = (scene.feet_of(robin), scene.feet_of(target));
+        (a.0 - b.0).hypot(a.1 - b.1)
+    };
+    let d0 = d(&scene);
+    assert!(d0 > 2.0 * base, "Robin starts beyond the doubled range ({d0})");
+    scene.order_shoot_target(robin, target).expect("shoot the cage target");
+    let mut hit = false;
+    for t in 1..1500 {
+        scene.step(t);
+        if scene.world.targets.events.iter().any(|e| matches!(e, crate::world::TargetEvent::Arrow { target: s, .. } if *s == slot)) {
+            hit = true;
+            break;
+        }
+    }
+    assert!(hit, "the arrow reached cible_merry_men02");
+    assert!(d(&scene) > base, "Robin shot from beyond the plain 400 px range: {}", d(&scene));
+}
+
+/// Playtest (Debut "the NPCs do nothing"): the hidden archers freed by `cible_hidden_archer02`
+/// (`SetActorLocation` + `RecordUnlockAI`) are `MerryManBow` soldiers whose profile has a bow
+/// (ranged record 1, 250 px). They are bowmen to the AI and shoot a guard that comes in range.
+#[test]
+fn embtut_freed_hidden_archers_shoot_guards() {
+    let Some(gd) = test_game_data() else { return };
+    let (mut scene, mut rt) = runtime(&gd, "EmbTut_FoC_EC");
+    rt.popup_auto_close = Some(5);
+    rt.start(&scene);
+    let slot = scene.world.targets.targets.iter()
+        .position(|t| t.script.as_deref().is_some_and(|n| n.starts_with("cible_hidden_archer02_")))
+        .unwrap();
+    let target = scene.world.targets.targets[slot].sprite.unwrap();
+    let robin = rt.host.world.entities[rt.host.world.pcs[0]].sprite.unwrap();
+    assert!(scene.world.targets.on_arrow_hit_sprite(target, robin));
+    run_ticks(&mut scene, &mut rt, 1..80);
+    let archer = rt.host.world.entities[40].sprite.unwrap();
+    let n = scene.ai.npc_of(archer).expect("archer NPC");
+    assert!(rt.host.world.entities[40].present() && !rt.host.world.entities[40].ai_locked);
+    assert!(scene.ai.npcs[n].ranged, "MerryManBow is a bowman");
+    // Bring an enemy guard into the archer's bow range.
+    let g = rt.host.world.entities[53].sprite.unwrap();
+    let ap = scene.feet_of(archer);
+    let nav = scene.nav.clone().unwrap();
+    let dir = scene.sprites[archer].motion.as_deref().unwrap().dir;
+    let v = crate::anim::dir_vector(dir);
+    let layer = scene.sprites[archer].motion.as_deref().unwrap().layer;
+    let (area, p) = nav.resolve((ap.0 + v.0 * 120.0, ap.1 + v.1 * 120.0), Some(layer), 64).expect("walkable spot facing the archer");
+    place_hero(&mut scene, g, p, Some(area), nav.areas[area].layer);
+    let mut shot = false;
+    for t in 80..600 {
+        scene.step(t);
+        rt.tick(&mut scene);
+        rt.apply(&mut scene);
+        let sub = scene.ai.npcs[n].sub;
+        if matches!(sub, crate::ai::sub::BOW_LOADING | crate::ai::sub::BOW_AIMING | crate::ai::sub::BOW_SHOOTING) {
+            shot = true;
+            break;
+        }
+    }
+    assert!(shot, "the freed archer never drew his bow (sub {:#x})", scene.ai.npcs[n].sub);
 }

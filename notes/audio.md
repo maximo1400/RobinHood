@@ -132,3 +132,11 @@ Leftover `.sfk` files (8 total) are Sony Sound Forge peak files ignored by the e
     factor divided by the altitude-0 factor (the engine omits that common `0.5 z` on all positional sounds)
     **[eng: normalisation]**, periodic countdown held while playing and re-armed on end.
 - **Weapon / armor classes**: see §5 above.
+- **NPC bark labels `CV_ALE` (88), `CV_GOLD` (96), `VP_CRUSH` (108) [bin]:** the AI speech call `FUN_00418c40(id,
+  flags)` takes global ids (soldiers `< 0x4e`, civilians `0x4e..0x69`, VIPs `≥ 0x6a`; the wrong category is
+  rejected with an "AI error"). A scan of its 115 call sites (immediate and computed ids) finds:
+  - `0x6c` VP_CRUSH only at `FUN_0042fe00` `0x42ff35` (entering `(4, 0xa0)` SWORDFIGHT, element 0x32, timer 20):
+    armoured (`vfunc +0xf8`) speakers say `0x6c`, others `0x05` (SD_DEFEND). Engine: both on the SWORDFIGHT
+    entry transition (`audio/triggers.rs`).
+  - `0x58` and `0x60` are never passed: the civilian ale / coin lines exist only in the `0x420d40` debug-name table.
+    Civilians do not run the ale / money reactions in Game.exe, so the engine no longer triggers them.

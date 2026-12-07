@@ -40,7 +40,7 @@ key_set = "default1"    # "default1" | "default2"
 
 ---
 
-## 3. Campaign Progress (`campaign.toml`, version `5`; older files are read/migrated on load — v5 adds the `profile.cpf` base levels to pre-v5 heroes' `exp`, see `notes/campaign.md`)
+## 3. Campaign Progress (`campaign.toml`, version `6`; older files are read/migrated on load — v5 adds the `profile.cpf` base levels to pre-v5 heroes' `exp`; v6 adds `relics = [i, ..]`, the royal treasures collected (`campaign+0x84`, relic indices `0..=6` in pickup order), and credits pre-v6 files with the relics of the relic missions already won — see `notes/campaign.md` "Royal treasures")
 
 The v4→v5 migration cannot tell a hero's `[0, 0]`-based levels from absolute levels written by
 `#242 SetExperiences`, but no shipped script calls `#242` (all 39 `.scb` under `DATA/Levels`
@@ -90,7 +90,7 @@ Saving a campaign mission writes a sibling `<slot>.campaign.toml` (`MissionCampa
 
 ---
 
-## 4. Mission Savegames (`.rhsav`, version `16`)
+## 4. Mission Savegames (`.rhsav`, version `19`)
 
 Binary little-endian stream (`engine/src/save/codec.rs`). Floating-point values (`f32`/`f64`) are encoded via `.to_bits()` / `f*::from_bits()` for bit-exact deterministic restoration.
 
@@ -101,7 +101,7 @@ Uncompressed header prefix (allows `list_slots()` to scan all slots without deco
 | Offset / Field | Type | Description |
 | --- | --- | --- |
 | `magic` | `[u8; 6]` | `"RHSAV\0"` |
-| `version` | `u16` | `16` (v5: purse/apple/catapult/whistle/meat; v6: net/wasps/ale/strangle/items/missiles; v7: deployed `team` `.rhs` stem list in payload; v11: beggars; v12: `minimap_reveal` queue, `AiEvent::SearchNothingFound`, `seek_flags`, `seek_beggars`; v13: QuickAction slots in `SessionState`, patch `opening`; v15/16: cheat state, `Ai::stupid_melee` after the radio state and `Actions::invulnerable` after the disguises; v16 also: `Actions::experience` (per-sprite `[combat, archery]` level `i32` + progress `u32`) and `Actions::level_ups` `u32` after `invulnerable`) |
+| `version` | `u16` | `16` (v5: purse/apple/catapult/whistle/meat; v6: net/wasps/ale/strangle/items/missiles; v7: deployed `team` `.rhs` stem list in payload; v11: beggars; v12: `minimap_reveal` queue, `AiEvent::SearchNothingFound`, `seek_flags`, `seek_beggars`; v13: QuickAction slots in `SessionState`, patch `opening`; v15/16: cheat state, `Ai::stupid_melee` after the radio state and `Actions::invulnerable` after the disguises; v16 also: `Actions::experience` (per-sprite `[combat, archery]` level `i32` + progress `u32`) and `Actions::level_ups` `u32` after `invulnerable`; v17: shield `cover` flag; v18: phalanx state; v19: each wasp's heading `vel` (3 × `f32`) after its `pos`) |
 | `mission_name` | `str` | `.rhm` stem (e.g. `"H01_Lin_VL"`), encoded as `u32 len + UTF-8` |
 | `mission_title` | `str` | Localized title from `.red` for UI display |
 | `timestamp_secs` | `u64` | Save wall-clock timestamp (Unix UTC seconds) |

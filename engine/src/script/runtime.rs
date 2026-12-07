@@ -113,7 +113,13 @@ pub struct ScriptRuntime {
     waypoints: HashMap<(usize, usize), usize>,
     popup_shown: Option<(u64, u64)>,
     started: bool,
+    /// Last action id seen per entity for `ActionChange` (`None` = not sampled yet).
+    actions: Vec<Option<u16>>,
 }
+
+/// Action id of a character with no current element (`FUN_00464230`: `0x11b` = 283, one past the
+/// last `.rhs` action slot) [bin].
+const NO_ACTION: u16 = 0x11b;
 
 impl ScriptRuntime {
     /// Loads `DATA/Levels/<mission>.scb` for `scene`; `Ok(None)` if the mission has no script.
@@ -187,6 +193,7 @@ impl ScriptRuntime {
             waypoints,
             popup_shown: None,
             started: false,
+            actions: Vec::new(),
         }
     }
 
@@ -337,6 +344,7 @@ impl ScriptRuntime {
         self.sync_actions(scene);
         self.sync_from_scene(scene);
         self.sync_ai(scene);
+        self.action_changes();
         self.spy_unblips(scene);
         self.update_hero_sight_unblips(scene);
         self.scrolls_taken(scene);
@@ -386,7 +394,8 @@ impl ScriptRuntime {
     }
 
     /// Sherwood reserve piles (`RHSectorProduction`): once `InitializeProductionZones` (`#199`/`#200`)
-    /// has named the spawn points, lay out each item sector's stock (`0x580b70`); then keep the
+    /// has named the spawn points, lay out each item sector's stock (`0x580b70`) and the collected
+    /// relics (`0x580e80`); then keep the
     /// leaving recount (`0x580430`) in the HQ link for `Campaign::absorb` **[bin]**.
     fn sync_reserve(&mut self, scene: &mut Scene) {
         if !self.host.hq.in_hq {
@@ -414,6 +423,21 @@ impl ScriptRuntime {
                 })
                 .collect();
             bonuses.spawn_reserve(&piles, &mut scene.sprites);
+            // Sector 12 lays the collected relics on its own points (`0x580e80`) **[bin]**.
+            let trophy_points: Vec<((f32, f32), u16)> = self
+                .host
+                .production
+                .get(&(crate::campaign::ProductionKind::Trophies as i32))
+                .map(|(_, _, pts)| {
+                    pts.iter()
+                        .filter_map(|&h| {
+                            let l = w.locations.get(crate::script::world::unhandle(h, crate::script::world::tag::LOCATION)?)?;
+                            Some((l.pos, l.layer))
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+            bonuses.spawn_trophies(&self.host.hq.relics, &trophy_points, &mut scene.sprites);
         }
         if bonuses.reserve_spawned() {
             let left = bonuses.reserve_left();
@@ -825,7 +849,12 @@ impl ScriptRuntime {
                 if n.tied {
                     e.tied = true;
                 }
+                // Properties 2 (life) and 3 (concussion) read the character (`FUN_00571fb0`).
+                e.properties.insert(2, n.health);
+                e.properties.insert(3, i32::from(n.ko_meter));
             } else if let Some(h) = scene.actions.heroes.get(&s) {
+                e.properties.insert(2, h.health);
+                e.properties.insert(3, i32::from(h.ko_meter));
                 match h.state {
                     Some(crate::actions::NpcState::Dead) => {
                         e.dead = true;
@@ -910,6 +939,31 @@ impl ScriptRuntime {
         if confiscated != 0 {
             scene.actions.purse = scene.actions.purse.saturating_add(confiscated);
         }
+        // `SetProperty(_, 2 | 3, v)`: life / concussion of the character (`FUN_00572300`) [bin]. The
+        // life is set as given (the Sheriff's duel life 250 is above his profile maximum) [inf].
+        for (ei, k, v) in std::mem::take(&mut self.host.vital_writes) {
+            let Some(s) = self.host.world.entities.get(ei).and_then(|e| e.sprite) else { continue };
+            let ko = u16::try_from(v.clamp(0, 300)).unwrap_or(0);
+            if let Some(n) = scene.actions.npcs.get_mut(&s) {
+                if matches!(n.state, crate::actions::NpcState::Dead) {
+                    continue;
+                }
+                if k == 2 {
+                    n.health = v.max(1);
+                } else {
+                    n.ko_meter = ko;
+                }
+            } else if let Some(h) = scene.actions.heroes.get_mut(&s) {
+                if matches!(h.state, Some(crate::actions::NpcState::Dead)) {
+                    continue;
+                }
+                if k == 2 {
+                    h.health = v.max(1);
+                } else {
+                    h.ko_meter = ko;
+                }
+            }
+        }
         for e in &self.host.world.entities {
             if let Some(s) = e.sprite {
                 if let Some(n) = scene.actions.npcs.get_mut(&s) {
@@ -924,6 +978,39 @@ impl ScriptRuntime {
                 {
                     h.ammo[slot] = v.max(0) as u16;
                 }
+            }
+        }
+    }
+
+    /// `ActionChange(new, previous)` (`FUN_00403190` ← `FUN_00464230` `0x4644f4`) [bin]: when a
+    /// character's current element changes its action id (element `+0x24`; [`NO_ACTION`] without
+    /// one) and differs from the last one reported (`+0x10c`), the character's class runs
+    /// `ActionChange` with P0 = new action, P1 = previous action, context = the character. An action
+    /// id is the `.rhs` anim id (`notes/animation.md` §2), so the engine samples the sprite's
+    /// action once per tick [inf: one report per tick; Game.exe reports at every element switch].
+    /// Only classes with an `ActionChange` handler are sampled (the `+0x100` gate) [inf].
+    /// Shipped uses: H07 Sheriff duel (flees at <= 150 health, msg 6), H07 Robin (first shot,
+    /// bush), `hidden_pc*` bush exits (P0 = 137) in the Emb/Tac missions, H01 archers.
+    fn action_changes(&mut self) {
+        let n = self.host.world.entities.len();
+        if self.actions.len() < n {
+            self.actions.resize(n, None);
+        }
+        for e in 0..n {
+            let Some(ci) = self.entity_class[e] else { continue };
+            if self.vm.script.classes[ci].func("ActionChange").is_none() {
+                continue;
+            }
+            let en = &self.host.world.entities[e];
+            if en.sprite.is_none() || !en.present() {
+                continue;
+            }
+            let now = self.host.current_action(e).and_then(|a| u16::try_from(a).ok()).unwrap_or(NO_ACTION);
+            match self.actions[e].replace(now) {
+                Some(prev) if prev != now => {
+                    self.call(ci, "ActionChange", &[i32::from(now), i32::from(prev)], Some(e));
+                }
+                _ => {}
             }
         }
     }
@@ -1179,7 +1266,13 @@ impl ScriptRuntime {
     fn release_idle_npcs(&mut self, scene: &Scene) {
         let tick = self.tick;
         for e in &mut self.host.world.entities {
-            if !matches!(e.kind, EntityKind::Soldier | EntityKind::Civilian) || !e.scripted || e.ai_locked || e.moving.is_some() {
+            // PCs too (SCOT heroes and TOTO PCs): one the script placed (S01's untied merry men,
+            // `SetActorLocation` + `Activate`) is the player's again **[I]**.
+            if !matches!(e.kind, EntityKind::Soldier | EntityKind::Civilian | EntityKind::Pc | EntityKind::Hero)
+                || !e.scripted
+                || e.ai_locked
+                || e.moving.is_some()
+            {
                 continue;
             }
             let idle = match e.anim {
@@ -1290,12 +1383,14 @@ impl ScriptRuntime {
             w.u64(b);
         });
         w.bool(self.started);
+        w.vec(&self.actions, |w, a| w.opt(a.as_ref(), |w, &v| w.u16(v)));
     }
 
     pub fn restore_private_state(&mut self, r: &mut crate::save::codec::BinReader<'_>) -> anyhow::Result<()> {
         self.occupancy = r.vec(|r| r.btree_set(|r| r.usize()))?;
         self.popup_shown = r.opt(|r| Ok((r.u64()?, r.u64()?)))?;
         self.started = r.bool()?;
+        self.actions = r.vec(|r| r.opt(|r| r.u16()))?;
         Ok(())
     }
 }

@@ -388,6 +388,8 @@ impl<'tc, C> Session<'tc, C> {
         let team = flow.and_then(|f| f.team_for_load(mission));
         let mut scene = load_scene(gd, mission, team.as_deref())?;
         scene.actions.auto_continue_melee = settings.auto_continue_melee;
+        // `PAM` is a process global (`DAT_006c07de`): it outlives the mission (review R33 L3).
+        scene.ai.stupid_melee = rhviewer::ui::console::pam();
         let diff = flow
             .filter(|f| f.in_campaign)
             .and_then(|f| f.campaign.as_ref())
@@ -512,6 +514,8 @@ impl<'tc, C> Session<'tc, C> {
         on_step(sys, 0.50, loading::STEP_SCRIPTS);
         let mut script = if args.no_script { None } else { ScriptRuntime::load(gd, &scene)? };
         let st = decoded.restore(&mut scene, script.as_mut())?;
+        // The AI serializer restores the `PAM` global with the save (`0x4148b0`).
+        rhviewer::ui::console::set_pam(scene.ai.stupid_melee);
         scene.actions.auto_continue_melee = settings.auto_continue_melee;
         sys.set_mission(&scene.mission_name);
         on_step(sys, 0.75, loading::STEP_ELEMENTS);
@@ -697,7 +701,10 @@ impl<'tc, C> Session<'tc, C> {
     }
 
     fn popup_open(&self) -> bool {
-        self.script.as_ref().is_some_and(|rt| rt.popup().is_some()) || !self.dialog_popups.is_empty()
+        // A queued dialogue box (#17 / RecordPlayDialog) is modal from the tick it is requested
+        // (`FUN_0052b070` / `FUN_0052b100` run the menu inline), before `consume_script_ui` turns it into lines.
+        self.script.as_ref().is_some_and(|rt| rt.popup().is_some() || !rt.host.dialog_boxes.is_empty())
+            || !self.dialog_popups.is_empty()
     }
 
     /// A `ShowDialogBox` dialogue menu (`RHMenuDialogue`) is open: audio ducks while it is.
@@ -1004,6 +1011,9 @@ impl<'tc, C> Session<'tc, C> {
         self.sel.heroes.retain(|&h| !self.scene.sprites[h].hidden);
         let purse_ok = self.can_afford_purse();
         self.hud.purse_available = purse_ok;
+        // The band's money (`"Money: £%i"`, `FUN_004c8140`): campaign counter 1 plus this mission's
+        // takings and thrown purses.
+        self.hud.money = self.campaign_money.unwrap_or(0).saturating_add(self.session_purse_delta()).max(0);
         if self.armed == Some(Order::ThrowPurse) && !purse_ok {
             self.armed = None;
         }

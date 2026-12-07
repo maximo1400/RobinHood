@@ -347,7 +347,10 @@ Round 12 re-check of the whole chain against Game.exe (all **[C]** unless marked
     - `FUN_00424d50` case 0x9e (TIMER): a soldier that is itself crouched (`+0x144` = 10) posts element 0x36 to
       itself before going to 0xa0. In `FUN_00472070`, element 0x36 queues order 78 for a posture-10/11 fighter
       **[meaning of 78 not decoded; 0x35 queues 320, 77, 79 for the others]**.
-  - **Ranged** (`rhs` starts with archer / crossbow):
+  - **Ranged** (`rhs` starts with archer / crossbow, or — set in `actions::attach` from the NPC's own actor —
+    a soldier type whose profile has a ranged record (`Stats::soldier_ranged > 0`), which adds `MerryManBow`
+    (record 1, 250 px): Debut's freed hidden archers and Tac21's allies used to stand idle on post
+    **[inf: every Archer*/Crossbowman* type has a record and no melee type does]**):
     - 70..400 px: BOW_LOADING 0xb1 / BOW_AIMING 0xb2 / BOW_SHOOTING 0xb0 (85 → 93 + arrow → 86), with a
       40-tick reload;
     - closer than 70: ARCHER_RETIRE 0xb5, which backs off once, then turns to face the target (`BOW_AIMING`) and shoots or engages in melee.
@@ -362,7 +365,16 @@ Round 12 re-check of the whole chain against Game.exe (all **[C]** unless marked
 - Round-5 values checked:
   - REACTIONTIME 0x98/0x99 and the 20 / 5-tick timers **[C]**;
   - the 40 px "reached hero" distance is replaced by the sword reach **[inf → profile data]**;
-  - the 75-tick lost-target and 25-tick look timings, and the 300 px alert radius, stay **[inf]**.
+  - the 75-tick lost-target timing and the 300 px alert radius stay **[inf]**; the look timings are decoded (WP-8, below).
+- **WONDERING-LOOKING chain (WP-8) [C]** (`FUN_00424d50`, case = substate − 4; names `0x6a9dc4..`):
+  - Entering `(2, 0x1e)` LOOKING-1 always sets timer 30 (`FUN_00416710(0x1e)`; e.g. case 0, wasp-away `0x42d91f`).
+  - LOOKING-n TIMER (cases 0x1a / 0x1c / 0x1e) → `(2, n-SIDEWARDS = sub + 1)` and a side glance, view mode 2
+    when `rand() & 1 == 0`, else 3 (`0x427093`, same glance as `0x4b`).
+  - SIDEWARDS-1/2 DONE (cases 0x1b / 0x1d) → `(2, next LOOKING)`, body facing `+5` sixteenths (`FUN_00412f70`),
+    timer `(rand() & 7) + 30`. SIDEWARDS-3 DONE (case 0x1f) → vfunc 0 (resume).
+  - Engine (`ai::sub::WONDERING_LOOKING_n_SIDEWARDS`, `WONDER_LOOK_FIRST_TICKS`, `WONDER_LOOK_TICKS`,
+    `WONDER_TURN_STEP`): as above with `npc_side_glance` (alert anims when main ≥ SEEKING) and a 20-tick fallback
+    for sprites without glance anims; the engine keeps the guard's main state instead of forcing 2 **[eng]**.
 
 ## Open questions
 

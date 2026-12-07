@@ -115,9 +115,15 @@ pub const SHIELD_WIDTH_WILL: f32 = 40.0;
 pub const SHIELD_WIDTH_A: f32 = 30.0;
 /// Order 319 walks to the bearer only when more than this far from him (case 0x40, `25.0 <`) [bin].
 pub const COVER_REACH: f32 = 25.0;
-/// Where the engine puts a protégé taking cover: this far behind the bearer, away from his facing
-/// (case 0x40 walks to the bearer with mode 0x10 / flag 0x400, whose spot is not decoded) **[inf]**.
-pub const COVER_BEHIND: f32 = 20.0;
+/// Order 319's walk (case 0x40 → element 0x15 `FUN_00588530(1, 0x15, p, 0x10, bearer, 0, 0x400)`,
+/// run by `FUN_00467a50` → `FUN_0046bea0(bearer, 0x10)`) [bin]: the follow distance `+0x160` is
+/// raised to 4.0 and, with flag 0x400, the destination is the free spot nearest the **bearer's own
+/// feet** that fits the protégé's footprint (`FUN_004f5e50(box, bearer +0x24, layer)`). There is no
+/// "behind" offset: the protégé ends up against the bearer on the side he came from. The engine has
+/// no footprint search, so it stops this far from the bearer on the approach side **[eng]**.
+pub const COVER_GAP: f32 = 20.0;
+/// Arrival distance of the cover walk (`FUN_00467a50`: `+0x160 = max(+0x8c, 4.0)`) [bin].
+pub const COVER_ARRIVE: f32 = 4.0;
 
 /// One raised shield.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -701,8 +707,9 @@ impl Scene {
     }
 
     /// Order 319: `p` crouches **[inf]**, registers as bearer `b`'s protégé at once (first tick of
-    /// case 0x40, `FUN_004a0cc0`) and, when more than [`COVER_REACH`] away, walks behind him
-    /// ([`COVER_BEHIND`] **[inf]**). The bearer keeps his stance (no escort) [bin].
+    /// case 0x40, `FUN_004a0cc0`) and, when more than [`COVER_REACH`] away, walks up against him on
+    /// the side he approaches from ([`COVER_GAP`], [`COVER_ARRIVE`]) [bin]. The bearer keeps his
+    /// stance (no escort) [bin].
     pub fn order_take_cover(&mut self, p: usize, b: usize) -> Result<(), &'static str> {
         self.can_take_cover(p, b)?;
         // Leave any other bearer `p` was sheltering behind.
@@ -719,16 +726,23 @@ impl Scene {
             return Ok(());
         }
         let bp = self.feet_of(b);
+        // Approach side (ground metric); a protégé standing on the bearer falls back to his back.
+        let pp = self.feet_of(p);
+        let away = (pp.0 - bp.0, (pp.1 - bp.1) * Y_STRETCH);
         let face = self.shield_facing(b).map_or((0.0, 0.0), |(_, f)| f);
-        let len = face.0.hypot(face.1);
-        let spot = if len > 0.0 { (bp.0 - face.0 / len * COVER_BEHIND, bp.1 - face.1 / len * COVER_BEHIND) } else { bp };
+        let back = (-face.0, -face.1);
+        let dir = [away, back].into_iter().find(|d| d.0.hypot(d.1) >= 1.0);
+        let spot = dir.map_or(bp, |d| {
+            let l = d.0.hypot(d.1);
+            (bp.0 + d.0 / l * COVER_GAP, bp.1 + d.1 / l * COVER_GAP / Y_STRETCH)
+        });
         let mut steps = VecDeque::new();
         if !self.crouched(p) && AnimTable::new(self.sprites[p].object()).has(ids::CROUCH_DOWN) {
             steps.push_back(Step::Play { anim: ids::CROUCH_DOWN, face: None, effect: Effect::None });
             steps.push_back(Step::SetCrouched(true));
         }
         if ground_dist(self.feet_of(p), bp) > COVER_REACH {
-            steps.push_back(Step::ApproachPoint { at: (spot.0.round() as i32, spot.1.round() as i32), reach: 4.0 });
+            steps.push_back(Step::ApproachPoint { at: (spot.0.round() as i32, spot.1.round() as i32), reach: COVER_ARRIVE });
         }
         self.cancel_actions(&[p]);
         self.order_stop(&[p]);

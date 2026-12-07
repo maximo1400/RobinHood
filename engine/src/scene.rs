@@ -514,6 +514,31 @@ impl Scene {
             let Some(stem) = a.rhs.as_deref() else {
                 continue;
             };
+            // TOTO actors are `RHPC` player characters (factory `0x4a0f10`): `FUN_004d8460` files
+            // every element of type `& 0xf == 0xc` — SCOT heroes and TOTO PCs alike — into the
+            // level PC list `+0x4940` [bin]. They are heroes the player controls once present
+            // (e.g. S01's Stutely and merry men, untied → `Activate` + `AddPCToGang`), not NPCs.
+            if a.kind == ActorKind::Pc {
+                let label = format!("{stem} ({})", a.class_code.as_deref().unwrap_or("toto"));
+                let req = CharReq {
+                    kind: SpriteKind::Hero,
+                    stem,
+                    label,
+                    pos,
+                    dir: a.facing,
+                    action: a.action,
+                };
+                if let Some(mut s) = character_sprite(&mut loader, &mut warnings, req) {
+                    let p = (pos.0 as f32, pos.1 as f32);
+                    let area = nav.as_ref().and_then(|n| n.area_of(p, a.area as i32, a.layer));
+                    let layer = area.and_then(|ar| nav.as_ref().map(|n| n.areas[ar].layer)).unwrap_or(a.layer);
+                    s.motion = Some(Box::new(Mover::new(p, area, layer, a.facing, s.anim, s.group)));
+                    sprites.push(s);
+                    blipped.push(false);
+                    sprite_actor.push(Some(ai));
+                }
+                continue;
+            }
             if a.kind != ActorKind::Target {
                 let label = format!("{} {}", a.class_code.as_deref().unwrap_or("?"), stem);
                 let req = CharReq {
@@ -1926,13 +1951,18 @@ mod tests {
         let Some(gd) = test_game_data() else { return };
         // H03: SCOT #2 has last = 4 -> Robin; the others get the default team without him.
         let s = Scene::load(&gd, "H03_Der_MK").unwrap();
-        let heroes: Vec<&str> = s
-            .sprites
-            .iter()
-            .filter(|s| s.kind == SpriteKind::Hero)
-            .map(|s| s.label.split(" (").next().unwrap())
+        // SCOT start heroes only: H03's TOTO Marian is a hero sprite too, with a BOYZ actor.
+        let heroes: Vec<&str> = (0..s.sprites.len())
+            .filter(|&i| s.sprites[i].kind == SpriteKind::Hero && s.actor_of_sprite(i).is_none())
+            .map(|i| s.sprites[i].label.split(" (").next().unwrap())
             .collect();
         assert_eq!(heroes.len(), 4);
+        assert!(
+            (0..s.sprites.len()).any(|i| s.sprites[i].kind == SpriteKind::Hero
+                && s.actor_of_sprite(i).is_some_and(|a| a.kind == ActorKind::Pc)
+                && s.sprites[i].label.starts_with("LadyMarian")),
+            "H03's TOTO Marian loads as a hero"
+        );
         let robin = s.sprites.iter().find(|x| {
             x.kind == SpriteKind::Hero
                 && x.pos == {

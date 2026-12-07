@@ -174,7 +174,7 @@ stores the unsigned value, so `n as u32` is only printed. A negative clover coun
 the HUD. Fix: clamp to `0..=CLOVER_CAP*N`, or store it as u32 semantics.
 
 ### L2. Options panel is taller than the minimum window
-**Status: open.** This needs a layout rework (scrolling or two columns). It was not done here.
+**Status: fixed (R35).** The panel now uses the original scroll height, 568 px (`PIC 0xa2` 3-sliced, `notes/hud-menus.md`). The six graphics toggles sit in two columns of three, and every row offset is an `OPT_*` constant shared by layout and drawing. At 800×600, `py = 16`. The overlapping "Shortcuts" row label was dropped; the help line explains the key-set buttons on hover. Test `ui::menu::tests::options_fit_the_minimum_window` checks that nothing is off screen or overlapping at 800×600.
 `engine/src/ui/menu.rs:1442, 2239`
 
 The Options panel is now 696 px tall. The window minimum is 800×600 (`main.rs:2122`), so `py = (600-696)/2 = -48`
@@ -182,7 +182,7 @@ and the title and first slider are off-screen at that size. This was already tru
 make it worse. Fix: scroll the panel, or use a two-column toggle layout when `vh < ph`.
 
 ### L3. `PAM` is reset every mission
-**Status: open (deliberate).** It stays per mission and is saved in mission saves. Moving it to the session or campaign would change the campaign format.
+**Status: fixed (R35).** `DAT_006c07de` is a process global, not campaign state. It is saved and restored by the AI serializer (`0x4148b0`). The engine mirrors it with `ui::console::{pam, set_pam}`: the cheat sets it, every new mission's `Ai::stupid_melee` starts from it (`main.rs` session load), and loading a mission save sets it from the save. The campaign format is unchanged.
 `engine/src/ai/mod.rs:472`
 
 `DAT_006c07de` is a global in Game.exe, so it lasts across missions until the cheat toggles it again. The engine
@@ -216,7 +216,7 @@ Since v5, every member starts with the profile base (Robin is `[20, 100]`), so
 levels before the run.
 
 ### L7. `reserve_spawned()` treats any non-coin dynamic bonus as "piles already laid out"
-**Status: open.** An explicit `reserve_laid` flag would need a mission-save bump. Not done this round.
+**Status: fixed (R35).** There is no mission-save bump. Piles and trophies the camp lays carry `BonusItem::area == RESERVE_AREA` (`-2`), which the saved dynamic bonuses already hold. `reserve_spawned` and `reserve_left` count only those. A legacy save's area −1 pile counts while it sits on a pool sprite. Test `world::bonuses::tests::only_camp_laid_bonuses_mark_the_reserve`.
 `engine/src/world/bonuses.rs` (`reserve_spawned`)
 
 If a dynamic bonus appears in HQ before `#199/#200` names the points (for example an item dropped by a script), the

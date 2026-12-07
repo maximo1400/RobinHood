@@ -157,6 +157,18 @@ end = `s16 x,y,h, s16 x,y,h, u16 zone` (FUN_0051e230; index into PPPP zones, rev
 
 (0x470480 and 0x4a1e90 are not Ghidra functions in the shared DB; decompile them by address.)
 
+- **TOTO actors are player characters [bin]**: `FUN_004e35f0` builds each with the `RHPC` factory
+  `FUN_004a0f10` and adds it with `FUN_004d8460(pc, 1, 1)`, which files every element of type
+  `& 0xf == 0xc` — SCOT heroes and TOTO PCs alike — into the level PC list `+0x4940` (and the side-0
+  list `+0x4cd0`). They are selectable heroes while active / on the map; scripts hide them at start
+  (S01 Stutely + MerryManA/B/C, S02 Will, S03 Little John, S04 Tuck, H07 Marian + merry men,
+  H09 RobinTown) and bring them in with `SetActorLocation` + `Activate` (+ `AddPCToGang`).
+  Engine [eng]: `Scene::load` makes TOTO sprites `SpriteKind::Hero` (label `<rhs> (<class>)`, own
+  `Mover`), `World::from_scene` binds them by that label; `ScriptRuntime::release_idle_npcs` also
+  hands an idle script-placed PC (no `LockAI`, no loop/freeze anim) back to the player **[inf: Game.exe
+  has no "scripted" hold]**. Previously they were NPC `Actor` sprites, so S01's untied merry men never
+  became controllable ("after untying the heroes nothing changes").
+
 #### Common character header (30 bytes) [obs: same read order in all three readers]
 ```
 s16 x, s16 y            // backdrop pixels (feet)

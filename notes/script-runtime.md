@@ -73,7 +73,7 @@ Mission tick counter `T` (`engine+0x4a94`, one per 40 ms tick, incremented after
   `FUN_0058a3d0(0x6c0560, 0, seq)`; empty sequences are an error. Several sequences can run at once.
 - RecordTimer values are ticks (25 = 1 s; shipped values 1–255, most common 25/100/50).
 - Playback **[I]**: all steps of a level start together; the next level starts when all are done.
-  Waits: Timer (ticks), DisplayPopupText / PlayDialog (until the popup is closed), Speak/SpeakPC
+  Waits: Timer (ticks), DisplayPopupText (until the popup is closed), Speak/SpeakPC
   (75 ticks), Move / MoveAndFace / MoveNear / SeekActor* / EnterBuilding (until arrival; walk 4 px/tick,
   run 7 px/tick, straight line), ScrollCameraTo / MoveCameraTo (until the camera arrives;
   20 px/tick, 10 px/tick per speed unit), PlayAnim / PlayAnimFreeze (one pass of the animation).
@@ -124,6 +124,27 @@ patch on/off, door state and cart positions back, so the query natives see the s
 - **Targets (`BOOM`)**: `ScriptRuntime::targets_activated` drains `Scene::world.targets.drain_events()` and dispatches `ActivatedByArrow` / `ActivatedBySword` (for `0x0002` levers) / `ActivatedByLever` (for `0x0010` kickables) / `ActivatedByHand` (for `0x0004`/`0x0400`/`0x0008`/`0x0100`) / `ActivatedByStone` / `ActivatedByApple` / `ActivatedByHeal` (`RHElementTarget::HandleEvent`, `0x4bc1d0..0x4bc374`, `0x4bae60`) with the acting hero handle as argument and context [O]. `#247 TransformHandleTargetToTakeTarget` toggles `TargetSystem` flags `^= 0x404`; `#263 LinkTargetToPatch` (`0x57c500`) records linked anim/patch entities.
 - **`SetInvisible` (#180, `0x579760` → `BYTE [actor+0x23e]`)**: ONLY hides characters from AI sight cone checks (`0x489021`), **never** hides their rendered sprite [O]. (`H07_Not_MK` calls `SetInvisible(RobinHood, 1)` during the archery contest disguise.)
 - **Property 0 (`GetProperty`/`SetProperty` _, 0, `0x571ff4`/`0x57234f`)**: PC arrow ammo, synced with `Scene::actions.heroes` (used by `H07_Not_MK` `iNumberOfArrowAtTheBeginning`) [O].
+- **Properties 2 / 3 (life / concussion)** [bin]: `SetProperty` (`FUN_00572300`) case 2 calls human vfunc `+0xd4(v, 0, 0)`
+  (set life), case 3 `+0xdc(v, 0, 1)` (set the KO meter). **[eng]** (Silver Arrow round): the runtime reads both from
+  `Scene::actions` (`Npc`/`Hero::health`, `ko_meter`) every tick, and `SetProperty(_, 2 | 3, v)` writes go back through
+  `EngineHost::vital_writes` → `sync_money_to_scene` (life set as given, at least 1 [inf]: H07 sets the Sheriff to 250,
+  above his profile maximum). Before, both were a script-only map, so `GetProperty(Sheriff, 2)` never dropped.
+- **`RecordPlayDialog` (#41, `0x572a20`)** [bin]: order 0xc with field `0x12` = dialogue index. The sequence executor
+  `FUN_004ca410` case 0xc runs `FUN_0052b100` (unless `+0xd1`): a modal `RHMenu` filled by `FUN_0052b260(menu, idx)`,
+  the same `.red` dialogue menu as `ShowDialogBox` (#17, `FUN_0052b070`), then ends the element at once. **[eng]**:
+  `Player` pushes the index to `EngineHost::dialog_boxes` (no popup, no wait); the session shows it with the
+  dialogue menu and `Session::popup_open` counts queued boxes, so the simulation stops on the tick it is requested.
+  Before, it opened hint popup `idx` (the wrong text, no voices): H07 dialogues 0/1/2 never appeared.
+- **`ActionChange(new, previous)`** [bin]: `FUN_00464230` (per-character element controller) at `0x4644f4`: when the
+  current element's action id (element `+0x24`, `0x11b` = 283 without an element) differs from the last reported one
+  (`+0x10c`) and the `+0x100` flag and scripting (`*0x6c0691`) are set, it calls `FUN_00403190(new, previous)`, which
+  pushes P0 = new, P1 (P4) = previous and runs the character's class `ActionChange` (context = the character).
+  Action ids are `.rhs` anim ids. Confirmed by the scripts: `hidden_pc*` test P0 == 137 (leave bush), Emb02 P4 == 136
+  (was inside bush). **[eng]** `ScriptRuntime::action_changes` samples `EngineHost::current_action` (the
+  `GetCurrentAction` value, 283 when none) once per tick for entities whose class has `ActionChange` [inf: per tick,
+  not per element switch; the `+0x100` gate is modelled as "class has the handler"]. Last ids are saved (save v20).
+  Shipped users: H07 Sheriff (duel: flees at life <= 150, msg 6), H07 Robin (first shot 280/281, bush 135, KO 102/107),
+  31 `hidden_pc*` / `BeamMe*` classes (Emb/Tac bush exits), H01 archers (previous 141 → msg 2), H10 `OffBEP01`.
 - **Carts**: `Record{Start,Stop,Active,Deactivate}MobileElement(i)` (#67/#68/#72/#73) index the cart
   list `engine+0x497c` (`FUN_005783b0`: order types 0x9c..0x9f) [O], not the actor list. The player
   sets the cart entity's `active`; the runtime pushes it into `Scene::set_cart_active` (an inactive

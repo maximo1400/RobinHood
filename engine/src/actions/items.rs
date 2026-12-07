@@ -33,12 +33,18 @@ pub const WASP_KEEP: f32 = 70.0;
 pub const WASP_KEEP_MARKED: f32 = 210.0;
 /// Within this the wasp lands on its target and waits `rand() % 60 + 1` ticks, then stings [bin].
 pub const WASP_LAND: f32 = 10.0;
-/// Flight speed (px / tick) **[inf]**.
-pub const WASP_SPEED: f32 = 6.0;
-/// A wasp with nothing to sting dies after this **[inf]**.
-pub const WASP_LIFE: u64 = 1500;
-/// Wasps hover this far around their nest while idle **[inf]**.
-pub const WASP_HOVER: f32 = 30.0;
+/// Flight speed: the heading is always rescaled to length 5 (`FUN_004bc660`, `[0x67748c] = 5.0`) and
+/// added to the position every tick (`0x4bcec0`) [bin]. Wasps have no lifetime: they die only by
+/// stinging (`0x4bcec0`) or after 10 blocked headings in a row (`0x4bcaa2`) [bin].
+pub const WASP_SPEED: f32 = 5.0;
+/// An idle wasp further than this from its nest is pulled back (`[0x677484] = 50.0`) [bin].
+pub const WASP_HOVER: f32 = 50.0;
+/// Pull toward the nest added to the random heading: `(nest − wasp) × 0.08` (`[0x678a9c]`) [bin].
+pub const WASP_PULL: f32 = 0.08;
+/// Within this height of the nest the random heading never points down (`|Δz| < 0x14`) [bin].
+pub const WASP_CLIMB: f32 = 20.0;
+/// Random heading components: `rand() % 11 − 6` (`0x4bc6c3..0x4bc71b`) [bin].
+const WASP_JITTER: u32 = 11;
 /// Fallback flailing orders (0xa6) queued per sting when profile `+0x42` is unavailable; real
 /// soldiers read `Npc::wasp_stings` from `profile.cpf` section 4 `+0x42` (`0x4a29d9`), doubled when
 /// apple-marked [bin].
@@ -173,6 +179,12 @@ pub fn flight(kind: Missile) -> (u64, f32) {
     (segments * SEGMENT_TICKS, h)
 }
 
+/// 3D distance between two wasp-space points (map x / y + height), y stretched to ground pixels.
+fn wasp_dist(a: (f32, f32, f32), b: (f32, f32, f32)) -> f32 {
+    let (dx, dy, dz) = (b.0 - a.0, (b.1 - a.1) * Y_STRETCH, b.2 - a.2);
+    (dx * dx + dy * dy + dz * dz).sqrt()
+}
+
 /// Map offset of `r` ground pixels toward facing `dir` (inverse of `dir_from_vector`).
 pub fn dir_offset(dir: u8, r: f32) -> (f32, f32) {
     let a = (dir & 15) as f32 * std::f32::consts::TAU / 16.0;
@@ -195,6 +207,8 @@ pub struct Wasp {
     pub sprite: usize,
     /// Map x, y and height.
     pub pos: (f32, f32, f32),
+    /// Heading per tick (map x, y, height), recomputed at each retarget (`+0x16c`, save v19) [bin].
+    pub vel: (f32, f32, f32),
     pub nest: (f32, f32),
     pub target: Option<usize>,
     pub retarget_at: u64,
@@ -665,13 +679,14 @@ impl Scene {
         }
         for _ in 0..WASP_COUNT {
             let sprite = self.take_prop(Prop::Wasp).unwrap_or(usize::MAX);
-            let delay = (self.item_rand() % 3 + 7) as u64;
+            // `FUN_004bc540`: countdown `+0x164` = 0, so the first update steers at once [bin].
             self.actions.items.wasps.push(Wasp {
                 sprite,
                 pos: (pos.0, pos.1, 5.0),
+                vel: (0.0, 0.0, 0.0),
                 nest: pos,
                 target: None,
-                retarget_at: now + delay,
+                retarget_at: now,
                 landed: None,
                 born: now,
                 shooter: p.shooter,
@@ -875,14 +890,17 @@ impl Scene {
         self.actions.items.coins.retain(|p| p.sprite < n_sprites);
     }
 
+    /// Wasp update `0x4bcec0` [bin]: every `rand() % 3 + 7` ticks the target is kept or dropped
+    /// (`FUN_004bcad0`) and a new heading is chosen (`FUN_004bc660`); the heading is added to the
+    /// position every tick; within 10 px (3D) of its target the wasp lands, waits `rand() % 60 + 1`
+    /// ticks where it is, stings if the target is still conscious and dies.
     fn step_wasps(&mut self, tick: u64) {
         let mut k = 0;
         while k < self.actions.items.wasps.len() {
             let w = self.actions.items.wasps[k].clone();
-            // Landed: wait, then sting if the target is still conscious [bin].
             if let Some(until) = w.landed {
-                let alive = w.target.is_some_and(|t| self.npc_state(t) == Some(NpcState::Active));
-                if tick >= until || !alive {
+                if tick >= until {
+                    let alive = w.target.is_some_and(|t| self.npc_state(t) == Some(NpcState::Active));
                     if alive && let Some(t) = w.target {
                         self.sting(t);
                     }
@@ -890,67 +908,90 @@ impl Scene {
                     self.actions.items.wasps.remove(k);
                     continue;
                 }
-                if let Some(t) = w.target {
-                    let p = self.feet_of(t);
-                    let wp = (p.0, p.1, 40.0);
-                    self.actions.items.wasps[k].pos = wp;
-                    self.draw_wasp(k, 0);
-                }
                 k += 1;
                 continue;
             }
-            if tick >= w.born + WASP_LIFE && w.target.is_none() {
-                self.release_prop(w.sprite);
-                self.actions.items.wasps.remove(k);
-                continue;
-            }
             let mut target = w.target;
-            // Drop a target out of reach or no longer conscious [bin].
-            if let Some(t) = target {
-                let marked = self.actions.npcs.get(&t).is_some_and(|n| n.apple_until > tick);
-                let keep = if marked { WASP_KEEP_MARKED } else { WASP_KEEP };
-                if self.npc_state(t) != Some(NpcState::Active)
-                    || self.sprites.get(t).is_none_or(|s| s.hidden)
-                    || ground_dist(self.feet_of(t), (w.pos.0, w.pos.1)) > keep
-                {
-                    target = None;
-                }
+            // A target knocked out or gone is dropped at once **[eng]**.
+            if let Some(t) = target
+                && (self.npc_state(t) != Some(NpcState::Active) || self.sprites.get(t).is_none_or(|s| s.hidden))
+            {
+                target = None;
             }
+            let mut vel = w.vel;
             if tick >= w.retarget_at {
-                self.actions.items.wasps[k].target = None;
-                target = self.wasp_target(k).or(target);
+                // `FUN_004bcad0`: keep the target unless it is 70 px away (210 if apple-marked),
+                // else look for one [bin].
+                if let Some(t) = target {
+                    let marked = self.actions.npcs.get(&t).is_some_and(|n| n.apple_until > tick);
+                    let keep = if marked { WASP_KEEP_MARKED } else { WASP_KEEP };
+                    if ground_dist(self.feet_of(t), (w.pos.0, w.pos.1)) >= keep {
+                        target = None;
+                    }
+                } else {
+                    self.actions.items.wasps[k].target = None;
+                    target = self.wasp_target(k);
+                }
+                vel = self.wasp_heading(&w, target);
                 let d = (self.item_rand() % 3 + 7) as u64;
                 self.actions.items.wasps[k].retarget_at = tick + d;
             }
-            self.actions.items.wasps[k].target = target;
-            let goal = match target {
-                Some(t) => {
-                    let p = self.feet_of(t);
-                    (p.0, p.1, 40.0)
+            let pos = (w.pos.0 + vel.0, w.pos.1 + vel.1, (w.pos.2 + vel.2).max(0.0));
+            let x = &mut self.actions.items.wasps[k];
+            (x.target, x.vel, x.pos) = (target, vel, pos);
+            if let Some(t) = target {
+                let tp = self.wasp_aim(t);
+                if wasp_dist(pos, tp) <= WASP_LAND {
+                    let wait = (self.item_rand() % 60 + 1) as u64;
+                    self.actions.items.wasps[k].landed = Some(tick + wait);
                 }
-                None => {
-                    // Hover around the nest **[inf]**.
-                    let a = (self.item_rand() % 16) as u8;
-                    let o = dir_offset(a, (self.item_rand() % WASP_HOVER as u32) as f32);
-                    (w.nest.0 + o.0, w.nest.1 + o.1, 15.0 + (self.item_rand() % 20) as f32)
-                }
-            };
-            let (dx, dy, dz) = (goal.0 - w.pos.0, goal.1 - w.pos.1, goal.2 - w.pos.2);
-            let dg = ground_dist((w.pos.0, w.pos.1), (goal.0, goal.1));
-            if target.is_some() && dg <= WASP_LAND {
-                let wait = (self.item_rand() % 60 + 1) as u64;
-                let x = &mut self.actions.items.wasps[k];
-                x.landed = Some(tick + wait);
-                x.pos = goal;
-            } else {
-                let f = (WASP_SPEED / dg.max(0.001)).min(1.0);
-                let x = &mut self.actions.items.wasps[k];
-                x.pos = (w.pos.0 + dx * f, w.pos.1 + dy * f, w.pos.2 + dz * f.max(0.2));
             }
-            let dir = dir_from_vector(dx, dy);
+            let dir = if vel.0 != 0.0 || vel.1 != 0.0 { dir_from_vector(vel.0, vel.1) } else { 0 };
             self.draw_wasp(k, dir);
             k += 1;
         }
+    }
+
+    /// Point a wasp flies at on character `t` (`FUN_00478c20(…, 0)`): its feet, 40 up **[inf]**.
+    fn wasp_aim(&self, t: usize) -> (f32, f32, f32) {
+        let p = self.feet_of(t);
+        (p.0, p.1, 40.0)
+    }
+
+    /// New heading `FUN_004bc660` [bin], in map units per tick: toward the target, else a random
+    /// `rand() % 11 − 6` vector that never points down within [`WASP_CLIMB`] of the nest's height
+    /// and is pulled back by `(nest − wasp) × 0.08` beyond [`WASP_HOVER`]; rescaled to
+    /// [`WASP_SPEED`]. The 7-step obstacle probe (`FUN_004eff80`) is not modelled **[eng]**.
+    fn wasp_heading(&mut self, w: &Wasp, target: Option<usize>) -> (f32, f32, f32) {
+        // Ground metric (y stretched), as Game.exe's world vectors.
+        let ground = |a: (f32, f32, f32), b: (f32, f32, f32)| (b.0 - a.0, (b.1 - a.1) * Y_STRETCH, b.2 - a.2);
+        let mut v = match target {
+            Some(t) => ground(w.pos, self.wasp_aim(t)),
+            None => {
+                let mut r = [0.0f32; 3];
+                for c in &mut r {
+                    *c = (self.item_rand() % WASP_JITTER) as f32 - 6.0;
+                }
+                let mut v = (r[0], r[1], r[2]);
+                if w.pos.2.abs() < WASP_CLIMB {
+                    v.2 = v.2.abs();
+                }
+                let home = ground(w.pos, (w.nest.0, w.nest.1, 0.0));
+                if (home.0 * home.0 + home.1 * home.1 + home.2 * home.2).sqrt() > WASP_HOVER {
+                    let l = (v.0 * v.0 + v.1 * v.1 + v.2 * v.2).sqrt().max(1e-3);
+                    let f = WASP_SPEED / l;
+                    v = (v.0 * f + home.0 * WASP_PULL, v.1 * f + home.1 * WASP_PULL, v.2 * f + home.2 * WASP_PULL);
+                }
+                v
+            }
+        };
+        let l = (v.0 * v.0 + v.1 * v.1 + v.2 * v.2).sqrt();
+        if l == 0.0 {
+            return (0.0, 0.0, 0.0);
+        }
+        let f = WASP_SPEED / l;
+        v = (v.0 * f, v.1 * f, v.2 * f);
+        (v.0, v.1 / Y_STRETCH, v.2)
     }
 
     fn draw_wasp(&mut self, k: usize, dir: u8) {
@@ -1372,6 +1413,9 @@ impl Items {
             w.f32(x.pos.0);
             w.f32(x.pos.1);
             w.f32(x.pos.2);
+            w.f32(x.vel.0);
+            w.f32(x.vel.1);
+            w.f32(x.vel.2);
             w.f32_pair(x.nest);
             w.opt(x.target.as_ref(), |w, &t| w.usize(t));
             w.u64(x.retarget_at);
@@ -1407,6 +1451,7 @@ impl Items {
             Ok(Wasp {
                 sprite: r.usize()?,
                 pos: (r.f32()?, r.f32()?, r.f32()?),
+                vel: (r.f32()?, r.f32()?, r.f32()?),
                 nest: r.f32_pair()?,
                 target: r.opt(|r| r.usize())?,
                 retarget_at: r.u64()?,

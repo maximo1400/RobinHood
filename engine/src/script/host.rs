@@ -185,6 +185,9 @@ pub struct EngineHost {
     disabled_actions: BTreeMap<usize, BTreeSet<i32>>,
     armed_pcs: i32,
     current_actions: BTreeMap<usize, i32>,
+    /// `SetProperty(actor, 2 | 3, v)` writes (life / concussion) for the runtime to push into the
+    /// scene's combat state; drained every tick, so never saved.
+    pub vital_writes: Vec<(usize, i32, i32)>,
     anim_replacements: BTreeMap<(usize, u16), u16>,
     carried_corpses: BTreeMap<usize, usize>,
     map_displayed: Option<i32>,
@@ -265,6 +268,7 @@ impl EngineHost {
             disabled_actions: BTreeMap::new(),
             armed_pcs: 0,
             current_actions: BTreeMap::new(),
+            vital_writes: Vec::new(),
             anim_replacements: BTreeMap::new(),
             carried_corpses: BTreeMap::new(),
             map_displayed: None,
@@ -627,7 +631,18 @@ impl EngineHost {
             // Property 1 = the NPC's money (+0x4f0, `FUN_00571fb0`), shared with ConfiscateMoney.
             117 if i(1) == 1 => Value::from_bool(self.with_ent(h(0), "SetProperty", |e| e.money = i(2)).is_some()),
             118 if i(1) == 1 => Value::from_i32(w.entity(h(0)).map_or(-1, |e| e.money)),
-            117 => Value::from_bool(self.with_ent(h(0), "SetProperty", |e| e.properties.insert(i(1), i(2))).is_some()),
+            117 => {
+                let set = self.with_ent(h(0), "SetProperty", |e| e.properties.insert(i(1), i(2))).is_some();
+                // Property 2 = life (human vfunc `+0xd4(v, 0, 0)`), 3 = concussion / KO meter
+                // (`+0xdc(v, 0, 1)`) in `FUN_00572300` [bin]: the character's real combat state.
+                if set
+                    && matches!(i(1), 2 | 3)
+                    && let Some(e) = unhandle(h(0), tag::ACTOR)
+                {
+                    self.vital_writes.push((e, i(1), i(2)));
+                }
+                Value::from_bool(set)
+            }
             118 => Value::from_i32(w.entity(h(0)).and_then(|e| e.properties.get(&i(1)).copied()).unwrap_or(0)),
             119 | 120 => {
                 let k = if index == 119 { EntityKind::Civilian } else { EntityKind::Soldier };
@@ -1531,6 +1546,11 @@ impl EngineHost {
 
     pub fn is_bonus_picked_up(&self, entity: usize) -> bool {
         self.picked_up_bonuses.contains(&entity)
+    }
+
+    /// Current action id of `entity` (`GetCurrentAction` #101; `None` = no element).
+    pub fn current_action(&self, entity: usize) -> Option<i32> {
+        self.current_actions.get(&entity).copied()
     }
 
     pub fn set_current_action(&mut self, entity: usize, action: i32) {

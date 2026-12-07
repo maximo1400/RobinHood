@@ -15,6 +15,9 @@ pub const BONUS_BASE_ANIM: u16 = 190;
 /// `ZORG` bonus kind used for dynamically dropped coins (thrown purse / beggar alms; `bonus_effect(9, 10)`
 /// returns `BonusEffect::AddMoney(10)`, matching `Game.exe` `Coin` `+0xb0 == 8` pickup at `0x497a07`) [bin].
 pub const COIN_BONUS_KIND: u16 = 9;
+/// `ZORG` bonus kind of a coat of arms (`BONUS_Shield`, subtype `0x12`): `WinBlazon` / `WINNER`
+/// add its value to campaign value 3 (`0x5795c0`, `0x45d4eb`) [bin].
+pub const SHIELD_BONUS_KIND: u16 = 11;
 /// A four-leaved clover cannot be picked up while the band holds this many (`FUN_004a78c0`: subtype
 /// 0xe refused when campaign counter 0 `> 9`) [bin].
 pub const CLOVER_CAP: i32 = 10;
@@ -25,6 +28,22 @@ pub const RESERVE_STACK: u16 = 5;
 /// `InitializeProductionZones` point counts, `ProductionKind::default_spawn_points`) [data]; the
 /// mission save needs a fixed sprite list, so piles cannot be created later [eng].
 const RESERVE_POOL: [usize; 9] = [10, 5, 5, 5, 5, 7, 3, 3, 5];
+
+/// `BonusItem::area` of a Sherwood reserve pile or trophy (`spawn_reserve` / `spawn_trophies`): the
+/// explicit "laid by the camp" mark, carried by the mission save's dynamic bonuses (review R33 L7)
+/// [eng]. Other dynamic bonuses (coin drops) use `-1`.
+pub const RESERVE_AREA: i16 = -2;
+
+/// Number of royal treasures (`RELIC_Ampulla`..`RELIC_Sword`, `ZORG` kinds `12..=18`, object
+/// subtypes `0x1a..=0x20`). One lies in each of S05, S04, H10, H09, H03, H04 and H07 [data].
+pub const RELIC_COUNT: usize = 7;
+/// First `ZORG` bonus kind of a relic (`RELIC_Ampulla`); relic `r` is kind `RELIC_BASE_KIND + r`.
+pub const RELIC_BASE_KIND: u16 = 12;
+
+/// Relic index `0..=6` of a `ZORG` bonus kind, if it is one.
+pub fn relic_of_kind(kind: u16) -> Option<u16> {
+    (RELIC_BASE_KIND..RELIC_BASE_KIND + RELIC_COUNT as u16).contains(&kind).then(|| kind - RELIC_BASE_KIND)
+}
 
 /// `ZORG` bonus kind of the pile Sherwood lays out for production `item_id` (`0x580b70` →
 /// `FUN_004a70c0(item, 0, n)`, the same bonus object as a mission `ZORG` record; inverse of
@@ -211,7 +230,8 @@ pub struct BonusSystem {
     /// Heroes saved by a clover (`+0x600` → `+0x16`, `FUN_0049f510`): knocked out with the KO meter
     /// held at 300 until the end of the mission [bin].
     pub lucky: std::collections::BTreeSet<usize>,
-    /// Sherwood only: hidden pile sprites `(kind, sprite)` for [`Self::spawn_reserve`].
+    /// Sherwood only: hidden pile sprites `(kind, sprite)` for [`Self::spawn_reserve`], and one
+    /// trophy sprite per relic kind `12..=18` for [`Self::spawn_trophies`].
     reserve_pool: Vec<(u16, usize)>,
 }
 
@@ -273,6 +293,21 @@ impl BonusSystem {
                     }
                 }
             }
+            // Royal treasure display (sector 12, `0x580e80`): one hidden sprite per relic [eng].
+            for relic in 0..RELIC_COUNT as u16 {
+                let kind = RELIC_BASE_KIND + relic;
+                let Some(stem) = bonus_rhs_stem(kind) else { continue };
+                let rhs = cache.entry(stem).or_insert_with(|| {
+                    gd.character_path(stem).and_then(|p| std::fs::read(&p).ok()).and_then(|d| Rhs::parse(&d).ok()).map(Rc::new)
+                });
+                let Some(rhs) = rhs.clone() else {
+                    warnings.push(format!("missing character {stem}.rhs for the Sherwood trophies"));
+                    continue;
+                };
+                if let Some(si) = spawn_pile_sprite(&rhs, kind, 0, sprites) {
+                    reserve_pool.push((kind, si));
+                }
+            }
         }
         Self {
             bonuses,
@@ -295,7 +330,7 @@ impl BonusSystem {
                 .iter()
                 .position(|sp| sp.kind == SpriteKind::Bonus && sp.label == label);
         }
-        let mut slots = [0usize; 9];
+        let mut slots = [0usize; 19];
         for (kind, si) in &mut self.reserve_pool {
             let slot = slots.get_mut(usize::from(*kind)).map_or(0, |n| {
                 *n += 1;
@@ -308,10 +343,18 @@ impl BonusSystem {
         }
     }
 
-    /// Sherwood reserve piles were laid out this visit (any non-coin dynamic bonus: the state is
-    /// carried by the saved dynamic bonuses).
+    /// Sherwood reserve piles / trophies were laid out this visit (a dynamic bonus marked
+    /// [`RESERVE_AREA`]; the state is carried by the saved dynamic bonuses). Saves from before the
+    /// mark laid piles with area `-1`: a non-coin one still on a pool sprite counts too.
     pub fn reserve_spawned(&self) -> bool {
-        self.bonuses[self.base_count..].iter().any(|b| b.kind != COIN_BONUS_KIND)
+        self.bonuses[self.base_count..].iter().any(|b| self.is_reserve(b))
+    }
+
+    fn is_reserve(&self, b: &BonusItem) -> bool {
+        b.area == RESERVE_AREA
+            || (b.area == -1
+                && b.kind != COIN_BONUS_KIND
+                && b.sprite.is_some_and(|si| self.reserve_pool.iter().any(|&(_, p)| p == si)))
     }
 
     /// `FUN_00580b70` (`RHSectorProduction`, run by `ApplyProduction` on entering Sherwood) **[bin]**:
@@ -351,12 +394,71 @@ impl BonusSystem {
                     y,
                     facing: 0,
                     layer,
-                    area: -1,
+                    area: RESERVE_AREA,
                     collected: false,
                     sprite: Some(si),
                 });
             }
         }
+    }
+
+    /// `FUN_00580e80` (sector 12, "Royal treasures", run with the piles on entering Sherwood)
+    /// **[bin]**: walk the sector's `#200` points in order and lay the campaign's collected relic
+    /// list (`campaign+0x84`, collection order) one per point (`FUN_004a71d0(subtype, 0, 1)`, point
+    /// layer → `element+0xde`, `FUN_004d8460(.., 1, 1)`) until either runs out. The engine has one
+    /// trophy sprite per relic, so a relic listed twice is shown once [eng]; trophies are display
+    /// only (see [`Self::is_trophy`]).
+    pub fn spawn_trophies(&mut self, relics: &[u16], points: &[((f32, f32), u16)], sprites: &mut [Sprite]) {
+        let mut laid: Vec<u16> = Vec::new();
+        let mut points = points.iter();
+        for &relic in relics {
+            if laid.contains(&relic) {
+                continue;
+            }
+            let kind = RELIC_BASE_KIND + relic;
+            let Some(&(_, si)) = self.reserve_pool.iter().find(|(k, _)| *k == kind) else { continue };
+            let Some(&(pos, layer)) = points.next() else { break };
+            laid.push(relic);
+            let (x, y) = (pos.0.round().clamp(0.0, u16::MAX as f32) as u16, pos.1.round().clamp(0.0, u16::MAX as f32) as u16);
+            if let Some(sp) = sprites.get_mut(si) {
+                let anchor = sp.rhs.objects[sp.object].anchor;
+                sp.pos = (i32::from(x), i32::from(y));
+                sp.origin = (sp.pos.0 - anchor.0 as i32, sp.pos.1 - anchor.1 as i32);
+                sp.sort_y = sp.pos.1;
+                sp.hidden = false;
+            }
+            let index = self.bonuses.len();
+            self.bonuses.push(BonusItem {
+                index,
+                kind,
+                value: 1,
+                x,
+                y,
+                facing: 0,
+                layer,
+                area: RESERVE_AREA,
+                collected: false,
+                sprite: Some(si),
+            });
+        }
+    }
+
+    /// A relic laid out in Sherwood by [`Self::spawn_trophies`]. Display only [eng]: Game.exe lays an
+    /// ordinary bonus, and picking it up would push the relic onto `campaign+0x84` again
+    /// (`0x497ade` → `FUN_00456af0` has no duplicate check) [bin], so each camp visit could double
+    /// the list towards the epilogue's 7.
+    pub fn is_trophy(&self, bonus_idx: usize) -> bool {
+        bonus_idx >= self.base_count && self.bonuses.get(bonus_idx).is_some_and(|b| relic_of_kind(b.kind).is_some())
+    }
+
+    /// Mission relics the heroes picked up: `(bonus index, relic 0..=6)` of the collected static
+    /// `ZORG` relics (`0x497ade`: `FUN_00456af0` pushes `+0xb0` onto `campaign+0x84`) **[bin]**.
+    pub fn relics_collected(&self) -> Vec<(usize, u16)> {
+        self.bonuses[..self.base_count]
+            .iter()
+            .filter(|b| b.collected)
+            .filter_map(|b| Some((b.index, relic_of_kind(b.kind)?)))
+            .collect()
     }
 
     /// `FUN_00580430` (on leaving Sherwood, `0x5804e0`) **[bin]**: a sector's stock becomes the sum
@@ -366,7 +468,7 @@ impl BonusSystem {
     pub fn reserve_left(&self) -> [u16; 9] {
         let mut left = [0u16; 9];
         for b in &self.bonuses[self.base_count..] {
-            if !b.collected && b.kind != COIN_BONUS_KIND && let Some(n) = left.get_mut(usize::from(b.kind)) {
+            if !b.collected && self.is_reserve(b) && let Some(n) = left.get_mut(usize::from(b.kind)) {
                 *n = n.saturating_add(b.value);
             }
         }
@@ -435,7 +537,7 @@ impl BonusSystem {
     ) -> Option<usize> {
         self.bonuses
             .iter()
-            .filter(|b| !b.collected)
+            .filter(|b| !b.collected && !self.is_trophy(b.index))
             .filter_map(|b| {
                 let i = b.sprite?;
                 let sp = sprites.get(i)?;
@@ -479,7 +581,7 @@ impl BonusSystem {
         sprites: &mut [Sprite],
     ) -> Option<BonusEvent> {
         let b = self.bonuses.get_mut(bonus_idx)?;
-        if b.collected {
+        if b.collected || (bonus_idx >= self.base_count && relic_of_kind(b.kind).is_some()) {
             return None;
         }
         b.collected = true;
@@ -662,5 +764,22 @@ mod tests {
             assert_eq!(bonus_effect(k, 1), Some(BonusEffect::Relic(k - 12)));
         }
         assert_eq!(bonus_effect(19, 1), None);
+    }
+
+    /// Review R33 L7: only a bonus the camp laid ([`RESERVE_AREA`]) marks the reserve as laid out;
+    /// another dynamic bonus (here a stray arrow bundle) neither blocks the laying nor counts as stock.
+    #[test]
+    fn only_camp_laid_bonuses_mark_the_reserve() {
+        let mut b = BonusSystem::default();
+        let stray = |area| BonusItem { index: 0, kind: 0, value: 4, x: 0, y: 0, facing: 0, layer: 0, area, collected: false, sprite: None };
+        b.bonuses.push(stray(-1));
+        assert!(!b.reserve_spawned());
+        assert_eq!(b.reserve_left()[0], 0);
+        b.bonuses.push(BonusItem { index: 1, ..stray(RESERVE_AREA) });
+        assert!(b.reserve_spawned());
+        assert_eq!(b.reserve_left()[0], 4);
+        assert_eq!(relic_of_kind(12), Some(0));
+        assert_eq!(relic_of_kind(18), Some(6));
+        assert_eq!(relic_of_kind(11), None);
     }
 }

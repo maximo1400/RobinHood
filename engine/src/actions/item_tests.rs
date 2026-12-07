@@ -938,6 +938,7 @@ fn malformed_items_restore_does_not_panic() {
     bad_actions.items.wasps.push(items::Wasp {
         sprite: bad,
         pos: (100.0, 100.0, 10.0),
+        vel: (0.0, 0.0, 0.0),
         nest: (100.0, 100.0),
         target: Some(bad),
         retarget_at: 1,

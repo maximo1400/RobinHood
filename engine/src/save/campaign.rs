@@ -13,6 +13,10 @@
 //! count, reserve stock, last turn's output, reserve-full flag, and assigned worker band indices,
 //! plus each band member's sub-level experience progress (`0..100`) and carried slot ammunition.
 //!
+//! Version 6 adds the royal treasures collected (`campaign+0x84`, relic indices in collection
+//! order); older files credit the relics of the relic missions already won
+//! ([`Campaign::relics_from_history`]).
+//!
 //! A mission save (`.rhsav`) carries its campaign in a sidecar `<slot>.campaign.toml`
 //! ([`save_mission_campaign`]): the original's mission save holds both the campaign as it was when
 //! the mission started (`Campaign.bck`) and the live one (`FUN_00511340`).
@@ -25,7 +29,8 @@ use std::path::Path;
 
 /// Version 5: band members' `exp` are absolute levels seeded from `profile.cpf` (`0x51d480`); older
 /// files counted named heroes' trained levels from 0 and are migrated by adding the profile base.
-pub const CAMPAIGN_VERSION: u32 = 5;
+/// Version 6: `relics` (royal treasures, `campaign+0x84`).
+pub const CAMPAIGN_VERSION: u32 = 6;
 
 /// Serializable snapshot of [`Campaign`] progression.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -71,6 +76,9 @@ pub struct CampaignProgress {
     /// Sherwood production sectors `0..13` keyed by sector index as
     /// `"rate:spawn_points:stock:last_produced:full:w0,w1,..."`.
     pub production: BTreeMap<usize, String>,
+    // ---- version 6 ----
+    /// Royal treasures collected: relic indices `0..=6` in collection order.
+    pub relics: Vec<u16>,
 }
 
 fn fmt_member(m: &Member) -> String {
@@ -183,6 +191,7 @@ impl CampaignProgress {
             defence_result: c.defence_result.clone(),
             difficulty: c.difficulty,
             production: c.production.iter().enumerate().map(|(i, s)| (i, fmt_sector(s))).collect(),
+            relics: c.relics.clone(),
         }
     }
 
@@ -251,6 +260,10 @@ impl CampaignProgress {
             // Migration from version 1: no HQ state was kept; the band follows the rescues won.
             c.band_from_history();
         }
+        c.relics = if self.version >= 6 { self.relics.clone() } else { Vec::new() };
+        if self.version < 6 {
+            c.relics_from_history();
+        }
         // Version 2 keeps the offer as it was (it may be empty: the only offered mission was picked);
         // rebuilding it here would re-offer the current mission and roll the random appearance again.
         if self.version < 2 && c.offer.is_empty() && !c.won() {
@@ -297,6 +310,8 @@ pub fn encode_campaign(p: &CampaignProgress) -> String {
         out.push_str(&format!("defence_result = [{}, {}]\n", quote_str(id), quote_str(if *won { "won" } else { "lost" })));
     }
     out.push_str(&format!("difficulty = {}\n", p.difficulty));
+    let relics: Vec<String> = p.relics.iter().map(|r| r.to_string()).collect();
+    out.push_str(&format!("relics = [{}]\n", relics.join(", ")));
     out.push_str("\n[age]\n");
     for (k, v) in &p.age {
         out.push_str(&format!("{} = {}\n", quote_str(k), v));
@@ -418,6 +433,13 @@ pub fn decode_campaign(text: &str) -> Result<CampaignProgress> {
                     if let [id, r] = parse_str_list(val, line_no + 1)?.as_slice() {
                         out.defence_result = Some((id.clone(), r == "won"));
                     }
+                }
+                "relics" => {
+                    out.relics = parse_str_list(val, line_no + 1)?
+                        .iter()
+                        .map(|t| t.parse())
+                        .collect::<Result<_, _>>()
+                        .with_context(|| format!("campaign line {}: invalid relics", line_no + 1))?
                 }
                 "difficulty" => out.difficulty = val.parse().with_context(|| format!("campaign line {}: invalid difficulty", line_no + 1))?,
                 "team" => {
@@ -649,17 +671,31 @@ mod tests {
         c.production[ProductionKind::Arrows.index()].reserve_full = false;
         c.production[ProductionKind::Nets.index()].stock = 15;
         c.production[ProductionKind::Nets.index()].reserve_full = true;
+        c.relics = vec![1, 0, 1];
 
         let encoded = encode_campaign(&CampaignProgress::from_campaign(&c));
-        assert!(encoded.contains("version = 5"));
+        assert!(encoded.contains("version = 6"));
         assert!(encoded.contains("[production]"));
+        assert!(encoded.contains("relics = [1, 0, 1]"));
         let decoded = decode_campaign(&encoded).unwrap();
-        assert_eq!(decoded.version, 5);
+        assert_eq!(decoded.version, 6);
 
         let mut back = Campaign::load(&gd, 99).unwrap();
         decoded.apply_to(&mut back);
         assert_eq!(back.band, c.band);
         assert_eq!(back.production, c.production);
+        // Collection order and duplicates are kept (`campaign+0x84` is a plain vector).
+        assert_eq!(back.relics, [1, 0, 1]);
+
+        // Before version 6 the relics of the relic missions already won are credited.
+        let s05 = back.by_file("S05_Yrk_EC").map(|m| m.id.clone()).unwrap();
+        let mut v5 = CampaignProgress::from_campaign(&back);
+        v5.version = 5;
+        v5.relics.clear();
+        v5.done = vec![s05];
+        let mut old = Campaign::load(&gd, 99).unwrap();
+        decode_campaign(&encode_campaign(&v5).replace("version = 6", "version = 5")).unwrap().apply_to(&mut old);
+        assert_eq!(old.relics, [0]);
 
         // A version 3 file (5-field band entries, no [production] section) migrates cleanly.
         let v3 = "version = 3\nrenown = 1\nrng = 55\nrandom_appearance = true\n\

@@ -1592,6 +1592,20 @@ pub fn attach(scene: &mut Scene, gd: &GameData) {
     }
     items::attach(scene, gd, &mut a);
     scene.actions = a;
+    // An NPC whose soldier profile carries a ranged record (`profile.cpf` section 4 → section 2,
+    // `FUN_00450040`, 0 = none) is a bowman: it fights with its bow, as archers and crossbowmen do.
+    // Matched on the NPC's own actor (`Npc::actor`), not by position. This adds `MerryManBow`
+    // (record 1, 250 px) — Debut's freed hidden archers, Tac21's allies — which the rhs-name rule
+    // (archer / crossbow) left standing idle on post **[inf: Game.exe's bowman test is the ranged
+    // weapon; every Archer*/Crossbowman* type has a record, no melee type does]**.
+    for n in &mut scene.ai.npcs {
+        let Some(x) = scene.actors.get(n.actor) else { continue };
+        if x.kind == ActorKind::Soldier
+            && x.type_idx.and_then(|t| stats.soldier_ranged.get(usize::try_from(t).ok()?)).is_some_and(|&r| r > 0)
+        {
+            n.ranged = true;
+        }
+    }
 }
 
 impl Scene {
@@ -1992,6 +2006,17 @@ impl Scene {
             .map_or(SHOOT_RANGE, |p| f32::from(p.max_range()))
     }
 
+    /// Bow range of `i` against sprite `target`. `FUN_0047b760` [bin]: a non-human target (a `BOOM`
+    /// target, `type & 7 != 4`) is checked by `FUN_0047b8a0` with its third argument = the level's
+    /// SPOK forest byte `[level+0x4aa8]`, which doubles the profile range (`fVar7 + fVar7`) and
+    /// skips the line-of-sight test (`FUN_004eff80`); humans always use the plain range. So in the
+    /// forest (Debut's net/cage targets) Robin shoots targets from 800 px, in town from 400.
+    pub fn shoot_range_at(&self, i: usize, target: usize) -> f32 {
+        let range = self.shoot_range_of(i);
+        let boom = self.sprites.get(target).is_some_and(|s| s.kind == SpriteKind::Target);
+        if boom && self.level.forest { range * 2.0 } else { range }
+    }
+
     /// Melee skill (`vfunc +0x124`: PC `0x48f9b0` = section 3 `+0x38`, soldier `0x4a1cc0` =
     /// difficulty-scaled section 4 `+0x3e` via `0x438710`: `×0.5` Easy / `×1.0` Normal / `×2.0`
     /// Hard capped at 100 for enemy soldiers) of any fighter sprite `i`, used by `FUN_0047ebc0`
@@ -2321,7 +2346,7 @@ impl Scene {
         let crouched = self.crouched(h);
         let t = AnimTable::new(self.sprites[h].object());
         let mut steps = VecDeque::new();
-        let range = self.shoot_range_of(h);
+        let range = self.shoot_range_at(h, target);
         if ground_dist(self.feet_of(h), self.feet_of(target)) > range {
             steps.push_back(Step::Approach {
                 target,
@@ -4438,7 +4463,7 @@ impl Scene {
                 }
                 Step::Play { anim, face, effect } => {
                     if let Effect::Shoot(target) = effect {
-                        let range = self.shoot_range_of(h);
+                        let range = self.shoot_range_at(h, target);
                         if ground_dist(self.feet_of(h), self.feet_of(target)) > range {
                             if !self.approach(h, target, range * 0.9, moving) {
                                 return;

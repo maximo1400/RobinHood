@@ -38,8 +38,13 @@ pub mod sub {
     pub const LOOKING_SHADOW: u8 = 0x19;
     pub const WONDERING_WATCHING: u8 = 0x1d;
     pub const WONDERING_LOOKING_1: u8 = 0x1e;
+    /// Side glance after each look (`SUBSTATE-WONDERING-LOOKING-n-SIDEWARDS`, `FUN_00424d50`
+    /// cases 0x1b / 0x1d / 0x1f: waits for the glance's DONE) [C].
+    pub const WONDERING_LOOKING_1_SIDEWARDS: u8 = 0x1f;
     pub const WONDERING_LOOKING_2: u8 = 0x20;
+    pub const WONDERING_LOOKING_2_SIDEWARDS: u8 = 0x21;
     pub const WONDERING_LOOKING_3: u8 = 0x22;
+    pub const WONDERING_LOOKING_3_SIDEWARDS: u8 = 0x23;
     /// Stung by a wasp (`EVENT-WASP` 0x1a -> `0x410b86`: main 2, sub 0x24, sight cone off) [C].
     pub const WASP_IN_ARMOUR: u8 = 0x24;
     pub const CIVILIAN_ADMIRING_HERO: u8 = 0x3b;
@@ -105,6 +110,9 @@ pub mod sub {
             LOOKING_SHADOW => "LOOKING-SHADOW",
             WONDERING_WATCHING => "WONDERING-WATCHING",
             WONDERING_LOOKING_1 | WONDERING_LOOKING_2 | WONDERING_LOOKING_3 => "WONDERING-LOOKING",
+            WONDERING_LOOKING_1_SIDEWARDS | WONDERING_LOOKING_2_SIDEWARDS | WONDERING_LOOKING_3_SIDEWARDS => {
+                "WONDERING-LOOKING-SIDEWARDS"
+            }
             WASP_IN_ARMOUR => "WASP-IN-ARMOUR",
             CIVILIAN_ADMIRING_HERO => "ADMIRING-HERO",
             SEEKPOINT => "SEEKPOINT",
@@ -235,6 +243,13 @@ pub const PERCEPTION_LOOKOUT_MULT: f32 = 200.0;
 const SHADOW_FLAG: u32 = 1;
 /// Extra guard suspicion for a hero visibly carrying a body **[inf: not checked in Game.exe]**.
 const CARRY_SUSPICION_MULTIPLIER: f32 = 4.0;
+/// First `WONDERING-LOOKING-1` timer wherever Game.exe enters it (`FUN_00416710(0x1e)` right after
+/// `(2, 0x1e)`, e.g. `FUN_00424d50` case 0) [C].
+pub const WONDER_LOOK_FIRST_TICKS: u64 = 30;
+/// `WONDERING-LOOKING-2/3` timer: `(rand() & 7) + 0x1e` (`FUN_00424d50` cases 0x1b / 0x1d) [C].
+pub const WONDER_LOOK_TICKS: u64 = 30;
+/// Body turn between two wondering looks: `facing + 5`, in sixteenths (`FUN_00412f70`) [C].
+pub const WONDER_TURN_STEP: u8 = 5;
 /// Timer for `WONDERING-LOOKING-1` after `EVENT-WASP-AWAY` (`0x1b`, `FUN_0042c9c0` `0x42d91f`) [C].
 pub const WASP_AWAY_TICKS: u64 = 30;
 /// Starting sight range in view mode 8 after `EVENT-WASP-AWAY` (`FUN_00486f70` `0x486f77`: 5) [C].
@@ -1150,6 +1165,9 @@ impl Ai {
                                 | sub::WONDERING_LOOKING_1
                                 | sub::WONDERING_LOOKING_2
                                 | sub::WONDERING_LOOKING_3
+                                | sub::WONDERING_LOOKING_1_SIDEWARDS
+                                | sub::WONDERING_LOOKING_2_SIDEWARDS
+                                | sub::WONDERING_LOOKING_3_SIDEWARDS
                         ))
                     && matches!(
                         self.npcs[i].sub,
@@ -1160,6 +1178,9 @@ impl Ai {
                             | sub::WONDERING_LOOKING_1
                             | sub::WONDERING_LOOKING_2
                             | sub::WONDERING_LOOKING_3
+                            | sub::WONDERING_LOOKING_1_SIDEWARDS
+                            | sub::WONDERING_LOOKING_2_SIDEWARDS
+                            | sub::WONDERING_LOOKING_3_SIDEWARDS
                     )
                 {
                     let si = self.npcs[i].sprite;
@@ -1423,6 +1444,9 @@ impl Ai {
                                 | sub::WONDERING_LOOKING_1
                                 | sub::WONDERING_LOOKING_2
                                 | sub::WONDERING_LOOKING_3
+                                | sub::WONDERING_LOOKING_1_SIDEWARDS
+                                | sub::WONDERING_LOOKING_2_SIDEWARDS
+                                | sub::WONDERING_LOOKING_3_SIDEWARDS
                         ) =>
                     {
                         let si = self.npcs[i].sprite;
@@ -2010,8 +2034,8 @@ impl Ai {
                         self.set(i, SEEKING, sub::SEEKPOINT_LOOKING_LEFT_OR_RIGHT, until);
                     } else {
                         let main = self.npcs[i].main;
-                        self.npcs[i].head = -LOOK_SIDE;
-                        self.set(i, main, sub::WONDERING_LOOKING_1, tick + 25);
+                        self.npcs[i].head = 0.0;
+                        self.set(i, main, sub::WONDERING_LOOKING_1, tick + WONDER_LOOK_FIRST_TICKS);
                     }
                 }
             }
@@ -2061,23 +2085,37 @@ impl Ai {
             }
             sub::WONDERING_LOOKING_1 | sub::WONDERING_LOOKING_2 | sub::WONDERING_LOOKING_3 => {
                 if timed_out {
-                    let next = match n.sub {
-                        sub::WONDERING_LOOKING_1 => Some((sub::WONDERING_LOOKING_2, LOOK_SIDE)),
-                        sub::WONDERING_LOOKING_2 => Some((sub::WONDERING_LOOKING_3, 0.0)),
-                        _ => None,
-                    };
-                    match next {
-                        Some((s, head)) => {
-                            let main = self.npcs[i].main;
-                            self.npcs[i].head = head;
-                            self.set(i, main, s, tick + 25);
-                        }
-                        None => {
-                            let n = &mut self.npcs[i];
-                            (n.head, n.tracking, n.target) = (0.0, false, None);
-                            self.resume(scene, i);
-                        }
-                    }
+                    let cur = n.sub;
+                    // `FUN_00424d50` cases 0x1a / 0x1c / 0x1e (TIMER): `(2, sub + 1)` SIDEWARDS and a
+                    // side glance, view mode 2 (left) when `rand() & 1 == 0`, else 3 (`0x427093`) [C].
+                    let left = self.next_rand() & 1 == 0;
+                    let (si, main) = (self.npcs[i].sprite, self.npcs[i].main);
+                    self.npcs[i].head = if left { -LOOK_SIDE } else { LOOK_SIDE };
+                    let started = scene.npc_side_glance(si, left, main >= SEEKING);
+                    let until = if started { 0 } else { tick + SEEK_LOOK_TICKS };
+                    self.set(i, main, cur + 1, until);
+                }
+            }
+            sub::WONDERING_LOOKING_1_SIDEWARDS | sub::WONDERING_LOOKING_2_SIDEWARDS => {
+                if timed_out {
+                    // Cases 0x1b / 0x1d (glance DONE): `(2, sub + 1)`, body turned five sixteenths
+                    // clockwise (`facing + 5 & 15`, `FUN_00412f70`), timer `(rand() & 7) + 30` [C].
+                    let next = n.sub + 1;
+                    let main = self.npcs[i].main;
+                    let si = self.npcs[i].sprite;
+                    let dir = scene.sprites[si].motion.as_deref().map_or(0, |m| m.dir);
+                    self.npcs[i].head = 0.0;
+                    self.face(scene, i, dir.wrapping_add(WONDER_TURN_STEP) & 15);
+                    let wait = WONDER_LOOK_TICKS + u64::from(self.next_rand() & 7);
+                    self.set(i, main, next, tick + wait);
+                }
+            }
+            sub::WONDERING_LOOKING_3_SIDEWARDS => {
+                if timed_out {
+                    // Case 0x1f (glance DONE): the look is over, back to the route / post [C].
+                    let n = &mut self.npcs[i];
+                    (n.head, n.tracking, n.target) = (0.0, false, None);
+                    self.resume(scene, i);
                 }
             }
             sub::ATTACKING_REACTIONTIME | sub::ATTACKING_REACTIONTIME_TURNING => {

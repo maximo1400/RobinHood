@@ -336,6 +336,20 @@ Tags: **[obs]** observed in Game.exe or game files, **[inf]** inferred, **[unk]*
   `FUN_00579760` "HollowMan": human `+0x23e`) and `SetPosture(Robin, 100)` (`FUN_005763e0` case 100:
   `FUN_0046bcf0(0x17, 0)` + element 0xf). The engine stores `Entity::invisible`/`posture` but AI perception reads
   neither → Robin is seen at once (AI side).
+- **Silver Arrow (H07_Not_MK) flow** **[obs]** (script disassembly, `StartUp.ProcessMessage`): msg 1 intro (popup 0, phase
+  0→1 via msg 2) → contest: hitting `Target_concours_01` (`ActivatedByArrow`) sends msg 3; with more than one arrow
+  used, `AlertBeforeDuel` (disguise off, soldiers sent, phase 100) → otherwise phase 2, cheers, msg 4: **all soldiers and
+  civilians AI-locked** (`LockAllSoldierAI(1)`), the Sheriff (140) walks path 0 → waypoint 23
+  (`Sheriff__23___800005a7.ReachPoint`) sends msg 5 to StartUp and the Sheriff: phase 3, `SetInvisible(Robin, 0)`,
+  `RecordPlayDialog(0)`, Robin `RecordAction(5, Sheriff)`, Sheriff life 250 and `mbDuelRunning`. The Sheriff's
+  `ActionChange` sends msg 6 once his life is <= 150 (and sets it to 200): phase 5, `RecordPlayDialog(2)`, the Sheriff
+  runs off (msg 7 removes him and locks gates 87–89), soldiers unlocked. The `Arena` sector's `ExitZone` sends msg 16,
+  which walks Robin back to location 0 while phase <= 3.
+  **Playtest "no dialog, trapped, Sheriff killable, still invisible to guards" [eng, fixed]**: the engine never ran
+  `ActionChange` and kept property 2 script-only, so the Sheriff died instead of fleeing; phase stayed 3 (arena push-back)
+  and the soldiers stayed AI-locked from msg 4 (they ignore Robin). `RecordPlayDialog` showed hint popups instead of the
+  `.red` dialogues. Test: `script::tests::h07_silver_arrow_contest_dialogue_and_sheriff_duel` (real bow shot, sword
+  duel, Sheriff alive, phase 5, dialogues 0 and 2, soldier 146 unlocked).
 
 ---
 

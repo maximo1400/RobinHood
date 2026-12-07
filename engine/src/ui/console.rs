@@ -149,6 +149,21 @@ pub struct CheatCtx<'a> {
     pub obstacles: &'a mut bool,
 }
 
+/// `PAM` state across missions: Game.exe keeps it in the global `DAT_006c07de` (toggled by
+/// `0x45dce0`, saved and restored by the AI serializer `0x4148b0`), so it lasts until toggled again
+/// or a save is loaded; it is not part of the campaign [bin]. Missions start from it.
+static PAM: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// The `PAM` global (see [`PAM`]).
+pub fn pam() -> bool {
+    PAM.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// Set the `PAM` global (the cheat, or a mission save restoring it).
+pub fn set_pam(on: bool) {
+    PAM.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
 /// Result of a console line.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct CheatResult {
@@ -209,6 +224,7 @@ pub fn execute(line: &str, ctx: &mut CheatCtx<'_>) -> CheatResult {
         Cheat::Pam => {
             r.lines.push("Pamela Anderson".into());
             ctx.scene.ai.stupid_melee = !ctx.scene.ai.stupid_melee;
+            set_pam(ctx.scene.ai.stupid_melee);
             r.lines.push(if ctx.scene.ai.stupid_melee { "Soldiers are stupid !" } else { "Soldiers are smart !" }.into());
         }
         Cheat::Unblip => {
@@ -231,6 +247,26 @@ pub fn execute(line: &str, ctx: &mut CheatCtx<'_>) -> CheatResult {
                     if !rt.host.hq.gang_added.contains(&p) {
                         rt.host.hq.gang_added.push(p);
                     }
+                }
+                // Coats of arms still in the level: every live (`+0x12`) bonus of subtype `0x12`
+                // (`BONUS_Shield`) adds its `+0xae` to campaign value 3 (`0x45d4eb..0x45d538`) [bin].
+                // Live = not picked up and not already won by `WinBlazon` (which clears `+0x12`).
+                let coats: i32 = ctx
+                    .scene
+                    .world
+                    .bonuses
+                    .bonuses
+                    .iter()
+                    .take(ctx.scene.world.bonuses.base_count())
+                    .filter(|b| b.kind == crate::world::bonuses::SHIELD_BONUS_KIND && !b.collected)
+                    .filter(|b| {
+                        let e = rt.host.world.slot_entity(crate::script::world::EntityKind::Bonus, b.index);
+                        !e.is_some_and(|e| rt.host.blazons.get(&e).copied().unwrap_or(false))
+                    })
+                    .map(|b| i32::from(b.value))
+                    .sum();
+                if let Some(c) = ctx.campaign.as_deref_mut() {
+                    c.blazons = c.blazons.saturating_add(coats);
                 }
                 // `FUN_004e3220(1)`: victory.
                 rt.host.outcome = Some(Outcome::Victory);
