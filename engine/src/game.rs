@@ -3293,11 +3293,11 @@ mod tests {
             context_cursor_with_modifier(&scene, &hud, &[robin], None, gp, 0, true),
             CursorKind::Interact
         );
-        // Once tied: Carry still works (Interact without Shift), but Shift+Tie fails -> Cancel.
+        // Once tied: Shift+Tie fails -> Cancel. Robin cannot carry (only Little John /
+        // MerryManC may take a body [bin]).
         scene.actions.npcs.get_mut(&guard).unwrap().tied = true;
-        assert_eq!(scene.can_order(robin, Order::Carry, guard), Ok(()));
+        assert_eq!(scene.can_order(robin, Order::Carry, guard), Err("cannot carry"));
         assert_eq!(scene.can_order(robin, Order::Tie, guard), Err("already tied"));
-        assert_eq!(context_cursor(&scene, &hud, &[robin], None, gp, 0), CursorKind::Interact);
         assert_eq!(
             context_cursor_with_modifier(&scene, &hud, &[robin], None, gp, 0, true),
             CursorKind::Cancel

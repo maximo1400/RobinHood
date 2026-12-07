@@ -542,6 +542,11 @@ fn carry_and_drop_a_body() {
             "body frame centre was not pickable"
         );
         s.sprites[h].hidden = false;
+        if stem == "RobinHood" {
+            // Only skill-25/26 heroes (Little John, MerryManC) may take a body [bin].
+            assert_eq!(s.can_order(h, Order::Carry, v), Err("cannot carry"));
+            continue;
+        }
         s.can_order(h, Order::Carry, v).unwrap();
         s.order_action(h, Order::Carry, v).unwrap();
         let mut seen = vec![vec![], vec![]];
@@ -695,8 +700,10 @@ fn search_body_wins_emb02_steal_mission() {
     assert_eq!(s.actions.npcs[&tc].money, 0);
     assert_eq!(rt.host.purse, 4000);
     assert_eq!(rt.outcome(), Some(crate::script::host::Outcome::Victory));
-    // Now that the body has been searched, context action falls back to Carry.
-    assert_eq!(s.order_context(robin, tc, false), Ok(Order::Carry));
+    // Now that the body has been searched, Robin has nothing left to do with it: only
+    // Little John / MerryManC may carry bodies [bin].
+    assert_ne!(s.order_context(robin, tc, false), Ok(Order::Search));
+    assert_eq!(s.can_order(robin, Order::Carry, tc), Err("cannot carry"));
 }
 
 #[test]

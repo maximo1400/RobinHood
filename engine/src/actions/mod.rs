@@ -1826,6 +1826,15 @@ impl Scene {
                 if !(ht.has(ids::TAKE_BODY) && ht.has(ids::LEAVE_BODY)) {
                     return Err("cannot carry");
                 }
+                // Game.exe offers "take a body" only to PCs with skill 25 or 26 (Little John,
+                // MerryManC) [bin]; heroes without stats (test rigs) keep the anim check alone.
+                if let Some(st) = hero.stats.as_ref() {
+                    if !st.skills.contains(&legup::SKILL_CARRY)
+                        && !st.skills.contains(&legup::SKILL_CARRY_HANG)
+                    {
+                        return Err("cannot carry");
+                    }
+                }
                 tt.has(ids::BODY_CARRIED)
                     .then_some(())
                     .ok_or("cannot be carried")
