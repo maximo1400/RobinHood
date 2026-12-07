@@ -8,8 +8,12 @@
 //! 4. queued `ProcessMessage` calls (scripts' `SendMessage` is deferred to here, see notes);
 //! 5. world-object requests of the natives ([`WorldOp`]) are applied to `Scene::world`, the AI and
 //!    the action stimuli; scrolls the heroes picked up run their `IsTaken(hero)` first (step 1).
+//!
+//! The scene step itself goes through [`ScriptRuntime::step_scene`] so that the AI can run the
+//! NPCs' `FilterAIEvent` handlers synchronously (`crate::ai::filter`).
 
 use super::host::{EngineHost, Outcome, SoundEvent, UiEvent, WorldOp};
+use crate::ai::filter::EventFilter;
 use super::player::{Player, arrive, step_movement};
 use super::world::{AnimMode, EntityKind, World, handle, tag};
 use crate::anim::{self, AnimTable};
@@ -110,11 +114,64 @@ pub struct ScriptRuntime {
     zones: Vec<(usize, usize)>,
     occupancy: Vec<BTreeSet<usize>>,
     /// Script class of RAIL waypoints with a script name (`<path>__<wp>___<id>`): (path, waypoint) → class.
-    waypoints: HashMap<(usize, usize), usize>,
+    pub(crate) waypoints: HashMap<(usize, usize), usize>,
     popup_shown: Option<(u64, u64)>,
     started: bool,
     /// Last action id seen per entity for `ActionChange` (`None` = not sampled yet).
     actions: Vec<Option<u16>>,
+    /// Entities whose script class defines `FilterAIEvent` (the `actor +0x100` gate).
+    pub(crate) filter_entities: Vec<usize>,
+    /// `StartUp.Finalize` already ran (`FUN_00404480`).
+    finalized: bool,
+}
+
+/// The script half of `FilterAIEvent` while the scene steps: the VM and the host are moved into
+/// it for the step ([`ScriptRuntime::step_scene`]) so the AI can call the handler synchronously,
+/// as `FUN_004032a0` does from the event entry `0x410620` [bin].
+struct ScriptFilter {
+    vm: MissionVm,
+    host: EngineHost,
+    entity_class: Vec<Option<usize>>,
+    tick: u64,
+    calls: u64,
+    errors: Vec<String>,
+}
+
+impl EventFilter for ScriptFilter {
+    /// `FilterAIEvent(P0 = source actor or 0, P1 = code)` with the NPC as context actor; a missing
+    /// handler or a VM error lets the event through.
+    fn filter(&mut self, npc: usize, src: Option<usize>, code: i32) -> bool {
+        let Some(e) = self.host.world.entity_of_sprite(npc) else { return true };
+        let Some(ci) = self.entity_class.get(e).copied().flatten() else { return true };
+        let Some(n) = self.vm.script.classes[ci].func("FilterAIEvent").map(|f| f.nparams()) else { return true };
+        let p0 = src.and_then(|s| self.host.world.entity_of_sprite(s)).map_or(0, |x| handle(tag::ACTOR, x) as i32);
+        let args = [p0, code];
+        let argv: Vec<Value> = (0..n).map(|k| Value::from_i32(args.get(k).copied().unwrap_or(0))).collect();
+        let saved = self.host.context.replace(e);
+        self.calls += 1;
+        let r = self.vm.call_handler(ci, "FilterAIEvent", &argv, &mut self.host, HANDLER_BUDGET);
+        self.host.context = saved;
+        match r {
+            Ok(r) => r.return_value.is_none_or(|v| v.as_i32() != 0),
+            Err(err) => {
+                self.errors.push(format!("tick {}: FilterAIEvent: {err}", self.tick));
+                true
+            }
+        }
+    }
+
+    fn into_any(self: Box<Self>) -> Box<dyn std::any::Any> {
+        self
+    }
+}
+
+/// Step `scene` by one tick (`t` = the clock after the step), through `script`'s
+/// [`ScriptRuntime::step_scene`] when a script runs.
+pub fn step_scene(scene: &mut Scene, script: Option<&mut ScriptRuntime>, t: u64) {
+    match script {
+        Some(rt) => rt.step_scene(scene, t),
+        None => scene.step(t),
+    }
 }
 
 
@@ -174,6 +231,9 @@ impl ScriptRuntime {
             }
         }
         let counters = MissionCounters::from_scene(scene);
+        let filter_entities = (0..entity_class.len())
+            .filter(|&e| entity_class[e].is_some_and(|ci| vm.script.classes[ci].func("FilterAIEvent").is_some()))
+            .collect();
         ScriptRuntime {
             vm,
             host,
@@ -191,7 +251,59 @@ impl ScriptRuntime {
             popup_shown: None,
             started: false,
             actions: Vec::new(),
+            filter_entities,
+            finalized: false,
         }
+    }
+
+    /// One scene step with the NPCs' `FilterAIEvent` handlers available to the AI
+    /// (`crate::ai::filter`). Use it instead of `Scene::step` whenever a script runs.
+    pub fn step_scene(&mut self, scene: &mut Scene, t: u64) {
+        self.sync_filtered(scene);
+        if !self.started || scene.ai.filtered.is_empty() {
+            scene.step(t);
+            return;
+        }
+        let placeholder = MissionVm {
+            script: Script { version: 0.0, size: 0, classes: Vec::new(), object_ids: HashMap::new() },
+            instances: Vec::new(),
+            g_vars: Vec::new(),
+            max_call_depth: 0,
+        };
+        let agent = ScriptFilter {
+            vm: std::mem::replace(&mut self.vm, placeholder),
+            host: std::mem::replace(&mut self.host, EngineHost::new(World::default())),
+            entity_class: std::mem::take(&mut self.entity_class),
+            tick: self.tick,
+            calls: 0,
+            errors: Vec::new(),
+        };
+        scene.ai.filter.0 = Some(Box::new(agent));
+        scene.step(t);
+        let back = scene.ai.filter.0.take().expect("the script filter stays installed during the step");
+        let back = back.into_any().downcast::<ScriptFilter>().expect("the script filter");
+        let ScriptFilter { vm, host, entity_class, calls, errors, .. } = *back;
+        (self.vm, self.host, self.entity_class) = (vm, host, entity_class);
+        self.handler_calls += calls;
+        self.errors.extend(errors);
+    }
+
+    /// `StartUp.Finalize(arg)` (`FUN_00404480`), once per mission. Game.exe calls it from the end
+    /// tally (`FUN_004c6ef0`): `Finalize(0)` on a won mission (`+0x4a52`, `0x4c7036`) and
+    /// `Finalize(1)` on a lost one (`+0x4a54`, `0x4c70c5`; `FUN_004e3260` sets it when the victory
+    /// flag `+0x4a50` is clear), both only while scripts run (`DAT_006c0691`) [bin]. Most Emb/Tac
+    /// scripts set their debrief end state there (`SetMissionEndState(1)`). The engine calls it on a
+    /// script defeat (below) and from `GameFlow::finish_mission` for every end **[eng]**.
+    pub fn finalize(&mut self, arg: i32) {
+        if std::mem::replace(&mut self.finalized, true) {
+            return;
+        }
+        self.call_startup(EventHandler::Finalize, &[arg]);
+    }
+
+    /// Whether [`Self::finalize`] ran.
+    pub fn finalized(&self) -> bool {
+        self.finalized
     }
 
     /// Fill PC action/skill tables from `profile.cpf` for any PC entity missing `Hero::stats`
@@ -367,7 +479,11 @@ impl ScriptRuntime {
                 let r = self.call_startup(EventHandler::CheckVictoryCondition, &[sec]);
                 match r.map(|v| v.as_i32()) {
                     Some(1) => self.host.outcome = self.host.outcome.or(Some(Outcome::Victory)),
-                    Some(2) => self.host.outcome = self.host.outcome.or(Some(Outcome::Defeat)),
+                    Some(2) if self.host.outcome.is_none() => {
+                        // Script defeat → `+0x4a53` → `FUN_004e3260` → `+0x4a54` → `Finalize(1)`.
+                        self.host.outcome = Some(Outcome::Defeat);
+                        self.finalize(1);
+                    }
                     _ => {}
                 }
             }
@@ -380,6 +496,7 @@ impl ScriptRuntime {
         self.auto_close_popup();
         self.delegate_moves(scene);
         self.apply_world_ops(scene);
+        self.apply_ai_state_writes(scene);
         self.drop_carried_scrolls(scene);
         self.sync_beggars(scene);
         self.apply(scene);
@@ -757,6 +874,20 @@ impl ScriptRuntime {
             .collect();
     }
 
+    /// `SetAIState` (#125) requests of this tick's handlers (and of the filters run during the
+    /// scene step), applied to the AI after the handlers and before the next mirror refresh in
+    /// [`Self::sync_ai`] (review B4).
+    fn apply_ai_state_writes(&mut self, scene: &mut Scene) {
+        for (e, state) in std::mem::take(&mut self.host.ai_state_writes) {
+            let Some(s) = self.host.world.entities.get(e).and_then(|en| en.sprite) else { continue };
+            let mut ai = std::mem::take(&mut scene.ai);
+            if !ai.script_set_state(scene, s, state, self.tick) {
+                self.host.diag(format!("SetAIState({e}, {state}): no AI"));
+            }
+            scene.ai = ai;
+        }
+    }
+
     /// Scrolls carried by NPCs (`AttachScrollToNPC`) are hidden; when the carrier goes down
     /// (dead / knocked out / tied, or removed) the scroll drops where it stands **[I]**.
     fn drop_carried_scrolls(&mut self, scene: &mut Scene) {
@@ -1020,7 +1151,13 @@ impl ScriptRuntime {
 
     /// Guard/civilian AI (`crate::ai`): scripts that hold an NPC lock its AI, and NPCs that reached
     /// a scripted RAIL waypoint run its `ReachPoint`.
+    /// Sprites of the NPCs with a `FilterAIEvent` handler, for the AI.
+    fn sync_filtered(&self, scene: &mut Scene) {
+        scene.ai.filtered = self.filter_entities.iter().filter_map(|&e| self.host.world.entities[e].sprite).collect();
+    }
+
     fn sync_ai(&mut self, scene: &mut Scene) {
+        self.sync_filtered(scene);
         for e in &self.host.world.entities {
             if let Some(s) = e.sprite {
                 let held = e.ai_locked || e.scripted || e.moving.is_some() || !e.present() || e.dead || e.ko || e.tied;
@@ -1289,6 +1426,7 @@ impl ScriptRuntime {
             };
             if idle {
                 e.release_to_ai();
+                e.scripted = false;
             }
         }
     }
@@ -1387,6 +1525,7 @@ impl ScriptRuntime {
         });
         w.bool(self.started);
         w.vec(&self.actions, |w, a| w.opt(a.as_ref(), |w, &v| w.u16(v)));
+        w.bool(self.finalized);
     }
 
     pub fn restore_private_state(&mut self, r: &mut crate::save::codec::BinReader<'_>) -> anyhow::Result<()> {
@@ -1394,6 +1533,7 @@ impl ScriptRuntime {
         self.popup_shown = r.opt(|r| Ok((r.u64()?, r.u64()?)))?;
         self.started = r.bool()?;
         self.actions = r.vec(|r| r.opt(|r| r.u16()))?;
+        self.finalized = r.bool()?;
         Ok(())
     }
 }

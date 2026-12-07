@@ -1921,3 +1921,323 @@ fn r36_ko_meter_write_zero_gets_a_knocked_out_npc_up() {
     assert!(!matches!(n.state, crate::actions::NpcState::KnockedOut { .. }), "{:?}", n.state);
     assert!(n.ko_meter < 30);
 }
+
+// ---------------------------------------------------------------- review B2–B7 (mission audit)
+
+/// Put hero sprite `h` at `pos` on whatever walk area is there (layer hint `layer`).
+fn teleport(scene: &mut Scene, h: usize, pos: (f32, f32), layer: u16) {
+    let area = scene.nav.as_ref().and_then(|n| n.locate(pos, Some(layer)));
+    let layer = area.map_or(layer, |a| scene.nav.as_ref().unwrap().areas[a].layer);
+    place_hero(scene, h, pos, area, layer);
+}
+
+/// A point inside script location `l` (its anchor, or the centroid of its sector).
+fn inside_point(loc: &super::world::Location) -> (f32, f32) {
+    if loc.contains(loc.pos) {
+        return loc.pos;
+    }
+    if let super::world::LocationKind::Sector { poly, .. } = &loc.kind {
+        let n = poly.len() as f32;
+        return poly.iter().fold((0.0, 0.0), |a, p| (a.0 + p.0 as f32 / n, a.1 + p.1 as f32 / n));
+    }
+    loc.pos
+}
+
+/// One game tick the way the game runs it: scene step (with the script filters), then the script.
+fn game_tick(scene: &mut Scene, rt: &mut ScriptRuntime, t: u64) {
+    rt.step_scene(scene, t);
+    rt.tick(scene);
+    rt.apply(scene);
+    let _ = rt.host.dialog_boxes.drain(..);
+    if rt.popup().is_some() {
+        rt.close_popup();
+    }
+}
+
+fn entity_named(rt: &ScriptRuntime, prefix: &str) -> usize {
+    rt.host
+        .world
+        .entities
+        .iter()
+        .position(|e| e.name.as_deref().is_some_and(|n| n.starts_with(prefix)))
+        .unwrap_or_else(|| panic!("no entity {prefix}"))
+}
+
+/// Review B2: H10's `DuelZone.EnterZone` makes every PC but the main one unavailable (#38) and
+/// `StartUp.CheckVictoryCondition` then tests `#253(26) || #253(25)` (a carrier still standing).
+/// #253 (`0x57b800`) has no availability test, so the duel starts without a defeat.
+#[test]
+fn b2_h10_duel_zone_is_not_a_defeat() {
+    let Some(gd) = test_game_data() else { return };
+    let (mut scene, mut rt) = runtime(&gd, "H10_Yor_VL");
+    rt.popup_auto_close = Some(1);
+    rt.start(&scene);
+    for t in 1..30 {
+        game_tick(&mut scene, &mut rt, t);
+    }
+    let zone = rt.host.world.locations.iter().position(|l| l.name().is_some_and(|n| n.starts_with("DuelZone"))).expect("DuelZone");
+    // The duel is armed once the story reached stage 2 (global 0).
+    rt.host.call_native_for_test(1, &[0, 2]);
+    let main = super::world::unhandle(rt.host.call_native_for_test(211, &[]) as u32, super::world::tag::ACTOR).expect("GetMainPC");
+    let h = rt.host.world.entities[main].sprite.unwrap();
+    let loc = &rt.host.world.locations[zone];
+    let (p, layer) = (inside_point(loc), loc.layer);
+    teleport(&mut scene, h, p, layer);
+    let mut unavailable = false;
+    for t in 30..30 + 25 * 8 {
+        game_tick(&mut scene, &mut rt, t);
+        unavailable |= rt.host.world.pcs.iter().any(|&e| e != main && !rt.host.world.entities[e].character_available);
+    }
+    assert!(unavailable, "DuelZone.EnterZone did not run");
+    assert!(rt.errors.is_empty(), "{:?}", rt.errors);
+    assert_ne!(rt.outcome(), Some(super::host::Outcome::Defeat), "H10 lost when the duel started");
+}
+
+/// Review B3: Tac03's `Officier.FilterAIEvent` answers `EVENT-GOTHIT` (code 13) by sending
+/// message 1002 to actors 89/90/99, then 91/98/95, then 97; their `ProcessMessage` brings the
+/// reinforcement knights and swordsmen into play (`RecordEnterGame`).
+#[test]
+fn b3_tac03_officer_hit_calls_reinforcements() {
+    let Some(gd) = test_game_data() else { return };
+    let (mut scene, mut rt) = runtime(&gd, "Tac03_FoC_MP");
+    rt.popup_auto_close = Some(1);
+    rt.start(&scene);
+    for t in 1..10 {
+        game_tick(&mut scene, &mut rt, t);
+    }
+    let wave = [89usize, 90, 99, 91, 98, 95, 97];
+    assert!(wave.iter().all(|&e| !rt.host.world.entities[e].present()), "the reinforcements start off the map");
+    let officer = entity_named(&rt, "Officier");
+    let os = rt.host.world.entities[officer].sprite.unwrap();
+    let hero = scene.heroes()[0];
+    scene.on_npc_hit(os, Some(hero), crate::actions::Hit { health: 1, ko: 0 });
+    let calls = rt.handler_calls;
+    // Each soldier counts once it has entered the map: a reinforcement whose patrol crosses one
+    // of the mission's pit traps (`trou*` zones, enemy soldiers only) may fall in later.
+    let mut entered = std::collections::BTreeSet::new();
+    for t in 10..10 + 25 * 40 {
+        game_tick(&mut scene, &mut rt, t);
+        entered.extend(wave.iter().copied().filter(|&e| rt.host.world.entities[e].present()));
+    }
+    assert!(rt.handler_calls > calls);
+    assert!(rt.errors.is_empty(), "{:?}", rt.errors);
+    let missing: Vec<_> = wave.iter().filter(|e| !entered.contains(*e)).map(|&e| rt.host.world.entities[e].name.clone()).collect();
+    assert!(missing.is_empty(), "reinforcements that never entered: {missing:?}");
+}
+
+/// Review B3: S04's VIPs (`PrinceJohn`, `Sheriff`, …) drop `EVENT-VIEW` / `HEAR` / `SEES-SHADOW`
+/// in `FilterAIEvent`: a hero right in front of Prince John is never "seen" by him. Without the
+/// filter the same setup is a sighting.
+#[test]
+fn b3_s04_vip_is_blind_to_heroes() {
+    let Some(gd) = test_game_data() else { return };
+    let detections = |filtered: bool| {
+        let (mut scene, mut rt) = runtime(&gd, "S04_Der_EC");
+        rt.popup_auto_close = Some(1);
+        rt.start(&scene);
+        for t in 1..5 {
+            game_tick(&mut scene, &mut rt, t);
+        }
+        let vip = entity_named(&rt, "PrinceJohn");
+        // The VIPs start deactivated and AI-locked; StartUp's ProcessMessage brings each one in
+        // with `Activate` (#114), `UnBlip` (#99), `UnlockAI` (#135).
+        let vh = crate::script::world::handle(crate::script::world::tag::ACTOR, vip) as i32;
+        for native in [114, 99, 135] {
+            rt.host.call_native_for_test(native, &[vh]);
+        }
+        let vs = rt.host.world.entities[vip].sprite.unwrap();
+        let i = scene.ai.npc_of(vs).expect("Prince John has AI");
+        // The opening scene keeps re-locking the VIPs: hold his AI free for the comparison.
+        let free = |scene: &mut Scene, rt: &mut ScriptRuntime| {
+            let e = &mut rt.host.world.entities[vip];
+            (e.ai_locked, e.scripted, e.anim) = (false, false, None);
+            scene.ai.set_locked(vs, false);
+        };
+        free(&mut scene, &mut rt);
+        let t = 5;
+        let h = scene.heroes()[0];
+        let layer = scene.sprites[vs].motion.as_deref().map_or(0, |m| m.layer);
+        // 45 px straight ahead of him, wherever he faces now.
+        let in_front = |scene: &mut Scene| {
+            let f = scene.ai.view(scene, i).forward();
+            let me = scene.feet_of(vs);
+            let at = (me.0 + f.0 * 45.0, me.1 + f.1 * 45.0 / crate::ai::perception::Y_STRETCH);
+            teleport(scene, h, at, layer);
+        };
+        let mut seen = 0;
+        for t in t..t + 25 * 4 {
+            free(&mut scene, &mut rt);
+            in_front(&mut scene);
+            if filtered {
+                rt.step_scene(&mut scene, t);
+            } else {
+                scene.step(t);
+            }
+            seen += scene.ai.events.iter().filter(|e| matches!(e, crate::ai::AiEvent::Detected { npc, .. } if *npc == i)).count();
+            rt.tick(&mut scene);
+            rt.apply(&mut scene);
+            let _ = rt.host.dialog_boxes.drain(..);
+            if rt.popup().is_some() {
+                rt.close_popup();
+            }
+        }
+        assert!(rt.errors.is_empty(), "{:?}", rt.errors);
+        seen
+    };
+    assert!(detections(false) > 0, "control: without the filter Prince John sees the hero");
+    assert_eq!(detections(true), 0, "Prince John's FilterAIEvent drops EVENT-VIEW");
+}
+
+/// Review B3: H05's `J_Arbalet01b` passes only `EVENT-GET-ARROW` (code 31): an arrow hitting him
+/// sends message 17 to StartUp, which starts the "FuiteGuy" escape scene (`SetNPCCustomValue(53,
+/// 1, 1)`, camera to location 11).
+#[test]
+fn b3_h05_crossbowman_arrow_starts_escape_scene() {
+    let Some(gd) = test_game_data() else { return };
+    let (mut scene, mut rt) = runtime(&gd, "H05_Lin_EC");
+    rt.popup_auto_close = Some(1);
+    rt.start(&scene);
+    for t in 1..5 {
+        game_tick(&mut scene, &mut rt, t);
+    }
+    assert_eq!(rt.host.world.entities[53].custom.get(&1), None);
+    let xbow = entity_named(&rt, "J_Arbalet01b");
+    let xs = rt.host.world.entities[xbow].sprite.unwrap();
+    let hero = scene.heroes()[0];
+    scene.actions.stimuli.arrow_hits.push((xs, hero));
+    for t in 5..30 {
+        game_tick(&mut scene, &mut rt, t);
+    }
+    assert!(rt.errors.is_empty(), "{:?}", rt.errors);
+    assert_eq!(rt.host.world.entities[53].custom.get(&1), Some(&1), "message 17 ran the FuiteGuy branch");
+}
+
+/// Review B4: `SetAIState(soldier, 7)` (`0x575c80` → `vfunc +0x10(1, 0xe)`) puts the soldier in
+/// `(DEFAULT, SCRIPT-DRIVEN)`: `GetAIState` reads 1 and he stops walking his route until
+/// `SetAIState(soldier, 1)` sends him back to duty.
+#[test]
+fn b4_set_ai_state_is_respected() {
+    let Some(gd) = test_game_data() else { return };
+    let (mut scene, mut rt) = runtime(&gd, "S04_Der_EC");
+    rt.popup_auto_close = Some(1);
+    rt.start(&scene);
+    for t in 1..60 {
+        game_tick(&mut scene, &mut rt, t);
+    }
+    // A free soldier walking a route.
+    let (e, s) = rt
+        .host
+        .world
+        .entities
+        .iter()
+        .enumerate()
+        .filter(|(_, en)| en.kind == EntityKind::Soldier && en.present() && !en.ai_locked && !en.scripted && en.moving.is_none())
+        .filter_map(|(ei, en)| Some((ei, en.sprite?)))
+        .find(|&(_, s)| scene.ai.npc_of(s).is_some_and(|i| scene.ai.npcs[i].path.is_some()) && scene.sprites[s].motion.as_deref().is_some_and(|m| m.is_moving()))
+        .expect("a patrolling soldier");
+    let handle = super::world::handle(super::world::tag::ACTOR, e);
+    assert_eq!(rt.host.call_native_for_test(125, &[handle as i32, 7]), 1);
+    assert_eq!(rt.host.call_native_for_test(125, &[handle as i32, 4]), 0, "4 (menacing) is a script error");
+    let mut t = 60;
+    for _ in 0..3 {
+        game_tick(&mut scene, &mut rt, t);
+        t += 1;
+    }
+    let i = scene.ai.npc_of(s).unwrap();
+    assert_eq!(scene.ai.npcs[i].sub, crate::ai::sub::SCRIPT_DRIVEN);
+    assert_eq!(rt.host.world.entities[e].ai_state, 1, "GetAIState after SetAIState 7");
+    let p0 = scene.feet_of(s);
+    for _ in 0..50 {
+        game_tick(&mut scene, &mut rt, t);
+        t += 1;
+    }
+    assert_eq!(scene.ai.npcs[i].sub, crate::ai::sub::SCRIPT_DRIVEN, "still waiting for the script");
+    let p1 = scene.feet_of(s);
+    assert!(crate::ai::dist(p0, p1) < 2.0, "the soldier walked on: {p0:?} -> {p1:?}");
+    assert_eq!(rt.host.call_native_for_test(125, &[handle as i32, 1]), 1);
+    for _ in 0..3 {
+        game_tick(&mut scene, &mut rt, t);
+        t += 1;
+    }
+    assert_ne!(scene.ai.npcs[i].sub, crate::ai::sub::SCRIPT_DRIVEN, "SetAIState 1 sends him back to duty");
+}
+
+/// Review B6: completing an objective twice reports it once.
+#[test]
+fn b6_objective_done_only_on_transition() {
+    let Some(gd) = test_game_data() else { return };
+    let (_, mut rt) = runtime(&gd, "H02_Not_EC");
+    rt.host.call_native_for_test(26, &[7, 1]);
+    rt.host.call_native_for_test(27, &[7]);
+    rt.host.call_native_for_test(27, &[7]);
+    let done = rt.take_ui_events().into_iter().filter(|e| matches!(e, UiEvent::ObjectiveDone { text: 7 })).count();
+    assert_eq!(done, 1);
+}
+
+/// Review B7: a script defeat runs `StartUp.Finalize(1)` once.
+#[test]
+fn b7_defeat_runs_finalize() {
+    let Some(gd) = test_game_data() else { return };
+    let (mut scene, mut rt) = runtime(&gd, "Emb01_FoA_EC");
+    rt.popup_auto_close = Some(1);
+    rt.start(&scene);
+    game_tick(&mut scene, &mut rt, 1);
+    assert!(!rt.finalized());
+    rt.host.mission_end_state = 0;
+    rt.finalize(1);
+    assert!(rt.finalized());
+    assert_eq!(rt.host.mission_end_state, 1, "Emb01 Finalize = SetMissionEndState(1)");
+    rt.host.mission_end_state = 5;
+    rt.finalize(1);
+    assert_eq!(rt.host.mission_end_state, 5, "Finalize runs once");
+}
+
+/// Review B5: scripted RAIL waypoints. Every `<path>__<wp>___<id>` class the runtime binds is a
+/// `Program::Script` point (so `Ai::at_waypoint` reports it), and an NPC standing on a scripted
+/// wp 0 when it is given that path reports `ReachPoint` for wp 0 (it "arrives" where it stands:
+/// `head_to_waypoint` → `go`, arrival → `at_waypoint`).
+#[test]
+fn b5_reach_point_fires_on_first_waypoint() {
+    let Some(gd) = test_game_data() else { return };
+    let mut checked_wp0 = false;
+    for name in missions(&gd) {
+        let (mut scene, rt) = runtime(&gd, &name);
+        for &(path, wp) in rt.waypoints.keys() {
+            let p = scene.ai.rails.get(path).and_then(|r| r.get(wp));
+            assert!(
+                p.is_some_and(|p| matches!(p.program, crate::ai::rail::Program::Script(_))),
+                "{name}: scripted waypoint {path}/{wp} is not a Script rail point"
+            );
+        }
+        if checked_wp0 {
+            continue;
+        }
+        let Some(path) = rt.waypoints.keys().filter(|k| k.1 == 0).map(|k| k.0).min() else { continue };
+        // Any free soldier will do: put it on wp 0 and give it the path.
+        let Some(s) = (0..scene.sprites.len()).find(|&s| {
+            scene.ai.npc_of(s).is_some_and(|i| scene.ai.npcs[i].role == crate::ai::Role::Guard && scene.ai.npcs[i].main == 1)
+                && scene.sprites[s].motion.is_some()
+                && !scene.sprites[s].hidden
+        }) else {
+            continue;
+        };
+        let at = scene.ai.rails[path][0].pos;
+        let layer = scene.sprites[s].motion.as_deref().unwrap().layer;
+        teleport(&mut scene, s, at, layer);
+        let mut ai = std::mem::take(&mut scene.ai);
+        ai.set_locked(s, false);
+        ai.set_patrol_path(&scene, s, path);
+        scene.ai = ai;
+        let mut reached = false;
+        for t in 1..50 {
+            scene.step(t);
+            reached |= scene.ai.events.iter().any(|e| matches!(*e, crate::ai::AiEvent::ReachPoint { sprite, path: p, wp: 0 } if sprite == s && p == path));
+            if reached {
+                break;
+            }
+        }
+        assert!(reached, "{name}: an NPC put on scripted wp 0 of path {path} never reports it");
+        checked_wp0 = true;
+    }
+    assert!(checked_wp0, "no mission with a scripted wp 0 and a free soldier");
+}

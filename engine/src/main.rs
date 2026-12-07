@@ -661,7 +661,7 @@ impl<'tc, C> Session<'tc, C> {
             let script_tick = self.script.as_ref().unwrap().tick;
             while self.sim_tick < script_tick {
                 self.sim_tick += 1;
-                self.scene.step(self.sim_tick);
+                rhviewer::script::runtime::step_scene(&mut self.scene, self.script.as_mut(), self.sim_tick);
                 self.observe_clover_saves();
                 self.observe_beggars();
                 let action_events = self.scene.drain_action_events();
@@ -690,7 +690,7 @@ impl<'tc, C> Session<'tc, C> {
         if !self.popup_open() {
             while self.sim_tick < tick {
                 self.sim_tick += 1;
-                self.scene.step(self.sim_tick);
+                rhviewer::script::runtime::step_scene(&mut self.scene, self.script.as_mut(), self.sim_tick);
                 self.observe_clover_saves();
                 self.observe_beggars();
                 let action_events = self.scene.drain_action_events();
@@ -2740,6 +2740,12 @@ fn run_game(args: &Args, gd: &Gd, bank: &SpriteBank) -> Result<()> {
                 }
             }
             s.set_campaign_money(&flow);
+            if flow.state == State::Playing
+                && let Some(rt) = s.script.as_mut()
+            {
+                // Attack missions end on coats of arms (`WinBlazon` → `FUN_004e3220(1)`).
+                flow.check_blazon_victory(rt, &s.scene);
+            }
             s.sync_hud(&sys);
             if let Some(msg) = s.take_lucky_notice() {
                 toast = Some((msg, Instant::now()));

@@ -53,6 +53,67 @@ outcome screen.
 - Settings: volumes → mixer (`set_sfx_volume`, `set_music_volume`; dialogue volume has no mixer
   channel yet), "display outlines" → `SceneRenderer::outlines`. Difficulty is stored only.
 
+## Mission end: victory flag and end tally (`FUN_004e3220` / `FUN_004e3260`, audit B1)
+
+There is no separate "battle mode". `game+0x4a50` is the **victory reached** flag of every mission
+(the review's "battle mode" reading was wrong) **[bin]**:
+- `FUN_004e3220(show)` (`0x4e3220`): `+0x4a50 = 1`, `+0x4a51 = show`; with `show == 0` it calls
+  `FUN_0050eca0(1)`, `FUN_0050eb80(0)` instead of asking **[bin; unk: what those two do]**. Callers:
+  - script `CheckVictoryCondition == 1` while `+0x4a50 == 0` (`0x4c7215..0x4c7243`), with `show = 0`
+    when the current mission (`**(campaign+0x178)`) has type 3 (ambush) or 6 (tactical), else 1;
+  - `WinBlazon` #178 (`0x5795c0` → `0x579654`, `show = 1`);
+  - `FUN_00514730` mission branch (`0x5148c4`, `show = 1`);
+  - console `WINNER` (`0x45cda0`, `0x45d563` / `0x45d5b5`).
+- `FUN_004c6ef0` (level tick), next tick: `+0x4a51` set and no modal open (`FUN_004e3cd0`) → flag
+  cleared, yes/no popup `Level.res TEXT 0xf443b[0xeb]` "You've won the mission. Do you want to
+  leave now?" (`FUN_0050ea80(text, 0x2a, 1)`, `FUN_004238c0(1)`). Its button posts game message
+  `(kind 0, code 0x2a)`: handler `0x4dc2c0`, second jump table (`0x4dcdac` / index `0x4dcde8`), case
+  `0x2a` → `0x4dcd07` → `FUN_004e3260` (`0x4dcd0a`) **[bin]**. Answering no keeps playing with
+  `+0x4a50` set. While `+0x4a50` is set, held PCs (`+0x5e8`) are released by `FUN_005d9160` on each
+  tick that `FUN_004e3cd0` reports a modal **[bin; inf: meaning of 0x4e3cd0]**.
+- `FUN_004e3260` (`0x4e3260`) is the **one mission-end routine** for every end (party down
+  `0x4c72eb`, script 2 `0x4c7201`, the two camera defeats `0x4c731f` / `0x4c73b7`, `+0x4a53`
+  `0x4c708e`, the popup `0x4dcd0a`) **[bin]**:
+  1. `FUN_00456540(+0x4a50, 0)` (record won / lost in the campaign);
+  2. counts enemy soldiers (`type & 0x1f == 0x14`, `vfunc+0x130() == 1`): alive (`vfunc+0xcc() > 0`,
+     also `+0x4a6c += 1`) / dead; +70 score per living one whose class `[+0x50]+0x8c == 0x12` or with
+     `+0x1ce` set (KO'd / tied);
+  3. `FUN_004a05a0` on each lucky PC (`FUN_0049f510`);
+  4. `+0x4a50 == 0` → `+0x4a74 = 0`, `+0x4a54 = 1` (**lost**). Else campaign values 4 += alive,
+     5 += dead, 2 += the +70s, 2 += 1000 unless the current mission's type is 3; recruits =
+     `__ftol(FUN_0055dbb0())` (the `+0x64/+0x66` formula in `campaign.md`), each `FUN_004524b0(0xffff)`,
+     `+0x4a74 = recruits`; with an active strategic mission (`campaign+0x180`)
+     `FUN_00514730(0, 0, 0, 1)`; `+0x4a52 = 1` (**won**).
+- `FUN_004c6ef0` then returns 2 on `+0x4a52` (won; `Finalize(0)` `0x404480`), 1 on `+0x4a53`
+  (after another `FUN_004e3260`), 3 on `+0x4a54` (lost; `Finalize(1)`). So any end after the victory
+  flag (even the party down) is a won mission **[bin]**.
+- `0x4c4acd` (in `FUN_004c4570`) is only the mission save/load serializer reading `+0x4a50` (then
+  `+0x4a51`, error lines `0xa1c` / `0xa1d`) **[bin]**, not a per-mission setting.
+
+**Strategic attacks (type 1: Str01 AA, Str02 AB, Str03 AC; goal 12, reserve 5 / 6 / 7)** **[bin]**:
+their `CheckVictoryCondition` never returns 1; they end on coats of arms. `WinBlazon` #178
+(`0x5795c0`): the bonus must be live (`+0x12`, else script error), `+0x12 = 0`, campaign value 3 +=
+`+0xae`; if the current mission's type is 1 and value 3 ≥ its `+0x68` → `FUN_004e3220(1)`; then (unless
+`DAT_006c05c4`) `FUN_0050ed40()` and `FUN_00514730(0, 0, 0, 0)`, whose mission branch (`+0x5a == 0`)
+for type 1 calls `FUN_005cc900(0)` and repeats the goal test. `LoseBlazon` #179 (`0x5796d0`): only
+on a taken bonus (`+0x12 == 0`): `+0x12 = 1`, value 3 −= `+0xae` (`FUN_00450be0`); it never clears
+`+0x4a50`. At the tally, `FUN_00514730(…, 1)` sets value 3 to 0 once the goal is reached. The levels
+hold coats worth exactly 12 (Str01 9 shields 2+1+2+2+1+1+1+1+1, Str02 6 shields 3+2+1+2+3+1, Str03 12
+× 1) **[obs]**, so the level must win the `reserve` share on top of the map's `goal − reserve`.
+Losing = the usual mission failure (party down, `+0x4a54`) → `FUN_00456540(0)` strategic loss.
+
+Engine **[eng]**: `GameFlow::check_blazon_victory` (game.rs), called once per tick from `main.rs`
+after the script tick: when the level's net coats (`game::level_coats`, #178 minus #179, bonus
+values) rise and the campaign's coats + level coats (`GameFlow::blazon_goal`) reach the goal of an
+`MissionType::Attack` mission, the script outcome becomes `Victory`; the existing end path then
+does the tally (`collect_mission_stats` +70 / +1000, `GameFlow::absorb_script` survivors and coats,
+`Campaign::complete` recruits, level +0x60, `strategic_mission_end` coats → 0). Outside the
+campaign the map share `goal − reserve` is assumed. The engine ends at once instead of asking the
+"leave now?" question (as for a script victory), so "keep playing after the victory" is not
+modelled. Tests: `game::tests::strategic_attacks_are_won_with_coats_of_arms`,
+`strategic_attacks_are_lost_when_the_party_is_down`, `coats_of_arms_victory_needs_the_goal`.
+`Finalize(0/1)` (audit B7) still needs a runtime entry point (WP-C) **[unk: engine]**.
+
 ## Campaign (`profile.cpf` section 5, `RHCampaign.cpp`)
 
 The mission table (63 records, compiled from `Missions.csv`; serializer `FUN_00566570`, layout in

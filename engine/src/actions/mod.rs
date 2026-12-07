@@ -424,6 +424,9 @@ pub struct Stimuli {
     /// Fighters that just entered melee exhaustion (`FUN_00481d40` → `EVENT-ADVERSARY-WEAK` 0x38).
     /// Unlike the other stimuli it persists until the AI reads it.
     pub exhausted: Vec<usize>,
+    /// (victim, shooter) of arrows that hit a character (`EVENT-GET-ARROW` 0x20, `0x4a69d9`);
+    /// not saved (a save between the hit and the next AI step loses it).
+    pub arrow_hits: Vec<(usize, usize)>,
 }
 
 /// Effect of an NPC action at its key frame.
@@ -5697,6 +5700,7 @@ impl Scene {
                 self.place_arrow(&p, tick);
                 i += 1;
             } else if hit && !self.is_down(p.target) {
+                self.actions.stimuli.arrow_hits.push((p.target, p.shooter));
                 let dmg = self.arrow_damage_of(p.shooter);
                 self.on_hit(
                     p.target,
@@ -6251,6 +6255,7 @@ impl Actions {
                 })
             })?,
             exhausted: r.vec(|r| r.usize())?,
+            arrow_hits: Vec::new(),
         };
         self.events = r.vec(read_action_event)?;
         self.purse = r.i32()?;

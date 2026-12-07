@@ -501,7 +501,7 @@ fn run_mission(gd: &GameData, mission: &str, seed: u64, ticks: u64, no_script: b
             let _ = rt.host.dialog_boxes.drain(..);
         }
 
-        scene.step(t);
+        rhviewer::script::runtime::step_scene(&mut scene, script.as_mut(), t);
         for ev in scene.drain_action_events() {
             let hero_idx = match ev {
                 rhviewer::actions::ActionEvent::Crouched { hero, .. }
@@ -557,7 +557,7 @@ fn run_mission(gd: &GameData, mission: &str, seed: u64, ticks: u64, no_script: b
 
         // Step any in-flight save/load comparison instance identically.
         if let Some(v) = pending_verify.as_mut() {
-            v.scene_b.step(t);
+            rhviewer::script::runtime::step_scene(&mut v.scene_b, v.script_b.as_mut(), t);
             let _ = v.scene_b.drain_action_events();
             sync_script_selection(&v.scene_b, &mut v.script_b, &v.session_b.selected_heroes, v.session_b.armed);
             if let Some(rt_b) = v.script_b.as_mut() {
@@ -1024,7 +1024,7 @@ fn campaign_mission(gd: &GameData, flow: &mut GameFlow, stem: &str, ticks: u64) 
     let limit = if epilogue { 25 * 600 } else { ticks };
     let mut ended = None;
     for t in 1..=limit {
-        scene.step(t);
+        rhviewer::script::runtime::step_scene(&mut scene, Some(&mut rt), t);
         let _ = scene.drain_action_events();
         while rt.tick <= t {
             rt.tick(&mut scene);

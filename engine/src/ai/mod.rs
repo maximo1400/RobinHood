@@ -11,6 +11,7 @@
 //! 2 WONDERING, 3 SEEKING, 4 ATTACKING; substates in [`sub`].
 
 pub mod ambush;
+pub mod filter;
 pub mod names;
 pub mod overlay;
 pub mod perception;
@@ -487,6 +488,18 @@ pub struct Ai {
     pub stupid_melee: bool,
     /// Soldier shield lines and archer cover (`ai::phalanx`, substates 0xb7–0xbc).
     pub phalanx: phalanx::Phalanx,
+    /// Script `FilterAIEvent` hook, installed by the script runtime for the duration of a step
+    /// ([`filter`]); transient.
+    pub filter: filter::FilterSlot,
+    /// Sprites whose script class defines `FilterAIEvent` (the `actor +0x100` test of
+    /// `0x410620` / `0x40dcb0`); refreshed by the script runtime every tick.
+    pub filtered: HashSet<usize>,
+    /// NPCs put in `(DEFAULT, SCRIPT-DRIVEN)` by `SetAIState(npc, 7)` (`0x575c80` →
+    /// `vfunc +0x10(1, 0xe)`): they stay in that substate, still perceiving, until an event or
+    /// `SetAIState(npc, 1)` moves them on **[bin; the idle hold is inf]**.
+    script_hold: HashSet<usize>,
+    /// NPCs already sent `EVENT-LOSE-CONSCIOUSNESS` for their current knock-out (transient).
+    unconscious: HashSet<usize>,
 }
 
 impl Default for Ai {
@@ -517,6 +530,10 @@ impl Default for Ai {
             ambush: BTreeMap::new(),
             stupid_melee: false,
             phalanx: phalanx::Phalanx::default(),
+            filter: filter::FilterSlot::default(),
+            filtered: HashSet::new(),
+            script_hold: HashSet::new(),
+            unconscious: HashSet::new(),
         }
     }
 }
@@ -941,7 +958,10 @@ impl Ai {
                 }
                 continue;
             }
-            if self.npcs[i].sub == sub::SCRIPT_DRIVEN {
+            // `SetAIState(npc, 7)` keeps the NPC in SCRIPT-DRIVEN after the script lets go of it;
+            // any other SCRIPT-DRIVEN NPC was only locked and goes back to its route.
+            let held = self.npcs[i].sub == sub::SCRIPT_DRIVEN && self.script_hold.contains(&si);
+            if self.npcs[i].sub == sub::SCRIPT_DRIVEN && !held {
                 self.resume(scene, i);
             }
             // Scroll hand-over (`FUN_0048be40` `+0x500 != 0`: elements `0x7f` LockAI + `0x1b`
@@ -992,6 +1012,9 @@ impl Ai {
             }
             if self.perception {
                 self.perceive_foes(scene, i, tick);
+            }
+            if self.npcs[i].sub == sub::SCRIPT_DRIVEN && self.script_hold.contains(&si) {
+                continue; // waits for the script (`SetAIState` 7); events above still reach it
             }
             if scene.npc_busy(si) {
                 continue; // striking, shooting, kneeling: the action runs its course
@@ -1113,7 +1136,7 @@ impl Ai {
                     return;
                 }
                 if role == Role::Guard && shadow && !was_shadow {
-                    self.on_shadow(scene, i, hp, tick);
+                    self.on_shadow(scene, i, h, hp, tick);
                 }
                 let n = &mut self.npcs[i];
                 if input > 0.0 {
@@ -1138,7 +1161,7 @@ impl Ai {
                 return;
             }
             let me = self.point3(scene, self.npcs[i].sprite);
-            let mut heard: Option<(f32, Vec2)> = None;
+            let mut heard: Option<(f32, Vec2, usize)> = None;
             for &h in heroes {
                 let Some(m) = scene.sprites[h].motion.as_deref() else { continue };
                 let p = self.point3(scene, h);
@@ -1148,12 +1171,15 @@ impl Ai {
                 }
                 let s = perception::hear(me, p, r, 0.0);
                 if s > 0.0 && heard.is_none_or(|b| s > b.0) {
-                    heard = Some((s, m.pos));
+                    heard = Some((s, m.pos, h));
                 }
             }
             let rising = heard.is_some() && !self.npcs[i].heard;
             self.npcs[i].heard = heard.is_some();
-            if let Some((_, at)) = heard {
+            // `EVENT-HEAR` (2) through the script filter: a dropped one is not reacted to.
+            if let Some((_, at, h)) = heard
+                && self.allow(i, Some(h), filter::event::HEAR)
+            {
                 if rising && self.npcs[i].main <= WONDERING {
                     self.on_hear(scene, i, at, tick);
                 } else if self.npcs[i].main == SEEKING
@@ -1198,8 +1224,8 @@ impl Ai {
         }
     }
 
-    fn on_shadow(&mut self, scene: &mut Scene, i: usize, at: Vec2, tick: u64) {
-        if self.npcs[i].main != DEFAULT {
+    fn on_shadow(&mut self, scene: &mut Scene, i: usize, h: usize, at: Vec2, tick: u64) {
+        if self.npcs[i].main != DEFAULT || !self.allow(i, Some(h), filter::event::SEES_SHADOW) {
             return;
         }
         self.halt(scene, i);
@@ -1215,7 +1241,15 @@ impl Ai {
         self.set(i, SEEKING, sub::SEEKING_HEARDSTEPS_PRE_REACTIONTIME, tick + 60);
     }
 
+    /// `EVENT-VIEW` (0) of hero `h` for NPC `i`, through the script filter.
     fn on_view(&mut self, scene: &mut Scene, i: usize, h: usize, tick: u64) {
+        if self.allow(i, Some(h), filter::event::VIEW) {
+            self.engage(scene, i, h, tick);
+        }
+    }
+
+    /// React to hero `h` (seen, or striking this NPC): civilians admire, guards attack.
+    fn engage(&mut self, scene: &mut Scene, i: usize, h: usize, tick: u64) {
         let hp = scene.sprites[h].motion.as_deref().map_or((0.0, 0.0), |m| m.pos);
         self.events.push(AiEvent::Detected { npc: i, hero: h });
         let me = self.pos(scene, i);
@@ -1268,6 +1302,10 @@ impl Ai {
             if !eligible || dist(self.pos(scene, j), origin) >= radius {
                 continue;
             }
+            let caller_sprite = self.npcs[caller].sprite;
+            if !self.allow(j, Some(caller_sprite), filter::event::CALL_LOOKTHERE) {
+                continue;
+            }
             self.halt(scene, j);
             self.face_point(scene, j, at);
             let o = &mut self.npcs[j];
@@ -1293,6 +1331,10 @@ impl Ai {
                 continue;
             }
             if self.npcs[i].squad.contains(&j) || dist(self.pos(scene, j), me) <= CALL_RADIUS {
+                let caller = self.npcs[i].sprite;
+                if !self.allow(j, Some(caller), filter::event::CALL_COMBAT_ALERT) {
+                    continue;
+                }
                 let os = self.npcs[j].sprite;
                 scene.npc_cancel_glance(os);
                 self.release_seek_sprite(os);
@@ -1329,6 +1371,9 @@ impl Ai {
             }
             if self.visibility(scene, i, o.sprite) > 0.0 {
                 let at = if o.last_seen != (0.0, 0.0) { o.last_seen } else { self.pos(scene, j) };
+                if !self.allow(i, Some(o.sprite), filter::event::SEESFRIENDINTROUBLE) {
+                    return;
+                }
                 self.halt(scene, i);
                 self.face_point(scene, i, at);
                 let n = &mut self.npcs[i];
@@ -1372,9 +1417,27 @@ impl Ai {
                 self.events.push(AiEvent::AdversaryWeak { npc: si, target: weak });
             }
         }
+        // `EVENT-GET-ARROW` (0x20 → script 31): an arrow hit a human (`0x4a69d9`, source kind 2 so
+        // P0 = 0); H05's crossbowmen start the "FuiteGuy" scene from it. The engine has no other
+        // reaction to it **[bin]**.
+        for &(victim, _) in &st.arrow_hits {
+            if let Some(i) = self.npc_of(victim) {
+                self.allow(i, None, filter::event::GET_ARROW);
+            }
+        }
+        self.unconscious.retain(|s| scene.actions.npcs.get(s).is_some_and(|n| matches!(n.state, crate::actions::NpcState::KnockedOut { .. })));
         for (victim, source) in st.hits {
-            // A surviving, conscious soldier struck by a hero fights back at once (`EVENT-GOTHIT`).
-            let (Some(i), Some(src)) = (self.npc_of(victim), source) else { continue };
+            let Some(i) = self.npc_of(victim) else { continue };
+            // Every blow reaches the victim's event entry (`EVENT-GOTHIT` 0x0e → script 13; Tac03's
+            // officer calls his reinforcements on it), a knock-out also `EVENT-LOSE-CONSCIOUSNESS`
+            // (0x0f → 14, S02 beggar killers); the filter runs before the lock tests of `0x410620`.
+            let hit_ok = self.allow(i, source, filter::event::GOTHIT);
+            let ko = scene.actions.npcs.get(&victim).is_some_and(|n| matches!(n.state, crate::actions::NpcState::KnockedOut { .. }));
+            if ko && self.unconscious.insert(victim) {
+                self.allow(i, source, filter::event::LOSE_CONSCIOUSNESS);
+            }
+            // A surviving, conscious soldier struck by a hero fights back at once.
+            let Some(src) = source.filter(|_| hit_ok) else { continue };
             let n = &self.npcs[i];
             if n.role == Role::Guard
                 && (n.locks & LockOwner::Script as u8 == 0)
@@ -1383,7 +1446,7 @@ impl Ai {
                 && scene.actions.heroes.contains_key(&src)
             {
                 if n.main != ATTACKING {
-                    self.on_view(scene, i, src, tick);
+                    self.engage(scene, i, src, tick);
                 } else if n.target != Some(src) {
                     // Flanked while already attacking another hero: switch to the attacker if our
                     // current target is lost or farther away.
@@ -1414,6 +1477,11 @@ impl Ai {
                 if perception::hear(me, [pos.0, pos.1, me[2]], radius, 0.0) <= 0.0 {
                     continue;
                 }
+                let from = (src < scene.sprites.len()).then_some(src);
+                if !self.allow(i, from, filter::event::HEAR) {
+                    continue;
+                }
+                let n = &self.npcs[i];
                 match (n.role, n.main) {
                     // Loud combat clash (`NoiseKind::Sword`, 200 px): run to reinforce **[inf]**.
                     (Role::Guard, m)
@@ -1487,6 +1555,11 @@ impl Ai {
                     }
                 }
                 let main = n.main;
+                let ev = if h.kind == HeardKind::Apple { filter::event::APPLE } else { filter::event::HEAR };
+                let from = (h.source < scene.sprites.len()).then_some(h.source);
+                if !matches!(h.kind, HeardKind::Whistle | HeardKind::Purse | HeardKind::Apple) || !self.allow(i, from, ev) {
+                    continue;
+                }
                 let (state, s, ticks) = match h.kind {
                     // `FUN_00433830`: hearing type 10 → (3, 0x52 SEEKING-JUST-WATCHING), 60 ticks [C].
                     HeardKind::Whistle if main < ATTACKING => (SEEKING, sub::SEEKING_JUST_WATCHING, 60),
@@ -1544,6 +1617,12 @@ impl Ai {
         let n = &mut self.npcs[i];
         n.body_meter = 0.0;
         n.known.push(b);
+        // `EVENT-SEESBODY` (9) through the script filter (S02 `Soldat_tour_ouest__1` drops it):
+        // a dropped sighting is forgotten for this body **[inf]**.
+        if !self.allow(i, Some(b), filter::event::SEESBODY) {
+            return;
+        }
+        let n = &mut self.npcs[i];
         n.body = Some(b);
         let bp = scene.feet_of(b);
         self.halt(scene, i);
@@ -1804,8 +1883,114 @@ impl Ai {
     // ------------------------------------------------------------------ behaviour
 
     fn set(&mut self, i: usize, main: u8, s: u8, until: u64) {
+        let si = self.npcs[i].sprite;
+        if s != sub::SCRIPT_DRIVEN {
+            self.script_hold.remove(&si);
+        }
+        if self.filtered.contains(&si) {
+            // Swordfight entry / exit (`EVENT-ENTER-SWORDFIGHT` 0x17 / `QUIT` 0x18, P0 = the
+            // opponent): the engine has no separate event, so the substate switch stands for it
+            // and the verdict is not used **[inf]**.
+            let (old, target) = (self.npcs[i].sub, self.npcs[i].target);
+            if s == sub::SWORDFIGHT && old != sub::SWORDFIGHT {
+                self.allow(i, target, filter::event::ENTER_SWORDFIGHT);
+            } else if old == sub::SWORDFIGHT && s != sub::SWORDFIGHT {
+                self.allow(i, target, filter::event::QUIT_SWORDFIGHT);
+            }
+            self.notify_state(i, main);
+        }
         let n = &mut self.npcs[i];
         (n.main, n.sub, n.until) = (main, s, until);
+    }
+
+    /// `FilterAIEvent` verdict for internal event `ev` reaching NPC `i` from sprite `src`
+    /// (`0x410620` → `FUN_004032a0`, [`filter`]): `true` when the NPC has no filter.
+    pub(crate) fn allow(&mut self, i: usize, src: Option<usize>, ev: u8) -> bool {
+        let si = self.npcs[i].sprite;
+        if !self.filtered.contains(&si) {
+            return true;
+        }
+        match self.filter.0.as_mut() {
+            Some(f) => f.filter(si, src, filter::script_code(ev)),
+            None => true,
+        }
+    }
+
+    /// Main-state notification `100 + main` (`FUN_0040dcb0` `0x40ddc4`): P0 = the NPC for mains
+    /// 0–3, its target for 4–6; the verdict is ignored **[bin]**. Sent before the state is stored,
+    /// so `GetAIState` in the handler still reads the previous one.
+    fn notify_state(&mut self, i: usize, main: u8) {
+        let si = self.npcs[i].sprite;
+        if !self.filtered.contains(&si) {
+            return;
+        }
+        let src = if main <= SEEKING { Some(si) } else { self.npcs[i].target };
+        if let Some(f) = self.filter.0.as_mut() {
+            f.filter(si, src, filter::state_code(main));
+        }
+    }
+
+    /// Script `SetAIState(npc, state)` (#125, `FUN_00575c80`) **[bin]** on a human NPC (type
+    /// `& 0xf == 4`):
+    /// - 1 → `FUN_004169c0(1, 0)`: `EVENT-RETURN-TO-DUTY` (0x15) through the event entry, back
+    ///   to the route / post (calm);
+    /// - 3 → soldiers only (`& 0x1f == 0x14`): `FUN_004169c0(3, 0)`, a seek search of radius 300
+    ///   around itself (`FUN_0043a220(…, 300, …, 666)`);
+    /// - 5 → `FUN_004169c0(6, 0)`: flee (`FUN_004132d0(7, 0, 2)`);
+    /// - 7 → `vfunc +0x10(1, 0xe)`: `(DEFAULT, SCRIPT-DRIVEN)`, the NPC waits for the script;
+    /// - 0, 2, 4, 6 and anything else are script errors (`false`).
+    ///
+    /// The NPC stops where it is on 7 **[inf]**.
+    pub fn script_set_state(&mut self, scene: &mut Scene, sprite: usize, state: i32, tick: u64) -> bool {
+        let Some(i) = self.npc_of(sprite) else { return false };
+        match state {
+            1 => {
+                self.script_hold.remove(&sprite);
+                if self.allow(i, None, 0x15) && !self.npcs[i].locked {
+                    self.resume(scene, i);
+                }
+                true
+            }
+            3 if self.npcs[i].role != Role::Civilian => {
+                self.script_hold.remove(&sprite);
+                let here = self.pos(scene, i);
+                self.release_seek_sprite(sprite);
+                let n = &mut self.npcs[i];
+                (n.last_seen, n.body, n.body_meter, n.noise, n.head, n.prog) = (here, None, 0.0, false, 0.0, VecDeque::new());
+                self.set(i, SEEKING, sub::SEEKPOINT, u64::MAX);
+                self.start_seek_search(scene, i, here, BODY_SEARCH_RADIUS, tick);
+                true
+            }
+            5 => {
+                self.script_hold.remove(&sprite);
+                if self.npcs[i].last_seen == (0.0, 0.0) {
+                    self.npcs[i].last_seen = self.pos(scene, i);
+                }
+                self.flee(scene, i, tick);
+                true
+            }
+            7 => {
+                self.release_seek_sprite(sprite);
+                self.halt(scene, i);
+                let n = &mut self.npcs[i];
+                (n.prog, n.goal, n.tracking, n.head, n.target) = (VecDeque::new(), None, false, 0.0, None);
+                self.set(i, DEFAULT, sub::SCRIPT_DRIVEN, u64::MAX);
+                self.script_hold.insert(sprite);
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// NPCs held in `SCRIPT-DRIVEN` by `SetAIState(npc, 7)` (save state).
+    pub fn script_hold_entries(&self) -> Vec<usize> {
+        let mut v: Vec<usize> = self.script_hold.iter().copied().collect();
+        v.sort_unstable();
+        v
+    }
+
+    pub fn restore_script_hold(&mut self, sprites: Vec<usize>) {
+        self.script_hold = sprites.into_iter().collect();
     }
 
     fn behave(&mut self, scene: &mut Scene, i: usize, tick: u64) {
@@ -3245,7 +3430,9 @@ impl Ai {
     /// Back to the patrol route (or the post).
     fn resume(&mut self, scene: &mut Scene, i: usize) {
         let si = self.npcs[i].sprite;
+        self.script_hold.remove(&si);
         self.release_seek_sprite(si);
+        self.notify_state(i, DEFAULT);
         let n = &mut self.npcs[i];
         (n.main, n.head, n.tracking, n.target, n.goal, n.until, n.body, n.body_meter, n.noise) =
             (DEFAULT, 0.0, false, None, None, 0, None, 0.0, false);

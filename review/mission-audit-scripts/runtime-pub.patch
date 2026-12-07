@@ -1,0 +1,33 @@
+--- /home/max/Projects/RobinHood/engine/src/script/runtime.rs	2026-12-07 18:15:11.609816046 -0300
++++ engine/src/script/runtime.rs	2026-12-07 18:36:17.409092462 -0300
+@@ -103,14 +103,14 @@
+     pub popup_auto_close: Option<u64>,
+     /// Handler calls made (for statistics).
+     pub handler_calls: u64,
+-    startup: Option<usize>,
++    pub startup: Option<usize>,
+     /// Script class bound to each entity.
+-    entity_class: Vec<Option<usize>>,
++    pub entity_class: Vec<Option<usize>>,
+     /// (location index, class) of script sectors with a class.
+-    zones: Vec<(usize, usize)>,
++    pub zones: Vec<(usize, usize)>,
+     occupancy: Vec<BTreeSet<usize>>,
+     /// Script class of RAIL waypoints with a script name (`<path>__<wp>___<id>`): (path, waypoint) → class.
+-    waypoints: HashMap<(usize, usize), usize>,
++    pub waypoints: HashMap<(usize, usize), usize>,
+     popup_shown: Option<(u64, u64)>,
+     started: bool,
+     /// Last action id seen per entity for `ActionChange` (`None` = not sampled yet).
+@@ -221,6 +221,11 @@
+ 
+     /// An actor reached waypoint `wp` of RAIL path `path`: runs that waypoint's `ReachPoint(actor)`
+     /// if it has a script (for the patrol / AI code; `FUN_004105e7` / `FUN_004ac036` call sites).
++    pub fn occupancy_contains(&self, loc: usize, sprite: usize) -> bool {
++        let Some(e) = self.host.world.entity_of_sprite(sprite) else { return false };
++        self.zones.iter().position(|z| z.0 == loc).is_some_and(|z| self.occupancy[z].contains(&e))
++    }
++
+     pub fn reach_point(&mut self, path: usize, wp: usize, actor: usize) -> Option<Value> {
+         let ci = *self.waypoints.get(&(path, wp))?;
+         let r = self.call(ci, "ReachPoint", &[handle(tag::ACTOR, actor) as i32], Some(actor));

@@ -139,6 +139,9 @@ pub struct GameFlow {
     epilogue_locked: bool,
     /// Coats of arms (`WinBlazon`, #178) of the running mission already added to the campaign.
     blazons_taken: usize,
+    /// Coats of arms of the running level at the last [`Self::check_blazon_victory`]: only a new
+    /// `WinBlazon` checks the goal (`0x5795c0`).
+    blazons_checked: usize,
     /// Mission relics (static `ZORG` bonus indices) already pushed onto `Campaign::relics`.
     relics_taken: Vec<usize>,
     /// Mission save slot being loaded: its campaign sidecar is applied by [`Self::save_loaded`].
@@ -180,6 +183,7 @@ impl GameFlow {
             campaign_dirty: false,
             epilogue_locked: false,
             blazons_taken: 0,
+            blazons_checked: 0,
             relics_taken: Vec::new(),
             loading_slot: None,
             save_sidecars: true,
@@ -825,21 +829,7 @@ impl GameFlow {
         c.survivors = survivors;
         // Coats of arms won in the level: `WinBlazon` #178 adds the bonus' `+0xae` value to campaign
         // value 3 (`0x5795c0`: `FUN_00450b60(3, +0xae)`), `LoseBlazon` #179 takes it back **[bin]**.
-        let won: usize = rt
-            .host
-            .blazons
-            .iter()
-            .filter(|&(_, &v)| v)
-            .map(|(&e, _)| {
-                rt.host
-                    .world
-                    .entities
-                    .get(e)
-                    .filter(|ent| ent.kind == crate::script::world::EntityKind::Bonus)
-                    .and_then(|ent| scene.world.bonuses.bonuses.get(ent.slot))
-                    .map_or(1, |b| usize::from(b.value))
-            })
-            .sum();
+        let won = level_coats(rt, scene);
         c.blazons += i32::try_from(won.saturating_sub(self.blazons_taken)).unwrap_or(0);
         self.blazons_taken = won;
         // Relics picked up (`0x497ade` → `FUN_00456af0`: pushed onto `campaign+0x84`) **[bin]**.
@@ -862,6 +852,54 @@ impl GameFlow {
         };
     }
 
+    /// Coats of arms of an attack mission (type 1, Str01–Str03): `(goal, value 3 now)`, `None` for
+    /// any other mission. Campaign value 3 is the campaign's coats plus those won in the level and
+    /// not yet absorbed. Outside the campaign (mission select, `--mission`) the map's share
+    /// (`goal − reserve`) stands in for the coats bought / sent before the attack, so the level
+    /// itself must win the last `reserve` coats as in a campaign run **[eng]**.
+    pub fn blazon_goal(&self, level_coats: usize) -> Option<(i32, i32)> {
+        let stem = self.mission.as_deref()?;
+        let c = self.campaign.as_ref()?;
+        let m = c.missions.iter().find(|m| m.file.eq_ignore_ascii_case(stem))?;
+        if m.kind != crate::campaign::MissionType::Attack {
+            return None;
+        }
+        let won = i32::try_from(level_coats).unwrap_or(i32::MAX / 2);
+        let base = if self.in_campaign {
+            c.blazons - i32::try_from(self.blazons_taken).unwrap_or(0)
+        } else {
+            m.strategy.fillable()
+        };
+        Some((i32::from(m.strategy.goal), base + won))
+    }
+
+    /// Attack missions are won with coats of arms, not by `CheckVictoryCondition` (it returns 0 in
+    /// Str01–Str03). `WinBlazon` #178 (`0x5795c0`) adds the bonus value to campaign value 3 and,
+    /// when the current mission's type (`+0x34`) is 1 and value 3 reaches its `+0x68` goal, calls
+    /// `FUN_004e3220(1)`, the same victory as a script result of 1 (`0x4c7243`); `FUN_00514730(0,
+    /// 0, 0, 0)` right after repeats the test **[bin]**. Call once per tick after the script tick:
+    /// a new coat that reaches the goal sets the script outcome to victory. `LoseBlazon` #179
+    /// (`0x5796d0`) only lowers value 3 and never takes a victory back **[bin]**.
+    ///
+    /// Game.exe then asks "You've won the mission. Do you want to leave now?" (`Level.res TEXT
+    /// 0xf443b[0xeb]`, popup button message `0x2a` → `FUN_004e3260`, `0x4dcd0a`); the engine ends at
+    /// once, as it does for a script victory **[eng]**.
+    pub fn check_blazon_victory(&mut self, rt: &mut ScriptRuntime, scene: &Scene) -> bool {
+        let won = level_coats(rt, scene);
+        let new = won > self.blazons_checked;
+        self.blazons_checked = won;
+        if !new || rt.host.outcome.is_some() || self.in_hq() {
+            return false;
+        }
+        match self.blazon_goal(won) {
+            Some((goal, value)) if value >= goal => {
+                rt.host.outcome = Some(Outcome::Victory);
+                true
+            }
+            _ => false,
+        }
+    }
+
     /// Start `stem` (from mission select, `--mission` or the campaign): load it, briefing first.
     pub fn start_mission(&mut self, stem: &str, in_campaign: bool) -> Command {
         self.mission = Some(stem.to_string());
@@ -869,6 +907,7 @@ impl GameFlow {
         self.mission_start = self.campaign.clone().filter(|_| in_campaign);
         self.epilogue_locked = false;
         self.blazons_taken = 0;
+        self.blazons_checked = 0;
         self.relics_taken.clear();
         self.outcome_page = OutcomePage::Debrief;
         self.mission_stats = None;
@@ -967,6 +1006,7 @@ impl GameFlow {
     /// Update state after a mid-mission save was loaded successfully.
     pub fn save_loaded(&mut self, mission: String, in_campaign: bool) {
         self.blazons_taken = 0;
+        self.blazons_checked = 0;
         self.relics_taken.clear();
         // The save's own campaign (sidecar, as the original's mission save holds `Campaign.bck` and
         // the live campaign, `FUN_00511340`) replaces the current one.
@@ -1069,6 +1109,10 @@ impl GameFlow {
     ) -> Vec<usize> {
         if self.state != State::Playing {
             return Vec::new();
+        }
+        if let Some(rt) = rt.as_deref_mut() {
+            // End tally `FUN_004c6ef0`: `Finalize(0)` won / `Finalize(1)` lost (audit B7) [bin].
+            rt.finalize(i32::from(outcome != Outcome::Victory));
         }
         let restored: Vec<usize> = scene.world.bonuses.lucky.iter().copied().collect();
         if !restored.is_empty() {
@@ -1378,6 +1422,25 @@ pub fn outcome_text(sys: &TextSystem, mission: &str, outcome: Outcome) -> Option
 }
 
 /// Script entity of hero sprite `h`, if the script runs.
+/// Coats of arms won in the running level (`WinBlazon` #178 minus `LoseBlazon` #179), each worth
+/// its bonus' `+0xae` value (1 when the actor is not a bonus) **[bin]**.
+pub fn level_coats(rt: &ScriptRuntime, scene: &Scene) -> usize {
+    rt.host
+        .blazons
+        .iter()
+        .filter(|&(_, &v)| v)
+        .map(|(&e, _)| {
+            rt.host
+                .world
+                .entities
+                .get(e)
+                .filter(|ent| ent.kind == crate::script::world::EntityKind::Bonus)
+                .and_then(|ent| scene.world.bonuses.bonuses.get(ent.slot))
+                .map_or(1, |b| usize::from(b.value))
+        })
+        .sum()
+}
+
 fn hero_entity(rt: &ScriptRuntime, h: usize) -> Option<&crate::script::world::Entity> {
     rt.host.world.entities.iter().find(|e| e.sprite == Some(h))
 }
@@ -3606,6 +3669,191 @@ mod tests {
                 rt.apply(&mut scene);
             }
             assert!(!scene.sprites[h].hidden, "{stem}: start hero {} hidden after the first ticks", scene.sprites[h].label);
+        }
+    }
+
+    /// Shield bonuses (`BONUS_Shield`) of the level's script world, with their `+0xae` value.
+    fn level_shields(scene: &Scene, rt: &ScriptRuntime) -> Vec<(usize, u16)> {
+        rt.host
+            .world
+            .entities
+            .iter()
+            .enumerate()
+            .filter(|(_, e)| e.kind == crate::script::world::EntityKind::Bonus)
+            .filter_map(|(i, e)| scene.world.bonuses.bonuses.get(e.slot).map(|b| (i, b.kind, b.value)))
+            .filter(|&(_, k, _)| k == crate::world::bonuses::SHIELD_BONUS_KIND)
+            .map(|(i, _, v)| (i, v))
+            .collect()
+    }
+
+    /// A campaign at the attack `id`, its map share of coats (`goal − reserve`) filled, launched.
+    fn attack_flow(gd: &crate::gamedata::GameData, id: &str) -> (GameFlow, usize) {
+        let mut c = Campaign::load(gd, 1).unwrap();
+        c.random_appearance = false;
+        c.refresh();
+        let idx = c.missions.iter().position(|m| m.id == id).unwrap();
+        if !c.offer.contains(&idx) {
+            c.offer.push(idx);
+        }
+        c.strategic = Some(id.to_string());
+        c.blazons = c.missions[idx].strategy.fillable();
+        assert!(c.choose(idx, true));
+        let mut f = GameFlow::new(Some(c));
+        f.cinematics = false;
+        f.save_sidecars = false;
+        let stem = f.campaign.as_ref().unwrap().missions[idx].file.clone();
+        assert_eq!(f.advance_campaign(), Command::Load(stem));
+        f.briefing_closed();
+        assert_eq!(f.state, State::Playing);
+        (f, idx)
+    }
+
+    fn load_attack(gd: &crate::gamedata::GameData, f: &GameFlow) -> (Scene, ScriptRuntime) {
+        let stem = f.mission.clone().unwrap();
+        let team = f.team_for_load(&stem);
+        let mut scene = Scene::load_with_team(gd, &stem, team.as_deref()).unwrap();
+        f.apply_campaign_to_scene(&mut scene);
+        let mut rt = ScriptRuntime::load(gd, &scene).unwrap().unwrap();
+        f.link_script(&mut rt);
+        rt.start(&scene);
+        (scene, rt)
+    }
+
+    /// B1: Str01–Str03 (attack missions, type 1) are won with coats of arms: `WinBlazon` →
+    /// `FUN_004e3220(1)` once campaign value 3 reaches the mission's goal (`0x5795c0`), never by
+    /// `CheckVictoryCondition` (always 0). The victory feeds the campaign through the usual
+    /// `FUN_004e3260` tally (recruits, +1000, coats back to 0, strategic level +0x60).
+    #[test]
+    fn strategic_attacks_are_won_with_coats_of_arms() {
+        let Some(gd) = crate::gamedata::test_game_data() else {
+            return;
+        };
+        for (id, stem) in [("AA", "Str01_Lin_EC"), ("AB", "Str02_Der_MP"), ("AC", "Str03_Yor_MK")] {
+            let (mut f, idx) = attack_flow(&gd, id);
+            assert_eq!(f.mission.as_deref(), Some(stem));
+            let m = f.campaign.as_ref().unwrap().missions[idx].clone();
+            assert_eq!(m.kind, MissionType::Attack);
+            let (mut scene, mut rt) = load_attack(&gd, &f);
+            // The script alone never ends the mission.
+            for t in 1..=25 * 30 {
+                scene.step(t);
+                let _ = scene.drain_action_events();
+                while rt.tick <= t {
+                    rt.tick(&mut scene);
+                }
+            }
+            assert_eq!(rt.outcome(), None, "{stem}: CheckVictoryCondition ended the attack");
+            assert!(!f.check_blazon_victory(&mut rt, &scene));
+            // The script's own coats may already be counted; start from none won.
+            rt.host.blazons.clear();
+            f.check_blazon_victory(&mut rt, &scene);
+            let shields = level_shields(&scene, &rt);
+            let total: i32 = shields.iter().map(|&(_, v)| i32::from(v)).sum();
+            assert!(total >= i32::from(m.strategy.reserve), "{stem}: the level cannot win its {} reserve coats", m.strategy.reserve);
+            let need = i32::from(m.strategy.reserve);
+            let mut won = 0;
+            let mut ended = false;
+            for &(e, v) in &shields {
+                // `LoseBlazon` on a coat never won changes nothing.
+                rt.host.blazons.insert(e, false);
+                assert!(!f.check_blazon_victory(&mut rt, &scene));
+                rt.host.blazons.insert(e, true);
+                won += i32::from(v);
+                let now = f.check_blazon_victory(&mut rt, &scene);
+                assert_eq!(now, won >= need, "{stem}: {won}/{need} coats won");
+                if now {
+                    assert_eq!(rt.outcome(), Some(Outcome::Victory));
+                    ended = true;
+                    break;
+                }
+            }
+            assert!(ended, "{stem}: no victory with every coat won");
+            let level_before = f.campaign.as_ref().unwrap().level;
+            f.finish_mission(&mut scene, Some(&mut rt), Outcome::Victory);
+            assert_eq!(f.state, State::Outcome(Outcome::Victory));
+            let stats = f.mission_stats.as_ref().unwrap();
+            assert!(stats.mission_score >= crate::ui::stats::SCORE_MISSION_WIN_BONUS, "{stem}: +1000 for a won attack");
+            let c = f.campaign.as_ref().unwrap();
+            assert!(c.done.contains(id), "{stem}: victory not recorded");
+            assert!(!c.defeated.contains(id));
+            assert_eq!(c.blazons, 0, "{stem}: the attack's coats are spent (`FUN_00514730(0,0,0,1)`)");
+            let lv = m.level_change[0];
+            assert_eq!(c.level, if lv == 0xff { level_before } else { Some(lv) }, "{stem}: strategic level on victory");
+            assert!(f.has_next());
+        }
+    }
+
+    /// B1: below the goal the attack goes on; standalone (mission select) the map's share stands
+    /// in for the coats the campaign would bring **[eng]**; LoseBlazon never takes a victory back.
+    #[test]
+    fn coats_of_arms_victory_needs_the_goal() {
+        let Some(gd) = crate::gamedata::test_game_data() else {
+            return;
+        };
+        let mut c = Campaign::load(&gd, 1).unwrap();
+        c.random_appearance = false;
+        let mut f = GameFlow::new(Some(c));
+        f.cinematics = false;
+        f.save_sidecars = false;
+        assert_eq!(f.start_mission("Str02_Der_MP", false), Command::Load("Str02_Der_MP".into()));
+        f.briefing_closed();
+        let scene = Scene::load(&gd, "Str02_Der_MP").unwrap();
+        let mut rt = ScriptRuntime::load(&gd, &scene).unwrap().unwrap();
+        let shields = level_shields(&scene, &rt);
+        let m = f.campaign.as_ref().unwrap().by_id("AB").unwrap().clone();
+        assert_eq!(f.blazon_goal(0), Some((i32::from(m.strategy.goal), m.strategy.fillable())));
+        let mut won = 0;
+        for &(e, v) in &shields {
+            if won + i32::from(v) >= i32::from(m.strategy.reserve) {
+                break;
+            }
+            rt.host.blazons.insert(e, true);
+            won += i32::from(v);
+            assert!(!f.check_blazon_victory(&mut rt, &scene));
+        }
+        assert_eq!(rt.outcome(), None);
+        // Losing one back, then winning the rest: the victory comes with the coat that reaches it.
+        let (first, _) = shields[0];
+        rt.host.blazons.insert(first, false);
+        assert!(!f.check_blazon_victory(&mut rt, &scene));
+        for &(e, _) in &shields {
+            rt.host.blazons.insert(e, true);
+        }
+        assert!(f.check_blazon_victory(&mut rt, &scene));
+        assert_eq!(rt.outcome(), Some(Outcome::Victory));
+        rt.host.blazons.insert(first, false);
+        assert!(!f.check_blazon_victory(&mut rt, &scene));
+        assert_eq!(rt.outcome(), Some(Outcome::Victory));
+        // Story / tactical missions never end on coats.
+        f.start_mission("H01_Lin_VL", false);
+        assert_eq!(f.blazon_goal(99), None);
+    }
+
+    /// B1: an attack is lost when the party is down (`FUN_004c6ef0` `0x4c72bd` → `FUN_004e3260`
+    /// with `+0x4a50 == 0` → `+0x4a54`, result 3): a strategic loss (`FUN_00456540(0)`), the
+    /// coats of arms gone, "Return to Sherwood" offered.
+    #[test]
+    fn strategic_attacks_are_lost_when_the_party_is_down() {
+        let Some(gd) = crate::gamedata::test_game_data() else {
+            return;
+        };
+        for (id, stem) in [("AA", "Str01_Lin_EC"), ("AB", "Str02_Der_MP"), ("AC", "Str03_Yor_MK")] {
+            let (mut f, _) = attack_flow(&gd, id);
+            let (mut scene, mut rt) = load_attack(&gd, &f);
+            assert!(!party_down(&scene, Some(&rt)), "{stem}: party down at start");
+            for hero in scene.actions.heroes.values_mut() {
+                hero.health = 0;
+            }
+            assert!(party_down(&scene, Some(&rt)), "{stem}: party not down");
+            assert!(!f.check_blazon_victory(&mut rt, &scene));
+            f.finish_mission(&mut scene, Some(&mut rt), Outcome::Defeat);
+            assert_eq!(f.state, State::Outcome(Outcome::Defeat));
+            assert_eq!(f.mission_stats.as_ref().unwrap().new_men_recruited, 0);
+            let c = f.campaign.as_ref().unwrap();
+            assert!(c.defeated.contains(id), "{stem}: strategic loss not recorded");
+            assert!(!c.done.contains(id));
+            assert_eq!(c.blazons, 0, "{stem}: coats of arms kept after a lost attack");
+            assert_eq!(f.outcome_choices(), vec![OutcomeChoice::Next, OutcomeChoice::Retry, OutcomeChoice::Menu]);
         }
     }
 }

@@ -54,8 +54,10 @@ Mission tick counter `T` (`engine+0x4a94`, one per 40 ms tick, incremented after
 - `T % 25 == 0`: `StartUp.Hourglass(T / 25)` — the parameter is **seconds since mission start**.
 - In the same branch, when `(T/25) % 3 == 0` or the flag `engine+0x4a56` is set (native #29
   `SetMissionEndFlag` sets it, so it means "check now"): flag cleared, then
-  `r = StartUp.CheckVictoryCondition(T / 25)`; `r == 1` → victory (`FUN_004e3220`), `r == 2` →
-  defeat (`FUN_004e3260`). So the int parameter is also the second count.
+  `r = StartUp.CheckVictoryCondition(T / 25)`; `r == 1` → victory (`FUN_004e3220`, only while
+  `+0x4a50 == 0`), `r == 2` → mission end (`FUN_004e3260`: a defeat unless the victory flag
+  `+0x4a50` is already set). So the int parameter is also the second count. Attack missions
+  (Str01–03) win through `WinBlazon` instead; see `game-flow.md` "Mission end" [bin].
 - Scripting is skipped entirely when `0x6c0691 != 1` (scripts disabled).
 - Object `Hourglass()` (`FUN_004b9f40`): per object while active (+0x12) and scripted (+0x158), its own
   counter +0x168 reaches 25 → call, reset. The runtime calls it on the global 25-tick boundary.
@@ -203,6 +205,35 @@ patch on/off, door state and cart positions back, so the query natives see the s
   audio layer (not consumed by the game loop yet). `GetSoundSource` returns `FUN_005b4e00(i)` [O].
 - #172 / #173 / #261 return `EngineHost::campaign_current` / `game_flag_57` / `campaign_flag_1c0`
   (default 0; the campaign shell should set them). #139 stores `engine+0x4d84`. #162 DebugPrint → diag.
+
+## AI event filter, SetAIState, PC-action tests, Finalize (audit B2–B7)
+- **`FilterAIEvent(P0, code)`** [bin]: `FUN_004032a0`, called by the AI event entry `FUN_00410620`
+  (`0x4108bc`) first, before the lock/net/wasp pre-filters, when `actor+0x100 && DAT_006c0691`.
+  A return of 0 drops the event (`FUN_00422b70(1,0)`). P0 = the source actor only when the event
+  source kind `+0x1c` is 3, else 0. Code table: 0–7 = id; 8 → −2 (not sent); 0x09–0x23 and
+  0x31–0x35 → id−1; 0x24 → 0x24; 0x25–0x2d → id+2; 0x2e → 0x25; 0x2f → 0x26; 0x30 → 0x23; else −2.
+  Main-state changes (`FUN_0040dcb0`, also `0x434fc7`) send code 100+main before the store (return
+  ignored), P0 = the NPC (mains 0–3) or its target (4–6). `EVENT-GET-ARROW` 0x20 (code 31) is posted
+  at `0x4a69d9` when an arrow hits a human (source kind 2 → P0 = 0).
+  **[eng]** `ai::filter` (`EventFilter`, `script_code`), `Ai::allow` at each delivery,
+  `Ai::notify_state` in `Ai::set`; `script::runtime::step_scene` lends the VM + host to the AI for one
+  `Scene::step` (`ScriptFilter`), so filtering is synchronous like Game.exe. Callers of
+  `Scene::step` with a script (main.rs, rhsmoke) go through it.
+- **`SetAIState` #125** (`FUN_00575c80`) [bin]: humans only; 1 → RETURN-TO-DUTY (event 0x15),
+  3 → soldier seek search radius 300, 5 → flee, 7 → (DEFAULT, SCRIPT-DRIVEN 0xe); 0/2/4/6 → error,
+  returns 0. **[eng]** queued in `EngineHost::ai_state_writes`, applied by
+  `ScriptRuntime::apply_ai_state_writes` → `Ai::script_set_state`; state 7 is held (`Ai::script_hold`,
+  mission save v21) until state 1 or another main state.
+- **#210 / #253 / #255** [bin]: #210 `0x57a4c0` any PC with the action, no state test; #253 `0x57b800`
+  any PC with the action that is not out (`vfunc+0x48`) [inf: on the map, not dead, not KO] or the
+  `+0x4ec`/`+0xca9`/`FUN_00456ce0(+0x5fc)` branch [unk]; #255 `0x57a6d0` any PC with `+0x4e8`
+  (alive) [inf: on the map, not dead]. None tests `CharacterAvailable` (H10 duel fix).
+- **`Finalize(arg)`** (`FUN_00404480`) [bin]: from the end tally `FUN_004c6ef0`, `Finalize(0)` on a won
+  mission (`+0x4a52`, `0x4c7036`), `Finalize(1)` on a lost one (`+0x4a54`, `0x4c70c5`). **[eng]**
+  `ScriptRuntime::finalize` (once), called on a script defeat and from `GameFlow::finish_mission`.
+- **#27 `CompleteObjective`**: `UiEvent::ObjectiveDone` only on the transition to done **[eng]**.
+- `UnlockAI` **[eng]**: a character keeps its `scripted` hold until `release_idle_npcs` (after
+  `apply`), so `EnterGame` + `UnlockAI` in one tick hands the AI the entered position (Tac03).
 
 ## Native coverage
 248 of 265 natives are real (`host::is_real` = `!host::is_stub`), including Game.exe no-ops

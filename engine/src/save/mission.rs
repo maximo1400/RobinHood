@@ -25,7 +25,8 @@ pub const SAVE_MAGIC: &[u8; 6] = b"RHSAV\0";
 /// v18: soldier shield lines and archer cover (`ai::phalanx`).
 /// v19: wasp headings (`actions::items::Wasp::vel`).
 /// v20: script `ActionChange` last action id per entity (`ScriptRuntime` private state).
-pub const SAVE_VERSION: u16 = 20;
+/// v21: `SetAIState` 7 holds (`Ai::script_hold`) and the `Finalize` flag (`ScriptRuntime`).
+pub const SAVE_VERSION: u16 = 21;
 
 /// Lightweight metadata stored in the uncompressed save header for slot listings.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -631,6 +632,8 @@ fn write_ai(w: &mut BinWriter, ai: &crate::ai::Ai) {
     w.bool(ai.stupid_melee);
     // v18: phalanx links, slots and archer pairs (`ai::phalanx`).
     ai.phalanx.serialize(w);
+    // v21: NPCs held in SCRIPT-DRIVEN by `SetAIState(npc, 7)`.
+    w.vec(&ai.script_hold_entries(), |w, &s| w.usize(s));
 }
 
 fn read_ai(r: &mut BinReader<'_>, ai: &mut crate::ai::Ai) -> Result<()> {
@@ -699,7 +702,9 @@ fn read_ai(r: &mut BinReader<'_>, ai: &mut crate::ai::Ai) -> Result<()> {
     ai.deserialize_radio(r)?;
     ai.stupid_melee = r.bool()?;
     ai.phalanx = crate::ai::phalanx::Phalanx::restore(r)?;
+    let script_hold = r.vec(|r| r.usize())?;
     ai.rebuild_sprite_index();
+    ai.restore_script_hold(script_hold);
     ai.restore_strike_fatigue(strike_fatigue);
     ai.restore_invisible(invisible);
     ai.restore_turn_wait(turn_wait);

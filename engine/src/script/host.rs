@@ -107,6 +107,20 @@ pub enum Outcome {
     Defeat,
 }
 
+/// State test of the PC-list action natives (#210 / #253 / #255).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PcTest {
+    /// #210 `HasAnyPCAction` (`0x57a4c0`): no state test.
+    Any,
+    /// #253 (`0x57b800`): the PC is not out of action (`vfunc +0x48` false). The engine reads that
+    /// as on the map, not dead and not knocked out **[inf]**; the alternative branch for a PC that
+    /// is out (`+0x4ec` / `+0xca9` / `FUN_00456ce0(+0x5fc)`) is not modelled **[unk]**.
+    NotOut,
+    /// #255 (`0x57a6d0`): `+0x4e8 != 0`, the "alive" flag `game::party_down` reads [bin]; on the map
+    /// and not dead **[inf]**.
+    Alive,
+}
+
 pub struct EngineHost {
     pub world: World,
     pub camera: CameraState,
@@ -188,6 +202,9 @@ pub struct EngineHost {
     /// `SetProperty(actor, 2 | 3, v)` writes (life / concussion) for the runtime to push into the
     /// scene's combat state; drained every tick, so never saved.
     pub vital_writes: Vec<(usize, i32, i32)>,
+    /// `SetAIState(npc, state)` (#125) requests, applied to the AI by the runtime after the
+    /// handlers of the tick ran (`crate::ai::Ai::script_set_state`); transient.
+    pub ai_state_writes: Vec<(usize, i32)>,
     anim_replacements: BTreeMap<(usize, u16), u16>,
     carried_corpses: BTreeMap<usize, usize>,
     map_displayed: Option<i32>,
@@ -269,6 +286,7 @@ impl EngineHost {
             armed_pcs: 0,
             current_actions: BTreeMap::new(),
             vital_writes: Vec::new(),
+            ai_state_writes: Vec::new(),
             anim_replacements: BTreeMap::new(),
             carried_corpses: BTreeMap::new(),
             map_displayed: None,
@@ -360,6 +378,13 @@ impl EngineHost {
         unhandle(h, t).map_or(-1, |i| i as i32)
     }
 
+    /// Run native `index` with integer arguments (handles as their raw value). For tests.
+    #[cfg(test)]
+    pub fn call_native_for_test(&mut self, index: u16, args: &[i32]) -> i32 {
+        let a: Vec<NativeArg> = args.iter().map(|&v| NativeArg::Int(v)).collect();
+        self.dispatch(index, &a).as_i32()
+    }
+
     fn dispatch(&mut self, index: u16, a: &[NativeArg]) -> Value {
         let i = |n: usize| a.get(n).map_or(0, |v| v.as_i32());
         let h = |n: usize| a.get(n).map_or(0, |v| v.as_handle());
@@ -446,12 +471,19 @@ impl EngineHost {
                 Value::ZERO
             }
             27 => {
+                // Only the transition to done is reported: H02 and Str01 complete the same
+                // objective every second (review B6) **[eng]**.
                 let text = i(0);
-                match self.objectives.iter_mut().find(|o| o.text == text) {
-                    Some(o) => o.done = true,
-                    None => self.objectives.push(Objective { text, primary: false, done: true }),
+                let newly = match self.objectives.iter_mut().find(|o| o.text == text) {
+                    Some(o) => !std::mem::replace(&mut o.done, true),
+                    None => {
+                        self.objectives.push(Objective { text, primary: false, done: true });
+                        true
+                    }
+                };
+                if newly {
+                    self.ui_events.push(UiEvent::ObjectiveDone { text });
                 }
-                self.ui_events.push(UiEvent::ObjectiveDone { text });
                 Value::ZERO
             }
             28 => {
@@ -654,7 +686,7 @@ impl EngineHost {
             }
             123 => Value::from_bool(self.with_ent(h(0), "SetAlertState", |e| e.alert = i(1)).is_some()),
             124 => Value::from_i32(w.entity(h(0)).map_or(0, |e| e.alert)),
-            125 => Value::from_bool(self.with_ent(h(0), "SetAIState", |e| e.ai_state = i(1)).is_some()),
+            125 => Value::from_bool(self.set_ai_state(h(0), i(1))),
             126 => Value::from_i32(w.entity(h(0)).map_or(0, |e| e.ai_state)),
             // GetAttitude (`FUN_00575f00`): humans only; 1 when the actor's vfunc +0x130 returns 1, else 0.
             // Modelled as "hostile": enemy (non-ally) soldiers 1, allies and civilians 0 **[I]**.
@@ -910,9 +942,11 @@ impl EngineHost {
                 }
                 Value::ZERO
             }
-            // TestPCActionTable253/255(action 0..0x1d): some PC of the PC list has skill/item
-            // `action + 1` (`FUN_0049d4f0` / `FUN_0049d560`).
-            210 | 253 | 255 => Value::from_bool(self.any_pc_has_action(i(0))),
+            // Three tests over the PC list (`game +0x493c`) for a PC with skill/item `action + 1`
+            // (`FUN_0049d4f0` / `FUN_0049d560`), each with its own state test [bin]:
+            210 => Value::from_bool(self.any_pc_has_action(i(0), PcTest::Any)),
+            253 => Value::from_bool(self.any_pc_has_action(i(0), PcTest::NotOut)),
+            255 => Value::from_bool(self.any_pc_has_action(i(0), PcTest::Alive)),
             256 => match w.entity(h(0)) {
                 Some(e) if e.kind.is_pc() => Value::from_i32(pc_type(e.profile.as_deref().unwrap_or(""))),
                 _ => {
@@ -1504,11 +1538,41 @@ impl EngineHost {
             .is_some_and(|(slots, skills)| slots.contains(&want) || skills.contains(&want))
     }
 
-    fn any_pc_has_action(&self, action: i32) -> bool {
+    /// Some PC of the PC list has action `action` and passes `test` (#210 / #253 / #255). None of
+    /// the three looks at `CharacterAvailable` (#38): H10 makes every PC but Robin unavailable
+    /// when the duel starts and then tests #253 25/26 (review B2) [bin].
+    fn any_pc_has_action(&self, action: i32, test: PcTest) -> bool {
         self.world.pcs.iter().any(|&e| {
             let en = &self.world.entities[e];
-            en.present() && !en.dead && !en.tied && en.character_available && self.pc_has_action(e, action)
+            let ok = match test {
+                PcTest::Any => true,
+                PcTest::NotOut => en.active && !en.removed && !en.dead && !en.ko,
+                PcTest::Alive => en.active && !en.removed && !en.dead,
+            };
+            ok && self.pc_has_action(e, action)
         })
+    }
+
+    /// `SetAIState(npc, state)` (#125, `FUN_00575c80`) [bin]: humans only (type `& 0xf == 4`:
+    /// soldiers and civilians); state 1 (calm / back to duty), 3 (seek around, soldiers only),
+    /// 5 (flee) and 7 (`DEFAULT` + `SCRIPT-DRIVEN`) are accepted, 0 / 2 / 4 / 6 and anything else
+    /// are script errors returning 0. The AI applies the request after the handler
+    /// (`ai_state_writes`); `GetAIState` reads the resulting main state at once (7 → 1, 5 → 6).
+    fn set_ai_state(&mut self, h: u32, state: i32) -> bool {
+        let Some(e) = self.ent(h, "SetAIState") else { return false };
+        let kind = self.world.entities[e].kind;
+        let main = match state {
+            1 | 7 if matches!(kind, EntityKind::Soldier | EntityKind::Civilian) => 1,
+            3 if kind == EntityKind::Soldier => 3,
+            5 if matches!(kind, EntityKind::Soldier | EntityKind::Civilian) => 6,
+            _ => {
+                self.diag(format!("SetAIState({h:#x}, {state}): illegal state for {kind:?}"));
+                return false;
+            }
+        };
+        self.world.entities[e].ai_state = main;
+        self.ai_state_writes.push((e, state));
+        true
     }
 
     pub fn set_action_available(&mut self, entity: usize, action: i32, available: bool) {

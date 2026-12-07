@@ -1,0 +1,26 @@
+--- /home/max/Projects/RobinHood/rhvm/src/vm.rs	2026-12-03 07:53:17.728111348 -0300
++++ rhvm/src/vm.rs	2026-12-07 18:35:02.536237104 -0300
+@@ -273,6 +273,7 @@
+         }
+ 
+         host.enter_handler(&cls.name, cls.object_id(), func_name);
++        crate::CALLS.with(|c| { *c.borrow_mut().entry((instance_idx, func_name.to_string())).or_insert(0) += 1; });
+ 
+         let initial_frame = Frame::new(
+             args.iter().map(|v| v.as_u32()).collect(),
+@@ -301,6 +302,7 @@
+                 });
+             }
+             steps += 1;
++            crate::COVER.with(|c| { c.borrow_mut().insert((instance_idx, pc)); });
+ 
+             let quad = cls.quads.get(pc).ok_or_else(|| VmError::PcOutOfBounds {
+                 class_name: cls.name.clone(),
+--- /home/max/Projects/RobinHood/rhvm/src/lib.rs	2026-12-03 07:52:56.401109915 -0300
++++ rhvm/src/lib.rs	2026-12-07 18:35:02.536281727 -0300
+@@ -22,3 +22,5 @@
+ pub use sequence::{RecordedAction, Sequence, SequenceBuilder, SequenceStep};
+ pub use value::{NativeArg, Value};
+ pub use vm::{EventHandler, ExecutionResult, MissionVm, StartupReport, VmInstance};
++
++thread_local! { pub static COVER: std::cell::RefCell<std::collections::HashSet<(usize,usize)>> = std::cell::RefCell::new(Default::default()); pub static CALLS: std::cell::RefCell<std::collections::BTreeMap<(usize,String),u64>> = std::cell::RefCell::new(Default::default()); }

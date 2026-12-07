@@ -243,10 +243,17 @@ impl Entity {
     /// animations) unless a scripted move is still running (it finishes under script control).
     /// Without this, Debut's soldiers marched in by their `ProcessMessage(0)` sequences stayed
     /// frozen after `RecordUnlockAI` **[I]** (Game.exe has no such flag: the AI simply resumes).
+    ///
+    /// Characters keep `scripted` until [`super::runtime::ScriptRuntime`]'s `release_idle_npcs`,
+    /// which runs after `apply` has pushed the scripted position into the sprite: a sequence that
+    /// does `EnterGame` + `UnlockAI` in one tick (Tac03's reinforcements) must not hand the AI the
+    /// sprite's stale off-map position **[eng]**.
     pub fn release_to_ai(&mut self) {
         if self.moving.is_none() {
-            self.scripted = false;
             self.anim = None;
+            if !matches!(self.kind, EntityKind::Soldier | EntityKind::Civilian | EntityKind::Pc | EntityKind::Hero) {
+                self.scripted = false;
+            }
         }
     }
 
@@ -324,6 +331,7 @@ pub struct Objective {
     pub done: bool,
 }
 
+#[derive(Default)]
 pub struct World {
     pub entities: Vec<Entity>,
     pub locations: Vec<Location>,
