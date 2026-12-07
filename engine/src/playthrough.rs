@@ -591,7 +591,8 @@ pub fn walk(flow: &mut GameFlow, template: &Campaign, opts: &WalkOptions, hook: 
         if r.production_reports == 0 || r.production_items_made == 0 {
             issue!("Sherwood production did not run (reports={}, items={})", r.production_reports, r.production_items_made);
         }
-        if !c.band.iter().any(|m| m.exp[0] > 0 || m.exp[1] > 0) {
+        // Members start from their profile base (campaign v5), so compare against it.
+        if !c.band.iter().any(|m| m.exp_progress != [0, 0] || (0..2).any(|k| m.exp[k] > c.base_experience(m.profile)[k])) {
             issue!("Sherwood training did not raise any band member's combat/archery experience");
         }
         if tested_infirmary && !infirmary_healed {

@@ -57,7 +57,10 @@
 //! (`0x0d..=0x11`, `0x43..=0x45`) are emitted into [`Ai::radio_barks`] for `audio::triggers`; with
 //! audio attached (`Ai::bark_end_feedback`) `0x60` waits for the bark end (event `0x3b`, via
 //! `Ai::radio_bark_ended`) or [`REPORT_BARK_TIMEOUT`] like `Game.exe`, while headless runs use the
-//! fixed [`REPORT_TICKS`] **[eng]**; the reporter always points (the `+0x718` skip is not modelled); a sprite without anim
+//! fixed [`REPORT_TICKS`] **[eng]**. The bark end is a sim tick (start tick + WAV length / 40 ms),
+//! applied to the reporter's timer the frame the bark starts, so AI timing never follows mixer
+//! playback and the mission save's timer already holds it; a bark that does not start ends at
+//! once **[eng]**; the reporter always points (the `+0x718` skip is not modelled); a sprite without anim
 //! 206 points for [`POINT_TICKS`]; the missing man's route (`+0x2a4` → `+0x4cc`) is looked up as
 //! his `RAIL` (`missing_comrade_route`); a group that never gathers is
 //! released after [`GATHER_MAX_TICKS`] (a safety net Game.exe lacks).

@@ -713,6 +713,11 @@ impl<'tc, C> Session<'tc, C> {
         self.dialog_line_started = false;
         self.dialog_menu_voice = None;
         self.stop_dialog_voice = true;
+        if self.dialog_popups.is_empty() {
+            // The next dialogue's first click must not hit-test this one's rectangle.
+            self.dialog_box = None;
+            self.dialog_press = None;
+        }
     }
 
     /// "End of dialogue" (`FUN_0052b520` → `FUN_00544b30`): close the whole dialogue.
@@ -908,10 +913,11 @@ impl<'tc, C> Session<'tc, C> {
             }
         }
         self.gameplay_audio.flush(audio);
-        // Radio report bark end (`FUN_00418c40` flag 0x100 -> event 0x3b, `ai/radio.rs`).
+        // Radio report bark end (`FUN_00418c40` flag 0x100 -> event 0x3b, `ai/radio.rs`), as the
+        // sim tick the bark's WAV ends (deterministic, carried in the reporter's saved timer).
         self.scene.ai.bark_end_feedback = true;
-        for sprite in self.gameplay_audio.drain_bark_ends(audio) {
-            self.scene.ai.radio_bark_ended(sprite, self.sim_tick);
+        for (sprite, end) in self.gameplay_audio.drain_bark_ends() {
+            self.scene.ai.radio_bark_ended(sprite, end);
         }
     }
 
@@ -1009,8 +1015,6 @@ impl<'tc, C> Session<'tc, C> {
             self.hud.set_hero_health(slot, hp, max);
         }
         self.hud.paused = self.paused;
-        // A planned click ends plan mode once its orders are stored (HUD msg 6) [bin].
-        self.quick_actions.settle();
         let q = &self.quick_actions;
         let heroes = &self.scene.actions.heroes;
         self.hud.sync_quick_actions(|h| q.icons(h, |i| heroes.contains_key(&i)), q.planning(), q.any_first(), q.is_playing());
@@ -1204,7 +1208,22 @@ impl<'tc, C> Session<'tc, C> {
     /// `true` when the event was the console's.
     fn console_event(&mut self, ev: &Event, flow: &mut GameFlow, dbg: &mut Debug) -> bool {
         let Event::KeyDown { keycode: Some(k), .. } = *ev else {
-            return self.console.is_open() && matches!(ev, Event::KeyUp { .. } | Event::TextInput { .. });
+            if !self.console.is_open() {
+                return false;
+            }
+            // The original's console runs a modal key loop: nothing else gets input while it is
+            // open. Mouse buttons, wheel and motion are swallowed (window events still pass so the
+            // view can resize), and a press begun before it opened is dropped **[bin: modal loop;
+            // eng: the press reset]**.
+            if matches!(ev, Event::Window { .. }) {
+                return false;
+            }
+            self.hud.cancel_mouse_press();
+            self.sel.press = None;
+            self.sel.pan_from = None;
+            self.sel.combat_drag = None;
+            self.ui_press = false;
+            return true;
         };
         if !self.console.is_open() {
             if k == Keycode::F11 && !self.popup_open() && self.hud.kneel_hovered() && !self.sel.heroes.is_empty() {
@@ -1239,6 +1258,25 @@ impl<'tc, C> Session<'tc, C> {
     /// flow (pause, quicksave/quickload).
     #[allow(clippy::too_many_arguments)]
     fn handle_event(
+        &mut self,
+        ev: &Event,
+        sys: &TextSystem,
+        dbg: &mut Debug,
+        mods: Mod,
+        now_ms: u64,
+        view: (u32, u32),
+        bindings: &InputBindings,
+    ) -> Option<UiAction> {
+        let r = self.handle_event_inner(ev, sys, dbg, mods, now_ms, view, bindings);
+        // A planned click ends plan mode once all its orders are stored (HUD msg 6 after the slot
+        // setter) [bin]: one event is one click, so a group order fills every selected hero's
+        // slot before this runs.
+        self.quick_actions.settle();
+        r
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn handle_event_inner(
         &mut self,
         ev: &Event,
         sys: &TextSystem,
@@ -2198,7 +2236,7 @@ fn run_game(args: &Args, gd: &Gd, bank: &SpriteBank) -> Result<()> {
             match ev {
                 Event::Quit { .. } => break 'main,
                 Event::KeyDown { keycode: Some(Keycode::F12), repeat: false, .. }
-                    if !session.as_ref().is_some_and(Session::popup_open)
+                    if !session.as_ref().is_some_and(|s| s.popup_open() || s.console.is_open())
                         && !(matches!(flow.state, State::Menu | State::Paused) && menu.is_capturing_input()) =>
                 {
                     dbg.keys = !dbg.keys;
@@ -2294,16 +2332,8 @@ fn run_game(args: &Args, gd: &Gd, bank: &SpriteBank) -> Result<()> {
                         None => {}
                     }
                 }
-                State::Playing
-                    if flow.in_hq()
-                        && !session.as_ref().is_some_and(Session::popup_open)
-                        && matches!(ev, Event::KeyDown { keycode: Some(Keycode::M), repeat: false, .. })
-                        && !dbg.keys =>
-                {
-                    flow.open_map();
-                }
                 State::Playing => {
-                    if session.as_mut().is_some_and(|s| s.console_event(&ev, &mut flow, &mut dbg)) {
+                    if playing_shortcut(session.as_mut(), &ev, &mut flow, &mut dbg) {
                     } else if let Some(s) = session.as_mut()
                         && let Some(a) = s.handle_event(&ev, &sys, &mut dbg, keyboard.mod_state(), start.elapsed().as_millis() as u64, view, &active_bindings)
                     {
@@ -3543,6 +3573,64 @@ mod tests {
         assert_eq!(flow.campaign.as_ref().unwrap().difficulty, 2);
     }
 
+    /// Review R33 H1 / M1: in Sherwood the open cheat console takes every key before the `M` map
+    /// shortcut (so `MERRYMAN` can be typed), and it swallows mouse input like the original's modal
+    /// loop.
+    #[test]
+    fn console_takes_hq_keys_and_blocks_the_mouse() {
+        let Some(gd) = rhviewer::gamedata::test_game_data() else { return };
+        let bank = SpriteBank::open_game(&gd).unwrap();
+        let mut sys = TextSystem::load(&gd).unwrap();
+        let canvas = Canvas::from_surface(Surface::new(1280, 720, PixelFormat::RGBA32).unwrap()).unwrap();
+        let creator = canvas.texture_creator();
+        let mut flow = GameFlow::new(Some(Campaign::load(&gd, 1).unwrap()));
+        flow.in_campaign = true;
+        flow.mission = Some(rhviewer::campaign::HQ_FILE.to_string());
+        flow.state = State::Playing;
+        let mut s = Session::load(&test_args(), &gd, &bank, &creator, &mut sys, rhviewer::campaign::HQ_FILE, (1280, 720), &MenuSettings::default(), Some(&flow)).unwrap();
+        let mut dbg = Debug::default();
+        let band0 = flow.campaign.as_ref().unwrap().band.len();
+        s.console.open();
+        let keys = [
+            (Scancode::M, Keycode::M),
+            (Scancode::E, Keycode::E),
+            (Scancode::R, Keycode::R),
+            (Scancode::R, Keycode::R),
+            (Scancode::Y, Keycode::Y),
+            (Scancode::M, Keycode::M),
+            (Scancode::A, Keycode::A),
+            (Scancode::N, Keycode::N),
+        ];
+        for (sc, k) in keys {
+            assert!(playing_shortcut(Some(&mut s), &key(sc, k), &mut flow, &mut dbg));
+        }
+        assert_eq!(flow.state, State::Playing, "M must not open the campaign map under the console");
+        assert_eq!(s.console.input, "MERRYMAN");
+        assert!(playing_shortcut(Some(&mut s), &key(Scancode::Return, Keycode::Return), &mut flow, &mut dbg));
+        assert_eq!(flow.campaign.as_ref().unwrap().band.len(), band0 + 1, "MERRYMAN recruited");
+
+        // M1: every mouse event is the console's; a press begun before is dropped.
+        s.sel.press = Some((1.0, 1.0, 1.0, 1.0));
+        for btn in [MouseButton::Left, MouseButton::Right] {
+            for ev in click(btn, (640.0, 700.0)) {
+                assert!(playing_shortcut(Some(&mut s), &ev, &mut flow, &mut dbg));
+            }
+        }
+        let wheel = Event::MouseWheel { timestamp: 0, window_id: 0, which: 0, x: 0.0, y: 1.0, direction: sdl3::mouse::MouseWheelDirection::Normal, mouse_x: 640.0, mouse_y: 360.0, integer_x: 0, integer_y: 1 };
+        assert!(playing_shortcut(Some(&mut s), &wheel, &mut flow, &mut dbg));
+        assert!(s.sel.press.is_none() && !s.ui_press);
+
+        // Closed (empty Enter): M opens the map again and the mouse reaches the session.
+        assert!(playing_shortcut(Some(&mut s), &key(Scancode::Return, Keycode::Return), &mut flow, &mut dbg));
+        assert!(!s.console.is_open());
+        assert!(!playing_shortcut(Some(&mut s), &click(MouseButton::Left, (640.0, 360.0))[0], &mut flow, &mut dbg));
+        if let Some(rt) = s.script.as_mut() {
+            rt.close_popup();
+        }
+        assert!(playing_shortcut(Some(&mut s), &key(Scancode::M, Keycode::M), &mut flow, &mut dbg));
+        assert_ne!(flow.state, State::Playing);
+    }
+
     #[test]
     fn dialogue_menu_end_skip_and_voice_end_advance() {
         use rhvm::{NativeArg, NativeHost};
@@ -4300,6 +4388,25 @@ mod tests {
         assert_eq!(s.scene.beggar_cursor(hero, beggar), Some(true));
         assert!(s.scene.order_give_money(hero, beggar).is_ok());
     }
+}
+
+/// `State::Playing` input that comes before [`Session::handle_event`]: the cheat console first
+/// (it is modal and takes every key, so typing `MERRYMAN` in Sherwood never reaches the `M` map
+/// shortcut), then the HQ `M` key that opens the campaign map. Returns `true` when consumed.
+fn playing_shortcut<C>(session: Option<&mut Session<'_, C>>, ev: &Event, flow: &mut GameFlow, dbg: &mut Debug) -> bool {
+    let Some(s) = session else { return false };
+    if s.console_event(ev, flow, dbg) {
+        return true;
+    }
+    if flow.in_hq()
+        && !s.popup_open()
+        && !dbg.keys
+        && matches!(ev, Event::KeyDown { keycode: Some(Keycode::M), repeat: false, .. })
+    {
+        flow.open_map();
+        return true;
+    }
+    false
 }
 
 struct CombatDrag {

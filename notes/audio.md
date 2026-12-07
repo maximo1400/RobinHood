@@ -99,7 +99,7 @@ Leftover `.sfk` files (8 total) are Sony Sound Forge peak files ignored by the e
 - **Hard-coded melee clash & armor impact tables (`0x5abc90..0x5ac920`, `0x5a8220`, `0x5a8330`) [obs]**:
   - **Weapon clash / parry (`0x5a8220`, called from `0x47347c`)**: 10 symmetric weapon pairs at `0x6b8100` (`wowo`, `wost`, `woci`, `wosw`, `stst`, `stci`, `stsw`, `cici`, `cisw`, `swsw`) indexed via 4×4 matrix at `0x6b793c` (`0=wo`, `1=st`, `2=ci`, `3=sw`), prefixed by `ssw` (`0`, swing/clash), `slp` (`1`, light parry), or `shp` (`2`, heavy parry) + random variant `1`/`2` (60 WAVs).
   - **Weapon-vs-armor impact (`0x5a8330`, called from `0x47340c`)**: 12 pairs at `0x6b8128` (`{wo,st,ci,sw} × {lt,cm,pl}` indexed by `weapon * 3 + armor` via `0x6b797c`), prefixed by `ila_` (light) or `iha_` (heavy) (24 WAVs).
-  - Actor-to-`WeaponKind`/`ArmorKind` mapping in `triggers.rs` is **[inf]** from actor codes and `.rhs` stems.
+  - Actor-to-`WeaponKind`/`ArmorKind` mapping (WP-8, **[bin + data]**): `0x47340c` passes the attacker's vfunc `+0x110` (weapon) and the victim's `+0x114` (armor); `0x47347c` both sides' `+0x110`. PC `0x48f9f0` / `0x48fa00` read the section-3 profile record (`+0x5fc`) u32 `+0x94` / `+0x98`; soldier `0x4a1d90` / `0x4a1da0` read the section-4 record (`+0xa1c`) u32 `+0x80` / `+0x84`; civilian `0x486790` returns 0 for both. The values index the string tables directly (`0x5ab960` builds `0x6b8128[i % 12]`): weapon `0 wo, 1 st, 2 ci, 3 sw`, armor `0 lt, 1 cm, 2 pl`. Data: Robin / Little John / Tuck / MerryManC 0, RobinTown / Marian / MerryManA 1, Stuteley / Will 2, MerryManB 3, all PCs armor 0; Guard A (SDHL) 3/2, Soldier A (SDSW) 1/1, archers 0/0, officers 1/1, Soldier B (SDKN) 2/2, Guard B (SDLN) 3/0, crossbowmen 0/1, merry-men soldiers and trainer 0/0, knights 2/2, Guisbourne 1/2, Longchamp 1/0, Scatlock 2/1, sheriff 1/0. The material glosses (`wo` = wood, …) are only guesses at the WAV suffixes. Engine: `ProfileEntry::{weapon_class, armor_class}`, `triggers.rs` (the code/stem guess is now only a fallback without `profile.cpf`).
 - **Projectile impact SFX (`0x4b8860` → `0x5a8070` `RHSoundManager::PlaySFX`) [obs]**:
   - Hit character (`0x4b8868`): `0x1d6 = 470` (`fx_0470.wav`).
   - Ground landing via projectile `vtable+0x74`: purse `0x1fa = 506` (`0x4b9200`), stone `0x1fc = 508` (`0x4ba970`), apple `0x1fd = 509` (`0x4a6370`), wasps' nest `0x1fb = 507` (`0x4be1c5`).
@@ -107,8 +107,28 @@ Leftover `.sfk` files (8 total) are Sony Sound Forge peak files ignored by the e
 - **Spoken mission dialogues (`2047/data/Text/Dialogues/*.wav`) [data]**:
   - `BriefingRecord::dialogs[idx].wave_id` resolves in `Level.res` `WAVE` (`166/166` paths present on disk) and plays on the dialogue bus during `ShowDialogBox` (#17), `UiEvent::Dialog`, and fallback `UiEvent::Speech`.
 
-## 6. Open questions
+## 6. WP-8 decodes (formerly open questions)
 
-- Exact meaning of `.fxg` `unk` (`a`) field.
-- Exact units of `LOUD` `timing` `(min, max, count)` (currently interpreted as 40 ms ticks; `count` unused) and `volume_extra` (`[10, 0]` on `snd_075`/`snd_076`).
-- Exact `vtable+0x110` (weapon class) and `vtable+0x114` (armor class) fields in `profile.cpf` for every actor.
+- **`.fxg` node `unk` u16** (after the id): read and discarded by both bank loaders (`FUN_005ab960` and
+  `FUN_005adb20`, `local_86` / `local_fa`) **[bin]**. No meaning.
+- **`LOUD` record (`FUN_005b3f30`) [bin]**: u32 sound `+0xc`, u8 active `+0x4c`, u8 type `+0x8`; type 2: u16 min
+  `+0x44`, max `+0x46`, count `+0x48` (stored + 1); u8 shape `+0x10`; shape 0: u16 min radius `+0x12`, max radius
+  `+0x14`, **u8 discarded**, u16 n + n × (i16, i16) points, **u8 discarded** (both discarded bytes are
+  uninitialised garbage in the shipped files), u16 inner volume `+0x18` and u16 outer volume `+0x1a` (each clamped
+  to 100 and stored × 2.55), u16 deafness radius `+0x16`; then u8 altitude `+0x40` and u32 modes `+0x4`.
+  - Gain (`FUN_005b2ff0` type 1): rect `(max_r, outer/255, min_r, inner/255)` into `FUN_005b2510`, a clamped lerp:
+    inner volume inside `min_r`, **outer volume at and beyond `max_r`** (the level never drops below it; 10 % on
+    two sources, else 0), then `FUN_005b32e0(gain, altitude)` × the master. Global sources skip the lerp.
+  - Altitude `FUN_005b32e0` with sound-manager zoom `z` (`FUN_005b2f30`): 0 → `0.5 z`; 1 → `z` (z ≤ 1) or
+    `1 − (z − 1)/2`; 2 → `0.5 / z` or `0.5 − (z − 1)/4`; 3 → 1; else 0 with "Unknown altitude for sound source".
+    Every positional SFX / bark passes altitude 0. Shipped sources: altitude 0 × 90, 1 × 28, 2 × 1 [data].
+  - Periodic timing: when the sound ends `0x5a7220` re-arms the countdown `+0x4a` with
+    `min + rand()/32767 · (count + 1) · (max − min) / (count + 1)` (`0x5a724f`; `count` cancels out, so it has no
+    effect), and the per-update loop `0x5a9420` decrements it only while the sound is not playing, playing it at 0
+    (`0x5a7110`). Units: sound-manager updates (one per 40 ms game frame **[inf]**).
+  - Deafness: `+0x16 − distance` (`0x5b3c20` via `FUN_005b3c40`) feeds NPC hearing deafness `FUN_0048a830`; 0 on
+    every shipped source [data].
+  - Engine (`audio/mod.rs` `source_gain_pan`, `formats::loud::altitude_gain`): outer-volume floor, altitude
+    factor divided by the altitude-0 factor (the engine omits that common `0.5 z` on all positional sounds)
+    **[eng: normalisation]**, periodic countdown held while playing and re-armed on end.
+- **Weapon / armor classes**: see §5 above.

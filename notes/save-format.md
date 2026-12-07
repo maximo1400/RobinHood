@@ -42,6 +42,13 @@ key_set = "default1"    # "default1" | "default2"
 
 ## 3. Campaign Progress (`campaign.toml`, version `5`; older files are read/migrated on load — v5 adds the `profile.cpf` base levels to pre-v5 heroes' `exp`, see `notes/campaign.md`)
 
+The v4→v5 migration cannot tell a hero's `[0, 0]`-based levels from absolute levels written by
+`#242 SetExperiences`, but no shipped script calls `#242` (all 39 `.scb` under `DATA/Levels`
+disassembled with `tools/rhscript.py`; the only experience native is H07's
+`#241 SetProfileExperiences(3, 50, 0)`, a Merry Man, which the migration skips) **[obs]**. So adding the
+base to every pre-v5 hero is safe for shipped content; a modded `#242` on a hero would be
+double-counted **[eng]**.
+
 Tracks `crate::campaign::Campaign` across sessions (`CAMPAIGN_VERSION = 3`):
 
 ```toml

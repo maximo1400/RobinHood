@@ -3093,8 +3093,8 @@ fn radio_barks_emit_and_play_through_gameplay_audio() {
             if had_radio {
                 played_barks += n;
             }
-            for sp in trig.drain_bark_ends(&audio) {
-                s.ai.radio_bark_ended(sp, t);
+            for (sp, end) in trig.drain_bark_ends() {
+                s.ai.radio_bark_ended(sp, end);
             }
             let _ = audio.render_frames(crate::audio::FRAMES_PER_TICK);
             if s.ai.seek_flags_of(gs).is_some() {
@@ -3674,4 +3674,45 @@ fn archer_runs_behind_a_shield_bearer() {
     let gap = ground_gap(bp, ap);
     assert!(gap <= phalanx::ARCHER_BEHIND + phalanx::ARCHER_SLACK + 5.0, "behind the bearer: {gap}");
     assert!(ground_gap(ap, s.feet_of(h)) > ground_gap(bp, s.feet_of(h)), "on the far side of the shield");
+}
+
+/// Review R33 M2: with audio attached, a report bark that never starts (speaker without a soldier
+/// voice, or dropped) ends the `0x60` wait at once; one that plays ends at its start tick plus the
+/// WAV length in ticks (not the mixer's wall-clock playback), within the 150-tick timeout.
+#[test]
+fn report_bark_end_is_a_sim_tick_deadline() {
+    let Some(gd) = test_game_data() else { return };
+    let s0 = Scene::load(&gd, "H01_Lin_VL").unwrap();
+    let mut trig = crate::audio::triggers::GameplayAudio::new(&gd, &s0);
+    let mut s = s0;
+    let hero = s.heroes()[0];
+    s.ai.radio_barks = vec![radio::RadioBark { sprite: hero, bark: radio::BARK_REPORT_BODY, flags: radio::BARK_FLAGS_REPORT }];
+    trig.observe_tick(&s, 7, &[]);
+    assert_eq!(trig.drain_bark_ends(), vec![(hero, 7)], "a bark that cannot start ends at once");
+
+    let Some(g) = (0..s.ai.npcs.len()).find(|&j| {
+        let n = &s.ai.npcs[j];
+        n.role == Role::Guard
+            && trig.actor_code(n.sprite).is_some_and(|c| matches!(c.to_ascii_uppercase().as_str(), "SDHL" | "SDLN" | "SDSW" | "SDBW" | "SDCB"))
+    }) else {
+        return;
+    };
+    let gs = s.ai.npcs[g].sprite;
+    let mut audio = crate::audio::Audio::new_offline(&gd).unwrap();
+    audio.set_camera_center(s.ai.pos(&s, g));
+    s.ai.radio_barks = vec![radio::RadioBark { sprite: gs, bark: radio::BARK_REPORT_BODY, flags: radio::BARK_FLAGS_REPORT }];
+    trig.observe_tick(&s, 20, &[]);
+    // Dropped without flushing (audio discarded): ended at once.
+    trig.discard_pending();
+    assert_eq!(trig.drain_bark_ends(), vec![(gs, 20)]);
+    trig.observe_tick(&s, 40, &[]);
+    trig.flush(&mut audio);
+    let ends = trig.drain_bark_ends();
+    assert_eq!(ends.len(), 1);
+    let (sp, end) = ends[0];
+    assert_eq!(sp, gs);
+    assert!((41..=40 + radio::REPORT_BARK_TIMEOUT).contains(&end), "end {end}");
+    // Same input, same deadline: no dependence on playback progress.
+    let _ = audio.render_frames(crate::audio::FRAMES_PER_TICK * 400);
+    assert!(trig.drain_bark_ends().is_empty());
 }

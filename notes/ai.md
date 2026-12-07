@@ -81,7 +81,7 @@ Seeing a human, `FUN_00489680` **[C]**:
    ×1 **[C]**. 2/3 are walk/run (8/9 the same in a second stance) **[I from the toggle]**.
    Engine: idle ×1, bow stance (`BOW_DRAW | BOW_SHOOT | BOW_PUT_AWAY`) ×2 **[C]**, walk ×3, run ×20.
 
-- Target point height: z+30 standing **[I]**, z+18 crouched **[inf]** (target vfunc +0x30 not traced).
+- Target point height (WP-8, **[bin]**): z+45 standing (riders z+60), z+25 crouched, z+2 lying, z+85 on Little John's hands — target vfunc `+0x30` = `0x478960`.
 - Bushes (`Scene::is_in_bush`) **[inf]**: a crouched hero inside a `HIRN/BUSH` spot is hidden beyond 20 px unless already in close melee (`ATTACKING` within 60 px); a standing/walking hero in a bush gets ×0.25 visibility beyond 40 px.
 - Dynamic sight obstacles (`Ai::visibility`) **[D/I]**: static `WOAW` prisms are filtered by toggled patches (`world.patches.is_obstacle_enabled`), and moving carts contribute their translated `WOAW` prisms (`world.carts.sight_obstacles()`), matching `Scene::active_sight_obstacles`.
 
@@ -112,12 +112,17 @@ Seeing a human, `FUN_00489680` **[C]**:
   segment wholly inside the footprint and between the planes is not blocked.
 - Engine: `Prism` (`Plane::three`, `flat`, `flags`), `Prism::blocks` (the rules above),
   `Prism::blocks_sight`, `Prism::blocks_vertical` (projection obstacles only), `line_of_sight_if`.
-- Target point: `FUN_00489680` asks the target's vfunc `+0x30`. `FUN_00478e50` (head point, see
-  `notes/rendering.md`) has the right shape (one out-vec3 argument, a human method), but no vtable
-  slot reaching it was found (the actor vtables at `0x6777d8` / `0x677bac` / `0x677fa8` have this-
-  adjusting thunks in slot `+0x30` to a `ret 8` stub), so the engine keeps `TARGET_HEIGHT` 30 /
-  `TARGET_CROUCHED` 18 **[inf]**. For a lying body `FUN_00478e50` gives the head's screen point
-  lifted by z + 5 on both y and z.
+- Target point (WP-8, **[bin]**): `FUN_00489680` asks the target's vfunc `+0x30`, which is `0x478960`
+  in every human vtable (base `0x6779d0`, PC `0x677dfc`, soldier `0x677ff4`, civilian `0x677824`,
+  generic `0x677bf8`; it is not a Ghidra function, decompile it by address). It is the sibling of the
+  eye function `FUN_00478c20` and switches on the sprite posture `+0x8c`: `1,4,5,6,9,0xb,0xe,0xf,0x15,
+  0x17,0x18` → z + 45 (z + 60 when vfunc `+0xf4` says rider); `7,8,10,0x14,0x16` → z + 25; lying
+  `3,0xc,0xd,0x11,0x12` → z + 2 (no head offset, unlike the eye's lying case); `0x10` → z + 85;
+  `0x13` → 40 px ahead (`0x42200000`) at z + 45; other postures leave the feet point. The
+  `0x6777d8` / `0x677bac` / `0x677fa8` tables previously checked are secondary (this-adjusting)
+  vtables, not the primary ones. Engine: `TARGET_HEIGHT` 45 / `TARGET_CROUCHED` 25 (were 30 / 18
+  **[inf]**); lying targets are not scored by this path in the engine. For a lying body
+  `FUN_00478e50` gives the head's screen point lifted by z + 5 on both y and z.
 - `sight_area` is set on 1,337 characters, all of WOAW obstacles with flag b0 = 1 **[D]**. The engine
   does not keep the BOYZ header field (`formats/actors.rs` drops it). Walk area → prism comes from
   the hero starts (`SCOT c`). Other areas on layers above 0 use the tallest prism whose top face
@@ -130,6 +135,18 @@ Seeing a human, `FUN_00489680` **[C]**:
   0xe:0.
 - Hear test `FUN_0048cec0`: strength = radius − distance − deafness (`FUN_0048a830`: temporary
   deafness decaying, plus ambient LOUD sources). Heard if > 0 **[C]**. Engine: deafness 0.
+  WP-8 **[bin + data]**: the LOUD part is `max` over active sources of `FUN_005b3c40` = source
+  `+0x16` − distance to its point / polyline (`0x5b3c20`; global sources return `+0x16` unreduced).
+  `+0x16` (`PositionalArea::volume_extra[1]`) is 0 in all 115 shipped positional sources, so the
+  ambient deafness is exactly 0 in retail data; only the temporary deafness `+0x4fa` remains unmodelled.
+- Noise emitters (WP-8, **[bin]**): every `call 0x48cca0` / `0x48ce80` in Game.exe —
+  `0x46f31a/37/54` PC footsteps (`+0x1d0` state 1/3/5 → types 4/6/5), `0x478238` netted wriggle
+  (type 8, 200), `0x48ed82` hit/KO/death cry (7), `0x497c4c` whistle (10), `0x4b0a75` net landing (1),
+  `0x4b82c7` arrow impact (2), `0x4b87c4` projectile impact in the flight step `0x4b82e0` (0, 300),
+  `0x4b941f` purse (9), `0x48cea4` / `0x5711e5` script `MakeNoise` (0xb / 0xc). There is **no**
+  bowstring and **no** sword-blow noise: the engine's `NoiseKind::Bowstring` (60) and
+  `NoiseKind::Sword` (200, which drives the reinforcement rule in `Ai::stimuli`) are engine
+  stand-ins **[eng]**. The netted wriggle now uses radius 200 (was the 60 bowstring radius).
 - PC footsteps (noise at PC+0x1d0, radius `FUN_0047ef70`) by action and ground material
   (`sprite+0xfc`; the SCOT/actor "light" field is the material) **[C]**:
   idle 15; walk: material 0/2/7 → 20, 1/3/6 → 40, 4 → 10, 5 → 200; run: 0 → 70, 1/3/6 → 150,

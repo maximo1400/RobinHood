@@ -26,6 +26,13 @@ pub struct ProfileEntry {
     /// Soldier profile `+0x5c` flags byte (`FUN_0056a7d0`): bit 1 = rider (`vfunc 0xf4`, `0x4a5680`),
     /// bit 2 = `vfunc 0xf0` (`0x4a5670`), bit 3 = armoured/boss (`vfunc 0xf8`, `0x4a5690`) [bin].
     pub flags: u8,
+    /// Melee weapon class for clash / impact sounds (`vtable+0x110`) [bin]: PC section-3 u32 `+0x94`
+    /// (`0x48f9f0`), soldier section-4 u32 `+0x80` (`0x4a1d90`); civilians 0 (`0x486790`).
+    /// Indexes `0=wo 1=st 2=ci 3=sw` of the `0x6b8100`/`0x6b8128` tables (`0x5a8220`, `0x5a8330`).
+    pub weapon_class: u32,
+    /// Armor class (`vtable+0x114`) [bin]: PC u32 `+0x98` (`0x48fa00`), soldier u32 `+0x84`
+    /// (`0x4a1da0`); civilians 0. `0=lt 1=cm 2=pl` (`0x5a8330`: `0x6b797c[weapon*3 + armor]`).
+    pub armor_class: u32,
 }
 
 impl ProfileEntry {
@@ -75,7 +82,12 @@ impl Profiles {
             let hero = r.u8()?;
             r.skip(6)?;
             let code = code(&mut r)?;
-            r.skip(43 + 17 + 8 + 14)?;
+            // `FUN_00565490`: … bound (17), point (8), u16 +0x8e (KO period), u32 +0x94 (weapon
+            // class), u32 +0x98 (armor class), u16 +0x92, u16 +0x90 [bin].
+            r.skip(43 + 17 + 8 + 2)?;
+            let weapon_class = r.u32()?;
+            let armor_class = r.u32()?;
+            r.skip(4)?;
             pcs.push(ProfileEntry {
                 rhs,
                 name_fr,
@@ -85,6 +97,8 @@ impl Profiles {
                 wasp_stings: 0,
                 ale_drunk: 0,
                 flags: 0,
+                weapon_class,
+                armor_class,
             });
         }
         let mut soldiers = Vec::new();
@@ -100,7 +114,9 @@ impl Profiles {
             let flags = r.u8()?;
             r.skip(2 + 2)?; // +0x54, +0x52
             let ale_drunk = r.u16()?; // +0x50
-            r.skip(2 + 8 + 1 + 17 + 8 + 10)?; // +0x56, sword+ranged, +0x5d, bound, point, ko_period+u32×2
+            r.skip(2 + 8 + 1 + 17 + 8 + 2)?; // +0x56, sword+ranged, +0x5d, bound, point, ko_period
+            let weapon_class = r.u32()?; // +0x80
+            let armor_class = r.u32()?; // +0x84
             soldiers.push(ProfileEntry {
                 rhs,
                 name_fr,
@@ -110,6 +126,8 @@ impl Profiles {
                 wasp_stings,
                 ale_drunk,
                 flags,
+                weapon_class,
+                armor_class,
             });
         }
         let civilians = find_civilians(d, r.pos())?;
@@ -144,6 +162,8 @@ fn find_civilians(d: &[u8], start: usize) -> Result<Vec<ProfileEntry>> {
                 wasp_stings: 0,
                 ale_drunk: 0,
                 flags: 0,
+                weapon_class: 0,
+                armor_class: 0,
             });
         }
         if r.remaining() == 0 {
@@ -188,6 +208,19 @@ mod tests {
         assert!(!p.soldiers[59].is_rider());
         assert_eq!(p.soldiers[62].rhs, "sherif");
         assert!(p.soldiers[62].is_armoured());
+        // Weapon / armor classes (`+0x94/+0x98` PCs, `+0x80/+0x84` soldiers) [bin + data].
+        let wa = |e: &ProfileEntry| (e.weapon_class, e.armor_class);
+        assert_eq!(wa(&p.pcs[0]), (0, 0)); // RobinHood
+        assert_eq!(wa(&p.pcs[1]), (1, 0)); // RobinTown
+        assert_eq!(wa(&p.pcs[4]), (2, 0)); // Stuteley
+        assert_eq!(wa(&p.pcs[8]), (3, 0)); // MerryManB
+        assert_eq!(wa(&p.soldiers[0]), (3, 2)); // Guard A00 (SDHL)
+        assert_eq!(wa(&p.soldiers[6]), (1, 1)); // Soldier A00 (SDSW)
+        assert_eq!(wa(&p.soldiers[24]), (2, 2)); // Soldier B00 (SDKN)
+        assert_eq!(wa(&p.soldiers[30]), (3, 0)); // Guard B00 (SDLN)
+        assert_eq!(wa(&p.soldiers[52]), (2, 2)); // Knight02 (SDRD)
+        assert_eq!(wa(&p.soldiers[59]), (1, 2)); // Guisbourne
+        assert!(p.pcs.iter().chain(&p.soldiers).all(|e| e.weapon_class < 4 && e.armor_class < 3));
         assert_eq!(p.civilians.len(), 24);
         for e in p.pcs.iter().chain(&p.soldiers).chain(&p.civilians) {
             assert!(gd.character_path(&e.rhs).is_some(), "missing {}.rhs", e.rhs);

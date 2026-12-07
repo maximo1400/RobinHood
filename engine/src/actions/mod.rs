@@ -258,13 +258,18 @@ impl NoiseKind {
         match self {
             // NPC hit / KO / death cry (`vfunc +0x164` = `0x48ec70` at `0x48ed82`): noise type 7 = 70 [bin].
             NoiseKind::Punch => 70.0,
-            // No `FUN_0048cca0` call in `FUN_0047bb60`; kept as engine stand-in **[inf]**.
+            // Game.exe has no bowstring noise: the `call 0x48cca0/0x48ce80` sites (`0x46f31a/37/54`
+            // footsteps 4/6/5, `0x478238` net wriggle 8, `0x48ed82` cry 7, `0x497c4c` whistle 10,
+            // `0x4b0a75` net 1, `0x4b82c7` arrow 2, `0x4b87c4` projectile impact 0, `0x4b941f` purse 9,
+            // `0x48cea4` / `0x5711e5` script 0xb / 0xc) include none in `FUN_0047bb60` [bin];
+            // 60 is an engine stand-in **[eng]**.
             NoiseKind::Bowstring => 60.0,
             // Arrow landing / impact (`0x4b82c7`, projectile type 5): noise type 2 = 50 [bin].
             NoiseKind::ArrowImpact => 50.0,
             // Net landing (`0x4b0a75`, type 1 = 70) / drop cry (type 7 = 70) [bin].
             NoiseKind::BodyDrop => 70.0,
-            // Table types 5 / 6 = 200 [bin: table value; inf: used for sword clash].
+            // No sword-blow noise exists in Game.exe (no `0x48cca0` call in the strike code, see above)
+            // [bin]; types 5 / 6 (200) are footstep levels of `0x46f290`. Engine stand-in **[eng]**.
             NoiseKind::Sword => 200.0,
         }
     }
@@ -1152,13 +1157,18 @@ impl Actions {
     }
 
     fn noise(&mut self, pos: (f32, f32), kind: NoiseKind, source: usize) {
-        self.stimuli.noises.push((pos, kind.radius(), source));
+        self.noise_with_radius(pos, kind, kind.radius(), source);
+    }
+
+    /// A noise whose Game.exe type has no [`NoiseKind`] of its own (e.g. the net wriggle, type 8).
+    fn noise_with_radius(&mut self, pos: (f32, f32), kind: NoiseKind, radius: f32, source: usize) {
+        self.stimuli.noises.push((pos, radius, source));
         let tick = self.now;
         self.push(ActionEvent::Noise {
             tick,
             pos,
             kind,
-            radius: kind.radius(),
+            radius,
             source,
         });
     }

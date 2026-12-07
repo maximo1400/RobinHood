@@ -58,8 +58,9 @@
 //! clicked point, or away from the clicked teammate whom he then escorts; clicking the bearer
 //! himself lowers the shield. The block check runs on every flight step of every projectile
 //! ([`Scene::shield_flight_step`]): an arrow sticks in the shield, other missiles fly on (vfunc
-//! `+0x84` is a no-op for them) but still make the bearer play 172. The shape `+0x294` is modelled
-//! as a disc of [`SHIELD_RADIUS`] ground pixels **[inf]**.
+//! `+0x84` is a no-op for them) but still make the bearer play 172. The shape `+0x294` is a thin
+//! wall in front of the bearer ([`Scene::shield_wall`]) [bin]; its height band is not modelled (the
+//! engine's flight test is 2D) **[eng]**.
 
 use super::*;
 use crate::orders::Mover;
@@ -98,8 +99,20 @@ pub const ESCORT_DIST: f32 = 50.0;
 /// With a facing point the bearer stands between the protégé and the point (flag 0x20000, distance
 /// 0 in Game.exe); this offset from the protégé is **[inf]**.
 pub const COVER_DIST: f32 = 30.0;
-/// Radius of the bearer's blocking shape (`+0x294`) in ground pixels **[inf]**.
-pub const SHIELD_RADIUS: f32 = 16.0;
+/// The bearer's blocking shape `+0x294` is an oriented box built by `FUN_005a4680(origin, dir, size)`
+/// [bin]: centred [`SHIELD_WALL_AHEAD`] in front of `origin` along the facing, `size.x` wide across
+/// it, `size.y` = [`SHIELD_WALL_DEPTH`] deep along it, `size.z` high. PCs (`0x49fcd0`): origin
+/// = feet + [`SHIELD_ORIGIN_PC`] × facing; Will's shield (item 7, `FUN_0049d4f0(7)`) 40 × 5 × 50 from
+/// z + 10, otherwise (MerryManA, item 6) 30 × 5 × 40 from z + 20. Soldiers (`0x4a5a50`): origin = feet
+/// + [`SHIELD_ORIGIN_NPC`] × facing, width / height = fighting-profile u16 `+0x1a` / `+0x18`
+/// ([`SwordProfile::extra`] `[3]` / `[2]`), from z + 10 (height ≥ 40) or z + 50 − height.
+pub const SHIELD_WALL_AHEAD: f32 = 20.0;
+pub const SHIELD_WALL_DEPTH: f32 = 5.0;
+pub const SHIELD_ORIGIN_PC: f32 = 10.0;
+pub const SHIELD_ORIGIN_NPC: f32 = 20.0;
+/// PC shield widths (`0x49fcd0`): Will (item 7) and MerryManA (item 6) [bin].
+pub const SHIELD_WIDTH_WILL: f32 = 40.0;
+pub const SHIELD_WIDTH_A: f32 = 30.0;
 /// Order 319 walks to the bearer only when more than this far from him (case 0x40, `25.0 <`) [bin].
 pub const COVER_REACH: f32 = 25.0;
 /// Where the engine puts a protégé taking cover: this far behind the bearer, away from his facing
@@ -466,7 +479,6 @@ impl Scene {
     /// strikes (`FUN_004b8890`).
     pub fn shield_block(&self, from: (f32, f32), to: (f32, f32), shooter: usize) -> Option<usize> {
         let v = (to.0 - from.0, (to.1 - from.1) * Y_STRETCH);
-        let len2 = v.0 * v.0 + v.1 * v.1;
         let mut best: Option<(f32, usize)> = None;
         for &b in self.actions.shields.raised.keys() {
             if b == shooter || self.is_down(b) || self.sprites.get(b).is_none_or(|s| s.hidden) {
@@ -477,15 +489,48 @@ impl Scene {
             if f.0 * v.0 + f.1 * v.1 >= 0.0 {
                 continue;
             }
-            let p = self.feet_of(b);
-            let w = (p.0 - from.0, (p.1 - from.1) * Y_STRETCH);
-            let t = if len2 > 0.0 { ((w.0 * v.0 + w.1 * v.1) / len2).clamp(0.0, 1.0) } else { 0.0 };
-            let d = (w.0 - v.0 * t).hypot(w.1 - v.1 * t);
-            if d <= SHIELD_RADIUS && best.is_none_or(|(bt, _)| t < bt) {
-                best = Some((t, b));
+            let Some((c, half_w)) = self.shield_wall(b, f) else { continue };
+            // Segment vs. oriented box in ground space (axes: facing `f`, across `(-f.1, f.0)`).
+            let rel = ((from.0 - c.0), (from.1 - c.1) * Y_STRETCH);
+            let (a0, a1) = (rel.0 * f.0 + rel.1 * f.1, v.0 * f.0 + v.1 * f.1);
+            let (b0, b1) = (-rel.0 * f.1 + rel.1 * f.0, -v.0 * f.1 + v.1 * f.0);
+            let (mut lo, mut hi) = (0.0f32, 1.0f32);
+            for (p0, d, h) in [(a0, a1, SHIELD_WALL_DEPTH * 0.5), (b0, b1, half_w)] {
+                if d.abs() < 1e-6 {
+                    if p0.abs() > h {
+                        lo = 1.0;
+                        hi = 0.0;
+                    }
+                } else {
+                    let (t0, t1) = ((-h - p0) / d, (h - p0) / d);
+                    lo = lo.max(t0.min(t1));
+                    hi = hi.min(t0.max(t1));
+                }
+            }
+            if lo <= hi && best.is_none_or(|(bt, _)| lo < bt) {
+                best = Some((lo, b));
             }
         }
         best.map(|(_, b)| b)
+    }
+
+    /// Ground-space centre and half width of bearer `b`'s shield wall facing `f` (unit ground
+    /// vector) — see [`SHIELD_WALL_AHEAD`] [bin]. `None` for a zero-width shield.
+    pub fn shield_wall(&self, b: usize, f: (f32, f32)) -> Option<((f32, f32), f32)> {
+        let (origin, width) = match self.actions.heroes.get(&b) {
+            Some(h) => {
+                let will = h.stats.as_ref().is_some_and(|s| s.has_item(ITEM_SHIELD));
+                (SHIELD_ORIGIN_PC, if will { SHIELD_WIDTH_WILL } else { SHIELD_WIDTH_A })
+            }
+            // No fighting profile (synthetic test actors): Will's width **[eng]**.
+            None => (SHIELD_ORIGIN_NPC, self.sword_of(b).map_or(SHIELD_WIDTH_WILL, |p| p.extra[3] as f32)),
+        };
+        if width <= 0.0 {
+            return None;
+        }
+        let p = self.feet_of(b);
+        let ahead = origin + SHIELD_WALL_AHEAD;
+        Some(((p.0 + f.0 * ahead, p.1 + f.1 * ahead / Y_STRETCH), width * 0.5))
     }
 
     /// A projectile struck bearer `b`'s shield: order 172 unless it is current (element 0x6c).

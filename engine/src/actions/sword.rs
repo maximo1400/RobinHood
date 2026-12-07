@@ -112,7 +112,10 @@ pub struct SwordProfile {
     /// `+0x12`: resistance to the knock-out part of a strike (`FUN_0047e7d0`).
     pub ko_resist: u16,
     /// `+0x14..+0x1a`: `extra[0]` (`+0x14`) is the catapult stone dodge chance in percent (`0x4baa86`:
-    /// `rand() % 100 < +0x14` → `EVENT-APPLE` instead of damage) [bin]; the rest are unknown.
+    /// `rand() % 100 < +0x14` → `EVENT-APPLE` instead of damage) [bin]; `extra[2]` (`+0x18`) / `extra[3]`
+    /// (`+0x1a`) are a soldier's shield height / width (`0x4a5a50` → `FUN_005a4680`) [bin]; `extra[1]`
+    /// stands in for the u8s `+0x16` / `+0x17` (not kept; `+0x17` is 1 on exactly the shield records
+    /// 4, 8, 15, 24 [data]).
     pub extra: [u16; 4],
     pub strikes: [Strike; 10],
 }

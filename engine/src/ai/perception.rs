@@ -19,10 +19,13 @@ pub const HALF_ANGLE: f32 = 0.5;
 /// Eye height of a standing character (`FUN_00478c20`: z + 45; riders + 60, crouched + 25).
 pub const EYE_STANDING: f32 = 45.0;
 pub const EYE_RIDER: f32 = 60.0;
-/// Height of the point looked at on a target **[inf: target vfunc +0x30 not traced]**.
-pub const TARGET_HEIGHT: f32 = 30.0;
-/// Lower target height when crouched (`FUN_00478c20` crouched eye +25 vs standing +45) **[inf]**.
-pub const TARGET_CROUCHED: f32 = 18.0;
+/// Height of the point looked at on a target: human vfunc `+0x30` = `0x478960` (all human vtables
+/// `0x6779d0` / PC `0x677dfc` / soldier `0x677ff4` / civilian `0x677824`), postures
+/// `1,4,5,6,9,0xb,0xe,0xf,0x15,0x17,0x18` → z + 45 (riders + 60) [bin].
+pub const TARGET_HEIGHT: f32 = 45.0;
+/// Crouched target point (`0x478960`: postures `7,8,10,0x14,0x16` → z + 25) [bin]. Lying postures
+/// (`3,0xc,0xd,0x11,0x12`) use z + 2 and posture 0x10 (on Little John's hands) z + 85 [bin].
+pub const TARGET_CROUCHED: f32 = 25.0;
 /// Visibility multiplier when crouched (`FUN_00489680`: target posture 10 -> x0.5) **[C]**.
 pub const CROUCH_VIS_MULT: f32 = 0.5;
 /// Visibility multiplier when standing in sword stance (`FUN_00489680`: sub-posture `+0x144` in

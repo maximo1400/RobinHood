@@ -633,29 +633,32 @@ impl GameFlow {
     }
 
     /// Apply campaign band health and Sherwood-restocked slot ammunition to the loaded mission's
-    /// deployed heroes (`0x49d5e0`, `0x49f520`) **[bin]**.
+    /// deployed heroes (`0x49d5e0`, `0x49f520`) **[bin]**. In Sherwood only the carried slot
+    /// charges: the PC's inventory is the same object in camp and on missions, so what a hero
+    /// brought back is what he has at the reserve piles (and what he picks up there leaves with
+    /// him, `Campaign::absorb_hero_ammo`) **[bin: `0x580430` recounts only the ground; inf: the
+    /// inventory persists with the PC]**.
     pub fn apply_campaign_to_scene(&self, scene: &mut Scene) {
         let Some(c) = self.campaign.as_ref().filter(|_| self.in_campaign) else {
             return;
         };
-        if self.in_hq() {
-            return;
-        }
+        let in_hq = self.in_hq();
         let mut used_members = Vec::new();
         for h in scene.heroes() {
             let Some(p) = crate::campaign::pc_index(&scene.sprites[h].label) else { continue };
-            let candidate = c
-                .team
-                .iter()
-                .copied()
-                .chain(0..c.band.len())
-                .find(|&b| {
-                    !used_members.contains(&b)
-                        && c.band.get(b).is_some_and(|m| m.profile == p || (m.profile <= 1 && p <= 1))
-                });
-            let Some(b) = candidate else { continue };
+            let Some(b) = c.member_for_hero(p, &used_members) else { continue };
             used_members.push(b);
             let m = &c.band[b];
+            if in_hq {
+                if let Some(hero) = scene.actions.heroes.get_mut(&h) {
+                    if let Some(ammo) = m.ammo {
+                        hero.ammo = ammo;
+                    } else if let Some(st) = hero.stats.as_ref() {
+                        hero.ammo = st.ammo.map(|a| crate::campaign::max_slot_ammo(a, c.difficulty));
+                    }
+                }
+                continue;
+            }
             if let Some(hero) = scene.actions.heroes.get_mut(&h) {
                 hero.health = i32::from(m.health).clamp(1, i32::from(hero.max_health));
                 if let Some(ammo) = m.ammo {
@@ -775,6 +778,14 @@ impl GameFlow {
                     }
                 }
             }
+            // Piles picked up from the reserve left `stock` (the recount above); they ride on in
+            // the heroes' inventories (review R33 H2).
+            let ammo: Vec<(String, [u16; 3])> = scene
+                .heroes()
+                .into_iter()
+                .filter_map(|h| Some((scene.sprites[h].label.clone(), scene.actions.heroes.get(&h)?.ammo)))
+                .collect();
+            c.absorb_hero_ammo(&ammo);
         } else {
             let inv: Vec<(String, u8, [u16; 3])> = scene
                 .heroes()
@@ -1997,6 +2008,53 @@ pub fn camera_on(scene: &Scene, view: (u32, u32), zoom: f32, at: (f32, f32)) -> 
 mod tests {
     use super::*;
     use crate::campaign::{CampaignMission, MissionType};
+
+    /// Review R33 H2: a reserve pile picked up in Sherwood leaves `stock` (the `0x580430` recount)
+    /// and rides on in the hero's band ammo, so stock + band ammo is unchanged after leaving.
+    #[test]
+    fn sherwood_reserve_pickup_rides_on_in_band_ammo() {
+        let Some(gd) = crate::gamedata::test_game_data() else { return };
+        let mut c = Campaign::load(&gd, 1).unwrap();
+        c.production[0].stock = 12;
+        let rb = c.band.iter().position(|m| m.profile <= 1).expect("Robin in the band");
+        c.band[rb].ammo = Some([0, 0, 0]);
+        let mut f = GameFlow::new(Some(c));
+        f.in_campaign = true;
+        f.save_sidecars = false;
+        f.mission = Some(HQ_FILE.to_string());
+        let mut scene = Scene::load(&gd, HQ_FILE).unwrap();
+        f.apply_campaign_to_scene(&mut scene);
+        let robin = scene
+            .heroes()
+            .into_iter()
+            .find(|&h| crate::campaign::pc_index(&scene.sprites[h].label).is_some_and(|p| p <= 1))
+            .expect("Robin in Sherwood");
+        assert_eq!(scene.actions.heroes[&robin].ammo, [0, 0, 0], "camp heroes carry their band ammo");
+        let mut rt = ScriptRuntime::load(&gd, &scene).unwrap().unwrap();
+        f.link_script(&mut rt);
+        rt.start(&scene);
+        for t in 1..5 {
+            scene.step(t);
+            rt.tick(&mut scene);
+            rt.apply(&mut scene);
+        }
+        let base = scene.world.bonuses.base_count();
+        let pile = (base..scene.world.bonuses.bonuses.len())
+            .find(|&i| scene.world.bonuses.bonuses[i].kind == 0)
+            .expect("an arrow pile in the reserve");
+        assert!(scene.pick_up_bonus(robin, pile));
+        let taken: u16 = scene.actions.heroes[&robin].ammo.iter().sum();
+        assert!(taken > 0);
+        for t in 5..7 {
+            scene.step(t);
+            rt.tick(&mut scene);
+            rt.apply(&mut scene);
+        }
+        f.absorb_script(&mut rt, &scene);
+        let c = f.campaign.as_ref().unwrap();
+        let carried: u16 = c.band[rb].ammo.unwrap().iter().sum();
+        assert_eq!((c.production[0].stock, carried), (12 - taken, taken));
+    }
 
     fn scene_with_team_character(gd: &crate::gamedata::GameData, rhs: &str) -> (Scene, usize) {
         let dir = gd.find(&["DATA", "Levels"]).unwrap();

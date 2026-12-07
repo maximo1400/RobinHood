@@ -1598,11 +1598,13 @@ impl Campaign {
         self.pc_base_exp.get(&p).copied().unwrap_or([0, 0])
     }
 
-    /// #241 `SetProfileExperiences(i, combat, archery)` (`FUN_004524b0(i − 1)`): with lost members and
-    /// an odd `rand()`, a random lost member returns (`FUN_00455bf0`, flag +0x1c0); else a new merry
-    /// man with profile `i − 1` of the non-hero pool (random when out of range) joins.
-    pub fn recruit(&mut self, i: i32, combat: i32, archery: i32) {
-        let mut m = if !self.lost.is_empty() && self.rng.next() & 1 != 0 {
+    /// `FUN_004524b0(i − 1)`: with lost members and an odd `rand()`, a random lost member returns
+    /// (`FUN_00455bf0`, flag +0x1c0) with his levels unchanged; else a new merry man with profile
+    /// `i − 1` of the non-hero pool (random when out of range) joins, his experience seeded from
+    /// the profile (`0x55bc90` → `0x51d480`). Writes no experience itself **[bin]**. Used by the
+    /// victory recruits and the `MERRYMAN` cheat; returns the band index.
+    pub fn recruit_member(&mut self, i: i32) -> usize {
+        let m = if !self.lost.is_empty() && self.rng.next() & 1 != 0 {
             let k = self.rng.next() as usize % self.lost.len();
             self.flag_1c0 = true;
             let mut m = self.lost.remove(k);
@@ -1612,10 +1614,17 @@ impl Campaign {
         } else {
             let pool = PC_PROFILES.len() as u32 - FIRST_MERRY_MAN;
             let k = u32::try_from(i - 1).ok().filter(|&k| k < pool).unwrap_or_else(|| self.rng.next() % pool);
-            Member::new(FIRST_MERRY_MAN + k)
+            self.new_member(FIRST_MERRY_MAN + k)
         };
-        m.exp = [combat, archery];
         self.band.push(m);
+        self.band.len() - 1
+    }
+
+    /// #241 `SetProfileExperiences(i, combat, archery)`: [`Self::recruit_member`], then the
+    /// script's explicit levels on whoever joined.
+    pub fn recruit(&mut self, i: i32, combat: i32, archery: i32) {
+        let b = self.recruit_member(i);
+        self.band[b].exp = [combat, archery];
     }
 
     /// Record a victory in mission `id` (`FUN_004e3260`): `FUN_00456540(1)`, then the coats of
@@ -1630,7 +1639,7 @@ impl Campaign {
         // Recruits (`FUN_004524b0(0xffff)`: a lost member back, or a random merry man).
         self.flag_1c0 = false;
         for _ in 0..self.victory_recruits(i) {
-            self.recruit(0x10000, 0, 0);
+            self.recruit_member(0x10000);
         }
         self.survivors = (0, 0);
         self.strategic_mission_end(i);
@@ -2129,11 +2138,38 @@ impl Campaign {
         drawn
     }
 
+    /// Band member that deployed hero profile `p` stands for: the team first, then the rest of the
+    /// band, skipping members already `used` (pairing of `GameFlow::apply_campaign_to_scene`).
+    pub fn member_for_hero(&self, p: u32, used: &[usize]) -> Option<usize> {
+        self.team
+            .iter()
+            .copied()
+            .chain(0..self.band.len())
+            .find(|&b| !used.contains(&b) && self.band.get(b).is_some_and(|m| same_pc(m.profile, p)))
+    }
+
+    /// Record the Sherwood heroes' carried slot charges back onto `self.band` when leaving camp
+    /// (only ammo: health and experience do not change in camp).
+    pub fn absorb_hero_ammo(&mut self, inv: &[(String, [u16; 3])]) {
+        let mut used = Vec::new();
+        for (rhs, ammo) in inv {
+            let Some(p) = pc_index(rhs) else { continue };
+            if let Some(b) = self.member_for_hero(p, &used) {
+                used.push(b);
+                self.band[b].ammo = Some(*ammo);
+            }
+        }
+    }
+
     /// Record live hero health and carried slot charges back onto `self.band` at mission end.
     pub fn absorb_hero_inventory(&mut self, inv: &[(String, u8, [u16; 3])]) {
+        let mut used = Vec::new();
         for (rhs, health, ammo) in inv {
             let Some(p) = pc_index(rhs) else { continue };
-            if let Some(m) = self.band.iter_mut().find(|m| same_pc(m.profile, p)) {
+            let Some(b) = self.member_for_hero(p, &used) else { continue };
+            used.push(b);
+            {
+                let m = &mut self.band[b];
                 m.ammo = Some(*ammo);
                 if m.state != MemberState::Wounded {
                     m.health = (*health).min(100);
@@ -2152,13 +2188,7 @@ impl Campaign {
         let mut used = Vec::new();
         for (rhs, e) in heroes {
             let Some(p) = pc_index(rhs) else { continue };
-            let found = self
-                .team
-                .iter()
-                .copied()
-                .chain(0..self.band.len())
-                .find(|&b| !used.contains(&b) && self.band.get(b).is_some_and(|m| same_pc(m.profile, p)));
-            if let Some(b) = found {
+            if let Some(b) = self.member_for_hero(p, &used) {
                 used.push(b);
                 self.band[b].set_experience(*e);
             }
@@ -2534,6 +2564,38 @@ mod tests {
         assert!(c.fail_file("Str02_Der_MP"));
         assert_eq!((c.level, c.blazons), (Some(3), 0));
         assert!(c.defeated.contains("AB"));
+    }
+
+    #[test]
+    fn merryman_recruit_keeps_veteran_levels_and_seeds_new_men() {
+        // `FUN_004524b0` writes no experience (review R33 M3): a returning lost member keeps his
+        // levels, a new man starts from his profile base.
+        let mut c = Campaign::new(Vec::new(), 3);
+        for p in FIRST_MERRY_MAN..PC_PROFILES.len() as u32 {
+            c.pc_base_exp.insert(p, [7, 9]);
+        }
+        let mut vet = Member::new(FIRST_MERRY_MAN + 1);
+        vet.exp = [40, 60];
+        vet.state = MemberState::Wounded;
+        c.lost.push(vet);
+        let mut returned = false;
+        let mut fresh = false;
+        for _ in 0..16 {
+            let had_lost = !c.lost.is_empty();
+            let b = c.recruit_member(0x10000);
+            let m = &c.band[b];
+            if had_lost && c.lost.is_empty() {
+                assert_eq!((m.exp, m.state, m.health), ([40, 60], MemberState::Ready, 100));
+                returned = true;
+            } else {
+                assert_eq!(m.exp, [7, 9]);
+                fresh = true;
+            }
+        }
+        assert!(returned && fresh);
+        // #241 still writes the script's explicit levels.
+        c.recruit(2, 33, 44);
+        assert_eq!(c.band.last().unwrap().exp, [33, 44]);
     }
 
     #[test]

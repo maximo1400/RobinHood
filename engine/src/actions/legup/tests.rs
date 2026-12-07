@@ -463,3 +463,45 @@ fn hanging_carry_uses_120_121_179() {
     let c = CarryAnims::new(true);
     assert_eq!((c.body_lift, c.body_hold, c.body_drop), (118, 119, 178));
 }
+
+/// Review R33 M5: MerryManC (skill 26, not 25) may take a body too (`0x483500`: `FUN_0049d560(0x19)`
+/// or `(0x1a)`); he lifts with 185 / holds with 186 and the body hangs with 120 / 121 / 179,
+/// turned to his dir − 4 (`CARRY_BODY_TURN`) [bin].
+#[test]
+fn merrymanc_carries_a_body_hanging() {
+    let Some(gd) = test_game_data() else { return };
+    let team: Vec<String> = ["RobinHood", "MerryManC"].iter().map(|s| s.to_string()).collect();
+    let mut s = Scene::load_with_team(&gd, MISSION, Some(&team)).unwrap();
+    s.ai.enabled = false;
+    let mc = hero_named(&s, "MerryManC").expect("MerryManC deployed");
+    let st = s.actions.heroes[&mc].stats.as_ref().unwrap();
+    assert!(st.skills.contains(&SKILL_CARRY_HANG) && !st.skills.contains(&SKILL_CARRY));
+    assert_eq!(s.carry_anims(mc), Some(CarryAnims::new(false)));
+    let mut guards: Vec<usize> = s.actions.npcs.iter().filter(|(_, n)| !n.is_civilian).map(|(&i, _)| i).collect();
+    guards.sort_unstable();
+    let v = *guards
+        .iter()
+        .find(|&&g| s.sprites[g].motion.as_deref().is_some_and(|m| m.area.is_some()) && AnimTable::new(s.sprites[g].object()).has(120))
+        .unwrap();
+    let (area, vp) = {
+        let m = s.sprites[v].motion.as_deref().unwrap();
+        (m.area.unwrap(), m.pos)
+    };
+    put(&mut s, mc, area, (vp.0 + 20.0, vp.1));
+    s.on_npc_hit(v, Some(mc), Hit { health: 0, ko: 1000 });
+    let mut t = 0;
+    run(&mut s, &mut t, 60, &[], |_| false);
+    assert_eq!(s.can_order(mc, Order::Carry, v), Ok(()));
+    s.order_action(mc, Order::Carry, v).unwrap();
+    let seq = run(&mut s, &mut t, 60, &[mc, v], |s| s.sprites[mc].anim == ids::CARRY_HOLD);
+    assert_eq!(s.actions.heroes[&mc].carrying, Some(v));
+    assert!(seq[0].contains(&ids::CARRY_LIFT), "{:?}", seq[0]);
+    assert!(seq[1].contains(&120), "{:?}", seq[1]);
+    run(&mut s, &mut t, 20, &[], |_| false);
+    assert_eq!(s.sprites[v].anim, 121, "hangs with 121");
+    assert_eq!(sprite_dir(&s.sprites[v]), (sprite_dir(&s.sprites[mc]) + 12) & 15, "body turned by −4");
+    s.order_drop(mc).unwrap();
+    let seq = run(&mut s, &mut t, 40, &[mc, v], |s| s.actions.heroes[&mc].carrying.is_none() && !s.actions.heroes[&mc].busy());
+    assert!(seq[0].contains(&ids::CARRY_PUT_DOWN), "{:?}", seq[0]);
+    assert!(seq[1].contains(&179), "{:?}", seq[1]);
+}

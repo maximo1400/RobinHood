@@ -168,7 +168,10 @@ pub fn execute(line: &str, ctx: &mut CheatCtx<'_>) -> CheatResult {
     let arg = words.get(1).map(String::as_str);
     match cheat {
         Cheat::GoodLuck => {
+            // The binary keeps the count unsigned: `-5` is 4294967291, so a negative entry
+            // saturates high instead of going below zero **[bin: u32; eng: i32::MAX cap]**.
             let n = arg.and_then(scan_u).unwrap_or(GOODLUCK_DEFAULT);
+            let n = i32::try_from(n as u32).unwrap_or(i32::MAX);
             r.lines.push("Amulets [amount]".into());
             r.lines.push(format!("{} amulets added to the campaign.", n as u32));
             // `FUN_004520e0(0, n)` sets (not adds) campaign value 0.
@@ -199,7 +202,7 @@ pub fn execute(line: &str, ctx: &mut CheatCtx<'_>) -> CheatResult {
         Cheat::MerryMan => {
             r.lines.push("New member !".into());
             if let Some(c) = ctx.campaign.as_deref_mut() {
-                c.recruit(0x10000, 0, 0);
+                c.recruit_member(0x10000);
                 r.campaign_changed = true;
             }
         }

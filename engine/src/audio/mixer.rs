@@ -643,6 +643,15 @@ impl Mixer {
         self.voices.iter().any(|v| v.id == id)
     }
 
+    /// Full length of voice `id` when it plays a decoded buffer (`None` for streams or a voice that
+    /// already ended).
+    pub fn voice_duration_secs(&self, id: VoiceId) -> Option<f64> {
+        self.voices.iter().find(|v| v.id == id).and_then(|v| match &v.source {
+            VoiceSource::Buffer(b) => Some(b.duration_secs()),
+            _ => None,
+        })
+    }
+
     pub fn active_voice_count(&self) -> usize {
         self.voices.len()
     }

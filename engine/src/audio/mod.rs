@@ -23,7 +23,7 @@ use anyhow::{Context, Result};
 use decode::{AudioBuffer, AudioCodec, decode_bytes, sniff_codec, write_wav_i16};
 use mixer::{Mixer, OUTPUT_CHANNELS, OUTPUT_SAMPLE_RATE, PcmStreamHandle, VoiceId};
 use sdl3::audio::{AudioCallback, AudioFormat, AudioSpec, AudioStream, AudioStreamWithCallback};
-use spatial::{CULL_VOLUME_THRESHOLD, attenuate_2d, bark_radii_for_zoom, sfx_radii_for_zoom};
+use spatial::{CULL_VOLUME_THRESHOLD, attenuate_2d, attenuate_2d_with_vols, bark_radii_for_zoom, sfx_radii_for_zoom};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -73,6 +73,8 @@ pub struct RenderStats {
 }
 
 /// Melee weapon material class for hard-coded clash/impact WAV lookup (`Game.exe` `0x6b8100`, `0x6b793c`) **[obs]**.
+/// Values come from `profile.cpf` (`ProfileEntry::weapon_class`) [bin]; the material names below only
+/// gloss the WAV suffixes **[inf]** (e.g. Robin is class 0 `wo`, Guard A halberdiers class 3 `sw`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum WeaponKind {
     /// Wood (quarterstaff, club, bow) — `"wo"`.
@@ -793,18 +795,27 @@ impl Audio {
         }
     }
 
-    fn source_gain_pan(source: &SoundSource, camera_center: (f32, f32)) -> Option<(f32, f32)> {
+    /// `FUN_005b2ff0` type 1 [bin]: a positional source ramps from its inner volume at `min_radius`
+    /// to its outer volume (`volume_extra[0]`) at `max_radius` and stays there; then the altitude
+    /// factor `FUN_005b32e0` applies. The engine leaves out the altitude-0 factor (`0.5 · zoom`) that
+    /// Game.exe applies to every positional SFX and bark, so LOUD gains are divided by it too
+    /// **[eng: normalisation]**.
+    fn source_gain_pan(source: &SoundSource, camera_center: (f32, f32), zoom: f32) -> Option<(f32, f32)> {
+        let alt = crate::formats::loud::altitude_gain(1.0, source.unk_c, zoom)
+            / crate::formats::loud::altitude_gain(1.0, 0, zoom);
         match &source.area {
-            None => Some((1.0, 0.0)),
+            None => Some((alt, 0.0)),
             Some(area) => {
                 let pt = area.closest_point(camera_center)?;
-                let sp = attenuate_2d(
+                let sp = attenuate_2d_with_vols(
                     camera_center,
                     pt,
                     area.min_radius as f32,
                     area.max_radius as f32,
+                    source.outer_volume_scale(),
+                    source.volume_scale(),
                 );
-                Some((sp.gain * source.volume_scale(), sp.pan))
+                Some((sp.gain * alt, sp.pan))
             }
         }
     }
@@ -828,7 +839,7 @@ impl Audio {
         let rt = self.level_sources.get_mut(index)?;
         rt.source.active = true;
         rt.in_mode = true;
-        let (gain, pan) = Self::source_gain_pan(&rt.source, cam).unwrap_or((1.0, 0.0));
+        let (gain, pan) = Self::source_gain_pan(&rt.source, cam, self.camera_zoom).unwrap_or((1.0, 0.0));
         let Ok(mut m) = self.mixer.lock() else { return None };
         match rt.source.kind {
             SourceKind::Triggered | SourceKind::Unknown(_) => {
@@ -964,6 +975,7 @@ impl Audio {
     /// Update 2D positional attenuation/panning and periodic ambient triggers for `tick`.
     pub fn update(&mut self, camera_center: (f32, f32), tick: u64) {
         self.camera_center = camera_center;
+        let zoom = self.camera_zoom;
 
         // Collect random rolls before borrowing mixer/level_sources mutably.
         let mut rolls = Vec::with_capacity(self.level_sources.len());
@@ -980,7 +992,7 @@ impl Audio {
                 continue;
             }
 
-            let Some((gain, pan)) = Self::source_gain_pan(&rt.source, camera_center) else {
+            let Some((gain, pan)) = Self::source_gain_pan(&rt.source, camera_center, zoom) else {
                 continue;
             };
 
@@ -1012,15 +1024,26 @@ impl Audio {
                         } else if let Some(vid) = rt.voice.take() {
                             m.stop_voice(vid);
                         }
-                    } else if tick >= rt.next_tick {
+                    } else if let Some(vid) = rt.voice
+                        && m.is_voice_playing(vid)
+                    {
+                        // The countdown is held while the sound plays (`0x5a9420`) [bin].
+                        m.set_voice_params(vid, gain, pan);
+                    } else if rt.voice.take().is_some() {
+                        // Ended: re-arm `min + rand · (max − min)` (`0x5a7220`) [bin].
                         let lo = min_ticks.max(1) as u64;
                         let hi = (max_ticks as u64).max(lo);
-                        let delta = lo + (roll % (hi - lo + 1));
-                        rt.next_tick = tick + delta;
+                        rt.next_tick = tick + lo + (roll % (hi - lo + 1));
+                    } else if tick >= rt.next_tick {
                         if gain > 0.001
                             && let Some(buf) = &rt.buffer
                         {
-                            m.play_buffer(Arc::clone(buf), gain, pan, false);
+                            rt.voice = Some(m.play_buffer(Arc::clone(buf), gain, pan, false));
+                        } else {
+                            // Inaudible: re-arm as if it had played **[eng]**.
+                            let lo = min_ticks.max(1) as u64;
+                            let hi = (max_ticks as u64).max(lo);
+                            rt.next_tick = tick + lo + (roll % (hi - lo + 1));
                         }
                     }
                 }
@@ -1040,6 +1063,11 @@ impl Audio {
 
     pub fn is_voice_playing(&self, id: VoiceId) -> bool {
         self.mixer.lock().is_ok_and(|m| m.is_voice_playing(id))
+    }
+
+    /// Length of voice `id` in seconds (buffered voices only).
+    pub fn voice_duration_secs(&self, id: VoiceId) -> Option<f64> {
+        self.mixer.lock().ok().and_then(|m| m.voice_duration_secs(id))
     }
 
     /// Render `frames` stereo frames directly from the mixer (for headless rendering/testing).

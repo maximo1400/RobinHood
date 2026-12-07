@@ -14,6 +14,8 @@ pub const NET_RADIUS: f32 = 40.0;
 /// The net catches when within 60 of the ground and falling (`FUN_004b0e50`) [bin]; the engine
 /// resolves the catch at the landing tick **[inf]**.
 pub const NET_CATCH_HEIGHT: f32 = 60.0;
+/// Hearing radius of the wriggle: noise type 8 (`FUN_0048cc20` table) = 200 [bin].
+pub const NET_WRIGGLE_NOISE: f32 = 200.0;
 /// Odds of the wriggle (order 0x85) on each pass of the netted loop: `rand() % 31 == 0` [bin].
 pub const WRIGGLE_ODDS: u32 = 31;
 /// Ticks a comrade spends taking the net off (`SEEKING-TAKING-NET` timer 0x1e) [bin].
@@ -51,7 +53,11 @@ pub const COIN_VALUE: i32 = 10;
 /// Fallback drunkenness per ale when profile `+0x50` is unavailable; real soldiers read
 /// `Npc::ale_drunk` from `profile.cpf` section 4 `+0x50` (`0x4a416a`), capped at 100 [bin].
 pub const ALE_DRUNK: u8 = 50;
-/// The ale is set down this far in front of the hero **[inf]**.
+/// Fallback distance in front of the hero for an ale when the current group has no `point` **[eng]**;
+/// Game.exe places it at the hero's position plus the current animation group's `point` minus the
+/// canvas anchor (`0x49a214` → `FUN_00462730(hero, 1)` → `FUN_00462920` → `FUN_005bb520`: in-memory
+/// group `+0x08` via `FUN_005bdd30(sprite+0x184)`) [bin]; the authored 241 / 248 points lie ~20 px
+/// ahead (e.g. Tuck (±20, ±9)) [data].
 pub const ALE_OFFSET: f32 = 25.0;
 
 /// Health a clover leaves a hero with after a lethal blow (`0x49fa20`: vfunc `+0xd4(5)` →
@@ -840,7 +846,9 @@ impl Scene {
                     let dir = (self.item_rand() % 16) as u8;
                     self.play(v, ids::NETTED, dir, false);
                     let p = self.feet_of(v);
-                    self.actions.noise(p, NoiseKind::Bowstring, v);
+                    // Type 8 = 200 (`0x478238`, `FUN_00475bd0` case 0x4a) [bin]; Game.exe's AI treats it
+                    // like a cry (`FUN_00433830` case 8 falls into 3 / 7), hence `BodyDrop`.
+                    self.actions.noise_with_radius(p, NoiseKind::BodyDrop, NET_WRIGGLE_NOISE, v);
                 }
             }
         }
@@ -955,7 +963,7 @@ impl Scene {
 
     /// Key frame of order 241 / 248 (PC dispatcher 0x496510 case 0x31) [bin]: one ale (item 12) used,
     /// object `FUN_004a5fe0` (type 3, anim 195) set down and registered as a seen object (kind 2 →
-    /// `EVENT-SEESOBJECT`). Placed [`ALE_OFFSET`] in front of the hero **[inf]**.
+    /// `EVENT-SEESOBJECT`). Placed at the current group's `point` [bin] (see [`ALE_OFFSET`]).
     pub(crate) fn set_ale(&mut self, h: usize) {
         let Some(x) = self.actions.heroes.get_mut(&h) else {
             return;
@@ -968,7 +976,13 @@ impl Scene {
         };
         let at = self.feet_of(h);
         let dir = sprite_dir(hs);
-        let o = dir_offset(dir, ALE_OFFSET);
+        let obj = hs.object();
+        let anchor = obj.anchor;
+        let o = obj
+            .group_for(hs.anim, dir as usize)
+            .filter(|g| g.point != (0, 0) && g.point != anchor)
+            .map(|g| (g.point.0 as f32 - anchor.0 as f32, g.point.1 as f32 - anchor.1 as f32))
+            .unwrap_or_else(|| dir_offset(dir, ALE_OFFSET));
         let pos = (at.0 + o.0, at.1 + o.1);
         let Some(sprite) = self.take_prop(Prop::Ale) else {
             return;

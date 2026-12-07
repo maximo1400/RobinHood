@@ -295,6 +295,11 @@ impl Ai {
         let me = self.pos(scene, i);
         let mut best: Option<(f32, Vec2, u8, Option<usize>, Option<usize>)> = None;
         for (end, side) in [(head, false), (tail, true)] {
+            // `i` still linked at an end (before `prune_phalanx` ran this tick) must not join
+            // next to itself (review R33 L5) **[eng]**.
+            if end == i {
+                continue;
+            }
             let (p, d) = self.anchor(scene, end);
             let at = offset(p, quarter(ground(d), side), LINE_GAP);
             if !self.walk_ok(scene, i, p, at) {

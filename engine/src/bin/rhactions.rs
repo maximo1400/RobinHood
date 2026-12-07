@@ -105,22 +105,23 @@ fn main() -> Result<()> {
     shot(&s, t, "05_soldier_knocked_out", s.feet_of(b))?;
     report(&mut s, "punch");
 
-    // 3. Robin stands up, picks the body up, walks with it, drops it; Little John ties it up.
+    // 3. Robin stands up; Little John (skill 25: only he and MerryManC may take a body,
+    //    `0x483500`) picks the body up, walks with it, drops it, then ties it up.
     s.order_crouch(robin, false).map_err(anyhow::Error::msg)?;
     step(&mut s, &mut t, 10);
-    place_near(&mut s, robin, b, -24.0);
-    s.order_action(robin, Order::Carry, b).map_err(anyhow::Error::msg)?;
+    place_near(&mut s, john, b, -24.0);
+    s.order_action(john, Order::Carry, b).map_err(anyhow::Error::msg)?;
     step(&mut s, &mut t, 26);
-    shot(&s, t, "06_robin_lifts_body", s.feet_of(b))?;
+    shot(&s, t, "06_john_lifts_body", s.feet_of(b))?;
     step(&mut s, &mut t, 10);
-    let p = s.feet_of(robin);
-    if s.order_move(&[robin], (p.0 - 70.0, p.1 + 20.0), false) == 0 {
-        s.order_move(&[robin], (p.0 + 70.0, p.1 - 20.0), false);
+    let p = s.feet_of(john);
+    if s.order_move(&[john], (p.0 - 70.0, p.1 + 20.0), false) == 0 {
+        s.order_move(&[john], (p.0 + 70.0, p.1 - 20.0), false);
     }
     step(&mut s, &mut t, 30);
-    shot(&s, t, "07_robin_carries_body", s.feet_of(robin))?;
+    shot(&s, t, "07_john_carries_body", s.feet_of(john))?;
     step(&mut s, &mut t, 80);
-    s.order_drop(robin).map_err(anyhow::Error::msg)?;
+    s.order_drop(john).map_err(anyhow::Error::msg)?;
     step(&mut s, &mut t, 20);
     shot(&s, t, "08_body_dropped", s.feet_of(b))?;
     place_near(&mut s, john, b, 24.0);

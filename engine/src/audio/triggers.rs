@@ -11,6 +11,7 @@ use super::{ArmorKind, Audio, WeaponKind};
 use crate::actions::{self, ActionEvent, Missile, NoiseKind, Order};
 use crate::ai::{self, AiEvent, main_state, sub};
 use crate::anim;
+use crate::formats::actors::ActorKind;
 use crate::formats::profile::Profiles;
 use crate::gamedata::GameData;
 use crate::scene::{Scene, Sprite, SpriteKind};
@@ -266,6 +267,9 @@ pub const BARK_FLAG_BYPASS_COOLDOWN: u16 = 0x08;
 /// only the radio report bark (`0x60`, `push 0x102` at `0x4295fb`) uses it [bin]. Surfaced through
 /// [`GameplayAudio::drain_bark_ends`].
 pub const BARK_FLAG_END_EVENT: u16 = 0x100;
+/// Bark length assumed for an end-event bark playing a stream of unknown length: the `0x60`
+/// timeout (`push 0x96`) **[eng]**.
+const BARK_END_FALLBACK_TICKS: u64 = 150;
 
 /// NPC cooldown scope bitmask matching `FUN_00419970` / `FUN_00419b20` (`0x419bd6..0x419c29`) **[obs]**.
 const COOLDOWN_SCOPE_SAME_VOICE: u8 = 0x01;
@@ -431,9 +435,11 @@ pub struct GameplayAudio {
     npc_cooldowns: Vec<NpcBarkCooldown>,
     /// Currently playing bark voice per sprite (for `BARK_FLAG_INTERRUPT` / overlap check).
     active_actor_voice: HashMap<usize, VoiceId>,
-    /// Barks queued with [`BARK_FLAG_END_EVENT`]: speaker and the voice playing it (`None` when the
-    /// bark did not start, which is reported as ended at once **[unk]**).
-    bark_end_watch: Vec<(usize, Option<VoiceId>)>,
+    /// Barks queued with [`BARK_FLAG_END_EVENT`]: speaker and the sim tick the bark ends (its start
+    /// tick plus the WAV length in 40 ms ticks; the start tick when it did not start, which is
+    /// reported as ended at once **[unk]**). Taken from the file length rather than the mixer so
+    /// AI timing does not depend on frame pacing; drained every frame, so never saved **[eng]**.
+    bark_end_watch: Vec<(usize, u64)>,
     pending: Vec<PendingTrigger>,
     rng: u64,
 }
@@ -524,7 +530,14 @@ impl GameplayAudio {
 
     /// Drop queued triggers (used when running headless without an audio device).
     pub fn discard_pending(&mut self) {
-        self.pending.clear();
+        // A dropped end-event bark never starts: its speaker hears "ended" at once.
+        for p in self.pending.drain(..) {
+            if let PendingTrigger::Bark { sprite, flags, tick, .. } = p
+                && flags & BARK_FLAG_END_EVENT != 0
+            {
+                self.bark_end_watch.push((sprite, tick));
+            }
+        }
     }
 
     /// Queue a hero selection bark (`PC E11`, `Game.exe` `0x4dc0cb`) **[obs]**.
@@ -816,6 +829,9 @@ impl GameplayAudio {
                     is_hero: false,
                     tick,
                 });
+            } else if rb.flags & BARK_FLAG_END_EVENT != 0 {
+                // Not a voiced soldier: the report bark never starts, so it ends at once.
+                self.bark_end_watch.push((rb.sprite, tick));
             }
         }
 
@@ -1395,8 +1411,15 @@ impl GameplayAudio {
                         played += 1;
                     }
                     if flags & BARK_FLAG_END_EVENT != 0 {
-                        let vid = if ok { self.active_actor_voice.get(&sprite).copied() } else { None };
-                        self.bark_end_watch.push((sprite, vid));
+                        let len = if ok {
+                            self.active_actor_voice
+                                .get(&sprite)
+                                .and_then(|&v| audio.voice_duration_secs(v))
+                                .map_or(BARK_END_FALLBACK_TICKS, |secs| (secs / 0.04).ceil() as u64)
+                        } else {
+                            0
+                        };
+                        self.bark_end_watch.push((sprite, tick + len));
                     }
                 }
             }
@@ -1404,19 +1427,11 @@ impl GameplayAudio {
         played
     }
 
-    /// Speakers whose [`BARK_FLAG_END_EVENT`] bark has finished (or never started) since the last
-    /// call: the caller forwards them as event `0x3b` (`Ai::radio_bark_ended`).
-    pub fn drain_bark_ends(&mut self, audio: &Audio) -> Vec<usize> {
-        let mut ended = Vec::new();
-        self.bark_end_watch.retain(|&(sprite, vid)| {
-            if vid.is_some_and(|v| audio.is_voice_playing(v)) {
-                true
-            } else {
-                ended.push(sprite);
-                false
-            }
-        });
-        ended
+    /// Speakers of the [`BARK_FLAG_END_EVENT`] barks flushed (or dropped) since the last call, with
+    /// the sim tick each bark ends: the caller forwards them as event `0x3b`
+    /// (`Ai::radio_bark_ended`), which clamps the reporter's `0x60` timer to that tick.
+    pub fn drain_bark_ends(&mut self) -> Vec<(usize, u64)> {
+        std::mem::take(&mut self.bark_end_watch)
     }
 
     /// Observe one tick and immediately flush triggers to `audio`.
@@ -1737,8 +1752,35 @@ fn resolve_scene_actor_meta(scene: &Scene, profiles: Option<&Profiles>) -> Vec<A
             }
             _ => (None, String::new()),
         };
-        let weapon = infer_weapon(code.as_deref(), &stem);
-        let armor = infer_armor(code.as_deref(), &stem);
+        // `vtable+0x110/+0x114` read the actor's profile record [bin] (see `ProfileEntry::weapon_class`);
+        // civilians return 0/0 (`0x486790`). Inference only without profile data.
+        let classes = profiles.and_then(|p| match sp.kind {
+            SpriteKind::Hero => p
+                .pcs
+                .iter()
+                .find(|e| e.rhs.eq_ignore_ascii_case(&stem))
+                .map(|e| (e.weapon_class, e.armor_class)),
+            SpriteKind::Actor => {
+                let a = sprite_to_actor.get(&si).and_then(|&ai| scene.actors.get(ai))?;
+                match a.kind {
+                    ActorKind::Civilian => Some((0, 0)),
+                    ActorKind::Soldier => p
+                        .soldiers
+                        .get(a.type_idx? as usize)
+                        .map(|e| (e.weapon_class, e.armor_class)),
+                    ActorKind::Pc | ActorKind::Hero => p
+                        .pcs
+                        .get(a.type_idx? as usize)
+                        .map(|e| (e.weapon_class, e.armor_class)),
+                    _ => None,
+                }
+            }
+            _ => None,
+        });
+        let (weapon, armor) = match classes {
+            Some((w, a)) => (weapon_from_class(w), armor_from_class(a)),
+            None => (infer_weapon(code.as_deref(), &stem), infer_armor(code.as_deref(), &stem)),
+        };
         out.push(ActorMeta { code, weapon, armor });
     }
     out
@@ -1770,7 +1812,26 @@ fn fallback_pc_code(stem: &str) -> Option<String> {
     Some(code.to_string())
 }
 
-/// Infer melee weapon material class (`wo`/`st`/`ci`/`sw`) from actor code / `.rhs` stem **[inf]**.
+/// Profile weapon class → impact-table row (`0=wo 1=st 2=ci 3=sw`, `0x6b8128` / `0x6b793c`) [bin].
+fn weapon_from_class(c: u32) -> WeaponKind {
+    match c {
+        1 => WeaponKind::Steel,
+        2 => WeaponKind::Club,
+        3 => WeaponKind::Sword,
+        _ => WeaponKind::Wood,
+    }
+}
+
+/// Profile armor class → impact-table column (`0=lt 1=cm 2=pl`, `0x6b797c`) [bin].
+fn armor_from_class(c: u32) -> ArmorKind {
+    match c {
+        1 => ArmorKind::Chainmail,
+        2 => ArmorKind::Plate,
+        _ => ArmorKind::Leather,
+    }
+}
+
+/// Fallback without `profile.cpf`: weapon class guessed from actor code / `.rhs` stem **[inf]**.
 fn infer_weapon(code: Option<&str>, stem: &str) -> WeaponKind {
     let lower = stem.to_ascii_lowercase();
     match code.unwrap_or("") {
@@ -1785,7 +1846,7 @@ fn infer_weapon(code: Option<&str>, stem: &str) -> WeaponKind {
     }
 }
 
-/// Infer armor class (`lt`/`cm`/`pl`) from actor code / `.rhs` stem **[inf]**.
+/// Fallback without `profile.cpf`: armor class guessed from actor code / `.rhs` stem **[inf]**.
 fn infer_armor(code: Option<&str>, stem: &str) -> ArmorKind {
     let lower = stem.to_ascii_lowercase();
     match code.unwrap_or("") {

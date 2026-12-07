@@ -67,7 +67,7 @@ No stub natives fired in any smoke run.
 | P3-6 | Dialogue menu buttons (Skip line / End / Stop dialogue) | **Missing** | `engine/src/main.rs:1151-1155, 1307` only dismisses the single front popup on click/key; `RHMenuDialogue.cpp` buttons (`TEXT [338]–[340]`) are not implemented. |
 | P3-7 | Rider height (`+60`) and special sprite mode 9 | **Done / mode 9 [unk]** | WP-4: `Sprite::head_point_at(.., rider)` uses `HEAD_Z_RIDER = 60` instead of 45 for riders [bin `0x478c20`]. Posture 9 is set only by human action 0x12c (`0x477349`); no issuer found, so mask modes 1/2 stay unmodelled [unk] (`notes/rendering.md`). |
 | P3-8 | Hero/civilian outline colours | **Done (WP-4)** | Decoded from the actor constructors [bin]: PCs green (`FUN_0048f280`), civilians blue (`FUN_0046ffe0`), VIP civilians / armoured soldiers purple, soldiers red; `render::sprite_infos`, test `outline_colours_follow_actor_constructors`. Allies green [inf]. |
-| P3-9 | Exact FMOD 3D rolloff and `.fxg` `param` meaning | **Partial** | `RHsoundgeometry.cpp` software rolloff, iso Y-scale `1.7434468`, dead-zone pan, and zoom radii are decoded and implemented in `engine/src/audio/spatial.rs:1-150` (Round 27 + Round 30 zoom cap). **Remaining:** `.fxg` `unk` (`a`) field and `LOUD` `count`/`volume_extra` meanings (`notes/audio.md:112-113`). |
+| P3-9 | Exact FMOD 3D rolloff and `.fxg` `param` meaning | **Done (WP-8)** | `RHsoundgeometry.cpp` software rolloff, iso Y-scale `1.7434468`, dead-zone pan, and zoom radii are decoded and implemented in `engine/src/audio/spatial.rs:1-150` (Round 27 + Round 30 zoom cap). **Remaining:** `.fxg` `unk` (`a`) field and `LOUD` `count`/`volume_extra` meanings (`notes/audio.md:112-113`). |
 | P3-10 | Turn rate | **Done** | Decoded and implemented in `engine/src/orders.rs:8-84, 331` (`step_turn`, `step_turn_fast`, `step_turn_inertial`, `TURN_SPEED_FACTOR = 0.6`, `TURN_MIN_STEP = 0.7` applied in `Mover::step`). |
 | P3-11 | 17 stub natives | **Missing** | Unchanged at `engine/src/script/host.rs:208-212` (`22, 23, 25, 104–108, 136, 141, 153, 154, 157, 176, 190, 225, 238`); 0 static calls in shipped `.scb`. |
 | P3-12 | Item 9 (`FUN_004e0770`, element `0x6e`, anim 184) | **Missing** | Still unimplemented; unused in shipped `profile.cpf` slots (`notes/actions.md:1007`). |
@@ -151,7 +151,7 @@ Grepping `notes/*.md`, `NOTES.md`, and `engine/src/` for `[unk]`, `[inf]`, `not 
 | **P2-3** ✅ WP-6 | **QuickActions hover path preview, slot icons & simple actions** | `actions/quick.rs:1-20`, `ui/hud.rs`, `notes/actions.md:335` | Hovering a planned QuickAction pip does not preview the queued route (msg `0xa`), and pips lack per-action icons (`+0x538[3]`). | **M** |
 | **P2-4** ✅ WP-5 | **Little John body-carry anims (185–188) & leg-up walk (201)** | `actions/mod.rs:2430,2447`, `actions/legup.rs:36`, `notes/actions.md:1007` | Little John carries bodies using standard animations instead of over-the-shoulder 185–188; ordering him to move with a rider dismounts the rider instead of walking with them (201). | **S** |
 | **P2-5** ✅ WP-3 | **AI archery vantage paths (`NLIP`) & movement visibility (`×1.5`)** | `world/bushes.rs:52-66`, `ai/mod.rs`, `ai/perception.rs:23-25`, `notes/ai.md:229` | Enemy archers ignore authored `NLIP` shooting positions; running/walking heroes get the same visibility score as stationary ones (missing `×1.5` movement group); target look height `+30/+18` stays `[inf]`. | **M** |
-| **P2-6** | **Remaining `[inf]` combat, item & AI constants** | `actions/mod.rs:261,268`, `actions/items.rs:15-54`, `notes/actions.md:667,739,792-817`, `notes/ai.md:346,392,533` | Bowstring/clash noise radii, thrown missile speeds/arcs, net catch radius/timers, ale offset, KO accumulation, and AI search/look timers differ from `Game.exe` by unverified amounts. | **M (RE)** |
+| **P2-6** ◐ WP-8 (partial) | **Remaining `[inf]` combat, item & AI constants** | `actions/mod.rs:261,268`, `actions/items.rs:15-54`, `notes/actions.md:667,739,792-817`, `notes/ai.md:346,392,533` | Bowstring/clash noise radii, thrown missile speeds/arcs, net catch radius/timers, ale offset, KO accumulation, and AI search/look timers differ from `Game.exe` by unverified amounts. | **M (RE)** |
 | **P2-7** ✅ WP-7 | **Multi-group patch activation delay, `#254 PatchFlagC` & `#214 CombatTrainer`** | `world/patches.rs:29,264,436-465`, `script/world.rs:154`, `notes/world-objects.md:81` | Drawbridges/gates toggle walk/sight/door state immediately on activation instead of when anim 149 finishes; `#254` and `#214` flags are recorded without runtime behaviour. | **S** |
 | **P2-8** ✅ WP-7 (piles; trophies [unk]) | **Sherwood `#200` camp prop stacks & trophy display** | `campaign.rs:1929-1940`, `script/host.rs:786-795`, `game.rs:746-770` | Produced camp reserves and won trophies do not appear as physical piles/props at the `#200` production zone points in Sherwood. | **S** |
 
@@ -161,7 +161,7 @@ Grepping `notes/*.md`, `NOTES.md`, and `engine/src/` for `[unk]`, `[inf]`, `not 
 |---|---|---|---|---|
 | **P3-1** ✅ WP-4 | **Graphics options: background & effect animation toggles** | `ui/menu.rs:96-100,1465-1529`, `save/settings.rs`, `Level.res TEXT [42..50]` | Players cannot switch off background or effect animations in Options. | **S** |
 | **P3-2** ✅ WP-4 (mode 9 [unk]) | **Rider head height (`+60`), sprite mask mode 9 & hero/civilian outline colours** | `scene.rs:184,212`, `render.rs:730-779`, `notes/rendering.md:67,82` | Mounted knights' head-point titbits sit 15 px low; state-9 mask modes 1/2 unmodelled; hero/civilian occluded outlines use inferred blue. | **S** |
-| **P3-3** | **Audio format metadata & 3 `[inf]` NPC bark labels** | `notes/audio.md:112-114`, `audio/triggers.rs:156,162,170,1714-1729` | `.fxg` `unk` field and `LOUD` `count`/`volume_extra` unused; weapon/armor impact classes inferred from actor codes instead of `profile.cpf` vtable `+0x110/+0x114`; `CV_ALE`/`CV_GOLD`/`VP_CRUSH` callers unverified. | **S** |
+| **P3-3** ◐ WP-8 (labels open) | **Audio format metadata & 3 `[inf]` NPC bark labels** | `notes/audio.md:112-114`, `audio/triggers.rs:156,162,170,1714-1729` | `.fxg` `unk` field and `LOUD` `count`/`volume_extra` unused; weapon/armor impact classes inferred from actor codes instead of `profile.cpf` vtable `+0x110/+0x114`; `CV_ALE`/`CV_GOLD`/`VP_CRUSH` callers unverified. | **S** |
 | **P3-4** ✅ WP-7 (rescue order [inf]) | **Hero-freeing from nets cursor/anim parity & stale stub comments** | `actions/items.rs:438`, `world/patches.rs:8`, `script/tests.rs:126`, `notes/world-objects.md:35,51,332`, `notes/script-runtime.md:179` | Minor parity check for teammate net rescue; cleans up misleading stale stub comments and `ALLOWED_STUB_HITS`. | **S** |
 | **P3-5** | **17 uncalled stub natives & unused item 9** | `script/host.rs:208-212`, `notes/scripts.md:510`, `notes/actions.md:1007` | Zero impact on shipped retail data (0 static calls in `DATA/Levels/*.scb`; item 9 absent from `profile.cpf` slots). Matters only for custom mods. | **S** |
 
@@ -260,3 +260,26 @@ hooks are isolated to follow-up waves.
   replaces the old append-per-session inference]. No save change. Tests:
   `a_planned_click_ends_plan_mode_after_every_hero_got_it`, `slot_icons_follow_the_decoded_marker_subtypes`,
   `plan_button_and_horn_run_first_quick_actions` (marker / hover blink assertions).
+
+## WP-8 status (RE constants, audio metadata)
+
+- **Done [bin]:**
+  - Perception target point: vfunc `+0x30` = `0x478960` → `TARGET_HEIGHT` 45 / `TARGET_CROUCHED` 25 (were 30 / 18
+    [inf]); lying z + 2, posture 0x10 z + 85 documented (`ai/perception.rs`, `notes/ai.md`).
+  - Shield blocking shape `+0x294`: oriented wall from `FUN_005a4680` — PCs `0x49fcd0` (Will 40 wide, MerryManA 30;
+    centre 30 px ahead), soldiers `0x4a5a50` (fighting-profile `+0x1a` width / `+0x18` height, centre 40 px ahead)
+    replaces the 16 px disc (`actions/shield.rs` `Scene::shield_wall`).
+  - `profile.cpf` weapon / armor classes: PC u32 `+0x94/+0x98`, soldier `+0x80/+0x84`, civilians 0/0, indexing the
+    impact tables directly (`formats/profile.rs`, `audio/triggers.rs`; code/stem guess is only a no-data fallback).
+  - Noise emitters enumerated: no bowstring or sword noise exists in Game.exe (engine stand-ins now tagged [eng]);
+    the netted wriggle uses type 8 = 200 px (was 60).
+  - Ale placement: hero position + current group `point − anchor` (`FUN_005bb520`), fallback 25 px [eng].
+  - `.fxg` node `unk`: discarded by both loaders. `LOUD`: discarded pad bytes, inner / outer volume (outer is a floor
+    beyond `max_radius`), deafness radius `+0x16` (0 in all data), altitude `+0x40` (`FUN_005b32e0`, zoom-dependent
+    gain), periodic `count` has no effect and the countdown runs only while silent (`formats/loud.rs`,
+    `audio/mod.rs`, `notes/audio.md` §6).
+- **Partial:** `COVER_BEHIND` 20 px — element 0x15 / `FUN_00467a50` traced (target pointer dropped by flags
+  `4 | 0x400`, walk to a stored point with distance 0) but the point's origin is untraced, stays [inf].
+- **Not done:** thrown-missile speeds/arcs, net catch/empty timers, wasp speed/life/hover, KO accumulation, AI
+  search/look timers; `CV_ALE` / `CV_GOLD` / `VP_CRUSH` bark labels; P3-5 (17 uncalled natives, item 9) untouched.
+- No save-format change (mission save stays v18).
