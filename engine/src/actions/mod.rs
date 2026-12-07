@@ -5622,10 +5622,14 @@ impl Scene {
             }
             // Every flight step first meets the raised shields (`FUN_004b82e0` → `FUN_004b8890`):
             // an arrow sticks in the first one it strikes (`shield.rs`) [bin].
-            if self.shield_flight_step(i, tick) {
-                i += 1;
-                continue;
-            }
+            let deflected = match self.shield_flight_step(i, tick) {
+                shield::FlightBlock::Stuck => {
+                    i += 1;
+                    continue;
+                }
+                shield::FlightBlock::Deflected(b) => Some(b),
+                shield::FlightBlock::None => None,
+            };
             if tick < p.start + p.ticks {
                 self.place_missile(&p, tick);
                 i += 1;
@@ -5633,6 +5637,11 @@ impl Scene {
             }
             if p.kind != Missile::Arrow {
                 self.actions.projectiles.remove(i);
+                // `FUN_004b82e0`: the bearer whose shield it struck this step is not hit [inf: round-32 reading].
+                let mut p = p;
+                if deflected.is_some_and(|b| b == p.target) {
+                    p.target = usize::MAX;
+                }
                 self.missile_landed(&p);
                 continue;
             }

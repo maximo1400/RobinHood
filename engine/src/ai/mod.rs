@@ -14,6 +14,7 @@ pub mod ambush;
 pub mod names;
 pub mod overlay;
 pub mod perception;
+pub mod phalanx;
 pub mod radio;
 pub mod rail;
 
@@ -73,6 +74,12 @@ pub mod sub {
     pub const BOW_LOADING: u8 = 0xb1;
     pub const BOW_AIMING: u8 = 0xb2;
     pub const ARCHER_RETIRE: u8 = 0xb5;
+    /// Shield substates (`FUN_00424d50` cases 0xb3–0xb8, `ai::phalanx`) [bin].
+    pub const PROTECTING_WITH_SHIELD: u8 = 0xb7;
+    pub const ADVANCING_WITH_SHIELD: u8 = 0xb8;
+    pub const BOW_RUNNING_BEHIND_SHIELD_BEARER: u8 = 0xb9;
+    pub const PHALANX: u8 = 0xbb;
+    pub const RUNNING_TO_PHALANX: u8 = 0xbc;
     pub const MENACING_PC_IN_COMA: u8 = 0xd9;
     pub const FLEEING_PANIC: u8 = 0xe0;
     pub const RUN_TO_ALERT_SOLDIERS: u8 = 0xe5;
@@ -463,6 +470,8 @@ pub struct Ai {
     /// `RHArtificialIntelligence` serializer (`0x4148b0`); when set, the soldier swordfight decision
     /// `FUN_0043db20` stops at `0x43e329` (no back-off, no strike choice) **[bin]**.
     pub stupid_melee: bool,
+    /// Soldier shield lines and archer cover (`ai::phalanx`, substates 0xb7–0xbc).
+    pub phalanx: phalanx::Phalanx,
 }
 
 impl Default for Ai {
@@ -492,6 +501,7 @@ impl Default for Ai {
             radio: BTreeMap::new(),
             ambush: BTreeMap::new(),
             stupid_melee: false,
+            phalanx: phalanx::Phalanx::default(),
         }
     }
 }
@@ -887,6 +897,7 @@ impl Ai {
             .filter(|&i| scene.sprites[i].kind == SpriteKind::Hero && !scene.sprites[i].hidden && !scene.hero_down(i))
             .collect();
         self.stimuli(scene, tick);
+        self.prune_phalanx(scene);
         for i in 0..self.npcs.len() {
             let si = self.npcs[i].sprite;
             // Only skip truly absent/hidden sprites. An NPC crossing a `BuildingDoor` has
@@ -2089,6 +2100,11 @@ impl Ai {
             sub::RUNNING_TO_ENEMY | sub::SWORDFIGHT | sub::BOW_AIMING | sub::BOW_SHOOTING | sub::BOW_LOADING | sub::ARCHER_RETIRE => {
                 self.chase(scene, i, tick)
             }
+            sub::PROTECTING_WITH_SHIELD
+            | sub::ADVANCING_WITH_SHIELD
+            | sub::BOW_RUNNING_BEHIND_SHIELD_BEARER
+            | sub::PHALANX
+            | sub::RUNNING_TO_PHALANX => self.behave_shield(scene, i, tick),
             _ => {
                 if timed_out {
                     self.resume(scene, i);
@@ -2151,6 +2167,10 @@ impl Ai {
             self.set(i, MENACING, sub::MENACING_PC_IN_COMA, tick + 100);
             return;
         }
+        // Shield soldiers against archers (`FUN_00447070`, `ai::phalanx`).
+        if !self.npcs[i].ranged && self.chase_try_shield(scene, i, tick) {
+            return;
+        }
         let d = dist(me, hp);
         let si = self.npcs[i].sprite;
         let drunk = scene.actions.npcs.get(&si).map_or(0, |npc| npc.drunk);
@@ -2183,6 +2203,12 @@ impl Ai {
                 && self.try_move_to_vantage(scene, i, hp, h_layer, tick)
             {
                 self.npcs[i].sub = sub::RUNNING_TO_ENEMY;
+                return;
+            }
+            // Run behind a shield bearer first (`FUN_004303e0` code 0xe, `ai::phalanx`).
+            if !matches!(self.npcs[i].sub, sub::BOW_SHOOTING | sub::BOW_LOADING)
+                && self.archer_take_cover(scene, i, h, ranged_max)
+            {
                 return;
             }
             self.halt(scene, i);

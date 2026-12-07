@@ -18,6 +18,28 @@
 //!   slot 0 of the lead selected hero after a 250 ms double-tap window (`FUN_00519c70`) [bin].
 //! - Clear: msg 3 clears one slot (horn right click: slot 0 of everyone), msg 4 clears all three
 //!   slots (of one hero, or of everyone); a clover save clears the hero's 3 slots (`0x49facc`) [bin].
+//! - **One order per plan** [bin]: every order handler that sees plan mode (`0x4d7880` moves,
+//!   `0x4df070..0x4e1630` item handlers, `0x48be40` context, `0x4d21b0` crouch / get up,
+//!   `0x4ccad0` character click) stores its order with the PC vfunc `+0x170` (= the slot setter
+//!   `0x490cd0`, PC vtable slot `0x677f6c`) and then posts HUD msg 6 (`FUN_00549250(6, pc)` →
+//!   `0x513150`: `HUD +0x59 = 0`), so plan mode ends after the click that planned it.
+//! - **Markers** (`+0x538[3]`) [bin]: each planned order posts a titbit of type 3 (`FUN_005c2ec0`
+//!   type 3, depth `+1000.1`) whose id goes into `+0x538[slot]`; its sub-type is the slot's icon,
+//!   a frame of `DEFAULT.RES PICC 0x10` (titbit sprite group 6). Anchored on the target character
+//!   (bottom 50 px above his feet, centred) or on a map point (centred). A cross-layer move adds a
+//!   drop-shadow copy (type 0x11, shifted 3 px). The portrait slot button reads the icon back with
+//!   `0x5c7fb0` (and the shadow flag with `0x5c8780`).
+//! - **Preview** (msg 0xa, `0x5c77f0`) [bin]: the draw (`FUN_005c3fc0` case 3) shows a marker
+//!   when its owner PC is selected, or, whatever the selection, while its shown flag (`+0x30`) is
+//!   set by msg 0xa (horn / slot button hover); shown that way it blinks (drawn only while the
+//!   titbit manager's counter `+0xa4` is ≥ 5).
+//! - **Simple actions** (`+0x52c[3]`) [bin]: type 1 = crouch (`FUN_0046b9e0`, element 0x4d,
+//!   icon 5), type 2 = get up (`FUN_0046bab0`, element 0x4e, icon 4) — msg 0x25 (`0x4d21b0`) stores
+//!   them for every selected PC through `0x490d50`; type 3 = a click on a character
+//!   (`0x4ccad0` / `0x4cd600` → `0x490da0`: target `+0x544`, param `+0x550` = 1), re-played at launch
+//!   through the character's click vfunc `+0x20` (icon `0x31` for an NPC, `0x35` for a PC). Launch
+//!   (`0x4904c0`) runs them at once, without the sequence check; a refused type 3 keeps the slot
+//!   (msg 2). Engine: [`QuickCommand::Crouch`] and [`QuickCommand::Context`] ([`QuickCommand::simple_type`]).
 
 use super::Order;
 use crate::save::codec::{BinReader, BinWriter};
@@ -77,6 +99,213 @@ impl QuickCommand {
             | Self::Mount { hero, .. } => hero,
         }
     }
+
+    /// Simple-action type (`+0x52c[slot]`) of this command: 1 crouch, 2 get up, 3 click on a
+    /// character; `None` for an order sequence (`+0x514`) [bin].
+    pub fn simple_type(&self) -> Option<u8> {
+        match *self {
+            Self::Crouch { crouch: true, .. } => Some(1),
+            Self::Crouch { crouch: false, .. } => Some(2),
+            Self::Context { .. } => Some(3),
+            _ => None,
+        }
+    }
+
+    /// Marker icon: frame of `DEFAULT.RES PICC 0x10` posted as the sub-type of the order's type-3
+    /// titbit (see the module docs for the handlers). `is_hero(i)` tells a PC from an NPC.
+    pub fn icon(&self, is_hero: impl Fn(usize) -> bool) -> u16 {
+        use icon::*;
+        match *self {
+            Self::Move { run, .. } | Self::MoveInto { run, .. } => {
+                if run {
+                    RUN
+                } else {
+                    WALK
+                }
+            }
+            // Doors are walk orders in Game.exe too; their marker point is not traced **[inf]**.
+            Self::Door { run, .. } => {
+                if run {
+                    RUN
+                } else {
+                    WALK
+                }
+            }
+            Self::Crouch { crouch: true, .. } => CROUCH,
+            Self::Crouch { crouch: false, .. } => GET_UP,
+            Self::Context { target, .. } => {
+                if is_hero(target) {
+                    CLICK_PC
+                } else {
+                    CLICK_NPC
+                }
+            }
+            Self::Action { order, .. } | Self::ActionAt { order, .. } => order_icon(order),
+            Self::ShootTarget { .. } => SHOOT,
+            Self::Bonus { .. } => BONUS,
+            Self::Collect { .. } => SCROLL,
+            Self::Drop { .. } => CARRY,
+            Self::Interact { .. } => INTERACT,
+            Self::Mount { .. } => LEG_UP,
+        }
+    }
+}
+
+impl QuickCommand {
+    /// Marker anchor: the target character for orders on someone, the map point for moves and
+    /// ground throws, the hero himself for orders on oneself [bin: `FUN_005c2ec0` actor / point
+    /// arguments of the handlers]; `None` when the target has gone.
+    pub fn anchor(&self, scene: &Scene) -> Option<MarkerAnchor> {
+        let sprite = |i: usize| (i < scene.sprites.len()).then_some(MarkerAnchor::Sprite(i));
+        match *self {
+            Self::Move { target, .. } | Self::MoveInto { target, .. } => Some(MarkerAnchor::Point(target.0, target.1)),
+            Self::Action { target, .. } | Self::Context { target, .. } => sprite(target),
+            Self::ActionAt { hero, order, at } => {
+                if order.targets_ground() {
+                    Some(MarkerAnchor::Point(at.0, at.1))
+                } else {
+                    sprite(hero)
+                }
+            }
+            Self::ShootTarget { target, .. } | Self::Interact { target, .. } => {
+                scene.world.targets.targets.get(target).and_then(|t| t.sprite).and_then(sprite)
+            }
+            Self::Bonus { bonus, .. } => {
+                scene.world.bonuses.bonuses.get(bonus).map(|b| MarkerAnchor::Point(b.x as f32, b.y as f32))
+            }
+            Self::Collect { scroll, .. } => {
+                scene.world.scrolls.scrolls.get(scroll).map(|s| MarkerAnchor::Point(s.x as f32, s.y as f32))
+            }
+            Self::Mount { base, .. } => sprite(base),
+            Self::Drop { hero } | Self::Crouch { hero, .. } | Self::Door { hero, .. } => sprite(hero),
+        }
+    }
+}
+
+/// `DEFAULT.RES PICC 0x10`: the QuickAction marker / slot icons (titbit sprite group 6,
+/// `FUN_005c2570`; `FUN_005c3fc0` case 3 selects group 6, frame = titbit sub-type) [bin + data].
+pub const PICC_QUICK_ICONS: u32 = 0x10;
+
+/// Marker icons (`PICC 0x10` frames). `[bin]` = the sub-type passed to `FUN_005c2ec0` by the
+/// handler named; `[inf]` = no plan-mode handler traced for that engine command, art matched by eye.
+pub mod icon {
+    /// Walk destination (`0x4d7880`, speed ≠ 10) [bin].
+    pub const WALK: u16 = 0;
+    /// Run destination (`0x4d7880`, speed 10) [bin].
+    pub const RUN: u16 = 1;
+    /// Get up: simple type 2 (`0x4d21b0`) [bin].
+    pub const GET_UP: u16 = 4;
+    /// Crouch: simple type 1 (`0x4d21b0`) [bin].
+    pub const CROUCH: u16 = 5;
+    /// Collect a scroll **[inf]**.
+    pub const SCROLL: u16 = 6;
+    /// Use a `BOOM` target (the original asks the target, `FUN_004bb0a0`) **[inf]**.
+    pub const INTERACT: u16 = 7;
+    /// Ale (item 12, `FUN_004e0030`, element 0x68) [bin].
+    pub const ALE: u16 = 8;
+    /// Catapult stone (item 5, `FUN_004dfb50`, element 0x59) [bin].
+    pub const CATAPULT: u16 = 10;
+    /// Knock-out punch (items 2 / 3, `FUN_004e0550`, element 0x56) [bin]; plain punch **[inf]**.
+    pub const PUNCH: u16 = 0xc;
+    /// Sword attack **[inf]**.
+    pub const SWORD: u16 = 0xd;
+    /// Bow shot (item 1, `FUN_004df070`, element 0x23) [bin]; `BOOM` shots **[inf]**.
+    pub const SHOOT: u16 = 0xe;
+    /// Shield (items 6 / 7, `FUN_004e0fb0`) [bin].
+    pub const SHIELD: u16 = 0x15;
+    /// Spy (item 15, `FUN_004e0bf0`) [bin].
+    pub const SPY: u16 = 0x18;
+    /// Strangle (item 8, `FUN_004df330`, element 0x73) [bin].
+    pub const STRANGLE: u16 = 0x19;
+    /// Net (item 17, `FUN_004dfe70`) [bin].
+    pub const NET: u16 = 0x1a;
+    /// Wasps' nest (item 19, `FUN_004dfcf0`) [bin].
+    pub const WASPS: u16 = 0x1d;
+    /// Purse (item 4, `FUN_004df950`) [bin].
+    pub const PURSE: u16 = 0x1e;
+    /// Pick up a bonus **[inf]**.
+    pub const BONUS: u16 = 0x1f;
+    /// Tie up a knocked-out character (`0x48be40`, element 0x72) [bin].
+    pub const TIE: u16 = 0x20;
+    /// Eat (items 13 / 14, `FUN_004e14a0`, element 0x69) [bin].
+    pub const EAT: u16 = 0x21;
+    /// Imitate a beggar (item 18, `FUN_004e09d0`, element 0x61) [bin].
+    pub const BEGGAR: u16 = 0x22;
+    /// Carry or drop a body **[inf]**.
+    pub const CARRY: u16 = 0x23;
+    /// Apple (item 11, `FUN_004df7b0`, element 0x58) [bin].
+    pub const APPLE: u16 = 0x25;
+    /// Search a body / pick a pocket **[inf]**.
+    pub const SEARCH: u16 = 0x26;
+    /// Whistle (item 20, `FUN_004e1630`, element 0x75) [bin].
+    pub const WHISTLE: u16 = 0x2c;
+    /// Heal (item 16, `FUN_004df550`, element 0x57) [bin].
+    pub const HEAL: u16 = 0x2d;
+    /// Click on an NPC: simple type 3 (`0x4ccad0`) [bin].
+    pub const CLICK_NPC: u16 = 0x31;
+    /// Wake a teammate (`0x48be40`, element 0x55) **[inf: which context order that is]**.
+    pub const REVIVE: u16 = 0x33;
+    /// Leg-up (item 10, `FUN_004e0d80`, element 0x5d) [bin]; climbing onto the hands **[inf]**.
+    pub const LEG_UP: u16 = 0x34;
+    /// Click on a PC: simple type 3 (`0x4ccad0`) [bin].
+    pub const CLICK_PC: u16 = 0x35;
+}
+
+fn order_icon(order: Order) -> u16 {
+    use icon::*;
+    match order {
+        Order::Punch => PUNCH,
+        Order::Shoot => SHOOT,
+        Order::Tie => TIE,
+        Order::Carry => CARRY,
+        Order::Sword => SWORD,
+        Order::Search | Order::Pickpocket => SEARCH,
+        Order::Revive => REVIVE,
+        Order::Heal => HEAL,
+        Order::ThrowApple => APPLE,
+        Order::Catapult => CATAPULT,
+        Order::ThrowPurse => PURSE,
+        Order::EatMeat => EAT,
+        Order::Whistle => WHISTLE,
+        Order::ThrowNet => NET,
+        Order::ThrowWasps => WASPS,
+        Order::SetAle => ALE,
+        Order::Strangle => STRANGLE,
+        Order::Shield => SHIELD,
+        Order::LegUp => LEG_UP,
+        Order::Disguise => BEGGAR,
+        Order::Spy => SPY,
+    }
+}
+
+/// Where a QuickAction marker sits (`FUN_005c3fc0` case 3) [bin].
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum MarkerAnchor {
+    /// Map point (feet coordinates): the icon is centred on it.
+    Point(f32, f32),
+    /// Character sprite: the icon is centred horizontally, its bottom 50 px above his feet
+    /// (`FUN_005fc3c0(w / 2, h + 50)`).
+    Sprite(usize),
+}
+
+/// Bottom of an actor-anchored marker above the feet (`0x5c5960`: `h + 0x32`) [bin].
+pub const MARKER_ABOVE_FEET: f32 = 50.0;
+/// Shift of a marker's drop-shadow copy (titbit type 0x11, `FUN_005fc3c0(3.0, 0)`) [bin].
+pub const MARKER_SHADOW_DX: f32 = 3.0;
+/// Blink of a marker shown by hover (msg 0xa): drawn while the titbit manager counter `+0xa4` is
+/// ≥ 5 [bin]; the counter's period (10 draws) is **[inf]**.
+pub const MARKER_BLINK_PERIOD: u64 = 10;
+
+/// One QuickAction marker to draw on the map.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct QuickMarker {
+    pub hero: usize,
+    pub slot: usize,
+    /// `PICC 0x10` frame.
+    pub icon: u16,
+    pub anchor: MarkerAnchor,
+    /// Cross-layer destination: a drop-shadow copy is drawn too (type 0x11).
+    pub shadow: bool,
 }
 
 /// Per-hero QuickAction slots, plan mode and the queues of launched sequences.
@@ -94,6 +323,19 @@ pub struct QuickActions {
     issued: BTreeSet<usize>,
     /// Time (ms) of a "Start QuickActions" tap waiting for a possible second tap.
     pending_tap: Option<u64>,
+    /// An order was planned since the last [`QuickActions::settle`] (UI state, not saved, ignored
+    /// by `==`): a save taken in plan mode reloads still planning.
+    clicked: Transient,
+}
+
+/// A flag that is not part of the saved state and never makes two `QuickActions` differ.
+#[derive(Debug, Default, Clone, Copy)]
+struct Transient(bool);
+
+impl PartialEq for Transient {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
 }
 
 impl QuickActions {
@@ -110,6 +352,49 @@ impl QuickActions {
     /// The three slots of hero `h`, filled or not.
     pub fn filled(&self, h: usize) -> [bool; QUICK_SLOTS] {
         std::array::from_fn(|i| self.has(h, i))
+    }
+
+    /// Icon of each of hero `h`'s three slots (`None` = empty): the sub-type of the slot's marker,
+    /// read back by the portrait slot button (`0x5c7fb0(+0x538[slot])`) [bin]. A slot holding
+    /// several engine commands shows its last one's **[eng]**.
+    pub fn icons(&self, h: usize, is_hero: impl Fn(usize) -> bool) -> [Option<u16>; QUICK_SLOTS] {
+        std::array::from_fn(|s| {
+            self.slots.get(&h).and_then(|sl| sl[s].last()).map(|c| c.icon(&is_hero))
+        })
+    }
+
+    /// End plan mode once a planned click has stored its orders (HUD msg 6, posted by every
+    /// plan-mode order handler right after the slot setter) [bin]. Called once per frame, after
+    /// the input of the frame was handled, so a click that plans an order for several selected
+    /// heroes (moves, crouch / get up) fills all their slots first.
+    pub fn settle(&mut self) {
+        if std::mem::take(&mut self.clicked.0) {
+            self.end_plan();
+        }
+    }
+
+    /// Markers to draw this frame (`FUN_005c3fc0` case 3) [bin]: every slot of the selected heroes,
+    /// plus, blinking, the slot hovered on the HUD (msg 0xa: `hover = (Some(hero), slot)` for a
+    /// portrait slot button, `(None, 0)` for the horn = slot 0 of every hero).
+    pub fn markers(&self, scene: &Scene, selected: &[usize], hover: Option<(Option<usize>, usize)>, tick: u64) -> Vec<QuickMarker> {
+        let blink_on = tick % MARKER_BLINK_PERIOD >= MARKER_BLINK_PERIOD / 2;
+        let is_hero = |i: usize| scene.actions.heroes.contains_key(&i);
+        let mut out = Vec::new();
+        for (&h, slots) in &self.slots {
+            for (s, list) in slots.iter().enumerate() {
+                let hovered = hover.is_some_and(|(hh, hs)| hs == s && hh.is_none_or(|hh| hh == h));
+                if !(selected.contains(&h) || (hovered && blink_on)) {
+                    continue;
+                }
+                for c in list {
+                    if let Some(anchor) = c.anchor(scene) {
+                        let shadow = matches!(c, QuickCommand::MoveInto { run: true, .. });
+                        out.push(QuickMarker { hero: h, slot: s, icon: c.icon(is_hero), anchor, shadow });
+                    }
+                }
+            }
+        }
+        out
     }
 
     /// Any hero has a first QuickAction: the horn is shown (`0x5140e3..0x51412e`) [bin].
@@ -151,6 +436,7 @@ impl QuickActions {
     pub fn plan(&mut self, command: QuickCommand) -> bool {
         let Some(slot) = self.planning else { return false };
         let h = command.hero();
+        self.clicked.0 = true;
         let list = &mut self.slots.entry(h).or_default()[slot];
         if self.fresh.insert(h) {
             list.clear();
@@ -550,6 +836,52 @@ mod tests {
         assert_eq!(back.planning(), Some(1));
         assert_eq!(back.filled(1), [true, false, true]);
         assert!(back.is_playing());
+    }
+
+    #[test]
+    fn a_planned_click_ends_plan_mode_after_every_hero_got_it() {
+        let mut q = QuickActions::default();
+        q.settle();
+        assert_eq!(q.plan_key(&[1, 2]), 0);
+        q.settle();
+        assert_eq!(q.planning(), Some(0), "nothing planned yet: plan mode stays");
+        // One click: a group move stores an order for both heroes, then msg 6.
+        q.plan(mv(1, 1.0));
+        q.plan(mv(2, 1.0));
+        q.settle();
+        assert_eq!(q.planning(), None);
+        assert_eq!(q.filled(1), [true, false, false]);
+        assert_eq!(q.filled(2), [true, false, false]);
+        assert!(!q.plan(mv(1, 2.0)), "the next order is carried out, not planned");
+    }
+
+    #[test]
+    fn slot_icons_follow_the_decoded_marker_subtypes() {
+        let hero = |i: usize| i < 10;
+        let c = |c: QuickCommand| c.icon(hero);
+        assert_eq!(c(mv(1, 0.0)), icon::WALK);
+        assert_eq!(c(QuickCommand::Move { hero: 1, target: (0.0, 0.0), run: true }), icon::RUN);
+        assert_eq!(c(QuickCommand::Crouch { hero: 1, crouch: true }), 5);
+        assert_eq!(c(QuickCommand::Crouch { hero: 1, crouch: false }), 4);
+        assert_eq!(c(QuickCommand::Context { hero: 1, target: 20, modifier: false }), 0x31);
+        assert_eq!(c(QuickCommand::Context { hero: 1, target: 2, modifier: false }), 0x35);
+        assert_eq!(c(QuickCommand::ActionAt { hero: 1, order: Order::ThrowPurse, at: (0.0, 0.0) }), 0x1e);
+        assert_eq!(c(QuickCommand::ActionAt { hero: 1, order: Order::ThrowNet, at: (0.0, 0.0) }), 0x1a);
+        assert_eq!(c(QuickCommand::Action { hero: 1, order: Order::ThrowApple, target: 20 }), 0x25);
+        assert_eq!(c(QuickCommand::Action { hero: 1, order: Order::Shoot, target: 20 }), 0xe);
+        assert_eq!(c(QuickCommand::ActionAt { hero: 1, order: Order::Whistle, at: (0.0, 0.0) }), 0x2c);
+        // Simple-action types (`+0x52c`).
+        assert_eq!(QuickCommand::Crouch { hero: 1, crouch: true }.simple_type(), Some(1));
+        assert_eq!(QuickCommand::Crouch { hero: 1, crouch: false }.simple_type(), Some(2));
+        assert_eq!(QuickCommand::Context { hero: 1, target: 3, modifier: false }.simple_type(), Some(3));
+        assert_eq!(mv(1, 0.0).simple_type(), None);
+
+        let mut q = QuickActions::default();
+        q.plan_slot(1);
+        q.plan(QuickCommand::Crouch { hero: 1, crouch: true });
+        q.settle();
+        assert_eq!(q.icons(1, hero), [None, Some(icon::CROUCH), None]);
+        assert_eq!(q.icons(2, hero), [None; 3]);
     }
 
     #[test]

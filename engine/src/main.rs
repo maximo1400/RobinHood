@@ -1009,8 +1009,11 @@ impl<'tc, C> Session<'tc, C> {
             self.hud.set_hero_health(slot, hp, max);
         }
         self.hud.paused = self.paused;
+        // A planned click ends plan mode once its orders are stored (HUD msg 6) [bin].
+        self.quick_actions.settle();
         let q = &self.quick_actions;
-        self.hud.sync_quick_actions(|h| q.filled(h), q.planning(), q.any_first(), q.is_playing());
+        let heroes = &self.scene.actions.heroes;
+        self.hud.sync_quick_actions(|h| q.icons(h, |i| heroes.contains_key(&i)), q.planning(), q.any_first(), q.is_playing());
         self.hud.crouching = self.sel.heroes.first().is_some_and(|&h| self.scene.crouched(h));
         if let Some(rt) = self.script.as_ref() {
             self.hud.sync_objectives(&rt.host.objectives, sys);
@@ -1954,6 +1957,10 @@ impl<'tc, C> Session<'tc, C> {
         self.cam.clamp((self.scene.backdrop.width, self.scene.backdrop.height), view);
         self.renderer.draw(canvas, &self.scene, &self.cam, tick, dbg.opts)?;
         rhviewer::render::draw_ko_stars(canvas, &self.scene, &self.cam, tick, tex, sys)?;
+        if hud {
+            // QuickAction markers & hover preview (titbit type 3, msg 0xa).
+            self.hud.draw_quick_markers(canvas, tex, sys, &self.scene, &self.quick_actions, &self.sel.heroes, &self.cam, ui_tick)?;
+        }
         if self.hud.show_walk_overlay {
             rhviewer::render::draw_accessible_overlay(canvas, &self.scene, &self.cam, &self.sel.heroes)?;
         }
@@ -4057,11 +4064,20 @@ mod tests {
         assert!(!s.scene.sprites[robin].motion.as_deref().is_some_and(|m| m.is_moving()));
         assert!(s.hud.quick_action_ready);
         assert!(s.hud.heroes.iter().any(|h| h.sprite_idx == robin && h.quick == [true, false, false]));
+        // The click ended plan mode (msg 6); the slot button shows the run / walk marker icon, and
+        // the marker shows on the map while Robin is selected (titbit type 3).
+        assert_eq!(s.quick_actions.planning(), None);
+        let icon = s.hud.heroes.iter().find(|h| h.sprite_idx == robin).unwrap().quick_icon[0];
+        assert!(matches!(icon, Some(0) | Some(1)), "{icon:?}");
+        let marks = s.quick_actions.markers(&s.scene, &s.sel.heroes, None, 0);
+        assert!(marks.iter().any(|m| m.hero == robin && m.slot == 0));
+        assert!(s.quick_actions.markers(&s.scene, &[], None, 0).is_empty(), "not selected, not hovered");
+        let blink: Vec<usize> = (0..10).map(|t| s.quick_actions.markers(&s.scene, &[], Some((None, 0)), t).len()).collect();
+        assert!(blink.contains(&0) && blink.iter().any(|&n| n > 0), "horn hover (msg 0xa) blinks: {blink:?}");
 
-        // Horn while planning leaves plan mode; the next press launches every first QuickAction.
+        // The horn launches every first QuickAction.
         s.apply_hud(&UiAction::SoundHorn, (1280, 720), false);
         assert_eq!(s.quick_actions.planning(), None);
-        s.apply_hud(&UiAction::SoundHorn, (1280, 720), false);
         assert!(s.quick_actions.is_playing());
         assert!(!s.quick_actions.has(robin, 0), "QuickActions are one-shot");
         s.step_quick_action(0);

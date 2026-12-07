@@ -117,6 +117,9 @@ pub struct HudHero {
     pub captor: Option<(f32, f32)>,
     /// Filled QuickAction slots (`FUN_004d2300(pc, 0..=2)`), set by [`Hud::sync_quick_actions`].
     pub quick: [bool; 3],
+    /// Icon of each filled slot (`DEFAULT.RES PICC 0x10` frame: the sub-type of the slot's marker
+    /// titbit, `0x5c7fb0(+0x538[slot])`) [bin].
+    pub quick_icon: [Option<u16>; 3],
     pub world_pos: (f32, f32),
 }
 
@@ -561,6 +564,7 @@ impl Hud {
                 lucky: scene.hero_lucky(sprite_idx),
                 captor: scene.lucky_captor(sprite_idx).map(|c| scene.feet_of(c)),
                 quick: [false; 3],
+                quick_icon: [None; 3],
                 world_pos: pos,
             });
         }
@@ -1042,9 +1046,10 @@ impl Hud {
         RectI::new(rect.x + rect.w - 28, rect.y + 4, 24, 28)
     }
 
-    /// The three QuickAction slot buttons of portrait card `rect`, under the health bar **[eng: layout]**.
+    /// The three QuickAction slot buttons of portrait card `rect`, on the lower edge of the health
+    /// plate, big enough for a `PICC 0x10` icon (≤ 21×23, drawn fitted) **[eng: layout]**.
     fn quick_rects(rect: RectI) -> [RectI; 3] {
-        std::array::from_fn(|i| RectI::new(rect.x + 52 + i as i32 * 19, rect.y + 42, 16, 7))
+        std::array::from_fn(|i| RectI::new(rect.x + 52 + i as i32 * 19, rect.y + 34, 18, 15))
     }
 
     /// Interactive portrait widget under `(x, y)`: the clover button of a lucky hero, or a QuickAction
@@ -1064,21 +1069,83 @@ impl Hud {
         None
     }
 
-    /// Copy the QuickAction state into the HUD: filled slots per hero (`filled(sprite)`), the slot
-    /// being planned, whether any hero has a first QuickAction (horn) and whether one is running.
+    /// Copy the QuickAction state into the HUD: the icon of each filled slot per hero
+    /// (`icons(sprite)`, `None` = empty), the slot being planned, whether any hero has a first
+    /// QuickAction (horn) and whether one is running.
     pub fn sync_quick_actions(
         &mut self,
-        filled: impl Fn(usize) -> [bool; 3],
+        icons: impl Fn(usize) -> [Option<u16>; 3],
         planning: Option<usize>,
         any_first: bool,
         playing: bool,
     ) {
         for h in &mut self.heroes {
-            h.quick = filled(h.sprite_idx);
+            h.quick_icon = icons(h.sprite_idx);
+            h.quick = h.quick_icon.map(|i| i.is_some());
         }
         self.quick_planning = planning;
         self.quick_action_ready = any_first || planning.is_some();
         self.quick_action_playing = playing;
+    }
+
+    /// QuickAction slot whose markers the pointer asks to see (msg 0xa, `0x5c77f0`) [bin]: a
+    /// filled portrait slot button = `(Some(hero sprite), slot)`, the horn = `(None, 0)` (slot 0
+    /// of every hero, `0x510d6e` hover event).
+    pub fn quick_preview(&self) -> Option<(Option<usize>, usize)> {
+        if let Some(PortraitWidget::Quick(i, s)) = self.hovered_widget {
+            let h = self.heroes.get(i)?;
+            return h.quick[s].then_some((Some(h.sprite_idx), s));
+        }
+        (self.hovered_btn == Some(HudBtnId::Horn)).then_some((None, 0))
+    }
+
+    /// Draw the QuickAction markers (titbit type 3, `FUN_005c3fc0` case 3) over the map: every
+    /// slot of the selected heroes, and the hovered slot ([`Self::quick_preview`]) blinking. Icons
+    /// are `PICC 0x10` frames, on top of everything (depth `+1000.1`); an icon on a character
+    /// has its bottom 50 px above his feet, an icon on a point is centred on it; cross-layer
+    /// moves get a copy shifted 3 px (type 0x11) under it [bin].
+    #[allow(clippy::too_many_arguments)]
+    pub fn draw_quick_markers<T: RenderTarget<Context = C>, C>(
+        &self,
+        canvas: &mut Canvas<T>,
+        tex: &mut UiTextures<'_, C>,
+        sys: &TextSystem,
+        scene: &Scene,
+        quick: &crate::actions::quick::QuickActions,
+        selected: &[usize],
+        cam: &Camera,
+        tick: u64,
+    ) -> Result<()> {
+        use crate::actions::quick::{MARKER_ABOVE_FEET, MARKER_SHADOW_DX, MarkerAnchor, PICC_QUICK_ICONS};
+        let Some(ResBody::Picc(frames)) = sys.default_res.get(PICC_QUICK_ICONS).map(|e| &e.body) else {
+            return Ok(());
+        };
+        let (vw, vh) = canvas.output_size()?;
+        canvas.set_blend_mode(BlendMode::Blend);
+        for m in quick.markers(scene, selected, self.quick_preview(), tick) {
+            let Some(img) = frames.get(m.icon as usize) else { continue };
+            let (w, h) = (img.width as f32 * cam.zoom, img.height as f32 * cam.zoom);
+            let (x, y) = match m.anchor {
+                MarkerAnchor::Point(x, y) => {
+                    let p = cam.to_screen(x, y);
+                    (p.x - w * 0.5, p.y - h * 0.5)
+                }
+                MarkerAnchor::Sprite(i) => {
+                    let f = scene.feet_of(i);
+                    let p = cam.to_screen(f.0, f.1 - MARKER_ABOVE_FEET);
+                    (p.x - w * 0.5, p.y - h)
+                }
+            };
+            if x > vw as f32 || y > vh as f32 || x + w < 0.0 || y + h < 0.0 {
+                continue;
+            }
+            if m.shadow {
+                let dx = MARKER_SHADOW_DX * cam.zoom;
+                tex.draw_res_rect(canvas, PICC_QUICK_ICONS, m.icon as u8, img, None, FRect::new(x + dx, y, w, h))?;
+            }
+            tex.draw_res_rect(canvas, PICC_QUICK_ICONS, m.icon as u8, img, None, FRect::new(x, y, w, h))?;
+        }
+        Ok(())
     }
 
     fn widget_action(&self, w: PortraitWidget) -> Option<UiAction> {
@@ -1385,6 +1452,18 @@ impl Hud {
                     let hot = self.hovered_widget == Some(PortraitWidget::Quick(slot, s));
                     canvas.set_draw_color(if hot { Color::RGBA(250, 226, 130, 240) } else { Color::RGBA(205, 165, 70, 230) });
                     let _ = canvas.fill_rect(fr);
+                    // The slot's icon (`0x5c7fb0`, `PICC 0x10`), fitted into the button [bin: art].
+                    if let Some(icon) = hero.quick_icon[s]
+                        && let Some(ResBody::Picc(frames)) = sys.default_res.get(crate::actions::quick::PICC_QUICK_ICONS).map(|e| &e.body)
+                        && let Some(img) = frames.get(icon as usize)
+                        && img.width > 0
+                        && img.height > 0
+                    {
+                        let k = ((fr.w - 2.0) / img.width as f32).min((fr.h - 2.0) / img.height as f32).min(1.0);
+                        let (w, h) = ((img.width as f32 * k).round(), (img.height as f32 * k).round());
+                        let dst = FRect::new(fr.x + ((fr.w - w) / 2.0).round(), fr.y + ((fr.h - h) / 2.0).round(), w, h);
+                        tex.draw_res_rect(canvas, crate::actions::quick::PICC_QUICK_ICONS, icon as u8, img, None, dst)?;
+                    }
                 }
                 canvas.set_draw_color(if planned { Color::RGBA(255, 250, 210, 255) } else { Color::RGBA(60, 40, 18, 230) });
                 let _ = canvas.draw_rect(fr);

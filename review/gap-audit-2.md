@@ -46,7 +46,7 @@ No stub natives fired in any smoke run.
 |---|---|---|---|
 | P2-1 | Active bush hiding (orders 134–137) | **Done** | Implemented in `engine/src/actions/bush.rs:1-148` (orders 134–137, `ambush_posture` unseen for mission-start 134/136 `[bin]`, crouch-dive 135→136→137 kept as `[inf]` playtest feature) and `engine/src/ai/ambush.rs:1-220` (decoded `FUN_004387e0`, ±(100, 57.358) box, glance anims 202–205). |
 | P2-2 | Revive a "lucky" (clover) hero from portrait | **Done** | Portrait clover / show-captor button (`BTTN 0x0a5`) wired in `engine/src/ui/hud.rs:126-127, 1035-1085, 1349-1366, 1707-1710` and `engine/src/main.rs:984-988` (`UiAction::CloverRevive` → `scene.clover_revive`). |
-| P2-3 | QuickActions state machine | **Partial** | 3-slot per-hero `QuickActions` implemented in `engine/src/actions/quick.rs:1-566`, capturing all 13 `QuickCommand` types, plan mode, HUD plan button (`BTTN 0x01`, `ui/hud.rs`), horn launch/clear, portrait pips, precondition validation, direct-order abort, transitioning wait, and save v13 (`main.rs`, `notes/actions.md:335`). **Remaining:** path preview on hover (msg `0xa`), per-slot icons (`+0x538[3]`), and simple-action types 1–3 (`+0x52c[3]`). |
+| P2-3 | QuickActions state machine | **Done (WP-6)** | 3-slot per-hero `QuickActions` implemented in `engine/src/actions/quick.rs:1-566`, capturing all 13 `QuickCommand` types, plan mode, HUD plan button (`BTTN 0x01`, `ui/hud.rs`), horn launch/clear, portrait pips, precondition validation, direct-order abort, transitioning wait, and save v13 (`main.rs`, `notes/actions.md:335`). WP-6: `+0x538` = type-3 titbit marker id (icon = `PICC 0x10` sub-type, per-handler [bin]), msg `0xa` hover preview (`0x5c77f0`, blinking), selected heroes' markers always drawn, slot-button icons, simple types 1 crouch / 2 get up / 3 character click [bin], one order per plan (msg 6) [bin]. Residual [inf]: icons for engine-only commands, blink period, who clears the shown flag. |
 | P2-4 | Soldier intel radio call / reconnaissance report | **Done (WP-3)** | Implemented in `engine/src/ai/radio.rs:1-493` (officer reach 1400, report states `0x79/0x7a/0x60..0x62`, officer gather `0x5a/0x63..0x69`, group states `0x6a..0x6c`, pointing anim 206). WP-3: barks `0x0d..0x11`/`0x43..0x45` emitted with decoded flags (`0x102` report, else 0) via `Ai::radio_barks` → `GameplayAudio`; `0x60` ends on bark end (`0x3b`, `drain_bark_ends` → `Ai::radio_bark_ended`) or 150 ticks [bin], 30 ticks headless [eng]; kind-3 route spread `step = (n-1)/(count-1)` and first-member-only look flag decoded (`0x428d1b..0x428e13`) [bin]; missing man's route = his `RAIL` [inf]. |
 | P2-5 | Seek-point search variants | **Done** | Implemented in `engine/src/ai/mod.rs:170-185, 2617-2750` (`SEEK_FLAG_QUICK = 0x08` with availability `< 90` / neighbour clear and target shrink; directional search `preferred_dir != 666` with `% 15` binning and flag-2 directional look; `0x2d` end-of-search bark suppression; `0x486f50(0x14, 1)` verified as a release-build `ret 8` no-op at `ai/mod.rs:2737`). |
 | P2-6 | Hero hit & knock-down reactions in crouch and bow stance | **Done** | Implemented in `engine/src/actions/sword.rs:528-655` (`HitPosture::{Standing, Crouched, Bow, Sword}` mapping 40/42/111/104, 41/43/112/105, 44/46/114/107, 49/117/110, plus Round 27 `SWORD_DAZED` 103 when KO meter > 40). |
@@ -147,8 +147,8 @@ Grepping `notes/*.md`, `NOTES.md`, and `engine/src/` for `[unk]`, `[inf]`, `not 
 | # | Gap | Evidence (`file:line`) | Player-visible effect | Size |
 |---|---|---|---|---|
 | **P2-1** ✅ WP-3 | **Radio report barks & missing-comrade route spread** | `ai/radio.rs:51-58, 97-98`, `audio/triggers.rs` | Guards reporting to an officer and officers instructing a search group are silent (and report duration is a fixed 30 ticks instead of bark length); missing-comrade searches cluster on one point instead of spreading along the comrade's patrol. | **S** |
-| **P2-2** ✅ WP-5 (soldier AI open) | **Shield mid-flight blocking, cover order 319 & soldier shields** | `actions/mod.rs:5511`, `actions/shield.rs:73`, `notes/actions.md:976-978` | Arrows are checked against raised shields once at landing rather than per flight step; teammates cannot take cover behind a bearer (order 319); enemy shields are unmodelled. | **M** |
-| **P2-3** | **QuickActions hover path preview, slot icons & simple actions** | `actions/quick.rs:1-20`, `ui/hud.rs`, `notes/actions.md:335` | Hovering a planned QuickAction pip does not preview the queued route (msg `0xa`), and pips lack per-action icons (`+0x538[3]`). | **M** |
+| **P2-2** ✅ WP-5 (soldier AI open) | **Shield mid-flight blocking, cover order 319 & soldier shields** | `actions/mod.rs:5511`, `actions/shield.rs:73`, `notes/actions.md:976-978` | Arrows are checked against raised shields once at landing rather than per flight step; teammates cannot take cover behind a bearer (order 319); enemy shields are unmodelled. (Round 33: soldier shield / phalanx AI done, see WP-5 status.) | **M** |
+| **P2-3** ✅ WP-6 | **QuickActions hover path preview, slot icons & simple actions** | `actions/quick.rs:1-20`, `ui/hud.rs`, `notes/actions.md:335` | Hovering a planned QuickAction pip does not preview the queued route (msg `0xa`), and pips lack per-action icons (`+0x538[3]`). | **M** |
 | **P2-4** ✅ WP-5 | **Little John body-carry anims (185–188) & leg-up walk (201)** | `actions/mod.rs:2430,2447`, `actions/legup.rs:36`, `notes/actions.md:1007` | Little John carries bodies using standard animations instead of over-the-shoulder 185–188; ordering him to move with a rider dismounts the rider instead of walking with them (201). | **S** |
 | **P2-5** ✅ WP-3 | **AI archery vantage paths (`NLIP`) & movement visibility (`×1.5`)** | `world/bushes.rs:52-66`, `ai/mod.rs`, `ai/perception.rs:23-25`, `notes/ai.md:229` | Enemy archers ignore authored `NLIP` shooting positions; running/walking heroes get the same visibility score as stationary ones (missing `×1.5` movement group); target look height `+30/+18` stays `[inf]`. | **M** |
 | **P2-6** | **Remaining `[inf]` combat, item & AI constants** | `actions/mod.rs:261,268`, `actions/items.rs:15-54`, `notes/actions.md:667,739,792-817`, `notes/ai.md:346,392,533` | Bowstring/clash noise radii, thrown missile speeds/arcs, net catch radius/timers, ale offset, KO accumulation, and AI search/look timers differ from `Game.exe` by unverified amounts. | **M (RE)** |
@@ -229,13 +229,34 @@ hooks are isolated to follow-up waves.
   (`Scene::shield_flight_step`, `actions/shield.rs`); arrows stick, thrown missiles fly on but trigger 172 [bin];
   any human bearer counts (NPC bearers: `npc_raise_shield` / `npc_lower_shield`). Order 319 decoded (PC accept
   `0x4959d2`, case 0x40 `0x499e57`) and implemented as `Scene::order_take_cover` (cover spot 20 px behind [inf];
-  no UI trigger found for PCs [unk]); `ShieldState::cover`, **mission save v17**. Soldier phalanx AI substates
-  0xb7–0xbc located in `FUN_00424d50` (`0x42b5ea`, `0x42e750`, `0x431469`) but **not wired** — needs an AI WP.
+  no UI trigger found for PCs [unk]); `ShieldState::cover`, **mission save v17**.
   Tests: `arrow_sticks_in_the_shield_mid_flight`, `thrown_missiles_fly_past_the_shield`,
   `soldier_shield_blocks_arrows`, `take_cover_behind_a_shield`.
+- **Round 33: soldier shield / phalanx AI** ✅ — substates 0xb7–0xbc decoded and wired in `engine/src/ai/phalanx.rs`
+  (notes: `notes/ai.md` "Round 33"): raise decision `FUN_00447070` (bow-stance PC ≥ 150 px or uncovered archers
+  `FUN_00449170`, nearest enemy ≥ 100 px), line slots `FUN_004477c0` (25 px beside an end), line logic
+  `FUN_00447e50` (advance 70 px, re-form facing the target, break under 100 px / on a flank via `FUN_00449940`),
+  0xb8 advance to 75 px, archers paired and run 30 px behind a bearer (0xb9, `FUN_004303e0` code 0xe) [bin].
+  **Mission save v18** (`Phalanx`). Thrown missile deflected in its landing step no longer hits the bearer
+  (`FlightBlock::Deflected`). Remaining **[inf]/[unk]**: shield flag = anim 170 (profile `+0x17` not in the parsed
+  data), raise tried every 4 ticks, rotation sides, `LAB_0042bec6`, `FUN_00419fd0(3, 0x1e)`.
+  Tests: `shield_soldier_shields_against_a_bow_and_lowers_it_for_melee`,
+  `shield_soldiers_form_a_phalanx_and_break_it_up_close`, `archer_runs_behind_a_shield_bearer`,
+  `phalanx::tests::*`, `missile_landing_on_the_bearer_in_the_blocking_step_misses_him`.
 - **P2-4** ✅ — Little John / MerryManC carry with 185/186/187/188, body 118/119/178 (skill 25) or 120/121/179
   (skill 26) turned by −4 [bin]; `FUN_00468f40` move-order swap (posture 0xb → 187, 0xf → 201) [bin]; Little John
   walks with the rider (201) with per-tick headroom check [bin]. Tests: `little_john_carries_with_his_own_anims`,
   `little_john_walks_with_the_rider_on_his_hands`, `hanging_carry_uses_120_121_179`.
 - **New finding [bin]:** only skill-25/26 PCs (Little John, MerryManC) are offered take-body in Game.exe; the
   engine still lets all heroes carry with 101/102 (not changed — gameplay decision).
+
+## WP-6 status (completed)
+
+- **WP-6** ✅ — QuickAction markers are titbits of type 3 (`FUN_005c2ec0`, id in `+0x538[slot]`), icon =
+  `DEFAULT.RES PICC 0x10` frame given by each plan-mode handler [bin]; drawn for selected heroes and, blinking,
+  for the slot hovered on the horn / portrait slot buttons (msg `0xa` → `0x5c77f0`) [bin; blink period inf];
+  slot buttons show the icon; simple actions `+0x52c` decoded (1 crouch / 2 get up via msg `0x25`, 3 deferred
+  character click via `0x4ccad0` → `0x490da0`) [bin]; plan mode ends after the planning click (msg 6) [bin,
+  replaces the old append-per-session inference]. No save change. Tests:
+  `a_planned_click_ends_plan_mode_after_every_hero_got_it`, `slot_icons_follow_the_decoded_marker_subtypes`,
+  `plan_button_and_horn_run_first_quick_actions` (marker / hover blink assertions).

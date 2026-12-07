@@ -52,7 +52,7 @@
 //!   the target's position `+0x1a`, timer 20; `0x42e750`: element 0xb0 hold, posture 0xc, then
 //!   substate 0xb7), with archers in 0xb9 RUNNING-BEHIND-SHIELD-BEARER (`0x431469`). The engine
 //!   models the bearer side ([`Scene::npc_raise_shield`], [`Scene::npc_lower_shield`], the block
-//!   test, order 319 for NPCs); the AI substates that decide when are **not wired** [open].
+//!   test, order 319 for NPCs); the AI substates that decide when live in `crate::ai::phalanx`.
 //!
 //! Engine model: the state lives in [`Shields`] (saved with the action state). The bearer faces the
 //! clicked point, or away from the clicked teammate whom he then escorts; clicking the bearer
@@ -64,6 +64,16 @@
 use super::*;
 use crate::orders::Mover;
 use std::collections::BTreeMap;
+
+/// Outcome of one flight step against the raised shields ([`Scene::shield_flight_step`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FlightBlock {
+    None,
+    /// An arrow stuck in a shield.
+    Stuck,
+    /// A thrown missile struck bearer `b`'s shield and flies on.
+    Deflected(usize),
+}
 
 /// MerryManA's shield item (`FUN_004e0fb0` handles HUD modes 6 and 7) [bin + data].
 pub const ITEM_SHIELD_A: u32 = 6;
@@ -555,24 +565,26 @@ impl Scene {
 
     /// Flight step of projectile `i` at `tick` (`FUN_004b82e0`): the segment flown since the last
     /// tick meets a raised shield's front (`FUN_004b8890`) [bin]. An arrow sticks in it
-    /// (`FUN_004a6a70` → `FUN_004a6b80(bearer, 1)`) and `true` is returned; other missiles fly on
-    /// (their vfunc `+0x84` is a no-op). Either way the impact sound plays (`FUN_004b8860`) and the
-    /// bearer gets element 0x6c (172) unless 172 is current. A spent arrow (vfunc `+0x8c`, `+0x161`)
-    /// is never tested.
-    pub(super) fn shield_flight_step(&mut self, i: usize, tick: u64) -> bool {
+    /// (`FUN_004a6a70` → `FUN_004a6b80(bearer, 1)`) → [`FlightBlock::Stuck`]; other missiles fly on
+    /// (their vfunc `+0x84` is a no-op) → [`FlightBlock::Deflected`]: in `FUN_004b82e0` the blocking
+    /// bearer is skipped by the hit test of that same step, so a missile landing on him then does
+    /// not hit him [inf: round-32 reading, not re-traced]. Either way the impact sound plays
+    /// (`FUN_004b8860`) and the bearer gets element 0x6c (172) unless 172 is current. A spent arrow
+    /// (vfunc `+0x8c`, `+0x161`) is never tested.
+    pub(super) fn shield_flight_step(&mut self, i: usize, tick: u64) -> FlightBlock {
         let p = self.actions.projectiles[i];
         if p.landed.is_some() || self.actions.shields.raised.is_empty() {
-            return false;
+            return FlightBlock::None;
         }
         let prev = Self::arrow_at(&p, tick.saturating_sub(1).max(p.start));
         let cur = Self::arrow_at(&p, tick.max(p.start));
         let Some(b) = self.shield_block((prev.0, prev.1), (cur.0, cur.1), p.shooter) else {
-            return false;
+            return FlightBlock::None;
         };
         let at = self.feet_of(b);
         if p.kind != Missile::Arrow {
             self.shield_struck(b);
-            return false;
+            return FlightBlock::Deflected(b);
         }
         self.actions.push(ActionEvent::ArrowLanded { tick, pos: at, hit: None });
         let q = &mut self.actions.projectiles[i];
@@ -581,11 +593,11 @@ impl Scene {
         let q = *q;
         self.place_arrow(&q, tick);
         self.shield_struck(b);
-        true
+        FlightBlock::Stuck
     }
 
     /// Soldier `n` raises his shield facing `point` (element 0x6a → human accept `FUN_00472070` →
-    /// order 170, then 171 / posture 0xc) [bin]. Called by the AI phalanx substates (not wired yet).
+    /// order 170, then 171 / posture 0xc) [bin]. Called by the AI shield substates (`crate::ai::phalanx`).
     pub fn npc_raise_shield(&mut self, n: usize, point: (f32, f32)) -> Result<(), &'static str> {
         if !self.actions.npcs.contains_key(&n) || self.is_down(n) {
             return Err("not a standing soldier");
@@ -1012,6 +1024,47 @@ mod tests {
         s.npc_lower_shield(g);
         assert!(!s.shield_raised(g));
         assert_eq!(s.sprites[g].anim, SHIELD_LOWER);
+    }
+
+    /// `FUN_004b82e0`: an apple that strikes a soldier's shield and lands on him in the same flight
+    /// step does not hit him (no `EVENT-APPLE` mark); the same throw without the shield does.
+    #[test]
+    fn missile_landing_on_the_bearer_in_the_blocking_step_misses_him() {
+        let Some(mut s) = scene() else { return };
+        let r = hero(&s, "RobinHood");
+        let mut v: Vec<usize> = s.actions.npcs.keys().copied().filter(|&i| AnimTable::new(s.sprites[i].object()).has(SHIELD_RAISE) && !s.sprites[i].hidden).collect();
+        v.sort_unstable();
+        let &g = v.first().expect("a shield soldier in H02");
+        let p = s.feet_of(g);
+        let throw = |s: &mut Scene| {
+            let mut q = Projectile {
+                kind: Missile::Apple,
+                sprite: usize::MAX,
+                shooter: r,
+                target: g,
+                from: (p.0 + 100.0, p.1, 40.0),
+                to: (p.0, p.1, 0.0),
+                start: s.actions.now,
+                ticks: 1,
+                peak: 0.001,
+                landed: None,
+                beggar_ignored: false,
+            };
+            q.from.2 = 30.0;
+            s.actions.projectiles.push(q);
+        };
+        s.npc_raise_shield(g, (p.0 + 100.0, p.1)).unwrap();
+        let (mut t, mut seen) = (1, vec![vec![]]);
+        run(&mut s, &mut t, 20, &[g], &mut seen);
+        throw(&mut s);
+        run(&mut s, &mut t, 3, &[g], &mut seen);
+        assert!(seen[0].contains(&SHIELD_BLOCK), "the shield took it: {:?}", seen[0]);
+        assert!(s.actions.npcs[&g].apple_until <= s.actions.now, "not hit through the shield");
+        s.npc_lower_shield(g);
+        run(&mut s, &mut t, 20, &[g], &mut seen);
+        throw(&mut s);
+        run(&mut s, &mut t, 3, &[g], &mut seen);
+        assert!(s.actions.npcs[&g].apple_until > s.actions.now, "hit without the shield");
     }
 
     /// Order 319: Robin crouches and gets behind Will's raised shield; Will keeps his stance (no

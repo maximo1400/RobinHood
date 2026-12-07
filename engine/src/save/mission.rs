@@ -22,7 +22,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 pub const SAVE_MAGIC: &[u8; 6] = b"RHSAV\0";
 /// v17: shield state `cover` flag (order 319, `actions::shield`).
-pub const SAVE_VERSION: u16 = 17;
+/// v18: soldier shield lines and archer cover (`ai::phalanx`).
+pub const SAVE_VERSION: u16 = 18;
 
 /// Lightweight metadata stored in the uncompressed save header for slot listings.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -626,6 +627,8 @@ fn write_ai(w: &mut BinWriter, ai: &crate::ai::Ai) {
     ai.serialize_radio(w);
     // Cheat PAM (`DAT_006c07de`, saved by `0x4148b0`).
     w.bool(ai.stupid_melee);
+    // v18: phalanx links, slots and archer pairs (`ai::phalanx`).
+    ai.phalanx.serialize(w);
 }
 
 fn read_ai(r: &mut BinReader<'_>, ai: &mut crate::ai::Ai) -> Result<()> {
@@ -693,6 +696,7 @@ fn read_ai(r: &mut BinReader<'_>, ai: &mut crate::ai::Ai) -> Result<()> {
     let seek_beggars = r.vec(|r| Ok((r.usize()?, r.vec(|r| r.usize())?)))?;
     ai.deserialize_radio(r)?;
     ai.stupid_melee = r.bool()?;
+    ai.phalanx = crate::ai::phalanx::Phalanx::restore(r)?;
     ai.rebuild_sprite_index();
     ai.restore_strike_fatigue(strike_fatigue);
     ai.restore_invisible(invisible);

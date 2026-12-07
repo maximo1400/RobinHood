@@ -3448,3 +3448,230 @@ fn pam_cheat_stops_guard_strikes() {
     assert!(strikes(false) > 0, "a normal guard strikes");
     assert_eq!(strikes(true), 0, "PAM: the guard never strikes");
 }
+
+// ------------------------------------------------------------------ shields and the phalanx
+
+/// A mission with shield soldiers (and an archer when `archer`), the first shield soldier facing
+/// open ground: walkable 60..300 px in front and 80 px to both sides of the 250 px point.
+fn shield_mission(gd: &crate::gamedata::GameData, archer: bool) -> Option<(Scene, Vec<usize>, Option<usize>)> {
+    let mut list = missions(gd);
+    list.sort_by_key(|m| !m.starts_with("Emb01"));
+    for m in list {
+        let Ok(s) = Scene::load(gd, &m) else { continue };
+        let Some(nav) = s.nav.as_ref() else { continue };
+        let ok = |i: usize| {
+            let sp = &s.sprites[s.ai.npcs[i].sprite];
+            !sp.hidden && sp.motion.as_deref().is_some_and(|m| m.area.is_some())
+        };
+        let bearers: Vec<usize> = (0..s.ai.npcs.len()).filter(|&i| ok(i) && s.ai.can_bear_shield(&s, i)).collect();
+        let arch = (0..s.ai.npcs.len()).find(|&i| ok(i) && s.ai.npcs[i].ranged && s.ai.npcs[i].role == Role::Guard);
+        if bearers.len() < 2 || (archer && arch.is_none()) {
+            continue;
+        }
+        let open = bearers.iter().copied().find(|&g| {
+            let sp = &s.sprites[s.ai.npcs[g].sprite];
+            let layer = sp.motion.as_deref().unwrap().layer;
+            let f = s.ai.view(&s, g).forward();
+            let gp = s.ai.pos(&s, g);
+            let at = |d: f32, side: f32| (gp.0 + d * f.0 - side * f.1, gp.1 + (d * f.1 + side * f.0) / Y_STRETCH);
+            let walkable = |p: Vec2| nav.resolve(p, Some(layer), 4).is_some_and(|(a, q)| nav.areas[a].layer == layer && dist(p, q) < 4.0);
+            [60.0, 100.0, 150.0, 200.0, 250.0, 300.0].iter().all(|&d| walkable(at(d, 0.0)))
+                && walkable(at(250.0, 80.0))
+                && walkable(at(250.0, -80.0))
+                && walkable(at(0.0, 60.0))
+                && walkable(at(-40.0, 0.0))
+        });
+        if let Some(g) = open {
+            let mut b = vec![g];
+            b.extend(bearers.into_iter().filter(|&x| x != g));
+            return Some((s, b, arch));
+        }
+    }
+    None
+}
+
+/// Robin at `d` px in front of NPC `g`, the soldier attacking him; no obstacles in sight.
+fn face_off(s: &mut Scene, g: usize, d: f32) -> usize {
+    s.ai.prisms.clear();
+    s.ai.area_prism.clear();
+    let h = s.heroes()[0];
+    stand(s, h);
+    let gs = s.ai.npcs[g].sprite;
+    let f = s.ai.view(s, g).forward();
+    place_rel(s, h, gs, d, f);
+    attack(s, g, h);
+    h
+}
+
+fn attack(s: &mut Scene, g: usize, h: usize) {
+    let hp = s.feet_of(h);
+    let mut ai = std::mem::take(&mut s.ai);
+    ai.face_point(s, g, hp);
+    s.ai = ai;
+    let n = &mut s.ai.npcs[g];
+    (n.target, n.main, n.sub, n.until, n.last_seen, n.lost, n.tracking, n.locked, n.locks) =
+        (Some(h), main_state::ATTACKING, sub::RUNNING_TO_ENEMY, u64::MAX, hp, 0, true, false, 0);
+}
+
+/// Hold hero `h` in the bow stance (posture 4..6, anim 85).
+fn bow_stance(s: &mut Scene, h: usize) {
+    s.sprites[h].anim = crate::actions::ids::BOW_DRAW;
+    if let Some(m) = s.sprites[h].motion.as_deref_mut() {
+        m.anim = crate::actions::ids::BOW_DRAW;
+    }
+}
+
+/// `FUN_00447070`: a shield soldier facing a PC in the bow stance 200 px away stops and raises his
+/// shield (0xb7, anim 170 → 171); when the PC leaves the bow stance he lowers it and goes back to
+/// the melee chase (`FUN_00430300(0)`).
+#[test]
+fn shield_soldier_shields_against_a_bow_and_lowers_it_for_melee() {
+    let Some(gd) = test_game_data() else { return };
+    let Some((mut s, b, _)) = shield_mission(&gd, false) else { return };
+    let g = b[0];
+    let gs = s.ai.npcs[g].sprite;
+    let h = face_off(&mut s, g, 200.0);
+    lock_other_npcs(&mut s, &[g]);
+    let mut up = None;
+    for t in 1..=60u64 {
+        bow_stance(&mut s, h);
+        s.step(t);
+        if s.ai.npcs[g].sub == sub::PROTECTING_WITH_SHIELD && s.shield_raised(gs) {
+            up = Some(t);
+            break;
+        }
+    }
+    let t0 = up.unwrap_or_else(|| panic!("{}: no shield (sub {})", s.mission_name, sub::name(s.ai.npcs[g].sub)));
+    assert!(s.ai.phalanx.prev.is_empty() && s.ai.phalanx.next.is_empty(), "alone: no line");
+    let mut anims = vec![];
+    for t in t0 + 1..=t0 + 30 {
+        bow_stance(&mut s, h);
+        s.step(t);
+        anims.push(s.sprites[gs].anim);
+        assert_eq!(s.ai.npcs[g].target, Some(h));
+    }
+    assert!(anims.contains(&crate::actions::shield::SHIELD_HOLD), "holds the stance: {anims:?}");
+    assert!(dist(s.feet_of(gs), s.feet_of(h)) > 120.0, "stood still behind the shield");
+    // Bow put away: the next timer drops the shield business.
+    let mut down = false;
+    for t in t0 + 31..=t0 + 80 {
+        stand(&mut s, h);
+        s.sprites[h].anim = crate::anim::ids::STAND;
+        s.step(t);
+        if !s.shield_raised(gs) && !matches!(s.ai.npcs[g].sub, sub::PROTECTING_WITH_SHIELD | sub::ADVANCING_WITH_SHIELD) {
+            down = true;
+            break;
+        }
+    }
+    assert!(down, "shield still up: {}", sub::name(s.ai.npcs[g].sub));
+}
+
+/// `FUN_004477c0` / `FUN_00447e50`: a second shield soldier joins the first one's line 25 px to
+/// his side (0xbc → 0xbb), both shields up and linked; an enemy within 100 px breaks the line
+/// (`FUN_00449940`) and neither joins a line again (`+0x22e`).
+#[test]
+fn shield_soldiers_form_a_phalanx_and_break_it_up_close() {
+    let Some(gd) = test_game_data() else { return };
+    let Some((mut s, b, _)) = shield_mission(&gd, false) else { return };
+    let (g1, g2) = (b[0], b[1]);
+    let (s1, s2) = (s.ai.npcs[g1].sprite, s.ai.npcs[g2].sprite);
+    let h = face_off(&mut s, g1, 250.0);
+    let f = s.ai.view(&s, g1).forward();
+    place_rel(&mut s, s2, s1, 60.0, (-f.1, f.0));
+    attack(&mut s, g2, h);
+    lock_other_npcs(&mut s, &[g1, g2]);
+    // The first one raises his shield alone.
+    for t in 1..=3u64 {
+        bow_stance(&mut s, h);
+        s.ai.npcs[g2].until = u64::MAX;
+        s.ai.npcs[g2].sub = sub::ONPOST;
+        s.step(t);
+    }
+    attack(&mut s, g2, h);
+    let mut formed = None;
+    let mut seen_run = false;
+    for t in 4..=300u64 {
+        bow_stance(&mut s, h);
+        s.step(t);
+        seen_run |= s.ai.npcs[g2].sub == sub::RUNNING_TO_PHALANX || s.ai.npcs[g1].sub == sub::RUNNING_TO_PHALANX;
+        let line = s.ai.phalanx.line(g1);
+        if line.len() == 2
+            && line.contains(&g2)
+            && s.ai.npcs[g1].sub == sub::PHALANX
+            && s.ai.npcs[g2].sub == sub::PHALANX
+            && s.shield_raised(s1)
+            && s.shield_raised(s2)
+        {
+            formed = Some(t);
+            break;
+        }
+    }
+    let t0 = formed.unwrap_or_else(|| {
+        panic!(
+            "{}: no phalanx ({} / {}, line {:?})",
+            s.mission_name,
+            sub::name(s.ai.npcs[g1].sub),
+            sub::name(s.ai.npcs[g2].sub),
+            s.ai.phalanx.line(g1)
+        )
+    });
+    assert!(seen_run, "the second one ran to his slot");
+    let gap = ground_gap(s.feet_of(s1), s.feet_of(s2));
+    assert!((15.0..=45.0).contains(&gap), "side by side ~25 px: {gap}");
+    // Up close: the line breaks.
+    place_rel(&mut s, h, s1, 60.0, f);
+    let mut broken = false;
+    for t in t0 + 1..=t0 + 60 {
+        s.step(t);
+        if s.ai.phalanx.prev.is_empty() && s.ai.phalanx.next.is_empty() && s.ai.phalanx.retired.contains(&g1) {
+            broken = true;
+            break;
+        }
+    }
+    assert!(broken, "line not broken: {:?}", s.ai.phalanx);
+    assert!(s.ai.phalanx_slot(&s, g2).is_none(), "+0x22e: never again");
+}
+
+fn ground_gap(a: Vec2, b: Vec2) -> f32 {
+    (a.0 - b.0).hypot((a.1 - b.1) * Y_STRETCH)
+}
+
+/// `FUN_00449170` + `FUN_004303e0` code 0xe: an archer without cover makes a shield soldier raise
+/// his shield; the archer pairs with him and runs 30 px behind him (0xb9) before shooting.
+#[test]
+fn archer_runs_behind_a_shield_bearer() {
+    let Some(gd) = test_game_data() else { return };
+    let Some((mut s, b, Some(a))) = shield_mission(&gd, true) else { return };
+    let g = b[0];
+    let (gs, asp) = (s.ai.npcs[g].sprite, s.ai.npcs[a].sprite);
+    let h = face_off(&mut s, g, 250.0);
+    let f = s.ai.view(&s, g).forward();
+    place_rel(&mut s, asp, gs, 60.0, (-f.1, f.0));
+    lock_other_npcs(&mut s, &[g, a]);
+    attack(&mut s, a, h);
+    s.ai.npcs[a].sub = sub::ONPOST;
+    s.ai.npcs[a].main = main_state::ATTACKING;
+    // The bearer goes first (the archer still waits).
+    let mut t = 1u64;
+    while t <= 40 && !s.shield_raised(gs) {
+        s.ai.npcs[a].until = u64::MAX;
+        s.step(t);
+        t += 1;
+    }
+    assert!(s.shield_raised(gs), "the uncovered archer needs a shield: {}", sub::name(s.ai.npcs[g].sub));
+    attack(&mut s, a, h);
+    let (mut ran, mut paired) = (false, false);
+    for tt in t..=t + 300 {
+        s.step(tt);
+        ran |= s.ai.npcs[a].sub == sub::BOW_RUNNING_BEHIND_SHIELD_BEARER;
+        paired |= s.ai.phalanx.bearer_of.get(&a) == Some(&g);
+        if ran && paired && s.ai.npcs[a].sub != sub::BOW_RUNNING_BEHIND_SHIELD_BEARER {
+            break;
+        }
+    }
+    assert!(paired && ran, "archer: paired={paired} ran={ran} sub={}", sub::name(s.ai.npcs[a].sub));
+    let (bp, ap) = (s.feet_of(gs), s.feet_of(asp));
+    let gap = ground_gap(bp, ap);
+    assert!(gap <= phalanx::ARCHER_BEHIND + phalanx::ARCHER_SLACK + 5.0, "behind the bearer: {gap}");
+    assert!(ground_gap(ap, s.feet_of(h)) > ground_gap(bp, s.feet_of(h)), "on the far side of the shield");
+}

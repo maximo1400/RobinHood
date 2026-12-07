@@ -700,3 +700,70 @@ around him and sends them searching. Rank is `profile.cpf` section 4 `+0x58` (0 
   shooting point (`BushSystem::shooting_points_for_target`, cost = ground distance + 100/layer, ≤ 450)
   and shoots from there; from a point on another layer its range is 600 instead of 400
   (`ai::RANGED_VANTAGE_MAX`). All constants **[inf]**.
+
+## Round 33: soldier shields and the phalanx (substates 0xb7–0xbc)
+
+Code: `engine/src/ai/phalanx.rs` (`Ai::try_shield`, `behave_shield`, `lead_phalanx`, `archer_take_cover`), hooks in
+`Ai::chase` / `Ai::behave` / `Ai::step` (`prune_phalanx`); the bearer side is `actions/shield.rs`
+(`npc_raise_shield` / `npc_lower_shield`). `FUN_00424d50` switches on substate − 4 with the event in `param_1[8]`
+(3 REACHPOINT, 5 DONE, 7 TIMER, 0x26 CALL-INSTRUCTION) [bin]. AI object = human `+0x6e8` (so AI `+0x224` =
+human `+0x90c`, AI `+0x228` = human `+0x910`) [bin].
+
+- **Raise decision `FUN_00447070(param)`** [bin], callers `0x4424a9`, `0x42efd9` (param 0), `0x434bc8` (param 1),
+  the 0xb8 timer (`0x42b323`, param 0). Only from substates 0x98–0x9f, 0xa4–0xa8, 0xbf, 0xf9 (and 0xb8 with
+  param 0). Needs the sword profile byte `+0x17` and the shield anim (`FUN_005b5e00` → `+0x156 != -1`). Nearest
+  enemy `FUN_0043d780(4)` (no sight filter) must be ≥ 100 px (`10000.0`). Then the visible-human list `+0x50c` /
+  `+0x510` (`+0x10 == 1`): the first PC ≥ 150 px (`22500.0`) in posture 4..6 (bow stance) is the target; with none,
+  `FUN_00449170() > 0` is required and the nearest enemy is the target. Faces it (`FUN_00487aa0`). If
+  `FUN_004477c0` gives a slot: bark 0x35, slot → `+0xd0`, heading → `+0x22c`, neighbours via vfuncs `+0x148` /
+  `+0x14c`, (4, 0xbc), run (`FUN_00412240(pt, 1, 1.0)`). Else stop (`FUN_0041a3e0`), element 0x6a toward the
+  target (`+0x1a` = target `+0x50 + 0x10`), timer cancel (from 0xb8 or no bow target) or `FUN_00419fd0(3, 0x1e)`
+  + bark 0x34, (4, 0xb7), timer 10.
+- **`FUN_00449170`** [bin]: same side (`DAT_006c0a88 + 0x4d0c + side·0x20`), < 500 px (`250000.0`), main `+0x4a8`
+  2..4: an archer (`+0x6e8…+600 != 0`, no `+0x910`, no `+0xa38`) counts +1; a shield soldier without archer
+  (`+0x90c == 0`), not self, in 0xb7 / 0xb8 / 0xbb / 0xbc counts −1.
+- **`FUN_004474e0`** [bin]: nearest same-side shield soldier < 500 px in 0xb7 or 0xbb / 0xbc; a caller without the
+  shield (an archer) skips bearers with `+0x90c` set.
+- **`FUN_004477c0`** [bin]: none after `+0x22e`. From that bearer walk `vfunc +0x138` (prev, `+0x33c`) to the head
+  and `+0x13c` (next, `+0x340`) to the tail. Per end: `FUN_00447da0` (pos + facing, or the 0xbc slot / `+0x22c`),
+  unit vector rotated (`FUN_005fc880(0|1, 1.0)`), × 25 (`0x41c80000`), y × `0.57357645`, segment checked with
+  `FUN_004f9170` on the caller's walk area. Both ok → the closer to the caller.
+- **0xb7 PROTECTING-WITH-SHIELD** (case 0xb3, TIMER) [bin]: posture not 0xc / 0xd and a target → raise again,
+  timer 20 (`0x42b5ea`). Neighbours (`+0x33c` / `+0x340`) → (4, 0xbb), face, timer 5. Archer partner (`+0x224`)
+  → face the target, timer 30. Target (or `FUN_0043d780(4)`) in posture 4..6: `rand() & 3` → timer 10, else
+  (4, 0xb8) + element 0x6b (lower). Otherwise `FUN_00430300(0)` (back to melee, 0x9e).
+- **0xb8 ADVANCING-WITH-SHIELD** (case 0xb4) [bin]: DONE → `FUN_00412cf0(target, 0x4b = 75, 1)`, timer 10; TIMER →
+  `FUN_00447070(0)`, else `FUN_00430300(1)`.
+- **0xb9 BOW-RUNNING-BEHIND-SHIELD-BEARER** (case 0xb5) [bin]: REACHPOINT → `FUN_0042c7d0(target, 0)` (turn to it);
+  DONE → timer 5, face; TIMER → `FUN_00430020`, `FUN_004303e0` (re-decide).
+- **0xbb PHALANX** (case 0xb7) [bin]: CALL-INSTRUCTION 0x26 → `+0xd0` = `+0x13c..`, `+0x22c` = `+0x14c`, (4, 0xbc),
+  run there; an archer partner (`+0x224`) in 0xb0..0xb2 gets CALL-COORDINATE 0x28. TIMER → re-raise if needed;
+  `FUN_00447e50()` true → done; else face the target, timer 20; no target → `FUN_00430300(0)`.
+- **0xbc RUNNING-TO-PHALANX** (case 0xb8) [bin]: REACHPOINT → turn to `+0x22c` (`FUN_00412f70`); DONE → target from
+  a neighbour of type 0x14 (its AI `+0x80`, human `+0x51c`) else `FUN_0043d780(0)`; → (4, 0xbb), element 0x6a,
+  face, timer 20; no target → `LAB_0042bec6` **[unk]**.
+- **Line logic `FUN_00447e50`** [bin]: an enemy (`FUN_0043d780(0)`) < 100 px → `FUN_00449940(1)`. A member with a
+  prev neighbour returns 0 (only the head leads). `FUN_00449310` refreshes the enemy list / target; none →
+  `FUN_00430300(0)`. Walk next: every member's target = the head's, any not in 0xbb → 0; one member → 0. Turn =
+  dir(middle member → target) vs. the facing: 0 / 1 / 0xf → `FUN_00449810` (a visible enemy outside ±3 dirs) breaks
+  the line, `FUN_00449ac0` (an archer behind any member) holds it, else `rand() % 3 == 0` advances 70 px
+  (`0x428c0000`), 25 px apart, walk-area checked; 2..8 / 9..0xe → re-form around the middle member facing the
+  target (order reversed for 2..8), first walkable placement used, none → break. Members get CALL-INSTRUCTION with
+  point `+0x824`, heading `+0x834` (AI `+0x13c` / `+0x14c`).
+- **`FUN_00449940(a, b)`** [bin]: recursively along prev (b) and next (a), clears both links, `+0x22e = 1`, then
+  `FUN_004303e0` (fresh combat decision).
+- **Archer, `FUN_004303e0` code 0xe** [bin]: chosen when `+0x350 == 0`, `FUN_00445510` fails and either the paired
+  bearer (`+0x228`, unless `+0x24`) puts the cover point ≥ 25 px away, or (no `+0x278`, `FUN_0044b4e0` fails)
+  `FUN_004474e0` finds a bearer. Code 0xe: `FUN_00447490` pairs (archer `+0x228` ↔ bearer `+0x90c`), target = the
+  bearer's; `FUN_00447640`: point = bearer anchor − 30 px (`0x41f00000`) along its facing, walk-area checked; within
+  `DAT+0x4cc0` of the target → (4, 0xb9), run, bark 0x36; else unpair → code 0xa (shoot).
+- Engine choices **[inf]**: shield capability = anim 170 and not ranged (the parsed sword data has no non-zero
+  byte at `+0x17` — `extra[1]` is 0 in every profile [obs]); `FUN_00447070` is tried every 4 ticks in
+  RUNNING_TO_ENEMY / SWORDFIGHT; bow stance read from the hero anim (85 / 93 / 86 / 111 / 114 / 117, not crouched);
+  rotation sides of `FUN_005fc880`; a member that leaves splits the line; 0xbc without any target breaks the line;
+  the lowering wait before 0xb8 walks (10 ticks); archer range = the engine's ranged max (400 / 600) instead of
+  `DAT+0x4cc0`; the barks 0x34 / 0x35 / 0x36 go out through `Ai::radio_barks`; `FUN_00419fd0(3, 0x1e)` **[unk]**
+  is not modelled. Saved in the mission save since **v18** (`Phalanx`).
+- Tests: `shield_soldier_shields_against_a_bow_and_lowers_it_for_melee`,
+  `shield_soldiers_form_a_phalanx_and_break_it_up_close`, `archer_runs_behind_a_shield_bearer` (Emb01_FoA_EC),
+  `phalanx::tests::*`; thrown-missile fix: `missile_landing_on_the_bearer_in_the_blocking_step_misses_him`.
