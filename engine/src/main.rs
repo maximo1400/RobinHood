@@ -27,6 +27,7 @@ use rhviewer::text::{Popups, Popup, TextRenderer, TextSystem, mission_to_red_cod
 use rhviewer::ui::assets::menu_text;
 use rhviewer::ui::campaign_map::{self, MapHit, TeamHit};
 use rhviewer::ui::console::{self, Console, ConsoleInput, ConsoleKey};
+use rhviewer::ui::dialogue::{self as dialogue_menu, DialogueButton};
 use rhviewer::ui::loading::{self, LoadingScreen, LoadingTexture};
 use rhviewer::ui::{Hud, Menu, MenuScreen, MenuSettings, SaveLoadMode, UiAction, UiTextures};
 
@@ -316,6 +317,15 @@ struct Session<'tc, C> {
     dialog_voice: Option<VoiceId>,
     dialog_line_started: bool,
     stop_dialog_voice: bool,
+    /// Dialogue each `dialog_popups` line belongs to (one `RHMenuDialogue` per `ShowDialogBox`).
+    dialog_groups: VecDeque<u64>,
+    dialog_group_serial: u64,
+    /// Voice spoken for the front dialogue-menu line; its end advances the line (`FUN_0052b530`).
+    dialog_menu_voice: Option<VoiceId>,
+    /// Last drawn dialogue popup box and the pointer, for the Skip / End buttons (`ui::dialogue`).
+    dialog_box: Option<rhviewer::ui::assets::RectI>,
+    dialog_mouse: (f32, f32),
+    dialog_press: Option<DialogueButton>,
     /// Gameplay bark / footstep / combat SFX observer.
     gameplay_audio: GameplayAudio,
     /// Script UI events (`Speech`, `Dialog`) waiting to be dispatched to `Audio`.
@@ -442,6 +452,12 @@ impl<'tc, C> Session<'tc, C> {
             dialog_voice: None,
             dialog_line_started: false,
             stop_dialog_voice: false,
+            dialog_groups: VecDeque::new(),
+            dialog_group_serial: 0,
+            dialog_menu_voice: None,
+            dialog_box: None,
+            dialog_mouse: (0.0, 0.0),
+            dialog_press: None,
             gameplay_audio,
             pending_ui_events: Vec::new(),
             ui_press: false,
@@ -549,6 +565,12 @@ impl<'tc, C> Session<'tc, C> {
             dialog_voice: None,
             dialog_line_started: false,
             stop_dialog_voice: false,
+            dialog_groups: VecDeque::new(),
+            dialog_group_serial: 0,
+            dialog_menu_voice: None,
+            dialog_box: None,
+            dialog_mouse: (0.0, 0.0),
+            dialog_press: None,
             gameplay_audio,
             pending_ui_events: Vec::new(),
             ui_press: false,
@@ -678,6 +700,30 @@ impl<'tc, C> Session<'tc, C> {
         self.script.as_ref().is_some_and(|rt| rt.popup().is_some()) || !self.dialog_popups.is_empty()
     }
 
+    /// A `ShowDialogBox` dialogue menu (`RHMenuDialogue`) is open: audio ducks while it is.
+    fn dialogue_menu_open(&self) -> bool {
+        !self.dialog_popups.is_empty()
+    }
+
+    /// "Skip to next line" (`FUN_0052b510` → `FUN_0052b560`): stop the voice, show the next line.
+    fn dialogue_skip_line(&mut self) {
+        self.dialog_popups.pop_front();
+        self.dialog_wavs.pop_front();
+        self.dialog_groups.pop_front();
+        self.dialog_line_started = false;
+        self.dialog_menu_voice = None;
+        self.stop_dialog_voice = true;
+    }
+
+    /// "End of dialogue" (`FUN_0052b520` → `FUN_00544b30`): close the whole dialogue.
+    fn dialogue_end(&mut self) {
+        let group = self.dialog_groups.front().copied();
+        self.dialogue_skip_line();
+        while group.is_some() && self.dialog_groups.front().copied() == group {
+            self.dialogue_skip_line();
+        }
+    }
+
     /// Detect heroes newly saved by a four-leaved clover during the last tick, queuing a
     /// non-blocking HUD notice and PC bark `E19` (`0x13`).
     fn observe_clover_saves(&mut self) {
@@ -764,6 +810,8 @@ impl<'tc, C> Session<'tc, C> {
         }
         let code = mission_to_red_code(&self.scene.mission_name);
         for id in boxes {
+            self.dialog_group_serial += 1;
+            let group = self.dialog_group_serial;
             let mut pushed = false;
             if let (Some(code), Ok(idx)) = (code, usize::try_from(id))
                 && let Some(dlg) = sys.briefing(code).and_then(|b| b.dialogs.get(idx))
@@ -784,6 +832,7 @@ impl<'tc, C> Session<'tc, C> {
                             idx,
                             line,
                         ));
+                        self.dialog_groups.push_back(group);
                         pushed = true;
                     }
                 }
@@ -798,6 +847,7 @@ impl<'tc, C> Session<'tc, C> {
                     remaining_ticks: u64::MAX,
                 });
                 self.dialog_wavs.push_back(None);
+                self.dialog_groups.push_back(group);
             }
         }
     }
@@ -811,6 +861,15 @@ impl<'tc, C> Session<'tc, C> {
             }
         }
         let script_popup_open = self.script.as_ref().is_some_and(|rt| rt.popup().is_some());
+        // The spoken line ended: next line (`FUN_0052b530`, per-frame message `0x1000`).
+        if !script_popup_open
+            && let Some(vid) = self.dialog_menu_voice
+            && !audio.is_voice_playing(vid)
+        {
+            self.dialog_voice = self.dialog_voice.filter(|&v| v != vid);
+            self.dialogue_skip_line();
+            self.stop_dialog_voice = false;
+        }
         if !script_popup_open && !self.dialog_popups.is_empty() && !self.dialog_line_started {
             self.dialog_line_started = true;
             if let Some(Some(wav)) = self.dialog_wavs.front() {
@@ -818,7 +877,10 @@ impl<'tc, C> Session<'tc, C> {
                     audio.stop_voice(old);
                 }
                 match audio.play_dialog_wav(wav) {
-                    Ok(vid) => self.dialog_voice = vid,
+                    Ok(vid) => {
+                        self.dialog_voice = vid;
+                        self.dialog_menu_voice = vid;
+                    }
                     Err(e) => eprintln!("warning: dialog wav {wav:?}: {e:#}"),
                 }
             }
@@ -837,6 +899,7 @@ impl<'tc, C> Session<'tc, C> {
                     audio.stop_voice(old);
                 }
                 self.dialog_voice = Some(vid);
+                self.dialog_menu_voice = None;
             }
         }
         for (hero, pos) in std::mem::take(&mut self.pending_clover_barks) {
@@ -1205,11 +1268,32 @@ impl<'tc, C> Session<'tc, C> {
                     }
                     self.stop_dialog_voice = true;
                 } else {
-                    self.dialog_popups.pop_front();
-                    self.dialog_wavs.pop_front();
-                    self.dialog_line_started = false;
-                    self.stop_dialog_voice = true;
+                    // Dialogue menu (`RHMenuDialogue`): the Skip / End icon buttons; keys stand in
+                    // for them (Escape ends the dialogue) **[eng]**.
+                    let button = match *ev {
+                        Event::KeyDown { keycode: Some(Keycode::Escape), .. } => Some(DialogueButton::End),
+                        Event::KeyDown { .. } => Some(DialogueButton::SkipLine),
+                        Event::MouseButtonDown { x, y, .. } => match self.dialog_box {
+                            Some(b) => dialogue_menu::hit(b, x, y),
+                            None => Some(DialogueButton::SkipLine),
+                        },
+                        _ => None,
+                    };
+                    match button {
+                        Some(DialogueButton::SkipLine) => self.dialogue_skip_line(),
+                        Some(DialogueButton::End) => self.dialogue_end(),
+                        None => {}
+                    }
                 }
+            }
+            match *ev {
+                Event::MouseMotion { x, y, .. } => self.dialog_mouse = (x, y),
+                Event::MouseButtonDown { mouse_btn: MouseButton::Left, x, y, .. } => {
+                    self.dialog_mouse = (x, y);
+                    self.dialog_press = self.dialog_box.and_then(|b| dialogue_menu::hit(b, x, y));
+                }
+                Event::MouseButtonUp { mouse_btn: MouseButton::Left, .. } => self.dialog_press = None,
+                _ => {}
             }
             self.hud.cancel_mouse_press();
             self.sel.press = None;
@@ -1882,7 +1966,14 @@ impl<'tc, C> Session<'tc, C> {
             if let Some(id) = self.script.as_ref().and_then(|rt| rt.popup()) {
                 script_popups(id).draw(canvas, tr, sys)?;
             } else if let Some(popup) = self.dialog_popups.front() {
-                popup_to_popups(popup).draw(canvas, tr, sys)?;
+                let boxes = tr.draw_popups_reserving(canvas, sys, &popup_to_popups(popup), dialogue_menu::BUTTON_ROW_RESERVE)?;
+                self.dialog_box = boxes.first().map(|&(x, y, w, h)| rhviewer::ui::assets::RectI::new(x, y, w as i32, h as i32));
+                if let Some(b) = self.dialog_box {
+                    let (mx, my) = self.dialog_mouse;
+                    let hover = dialogue_menu::hit(b, mx, my);
+                    let pressed = hover.is_some() && self.dialog_press == hover;
+                    dialogue_menu::draw(canvas, tex, tr, sys, b, hover, pressed)?;
+                }
             }
         }
         if hud {
@@ -2627,6 +2718,13 @@ fn run_game(args: &Args, gd: &Gd, bank: &SpriteBank) -> Result<()> {
                 s.flush_audio(a, &sys);
             } else {
                 s.discard_audio();
+            }
+        }
+        // Dialogue ducking follows the `RHMenuDialogue` lifetime (`FUN_005a99b0` / `FUN_005a99c0`).
+        if let Some(a) = audio.as_ref() {
+            let duck = flow.state == State::Playing && session.as_ref().is_some_and(|s| s.dialogue_menu_open());
+            if a.dialogue_ducking() != duck {
+                a.set_dialogue_ducking(duck);
             }
         }
         // Draw.
@@ -3436,6 +3534,63 @@ mod tests {
         flow.in_campaign = true;
         sync_difficulty(&mut flow, rhviewer::ui::Difficulty::Easy);
         assert_eq!(flow.campaign.as_ref().unwrap().difficulty, 2);
+    }
+
+    #[test]
+    fn dialogue_menu_end_skip_and_voice_end_advance() {
+        use rhvm::{NativeArg, NativeHost};
+
+        let Some(gd) = rhviewer::gamedata::test_game_data() else { return };
+        let bank = SpriteBank::open_game(&gd).unwrap();
+        let mut sys = TextSystem::load(&gd).unwrap();
+        let canvas = Canvas::from_surface(Surface::new(1280, 720, PixelFormat::RGBA32).unwrap()).unwrap();
+        let creator = canvas.texture_creator();
+        let mut s = Session::load(&test_args(), &gd, &bank, &creator, &mut sys, "H05_Lin_EC", (1280, 720), &MenuSettings::default(), None).unwrap();
+        play(&mut s, 0.5);
+        let mut audio = rhviewer::audio::Audio::new_offline(&gd).unwrap();
+        let bindings = InputBindings::wasd();
+        let mut dbg = Debug::default();
+
+        // Two ShowDialogBox calls: two dialogues of 4 lines each.
+        let host = &mut s.script.as_mut().unwrap().host;
+        host.call(17, &[NativeArg::Int(0)]).unwrap();
+        host.call(17, &[NativeArg::Int(0)]).unwrap();
+        s.sync_hud(&sys);
+        assert_eq!(s.dialog_popups.len(), 8);
+        assert!(s.dialogue_menu_open());
+
+        // Escape = "End of dialogue" (BTTN 0x92): drops the rest of the first dialogue only.
+        s.flush_audio(&mut audio, &sys);
+        s.handle_event(&key(Scancode::Escape, Keycode::Escape), &sys, &mut dbg, Mod::empty(), 0, (1280, 720), &bindings);
+        assert_eq!(s.dialog_popups.len(), 4);
+        assert_eq!(s.dialog_wavs.len(), 4);
+        assert_eq!(s.dialog_groups.len(), 4);
+
+        // Clicking the "Skip to next line" button (BTTN 0x91) advances one line; clicks elsewhere don't.
+        let b = rhviewer::ui::assets::RectI::new(392, 18, 496, 250);
+        s.dialog_box = Some(b);
+        let [(_, skip), _] = dialogue_menu::button_rects(b);
+        for ev in click(MouseButton::Left, (b.x as f32 + 3.0, b.y as f32 + 3.0)) {
+            s.handle_event(&ev, &sys, &mut dbg, Mod::empty(), 0, (1280, 720), &bindings);
+        }
+        assert_eq!(s.dialog_popups.len(), 4);
+        for ev in click(MouseButton::Left, ((skip.x + 5) as f32, (skip.y + 5) as f32)) {
+            s.handle_event(&ev, &sys, &mut dbg, Mod::empty(), 0, (1280, 720), &bindings);
+        }
+        assert_eq!(s.dialog_popups.len(), 3);
+
+        // The spoken line ending advances the menu by itself (`FUN_0052b530`).
+        s.flush_audio(&mut audio, &sys);
+        let vid = s.dialog_menu_voice.expect("line voice started");
+        let mut secs = 0;
+        while audio.is_voice_playing(vid) && secs < 60 {
+            let _ = audio.render_frames(44_100);
+            secs += 1;
+        }
+        assert!(!audio.is_voice_playing(vid));
+        s.flush_audio(&mut audio, &sys);
+        assert_eq!(s.dialog_popups.len(), 2);
+        assert!(s.dialog_menu_voice.is_some_and(|v| v != vid));
     }
 
     #[test]

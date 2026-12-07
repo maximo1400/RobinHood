@@ -547,7 +547,8 @@ fn carry_and_drop_a_body() {
         let mut seen = vec![vec![], vec![]];
         run(&mut s, &mut t, 40, &[h, v], &mut seen);
         assert_eq!(s.actions.heroes[&h].carrying, Some(v), "{stem}");
-        assert!(seen[0].contains(&ids::TAKE_BODY), "{:?}", seen[0]);
+        // Little John lifts with 185 (element 0x65 → order 185, `legup.rs`).
+        assert!(seen[0].contains(&s.take_body_anim(h)), "{:?}", seen[0]);
         assert!(
             contains_seq(&seen[1], &[ids::BODY_LIFTED, ids::BODY_CARRIED]),
             "{:?}",
@@ -574,7 +575,7 @@ fn carry_and_drop_a_body() {
         assert_eq!(s.actions.npcs[&v].ko_meter, KO_UP_THRESHOLD);
         s.order_drop(h).unwrap();
         run(&mut s, &mut t, 30, &[h, v], &mut seen);
-        assert!(seen[0].contains(&ids::LEAVE_BODY));
+        assert!(seen[0].contains(&s.leave_body_anim(h)), "{:?}", seen[0]);
         assert!(seen[1].contains(&ids::BODY_DROPPED));
         assert_eq!(s.actions.heroes[&h].carrying, None);
         assert_eq!(s.actions.npcs[&v].carried_by, None);

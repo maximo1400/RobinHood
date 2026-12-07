@@ -2349,6 +2349,15 @@ impl Ai {
             }
             return;
         }
+        // `DeclareAsCombatTrainer` (#214, `+0xa39`): in the sword stance an opponent out of reach is
+        // normally met with a step (`FUN_0047dc00` → `FUN_0047e1e0`), which returns at `0x47e263`
+        // for a trainer soldier: it holds its ground until the stance drops beyond twice its reach
+        // [bin]. Only trainers carry the NPC `+0x496` byte (`invulnerable`) [eng].
+        if self.npcs[i].sub == sub::SWORDFIGHT && d <= 2.0 * max_reach && scene.actions.invulnerable.contains(&si) {
+            self.halt(scene, i);
+            self.face_point(scene, i, hp);
+            return;
+        }
         self.npcs[i].contact = false;
         self.npcs[i].sub = sub::RUNNING_TO_ENEMY;
         if self.npcs[i].ranged && !scene.world.bushes.archery.is_empty() {

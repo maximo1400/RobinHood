@@ -35,7 +35,8 @@ pub enum UiEvent {
 /// the [`crate::scene::Scene`] after each tick (the host itself has no scene access).
 #[derive(Debug, Clone, PartialEq)]
 pub enum WorldOp {
-    /// `ActivatePatch` / `DeactivatePatch` (#145/#146): `Scene::set_patch_active`.
+    /// `ActivatePatch` (`active: true`, `Scene::activate_patch`) / `DeactivatePatch`
+    /// (`active: false`, `Scene::set_patch_active(.., false)`) (#145/#146): the call, not its result.
     Patch { patch: usize, active: bool },
     /// `SetPatchAnimationActive` (#244).
     PatchAnim { patch: usize, active: bool },
@@ -1294,11 +1295,18 @@ impl EngineHost {
                 // `ActivatePatch` (`0x570e30 -> 0x550150`): on if off; an active patch toggles
                 // off only when repeatable (`flags[0] != 0`), else the call is ignored.
                 // `DeactivatePatch` (`0x570e50 -> 0x550220`) always switches it off.
+                // `IsPatchActive` (`patch+0`) only changes once an `a1` patch's group 149 has
+                // played (`FUN_004aa2f0` → `FUN_00550070`); the scene's `PatchSystem` runs the
+                // call and the mirror is re-synced from it every tick.
                 let repeatable = self.world.patch_repeatable.get(pi).copied().unwrap_or(false);
+                let animates = self.world.patch_animates.get(pi).copied().unwrap_or(false);
                 let p = &mut self.world.patches[pi];
-                let next = if on { crate::world::patches::activate_result(p.active, repeatable) } else { false };
-                p.active = next;
-                self.world_ops.push(WorldOp::Patch { patch: pi, active: next });
+                if !on {
+                    p.active = false;
+                } else if !animates {
+                    p.active = crate::world::patches::activate_result(p.active, repeatable);
+                }
+                self.world_ops.push(WorldOp::Patch { patch: pi, active: on });
                 Value::ONE
             }
             None => {

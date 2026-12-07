@@ -378,10 +378,52 @@ impl ScriptRuntime {
         self.drop_carried_scrolls(scene);
         self.sync_beggars(scene);
         self.apply(scene);
+        self.sync_reserve(scene);
         self.release_idle_npcs(scene);
         self.sync_money_to_scene(scene);
         self.update_counters(scene);
         self.tick += 1;
+    }
+
+    /// Sherwood reserve piles (`RHSectorProduction`): once `InitializeProductionZones` (`#199`/`#200`)
+    /// has named the spawn points, lay out each item sector's stock (`0x580b70`); then keep the
+    /// leaving recount (`0x580430`) in the HQ link for `Campaign::absorb` **[bin]**.
+    fn sync_reserve(&mut self, scene: &mut Scene) {
+        if !self.host.hq.in_hq {
+            return;
+        }
+        let bonuses = &mut scene.world.bonuses;
+        if !bonuses.reserve_spawned() && !self.host.production.is_empty() {
+            let w = &self.host.world;
+            let piles: Vec<crate::world::bonuses::ReservePile> = self
+                .host
+                .production
+                .iter()
+                .filter_map(|(&sec, (_, _, pts))| {
+                    let kind = crate::campaign::ProductionKind::from_index(usize::try_from(sec).ok()?)?;
+                    let bonus_kind = crate::world::bonuses::reserve_bonus_kind(kind.item_id()?)?;
+                    let stock = *self.host.hq.reserve.get(kind as usize)?;
+                    let points = pts
+                        .iter()
+                        .filter_map(|&h| {
+                            let l = w.locations.get(crate::script::world::unhandle(h, crate::script::world::tag::LOCATION)?)?;
+                            Some((l.pos, l.layer))
+                        })
+                        .collect();
+                    Some(crate::world::bonuses::ReservePile { kind: bonus_kind, stock, points })
+                })
+                .collect();
+            bonuses.spawn_reserve(&piles, &mut scene.sprites);
+        }
+        if bonuses.reserve_spawned() {
+            let left = bonuses.reserve_left();
+            let per_sector = crate::campaign::ProductionKind::ALL
+                .iter()
+                .filter(|k| k.is_item())
+                .map(|k| k.item_id().and_then(crate::world::bonuses::reserve_bonus_kind).map_or(0, |b| left[usize::from(b)]))
+                .collect();
+            self.host.hq.reserve_left = Some(per_sector);
+        }
     }
 
     /// Update live `RHMissionStat` counters from current entity deaths and hero level-ups
@@ -632,8 +674,11 @@ impl ScriptRuntime {
     fn apply_world_ops(&mut self, scene: &mut Scene) {
         for op in std::mem::take(&mut self.host.world_ops) {
             match op {
-                WorldOp::Patch { patch, active } => {
-                    scene.set_patch_active(patch, active, self.tick);
+                WorldOp::Patch { patch, active: true } => {
+                    scene.activate_patch(patch, self.tick);
+                }
+                WorldOp::Patch { patch, active: false } => {
+                    scene.set_patch_active(patch, false, self.tick);
                 }
                 WorldOp::PatchAnim { patch, active } => {
                     scene.set_patch_anim_active(patch, active);
@@ -665,6 +710,13 @@ impl ScriptRuntime {
                         scene.ai = ai;
                     }
                 }
+            }
+        }
+        // `DeclareAsCombatTrainer` (#214, `FUN_00579160`): soldier `+0x496 = 1` (the human
+        // invulnerability byte, `Scene::on_npc_hit`) and `+0xa39 = 1` (no sword-stance steps, `ai`).
+        for e in self.host.world.entities.iter().filter(|e| e.combat_trainer) {
+            if let Some(s) = e.sprite {
+                scene.actions.invulnerable.insert(s);
             }
         }
         for (gate, slot, value) in self.host.take_gate_flag_ops() {

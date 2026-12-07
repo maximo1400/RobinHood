@@ -21,7 +21,8 @@ use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 pub const SAVE_MAGIC: &[u8; 6] = b"RHSAV\0";
-pub const SAVE_VERSION: u16 = 16;
+/// v17: shield state `cover` flag (order 319, `actions::shield`).
+pub const SAVE_VERSION: u16 = 17;
 
 /// Lightweight metadata stored in the uncompressed save header for slot listings.
 #[derive(Debug, Clone, PartialEq, Eq)]

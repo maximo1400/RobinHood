@@ -368,7 +368,15 @@ pub struct Mixer {
     pub music_volume: f32,
     pub dialogue_volume: f32,
     pub comments_volume: f32,
+    /// Dialogue ducking (`RHSoundManager` `+0x279`, `FUN_005a99b0` / `FUN_005a99c0`): while set, the
+    /// FX, Music and Comments buses are scaled by [`DIALOGUE_DUCK_GAIN`]; the Dialogue bus is not.
+    pub dialogue_duck: bool,
 }
+
+/// Gain applied to the FX, Music and Comments buses while a dialogue menu is open
+/// (`RHSoundManager::ApplyVolumes` `0x5a7660`, `0x5a76f7..0x5a7714`) **[obs]**. Applied as an
+/// immediate step like the retail `FSOUND` volume write (no ramp).
+pub const DIALOGUE_DUCK_GAIN: f32 = 0.3;
 
 impl Default for Mixer {
     fn default() -> Self {
@@ -386,6 +394,7 @@ impl Mixer {
             music_volume: 0.7,
             dialogue_volume: 1.0,
             comments_volume: 1.0,
+            dialogue_duck: false,
         }
     }
 
@@ -642,10 +651,11 @@ impl Mixer {
     pub fn render(&mut self, out: &mut [f32]) {
         out.fill(0.0);
         let master = self.master_volume;
-        let sfx_bus = self.sfx_volume * master;
-        let music_bus = self.music_volume * master;
+        let duck = if self.dialogue_duck { DIALOGUE_DUCK_GAIN } else { 1.0 };
+        let sfx_bus = self.sfx_volume * master * duck;
+        let music_bus = self.music_volume * master * duck;
         let dialogue_bus = self.dialogue_volume * master;
-        let comments_bus = self.comments_volume * master;
+        let comments_bus = self.comments_volume * master * duck;
 
         self.voices.retain_mut(|v| {
             let bus = match v.bus {
@@ -853,5 +863,39 @@ mod tests {
         m.comments_volume = 0.0;
         m.render(&mut out);
         assert!((out[0] - 0.5).abs() < 1e-4, "expected 0.5, got {}", out[0]);
+    }
+
+    #[test]
+    fn dialogue_duck_scales_fx_music_comments_but_not_dialogue() {
+        let buf = Arc::new(AudioBuffer {
+            sample_rate: OUTPUT_SAMPLE_RATE,
+            channels: 1,
+            samples: vec![0.5; 400],
+        });
+        let level = |sfx: f32, music: f32, dlg: f32, com: f32, duck: bool| {
+            let mut m = Mixer::new();
+            m.sfx_volume = sfx;
+            m.music_volume = music;
+            m.dialogue_volume = dlg;
+            m.comments_volume = com;
+            m.dialogue_duck = duck;
+            m.play_buffer(Arc::clone(&buf), 1.0, 0.0, false);
+            m.play_music_buffer(Arc::clone(&buf), 0.0, false);
+            m.play_dialogue_buffer(Arc::clone(&buf), 1.0, 0.0, false);
+            m.play_comment_buffer(Arc::clone(&buf), 1.0, 0.0, false);
+            let mut out = vec![0.0f32; 64];
+            m.render(&mut out);
+            out[0]
+        };
+        for (sfx, music, dlg, com) in [(1.0, 0.0, 0.0, 0.0), (0.0, 1.0, 0.0, 0.0), (0.0, 0.0, 0.0, 1.0)] {
+            let full = level(sfx, music, dlg, com, false);
+            let ducked = level(sfx, music, dlg, com, true);
+            assert!(full > 0.1);
+            assert!((ducked - full * DIALOGUE_DUCK_GAIN).abs() < 1e-4, "{ducked} vs {full}");
+        }
+        let full = level(0.0, 0.0, 1.0, 0.0, false);
+        let ducked = level(0.0, 0.0, 1.0, 0.0, true);
+        assert!(full > 0.1);
+        assert!((ducked - full).abs() < 1e-6, "dialogue bus must not duck");
     }
 }

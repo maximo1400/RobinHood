@@ -139,21 +139,21 @@ Grepping `notes/*.md`, `NOTES.md`, and `engine/src/` for `[unk]`, `[inf]`, `not 
 |---|---|---|---|---|
 | **P1-1** ✅ **Done (WP-1)** | **Sherwood training XP & zone-unassign loop** — decoded: member = PC experience object `+0x1c4` (`0x55bc90`/`0x51d480`); levels drive arrow scatter (`0x47bee9`) and melee award (`0x47e89b`), *not* vfunc `+0x124/+0x128` skills (static profile); in-mission XP `0x4739af` / `0x47e8d1`, level-up score `0x49fcbb`; zone list rebuilt by `0x580520` | `game.rs:637-668`, `game.rs:749-770`, `actions/mod.rs:1930-1962`, `script/runtime.rs:426-431` | Training Merry Men in Sherwood combat/archery zones raises `Member::exp` in the report, but has zero effect in missions; walking a hero out of a Sherwood zone leaves them stuck assigned; in-mission combat/archery XP level-ups never occur. | **M** |
 | **P1-2** ✅ **Done (WP-1)** | **Arrow accuracy (`RangedProfile::hit_chance`) unused** — decoded `0x47be4e..0x47bf48` hit roll + velocity scatter, wired in `Scene::arrow_scatter` | `actions/stats.rs:91-129`, `actions/mod.rs:5032-5065`, `notes/actions.md:358`, `notes/ai.md:385` | All hero and enemy arrows fire with 100% accuracy regardless of distance, archery skill, or drunk penalty; archery training cannot improve hit chance. | **S** |
-| **P1-3** | **Dialogue menu controls (Skip line / End / Stop)** | `main.rs:1151-1155, 1307`, `RHMenuDialogue.cpp`, `Level.res TEXT [338..=340]` | Players must click through every line of long scripted cutscenes one popup at a time with no "End/Stop dialogue" control. | **S** |
-| **P1-4** | **Live dialogue audio ducking (0.3×)** | `notes/audio.md:115`, `audio/mixer.rs` (`Game.exe` `0x5a76f7`) | Full-volume ambient SFX, barks, and music play over spoken mission dialogue instead of ducking to 30%. | **S** |
+| **P1-3** | **Dialogue menu controls (Skip line / End / Stop)** | `main.rs:1151-1155, 1307`, `RHMenuDialogue.cpp`, `Level.res TEXT [338..=340]` | Players must click through every line of long scripted cutscenes one popup at a time with no "End/Stop dialogue" control. | **S** | **Done (round 32, WP-2)**: decoded `RHMenuDialogue` (`0x52a6e0..0x52bfd0`): `BTTN 0x91` Skip to next line (`[338]`) / `BTTN 0x92` End of dialogue (`[339]`), auto-advance on voice end (`FUN_0052b530`); `[340]` unused **[unk]**. `ui/dialogue.rs`, `main.rs` (`dialogue_skip_line` / `dialogue_end`, `dialog_groups`), notes/hud-menus.md. |
+| **P1-4** | **Live dialogue audio ducking (0.3×)** | `notes/audio.md:115`, `audio/mixer.rs` (`Game.exe` `0x5a76f7`) | Full-volume ambient SFX, barks, and music play over spoken mission dialogue instead of ducking to 30%. | **S** | **Done (round 32, WP-2)**: FX/Music/Comments ×0.3 (Dialogue unducked), instant, for the whole dialogue-menu lifetime (ctor `FUN_005a99b0` / dtor `FUN_005a99c0`, `ApplyVolumes` `0x5a7660`). `Mixer::dialogue_duck`, `Audio::set_dialogue_ducking`, notes/audio.md §3. |
 
 ### P2 — partial or approximate features
 
 | # | Gap | Evidence (`file:line`) | Player-visible effect | Size |
 |---|---|---|---|---|
 | **P2-1** ✅ WP-3 | **Radio report barks & missing-comrade route spread** | `ai/radio.rs:51-58, 97-98`, `audio/triggers.rs` | Guards reporting to an officer and officers instructing a search group are silent (and report duration is a fixed 30 ticks instead of bark length); missing-comrade searches cluster on one point instead of spreading along the comrade's patrol. | **S** |
-| **P2-2** | **Shield mid-flight blocking, cover order 319 & soldier shields** | `actions/mod.rs:5511`, `actions/shield.rs:73`, `notes/actions.md:976-978` | Arrows are checked against raised shields once at landing rather than per flight step; teammates cannot take cover behind a bearer (order 319); enemy shields are unmodelled. | **M** |
+| **P2-2** ✅ WP-5 (soldier AI open) | **Shield mid-flight blocking, cover order 319 & soldier shields** | `actions/mod.rs:5511`, `actions/shield.rs:73`, `notes/actions.md:976-978` | Arrows are checked against raised shields once at landing rather than per flight step; teammates cannot take cover behind a bearer (order 319); enemy shields are unmodelled. | **M** |
 | **P2-3** | **QuickActions hover path preview, slot icons & simple actions** | `actions/quick.rs:1-20`, `ui/hud.rs`, `notes/actions.md:335` | Hovering a planned QuickAction pip does not preview the queued route (msg `0xa`), and pips lack per-action icons (`+0x538[3]`). | **M** |
-| **P2-4** | **Little John body-carry anims (185–188) & leg-up walk (201)** | `actions/mod.rs:2430,2447`, `actions/legup.rs:36`, `notes/actions.md:1007` | Little John carries bodies using standard animations instead of over-the-shoulder 185–188; ordering him to move with a rider dismounts the rider instead of walking with them (201). | **S** |
+| **P2-4** ✅ WP-5 | **Little John body-carry anims (185–188) & leg-up walk (201)** | `actions/mod.rs:2430,2447`, `actions/legup.rs:36`, `notes/actions.md:1007` | Little John carries bodies using standard animations instead of over-the-shoulder 185–188; ordering him to move with a rider dismounts the rider instead of walking with them (201). | **S** |
 | **P2-5** ✅ WP-3 | **AI archery vantage paths (`NLIP`) & movement visibility (`×1.5`)** | `world/bushes.rs:52-66`, `ai/mod.rs`, `ai/perception.rs:23-25`, `notes/ai.md:229` | Enemy archers ignore authored `NLIP` shooting positions; running/walking heroes get the same visibility score as stationary ones (missing `×1.5` movement group); target look height `+30/+18` stays `[inf]`. | **M** |
 | **P2-6** | **Remaining `[inf]` combat, item & AI constants** | `actions/mod.rs:261,268`, `actions/items.rs:15-54`, `notes/actions.md:667,739,792-817`, `notes/ai.md:346,392,533` | Bowstring/clash noise radii, thrown missile speeds/arcs, net catch radius/timers, ale offset, KO accumulation, and AI search/look timers differ from `Game.exe` by unverified amounts. | **M (RE)** |
-| **P2-7** | **Multi-group patch activation delay, `#254 PatchFlagC` & `#214 CombatTrainer`** | `world/patches.rs:29,264,436-465`, `script/world.rs:154`, `notes/world-objects.md:81` | Drawbridges/gates toggle walk/sight/door state immediately on activation instead of when anim 149 finishes; `#254` and `#214` flags are recorded without runtime behaviour. | **S** |
-| **P2-8** | **Sherwood `#200` camp prop stacks & trophy display** | `campaign.rs:1929-1940`, `script/host.rs:786-795`, `game.rs:746-770` | Produced camp reserves and won trophies do not appear as physical piles/props at the `#200` production zone points in Sherwood. | **S** |
+| **P2-7** ✅ WP-7 | **Multi-group patch activation delay, `#254 PatchFlagC` & `#214 CombatTrainer`** | `world/patches.rs:29,264,436-465`, `script/world.rs:154`, `notes/world-objects.md:81` | Drawbridges/gates toggle walk/sight/door state immediately on activation instead of when anim 149 finishes; `#254` and `#214` flags are recorded without runtime behaviour. | **S** |
+| **P2-8** ✅ WP-7 (piles; trophies [unk]) | **Sherwood `#200` camp prop stacks & trophy display** | `campaign.rs:1929-1940`, `script/host.rs:786-795`, `game.rs:746-770` | Produced camp reserves and won trophies do not appear as physical piles/props at the `#200` production zone points in Sherwood. | **S** |
 
 ### P3 — cosmetic, minor parity, or rare
 
@@ -162,7 +162,7 @@ Grepping `notes/*.md`, `NOTES.md`, and `engine/src/` for `[unk]`, `[inf]`, `not 
 | **P3-1** ✅ WP-4 | **Graphics options: background & effect animation toggles** | `ui/menu.rs:96-100,1465-1529`, `save/settings.rs`, `Level.res TEXT [42..50]` | Players cannot switch off background or effect animations in Options. | **S** |
 | **P3-2** ✅ WP-4 (mode 9 [unk]) | **Rider head height (`+60`), sprite mask mode 9 & hero/civilian outline colours** | `scene.rs:184,212`, `render.rs:730-779`, `notes/rendering.md:67,82` | Mounted knights' head-point titbits sit 15 px low; state-9 mask modes 1/2 unmodelled; hero/civilian occluded outlines use inferred blue. | **S** |
 | **P3-3** | **Audio format metadata & 3 `[inf]` NPC bark labels** | `notes/audio.md:112-114`, `audio/triggers.rs:156,162,170,1714-1729` | `.fxg` `unk` field and `LOUD` `count`/`volume_extra` unused; weapon/armor impact classes inferred from actor codes instead of `profile.cpf` vtable `+0x110/+0x114`; `CV_ALE`/`CV_GOLD`/`VP_CRUSH` callers unverified. | **S** |
-| **P3-4** | **Hero-freeing from nets cursor/anim parity & stale stub comments** | `actions/items.rs:438`, `world/patches.rs:8`, `script/tests.rs:126`, `notes/world-objects.md:35,51,332`, `notes/script-runtime.md:179` | Minor parity check for teammate net rescue; cleans up misleading stale stub comments and `ALLOWED_STUB_HITS`. | **S** |
+| **P3-4** ✅ WP-7 (rescue order [inf]) | **Hero-freeing from nets cursor/anim parity & stale stub comments** | `actions/items.rs:438`, `world/patches.rs:8`, `script/tests.rs:126`, `notes/world-objects.md:35,51,332`, `notes/script-runtime.md:179` | Minor parity check for teammate net rescue; cleans up misleading stale stub comments and `ALLOWED_STUB_HITS`. | **S** |
 | **P3-5** | **17 uncalled stub natives & unused item 9** | `script/host.rs:208-212`, `notes/scripts.md:510`, `notes/actions.md:1007` | Zero impact on shipped retail data (0 static calls in `DATA/Levels/*.scb`; item 9 absent from `profile.cpf` slots). Matters only for custom mods. | **S** |
 
 ---
@@ -199,3 +199,43 @@ hooks are isolated to follow-up waves.
   [bin]; outline colours [bin]; state-9 mask modes remain [unk]. Tests: `animation_toggles_freeze_ambient_elements`,
   `fx_rhs_names_classify_effect_elements`, `rider_head_point_is_sixty_above_feet`,
   `outline_colours_follow_actor_constructors`.
+
+## WP-7 status (completed)
+
+- **P2-7** ✅ — `ActivatePatch` decoded [bin] (`FUN_00550150` / `FUN_00550070` / `FUN_00550220` /
+  element tick `FUN_004aa2f0`): with `a1`, `patch+0` (`IsPatchActive`), the door lock swap and the
+  FACE / WOAW lists change only when group 149 ends; a repeat call completes a pending opening; a
+  repeatable `a1` patch closes with 149 played backwards (none shipped; engine shows 148 [eng]).
+  `#254 SetPatchFlagC`: `patch+0xc` has no reader besides the serializer (byte-displacement scan)
+  [bin], kept stored + saved. `#214 DeclareAsCombatTrainer`: `+0x496` invulnerable (`0x471e54`,
+  `0x482203`, shared soldier handlers) and `+0xa39` no sword-stance step (`FUN_0047e1e0` returns at
+  `0x47e263`) [bin]; wired via `Actions::invulnerable` + an AI hold-ground hook. Tests:
+  `patch_activation_waits_for_group_149`, `sherwood_combat_trainer_is_invulnerable`,
+  `multi_group_patches_finish_opening`.
+- **P2-8** ✅ — Sherwood reserve piles `FUN_00580b70` [bin]: `min(5, left)` per `#200` point, laid
+  as ordinary bonus pickups (hidden pile pool allocated at HQ load [eng]); leaving recounts the
+  stock from the piles left (`FUN_00580430`) [bin]. Trophy relics (sector 12, `FUN_00580e80`) not laid:
+  the engine does not track collected relics [unk/impl]. Test `sherwood_reserve_piles_and_recount`.
+- **P3-4** ✅ — stale comments fixed (`items.rs` net doc, `patches.rs` header, notes), `ALLOWED_STUB_HITS`
+  now empty (all remaining stubs have 0 static calls). Net rescue: the net holds while any victim
+  still runs order `0x85` (`FUN_004b19d0`, state `0xde` in the net tick `0x4b0a90`) [bin]; the PC-side
+  order that frees a trapped teammate was not located (the posture-`0x11` checks at `0x4dcf29`,
+  `0x4ddee1`, `0x494c09` concern the selected PC's own special mode), so the engine's
+  `Order::Revive` rescue stays [inf].
+
+## WP-5 status (completed)
+
+- **P2-2** ✅ — block test on every projectile flight step (`FUN_004b82e0` → `FUN_004b8890`) [bin]
+  (`Scene::shield_flight_step`, `actions/shield.rs`); arrows stick, thrown missiles fly on but trigger 172 [bin];
+  any human bearer counts (NPC bearers: `npc_raise_shield` / `npc_lower_shield`). Order 319 decoded (PC accept
+  `0x4959d2`, case 0x40 `0x499e57`) and implemented as `Scene::order_take_cover` (cover spot 20 px behind [inf];
+  no UI trigger found for PCs [unk]); `ShieldState::cover`, **mission save v17**. Soldier phalanx AI substates
+  0xb7–0xbc located in `FUN_00424d50` (`0x42b5ea`, `0x42e750`, `0x431469`) but **not wired** — needs an AI WP.
+  Tests: `arrow_sticks_in_the_shield_mid_flight`, `thrown_missiles_fly_past_the_shield`,
+  `soldier_shield_blocks_arrows`, `take_cover_behind_a_shield`.
+- **P2-4** ✅ — Little John / MerryManC carry with 185/186/187/188, body 118/119/178 (skill 25) or 120/121/179
+  (skill 26) turned by −4 [bin]; `FUN_00468f40` move-order swap (posture 0xb → 187, 0xf → 201) [bin]; Little John
+  walks with the rider (201) with per-tick headroom check [bin]. Tests: `little_john_carries_with_his_own_anims`,
+  `little_john_walks_with_the_rider_on_his_hands`, `hanging_carry_uses_120_121_179`.
+- **New finding [bin]:** only skill-25/26 PCs (Little John, MerryManC) are offered take-body in Game.exe; the
+  engine still lets all heroes carry with 101/102 (not changed — gameplay decision).

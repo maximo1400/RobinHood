@@ -150,7 +150,10 @@ pub struct Entity {
     pub carried_scroll: Option<usize>,
     /// Remark ids an NPC may not shout (`ForbidNPCRemark` #264, < 120).
     pub forbidden_remarks: Vec<i32>,
-    /// `DeclareAsCombatTrainer` (#214): soldier +0xa39 / +0x496.
+    /// `DeclareAsCombatTrainer` (#214, `FUN_00579160`, soldiers only): `+0x496` (invulnerable:
+    /// `0x471e54` / `0x482203`) and `+0xa39` (`FUN_0047e1e0` returns at `0x47e263`: no sword-stance
+    /// steps) **[bin]**; mirrored into `Scene::actions.invulnerable` by the runtime. Sherwood
+    /// declares actor 21, the camp sparring soldier.
     pub combat_trainer: bool,
     /// `TransformHandleTargetToTakeTarget` (#247) toggled target+0x168 bits 0x404.
     pub take_target: bool,
@@ -331,6 +334,9 @@ pub struct World {
     /// Per patch: `flags[0] != 0`, so `ActivatePatch` on an active patch toggles it off
     /// (`0x550174`). Static level data, rebuilt on load.
     pub patch_repeatable: Vec<bool>,
+    /// Per patch: `a1 != 0`, so `ActivatePatch` first plays group 149 and `IsPatchActive` only
+    /// changes when it ends (`0x550186`, `FUN_004aa2f0`). Static level data, rebuilt on load.
+    pub patch_animates: Vec<bool>,
     pub path_count: usize,
     pub building_count: usize,
     /// Indices of heroes (SCOT) then TOTO PCs: the PC list (`engine+0x493c`).
@@ -359,6 +365,7 @@ impl World {
         }
         let mut patches = Vec::new();
         let mut patch_repeatable = Vec::new();
+        let mut patch_animates = Vec::new();
         for p in lv.patches.iter().chain(m.patches.iter()) {
             let e = &p.element;
             let mut en = Entity::new(EntityKind::Patch, (e.x as i32, e.y as i32));
@@ -366,6 +373,7 @@ impl World {
             // Every patch starts inactive (`0x54ec14`); flags[0] only marks it repeatable
             // (as `world::PatchSystem`).
             patch_repeatable.push(crate::world::patches::patch_repeatable(p));
+            patch_animates.push(crate::world::patches::patch_animates(p));
             patches.push(PatchState {
                 active: false,
                 anim_active: true,
@@ -481,6 +489,7 @@ impl World {
             gates,
             patches,
             patch_repeatable,
+            patch_animates,
             path_count: m.paths.len(),
             building_count: lv.buildings.len(),
             pcs,

@@ -726,6 +726,12 @@ pub struct HqLink {
     pub recruits: Vec<(i32, i32, i32)>,
     /// #242 requests `(profile, combat, archery)`.
     pub experiences: Vec<(u32, i32, i32)>,
+    /// HQ: reserve stock of item sectors `0..=8` (`+0x2c`) to lay out as piles on the `#200`
+    /// points (`0x580b70`, `world::BonusSystem::spawn_reserve`).
+    pub reserve: Vec<u16>,
+    /// HQ: per item sector, the piles still on the ground once they were laid out (`0x580430`
+    /// recount); [`Campaign::absorb`] makes it the new stock.
+    pub reserve_left: Option<Vec<u16>>,
 }
 
 impl HqLink {
@@ -1505,6 +1511,7 @@ impl Campaign {
             required: self.required(),
             required_skills: self.required_skills(),
             profile_skills: self.pc_skills.clone(),
+            reserve: if in_hq { self.production.iter().filter(|s| s.kind.is_item()).map(|s| s.stock).collect() } else { Vec::new() },
             ..Default::default()
         }
     }
@@ -1517,6 +1524,16 @@ impl Campaign {
             self.values.insert(*k, *v);
         }
         self.money = self.money.saturating_add(money).max(0);
+        if link.in_hq
+            && let Some(left) = &link.reserve_left
+        {
+            // Leaving Sherwood (`0x512ab5` → `0x456a70` → `0x5804e0`): each item sector's stock is
+            // recounted from its piles left on the ground (`0x580430`) [bin]; what the heroes
+            // picked up now rides in their inventories.
+            for (sec, &n) in self.production.iter_mut().filter(|s| s.kind.is_item()).zip(left) {
+                sec.stock = n;
+            }
+        }
         if link.in_hq {
             let mut team = Vec::new();
             for &p in &link.team {

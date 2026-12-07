@@ -51,7 +51,7 @@ Leftover `.sfk` files (8 total) are Sony Sound Forge peak files ignored by the e
     - `+0x04` FX volume (default `9`, scales SFX and level ambients)
     - `+0x06` Comments volume (default `9`, `[59]`, scales type-5 actor barks at `[geometry+0x0c]`)
     - `+0x08` Comments frequency (default `5`, `[60]`, PC bark tier filter `0..=9` at `0x49c029`; see `notes/barks.md`)
-  - Each volume step maps linearly via `val / 9.0` (`* 0.11111111f`). While a spoken dialogue is active (`0x5a76f7`), FX, Comments, and Music gains are ducked by `0.3` **[obs]**.
+  - Each volume step maps linearly via `val / 9.0` (`* 0.11111111f`). Dialogue ducking (`ApplyVolumes(duck)` `0x5a7660`, `0x5a76f7..0x5a7714`) multiplies the FX (`+0x148`, from profile `+0x48` low), Music (`+0x14c`, profile `+0x44` low) and Comments (`+0x144`, profile `+0x48` high) gains by `0.3`; the Dialogue gain (`+0x154`, profile `+0x44` high) is never ducked. The new gains are written at once (dirty flags `+0x27c/+0x27d`, no ramp). The duck flag `+0x279` is set by `FUN_005a99b0` and cleared by `FUN_005a99c0`, whose only callers are the `RHMenuDialogue` ctor `FUN_0052a6e0` and dtor `FUN_0052a830`: ducking lasts the whole dialogue menu, not each voice; a sound-system reinit (`FUN_005a9260`) re-applies it **[bin]**. Engine: `Mixer::dialogue_duck` / `DIALOGUE_DUCK_GAIN`, `Audio::set_dialogue_ducking`, driven each frame from `Session::dialogue_menu_open` (round 32).
   - Persisted in `settings.cfg` v3 (`engine/src/save/settings.rs`) and exposed in the Options menu (`engine/src/ui/menu.rs`).
 - **Mixer (`engine/src/audio/mixer.rs`) [inf]**: pure-Rust 44,100 Hz stereo `f32` mixer feeding a single SDL3 `AudioStreamWithCallback` (`sdl3::audio`) with four independent gain buses (`sfx_volume`, `music_volume`, `dialogue_volume`, `comments_volume`) scaled by `master_volume`.
   - Resampling via fractional linear interpolation (`src_rate / 44100`).
@@ -112,4 +112,3 @@ Leftover `.sfk` files (8 total) are Sony Sound Forge peak files ignored by the e
 - Exact meaning of `.fxg` `unk` (`a`) field.
 - Exact units of `LOUD` `timing` `(min, max, count)` (currently interpreted as 40 ms ticks; `count` unused) and `volume_extra` (`[10, 0]` on `snd_075`/`snd_076`).
 - Exact `vtable+0x110` (weapon class) and `vtable+0x114` (armor class) fields in `profile.cpf` for every actor.
-- Live dialogue ducking (`0.3` multiplier on FX/Comments/Music during active spoken dialogue, `0x5a76f7`) is documented from `Game.exe` **[obs]** and not yet applied dynamically in `Mixer`.

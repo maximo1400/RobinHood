@@ -121,9 +121,10 @@ fn all_classes_bound() {
     }
 }
 
-/// Natives still stubbed that a shipped script may reach (each is justified in
-/// `notes/script-runtime.md`, "Native coverage"); any other stub hit fails the regression test.
-const ALLOWED_STUB_HITS: &[u16] = &[17, 165, 166, 167, 168, 169, 170, 171, 174, 199, 200, 241, 258, 262];
+/// Natives still stubbed that a shipped script may reach (justified in `notes/script-runtime.md`,
+/// "Native coverage"); any other stub hit fails the regression test. Every remaining stub
+/// (`host::is_stub`) has zero static calls in the shipped `.scb` files, so the list is empty.
+const ALLOWED_STUB_HITS: &[u16] = &[];
 
 /// Every mission headless for 3 minutes of game time with every system on (scene step: AI, hero
 /// actions, world objects; then the script tick, as `main.rs` does): no VM errors, no stub hits
@@ -1569,4 +1570,93 @@ fn h01_balcony_door_22_start_state() {
     assert!(scene.is_patch_active(7), "ZP07 opened the cutaway");
     assert_eq!(scene.world.patches.door_flags[22], [false; 4], "alternate flags +0x90.. swapped in");
     assert!(scene.is_gate_open(23) && !scene.is_gate_open(22), "gate 23 hot, gate 22 off");
+}
+
+/// WP-7 / P2-7: an `a1` patch's `ActivatePatch` (`FUN_00550150`) only starts group 149; `patch+0`
+/// (`IsPatchActive`), the FACE / WOAW lists and the door flag swap change when it ends
+/// (`FUN_004aa2f0` → `FUN_00550070`). A second call while 149 plays completes it at once
+/// (`0x550158..0x55016b`) and a one-shot patch then ignores the rest (`0x550179`) [bin].
+#[test]
+fn patch_activation_waits_for_group_149() {
+    let Some(gd) = test_game_data() else { return };
+    let mut s = Scene::load(&gd, "H01_Lin_VL").unwrap();
+    let find = |s: &Scene, name: &str| s.world.patches.patches.iter().position(|p| p.name == name).unwrap();
+    let (bridge, mech) = (find(&s, "Lincoln - Pont_levis"), find(&s, "Lincoln - mecanisme"));
+    let bs = s.world.patches.patches[bridge].sprite.unwrap();
+    let len = crate::anim::group_ticks(&s.sprites[bs].object().groups[1]);
+    let masks = s.world.patches.mask_enabled.clone();
+    let doors = s.world.patches.door_flags.clone();
+    assert_eq!(s.activate_patch(bridge, 10), Some(false), "149 plays first");
+    assert!(!s.is_patch_active(bridge) && s.world.patches.patches[bridge].opening);
+    assert_eq!(s.world.patches.mask_enabled, masks, "FACE lists wait for 149");
+    s.world.step(10 + len - 1, &mut s.sprites, s.nav.as_mut());
+    assert!(!s.is_patch_active(bridge), "still opening");
+    s.world.step(10 + len, &mut s.sprites, s.nav.as_mut());
+    assert!(s.is_patch_active(bridge) && !s.world.patches.patches[bridge].opening);
+    assert_ne!(s.world.patches.mask_enabled, masks, "open: drawbridge masks switched");
+
+    // The mechanism owns doors 11..=16: their lock flags only swap once it has opened.
+    assert_eq!(s.activate_patch(mech, 20), Some(false));
+    assert_eq!(s.world.patches.door_flags, doors, "doors wait for 149");
+    assert_eq!(s.activate_patch(mech, 21), Some(true), "second call completes the opening");
+    assert!(!s.world.patches.patches[mech].opening);
+    let swapped = s.world.patches.door_flags.clone();
+    assert_eq!(s.activate_patch(mech, 22), Some(true), "one-shot: ignored");
+    assert_eq!(s.world.patches.door_flags, swapped);
+    // `DeactivatePatch` (`FUN_00550220`) is immediate and swaps the doors back.
+    assert!(s.set_patch_active(mech, false, 30));
+    assert!(!s.is_patch_active(mech));
+    assert_eq!(s.world.patches.door_flags, doors);
+}
+
+/// WP-7 / P2-8: entering Sherwood lays each item sector's reserve on its `#200` points in piles of
+/// `min(5, left)` (`0x580b70`); what heroes pick up leaves the reserve (`0x580430` recount) [bin].
+#[test]
+fn sherwood_reserve_piles_and_recount() {
+    let Some(gd) = test_game_data() else { return };
+    let (mut scene, mut rt) = runtime(&gd, "Sherwood");
+    rt.host.hq.in_hq = true;
+    rt.host.hq.reserve = vec![12, 0, 0, 0, 0, 0, 0, 0, 3];
+    rt.host.messages.push_back(super::host::Message { target: None, msg: 1001, a1: 0, a2: 0 });
+    rt.start(&scene);
+    run_ticks(&mut scene, &mut rt, 1..5);
+    assert!(rt.errors.is_empty(), "{:?}", rt.errors);
+    let b = &scene.world.bonuses;
+    let piles: Vec<(u16, u16)> = b.bonuses[b.base_count()..].iter().map(|p| (p.kind, p.value)).collect();
+    assert_eq!(piles, vec![(0, 5), (0, 5), (0, 2), (7, 3)], "arrows 5+5+2, wasps' nests 3 (sector 8)");
+    for p in &b.bonuses[b.base_count()..] {
+        let si = p.sprite.unwrap();
+        assert!(!scene.sprites[si].hidden);
+        assert_eq!(scene.sprites[si].pos, (i32::from(p.x), i32::from(p.y)));
+    }
+    let left = rt.host.hq.reserve_left.clone().unwrap();
+    assert_eq!((left[0], left[1], left[8]), (12, 0, 3));
+    // A hero takes the first arrow pile: 7 arrows stay in the reserve.
+    let hero = scene.heroes()[0];
+    let first = scene.world.bonuses.base_count();
+    scene.world.bonuses.collect_now(hero, first, &mut scene.sprites);
+    run_ticks(&mut scene, &mut rt, 5..7);
+    assert_eq!(rt.host.hq.reserve_left.as_ref().unwrap()[0], 7);
+    // Already laid out: a later tick does not lay out another set.
+    assert_eq!(scene.world.bonuses.bonuses.len(), first + 4);
+}
+
+/// WP-7 / P2-7: `DeclareAsCombatTrainer` (#214, `FUN_00579160`) sets the soldier's `+0x496`
+/// (blows leave health and KO meter: `0x471e54`, `0x482203`) and `+0xa39` [bin]. Sherwood declares
+/// actor 21.
+#[test]
+fn sherwood_combat_trainer_is_invulnerable() {
+    let Some(gd) = test_game_data() else { return };
+    let (mut scene, mut rt) = runtime(&gd, "Sherwood");
+    rt.start(&scene);
+    run_ticks(&mut scene, &mut rt, 1..3);
+    assert!(rt.errors.is_empty(), "{:?}", rt.errors);
+    let e = &rt.host.world.entities[21];
+    assert!(e.combat_trainer, "StartUp declares actor 21");
+    let si = e.sprite.unwrap();
+    assert!(scene.actions.invulnerable.contains(&si));
+    let (hp, ko) = scene.actions.npcs.get(&si).map(|n| (n.health, n.ko_meter)).unwrap();
+    scene.on_npc_hit(si, None, crate::actions::Hit { health: 40, ko: 200 });
+    let n = scene.actions.npcs.get(&si).unwrap();
+    assert_eq!((n.health, n.ko_meter), (hp, ko));
 }

@@ -1850,11 +1850,11 @@ mod tests {
             s.world.patches.set_patch_active(p, true, 10, &mut s.sprites, s.nav.as_mut());
             assert!(s.world.patches.patches[p].opening);
         }
-        s.world.step(10 + len - 1, &mut s.sprites);
+        s.world.step(10 + len - 1, &mut s.sprites, s.nav.as_mut());
         assert!(s.world.patches.patches[bridge].opening, "149 still playing");
         assert_eq!((s.sprites[bs].group, s.sprites[bs].hidden), (1, false));
         assert!(s.world.patches.baked_sprites().is_empty());
-        s.world.step(10 + len + 100, &mut s.sprites);
+        s.world.step(10 + len + 100, &mut s.sprites, s.nav.as_mut());
         assert!(!s.world.patches.patches[bridge].opening);
         assert!(s.world.patches.is_baked(bridge), "bridge end frame painted into the backdrop");
         assert_eq!(s.world.patches.baked_sprites(), vec![bs]);
@@ -1873,7 +1873,7 @@ mod tests {
         let hs = t.world.patches.patches[hide].sprite.unwrap();
         t.world.patches.set_patch_active(hide, true, 5, &mut t.sprites, t.nav.as_mut());
         assert!(!t.sprites[hs].hidden, "149 plays first");
-        t.world.step(5000, &mut t.sprites);
+        t.world.step(5000, &mut t.sprites, t.nav.as_mut());
         assert!(t.sprites[hs].hidden, "no 150 and nothing painted: the element is hidden");
     }
 

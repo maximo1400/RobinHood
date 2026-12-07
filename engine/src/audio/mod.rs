@@ -280,6 +280,20 @@ impl Audio {
         self.mixer.lock().map_or(1.0, |m| m.comments_volume)
     }
 
+    /// Duck the FX, Music and Comments buses to `0.3x` while a dialogue menu (`RHMenuDialogue`) is
+    /// open. Retail sets the flag in the menu's constructor (`FUN_0052a6e0` → `FUN_005a99b0`) and
+    /// clears it in its destructor (`FUN_0052a830` → `FUN_005a99c0`); `ApplyVolumes` (`0x5a7660`)
+    /// rewrites the bus gains immediately, with no ramp **[obs]**.
+    pub fn set_dialogue_ducking(&self, on: bool) {
+        if let Ok(mut m) = self.mixer.lock() {
+            m.dialogue_duck = on;
+        }
+    }
+
+    pub fn dialogue_ducking(&self) -> bool {
+        self.mixer.lock().is_ok_and(|m| m.dialogue_duck)
+    }
+
     /// Set PC comments frequency (`0..=9`, `Game.exe` `RHSoundConfig+0x08` / `0x49c029`) **[obs]**.
     pub fn set_comments_frequency(&mut self, freq: u8) {
         self.comments_frequency = freq.min(9);

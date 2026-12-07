@@ -19,6 +19,40 @@ pub const COIN_BONUS_KIND: u16 = 9;
 /// 0xe refused when campaign counter 0 `> 9`) [bin].
 pub const CLOVER_CAP: i32 = 10;
 
+/// Items per Sherwood reserve pile: `0x580b70` lays `min(5, left)` on each `#200` point [bin].
+pub const RESERVE_STACK: u16 = 5;
+/// Hidden pile sprites allocated per item bonus kind `0..=8` in the HQ (the shipped
+/// `InitializeProductionZones` point counts, `ProductionKind::default_spawn_points`) [data]; the
+/// mission save needs a fixed sprite list, so piles cannot be created later [eng].
+const RESERVE_POOL: [usize; 9] = [10, 5, 5, 5, 5, 7, 3, 3, 5];
+
+/// `ZORG` bonus kind of the pile Sherwood lays out for production `item_id` (`0x580b70` →
+/// `FUN_004a70c0(item, 0, n)`, the same bonus object as a mission `ZORG` record; inverse of
+/// [`bonus_effect`]'s `AddItem`) [bin].
+pub fn reserve_bonus_kind(item_id: u32) -> Option<u16> {
+    Some(match item_id {
+        1 => 0,
+        5 => 1,
+        11 => 2,
+        12 => 3,
+        13 => 4,
+        16 => 5,
+        17 => 6,
+        19 => 7,
+        4 => 8,
+        _ => return None,
+    })
+}
+
+/// One Sherwood production sector's reserve to lay out: bonus `kind`, `stock`, and its `#200`
+/// spawn points `(pos, layer)` in script order.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ReservePile {
+    pub kind: u16,
+    pub stock: u16,
+    pub points: Vec<((f32, f32), u16)>,
+}
+
 /// Character `.rhs` stem for a `ZORG` bonus `kind` (`0..=18`, `Game.exe` `0x4a7389` / `0x4e2aa6`).
 pub fn bonus_rhs_stem(kind: u16) -> Option<&'static str> {
     Some(match kind {
@@ -177,6 +211,8 @@ pub struct BonusSystem {
     /// Heroes saved by a clover (`+0x600` → `+0x16`, `FUN_0049f510`): knocked out with the KO meter
     /// held at 300 until the end of the mission [bin].
     pub lucky: std::collections::BTreeSet<usize>,
+    /// Sherwood only: hidden pile sprites `(kind, sprite)` for [`Self::spawn_reserve`].
+    reserve_pool: Vec<(u16, usize)>,
 }
 
 impl BonusSystem {
@@ -219,6 +255,25 @@ impl BonusSystem {
             });
         }
         let base_count = bonuses.len();
+        let mut reserve_pool = Vec::new();
+        if mission.level.eq_ignore_ascii_case(crate::campaign::HQ_FILE) {
+            for (kind, &n) in RESERVE_POOL.iter().enumerate() {
+                let kind = kind as u16;
+                let Some(stem) = bonus_rhs_stem(kind) else { continue };
+                let rhs = cache.entry(stem).or_insert_with(|| {
+                    gd.character_path(stem).and_then(|p| std::fs::read(&p).ok()).and_then(|d| Rhs::parse(&d).ok()).map(Rc::new)
+                });
+                let Some(rhs) = rhs.clone() else {
+                    warnings.push(format!("missing character {stem}.rhs for Sherwood reserve piles"));
+                    continue;
+                };
+                for slot in 0..n {
+                    if let Some(si) = spawn_pile_sprite(&rhs, kind, slot, sprites) {
+                        reserve_pool.push((kind, si));
+                    }
+                }
+            }
+        }
         Self {
             bonuses,
             base_count,
@@ -228,6 +283,7 @@ impl BonusSystem {
             clovers: 0,
             arrived: Vec::new(),
             lucky: Default::default(),
+            reserve_pool,
         }
     }
 
@@ -239,6 +295,82 @@ impl BonusSystem {
                 .iter()
                 .position(|sp| sp.kind == SpriteKind::Bonus && sp.label == label);
         }
+        let mut slots = [0usize; 9];
+        for (kind, si) in &mut self.reserve_pool {
+            let slot = slots.get_mut(usize::from(*kind)).map_or(0, |n| {
+                *n += 1;
+                *n - 1
+            });
+            let label = pile_label(*kind, slot);
+            if let Some(i) = sprites.iter().position(|sp| sp.kind == SpriteKind::Bonus && sp.label == label) {
+                *si = i;
+            }
+        }
+    }
+
+    /// Sherwood reserve piles were laid out this visit (any non-coin dynamic bonus: the state is
+    /// carried by the saved dynamic bonuses).
+    pub fn reserve_spawned(&self) -> bool {
+        self.bonuses[self.base_count..].iter().any(|b| b.kind != COIN_BONUS_KIND)
+    }
+
+    /// `FUN_00580b70` (`RHSectorProduction`, run by `ApplyProduction` on entering Sherwood) **[bin]**:
+    /// walk the sector's `#200` points in order, laying a bonus pile of `min(5, left)` items of the
+    /// sector's item on each (`FUN_004a70c0(item, 0, n)`, point layer → `element+0xde`, registered with
+    /// `FUN_004d8460(.., 0, 1)`) until the stock is used up. Points beyond the allocated sprite pool
+    /// get no pile [eng]. Piles are ordinary bonus pickups: heroes take them into their inventory.
+    pub fn spawn_reserve(&mut self, piles: &[ReservePile], sprites: &mut [Sprite]) {
+        let mut used = vec![false; self.reserve_pool.len()];
+        for pile in piles {
+            let mut left = pile.stock;
+            for &(pos, layer) in &pile.points {
+                if left == 0 {
+                    break;
+                }
+                let Some(pi) = (0..self.reserve_pool.len()).find(|&i| !used[i] && self.reserve_pool[i].0 == pile.kind) else {
+                    break;
+                };
+                used[pi] = true;
+                let si = self.reserve_pool[pi].1;
+                let n = left.min(RESERVE_STACK);
+                left -= n;
+                let (x, y) = (pos.0.round().clamp(0.0, u16::MAX as f32) as u16, pos.1.round().clamp(0.0, u16::MAX as f32) as u16);
+                if let Some(sp) = sprites.get_mut(si) {
+                    let anchor = sp.rhs.objects[sp.object].anchor;
+                    sp.pos = (i32::from(x), i32::from(y));
+                    sp.origin = (sp.pos.0 - anchor.0 as i32, sp.pos.1 - anchor.1 as i32);
+                    sp.sort_y = sp.pos.1;
+                    sp.hidden = false;
+                }
+                let index = self.bonuses.len();
+                self.bonuses.push(BonusItem {
+                    index,
+                    kind: pile.kind,
+                    value: n,
+                    x,
+                    y,
+                    facing: 0,
+                    layer,
+                    area: -1,
+                    collected: false,
+                    sprite: Some(si),
+                });
+            }
+        }
+    }
+
+    /// `FUN_00580430` (on leaving Sherwood, `0x5804e0`) **[bin]**: a sector's stock becomes the sum
+    /// of its piles still lying on the ground (`+0xae` of every live bonus of its item). Returned
+    /// per bonus kind `0..=8`. Arrows also count arrows stuck in the ground (type 7, `+0xb0 == 5`),
+    /// which the engine does not keep [eng].
+    pub fn reserve_left(&self) -> [u16; 9] {
+        let mut left = [0u16; 9];
+        for b in &self.bonuses[self.base_count..] {
+            if !b.collected && b.kind != COIN_BONUS_KIND && let Some(n) = left.get_mut(usize::from(b.kind)) {
+                *n = n.saturating_add(b.value);
+            }
+        }
+        left
     }
 
     /// Number of static `ZORG` bonuses loaded from the mission file.
@@ -435,6 +567,35 @@ impl BonusSystem {
 
 fn bonus_label(index: usize) -> String {
     format!("bonus_{index}")
+}
+
+fn pile_label(kind: u16, slot: usize) -> String {
+    format!("reserve_{kind}_{slot}")
+}
+
+/// A hidden Sherwood reserve pile sprite (placed by [`BonusSystem::spawn_reserve`]).
+fn spawn_pile_sprite(rhs: &Rc<Rhs>, kind: u16, slot: usize, sprites: &mut Vec<Sprite>) -> Option<usize> {
+    let obj = rhs.objects.first()?;
+    let table = AnimTable::new(obj);
+    let gi = table.group(obj, BONUS_BASE_ANIM, 0).or((!obj.groups.is_empty()).then_some(0))?;
+    let idx = sprites.len();
+    sprites.push(Sprite {
+        kind: SpriteKind::Bonus,
+        label: pile_label(kind, slot),
+        rhs: rhs.clone(),
+        object: 0,
+        group: gi,
+        pos: (0, 0),
+        origin: (0, 0),
+        sort_y: 0,
+        anim: obj.groups[gi].anim_id,
+        walk: None,
+        hidden: true,
+        anim_start: 0,
+        anim_hold: false,
+        motion: None,
+    });
+    Some(idx)
 }
 
 fn spawn_bonus_sprite(

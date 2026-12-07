@@ -359,3 +359,107 @@ fn low_ceiling_refuses_the_mount() {
     assert!(seq[1].contains(&anims::STANCE_DOWN), "Little John drops the stance: {:?}", seq[1]);
     assert!(x.s.legup_of(robin).is_none());
 }
+
+/// Order 201 (`FUN_00468f40`, posture 0xf): a move order to Little John holding a rider walks with
+/// 201, the rider riding on his position with 130 facing his dir − 8; back to 199 on arrival.
+#[test]
+fn little_john_walks_with_the_rider_on_his_hands() {
+    let Some(mut x) = setup() else { return };
+    mount(&mut x);
+    let (john, robin) = (x.john, x.robin);
+    let lo = if x.side == 0 { x.ledge.a } else { x.ledge.b };
+    let jp = x.s.feet_of(john);
+    let nav = x.s.nav.as_ref().unwrap();
+    // A short straight walk on the same area (no doors / ladders on the way).
+    let goal = [(40.0, 0.0), (-40.0, 0.0), (0.0, 40.0), (0.0, -40.0)]
+        .iter()
+        .filter_map(|d| nav.areas[lo.area].nearest_free((jp.0 + d.0, jp.1 + d.1), nav.half, 8))
+        .find(|&g| (g.0 - jp.0).hypot(g.1 - jp.1) > 20.0 && nav.find_path_caps(lo.area, jp, lo.area, g, caps(&x.s, john)).is_some_and(|p| p.iter().all(|q| q.link.is_none())))
+        .expect("a free spot near Little John");
+    assert_eq!(x.s.order_move_into(&[john], lo.area, goal, true), 1);
+    let mut rode = false;
+    let seq = run(&mut x.s, &mut x.t, 300, &[john, robin], |s| {
+        if s.sprites[john].anim == ids::LEGUP_WALK {
+            rode = true;
+            assert_eq!(s.feet_of(robin), s.feet_of(john), "the rider rides on Little John's position");
+            assert_eq!(sprite_dir(&s.sprites[robin]), (sprite_dir(&s.sprites[john]) + 8) & 15);
+            assert_eq!(s.sprites[robin].anim, anims::RIDER_ON_HANDS);
+        }
+        rode && s.sprites[john].motion.as_deref().is_some_and(|m| !m.is_moving()) && s.sprites[john].anim == anims::BASE_HOLD
+    });
+    assert!(rode, "walked with 201: {seq:?}");
+    assert!(!seq[1].contains(&anims::RIDER_GET_OFF), "the rider stays on: {:?}", seq[1]);
+    let jp2 = x.s.feet_of(john);
+    assert!((jp2.0 - goal.0).hypot(jp2.1 - goal.1) < 4.0, "arrived at {goal:?}: {jp2:?}");
+    assert!(x.s.on_legup_hands(robin));
+    assert!(matches!(x.s.legup_of(john), Some(LegUp::Base { phase: BasePhase::Hold, rider: Some(r), .. }) if r == robin));
+    assert_eq!(x.s.feet_of(robin), jp2);
+}
+
+/// Little John (skill 25) carries a body with 185 / 186 / 187 / 188 and draws it with 118 / 119 /
+/// 178 turned to his dir − 4 (cases 0x24..0x27 of 0x496510) [bin].
+#[test]
+fn little_john_carries_with_his_own_anims() {
+    let Some(gd) = test_game_data() else { return };
+    let mut s = Scene::load(&gd, MISSION).unwrap();
+    s.ai.enabled = false;
+    let john = hero_named(&s, "LittleJohn").unwrap();
+    let robin = hero_named(&s, "RobinHood").unwrap();
+    assert_eq!(s.carry_anims(john), Some(CarryAnims::new(true)));
+    assert_eq!(s.carry_anims(robin), None, "Robin keeps 101 / 102");
+    // A soldier knocked out next to him.
+    let mut guards: Vec<usize> = s.actions.npcs.iter().filter(|(_, n)| !n.is_civilian).map(|(&i, _)| i).collect();
+    guards.sort_unstable();
+    let v = *guards.iter().find(|&&g| s.sprites[g].motion.as_deref().is_some_and(|m| m.area.is_some()) && AnimTable::new(s.sprites[g].object()).has(ids::BODY_CARRIED)).unwrap();
+    let (area, vp) = {
+        let m = s.sprites[v].motion.as_deref().unwrap();
+        (m.area.unwrap(), m.pos)
+    };
+    put(&mut s, john, area, (vp.0 + 20.0, vp.1));
+    s.on_npc_hit(v, Some(john), Hit { health: 0, ko: 1000 });
+    let mut t = 0;
+    run(&mut s, &mut t, 60, &[], |_| false);
+    s.order_action(john, Order::Carry, v).unwrap();
+    let seq = run(&mut s, &mut t, 60, &[john, v], |s| s.sprites[john].anim == ids::CARRY_HOLD);
+    assert_eq!(s.actions.heroes[&john].carrying, Some(v));
+    assert!(seq[0].contains(&ids::CARRY_LIFT) && !seq[0].contains(&ids::TAKE_BODY), "{:?}", seq[0]);
+    assert!(seq[1].contains(&ids::BODY_LIFTED), "{:?}", seq[1]);
+    assert_eq!(s.sprites[john].anim, ids::CARRY_HOLD, "holds with 186");
+    run(&mut s, &mut t, 20, &[], |_| false);
+    assert_eq!(s.sprites[v].anim, ids::BODY_CARRIED);
+    assert_eq!(sprite_dir(&s.sprites[v]), (sprite_dir(&s.sprites[john]) + 12) & 15, "body turned by −4");
+    // Walking (even when told to run) uses 187.
+    let jp = s.feet_of(john);
+    let nav = s.nav.as_ref().unwrap();
+    let goal = [(60.0, 0.0), (-60.0, 0.0), (0.0, 50.0), (0.0, -50.0)]
+        .iter()
+        .filter_map(|d| nav.areas[area].nearest_free((jp.0 + d.0, jp.1 + d.1), nav.half, 8))
+        .find(|&g| (g.0 - jp.0).hypot(g.1 - jp.1) > 30.0)
+        .unwrap();
+    assert_eq!(s.order_move_into(&[john], area, goal, true), 1);
+    let mut walked = false;
+    run(&mut s, &mut t, 200, &[john], |s| {
+        if s.sprites[john].motion.as_deref().is_some_and(|m| m.is_moving()) && s.sprites[john].anim == ids::CARRY_WALK {
+            walked = true;
+            assert_eq!(sprite_dir(&s.sprites[v]), (sprite_dir(&s.sprites[john]) + 12) & 15);
+        }
+        walked && s.sprites[john].motion.as_deref().is_some_and(|m| !m.is_moving())
+    });
+    assert!(walked);
+    run(&mut s, &mut t, 5, &[], |_| false);
+    assert_eq!(s.sprites[john].anim, ids::CARRY_HOLD, "186 again after the walk");
+    s.order_drop(john).unwrap();
+    let seq = run(&mut s, &mut t, 40, &[john, v], |s| s.actions.heroes[&john].carrying.is_none() && !s.actions.heroes[&john].busy());
+    assert!(seq[0].contains(&ids::CARRY_PUT_DOWN), "{:?}", seq[0]);
+    assert!(seq[1].contains(&ids::BODY_DROPPED), "{:?}", seq[1]);
+    assert_eq!(s.actions.heroes[&john].carrying, None);
+}
+
+#[test]
+fn hanging_carry_uses_120_121_179() {
+    let c = CarryAnims::new(false);
+    assert_eq!((c.take, c.hold, c.walk, c.put_down), (185, 186, 187, 188));
+    assert_eq!((c.body_lift, c.body_hold, c.body_drop), (120, 121, 179));
+    let c = CarryAnims::new(true);
+    assert_eq!((c.body_lift, c.body_hold, c.body_drop), (118, 119, 178));
+}

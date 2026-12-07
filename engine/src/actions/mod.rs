@@ -2498,7 +2498,8 @@ impl Scene {
                     reach: BODY_REACH,
                 });
                 steps.push_back(Step::Play {
-                    anim: ids::TAKE_BODY,
+                    // Little John / MerryManC: order 185 (element 0x65, `legup.rs`) [bin].
+                    anim: self.take_body_anim(h),
                     face: Some(target),
                     effect: Effect::Lift(target),
                 });
@@ -2977,10 +2978,12 @@ impl Scene {
         if hero.carrying.is_none() {
             return Err("not carrying");
         }
+        // Little John / MerryManC: order 188 (element 0x66, `legup.rs`) [bin].
+        let anim = self.leave_body_anim(h);
         self.start_steps(
             h,
             VecDeque::from([Step::Play {
-                anim: ids::LEAVE_BODY,
+                anim,
                 face: None,
                 effect: Effect::Drop,
             }]),
@@ -3084,6 +3087,13 @@ impl Scene {
         let n = self.actions.npcs.get(&target)?;
         if n.state == NpcState::Dead {
             return Some(NpcState::Dead);
+        }
+        // `+0x496` (a `DeclareAsCombatTrainer` #214 soldier): the shared human handlers
+        // `0x471e54` / `0x482203` (soldier vtable too) skip the KO damage and keep the health [bin].
+        let mut hit = hit;
+        if self.actions.invulnerable.contains(&target) {
+            hit.health = 0;
+            hit.ko = 0;
         }
         // Falling or getting up after a knock-down: the blow reaction plays nothing (`FUN_00474d60` on
         // a lying sprite) [bin].
@@ -4241,6 +4251,8 @@ impl Scene {
         let crouched = self.crouched(h);
         let idle = if let Some(a) = self.shield_idle(h) {
             a
+        } else if let Some(a) = self.carrier_idle(h) {
+            a
         } else if crouched && t.has(ids::CROUCH_IDLE) {
             ids::CROUCH_IDLE
         } else {
@@ -4514,6 +4526,8 @@ impl Scene {
                             self.stop_victim(t, h);
                             None
                         }
+                        // Cases 0x24 / 0x27: the body is taken / put down from the first tick.
+                        Effect::Lift(_) | Effect::Drop if self.carry_effect_at_start(h, anim) => Some(0),
                         _ => key_tick(&s.object().groups[s.group]),
                     };
                     let hero = self.actions.heroes.get_mut(&h).unwrap();
@@ -4742,8 +4756,8 @@ impl Scene {
                 if let Some(x) = self.actions.heroes.get_mut(&h) {
                     x.carrying = Some(t);
                 }
-                let dir = sprite_dir(&self.sprites[h]);
-                self.play(t, ids::BODY_LIFTED, dir, true);
+                let (lift, _, _, dir) = self.carried_body(h, sprite_dir(&self.sprites[h]));
+                self.play(t, lift, dir, true);
                 self.follow_carrier(t, h);
                 self.actions.push(ActionEvent::PickedUp {
                     tick: now,
@@ -5073,9 +5087,9 @@ impl Scene {
         if let Some(n) = self.actions.npcs.get_mut(&t) {
             n.carried_by = None;
         }
-        let dir = sprite_dir(&self.sprites[h]);
+        let (_, _, drop, dir) = self.carried_body(h, sprite_dir(&self.sprites[h]));
         self.follow_carrier(t, h);
-        self.play(t, ids::BODY_DROPPED, dir, true);
+        self.play(t, drop, dir, true);
         let p = self.feet_of(t);
         self.actions.noise(p, NoiseKind::BodyDrop, h);
         self.actions.push(ActionEvent::Dropped {
@@ -5567,24 +5581,19 @@ impl Scene {
             let Some(s) = self.sprites.get(t) else {
                 continue;
             };
-            if s.anim == ids::BODY_LIFTED
+            // Little John / MerryManC draw it with 118 / 120 → 119 / 121, turned by −4 (`legup.rs`).
+            let Some(hs) = self.sprites.get(h) else {
+                continue;
+            };
+            let (lift, hold, _, dir) = self.carried_body(h, sprite_dir(hs));
+            if s.anim == lift
                 && tick.saturating_sub(s.anim_start) >= anim::group_ticks(s.group())
             {
-                let Some(hs) = self.sprites.get(h) else {
-                    continue;
-                };
-                let dir = sprite_dir(hs);
-                self.play(t, ids::BODY_CARRIED, dir, true);
-            } else if s.anim == ids::BODY_CARRIED {
-                let Some(hs) = self.sprites.get(h) else {
-                    continue;
-                };
-                let dir = sprite_dir(hs);
-                if sprite_dir(s) != dir {
-                    let start = s.anim_start;
-                    self.play(t, ids::BODY_CARRIED, dir, true);
-                    self.sprites[t].anim_start = start;
-                }
+                self.play(t, hold, dir, true);
+            } else if s.anim == hold && sprite_dir(s) != dir {
+                let start = s.anim_start;
+                self.play(t, hold, dir, true);
+                self.sprites[t].anim_start = start;
             }
         }
         // Arrows.
@@ -5602,6 +5611,12 @@ impl Scene {
                 i += 1;
                 continue;
             }
+            // Every flight step first meets the raised shields (`FUN_004b82e0` → `FUN_004b8890`):
+            // an arrow sticks in the first one it strikes (`shield.rs`) [bin].
+            if self.shield_flight_step(i, tick) {
+                i += 1;
+                continue;
+            }
             if tick < p.start + p.ticks {
                 self.place_missile(&p, tick);
                 i += 1;
@@ -5613,20 +5628,6 @@ impl Scene {
                 continue;
             }
             let aim = (p.to.0, p.to.1);
-            // A raised shield whose front is across the flight path stops the arrow, which sticks in
-            // it (`FUN_004b8890`, `FUN_004a6a70`; `shield.rs`) [bin].
-            if let Some(b) = self.shield_block((p.from.0, p.from.1), aim, p.shooter) {
-                let at = self.feet_of(b);
-                self.actions.push(ActionEvent::ArrowLanded { tick, pos: at, hit: None });
-                let q = &mut self.actions.projectiles[i];
-                (q.to.0, q.to.1) = at;
-                q.landed = Some(tick);
-                let q = *q;
-                self.place_arrow(&q, tick);
-                self.shield_struck(b);
-                i += 1;
-                continue;
-            }
             let is_target_obj = self.is_shootable_target(p.target);
             let hit = self.sprites.get(p.target).is_some_and(|s| !s.hidden)
                 && ground_dist(self.feet_of(p.target), aim) <= ARROW_HIT_RADIUS;

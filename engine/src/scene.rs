@@ -897,6 +897,8 @@ impl Scene {
         self.ai = ai;
         let down: Vec<bool> = (0..self.sprites.len()).map(|i| self.hero_down(i)).collect();
         let shield_walkers = self.shield_walkers();
+        // Carry walk 187 / leg-up walk 201 (`FUN_00468f40`, `crate::actions::legup`).
+        let gaits = self.gait_overrides();
         for (i, s) in self.sprites.iter_mut().enumerate() {
             let Some(m) = s.motion.as_deref_mut() else {
                 continue;
@@ -925,7 +927,10 @@ impl Scene {
             match shield_walkers.get(&i) {
                 // Walking with the shield up (`crate::actions::shield`, case 305 of 0x496510).
                 Some(&w) => crate::actions::shield::step_mover(m, obj, &table, w),
-                None => m.step(obj, &table),
+                None => match gaits.get(&i) {
+                    Some(&a) => crate::actions::legup::step_gait(m, obj, &table, a),
+                    None => m.step(obj, &table),
+                },
             }
             sync_motion(s);
         }
@@ -944,7 +949,7 @@ impl Scene {
         }
         // World objects: scrolls/bonuses/targets pickup and mobile carts (`crate::world`).
         let mut world = std::mem::take(&mut self.world);
-        world.step(tick, &mut self.sprites);
+        world.step(tick, &mut self.sprites, self.nav.as_mut());
         self.world = world;
         self.apply_collected_bonuses();
     }

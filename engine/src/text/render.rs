@@ -242,8 +242,21 @@ impl<'tc, C> TextRenderer<'tc, C> {
         sys: &TextSystem,
         popups: &Popups,
     ) -> Result<()> {
+        self.draw_popups_reserving(canvas, sys, popups, 0).map(|_| ())
+    }
+
+    /// [`Self::draw_popups`], growing each box by `extra_bottom` pixels (room for the dialogue
+    /// menu's button row, `ui::dialogue`). Returns every drawn box as `(x, y, w, h)`.
+    pub fn draw_popups_reserving<T: RenderTarget<Context = C>>(
+        &mut self,
+        canvas: &mut Canvas<T>,
+        sys: &TextSystem,
+        popups: &Popups,
+        extra_bottom: i32,
+    ) -> Result<Vec<(i32, i32, u32, u32)>> {
+        let mut boxes = Vec::new();
         if popups.active().is_empty() {
-            return Ok(());
+            return Ok(boxes);
         }
         let (vw, _vh) = canvas.output_size()?;
         let body_font = sys
@@ -292,7 +305,7 @@ impl<'tc, C> TextRenderer<'tc, C> {
                 None => 24,
             };
             let content_h = (header_h + body_h).max(draw_ph);
-            let box_h = (content_h + pad_y * 2) as u32;
+            let box_h = (content_h + pad_y * 2 + extra_bottom.max(0)) as u32;
             let box_x = ((vw as i32 - box_w as i32) / 2).max(8);
 
             if has_scroll {
@@ -335,8 +348,9 @@ impl<'tc, C> TextRenderer<'tc, C> {
                     line_gap,
                 )?;
             }
+            boxes.push((box_x, cursor_y, box_w, box_h));
             cursor_y += box_h as i32 + 10;
         }
-        Ok(())
+        Ok(boxes)
     }
 }

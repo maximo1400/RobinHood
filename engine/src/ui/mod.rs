@@ -11,6 +11,7 @@
 pub mod assets;
 pub mod campaign_map;
 pub mod console;
+pub mod dialogue;
 pub mod hud;
 pub mod loading;
 pub mod menu;

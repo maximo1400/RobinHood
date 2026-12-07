@@ -96,13 +96,13 @@ impl WorldObjects {
     }
 
     /// Advance scrolls, bonuses, carts, and target walk-to-interact orders by one 40 ms tick.
-    pub fn step(&mut self, tick: u64, sprites: &mut [Sprite]) {
+    pub fn step(&mut self, tick: u64, sprites: &mut [Sprite], nav: Option<&mut crate::nav::NavMesh>) {
         self.scrolls.step(sprites);
         self.beggars.step_take(&mut self.scrolls, sprites);
         self.bonuses.step(sprites);
         self.carts.step(tick, sprites);
         self.targets.step(sprites);
-        self.patches.step(tick, sprites);
+        self.patches.step(tick, sprites, nav);
     }
 }
 

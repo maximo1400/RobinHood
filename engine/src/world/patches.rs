@@ -5,7 +5,8 @@
 //! - `#4 GetGate`, `#5 GetPatch`, `#11 GetGateIndex`, `#12 GetPatchIndex`
 //! - `#144 IsPatchActive`, `#145 ActivatePatch`, `#146 DeactivatePatch`
 //! - `#182..#189 Get/SetGateFlag8c/8f/8e/8d`, `#191 SetDoorActivation`
-//! - `#244 SetPatchAnimationActive`, `#254 SetPatchFlagC` (stub), `#263 LinkTargetToPatch` (stub)
+//! - `#244 SetPatchAnimationActive`, `#254 SetPatchFlagC` (stored + saved; no reader, see
+//!   [`PatchState::flag_c`]), `#263 LinkTargetToPatch` (`script/runtime.rs`)
 
 use crate::formats::level::{Level, Patch};
 use crate::formats::mission::Mission;
@@ -24,8 +25,15 @@ pub struct PatchState {
     /// `Game.exe` loader `0x54f011..0x54f027` stores the inverse (`[patch+1] = flags[0] == 0`,
     /// a one-shot guard tested by `ActivatePatch` at `0x550174`) **[C]**.
     pub repeatable: bool,
+    /// `patch+0` (`IsPatchActive`, #144): set / cleared only when an activation completes
+    /// (`FUN_00550070`) or by `DeactivatePatch`; stays unchanged while group 149 plays.
     pub active: bool,
     pub anim_active: bool,
+    /// `patch+0xc`, set only by `SetPatchFlagC` (#254, `FUN_0057ba50`; H04 patch 0 on then off, S02
+    /// patch 5 on), cleared by the constructor (`0x54ec2c`) and saved by the serializer
+    /// (`FUN_0054f870`, file version >= 0x13). A scan of every byte read at displacement `+0xc`
+    /// found no other reader: no gameplay effect in the shipped binary **[bin]** (static scan;
+    /// an indirect read cannot be excluded [unk]).
     pub flag_c: bool,
     /// True when the patch's `.rhs` object has distinct inactive (`g0`) and active (`g1`) groups.
     pub multi_group: bool,
@@ -39,9 +47,10 @@ pub struct PatchState {
     /// `FUN_004a9990`) and wiped again on deactivation (`FUN_0054fc40(0)` → `FUN_004a9df0`) [bin].
     /// Set on every 2-group drawbridge, gate, hole, hidden archer and hiding place but one.
     pub bakes: bool,
-    /// `patch+0xb`: the activation animation (group 149) is still playing. `FUN_004aa2f0` (the
-    /// patch element's tick) waits for it to end (`FUN_005b7f60(0xd) == 3`), then calls
-    /// `FUN_00550070`: group 150 if `a2`, else the sprite is hidden (`element+0x12 = 0`) **[bin]**.
+    /// `patch+0xb`: group 149 is playing between an `ActivatePatch` call and the state change —
+    /// forwards while `!active` (opening), backwards while `active` (a repeatable patch closing).
+    /// `FUN_004aa2f0` (the patch element's tick) waits for it to end (`FUN_005b7f60(..) == 3`),
+    /// then calls `FUN_00550070`, which flips `active` **[bin]**. See [`PatchSystem::activate_patch`].
     pub opening: bool,
     pub activated_at: u64,
     pub cells_on: Vec<(u16, u16)>,
@@ -152,71 +161,147 @@ impl PatchSystem {
         }
     }
 
-    /// Switch patch `patch_idx` on (`active = true`) or off (`active = false`), updating draw
-    /// state, `FACE` cells, `WOAW` obstacles, and `FARM` doors in `nav`.
+    /// Script-level switch used by `WorldOp::Patch` and `#263` linked targets: `true` runs
+    /// `ActivatePatch` on an inactive patch (so it may first play group 149, see
+    /// [`Self::activate_patch`]); `false` is `DeactivatePatch` (`FUN_00550220`), which always ends
+    /// inactive at once. Returns `false` for a bad index.
     pub fn set_patch_active(
         &mut self,
         patch_idx: usize,
         active: bool,
         tick: u64,
         sprites: &mut [Sprite],
+        nav: Option<&mut NavMesh>,
+    ) -> bool {
+        let Some(p) = self.patches.get(patch_idx) else {
+            return false;
+        };
+        if active {
+            if !p.active && !p.opening {
+                self.activate_patch(patch_idx, tick, sprites, nav);
+            }
+        } else {
+            self.deactivate_patch(patch_idx, tick, sprites, nav);
+        }
+        true
+    }
+
+    /// The patch plays group 149 between the `ActivatePatch` call and its state change: `a1`
+    /// (`patch+9`) set **[bin]** and, as an engine guard, its object really has group 149
+    /// (in the shipped data `a1 != 0` exactly when it does) **[eng]**.
+    fn animates(p: &PatchState) -> bool {
+        p.anim_flags[1] && p.multi_group && p.sprite.is_some()
+    }
+
+    /// `ActivatePatch` (#145, `0x570e30 -> FUN_00550150`) **[bin]**:
+    /// - an activation animation still playing (`+0xb`, `patch+6` is always 1) is cut short first:
+    ///   the element is hidden and `FUN_00550070` completes it (`0x550158..0x55016b`);
+    /// - inactive: with `a1` the element shows group 149 played forwards (`SetAnimation(0x95)`,
+    ///   `FUN_005bd5b0(0)`), `+0xb = 1` and the call returns: `patch+0` (**`active`**, read by
+    ///   `IsPatchActive`), the door flag swap and the FACE / WOAW / sector lists only change when
+    ///   the element's tick sees 149 end (`FUN_004aa2f0` → `FUN_00550070`, [`Self::step`]).
+    ///   Without `a1` the element is hidden and `FUN_00550070` switches the patch on at once;
+    /// - active and one-shot (`[patch+1] != 0`): ignored (`0x550179`);
+    /// - active and repeatable: the backdrop bake is wiped (`FUN_0054fc40(0)`), then with `a1`
+    ///   group 149 plays **backwards** (`FUN_005bd5b0(1)`) and the patch switches off when it ends,
+    ///   otherwise it switches off at once (`FUN_00550070`).
+    ///
+    /// Returns the patch's `active` flag after the call, or `None` for a bad index.
+    pub fn activate_patch(
+        &mut self,
+        patch_idx: usize,
+        tick: u64,
+        sprites: &mut [Sprite],
         mut nav: Option<&mut NavMesh>,
+    ) -> Option<bool> {
+        let p = self.patches.get(patch_idx)?;
+        if p.opening {
+            self.finish_patch(patch_idx, tick, sprites, nav.as_deref_mut());
+        }
+        let p = &self.patches[patch_idx];
+        if p.active && !p.repeatable {
+            return Some(true);
+        }
+        if Self::animates(p) {
+            let p = &mut self.patches[patch_idx];
+            p.opening = true;
+            p.activated_at = tick;
+            self.apply_sprite(patch_idx, sprites);
+        } else {
+            self.finish_patch(patch_idx, tick, sprites, nav);
+        }
+        Some(self.patches[patch_idx].active)
+    }
+
+    /// `DeactivatePatch` (#146, `0x570e50 -> FUN_00550220`) **[bin]**: an active patch wipes its
+    /// backdrop bake and, unless an animation is still playing (`+0xb`), swaps its doors' lock flags
+    /// back (`FUN_0054fe10`); then `patch+0 = 0`, `+0xb = 0`, the element shows group 148 (`a0`)
+    /// or is hidden, and the FACE / WOAW lists return to the inactive set (`FUN_0054fe50(0, 1)`).
+    /// A forward opening in progress is thus cancelled without touching the doors; a reverse close
+    /// in progress leaves them swapped (the original's own order of tests).
+    pub fn deactivate_patch(
+        &mut self,
+        patch_idx: usize,
+        _tick: u64,
+        sprites: &mut [Sprite],
+        nav: Option<&mut NavMesh>,
     ) -> bool {
         let Some(p) = self.patches.get_mut(patch_idx) else {
             return false;
         };
-        let changed = p.active != active;
-        if changed {
-            p.active = active;
-            if active {
-                p.activated_at = tick;
-            }
-            // `0x550150`: with `a1` the patch shows group 149 and sets `+0xb` until it has played
-            // once; `DeactivatePatch` (`FUN_00550220`) clears it again.
-            p.opening = active && p.multi_group && p.anim_flags[1];
-        }
-        let doors = p.doors.clone();
-        for d in doors {
-            let di = d as usize;
-            if changed && di < self.door_flags.len() && di < self.door_alt_flags.len() {
-                // `FUN_0054fe10` (called by `0x54fe3d`) runs `FUN_0051b660` on each door: swap
-                // `+0x8c..+0x8f` with `+0x90..+0x93`. Nothing else about the door changes.
-                std::mem::swap(&mut self.door_flags[di], &mut self.door_alt_flags[di]);
-            }
-            if let Some(n) = &mut nav {
-                if let Some(&flags) = self.door_flags.get(di) {
-                    n.set_door_flags(di, flags);
-                }
-            }
+        let swap = p.active && !p.opening;
+        p.active = false;
+        p.opening = false;
+        if swap {
+            self.swap_doors(patch_idx, nav);
         }
         self.recompute_masks_and_obstacles();
         self.apply_sprite(patch_idx, sprites);
         true
     }
 
-    /// `ActivatePatch` (#145, `0x570e30 -> 0x550150`): an inactive patch switches on
-    /// (`0x5501d1`); an active repeatable one (`flags[0] != 0`) switches off again
-    /// (`0x550174..0x5501cf`); an active one-shot patch ignores the call (`0x550179`).
-    /// Returns the patch's resulting state, or `None` for a bad index.
-    pub fn activate_patch(
-        &mut self,
-        patch_idx: usize,
-        tick: u64,
-        sprites: &mut [Sprite],
-        nav: Option<&mut NavMesh>,
-    ) -> Option<bool> {
-        let p = self.patches.get(patch_idx)?;
-        let next = activate_result(p.active, p.repeatable);
-        if next != p.active {
-            self.set_patch_active(patch_idx, next, tick, sprites, nav);
+    /// `FUN_00550070` **[bin]**: the end of an activation. The doors' lock flags are swapped
+    /// (`FUN_0054fe10`); an inactive patch switches on (`patch+0 = 1`, bake `FUN_0054fc40(1)`,
+    /// FACE / WOAW lists `FUN_0054fe50(1, ..)`, element group 150 if `a2` else hidden); an active
+    /// repeatable one switches off (group 148 if `a0` else hidden, `FUN_0054fe50(0, ..)`).
+    fn finish_patch(&mut self, patch_idx: usize, tick: u64, sprites: &mut [Sprite], nav: Option<&mut NavMesh>) {
+        let p = &mut self.patches[patch_idx];
+        let animated = p.opening;
+        p.opening = false;
+        if !p.active {
+            p.active = true;
+            // `activated_at` keeps the activation tick: group 150 / the baked end frame of 149
+            // follow the forward 149 (see `apply_sprite`). Cut short or unanimated: open now.
+            // A forward 149 cut short by a second `ActivatePatch` (`0x550158`) counts as played.
+            let len = p.sprite.and_then(|si| sprites.get(si)).and_then(|sp| sp.object().groups.get(1)).map_or(0, crate::anim::group_ticks);
+            p.activated_at = if animated { p.activated_at.min(tick.saturating_sub(len)) } else { tick };
+        } else if p.repeatable {
+            p.active = false;
         }
-        Some(next)
+        self.swap_doors(patch_idx, nav);
+        self.recompute_masks_and_obstacles();
+        self.apply_sprite(patch_idx, sprites);
     }
 
-    /// Patch element tick (`FUN_004aa2f0`): once the activation animation (group 149) of an opening
-    /// multi-group patch has played, it finishes opening (`FUN_00550070`): group 150 if it has one,
-    /// otherwise the sprite is hidden.
-    pub fn step(&mut self, tick: u64, sprites: &mut [Sprite]) {
+    /// `FUN_0054fe10` → `FUN_0051b660` on each door of the patch: swap `+0x8c..+0x8f` with
+    /// `+0x90..+0x93` **[bin]**. Nothing else about the door changes.
+    fn swap_doors(&mut self, patch_idx: usize, mut nav: Option<&mut NavMesh>) {
+        let doors = self.patches[patch_idx].doors.clone();
+        for d in doors {
+            let di = d as usize;
+            if di < self.door_flags.len() && di < self.door_alt_flags.len() {
+                std::mem::swap(&mut self.door_flags[di], &mut self.door_alt_flags[di]);
+            }
+            if let (Some(n), Some(&flags)) = (&mut nav, self.door_flags.get(di)) {
+                n.set_door_flags(di, flags);
+            }
+        }
+    }
+
+    /// Patch element tick (`FUN_004aa2f0`): once group 149 has played (`FUN_005b7f60(..) == 3`,
+    /// forwards while opening, mode `0xd` = backwards while an active patch closes) with `+0xb`
+    /// still set, it clears `+0xb` and calls `FUN_00550070` [`Self::finish_patch`] **[bin]**.
+    pub fn step(&mut self, tick: u64, sprites: &mut [Sprite], mut nav: Option<&mut NavMesh>) {
         for i in 0..self.patches.len() {
             let p = &self.patches[i];
             if !p.opening {
@@ -226,8 +311,7 @@ impl PatchSystem {
                 tick >= p.activated_at + crate::anim::group_ticks(g)
             });
             if done {
-                self.patches[i].opening = false;
-                self.apply_sprite(i, sprites);
+                self.finish_patch(i, tick, sprites, nav.as_deref_mut());
             }
         }
     }
@@ -440,10 +524,12 @@ impl PatchSystem {
             // frame of 149 was painted into the backdrop first: the engine keeps that frame and
             // draws it in the backdrop pass instead ([`Self::is_baked`], `render.rs`).
             let obj = &sp.rhs.objects[sp.object];
-            let (group, start, hold) = if !p.active {
-                (Some(0).filter(|_| p.anim_flags[0]), 0, false)
-            } else if p.opening {
+            // A repeatable patch closing plays 149 backwards (`FUN_005bd5b0(1)`, `0x5501ae`) [bin];
+            // the engine has no reverse playback and shows the closed group 148 meanwhile [eng].
+            let (group, start, hold) = if p.opening && !p.active {
                 (Some(1), p.activated_at, true)
+            } else if !p.active || p.opening {
+                (Some(0).filter(|_| p.anim_flags[0]), 0, false)
             } else if p.anim_flags[2] {
                 let opened = p.activated_at
                     + if p.anim_flags[1] { obj.groups.get(1).map_or(0, crate::anim::group_ticks) } else { 0 };
@@ -483,7 +569,13 @@ pub fn patch_repeatable(p: &Patch) -> bool {
     p.flags[0] != 0
 }
 
-/// State after `ActivatePatch` (`0x550150`) on a patch that is `active` / `repeatable`.
+/// State after `ActivatePatch` (`0x550150`) on a patch that is `active` / `repeatable` once any
+/// activation animation has played (immediately when the patch has no `a1` group 149).
 pub fn activate_result(active: bool, repeatable: bool) -> bool {
     !active || !repeatable
+}
+
+/// The patch plays its activation group 149 before switching (`a1`, `patch+9`, `0x550186`).
+pub fn patch_animates(p: &Patch) -> bool {
+    p.anim[1] != 0
 }

@@ -100,6 +100,30 @@ pub const BODY_LIFTED: u16 = 118;
 pub const BODY_CARRIED: u16 = 119;
 /// Body put down from the shoulder, ends lying (visual: frames go shoulder → lying).
 pub const BODY_DROPPED: u16 = 178;
+/// Body lifted to hang from the carrier's arms (drawn by order 185 when the carrier lacks skill 25:
+/// MerryManC, skill 26) [bin `0x498914`, `+0x1dc` = 0x78].
+pub const BODY_TO_HANGING: u16 = 120;
+/// Body hanging (orders 186 / 187 without skill 25) [bin, `+0x1dc` = 0x79].
+pub const BODY_HANGING: u16 = 121;
+/// Hanging body put down (order 188 without skill 25) [bin, `+0x1dc` = 0xb3].
+pub const BODY_HANGING_DROPPED: u16 = 179;
+/// Little John's / MerryManC's own take-a-body: PC accept 0x494920 turns element 0x65 into order
+/// 0xb9 (`0x494f99`), dispatcher 0x496510 case 0x24 (`0x4988da`) [bin]. Only the skill-25 / 26 PCs
+/// (Little John 25, MerryManC 26 in `profile.cpf`) have anims 185–188 [data].
+pub const CARRY_LIFT: u16 = 185;
+/// Holding the body (order 186, case 0x25 `0x498d4a`; one frame) [bin + data].
+pub const CARRY_HOLD: u16 = 186;
+/// Walking with the body (order 187 = 0xbb, case 0x26 `0x498e78`): `FUN_00468f40` swaps any move
+/// order to 0xbb in posture 0xb (carrying), so running is a carry walk too [bin].
+pub const CARRY_WALK: u16 = 187;
+/// Putting the body down (order 188, element 0x66 at `0x494fe6`; case 0x27 `0x498b7a`) [bin].
+pub const CARRY_PUT_DOWN: u16 = 188;
+/// Little John walking with a rider on his hands (order 201 = 0xc9, case 0x2a `0x4966ea`):
+/// `FUN_00468f40` swaps any move order to 0xc9 in posture 0xf [bin].
+pub const LEGUP_WALK: u16 = 201;
+/// Take cover behind a raised shield (order 319 = 0x13f, element 0x6d; case 0x40 `0x499e57`) [bin].
+/// No anim of its own: a walk to the bearer [bin].
+pub const TAKE_COVER: u16 = 319;
 /// Punch / knock out (case 0x2e of `FUN_00475bd0`).
 pub const PUNCH: u16 = 123;
 /// Pickpocket a standing unaware NPC (RobinHood / RobinTown only) **[vis]**.

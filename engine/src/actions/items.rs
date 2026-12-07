@@ -435,7 +435,8 @@ impl Scene {
     ///   (`0x4b0f70..0x4b0f9e`),
     /// - a VIP civilian (`FUN_00470ce0`: `[profile + 0x30] == 5`, `0x4b0fa1..0x4b0fb1`), or
     /// - a hero holding `ITEM_NET` (`0x11` = 17, Stuteley: `FUN_0049d4f0(0x11)` at `0x4b0fb3..0x4b0fbe`) [bin].
-    /// Other heroes are not trapped by the engine **[inf: hero-freeing UI/order not yet implemented]**.
+    /// Other heroes in range are trapped like NPCs (`netted`), and a teammate frees them with the
+    /// revive order (`Order::Revive`, see [`Self::free_netted`]).
     pub(super) fn net_landed(&mut self, p: &Projectile) {
         let now = self.actions.now;
         let pos = (p.to.0, p.to.1);

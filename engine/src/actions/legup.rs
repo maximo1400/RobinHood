@@ -29,14 +29,24 @@
 //! * The PPPP jump crossing test `0x51b870` lets a PC with skill 0x16 onto an end flagged `+0x39`
 //!   (more than 40 above the other end, either zone flagged, `FUN_0051e800`) only from posture 0x10,
 //!   i.e. from Little John's hands (`crate::nav::Link::legup`, `crate::nav::Caps::legup`).
-//! * Not part of the leg-up: 185–188 are Little John's own way to carry a body (element 0x65 →
-//!   185 take, 186 hold, 187 walk, 188 put down; the body is drawn with 118/120, 119/121, 178/179 by
-//!   skill 25), 184 is element 0x6e, 201 walks with the rider on his hands (the body drawn 130).
+//! * Walking with a rider (order **201**, case 0x2a `0x4966ea`): `FUN_00468f40` turns any move order
+//!   of a PC in posture 0xf into 0xc9 = 201 (flag `+0x88 |= 0x10`). Each tick Little John walks with
+//!   201 (`FUN_005b86b0`), the rider is kept on his position (`FUN_00464530`) facing his dir − 8 and
+//!   drawn with 130, and the headroom is re-checked (`FUN_0049ff70`): without it the rider gets
+//!   element 0x26 with no damage (`FUN_005861c0(1, 0x26, rider, 0, 0)`, a blow: the leg-up ends) and
+//!   the walk stops. On arrival Little John is back in posture 0xf ([`Scene::legup_walk`]).
+//! * Body carry (not the leg-up; [`CarryAnims`]): PC accept element 0x65 → order **185** (`0x494f99`),
+//!   0x66 → **188**. Case 0x24 (185, `0x4988da`) links the body (`+0x5cc`), turns it to the carrier's
+//!   dir − 4 and draws it with **118** when the carrier has skill 25 (`FUN_0049d560(0x19)`), else
+//!   **120**, its frame copied from the carrier's; at the end posture 0xb. 186 (case 0x25) holds with
+//!   119 / 121, 187 (case 0x26) walks with 119 / 121 (`FUN_00468f40`: posture 0xb → 0xbb), 188 (case
+//!   0x27) puts down with 178 / 179, then posture 0xc on the body (`FUN_0049bb20(0xc, …)`). Only
+//!   Little John (skill 25) and MerryManC (skill 26) have those anims [data]. 184 is element 0x6e.
 //!
-//! Engine choices **[inf]**: Little John does not walk with a rider (201): a move order makes the
-//! rider get off first. A rider on the hands takes a jump only
-//! when its take-off is within [`LAUNCH_REACH`] of Little John; any other move order makes him get
-//! off (129) first.
+//! Engine choices **[inf]**: a rider on the hands takes a jump only when its take-off is within
+//! [`LAUNCH_REACH`] of Little John; any other move order of the rider makes him get off (129) first.
+//! A move order to Little John holding a rider walks with 201 when the path has no door, ladder or
+//! jump (crossing those with a rider is not modelled); otherwise the rider gets off first.
 //!
 //! Get-off spot **[bin]** (`0x498560..0x4985b6`, `FUN_004f5e50`): the rider is put on Little John's
 //! feet, then walks to the centre of his footprint box pushed clear of the walls; see
@@ -529,6 +539,8 @@ impl Scene {
 
     fn rider_get_off(&mut self, r: usize, base: usize, after: Option<Goal>, quit: bool, base_after: Option<Goal>) {
         let now = self.actions.now;
+        // Walking with him (201): Little John stops first.
+        self.stop_base_walk(base);
         let bdir = sprite_dir(&self.sprites[base]);
         self.play(r, anims::RIDER_GET_OFF, (bdir + 8) & 15, true);
         self.play(base, anims::BASE_GET_OFF, bdir, true);
@@ -673,7 +685,10 @@ impl Scene {
                 true
             }
             Some(LegUp::Base { phase: BasePhase::Hold, rider: Some(r), .. }) => {
-                self.rider_get_off(r, i, None, true, g);
+                // Posture 0xf: the move becomes order 201 (`FUN_00468f40`) [bin].
+                if !self.legup_walk(i, r, area, goal, run) {
+                    self.rider_get_off(r, i, None, true, g);
+                }
                 true
             }
             Some(LegUp::Base { phase, rider, since, .. }) => {
@@ -729,6 +744,7 @@ impl Scene {
             return false;
         }
         let now = self.actions.now;
+        self.stop_base_walk(base);
         let bdir = sprite_dir(&self.sprites[base]);
         self.play(base, anims::BASE_RECOVER, bdir, true);
         let after = match self.legup_of(base) {
@@ -747,10 +763,18 @@ impl Scene {
 
     /// One tick of every leg-up (called after `step_actions`).
     pub(crate) fn step_legup(&mut self, tick: u64) {
+        self.step_carriers();
         let mut who: Vec<usize> = self.actions.heroes.keys().copied().filter(|&h| self.legup_of(h).is_some()).collect();
         who.sort_unstable();
         for h in who {
             let Some(st) = self.legup_of(h) else { continue };
+            if let LegUp::Base { phase: BasePhase::Hold, rider: Some(r), .. } = st
+                && !self.hero_down(h)
+                && !self.hero_netted(h)
+                && !self.step_base_walk(h, r)
+            {
+                continue;
+            }
             // Anything else playing on him (a blow 40, a fall, another order) ends the leg-up.
             let own = match st {
                 LegUp::Base { phase, .. } => Some(match phase {
@@ -769,9 +793,11 @@ impl Scene {
                     RiderPhase::GetOff => Some(anims::RIDER_GET_OFF),
                 },
             };
+            // Little John walking with the rider plays 201 instead of 199 (case 0x2a).
+            let walking = matches!(st, LegUp::Base { phase: BasePhase::Hold, .. }) && self.sprites[h].anim == ids::LEGUP_WALK;
             let broken = self.hero_down(h)
                 || self.hero_netted(h)
-                || own.is_some_and(|a| self.sprites[h].anim != a)
+                || own.is_some_and(|a| self.sprites[h].anim != a && !walking)
                 || (self.actions.heroes.get(&h).is_some_and(|x| x.busy()) && own.is_some());
             if broken {
                 self.legup_break(h);
@@ -883,6 +909,227 @@ impl Scene {
                 }
             }
         }
+    }
+}
+
+/// Skill 25: carries a body on the shoulder (`FUN_0049d560(0x19)` in case 0x24) [bin]; Little John.
+pub const SKILL_CARRY: u32 = 25;
+/// Skill 26: carries a body hanging from the arms (counts as 25 for the mission checks,
+/// `FUN_004574b0`) [bin]; MerryManC.
+pub const SKILL_CARRY_HANG: u32 = 26;
+/// The carried body faces the carrier's dir − 4 (cases 0x24 / 0x26 / 0x27: `(dir − 4) & 0xf`) [bin].
+pub const CARRY_BODY_TURN: u8 = 12;
+
+/// The anims of a skill-25 / 26 body carrier (orders 185–188) and of the body he carries [bin].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CarryAnims {
+    pub take: u16,
+    pub hold: u16,
+    pub walk: u16,
+    pub put_down: u16,
+    pub body_lift: u16,
+    pub body_hold: u16,
+    pub body_drop: u16,
+}
+
+impl CarryAnims {
+    /// Skill 25 draws the body with 118 / 119 / 178, otherwise 120 / 121 / 179 (case 0x24 `+0x1dc`
+    /// = 0x76 / 0x78, case 0x25 0x77 / 0x79, case 0x27 0xb2 / 0xb3) [bin].
+    pub fn new(shoulder: bool) -> Self {
+        let (body_lift, body_hold, body_drop) = if shoulder {
+            (ids::BODY_LIFTED, ids::BODY_CARRIED, ids::BODY_DROPPED)
+        } else {
+            (ids::BODY_TO_HANGING, ids::BODY_HANGING, ids::BODY_HANGING_DROPPED)
+        };
+        Self { take: ids::CARRY_LIFT, hold: ids::CARRY_HOLD, walk: ids::CARRY_WALK, put_down: ids::CARRY_PUT_DOWN, body_lift, body_hold, body_drop }
+    }
+}
+
+/// One tick of a mover walking with a fixed gait `anim` instead of walk / run / sneak: the move
+/// order swapped by `FUN_00468f40` (posture 0xb → 187, 0xf → 201) [bin]. Doors, ladders, lifts and
+/// jumps use the plain [`Mover::step`].
+pub fn step_gait(m: &mut crate::orders::Mover, obj: &crate::formats::rhs::RhsObject, table: &AnimTable, anim: u16) {
+    use crate::orders::{TURN_MIN_STEP, TURN_SPEED_FACTOR, step_turn};
+    if m.climb.transit.is_some() || m.climb.at_link.is_some() || m.climb.shaft.is_some() || !table.has(anim) || !m.is_moving() {
+        m.step(obj, table);
+        return;
+    }
+    m.ticks += 1;
+    m.climb.vis_change = None;
+    if crate::actions::bush::exit_before_move(m, obj, table) {
+        return;
+    }
+    let target = m.path[m.next].pos;
+    if m.anim != anim {
+        m.set_anim(anim, obj, table);
+    }
+    let wanted = dir_from_vector(target.0 - m.pos.0, target.1 - m.pos.1);
+    m.dir = step_turn(m.dir, wanted);
+    let turning = m.dir != wanted;
+    m.group = table.group(obj, m.anim, m.dir).unwrap_or(m.group);
+    let Some(mut step) = m.frame_step(obj, false) else { return };
+    if step == 0.0 {
+        return;
+    }
+    if turning {
+        step = (step * TURN_SPEED_FACTOR).max(TURN_MIN_STEP);
+    }
+    m.advance(step);
+    if !m.is_moving() {
+        m.path.clear();
+        m.next = 0;
+        m.go_idle(obj, table);
+    }
+}
+
+impl Scene {
+    /// Body-carry anims of hero `h`: a PC with skill 25 or 26 and anims 185–188 (Little John,
+    /// MerryManC), whose element 0x65 becomes order 185 [bin]. Other carriers keep 101 / 102.
+    pub fn carry_anims(&self, h: usize) -> Option<CarryAnims> {
+        let st = self.actions.heroes.get(&h)?.stats.as_ref()?;
+        let shoulder = st.skills.contains(&SKILL_CARRY);
+        if !shoulder && !st.skills.contains(&SKILL_CARRY_HANG) {
+            return None;
+        }
+        let t = AnimTable::new(self.sprites.get(h)?.object());
+        [ids::CARRY_LIFT, ids::CARRY_HOLD, ids::CARRY_WALK, ids::CARRY_PUT_DOWN]
+            .iter()
+            .all(|&a| t.has(a))
+            .then(|| CarryAnims::new(shoulder))
+    }
+
+    /// Take-a-body anim of hero `h` (185 or 101).
+    pub(crate) fn take_body_anim(&self, h: usize) -> u16 {
+        self.carry_anims(h).map_or(ids::TAKE_BODY, |c| c.take)
+    }
+
+    /// Put-down anim of hero `h` (188 or 102).
+    pub(crate) fn leave_body_anim(&self, h: usize) -> u16 {
+        self.carry_anims(h).map_or(ids::LEAVE_BODY, |c| c.put_down)
+    }
+
+    /// The carried body's lift / hold / drop anims and facing for carrier `h` facing `dir`.
+    pub(crate) fn carried_body(&self, h: usize, dir: u8) -> (u16, u16, u16, u8) {
+        match self.carry_anims(h) {
+            Some(c) => (c.body_lift, c.body_hold, c.body_drop, (dir + CARRY_BODY_TURN) & 15),
+            None => (ids::BODY_LIFTED, ids::BODY_CARRIED, ids::BODY_DROPPED, dir & 15),
+        }
+    }
+
+    /// The body of a skill-25 / 26 carrier starts with him (case 0x24 links it on the first tick,
+    /// its frame copied from his), and is put down from the first tick of 188 (case 0x27) [bin].
+    pub(crate) fn carry_effect_at_start(&self, h: usize, anim: u16) -> bool {
+        self.carry_anims(h).is_some_and(|c| anim == c.take || anim == c.put_down)
+    }
+
+    /// Idle anim of a hero carrying a body with 185–188: 186 (case 0x25).
+    pub(crate) fn carrier_idle(&self, h: usize) -> Option<u16> {
+        self.actions.heroes.get(&h)?.carrying?;
+        self.carry_anims(h).map(|c| c.hold)
+    }
+
+    /// Movers walking with another gait this tick (for `Scene::step`): a skill-25 / 26 carrier walks
+    /// with 187 and Little John holding a rider with 201 (`FUN_00468f40`) [bin].
+    pub fn gait_overrides(&self) -> HashMap<usize, u16> {
+        let mut out = HashMap::new();
+        for (&h, x) in &self.actions.heroes {
+            if x.carrying.is_some()
+                && let Some(c) = self.carry_anims(h)
+            {
+                out.insert(h, c.walk);
+            } else if matches!(self.legup_of(h), Some(LegUp::Base { phase: BasePhase::Hold, rider: Some(_), .. })) {
+                out.insert(h, ids::LEGUP_WALK);
+            }
+        }
+        out
+    }
+
+    /// Skill-25 / 26 carriers standing still hold 186 (case 0x25).
+    fn step_carriers(&mut self) {
+        let mut who: Vec<usize> = self.actions.heroes.iter().filter(|(_, x)| x.carrying.is_some() && !x.busy()).map(|(&h, _)| h).collect();
+        who.sort_unstable();
+        for h in who {
+            let Some(c) = self.carry_anims(h) else { continue };
+            if self.hero_down(h) || self.sprites[h].motion.as_deref().is_some_and(|m| m.is_moving()) {
+                continue;
+            }
+            if self.sprites[h].anim != c.hold {
+                let dir = sprite_dir(&self.sprites[h]);
+                self.play(h, c.hold, dir, false);
+            }
+        }
+    }
+
+    /// Order 201: Little John `base`, holding rider `r` (posture 0xf), walks to `goal` with him
+    /// (`FUN_00468f40`, case 0x2a) [bin]. Refused (`false`) when the path crosses a door, ladder,
+    /// lift or jump **[inf]**, or there is no path.
+    pub(crate) fn legup_walk(&mut self, base: usize, r: usize, area: usize, goal: (f32, f32), run: bool) -> bool {
+        if !self.on_legup_hands(r) || !self.hero_has_anim(base, ids::LEGUP_WALK) {
+            return false;
+        }
+        let Some(nav) = self.nav.as_ref() else { return false };
+        let Some(m) = self.sprites[base].motion.as_deref() else { return false };
+        if m.climb.transit.is_some() {
+            return false;
+        }
+        let Some(fa) = m.area else { return false };
+        let caps = self.actions.heroes.get(&base).and_then(|h| h.stats.as_ref()).map_or(Caps::ALL, |st| Caps::from_skills(&st.skills));
+        let Some(path) = nav.find_path_caps(fa, m.pos, area, goal, caps) else { return false };
+        if path.iter().any(|p| p.link.is_some()) {
+            return false;
+        }
+        let s = &mut self.sprites[base];
+        let obj = &s.rhs.objects[s.object];
+        let table = AnimTable::new(obj);
+        let m = s.motion.as_deref_mut().unwrap();
+        if !m.follow(path, run, obj, &table) {
+            return false;
+        }
+        if let Some(LegUp::Base { phase, rider, since, quit, .. }) = self.legup_of(base) {
+            self.set_legup(base, Some(LegUp::Base { phase, rider, since, quit, after: None }));
+        }
+        true
+    }
+
+    /// Stop Little John's 201 walk where he stands.
+    fn stop_base_walk(&mut self, base: usize) {
+        if self.sprites[base].motion.as_deref().is_some_and(|m| m.is_moving() && m.climb.transit.is_none()) {
+            self.order_stop(&[base]);
+        }
+    }
+
+    /// One tick of Little John `base` holding rider `r` (posture 0xf, case 0x2a while walking): the
+    /// rider rides on his position facing his dir − 8, the headroom is re-checked, and 199 comes back
+    /// when he stops. Returns false when the leg-up ended this tick.
+    fn step_base_walk(&mut self, base: usize, r: usize) -> bool {
+        if !self.on_legup_hands(r) {
+            return true;
+        }
+        let moving = self.sprites[base].motion.as_deref().is_some_and(|m| m.is_moving());
+        let anim = self.sprites[base].anim;
+        let walked = anim == ids::LEGUP_WALK || (!moving && (anim == anim::ids::IDLE_REST || anim == anim::ids::STAND));
+        if !walked {
+            return true;
+        }
+        if moving && !self.legup_headroom(base) {
+            // Element 0x26 with no damage to the rider (`FUN_005861c0(1, 0x26, rider, 0, 0)`) [bin].
+            self.order_stop(&[base]);
+            self.on_hit(r, None, Hit { health: 0, ko: 0 });
+            self.legup_break(base);
+            return false;
+        }
+        let bdir = sprite_dir(&self.sprites[base]);
+        self.place_on(r, base);
+        let rdir = (bdir + 8) & 15;
+        if sprite_dir(&self.sprites[r]) != rdir {
+            let start = self.sprites[r].anim_start;
+            self.play(r, anims::RIDER_ON_HANDS, rdir, false);
+            self.sprites[r].anim_start = start;
+        }
+        if !moving {
+            self.play(base, anims::BASE_HOLD, bdir, false);
+        }
+        true
     }
 }
 

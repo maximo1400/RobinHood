@@ -186,6 +186,19 @@ Production runs only when the previous mission was **won** (`entry+8 == 1`) with
 - **Items `0..=8`** (`0x581020`, `0x580b70`): `produced = trunc(effort × workers × mult × rate × 0.001)`
   with `mult = 1.5` when the sector leader is assigned else `1.0`; added to `stock`, spawned in
   stacks of up to 5 per point (`cap = points × 5`), `reserve_full = stock >= cap`.
+- **Reserve piles on the ground (WP-7) [bin]:** `FUN_00580b70` walks the sector's `#200` points
+  (16-byte records: pos, `+8` layer → `element+0xde`, `+0xc` sector) and lays one bonus object
+  `FUN_004a70c0(item, 0, min(5, left))` per point (`FUN_004d8460(obj, 0, 1)`) until the stock is used
+  up; `reserve_full = points × 5 <= stock`. Sector 12 (`FUN_00580e80`) lays one collected relic per
+  point (`FUN_004a71d0(relic, 0, 1)`); the engine does not track collected relics yet **[unk/impl]**.
+  On leaving, `FUN_00580430` sets `stock` = the sum of `+0xae` (count) of the live bonus objects
+  (`type & 0xf == 3`) of that item still in the world, plus, for arrows, each live arrow lying
+  around (`type 7`, `+0xb0 == 5`, not kept by the engine **[eng]**). So piles the heroes pick up
+  leave the reserve. Engine: `world::BonusSystem::{spawn_reserve, reserve_left}` (a hidden pile
+  sprite pool `reserve_<kind>_<n>` is made when Sherwood loads, since the mission save needs a
+  fixed sprite list **[eng]**), `ScriptRuntime::sync_reserve` (lays piles once the `#200` points exist,
+  keeps `HqLink::reserve_left`), `Campaign::absorb` (stock = recount). Item → bonus kind: 1→0,
+  5→1, 11→2, 12→3, 13→4, 16→5, 17→6, 19→7, 4→8. Test `script::tests::sherwood_reserve_piles_and_recount`.
 - **Training `9..=10`** (`0x5810c0`, `0x51d4e0`): `xp = trunc(effort × mult × rate × 0.01)` with
   `mult = 2.0` with leader else `1.0`; `0x51d4e0` adds `xp` progress points (every 100 raises
   `exp[skill]` by 1 up to 100, remainder kept; skill `0` combat, `1` archery if bow slot `1` via

@@ -165,7 +165,7 @@ patch on/off, door state and cart positions back, so the query natives see the s
 - `GetPCType` (#256, `FUN_0057ba60`): RobinHood/RobinTown 0, LittleJohn 1, Friar Tuck 2, Stuteley 3,
   WillScarlet 4, LadyMarian 5, MerryManA/B/C 6/7/8; non-PC → error, -1 [O].
 - `ForbidNPCRemark` (#264): id < 120, per-NPC list (no bark playback consults it yet).
-  `DeclareAsCombatTrainer` (#214): state only. `TransformHandleTargetToTakeTarget` (#247, toggles target+0x168
+  `DeclareAsCombatTrainer` (#214, `FUN_00579160`, soldiers only): `+0x496 = 1` (the human invulnerability byte: shared handlers `0x471e54` skip KO damage, `0x482203` keeps health 100, in the soldier vtable too) and `+0xa39 = 1` (`FUN_0047e1e0`, the sword-stance step towards an opponent, returns at `0x47e263`) **[bin]**. Engine: runtime adds the sprite to `Actions::invulnerable` (`Scene::on_npc_hit` honours it); the AI keeps a trainer in place in `SWORDFIGHT` within twice its reach. Only `sherwood.scb` calls it (actor 21, the camp sparring soldier). Test `script::tests::sherwood_combat_trainer_is_invulnerable`. `TransformHandleTargetToTakeTarget` (#247, toggles target+0x168
   bits 0x404): wired to `TargetSystem::toggle_take_target`. `LinkTargetToPatch` (#263, `0x57c500`): records
   linked anim/patch entities on the target. `TestPCActionTable253/255` (#253/#255): any PC on the map **[I]** (skills /
   items `FUN_0049d4f0` not modelled), like #209/#210.
@@ -176,16 +176,16 @@ patch on/off, door state and cart positions back, so the query natives see the s
   (default 0; the campaign shell should set them). #139 stores `engine+0x4d84`. #162 DebugPrint → diag.
 
 ## Native coverage
-229 of 265 natives are real (`host::is_real` = `!host::is_stub`), including Game.exe no-ops
-(#58, #127 obsolete error, #129, #155). 36 remain stubs returning 0 (counted in
-`EngineHost::stub_calls`):
-- Sherwood HQ / campaign team (owned by the campaign shell): 165–171, 174, 199, 200, 257, 258
-  (only `sherwood.scb` calls them), 241/242 experiences (H07 calls 241).
-- Unknown UI/screen effects called once: 17 ShowDialogBox (H05), 262 ScreenEffect262 (H04).
-- Not called by any shipped script: 22, 23, 25, 100, 104–108, 136, 141, 153, 154, 157, 176, 190, 225,
-  238, 251, 263.
+248 of 265 natives are real (`host::is_real` = `!host::is_stub`), including Game.exe no-ops
+(#58, #127 obsolete error, #129, #155). 17 remain stubs returning 0 (counted in
+`EngineHost::stub_calls`): 22, 23, 25, 104–108, 136, 141, 153, 154, 157, 176, 190, 225, 238. None is
+called by a shipped script (`review/gap-audit-2.md` P3-5). The Sherwood HQ / campaign natives
+(165–171, 174, 199, 200, 241, 242, 257, 258) and 17 / 262 were stubs in earlier rounds and are now
+implemented.
 Test `all_missions_full_systems`: every mission 3 min of game time with scene step (AI, actions,
-world) + scripts: no VM errors, no stub hits outside that list (none hit in practice), no kind
+world) + scripts: no VM errors, no stub hit at all (`ALLOWED_STUB_HITS` is empty since WP-7: the
+HQ / experience / 17 / 262 natives above are real now, and `host::is_stub` = 22, 23, 25, 104–108,
+136, 141, 153, 154, 157, 176, 190, 225, 238, none statically called), no kind
 mismatches except #229. Missions that end on their own: only `SherwoodOutro` (victory at 0 s, by
 design: its CheckVictoryCondition returns 1 on the first poll).
 
