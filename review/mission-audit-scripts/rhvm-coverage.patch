@@ -1,4 +1,4 @@
---- /home/max/Projects/RobinHood/rhvm/src/vm.rs	2026-12-03 07:53:17.728111348 -0300
+--- a/rhvm/src/vm.rs	2026-12-03 07:53:17.728111348 -0300
 +++ rhvm/src/vm.rs	2026-12-07 18:35:02.536237104 -0300
 @@ -273,6 +273,7 @@
          }
@@ -16,7 +16,7 @@
  
              let quad = cls.quads.get(pc).ok_or_else(|| VmError::PcOutOfBounds {
                  class_name: cls.name.clone(),
---- /home/max/Projects/RobinHood/rhvm/src/lib.rs	2026-12-03 07:52:56.401109915 -0300
+--- a/rhvm/src/lib.rs	2026-12-03 07:52:56.401109915 -0300
 +++ rhvm/src/lib.rs	2026-12-07 18:35:02.536281727 -0300
 @@ -22,3 +22,5 @@
  pub use sequence::{RecordedAction, Sequence, SequenceBuilder, SequenceStep};
