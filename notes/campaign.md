@@ -140,7 +140,7 @@ buttons `[326]` Buy a blazon (`0x146`), `[325]` Swap companions (`0x145`), `[327
 | 173 | flag57 | | [c] |
 | 174 | needs location 8 else error; chosen +0x72 or 5 | 0x579300 | deployment-start count from SCOT; 5 if no chosen mission |
 | 199/200 | SetProductionZone / AddProductionZonePoint | `FUN_00456a10`, `FUN_00580330/220` | synced into `Campaign::production` [c] |
-| 232 | AddPCToGang | 0x57afe0 → `FUN_004522e0` | band join [c] |
+| 232 | AddPCToGang | 0x57afe0 → `FUN_004522e0` | band join [c]; the PC's own member object `+0x5f8`, see "TOTO PCs and the band" |
 | 239 | Debrief (Sherwood production report) | `0x57b160` → `0x5a1c30` → `0x53a000` | opens `ProductionReport` modal [c] |
 | 241 | SetProfileExperiences(i, a, b) | 0x57b2b0 → `FUN_004524b0(i−1)` | recruit [c], see below |
 | 242 | SetExperiences(pc, a, b) | 0x57b2f0 → `FUN_00485220` | [c] |
@@ -283,3 +283,26 @@ sidecar (`MissionCampaign`: mission stem, mission-start `Campaign.bck`, and live
   already won (`Campaign::relics_from_history`) **[eng]**. Auto-play credits a won mission's relic
   (`Campaign::autoplay_relics`) **[eng]**.
 
+## TOTO PCs and the band (review R36 H1/M2)
+
+- **[bin]** The RHPC factory `FUN_004a0f10` (TOTO level PCs) gives every PC a member object: for a profile with the
+  hero flag `+0x35` (profile.cpf PC byte 2: 1 for RobinHood, RobinTown, LittleJohn, Friar Tuck, Stuteley,
+  WillScarlet, LadyMarian; 0 for MerryMan A/B/C [obs]) it first looks up the campaign's registered member of that
+  *profile record* (`0x455ce0`: campaign `+0x108` list, member `+0x40` == profile) and, if found, sets its health to
+  100 (`0x4a1079`); otherwise (and always for merry men) it builds a fresh member (`0x55bad0`/`0x55bc90`) and
+  registers it (`0x455d40`). RobinTown and RobinHood are different profile records, so H09's TOTO RobinTown never
+  shares the band Robin's member.
+- **[bin]** `AddPCToGang` (`0x57afe0`) passes that member (`pc+0x5f8`) to `FUN_004522e0`, which adds it to the gang
+  (`+0x11c`) and registers it in `+0x108` unless already there (identity compare `0x455d10`).
+- **[eng]** TOTO PCs (`Scene::is_toto_pc`) are excluded from every band↔hero pairing
+  (`apply_campaign_to_scene`, `absorb_script`'s wounded/lost list, production zones, ammo, inventory, experience):
+  `Scene::campaign_heroes()` = visible SCOT start heroes. `Campaign::absorb` adds a fresh member for every
+  `gang_added` merry-man profile (even when the band already has one) and a named hero only when the band lacks
+  him, and returns the created members; a visible TOTO PC of that profile then hands them its end state
+  (`absorb_joined_pc`: health, ammo, experience; health < 100 → Wounded). `gang_added` is keyed by profile, so two
+  TOTO PCs of one merry-man profile added in one mission would join as one **[eng]**.
+- **[eng]** Not modelled: a named-hero TOTO PC sharing an existing band member (`0x455ce0`), e.g. H03/H04's TOTO
+  Marian once Marian is in the band, heals that member to 100 at load and writes its end state back in Game.exe;
+  the engine keeps the two apart.
+- **[eng]** `Campaign::absorb` pairs `(down, tied)` heroes with `member_for_hero` (team first, then the band, a
+  `used` list), the same pairing as `apply_campaign_to_scene`, instead of the band's first member of the profile.

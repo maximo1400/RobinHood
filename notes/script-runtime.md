@@ -129,6 +129,9 @@ patch on/off, door state and cart positions back, so the query natives see the s
   `Scene::actions` (`Npc`/`Hero::health`, `ko_meter`) every tick, and `SetProperty(_, 2 | 3, v)` writes go back through
   `EngineHost::vital_writes` → `sync_money_to_scene` (life set as given, at least 1 [inf]: H07 sets the Sheriff to 250,
   above his profile maximum). Before, both were a script-only map, so `GetProperty(Sheriff, 2)` never dropped.
+  A KO write below 30 gets a knocked-out character up, as the `+0xdc` setter `FUN_00471c00` does (meter < 30 → up,
+  held at ≥ 30 while tied/carried) [bin]: the engine's KO timer (`npc_ko_timer`) applies that rule on the next tick
+  [eng: one tick later than Game.exe] (review R36 L2, test `r36_ko_meter_write_zero_gets_a_knocked_out_npc_up`).
 - **`RecordPlayDialog` (#41, `0x572a20`)** [bin]: order 0xc with field `0x12` = dialogue index. The sequence executor
   `FUN_004ca410` case 0xc runs `FUN_0052b100` (unless `+0xd1`): a modal `RHMenu` filled by `FUN_0052b260(menu, idx)`,
   the same `.red` dialogue menu as `ShowDialogBox` (#17, `FUN_0052b070`), then ends the element at once. **[eng]**:
@@ -141,8 +144,13 @@ patch on/off, door state and cart positions back, so the query natives see the s
   pushes P0 = new, P1 (P4) = previous and runs the character's class `ActionChange` (context = the character).
   Action ids are `.rhs` anim ids. Confirmed by the scripts: `hidden_pc*` test P0 == 137 (leave bush), Emb02 P4 == 136
   (was inside bush). **[eng]** `ScriptRuntime::action_changes` samples `EngineHost::current_action` (the
-  `GetCurrentAction` value, 283 when none) once per tick for entities whose class has `ActionChange` [inf: per tick,
+  `GetCurrentAction` value) once per tick for entities whose class has `ActionChange` [inf: per tick,
   not per element switch; the `+0x100` gate is modelled as "class has the handler"]. Last ids are saved (save v20).
+  Review R36 L1: an absent (inactive/removed) entity's last id is cleared, so a re-activated one does not report
+  against an action from before it left **[eng]**. A standing character reports 0 (the engine's `GetAction` #101
+  value), not 283 **[inf]**: `GetAction` (`0x578060`) also returns element `+0x24` or `0x11b` without an element
+  **[bin]**, and `sherwood.scb` tests `GetAction(pc) != 0`, which would be vacuous if idle characters had no element.
+  Whether idle characters hold an element whose `+0x24` is 0 is **[unk]**.
   Shipped users: H07 Sheriff (duel: flees at life <= 150, msg 6), H07 Robin (first shot 280/281, bush 135, KO 102/107),
   31 `hidden_pc*` / `BeamMe*` classes (Emb/Tac bush exits), H01 archers (previous 141 → msg 2), H10 `OffBEP01`.
 - **Carts**: `Record{Start,Stop,Active,Deactivate}MobileElement(i)` (#67/#68/#72/#73) index the cart

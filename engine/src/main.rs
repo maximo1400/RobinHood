@@ -400,6 +400,11 @@ impl<'tc, C> Session<'tc, C> {
         }
         on_step(sys, 0.50, loading::STEP_SCRIPTS);
         let script = load_script(args, gd, &scene, flow)?;
+        // Push the scripts' `Initialize` state (TOTO PCs deactivated until rescued) into the scene
+        // before anything reads `heroes()`: the HUD, the first selection, the audio (review R36 H2).
+        if let Some(rt) = script.as_ref() {
+            rt.apply(&mut scene);
+        }
         sys.set_mission(&scene.mission_name);
         on_step(sys, 0.72, loading::STEP_ELEMENTS);
         let mut renderer = SceneRenderer::new(creator, bank, &scene)?;
@@ -415,7 +420,8 @@ impl<'tc, C> Session<'tc, C> {
             (f.0 as f32, f.1 as f32)
         });
         let cam = game::camera_on(&scene, view, args.zoom, focus);
-        let sel = Selection { heroes: scene.heroes().into_iter().take(1).collect(), ..Default::default() };
+        // The first SCOT start hero, not a TOTO PC that sorts first (review R36 M1).
+        let sel = Selection { heroes: scene.start_hero().into_iter().collect(), ..Default::default() };
         on_step(sys, 0.88, loading::STEP_SOUND);
         let mut gameplay_audio = GameplayAudio::new(gd, &scene);
         gameplay_audio.sync_forbidden_remarks(script.as_ref());
@@ -1043,6 +1049,12 @@ impl<'tc, C> Session<'tc, C> {
         );
     }
 
+    /// The epilogue (`SherwoodOutro`) while its script holds `RecordLockUser`.
+    fn epilogue_input_locked(&self) -> bool {
+        self.scene.mission_name.eq_ignore_ascii_case(rhviewer::campaign::OUTRO_FILE)
+            && self.script.as_ref().is_some_and(|rt| rt.host.user_locked)
+    }
+
     /// Scene-level HUD actions.
     fn apply_hud(&mut self, a: &UiAction, view: (u32, u32), add: bool) {
         match *a {
@@ -1351,6 +1363,20 @@ impl<'tc, C> Session<'tc, C> {
             self.sel.pan_from = None;
             self.ui_press = release_pending;
             return None;
+        }
+        // The epilogue's show runs under `RecordLockUser` (#54, "lock player input"): its 11 TOTO
+        // PCs and Robin are actors of the cut-scene, not heroes to select or order (review R36 L3).
+        // Only the epilogue is gated **[eng: Game.exe locks input in every mission; elsewhere the
+        // engine still lets the player act during locked sequences]**.
+        if self.epilogue_input_locked() {
+            self.sel.heroes.clear();
+            self.sel.press = None;
+            self.armed = None;
+            if matches!(ev, Event::MouseButtonDown { .. } | Event::MouseButtonUp { .. })
+                || matches!(ev, Event::KeyDown { keycode: Some(k), .. } if *k != Keycode::Escape)
+            {
+                return None;
+            }
         }
         // Esc first cancels an armed action, then closes the pathing / enemy-vision overlays, then
         // deselects; only with nothing of that left it pauses.

@@ -1538,7 +1538,19 @@ impl Campaign {
     /// Take back what a mission's scripts did: new gang members (#232), recruits (#241),
     /// experiences (#242), the HQ team (#165/#166), campaign values (#196) and money (#229).
     /// `heroes` = `(.rhs, down, tied)` of the heroes at the end **[inf: wounded / lost rules]**.
-    pub fn absorb(&mut self, link: &HqLink, values: &HashMap<i32, i32>, money: i32, heroes: &[(String, bool, bool)]) {
+    ///
+    /// `heroes` are the deployed SCOT heroes only, in `GameFlow::apply_campaign_to_scene` order, so
+    /// they pair with the same members (`member_for_hero`, review R36 M2). Returns the members that
+    /// `AddPCToGang` created, as `(profile, band index)`: a TOTO PC's own member object joins the
+    /// gang (`0x57afe0` → `0x4522e0`), a fresh one for a merry man (profile hero flag `+0x35` = 0,
+    /// `0x4a1010`) even when the band already has that profile **[bin]**.
+    pub fn absorb(
+        &mut self,
+        link: &HqLink,
+        values: &HashMap<i32, i32>,
+        money: i32,
+        heroes: &[(String, bool, bool)],
+    ) -> Vec<(u32, usize)> {
         for (k, v) in values {
             self.values.insert(*k, *v);
         }
@@ -1562,21 +1574,32 @@ impl Campaign {
             }
             self.team = team;
         } else {
+            // Pair first, then act: removing a lost member shifts the band indices.
+            let mut used = Vec::new();
+            let mut lost = Vec::new();
             for (rhs, down, tied) in heroes {
                 let Some(p) = pc_index(rhs) else { continue };
-                let Some(b) = self.band.iter().position(|m| same_pc(m.profile, p)) else { continue };
+                let Some(b) = self.member_for_hero(p, &used) else { continue };
+                used.push(b);
                 if *tied && !self.band[b].is_hero() {
-                    let m = self.remove_band_member(b);
-                    self.lost.push(m);
+                    lost.push(b);
                 } else if *down || *tied {
                     self.band[b].state = MemberState::Wounded;
                     self.band[b].health = 50;
                 }
             }
+            lost.sort_unstable();
+            for b in lost.into_iter().rev() {
+                let m = self.remove_band_member(b);
+                self.lost.push(m);
+            }
         }
+        let mut created = Vec::new();
         for &p in &link.gang_added {
-            if !self.band.iter().any(|m| same_pc(m.profile, p)) {
+            let merry_man = p >= FIRST_MERRY_MAN;
+            if merry_man || !self.band.iter().any(|m| same_pc(m.profile, p)) {
                 let m = self.new_member(p);
+                created.push((p, self.band.len()));
                 self.band.push(m);
             }
         }
@@ -1587,6 +1610,22 @@ impl Campaign {
             if let Some(m) = self.band.iter_mut().find(|m| same_pc(m.profile, p)) {
                 m.exp = [a, b];
             }
+        }
+        created
+    }
+
+    /// End state of a rescued TOTO PC onto the member `AddPCToGang` created for it in this mission
+    /// (the PC's own member object, `0x4a0f10` / `0x57afe0`) **[bin: same object; inf: the
+    /// wounded rule is the deployed heroes' one]**.
+    pub fn absorb_joined_pc(&mut self, b: usize, health: u8, ammo: [u16; 3], exp: Option<crate::actions::stats::Experience>) {
+        let Some(m) = self.band.get_mut(b) else { return };
+        m.ammo = Some(ammo);
+        m.health = health.min(100);
+        if m.health < 100 {
+            m.state = MemberState::Wounded;
+        }
+        if let Some(e) = exp {
+            m.set_experience(e);
         }
     }
 
@@ -2804,5 +2843,49 @@ mod tests {
         let rep = c.production_report(1200, 90, 600);
         assert!(rep.items.iter().any(|i| i.kind == ProductionKind::Nets && i.reserve_full));
         assert!(rep.activities.iter().any(|a| a.kind == ProductionKind::Healing && a.men == 1 && a.leader == Some(3)));
+    }
+
+    /// Review R36 M2: a tied deployed merry man sends *his* member to `lost`, not the band's first
+    /// member of that profile (which stayed in Sherwood).
+    #[test]
+    fn r36_absorb_loses_the_deployed_member_not_the_first_of_its_profile() {
+        let mut c = Campaign::new(Vec::new(), 3);
+        let mut home = Member::new(9);
+        home.exp = [11, 11];
+        let mut deployed = Member::new(9);
+        deployed.exp = [22, 22];
+        c.band.push(home); // 1
+        c.band.push(deployed); // 2
+        c.team = vec![0, 2];
+        c.absorb(&HqLink::default(), &HashMap::new(), 0, &[("RobinHood (start)".into(), false, false), ("MerryManC (start)".into(), false, true)]);
+        assert_eq!(c.lost.len(), 1);
+        assert_eq!(c.lost[0].exp, [22, 22], "the deployed MerryManC is lost");
+        assert!(c.band.iter().any(|m| m.profile == 9 && m.exp == [11, 11]), "the one at home stays");
+        // Two deployed of one profile: each pairs with its own member.
+        let mut c = Campaign::new(Vec::new(), 3);
+        c.band.push(Member::new(9)); // 1
+        c.band.push(Member::new(9)); // 2
+        c.team = vec![2, 1];
+        c.absorb(&HqLink::default(), &HashMap::new(), 0, &[("MerryManC (a)".into(), true, false), ("MerryManC (b)".into(), false, false)]);
+        assert_eq!(c.band[2].state, MemberState::Wounded, "first deployed = team[0]");
+        assert_eq!(c.band[1].state, MemberState::Ready);
+    }
+
+    /// Review R36 H1: `AddPCToGang` on a TOTO merry man adds his own (fresh) member even when the
+    /// band already has one of that profile (`0x4a1010`, `0x57afe0`); a named hero joins once.
+    #[test]
+    fn r36_gang_join_adds_a_fresh_merry_man() {
+        let mut c = Campaign::new(Vec::new(), 3);
+        let mut vet = Member::new(9);
+        vet.exp = [40, 60];
+        c.band.push(vet);
+        let link = HqLink { gang_added: vec![9, 0], ..Default::default() };
+        let created = c.absorb(&link, &HashMap::new(), 0, &[]);
+        assert_eq!(created, vec![(9, 2)]);
+        assert_eq!(c.band.len(), 3);
+        assert_eq!(c.band[1].exp, [40, 60]);
+        c.absorb_joined_pc(2, 27, [1, 2, 3], None);
+        assert_eq!((c.band[2].health, c.band[2].state), (27, MemberState::Wounded));
+        assert_eq!(c.band[2].ammo, Some([1, 2, 3]));
     }
 }

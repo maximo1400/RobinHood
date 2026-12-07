@@ -316,7 +316,7 @@ truth is `_SIG` in `tools/rhscript.py`).
 | 98 | IsActorInBuilding | I | I | actor, building | bool | 20 | 0x577cf0 | Actor inside building (0 = any interior) |
 | 99 | UnBlip | E | O | actor | bool | 225 | 0x570e70 | Clear blipped flag (actor+8) |
 | 100 | GetMovementStyle | E | O | actor | bool | 0 | 0x571550 | Returns 1 if actor+0x144 movement style == 3 (running) |
-| 101 | GetAction | E | O | actor | action | 3 | 0x578060 | Current active action/order id of actor (0 when idle) |
+| 101 | GetAction | E | O | actor | action | 3 | 0x578060 | Current active action/order id of actor (0 when idle) [eng]; Game.exe: element `+0x24`, or `0x11b` without an element [bin] |
 | 102 | InflictPain | I | I | actor, int, bool | void | 39 | 0x577500 | Damage actor by amount |
 | 103 | StopActor | I | O | actor | bool | 42 | 0x571b30 | Stop current movement/orders |
 | 104 | NPCSees | I | O | npc, human | bool | 0 | 0x578160 | NPC can see character |

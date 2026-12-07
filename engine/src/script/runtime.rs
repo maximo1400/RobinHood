@@ -117,9 +117,6 @@ pub struct ScriptRuntime {
     actions: Vec<Option<u16>>,
 }
 
-/// Action id of a character with no current element (`FUN_00464230`: `0x11b` = 283, one past the
-/// last `.rhs` action slot) [bin].
-const NO_ACTION: u16 = 0x11b;
 
 impl ScriptRuntime {
     /// Loads `DATA/Levels/<mission>.scb` for `scene`; `Ok(None)` if the mission has no script.
@@ -983,7 +980,7 @@ impl ScriptRuntime {
     }
 
     /// `ActionChange(new, previous)` (`FUN_00403190` ← `FUN_00464230` `0x4644f4`) [bin]: when a
-    /// character's current element changes its action id (element `+0x24`; [`NO_ACTION`] without
+    /// character's current element changes its action id (element `+0x24`; `0x11b` = 283 without
     /// one) and differs from the last one reported (`+0x10c`), the character's class runs
     /// `ActionChange` with P0 = new action, P1 = previous action, context = the character. An action
     /// id is the `.rhs` anim id (`notes/animation.md` §2), so the engine samples the sprite's
@@ -1003,9 +1000,15 @@ impl ScriptRuntime {
             }
             let en = &self.host.world.entities[e];
             if en.sprite.is_none() || !en.present() {
+                // Forget the last report while absent, so a re-activated character does not fire
+                // `ActionChange(now, stale)` against an action from before it left (review R36 L1).
+                self.actions[e] = None;
                 continue;
             }
-            let now = self.host.current_action(e).and_then(|a| u16::try_from(a).ok()).unwrap_or(NO_ACTION);
+            // A standing character reports 0, as `GetAction` (#101) does: `sherwood.scb` tests
+            // `GetAction(pc) != 0`, which would always hold if idle were 283 (`0x11b`, only
+            // without any element, `0x578060`) **[inf]**.
+            let now = self.host.current_action(e).and_then(|a| u16::try_from(a).ok()).unwrap_or(0);
             match self.actions[e].replace(now) {
                 Some(prev) if prev != now => {
                     self.call(ci, "ActionChange", &[i32::from(now), i32::from(prev)], Some(e));

@@ -683,6 +683,28 @@ impl Scene {
             .collect()
     }
 
+    /// Whether sprite `i` is a TOTO (`RHPC` level element) player character rather than a SCOT
+    /// start hero. The RHPC factory (`0x4a0f10`) gives a TOTO PC its own member object (a fresh
+    /// one, or for a unique profile `+0x35` the campaign's registered one, `0x455ce0`); it never
+    /// takes a deployed band member's state, and joins the gang only through `AddPCToGang`
+    /// (`0x57afe0` → `0x4522e0`) **[bin]**.
+    pub fn is_toto_pc(&self, i: usize) -> bool {
+        self.actor_of_sprite(i).is_some_and(|a| a.kind == ActorKind::Pc)
+    }
+
+    /// The visible SCOT start heroes: the deployed band members, the only heroes the campaign's
+    /// band↔hero pairing applies to (review R36 H1).
+    pub fn campaign_heroes(&self) -> Vec<usize> {
+        self.heroes().into_iter().filter(|&h| !self.is_toto_pc(h)).collect()
+    }
+
+    /// Hero selected when the mission starts: the first visible SCOT start hero, else the first
+    /// visible hero **[eng]** (review R36 M1).
+    pub fn start_hero(&self) -> Option<usize> {
+        let heroes = self.heroes();
+        heroes.iter().copied().find(|&h| !self.is_toto_pc(h)).or(heroes.first().copied())
+    }
+
     /// Front-most hero or NPC whose rendered frame covers `p` (the same ordering as `placements`).
     pub(crate) fn character_at(&self, p: (f32, f32), tick: u64) -> Option<usize> {
         self.actions

@@ -1901,3 +1901,23 @@ fn embtut_freed_hidden_archers_shoot_guards() {
     }
     assert!(shot, "the freed archer never drew his bow (sub {:#x})", scene.ai.npcs[n].sub);
 }
+
+/// Review R36 L2: `SetProperty(_, 3, 0)` is the KO-meter setter `+0xdc(0, 0, 1)` (`0x572300`
+/// case 3); `FUN_00471c00` gets a character up once the meter is below 30. H07's Sheriff
+/// (actor 140) knocked out, then a script write of 0: he is up on the next tick.
+#[test]
+fn r36_ko_meter_write_zero_gets_a_knocked_out_npc_up() {
+    let Some(gd) = test_game_data() else { return };
+    let (mut scene, mut rt) = runtime(&gd, "H07_Not_MK");
+    rt.start(&scene);
+    run_ticks(&mut scene, &mut rt, 1..3);
+    let si = rt.host.world.entities[140].sprite.expect("Sheriff sprite");
+    let n = scene.actions.npcs.get_mut(&si).unwrap();
+    n.ko_meter = 300;
+    n.state = crate::actions::NpcState::KnockedOut { until: u64::MAX };
+    rt.host.vital_writes.push((140, 3, 0));
+    run_ticks(&mut scene, &mut rt, 3..5);
+    let n = &scene.actions.npcs[&si];
+    assert!(!matches!(n.state, crate::actions::NpcState::KnockedOut { .. }), "{:?}", n.state);
+    assert!(n.ko_meter < 30);
+}

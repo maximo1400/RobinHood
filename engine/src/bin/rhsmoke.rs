@@ -472,9 +472,10 @@ fn run_mission(gd: &GameData, mission: &str, seed: u64, ticks: u64, no_script: b
     if let Some(rt) = script.as_mut() {
         rt.popup_auto_close = Some(5);
         rt.start(&scene);
+        rt.apply(&mut scene);
     }
 
-    let mut selected_heroes: Vec<usize> = scene.heroes().into_iter().take(1).collect();
+    let mut selected_heroes: Vec<usize> = scene.start_hero().into_iter().collect();
     let mut armed: Option<Order> = None;
 
     // Tick 0 script run, matching `Session::advance` at time 0.

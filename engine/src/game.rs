@@ -647,7 +647,8 @@ impl GameFlow {
         };
         let in_hq = self.in_hq();
         let mut used_members = Vec::new();
-        for h in scene.heroes() {
+        // TOTO PCs carry their own member objects (`0x4a0f10`), never a deployed one (R36 H1).
+        for h in scene.campaign_heroes() {
             let Some(p) = crate::campaign::pc_index(&scene.sprites[h].label) else { continue };
             let Some(b) = c.member_for_hero(p, &used_members) else { continue };
             used_members.push(b);
@@ -726,8 +727,10 @@ impl GameFlow {
         let Some(c) = self.campaign.as_mut().filter(|_| self.in_campaign) else {
             return;
         };
+        // Only the deployed SCOT heroes pair with band members; TOTO PCs join through
+        // `AddPCToGang` below (review R36 H1).
         let heroes: Vec<(String, bool, bool)> = scene
-            .heroes()
+            .campaign_heroes()
             .into_iter()
             .filter_map(|h| {
                 let e = hero_entity(rt, h)?;
@@ -750,7 +753,20 @@ impl GameFlow {
         }
         let link = std::mem::take(&mut rt.host.hq);
         let money = std::mem::take(&mut rt.host.purse);
-        c.absorb(&link, &rt.host.campaign, money, &heroes);
+        let created = c.absorb(&link, &rt.host.campaign, money, &heroes);
+        // A rescued TOTO PC brings its end state to the member `AddPCToGang` created for it (its
+        // own member object): S04's Tuck at life 27 comes back wounded. `gang_added` is keyed by
+        // profile, so the visible TOTO PC of that profile stands for it **[eng]**.
+        if !link.in_hq {
+            let mut used = Vec::new();
+            for h in scene.heroes().into_iter().filter(|&h| scene.is_toto_pc(h)) {
+                let Some(p) = crate::campaign::pc_index(&scene.sprites[h].label) else { continue };
+                let Some(&(_, b)) = created.iter().find(|&&(cp, b)| cp == p && !used.contains(&b)) else { continue };
+                let Some(hero) = scene.actions.heroes.get(&h) else { continue };
+                used.push(b);
+                c.absorb_joined_pc(b, hero.health.clamp(0, 100) as u8, hero.ammo, scene.actions.experience.get(&h).copied());
+            }
+        }
         if link.in_hq {
             // Sync `#199`/`#200` production zone metadata and snapshot PCs standing in camp zones (`0x580520`).
             c.sync_production_zones(&rt.host.production);
@@ -761,7 +777,7 @@ impl GameFlow {
                     c.assign_production(b, None);
                 }
                 let mut assigned_members = Vec::new();
-                for h in scene.heroes() {
+                for h in scene.campaign_heroes() {
                     let Some(p) = crate::campaign::pc_index(&scene.sprites[h].label) else { continue };
                     let pos = scene.feet_of(h);
                     let zone_kind = rt.host.production.iter().find_map(|(&sec_idx, &(loc_h, _, _))| {
@@ -784,14 +800,14 @@ impl GameFlow {
             // Piles picked up from the reserve left `stock` (the recount above); they ride on in
             // the heroes' inventories (review R33 H2).
             let ammo: Vec<(String, [u16; 3])> = scene
-                .heroes()
+                .campaign_heroes()
                 .into_iter()
                 .filter_map(|h| Some((scene.sprites[h].label.clone(), scene.actions.heroes.get(&h)?.ammo)))
                 .collect();
             c.absorb_hero_ammo(&ammo);
         } else {
             let inv: Vec<(String, u8, [u16; 3])> = scene
-                .heroes()
+                .campaign_heroes()
                 .into_iter()
                 .filter_map(|h| {
                     let hero = scene.actions.heroes.get(&h)?;
@@ -800,7 +816,7 @@ impl GameFlow {
                 .collect();
             c.absorb_hero_inventory(&inv);
             let exp: Vec<(String, crate::actions::stats::Experience)> = scene
-                .heroes()
+                .campaign_heroes()
                 .into_iter()
                 .filter_map(|h| Some((scene.sprites[h].label.clone(), *scene.actions.experience.get(&h)?)))
                 .collect();
@@ -3491,5 +3507,105 @@ mod tests {
         assert_eq!(f.choose(OutcomeChoice::Continue), Command::None);
         assert_eq!(f.outcome_page, OutcomePage::Stats);
         assert_eq!(f.state, State::Outcome(Outcome::Victory));
+    }
+
+    /// Review R36 H1/H2: H07's TOTO merry men (A, B, C; hidden until the script's `AddPCToGang`)
+    /// are their own level PCs. Shown and run through `absorb_script`, they must not take over the
+    /// deployed veteran MerryManC's record: his trained levels survive.
+    #[test]
+    fn r36_h07_toto_merry_men_leave_veteran_levels_alone() {
+        let Some(gd) = crate::gamedata::test_game_data() else { return };
+        let mut c = Campaign::load(&gd, 1).unwrap();
+        let robin = c.band.iter().position(|m| m.profile <= 1).expect("Robin");
+        let vet = c.band.len();
+        let mut m = c.new_member(9);
+        m.exp = [40, 60];
+        c.band.push(m);
+        c.team = vec![robin, vet];
+        let team = c.team_rhs();
+        let mut f = GameFlow::new(Some(c));
+        f.in_campaign = true;
+        f.save_sidecars = false;
+        f.mission = Some("H07_Not_MK".into());
+        let mut scene = Scene::load_with_team(&gd, "H07_Not_MK", Some(&team)).unwrap();
+        f.apply_campaign_to_scene(&mut scene);
+        let mut rt = ScriptRuntime::load(&gd, &scene).unwrap().unwrap();
+        f.link_script(&mut rt);
+        rt.start(&scene);
+        rt.apply(&mut scene);
+        assert!(scene.heroes().iter().all(|&h| !scene.is_toto_pc(h)), "Initialize hides H07's TOTO PCs (H2)");
+        // The script shows them later (`Activate` + `AddPCToGang`).
+        for e in rt.host.world.entities.iter_mut().filter(|e| e.kind == crate::script::world::EntityKind::Pc) {
+            e.active = true;
+            e.removed = false;
+        }
+        rt.apply(&mut scene);
+        let toto: Vec<usize> = scene.heroes().into_iter().filter(|&h| scene.is_toto_pc(h)).collect();
+        let labels: Vec<&str> = toto.iter().map(|&h| scene.sprites[h].label.as_str()).collect();
+        assert!(toto.len() >= 3, "TOTO MerryMan A/B/C shown: {labels:?}");
+        assert!(toto.iter().any(|&h| crate::campaign::pc_index(&scene.sprites[h].label) == Some(9)));
+        f.absorb_script(&mut rt, &scene);
+        let c = f.campaign.as_ref().unwrap();
+        assert_eq!(c.band[vet].exp, [40, 60], "the veteran keeps his levels");
+        assert_eq!(c.band[vet].state, crate::campaign::MemberState::Ready);
+    }
+
+    /// Review R36 H1: in H09 the TOTO `RobinTown (PCRH)` sorts first; the SCOT Robin still gets the
+    /// band Robin's health and carried ammunition.
+    #[test]
+    fn r36_h09_scot_robin_keeps_campaign_health_and_ammo() {
+        let Some(gd) = crate::gamedata::test_game_data() else { return };
+        let mut c = Campaign::load(&gd, 1).unwrap();
+        let robin = c.band.iter().position(|m| m.profile <= 1).expect("Robin");
+        c.band[robin].health = 60;
+        c.band[robin].ammo = Some([3, 0, 0]);
+        let marian = c.band.len();
+        let m = c.new_member(6);
+        c.band.push(m);
+        c.team = vec![marian, robin];
+        let team = c.team_rhs();
+        let mut f = GameFlow::new(Some(c));
+        f.in_campaign = true;
+        f.save_sidecars = false;
+        f.mission = Some("H09_Not_VL".into());
+        let mut scene = Scene::load_with_team(&gd, "H09_Not_VL", Some(&team)).unwrap();
+        assert!(
+            scene.heroes().iter().any(|&h| scene.is_toto_pc(h) && scene.sprites[h].label.starts_with("RobinTown")),
+            "H09 has a TOTO RobinTown"
+        );
+        f.apply_campaign_to_scene(&mut scene);
+        let scot: Vec<usize> = scene
+            .campaign_heroes()
+            .into_iter()
+            .filter(|&h| crate::campaign::pc_index(&scene.sprites[h].label).is_some_and(|p| p <= 1))
+            .collect();
+        assert_eq!(scot.len(), 1, "one SCOT Robin");
+        let hero = &scene.actions.heroes[&scot[0]];
+        assert_eq!(hero.health, 60);
+        assert_eq!(hero.ammo, [3, 0, 0]);
+        for h in scene.heroes().into_iter().filter(|&h| scene.is_toto_pc(h)) {
+            assert_eq!(scene.actions.heroes[&h].health, i32::from(scene.actions.heroes[&h].max_health), "TOTO untouched");
+        }
+    }
+
+    /// Review R36 M1/H2: in the six missions whose TOTO PC sorts first, the start selection is a
+    /// SCOT start hero that stays visible once the scripts' `Initialize` state is applied.
+    #[test]
+    fn r36_initial_selection_is_a_scot_start_hero() {
+        let Some(gd) = crate::gamedata::test_game_data() else { return };
+        for stem in ["S01_Not_VL", "S02_Lei_MP", "S04_Der_EC", "S05_Yrk_EC", "H07_Not_MK", "H09_Not_VL"] {
+            let mut scene = Scene::load(&gd, stem).unwrap();
+            let mut rt = ScriptRuntime::load(&gd, &scene).unwrap().unwrap();
+            rt.start(&scene);
+            rt.apply(&mut scene);
+            let h = scene.start_hero().unwrap_or_else(|| panic!("{stem}: no start hero"));
+            assert!(!scene.is_toto_pc(h), "{stem}: start hero {} is a TOTO PC", scene.sprites[h].label);
+            for t in 1..3 {
+                scene.step(t);
+                rt.tick(&mut scene);
+                rt.apply(&mut scene);
+            }
+            assert!(!scene.sprites[h].hidden, "{stem}: start hero {} hidden after the first ticks", scene.sprites[h].label);
+        }
     }
 }

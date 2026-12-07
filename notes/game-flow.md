@@ -186,7 +186,17 @@ Issues found and fixed:
 - **Defeated strategic Attack loop & stale defence banner** — losing a strategic Attack mission (`AA`/`AB`/`AC`) records `defeated`, drops the strategic level, and clears blazons; `Outcome::Defeat` now offers `"Return to Sherwood"` (`OutcomeChoice::Next`) alongside `Retry` and `Main menu`, and `play_campaign` (`Continue`) skips reloading a defeated strategic mission so it returns to HQ instead of looping. `Campaign::defence_result` is cleared once dismissed/acted on from the campaign map or when departing for a mission, and the strategic map panel includes a clickable `"Return to Sherwood"` button.
 - **Victory recruits & negative money clamp** — `GameFlow::absorb_script` counts spared vs killed enemy soldiers (`Role::Guard`, matching `FUN_004e3260` `0x4e32bf..0x4e3330`) instead of player heroes; `Campaign::absorb` clamps `money >= 0` so negative purse deltas can never softlock `Campaign::eligible`.
 
+- **Mission start (review R36 H2/M1/L3)** — after `load_script` (`start`), the session pushes the scripts'
+  `Initialize` state into the scene (`ScriptRuntime::apply`) before the HUD, selection and audio read `heroes()`,
+  so TOTO PCs that `Initialize` deactivates are never visible [eng]. The initial selection is `Scene::start_hero()`:
+  the first visible SCOT start hero, else the first visible hero [eng]. In the epilogue (`SherwoodOutro`), while its
+  script holds `RecordLockUser` (#54, "lock player input"), the session drops the selection and ignores mouse
+  buttons and keys other than Esc, so its 11 TOTO PCs and Robin cannot be ordered [eng: Game.exe locks input in
+  every mission; the engine gates only the epilogue].
+
 Left open:
 - Whether the epilogue really waits for `RecordUnLockUser` in Game.exe (rather than for some other end)
   is not confirmed.
+- Whether Game.exe's HUD portraits list TOTO PCs before `AddPCToGang` (gang list vs the level PC list
+  `+0x4940`) is [unk].
 
