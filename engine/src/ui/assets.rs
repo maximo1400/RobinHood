@@ -34,6 +34,10 @@ pub const BTN_ZOOM_OUT: u32 = 0x05;
 pub const BTN_MENU: u32 = 0x0e;
 pub const BTN_HORN: u32 = 0x17;
 pub const BTN_FOV: u32 = 0x3c;
+/// Objectives toggle art **[eng: art choice]**: `61x52` rolled-parchment scrolls, 3 states (`mask 0xe`).
+/// The original HUD has no objectives button (its `BTTN 0x01` scroll map is the QuickAction plan
+/// button), so this unused-by-the-HUD parchment keeps the original button style.
+pub const BTN_OBJECTIVES: u32 = 0x3d;
 pub const PIC_HP_DARK: u32 = 0x46;
 /// Action icons (`PICC`, 11 frames of 40x50, green plate with a pale-yellow border), the strip of the
 /// mission "Required action" requirement icons (`FUN_005db920`, frame by `FUN_005dcb10`).

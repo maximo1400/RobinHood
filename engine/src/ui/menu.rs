@@ -287,6 +287,9 @@ pub struct Menu {
     credits_max_scroll: f32,
     shortcuts_keys: [u16; NUM_ACTIVE_KEYS],
     shortcuts_key_set: KeySet,
+    /// Working copy of the user-defined set while the Shortcuts screen is open: preset switches
+    /// stash edits here, and only `OK` copies it into `settings.custom_keys` (Cancel discards).
+    shortcuts_custom_draft: [u16; NUM_ACTIVE_KEYS],
     shortcuts_scroll: usize,
     shortcuts_selected: usize,
     shortcuts_listening: Option<usize>,
@@ -340,6 +343,7 @@ impl Menu {
             credits_max_scroll: credits_h,
             shortcuts_keys: InputBindings::preset_diks(KeySet::Wasd),
             shortcuts_key_set: KeySet::Wasd,
+            shortcuts_custom_draft: [0; NUM_ACTIVE_KEYS],
             shortcuts_scroll: 0,
             shortcuts_selected: 0,
             shortcuts_listening: None,
@@ -441,6 +445,7 @@ impl Menu {
 
     fn init_shortcuts_editor(&mut self) {
         self.shortcuts_key_set = self.settings.key_set;
+        self.shortcuts_custom_draft = self.settings.custom_keys;
         self.shortcuts_keys = match self.settings.key_set {
             KeySet::UserDefined if self.settings.has_custom_keys() => self.settings.custom_keys,
             other => InputBindings::preset_diks(other),
@@ -1176,12 +1181,15 @@ impl Menu {
                 self.shortcuts_listening = None;
                 self.shortcuts_status = None;
                 if self.shortcuts_key_set == KeySet::UserDefined {
-                    // Save in-progress user edits before switching presets (`0x54054d`, `0x54059d`).
-                    self.settings.custom_keys = self.shortcuts_keys;
+                    // Save in-progress user edits before switching presets (`0x54054d`, `0x54059d`),
+                    // into the draft so Cancel still discards them.
+                    self.shortcuts_custom_draft = self.shortcuts_keys;
                 }
                 self.shortcuts_key_set = ks;
                 self.shortcuts_keys = match ks {
-                    KeySet::UserDefined if self.settings.has_custom_keys() => self.settings.custom_keys,
+                    KeySet::UserDefined if self.shortcuts_custom_draft.iter().any(|&k| k != 0) => {
+                        self.shortcuts_custom_draft
+                    }
                     other => InputBindings::preset_diks(other),
                 };
                 None
@@ -1211,8 +1219,9 @@ impl Menu {
                 self.shortcuts_listening = None;
                 self.settings.key_set = self.shortcuts_key_set;
                 if self.shortcuts_key_set == KeySet::UserDefined {
-                    self.settings.custom_keys = self.shortcuts_keys;
+                    self.shortcuts_custom_draft = self.shortcuts_keys;
                 }
+                self.settings.custom_keys = self.shortcuts_custom_draft;
                 self.screen = MenuScreen::Options;
                 Some(UiAction::UpdateSettings(self.settings))
             }
@@ -3479,5 +3488,30 @@ mod tests {
         let act = menu.trigger_button(BtnAction::ConfirmShortcuts, None);
         assert!(matches!(act, Some(UiAction::UpdateSettings(s)) if s.key_set == KeySet::UserDefined && s.custom_keys[crouch_slot] == 0x2f));
         assert_eq!(menu.screen, MenuScreen::Options);
+
+        // 5. Cancel after a rebind + preset switch leaks nothing into the settings.
+        let before = menu.settings;
+        menu.open(MenuScreen::Shortcuts);
+        menu.shortcuts_listening = Some(crouch_slot);
+        let bind_b = Event::KeyDown {
+            timestamp: 2,
+            window_id: 0,
+            keycode: Some(Keycode::B),
+            scancode: Some(Scancode::B),
+            keymod: Mod::NOMOD,
+            repeat: false,
+            which: 0,
+            raw: 0,
+        };
+        menu.handle_event(&bind_b, &sys, None);
+        assert_eq!(menu.shortcuts_key_set, KeySet::UserDefined);
+        menu.trigger_button(BtnAction::ShortcutPreset(KeySet::Default1), None);
+        // Switching back to user-defined restores the in-progress edit.
+        menu.trigger_button(BtnAction::ShortcutPreset(KeySet::UserDefined), None);
+        assert_eq!(menu.shortcuts_keys[crouch_slot], 0x30);
+        menu.trigger_button(BtnAction::ShortcutPreset(KeySet::Default1), None);
+        menu.trigger_button(BtnAction::CancelShortcuts, None);
+        assert_eq!(menu.settings.custom_keys, before.custom_keys, "Cancel leaked custom key edits");
+        assert_eq!(menu.settings.key_set, before.key_set);
     }
 }

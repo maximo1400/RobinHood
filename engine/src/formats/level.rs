@@ -198,7 +198,18 @@ pub struct SightObstacle {
     pub min: [f32; 3],
     pub max: [f32; 3],
     pub areas: Vec<u16>,
+    /// Obstacle flag word `+0x00` as `FUN_005a3810` builds it from the file bytes [bin]:
+    /// [`WOAW_HAS_AREA`] (4), [`WOAW_SIGHT`] (2), [`WOAW_PROJECTION`] (1), 8 (with 1), 0x20.
+    pub flags: u32,
 }
+
+/// `+0x00` bit 0: projection (stand-on) obstacle (`FUN_005a3810`, 3rd flag byte).
+pub const WOAW_PROJECTION: u32 = 1;
+/// `+0x00` bit 1: blocks sight. `FUN_004eff80(…, 2)` gathers only obstacles with `flags & 2`
+/// (`FUN_004ee770`), so the others never block a sight line [bin].
+pub const WOAW_SIGHT: u32 = 2;
+/// `+0x00` bit 2: has a motion area / layer (`+0x15c`, `+0x15a`).
+pub const WOAW_HAS_AREA: u32 = 4;
 
 /// Read a `WOAW` sight-obstacle list (used by `.rhp` `WOAW` after its area list, and by `.rhm` `TING`).
 pub fn read_woaw_obstacles(r: &mut Reader) -> Result<Vec<SightObstacle>> {
@@ -206,12 +217,27 @@ pub fn read_woaw_obstacles(r: &mut Reader) -> Result<Vec<SightObstacle>> {
         let points = r.list(|r| Ok([r.f32()?, r.f32()?, r.f32()?, r.f32()?]))?;
         let min = [r.f32()?, r.f32()?, r.f32()?];
         let max = [r.f32()?, r.f32()?, r.f32()?];
+        // `FUN_005a3810`: has-area byte (+ u16 area `+0x15c`, u16 layer `+0x15a`), then the sight,
+        // projection, 0x8 and 0x20 bytes and a byte kept at `+0x168` [bin].
+        let mut flags = 0;
         if r.u8()? != 0 {
+            flags |= WOAW_HAS_AREA;
             r.skip(4)?;
         }
-        r.skip(5)?;
+        if r.u8()? != 0 {
+            flags |= WOAW_SIGHT;
+        }
+        let projection = r.u8()? != 0;
+        let b8 = r.u8()? != 0;
+        if projection {
+            flags |= WOAW_PROJECTION | if b8 { 8 } else { 0 };
+        }
+        if r.u8()? != 0 {
+            flags |= 0x20;
+        }
+        r.skip(1)?;
         let areas = r.list(|r| r.u16())?;
-        Ok(SightObstacle { points, min, max, areas })
+        Ok(SightObstacle { points, min, max, areas, flags })
     })
 }
 

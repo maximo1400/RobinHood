@@ -446,6 +446,7 @@ mod tests {
                 min: [90.0, 190.0, 0.0],
                 max: [110.0, 210.0, 40.0],
                 areas: vec![0],
+                flags: crate::formats::level::WOAW_SIGHT,
             }],
             riders: Vec::new(),
         };

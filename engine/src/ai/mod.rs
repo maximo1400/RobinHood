@@ -926,6 +926,17 @@ impl Ai {
                     set_sight_regrow(&mut self.npcs[i], next);
                 }
             }
+            // An NPC crossing a building interior (`climb.inside`, hidden) neither sees nor hears
+            // the outside world: it only advances its route until it walks out again. The
+            // original's sight tick runs only for an observer not flagged out of the world
+            // (`FUN_00487d00` `0x487f2b..`: vcall `+0x48` == 0 and byte `+0x1ce` == 0) [C]; that
+            // this is the flag set inside a `FARM` building is **[inf]**.
+            if climb_inside {
+                if !scene.npc_busy(si) {
+                    self.behave(scene, i, tick);
+                }
+                continue;
+            }
             if self.perception && self.npcs[i].role != Role::Friendly {
                 self.prune_known(scene, i);
                 self.perceive(scene, i, &heroes, tick);
@@ -1354,7 +1365,12 @@ impl Ai {
         for (pos, radius, src) in st.noises {
             for i in 0..self.npcs.len() {
                 let n = &self.npcs[i];
-                if n.locked || n.role == Role::Friendly || n.sprite == src || scene.npc_disabled(n.sprite) {
+                if n.locked
+                    || n.role == Role::Friendly
+                    || n.sprite == src
+                    || scene.npc_disabled(n.sprite)
+                    || scene.sprites[n.sprite].hidden
+                {
                     continue;
                 }
                 let me = self.point3(scene, n.sprite);
@@ -1413,7 +1429,12 @@ impl Ai {
         for h in st.heard {
             for i in 0..self.npcs.len() {
                 let n = &self.npcs[i];
-                if n.locked || n.role != Role::Guard || n.sprite == h.source || scene.npc_disabled(n.sprite) {
+                if n.locked
+                    || n.role != Role::Guard
+                    || n.sprite == h.source
+                    || scene.npc_disabled(n.sprite)
+                    || scene.sprites[n.sprite].hidden
+                {
                     continue;
                 }
                 if h.to.is_some_and(|t| t != n.sprite) {

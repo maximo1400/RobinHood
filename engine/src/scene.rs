@@ -241,6 +241,30 @@ pub fn sprite_contains_point(
         && p.1 <= placement.y as f32 + h as f32 + tolerance
 }
 
+/// The shared sprite bank and every frame's `(width, height)`. Without a bank (missing or unmappable
+/// `.bks`), the sizes still come from the `.dic` index so frame-rectangle picking keeps working.
+fn open_sprite_frames(
+    gd: &GameData,
+    warnings: &mut Vec<String>,
+) -> (Option<Rc<crate::formats::bank::SpriteBank>>, Vec<(u16, u16)>) {
+    use crate::formats::bank::SpriteBank;
+    match SpriteBank::open_game_shared(gd) {
+        Ok(bank) => {
+            let sizes = bank.frames.iter().map(|f| (f.width, f.height)).collect();
+            (Some(bank), sizes)
+        }
+        Err(e) => {
+            warnings.push(format!("sprite bank not opened: {e:#}"));
+            let sizes = gd
+                .read(&["DATA", "robinhood.dic"])
+                .and_then(|d| SpriteBank::frame_dimensions(&d))
+                .map_err(|e| warnings.push(format!("sprite frame sizes not read: {e:#}")))
+                .unwrap_or_default();
+            (None, sizes)
+        }
+    }
+}
+
 /// A reachable jump / climb landing: `(walk area, landing point, upwards)`.
 pub type Crossing = (usize, (f32, f32), bool);
 
@@ -341,14 +365,7 @@ impl Scene {
             })?;
         let backdrop = read_backdrop(&std::fs::read(&backdrop_path)?)
             .with_context(|| format!("decoding {}", backdrop_path.display()))?;
-        let bank = crate::formats::bank::SpriteBank::open_game(gd)
-            .map(Rc::new)
-            .map_err(|e| warnings.push(format!("sprite bank not opened: {e:#}")))
-            .ok();
-        let frame_sizes = bank
-            .as_deref()
-            .map(|b| b.frames.iter().map(|f| (f.width, f.height)).collect())
-            .unwrap_or_default();
+        let (bank, frame_sizes) = open_sprite_frames(gd, &mut warnings);
 
         let mut loader = RhsLoader {
             gd,

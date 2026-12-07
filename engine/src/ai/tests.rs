@@ -133,6 +133,7 @@ fn guard_sees_hero_in_front_not_behind_wall() {
         min: [0.0; 3],
         max: [0.0; 3],
         areas: vec![],
+        flags: crate::formats::level::WOAW_SIGHT,
     };
     s.ai.prisms = vec![Prism::new(&o)];
     let _ = v;
@@ -945,6 +946,7 @@ fn dynamic_los_toggled_patch_and_moving_cart() {
             min: [0.0; 3],
             max: [0.0; 3],
             areas: vec![],
+            flags: crate::formats::level::WOAW_SIGHT,
         });
         place_rel(&mut s, h, gs0, 120.0, f);
         assert_eq!(s.ai.visibility(&s, g0, h), 0.0, "inactive patch obstacle 462 must block LOS");
@@ -989,6 +991,7 @@ fn dynamic_los_toggled_patch_and_moving_cart() {
             min: [x - 30.0, y - 30.0, 0.0],
             max: [x + 30.0, y + 30.0, 120.0],
             areas: vec![],
+            flags: crate::formats::level::WOAW_SIGHT,
         });
     }
     let gm = s.sprites[gs].motion.as_deref_mut().unwrap();
@@ -1600,8 +1603,9 @@ fn auto_melee_duel_turn_taking_hero_wins() {
     assert!(by_hero > by_guard, "no turn taking: hero {by_hero} vs guard {by_guard}");
 }
 
-/// H01: a guard on the raised walkway sees a knocked-out comrade 120 px away (the sight line grazes a
-/// wall corner by < 1 px), walks over, wakes him and searches.
+/// H01: a guard on the raised walkway sees a knocked-out comrade 120 px away, walks over, wakes him
+/// and searches. The guard stands west of the body: due east, the sight line runs 0.8 px inside the
+/// corner of wall prism 289, and `FUN_004f0230` (no chord tolerance) blocks that graze too [bin].
 #[test]
 fn guard_sees_body_on_raised_walkway_and_wakes_it() {
     let Some(gd) = test_game_data() else { return };
@@ -1621,8 +1625,8 @@ fn guard_sees_body_on_raised_walkway_and_wakes_it() {
     assert!(s.is_down(bs), "punch did not knock the guard out");
     s.ai.npcs[b].locked = true;
     s.ai.npcs[b].locks = LockOwner::Script as u8;
-    place_rel(&mut s, gs, bs, 120.0, (1.0, 0.0));
-    s.sprites[gs].motion.as_deref_mut().unwrap().dir = 12;
+    place_rel(&mut s, gs, bs, 120.0, (-1.0, 0.0));
+    s.sprites[gs].motion.as_deref_mut().unwrap().dir = 4;
     post_guard_here(&mut s, g);
     place_rel(&mut s, h, bs, 400.0, (-1.0, 0.0));
     let (mut seen, mut woke) = (false, false);
@@ -2950,6 +2954,50 @@ fn building_door_patrols_do_not_stall() {
             );
         }
     }
+}
+
+#[test]
+fn npcs_inside_buildings_ignore_the_outside() {
+    // A patroller crossing a `BuildingDoor` interior (hidden, `climb.inside`) must not hear or see
+    // anything outside: loud noises right next to it leave its patrol untouched (it keeps walking).
+    let Some(gd) = test_game_data() else { return };
+    let mut checked = 0;
+    for (mission, target_path) in [("H02_Not_EC", 16usize), ("S02_Lei_MP", 4usize)] {
+        let mut s = Scene::load(&gd, mission).unwrap();
+        let nis: Vec<usize> = (0..s.ai.npcs.len()).filter(|&i| s.ai.npcs[i].path == Some(target_path)).collect();
+        let mut inside_ticks = vec![0u32; nis.len()];
+        let mut visited: Vec<std::collections::BTreeSet<usize>> = vec![Default::default(); nis.len()];
+        for t in 1..=900 {
+            let mut shut_in = vec![false; nis.len()];
+            for (k, &ni) in nis.iter().enumerate() {
+                let si = s.ai.npcs[ni].sprite;
+                let inside = s.sprites[si].motion.as_deref().is_some_and(|m| m.climb.inside);
+                if inside && s.sprites[si].hidden && s.ai.npcs[ni].main == DEFAULT {
+                    // A sword-clash-loud noise right at the guard's feet, every tick.
+                    let at = s.feet_of(si);
+                    s.actions.stimuli.noises.push((at, 300.0, usize::MAX));
+                    inside_ticks[k] += 1;
+                    shut_in[k] = true;
+                }
+            }
+            s.step(t);
+            for (k, &ni) in nis.iter().enumerate() {
+                if !shut_in[k] {
+                    continue;
+                }
+                let n = &s.ai.npcs[ni];
+                assert_eq!(n.main, DEFAULT, "{mission} npc {ni} reacted to a noise from inside a building (tick {t})");
+                visited[k].insert(n.cursor.index);
+            }
+        }
+        for k in 0..nis.len() {
+            if inside_ticks[k] > 0 {
+                checked += 1;
+                assert!(visited[k].len() >= 2, "{mission} npc {} stopped patrolling inside: {:?}", nis[k], visited[k]);
+            }
+        }
+    }
+    assert!(checked > 0, "no patroller ever entered a building");
 }
 
 #[test]

@@ -404,6 +404,9 @@ pub struct GameplayAudio {
     forbidden_remarks: HashMap<usize, Vec<i32>>,
     /// Global PC bark cooldown expiry tick (`DAT_006c08f2`, 25 ticks) **[obs]**.
     hero_global_cooldown_until: u64,
+    /// Characters killed or knocked out by this tick's action events: their `Died` / `KnockedOut`
+    /// bark owns the moment, so the same tick's `Hit` bark is not queued in front of it.
+    downed_this_tick: Vec<usize>,
     /// Per-hero per-situation cooldown expiry ticks (`[hero+0x560]`, 150 ticks for E11, 75 otherwise) **[obs]**.
     hero_sit_cooldowns: HashMap<(usize, usize), u64>,
     /// Global active NPC cooldown entries (`0x6c07b8` in `FUN_00419970` / `FUN_00419b20`) **[obs]**.
@@ -444,6 +447,7 @@ impl GameplayAudio {
             recent_frame_sfx: HashMap::new(),
             forbidden_remarks: HashMap::new(),
             hero_global_cooldown_until: 0,
+            downed_this_tick: Vec::new(),
             hero_sit_cooldowns: HashMap::new(),
             npc_cooldowns: Vec::new(),
             active_actor_voice: HashMap::new(),
@@ -777,6 +781,11 @@ impl GameplayAudio {
         }
 
         // 3. Action / combat / item events.
+        self.downed_this_tick.clear();
+        self.downed_this_tick.extend(action_events.iter().filter_map(|ev| match *ev {
+            ActionEvent::Died { target, .. } | ActionEvent::KnockedOut { target, .. } => Some(target),
+            _ => None,
+        }));
         for ev in action_events {
             self.observe_action_event(scene, tick, ev);
         }
@@ -1129,7 +1138,11 @@ impl GameplayAudio {
             }
             ActionEvent::Hit { target, source, hit, .. } => {
                 let target_is_hero = scene.actions.heroes.contains_key(&target);
-                if let Some(pos) = sprite_pos(scene, target) {
+                // A fatal / knock-out blow: the `Died` / `KnockedOut` event voices the victim.
+                let downed_now = self.downed_this_tick.contains(&target);
+                if !downed_now
+                    && let Some(pos) = sprite_pos(scene, target)
+                {
                     if target_is_hero {
                         // `0x49b9ac` (> 20 HP lost -> E08) / `0x49adfd` (hit reaction -> E01) [obs].
                         let sit = if hit.health > 20 {
@@ -1235,7 +1248,8 @@ impl GameplayAudio {
                             sprite: target,
                             global_sit: pc_sit::DYING,
                             pos,
-                            flags: BARK_FLAG_INTERRUPT,
+                            // Never swallowed by a just-played hit/comment cooldown.
+                            flags: BARK_FLAG_INTERRUPT | BARK_FLAG_BYPASS_COOLDOWN,
                             is_hero: true,
                             tick,
                         });
@@ -1270,7 +1284,7 @@ impl GameplayAudio {
                         sprite: target,
                         global_sit: pc_sit::WOUNDED,
                         pos,
-                        flags: BARK_FLAG_INTERRUPT,
+                        flags: BARK_FLAG_INTERRUPT | BARK_FLAG_BYPASS_COOLDOWN,
                         is_hero: true,
                         tick,
                     });
@@ -1285,6 +1299,9 @@ impl GameplayAudio {
     pub fn flush(&mut self, audio: &mut Audio) -> usize {
         let triggers = std::mem::take(&mut self.pending);
         let mut played = 0usize;
+        // One bark per `(actor, situation, tick)`: several sources (state transition + AI event,
+        // hit + death) may queue the same line, and the second would interrupt the first.
+        let mut barked: Vec<(usize, usize, u64)> = Vec::new();
 
         for tr in triggers {
             match tr {
@@ -1330,7 +1347,11 @@ impl GameplayAudio {
                     }
                 }
                 PendingTrigger::Bark { sprite, global_sit, pos, flags, is_hero, tick } => {
+                    if barked.contains(&(sprite, global_sit, tick)) {
+                        continue;
+                    }
                     if self.try_play_bark(audio, sprite, global_sit, pos, flags, is_hero, tick) {
+                        barked.push((sprite, global_sit, tick));
                         played += 1;
                     }
                 }
@@ -2067,6 +2088,56 @@ mod tests {
         let _ = audio.render_frames(FRAMES_PER_TICK * 80);
         assert!(!trig.try_play_bark(&mut audio, robin, pc_sit::SELECTED, pos, 0, true, 249));
         assert!(trig.try_play_bark(&mut audio, robin, pc_sit::SELECTED, pos, 0, true, 250));
+    }
+
+    #[test]
+    fn fatal_hit_barks_once_and_dying_is_not_swallowed() {
+        let Some(gd) = test_game_data() else { return };
+        let scene = Scene::load(&gd, "H01_Lin_VL").unwrap();
+        let mut audio = Audio::new_offline(&gd).unwrap();
+        let mut trig = GameplayAudio::new(&gd, &scene);
+        audio.set_comments_frequency(9);
+        let robin = scene.heroes()[0];
+        let pos = sprite_pos(&scene, robin).unwrap();
+        audio.set_camera_center(pos);
+        let guard = scene
+            .ai
+            .npcs
+            .iter()
+            .map(|n| n.sprite)
+            .find(|&s| trig.actor_code(s).is_some_and(|c| c.starts_with("SD")))
+            .unwrap();
+
+        // Hero: hit + death on the same tick -> DYING (E10) plays, no hit bark in front of it.
+        let evs = [
+            ActionEvent::Hit { tick: 10, target: robin, source: Some(guard), hit: Hit { health: 30, ko: 0 } },
+            ActionEvent::Died { tick: 10, target: robin },
+        ];
+        trig.observe_tick(&scene, 10, &evs);
+        trig.flush(&mut audio);
+        assert!(trig.hero_sit_cooldowns.contains_key(&(robin, pc_sit::DYING)), "DYING swallowed by the hit bark");
+        assert!(!trig.hero_sit_cooldowns.contains_key(&(robin, pc_sit::WOUNDED)));
+
+        // Even right after another PC comment (global 25-tick cooldown), a KO still voices.
+        let _ = audio.render_frames(FRAMES_PER_TICK * 80);
+        assert!(trig.try_play_bark(&mut audio, robin, pc_sit::HEALED, pos, 0, true, 200));
+        trig.observe_tick(&scene, 201, &[ActionEvent::KnockedOut { tick: 201, target: robin, until: 400 }]);
+        assert_eq!(trig.flush(&mut audio), 1, "KO bark blocked by the global PC cooldown");
+
+        // NPC: the same death bark queued twice in one tick plays once.
+        let gpos = sprite_pos(&scene, guard).unwrap();
+        audio.set_camera_center(gpos);
+        for _ in 0..2 {
+            trig.pending.push(PendingTrigger::Bark {
+                sprite: guard,
+                global_sit: npc_sit::SD_DIE,
+                pos: gpos,
+                flags: BARK_FLAG_INTERRUPT,
+                is_hero: false,
+                tick: 300,
+            });
+        }
+        assert_eq!(trig.flush(&mut audio), 1, "death bark double-fired");
     }
 
     #[test]

@@ -106,7 +106,19 @@ const GET_OFF_CLEAR: f32 = 1.0;
 /// no wall, `None` after [`GET_OFF_PASSES`] passes. The walls are the walk-polygon edges with flag 2
 /// (`FUN_004e99e0`, sectors with bit 1); their normal is taken here as the side `pos` is on, which is
 /// the only side the original pushes toward **[inf: stored normal orientation]**.
+///
+/// A zero-length wall, or one whose line passes through `pos` (no side to push toward), cannot move
+/// the box, so it is left out rather than keeping every pass "hit" until the pass limit
+/// **[inf: the original's stored normal always gives a side]**.
 pub fn get_off_spot(walls: &[(Vec2, Vec2)], mut lo: Vec2, mut hi: Vec2, pos: Vec2) -> Option<Vec2> {
+    let walls: Vec<(Vec2, Vec2)> = walls
+        .iter()
+        .copied()
+        .filter(|&(a, b)| {
+            let (dx, dy) = (b.0 - a.0, b.1 - a.1);
+            dx.hypot(dy) > 0.0 && (-dy * (pos.0 - a.0) + dx * (pos.1 - a.1)) != 0.0
+        })
+        .collect();
     for _ in 0..GET_OFF_PASSES {
         let centre = ((lo.0 + hi.0) / 2.0, (lo.1 + hi.1) / 2.0);
         let hits: Vec<(Vec2, Vec2)> = walls
@@ -147,6 +159,36 @@ pub fn get_off_spot(walls: &[(Vec2, Vec2)], mut lo: Vec2, mut hi: Vec2, pos: Vec
         }
     }
     None
+}
+
+/// Drop the open seams between adjacent walk areas of one layer: an edge lying along another area's
+/// edge (parallel, midpoint within 0.75 px) is a shared boundary, not a wall. The original keeps
+/// only polygon edges flagged as walls (flag 2, `FUN_004e99e0`) **[inf: shared edge = open seam]**.
+fn solid_walls(edges: &[(usize, (Vec2, Vec2))]) -> Vec<(Vec2, Vec2)> {
+    const SEAM_EPS: f32 = 0.75;
+    let on_other = |ai: usize, (a, b): (Vec2, Vec2)| {
+        let (ex, ey) = (b.0 - a.0, b.1 - a.1);
+        let elen = ex.hypot(ey);
+        let mid = ((a.0 + b.0) / 2.0, (a.1 + b.1) / 2.0);
+        edges.iter().any(|&(bi, (c, d))| {
+            if bi == ai {
+                return false;
+            }
+            let (fx, fy) = (d.0 - c.0, d.1 - c.1);
+            let flen = fx.hypot(fy);
+            if elen <= 0.0 || flen <= 0.0 || (ex * fy - ey * fx).abs() > 0.02 * elen * flen {
+                return false;
+            }
+            // Midpoint of `a b` on segment `c d`.
+            let t = ((mid.0 - c.0) * fx + (mid.1 - c.1) * fy) / (flen * flen);
+            if !(-0.001..=1.001).contains(&t) {
+                return false;
+            }
+            let (px, py) = (c.0 + fx * t, c.1 + fy * t);
+            (mid.0 - px).hypot(mid.1 - py) <= SEAM_EPS
+        })
+    };
+    edges.iter().filter(|&&(ai, e)| !on_other(ai, e)).map(|&(_, e)| e).collect()
 }
 
 fn cross(o: Vec2, a: Vec2, b: Vec2) -> f32 {
@@ -510,13 +552,15 @@ impl Scene {
         self.sprites[r].sort_y = self.sprites[r].pos.1;
         self.hero_idle(r);
         let nav = self.nav.as_ref()?;
-        let walls: Vec<(Vec2, Vec2)> = nav
+        let edges: Vec<(usize, (Vec2, Vec2))> = nav
             .areas
             .iter()
-            .filter(|a| a.layer == layer)
-            .flat_map(|a| std::iter::once(&a.outline).chain(a.holes.iter()))
-            .flat_map(|poly| (0..poly.len()).map(move |i| (poly[i], poly[(i + 1) % poly.len()])))
+            .enumerate()
+            .filter(|(_, a)| a.layer == layer)
+            .flat_map(|(ai, a)| std::iter::once(&a.outline).chain(a.holes.iter()).map(move |p| (ai, p)))
+            .flat_map(|(ai, poly)| (0..poly.len()).map(move |i| (ai, (poly[i], poly[(i + 1) % poly.len()]))))
             .collect();
+        let walls = solid_walls(&edges);
         // Mover box `+0x94` **[inf: taken as ± the size-class-0 box]**, on Little John's anchor point
         // (`FUN_00462920` → `FUN_005bb520`: canvas origin + group point = his feet).
         let h = nav.size;

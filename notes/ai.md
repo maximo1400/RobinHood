@@ -90,9 +90,34 @@ Seeing a human, `FUN_00489680` **[C]**:
 - `FUN_0055f290` **[C]**: a character has ground (X, Y) and height Z, drawn at screen (X, Y − Z).
   On a projection area (a WOAW obstacle, given by the character's `sight_area`) whose top plane is
   z = p·x + q·y + r: Z = (p·sx + q·sy + r)/(1 − q), Y = sy + Z. With no area Z = 0.
-- WOAW points are (x, y, z_bottom, z_top). LOS `FUN_004f0230`: segment vs prism between bottom and
-  top planes, with a 2000-entry cache **[C]**. Engine: `Prism` (least-squares planes) and
-  `Prism::blocks`.
+- WOAW points are (x, y, z_bottom, z_top) (`FUN_005a3810`; bottoms `< 0.1` read as 0). The top and
+  bottom planes go through points **0, 1, 2** (`FUN_005df860`), not a fit over all points; if every
+  bottom is 0 the obstacle is flat-bottomed (`+0x158`) and only its top plane is tested **[bin]**.
+- WOAW flag bytes after the min/max box (`FUN_005a3810` → obstacle `+0x00`): has-area (`|4`, then
+  u16 area `+0x15c`, u16 layer `+0x15a`), **sight** (`|2`), projection / stand-on (`|1`), `|8` (with
+  1), `|0x20`, then a byte kept at `+0x168` **[bin]**. H01: 141 of 466 obstacles are flag 0x29
+  (stand-on only, no sight bit).
+- LOS `FUN_004eff80(a, b, mode)` **[bin]**: 0 if a and b are on opposite sides of z = 0; else a
+  2000-slot result cache keyed by a coordinate hash (`0x4effed`, not modelled); else
+  `FUN_004eef30` gathers, from 64 px grid cells (layer 0) the 2D segment touches, the obstacles
+  with `flags & mode == mode` and the `+8` enabled byte (patches) (`FUN_004ee770`), plus moving cart
+  obstacles whatever their flags (`FUN_004eea50`, `mode & 3`), drops those whose box misses the
+  segment, and runs `FUN_004f0230`. Sight uses mode 2, leg-up headroom mode 1.
+- `FUN_004f0230`, per obstacle **[bin]**: ends both above the top plane or both below the bottom plane
+  → skip. Each footprint edge the ground segment touches (`FUN_0060a990`: box overlap + inclusive
+  cross-product sign tests): with both ends between the planes it blocks at once, else at the single
+  crossing point (`FUN_0060ada0`, `FUN_0063b9a0` = 1) it blocks when bottom ≤ z ≤ top. Then a
+  segment crossing the top (or bottom) plane blocks if that crossing point is in the box and the
+  polygon (`FUN_00608400`, `FUN_0060c660`). No chord tolerance; the footprint need not be convex; a
+  segment wholly inside the footprint and between the planes is not blocked.
+- Engine: `Prism` (`Plane::three`, `flat`, `flags`), `Prism::blocks` (the rules above),
+  `Prism::blocks_sight`, `Prism::blocks_vertical` (projection obstacles only), `line_of_sight_if`.
+- Target point: `FUN_00489680` asks the target's vfunc `+0x30`. `FUN_00478e50` (head point, see
+  `notes/rendering.md`) has the right shape (one out-vec3 argument, a human method), but no vtable
+  slot reaching it was found (the actor vtables at `0x6777d8` / `0x677bac` / `0x677fa8` have this-
+  adjusting thunks in slot `+0x30` to a `ret 8` stub), so the engine keeps `TARGET_HEIGHT` 30 /
+  `TARGET_CROUCHED` 18 **[inf]**. For a lying body `FUN_00478e50` gives the head's screen point
+  lifted by z + 5 on both y and z.
 - `sight_area` is set on 1,337 characters, all of WOAW obstacles with flag b0 = 1 **[D]**. The engine
   does not keep the BOYZ header field (`formats/actors.rs` drops it). Walk area → prism comes from
   the hero starts (`SCOT c`). Other areas on layers above 0 use the tallest prism whose top face
@@ -399,11 +424,17 @@ Code: `ai/mod.rs` `perceive_items` / `behave_items`; `actions/items.rs`.
 - **Body sighting rate** [C]: `FUN_00488f60` case 1 (bodies) returns sight score × **24.0**, recomputed
   every 8 ticks and cached in between (so it counts every tick); `FUN_00487d00` multiplies by 20 →
   `480 × s` per tick (`BODY_VALUE × PERCEPTION_MULT`). The engine had `100 × s` every 2 ticks (10× slow).
-- **Sight-line corner graze** [I]: H01's raised walkway (area prism 62, top 220) runs 0.8 px inside the
-  corner of the rotated wall prism 289, so every guard→body line along it was blocked. `Prism::blocks`
-  ignores ground chords shorter than `MIN_CHORD` = 4 px. Round 28: `FUN_004f0230`'s edge rule is traced and has no
-  tolerance (`FUN_0060a990` segment crossing with inclusive sign tests; blocked when the crossing height lies between
-  the prism's planes), so `MIN_CHORD` is an engine deviation kept for the H01 walkway (`review/inference-audit.md`).
+- **Sight-line corner graze** [bin]: in H01 a guard due east of a body lying at the foot of wall prism 289,
+  on the raised walkway (area prism 62, top 220), looks along ground y 1728, 0.8 px inside the wall's corner
+  (1135.18, 1728.82). Round 30 traced `FUN_004eff80` / `FUN_004f0230` with their inputs. Game.exe blocks this line
+  too: the edge test is exact (inclusive sign tests, `1e-9` slack in `FUN_0060ada0`), 289 has the sight flag (0x2f),
+  is not patch-toggled and its file box matches its points, and the crossing height (≈ 232) is below its top (322)
+  for every candidate target point (feet, z + 30, head point z + 5). `MIN_CHORD` is removed. The real differences
+  were elsewhere (sight flag, three-point planes, flat bottoms, non-convex footprints, see "3D model and
+  occlusion"). Over a 274-point grid on the walkway (pairs 60–250 px apart, eye + 45, target + 5) Game.exe's rules
+  block 285 of 16,836 lines (46 through 289), and the old engine also blocked 91 more through stand-on prisms
+  without the sight bit. The test `guard_sees_body_on_raised_walkway_and_wakes_it` now places the guard west of the
+  body.
 - **Unreachable body** [I]: when the soldier cannot path to the body (or stops short of it), `Ai::body_alarm`
   makes it call for help (`CALL_RADIUS`) and search from where it stands instead of silently resuming. The
   old behaviour was the "music changes, then they stand there" report.

@@ -19,7 +19,7 @@ use crate::script::world::Objective;
 use crate::text::{TextRenderer, TextSystem, mission_to_red_code, wrap_text};
 use crate::ui::UiAction;
 use crate::ui::assets::{
-    BTN_CLOVER, BTN_CROUCH, BTN_FOV, BTN_HORN, BTN_MENU, BTN_MINIMAP_TOGGLE, BTN_PLAN_QUICK,
+    BTN_CLOVER, BTN_CROUCH, BTN_FOV, BTN_HORN, BTN_MENU, BTN_MINIMAP_TOGGLE, BTN_OBJECTIVES, BTN_PLAN_QUICK,
     BTN_SELECT_ALL, BTN_STAND, BTN_ZOOM_IN, BTN_ZOOM_OUT, CUR_ATTACK, CUR_ATTACK_RED, CUR_BLOCKED,
     CUR_CANCEL_X, CUR_DEFAULT, CUR_DOOR, CUR_GIVE_MONEY, CUR_GIVE_MONEY_SHORT, CUR_HAND, CUR_HAND_DISABLED, CUR_HOVER_UI, CUR_JUMP_DOWN,
     CUR_JUMP_UP, CUR_KO, CUR_LOCKED, CUR_RUN, CUR_SELECT_HEROES, CUR_TALK, CUR_TARGET_GREEN,
@@ -1103,10 +1103,15 @@ impl Hud {
     }
 
     /// Objectives toggle **[eng]**: Game.exe's `BTTN 0x01` at this corner is the QuickAction plan
-    /// button, so the toggle is a drawn plate left of the walk-overlay button.
-    pub fn objectives_button_rect(&self) -> RectI {
-        let (vw, _) = self.last_view;
-        RectI::new(vw - 352, 10, 44, 42)
+    /// button, so the toggle uses `BTTN 0x3d` (parchment scrolls) left of the walk-overlay button,
+    /// or a drawn plate of the same size when the art is missing.
+    pub fn objectives_button_rect(&self, sys: &TextSystem) -> RectI {
+        let (w, h) = match bttn_size(sys, BTN_OBJECTIVES) {
+            (w, h) if w > 0 && h > 0 => (w, h),
+            _ => (44, 42),
+        };
+        let walk = self.walk_overlay_button_rect();
+        RectI::new(walk.x - 4 - w, 31 - h / 2, w, h)
     }
 
     fn button_layouts(&self, sys: &TextSystem) -> Vec<HudButtonLayout> {
@@ -1160,8 +1165,8 @@ impl Hud {
         });
         out.push(HudButtonLayout {
             id: HudBtnId::Objectives,
-            res_id: None,
-            rect: self.objectives_button_rect(),
+            res_id: (bttn_size(sys, BTN_OBJECTIVES).0 > 0).then_some(BTN_OBJECTIVES),
+            rect: self.objectives_button_rect(sys),
             tooltip_idx: Some(269),
             fallback_tip: "What I need to do",
         });
@@ -1248,7 +1253,7 @@ impl Hud {
 
         // 5b. PAUSED indicator badge near top-center when gameplay is paused
         if self.paused {
-            self.draw_paused_badge(canvas, tr, sys, vw)?;
+            self.draw_paused_badge(canvas, tr, sys)?;
         }
 
         // 6. Hover tooltip pill
@@ -1746,7 +1751,8 @@ impl Hud {
         let tw = font.measure_line(&text);
         let bw = tw + 20;
         let bh = font.height as i32 + 10;
-        let bx = ((self.mouse_pos.0 as i32 - bw / 2).clamp(16, vw - bw - 16)).max(0);
+        // Never `clamp(min > max)`: a tooltip wider than the window pins to the left edge.
+        let bx = (self.mouse_pos.0 as i32 - bw / 2).min(vw - bw - 16).max(16.min((vw - bw).max(0)));
         let by = (vh - 118 - bh).max(68);
 
         canvas.set_blend_mode(BlendMode::Blend);
@@ -1851,12 +1857,44 @@ impl Hud {
         Ok(())
     }
 
+    /// Screen rectangle of the top-center `PAUSED` badge: at `y = 14`, or dropped just below the
+    /// top HUD row when a narrow window (e.g. 800x600) would make it overlap a top button.
+    pub fn paused_badge_rect(&self, sys: &TextSystem) -> RectI {
+        let (vw, _) = self.last_view;
+        let (bw, bh) = Self::paused_badge_size(sys);
+        let bx = ((vw - bw) / 2).max(8);
+        let mut r = RectI::new(bx, 14, bw, bh);
+        let overlaps = |a: RectI, b: RectI| a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h;
+        let top: Vec<RectI> = self
+            .button_layouts(sys)
+            .into_iter()
+            .map(|b| b.rect)
+            .filter(|b| b.y < 64)
+            .chain(std::iter::once(self.clover_counter_rect(sys)))
+            .collect();
+        if top.iter().any(|&b| overlaps(r, b)) {
+            r.y = top.iter().filter(|&&b| b.x < r.x + r.w && r.x < b.x + b.w).map(|b| b.y + b.h).max().unwrap_or(14) + 8;
+        }
+        r
+    }
+
+    fn paused_badge_size(sys: &TextSystem) -> (i32, i32) {
+        let font = sys
+            .font("MissionTitle")
+            .or_else(|| sys.font("MenuButtonEnabled"))
+            .or_else(|| sys.font("PopupScroll"));
+        let (tw, th) = match font {
+            Some(f) => (f.measure_line("PAUSED"), f.height as i32),
+            None => (6 * 8, 12),
+        };
+        ((12 + 10 + tw + 20 * 2).max(140), (th + 8 * 2).max(34))
+    }
+
     fn draw_paused_badge<T: RenderTarget<Context = C>, C>(
         &self,
         canvas: &mut Canvas<T>,
         tr: &mut TextRenderer<'_, C>,
         sys: &TextSystem,
-        vw: i32,
     ) -> Result<()> {
         let label = "PAUSED";
         let font = sys
@@ -1865,17 +1903,10 @@ impl Hud {
             .or_else(|| sys.font("PopupScroll"));
         let icon_w = 12i32;
         let icon_gap = 10i32;
-        let pad_x = 20i32;
-        let pad_y = 8i32;
-        let (tw, th) = match font {
-            Some(f) => (f.measure_line(label), f.height as i32),
-            None => (label.len() as i32 * 8, 12),
-        };
+        let th = font.map_or(12, |f| f.height as i32);
+        let tw = font.map_or(label.len() as i32 * 8, |f| f.measure_line(label));
         let content_w = icon_w + icon_gap + tw;
-        let bw = (content_w + pad_x * 2).max(140);
-        let bh = (th + pad_y * 2).max(34);
-        let bx = ((vw - bw) / 2).max(8);
-        let by = 14;
+        let RectI { x: bx, y: by, w: bw, h: bh } = self.paused_badge_rect(sys);
 
         canvas.set_blend_mode(BlendMode::Blend);
         // Drop shadow
@@ -2289,6 +2320,53 @@ mod tests {
         };
         assert_eq!(hud.handle_event(&ev(true), &sys), None);
         assert_eq!(hud.handle_event(&ev(false), &sys), Some(UiAction::PlanQuickAction(None)));
+    }
+
+    #[test]
+    fn top_hud_row_never_overlaps_paused_badge_or_clover() {
+        let Some(gd) = test_game_data() else { return };
+        let sys = TextSystem::load(&gd).unwrap();
+        let scene = Scene::load(&gd, "H01_Lin_VL").unwrap();
+        let mut hud = Hud::new(&gd, &sys, &scene).unwrap();
+        let overlaps = |a: RectI, b: RectI| a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h;
+        for (w, h) in [(800, 600), (1024, 768), (1280, 720), (1920, 1080)] {
+            hud.set_view_size(w, h);
+            let layouts = hud.button_layouts(&sys);
+            let obj = layouts.iter().find(|b| b.id == HudBtnId::Objectives).unwrap();
+            assert_eq!(obj.res_id, Some(BTN_OBJECTIVES), "objectives uses original button art");
+            let top: Vec<RectI> = layouts.iter().map(|b| b.rect).filter(|r| r.y < 64).collect();
+            for (i, &a) in top.iter().enumerate() {
+                for &b in &top[i + 1..] {
+                    assert!(!overlaps(a, b), "{w}x{h}: top buttons {a:?} / {b:?} overlap");
+                }
+            }
+            let paused = hud.paused_badge_rect(&sys);
+            let clover = hud.clover_counter_rect(&sys);
+            for &r in top.iter().chain(std::iter::once(&clover)) {
+                assert!(!overlaps(paused, r), "{w}x{h}: PAUSED {paused:?} overlaps {r:?}");
+                assert!(!overlaps(clover, r) || r == clover, "{w}x{h}: clover overlaps {r:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn tooltip_on_narrow_window_does_not_panic() {
+        let Some(gd) = test_game_data() else { return };
+        let sys = TextSystem::load(&gd).unwrap();
+        let scene = Scene::load(&gd, "H01_Lin_VL").unwrap();
+        let mut hud = Hud::new(&gd, &sys, &scene).unwrap();
+        for w in [120u32, 300, 800] {
+            hud.set_view_size(w, 600);
+            let horn = hud.button_layouts(&sys).into_iter().find(|b| b.id == HudBtnId::Horn).unwrap();
+            hud.hovered_btn = Some(HudBtnId::Horn);
+            hud.hovered_widget = None;
+            hud.mouse_pos = (horn.rect.x as f32 + 2.0, horn.rect.y as f32 + 2.0);
+            let surf = sdl3::surface::Surface::new(w, 600, sdl3::pixels::PixelFormat::ABGR8888).unwrap();
+            let mut canvas = Canvas::from_surface(surf).unwrap();
+            let tc = canvas.texture_creator();
+            let mut tr = TextRenderer::new(&tc);
+            hud.draw_tooltip(&mut canvas, &mut tr, &sys, w as i32, 600).unwrap();
+        }
     }
 
     #[test]

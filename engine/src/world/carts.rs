@@ -77,6 +77,7 @@ impl Cart {
                 min: [o.min[0] + dx, o.min[1] + dy, o.min[2]],
                 max: [o.max[0] + dx, o.max[1] + dy, o.max[2]],
                 areas: o.areas.clone(),
+                flags: o.flags,
             })
             .collect()
     }

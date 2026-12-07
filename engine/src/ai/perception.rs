@@ -5,7 +5,7 @@
 //! at screen (X, Y − Z). Distances are measured with Y stretched by 1/0.5736 (`1.7434468`, undoing
 //! the isometric compression), so they are ground pixels.
 
-use crate::formats::level::{Level, SightObstacle};
+use crate::formats::level::{Level, SightObstacle, WOAW_PROJECTION, WOAW_SIGHT};
 use crate::formats::reader::Reader;
 
 /// `1 / sin 35°`: ground distance of one screen pixel in y (constant in `FUN_00489eb0` etc.).
@@ -39,6 +39,20 @@ impl Plane {
         self.p * x + self.q * y + self.r
     }
 
+    /// Plane through the first three points (`FUN_005a3810` → `FUN_005df860`: a WOAW obstacle's
+    /// top and bottom planes are built from its points 0, 1, 2) [bin]; `None` when they are
+    /// collinear on the ground.
+    pub fn three(pts: &[(f32, f32, f32)]) -> Option<Plane> {
+        let [p0, p1, p2] = [pts.first()?, pts.get(1)?, pts.get(2)?].map(|p| (p.0 as f64, p.1 as f64, p.2 as f64));
+        let (u, v) = ((p1.0 - p0.0, p1.1 - p0.1, p1.2 - p0.2), (p2.0 - p0.0, p2.1 - p0.1, p2.2 - p0.2));
+        let n = (u.1 * v.2 - u.2 * v.1, u.2 * v.0 - u.0 * v.2, u.0 * v.1 - u.1 * v.0);
+        if n.2.abs() < 1e-9 {
+            return None;
+        }
+        let (p, q) = (-n.0 / n.2, -n.1 / n.2);
+        Some(Plane { p: p as f32, q: q as f32, r: (p0.2 - p * p0.0 - q * p0.1) as f32 })
+    }
+
     /// Least-squares plane through `pts` (x, y, z); flat at the mean height if degenerate.
     pub fn fit(pts: &[(f32, f32, f32)]) -> Plane {
         let n = pts.len() as f64;
@@ -65,11 +79,6 @@ impl Plane {
     }
 }
 
-/// Shortest ground chord (px) through a prism footprint that blocks sight **[inf]**: an engine
-/// tolerance. `FUN_004f0230` has none: a footprint edge blocks whenever the segment crosses it
-/// (`FUN_0060a990`, inclusive sign tests) at a height between the prism's planes.
-pub const MIN_CHORD: f32 = 4.0;
-
 /// A WOAW sight obstacle as a prism: ground polygon, bottom and top planes.
 #[derive(Debug, Clone)]
 pub struct Prism {
@@ -78,16 +87,31 @@ pub struct Prism {
     pub top: Plane,
     pub bbox: (f32, f32, f32, f32),
     pub zmax: f32,
+    /// `+0x158`: every bottom height is 0 (`< 0.1` on load), so `FUN_004f0230` tests the top
+    /// plane only [bin].
+    pub flat: bool,
+    /// WOAW flag word (`SightObstacle::flags`, `FUN_005a3810`): `FUN_004eff80(…, 2)` (sight)
+    /// gathers only [`WOAW_SIGHT`] obstacles, `FUN_004eff80(…, 1)` (leg-up headroom) only
+    /// [`WOAW_PROJECTION`] ones (`FUN_004ee770`: `flags & mode == mode`) [bin].
+    pub flags: u32,
 }
 
 impl Prism {
     pub fn new(o: &SightObstacle) -> Prism {
         let ground: Vec<(f32, f32)> = o.points.iter().map(|p| (p[0], p[1])).collect();
-        let bottom = Plane::fit(&o.points.iter().map(|p| (p[0], p[1], if p[2] < 0.1 { 0.0 } else { p[2] })).collect::<Vec<_>>());
-        let top = Plane::fit(&o.points.iter().map(|p| (p[0], p[1], p[3])).collect::<Vec<_>>());
+        let bottoms: Vec<(f32, f32, f32)> = o.points.iter().map(|p| (p[0], p[1], if p[2] < 0.1 { 0.0 } else { p[2] })).collect();
+        let tops: Vec<(f32, f32, f32)> = o.points.iter().map(|p| (p[0], p[1], p[3])).collect();
+        let bottom = Plane::three(&bottoms).unwrap_or_else(|| Plane::fit(&bottoms));
+        let top = Plane::three(&tops).unwrap_or_else(|| Plane::fit(&tops));
         let bbox = ground.iter().fold((f32::MAX, f32::MAX, f32::MIN, f32::MIN), |b, p| (b.0.min(p.0), b.1.min(p.1), b.2.max(p.0), b.3.max(p.1)));
         let zmax = o.points.iter().map(|p| p[3]).fold(0.0, f32::max);
-        Prism { ground, bottom, top, bbox, zmax }
+        let flat = bottoms.iter().all(|p| p.2 == 0.0);
+        Prism { ground, bottom, top, bbox, zmax, flat, flags: o.flags }
+    }
+
+    /// Blocks sight lines (`FUN_004eff80(…, 2)` gathers it) [bin].
+    pub fn blocks_sight(&self) -> bool {
+        self.flags & WOAW_SIGHT != 0
     }
 
     /// Screen outline of the top face (ground y − top height).
@@ -102,95 +126,99 @@ impl Prism {
         [s.0, s.1 + z, z]
     }
 
-    /// Parameter interval of segment a→b (ground projection) inside the (convex) ground polygon.
-    fn clip(&self, a: (f32, f32), b: (f32, f32)) -> Option<(f32, f32)> {
-        let n = self.ground.len();
-        if n < 3 {
-            return None;
-        }
-        // Orientation of the polygon.
-        let area: f32 = (0..n).map(|i| {
-            let (p, q) = (self.ground[i], self.ground[(i + 1) % n]);
-            p.0 * q.1 - q.0 * p.1
-        })
-        .sum();
-        let s = if area >= 0.0 { 1.0 } else { -1.0 };
-        let (mut t0, mut t1) = (0.0f32, 1.0f32);
-        let d = (b.0 - a.0, b.1 - a.1);
-        for i in 0..n {
-            let (p, q) = (self.ground[i], self.ground[(i + 1) % n]);
-            // Inside: s * cross(q - p, x - p) >= 0.
-            let e = (q.0 - p.0, q.1 - p.1);
-            let f0 = s * (e.0 * (a.1 - p.1) - e.1 * (a.0 - p.0));
-            let fd = s * (e.0 * d.1 - e.1 * d.0);
-            if fd.abs() < 1e-9 {
-                if f0 < 0.0 {
-                    return None;
-                }
-            } else {
-                let t = -f0 / fd;
-                if fd > 0.0 {
-                    t0 = t0.max(t);
-                } else {
-                    t1 = t1.min(t);
-                }
-            }
-            if t0 > t1 {
-                return None;
-            }
-        }
-        Some((t0, t1))
+    /// `FUN_00608400` + `FUN_0060c660`: the ground point lies in the bounding box and the footprint.
+    fn contains(&self, x: f32, y: f32) -> bool {
+        x >= self.bbox.0 && x <= self.bbox.2 && y >= self.bbox.1 && y <= self.bbox.3 && point_in_poly((x, y), &self.ground)
     }
 
     /// `FUN_004f0230` on a vertical segment (ground point `(x, y)`, heights `z0` and `z1`): no
     /// footprint edge can be crossed, so the prism blocks only when `(x, y)` lies in its footprint
     /// and the segment crosses its bottom or its top plane (one end strictly beyond it, the other
-    /// not). A segment wholly between the planes is not blocked [bin].
+    /// not). A segment wholly between the planes is not blocked. Only projection obstacles are
+    /// gathered by the leg-up query `FUN_004eff80(…, 1)`, and a flat-bottomed prism (`+0x158`) has
+    /// no bottom plane to cross [bin].
     pub fn blocks_vertical(&self, x: f32, y: f32, z0: f32, z1: f32) -> bool {
-        if self.clip((x, y), (x, y)).is_none() {
+        if self.flags & WOAW_PROJECTION == 0 || !self.contains(x, y) {
             return false;
         }
         let (b, t) = (self.bottom.at(x, y), self.top.at(x, y));
-        ((z0 > b) != (z1 > b)) || ((z0 < t) != (z1 < t))
+        (!self.flat && ((z0 < b) != (z1 < b))) || ((z0 > t) != (z1 > t))
     }
 
-    /// Does the 3D segment a→b pass through the prism (between bottom and top)?
+    /// Does the 3D segment a→b pass through the prism? `FUN_004f0230` for one obstacle [bin]:
+    ///
+    /// 1. Ends both above the top plane, or both below the bottom plane: not blocked.
+    /// 2. Every footprint edge the ground segment crosses (`FUN_0060a990`, inclusive sign tests):
+    ///    with both ends between the planes it blocks at once; otherwise at the single crossing
+    ///    point (`FUN_0060ada0`) the segment height must lie between the planes (inclusive).
+    /// 3. A segment crossing the top (or bottom) plane blocks when that crossing point lies in the
+    ///    footprint (`FUN_00608400` box + `FUN_0060c660` point-in-polygon).
+    ///
+    /// There is no chord tolerance, and the footprint need not be convex. A segment wholly inside
+    /// the footprint and between the planes crosses nothing and is not blocked.
     pub fn blocks(&self, a: [f32; 3], b: [f32; 3]) -> bool {
         let (lo_x, hi_x) = (a[0].min(b[0]), a[0].max(b[0]));
         let (lo_y, hi_y) = (a[1].min(b[1]), a[1].max(b[1]));
-        if hi_x < self.bbox.0 || lo_x > self.bbox.2 || hi_y < self.bbox.1 || lo_y > self.bbox.3 || a[2].min(b[2]) >= self.zmax {
+        if hi_x < self.bbox.0 || lo_x > self.bbox.2 || hi_y < self.bbox.1 || lo_y > self.bbox.3 || a[2].min(b[2]) > self.zmax {
             return false;
         }
-        let Some((t0, t1)) = self.clip((a[0], a[1]), (b[0], b[1])) else { return false };
-        // A sight line that only grazes a footprint corner does not block: H01's platform edge runs
-        // 0.8 px inside a rotated wall corner (a ~3 px chord), which hid every body on that walkway
-        // **[inf]** (`FUN_004f0230`'s exact edge rule is not traced).
-        if (t1 - t0) * (b[0] - a[0]).hypot(b[1] - a[1]) < MIN_CHORD {
+        let n = self.ground.len();
+        if n < 3 {
             return false;
         }
-        // Along the segment z, bottom and top are linear in t: z − bottom > 0 and top − z > 0.
-        let at = |t: f32| {
-            let (x, y, z) = (a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t);
-            (z - self.bottom.at(x, y), self.top.at(x, y) - z)
-        };
-        let (u0, v0) = at(t0);
-        let (u1, v1) = at(t1);
-        // Interval where both are positive.
-        let interval = |f0: f32, f1: f32| -> Option<(f32, f32)> {
-            match (f0 > 0.0, f1 > 0.0) {
-                (true, true) => Some((t0, t1)),
-                (false, false) => None,
-                _ => {
-                    let tc = t0 + (t1 - t0) * f0 / (f0 - f1);
-                    if f0 > 0.0 { Some((t0, tc)) } else { Some((tc, t1)) }
+        let ta = a[2] - self.top.at(a[0], a[1]);
+        let tb = b[2] - self.top.at(b[0], b[1]);
+        let (ua, ub) = if self.flat { (1.0, 1.0) } else { (a[2] - self.bottom.at(a[0], a[1]), b[2] - self.bottom.at(b[0], b[1])) };
+        let (above_a, above_b, below_a, below_b) = (ta > 0.0, tb > 0.0, ua < 0.0, ub < 0.0);
+        if (above_a && above_b) || (below_a && below_b) {
+            return false;
+        }
+        let in_slab = !(above_a || above_b || below_a || below_b);
+        let (a2, b2) = ((a[0], a[1]), (b[0], b[1]));
+        let d = (b[0] - a[0], b[1] - a[1]);
+        // Edges from the last vertex round to the first (`FUN_005c8e40(count − 1)` then 0..count).
+        let mut prev = self.ground[n - 1];
+        for &cur in &self.ground {
+            if let Some(t) = segments_cross(a2, b2, prev, cur) {
+                if in_slab {
+                    return true;
+                }
+                if let Some(t) = t {
+                    let (x, y, z) = (a[0] + d.0 * t, a[1] + d.1 * t, a[2] + (b[2] - a[2]) * t);
+                    if z <= self.top.at(x, y) && (self.flat || self.bottom.at(x, y) <= z) {
+                        return true;
+                    }
                 }
             }
-        };
-        match (interval(u0, u1), interval(v0, v1)) {
-            (Some(i), Some(j)) => i.0.max(j.0) + 1e-4 < i.1.min(j.1),
-            _ => false,
+            prev = cur;
         }
+        let through = |fa: f32, fb: f32| {
+            let t = fa / (fa - fb);
+            self.contains(a[0] + d.0 * t, a[1] + d.1 * t)
+        };
+        (above_a != above_b && through(ta, tb)) || (!self.flat && below_a != below_b && through(ua, ub))
     }
+}
+
+/// `FUN_0060a990` + `FUN_0060ada0`: do ground segments a→b and p→q touch (bounding boxes overlap
+/// and each segment's ends lie on opposite sides of, or on, the other's line)? `Some(Some(t))`
+/// gives the single crossing point at a + t·(b − a); `Some(None)` is a parallel (collinear)
+/// touch, which has no single crossing point (`FUN_0063b9a0` ≠ 1) [bin].
+fn segments_cross(a: (f32, f32), b: (f32, f32), p: (f32, f32), q: (f32, f32)) -> Option<Option<f32>> {
+    if a.0.max(b.0) < p.0.min(q.0) || p.0.max(q.0) < a.0.min(b.0) || a.1.max(b.1) < p.1.min(q.1) || p.1.max(q.1) < a.1.min(b.1) {
+        return None;
+    }
+    let cross = |o: (f32, f32), u: (f32, f32), v: (f32, f32)| (u.0 - o.0) * (v.1 - o.1) - (u.1 - o.1) * (v.0 - o.0);
+    let straddles = |c0: f32, c1: f32| (c0 >= 0.0 && c1 <= 0.0) || (c0 <= 0.0 && c1 >= 0.0);
+    if !straddles(cross(p, q, a), cross(p, q, b)) || !straddles(cross(a, b, p), cross(a, b, q)) {
+        return None;
+    }
+    let (d, e) = ((b.0 - a.0, b.1 - a.1), (q.0 - p.0, q.1 - p.1));
+    let den = d.0 * e.1 - d.1 * e.0;
+    if den == 0.0 {
+        return Some(None);
+    }
+    Some(Some((((p.0 - a.0) * e.1 - (p.1 - a.1) * e.0) / den).clamp(0.0, 1.0)))
 }
 
 /// Ground material zones (`.rhp` TEXT, `u16 n × {u8 material, poly}`).
@@ -352,7 +380,9 @@ pub fn lit_effective_range(
     (1.0 - t) * base_range + t * day_range
 }
 
-/// Line of sight between two 3D points through enabled prisms (`FUN_004eff80` / `FUN_004f0230`).
+/// Line of sight between two 3D points through enabled prisms (`FUN_004eff80(…, 2)` /
+/// `FUN_004f0230`). `FUN_004eff80` also caches results in a 2000-slot table keyed by a hash of the
+/// coordinates (`0x4effed`), which can return a stale answer on a collision; not modelled [eng].
 pub fn line_of_sight_if<F>(prisms: &[Prism], enabled: F, extra: &[Prism], a: [f32; 3], b: [f32; 3]) -> bool
 where
     F: Fn(usize) -> bool,
@@ -361,7 +391,9 @@ where
     if (a[2] > 0.0 && b[2] < 0.0) || (a[2] < 0.0 && b[2] > 0.0) {
         return false;
     }
-    !prisms.iter().enumerate().any(|(k, p)| p.blocks(a, b) && enabled(k)) && !extra.iter().any(|p| p.blocks(a, b))
+    // Static obstacles: sight flag and the `+8` enabled byte (`FUN_004ee770`); moving carts are
+    // added by `FUN_004eea50` whatever their flags [bin].
+    !prisms.iter().enumerate().any(|(k, p)| p.blocks_sight() && enabled(k) && p.blocks(a, b)) && !extra.iter().any(|p| p.blocks(a, b))
 }
 
 /// Line of sight between two 3D points through all prisms (`FUN_004eff80` / `FUN_004f0230`).
@@ -431,6 +463,7 @@ mod tests {
             min: [100.0, 100.0, 0.0],
             max: [200.0, 110.0, 80.0],
             areas: vec![],
+            flags: crate::formats::level::WOAW_SIGHT,
         };
         Prism::new(&o)
     }

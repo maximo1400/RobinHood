@@ -76,6 +76,23 @@ impl SpriteBank {
         )
     }
 
+    /// [`Self::open_game`], shared per thread: every mission load (and the renderer) reuses the same
+    /// parsed `.dic` and `.bks` mapping instead of re-reading 9 MB and re-mapping 565 MB each time.
+    /// A failed open is not cached, so it is retried on the next call.
+    pub fn open_game_shared(gd: &crate::gamedata::GameData) -> Result<std::rc::Rc<Self>> {
+        use std::cell::RefCell;
+        use std::rc::Rc;
+        thread_local! {
+            static SHARED: RefCell<Option<(std::path::PathBuf, Rc<SpriteBank>)>> = const { RefCell::new(None) };
+        }
+        if let Some(bank) = SHARED.with_borrow(|c| c.as_ref().filter(|(root, _)| *root == gd.root).map(|(_, b)| b.clone())) {
+            return Ok(bank);
+        }
+        let bank = Rc::new(Self::open_game(gd)?);
+        SHARED.with_borrow_mut(|c| *c = Some((gd.root.clone(), bank.clone())));
+        Ok(bank)
+    }
+
     pub fn frame(&self, id: u32) -> Option<&FrameInfo> {
         self.frames.get(id as usize)
     }

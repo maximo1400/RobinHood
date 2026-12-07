@@ -232,6 +232,29 @@ fn get_off_push_clears_the_box_of_walls() {
     // A closed box narrower than the footprint never clears: 50 passes, then `None`.
     let cell = [((-2.0, -2.0), (2.0, -2.0)), ((2.0, -2.0), (2.0, 2.0)), ((2.0, 2.0), (-2.0, 2.0)), ((-2.0, 2.0), (-2.0, -2.0))];
     assert_eq!(get_off_spot(&cell, (-6.0, -4.0), (6.0, 4.0), (0.0, 0.0)), None);
+    // A wall collinear with `pos` or of zero length cannot push: it no longer stalls the search.
+    let degenerate = [((0.0, -50.0), (0.0, 50.0)), ((1.0, 1.0), (1.0, 1.0)), ((3.0, -50.0), (3.0, 50.0))];
+    let c = get_off_spot(&degenerate, (-6.0, -4.0), (6.0, 4.0), (0.0, 0.0)).unwrap();
+    assert!(c.0 + 6.0 < 3.0, "{c:?}");
+}
+
+/// The open seam shared by two adjacent walk areas is not a wall; their outer edges are.
+#[test]
+fn get_off_walls_skip_shared_area_seams() {
+    use super::solid_walls;
+    let left = [(0.0, 0.0), (10.0, 0.0), (10.0, 10.0), (0.0, 10.0)];
+    // Right area: its left edge runs along part of the left area's right edge (T-junction).
+    let right = [(10.0, 2.0), (20.0, 2.0), (20.0, 8.0), (10.0, 8.0)];
+    let mut edges = Vec::new();
+    for (ai, poly) in [(0usize, &left[..]), (1, &right[..])] {
+        for i in 0..poly.len() {
+            edges.push((ai, (poly[i], poly[(i + 1) % poly.len()])));
+        }
+    }
+    let walls = solid_walls(&edges);
+    assert!(!walls.contains(&((10.0, 8.0), (10.0, 2.0))), "right area's seam edge kept as a wall");
+    assert!(walls.contains(&((0.0, 0.0), (10.0, 0.0))));
+    assert!(walls.contains(&((20.0, 2.0), (20.0, 8.0))));
 }
 
 #[test]
@@ -319,6 +342,8 @@ fn low_ceiling_refuses_the_mount() {
         top: Plane { p: 0.0, q: 0.0, r: p[2] + 200.0 },
         bbox: (p[0] - 20.0, p[1] - 20.0, p[0] + 20.0, p[1] + 20.0),
         zmax: p[2] + 200.0,
+        flat: false,
+        flags: crate::formats::level::WOAW_PROJECTION | crate::formats::level::WOAW_SIGHT,
     };
     // Wholly inside the slab (ceiling at 40) does not block: only a plane crossing does.
     let low = Prism { bottom: Plane { p: 0.0, q: 0.0, r: p[2] + 40.0 }, ..ceiling.clone() };

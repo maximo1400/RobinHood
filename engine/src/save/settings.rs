@@ -1,6 +1,6 @@
 //! Persistent options (`settings.toml` in the platform config directory).
 
-use crate::input::{BindAction, dik_from_toml, dik_to_toml};
+use crate::input::{BindAction, InputBindings, dik_from_toml, dik_to_scancode, dik_to_toml, is_reserved_dik};
 use crate::render::UpscaleMode;
 use crate::save::paths::{settings_path, write_atomic};
 use crate::ui::menu::MAX_COMMENTS_FREQUENCY;
@@ -71,6 +71,7 @@ pub fn decode_settings(text: &str) -> Result<MenuSettings> {
     let mut out = MenuSettings::default();
     let mut version: Option<u32> = None;
     let mut in_custom_keys = false;
+    let mut custom_seeded = false;
     for (line_no, raw) in text.lines().enumerate() {
         let line = raw.split('#').next().unwrap_or("").trim();
         if line.is_empty() {
@@ -79,6 +80,12 @@ pub fn decode_settings(text: &str) -> Result<MenuSettings> {
         if line.starts_with('[') && line.ends_with(']') {
             let sec = line[1..line.len() - 1].trim();
             in_custom_keys = sec == "custom_keys";
+            // A partial `[custom_keys]` (hand-edited, or written before an action existed) keeps
+            // the user-defined base preset for every slot it omits instead of leaving them unbound.
+            if in_custom_keys && !custom_seeded {
+                out.custom_keys = InputBindings::preset_diks(KeySet::UserDefined);
+                custom_seeded = true;
+            }
             continue;
         }
         let Some((k, v)) = line.split_once('=') else {
@@ -95,7 +102,21 @@ pub fn decode_settings(text: &str) -> Result<MenuSettings> {
             if let Some(action) = BindAction::from_config_key(key) {
                 let dik = dik_from_toml(unquoted)
                     .with_context(|| format!("settings line {}: invalid custom key {unquoted:?}", line_no + 1))?;
-                out.custom_keys[action.slot()] = dik;
+                // Same rules as the Shortcuts editor (`rebind_slot`): reserved (`FUN_005ce660`) or
+                // unknown keys are ignored, and a key moved onto this slot leaves its old holder.
+                if dik != 0 && (is_reserved_dik(dik) || dik_to_scancode(dik).is_none()) {
+                    eprintln!("warning: settings line {}: ignoring reserved/unknown key {unquoted:?}", line_no + 1);
+                    continue;
+                }
+                let slot = action.slot();
+                if dik != 0 {
+                    for (i, k) in out.custom_keys.iter_mut().enumerate() {
+                        if i != slot && *k == dik {
+                            *k = 0;
+                        }
+                    }
+                }
+                out.custom_keys[slot] = dik;
             }
             continue;
         }

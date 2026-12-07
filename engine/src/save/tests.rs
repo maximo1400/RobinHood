@@ -83,6 +83,30 @@ fn settings_round_trip() {
     // Version-1 "default1" (the old default) migrates to WASD; an explicit v2 choice is kept.
     assert_eq!(decode_settings("version = 1\nkey_set = \"default1\"\n").unwrap().key_set, KeySet::Wasd);
     assert_eq!(decode_settings("version = 2\nkey_set = \"default1\"\n").unwrap().key_set, KeySet::Default1);
+
+    // A partial / hand-edited `[custom_keys]`: omitted slots keep the base preset, reserved keys
+    // (Escape 0x01) are ignored, and a duplicated key leaves its previous holder unbound.
+    use crate::input::{BindAction, InputBindings};
+    let base = InputBindings::preset_diks(KeySet::UserDefined);
+    let crouch = BindAction::CrouchDown.slot();
+    let select_all = BindAction::SelectAll.slot();
+    let text = format!(
+        "version = 4\nkey_set = \"user_defined\"\n[custom_keys]\n{} = \"0x01\"\n{} = \"0x2f\"\n{} = \"0x2f\"\n",
+        BindAction::GetUp.config_key(),
+        BindAction::CrouchDown.config_key(),
+        BindAction::SelectAll.config_key(),
+    );
+    let partial = decode_settings(&text).unwrap();
+    assert_eq!(partial.custom_keys[BindAction::GetUp.slot()], base[BindAction::GetUp.slot()], "reserved key ignored");
+    assert_eq!(partial.custom_keys[select_all], 0x2f);
+    assert_eq!(partial.custom_keys[crouch], 0, "duplicate holder cleared");
+    for (i, &k) in partial.custom_keys.iter().enumerate() {
+        if ![crouch, select_all, BindAction::GetUp.slot()].contains(&i) && base[i] != 0x2f {
+            assert_eq!(k, base[i], "omitted slot {i} kept its default");
+        }
+    }
+    let mut seen = std::collections::HashSet::new();
+    assert!(partial.custom_keys.iter().filter(|&&k| k != 0).all(|k| seen.insert(*k)), "no duplicate keys");
 }
 
 #[test]
@@ -149,6 +173,115 @@ fn player_profiles_crud_migration_and_progress() {
         c.done.insert("HI".to_string());
         assert_eq!(campaign_progress_pct(&c), 100);
     }
+}
+
+#[test]
+fn profile_store_recovery_never_loses_data() {
+    let dir = TempDir::new("profiles_recovery");
+    let data_dir = dir.0.join("data");
+    let idx = data_dir.join("profiles.toml");
+    let root = data_dir.join("profiles");
+
+    // Two profiles on disk; Bob (Profile_001) has progress.
+    let mut store = ProfileStore::load_or_create_in(&idx, &root, None, None).unwrap();
+    store.rename(0, "Alice");
+    store.create_in(&root, "Bob", 1).unwrap();
+    std::fs::write(root.join("Profile_001").join("campaign.toml"), "version = 4\nmoney = 900\n").unwrap();
+    std::fs::create_dir_all(root.join("Profile_001").join("saves")).unwrap();
+    std::fs::write(root.join("Profile_001").join("saves").join("slot_01.rhsav"), b"bob").unwrap();
+    store.save_to(&idx).unwrap();
+
+    // A corrupt index is backed up, not silently overwritten, and folders are recovered.
+    let corrupt = "version = 1\nthis is not valid\n";
+    std::fs::write(&idx, corrupt).unwrap();
+    let mut recovered = ProfileStore::load_or_create_in(&idx, &root, None, None).unwrap();
+    assert_eq!(std::fs::read_to_string(data_dir.join("profiles.toml.bak")).unwrap(), corrupt);
+    let ids: Vec<u32> = recovered.profiles.iter().map(|p| p.id).collect();
+    assert_eq!(ids, vec![0, 1]);
+    assert_eq!(recovered.next_id, 2);
+
+    // A newer-version index is backed up to the next free backup name.
+    let future = "version = 99\nnext_id = 5\n";
+    std::fs::write(&idx, future).unwrap();
+    let _ = ProfileStore::load_or_create_in(&idx, &root, None, None).unwrap();
+    assert_eq!(std::fs::read_to_string(data_dir.join("profiles.toml.bak.1")).unwrap(), future);
+
+    // Creating a profile never reuses Bob's folder, even with a stale next_id.
+    recovered.next_id = 1;
+    let charlie = recovered.create_in(&root, "Charlie", 1).unwrap().id;
+    assert_eq!(charlie, 2);
+    assert_eq!(std::fs::read(root.join("Profile_001").join("saves").join("slot_01.rhsav")).unwrap(), b"bob");
+    assert!(root.join("Profile_001").join("campaign.toml").exists());
+    // Deleting Charlie leaves Bob intact.
+    assert!(recovered.delete_in(&root, charlie).unwrap());
+    assert!(root.join("Profile_001").join("saves").join("slot_01.rhsav").exists());
+
+    // An orphan folder above next_id in a valid index pushes next_id past it.
+    std::fs::create_dir_all(root.join("Profile_007")).unwrap();
+    recovered.save_to(&idx).unwrap();
+    let reloaded = ProfileStore::load_or_create_in(&idx, &root, None, None).unwrap();
+    assert_eq!(reloaded.next_id, 8);
+
+    // Names containing `#` survive a round trip.
+    let mut named = reloaded.clone();
+    named.rename(0, "Robin #1");
+    let decoded = decode_profiles(&encode_profiles(&named)).unwrap();
+    assert_eq!(decoded.by_id(0).unwrap().name, "Robin #1");
+}
+
+#[test]
+fn legacy_profile_migration_is_per_file_and_retried() {
+    let dir = TempDir::new("profiles_migration");
+    let data_dir = dir.0.join("data");
+    let legacy = dir.0.join("legacy");
+    std::fs::create_dir_all(legacy.join("saves")).unwrap();
+    std::fs::write(legacy.join("saves").join("slot_01.rhsav"), b"one").unwrap();
+    std::fs::write(legacy.join("saves").join("slot_02.rhsav"), b"two").unwrap();
+    let idx = data_dir.join("profiles.toml");
+    let root = data_dir.join("profiles");
+
+    // A pre-existing (partially migrated) Profile_000/saves still receives the missing files,
+    // and existing destination files are not overwritten.
+    let p0_saves = root.join("Profile_000").join("saves");
+    std::fs::create_dir_all(&p0_saves).unwrap();
+    std::fs::write(p0_saves.join("slot_01.rhsav"), b"kept").unwrap();
+    // A non-file legacy `campaign.toml` is ignored rather than failing the migration.
+    std::fs::create_dir_all(legacy.join("campaign.toml")).unwrap();
+    std::fs::write(legacy.join("campaign.toml").join("x"), b"").unwrap();
+    let store = ProfileStore::load_or_create_in(&idx, &root, Some(&legacy), None).unwrap();
+    assert_eq!(store.profiles.len(), 1);
+    assert_eq!(std::fs::read(p0_saves.join("slot_01.rhsav")).unwrap(), b"kept");
+    assert_eq!(std::fs::read(p0_saves.join("slot_02.rhsav")).unwrap(), b"two");
+    assert!(idx.exists());
+
+    // A failing copy aborts before profiles.toml is written so the migration is retried.
+    let dir2 = TempDir::new("profiles_migration_fail");
+    let idx2 = dir2.0.join("profiles.toml");
+    let root2 = dir2.0.join("profiles");
+    let legacy2 = dir2.0.join("legacy");
+    std::fs::create_dir_all(legacy2.join("saves")).unwrap();
+    std::fs::write(legacy2.join("saves").join("slot_01.rhsav"), b"one").unwrap();
+    // Destination `saves` is a file -> creating the saves dir fails.
+    std::fs::create_dir_all(root2.join("Profile_000")).unwrap();
+    std::fs::write(root2.join("Profile_000").join("saves"), b"blocker").unwrap();
+    assert!(ProfileStore::load_or_create_in(&idx2, &root2, Some(&legacy2), None).is_err());
+    assert!(!idx2.exists(), "profiles.toml must not be written after a failed migration");
+    std::fs::remove_file(root2.join("Profile_000").join("saves")).unwrap();
+    ProfileStore::load_or_create_in(&idx2, &root2, Some(&legacy2), None).unwrap();
+    assert_eq!(std::fs::read(root2.join("Profile_000").join("saves").join("slot_01.rhsav")).unwrap(), b"one");
+}
+
+#[test]
+fn old_save_version_is_rejected_cleanly() {
+    // Round 29 added binary fields: a v13 save must fail on the header, not mid-stream.
+    assert!(SAVE_VERSION >= 14);
+    let mut bytes = SAVE_MAGIC.to_vec();
+    bytes.extend_from_slice(&13u16.to_le_bytes());
+    bytes.extend_from_slice(&[0u8; 64]);
+    let err = decode_save_header(&bytes).unwrap_err().to_string();
+    assert!(err.contains("unsupported save version 13"), "{err}");
+    let err = decode_mission_save(&bytes).err().unwrap().to_string();
+    assert!(err.contains("unsupported save version 13"), "{err}");
 }
 
 #[test]

@@ -858,7 +858,19 @@ fn bonus_gold_credits_purse_and_preserves_action_effect_queue() {
     // Scene::step drains `drain_action_effects()` and applies it to `scene.actions.purse`.
     scene.step(0);
     assert_eq!(scene.actions.purse, actions_purse_before + expected);
+
     assert!(scene.world.bonuses.drain_action_effects().is_empty());
+
+    // A dropped coin (thrown purse / alms) returns gold but never coffer score.
+    let coffer = rt.counters.coffer_score;
+    assert!(coffer > 0, "static gold bag scores");
+    let coin_sprite = scene.sprites.len() - 1;
+    let coin = scene.world.bonuses.spawn_coin_drop(coin_sprite, scene.feet_of(hero), 10);
+    let purse_before = rt.host.purse;
+    assert!(scene.world.bonuses.collect_now(hero, coin, &mut scene.sprites).is_some());
+    rt.tick(&mut scene);
+    assert_eq!(rt.host.purse, purse_before + 10);
+    assert_eq!(rt.counters.coffer_score, coffer, "dropped coins must not farm coffer score");
 }
 
 #[test]

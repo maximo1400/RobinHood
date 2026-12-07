@@ -549,7 +549,11 @@ impl ScriptRuntime {
             match crate::world::bonus_effect(kind, value) {
                 Some(crate::world::BonusEffect::AddMoney(amount)) => {
                     self.host.purse += amount;
-                    self.counters.coffer_score += crate::ui::stats::coffer_score(amount);
+                    // Dropped coins (thrown purses, beggar alms) only return gold already counted:
+                    // crediting them would farm unbounded score from purse throws **[inf]**.
+                    if !scene.world.bonuses.is_dynamic(bonus) {
+                        self.counters.coffer_score += crate::ui::stats::coffer_score(amount);
+                    }
                 }
                 Some(crate::world::BonusEffect::Relic(_)) => {
                     self.counters.relic_score += crate::ui::stats::SCORE_RELIC_BONUS;

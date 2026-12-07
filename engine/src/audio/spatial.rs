@@ -47,9 +47,14 @@ pub struct SpatialParams {
     pub pan: f32,
 }
 
+/// Highest zoom the positional radii follow (the retail zoom range ends at 2.0).
+pub const MAX_RADII_ZOOM: f32 = 2.0;
+
 /// Zoom-dependent `(min_radius, max_radius)` for positional SFX (`Game.exe` `0x5b2f30`) **[obs]**.
 pub fn sfx_radii_for_zoom(zoom: f32) -> (f32, f32) {
-    let z = zoom.max(0.25);
+    // The original zooms within `0.5..=2.0`; past 2.0 the linear formula collapses the radii
+    // (to `(1, 2)` px at 4.0), so the engine's extra zoom keeps the 2.0 radii **[eng]**.
+    let z = zoom.clamp(0.25, MAX_RADII_ZOOM);
     let (r0, r1) = if z < 1.0 {
         let t = 1.0 - 2.0 * z;
         (360.0 + 120.0 * t, 1200.0 + 400.0 * t)
@@ -63,7 +68,9 @@ pub fn sfx_radii_for_zoom(zoom: f32) -> (f32, f32) {
 
 /// Zoom-dependent `(min_radius, max_radius)` for positional actor barks/comments (`Game.exe` `0x5b2f30`) **[obs]**.
 pub fn bark_radii_for_zoom(zoom: f32) -> (f32, f32) {
-    let z = zoom.max(0.25);
+    // The original zooms within `0.5..=2.0`; past 2.0 the linear formula collapses the radii
+    // (to `(1, 2)` px at 4.0), so the engine's extra zoom keeps the 2.0 radii **[eng]**.
+    let z = zoom.clamp(0.25, MAX_RADII_ZOOM);
     let (r0, r1) = if z < 1.0 {
         let t = 1.0 - 2.0 * z;
         (360.0 + 120.0 * t, 960.0 + 320.0 * t)
@@ -116,7 +123,7 @@ pub fn attenuate_2d_with_vols(
 
     // FUN_005b2560: zero pan inside r0, linear ramp across [r0, r1], clamped to +/-1.
     let ax = dx.abs();
-    let pan = if ax < r0 {
+    let pan = if dx == 0.0 || ax < r0 {
         0.0
     } else if r1 <= r0 || ax >= r1 {
         if dx < 0.0 { -1.0 } else { 1.0 }
@@ -131,6 +138,18 @@ pub fn attenuate_2d_with_vols(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn radii_hold_past_retail_zoom_and_centered_sources_stay_centered() {
+        for z in [2.5, 3.0, 4.0] {
+            assert_eq!(sfx_radii_for_zoom(z), sfx_radii_for_zoom(2.0));
+            assert_eq!(bark_radii_for_zoom(z), bark_radii_for_zoom(2.0));
+        }
+        assert!(sfx_radii_for_zoom(4.0).1 >= 400.0);
+        // Zero radii: a source right at the camera x is centred, not hard right.
+        assert_eq!(attenuate_2d((100.0, 100.0), (100.0, 300.0), 0.0, 0.0).pan, 0.0);
+        assert_eq!(attenuate_2d((100.0, 100.0), (90.0, 100.0), 0.0, 0.0).pan, -1.0);
+    }
 
     #[test]
     fn attenuation_and_pan_behavior() {

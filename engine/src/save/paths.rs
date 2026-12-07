@@ -336,11 +336,17 @@ impl ProfileStore {
         if self.profiles.len() >= MAX_PROFILES {
             bail!("maximum of {MAX_PROFILES} player profiles reached");
         }
-        let id = self.next_id;
-        self.next_id = self.next_id.saturating_add(1);
+        // Never reuse an ID whose `Profile_%03i` folder already exists on disk (e.g. orphaned by a
+        // lost `profiles.toml`): attaching a new profile to it would clobber, and a later delete
+        // would destroy, someone else's campaign and saves.
+        let mut id = self.next_id.max(next_free_profile_id(profiles_root));
+        while self.profiles.iter().any(|p| p.id == id) || profiles_root.join(profile_folder_name(id)).exists() {
+            id = id.checked_add(1).context("profile IDs exhausted")?;
+        }
         let dir = profiles_root.join(profile_folder_name(id));
         std::fs::create_dir_all(&dir)
             .with_context(|| format!("creating profile folder {}", dir.display()))?;
+        self.next_id = id.saturating_add(1);
         let profile = PlayerProfile::new(id, name, difficulty);
         let diff_str = match profile.difficulty {
             0 => "easy",
@@ -352,7 +358,8 @@ impl ProfileStore {
             "# robinhood-rs settings\nversion = {}\ndifficulty = \"{diff_str}\"\n",
             crate::save::SETTINGS_VERSION
         );
-        let _ = write_atomic(&dir.join("settings.toml"), initial_settings.as_bytes());
+        write_atomic(&dir.join("settings.toml"), initial_settings.as_bytes())
+            .with_context(|| format!("writing {}", dir.join("settings.toml").display()))?;
         self.profiles.push(profile);
         self.active_id = id;
         Ok(self.profiles.last().unwrap())
@@ -417,13 +424,19 @@ impl ProfileStore {
 
     /// Load profiles from `index_path`, or create the default `"Anonymous"` profile (`Profile_000`)
     /// and migrate any legacy root `campaign.toml`, `saves/`, and `settings.toml` into it.
+    ///
+    /// Never loses user data: an unreadable (or newer-version) `profiles.toml` is backed up to
+    /// `profiles.toml.bak[.N]` before being replaced, existing `Profile_%03i` folders are recovered
+    /// as profiles, and `next_id` is always kept above every existing folder. If the legacy
+    /// migration fails, `profiles.toml` is not written so the migration is retried next launch.
     pub fn load_or_create_in(
         index_path: &Path,
         profiles_root: &Path,
         legacy_data_dir: Option<&Path>,
         legacy_config_dir: Option<&Path>,
     ) -> Result<Self> {
-        if index_path.exists() {
+        let index_existed = index_path.exists();
+        if index_existed {
             match std::fs::read_to_string(index_path).and_then(|t| {
                 decode_profiles(&t).map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))
             }) {
@@ -431,20 +444,57 @@ impl ProfileStore {
                     if !store.profiles.iter().any(|p| p.id == store.active_id) {
                         store.active_id = store.profiles[0].id;
                     }
+                    store.next_id = store.next_id.max(next_free_profile_id(profiles_root));
                     return Ok(store);
                 }
                 Ok(_) => {}
                 Err(e) => {
-                    eprintln!("warning: profiles ({}): {e}; recreating default profile", index_path.display());
+                    eprintln!("warning: profiles ({}): {e}; rebuilding from profile folders", index_path.display());
                 }
             }
+            let backup = backup_path_for(index_path);
+            std::fs::copy(index_path, &backup).with_context(|| {
+                format!("backing up {} to {}", index_path.display(), backup.display())
+            })?;
+            eprintln!("warning: previous profiles index kept as {}", backup.display());
         }
-        let store = Self::default();
-        let p0 = profiles_root.join(profile_folder_name(0));
-        std::fs::create_dir_all(&p0)?;
-        migrate_legacy_profile(&p0, legacy_data_dir, legacy_config_dir);
+
+        let mut store = Self::recover_from_folders(profiles_root);
+        if store.profiles.is_empty() {
+            store = Self::default();
+        }
+        // Run (or resume) the legacy migration on a first launch (no index yet) or into a fresh
+        // Profile_000; after a lost index an existing Profile_000 may hold progress the player
+        // deliberately changed since.
+        if store.profiles.iter().any(|p| p.id == 0) {
+            let p0 = profiles_root.join(profile_folder_name(0));
+            let p0_existed = p0.is_dir();
+            std::fs::create_dir_all(&p0)
+                .with_context(|| format!("creating profile folder {}", p0.display()))?;
+            if !index_existed || !p0_existed {
+                migrate_legacy_profile(&p0, legacy_data_dir, legacy_config_dir)?;
+            }
+        }
+        store.next_id = store.next_id.max(next_free_profile_id(profiles_root));
         store.save_to(index_path)?;
         Ok(store)
+    }
+
+    /// Rebuild a store from the existing `Profile_%03i` folders in `profiles_root` (names are lost
+    /// with the index, so recovered profiles get placeholder names). Empty if there are none.
+    fn recover_from_folders(profiles_root: &Path) -> Self {
+        let mut ids = existing_profile_ids(profiles_root);
+        ids.sort_unstable();
+        let profiles: Vec<PlayerProfile> = ids
+            .iter()
+            .map(|&id| {
+                let name = if id == 0 { DEFAULT_PROFILE_NAME.to_string() } else { format!("Player {id}") };
+                PlayerProfile::new(id, name, 1)
+            })
+            .collect();
+        let active_id = profiles.first().map_or(0, |p| p.id);
+        let next_id = ids.last().map_or(1, |m| m.saturating_add(1));
+        Self { next_id, active_id, profiles }
     }
 
     pub fn save_to(&self, index_path: &Path) -> Result<()> {
@@ -476,41 +526,87 @@ impl ProfileStore {
     }
 }
 
+/// IDs of every `Profile_%03i` folder present in `profiles_root`.
+fn existing_profile_ids(profiles_root: &Path) -> Vec<u32> {
+    let Ok(rd) = std::fs::read_dir(profiles_root) else {
+        return Vec::new();
+    };
+    rd.flatten()
+        .filter(|e| e.path().is_dir())
+        .filter_map(|e| {
+            let name = e.file_name();
+            let digits = name.to_str()?.strip_prefix("Profile_")?;
+            if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+                return None;
+            }
+            digits.parse().ok()
+        })
+        .collect()
+}
+
+/// Smallest ID strictly above every existing `Profile_%03i` folder (`0` when there are none).
+fn next_free_profile_id(profiles_root: &Path) -> u32 {
+    existing_profile_ids(profiles_root).into_iter().map(|id| id.saturating_add(1)).max().unwrap_or(0)
+}
+
+/// First unused `<index>.bak`, `<index>.bak.1`, ... next to `index_path`.
+fn backup_path_for(index_path: &Path) -> PathBuf {
+    let base = index_path.as_os_str().to_owned();
+    let mut n = 0u32;
+    loop {
+        let mut name = base.clone();
+        if n == 0 {
+            name.push(".bak");
+        } else {
+            name.push(format!(".bak.{n}"));
+        }
+        let candidate = PathBuf::from(name);
+        if !candidate.exists() {
+            return candidate;
+        }
+        n += 1;
+    }
+}
+
 /// Copy any pre-profiles `campaign.toml`, `saves/*`, and `settings.toml` into `Profile_000/`.
+///
+/// Idempotent and per-file: only files missing from the profile are copied, so an interrupted
+/// migration resumes on the next launch. Any copy failure is returned.
 fn migrate_legacy_profile(
     profile_dir: &Path,
     legacy_data_dir: Option<&Path>,
     legacy_config_dir: Option<&Path>,
-) {
-    if let Some(cfg) = legacy_config_dir {
-        let src = cfg.join("settings.toml");
-        let dst = profile_dir.join("settings.toml");
-        if src.exists() && !dst.exists() {
-            let _ = std::fs::copy(&src, &dst);
+) -> Result<()> {
+    fn copy_missing(src: &Path, dst: &Path) -> Result<()> {
+        if src.is_file() && !dst.exists() {
+            std::fs::copy(src, dst)
+                .with_context(|| format!("migrating {} to {}", src.display(), dst.display()))?;
         }
+        Ok(())
+    }
+    if let Some(cfg) = legacy_config_dir {
+        copy_missing(&cfg.join("settings.toml"), &profile_dir.join("settings.toml"))?;
     }
     if let Some(data) = legacy_data_dir {
-        let src_camp = data.join("campaign.toml");
-        let dst_camp = profile_dir.join("campaign.toml");
-        if src_camp.exists() && !dst_camp.exists() {
-            let _ = std::fs::copy(&src_camp, &dst_camp);
-        }
+        copy_missing(&data.join("campaign.toml"), &profile_dir.join("campaign.toml"))?;
         let src_saves = data.join("saves");
-        let dst_saves = profile_dir.join("saves");
-        if src_saves.is_dir() && !dst_saves.exists()
-            && std::fs::create_dir_all(&dst_saves).is_ok()
-            && let Ok(rd) = std::fs::read_dir(&src_saves)
-        {
-            for entry in rd.flatten() {
-                let p = entry.path();
+        if src_saves.is_dir() {
+            let dst_saves = profile_dir.join("saves");
+            std::fs::create_dir_all(&dst_saves)
+                .with_context(|| format!("creating {}", dst_saves.display()))?;
+            let rd = std::fs::read_dir(&src_saves)
+                .with_context(|| format!("reading {}", src_saves.display()))?;
+            for entry in rd {
+                let p = entry.with_context(|| format!("reading {}", src_saves.display()))?.path();
                 if p.is_file()
                     && let Some(name) = p.file_name()
                 {
-                    let _ = std::fs::copy(&p, dst_saves.join(name));
+                    copy_missing(&p, &dst_saves.join(name))?;
                 }
             }
         }
     }
+    Ok(())
 }
 
 pub fn encode_profiles(store: &ProfileStore) -> String {
@@ -545,6 +641,28 @@ pub fn encode_profiles(store: &ProfileStore) -> String {
     out
 }
 
+/// Strip a trailing `#` comment, ignoring `#` inside double-quoted (backslash-escaped) strings.
+fn strip_toml_comment(line: &str) -> &str {
+    let mut in_str = false;
+    let mut escaped = false;
+    for (i, c) in line.char_indices() {
+        if in_str {
+            if escaped {
+                escaped = false;
+            } else if c == '\\' {
+                escaped = true;
+            } else if c == '"' {
+                in_str = false;
+            }
+        } else if c == '"' {
+            in_str = true;
+        } else if c == '#' {
+            return &line[..i];
+        }
+    }
+    line
+}
+
 pub fn decode_profiles(text: &str) -> Result<ProfileStore> {
     let mut next_id = 0u32;
     let mut active_id = 0u32;
@@ -552,7 +670,7 @@ pub fn decode_profiles(text: &str) -> Result<ProfileStore> {
     let mut cur: Option<PlayerProfile> = None;
 
     for (line_no, raw) in text.lines().enumerate() {
-        let line = raw.split('#').next().unwrap_or("").trim();
+        let line = strip_toml_comment(raw).trim();
         if line.is_empty() {
             continue;
         }

@@ -195,7 +195,7 @@ fn main() -> Result<()> {
         println!("{}", names.join("\n"));
         return Ok(());
     }
-    let bank = SpriteBank::open_game(&gd)?;
+    let bank = SpriteBank::open_game_shared(&gd)?;
     match (&args.screenshot, &args.ui) {
         (Some(out), None) => {
             let Some(mission) = args.mission.as_deref() else { bail!("{USAGE}") };
@@ -1224,7 +1224,13 @@ impl<'tc, C> Session<'tc, C> {
                 }
                 _ => {}
             },
-            Event::KeyDown { keycode: Some(Keycode::Space), repeat: false, .. } => {
+            // Built-in Space (pause / Shift = QuickActions) and Tab (walk overlay) only while the
+            // key is not rebound to another action, which then wins below.
+            Event::KeyDown { keycode: Some(Keycode::Space), scancode, repeat: false, .. }
+                if scancode
+                    .and_then(|sc| bindings.action_for(sc))
+                    .is_none_or(|a| a == BindAction::StartQuickActions) =>
+            {
                 if add {
                     self.start_quick_tap(now_ms);
                 } else {
@@ -1233,7 +1239,9 @@ impl<'tc, C> Session<'tc, C> {
                 }
                 return None;
             }
-            Event::KeyDown { keycode: Some(Keycode::Tab), repeat: false, .. } => {
+            Event::KeyDown { keycode: Some(Keycode::Tab), scancode, repeat: false, .. }
+                if scancode.and_then(|sc| bindings.action_for(sc)).is_none() =>
+            {
                 self.hud.show_walk_overlay = !self.hud.show_walk_overlay;
                 return None;
             }
@@ -1904,6 +1912,9 @@ fn reload_active_profile(
     dbg.opts.transparent_shadows = settings.transparent_shadows;
     dbg.opts.alpha_fov = settings.alpha_fov;
     flow.replace_campaign(load_campaign(gd, seed));
+    if let Some(p) = profile_store.active() {
+        flow.seed_campaign_totals(p.score, p.duration_secs);
+    }
     sync_difficulty(flow, settings.difficulty);
     if let Some(c) = flow.campaign.as_ref() {
         let (sc, sp, dur) = flow.campaign_profile_stats();
@@ -1953,7 +1964,12 @@ fn stop_level_audio(a: &mut rhviewer::audio::Audio) {
 fn run_game(args: &Args, gd: &Gd, bank: &SpriteBank) -> Result<()> {
     let sdl = sdl3::init()?;
     let video = sdl.video()?;
-    let window = video.window("Robin Hood: The Legend of Sherwood", args.size.0, args.size.1).resizable().position_centered().build()?;
+    let mut window = video.window("Robin Hood: The Legend of Sherwood", args.size.0, args.size.1).resizable().position_centered().build()?;
+    // The HUD is laid out for the original's 800x600 minimum; narrower windows would let the
+    // top-left and top-right controls collide.
+    if let Err(e) = window.set_minimum_size(800, 600) {
+        eprintln!("warning: window minimum size: {e}");
+    }
     let mut canvas = window.into_canvas();
     // SAFETY: plain FFI call on a live renderer.
     unsafe { sdl3::sys::render::SDL_SetRenderVSync(canvas.raw(), 1) };
@@ -1970,6 +1986,9 @@ fn run_game(args: &Args, gd: &Gd, bank: &SpriteBank) -> Result<()> {
     let mut audio = rhviewer::audio::Audio::with_sdl(&sdl, gd).map_err(|e| eprintln!("warning: audio disabled: {e:#}")).ok();
     apply_settings(&menu.settings, audio.as_mut());
     let mut flow = GameFlow::new(load_campaign(gd, args.seed));
+    if let Some(p) = profile_store.active() {
+        flow.seed_campaign_totals(p.score, p.duration_secs);
+    }
     sync_difficulty(&mut flow, menu.settings.difficulty);
     flow.cinematics = !args.no_cinematics;
     menu.has_campaign_progress = flow.campaign.as_ref().is_some_and(|c| c.has_progress());
@@ -2480,18 +2499,20 @@ fn run_game(args: &Args, gd: &Gd, bank: &SpriteBank) -> Result<()> {
                 // Arrow-key / keyset scrolling (Shift = faster, keeps working while paused).
                 let fast = if ks.is_scancode_pressed(Scancode::LShift) || ks.is_scancode_pressed(Scancode::RShift) { 3.0 } else { 1.0 };
                 let step = 700.0 * fast * dt as f32 / s.cam.zoom;
+                // Arrows / keypad scroll as a fallback only while not bound to another action.
+                let free = |sc: Scancode| ks.is_scancode_pressed(sc) && active_bindings.action_for(sc).is_none();
                 let right = active_bindings.is_pressed(&ks, BindAction::ScrollRight)
-                    || ks.is_scancode_pressed(Scancode::Right)
-                    || ks.is_scancode_pressed(Scancode::Kp6);
+                    || free(Scancode::Right)
+                    || free(Scancode::Kp6);
                 let left = active_bindings.is_pressed(&ks, BindAction::ScrollLeft)
-                    || ks.is_scancode_pressed(Scancode::Left)
-                    || ks.is_scancode_pressed(Scancode::Kp4);
+                    || free(Scancode::Left)
+                    || free(Scancode::Kp4);
                 let down = active_bindings.is_pressed(&ks, BindAction::ScrollDown)
-                    || ks.is_scancode_pressed(Scancode::Down)
-                    || ks.is_scancode_pressed(Scancode::Kp2);
+                    || free(Scancode::Down)
+                    || free(Scancode::Kp2);
                 let up = active_bindings.is_pressed(&ks, BindAction::ScrollUp)
-                    || ks.is_scancode_pressed(Scancode::Up)
-                    || ks.is_scancode_pressed(Scancode::Kp8);
+                    || free(Scancode::Up)
+                    || free(Scancode::Kp8);
                 s.cam.x += step * (right as i32 - left as i32) as f32;
                 s.cam.y += step * (down as i32 - up as i32) as f32;
                 if !dbg.frozen && !s.paused {
@@ -3549,6 +3570,20 @@ mod tests {
         assert!(s.hud.show_walk_overlay);
         s.handle_event(&key_ev(Keycode::Tab, Scancode::Tab, Mod::empty()), &sys, &mut dbg, Mod::empty(), 0, (1280, 720), &bindings);
         assert!(!s.hud.show_walk_overlay);
+
+        // Space / Tab rebound to gameplay actions fire those actions instead of pause / overlay.
+        let mut slots = InputBindings::preset_diks(rhviewer::ui::KeySet::Default1);
+        InputBindings::rebind_slot(&mut slots, BindAction::UnselectAll.slot(), Scancode::Space);
+        InputBindings::rebind_slot(&mut slots, BindAction::SelectAll.slot(), Scancode::Tab);
+        let custom = InputBindings::from_dik_slots(&slots);
+        s.hud.show_walk_overlay = false;
+        s.sel.heroes.clear();
+        s.handle_event(&key_ev(Keycode::Tab, Scancode::Tab, Mod::empty()), &sys, &mut dbg, Mod::empty(), 0, (1280, 720), &custom);
+        assert!(!s.hud.show_walk_overlay, "rebound Tab must not toggle the overlay");
+        assert!(!s.sel.heroes.is_empty(), "rebound Tab selects all");
+        s.handle_event(&key_ev(Keycode::Space, Scancode::Space, Mod::empty()), &sys, &mut dbg, Mod::empty(), 0, (1280, 720), &custom);
+        assert!(!s.paused, "rebound Space must not pause");
+        assert!(s.sel.heroes.is_empty(), "rebound Space unselects all");
 
         // Esc closes the pathing and enemy-vision overlays before deselecting or pausing.
         s.sel.heroes = s.scene.heroes();

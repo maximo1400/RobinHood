@@ -228,6 +228,13 @@ impl GameFlow {
         (self.campaign_total_score, spared_pct, self.campaign_total_duration_secs)
     }
 
+    /// Seed the running campaign score / play-time totals from the active player profile, so a
+    /// new session keeps accumulating instead of regressing the profile's stored totals.
+    pub fn seed_campaign_totals(&mut self, score: i32, duration_secs: u32) {
+        self.campaign_total_score = score.max(0);
+        self.campaign_total_duration_secs = duration_secs;
+    }
+
     /// Replace the loaded campaign (used when switching or creating a player profile).
     pub fn replace_campaign(&mut self, campaign: Option<Campaign>) {
         self.campaign = campaign;
@@ -1407,7 +1414,11 @@ pub fn on_body(scene: &Scene, i: usize, p: (f32, f32), tick: u64) -> bool {
             Some(_) => true,
         };
     }
-    if !crate::scene::sprite_contains_point(s, &scene.frame_sizes, p, tick, crate::scene::PICK_TOLERANCE) {
+    // No pixel bank: fall back to the frame rectangle (when the `.dic` sizes are known) and the
+    // feet-anchored body box.
+    if !scene.frame_sizes.is_empty()
+        && !crate::scene::sprite_contains_point(s, &scene.frame_sizes, p, tick, crate::scene::PICK_TOLERANCE)
+    {
         return false;
     }
     let lying = pick_tier(scene, i) == 1;
@@ -2537,6 +2548,34 @@ mod tests {
             assert!(on_body(&scene, v, at(k), 0), "a blipped element picks on its shadow");
             scene.blip_rhs = blip_rhs;
         }
+    }
+
+    /// Without a pixel bank the pick falls back to the frame rectangle and the feet-anchored body
+    /// box, and the frame sizes still come from the `.dic` index (shared bank reused across loads).
+    #[test]
+    fn cursor_pick_falls_back_without_sprite_bank() {
+        let Some(gd) = crate::gamedata::test_game_data() else {
+            return;
+        };
+        let mut scene = Scene::load(&gd, "H01_Lin_VL").unwrap();
+        let again = Scene::load(&gd, "H01_Lin_VL").unwrap();
+        assert!(std::rc::Rc::ptr_eq(scene.bank.as_ref().unwrap(), again.bank.as_ref().unwrap()), "bank not shared");
+        let mut npcs: Vec<usize> = scene.actions.npcs.keys().copied().collect();
+        npcs.sort_unstable();
+        let v = npcs.into_iter().find(|&v| !scene.sprites[v].hidden).unwrap();
+        let f = scene.feet_of(v);
+        let p = (f.0, f.1 - 20.0);
+        scene.bank = None;
+        assert!(on_body(&scene, v, p, 0), "frame-rect + body-box fallback");
+        assert_eq!(pick_character(&scene, p, 0), Some(v));
+        // No frame sizes either (no `.dic`): the body box alone still picks.
+        scene.frame_sizes.clear();
+        assert!(on_body(&scene, v, p, 0), "body-box fallback with no frame sizes");
+        assert!(!on_body(&scene, v, (f.0 + 200.0, f.1), 0));
+        // The `.dic`-only fallback agrees with the bank's frame sizes.
+        let dic = gd.read(&["DATA", "robinhood.dic"]).unwrap();
+        let dims = crate::formats::bank::SpriteBank::frame_dimensions(&dic).unwrap();
+        assert_eq!(dims, again.frame_sizes);
     }
 
     #[test]
