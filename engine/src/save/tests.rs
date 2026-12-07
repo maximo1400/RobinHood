@@ -43,6 +43,8 @@ fn settings_round_trip() {
         comments_frequency: 7,
         transparent_shadows: false,
         alpha_fov: false,
+        background_animations: false,
+        effect_animations: false,
         display_outlines: true,
         auto_continue_melee: false,
         upscale_mode: crate::render::UpscaleMode::Sharp2x,
@@ -59,6 +61,8 @@ fn settings_round_trip() {
     assert_eq!(loaded.comments_frequency, orig.comments_frequency);
     assert_eq!(loaded.transparent_shadows, orig.transparent_shadows);
     assert_eq!(loaded.alpha_fov, orig.alpha_fov);
+    assert_eq!(loaded.background_animations, orig.background_animations);
+    assert_eq!(loaded.effect_animations, orig.effect_animations);
     assert_eq!(loaded.display_outlines, orig.display_outlines);
     assert_eq!(loaded.auto_continue_melee, orig.auto_continue_melee);
     assert_eq!(loaded.upscale_mode, orig.upscale_mode);
@@ -77,6 +81,23 @@ fn settings_round_trip() {
     assert!((v3.comments_volume - 0.4).abs() < 1e-4);
     assert_eq!(v3.comments_frequency, 3);
     assert!(!v3.has_custom_keys());
+
+    // v4 -> v5: a version-4 file (no animation keys) loads with both animation toggles on and
+    // keeps its other options; re-encoding writes version 5 and round-trips the toggles.
+    let v4 = decode_settings(
+        "version = 4\nfx_volume = 0.25\nalpha_fov = false\nkey_set = \"default2\"\neffect_animations = false\n",
+    )
+    .unwrap();
+    assert!(v4.background_animations && v4.effect_animations);
+    assert!((v4.fx_volume - 0.25).abs() < 1e-4);
+    assert!(!v4.alpha_fov);
+    assert_eq!(v4.key_set, KeySet::Default2);
+    let mut v5 = v4.clone();
+    v5.effect_animations = false;
+    let text = encode_settings(&v5);
+    assert!(text.contains(&format!("version = {SETTINGS_VERSION}")) && SETTINGS_VERSION == 5);
+    let back = decode_settings(&text).unwrap();
+    assert!(back.background_animations && !back.effect_animations);
 
     // Unsupported future version is rejected.
     assert!(decode_settings("version = 999\n").is_err());

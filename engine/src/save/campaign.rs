@@ -23,7 +23,9 @@ use anyhow::{Context, Result, bail};
 use std::collections::BTreeMap;
 use std::path::Path;
 
-pub const CAMPAIGN_VERSION: u32 = 4;
+/// Version 5: band members' `exp` are absolute levels seeded from `profile.cpf` (`0x51d480`); older
+/// files counted named heroes' trained levels from 0 and are migrated by adding the profile base.
+pub const CAMPAIGN_VERSION: u32 = 5;
 
 /// Serializable snapshot of [`Campaign`] progression.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -210,6 +212,16 @@ impl CampaignProgress {
                 c.band = band;
             }
             c.lost = self.lost.iter().filter_map(|s| parse_member(s)).collect();
+            if self.version < 5 {
+                // Named heroes joined at `[0, 0]` before version 5; Merry Men got absolute levels
+                // from #241, so only heroes take the profile base **[eng]**.
+                let base: Vec<[i32; 2]> = c.band.iter().chain(&c.lost).map(|m| c.base_experience(m.profile)).collect();
+                for (m, b) in c.band.iter_mut().chain(c.lost.iter_mut()).zip(base) {
+                    if m.is_hero() {
+                        m.exp = [(m.exp[0] + b[0]).min(100), (m.exp[1] + b[1]).min(100)];
+                    }
+                }
+            }
             c.team = self.team.iter().copied().filter(|&b| b < c.band.len()).collect();
             c.values = self.values.clone();
             c.current_over = self.current_over;
@@ -639,10 +651,10 @@ mod tests {
         c.production[ProductionKind::Nets.index()].reserve_full = true;
 
         let encoded = encode_campaign(&CampaignProgress::from_campaign(&c));
-        assert!(encoded.contains("version = 4"));
+        assert!(encoded.contains("version = 5"));
         assert!(encoded.contains("[production]"));
         let decoded = decode_campaign(&encoded).unwrap();
-        assert_eq!(decoded.version, 4);
+        assert_eq!(decoded.version, 5);
 
         let mut back = Campaign::load(&gd, 99).unwrap();
         decoded.apply_to(&mut back);
@@ -660,7 +672,10 @@ mod tests {
         let mut migrated = Campaign::load(&gd, 1).unwrap();
         p3.apply_to(&mut migrated);
         assert_eq!(migrated.band.len(), 2);
-        assert_eq!(migrated.band[0].exp, [12, 34]);
+        // Robin's v3 levels count from 0: the profile base (combat 20, archery 100) is added.
+        assert_eq!(migrated.band[0].exp, [32, 100]);
+        // A Merry Man's levels were absolute (#241) and stay.
+        assert_eq!(migrated.band[1].exp, [5, 0]);
         assert_eq!(migrated.band[0].exp_progress, [0, 0]);
         assert_eq!(migrated.band[0].ammo, None);
         assert_eq!(migrated.band[1].health, 80);

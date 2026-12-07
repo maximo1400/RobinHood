@@ -59,6 +59,7 @@ Serialized by `FUN_0051ec40` / `FUN_0051ece0` (`RHkeyconfig.cpp`):
 - Switching to `Default 1` (`0x540540`) or `Default 2` (`0x540590`) saves any pending custom edits back into `profile+0x3c` first; clicking `User defined` (`0x540650`) restores `profile+0x3c`; clicking `OK` (`0x5405e0`) commits to `profile+0x34` (and `profile+0x3c` if modified) and saves the profiles archive (`0x55e160`).
 - **Reserved keys (`FUN_005ce660`, `0x5ce660..0x5ce6a8`):** 10 DIK codes are rejected with `TEXT[234]` `"Reserved!"`:
   `0x01` (`Escape`), `0x44` (`F10`), `0x46` (`ScrollLock`), `0x57` (`F11`), `0x9c` (`KpEnter`), `0xb7` (`PrintScreen`), `0xc7` (`Home`), `0xdb` (`LWin`), `0xdc` (`RWin`), `0xdd` (`Apps`).
+- **`F11` = cheat console** **[bin]**: `F11` opens the cheat console (`FUN_005138b0`). While locked, the pointer must be over an enabled Kneel button (`notes/hud-menus.md` §7). `rhviewer` handles it in `Session::console_event` before the bindings, so `F11` cannot be bound.
 - **Conflict resolution (`0x5cec03..0x5cec34`):** assigning a key already bound to another slot clears the previous slot to `0` (`TEXT[233]` `"Empty!"`).
 
 ## 4. `rhviewer` Integration (`engine/src/input/`, `save/settings.rs`, `ui/menu.rs`) **[inf+eng]**

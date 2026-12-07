@@ -26,6 +26,7 @@ use rhviewer::script::host::{Outcome, UiEvent};
 use rhviewer::text::{Popups, Popup, TextRenderer, TextSystem, mission_to_red_code};
 use rhviewer::ui::assets::menu_text;
 use rhviewer::ui::campaign_map::{self, MapHit, TeamHit};
+use rhviewer::ui::console::{self, Console, ConsoleInput, ConsoleKey};
 use rhviewer::ui::loading::{self, LoadingScreen, LoadingTexture};
 use rhviewer::ui::{Hud, Menu, MenuScreen, MenuSettings, SaveLoadMode, UiAction, UiTextures};
 
@@ -340,6 +341,8 @@ struct Session<'tc, C> {
     pending_lucky_notices: VecDeque<String>,
     /// `(hero_sprite, pos)` queued for PC bark `E19` (`0x13`, `FUN_004a05a0` `0x4a05c8`).
     pending_clover_barks: Vec<(usize, (f32, f32))>,
+    /// Cheat console (`F11` over the Kneel button, `ui::console`); modal: the mission is frozen.
+    console: Console,
 }
 
 impl<'tc, C> Session<'tc, C> {
@@ -390,6 +393,8 @@ impl<'tc, C> Session<'tc, C> {
         let mut renderer = SceneRenderer::new(creator, bank, &scene)?;
         renderer.outlines = settings.display_outlines;
         renderer.transparent_shadows = settings.transparent_shadows;
+        scene.background_animations = settings.background_animations;
+        scene.effect_animations = settings.effect_animations;
         renderer.set_upscale_mode(settings.upscale_mode)?;
         let mut hud = Hud::new(gd, sys, &scene)?;
         hud.set_view_size(view.0, view.1);
@@ -449,6 +454,7 @@ impl<'tc, C> Session<'tc, C> {
             known_lucky,
             pending_lucky_notices: VecDeque::new(),
             pending_clover_barks: Vec::new(),
+            console: Console::new(),
         };
         s.sync_scene_campaign_money();
         s.sync_hud(sys);
@@ -496,6 +502,8 @@ impl<'tc, C> Session<'tc, C> {
         let mut renderer = SceneRenderer::new(creator, bank, &scene)?;
         renderer.outlines = settings.display_outlines;
         renderer.transparent_shadows = settings.transparent_shadows;
+        scene.background_animations = settings.background_animations;
+        scene.effect_animations = settings.effect_animations;
         renderer.set_upscale_mode(settings.upscale_mode)?;
         let mut hud = Hud::new(gd, sys, &scene)?;
         hud.set_view_size(view.0, view.1);
@@ -553,6 +561,7 @@ impl<'tc, C> Session<'tc, C> {
             known_lucky,
             pending_lucky_notices: VecDeque::new(),
             pending_clover_barks: Vec::new(),
+            console: Console::new(),
         };
         s.sync_scene_campaign_money();
         s.sync_hud(sys);
@@ -836,12 +845,18 @@ impl<'tc, C> Session<'tc, C> {
             }
         }
         self.gameplay_audio.flush(audio);
+        // Radio report bark end (`FUN_00418c40` flag 0x100 -> event 0x3b, `ai/radio.rs`).
+        self.scene.ai.bark_end_feedback = true;
+        for sprite in self.gameplay_audio.drain_bark_ends(audio) {
+            self.scene.ai.radio_bark_ended(sprite, self.sim_tick);
+        }
     }
 
     fn discard_audio(&mut self) {
         self.pending_ui_events.clear();
         self.pending_clover_barks.clear();
         self.gameplay_audio.discard_pending();
+        self.scene.ai.bark_end_feedback = false;
     }
 
     /// Script victory check, else the party being down.
@@ -853,6 +868,8 @@ impl<'tc, C> Session<'tc, C> {
     fn apply_graphics_settings(&mut self, s: &MenuSettings) {
         self.renderer.outlines = s.display_outlines;
         self.renderer.transparent_shadows = s.transparent_shadows;
+        self.scene.background_animations = s.background_animations;
+        self.scene.effect_animations = s.effect_animations;
         self.alpha_fov = s.alpha_fov;
         self.scene.actions.auto_continue_melee = s.auto_continue_melee;
         if let Err(e) = self.renderer.set_upscale_mode(s.upscale_mode) {
@@ -1114,6 +1131,42 @@ impl<'tc, C> Session<'tc, C> {
                 eprintln!("{}: {e}", self.scene.sprites[h].label);
             }
         }
+    }
+
+    /// Cheat console input (`FUN_005138b0` / `FUN_0045bc80`): `F11` with the pointer over the
+    /// Kneel button and a character selected opens it; while open it takes every key. Returns
+    /// `true` when the event was the console's.
+    fn console_event(&mut self, ev: &Event, flow: &mut GameFlow, dbg: &mut Debug) -> bool {
+        let Event::KeyDown { keycode: Some(k), .. } = *ev else {
+            return self.console.is_open() && matches!(ev, Event::KeyUp { .. } | Event::TextInput { .. });
+        };
+        if !self.console.is_open() {
+            if k == Keycode::F11 && !self.popup_open() && self.hud.kneel_hovered() && !self.sel.heroes.is_empty() {
+                self.console.open();
+                return true;
+            }
+            return false;
+        }
+        let Some(key) = ConsoleKey::from_keycode(k) else { return true };
+        if let ConsoleInput::Execute(line) = self.console.key(key) {
+            let in_hq = flow.in_hq();
+            let mission = flow.mission.clone();
+            let campaign = if flow.in_campaign { flow.campaign.as_mut() } else { None };
+            let mut ctx = console::CheatCtx {
+                scene: &mut self.scene,
+                script: self.script.as_mut(),
+                campaign,
+                mission: mission.as_deref(),
+                in_hq,
+                obstacles: &mut dbg.opts.overlay,
+            };
+            let r = console::execute(&line, &mut ctx);
+            if r.campaign_changed {
+                flow.campaign_dirty = true;
+            }
+            self.console.show(&r);
+        }
+        true
     }
 
     /// One input event while playing: the HUD first, then the map. Returns actions for the game
@@ -1835,6 +1888,7 @@ impl<'tc, C> Session<'tc, C> {
         if hud {
             self.hud.set_view_size(view.0, view.1);
             self.hud.draw(canvas, tex, tr, sys, &self.cam, ui_tick)?;
+            self.console.draw(canvas)?;
         }
         // #262 ScreenEffect: fade to black and back over `n` frames (Game.exe 0x57bff0).
         if let Some((t0, n)) = self.script.as_ref().and_then(|rt| rt.host.screen_effect)
@@ -2151,7 +2205,8 @@ fn run_game(args: &Args, gd: &Gd, bank: &SpriteBank) -> Result<()> {
                     flow.open_map();
                 }
                 State::Playing => {
-                    if let Some(s) = session.as_mut()
+                    if session.as_mut().is_some_and(|s| s.console_event(&ev, &mut flow, &mut dbg)) {
+                    } else if let Some(s) = session.as_mut()
                         && let Some(a) = s.handle_event(&ev, &sys, &mut dbg, keyboard.mod_state(), start.elapsed().as_millis() as u64, view, &active_bindings)
                     {
                         pending.push(flow.on_ui(&a));
@@ -2495,7 +2550,7 @@ fn run_game(args: &Args, gd: &Gd, bank: &SpriteBank) -> Result<()> {
             let ks = events.keyboard_state();
             s.fov_held = active_bindings.is_pressed(&ks, BindAction::DisplayFov);
             s.shift_held = ks.is_scancode_pressed(Scancode::LShift) || ks.is_scancode_pressed(Scancode::RShift);
-            if !s.popup_open() {
+            if !s.popup_open() && !s.console.is_open() {
                 // Arrow-key / keyset scrolling (Shift = faster, keeps working while paused).
                 let fast = if ks.is_scancode_pressed(Scancode::LShift) || ks.is_scancode_pressed(Scancode::RShift) { 3.0 } else { 1.0 };
                 let step = 700.0 * fast * dt as f32 / s.cam.zoom;

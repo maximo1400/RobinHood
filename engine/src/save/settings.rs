@@ -11,7 +11,8 @@ use std::path::Path;
 /// 2: the WASD key set became the default; version-1 files are migrated to it.
 /// 3: added `comments_volume` and `comments_frequency` (`RHSoundConfig+0x06/+0x08`).
 /// 4: added `KeySet::UserDefined` and `[custom_keys]` (`RHKeyConfig` per-slot DIK bindings).
-pub const SETTINGS_VERSION: u32 = 4;
+/// 5: added `background_animations` and `effect_animations` (`RHGraphicConfig+0x00/+0x03`).
+pub const SETTINGS_VERSION: u32 = 5;
 
 /// Serialize [`MenuSettings`] to a human-readable TOML string.
 pub fn encode_settings(s: &MenuSettings) -> String {
@@ -41,6 +42,8 @@ pub fn encode_settings(s: &MenuSettings) -> String {
          comments_frequency = {}\n\
          transparent_shadows = {}\n\
          alpha_fov = {}\n\
+         background_animations = {}\n\
+         effect_animations = {}\n\
          display_outlines = {}\n\
          auto_continue_melee = {}\n\
          upscale_mode = \"{upscale_mode}\"\n\
@@ -53,6 +56,8 @@ pub fn encode_settings(s: &MenuSettings) -> String {
         s.comments_frequency.min(MAX_COMMENTS_FREQUENCY),
         s.transparent_shadows,
         s.alpha_fov,
+        s.background_animations,
+        s.effect_animations,
         s.display_outlines,
         s.auto_continue_melee,
     );
@@ -152,6 +157,12 @@ pub fn decode_settings(text: &str) -> Result<MenuSettings> {
             "alpha_fov" => {
                 out.alpha_fov = parse_bool(val, line_no + 1, "alpha_fov")?;
             }
+            "background_animations" => {
+                out.background_animations = parse_bool(val, line_no + 1, "background_animations")?;
+            }
+            "effect_animations" => {
+                out.effect_animations = parse_bool(val, line_no + 1, "effect_animations")?;
+            }
             "display_outlines" => {
                 out.display_outlines = parse_bool(val, line_no + 1, "display_outlines")?;
             }
@@ -190,6 +201,12 @@ pub fn decode_settings(text: &str) -> Result<MenuSettings> {
     // by the player, so move them to WASD camera keys.
     if version.unwrap_or(1) < 2 && out.key_set == KeySet::Default1 {
         out.key_set = KeySet::Wasd;
+    }
+    // Version-4 (and older) files predate the animation toggles: both stay on (the original's
+    // `RHGraphicConfig` defaults), whatever a stray hand-edited key says.
+    if version.unwrap_or(1) < 5 {
+        out.background_animations = true;
+        out.effect_animations = true;
     }
     Ok(out)
 }

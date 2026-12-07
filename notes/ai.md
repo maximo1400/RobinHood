@@ -177,7 +177,9 @@ Round 12 re-check of the whole chain against Game.exe (all **[C]** unless marked
   riders) then:
   - target posture (`sprite+0x8c`) 10 = crouched → `× 0.5` and **return** (no movement factor);
   - else movement state `+0x144`: {2, 8, 0xe} ×3 (walk), {3, 9} ×20 (run), {4, 5, 6} ×2 (bow
-    stance), {7, 10, 11} ×1.5, else ×1. `FUN_0046bcf0` is called with 1 at 82 sites: 1 = idle.
+    stance), {7, 10, 11} ×1.5 (sword stance standing / fighting), else ×1 [bin, re-checked WP-3].
+    `FUN_0046bcf0` is called with 1 at 82 sites: 1 = idle. Engine: `perception::movement_vis_mult`
+    (sword stance = `HitPosture::Sword` anims, anims 52..54, or a hero in a melee lock **[inf]**).
 - Thresholds:
   - `EVENT-VIEW` (`FUN_00488b80` case 0) when `meter ≥ 1000`, or when `FUN_004887a0(k)` and
     `sum ≠ 0`; then the meter is reset to 0. `FUN_004887a0(0)` for an enemy observer is
@@ -382,7 +384,7 @@ Code: `ai/mod.rs` `perceive_items` / `behave_items`; `actions/items.rs`.
   - Engine: guards see an ale (visibility > 0, checked every 4 ticks **[inf]**) → (2, 0x35), 60 ticks → walk → verify ground distance ≤ 40 px (`CONTACT`; if unreachable, resume) → `npc_drink` (anim 165, `NpcEffect::Drink` at the key frame) → (2, 0x37) → resume. Gone on arrival → (2, 0x38), 30 ticks. Drunk += profile `+0x50` (`Npc::ale_drunk`, capped at 100) **[C]**. Consumed/recycled prop sprites are cleared from `Npc::known` (`Ai::forget_known` / `prune_known`) so guards notice subsequent ales/coins reusing the same sprite. Speech lines not played.
   - **Drunkenness effects (`+0x4c0`)** **[C]**:
     - Sight cone (`FUN_00486fa0`, `0x4877ed..0x487973`): 4-oscillator range & half-angle shrinkage/wobble (wired in `Ai::view`).
-    - Ranged skill (`vfunc +0x128` = `0x4a5ba0`, called at `0x42af45`, `0x431d2c`, `0x47be5d`): `effective_skill = floor(skill · (1 − 0.01 · drunk))`, lengthening aim time and reducing hit chance. Engine approximates with slower ranged reload `RELOAD_TICKS + drunk · RELOAD_TICKS / 100` **[inf]**.
+    - Ranged skill (`vfunc +0x128` = `0x4a5ba0`, called at `0x42af45`, `0x431d2c`, `0x47be5d`): `effective_skill = floor(skill · (1 − 0.01 · drunk))`, lengthening aim time and reducing hit chance (`0x47be5d` feeds `FUN_004500c0`; wired in `Scene::arrow_scatter` via `Scene::ranged_skill`). Engine also keeps the slower ranged reload `RELOAD_TICKS + drunk · RELOAD_TICKS / 100` **[inf]**.
     - Melee strikes (`vfunc +0x158` = `0x4701a0`; `FUN_00485240` `0x485373`/`0x4853bd`, `FUN_00485590` `0x4855f4`): rejects strike slots `0..=6` when `drunk > [80, 50, 0, 20, 20, 0, 0, 80, 80][slot]`, bypasses skill cap on wide sweeps 7/8 and adds `+500` score when `drunk > 0` (wired in `Ai::chase`).
     - Walk anim & lateral stagger (`0x4a3040` order `6` at `0x4a348a`; `0x4a44d0` loop `0x4a4597..0x4a4911`) **[C]**:
       - Soldier order `6` (`WALK`) plays anim `0x8f` (`143`, 22 frames / 22 ticks, present on 56/57 soldier `.rhs` files) when alert/weapon-ready `[+0xa2c] != 0`, and checks `drunk > 0` at `0x4a34de` (alert) and `0x4a3565` (calm) to call `0x4a4a40` (slower turn throttle).
@@ -625,10 +627,23 @@ around him and sends them searching. Rank is `profile.cpf` section 4 `+0x58` (0 
 - **Instructions**: `0x64` drops members out of `0x6a..0x6c`, waits while any is still coming, then
   `0x67` (timer 10) → `0x68` facing the point (bark `0x44`, or `0x45` for kind 3) → on anim end each member
   gets `0x26` and searches `FUN_0043a220(point, 300, 0x10 | 2 if officer–point > 100, 666)`; officer
-  `0x69` 30 ticks → duty. Kind 3 adds `0x40` and spreads points along the missing man's route **[not
-  modelled]**.
+  `0x69` 30 ticks → duty. Only the **first** member keeps flag 2 (`and 0xfffd` at `0x428e13`) [bin].
+  Kind 3 adds `0x40`; when the missing man (`+0x2a4`) has a route (`+0x50c`), every member gets flag 2
+  and point `idx` of his `+0x4cc` list (`FUN_0042c730` count `n`, `FUN_0042c830` short x/y/area/layer),
+  `idx` starting at 0 and advancing by `step = (n − 1) / (count − 1)` (0 for one member) mod `n`
+  (`0x428d1b..0x428e0c`) [bin]. Engine: `radio::spread_route_targets`; the missing man is found by
+  `missing_comrade_route` and `+0x4cc` is read as his `RAIL` **[inf]**.
+- **Radio barks (WP-3) [bin]**: `0x60` report start `FUN_00418c40(bark, 0x102)` via jump table
+  `0x42c64c` on kind: 0/1 → `0x0f`, 2/4 → `0x0d`, 3 → `0x10`, 5 → `0x0e`, > 5 (6) → no bark; timer
+  150 (`0x429625`); `0x102` = interrupt `0x02` + `0x100` "post `0x3b` at bark end". `0x61` (event 7 /
+  `0x3e`) → bark `0x11` flags 0, then `FUN_004130b0(point)` (`0x42977d`). Officer group call
+  `0x43` flags 0 (`0x43bf61`); `0x68` → `0x44` (`0x45` for kind 3) flags 0 (`0x428bcd`). Engine:
+  `Ai::radio_barks` → `GameplayAudio` (step 2c); `GameplayAudio::drain_bark_ends` feeds
+  `Ai::radio_bark_ended` (`main.rs` sets `Ai::bark_end_feedback`), so with audio `0x60` ends on the
+  bark end or 150 ticks like the original; headless runs keep the fixed 30 ticks **[eng]**. A bark
+  that cannot start (out of range) is reported as ended at once **[unk: original]**.
 - Round 29 **[bin]**: 0x7a → 0x60 plays the bark (flags 0x102, timer 150) and ends on its end (event 0x3b) or the timer, sending 0x29 to the officer; the officer's 0x61 / 0x68 turn (element 0x1a) and point (element 0x77 = anim **206**, `FUN_0048d1b0`) and act on its DONE; 0x64 (gather) has no time limit. Engine: `Scene::npc_point` (`radio::POINT_ANIM`), ended on the anim; report 30 ticks stands in for the bark **[inf]**;
-  a group that does not gather in 400 ticks is instructed anyway; barks are not emitted.
+  a group that does not gather in 400 ticks is instructed anyway; barks: see *Radio barks* above.
 
 ### P2-5: the missing search variants **[C]**
 
@@ -676,3 +691,12 @@ around him and sends them searching. Rank is `profile.cpf` section 4 `+0x58` (0 
   long-distance `H05_Lin_EC` routes still on their first finite `Wait`/`Bend` timer at tick 1500).
 
 
+
+### NLIP archery paths and the archer AI (WP-3) **[inf]**
+- Sector class 0x84 (`FUN_0057f360`) [bin]: `+0x5c` point vector, `+0x7c` first shooting point index
+  (−1 if none), `+0x7e` last, `+0x80` count; a shooting point at either end of the path logs
+  "Archery path with shooting point". The runtime consumer of these fields was not found **[unk]**.
+- Engine: a ranged soldier whose target stands inside an `NLIP` polygon walks to the cheapest free
+  shooting point (`BushSystem::shooting_points_for_target`, cost = ground distance + 100/layer, ≤ 450)
+  and shoots from there; from a point on another layer its range is 600 instead of 400
+  (`ai::RANGED_VANTAGE_MAX`). All constants **[inf]**.

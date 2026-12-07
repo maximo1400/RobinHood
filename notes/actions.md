@@ -254,6 +254,25 @@ Arrow [bin]:
 - Physics `FUN_004b44b0`: gravity −0.801 per tick if flag `+0x160` is set, else −7.209.
 - Trajectory solver `FUN_004b4260`.
 - Hit chance `FUN_004500c0(skill, dist)` from a table. On a miss the aim point is jittered by ±2.
+- **Hit roll & miss scatter (`0x47be4e..0x47bf48`, in `FUN_0047bb60`)** [bin]: `chance =
+  FUN_004500c0(shooter vfunc +0x128, ftol(3D dist))`; `rand() % 100 + 1 <= chance` hits (no change).
+  Otherwise three `rand() % 5 − 2` (z, y, x for `0x5df4f0`) are scaled by `1.0 − 0.01 ·
+  archery_level` (`[0x67749c] = 1.0`, `[0x677b6c] = 0.01`; level = experience `[+0x1c4]+0x10`) and
+  added to the launch velocity returned by `FUN_004b4260` (`v = Δ · 0.5 / (steps + 1)`, applied every
+  2 ticks), so the landing moves by `δ · ticks / 2`. PC vfunc `+0x128` = `0x48f9c0` (profile `+0x36`,
+  static): Robin (skill 100, archery 100) never scatters. Engine: `Scene::arrow_scatter`; the vertical
+  part only moves the end height, hit test stays the 15 px ground radius [eng].
+- **Experience objects (actor `+0x1c4`, vtable `0x6790bc`)** [bin]: `[combat, archery]` progress
+  `+0x4/+0xc`, level `+0x8/+0x10`. PCs: `0x51d480` (section 3 `+0x38` / `+0x36`), and in a campaign
+  `+0x1c4` *is* the band member (`0x55bc90` → `0x51d480`; also PC `+0x600`). Soldiers: `0x51d4b0`
+  (section 4 `+0x3e` / `+0x3c`, `0x4a20d9`). Add = vfunc `+0xc8` (PC `0x49fc80`, others `0x485200`
+  → `FUN_0051d4e0`); a PC level change scores `AddCampaignValue(2, 100)` (`0x49fcbb`). The levels do
+  **not** feed vfunc `+0x124/+0x128` (static profile reads); their only readers are the arrow scatter
+  (`0x47bee9`), the melee award (`0x47e89b`) and the HUD gauges (`0x51df00`).
+- **In-mission XP** [bin]: arrow kill (`0x473995..0x4739af`, victim `vfunc +0x48` = `0x470160`:
+  `health <= 0`) → shooter `+0xc8(1, 20)`; sword blow with damage (`0x5c1dd0 > 0`) leaving the victim
+  at `health <= 0` (`0x47e875..0x47e8d1`) → attacker `+0xc8(0, 20 + max(0, victim − attacker combat
+  level))`. Engine: `Actions::add_experience`, `stats::Experience`.
 - **Arrow hit callback (`0x4a68e0`, vtable `0x678288` `+0x78`)** [bin]: calls `ranged_profile->0x4502e0(is_arc)` (`profile.cpf` section 2, `FUN_00569f40` `0x56a0b4`: 4 × 81-byte records; file offset `+0x26` -> memory `[+0x02]` direct damage, file `+0x4f` -> memory `[+0x2a]` arc damage) and posts element `0x28` (`0x586160` -> `FUN_00472070` case `0x28` at `0x473976`). Direct damage: Robin `100` (record 0), Marian / MerryManA / MerryManBow `75` (record 1), enemy Archer `10` (record 2), enemy Crossbowman `20` (record 3). (The earlier round-5 note misidentified `FUN_004a6450` / `0x1c` — that is the **apple** hit callback posting `EVENT-APPLE`!)
 - A projectile that lands near an actor posts order 0x6c (108).
 - Sprite: `Characters/ACCESSORIES_Arrow.rhs`, object "ACCESSOIRES Fleche", anim 95, 16 directions × 9 frames.
@@ -355,7 +374,7 @@ Keyset1 (Level.res TEXT [151..178]):
 | bow range | 400 (Robin / Archer / Crossbowman), 250 (Marian / MerryManA / MerryManBow) | `profile.cpf` section 2 `FUN_004500a0` (`y_stretch = 1.33`, downhill `tan(0.3)` in `FUN_0047b8a0`) [bin + data] |
 | arrow flight & arc | direct: `1 + floor(d * 0.003)` steps (`4` ticks `<333.33`, `12` ticks `333..666`), `h = 0.001`; arc: `h = max(1, 0.1*d)`, `g = 0.9`, `2n+1` segs × 4 ticks | `FUN_0047bb60` (`0x47bd02` / `0x47bd5d`) + `FUN_004b4260` + `0x4b52b2` [bin] |
 | arrow hit radius | 15 px | `FUN_004b7b30` (`0x4b7e25`, `[0x6774e4] = 15.0f`) [bin] |
-| arrow aim | leads target; accuracy table `FUN_004500c0` parsed in `RangedProfile::hit_chance` | `[bin]` table; engine still fires accurately without miss jitter **[inf]** |
+| arrow aim | leads target; `FUN_004500c0` hit roll, miss scatter `(rand()%5−2)·(1−0.01·archery)` per velocity axis | `0x47be4e..0x47bf48` [bin]; `Scene::arrow_scatter` |
 | strike slack | 0 px | `FUN_00481ef0` (`0x482033..0x482072`) checks exact `[reach_min, reach_max]` [bin] |
 | noise radius: punch / hit cry | 70 | `FUN_0048cc20` type 7 (`vfunc +0x164` = `0x48ec70` at `0x48ed82`) [bin] |
 | noise radius: bowstring | 60 | no `FUN_0048cca0` in `FUN_0047bb60`; engine stand-in **[inf]** |

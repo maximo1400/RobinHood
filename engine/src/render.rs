@@ -727,11 +727,16 @@ pub fn draw_ko_stars<T: RenderTarget<Context = C>, C>(
     Ok(())
 }
 
-/// Outline colours (`+0x94`): soldiers red (`FUN_004a5c30`); script-customised allies green and
-/// others blue (`FUN_005788a0`). Which colour heroes/civilians/blipped NPCs get is **[inf]**.
+/// Outline colours (`+0x94`, set by the actor constructors) [bin]: soldiers red (`FUN_004a5c30`),
+/// purple for armoured soldiers (profile `+0x5c & 8`) and VIP civilians (`FUN_00470ce0` at
+/// `0x470574`); civilians blue (ctor `FUN_0046ffe0` `0x4700f7`); player characters green (ctor
+/// `FUN_0048f280` `0x48f62a`, called by the PC factory `0x4a109f`). Script overrides
+/// (`FUN_005788a0`) use the same green / red / blue. Allied soldiers drawn green is **[inf]**.
 const OUTLINE_ENEMY: u16 = occlusion::rgb565(0xff, 0, 0);
-const OUTLINE_ALLY: u16 = occlusion::rgb565(0xa5, 0xff, 0x52);
-const OUTLINE_OTHER: u16 = occlusion::rgb565(0, 0xbe, 0xff);
+const OUTLINE_PC: u16 = occlusion::rgb565(0xa5, 0xff, 0x52);
+const OUTLINE_ALLY: u16 = OUTLINE_PC;
+const OUTLINE_CIVILIAN: u16 = occlusion::rgb565(0, 0xbe, 0xff);
+const OUTLINE_SPECIAL: u16 = occlusion::rgb565(0x73, 0x28, 0xcb);
 const OUTLINE_BLIP: u16 = occlusion::rgb565(0x88, 0x88, 0x88);
 
 /// Recover each sprite's layer / element flag from the level and mission data (matched by position).
@@ -749,7 +754,9 @@ fn sprite_infos(scene: &Scene) -> Vec<SpriteInfo> {
     scene
         .sprites
         .iter()
-        .map(|s| {
+        .enumerate()
+        .map(|(i, s)| {
+            let npc = scene.actions.npcs.get(&i);
             let (style, layer, outline) = match s.kind {
                 SpriteKind::Element | SpriteKind::Patch => {
                     let st = if element_flag(s) != 0 { Style::ElementSoft } else { Style::ElementHard };
@@ -764,17 +771,20 @@ fn sprite_infos(scene: &Scene) -> Vec<SpriteInfo> {
                         .iter()
                         .find(|h| (h.x as i32, h.y as i32) == s.pos)
                         .map_or(0, |h| h.layer);
-                    (Style::Character, layer, OUTLINE_OTHER)
+                    (Style::Character, layer, OUTLINE_PC)
                 }
                 SpriteKind::Actor => {
                     let a = scene
                         .actors
                         .iter()
                         .find(|a| a.kind != ActorKind::Hero && a.kind != ActorKind::Target && (a.x as i32, a.y as i32) == s.pos);
+                    let special = npc.is_some_and(|n| n.armoured || n.vip_civilian);
                     let outline = match a {
-                        Some(a) if a.kind == ActorKind::Soldier && !a.ally => OUTLINE_ENEMY,
-                        Some(a) if a.ally => OUTLINE_ALLY,
-                        _ => OUTLINE_OTHER,
+                        Some(a) if a.kind == ActorKind::Pc => OUTLINE_PC,
+                        Some(a) if a.kind == ActorKind::Soldier && a.ally => OUTLINE_ALLY,
+                        _ if special => OUTLINE_SPECIAL,
+                        Some(a) if a.kind == ActorKind::Soldier => OUTLINE_ENEMY,
+                        _ => OUTLINE_CIVILIAN,
                     };
                     (Style::Character, a.map_or(0, |a| a.layer), outline)
                 }
@@ -1865,5 +1875,30 @@ mod tests {
         assert!(!t.sprites[hs].hidden, "149 plays first");
         t.world.step(5000, &mut t.sprites);
         assert!(t.sprites[hs].hidden, "no 150 and nothing painted: the element is hidden");
+    }
+
+    /// WP-4 / P3-2: outline colours follow the actor constructors (`+0x94`) [bin]: PCs green,
+    /// civilians blue, enemy soldiers red, armoured soldiers / VIP civilians purple.
+    #[test]
+    fn outline_colours_follow_actor_constructors() {
+        let Some(gd) = test_game_data() else { return };
+        let scene = Scene::load(&gd, "H01_Lin_VL").unwrap();
+        let infos = sprite_infos(&scene);
+        for h in scene.heroes() {
+            assert_eq!(infos[h].outline, OUTLINE_PC, "hero {h}");
+        }
+        for (&i, n) in &scene.actions.npcs {
+            let a = scene.actors.iter().find(|a| (a.x as i32, a.y as i32) == scene.sprites[i].pos && a.kind != ActorKind::Hero && a.kind != ActorKind::Target);
+            let Some(a) = a else { continue };
+            let want = match a.kind {
+                ActorKind::Pc => OUTLINE_PC,
+                ActorKind::Soldier if a.ally => OUTLINE_ALLY,
+                _ if n.armoured || n.vip_civilian => OUTLINE_SPECIAL,
+                ActorKind::Soldier => OUTLINE_ENEMY,
+                _ => OUTLINE_CIVILIAN,
+            };
+            assert_eq!(infos[i].outline, want, "sprite {i} {:?}", a.kind);
+        }
+        assert!(infos.iter().any(|x| x.outline == OUTLINE_ENEMY));
     }
 }

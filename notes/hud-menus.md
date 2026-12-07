@@ -103,7 +103,7 @@ Rendered with each entry's `(hot_x, hot_y)` offset anchored at `mouse_pos` and f
 - **Pause Menu (`MenuScreen::Pause`)**: Dark scrim over the live HUD/scene with centered `PIC 0x93` (`496×463`) scroll and `PIC 0x11b` (`422×3`) divider. Buttons (`BTTN 0xbe`): `[9]` `"Continue"`, `[10]` `"Load"`, `[11]` `"Save"`, `[12]` `"Options"`, `[13]` `"Restart"`, `[14]` `"Quit"`.
 - **Options Menu (`MenuScreen::Options`)**: Standalone renders over `PIC 0xba` (`1024×512` Sherwood Forest backdrop stretched to viewport); Pause-originated renders dimmed over Pause. Uses vertical 3-sliced `PIC 0xa2` (`496 px` wide, stretched to `568 px` tall).
   - Volume sliders (`SLID 0xc9`, `mask = 0x3f`): `s0` (`25×21`) left bracket, `s2` (`25×21`) right bracket, `s4` (`23×1`) wooden track rail (drawn 5px high between brackets), `s3` (`23×22`) normal knob, `s5` (`23×21`) active/hovered knob. Strings: `[56]` `"FX volume"`, `[58]` `"Music volume"`, `[57]` `"Dialogue volume"`.
-  - Graphics checkboxes (`RDO 0xd3`, `44×47`, `mask = 0x7e`): `s2`/`s5` unchecked (normal/hover), `s3`/`s4` checked (normal/hover), `s1` disabled. Strings: `[48]` `"Transparent shadows"` (`SceneRenderer::transparent_shadows` / `DrawOptions::transparent_shadows`), `[47]` `"Alpha field of vision"` (`ai::overlay::draw_with_alpha`), `[168]` `"Display outlines"` (`SceneRenderer::outlines`), plus `"Auto-continue melee"` (`Actions::auto_continue_melee`, default `true`). Filtering row (`UpscaleMode`): `"Nearest"`, `"Smooth"` (`Linear`, default), `"Sharp 2x"` (`Sharp2x`), applied live via `SceneRenderer::set_upscale_mode`. All options persist in `settings.toml` and apply live at startup, mission load, and `Command::ApplySettings`.
+  - Graphics checkboxes (`RDO 0xd3`, `44×47`, `mask = 0x7e`): `s2`/`s5` unchecked (normal/hover), `s3`/`s4` checked (normal/hover), `s1` disabled. Strings: `[48]` `"Transparent shadows"` (`SceneRenderer::transparent_shadows` / `DrawOptions::transparent_shadows`), `[47]` `"Alpha field of vision"` (`ai::overlay::draw_with_alpha`), `[168]` `"Display outlines"` (`SceneRenderer::outlines`), `[50]` `"Background animations"` / `[49]` `"Effect animations"` (`Scene::background_animations` / `effect_animations`, settings v5, see `notes/rendering.md`), plus `"Auto-continue melee"` (`Actions::auto_continue_melee`, default `true`). Filtering row (`UpscaleMode`): `"Nearest"`, `"Smooth"` (`Linear`, default), `"Sharp 2x"` (`Sharp2x`), applied live via `SceneRenderer::set_upscale_mode`. All options persist in `settings.toml` and apply live at startup, mission load, and `Command::ApplySettings`.
   - Difficulty presets (`[34]` `"Easy"`, `[35]` `"Medium"`, `[36]` `"Hard"`) and actions (`[15]` `"OK"`, `[16]` `"Cancel"`).
 - **Action slots & purse availability (`FUN_00456d20`)**: Hero action slots (`PICC 0xf3` / `PIC 0x11c..=0x127`) sit centered above each selected hero's portrait, one group per selected hero (playtest round 20; the original shows only the lead's **[inf]**). In campaign missions, Robin's purse (`Order::ThrowPurse`, item `4`) is disabled visually and refused on click/hotkey whenever `campaign.money + session_purse_delta < 50`, matching `FUN_00456d20` (`0x456d7f`: `[campaign+0x98] < 0x32`), while standalone (`!in_campaign`) missions keep it unrestricted.
 - **Action panel layout (round 20)** **[inf]**: slots are drawn 1.25× native (`50×62`, 4 px gap) when every selected hero's group fits in one row between `x = 168` and `W − 48`, else native `40×50` with a 2 px gap. Groups (`Hud::slot_groups`) are centred over their portrait, pushed right so they never overlap (14 px apart) and shifted left if the row would leave the screen; with several groups each gets a dark plate (gold border for the lead). Counted items show `count/max`, `max` = the profile's starting ammo (`PcStats::ammo`, e.g. `12/12` arrows). Clicking a slot emits `UiAction::ArmHeroSlot(hero, slot)`: that hero moves to the front of the selection (so `Scene::armed_hero` fires with him) and the slot is armed / put away. Tooltips prefix the hero's name when several groups are shown.
@@ -120,6 +120,65 @@ Rendered with each entry's `(hot_x, hot_y)` offset anchored at `mouse_pos` and f
   - Stage labels live in `DEFAULT.RES TEXT 0x25` (`0x5233e5`): `[7]` `"Loading map"`, `[9]` `"Loading actors"`, `[12]` `"Loading 3D Elements"`, `[20]` `"Loading scripts"`, `[26]` `"Loading sound"`, `[28]` `"Loading bonus items"`; fallback `Level.res TEXT 0xf443b[262]` `"Please wait a moment…"` **[bin] / [data]**. Fonts (`manager.cfg`): `"Loading"` (`dialog.fnt`), `"Version"` (`tooltips.bfn`).
 - **End-of-mission debrief & statistics (`RHMissionStat.cpp` `0x54cf60..0x54e45b`, `0x528e00..0x52a340`, `ui/stats.rs`)**:
   - Two sequential modal screens (`0x529ab0`) centered on `DEFAULT.RES PIC 0x93` (`496×463`) with `"MissionTitle"` (`Title.bfn`) title `Level.res TEXT 0xf443b[24]` `"Mission won"` / `[25]` `"Mission lost"` (`0x52a300`) and `"Debrief"` (`Debrief.bfn`) body **[bin]**: page 1 shows the `.red` victory/defeat debrief text (`0x529e60`, `"Continue"` `TEXT[9]`), page 2 shows `RHMissionStat::BuildSummary` (`0x54e090`, `TEXT 0xf443b[73..=85]`: money raised, money in coffers/characters, lives spared, new men + `#232` joined PCs, Merry Men lost, allied soldiers lost, mission score, `HH:MM` duration from `0x5e2bf0`, plus campaign running totals `[79]/[81]/[83]` from `0x55d370`) **[bin]**. Engine uses `BTTN 0xbe` labeled buttons (`Next mission` / `Return to Sherwood`, `Retry`, `Main menu`) along `y = panel.y + 389` instead of retail icon buttons `0x91`/`0x116`/`0x115` **[eng]**.
+
+## 7. Cheat Console (`F11`, `ui/console.rs`)
+
+Decoded from `Game.exe` (round 31). Tags: **[bin]** read in the binary, **[inf]** inferred, **[eng]** engine choice.
+
+- **Object and tables** **[bin]**: the console lives at `game+0x10` (`FUN_0045ad00` builds it). It holds two command
+  tables of `{word count, words, help, handler}`: the developer table (`+0x5b8`, 66 commands from `FUN_0045b620`, e.g. `HELP`,
+  `WIN`, `HIGHLANDER`, `NUKE`, `HONOLULU`, `I AM THE WINNER`, with help strings) and the retail table (`+0x5d8`, 9 codes from
+  `FUN_0045b900`, no help). The codes are stored in upper case, so a plain-ASCII search for `goodluck` finds nothing.
+  `+0x5b6` (locked) starts at 1, and `FUN_00460600` then returns the retail table. Typing the line whose MD5 is
+  `8f986776f01f52c1225231ae93ab634f` (`0x6ac948`, MD5 via `FUN_005e1b20`) unlocks the developer table, printing
+  "Praised be His Name." (`FUN_0045c1a0`). The pass phrase is not one of the binary's strings and is still unknown, so the
+  engine has only the retail table.
+- **Opening** **[bin]**: `F11` (a reserved key, `notes/keys.md` §3) posts a HUD message that calls `FUN_005138b0` (`0x512879`).
+  While locked, the console opens only if the state of the Kneel toggle button (`BTTN 0x02`, `hud+0x1f7c`, state `+0x7c`
+  = `hud+0x1ff8`) is 5 or 8 (`0x5138da`). In `FUN_005167b0`, states 5 and 8 mean the mouse is over the button (unchecked or
+  checked); 6 and 9 are the same states without hover, and 7 and 10 are pressed. Hover is only set on an enabled button
+  (`+5`). The guide's "make sure one of your characters is standing" is therefore what keeps the Kneel button enabled
+  **[inf]**. Unlocked, the console opens anywhere. On opening it clears the window (`0x5ef390`), prints `"Enter Code:"`
+  (`0x6b0550`) when locked, and runs a **modal** key loop (`0x51393b..0x51395c`), so the game is frozen while it is open.
+  Engine: `Session::console_event` requires `Hud::kneel_hovered()` and a selected hero (the engine's Kneel button is
+  always enabled) **[inf]**. The simulation and camera scrolling stop while the console is open.
+- **Keys (`FUN_0045bc80`)** **[bin]**: printable characters are upper-cased (`toupper`) and inserted at the cursor;
+  Backspace, Delete, Left and Right edit the line. Up and Down walk a 10-line history ring (`+0x8b`, stride `0x84`, index
+  `+0x5b4`). Tab completes (`FUN_0045c3d0`; the engine cycles the retail codes starting with the typed prefix, **[inf]**).
+  Enter on an empty line closes the console. Otherwise Enter stores the line in the history and runs it. Afterwards the
+  console also closes when the mission has ended (`game+0x4a52..0x4a54`) or the command set `+0x684` (only `WIN`). The
+  original ignores Escape; the engine closes the console with it **[eng]**.
+- **Dispatch (`FUN_0045c1a0`, tokenizer `FUN_0045c360`)** **[bin]**: the line is split on single spaces (two spaces make
+  an empty word). The first entry whose words all match is called with `(argc, argv)`. An unknown line prints nothing.
+  Output goes to the console window (`FUN_005edae0` / `FUN_005ede40`).
+- **Look** **[bin + eng]**: GDI text, white (`0xffffff`) on black (`SetBkColor(0)`), in the console's fixed font ("Lucida
+  Sans Console" `0x6bba10`). Output lines scroll up; the input line is drawn with a cursor bar (`FUN_005ed740`). No
+  `DEFAULT.RES` resource is used. The engine draws a translucent black box at the top of the screen: 12 scrollback lines
+  plus the input line, in SDL's 8×8 debug font at 2× **[eng]**.
+- **Retail codes** (shared handler = the developer command name; every effect **[bin]** unless marked). No code toggles
+  except `PAM` and `EINSTEIN`.
+
+| Code | Handler | Effect | Console text |
+|---|---|---|---|
+| `GOODLUCK [n]` | `AMULETS` `0x45eaa0` | **Sets** clovers (campaign value 0, `FUN_004520e0(0, n)`) to `n` (`%u`), default **100**; above the pick-up cap of 10 | `Amulets [amount]`, `%u amulets added to the campaign.` |
+| `EINSTEIN` | `0x45e290` | Toggles the 3D-obstacle debug display (`game+0x4b36`). Engine: the F1 debug overlay, which draws the obstacles **[eng]** | `3D-obstacles displayed.` / `hidden.` |
+| `CASH [arg]` | `EZB` `0x45f0c0` | `FUN_00450b60(1, n)`: band money and mission "money raised" `+n`. `n` = **1000**; `HUNDRED` 100, `THOUSAND` 1000, `TENTHOUSAND` 10000, `HUNDREDTHOUSAND` 100000, else `%u`. `CENT`, shown in the help, is not recognised and adds 0 | `Money !`; with no argument also `Try also the following :` and four `CASH …` lines |
+| `IMMUNITY` | `HIGHLANDER` `0x45d840` | Sets `+0x496 = 1` on every PC (`game+0x4ccc`); never cleared. `+0x496` skips KO damage (`0x471e54`) and keeps health (`0x482203`). It is saved with the character (`0x479b84`) | `Friends invulnerable` |
+| `MERRYMAN` | `KOLKOZ` `0x4600b0` | `FUN_004524b0(0xffff)` on the campaign: a lost member returns (odd `rand`) or a random merry man joins (`Campaign::recruit`). Only the campaign band changes; nobody appears in the mission | `New member !` |
+| `PAM` | `PAMELA ANDERSON` `0x45dce0` | Toggles `DAT_006c07de`, saved by the AI serializer (`0x4148b0`). The soldier swordfight decision `FUN_0043db20` returns at `0x43e329`: no back-off and no strike choice. Engine: guards in `SWORDFIGHT` never pick a strike (`Ai::stupid_melee`) | `Pamela Anderson`, then `Soldiers are stupid !` / `smart !` |
+| `UNBLIP` | `UBIQUITY` `0x4600e0` | Every blipped (`+8`) human NPC (`type & 0xf == 4`: soldiers and civilians) gets vfunc `+0x34` (UnBlip): their full sprites show, not the blip silhouettes (`notes/world-objects.md`) | `Unblip !` |
+| `WINNER` | `WIN` `0x45cda0` | Does nothing in Sherwood (mission location `+0x3c == 8`). Otherwise: `+0x684 = 1` (closes the console). Money: `+= (stat+0x0c on characters − stat+0x04 raised) + stat+0x08 coffers`, i.e. all the money still in the level. Story missions also get their rescue: S01 Stuteley + "Paysan A/B/C", S02 Will, S03 Little John, S04 Tuck, S05 Marian, H07 "Paysan A/B/C". The "Paysan" are the merry men **[inf]**. Each active type-3 element with subtype `0x12` adds its `+0xae` to campaign value 3 (coats of arms; **not mapped** in the engine). Ends with `FUN_004e3220(1)` = victory | `Mission won !` |
+| `BINGO` | `FULLHOUSE` `0x45f050` | Every PC (`FUN_0057aa20`): all 3 action slots set to **999** (`FUN_0049f640`) | `Ammunition !` |
+
+- **The printed guide's `timeless` ("Stop time") does not exist** in Game.exe 1.1 (build 80557): no such string, in any
+  case or encoding. Its place in the retail table (2nd) holds `EINSTEIN`. The engine, like the original, does nothing
+  for `timeless`.
+- **Save/load** **[bin]**: `PAM` (`DAT_006c07de`) and `IMMUNITY` (`+0x496`) are saved by the original. Engine `.rhsav`
+  v16 saves `Ai::stupid_melee` after the radio state and `Actions::invulnerable` after the disguises. Clovers, money,
+  recruits and ammunition are ordinary saved state. `EINSTEIN` is a display toggle and is not saved.
+- **Tests**: `ui::console::tests` covers the tokenizer and table, the argument parsing, the keys and history, every code
+  on real missions (`H01_Lin_VL`, `S02_Lei_MP`, Sherwood), unblip, and the save round trip. `ai::tests::pam_cheat_stops_guard_strikes`
+  checks that a guard in contact strikes normally but never with `PAM`.
 
 ## 6. Open Questions
 

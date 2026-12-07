@@ -79,7 +79,10 @@ Outline variant (`FUN_005bc3c0`, option `+5`): for a covered pixel `x`, with `a 
 them is transparent, write the outline colour, else transparent. Only horizontal edges are outlined.
 Outline colours (`+0x94`): soldiers red RGB(255,0,0), or purple (0x73,0x28,0xcb) when
 `(*(a1c)+0x5c) & 8` (`FUN_004a5c30`); script overrides (`FUN_005788a0`): green (0xa5,0xff,0x52),
-red, blue (0,0xbe,0xff). Hero/civilian colours **[unk]** (engine uses blue). The engine exposes the
+red, blue (0,0xbe,0xff). Constructors [bin]: civilians blue (0,0xbe,0xff) (`FUN_0046ffe0` `0x4700f7`), VIP
+civilians purple (OILE read `0x470574` when `FUN_00470ce0`), PCs green (0xa5,0xff,0x52) (`FUN_0048f280`
+`0x48f62a`, from the PC factory `0x4a109f`); soldiers also set `+0x9a` yellow and `+0x9c` (0,0x78,0xff)
+**[unk: use]**. Engine `render::sprite_infos` (allied soldiers green **[inf]**). The engine exposes the
 option as `SceneRenderer::outlines` (default off, like the game's default).
 
 ## Shadows [obs]
@@ -276,10 +279,25 @@ reversed:
 ## Open questions
 - Mask flag bit 2 (0x04, present on most masks) — not read by any drawing code found; maybe used by the
   sector / sight code. Masks with only bit 2 (no front) are never used for characters.
-- `sprite+0x8c == 9` state that switches to mask modes 1/2 (probably climbing/ladders/walls), and
-  `level+0x3e9c`.
+- `sprite+0x8c == 9` state that switches to mask modes 1/2, and `level+0x3e9c`: posture 9 is set only by
+  human action 0x12c with `+0x148` (`0x477349`); no issuer of that action was found (the many
+  `push 0x12c` sites are KO = 300 via `vfunc +0xdc`) **[unk]**. Mask modes 1/2 stay unmodelled (WP-4).
 - ~~Whether TUPO/POUF patches toggle mask `+0`~~: yes, see *Cutaway patches* (`FUN_0054fe50`).
 - Is `sprite+0x24` exactly the feet for every actor (the frame offsets of some walking frames are large)?
 - BOOM targets: which draw path (tint/mask) they use; the engine gives them a translucent shadow only.
 - Hero / civilian outline colours; where the outline option is set in the UI.
 - `DAT_006c069b` (disables tint) and `DAT_006c0714` (50 % alpha characters).
+
+## Head point of riders (WP-4) [bin]
+`FUN_00478c20`: standing postures (1, 4, 5, 6, 9, 0xb, 0xe, 0xf, 0x15, 0x17, 0x18) add `z + 60` when
+`vfunc +0xf4` (rider) is true, else `z + 45`. Engine: `scene::HEAD_Z_RIDER`, `Scene::head_point` reads
+`NpcCombat::rider`. Posture 0x10 (`z + 85`) and 0x13 (40 px ahead, `z + 45`) are not modelled.
+
+## Options animation toggles (WP-4)
+`Level.res TEXT [49]` "Effect animations" and `[50]` "Background animations" (`[46]` "Special effects" is
+the section header) [obs]. `RHGraphicConfig` serializes 4 bytes in the order `+0, +1, +3, +2` then the
+resolution string `+4` (`0x51ba00`); the menu keeps a copy at `+0xdbc..+0xdbf` (`0x52d0d0`) [bin]; which
+byte is which toggle and what the renderer does with them is **[unk]**. Engine **[inf]**: FLIM elements
+from `*fx.rhs` files (`Linfx`, `notfx`, `Cr01fx`, …) are effects, other FLIM elements background; with
+the toggle off a map-clock loop (`anim_start == 0`) holds its first frame (`Scene::ambient_frozen`);
+script-driven animations, patches and characters always play. Persisted in `settings.toml` v5.

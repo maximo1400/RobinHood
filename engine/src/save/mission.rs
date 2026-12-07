@@ -21,7 +21,7 @@ use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 pub const SAVE_MAGIC: &[u8; 6] = b"RHSAV\0";
-pub const SAVE_VERSION: u16 = 14;
+pub const SAVE_VERSION: u16 = 16;
 
 /// Lightweight metadata stored in the uncompressed save header for slot listings.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -623,6 +623,8 @@ fn write_ai(w: &mut BinWriter, ai: &crate::ai::Ai) {
     });
     // Officer reports and bush checks (`crate::ai::radio`, `crate::ai::ambush`).
     ai.serialize_radio(w);
+    // Cheat PAM (`DAT_006c07de`, saved by `0x4148b0`).
+    w.bool(ai.stupid_melee);
 }
 
 fn read_ai(r: &mut BinReader<'_>, ai: &mut crate::ai::Ai) -> Result<()> {
@@ -689,6 +691,7 @@ fn read_ai(r: &mut BinReader<'_>, ai: &mut crate::ai::Ai) -> Result<()> {
     let seek_flags = r.vec(|r| Ok((r.usize()?, r.u16()?)))?;
     let seek_beggars = r.vec(|r| Ok((r.usize()?, r.vec(|r| r.usize())?)))?;
     ai.deserialize_radio(r)?;
+    ai.stupid_melee = r.bool()?;
     ai.rebuild_sprite_index();
     ai.restore_strike_fatigue(strike_fatigue);
     ai.restore_invisible(invisible);

@@ -23,7 +23,7 @@ use crate::formats::actors::ActorKind;
 use crate::nav::{NavMesh, Vec2};
 use crate::orders::Mover;
 use crate::scene::{Scene, SpriteKind};
-use perception::{CROUCH_VIS_MULT, EYE_RIDER, EYE_STANDING, HALF_ANGLE, Materials, Prism, TARGET_CROUCHED, TARGET_HEIGHT, View, Y_STRETCH};
+use perception::{EYE_RIDER, EYE_STANDING, HALF_ANGLE, Materials, Prism, TARGET_CROUCHED, TARGET_HEIGHT, View, Y_STRETCH};
 use rail::{Cmd, Cursor, Program, RailPoint};
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 
@@ -228,9 +228,6 @@ pub const PERCEPTION_LOOKOUT_MULT: f32 = 200.0;
 const SHADOW_FLAG: u32 = 1;
 /// Extra guard suspicion for a hero visibly carrying a body **[inf: not checked in Game.exe]**.
 const CARRY_SUSPICION_MULTIPLIER: f32 = 4.0;
-/// Visibility multiplier for a standing hero in bow stance (`FUN_00489680`: movement states
-/// `{4, 5, 6}` -> ×2) [C].
-const BOW_VIS_MULT: f32 = 2.0;
 /// Timer for `WONDERING-LOOKING-1` after `EVENT-WASP-AWAY` (`0x1b`, `FUN_0042c9c0` `0x42d91f`) [C].
 pub const WASP_AWAY_TICKS: u64 = 30;
 /// Starting sight range in view mode 8 after `EVENT-WASP-AWAY` (`FUN_00486f70` `0x486f77`: 5) [C].
@@ -264,6 +261,13 @@ pub const CONTACT: f32 = 40.0;
 /// Shooting distances of bow / crossbow soldiers **[inf]**.
 pub const RANGED_MIN: f32 = 70.0;
 pub const RANGED_MAX: f32 = 400.0;
+/// Extended bow range when firing from an elevated `NLIP` shooting point onto another layer
+/// (isometric screen-Y elevation offset adds ~150..200 px to ground `dist`) **[inf]**.
+pub const RANGED_VANTAGE_MAX: f32 = 600.0;
+/// Distance within which an archer counts as positioned on an `NLIP` shooting point **[inf]**.
+pub const ARCHERY_VANTAGE_ARRIVE: f32 = 24.0;
+/// Maximum travel cost (ground px + 100/layer) an archer walks to reach an `NLIP` vantage **[inf]**.
+pub const ARCHERY_VANTAGE_SEARCH: f32 = 450.0;
 /// Ticks between two shots of an NPC archer (load + aim) **[inf]**.
 pub const RELOAD_TICKS: u64 = 40;
 
@@ -424,6 +428,12 @@ pub struct Ai {
     pub range: f32,
     pub forest: bool,
     pub events: Vec<AiEvent>,
+    /// Transient radio/officer barks emitted on this tick (`0x0d..=0x11`, `0x43..=0x45`), cleared
+    /// at the start of every [`Ai::step`] and observed by `audio::triggers`.
+    pub radio_barks: Vec<radio::RadioBark>,
+    /// Set by the caller when an audio device forwards bark-end events (`radio_bark_ended`);
+    /// headless runs leave it false and `0x60` uses the fixed `radio::REPORT_TICKS` [eng].
+    pub bark_end_feedback: bool,
     rng: u32,
     sprite_npc: HashMap<usize, usize>,
     /// Per-NPC melee strike fatigue counters (`human +0x240`, 9 × u16: −10 per `FUN_00485240` call,
@@ -449,6 +459,10 @@ pub struct Ai {
     radio: BTreeMap<usize, radio::Radio>,
     /// Per-guard bush memory of `FUN_004387e0` (`ambush`, NPC index → bush → 0/1/2).
     ambush: BTreeMap<usize, BTreeMap<usize, u8>>,
+    /// Cheat `PAM` / `PAMELA ANDERSON` (`FUN_0045dce0`): global `DAT_006c07de` toggled, saved by the
+    /// `RHArtificialIntelligence` serializer (`0x4148b0`); when set, the soldier swordfight decision
+    /// `FUN_0043db20` stops at `0x43e329` (no back-off, no strike choice) **[bin]**.
+    pub stupid_melee: bool,
 }
 
 impl Default for Ai {
@@ -465,6 +479,8 @@ impl Default for Ai {
             range: RANGE_DAY,
             forest: false,
             events: Vec::new(),
+            radio_barks: Vec::new(),
+            bark_end_feedback: false,
             rng: 1,
             sprite_npc: HashMap::new(),
             strike_fatigue: HashMap::new(),
@@ -475,6 +491,7 @@ impl Default for Ai {
             seek_beggars: HashMap::new(),
             radio: BTreeMap::new(),
             ambush: BTreeMap::new(),
+            stupid_melee: false,
         }
     }
 }
@@ -848,6 +865,7 @@ impl Ai {
     /// One 40 ms tick, before the movers step (`tick` = the clock after this step).
     pub fn step(&mut self, scene: &mut Scene, tick: u64) {
         self.events.clear();
+        self.radio_barks.clear();
         // Restore drunk walk anim `143` back to `WALK` (`6`) before `Mover::step` so `Mover::step`
         // keeps advancing `frame` / `frame_tick` without resetting the cycle; `step_actions` swaps
         // the displayed anim/group back to `143` right after `Mover::step`.
@@ -994,26 +1012,13 @@ impl Ai {
                 let hs = &scene.sprites[h];
                 let mv = hs.motion.as_deref();
                 let crouched = scene.crouched(h);
+                let moving = mv.is_some_and(|m| m.is_moving());
                 let running = mv.is_some_and(|m| m.is_moving() && m.running);
                 // `FUN_00489680`: posture 10 (crouched) returns score × 0.5 before the movement
-                // switch; otherwise movement state `+0x144` {2,8,0xe} ×3, {3,9} ×20, {4,5,6} (bow
-                // stance) ×2, idle ×1 [C].
-                let bow_stance = matches!(
-                    hs.anim,
-                    crate::actions::ids::BOW_DRAW
-                        | crate::actions::ids::BOW_SHOOT
-                        | crate::actions::ids::BOW_PUT_AWAY
-                );
-                let mult = if crouched {
-                    CROUCH_VIS_MULT
-                } else {
-                    match mv {
-                        Some(m) if m.is_moving() && m.running => 20.0,
-                        Some(m) if m.is_moving() => 3.0,
-                        _ if bow_stance => BOW_VIS_MULT,
-                        _ => 1.0,
-                    }
-                };
+                // switch; otherwise movement/sub-posture `+0x144`: {2,8,0xe} ×3, {3,9} ×20,
+                // {4,5,6} (bow stance) ×2, {7,10,11} (sword stance) ×1.5, else ×1 [C].
+                let in_melee = scene.hero_melee_target(h).is_some();
+                let mult = perception::movement_vis_mult(crouched, moving, running, hs.anim, in_melee);
                 let hp_map = mv.map_or((hs.pos.0 as f32, hs.pos.1 as f32), |m| m.pos);
                 let h_layer = mv.map(|m| m.layer);
                 let bush = if !crouched && !running && scene.is_in_bush(hp_map, h_layer) && dist(me, hp_map) > 40.0 {
@@ -2151,9 +2156,35 @@ impl Ai {
         let drunk = scene.actions.npcs.get(&si).map_or(0, |npc| npc.drunk);
         let visible = self.npcs[i].lost == 0;
         let strikes = scene.strikes_against(si, h);
-        // Bow / crossbow soldiers shoot from range (`ATTACKING-BOW-AIMING/SHOOTING/LOADING`); one that is
-        // too close falls back once (`ARCHER-RETIRE-FROM-COMBAT`), then fights with the sword (or shoots if unarmed in melee).
-        if self.npcs[i].ranged && visible && d <= RANGED_MAX && (d > RANGED_MIN || (strikes.is_empty() && d > 25.0 && self.npcs[i].sub == sub::BOW_AIMING)) {
+        let my_layer = scene.sprites[si].motion.as_deref().map_or(0, |m| m.layer);
+        let at_vantage = self.npcs[i].ranged
+            && !scene.world.bushes.archery.is_empty()
+            && scene
+                .world
+                .bushes
+                .is_at_shooting_point(me, my_layer, hp, h_layer, ARCHERY_VANTAGE_ARRIVE);
+        let ranged_max = if at_vantage && h_layer.is_some_and(|l| l != my_layer) {
+            RANGED_VANTAGE_MAX
+        } else {
+            RANGED_MAX
+        };
+        // Bow / crossbow soldiers shoot from range (`ATTACKING-BOW-AIMING/SHOOTING/LOADING`); when
+        // `NLIP` archery vantage points cover the target, archers move to a shooting point first.
+        // One that is too close falls back once (`ARCHER-RETIRE-FROM-COMBAT`), then fights with the
+        // sword (or shoots if unarmed in melee).
+        if self.npcs[i].ranged
+            && visible
+            && d <= ranged_max
+            && (d > RANGED_MIN || (strikes.is_empty() && d > 25.0 && self.npcs[i].sub == sub::BOW_AIMING))
+        {
+            if !at_vantage
+                && d > RANGED_MIN
+                && !matches!(self.npcs[i].sub, sub::BOW_SHOOTING | sub::BOW_LOADING)
+                && self.try_move_to_vantage(scene, i, hp, h_layer, tick)
+            {
+                self.npcs[i].sub = sub::RUNNING_TO_ENEMY;
+                return;
+            }
             self.halt(scene, i);
             self.face_point(scene, i, hp);
             if tick >= self.npcs[i].next_act && scene.npc_shoot(si, h) {
@@ -2174,6 +2205,10 @@ impl Ai {
             return;
         }
         if self.npcs[i].ranged && d <= RANGED_MIN && self.npcs[i].sub != sub::ARCHER_RETIRE && self.npcs[i].sub != sub::SWORDFIGHT {
+            if self.try_move_to_vantage(scene, i, hp, h_layer, tick) {
+                self.npcs[i].sub = sub::ARCHER_RETIRE;
+                return;
+            }
             for step in [120.0, 80.0] {
                 let away = (me.0 + (me.0 - hp.0) / d.max(1.0) * step, me.1 + (me.1 - hp.1) / d.max(1.0) * step);
                 if self.go(scene, i, away, true) {
@@ -2297,7 +2332,8 @@ impl Ai {
             let waiting = self.turn_wait.contains_key(&si);
             // An opponent that is not fighting this soldier back: 90 % of ticks do nothing (`0x47dedf`) [C].
             let idle_tick = !fights_back && (self.next_rand() % 100) >= 10;
-            if tick >= self.npcs[i].next_act && !waiting && !idle_tick {
+            // Cheat PAM: `FUN_0043db20` returns at `0x43e329` before choosing a strike [bin].
+            if tick >= self.npcs[i].next_act && !waiting && !idle_tick && !self.stupid_melee {
                 if let Some(k) = self.pick_strike(scene, i, h, d, &strikes, &nearby_heroes, skill, drunk, hero_crouched) {
                     if scene.npc_strike(si, h, k) {
                         self.npcs[i].next_act = tick + 5 + (self.roll() as u64 % 20);
@@ -2315,6 +2351,28 @@ impl Ai {
         }
         self.npcs[i].contact = false;
         self.npcs[i].sub = sub::RUNNING_TO_ENEMY;
+        if self.npcs[i].ranged && !scene.world.bushes.archery.is_empty() {
+            let target = self.npcs[i].last_seen;
+            let layer = if visible { h_layer } else { None };
+            let vantage_lim = if layer.is_some_and(|l| l != my_layer) {
+                RANGED_VANTAGE_MAX
+            } else {
+                RANGED_MAX
+            };
+            if dist(me, target) <= vantage_lim
+                && scene
+                    .world
+                    .bushes
+                    .is_at_shooting_point(me, my_layer, target, layer, ARCHERY_VANTAGE_ARRIVE)
+            {
+                self.halt(scene, i);
+                self.face_point(scene, i, target);
+                return;
+            }
+            if self.try_move_to_vantage(scene, i, target, layer, tick) {
+                return;
+            }
+        }
         let repath_interval = if d < 150.0 { 4 } else { 8 };
         if tick >= self.npcs[i].next_repath || !self.moving(scene, i) {
             self.npcs[i].next_repath = tick + repath_interval;
@@ -2322,6 +2380,84 @@ impl Ai {
             let layer = if visible { h_layer } else { None };
             self.go_to(scene, i, target, layer, true);
         }
+    }
+
+    /// Move archer `i` toward an unoccupied `NLIP` shooting point covering `(target, target_layer)` **[inf]**.
+    fn try_move_to_vantage(
+        &mut self,
+        scene: &mut Scene,
+        i: usize,
+        target: Vec2,
+        target_layer: Option<u16>,
+        tick: u64,
+    ) -> bool {
+        if scene.world.bushes.archery.is_empty() {
+            return false;
+        }
+        let me = self.pos(scene, i);
+        let my_layer = scene.sprites[self.npcs[i].sprite]
+            .motion
+            .as_deref()
+            .map_or(0, |m| m.layer);
+        if self.moving(scene, i)
+            && tick < self.npcs[i].next_repath
+            && let Some(g) = self.npcs[i].goal
+            && scene
+                .world
+                .bushes
+                .is_at_shooting_point(g, my_layer, target, target_layer, 8.0)
+        {
+            return true;
+        }
+        let cands = scene.world.bushes.shooting_points_for_target(
+            me,
+            my_layer,
+            target,
+            target_layer,
+            RANGED_MIN,
+            RANGED_MAX,
+            RANGED_VANTAGE_MAX,
+            ARCHERY_VANTAGE_SEARCH,
+        );
+        if cands.is_empty() {
+            return false;
+        }
+        let other_archers: Vec<(Vec2, u16, Option<Vec2>)> = self
+            .npcs
+            .iter()
+            .enumerate()
+            .filter(|&(j, o)| {
+                j != i
+                    && o.ranged
+                    && !scene.sprites[o.sprite].hidden
+                    && !scene.npc_disabled(o.sprite)
+            })
+            .map(|(j, o)| {
+                let l = scene.sprites[o.sprite]
+                    .motion
+                    .as_deref()
+                    .map_or(0, |m| m.layer);
+                (self.pos(scene, j), l, o.goal)
+            })
+            .collect();
+        let occupied = |p: Vec2, layer: u16| -> bool {
+            other_archers.iter().any(|&(op, ol, og)| {
+                og.is_some_and(|g| dist(g, p) < 20.0) || (ol == layer && dist(op, p) < 20.0)
+            })
+        };
+        for pass in 0..2 {
+            for (_, pt) in &cands {
+                let p = (pt.x as f32, pt.y as f32);
+                if pass == 0 && occupied(p, pt.u) {
+                    continue;
+                }
+                if self.go_to(scene, i, p, Some(pt.u), true) && self.moving(scene, i) {
+                    self.npcs[i].next_repath = tick + 8;
+                    return true;
+                }
+            }
+        }
+        false
     }
 
     /// Melee strike selector modelled on `FUN_00485240` / `FUN_00485590` / `FUN_00482240` [C].
@@ -2593,22 +2729,59 @@ impl Ai {
         self.start_seek_search_with_flags(scene, i, at, radius, flags, tick);
     }
 
+    /// RAIL patrol index of the missing squad comrade for kind-3 (`REPORT_MISSING`) route spread.
+    fn missing_comrade_route(&self, scene: &Scene, i: usize) -> Option<usize> {
+        let last = self.npcs[i].last_seen;
+        let squad = &self.npcs[i].squad;
+        for &sj in self.npcs[i].known.iter().rev() {
+            if let Some(j) = self.npc_of(sj)
+                && squad.contains(&j)
+                && dist(self.npcs[j].home.0, last) <= 4.0
+                && let Some(p) = self.npcs[j].path
+            {
+                return Some(p);
+            }
+        }
+        squad
+            .iter()
+            .copied()
+            .find(|&j| dist(self.npcs[j].home.0, last) <= 4.0 && self.npcs[j].path.is_some())
+            .or_else(|| {
+                squad.iter().copied().find(|&j| {
+                    let sj = self.npcs[j].sprite;
+                    let gone = scene.actions.npcs.get(&sj).is_some_and(|n| n.carried_by.is_some())
+                        || scene.npc_disabled(sj)
+                        || scene.sprites[sj].hidden;
+                    gone && self.npcs[j].path.is_some()
+                })
+            })
+            .and_then(|j| self.npcs[j].path)
+    }
+
     /// `FUN_0043cec0` (`DETECTED-CHARLY`, a comrade is missing from his post): report kind 3 from
-    /// the guard's own spot — a soldier runs to an officer, an officer calls his group, anyone
-    /// else searches around himself, radius 400 (200 with profile `+0x5c & 0x10`), flags `0x42`
-    /// [C]. Flag `0x40` (spreading the searchers along the comrade's route) is not modelled.
+    /// the guard's own spot — a soldier runs to an officer, an officer calls his group (spreading
+    /// them along the missing comrade's `RAIL` route when present), anyone else searches around
+    /// himself, radius 400 (200 with profile `+0x5c & 0x10`), flags `0x42` [C].
     fn missing_comrade_search(&mut self, scene: &mut Scene, i: usize, tick: u64) {
         let si = self.npcs[i].sprite;
         let me = self.pos(scene, i);
+        let route = self.missing_comrade_route(scene, i);
         let reported = self.npcs[i].role == Role::Guard
             && match scene.soldier_ai_role(si) {
-                0 => self.report_to_officer(scene, i, me, radio::REPORT_MISSING, tick),
-                1 => self.officer_call_group(scene, i, me, radio::REPORT_MISSING, tick),
+                0 => self.report_to_officer_with_route(scene, i, me, radio::REPORT_MISSING, route, tick),
+                1 => self.officer_call_group_with_route(scene, i, me, radio::REPORT_MISSING, route, tick),
                 _ => false,
             };
         if !reported {
             let radius = scene.soldier_search_radius(si) * 4.0 / 3.0;
-            self.start_seek_search_with_flags(scene, i, me, radius, 0x40 | SEEK_FLAG_LOOK_DIRECTED, tick);
+            self.start_seek_search_with_flags(
+                scene,
+                i,
+                me,
+                radius,
+                radio::GROUP_MISSING_FLAG | SEEK_FLAG_LOOK_DIRECTED,
+                tick,
+            );
         }
     }
 

@@ -25,6 +25,49 @@ pub const TARGET_HEIGHT: f32 = 30.0;
 pub const TARGET_CROUCHED: f32 = 18.0;
 /// Visibility multiplier when crouched (`FUN_00489680`: target posture 10 -> x0.5) **[C]**.
 pub const CROUCH_VIS_MULT: f32 = 0.5;
+/// Visibility multiplier when standing in sword stance (`FUN_00489680`: sub-posture `+0x144` in
+/// `{7, 10, 11}` -> ×1.5; `notes/actions.md:210` decodes `7..11` as sword stance) **[C]**.
+pub const SWORD_VIS_MULT: f32 = 1.5;
+/// Visibility multiplier when standing in bow stance (`FUN_00489680`: `+0x144` in `{4, 5, 6}` -> ×2) **[C]**.
+pub const BOW_VIS_MULT: f32 = 2.0;
+/// Visibility multiplier when walking (`FUN_00489680`: `+0x144` in `{2, 8, 0xe}` -> ×3) **[C]**.
+pub const WALK_VIS_MULT: f32 = 3.0;
+/// Visibility multiplier when running (`FUN_00489680`: `+0x144` in `{3, 9}` -> ×20) **[C]**.
+pub const RUN_VIS_MULT: f32 = 20.0;
+
+/// Target posture / movement visibility multiplier from `FUN_00489680` **[C]**:
+/// - `sprite+0x8c == 10` (crouched): `×0.5` and return (no movement factor);
+/// - else `human+0x144` sub-posture:
+///   - `{3, 9}` (running, unarmed or sword stance): `×20.0`;
+///   - `{2, 8, 0xe}` (walking, unarmed / sword / shield): `×3.0`;
+///   - `{4, 5, 6}` (bow stance): `×2.0`;
+///   - `{7, 10, 11}` (sword stance stationary / fighting): `×1.5`;
+///   - else (idle): `×1.0`.
+///
+/// Mapping engine animations + `in_melee` to `{7, 10, 11}` (since the engine does not keep a raw
+/// `human+0x144` byte) is **[inf]**.
+pub fn movement_vis_mult(
+    crouched: bool,
+    moving: bool,
+    running: bool,
+    anim: u16,
+    in_melee: bool,
+) -> f32 {
+    if crouched {
+        return CROUCH_VIS_MULT;
+    }
+    if moving {
+        return if running { RUN_VIS_MULT } else { WALK_VIS_MULT };
+    }
+    use crate::actions::sword::HitPosture;
+    match HitPosture::from_anim(anim, false) {
+        HitPosture::Bow => BOW_VIS_MULT,
+        HitPosture::Sword => SWORD_VIS_MULT,
+        // Orders 52 (draw sword), 53 (sheathe sword), 54 (sword stance idle) or active melee lock.
+        _ if in_melee || matches!(anim, 52..=54) => SWORD_VIS_MULT,
+        _ => 1.0,
+    }
+}
 
 /// Plane z = p·x + q·y + r.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
@@ -495,5 +538,19 @@ mod tests {
         assert!(v.sees_point(&[], [150.0, -10.0, 30.0]).is_none(), "outside the cone");
         assert!(v.sees_point(&[], [0.0, -500.0 / Y_STRETCH, 30.0]).is_none(), "out of range");
         assert!(v.sees_point(&[], [40.0, -5.0, 30.0]).is_some(), "near: front half plane");
+    }
+
+    #[test]
+    fn movement_vis_mult_covers_all_groups() {
+        use crate::actions::ids;
+        assert_eq!(movement_vis_mult(true, false, false, ids::CROUCH_IDLE, false), CROUCH_VIS_MULT);
+        assert_eq!(movement_vis_mult(true, true, true, ids::CROUCH_WALK, true), CROUCH_VIS_MULT);
+        assert_eq!(movement_vis_mult(false, true, true, crate::anim::ids::RUN, false), RUN_VIS_MULT);
+        assert_eq!(movement_vis_mult(false, true, false, crate::anim::ids::WALK, false), WALK_VIS_MULT);
+        assert_eq!(movement_vis_mult(false, false, false, ids::BOW_SHOOT, false), BOW_VIS_MULT);
+        assert_eq!(movement_vis_mult(false, false, false, ids::SWORD_STRIKE_FIRST, false), SWORD_VIS_MULT);
+        assert_eq!(movement_vis_mult(false, false, false, 54, false), SWORD_VIS_MULT);
+        assert_eq!(movement_vis_mult(false, false, false, crate::anim::ids::STAND, true), SWORD_VIS_MULT);
+        assert_eq!(movement_vis_mult(false, false, false, crate::anim::ids::STAND, false), 1.0);
     }
 }

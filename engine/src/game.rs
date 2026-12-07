@@ -664,6 +664,8 @@ impl GameFlow {
                     hero.ammo = st.ammo.map(|a| crate::campaign::max_slot_ammo(a, c.difficulty));
                 }
             }
+            // The PC's experience object (`+0x1c4`) is its band member (`0x55bc90`) [bin].
+            scene.actions.experience.insert(h, m.experience());
         }
     }
 
@@ -747,6 +749,11 @@ impl GameFlow {
             // Sync `#199`/`#200` production zone metadata and snapshot PCs standing in camp zones (`0x580520`).
             c.sync_production_zones(&rt.host.production);
             if !rt.host.production.is_empty() {
+                // `0x580520` empties each sector's worker list (`0x581a90`) before re-adding the PCs
+                // standing in its zone, so a PC who walked out is unassigned [bin].
+                for b in 0..c.band.len() {
+                    c.assign_production(b, None);
+                }
                 let mut assigned_members = Vec::new();
                 for h in scene.heroes() {
                     let Some(p) = crate::campaign::pc_index(&scene.sprites[h].label) else { continue };
@@ -778,6 +785,12 @@ impl GameFlow {
                 })
                 .collect();
             c.absorb_hero_inventory(&inv);
+            let exp: Vec<(String, crate::actions::stats::Experience)> = scene
+                .heroes()
+                .into_iter()
+                .filter_map(|h| Some((scene.sprites[h].label.clone(), *scene.actions.experience.get(&h)?)))
+                .collect();
+            c.absorb_hero_experience(&exp);
         }
         c.survivors = survivors;
         // Coats of arms won in the level (`WinBlazon` #178 → campaign value 3; one each **[inf]**).
@@ -2793,6 +2806,88 @@ mod tests {
     }
 
     #[test]
+    fn walking_out_of_a_sherwood_zone_unassigns_the_member() {
+        use crate::campaign::ProductionKind;
+        use crate::script::world::{Location, LocationKind, handle, tag};
+        let Some(gd) = crate::gamedata::test_game_data() else {
+            return;
+        };
+        let c = Campaign::load(&gd, 1).unwrap();
+        let mut f = GameFlow::new(Some(c));
+        f.in_campaign = true;
+        f.save_sidecars = false;
+        let scene = Scene::load(&gd, "H01_Lin_VL").unwrap();
+        let mut rt = ScriptRuntime::load(&gd, &scene).unwrap().unwrap();
+        let Some(robin) = scene
+            .heroes()
+            .into_iter()
+            .find(|&h| crate::campaign::pc_index(&scene.sprites[h].label) == Some(0))
+        else {
+            return;
+        };
+        let (x, y) = scene.feet_of(robin);
+        let square = |cx: f32, cy: f32| -> Vec<(i16, i16)> {
+            let (cx, cy) = (cx as i16, cy as i16);
+            vec![(cx - 30, cy - 30), (cx + 30, cy - 30), (cx + 30, cy + 30), (cx - 30, cy + 30)]
+        };
+        let li = rt.host.world.locations.len();
+        rt.host.world.locations.push(Location {
+            pos: (x, y),
+            layer: 0,
+            kind: LocationKind::Sector { poly: square(x, y), name: None },
+        });
+        rt.host.production.clear();
+        rt.host
+            .production
+            .insert(ProductionKind::Combat.index() as i32, (handle(tag::LOCATION, li), 100, vec![]));
+        rt.host.hq.in_hq = true;
+        f.absorb_script(&mut rt, &scene);
+        assert_eq!(f.campaign.as_ref().unwrap().member_production_zone(0), Some(ProductionKind::Combat));
+        // Robin no longer stands in the zone (`0x580520` rebuilds the worker list) [bin].
+        rt.host.world.locations[li].kind = LocationKind::Sector { poly: square(x + 500.0, y + 500.0), name: None };
+        rt.host.hq.in_hq = true;
+        f.absorb_script(&mut rt, &scene);
+        assert_eq!(f.campaign.as_ref().unwrap().member_production_zone(0), None);
+    }
+
+    #[test]
+    fn campaign_experience_reaches_the_mission_and_comes_back() {
+        let Some(gd) = crate::gamedata::test_game_data() else {
+            return;
+        };
+        let mut c = Campaign::load(&gd, 1).unwrap();
+        // A new Robin starts at his profile levels (`0x51d480`: combat +0x38 = 20, archery +0x36 = 100).
+        assert_eq!(c.band[0].exp, [20, 100]);
+        c.band[0].exp = [55, 40];
+        c.band[0].exp_progress = [10, 90];
+        let mut f = GameFlow::new(Some(c));
+        f.in_campaign = true;
+        f.save_sidecars = false;
+        f.mission = Some("H01_Lin_VL".into());
+        let mut scene = Scene::load(&gd, "H01_Lin_VL").unwrap();
+        let Some(robin) = scene
+            .heroes()
+            .into_iter()
+            .find(|&h| crate::campaign::pc_index(&scene.sprites[h].label) == Some(0))
+        else {
+            return;
+        };
+        f.apply_campaign_to_scene(&mut scene);
+        let e = scene.actions.experience[&robin];
+        assert_eq!((e.level, e.progress), ([55, 40], [10, 90]));
+        // An arrow kill in the mission: +20 archery points level him up (`0x4739af`, `0x49fcbb`).
+        scene.actions.add_experience(robin, 1, crate::actions::stats::ARROW_KILL_XP);
+        assert_eq!(scene.actions.experience[&robin].level, [55, 41]);
+        assert_eq!(scene.actions.level_ups, 1);
+        let mut rt = ScriptRuntime::load(&gd, &scene).unwrap().unwrap();
+        rt.update_counters(&scene);
+        assert_eq!(rt.counters.xp_score, crate::ui::stats::SCORE_LEVEL_UP_BONUS);
+        f.absorb_script(&mut rt, &scene);
+        let m = &f.campaign.as_ref().unwrap().band[0];
+        assert_eq!((m.exp, m.exp_progress), ([55, 41], [10, 10]));
+    }
+
+    #[test]
     fn defeated_strategic_attack_returns_to_sherwood_and_continue_does_not_loop() {
         let Some(gd) = crate::gamedata::test_game_data() else {
             return;
@@ -3280,7 +3375,9 @@ mod tests {
         rt.host.purse += 500;
         rt.counters.coffer_score += crate::ui::stats::coffer_score(500);
         rt.counters.relic_score += crate::ui::stats::SCORE_RELIC_BONUS;
+        // An in-mission level-up scores (`0x49fcbb`); `#242 SetExperiences` alone does not.
         rt.host.hq.experiences.push((0, 1, 0));
+        scene.actions.level_ups += 1;
         rt.host.hq.gang_added.push(4); // Stuteley
         rt.tick = 125 * crate::anim::TICKS_PER_SECOND;
         rt.update_counters(&scene);

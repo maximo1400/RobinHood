@@ -386,6 +386,18 @@ impl Member {
     pub fn rhs(&self) -> &'static str {
         pc_profile(self.profile).unwrap_or("MerryManA")
     }
+    /// The member as the deployed PC's experience object (`+0x1c4` = the member, `0x55bc90`) **[bin]**.
+    pub fn experience(&self) -> crate::actions::stats::Experience {
+        crate::actions::stats::Experience {
+            level: self.exp,
+            progress: self.exp_progress.map(u32::from),
+        }
+    }
+    /// Take back the deployed PC's experience after a mission.
+    pub fn set_experience(&mut self, e: crate::actions::stats::Experience) {
+        self.exp = e.level.map(|l| l.clamp(0, 100));
+        self.exp_progress = e.progress.map(|p| p.min(99) as u8);
+    }
     pub fn is_hero(&self) -> bool {
         self.profile < FIRST_MERRY_MAN
     }
@@ -805,6 +817,9 @@ pub struct Campaign {
     /// PC profile action slots (`+0x48`) and base slot ammo (`+0x54`) from `profile.cpf`, keyed by
     /// PC profile index (used for bow eligibility in Archery training and restocking from reserve).
     pc_slots: HashMap<u32, ([u32; 3], [u16; 3])>,
+    /// Starting `[combat, archery]` experience levels of a new band member, keyed by PC profile
+    /// index: section 3 `[+0x38, +0x36]` (`0x55bc90` → `0x51d480`) **[bin]**.
+    pc_base_exp: HashMap<u32, [i32; 2]>,
     /// The 13 Sherwood HQ production sectors (`campaign+0x78`, `RHSectorProduction`) **[bin]**.
     pub production: [ProductionSector; PRODUCTION_SECTOR_COUNT],
     /// True after entering Sherwood from a won mission when production ran and its report has not
@@ -888,6 +903,7 @@ impl Campaign {
             team: Vec::new(),
             pc_skills: HashMap::new(),
             pc_slots: HashMap::new(),
+            pc_base_exp: HashMap::new(),
             production: ProductionKind::ALL.map(ProductionSector::new),
             production_report_ready: false,
             prepare: false,
@@ -938,11 +954,14 @@ impl Campaign {
         let random = self.random_appearance;
         let pc_skills = std::mem::take(&mut self.pc_skills);
         let pc_slots = std::mem::take(&mut self.pc_slots);
+        let pc_base_exp = std::mem::take(&mut self.pc_base_exp);
         *self = Campaign::new(missions, seed);
         self.random_appearance = random;
         // The PC skill and slot tables come from `profile.cpf`, not from progress (#170 / production).
         self.pc_skills = pc_skills;
         self.pc_slots = pc_slots;
+        self.pc_base_exp = pc_base_exp;
+        self.band = vec![self.new_member(0)];
         self.refresh();
     }
 
@@ -960,6 +979,12 @@ impl Campaign {
             .iter()
             .filter_map(|pc| pc_index(&pc.rhs).map(|i| (i, (pc.slots, pc.ammo))))
             .collect();
+        campaign.pc_base_exp = stats
+            .pcs
+            .iter()
+            .filter_map(|pc| pc_index(&pc.rhs).map(|i| (i, [i32::from(pc.melee_skill), i32::from(pc.ranged_skill)])))
+            .collect();
+        campaign.band = vec![campaign.new_member(0)];
         for mission in campaign.missions.iter_mut().filter(|mission| mission.playable()) {
             let level = gd
                 .read(&["DATA", "Levels", &format!("{}.rhm", mission.file)])
@@ -1515,7 +1540,8 @@ impl Campaign {
         }
         for &p in &link.gang_added {
             if !self.band.iter().any(|m| same_pc(m.profile, p)) {
-                self.band.push(Member::new(p));
+                let m = self.new_member(p);
+                self.band.push(m);
             }
         }
         for &(i, a, b) in &link.recruits {
@@ -1534,9 +1560,25 @@ impl Campaign {
     pub fn band_from_history(&mut self) {
         for (id, p) in [("SA", 4), ("SB", 5), ("SC", 2), ("SD", 3), ("SE", 6)] {
             if self.done.contains(id) && !self.band.iter().any(|m| same_pc(m.profile, p)) {
-                self.band.push(Member::new(p));
+                let m = self.new_member(p);
+                self.band.push(m);
             }
         }
+    }
+
+    /// A new band member of PC profile `p`, its experience seeded from the profile record
+    /// (`0x55bc90` → `0x51d480`: combat `+0x38`, archery `+0x36`) **[bin]**.
+    pub fn new_member(&self, p: u32) -> Member {
+        let mut m = Member::new(p);
+        if let Some(&e) = self.pc_base_exp.get(&p) {
+            m.exp = e;
+        }
+        m
+    }
+
+    /// Starting experience of PC profile `p` (`[0, 0]` without `profile.cpf`).
+    pub fn base_experience(&self, p: u32) -> [i32; 2] {
+        self.pc_base_exp.get(&p).copied().unwrap_or([0, 0])
     }
 
     /// #241 `SetProfileExperiences(i, combat, archery)` (`FUN_004524b0(i − 1)`): with lost members and
@@ -2082,6 +2124,26 @@ impl Campaign {
                         m.state = MemberState::Wounded;
                     }
                 }
+            }
+        }
+    }
+
+    /// Take back the deployed heroes' experience objects (`+0x1c4` is the band member itself, so
+    /// in-mission gains persist; `0x49fc80`) **[bin]**. Heroes pair with members as in
+    /// `GameFlow::apply_campaign_to_scene` (team first, then the rest of the band).
+    pub fn absorb_hero_experience(&mut self, heroes: &[(String, crate::actions::stats::Experience)]) {
+        let mut used = Vec::new();
+        for (rhs, e) in heroes {
+            let Some(p) = pc_index(rhs) else { continue };
+            let found = self
+                .team
+                .iter()
+                .copied()
+                .chain(0..self.band.len())
+                .find(|&b| !used.contains(&b) && self.band.get(b).is_some_and(|m| same_pc(m.profile, p)));
+            if let Some(b) = found {
+                used.push(b);
+                self.band[b].set_experience(*e);
             }
         }
     }

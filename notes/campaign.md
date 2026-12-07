@@ -190,6 +190,13 @@ Production runs only when the previous mission was **won** (`entry+8 == 1`) with
   `mult = 2.0` with leader else `1.0`; `0x51d4e0` adds `xp` progress points (every 100 raises
   `exp[skill]` by 1 up to 100, remainder kept; skill `0` combat, `1` archery if bow slot `1` via
   `0x55bb00`).
+  The member *is* the deployed PC's experience object (`PC +0x1c4`, `0x55bc90` → `0x51d480` seeds
+  `[combat, archery] = profile [+0x38, +0x36]`), so trained levels set that PC's miss scatter and
+  melee award, and in-mission gains come back with it (see `notes/actions.md`) **[bin]**. Engine:
+  `Campaign::new_member`, `GameFlow::apply_campaign_to_scene`, `Campaign::absorb_hero_experience`;
+  campaign save v5 adds the profile base to pre-v5 heroes' levels **[eng]**.
+- **Worker snapshot (`0x580520`)** **[bin]**: each sector's worker list is erased (`0x581a90`) and
+  rebuilt from the PCs standing in its zone (`0x580940`), so walking out of a zone unassigns.
 - **Healing `11`** (`0x581180`, `0x484360`): `heal = trunc(effort × mult × rate × 0.01)` with
   `mult = 1.5` with Friar Tuck else `1.0`; heals each assigned worker `min(health + heal, 100)`.
 - **Hero ammo capacity (`0x49d5e0` `GetMaxItemAmmo`)** **[c]**: Easy (`0`) scales base `12 → 15`,

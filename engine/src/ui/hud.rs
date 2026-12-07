@@ -977,6 +977,12 @@ impl Hud {
         }
     }
 
+    /// The pointer is over the Kneel (Crouch, `BTTN 0x02`) button: the retail console's `F11`
+    /// condition (`0x5138da`: `hud+0x1ff8` = hover state 5 / 8) [bin].
+    pub fn kneel_hovered(&self) -> bool {
+        self.hovered_btn == Some(HudBtnId::Crouch)
+    }
+
     fn refresh_hover(&mut self, sys: &TextSystem, x: f32, y: f32) {
         self.hovered_slot = self.slot_hit(x, y).map(|s| (s.hero, s.slot));
         self.hovered_widget = self.portrait_widget_at(x, y);

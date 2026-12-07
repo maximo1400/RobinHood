@@ -95,6 +95,16 @@ pub mod npc_sit {
     pub const SD_HERO_DOWN: usize = 10;
     /// "Il est trop fort !" — retreating from strong foe (`0x432097`) **[obs]**.
     pub const SD_TOO_STRONG: usize = 11;
+    /// "Sire, un cadavre, Sire!" — soldier reporting body to officer (`0x0d`, `0x60`) **[obs]**.
+    pub const SD_REPORT_BODY: usize = 13;
+    /// "Sire, des ennemis, Sire!" — soldier reporting enemies to officer (`0x0e`, `0x60`) **[obs]**.
+    pub const SD_REPORT_ENEMY: usize = 14;
+    /// "Sire, un probleme, Sire !" — soldier reporting problem to officer (`0x0f`, `0x60`) **[obs]**.
+    pub const SD_REPORT_PROBLEM: usize = 15;
+    /// "Sire, un garde manque a l'appel, Sire!" — soldier reporting missing comrade (`0x10`, `0x60`) **[obs]**.
+    pub const SD_REPORT_MISSING: usize = 16;
+    /// "Sire, la-bas, Sire!" — soldier pointing during report (`0x11`, `0x61`) **[obs]**.
+    pub const SD_REPORT_THERE: usize = 17;
     /// "Où est-il?" — starting search (`0x4444fb`, `sub::SEEKPOINT`) **[obs]**.
     pub const SD_WHERE: usize = 21;
     /// "Je ne le trouve pas!" — search failed (`0x43ceca`) **[obs]**.
@@ -135,8 +145,12 @@ pub mod npc_sit {
     pub const SD_ALARM: usize = 51;
     /// "Montrez-moi ce que vous savez faire!" — officer spotting hero (`0x431b42`) **[obs]**.
     pub const SD_OFFICER_SPOT: usize = 55;
-    /// "A moi, la garde!" — officer raising alarm (`0x43bf61`) **[obs]**.
+    /// "A moi, la garde!" — officer raising alarm / calling search group (`0x43`, `0x43bf61`) **[obs]**.
     pub const SD_OFFICER_ALARM: usize = 67;
+    /// "Examinez les alentours! Execution!" — officer instructing group (`0x44`, `0x68`) **[obs]**.
+    pub const SD_OFFICER_SEARCH: usize = 68;
+    /// "Trouvez-moi ce tire au flanc! Execution!" — officer instructing missing-comrade search (`0x45`, `0x68`) **[obs]**.
+    pub const SD_OFFICER_FIND_MISSING: usize = 69;
 
     // Civilians (CV E00..E27 -> global 78..105)
     /// "Oh, le pauvre!" — finding downed body (`0x40d863`) **[obs]**.
@@ -248,6 +262,10 @@ pub const BARK_FLAG_ALLOW_INCAPACITATED: u16 = 0x01;
 pub const BARK_FLAG_INTERRUPT: u16 = 0x02;
 /// Bypass cooldown checks (`0x418d51`, `0x49c012`) **[obs]**.
 pub const BARK_FLAG_BYPASS_COOLDOWN: u16 = 0x08;
+/// `FUN_00418c40` flag `0x100`: post event `0x3b` (end of bark) to the speaker when the voice ends;
+/// only the radio report bark (`0x60`, `push 0x102` at `0x4295fb`) uses it [bin]. Surfaced through
+/// [`GameplayAudio::drain_bark_ends`].
+pub const BARK_FLAG_END_EVENT: u16 = 0x100;
 
 /// NPC cooldown scope bitmask matching `FUN_00419970` / `FUN_00419b20` (`0x419bd6..0x419c29`) **[obs]**.
 const COOLDOWN_SCOPE_SAME_VOICE: u8 = 0x01;
@@ -413,6 +431,9 @@ pub struct GameplayAudio {
     npc_cooldowns: Vec<NpcBarkCooldown>,
     /// Currently playing bark voice per sprite (for `BARK_FLAG_INTERRUPT` / overlap check).
     active_actor_voice: HashMap<usize, VoiceId>,
+    /// Barks queued with [`BARK_FLAG_END_EVENT`]: speaker and the voice playing it (`None` when the
+    /// bark did not start, which is reported as ended at once **[unk]**).
+    bark_end_watch: Vec<(usize, Option<VoiceId>)>,
     pending: Vec<PendingTrigger>,
     rng: u64,
 }
@@ -451,6 +472,7 @@ impl GameplayAudio {
             hero_sit_cooldowns: HashMap::new(),
             npc_cooldowns: Vec::new(),
             active_actor_voice: HashMap::new(),
+            bark_end_watch: Vec::new(),
             pending: Vec::new(),
             rng: 0x517C_C1B7_2722_0A95,
         }
@@ -777,6 +799,23 @@ impl GameplayAudio {
                     }
                 }
                 _ => {}
+            }
+        }
+
+        // 2c. Radio / officer report barks (`0x0d..=0x11`, `0x43..=0x45`, `ai/radio.rs`) [obs].
+        for rb in &scene.ai.radio_barks {
+            if let Some(code) = self.actor_code(rb.sprite)
+                && matches!(BarkCategory::from_code(code), Some(BarkCategory::Soldier))
+            {
+                let pos = sprite_pos(scene, rb.sprite).unwrap_or((0.0, 0.0));
+                self.pending.push(PendingTrigger::Bark {
+                    sprite: rb.sprite,
+                    global_sit: rb.bark as usize,
+                    pos,
+                    flags: rb.flags,
+                    is_hero: false,
+                    tick,
+                });
             }
         }
 
@@ -1350,14 +1389,34 @@ impl GameplayAudio {
                     if barked.contains(&(sprite, global_sit, tick)) {
                         continue;
                     }
-                    if self.try_play_bark(audio, sprite, global_sit, pos, flags, is_hero, tick) {
+                    let ok = self.try_play_bark(audio, sprite, global_sit, pos, flags, is_hero, tick);
+                    if ok {
                         barked.push((sprite, global_sit, tick));
                         played += 1;
+                    }
+                    if flags & BARK_FLAG_END_EVENT != 0 {
+                        let vid = if ok { self.active_actor_voice.get(&sprite).copied() } else { None };
+                        self.bark_end_watch.push((sprite, vid));
                     }
                 }
             }
         }
         played
+    }
+
+    /// Speakers whose [`BARK_FLAG_END_EVENT`] bark has finished (or never started) since the last
+    /// call: the caller forwards them as event `0x3b` (`Ai::radio_bark_ended`).
+    pub fn drain_bark_ends(&mut self, audio: &Audio) -> Vec<usize> {
+        let mut ended = Vec::new();
+        self.bark_end_watch.retain(|&(sprite, vid)| {
+            if vid.is_some_and(|v| audio.is_voice_playing(v)) {
+                true
+            } else {
+                ended.push(sprite);
+                false
+            }
+        });
+        ended
     }
 
     /// Observe one tick and immediately flush triggers to `audio`.

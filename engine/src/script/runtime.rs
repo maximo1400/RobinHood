@@ -50,7 +50,6 @@ pub struct MissionCounters {
     seen_dead_enemies: BTreeSet<usize>,
     seen_dead_allies: BTreeSet<usize>,
     seen_dead_heroes: BTreeSet<usize>,
-    seen_experiences: usize,
 }
 
 impl MissionCounters {
@@ -423,12 +422,11 @@ impl ScriptRuntime {
                 _ => {}
             }
         }
-        let exp_len = self.host.hq.experiences.len();
-        if exp_len > self.counters.seen_experiences {
-            let delta = (exp_len - self.counters.seen_experiences) as i32;
-            self.counters.xp_score += delta * crate::ui::stats::SCORE_LEVEL_UP_BONUS;
-            self.counters.seen_experiences = exp_len;
-        }
+        // `0x49fcbb`: only a PC's in-mission experience gain that changes its level scores
+        // (`0x49fc80`); `#242 SetExperiences` writes the levels directly (`0x51d540`) and scores
+        // nothing [bin].
+        self.counters.xp_score =
+            i32::try_from(scene.actions.level_ups).unwrap_or(i32::MAX / 2) * crate::ui::stats::SCORE_LEVEL_UP_BONUS;
     }
 
     /// Build the end-of-mission [`crate::ui::stats::MissionStats`] snapshot (`RHMissionStat` +

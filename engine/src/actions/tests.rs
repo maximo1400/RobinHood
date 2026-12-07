@@ -1148,3 +1148,77 @@ fn sword_only_heroes_attack_unalerted_guard_via_order_context() {
         assert_eq!(s.order_context(h, guard, false), Ok(Order::Sword), "{stem}");
     }
 }
+
+#[test]
+fn heroes_and_soldiers_get_profile_experience() {
+    let Some((s, _)) = scene() else { return };
+    let h = hero(&s, "RobinHood");
+    // `0x51d480`: combat = section 3 `+0x38` (20), archery = `+0x36` (100); vfunc `+0x128` = `+0x36`.
+    assert_eq!(s.actions.experience[&h].level, [20, 100]);
+    assert_eq!(s.ranged_skill(h), 100);
+    let v = soldier(&s, 0);
+    let e = s.actions.experience[&v];
+    assert_eq!(e.level[0], i32::from(s.actions.soldier_skills[&v]));
+    assert_eq!(e.level[1], i32::from(s.actions.soldier_ranged_skills[&v]));
+}
+
+#[test]
+fn missed_arrows_scatter_by_archery_level() {
+    let Some((mut s, _)) = scene() else { return };
+    let h = hero(&s, "RobinHood");
+    // At 400 px (arc, 20 ticks) Robin's hit chance is 50% (`FUN_004500c0`).
+    let dist = 400.0;
+    let (ticks, _) = stats::arrow_flight(dist, true);
+    assert_eq!(s.ranged_profile_of(h).unwrap().hit_chance(100, 400), 50);
+    let to = (1000.0, 1000.0);
+    s.actions.rng = 7;
+    s.actions.experience.get_mut(&h).unwrap().level[1] = 0;
+    let max_off = 2.0 * ticks as f32 / 2.0;
+    let mut moved = 0;
+    for _ in 0..200 {
+        let (p, z) = s.arrow_scatter(h, to, dist, ticks);
+        let (dx, dy, dz) = (p.0 - to.0, p.1 - to.1, z - 30.0);
+        assert!(dx.abs() <= max_off && dy.abs() <= max_off && dz.abs() <= max_off);
+        // Offsets are whole multiples of `ticks / 2` (`(rand() % 5 − 2)` per velocity component).
+        assert_eq!(dx % (ticks as f32 / 2.0), 0.0);
+        if dx != 0.0 || dy != 0.0 {
+            moved += 1;
+        }
+    }
+    assert!(moved > 40, "only {moved} of 200 shots scattered");
+    // Deterministic for a given RNG state.
+    s.actions.rng = 7;
+    let a = s.arrow_scatter(h, to, dist, ticks);
+    s.actions.rng = 7;
+    assert_eq!(s.arrow_scatter(h, to, dist, ticks), a);
+    // A master archer (level 100) never scatters (`1 − 0.01 · 100 = 0`).
+    s.actions.experience.get_mut(&h).unwrap().level[1] = 100;
+    for _ in 0..50 {
+        assert_eq!(s.arrow_scatter(h, to, dist, ticks), (to, 30.0));
+    }
+}
+
+#[test]
+fn arrow_kill_gives_the_shooter_archery_experience() {
+    let Some((mut s, mut t)) = scene() else { return };
+    let h = hero(&s, "RobinHood");
+    let v = soldier(&s, 1);
+    place_near(&mut s, h, v, 200.0);
+    s.actions.npcs.get_mut(&v).unwrap().health = 50;
+    s.actions.experience.insert(h, stats::Experience { level: [20, 100], progress: [0, 0] });
+    s.order_action(h, Order::Shoot, v).unwrap();
+    let mut seen = vec![vec![], vec![]];
+    run(&mut s, &mut t, 80, &[h, v], &mut seen);
+    assert_eq!(s.npc_state(v), Some(NpcState::Dead));
+    // `0x4739af`: +20 archery points; level 100 only accumulates progress, no level-up score.
+    assert_eq!(s.actions.experience[&h].progress, [0, stats::ARROW_KILL_XP]);
+    assert_eq!(s.actions.level_ups, 0);
+    // Experience survives a save round trip (mission save v16).
+    let mut w = crate::save::codec::BinWriter::new();
+    s.actions.serialize_state(&mut w);
+    let bytes = w.into_bytes();
+    let mut r = crate::save::codec::BinReader::new(&bytes);
+    let mut restored = Actions::default();
+    restored.restore_state(&mut r).unwrap();
+    assert_eq!(restored.experience, s.actions.experience);
+}

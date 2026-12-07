@@ -995,6 +995,17 @@ pub struct Actions {
     npc_knock_grace: HashMap<usize, u64>,
     /// Beggar disguises and listens (`disguise.rs`).
     pub disguise: disguise::Disguises,
+    /// Characters with the human invulnerability byte `+0x496` set (cheat `IMMUNITY` /
+    /// `HIGHLANDER`, `0x45d840`; saved by the human serializer at `0x479b84`): blows leave their
+    /// health and KO meter unchanged (`0x471e54`, `0x482203`) **[bin]**.
+    pub invulnerable: std::collections::BTreeSet<usize>,
+    /// Per-character experience objects (actor `+0x1c4`, [`stats::Experience`]): PCs from section 3
+    /// (`0x51d480`) or their campaign band member, soldiers from section 4 (`0x51d4b0`) **[bin]**.
+    pub experience: HashMap<usize, stats::Experience>,
+    /// Hero experience level-ups this mission (`0x49fcbb`: each scores `AddCampaignValue(2, 100)`) **[bin]**.
+    pub level_ups: u32,
+    /// Per-PC ranged skill (`profile.cpf` section 3 `+0x36`, `vfunc +0x128` = `0x48f9c0`) **[bin]**.
+    pc_ranged_skills: HashMap<usize, u16>,
 }
 
 impl Default for Actions {
@@ -1035,6 +1046,10 @@ impl Default for Actions {
             shields: shield::Shields::default(),
             npc_knock_grace: HashMap::new(),
             disguise: disguise::Disguises::default(),
+            invulnerable: std::collections::BTreeSet::new(),
+            experience: HashMap::new(),
+            level_ups: 0,
+            pc_ranged_skills: HashMap::new(),
         }
     }
 }
@@ -1112,6 +1127,22 @@ impl Actions {
     fn roll99(&mut self) -> u16 {
         self.rng = self.rng.wrapping_mul(214_013).wrapping_add(2_531_011);
         ((self.rng >> 16) & 0x7fff) as u16 % 99 + 1
+    }
+
+    /// `rand() % n` (the CRT `rand()` stand-in shared with [`Self::roll99`]).
+    fn rand_mod(&mut self, n: u16) -> u16 {
+        self.rng = self.rng.wrapping_mul(214_013).wrapping_add(2_531_011);
+        ((self.rng >> 16) & 0x7fff) as u16 % n.max(1)
+    }
+
+    /// Add `points` to character `i`'s `skill` experience (vfunc `+0xc8`: PC `0x49fc80`, others
+    /// `0x485200` → `FUN_0051d4e0`); a hero's level change counts towards the mission score
+    /// (`0x49fcbb`) **[bin]**.
+    pub fn add_experience(&mut self, i: usize, skill: usize, points: u32) {
+        let Some(e) = self.experience.get_mut(&i) else { return };
+        if e.add(skill, points) && self.heroes.contains_key(&i) {
+            self.level_ups += 1;
+        }
     }
 
     /// `rand() % 100` (0..100, e.g. catapult stone dodge `0x4baa8a`).
@@ -1323,6 +1354,12 @@ pub fn attach(scene: &mut Scene, gd: &GameData) {
                 if let Some(end) = pc_endurance_of(stem) {
                     a.endurance.insert(i, end);
                 }
+                if let Some(p) = st.as_ref() {
+                    a.pc_ranged_skills.insert(i, p.ranged_skill);
+                    // `0x51d480`: combat = `+0x38`, archery = `+0x36` [bin].
+                    a.experience
+                        .insert(i, stats::Experience::new(i32::from(p.melee_skill), i32::from(p.ranged_skill)));
+                }
                 let hero = Hero {
                     stats: st,
                     ammo,
@@ -1366,6 +1403,12 @@ pub fn attach(scene: &mut Scene, gd: &GameData) {
                         if let Some(&skill) = extras.soldier_skill.get(idx) {
                             a.soldier_skills.insert(i, skill);
                         }
+                        // `0x4a20d9` → `0x51d4b0`: combat = `+0x3e`, archery = `+0x3c` [bin].
+                        if let (Some(&c), Some(&r)) =
+                            (extras.soldier_skill.get(idx), extras.soldier_ranged_skill.get(idx))
+                        {
+                            a.experience.insert(i, stats::Experience::new(i32::from(c), i32::from(r)));
+                        }
                         if let Some(&end) = extras.soldier_endurance.get(idx) {
                             a.endurance.insert(i, end);
                         }
@@ -1400,6 +1443,13 @@ pub fn attach(scene: &mut Scene, gd: &GameData) {
                         }
                         if let Some(skill) = x.rhs.as_deref().and_then(&pc_skill_of) {
                             a.pc_skills.insert(i, skill);
+                        }
+                        if let Some(p) = x.rhs.as_deref().and_then(|r| stats.pc(r)) {
+                            a.pc_ranged_skills.insert(i, p.ranged_skill);
+                            a.experience.insert(
+                                i,
+                                stats::Experience::new(i32::from(p.melee_skill), i32::from(p.ranged_skill)),
+                            );
                         }
                         if let Some(end) = x.rhs.as_deref().and_then(&pc_endurance_of) {
                             a.endurance.insert(i, end);
@@ -1941,10 +1991,14 @@ impl Scene {
         0
     }
 
-    /// Ranged skill (`vfunc +0x128` = `0x4a5ba0`: section 4 `+0x3c` scaled by `0x438710`
+    /// Ranged skill (`vfunc +0x128`): PC `0x48f9c0` = section 3 `+0x36` (static; training does not
+    /// change it); soldier `0x4a5ba0` = section 4 `+0x3c` scaled by `0x438710`
     /// `×0.5 / ×1.0 / ×2.0` capped at 100 for enemy soldiers, then `floor(skill * (1 - 0.01 * drunk))`
     /// when drunk > 0) [bin].
     pub fn ranged_skill(&self, i: usize) -> u16 {
+        if let Some(&s) = self.actions.pc_ranged_skills.get(&i) {
+            return s;
+        }
         let Some(&base) = self.actions.soldier_ranged_skills.get(&i) else {
             return 0;
         };
@@ -3105,6 +3159,15 @@ impl Scene {
         Some(state)
     }
 
+    /// Current health of hero or NPC sprite `i` (`vfunc +0xcc`).
+    pub fn health_of(&self, i: usize) -> Option<i32> {
+        self.actions
+            .heroes
+            .get(&i)
+            .map(|h| h.health)
+            .or_else(|| self.actions.npcs.get(&i).map(|n| n.health))
+    }
+
     /// Damage hero or NPC sprite `target`.
     pub fn on_hit(&mut self, target: usize, source: Option<usize>, hit: Hit) -> Option<NpcState> {
         if self.actions.heroes.contains_key(&target) {
@@ -3116,8 +3179,13 @@ impl Scene {
 
     /// Damage player character `h` (soldier strikes, arrows): same health / KO rules as NPCs; the hero
     /// drops any carried body and what he was doing. Dead at 0 health.
-    pub fn on_hero_hit(&mut self, h: usize, source: Option<usize>, hit: Hit) -> Option<NpcState> {
+    pub fn on_hero_hit(&mut self, h: usize, source: Option<usize>, mut hit: Hit) -> Option<NpcState> {
         let now = self.actions.now;
+        // Cheat IMMUNITY (`+0x496`): `0x471e54` skips the KO damage, `0x482203` keeps the health [bin].
+        if self.actions.invulnerable.contains(&h) {
+            hit.health = 0;
+            hit.ko = 0;
+        }
         let hero = self.actions.heroes.get(&h)?;
         if hero.state == Some(NpcState::Dead) {
             return Some(NpcState::Dead);
@@ -3348,6 +3416,7 @@ impl Scene {
             self.knock_flat(t, a, false);
         } else {
             if o.health > 0 || o.ko > 0 {
+                let victim_combat = self.actions.experience.get(&t).map_or(0, |e| e.level[0]);
                 self.on_hit(
                     t,
                     Some(a),
@@ -3356,6 +3425,13 @@ impl Scene {
                         ko: o.ko,
                     },
                 );
+                // `0x47e875..0x47e8d1`: a health blow (`0x5c1dd0 > 0`) leaving the victim at
+                // `health <= 0` gives the attacker `20 + max(0, victim − attacker)` combat points [bin].
+                if o.health > 0 && self.health_of(t).is_some_and(|hp| hp <= 0) {
+                    let mine = self.actions.experience.get(&a).map_or(0, |e| e.level[0]);
+                    let pts = stats::Experience::melee_kill_points(mine, victim_combat);
+                    self.actions.add_experience(a, 0, pts);
+                }
             } else {
                 self.actions.stimuli.hits.push((t, Some(a)));
             }
@@ -5029,6 +5105,36 @@ impl Scene {
     }
 
     /// An arrow from `h` (hero or NPC) at `t`, leading a moving NPC target.
+    /// Hit roll and miss scatter of an arrow aimed at `to` from `dist` away (`0x47be4e..0x47bf48`)
+    /// **[bin]**: `chance = FUN_004500c0(vfunc +0x128 skill, dist)`; a roll `rand() % 100 + 1 > chance`
+    /// misses, adding `(rand() % 5 − 2) · (1 − 0.01 · archery level)` to each launch velocity
+    /// component (drawn z, y, x for the `0x5df4f0` argument order). `FUN_004b4260` applies that
+    /// velocity once per 2 ticks of flight (`v = Δ · 0.5 / (steps + 1)`, `ticks = 4 · (steps + 1)`),
+    /// so the landing point moves by `δ · ticks / 2`. The vertical part only changes the arrow's end
+    /// height here: the engine's hit test stays the ground radius [`ARROW_HIT_RADIUS`] **[eng]**.
+    /// Returns the (possibly scattered) ground aim point and end height.
+    fn arrow_scatter(&mut self, h: usize, to: (f32, f32), dist: f32, ticks: u64) -> ((f32, f32), f32) {
+        const AIM_Z: f32 = 30.0;
+        let Some(chance) = self
+            .ranged_profile_of(h)
+            .map(|r| r.hit_chance(self.ranged_skill(h), dist.max(0.0) as u32))
+        else {
+            return (to, AIM_Z);
+        };
+        let roll = u32::from(self.actions.rand_mod(100)) + 1;
+        if roll <= chance {
+            return (to, AIM_Z);
+        }
+        let mut jitter = [0f32; 3];
+        for j in &mut jitter {
+            *j = f32::from(self.actions.rand_mod(5)) - 2.0;
+        }
+        let [dz, dy, dx] = jitter;
+        let archery = self.actions.experience.get(&h).map_or(0, |e| e.level[1]);
+        let k = stats::miss_scatter_scale(archery) * ticks as f32 / 2.0;
+        ((to.0 + dx * k, to.1 + dy * k), AIM_Z + dz * k)
+    }
+
     fn launch_arrow(&mut self, h: usize, t: usize) {
         let now = self.actions.now;
         let from = self.feet_of(h);
@@ -5053,6 +5159,7 @@ impl Scene {
         }
         let d = ground_dist(from, to);
         let (ticks, peak) = flight_for(d);
+        let (to, to_z) = self.arrow_scatter(h, to, d, ticks);
         let sprite = match self
             .actions
             .arrow_sprites
@@ -5091,7 +5198,7 @@ impl Scene {
             shooter: h,
             target: t,
             from: (from.0, from.1, 40.0),
-            to: (to.0, to.1, 30.0),
+            to: (to.0, to.1, to_z),
             start: now,
             ticks,
             peak,
@@ -5545,6 +5652,11 @@ impl Scene {
                         ko: 0,
                     },
                 );
+                // `0x473995..0x4739af`: a victim left at `health <= 0` (`vfunc +0x48` = `0x470160`)
+                // gives the shooter 20 archery points [bin].
+                if self.health_of(p.target).is_some_and(|hp| hp <= 0) {
+                    self.actions.add_experience(p.shooter, 1, stats::ARROW_KILL_XP);
+                }
                 if let Some(s) = self.sprites.get_mut(p.sprite) {
                     s.hidden = true;
                 }
@@ -5846,6 +5958,19 @@ impl Actions {
             w.u64(v);
         });
         self.disguise.serialize(w);
+        // Invulnerable characters (`+0x496`, cheat IMMUNITY).
+        w.vec(&self.invulnerable.iter().copied().collect::<Vec<_>>(), |w, &k| w.usize(k));
+        // v16: experience objects (`+0x1c4`) and hero level-ups.
+        let mut exp: Vec<_> = self.experience.iter().map(|(&k, &v)| (k, v)).collect();
+        exp.sort_unstable_by_key(|&(k, _)| k);
+        w.vec(&exp, |w, &(k, e)| {
+            w.usize(k);
+            for s in 0..2 {
+                w.i32(e.level[s]);
+                w.u32(e.progress[s]);
+            }
+        });
+        w.u32(self.level_ups);
     }
 
     /// Restore mutable action/combat state on top of an [`attach`]-initialized `Actions`.
@@ -6086,6 +6211,20 @@ impl Actions {
         self.exhausted = r.vec(|r| Ok((r.usize()?, r.u64()?)))?.into_iter().collect();
         self.npc_knock_grace = r.vec(|r| Ok((r.usize()?, r.u64()?)))?.into_iter().collect();
         self.disguise.restore(r)?;
+        self.invulnerable = r.vec(|r| r.usize())?.into_iter().collect();
+        self.experience = r
+            .vec(|r| {
+                let k = r.usize()?;
+                let mut e = stats::Experience::default();
+                for s in 0..2 {
+                    e.level[s] = r.i32()?;
+                    e.progress[s] = r.u32()?;
+                }
+                Ok((k, e))
+            })?
+            .into_iter()
+            .collect();
+        self.level_ups = r.u32()?;
         // Sanitize restored item references against restored characters so malformed saves never panic.
         for net in &mut self.items.nets {
             net.victims

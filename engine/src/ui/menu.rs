@@ -95,6 +95,10 @@ pub struct MenuSettings {
     pub comments_frequency: u8,
     pub transparent_shadows: bool,
     pub alpha_fov: bool,
+    /// Render ambient background map animations (`Level.res TEXT 0xf443b[50]`, `RHGraphicConfig+0x00`) **[obs]**.
+    pub background_animations: bool,
+    /// Render effect animations (`Level.res TEXT 0xf443b[49]`, `RHGraphicConfig+0x03`) **[obs]**.
+    pub effect_animations: bool,
     pub display_outlines: bool,
     pub auto_continue_melee: bool,
     pub upscale_mode: crate::render::UpscaleMode,
@@ -121,6 +125,8 @@ impl Default for MenuSettings {
             comments_frequency: DEFAULT_COMMENTS_FREQUENCY,
             transparent_shadows: true,
             alpha_fov: true,
+            background_animations: true,
+            effect_animations: true,
             display_outlines: true,
             auto_continue_melee: true,
             upscale_mode: crate::render::UpscaleMode::Linear,
@@ -217,6 +223,8 @@ enum SliderId {
 enum ToggleId {
     TransparentShadows,
     AlphaFov,
+    BackgroundAnimations,
+    EffectAnimations,
     DisplayOutlines,
     AutoContinueMelee,
 }
@@ -610,6 +618,13 @@ impl Menu {
                                 self.settings.transparent_shadows = !self.settings.transparent_shadows
                             }
                             ToggleId::AlphaFov => self.settings.alpha_fov = !self.settings.alpha_fov,
+                            ToggleId::BackgroundAnimations => {
+                                self.settings.background_animations =
+                                    !self.settings.background_animations
+                            }
+                            ToggleId::EffectAnimations => {
+                                self.settings.effect_animations = !self.settings.effect_animations
+                            }
                             ToggleId::DisplayOutlines => {
                                 self.settings.display_outlines = !self.settings.display_outlines
                             }
@@ -1424,7 +1439,7 @@ impl Menu {
             }
             MenuScreen::Options => {
                 let pw = 520;
-                let ph = 676;
+                let ph = 696;
                 let px = (vw - pw) / 2;
                 let py = (vh - ph) / 2;
                 let sx = px + 244;
@@ -1433,31 +1448,31 @@ impl Menu {
                 sliders.push(SliderSpec {
                     id: SliderId::Fx,
                     label: self.label_or(sys, 56, "FX volume"),
-                    rect: RectI::new(sx, py + 100, sw, 26),
+                    rect: RectI::new(sx, py + 92, sw, 26),
                     value: self.settings.fx_volume,
                 });
                 sliders.push(SliderSpec {
                     id: SliderId::Music,
                     label: self.label_or(sys, 58, "Music volume"),
-                    rect: RectI::new(sx, py + 130, sw, 26),
+                    rect: RectI::new(sx, py + 120, sw, 26),
                     value: self.settings.music_volume,
                 });
                 sliders.push(SliderSpec {
                     id: SliderId::Dialogue,
                     label: self.label_or(sys, 57, "Dialogue volume"),
-                    rect: RectI::new(sx, py + 160, sw, 26),
+                    rect: RectI::new(sx, py + 148, sw, 26),
                     value: self.settings.dialogue_volume,
                 });
                 sliders.push(SliderSpec {
                     id: SliderId::CommentsVolume,
                     label: self.label_or(sys, 59, "Comments volume"),
-                    rect: RectI::new(sx, py + 190, sw, 26),
+                    rect: RectI::new(sx, py + 176, sw, 26),
                     value: self.settings.comments_volume,
                 });
                 sliders.push(SliderSpec {
                     id: SliderId::CommentsFrequency,
                     label: self.label_or(sys, 60, "Comments frequency"),
-                    rect: RectI::new(sx, py + 220, sw, 26),
+                    rect: RectI::new(sx, py + 204, sw, 26),
                     value: (self.settings.comments_frequency.min(MAX_COMMENTS_FREQUENCY) as f32)
                         / MAX_COMMENTS_FREQUENCY as f32,
                 });
@@ -1465,29 +1480,41 @@ impl Menu {
                 toggles.push(ToggleSpec {
                     id: ToggleId::TransparentShadows,
                     label: self.label_or(sys, 48, "Transparent shadows"),
-                    rect: RectI::new(sx + 162, py + 278, 44, 34),
+                    rect: RectI::new(sx + 162, py + 264, 44, 30),
                     checked: self.settings.transparent_shadows,
                 });
                 toggles.push(ToggleSpec {
                     id: ToggleId::AlphaFov,
                     label: self.label_or(sys, 47, "Alpha field of vision"),
-                    rect: RectI::new(sx + 162, py + 312, 44, 34),
+                    rect: RectI::new(sx + 162, py + 296, 44, 30),
                     checked: self.settings.alpha_fov,
+                });
+                toggles.push(ToggleSpec {
+                    id: ToggleId::BackgroundAnimations,
+                    label: self.label_or(sys, 50, "Background animations"),
+                    rect: RectI::new(sx + 162, py + 328, 44, 30),
+                    checked: self.settings.background_animations,
+                });
+                toggles.push(ToggleSpec {
+                    id: ToggleId::EffectAnimations,
+                    label: self.label_or(sys, 49, "Effect animations"),
+                    rect: RectI::new(sx + 162, py + 360, 44, 30),
+                    checked: self.settings.effect_animations,
                 });
                 toggles.push(ToggleSpec {
                     id: ToggleId::DisplayOutlines,
                     label: self.label_or(sys, 168, "Display outlines"),
-                    rect: RectI::new(sx + 162, py + 346, 44, 34),
+                    rect: RectI::new(sx + 162, py + 392, 44, 30),
                     checked: self.settings.display_outlines,
                 });
                 toggles.push(ToggleSpec {
                     id: ToggleId::AutoContinueMelee,
                     label: "Auto-continue melee".to_string(),
-                    rect: RectI::new(sx + 162, py + 380, 44, 34),
+                    rect: RectI::new(sx + 162, py + 424, 44, 30),
                     checked: self.settings.auto_continue_melee,
                 });
 
-                let diff_y = py + 422;
+                let diff_y = py + 462;
                 let dbw = 128;
                 let dx0 = px + (pw - (dbw * 3 + 20)) / 2;
                 for (i, (idx, fb, d)) in [
@@ -1507,7 +1534,7 @@ impl Menu {
                     });
                 }
 
-                let filter_y = py + 464;
+                let filter_y = py + 502;
                 let fbw = 88;
                 let fgap = 6;
                 let fx0 = px + 460 - (fbw * 3 + fgap * 2);
@@ -1528,7 +1555,7 @@ impl Menu {
                     });
                 }
 
-                let ks_y = py + 506;
+                let ks_y = py + 542;
                 let kbw = 150;
                 let gap = 5;
                 let kx0 = px + pw - 20 - (kbw * 3 + gap * 2);
@@ -1549,7 +1576,7 @@ impl Menu {
                     });
                 }
 
-                let act_y = py + 550;
+                let act_y = py + 584;
                 let abw = 132;
                 let agap = 10;
                 let ax0 = px + (pw - (abw * 3 + agap * 2)) / 2;
@@ -2162,7 +2189,7 @@ impl Menu {
     fn options_help_target(&self, layout: &ScreenLayout, px: i32) -> Option<OptionHelp> {
         let (mx, my) = self.mouse_pos;
         for tg in &layout.toggles {
-            let row = RectI::new(px + 50, tg.rect.y - 4, tg.rect.x + tg.rect.w - (px + 50), tg.rect.h);
+            let row = RectI::new(px + 50, tg.rect.y, tg.rect.x + tg.rect.w - (px + 50), tg.rect.h);
             if row.contains(mx, my) {
                 return Some(OptionHelp::Toggle(tg.id));
             }
@@ -2209,10 +2236,10 @@ impl Menu {
         }
 
         let pw = 520;
-        let ph = 676;
+        let ph = 696;
         let px = (vw - pw) / 2;
         let py = (vh - ph) / 2;
-        // Stretch wide scroll 0xa2 (496x200) cleanly to 520x676 (or 496 centered)
+        // Stretch wide scroll 0xa2 (496x200) cleanly to 520x696 (or 496 centered)
         let scroll_x = (vw - 496) / 2;
         let _ = tex.draw_vertical_parchment(canvas, sys, PIC_WIDE_SCROLL, scroll_x, py, ph as u32)?;
 
@@ -2226,10 +2253,10 @@ impl Menu {
                 tr,
                 title_font,
                 &title,
-                RectI::new(px + 40, py + 24, pw - 80, 38),
+                RectI::new(px + 40, py + 20, pw - 80, 38),
             )?;
         }
-        let _ = tex.draw_pic(canvas, sys, PIC_DIVIDER, (vw - 422) / 2, py + 64)?;
+        let _ = tex.draw_pic(canvas, sys, PIC_DIVIDER, (vw - 422) / 2, py + 60)?;
 
         let label_font = sys
             .font("PopupScroll")
@@ -2240,7 +2267,7 @@ impl Menu {
 
         if let Some(sf) = sec_font {
             let sounds_hdr = self.label_or(sys, 19, "Sounds");
-            tr.draw_line(canvas, sf, &sounds_hdr, px + 56, py + 74)?;
+            tr.draw_line(canvas, sf, &sounds_hdr, px + 56, py + 68)?;
         }
         for sl in &layout.sliders {
             if let Some(lf) = label_font {
@@ -2251,26 +2278,26 @@ impl Menu {
             tex.draw_slider(canvas, sys, SLID_OPTIONS, sl.rect, sl.value, active)?;
         }
 
-        let _ = tex.draw_pic(canvas, sys, PIC_DIVIDER, (vw - 422) / 2, py + 250)?;
+        let _ = tex.draw_pic(canvas, sys, PIC_DIVIDER, (vw - 422) / 2, py + 234)?;
         if let Some(sf) = sec_font {
             let gfx_hdr = self.label_or(sys, 18, "Graphics");
-            tr.draw_line(canvas, sf, &gfx_hdr, px + 56, py + 258)?;
+            tr.draw_line(canvas, sf, &gfx_hdr, px + 56, py + 242)?;
         }
         for tg in &layout.toggles {
             if let Some(lf) = label_font {
-                tr.draw_line(canvas, lf, &tg.label, px + 60, tg.rect.y + 8)?;
+                tr.draw_line(canvas, lf, &tg.label, px + 60, tg.rect.y + 6)?;
             }
             let state = if self.hover == Some(HoverTarget::Toggle(tg.id)) {
                 WidgetState::Hover
             } else {
                 WidgetState::Normal
             };
-            let _ = tex.draw_rdo(canvas, sys, RDO_WAX, tg.checked, state, (tg.rect.x, tg.rect.y - 4))?;
+            let _ = tex.draw_rdo(canvas, sys, RDO_WAX, tg.checked, state, (tg.rect.x, tg.rect.y - 6))?;
         }
         if let Some(lf) = label_font {
-            tr.draw_line(canvas, lf, "Filtering", px + 60, py + 472)?;
+            tr.draw_line(canvas, lf, "Filtering", px + 60, py + 510)?;
             let ks_lbl = self.label_or(sys, 20, "Shortcuts");
-            tr.draw_line(canvas, lf, &ks_lbl, px + 60, py + 514)?;
+            tr.draw_line(canvas, lf, &ks_lbl, px + 60, py + 550)?;
         }
 
         self.draw_buttons(canvas, tex, tr, sys, &layout.buttons)?;
@@ -2280,7 +2307,7 @@ impl Menu {
             let help = self.options_help_target(layout, px).map(option_help).filter(|t| !t.is_empty());
             let text = help.unwrap_or("Point at an option for a short explanation.");
             let lines = crate::text::wrap_text(lf, text, pw - 120);
-            let y0 = py + 598;
+            let y0 = py + 630;
             for (i, line) in lines.iter().take(2).enumerate() {
                 let w = lf.measure_line(line);
                 tr.draw_line(canvas, lf, line, px + (pw - w) / 2, y0 + i as i32 * (lf.height as i32 + 1))?;
@@ -3099,6 +3126,12 @@ fn option_help(target: OptionHelp) -> &'static str {
         }
         OptionHelp::Toggle(ToggleId::AlphaFov) => {
             "Enemy vision cones are filled see-through. Off: only their outlines are drawn."
+        }
+        OptionHelp::Toggle(ToggleId::BackgroundAnimations) => {
+            "Animate ambient scenery such as flowing rivers, water ripples and chimney smoke."
+        }
+        OptionHelp::Toggle(ToggleId::EffectAnimations) => {
+            "Animate torches, candles, flames, butterflies and overhead status effects."
         }
         OptionHelp::Toggle(ToggleId::DisplayOutlines) => {
             "Show the outline of characters hidden behind walls, roofs and trees."

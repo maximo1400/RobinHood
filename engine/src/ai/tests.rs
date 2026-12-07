@@ -3009,3 +3009,442 @@ fn lost_enemy_search_gate_matches_438cb0_case_2() {
     assert!(!ok(0, true, 0), "+0x351 set fails");
     assert!(!ok(0, false, 100), "+0x338 == 100 fails");
 }
+
+/// WP-3 / P2-1: radio/officer barks (`0x0d..=0x11`, `0x43..=0x45`) are emitted from `ai/radio.rs`
+/// and play through `GameplayAudio` for both body reports and missing-comrade reports.
+#[test]
+fn radio_barks_emit_and_play_through_gameplay_audio() {
+    assert_eq!(radio::report_start_bark(0), Some(radio::BARK_REPORT_PROBLEM));
+    assert_eq!(radio::report_start_bark(1), Some(radio::BARK_REPORT_PROBLEM));
+    assert_eq!(radio::report_start_bark(2), Some(radio::BARK_REPORT_BODY));
+    assert_eq!(radio::report_start_bark(radio::REPORT_BODY), Some(radio::BARK_REPORT_BODY));
+    assert_eq!(radio::report_start_bark(radio::REPORT_MISSING), Some(radio::BARK_REPORT_MISSING));
+    assert_eq!(radio::report_start_bark(radio::REPORT_ENEMY), Some(radio::BARK_REPORT_ENEMY));
+    assert_eq!(radio::report_start_bark(radio::REPORT_GROUP), None);
+    assert_eq!(radio::officer_instruct_bark(radio::REPORT_BODY), radio::BARK_OFFICER_SEARCH);
+    assert_eq!(radio::officer_instruct_bark(radio::REPORT_MISSING), radio::BARK_OFFICER_FIND_MISSING);
+
+    let Some(gd) = test_game_data() else { return };
+    // Pick a mission with a real `SDOF` officer (so E67/E68/E69 WAVs exist) and a rank-0 guard (E13..E17).
+    let mut picked = None;
+    for m in ["H01_Lin_VL", "H02_Not_EC", "H03_Der_MK", "Str01_Lin_EC"] {
+        let Ok(s) = Scene::load(&gd, m) else { continue };
+        let ga = crate::audio::triggers::GameplayAudio::new(&gd, &s);
+        let officer = (0..s.ai.npcs.len()).find(|&j| {
+            let n = &s.ai.npcs[j];
+            n.role == Role::Guard
+                && !s.sprites[n.sprite].hidden
+                && ga.actor_code(n.sprite).is_some_and(|c| c.eq_ignore_ascii_case("SDOF"))
+        });
+        let soldier = (0..s.ai.npcs.len()).find(|&j| {
+            let n = &s.ai.npcs[j];
+            n.role == Role::Guard
+                && !s.sprites[n.sprite].hidden
+                && ga.actor_code(n.sprite).is_some_and(|c| {
+                    matches!(c.to_ascii_uppercase().as_str(), "SDHL" | "SDLN" | "SDSW" | "SDBW" | "SDCB")
+                })
+        });
+        if let (Some(o), Some(g)) = (officer, soldier) {
+            picked = Some((m, o, g));
+            break;
+        }
+    }
+    let (mission, o, g) = picked.expect("mission with SDOF officer and reporting soldier");
+
+    for (kind, expect_start, expect_instruct) in [
+        (radio::REPORT_BODY, radio::BARK_REPORT_BODY, radio::BARK_OFFICER_SEARCH),
+        (radio::REPORT_MISSING, radio::BARK_REPORT_MISSING, radio::BARK_OFFICER_FIND_MISSING),
+    ] {
+        let mut s = Scene::load(&gd, mission).unwrap();
+        let (gs, os) = (s.ai.npcs[g].sprite, s.ai.npcs[o].sprite);
+        lock_other_npcs(&mut s, &[g, o]);
+        for h in s.heroes() {
+            s.sprites[h].hidden = true;
+        }
+        // Place officer and soldier close together on open ground so report & group call complete quickly.
+        let op = s.ai.pos(&s, o);
+        let olayer = s.sprites[os].motion.as_deref().map_or(0, |m| m.layer);
+        place_at(&mut s, gs, (op.0 + 40.0, op.1), olayer);
+        post_guard_here(&mut s, g);
+        post_guard_here(&mut s, o);
+        s.set_soldier_profile_for_test(gs, Some(0), None);
+        s.set_soldier_profile_for_test(os, Some(1), None);
+
+        let mut audio = crate::audio::Audio::new_offline(&gd).unwrap();
+        audio.set_camera_center(op);
+        let mut trig = crate::audio::triggers::GameplayAudio::new(&gd, &s);
+
+        let at = (op.0 + 180.0, op.1);
+        s.ai.bark_end_feedback = true;
+        let mut ai = std::mem::take(&mut s.ai);
+        assert!(ai.report_to_officer(&mut s, g, at, kind, 0));
+        s.ai = ai;
+
+        let mut emitted: Vec<(usize, u8)> = Vec::new();
+        let mut played_barks = 0usize;
+        for t in 1..=600u64 {
+            s.step(t);
+            let aev = s.drain_action_events();
+            let had_radio = !s.ai.radio_barks.is_empty();
+            for rb in &s.ai.radio_barks {
+                emitted.push((rb.sprite, rb.bark));
+            }
+            let n = trig.step(&s, t, &aev, &mut audio);
+            if had_radio {
+                played_barks += n;
+            }
+            for sp in trig.drain_bark_ends(&audio) {
+                s.ai.radio_bark_ended(sp, t);
+            }
+            let _ = audio.render_frames(crate::audio::FRAMES_PER_TICK);
+            if s.ai.seek_flags_of(gs).is_some() {
+                break;
+            }
+        }
+        for expected in [
+            (gs, expect_start),
+            (gs, radio::BARK_REPORT_THERE),
+            (os, radio::BARK_OFFICER_CALL),
+            (os, expect_instruct),
+        ] {
+            assert!(
+                emitted.contains(&expected),
+                "kind {kind}: missing bark {expected:?} in {emitted:x?}"
+            );
+        }
+        assert!(
+            played_barks >= 4,
+            "kind {kind}: expected all 4 radio/officer barks to play through Audio, got {played_barks}"
+        );
+    }
+}
+
+/// WP-3 / P2-1: kind-3 missing-comrade search spreads officer's group along the missing comrade's
+/// `RAIL` route instead of sending every searcher to the same point.
+#[test]
+fn missing_comrade_report_spreads_searchers_along_comrade_rail() {
+    // Pure unit check on route distribution (runs even without game data).
+    let dummy_pts: Vec<rail::RailPoint> = (0..6)
+        .map(|k| rail::RailPoint {
+            pos: (k as f32 * 100.0, 0.0),
+            area: 0,
+            layer: 0,
+            program: rail::Program::Script(String::new()),
+        })
+        .collect();
+    let targets = radio::spread_route_targets(&dummy_pts, 3);
+    assert_eq!(targets, vec![(0.0, 0.0), (200.0, 0.0), (400.0, 0.0)]);
+    // `step = (n - 1) / (count - 1)` [bin]: 7 members on 6 points -> step 0 (all on the first point);
+    // 2 members -> first and last point; 1 member -> first point.
+    assert!(radio::spread_route_targets(&dummy_pts, 7).iter().all(|&p| p == (0.0, 0.0)));
+    assert_eq!(radio::spread_route_targets(&dummy_pts, 2), vec![(0.0, 0.0), (500.0, 0.0)]);
+    assert_eq!(radio::spread_route_targets(&dummy_pts, 1), vec![(0.0, 0.0)]);
+
+    let Some(gd) = test_game_data() else { return };
+    let mut s = Scene::load(&gd, "H01_Lin_VL").unwrap();
+    // Find a multi-waypoint RAIL with at least 4 distinct positions.
+    let rail_idx = s
+        .ai
+        .rails
+        .iter()
+        .position(|r| {
+            let mut uniq: Vec<Vec2> = Vec::new();
+            for p in r {
+                if !uniq.iter().any(|&q| dist(q, p.pos) < 30.0) {
+                    uniq.push(p.pos);
+                }
+            }
+            uniq.len() >= 4
+        })
+        .expect("multi-waypoint RAIL in H01");
+    let guards: Vec<usize> = (0..s.ai.npcs.len())
+        .filter(|&i| s.ai.npcs[i].role == Role::Guard && !s.sprites[s.ai.npcs[i].sprite].hidden)
+        .take(5)
+        .collect();
+    assert!(guards.len() >= 5, "need officer + 3 searchers + missing comrade");
+    let (o, g1, g2, g3, missing) = (guards[0], guards[1], guards[2], guards[3], guards[4]);
+    let (os, g1s, g2s, g3s, ms) = (
+        s.ai.npcs[o].sprite,
+        s.ai.npcs[g1].sprite,
+        s.ai.npcs[g2].sprite,
+        s.ai.npcs[g3].sprite,
+        s.ai.npcs[missing].sprite,
+    );
+    lock_other_npcs(&mut s, &[o, g1, g2, g3]);
+    for h in s.heroes() {
+        s.sprites[h].hidden = true;
+    }
+    let anchor = s.ai.pos(&s, o);
+    let olayer = s.sprites[os].motion.as_deref().map_or(0, |m| m.layer);
+    for (idx, sp) in [(1, g1s), (2, g2s), (3, g3s)] {
+        place_at(&mut s, sp, (anchor.0 + idx as f32 * 25.0, anchor.1), olayer);
+    }
+    for &ni in &[o, g1, g2, g3] {
+        post_guard_here(&mut s, ni);
+    }
+    s.set_soldier_profile_for_test(os, Some(1), None);
+    for &sp in &[g1s, g2s, g3s] {
+        s.set_soldier_profile_for_test(sp, Some(0), None);
+    }
+    // Set up `missing` as a gone squad mate of `g1` patrolling `rail_idx`.
+    s.ai.npcs[missing].path = Some(rail_idx);
+    s.sprites[ms].hidden = true;
+    s.ai.npcs[g1].squad = vec![missing];
+    s.ai.npcs[g1].known.push(ms);
+    s.ai.npcs[g1].last_seen = s.ai.npcs[missing].home.0;
+
+    let mut ai = std::mem::take(&mut s.ai);
+    ai.missing_comrade_search(&mut s, g1, 0);
+    s.ai = ai;
+
+    let mut assigned: HashMap<usize, (u16, Vec2)> = HashMap::new();
+    for t in 1..=800u64 {
+        s.step(t);
+        for &(ni, sp) in &[(g1, g1s), (g2, g2s), (g3, g3s)] {
+            if !assigned.contains_key(&sp)
+                && let Some(fl) = s.ai.seek_flags_of(sp)
+            {
+                // The fallback step (point == None) records the exact search origin assigned to this member.
+                let origin = s
+                    .ai
+                    .seek_queue_of(sp)
+                    .and_then(|q| q.iter().rev().find(|st| st.point.is_none()).map(|st| st.pos))
+                    .unwrap_or(s.ai.npcs[ni].last_seen);
+                assigned.insert(sp, (fl, origin));
+            }
+        }
+        if assigned.len() == 3 {
+            break;
+        }
+    }
+    assert_eq!(assigned.len(), 3, "all 3 searchers should be instructed by officer: {assigned:?}");
+    let rail_positions: Vec<Vec2> = s.ai.rails[rail_idx].iter().map(|p| p.pos).collect();
+    let mut distinct: Vec<Vec2> = Vec::new();
+    for (&sp, &(fl, origin)) in &assigned {
+        assert_eq!(
+            fl & (radio::GROUP_SEARCH_FLAGS | radio::GROUP_MISSING_FLAG | SEEK_FLAG_LOOK_DIRECTED),
+            radio::GROUP_SEARCH_FLAGS | radio::GROUP_MISSING_FLAG | SEEK_FLAG_LOOK_DIRECTED,
+            "searcher {sp} missing kind-3 flags: {fl:#x}"
+        );
+        assert!(
+            rail_positions.iter().any(|&rp| dist(rp, origin) < 1.0),
+            "searcher {sp} origin {origin:?} is not a waypoint on missing comrade's RAIL {rail_idx}"
+        );
+        if !distinct.iter().any(|&d| dist(d, origin) < 20.0) {
+            distinct.push(origin);
+        }
+    }
+    assert!(
+        distinct.len() >= 2,
+        "kind-3 searchers clustered on one point instead of spreading along RAIL {rail_idx}: {assigned:?}"
+    );
+}
+
+/// WP-3 / P2-5: archers move to authored `NLIP` shooting vantage points covering the target's zone
+/// before firing.
+#[test]
+fn archer_moves_to_nlip_shooting_point_and_fires() {
+    let Some(gd) = test_game_data() else { return };
+    use crate::actions::ActionEvent;
+
+    let mut picked = None;
+    for m in ["Str01_Lin_EC", "Str03_Yor_MK", "S03_FoB_MP", "Tac01_FoA_MP", "Tac18_FoA_EC", "Emb04_FoA_MP"] {
+        let Ok(s) = Scene::load(&gd, m) else { continue };
+        let Some(g) = (0..s.ai.npcs.len()).find(|&i| {
+            s.ai.npcs[i].ranged && s.ai.npcs[i].role == Role::Guard && !s.sprites[s.ai.npcs[i].sprite].hidden
+        }) else {
+            continue;
+        };
+        let Some(nav) = s.nav.as_ref() else { continue };
+        let mut found = None;
+        for nlip in &s.world.bushes.archery {
+            let shoot_pts: Vec<Vec2> = nlip
+                .points
+                .iter()
+                .filter(|p| p.shoot)
+                .map(|p| (p.x as f32, p.y as f32))
+                .collect();
+            if shoot_pts.is_empty() || nlip.poly.is_empty() {
+                continue;
+            }
+            let cx = nlip.poly.iter().map(|p| p.0 as f32).sum::<f32>() / nlip.poly.len() as f32;
+            let cy = nlip.poly.iter().map(|p| p.1 as f32).sum::<f32>() / nlip.poly.len() as f32;
+            if !crate::formats::level::point_in_poly(&nlip.poly, cx, cy) {
+                continue;
+            }
+            let Some((_, hero_pos)) = nav.resolve((cx, cy), Some(nlip.u), 32) else { continue };
+            if !crate::formats::level::point_in_poly(&nlip.poly, hero_pos.0, hero_pos.1) {
+                continue;
+            }
+            let start_pt = nlip.points.iter().find(|p| {
+                !p.shoot
+                    && shoot_pts
+                        .iter()
+                        .all(|&sp| dist((p.x as f32, p.y as f32), sp) > ARCHERY_VANTAGE_ARRIVE + 15.0)
+                    && nav.resolve((p.x as f32, p.y as f32), Some(p.u), 32).is_some()
+                    && !s
+                        .world
+                        .bushes
+                        .shooting_points_for_target(
+                            (p.x as f32, p.y as f32),
+                            p.u,
+                            hero_pos,
+                            Some(nlip.u),
+                            RANGED_MIN,
+                            RANGED_MAX,
+                            RANGED_VANTAGE_MAX,
+                            ARCHERY_VANTAGE_SEARCH,
+                        )
+                        .is_empty()
+            });
+            if let Some(&start_pt) = start_pt {
+                found = Some((nlip.clone(), hero_pos, start_pt));
+                break;
+            }
+        }
+        if let Some((nlip, hero_pos, start_pt)) = found {
+            picked = Some((s, g, nlip, hero_pos, start_pt));
+            break;
+        }
+    }
+    let (mut s, g, nlip, hero_pos, start_pt) = picked.expect("mission with visible archer and reachable NLIP vantage");
+    let start_pos = (start_pt.x as f32, start_pt.y as f32);
+    let gs = s.ai.npcs[g].sprite;
+    let h = s.heroes()[0];
+    stand(&mut s, h);
+    lock_other_npcs(&mut s, &[g]);
+    s.ai.prisms.clear();
+    s.ai.area_prism.clear();
+
+    place_at(&mut s, h, hero_pos, nlip.u);
+    place_at(&mut s, gs, start_pos, start_pt.u);
+    let hp = s.feet_of(h);
+    assert!(!s.world.bushes.is_at_shooting_point(
+        s.ai.pos(&s, g),
+        start_pt.u,
+        hp,
+        Some(nlip.u),
+        ARCHERY_VANTAGE_ARRIVE
+    ));
+    {
+        let n = &mut s.ai.npcs[g];
+        (n.target, n.main, n.sub, n.last_seen, n.tracking) =
+            (Some(h), main_state::ATTACKING, sub::RUNNING_TO_ENEMY, hp, true);
+    }
+
+    let mut reached_vantage = false;
+    let mut shot_from_vantage = false;
+    for t in 1..=250u64 {
+        s.step(t);
+        let gp = s.ai.pos(&s, g);
+        let gl = s.sprites[gs].motion.as_deref().map_or(0, |m| m.layer);
+        let at_sp = s
+            .world
+            .bushes
+            .is_at_shooting_point(gp, gl, hp, Some(nlip.u), ARCHERY_VANTAGE_ARRIVE);
+        reached_vantage |= at_sp;
+        for ev in s.drain_action_events() {
+            if matches!(ev, ActionEvent::ArrowShot { by, target, .. } if by == gs && target == h) && at_sp {
+                shot_from_vantage = true;
+            }
+        }
+        if reached_vantage && shot_from_vantage {
+            break;
+        }
+    }
+    assert!(
+        reached_vantage && shot_from_vantage,
+        "archer should move to an NLIP shooting point and shoot from it: reached={reached_vantage} shot={shot_from_vantage} final_pos={:?}",
+        s.ai.pos(&s, g)
+    );
+}
+
+/// WP-3 / P2-5: sword-stance visibility multiplier (`×1.5`, `FUN_00489680` sub-posture `{7, 10, 11}`)
+/// sits strictly between standing unarmed idle (`×1.0`) and bow stance (`×2.0`).
+#[test]
+fn sword_stance_visibility_multiplier_is_one_point_five() {
+    let Some(gd) = test_game_data() else { return };
+    let mut s = Scene::load(&gd, "H01_Lin_VL").unwrap();
+    s.ai.prisms.clear();
+    s.ai.area_prism.clear();
+    let g = (0..s.ai.npcs.len())
+        .find(|&i| s.ai.npcs[i].role == Role::Guard)
+        .expect("guard");
+    let gs = s.ai.npcs[g].sprite;
+    let h = s.heroes()[0];
+    lock_other_npcs(&mut s, &[g]);
+    post_guard_here(&mut s, g);
+
+    let open = (100.0, 100.0);
+    let step_meter = |s: &mut Scene, anim: u16| -> f32 {
+        let gm = s.sprites[gs].motion.as_deref_mut().unwrap();
+        (gm.pos, gm.dir, gm.area, gm.layer) = ((open.0, open.1 + 100.0 / Y_STRETCH), 0, None, 0);
+        let hm = s.sprites[h].motion.as_deref_mut().unwrap();
+        (hm.pos, hm.area, hm.layer, hm.crouched, hm.running) = (open, None, 0, false, false);
+        hm.path.clear();
+        hm.next = 0;
+        s.sprites[h].anim = anim;
+        s.ai.npcs[g].meter = 0.0;
+        s.ai.npcs[g].main = main_state::DEFAULT;
+        s.ai.npcs[g].sub = sub::ONPOST;
+        s.ai.npcs[g].head = 0.0;
+        let mut ai = std::mem::take(&mut s.ai);
+        ai.perceive(s, g, &[h], 1);
+        let m = ai.npcs[g].meter;
+        s.ai = ai;
+        m
+    };
+
+    let m_idle = step_meter(&mut s, crate::anim::ids::STAND);
+    let m_sword_idle = step_meter(&mut s, 54);
+    let m_sword_strike = step_meter(&mut s, crate::actions::ids::SWORD_STRIKE_FIRST);
+    let m_bow = step_meter(&mut s, crate::actions::ids::BOW_SHOOT);
+    assert!(m_idle >= 20.0, "expected standing idle meter >= 20, got {m_idle}");
+    assert_eq!(m_sword_idle, m_sword_strike, "sword stance idle & strike should share ×1.5");
+    assert!(
+        m_sword_strike > m_idle && m_sword_strike < m_bow,
+        "expected idle ({m_idle}) < sword ({m_sword_strike}) < bow ({m_bow})"
+    );
+    let expected = (m_idle * perception::SWORD_VIS_MULT).floor();
+    assert!(
+        (m_sword_strike - expected).abs() <= 2.0,
+        "sword meter ({m_sword_strike}) should be ~1.5× idle ({m_idle}, expected ~{expected})"
+    );
+}
+
+/// Cheat `PAM` (`FUN_0045dce0` → `DAT_006c07de`): the soldier swordfight decision `FUN_0043db20`
+/// returns at `0x43e329`, so a guard in melee contact never picks a strike.
+#[test]
+fn pam_cheat_stops_guard_strikes() {
+    let Some(gd) = test_game_data() else { return };
+    use crate::actions::ActionEvent;
+    let strikes = |stupid: bool| {
+        let mut s = Scene::load(&gd, "H01_Lin_VL").unwrap();
+        let g = find_open_melee_guard(&s).expect("melee guard");
+        let gs = s.ai.npcs[g].sprite;
+        let h = s.heroes()[0];
+        lock_other_npcs(&mut s, &[g]);
+        post_guard_here(&mut s, g);
+        let f = s.ai.view(&s, g).forward();
+        place_rel(&mut s, h, gs, 32.0, f);
+        s.ai.stupid_melee = stupid;
+        let hp = s.feet_of(h);
+        {
+            let n = &mut s.ai.npcs[g];
+            (n.main, n.sub, n.target, n.last_seen, n.lost, n.next_act) =
+                (main_state::ATTACKING, sub::SWORDFIGHT, Some(h), hp, 0, 0);
+        }
+        let mut n = 0;
+        for t in 1..=200 {
+            s.step(t);
+            n += s
+                .drain_action_events()
+                .iter()
+                .filter(|e| matches!(e, ActionEvent::Strike { by, .. } if *by == gs))
+                .count();
+        }
+        n
+    };
+    assert!(strikes(false) > 0, "a normal guard strikes");
+    assert_eq!(strikes(true), 0, "PAM: the guard never strikes");
+}

@@ -181,14 +181,14 @@ impl Sprite {
 
     /// Head point on the map (screen-space y, i.e. world y − z) at `tick` (`FUN_00478e50` →
     /// `FUN_00478c20`) [bin]. The game's head point is the 3-D feet `(x, y, z)` raised by the
-    /// posture (`sprite+0x8c`): standing `z + 45` (`+60` for a rider, vfunc `+0xf4`, not modelled),
+    /// posture (`sprite+0x8c`): standing `z + 45` (`z + 60` instead for a rider, vfunc `+0xf4`, `rider`),
     /// crouched (8/10/0x14/0x16) `z + 25`, posture 0x10 `z + 85`. Lying (3/0x11/0x12) it is the
     /// canvas origin `sprite+0x1c` plus the current `.rhs` group `point` (in-memory group `+8`,
     /// `FUN_005bdd30`; read by `FUN_005bfef0`) with `z + 5` added to both y and z, so on screen it
     /// is exactly canvas origin + point: the head lies 24 px (x) / 11 px (y) from the feet, opposite
     /// the facing (e.g. `Guard A00` anim 48) [bin + data]. Groups whose point is `(0,0)` (no
     /// point authored) fall back to the feet − 5 [inf].
-    pub fn head_point_at(&self, tick: u64, lying: bool, crouched: bool) -> Option<(f32, f32)> {
+    pub fn head_point_at(&self, tick: u64, lying: bool, crouched: bool, rider: bool) -> Option<(f32, f32)> {
         let (o, g) = self.canvas_at(tick)?;
         let a = self.object().anchor;
         let feet = ((o.0 + a.0 as i32) as f32, (o.1 + a.1 as i32) as f32);
@@ -209,13 +209,21 @@ impl Sprite {
             }
             return Some((feet.0, feet.1 - HEAD_Z_LYING));
         }
-        let z = if crouched { HEAD_Z_CROUCHED } else { HEAD_Z_STANDING };
+        let z = if crouched {
+            HEAD_Z_CROUCHED
+        } else if rider {
+            HEAD_Z_RIDER
+        } else {
+            HEAD_Z_STANDING
+        };
         Some((feet.0, feet.1 - z))
     }
 }
 
 /// Head heights above the feet (`FUN_00478c20`, `0x478c20`) [bin].
 pub const HEAD_Z_STANDING: f32 = 45.0;
+/// Standing head height of a rider (`vfunc +0xf4` true, `0x478c20` tail: `z + 60` instead of 45) [bin].
+pub const HEAD_Z_RIDER: f32 = 60.0;
 pub const HEAD_Z_CROUCHED: f32 = 25.0;
 pub const HEAD_Z_LYING: f32 = 5.0;
 /// Lying anims whose groups carry the head `point` (0x30 lying on the back, 0x6c) [data].
@@ -318,6 +326,18 @@ pub struct Scene {
     blipped: Vec<bool>,
     /// Per-sprite index into [`Self::actors`], parallel to [`Self::sprites`].
     sprite_actor: Vec<Option<usize>>,
+    /// Per-sprite ambient animation class, parallel to [`Self::sprites`]: `Some(true)` for a FLIM
+    /// element from a `*fx.rhs` file (Options "Effect animations", `TEXT [49]`), `Some(false)` for
+    /// other FLIM elements ("Background animations", `[50]`), `None` for everything else. The split
+    /// by file name is **[inf]**: the original's consumer of the `RHGraphicConfig` toggles is not
+    /// decoded.
+    ambient_fx: Vec<Option<bool>>,
+    /// Options "Background animations" (`MenuSettings::background_animations`): when off, map-clock
+    /// background element loops hold their first frame **[inf]**.
+    pub background_animations: bool,
+    /// Options "Effect animations" (`MenuSettings::effect_animations`): when off, map-clock `*fx`
+    /// element loops hold their first frame **[inf]**.
+    pub effect_animations: bool,
     /// Campaign band money (`Campaign::money`, campaign value 1) carried into the mission when
     /// running inside a campaign, or `None` in standalone missions. Beggars test [`Self::band_money`].
     pub campaign_money: Option<i32>,
@@ -380,6 +400,7 @@ impl Scene {
         let mut sprites = Vec::new();
         let mut blipped = Vec::new();
         let mut sprite_actor: Vec<Option<usize>> = Vec::new();
+        let mut ambient_fx: Vec<Option<bool>> = Vec::new();
         let elements = level
             .elements
             .iter()
@@ -427,6 +448,7 @@ impl Scene {
             });
             blipped.push(false);
             sprite_actor.push(None);
+            ambient_fx.push((kind == SpriteKind::Element).then(|| is_fx_rhs(&e.rhs)));
         }
         let actors = match Profiles::open_game(gd).and_then(|p| parse_actors(&mission, &p)) {
             Ok(a) => a,
@@ -576,6 +598,7 @@ impl Scene {
         );
         blipped.resize(sprites.len(), false);
         sprite_actor.resize(sprites.len(), None);
+        ambient_fx.resize(sprites.len(), None);
         // Stable sort: equal keys keep data order, preserving parallel blip/actor tables.
         let mut order: Vec<usize> = (0..sprites.len()).collect();
         order.sort_by_key(|&i| sprites[i].sort_y);
@@ -583,6 +606,7 @@ impl Scene {
         let sprites: Vec<Sprite> = order.iter().map(|&i| opt_sprites[i].take().unwrap()).collect();
         let blipped: Vec<bool> = order.iter().map(|&i| blipped[i]).collect();
         let sprite_actor: Vec<Option<usize>> = order.iter().map(|&i| sprite_actor[i]).collect();
+        let ambient_fx: Vec<Option<bool>> = order.iter().map(|&i| ambient_fx[i]).collect();
         world.rebind_sprites(&sprites);
         let ai = crate::ai::Ai::default();
         let mut scene = Scene {
@@ -605,6 +629,9 @@ impl Scene {
             blip_table,
             blipped,
             sprite_actor,
+            ambient_fx,
+            background_animations: true,
+            effect_animations: true,
             campaign_money: None,
         };
         // NPCs get movers and RAIL patrols (`crate::ai`).
@@ -1531,7 +1558,25 @@ impl Scene {
         {
             return Some(p);
         }
+        if self.ambient_frozen(sprite_idx) {
+            return s.placement_at(0);
+        }
         s.placement_at(tick)
+    }
+
+    /// True when sprite `sprite_idx` is a map-clock FLIM element loop (`anim_start == 0`, not
+    /// script-driven) whose Options animation toggle is off: it holds its first frame **[inf]**.
+    pub fn ambient_frozen(&self, sprite_idx: usize) -> bool {
+        let Some(Some(fx)) = self.ambient_fx.get(sprite_idx).copied() else {
+            return false;
+        };
+        let on = if fx { self.effect_animations } else { self.background_animations };
+        !on && self.sprites[sprite_idx].anim_start == 0
+    }
+
+    /// Ambient animation class of sprite `sprite_idx` (see [`Self::ambient_fx`]).
+    pub fn ambient_class(&self, sprite_idx: usize) -> Option<bool> {
+        self.ambient_fx.get(sprite_idx).copied().flatten()
     }
 
     /// Head point of character `sprite_idx` at `tick` (`FUN_00478e50`): lying when knocked out, dead
@@ -1541,7 +1586,8 @@ impl Scene {
         let lying = self.is_down(sprite_idx)
             || self.actions.npcs.get(&sprite_idx).is_some_and(|n| matches!(n.state, crate::actions::NpcState::KnockedOut { .. }));
         let crouched = s.motion.as_deref().is_some_and(|m| m.crouched);
-        s.head_point_at(tick, lying, crouched)
+        let rider = self.actions.npcs.get(&sprite_idx).is_some_and(|n| n.rider);
+        s.head_point_at(tick, lying, crouched, rider)
     }
 
     /// Bank frames to draw at `tick`, back to front (walkers are re-sorted by their current feet).
@@ -1568,6 +1614,14 @@ impl Scene {
                 self.backdrop.height as i32 / 2,
             ))
     }
+}
+
+/// FLIM element files holding effect loops (`Linfx`, `notfx`, `Cr01fx`, `yorkfx`, …): the `.rhs` stem
+/// ends in `fx` (case-insensitive) **[inf]**.
+fn is_fx_rhs(rhs: &str) -> bool {
+    let stem = rhs.rsplit(['/', '\\']).next().unwrap_or(rhs);
+    let stem = stem.strip_suffix(".rhs").or_else(|| stem.strip_suffix(".RHS")).unwrap_or(stem);
+    stem.to_ascii_lowercase().ends_with("fx")
 }
 
 /// Resolve a blipped sprite's current frame from `Blip00.rhs` (`"Blip 00"`, `sprite+0x158/+0x160`),
@@ -2121,5 +2175,55 @@ mod tests {
         s2.actions.heroes.get_mut(&robin).unwrap().ammo[slot] = 2;
         assert!(s2.order_collect_bonus(robin, arrow_bonus));
         assert!(s2.actions.heroes[&robin].arrows() > 2);
+    }
+
+    #[test]
+    fn fx_rhs_names_classify_effect_elements() {
+        assert!(is_fx_rhs("Linfx") && is_fx_rhs("Cr01fx") && is_fx_rhs("yorkFX.rhs") && is_fx_rhs("Day/notfx"));
+        assert!(!is_fx_rhs("Linriver") && !is_fx_rhs("Lin_pigs") && !is_fx_rhs("Linpatch"));
+    }
+
+    /// WP-4 / P3-1: Options animation toggles hold map-clock element loops on their first frame,
+    /// split into `*fx` effects and other background elements.
+    #[test]
+    fn animation_toggles_freeze_ambient_elements() {
+        let Some(gd) = test_game_data() else { return };
+        let mut s = Scene::load(&gd, "H01_Lin_VL").unwrap();
+        // An animated (multi-frame) element of each class.
+        let animated = |s: &Scene, fx: bool| {
+            (0..s.sprites.len()).find(|&i| {
+                s.ambient_class(i) == Some(fx)
+                    && s.sprites[i].anim_start == 0
+                    && (1..400u64).any(|t| s.sprite_placement_at(i, t).map(|p| p.bank_frame) != s.sprite_placement_at(i, 0).map(|p| p.bank_frame))
+            })
+        };
+        let (Some(bg), Some(fx)) = (animated(&s, false), animated(&s, true)) else {
+            panic!("H01 should have animated background and fx elements");
+        };
+        let frame = |s: &Scene, i: usize, t: u64| s.sprite_placement_at(i, t).map(|p| p.bank_frame);
+        let moves = |s: &Scene, i: usize| (1..400u64).any(|t| frame(s, i, t) != frame(s, i, 0));
+        assert!(moves(&s, bg) && moves(&s, fx));
+        s.background_animations = false;
+        assert!(!moves(&s, bg) && moves(&s, fx), "background off freezes only background loops");
+        s.background_animations = true;
+        s.effect_animations = false;
+        assert!(moves(&s, bg) && !moves(&s, fx), "effects off freezes only fx loops");
+        // Characters are never frozen.
+        let h = s.heroes()[0];
+        assert!(!s.ambient_frozen(h));
+    }
+
+    /// WP-4 / P3-2: a rider's standing head point is `z + 60` instead of `z + 45` (`0x478c20`).
+    #[test]
+    fn rider_head_point_is_sixty_above_feet() {
+        let Some(gd) = test_game_data() else { return };
+        let mut s = Scene::load(&gd, "H01_Lin_VL").unwrap();
+        let Some(&g) = s.actions.npcs.keys().min() else { return };
+        s.actions.npcs.get_mut(&g).unwrap().rider = false;
+        let foot = s.head_point(g, 0).unwrap();
+        s.actions.npcs.get_mut(&g).unwrap().rider = true;
+        let ride = s.head_point(g, 0).unwrap();
+        assert_eq!(foot.0, ride.0);
+        assert!((foot.1 - ride.1 - (HEAD_Z_RIDER - HEAD_Z_STANDING)).abs() < 1e-3, "{foot:?} vs {ride:?}");
     }
 }

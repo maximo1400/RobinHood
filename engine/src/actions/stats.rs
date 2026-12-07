@@ -451,10 +451,91 @@ impl Stats {
     }
 }
 
+/// Experience progress points awarded for an arrow that brings its victim's health to 0
+/// (`0x4739a0..0x4739af`: `shooter->vfunc +0xc8(1, 0x14)`, gated by victim `vfunc +0x48` =
+/// `0x470160`: `health <= 0`) **[bin]**.
+pub const ARROW_KILL_XP: u32 = 20;
+/// Base experience points for a sword blow that brings its victim's health to 0
+/// (`0x47e89b..0x47e8d1`: `ebp = 0x14`, plus the victim-over-attacker combat level gap) **[bin]**.
+pub const MELEE_KILL_XP: u32 = 20;
+
+/// A character's experience object (vtable `0x6790bc`, 0x14 bytes, actor `+0x1c4`) **[bin]**:
+/// `[combat, archery]` levels at `+0x8 / +0x10` and sub-level progress at `+0x4 / +0xc`.
+///
+/// - PCs (`0x51d480`): combat = section 3 `+0x38`, archery = section 3 `+0x36`; in a campaign the
+///   PC's `+0x1c4` *is* the band member (`0x55bc90` → `0x51d480`), so Sherwood training and
+///   in-mission gains share one object.
+/// - Soldiers (`0x51d4b0`, `0x4a20d9`): combat = section 4 `+0x3e`, archery = section 4 `+0x3c`.
+///
+/// The levels are not the skills of `vfunc +0x124 / +0x128` (those read the static profile record,
+/// `0x48f9b0` / `0x48f9c0`): the archery level scales a missed arrow's scatter (`0x47bee9`) and the
+/// combat levels set the melee kill award (`0x47e89b`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Experience {
+    /// `[combat, archery]` levels (`0..=100`).
+    pub level: [i32; 2],
+    /// `[combat, archery]` sub-level progress points.
+    pub progress: [u32; 2],
+}
+
+impl Experience {
+    pub fn new(combat: i32, archery: i32) -> Self {
+        Self { level: [combat, archery], progress: [0, 0] }
+    }
+
+    /// `FUN_0051d4e0(skill, points)` **[bin]**: add `points` to the progress; below level 100 every
+    /// 100 points raise the level by one (capped at 100) and the remainder is kept. Returns `true`
+    /// when the level changed (PC `0x49fc80` then scores `AddCampaignValue(2, 100)`).
+    pub fn add(&mut self, skill: usize, points: u32) -> bool {
+        if skill >= 2 {
+            return false;
+        }
+        let before = self.level[skill];
+        self.progress[skill] = self.progress[skill].wrapping_add(points);
+        let p = self.progress[skill];
+        if (self.level[skill] as u32) < 100 && p >= 100 {
+            self.level[skill] = (self.level[skill] as u32 + p / 100).min(100) as i32;
+            self.progress[skill] = p % 100;
+        }
+        self.level[skill] != before
+    }
+
+    /// Sword-kill award of `0x47e89b` **[bin]**: `20`, plus `victim − attacker` combat levels when
+    /// the victim's level is higher.
+    pub fn melee_kill_points(attacker_combat: i32, victim_combat: i32) -> u32 {
+        // Unsigned compare (`jbe 0x47e8c3`).
+        MELEE_KILL_XP + (victim_combat as u32).saturating_sub(attacker_combat as u32)
+    }
+}
+
+/// Velocity scatter scale of a missed arrow (`0x47bee9..0x47bf08`): `1.0 − 0.01 · archery_level`
+/// (`[0x67749c] = 1.0`, `[0x677b6c] = 0.01`) **[bin]**.
+pub fn miss_scatter_scale(archery_level: i32) -> f32 {
+    1.0 - 0.01 * archery_level as f32
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::gamedata::test_game_data;
+
+    #[test]
+    fn experience_mirrors_fun_0051d4e0() {
+        let mut e = Experience::new(20, 98);
+        assert!(!e.add(1, ARROW_KILL_XP));
+        assert_eq!((e.level[1], e.progress[1]), (98, 20));
+        // 20 + 250 = 270 points: +2 levels, remainder 70.
+        assert!(e.add(1, 250));
+        assert_eq!((e.level[1], e.progress[1]), (100, 70));
+        // At level 100 the progress only accumulates.
+        assert!(!e.add(1, 500));
+        assert_eq!((e.level[1], e.progress[1]), (100, 570));
+        assert!(!e.add(2, 100));
+        assert_eq!(Experience::melee_kill_points(20, 30), 30);
+        assert_eq!(Experience::melee_kill_points(30, 20), 20);
+        assert_eq!(miss_scatter_scale(100), 0.0);
+        assert_eq!(miss_scatter_scale(0), 1.0);
+    }
 
     #[test]
     fn arrow_flight_matches_fun_0047bb60_and_004b4260() {
