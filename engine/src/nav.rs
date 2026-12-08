@@ -37,7 +37,9 @@ const CELL: f32 = 64.0;
 pub enum LinkKind {
     /// FARM door or gate outside buildings (type 0 default, 3 gate, 7).
     Door,
-    /// FARM building door whose inner side lies on a walk area too.
+    /// FARM door of a building record (kind != 0): end `a` is the outside walk area, end `b` the
+    /// building's hidden interior node ([`NavArea::interior`], `NavMesh::add_interior`). Game.exe
+    /// ignores the door's stored side-B area (`FUN_0051b2a0` `0x51b4e4..0x51b51e`) **[bin]**.
     BuildingDoor,
     /// ` AZ ` lift stop; `kind` 1 stairs (`FUN_0046a900`), 2 ladder (`FUN_00469770`), 3 climbing wall
     /// (`FUN_0046a000`), dispatched on the lift area's `+0xf0` in `FUN_00467a50` case 0x13.
@@ -156,9 +158,14 @@ pub struct NavArea {
     pub links: Vec<usize>,
     /// ` AZ ` lift type when this area is a lift shaft: 1 stairs, 2 ladder, 3 climbing wall (0 = none).
     pub lift: u8,
-    /// Hidden inside of a building with several doors (see `NavMesh::add_interior`): not a `STAT`
-    /// area, never returned by point queries (`areas_at`, `locate`, `resolve`).
+    /// Hidden inside of a building (FARM record with kind != 0, see `NavMesh::add_interior`): not a
+    /// `STAT` area, never returned by point queries (`areas_at`, `locate`, `resolve`). Game.exe's
+    /// building object has bit 13 set in its `+0x30` flags (`0x2003`, `FUN_0057e4d0`) **[bin]**.
     pub interior: bool,
+    /// Building of an interior node: its index among the FARM records with kind != 0, the order
+    /// `FUN_004ebc80` creates the building objects in (`GetBuilding` index, list `level+0x40c4`)
+    /// **[inf: the list order]**.
+    pub building: Option<usize>,
     edges: Vec<(Vec2, Vec2)>,
     grid: EdgeGrid,
 }
@@ -623,6 +630,7 @@ impl NavMesh {
                     links: Vec::new(),
                     lift: 0,
                     interior: false,
+                    building: None,
                     edges,
                     grid,
                 });
@@ -687,7 +695,9 @@ impl NavMesh {
             }
         }
         let mut mesh = NavMesh { areas, links: Vec::new(), door_links: Vec::new(), flat, size, half };
-        // FARM doors and gates.
+        // FARM doors and gates. A building record's doors all lead into the building itself
+        // (`FUN_0057e710` passes the building to `FUN_0051b2a0`), never onto a STAT walk area.
+        let mut building_index = 0;
         for b in &level.buildings {
             let mut inner = Vec::new();
             for d in &b.doors {
@@ -699,19 +709,21 @@ impl NavMesh {
                     door: d.door_point,
                     b: d.b,
                 };
-                let kind = if b.is_building { LinkKind::BuildingDoor } else { LinkKind::Door };
-                let link_idx = mesh.add_door(kind, &raw);
-                if link_idx.is_none()
-                    && b.is_building
-                    && (raw.b.1, raw.b.2) == (0, 0)
-                    && let (Some(aa), None) = (mesh.side_area(raw.a), mesh.side_area(raw.b))
-                {
-                    inner.push((mesh.door_links.len(), aa, raw));
+                if b.is_building {
+                    if let Some(aa) = mesh.side_area(raw.a) {
+                        inner.push((mesh.door_links.len(), aa, raw));
+                    }
+                    mesh.door_links.push(None);
+                } else {
+                    let link_idx = mesh.add_door(LinkKind::Door, &raw);
+                    mesh.door_links.push(link_idx);
                 }
-                mesh.door_links.push(link_idx);
             }
-            if inner.len() >= 2 {
-                mesh.add_interior(&inner);
+            if b.is_building {
+                if !inner.is_empty() {
+                    mesh.add_interior(building_index, &inner);
+                }
+                building_index += 1;
             }
         }
         if let Some(raw) = level.raw_chunk(" AZ ") {
@@ -750,19 +762,20 @@ impl NavMesh {
         c.first().copied()
     }
 
-    /// Hidden inside of a building whose doors' inner sides (`FARM` side `b` stored as flat area 0,
-    /// layer 0) lie off every walk area, e.g. H07's keep (doors 87 / 88 / 89) and the tower leading
-    /// to Marian's balcony (93 / 94). Game.exe crosses a building door as one half trip
-    /// (`FUN_00469300`, door type 1/2): going in = walk to the doorway `+0x94`, action 0x132, 0x127,
-    /// walk to the inner point `+0x18`; coming out = doorway, 0x132, 0x127, walk to the outer point
-    /// `+0x20`, 0x127 **[bin]**. So a building with several doors is crossed by going in at one door
-    /// and out at another **[inf: the route planner that chains them was not traced]**. The engine
-    /// adds a rectangle around the inner points as a hidden area (not a `STAT` area, ignored by point
-    /// queries) and links each door to it as a normal `BuildingDoor`, so per-door locks,
-    /// `SetDoorActivation` and the hide/show crossing (`climb::prepare`) apply unchanged. Before,
-    /// such doors were dropped, which left H07's Marian balcony (`DIalogMarianne`, area 53)
-    /// unreachable **[eng]**. Single-door buildings stay link-less (H01 gates 20–50).
-    fn add_interior(&mut self, doors: &[(usize, usize, RawDoor)]) {
+    /// Hidden inside of building `building` (FARM kind != 0, see [`NavArea::building`]). In Game.exe the building is an
+    /// area of the route graph: `FUN_0051b2a0` stores the building as every door's side B
+    /// (`door+0x10`, `0x51b4e4..0x51b51e`) and lists the door in both the side-A area and the
+    /// building (`FUN_0057d760` at `0x51b42e` / `0x51b521`); the stored side-B (area, layer) only
+    /// picks the door polygon's draw layer **[bin]**. So a building with two or more doors is a
+    /// passage, a single-door house a dead end, and no building door lands on a STAT walk area.
+    /// Crossing a building door (`FUN_00467a50` case 0x13, types 1/2, `FUN_00469300`): going in =
+    /// doorway `+0x94`, then the inside point `+0x20` (side B; type 2 plays action 0x26 there);
+    /// coming out = doorway, then the outside point `+0x18` (side A) **[bin]**. Inside, a move order
+    /// places the actor at its target at once (case 0x14, area bit 13; `climb::prepare`) **[bin]**.
+    /// The engine adds a rectangle around the inside points as the hidden node (not a `STAT` area,
+    /// ignored by point queries) and links each door to it as a `BuildingDoor`, so per-door locks,
+    /// `SetDoorActivation` and the hide/show crossing (`climb::prepare`) apply **[eng]**.
+    fn add_interior(&mut self, building: usize, doors: &[(usize, usize, RawDoor)]) {
         const MARGIN: f32 = 16.0;
         let bbox = doors.iter().fold((f32::MAX, f32::MAX, f32::MIN, f32::MIN), |m, (_, _, d)| {
             let p = to_f(d.b.0);
@@ -785,6 +798,7 @@ impl NavMesh {
             links: Vec::new(),
             lift: 0,
             interior: true,
+            building: Some(building),
             edges,
             grid,
         });
@@ -1104,8 +1118,10 @@ impl NavMesh {
                     heap.push(Open(gu + c, v as u32));
                 }
             };
+            // Inside a building a move is instant (`climb::prepare`), so it costs nothing [inf].
+            let walk = |p: Vec2| if self.areas[area].interior { 0.0 } else { dist(pos, p) };
             if area == ta && !banned.contains(&(uid, GOAL)) {
-                push(t, dist(pos, to), &mut heap);
+                push(t, walk(to), &mut heap);
             }
             for &li in &self.areas[area].links {
                 let link = &self.links[li];
@@ -1118,11 +1134,10 @@ impl NavMesh {
                     if e.area != area || k == uid || banned.contains(&(uid, k)) || !caps.can_enter(link, side) {
                         continue;
                     }
-                    // Walk to end k, then cross to the other side: node k^1. A jump costs its length
-                    // + 200 (`FUN_0051b6e0`, link `+0x28`).
-                    let penalty = if matches!(link.kind, LinkKind::Jump { .. }) { JUMP_PENALTY } else { LINK_PENALTY };
-                    let cross = dist(e.pos, end(k ^ 1).pos) + penalty;
-                    push(k ^ 1, dist(pos, e.pos) + cross, &mut heap);
+                    // Walk to end k, then cross to the other side: node k^1, at the link's cost
+                    // `+0x28` (length + `link_penalty`).
+                    let cross = dist(e.pos, end(k ^ 1).pos) + link_penalty(link);
+                    push(k ^ 1, walk(e.pos) + cross, &mut heap);
                 }
             }
         }
@@ -1155,10 +1170,24 @@ impl NavMesh {
 
 const START: usize = usize::MAX - 1;
 const GOAL: usize = usize::MAX;
-/// Extra cost for passing a door or lift stop, so that equal routes stay on one level **[inf]**.
-const LINK_PENALTY: f32 = 16.0;
+/// Extra cost of a building door (types 1 / 2): `FUN_0051b2a0` stores `|+0x20 − +0x18| + 100.0`
+/// (`[0x67755c]`) in the door's link cost `+0x28` (`0x51b5c5..0x51b621`) **[bin]**.
+const BUILDING_DOOR_PENALTY: f32 = 100.0;
+/// Extra cost of every other door type, gates and ` AZ ` lift stops (`FUN_0057e060` loads its stops
+/// with `FUN_0051b2a0` too): `+ 50.0` (`[0x677484]`) **[bin]**.
+const DOOR_PENALTY: f32 = 50.0;
 /// Extra cost of a PPPP jump (`FUN_0051b6e0`: `|B − A| + 200.0`).
 const JUMP_PENALTY: f32 = 200.0;
+
+/// Cost added to a link's length by the route planner (the link's `+0x28` minus its length; the
+/// planner's use of `+0x28` is **[inf]**).
+fn link_penalty(link: &Link) -> f32 {
+    match link.kind {
+        LinkKind::Jump { .. } => JUMP_PENALTY,
+        _ if matches!(link.stop, 1 | 2) => BUILDING_DOOR_PENALTY,
+        _ => DOOR_PENALTY,
+    }
+}
 
 struct Leg {
     area: usize,

@@ -88,6 +88,24 @@ impl Player {
         self.running = runs;
     }
 
+    /// A direct player order to `e` (a hero) replaces what the sequences had him do: his steps
+    /// still to come (moves, anims, turns, seeks, actions) are dropped and the running step stops
+    /// waiting for his move. Camera, timer, message and popup steps go on **[inf: in Game.exe a
+    /// sequence hands each actor step to the actor as an element (`FUN_00582560` →
+    /// `FUN_0058bb80`), and a player order replaces the actor's elements; the camp's work routines
+    /// (`sherwood.scb` `CustomRecordWork` / `CustomRecordReturnToDuty`) otherwise walked an ordered
+    /// hero back to his work spot when the order's walk ended]**.
+    pub fn drop_actor(&mut self, host: &EngineHost, e: usize) {
+        for r in &mut self.running {
+            let current = r.level;
+            r.seq.steps.retain(|st| {
+                current.is_some_and(|c| st.level <= c)
+                    || actor_element(&st.action).and_then(|h| Self::ent(host, h)) != Some(e)
+            });
+            r.waits.retain(|w| *w != Wait::Move(e));
+        }
+    }
+
     fn done(w: Wait, host: &EngineHost) -> bool {
         match w {
             Wait::Until(t) => host.tick >= t,
@@ -461,6 +479,28 @@ impl Player {
     fn message(host: &mut EngineHost, target: u32, msg: i32, a1: i32, a2: i32) {
         let target = if target == 0 { None } else { Self::ent(host, target) };
         host.messages.push_back(Message { target, msg, a1, a2 });
+    }
+}
+
+/// The actor an actor element of a sequence is given to (the steps a player order replaces).
+fn actor_element(a: &RecordedAction) -> Option<u32> {
+    use RecordedAction as A;
+    match *a {
+        A::Move { actor, .. }
+        | A::EnterGame { actor, .. }
+        | A::MoveAndFace { actor, .. }
+        | A::TurnTo { actor, .. }
+        | A::PlayAnim { actor, .. }
+        | A::PlayAnimLoop { actor, .. }
+        | A::PlayAnimFreeze { actor, .. }
+        | A::SeekActor { actor, .. }
+        | A::Action { actor, .. }
+        | A::EnterBuilding { actor, .. }
+        | A::MoveNear { actor, .. }
+        | A::SeekActorMessage { actor, .. }
+        | A::SeekActorMessageWithArguments { actor, .. } => Some(actor),
+        A::TakeCorpse { pc, .. } | A::LeaveCorpse { pc } => Some(pc),
+        _ => None,
     }
 }
 

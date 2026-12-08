@@ -460,7 +460,8 @@ impl Scene {
     pub(super) fn net_landed(&mut self, p: &Projectile) {
         let now = self.actions.now;
         let pos = (p.to.0, p.to.1);
-        self.actions.noise(pos, NoiseKind::BodyDrop, p.shooter);
+        // Net landing: noise type 1 (70, `0x4b0a75`) [bin].
+        self.actions.noise_typed(pos, NoiseKind::BodyDrop, NoiseKind::BodyDrop.radius(), super::noise_type::NET_LANDING, p.shooter);
         let mut victims: Vec<usize> = self
             .actions
             .npcs
@@ -863,7 +864,7 @@ impl Scene {
                     let p = self.feet_of(v);
                     // Type 8 = 200 (`0x478238`, `FUN_00475bd0` case 0x4a) [bin]; Game.exe's AI treats it
                     // like a cry (`FUN_00433830` case 8 falls into 3 / 7), hence `BodyDrop`.
-                    self.actions.noise_with_radius(p, NoiseKind::BodyDrop, NET_WRIGGLE_NOISE, v);
+                    self.actions.noise_typed(p, NoiseKind::BodyDrop, NET_WRIGGLE_NOISE, super::noise_type::NET_WRIGGLE, v);
                 }
             }
         }

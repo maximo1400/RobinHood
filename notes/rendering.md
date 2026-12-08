@@ -276,6 +276,21 @@ reversed:
 - Test: `render::tests::h01_drawbridge_tower_cutaway_shows_the_hero`. `RH_SHOT_DIR=dir` writes
   `h01_tower_closed.png` / `h01_tower_cutaway.png`.
 
+### Sherwood treehouse draw order (round 41 check)
+- **[obs: engine]** The playtest said characters on and under the Sherwood treehouse platforms drew in the wrong
+  order. Headless engine shots (scratch only, not in the repo) put heroes on the deck (area 3, layer 2), on the
+  rope bridge (area 6, layer 4), on the trunk ladder (area 1) and on the ground below (area 2) at several feet-y
+  offsets. Each time the y-sort of `Scene::placements` plus that layer's FACE masks gave the expected result:
+  ground characters under the deck are hidden by the deck masks, and characters on the deck draw over the trunk
+  and ground characters. No code change.
+- **[bin]** In Game.exe, the comparator `0x4d1810` compares the float depth at `+0xf8`. The inlined `std::sort`
+  `FUN_004d1f50` is called once at mission start (`0x4c37bd`) and sorts the FLIM elements. A PC draws through
+  vtable `0x677dfc` slot `+0x24` (`FUN_00491570`). **[unk]** How Game.exe orders characters each frame (and so
+  whether a character's layer counts before its y) was not decoded. If a real case turns up where a platform
+  character draws wrongly, start from the callers of `FUN_00491570`.
+- Walking between the platforms and the ground through treehouse doors is the nav building-door issue
+  (review round 40 H1, owned by the R41-NAV work), not a draw-order bug.
+
 ## Open questions
 - Mask flag bit 2 (0x04, present on most masks) — not read by any drawing code found; maybe used by the
   sector / sight code. Masks with only bit 2 (no front) are never used for characters.

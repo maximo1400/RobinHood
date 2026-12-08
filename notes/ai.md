@@ -160,14 +160,23 @@ Seeing a human, `FUN_00489680` **[C]**:
   `+0x16` (`PositionalArea::volume_extra[1]`) is 0 in all 115 shipped positional sources, so the
   ambient deafness is exactly 0 in retail data; only the temporary deafness `+0x4fa` remains unmodelled.
 - Noise emitters (WP-8, **[bin]**): every `call 0x48cca0` / `0x48ce80` in Game.exe —
-  `0x46f31a/37/54` PC footsteps (`+0x1d0` state 1/3/5 → types 4/6/5), `0x478238` netted wriggle
+  `0x46f31a/37/54` startled-animal calls (types 4/6/5, see below; earlier mislabelled "PC footsteps"), `0x478238` netted wriggle
   (type 8, 200), `0x48ed82` hit/KO/death cry (7), `0x497c4c` whistle (10), `0x4b0a75` net landing (1),
   `0x4b82c7` arrow impact (2), `0x4b87c4` projectile impact in the flight step `0x4b82e0` (0, 300),
   `0x4b941f` purse (9), `0x48cea4` / `0x5711e5` script `MakeNoise` (0xb / 0xc). There is **no**
   bowstring and **no** sword-blow noise: the engine's `NoiseKind::Bowstring` (60) and
-  `NoiseKind::Sword` (200, which drives the reinforcement rule in `Ai::stimuli`) are engine
-  stand-ins **[eng]**. The netted wriggle now uses radius 200 (was the 60 bowstring radius).
-- PC footsteps (noise at PC+0x1d0, radius `FUN_0047ef70`) by action and ground material
+  `NoiseKind::Sword` (200) were engine stand-ins **[eng]**; neither is emitted any more (Round 41,
+  variants kept for the save tags). The netted wriggle uses radius 200 (was the 60 bowstring radius).
+- **`0x46f290` is not a footstep emitter** **[bin]**: it belongs to the animal class (`type & 7 == 0`,
+  `IsActorAnimal` #83; its only callers are the animal state machine `FUN_0046ec50` and the script
+  unlock `FUN_00576e00`, which takes the `& 7 == 0` branch). `FUN_0046ec50(5)` (startle) calls it:
+  by the animal kind `+0x1d0` it posts noise 4 (kind 1, 500 px), 6 (kind 3, 200) or 5 (kind 5, 200)
+  at the animal, sets `+0x1d4 = 1` and runs `FUN_0046ec50(0)`; kinds 0/2/4/6/7 post nothing. The
+  same `+0x1d0` indexes the animal tables `0x6ae2e4` (flee distance), `0x6ae2f8` / `0x6ae30c` /
+  `0x6ae320` / `0x6ae334` (wander) **[bin]**. Soldiers ignore all three types: `FUN_00433830` has no
+  case for 0 / 4 / 5 / 6 **[bin]** (civilian handler not decoded **[unk]**). The engine has no animal
+  actors, so nothing models these; `noise_type::ANIMAL_*` only names them **[eng]**.
+- PC footsteps (noise radius at PC `+0x1e4`, `FUN_0047ef70`) by action and ground material
   (`sprite+0xfc`; the SCOT/actor "light" field is the material) **[C]**:
   idle 15; walk: material 0/2/7 → 20, 1/3/6 → 40, 4 → 10, 5 → 200; run: 0 → 70, 1/3/6 → 150,
   2/7 → 75, 4 → 50, 5 → 400.
@@ -276,7 +285,7 @@ Round 12 re-check of the whole chain against Game.exe (all **[C]** unless marked
 
 - Event ids (`FUN_0041f540`) **[C]**:
   - 0 VIEW, 1 OUTOFVIEW, 2 HEAR, 3 REACHPOINT, 4 COULDNT-REACHPOINT, 5 DONE, 6 IMPOSSIBLE, 7 TIMER
-  - 8 PC-SHOT-AT-ME, 9 SEESBODY, 0xa SEESOBJECT, 0xb SEES-SOLDIER, 0xc SEESFRIENDINTROUBLE
+  - 8 PC-SHOT-AT-ME, 9 SEESBODY, 0xa SEESOBJECT, 0xb SEES-SOLDIER, 0xc SEESFRIENDINTROUBLE (never posted, see Friend in trouble)
   - 0x12 SEES-CHARLY, 0x1f SEES-BEGGAR
   - 0x22 CALL-ALERT, 0x23 CALL-COMBAT-ALERT, 0x24 HEY, 0x2d PATROL-COORDINATE
   - 0x35 SEES-SHADOW, 0x43 ENEMY-NEAR, 0x46 STOP
@@ -292,9 +301,21 @@ Round 12 re-check of the whole chain against Game.exe (all **[C]** unless marked
     - `FUN_00439cb0(pos, 100)` **[I]**: the alert call.
   - **Shadow** (`FUN_00433790`): (1, 0x19), look at the position, 10-tick timer.
   - **Hear** (`FUN_00433830`):
-    - Noise types 1/2/9 in DEFAULT → (2, 0x1d), look, 50 ticks.
-    - Footsteps 3/13 → remark 0x2f, (3, 0xf8), look, 60 ticks.
-    - Type 10 → (3, 0x52), 60 ticks.
+    - Reached only in main states 0..3 (dispatcher `FUN_0042e450` case 2) and through the gate
+      `FUN_00438cb0(0xf, 0)` (a hearing throttle on AI `+0x10` / `+0x14`, base mode `+0x24 > 1`
+      never hears; not modelled **[unk]**). Full switch on the noise type (Round 41, **[bin]**):
+    - Noise types 1/2/9 in DEFAULT only → (2, 0x1d), look, 50 ticks (type 2 adds remark 0x1c).
+    - Types 3/13 (footsteps), 7 (hit cry), 8 (netted wriggle; ignored by riders `vfunc +0xf4` and in
+      0x52): ignored in substates 0x29..0x34 (money/ale), 0x47, 0xf8. Else, if main ≠ 3 or sub = 0xfc
+      or profile `+0x58` = 1 → (3, 0xf8) at the noise (type 7: no remark, timer 1; others: remark
+      0x2f, timer 60 via `FUN_00438620` when main reads 1, else 1). Already SEEKING → (3, 0x47),
+      remark 0x2f unless type 7, walk/look at the noise (`FUN_00412d60`), timer 1.
+    - Type 10 → (3, 0x52), 60 ticks (whistle; with `FUN_00438cb0(0xd)` → (2, 0x42) 50 / (3, 0x47)).
+    - Types 0xb/0xc (script `MakeNoise`) in DEFAULT only → (2, 0x1d), look, `70 + rand() % 60`.
+    - Types 0 (projectile impact), 4/5/6 (animals), 0xe: no case → no reaction.
+    - Engine: `Ai::hear_noise` implements the 1/2/9/7/8/0xb/0xc cases on `Stimuli::noises`, which
+      now carry the Game.exe type (`actions::noise_type`, save v23); the (3, 0x47) redirect is walked
+      as SEEKPOINT **[eng]**.
 - Engine chain after these **[I]** (later game substates not traced):
   - 0x98/0x99 → 0x9b runs at the hero and re-paths every 10 ticks.
   - Within 40 px: `AiEvent::ReachedHero` (combat hook) and 0xa0.
@@ -335,9 +356,50 @@ Round 12 re-check of the whole chain against Game.exe (all **[C]** unless marked
 - Engine chain (substate names **[C]**, transitions and timings **[inf]** unless noted):
   - **Stimuli** (`Actions::stimuli`, filled by `noise()` and hits, cleared each action step):
     - a hero hit on a surviving, conscious guard counts as a VIEW (disabled/KO/dead guards do not shout alerts);
-    - a sword clash (`radius >= 200`) puts nearby guards (`main < ATTACKING`) into `SEEKING_COMBAT_ALERT_REACTIONTIME` (10 ticks) to reinforce **[inf]**; smaller noises put a `DEFAULT`/`WONDERING` guard in (2, `WONDERING_WATCHING`), then a `SEEKPOINT` walk to the noise (and redirect `SEEKPOINT`/`LOOKING` searches);
+    - noises react by Game.exe type (`Ai::hear_noise`, see Hear above). Round 41 removed the
+      engine-invented sword clash (radius ≥ 200 → `SEEKING_COMBAT_ALERT_REACTIONTIME` reinforcement
+      **[eng]**): Game.exe's strike code posts no noise **[bin]**;
     - a civilian who hears a loud noise flees or reports.
-  - **Friend in trouble** (`EVENT-SEESFRIENDINTROUBLE`) **[inf]**: a guard spotting an active `ATTACKING` comrade enters `SEEKING_COMBAT_ALERT_REACTIONTIME` toward the fight.
+  - **Friend in trouble** (`EVENT-SEESFRIENDINTROUBLE` 0xc): **no reaction in Game.exe**; the
+    engine's earlier invented one (a guard seeing an `ATTACKING` comrade went
+    `SEEKING_COMBAT_ALERT_REACTIONTIME`, `Ai::perceive_allies`) was removed in Round 41 and the
+    event is never raised, so scripts' `FilterAIEvent` never sees code 11 either. Evidence (Round 41):
+    - **Posters [bin]**: none found. AI events are a 0x2c-byte struct (`+0x20` id, `+0x1c` source
+      kind) handed to the AI vfunc `+0x24`. Checked: every `call [reg+0x24]` site with the id
+      stores in the preceding 150 instructions (no 0xc; the hits at `0x4265bc` / `0x46a42d` /
+      `0x53200c` are SEH state / unrelated); the id builders `0x42c790`, `0x42c7b0`, `0x4188d0`,
+      `0x41a930` and the id-parameter posters `0x40d980` (+ wrapper `0x42c980`), `0x42c890`,
+      `0x42c8f0`, `0x4a5dc0`, `0x4a64a0` with all direct callers (ids 3–6, 0xd–0xf, 0x11, 0x15,
+      0x16, 0x18, 0x19, 0x1b, 0x1c, 0x1e, 0x21, 0x24, 0x26, 0x28–0x2d, 0x30, 0x33, 0x38, 0x39,
+      0x3e–0x40; never 0xc); every `push 0xc` before a call (only `FUN_00422b70(1, 0xc)` at `0x410adc`,
+      the base entry's drop logger, and `FUN_00418c40(0xc, 0x1000)` at `0x42d13c`, not posts); a
+      Ghidra pseudocode grep of all 1,760 functions in `0x401000..0x4e0000`. The deferred queue
+      (AI `+0x17c`, drained by `FUN_0048a980`, saved by `FUN_00414be0`) only re-delivers posted
+      events. An id computed at run time (table / arithmetic) is not excluded **[unk]**.
+    - **Handlers [bin]**: both AI routers that call the event entry `FUN_00410620` ignore 0xc. Soldier
+      (`FUN_00424bc0`, thunks in vtables `0x67752c` / `0x677fcc`; also officers, archers,
+      crossbowmen, riders, shield bearers and Merry men, which share the soldier AI **[inf]**): byte table
+      `0x424cfc` → `FUN_0042e450`, whose table `0x42ee64` sends 0xc to the default `0x42ee09`
+      (return). The only trace is `FUN_00438f80` (called for every event before the switch) storing
+      stimulus rank 7 in AI `+0x14`, the word the hearing gate `FUN_00438cb0(0xf)` compares with
+      `+0x10`; each later event rewrites it first, so it has no visible effect **[inf]**. The other
+      router (`FUN_0040bfd0`, thunks `0x40eb70` / `0x471550`; the non-soldier AI, class not pinned
+      down **[unk]**) maps
+      0xc to `FUN_0040d150`, whose table `0x40d3d8` only handles 0, 2, 9, 0x16, 0x46: 0xc → return 0.
+    - **Scripts [obs]**: of 249 `FilterAIEvent` handlers in the 39 shipped `.scb`, only S03 FoB
+      `Hunter01` tests code 11, falling through into the same block as 8 / 13 / 33 / 34
+      (`SetScriptGlobal(0, 0)`, sequence `Stub58(GetActor(57))`, return 1): dead code in Game.exe.
+    - Test `ai::tests::alerts_spread_across_guards` asserts that a guard outside the call (not in
+      the squad, beyond `CALL_RADIUS`) who sees a comrade attacking stays out of the fight.
+  - **How Game.exe draws guards to a fight** (Round 41, **[bin]**): (1) the victim's **hit cry**:
+    every NPC hit reaction (`FUN_004748f0` standing hit / killed, `FUN_00474ad0` KO, `FUN_00474d60`
+    blow, `FUN_00483d90` knock-down) first calls the human vfunc `+0x164` = `0x48ec70`: a speech
+    line plus `FUN_0048cca0(7, pos)` (70 px) unless AI substate `0x29..0x34` or flag `+0x1ce`; soldiers
+    within 70 px go (3, 0xf8) at the cry (engine: `Scene::npc_cry` → `NoiseKind::Cry`); (2) the
+    detecting soldier's alert call (`FUN_00439cb0(pos, 100)`, CALL-ALERT / CALL-COMBAT-ALERT
+    0x22/0x23 via `FUN_0042c9c0`), already modelled; (3) ENEMY-NEAR 0x43 from the soldier tick
+    (`FUN_0044da40`, only in 0x98/0x99/0xa6/0xa7). No sword-clash noise and no "sees a fight" event
+    handler exist in the soldier AI.
   - **Bodies**: dead / KO / tied NPCs in the cone fill a body meter (100 × sight score every 2 ticks;
     trigger at 1000) → BODY_REACTIONTIME 0x6d → SEEKING_BODY 0x6e (run to the body; if carried away or woken before arrival, search `last_seen`; if unreachable beyond 40 px `CONTACT`, resume) →
     LOOKING_DEAD_BODY 0x71 (dead) or AWAKENING_SLEEPER 0x72 (KO / tied: kneel 158/159/160, the

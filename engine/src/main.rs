@@ -1912,7 +1912,8 @@ impl<'tc, C> Session<'tc, C> {
     }
 
     /// While planning, store `command(h)` in the planned slot of each hero `h` of `who` (true).
-    /// Otherwise the caller gives them the order directly, which stops their running QuickAction.
+    /// Otherwise the caller gives them the order directly, which stops their running QuickAction
+    /// and their script sequence steps (`ScriptRuntime::player_ordered`).
     fn plan_each(&mut self, who: &[usize], command: impl Fn(usize) -> QuickCommand) -> bool {
         if self.quick_actions.planning().is_some() && !who.is_empty() {
             for &h in who {
@@ -1922,6 +1923,10 @@ impl<'tc, C> Session<'tc, C> {
         }
         for &h in who {
             self.quick_actions.abort(h);
+            // ... and whatever a script sequence had him do (the Sherwood work routines).
+            if let Some(rt) = self.script.as_mut() {
+                rt.player_ordered(h);
+            }
         }
         false
     }
@@ -2553,6 +2558,8 @@ fn run_game(args: &Args, gd: &Gd, bank: &SpriteBank) -> Result<()> {
                             if let Some(a) = audio.as_mut() {
                                 start_level_audio(a, &s.scene, s.music.initial_track());
                             }
+                            // Named TOTO PCs heal the band member they are built on (`0x4a1079`).
+                            flow.heal_toto_members(&s.scene);
                             session = Some(s);
                             if args.skip_briefing {
                                 flow.briefing_closed();
@@ -2599,6 +2606,8 @@ fn run_game(args: &Args, gd: &Gd, bank: &SpriteBank) -> Result<()> {
                             if let Some(a) = audio.as_mut() {
                                 start_level_audio(a, &s.scene, s.music.initial_track());
                             }
+                            // Named TOTO PCs heal the band member they are built on (`0x4a1079`).
+                            flow.heal_toto_members(&s.scene);
                             session = Some(s);
                             if args.skip_briefing {
                                 flow.briefing_closed();
@@ -4525,7 +4534,76 @@ mod tests {
         assert_eq!(s.scene.beggar_cursor(hero, beggar), Some(true));
         assert!(s.scene.order_give_money(hero, beggar).is_ok());
     }
+
+    /// Playtest (round 41): in a crowded Sherwood some walk orders were undone. The camp's work
+    /// routines (`sherwood.scb` `MakeRandom*Actions`: walk to a work spot, play anims, walk back
+    /// to duty) kept running on a hero the player had ordered away: the delegated move "arrived"
+    /// when the player's walk ended and the next steps walked him back. A direct order now drops
+    /// the hero's sequence steps (`ScriptRuntime::player_ordered`).
+    #[test]
+    fn player_order_ends_a_heros_script_work_routine() {
+        use rhviewer::script::world::{handle, tag};
+        use rhvm::{RecordedAction as A, Sequence, SequenceStep};
+        let Some(gd) = rhviewer::gamedata::test_game_data() else { return };
+        let bank = SpriteBank::open_game(&gd).unwrap();
+        let mut sys = TextSystem::load(&gd).unwrap();
+        let canvas = Canvas::from_surface(Surface::new(1280, 720, PixelFormat::RGBA32).unwrap()).unwrap();
+        let creator = canvas.texture_creator();
+        let mut flow = GameFlow::new(Some(Campaign::load(&gd, 1).unwrap()));
+        flow.in_campaign = true;
+        flow.mission = Some(rhviewer::campaign::HQ_FILE.to_string());
+        flow.state = State::Playing;
+        let mut s = Session::load(&test_args(), &gd, &bank, &creator, &mut sys, rhviewer::campaign::HQ_FILE, (1280, 720), &MenuSettings::default(), Some(&flow)).unwrap();
+        play(&mut s, 1.0);
+        let bindings = InputBindings::wasd();
+        let mut dbg = Debug::default();
+        let robin = *s.scene.heroes().iter().find(|&&h| !s.scene.sprites[h].hidden && s.scene.sprites[h].label.starts_with("RobinHood")).unwrap();
+        let start = s.scene.feet_of(robin);
+        let rt = s.script.as_mut().unwrap();
+        let e = rt.host.world.entities.iter().position(|en| en.sprite == Some(robin)).unwrap();
+        let actor = handle(tag::ACTOR, e);
+        // A work routine like `CustomRecordWork` + `CustomRecordReturnToDuty`: to the beer spot
+        // (location 214, `MakeRandomBeerActions`), drink, back to a duty point.
+        let duty = rt.host.world.locations.iter().position(|l| !l.is_sector()).unwrap();
+        let step = |level, action| SequenceStep { level, action };
+        rt.player.launch(Sequence {
+            steps: vec![
+                step(1, A::Move { actor, location: handle(tag::LOCATION, 214), style: 0 }),
+                step(2, A::PlayAnim { actor, anim_id: 248 }),
+                step(3, A::Move { actor, location: handle(tag::LOCATION, duty), style: 0 }),
+            ],
+        });
+        play(&mut s, 0.5);
+        assert!(s.scene.sprites[robin].motion.as_deref().is_some_and(|m| m.is_moving()), "the routine walks Robin");
+        // The player sends him somewhere else, 120 px away on the floor.
+        let nav = s.scene.nav.as_ref().unwrap();
+        let target = [(-120.0, 0.0), (120.0, 0.0), (0.0, 90.0), (0.0, -90.0)]
+            .into_iter()
+            .map(|(dx, dy)| (start.0 + dx, start.1 + dy))
+            .find(|&p| nav.resolve(p, None, 0).is_some_and(|(a, _)| nav.areas[a].layer == 0))
+            .unwrap();
+        s.cam = rhviewer::render::Camera::centered_on(target, (1280, 720), 1.0);
+        let at = s.cam.to_screen(target.0, target.1);
+        s.sel.heroes = vec![robin];
+        for ev in click(MouseButton::Right, (at.x, at.y)) {
+            s.handle_event(&ev, &sys, &mut dbg, Mod::empty(), 0, (1280, 720), &bindings);
+        }
+        for _ in 0..(20 * 25) {
+            play(&mut s, 0.04);
+            if !s.scene.sprites[robin].motion.as_deref().is_some_and(|m| m.is_moving()) {
+                break;
+            }
+        }
+        // He stays put: the routine's drink and walk back are gone.
+        play(&mut s, 4.0);
+        let f = s.scene.feet_of(robin);
+        assert!((f.0 - target.0).hypot(f.1 - target.1) < 24.0, "Robin ended at {f:?}, ordered to {target:?}");
+        let rt = s.script.as_ref().unwrap();
+        assert!(rt.player.running.iter().all(|r| r.seq.steps.iter().all(|st| r.level.is_some_and(|l| st.level <= l))));
+        assert!(rt.host.world.entities[e].moving.is_none());
+    }
 }
+
 
 /// `State::Playing` input that comes before [`Session::handle_event`]: the cheat console first
 /// (it is modal and takes every key, so typing `MERRYMAN` in Sherwood never reaches the `M` map

@@ -844,7 +844,10 @@ impl ScriptRuntime {
                 }
                 WorldOp::Noise { pos, radius } => {
                     // Heard by the AI on the next scene step (`Ai::stimuli`); no source sprite.
-                    scene.actions.stimuli.noises.push((pos, radius, usize::MAX));
+                    // `MakeNoise(loc, 0 | 1)`: noise type 0xb (400) / 0xc (500) [bin].
+                    use crate::actions::noise_type as nt;
+                    let ty = if radius > 400.0 { nt::SCRIPT_500 } else { nt::SCRIPT_400 };
+                    scene.actions.stimuli.noises.push((pos, radius, usize::MAX, ty));
                 }
                 WorldOp::Stare { entity, at, ticks } => {
                     if let Some(s) = self.host.world.entities[entity].sprite {
@@ -1314,12 +1317,15 @@ impl ScriptRuntime {
     fn sync_from_scene(&mut self, scene: &Scene) {
         let mut msgs = Vec::new();
         self.in_building.clear();
+        let building_of = |a: Option<usize>| scene.nav.as_ref().and_then(|n| n.areas.get(a?)?.building);
         for (i, e) in self.host.world.entities.iter_mut().enumerate() {
+            e.area_building = None;
             let Some(sp) = e.sprite.and_then(|s| scene.sprites.get(s)) else { continue };
             if let Some(m) = sp.motion.as_deref() {
                 if m.climb.inside {
                     self.in_building.insert(i);
                 }
+                e.area_building = building_of(m.area);
                 let delegated = e.moving.is_some_and(|m| m.delegated);
                 if delegated || m.is_moving() || !e.scripted {
                     e.pos = m.pos;
@@ -1354,6 +1360,18 @@ impl ScriptRuntime {
                 (e.pos, e.dir) = (c.pos, c.facing);
             }
         }
+    }
+
+    /// The player gave hero `sprite` a direct order: the sequences' steps for him are dropped
+    /// ([`Player::drop_actor`]) and his scripted move / anim end where he stands, so the order is
+    /// not undone by a delegated move's arrival or a later "return to duty" step.
+    pub fn player_ordered(&mut self, sprite: usize) {
+        let Some(e) = self.host.world.entities.iter().position(|en| en.sprite == Some(sprite)) else { return };
+        self.player.drop_actor(&self.host, e);
+        let en = &mut self.host.world.entities[e];
+        en.moving = None;
+        en.anim = None;
+        en.scripted = false;
     }
 
     /// Scripted moves of heroes go through the scene's pathfinding (`Scene::order_move`).
@@ -1481,7 +1499,10 @@ impl ScriptRuntime {
             // `SetInvisible` (`#180`, `BYTE [actor+0x23e]`) only hides the character from AI sight
             // checks (`0x489021`), never from rendering (e.g. H07_Not_MK disguises Robin Hood and
             // the competing archer with `SetInvisible(..., 1)` during the archery contest).
-            scene.sprites[si].hidden = !e.present() || carried || picked;
+            // A character inside a building interior (`crate::climb`, `climb.inside`) stays hidden:
+            // Game.exe gives it no visibility while its area is a building (bit 13, `FUN_00489680`).
+            let inside = scene.sprites[si].motion.as_deref().is_some_and(|m| m.climb.inside);
+            scene.sprites[si].hidden = !e.present() || carried || picked || inside;
             scene.set_blipped(si, e.blipped);
             let sp = &mut scene.sprites[si];
             if !e.scripted || e.moving.is_some_and(|m| m.delegated) {

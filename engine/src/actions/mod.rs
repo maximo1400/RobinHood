@@ -247,8 +247,14 @@ pub enum NoiseKind {
     Bowstring,
     ArrowImpact,
     BodyDrop,
-    /// Sword blow (case 0x1e of `FUN_00475bd0` emits noise type 2 from the weapon).
+    /// Engine-invented sword-blow noise (200). Game.exe has none (see [`NoiseKind::radius`]); nothing
+    /// emits it any more **[eng]**. Kept so the save tag 4 still decodes.
     Sword,
+    /// NPC hit / KO / death cry: noise type 7 (70) posted by the human cry vfunc `+0x164` (`0x48ec70`,
+    /// `FUN_0048cca0(7, ..)` at `0x48ed82`) that every NPC hit reaction calls first (`FUN_004748f0`
+    /// standing hit `0x47490e`, `FUN_00474ad0` KO `0x474aee`, `FUN_00474d60` blow `0x474de7`,
+    /// `FUN_00483d90` knock-down `0x483dbb`) [bin].
+    Cry,
 }
 
 impl NoiseKind {
@@ -259,7 +265,7 @@ impl NoiseKind {
             // NPC hit / KO / death cry (`vfunc +0x164` = `0x48ec70` at `0x48ed82`): noise type 7 = 70 [bin].
             NoiseKind::Punch => 70.0,
             // Game.exe has no bowstring noise: the `call 0x48cca0/0x48ce80` sites (`0x46f31a/37/54`
-            // footsteps 4/6/5, `0x478238` net wriggle 8, `0x48ed82` cry 7, `0x497c4c` whistle 10,
+            // startled animals 4/6/5, `0x478238` net wriggle 8, `0x48ed82` cry 7, `0x497c4c` whistle 10,
             // `0x4b0a75` net 1, `0x4b82c7` arrow 2, `0x4b87c4` projectile impact 0, `0x4b941f` purse 9,
             // `0x48cea4` / `0x5711e5` script 0xb / 0xc) include none in `FUN_0047bb60` [bin];
             // 60 was an engine stand-in **[eng]**; nothing emits it any more (kept for old saves).
@@ -269,10 +275,50 @@ impl NoiseKind {
             // Net landing (`0x4b0a75`, type 1 = 70) / drop cry (type 7 = 70) [bin].
             NoiseKind::BodyDrop => 70.0,
             // No sword-blow noise exists in Game.exe (no `0x48cca0` call in the strike code, see above)
-            // [bin]; types 5 / 6 (200) are footstep levels of `0x46f290`. Engine stand-in **[eng]**.
+            // [bin]; types 4 / 5 / 6 are the startled-animal calls of `0x46f290`. Not emitted **[eng]**.
             NoiseKind::Sword => 200.0,
+            NoiseKind::Cry => 70.0,
         }
     }
+
+    /// Game.exe noise type (`FUN_0048cca0` first argument) the AI's hearing handler `FUN_00433830`
+    /// switches on. `BodyDrop` defaults to the cry type 7 (a net landing passes type 1 explicitly).
+    pub fn game_type(self) -> u8 {
+        match self {
+            NoiseKind::BodyDrop | NoiseKind::Cry => noise_type::CRY,
+            NoiseKind::ArrowImpact => noise_type::ARROW_IMPACT,
+            // The punch only carries its sound effect: what guards hear is the victim's cry
+            // (`NoiseKind::Cry`, posted by its hit reaction) [bin].
+            NoiseKind::Punch | NoiseKind::Bowstring | NoiseKind::Sword => noise_type::NONE,
+        }
+    }
+}
+
+/// Game.exe hearing noise types (`FUN_0048cca0` argument 1; radius table `FUN_0048cc20`) [bin].
+pub mod noise_type {
+    /// Projectile impact in the flight step (`0x4b87c4`), 300.
+    pub const PROJECTILE_IMPACT: u8 = 0;
+    /// Net landing (`0x4b0a75`), 70.
+    pub const NET_LANDING: u8 = 1;
+    /// Arrow landing / impact (`0x4b82c7`), 50.
+    pub const ARROW_IMPACT: u8 = 2;
+    /// Startled animal calls (`0x46f290`: animal kind `+0x1d0` 1 / 5 / 3 → 4 / 5 / 6), 500 / 200 / 200.
+    pub const ANIMAL_1: u8 = 4;
+    pub const ANIMAL_5: u8 = 5;
+    pub const ANIMAL_3: u8 = 6;
+    /// Hit / KO / death cry (`0x48ed82`), 70.
+    pub const CRY: u8 = 7;
+    /// Netted wriggle (`0x478238`), 200.
+    pub const NET_WRIGGLE: u8 = 8;
+    /// Purse landing (`0x4b941f`), 200.
+    pub const PURSE: u8 = 9;
+    /// Whistle (`0x497c4c`), 400.
+    pub const WHISTLE: u8 = 10;
+    /// Script `MakeNoise(loc, 0)` / `(loc, 1)` (`0x5711e5`), 400 / 500.
+    pub const SCRIPT_400: u8 = 0xb;
+    pub const SCRIPT_500: u8 = 0xc;
+    /// Engine-only noise with no Game.exe type: no soldier reaction.
+    pub const NONE: u8 = 0xff;
 }
 
 /// Something that happened; drained by [`Scene::drain_action_events`]. Sprite indices throughout.
@@ -415,8 +461,8 @@ pub struct Heard {
 /// every `step_actions`).
 #[derive(Debug, Clone, Default)]
 pub struct Stimuli {
-    /// (map point, radius, source sprite).
-    pub noises: Vec<((f32, f32), f32, usize)>,
+    /// (map point, radius, source sprite, Game.exe noise type [`noise_type`]).
+    pub noises: Vec<((f32, f32), f32, usize, u8)>,
     /// (victim, attacker).
     pub hits: Vec<(usize, Option<usize>)>,
     /// Item stimuli (whistle, purse, apple).
@@ -1160,12 +1206,13 @@ impl Actions {
     }
 
     fn noise(&mut self, pos: (f32, f32), kind: NoiseKind, source: usize) {
-        self.noise_with_radius(pos, kind, kind.radius(), source);
+        self.noise_typed(pos, kind, kind.radius(), kind.game_type(), source);
     }
 
-    /// A noise whose Game.exe type has no [`NoiseKind`] of its own (e.g. the net wriggle, type 8).
-    fn noise_with_radius(&mut self, pos: (f32, f32), kind: NoiseKind, radius: f32, source: usize) {
-        self.stimuli.noises.push((pos, radius, source));
+    /// A noise whose Game.exe type has no [`NoiseKind`] of its own (e.g. the net wriggle, type 8;
+    /// the net landing, type 1): `kind` only picks the sound effect.
+    fn noise_typed(&mut self, pos: (f32, f32), kind: NoiseKind, radius: f32, game_type: u8, source: usize) {
+        self.stimuli.noises.push((pos, radius, source, game_type));
         let tick = self.now;
         self.push(ActionEvent::Noise {
             tick,
@@ -3203,6 +3250,13 @@ impl Scene {
             play = Some((anim, true));
         }
         let state = n.state;
+        // Every hit reaction (`FUN_004748f0` standing hit / killed, `FUN_00474ad0` KO) first calls
+        // the cry vfunc `+0x164` (`0x48ec70`): speech plus noise type 7 (70 px) at the victim, unless
+        // its AI substate is a money / ale reaction (`0x29..=0x34`) or it already lies [bin].
+        if play.is_some() {
+            self.npc_cry(target);
+        }
+        let n = &self.actions.npcs[&target];
         if let Some((anim, hold)) = play {
             let dir = n.dir;
             let len = self.play(target, anim, dir, hold);
@@ -3214,6 +3268,21 @@ impl Scene {
         }
         self.actions.events.extend(events);
         Some(state)
+    }
+
+    /// NPC hit cry (`0x48ec70`): noise type 7 at the victim's feet, heard by soldiers within 70 px
+    /// (`FUN_00433830` cases 3 / 7: SEEKING HEARDSTEPS at the cry) [bin].
+    fn npc_cry(&mut self, i: usize) {
+        let busy = self.ai.npc_of(i).is_some_and(|k| (0x29..=0x34).contains(&self.ai.npcs[k].sub));
+        if !busy {
+            let p = self.feet_of(i);
+            self.actions.noise(p, NoiseKind::Cry, i);
+        }
+    }
+
+    /// Soldier rank/tier of NPC sprite `i` (`profile.cpf` section 4 `+0x58`; 1 = officer) [bin].
+    pub fn soldier_tier(&self, i: usize) -> Option<u32> {
+        self.actions.soldier_tier.get(&i).copied()
     }
 
     /// Current health of hero or NPC sprite `i` (`vfunc +0xcc`).
@@ -3466,7 +3535,8 @@ impl Scene {
             ko: o.ko,
             parried: o.parried,
         });
-        self.actions.noise(pt, NoiseKind::Sword, a);
+        // No noise here: Game.exe's strike code posts none (the victim's hit reaction cries instead,
+        // see `NoiseKind::Cry`) [bin].
         if flat {
             // Sprite posture 10 → pseudo-order 318 (anim 46); its get-up partner is order 283, which
             // neither dispatcher handles (0x49af1a / 0x47881c tables → default): no get-up [bin].
@@ -3605,6 +3675,8 @@ impl Scene {
             let t = AnimTable::new(self.sprites[i].object());
             let fall =
                 sword::pick_reaction_anim(posture.fall_ko_anim(), ids::FALL_KO, |a| t.has(a));
+            // `FUN_00483d90` calls the cry vfunc `+0x164` too (`0x483dbb`) [bin].
+            self.npc_cry(i);
             let len = self.play(i, fall, dir, true);
             self.actions.npcs.get_mut(&i).unwrap().recover_at = Some(now + len.max(1));
             return;
@@ -5963,10 +6035,11 @@ impl Actions {
             w.opt(p.landed.as_ref(), |w, &t| w.u64(t));
             w.bool(p.beggar_ignored);
         });
-        w.vec(&self.stimuli.noises, |w, &(pos, rad, src)| {
+        w.vec(&self.stimuli.noises, |w, &(pos, rad, src, ty)| {
             w.f32_pair(pos);
             w.f32(rad);
             w.usize(src);
+            w.u8(ty);
         });
         w.vec(&self.stimuli.hits, |w, &(v, s)| {
             w.usize(v);
@@ -6244,7 +6317,7 @@ impl Actions {
             })
         })?;
         self.stimuli = Stimuli {
-            noises: r.vec(|r| Ok((r.f32_pair()?, r.f32()?, r.usize()?)))?,
+            noises: r.vec(|r| Ok((r.f32_pair()?, r.f32()?, r.usize()?, r.u8()?)))?,
             hits: r.vec(|r| Ok((r.usize()?, r.opt(|r| r.usize())?)))?,
             heard: r.vec(|r| {
                 Ok(Heard {
@@ -6551,6 +6624,7 @@ fn write_action_event(w: &mut crate::save::codec::BinWriter, ev: &ActionEvent) {
                 NoiseKind::ArrowImpact => 2,
                 NoiseKind::BodyDrop => 3,
                 NoiseKind::Sword => 4,
+                NoiseKind::Cry => 5,
             });
             w.f32(radius);
             w.usize(source);
@@ -6704,6 +6778,7 @@ fn read_action_event(r: &mut crate::save::codec::BinReader<'_>) -> anyhow::Resul
                 2 => NoiseKind::ArrowImpact,
                 3 => NoiseKind::BodyDrop,
                 4 => NoiseKind::Sword,
+                5 => NoiseKind::Cry,
                 t => anyhow::bail!("unknown NoiseKind tag {t}"),
             };
             let radius = r.f32()?;

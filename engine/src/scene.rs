@@ -808,8 +808,9 @@ impl Scene {
             .map(|(i, _)| i)
     }
 
-    /// A PC-locked (`+0x8c`, #186) `FARM` door frame under map point `p` that has no walkable far side
-    /// (building doors to off-map interiors, e.g. H01 gates 20 / 28): its trigger sector is still
+    /// A PC-locked (`+0x8c`, #186) `FARM` door frame under map point `p` that has no nav link (its side A
+    /// lies off every walk area; single-door houses such as H01 gates 20 / 28 are linked to their
+    /// building's interior since round 41 and go through [`Self::door_at`]): its trigger sector is still
     /// picked when active (`FUN_004e89d0` / `FUN_004debf0`), so the cursor shows the padlock
     /// **[obs pick; padlock choice inf]**. Doors with a nav link are handled by [`Self::door_at`].
     pub fn locked_door_frame_at(&self, p: (f32, f32)) -> Option<usize> {

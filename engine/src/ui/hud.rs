@@ -165,6 +165,8 @@ pub const SLOT_STRIP_H: i32 = 35;
 /// Gap between the slot strip and the bottom of the window **[eng]** (the original leaves 26 px for
 /// a row of its own there).
 const SLOT_STRIP_BOTTOM: i32 = 8;
+/// Leftmost portrait card x: right of the bottom-left Select All (`BTTN 0xf0`, `8 + 128`) **[eng]**.
+const PORTRAIT_MIN_X: i32 = 144;
 
 /// Slot buttons `(x offset, width)` inside the 112 px strip (`FUN_005d6940`): three buttons
 /// `0..40 / 40..72 / 72..112`, or two `0..56 / 56..112` when the third slot is empty (`FUN_0048fa30`
@@ -1005,16 +1007,15 @@ impl Hud {
         let card_w = 112i32;
         let card_h = 50i32;
         let n_i = n as i32;
-        let avail = (vw - 270).max(card_w);
+        let avail = (vw - PORTRAIT_MIN_X - 72).max(card_w);
         let gap = if n_i * card_w + (n_i - 1) * 8 <= avail {
             8
         } else {
             ((avail - (n_i * card_w)) / (n_i - 1).max(1)).clamp(2, 8)
         };
         let total_w = n_i * card_w + (n_i - 1) * gap;
-        // Nudge slightly right of exact center when wide enough so Select All never clips portrait 0.
-        let min_x = 198;
-        let start_x = ((vw - total_w) / 2).max(min_x);
+        // Nudge right of exact center when needed so Select All never clips portrait 0.
+        let start_x = ((vw - total_w) / 2).max(PORTRAIT_MIN_X);
         // Portrait, then its slot strip flush underneath (`FUN_005d6940`) **[bin]**.
         let y = vh - SLOT_STRIP_BOTTOM - SLOT_STRIP_H - card_h;
         (0..n)
@@ -1185,9 +1186,11 @@ impl Hud {
         };
 
         // Bottom-left stance & group controls
-        push(HudBtnId::Crouch, BTN_CROUCH, 18, vh - 104, Some(283), "Crouch");
-        push(HudBtnId::Stand, BTN_STAND, 64, vh - 112, Some(284), "Stand");
-        push(HudBtnId::SelectAll, BTN_SELECT_ALL, 114, vh - 68, Some(294), "Select all");
+        // `BTTN 0xf0` (`128×72`) is Game.exe's Select All [bin]; the stack (Select All in the corner,
+        // Crouch / Stand on top of it) is the engine's layout **[eng]**.
+        push(HudBtnId::Crouch, BTN_CROUCH, 18, vh - 131, Some(283), "Crouch");
+        push(HudBtnId::Stand, BTN_STAND, 64, vh - 148, Some(284), "Stand");
+        push(HudBtnId::SelectAll, BTN_SELECT_ALL, 8, vh - 80, Some(294), "Select all");
 
         // Bottom-right horn
         let (hw, hh) = bttn_size(sys, BTN_HORN);
@@ -2439,6 +2442,37 @@ mod tests {
             for &r in top.iter().chain(std::iter::once(&clover)) {
                 assert!(!overlaps(paused, r), "{w}x{h}: PAUSED {paused:?} overlaps {r:?}");
                 assert!(!overlaps(clover, r) || r == clover, "{w}x{h}: clover overlaps {r:?}");
+            }
+        }
+    }
+
+    /// Game.exe's Select All is `BTTN 0xf0` (`hud+0x1de0`, `0x50c53c`), not the HQ "Select team"
+    /// horseman `0xf1`; the bottom-left stack must not overlap itself or portrait 0.
+    #[test]
+    fn select_all_uses_bttn_f0_and_clears_portraits() {
+        let Some(gd) = test_game_data() else { return };
+        let sys = TextSystem::load(&gd).unwrap();
+        let scene = Scene::load(&gd, "H01_Lin_VL").unwrap();
+        let mut hud = Hud::new(&gd, &sys, &scene).unwrap();
+        let overlaps = |a: RectI, b: RectI| a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h;
+        for (w, h) in [(800, 600), (1024, 768), (1920, 1080)] {
+            hud.set_view_size(w, h);
+            let layouts = hud.button_layouts(&sys);
+            let get = |id| layouts.iter().find(|b| b.id == id).map(|b| (b.res_id, b.rect)).unwrap();
+            let (res, all) = get(HudBtnId::SelectAll);
+            assert_eq!(res, Some(0xf0));
+            assert_eq!((all.w, all.h), (128, 72));
+            assert!(all.x >= 0 && all.y + all.h <= h as i32);
+            let (_, crouch) = get(HudBtnId::Crouch);
+            let (_, stand) = get(HudBtnId::Stand);
+            for r in [crouch, stand] {
+                assert!(!overlaps(all, r), "{w}x{h}: {all:?} / {r:?}");
+            }
+            assert!(!overlaps(crouch, stand));
+            for (_, card) in hud.portrait_rects() {
+                for r in [all, crouch, stand] {
+                    assert!(!overlaps(card, r), "{w}x{h}: portrait {card:?} / {r:?}");
+                }
             }
         }
     }

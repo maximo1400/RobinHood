@@ -1134,7 +1134,11 @@ fn h01_gate_start_state() {
     let l8 = nav.door_links[8].unwrap();
     assert!(!nav.links[l8].trigger_active);
     assert_eq!(scene.door_at(door_frame_centre(&scene, 8)), None, "deactivated gate 8 is not hot");
-    assert_eq!(scene.locked_door_frame_at(door_frame_centre(&scene, 28)), Some(28), "gate 28 padlock");
+    // Gates 20 and 28 are single-door houses: linked to their building's interior (a dead end).
+    let l28 = nav.door_links[28].expect("house 28 is enterable");
+    assert_eq!(scene.door_at(door_frame_centre(&scene, 28)), Some(l28), "gate 28 hot");
+    assert!(!nav.is_door_open_for_pc(l28), "gate 28 padlock");
+    assert_eq!(scene.door_at(door_frame_centre(&scene, 20)), None, "gate 20 trigger off");
     assert_eq!(scene.locked_door_frame_at(door_frame_centre(&scene, 20)), None, "gate 20 trigger off");
 }
 
@@ -2417,4 +2421,54 @@ fn h07_silver_arrow_won_with_player_orders() {
     log.push(format!("end at {t}: outcome {:?} robin {:?} marian {:?}", rt.outcome(), scene.feet_of(robin), scene.feet_of(marian)));
     assert!(rt.errors.is_empty(), "{:?}", rt.errors);
     assert_eq!(rt.outcome(), Some(super::host::Outcome::Victory), "{log:?}");
+}
+
+/// Round 40 review H2: with the script runtime running, a hero who walks into a building interior
+/// stays hidden until it comes out (`ScriptRuntime::apply` used to reset `Sprite::hidden` every tick).
+#[test]
+fn building_interior_stays_hidden_under_the_script_runtime() {
+    let Some(gd) = test_game_data() else { return };
+    for mission in ["H02_Not_EC", "H03_Der_MK"] {
+        let (mut scene, mut rt) = runtime(&gd, mission);
+        rt.popup_auto_close = Some(5);
+        rt.start(&scene);
+        rt.apply(&mut scene);
+        let robin = *scene.heroes().iter().find(|&&h| scene.sprites[h].label.starts_with("RobinHood")).unwrap();
+        // The building door closest to Robin that he can reach.
+        let nav = scene.nav.as_ref().unwrap();
+        let m = scene.sprites[robin].motion.as_deref().unwrap();
+        let (fa, from) = (m.area.unwrap(), m.pos);
+        let mut doors: Vec<usize> = (0..nav.links.len())
+            .filter(|&li| nav.links[li].kind == crate::nav::LinkKind::BuildingDoor && nav.is_door_open_for_pc(li))
+            .collect();
+        let d = |li: usize| (nav.links[li].a.pos.0 - from.0).hypot(nav.links[li].a.pos.1 - from.1);
+        doors.sort_by(|&x, &y| d(x).total_cmp(&d(y)));
+        let li = *doors
+            .iter()
+            .find(|&&li| nav.find_path_caps(fa, from, nav.links[li].b.area, nav.links[li].b.pos, crate::nav::Caps::NPC).is_some())
+            .expect("a reachable building door");
+        let inside = nav.links[li].b;
+        assert_eq!(scene.order_move_into(&[robin], inside.area, inside.pos, true), 1, "{mission}");
+        let (mut inside_ticks, mut visible) = (0, 0);
+        for t in 1..3000u64 {
+            crate::script::runtime::step_scene(&mut scene, Some(&mut rt), t);
+            rt.tick(&mut scene);
+            rt.apply(&mut scene);
+            let m = scene.sprites[robin].motion.as_deref().unwrap();
+            if m.climb.inside {
+                inside_ticks += 1;
+                visible += usize::from(!scene.sprites[robin].hidden);
+            }
+            if inside_ticks > 50 {
+                break;
+            }
+        }
+        assert!(inside_ticks > 50, "{mission}: Robin never got inside building door {li}");
+        assert_eq!(visible, 0, "{mission}: Robin drawn inside a building on {visible} of {inside_ticks} ticks");
+        // `IsActorInBuilding` (#98) reads the building of the area Robin walked into (`0x577cf0`).
+        let want = scene.nav.as_ref().unwrap().areas[inside.area].building;
+        assert!(want.is_some());
+        let e = rt.host.world.entities.iter().find(|e| e.sprite == Some(robin)).unwrap();
+        assert_eq!(e.area_building, want, "{mission}: IsActorInBuilding");
+    }
 }

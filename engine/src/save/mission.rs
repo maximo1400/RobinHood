@@ -27,7 +27,10 @@ pub const SAVE_MAGIC: &[u8; 6] = b"RHSAV\0";
 /// v20: script `ActionChange` last action id per entity (`ScriptRuntime` private state).
 /// v21: `SetAIState` 7 holds (`Ai::script_hold`) and the `Finalize` flag (`ScriptRuntime`).
 /// v22: the victory "leave now?" gate (`EngineHost::victory`, `game+0x4a50/+0x4a51`).
-pub const SAVE_VERSION: u16 = 22;
+/// v23: Game.exe noise type on each pending noise stimulus (`Stimuli::noises`, `noise_type`).
+/// v24: one hidden interior node per building (`NavMesh::add_interior`): saved nav area / link
+/// indices of older saves point elsewhere.
+pub const SAVE_VERSION: u16 = 24;
 
 /// Lightweight metadata stored in the uncompressed save header for slot listings.
 #[derive(Debug, Clone, PartialEq, Eq)]

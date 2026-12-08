@@ -174,10 +174,11 @@ Tags: **[obs]** observed in Game.exe or game files, **[inf]** inferred, **[unk]*
     the flag.
   - Tests: `h02_prison_tower_interior_reachable` (gate 83 is off at start and on after prison02),
     `h01_gate_start_state`.
-- **Padlock on link-less building doors** **[obs pick; inf padlock]**: kind-1 building doors with a frame but no
-  walkable far side (H01 gates 20–50) still own a trigger sector. If the door is PC-locked (`+0x8c`, H01 #186 on
-  gates 20 and 28) and its trigger is active, the engine now shows the padlock (`Scene::locked_door_frame_at`).
-  The cursor such doors show when unlocked is still unknown.
+- **Padlock on single-door houses** **[obs pick; inf padlock]**: since round 41 every building door leads into its
+  building's interior node (`notes/movement.md` §Inter-Area Links), so single-door houses (H01 gates 20–50) have a
+  nav link and go through `Scene::door_at` like any door: Door cursor when open, padlock when PC-locked (`+0x8c`,
+  H01 #186 on gates 20 and 28). `Scene::locked_door_frame_at` only covers a door whose side A lies off every walk
+  area.
 - **Which door flag set applies when (round 26) [bin]**: the FARM loader `FUN_0051b2a0` reads the file bytes into `+0x8c, +0x8f, +0x8d, +0x8e` then `+0x90, +0x93, +0x91, +0x92` (the engine's `Door::flags` / `Door::unknown`, normalised to `8c..8f` / `90..93`). `FUN_0054fe10` (swap every owned door) is called only from `FUN_00550070` (go active, and the repeatable toggle-off) and `FUN_00550220` (`DeactivatePatch`, when active and not mid-animation); the patch loader `FUN_0054eea0` never calls it and every patch starts inactive. So the file's first set (`+0x8c..`) always applies while the patch is inactive and the second while it is active; no pre-swap at load. The engine's `PatchSystem` already did this (unchanged since round 20).
   - Door traversal `0x51abe0` (kinds 0/1/3/7/8): soldiers (type `0x14`) need `+0x8d == 0`, civilians (`4`) `+0x8e == 0`; a PC (`0xc`) passes unless `+0x8c` is set and he lacks skill `0x1c` or `+0x8f` is clear.
   - H01 patch-owned doors: 4 and 5 (Patch06), 6 (Patch04), 22 (Patch07) are kind 3/0 with `+0x8c..` = `[0, 1, 1, 0]` and an all-clear second set: heroes pass from the start, soldiers and civilians only once the cutaway is open. Doors 11–16 (drawbridge, patch 4 `mecanisme`) are `[1, 1, 1, 0]` → all-clear: shut until the bridge comes down.
@@ -393,8 +394,10 @@ Tags: **[obs]** observed in Game.exe or game files, **[inf]** inferred, **[unk]*
     doors' inner sides (flat 0, layer 0) lie off the walk mesh, so the nav dropped them. The house areas 53–59 were
     an island, and after the duel the unlocked guards (147, 153, 161) killed a Robin who could not reach Marian. See
     `notes/movement.md` (building interiors).
-  - [eng, fixed] Building door 68 (building 41: tower stairs from the battlement down to the courtyard, walk areas on
-    both sides) hid the hero (`climb.inside`) for good after crossing. He is now shown again on landing.
+  - [eng, superseded in round 41] Building door 68 (building 41) was linked from the battlement down to the
+    courtyard, and round 39 showed the hero again on landing. In Game.exe doors 68–73 (buildings 41 / 42) join
+    battlement areas 104 / 105 / 109 and 105 / 103 / 110 among themselves and never reach the courtyard; the
+    engine now links them to the buildings' interior nodes **[bin]**.
   - Test: `script::tests::h07_silver_arrow_won_with_player_orders`. Player orders only, through `step_scene` +
     `tick`. One shot, then sword orders in the duel, then a run to Marian through building 56, then Robin and
     Marian run to `Zone_de_sortie_sud`, giving a victory. It also checks that the shot makes no noise. Running

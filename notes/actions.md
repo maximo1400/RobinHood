@@ -381,11 +381,11 @@ Keyset1 (Level.res TEXT [151..178]):
 | arrow hit radius | 15 px | `FUN_004b7b30` (`0x4b7e25`, `[0x6774e4] = 15.0f`) [bin] |
 | arrow aim | leads target; `FUN_004500c0` hit roll, miss scatter `(rand()%5−2)·(1−0.01·archery)` per velocity axis | `0x47be4e..0x47bf48` [bin]; `Scene::arrow_scatter` |
 | strike slack | 0 px | `FUN_00481ef0` (`0x482033..0x482072`) checks exact `[reach_min, reach_max]` [bin] |
-| noise radius: punch / hit cry | 70 | `FUN_0048cc20` type 7 (`vfunc +0x164` = `0x48ec70` at `0x48ed82`) [bin] |
+| noise radius: hit cry | 70 | `FUN_0048cc20` type 7 (`vfunc +0x164` = `0x48ec70` at `0x48ed82`), called by every NPC hit reaction (`0x47490e`, `0x474aee`, `0x474de7`, `0x483dbb`) [bin]; engine `NoiseKind::Cry` from `on_npc_hit` / `knock_flat`. The punch itself posts no noise (`NoiseKind::Punch` only carries the SFX, type none) |
 | noise radius: bowstring | 60 | none in Game.exe: all `0x48cca0` call sites enumerated (WP-8, `notes/ai.md` Hearing) [bin]; engine stand-in **[eng]** |
 | noise radius: arrow impact | 50 | `FUN_0048cc20` type 2 (`0x4b82c7`, projectile type 5) [bin] |
 | noise radius: body drop | 70 | `FUN_0048cc20` type 1 (net `0x4b0a75`) / type 7 (cry) [bin] |
-| noise radius: sword clash | 200 | none in Game.exe (types 5/6 are footsteps `0x46f290`) [bin]; engine stand-in **[eng]** |
+| noise radius: sword clash | — | none in Game.exe (types 4/5/6 are the startled-animal calls of `0x46f290`) [bin]; the engine stand-in (200) is no longer emitted (Round 41) |
 
   - Tied bodies never wake.
   - Carried bodies wake only after being put down.
@@ -1249,7 +1249,7 @@ shipped missions, 10 of 427 `OILE` civilians have nonzero `wealth` (5 with 25, 5
 - Strike reach slack = **0.0** (`FUN_00481ef0` `0x482033..0x482072`); `Order::Sword` prefers a usable strike already within `reach_max` (`FUN_00485240`).
 - Punch: approach ~30 px (`FUN_004e0550` anim 123 key-frame offset), exec **40.0** px (`FUN_0047ac90` `0x47aeb6`, `1600.0`), Hard-mode PC punch KO **×1.5** (`0x477ba6`, `sword::punch_ko_for_difficulty`).
 - Body/tie reach: **39.0** approach (`FUN_00483500`), **40.0** exec (`0x49c7f3`/`0x47b56a`). Civilian default health = **100** (`0x486453`).
-- Noise table (`FUN_0048cc20` jump table `0x48cc64`): type 0 = 300 (projectile impact `0x4b87c4`), 1 = 70 (net), 2 = 50 (arrow impact `0x4b82c7`), 4 = 500, 5/6 = 200 (4/5/6 = footsteps by `+0x1d0`, `0x46f290`), 7 = 70 (hit/KO/death cry `0x48ed82`), 8 = 200 (net wriggle `0x478238`), 9 = 200 (purse), 10 = 400 (whistle), 11/12 = 400/500 (script `MakeNoise`). WP-8: that is every emitter in Game.exe [bin]; the engine's wriggle now uses 200 (`NET_WRIGGLE_NOISE`).
+- Noise table (`FUN_0048cc20` jump table `0x48cc64`): type 0 = 300 (projectile impact `0x4b87c4`), 1 = 70 (net), 2 = 50 (arrow impact `0x4b82c7`), 4 = 500, 5/6 = 200 (4/5/6 = startled animals by kind `+0x1d0`, `0x46f290`; soldiers ignore them), 7 = 70 (hit/KO/death cry `0x48ed82`), 8 = 200 (net wriggle `0x478238`), 9 = 200 (purse), 10 = 400 (whistle), 11/12 = 400/500 (script `MakeNoise`). WP-8: that is every emitter in Game.exe [bin]; the engine's wriggle now uses 200 (`NET_WRIGGLE_NOISE`).
 
 **P3-10 — Turn rate (`0x55f0f0`, `0x55f140`, `0x55f210`, `FUN_005b86b0`)** [bin]:
 - Normal walking (`0x55f0f0`, `orders::step_turn`): 1/16 step per tick toward wanted facing; `diff = (wanted - cur) & 15`, `< 8` → `+1`, `>= 8` → `-1` (exact 180° turns CCW).

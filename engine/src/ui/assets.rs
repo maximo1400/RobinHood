@@ -51,8 +51,10 @@ pub const PICC_ACTION_ICONS: u32 = 0xf3;
 pub const PIC_ITEM_MARKER_ARROW: u32 = 0x11c;
 pub const BTN_SCROLL_UP: u32 = 0xb8;
 pub const BTN_SCROLL_DOWN: u32 = 0xb9;
-pub const BTN_SELECT_ALL_WIDE: u32 = 0xf0;
-pub const BTN_SELECT_ALL: u32 = 0xf1;
+/// `BTTN 0xf0` (`128×72`, the band of merry men): the HUD "Select All" button (`hud+0x1de0`, named
+/// `"Select All"`, created at `0x50c53c`, tooltip `[294]` at `0x50c7ce`, click `0x510c69` = order `0xd`)
+/// [bin]. `0xf1` (a horseman) is only the HQ "Select team" button.
+pub const BTN_SELECT_ALL: u32 = 0xf0;
 /// `BTTN 0xfb`: the HQ "Select mission" button (`hud+0x22b0`, tooltip `[297]`) in Game.exe; the
 /// engine also uses its art for its own minimap toggle outside the HQ **[eng]**.
 pub const BTN_MINIMAP_TOGGLE: u32 = 0xfb;

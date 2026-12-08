@@ -80,6 +80,20 @@ Mission tick counter `T` (`engine+0x4a94`, one per 40 ms tick, incremented after
   run 7 px/tick, straight line), ScrollCameraTo / MoveCameraTo (until the camera arrives;
   20 px/tick, 10 px/tick per speed unit), PlayAnim / PlayAnimFreeze (one pass of the animation).
   Everything else is instant. H01 PostInitialize: popup 0 → popup 1 → popup 2 → camera jump to the main PC.
+- **A player order ends the hero's sequence steps (round 41)**: `ScriptRuntime::player_ordered(sprite)` (called from
+  `Session::plan_each` for every direct order) drops that hero's actor steps still to come (Move, MoveAndFace,
+  MoveNear, EnterGame, EnterBuilding, TurnTo, PlayAnim*, SeekActor*, Action, Take/LeaveCorpse), stops the running
+  level waiting for his move (`Player::drop_actor`) and clears his scripted move / anim. Camera, timer, message and
+  popup steps go on **[inf: Game.exe hands each actor step to the actor as an element (`FUN_00582560` →
+  `FUN_0058bb80`), and a player order replaces the actor's elements; the element-completion path back to the
+  sequence was not traced]**. Playtest bug: in a crowded Sherwood, `sherwood.scb`'s work routines
+  (`MakeRandom*Actions` → `CustomRecordWork` + `CustomRecordReturnToDuty`: walk to a work point, anims, walk back to
+  the spot the PC was picked at) kept going after the player ordered the PC away. The delegated move "arrived" when
+  the player's walk ended (`sync_from_scene`), so the next steps walked him back, or a pending step re-targeted him
+  the next tick. `ChooseRandomPCInScriptZone` itself only picks idle PCs (`IsActorPC`, `GetAction == 0`, no
+  `HasAnyActionSelected`) [bin: script], so an idle hero who stops in a work zone being taken for work is faithful,
+  as is the deployment zone's SendAway while no mission is chosen. Test
+  `tests::player_order_ends_a_heros_script_work_routine` (main.rs).
 - Handing NPCs back to the AI **[I]**: `UnlockAI` (#135) and `RecordUnlockAI` (#53) clear the engine's
   script hold (`Entity::scripted`, the last anim) as well as `ai_locked`, unless a scripted move is still
   running (`Entity::release_to_ai`). After each tick, `release_idle_npcs` also frees soldiers / civilians that

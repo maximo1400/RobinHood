@@ -3,7 +3,9 @@
 //! Confirmed from Game.exe **[bin]**:
 //! * Crossing a FARM door or ` AZ ` stop is order 0x13 of `FUN_00467a50`. It switches on the door type
 //!   (`door+0x88`): 0/3/7/8 plain doors (walk to the doorway, action 0x127 = change area, walk out),
-//!   1/2 building doors (`FUN_00469300`: walk in, action 0x132, 0x127, walk out), 4/6 the top stop and
+//!   1/2 building doors (`FUN_00469300`: doorway `+0x94`, action 0x132, 0x127, then the inside point
+//!   `+0x20` going in, type 2 playing action 0x26 there, or the outside point `+0x18` coming out;
+//!   the engine walks the legs and skips 0x132 / 0x26), 4/6 the top stop and
 //!   5 the bottom stop of a lift. Lifts dispatch on the lift area's type `+0xf0`: 1 stairs
 //!   `FUN_0046a900`, 2 ladder `FUN_00469770`, 3 climbing wall `FUN_0046a000`. Which way is decided by
 //!   comparing the actor's area with the door's side area (`door+0x10`).
@@ -345,6 +347,7 @@ pub fn prepare(m: &mut Mover, nav: &NavMesh, table: &AnimTable) {
     m.climb.shaft = m.area.and_then(|a| shaft_of(nav, a));
     if m.climb.at_link.is_none() {
         top_reached(m, nav);
+        skip_interior(m, nav);
     }
     let Some(k) = m.climb.at_link.take() else { return };
     if k + 1 >= m.path.len() || m.next != k + 1 {
@@ -368,19 +371,12 @@ pub fn prepare(m: &mut Mover, nav: &NavMesh, table: &AnimTable) {
             ph.push(Phase::Walk { anim: mv, to: p1, mode2: false, dir: None });
         }
         LinkKind::BuildingDoor => {
-            // Going in (`a` → `b`, `FUN_00469300` sets `+0x1a4`) hides the character. Into a building
-            // interior (`NavMesh::add_interior`) it stays hidden until it leaves by a door. A building
-            // door with walk areas on both sides (H07 door 68, tower stairs from the battlement down
-            // to the courtyard) is a passage: the character is shown again where it lands, instead
-            // of walking on hidden (and unseen by the guards) **[inf]**.
-            let into = nav.areas.get(to_area).is_some_and(|a| a.interior);
-            let hide = into || from_a;
+            // Going in (`a` → `b`, the building's interior node, `FUN_00469300(.., 1)` sets
+            // `+0x1a4`) hides the character until it leaves by a door (`b` → `a`) **[bin: area
+            // bit 13 hides it from observers, `FUN_00489680`; hiding the sprite inf]**.
             ph.push(Phase::Walk { anim: mv, to: door, mode2: false, dir: None });
-            ph.push(switch(Some(hide)));
+            ph.push(switch(Some(from_a)));
             ph.push(Phase::Walk { anim: mv, to: p1, mode2: false, dir: None });
-            if hide && !into {
-                ph.push(switch(Some(false)));
-            }
         }
         LinkKind::Lift { kind: 1 } => {
             let stairs = pick(anims::STAIRS_WALK);
@@ -512,6 +508,32 @@ pub fn prepare(m: &mut Mover, nav: &NavMesh, table: &AnimTable) {
         }
     }
     m.climb.transit = Some(Transit { link: li, kind: link.kind, end_idx: k + 1, end: m.path[k + 1], phases: ph.into(), started: false, elapsed: 0, hang: None });
+}
+
+/// Inside a building a move is instant: `FUN_00467a50` case 0x14 skips path planning when the actor's
+/// area has bit 13 (`(area+0x30 >> 13) & 1`), copies the order target into the sprite position and
+/// completes the order **[bin]**. So the leg between two inside points (the door walked in by and
+/// the door left by) takes no time: put the mover on the next door's inside point, whose crossing
+/// then starts this tick. A goal inside the building is reached at once too (the order completes
+/// when `Mover::step` consumes the point it stands on).
+fn skip_interior(m: &mut Mover, nav: &NavMesh) {
+    let Some(a) = m.area else { return };
+    if !nav.areas.get(a).is_some_and(|x| x.interior) {
+        return;
+    }
+    while m.next < m.path.len() && m.path[m.next].area == a {
+        let p = m.path[m.next];
+        m.pos = p.pos;
+        m.layer = p.layer;
+        if m.next + 1 == m.path.len() {
+            break;
+        }
+        m.next += 1;
+        if p.link.is_some() {
+            m.climb.at_link = Some(m.next - 1);
+            break;
+        }
+    }
 }
 
 /// Climbing up a wall or ladder shaft toward a top stop: once the climber is `top_reach` below the
@@ -723,7 +745,7 @@ mod tests {
     use crate::formats::level::Level;
     use crate::formats::rhs::Rhs;
     use crate::gamedata::test_game_data;
-    use crate::nav::Caps;
+    use crate::nav::{Caps, Link};
 
     fn level(name: &str) -> Option<NavMesh> {
         let gd = test_game_data()?;
@@ -941,7 +963,7 @@ mod tests {
     #[test]
     fn building_door_hides_and_shows() {
         let (Some(nav), Some(robin)) = (level("derby"), character("RobinHood")) else { return };
-        let l = nav.links.iter().find(|l| l.kind == LinkKind::BuildingDoor && nav.areas[l.b.area].interior).unwrap();
+        let l = nav.links.iter().find(|l| l.kind == LinkKind::BuildingDoor).unwrap();
         let out = (near(&nav, l.a.area, l.a.pos), l.a.area);
         let inn = (near(&nav, l.b.area, l.b.pos), l.b.area);
         let go_in = run(&nav, &robin, out, inn, Caps::ALL).unwrap();
@@ -950,22 +972,34 @@ mod tests {
         assert!(!go_out.last().unwrap().inside);
     }
 
-    /// A building door with walk areas on both sides (H07 door 68: tower stairs from the battlement
-    /// down to the courtyard) is a passage: the hero is shown again where it lands.
+    /// Every building door leads into the building's interior node (`FUN_0051b2a0`, side B = the
+    /// building): a building with several doors is a passage crossed hidden, and the leg between the
+    /// two inside points is instant (`FUN_00467a50` case 0x14, area bit 13).
     #[test]
-    fn building_door_passage_shows_on_landing() {
+    fn building_passage_is_hidden_and_instant_inside() {
         let (Some(nav), Some(robin)) = (level("nottingham"), character("RobinHood")) else { return };
-        let l = nav
-            .links
-            .iter()
-            .find(|l| l.kind == LinkKind::BuildingDoor && !nav.areas[l.a.area].interior && !nav.areas[l.b.area].interior)
-            .unwrap();
-        let a = (near(&nav, l.a.area, l.a.pos), l.a.area);
-        let b = (near(&nav, l.b.area, l.b.pos), l.b.area);
-        for (from, to) in [(a, b), (b, a)] {
-            let ticks = run(&nav, &robin, from, to, Caps::ALL).unwrap();
-            assert!(!ticks.last().unwrap().inside);
+        for l in nav.links.iter().filter(|l| l.kind == LinkKind::BuildingDoor) {
+            assert!(nav.areas[l.b.area].interior && !nav.areas[l.a.area].interior);
         }
+        // Two doors of one building whose inside points lie far apart (H07's keep).
+        let doors: Vec<&Link> = nav.links.iter().filter(|l| l.kind == LinkKind::BuildingDoor).collect();
+        let (l1, l2) = doors
+            .iter()
+            .flat_map(|&x| doors.iter().map(move |&y| (x, y)))
+            .filter(|(x, y)| x.b.area == y.b.area && x.a.area != y.a.area)
+            .max_by(|p, q| dist(p.0.b.pos, p.1.b.pos).total_cmp(&dist(q.0.b.pos, q.1.b.pos)))
+            .unwrap();
+        let gap = dist(l1.b.pos, l2.b.pos);
+        assert!(gap > 150.0, "{gap}");
+        let from = (near(&nav, l1.a.area, l1.a.pos), l1.a.area);
+        let to = (near(&nav, l2.a.area, l2.a.pos), l2.a.area);
+        let path = nav.find_path_caps(from.1, from.0, to.1, to.0, Caps::NPC).unwrap();
+        assert!(path.iter().any(|p| nav.areas[p.area].interior), "route through the building");
+        let ticks = run(&nav, &robin, from, to, Caps::NPC).unwrap();
+        assert!(!ticks.last().unwrap().inside);
+        assert!(ticks.iter().any(|t| t.inside));
+        let jump = ticks.windows(2).map(|w| dist(w[0].pos, w[1].pos)).fold(0.0f32, f32::max);
+        assert!(jump > gap * 0.9, "instant move inside: largest step {jump}, inside gap {gap}");
     }
 }
 

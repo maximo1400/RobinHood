@@ -1150,6 +1150,10 @@ pub fn draw_accessible_overlay<T: RenderTarget>(
     let mut hole_outlines = Vec::new();
 
     for (ai, area) in nav.areas.iter().enumerate() {
+        // Building interiors are hidden route nodes, not walkable ground (`NavMesh::add_interior`).
+        if area.interior {
+            continue;
+        }
         let b0 = cam.to_screen(area.bbox.0, area.bbox.1);
         let b1 = cam.to_screen(area.bbox.2, area.bbox.3);
         if b1.x < 0.0 || b0.x > vw as f32 || b1.y < 0.0 || b0.y > vh as f32 {

@@ -1007,7 +1007,10 @@ impl Ai {
                 self.perceive_bodies(scene, i, tick);
                 self.perceive_beggars(scene, i, tick);
                 self.perceive_items(scene, i, tick);
-                self.perceive_allies(scene, i, tick);
+                // No "sees a comrade fighting" check: Game.exe never posts
+                // `EVENT-SEESFRIENDINTROUBLE` (0xc), and its soldier / civilian routers have no
+                // case for it [bin] (notes/ai.md, Round 41). Guards join a fight through the
+                // victim's hit cry, the alert call and ENEMY-NEAR instead.
                 self.check_squad(scene, i, tick);
             }
             if self.perception {
@@ -1233,6 +1236,68 @@ impl Ai {
         self.set(i, DEFAULT, sub::LOOKING_SHADOW, tick + 10);
     }
 
+    /// Soldier reaction to a typed noise (`FUN_00433830`, Game.exe noise types in
+    /// [`crate::actions::noise_type`]) [bin]:
+    /// - 1 / 2 / 9 (net, arrow impact, purse): only in DEFAULT → WONDERING-WATCHING (0x1d), face the
+    ///   noise, 50 ticks;
+    /// - 0xb / 0xc (script `MakeNoise`): only in DEFAULT → the same, `70 + rand() % 60` ticks;
+    /// - 7 / 8 (cry, netted wriggle; 8 is ignored by riders and in 0x52): unless the substate is a
+    ///   money / ale reaction (0x29..=0x34) or already 0x47 / 0xf8, SEEKING HEARDSTEPS (0xf8) at the
+    ///   noise; a guard already SEEKING (not 0xfc, profile tier ≠ 1) redirects there instead (0x47);
+    /// - 0 / 4 / 5 / 6 (projectile impact, startled animals) and engine-only noises: nothing.
+    ///
+    /// The wait before the walk: 1 tick after a cry (`FUN_00416710(1)`), the footstep 60 for the
+    /// wriggle **[inf: the game's `FUN_00438620(0x3c)` branch reads main state 1 after the switch]**.
+    fn hear_noise(&mut self, scene: &mut Scene, i: usize, pos: Vec2, ty: u8, tick: u64) {
+        use crate::actions::noise_type as nt;
+        let (main, sub) = (self.npcs[i].main, self.npcs[i].sub);
+        match ty {
+            nt::NET_LANDING | nt::ARROW_IMPACT | nt::PURSE | nt::SCRIPT_400 | nt::SCRIPT_500 if main == DEFAULT => {
+                let ticks = if matches!(ty, nt::SCRIPT_400 | nt::SCRIPT_500) {
+                    70 + u64::from(self.next_rand() % 60)
+                } else {
+                    50
+                };
+                self.halt(scene, i);
+                self.face_point(scene, i, pos);
+                let n = &mut self.npcs[i];
+                (n.last_seen, n.body, n.body_meter, n.noise, n.head) = (pos, None, 0.0, true, 0.0);
+                self.set(i, WONDERING, sub::WONDERING_WATCHING, tick + ticks);
+            }
+            nt::CRY | nt::NET_WRIGGLE => {
+                let sprite = self.npcs[i].sprite;
+                if ty == nt::NET_WRIGGLE
+                    && (sub == sub::SEEKING_JUST_WATCHING || scene.actions.npcs.get(&sprite).is_some_and(|x| x.rider))
+                {
+                    return;
+                }
+                if (0x29..=0x34).contains(&sub) || matches!(sub, 0x47 | sub::SEEKING_HEARDSTEPS_PRE_REACTIONTIME) {
+                    return;
+                }
+                let tier1 = scene.soldier_tier(sprite) == Some(1);
+                if main != SEEKING || sub == 0xfc || tier1 {
+                    let wait = if ty == nt::CRY || main != DEFAULT { 1 } else { 60 };
+                    self.halt(scene, i);
+                    self.face_point(scene, i, pos);
+                    let n = &mut self.npcs[i];
+                    (n.last_seen, n.body, n.body_meter, n.noise, n.head) = (pos, None, 0.0, false, 0.0);
+                    self.set(i, SEEKING, sub::SEEKING_HEARDSTEPS_PRE_REACTIONTIME, tick + wait);
+                } else {
+                    // Already SEEKING: (3, 0x47) and walk to the noise; the engine walks it as SEEKPOINT.
+                    self.release_seek_sprite(sprite);
+                    self.face_point(scene, i, pos);
+                    self.npcs[i].last_seen = pos;
+                    self.npcs[i].head = 0.0;
+                    self.set(i, SEEKING, sub::SEEKPOINT, u64::MAX);
+                    if !self.go(scene, i, pos, false) {
+                        self.start_seek_search(scene, i, pos, BODY_SEARCH_RADIUS, tick);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
     fn on_hear(&mut self, scene: &mut Scene, i: usize, at: Vec2, tick: u64) {
         self.halt(scene, i);
         self.face_point(scene, i, at);
@@ -1347,43 +1412,6 @@ impl Ai {
         }
     }
 
-    /// Guards seeing an active combatant comrade (`EVENT-SEESFRIENDINTROUBLE`) **[inf]**.
-    fn perceive_allies(&mut self, scene: &mut Scene, i: usize, tick: u64) {
-        if !(tick + i as u64).is_multiple_of(2)
-            || self.npcs[i].role != Role::Guard
-            || self.npcs[i].main >= ATTACKING
-            || matches!(self.npcs[i].sub, sub::SEEKING_COMBAT_ALERT | sub::SEEKING_COMBAT_ALERT_REACTIONTIME)
-        {
-            return;
-        }
-        for j in 0..self.npcs.len() {
-            if j == i {
-                continue;
-            }
-            let o = &self.npcs[j];
-            if o.role != Role::Guard
-                || o.main != ATTACKING
-                || o.target.is_none()
-                || scene.sprites[o.sprite].hidden
-                || scene.npc_disabled(o.sprite)
-            {
-                continue;
-            }
-            if self.visibility(scene, i, o.sprite) > 0.0 {
-                let at = if o.last_seen != (0.0, 0.0) { o.last_seen } else { self.pos(scene, j) };
-                if !self.allow(i, Some(o.sprite), filter::event::SEESFRIENDINTROUBLE) {
-                    return;
-                }
-                self.halt(scene, i);
-                self.face_point(scene, i, at);
-                let n = &mut self.npcs[i];
-                (n.last_seen, n.body, n.body_meter, n.noise, n.head) = (at, None, 0.0, false, 0.0);
-                self.set(i, SEEKING, sub::SEEKING_COMBAT_ALERT_REACTIONTIME, tick + 10);
-                return;
-            }
-        }
-    }
-
     /// Hits and action noises of the last tick (`Scene::actions.stimuli`).
     fn stimuli(&mut self, scene: &mut Scene, tick: u64) {
         // Exhaustion is queued until read: it can also start inside the AI step (an NPC strike).
@@ -1462,7 +1490,7 @@ impl Ai {
                 }
             }
         }
-        for (pos, radius, src) in st.noises {
+        for (pos, radius, src, ty) in st.noises {
             for i in 0..self.npcs.len() {
                 let n = &self.npcs[i];
                 if n.locked
@@ -1482,54 +1510,11 @@ impl Ai {
                     continue;
                 }
                 let n = &self.npcs[i];
-                match (n.role, n.main) {
-                    // Loud combat clash (`NoiseKind::Sword`, 200 px): run to reinforce **[inf]**.
-                    (Role::Guard, m)
-                        if m < ATTACKING
-                            && radius >= 200.0
-                            && !matches!(self.npcs[i].sub, sub::SEEKING_COMBAT_ALERT | sub::SEEKING_COMBAT_ALERT_REACTIONTIME) =>
-                    {
-                        self.halt(scene, i);
-                        self.face_point(scene, i, pos);
-                        let n = &mut self.npcs[i];
-                        (n.last_seen, n.body, n.body_meter, n.noise, n.head) = (pos, None, 0.0, false, 0.0);
-                        self.set(i, SEEKING, sub::SEEKING_COMBAT_ALERT_REACTIONTIME, tick + 10);
-                    }
-                    // `FUN_00433830`: noise types 1/2/9 in DEFAULT → (2, 0x1d), look, 50 ticks.
-                    (Role::Guard, DEFAULT) | (Role::Guard, WONDERING) => {
-                        self.halt(scene, i);
-                        self.face_point(scene, i, pos);
-                        let n = &mut self.npcs[i];
-                        (n.last_seen, n.body, n.body_meter, n.noise, n.head) = (pos, None, 0.0, true, 0.0);
-                        self.set(i, WONDERING, sub::WONDERING_WATCHING, tick + 50);
-                    }
-                    (Role::Guard, SEEKING)
-                        if matches!(
-                            self.npcs[i].sub,
-                            sub::SEEKPOINT
-                                | sub::SEEKPOINT_WATCHING
-                                | sub::SEEKPOINT_LOOKING_LEFT_OR_RIGHT
-                                | sub::WONDERING_LOOKING_1
-                                | sub::WONDERING_LOOKING_2
-                                | sub::WONDERING_LOOKING_3
-                                | sub::WONDERING_LOOKING_1_SIDEWARDS
-                                | sub::WONDERING_LOOKING_2_SIDEWARDS
-                                | sub::WONDERING_LOOKING_3_SIDEWARDS
-                        ) =>
-                    {
-                        let si = self.npcs[i].sprite;
-                        self.release_seek_sprite(si);
-                        self.face_point(scene, i, pos);
-                        self.npcs[i].last_seen = pos;
-                        self.npcs[i].head = 0.0;
-                        if self.npcs[i].sub != sub::SEEKPOINT {
-                            self.set(i, SEEKING, sub::SEEKPOINT, u64::MAX);
-                            if !self.go(scene, i, pos, false) {
-                                self.start_seek_search(scene, i, pos, BODY_SEARCH_RADIUS, tick);
-                            }
-                        }
-                    }
-                    (Role::Civilian, m) if m < FLEEING && radius >= 150.0 => self.civilian_alarm(scene, i, pos, false, tick),
+                match n.role {
+                    // Soldier `EVENT-HEAR` (dispatcher `FUN_0042e450` case 2: main states 0..3 only,
+                    // then `FUN_00433830`, which switches on the noise type) [bin].
+                    Role::Guard if n.main < ATTACKING => self.hear_noise(scene, i, pos, ty, tick),
+                    Role::Civilian if n.main < FLEEING && radius >= 150.0 => self.civilian_alarm(scene, i, pos, false, tick),
                     _ => {}
                 }
             }
@@ -1597,7 +1582,9 @@ impl Ai {
                 continue;
             }
             let score = self.visibility(scene, i, b);
-            if score > 0.0 && best.is_none_or(|x| score > x.0) {
+            // `actions.npcs` is a HashMap: break ties by sprite so that the pick does not depend on
+            // its iteration order (a reloaded save iterates differently) **[eng]**.
+            if score > 0.0 && best.is_none_or(|x| score > x.0 || (score == x.0 && b < x.1)) {
                 best = Some((score, b));
             }
         }

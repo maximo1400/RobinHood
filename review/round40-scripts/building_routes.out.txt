@@ -1,0 +1,30 @@
+derby: ["link0=door4(a13 l2 -> a0 l0)", "link1=door5(a15 l2 -> a0 l0)", "link2=door6(a17 l2 -> a0 l0)", "link3=door7(a14 l2 -> a0 l0)"]
+derby: sampled NPC routes 1260; through a non-binary building-door link 736; through an interior 826; bogus links used {0: 308, 1: 126, 2: 616, 3: 110}
+derby: areas 40 ; NPC ordered pairs reachable in engine but not in Game.exe model: 0; reachable in Game.exe model but not engine: 0
+   engine-only e.g. (from,layer,to,layer) []
+   binary-only e.g. []
+leicester: ["link10=door10(a20 l2 -> a1 l0)", "link11=door11(a39 l4 -> a1 l0)"]
+leicester: sampled NPC routes 672; through a non-binary building-door link 98; through an interior 260; bogus links used {10: 52, 11: 50}
+leicester: areas 51 ; NPC ordered pairs reachable in engine but not in Game.exe model: 380; reachable in Game.exe model but not engine: 0
+   engine-only e.g. (from,layer,to,layer) [(0, 0, 3, 0), (0, 0, 4, 0), (0, 0, 5, 0), (0, 0, 6, 0), (0, 0, 7, 0), (1, 0, 3, 0), (1, 0, 4, 0), (1, 0, 5, 0), (1, 0, 6, 0), (1, 0, 7, 0), (2, 0, 3, 0), (2, 0, 4, 0)]
+   binary-only e.g. []
+lincoln: ["link44=door51(a0 l0 -> a7 l0)", "link45=door52(a16 l2 -> a29 l4)", "link46=door54(a51 l12 -> a0 l0)", "link50=door58(a24 l2 -> a29 l4)"]
+lincoln: sampled NPC routes 1646; through a non-binary building-door link 164; through an interior 1322; bogus links used {44: 4, 45: 156, 46: 4, 50: 80}
+lincoln: areas 52 ; NPC ordered pairs reachable in engine but not in Game.exe model: 90; reachable in Game.exe model but not engine: 0
+   engine-only e.g. (from,layer,to,layer) [(0, 0, 7, 0), (1, 0, 7, 0), (2, 0, 7, 0), (3, 0, 7, 0), (4, 0, 7, 0), (5, 0, 7, 0), (6, 0, 7, 0), (7, 0, 0, 0), (7, 0, 1, 0), (7, 0, 2, 0), (7, 0, 3, 0), (7, 0, 4, 0)]
+   binary-only e.g. []
+nottingham: ["link0=door3(a0 l0 -> a74 l8)", "link17=door31(a33 l2 -> a2 l0)", "link18=door32(a32 l2 -> a2 l0)", "link43=door68(a46 l4 -> a36 l2)", "link44=door69(a47 l4 -> a36 l2)", "link45=door70(a51 l6 -> a36 l2)", "link46=door71(a47 l4 -> a36 l2)", "link47=door72(a45 l4 -> a36 l2)", "link48=door73(a52 l6 -> a36 l2)", "link52=door78(a36 l2 -> a41 l3)"]
+nottingham: sampled NPC routes 2652; through a non-binary building-door link 1616; through an interior 1854; bogus links used {0: 102, 17: 1302, 18: 242, 43: 118, 44: 98, 45: 102, 46: 4, 47: 166, 48: 102, 52: 244}
+nottingham: areas 80 ; NPC ordered pairs reachable in engine but not in Game.exe model: 102; reachable in Game.exe model but not engine: 0
+   engine-only e.g. (from,layer,to,layer) [(0, 0, 74, 8), (1, 0, 74, 8), (2, 0, 74, 8), (3, 0, 74, 8), (4, 0, 74, 8), (5, 0, 74, 8), (6, 0, 74, 8), (7, 0, 74, 8), (10, 1, 74, 8), (11, 1, 74, 8), (12, 1, 74, 8), (14, 1, 74, 8)]
+   binary-only e.g. []
+york: ["link20=door22(a78 l2 -> a103 l4)", "link31=door39(a47 l1 -> a34 l1)", "link32=door40(a0 l0 -> a50 l2)", "link58=door113(a82 l2 -> a4 l0)"]
+york: sampled NPC routes 1504; through a non-binary building-door link 410; through an interior 984; bogus links used {20: 140, 31: 2, 32: 74, 58: 216}
+york: areas 109 ; NPC ordered pairs reachable in engine but not in Game.exe model: 424; reachable in Game.exe model but not engine: 0
+   engine-only e.g. (from,layer,to,layer) [(0, 0, 4, 0), (0, 0, 14, 1), (0, 0, 34, 1), (0, 0, 47, 1), (0, 0, 52, 2), (1, 0, 4, 0), (1, 0, 14, 1), (1, 0, 34, 1), (1, 0, 47, 1), (1, 0, 52, 2), (2, 0, 4, 0), (2, 0, 14, 1)]
+   binary-only e.g. []
+sherwood: ["link0=door2(a10 l8 -> a0 l0)", "link1=door3(a6 l4 -> a0 l0)", "link2=door4(a3 l2 -> a0 l0)"]
+sherwood: sampled NPC routes 72; through a non-binary building-door link 34; through an interior 0; bogus links used {0: 28, 1: 14, 2: 12}
+sherwood: areas 11 ; NPC ordered pairs reachable in engine but not in Game.exe model: 0; reachable in Game.exe model but not engine: 0
+   engine-only e.g. (from,layer,to,layer) []
+   binary-only e.g. []

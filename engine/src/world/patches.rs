@@ -417,8 +417,10 @@ impl PatchSystem {
     /// `UNLOCK` cheat **[eng]** (`ui::console`): clear every lock flag (`+0x8c..+0x8f`) of every
     /// `FARM` gate/door, and of the alternate set a patch toggle would swap in, so no door can be
     /// relocked by a later patch. Each cleared PC/soldier/civilian flag goes through
-    /// [`Self::set_gate_flag`] (the nav door is re-activated like `#186..#188`). Returns how many
-    /// doors had a lock.
+    /// [`Self::set_gate_flag`] (the nav door is activated like `#186..#188` do, `door+0x08`).
+    /// Doors without a lock are untouched, and `SetDoorActivation` (#191) switches the trigger
+    /// sector (`Link::trigger_active`), not `door+0x08`, so a door a script switched off stays off.
+    /// Returns how many doors had a lock.
     pub fn unlock_all(&mut self, mut nav: Option<&mut NavMesh>) -> usize {
         let mut n = 0;
         for di in 0..self.door_flags.len() {

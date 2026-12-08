@@ -678,6 +678,56 @@ impl GameFlow {
             // The PC's experience object (`+0x1c4`) is its band member (`0x55bc90`) [bin].
             scene.actions.experience.insert(h, m.experience());
         }
+        // A named TOTO PC is built on the band's member of its profile (`0x4a0f10` →
+        // `0x455ce0`, `FUN_0048f280(member)`) [bin]: that member's experience.
+        for (h, b) in self.toto_shared_members(scene) {
+            scene.actions.experience.insert(h, c.band[b].experience());
+        }
+    }
+
+    /// Named TOTO PCs (profile flag `+0x35`) whose exact profile record already has a band member:
+    /// the RHPC factory (`FUN_004a0f10`, `0x4a1053`) takes the campaign's registered member of that
+    /// profile (`FUN_00455ce0`: first of `campaign+0x108` with `member+0x40 == profile`) instead of
+    /// building one, heals it to 100 (`0x4a1079`: `member+0x14 = 100`) and builds the PC on it, so
+    /// the PC's end state is that member's [bin]. `(sprite, band index)`; RobinTown and RobinHood
+    /// are different records. **[eng]**: members paired with a deployed SCOT hero are skipped (in
+    /// Game.exe both PCs would share the object), and lost members (`+0x128`, still registered in
+    /// `+0x108`) are not looked up.
+    pub fn toto_shared_members(&self, scene: &Scene) -> Vec<(usize, usize)> {
+        let Some(c) = self.campaign.as_ref().filter(|_| self.in_campaign) else {
+            return Vec::new();
+        };
+        let mut used = Vec::new();
+        for h in scene.campaign_heroes() {
+            if let Some(b) = crate::campaign::pc_index(&scene.sprites[h].label).and_then(|p| c.member_for_hero(p, &used)) {
+                used.push(b);
+            }
+        }
+        let mut toto: Vec<usize> = scene.actions.heroes.keys().copied().filter(|&h| scene.is_toto_pc(h)).collect();
+        toto.sort_unstable();
+        let mut out = Vec::new();
+        for h in toto {
+            let named = scene.actions.heroes[&h].stats.as_ref().is_some_and(|st| st.named);
+            let Some(p) = crate::campaign::pc_index(&scene.sprites[h].label).filter(|_| named) else { continue };
+            if let Some(b) = (0..c.band.len()).find(|&b| c.band[b].profile == p) {
+                if !used.contains(&b) && !out.iter().any(|&(_, ob)| ob == b) {
+                    out.push((h, b));
+                }
+            }
+        }
+        out
+    }
+
+    /// The RHPC factory's heal of a shared member (`0x4a1079`, see [`Self::toto_shared_members`]),
+    /// once the mission is loaded [bin].
+    pub fn heal_toto_members(&mut self, scene: &Scene) {
+        let shared = self.toto_shared_members(scene);
+        if let Some(c) = self.campaign.as_mut() {
+            for (_, b) in shared {
+                c.band[b].health = 100;
+                self.campaign_dirty = true;
+            }
+        }
     }
 
     /// Hand the campaign state to a freshly loaded mission's script host (HQ natives, #172/#173/#261,
@@ -728,9 +778,17 @@ impl GameFlow {
     /// Take back what the mission's scripts did (team, recruits, experiences, values, money) and the
     /// heroes' state, before the outcome is recorded or the HQ is left.
     pub fn absorb_script(&mut self, rt: &mut ScriptRuntime, scene: &Scene) {
+        let shared = if self.in_hq() { Vec::new() } else { self.toto_shared_members(scene) };
         let Some(c) = self.campaign.as_mut().filter(|_| self.in_campaign) else {
             return;
         };
+        // A named TOTO PC built on an existing member leaves its end state on it (same object,
+        // `0x4a0f10`) [bin]; before `absorb`, which may add members (indices stay valid).
+        for (h, b) in shared {
+            if let Some(hero) = scene.actions.heroes.get(&h) {
+                c.absorb_joined_pc(b, hero.health.clamp(0, 100) as u8, hero.ammo, scene.actions.experience.get(&h).copied());
+            }
+        }
         // Only the deployed SCOT heroes pair with band members; TOTO PCs join through
         // `AddPCToGang` below (review R36 H1).
         let heroes: Vec<(String, bool, bool)> = scene
@@ -3661,6 +3719,51 @@ mod tests {
         let c = f.campaign.as_ref().unwrap();
         assert_eq!(c.band[vet].exp, [40, 60], "the veteran keeps his levels");
         assert_eq!(c.band[vet].state, crate::campaign::MemberState::Ready);
+    }
+
+    /// `0x4a0f10` → `0x455ce0` / `0x4a1079`: H03's TOTO LadyMarian, with Marian already in the band
+    /// (not deployed), is built on her member: her experience, the member healed to 100 at load,
+    /// and the PC's end state written back to it. A TOTO merry man never shares.
+    #[test]
+    fn named_toto_pc_shares_the_band_member_of_its_profile() {
+        let Some(gd) = crate::gamedata::test_game_data() else { return };
+        let mut c = Campaign::load(&gd, 1).unwrap();
+        let robin = c.band.iter().position(|m| m.profile <= 1).expect("Robin");
+        c.band.retain(|m| m.profile != 6);
+        let marian = c.band.len();
+        let mut m = c.new_member(6);
+        m.exp = [40, 30];
+        m.health = 55;
+        m.state = crate::campaign::MemberState::Wounded;
+        c.band.push(m);
+        c.team = vec![robin];
+        let team = c.team_rhs();
+        let mut f = GameFlow::new(Some(c));
+        f.in_campaign = true;
+        f.save_sidecars = false;
+        f.mission = Some("H03_Der_MK".into());
+        let mut scene = Scene::load_with_team(&gd, "H03_Der_MK", Some(&team)).unwrap();
+        f.apply_campaign_to_scene(&mut scene);
+        let shared = f.toto_shared_members(&scene);
+        assert_eq!(shared.len(), 1, "H03's TOTO Marian shares the band Marian");
+        let (h, b) = shared[0];
+        assert!(scene.is_toto_pc(h) && scene.sprites[h].label.starts_with("LadyMarian"));
+        assert_eq!(b, marian);
+        assert_eq!(scene.actions.experience[&h].level, [40, 30]);
+        f.heal_toto_members(&scene);
+        assert_eq!(f.campaign.as_ref().unwrap().band[marian].health, 100);
+        // End of the mission: the PC's state is the member's.
+        let mut rt = ScriptRuntime::load(&gd, &scene).unwrap().unwrap();
+        f.link_script(&mut rt);
+        rt.start(&scene);
+        scene.actions.heroes.get_mut(&h).unwrap().health = 70;
+        scene.actions.experience.get_mut(&h).unwrap().level = [45, 30];
+        f.absorb_script(&mut rt, &scene);
+        let c = f.campaign.as_ref().unwrap();
+        assert_eq!(c.band.iter().filter(|m| m.profile == 6).count(), 1, "no second Marian");
+        assert_eq!(c.band[marian].health, 70);
+        assert_eq!(c.band[marian].state, crate::campaign::MemberState::Wounded);
+        assert_eq!(c.band[marian].exp, [45, 30]);
     }
 
     /// Review R36 H1: in H09 the TOTO `RobinTown (PCRH)` sorts first; the SCOT Robin still gets the

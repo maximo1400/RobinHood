@@ -38,7 +38,7 @@ Mapped in `Game.exe` (`0x492300..0x492b00`) and verified pixel-by-pixel against 
 | `MerryManB` | `0x72` | `0x132` |
 | `MerryManC` | `0x73` | `0x133` |
 
-- Portrait layout **[inf]**: Centered in the bottom tray at `y = H - 93` (its slot strip below it, see Hero slot strip; the original's `FUN_005d6940` grid is decoded there **[bin]**), `gap = 8 px` (compressed cleanly to `2..8 px` and clamped right of `x = 198` so `BTTN 0xf1` Select-All never collides on narrow viewports with 5+ heroes).
+- Portrait layout **[inf]**: Centered in the bottom tray at `y = H - 93` (its slot strip below it, see Hero slot strip; the original's `FUN_005d6940` grid is decoded there **[bin]**), `gap = 8 px` (compressed cleanly to `2..8 px` and clamped right of `x = 144` (`PORTRAIT_MIN_X`) so the `BTTN 0xf0` Select All never collides on narrow viewports with 5+ heroes).
 - Health bar depletion (`BTTN 0x47 s1` pixel bounds + `PIC 0x46` `1×18`): the right-hand green plate spans `x = 50..106` (`w = 56`), `y = 11..40` (`h = 29`). When `0 < hp < max_hp`, `PIC 0x46` is stretched over the missing right sub-rect `[x + 50 + filled_w .. x + 106]`, `y = 11..40`. When `hp <= 0`, the KO `PIC` is drawn instead.
 
 ## 3. Minimap & HUD Action Buttons
@@ -66,11 +66,18 @@ Mapped in `Game.exe` (`0x492300..0x492b00`) and verified pixel-by-pixel against 
   toggled the minimap. Now `Hud::hq_campaign` (set from `GameFlow::in_hq` / `Campaign::chosen`) shows
   `HudBtnId::Campaign` (`0xfb` / `0xf1`) in that slot in the HQ → `UiAction::OpenCampaignMap` →
   `GameFlow::open_map`. Outside the HQ the slot keeps the engine's minimap toggle **[eng]**. Test
-  `ui::hud::tests::hq_campaign_button_opens_the_map_not_the_minimap`. **[open]** The engine's `BTN_SELECT_ALL` is
-  also `0xf1`, while `campaign.md` puts Select All at `BTTN 0xf0`.
+  `ui::hud::tests::hq_campaign_button_opens_the_map_not_the_minimap`.
+- **Select All = `BTTN 0xf0` (round 41)** [bin]: the HUD widget `+0x1de0` is named `"Select All"` (string `0x6b0344`
+  at `0x50c4bf`), created with `BTTN 0xf0` at `0x50c53c` (`128×72`, the band of merry men), tooltip `0x126` = `[294]`
+  at `0x50c7ce`; a click (`0x510c69`) posts command `0xd` (`FUN_00549250(0xd, 0)` → `FUN_005460c0`). `0xf1` (`74×60`,
+  a horseman) is only the HQ "Select team" `+0x21e4`. `FUN_0050a670` places `+0x1de0` only when HUD `+0x5a` is set
+  (`0x50bb21`: `+0x5a = (game mode == 8)`), bottom-centred `10 px` above the bottom edge against a rect the decompiler
+  garbles **[unk: exact x]**; mode 8 also adds `+0x21e4 / +0x22b0 / +0x1de0 / +0x1c48 / +0x1d14` to a container
+  (`0x50e147..0x50e18a`) **[unk: add vs remove]**. The engine used `0xf1` (the rider art) for Select all; now `0xf0`.
+  Test `ui::hud::tests::select_all_uses_bttn_f0_and_clears_portraits`.
 - **Minimap placement & projection** **[inf]**: Top-right at `(W - mw - 16, 66)` — sits cleanly below the top-right buttons and clear of centered `Popups` (`496 px` wide, `x <= 760` at `1024×768`). World `(0..map_w, 0..map_h)` is mapped into the inner scroll area inset by `(14, 12, mw - 28, mh - 24)` to avoid plotting hero/soldier blips or the yellow camera rectangle onto the rolled parchment border. Left click/drag inside the minimap emits `UiAction::MoveCamera(wx, wy)`.
 - **HUD Action Buttons** **[inf]** (`DEFAULT.RES` native sizes):
-  - Bottom-left: `0x02` (`43×45`, Crouch, tooltip `0xf443b[283]`) at `(18, H - 104)`, `0x03` (`43×62`, Stand, `[284]`) at `(64, H - 112)`, `0xf1` (`74×60`, Select all, `[294]`) at `(114, H - 68)`.
+  - Bottom-left: `0x02` (`43×45`, Crouch, tooltip `0xf443b[283]`), `0x03` (`43×62`, Stand, `[284]`), `0xf0` (`128×72`, Select All, `[294]`) at `(8, H - 80)` with Crouch `(18, H - 131)` and Stand `(64, H - 148)` stacked on it **[eng: layout]** (round 41; before: `0xf1` at `(114, H - 68)`, Crouch `(18, H - 104)`, Stand `(64, H - 112)`).
   - Bottom-right: `0x17` (`29×95`, Horn, `[286]` `"Launch a QuickAction"`) at `(W - 39, H - 105)`. Original tooltip is `[287]` "Launch each character's first QuickAction" (`0x50dba0`) **[bin]**. Left click launches every hero's slot-0 QuickAction (while planning it only leaves plan mode **[eng]**); right click clears every hero's first QuickAction **[bin]**; gold border while a plan exists / runs. Portrait cards carry three QuickAction pips (`[286]`) — see `notes/actions.md` QuickActions.
   - Top-right: `0x01` (`43×41`, map scroll) is the QuickAction **plan button** — HUD `+0x204c` "Clock", created at `0x50c3dd` with tooltip `0x11d` = `[285]` "Plan a QuickAction", laid out by `FUN_0050a670` at `(W - 60, 13)`; a click with a PC selected (`0x510891`) acts as the Save QuickAction key (`FUN_00514470` → msg 5, or msg 9 while planning) **[bin]**. The rest of the row is the engine's **[eng]**: `0x0e` (`33×33`, Pause/Menu) at `(W - 100, 12)`, `0xfb` (`74×53`, Toggle minimap) at `(W - 178, 6)`, `0x3c` (`74×60`, Enemy FOV, `[288]`) at `(W - 256, 4)`, a custom themed Walkable Areas & Pathing Graph toggle (`44×42`, `Hud::show_walk_overlay`, hotkey `Tab`) at `(W - 304, 10)`, and an Objectives toggle (`[269]` "What I need to do") using `BTTN 0x3d` (`61×52`, rolled parchment scrolls, 3 states; not used by the retail HUD) **[eng: art choice]** at `(W - 369, 5)` (drawn `44×42` plate if the art is missing). The `PAUSED` badge sits at `y = 14` unless it would overlap a top-row button or the clover badge (e.g. at `800×600`), then just below the row; the window minimum is `800×600`. Tests `ui::hud::tests::plan_quick_action_button_is_bttn_1_at_decoded_spot`, `top_hud_row_never_overlaps_paused_badge_or_clover`.
   - Zoom towers: `0x04` (`26×46`, Zoom in, `[289]`) and `0x05` (`26×54`, Zoom out, `[290]`) placed just left of the minimap (`x = minimap.x - 34`, `y = 68 / 118`), shifting to `(W - 36)` when the minimap is hidden.

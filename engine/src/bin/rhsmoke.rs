@@ -268,7 +268,7 @@ fn pick_random_reachable(
         return None;
     }
     let candidate_areas: Vec<usize> = (0..nav.areas.len())
-        .filter(|&a| same_layer_only.is_none_or(|l| nav.areas[a].layer == l))
+        .filter(|&a| !nav.areas[a].interior && same_layer_only.is_none_or(|l| nav.areas[a].layer == l))
         .collect();
     if candidate_areas.is_empty() {
         return None;

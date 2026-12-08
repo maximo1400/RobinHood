@@ -698,7 +698,12 @@ impl EngineHost {
             }
             98 => {
                 let want = unhandle(h(1), tag::BUILDING);
-                Value::from_bool(w.entity(h(0)).is_some_and(|e| e.building.is_some() && (want.is_none() || e.building == want)))
+                // `0x577cf0`: building 0 = the actor's area has bit 13 (any building), else the area
+                // is that building **[bin]**.
+                Value::from_bool(w.entity(h(0)).is_some_and(|e| {
+                    let b = e.building.or(e.area_building);
+                    b.is_some() && (want.is_none() || b == want)
+                }))
             }
             99 => {
                 let mut was = false;

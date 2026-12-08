@@ -131,6 +131,11 @@ pub struct Entity {
     pub minimap: i32,
     pub scroll_status: i32,
     pub building: Option<usize>,
+    /// Building (`GetBuilding` index) whose interior the character's scene mover is in, having
+    /// walked in through a door (`crate::nav::NavArea::building`); refreshed from the scene every
+    /// tick, not saved. `IsActorInBuilding` (#98) reads the actor's area (`actor+0x50 → +0xe0`),
+    /// which a door crossing and `PutActorInBuilding` both set (`0x577cf0`) **[bin]**.
+    pub area_building: Option<usize>,
     pub subordinates: Vec<usize>,
     pub character_available: bool,
     /// Scripted straight-line move in progress (sequence `Record*Move*`).
@@ -218,6 +223,7 @@ impl Entity {
             minimap: 0,
             scroll_status: 0,
             building: None,
+            area_building: None,
             subordinates: Vec::new(),
             character_available: true,
             moving: None,

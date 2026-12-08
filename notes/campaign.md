@@ -301,8 +301,20 @@ sidecar (`MissionCampaign`: mission stem, mission-start `Campaign.bck`, and live
   him, and returns the created members; a visible TOTO PC of that profile then hands them its end state
   (`absorb_joined_pc`: health, ammo, experience; health < 100 → Wounded). `gang_added` is keyed by profile, so two
   TOTO PCs of one merry-man profile added in one mission would join as one **[eng]**.
-- **[eng]** Not modelled: a named-hero TOTO PC sharing an existing band member (`0x455ce0`), e.g. H03/H04's TOTO
-  Marian once Marian is in the band, heals that member to 100 at load and writes its end state back in Game.exe;
-  the engine keeps the two apart.
+- **Named TOTO PC on an existing member (round 41)** [bin]: `0x4a1053..0x4a10b3`: for a named profile the factory
+  calls `FUN_00455ce0(profile)`; when found it writes `member+0x14 = 100` (health) and builds the PC on that member
+  (`FUN_0048f280(member)`); a fresh member (`0x55bad0`) is registered with `0x455d40` otherwise. Both paths set
+  `member+0x44 = 1` **[unk: meaning]**. `+0x108` is a registry: only the campaign reset (`0x450613`) clears it,
+  so lost members (`+0x128`) stay findable. Engine: `GameFlow::toto_shared_members` pairs each named TOTO PC
+  (`PcStats::named`) with the band's first member of the *exact* profile (RobinTown ≠ RobinHood);
+  `apply_campaign_to_scene` gives the PC that member's experience, `heal_toto_members` (fresh mission loads, not
+  save restores) heals it to 100, and `absorb_script` writes the PC's health / ammo / experience back
+  (`absorb_joined_pc`, before `Campaign::absorb`; `AddPCToGang` then adds nobody since the band has her).
+  Shipped named TOTO PCs [data]: LadyMarian in H03, H04, H07, S05; Stuteley S01; WillScarlet S02; LittleJohn S03;
+  Friar Tuck S04; RobinTown H09; Tuck, Marian, Little John, Will in SherwoodOutro. The rescue missions (S0x) meet
+  a band without that hero, so they share only if he is already in the band **[inf]**; Sherwood's TOTO PC is MerryManC (unaffected). Test `game::tests::named_toto_pc_shares_the_band_member_of_its_profile`.
+  **[eng]** Differences: a member paired with a deployed SCOT hero is not shared (Game.exe would build both PCs on
+  one object); lost members and members registered by an earlier TOTO PC but never added to the gang are not
+  looked up (the engine keeps no `+0x108` registry).
 - **[eng]** `Campaign::absorb` pairs `(down, tied)` heroes with `member_for_hero` (team first, then the band, a
   `used` list), the same pairing as `apply_campaign_to_scene`, instead of the band's first member of the profile.

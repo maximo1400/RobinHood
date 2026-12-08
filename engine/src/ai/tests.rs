@@ -32,10 +32,19 @@ fn patrols_follow_rails_on_walk_areas() {
         let start: Vec<Vec2> = patrol.iter().map(|&i| s.ai.pos(&s, i)).collect();
         let mut visited: Vec<std::collections::BTreeSet<usize>> = vec![Default::default(); patrol.len()];
         let mut off = vec![0u32; patrol.len()];
+        // First route to the rail (goal, length): set on the first tick.
+        let mut first: Vec<Option<(Vec2, f32)>> = vec![None; patrol.len()];
         for t in 1..=60 * 25 {
             s.step(t);
             for (k, &i) in patrol.iter().enumerate() {
                 let n = &s.ai.npcs[i];
+                if t == 1
+                    && let (Some(g), Some(m)) = (n.goal, s.sprites[n.sprite].motion.as_deref())
+                    && m.is_moving()
+                {
+                    let rest = crate::nav::path_length(&m.path[m.next..]) + super::dist(m.pos, m.path[m.next].pos);
+                    first[k] = Some((g, rest));
+                }
                 if n.goal.is_none() && matches!(n.sub, sub::ONPOST | sub::ONPOST_LOOKING_SIDEWARDS | sub::ENROUTE) {
                     visited[k].insert(n.cursor.index);
                 }
@@ -62,13 +71,16 @@ fn patrols_follow_rails_on_walk_areas() {
             assert!(off[k] < 5, "{m}: {label} left the walk areas for {} ticks", off[k]);
             // Posted guards (`Cmd::Post`) stop for good once they reach their post; every other
             // multi-point patroller must reach at least two waypoints, or still be actively
-            // walking (a long way round to its rail, e.g. H05 Archer05 through building interior
-            // 56) / waiting on a finite waypoint timer with zero nav failures.
+            // walking/waiting on a finite waypoint timer with zero nav failures. A patroller
+            // still on its first walk to the rail is let off only when that walk is longer than
+            // the test lasts (H05 SDBW Archer05: ~3.4k px round the walls to rail 48's point in
+            // front of building 25, the only way down from its layer-4 end).
             let walking = s.sprites[n.sprite].motion.as_deref().is_some_and(|m| m.is_moving());
+            let long_first = first[k].is_some_and(|(g, len)| n.goal == Some(g) && len > 2500.0);
             assert!(
                 n.posted
                     || visited[k].len() >= 2
-                    || (walking && n.goal.is_some() && n.fails == 0)
+                    || (long_first && walking && n.fails == 0)
                     || (n.until > 60 * 25 && n.until < u64::MAX && n.fails == 0),
                 "{m}: {label} on path {path} stalled (visited={:?}, sub={:x}, fails={}, until={})",
                 visited[k],
@@ -512,7 +524,8 @@ fn guard_notices_body_and_noises() {
     let f2 = s2.ai.view(&s2, g2).forward();
     let gp2 = s2.ai.pos(&s2, g2);
     let noise_pt = (gp2.0 - f2.0 * 70.0, gp2.1 - f2.1 * 70.0 / Y_STRETCH);
-    s2.actions.stimuli.noises.push((noise_pt, 100.0, usize::MAX));
+    // A net landing (type 1): an on-post guard watches, then walks to the point (`FUN_00433830`).
+    s2.actions.stimuli.noises.push((noise_pt, 100.0, usize::MAX, crate::actions::noise_type::NET_LANDING));
     let (mut wondered, mut sought, mut returned) = (false, false, false);
     for t in 1..=4000u64 {
         s2.step(t);
@@ -528,65 +541,91 @@ fn guard_notices_body_and_noises() {
     let _ = gs2;
 }
 
-/// Alert spreads to nearby guards (even if already wondering/seeking) and to guards who see a comrade fighting;
-/// a guard knocked out in one hit does not shout an alert.
+/// Alert spreads to nearby guards (even if already wondering/seeking); a guard who only *sees* a
+/// comrade fighting does not join in (Game.exe never posts `EVENT-SEESFRIENDINTROUBLE` 0xc and its
+/// soldier router ignores it [bin]); a guard knocked out in one hit does not shout an alert.
 #[test]
 fn alerts_spread_across_guards() {
     let Some(gd) = test_game_data() else { return };
     use crate::actions::Hit;
 
-    let mut s = Scene::load(&gd, "H01_Lin_VL").unwrap();
-    s.ai.prisms.clear();
-    s.ai.area_prism.clear();
-    let guards: Vec<usize> = (0..s.ai.npcs.len())
-        .filter(|&i| {
-            let n = &s.ai.npcs[i];
-            n.role == Role::Guard && !n.ranged && !s.sprites[n.sprite].hidden && s.sprites[n.sprite].motion.as_deref().is_some_and(|m| m.area.is_some())
-        })
-        .collect();
-    let (g1, g2, g3) = (guards[0], guards[1], guards[2]);
-    let (gs1, gs2, gs3) = (s.ai.npcs[g1].sprite, s.ai.npcs[g2].sprite, s.ai.npcs[g3].sprite);
-    let h = s.heroes()[0];
-    lock_other_npcs(&mut s, &[g1, g2, g3]);
-    post_guard_here(&mut s, g1);
-    post_guard_here(&mut s, g2);
-    post_guard_here(&mut s, g3);
-
-    let f = s.ai.view(&s, g1).forward();
-    let dir1 = s.sprites[gs1].motion.as_deref().unwrap().dir;
-    // g2 is within CALL_RADIUS (200px behind g1) and already WONDERING; g3 is 350px away (outside CALL_RADIUS) looking at g1.
-    place_rel(&mut s, gs2, gs1, 200.0, (-f.0, -f.1));
-    s.sprites[gs2].motion.as_deref_mut().unwrap().dir = dir1;
-    {
-        let gp2 = s.ai.pos(&s, g2);
-        let n2 = &mut s.ai.npcs[g2];
-        (n2.home, n2.main, n2.sub, n2.until) = ((gp2, dir1), main_state::WONDERING, sub::WONDERING_WATCHING, 200);
-    }
-    place_rel(&mut s, gs3, gs1, 350.0, (-f.0, -f.1));
-    s.sprites[gs3].motion.as_deref_mut().unwrap().dir = dir1; // facing g1
-    {
+    // `with_g2`: g2 within CALL_RADIUS (200px behind g1) and already WONDERING. g3 is 350px behind
+    // g1 (outside CALL_RADIUS, out of every squad) facing g1; the hero stays 100px in front of g1.
+    // Returns (g2 alerted, g3 alerted, g3 saw g1 attacking).
+    let run = |with_g2: bool| {
+        let mut s = Scene::load(&gd, "H01_Lin_VL").unwrap();
+        s.ai.prisms.clear();
+        s.ai.area_prism.clear();
+        let guards: Vec<usize> = (0..s.ai.npcs.len())
+            .filter(|&i| {
+                let n = &s.ai.npcs[i];
+                n.role == Role::Guard && !n.ranged && !s.sprites[n.sprite].hidden && s.sprites[n.sprite].motion.as_deref().is_some_and(|m| m.area.is_some())
+            })
+            .collect();
+        let (g1, g2, g3) = (guards[0], guards[1], guards[2]);
+        let (gs1, gs2, gs3) = (s.ai.npcs[g1].sprite, s.ai.npcs[g2].sprite, s.ai.npcs[g3].sprite);
+        let h = s.heroes()[0];
+        let active = if with_g2 { vec![g1, g2, g3] } else { vec![g1, g3] };
+        lock_other_npcs(&mut s, &active);
+        post_guard_here(&mut s, g1);
+        post_guard_here(&mut s, g3);
+        let f = s.ai.view(&s, g1).forward();
+        let dir1 = s.sprites[gs1].motion.as_deref().unwrap().dir;
+        if with_g2 {
+            post_guard_here(&mut s, g2);
+            place_rel(&mut s, gs2, gs1, 200.0, (-f.0, -f.1));
+            s.sprites[gs2].motion.as_deref_mut().unwrap().dir = dir1;
+            let gp2 = s.ai.pos(&s, g2);
+            let n2 = &mut s.ai.npcs[g2];
+            (n2.home, n2.main, n2.sub, n2.until) = ((gp2, dir1), main_state::WONDERING, sub::WONDERING_WATCHING, 200);
+        }
+        place_rel(&mut s, gs3, gs1, 350.0, (-f.0, -f.1));
+        s.sprites[gs3].motion.as_deref_mut().unwrap().dir = dir1; // facing g1
         let gp3 = s.ai.pos(&s, g3);
         s.ai.npcs[g3].home = (gp3, dir1);
-    }
-    place_rel(&mut s, h, gs1, 100.0, f);
-    let hp = s.feet_of(h);
-
-    let (mut g2_alerted, mut g3_alerted) = (false, false);
-    for t in 1..=200u64 {
-        let m = s.sprites[h].motion.as_deref_mut().unwrap();
-        m.pos = hp;
-        m.path = vec![crate::nav::PathPoint { pos: hp, area: m.area.unwrap_or(0), layer: m.layer, link: None }; 2];
-        m.next = 0;
-        m.running = true;
-        s.step(t);
-        g2_alerted |= matches!(s.ai.npcs[g2].sub, sub::SEEKING_COMBAT_ALERT_REACTIONTIME | sub::SEEKING_COMBAT_ALERT) || s.ai.npcs[g2].main == main_state::ATTACKING;
-        g3_alerted |= matches!(s.ai.npcs[g3].sub, sub::SEEKING_COMBAT_ALERT_REACTIONTIME | sub::SEEKING_COMBAT_ALERT) || s.ai.npcs[g3].main == main_state::ATTACKING;
-    }
+        for n in s.ai.npcs.iter_mut() {
+            n.squad.retain(|&k| k != g3);
+        }
+        s.ai.npcs[g3].squad.clear();
+        place_rel(&mut s, h, gs1, 100.0, f);
+        let hp = s.feet_of(h);
+        let alerted = |s: &Scene, g: usize| {
+            matches!(s.ai.npcs[g].sub, sub::SEEKING_COMBAT_ALERT_REACTIONTIME | sub::SEEKING_COMBAT_ALERT) || s.ai.npcs[g].main == main_state::ATTACKING
+        };
+        let (mut g2_alerted, mut g3_alerted, mut g3_saw_fight) = (false, false, false);
+        for t in 1..=200u64 {
+            let m = s.sprites[h].motion.as_deref_mut().unwrap();
+            m.pos = hp;
+            m.path = vec![crate::nav::PathPoint { pos: hp, area: m.area.unwrap_or(0), layer: m.layer, link: None }; 2];
+            m.next = 0;
+            m.running = true;
+            s.step(t);
+            g2_alerted |= alerted(&s, g2);
+            g3_alerted |= alerted(&s, g3);
+            g3_saw_fight |= s.ai.npcs[g1].main == main_state::ATTACKING && s.ai.visibility(&s, g3, gs1) > 0.0;
+        }
+        (g2_alerted, g3_alerted, g3_saw_fight)
+    };
+    let (g2_alerted, _, _) = run(true);
     assert!(g2_alerted, "nearby WONDERING guard g2 did not respond to call_help");
-    assert!(g3_alerted, "guard g3 seeing g1 fighting did not react (SEESFRIENDINTROUBLE)");
+    // Only g1 and g3: g3 watches g1 fight but hears no call, so it stays out (Game.exe raises no
+    // SEESFRIENDINTROUBLE).
+    let (_, g3_alerted, g3_saw_fight) = run(false);
+    assert!(g3_saw_fight, "setup: g3 never saw g1 attacking");
+    assert!(!g3_alerted, "guard g3 joined the fight by only seeing g1 attacking (no SEESFRIENDINTROUBLE in Game.exe)");
 
     // Silent one-hit KO does not cause the disabled victim to shout call_help.
     let mut s2 = Scene::load(&gd, "H01_Lin_VL").unwrap();
+    let guards: Vec<usize> = (0..s2.ai.npcs.len())
+        .filter(|&i| {
+            let n = &s2.ai.npcs[i];
+            n.role == Role::Guard && !n.ranged && !s2.sprites[n.sprite].hidden && s2.sprites[n.sprite].motion.as_deref().is_some_and(|m| m.area.is_some())
+        })
+        .collect();
+    let (g1, g2) = (guards[0], guards[1]);
+    let (gs1, gs2) = (s2.ai.npcs[g1].sprite, s2.ai.npcs[g2].sprite);
+    let h = s2.heroes()[0];
+    let f = s2.ai.view(&s2, g1).forward();
     lock_other_npcs(&mut s2, &[g1, g2]);
     place_rel(&mut s2, gs2, gs1, 100.0, (-f.0, -f.1));
     s2.on_npc_hit(gs1, Some(h), Hit { health: 0, ko: 1000 });
@@ -667,16 +706,10 @@ fn ranged_guard_retires_turns_and_shoots() {
             let back = (gp.0 - 120.0 * f.0, gp.1 - 120.0 * f.1 / Y_STRETCH);
             let Some((fa, fp)) = nav.resolve(front, Some(gm.layer), 8) else { return false };
             let Some((ba, bp)) = nav.resolve(back, Some(gm.layer), 8) else { return false };
-            // Direct walks: not detours through a building (`NavMesh::add_interior`).
-            let short = |to: Vec2| {
-                move |path: Vec<crate::nav::PathPoint>| {
-                    path.windows(2).map(|w| super::dist(w[0].pos, w[1].pos)).sum::<f32>() < 2.0 * super::dist(gp, to) + 40.0
-                }
-            };
             super::dist(gp, fp) > 40.0
                 && super::dist(gp, bp) > 90.0
-                && nav.find_path_caps(gm.area.unwrap(), gp, fa, fp, crate::nav::Caps::NPC).is_some_and(short(fp))
-                && nav.find_path_caps(gm.area.unwrap(), gp, ba, bp, crate::nav::Caps::NPC).is_some_and(short(bp))
+                && nav.find_path_caps(gm.area.unwrap(), gp, fa, fp, crate::nav::Caps::NPC).is_some()
+                && nav.find_path_caps(gm.area.unwrap(), gp, ba, bp, crate::nav::Caps::NPC).is_some()
         });
         if let Some(g) = g {
             picked = Some((s, g));
@@ -2984,9 +3017,9 @@ fn npcs_inside_buildings_ignore_the_outside() {
                 let si = s.ai.npcs[ni].sprite;
                 let inside = s.sprites[si].motion.as_deref().is_some_and(|m| m.climb.inside);
                 if inside && s.sprites[si].hidden && s.ai.npcs[ni].main == DEFAULT {
-                    // A sword-clash-loud noise right at the guard's feet, every tick.
+                    // A loud script noise (`MakeNoise(loc, 1)`, type 0xc) right at the guard's feet, every tick.
                     let at = s.feet_of(si);
-                    s.actions.stimuli.noises.push((at, 300.0, usize::MAX));
+                    s.actions.stimuli.noises.push((at, 500.0, usize::MAX, crate::actions::noise_type::SCRIPT_500));
                     inside_ticks[k] += 1;
                     shut_in[k] = true;
                 }
@@ -3726,4 +3759,109 @@ fn report_bark_end_is_a_sim_tick_deadline() {
     // Same input, same deadline: no dependence on playback progress.
     let _ = audio.render_frames(crate::audio::FRAMES_PER_TICK * 400);
     assert!(trig.drain_bark_ends().is_empty());
+}
+
+/// Game.exe has no sword-blow noise: what draws nearby soldiers to a fight is the victim's hit cry
+/// (`0x48ec70`, noise type 7, 70 px), which `FUN_00433830` answers with SEEKING HEARDSTEPS (0xf8) at
+/// the cry. A soldier farther than 70 px does not hear it [bin].
+#[test]
+fn hit_cry_draws_only_guards_within_70px() {
+    let Some(gd) = test_game_data() else { return };
+    use crate::actions::{Hit, noise_type};
+    for (away, expect) in [(50.0f32, true), (110.0, false)] {
+        let mut s = Scene::load(&gd, "H01_Lin_VL").unwrap();
+        let g = find_open_melee_guard(&s).expect("guard");
+        let b = (0..s.ai.npcs.len())
+            .find(|&i| {
+                i != g
+                    && s.ai.npcs[i].role == Role::Guard
+                    && !s.sprites[s.ai.npcs[i].sprite].hidden
+                    && s.sprites[s.ai.npcs[i].sprite].motion.as_deref().is_some_and(|m| m.area.is_some())
+            })
+            .expect("second guard");
+        let (gs, bs) = (s.ai.npcs[g].sprite, s.ai.npcs[b].sprite);
+        lock_other_npcs(&mut s, &[g]);
+        post_guard_here(&mut s, g);
+        for h in s.heroes() {
+            s.sprites[h].hidden = true;
+        }
+        // Behind the guard, so only hearing can tell it.
+        let f = s.ai.view(&s, g).forward();
+        place_rel(&mut s, bs, gs, away, (-f.0, -f.1));
+        let d = dist(s.feet_of(gs), s.feet_of(bs));
+        s.on_npc_hit(bs, None, Hit { health: 1, ko: 0 });
+        assert!(
+            s.actions.stimuli.noises.iter().any(|n| n.2 == bs && n.3 == noise_type::CRY && n.1 == 70.0),
+            "the hit NPC cries (type 7, 70): {:?}",
+            s.actions.stimuli.noises
+        );
+        let mut heard = false;
+        for t in 1..=5u64 {
+            s.step(t);
+            let n = &s.ai.npcs[g];
+            heard |= n.main == main_state::SEEKING
+                && matches!(n.sub, sub::SEEKING_HEARDSTEPS_PRE_REACTIONTIME | sub::SEEKPOINT);
+        }
+        assert_eq!(heard, expect, "guard {d:.0} px from the cry: heard={heard}");
+    }
+}
+
+/// `FUN_00433830` has no case for noise types 0 (projectile impact) and 4 / 5 / 6 (the startled
+/// animal calls of `0x46f290`): a soldier ignores them even at its feet [bin].
+#[test]
+fn soldiers_ignore_projectile_and_animal_noise_types() {
+    let Some(gd) = test_game_data() else { return };
+    use crate::actions::noise_type as nt;
+    for ty in [nt::PROJECTILE_IMPACT, nt::ANIMAL_1, nt::ANIMAL_5, nt::ANIMAL_3, nt::NONE] {
+        let mut s = Scene::load(&gd, "H01_Lin_VL").unwrap();
+        let g = find_open_melee_guard(&s).expect("guard");
+        let gs = s.ai.npcs[g].sprite;
+        lock_other_npcs(&mut s, &[g]);
+        post_guard_here(&mut s, g);
+        for h in s.heroes() {
+            s.sprites[h].hidden = true;
+        }
+        let at = s.feet_of(gs);
+        s.actions.stimuli.noises.push((at, 500.0, usize::MAX, ty));
+        for t in 1..=5u64 {
+            s.step(t);
+        }
+        assert_eq!(s.ai.npcs[g].main, main_state::DEFAULT, "noise type {ty} moved the guard");
+    }
+}
+
+/// A sword duel posts no sword-blow noise (Game.exe has none); landed blows make the victim cry.
+#[test]
+fn sword_strikes_post_no_noise_only_victim_cries() {
+    let Some(gd) = test_game_data() else { return };
+    use crate::actions::{ActionEvent, NoiseKind, Order};
+    let mut s = Scene::load(&gd, "H01_Lin_VL").unwrap();
+    let Some(g) = s.ai.npc_of(109).filter(|&g| s.ai.npcs[g].role == Role::Guard) else { return };
+    let gs = s.ai.npcs[g].sprite;
+    let h = s.heroes().into_iter().find(|&h| s.sprites[h].label.starts_with("RobinHood")).unwrap();
+    lock_other_npcs(&mut s, &[g]);
+    s.actions.auto_continue_melee = true;
+    place_rel(&mut s, h, gs, 30.0, (1.0, 0.0));
+    s.order_action(h, Order::Sword, gs).unwrap();
+    let (mut landed, mut cries) = (0, 0);
+    for t in 1..=600 {
+        s.step(t);
+        for e in s.drain_action_events() {
+            match e {
+                ActionEvent::Noise { kind: NoiseKind::Sword, .. } => panic!("sword-blow noise at tick {t}"),
+                ActionEvent::Noise { kind: NoiseKind::Cry, source, .. } if source == gs => cries += 1,
+                ActionEvent::Strike { by, target, health, ko, parried: false, .. }
+                    if by == h && target == gs && (health > 0 || ko > 0) =>
+                {
+                    landed += 1
+                }
+                _ => {}
+            }
+        }
+        if s.npc_disabled(gs) || s.hero_down(h) {
+            break;
+        }
+    }
+    assert!(landed > 0, "no blow landed");
+    assert!(cries > 0, "{landed} blows landed but the guard never cried");
 }
