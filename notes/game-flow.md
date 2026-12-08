@@ -58,19 +58,39 @@ outcome screen.
 There is no separate "battle mode". `game+0x4a50` is the **victory reached** flag of every mission
 (the review's "battle mode" reading was wrong) **[bin]**:
 - `FUN_004e3220(show)` (`0x4e3220`): `+0x4a50 = 1`, `+0x4a51 = show`; with `show == 0` it calls
-  `FUN_0050eca0(1)`, `FUN_0050eb80(0)` instead of asking **[bin; unk: what those two do]**. Callers:
+  `FUN_0050eca0(1)`, `FUN_0050eb80(0)` instead of asking **[bin]**: on the HUD (`DAT_006c0b3c`) these
+  enable the **leave** button `+0x27d0` (flag `+0x3558`, `DEFAULT.RES BTTN 0x119`, green check,
+  `0x50dc83`) and disable the **abort** button `+0x28bc` (flag `+0x3559`, `BTTN 0x11a`, red cross,
+  `0x50dd9a`). HUD click handler (`0x510a8b`): in a mission (`+0x5a == 0`) the leave button opens
+  "You've won the mission. Do you want to leave now?" (`[0xeb]`, `FUN_0050ea80(text, 0x2a, 1)`),
+  the abort button "Do you really want to abort this mission?" (`[0xee]`, `FUN_0050ea80(text,
+  0x2a, 0)`; message `0x2a` with `+0x4a50` clear = lost). At mission start (`0x50e0e7`) the abort
+  button is enabled only for mission `+0x34` types 1/3/6 **[bin; inf: `+0x34` = type]**. Callers:
   - script `CheckVictoryCondition == 1` while `+0x4a50 == 0` (`0x4c7215..0x4c7243`), with `show = 0`
     when the current mission (`**(campaign+0x178)`) has type 3 (ambush) or 6 (tactical), else 1;
   - `WinBlazon` #178 (`0x5795c0` → `0x579654`, `show = 1`);
   - `FUN_00514730` mission branch (`0x5148c4`, `show = 1`);
   - console `WINNER` (`0x45cda0`, `0x45d563` / `0x45d5b5`).
-- `FUN_004c6ef0` (level tick), next tick: `+0x4a51` set and no modal open (`FUN_004e3cd0`) → flag
-  cleared, yes/no popup `Level.res TEXT 0xf443b[0xeb]` "You've won the mission. Do you want to
-  leave now?" (`FUN_0050ea80(text, 0x2a, 1)`, `FUN_004238c0(1)`). Its button posts game message
-  `(kind 0, code 0x2a)`: handler `0x4dc2c0`, second jump table (`0x4dcdac` / index `0x4dcde8`), case
-  `0x2a` → `0x4dcd07` → `FUN_004e3260` (`0x4dcd0a`) **[bin]**. Answering no keeps playing with
-  `+0x4a50` set. While `+0x4a50` is set, held PCs (`+0x5e8`) are released by `FUN_005d9160` on each
-  tick that `FUN_004e3cd0` reports a modal **[bin; inf: meaning of 0x4e3cd0]**.
+- `FUN_004c6ef0` (level tick, `0x4c6fbe`): `+0x4a51` set and **no PC held by an enemy**
+  (`FUN_004e3cd0` = some PC of `+0x493c` has `+0x5e8 != 0`; it also drives `FUN_0050ec40` /
+  `FUN_0050ebe0` on the HUD) → flag cleared, yes/no popup `Level.res TEXT 0xf443b[0xeb]` "You've won
+  the mission. Do you want to leave now?" (`FUN_0050ea80(text, 0x2a, 1)`, `FUN_004238c0(1)`), then
+  `FUN_0050eb80(0)` (abort button off). Its confirm posts game message `(kind 0, code 0x2a)`: handler
+  `0x4dc2c0`, second jump table (`0x4dcdac` / index `0x4dcde8`), case `0x2a` → `0x4dcd07` →
+  `FUN_004e3260` (`0x4dcd0a`) **[bin]**. While `+0x4a50` is set and a PC is held, each held PC's
+  portrait gets `FUN_005d9160` **[bin; unk: effect]**.
+- **"No"** **[bin]**: `FUN_0050ea80` binds the popup (class `FUN_00535a30`, `0x478` bytes) to the
+  leave button when its third argument is 1 (`popup+0xc0 = 1`, `+0xc4 = HUD+0x27d0`), else to the
+  abort button. Opening it disables that button (`0x536475` → `FUN_0050eca0(0)`); closing it
+  (`0x5367ce` / `0x53696c`) enables it again (`FUN_0050eca0(1)`). So after "no" the player keeps
+  playing with `+0x4a50` set and the leave button enabled, and can leave at any time: the button
+  asks the same question (`0x510ac9`). Ambush / tactical missions (`show == 0`) never ask: they get
+  the leave button at once and the player leaves with it (they do **not** end by themselves).
+  `[236]` "Quit" / `[237]` "Continue" follow the question in the table **[obs; inf: popup labels]**.
+- Reinforcements (same handler, first jump table `0x4dcd2c` / index `0x4dcd84`, kind 2 code `0x28`
+  → `0x4dc956`, also console `0x45eb44`): `FUN_004e2390(pc)` brings in a random undeployed unnamed
+  band member (`FUN_00452130`, same profile first, band record `+0x44 = 1` = deployed) for a dead PC
+  and hides the dead PC's portrait (`FUN_004936a0(0)`) **[bin; unk: who posts 2/0x28]**.
 - `FUN_004e3260` (`0x4e3260`) is the **one mission-end routine** for every end (party down
   `0x4c72eb`, script 2 `0x4c7201`, the two camera defeats `0x4c731f` / `0x4c73b7`, `+0x4a53`
   `0x4c708e`, the popup `0x4dcd0a`) **[bin]**:
@@ -105,12 +125,27 @@ Losing = the usual mission failure (party down, `+0x4a54`) → `FUN_00456540(0)`
 Engine **[eng]**: `GameFlow::check_blazon_victory` (game.rs), called once per tick from `main.rs`
 after the script tick: when the level's net coats (`game::level_coats`, #178 minus #179, bonus
 values) rise and the campaign's coats + level coats (`GameFlow::blazon_goal`) reach the goal of an
-`MissionType::Attack` mission, the script outcome becomes `Victory`; the existing end path then
+`MissionType::Attack` mission, the script outcome becomes `Victory` (the victory flag, asked about
+below); the existing end path then
 does the tally (`collect_mission_stats` +70 / +1000, `GameFlow::absorb_script` survivors and coats,
 `Campaign::complete` recruits, level +0x60, `strategic_mission_end` coats → 0). Outside the
-campaign the map share `goal − reserve` is assumed. The engine ends at once instead of asking the
-"leave now?" question (as for a script victory), so "keep playing after the victory" is not
-modelled. Tests: `game::tests::strategic_attacks_are_won_with_coats_of_arms`,
+campaign the map share `goal − reserve` is assumed. `rhsmoke` (mission runs) and the audit explorer `rhaudit` call
+`check_blazon_victory` per tick too.
+
+Victory flow **[eng]** (R39): `host.outcome == Some(Victory)` is the flag `+0x4a50`;
+`script::host::VictoryGate` holds `FUN_004e3220`'s effects (`ask` = `+0x4a51`, the leave button,
+the open popup, "yes", a later script 2) and is saved (mission save v22). `GameFlow::mission_end`
+(main loop, no popup open) ends a defeat at once; on the flag it runs `VictoryGate::reach(show)`
+(`GameFlow::victory_asks`: false for `MissionType::Ambush` / `Tactical`), ends won after "yes", a
+later script result 2 (`runtime.rs`, was ignored) or the party down, and otherwise opens the pending
+question once no hero is held (`game::hero_held`). The popup (`ui::leave_prompt`) uses the dialogue
+menu look (green check = leave, red seal = keep playing; Return/Y, Esc/N); the HUD shows the leave
+button (`BTTN 0x119`, engine position left of the objectives toggle) while enabled. The HQ and the
+epilogue still end at once. Smoke / audit runs count the flag as won (= answering yes). Victory-flow tests:
+`game::tests::victory_asks_to_leave_and_yes_ends_as_won`,
+`victory_no_keeps_playing_and_a_later_party_down_still_wins`,
+`ambush_and_tactical_victories_enable_the_leave_button_without_asking`,
+`defeat_ends_at_once_and_the_victory_gate_is_saved`. Tests: `game::tests::strategic_attacks_are_won_with_coats_of_arms`,
 `strategic_attacks_are_lost_when_the_party_is_down`, `coats_of_arms_victory_needs_the_goal`.
 `Finalize(0/1)` (audit B7) still needs a runtime entry point (WP-C) **[unk: engine]**.
 

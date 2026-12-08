@@ -14,11 +14,21 @@ fn tokenizer_upper_cases_and_splits_on_single_spaces() {
     assert_eq!(words("cash  tenthousand"), ["CASH", "", "TENTHOUSAND"]);
     assert_eq!(lookup(&words("goodluck")), Some(Cheat::GoodLuck));
     assert_eq!(lookup(&words("Bingo 5")), Some(Cheat::Bingo));
-    // The guide's `timeless` is not in Game.exe 1.1; the developer names are locked.
-    for unknown in ["timeless", "win", "highlander", "goodluc", "", " cash"] {
+    // The guide's `timeless` is not in Game.exe 1.1: the engine adds it (and `UNLOCK`) after the
+    // retail table; the developer names stay locked.
+    assert_eq!(lookup(&words("timeless")), Some(Cheat::Timeless));
+    assert_eq!(lookup(&words("Unlock")), Some(Cheat::Unlock));
+    for unknown in ["win", "highlander", "goodluc", "", " cash"] {
         assert_eq!(lookup(&words(unknown)), None, "{unknown}");
     }
     assert_eq!(RETAIL_CODES.len(), 9);
+    // The Options → Cheats screen lists every code exactly once.
+    let mut listed: Vec<&str> = CHEAT_INFO.iter().map(|i| i.code).collect();
+    let mut known: Vec<&str> = all_codes().map(|(c, _)| c).collect();
+    listed.sort_unstable();
+    known.sort_unstable();
+    assert_eq!(listed, known);
+    assert!(CHEAT_INFO.iter().all(|i| lookup(&words(i.code)) == Some(i.cheat)));
 }
 
 #[test]
@@ -132,7 +142,13 @@ fn retail_codes_on_a_real_mission() {
     assert!(c.lost.is_empty());
     assert_eq!(c.band.len(), band + 1, "a merry man joins (no lost member to bring back)");
 
-    let r = run("timeless", &mut scene, &mut rt, None, stem, &mut obs);
+    let r = run("timeless now", &mut scene, &mut rt, None, stem, &mut obs);
+    assert_eq!(r.lines, ["Time stands still !"]);
+    assert!(scene.timeless);
+    run("timeless", &mut scene, &mut rt, None, stem, &mut obs);
+    assert!(!scene.timeless, "TIMELESS toggles");
+
+    let r = run("highlander", &mut scene, &mut rt, None, stem, &mut obs);
     assert_eq!(r, CheatResult::default(), "unknown lines print nothing");
 
     let raised = rt.host.purse;
@@ -224,4 +240,59 @@ fn winner_awards_the_coats_of_arms_left_in_the_level() {
     let mut obs = false;
     run("winner", &mut scene, &mut rt, Some(&mut c), stem, &mut obs);
     assert_eq!(c.blazons, 1 + 12 - shields[0].1 as i32 - shields[1].1 as i32);
+}
+
+/// `TIMELESS` [eng]: NPC AI and movers stop, knocked-out NPCs stay down, heroes keep walking.
+#[test]
+fn timeless_freezes_everyone_but_the_heroes() {
+    let stem = "H01_Lin_VL";
+    let Some((mut scene, mut rt)) = mission(stem) else { return };
+    let mut obs = false;
+    for t in 1..=25 {
+        scene.step(t);
+    }
+    run("timeless", &mut scene, &mut rt, None, stem, &mut obs);
+    assert_eq!(toggle_state(Cheat::Timeless, &scene, obs), Some(true));
+    let npc_pos = |s: &Scene| -> Vec<(usize, (f32, f32))> {
+        s.ai.npcs.iter().filter_map(|n| s.sprites[n.sprite].motion.as_deref().map(|m| (n.sprite, m.pos))).collect()
+    };
+    let before = npc_pos(&scene);
+    let ai_before: Vec<(u8, u8)> = scene.ai.npcs.iter().map(|n| (n.main, n.sub)).collect();
+    // Knock one NPC out with a wake-up in 10 ticks.
+    let ko = *scene.actions.npcs.keys().next().expect("NPCs");
+    {
+        let n = scene.actions.npcs.get_mut(&ko).unwrap();
+        n.state = crate::actions::NpcState::KnockedOut { until: 35 };
+        n.ko_meter = 300;
+    }
+    let hero = scene.heroes()[0];
+    let from = scene.sprites[hero].motion.as_deref().unwrap().pos;
+    let target = (from.0 + 120.0, from.1);
+    let ordered = scene.order_move(&[hero], target, false) > 0;
+    for t in 26..=100 {
+        scene.step(t);
+    }
+    assert_eq!(npc_pos(&scene), before, "NPC movers hold still");
+    assert_eq!(scene.ai.npcs.iter().map(|n| (n.main, n.sub)).collect::<Vec<_>>(), ai_before, "AI frozen");
+    assert!(matches!(scene.npc_state(ko), Some(crate::actions::NpcState::KnockedOut { until }) if until > 100));
+    assert_eq!(scene.actions.npcs[&ko].ko_meter, 300, "KO meter frozen");
+    if ordered {
+        assert_ne!(scene.sprites[hero].motion.as_deref().unwrap().pos, from, "the hero still walks");
+    }
+}
+
+/// `UNLOCK` [eng]: every PC / soldier / civilian lock flag of every door goes.
+#[test]
+fn unlock_opens_every_locked_door() {
+    let stem = "H01_Lin_VL";
+    let Some((mut scene, mut rt)) = mission(stem) else { return };
+    let locked = |s: &Scene| s.world.patches.door_flags.iter().filter(|f| f[..3].iter().any(|&b| b)).count();
+    let n = locked(&scene);
+    assert!(n > 0, "Lincoln has locked gates");
+    let mut obs = false;
+    let r = run("unlock", &mut scene, &mut rt, None, stem, &mut obs);
+    assert_eq!(r.lines, [format!("{n} locked doors opened !")]);
+    assert_eq!(locked(&scene), 0);
+    let nav = scene.nav.as_ref().unwrap();
+    assert!(nav.links.iter().all(|l| !l.door_flags[0]), "no nav door locked for PCs");
 }

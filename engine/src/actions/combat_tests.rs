@@ -360,10 +360,14 @@ fn guard_finds_body_and_raises_the_alarm() {
         let nav = s.nav.as_ref()?;
         let cand = (bp.0 + dx, bp.1 + dy);
         let (a, p) = nav.resolve(cand, Some(b_layer), 16)?;
+        // A direct walk: not a detour through a building (`NavMesh::add_interior`).
+        let short = |path: Vec<crate::nav::PathPoint>| {
+            path.windows(2).map(|w| ground_dist(w[0].pos, w[1].pos)).sum::<f32>() < 2.0 * ground_dist(p, bp) + 40.0
+        };
         if ground_dist(p, bp) >= 60.0
             && nav
                 .find_path_caps(a, p, b_area, bp, crate::nav::Caps::NPC)
-                .is_some()
+                .is_some_and(short)
         {
             Some((p, Some(a), nav.areas[a].layer))
         } else {

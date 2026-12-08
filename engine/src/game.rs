@@ -881,9 +881,8 @@ impl GameFlow {
     /// a new coat that reaches the goal sets the script outcome to victory. `LoseBlazon` #179
     /// (`0x5796d0`) only lowers value 3 and never takes a victory back **[bin]**.
     ///
-    /// Game.exe then asks "You've won the mission. Do you want to leave now?" (`Level.res TEXT
-    /// 0xf443b[0xeb]`, popup button message `0x2a` → `FUN_004e3260`, `0x4dcd0a`); the engine ends at
-    /// once, as it does for a script victory **[eng]**.
+    /// The outcome is the victory flag (`+0x4a50`); [`Self::mission_end`] then asks "You've won
+    /// the mission. Do you want to leave now?" as for a script victory (`VictoryGate`).
     pub fn check_blazon_victory(&mut self, rt: &mut ScriptRuntime, scene: &Scene) -> bool {
         let won = level_coats(rt, scene);
         let new = won > self.blazons_checked;
@@ -898,6 +897,52 @@ impl GameFlow {
             }
             _ => false,
         }
+    }
+
+    /// Type of the loaded mission in the campaign's mission table (also outside the campaign).
+    pub fn mission_kind(&self) -> Option<crate::campaign::MissionType> {
+        let stem = self.mission.as_deref()?;
+        let c = self.campaign.as_ref()?;
+        c.missions.iter().find(|m| m.file.eq_ignore_ascii_case(stem)).map(|m| m.kind)
+    }
+
+    /// `show` of `FUN_004e3220` for a script victory: 0 when the current mission's type is 3
+    /// (ambush) or 6 (tactical) (`0x4c7215..0x4c7243`), else 1 **[bin]**. Coat-of-arms victories
+    /// (`WinBlazon` `0x579654`) always pass 1; they only happen in attack missions, so the same
+    /// answer holds.
+    pub fn victory_asks(&self) -> bool {
+        !matches!(
+            self.mission_kind(),
+            Some(crate::campaign::MissionType::Ambush | crate::campaign::MissionType::Tactical)
+        )
+    }
+
+    /// Whether the mission ends now, and how; call once per frame while no popup is open, after
+    /// the script tick. A defeat (script 2 before any victory) or the party down without a victory
+    /// ends it lost. The victory flag (`host.outcome == Some(Victory)`) runs `FUN_004e3220`
+    /// ([`crate::script::host::VictoryGate::reach`], `show` from [`Self::victory_asks`]); the mission then ends won when
+    /// the player answers "yes" to "leave now?" (or clicks the leave button and does), when the
+    /// script returns 2 later, or when the party goes down (`FUN_004e3260` with `+0x4a50` set)
+    /// **[bin]**. The question opens on the first frame with no hero held by an enemy
+    /// (`FUN_004e3cd0`). The HQ and the epilogue keep ending at once **[eng]**.
+    pub fn mission_end(&mut self, scene: &Scene, rt: Option<&mut ScriptRuntime>) -> Option<Outcome> {
+        let rt = rt?;
+        let o = rt.outcome().or_else(|| party_down(scene, Some(rt)).then_some(Outcome::Defeat))?;
+        if !self.outcome_ready(Some(rt)) {
+            return None;
+        }
+        if o == Outcome::Defeat || self.in_hq() || self.in_epilogue() {
+            return Some(o);
+        }
+        let show = self.victory_asks();
+        rt.host.victory.reach(show);
+        let v = rt.host.victory;
+        if v.leave || v.end || party_down(scene, Some(rt)) {
+            return Some(Outcome::Victory);
+        }
+        let held = scene.heroes().into_iter().any(|h| hero_held(scene, h));
+        rt.host.victory.open_pending(held);
+        None
     }
 
     /// Start `stem` (from mission select, `--mission` or the campaign): load it, briefing first.
@@ -1301,6 +1346,11 @@ impl GameFlow {
             (State::Playing | State::Paused, UiAction::SaveSlot(slot)) => {
                 self.save_campaign_sidecar(*slot);
                 Command::SaveToSlot(*slot)
+            }
+            // HQ campaign button (`hud+0x22b0` → `FUN_0050e880`, `Hud::hq_campaign`) [bin].
+            (State::Playing, UiAction::OpenCampaignMap) => {
+                self.open_map();
+                Command::None
             }
             (State::Playing, UiAction::OpenPauseMenu) => {
                 self.state = State::Paused;
@@ -3855,5 +3905,116 @@ mod tests {
             assert_eq!(c.blazons, 0, "{stem}: coats of arms kept after a lost attack");
             assert_eq!(f.outcome_choices(), vec![OutcomeChoice::Next, OutcomeChoice::Retry, OutcomeChoice::Menu]);
         }
+    }
+
+    /// Mission-select flow for the first playable mission of `kind` (campaign table loaded).
+    fn kind_flow(gd: &crate::gamedata::GameData, kind: MissionType) -> GameFlow {
+        let c = Campaign::load(gd, 1).unwrap();
+        let file = c.missions.iter().find(|m| m.kind == kind && m.playable()).unwrap().file.clone();
+        let mut f = GameFlow::new(Some(c));
+        f.cinematics = false;
+        f.save_sidecars = false;
+        assert_eq!(f.start_mission(&file, false), Command::Load(file.clone()));
+        f.briefing_closed();
+        assert_eq!(f.state, State::Playing);
+        f
+    }
+
+    /// `FUN_004e3220(1)` + level tick `0x4c6fbe`: a story victory asks "leave now?" instead of
+    /// ending; "yes" (game message `0x2a` → `FUN_004e3260`) ends it as won.
+    #[test]
+    fn victory_asks_to_leave_and_yes_ends_as_won() {
+        let Some(gd) = crate::gamedata::test_game_data() else { return };
+        let mut f = kind_flow(&gd, MissionType::Story);
+        assert!(f.victory_asks());
+        let (mut scene, mut rt) = load_attack(&gd, &f);
+        assert_eq!(f.mission_end(&scene, Some(&mut rt)), None);
+        rt.host.outcome = Some(Outcome::Victory);
+        assert_eq!(f.mission_end(&scene, Some(&mut rt)), None, "a victory must ask first");
+        assert!(rt.host.victory.prompt, "the leave-now popup did not open");
+        assert!(!rt.host.victory.leave_button);
+        rt.host.victory.answer(true);
+        assert_eq!(f.mission_end(&scene, Some(&mut rt)), Some(Outcome::Victory));
+        f.finish_mission(&mut scene, Some(&mut rt), Outcome::Victory);
+        assert_eq!(f.state, State::Outcome(Outcome::Victory));
+    }
+
+    /// "No" keeps playing with the HUD leave button (`0x5367de` re-enables `+0x27d0`); the button
+    /// asks again, and any later end — here the party down — is still a won mission
+    /// (`FUN_004e3260` sees `+0x4a50`).
+    #[test]
+    fn victory_no_keeps_playing_and_a_later_party_down_still_wins() {
+        let Some(gd) = crate::gamedata::test_game_data() else { return };
+        let mut f = kind_flow(&gd, MissionType::Story);
+        let (mut scene, mut rt) = load_attack(&gd, &f);
+        rt.host.outcome = Some(Outcome::Victory);
+        assert_eq!(f.mission_end(&scene, Some(&mut rt)), None);
+        rt.host.victory.answer(false);
+        assert!(!rt.host.victory.prompt);
+        assert!(rt.host.victory.leave_button, "no leave button after \"no\"");
+        for t in 1..=25 * 5 {
+            scene.step(t);
+            let _ = scene.drain_action_events();
+            while rt.tick <= t {
+                rt.tick(&mut scene);
+            }
+            assert_eq!(f.mission_end(&scene, Some(&mut rt)), None, "the mission ended after \"no\"");
+        }
+        assert!(!rt.host.victory.prompt, "the question came back by itself");
+        // The leave button opens the same question; "no" again.
+        assert!(rt.host.victory.press_leave());
+        assert!(rt.host.victory.prompt && !rt.host.victory.leave_button);
+        rt.host.victory.answer(false);
+        assert_eq!(f.mission_end(&scene, Some(&mut rt)), None);
+        for hero in scene.actions.heroes.values_mut() {
+            hero.health = 0;
+        }
+        assert!(party_down(&scene, Some(&rt)));
+        assert_eq!(f.mission_end(&scene, Some(&mut rt)), Some(Outcome::Victory));
+        f.finish_mission(&mut scene, Some(&mut rt), Outcome::Victory);
+        assert_eq!(f.state, State::Outcome(Outcome::Victory));
+    }
+
+    /// Ambush (3) and tactical (6) missions: `FUN_004e3220(0)` (`0x4c7215..0x4c7243`) asks nothing
+    /// and only enables the leave button (`FUN_0050eca0(1)`); the mission goes on until the player
+    /// leaves with it (or another end comes, here the script returning 2).
+    #[test]
+    fn ambush_and_tactical_victories_enable_the_leave_button_without_asking() {
+        let Some(gd) = crate::gamedata::test_game_data() else { return };
+        for kind in [MissionType::Ambush, MissionType::Tactical] {
+            let mut f = kind_flow(&gd, kind);
+            assert!(!f.victory_asks(), "{kind:?}");
+            let (scene, mut rt) = load_attack(&gd, &f);
+            rt.host.outcome = Some(Outcome::Victory);
+            assert_eq!(f.mission_end(&scene, Some(&mut rt)), None, "{kind:?}: ended at once");
+            assert!(!rt.host.victory.prompt, "{kind:?}: asked");
+            assert!(rt.host.victory.leave_button, "{kind:?}: no leave button");
+            // Script result 2 after the flag: `FUN_004e3260` → won.
+            rt.host.victory.end = true;
+            assert_eq!(f.mission_end(&scene, Some(&mut rt)), Some(Outcome::Victory));
+            rt.host.victory.end = false;
+            assert!(rt.host.victory.press_leave());
+            rt.host.victory.answer(true);
+            assert_eq!(f.mission_end(&scene, Some(&mut rt)), Some(Outcome::Victory), "{kind:?}");
+        }
+    }
+
+    /// A defeat before any victory still ends at once, and the victory gate survives a save.
+    #[test]
+    fn defeat_ends_at_once_and_the_victory_gate_is_saved() {
+        let Some(gd) = crate::gamedata::test_game_data() else { return };
+        let mut f = kind_flow(&gd, MissionType::Story);
+        let (scene, mut rt) = load_attack(&gd, &f);
+        rt.host.outcome = Some(Outcome::Defeat);
+        assert_eq!(f.mission_end(&scene, Some(&mut rt)), Some(Outcome::Defeat));
+        let mut g = crate::script::host::VictoryGate::default();
+        g.reach(true);
+        g.open_pending(false);
+        g.answer(false);
+        let mut w = crate::save::codec::BinWriter::new();
+        g.serialize(&mut w);
+        let bytes = w.into_bytes();
+        let mut r = crate::save::codec::BinReader::new(&bytes);
+        assert_eq!(crate::script::host::VictoryGate::restore(&mut r).unwrap(), g);
     }
 }

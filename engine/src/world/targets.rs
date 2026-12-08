@@ -415,7 +415,9 @@ impl TargetSystem {
             self.pending = None;
             return;
         };
-        if hs.hidden {
+        // Hidden inside a building door on the way (`ClimbState::inside`): keep the order while
+        // the hero still walks **[eng]**.
+        if hs.hidden && !hs.motion.as_deref().is_some_and(|m| m.is_moving()) {
             self.pending = None;
             return;
         }

@@ -47,7 +47,6 @@ fn settings_round_trip() {
         effect_animations: false,
         display_outlines: true,
         auto_continue_melee: false,
-        upscale_mode: crate::render::UpscaleMode::Sharp2x,
         difficulty: Difficulty::Hard,
         key_set: KeySet::UserDefined,
         custom_keys,
@@ -65,7 +64,6 @@ fn settings_round_trip() {
     assert_eq!(loaded.effect_animations, orig.effect_animations);
     assert_eq!(loaded.display_outlines, orig.display_outlines);
     assert_eq!(loaded.auto_continue_melee, orig.auto_continue_melee);
-    assert_eq!(loaded.upscale_mode, orig.upscale_mode);
     assert_eq!(loaded.difficulty, orig.difficulty);
     assert_eq!(loaded.key_set, orig.key_set);
     assert_eq!(loaded.custom_keys, orig.custom_keys);
@@ -73,7 +71,6 @@ fn settings_round_trip() {
     // Omitted new keys keep their safe defaults on legacy files (v2 and v3).
     let legacy = decode_settings("version = 2\nfx_volume = 0.5\n").unwrap();
     assert!(legacy.auto_continue_melee);
-    assert_eq!(legacy.upscale_mode, crate::render::UpscaleMode::Linear);
     assert!((legacy.comments_volume - MenuSettings::default().comments_volume).abs() < 1e-4);
     assert_eq!(legacy.comments_frequency, MenuSettings::default().comments_frequency);
     assert!(!legacy.has_custom_keys());
@@ -95,9 +92,17 @@ fn settings_round_trip() {
     let mut v5 = v4.clone();
     v5.effect_animations = false;
     let text = encode_settings(&v5);
-    assert!(text.contains(&format!("version = {SETTINGS_VERSION}")) && SETTINGS_VERSION == 5);
+    assert!(text.contains(&format!("version = {SETTINGS_VERSION}")) && SETTINGS_VERSION == 6);
     let back = decode_settings(&text).unwrap();
     assert!(back.background_animations && !back.effect_animations);
+
+    // v5 -> v6: the texture filter is fixed; an old `upscale_mode` (any value, even an unknown
+    // one) is ignored and no longer written.
+    for mode in ["nearest", "linear", "sharp2x", "bogus"] {
+        let old = decode_settings(&format!("version = 5\nupscale_mode = \"{mode}\"\nfx_volume = 0.3\n")).unwrap();
+        assert!((old.fx_volume - 0.3).abs() < 1e-4, "{mode}");
+    }
+    assert!(!text.contains("upscale_mode"));
 
     // Unsupported future version is rejected.
     assert!(decode_settings("version = 999\n").is_err());

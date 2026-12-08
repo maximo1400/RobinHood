@@ -43,7 +43,7 @@ pub enum Cheat {
     /// `GOODLUCK` = `AMULETS` (`0x45eaa0`): clovers (campaign value 0) set to 100 or `argv[1]`.
     GoodLuck,
     /// `EINSTEIN` (`0x45e290`): toggles the 3D-obstacle display (`game+0x4b36`). The printed guide
-    /// lists `timeless` here; Game.exe 1.1 has no such string.
+    /// lists `timeless` here; Game.exe 1.1 has no such string (the engine adds [`Cheat::Timeless`]).
     Einstein,
     /// `CASH` = `EZB` (`0x45f0c0`): `FUN_00450b60(1, n)`, n = 1000 or `HUNDRED` / `THOUSAND` /
     /// `TENTHOUSAND` / `HUNDREDTHOUSAND` / a number.
@@ -60,6 +60,13 @@ pub enum Cheat {
     Winner,
     /// `BINGO` = `FULLHOUSE` (`0x45f050`): every PC's three slots set to 999.
     Bingo,
+    /// `TIMELESS` **[eng]**: the printed guide's "stop time" code, missing from Game.exe 1.1.
+    /// Toggles [`Scene::timeless`]: the NPC AI, non-hero movers and knocked-out timers stop while
+    /// the heroes keep acting.
+    Timeless,
+    /// `UNLOCK` **[eng]**: clears every lock flag of every door / gate in the level
+    /// (`PatchSystem::unlock_all`), so any hero can open them.
+    Unlock,
 }
 
 /// The retail table in registration order (`0x6abdec`, `0x6ac6f0`, `0x6abde4`, ...).
@@ -75,6 +82,51 @@ pub const RETAIL_CODES: [(&str, Cheat); 9] = [
     ("BINGO", Cheat::Bingo),
 ];
 
+/// Engine-only codes **[eng]**, accepted after the retail table (typed or from Options → Cheats).
+pub const ENGINE_CODES: [(&str, Cheat); 2] = [("TIMELESS", Cheat::Timeless), ("UNLOCK", Cheat::Unlock)];
+
+/// Every code the console accepts: the retail table, then the engine extras.
+pub fn all_codes() -> impl Iterator<Item = (&'static str, Cheat)> {
+    RETAIL_CODES.iter().chain(ENGINE_CODES.iter()).copied()
+}
+
+/// One row of the Options → Cheats screen **[eng]**: the code it runs and a short description.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CheatInfo {
+    pub code: &'static str,
+    pub cheat: Cheat,
+    pub help: &'static str,
+    /// The code flips an on/off state (shown as a checkbox on the screen).
+    pub toggle: bool,
+    /// Engine extra, not in Game.exe.
+    pub engine: bool,
+}
+
+/// The Cheats screen rows, in display order.
+pub const CHEAT_INFO: [CheatInfo; 11] = [
+    CheatInfo { code: "GOODLUCK", cheat: Cheat::GoodLuck, help: "100 lucky clovers", toggle: false, engine: false },
+    CheatInfo { code: "CASH", cheat: Cheat::Cash, help: "+1000 money", toggle: false, engine: false },
+    CheatInfo { code: "BINGO", cheat: Cheat::Bingo, help: "999 ammo in every slot", toggle: false, engine: false },
+    CheatInfo { code: "IMMUNITY", cheat: Cheat::Immunity, help: "Heroes can't be hurt", toggle: false, engine: false },
+    CheatInfo { code: "MERRYMAN", cheat: Cheat::MerryMan, help: "Recruit a merry man", toggle: false, engine: false },
+    CheatInfo { code: "PAM", cheat: Cheat::Pam, help: "Stupid soldiers in melee", toggle: true, engine: false },
+    CheatInfo { code: "UNBLIP", cheat: Cheat::Unblip, help: "Reveal hidden (blip) people", toggle: false, engine: false },
+    CheatInfo { code: "EINSTEIN", cheat: Cheat::Einstein, help: "Show 3D obstacles (debug)", toggle: true, engine: false },
+    CheatInfo { code: "TIMELESS", cheat: Cheat::Timeless, help: "Stop time (not for heroes)", toggle: true, engine: true },
+    CheatInfo { code: "UNLOCK", cheat: Cheat::Unlock, help: "Unlock every door and gate", toggle: false, engine: true },
+    CheatInfo { code: "WINNER", cheat: Cheat::Winner, help: "Win the mission now", toggle: false, engine: false },
+];
+
+/// Current on/off state of a toggle cheat (`None` for one-shot codes).
+pub fn toggle_state(cheat: Cheat, scene: &Scene, obstacles: bool) -> Option<bool> {
+    match cheat {
+        Cheat::Pam => Some(scene.ai.stupid_melee),
+        Cheat::Einstein => Some(obstacles),
+        Cheat::Timeless => Some(scene.timeless),
+        _ => None,
+    }
+}
+
 /// Clovers set by `GOODLUCK` without an argument (`0x45eaa9`).
 pub const GOODLUCK_DEFAULT: i32 = 100;
 /// Money added by `CASH` without an argument (`0x45f279`).
@@ -88,9 +140,10 @@ pub fn tokenize(line: &str) -> Vec<String> {
     line.to_ascii_uppercase().split(' ').map(str::to_string).collect()
 }
 
-/// The retail code a line runs (`FUN_0045c1a0`: every word of the code must match).
+/// The code a line runs (`FUN_0045c1a0`: every word of the code must match).
+/// Engine extras ([`ENGINE_CODES`]) are matched after it.
 pub fn lookup(words: &[String]) -> Option<Cheat> {
-    RETAIL_CODES.iter().find(|(code, _)| words.first().is_some_and(|w| w == code)).map(|&(_, c)| c)
+    all_codes().find(|(code, _)| words.first().is_some_and(|w| w == code)).map(|(_, c)| c)
 }
 
 /// `sscanf(s, "%u")`: optional sign and leading digits, wrapping like the CRT; `None` when no digit.
@@ -278,6 +331,15 @@ pub fn execute(line: &str, ctx: &mut CheatCtx<'_>) -> CheatResult {
                 hero.ammo = [BINGO_AMMO; 3];
             }
         }
+        Cheat::Timeless => {
+            ctx.scene.timeless = !ctx.scene.timeless;
+            r.lines.push(if ctx.scene.timeless { "Time stands still !" } else { "Time flows again." }.into());
+        }
+        Cheat::Unlock => {
+            let scene = &mut *ctx.scene;
+            let n = scene.world.patches.unlock_all(scene.nav.as_mut());
+            r.lines.push(format!("{n} locked doors opened !"));
+        }
     }
     r
 }
@@ -441,7 +503,7 @@ impl Console {
             ConsoleKey::Tab => {
                 // `FUN_0045c3d0` **[inf: cycles the codes starting with the typed prefix]**.
                 let prefix = self.completing.get_or_insert_with(|| self.input.clone()).clone();
-                let matches: Vec<&str> = RETAIL_CODES.iter().map(|&(c, _)| c).filter(|c| c.starts_with(&prefix)).collect();
+                let matches: Vec<&str> = all_codes().map(|(c, _)| c).filter(|c| c.starts_with(&prefix)).collect();
                 if !matches.is_empty() {
                     let m = matches[self.complete_idx % matches.len()].to_string();
                     self.complete_idx += 1;

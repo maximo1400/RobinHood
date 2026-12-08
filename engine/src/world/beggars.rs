@@ -390,6 +390,9 @@ mod tests {
             let p = (0..60).map(|dy| (feet.0, feet.1 - dy as f32)).find(|&p| pick_npc(&scene, p, t) == Some(b)).expect("hover the beggar");
             let cursor = context_cursor(&scene, &hud, &[robin], None, p, t);
             let robin_at = scene.feet_of(robin);
+            // Scroll 12 (SKRO flag 0) is not on the map until the beggar tells where it is.
+            let sp12 = scene.world.scrolls.scrolls[12].sprite.unwrap();
+            assert!(scene.sprites[sp12].hidden && scene.world.scrolls.scrolls[12].status == 0);
             let click = scene.order_beggar_or_scroll(robin, b, false).expect("beggar click is handled");
             let money = scene.band_money();
             if !payable {
@@ -429,6 +432,7 @@ mod tests {
             );
             assert_eq!(scene.band_money(), money - BEGGAR_PRICE);
             assert_eq!(scene.world.scrolls.scrolls[12].status, 1);
+            assert!(!scene.sprites[sp12].hidden, "the paid-for scroll appears");
             assert!(crate::actions::ground_dist(scene.feet_of(robin), scene.feet_of(b)) <= BEGGAR_REACH * 2.0);
         }
 

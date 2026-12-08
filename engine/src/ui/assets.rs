@@ -38,6 +38,10 @@ pub const BTN_FOV: u32 = 0x3c;
 /// The original HUD has no objectives button (its `BTTN 0x01` scroll map is the QuickAction plan
 /// button), so this unused-by-the-HUD parchment keeps the original button style.
 pub const BTN_OBJECTIVES: u32 = 0x3d;
+/// HUD "leave the mission" button (`+0x27d0`, green check, `0x50dc83`), enabled after a victory [bin].
+pub const BTN_LEAVE_MISSION: u32 = 0x119;
+/// HUD "abort the mission" button (`+0x28bc`, red cross, `0x50dd9a`) [bin; not used by the engine].
+pub const BTN_ABORT_MISSION: u32 = 0x11a;
 pub const PIC_HP_DARK: u32 = 0x46;
 /// Action icons (`PICC`, 11 frames of 40x50, green plate with a pale-yellow border), the strip of the
 /// mission "Required action" requirement icons (`FUN_005db920`, frame by `FUN_005dcb10`).
@@ -49,7 +53,11 @@ pub const BTN_SCROLL_UP: u32 = 0xb8;
 pub const BTN_SCROLL_DOWN: u32 = 0xb9;
 pub const BTN_SELECT_ALL_WIDE: u32 = 0xf0;
 pub const BTN_SELECT_ALL: u32 = 0xf1;
+/// `BTTN 0xfb`: the HQ "Select mission" button (`hud+0x22b0`, tooltip `[297]`) in Game.exe; the
+/// engine also uses its art for its own minimap toggle outside the HQ **[eng]**.
 pub const BTN_MINIMAP_TOGGLE: u32 = 0xfb;
+/// `BTTN 0xf1`: the HQ "Select team" button (`hud+0x21e4`, tooltip `[299]`, `0x50d107`) [bin].
+pub const BTN_SELECT_TEAM: u32 = 0xf1;
 /// Four-leaved clover icon button (`33x39`, 4 states; `RHWidgetPortrait.cpp` `0x48fd19` ->
 /// `[portrait+0x5fc]`, shown on a lucky hero's portrait when safe; clicking calls `FUN_004a05a0`).
 pub const BTN_CLOVER: u32 = 0x0a5;

@@ -368,9 +368,19 @@ pub fn prepare(m: &mut Mover, nav: &NavMesh, table: &AnimTable) {
             ph.push(Phase::Walk { anim: mv, to: p1, mode2: false, dir: None });
         }
         LinkKind::BuildingDoor => {
+            // Going in (`a` → `b`, `FUN_00469300` sets `+0x1a4`) hides the character. Into a building
+            // interior (`NavMesh::add_interior`) it stays hidden until it leaves by a door. A building
+            // door with walk areas on both sides (H07 door 68, tower stairs from the battlement down
+            // to the courtyard) is a passage: the character is shown again where it lands, instead
+            // of walking on hidden (and unseen by the guards) **[inf]**.
+            let into = nav.areas.get(to_area).is_some_and(|a| a.interior);
+            let hide = into || from_a;
             ph.push(Phase::Walk { anim: mv, to: door, mode2: false, dir: None });
-            ph.push(switch(Some(from_a)));
+            ph.push(switch(Some(hide)));
             ph.push(Phase::Walk { anim: mv, to: p1, mode2: false, dir: None });
+            if hide && !into {
+                ph.push(switch(Some(false)));
+            }
         }
         LinkKind::Lift { kind: 1 } => {
             let stairs = pick(anims::STAIRS_WALK);
@@ -931,13 +941,31 @@ mod tests {
     #[test]
     fn building_door_hides_and_shows() {
         let (Some(nav), Some(robin)) = (level("derby"), character("RobinHood")) else { return };
-        let l = nav.links.iter().find(|l| l.kind == LinkKind::BuildingDoor).unwrap();
+        let l = nav.links.iter().find(|l| l.kind == LinkKind::BuildingDoor && nav.areas[l.b.area].interior).unwrap();
         let out = (near(&nav, l.a.area, l.a.pos), l.a.area);
         let inn = (near(&nav, l.b.area, l.b.pos), l.b.area);
         let go_in = run(&nav, &robin, out, inn, Caps::ALL).unwrap();
         assert!(!go_in[0].inside && go_in.last().unwrap().inside);
         let go_out = run(&nav, &robin, inn, out, Caps::ALL).unwrap();
         assert!(!go_out.last().unwrap().inside);
+    }
+
+    /// A building door with walk areas on both sides (H07 door 68: tower stairs from the battlement
+    /// down to the courtyard) is a passage: the hero is shown again where it lands.
+    #[test]
+    fn building_door_passage_shows_on_landing() {
+        let (Some(nav), Some(robin)) = (level("nottingham"), character("RobinHood")) else { return };
+        let l = nav
+            .links
+            .iter()
+            .find(|l| l.kind == LinkKind::BuildingDoor && !nav.areas[l.a.area].interior && !nav.areas[l.b.area].interior)
+            .unwrap();
+        let a = (near(&nav, l.a.area, l.a.pos), l.a.area);
+        let b = (near(&nav, l.b.area, l.b.pos), l.b.area);
+        for (from, to) in [(a, b), (b, a)] {
+            let ticks = run(&nav, &robin, from, to, Caps::ALL).unwrap();
+            assert!(!ticks.last().unwrap().inside);
+        }
     }
 }
 

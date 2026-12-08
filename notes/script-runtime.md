@@ -94,6 +94,10 @@ Mission tick counter `T` (`engine+0x4a94`, one per 40 ms tick, incremented after
 - EnterZone / ExitZone (1 param: the actor; context actor = it): fired on transitions of the set of
   present characters inside a script sector that has a script class (bound by the sector name, e.g.
   `ZP06Sud_80000170`). Initial contents after startup do not fire **[I]**.
+  Characters hidden inside a building (`climb.inside`) are in no sector (`ScriptRuntime::in_building`):
+  H07's tower interior (building 56) lies under `DIalogMarianne`, and msg 22 used to fire while Robin
+  was still walking through it **[inf: Game.exe puts the actor on the door's inner point `+0x18`, off
+  every walk area (`FUN_00469300`); the sector test `FUN_0057fcc0` was not traced for this]**.
 - `SendMessage` (#109/#110) and recorded messages are queued and dispatched after the running handler
   (the VM cannot re-enter itself); Game.exe calls `ProcessMessage` synchronously **[deviation]**.
 - ProcessMessage on an actor with no script class is dropped with a diagnostic.
@@ -225,8 +229,12 @@ patch on/off, door state and cart positions back, so the query natives see the s
   `ScriptRuntime::apply_ai_state_writes` → `Ai::script_set_state`; state 7 is held (`Ai::script_hold`,
   mission save v21) until state 1 or another main state.
 - **#210 / #253 / #255** [bin]: #210 `0x57a4c0` any PC with the action, no state test; #253 `0x57b800`
-  any PC with the action that is not out (`vfunc+0x48`) [inf: on the map, not dead, not KO] or the
-  `+0x4ec`/`+0xca9`/`FUN_00456ce0(+0x5fc)` branch [unk]; #255 `0x57a6d0` any PC with `+0x4e8`
+  any PC with the action that is alive (PC vtable `0x677dfc` `+0x48` = `0x470160`: `health < 1`, so a
+  KO'd PC counts) **or** a dead unnamed merry man (`+0xf8` = `0x48f9e0`, profile `+0x35 == 0`) whose
+  portrait (`+0x4ec`) is still listed (`+0xca9`) while the band holds an undeployed member
+  (`+0x44 == 0`) of his profile (`FUN_00456ce0(+0x5fc)`): the reinforcement `FUN_004e2390` (game
+  message kind 2 code `0x28`) could still replace him (details in `script::host::PcTest::NotOut`)
+  [bin]. Engine: no reinforcements, so only "alive" (on the map, not dead) [eng]; #255 `0x57a6d0` any PC with `+0x4e8`
   (alive) [inf: on the map, not dead]. None tests `CharacterAvailable` (H10 duel fix).
 - **`Finalize(arg)`** (`FUN_00404480`) [bin]: from the end tally `FUN_004c6ef0`, `Finalize(0)` on a won
   mission (`+0x4a52`, `0x4c7036`), `Finalize(1)` on a lost one (`+0x4a54`, `0x4c70c5`). **[eng]**

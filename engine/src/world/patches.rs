@@ -414,6 +414,39 @@ impl PatchSystem {
         true
     }
 
+    /// `UNLOCK` cheat **[eng]** (`ui::console`): clear every lock flag (`+0x8c..+0x8f`) of every
+    /// `FARM` gate/door, and of the alternate set a patch toggle would swap in, so no door can be
+    /// relocked by a later patch. Each cleared PC/soldier/civilian flag goes through
+    /// [`Self::set_gate_flag`] (the nav door is re-activated like `#186..#188`). Returns how many
+    /// doors had a lock.
+    pub fn unlock_all(&mut self, mut nav: Option<&mut NavMesh>) -> usize {
+        let mut n = 0;
+        for di in 0..self.door_flags.len() {
+            let flags = self.door_flags[di];
+            if flags[..3].iter().any(|&f| f) {
+                n += 1;
+            }
+            for slot in 0..4 {
+                if flags[slot] {
+                    self.set_gate_flag(di, slot, false, nav.as_deref_mut());
+                }
+            }
+        }
+        for f in &mut self.door_alt_flags {
+            *f = [false; 4];
+        }
+        // Belt and braces: a nav door whose flags were set without a gate entry.
+        if let Some(nav) = nav {
+            for link in &mut nav.links {
+                if link.door_flags[..3].iter().any(|&f| f) {
+                    link.door_flags = [false; 4];
+                    link.door_active = true;
+                }
+            }
+        }
+        n
+    }
+
     /// Read one lock flag (`0..4`) on a `FARM` gate/door.
     pub fn gate_flag(&self, gate_idx: usize, slot: usize) -> bool {
         self.door_flags

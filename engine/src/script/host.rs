@@ -107,14 +107,114 @@ pub enum Outcome {
     Defeat,
 }
 
+/// What happens after the victory flag (`game+0x4a50`) is set **[bin]**: `FUN_004e3220(show)` sets
+/// `+0x4a50 = 1`, `+0x4a51 = show`. With `show` the level tick `FUN_004c6ef0` asks "You've won the
+/// mission. Do you want to leave now?" (`Level.res TEXT 0xf443b[0xeb]`) as soon as no PC is held by
+/// an enemy (`FUN_004e3cd0`: some PC `+0x5e8`); without it (`0x4e3235`, ambush 3 / tactical 6
+/// missions) it only enables the HUD's "leave" button (`+0x27d0`, `DEFAULT.RES BTTN 0x119`,
+/// `FUN_0050eca0(1)`). Both also turn off the "abort" button (`+0x28bc`, `BTTN 0x11a`,
+/// `FUN_0050eb80(0)`). The popup (`FUN_0050ea80(text, 0x2a, 1)`) belongs to the leave button: it
+/// disables it while open and enables it again when it closes (`0x5367de` / `0x536975`), so after
+/// "no" the player keeps playing and leaves later with that button, which opens the same question
+/// (`0x510ac9`). "Yes" posts game message `0x2a` → `FUN_004e3260` (`0x4dcd0a`); any later end
+/// (party down, script result 2) also goes through `FUN_004e3260`, which sees `+0x4a50` and
+/// counts the mission as won.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct VictoryGate {
+    /// `FUN_004e3220` ran for this victory (the engine's latch; Game.exe calls it once because
+    /// its callers test `+0x4a50 == 0`).
+    pub reached: bool,
+    /// `+0x4a51`: ask "leave now?" on the next tick with no PC held.
+    pub ask: bool,
+    /// The "leave now?" popup is open (modal).
+    pub prompt: bool,
+    /// The HUD's leave button (`+0x27d0`, flag `+0x3558`) is enabled.
+    pub leave_button: bool,
+    /// "Yes": game message `0x2a` → `FUN_004e3260`; the mission ends as won.
+    pub leave: bool,
+    /// Script `CheckVictoryCondition` returned 2 after the flag (`0x4c7201` → `FUN_004e3260`).
+    pub end: bool,
+}
+
+impl VictoryGate {
+    /// `FUN_004e3220(show)`: once per mission.
+    pub fn reach(&mut self, show: bool) {
+        if std::mem::replace(&mut self.reached, true) {
+            return;
+        }
+        if show {
+            self.ask = true;
+        } else {
+            self.leave_button = true;
+        }
+    }
+
+    /// Level tick (`0x4c6fbe`): open the pending question unless a PC is held. Returns whether
+    /// the popup opened now.
+    pub fn open_pending(&mut self, pc_held: bool) -> bool {
+        if !self.ask || pc_held || self.prompt {
+            return false;
+        }
+        self.ask = false;
+        self.prompt = true;
+        self.leave_button = false;
+        true
+    }
+
+    /// The leave button was clicked (`0x510a8b`): ask again.
+    pub fn press_leave(&mut self) -> bool {
+        if !self.leave_button || self.prompt {
+            return false;
+        }
+        self.prompt = true;
+        self.leave_button = false;
+        true
+    }
+
+    /// Answer the popup: "yes" leaves, "no" keeps playing with the leave button enabled.
+    pub fn answer(&mut self, yes: bool) {
+        if !self.prompt {
+            return;
+        }
+        self.prompt = false;
+        self.leave_button = true;
+        self.leave |= yes;
+    }
+
+    pub fn serialize(&self, w: &mut crate::save::codec::BinWriter) {
+        for b in [self.reached, self.ask, self.prompt, self.leave_button, self.leave, self.end] {
+            w.bool(b);
+        }
+    }
+
+    pub fn restore(r: &mut crate::save::codec::BinReader<'_>) -> anyhow::Result<Self> {
+        Ok(Self {
+            reached: r.bool()?,
+            ask: r.bool()?,
+            prompt: r.bool()?,
+            leave_button: r.bool()?,
+            leave: r.bool()?,
+            end: r.bool()?,
+        })
+    }
+}
+
 /// State test of the PC-list action natives (#210 / #253 / #255).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum PcTest {
     /// #210 `HasAnyPCAction` (`0x57a4c0`): no state test.
     Any,
-    /// #253 (`0x57b800`): the PC is not out of action (`vfunc +0x48` false). The engine reads that
-    /// as on the map, not dead and not knocked out **[inf]**; the alternative branch for a PC that
-    /// is out (`+0x4ec` / `+0xca9` / `FUN_00456ce0(+0x5fc)`) is not modelled **[unk]**.
+    /// #253 (`0x57b800`) **[bin]**: the PC is alive — PC vtable (`0x677dfc`) `+0x48` = `0x470160`,
+    /// `health (vfunc +0xcc) < 1`, so a knocked-out PC still counts — **or** it is a dead merry man
+    /// who can still be replaced: not named (`vfunc +0xf8` = `0x48f9e0`, profile `+0x35`), his
+    /// portrait (`+0x4ec`) still in the HUD's portrait list (`+0xca9`, set by `FUN_0055e710` /
+    /// cleared by `FUN_0055eb30`) and the band (`campaign+0x118`) holding an undeployed member
+    /// (`+0x44 == 0`) of his profile (`FUN_00456ce0(+0x5fc)`). Such a member is what the
+    /// reinforcement `FUN_004e2390` (game message kind 2 code `0x28`, `0x4dc956`, or console
+    /// `0x45eb44`) brings in for the dead PC (`FUN_00452130` picks an undeployed unnamed member,
+    /// same profile first; it sets `+0x44 = 1` and hides the dead PC's portrait). The engine has no
+    /// reinforcements, so that branch is never true **[eng]**; "alive" is on the map and not dead
+    /// **[eng mapping]**.
     NotOut,
     /// #255 (`0x57a6d0`): `+0x4e8 != 0`, the "alive" flag `game::party_down` reads [bin]; on the map
     /// and not dead **[inf]**.
@@ -139,7 +239,11 @@ pub struct EngineHost {
     pub mission_end_state: i32,
     /// #29: check victory on the next Hourglass second.
     pub end_check_requested: bool,
+    /// `Some(Victory)` is the victory flag (`game+0x4a50`); the mission then ends through
+    /// [`VictoryGate`]. `Some(Defeat)` ends it at once.
     pub outcome: Option<Outcome>,
+    /// After the victory flag: the "leave now?" question and the leave button.
+    pub victory: VictoryGate,
     pub user_locked: bool,
     pub frozen: bool,
     pub debrief_requested: bool,
@@ -248,6 +352,7 @@ impl EngineHost {
             mission_end_state: 0,
             end_check_requested: false,
             outcome: None,
+            victory: VictoryGate::default(),
             user_locked: false,
             frozen: false,
             debrief_requested: false,
@@ -1546,7 +1651,7 @@ impl EngineHost {
             let en = &self.world.entities[e];
             let ok = match test {
                 PcTest::Any => true,
-                PcTest::NotOut => en.active && !en.removed && !en.dead && !en.ko,
+                PcTest::NotOut => en.active && !en.removed && !en.dead,
                 PcTest::Alive => en.active && !en.removed && !en.dead,
             };
             ok && self.pc_has_action(e, action)

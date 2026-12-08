@@ -13,6 +13,7 @@ pub mod campaign_map;
 pub mod console;
 pub mod dialogue;
 pub mod hud;
+pub mod leave_prompt;
 pub mod loading;
 pub mod menu;
 pub mod production_report;
@@ -43,6 +44,9 @@ pub enum UiAction {
     ToggleWalkOverlay,
     /// Toggle visibility of the minimap panel.
     ToggleMinimap,
+    /// Sherwood HQ: open the campaign map ("Select mission") or, with a chosen mission, the team
+    /// screen ("Select team") (`GameFlow::open_map`).
+    OpenCampaignMap,
     /// Toggle visibility of the objectives panel.
     ToggleObjectives,
     /// Arm (or put away) action slot `0..=2` of the selected heroes, like keys G/H/J.
@@ -63,6 +67,8 @@ pub enum UiAction {
     PlanQuickAction(Option<usize>),
     /// Clover button on a lucky hero's portrait (`0x5d8353` → `FUN_004a05a0`).
     CloverRevive(usize),
+    /// The HUD leave button after a victory (`0x510a8b`): ask "leave now?" again.
+    LeaveMission,
     /// Open the in-game pause menu (`BTN_MENU` or `Escape`).
     OpenPauseMenu,
     /// Resume gameplay from the pause menu.
@@ -82,6 +88,8 @@ pub enum UiAction {
     /// Apply updated audio/graphics/difficulty/keyset settings from [`MenuScreen::Options`] /
     /// [`MenuScreen::Shortcuts`].
     UpdateSettings(MenuSettings),
+    /// Run a cheat code from Options → Cheats (`MenuScreen::Cheats`) as if typed in the console.
+    RunCheat(String),
     /// Play a cinematic from [`MenuScreen::Movies`] (`"Intro"` or `"Outro"`).
     PlayMovie(String),
     /// Switch active player profile to `id` (`MenuScreen::Profiles`).
@@ -211,6 +219,7 @@ mod tests {
             MenuScreen::Movies,
             MenuScreen::Credits,
             MenuScreen::Shortcuts,
+            MenuScreen::Cheats,
         ] {
             menu.open(screen);
             menu.draw(&mut canvas, &mut tex, &mut tr, &sys, 0).unwrap();

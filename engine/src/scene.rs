@@ -341,6 +341,10 @@ pub struct Scene {
     /// Campaign band money (`Campaign::money`, campaign value 1) carried into the mission when
     /// running inside a campaign, or `None` in standalone missions. Beggars test [`Self::band_money`].
     pub campaign_money: Option<i32>,
+    /// `TIMELESS` cheat **[eng]** (`ui::console`): time stops for everyone but the heroes. While
+    /// set, [`Self::step`] skips the NPC AI, leaves non-hero movers where they are and postpones
+    /// knocked-out recovery. Not saved (a loaded mission starts with time running).
+    pub timeless: bool,
 }
 
 impl Scene {
@@ -658,6 +662,7 @@ impl Scene {
             background_animations: true,
             effect_animations: true,
             campaign_money: None,
+            timeless: false,
         };
         // NPCs get movers and RAIL patrols (`crate::ai`).
         let rhm = gd
@@ -665,6 +670,7 @@ impl Scene {
             .unwrap_or_default();
         scene.ai = crate::ai::Ai::attach(&mut scene, &rhm);
         scene.world.targets.approach = scene.target_approaches();
+        scene.world.scrolls.approach = scene.scroll_approaches();
         scene.world.beggars =
             crate::world::BeggarSystem::from_actors(&scene.actors, &scene.sprite_actor);
         // Combat stats, hero slots and the arrow sprite pool (`crate::actions`).
@@ -847,11 +853,11 @@ impl Scene {
         let Some(nav) = self.nav.as_ref() else {
             return 0;
         };
-        let lead_layer = who
-            .first()
-            .and_then(|&i| self.sprites[i].motion.as_ref())
-            .map(|m| m.layer);
-        let Some((ta, tp)) = nav.resolve(target, lead_layer, 32) else {
+        // `FUN_004debf0` → `FUN_004e9760` / `FUN_004e9920`: the clicked floor is the first layer,
+        // scanning top-down, with a sector under the point; the hero's own layer plays no part
+        // [bin]. A click on a Sherwood treehouse platform therefore targets the platform (the hero
+        // climbs up), not the ground under it.
+        let Some((ta, tp)) = nav.resolve(target, None, 32) else {
             return 0;
         };
         self.order_move_into(who, ta, tp, run)
@@ -938,10 +944,21 @@ impl Scene {
 
     /// Advance ordered movement by one 40 ms tick (`tick` = the clock after this step).
     pub fn step(&mut self, tick: u64) {
-        // NPC AI first: it sets the paths the movers below follow.
-        let mut ai = std::mem::take(&mut self.ai);
-        ai.step(self, tick);
-        self.ai = ai;
+        // NPC AI first: it sets the paths the movers below follow. `TIMELESS` stops it, holds
+        // every non-hero mover and keeps knocked-out NPCs down (their wake-up tick slides).
+        if self.timeless {
+            for n in self.actions.npcs.values_mut() {
+                if let crate::actions::NpcState::KnockedOut { until } = &mut n.state {
+                    *until = until.saturating_add(1);
+                }
+            }
+        } else {
+            let mut ai = std::mem::take(&mut self.ai);
+            ai.step(self, tick);
+            self.ai = ai;
+        }
+        let frozen: Vec<bool> =
+            (0..self.sprites.len()).map(|i| self.timeless && !self.actions.heroes.contains_key(&i)).collect();
         let down: Vec<bool> = (0..self.sprites.len()).map(|i| self.hero_down(i)).collect();
         let shield_walkers = self.shield_walkers();
         // Carry walk 187 / leg-up walk 201 (`FUN_00468f40`, `crate::actions::legup`).
@@ -950,6 +967,11 @@ impl Scene {
             let Some(m) = s.motion.as_deref_mut() else {
                 continue;
             };
+            if frozen[i] {
+                // Resumes from here: the mover restarts its step clock on the next live tick.
+                m.ticks = tick;
+                continue;
+            }
             if down[i] {
                 // A knocked-out or dead hero lies where he fell: a door / ladder / jump in progress is
                 // dropped on the spot, and the KO / death anim (`crate::actions`) is left alone.
@@ -1041,11 +1063,32 @@ impl Scene {
         let Some(s) = self.world.scrolls.scrolls.get(scroll_idx) else {
             return false;
         };
-        if s.collected && s.consumable {
+        if (s.collected && s.consumable) || s.sprite.is_some_and(|i| self.sprites[i].hidden) {
             return false;
         }
         let target = (s.x as f32, s.y as f32);
-        match self.order_walk_to_pickup(hero, target, crate::world::SCROLL_PICKUP_REACH, crate::world::SCROLL_PICKUP_REACH) {
+        // `FUN_004b26a0` (scroll vtable `0x678898` `+0x20`): walk onto the scroll's own point on its
+        // own area and layer (element 0x15, reach 6 / 16 crouched), then take it (element 0x54) [bin].
+        // A hero below a treehouse platform has to climb up to it.
+        if let Some((a, q)) = self.world.scrolls.approach_of(scroll_idx) {
+            if self.hero_down(hero) || self.sprites.get(hero).is_none_or(|h| h.kind != SpriteKind::Hero || h.hidden) {
+                return false;
+            }
+            if self.world.scrolls.in_reach(scroll_idx, &self.sprites[hero]) {
+                self.cancel_actions(&[hero]);
+                return self.world.scrolls.collect_now(hero, scroll_idx, &mut self.sprites).is_some();
+            }
+            if self.order_move_into(&[hero], a, q, false) == 0 {
+                return false;
+            }
+            self.world.scrolls.pending = Some((hero, scroll_idx));
+            return true;
+        }
+        if self.sprites.get(hero).is_some_and(|h| self.world.scrolls.in_reach(scroll_idx, h)) {
+            self.cancel_actions(&[hero]);
+            return self.world.scrolls.collect_now(hero, scroll_idx, &mut self.sprites).is_some();
+        }
+        match self.order_walk_to_pickup(hero, target, 0.0, crate::world::SCROLL_PICKUP_REACH) {
             Some(true) => self
                 .world
                 .scrolls
@@ -1201,6 +1244,23 @@ impl Scene {
                 let a = nav.flat.get(usize::try_from(t.area).ok()?).copied().flatten()?;
                 let p = (t.x as f32, t.y as f32);
                 let q = nav.areas[a].nearest_free(p, nav.half, 96)?;
+                Some((a, q))
+            })
+            .collect()
+    }
+
+    /// Walk point of each `SKRO` scroll (`ScrollSystem::approach`): its `(x, y)` on its own walk
+    /// area (record `area` → `+0xe0`, layer `+0xde`, `FUN_004ba030`) as `FUN_004b26a0` walks to it
+    /// [bin], snapped to the nearest free point of that area (as for `BOOM` targets) **[inf]**.
+    fn scroll_approaches(&self) -> Vec<Option<(usize, (f32, f32))>> {
+        let Some(nav) = self.nav.as_ref() else { return Vec::new() };
+        self.world
+            .scrolls
+            .scrolls
+            .iter()
+            .map(|s| {
+                let a = nav.flat.get(usize::try_from(s.area).ok()?).copied().flatten()?;
+                let q = nav.areas[a].nearest_free((s.x as f32, s.y as f32), nav.half, 96)?;
                 Some((a, q))
             })
             .collect()

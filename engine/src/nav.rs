@@ -156,6 +156,9 @@ pub struct NavArea {
     pub links: Vec<usize>,
     /// ` AZ ` lift type when this area is a lift shaft: 1 stairs, 2 ladder, 3 climbing wall (0 = none).
     pub lift: u8,
+    /// Hidden inside of a building with several doors (see `NavMesh::add_interior`): not a `STAT`
+    /// area, never returned by point queries (`areas_at`, `locate`, `resolve`).
+    pub interior: bool,
     edges: Vec<(Vec2, Vec2)>,
     grid: EdgeGrid,
 }
@@ -619,6 +622,7 @@ impl NavMesh {
                     adj: Vec::new(),
                     links: Vec::new(),
                     lift: 0,
+                    interior: false,
                     edges,
                     grid,
                 });
@@ -685,6 +689,7 @@ impl NavMesh {
         let mut mesh = NavMesh { areas, links: Vec::new(), door_links: Vec::new(), flat, size, half };
         // FARM doors and gates.
         for b in &level.buildings {
+            let mut inner = Vec::new();
             for d in &b.doors {
                 let raw = RawDoor {
                     kind: d.kind,
@@ -696,7 +701,17 @@ impl NavMesh {
                 };
                 let kind = if b.is_building { LinkKind::BuildingDoor } else { LinkKind::Door };
                 let link_idx = mesh.add_door(kind, &raw);
+                if link_idx.is_none()
+                    && b.is_building
+                    && (raw.b.1, raw.b.2) == (0, 0)
+                    && let (Some(aa), None) = (mesh.side_area(raw.a), mesh.side_area(raw.b))
+                {
+                    inner.push((mesh.door_links.len(), aa, raw));
+                }
                 mesh.door_links.push(link_idx);
+            }
+            if inner.len() >= 2 {
+                mesh.add_interior(&inner);
             }
         }
         if let Some(raw) = level.raw_chunk(" AZ ") {
@@ -733,6 +748,64 @@ impl NavMesh {
         let mut c = self.areas_at(pos);
         c.sort_by_key(|&a| self.areas[a].layer != layer);
         c.first().copied()
+    }
+
+    /// Hidden inside of a building whose doors' inner sides (`FARM` side `b` stored as flat area 0,
+    /// layer 0) lie off every walk area, e.g. H07's keep (doors 87 / 88 / 89) and the tower leading
+    /// to Marian's balcony (93 / 94). Game.exe crosses a building door as one half trip
+    /// (`FUN_00469300`, door type 1/2): going in = walk to the doorway `+0x94`, action 0x132, 0x127,
+    /// walk to the inner point `+0x18`; coming out = doorway, 0x132, 0x127, walk to the outer point
+    /// `+0x20`, 0x127 **[bin]**. So a building with several doors is crossed by going in at one door
+    /// and out at another **[inf: the route planner that chains them was not traced]**. The engine
+    /// adds a rectangle around the inner points as a hidden area (not a `STAT` area, ignored by point
+    /// queries) and links each door to it as a normal `BuildingDoor`, so per-door locks,
+    /// `SetDoorActivation` and the hide/show crossing (`climb::prepare`) apply unchanged. Before,
+    /// such doors were dropped, which left H07's Marian balcony (`DIalogMarianne`, area 53)
+    /// unreachable **[eng]**. Single-door buildings stay link-less (H01 gates 20–50).
+    fn add_interior(&mut self, doors: &[(usize, usize, RawDoor)]) {
+        const MARGIN: f32 = 16.0;
+        let bbox = doors.iter().fold((f32::MAX, f32::MAX, f32::MIN, f32::MIN), |m, (_, _, d)| {
+            let p = to_f(d.b.0);
+            (m.0.min(p.0 - MARGIN), m.1.min(p.1 - MARGIN), m.2.max(p.0 + MARGIN), m.3.max(p.1 + MARGIN))
+        });
+        let outline = vec![(bbox.0, bbox.1), (bbox.2, bbox.1), (bbox.2, bbox.3), (bbox.0, bbox.3)];
+        let edges: Vec<(Vec2, Vec2)> = (0..4).map(|i| (outline[i], outline[(i + 1) % 4])).collect();
+        let grid = EdgeGrid::new(&edges, bbox);
+        let ia = self.areas.len();
+        self.areas.push(NavArea {
+            layer: self.areas[doors[0].1].layer,
+            index: u16::MAX,
+            flat: u16::MAX,
+            outline,
+            holes: Vec::new(),
+            switch_holes: Vec::new(),
+            bbox,
+            waypoints: Vec::new(),
+            adj: Vec::new(),
+            links: Vec::new(),
+            lift: 0,
+            interior: true,
+            edges,
+            grid,
+        });
+        for &(di, aa, ref d) in doors {
+            self.door_links[di] = Some(self.links.len());
+            self.links.push(Link {
+                kind: LinkKind::BuildingDoor,
+                a: LinkEnd { area: aa, pos: to_f(d.a.0) },
+                b: LinkEnd { area: ia, pos: to_f(d.b.0) },
+                door: Some(to_f(d.door)),
+                oneway: false,
+                start_ok: [true, true],
+                legup: [false, false],
+                stop: d.kind,
+                heights: (0, 0),
+                enabled: true,
+                door_active: d.active,
+                door_flags: d.flags,
+                trigger_active: true,
+            });
+        }
     }
 
     fn add_door(&mut self, kind: LinkKind, d: &RawDoor) -> Option<usize> {
@@ -894,7 +967,7 @@ impl NavMesh {
 
     /// Areas whose polygon contains `p` (holes excluded).
     pub fn areas_at(&self, p: Vec2) -> Vec<usize> {
-        (0..self.areas.len()).filter(|&i| self.areas[i].contains(p)).collect()
+        (0..self.areas.len()).filter(|&i| !self.areas[i].interior && self.areas[i].contains(p)).collect()
     }
 
     /// Area for a click at map point `p`: the highest layer containing it (upper floors are drawn over
@@ -920,7 +993,7 @@ impl NavMesh {
         let r = radius as f32;
         let mut best: Option<(f32, usize, Vec2)> = None;
         for (i, a) in self.areas.iter().enumerate() {
-            if p.0 < a.bbox.0 - r || p.0 > a.bbox.2 + r || p.1 < a.bbox.1 - r || p.1 > a.bbox.3 + r {
+            if a.interior || p.0 < a.bbox.0 - r || p.0 > a.bbox.2 + r || p.1 < a.bbox.1 - r || p.1 > a.bbox.3 + r {
                 continue;
             }
             if let Some(q) = a.nearest_free(p, self.half, radius) {

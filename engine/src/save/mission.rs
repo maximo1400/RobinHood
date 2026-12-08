@@ -26,7 +26,8 @@ pub const SAVE_MAGIC: &[u8; 6] = b"RHSAV\0";
 /// v19: wasp headings (`actions::items::Wasp::vel`).
 /// v20: script `ActionChange` last action id per entity (`ScriptRuntime` private state).
 /// v21: `SetAIState` 7 holds (`Ai::script_hold`) and the `Finalize` flag (`ScriptRuntime`).
-pub const SAVE_VERSION: u16 = 21;
+/// v22: the victory "leave now?" gate (`EngineHost::victory`, `game+0x4a50/+0x4a51`).
+pub const SAVE_VERSION: u16 = 22;
 
 /// Lightweight metadata stored in the uncompressed save header for slot listings.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1249,6 +1250,7 @@ fn write_script(w: &mut BinWriter, rt: &ScriptRuntime) {
             Outcome::Defeat => 1,
         });
     });
+    h.victory.serialize(w);
     w.bool(h.user_locked);
     w.bool(h.frozen);
     w.bool(h.debrief_requested);
@@ -1360,6 +1362,7 @@ fn read_script(r: &mut BinReader<'_>, rt: &mut ScriptRuntime) -> Result<()> {
             t => bail!("unknown Outcome tag {t}"),
         })
     })?;
+    h.victory = crate::script::host::VictoryGate::restore(r)?;
     h.user_locked = r.bool()?;
     h.frozen = r.bool()?;
     h.debrief_requested = r.bool()?;

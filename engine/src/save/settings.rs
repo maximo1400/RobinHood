@@ -1,7 +1,6 @@
 //! Persistent options (`settings.toml` in the platform config directory).
 
 use crate::input::{BindAction, InputBindings, dik_from_toml, dik_to_scancode, dik_to_toml, is_reserved_dik};
-use crate::render::UpscaleMode;
 use crate::save::paths::{settings_path, write_atomic};
 use crate::ui::menu::MAX_COMMENTS_FREQUENCY;
 use crate::ui::{Difficulty, KeySet, MenuSettings};
@@ -12,7 +11,9 @@ use std::path::Path;
 /// 3: added `comments_volume` and `comments_frequency` (`RHSoundConfig+0x06/+0x08`).
 /// 4: added `KeySet::UserDefined` and `[custom_keys]` (`RHKeyConfig` per-slot DIK bindings).
 /// 5: added `background_animations` and `effect_animations` (`RHGraphicConfig+0x00/+0x03`).
-pub const SETTINGS_VERSION: u32 = 5;
+/// 6: dropped `upscale_mode` (texture filtering is always the smooth/linear filter after playtest:
+///    the three modes looked alike). Older files still load; the key is ignored.
+pub const SETTINGS_VERSION: u32 = 6;
 
 /// Serialize [`MenuSettings`] to a human-readable TOML string.
 pub fn encode_settings(s: &MenuSettings) -> String {
@@ -26,11 +27,6 @@ pub fn encode_settings(s: &MenuSettings) -> String {
         KeySet::Default1 => "default1",
         KeySet::Default2 => "default2",
         KeySet::UserDefined => "user_defined",
-    };
-    let upscale_mode = match s.upscale_mode {
-        UpscaleMode::Nearest => "nearest",
-        UpscaleMode::Linear => "linear",
-        UpscaleMode::Sharp2x => "sharp2x",
     };
     let mut out = format!(
         "# robinhood-rs settings\n\
@@ -46,7 +42,6 @@ pub fn encode_settings(s: &MenuSettings) -> String {
          effect_animations = {}\n\
          display_outlines = {}\n\
          auto_continue_melee = {}\n\
-         upscale_mode = \"{upscale_mode}\"\n\
          difficulty = \"{diff}\"\n\
          key_set = \"{key_set}\"\n",
         s.fx_volume.clamp(0.0, 1.0),
@@ -169,14 +164,8 @@ pub fn decode_settings(text: &str) -> Result<MenuSettings> {
             "auto_continue_melee" => {
                 out.auto_continue_melee = parse_bool(val, line_no + 1, "auto_continue_melee")?;
             }
-            "upscale_mode" => {
-                out.upscale_mode = match unquoted.to_ascii_lowercase().as_str() {
-                    "nearest" => UpscaleMode::Nearest,
-                    "linear" | "smooth" => UpscaleMode::Linear,
-                    "sharp2x" | "sharp_2x" | "2x" => UpscaleMode::Sharp2x,
-                    other => bail!("settings line {}: unknown upscale_mode {other:?}", line_no + 1),
-                };
-            }
+            // Versions <= 5 stored the texture filter; it is fixed now (see `SETTINGS_VERSION`).
+            "upscale_mode" => {}
             "difficulty" => {
                 out.difficulty = match unquoted.to_ascii_lowercase().as_str() {
                     "easy" => Difficulty::Easy,

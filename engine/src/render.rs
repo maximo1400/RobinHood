@@ -1041,26 +1041,9 @@ fn draw_screen_ring<T: RenderTarget>(canvas: &mut Canvas<T>, pts: &[FPoint]) -> 
 }
 
 /// Draw a toggleable overlay of walkable `STAT` areas (coloured by reachability for the lead
-/// selected hero), obstacle holes, the corner pathing graph (`waypoints` / `adj`), and transitions
-/// (doors, locked doors, stairs, ladders, climbing walls, and jumps).
-/// A representative point inside a walk area for the pathing overlay: its box centre when that lies
-/// inside the area, else the waypoint closest to it, else the first outline vertex.
-fn area_anchor(area: &crate::nav::NavArea) -> (f32, f32) {
-    let c = ((area.bbox.0 + area.bbox.2) * 0.5, (area.bbox.1 + area.bbox.3) * 0.5);
-    if area.contains(c) {
-        return c;
-    }
-    let d2 = |p: &(f32, f32)| (p.0 - c.0).powi(2) + (p.1 - c.1).powi(2);
-    area.waypoints
-        .iter()
-        .filter(|p| area.contains(**p))
-        .min_by(|p, q| d2(p).total_cmp(&d2(q)))
-        .or_else(|| area.waypoints.iter().min_by(|p, q| d2(p).total_cmp(&d2(q))))
-        .or_else(|| area.outline.first())
-        .copied()
-        .unwrap_or(c)
-}
-
+/// selected hero), obstacle holes, and transitions (doors, locked doors, stairs, ladders, climbing
+/// walls, and jumps). Area-to-area anchor lines were dropped after playtest (too cluttered); the
+/// transition segments alone show how areas connect.
 pub fn draw_accessible_overlay<T: RenderTarget>(
     canvas: &mut Canvas<T>,
     scene: &Scene,
@@ -1209,46 +1192,7 @@ pub fn draw_accessible_overlay<T: RenderTarget>(
         draw_screen_ring(canvas, h)?;
     }
 
-    // 2. One connection per pair of adjacent areas (linked by any door / stair / ladder / jump),
-    // drawn between the areas' anchor points instead of the full corner visibility graph.
-    let anchors: Vec<(f32, f32)> = nav.areas.iter().map(area_anchor).collect();
-    let mut pairs: HashMap<(usize, usize), bool> = HashMap::new();
-    for link in &nav.links {
-        let (a, b) = (link.a.area.min(link.b.area), link.a.area.max(link.b.area));
-        if a == b || a >= anchors.len() || b >= anchors.len() {
-            continue;
-        }
-        let usable = link.enabled && caps.allows(link.kind);
-        *pairs.entry((a, b)).or_insert(false) |= usable;
-    }
-    let mut pair_list: Vec<_> = pairs.into_iter().collect();
-    pair_list.sort_unstable_by_key(|&(k, _)| k);
-    for ((a, b), usable) in pair_list {
-        let pa = cam.to_screen(anchors[a].0, anchors[a].1);
-        let pb = cam.to_screen(anchors[b].0, anchors[b].1);
-        if !on_screen(pa, 64.0) && !on_screen(pb, 64.0) {
-            continue;
-        }
-        canvas.set_draw_color(if usable && reachable[a] {
-            Color::RGBA(215, 250, 255, 150)
-        } else {
-            Color::RGBA(255, 218, 155, 110)
-        });
-        canvas.draw_line(pa, pb)?;
-    }
-    for (ai, &(x, y)) in anchors.iter().enumerate() {
-        let p = cam.to_screen(x, y);
-        if on_screen(p, 4.0) {
-            canvas.set_draw_color(if reachable[ai] {
-                Color::RGBA(225, 255, 255, 220)
-            } else {
-                Color::RGBA(255, 218, 155, 180)
-            });
-            canvas.fill_rect(FRect::new(p.x - 2.5, p.y - 2.5, 5.0, 5.0))?;
-        }
-    }
-
-    // 3. Area transitions (`nav.links`): doors, locked doors, stairs, ladders, walls, and jumps.
+    // 2. Area transitions (`nav.links`): doors, locked doors, stairs, ladders, walls, and jumps.
     for link in &nav.links {
         let pa = cam.to_screen(link.a.pos.0, link.a.pos.1);
         let pb = cam.to_screen(link.b.pos.0, link.b.pos.1);
@@ -1285,8 +1229,7 @@ pub fn draw_accessible_overlay<T: RenderTarget>(
             }
         };
         canvas.set_draw_color(col);
-        // The transition itself: a short segment between its two ends (plus the door marker);
-        // the area-to-area connection is the single pair line drawn above.
+        // The transition itself: a short segment between its two ends (plus the door marker).
         if let Some(m) = pm {
             canvas.fill_rect(FRect::new(m.x - 3.5, m.y - 3.5, 7.0, 7.0))?;
         }

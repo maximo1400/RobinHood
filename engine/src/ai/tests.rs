@@ -44,7 +44,9 @@ fn patrols_follow_rails_on_walk_areas() {
                 // Crossing a link (door, lift, stairs) leaves the areas on purpose.
                 let m = s.sprites[n.sprite].motion.as_deref().unwrap();
                 let on_link = m.is_moving() && m.next > 0 && m.path[m.next - 1].link.is_some();
-                if !on_link && nav.areas_at(p).is_empty() && nav.resolve(p, None, 4).is_none() {
+                // So does walking through a building interior (hidden, `NavMesh::add_interior`).
+                let in_building = m.climb.inside && m.area.is_some_and(|a| nav.areas[a].interior);
+                if !on_link && !in_building && nav.areas_at(p).is_empty() && nav.resolve(p, None, 4).is_none() {
                     off[k] += 1;
                     if std::env::var_os("AI_DEBUG").is_some() {
                         eprintln!("{} {t} {p:?} next={:?}", s.mission_name, m.path.get(m.next));
@@ -60,10 +62,13 @@ fn patrols_follow_rails_on_walk_areas() {
             assert!(off[k] < 5, "{m}: {label} left the walk areas for {} ticks", off[k]);
             // Posted guards (`Cmd::Post`) stop for good once they reach their post; every other
             // multi-point patroller must reach at least two waypoints, or still be actively
-            // walking/waiting on a finite waypoint timer with zero nav failures.
+            // walking (a long way round to its rail, e.g. H05 Archer05 through building interior
+            // 56) / waiting on a finite waypoint timer with zero nav failures.
+            let walking = s.sprites[n.sprite].motion.as_deref().is_some_and(|m| m.is_moving());
             assert!(
                 n.posted
                     || visited[k].len() >= 2
+                    || (walking && n.goal.is_some() && n.fails == 0)
                     || (n.until > 60 * 25 && n.until < u64::MAX && n.fails == 0),
                 "{m}: {label} on path {path} stalled (visited={:?}, sub={:x}, fails={}, until={})",
                 visited[k],
@@ -662,10 +667,16 @@ fn ranged_guard_retires_turns_and_shoots() {
             let back = (gp.0 - 120.0 * f.0, gp.1 - 120.0 * f.1 / Y_STRETCH);
             let Some((fa, fp)) = nav.resolve(front, Some(gm.layer), 8) else { return false };
             let Some((ba, bp)) = nav.resolve(back, Some(gm.layer), 8) else { return false };
+            // Direct walks: not detours through a building (`NavMesh::add_interior`).
+            let short = |to: Vec2| {
+                move |path: Vec<crate::nav::PathPoint>| {
+                    path.windows(2).map(|w| super::dist(w[0].pos, w[1].pos)).sum::<f32>() < 2.0 * super::dist(gp, to) + 40.0
+                }
+            };
             super::dist(gp, fp) > 40.0
                 && super::dist(gp, bp) > 90.0
-                && nav.find_path_caps(gm.area.unwrap(), gp, fa, fp, crate::nav::Caps::NPC).is_some()
-                && nav.find_path_caps(gm.area.unwrap(), gp, ba, bp, crate::nav::Caps::NPC).is_some()
+                && nav.find_path_caps(gm.area.unwrap(), gp, fa, fp, crate::nav::Caps::NPC).is_some_and(short(fp))
+                && nav.find_path_caps(gm.area.unwrap(), gp, ba, bp, crate::nav::Caps::NPC).is_some_and(short(bp))
         });
         if let Some(g) = g {
             picked = Some((s, g));
@@ -2982,18 +2993,18 @@ fn npcs_inside_buildings_ignore_the_outside() {
             }
             s.step(t);
             for (k, &ni) in nis.iter().enumerate() {
-                if !shut_in[k] {
-                    continue;
-                }
                 let n = &s.ai.npcs[ni];
-                assert_eq!(n.main, DEFAULT, "{mission} npc {ni} reacted to a noise from inside a building (tick {t})");
+                // Inside a building interior only for the crossing; the patrol goes on afterwards.
                 visited[k].insert(n.cursor.index);
+                if shut_in[k] {
+                    assert_eq!(n.main, DEFAULT, "{mission} npc {ni} reacted to a noise from inside a building (tick {t})");
+                }
             }
         }
         for k in 0..nis.len() {
             if inside_ticks[k] > 0 {
                 checked += 1;
-                assert!(visited[k].len() >= 2, "{mission} npc {} stopped patrolling inside: {:?}", nis[k], visited[k]);
+                assert!(visited[k].len() >= 2, "{mission} npc {} stopped patrolling after a building: {:?}", nis[k], visited[k]);
             }
         }
     }

@@ -234,12 +234,9 @@ mod tests {
                 frame.x as f32 + w as f32 / 2.0,
                 frame.y as f32 + h as f32 / 2.0,
             );
-            assert_eq!(
-                s.scroll_at_tick(centre, 0),
-                Some(scroll.index),
-                "scroll {}",
-                scroll.index
-            );
+            // Only revealed scrolls (status 1 / 3, `FUN_004ba7e0`) are drawn and pickable [bin].
+            let want = crate::world::scrolls::status_shown(scroll.status).then_some(scroll.index);
+            assert_eq!(s.scroll_at_tick(centre, 0), want, "scroll {}", scroll.index);
         }
 
         let s = Scene::load(&gd, "Emb01_FoA_EC").unwrap();
@@ -492,5 +489,126 @@ mod tests {
         assert!(s.world.bonuses.bonuses[0].collected);
         assert!(s.sprites[sprite].hidden);
         assert_eq!(s.bonus_at(centre), None);
+    }
+
+    /// `FUN_004ba030`: a scroll starts revealed (status 1, drawn) only when its SKRO flag byte is
+    /// set; the others start at status 0, hidden and not pickable (`0x4ba470`), until a beggar or
+    /// the script reveals them [bin]. H01 opens with 7 of its 15 scrolls shown.
+    #[test]
+    fn scrolls_start_hidden_unless_flagged() {
+        let Some(gd) = test_game_data() else { return };
+        for (stem, shown) in [("H01_Lin_VL", 7), ("H04_Lei_VL", 0), ("Sherwood", 14), ("EmbTut_FoC_EC", 5)] {
+            let s = Scene::load(&gd, stem).unwrap();
+            let mut n = 0;
+            for (i, sc) in s.world.scrolls.scrolls.iter().enumerate() {
+                let rec = &s.mission.scrolls[i];
+                assert_eq!(sc.status, u8::from(rec.flag != 0), "{stem} scroll {i}");
+                let hidden = s.sprites[sc.sprite.unwrap()].hidden;
+                assert_eq!(hidden, rec.flag == 0, "{stem} scroll {i}");
+                n += usize::from(!hidden);
+            }
+            assert_eq!(n, shown, "{stem}");
+        }
+        // Revealing (beggar / `SetScrollStatus(1)`) shows it; status 2 (carried) hides it again.
+        let mut s = Scene::load(&gd, "H01_Lin_VL").unwrap();
+        let i = s.mission.scrolls.iter().position(|r| r.flag == 0).unwrap();
+        let sp = s.world.scrolls.scrolls[i].sprite.unwrap();
+        let h = s.heroes()[0];
+        assert!(!s.order_collect_scroll(h, i), "an unrevealed scroll cannot be taken");
+        s.world.scrolls.set_status(i, 1, &mut s.sprites);
+        assert!(!s.sprites[sp].hidden);
+        s.world.scrolls.set_status(i, 2, &mut s.sprites);
+        assert!(s.sprites[sp].hidden);
+        s.world.scrolls.set_status(i, 3, &mut s.sprites);
+        assert!(!s.sprites[sp].hidden);
+    }
+
+    /// Playtest "I could read that paper from the ground": a scroll is taken from its own point on
+    /// its own area and layer (`FUN_004b26a0`, reach 6 / 16) [bin]. Robin standing on the ground
+    /// right under the Sherwood treehouse scroll `Info_filets` (layer 4, the ground area runs under
+    /// the deck) cannot take it from below; he climbs the ladder and takes it on the deck.
+    #[test]
+    fn platform_scroll_needs_the_platform() {
+        let Some(gd) = test_game_data() else { return };
+        let mut s = Scene::load(&gd, "Sherwood").unwrap();
+        let i = s.world.scrolls.scrolls.iter().position(|sc| sc.script.as_deref() == Some("Info_filets_8000014a")).unwrap();
+        let (sx, sy) = (s.world.scrolls.scrolls[i].x as f32, s.world.scrolls.scrolls[i].y as f32);
+        let robin = s.heroes().into_iter().find(|&h| s.sprites[h].label.starts_with("RobinHood")).unwrap();
+        // Stand Robin on the ground right under the scroll.
+        let nav = s.nav.as_ref().unwrap();
+        let ga = (0..nav.areas.len()).find(|&a| nav.areas[a].layer == 0).unwrap();
+        let gp = nav.areas[ga].nearest_free((sx, sy), nav.half, 96).unwrap();
+        place(&mut s, robin, ga, gp);
+        assert!(crate::actions::ground_dist(gp, (sx, sy)) <= crate::world::SCROLL_PICKUP_REACH);
+        assert!(!s.world.scrolls.in_reach(i, &s.sprites[robin]), "not from the ground");
+        assert!(s.order_collect_scroll(robin, i));
+        assert!(s.drain_scroll_events().is_empty(), "no pickup from below");
+        let mut got = false;
+        for t in 1..=3000 {
+            s.step(t);
+            if !s.drain_scroll_events().is_empty() {
+                got = true;
+                break;
+            }
+        }
+        assert!(got, "Robin climbs up and takes the scroll");
+        let m = s.sprites[robin].motion.as_deref().unwrap();
+        assert_eq!(m.layer, 4);
+    }
+
+    /// Playtest "can't reach that paper" (Sherwood, `Info_guepes` on the rock by the stream): the
+    /// route from the treehouses runs through a hut's building door, which hides the hero while
+    /// inside; the walk-to-scroll order used to be dropped there. Every hero now gets every
+    /// revealed ground scroll from his start position (Stuteley from the treehouse, layer 4).
+    #[test]
+    fn sherwood_heroes_reach_scrolls_through_huts() {
+        let Some(gd) = test_game_data() else { return };
+        for name in ["Info_guepes_8000014e", "Info_cailloux_8000014b", "Info_filets_8000014a"] {
+            let mut s = Scene::load(&gd, "Sherwood").unwrap();
+            let i = s.world.scrolls.scrolls.iter().position(|sc| sc.script.as_deref() == Some(name)).unwrap();
+            let h = s.heroes()[0];
+            assert_eq!(s.sprites[h].motion.as_deref().unwrap().layer, 4, "starts in the treehouse");
+            assert!(s.order_collect_scroll(h, i), "{name}");
+            let mut got = false;
+            for t in 1..=4000 {
+                s.step(t);
+                if !s.drain_scroll_events().is_empty() {
+                    got = true;
+                    break;
+                }
+            }
+            assert!(got, "{name}");
+        }
+    }
+
+    /// `FUN_004debf0` → `FUN_004e9760`: a click resolves to the highest layer with a floor under
+    /// the point, whatever the hero's own layer [bin]. A click on a Sherwood treehouse floor (layer
+    /// 4) sends a hero standing on the ground up the ladder.
+    #[test]
+    fn click_on_treehouse_targets_the_platform() {
+        let Some(gd) = test_game_data() else { return };
+        let mut s = Scene::load(&gd, "Sherwood").unwrap();
+        let nav = s.nav.as_ref().unwrap();
+        // A point of the big treehouse floor (layer 4) that the ground area also covers.
+        let p = (773.0, 272.0);
+        assert!(nav.areas_at(p).iter().any(|&a| nav.areas[a].layer == 0));
+        let top = nav.locate(p, None).unwrap();
+        assert_eq!(nav.areas[top].layer, 4);
+        let h = s.heroes().into_iter().find(|&h| s.sprites[h].motion.as_deref().is_some_and(|m| m.layer == 0)).unwrap();
+        assert_eq!(s.order_move(&[h], p, false), 1);
+        let m = s.sprites[h].motion.as_deref().unwrap();
+        assert_eq!(m.path.last().map(|q| q.layer), Some(4));
+    }
+
+    fn place(s: &mut Scene, h: usize, area: usize, p: (f32, f32)) {
+        let layer = s.nav.as_ref().unwrap().areas[area].layer;
+        let sp = &mut s.sprites[h];
+        let a = sp.object().anchor;
+        let m = sp.motion.as_deref_mut().unwrap();
+        (m.pos, m.area, m.layer) = (p, Some(area), layer);
+        m.path.clear();
+        m.next = 0;
+        sp.pos = m.feet();
+        sp.origin = (sp.pos.0 - a.0 as i32, sp.pos.1 - a.1 as i32);
     }
 }

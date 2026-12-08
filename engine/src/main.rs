@@ -28,6 +28,7 @@ use rhviewer::ui::assets::menu_text;
 use rhviewer::ui::campaign_map::{self, MapHit, TeamHit};
 use rhviewer::ui::console::{self, Console, ConsoleInput, ConsoleKey};
 use rhviewer::ui::dialogue::{self as dialogue_menu, DialogueButton};
+use rhviewer::ui::leave_prompt;
 use rhviewer::ui::loading::{self, LoadingScreen, LoadingTexture};
 use rhviewer::ui::{Hud, Menu, MenuScreen, MenuSettings, SaveLoadMode, UiAction, UiTextures};
 
@@ -412,7 +413,6 @@ impl<'tc, C> Session<'tc, C> {
         renderer.transparent_shadows = settings.transparent_shadows;
         scene.background_animations = settings.background_animations;
         scene.effect_animations = settings.effect_animations;
-        renderer.set_upscale_mode(settings.upscale_mode)?;
         let mut hud = Hud::new(gd, sys, &scene)?;
         hud.set_view_size(view.0, view.1);
         let focus = args.at.unwrap_or_else(|| {
@@ -530,7 +530,6 @@ impl<'tc, C> Session<'tc, C> {
         renderer.transparent_shadows = settings.transparent_shadows;
         scene.background_animations = settings.background_animations;
         scene.effect_animations = settings.effect_animations;
-        renderer.set_upscale_mode(settings.upscale_mode)?;
         let mut hud = Hud::new(gd, sys, &scene)?;
         hud.set_view_size(view.0, view.1);
         hud.show_minimap = st.show_minimap;
@@ -711,6 +710,22 @@ impl<'tc, C> Session<'tc, C> {
         // (`FUN_0052b070` / `FUN_0052b100` run the menu inline), before `consume_script_ui` turns it into lines.
         self.script.as_ref().is_some_and(|rt| rt.popup().is_some() || !rt.host.dialog_boxes.is_empty())
             || !self.dialog_popups.is_empty()
+            || self.victory_prompt_open()
+    }
+
+    /// The "leave now?" question after a victory is open (`script::host::VictoryGate`).
+    fn victory_prompt_open(&self) -> bool {
+        self.script.as_ref().is_some_and(|rt| rt.host.victory.prompt)
+    }
+
+    /// Answer the "leave now?" question: yes ends the mission as won (next frame), no keeps playing
+    /// with the HUD's leave button.
+    fn answer_victory_prompt(&mut self, yes: bool) {
+        if let Some(rt) = self.script.as_mut() {
+            rt.host.victory.answer(yes);
+        }
+        self.dialog_box = None;
+        self.dialog_press = None;
     }
 
     /// A `ShowDialogBox` dialogue menu (`RHMenuDialogue`) is open: audio ducks while it is.
@@ -954,9 +969,6 @@ impl<'tc, C> Session<'tc, C> {
         self.scene.effect_animations = s.effect_animations;
         self.alpha_fov = s.alpha_fov;
         self.scene.actions.auto_continue_melee = s.auto_continue_melee;
-        if let Err(e) = self.renderer.set_upscale_mode(s.upscale_mode) {
-            eprintln!("warning: upscale mode {:?}: {e:#}", s.upscale_mode);
-        }
     }
 
     fn sync_scene_campaign_money(&mut self) {
@@ -1020,6 +1032,7 @@ impl<'tc, C> Session<'tc, C> {
         // The band's money (`"Money: £%i"`, `FUN_004c8140`): campaign counter 1 plus this mission's
         // takings and thrown purses.
         self.hud.money = self.campaign_money.unwrap_or(0).saturating_add(self.session_purse_delta()).max(0);
+        self.hud.leave_mission = self.script.as_ref().is_some_and(|rt| rt.host.victory.leave_button);
         if self.armed == Some(Order::ThrowPurse) && !purse_ok {
             self.armed = None;
         }
@@ -1074,6 +1087,12 @@ impl<'tc, C> Session<'tc, C> {
                 }
             }
             UiAction::SetCrouch(c) => self.crouch(c),
+            // Leave button after a victory (`0x510a8b`): the same "leave now?" question.
+            UiAction::LeaveMission => {
+                if let Some(rt) = self.script.as_mut() {
+                    rt.host.victory.press_leave();
+                }
+            }
             // Horn (`0x510845`): msg 1 without a hero, slot 0 = every hero's first QuickAction [bin].
             // While planning it only leaves plan mode **[eng]**; planning starts from the top-right
             // `[285]` button (`0x510891`, `UiAction::PlanQuickAction(None)`).
@@ -1256,24 +1275,38 @@ impl<'tc, C> Session<'tc, C> {
         }
         let Some(key) = ConsoleKey::from_keycode(k) else { return true };
         if let ConsoleInput::Execute(line) = self.console.key(key) {
-            let in_hq = flow.in_hq();
-            let mission = flow.mission.clone();
-            let campaign = if flow.in_campaign { flow.campaign.as_mut() } else { None };
-            let mut ctx = console::CheatCtx {
-                scene: &mut self.scene,
-                script: self.script.as_mut(),
-                campaign,
-                mission: mission.as_deref(),
-                in_hq,
-                obstacles: &mut dbg.opts.overlay,
-            };
-            let r = console::execute(&line, &mut ctx);
-            if r.campaign_changed {
-                flow.campaign_dirty = true;
-            }
+            let r = self.run_cheat(&line, flow, dbg);
             self.console.show(&r);
         }
         true
+    }
+
+    /// Run one cheat line on the mission: typed in the console or clicked in Options → Cheats.
+    fn run_cheat(&mut self, line: &str, flow: &mut GameFlow, dbg: &mut Debug) -> console::CheatResult {
+        let in_hq = flow.in_hq();
+        let mission = flow.mission.clone();
+        let campaign = if flow.in_campaign { flow.campaign.as_mut() } else { None };
+        let mut ctx = console::CheatCtx {
+            scene: &mut self.scene,
+            script: self.script.as_mut(),
+            campaign,
+            mission: mission.as_deref(),
+            in_hq,
+            obstacles: &mut dbg.opts.overlay,
+        };
+        let r = console::execute(line, &mut ctx);
+        if r.campaign_changed {
+            flow.campaign_dirty = true;
+        }
+        r
+    }
+
+    /// On/off state of the toggle cheats, for the Cheats screen.
+    fn cheat_toggles(&self, dbg: &Debug) -> Vec<(console::Cheat, bool)> {
+        console::CHEAT_INFO
+            .iter()
+            .filter_map(|i| console::toggle_state(i.cheat, &self.scene, dbg.opts.overlay).map(|on| (i.cheat, on)))
+            .collect()
     }
 
     /// One input event while playing: the HUD first, then the map. Returns actions for the game
@@ -1308,6 +1341,36 @@ impl<'tc, C> Session<'tc, C> {
         view: (u32, u32),
         bindings: &InputBindings,
     ) -> Option<UiAction> {
+        if self.victory_prompt_open() {
+            match *ev {
+                Event::KeyDown { keycode: Some(Keycode::Return | Keycode::KpEnter | Keycode::Y), repeat: false, .. } => {
+                    self.answer_victory_prompt(true)
+                }
+                Event::KeyDown { keycode: Some(Keycode::Escape | Keycode::N), repeat: false, .. } => {
+                    self.answer_victory_prompt(false)
+                }
+                Event::MouseMotion { x, y, .. } => self.dialog_mouse = (x, y),
+                Event::MouseButtonDown { mouse_btn: MouseButton::Left, x, y, .. } => {
+                    self.dialog_mouse = (x, y);
+                    self.dialog_press = self.dialog_box.and_then(|b| leave_prompt::hit(b, x, y)).map(|yes| {
+                        if yes { DialogueButton::SkipLine } else { DialogueButton::End }
+                    });
+                }
+                Event::MouseButtonUp { mouse_btn: MouseButton::Left, x, y, .. } => {
+                    let pressed = self.dialog_press.take().map(|b| b == DialogueButton::SkipLine);
+                    let hit = self.dialog_box.and_then(|b| leave_prompt::hit(b, x, y));
+                    if let Some(yes) = hit.filter(|&h| pressed == Some(h)) {
+                        self.answer_victory_prompt(yes);
+                    }
+                }
+                _ => {}
+            }
+            self.hud.cancel_mouse_press();
+            self.sel.press = None;
+            self.sel.pan_from = None;
+            self.ui_press = false;
+            return None;
+        }
         if self.popup_open() {
             let close_on_click = matches!(
                 ev,
@@ -1400,7 +1463,7 @@ impl<'tc, C> Session<'tc, C> {
         let add = shift_held(mods);
         self.shift_held = add;
         if let Some(a) = self.hud.handle_event(ev, sys) {
-            if a == UiAction::OpenPauseMenu {
+            if matches!(a, UiAction::OpenPauseMenu | UiAction::OpenCampaignMap) {
                 return Some(a);
             }
             self.apply_hud(&a, view, add);
@@ -2044,7 +2107,18 @@ impl<'tc, C> Session<'tc, C> {
         }
         // Script popups belong to the running mission (not under the briefing / result screens).
         if hud {
-            if let Some(id) = self.script.as_ref().and_then(|rt| rt.popup()) {
+            if self.victory_prompt_open() {
+                let mut p = Popups::new();
+                p.push_custom(leave_prompt::question(sys), None, None, u64::MAX);
+                let boxes = tr.draw_popups_reserving(canvas, sys, &p, dialogue_menu::BUTTON_ROW_RESERVE)?;
+                self.dialog_box = boxes.first().map(|&(x, y, w, h)| rhviewer::ui::assets::RectI::new(x, y, w as i32, h as i32));
+                if let Some(b) = self.dialog_box {
+                    let (mx, my) = self.dialog_mouse;
+                    let hover = leave_prompt::hit(b, mx, my);
+                    let pressed = hover.is_some() && self.dialog_press.map(|d| d == DialogueButton::SkipLine) == hover;
+                    leave_prompt::draw(canvas, tex, tr, sys, b, hover, pressed)?;
+                }
+            } else if let Some(id) = self.script.as_ref().and_then(|rt| rt.popup()) {
                 script_popups(id).draw(canvas, tr, sys)?;
             } else if let Some(popup) = self.dialog_popups.front() {
                 let boxes = tr.draw_popups_reserving(canvas, sys, &popup_to_popups(popup), dialogue_menu::BUTTON_ROW_RESERVE)?;
@@ -2293,7 +2367,27 @@ fn run_game(args: &Args, gd: &Gd, bank: &SpriteBank) -> Result<()> {
                     {
                         pending.push(flow.on_ui(&UiAction::LoadSlot(SaveSlot::Quicksave)));
                     } else if let Some(a) = menu.handle_event(&ev, &sys, audio.as_mut()) {
-                        pending.push(flow.on_ui(&a));
+                        if let UiAction::RunCheat(code) = &a {
+                            // Options → Cheats [eng]: the console's code, run on the paused mission.
+                            if let Some(s) = session.as_mut()
+                                && flow.state == State::Paused
+                            {
+                                let r = s.run_cheat(code, &mut flow, &mut dbg);
+                                menu.cheat_status = r.lines.clone();
+                                menu.cheat_toggles = s.cheat_toggles(&dbg);
+                                if r.close {
+                                    // `WINNER`: back to the mission so the victory plays.
+                                    pending.push(flow.on_ui(&UiAction::ResumeGame));
+                                }
+                            }
+                        } else {
+                            pending.push(flow.on_ui(&a));
+                        }
+                    }
+                    if menu.screen == MenuScreen::Cheats
+                        && let Some(s) = session.as_ref()
+                    {
+                        menu.cheat_toggles = s.cheat_toggles(&dbg);
                     }
                 }
                 State::Briefing => {
@@ -2740,6 +2834,8 @@ fn run_game(args: &Args, gd: &Gd, bank: &SpriteBank) -> Result<()> {
                 }
             }
             s.set_campaign_money(&flow);
+            // Sherwood HQ campaign button ("Select mission" / "Select team", `Hud::hq_campaign`).
+            s.hud.hq_campaign = flow.in_hq().then(|| flow.campaign.as_ref().is_some_and(|c| c.chosen.is_some()));
             if flow.state == State::Playing
                 && let Some(rt) = s.script.as_mut()
             {
@@ -2768,7 +2864,7 @@ fn run_game(args: &Args, gd: &Gd, bank: &SpriteBank) -> Result<()> {
                     && s.script.as_mut().is_some_and(|rt| std::mem::take(&mut rt.host.production_report_requested))
                 {
                     flow.open_production_report(State::Playing);
-                } else if let Some(o) = s.outcome().filter(|_| flow.outcome_ready(s.script.as_ref())) {
+                } else if let Some(o) = flow.mission_end(&s.scene, s.script.as_mut()) {
                     eprintln!("mission {:?}: {o:?}", flow.mission);
                     let restored = flow.finish_mission(&mut s.scene, s.script.as_mut(), o);
                     for h in restored {
@@ -3844,27 +3940,26 @@ mod tests {
         settings.alpha_fov = false;
         settings.display_outlines = true;
         settings.auto_continue_melee = false;
-        settings.upscale_mode = rhviewer::render::UpscaleMode::Sharp2x;
 
         let mut s = Session::load(&test_args(), &gd, &bank, &creator, &mut sys, "H01_Lin_VL", (1280, 720), &settings, None).unwrap();
         assert!(!s.renderer.transparent_shadows);
         assert!(!s.alpha_fov);
         assert!(s.renderer.outlines);
         assert!(!s.scene.actions.auto_continue_melee);
-        assert_eq!(s.renderer.upscale_mode(), rhviewer::render::UpscaleMode::Sharp2x);
+        // Texture filtering is fixed to the smooth filter (settings v6).
+        assert_eq!(s.renderer.upscale_mode(), rhviewer::render::UpscaleMode::Linear);
 
         // Live toggle via ApplySettings helper updates all graphics & gameplay options immediately.
         settings.transparent_shadows = true;
         settings.alpha_fov = true;
         settings.display_outlines = false;
         settings.auto_continue_melee = true;
-        settings.upscale_mode = rhviewer::render::UpscaleMode::Nearest;
         s.apply_graphics_settings(&settings);
         assert!(s.renderer.transparent_shadows);
         assert!(s.alpha_fov);
         assert!(!s.renderer.outlines);
         assert!(s.scene.actions.auto_continue_melee);
-        assert_eq!(s.renderer.upscale_mode(), rhviewer::render::UpscaleMode::Nearest);
+        assert_eq!(s.renderer.upscale_mode(), rhviewer::render::UpscaleMode::Linear);
     }
 
     #[test]

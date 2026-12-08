@@ -1150,6 +1150,50 @@ impl Scene {
         )
     }
 
+    /// The AI's `SEEKING-TAKING-NET` (3, 0x70, timer 0x1e = 30) [bin: `FUN_00424d50`]: soldier `i`
+    /// kneels by the netted `victim` and the net comes off (`EVENT-NET-AWAY` 0x1e to the victims) only
+    /// once `ticks` have passed: the kneeling loop repeats until then, the last pass carries the
+    /// release, then he stands up. The kneel animations are **[inf]**.
+    pub fn npc_take_net_off(&mut self, i: usize, victim: usize, ticks: u64) -> bool {
+        let Some(net) = self.net_of(victim) else {
+            return false;
+        };
+        let Some(sp) = self.sprites.get(i) else {
+            return false;
+        };
+        let obj = sp.object();
+        let t = AnimTable::new(obj);
+        let dir = self.actions.npcs.get(&i).map_or(0, |n| n.dir);
+        let len = |a: u16| t.group(obj, a, dir).map_or(0, |g| anim::group_ticks(&obj.groups[g]));
+        if !t.has(ids::KNEEL_DOWN) || !t.has(ids::KNEELING) {
+            self.free_net(net);
+            return true;
+        }
+        let (down, loop_len) = (len(ids::KNEEL_DOWN), len(ids::KNEELING).max(1));
+        let loops = ticks.saturating_sub(down).div_ceil(loop_len).max(1) as usize;
+        let face = Some(victim);
+        let mut acts = vec![NpcAct {
+            anim: ids::KNEEL_DOWN,
+            face,
+            effect: NpcEffect::None,
+        }];
+        for k in 0..loops {
+            acts.push(NpcAct {
+                anim: ids::KNEELING,
+                face,
+                effect: if k + 1 == loops { NpcEffect::FreeNet { net } } else { NpcEffect::None },
+            });
+        }
+        if t.has(ids::KNEEL_UP) {
+            acts.push(NpcAct {
+                anim: ids::KNEEL_UP,
+                face,
+                effect: NpcEffect::None,
+            });
+        }
+        self.npc_queue(i, &acts)
+    }
+
     /// Start of the strangle (order 244): the victim gets element 0x46 `EVENT-STOP`, soldier accept
     /// → speech 6, order 0x60 (anim 96) [bin]: it stands held until the strangle ends.
     pub(crate) fn stop_victim(&mut self, t: usize, h: usize) {

@@ -1590,7 +1590,10 @@ impl Ai {
         let me_sprite = self.npcs[i].sprite;
         let mut best: Option<(f32, usize)> = None;
         for (&b, bn) in &scene.actions.npcs {
-            if b == me_sprite || !bn.down() || bn.carried_by.is_some() || scene.sprites[b].hidden || self.npcs[i].known.contains(&b) {
+            // A comrade under a net counts as a body (`FUN_0044a750` tests the human's net counter
+            // `+0x23c` after the sighting) [bin].
+            let netted = bn.netted.is_some() && !bn.down();
+            if b == me_sprite || !(bn.down() || netted) || bn.carried_by.is_some() || scene.sprites[b].hidden || self.npcs[i].known.contains(&b) {
                 continue;
             }
             let score = self.visibility(scene, i, b);
@@ -1675,35 +1678,12 @@ impl Ai {
     /// - Ale (`FUN_00434710`, main states 0..3): speech 0x21, face it, (2, 0x35 ALE-REACTIONTIME),
     ///   timer 60 [bin].
     /// - Coin: (2, 0x29 MONEY-REACTIONTIME) [bin]; timer 20 **[inf]**.
-    /// - Netted comrade: (3, 0x6f SEEKING-NET), run there [bin: the substates; the trigger is **[inf]**].
+    /// - A netted comrade is noticed like a body ([`Self::perceive_bodies`]): `BODY-REACTIONTIME`, then
+    ///   `FUN_0044a750` sees the net counter `+0x23c` and calls `FUN_0044a830`: (3, 0x6f SEEKING-NET),
+    ///   run to the nearest netted human [bin].
     fn perceive_items(&mut self, scene: &mut Scene, i: usize, tick: u64) {
         let n = &self.npcs[i];
         if !(tick + i as u64).is_multiple_of(4) || n.role != Role::Guard || n.main >= ATTACKING || n.body.is_some() {
-            return;
-        }
-        let me_sprite = n.sprite;
-        let mut nets: Vec<usize> = scene
-            .actions
-            .npcs
-            .iter()
-            .filter(|(b, bn)| **b != me_sprite && bn.netted.is_some() && !bn.down())
-            .map(|(&b, _)| b)
-            .collect();
-        nets.sort_unstable();
-        for b in nets {
-            if self.npcs[i].known.contains(&b) || self.visibility(scene, i, b) <= 0.0 {
-                continue;
-            }
-            let bp = scene.feet_of(b);
-            self.halt(scene, i);
-            self.face_point(scene, i, bp);
-            let n = &mut self.npcs[i];
-            (n.body, n.last_seen, n.noise, n.head) = (Some(b), bp, false, 0.0);
-            n.known.push(b);
-            self.set(i, SEEKING, sub::SEEKING_NET, u64::MAX);
-            if !self.go(scene, i, bp, true) {
-                self.npcs[i].goal = None;
-            }
             return;
         }
         for (kind, sprite, pos) in scene.seen_items() {
@@ -1811,7 +1791,16 @@ impl Ai {
             }
             // After drinking (or ALE-AWAY): the next seen ale, else resume [bin]; perception finds
             // the next one again **[inf]**.
-            sub::DRINKING_ALE | sub::ALE_AWAY | sub::TAKING_MONEY | sub::TAKING_NET => {
+            // `SEEKING-TAKING-NET` ends once the net is off and the rescuer is back on his feet.
+            sub::TAKING_NET => {
+                if timed_out && !scene.npc_busy(si) {
+                    if let Some(b) = obj.filter(|&b| scene.net_of(b).is_none()) {
+                        self.forget_known(b);
+                    }
+                    self.resume(scene, i);
+                }
+            }
+            sub::DRINKING_ALE | sub::ALE_AWAY | sub::TAKING_MONEY => {
                 if timed_out {
                     self.resume(scene, i);
                 }
@@ -1829,11 +1818,10 @@ impl Ai {
                         // Could not get there.
                         self.resume(scene, i);
                     } else {
-                        scene.npc_free_net(si, b);
-                        if scene.net_of(b).is_none() {
-                            self.forget_known(b);
-                        }
-                        self.set(i, SEEKING, sub::TAKING_NET, tick + crate::actions::items::NET_FREE_TICKS);
+                        // (3, 0x70 SEEKING-TAKING-NET), timer 0x1e: the net comes off when it ends [bin].
+                        let ticks = crate::actions::items::NET_FREE_TICKS;
+                        scene.npc_take_net_off(si, b, ticks);
+                        self.set(i, SEEKING, sub::TAKING_NET, tick + ticks);
                     }
                 }
             }
@@ -2036,7 +2024,15 @@ impl Ai {
                 }
             }
             sub::BODY_REACTIONTIME => {
-                if timed_out {
+                if timed_out && let Some(b) = self.npcs[i].body.filter(|&b| scene.net_of(b).is_some()) {
+                    // `FUN_0044a750`: a netted "body" (net counter `+0x23c != 0`) → `FUN_0044a830`
+                    // (3, 0x6f SEEKING-NET) toward it [bin].
+                    let bp = scene.feet_of(b);
+                    self.set(i, SEEKING, sub::SEEKING_NET, u64::MAX);
+                    if !self.go(scene, i, bp, true) {
+                        self.npcs[i].goal = None;
+                    }
+                } else if timed_out {
                     let at = self.npcs[i].last_seen;
                     self.set(i, SEEKING, sub::SEEKING_BODY, u64::MAX);
                     if !self.go(scene, i, at, true) {

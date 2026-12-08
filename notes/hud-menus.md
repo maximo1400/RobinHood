@@ -58,6 +58,16 @@ Mapped in `Game.exe` (`0x492300..0x492b00`) and verified pixel-by-pixel against 
   centred while `reveal.popped`; the minimap toggle button cancels the pop-up; the queue (`entries`, `timer`,
   `popped`) is saved in `.rhsav` v12 (`SessionState::minimap_reveal`, `save::tests::minimap_reveal_queue_round_trip`);
   the minimap opens without the `0x124` animation **[eng]**.
+- **HQ campaign button (round 39)** **[bin]**: `BTTN 0xfb` is `hud+0x22b0` (ctor `0x50d2b3`, tooltip `0x129` =
+  `[297]` "Select mission"); a click (`0x510cc8`) runs `FUN_0050e880`, which builds the campaign map `FUN_00525de0`.
+  It shares its rect with `hud+0x21e4` = `BTTN 0xf1` (`0x50d107`, `[299]` "Select team", click `FUN_00578d80(0,
+  1000)` = script message 1000). `0x514424` shows `+0x21e4` when a mission is chosen (`campaign+0x17c != 0`) and
+  `+0x22b0` otherwise. The engine had used `0xfb` as its minimap toggle, so in Sherwood the "next mission" button
+  toggled the minimap. Now `Hud::hq_campaign` (set from `GameFlow::in_hq` / `Campaign::chosen`) shows
+  `HudBtnId::Campaign` (`0xfb` / `0xf1`) in that slot in the HQ → `UiAction::OpenCampaignMap` →
+  `GameFlow::open_map`. Outside the HQ the slot keeps the engine's minimap toggle **[eng]**. Test
+  `ui::hud::tests::hq_campaign_button_opens_the_map_not_the_minimap`. **[open]** The engine's `BTN_SELECT_ALL` is
+  also `0xf1`, while `campaign.md` puts Select All at `BTTN 0xf0`.
 - **Minimap placement & projection** **[inf]**: Top-right at `(W - mw - 16, 66)` — sits cleanly below the top-right buttons and clear of centered `Popups` (`496 px` wide, `x <= 760` at `1024×768`). World `(0..map_w, 0..map_h)` is mapped into the inner scroll area inset by `(14, 12, mw - 28, mh - 24)` to avoid plotting hero/soldier blips or the yellow camera rectangle onto the rolled parchment border. Left click/drag inside the minimap emits `UiAction::MoveCamera(wx, wy)`.
 - **HUD Action Buttons** **[inf]** (`DEFAULT.RES` native sizes):
   - Bottom-left: `0x02` (`43×45`, Crouch, tooltip `0xf443b[283]`) at `(18, H - 104)`, `0x03` (`43×62`, Stand, `[284]`) at `(64, H - 112)`, `0xf1` (`74×60`, Select all, `[294]`) at `(114, H - 68)`.
@@ -103,7 +113,7 @@ Rendered with each entry's `(hot_x, hot_y)` offset anchored at `mouse_pos` and f
 - **Pause Menu (`MenuScreen::Pause`)**: Dark scrim over the live HUD/scene with centered `PIC 0x93` (`496×463`) scroll and `PIC 0x11b` (`422×3`) divider. Buttons (`BTTN 0xbe`): `[9]` `"Continue"`, `[10]` `"Load"`, `[11]` `"Save"`, `[12]` `"Options"`, `[13]` `"Restart"`, `[14]` `"Quit"`.
 - **Options Menu (`MenuScreen::Options`)**: Standalone renders over `PIC 0xba` (`1024×512` Sherwood Forest backdrop stretched to viewport); Pause-originated renders dimmed over Pause. Uses vertical 3-sliced `PIC 0xa2` (`496 px` wide, stretched to `568 px` tall). Engine layout (R35, review R33 L2): the panel is `520×568` (`OPT_*` constants in `ui/menu.rs`), fits the `800×600` minimum window, and puts the six graphics toggles in two columns of three **[eng]**.
   - Volume sliders (`SLID 0xc9`, `mask = 0x3f`): `s0` (`25×21`) left bracket, `s2` (`25×21`) right bracket, `s4` (`23×1`) wooden track rail (drawn 5px high between brackets), `s3` (`23×22`) normal knob, `s5` (`23×21`) active/hovered knob. Strings: `[56]` `"FX volume"`, `[58]` `"Music volume"`, `[57]` `"Dialogue volume"`.
-  - Graphics checkboxes (`RDO 0xd3`, `44×47`, `mask = 0x7e`): `s2`/`s5` unchecked (normal/hover), `s3`/`s4` checked (normal/hover), `s1` disabled. Strings: `[48]` `"Transparent shadows"` (`SceneRenderer::transparent_shadows` / `DrawOptions::transparent_shadows`), `[47]` `"Alpha field of vision"` (`ai::overlay::draw_with_alpha`), `[168]` `"Display outlines"` (`SceneRenderer::outlines`), `[50]` `"Background animations"` / `[49]` `"Effect animations"` (`Scene::background_animations` / `effect_animations`, settings v5, see `notes/rendering.md`), plus `"Auto-continue melee"` (`Actions::auto_continue_melee`, default `true`). Filtering row (`UpscaleMode`): `"Nearest"`, `"Smooth"` (`Linear`, default), `"Sharp 2x"` (`Sharp2x`), applied live via `SceneRenderer::set_upscale_mode`. All options persist in `settings.toml` and apply live at startup, mission load, and `Command::ApplySettings`.
+  - Graphics checkboxes (`RDO 0xd3`, `44×47`, `mask = 0x7e`): `s2`/`s5` unchecked (normal/hover), `s3`/`s4` checked (normal/hover), `s1` disabled. Strings: `[48]` `"Transparent shadows"` (`SceneRenderer::transparent_shadows` / `DrawOptions::transparent_shadows`), `[47]` `"Alpha field of vision"` (`ai::overlay::draw_with_alpha`), `[168]` `"Display outlines"` (`SceneRenderer::outlines`), `[50]` `"Background animations"` / `[49]` `"Effect animations"` (`Scene::background_animations` / `effect_animations`, settings v5, see `notes/rendering.md`), plus `"Auto-continue melee"` (`Actions::auto_continue_melee`, default `true`). The texture-filtering row was removed after playtest (the three modes looked alike): the renderer always uses `UpscaleMode::Linear` (smooth), settings v6 no longer write `upscale_mode` and ignore it in older files **[eng]**. Its row now holds a `Cheats...` button (enabled only from the pause menu, i.e. in a mission) that opens `MenuScreen::Cheats` (§7) **[eng]**. All options persist in `settings.toml` and apply live at startup, mission load, and `Command::ApplySettings`.
   - Difficulty presets (`[34]` `"Easy"`, `[35]` `"Medium"`, `[36]` `"Hard"`) and actions (`[15]` `"OK"`, `[16]` `"Cancel"`).
 - **Purse availability (`FUN_00456d20`)**: In campaign missions, Robin's purse (`Order::ThrowPurse`, item `4`) is disabled visually and refused on click/hotkey whenever `campaign.money + session_purse_delta < 50`, matching `FUN_00456d20` (`0x456d7f`: `[campaign+0x98] < 0x32`; also `FUN_0048fa30` at `0x4900c0` disables the slot button at creation when `FUN_00452030(1) < 0x32`), while standalone (`!in_campaign`) missions keep it unrestricted **[bin]**.
 - **Hero slot strip (`RHWidgetPortrait`, round 35)**: each portrait owns its own row of slot buttons, built by `FUN_0048fa30` for `profile+0x48/+0x4c/+0x50` **[bin]**:
@@ -114,7 +124,7 @@ Rendered with each entry's `(hot_x, hot_y)` offset anchored at `mouse_pos` and f
 - **Esc order** **[inf]**: cancel an armed action → close the pathing (`show_walk_overlay`) and enemy-vision (`show_enemy_fov`) overlays → deselect → pause menu.
 - **Options help line** **[inf]**: while the mouse is over a toggle row (label or wax seal), a difficulty / filtering / key-set button or a volume slider, a one-line explanation (`menu.rs::option_help`) is shown at the foot of the Options scroll (`py + 538` of the 568 px panel, wrapped to 2 lines; OK / Shortcuts / Cancel at `py + 494`). Difficulty texts follow the victory-recruit formula in `notes/campaign.md` (`+0x64/+0x66`), the only use of difficulty found so far.
 - **Cursor target picking (`game::pick_character`)** **[bin, round 29]**: `FUN_005b9e30` is pixel-exact; a candidate (hero or NPC, not carried or hidden) is hit when the pixel under the cursor in its drawn frame is neither transparent nor the shadow tint (`game +0x4aa6`), which counts only for a blipped element (`+8`). Engine: `SpriteBank::pixel` + `Scene::sprite_placement_at` in `game::on_body`; the old body boxes (standing `|dx| ≤ 14`, `−64 ≤ dy ≤ 6`; lying `|dx| ≤ 32`, `−26 ≤ dy ≤ 8`) are only a fallback without the sprite bank **[inf]**. Test `cursor_pick_is_pixel_exact`. The highest tier wins — 3: standing hostile NPCs and standing heroes, 2: other standing NPCs, 1: bodies — then the front-most (`sort_y`). `context_cursor` and the main.rs left/right-click and sword-drag paths use `pick_hero` / `pick_npc`, so a corpse lying on or in front of a live enemy no longer takes the attack cursor.
-- **Debug overlays** **[inf]**: the Tab overlay draws walk areas (reachability-tinted) and one line per pair of areas joined by any `nav.links` entry, between area anchors (`render.rs::area_anchor`: box centre if inside, else the nearest inside waypoint), plus short link segments / door markers; the full corner visibility graph is no longer drawn. In the enemy-vision overlay (`ai/overlay.rs`) dead NPCs are labelled `DEAD` instead of `main SUBSTATE`.
+- **Debug overlays** **[eng]**: the Tab overlay draws walk areas (reachability-tinted), obstacle holes, and the transitions themselves (short link segments between the two ends, door markers, one-way arrows; doors green/red, jumps yellow, stairs/ladders/walls cyan). The white area-anchor lines (one per pair of linked areas) and the corner visibility graph are no longer drawn (playtest: too many lines). In the enemy-vision overlay (`ai/overlay.rs`) dead / knocked-out / tied NPCs are labelled `DEAD` / `KO` / `TIED` instead of `main SUBSTATE`, and **no sight cone is drawn** for an NPC that is dead, knocked out, tied, carried (`Scene::npc_disabled`) or in a `SUBSTATE-SLEEPING-*` state (main 0, sub 1..=4) (`ai::overlay::cone_suppressed`). In Game.exe such NPCs run no perception (the sight-cone routine `FUN_00486fa0` is only reached from the active AI tick at `0x48aa2c`) **[inf: the original cone renderer was not traced]**.
 - **Mission Select (`MenuScreen::MissionSelect`)**: Scans all 39 `DATA/Levels/*.rhm` files, pairs each with [`mission_to_red_code`] and `BriefingRecord.title_text_id` (`[0]` title, `[1]` subtitle, `[2]` paragraph), displays a scrollable `NPTF 0xbf` list with `0xb8`/`0xb9` arrows beside `PIC 0x7b` (`629×480`) campaign map, and starts the selected mission via `UiAction::StartMission(stem)` on `[323]` `"Play this mission"`.
 - **Menu SFX (`Audio::play_menu_sfx`)**: hover `42`, button click/toggle `2`, confirm/back `11`, slider drag/mission row pick `20`.
 - **Loading screen (`RHloadingscreen.cpp` `0x5229a0..0x5239ab`, `ui/loading.rs`)**:
@@ -181,13 +191,27 @@ Decoded from `Game.exe` (round 31). Tags: **[bin]** read in the binary, **[inf]*
 | `BINGO` | `FULLHOUSE` `0x45f050` | Every PC (`FUN_0057aa20`): all 3 action slots set to **999** (`FUN_0049f640`) | `Ammunition !` |
 
 - **The printed guide's `timeless` ("Stop time") does not exist** in Game.exe 1.1 (build 80557): no such string, in any
-  case or encoding. Its place in the retail table (2nd) holds `EINSTEIN`. The engine, like the original, does nothing
-  for `timeless`.
+  case or encoding. Its place in the retail table (2nd) holds `EINSTEIN`.
+- **Engine extras** **[eng]** (`ENGINE_CODES`, matched after the retail table, also Tab-completed):
+
+| Code | Effect | Console text |
+|---|---|---|
+| `TIMELESS` | Toggles `Scene::timeless`: `Scene::step` skips the NPC AI, holds every non-hero mover in place and slides each knocked-out NPC's wake-up tick, so the guards and civilians stand still while the heroes act. Scripts, arrows in flight, carts and the heroes run on. Not saved | `Time stands still !` / `Time flows again.` |
+| `UNLOCK` | `PatchSystem::unlock_all`: clears every lock flag (`+0x8c..+0x8f`) of every `FARM` gate/door through `set_gate_flag` (which re-activates the nav door), clears the alternate flags a patch toggle would swap in, and any stray locked nav door. A script may lock a door again later | `N locked doors opened !` |
+
+- **Options → Cheats** **[eng]** (`MenuScreen::Cheats`): from the in-mission Options, `Cheats...` lists every code
+  (`ui::console::CHEAT_INFO`) as a button with a short description; toggles (`PAM`, `EINSTEIN`, `TIMELESS`) show
+  `ON` / `OFF` (`console::toggle_state`). A click emits `UiAction::RunCheat(code)`, which `main.rs` runs on the paused
+  mission through the same `Session::run_cheat` as the console; the console's answer is shown at the foot of the
+  scroll, and `WINNER` resumes the game so the victory plays. Cheats apply at once (Options' Cancel does not undo them).
+  OK / Escape go back to Options with its unconfirmed edits kept. `F11` still opens the console.
 - **Save/load** **[bin]**: `PAM` (`DAT_006c07de`) and `IMMUNITY` (`+0x496`) are saved by the original. Engine `.rhsav`
   v16 saves `Ai::stupid_melee` after the radio state and `Actions::invulnerable` after the disguises. Clovers, money,
   recruits and ammunition are ordinary saved state. `EINSTEIN` is a display toggle and is not saved.
 - **Tests**: `ui::console::tests` covers the tokenizer and table, the argument parsing, the keys and history, every code
-  on real missions (`H01_Lin_VL`, `S02_Lei_MP`, Sherwood), unblip, and the save round trip. `ai::tests::pam_cheat_stops_guard_strikes`
+  on real missions (`H01_Lin_VL`, `S02_Lei_MP`, Sherwood), unblip, the save round trip, `TIMELESS`
+  (`timeless_freezes_everyone_but_the_heroes`) and `UNLOCK` (`unlock_opens_every_locked_door`);
+  `ui::menu::tests::options_cheats_screen_lists_every_code` covers the Cheats screen. `ai::tests::pam_cheat_stops_guard_strikes`
   checks that a guard in contact strikes normally but never with `PAM`.
 
 ## 6. Open Questions

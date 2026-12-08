@@ -332,6 +332,34 @@ Tags: **[obs]** observed in Game.exe or game files, **[inf]** inferred, **[unk]*
     `save::tests::beggar_payment_round_trip`, `ui::hud::tests::minimap_reveal_queue_timing`.
     **Not done** **[unk/impl]**: the minimap reveal queue is UI state and is not saved (the original
     serializes it, `FUN_00549650`).
+- **Scroll visibility & pickup (playtest round 39)** **[bin]**:
+  - `FUN_004ba7e0` sets the scroll's drawn flag `+0x8c` only for status `+0x164` 1 (revealed) or 3 (taken, left on the
+    map); 0 (unrevealed) and 2 (carried by an NPC / taken off the map) are not drawn. The filter `0x4ba470` (vtable
+    `0x678898 +0x18`) likewise admits only status 1 / 3. The ctor `FUN_004b9b70` starts at status 0. The SKRO loader
+    `FUN_004ba030` calls `FUN_004ba7a0(1)` only when the record's `flag` byte is set (H01 7/15, H04 0/14, Sherwood
+    14/23, EmbTut 5/6). So in beggar missions the info scrolls are **not on the map until a beggar reveals them**
+    (`FUN_00471090` → `FUN_004ba5d0` → status 1) or the script calls `SetScrollStatus`. Before this round the engine
+    drew every scroll from the start. Engine: `world::scrolls::status_shown`, initial status from `flag`, and
+    `set_status` / `set_taken` hide or show the sprite. The script mirror (`Entity::scroll_status`) starts at 1 for
+    flagged scrolls.
+  - Paying a beggar again is **faithful**: neither the cursor `FUN_00470f70` nor the action `FUN_00470e50` tests the
+    payment count. Each payment reveals list `+0x700[paid]` (H01 actor 6: one scroll per payment, 12 → 11 → 10 → 9 →
+    13). After ten payments the beggar only barks `0x66`. It looked broken because nothing visibly appeared: every
+    scroll was already drawn.
+  - Pickup: the scroll action is the generic target action `FUN_004b26a0` (vtable `+0x20`). It checks the scroll's
+    point on its layer `+0xde` (`FUN_004f5890`), then element 0x15 walks the hero onto the scroll's own point
+    (`+0x24`, area `+0xe0` from the record's `area` via `level+0x4064`, layer `+0xde`). Reach is 6 standing, 16
+    crouched (`posture == 10`). Element 0x54 then takes it. The engine had used a 48 px ground distance on any
+    layer, so a hero under a Sherwood treehouse deck read its scroll from the ground. Engine:
+    `ScrollSystem::{approach, approach_of, in_reach}` and `Scene::scroll_approaches`. A moved scroll (NPC drop) has
+    no walk point and keeps the 48 px rule, on the scroll's layer only **[eng]**.
+  - A walk to a scroll or a `BOOM` target no longer drops when the hero is hidden inside a building door on the way
+    (Sherwood huts between the treehouses and the ground). Only a hidden hero who has stopped cancels it **[eng]**.
+  - The Sherwood production report (`Production_Rapport`, area 27, layer 1) is reachable only by PPPP jump link 12
+    (a hop), so only jump-skilled heroes (Robin, Will) can take it [data].
+  - Tests: `world::tests::{scrolls_start_hidden_unless_flagged, platform_scroll_needs_the_platform,
+    sherwood_heroes_reach_scrolls_through_huts}`; `world::beggars::tests::h01_player_pays_beggar` checks that scroll
+    12 appears only once paid.
 - **Silver Arrow (H07_Not_MK) start** **[obs]**: `InitializePCs` does `SetInvisible(Robin 282, 1)` (#180,
   `FUN_00579760` "HollowMan": human `+0x23e`) and `SetPosture(Robin, 100)` (`FUN_005763e0` case 100:
   `FUN_0046bcf0(0x17, 0)` + element 0xf). The engine stores `Entity::invisible`/`posture` but AI perception reads
@@ -350,6 +378,27 @@ Tags: **[obs]** observed in Game.exe or game files, **[inf]** inferred, **[unk]*
   and the soldiers stayed AI-locked from msg 4 (they ignore Robin). `RecordPlayDialog` showed hint popups instead of the
   `.red` dialogues. Test: `script::tests::h07_silver_arrow_contest_dialogue_and_sheriff_duel` (real bow shot, sword
   duel, Sheriff alive, phase 5, dialogues 0 and 2, soldier 146 unlocked).
+  **Playtest "I shoot, the soldiers start looking for Robin, the objective doesn't advance, shield soldiers kill me"
+  (round 39)**:
+  - [eng, fixed] `launch_arrow` emitted an engine-only `Bowstring` noise (radius 60). Game.exe has no bow-release
+    noise (none of the `0x48cca0` / `0x48ce80` call sites is in `FUN_0047bb60`) **[bin]**. It made the contest
+    guard 143 (`SDLN Guard B02`) by the butts walk a seek point onto Robin after the shot.
+  - [obs] The contest itself works through the session loop. A shot from the start spot hits `Target_concours_01`
+    (Robin's archery 100 → no scatter) → phase 2 → phase 3 about 460 ticks later.
+  - [obs] Shield guard 161 (`SDHL Guard A02`, battlement path 44) is not in `LockAllSoldierAI`. When the disguise
+    drops at msg 5, he joins the Sheriff against Robin. Robin dies in about 140 ticks unless the player fights.
+    Answered with sword orders, the duel is won (phase 5). This is script data, unchanged.
+  - **[eng, fixed] Marian's balcony was unreachable.** `DIalogMarianne` (msg 22) lies on area 53 (layer 6, north-west
+    tower). Its only way in is building 56 (door 93 from the battlement area 46, door 94 onto the balcony). Both
+    doors' inner sides (flat 0, layer 0) lie off the walk mesh, so the nav dropped them. The house areas 53–59 were
+    an island, and after the duel the unlocked guards (147, 153, 161) killed a Robin who could not reach Marian. See
+    `notes/movement.md` (building interiors).
+  - [eng, fixed] Building door 68 (building 41: tower stairs from the battlement down to the courtyard, walk areas on
+    both sides) hid the hero (`climb.inside`) for good after crossing. He is now shown again on landing.
+  - Test: `script::tests::h07_silver_arrow_won_with_player_orders`. Player orders only, through `step_scene` +
+    `tick`. One shot, then sword orders in the duel, then a run to Marian through building 56, then Robin and
+    Marian run to `Zone_de_sortie_sud`, giving a victory. It also checks that the shot makes no noise. Running
+    instead to the far `Zone_sortie_nord` through the alerted town (about 30 soldiers converge) loses both heroes.
 
 ---
 

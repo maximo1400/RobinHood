@@ -84,6 +84,26 @@ Seeing a human, `FUN_00489680` **[C]**:
 - Target point height (WP-8, **[bin]**): z+45 standing (riders z+60), z+25 crouched, z+2 lying, z+85 on Little John's hands — target vfunc `+0x30` = `0x478960`.
 - Bushes (`Scene::is_in_bush`) **[inf]**: a crouched hero inside a `HIRN/BUSH` spot is hidden beyond 20 px unless already in close melee (`ATTACKING` within 60 px); a standing/walking hero in a bush gets ×0.25 visibility beyond 40 px.
 - Dynamic sight obstacles (`Ai::visibility`) **[D/I]**: static `WOAW` prisms are filtered by toggled patches (`world.patches.is_obstacle_enabled`), and moving carts contribute their translated `WOAW` prisms (`world.carts.sight_obstacles()`), matching `Scene::active_sight_obstacles`.
+- **Doors and sight (round 39, playtest "this door is see-through")** [bin]: Game.exe has no door test in
+  its sight path. `FUN_004eff80(…, 2)` gathers only WOAW obstacles (`FUN_004eef30` grid cells →
+  `FUN_004ee770`: `flags & mode == mode` and the `+8` enabled byte) plus moving carts (`FUN_004eea50`);
+  FARM doors are never consulted. A door changes sight only through its owning patch, which toggles
+  WOAW `+8` bytes (`FUN_0054fe50`: list `+0x6c` = `!active`, list `+0x90` = `active`; engine
+  `PatchSystem::recompute_masks_and_obstacles`, unchanged). The one door-related rule is the
+  **building interior**: FARM building objects (`FUN_0057e4d0`, kind != 0) are area objects with
+  `+0x30 = 0x2003` (bit 13 = "building", the only writer; plain STAT areas are `3 | 0x40`); a
+  character inside one has sprite `+0xe0` = the building. `FUN_00489680` `0x489710..0x489756`: an
+  observer inside a building scores a target 0.5 only when the target is in the same building (no
+  LOS, not `vfunc +0x48`, not `+0x1ce`, not `FUN_0046e960`), else 0; an observer outside scores 0 for
+  a target inside a building (`0x48979b..0x4897a4`). `FUN_0048a130` (same pair of tests) and script
+  `IsActorInBuilding` (`0x577cf0`, native 98) read the same bit. Engine: characters crossing a
+  building are hidden (`climb.inside`), so outside guards never see them and NPCs inside neither see
+  nor hear (`Ai::step`) **[eng: the 0.5 same-building score is not modelled]**.
+  Data (all 39 missions, round-39 probe, LOS between each door's two approach points at eye height
+  45 with the initial patch states): of 425 on-map door links (kind 0), 338 have clear LOS and 72 are
+  blocked by WOAW; only 5 are a narrow gap in an otherwise blocking WOAW wall (lines 30 px to either
+  side blocked). So a guard seeing through a doorway with no sight prism is Game.exe behaviour, and
+  `perception.rs` was left unchanged.
 
 ### 3D model and occlusion
 
@@ -394,6 +414,15 @@ Round 12 re-check of the whole chain against Game.exe (all **[C]** unless marked
 - **EVENT-APPLE 0x1c** **[C]**: soldier dispatcher `FUN_0042e450`. Unless flag `+0x268` is set, it stores the thrower's position at AI `+0xd0` and sets main state 2 (WONDERING).
   - Engine: `HeardKind::Apple` goes only to the guard hit. If main < ATTACKING, it gives (WONDERING, WATCHING 0x1d, 50 ticks), facing the thrower **[sub/ticks inf]**.
 - **Purse** **[C]** noise type 9 (radius 200).
+  - **Round 39 (playtest "a soldier thought my purse was an arrow")** [C]: this is Game.exe behaviour.
+    The hearing handler `FUN_00433830` treats noise types 1 (net landing `0x4b0a75`), 2 (arrow impact
+    `0x4b82c7`) and 9 (purse landing `0x4b941f`) in one branch: (2, 0x1d WONDERING-WATCHING), face
+    the noise, 50 ticks, speech `SD_WHAT` 28. The purse posts no arrow event: `EVENT-GET-ARROW` 0x20 is
+    only posted by a flying arrow that hits a human (`0x4a69d9`), and the purse is no `EVENT-APPLE`
+    hit either. The lure comes second: the 5 coins (object type 8) seen afterwards give (2, 0x29
+    MONEY-REACTIONTIME) → APPROACHING-MONEY → TAKING-MONEY. Engine trace (H02, AI on, purse 80 px
+    from an on-post guard): ONPOST → WONDERING-WATCHING (t+41) → MONEY-REACTIONTIME → APPROACHING →
+    TAKING, once per coin. No engine change.
   - Engine: guards in earshot whose main ≤ WONDERING get (WONDERING, 0x1d, 50). On timeout they walk to the point (SEEKPOINT) **[inf]**.
 - **Whistle** **[C]** noise type 10 (radius 400).
   - Engine: guards in earshot whose main < ATTACKING get (SEEKING, SEEKING_JUST_WATCHING 0x52, 60), then walk to the point **[inf]**.
@@ -422,6 +451,16 @@ Code: `ai/mod.rs` `perceive_items` / `behave_items`; `actions/items.rs`.
 - **Coins** (object type 8) and the **purse** (type 7) **[C]**: → (2, 0x29 MONEY-REACTIONTIME). Pick-up is case 0x7e: purse = value × 10, coin = 10.
   - Engine: coins only (the landing purse turns into its 5 coins). (2, 0x29), 20 ticks **[inf]** → (2, 0x2a APPROACHING-MONEY) walk → verify ground distance ≤ 40 px (`CONTACT`; else resume) → `npc_take_coin` (+10 money, clears sprite from `known`) → (2, 0x2c TAKING-MONEY), 20 ticks → resume **[inf: timers, no pick-up anim]**.
 - **Net** **[C]**: a caught soldier gets AI message 0x1d EVENT-NET → (2, 0x3a WONDERING-UNDER-NET), view mode 0 (off, `0x410bde`); base AI pre-filter (`0x4109b7`) drops all AI events except `0x0f` (`LOSE-CONSCIOUSNESS`) and `0x1e` (`EVENT-NET-AWAY`). Comrades free him through (3, 0x6f SEEKING-NET), (3, 0x70 SEEKING-TAKING-NET, timer 0x1e = 30), then `EVENT-NET-AWAY` 0x1e (`0x42d930` → view mode 1, `(2, 0x1e WONDERING-LOOKING-1)`, timer 30).
+  - **Rescue trigger (round 39)** [bin]: a netted human is noticed like a body. `FUN_0044a750` (body
+    reaction) tests the body's net counter `human+0x23c` (incremented per catch by `FUN_004b0e50`
+    `0x4b1142`): non-zero → `FUN_0044a830`: nearest netted human of the catch list (`FUN_004857b0`),
+    (3, 0x6f SEEKING-NET), walk there (`FUN_00412cf0`), else (3, 0x6e SEEKING-BODY). `FUN_00424d50`
+    `0x427b4b` re-enters `FUN_0044a830` on `EVENT-DONE` while the counter is set. Engine: netted,
+    standing NPCs join `Ai::perceive_bodies` (body meter, `EVENT-SEESBODY` filter, 20-tick
+    BODY-REACTIONTIME), which then goes to SEEKING-NET; on arrival `Scene::npc_take_net_off` kneels for
+    the 30-tick SEEKING-TAKING-NET and the net comes off at its end (was: any glimpse every 4 ticks,
+    net off at the kneel key frame ~12 ticks after arrival, so a guard with a partner was freed
+    within ~25 ticks and the playtester saw "the net catches nothing and disappears").
   - Engine: the victim is held by the combat lock in (2, 0x3a) (blind in `visibility` and overlay, ignores `st.hits`) until freed. A guard (main < ATTACKING) that sees a netted comrade runs to him (3, 0x6f) **[inf: the trigger]**, kneels (anims 158/159/160) and takes the net off at the key frame (`NpcEffect::FreeNet`), then (3, 0x70) for 30 ticks and resume. The freed victim gets (2, WATCHING 0x1d), 50 ticks, is cleared from guards' `known` lists (so re-netting is noticed), and then resumes **[inf]**.
 - **Wasps** **[C]**:
   - Sting (`0x4a2590` case `0x89`) posts AI message `0x1a` (`EVENT-WASP`). Base AI pre-filter (`0x410ab3` → `0x410b74..0x410bc6`) clears AI state (`0x410600`), cancels timer 7 (`0x419fb0`), sets `(2 WONDERING, 0x24 SUBSTATE-WONDERING-WASP-IN-ARMOUR)`, and turns sight off (`FUN_00486f30(0)`).

@@ -113,6 +113,12 @@ pub struct ScriptRuntime {
     /// (location index, class) of script sectors with a class.
     zones: Vec<(usize, usize)>,
     occupancy: Vec<BTreeSet<usize>>,
+    /// Entities hidden inside a building (`climb.inside`), refreshed from the scene every tick: they
+    /// are in no script sector, so a building interior drawn over a zone (H07's tower behind
+    /// `DIalogMarianne`) does not fire `EnterZone` **[inf: Game.exe puts the actor at the door's
+    /// inner point `+0x18`, off every walk area (`FUN_00469300`); the sector test `FUN_0057fcc0`
+    /// was not traced for it]**.
+    in_building: BTreeSet<usize>,
     /// Script class of RAIL waypoints with a script name (`<path>__<wp>___<id>`): (path, waypoint) → class.
     pub(crate) waypoints: HashMap<(usize, usize), usize>,
     popup_shown: Option<(u64, u64)>,
@@ -247,6 +253,7 @@ impl ScriptRuntime {
             entity_class,
             zones,
             occupancy,
+            in_building: BTreeSet::new(),
             waypoints,
             popup_shown: None,
             started: false,
@@ -396,7 +403,7 @@ impl ScriptRuntime {
             .entities
             .iter()
             .enumerate()
-            .filter(|(_, e)| e.kind.is_character() && e.present() && loc.contains(e.pos))
+            .filter(|&(i, e)| e.kind.is_character() && e.present() && !self.in_building.contains(&i) && loc.contains(e.pos))
             .map(|(i, _)| i)
             .collect()
     }
@@ -478,7 +485,12 @@ impl ScriptRuntime {
             if sec % 3 == 0 || std::mem::take(&mut self.host.end_check_requested) {
                 let r = self.call_startup(EventHandler::CheckVictoryCondition, &[sec]);
                 match r.map(|v| v.as_i32()) {
+                    // `0x4c7215..0x4c7243`: result 1 while `+0x4a50 == 0` → `FUN_004e3220`; the
+                    // victory flag is `host.outcome == Some(Victory)` and `GameFlow::mission_end`
+                    // picks `show` from the mission type.
                     Some(1) => self.host.outcome = self.host.outcome.or(Some(Outcome::Victory)),
+                    // Result 2 after the flag: `FUN_004e3260` still sees `+0x4a50` → won (`+0x4a52`).
+                    Some(2) if self.host.outcome == Some(Outcome::Victory) => self.host.victory.end = true,
                     Some(2) if self.host.outcome.is_none() => {
                         // Script defeat → `+0x4a53` → `FUN_004e3260` → `+0x4a54` → `Finalize(1)`.
                         self.host.outcome = Some(Outcome::Defeat);
@@ -1301,9 +1313,13 @@ impl ScriptRuntime {
     /// delegated scripted moves. Finished delegated moves arrive here.
     fn sync_from_scene(&mut self, scene: &Scene) {
         let mut msgs = Vec::new();
-        for e in &mut self.host.world.entities {
+        self.in_building.clear();
+        for (i, e) in self.host.world.entities.iter_mut().enumerate() {
             let Some(sp) = e.sprite.and_then(|s| scene.sprites.get(s)) else { continue };
             if let Some(m) = sp.motion.as_deref() {
+                if m.climb.inside {
+                    self.in_building.insert(i);
+                }
                 let delegated = e.moving.is_some_and(|m| m.delegated);
                 if delegated || m.is_moving() || !e.scripted {
                     e.pos = m.pos;

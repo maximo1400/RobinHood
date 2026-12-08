@@ -262,7 +262,7 @@ impl NoiseKind {
             // footsteps 4/6/5, `0x478238` net wriggle 8, `0x48ed82` cry 7, `0x497c4c` whistle 10,
             // `0x4b0a75` net 1, `0x4b82c7` arrow 2, `0x4b87c4` projectile impact 0, `0x4b941f` purse 9,
             // `0x48cea4` / `0x5711e5` script 0xb / 0xc) include none in `FUN_0047bb60` [bin];
-            // 60 is an engine stand-in **[eng]**.
+            // 60 was an engine stand-in **[eng]**; nothing emits it any more (kept for old saves).
             NoiseKind::Bowstring => 60.0,
             // Arrow landing / impact (`0x4b82c7`, projectile type 5): noise type 2 = 50 [bin].
             NoiseKind::ArrowImpact => 50.0,
@@ -5247,7 +5247,9 @@ impl Scene {
                 })
             }
         };
-        self.actions.noise(from, NoiseKind::Bowstring, h);
+        // No noise at the release: Game.exe emits none for a bow shot (see `NoiseKind::radius`) [bin].
+        // The engine's stand-in made a guard near the H07 contest butts walk to Robin after the
+        // contest shot (playtest "I shoot and the soldiers start looking for Robin") **[eng]**.
         self.actions.push(ActionEvent::ArrowShot {
             tick: now,
             by: h,
@@ -5556,6 +5558,10 @@ impl Scene {
     }
 
     fn npc_ko_timer(&mut self, i: usize, tick: u64) {
+        // `TIMELESS` cheat [eng]: NPC knock-out meters stop decaying (`Scene::timeless`).
+        if self.timeless {
+            return;
+        }
         let woke = {
             let Some(n) = self.actions.npcs.get_mut(&i) else {
                 return;

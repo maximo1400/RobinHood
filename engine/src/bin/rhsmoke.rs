@@ -101,6 +101,8 @@ impl HeroTracker {
 struct PendingVerify {
     scene_b: Scene,
     script_b: Option<ScriptRuntime>,
+    /// Coat-of-arms victory check of the reloaded copy (`GameFlow::check_blazon_victory`).
+    flow_b: GameFlow,
     session_b: SessionState,
     checkpoint_tick: u64,
     compare_at: u64,
@@ -445,8 +447,21 @@ fn describe_scene_diff(a: &Scene, b: &Scene, sa: Option<&ScriptRuntime>, sb: Opt
     }
 }
 
+/// Mission-select flow for `mission` (campaign table loaded, not in the campaign) so the per-tick
+/// coat-of-arms victory check (`main.rs`, `WinBlazon` → `FUN_004e3220(1)`) runs as in the game:
+/// Str01–Str03 are won with coats of arms, their `CheckVictoryCondition` never returns 1.
+fn smoke_flow(campaign: Option<&Campaign>, mission: &str) -> GameFlow {
+    let mut f = GameFlow::new(campaign.cloned());
+    f.cinematics = false;
+    f.save_sidecars = false;
+    let _ = f.start_mission(mission, false);
+    f
+}
+
 fn run_mission(gd: &GameData, mission: &str, seed: u64, ticks: u64, no_script: bool) -> MissionReport {
     let mut rep = MissionReport::default();
+    let campaign = Campaign::load(gd, 1).ok();
+    let mut flow = smoke_flow(campaign.as_ref(), mission);
     let mut rng = Rng::new(seed, mission);
 
     let mut scene = match Scene::load(gd, mission) {
@@ -543,6 +558,9 @@ fn run_mission(gd: &GameData, mission: &str, seed: u64, ticks: u64, no_script: b
             let _ = rt.take_ui_events();
             let _ = rt.take_sound_events();
             rep.script_errors.extend(rt.errors.drain(..));
+            flow.check_blazon_victory(rt, &scene);
+            // The victory flag counts as won at once: the smoke run answers "yes" to "You've won
+            // the mission. Do you want to leave now?" (`script::host::VictoryGate`).
             if rep.outcome.is_none()
                 && let Some(out) = rt.outcome()
             {
@@ -568,6 +586,7 @@ fn run_mission(gd: &GameData, mission: &str, seed: u64, ticks: u64, no_script: b
                 let _ = rt_b.take_ui_events();
                 let _ = rt_b.take_sound_events();
                 let _ = rt_b.errors.drain(..);
+                v.flow_b.check_blazon_victory(rt_b, &v.scene_b);
             }
         }
 
@@ -599,6 +618,7 @@ fn run_mission(gd: &GameData, mission: &str, seed: u64, ticks: u64, no_script: b
                 // Continue the rest of the run on the reloaded state!
                 scene = v.scene_b;
                 script = v.script_b;
+                flow = v.flow_b;
             } else {
                 pending_verify = Some(v);
             }
@@ -747,9 +767,14 @@ fn run_mission(gd: &GameData, mission: &str, seed: u64, ticks: u64, no_script: b
                                         "tick {t}: immediate save/load mismatch: {diff}"
                                     ));
                                 }
+                                let mut flow_b = smoke_flow(campaign.as_ref(), mission);
+                                if let Some(rt_b) = script_b.as_mut() {
+                                    flow_b.check_blazon_victory(rt_b, &scene_b);
+                                }
                                 pending_verify = Some(PendingVerify {
                                     scene_b,
                                     script_b,
+                                    flow_b,
                                     session_b: st_b,
                                     checkpoint_tick: t,
                                     compare_at: (t + SAVE_VERIFY_TICKS).min(ticks),

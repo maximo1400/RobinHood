@@ -1273,3 +1273,64 @@ fn clover_button_revives_a_lucky_hero_unless_held() {
     assert!(!s.actions.heroes[&robin].down(), "{:?}", s.actions.heroes[&robin].state);
     assert!(!s.clover_revive(robin), "no longer lucky");
 }
+
+/// Playtest "the nets catch nothing and then disappear": with the AI running, a net thrown at a
+/// soldier's feet traps him (anim 133, `WONDERING-UNDER-NET`) and keeps him trapped while nobody frees
+/// him (`FUN_004b0e50` capture, net tick `0x4b0a90` / `FUN_004b19d0`) [bin]. A comrade then notices
+/// him like a body (`FUN_0044a750` → `FUN_0044a830` SEEKING-NET) and kneels for the 30-tick
+/// `SEEKING-TAKING-NET` before the net comes off.
+#[test]
+fn net_catches_a_soldier_with_the_ai_running() {
+    let Some(mut s) = scene(true) else { return };
+    let st = hero(&s, "Stuteley");
+    let v = soldier(&s, 0);
+    // Only the victim thinks for now; the comrade next to him is held.
+    let mate = s
+        .actions
+        .npcs
+        .keys()
+        .copied()
+        .filter(|&o| o != v && s.ai.npc_of(o).is_some_and(|k| s.ai.npcs[k].role == crate::ai::Role::Guard))
+        .min_by(|&a, &b| ground_dist(s.feet_of(a), s.feet_of(v)).total_cmp(&ground_dist(s.feet_of(b), s.feet_of(v))))
+        .unwrap();
+    for o in s.actions.npcs.keys().copied().collect::<Vec<_>>() {
+        if o != v {
+            s.ai.set_locked(o, true);
+        }
+    }
+    place_near(&mut s, st, v, 250.0);
+    let at = s.feet_of(v);
+    s.order_at(st, Order::ThrowNet, at).unwrap();
+    let (mut t, mut seen) = (1, vec![vec![], vec![]]);
+    let (evs, _) = run_item(&mut s, &mut t, st, &[st, v], &mut seen);
+    let landed: Vec<_> = evs.iter().filter(|e| matches!(e, ActionEvent::MissileLanded { kind: Missile::Net, .. })).collect();
+    assert_eq!(landed.len(), 1, "{evs:?}");
+    let net = s.net_of(v).unwrap_or_else(|| panic!("caught: {landed:?}, guard at {:?}, aim {at:?}", s.feet_of(v)));
+    for _ in 0..200 {
+        run(&mut s, &mut t, 1, &[st, v], &mut seen);
+        assert_eq!(s.net_of(v), Some(net), "still caught at t={t}: anims {:?}", seen[1]);
+    }
+    assert_eq!(s.sprites[v].anim, ids::NETTED);
+    assert!(!s.sprites[net].hidden);
+    let k = s.ai.npc_of(v).unwrap();
+    assert_eq!(s.ai.npcs[k].sub, sub::UNDER_NET);
+    // The comrade, brought next to him and let go, comes over and takes the net off after kneeling.
+    place_near(&mut s, mate, v, 70.0);
+    s.ai.set_locked(mate, false);
+    let km = s.ai.npc_of(mate).unwrap();
+    let mut taking_since = None;
+    for _ in 0..600 {
+        run(&mut s, &mut t, 1, &[st, v], &mut seen);
+        if taking_since.is_none() && s.ai.npcs[km].sub == sub::TAKING_NET {
+            taking_since = Some(t);
+        }
+        if s.net_of(v).is_none() {
+            break;
+        }
+    }
+    let since = taking_since.expect("the comrade takes the net off");
+    assert_eq!(s.net_of(v), None, "freed");
+    // The AI sets the substate during the step that queues the kneel: one tick of ordering slack.
+    assert!(t - since + 1 >= items::NET_FREE_TICKS, "net off {} ticks after kneeling", t - since);
+}
+

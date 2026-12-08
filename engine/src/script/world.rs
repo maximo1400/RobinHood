@@ -561,10 +561,13 @@ fn parse_scrolls(data: &[u8]) -> Vec<Entity> {
             r.s16()?; // sight area
             r.s16()?; // area
             let layer = r.u16()?;
-            r.skip(3 + 1 + 1)?;
+            r.skip(3 + 1)?;
+            // `FUN_004ba030`: a non-zero flag byte starts the scroll revealed (`FUN_004ba7a0(1)`) [bin].
+            let shown = r.u8()? != 0;
             let name = if r.u8()? != 0 { Some(r.str16()?) } else { None };
             let mut e = Entity::new(EntityKind::Scroll, (x as i32, y as i32));
             (e.dir, e.layer, e.name) = ((dir & 15) as u8, layer, name);
+            e.scroll_status = i32::from(shown);
             out.push(e);
         }
         Ok(())

@@ -20,7 +20,7 @@ use crate::script::world::Objective;
 use crate::text::{TextRenderer, TextSystem, mission_to_red_code, wrap_text};
 use crate::ui::UiAction;
 use crate::ui::assets::{
-    BTN_CLOVER, BTN_CROUCH, BTN_FOV, BTN_HORN, BTN_MENU, BTN_MINIMAP_TOGGLE, BTN_OBJECTIVES, BTN_PLAN_QUICK,
+    BTN_CLOVER, BTN_CROUCH, BTN_FOV, BTN_HORN, BTN_LEAVE_MISSION, BTN_MENU, BTN_MINIMAP_TOGGLE, BTN_OBJECTIVES, BTN_SELECT_TEAM, BTN_PLAN_QUICK,
     BTN_SELECT_ALL, BTN_STAND, BTN_ZOOM_IN, BTN_ZOOM_OUT, CUR_ATTACK, CUR_ATTACK_RED, CUR_BLOCKED,
     CUR_CANCEL_X, CUR_DEFAULT, CUR_DOOR, CUR_GIVE_MONEY, CUR_GIVE_MONEY_SHORT, CUR_HAND, CUR_HAND_DISABLED, CUR_HOVER_UI, CUR_JUMP_DOWN,
     CUR_JUMP_UP, CUR_KO, CUR_LOCKED, CUR_RUN, CUR_SELECT_HEROES, CUR_TALK, CUR_TARGET_GREEN,
@@ -285,6 +285,10 @@ enum HudBtnId {
     ZoomIn,
     ZoomOut,
     Horn,
+    LeaveMission,
+    /// Sherwood HQ campaign button: `+0x22b0` `BTTN 0xfb` "Select mission" `[297]`, or `+0x21e4`
+    /// `BTTN 0xf1` "Select team" `[299]` once a mission is chosen.
+    Campaign,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -411,6 +415,16 @@ pub struct Hud {
     pub show_enemy_fov: bool,
     /// Whether the accessible walk-areas & pathing-graph overlay is toggled on.
     pub show_walk_overlay: bool,
+    /// The leave-the-mission button (`+0x27d0`, `BTTN 0x119`) is shown: enabled after a victory
+    /// (`FUN_0050eca0(1)`, `script::host::VictoryGate`).
+    pub leave_mission: bool,
+    /// In the Sherwood HQ: `Some(chosen)`, `chosen` = a mission was picked on the campaign map
+    /// (`campaign+0x17c != 0`). The HUD then shows the campaign button in place of the minimap
+    /// toggle: `0x514424` shows `+0x22b0` ("Select mission", `BTTN 0xfb`) with no chosen mission
+    /// and `+0x21e4` ("Select team", `BTTN 0xf1`) with one; both share one rect (`0x50d0ae` /
+    /// `0x50d259`). `+0x22b0` runs the campaign map (`0x510cc8` → `FUN_0050e880` →
+    /// `FUN_00525de0`) [bin]. `None` outside the HQ.
+    pub hq_campaign: Option<bool>,
     /// Whether a QuickAction is saved or pending save (shows ready ring on Horn button).
     pub quick_action_ready: bool,
     /// Whether a QuickAction sequence is currently playing.
@@ -468,6 +482,8 @@ impl Hud {
             crouching: false,
             show_enemy_fov: false,
             show_walk_overlay: false,
+            leave_mission: false,
+            hq_campaign: None,
             quick_action_ready: false,
             quick_action_playing: false,
             quick_planning: None,
@@ -940,6 +956,8 @@ impl Hud {
             HudBtnId::ZoomIn => UiAction::ZoomDelta(0.1),
             HudBtnId::ZoomOut => UiAction::ZoomDelta(-0.1),
             HudBtnId::Horn => UiAction::SoundHorn,
+            HudBtnId::LeaveMission => UiAction::LeaveMission,
+            HudBtnId::Campaign => UiAction::OpenCampaignMap,
         }
     }
 
@@ -1182,7 +1200,14 @@ impl Hud {
         // is the engine's layout **[eng]**.
         push(HudBtnId::PlanQuickAction, BTN_PLAN_QUICK, vw - 60, 13, Some(285), "Plan a QuickAction");
         push(HudBtnId::Menu, BTN_MENU, vw - 100, 12, Some(12), "Options / Menu");
-        push(HudBtnId::MinimapToggle, BTN_MINIMAP_TOGGLE, vw - 178, 6, None, "Toggle minimap");
+        // `BTTN 0xfb` is the HQ's "Select mission" button in Game.exe, not a minimap toggle: in the
+        // HQ the slot holds the campaign button (see `Hud::hq_campaign`) [bin]; elsewhere the
+        // engine keeps its minimap toggle there **[eng]**.
+        match self.hq_campaign {
+            Some(false) => push(HudBtnId::Campaign, BTN_MINIMAP_TOGGLE, vw - 178, 6, Some(297), "Select mission"),
+            Some(true) => push(HudBtnId::Campaign, BTN_SELECT_TEAM, vw - 178, 6, Some(299), "Select team"),
+            None => push(HudBtnId::MinimapToggle, BTN_MINIMAP_TOGGLE, vw - 178, 6, None, "Toggle minimap"),
+        }
         push(HudBtnId::EnemyFov, BTN_FOV, vw - 256, 4, Some(288), "Enemy field of vision");
 
         // Zoom controls sit cleanly alongside minimap when visible, or top-right margin when hidden
@@ -1190,6 +1215,14 @@ impl Hud {
         let zoom_x = if mm.w > 0 { mm.x - 34 } else { vw - 36 };
         push(HudBtnId::ZoomIn, BTN_ZOOM_IN, zoom_x, 68, Some(289), "Zoom in");
         push(HudBtnId::ZoomOut, BTN_ZOOM_OUT, zoom_x, 118, Some(290), "Zoom out");
+
+        // Leave button (`+0x27d0`, `BTTN 0x119`, green check) after a victory: its Game.exe
+        // position was not traced, the engine puts it left of the objectives toggle **[eng]**.
+        if self.leave_mission {
+            let obj = self.objectives_button_rect(sys);
+            let (bw, bh) = bttn_size(sys, BTN_LEAVE_MISSION);
+            push(HudBtnId::LeaveMission, BTN_LEAVE_MISSION, obj.x - 4 - bw.max(41), 31 - bh.max(41) / 2, None, "Leave the mission");
+        }
 
         drop(push);
         out.push(HudButtonLayout {
@@ -2345,6 +2378,42 @@ mod tests {
         };
         assert_eq!(hud.handle_event(&ev(true), &sys), None);
         assert_eq!(hud.handle_event(&ev(false), &sys), Some(UiAction::PlanQuickAction(None)));
+    }
+
+    /// Playtest "the button to select the next mission toggles the minimap": `BTTN 0xfb` is the
+    /// HQ's "Select mission" (`hud+0x22b0`, tooltip `[297]`, click → `FUN_0050e880` campaign map),
+    /// swapped for `BTTN 0xf1` "Select team" (`+0x21e4`, `[299]`) once a mission is chosen
+    /// (`0x514424`) [bin]. In Sherwood the slot opens the campaign map; elsewhere it stays the
+    /// engine's minimap toggle.
+    #[test]
+    fn hq_campaign_button_opens_the_map_not_the_minimap() {
+        let Some(gd) = test_game_data() else { return };
+        let sys = TextSystem::load(&gd).unwrap();
+        let scene = Scene::load(&gd, "Sherwood").unwrap();
+        let mut hud = Hud::new(&gd, &sys, &scene).unwrap();
+        hud.set_view_size(1280, 720);
+        assert!(hud.button_layouts(&sys).iter().any(|b| b.id == HudBtnId::MinimapToggle));
+        for (chosen, res, tip, text) in [(false, 0xfb, 297, "Select mission"), (true, 0xf1, 299, "Select team")] {
+            hud.hq_campaign = Some(chosen);
+            let layouts = hud.button_layouts(&sys);
+            assert!(!layouts.iter().any(|b| b.id == HudBtnId::MinimapToggle));
+            let b = layouts.iter().find(|b| b.id == HudBtnId::Campaign).expect("campaign button");
+            assert_eq!((b.res_id, b.tooltip_idx), (Some(res), Some(tip)));
+            assert_eq!(menu_text(&sys, tip), text);
+            let (cx, cy) = (b.rect.x as f32 + 10.0, b.rect.y as f32 + 10.0);
+            let ev = |down: bool| {
+                let (mouse_btn, clicks, which, window_id) = (MouseButton::Left, 1, 0, 0);
+                if down {
+                    Event::MouseButtonDown { timestamp: 0, window_id, which, mouse_btn, clicks, x: cx, y: cy }
+                } else {
+                    Event::MouseButtonUp { timestamp: 1, window_id, which, mouse_btn, clicks, x: cx, y: cy }
+                }
+            };
+            let shown = hud.show_minimap;
+            assert_eq!(hud.handle_event(&ev(true), &sys), None);
+            assert_eq!(hud.handle_event(&ev(false), &sys), Some(UiAction::OpenCampaignMap));
+            assert_eq!(hud.show_minimap, shown, "the minimap is left alone");
+        }
     }
 
     #[test]

@@ -1993,6 +1993,41 @@ fn b2_h10_duel_zone_is_not_a_defeat() {
     assert_ne!(rt.outcome(), Some(super::host::Outcome::Defeat), "H10 lost when the duel started");
 }
 
+/// #253 (`0x57b800`): a PC is "out" only when dead (PC vtable `+0x48` = `0x470160`, health < 1):
+/// a knocked-out carrier still counts, a dead one does not (no reinforcements in the engine).
+#[test]
+fn pc_action_253_counts_knocked_out_but_not_dead_pcs() {
+    let Some(gd) = test_game_data() else { return };
+    let (mut scene, mut rt) = runtime(&gd, "H10_Yor_VL");
+    rt.popup_auto_close = Some(1);
+    rt.start(&scene);
+    for t in 1..10 {
+        game_tick(&mut scene, &mut rt, t);
+    }
+    let action = (0..30)
+        .find(|&a| rt.host.call_native_for_test(253, &[a]) != 0)
+        .expect("some PC action");
+    let with: Vec<usize> = rt
+        .host
+        .world
+        .pcs
+        .clone()
+        .into_iter()
+        .filter(|&e| rt.host.pc_has_action(e, action))
+        .collect();
+    assert!(!with.is_empty());
+    for &e in &with {
+        rt.host.world.entities[e].ko = true;
+    }
+    assert_ne!(rt.host.call_native_for_test(253, &[action]), 0, "knocked-out PCs are not out");
+    for &e in &with {
+        rt.host.world.entities[e].dead = true;
+    }
+    assert_eq!(rt.host.call_native_for_test(253, &[action]), 0, "dead PCs are out");
+    // #210 has no state test.
+    assert_ne!(rt.host.call_native_for_test(210, &[action]), 0);
+}
+
 /// Review B3: Tac03's `Officier.FilterAIEvent` answers `EVENT-GOTHIT` (code 13) by sending
 /// message 1002 to actors 89/90/99, then 91/98/95, then 97; their `ProcessMessage` brings the
 /// reinforcement knights and swordsmen into play (`RecordEnterGame`).
@@ -2240,4 +2275,146 @@ fn b5_reach_point_fires_on_first_waypoint() {
         checked_wp0 = true;
     }
     assert!(checked_wp0, "no mission with a scripted wp 0 and a free soldier");
+}
+
+/// Playtest (Silver Arrow, `H07_Not_MK`): "I shoot and the soldiers start looking for Robin, and the
+/// objective doesn't advance until soldiers with shields touch me and I lose". The whole mission
+/// with player-level orders only, through the session loop (`step_scene` + `tick`):
+/// 1. one bow shot at `Target_concours_01` (msg 3: phase 2, then the Sheriff's walk, msg 5: phase 3);
+/// 2. the duel: sword orders at the Sheriff (and whoever engages Robin) until he flees (msg 6: phase 5);
+/// 3. Robin runs to Marian's balcony (`DIalogMarianne`, area 53, msg 22). It is only reachable
+///    through building 56 (door 93 from the battlement, door 94 onto the balcony), whose inner sides
+///    lie off the walk mesh (`NavMesh::add_interior`);
+/// 4. Robin and Marian run out of town (`Zone_de_sortie_sud`, msgs 28/30) → victory.
+#[test]
+fn h07_silver_arrow_won_with_player_orders() {
+    use crate::actions::Order;
+    let Some(gd) = test_game_data() else { return };
+    let (mut scene, mut rt) = runtime(&gd, "H07_Not_MK");
+    rt.popup_auto_close = Some(5);
+    let startup_ci = rt.vm.startup_index().expect("StartUp class");
+    let phase = |rt: &ScriptRuntime| rt.vm.instances[startup_ci].h_vars[2];
+    let robin_ent = rt.host.world.pcs[0];
+    let robin = rt.host.world.entities[robin_ent].sprite.expect("Robin sprite");
+    let sheriff = rt.host.world.entities[140].sprite.expect("Sheriff sprite");
+    let marian_ent = 136usize;
+    let mut t = 0u64;
+    let mut log: Vec<String> = Vec::new();
+    let step = |scene: &mut Scene, rt: &mut ScriptRuntime, t: &mut u64| {
+        *t += 1;
+        super::runtime::step_scene(scene, Some(rt), *t);
+        rt.tick(scene);
+        rt.host.dialog_boxes.clear();
+    };
+    // The player answers whoever is fighting `h`: sword at the nearest standing enemy that
+    // targets him, when he is not already busy.
+    let defend = |scene: &mut Scene, h: usize, prefer: Option<usize>| {
+        if scene.hero_down(h) || scene.actions.heroes.get(&h).is_some_and(|x| x.busy()) {
+            return;
+        }
+        let me = scene.feet_of(h);
+        let foe = prefer
+            .filter(|&v| scene.npc_state(v) == Some(crate::actions::NpcState::Active))
+            .or_else(|| {
+                scene
+                    .ai
+                    .npcs
+                    .iter()
+                    .filter(|n| n.target == Some(h) && scene.npc_state(n.sprite) == Some(crate::actions::NpcState::Active))
+                    .map(|n| n.sprite)
+                    .min_by_key(|&v| {
+                        let p = scene.feet_of(v);
+                        (me.0 - p.0).hypot(me.1 - p.1) as i32
+                    })
+            });
+        if let Some(v) = foe {
+            let _ = scene.order_action(h, Order::Sword, v);
+        }
+    };
+    let zone = |rt: &ScriptRuntime, prefix: &str| {
+        let l = rt.host.world.locations.iter().find(|l| l.name().is_some_and(|n| n.starts_with(prefix))).expect(prefix).clone();
+        let super::world::LocationKind::Sector { poly, .. } = &l.kind else { panic!("{prefix}: not a sector") };
+        let n = poly.len() as f32;
+        let c = poly.iter().fold((0.0, 0.0), |a, p| (a.0 + p.0 as f32 / n, a.1 + p.1 as f32 / n));
+        if l.contains(c) {
+            return (c, l.layer);
+        }
+        let p = poly
+            .iter()
+            .flat_map(|p| (1..10).map(move |k| (c.0 + (p.0 as f32 - c.0) * k as f32 / 10.0, c.1 + (p.1 as f32 - c.1) * k as f32 / 10.0)))
+            .find(|&q| l.contains(q))
+            .expect(prefix);
+        (p, l.layer)
+    };
+
+    // 1. The contest: one shot at the first target.
+    while t < 800 && !(phase(&rt) == 1 && !rt.host.user_locked) {
+        step(&mut scene, &mut rt, &mut t);
+    }
+    assert_eq!(phase(&rt), 1);
+    let target = scene.world.targets.targets.iter()
+        .find(|x| x.script.as_deref().is_some_and(|n| n.starts_with("Target_concours_01")))
+        .and_then(|x| x.sprite)
+        .expect("Target_concours_01");
+    scene.order_shoot_target(robin, target).expect("shoot the contest target");
+    let t0 = t;
+    while t < t0 + 1500 && phase(&rt) < 3 {
+        step(&mut scene, &mut rt, &mut t);
+        // Game.exe has no bowstring noise: guards by the butts must not come looking for Robin.
+        assert!(
+            phase(&rt) >= 2 || !scene.actions.stimuli.noises.iter().any(|n| n.2 == robin),
+            "the contest shot makes a noise at {t}"
+        );
+    }
+    assert_eq!(phase(&rt), 3, "contest won, the duel starts");
+
+    // 2. The duel: Robin fights the Sheriff (and whoever else engages him) until he flees.
+    let t1 = t;
+    while t < t1 + 4000 && phase(&rt) == 3 && !scene.hero_down(robin) {
+        if t % 5 == 0 {
+            defend(&mut scene, robin, Some(sheriff));
+        }
+        step(&mut scene, &mut rt, &mut t);
+    }
+    log.push(format!("duel over at {t}: phase {} robin hp {}", phase(&rt), scene.actions.heroes[&robin].health));
+    assert_eq!(phase(&rt), 5, "the Sheriff flees (msg 6): {log:?}");
+
+    // 3. Marian: walk into `DIalogMarianne` (msg 22 activates and recruits her).
+    let (mz, mz_layer) = zone(&rt, "DIalogMarianne");
+    let (ma, mp) = scene.nav.as_ref().unwrap().resolve(mz, Some(mz_layer), 32).expect("Marian zone on the walk mesh");
+    let t2 = t;
+    while t < t2 + 6000 && !rt.host.world.entities[marian_ent].present() {
+        if t % 25 == 0 && !scene.hero_down(robin) {
+            // The player runs for the balcony rather than fight the unlocked guards.
+            let moving = scene.sprites[robin].motion.as_deref().is_some_and(|m| m.is_moving());
+            if !moving && !scene.actions.heroes[&robin].busy() {
+                scene.order_move_into(&[robin], ma, mp, true);
+            }
+        }
+        step(&mut scene, &mut rt, &mut t);
+    }
+    log.push(format!("marian at {t}: present {} robin hp {} at {:?}", rt.host.world.entities[marian_ent].present(), scene.actions.heroes[&robin].health, scene.feet_of(robin)));
+    assert!(rt.host.world.entities[marian_ent].present(), "Marian joins: {log:?}");
+    let marian = rt.host.world.entities[marian_ent].sprite.expect("Marian sprite");
+
+    // 4. Out of town: both heroes run (no fighting) into the nearest exit, `Zone_de_sortie_sud`.
+    let (exit, _) = zone(&rt, "Zone_de_sortie_sud");
+    let t3 = t;
+    while t < t3 + 12000 && rt.outcome().is_none() {
+        if t % 25 == 0 && !rt.host.user_locked {
+            for h in [robin, marian] {
+                if scene.hero_down(h) {
+                    continue;
+                }
+                let moving = scene.sprites[h].motion.as_deref().is_some_and(|m| m.is_moving());
+                if !moving && !scene.actions.heroes[&h].busy() {
+                    scene.order_move(&[h], exit, true);
+                }
+            }
+        }
+        step(&mut scene, &mut rt, &mut t);
+    }
+    log.push(format!("end at {t}: outcome {:?} robin {:?} marian {:?}", rt.outcome(), scene.feet_of(robin), scene.feet_of(marian)));
+    assert!(rt.errors.is_empty(), "{:?}", rt.errors);
+    assert_eq!(rt.outcome(), Some(super::host::Outcome::Victory), "{log:?}");
 }

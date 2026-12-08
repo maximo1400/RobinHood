@@ -42,6 +42,7 @@ pub fn draw_with_alpha<T: RenderTarget>(
         let feet = s.motion.as_deref().map_or((s.pos.0 as f32, s.pos.1 as f32), |m| m.pos);
         if n.role != Role::Friendly
             && !matches!(n.sub, sub::SCRIPT_DRIVEN | sub::WASP_IN_ARMOUR | sub::UNDER_NET)
+            && !cone_suppressed(scene, n)
         {
             let v = ai.view(scene, i);
             let c = state_color(n.main, n.role);
@@ -98,9 +99,14 @@ pub fn draw_with_alpha<T: RenderTarget>(
             canvas.set_draw_color(if n.meter >= super::METER_SHADOW { Color::RGB(255, 120, 0) } else { Color::RGB(255, 255, 0) });
             canvas.fill_rect(sdl3::render::FRect::new(head.x - w / 2.0, head.y, w * f, 3.0))?;
         }
-        // A dead NPC keeps its last AI state: label it DEAD instead (UI playtest hook).
+        // A dead / KO'd / tied NPC keeps its last AI state: label its condition instead.
+        let tied = scene.actions.npcs.get(&n.sprite).is_some_and(|a| a.tied);
         let label = if scene.npc_state(n.sprite) == Some(crate::actions::NpcState::Dead) {
             "DEAD".to_string()
+        } else if matches!(scene.npc_state(n.sprite), Some(crate::actions::NpcState::KnockedOut { .. })) {
+            "KO".to_string()
+        } else if tied {
+            "TIED".to_string()
         } else {
             format!("{} {}", n.main, sub::name(n.sub))
         };
@@ -111,6 +117,14 @@ pub fn draw_with_alpha<T: RenderTarget>(
 }
 
 /// Scanline fill of a triangle with the current draw colour.
+/// No sight cone for an NPC that cannot see: dead, knocked out, tied or carried
+/// (`Scene::npc_disabled`), or in a `SUBSTATE-SLEEPING-*` state (main state 0, substates 1..=4 in
+/// the name table). Such NPCs run no perception in `Game.exe` either (the sight check
+/// `FUN_00486fa0` is only reached from the active-AI tick `0x48aa2c`) [inf].
+pub fn cone_suppressed(scene: &Scene, n: &super::Npc) -> bool {
+    scene.npc_disabled(n.sprite) || (n.main == 0 && (1..=4).contains(&n.sub))
+}
+
 fn fill_triangle<T: RenderTarget>(canvas: &mut Canvas<T>, a: FPoint, b: FPoint, c: FPoint) -> Result<()> {
     let mut v = [a, b, c];
     v.sort_by(|p, q| p.y.total_cmp(&q.y));
@@ -181,5 +195,35 @@ mod tests {
             "expected alpha_fov=true ({filled_pixels} px) to fill significantly more cone interior than wireframe ({wireframe_pixels} px)"
         );
         assert!(wireframe_pixels > 100, "wireframe cone should still draw visible outline/guides");
+    }
+
+    #[test]
+    fn no_cone_for_dead_knocked_out_or_tied_npcs() {
+        let Some(gd) = test_game_data() else { return };
+        let mut scene = Scene::load(&gd, "H01_Lin_VL").unwrap();
+        let i = scene
+            .ai
+            .npcs
+            .iter()
+            .position(|n| n.role == Role::Guard && scene.actions.npcs.contains_key(&n.sprite))
+            .expect("H01 has a guard");
+        let sp = scene.ai.npcs[i].sprite;
+        assert!(!cone_suppressed(&scene, &scene.ai.npcs[i]));
+        for st in [crate::actions::NpcState::Dead, crate::actions::NpcState::KnockedOut { until: u64::MAX }] {
+            scene.actions.npcs.get_mut(&sp).unwrap().state = st;
+            assert!(cone_suppressed(&scene, &scene.ai.npcs[i]), "{st:?}");
+        }
+        let a = scene.actions.npcs.get_mut(&sp).unwrap();
+        a.state = crate::actions::NpcState::Active;
+        a.tied = true;
+        assert!(cone_suppressed(&scene, &scene.ai.npcs[i]));
+        scene.actions.npcs.get_mut(&sp).unwrap().tied = false;
+        let (m, s) = (scene.ai.npcs[i].main, scene.ai.npcs[i].sub);
+        scene.ai.npcs[i].main = 0;
+        scene.ai.npcs[i].sub = 1; // SUBSTATE-SLEEPING-FOREVER
+        assert!(cone_suppressed(&scene, &scene.ai.npcs[i]));
+        scene.ai.npcs[i].main = m;
+        scene.ai.npcs[i].sub = s;
+        assert!(!cone_suppressed(&scene, &scene.ai.npcs[i]));
     }
 }

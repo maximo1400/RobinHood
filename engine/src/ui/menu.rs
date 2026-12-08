@@ -45,6 +45,8 @@ pub enum MenuScreen {
     Movies,
     Credits,
     Shortcuts,
+    /// Options → Cheats **[eng]**: every console code as a button (in a mission only).
+    Cheats,
 }
 
 /// Whether [`MenuScreen::SaveLoad`] is loading or saving a mission slot.
@@ -82,6 +84,11 @@ pub const MAX_COMMENTS_FREQUENCY: u8 = 9;
 /// Credits scroll speed in pixels per second (`Game.exe` `0x52fcf7`: 1 px per 20 ms = 50 px/s) **[obs]**.
 pub const CREDITS_SCROLL_PX_PER_SEC: f32 = 50.0;
 
+/// Cheats screen geometry (same 568 px scroll as Options): first row, row pitch, Back button.
+const CHEAT_ROW_Y: i32 = 72;
+const CHEAT_ROW_STEP: i32 = 37;
+const CHEAT_BTN_W: i32 = 150;
+
 /// Options scroll geometry (`MenuScreen::Options`): the original's `PIC 0xa2` scroll is 3-sliced
 /// to 568 px (`notes/hud-menus.md`), so the whole panel fits the 800x600 minimum window. Offsets
 /// are from the panel top [eng: rows packed to fit].
@@ -95,7 +102,8 @@ const OPT_TOGGLE_STEP: i32 = 32;
 const OPT_TOGGLE_X0: i32 = 40;
 const OPT_TOGGLE_COL_W: i32 = 220;
 const OPT_DIFF_Y: i32 = 372;
-const OPT_FILTER_Y: i32 = 412;
+/// The Cheats row (was the texture-filter row before settings v6).
+const OPT_CHEATS_Y: i32 = 412;
 const OPT_KEYS_Y: i32 = 452;
 const OPT_ACTIONS_Y: i32 = 494;
 const OPT_HELP_Y: i32 = 538;
@@ -119,7 +127,6 @@ pub struct MenuSettings {
     pub effect_animations: bool,
     pub display_outlines: bool,
     pub auto_continue_melee: bool,
-    pub upscale_mode: crate::render::UpscaleMode,
     pub difficulty: Difficulty,
     pub key_set: KeySet,
     /// User-defined 28-slot DirectInput scan codes (`RHPlayerProfile+0x3c`, `0` = unbound) **[obs]**.
@@ -147,7 +154,6 @@ impl Default for MenuSettings {
             effect_animations: true,
             display_outlines: true,
             auto_continue_melee: true,
-            upscale_mode: crate::render::UpscaleMode::Linear,
             difficulty: Difficulty::Medium,
             key_set: KeySet::Wasd,
             custom_keys: [0; NUM_ACTIVE_KEYS],
@@ -184,7 +190,9 @@ enum BtnAction {
     ConfirmOptions,
     CancelOptions,
     SetDifficulty(Difficulty),
-    SetUpscaleMode(crate::render::UpscaleMode),
+    OpenCheats,
+    CloseCheats,
+    RunCheat(crate::ui::console::Cheat),
     SetKeySet(KeySet),
     StartSelectedMission,
     BackToMain,
@@ -321,6 +329,10 @@ pub struct Menu {
     shortcuts_listening: Option<usize>,
     shortcuts_status: Option<String>,
     pub start_backdrop: Option<Image565>,
+    /// Cheats screen **[eng]**: current state of the toggle codes (set by the game each frame).
+    pub cheat_toggles: Vec<(crate::ui::console::Cheat, bool)>,
+    /// Cheats screen: what the last code answered (the console's lines).
+    pub cheat_status: Vec<String>,
     pub mouse_pos: (f32, f32),
     pub draw_cursor: bool,
     last_view: (i32, i32),
@@ -375,6 +387,8 @@ impl Menu {
             shortcuts_listening: None,
             shortcuts_status: None,
             start_backdrop,
+            cheat_toggles: Vec::new(),
+            cheat_status: Vec::new(),
             mouse_pos: (512.0, 384.0),
             draw_cursor: true,
             last_view: (1024, 768),
@@ -446,7 +460,7 @@ impl Menu {
 
     /// Switch to `screen`, saving settings when entering [`MenuScreen::Options`].
     pub fn open(&mut self, screen: MenuScreen) {
-        if screen == MenuScreen::Options && !matches!(self.screen, MenuScreen::Options | MenuScreen::Shortcuts) {
+        if screen == MenuScreen::Options && !matches!(self.screen, MenuScreen::Options | MenuScreen::Shortcuts | MenuScreen::Cheats) {
             self.return_screen = self.screen;
             self.saved_settings = self.settings;
         }
@@ -455,6 +469,9 @@ impl Menu {
         }
         if screen == MenuScreen::Credits {
             self.credits_scroll = 0.0;
+        }
+        if screen == MenuScreen::Cheats {
+            self.cheat_status.clear();
         }
         if screen == MenuScreen::Shortcuts {
             self.init_shortcuts_editor();
@@ -838,6 +855,11 @@ impl Menu {
                 play_sfx(&mut audio, SFX_CONFIRM);
                 Some(UiAction::UpdateSettings(self.settings))
             }
+            (MenuScreen::Cheats, Keycode::Escape) => {
+                play_sfx(&mut audio, SFX_CONFIRM);
+                self.open(MenuScreen::Options);
+                None
+            }
             (MenuScreen::MissionSelect, Keycode::Escape) => {
                 self.screen = MenuScreen::Main;
                 play_sfx(&mut audio, SFX_CONFIRM);
@@ -1047,10 +1069,20 @@ impl Menu {
                 self.settings.difficulty = d;
                 Some(UiAction::UpdateSettings(self.settings))
             }
-            BtnAction::SetUpscaleMode(m) => {
+            BtnAction::OpenCheats => {
+                play_sfx(&mut audio, SFX_CONFIRM);
+                self.open(MenuScreen::Cheats);
+                None
+            }
+            BtnAction::CloseCheats => {
+                play_sfx(&mut audio, SFX_CONFIRM);
+                self.open(MenuScreen::Options);
+                None
+            }
+            BtnAction::RunCheat(c) => {
                 play_sfx(&mut audio, SFX_CLICK);
-                self.settings.upscale_mode = m;
-                Some(UiAction::UpdateSettings(self.settings))
+                let code = crate::ui::console::CHEAT_INFO.iter().find(|i| i.cheat == c).map_or("", |i| i.code);
+                Some(UiAction::RunCheat(code.to_string()))
             }
             BtnAction::SetKeySet(k) => {
                 play_sfx(&mut audio, SFX_CLICK);
@@ -1524,26 +1556,14 @@ impl Menu {
                     });
                 }
 
-                let filter_y = py + OPT_FILTER_Y;
-                let fbw = 88;
-                let fgap = 6;
-                let fx0 = px + 460 - (fbw * 3 + fgap * 2);
-                for (i, (label, mode)) in [
-                    ("Nearest", crate::render::UpscaleMode::Nearest),
-                    ("Smooth", crate::render::UpscaleMode::Linear),
-                    ("Sharp 2x", crate::render::UpscaleMode::Sharp2x),
-                ]
-                .into_iter()
-                .enumerate()
-                {
-                    buttons.push(BtnSpec {
-                        rect: RectI::new(fx0 + i as i32 * (fbw + fgap), filter_y, fbw, 34),
-                        label: label.to_string(),
-                        action: BtnAction::SetUpscaleMode(mode),
-                        enabled: true,
-                        selected: self.settings.upscale_mode == mode,
-                    });
-                }
+                // Cheats [eng]: the codes of the F11 console as buttons, while a mission runs.
+                buttons.push(BtnSpec {
+                    rect: RectI::new(px + 460 - 182, py + OPT_CHEATS_Y, 182, 34),
+                    label: "Cheats...".to_string(),
+                    action: BtnAction::OpenCheats,
+                    enabled: self.return_screen == MenuScreen::Pause,
+                    selected: false,
+                });
 
                 let ks_y = py + OPT_KEYS_Y;
                 let kbw = 132;
@@ -1905,6 +1925,33 @@ impl Menu {
                     selected: false,
                 });
             }
+            MenuScreen::Cheats => {
+                let (pw, ph) = (OPT_W, OPT_H);
+                let px = (vw - pw) / 2;
+                let py = ((vh - ph) / 2).max(0);
+                for (i, info) in crate::ui::console::CHEAT_INFO.iter().enumerate() {
+                    let on = self.cheat_toggles.iter().find(|t| t.0 == info.cheat).map(|t| t.1).or(info.toggle.then_some(false));
+                    let label = match on {
+                        Some(true) => format!("{}: ON", info.code),
+                        Some(false) => format!("{}: OFF", info.code),
+                        None => info.code.to_string(),
+                    };
+                    buttons.push(BtnSpec {
+                        rect: RectI::new(px + 52, py + CHEAT_ROW_Y + i as i32 * CHEAT_ROW_STEP, CHEAT_BTN_W, 34),
+                        label,
+                        action: BtnAction::RunCheat(info.cheat),
+                        enabled: true,
+                        selected: on == Some(true),
+                    });
+                }
+                buttons.push(BtnSpec {
+                    rect: RectI::new(px + (pw - 132) / 2, py + OPT_ACTIONS_Y, 132, 39),
+                    label: self.label_or(sys, 15, "OK"),
+                    action: BtnAction::CloseCheats,
+                    enabled: true,
+                    selected: false,
+                });
+            }
             MenuScreen::Credits => {
                 // Full-screen scrolling credits (`FUN_0052f540`): click anywhere or press Esc/Space/Enter to exit.
             }
@@ -2037,6 +2084,7 @@ impl Menu {
             MenuScreen::Movies => self.draw_movies(canvas, tex, tr, sys, &layout, view)?,
             MenuScreen::Credits => self.draw_credits(canvas, tex, tr, sys, view)?,
             MenuScreen::Shortcuts => self.draw_shortcuts(canvas, tex, tr, sys, &layout, view)?,
+            MenuScreen::Cheats => self.draw_cheats(canvas, tex, tr, sys, &layout, view)?,
         }
 
         if self.draw_cursor && self.screen != MenuScreen::Credits {
@@ -2188,7 +2236,7 @@ impl Menu {
             if b.rect.contains(mx, my) {
                 return match b.action {
                     BtnAction::SetDifficulty(d) => Some(OptionHelp::Difficulty(d)),
-                    BtnAction::SetUpscaleMode(m) => Some(OptionHelp::Filtering(m)),
+                    BtnAction::OpenCheats => Some(OptionHelp::Cheats),
                     BtnAction::SetKeySet(k) => Some(OptionHelp::Keys(k)),
                     BtnAction::OpenShortcuts => Some(OptionHelp::Keys(KeySet::UserDefined)),
                     _ => None,
@@ -2285,7 +2333,7 @@ impl Menu {
             let _ = tex.draw_rdo(canvas, sys, RDO_WAX, tg.checked, state, (tg.rect.x, tg.rect.y - 6))?;
         }
         if let Some(lf) = label_font {
-            tr.draw_line(canvas, lf, "Filtering", px + 60, py + OPT_FILTER_Y + 8)?;
+            tr.draw_line(canvas, lf, "Cheats", px + 60, py + OPT_CHEATS_Y + 8)?;
         }
 
         self.draw_buttons(canvas, tex, tr, sys, &layout.buttons)?;
@@ -2299,6 +2347,55 @@ impl Menu {
             for (i, line) in lines.iter().take(2).enumerate() {
                 let w = lf.measure_line(line);
                 tr.draw_line(canvas, lf, line, px + (pw - w) / 2, y0 + i as i32 * (lf.height as i32 + 1))?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Options → Cheats **[eng]**: one button per code (toggles show ON / OFF) with its effect,
+    /// and the console's answer to the last one at the foot of the scroll.
+    fn draw_cheats<T: RenderTarget<Context = C>, C>(
+        &self,
+        canvas: &mut Canvas<T>,
+        tex: &mut UiTextures<'_, C>,
+        tr: &mut TextRenderer<'_, C>,
+        sys: &TextSystem,
+        layout: &ScreenLayout,
+        (vw, vh): (i32, i32),
+    ) -> Result<()> {
+        canvas.set_draw_color(Color::RGBA(6, 5, 4, 165));
+        let _ = canvas.fill_rect(FRect::new(0.0, 0.0, vw as f32, vh as f32));
+        let (pw, ph) = (OPT_W, OPT_H);
+        let px = (vw - pw) / 2;
+        let py = ((vh - ph) / 2).max(0);
+        let scroll_x = (vw - 496) / 2;
+        let _ = tex.draw_vertical_parchment(canvas, sys, PIC_WIDE_SCROLL, scroll_x, py, ph as u32)?;
+        if let Some(title_font) = sys.font("MissionTitle").or_else(|| sys.font("MenuButtonEnabled")) {
+            draw_centered_in_rect(canvas, tr, title_font, "Cheats", RectI::new(px + 40, py + 20, pw - 80, 38))?;
+        }
+        let _ = tex.draw_pic(canvas, sys, PIC_DIVIDER, (vw - 422) / 2, py + 60)?;
+        let label_font = sys.font("PopupScroll").or_else(|| sys.font("Tooltips"));
+        if let Some(lf) = label_font {
+            let x = px + 52 + CHEAT_BTN_W + 14;
+            let w = pw - (x - px) - 50;
+            for (i, info) in crate::ui::console::CHEAT_INFO.iter().enumerate() {
+                let y = py + CHEAT_ROW_Y + i as i32 * CHEAT_ROW_STEP + 9;
+                let text = if info.engine { format!("{} (engine extra)", info.help) } else { info.help.to_string() };
+                let line = fit_line(lf, &text, w);
+                tr.draw_line(canvas, lf, &line, x, y)?;
+            }
+        }
+        self.draw_buttons(canvas, tex, tr, sys, &layout.buttons)?;
+        if let Some(lf) = label_font {
+            let text = if self.cheat_status.is_empty() {
+                "Click a cheat to use it now. F11 over the Kneel button opens the code console.".to_string()
+            } else {
+                self.cheat_status.join("  ")
+            };
+            let lines = crate::text::wrap_text(lf, &text, pw - 120);
+            for (i, line) in lines.iter().take(2).enumerate() {
+                let w = lf.measure_line(line);
+                tr.draw_line(canvas, lf, line, px + (pw - w) / 2, py + OPT_HELP_Y + i as i32 * (lf.height as i32 + 1))?;
             }
         }
         Ok(())
@@ -3134,14 +3231,8 @@ fn option_help(target: OptionHelp) -> &'static str {
         OptionHelp::Difficulty(Difficulty::Hard) => {
             "Hard: every soldier you kill costs you more recruits after a victory."
         }
-        OptionHelp::Filtering(crate::render::UpscaleMode::Nearest) => {
-            "Nearest: crisp square pixels when zoomed, no smoothing."
-        }
-        OptionHelp::Filtering(crate::render::UpscaleMode::Linear) => {
-            "Smooth: soft bilinear filtering when zoomed (default)."
-        }
-        OptionHelp::Filtering(crate::render::UpscaleMode::Sharp2x) => {
-            "Sharp 2x: edge-preserving 2x upscale of the art, then smoothing."
+        OptionHelp::Cheats => {
+            "Every cheat code as a button (only during a mission). The F11 console still works."
         }
         OptionHelp::Keys(KeySet::Wasd) => {
             "Modern keys: WASD moves the camera, E stands up, X deselects, Z saves a QuickAction."
@@ -3168,7 +3259,7 @@ fn option_help(target: OptionHelp) -> &'static str {
 enum OptionHelp {
     Toggle(ToggleId),
     Difficulty(Difficulty),
-    Filtering(crate::render::UpscaleMode),
+    Cheats,
     Keys(KeySet),
     Volume,
     CommentsVolume,
@@ -3566,5 +3657,46 @@ mod tests {
         menu.trigger_button(BtnAction::CancelShortcuts, None);
         assert_eq!(menu.settings.custom_keys, before.custom_keys, "Cancel leaked custom key edits");
         assert_eq!(menu.settings.key_set, before.key_set);
+    }
+
+    /// Options → Cheats [eng]: the texture filter row is gone, the Cheats button opens (only in a
+    /// mission) a screen with one button per console code that emits `UiAction::RunCheat`.
+    #[test]
+    fn options_cheats_screen_lists_every_code() {
+        let Some(gd) = test_game_data() else { return };
+        let sys = TextSystem::load(&gd).unwrap();
+        let mut menu = Menu::with_screen(&gd, &sys, MenuScreen::Main).unwrap();
+        menu.set_view_size(1024, 768);
+        menu.open(MenuScreen::Options);
+        let cheats_btn = |m: &Menu| m.layout(&sys).buttons.into_iter().find(|b| b.action == BtnAction::OpenCheats).unwrap();
+        assert!(!cheats_btn(&menu).enabled, "no cheats from the main menu");
+        assert!(menu.layout(&sys).buttons.iter().all(|b| b.label != "Nearest" && b.label != "Sharp 2x"));
+
+        let mut menu = Menu::with_screen(&gd, &sys, MenuScreen::Pause).unwrap();
+        menu.set_view_size(1024, 768);
+        menu.open(MenuScreen::Options);
+        menu.settings.fx_volume = 0.1; // an unconfirmed Options edit
+        assert!(cheats_btn(&menu).enabled);
+        assert_eq!(menu.trigger_button(BtnAction::OpenCheats, None), None);
+        assert_eq!(menu.screen, MenuScreen::Cheats);
+        menu.cheat_toggles = vec![(crate::ui::console::Cheat::Timeless, true)];
+        let layout = menu.layout(&sys);
+        let runs: Vec<_> = layout.buttons.iter().filter(|b| matches!(b.action, BtnAction::RunCheat(_))).collect();
+        assert_eq!(runs.len(), crate::ui::console::CHEAT_INFO.len());
+        assert!(runs.iter().any(|b| b.label == "TIMELESS: ON" && b.selected));
+        assert!(runs.iter().any(|b| b.label == "PAM: OFF"));
+        for b in &layout.buttons {
+            assert!(b.rect.y + b.rect.h <= (768 + OPT_H) / 2, "{} inside the scroll", b.label);
+        }
+        assert_eq!(
+            menu.trigger_button(BtnAction::RunCheat(crate::ui::console::Cheat::Unlock), None),
+            Some(UiAction::RunCheat("UNLOCK".into()))
+        );
+        // Back keeps the Options draft (not re-saved as the Cancel target).
+        assert_eq!(menu.trigger_button(BtnAction::CloseCheats, None), None);
+        assert_eq!(menu.screen, MenuScreen::Options);
+        assert_eq!(menu.return_screen, MenuScreen::Pause);
+        assert!((menu.settings.fx_volume - 0.1).abs() < 1e-6);
+        assert!((menu.saved_settings.fx_volume - 0.1).abs() > 1e-3);
     }
 }

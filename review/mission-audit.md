@@ -66,7 +66,16 @@ No mission raised a VM error. Earlier playtest bugs are confirmed fixed in a scr
   the existing tally/campaign path does the rest; party down = strategic loss. Details:
   `notes/game-flow.md` "Mission end". Tests: `game::tests::strategic_attacks_are_won_with_coats_of_arms`,
   `strategic_attacks_are_lost_when_the_party_is_down`, `coats_of_arms_victory_needs_the_goal`.
-  Open: the "leave now?" question (engine ends at once) and B7 `Finalize` (needs WP-C's entry point).
+  **R39:** the "leave now?" question is modelled (`script::host::VictoryGate`, `GameFlow::mission_end`,
+  `ui::leave_prompt`, HUD leave button `BTTN 0x119`, mission save v22): script and coat-of-arms
+  victories ask instead of ending; "no" keeps playing with the leave button, which asks again; a
+  later party down or script result 2 is still a won mission; ambush/tactical victories (`show = 0`)
+  only enable the leave button [bin, `notes/game-flow.md`]. `rhsmoke` mission runs and `rhaudit` now
+  call `check_blazon_victory` per tick, so Str01–03 coat victories are reported. Tests:
+  `game::tests::victory_asks_to_leave_and_yes_ends_as_won`,
+  `victory_no_keeps_playing_and_a_later_party_down_still_wins`,
+  `ambush_and_tactical_victories_enable_the_leave_button_without_asking`,
+  `defeat_ends_at_once_and_the_victory_gate_is_saved`.
 - **Script evidence:** `CheckVictoryCondition` always returns 0:
   - Str01 3114..3120
   - Str02 1050..1055
@@ -98,8 +107,11 @@ No mission raised a VM error. Earlier playtest bugs are confirmed fixed in a scr
 
 ### B2 — H10 is lost the moment Robin enters the duel zone — **High**
 - **Status: FIXED (WP-A).** `host.rs` `any_pc_has_action(action, PcTest)`: #210 `Any` (no state
-  test), #253 `NotOut` (on the map, not dead, not KO [inf: `vfunc+0x48`]; the "out but …" branch
-  `+0x4ec`/`+0xca9`/`FUN_00456ce0` stays **[unk]**), #255 `Alive` (`+0x4e8`: on the map, not dead
+  test), #253 `NotOut` (R39 [bin]: PC `vfunc+0x48` = `0x470160` is `health < 1`, so a KO'd PC still
+  counts; the "out but …" branch is a dead unnamed merry man whose portrait is still listed while
+  the band has an undeployed member of his profile, i.e. one the reinforcement `FUN_004e2390` could
+  still bring in — never true in the engine, which has no reinforcements [eng]; test
+  `script::tests::pc_action_253_counts_knocked_out_but_not_dead_pcs`), #255 `Alive` (`+0x4e8`: on the map, not dead
   [inf]). None tests `CharacterAvailable`. Other callers re-checked: H02/Tac21/S03/S04 (#253) and
   Emb07/08 (#255) only lose when no carrier/hero is left standing; Sherwood/S02/H04/H05/H02 (#210)
   read the PC list as is. Test `script::tests::b2_h10_duel_zone_is_not_a_defeat`.

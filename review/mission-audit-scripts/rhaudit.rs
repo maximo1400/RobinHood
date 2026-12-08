@@ -1,6 +1,8 @@
 //! Scratch mission-coverage explorer (audit only, not part of the repo).
 //! rhaudit OUTDIR [MISSION...]
 use rhviewer::actions::Hit;
+use rhviewer::campaign::Campaign;
+use rhviewer::game::GameFlow;
 use rhviewer::gamedata::test_game_data;
 use rhviewer::scene::Scene;
 use rhviewer::script::ScriptRuntime;
@@ -13,6 +15,8 @@ use std::io::Write as _;
 struct Ctx {
     scene: Scene,
     rt: ScriptRuntime,
+    /// Mission-select flow: per-tick coat-of-arms victory check (Str01–Str03, `WinBlazon`).
+    flow: GameFlow,
     t: u64,
     log: String,
 }
@@ -25,6 +29,7 @@ impl Ctx {
             }
             self.rt.tick(&mut self.scene);
             self.rt.apply(&mut self.scene);
+            self.flow.check_blazon_victory(&mut self.rt, &self.scene);
             self.t += 1;
             let _ = self.rt.take_sound_events();
             for d in std::mem::take(&mut self.rt.host.dialog_boxes) {
@@ -127,7 +132,11 @@ fn main() {
         rhvm::CALLS.with(|c| c.borrow_mut().clear());
         let scene = Scene::load(&gd, &name).unwrap();
         let Some(rt) = ScriptRuntime::load(&gd, &scene).unwrap() else { continue };
-        let mut c = Ctx { scene, rt, t: 0, log: String::new() };
+        let mut flow = GameFlow::new(Campaign::load(&gd, 1).ok());
+        flow.cinematics = false;
+        flow.save_sidecars = false;
+        let _ = flow.start_mission(&name, false);
+        let mut c = Ctx { scene, rt, flow, t: 0, log: String::new() };
         c.rt.popup_auto_close = Some(5);
         c.rt.start(&c.scene);
         c.phase("passive");
