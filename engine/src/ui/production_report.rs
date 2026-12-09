@@ -172,6 +172,10 @@ pub fn format_report_lines(report: &ProductionReport, sys: &TextSystem) -> Vec<S
         }
     }
 
+    if let Some(line) = auto_jobs_line(report, |p| pc_profile_display_name(sys, p)) {
+        lines.push(line);
+    }
+
     lines.push(String::new());
     lines.push(fmt_int(
         tmpl(sys, TXT_TOTAL_SCORE, "Your total score is %i."),
@@ -187,6 +191,48 @@ pub fn format_report_lines(report: &ProductionReport, sys: &TextSystem) -> Vec<S
         &dur,
     ));
     lines
+}
+
+/// Short name of a workplace for the camp-job line and the Sherwood hover label **[eng]**.
+pub fn workplace_name(kind: ProductionKind) -> &'static str {
+    match kind {
+        ProductionKind::Arrows => "Arrows",
+        ProductionKind::Purses => "Purses",
+        ProductionKind::Stones => "Stones",
+        ProductionKind::Apples => "Apples",
+        ProductionKind::Ale => "Ale",
+        ProductionKind::Meat => "Legs of meat",
+        ProductionKind::Herbs => "Medicinal herbs",
+        ProductionKind::Nets => "Nets",
+        ProductionKind::Wasps => "Wasps' nests",
+        ProductionKind::Archery => "Archery training",
+        ProductionKind::Combat => "Combat training",
+        ProductionKind::Healing => "Infirmary",
+        ProductionKind::Trophies => "Royal treasures",
+    }
+}
+
+/// The automatic camp jobs of the last departure as one report line **[eng]**: "Jobs given out
+/// when the team left: Infirmary: Robin Hood; Arrows: 2 Merry Men." (`None` when there were none).
+pub fn auto_jobs_line(report: &ProductionReport, name: impl Fn(u32) -> String) -> Option<String> {
+    if report.auto_jobs.is_empty() {
+        return None;
+    }
+    let groups: Vec<String> = report
+        .auto_jobs
+        .iter()
+        .map(|(k, who)| {
+            let men = who.iter().filter(|&&p| p >= crate::campaign::FIRST_MERRY_MAN).count();
+            let mut names: Vec<String> = who.iter().filter(|&&p| p < crate::campaign::FIRST_MERRY_MAN).map(|&p| name(p)).collect();
+            match men {
+                0 => {}
+                1 => names.push("1 Merry Man".to_string()),
+                n => names.push(format!("{n} Merry Men")),
+            }
+            format!("{}: {}", workplace_name(*k), names.join(", "))
+        })
+        .collect();
+    Some(format!("Jobs given out when the team left: {}.", groups.join("; ")))
 }
 
 fn scroll_rect(sys: &TextSystem, view: (u32, u32)) -> RectI {
@@ -331,6 +377,7 @@ mod tests {
             total_score: 2500,
             spared_pct: 92,
             total_duration_secs: 3720,
+            auto_jobs: Vec::new(),
         };
         let lines = format_report_lines(&empty, &sys);
         assert!(lines[0].contains("We have produced:") && lines[0].contains("Nothing"), "{lines:?}");
@@ -366,6 +413,7 @@ mod tests {
             total_score: 4800,
             spared_pct: 88,
             total_duration_secs: 5400,
+            auto_jobs: Vec::new(),
         };
         let lines = format_report_lines(&full, &sys);
         assert_eq!(lines[0], "We have produced:");
@@ -413,6 +461,7 @@ mod tests {
             total_score: 3000,
             spared_pct: 95,
             total_duration_secs: 1800,
+            auto_jobs: Vec::new(),
         };
         let surf = Surface::new(1024, 768, PixelFormat::ABGR8888).unwrap();
         let mut canvas = Canvas::from_surface(surf).unwrap();

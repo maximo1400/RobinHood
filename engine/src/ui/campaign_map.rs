@@ -158,6 +158,8 @@ pub enum TeamHit {
     /// Scroll the portrait grid one row up / down **[eng]**.
     ScrollUp,
     ScrollDown,
+    /// The "Auto-assign camp jobs" checkbox (`Campaign::auto_jobs`) **[eng]**.
+    AutoJobs,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -868,8 +870,41 @@ pub fn draw_team_select<T: RenderTarget<Context = C>, C>(
     let sh = small_font.map_or(14, |f| f.height as i32 + 1);
     let msg_lines = 3;
     let msg_y = send.y as i32 - 6 - msg_lines * lh;
+    // "Auto-assign camp jobs" checkbox above the message lines (not when swapping men for coats).
+    let check_h = if sending.is_none() { lh.max(16) + 4 } else { 0 };
     let grid_top = cy;
-    let grid_bottom = msg_y - 6;
+    let grid_bottom = msg_y - 6 - check_h;
+    if sending.is_none() {
+        let label = "Auto-assign camp jobs to those who stay";
+        let box_y = msg_y - check_h + (check_h - 14) / 2 - 2;
+        let bx = text_x;
+        let lw = body_font.map_or(200, |f| f.measure_line(label));
+        let area = FRect::new(bx as f32 - 2.0, (msg_y - check_h - 2) as f32, (20 + lw + 4) as f32, check_h as f32);
+        let hover = inside(&area, mouse.0, mouse.1);
+        let b = FRect::new(bx as f32, box_y as f32, 14.0, 14.0);
+        canvas.set_draw_color(if hover { Color::RGBA(250, 235, 190, 230) } else { Color::RGBA(235, 215, 165, 200) });
+        canvas.fill_rect(b)?;
+        canvas.set_draw_color(Color::RGB(70, 45, 20));
+        canvas.draw_rect(b)?;
+        if c.auto_jobs {
+            // A drawn tick (two strokes), crisp at any UI scale.
+            for d in 0..2 {
+                let d = d as f32;
+                canvas.draw_line((b.x + 3.0, b.y + 7.0 + d), (b.x + 6.0, b.y + 10.0 + d))?;
+                canvas.draw_line((b.x + 6.0, b.y + 10.0 + d), (b.x + 11.0, b.y + 3.0 + d))?;
+            }
+        }
+        if let Some(f) = body_font {
+            tr.draw_line(canvas, f, label, bx + 20, box_y + (14 - f.height as i32) / 2)?;
+        }
+        if hover {
+            hover_lines = vec![
+                "When the team leaves, band members who stay and are not standing in a workplace get a job:".to_string(),
+                "wounded to the infirmary, the strongest to training, the others to the emptiest reserves.".to_string(),
+            ];
+        }
+        hits.push(Hit { rect: area, action: TeamHit::AutoJobs });
+    }
     // Portrait grid **[eng]**: as many 3+ columns as fit, scrolling rows.
     let cols = ((inner_w - 24) / 128).clamp(3, 4);
     let cw = (inner_w - 24) / cols;

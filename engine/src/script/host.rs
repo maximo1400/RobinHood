@@ -221,6 +221,26 @@ enum PcTest {
     Alive,
 }
 
+/// A sparring bout between a PC and the camp's combat trainer, started by `sherwood.scb`
+/// `MakeRandomSwordTraining` (`RecordAction(pc, 5, trainer)`, ended by `RecordAction(pc, 6)` 50 ticks
+/// later). Script action 5 is element `0x32` (`RecordAction` `0x573450`): the human accept case
+/// (`FUN_00472070` → `0x472d6e`) engages the antagonist (`0x47c420`, vfunc `+0x118`) in the sword
+/// stance (order 54), whose tick `FUN_0047dc00` alternates the fighters' turns: a PC posts a low
+/// strike 59 / 60 and then the matching duck 61 / 62, a soldier a strike from `FUN_00485240`
+/// (anims 67..75) **[bin]**. The trainer's sword record is all zeros and `+0x496` keeps its health,
+/// so nobody is hurt and no experience is earned (in-mission XP needs a kill) **[bin]**. The engine
+/// plays the exchange as script animations only **[eng]**.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Spar {
+    pub opponent: usize,
+    /// Next exchange step (`0` PC strike, `1` PC duck, `2` trainer strike).
+    pub phase: u8,
+    /// Tick the current step ends.
+    pub until: u64,
+    /// Low strike of the PC's last turn (59 or 60), for the matching duck.
+    pub strike: u16,
+}
+
 pub struct EngineHost {
     pub world: World,
     pub camera: CameraState,
@@ -311,6 +331,9 @@ pub struct EngineHost {
     pub ai_state_writes: Vec<(usize, i32)>,
     anim_replacements: BTreeMap<(usize, u16), u16>,
     carried_corpses: BTreeMap<usize, usize>,
+    /// Running sparring bouts with a `DeclareAsCombatTrainer` soldier, by PC entity (see
+    /// [`Spar`]). Cosmetic and not saved: a restored mission simply drops them **[eng]**.
+    pub spars: BTreeMap<usize, Spar>,
     map_displayed: Option<i32>,
     logged_stubs: BTreeSet<u16>,
     logged_record_actions: BTreeSet<i32>,
@@ -394,6 +417,7 @@ impl EngineHost {
             ai_state_writes: Vec::new(),
             anim_replacements: BTreeMap::new(),
             carried_corpses: BTreeMap::new(),
+            spars: BTreeMap::new(),
             map_displayed: None,
             logged_stubs: BTreeSet::new(),
             logged_record_actions: BTreeSet::new(),
@@ -448,7 +472,7 @@ impl EngineHost {
         Value::from_u32(i.map_or(0, |i| handle(tag::ACTOR, i)))
     }
 
-    fn random(&mut self, n: i32) -> i32 {
+    pub(crate) fn random(&mut self, n: i32) -> i32 {
         self.rng = self.rng.wrapping_mul(1_103_515_245).wrapping_add(12345);
         if n <= 0 { 0 } else { ((self.rng >> 16) % n as u32) as i32 }
     }

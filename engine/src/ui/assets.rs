@@ -136,6 +136,14 @@ pub const CUR_TALK: u32 = 0xf8;
 pub const CUR_DOOR: u32 = 0x10e;
 pub const CUR_LOCKED: u32 = 0x110;
 pub const CUR_RUN: u32 = 0x112;
+/// `BOOM` target cursors (`FUN_004baff0`, `RHElementTarget::vfunc+0x1c`) [bin]: `0x70` skill-0x17
+/// target, `0x112` kick (a boot; the engine's [`CUR_RUN`] uses the same art **[unk: Game.exe's own
+/// run cursor not traced]**), `0xc5` mechanism / lever (sword; also the engine's [`CUR_ATTACK_RED`]
+/// **[unk]**), `0xc6` handle / search (cog wheel).
+pub const CUR_TARGET_SKILL: u32 = 0x70;
+pub const CUR_TARGET_KICK: u32 = 0x112;
+pub const CUR_TARGET_MECHANISM: u32 = 0xc5;
+pub const CUR_TARGET_HANDLE: u32 = 0xc6;
 
 // menu.fxg sound indices (confirmed in Game.exe menu handlers)
 pub const SFX_CLICK: u32 = 2;

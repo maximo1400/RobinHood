@@ -79,6 +79,11 @@ pub struct CampaignProgress {
     // ---- version 6 ----
     /// Royal treasures collected: relic indices `0..=6` in collection order.
     pub relics: Vec<u16>,
+    // ---- round 44 (no version bump: absent = defaults) ----
+    /// Option "Auto-assign camp jobs" (`Campaign::auto_jobs`, default on) **[eng]**.
+    pub auto_jobs: bool,
+    /// Jobs given out on the last departure from Sherwood, `"band:sector"` **[eng]**.
+    pub auto_assigned: Vec<String>,
 }
 
 fn fmt_member(m: &Member) -> String {
@@ -192,6 +197,8 @@ impl CampaignProgress {
             difficulty: c.difficulty,
             production: c.production.iter().enumerate().map(|(i, s)| (i, fmt_sector(s))).collect(),
             relics: c.relics.clone(),
+            auto_jobs: c.auto_jobs,
+            auto_assigned: c.auto_assigned.iter().map(|&(b, k)| format!("{b}:{}", k.index())).collect(),
         }
     }
 
@@ -260,6 +267,17 @@ impl CampaignProgress {
             // Migration from version 1: no HQ state was kept; the band follows the rescues won.
             c.band_from_history();
         }
+        c.auto_jobs = self.auto_jobs;
+        c.auto_assigned = self
+            .auto_assigned
+            .iter()
+            .filter_map(|t| {
+                let (b, k) = t.split_once(':')?;
+                let b: usize = b.parse().ok()?;
+                let k = ProductionKind::from_index(k.parse().ok()?)?;
+                (b < c.band.len()).then_some((b, k))
+            })
+            .collect();
         c.relics = if self.version >= 6 { self.relics.clone() } else { Vec::new() };
         if self.version < 6 {
             c.relics_from_history();
@@ -312,6 +330,8 @@ pub fn encode_campaign(p: &CampaignProgress) -> String {
     out.push_str(&format!("difficulty = {}\n", p.difficulty));
     let relics: Vec<String> = p.relics.iter().map(|r| r.to_string()).collect();
     out.push_str(&format!("relics = [{}]\n", relics.join(", ")));
+    out.push_str(&format!("auto_jobs = {}\n", p.auto_jobs));
+    out.push_str(&format!("auto_assigned = {}\n", fmt_str_list(&p.auto_assigned)));
     out.push_str("\n[age]\n");
     for (k, v) in &p.age {
         out.push_str(&format!("{} = {}\n", quote_str(k), v));
@@ -348,6 +368,7 @@ pub fn decode_campaign(text: &str) -> Result<CampaignProgress> {
     let mut out = CampaignProgress {
         version: 1,
         random_appearance: true,
+        auto_jobs: true,
         ..Default::default()
     };
     let mut sec = Section::Root;
@@ -434,6 +455,8 @@ pub fn decode_campaign(text: &str) -> Result<CampaignProgress> {
                         out.defence_result = Some((id.clone(), r == "won"));
                     }
                 }
+                "auto_jobs" => out.auto_jobs = val.trim() != "false",
+                "auto_assigned" => out.auto_assigned = parse_str_list(val, line_no + 1)?,
                 "relics" => {
                     out.relics = parse_str_list(val, line_no + 1)?
                         .iter()
@@ -652,6 +675,26 @@ mod tests {
     use super::*;
     use crate::campaign::{Member, MemberState, ProductionKind};
     use crate::gamedata::test_game_data;
+
+    /// Round 44: the "Auto-assign camp jobs" option and the last departure's jobs are kept; a file
+    /// without them (any older save) reads as option on, no jobs.
+    #[test]
+    fn auto_camp_jobs_round_trip_and_default_on() {
+        let mut c = Campaign::new(Vec::new(), 3);
+        c.band.push(Member::new(7));
+        c.auto_jobs = false;
+        c.auto_assigned = vec![(1, ProductionKind::Healing), (0, ProductionKind::Arrows)];
+        let text = encode_campaign(&CampaignProgress::from_campaign(&c));
+        assert!(text.contains("auto_jobs = false"), "{text}");
+        let mut back = Campaign::new(Vec::new(), 3);
+        decode_campaign(&text).unwrap().apply_to(&mut back);
+        assert!(!back.auto_jobs);
+        assert_eq!(back.auto_assigned, c.auto_assigned);
+        let old: String = text.lines().filter(|l| !l.starts_with("auto_")).map(|l| format!("{l}\n")).collect();
+        let mut back = Campaign::new(Vec::new(), 3);
+        decode_campaign(&old).unwrap().apply_to(&mut back);
+        assert!(back.auto_jobs && back.auto_assigned.is_empty());
+    }
 
     #[test]
     fn campaign_v4_production_round_trips_and_v3_migrates() {

@@ -49,7 +49,7 @@ usage: rhviewer [MISSION] [options]
   MISSION / --mission M   start mission M directly (e.g. H01_Lin_VL; Data/Levels/<M>.rhm), skipping
                           the main menu (the briefing is still shown); without it the main menu opens
   --data DIR              game directory containing DATA/ (default ../game)
-  --zoom Z                initial zoom factor (default 0.6, range 0.4..2)
+  --zoom Z                initial zoom factor (default 0.6, range 0.3..2)
   --debug                 start with the debug keys enabled (F12 toggles them)
   --overlay               start with the debug overlay on (debug key F1)
   --skip-briefing         start --mission without its briefing
@@ -57,7 +57,7 @@ usage: rhviewer [MISSION] [options]
   --seed N                campaign random seed (default: time)
   --screenshot OUT.png    render one frame offscreen to OUT.png and exit (no window)
   --ui SCREEN             with --screenshot: draw a game screen: menu, select, options, saveload, loading,
-                          map, team, team-big (no mission needed), briefing, hud, hud-bow, pause, victory, defeat,
+                          map, team, team-big, camp (no mission needed), briefing, hud, hud-bow, pause, victory, defeat,
                           stats, stats-defeat (need MISSION); hud-bow = bow armed over the nearest character
                           out of bow range (walk-to-range cursor and preview)
   --mouse X,Y             with --ui: mouse position (cursor and hover)
@@ -87,8 +87,13 @@ Debug keys (F12 toggles): F1 overlay, Shift+G pathfinder graph, L labels, O occl
 M wall masks, N night/fog tint, F7 win, F8 lose.";
 
 /// Widest zoom-out **[eng]**: far zoom is the default so the player can play from higher up;
-/// `MenuSettings::wide_zoom = false` restores the classic range ([`CLASSIC_MIN_ZOOM`]).
-const MIN_ZOOM: f32 = 0.4;
+/// `MenuSettings::wide_zoom = false` restores the classic range ([`CLASSIC_MIN_ZOOM`]). R44
+/// playtest ("I'd like to zoom out a little more"): 0.4 → 0.3.
+const MIN_ZOOM: f32 = 0.3;
+/// At the wide zoom-out floor the whole level fills only this share of the window on its tighter
+/// axis, leaving a border around it ([`zoom_range`]) **[eng]**: R42–R43 stopped exactly where the
+/// level fitted (about 0.86 on the smaller levels at 1080p), which playtesting found too close.
+const LEVEL_FIT_SHARE: f32 = 0.8;
 /// Zoom-out limit of the classic (narrow) range, Options → "Zoom: classic".
 const CLASSIC_MIN_ZOOM: f32 = 0.75;
 const MAX_ZOOM: f32 = 2.0;
@@ -1048,12 +1053,19 @@ impl<'tc, C> Session<'tc, C> {
             return;
         };
         let goal = g.zoom.clamp(lo, hi);
-        let mut z = self.cam.zoom + (goal - self.cam.zoom) * (1.0 - (-ZOOM_RATE * dt.max(0.0)).exp());
+        let k = 1.0 - (-ZOOM_RATE * dt.max(0.0)).exp();
+        let mut z = self.cam.zoom + (goal - self.cam.zoom) * k;
         if (goal - z).abs() <= goal * 0.002 {
             z = goal;
             self.zoom_goal = None;
         }
+        let zooming_out = z < self.cam.zoom;
         set_zoom(&mut self.cam, view, g.anchor, z);
+        if zooming_out {
+            let map = (self.scene.backdrop.width, self.scene.backdrop.height);
+            // The last step snaps the zoom; finish the centring with it.
+            recentre_small_level(&mut self.cam, map, view, if self.zoom_goal.is_none() { 1.0 } else { k });
+        }
     }
 
     fn sync_scene_campaign_money(&mut self) {
@@ -1564,6 +1576,12 @@ impl<'tc, C> Session<'tc, C> {
         let add = shift_held(mods);
         self.shift_held = add;
         self.hud.ui_scale = self.ui_scale;
+        // The wheel over a portrait carousel rotates it instead of zooming (`Hud::wheel_portraits`).
+        if let Event::MouseWheel { y, mouse_x, mouse_y, .. } = *ev
+            && self.hud.wheel_portraits(mouse_x, mouse_y, y)
+        {
+            return None;
+        }
         if let Some(a) = self.hud.handle_event(ev, sys) {
             if matches!(a, UiAction::OpenPauseMenu | UiAction::OpenCampaignMap) {
                 return Some(a);
@@ -2235,6 +2253,15 @@ impl<'tc, C> Session<'tc, C> {
                 let picked = game::pick_character(&self.scene, self.to_map(mx, my), tick);
                 draw_hover_ring(canvas, &self.scene, &self.cam, picked)?;
             }
+            // Sherwood: outline and name the workplace under the pointer [eng].
+            if let Some(rt) = self.script.as_ref().filter(|rt| rt.host.hq.in_hq)
+                && !self.popup_open()
+                && !self.hud.hits_ui(self.hud.mouse_pos.0, self.hud.mouse_pos.1)
+            {
+                let (mx, my) = (self.hud.mouse_pos.0 * self.ui_scale, self.hud.mouse_pos.1 * self.ui_scale);
+                let at = self.to_map(mx, my);
+                rhviewer::ui::workplaces::draw_workplace_hover(canvas, tr, sys, &self.cam, &self.scene, rt, at, (mx, my))?;
+            }
             // Armed bow over a character out of range: show the walk-up before the shot [eng].
             // Not while planning QuickActions (the hero starts from the end of earlier steps).
             if self.hud.cursor == rhviewer::ui::CursorKind::TargetWalk
@@ -2633,6 +2660,7 @@ fn run_game(args: &Args, gd: &Gd, bank: &SpriteBank) -> Result<()> {
                             }
                         }
                         Some(TeamHit::Back) => flow.team_back(),
+                        Some(TeamHit::AutoJobs) => flow.toggle_auto_jobs(),
                         Some(TeamHit::Send) => {
                             // Recruits / experiences / gang changes made in the camp go back to the
                             // campaign first, only when the team really leaves (the script's HQ link is
@@ -3307,6 +3335,9 @@ fn ui_screenshot(args: &Args, gd: &Gd, bank: &SpriteBank, ui: &str, out: &Path) 
         )?;
         return save_png(&mut canvas, out);
     }
+    if ui == "camp" {
+        return camp_screenshot(args, gd, bank, out, (&mut canvas, &creator, &mut sys, &mut tex, &mut tr), &menu.settings);
+    }
     if matches!(ui, "map" | "team" | "team-big") {
         return campaign_screenshot(args, gd, bank, ui, out, (&mut canvas, &creator, &mut sys, &mut tex, &mut tr), mouse, &menu.settings);
     }
@@ -3325,6 +3356,25 @@ fn ui_screenshot(args: &Args, gd: &Gd, bank: &SpriteBank, ui: &str, out: &Path) 
     let mouse = if ui == "hud-bow" { arm_bow_out_of_range(&mut s, args.size)? } else { mouse };
     s.hud.mouse_pos = rhviewer::ui::assets::ui_point(mouse, s.ui_scale);
     s.sync_hud(&sys);
+    if ui == "hud-band" {
+        // A Sherwood-sized band (18 portraits, the mission's heroes repeated) with the last one
+        // selected: the portrait carousel scrolls to it.
+        let base = s.hud.heroes.clone();
+        while !base.is_empty() && s.hud.heroes.len() < 18 {
+            let mut h = base[s.hud.heroes.len() % base.len()].clone();
+            h.sprite_idx = 100_000 + s.hud.heroes.len();
+            h.selected = false;
+            s.hud.heroes.push(h);
+        }
+        for h in &mut s.hud.heroes {
+            h.selected = false;
+        }
+        if let Some(last) = s.hud.heroes.last_mut() {
+            last.selected = true;
+            let id = last.sprite_idx;
+            s.hud.follow_selection(&[id]);
+        }
+    }
     let mut flow = GameFlow::new(load_campaign(gd, Some(1)));
     let in_campaign = flow.campaign.as_ref().is_some_and(|c| c.next().is_some_and(|n| n.file.eq_ignore_ascii_case(mission)));
     flow.start_mission(mission, in_campaign);
@@ -3334,7 +3384,7 @@ fn ui_screenshot(args: &Args, gd: &Gd, bank: &SpriteBank, ui: &str, out: &Path) 
             game::draw_briefing(&mut canvas, &mut tex, &mut tr, &sys, mission, mouse)?;
             draw_cursor(&mut canvas, &mut tex, &sys, mouse, 0)?;
         }
-        "hud" | "hud-bow" => s.draw(&mut canvas, &mut tex, &mut tr, &sys, &dbg, true, 0)?,
+        "hud" | "hud-bow" | "hud-band" => s.draw(&mut canvas, &mut tex, &mut tr, &sys, &dbg, true, 0)?,
         "pause" => {
             s.draw(&mut canvas, &mut tex, &mut tr, &sys, &dbg, false, 0)?;
             tex.with_ui_scale(&mut canvas, ui_s, |c, tex| menu.draw(c, tex, &mut tr, &sys, 0))?;
@@ -3442,6 +3492,46 @@ fn campaign_screenshot<'tc>(args: &Args, gd: &Gd, bank: &'tc SpriteBank, ui: &st
     } else {
         campaign_map::draw_team_select(canvas, tex, tr, sys, c, flow.notice.as_deref(), mouse, 0)?;
     }
+    draw_cursor(canvas, tex, sys, mouse, 0)?;
+    save_png(canvas, out)
+}
+
+/// `--ui camp`: Sherwood with a campaign band (seed 1 rescues plus merry men), the view and the
+/// pointer on the combat-training workplace, so the workplace hover (`ui::workplaces`) shows.
+fn camp_screenshot<'tc>(args: &Args, gd: &Gd, bank: &'tc SpriteBank, out: &Path, ctx: ShotCtx<'_, 'tc>, settings: &MenuSettings) -> Result<()> {
+    let (canvas, creator, sys, tex, tr) = ctx;
+    let mut c = load_campaign(gd, Some(1)).context("campaign")?;
+    c.reset(1);
+    for id in ["SA", "SB", "SC"] {
+        c.complete(id);
+    }
+    c.band_from_history();
+    for p in [7, 8, 9, 7] {
+        let m = c.new_member(p);
+        c.band.push(m);
+    }
+    c.current = Some("HQ".into());
+    let mut flow = GameFlow::new(Some(c));
+    flow.mission = Some(rhviewer::campaign::HQ_FILE.to_string());
+    flow.in_campaign = true;
+    flow.state = State::Playing;
+    let mut s = Session::load(args, gd, bank, creator, sys, rhviewer::campaign::HQ_FILE, args.size, settings, Some(&flow))?;
+    if let Some(rt) = s.script.as_mut() {
+        rt.popup_auto_close = Some(5);
+    }
+    s.advance(args.time.max(2.0), args.size);
+    let zone = s.script.as_ref().and_then(|rt| {
+        let &(loc, _, _) = rt.host.production.get(&(rhviewer::campaign::ProductionKind::Combat as i32))?;
+        rt.host.world.locations.get(rhviewer::script::world::unhandle(loc, rhviewer::script::world::tag::LOCATION)?).map(|l| l.pos)
+    });
+    let at = zone.context("combat-training zone")?;
+    s.cam = rhviewer::render::Camera::centered_on(at, args.size, 1.0);
+    let mouse = (args.size.0 as f32 / 2.0, args.size.1 as f32 / 2.0);
+    s.hud.ui_scale = s.ui_scale;
+    s.hud.mouse_pos = rhviewer::ui::assets::ui_point(mouse, s.ui_scale);
+    s.sync_hud(sys);
+    let dbg = Debug::default();
+    s.draw(canvas, tex, tr, sys, &dbg, true, 0)?;
     draw_cursor(canvas, tex, sys, mouse, 0)?;
     save_png(canvas, out)
 }
@@ -3603,8 +3693,9 @@ fn scale_event(ev: &Event, scale: f32) -> Event {
 
 /// Gameplay zoom range `(min, max)` for a `map`-sized level in a `view`-sized window **[eng]**:
 /// out to [`MIN_ZOOM`] with `wide` (the default) or [`CLASSIC_MIN_ZOOM`], but in wide mode never
-/// further out than the zoom at which the whole level fits the window (more would only add black
-/// border; [`Camera::clamp`] centres a level that fits), and never above 1 for that fit limit.
+/// further out than the zoom at which the whole level fills [`LEVEL_FIT_SHARE`] of the window
+/// (a border all around it; more would only add black), and never above 1 for that fit limit.
+/// Zooming out over a level smaller than the window centres it ([`recentre_small_level`]).
 fn zoom_range(map: (u32, u32), view: (u32, u32), wide: bool) -> (f32, f32) {
     if !wide {
         return (CLASSIC_MIN_ZOOM, MAX_ZOOM);
@@ -3612,9 +3703,24 @@ fn zoom_range(map: (u32, u32), view: (u32, u32), wide: bool) -> (f32, f32) {
     let fit = if map.0 == 0 || map.1 == 0 {
         MIN_ZOOM
     } else {
-        (view.0 as f32 / map.0 as f32).min(view.1 as f32 / map.1 as f32)
+        (view.0 as f32 / map.0 as f32).min(view.1 as f32 / map.1 as f32) * LEVEL_FIT_SHARE
     };
     (MIN_ZOOM.max(fit.min(1.0)), MAX_ZOOM)
+}
+
+/// While zooming out, ease each axis on which the level has become smaller than the window toward
+/// the centred position, by the zoom's own easing fraction `k` (0..=1) **[eng]**: the wheel zooms
+/// about the cursor, which would otherwise leave a small level stuck against one side of the
+/// window. Panning afterwards still has the [`Camera::clamp`] overscroll.
+fn recentre_small_level(cam: &mut Camera, map: (u32, u32), view: (u32, u32), k: f32) {
+    let k = k.clamp(0.0, 1.0);
+    let (vw, vh) = (view.0 as f32 / cam.zoom, view.1 as f32 / cam.zoom);
+    if (map.0 as f32) < vw {
+        cam.x += ((map.0 as f32 - vw) / 2.0 - cam.x) * k;
+    }
+    if (map.1 as f32) < vh {
+        cam.y += ((map.1 as f32 - vh) / 2.0 - cam.y) * k;
+    }
 }
 
 /// Set the zoom to `zoom`, keeping the map point under screen point `anchor` (`None` = the view
@@ -3637,12 +3743,35 @@ mod tests {
         let big = (6000, 4000);
         assert_eq!(zoom_range(big, (1280, 720), true), (MIN_ZOOM, MAX_ZOOM));
         assert_eq!(zoom_range(big, (1280, 720), false), (CLASSIC_MIN_ZOOM, MAX_ZOOM));
-        // A level that fits the window at 0.5 cannot be zoomed out past that (no pointless border).
+        // A level that fits the window at 0.5 stops at 0.4: it fills 80% of the window, a border
+        // around it (R44), and no further.
         let (lo, _) = zoom_range((2560, 1440), (1280, 720), true);
-        assert!((lo - 0.5).abs() < 1e-6, "{lo}");
+        assert!((lo - 0.5 * LEVEL_FIT_SHARE).abs() < 1e-6, "{lo}");
+        // A smaller level at 1080p (R43 stopped at ~0.86): now a bit further out.
+        let (lo, _) = zoom_range((2240, 1250), (1920, 1080), true);
+        assert!(lo < 0.7 && lo > MIN_ZOOM, "{lo}");
         // A tiny level never forces zooming in past 1:1.
         assert_eq!(zoom_range((400, 300), (1920, 1080), true).0, 1.0);
         assert!(MIN_ZOOM <= DEFAULT_ZOOM && DEFAULT_ZOOM < 1.0);
+    }
+
+    /// R44: zooming out past the point where the level fits centres it on that axis; an axis
+    /// still bigger than the window keeps the wheel's anchor.
+    #[test]
+    fn zooming_out_centres_a_level_smaller_than_the_window() {
+        let map = (2000, 1000);
+        let view = (1920, 1080);
+        let mut cam = Camera { x: -300.0, y: 100.0, zoom: 0.5 };
+        // View 3840×2160 map px: both axes fit, a full step centres both.
+        recentre_small_level(&mut cam, map, view, 1.0);
+        assert!((cam.x - (2000.0 - 3840.0) / 2.0).abs() < 1e-3, "{}", cam.x);
+        assert!((cam.y - (1000.0 - 2160.0) / 2.0).abs() < 1e-3, "{}", cam.y);
+        // At 1.5 the width (1280 map px) is smaller than the level: x is left alone.
+        let mut cam = Camera { x: 123.0, y: 0.0, zoom: 1.5 };
+        recentre_small_level(&mut cam, map, view, 0.5);
+        assert_eq!(cam.x, 123.0);
+        // Height 720 < 1000: y untouched too.
+        assert_eq!(cam.y, 0.0);
     }
 
     #[test]

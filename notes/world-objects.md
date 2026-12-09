@@ -117,6 +117,8 @@ Tags: **[obs]** observed in Game.exe or game files, **[inf]** inferred, **[unk]*
     (`game::near_pick`, zoom < 1 only) still selects a target near the cursor; it changes only *which*
     target the click names, never the range (`Scene::can_shoot_target`) nor the arrow, which flies to the
     target point and hits it within 15 px (`FUN_004b7b30` only scans characters, `type & 7 == 4`) **[eng]**.
+    Round 44: for targets the aid measures to the drawn frame's edge and skips blank ≤ 2×2 frames (used
+    mechanisms frozen on anim 160); the hover cursors per flag are in `notes/hud-menus.md` ("`BOOM` targets").
   - `TargetSystem` (`Scene::world.targets`) provides `target_at`, `is_shootable`, `interact_kind`, `order_walk_to_interact`, `step`, `on_arrow_hit_sprite`, `toggle_take_target`, and `drain_events` (consumed by `ScriptRuntime::targets_activated`).
 
 ---

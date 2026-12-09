@@ -173,10 +173,17 @@ fog `Str03_Yor_MK_*` (guards behind a roof ridge; fog tint). Others: `H09_Not_VL
 
 Engine extra (round 42), not original parity: the player can play from higher up.
 
-- **Zoom range** (`main.rs`): `MIN_ZOOM = 0.4` .. `MAX_ZOOM = 2.0`, missions start at
-  `DEFAULT_ZOOM = 0.6` (`--zoom` overrides). `zoom_range` never lets the view zoom out further than
-  the zoom at which the whole level fits the window (more would only add black border; capped at 1,
-  so tiny levels never force a zoom-in) — so on H01 at 1080p the floor is ≈0.86, at 1440p 1.0.
+- **Zoom range** (`main.rs`): `MIN_ZOOM = 0.3` (round 44; 0.4 before) .. `MAX_ZOOM = 2.0`, missions
+  start at `DEFAULT_ZOOM = 0.6` (`--zoom` overrides). `zoom_range` never lets the view zoom out
+  further than the zoom at which the whole level fills `LEVEL_FIT_SHARE = 0.8` of the window on its
+  tighter axis (a ~10 % border all round; capped at 1, so tiny levels never force a zoom-in). R44
+  playtest "I'd like to zoom out a little more": the R42–R43 floor stopped exactly at the fit (H01
+  at 1080p ≈0.86, now ≈0.69). While zooming out, each axis on which the level has become smaller
+  than the window eases to the centred position with the zoom (`recentre_small_level`, finished on
+  the last zoom step), since the wheel zooms about the cursor; panning afterwards still has the
+  overscroll padding below. Test `zooming_out_centres_a_level_smaller_than_the_window`. Centring
+  the camera on a point (`camera_on`: mission start, jump to hero) also centres any axis on which the
+  level is smaller than the window (`Camera::centre_small_axes`) **[eng]**.
   `Camera::clamp` (round 43, after the R42 playtest "the map padding is gone"): the overscroll
   padding is `OVERSCROLL_SHARE = 0.35` of the window on each axis, in screen pixels, at every zoom
   (R42 had shrunk it to `0.35 · min(zoom, 1)`, which made edge play cramped — the map edge could

@@ -20,11 +20,11 @@ use crate::script::world::Objective;
 use crate::text::{TextRenderer, TextSystem, mission_to_red_code, wrap_text};
 use crate::ui::UiAction;
 use crate::ui::assets::{
-    BTN_CLOVER, BTN_CROUCH, BTN_FOV, BTN_HORN, BTN_LEAVE_MISSION, BTN_MENU, BTN_MINIMAP_TOGGLE, BTN_OBJECTIVES, BTN_SELECT_TEAM, BTN_PLAN_QUICK,
+    BTN_CLOVER, BTN_CROUCH, BTN_SCROLL_DOWN, BTN_SCROLL_UP, BTN_FOV, BTN_HORN, BTN_LEAVE_MISSION, BTN_MENU, BTN_MINIMAP_TOGGLE, BTN_OBJECTIVES, BTN_SELECT_TEAM, BTN_PLAN_QUICK,
     BTN_SELECT_ALL, BTN_STAND, BTN_ZOOM_IN, BTN_ZOOM_OUT, CUR_ATTACK, CUR_ATTACK_RED, CUR_BLOCKED,
     CUR_CANCEL_X, CUR_DEFAULT, CUR_DOOR, CUR_GIVE_MONEY, CUR_GIVE_MONEY_SHORT, CUR_HAND, CUR_HAND_DISABLED, CUR_HOVER_UI, CUR_JUMP_DOWN,
     CUR_JUMP_UP, CUR_KO, CUR_LOCKED, CUR_RUN, CUR_SELECT_HEROES, CUR_TALK, CUR_TARGET_GREEN,
-    CUR_TARGET_RED, CUR_WALK, HUD_BOTTOM_CENTER, HUD_BOTTOM_FILLER, HUD_BOTTOM_LEFT,
+    CUR_TARGET_HANDLE, CUR_TARGET_KICK, CUR_TARGET_MECHANISM, CUR_TARGET_RED, CUR_TARGET_SKILL, CUR_WALK, HUD_BOTTOM_CENTER, HUD_BOTTOM_FILLER, HUD_BOTTOM_LEFT,
     HUD_BOTTOM_RIGHT, HUD_TOP_LEFT, HUD_TOP_RIGHT, MINIMAP_SCROLL_FRAME, PIC_HP_DARK,
     PIC_ITEM_MARKER_ARROW, PICC_ACTION_ICONS, PICC_MINIMAP, PORTRAIT_JOHN, PORTRAIT_MARIAN, PORTRAIT_MERRY_A, PORTRAIT_MERRY_B,
     PORTRAIT_MERRY_C, PORTRAIT_ROBIN, PORTRAIT_STUTELEY, PORTRAIT_TUCK, PORTRAIT_WILL, RectI,
@@ -72,6 +72,16 @@ pub enum CursorKind {
     GiveMoney,
     /// Beggar, but the purse holds less than 50 (`CUR 0x68`, `FUN_00470f70`) [obs].
     GiveMoneyShort,
+    /// `BOOM` target cursors of `RHElementTarget::vfunc+0x1c` (`0x4bb320` → `FUN_004baff0`, by
+    /// `target+0x168` flags in this priority) [bin]: skill-`0x17` target `CUR 0x70`, ...
+    TargetSkill,
+    /// ... kick target `CUR 0x112` (boot; `CUR 0xb6`, a fist, when `vfunc+0xf8` (armoured) holds),
+    TargetKick,
+    /// ... lever / drawbridge / portcullis mechanism `CUR 0xc5` (sword: the scripts answer
+    /// `ActivatedBySword`, the hero cuts the rope),
+    TargetMechanism,
+    /// ... handle / search `CUR 0xc6` (cog wheel); a take target keeps `CUR 0x5b` ([`Self::Interact`]).
+    TargetHandle,
 }
 
 impl CursorKind {
@@ -101,6 +111,10 @@ impl CursorKind {
             Self::JumpDown => CUR_JUMP_DOWN,
             Self::GiveMoney => CUR_GIVE_MONEY,
             Self::GiveMoneyShort => CUR_GIVE_MONEY_SHORT,
+            Self::TargetSkill => CUR_TARGET_SKILL,
+            Self::TargetKick => CUR_TARGET_KICK,
+            Self::TargetMechanism => CUR_TARGET_MECHANISM,
+            Self::TargetHandle => CUR_TARGET_HANDLE,
         }
     }
 
@@ -189,6 +203,28 @@ pub const SLOT_STRIP_H: i32 = 35;
 const SLOT_STRIP_BOTTOM: i32 = 8;
 /// Leftmost portrait card x: right of the bottom-left Select All (`BTTN 0xf0`, `8 + 128`) **[eng]**.
 const PORTRAIT_MIN_X: i32 = 144;
+/// Space kept right of the portrait row for the bottom-right Horn (`BTTN 0x17`) **[eng]**.
+const PORTRAIT_RIGHT_MARGIN: i32 = 72;
+/// Portrait card size (`RHWidgetPortrait`, `112×50`, `FUN_005d6940`) [bin].
+const PORTRAIT_W: i32 = 112;
+const PORTRAIT_H: i32 = 50;
+/// Size of the portrait carousel arrows `BTTN 0xb8` / `0xb9` (`31×72`, DEFAULT.RES) [obs].
+const PORTRAIT_ARROW_W: i32 = 31;
+const PORTRAIT_ARROW_H: i32 = 72;
+/// Gap between an arrow and the nearest card, and between cards in carousel mode **[eng]**.
+const PORTRAIT_ARROW_GAP: i32 = 4;
+const PORTRAIT_CAROUSEL_GAP: i32 = 6;
+
+/// Where the portrait row goes ([`Hud::portrait_layout`]).
+#[derive(Debug, Clone, Default)]
+struct PortraitLayout {
+    /// `(hero index, card rect)` of every shown portrait, left to right.
+    cards: Vec<(usize, RectI)>,
+    /// `(left, right)` carousel arrow rects, when the band does not fit the row.
+    arrows: Option<(RectI, RectI)>,
+    /// How many cards the carousel shows (all of them without arrows).
+    visible: usize,
+}
 
 /// Slot buttons `(x offset, width)` inside the 112 px strip (`FUN_005d6940`): three buttons
 /// `0..40 / 40..72 / 72..112`, or two `0..56 / 56..112` when the third slot is empty (`FUN_0048fa30`
@@ -313,6 +349,11 @@ enum HudBtnId {
     /// Sherwood HQ campaign button: `+0x22b0` `BTTN 0xfb` "Select mission" `[297]`, or `+0x21e4`
     /// `BTTN 0xf1` "Select team" `[299]` once a mission is chosen.
     Campaign,
+    /// Portrait carousel arrows (`hud+0x1c48` `BTTN 0xb8` / `hud+0x1d14` `BTTN 0xb9`): rotate the
+    /// portrait row by one (`FUN_0055ed40` / `FUN_0055ed70`) [bin]. Shown only when the band does
+    /// not fit ([`Hud::portrait_layout`]).
+    PortraitsLeft,
+    PortraitsRight,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -484,6 +525,12 @@ pub struct Hud {
     hovered_slot: Option<(usize, usize)>,
     pressed_widget: Option<PortraitWidget>,
     hovered_widget: Option<PortraitWidget>,
+    /// Portrait carousel rotation (`portrait bar +0x34`, kept `mod` the hero count by
+    /// `FUN_0055ed40` / `FUN_0055ed70`) [bin]: hero `i` sits in column `(i - scroll) mod n`.
+    pub portrait_scroll: usize,
+    /// Heroes selected at the last [`Self::sync_from_scene`], to spot newly selected ones and
+    /// scroll the carousel to them **[eng]**.
+    portrait_sel_seen: Vec<usize>,
 }
 
 impl Hud {
@@ -535,6 +582,8 @@ impl Hud {
             hovered_slot: None,
             pressed_widget: None,
             hovered_widget: None,
+            portrait_scroll: 0,
+            portrait_sel_seen: Vec::new(),
         };
         hud.sync_from_scene(scene, &[], 0);
         if let Some(first) = hud.heroes.first_mut() {
@@ -642,6 +691,8 @@ impl Hud {
                 }),
             });
         }
+
+        self.follow_selection(selected_sprites);
 
         for e in &mut self.reveal.entries {
             if let Some(sc) = scene.world.scrolls.scrolls.get(e.scroll) {
@@ -850,8 +901,11 @@ impl Hud {
         if mm.w > 0 && RectI::new(mm.x - 4, mm.y - 4, mm.w + 8, mm.h + 8).contains(x, y) {
             return true;
         }
-        // Check portrait cards & action buttons (some extend above vh - 80)
-        if self.portrait_rects().iter().any(|(_, r)| r.contains(x, y)) {
+        // Check portrait cards, carousel arrows & action buttons (some extend above vh - 80)
+        let layout = self.portrait_layout();
+        if layout.cards.iter().any(|(_, r)| r.contains(x, y))
+            || layout.arrows.is_some_and(|(l, r)| l.contains(x, y) || r.contains(x, y))
+        {
             return true;
         }
         self.slot_hit(x, y).is_some()
@@ -965,7 +1019,7 @@ impl Hud {
                         .into_iter()
                         .any(|b| b.id == bid && b.rect.contains(x, y))
                 {
-                    return Some(self.activate_button(bid));
+                    return self.activate_button(bid);
                 }
                 None
             }
@@ -973,8 +1027,8 @@ impl Hud {
         }
     }
 
-    fn activate_button(&mut self, id: HudBtnId) -> UiAction {
-        match id {
+    fn activate_button(&mut self, id: HudBtnId) -> Option<UiAction> {
+        Some(match id {
             HudBtnId::Crouch => {
                 self.crouching = true;
                 UiAction::SetCrouch(true)
@@ -1009,7 +1063,16 @@ impl Hud {
             HudBtnId::Horn => UiAction::SoundHorn,
             HudBtnId::LeaveMission => UiAction::LeaveMission,
             HudBtnId::Campaign => UiAction::OpenCampaignMap,
-        }
+            // `0x510c49` / `0x510c61` (left click) and `0x510ead` / `0x510ec5` (event 3) [bin].
+            HudBtnId::PortraitsLeft => {
+                self.rotate_portraits(-1);
+                return None;
+            }
+            HudBtnId::PortraitsRight => {
+                self.rotate_portraits(1);
+                return None;
+            }
+        })
     }
 
     /// The pointer is over the Kneel (Crouch, `BTTN 0x02`) button: the retail console's `F11`
@@ -1048,28 +1111,112 @@ impl Hud {
     }
 
     fn portrait_rects(&self) -> Vec<(usize, RectI)> {
+        self.portrait_layout().cards
+    }
+
+    /// Lay out the portrait row. A band that fits between Select All and the Horn is centred, the
+    /// gap shrinking from 8 to 2 px **[eng]**. A bigger one becomes Game.exe's carousel
+    /// (`FUN_0055ea80`): with more than 5 PCs it shows 5 columns, hero `i` in column
+    /// `(i - scroll) mod n`, the rest hidden, and the `BTTN 0xb8` / `0xb9` arrows (`hud+0x1c48` at
+    /// `x = 10`, `hud+0x1d14` at `x = W − 40`, `FUN_0050a670`) rotate it by one [bin]. The engine
+    /// shows as many columns as the window holds and puts the arrows right beside the cards
+    /// **[eng]** (Game.exe's fixed 5 columns at 1024 px leave no room for its centred layout here).
+    fn portrait_layout(&self) -> PortraitLayout {
         let (vw, vh) = self.last_view;
         let n = self.heroes.len();
         if n == 0 {
-            return Vec::new();
+            return PortraitLayout::default();
         }
-        let card_w = 112i32;
-        let card_h = 50i32;
+        let (card_w, card_h) = (PORTRAIT_W, PORTRAIT_H);
         let n_i = n as i32;
-        let avail = (vw - PORTRAIT_MIN_X - 72).max(card_w);
-        let gap = if n_i * card_w + (n_i - 1) * 8 <= avail {
-            8
-        } else {
-            ((avail - (n_i * card_w)) / (n_i - 1).max(1)).clamp(2, 8)
-        };
-        let total_w = n_i * card_w + (n_i - 1) * gap;
-        // Nudge right of exact center when needed so Select All never clips portrait 0.
-        let start_x = ((vw - total_w) / 2).max(PORTRAIT_MIN_X);
+        let left = PORTRAIT_MIN_X;
+        let right = (vw - PORTRAIT_RIGHT_MARGIN).max(left + card_w);
+        let avail = right - left;
         // Portrait, then its slot strip flush underneath (`FUN_005d6940`) **[bin]**.
         let y = vh - SLOT_STRIP_BOTTOM - SLOT_STRIP_H - card_h;
-        (0..n)
-            .map(|i| (i, RectI::new(start_x + i as i32 * (card_w + gap), y, card_w, card_h)))
-            .collect()
+        if n_i * card_w + (n_i - 1) * 2 <= avail {
+            let gap = if n_i * card_w + (n_i - 1) * 8 <= avail {
+                8
+            } else {
+                ((avail - (n_i * card_w)) / (n_i - 1).max(1)).clamp(2, 8)
+            };
+            let total_w = n_i * card_w + (n_i - 1) * gap;
+            // Nudge right of exact center when needed so Select All never clips portrait 0.
+            let start_x = ((vw - total_w) / 2).max(left);
+            let cards = (0..n).map(|i| (i, RectI::new(start_x + i as i32 * (card_w + gap), y, card_w, card_h))).collect();
+            return PortraitLayout { cards, arrows: None, visible: n };
+        }
+        let gap = PORTRAIT_CAROUSEL_GAP;
+        let side = PORTRAIT_ARROW_W + PORTRAIT_ARROW_GAP;
+        let inner = avail - 2 * side;
+        let visible = ((inner + gap) / (card_w + gap)).clamp(1, n_i - 1) as usize;
+        let total_w = visible as i32 * card_w + (visible as i32 - 1) * gap;
+        let start_x = ((vw - total_w) / 2).max(left + side).min(right - side - total_w);
+        let scroll = self.portrait_scroll % n;
+        let mut cards: Vec<(usize, RectI)> = (0..n)
+            .filter_map(|i| {
+                let col = (i + n - scroll) % n;
+                (col < visible).then(|| (i, RectI::new(start_x + col as i32 * (card_w + gap), y, card_w, card_h)))
+            })
+            .collect();
+        cards.sort_by_key(|(_, r)| r.x);
+        // Arrows centred on the card + slot-strip column.
+        let ay = y + (card_h + SLOT_STRIP_H - PORTRAIT_ARROW_H) / 2;
+        let la = RectI::new(start_x - side, ay, PORTRAIT_ARROW_W, PORTRAIT_ARROW_H);
+        let ra = RectI::new(start_x + total_w + PORTRAIT_ARROW_GAP, ay, PORTRAIT_ARROW_W, PORTRAIT_ARROW_H);
+        PortraitLayout { cards, arrows: Some((la, ra)), visible }
+    }
+
+    /// Rotate the portrait carousel by `step` columns: `-1` = left arrow (`FUN_0055ed40`,
+    /// `scroll = (scroll − 1 + n) mod n`), `+1` = right arrow (`FUN_0055ed70`) [bin]. Does nothing
+    /// when the whole band fits (Game.exe: 5 PCs or fewer).
+    pub fn rotate_portraits(&mut self, step: i32) {
+        let n = self.heroes.len();
+        if n == 0 || self.portrait_layout().arrows.is_none() {
+            return;
+        }
+        let s = (self.portrait_scroll % n) as i64 + step as i64;
+        self.portrait_scroll = s.rem_euclid(n as i64) as usize;
+    }
+
+    /// Mouse wheel `dy` at HUD point `(x, y)`: over the portrait row of a carousel it rotates the
+    /// portraits (up = left arrow) instead of zooming the map **[eng]**. True when consumed.
+    pub fn wheel_portraits(&mut self, x: f32, y: f32, dy: f32) -> bool {
+        let layout = self.portrait_layout();
+        let Some((la, ra)) = layout.arrows else { return false };
+        if dy == 0.0 {
+            return false;
+        }
+        let bar = RectI::new(la.x, la.y.min(layout.cards.first().map_or(la.y, |c| c.1.y)), ra.x + ra.w - la.x, PORTRAIT_ARROW_H.max(PORTRAIT_H + SLOT_STRIP_H));
+        if !bar.contains(x, y) {
+            return false;
+        }
+        self.rotate_portraits(if dy > 0.0 { -1 } else { 1 });
+        true
+    }
+
+    /// Scroll the carousel so a newly selected hero (portrait click, hotkey, click on the map) is
+    /// shown, by the fewest columns **[eng]** (Game.exe leaves the rotation to the arrows).
+    pub fn follow_selection(&mut self, selected: &[usize]) {
+        let fresh = selected.iter().copied().find(|h| !self.portrait_sel_seen.contains(h));
+        self.portrait_sel_seen.clear();
+        self.portrait_sel_seen.extend_from_slice(selected);
+        let Some(h) = fresh else { return };
+        let n = self.heroes.len();
+        let Some(i) = self.heroes.iter().position(|x| x.sprite_idx == h) else { return };
+        let layout = self.portrait_layout();
+        if layout.arrows.is_none() || layout.cards.iter().any(|c| c.0 == i) {
+            return;
+        }
+        let cur = self.portrait_scroll % n;
+        let dist = |a: usize| {
+            let d = (a + n - cur) % n;
+            d.min(n - d)
+        };
+        // Hero in the first column (scroll = i) or in the last one.
+        let first = i;
+        let last = (i + n - (layout.visible - 1)) % n;
+        self.portrait_scroll = if dist(first) <= dist(last) { first } else { last };
     }
 
     /// Clover (or show-captor) button inside portrait card `rect`, top-right corner.
@@ -1279,6 +1426,14 @@ impl Hud {
         }
 
         drop(push);
+        if let Some((l, r)) = self.portrait_layout().arrows {
+            for (id, res_id, rect, tip) in [
+                (HudBtnId::PortraitsLeft, BTN_SCROLL_UP, l, "Previous characters"),
+                (HudBtnId::PortraitsRight, BTN_SCROLL_DOWN, r, "Next characters"),
+            ] {
+                out.push(HudButtonLayout { id, res_id: Some(res_id), rect, tooltip_idx: None, fallback_tip: tip });
+            }
+        }
         out.push(HudButtonLayout {
             id: HudBtnId::WalkOverlay,
             res_id: None,
@@ -2540,6 +2695,93 @@ mod tests {
         }
     }
 
+    /// R44 playtest: 16+ heroes in Sherwood ran off the right edge. A band that does not fit
+    /// becomes Game.exe's ring (`FUN_0055ea80`) with the `BTTN 0xb8` / `0xb9` arrows, inside the
+    /// window and clear of the bottom buttons at every logical size (1× … 2× UI), every hero
+    /// reachable, and a newly selected hero scrolled into view.
+    #[test]
+    fn portrait_carousel_fits_every_ui_size() {
+        let Some(gd) = test_game_data() else { return };
+        let sys = TextSystem::load(&gd).unwrap();
+        let scene = Scene::load(&gd, "Sherwood").unwrap();
+        let mut hud = Hud::new(&gd, &sys, &scene).unwrap();
+        let base = hud.heroes.clone();
+        assert!(!base.is_empty());
+        while hud.heroes.len() < 18 {
+            let mut h = base[hud.heroes.len() % base.len()].clone();
+            h.sprite_idx = 10_000 + hud.heroes.len();
+            hud.heroes.push(h);
+        }
+        let n = hud.heroes.len();
+        let overlaps = |a: RectI, b: RectI| a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h;
+        // Logical UI sizes: 1× windows, 1920×1080 at 1.25× / 1.5× / 2× (and 1600×1200 at 2×).
+        for (w, h) in [(800, 600), (1024, 768), (1280, 720), (1780, 1000), (1920, 1080), (2560, 1440), (1536, 864), (960, 540), (800, 600)] {
+            hud.set_view_size(w, h);
+            hud.portrait_scroll = 0;
+            let lay = hud.portrait_layout();
+            let (la, ra) = lay.arrows.unwrap_or_else(|| panic!("{w}x{h}: 18 portraits should need arrows"));
+            assert!(lay.visible >= 1 && lay.visible < n && lay.cards.len() == lay.visible, "{w}x{h}: {}", lay.visible);
+            let buttons = hud.button_layouts(&sys);
+            let get = |id| buttons.iter().find(|b| b.id == id).map(|b| b.rect).unwrap();
+            let (all, crouch, stand, horn) = (get(HudBtnId::SelectAll), get(HudBtnId::Crouch), get(HudBtnId::Stand), get(HudBtnId::Horn));
+            assert_eq!((get(HudBtnId::PortraitsLeft), get(HudBtnId::PortraitsRight)), (la, ra));
+            let mut row: Vec<RectI> = lay.cards.iter().map(|c| RectI::new(c.1.x, c.1.y, c.1.w, c.1.h + SLOT_STRIP_H)).collect();
+            row.push(la);
+            row.push(ra);
+            for (i, &a) in row.iter().enumerate() {
+                assert!(a.x >= PORTRAIT_MIN_X - 1 && a.x + a.w <= w as i32 - PORTRAIT_RIGHT_MARGIN + 1, "{w}x{h}: {a:?} off the row");
+                assert!(a.y >= 0 && a.y + a.h <= h as i32, "{w}x{h}: {a:?} off screen");
+                for &b in &row[i + 1..] {
+                    assert!(!overlaps(a, b), "{w}x{h}: {a:?} / {b:?}");
+                }
+                for btn in [all, crouch, stand, horn] {
+                    assert!(!overlaps(a, btn), "{w}x{h}: {a:?} overlaps button {btn:?}");
+                }
+            }
+            // The left arrow is `FUN_0055ed40` (scroll − 1): the last hero comes in at column 0.
+            hud.rotate_portraits(-1);
+            assert_eq!(hud.portrait_layout().cards[0].0, n - 1);
+            hud.rotate_portraits(1);
+            assert_eq!(hud.portrait_layout().cards[0].0, 0);
+            // Every hero shows up while rotating right through the ring; n steps come back.
+            let mut seen = vec![false; n];
+            for _ in 0..n {
+                for (i, _) in hud.portrait_layout().cards {
+                    seen[i] = true;
+                }
+                hud.rotate_portraits(1);
+            }
+            assert!(seen.iter().all(|&s| s), "{w}x{h}");
+            assert_eq!(hud.portrait_scroll, 0);
+            // A newly selected hero off the ring is scrolled in; re-syncing the same selection does
+            // not fight the arrows.
+            hud.portrait_sel_seen.clear();
+            let far = hud.heroes[n / 2 + lay.visible / 2].sprite_idx;
+            let far_i = n / 2 + lay.visible / 2;
+            if !hud.portrait_layout().cards.iter().any(|c| c.0 == far_i) {
+                hud.follow_selection(&[far]);
+                assert!(hud.portrait_layout().cards.iter().any(|c| c.0 == far_i), "{w}x{h}: selection not shown");
+                let before = hud.portrait_scroll;
+                hud.rotate_portraits(1);
+                hud.follow_selection(&[far]);
+                assert_eq!(hud.portrait_scroll, (before + 1) % n);
+            }
+            // The wheel rotates over the row only.
+            let mid = lay.cards[0].1;
+            let s0 = hud.portrait_scroll;
+            assert!(hud.wheel_portraits(mid.x as f32 + 10.0, mid.y as f32 + 10.0, -1.0));
+            assert_eq!(hud.portrait_scroll, (s0 + 1) % n);
+            assert!(!hud.wheel_portraits(w as f32 / 2.0, h as f32 / 3.0, -1.0));
+        }
+        // A band that fits keeps the centred row without arrows.
+        hud.heroes.truncate(5);
+        hud.set_view_size(1024, 768);
+        let lay = hud.portrait_layout();
+        assert!(lay.arrows.is_none() && lay.cards.len() == 5);
+        hud.rotate_portraits(1);
+        assert_eq!(hud.portrait_layout().cards[0].0, 0);
+    }
+
     #[test]
     fn tooltip_on_narrow_window_does_not_panic() {
         let Some(gd) = test_game_data() else { return };
@@ -2765,10 +3007,15 @@ mod tests {
                 hud.sync_action_slots(&scene, &first, None);
                 let cards = hud.portrait_rects();
                 let rects = hud.action_slot_rects();
-                for hero in &hud.heroes {
+                for (i, hero) in hud.heroes.iter().enumerate() {
                     let Some(stats) = scene.actions.heroes.get(&hero.sprite_idx).and_then(|x| x.stats.as_ref()) else {
                         continue;
                     };
+                    // A big band is a carousel (round 44): only the shown portraits carry strips.
+                    if !cards.iter().any(|c| c.0 == i) {
+                        assert!(rects.iter().all(|(s, _)| s.hero != hero.sprite_idx), "{m}: strip of a hidden portrait");
+                        continue;
+                    }
                     let shown = rects.iter().filter(|(s, _)| s.hero == hero.sprite_idx).count();
                     assert_eq!(shown, stats.slots.iter().filter(|&&i| i != 0).count(), "{m}: {} slots", hero.stem);
                 }

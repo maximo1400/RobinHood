@@ -315,8 +315,10 @@ So:
   the infirmary heals (×1.5 with Friar Tuck). Archery training needs a bow-slot PC.
 - The camp script also gives idle PCs in a work zone a work routine (`MakeRandom*Actions`), so
   a hero you park there starts working visibly.
-- Open item: an [eng] aid that outlines or labels the zones when you hover them is not done yet.
-  The scrolls are the original's way.
+- Hover aid (round 44) **[eng]**: in Sherwood the workplace zone under the pointer is outlined and
+  labelled (`ui/workplaces.rs`): workplace, leader and multiplier, who stands in it now, the reserve
+  against its cap (item workplaces), "bow users only" for archery. The zones are the `#199` sectors
+  of `InitializeProductionZones`. The hint scrolls remain the original's way.
 
 ## Band between missions [c / inf / eng]
 
@@ -409,3 +411,55 @@ sidecar (`MissionCampaign`: mission stem, mission-start `Campaign.bck`, and live
   looked up (the engine keeps no `+0x108` registry).
 - **[eng]** `Campaign::absorb` pairs `(down, tied)` heroes with `member_for_hero` (team first, then the band, a
   `used` list), the same pairing as `apply_campaign_to_scene`, instead of the band's first member of the profile.
+
+## Round 44: the camp holds the band, the combat trainer, automatic camp jobs
+
+- **Who is in Sherwood** **[bin]**: going to the HQ (`FUN_004539f0`) makes the team the whole gang
+  (`FUN_00455650`: team `+0x1b4..` := gang `+0x118..`). The level loader (`FUN_00453e60`) then, for
+  location 8 (`0x454290..`), puts each member with a remembered start point (`member+0x3c != -1`) on
+  it, shuffles the SCOT records (100 random swaps), and places the other members; points left over
+  stay empty, and members with `+0x44` set are skipped by the placement list **[unk: when `+0x44` is
+  cleared]**. The engine loaded Sherwood with no team, so all 39 SCOT points got the viewer's default
+  heroes (`anim::assign_heroes`, cycling Robin, Little John, Will, Tuck, Stuteley, Marian, MerryManA).
+  That was the playtest's "Little John / Marian / Will in the camp but not on the team screen": the
+  save's band was Robin, Stuteley and eight merry men (only SA was won). Fix:
+  `GameFlow::team_for_load(HQ_FILE)` = every band member's `.rhs` (band order, no remembered point,
+  no shuffle **[eng]**); camp hero ↔ member pairing in band order (`Campaign::hq_member_for_hero`,
+  used for the carried ammo; the worker snapshot already paired that way). Test
+  `game::tests::sherwood_holds_the_band_and_leaving_it_hands_out_jobs`.
+- **Team rules** (`IsTeamValid`, `FUN_00453cd0`) **[bin]**: any band member can be sent, wounded ones
+  too; required PCs and required actions must be covered. The team screen always listed the whole
+  band; nothing was filtered.
+- **Combat trainer** (`notes/script-runtime.md`, `DeclareAsCombatTrainer`): actor 21, the `SDTM`
+  "Trainer" (red shield) in `Entrainement_epee` (location 222) near the river. `sherwood.scb`
+  `MakeRandomSwordTraining` (every Hourglass second while flag57 is off) needs the trainer inside 222 in
+  his sword stance (`GetAction == 54`), picks a random PC in 222 that is idle (`GetAction == 0`), has no
+  action armed (#258) and is not selected (#248), and records `RecordAction(pc, 5, trainer)`, a 50-tick
+  timer, `RecordAction(pc, 6)` and `CustomRecordReturnToDuty`. Script action 5 = element `0x32`; the
+  human accept case `0x472d6e` engages the antagonist (`0x47c420` on him, vfunc `+0x118`), which puts
+  both in the sword stance (order 54). In the stance a PC posts low strikes 59 / 60 and then ducks
+  61 / 62, a soldier chooser strikes (`FUN_0047dc00`) **[bin]**. The trainer's sword record (13 → 12)
+  is all zeros and `+0x496` keeps his health, so the bout hurts nobody and gives no experience
+  (in-mission XP needs a kill); training XP only comes from sector 10 after a won mission **[bin]**.
+  Engine: the trainer reports action 54 while he stands **[inf: how Game.exe puts him in the stance
+  was not traced]**, and action 5 against a trainer starts `EngineHost::spars`, played by
+  `ScriptRuntime::step_spars` (PC strike, PC duck, trainer strike 67..75, the waiting fighter in
+  stance 54) until action 6 or a player order **[eng: animation-only; bouts are appended at the end of the mission-save script state, read only when present so older saves still load]**. Before, the
+  engine's trainer never reported 54, so no bout ever started. Test
+  `script::tests::sherwood_trainer_spars_with_an_idle_pc_in_the_training_zone`.
+- **Automatic camp jobs** **[eng, user request]**: option `Campaign::auto_jobs` (team-screen checkbox
+  "Auto-assign camp jobs to those who stay", default on, saved as `auto_jobs` in `campaign.toml`;
+  absent = on). When the team leaves Sherwood for a mission (`Campaign::advance` from `HQ`, after the
+  `0x580520` worker snapshot), `Campaign::auto_assign_camp_jobs(effort)` gives a job to every member
+  not in the team and not standing in a workplace (the player's placements win): wounded (health
+  < 100) → infirmary; level (best skill, archery only for bow users) above the band median → training
+  in the best skill (archery needs the bow slot; the other skill when one is 100); the rest → item
+  workplaces, a sector leader to his own while its reserve has room, otherwise the reserve that would
+  be emptiest relative to its cap after the trip (stock + planned output for the departing mission's
+  effort `+0x52`); every reserve full → combat training. Game.exe has no worker cap per zone (output
+  grows with the count, stops at the reserve cap `0x580cf4`) **[bin]**. The jobs are ordinary worker
+  entries, so production on return uses them; they are kept as `auto_assigned` (saved
+  `"band:sector"`) and the production report adds "Jobs given out when the team left: …"
+  (`ui::production_report::auto_jobs_line`). Tests
+  `campaign::tests::leaving_sherwood_gives_the_members_who_stay_a_job`,
+  `save::campaign::tests::auto_camp_jobs_round_trip_and_default_on`.

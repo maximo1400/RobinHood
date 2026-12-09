@@ -101,6 +101,30 @@ Rendered with each entry's `(hot_x, hot_y)` offset anchored at `mouse_pos` and f
 - `Interact` / `InteractDisabled` / `Talk` / `Door` / `Locked` / `Target` / `TargetRed` / `Cancel`: `0x5b` / `0x5c` (`hot = (17, 34)`, greyed-out hand with red arrow for bonuses the hero cannot take, `RHElementBonus::vfunc+0x1c` `0x4b2a55` **[bin]**) / `0xf8` / `0x10e` / `0x110` / `0x34` / `0x35` / `0x1d`
 - `TargetWalk` **[eng]**: `0x34` with `0x3a` at 0.75 scale over its lower-left corner (`CursorKind::badge`): armed bow
   over a character out of range, the hero walks into range first (`notes/actions.md`, walk-to-range indication)
+- `BOOM` targets (round 44) **[bin]**: `RHElementTarget` vtable `0x6789a4`: `+0x18` = `0x4bb240` (hit test; mode 3,
+  the default pointer, accepts the flags of `FUN_004baeb0(pc)` = `0x406`, `| 0x100` with skill `0x17`, `| 0x10`
+  with skill 9, `| 8` armoured, and only with `[game+0x4a00] <= 1` PCs selected), `+0x1c` = `0x4bb320` → cursor
+  `FUN_004baff0`: skill-`0x17` target `CUR 0x70`; kick (`0x10` + skill 9) `0x112` (boot), `0xb6` (fist) when
+  `vfunc+0xf8` holds; lever / mechanism (`0x2`) `0xc5` (sword: the drawbridge and portcullis ropes are cut,
+  `ActivatedBySword`); handle / search (`0x4`) `0xc6` (cog wheel); take (`0x400`) `0x5b` (hand); armoured handle
+  (`0x8`) `0x67`; none → `FUN_00463d90`. Engine: `CursorKind::{TargetSkill, TargetKick, TargetMechanism,
+  TargetHandle}` via `game::target_cursor` (the armoured variants are not modelled: the engine has no
+  armoured PCs). Until round 43 every target showed the hand `0x5b`, so a castle gate's mechanism read as an
+  ordinary pick-up — the R44 playtest "still no hover icon to know where to click to open the castle door".
+  The engine's older labels `AttackRed = 0xc5` and `Run = 0x112` share this art **[unk: whether Game.exe uses
+  them for that]**. The pick is pixel-exact on the drawn frame, plus the far-zoom item slack below zoom 1
+  (`game::near_pick`; for targets measured to the frame's edge, not its centre, so a tall lever is found
+  beside its lower corner; frames ≤ 2×2 are never offered) **[eng]**. A used mechanism is frozen on anim 160
+  (`RecordPlayAnimFreeze(.., 160)`), whose only frame is a blank 1×1: H04 StartUp does this to two of its three
+  drawbridge mechanisms, so only the third (82×153) answers the pointer in play [obs] — consistent with the
+  pixel test, no cursor over a mechanism that draws nothing (test
+  `mechanism_pick_aid_uses_the_frame_and_skips_blank_frames`). In H02 the portcullis mechanism is inactive
+  (`[target+0x12] == 0`) a few seconds into the mission, so it shows no cursor then either [obs]. Verified in every mission with a mechanism (test
+  `gate_mechanisms_show_the_mechanism_cursor`): H01, H02, H04 (3 drawbridges), H05, H07, H09, H10, H12, S02
+  (3), S04, S05, Str01, Str02, Str03. No hover highlight is drawn for targets in `FUN_004cc100` (characters get
+  `+0x92`) **[inf]**. Not covered: in H01 / H05 / Str01 the rope mechanism is deactivated at StartUp until a PC
+  reaches the rampart zone (no cursor before that, as in Game.exe); the gate (patch / door) itself has no
+  cursor of its own.
 
 ## 5. Menus, Widgets, Strings & Audio (`DEFAULT.RES`, `Level.res`, `menu.fxg`)
 
@@ -131,6 +155,28 @@ Rendered with each entry's `(hot_x, hot_y)` offset anchored at `mouse_pos` and f
   - Engine (`Hud::sync_action_slots`, `action_slot_rects`, `draw_action_slots`): every portrait (not only the selected ones) shows its strip flush under the card, same `x` and width, using `slot_icon_rdo` (the character's own button **[bin]**; an item the character does not carry by default falls back to the first button showing it, and with no button to the `PICC 0xf3` requirement icon **[inf]**). The portrait row keeps the engine's centred `x` layout (the original's 5-column grid would hit the Crouch/Stand/Select-all buttons) with the card at `H − 93` and the strip at `H − 43 .. H − 8` **[eng]**. Down heroes and unimplemented orders draw `s0`. Counted items overlay `count/max` (`max` = profile ammo) when it fits the button, else `count` **[eng]**. The lead's slots come first in `Hud::action_slots`; the selection outline spans portrait + strip. Clicking a slot emits `UiAction::ArmHeroSlot(hero, slot)` (the hero is put at the front of the selection, added if not selected). Playtest (round 35): "unclear what ability is about what hero" and red "?" plates (items `6 7 8 10 12 15 18 20` had no `PICC 0xf3` frame or `PIC 0x11c..` marker) — fixed. Tests `every_profile_pc_slot_has_its_own_rdo_button`, `every_mission_hero_slot_has_an_icon_under_its_portrait`.
 - **Portraits** **[inf]**: single click selects (`UiAction::SelectHero`), double click (SDL `clicks >= 2`) emits `UiAction::CenterOnHero` and centres the camera on the hero's feet (`game::camera_on`).
 - **Esc order** **[inf]**: cancel an armed action → close the pathing (`show_walk_overlay`) and enemy-vision (`show_enemy_fov`) overlays → deselect → pause menu.
+- **Portrait carousel (many PCs, round 44)** **[bin]**: the portrait bar (`hud+0x196c`) lays out at most 5
+  portraits. `FUN_0055ec40` lays columns `0..min(n, 5)`; `FUN_0055ea80` (re-layout, from `FUN_0055eda0` when the
+  list changed or `bar+0x38` is set): with `n < 6` every portrait `i` goes to column `i` and `bar+0x34 = 0`;
+  otherwise hero `i` goes to column `(n − bar+0x34 + i) mod n` and is shown only if that column `< 5`
+  (`vfunc+0x48(1/0)`). `FUN_0055ed40` / `FUN_0055ed70` rotate `bar+0x34` by −1 / +1 (`mod n`, only for
+  `n > 5`) and set `bar+0x38`. They are called from the HUD message handler `FUN_005107a0` for the two arrow
+  buttons `hud+0x1c48` (`BTTN 0xb8`, gold left chevron `31×72`, created at `0x50c644`) and `hud+0x1d14`
+  (`BTTN 0xb9`, right chevron, `0x50c744`): left click `0x510c49` / `0x510c61`, event 3 `0x510ead` /
+  `0x510ec5`. `FUN_0050a670` places them at `x = 10` and `x = W − 40` on the bar row (`y = H − 80`). No
+  tooltip traced **[unk]**. Ring order wraps (hero 0 follows the last one).
+  - Engine (`Hud::portrait_layout`, `rotate_portraits`, `wheel_portraits`, `follow_selection`): a band that
+    fits between Select All (`x ≥ 144`) and the Horn (`W − 72`) keeps the centred layout (gap 8 → 2 px)
+    **[eng]**. Otherwise the original's ring with the same rotation rule, but with as many columns as the
+    window holds (gap 6) and the `0xb8` / `0xb9` arrows right beside the outer cards, centred on the card +
+    slot-strip column **[eng: column count, arrow position]** (Game.exe's 5 fixed columns at 1024 px
+    would hit the engine's Crouch / Stand / Select All stack). The mouse wheel over the bar rotates it
+    instead of zooming (up = left arrow) **[eng]**; a newly selected hero who is off the ring (portrait,
+    hotkey, map click, Select All's lead) is scrolled in by the fewest columns **[eng]**. Hit-testing,
+    slot strips and hover all follow the shown cards (`portrait_rects`), all in logical UI pixels, so every
+    UI size works (1.25× / 1.5× / 2× just give fewer columns). Playtest (round 44): "In the base I can't see
+    all character icons if there are too many" (16 portraits filled a 1780 px row, the 17th was cut).
+    Screenshot mode `--ui hud-band` (18 portraits). Test `portrait_carousel_fits_every_ui_size`.
 - **Options help line** **[inf]**: while the mouse is over a toggle row (label or wax seal), a difficulty / filtering / key-set button or a volume slider, a one-line explanation (`menu.rs::option_help`) is shown at the foot of the Options scroll (`py + 538` of the 568 px panel, wrapped to 2 lines; OK / Shortcuts / Cancel at `py + 494`). Difficulty texts follow the victory-recruit formula in `notes/campaign.md` (`+0x64/+0x66`), the only use of difficulty found so far.
 - **Cursor target picking (`game::pick_character`)** **[bin, round 29]**: `FUN_005b9e30` is pixel-exact; a candidate (hero or NPC, not carried or hidden) is hit when the pixel under the cursor in its drawn frame is neither transparent nor the shadow tint (`game +0x4aa6`), which counts only for a blipped element (`+8`). Engine: `SpriteBank::pixel` + `Scene::sprite_placement_at` in `game::on_body`; the old body boxes (standing `|dx| ≤ 14`, `−64 ≤ dy ≤ 6`; lying `|dx| ≤ 32`, `−26 ≤ dy ≤ 8`) are only a fallback without the sprite bank **[inf]**. Test `cursor_pick_is_pixel_exact`. The highest tier wins — 3: standing hostile NPCs and standing heroes, 2: other standing NPCs, 1: bodies — then the front-most (`sort_y`). `context_cursor` and the main.rs left/right-click and sword-drag paths use `pick_hero` / `pick_npc`, so a corpse lying on or in front of a live enemy no longer takes the attack cursor.
 - **Debug overlays** **[eng]**: the Tab overlay draws walk areas (reachability-tinted), obstacle holes, and the transitions themselves (short link segments between the two ends, door markers, one-way arrows; doors green/red, jumps yellow, stairs/ladders/walls cyan). The white area-anchor lines (one per pair of linked areas) and the corner visibility graph are no longer drawn (playtest: too many lines). In the enemy-vision overlay (`ai/overlay.rs`) dead / knocked-out / tied NPCs are labelled `DEAD` / `KO` / `TIED` instead of `main SUBSTATE`, and **no sight cone is drawn** for an NPC that is dead, knocked out, tied, carried (`Scene::npc_disabled`) or in a `SUBSTATE-SLEEPING-*` state (main 0, sub 1..=4) (`ai::overlay::cone_suppressed`). In Game.exe such NPCs run no perception (the sight-cone routine `FUN_00486fa0` is only reached from the active AI tick at `0x48aa2c`) **[inf: the original cone renderer was not traced]**.

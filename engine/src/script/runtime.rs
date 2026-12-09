@@ -15,7 +15,7 @@
 use super::host::{EngineHost, Outcome, SoundEvent, UiEvent, WorldOp};
 use crate::ai::filter::EventFilter;
 use super::player::{Player, arrive, step_movement};
-use super::world::{AnimMode, EntityKind, World, handle, tag};
+use super::world::{AnimMode, AnimState, EntityKind, World, handle, tag};
 use crate::anim::{self, AnimTable};
 use crate::gamedata::GameData;
 use crate::scene::Scene;
@@ -511,6 +511,7 @@ impl ScriptRuntime {
         self.apply_ai_state_writes(scene);
         self.drop_carried_scrolls(scene);
         self.sync_beggars(scene);
+        self.step_spars(scene);
         self.apply(scene);
         self.sync_reserve(scene);
         self.release_idle_npcs(scene);
@@ -1060,6 +1061,11 @@ impl ScriptRuntime {
                     .unwrap_or(0)
             } else if let Some(a) = e.anim {
                 a.id as i32
+            } else if e.combat_trainer && e.moving.is_none() && !sp.motion.as_deref().is_some_and(|m| m.is_moving()) {
+                // `sherwood.scb` `MakeRandomSwordTraining` starts a bout only while
+                // `GetAction(trainer) == 54` (the sword stance); the trainer waits in it
+                // **[inf: how Game.exe puts it there was not traced]**.
+                i32::from(SPAR_STANCE)
             } else if sp.motion.as_deref().is_some_and(|m| m.is_moving()) {
                 sp.anim as i32
             } else if sp.anim != crate::anim::ids::STAND {
@@ -1368,6 +1374,9 @@ impl ScriptRuntime {
     pub fn player_ordered(&mut self, sprite: usize) {
         let Some(e) = self.host.world.entities.iter().position(|en| en.sprite == Some(sprite)) else { return };
         self.player.drop_actor(&self.host, e);
+        if let Some(sp) = self.host.spars.remove(&e) {
+            end_spar_opponent(&mut self.host, sp.opponent);
+        }
         let en = &mut self.host.world.entities[e];
         en.moving = None;
         en.anim = None;
@@ -1462,6 +1471,66 @@ impl ScriptRuntime {
                 e.release_to_ai();
                 e.scripted = false;
             }
+        }
+    }
+
+    /// Play the running sparring bouts ([`super::host::Spar`]): PC low strike 59 / 60, its duck
+    /// 61 / 62, then a trainer strike 67..75, the idle fighter waiting in the sword stance (54).
+    /// Animations only: nothing is dealt **[bin: turn order `FUN_0047dc00`; eng: timing]**.
+    fn step_spars(&mut self, scene: &Scene) {
+        let tick = self.tick;
+        let pcs: Vec<usize> = self.host.spars.keys().copied().collect();
+        for pc in pcs {
+            let Some(mut sp) = self.host.spars.get(&pc).copied() else { continue };
+            let ents = &self.host.world.entities;
+            let fit = |e: usize| ents.get(e).is_some_and(|en| en.present() && !en.dead && !en.ko && en.moving.is_none());
+            if !fit(pc) || !fit(sp.opponent) {
+                self.host.spars.remove(&pc);
+                end_spar_opponent(&mut self.host, sp.opponent);
+                continue;
+            }
+            if tick < sp.until {
+                continue;
+            }
+            let len = |host: &super::host::EngineHost, e: usize, id: u16| -> u64 {
+                let en = &host.world.entities[e];
+                en.sprite.and_then(|s| scene.sprites.get(s)).map_or(0, |spr| {
+                    let obj = spr.object();
+                    AnimTable::new(obj).group(obj, id, en.dir).map_or(0, |g| anim::group_ticks(&obj.groups[g]))
+                })
+            };
+            for (a, b) in [(pc, sp.opponent), (sp.opponent, pc)] {
+                let (pa, pb) = (self.host.world.entities[a].pos, self.host.world.entities[b].pos);
+                if pa != pb {
+                    self.host.world.entities[a].dir = anim::dir_from_vector(pb.0 - pa.0, pb.1 - pa.1);
+                }
+            }
+            let (actor, id) = match sp.phase {
+                0 => {
+                    sp.strike = if self.host.random(2) == 0 { 59 } else { 60 };
+                    (pc, sp.strike)
+                }
+                1 => (pc, sp.strike + 2),
+                _ => {
+                    let usable: Vec<u16> = (67..=75).filter(|&id| len(&self.host, sp.opponent, id) > 0).collect();
+                    let pick = if usable.is_empty() { 0 } else { usable[self.host.random(usable.len() as i32) as usize] };
+                    (sp.opponent, pick)
+                }
+            };
+            sp.phase = (sp.phase + 1) % 3;
+            let n = if id == 0 { 0 } else { len(&self.host, actor, id) };
+            let idle = if actor == pc { sp.opponent } else { pc };
+            for (e, play) in [(actor, (n > 0).then_some(id)), (idle, None)] {
+                let stance = (len(&self.host, e, SPAR_STANCE) > 0).then_some(SPAR_STANCE);
+                let en = &mut self.host.world.entities[e];
+                en.scripted = true;
+                en.anim = match play {
+                    Some(id) => Some(AnimState { id, start: tick, mode: AnimMode::Once }),
+                    None => stance.map(|id| AnimState { id, start: tick, mode: AnimMode::Loop }),
+                };
+            }
+            sp.until = tick + n.max(TURN_PAUSE_TICKS);
+            self.host.spars.insert(pc, sp);
         }
     }
 
@@ -1563,6 +1632,14 @@ impl ScriptRuntime {
         w.bool(self.started);
         w.vec(&self.actions, |w, a| w.opt(a.as_ref(), |w, &v| w.u16(v)));
         w.bool(self.finalized);
+        // Sparring bouts (round 44), appended last so older saves — which end here — still load
+        // **[eng]**.
+        w.btree_map(&self.host.spars, |w, &pc| w.usize(pc), |w, s| {
+            w.usize(s.opponent);
+            w.u8(s.phase);
+            w.u64(s.until);
+            w.u16(s.strike);
+        });
     }
 
     pub fn restore_private_state(&mut self, r: &mut crate::save::codec::BinReader<'_>) -> anyhow::Result<()> {
@@ -1571,6 +1648,37 @@ impl ScriptRuntime {
         self.started = r.bool()?;
         self.actions = r.vec(|r| r.opt(|r| r.u16()))?;
         self.finalized = r.bool()?;
+        self.host.spars = if r.remaining() > 0 {
+            r.btree_map(
+                |r| r.usize(),
+                |r| {
+                    Ok(super::host::Spar {
+                        opponent: r.usize()?,
+                        phase: r.u8()?,
+                        until: r.u64()?,
+                        strike: r.u16()?,
+                    })
+                },
+            )?
+        } else {
+            Default::default()
+        };
         Ok(())
+    }
+}
+
+/// Sword-stance order / animation (54) of a fighter waiting for his turn (`FUN_0047dc00`) [bin].
+pub(crate) const SPAR_STANCE: u16 = 54;
+/// Shortest step of a sparring exchange when an animation is missing **[eng]**.
+const TURN_PAUSE_TICKS: u64 = 8;
+
+/// A bout with `opponent` ended: unless another PC still spars with him, the trainer leaves his
+/// scripted stance and goes back to his AI (`release_idle_npcs`).
+pub(crate) fn end_spar_opponent(host: &mut super::host::EngineHost, opponent: usize) {
+    if host.spars.values().any(|s| s.opponent == opponent) {
+        return;
+    }
+    if let Some(en) = host.world.entities.get_mut(opponent) {
+        en.anim = None;
     }
 }

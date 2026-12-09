@@ -766,6 +766,9 @@ pub struct ProductionReport {
     pub spared_pct: u32,
     /// Running campaign total mission duration in seconds (`TEXT[83]`, formatted `HH:MM`).
     pub total_duration_secs: u32,
+    /// Jobs given out automatically on the last departure, by workplace: member profiles
+    /// ([`Campaign::auto_assigned`]) **[eng]**.
+    pub auto_jobs: Vec<(ProductionKind, Vec<u32>)>,
 }
 
 impl ProductionReport {
@@ -927,6 +930,13 @@ pub struct Campaign {
     pc_base_exp: HashMap<u32, [i32; 2]>,
     /// The 13 Sherwood HQ production sectors (`campaign+0x78`, `RHSectorProduction`) **[bin]**.
     pub production: [ProductionSector; PRODUCTION_SECTOR_COUNT],
+    /// Option "Auto-assign camp jobs" (team screen checkbox, saved; default on) **[eng]**: on leaving
+    /// Sherwood for a mission, band members left behind and not standing in a workplace get a job
+    /// ([`Campaign::auto_assign_camp_jobs`]).
+    pub auto_jobs: bool,
+    /// Jobs handed out automatically on the last departure from Sherwood, `(band index, sector)`,
+    /// for the production report **[eng]**.
+    pub auto_assigned: Vec<(usize, ProductionKind)>,
     /// True after entering Sherwood from a won mission when production ran and its report has not
     /// been shown yet. Screen state, not saved.
     pub production_report_ready: bool,
@@ -1016,6 +1026,8 @@ impl Campaign {
             pc_slots: HashMap::new(),
             pc_base_exp: HashMap::new(),
             production: ProductionKind::ALL.map(ProductionSector::new),
+            auto_jobs: true,
+            auto_assigned: Vec::new(),
             production_report_ready: false,
             prepare: false,
             flag_1c0: false,
@@ -1064,11 +1076,13 @@ impl Campaign {
     pub fn reset(&mut self, seed: u32) {
         let missions = std::mem::take(&mut self.missions);
         let random = self.random_appearance;
+        let auto_jobs = self.auto_jobs;
         let pc_skills = std::mem::take(&mut self.pc_skills);
         let pc_slots = std::mem::take(&mut self.pc_slots);
         let pc_base_exp = std::mem::take(&mut self.pc_base_exp);
         *self = Campaign::new(missions, seed);
         self.random_appearance = random;
+        self.auto_jobs = auto_jobs;
         // The PC skill and slot tables come from `profile.cpf`, not from progress (#170 / production).
         self.pc_skills = pc_skills;
         self.pc_slots = pc_slots;
@@ -1470,6 +1484,13 @@ impl Campaign {
                 for sec in &mut self.production {
                     sec.workers.retain(|&w| w != b);
                 }
+            }
+            // Leaving the camp: the members left behind get jobs unless the player placed them
+            // (option, on by default) **[eng]**. The worker lists are what production uses on
+            // the way back, as the `0x580520` snapshot is in Game.exe.
+            if self.previous.as_deref() == Some("HQ") {
+                self.auto_assigned =
+                    if self.auto_jobs { self.auto_assign_camp_jobs(self.missions[i].effort) } else { Vec::new() };
             }
             self.restock_team_from_production();
             self.history.push(self.missions[i].id.clone());
@@ -2338,13 +2359,20 @@ impl Campaign {
             .find(|&b| !used.contains(&b) && self.band.get(b).is_some_and(|m| same_pc(m.profile, p)))
     }
 
+    /// Band member that Sherwood hero profile `p` stands for: the camp is loaded with the whole
+    /// band in band order (`GameFlow::team_for_load`), so same-profile heroes pair in band order,
+    /// skipping members already `used` (the worker snapshot's pairing too).
+    pub fn hq_member_for_hero(&self, p: u32, used: &[usize]) -> Option<usize> {
+        (0..self.band.len()).find(|&b| !used.contains(&b) && same_pc(self.band[b].profile, p))
+    }
+
     /// Record the Sherwood heroes' carried slot charges back onto `self.band` when leaving camp
     /// (only ammo: health and experience do not change in camp).
     pub fn absorb_hero_ammo(&mut self, inv: &[(String, [u16; 3])]) {
         let mut used = Vec::new();
         for (rhs, ammo) in inv {
             let Some(p) = pc_index(rhs) else { continue };
-            if let Some(b) = self.member_for_hero(p, &used) {
+            if let Some(b) = self.hq_member_for_hero(p, &used) {
                 used.push(b);
                 self.band[b].ammo = Some(*ammo);
             }
@@ -2386,6 +2414,113 @@ impl Campaign {
     }
 
     /// Build the Sherwood production report snapshot (`0x5a1c30` + `0x5a1900`) **[bin]**.
+    /// Items sector `k` would make on the way back with `workers` workers (`leader` present), as
+    /// [`Self::apply_production`] computes them for a won mission of `effort`.
+    fn planned_items(&self, k: ProductionKind, workers: usize, leader: bool, effort: u16) -> u32 {
+        let mult = if leader { 1.5f64 } else { 1.0 };
+        (f64::from(effort) * workers as f64 * mult * f64::from(self.production[k.index()].rate) * 0.001).trunc().max(0.0) as u32
+    }
+
+    /// The member's training level: its best skill (archery only for bow users).
+    fn training_level(&self, b: usize) -> i32 {
+        let m = &self.band[b];
+        if self.member_can_archery(b) { m.exp[0].max(m.exp[1]) } else { m.exp[0] }
+    }
+
+    /// Give jobs to the band members who stay in Sherwood **[eng, playtest request]**: everyone not
+    /// in the departing team and not already in a workplace (the worker snapshot keeps the player's
+    /// own placements) gets one, in this order:
+    /// 1. wounded (health below 100) → infirmary (sector 11);
+    /// 2. members whose level (best skill; archery counts only for bow users) is above the band's
+    ///    median → training in the skill they are best at, archery only with a bow (sector 9 needs
+    ///    bow slot item 1), the other skill when that one is at 100, nobody past 100 in both;
+    /// 3. the rest → item workplaces, each to the one whose reserve would be emptiest relative to its
+    ///    cap after the trip (sector leaders to their own workplace while it has room, for the ×1.5),
+    ///    skipping full reserves; with every reserve full, combat training.
+    ///
+    /// Workplaces take any number of workers: Game.exe has no cap per zone, output grows with the
+    /// worker count and stops at the reserve cap (`0x580cf4`) **[bin]**. `effort` is the departing
+    /// mission's `+0x52`, the effort production uses once it is won. Returns the jobs given.
+    pub fn auto_assign_camp_jobs(&mut self, effort: u16) -> Vec<(usize, ProductionKind)> {
+        let mut out = Vec::new();
+        let mut free: Vec<usize> = (0..self.band.len())
+            .filter(|b| !self.team.contains(b) && self.member_production_zone(*b).is_none())
+            .collect();
+        // 1. Infirmary.
+        free.retain(|&b| {
+            let wounded = self.band[b].health < 100;
+            if wounded {
+                out.push((b, ProductionKind::Healing));
+            }
+            !wounded
+        });
+        // 2. Training for the stronger half.
+        let mut levels: Vec<i32> = (0..self.band.len()).map(|b| self.training_level(b)).collect();
+        levels.sort_unstable();
+        let median = levels.get(levels.len() / 2).copied().unwrap_or(0);
+        free.retain(|&b| {
+            if self.training_level(b) <= median {
+                return true;
+            }
+            let [fight, bow] = self.band[b].exp;
+            let archer = self.member_can_archery(b);
+            let job = if archer && bow >= fight && bow < 100 {
+                Some(ProductionKind::Archery)
+            } else if fight < 100 {
+                Some(ProductionKind::Combat)
+            } else if archer && bow < 100 {
+                Some(ProductionKind::Archery)
+            } else {
+                None
+            };
+            if let Some(k) = job {
+                out.push((b, k));
+            }
+            job.is_none()
+        });
+        for &(b, k) in &out {
+            self.assign_production(b, Some(k));
+        }
+        // 3. Item workplaces.
+        let items: Vec<ProductionKind> =
+            ProductionKind::ALL.into_iter().filter(|k| k.is_item() && self.production[k.index()].capacity() > 0).collect();
+        for b in free {
+            let room = |c: &Campaign, k: ProductionKind, extra: Option<usize>| -> (u32, u32) {
+                let sec = &c.production[k.index()];
+                let mut n = sec.workers.len();
+                let mut leader = sec.leader_in_sector(&c.band).is_some();
+                if let Some(x) = extra {
+                    n += 1;
+                    leader |= k.leader_profile().is_some_and(|p| same_pc(c.band[x].profile, p));
+                }
+                let made = u32::from(sec.stock) + c.planned_items(k, n, leader, effort);
+                (made.min(u32::from(sec.capacity())), u32::from(sec.capacity()))
+            };
+            let open: Vec<ProductionKind> = items
+                .iter()
+                .copied()
+                .filter(|&k| {
+                    let (now, cap) = room(self, k, None);
+                    now < cap
+                })
+                .collect();
+            let own = open.iter().copied().find(|k| k.leader_profile().is_some_and(|p| same_pc(self.band[b].profile, p)));
+            // Emptiest reserve relative to its cap after the trip, counting this member in.
+            let pick = own.or_else(|| {
+                open.iter().copied().min_by(|&a, &k| {
+                    let ((na, ca), (nk, ck)) = (room(self, a, Some(b)), room(self, k, Some(b)));
+                    (u64::from(na) * u64::from(ck)).cmp(&(u64::from(nk) * u64::from(ca)))
+                })
+            });
+            let job = pick.or_else(|| (self.band[b].exp[0] < 100).then_some(ProductionKind::Combat));
+            if let Some(k) = job {
+                self.assign_production(b, Some(k));
+                out.push((b, k));
+            }
+        }
+        out
+    }
+
     pub fn production_report(&self, total_score: i32, spared_pct: u32, total_duration_secs: u32) -> ProductionReport {
         let mut items = Vec::new();
         let mut activities = Vec::new();
@@ -2414,7 +2549,17 @@ impl Campaign {
                 });
             }
         }
-        ProductionReport { items, activities, total_score, spared_pct, total_duration_secs }
+        let mut auto_jobs: Vec<(ProductionKind, Vec<u32>)> = Vec::new();
+        for &(b, k) in &self.auto_assigned {
+            let Some(m) = self.band.get(b) else { continue };
+            match auto_jobs.iter_mut().find(|(j, _)| *j == k) {
+                Some((_, who)) => who.push(m.profile),
+                None => auto_jobs.push((k, vec![m.profile])),
+            }
+        }
+        // Infirmary, training, then the item workplaces in sector order.
+        auto_jobs.sort_by_key(|(k, _)| if k.is_item() { k.index() as i32 } else { -(k.index() as i32) });
+        ProductionReport { items, activities, total_score, spared_pct, total_duration_secs, auto_jobs }
     }
 
     /// Auto-play's map pick: the first playable marker, else an ambush for the active strategic
@@ -2660,6 +2805,58 @@ mod tests {
         assert_eq!(c.missing_skills(), vec![23]);
         assert_eq!(skill_name(23), "Search");
         assert_eq!((skill_icon_frame(23), skill_icon_frame(3), required_portrait_frame(4)), (10, 7, 2));
+    }
+
+    /// Round 44 (user request): leaving Sherwood gives the members who stay a job. Wounded →
+    /// infirmary, above the band's median level → training in their best skill (archery for bow
+    /// users), the rest → the emptiest item reserves; team members and the player's own placements
+    /// are left alone, and the option turns it off.
+    #[test]
+    fn leaving_sherwood_gives_the_members_who_stay_a_job() {
+        let mut c = Campaign::new(Vec::new(), 1);
+        let m = |p: u32, exp: [i32; 2], health: u8| {
+            let mut x = Member::new(p);
+            x.exp = exp;
+            x.health = health;
+            x
+        };
+        c.band = vec![
+            m(0, [100, 100], 100), // 0 Robin: in the team
+            m(2, [60, 0], 100),    // 1 Little John: strong fighter
+            m(7, [1, 1], 40),      // 2 wounded merry man
+            m(7, [1, 1], 100),     // 3
+            m(8, [1, 1], 100),     // 4
+            m(6, [20, 70], 100),   // 5 Marian: archer
+            m(9, [1, 1], 100),     // 6 placed by the player
+            m(4, [1, 1], 100),     // 7 Stuteley: leader of apples / nets
+        ];
+        c.team = vec![0];
+        c.production[ProductionKind::Arrows.index()].stock = 50; // full reserve
+        assert!(c.assign_production(6, Some(ProductionKind::Herbs)));
+        let jobs = c.auto_assign_camp_jobs(400);
+        let job = |b: usize| jobs.iter().find(|j| j.0 == b).map(|j| j.1);
+        assert_eq!(job(0), None, "the team leaves");
+        assert_eq!(job(6), None, "the player's placement stays");
+        assert_eq!(c.member_production_zone(6), Some(ProductionKind::Herbs));
+        assert_eq!(job(2), Some(ProductionKind::Healing));
+        assert_eq!(job(1), Some(ProductionKind::Combat));
+        assert_eq!(job(5), Some(ProductionKind::Archery));
+        assert_eq!(job(7), Some(ProductionKind::Apples), "a leader goes to his own workplace");
+        for b in [3, 4] {
+            let k = job(b).expect("everyone else produces");
+            assert!(k.is_item() && k != ProductionKind::Arrows && k != ProductionKind::Herbs, "{b}: {k:?}");
+        }
+        assert_ne!(job(3), job(4), "spread over the emptiest reserves");
+        for &(b, k) in &jobs {
+            assert_eq!(c.member_production_zone(b), Some(k));
+        }
+        let r = c.production_report(0, 0, 0);
+        assert!(r.auto_jobs.is_empty(), "the report shows the jobs of the recorded departure only");
+        c.auto_assigned = jobs;
+        let r = c.production_report(0, 0, 0);
+        assert_eq!(r.auto_jobs.first().map(|j| j.0), Some(ProductionKind::Healing));
+        let line = crate::ui::production_report::auto_jobs_line(&r, |p| pc_display_name(p).to_string()).unwrap();
+        assert!(line.contains("Infirmary: 1 Merry Man") && line.contains("Combat training: Little John"), "{line}");
     }
 
     fn table() -> Option<Vec<CampaignMission>> {

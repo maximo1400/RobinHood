@@ -383,6 +383,19 @@ impl Player {
                     }
                     // 4 -> order 0xb2: bow shoot at antagonist `arg`.
                     // 5 -> order 0x32: sword draw / strike against antagonist `arg`.
+                    // Against the camp's combat trainer, element 0x32 starts a sword-stance bout
+                    // (`super::host::Spar`) that the runtime plays out until action 6 [bin; eng].
+                    5 if usize::try_from(arg)
+                        .ok()
+                        .and_then(|t| host.world.entities.get(t))
+                        .is_some_and(|t| t.combat_trainer && t.present()) =>
+                    {
+                        face_target(host);
+                        let opponent = arg as usize;
+                        host.spars.insert(e, super::host::Spar { opponent, phase: 0, until: tick, strike: 59 });
+                        host.world.entities[e].scripted = true;
+                        None
+                    }
                     4 | 5 => {
                         face_target(host);
                         let anim_id = if action == 4 {
@@ -394,6 +407,9 @@ impl Player {
                     }
                     // 6 -> order 0x33: end combat / stand; 7 -> order 0x34: sword guard stance.
                     6 | 7 => {
+                        if let Some(sp) = host.spars.remove(&e) {
+                            super::runtime::end_spar_opponent(host, sp.opponent);
+                        }
                         let en = &mut host.world.entities[e];
                         en.anim = None;
                         en.scripted = true;

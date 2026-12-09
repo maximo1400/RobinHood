@@ -5,7 +5,7 @@ use super::runtime::ScriptRuntime;
 use super::world::EntityKind;
 use crate::gamedata::{GameData, test_game_data};
 use crate::scene::Scene;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 fn missions(gd: &GameData) -> Vec<String> {
     let dir = gd.require(&["DATA", "Levels"]).unwrap();
@@ -2530,4 +2530,48 @@ fn building_interior_stays_hidden_under_the_script_runtime() {
         let e = rt.host.world.entities.iter().find(|e| e.sprite == Some(robin)).unwrap();
         assert_eq!(e.area_building, want, "{mission}: IsActorInBuilding");
     }
+}
+
+/// Playtest "an NPC to train melee combat": `sherwood.scb` `MakeRandomSwordTraining` (Hourglass,
+/// flag57 off) picks an idle, unselected PC in `Entrainement_epee` (location 222) while the trainer
+/// (actor 21) is in its sword stance (`GetAction == 54`), and records `RecordAction(pc, 5, trainer)`,
+/// a 50-tick timer, `RecordAction(pc, 6)`, `CustomRecordReturnToDuty`. Element 0x32 engages the
+/// trainer in the sword stance (`FUN_00472070` → `0x472d6e`) [bin]; the engine plays the bout as
+/// strike / duck / trainer-strike animations ([`crate::script::host::Spar`]) and nobody is hurt.
+#[test]
+fn sherwood_trainer_spars_with_an_idle_pc_in_the_training_zone() {
+    let Some(gd) = test_game_data() else { return };
+    let team: Vec<String> = vec!["RobinHood".into(), "LittleJohn".into()];
+    let mut scene = Scene::load_with_team(&gd, "Sherwood", Some(&team)).unwrap();
+    let mut rt = ScriptRuntime::load(&gd, &scene).unwrap().unwrap();
+    rt.start(&scene);
+    run_ticks(&mut scene, &mut rt, 1..3);
+    let trainer = rt.host.world.entities[21].sprite.expect("trainer sprite");
+    let zone = rt.host.world.locations[222].clone();
+    let tp = scene.sprites[trainer].pos;
+    let heroes = scene.campaign_heroes();
+    for (k, &h) in heroes.iter().enumerate() {
+        let p = (tp.0 as f32 + 30.0 + 10.0 * k as f32, tp.1 as f32 + 10.0);
+        assert!(zone.contains(p));
+        scene.order_move(&[h], p, true);
+    }
+    let (mut strikes, mut trainer_strikes, mut started) = (BTreeSet::new(), BTreeSet::new(), false);
+    for t in 3..800 {
+        rt.host.set_selected_mask(0);
+        run_ticks(&mut scene, &mut rt, t..t + 1);
+        started |= !rt.host.spars.is_empty();
+        for &h in &heroes {
+            if (59..=62).contains(&scene.sprites[h].anim) {
+                strikes.insert(scene.sprites[h].anim);
+            }
+            assert_eq!(scene.actions.heroes[&h].health, 100, "sparring hurts nobody");
+        }
+        if (67..=75).contains(&scene.sprites[trainer].anim) {
+            trainer_strikes.insert(scene.sprites[trainer].anim);
+        }
+    }
+    assert!(started, "a bout starts");
+    assert!(strikes.iter().any(|a| *a <= 60) && strikes.iter().any(|a| *a >= 61), "PC strikes and ducks: {strikes:?}");
+    assert!(!trainer_strikes.is_empty(), "the trainer strikes back");
+    assert!(rt.errors.is_empty(), "{:?}", rt.errors);
 }

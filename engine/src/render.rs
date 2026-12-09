@@ -57,6 +57,19 @@ impl Camera {
         self.y = fit(self.y, map.1 as f32, vh);
     }
 
+    /// Centre the map on each axis where the whole map fits the view **[eng]** (R44: at the wide
+    /// zoom-out floor the level is smaller than the window; a jump to a point should not leave it
+    /// pushed against one side). Axes bigger than the view are left alone.
+    pub fn centre_small_axes(&mut self, map: (u32, u32), view: (u32, u32)) {
+        let (vw, vh) = (view.0 as f32 / self.zoom, view.1 as f32 / self.zoom);
+        if map.0 as f32 <= vw {
+            self.x = (map.0 as f32 - vw) / 2.0;
+        }
+        if map.1 as f32 <= vh {
+            self.y = (map.1 as f32 - vh) / 2.0;
+        }
+    }
+
     pub fn to_screen(&self, x: f32, y: f32) -> FPoint {
         FPoint::new(((x - self.x) * self.zoom).round(), ((y - self.y) * self.zoom).round())
     }

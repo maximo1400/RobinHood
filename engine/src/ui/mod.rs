@@ -18,6 +18,7 @@ pub mod loading;
 pub mod menu;
 pub mod production_report;
 pub mod stats;
+pub mod workplaces;
 
 pub use assets::{UiTextures, WidgetState};
 pub use hud::{CursorKind, Hud, HudActionSlot, HudHero, HudObjective, find_minimap_path, hero_portrait_spec};

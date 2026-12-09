@@ -318,9 +318,22 @@ impl GameFlow {
             .is_some_and(|m| m.eq_ignore_ascii_case(HQ_FILE))
     }
 
-    /// Team for loading `stem`: the campaign team when `stem` is the campaign's current mission.
+    /// Team for loading `stem`: the campaign team when `stem` is the campaign's current mission,
+    /// and the whole band in the HQ.
+    ///
+    /// Sherwood (round 44, playtest "the team screen only shows Robin and Merry Men"): going to the
+    /// HQ (`FUN_004539f0`) makes the team the whole gang (`FUN_00455650`: `+0x1b4` := `+0x118..`), and
+    /// the level loader (`FUN_00453e60`, location 8 branch `0x454290..`) puts only those members on the
+    /// SCOT start points (a member's remembered point `+0x3c` first, the other points shuffled 100
+    /// times); points left over stay empty **[bin]**. The engine used to load Sherwood with no team,
+    /// so every one of its 39 points got the viewer's default heroes: the camp showed Little John,
+    /// Will, Marian and Tuck clones who were not in the band. Members fill the points in band order
+    /// (no remembered point, no shuffle) **[eng]**.
     pub fn team_for_load(&self, stem: &str) -> Option<Vec<String>> {
         let c = self.campaign.as_ref().filter(|_| self.in_campaign)?;
+        if stem.eq_ignore_ascii_case(HQ_FILE) {
+            return Some(c.band.iter().map(|m| m.rhs().to_string()).collect());
+        }
         let cur = c.current.as_deref().and_then(|id| c.by_id(id))?;
         (cur.file.eq_ignore_ascii_case(stem) && cur.playable() && !c.team.is_empty())
             .then(|| c.team_rhs())
@@ -598,6 +611,17 @@ impl GameFlow {
             })
     }
 
+    /// Team screen: toggle the "Auto-assign camp jobs" option (`Campaign::auto_jobs`) **[eng]**.
+    pub fn toggle_auto_jobs(&mut self) {
+        if self.state != State::TeamSelect {
+            return;
+        }
+        if let Some(c) = self.campaign.as_mut() {
+            c.auto_jobs = !c.auto_jobs;
+            self.campaign_dirty = true;
+        }
+    }
+
     /// Team screen: "Select another mission".
     pub fn team_back(&mut self) {
         if self.state != State::TeamSelect {
@@ -721,7 +745,8 @@ impl GameFlow {
         // TOTO PCs carry their own member objects (`0x4a0f10`), never a deployed one (R36 H1).
         for h in scene.campaign_heroes() {
             let Some(p) = crate::campaign::pc_index(&scene.sprites[h].label) else { continue };
-            let Some(b) = c.member_for_hero(p, &used_members) else { continue };
+            let b = if in_hq { c.hq_member_for_hero(p, &used_members) } else { c.member_for_hero(p, &used_members) };
+            let Some(b) = b else { continue };
             used_members.push(b);
             let m = &c.band[b];
             if in_hq {
@@ -1858,7 +1883,21 @@ pub fn near_pick(scene: &Scene, p: (f32, f32), tick: u64) -> Option<NearPick> {
         let targets = &scene.world.targets;
         for t in targets.targets.iter().filter(|t| t.active && (t.flags != 0 || targets.is_shootable(t.index))) {
             let d = match t.sprite {
-                Some(_) => near(t.sprite),
+                // Distance to the drawn frame, not its centre: a tall lever or gate mechanism is
+                // still found just beside its edge. A 1×1 placeholder frame (a used mechanism
+                // frozen on its anim 160, H04 bridges) draws nothing and is never offered **[eng]**.
+                Some(si) => scene
+                    .sprites
+                    .get(si)
+                    .filter(|sp| !sp.hidden)
+                    .and_then(|sp| crate::scene::sprite_rect_at(sp, fs, tick))
+                    .filter(|&(_, _, w, h)| w > 2.0 || h > 2.0)
+                    .map(|(x, y, w, h)| {
+                        let dx = (x - p.0).max(p.0 - (x + w)).max(0.0);
+                        let dy = (y - p.1).max(p.1 - (y + h)).max(0.0);
+                        dx.hypot(dy)
+                    })
+                    .filter(|&d| d <= slack.item),
                 None => poly_centre(&t.poly).map(|c| (p.0 - c.0).hypot(p.1 - c.1)).filter(|&d| d <= slack.item),
             };
             if let Some(d) = d {
@@ -2091,8 +2130,8 @@ pub fn context_cursor_with_modifier(
         };
     }
     if let Some(ti) = scene.target_at_tick(p, tick) {
-        if selected.iter().any(|&h| scene.target_interact_kind(h, ti).is_some()) {
-            return CursorKind::Interact;
+        if let Some(kind) = selected.iter().find_map(|&h| scene.target_interact_kind(h, ti)) {
+            return target_cursor(kind);
         }
         if let Some(t) = scene.world.targets.targets.get(ti)
             && t.flags != 0
@@ -2128,6 +2167,24 @@ pub fn context_cursor_with_modifier(
         // Plain arrow over walkable ground (playtest: the sandal cursor read as "no cursor").
         (None, _) | (Some(_), Some(_)) => CursorKind::Default,
         (Some(_), None) => CursorKind::Blocked,
+    }
+}
+
+/// Cursor over a `BOOM` target the hero can use, by interaction kind (`RHElementTarget::vfunc+0x1c`
+/// `0x4bb320` → `FUN_004baff0`) [bin]: the castle gate / drawbridge mechanisms show the sword
+/// `CUR 0xc5`, handles the cog `0xc6`, kickable logs and rocks the boot `0x112`, skill-`0x17`
+/// targets `0x70`, take targets the hand `0x5b`, an armoured handle `0x67`. Game.exe shows them
+/// only with one PC selected (`0x4bb240`: `[game+0x4a00] <= 1`); the engine takes the first
+/// selected hero who can use the target **[eng]**.
+pub fn target_cursor(kind: crate::world::TargetInteractKind) -> CursorKind {
+    use crate::world::TargetInteractKind as K;
+    match kind {
+        K::Skill17 => CursorKind::TargetSkill,
+        K::Kick => CursorKind::TargetKick,
+        K::Lever => CursorKind::TargetMechanism,
+        K::Search => CursorKind::TargetHandle,
+        K::Take => CursorKind::Interact,
+        K::ArmourHandle => CursorKind::GiveMoney,
     }
 }
 
@@ -2436,8 +2493,11 @@ pub fn draw_production_report<T: RenderTarget<Context = C>, C>(
 
 /// Camera after a minimap click: centred on `(x, y)`, clamped to the map.
 pub fn camera_on(scene: &Scene, view: (u32, u32), zoom: f32, at: (f32, f32)) -> Camera {
+    let map = (scene.backdrop.width, scene.backdrop.height);
     let mut cam = Camera::centered_on(at, view, zoom);
-    cam.clamp((scene.backdrop.width, scene.backdrop.height), view);
+    cam.clamp(map, view);
+    // A level smaller than the window (far zoom) is centred on that axis (R44) [eng].
+    cam.centre_small_axes(map, view);
     cam
 }
 
@@ -3174,6 +3234,110 @@ mod tests {
         assert_eq!(dims, again.frame_sizes);
     }
 
+    /// R44 playtest ("no hover icon to know where to click to open the castle door"): every castle
+    /// gate / drawbridge / portcullis mechanism (`0x0002`) shows Game.exe's sword `CUR 0xc5`
+    /// (`FUN_004baff0`) over its drawn pixels, and from afar (zoom 0.3) also just beside them
+    /// (pick slack).
+    #[test]
+    fn gate_mechanisms_show_the_mechanism_cursor() {
+        let Some(gd) = crate::gamedata::test_game_data() else {
+            return;
+        };
+        let sys = TextSystem::load(&gd).unwrap();
+        let missions = [
+            "H01_Lin_VL", "H02_Not_EC", "H04_Lei_VL", "H05_Lin_EC", "H07_Not_MK", "H09_Not_VL", "H10_Yor_VL",
+            "H12_Not_MP", "S02_Lei_MP", "S04_Der_EC", "S05_Yrk_EC", "Str01_Lin_EC", "Str02_Der_MP", "Str03_Yor_MK",
+        ];
+        let (mut checked, mut far_checked) = (0, 0);
+        for m in missions {
+            let mut scene = Scene::load(&gd, m).unwrap();
+            let hud = Hud::new(&gd, &sys, &scene).unwrap();
+            let h = scene.start_hero().unwrap();
+            let levers: Vec<(usize, usize)> = scene
+                .world
+                .targets
+                .targets
+                .iter()
+                .filter(|t| t.active && t.flags & crate::world::TARGET_FLAG_LEVER != 0)
+                .filter_map(|t| Some((t.index, t.sprite?)))
+                .collect();
+            assert!(!levers.is_empty(), "{m}: no mechanism");
+            for (ti, si) in levers {
+                let (x, y, w, hh) = crate::scene::sprite_rect_at(&scene.sprites[si], &scene.frame_sizes, 0).unwrap();
+                // Exact pick: the drawn pixel nearest the frame centre.
+                scene.set_pick_zoom(1.0);
+                let c = (x + w / 2.0, y + hh / 2.0);
+                let mut best: Option<(f32, (f32, f32))> = None;
+                for yy in (y as i32)..((y + hh) as i32) {
+                    for xx in (x as i32)..((x + w) as i32) {
+                        let p = (xx as f32 + 0.5, yy as f32 + 0.5);
+                        if scene.target_hit(p, 0) == Some(ti) && pick_npc(&scene, p, 0).is_none() && pick_hero(&scene, p, 0).is_none() {
+                            let d = (p.0 - c.0).hypot(p.1 - c.1);
+                            if best.is_none_or(|b| d < b.0) {
+                                best = Some((d, p));
+                            }
+                        }
+                    }
+                }
+                let (_, p) = best.unwrap_or_else(|| panic!("{m}: mechanism {ti} has no visible pixel"));
+                assert_eq!(context_cursor(&scene, &hud, &[h], None, p, 0), CursorKind::TargetMechanism, "{m} t{ti} at {p:?}");
+                assert_eq!(CursorKind::TargetMechanism.cur_id(), 0xc5);
+                // Far zoom: a point a few screen pixels right of the frame still finds it.
+                scene.set_pick_zoom(0.3);
+                let beside = (x + w + 6.0, c.1);
+                // (Skipped where something else is under the point: an exact pick, e.g. the gate's
+                // own door poly, always beats proximity.)
+                let exact_other = scene.target_hit(beside, 0).is_some()
+                    || scene.door_hit(beside).is_some()
+                    || pick_npc(&scene, beside, 0).is_some()
+                    || pick_hero(&scene, beside, 0).is_some();
+                // (And where another pick is nearer, e.g. H04's third drawbridge sits beside a hot
+                // door: nearest wins.)
+                let near = near_pick(&scene, beside, 0);
+                if !exact_other && !matches!(near, Some(NearPick::Character(_) | NearPick::Door(_) | NearPick::Scroll(_) | NearPick::Bonus(_))) {
+                    far_checked += 1;
+                    assert_eq!(near, Some(NearPick::Target(ti)), "{m} t{ti}: far-zoom pick aid at {beside:?}");
+                    assert_eq!(context_cursor(&scene, &hud, &[h], None, beside, 0), CursorKind::TargetMechanism, "{m} t{ti} far");
+                }
+                checked += 1;
+            }
+        }
+        assert!(checked >= 16, "{checked}");
+        assert!(far_checked >= 10, "{far_checked}");
+    }
+
+    /// Far-zoom pick aid for mechanisms (round 44): measured to the drawn frame, so a tall lever is
+    /// found beside its lower corner, and a used mechanism frozen on its blank 1×1 anim-160 frame
+    /// (H04 StartUp lowers two drawbridges) is not offered at all.
+    #[test]
+    fn mechanism_pick_aid_uses_the_frame_and_skips_blank_frames() {
+        let Some(gd) = crate::gamedata::test_game_data() else {
+            return;
+        };
+        let mut scene = Scene::load(&gd, "H04_Lei_VL").unwrap();
+        scene.set_pick_zoom(0.3);
+        let lever = |scene: &Scene, ti: usize| scene.world.targets.targets[ti].sprite.unwrap();
+        // t1: the tall (82×153) mechanism, far more than the slack from its centre at the corner.
+        let si = lever(&scene, 1);
+        let (x, y, w, h) = crate::scene::sprite_rect_at(&scene.sprites[si], &scene.frame_sizes, 0).unwrap();
+        let corner = (x + w + 4.0, y + h - 2.0);
+        assert!(crate::scene::sprite_centre_distance(&scene.sprites[si], &scene.frame_sizes, corner, 0).unwrap() > scene.pick_slack.item);
+        assert_eq!(near_pick(&scene, corner, 0), Some(NearPick::Target(1)));
+        // t0 frozen on anim 160 (as `RecordPlayAnimFreeze(.., 160)` leaves it): nothing to pick.
+        let si = lever(&scene, 0);
+        let (x, y, w, h) = crate::scene::sprite_rect_at(&scene.sprites[si], &scene.frame_sizes, 0).unwrap();
+        let c = (x + w / 2.0, y + h / 2.0);
+        assert_eq!(scene.target_at_tick(c, 0), Some(0));
+        let g = scene.sprites[si].object().groups.iter().position(|g| g.anim_id == 160).unwrap();
+        scene.sprites[si].group = g;
+        scene.sprites[si].anim_hold = true;
+        let (bx, by, bw, bh) = crate::scene::sprite_rect_at(&scene.sprites[si], &scene.frame_sizes, 0).unwrap();
+        assert!(bw <= 2.0 && bh <= 2.0, "{bw}x{bh}");
+        let beside = (bx + 3.0, by + 3.0);
+        assert_ne!(scene.target_at_tick(beside, 0), Some(0));
+        assert_ne!(scene.target_at_tick(c, 0), Some(0));
+    }
+
     #[test]
     fn context_cursor_accepts_sword_only_heroes() {
         let Some(gd) = crate::gamedata::test_game_data() else {
@@ -3737,7 +3901,7 @@ mod tests {
             }
         }
 
-        // 3. Kickable rock (`0x0010`) shows Interact for Little John and Cancel for Robin Hood.
+        // 3. Kickable rock (`0x0010`) shows the boot (`CUR 0x112`) for Little John, Cancel for Robin.
         let mut s = Scene::load_with_team(
             &gd,
             "Sherwood",
@@ -3772,7 +3936,7 @@ mod tests {
             {
                 assert_eq!(
                     context_cursor(&s, &hud_s, &[john], None, p, 0),
-                    CursorKind::Interact
+                    CursorKind::TargetKick
                 );
                 assert_eq!(
                     context_cursor(&s, &hud_s, &[robin2], None, p, 0),
@@ -3792,7 +3956,7 @@ mod tests {
             if s.target_at_tick(p, 0) == Some(0) {
                 assert_eq!(
                     context_cursor(&s, &hud_s, &[john], None, p, 0),
-                    CursorKind::Interact
+                    CursorKind::TargetKick
                 );
                 assert_eq!(
                     context_cursor(&s, &hud_s, &[robin2], None, p, 0),
@@ -4665,5 +4829,48 @@ mod tests {
         let bytes = w.into_bytes();
         let mut r = crate::save::codec::BinReader::new(&bytes);
         assert_eq!(crate::script::host::VictoryGate::restore(&mut r).unwrap(), g);
+    }
+
+    /// Round 44 playtest: "the team screen only shows Robin and Merry Men" while the camp showed
+    /// Little John, Will and Marian. Sherwood loaded with no team, so its 39 start points got the
+    /// viewer's default heroes; Game.exe puts the whole gang there and nobody else (`FUN_00455650`,
+    /// `FUN_00453e60`). Leaving the camp then hands out jobs to who stays (option, default on).
+    #[test]
+    fn sherwood_holds_the_band_and_leaving_it_hands_out_jobs() {
+        let Some(gd) = crate::gamedata::test_game_data() else { return };
+        let mut c = Campaign::load(&gd, 1).unwrap();
+        c.band = vec![c.new_member(0), c.new_member(4), c.new_member(7), c.new_member(7)];
+        c.band[3].health = 50;
+        c.band[3].state = crate::campaign::MemberState::Wounded;
+        let mut f = GameFlow::new(Some(c));
+        f.in_campaign = true;
+        f.save_sidecars = false;
+        let team = f.team_for_load(HQ_FILE).expect("the band goes to Sherwood");
+        assert_eq!(team, ["RobinHood", "Stuteley", "MerryManA", "MerryManA"]);
+        let scene = Scene::load_with_team(&gd, HQ_FILE, Some(&team)).unwrap();
+        let mut camp: Vec<u32> =
+            scene.campaign_heroes().iter().filter_map(|&h| crate::campaign::pc_index(&scene.sprites[h].label)).collect();
+        camp.sort_unstable();
+        assert_eq!(camp, [0, 4, 7, 7], "the camp shows the band and nobody else");
+        for on in [true, false] {
+            let c = f.campaign.as_mut().unwrap();
+            for sec in &mut c.production {
+                sec.workers.clear();
+            }
+            c.auto_jobs = on;
+            c.current = Some("HQ".into());
+            let i = c.missions.iter().position(|m| m.playable()).unwrap();
+            c.chosen = Some(c.missions[i].id.clone());
+            c.team = vec![0];
+            assert_eq!(c.advance(), crate::campaign::Destination::Mission(i));
+            if on {
+                assert_eq!(c.member_production_zone(3), Some(crate::campaign::ProductionKind::Healing));
+                assert!(c.member_production_zone(1).is_some() && c.member_production_zone(2).is_some());
+                assert_eq!(c.member_production_zone(0), None, "the team is away");
+                assert_eq!(c.auto_assigned.len(), 3);
+            } else {
+                assert!(c.auto_assigned.is_empty() && (0..4).all(|b| c.member_production_zone(b).is_none()));
+            }
+        }
     }
 }
