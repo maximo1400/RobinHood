@@ -1259,7 +1259,7 @@ impl Scene {
 
     /// Target whose frame or outline covers `p` (no slack).
     pub(crate) fn target_hit(&self, p: (f32, f32), tick: u64) -> Option<usize> {
-        self.world.targets.target_at(p, &self.sprites, &self.frame_sizes, tick)
+        self.world.targets.target_at(p, &self.sprites, &self.frame_sizes, self.bank.as_deref(), tick)
     }
 
     /// True if hero sprite `hero` has `profile.cpf` skill `skill`.

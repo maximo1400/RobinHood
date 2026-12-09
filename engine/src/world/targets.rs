@@ -21,6 +21,8 @@
 use crate::formats::level::{Point, point_in_poly, read_poly};
 use crate::formats::mission::Mission;
 use crate::formats::reader::Reader;
+use crate::formats::bank::SpriteBank;
+use crate::formats::{KEY_SHADOW, KEY_TRANSPARENT};
 use crate::scene::{PICK_TOLERANCE, Sprite, SpriteKind, sprite_contains_point};
 
 /// Reach of the walk onto a `BOOM` target's point (`FUN_004bb3a0` → `FUN_00582640` third
@@ -256,12 +258,21 @@ impl TargetSystem {
         }
     }
 
-    /// Visible active `BOOM` target whose rendered frame (or outline polygon) covers map point `p`.
+    /// Visible active `BOOM` target drawn under map point `p`.
+    ///
+    /// With the sprite bank this is Game.exe's pick, pixel-exact: the target cursor test `0x4bb240`
+    /// (`[target+0x12]` active, flag mask of the armed mode) calls `FUN_005b9e30(p, [target+0x54],
+    /// 0)`, which is true only on a pixel of the drawn frame that is neither the transparent key
+    /// (`0x7c0` / `0x3e0`) nor the shadow colour (`FUN_004d2340(0xf)`, accepted only with the third
+    /// argument set) [bin]. No margin and no `BOOM` polygon: a 36×40 forest bow target is picked on
+    /// its painted board only. Without a bank (frame sizes from the `.dic` only) the frame
+    /// rectangle with [`PICK_TOLERANCE`], or the outline polygon, stands in **[eng]**.
     pub fn target_at(
         &self,
         p: (f32, f32),
         sprites: &[Sprite],
         frame_sizes: &[(u16, u16)],
+        bank: Option<&SpriteBank>,
         tick: u64,
     ) -> Option<usize> {
         self.targets
@@ -273,8 +284,13 @@ impl TargetSystem {
                     if sp.hidden {
                         return None;
                     }
-                    let hit = sprite_contains_point(sp, frame_sizes, p, tick, PICK_TOLERANCE)
-                        || (!t.poly.is_empty() && point_in_poly(&t.poly, p.0, p.1));
+                    let hit = match bank {
+                        Some(bank) => sprite_opaque_at(sp, bank, p, tick),
+                        None => {
+                            sprite_contains_point(sp, frame_sizes, p, tick, PICK_TOLERANCE)
+                                || (!t.poly.is_empty() && point_in_poly(&t.poly, p.0, p.1))
+                        }
+                    };
                     hit.then_some((sp.sort_y_at(tick), si, t.index))
                 } else {
                     let hit = !t.poly.is_empty() && point_in_poly(&t.poly, p.0, p.1);
@@ -542,6 +558,16 @@ impl TargetSystem {
     pub fn drain_events(&mut self) -> Vec<TargetEvent> {
         std::mem::take(&mut self.events)
     }
+}
+
+/// True when `p` lies on a drawn pixel of `sprite` (not the transparent key, not the shadow colour),
+/// as `FUN_005b9e30(p, graphic, 0)` [bin].
+fn sprite_opaque_at(sprite: &Sprite, bank: &SpriteBank, p: (f32, f32), tick: u64) -> bool {
+    let Some(pl) = sprite.placement_at(tick) else {
+        return false;
+    };
+    let (x, y) = (p.0.floor() as i32 - pl.x, p.1.floor() as i32 - pl.y);
+    !matches!(bank.pixel(pl.bank_frame, x, y), Some(KEY_TRANSPARENT | KEY_SHADOW) | None)
 }
 
 fn target_distance(t: &TargetItem, hero_pos: (f32, f32)) -> f32 {

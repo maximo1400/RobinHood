@@ -8,11 +8,12 @@ use crate::formats::{KEY_SHADOW, rgb565_to_rgb888, sprite_pixel_rgba};
 use crate::nav::{Caps, LinkKind};
 use crate::occlusion::{self, DecodedMask};
 use crate::formats::level::Point;
-use crate::scene::{Scene, SpriteKind};
+use crate::scene::{Placement, Scene, SpriteKind};
 use anyhow::{Result, anyhow};
 use sdl3::pixels::{Color, PixelFormat};
 use sdl3::render::{BlendMode, Canvas, FPoint, FRect, RenderTarget, ScaleMode, Texture, TextureCreator};
 use std::collections::{HashMap, VecDeque};
+use std::rc::Rc;
 use std::path::{Path, PathBuf};
 
 mod hd;
@@ -37,20 +38,20 @@ impl Camera {
     }
 
     /// Keep the view over the map with comfortable overscroll padding so map corners and edges
-    /// can be scrolled toward the center of the screen; centre the map when it is smaller than
-    /// the view. Zoomed out the padding shrinks with the zoom (35 % of the screen at 1×, 14 % at
-    /// 0.4×) so a far view does not show a wide empty border **[eng]**.
+    /// can be scrolled toward the center of the screen, out from under the HUD bar and the screen
+    /// edges **[eng]**. The padding is [`OVERSCROLL_SHARE`] of the window on each axis in screen
+    /// pixels at every zoom (as before the R42 far zoom, which shrank it with the zoom and made
+    /// edge play cramped). The allowed range is always centred on the centred map, so a level a
+    /// little smaller than the window (e.g. the fitted axis at the zoom-out floor) can still be
+    /// nudged by the padding left over, and only a level much smaller than the window (under
+    /// `1 - 2 × OVERSCROLL_SHARE` of it) is locked centred.
     pub fn clamp(&mut self, map: (u32, u32), view: (u32, u32)) {
         let vw = view.0 as f32 / self.zoom;
         let vh = view.1 as f32 / self.zoom;
-        let pad_share = 0.35 * self.zoom.min(1.0);
         let fit = |pos: f32, map: f32, v: f32| {
-            if v >= map {
-                (map - v) / 2.0
-            } else {
-                let pad = (v * pad_share).min(map * 0.45);
-                pos.clamp(-pad, map - v + pad)
-            }
+            let pad = v * OVERSCROLL_SHARE;
+            let (lo, hi) = (-pad, map - v + pad);
+            if lo > hi { (map - v) / 2.0 } else { pos.clamp(lo, hi) }
         };
         self.x = fit(self.x, map.0 as f32, vw);
         self.y = fit(self.y, map.1 as f32, vh);
@@ -76,6 +77,9 @@ impl Camera {
         self.zoom.max(MARKER_MIN_SCALE)
     }
 }
+
+/// Overscroll padding past each map edge, as a share of the window ([`Camera::clamp`]) **[eng]**.
+pub const OVERSCROLL_SHARE: f32 = 0.35;
 
 /// Smallest scale of screen-space markers ([`Camera::marker_scale`]) **[eng]**.
 pub const MARKER_MIN_SCALE: f32 = 0.8;
@@ -145,6 +149,8 @@ struct SpriteInfo {
     layer: u16,
     /// Outline colour for the silhouette option (`+0x94`).
     outline: u16,
+    /// A hostile soldier: gets the occluded-enemy outline ([`SceneRenderer::occluded_outlines`]).
+    enemy: bool,
 }
 
 /// Texture cache key: frame, style, tint, and shadow/lighting flags; masked frames also carry
@@ -384,6 +390,131 @@ pub struct SceneRenderer<'tc, C> {
     /// Use translucent darkening (`BlendMode::Mod`) for soft shadows (`MenuSettings::transparent_shadows`);
     /// when `false`, shadow pixels are drawn opaque in the level's shadow colour.
     pub transparent_shadows: bool,
+    /// Readability aid **[eng]**: an enemy soldier mostly hidden behind scenery (FACE masks, or map
+    /// elements drawn over him such as the 50 %-dithered animated tree canopies) gets a thick
+    /// outline of his whole silhouette in his outline colour, drawn over everything. Game.exe
+    /// draws him exactly as hidden (the canopy's checker leaves him a ghost), so this is off
+    /// unless the player's "Display outlines" option is on (`MenuSettings::display_outlines`).
+    pub occluded_outlines: bool,
+    /// Opaque-body bitmaps of bank frames (occlusion coverage), built on demand.
+    bodies: HashMap<u32, Rc<Body>>,
+    /// Occluded-enemy outline textures by (frame, ring width, colour).
+    rings: HashMap<(u32, u8, u16), Option<RingTex<'tc>>>,
+}
+
+/// Opaque pixels (neither transparent key nor shadow) of a bank frame.
+struct Body {
+    w: i32,
+    h: i32,
+    bits: Vec<bool>,
+}
+
+impl Body {
+    fn from_565(w: u32, h: u32, px: &[u16]) -> Body {
+        let bits = px.iter().map(|&c| !is_clear(c)).collect();
+        Body { w: w as i32, h: h as i32, bits }
+    }
+
+    fn at(&self, x: i32, y: i32) -> bool {
+        x >= 0 && y >= 0 && x < self.w && y < self.h && self.bits[(y * self.w + x) as usize]
+    }
+}
+
+fn is_clear(c: u16) -> bool {
+    c == crate::formats::KEY_TRANSPARENT || c == crate::formats::KEY_TRANSPARENT_ALT || c == KEY_SHADOW
+}
+
+/// An occluded-enemy outline texture, `pad` pixels larger than the frame on every side.
+struct RingTex<'tc> {
+    pad: i32,
+    w: u32,
+    h: u32,
+    tex: Texture<'tc>,
+}
+
+/// Share of an enemy's body that must be hidden before the occluded-enemy outline shows **[eng]**.
+const OCCLUDED_SHARE: f32 = 0.4;
+/// Bodies / ring textures kept before the caches are dropped.
+const BODY_CACHE_LIMIT: usize = 1024;
+const RING_CACHE_LIMIT: usize = 512;
+
+/// Width in sprite pixels of the occluded-enemy outline at `zoom` **[eng]**: about 1.6–2 screen
+/// pixels from the far zoom (0.4) to 2×.
+pub fn ring_width(zoom: f32) -> u8 {
+    (1.6 / zoom.max(0.05)).round().clamp(1.0, 4.0) as u8
+}
+
+/// RGBA of the occluded-enemy outline of `body`: pixels outside the body within `r` of it in
+/// `colour`, then one more pixel of dark edge for contrast on any ground **[eng]**. The image is
+/// `r + 1` pixels larger than the frame on each side; returns `(width, height, rgba)`.
+fn ring_rgba(body: &Body, r: i32, colour: [u8; 3]) -> (u32, u32, Vec<u8>) {
+    let pad = r + 1;
+    let (w, h) = (body.w + 2 * pad, body.h + 2 * pad);
+    // Smallest squared distance to the body, only near its edge pixels.
+    let mut d2 = vec![i32::MAX; (w * h) as usize];
+    let reach = pad;
+    for y in 0..body.h {
+        for x in 0..body.w {
+            if !body.at(x, y) {
+                continue;
+            }
+            let edge = !body.at(x - 1, y) || !body.at(x + 1, y) || !body.at(x, y - 1) || !body.at(x, y + 1);
+            if !edge {
+                continue;
+            }
+            for dy in -reach..=reach {
+                for dx in -reach..=reach {
+                    let (ox, oy) = (x + dx, y + dy);
+                    if body.at(ox, oy) {
+                        continue;
+                    }
+                    let i = ((oy + pad) * w + ox + pad) as usize;
+                    d2[i] = d2[i].min(dx * dx + dy * dy);
+                }
+            }
+        }
+    }
+    let core = r * r + r;
+    let outer = pad * pad + pad;
+    let mut rgba = vec![0u8; (w * h * 4) as usize];
+    for (i, &d) in d2.iter().enumerate() {
+        let px = if d <= core {
+            [colour[0], colour[1], colour[2], 235]
+        } else if d <= outer {
+            [0, 0, 0, 150]
+        } else {
+            continue;
+        };
+        rgba[i * 4..i * 4 + 4].copy_from_slice(&px);
+    }
+    (w as u32, h as u32, rgba)
+}
+
+/// Share of the body of `enemy` (placed at `at`) hidden by FACE `masks` or by the opaque pixels
+/// of `over` (bodies drawn after it, each at its placement), sampled every other pixel. A sample
+/// counts as hidden when it or its right neighbour is covered, so the 50 % checker of the
+/// animated canopies (frames 8793-9057, every other leaf pixel clear) counts as fully hiding.
+fn hidden_share(enemy: &Body, at: (i32, i32), masks: &[&DecodedMask], over: &[(&Body, (i32, i32))]) -> f32 {
+    let (mut body, mut hidden) = (0u32, 0u32);
+    for y in (0..enemy.h).step_by(2) {
+        for x in (0..enemy.w).step_by(2) {
+            if !enemy.at(x, y) {
+                continue;
+            }
+            body += 1;
+            let covered = |mx: i32, my: i32| {
+                masks.iter().any(|m| {
+                    let (bx, by) = (mx - m.x, my - m.y);
+                    bx >= 0 && by >= 0 && bx < m.w && by < m.h && m.bit(bx, by)
+                }) || over.iter().any(|(b, p)| b.at(mx - p.0, my - p.1))
+            };
+            let (mx, my) = (at.0 + x, at.1 + y);
+            if covered(mx, my) || covered(mx + 1, my) {
+                hidden += 1;
+            }
+        }
+    }
+    if body == 0 { 0.0 } else { hidden as f32 / body as f32 }
 }
 
 impl<'tc, C> SceneRenderer<'tc, C> {
@@ -416,6 +547,9 @@ impl<'tc, C> SceneRenderer<'tc, C> {
             occlusion: true,
             lighting: true,
             transparent_shadows: true,
+            occluded_outlines: false,
+            bodies: HashMap::new(),
+            rings: HashMap::new(),
         })
     }
 
@@ -501,6 +635,71 @@ impl<'tc, C> SceneRenderer<'tc, C> {
 
     pub fn cached_frames(&self) -> usize {
         self.frames.len() + self.masked.len()
+    }
+
+    fn body(&mut self, frame: u32) -> Option<Rc<Body>> {
+        if let Some(b) = self.bodies.get(&frame) {
+            return Some(b.clone());
+        }
+        let (w, h, px) = self.bank.decode_565(frame).ok()?;
+        if self.bodies.len() > BODY_CACHE_LIMIT {
+            self.bodies.clear();
+        }
+        let b = Rc::new(Body::from_565(w, h, &px));
+        self.bodies.insert(frame, b.clone());
+        Some(b)
+    }
+
+    /// Draw the occluded-enemy outline ([`Self::occluded_outlines`]) of every enemy in `enemies`
+    /// (draw order, placement, FACE masks, outline colour) hidden for at least [`OCCLUDED_SHARE`]
+    /// of his body by his masks and the `scenery` drawn after him.
+    fn draw_occluded_outlines<T: RenderTarget<Context = C>>(
+        &mut self,
+        canvas: &mut Canvas<T>,
+        cam: &Camera,
+        enemies: &[(usize, Placement, Vec<usize>, u16)],
+        scenery: &[(usize, Placement)],
+    ) -> Result<()> {
+        let r = ring_width(cam.zoom);
+        if self.rings.len() > RING_CACHE_LIMIT {
+            self.rings.clear();
+        }
+        for (order, p, masks, colour) in enemies {
+            let Some(body) = self.body(p.bank_frame) else { continue };
+            let (x0, y0, x1, y1) = (p.x, p.y, p.x + body.w, p.y + body.h);
+            let mut over = Vec::new();
+            for (_, q) in scenery.iter().filter(|(o, _)| o > order) {
+                let Some(info) = self.bank.frame(q.bank_frame) else { continue };
+                let (qx1, qy1) = (q.x + info.width as i32, q.y + info.height as i32);
+                if q.x < x1 && qx1 > x0 && q.y < y1 && qy1 > y0 {
+                    if let Some(b) = self.body(q.bank_frame) {
+                        over.push((b, (q.x, q.y)));
+                    }
+                }
+            }
+            let face: Vec<&DecodedMask> = masks.iter().filter_map(|&i| self.masks.get(i)?.as_ref()).collect();
+            let over_refs: Vec<(&Body, (i32, i32))> = over.iter().map(|(b, at)| (b.as_ref(), *at)).collect();
+            if hidden_share(&body, (p.x, p.y), &face, &over_refs) < OCCLUDED_SHARE {
+                continue;
+            }
+            let key = (p.bank_frame, r, *colour);
+            if !self.rings.contains_key(&key) {
+                let (w, h, rgba) = ring_rgba(&body, r as i32, rgb565_to_rgb888(*colour));
+                let scale_mode = self.upscale_mode.scale_mode();
+                let tex = self.creator.create_texture_static(PixelFormat::RGBA32, w, h).ok().and_then(|mut t| {
+                    t.update(None, &rgba, (w * 4) as usize).ok()?;
+                    t.set_blend_mode(BlendMode::Blend);
+                    t.set_scale_mode(scale_mode);
+                    Some(t)
+                });
+                self.rings.insert(key, tex.map(|tex| RingTex { pad: r as i32 + 1, w, h, tex }));
+            }
+            if let Some(Some(ring)) = self.rings.get(&key) {
+                let dst = cam.rect((p.x - ring.pad) as f32, (p.y - ring.pad) as f32, ring.w as f32, ring.h as f32);
+                canvas.copy(&ring.tex, None, dst).map_err(|e| anyhow!("{e}"))?;
+            }
+        }
+        Ok(())
     }
 
     /// Build the textures for one placed frame.
@@ -631,7 +830,13 @@ impl<'tc, C> SceneRenderer<'tc, C> {
         let sorted = scene.placements(tick).filter(|(s, _)| {
             !baked.contains(&((std::ptr::from_ref(*s) as usize - base) / std::mem::size_of::<crate::scene::Sprite>()))
         });
+        // Occluded-enemy outlines [eng]: enemies drawn (with their FACE masks and outline colour)
+        // and the scenery drawn after them, in draw order.
+        let mut enemies: Vec<(usize, Placement, Vec<usize>, u16)> = Vec::new();
+        let mut scenery: Vec<(usize, Placement)> = Vec::new();
+        let mut order = 0usize;
         for (s, p) in under.into_iter().chain(sorted) {
+            order += 1;
             let Some(info) = self.bank.frame(p.bank_frame) else { continue };
             let (fw, fh) = (info.width as i32, info.height as i32);
             let dst = cam.rect(p.x as f32, p.y as f32, fw as f32, fh as f32);
@@ -687,6 +892,20 @@ impl<'tc, C> SceneRenderer<'tc, C> {
             for t in [&tex.shadow, &tex.color].into_iter().flatten() {
                 canvas.copy(t, Some(tex.src), dst).map_err(|e| anyhow!("{e}"))?;
             }
+            if self.occluded_outlines {
+                if character
+                    && si.enemy
+                    && !scene.is_blipped(idx)
+                    && scene.npc_state(idx) != Some(crate::actions::NpcState::Dead)
+                {
+                    enemies.push((order, p, masks, si.outline));
+                } else if matches!(si.style, Style::ElementSoft | Style::ElementHard) && !enemies.is_empty() {
+                    scenery.push((order, p));
+                }
+            }
+        }
+        if !enemies.is_empty() {
+            self.draw_occluded_outlines(canvas, cam, &enemies, &scenery)?;
         }
         if opts.overlay {
             draw_overlay_with_alpha(canvas, scene, cam, opts.alpha_fov)?;
@@ -867,6 +1086,7 @@ fn sprite_infos(scene: &Scene) -> Vec<SpriteInfo> {
         .enumerate()
         .map(|(i, s)| {
             let npc = scene.actions.npcs.get(&i);
+            let mut enemy = false;
             let (style, layer, outline) = match s.kind {
                 SpriteKind::Element | SpriteKind::Patch => {
                     let st = if element_flag(s) != 0 { Style::ElementSoft } else { Style::ElementHard };
@@ -896,10 +1116,11 @@ fn sprite_infos(scene: &Scene) -> Vec<SpriteInfo> {
                         Some(a) if a.kind == ActorKind::Soldier => OUTLINE_ENEMY,
                         _ => OUTLINE_CIVILIAN,
                     };
+                    enemy = a.is_some_and(|a| a.kind == ActorKind::Soldier && !a.ally);
                     (Style::Character, a.map_or(0, |a| a.layer), outline)
                 }
             };
-            SpriteInfo { style, layer, outline }
+            SpriteInfo { style, layer, outline, enemy }
         })
         .collect()
 }
@@ -1387,7 +1608,7 @@ mod tests {
 
     #[test]
     fn camera_clamp_allows_overscroll_padding_and_centers_small_maps() {
-        // Larger map than view: overscroll padding = min(0.35 * v, 0.45 * map).
+        // Larger map than view: overscroll padding = 0.35 * view.
         let mut cam = Camera { x: -5000.0, y: -5000.0, zoom: 1.0 };
         cam.clamp((2000, 1500), (1000, 800));
         assert!((cam.x - (-350.0)).abs() < 1e-3, "got {}", cam.x);
@@ -1406,28 +1627,83 @@ mod tests {
         assert!((cam.x - (-120.0)).abs() < 1e-3);
         assert!((cam.y - 900.0).abs() < 1e-3);
 
-        // View larger than map: centers cleanly.
+        // Level much smaller than the view (under 30 % of it): locked centred.
         let mut small = Camera { x: 400.0, y: -300.0, zoom: 1.0 };
-        small.clamp((800, 600), (1024, 768));
-        assert!((small.x - (-112.0)).abs() < 1e-3);
-        assert!((small.y - (-84.0)).abs() < 1e-3);
+        small.clamp((250, 200), (1024, 768));
+        assert!((small.x - (-387.0)).abs() < 1e-3, "{small:?}");
+        assert!((small.y - (-284.0)).abs() < 1e-3, "{small:?}");
+        // A little smaller: centred range, nudged by the padding left over (358.4 - 112).
+        let mut near = Camera { x: 400.0, y: -300.0, zoom: 1.0 };
+        near.clamp((800, 600), (1024, 768));
+        assert!((near.x - (800.0 - 1024.0 + 358.4)).abs() < 1e-2, "{near:?}");
+        assert!((near.y - (-268.8)).abs() < 1e-2, "{near:?}");
     }
 
-    /// Far zoom [eng]: the overscroll padding shrinks with the zoom (same share of the map view
-    /// times the zoom), and a level that fits is centred and cannot be scrolled.
+    /// Playtest R42: the padding is the same share of the window in screen pixels at every zoom
+    /// (the far zoom shrank it and edge play felt cramped), and the axis that exactly fits at the
+    /// zoom-out floor can still be scrolled out from under the HUD.
     #[test]
-    fn camera_clamp_padding_shrinks_when_zoomed_out() {
-        // 1000x800 window at 0.5: the view covers 2000x1600 map pixels of a 4000x3000 map.
-        let mut cam = Camera { x: -5000.0, y: -5000.0, zoom: 0.5 };
-        cam.clamp((4000, 3000), (1000, 800));
-        assert!((cam.x - (-2000.0 * 0.35 * 0.5)).abs() < 1e-3, "got {}", cam.x);
-        assert!((cam.y - (-1600.0 * 0.35 * 0.5)).abs() < 1e-3, "got {}", cam.y);
-        // The whole 1500x1000 level fits at 0.5: centred whatever the scroll.
-        for x in [-3000.0, 0.0, 3000.0] {
-            let mut c = Camera { x, y: x, zoom: 0.5 };
-            c.clamp((1500, 1000), (1000, 800));
-            assert!((c.x - (-250.0)).abs() < 1e-3 && (c.y - (-300.0)).abs() < 1e-3, "{c:?}");
+    fn camera_clamp_padding_is_constant_in_screen_pixels() {
+        for zoom in [0.4f32, 0.6, 1.0, 2.0] {
+            let mut cam = Camera { x: -1e6, y: 1e6, zoom };
+            cam.clamp((6000, 4000), (1000, 800));
+            // Map edge on screen: left edge 350 px in, bottom edge 280 px above the window bottom.
+            assert!(((0.0 - cam.x) * zoom - 350.0).abs() < 1e-2, "zoom {zoom}: {cam:?}");
+            assert!(((cam.y + 800.0 / zoom - 4000.0) * zoom - 280.0).abs() < 1e-2, "zoom {zoom}: {cam:?}");
         }
+        // 2500x2000 level at the 0.4 floor in 1000x800: y fits exactly, yet scrolls by the padding.
+        let mut cam = Camera { x: 0.0, y: 1e6, zoom: 0.4 };
+        cam.clamp((2500, 2000), (1000, 800));
+        assert!((cam.y - 700.0).abs() < 1e-2, "{cam:?}");
+    }
+
+    /// Occluded-enemy outline [eng]: about 1.6-2 screen pixels wide at every zoom.
+    #[test]
+    fn ring_width_stays_readable_across_zooms() {
+        for (zoom, want) in [(0.4f32, 4u8), (0.6, 3), (1.0, 2), (2.0, 1)] {
+            assert_eq!(ring_width(zoom), want, "zoom {zoom}");
+            let screen = ring_width(zoom) as f32 * zoom;
+            assert!((1.2..=2.4).contains(&screen), "zoom {zoom}: {screen} px");
+        }
+    }
+
+    #[test]
+    fn ring_surrounds_the_body_in_colour_then_dark_edge() {
+        // 3x3 body in a 5x5 frame (one clear pixel around it).
+        let mut bits = vec![false; 25];
+        for y in 1..4 {
+            for x in 1..4 {
+                bits[y * 5 + x] = true;
+            }
+        }
+        let body = Body { w: 5, h: 5, bits };
+        let (w, h, rgba) = ring_rgba(&body, 2, [255, 0, 0]);
+        assert_eq!((w, h), (11, 11));
+        let px = |x: u32, y: u32| &rgba[((y * w + x) * 4) as usize..((y * w + x) * 4 + 4) as usize];
+        // Frame (0,0) is at (3,3); the body spans 4..=6. Body pixels stay clear.
+        assert_eq!(px(5, 5)[3], 0);
+        // Right next to the body: outline colour; 3 px out: dark edge; far corner: clear.
+        assert_eq!(px(7, 5), &[255, 0, 0, 235]);
+        assert_eq!(px(8, 5), &[255, 0, 0, 235]);
+        assert_eq!(px(9, 5), &[0, 0, 0, 150]);
+        assert_eq!(px(0, 0)[3], 0);
+    }
+
+    #[test]
+    fn hidden_share_counts_masks_and_scenery_drawn_over() {
+        let body = Body { w: 4, h: 4, bits: vec![true; 16] };
+        assert_eq!(hidden_share(&body, (10, 10), &[], &[]), 0.0);
+        // A 50 % checker of leaves over the whole body hides it all, whatever its parity.
+        for parity in [0, 1] {
+            let leaves = Body { w: 4, h: 4, bits: (0..16).map(|i| (i % 4 + i / 4) % 2 == parity).collect() };
+            assert_eq!(hidden_share(&body, (10, 10), &[], &[(&leaves, (10, 10))]), 1.0, "parity {parity}");
+        }
+        // Scenery covering the right half.
+        let half = Body { w: 2, h: 4, bits: vec![true; 8] };
+        assert_eq!(hidden_share(&body, (10, 10), &[], &[(&half, (12, 10))]), 0.5);
+        // A FACE mask over the top rows.
+        let m = DecodedMask { x: 10, y: 10, w: 4, h: 2, stride: 1, bits: vec![0xf0, 0xf0] };
+        assert_eq!(hidden_share(&body, (10, 10), &[&m], &[]), 0.5);
     }
 
     #[test]

@@ -60,6 +60,10 @@ pub enum CursorKind {
     Locked,
     Target,
     TargetRed,
+    /// Armed bow over a character out of bow range: the hero walks into range, then shoots
+    /// **[eng]** (Game.exe shows `TargetRed` and refuses). The green target `CUR 0x34` with the
+    /// walk sandal `CUR 0x3a` shrunk into its lower-left corner ([`Self::badge`]).
+    TargetWalk,
     Cancel,
     /// A jump / ladder the lead hero can take up (`CUR 0x42`) or down (`CUR 0x43`).
     JumpUp,
@@ -91,6 +95,7 @@ impl CursorKind {
             Self::Locked => CUR_LOCKED,
             Self::Target => CUR_TARGET_GREEN,
             Self::TargetRed => CUR_TARGET_RED,
+            Self::TargetWalk => CUR_TARGET_GREEN,
             Self::Cancel => CUR_CANCEL_X,
             Self::JumpUp => CUR_JUMP_UP,
             Self::JumpDown => CUR_JUMP_DOWN,
@@ -98,7 +103,20 @@ impl CursorKind {
             Self::GiveMoneyShort => CUR_GIVE_MONEY_SHORT,
         }
     }
+
+    /// Second `CUR ` drawn over [`Self::cur_id`] for composite cursors **[eng]**: `(id, scale)`,
+    /// drawn with its bottom-left at the main cursor's bottom-left (`UiTextures::draw_cursor_badge`).
+    pub fn badge(self) -> Option<(u32, f32)> {
+        match self {
+            Self::TargetWalk => Some((CUR_WALK, CURSOR_BADGE_SCALE)),
+            _ => None,
+        }
+    }
 }
+
+/// Scale of a composite cursor's badge ([`CursorKind::badge`]): the `22×32` sandal at `0.75`
+/// (`16×24`) fills the lower-left corner of the `46×51` target without covering its centre **[eng]**.
+pub const CURSOR_BADGE_SCALE: f32 = 0.75;
 
 /// One hero entry displayed in the bottom portrait bar and on the minimap.
 #[derive(Debug, Clone)]
@@ -122,6 +140,10 @@ pub struct HudHero {
     /// titbit, `0x5c7fb0(+0x538[slot])`) [bin].
     pub quick_icon: [Option<u16>; 3],
     pub world_pos: (f32, f32),
+    /// Experience levels `[combat, archery]` (`0x51d4e0`, the PC's member object `+0x1c4`), the
+    /// archery one only for a hero with a bow slot; shown in the portrait tooltip **[eng: Game.exe
+    /// displays no level]**.
+    pub levels: Option<(i32, Option<i32>)>,
 }
 
 /// A widget on a portrait card (`RHWidgetPortrait`).
@@ -609,6 +631,15 @@ impl Hud {
                 quick: [false; 3],
                 quick_icon: [None; 3],
                 world_pos: pos,
+                levels: scene.actions.experience.get(&sprite_idx).map(|e| {
+                    let bow = scene
+                        .actions
+                        .heroes
+                        .get(&sprite_idx)
+                        .and_then(|h| h.stats.as_ref())
+                        .is_some_and(|st| st.slots.contains(&1));
+                    (e.level[0], bow.then_some(e.level[1]))
+                }),
             });
         }
 
@@ -771,6 +802,17 @@ impl Hud {
         self.cursor = crate::game::context_cursor_with_modifier(
             scene, self, selected, armed, p, tick, modifier,
         );
+    }
+
+    /// Follow the pointer of a mouse event (logical UI coordinates) without any other HUD effect:
+    /// the drawn cursor keeps moving while a modal popup takes the events **[eng]**.
+    pub fn track_pointer(&mut self, event: &Event) {
+        match *event {
+            Event::MouseMotion { x, y, .. }
+            | Event::MouseButtonDown { x, y, .. }
+            | Event::MouseButtonUp { x, y, .. } => self.mouse_pos = (x, y),
+            _ => {}
+        }
     }
 
     pub fn cancel_mouse_press(&mut self) {
@@ -1345,6 +1387,9 @@ impl Hud {
         if self.draw_cursor {
             let (mx, my) = (self.mouse_pos.0.round() as i32, self.mouse_pos.1.round() as i32);
             let _ = tex.draw_cursor(canvas, sys, self.cursor.cur_id(), mx, my, tick)?;
+            if let Some((badge, scale)) = self.cursor.badge() {
+                tex.draw_cursor_badge(canvas, sys, self.cursor.cur_id(), badge, scale, mx, my)?;
+            }
         }
         Ok(())
     }
@@ -1766,7 +1811,15 @@ impl Hud {
         } else if let Some(slot) = self.hovered_hero {
             self.heroes
                 .get(slot)
-                .map(|h| format!("{} ({:.0}/{:.0})", h.display_name, h.hp.ceil(), h.max_hp.ceil()))
+                .map(|h| {
+                    let mut t = format!("{} ({:.0}/{:.0})", h.display_name, h.hp.ceil(), h.max_hp.ceil());
+                    match h.levels {
+                        Some((fight, Some(bow))) => t.push_str(&format!("  Fighting {fight}  Archery {bow}")),
+                        Some((fight, None)) => t.push_str(&format!("  Fighting {fight}")),
+                        None => {}
+                    }
+                    t
+                })
         } else if let Some(bid) = self.hovered_btn {
             self.button_layouts(sys)
                 .into_iter()

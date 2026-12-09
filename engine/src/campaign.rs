@@ -358,6 +358,94 @@ pub fn pc_index(name: &str) -> Option<u32> {
     PC_PROFILES.iter().position(|p| p.eq_ignore_ascii_case(n)).map(|i| i as u32)
 }
 
+/// Display name of PC profile `i` (the HUD portrait names; [`crate::ui::stats`] has the
+/// `Level.res` ones for screens with a `TextSystem`).
+pub fn pc_display_name(i: u32) -> &'static str {
+    match i {
+        0 | 1 => "Robin Hood",
+        2 => "Little John",
+        3 => "Friar Tuck",
+        4 => "Stuteley",
+        5 => "Will Scarlet",
+        6 => "Lady Marian",
+        _ => "Merry Man",
+    }
+}
+
+/// Action / skill ids as `profile.cpf` names them: the parser's name table (`FUN_0056c700`:
+/// `none` 0, `bow` 1, `hit` 2, `hit hard` / `hit harder` 3, `purse` 4, `stone` / `slingshot` 5,
+/// `shield` 6, `big shield` / `bigger shield` 7, `strangle` 8, `lever` 9, `help to climb` 10,
+/// `apple` 11, `ale` 12, `eat` 13, `guzzle` 14, `listen` 15, `heal` 16, `net` 17, `beggar` 18,
+/// `wasp` 19, `whistle` 20, `climb` 21, `jump` / `megajump` 22, `search` 23, `resuscitate` 24,
+/// `little john carry` 25, `farmer carry` 26, `tie` 27, `lockpick` 28, `kill on ground` /
+/// `execute` 29, `test` 30) **[bin]**. Player-facing wording **[eng]**, following the HUD action
+/// tooltips `Level.res TEXT 0xf443b` [304]–[319] where one exists.
+pub fn skill_name(id: u32) -> &'static str {
+    match id {
+        1 => "Use bow",
+        2 | 3 => "Knock out an enemy",
+        4 => "Throw a money purse",
+        5 => "Use the catapult",
+        6 | 7 => "Protect with the shield",
+        8 => "Strangle an enemy",
+        9 => "Use a lever",
+        10 => "Give someone a leg-up",
+        11 => "Throw an apple",
+        12 => "Put down a goatskin of beer",
+        13 | 14 => "Eat a leg of lamb",
+        15 => "Spy",
+        16 => "Heal a character",
+        17 => "Throw a net",
+        18 => "Imitate a beggar",
+        19 => "Throw a wasps' nest",
+        20 => "Whistle",
+        21 => "Climb",
+        22 => "Jump",
+        23 => "Search",
+        24 => "Revive a character",
+        25 | 26 => "Carry a body",
+        27 => "Tie up an enemy",
+        28 => "Pick locks",
+        29 => "Finish off an enemy",
+        _ => "Special action",
+    }
+}
+
+/// Frame of the camp's requirement icons (`DEFAULT.RES PICC 0xf3`, 11 frames `40×50`) for a
+/// mission skill: `FUN_005dcb10` (1 bow → 1, 2/3 punch → 7, 9 lever → 5, 13/14 eat → 9,
+/// 21 climb → 3, 22 jump → 4, 23 search → 10, 25/26 carry → 2, 27 tie → 8, 28 lockpick → 6,
+/// else 0 "?") **[bin]**.
+pub fn skill_icon_frame(id: u32) -> usize {
+    match id {
+        1 => 1,
+        2 | 3 => 7,
+        9 => 5,
+        13 | 14 => 9,
+        21 => 3,
+        22 => 4,
+        23 => 10,
+        25 | 26 => 2,
+        27 => 8,
+        28 => 6,
+        _ => 0,
+    }
+}
+
+/// Frame of the camp's required-character portraits (`DEFAULT.RES PICC 0xf2`, 7 frames):
+/// `FUN_005dcbb0` matches the profile name (Robin des bois / des villes → 1, Petit Jean → 4,
+/// Frère Tuck → 5, Stutely → 2, Will Écarlate → 3, Lady Marianne → 6, else 0 "?") **[bin]**.
+pub fn required_portrait_frame(profile: u32) -> usize {
+    match profile {
+        0 | 1 => 1,
+        2 => 4,
+        3 => 5,
+        4 => 2,
+        5 => 3,
+        6 => 6,
+        _ => 0,
+    }
+}
+
 /// Robin in the forest or in town is the same member (profiles 0 and 1 share "Robin des bois").
 fn same_pc(a: u32, b: u32) -> bool {
     a == b || (a <= 1 && b <= 1)
@@ -1414,12 +1502,15 @@ impl Campaign {
                 team.push(b);
             }
         }
-        // Then one member per mission skill nobody brings yet (#170) **[eng]**.
+        // Then one member per mission skill nobody brings yet (#170) **[eng]**: a ready one first,
+        // else a wounded one (a wounded member may go, `FUN_00453cd0` checks no health [bin]).
         for &s in &m.required_skills {
             let has = |b: usize| self.pc_skills.get(&self.band[b].profile).is_some_and(|k| has_skill(k, s));
             if team.len() < MAX_TEAM
                 && !team.iter().any(|&b| has(b))
-                && let Some(b) = (0..self.band.len()).find(|&b| !team.contains(&b) && self.band[b].state == MemberState::Ready && has(b))
+                && let Some(b) = (0..self.band.len())
+                    .find(|&b| !team.contains(&b) && self.band[b].state == MemberState::Ready && has(b))
+                    .or_else(|| (0..self.band.len()).find(|&b| !team.contains(&b) && has(b)))
             {
                 team.push(b);
             }
@@ -1445,7 +1536,10 @@ impl Campaign {
         self.chosen.as_deref().and_then(|id| self.by_id(id)).map(|m| m.required_skills.clone()).unwrap_or_default()
     }
 
-    /// Required skills not supplied by any ready member of the selected team.
+    /// Required skills that no member of the selected team supplies. `IsTeamValid`
+    /// (`FUN_00453cd0` → `FUN_004574b0`) looks only at the team's PC action slots and skills,
+    /// never at health, so a wounded member counts **[bin]** (before the playtest fix the engine
+    /// skipped wounded members, and a wounded required Robin blocked his missions for good).
     pub fn missing_skills(&self) -> Vec<u32> {
         let Some(mission) = self.chosen.as_deref().and_then(|id| self.by_id(id)) else {
             return Vec::new();
@@ -1454,15 +1548,33 @@ impl Campaign {
             .required_skills
             .iter()
             .copied()
-            .filter(|skill| {
-                !self.team.iter().any(|&b| {
-                    self.band.get(b).is_some_and(|member| {
-                        member.state == MemberState::Ready
-                            && self.pc_skills.get(&member.profile).is_some_and(|skills| has_skill(skills, *skill))
-                    })
-                })
-            })
+            .filter(|&skill| !self.team.iter().any(|&b| self.member_has_skill(b, skill)))
             .collect()
+    }
+
+    /// Action slots and skills of PC profile `p` (`+0x48`, `+0x5c`), as #170 checks them.
+    pub fn profile_skills(&self, p: u32) -> &[u32] {
+        self.pc_skills.get(&p).map_or(&[], Vec::as_slice)
+    }
+
+    /// Band member `b`'s PC supplies mission skill `skill` (`FUN_004574b0`).
+    pub fn member_has_skill(&self, b: usize, skill: u32) -> bool {
+        self.band
+            .get(b)
+            .is_some_and(|m| self.pc_skills.get(&m.profile).is_some_and(|skills| has_skill(skills, skill)))
+    }
+
+    /// Required PCs of the chosen mission missing from the team (`FUN_00457480`).
+    pub fn missing_required(&self) -> Vec<u32> {
+        self.required()
+            .into_iter()
+            .filter(|&r| !self.team.iter().any(|&b| self.band.get(b).is_some_and(|x| same_pc(x.profile, r))))
+            .collect()
+    }
+
+    /// Band member `b` is one of the chosen mission's required PCs.
+    pub fn member_required(&self, b: usize) -> bool {
+        self.band.get(b).is_some_and(|m| self.required().iter().any(|&r| same_pc(r, m.profile)))
     }
 
     /// Toggle band member `b` in the next mission team. Required PCs cannot leave ([301]); the team
@@ -1502,9 +1614,7 @@ impl Campaign {
     /// `IsMissionTeamComplete` (#170, `FUN_00453cd0`): all required PCs and mission skills are
     /// supplied by the team, which cannot be empty.
     pub fn team_complete(&self) -> bool {
-        !self.team.is_empty()
-            && self.required().iter().all(|&r| self.team.iter().any(|&b| self.band.get(b).is_some_and(|x| same_pc(x.profile, r))))
-            && self.missing_skills().is_empty()
+        !self.team.is_empty() && self.missing_required().is_empty() && self.missing_skills().is_empty()
     }
 
     /// `.rhs` stems of the next mission team, for the SCOT start points ([`assign_team`]).
@@ -2524,6 +2634,32 @@ mod tests {
         c.team.push(1);
         assert!(c.missing_skills().is_empty());
         assert!(c.team_complete());
+    }
+
+    #[test]
+    fn wounded_member_still_supplies_skills_and_joins_the_default_team() {
+        // Playtest: a wounded Robin was the only one able to search; `IsTeamValid`
+        // (`FUN_00453cd0`) checks no health, so he counts and the default team takes him.
+        let Some(gd) = test_game_data() else { return };
+        let mut c = Campaign::load(&gd, 1).unwrap();
+        let mut mission = c.missions[0].clone();
+        mission.id = "ZZ".into();
+        mission.pcs.clear();
+        mission.required_skills = vec![23];
+        c.missions.push(mission);
+        let zz = c.missions.len() - 1;
+        c.band = vec![Member::new(0), Member::new(7), Member::new(9)];
+        c.band[0].health = 50;
+        c.band[0].state = MemberState::Wounded;
+        assert!(!c.member_has_skill(1, 23) && !c.member_has_skill(2, 23), "only Robin searches");
+        c.chosen = Some("ZZ".into());
+        c.team = c.default_team(zz);
+        assert!(c.team.contains(&0), "the wounded searcher is picked: {:?}", c.team);
+        assert!(c.missing_skills().is_empty() && c.team_complete());
+        c.team.retain(|&b| b != 0);
+        assert_eq!(c.missing_skills(), vec![23]);
+        assert_eq!(skill_name(23), "Search");
+        assert_eq!((skill_icon_frame(23), skill_icon_frame(3), required_portrait_frame(4)), (10, 7, 2));
     }
 
     fn table() -> Option<Vec<CampaignMission>> {

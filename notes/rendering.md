@@ -177,8 +177,13 @@ Engine extra (round 42), not original parity: the player can play from higher up
   `DEFAULT_ZOOM = 0.6` (`--zoom` overrides). `zoom_range` never lets the view zoom out further than
   the zoom at which the whole level fits the window (more would only add black border; capped at 1,
   so tiny levels never force a zoom-in) — so on H01 at 1080p the floor is ≈0.86, at 1440p 1.0.
-  `Camera::clamp` centres a level that fits on an axis, and its overscroll padding shrinks with
-  the zoom (`0.35 · min(zoom, 1)` of the view) so far views show no wide empty border. Options "Zoom: classic"
+  `Camera::clamp` (round 43, after the R42 playtest "the map padding is gone"): the overscroll
+  padding is `OVERSCROLL_SHARE = 0.35` of the window on each axis, in screen pixels, at every zoom
+  (R42 had shrunk it to `0.35 · min(zoom, 1)`, which made edge play cramped — the map edge could
+  not be pulled out from under the HUD bar). The allowed range `[-pad, map - view + pad]` is
+  centred on the centred map, so an axis that exactly fits at the zoom floor (or a level a little
+  smaller than the window) can still be nudged by the padding left over; only a level under
+  `1 - 2·0.35 = 30 %` of the window is locked centred. Options "Zoom: classic"
   (`MenuSettings::wide_zoom = false`) restores the old 0.75 floor. The zoom (and camera) is saved
   with the mission as before (`cam_zoom`), clamped to the range on load.
 - **Smooth zoom**: wheel / `+` `-` / HUD zoom towers / bound Zoom keys set a goal
@@ -196,6 +201,22 @@ Engine extra (round 42), not original parity: the player can play from higher up
   10-px lift above the head) and QuickAction icons (size, the 50-px lift above the feet, the
   cross-layer shadow offset), so they never shrink below 80 % when zoomed out. (The engine has no
   on-map health bars or alert `!`/`?` icons; health is on the portraits.)
+- **Occluded-enemy outline** (round 43, `SceneRenderer::occluded_outlines`, on with the "Display
+  outlines" option, which defaults on): playtest "the enemy is basically invisible" behind a leafy
+  tree. Not an engine bug: the animated tree canopies (bank frames 8793-8864, 8866-8929,
+  8994-9057, e.g. 424×337 / 140×241 swaying leaves) are drawn with every other leaf pixel clear (a
+  50 % checker) **[obs: data]**, y-sorted over characters behind them like any element, and FACE
+  masks additionally clear the hidden part; Game.exe draws the same ghost (its only aid is the
+  sparse horizontal-edge outline of FACE-hidden pixels, `FUN_005bc3c0`). Bilinear minification at
+  far zoom blends the checker into the leaves, so the engine adds **[eng]**: an enemy soldier
+  (`ActorKind::Soldier`, not ally, not blipped, not dead) whose body is ≥ `OCCLUDED_SHARE = 40 %`
+  hidden — by his FACE masks or by opaque pixels of elements / patches / carts drawn after him; a
+  sample counts as hidden when it or its right neighbour is covered, so a full canopy checker counts
+  as 100 % (`hidden_share`) — gets a ring around his whole silhouette in his outline colour (red, or
+  purple for armoured / VIP) with one dark edge pixel, drawn over everything. The ring is
+  `ring_width(zoom) = clamp(round(1.6 / zoom), 1, 4)` sprite pixels (≈1.6–2 screen px from 0.4× to
+  2×). Heroes keep only their original green FACE outline. Bodies and ring textures are cached
+  per bank frame.
 - **Hover ring**: below zoom 1, the character the cursor would act on gets a thin ring (red hostile,
   white otherwise), using the same pick as the click (`draw_hover_ring`).
 - **Off-screen heroes**: selected heroes outside the view get a green arrow on the view edge (above

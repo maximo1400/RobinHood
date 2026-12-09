@@ -787,6 +787,74 @@ fn pickpocket_unaware_npc_and_crouched_search() {
     assert_eq!(s2.actions.purse, 4500);
 }
 
+/// A visible shootable `BOOM` target sprite (a clone of `h`'s sprite) placed at map point `tp`;
+/// returns its sprite and `targets` index.
+fn spawn_bow_target(s: &mut Scene, h: usize, tp: (i32, i32)) -> (usize, usize) {
+    let mut sp = s.sprites[h].clone();
+    sp.kind = SpriteKind::Target;
+    sp.hidden = false;
+    sp.motion = None;
+    sp.walk = None;
+    sp.pos = tp;
+    sp.origin = tp;
+    let si = s.sprites.len();
+    s.sprites.push(sp);
+    let ti = s.world.targets.targets.len();
+    s.world.targets.targets.push(crate::world::TargetItem {
+        index: ti,
+        sprite: Some(si),
+        initial_flags: crate::world::TARGET_FLAG_ARROW,
+        flags: crate::world::TARGET_FLAG_ARROW,
+        x: tp.0 as i16,
+        y: tp.1 as i16,
+        facing: 0,
+        anim: 0,
+        area: 0,
+        layer: 0,
+        rhs: String::new(),
+        object: String::new(),
+        poly: Vec::new(),
+        script: None,
+        active: true,
+    });
+    (si, ti)
+}
+
+/// Playtest R43 ("the targets that trigger the traps are too permissive in the distance"): a bow
+/// shot at a `BOOM` target is taken only from within range, measured as `FUN_0047b8a0` does
+/// (`|(dx, 1.33·dy)|² < range²`), and out of range it is refused (`FUN_004df070` posts nothing)
+/// instead of walking the hero over. Town mission: the plain 400 px.
+#[test]
+fn bow_target_range_is_checked_not_walked() {
+    let Some((mut s, mut t)) = scene() else { return };
+    assert!(!s.level.forest);
+    let h = hero(&s, "RobinHood");
+    let range = s.shoot_range_of(h);
+    assert_eq!(range, 400.0);
+    let hp = s.feet_of(h);
+    let at = |dx: f32, dy: f32| ((hp.0 + dx).round() as i32, (hp.1 + dy).round() as i32);
+    let (far, _) = spawn_bow_target(&mut s, h, at(range + 2.0, 0.0));
+    let (near, _) = spawn_bow_target(&mut s, h, at(range - 2.0, 0.0));
+    // 266 px down: 1.33 · 266 = 354 < 400, but 1 / ISO_Y · 266 = 464 (the ground metric) would refuse.
+    let (below, below_ti) = spawn_bow_target(&mut s, h, at(0.0, 266.0));
+    assert!(ground_dist(hp, s.feet_of(below)) > range);
+    assert_eq!(s.can_shoot_target(h, far), Err("out of range"));
+    assert_eq!(s.order_shoot_target(h, far), Err("out of range"));
+    assert!(s.actions.heroes[&h].steps.is_empty(), "no walk-up queued");
+    let mut seen = vec![vec![]];
+    run(&mut s, &mut t, 30, &[h], &mut seen);
+    assert_eq!(s.feet_of(h), hp, "Robin stays put");
+    assert!(s.target_in_bow_range(h, near));
+    assert!(s.target_in_bow_range(h, below), "y stretched by 1.33, not 1 / ISO_Y");
+    s.order_shoot_target(h, below).expect("in range below");
+    run(&mut s, &mut t, 200, &[h], &mut seen);
+    assert_eq!(s.feet_of(h), hp, "shot where he stood");
+    assert_eq!(
+        s.world.targets.drain_events(),
+        vec![crate::world::TargetEvent::Arrow { target: below_ti, hero: h }]
+    );
+}
+
 /// `order_shoot_target` shoots `SpriteKind::Target` (`BOOM` objects) and records the hit in
 /// `drain_target_arrow_hits`, and `Step::Play { effect: Effect::Shoot }` approaching back inside
 /// `SHOOT_RANGE` stops cleanly instead of self-cancelling.

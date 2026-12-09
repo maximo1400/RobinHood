@@ -28,14 +28,18 @@ advance ─┬─ a mission was chosen on the map ──────────
          ├─ exactly one offered, table byte +0x38 == 0 (H01, S01) ───────> Briefing (whole band)
          ├─ level 10 (H12 won): Outro.vid, then the epilogue SherwoodOutro ─> Playing (heroes)
          ├─ level 11 (epilogue won) / nothing offered and the story is won ──> Menu
-         └─ else: load Sherwood (HQ) ─> CampaignMap ─┬─ "Select team" ─> TeamSelect ─ Send ─> advance
-                                         ^  M key    └─ "Return to Sherwood" / Esc ─> Playing (camp)
-                                         └──── Playing (camp, M) <─ "Select another mission" ┘
+         └─ else: load Sherwood (HQ) ─> Playing (camp) ─ HUD "Select mission" / M ─> CampaignMap
+                                         ^                       ┌─ "Select team" ─> TeamSelect ─ Send ─> advance
+                                         │                       └─ "Return to Sherwood" / Esc ─> Playing (camp)
+                                         └──── CampaignMap <─ "Select another mission" ┘
 ```
 
-In the camp `M` opens the map (or the team screen once a mission is chosen); `sherwood.scb`
-objectives completed by the deployment zone (= script victory) also send the team. The camp has no
-outcome screen.
+Round 43: arrival (and "Continue" in the camp) is the camp itself, as in Game.exe (the map is
+built only from the HUD button `hud+0x22b0` or after a settled defence, `game+0x54`) **[bin]**; the
+production report is no longer forced (map button + toast) **[eng]**, see `notes/campaign.md`
+"Arriving in Sherwood". In the camp `M` / the HUD button opens the map (or the team screen once a
+mission is chosen); `sherwood.scb` objectives completed by the deployment zone (= script victory)
+also send the team. The camp has no outcome screen.
 
 - `GameFlow` is SDL-free and returns a `Command` (`Load`, `Unload`, `OpenMenu`, `ApplySettings`,
   `Quit`) for the window loop. Tests: `game::tests` (menu → briefing → play → pause → resume /

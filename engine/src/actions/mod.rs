@@ -1142,6 +1142,12 @@ pub fn ground_dist(a: (f32, f32), b: (f32, f32)) -> f32 {
     (a.0 - b.0).hypot((a.1 - b.1) * Y_STRETCH)
 }
 
+/// Bow range distance (`FUN_0047b8a0` `0x47b931..0x47b954`): `dy` stretched by `[0x677b68] = 1.33`
+/// (the throw-range factor, [`THROW_Y_STRETCH`]), not by `1 / ISO_Y` as [`ground_dist`] [bin].
+pub fn bow_dist(a: (f32, f32), b: (f32, f32)) -> f32 {
+    (a.0 - b.0).hypot((a.1 - b.1) * THROW_Y_STRETCH)
+}
+
 /// Character `.rhs` stem of a hero sprite (label `"<stem> (<start name>)"`).
 fn hero_stem(s: &Sprite) -> &str {
     s.label.split(" (").next().unwrap_or(&s.label)
@@ -2067,6 +2073,39 @@ impl Scene {
         if boom && self.level.forest { range * 2.0 } else { range }
     }
 
+    /// True when shooter `h` stands within bow range of `BOOM` target sprite `target`, as
+    /// `FUN_0047b8a0` measures it [bin]: the vector shooter → target point
+    /// (`[target+0x50]+0x10`) with its y stretched by `[0x677b68] = 1.33` ([`bow_dist`]), in range
+    /// while `|v|² < range²` (`range` = [`Self::shoot_range_at`], doubled in the forest). The
+    /// downhill bonus (`+ tan(0.3) · Δz` when the shooter is higher) needs heights the engine does
+    /// not keep for targets and is left out **[eng]**.
+    pub fn target_in_bow_range(&self, h: usize, target: usize) -> bool {
+        bow_dist(self.feet_of(h), self.feet_of(target)) < self.shoot_range_at(h, target)
+    }
+
+    /// Reach of the walk-up before shooting a character out of bow range **[eng]**: the hero
+    /// approaches until [`ground_dist`] to the target is `0.9 ·` [`Self::shoot_range_at`]. As
+    /// `bow_dist ≤ ground_dist` (`1.33 < 1 / ISO_Y`), the stop is always inside bow range.
+    pub fn shoot_walk_reach(&self, h: usize, target: usize) -> f32 {
+        self.shoot_range_at(h, target) * 0.9
+    }
+
+    /// Where hero `h` stops to shoot character `target` when out of bow range
+    /// ([`Self::target_in_bow_range`]); `None` when they shoot from where they stand **[eng]**.
+    /// Game.exe refuses an out-of-range shot at a character too (`FUN_004df070` /
+    /// `FUN_0047b760`), the engine walks up instead (`Order::Shoot` → `Step::Approach`). The point
+    /// is on the straight line to the target, at [`Self::shoot_walk_reach`] from it (the walk
+    /// follows the nav path, so it is the preview's estimate, not the exact stop).
+    pub fn shoot_walk_stop(&self, h: usize, target: usize) -> Option<(f32, f32)> {
+        if self.target_in_bow_range(h, target) {
+            return None;
+        }
+        let (a, b) = (self.feet_of(h), self.feet_of(target));
+        let d = ground_dist(a, b);
+        let k = if d > 0.0 { (1.0 - self.shoot_walk_reach(h, target) / d).clamp(0.0, 1.0) } else { 0.0 };
+        Some((a.0 + (b.0 - a.0) * k, a.1 + (b.1 - a.1) * k))
+    }
+
     /// Melee skill (`vfunc +0x124`: PC `0x48f9b0` = section 3 `+0x38`, soldier `0x4a1cc0` =
     /// difficulty-scaled section 4 `+0x3e` via `0x438710`: `×0.5` Easy / `×1.0` Normal / `×2.0`
     /// Hard capped at 100 for enemy soldiers) of any fighter sprite `i`, used by `FUN_0047ebc0`
@@ -2366,7 +2405,11 @@ impl Scene {
             && !self.actions.arrow_sprites.contains(&target)
     }
 
-    fn can_shoot_target(&self, h: usize, target: usize) -> Result<(), &'static str> {
+    /// Whether hero `h` can shoot `BOOM` target sprite `target` now. Out of bow range is a refusal,
+    /// not a walk: the bow click `FUN_004df070` posts the shot (element 0x23) only when
+    /// `FUN_0047b760` returns 0, and the bow cursor `FUN_004dd410` shows `CUR 0x113` (the red
+    /// target, same art as `0x35`) when it returns 2 = out of range [bin].
+    pub fn can_shoot_target(&self, h: usize, target: usize) -> Result<(), &'static str> {
         let hero = self.actions.heroes.get(&h).ok_or("not a hero")?;
         if hero.down() {
             return Err("hero is down");
@@ -2387,22 +2430,19 @@ impl Scene {
         if hero.arrows() == 0 {
             return Err("no arrows");
         }
+        if !self.target_in_bow_range(h, target) {
+            return Err("out of range");
+        }
         Ok(())
     }
 
-    /// Order hero `h` to shoot a `SpriteKind::Target` (`BOOM` barrel/target) with their bow.
+    /// Order hero `h` to shoot a `SpriteKind::Target` (`BOOM` barrel/target) with their bow, from
+    /// where they stand ([`Self::can_shoot_target`]: out of range is refused, no walk-up).
     pub fn order_shoot_target(&mut self, h: usize, target: usize) -> Result<(), &'static str> {
         self.can_shoot_target(h, target)?;
         let crouched = self.crouched(h);
         let t = AnimTable::new(self.sprites[h].object());
         let mut steps = VecDeque::new();
-        let range = self.shoot_range_at(h, target);
-        if ground_dist(self.feet_of(h), self.feet_of(target)) > range {
-            steps.push_back(Step::Approach {
-                target,
-                reach: range * 0.9,
-            });
-        }
         if crouched && t.has(ids::BOW_SHOOT_CROUCHED) {
             steps.push_back(Step::Play {
                 anim: ids::BOW_SHOOT_CROUCHED,
@@ -2536,11 +2576,12 @@ impl Scene {
             }
             Order::Shoot => {
                 let t = AnimTable::new(self.sprites[h].object());
-                let range = self.shoot_range_of(h);
-                if ground_dist(self.feet_of(h), self.feet_of(target)) > range {
+                // Out of bow range (the `FUN_0047b760` test, [`Self::target_in_bow_range`]):
+                // walk up first **[eng]** (Game.exe refuses the shot); `shoot_walk_stop` previews it.
+                if !self.target_in_bow_range(h, target) {
                     steps.push_back(Step::Approach {
                         target,
-                        reach: range * 0.9,
+                        reach: self.shoot_walk_reach(h, target),
                     });
                 }
                 if crouched && t.has(ids::BOW_SHOOT_CROUCHED) {
@@ -4537,10 +4578,13 @@ impl Scene {
                     hero.steps.pop_front();
                 }
                 Step::Play { anim, face, effect } => {
-                    if let Effect::Shoot(target) = effect {
-                        let range = self.shoot_range_at(h, target);
-                        if ground_dist(self.feet_of(h), self.feet_of(target)) > range {
-                            if !self.approach(h, target, range * 0.9, moving) {
+                    // A `BOOM` target never walks into range: `can_still` refuses it below.
+                    if let Effect::Shoot(target) = effect
+                        && !self.is_shootable_target(target)
+                    {
+                        if !self.target_in_bow_range(h, target) {
+                            let reach = self.shoot_walk_reach(h, target);
+                            if !self.approach(h, target, reach, moving) {
                                 return;
                             }
                             self.order_stop(&[h]);

@@ -1826,14 +1826,24 @@ fn s01_untied_merry_man_joins_as_controllable_hero() {
 /// Playtest (Debut "the traps with people require getting too close to shoot them"): `FUN_0047b760`
 /// checks a bow shot at a non-human target with `FUN_0047b8a0(.., forest)`, the SPOK forest byte
 /// `[level+0x4aa8]` doubling the profile range. Debut (Croisement03) is a forest level, so Robin
-/// shoots `cible_merry_men02` from 800 px (approach to 0.9 × 800), not 400.
+/// shoots `cible_merry_men02` from 800 px (y stretched by 1.33), not 400.
+///
+/// Playtest R43 ("the targets that trigger the traps are too permissive in the distance"): out of
+/// that range Game.exe shoots nothing. The bow cursor is the red target (`FUN_004dd410` →
+/// `CUR 0x113`) and the click posts no order (`FUN_004df070`); Robin does not walk into range.
+/// The zoomed-out pick aid still finds the target, but never extends the range.
 #[test]
 fn embtut_forest_bow_targets_use_double_range() {
+    use crate::actions::{Order, bow_dist};
+    use crate::game::context_cursor;
+    use crate::ui::CursorKind;
     let Some(gd) = test_game_data() else { return };
     let (mut scene, mut rt) = runtime(&gd, "EmbTut_FoC_EC");
     rt.popup_auto_close = Some(5);
     rt.start(&scene);
     assert!(scene.level.forest);
+    let sys = crate::text::TextSystem::load(&gd).unwrap();
+    let hud = crate::ui::Hud::new(&gd, &sys, &scene).unwrap();
     let robin = rt.host.world.entities[rt.host.world.pcs[0]].sprite.unwrap();
     let slot = scene.world.targets.targets.iter()
         .position(|t| t.script.as_deref().is_some_and(|n| n.starts_with("cible_merry_men02_")))
@@ -1844,15 +1854,62 @@ fn embtut_forest_bow_targets_use_double_range() {
     let guard = rt.host.world.entities[46].sprite.unwrap();
     assert_eq!(scene.shoot_range_at(robin, guard), base, "humans keep the plain range");
 
-    let d = |scene: &Scene| {
-        let (a, b) = (scene.feet_of(robin), scene.feet_of(target));
-        (a.0 - b.0).hypot(a.1 - b.1)
-    };
+    let d = |scene: &Scene| bow_dist(scene.feet_of(robin), scene.feet_of(target));
+    // A drawn pixel of the board (the frame's centre column, a third of the way down).
+    let (fx, fy, fw, fh) = crate::scene::sprite_rect_at(&scene.sprites[target], &scene.frame_sizes, 0).unwrap();
+    let on_board = (fx + (fw / 2.0).floor() + 0.5, fy + (fh / 3.0).floor() + 0.5);
+    assert_eq!(scene.target_at_tick(on_board, 0), Some(slot));
+
+    // 1. From the start, beyond the doubled range: red cursor, the order is refused, no walk.
     let d0 = d(&scene);
     assert!(d0 > 2.0 * base, "Robin starts beyond the doubled range ({d0})");
+    assert!(!scene.target_in_bow_range(robin, target));
+    assert_eq!(
+        context_cursor(&scene, &hud, &[robin], Some(Order::Shoot), on_board, 0),
+        CursorKind::TargetRed
+    );
+    assert_eq!(scene.order_shoot_target(robin, target), Err("out of range"));
+    let p0 = scene.feet_of(robin);
+    for t in 1..60 {
+        scene.step(t);
+    }
+    assert_eq!(scene.feet_of(robin), p0, "an out-of-range bow click does not walk Robin");
+    // Zoomed out, the pick aid finds the target from off its pixels, but the range still holds.
+    scene.pick_slack = crate::scene::PickSlack::for_zoom(0.5);
+    let off = (fx + fw + 6.0, fy + fh / 2.0);
+    assert_eq!(scene.target_at_tick(off, 0), Some(slot), "zoomed-out pick aid");
+    assert_eq!(
+        context_cursor(&scene, &hud, &[robin], Some(Order::Shoot), off, 0),
+        CursorKind::TargetRed
+    );
+    scene.pick_slack = crate::scene::PickSlack::for_zoom(1.0);
+    assert_eq!(scene.target_at_tick(off, 0), None, "zoom 1: no slack, no frame margin");
+
+    // 2. Walk toward the target and stop just inside the doubled range (beyond the plain one).
+    let goal = scene.feet_of(target);
+    assert!(scene.order_move(&[robin], goal, false) >= 1);
+    let mut t = 60;
+    while t < 3000 && d(&scene) >= 2.0 * base - 20.0 {
+        t += 1;
+        scene.step(t);
+        rt.tick(&mut scene);
+    }
+    scene.order_stop(&[robin]);
+    for _ in 0..40 {
+        t += 1;
+        scene.step(t);
+        rt.tick(&mut scene);
+    }
+    assert!(scene.target_in_bow_range(robin, target), "Robin walked into range: {}", d(&scene));
+    assert_eq!(
+        context_cursor(&scene, &hud, &[robin], Some(Order::Shoot), on_board, t),
+        CursorKind::Target
+    );
+    let from = scene.feet_of(robin);
     scene.order_shoot_target(robin, target).expect("shoot the cage target");
     let mut hit = false;
-    for t in 1..1500 {
+    for _ in 0..1500 {
+        t += 1;
         scene.step(t);
         if scene.world.targets.events.iter().any(|e| matches!(e, crate::world::TargetEvent::Arrow { target: s, .. } if *s == slot)) {
             hit = true;
@@ -1860,7 +1917,9 @@ fn embtut_forest_bow_targets_use_double_range() {
         }
     }
     assert!(hit, "the arrow reached cible_merry_men02");
-    assert!(d(&scene) > base, "Robin shot from beyond the plain 400 px range: {}", d(&scene));
+    let shot_from = bow_dist(from, scene.feet_of(target));
+    assert!(shot_from > base, "Robin shot from beyond the plain 400 px range: {shot_from}");
+    assert!((scene.feet_of(robin).0 - from.0).abs() < 1.0 && (scene.feet_of(robin).1 - from.1).abs() < 1.0, "shot where he stood");
 }
 
 /// Playtest (Debut "the NPCs do nothing"): the hidden archers freed by `cible_hidden_archer02`

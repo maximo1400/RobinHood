@@ -95,8 +95,9 @@ fn distant_shot_walks_into_range_before_playing_the_bow_attack() {
         .filter(|(_, n)| !n.down())
         .filter_map(|(&i, _)| {
             let mover = s.sprites[i].motion.as_deref()?;
-            let distance = ground_dist(hero_mover.pos, mover.pos);
-            (distance > SHOOT_RANGE
+            // Out of bow range = the `bow_dist` metric (`Scene::target_in_bow_range`, R43).
+            let distance = bow_dist(hero_mover.pos, mover.pos);
+            (distance >= s.shoot_range_at(h, i)
                 && nav
                     .find_path(hero_mover.area?, hero_mover.pos, mover.area?, mover.pos)
                     .is_some())
@@ -105,7 +106,7 @@ fn distant_shot_walks_into_range_before_playing_the_bow_attack() {
         .min_by(|a, b| a.0.total_cmp(&b.0))
         .map(|(_, i)| i)
         .expect("mission has no reachable target beyond bow range");
-    assert!(ground_dist(s.feet_of(h), s.feet_of(v)) > SHOOT_RANGE);
+    assert!(!s.target_in_bow_range(h, v));
     s.order_action(h, Order::Shoot, v).unwrap();
     assert!(
         s.actions.heroes[&h].busy(),

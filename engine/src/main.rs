@@ -57,8 +57,9 @@ usage: rhviewer [MISSION] [options]
   --seed N                campaign random seed (default: time)
   --screenshot OUT.png    render one frame offscreen to OUT.png and exit (no window)
   --ui SCREEN             with --screenshot: draw a game screen: menu, select, options, saveload, loading,
-                          map, team (no mission needed), briefing, hud, pause, victory, defeat, stats,
-                          stats-defeat (need MISSION)
+                          map, team, team-big (no mission needed), briefing, hud, hud-bow, pause, victory, defeat,
+                          stats, stats-defeat (need MISSION); hud-bow = bow armed over the nearest character
+                          out of bow range (walk-to-range cursor and preview)
   --mouse X,Y             with --ui: mouse position (cursor and hover)
   --at X,Y                map point to centre on (default: first hero start)
   --size WxH              view / screenshot size (default 1280x720)
@@ -434,6 +435,7 @@ impl<'tc, C> Session<'tc, C> {
         on_step(sys, 0.72, loading::STEP_ELEMENTS);
         let mut renderer = SceneRenderer::new(creator, bank, &scene)?;
         renderer.outlines = settings.display_outlines;
+        renderer.occluded_outlines = settings.display_outlines;
         renderer.transparent_shadows = settings.transparent_shadows;
         if settings.hd_backgrounds {
             eprintln!("{}", renderer.set_hd_backgrounds(true, None));
@@ -559,6 +561,7 @@ impl<'tc, C> Session<'tc, C> {
         on_step(sys, 0.75, loading::STEP_ELEMENTS);
         let mut renderer = SceneRenderer::new(creator, bank, &scene)?;
         renderer.outlines = settings.display_outlines;
+        renderer.occluded_outlines = settings.display_outlines;
         renderer.transparent_shadows = settings.transparent_shadows;
         if settings.hd_backgrounds {
             eprintln!("{}", renderer.set_hd_backgrounds(true, None));
@@ -1003,6 +1006,7 @@ impl<'tc, C> Session<'tc, C> {
 
     fn apply_graphics_settings(&mut self, s: &MenuSettings) {
         self.renderer.outlines = s.display_outlines;
+        self.renderer.occluded_outlines = s.display_outlines;
         self.renderer.transparent_shadows = s.transparent_shadows;
         if s.hd_backgrounds != self.renderer.hd_requested() {
             eprintln!("{}", self.renderer.set_hd_backgrounds(s.hd_backgrounds, None));
@@ -1135,6 +1139,12 @@ impl<'tc, C> Session<'tc, C> {
         self.hud.sync_action_slots(&self.scene, &self.sel.heroes, self.armed);
         self.hud.ui_scale = self.ui_scale;
         self.scene.set_pick_zoom(self.cam.zoom);
+        if self.popup_open() {
+            // A modal popup takes the clicks: the plain arrow, not a context cursor of the map
+            // under it **[eng]**.
+            self.hud.cursor = rhviewer::ui::CursorKind::Default;
+            return;
+        }
         self.hud.update_cursor_for_scene(
             &self.scene,
             &self.cam,
@@ -1429,6 +1439,9 @@ impl<'tc, C> Session<'tc, C> {
         let map_ev = ev;
         let ui_ev = scale_event(ev, self.ui_scale);
         let ev = &ui_ev;
+        // The drawn cursor (`Hud::draw`) sits at `hud.mouse_pos`: follow the pointer here, before
+        // the modal popups below swallow the event, so it never freezes under a popup **[eng]**.
+        self.hud.track_pointer(ev);
         if self.victory_prompt_open() {
             match *ev {
                 Event::KeyDown { keycode: Some(Keycode::Return | Keycode::KpEnter | Keycode::Y), repeat: false, .. } => {
@@ -1582,7 +1595,10 @@ impl<'tc, C> Session<'tc, C> {
                 Keycode::F1 => dbg.opts.overlay = !dbg.opts.overlay,
                 Keycode::G => dbg.graph = !dbg.graph,
                 Keycode::L => dbg.opts.labels = !dbg.opts.labels,
-                Keycode::O => self.renderer.outlines = !self.renderer.outlines,
+                Keycode::O => {
+                    self.renderer.outlines = !self.renderer.outlines;
+                    self.renderer.occluded_outlines = self.renderer.outlines;
+                }
                 Keycode::M => self.renderer.occlusion = !self.renderer.occlusion,
                 Keycode::N => self.renderer.lighting = !self.renderer.lighting,
                 Keycode::F7 | Keycode::F8 => {
@@ -1663,7 +1679,10 @@ impl<'tc, C> Session<'tc, C> {
                     }
                     a if a.action_slot().is_some() => self.arm_slot(a.action_slot().unwrap()),
                     BindAction::ToggleMinimap => self.hud.show_minimap = !self.hud.show_minimap,
-                    BindAction::DisplayOutlines => self.renderer.outlines = !self.renderer.outlines,
+                    BindAction::DisplayOutlines => {
+                        self.renderer.outlines = !self.renderer.outlines;
+                        self.renderer.occluded_outlines = self.renderer.outlines;
+                    }
                     BindAction::ZoomIn => self.zoom_by(view, None, ZOOM_STEP),
                     BindAction::ZoomOut => self.zoom_by(view, None, 1.0 / ZOOM_STEP),
                     _ => {}
@@ -2206,11 +2225,27 @@ impl<'tc, C> Session<'tc, C> {
             rhviewer::ai::overlay::draw_with_alpha(canvas, &self.scene, &self.scene.ai, &self.cam, self.alpha_fov)?;
         }
         if hud {
-            if self.cam.zoom < rhviewer::scene::PICK_EXACT_ZOOM && !self.hud.hits_ui(self.hud.mouse_pos.0, self.hud.mouse_pos.1) {
+            // No hover ring while a modal popup takes the clicks (the pointer now moves under it).
+            if self.cam.zoom < rhviewer::scene::PICK_EXACT_ZOOM
+                && !self.popup_open()
+                && !self.hud.hits_ui(self.hud.mouse_pos.0, self.hud.mouse_pos.1)
+            {
                 let (mx, my) = (self.hud.mouse_pos.0 * self.ui_scale, self.hud.mouse_pos.1 * self.ui_scale);
                 self.scene.set_pick_zoom(self.cam.zoom);
                 let picked = game::pick_character(&self.scene, self.to_map(mx, my), tick);
                 draw_hover_ring(canvas, &self.scene, &self.cam, picked)?;
+            }
+            // Armed bow over a character out of range: show the walk-up before the shot [eng].
+            // Not while planning QuickActions (the hero starts from the end of earlier steps).
+            if self.hud.cursor == rhviewer::ui::CursorKind::TargetWalk
+                && self.quick_actions.planning().is_none()
+                && !self.popup_open()
+            {
+                let (mx, my) = (self.hud.mouse_pos.0 * self.ui_scale, self.hud.mouse_pos.1 * self.ui_scale);
+                let p = self.to_map(mx, my);
+                if let Some(preview) = game::shoot_walk_preview(&self.scene, &self.sel.heroes, self.armed, p, tick) {
+                    draw_shoot_walk_preview(canvas, &self.scene, &self.cam, preview)?;
+                }
             }
             draw_offscreen_hero_arrows(canvas, &self.scene, &self.cam, &self.sel.heroes, view, HUD_TRAY_H * self.ui_scale)?;
             let scale = self.ui_scale;
@@ -2578,14 +2613,33 @@ fn run_game(args: &Args, gd: &Gd, bank: &SpriteBank) -> Result<()> {
                         Event::MouseButtonUp { mouse_btn: MouseButton::Left, x, y, .. } => campaign_map::hit_test(&team_hits, x, y),
                         Event::KeyDown { keycode: Some(Keycode::Return | Keycode::KpEnter), repeat: false, .. } => Some(TeamHit::Send),
                         Event::KeyDown { keycode: Some(Keycode::Escape), repeat: false, .. } => Some(TeamHit::Back),
+                        // The portrait grid scrolls (wheel, arrow keys, the arrows) when the band overflows it.
+                        Event::MouseWheel { y, .. } if y != 0.0 => Some(if y > 0.0 { TeamHit::ScrollUp } else { TeamHit::ScrollDown }),
+                        Event::KeyDown { keycode: Some(Keycode::Up | Keycode::PageUp), .. } => Some(TeamHit::ScrollUp),
+                        Event::KeyDown { keycode: Some(Keycode::Down | Keycode::PageDown), .. } => Some(TeamHit::ScrollDown),
                         _ => None,
                     };
                     match hit {
-                        Some(TeamHit::Member(b)) => flow.team_toggle(b),
+                        Some(TeamHit::Member(b)) => {
+                            flow.team_toggle(b);
+                            // The camp script counts the team too (#163 / #164).
+                            if let Some(rt) = session.as_mut().and_then(|s| s.script.as_mut()) {
+                                flow.relink_hq(rt);
+                            }
+                        }
+                        Some(h @ (TeamHit::ScrollUp | TeamHit::ScrollDown)) => {
+                            if team_hits.iter().any(|t| t.action == h) {
+                                flow.team_scroll_by(if h == TeamHit::ScrollUp { -1 } else { 1 });
+                            }
+                        }
                         Some(TeamHit::Back) => flow.team_back(),
                         Some(TeamHit::Send) => {
-                            // Recruits / experiences / gang changes made in the camp go back to the campaign first.
-                            if let Some(s) = session.as_mut()
+                            // Recruits / experiences / gang changes made in the camp go back to the
+                            // campaign first, only when the team really leaves (the script's HQ link is
+                            // consumed; the screen's selection stays the team).
+                            if flow.team_send_ready()
+                                && !flow.campaign.as_ref().is_some_and(|c| c.sending_men)
+                                && let Some(s) = session.as_mut()
                                 && let Some(rt) = s.script.as_mut()
                             {
                                 flow.absorb_script(rt, &s.scene);
@@ -2984,6 +3038,12 @@ fn run_game(args: &Args, gd: &Gd, bank: &SpriteBank) -> Result<()> {
             if let Some(msg) = s.take_lucky_notice() {
                 toast = Some((msg, Instant::now()));
             }
+            // Arrival in Sherwood: where the mission map and the production report are [eng].
+            if flow.state == State::Playing
+                && let Some(msg) = flow.camp_notice.take()
+            {
+                toast = Some((msg, Instant::now()));
+            }
             if !s.popup_open() {
                 if let Some(o) = s.outcome()
                     && flow.in_hq()
@@ -3068,9 +3128,9 @@ fn run_game(args: &Args, gd: &Gd, bank: &SpriteBank) -> Result<()> {
                 tex.with_ui_scale(&mut canvas, ui_s, |c, tex| {
                     if let Some(camp) = flow.campaign.as_ref() {
                         if flow.state == State::CampaignMap {
-                            map_hits = campaign_map::draw_campaign_map(c, tex, &mut tr, &sys, camp, flow.map_pick, flow.in_hq(), mouse_ui, ui_tick)?;
+                            map_hits = campaign_map::draw_campaign_map(c, tex, &mut tr, &sys, camp, flow.map_pick, flow.in_hq(), flow.report_button(), mouse_ui, ui_tick)?;
                         } else {
-                            team_hits = campaign_map::draw_team_select(c, tex, &mut tr, &sys, camp, flow.notice.as_deref(), mouse_ui)?;
+                            team_hits = campaign_map::draw_team_select(c, tex, &mut tr, &sys, camp, flow.notice.as_deref(), mouse_ui, flow.team_scroll)?;
                         }
                     }
                     draw_cursor(c, tex, &sys, mouse_ui, ui_tick)
@@ -3100,7 +3160,9 @@ fn run_game(args: &Args, gd: &Gd, bank: &SpriteBank) -> Result<()> {
             (State::Quit, _) => break 'main,
         }
         if let Some((msg, at)) = toast.as_ref() {
-            if at.elapsed().as_secs_f32() >= 2.5 {
+            // Long messages (e.g. the Sherwood arrival hint) stay up longer: 2.5 s + ~1 s per 15 chars, max 8 s.
+            let ttl = (2.5 + msg.chars().count() as f32 / 15.0).min(8.0);
+            if at.elapsed().as_secs_f32() >= ttl {
                 toast = None;
             } else {
                 tex.with_ui_scale(&mut canvas, ui_s, |c, _| draw_toast(c, &mut tr, &sys, msg, ui_view))?;
@@ -3143,6 +3205,45 @@ fn draw_loading_progress<'tc, T: RenderTarget<Context = C>, C>(
     {
         canvas.present();
     }
+}
+
+/// `--ui hud-bow`: select the first bow hero, arm the bow and frame them with the nearest
+/// character out of bow range the cursor can pick; returns the mouse (screen) on that character.
+fn arm_bow_out_of_range<C>(s: &mut Session<'_, C>, size: (u32, u32)) -> Result<(f32, f32)> {
+    let tick = s.tick();
+    let h = s
+        .scene
+        .heroes()
+        .into_iter()
+        .find(|&h| (0..3).any(|k| s.scene.slot_order(h, k) == Some(Order::Shoot)))
+        .context("no hero with a bow")?;
+    s.sel.heroes = vec![h];
+    s.armed = Some(Order::Shoot);
+    let hf = s.scene.feet_of(h);
+    let mut vs: Vec<usize> = s
+        .scene
+        .actions
+        .npcs
+        .keys()
+        .copied()
+        .filter(|&v| {
+            !s.scene.sprites[v].hidden && s.scene.can_order(h, Order::Shoot, v).is_ok() && !s.scene.target_in_bow_range(h, v)
+        })
+        .collect();
+    vs.sort_by_key(|&v| rhviewer::actions::bow_dist(hf, s.scene.feet_of(v)) as i64);
+    for v in vs {
+        let f = s.scene.feet_of(v);
+        for dy in [20.0, 30.0, 40.0, 10.0] {
+            let p = (f.0, f.1 - dy);
+            if game::pick_npc(&s.scene, p, tick) == Some(v) {
+                let zoom = s.cam.zoom;
+                s.cam = rhviewer::render::Camera::centered_on(((hf.0 + p.0) * 0.5, (hf.1 + p.1) * 0.5), size, zoom);
+                s.cam.clamp((s.scene.backdrop.width, s.scene.backdrop.height), size);
+                return Ok(((p.0 - s.cam.x) * s.cam.zoom, (p.1 - s.cam.y) * s.cam.zoom));
+            }
+        }
+    }
+    bail!("no character out of bow range to aim at")
 }
 
 /// The default arrow cursor (screens without the HUD).
@@ -3206,7 +3307,7 @@ fn ui_screenshot(args: &Args, gd: &Gd, bank: &SpriteBank, ui: &str, out: &Path) 
         )?;
         return save_png(&mut canvas, out);
     }
-    if matches!(ui, "map" | "team") {
+    if matches!(ui, "map" | "team" | "team-big") {
         return campaign_screenshot(args, gd, bank, ui, out, (&mut canvas, &creator, &mut sys, &mut tex, &mut tr), mouse, &menu.settings);
     }
     let Some(mission) = args.mission.as_deref() else { bail!("--ui {ui} needs a MISSION") };
@@ -3221,6 +3322,7 @@ fn ui_screenshot(args: &Args, gd: &Gd, bank: &SpriteBank, ui: &str, out: &Path) 
     }
     s.advance(args.time, args.size);
     s.hud.ui_scale = s.ui_scale;
+    let mouse = if ui == "hud-bow" { arm_bow_out_of_range(&mut s, args.size)? } else { mouse };
     s.hud.mouse_pos = rhviewer::ui::assets::ui_point(mouse, s.ui_scale);
     s.sync_hud(&sys);
     let mut flow = GameFlow::new(load_campaign(gd, Some(1)));
@@ -3232,7 +3334,7 @@ fn ui_screenshot(args: &Args, gd: &Gd, bank: &SpriteBank, ui: &str, out: &Path) 
             game::draw_briefing(&mut canvas, &mut tex, &mut tr, &sys, mission, mouse)?;
             draw_cursor(&mut canvas, &mut tex, &sys, mouse, 0)?;
         }
-        "hud" => s.draw(&mut canvas, &mut tex, &mut tr, &sys, &dbg, true, 0)?,
+        "hud" | "hud-bow" => s.draw(&mut canvas, &mut tex, &mut tr, &sys, &dbg, true, 0)?,
         "pause" => {
             s.draw(&mut canvas, &mut tex, &mut tr, &sys, &dbg, false, 0)?;
             tex.with_ui_scale(&mut canvas, ui_s, |c, tex| menu.draw(c, tex, &mut tr, &sys, 0))?;
@@ -3271,8 +3373,9 @@ type ShotCtx<'a, 'tc> = (
     &'a mut TextRenderer<'tc, sdl3::surface::SurfaceContext<'static>>,
 );
 
-/// `--ui map|team`: a campaign (seed 1) played until the camp offers at least three missions or,
-/// for the team shot, one with a skill requirement; the camp is behind the screen.
+/// `--ui map|team|team-big`: a campaign (seed 1) played until the camp offers at least three
+/// missions or, for the team shots, one with a skill requirement; the camp is behind the screen.
+/// `team-big` fills the band to ten with merry men and wounds Robin (the playtest's overflow).
 #[allow(clippy::too_many_arguments)]
 fn campaign_screenshot<'tc>(args: &Args, gd: &Gd, bank: &'tc SpriteBank, ui: &str, out: &Path, ctx: ShotCtx<'_, 'tc>, mouse: (f32, f32), settings: &MenuSettings) -> Result<()> {
     use rhviewer::campaign::Destination;
@@ -3283,7 +3386,7 @@ fn campaign_screenshot<'tc>(args: &Args, gd: &Gd, bank: &'tc SpriteBank, ui: &st
         match c.advance() {
             Destination::Hq
                 if (ui == "map" && c.map_marks().len() >= 3)
-                    || (ui == "team" && c.offer.iter().any(|&i| !c.missions[i].required_skills.is_empty())) =>
+                    || (ui != "map" && c.offer.iter().any(|&i| !c.missions[i].required_skills.is_empty())) =>
             {
                 break;
             }
@@ -3303,12 +3406,23 @@ fn campaign_screenshot<'tc>(args: &Args, gd: &Gd, bank: &'tc SpriteBank, ui: &st
         }
     }
     c.band_from_history();
+    if ui == "team-big" {
+        while c.band.len() < 10 {
+            let p = 7 + (c.band.len() % 3) as u32;
+            let m = c.new_member(p);
+            c.band.push(m);
+        }
+        if let Some(r) = c.band.first_mut() {
+            r.health = 50;
+            r.state = rhviewer::campaign::MemberState::Wounded;
+        }
+    }
     let mut flow = GameFlow::new(Some(c));
     flow.mission = Some(rhviewer::campaign::HQ_FILE.to_string());
     flow.in_campaign = true;
     flow.state = State::Playing;
     flow.open_map();
-    if ui == "team" {
+    if ui != "map" {
         let skill_mission = flow.campaign.as_ref().and_then(|c| {
             c.offer.iter().copied().find(|&i| !c.missions[i].required_skills.is_empty())
         });
@@ -3324,9 +3438,9 @@ fn campaign_screenshot<'tc>(args: &Args, gd: &Gd, bank: &'tc SpriteBank, ui: &st
     s.draw(canvas, tex, tr, sys, &dbg, false, 0)?;
     let c = flow.campaign.as_ref().context("campaign")?;
     if ui == "map" {
-        campaign_map::draw_campaign_map(canvas, tex, tr, sys, c, flow.map_pick, true, mouse, 0)?;
+        campaign_map::draw_campaign_map(canvas, tex, tr, sys, c, flow.map_pick, true, Some(true), mouse, 0)?;
     } else {
-        campaign_map::draw_team_select(canvas, tex, tr, sys, c, flow.notice.as_deref(), mouse)?;
+        campaign_map::draw_team_select(canvas, tex, tr, sys, c, flow.notice.as_deref(), mouse, 0)?;
     }
     draw_cursor(canvas, tex, sys, mouse, 0)?;
     save_png(canvas, out)
@@ -3867,6 +3981,57 @@ mod tests {
         let host = &mut s.script.as_mut().unwrap().host;
         assert!(host.call(258, &[NativeArg::Handle(ArgKind::Pc, handle(tag::ACTOR, pc0))]).unwrap().as_bool());
         assert!(!host.call(258, &[NativeArg::Handle(ArgKind::Pc, handle(tag::ACTOR, pc1))]).unwrap().as_bool());
+    }
+
+    /// Playtest R42: with a modal popup open the drawn cursor froze while the pointer moved. The
+    /// HUD cursor follows the pointer (in logical UI coordinates at every UI size) and shows the
+    /// plain arrow while the victory prompt or a dialogue box is up.
+    #[test]
+    fn drawn_cursor_follows_the_pointer_under_modal_popups() {
+        let Some(gd) = rhviewer::gamedata::test_game_data() else { return };
+        let bank = SpriteBank::open_game(&gd).unwrap();
+        let mut sys = TextSystem::load(&gd).unwrap();
+        let canvas = Canvas::from_surface(Surface::new(1280, 720, PixelFormat::RGBA32).unwrap()).unwrap();
+        let creator = canvas.texture_creator();
+        let mut s = Session::load(&test_args(), &gd, &bank, &creator, &mut sys, "H01_Lin_VL", (1280, 720), &MenuSettings::default(), None).unwrap();
+        play(&mut s, 0.5);
+        let bindings = InputBindings::wasd();
+        let mut dbg = Debug::default();
+        let motion = |x: f32, y: f32| Event::MouseMotion {
+            timestamp: 0,
+            window_id: 0,
+            which: 0,
+            mousestate: sdl3::mouse::MouseState::from_sdl_state(0),
+            x,
+            y,
+            xrel: 0.0,
+            yrel: 0.0,
+        };
+        for scale in [1.0f32, 1.25, 1.5, 2.0] {
+            s.ui_scale = scale;
+            // Victory "leave now?" prompt.
+            s.script.as_mut().unwrap().host.victory.prompt = true;
+            assert!(s.popup_open());
+            for (x, y) in [(100.0, 80.0), (900.0, 500.0)] {
+                s.handle_event(&motion(x, y), &sys, &mut dbg, Mod::empty(), 0, (1280, 720), &bindings);
+                assert_eq!(s.hud.mouse_pos, (x / scale, y / scale), "victory prompt, scale {scale}");
+                s.sync_hud(&sys);
+                assert_eq!(s.hud.cursor, rhviewer::ui::CursorKind::Default);
+            }
+            s.script.as_mut().unwrap().host.victory.prompt = false;
+            // A dialogue box.
+            s.dialog_popups.push_back(Popup {
+                text_id: 0,
+                line_index: None,
+                text_override: Some("test".into()),
+                speaker: None,
+                portrait_id: None,
+                remaining_ticks: u64::MAX,
+            });
+            s.handle_event(&motion(640.0, 360.0), &sys, &mut dbg, Mod::empty(), 0, (1280, 720), &bindings);
+            assert_eq!(s.hud.mouse_pos, (640.0 / scale, 360.0 / scale), "dialogue, scale {scale}");
+            s.dialog_popups.clear();
+        }
     }
 
     #[test]
@@ -5023,6 +5188,71 @@ fn draw_ellipse<T: RenderTarget>(canvas: &mut Canvas<T>, c: sdl3::render::FPoint
         })
         .collect();
     canvas.draw_lines(pts.as_slice())?;
+    Ok(())
+}
+
+/// Walk-up preview of an armed bow over a character out of range ([`game::shoot_walk_preview`])
+/// **[eng]**: the shooter's bow range as a dashed amber ellipse (`bow_dist`: `x` radius =
+/// range, `y` radius = range / 1.33), a dashed amber line from the shooter's feet to the
+/// estimated stop with a ring there, and a thin green line from the stop to the target (the
+/// shot). Lines double to 2 px when zoomed out ([`Camera::marker_scale`] above the zoom).
+fn draw_shoot_walk_preview<T: RenderTarget>(
+    canvas: &mut Canvas<T>,
+    scene: &Scene,
+    cam: &Camera,
+    (h, v, stop): (usize, usize, (f32, f32)),
+) -> Result<()> {
+    use sdl3::pixels::Color;
+    use sdl3::render::FPoint;
+    let ms = cam.marker_scale();
+    let thick = ms > cam.zoom;
+    let feet = scene.feet_of(h);
+    let (a, b, t) = (cam.to_screen(feet.0, feet.1), cam.to_screen(stop.0, stop.1), {
+        let f = scene.feet_of(v);
+        cam.to_screen(f.0, f.1)
+    });
+    let range = scene.shoot_range_at(h, v);
+    let (rx, ry) = (range * cam.zoom, range / rhviewer::actions::THROW_Y_STRETCH * cam.zoom);
+    canvas.set_blend_mode(sdl3::render::BlendMode::Blend);
+    // Range ellipse: 72 arcs, every other one drawn, 2 px light over a dark shadow.
+    let n = 72;
+    for k in (0..n).step_by(2) {
+        let p = |k: usize, d: f32| {
+            let ang = k as f32 / n as f32 * std::f32::consts::TAU;
+            FPoint::new(a.x + rx * ang.cos(), a.y + ry * ang.sin() + d)
+        };
+        canvas.set_draw_color(Color::RGBA(30, 18, 0, 140));
+        canvas.draw_line(p(k, 2.0), p(k + 1, 2.0))?;
+        canvas.set_draw_color(Color::RGBA(255, 210, 100, 200));
+        canvas.draw_line(p(k, 0.0), p(k + 1, 0.0))?;
+        canvas.draw_line(p(k, 1.0), p(k + 1, 1.0))?;
+    }
+    // Walk: dashes of 9 px every 15 px, with a dark outline so it reads on bright ground.
+    let (dx, dy) = (b.x - a.x, b.y - a.y);
+    let len = dx.hypot(dy);
+    if len > 1.0 {
+        let (ux, uy) = (dx / len, dy / len);
+        let mut s0 = 0.0;
+        while s0 < len {
+            let s1 = (s0 + 9.0).min(len);
+            let (p0, p1) = (FPoint::new(a.x + ux * s0, a.y + uy * s0), FPoint::new(a.x + ux * s1, a.y + uy * s1));
+            canvas.set_draw_color(Color::RGBA(40, 25, 0, 150));
+            canvas.draw_line(FPoint::new(p0.x + 1.0, p0.y + 1.0), FPoint::new(p1.x + 1.0, p1.y + 1.0))?;
+            canvas.set_draw_color(Color::RGBA(255, 200, 80, 230));
+            canvas.draw_line(p0, p1)?;
+            if thick {
+                canvas.draw_line(FPoint::new(p0.x, p0.y - 1.0), FPoint::new(p1.x, p1.y - 1.0))?;
+            }
+            s0 += 15.0;
+        }
+    }
+    // Stop ring (the hero's feet when the shot leaves), then the shot line to the target.
+    canvas.set_draw_color(Color::RGBA(255, 200, 80, 230));
+    for grow in if thick { &[0.0, 1.0][..] } else { &[0.0][..] } {
+        draw_ellipse(canvas, b, 10.0 * ms + grow, 5.0 * ms + grow)?;
+    }
+    canvas.set_draw_color(Color::RGBA(120, 230, 110, 150));
+    canvas.draw_line(b, t)?;
     Ok(())
 }
 

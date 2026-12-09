@@ -671,6 +671,32 @@ impl<'tc, C> UiTextures<'tc, C> {
         self.draw_res_at(canvas, cur.id, step as u8, img, x, y)?;
         Ok(true)
     }
+
+    /// Draw frame 0 of `CUR ` `badge_id` scaled by `scale` in the lower-left corner of cursor
+    /// `cur_id` drawn at `(mx, my)` (composite cursors, `CursorKind::badge`) **[eng]**. The badge
+    /// sticks out 3 px left and below so it reads as a separate sign.
+    #[allow(clippy::too_many_arguments)]
+    pub fn draw_cursor_badge<T: RenderTarget<Context = C>>(
+        &mut self,
+        canvas: &mut Canvas<T>,
+        sys: &TextSystem,
+        cur_id: u32,
+        badge_id: u32,
+        scale: f32,
+        mx: i32,
+        my: i32,
+    ) -> Result<()> {
+        let (Some(cur), Some(badge)) = (sys.cursor(cur_id), sys.cursor(badge_id)) else {
+            return Ok(());
+        };
+        let (Some(main), Some(img)) = (cur.frames.first(), badge.frames.first()) else {
+            return Ok(());
+        };
+        let (w, h) = (img.width as f32 * scale, img.height as f32 * scale);
+        let x = (mx - cur.meta.hot_x as i32) as f32 - 3.0;
+        let y = (my - cur.meta.hot_y as i32) as f32 + main.height as f32 - h + 3.0;
+        self.draw_res_rect(canvas, badge.id, 0, img, None, FRect::new(x, y, w, h))
+    }
 }
 
 /// Find a slot image inside a masked SRES slice list.

@@ -105,6 +105,18 @@ Tags: **[obs]** observed in Game.exe or game files, **[inf]** inferred, **[unk]*
   - `0x0008`: armoured handle (`vfunc +0xf8`, action `0x71`)
   - `0x0010`: kick / push rock or log (checks PC skill `0x09` — Little John / MerryManC; action `0x6e`) → all 31 shipped `.scb` scripts implement `ActivatedByLever`
   - `0x0020`: stone (`ActivatedByStone`), `0x0040`: apple (`ActivatedByApple`), `0x0080`: heal (`ActivatedByHeal`), `0x0100`: skill `0x17` (Robin / Marian; action `0x55`), `0x0200`: listenable (`0x4bc3d0`, `ActivatedByListenable`), `0x0400`: take target (action `0x74`, toggled from `0x0004` via `xor 0x404` by `#247 TransformHandleTargetToTakeTarget`, `0x57b450..0x57b4cb`).
+  - **Pick test (R43) [bin]**: the target cursor test `0x4bb240` needs `[target+0x12]` (active), at most one
+    selected PC (`[level+0x4a00] <= 1`), the armed mode's flag (`FUN_004baeb0` / `FUN_004baf00`) in
+    `[target+0x168]`, then `FUN_005b9e30(p, [target+0x54], 0)`: `p` inside the drawn frame **and** the pixel
+    there neither the transparent key (`0x7c0` 565 / `0x3e0` 555) nor the shadow colour (`FUN_004d2340(0xf)`,
+    accepted only with the third argument). Pixel-exact, no margin, no `BOOM` polygon. Shootable targets are
+    all sprites: Debut / forest `Bow Target` 36×40 (945 drawn pixels), H01 `Cible00..03` ~17×17 [obs]; the
+    `BOOM` polygons of the 478 targets are degenerate 2-point lines except 46 on flag `0x0` / `0x10` rocks and
+    logs [obs]. Engine: `TargetSystem::target_at` tests the bank pixel (`sprite_opaque_at`); without a bank the
+    old frame rectangle + `PICK_TOLERANCE` / polygon stands in **[eng]**. The zoomed-out pick aid
+    (`game::near_pick`, zoom < 1 only) still selects a target near the cursor; it changes only *which*
+    target the click names, never the range (`Scene::can_shoot_target`) nor the arrow, which flies to the
+    target point and hits it within 15 px (`FUN_004b7b30` only scans characters, `type & 7 == 4`) **[eng]**.
   - `TargetSystem` (`Scene::world.targets`) provides `target_at`, `is_shootable`, `interact_kind`, `order_walk_to_interact`, `step`, `on_arrow_hit_sprite`, `toggle_take_target`, and `drain_events` (consumed by `ScriptRuntime::targets_activated`).
 
 ---

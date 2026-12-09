@@ -25,10 +25,14 @@
 //! window (+0x40/+0x44): the panel names the money the next story mission waits for. The blazon
 //! bar is drawn by the engine (its `BlazonBar` resource was not found) **[eng]**.
 
-use crate::campaign::{Campaign, LOCATION_NAMES, MAX_TEAM, MapMark, MemberState, MissionType, pc_profile};
+use crate::campaign::{
+    Campaign, LOCATION_NAMES, MAX_TEAM, MapMark, MemberState, MissionType, pc_display_name, required_portrait_frame, skill_icon_frame,
+    skill_name,
+};
+use crate::formats::sres::ResBody;
 use crate::formats::bfn::BitmapFont as Font;
 use crate::text::{TextRenderer, TextSystem, wrap_text};
-use crate::ui::assets::menu_text;
+use crate::ui::assets::{PICC_ACTION_ICONS, menu_text};
 use crate::ui::{UiTextures, WidgetState, hero_portrait_spec};
 use anyhow::Result;
 use sdl3::pixels::Color;
@@ -138,6 +142,8 @@ pub enum MapHit {
     Ambush,
     /// [324] "Return to the mission selection map" (leave the ambush list).
     BackToMap,
+    /// Open the last Sherwood production report **[eng]** (Game.exe: the camp's scroll, #239).
+    Report,
 }
 
 /// What a click on the team screen hits.
@@ -149,6 +155,9 @@ pub enum TeamHit {
     Send,
     /// [300] "Select another mission".
     Back,
+    /// Scroll the portrait grid one row up / down **[eng]**.
+    ScrollUp,
+    ScrollDown,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -216,9 +225,10 @@ fn button<T: RenderTarget<Context = C>, C>(
         (true, false) => Color::RGBA(80, 52, 22, 225),
     });
     canvas.fill_rect(r)?;
-    canvas.set_draw_color(Color::RGB(230, 200, 120));
+    canvas.set_draw_color(if enabled { Color::RGB(230, 200, 120) } else { Color::RGB(120, 105, 80) });
     canvas.draw_rect(r)?;
-    if let Some(f) = sys.font("MenuButtonEnabled").or_else(|| sys.font("PopupScroll")) {
+    let font = if enabled { sys.font("MenuButtonEnabled") } else { sys.font("MenuButtonDisabled").or_else(|| sys.font("MenuButtonEnabled")) };
+    if let Some(f) = font.or_else(|| sys.font("PopupScroll")) {
         let w = f.measure_line(label);
         tr.draw_line(canvas, f, label, (r.x + (r.w - w as f32) / 2.0) as i32, (r.y + (r.h - f.height as f32) / 2.0) as i32)?;
     }
@@ -326,6 +336,7 @@ pub fn draw_campaign_map<T: RenderTarget<Context = C>, C>(
     c: &Campaign,
     pick: Option<usize>,
     can_camp: bool,
+    report: Option<bool>,
     mouse: (f32, f32),
     tick: u64,
 ) -> Result<Vec<Hit<MapHit>>> {
@@ -366,6 +377,22 @@ pub fn draw_campaign_map<T: RenderTarget<Context = C>, C>(
             tex.draw_pic(canvas, sys, s.marker, ox + s.marker_pos.0, oy + s.marker_pos.1)?;
         }
         hits.push(Hit { rect: r, action: MapHit::Mission(mk.mission) });
+    }
+    // Last production report (`report` = Some(unread)) **[eng]**: top right on the map.
+    if let Some(unread) = report.filter(|_| can_camp) {
+        let label = if unread { "Production report (new)" } else { "Production report" };
+        let bw = sys
+            .font("MenuButtonEnabled")
+            .or_else(|| sys.font("PopupScroll"))
+            .map_or(190, |f| f.measure_line(label) + 24)
+            .max(150) as f32;
+        let r = FRect::new((ox + MAP_SIZE.0) as f32 - bw - 8.0, oy as f32 + 8.0, bw, 28.0);
+        button(canvas, tr, sys, r, label, mouse, true)?;
+        if unread && (tick / 12).is_multiple_of(2) {
+            canvas.set_draw_color(Color::RGB(250, 210, 60));
+            canvas.draw_rect(FRect::new(r.x - 2.0, r.y - 2.0, r.w + 4.0, r.h + 4.0))?;
+        }
+        hits.push(Hit { rect: r, action: MapHit::Report });
     }
     // Info panel under the map.
     let panel = info_panel(view, (ox, oy));
@@ -462,13 +489,14 @@ pub fn draw_campaign_map<T: RenderTarget<Context = C>, C>(
                 if mk.is_some_and(|k| k.last_turn) {
                     line.push_str("  (last chance!)");
                 }
-                let req: Vec<&str> = m.pcs.iter().filter_map(|&p| pc_profile(p)).collect();
+                let mut req: Vec<&str> = m.pcs.iter().map(|&p| pc_display_name(p)).collect();
+                req.dedup();
                 if !req.is_empty() {
                     line.push_str(&format!("  Required: {}", req.join(", ")));
                 }
                 if !m.required_skills.is_empty() {
-                    let skills = m.required_skills.iter().map(u32::to_string).collect::<Vec<_>>().join(", ");
-                    line.push_str(&format!("  Skills: {skills}"));
+                    let skills = m.required_skills.iter().map(|&k| skill_name(k)).collect::<Vec<_>>().join(", ");
+                    line.push_str(&format!("  Needed actions: {skills}"));
                 }
                 py = draw_panel_wrapped(canvas, tr, f, &line, px, py, panel_text_w, text_max_y, 1)? + 4;
                 py = status_lines(canvas, tr, sys, f, c, px, py, panel_text_w, text_max_y)?;
@@ -573,7 +601,170 @@ fn status_lines<T: RenderTarget<Context = C>, C>(
     Ok(y)
 }
 
-/// Draw the team selection screen; returns the clickable parts.
+/// Draw one frame of a `DEFAULT.RES` `PICC` at `(x, y)`; false when it is missing.
+#[allow(clippy::too_many_arguments)]
+fn draw_picc<T: RenderTarget<Context = C>, C>(
+    canvas: &mut Canvas<T>,
+    tex: &mut UiTextures<'_, C>,
+    sys: &TextSystem,
+    id: u32,
+    frame: usize,
+    x: i32,
+    y: i32,
+) -> Result<bool> {
+    let Some(ResBody::Picc(frames)) = sys.default_res.get(id).map(|e| &e.body) else { return Ok(false) };
+    let Some(img) = frames.get(frame) else { return Ok(false) };
+    tex.draw_res_at(canvas, id, frame as u8, img, x, y)?;
+    Ok(true)
+}
+
+/// A small up / down arrow button (filled triangle) for the team grid's scroll bar **[eng]**.
+fn arrow_button<T: RenderTarget>(canvas: &mut Canvas<T>, r: FRect, up: bool, enabled: bool, hover: bool) -> Result<()> {
+    canvas.set_draw_color(match (enabled, hover) {
+        (false, _) => Color::RGBA(60, 50, 40, 160),
+        (true, true) => Color::RGBA(120, 80, 30, 235),
+        (true, false) => Color::RGBA(80, 52, 22, 225),
+    });
+    canvas.fill_rect(r)?;
+    canvas.set_draw_color(if enabled { Color::RGB(230, 200, 120) } else { Color::RGB(120, 105, 80) });
+    canvas.draw_rect(r)?;
+    let (cx, h) = (r.x + r.w / 2.0, (r.h * 0.4).round());
+    let top = r.y + (r.h - h) / 2.0;
+    for k in 0..h as i32 {
+        let half = if up { k as f32 } else { h - 1.0 - k as f32 } * 0.9;
+        let yy = top + k as f32;
+        canvas.draw_line((cx - half, yy), (cx + half, yy))?;
+    }
+    Ok(())
+}
+
+/// Height of one portrait cell of the team grid: portrait, health bar, name, levels.
+fn team_cell_height(name_h: i32, small_h: i32) -> i32 {
+    TEAM_PORTRAIT.1 + 6 + name_h + small_h + 8
+}
+
+/// Team grid portrait (the HUD's `112×50` portrait buttons).
+const TEAM_PORTRAIT: (i32, i32) = (112, 50);
+
+/// One requirement of the chosen mission, as the camp's "Requirements" widget lists them
+/// (`FUN_005db920`: required characters `PICC 0xf2`, then required actions `PICC 0xf3`, each
+/// with a tick / cross `PICC 0x8e` for "in the team") **[bin]**.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Requirement {
+    /// A required PC profile.
+    Pc(u32),
+    /// A required action / skill id.
+    Skill(u32),
+}
+
+/// Requirements of the chosen mission and whether the team meets each.
+pub fn team_requirements(c: &Campaign) -> Vec<(Requirement, bool)> {
+    let missing_pcs = c.missing_required();
+    let missing_skills = c.missing_skills();
+    let mut out: Vec<(Requirement, bool)> = Vec::new();
+    for p in c.required() {
+        if !out.iter().any(|(r, _)| matches!(r, Requirement::Pc(q) if *q == p || (*q <= 1 && p <= 1))) {
+            out.push((Requirement::Pc(p), !missing_pcs.contains(&p)));
+        }
+    }
+    for s in c.required_skills() {
+        out.push((Requirement::Skill(s), !missing_skills.contains(&s)));
+    }
+    out
+}
+
+/// Text for a requirement (hover line and the "still needed" summary).
+fn requirement_text(c: &Campaign, r: Requirement, met: bool) -> String {
+    match r {
+        Requirement::Pc(p) => format!(
+            "Required character: {} - {}",
+            pc_display_name(p),
+            if met { "in the team" } else { "not selected yet" }
+        ),
+        Requirement::Skill(s) => {
+            let who: Vec<&str> = c
+                .team
+                .iter()
+                .copied()
+                .filter(|&b| c.member_has_skill(b, s))
+                .filter_map(|b| c.band.get(b))
+                .map(|m| hero_portrait_spec(m.rhs()).2)
+                .collect();
+            if who.is_empty() {
+                let can: Vec<&str> = (0..c.band.len())
+                    .filter(|&b| c.member_has_skill(b, s))
+                    .map(|b| hero_portrait_spec(c.band[b].rhs()).2)
+                    .collect();
+                if can.is_empty() {
+                    format!("Required action: {} - nobody in the band can do it", skill_name(s))
+                } else {
+                    format!("Required action: {} - take {}", skill_name(s), can.join(" or "))
+                }
+            } else {
+                format!("Required action: {} - {}", skill_name(s), who.join(", "))
+            }
+        }
+    }
+}
+
+/// What the player still has to do before "Send" works, or that the team is ready **[eng]**.
+pub fn team_status_line(c: &Campaign) -> String {
+    if c.team.is_empty() {
+        return menu_text_fallback(303);
+    }
+    let mut missing: Vec<String> = c.missing_required().into_iter().map(|p| pc_display_name(p).to_string()).collect();
+    missing.extend(c.missing_skills().into_iter().map(|s| format!("someone who can {}", skill_name(s).to_ascii_lowercase())));
+    if missing.is_empty() {
+        "Team ready: click \"Send\" (or press Enter) to start the mission.".to_string()
+    } else {
+        format!("Still needed: {}.", missing.join("; "))
+    }
+}
+
+/// `Level.res TEXT 0xf443b` team-screen strings for code without a `TextSystem`.
+fn menu_text_fallback(idx: usize) -> String {
+    match idx {
+        301 => crate::game::NOTICE_REQUIRED,
+        302 => crate::game::NOTICE_SKILL,
+        _ => crate::game::NOTICE_EMPTY,
+    }
+    .to_string()
+}
+
+/// Hover description of band member `b` **[eng]**: health, experience levels, actions.
+pub fn member_details(c: &Campaign, b: usize) -> Vec<String> {
+    let Some(m) = c.band.get(b) else { return Vec::new() };
+    let (_, _, name) = hero_portrait_spec(m.rhs());
+    let mut head = name.to_string();
+    if c.member_required(b) {
+        head.push_str(" (must take part)");
+    }
+    head.push_str(&format!(": health {}%", m.health));
+    if m.state == MemberState::Wounded {
+        head.push_str(" (wounded, can still go)");
+    }
+    let mut levels = format!("Fighting {}/100", m.exp[0]);
+    if c.member_can_archery(b) {
+        levels.push_str(&format!(", archery {}/100", m.exp[1]));
+    }
+    levels.push_str(" - raised by Sherwood training");
+    let mut acts: Vec<&str> = Vec::new();
+    for &s in c.profile_skills(m.profile) {
+        let n = skill_name(s);
+        if s != 0 && n != "Special action" && !acts.contains(&n) {
+            acts.push(n);
+        }
+    }
+    let mut out = vec![head, levels];
+    if !acts.is_empty() {
+        out.push(format!("Can: {}", acts.join(", ")));
+    }
+    out
+}
+
+/// Draw the team selection screen **[eng]** (Game.exe sends the team across the camp's river
+/// instead: `Zone_de_deployement`, TEXT 0xf4364 [1]); returns the clickable parts. `scroll` is the
+/// first visible portrait row (clamped here); the scroll hits appear only when they can move.
 #[allow(clippy::too_many_arguments)]
 pub fn draw_team_select<T: RenderTarget<Context = C>, C>(
     canvas: &mut Canvas<T>,
@@ -583,14 +774,15 @@ pub fn draw_team_select<T: RenderTarget<Context = C>, C>(
     c: &Campaign,
     notice: Option<&str>,
     mouse: (f32, f32),
+    scroll: usize,
 ) -> Result<Vec<Hit<TeamHit>>> {
     let view = canvas.output_size()?;
     let mut hits = Vec::new();
     canvas.set_blend_mode(BlendMode::Blend);
     canvas.set_draw_color(Color::RGBA(0, 0, 0, 150));
     canvas.fill_rect(FRect::new(0.0, 0.0, view.0 as f32, view.1 as f32))?;
-    let w = sys.pic(0xa2).map_or(520, |p| p.width as i32).min(view.0 as i32 - 16);
-    let h = 470.min(view.1 as i32 - 20);
+    let w = sys.pic(0xa2).map_or(520, |p| p.width as i32).max(520).min(view.0 as i32 - 16);
+    let h = 640.min(view.1 as i32 - 16);
     let (x, y) = ((view.0 as i32 - w) / 2, (view.1 as i32 - h) / 2);
     if tex.draw_vertical_parchment(canvas, sys, 0xa2, x, y, h as u32)?.is_none() {
         canvas.set_draw_color(Color::RGBA(196, 168, 112, 240));
@@ -598,16 +790,20 @@ pub fn draw_team_select<T: RenderTarget<Context = C>, C>(
     }
     let title_font = sys.font("MissionTitle").or_else(|| sys.font("MenuButtonEnabled"));
     let body_font = sys.font("PopupScroll").or_else(|| sys.font("ActiveShortBriefing"));
-    let mut cy = y + 26;
+    let small_font = sys.font("Tooltips").or(body_font);
+    let (inner_x, inner_w) = (x + 40, w - 80);
+    // Text stays inside the parchment's painted area.
+    let (text_x, text_w) = (x + 52, w - 104);
+    let mut cy = y + 24;
     let chosen = c.chosen.as_deref().and_then(|id| c.missions.iter().position(|m| m.id == id));
     let sending = c.sending_men.then(|| c.active_strategic()).flatten();
     if let (Some(f), Some(i)) = (title_font, chosen.or(sending)) {
         let t = mission_title(sys, c, i).0;
         let tw = f.measure_line(&t);
         tr.draw_line(canvas, f, &t, x + (w - tw) / 2, cy)?;
-        cy += f.height as i32 + 6;
+        cy += f.height as i32 + 4;
     }
-    let required = c.required();
+    let mut hover_lines: Vec<String> = Vec::new();
     if let (Some(f), Some(i)) = (body_font, sending) {
         let per = i32::from(c.missions[i].strategy.men_per_coat);
         for s in [menu_text(sys, 241).to_string(), format!("{}  ({})", fmt_i(menu_text(sys, 242), per), c.team.len())] {
@@ -615,66 +811,182 @@ pub fn draw_team_select<T: RenderTarget<Context = C>, C>(
             tr.draw_line(canvas, f, &s, x + (w - tw) / 2, cy)?;
             cy += f.height as i32 + 4;
         }
-        cy += 6;
+        cy += 4;
     } else if let Some(f) = body_font {
-        let s = format!("{}  ({} / {})", menu_text(sys, 299), c.team.len(), MAX_TEAM);
+        let s = format!("{}: {} of {} places taken", menu_text(sys, 299), c.team.len(), MAX_TEAM);
         let tw = f.measure_line(&s);
         tr.draw_line(canvas, f, &s, x + (w - tw) / 2, cy)?;
-        cy += f.height as i32 + 10;
+        cy += f.height as i32 + 6;
     }
-    // Portrait grid: 112×50 + name, 3 per row (more for a big band) **[eng]**.
-    let cols = ((c.band.len() as i32 + 3) / 4).clamp(3, ((w - 16) / 120).max(3));
-    let (cw, ch) = ((w - 16) / cols, 74);
-    let gx = x + (w - cols * cw) / 2;
+    // Requirement icons, the camp widget's assets (`FUN_005db920`) [bin; layout eng].
+    if sending.is_none() {
+        let reqs = team_requirements(c);
+        if !reqs.is_empty() {
+            let label = "Needed:";
+            let lw = small_font.map_or(0, |f| f.measure_line(label));
+            let step = 46;
+            let total = lw + 8 + reqs.len() as i32 * step;
+            let mut rx = x + (w - total) / 2;
+            if let Some(f) = small_font {
+                tr.draw_line(canvas, f, label, rx, cy + (50 - f.height as i32) / 2)?;
+            }
+            rx += lw + 8;
+            for (r, met) in &reqs {
+                let (id, frame) = match *r {
+                    Requirement::Pc(p) => (0xf2, required_portrait_frame(p)),
+                    Requirement::Skill(s) => (PICC_ACTION_ICONS, skill_icon_frame(s)),
+                };
+                if !draw_picc(canvas, tex, sys, id, frame, rx, cy)? {
+                    canvas.set_draw_color(Color::RGB(90, 120, 60));
+                    canvas.fill_rect(FRect::new(rx as f32, cy as f32, 40.0, 50.0))?;
+                }
+                if *met {
+                    // "You will only be able to start once all these icons have been greyed out" (TEXT 0xf4364 [3]).
+                    canvas.set_draw_color(Color::RGBA(60, 60, 60, 120));
+                    canvas.fill_rect(FRect::new(rx as f32, cy as f32, 40.0, 50.0))?;
+                }
+                draw_picc(canvas, tex, sys, 0x8e, if *met { 0 } else { 1 }, rx + 28, cy + 38)?;
+                let rr = FRect::new(rx as f32, cy as f32, 40.0, 50.0);
+                if inside(&rr, mouse.0, mouse.1) {
+                    hover_lines = vec![
+                        requirement_text(c, *r, *met),
+                        match r {
+                            Requirement::Pc(_) => menu_text(sys, 301).to_string(),
+                            Requirement::Skill(_) => menu_text(sys, 302).to_string(),
+                        },
+                    ];
+                }
+                rx += step;
+            }
+            cy += 50 + 6;
+        }
+    }
+    // Buttons and the two message lines above them stay put; the grid scrolls between.
+    let send = FRect::new((x + 55) as f32, (y + h - 106) as f32, (w - 110) as f32, 30.0);
+    let back = FRect::new((x + 55) as f32, (y + h - 70) as f32, (w - 110) as f32, 30.0);
+    let lh = body_font.map_or(16, |f| f.height as i32 + 2);
+    let sh = small_font.map_or(14, |f| f.height as i32 + 1);
+    let msg_lines = 3;
+    let msg_y = send.y as i32 - 6 - msg_lines * lh;
+    let grid_top = cy;
+    let grid_bottom = msg_y - 6;
+    // Portrait grid **[eng]**: as many 3+ columns as fit, scrolling rows.
+    let cols = ((inner_w - 24) / 128).clamp(3, 4);
+    let cw = (inner_w - 24) / cols;
+    let ch = team_cell_height(lh, sh);
+    let n = c.band.len() as i32;
+    let total_rows = (n + cols - 1) / cols;
+    let visible_rows = ((grid_bottom - grid_top) / ch).max(1);
+    let max_scroll = (total_rows - visible_rows).max(0) as usize;
+    let scroll = scroll.min(max_scroll);
+    let gx = inner_x + (inner_w - 24 - cols * cw) / 2;
     for (b, m) in c.band.iter().enumerate() {
-        let (col, row) = (b as i32 % cols, b as i32 / cols);
-        let (px, py) = (gx + col * cw + (cw - 112) / 2, cy + row * ch);
-        let r = FRect::new(px as f32, py as f32, 112.0, 50.0);
+        let (col, row) = (b as i32 % cols, b as i32 / cols - scroll as i32);
+        if row < 0 || row >= visible_rows {
+            continue;
+        }
+        let (px, py) = (gx + col * cw + (cw - TEAM_PORTRAIT.0) / 2, grid_top + row * ch);
+        let r = FRect::new(px as f32, py as f32, TEAM_PORTRAIT.0 as f32, TEAM_PORTRAIT.1 as f32);
         let in_team = c.team.contains(&b);
-        let state = if in_team { WidgetState::Pressed } else if inside(&r, mouse.0, mouse.1) { WidgetState::Hover } else { WidgetState::Normal };
+        let hover = inside(&r, mouse.0, mouse.1);
+        let state = if in_team { WidgetState::Pressed } else if hover { WidgetState::Hover } else { WidgetState::Normal };
         let (bttn, _, name) = hero_portrait_spec(m.rhs());
         if tex.draw_bttn(canvas, sys, bttn, state, px, py)?.is_none() {
             canvas.set_draw_color(Color::RGB(90, 70, 40));
+            canvas.fill_rect(r)?;
+        }
+        if m.state == MemberState::Wounded {
+            canvas.set_draw_color(Color::RGBA(160, 0, 0, 70));
             canvas.fill_rect(r)?;
         }
         if in_team {
             canvas.set_draw_color(Color::RGB(250, 210, 60));
             canvas.draw_rect(FRect::new(r.x - 2.0, r.y - 2.0, r.w + 4.0, r.h + 4.0))?;
             canvas.draw_rect(FRect::new(r.x - 1.0, r.y - 1.0, r.w + 2.0, r.h + 2.0))?;
+            draw_picc(canvas, tex, sys, 0x8e, 0, px + TEAM_PORTRAIT.0 - 14, py + 2)?;
         }
-        if m.state == MemberState::Wounded {
-            canvas.set_draw_color(Color::RGBA(160, 0, 0, 90));
-            canvas.fill_rect(r)?;
-        }
+        // Health bar under the portrait (red when wounded).
+        let hb = FRect::new(px as f32, (py + TEAM_PORTRAIT.1 + 2) as f32, TEAM_PORTRAIT.0 as f32, 4.0);
+        canvas.set_draw_color(Color::RGBA(40, 25, 10, 200));
+        canvas.fill_rect(hb)?;
+        canvas.set_draw_color(if m.health >= 100 { Color::RGB(70, 170, 60) } else { Color::RGB(200, 50, 30) });
+        canvas.fill_rect(FRect::new(hb.x, hb.y, hb.w * f32::from(m.health.min(100)) / 100.0, hb.h))?;
+        let mut ty = py + TEAM_PORTRAIT.1 + 7;
         if let Some(f) = body_font {
-            let req = required.iter().any(|&p| p == m.profile || (p <= 1 && m.profile <= 1));
-            let label = match (req, m.state) {
-                (true, _) => format!("{name} *"),
-                (false, MemberState::Wounded) => format!("{name} (wounded)"),
-                _ => name.to_string(),
-            };
+            let label = if c.member_required(b) { format!("{name} *") } else { name.to_string() };
             let tw = f.measure_line(&label);
-            tr.draw_line(canvas, f, &label, px + (112 - tw) / 2, py + 52)?;
+            tr.draw_line(canvas, f, &label, px + (TEAM_PORTRAIT.0 - tw) / 2, ty)?;
+            ty += lh;
         }
-        hits.push(Hit { rect: r, action: TeamHit::Member(b) });
+        if let Some(f) = small_font {
+            // Experience levels (`[combat, archery]`, `0x51d4e0`) **[eng: Game.exe shows none]**.
+            let mut lv = format!("Fight {}", m.exp[0]);
+            if c.member_can_archery(b) {
+                lv.push_str(&format!("  Bow {}", m.exp[1]));
+            }
+            if m.state == MemberState::Wounded {
+                lv = format!("{}%  {lv}", m.health);
+            }
+            let tw = f.measure_line(&lv);
+            tr.draw_line(canvas, f, &lv, px + (TEAM_PORTRAIT.0 - tw) / 2, ty)?;
+        }
+        let cell = FRect::new((gx + col * cw) as f32, py as f32, cw as f32, (ch - 4) as f32);
+        if inside(&cell, mouse.0, mouse.1) {
+            hover_lines = member_details(c, b);
+        }
+        hits.push(Hit { rect: cell, action: TeamHit::Member(b) });
     }
-    if let (Some(f), Some(n)) = (body_font, notice) {
-        let tw = f.measure_line(n);
-        tr.draw_line(canvas, f, n, x + (w - tw) / 2, y + h - 136)?;
+    // Scroll bar (arrows, track, thumb) and the wheel when the band overflows the grid.
+    if max_scroll > 0 {
+        let (aw, ah) = (22, 22);
+        let ax = inner_x + inner_w - aw;
+        let grid_h = visible_rows * ch - 4;
+        let up = FRect::new(ax as f32, grid_top as f32, aw as f32, ah as f32);
+        let down = FRect::new(ax as f32, (grid_top + grid_h - ah) as f32, aw as f32, ah as f32);
+        let track = FRect::new(ax as f32 + 7.0, up.y + up.h + 3.0, 8.0, (grid_h - 2 * ah - 6) as f32);
+        canvas.set_draw_color(Color::RGBA(70, 50, 25, 120));
+        canvas.fill_rect(track)?;
+        let thumb_h = (track.h * visible_rows as f32 / total_rows as f32).max(12.0);
+        let thumb_y = track.y + (track.h - thumb_h) * scroll as f32 / max_scroll as f32;
+        canvas.set_draw_color(Color::RGB(150, 100, 40));
+        canvas.fill_rect(FRect::new(track.x, thumb_y, track.w, thumb_h))?;
+        for (rect, enabled, hit) in [(up, scroll > 0, TeamHit::ScrollUp), (down, scroll < max_scroll, TeamHit::ScrollDown)] {
+            arrow_button(canvas, rect, hit == TeamHit::ScrollUp, enabled, inside(&rect, mouse.0, mouse.1))?;
+            if enabled {
+                hits.push(Hit { rect, action: hit });
+            }
+        }
+        if let Some(f) = small_font {
+            let s = format!("{} more", n - ((scroll as i32 + visible_rows) * cols).min(n));
+            if scroll < max_scroll {
+                let tw = f.measure_line(&s);
+                tr.draw_line(canvas, f, &s, inner_x + inner_w - tw, grid_top + grid_h + 1)?;
+            }
+        }
     }
+    // Message lines: hover details, else the last refusal, else what is still missing.
     if let Some(f) = body_font {
-        let missing = c.missing_skills();
-        if !missing.is_empty() {
-            let s = format!(
-                "Missing skills: {}",
-                missing.iter().map(u32::to_string).collect::<Vec<_>>().join(", ")
-            );
-            tr.draw_line(canvas, f, &s, x + 24, y + h - 164)?;
+        let lines: Vec<String> = if !hover_lines.is_empty() {
+            hover_lines
+        } else if let Some(n) = notice {
+            vec![n.to_string()]
+        } else if sending.is_some() {
+            vec!["Click the Merry Men to swap for Coats of Arms.".to_string()]
+        } else {
+            vec![
+                team_status_line(c),
+                "Click a portrait to add or remove a character. * = must take part.".to_string(),
+            ]
+        };
+        let mut ly = msg_y;
+        let bottom = msg_y + msg_lines * lh;
+        for l in lines {
+            if ly + f.height as i32 > bottom {
+                break;
+            }
+            ly = draw_panel_wrapped(canvas, tr, f, &l, text_x, ly, text_w, bottom, 2)?;
         }
     }
-    let bw = (w - 110) as f32;
-    let send = FRect::new((x + 55) as f32, (y + h - 112) as f32, bw, 30.0);
-    let back = FRect::new((x + 55) as f32, (y + h - 76) as f32, bw, 30.0);
     match sending {
         Some(i) => {
             let per = usize::from(c.missions[i].strategy.men_per_coat).max(1);
@@ -732,16 +1044,16 @@ mod tests {
         c.level = Some(3);
         c.refresh();
         let db = c.active_strategic().expect("DB active at level 3");
-        let hits = draw_campaign_map(&mut canvas, &mut tex, &mut tr, &sys, &c, Some(db), true, (0.0, 0.0), 0).unwrap();
+        let hits = draw_campaign_map(&mut canvas, &mut tex, &mut tr, &sys, &c, Some(db), true, None, (0.0, 0.0), 0).unwrap();
         assert!(hits.iter().any(|h| h.action == MapHit::Camp), "expected Return to Sherwood button on Defence panel");
-        let hits_no_camp = draw_campaign_map(&mut canvas, &mut tex, &mut tr, &sys, &c, Some(db), false, (0.0, 0.0), 0).unwrap();
+        let hits_no_camp = draw_campaign_map(&mut canvas, &mut tex, &mut tr, &sys, &c, Some(db), false, None, (0.0, 0.0), 0).unwrap();
         assert!(!hits_no_camp.iter().any(|h| h.action == MapHit::Camp));
 
         c.done.insert("DB".into());
         c.level = Some(4);
         c.refresh();
         let ab = c.active_strategic().expect("AB active at level 4");
-        let hits_attack = draw_campaign_map(&mut canvas, &mut tex, &mut tr, &sys, &c, Some(ab), true, (0.0, 0.0), 0).unwrap();
+        let hits_attack = draw_campaign_map(&mut canvas, &mut tex, &mut tr, &sys, &c, Some(ab), true, None, (0.0, 0.0), 0).unwrap();
         assert!(hits_attack.iter().any(|h| h.action == MapHit::Camp), "expected Return to Sherwood button on Attack panel");
         assert!(hits_attack.iter().any(|h| h.action == MapHit::SelectTeam));
     }
@@ -802,7 +1114,7 @@ mod tests {
             let creator = canvas.texture_creator();
             let mut tex = UiTextures::new(&creator);
             let mut tr = TextRenderer::new(&creator);
-            draw_campaign_map(&mut canvas, &mut tex, &mut tr, &sys, camp, None, true, (0.0, 0.0), 0).unwrap();
+            draw_campaign_map(&mut canvas, &mut tex, &mut tr, &sys, camp, None, true, Some(true), (0.0, 0.0), 0).unwrap();
             let shot = canvas.read_pixels(None).unwrap().convert_format(sdl3::pixels::PixelFormat::RGBA32).unwrap();
             let (w, h, pitch) = (shot.width() as usize, shot.height() as usize, shot.pitch() as usize);
             shot.with_lock(|px| (0..h).flat_map(|y| px[y * pitch..y * pitch + w * 4].to_vec()).collect())

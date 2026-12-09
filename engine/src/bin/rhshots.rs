@@ -120,6 +120,7 @@ fn main() -> Result<()> {
             r.occlusion = on;
             r.lighting = on;
             r.outlines = outline;
+            r.occluded_outlines = outline;
             if suffix == "hd" {
                 eprintln!("  {}", r.set_hd_backgrounds(true, hd.as_deref()));
                 let t = std::time::Instant::now();

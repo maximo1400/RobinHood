@@ -99,6 +99,8 @@ Rendered with each entry's `(hot_x, hot_y)` offset anchored at `mouse_pos` and f
   `FUN_00470f70`) **[obs]**
 - `Attack` / `AttackRed` / `Knockout` / `Bow`: `0xc4` / `0xc5` / `0x5e` / `0x60`
 - `Interact` / `InteractDisabled` / `Talk` / `Door` / `Locked` / `Target` / `TargetRed` / `Cancel`: `0x5b` / `0x5c` (`hot = (17, 34)`, greyed-out hand with red arrow for bonuses the hero cannot take, `RHElementBonus::vfunc+0x1c` `0x4b2a55` **[bin]**) / `0xf8` / `0x10e` / `0x110` / `0x34` / `0x35` / `0x1d`
+- `TargetWalk` **[eng]**: `0x34` with `0x3a` at 0.75 scale over its lower-left corner (`CursorKind::badge`): armed bow
+  over a character out of range, the hero walks into range first (`notes/actions.md`, walk-to-range indication)
 
 ## 5. Menus, Widgets, Strings & Audio (`DEFAULT.RES`, `Level.res`, `menu.fxg`)
 
@@ -236,15 +238,25 @@ Engine extra (round 42); see `notes/rendering.md` *Far zoom* for the camera side
   the nearest wins (ties: characters, then items, targets, doors). `pick_character`,
   `Scene::{scroll_at_tick, bonus_at_tick, target_at_tick, door_at}` all fall back to it, so the
   context cursor, the hover ring and the clicks agree.
-- **UI size** (`MenuSettings::ui_scale`, `ui::UiScale`, Options "UI size: auto / 1x / 1.5x / 2x"):
+- **UI size** (`MenuSettings::ui_scale`, `ui::UiScale`, Options "UI size: auto / 1x / 1.25x / 1.5x / 2x"):
   the HUD, story / dialogue popups, the console, menus, briefing, campaign map, outcome screens and
   toasts are drawn by `UiTextures::with_ui_scale` into an off-screen layer of `view / scale`
   logical pixels, then stretched over the window (premultiplied-alpha composite; nearest at 2×,
-  linear at 1.5×). Auto = 1× under 1000 px of height, 1.5× from 1000 (1080p → 1280×720 logical),
-  2× from 1300 (1440p → 1280×720 logical); every choice is capped so the logical screen stays at
-  least 800×600. Pointer events for the UI are divided by the scale (`scale_event`, `ui_point`);
+  linear at 1.25× / 1.5×). Auto (round 43, after the R42 playtest "the UI grew too much"; R42 had
+  1.5× from 1000 px of height and 2× from 1300) = 1× up to 1440p, 1.25× from 1600 px of height,
+  1.5× from 2000 (4K); every choice is capped so the logical screen stays at least 800×600. The
+  saved value is the choice (`"auto"`), not the factor, so existing v7 files with `auto` get the new
+  smaller size without a settings version bump. Pointer events for the UI are divided by the scale (`scale_event`, `ui_point`);
   map clicks keep window pixels (`Session::handle_event_inner` splits them). `Hud::ui_scale` maps
   the cursor back to the map and sizes the minimap's view rectangle.
+- **Cursor under modal popups** (round 43 fix): the in-mission cursor is drawn by `Hud::draw` at
+  `Hud::mouse_pos`, which only the HUD's own event handler updated; the victory "leave now?"
+  prompt, story popups and dialogue boxes return before it, so the drawn cursor froze while the
+  pointer moved (at every UI size). `Session::handle_event_inner` now calls `Hud::track_pointer`
+  (logical UI coordinates) before the modal branches, and `sync_hud` shows the plain arrow while a
+  popup is open instead of a context cursor of the map underneath. Menus, briefing, campaign map,
+  team select, production report and outcome screens draw their cursor from the main loop's pointer
+  and were not affected. Test `drawn_cursor_follows_the_pointer_under_modal_popups`.
 - **Options row** (where the "Cheats" label was): `UI size: …` (cycles), `Zoom: far / classic`
   (`MenuSettings::wide_zoom`, default far), `Cheats...`. Both persist in `settings.toml` v7
   (`wide_zoom`, `ui_scale`); older files load with far zoom and auto size.

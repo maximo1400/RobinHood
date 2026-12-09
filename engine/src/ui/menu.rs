@@ -77,34 +77,45 @@ pub enum KeySet {
     UserDefined,
 }
 
-/// Size of the HUD and menus **[eng]** (Options → "UI size"). `Auto` enlarges them on tall
-/// windows, where the original's 800×600-era layout gets small: 1.5× from 1000 px of height,
-/// 2× from 1300 px ([`UiScale::factor`]).
+/// Size of the HUD and menus **[eng]** (Options → "UI size"). `Auto` stays at 1× up to 1440p and
+/// only enlarges them on very tall windows, where the original's 800×600-era layout gets tiny:
+/// 1.25× from 1600 px of height, 1.5× from 2000 px (4K) ([`UiScale::factor`]). R42 used 1.5× from
+/// 1000 px and 2× from 1300 px, which playtesting found far too big.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum UiScale {
     #[default]
     Auto,
     X1,
+    X1_25,
     X1_5,
     X2,
 }
 
 impl UiScale {
-    pub const ALL: [UiScale; 4] = [UiScale::Auto, UiScale::X1, UiScale::X1_5, UiScale::X2];
+    pub const ALL: [UiScale; 5] = [UiScale::Auto, UiScale::X1, UiScale::X1_25, UiScale::X1_5, UiScale::X2];
 
     /// UI magnification for a `view`-sized window: the chosen size, but never so large that the
     /// logical UI screen drops under the 800×600 layout minimum.
     pub fn factor(self, view: (u32, u32)) -> f32 {
         let want: f32 = match self {
-            UiScale::Auto if view.1 >= 1300 => 2.0,
-            UiScale::Auto if view.1 >= 1000 => 1.5,
+            UiScale::Auto if view.1 >= 2000 => 1.5,
+            UiScale::Auto if view.1 >= 1600 => 1.25,
             UiScale::Auto | UiScale::X1 => 1.0,
+            UiScale::X1_25 => 1.25,
             UiScale::X1_5 => 1.5,
             UiScale::X2 => 2.0,
         };
         let room = (view.0 as f32 / 800.0).min(view.1 as f32 / 600.0).max(1.0);
-        // Keep to the steps 1, 1.5, 2 (fractional steps between blur the pixel art for nothing).
-        let fits = if room >= 2.0 { 2.0 } else if room >= 1.5 { 1.5 } else { 1.0 };
+        // Keep to the offered steps (other fractional steps would blur the pixel art for nothing).
+        let fits = if room >= 2.0 {
+            2.0
+        } else if room >= 1.5 {
+            1.5
+        } else if room >= 1.25 {
+            1.25
+        } else {
+            1.0
+        };
         want.min(fits)
     }
 
@@ -119,6 +130,7 @@ impl UiScale {
         match self {
             UiScale::Auto => "auto",
             UiScale::X1 => "1",
+            UiScale::X1_25 => "1.25",
             UiScale::X1_5 => "1.5",
             UiScale::X2 => "2",
         }
@@ -132,6 +144,7 @@ impl UiScale {
         match self {
             UiScale::Auto => "UI size: auto",
             UiScale::X1 => "UI size: 1x",
+            UiScale::X1_25 => "UI size: 1.25x",
             UiScale::X1_5 => "UI size: 1.5x",
             UiScale::X2 => "UI size: 2x",
         }
@@ -3336,7 +3349,7 @@ fn option_help(target: OptionHelp) -> &'static str {
             "Hard: every soldier you kill costs you more recruits after a victory."
         }
         OptionHelp::UiScale => {
-            "Size of the HUD and menus. Auto enlarges them on big screens (1.5x from 1080p, 2x from 1440p)."
+            "Size of the HUD and menus. Auto keeps 1x up to 1440p (1.25x from 1600 px tall, 1.5x on 4K)."
         }
         OptionHelp::WideZoom => {
             "Far: zoom out to 0.4x (mouse wheel, +/-). Classic: stop at 0.75x like before. 0 resets the zoom."
@@ -3552,13 +3565,19 @@ mod tests {
     use crate::gamedata::test_game_data;
     use crate::save::SaveHeader;
 
-    /// UI size [eng]: auto grows with the window height in 1 / 1.5 / 2 steps, and no choice
-    /// shrinks the logical UI screen under the 800x600 layout minimum.
+    /// UI size [eng]: auto stays 1x up to 1440p (playtest R42: 1.5x / 2x there was too big), grows
+    /// to 1.25x / 1.5x only on very tall windows, and no choice shrinks the logical UI screen
+    /// under the 800x600 layout minimum.
     #[test]
     fn ui_scale_factor_steps_and_respects_the_layout_minimum() {
         assert_eq!(UiScale::Auto.factor((1280, 720)), 1.0);
-        assert_eq!(UiScale::Auto.factor((1920, 1080)), 1.5);
-        assert_eq!(UiScale::Auto.factor((2560, 1440)), 2.0);
+        assert_eq!(UiScale::Auto.factor((1920, 1080)), 1.0);
+        assert_eq!(UiScale::Auto.factor((1920, 1200)), 1.0);
+        assert_eq!(UiScale::Auto.factor((2560, 1440)), 1.0);
+        assert_eq!(UiScale::Auto.factor((2560, 1600)), 1.25);
+        assert_eq!(UiScale::Auto.factor((3840, 2160)), 1.5);
+        assert_eq!(UiScale::X1_25.factor((1280, 720)), 1.0, "1024x576 logical would be under 800x600");
+        assert_eq!(UiScale::X1_25.factor((1920, 1080)), 1.25);
         assert_eq!(UiScale::X2.factor((1280, 720)), 1.0, "640x360 logical would be under 800x600");
         assert_eq!(UiScale::X2.factor((1920, 1080)), 1.5);
         assert_eq!(UiScale::X1.factor((3840, 2160)), 1.0);

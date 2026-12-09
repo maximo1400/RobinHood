@@ -190,8 +190,8 @@ pub fn walk(flow: &mut GameFlow, template: &Campaign, opts: &WalkOptions, hook: 
                     ));
                 }
                 flow.close_production_report();
-                if flow.state != State::CampaignMap {
-                    issue!("closing production report did not return to CampaignMap ({:?})", flow.state);
+                if !matches!(flow.state, State::CampaignMap | State::Playing) {
+                    issue!("closing production report did not return to the camp / map ({:?})", flow.state);
                     break;
                 }
             }
@@ -243,8 +243,13 @@ pub fn walk(flow: &mut GameFlow, template: &Campaign, opts: &WalkOptions, hook: 
                     reload(flow, template, opts, &mut r, "quit at the map");
                     let cont = flow.on_ui(&UiAction::PlayCampaign);
                     r.resumes += 1;
-                    if q != Command::Unload || load_stem(&cont) != Some(crate::campaign::HQ_FILE) || flow.state != State::CampaignMap {
+                    // Continue lands in the camp (as on arrival); the HUD button reopens the map.
+                    if q != Command::Unload || load_stem(&cont) != Some(crate::campaign::HQ_FILE) || flow.state != State::Playing {
                         issue!("quit at the map / Continue: {q:?} then {cont:?} in {:?}", flow.state);
+                    }
+                    flow.open_map();
+                    if flow.state != State::CampaignMap {
+                        issue!("Continue in the camp: the map did not reopen ({:?})", flow.state);
                     }
                     if progress(flow) != before {
                         issue!("Continue at the map changed the campaign");
@@ -413,6 +418,15 @@ pub fn walk(flow: &mut GameFlow, template: &Campaign, opts: &WalkOptions, hook: 
                 }
             }
             State::Playing if flow.in_hq() => {
+                // Arrival is the camp itself: read a new production report (the map's button, or
+                // the camp's #239 scroll), then the HUD "Select mission" button.
+                if flow.report_unread {
+                    if flow.report_button() != Some(true) {
+                        issue!("unread production report has no map button");
+                    }
+                    flow.open_production_report(State::Playing);
+                    continue;
+                }
                 flow.open_map();
                 if flow.state == State::Playing {
                     issue!("M in the camp did not open the map");

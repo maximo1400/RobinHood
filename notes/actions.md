@@ -402,11 +402,50 @@ Keyset1 (Level.res TEXT [151..178]):
     forest levels (Debut / Croisement*) Robin shoots cages / nets / bullseyes from 800 px, in town from 400.
     Engine: `Scene::shoot_range_at` (used by `order_shoot_target` and the `Effect::Shoot` launch check); the
     LOS skip needs no code (the engine has no bow LOS test yet).
-  - A shot out of range walks into range first (`approach` with reach 0.9 × bow range). The ranged approach tries
+  - **Range metric and out-of-range clicks at `BOOM` targets (R43) [bin]**: `FUN_0047b8a0` builds the vector
+    shooter → target point (`[target+0x50]+0x10`) as `(dx, dy · [0x677b68])` with `[0x677b68] = 1.33` (the
+    throw factor, not `1 / ISO_Y = 1.743`), squares it (`FUN_005fc6d0(1.0)` = `x² + y²`) and is in range while
+    `|v|² < range²`; downhill (`shooter z > target z`) the range grows by `tan(0.3) · Δz` before doubling
+    (`[0x677b60] = 0.3`). Out of range returns 2. The bow cursor `FUN_004dd410` (case 1) then shows `CUR 0x113`
+    (pixel-identical to the red target `0x35`) and the bow click `FUN_004df070` posts **nothing** (element
+    0x23 only when `FUN_0047b760` returns 0): no walk into range. Plan mode (`param_2 != 0`) stores the shot
+    without the range test.
+    Engine: `actions::bow_dist` (1.33 metric) and `Scene::target_in_bow_range`, checked by
+    `Scene::can_shoot_target` (Err "out of range"), so `order_shoot_target`, the cursor (`context_cursor` →
+    `TargetRed`) and QuickAction playback refuse it; the `Effect::Shoot` launch check no longer walks for
+    `BOOM` targets. Before R43 the engine walked the hero from anywhere on the map to 0.9 × range and shot
+    (playtest: "the targets that trigger the traps are too permissive in the distance") **[eng: fixed]**.
+    Downhill bonus not modelled (no target heights) **[eng]**; whether element 0x23 re-checks the range at
+    QuickAction playback **[unk]** (engine: refuses). Characters: the same `FUN_004df070` rule applies to
+    humans (out of range = no shot), but the engine keeps walking into range for a character (user decision,
+    R43) and says so on screen (next bullet) **[eng]**.
+    Tests: `actions::tests::bow_target_range_is_checked_not_walked`,
+    `script::tests::embtut_forest_bow_targets_use_double_range`.
+  - A shot at a character out of range walks into range first (`approach` with reach 0.9 × bow range) **[eng]**;
+    a `BOOM` target out of range is refused (R43, see above). The ranged approach tries
     other stand-off points around the target (0.6 / 0.85 × reach, turned up to ±1.6 rad) before the target itself,
     so enemies on wall walks can be shot from the ground. Coming into range on a climb or jump that cannot stop
     midway waits for its end instead of cancelling, and a target that moves off the known paths keeps the current
     walk instead of cancelling it.
+    Since R43 the walk-up decision uses the bow metric too (`!Scene::target_in_bow_range`, `bow_dist` with
+    `dy · 1.33`, was `ground_dist > range` with `dy / ISO_Y`), in `order_action(Shoot)` and the `Effect::Shoot`
+    re-check, reach `Scene::shoot_walk_reach` = 0.9 × `shoot_range_at`; as `bow_dist ≤ ground_dist` the stop is
+    always in bow range. A shot at a character slightly above / below now fires from where the hero stands instead
+    of a short walk **[eng]**.
+  - **Walk-to-range indication (R43) [eng]**: with the bow armed (Robin, Marian, Merry Men A — every `Order::Shoot`
+    user; the apple and catapult are refused out of range, `in_throw_range`, and never walk; no other ranged item
+    walks), the cursor over a character out of bow range is `CursorKind::TargetWalk`: the green target `CUR 0x34`
+    with the walk sandal `CUR 0x3a` drawn at 0.75 scale over its lower-left corner (`CursorKind::badge`,
+    `UiTextures::draw_cursor_badge`; composite of existing art, no new files). In range: the plain green `Target`;
+    `BOOM` targets keep Game.exe's red `TargetRed` out of range. While hovering, `main.rs::draw_shoot_walk_preview`
+    draws, from `game::shoot_walk_preview` → `Scene::shoot_walk_stop`: the shooter's bow range as a dashed (2 px)
+    amber ellipse around the feet (x radius = range, y radius = range / 1.33, the `bow_dist` metric), a dashed amber
+    line (dark shadow) from the feet to the estimated stop, a ring at the stop (`Camera::marker_scale`, 2 px when
+    zoomed out) and a thin green line from the stop to the target. The stop is the straight-line estimate at
+    `shoot_walk_reach` from the target; the real walk follows the nav path (and may pick a stand-off point around
+    the target). QuickAction planning shares the cursor (same `context_cursor`) but draws no preview, since the
+    planned shot starts wherever the earlier planned steps end. Test
+    `game::tests::armed_bow_cursor_shows_walk_to_range_for_characters_only`.
   - Right click on a standing enemy = punch. On a body = pick it up; with Shift = tie it up. On the ground while
     carrying = put the body down. Otherwise = stop.
   - The pathfinder-graph toggle moved to Shift+G.

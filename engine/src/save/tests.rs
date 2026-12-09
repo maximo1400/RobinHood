@@ -120,6 +120,15 @@ fn settings_round_trip() {
     assert!(!back.wide_zoom);
     assert_eq!(back.ui_scale, crate::ui::UiScale::X1_5);
     assert!(decode_settings("version = 7\nui_scale = \"3\"\n").is_err());
+    // R43 [eng]: a saved "auto" (the v7 default) now means the conservative size: 1x up to
+    // 1440p. The new 1.25x step round-trips.
+    let auto = decode_settings("version = 7\nui_scale = \"auto\"\n").unwrap();
+    assert_eq!(auto.ui_scale, crate::ui::UiScale::Auto);
+    assert_eq!(auto.ui_scale.factor((2560, 1440)), 1.0);
+    assert_eq!(auto.ui_scale.factor((1920, 1080)), 1.0);
+    let mut q = auto.clone();
+    q.ui_scale = crate::ui::UiScale::X1_25;
+    assert_eq!(decode_settings(&encode_settings(&q)).unwrap().ui_scale, crate::ui::UiScale::X1_25);
 
     // Unsupported future version is rejected.
     assert!(decode_settings("version = 999\n").is_err());

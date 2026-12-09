@@ -161,6 +161,14 @@ pub struct GameFlow {
     pub production_report: Option<crate::campaign::ProductionReport>,
     /// State to resume when [`State::ProductionReport`] is dismissed (`CampaignMap` or `Playing`).
     production_report_return: State,
+    /// Sherwood production of the last turn not looked at yet: arriving in the camp no longer
+    /// opens the report (Game.exe only opens it from the camp's `Production_Rapport` scroll, #239);
+    /// the campaign map offers it instead **[eng]**.
+    pub report_unread: bool,
+    /// One-line message for the camp (shown as a toast by the window loop) **[eng]**.
+    pub camp_notice: Option<String>,
+    /// First visible portrait row of the team screen's scrolling grid **[eng]**.
+    pub team_scroll: usize,
 }
 
 /// Longest the epilogue runs when its script never locks the user (5 minutes of game time).
@@ -195,6 +203,9 @@ impl GameFlow {
             campaign_total_duration_secs: 0,
             production_report: None,
             production_report_return: State::CampaignMap,
+            report_unread: false,
+            camp_notice: None,
+            team_scroll: 0,
         }
     }
 
@@ -342,7 +353,7 @@ impl GameFlow {
                 self.in_campaign = true;
                 self.mission_start = None;
                 let spared_pct = self.campaign_spared_pct();
-                let show_report = if let Some(c) = self.campaign.as_mut() {
+                let produced = if let Some(c) = self.campaign.as_mut() {
                     c.ambush_view = false;
                     c.map_message = None;
                     if std::mem::take(&mut c.production_report_ready) {
@@ -358,12 +369,19 @@ impl GameFlow {
                 } else {
                     false
                 };
-                if show_report {
-                    self.production_report_return = State::CampaignMap;
-                    self.state = State::ProductionReport;
+                // Arriving in Sherwood is just the camp: the main loop builds the campaign map
+                // only while `game+0x54` is set, which only the HUD "Select mission" button
+                // (`hud+0x22b0` → `FUN_0050e880`) and a settled defence (`FUN_00514730` →
+                // `0x50e850`) do [bin]. The production report is not forced either (#239 is the
+                // camp's `Production_Rapport` scroll) [bin]; the engine offers it from the map
+                // and says so once [eng].
+                self.report_unread = produced;
+                self.camp_notice = Some(if produced {
+                    CAMP_NOTICE_REPORT.to_string()
                 } else {
-                    self.state = State::CampaignMap;
-                }
+                    CAMP_NOTICE.to_string()
+                });
+                self.state = State::Playing;
                 self.map_pick = self
                     .campaign
                     .as_ref()
@@ -455,6 +473,12 @@ impl GameFlow {
                 self.map_pick = c.active_strategic().or_else(|| c.map_marks().first().map(|m| m.mission));
                 Command::None
             }
+            MapHit::Report => {
+                if self.in_hq() {
+                    self.open_production_report(State::CampaignMap);
+                }
+                Command::None
+            }
         }
     }
 
@@ -483,6 +507,7 @@ impl GameFlow {
         c.defence_result = None;
         self.campaign_dirty = true;
         self.notice = None;
+        self.team_scroll = 0;
         self.state = if prepare {
             State::TeamSelect
         } else {
@@ -552,6 +577,27 @@ impl GameFlow {
         }
     }
 
+    /// Team screen: scroll the portrait grid by `rows` (clamped when drawn).
+    pub fn team_scroll_by(&mut self, rows: i32) {
+        if self.state == State::TeamSelect {
+            self.team_scroll = self.team_scroll.saturating_add_signed(rows as isize);
+        }
+    }
+
+    /// Team screen: the team can leave now ("Send" enabled): everything [`Campaign::team_complete`]
+    /// asks, or the merry men to swap for coats of arms.
+    pub fn team_send_ready(&self) -> bool {
+        self.state == State::TeamSelect
+            && self.campaign.as_ref().is_some_and(|c| {
+                if c.sending_men {
+                    c.active_strategic()
+                        .is_some_and(|i| c.team.len() >= usize::from(c.missions[i].strategy.men_per_coat).max(1))
+                } else {
+                    c.team_complete()
+                }
+            })
+    }
+
     /// Team screen: "Select another mission".
     pub fn team_back(&mut self) {
         if self.state != State::TeamSelect {
@@ -592,11 +638,25 @@ impl GameFlow {
             self.map_pick = c.active_strategic().or_else(|| c.map_marks().first().map(|m| m.mission));
             return Command::None;
         }
-        if !self.campaign.as_ref().is_some_and(|c| c.team_complete()) {
-            self.notice = Some(NOTICE_REQUIRED.to_string());
+        if let Some(c) = self.campaign.as_ref()
+            && !c.team_complete()
+        {
+            // Say what is missing (`Level.res TEXT 0xf443b` [301] / [302] / [303]).
+            self.notice = Some(
+                if c.team.is_empty() {
+                    NOTICE_EMPTY.to_string()
+                } else if c.missing_required().is_empty() {
+                    let names: Vec<&str> = c.missing_skills().into_iter().map(crate::campaign::skill_name).collect();
+                    format!("{NOTICE_SKILL} ({})", names.join(", "))
+                } else {
+                    let names: Vec<&str> = c.missing_required().into_iter().map(crate::campaign::pc_display_name).collect();
+                    format!("{NOTICE_REQUIRED} ({})", names.join(", "))
+                },
+            );
             return Command::None;
         }
         self.notice = None;
+        self.team_scroll = 0;
         self.advance_campaign()
     }
 
@@ -610,9 +670,16 @@ impl GameFlow {
         }
     }
 
+    /// What the map's production-report button shows: `Some(unread)` in the camp (the report
+    /// is the one the camp's scroll opens, `#239`).
+    pub fn report_button(&self) -> Option<bool> {
+        (self.in_hq() && self.campaign.is_some()).then_some(self.report_unread)
+    }
+
     /// Open the Sherwood production report modal (`0x57b160` `#239 Debrief` → `0x5a1c30`),
     /// returning to `return_to` when dismissed.
     pub fn open_production_report(&mut self, return_to: State) {
+        self.report_unread = false;
         let spared_pct = self.campaign_spared_pct();
         let report = match self.campaign.as_ref() {
             Some(c) => c.production_report(
@@ -815,7 +882,14 @@ impl GameFlow {
         }
         let link = std::mem::take(&mut rt.host.hq);
         let money = std::mem::take(&mut rt.host.purse);
+        // On the team screen the screen's selection is the team: the camp script's copy (#165 /
+        // #166 from the deployment zone, e.g. a hero pushed out of it by SendAway) must not
+        // replace it (playtest: Robin left the team on "Send") **[eng]**.
+        let screen_team = (self.state == State::TeamSelect && link.in_hq).then(|| c.team.clone());
         let created = c.absorb(&link, &rt.host.campaign, money, &heroes);
+        if let Some(team) = screen_team {
+            c.team = team;
+        }
         // A rescued TOTO PC brings its end state to the member `AddPCToGang` created for it (its
         // own member object): S04's Tuck at life 27 comes back wounded. `gang_added` is keyed by
         // profile, so the visible TOTO PC of that profile stands for it **[eng]**.
@@ -1058,13 +1132,9 @@ impl GameFlow {
             self.in_campaign = true;
             self.mission_start = None;
             self.notice = None;
-            if c.chosen.is_some() {
-                c.prepare = true;
-                self.state = State::TeamSelect;
-            } else {
-                self.state = State::CampaignMap;
-                self.map_pick = c.map_marks().first().map(|m| m.mission);
-            }
+            // Back in the camp, as on arrival (the HUD button reopens the map / team screen).
+            self.map_pick = c.map_marks().first().map(|m| m.mission);
+            self.state = State::Playing;
             return Command::Load(HQ_FILE.to_string());
         }
         self.advance_campaign()
@@ -1455,7 +1525,15 @@ impl GameFlow {
 
 /// Team screen messages (`Level.res TEXT 0xf443b` [301] / [303]).
 pub const NOTICE_REQUIRED: &str = "This character must take part in this mission.";
+/// `[302]`: a mission skill nobody in the team has.
+pub const NOTICE_SKILL: &str = "At least one of the characters sent on this mission must be able to do this action.";
+/// `[303]`.
+pub const NOTICE_EMPTY: &str = "Select a character to send on a mission.";
 pub const NOTICE_FULL: &str = "The team is full.";
+/// Toasts on arriving in Sherwood **[eng]** (the camp itself is what Game.exe shows).
+pub const CAMP_NOTICE: &str = "Sherwood: click the map button (top right) or press M to choose the next mission.";
+pub const CAMP_NOTICE_REPORT: &str =
+    "Sherwood: the band has produced new supplies. Open the mission map (top right, or M) to read the production report.";
 
 /// PC-local bark situation played by `FUN_004a05a0` (`0x4a05c8`: `vfunc+0x104(0x13, 0, 0xff)`)
 /// when a clover-saved hero recovers (`X_PC_{RH,LJ,FT,LM,ST,WS}_E19_V00.wav`, populated exclusively
@@ -1832,6 +1910,26 @@ pub fn context_cursor(
     context_cursor_with_modifier(scene, hud, selected, armed, p, tick, false)
 }
 
+/// Walk-up preview of an armed bow over a character out of bow range **[eng]**: `(shooter,
+/// target, stop)` when [`context_cursor`] shows [`CursorKind::TargetWalk`] at map point `p`,
+/// `stop` being [`Scene::shoot_walk_stop`]. Drawn by `main.rs::draw_shoot_walk_preview`.
+pub fn shoot_walk_preview(
+    scene: &Scene,
+    selected: &[usize],
+    armed: Option<Order>,
+    p: (f32, f32),
+    tick: u64,
+) -> Option<(usize, usize, (f32, f32))> {
+    if armed != Some(Order::Shoot) || pick_hero(scene, p, tick).is_some() {
+        return None;
+    }
+    let lead = selected.first().copied()?;
+    let v = pick_npc(scene, p, tick)?;
+    let h = scene.armed_hero(selected, Order::Shoot).unwrap_or(lead);
+    scene.can_order(h, Order::Shoot, v).ok()?;
+    Some((h, v, scene.shoot_walk_stop(h, v)?))
+}
+
 /// Like [`context_cursor`], with `modifier` (`Shift` held for tie-up / forced pickpocket).
 pub fn context_cursor_with_modifier(
     scene: &Scene,
@@ -1904,6 +2002,8 @@ pub fn context_cursor_with_modifier(
             let h = scene.armed_hero(selected, o).unwrap_or(h);
             let ok = scene.can_order(h, o, v).is_ok();
             return match (o, ok) {
+                // Out of bow range the hero walks up first **[eng]** (`shoot_walk_preview`).
+                (Order::Shoot, true) if !scene.target_in_bow_range(h, v) => CursorKind::TargetWalk,
                 (Order::Shoot, true) => CursorKind::Target,
                 (Order::Shoot, false) => CursorKind::TargetRed,
                 (_, true) => CursorKind::Knockout,
@@ -1951,16 +2051,14 @@ pub fn context_cursor_with_modifier(
         && let Some(ti) = scene.target_at_tick(p, tick)
         && scene.world.targets.is_shootable(ti)
     {
-        let can_shoot = scene.armed_hero(selected, Order::Shoot).is_some_and(|h| {
-            scene.actions.heroes.get(&h).is_some_and(|x| {
-                !x.down()
-                    && x.carrying.is_none()
-                    && x.stats
-                        .as_ref()
-                        .is_some_and(|st| st.has_item(crate::actions::ITEM_BOW))
-                    && x.arrows() > 0
-            })
-        });
+        // `FUN_004dd410` case 1: the bow cursor is green only when `FUN_0047b760` finds the
+        // target in range; out of range it is `CUR 0x113` (red target art) and the click shoots
+        // nothing (`FUN_004df070`) [bin]. Same test as the order (`Scene::can_shoot_target`).
+        let sprite = scene.world.targets.targets.get(ti).and_then(|t| t.sprite);
+        let can_shoot = scene
+            .armed_hero(selected, Order::Shoot)
+            .zip(sprite)
+            .is_some_and(|(h, s)| scene.can_shoot_target(h, s).is_ok());
         return if can_shoot {
             CursorKind::Target
         } else {
@@ -3399,7 +3497,8 @@ mod tests {
         // Choosing Main Menu then Continue must not loop on the defeated Attack mission.
         assert_eq!(f.choose(OutcomeChoice::Menu), Command::Unload);
         assert_eq!(f.on_ui(&UiAction::PlayCampaign), Command::Load(HQ_FILE.into()));
-        assert_eq!(f.state, State::CampaignMap);
+        // Back in the camp, not on the map (Game.exe opens the map only from its HUD button).
+        assert_eq!(f.state, State::Playing);
 
         // Choosing Next ("Return to Sherwood") directly from Defeat also returns to HQ.
         let mut c2 = Campaign::load(&gd, 1).unwrap();
@@ -3416,7 +3515,89 @@ mod tests {
         f2.briefing_closed();
         f2.mission_over(Outcome::Defeat);
         assert_eq!(f2.choose(OutcomeChoice::Next), Command::Load(HQ_FILE.into()));
+        assert_eq!(f2.state, State::Playing);
+        f2.open_map();
         assert_eq!(f2.state, State::CampaignMap);
+    }
+
+    #[test]
+    fn arriving_in_sherwood_is_the_camp_and_the_report_waits_on_the_map() {
+        // Game.exe builds the map only from the HUD button / a settled defence (`game+0x54`,
+        // `0x50e880`); the production report is the camp's scroll (#239) [bin].
+        let Some(gd) = crate::gamedata::test_game_data() else {
+            return;
+        };
+        let mut c = Campaign::load(&gd, 1).unwrap();
+        c.random_appearance = false;
+        c.done.extend(["HA", "SA", "EZ"].map(String::from));
+        c.band_from_history();
+        c.refresh();
+        let pick = c.map_marks().iter().map(|m| m.mission).find(|&i| c.missions[i].playable()).unwrap();
+        c.choose(pick, true);
+        let mut f = GameFlow::new(Some(c));
+        f.cinematics = false;
+        f.save_sidecars = false;
+        let Command::Load(_) = f.advance_campaign() else { panic!("mission load") };
+        f.briefing_closed();
+        f.mission_over(Outcome::Victory);
+        assert_eq!(f.choose(OutcomeChoice::Next), Command::Load(HQ_FILE.into()));
+        assert_eq!(f.state, State::Playing, "no map on arrival");
+        assert!(f.camp_notice.is_some());
+        assert_eq!(f.report_button().is_some(), true);
+        f.open_map();
+        assert_eq!(f.state, State::CampaignMap);
+        f.map_click(MapHit::Report);
+        assert_eq!(f.state, State::ProductionReport);
+        assert!(!f.report_unread);
+        f.close_production_report();
+        assert_eq!(f.state, State::CampaignMap);
+    }
+
+    #[test]
+    fn team_screen_says_what_is_missing_and_keeps_its_team_on_send() {
+        let Some(gd) = crate::gamedata::test_game_data() else {
+            return;
+        };
+        let mut c = Campaign::load(&gd, 1).unwrap();
+        c.random_appearance = false;
+        let mut mission = c.missions[0].clone();
+        mission.id = "ZZ".into();
+        mission.pcs = vec![0];
+        mission.required_skills = vec![23, 25];
+        c.missions.push(mission);
+        c.band = vec![crate::campaign::Member::new(0), crate::campaign::Member::new(7)];
+        c.band[0].health = 50;
+        c.band[0].state = crate::campaign::MemberState::Wounded;
+        c.chosen = Some("ZZ".into());
+        c.team = vec![0, 1];
+        let mut f = GameFlow::new(Some(c));
+        f.mission = Some(HQ_FILE.into());
+        f.in_campaign = true;
+        f.state = State::TeamSelect;
+        // Robin (wounded) searches; nobody carries bodies: the notice names the action, not [301].
+        assert!(!f.team_send_ready());
+        assert_eq!(f.team_send(), Command::None);
+        let n = f.notice.clone().unwrap();
+        assert!(n.starts_with(NOTICE_SKILL) && n.contains("Carry a body"), "{n}");
+        // Required Robin cannot leave the team.
+        f.team_toggle(0);
+        assert!(f.campaign.as_ref().unwrap().team.contains(&0));
+        assert_eq!(f.notice.as_deref(), Some(NOTICE_REQUIRED));
+        // The camp script's copy of the team (#166 removed Robin) does not replace the screen's.
+        let scene = Scene::load(&gd, "H01_Lin_VL").unwrap();
+        let mut rt = ScriptRuntime::load(&gd, &scene).unwrap().unwrap();
+        rt.host.hq = f.campaign.as_ref().unwrap().hq_link(HQ_FILE);
+        rt.host.hq.team = vec![7];
+        rt.host.production.clear();
+        let before = f.campaign.as_ref().unwrap().team.clone();
+        f.absorb_script(&mut rt, &scene);
+        assert_eq!(f.campaign.as_ref().unwrap().team, before);
+        // Outside the team screen (the deployment zone's victory) the script's team is the team.
+        f.state = State::Playing;
+        rt.host.hq = f.campaign.as_ref().unwrap().hq_link(HQ_FILE);
+        rt.host.hq.team = vec![7];
+        f.absorb_script(&mut rt, &scene);
+        assert_eq!(f.campaign.as_ref().unwrap().team, vec![1]);
     }
 
     #[test]
@@ -3514,10 +3695,15 @@ mod tests {
             (t.x as f32, t.y as f32 - 8.0)
         };
         if h01.target_at_tick(hay_pos, 0) == Some(hay_idx) {
-            assert_eq!(
-                context_cursor(&h01, &hud01, &[robin], Some(Order::Shoot), hay_pos, 0),
+            // Green only within bow range (`FUN_004dd410` → `FUN_0047b760`); Robin's start is
+            // out of range of the archery butts, so the aim is the red target (`CUR 0x113`).
+            let hay_sprite = h01.world.targets.targets[hay_idx].sprite.unwrap();
+            let want = if h01.target_in_bow_range(robin, hay_sprite) {
                 CursorKind::Target
-            );
+            } else {
+                CursorKind::TargetRed
+            };
+            assert_eq!(context_cursor(&h01, &hud01, &[robin], Some(Order::Shoot), hay_pos, 0), want);
         }
 
         // 2. Locked vs unlocked FARM door distinguishes Locked vs Door cursor.
@@ -3735,6 +3921,114 @@ mod tests {
             if scene.can_collect_bonus(hero, b) {
                 assert_eq!(context_cursor(&scene, &hud, &[hero], None, p, 0), CursorKind::Interact);
             }
+        }
+    }
+
+    /// Playtest R43: an armed bow over a character out of bow range shows the composite
+    /// "walk, then shoot" cursor ([`CursorKind::TargetWalk`]) and [`shoot_walk_preview`] returns
+    /// the stop inside range; in range it is the plain green target with no preview; a `BOOM`
+    /// target out of range keeps Game.exe's red target (refused, no walk).
+    #[test]
+    fn armed_bow_cursor_shows_walk_to_range_for_characters_only() {
+        let Some(gd) = crate::gamedata::test_game_data() else { return };
+        let sys = TextSystem::load(&gd).unwrap();
+        let mut scene = Scene::load(&gd, "H01_Lin_VL").unwrap();
+        scene.ai.enabled = false;
+        let hud = Hud::new(&gd, &sys, &scene).unwrap();
+        let robin = scene
+            .heroes()
+            .into_iter()
+            .find(|&h| scene.sprites[h].label.starts_with("RobinHood"))
+            .expect("Robin in H01");
+        let put = |sc: &mut Scene, pos: (f32, f32)| {
+            let sp = &mut sc.sprites[robin];
+            let a = sp.object().anchor;
+            let m = sp.motion.as_deref_mut().unwrap();
+            m.pos = pos;
+            if let Some(a) = sc.nav.as_ref().and_then(|n| n.locate(pos, None)) {
+                (m.area, m.layer) = (Some(a), sc.nav.as_ref().unwrap().areas[a].layer);
+            }
+            m.path.clear();
+            m.next = 0;
+            sp.pos = m.feet();
+            sp.origin = (sp.pos.0 - a.0 as i32, sp.pos.1 - a.1 as i32);
+        };
+        let range = scene.shoot_range_of(robin);
+        let shoot = Some(Order::Shoot);
+
+        // A standing character the cursor picks.
+        let mut npcs: Vec<usize> = scene.actions.npcs.iter().filter(|(_, n)| !n.down()).map(|(&v, _)| v).collect();
+        npcs.sort_unstable();
+        let (v, vp) = npcs
+            .into_iter()
+            .find_map(|v| {
+                let f = scene.feet_of(v);
+                [15.0f32, 25.0, 35.0, 5.0]
+                    .into_iter()
+                    .map(|dy| (f.0, f.1 - dy))
+                    .find(|&p| pick_npc(&scene, p, 0) == Some(v))
+                    .map(|p| (v, p))
+            })
+            .expect("a pickable character in H01");
+        assert!(scene.can_order(robin, Order::Shoot, v).is_ok(), "Robin has a bow and arrows");
+        let vf = scene.feet_of(v);
+
+        // In range: green target, no walk preview.
+        put(&mut scene, (vf.0 + range * 0.5, vf.1));
+        assert!(scene.target_in_bow_range(robin, v));
+        assert_eq!(context_cursor(&scene, &hud, &[robin], shoot, vp, 0), CursorKind::Target);
+        assert_eq!(shoot_walk_preview(&scene, &[robin], shoot, vp, 0), None);
+        assert_eq!(scene.shoot_walk_stop(robin, v), None);
+
+        // Out of range: walk-then-shoot cursor, a preview stop inside bow range on the way.
+        let walkable = |sc: &Scene, p: (f32, f32)| sc.nav.as_ref().and_then(|n| n.locate(p, None)).is_some();
+        let out = [(1.6f32, 0.1f32), (-1.6, 0.1), (1.3, 0.5), (-1.3, 0.5), (1.3, -0.5), (-1.3, -0.5), (0.0, 1.0), (0.0, -1.0)]
+            .into_iter()
+            .map(|(kx, ky)| (vf.0 + range * kx, vf.1 + range * ky))
+            .find(|&p| walkable(&scene, p))
+            .expect("walkable point out of range");
+        put(&mut scene, out);
+        assert!(!scene.target_in_bow_range(robin, v));
+        assert_eq!(context_cursor(&scene, &hud, &[robin], shoot, vp, 0), CursorKind::TargetWalk);
+        assert_eq!(CursorKind::TargetWalk.cur_id(), CursorKind::Target.cur_id());
+        assert!(CursorKind::TargetWalk.badge().is_some() && CursorKind::Target.badge().is_none());
+        let (h, t, stop) = shoot_walk_preview(&scene, &[robin], shoot, vp, 0).expect("walk preview");
+        assert_eq!((h, t), (robin, v));
+        let rf = scene.feet_of(robin);
+        assert!(crate::actions::bow_dist(stop, vf) < range, "the stop is in bow range");
+        let gd = crate::actions::ground_dist;
+        assert!(gd(stop, vf) < gd(rf, vf) && gd(stop, rf) > 0.0, "the stop lies between Robin and the target");
+        // Not armed, or another order armed: no preview.
+        assert_eq!(shoot_walk_preview(&scene, &[robin], None, vp, 0), None);
+        // The order agrees: an out-of-range shot at a character queues the walk-up.
+        scene.order_action(robin, Order::Shoot, v).unwrap();
+        for t in 1..20 {
+            scene.step(t);
+        }
+        // The route may detour, so only check that the walk-up started.
+        assert!(scene.actions.heroes[&robin].busy() && scene.feet_of(robin) != rf, "Robin walks up");
+        scene.cancel_actions(&[robin]);
+
+        // A `BOOM` target out of range: Game.exe's red target, no walk preview.
+        let ti = scene
+            .world
+            .targets
+            .targets
+            .iter()
+            .position(|t| t.active && t.flags & crate::world::TARGET_FLAG_ARROW != 0)
+            .expect("H01 shootable hay target");
+        let (tp, si) = {
+            let t = &scene.world.targets.targets[ti];
+            ((t.x as f32, t.y as f32 - 8.0), t.sprite.unwrap())
+        };
+        if scene.target_at_tick(tp, 0) == Some(ti) {
+            let tf = scene.feet_of(si);
+            let far = scene.shoot_range_at(robin, si) * 1.5;
+            put(&mut scene, (tf.0 + far, tf.1));
+            assert!(!scene.target_in_bow_range(robin, si));
+            assert!(pick_npc(&scene, tp, 0).is_none());
+            assert_eq!(context_cursor(&scene, &hud, &[robin], shoot, tp, 0), CursorKind::TargetRed);
+            assert_eq!(shoot_walk_preview(&scene, &[robin], shoot, tp, 0), None);
         }
     }
 

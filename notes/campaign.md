@@ -123,7 +123,8 @@ buttons `[326]` Buy a blazon (`0x146`), `[325]` Swap companions (`0x145`), `[327
 - PostInitialize: #261 → popup 36 (a lost man came back), campaign values 0/10 → popups 0/34/35;
   hourglass: #172 != 0 → map objectives; #172 == 'HB' special case.
 - Engine: the team screen (`TeamSelect`) stands in for walking PCs into the zone **[eng]**; the
-  camp still runs its script with the HQ link (natives below) so either path works.
+  camp still runs its script with the HQ link (natives below) so either path works. See
+  "Arriving in Sherwood, requirements and the team screen (round 43)" below.
 
 ## Natives (`script/host.rs`)
 
@@ -224,8 +225,98 @@ Production runs only when the previous mission was **won** (`entry+8 == 1`) with
   `[86]` `"thanks to"` + `[98]`/`[99]`, `[87]` `" under the leadership of %s"` (when `workers > 1`),
   and `[71]` `"(the reserve is full)"`; training/healing lines with worker count excluding leader
   (`0x5a1fda`) + `[87]`; `[329]` `"Nothing"` when empty; and `[79]`/`[81]`/`[83]` campaign totals
-  (`0x5a1900`). Opened in Sherwood via `Production_Rapport_800001a2` (`#239`), and in the engine
-  also shown automatically on returning to Sherwood when production occurred **[eng]**.
+  (`0x5a1900`). Opened in Sherwood via `Production_Rapport_800001a2` (`#239`) **[bin]**. Round 43:
+  the engine no longer shows it on arrival (playtest: forced screens on arrival were annoying);
+  the campaign map has a "Production report" button (blinking "(new)" while unread) and the
+  arrival toast points to it **[eng]**.
+
+## Arriving in Sherwood, requirements and the team screen (round 43)
+
+- **Arrival is the camp** **[bin]**: the main loop (`FUN_0050f710`) builds the campaign map
+  (`FUN_0050e880`) only while `game+0x54` is set. Only `FUN_0050e880` itself (re-entry) and
+  `FUN_0050e850` set it. `FUN_0050e850` is called only by `FUN_00514730`, the defence settlement,
+  so the map reopens after a defence is won from the map. The other way in is the HUD click
+  `hud+0x22b0` → `FUN_005107a0` → `FUN_0050e880`. Entering Sherwood (`0x50f8b4..`) only applies
+  production and posts msg 1001, and the production report is the `#239` scroll. Engine:
+  `Destination::Hq` and "Continue" in the camp now land in `State::Playing` (before: the map, after
+  a forced production report) with a toast (`GameFlow::camp_notice`, `CAMP_NOTICE[_REPORT]`)
+  **[eng]**. `M` still opens the map **[eng]**. Walking into the deployment zone with no mission
+  chosen does not open the map: the script sends the PC away (#172 == 0 → SendAway) **[obs: script]**.
+- **Camp requirements widget** (`FUN_005db920`, shown by `FUN_0050ed40` while a mission is chosen
+  and flag57 == 0) **[bin]**: a widget named `"Requirements"` with one row per entry, 50 px apart.
+  Required characters come first (`"Required character"`: `PICC 0xf2` portrait, frame from
+  `FUN_005dcbb0` by profile name: 1 Robin des bois / des villes, 2 Stutely, 3 Will Écarlate,
+  4 Petit Jean, 5 Frère Tuck, 6 Lady Marianne, 0 "?"; tooltip `[301]`). Then required actions
+  (`"Required action"`: `PICC 0xf3` icon, frame from `FUN_005dcb10`: 1 bow, 2/3 → 7 punch, 9 → 5
+  lever, 13/14 → 9 eat, 21 → 3 climb, 22 → 4 jump, 23 → 10 search, 25/26 → 2 carry, 27 → 8 tie,
+  28 → 6 lockpick, else 0 "?"; tooltip `[302]`). Then `+0x72 − required` `"Optional PC"` slots
+  (`PICC 0xf4`, tooltip `[303]`). Each row has a `"Yes or No"` `PICC 0x8e` (tick / cross, 12×12) and
+  a `"Selected"` `PIC 0x114` frame. The camp hint TEXT 0xf4364 [3] says: "The icons at the top of
+  the screen show you which characters or which skills you need … You will only be able to start
+  once all these icons have been greyed out" **[obs]**.
+- **Action / skill names** **[bin]**: the profile parser's table `FUN_0056c700` (`none` 0, `bow` 1,
+  `hit` 2, `hit hard`/`hit harder` 3, `purse` 4, `stone`/`slingshot` 5, `shield` 6, `big shield`/
+  `bigger shield` 7, `strangle` 8, `lever` 9, `help to climb` 10, `apple` 11, `ale` 12, `eat` 13,
+  `guzzle` 14, `listen` 15, `heal` 16, `net` 17, `beggar` 18, `wasp` 19, `whistle` 20, `climb` 21,
+  `jump`/`megajump` 22, `search` 23, `resuscitate` 24, `little john carry` 25, `farmer carry` 26,
+  `tie` 27, `lockpick` 28, `kill on ground`/`execute` 29, `test` 30). Engine
+  `campaign::skill_name` (player wording from [304]–[319] where one exists **[eng]**),
+  `skill_icon_frame`, `required_portrait_frame`.
+- **Wounded members** **[bin]**: `IsTeamValid` (`FUN_00453cd0` → `FUN_00457480` profile in team,
+  `FUN_004574b0` skills) checks no health, so a wounded hero may go and his skills count. A
+  wounded member is just one whose member health (`+0x14`) is below 100. He starts the mission
+  with that health and heals in the infirmary (sector 11). The engine's `missing_skills` used to skip wounded members, so a
+  wounded Robin who was the only searcher blocked "The Apprentice" (playtest). It counts them now,
+  and `default_team` falls back to a wounded member when no ready one has a mission skill **[eng]**.
+- **Team screen** (`ui/campaign_map.rs::draw_team_select`) **[eng]**: Game.exe has no such screen
+  (team = PCs walked across the river into `Zone_de_deployement`, TEXT 0xf4364 [1]). The screen shows:
+  - the requirement icons above, with the original `PICC 0xf2`/`0xf3`/`0x8e` assets, greyed and
+    ticked once met; hovering one names it and who in the band can do it;
+  - a scrolling portrait grid (wheel, ↑/↓, PgUp/PgDn, arrow buttons with a scroll bar,
+    "N more" hint);
+  - per portrait a health bar, `*` for "must take part", and the experience levels `Fight N` /
+    `Bow N` (bow-slot holders only);
+  - a hover line with health, levels and the PC's actions;
+  - a status line ("Still needed: …" or "Team ready …");
+  - Send drawn disabled until the team is valid. A refused Send names what is missing (`[301]`
+    + names, `[302]` + action names, `[303]` when empty), instead of always `[301]`.
+- **"Robin gets unselected on Send"** (playtest) **[eng fix]**: Send ran `absorb_script`, whose
+  HQ branch replaced `Campaign::team` with the camp script's copy (#165 / #166 from the
+  deployment zone; a SendAway pushing a hero out of the zone runs #166), and it consumed the
+  script's HQ link even when Send was then refused. Now the window loop absorbs only when the
+  team really leaves (`GameFlow::team_send_ready`). `absorb_script` keeps the screen's team
+  while in `TeamSelect`, and toggles are relinked to the script (`relink_hq`, #163 / #164).
+  Tests: `game::tests::{arriving_in_sherwood_is_the_camp_and_the_report_waits_on_the_map,
+  team_screen_says_what_is_missing_and_keeps_its_team_on_send}`,
+  `campaign::tests::wounded_member_still_supplies_skills_and_joins_the_default_team`.
+- **Experience display** **[eng]**: Game.exe shows no combat / archery level anywhere. There is no
+  string for it, and the only trace is the production report's `[68]`/`[69]` "Merry Men trained
+  in combat / archery: %i" **[bin: string search; inf: no numeric UI]**. The engine shows the
+  levels on the team screen and in the HUD portrait tooltip ("Fighting N  Archery N",
+  `HudHero::levels`). They matter: the archery level sets the arrow scatter, the fighting level
+  the melee (see `notes/actions.md`).
+
+## How work in the camp works (player answer) [obs + bin]
+
+The game's own camp hints (TEXT 0xf4364, 0xf4319) say it. "The Merry Men that stay behind in
+Sherwood … all you have to do is take them to one of the workplaces. The fruits of their labour
+will appear next time you come to Sherwood." Robin's opening speech says "I have put scrolls in
+the important places, to explain to you what we can do there". Each workplace has a hint scroll
+(TEXT 0xf4319 [2]–[13]: arrows, combat trainer Robert, archery spot, apples, purses, herbs,
+hunting, ale, nets, stones, wasps, infirmary feast).
+So:
+- There is no door or menu. A PC who is **standing inside a workplace zone when the team leaves
+  Sherwood** works there for that turn. `0x580520` rebuilds each sector's workers from the PCs
+  standing in its zone, and walking out unassigns. Only PCs who stay behind work; deployed ones
+  leave their zones.
+- The work pays off only after the next mission is **won**: production `effort` = that
+  mission's `+0x52`. Items appear as piles at the zone's points; training adds experience
+  points, every 100 = +1 level, ×2 with the leader (Robin for archery, Little John for combat);
+  the infirmary heals (×1.5 with Friar Tuck). Archery training needs a bow-slot PC.
+- The camp script also gives idle PCs in a work zone a work routine (`MakeRandom*Actions`), so
+  a hero you park there starts working visibly.
+- Open item: an [eng] aid that outlines or labels the zones when you hover them is not done yet.
+  The scrolls are the original's way.
 
 ## Band between missions [c / inf / eng]
 
