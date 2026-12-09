@@ -6,7 +6,7 @@ import struct
 import zlib
 from pathlib import Path
 
-GAME = Path("/home/max/Projects/RobinHood/game")
+GAME = (Path(__file__).resolve().parents[2] / "game")
 EXTS = {".map", ".min", ".pak"}
 
 

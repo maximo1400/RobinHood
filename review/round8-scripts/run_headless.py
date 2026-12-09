@@ -5,7 +5,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-ROOT = Path("/home/max/Projects/RobinHood")
+ROOT = Path(__file__).resolve().parents[2]
 ENGINE = ROOT / "engine"
 BIN = ENGINE / "target/release/rhviewer"
 OUT = Path("/tmp/rh8_shots")

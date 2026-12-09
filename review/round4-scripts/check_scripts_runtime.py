@@ -6,16 +6,16 @@ import sys
 from pathlib import Path
 from collections import Counter, defaultdict
 
-sys.path.insert(0, "/home/max/Projects/RobinHood/tools")
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tools"))
 import rhlevel
 import rhscript
 
-GAME = Path("/home/max/Projects/RobinHood/game")
+GAME = (Path(__file__).resolve().parents[2] / "game")
 LV = GAME / "DATA" / "Levels"
 TEXT_DIR = GAME / "DATA" / "Text"
 RHPS = {p.name.lower(): p for p in LV.glob("*.rhp")}
 PROF = rhlevel.profile_for(LV / "H01_Lin_VL.rhm")
-NATIVES = {n["index"]: n for n in json.loads(Path("/home/max/Projects/RobinHood/notes/natives.json").read_text())["natives"]}
+NATIVES = {n["index"]: n for n in json.loads((Path(__file__).resolve().parents[2] / "notes/natives.json").read_text())["natives"]}
 
 
 RHMS = {p.stem.lower(): p for p in LV.glob("*.rhm")}

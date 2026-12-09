@@ -4,7 +4,7 @@ import struct
 from collections import Counter, defaultdict
 from pathlib import Path
 
-DATA = Path("/home/max/Projects/RobinHood/game/DATA")
+DATA = (Path(__file__).resolve().parents[2] / "game/DATA")
 
 
 def load_dic_frames():

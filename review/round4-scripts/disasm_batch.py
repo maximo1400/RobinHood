@@ -7,7 +7,7 @@ import sys
 import tempfile
 from pathlib import Path
 
-EXE = Path("/home/max/Projects/RobinHood/game/Game.exe")
+EXE = (Path(__file__).resolve().parents[2] / "game/Game.exe")
 DATA = EXE.read_bytes()
 
 pe_off = struct.unpack_from("<I", DATA, 0x3C)[0]

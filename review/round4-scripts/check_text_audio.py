@@ -6,12 +6,12 @@ import sys
 from collections import Counter
 from pathlib import Path
 
-sys.path.insert(0, "/home/max/Projects/RobinHood/tools")
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tools"))
 import rhlevel
 import rhres
 import rhmisc
 
-GAME = Path("/home/max/Projects/RobinHood/game")
+GAME = (Path(__file__).resolve().parents[2] / "game")
 DATA = GAME / "DATA"
 OVERLAY = GAME / "2047" / "data"
 

@@ -9,9 +9,9 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).parent))
 import pe_disasm as pd
 
-GAME = Path("/home/max/Projects/RobinHood/game")
+GAME = (Path(__file__).resolve().parents[2] / "game")
 LEVELS = GAME / "DATA" / "Levels"
-NATIVES_JSON = Path("/home/max/Projects/RobinHood/notes/natives.json")
+NATIVES_JSON = (Path(__file__).resolve().parents[2] / "notes/natives.json")
 
 
 class R:

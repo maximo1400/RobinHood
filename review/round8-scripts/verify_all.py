@@ -6,7 +6,7 @@ import sys
 from collections import Counter, defaultdict
 from pathlib import Path
 
-ROOT = Path("/home/max/Projects/RobinHood")
+ROOT = Path(__file__).resolve().parents[2]
 GAME = ROOT / "game"
 sys.path.insert(0, str(ROOT / "tools"))
 import rhlevel

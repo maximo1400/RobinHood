@@ -5,7 +5,7 @@ import struct
 from collections import Counter
 from pathlib import Path
 
-GAME = Path("/home/max/Projects/RobinHood/game")
+GAME = (Path(__file__).resolve().parents[2] / "game")
 DATA = GAME / "DATA"
 
 
@@ -42,7 +42,7 @@ def check_start_sxt():
 
 def check_level_res_strings():
     import sys
-    sys.path.insert(0, "/home/max/Projects/RobinHood/tools")
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tools"))
     import rhres
     entries = {e.id: e for e in rhres.load_res(GAME / "2047/data/Text/Level.res")}
     e = entries[0xF443B]

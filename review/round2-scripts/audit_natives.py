@@ -11,7 +11,7 @@ sys.path.insert(0, str(Path(__file__).parent))
 import pe_disasm as pd
 import check_scripts as cs
 
-NATIVES_JSON = Path("/home/max/Projects/RobinHood/notes/natives.json")
+NATIVES_JSON = (Path(__file__).resolve().parents[2] / "notes/natives.json")
 
 
 def parse_registration_table():

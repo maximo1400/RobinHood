@@ -128,7 +128,7 @@ fn scc_count(nav: &NavMesh) -> usize {
 }
 
 fn main() {
-    let gd = GameData::new(Path::new("/home/max/Projects/RobinHood/game")).unwrap();
+    let gd = GameData::new(Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../../game"))).unwrap();
     let mut rng = Lcg(0xCAFEBABE);
 
     println!("=== 1. Per-level STAT & NavMesh statistics ===");

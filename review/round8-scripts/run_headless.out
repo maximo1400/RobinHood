@@ -5,15 +5,15 @@ Missions listed: 39
   --ui select    : rc=0 png=719232B stderr='wrote /tmp/rh8_shots/ui_select.png (1280x720)'
   --ui options   : rc=0 png=688176B stderr='wrote /tmp/rh8_shots/ui_options.png (1280x720)'
   --ui saveload  : rc=0 png=584988B stderr='wrote /tmp/rh8_shots/ui_saveload.png (1280x720)'
-  --ui map       : rc=0 png=1970906B stderr='Sherwood: level sherwood mode 0x1, backdrop /home/max/Projects/RobinHood/game/DATA/Levels/Day/Sherwood.map (1920x1088), 109 sprites, 50 hero starts\nwrote /tmp/rh8_shots/ui_map.png (1280x720)'
-  --ui team      : rc=0 png=1893488B stderr='Sherwood: level sherwood mode 0x1, backdrop /home/max/Projects/RobinHood/game/DATA/Levels/Day/Sherwood.map (1920x1088), 109 sprites, 50 hero starts\nwrote /tmp/rh8_shots/ui_team.png (1280x720)'
+  --ui map       : rc=0 png=1970906B stderr='Sherwood: level sherwood mode 0x1, backdrop ./game/DATA/Levels/Day/Sherwood.map (1920x1088), 109 sprites, 50 hero starts\nwrote /tmp/rh8_shots/ui_map.png (1280x720)'
+  --ui team      : rc=0 png=1893488B stderr='Sherwood: level sherwood mode 0x1, backdrop ./game/DATA/Levels/Day/Sherwood.map (1920x1088), 109 sprites, 50 hero starts\nwrote /tmp/rh8_shots/ui_team.png (1280x720)'
 
 === UI screens (H01_Lin_VL) ===
-  --ui briefing  : rc=0 png=1873193B stderr='H01_Lin_VL: level lincoln mode 0x1, backdrop /home/max/Projects/RobinHood/game/DATA/Levels/Day/Lincoln.map (2944x2176), 124 sprites, 1 hero starts\nscript @0.04s: ObjectiveAdded { text: 0, primary: true }\nscript @0.04s: Popup { text: 0 }\nwrote /tmp/rh8_shots/ui_h01_briefing.png (1280x720)'
-  --ui hud       : rc=0 png=1909495B stderr='H01_Lin_VL: level lincoln mode 0x1, backdrop /home/max/Projects/RobinHood/game/DATA/Levels/Day/Lincoln.map (2944x2176), 124 sprites, 1 hero starts\nscript @0.04s: ObjectiveAdded { text: 0, primary: true }\nscript @0.04s: Popup { text: 0 }\nwrote /tmp/rh8_shots/ui_h01_hud.png (1280x720)'
-  --ui pause     : rc=0 png=2087283B stderr='H01_Lin_VL: level lincoln mode 0x1, backdrop /home/max/Projects/RobinHood/game/DATA/Levels/Day/Lincoln.map (2944x2176), 124 sprites, 1 hero starts\nscript @0.04s: ObjectiveAdded { text: 0, primary: true }\nscript @0.04s: Popup { text: 0 }\nwrote /tmp/rh8_shots/ui_h01_pause.png (1280x720)'
-  --ui victory   : rc=0 png=1930992B stderr='H01_Lin_VL: level lincoln mode 0x1, backdrop /home/max/Projects/RobinHood/game/DATA/Levels/Day/Lincoln.map (2944x2176), 124 sprites, 1 hero starts\nscript @0.04s: ObjectiveAdded { text: 0, primary: true }\nscript @0.04s: Popup { text: 0 }\nwrote /tmp/rh8_shots/ui_h01_victory.png (1280x720)'
-  --ui defeat    : rc=0 png=1839064B stderr='H01_Lin_VL: level lincoln mode 0x1, backdrop /home/max/Projects/RobinHood/game/DATA/Levels/Day/Lincoln.map (2944x2176), 124 sprites, 1 hero starts\nscript @0.04s: ObjectiveAdded { text: 0, primary: true }\nscript @0.04s: Popup { text: 0 }\nwrote /tmp/rh8_shots/ui_h01_defeat.png (1280x720)'
+  --ui briefing  : rc=0 png=1873193B stderr='H01_Lin_VL: level lincoln mode 0x1, backdrop ./game/DATA/Levels/Day/Lincoln.map (2944x2176), 124 sprites, 1 hero starts\nscript @0.04s: ObjectiveAdded { text: 0, primary: true }\nscript @0.04s: Popup { text: 0 }\nwrote /tmp/rh8_shots/ui_h01_briefing.png (1280x720)'
+  --ui hud       : rc=0 png=1909495B stderr='H01_Lin_VL: level lincoln mode 0x1, backdrop ./game/DATA/Levels/Day/Lincoln.map (2944x2176), 124 sprites, 1 hero starts\nscript @0.04s: ObjectiveAdded { text: 0, primary: true }\nscript @0.04s: Popup { text: 0 }\nwrote /tmp/rh8_shots/ui_h01_hud.png (1280x720)'
+  --ui pause     : rc=0 png=2087283B stderr='H01_Lin_VL: level lincoln mode 0x1, backdrop ./game/DATA/Levels/Day/Lincoln.map (2944x2176), 124 sprites, 1 hero starts\nscript @0.04s: ObjectiveAdded { text: 0, primary: true }\nscript @0.04s: Popup { text: 0 }\nwrote /tmp/rh8_shots/ui_h01_pause.png (1280x720)'
+  --ui victory   : rc=0 png=1930992B stderr='H01_Lin_VL: level lincoln mode 0x1, backdrop ./game/DATA/Levels/Day/Lincoln.map (2944x2176), 124 sprites, 1 hero starts\nscript @0.04s: ObjectiveAdded { text: 0, primary: true }\nscript @0.04s: Popup { text: 0 }\nwrote /tmp/rh8_shots/ui_h01_victory.png (1280x720)'
+  --ui defeat    : rc=0 png=1839064B stderr='H01_Lin_VL: level lincoln mode 0x1, backdrop ./game/DATA/Levels/Day/Lincoln.map (2944x2176), 124 sprites, 1 hero starts\nscript @0.04s: ObjectiveAdded { text: 0, primary: true }\nscript @0.04s: Popup { text: 0 }\nwrote /tmp/rh8_shots/ui_h01_defeat.png (1280x720)'
 
 === All missions (--skip-briefing --time 5) ===
   Emb01_FoA_EC    : OK rc=0 png=2298767B lines=4 warns=2

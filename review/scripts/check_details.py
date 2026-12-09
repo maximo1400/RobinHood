@@ -3,7 +3,7 @@
 import struct
 from pathlib import Path
 
-GAME = Path("/home/max/Projects/RobinHood/game")
+GAME = (Path(__file__).resolve().parents[2] / "game")
 DATA = GAME / "DATA"
 
 
@@ -92,7 +92,7 @@ def inspect_font_overlaps():
 def inspect_level_res_unref():
     print("\n=== Level.res unreferenced entries ===")
     import sys
-    sys.path.insert(0, "/home/max/Projects/RobinHood/tools")
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tools"))
     import rhres
 
     entries = rhres.load_res(GAME / "2047/data/Text/Level.res")

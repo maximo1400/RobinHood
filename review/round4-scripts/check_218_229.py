@@ -2,8 +2,8 @@
 """Check Tac03/Tac21 BOOM vs GULP zones and H03/H07/S05 #218 actors."""
 import sys
 from pathlib import Path
-sys.path.insert(0, "/home/max/Projects/RobinHood/tools")
-sys.path.insert(0, "/home/max/Projects/RobinHood/review/round4-scripts")
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tools"))
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "review/round4-scripts"))
 import rhlevel
 from check_scripts_runtime import build_world, chunks_dict, LV, RHPS
 

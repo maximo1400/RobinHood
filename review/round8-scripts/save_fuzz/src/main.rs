@@ -44,7 +44,7 @@ fn check_no_panic<F: FnOnce() -> anyhow::Result<T>, T>(label: &str, f: F) -> Opt
 }
 
 fn main() {
-    let gd = GameData::new(Path::new("/home/max/Projects/RobinHood/game")).expect("open game");
+    let gd = GameData::new(Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../../game"))).expect("open game");
     let _bank = SpriteBank::open_game(&gd).expect("bank");
     let mut scene = Scene::load(&gd, "H01_Lin_VL").expect("load H01");
     let mut script = ScriptRuntime::load(&gd, &scene).expect("load script").expect("H01 has script");

@@ -7,7 +7,7 @@ import zlib
 from collections import Counter, defaultdict
 from pathlib import Path
 
-GAME = Path("/home/max/Projects/RobinHood/game")
+GAME = (Path(__file__).resolve().parents[2] / "game")
 DATA = GAME / "DATA"
 LEVELS = DATA / "Levels"
 
