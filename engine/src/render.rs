@@ -13,9 +13,14 @@ use anyhow::{Result, anyhow};
 use sdl3::pixels::{Color, PixelFormat};
 use sdl3::render::{BlendMode, Canvas, FPoint, FRect, RenderTarget, ScaleMode, Texture, TextureCreator};
 use std::collections::{HashMap, VecDeque};
+use std::path::{Path, PathBuf};
+
+mod hd;
 
 /// Backdrops are uploaded in tiles so they fit under GPU texture size limits.
 const TILE: u32 = 1024;
+// HD packs (`hdpack.rs`) are cut on the same grid, tile `i` over tile `i`.
+const _: () = assert!(TILE == crate::hdpack::HD_TILE);
 
 /// View onto the map. `x, y` = map pixel at the top-left of the view.
 #[derive(Debug, Clone, Copy)]
@@ -33,15 +38,17 @@ impl Camera {
 
     /// Keep the view over the map with comfortable overscroll padding so map corners and edges
     /// can be scrolled toward the center of the screen; centre the map when it is smaller than
-    /// the view.
+    /// the view. Zoomed out the padding shrinks with the zoom (35 % of the screen at 1×, 14 % at
+    /// 0.4×) so a far view does not show a wide empty border **[eng]**.
     pub fn clamp(&mut self, map: (u32, u32), view: (u32, u32)) {
         let vw = view.0 as f32 / self.zoom;
         let vh = view.1 as f32 / self.zoom;
+        let pad_share = 0.35 * self.zoom.min(1.0);
         let fit = |pos: f32, map: f32, v: f32| {
             if v >= map {
                 (map - v) / 2.0
             } else {
-                let pad = (v * 0.35).min(map * 0.45);
+                let pad = (v * pad_share).min(map * 0.45);
                 pos.clamp(-pad, map - v + pad)
             }
         };
@@ -61,7 +68,17 @@ impl Camera {
     pub fn center(&self, view: (u32, u32)) -> (f32, f32) {
         (self.x + view.0 as f32 / self.zoom / 2.0, self.y + view.1 as f32 / self.zoom / 2.0)
     }
+
+    /// Scale of screen-space markers (selection rings, overhead titbits, QuickAction icons)
+    /// **[eng]**: they follow the zoom in, but never shrink below [`MARKER_MIN_SCALE`] when
+    /// zoomed out, so they stay readable from afar.
+    pub fn marker_scale(&self) -> f32 {
+        self.zoom.max(MARKER_MIN_SCALE)
+    }
 }
+
+/// Smallest scale of screen-space markers ([`Camera::marker_scale`]) **[eng]**.
+pub const MARKER_MIN_SCALE: f32 = 0.8;
 
 /// Texture filtering and optional CPU pixel-art upscaling mode for backdrops and sprites.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -346,6 +363,12 @@ pub struct SceneRenderer<'tc, C> {
     backdrop: Image565,
     upscale_mode: UpscaleMode,
     tiles: Vec<BackdropTile<'tc>>,
+    /// Backdrop file the scene loaded (finds its HD pack).
+    backdrop_path: PathBuf,
+    /// "HD backgrounds" option [eng]: the loaded pack, if on and one exists for this backdrop.
+    hd: Option<hd::HdBackdrop<'tc>>,
+    /// The option's last requested state (a missing pack is not looked up again until it changes).
+    hd_requested: bool,
     frames: HashMap<FrameKey, FrameTex<'tc>>,
     masked: HashMap<FrameKey, FrameTex<'tc>>,
     info: Vec<SpriteInfo>,
@@ -381,6 +404,9 @@ impl<'tc, C> SceneRenderer<'tc, C> {
             backdrop,
             upscale_mode,
             tiles,
+            backdrop_path: scene.backdrop_path.clone(),
+            hd: None,
+            hd_requested: false,
             frames: HashMap::new(),
             masked: HashMap::new(),
             info: sprite_infos(scene),
@@ -405,10 +431,72 @@ impl<'tc, C> SceneRenderer<'tc, C> {
             return Ok(());
         }
         self.tiles = build_backdrop_tiles(self.creator, &self.backdrop, mode)?;
+        if let Some(hd) = &mut self.hd {
+            hd.set_scale_mode(mode.scale_mode());
+        }
         self.upscale_mode = mode;
         self.frames.clear();
         self.masked.clear();
         Ok(())
+    }
+
+    /// "HD backgrounds" **[eng]**: draw the backdrop from the AI-upscaled pack under `root`
+    /// (`hdpack::default_root()` when `None`) wherever the camera zoom is above 1. Tiles load
+    /// lazily as they come into view; without a pack (or with a stale one) the original stays.
+    /// Returns a one-line status for logs.
+    pub fn set_hd_backgrounds(&mut self, on: bool, root: Option<&Path>) -> String {
+        self.hd_requested = on;
+        if !on {
+            self.hd = None;
+            return "HD backgrounds off".to_string();
+        }
+        if let Some(hd) = &self.hd {
+            return format!("HD backgrounds on ({})", hd.pack.dir.display());
+        }
+        let Some(root) = root.map(Path::to_path_buf).or_else(crate::hdpack::default_root) else {
+            return "HD backgrounds: no pack directory".to_string();
+        };
+        match crate::hdpack::HdPack::open(&root, &self.backdrop_path, self.backdrop.width, self.backdrop.height) {
+            Ok(Some(pack)) => {
+                let msg = format!(
+                    "HD backgrounds: {} ({}/{} tiles, up to {:.0} MB of textures)",
+                    pack.dir.display(),
+                    pack.present(),
+                    pack.tiles.len(),
+                    pack.full_texture_bytes() as f64 / (1024.0 * 1024.0)
+                );
+                self.hd = Some(hd::HdBackdrop::new(pack, hd::max_texture_size(self.creator)));
+                msg
+            }
+            Ok(None) => format!(
+                "HD backgrounds: no pack for {} under {} (build one with rhhdpack)",
+                crate::hdpack::source_key(&self.backdrop_path),
+                root.display()
+            ),
+            Err(e) => format!("HD backgrounds: pack ignored: {e:#}"),
+        }
+    }
+
+    /// Whether an HD pack is loaded for this scene.
+    pub fn hd_active(&self) -> bool {
+        self.hd.is_some()
+    }
+
+    /// The "HD backgrounds" state last passed to [`Self::set_hd_backgrounds`].
+    pub fn hd_requested(&self) -> bool {
+        self.hd_requested
+    }
+
+    /// Load every HD tile now (screenshots, tests); returns the tiles uploaded.
+    pub fn preload_hd(&mut self) -> usize {
+        let Some(hd) = &mut self.hd else { return 0 };
+        (0..hd.pack.tiles.len()).for_each(|i| hd.request(i));
+        hd.poll(self.creator, self.upscale_mode.scale_mode(), 0, true)
+    }
+
+    /// HD tiles uploaded, tiles in the pack and their texture bytes (`None` when HD is off).
+    pub fn hd_stats(&self) -> Option<(usize, usize, u64)> {
+        self.hd.as_ref().map(|h| h.stats())
     }
 
     pub fn cached_frames(&self) -> usize {
@@ -500,13 +588,31 @@ impl<'tc, C> SceneRenderer<'tc, C> {
         let visible = |r: &FRect| r.x < vw as f32 && r.y < vh as f32 && r.x + r.w > 0.0 && r.y + r.h > 0.0;
         canvas.set_draw_color(Color::RGB(0, 0, 0));
         canvas.clear();
-        for tile in &self.tiles {
+        // HD backgrounds [eng]: only magnified views use the 2x pack (at zoom <= 1 the original is
+        // as sharp and minifying the pack would alias). Tiles within half a tile of the view are
+        // requested; up to two decoded tiles are uploaded per frame.
+        let hd_on = cam.zoom > 1.0 && self.hd.is_some();
+        if let Some(hd) = self.hd.as_mut().filter(|_| hd_on) {
+            let m = TILE as f32 / 2.0 * cam.zoom;
+            let near = |r: &FRect| r.x < vw as f32 + m && r.y < vh as f32 + m && r.x + r.w > -m && r.y + r.h > -m;
+            for (i, tile) in self.tiles.iter().enumerate() {
+                if near(&cam.rect(tile.world.x, tile.world.y, tile.world.w, tile.world.h)) {
+                    hd.request(i);
+                }
+            }
+            hd.poll(self.creator, self.upscale_mode.scale_mode(), 2, false);
+        }
+        for (i, tile) in self.tiles.iter().enumerate() {
             let r = tile.world;
             let p0 = cam.to_screen(r.x, r.y);
             let p1 = cam.to_screen(r.x + r.w, r.y + r.h);
             let dst = FRect::new(p0.x, p0.y, p1.x - p0.x, p1.y - p0.y);
             if visible(&dst) {
-                canvas.copy(&tile.tex, Some(tile.src), dst).map_err(|e| anyhow!("{e}"))?;
+                let (tex, src) = match self.hd.as_ref().filter(|_| hd_on).and_then(|h| h.tile(i)) {
+                    Some((t, src)) => (t, src),
+                    None => (&tile.tex, tile.src),
+                };
+                canvas.copy(tex, Some(src), dst).map_err(|e| anyhow!("{e}"))?;
             }
         }
         if self.masked.len() > MASKED_CACHE_LIMIT {
@@ -694,9 +800,13 @@ fn draw_overhead_titbit<T: RenderTarget<Context = C>, C>(
     }
     let k = ((tick / KO_STAR_FRAME_TICKS) as usize + i) % frames.len();
     let img = &frames[k];
-    let (w, h) = (img.width as f32 * cam.zoom, img.height as f32 * cam.zoom);
+    // Readable when zoomed out [eng]: the stars keep at least `MARKER_MIN_SCALE` of their size,
+    // and so does their lift above the head.
+    let ms = cam.marker_scale();
+    let (w, h) = (img.width as f32 * ms, img.height as f32 * ms);
     // `FUN_005c3fc0` cases 1/2: centre (half the frame, `0.5`) on (x, y − z − 10) of the head point.
-    let c = cam.to_screen(head.0, head.1 - TITBIT_ABOVE_HEAD);
+    let c = cam.to_screen(head.0, head.1);
+    let c = FPoint::new(c.x, c.y - TITBIT_ABOVE_HEAD * ms);
     let dst = FRect::new(c.x - w * 0.5, c.y - h * 0.5, w, h);
     if dst.x > vw || dst.y > vh || dst.x + dst.w < 0.0 || dst.y + dst.h < 0.0 {
         return Ok(());
@@ -1301,6 +1411,23 @@ mod tests {
         small.clamp((800, 600), (1024, 768));
         assert!((small.x - (-112.0)).abs() < 1e-3);
         assert!((small.y - (-84.0)).abs() < 1e-3);
+    }
+
+    /// Far zoom [eng]: the overscroll padding shrinks with the zoom (same share of the map view
+    /// times the zoom), and a level that fits is centred and cannot be scrolled.
+    #[test]
+    fn camera_clamp_padding_shrinks_when_zoomed_out() {
+        // 1000x800 window at 0.5: the view covers 2000x1600 map pixels of a 4000x3000 map.
+        let mut cam = Camera { x: -5000.0, y: -5000.0, zoom: 0.5 };
+        cam.clamp((4000, 3000), (1000, 800));
+        assert!((cam.x - (-2000.0 * 0.35 * 0.5)).abs() < 1e-3, "got {}", cam.x);
+        assert!((cam.y - (-1600.0 * 0.35 * 0.5)).abs() < 1e-3, "got {}", cam.y);
+        // The whole 1500x1000 level fits at 0.5: centred whatever the scroll.
+        for x in [-3000.0, 0.0, 3000.0] {
+            let mut c = Camera { x, y: x, zoom: 0.5 };
+            c.clamp((1500, 1000), (1000, 800));
+            assert!((c.x - (-250.0)).abs() < 1e-3 && (c.y - (-300.0)).abs() < 1e-3, "{c:?}");
+        }
     }
 
     #[test]

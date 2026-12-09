@@ -49,6 +49,29 @@ cargo run --release -- H01_Lin_VL      # play a mission in a window
 
 Controls and command-line options: [`engine/README.md`](engine/README.md).
 
+### Optional: HD backgrounds
+
+Options → *HD backgrounds* draws the level backdrops from a 2× AI-upscaled copy when you zoom in
+(characters and sprites stay original). The copy is built on your machine, from your own game data, with an
+upscaler you download yourself; nothing upscaled ships with this project.
+
+1. Download Real-ESRGAN ncnn-vulkan (`realesrgan-ncnn-vulkan-*-ubuntu|windows|macos.zip` from
+   <https://github.com/xinntao/Real-ESRGAN/releases>) and unpack it anywhere. It needs a Vulkan GPU.
+2. Build the packs:
+
+   ```sh
+   cd engine
+   cargo run --release --bin rhhdpack -- --all --upscaler /path/to/realesrgan-ncnn-vulkan
+   cargo run --release --bin rhhdpack -- --levels H01_Lin_VL,Sherwood --upscaler ...   # just some levels
+   cargo run --release --bin rhhdpack -- --list                                        # what is built
+   ```
+
+   Packs go to `~/.local/share/robinhood-rs/hd/` (or `--out DIR` / `$RH_HD_DIR`); the upscaler can also come
+   from `$RH_UPSCALER` or `PATH`. All 20 backdrops take about 2.5–3 hours on an integrated Intel Iris Xe and
+   about 770 MB of disk. The build is resumable: run it again to finish or update (packs made from a
+   different version of a game file are rebuilt).
+3. Turn on Options → *HD backgrounds*. Levels without a pack keep the original backdrop.
+
 ## Layout
 
 | Path | What |

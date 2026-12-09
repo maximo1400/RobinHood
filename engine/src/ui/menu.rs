@@ -77,6 +77,67 @@ pub enum KeySet {
     UserDefined,
 }
 
+/// Size of the HUD and menus **[eng]** (Options → "UI size"). `Auto` enlarges them on tall
+/// windows, where the original's 800×600-era layout gets small: 1.5× from 1000 px of height,
+/// 2× from 1300 px ([`UiScale::factor`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum UiScale {
+    #[default]
+    Auto,
+    X1,
+    X1_5,
+    X2,
+}
+
+impl UiScale {
+    pub const ALL: [UiScale; 4] = [UiScale::Auto, UiScale::X1, UiScale::X1_5, UiScale::X2];
+
+    /// UI magnification for a `view`-sized window: the chosen size, but never so large that the
+    /// logical UI screen drops under the 800×600 layout minimum.
+    pub fn factor(self, view: (u32, u32)) -> f32 {
+        let want: f32 = match self {
+            UiScale::Auto if view.1 >= 1300 => 2.0,
+            UiScale::Auto if view.1 >= 1000 => 1.5,
+            UiScale::Auto | UiScale::X1 => 1.0,
+            UiScale::X1_5 => 1.5,
+            UiScale::X2 => 2.0,
+        };
+        let room = (view.0 as f32 / 800.0).min(view.1 as f32 / 600.0).max(1.0);
+        // Keep to the steps 1, 1.5, 2 (fractional steps between blur the pixel art for nothing).
+        let fits = if room >= 2.0 { 2.0 } else if room >= 1.5 { 1.5 } else { 1.0 };
+        want.min(fits)
+    }
+
+    /// The next size (the Options button cycles).
+    pub fn next(self) -> UiScale {
+        let i = Self::ALL.iter().position(|&u| u == self).unwrap_or(0);
+        Self::ALL[(i + 1) % Self::ALL.len()]
+    }
+
+    /// `settings.toml` value.
+    pub fn config_str(self) -> &'static str {
+        match self {
+            UiScale::Auto => "auto",
+            UiScale::X1 => "1",
+            UiScale::X1_5 => "1.5",
+            UiScale::X2 => "2",
+        }
+    }
+
+    pub fn from_config_str(s: &str) -> Option<UiScale> {
+        Self::ALL.into_iter().find(|u| u.config_str() == s)
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            UiScale::Auto => "UI size: auto",
+            UiScale::X1 => "UI size: 1x",
+            UiScale::X1_5 => "UI size: 1.5x",
+            UiScale::X2 => "UI size: 2x",
+        }
+    }
+}
+
 /// Default PC comments frequency notch (`0..=9`, `Game.exe` `RHSoundConfig::ctor` `0x5b2138`) **[obs]**.
 pub const DEFAULT_COMMENTS_FREQUENCY: u8 = 5;
 /// Maximum PC comments frequency notch (`Game.exe` `RHMenuSound` `0x542d1b`, 10 steps `0..=9`) **[obs]**.
@@ -97,8 +158,10 @@ const OPT_H: i32 = 568;
 const OPT_SLIDER_Y: i32 = 90;
 const OPT_SLIDER_STEP: i32 = 26;
 const OPT_GFX_Y: i32 = 236;
-const OPT_TOGGLE_Y: i32 = 262;
-const OPT_TOGGLE_STEP: i32 = 32;
+/// Graphics toggles: two columns of [`OPT_TOGGLE_ROWS`] (4 rows since "HD backgrounds" [eng]).
+const OPT_TOGGLE_Y: i32 = 256;
+const OPT_TOGGLE_STEP: i32 = 28;
+const OPT_TOGGLE_ROWS: i32 = 4;
 const OPT_TOGGLE_X0: i32 = 40;
 const OPT_TOGGLE_COL_W: i32 = 220;
 const OPT_DIFF_Y: i32 = 372;
@@ -131,6 +194,12 @@ pub struct MenuSettings {
     pub key_set: KeySet,
     /// User-defined 28-slot DirectInput scan codes (`RHPlayerProfile+0x3c`, `0` = unbound) **[obs]**.
     pub custom_keys: [u16; NUM_ACTIVE_KEYS],
+    /// Zoom out to 0.4× (default) instead of the classic 0.75× limit **[eng]**.
+    pub wide_zoom: bool,
+    /// HUD and menu size **[eng]**.
+    pub ui_scale: UiScale,
+    /// Draw level backdrops from the player's AI-upscaled pack (`rhhdpack`) when zoomed in **[eng]**.
+    pub hd_backgrounds: bool,
 }
 
 impl MenuSettings {
@@ -157,6 +226,9 @@ impl Default for MenuSettings {
             difficulty: Difficulty::Medium,
             key_set: KeySet::Wasd,
             custom_keys: [0; NUM_ACTIVE_KEYS],
+            wide_zoom: true,
+            ui_scale: UiScale::Auto,
+            hd_backgrounds: false,
         }
     }
 }
@@ -192,6 +264,8 @@ enum BtnAction {
     SetDifficulty(Difficulty),
     OpenCheats,
     CloseCheats,
+    CycleUiScale,
+    ToggleWideZoom,
     RunCheat(crate::ui::console::Cheat),
     SetKeySet(KeySet),
     StartSelectedMission,
@@ -253,6 +327,7 @@ enum ToggleId {
     EffectAnimations,
     DisplayOutlines,
     AutoContinueMelee,
+    HdBackgrounds,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -667,6 +742,7 @@ impl Menu {
                                 self.settings.auto_continue_melee =
                                     !self.settings.auto_continue_melee
                             }
+                            ToggleId::HdBackgrounds => self.settings.hd_backgrounds = !self.settings.hd_backgrounds,
                         }
                         play_sfx(&mut audio, SFX_CLICK);
                         Some(UiAction::UpdateSettings(self.settings))
@@ -1073,6 +1149,16 @@ impl Menu {
                 play_sfx(&mut audio, SFX_CONFIRM);
                 self.open(MenuScreen::Cheats);
                 None
+            }
+            BtnAction::CycleUiScale => {
+                play_sfx(&mut audio, SFX_CLICK);
+                self.settings.ui_scale = self.settings.ui_scale.next();
+                Some(UiAction::UpdateSettings(self.settings))
+            }
+            BtnAction::ToggleWideZoom => {
+                play_sfx(&mut audio, SFX_CLICK);
+                self.settings.wide_zoom = !self.settings.wide_zoom;
+                Some(UiAction::UpdateSettings(self.settings))
             }
             BtnAction::CloseCheats => {
                 play_sfx(&mut audio, SFX_CONFIRM);
@@ -1515,23 +1601,24 @@ impl Menu {
                     });
                 }
 
-                // Graphics toggles: two columns of three rows (the original scroll is 568 px tall,
-                // which a single column of six no longer fits next to the 800x600 minimum) [eng].
+                // Graphics toggles: two columns of four rows (the original scroll is 568 px tall,
+                // which a single column of seven no longer fits next to the 800x600 minimum) [eng].
                 let toggle_defs = [
                     (ToggleId::TransparentShadows, self.label_or(sys, 48, "Transparent shadows"), self.settings.transparent_shadows),
                     (ToggleId::AlphaFov, self.label_or(sys, 47, "Alpha field of vision"), self.settings.alpha_fov),
                     (ToggleId::DisplayOutlines, self.label_or(sys, 168, "Display outlines"), self.settings.display_outlines),
+                    (ToggleId::HdBackgrounds, "HD backgrounds".to_string(), self.settings.hd_backgrounds),
                     (ToggleId::BackgroundAnimations, self.label_or(sys, 50, "Background animations"), self.settings.background_animations),
                     (ToggleId::EffectAnimations, self.label_or(sys, 49, "Effect animations"), self.settings.effect_animations),
                     (ToggleId::AutoContinueMelee, "Auto-continue melee".to_string(), self.settings.auto_continue_melee),
                 ];
                 for (i, (id, label, checked)) in toggle_defs.into_iter().enumerate() {
-                    let (col, row) = (i as i32 / 3, i as i32 % 3);
+                    let (col, row) = (i as i32 / OPT_TOGGLE_ROWS, i as i32 % OPT_TOGGLE_ROWS);
                     let col_x = px + OPT_TOGGLE_X0 + col * OPT_TOGGLE_COL_W;
                     toggles.push(ToggleSpec {
                         id,
                         label,
-                        rect: RectI::new(col_x + OPT_TOGGLE_COL_W - 50, py + OPT_TOGGLE_Y + row * OPT_TOGGLE_STEP, 44, 30),
+                        rect: RectI::new(col_x + OPT_TOGGLE_COL_W - 50, py + OPT_TOGGLE_Y + row * OPT_TOGGLE_STEP, 44, OPT_TOGGLE_STEP),
                         checked,
                     });
                 }
@@ -1556,9 +1643,24 @@ impl Menu {
                     });
                 }
 
-                // Cheats [eng]: the codes of the F11 console as buttons, while a mission runs.
+                // UI size and zoom range [eng], then Cheats [eng]: the codes of the F11 console
+                // as buttons, while a mission runs. Same columns as the difficulty row.
                 buttons.push(BtnSpec {
-                    rect: RectI::new(px + 460 - 182, py + OPT_CHEATS_Y, 182, 34),
+                    rect: RectI::new(dx0, py + OPT_CHEATS_Y, dbw, 34),
+                    label: self.settings.ui_scale.label().to_string(),
+                    action: BtnAction::CycleUiScale,
+                    enabled: true,
+                    selected: false,
+                });
+                buttons.push(BtnSpec {
+                    rect: RectI::new(dx0 + dbw + 10, py + OPT_CHEATS_Y, dbw, 34),
+                    label: if self.settings.wide_zoom { "Zoom: far" } else { "Zoom: classic" }.to_string(),
+                    action: BtnAction::ToggleWideZoom,
+                    enabled: true,
+                    selected: false,
+                });
+                buttons.push(BtnSpec {
+                    rect: RectI::new(dx0 + 2 * (dbw + 10), py + OPT_CHEATS_Y, dbw, 34),
                     label: "Cheats...".to_string(),
                     action: BtnAction::OpenCheats,
                     enabled: self.return_screen == MenuScreen::Pause,
@@ -2237,6 +2339,8 @@ impl Menu {
                 return match b.action {
                     BtnAction::SetDifficulty(d) => Some(OptionHelp::Difficulty(d)),
                     BtnAction::OpenCheats => Some(OptionHelp::Cheats),
+                    BtnAction::CycleUiScale => Some(OptionHelp::UiScale),
+                    BtnAction::ToggleWideZoom => Some(OptionHelp::WideZoom),
                     BtnAction::SetKeySet(k) => Some(OptionHelp::Keys(k)),
                     BtnAction::OpenShortcuts => Some(OptionHelp::Keys(KeySet::UserDefined)),
                     _ => None,
@@ -2331,9 +2435,6 @@ impl Menu {
                 WidgetState::Normal
             };
             let _ = tex.draw_rdo(canvas, sys, RDO_WAX, tg.checked, state, (tg.rect.x, tg.rect.y - 6))?;
-        }
-        if let Some(lf) = label_font {
-            tr.draw_line(canvas, lf, "Cheats", px + 60, py + OPT_CHEATS_Y + 8)?;
         }
 
         self.draw_buttons(canvas, tex, tr, sys, &layout.buttons)?;
@@ -3224,12 +3325,21 @@ fn option_help(target: OptionHelp) -> &'static str {
         OptionHelp::Toggle(ToggleId::AutoContinueMelee) => {
             "After a sword blow, your hero keeps fighting the same enemy until you order otherwise."
         }
+        OptionHelp::Toggle(ToggleId::HdBackgrounds) => {
+            "Sharper backgrounds when zoomed in, from an upscaled pack you build with rhhdpack (see README)."
+        }
         OptionHelp::Difficulty(Difficulty::Easy) => {
             "Easy: more of the spared soldiers join your band after a victory."
         }
         OptionHelp::Difficulty(Difficulty::Medium) => "Medium: the normal campaign balance.",
         OptionHelp::Difficulty(Difficulty::Hard) => {
             "Hard: every soldier you kill costs you more recruits after a victory."
+        }
+        OptionHelp::UiScale => {
+            "Size of the HUD and menus. Auto enlarges them on big screens (1.5x from 1080p, 2x from 1440p)."
+        }
+        OptionHelp::WideZoom => {
+            "Far: zoom out to 0.4x (mouse wheel, +/-). Classic: stop at 0.75x like before. 0 resets the zoom."
         }
         OptionHelp::Cheats => {
             "Every cheat code as a button (only during a mission). The F11 console still works."
@@ -3260,6 +3370,8 @@ enum OptionHelp {
     Toggle(ToggleId),
     Difficulty(Difficulty),
     Cheats,
+    UiScale,
+    WideZoom,
     Keys(KeySet),
     Volume,
     CommentsVolume,
@@ -3440,6 +3552,26 @@ mod tests {
     use crate::gamedata::test_game_data;
     use crate::save::SaveHeader;
 
+    /// UI size [eng]: auto grows with the window height in 1 / 1.5 / 2 steps, and no choice
+    /// shrinks the logical UI screen under the 800x600 layout minimum.
+    #[test]
+    fn ui_scale_factor_steps_and_respects_the_layout_minimum() {
+        assert_eq!(UiScale::Auto.factor((1280, 720)), 1.0);
+        assert_eq!(UiScale::Auto.factor((1920, 1080)), 1.5);
+        assert_eq!(UiScale::Auto.factor((2560, 1440)), 2.0);
+        assert_eq!(UiScale::X2.factor((1280, 720)), 1.0, "640x360 logical would be under 800x600");
+        assert_eq!(UiScale::X2.factor((1920, 1080)), 1.5);
+        assert_eq!(UiScale::X1.factor((3840, 2160)), 1.0);
+        for u in UiScale::ALL {
+            assert_eq!(UiScale::from_config_str(u.config_str()), Some(u));
+            for view in [(800, 600), (1366, 768), (1920, 1200), (3840, 2160)] {
+                let f = u.factor(view);
+                assert!(view.0 as f32 / f >= 800.0 && view.1 as f32 / f >= 600.0, "{u:?} {view:?}");
+            }
+        }
+        assert_eq!(UiScale::X2.next(), UiScale::Auto);
+    }
+
     fn sample_slot(slot: SaveSlot, occupied: bool) -> SaveSlotInfo {
         SaveSlotInfo {
             slot,
@@ -3522,7 +3654,7 @@ mod tests {
         menu.open(MenuScreen::Options);
         let l = menu.layout(&sys);
         assert_eq!(l.sliders.len(), 5);
-        assert_eq!(l.toggles.len(), 6);
+        assert_eq!(l.toggles.len(), 7);
         let py = (600 - OPT_H) / 2;
         assert!(py >= 0 && py + OPT_HELP_Y + 30 <= 600);
         let rects: Vec<RectI> = l

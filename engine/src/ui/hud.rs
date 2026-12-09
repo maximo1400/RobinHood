@@ -446,7 +446,11 @@ pub struct Hud {
     pub money: i32,
     pub cursor: CursorKind,
     pub draw_cursor: bool,
+    /// Pointer in the HUD's logical coordinates (window pixels divided by [`Self::ui_scale`]).
     pub mouse_pos: (f32, f32),
+    /// UI magnification **[eng]** (`MenuSettings::ui_scale`): the HUD is laid out and hit-tested
+    /// in window pixels divided by this (`UiTextures::with_ui_scale`); map picks multiply back.
+    pub ui_scale: f32,
     last_view: (i32, i32),
     dragging_minimap: bool,
     pressed_btn: Option<HudBtnId>,
@@ -496,6 +500,7 @@ impl Hud {
             cursor: CursorKind::Default,
             draw_cursor: true,
             mouse_pos: (512.0, 384.0),
+            ui_scale: 1.0,
             last_view: (1024, 768),
             dragging_minimap: false,
             pressed_btn: None,
@@ -761,6 +766,7 @@ impl Hud {
             self.cursor = CursorKind::HoverUi;
             return;
         }
+        let (mx, my) = (mx * self.ui_scale, my * self.ui_scale);
         let p = (cam.x + mx / cam.zoom.max(0.01), cam.y + my / cam.zoom.max(0.01));
         self.cursor = crate::game::context_cursor_with_modifier(
             scene, self, selected, armed, p, tick, modifier,
@@ -821,7 +827,8 @@ impl Hud {
     pub fn handle_event(&mut self, event: &Event, sys: &TextSystem) -> Option<UiAction> {
         match *event {
             Event::Window { win_event: sdl3::event::WindowEvent::Resized(w, h), .. } => {
-                self.last_view = (w.max(1), h.max(1));
+                let s = self.ui_scale.max(0.01);
+                self.last_view = (((w as f32 / s).round() as i32).max(1), ((h as f32 / s).round() as i32).max(1));
                 None
             }
             Event::KeyDown { keycode: Some(Keycode::Escape), repeat: false, .. } => {
@@ -1106,7 +1113,9 @@ impl Hud {
         canvas.set_blend_mode(BlendMode::Blend);
         for m in quick.markers(scene, selected, self.quick_preview(), tick) {
             let Some(img) = frames.get(m.icon as usize) else { continue };
-            let (w, h) = (img.width as f32 * cam.zoom, img.height as f32 * cam.zoom);
+            // Never smaller than `MARKER_MIN_SCALE` when zoomed out [eng] (`Camera::marker_scale`).
+            let ms = cam.marker_scale();
+            let (w, h) = (img.width as f32 * ms, img.height as f32 * ms);
             let (x, y) = match m.anchor {
                 MarkerAnchor::Point(x, y) => {
                     let p = cam.to_screen(x, y);
@@ -1114,15 +1123,15 @@ impl Hud {
                 }
                 MarkerAnchor::Sprite(i) => {
                     let f = scene.feet_of(i);
-                    let p = cam.to_screen(f.0, f.1 - MARKER_ABOVE_FEET);
-                    (p.x - w * 0.5, p.y - h)
+                    let p = cam.to_screen(f.0, f.1);
+                    (p.x - w * 0.5, p.y - MARKER_ABOVE_FEET * ms - h)
                 }
             };
             if x > vw as f32 || y > vh as f32 || x + w < 0.0 || y + h < 0.0 {
                 continue;
             }
             if m.shadow {
-                let dx = MARKER_SHADOW_DX * cam.zoom;
+                let dx = MARKER_SHADOW_DX * ms;
                 tex.draw_res_rect(canvas, PICC_QUICK_ICONS, m.icon as u8, img, None, FRect::new(x + dx, y, w, h))?;
             }
             tex.draw_res_rect(canvas, PICC_QUICK_ICONS, m.icon as u8, img, None, FRect::new(x, y, w, h))?;
@@ -1624,8 +1633,9 @@ impl Hud {
         }
 
         // Camera viewport rectangle
-        let view_w = (vw as f32 / cam.zoom.max(0.01)) * sx;
-        let view_h = (vh as f32 / cam.zoom.max(0.01)) * sy;
+        // The map view covers the whole window, `ui_scale` times the HUD's logical view.
+        let view_w = (vw as f32 * self.ui_scale / cam.zoom.max(0.01)) * sx;
+        let view_h = (vh as f32 * self.ui_scale / cam.zoom.max(0.01)) * sy;
         let rx0 = (inner.x as f32 + cam.x * sx).clamp(inner.x as f32, (inner.x + inner.w - 2) as f32);
         let ry0 = (inner.y as f32 + cam.y * sy).clamp(inner.y as f32, (inner.y + inner.h - 2) as f32);
         let rx1 = (inner.x as f32 + cam.x * sx + view_w).clamp(rx0 + 2.0, (inner.x + inner.w) as f32);

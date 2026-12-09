@@ -12,6 +12,7 @@ pub mod climb;
 pub mod formats;
 pub mod game;
 pub mod gamedata;
+pub mod hdpack;
 pub mod input;
 pub mod nav;
 pub mod occlusion;

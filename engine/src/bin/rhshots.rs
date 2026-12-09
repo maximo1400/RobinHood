@@ -1,6 +1,7 @@
 //! Before/after screenshots for the FACE occlusion, tint and shadow work (`notes/rendering.md`).
 //!
-//! `rhshots OUT_DIR MISSION[@X,Y]... [--data DIR] [--zoom Z] [--size WxH] [--time S]` (`@X,Y` = view centre)
+//! `rhshots OUT_DIR MISSION[@X,Y]... [--data DIR] [--zoom Z] [--size WxH] [--time S] [--hd PACK_ROOT]`
+//! (`@X,Y` = view centre; `--hd` also writes `<mission>_hd.png` with the HD backgrounds pack).
 //!
 //! For each mission it finds the character whose sprite loses the most pixels to FACE masks,
 //! centres the view on it and writes `<mission>_before.png` (occlusion, tint and shadow blend off,
@@ -22,12 +23,14 @@ fn main() -> Result<()> {
     let mut args = std::env::args().skip(1);
     let (mut data, mut zoom, mut size, mut time) = (PathBuf::from("../game"), 2.0f32, (960u32, 600u32), 1.3f64);
     let mut pos = Vec::new();
+    let mut hd: Option<PathBuf> = None;
     while let Some(a) = args.next() {
         let mut val = || args.next().context("missing value");
         match a.as_str() {
             "--data" => data = val()?.into(),
             "--zoom" => zoom = val()?.parse()?,
             "--time" => time = val()?.parse()?,
+            "--hd" => hd = Some(val()?.into()),
             "--size" => {
                 let v = val()?;
                 let (w, h) = v.split_once('x').context("--size WxH")?;
@@ -37,7 +40,7 @@ fn main() -> Result<()> {
         }
     }
     if pos.len() < 2 {
-        bail!("usage: rhshots OUT_DIR MISSION... [--data DIR] [--zoom Z] [--size WxH] [--time S]");
+        bail!("usage: rhshots OUT_DIR MISSION... [--data DIR] [--zoom Z] [--size WxH] [--time S] [--hd PACK_ROOT]");
     }
     let out = PathBuf::from(pos.remove(0));
     std::fs::create_dir_all(&out)?;
@@ -105,7 +108,11 @@ fn main() -> Result<()> {
             chars.len()
         );
         let cam = Camera::centered_on(focus, size, zoom);
-        for (suffix, on, outline) in [("before", false, false), ("after", true, false), ("outline", true, true)] {
+        let mut variants = vec![("before", false, false), ("after", true, false), ("outline", true, true)];
+        if hd.is_some() {
+            variants.push(("hd", true, false));
+        }
+        for (suffix, on, outline) in variants {
             let surface = Surface::new(size.0, size.1, PixelFormat::RGBA32)?;
             let mut canvas = Canvas::from_surface(surface)?;
             let creator = canvas.texture_creator();
@@ -113,6 +120,14 @@ fn main() -> Result<()> {
             r.occlusion = on;
             r.lighting = on;
             r.outlines = outline;
+            if suffix == "hd" {
+                eprintln!("  {}", r.set_hd_backgrounds(true, hd.as_deref()));
+                let t = std::time::Instant::now();
+                let n = r.preload_hd();
+                if let Some((up, all, bytes)) = r.hd_stats() {
+                    eprintln!("  HD: {n} tiles loaded in {:.2} s ({up}/{all}, {:.0} MB of textures)", t.elapsed().as_secs_f64(), bytes as f64 / 1048576.0);
+                }
+            }
             r.draw(&mut canvas, &scene, &cam, tick, DrawOptions::default())?;
             let shot = canvas.read_pixels(None)?.convert_format(PixelFormat::RGBA32)?;
             write_png(&out.join(match at { Some((x, y)) => format!("{m}_{x}_{y}_{suffix}.png"), None => format!("{m}_{suffix}.png") }), &shot)?;

@@ -9,7 +9,7 @@ Confidence tags: **[obs]** observed in `Game.exe` disassembly / strings, **[data
 ## 1. Walk-Area Corner Graph (`STAT`, `engine/src/nav.rs`)
 
 ### Geometry & Corner Expansion **[obs]**
-- **`FUN_00558670` (`STAT` loader / graph builder)**: parses per-layer walk areas and their hole polygons (indexed flat as `level+0x4064`, see [notes/levels.md](/home/max/Projects/RobinHood/notes/levels.md)), corner nodes with one quadrant mask per character size class, and **directed** edges between corners of the **same walk area**.
+- **`FUN_00558670` (`STAT` loader / graph builder)**: parses per-layer walk areas and their hole polygons (indexed flat as `level+0x4064`, see [notes/levels.md](../notes/levels.md)), corner nodes with one quadrant mask per character size class, and **directed** edges between corners of the **same walk area**.
   - Edge records store corner-to-corner cost (Euclidean distance) and an extra record specifying which quadrant is active at each endpoint.
 - **`FUN_00553d20` (quadrant offset expansion)**: converts each active `(corner, quadrant)` into a waypoint inside free walkable space by offsetting the corner by the size-class box (`DEFAULT_BOX = (6.0, 4.0)` for size class `0`, `DAT_006c0db8`):
   - Mask bits: `1 = (-dx, -dy)`, `2 = (+dx, -dy)`, `4 = (+dx, +dy)`, `8 = (-dx, +dy)`.
@@ -17,14 +17,14 @@ Confidence tags: **[obs]** observed in `Game.exe` disassembly / strings, **[data
   - Note on shipped `STAT` edge data **[data]**: the two endpoint quadrant masks encoded in `STAT` edge extra records require swapped `(from, to)` pairing on free-space checks (`engine/src/nav.rs:957`); verified across all 9 `.rhp` levels, **`0 / 31,094`** directed adjacency entries fail swept-box clearance with `half = (5.0, 3.0)` when switchable holes are treated as passable.
 
 ### Swept-Box Visibility & Search **[obs]**
-- **`FUN_00556990` (segment clearance / box sweep)**: a straight segment `a -> b` is clear if a box of half-extents `(size.0 - 1.0, size.1 - 1.0)` = `(5.0, 3.0)` swept from `a` to `b` does not cross the walk-area outer boundary or any active hole polygon. Spatial queries bucket polygon boundary segments into `64 × 64` px grid cells (`0x42800000 = 64.0f` at `0x556b85`, `EdgeGrid` in [engine/src/nav.rs:101](/home/max/Projects/RobinHood/engine/src/nav.rs#L101)).
+- **`FUN_00556990` (segment clearance / box sweep)**: a straight segment `a -> b` is clear if a box of half-extents `(size.0 - 1.0, size.1 - 1.0)` = `(5.0, 3.0)` swept from `a` to `b` does not cross the walk-area outer boundary or any active hole polygon. Spatial queries bucket polygon boundary segments into `64 × 64` px grid cells (`0x42800000 = 64.0f` at `0x556b85`, `EdgeGrid` in [engine/src/nav.rs:101](../engine/src/nav.rs#L101)).
 - **`FUN_005547c0` & `FUN_00556490` (in-area A* & string pulling)**:
   1. Direct segment check (`segment_free(from, to, half)` first).
   2. Otherwise A* over the precomputed corner-waypoint graph, connecting `from` and `to` to all waypoints visible via `segment_free`.
   3. **String pulling**: intermediate path points whose predecessor and successor have mutual line-of-sight (`segment_free`) are pruned, followed by endpoint snapping (`nearest_free` radii `16` for start, `24` for goal in `NavMesh::find_path`).
 
 ### Inter-Area Links **[obs] / [inf]**
-`STAT` contains **no edges between distinct walk areas** **[obs]**. In `Game.exe`, doors and lifts are traversed via chained actor orders (`FUN_00467a50`, `"P:\Robin Hood\RHelementactor.cpp"`, `"VERBOTEN: Dead man walking !"` at `0x467d28`) **[obs]**. The engine models four inter-area link types in [engine/src/nav.rs:36-47](/home/max/Projects/RobinHood/engine/src/nav.rs#L36-L47) **[inf]**:
+`STAT` contains **no edges between distinct walk areas** **[obs]**. In `Game.exe`, doors and lifts are traversed via chained actor orders (`FUN_00467a50`, `"P:\Robin Hood\RHelementactor.cpp"`, `"VERBOTEN: Dead man walking !"` at `0x467d28`) **[obs]**. The engine models four inter-area link types in [engine/src/nav.rs:36-47](../engine/src/nav.rs#L36-L47) **[inf]**:
 1. **`Door` (`FARM` outside doors/gates)**: links two outdoor walk areas across `FARM` door records (`(x, y, area, layer)`, types `0`, `3`, `7`). Bidirectional.
 2. **`BuildingDoor` (doors of `FARM` building records)** — corrected in round 41 (round 40 review H1):
    - **The building is a node of the route graph [bin].** `FUN_004ebc80` creates a building object for every FARM record with kind != 0 (`FUN_0057e4d0`, `+0x30 = 0x2003`, bit 13 = building) and appends it to the building list (`GetBuilding`); its loader `FUN_0057e710` reads each door with `FUN_0051b2a0(stream, building)`. With a building, `FUN_0051b2a0` stores the building itself as the door's side B (`door+0x10`, `0x51b4e4..0x51b51e`; side-B layer `+0x16` = layer count − 1); the stored side-B (area, layer) only picks the door polygon's draw layer (`0x51b4ad..0x51b4c7`). Side A (`+0xc`) is the stored area. `FUN_0057d760` adds the door to the side-A area (`0x51b42e`) and to the building (`0x51b521`).
@@ -49,7 +49,7 @@ Confidence tags: **[obs]** observed in `Game.exe` disassembly / strings, **[data
 
 ## 2. Per-Level `STAT` & Link Statistics (`game/DATA/Levels/*.rhp`) **[data]**
 
-Verified against all 9 `.rhp` files using [nav_audit](/home/max/Projects/RobinHood/review/round4-scripts/nav_audit/src/main.rs) (default box `DEFAULT_BOX = (6, 4)`, swept `half = (5, 3)`):
+Verified against all 9 `.rhp` files using [nav_audit](../review/round4-scripts/nav_audit/src/main.rs) (default box `DEFAULT_BOX = (6, 4)`, swept `half = (5, 3)`):
 
 | Level | Layers | Areas | Flat (`STAT` + holes) | Static holes | Switch holes | Waypoints (free) | Directed adj (blocked half) | Links (oneway) | Link breakdown | SCCs |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---|---:|
@@ -73,14 +73,14 @@ Notes from geometry checks:
 
 - **Move action IDs **[obs]****: `RecordMove` (`0x5740b0`) selects action `6` (walk) or `10` (run). `FUN_005b86b0` → `FUN_005b8050` resolves animation group `table[anim] + facing` (`facing` `0..15`, clockwise from up).
 - **Tick & frame-driven stride **[obs]****: `FUN_005b7820` advances each animation frame for `duration + 1` ticks (at `40 ms` / `25 Hz`). When a frame begins, `FUN_005bdc20` steps the actor along its heading by `|frame.extra| * speed` pixels (`SPEED = 1.0` for heroes **[inf]**).
-- **Turning speed penalty **[obs]****: Verified in `FUN_005b86b0` (`0x5b8ac7..0x5b8ae2`): when current facing (`+0xd8`) differs from desired facing (`+0xda`), step size is multiplied by `0.6f` (`[0x679e40] = 0.6000000238418579`) and clamped up to `0.7f` (`0x3f333333`). [engine/src/orders.rs:142](/home/max/Projects/RobinHood/engine/src/orders.rs#L142) turns `1/16` step per tick toward `dir_from_vector` **[inf]** (exact turn rate in `Game.exe` not yet disassembled).
+- **Turning speed penalty **[obs]****: Verified in `FUN_005b86b0` (`0x5b8ac7..0x5b8ae2`): when current facing (`+0xd8`) differs from desired facing (`+0xda`), step size is multiplied by `0.6f` (`[0x679e40] = 0.6000000238418579`) and clamped up to `0.7f` (`0x3f333333`). [engine/src/orders.rs:142](../engine/src/orders.rs#L142) turns `1/16` step per tick toward `dir_from_vector` **[inf]** (exact turn rate in `Game.exe` not yet disassembled).
 - **Arrival **[obs]****: Order completion (`FUN_00467a50`, state `2`) transitions the actor back to action `0` (idle).
 - **Orders vs camp scripts (round 41)**: a direct order also ends the hero's script sequence steps (`ScriptRuntime::player_ordered`, `notes/script-runtime.md` Sequences). This was the "crowded Sherwood walk orders get dropped" playtest bug. Pathfinding, group targets and click resolution were ruled out: 150 crowd clicks, 4/8/50-hero group orders and a 24-px right-click sweep of the whole camp floor all walked (only the Trainer NPC and the isolated layer-2 area 4 refuse). There is no character-vs-character blocking in the engine **[eng]**.
-- **Group formations **[inf]****: `group_targets(nav, area, target, count)` ([engine/src/orders.rs:210](/home/max/Projects/RobinHood/engine/src/orders.rs#L210)) fans multi-hero selections out onto nearby concentric rings around `target`, accepting points only if `area.point_free(p, nav.half)` and `nav.find_path(area, target, area, p)` succeed (with `16`-px fallback offsets).
+- **Group formations **[inf]****: `group_targets(nav, area, target, count)` ([engine/src/orders.rs:210](../engine/src/orders.rs#L210)) fans multi-hero selections out onto nearby concentric rings around `target`, accepting points only if `area.point_free(p, nav.half)` and `nav.find_path(area, target, area, p)` succeed (with `16`-px fallback offsets).
 
 ---
 
-## 4. Viewer & `keyset1` Controls ([engine/src/main.rs](/home/max/Projects/RobinHood/engine/src/main.rs#L315-L440))
+## 4. Viewer & `keyset1` Controls ([engine/src/main.rs](../engine/src/main.rs#L315-L440))
 
 | Input | Action |
 |---|---|

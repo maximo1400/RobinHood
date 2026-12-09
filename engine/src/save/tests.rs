@@ -50,6 +50,9 @@ fn settings_round_trip() {
         difficulty: Difficulty::Hard,
         key_set: KeySet::UserDefined,
         custom_keys,
+        wide_zoom: false,
+        ui_scale: crate::ui::UiScale::X2,
+        ..MenuSettings::default()
     };
     save_settings_to(&path, &orig).unwrap();
     let loaded = load_settings_from(&path).unwrap();
@@ -58,6 +61,7 @@ fn settings_round_trip() {
     assert!((loaded.dialogue_volume - orig.dialogue_volume).abs() < 1e-4);
     assert!((loaded.comments_volume - orig.comments_volume).abs() < 1e-4);
     assert_eq!(loaded.comments_frequency, orig.comments_frequency);
+    assert_eq!((loaded.wide_zoom, loaded.ui_scale), (orig.wide_zoom, orig.ui_scale));
     assert_eq!(loaded.transparent_shadows, orig.transparent_shadows);
     assert_eq!(loaded.alpha_fov, orig.alpha_fov);
     assert_eq!(loaded.background_animations, orig.background_animations);
@@ -92,7 +96,7 @@ fn settings_round_trip() {
     let mut v5 = v4.clone();
     v5.effect_animations = false;
     let text = encode_settings(&v5);
-    assert!(text.contains(&format!("version = {SETTINGS_VERSION}")) && SETTINGS_VERSION == 6);
+    assert!(text.contains(&format!("version = {SETTINGS_VERSION}")) && SETTINGS_VERSION == 7);
     let back = decode_settings(&text).unwrap();
     assert!(back.background_animations && !back.effect_animations);
 
@@ -103,6 +107,19 @@ fn settings_round_trip() {
         assert!((old.fx_volume - 0.3).abs() < 1e-4, "{mode}");
     }
     assert!(!text.contains("upscale_mode"));
+
+    // v6 -> v7 [eng]: far zoom and UI size; old files get far zoom on and auto size, and the
+    // new keys round-trip.
+    let v6 = decode_settings("version = 6\nwide_zoom = false\nui_scale = \"2\"\n").unwrap();
+    assert!(v6.wide_zoom);
+    assert_eq!(v6.ui_scale, crate::ui::UiScale::Auto);
+    let mut v7 = v6.clone();
+    v7.wide_zoom = false;
+    v7.ui_scale = crate::ui::UiScale::X1_5;
+    let back = decode_settings(&encode_settings(&v7)).unwrap();
+    assert!(!back.wide_zoom);
+    assert_eq!(back.ui_scale, crate::ui::UiScale::X1_5);
+    assert!(decode_settings("version = 7\nui_scale = \"3\"\n").is_err());
 
     // Unsupported future version is rejected.
     assert!(decode_settings("version = 999\n").is_err());

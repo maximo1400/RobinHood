@@ -1669,9 +1669,8 @@ pub fn on_body(scene: &Scene, i: usize, p: (f32, f32), tick: u64) -> bool {
     (p.0 - f.0).abs() <= hw && p.1 >= f.1 - above && p.1 <= f.1 + below
 }
 
-/// Character under map point `p` for the cursor and clicks: the highest [`pick_tier`] among those
-/// whose body covers `p` (a live enemy beats the corpse he stands on), then the front-most.
-pub fn pick_character(scene: &Scene, p: (f32, f32), tick: u64) -> Option<usize> {
+/// Characters the player can point at: heroes and NPCs, not carried, not hidden.
+fn pickable_characters(scene: &Scene) -> impl Iterator<Item = usize> + '_ {
     scene
         .actions
         .heroes
@@ -1679,8 +1678,134 @@ pub fn pick_character(scene: &Scene, p: (f32, f32), tick: u64) -> Option<usize> 
         .chain(scene.actions.npcs.keys())
         .copied()
         .filter(|&i| !scene.actions.npcs.get(&i).is_some_and(|n| n.carried_by.is_some()))
+        .filter(|&i| scene.sprites.get(i).is_some_and(|s| !s.hidden))
+}
+
+/// Character whose drawn body covers `p` (no slack): the highest [`pick_tier`] (a live enemy
+/// beats the corpse he stands on), then the front-most.
+fn character_hit(scene: &Scene, p: (f32, f32), tick: u64) -> Option<usize> {
+    pickable_characters(scene)
         .filter(|&i| on_body(scene, i, p, tick))
         .max_by_key(|&i| (pick_tier(scene, i), scene.sprites[i].sort_y_at(tick), i))
+}
+
+/// Character under map point `p` for the cursor and clicks: the one whose drawn body covers `p`
+/// ([`character_hit`]), else, zoomed out, the nearest within the pick slack ([`near_pick`]).
+pub fn pick_character(scene: &Scene, p: (f32, f32), tick: u64) -> Option<usize> {
+    character_hit(scene, p, tick).or_else(|| match near_pick(scene, p, tick) {
+        Some(NearPick::Character(i)) => Some(i),
+        _ => None,
+    })
+}
+
+/// A thing picked by proximity rather than by its pixels ([`near_pick`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NearPick {
+    Character(usize),
+    Scroll(usize),
+    Bonus(usize),
+    Target(usize),
+    /// A door link (as [`Scene::door_at`]).
+    Door(usize),
+}
+
+/// Distance from `p` to the segment `a`–`b`.
+fn segment_distance(p: (f32, f32), a: (f32, f32), b: (f32, f32)) -> f32 {
+    let (dx, dy) = (b.0 - a.0, b.1 - a.1);
+    let len2 = dx * dx + dy * dy;
+    let t = if len2 > 0.0 { (((p.0 - a.0) * dx + (p.1 - a.1) * dy) / len2).clamp(0.0, 1.0) } else { 0.0 };
+    (p.0 - (a.0 + t * dx)).hypot(p.1 - (a.1 + t * dy))
+}
+
+/// Zoomed-out proximity pick **[eng]**: with a non-zero [`Scene::pick_slack`] (camera zoom
+/// below 1, [`crate::scene::PickSlack::for_zoom`]) and nothing hit exactly at `p` (no character
+/// body, scroll, bonus, target or door outline under it), the nearest clickable thing within
+/// the minimum on-screen pick size: a character within `slack.character` of its body line
+/// (feet → head), a scroll / bonus / interactive or shootable target / hot door within
+/// `slack.item` of its centre. Nearest wins; at equal distance characters first. Exact picks
+/// always beat proximity, so zooming out never changes what a click on drawn pixels does, and
+/// at zoom >= 1 there is no slack at all (hitboxes match the sprites). The cursor and the
+/// clicks go through the same picks (`pick_character`, `Scene::scroll_at_tick`, ...).
+pub fn near_pick(scene: &Scene, p: (f32, f32), tick: u64) -> Option<NearPick> {
+    let slack = scene.pick_slack;
+    if slack.is_exact() {
+        return None;
+    }
+    if character_hit(scene, p, tick).is_some()
+        || scene.scroll_hit(p, tick).is_some()
+        || scene.bonus_hit(p, tick).is_some()
+        || scene.target_hit(p, tick).is_some()
+        || scene.door_hit(p).is_some()
+    {
+        return None;
+    }
+    let mut best: Option<(f32, u8, NearPick)> = None;
+    let mut offer = |d: f32, rank: u8, pick: NearPick| {
+        if best.is_none_or(|(bd, br, _)| d < bd || (d == bd && rank < br)) {
+            best = Some((d, rank, pick));
+        }
+    };
+    let fs = &scene.frame_sizes;
+    if slack.character > 0.0 {
+        for i in pickable_characters(scene) {
+            let feet = scene.feet_of(i);
+            let head = scene.head_point(i, tick).unwrap_or((feet.0, feet.1 - crate::scene::HEAD_Z_STANDING));
+            let d = segment_distance(p, feet, head);
+            if d <= slack.character {
+                offer(d, 0, NearPick::Character(i));
+            }
+        }
+    }
+    if slack.item > 0.0 {
+        let near = |sprite: Option<usize>| -> Option<f32> {
+            let sp = scene.sprites.get(sprite?)?;
+            if sp.hidden {
+                return None;
+            }
+            crate::scene::sprite_centre_distance(sp, fs, p, tick).filter(|&d| d <= slack.item)
+        };
+        // Same filters as `ScrollSystem::scroll_at` / `BonusSystem::bonus_at` / `TargetSystem::target_at`.
+        let scrolls = &scene.world.scrolls.scrolls;
+        for sc in scrolls.iter().filter(|s| !s.collected || !s.consumable) {
+            if let Some(d) = near(sc.sprite) {
+                offer(d, 1, NearPick::Scroll(sc.index));
+            }
+        }
+        let bonuses = &scene.world.bonuses;
+        for b in bonuses.bonuses.iter().filter(|b| !b.collected && !bonuses.is_trophy(b.index)) {
+            if let Some(d) = near(b.sprite) {
+                offer(d, 1, NearPick::Bonus(b.index));
+            }
+        }
+        let targets = &scene.world.targets;
+        for t in targets.targets.iter().filter(|t| t.active && (t.flags != 0 || targets.is_shootable(t.index))) {
+            let d = match t.sprite {
+                Some(_) => near(t.sprite),
+                None => poly_centre(&t.poly).map(|c| (p.0 - c.0).hypot(p.1 - c.1)).filter(|&d| d <= slack.item),
+            };
+            if let Some(d) = d {
+                offer(d, 2, NearPick::Target(t.index));
+            }
+        }
+        for (link, poly) in scene.hot_doors() {
+            if let Some(c) = poly_centre(poly) {
+                let d = (p.0 - c.0).hypot(p.1 - c.1);
+                if d <= slack.item {
+                    offer(d, 3, NearPick::Door(link));
+                }
+            }
+        }
+    }
+    best.map(|b| b.2)
+}
+
+/// Centre of `poly`'s bounding box.
+fn poly_centre(poly: &[crate::formats::level::Point]) -> Option<(f32, f32)> {
+    let xs = poly.iter().map(|p| p.0 as f32);
+    let ys = poly.iter().map(|p| p.1 as f32);
+    let (x0, x1) = xs.fold(None, |a: Option<(f32, f32)>, x| Some(a.map_or((x, x), |(l, h)| (l.min(x), h.max(x)))))?;
+    let (y0, y1) = ys.fold(None, |a: Option<(f32, f32)>, y| Some(a.map_or((y, y), |(l, h)| (l.min(y), h.max(y)))))?;
+    Some(((x0 + x1) / 2.0, (y0 + y1) / 2.0))
 }
 
 /// Hero picked at `p` ([`pick_character`]).
@@ -2787,6 +2912,94 @@ mod tests {
         }
     }
 
+    /// Pick slack [eng]: none at zoom >= 1, ramping to the full minimum on-screen radii (24 px
+    /// characters, 20 px items) at 0.75 and below.
+    #[test]
+    fn pick_slack_follows_the_zoom() {
+        use crate::scene::{PICK_CHARACTER_PX, PICK_ITEM_PX, PickSlack};
+        for z in [1.0, 1.5, 2.0] {
+            assert!(PickSlack::for_zoom(z).is_exact(), "zoom {z}: hitboxes match the sprites");
+        }
+        for z in [0.4, 0.6, 0.75] {
+            let sl = PickSlack::for_zoom(z);
+            assert!((sl.character * z - PICK_CHARACTER_PX).abs() < 1e-3, "zoom {z}");
+            assert!((sl.item * z - PICK_ITEM_PX).abs() < 1e-3, "zoom {z}");
+        }
+        let mid = PickSlack::for_zoom(0.875);
+        assert!(mid.character * 0.875 > 1.0 && mid.character * 0.875 < PICK_CHARACTER_PX);
+        assert_eq!(segment_distance((3.0, 4.0), (0.0, 0.0), (0.0, 0.0)), 5.0);
+        assert_eq!(segment_distance((3.0, -5.0), (0.0, 0.0), (0.0, -10.0)), 3.0);
+    }
+
+    /// Zoomed out, a click beside a character (off its pixels) picks it, the nearest of two
+    /// wins, exact hits are unchanged, and at zoom 1 the same click picks nothing [eng].
+    #[test]
+    fn zoomed_out_picks_have_a_minimum_size_and_nearest_wins() {
+        let Some(gd) = crate::gamedata::test_game_data() else {
+            return;
+        };
+        let mut scene = Scene::load(&gd, "H01_Lin_VL").unwrap();
+        let zoom = 0.6;
+        // A point `dx` screen pixels right of character `v`'s body line, clear of any exact hit.
+        let mut npcs: Vec<usize> = scene.actions.npcs.keys().copied().filter(|&i| !scene.sprites[i].hidden).collect();
+        npcs.sort_unstable();
+        let found = npcs.iter().find_map(|&v| {
+            let f = scene.feet_of(v);
+            [16.0f32, 18.0, 20.0, 14.0].into_iter().find_map(|dx| {
+                let p = (f.0 + dx / zoom, f.1 - 25.0);
+                let clear = character_hit(&scene, p, 0).is_none()
+                    && scene.scroll_hit(p, 0).is_none()
+                    && scene.bonus_hit(p, 0).is_none()
+                    && scene.target_hit(p, 0).is_none()
+                    && scene.door_hit(p).is_none();
+                // No other character is as close (the nearest must be `v`).
+                let alone = pickable_characters(&scene).filter(|&o| o != v).all(|o| {
+                    let fo = scene.feet_of(o);
+                    (fo.0 - p.0).hypot(fo.1 - p.1) > 120.0
+                });
+                (clear && alone).then_some((v, p))
+            })
+        });
+        let Some((v, p)) = found else { panic!("no isolated NPC in H01") };
+        scene.set_pick_zoom(1.0);
+        assert_eq!(pick_character(&scene, p, 0), None, "zoom 1: no slack");
+        scene.set_pick_zoom(zoom);
+        assert_eq!(pick_character(&scene, p, 0), Some(v), "zoom {zoom}: picked off its pixels");
+        assert_eq!(near_pick(&scene, p, 0), Some(NearPick::Character(v)));
+        // Far beyond the minimum size: nothing.
+        let far = (p.0 + 60.0 / zoom, p.1);
+        assert_ne!(pick_character(&scene, far, 0), Some(v));
+        // A second character placed a little further away loses to the nearer one, and wins
+        // once it is nearer.
+        let Some(&w) = npcs.iter().find(|&&o| o != v) else { return };
+        let place = |scene: &mut Scene, at: (f32, f32)| {
+            let fw = scene.feet_of(w);
+            let d = ((at.0 - fw.0) as i32, (at.1 - fw.1) as i32);
+            let sw = &mut scene.sprites[w];
+            sw.origin = (sw.origin.0 + d.0, sw.origin.1 + d.1);
+            sw.pos = (sw.pos.0 + d.0, sw.pos.1 + d.1);
+            sw.sort_y += d.1;
+            if let Some(m) = sw.motion.as_deref_mut() {
+                m.pos = (m.pos.0 + d.0 as f32, m.pos.1 + d.1 as f32);
+            }
+        };
+        let fv = scene.feet_of(v);
+        let gap = p.0 - fv.0;
+        place(&mut scene, (p.0 + gap + 6.0 / zoom, fv.1));
+        if character_hit(&scene, p, 0).is_none() {
+            assert_eq!(pick_character(&scene, p, 0), Some(v), "the nearer body line wins");
+            place(&mut scene, (p.0 + gap - 4.0 / zoom, fv.1));
+            if character_hit(&scene, p, 0).is_none() {
+                assert_eq!(pick_character(&scene, p, 0), Some(w), "now the other one is nearer");
+            }
+        }
+        // Exact hits are untouched by the slack.
+        let bank_hit = (0..80).map(|dy| (fv.0, fv.1 - dy as f32)).find(|&q| character_hit(&scene, q, 0) == Some(v));
+        if let Some(q) = bank_hit {
+            assert_eq!(pick_character(&scene, q, 0), Some(v));
+        }
+    }
+
     /// The cursor pick is pixel-exact (`FUN_005b9e30`): inside the drawn frame, a transparent or
     /// shadow pixel misses and any other pixel hits; shadow pixels hit only a blipped element.
     #[test]
@@ -3484,6 +3697,45 @@ mod tests {
         );
         assert_eq!(PC_BARK_CLOVER_LUCKY, 0x13);
         assert!(clover_saved_message("Robin Hood").contains("Robin Hood"));
+    }
+
+    /// Zoomed out, a bonus gets the minimum item pick radius around its centre (cursor and click
+    /// agree); at zoom 1 only its frame counts [eng].
+    #[test]
+    fn zoomed_out_items_have_a_minimum_pick_radius() {
+        let Some(gd) = crate::gamedata::test_game_data() else {
+            return;
+        };
+        let sys = TextSystem::load(&gd).unwrap();
+        let mut scene = Scene::load(&gd, "Emb01_FoA_EC").unwrap();
+        let hud = Hud::new(&gd, &sys, &scene).unwrap();
+        let hero = scene.heroes()[0];
+        scene.world.bonuses.clovers = 0;
+        let zoom = 0.5;
+        let found = scene.world.bonuses.bonuses.iter().filter(|b| !b.collected).find_map(|b| {
+            let si = b.sprite.filter(|&si| !scene.sprites[si].hidden)?;
+            let (x, y, w, h) = crate::scene::sprite_rect_at(&scene.sprites[si], &scene.frame_sizes, 0)?;
+            let c = (x + w / 2.0, y + h / 2.0);
+            // 16 screen px left of the centre: outside the frame (+ tolerance) for small bonuses.
+            let p = (c.0 - 16.0 / zoom, c.1);
+            let clear = p.0 < x - crate::scene::PICK_TOLERANCE
+                && character_hit(&scene, p, 0).is_none()
+                && scene.scroll_hit(p, 0).is_none()
+                && scene.bonus_hit(p, 0).is_none()
+                && scene.target_hit(p, 0).is_none()
+                && scene.door_hit(p).is_none();
+            clear.then_some((b.index, p))
+        });
+        let Some((b, p)) = found else { return };
+        scene.set_pick_zoom(1.0);
+        assert_eq!(scene.bonus_at_tick(p, 0), None);
+        scene.set_pick_zoom(zoom);
+        if pick_character(&scene, p, 0).is_none() {
+            assert_eq!(scene.bonus_at_tick(p, 0), Some(b));
+            if scene.can_collect_bonus(hero, b) {
+                assert_eq!(context_cursor(&scene, &hud, &[hero], None, p, 0), CursorKind::Interact);
+            }
+        }
     }
 
     /// P3-1 & P3-2 regression: `context_cursor_with_modifier` agrees with `order_context` for:

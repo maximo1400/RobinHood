@@ -3,7 +3,7 @@
 use crate::input::{BindAction, InputBindings, dik_from_toml, dik_to_scancode, dik_to_toml, is_reserved_dik};
 use crate::save::paths::{settings_path, write_atomic};
 use crate::ui::menu::MAX_COMMENTS_FREQUENCY;
-use crate::ui::{Difficulty, KeySet, MenuSettings};
+use crate::ui::{Difficulty, KeySet, MenuSettings, UiScale};
 use anyhow::{Context, Result, bail};
 use std::path::Path;
 
@@ -13,7 +13,9 @@ use std::path::Path;
 /// 5: added `background_animations` and `effect_animations` (`RHGraphicConfig+0x00/+0x03`).
 /// 6: dropped `upscale_mode` (texture filtering is always the smooth/linear filter after playtest:
 ///    the three modes looked alike). Older files still load; the key is ignored.
-pub const SETTINGS_VERSION: u32 = 6;
+/// 7: added `wide_zoom`, `ui_scale` and `hd_backgrounds` **[eng]**. Older files get the defaults (far zoom on, UI
+///    size auto), whatever a stray hand-edited key says: zoomed-out play became the default.
+pub const SETTINGS_VERSION: u32 = 7;
 
 /// Serialize [`MenuSettings`] to a human-readable TOML string.
 pub fn encode_settings(s: &MenuSettings) -> String {
@@ -42,6 +44,9 @@ pub fn encode_settings(s: &MenuSettings) -> String {
          effect_animations = {}\n\
          display_outlines = {}\n\
          auto_continue_melee = {}\n\
+         wide_zoom = {}\n\
+         ui_scale = \"{}\"\n\
+         hd_backgrounds = {}\n\
          difficulty = \"{diff}\"\n\
          key_set = \"{key_set}\"\n",
         s.fx_volume.clamp(0.0, 1.0),
@@ -55,6 +60,9 @@ pub fn encode_settings(s: &MenuSettings) -> String {
         s.effect_animations,
         s.display_outlines,
         s.auto_continue_melee,
+        s.wide_zoom,
+        s.ui_scale.config_str(),
+        s.hd_backgrounds,
     );
     if s.has_custom_keys() {
         out.push_str("\n[custom_keys]\n");
@@ -164,6 +172,16 @@ pub fn decode_settings(text: &str) -> Result<MenuSettings> {
             "auto_continue_melee" => {
                 out.auto_continue_melee = parse_bool(val, line_no + 1, "auto_continue_melee")?;
             }
+            "hd_backgrounds" => {
+                out.hd_backgrounds = parse_bool(val, line_no + 1, "hd_backgrounds")?;
+            }
+            "wide_zoom" => {
+                out.wide_zoom = parse_bool(val, line_no + 1, "wide_zoom")?;
+            }
+            "ui_scale" => {
+                out.ui_scale = UiScale::from_config_str(&unquoted.to_ascii_lowercase())
+                    .with_context(|| format!("settings line {}: unknown ui_scale {unquoted:?}", line_no + 1))?;
+            }
             // Versions <= 5 stored the texture filter; it is fixed now (see `SETTINGS_VERSION`).
             "upscale_mode" => {}
             "difficulty" => {
@@ -196,6 +214,10 @@ pub fn decode_settings(text: &str) -> Result<MenuSettings> {
     if version.unwrap_or(1) < 5 {
         out.background_animations = true;
         out.effect_animations = true;
+    }
+    if version.unwrap_or(1) < 7 {
+        out.wide_zoom = true;
+        out.ui_scale = UiScale::Auto;
     }
     Ok(out)
 }

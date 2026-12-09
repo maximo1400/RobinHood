@@ -20,6 +20,56 @@ pub const TICK_SECONDS: f64 = anim::TICK_MS as f64 / 1000.0;
 /// Extra map-space margin around a rendered sprite, to make its visible bounds forgiving to click.
 pub const PICK_TOLERANCE: f32 = 5.0;
 
+/// Smallest on-screen pick radius of a character when zoomed out **[eng]**: within this many
+/// window pixels of its body line (feet → head) a character is picked even off its pixels.
+pub const PICK_CHARACTER_PX: f32 = 24.0;
+/// Smallest on-screen pick radius of a scroll, bonus, interactive target or door **[eng]**
+/// (around the centre of its drawn frame / outline).
+pub const PICK_ITEM_PX: f32 = 20.0;
+/// At this zoom and above, picks are exactly the drawn sprites (no slack; playtest: hitboxes
+/// must match the sprites).
+pub const PICK_EXACT_ZOOM: f32 = 1.0;
+/// At this zoom and below, the full minimum pick radii apply; in between they grow linearly.
+pub const PICK_FULL_SLACK_ZOOM: f32 = 0.75;
+
+/// Zoom-dependent extra pick reach for clicks and the context cursor **[eng]**
+/// ([`Scene::set_pick_zoom`], `game::near_pick`): far zoom shrinks sprites to a few pixels, so
+/// small things get a minimum on-screen pick size. Map-space radii; zero = exact picks only.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct PickSlack {
+    /// Radius around a character's body line.
+    pub character: f32,
+    /// Radius around the centre of an item / object.
+    pub item: f32,
+}
+
+impl PickSlack {
+    /// Slack for camera `zoom`: none at [`PICK_EXACT_ZOOM`] and above, the full
+    /// [`PICK_CHARACTER_PX`] / [`PICK_ITEM_PX`] on screen from [`PICK_FULL_SLACK_ZOOM`] down.
+    pub fn for_zoom(zoom: f32) -> PickSlack {
+        let z = zoom.max(0.05);
+        let ramp = ((PICK_EXACT_ZOOM - z) / (PICK_EXACT_ZOOM - PICK_FULL_SLACK_ZOOM)).clamp(0.0, 1.0);
+        PickSlack { character: PICK_CHARACTER_PX * ramp / z, item: PICK_ITEM_PX * ramp / z }
+    }
+
+    pub fn is_exact(&self) -> bool {
+        self.character <= 0.0 && self.item <= 0.0
+    }
+}
+
+/// Map rectangle `(x, y, w, h)` of `sprite`'s frame at `tick` (as the renderer places it).
+pub fn sprite_rect_at(sprite: &Sprite, frame_sizes: &[(u16, u16)], tick: u64) -> Option<(f32, f32, f32, f32)> {
+    let pl = sprite.placement_at(tick)?;
+    let &(w, h) = frame_sizes.get(pl.bank_frame as usize)?;
+    Some((pl.x as f32, pl.y as f32, w as f32, h as f32))
+}
+
+/// Distance from `p` to the centre of `sprite`'s frame at `tick`.
+pub fn sprite_centre_distance(sprite: &Sprite, frame_sizes: &[(u16, u16)], p: (f32, f32), tick: u64) -> Option<f32> {
+    let (x, y, w, h) = sprite_rect_at(sprite, frame_sizes, tick)?;
+    Some((p.0 - (x + w / 2.0)).hypot(p.1 - (y + h / 2.0)))
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SpriteKind {
     /// FLIM element: frame top-left = element pos + frame offset (anchor not applied).
@@ -338,6 +388,8 @@ pub struct Scene {
     /// Options "Effect animations" (`MenuSettings::effect_animations`): when off, map-clock `*fx`
     /// element loops hold their first frame **[inf]**.
     pub effect_animations: bool,
+    /// UI pick slack for the current camera zoom **[eng]** ([`Self::set_pick_zoom`]); not saved.
+    pub pick_slack: PickSlack,
     /// Campaign band money (`Campaign::money`, campaign value 1) carried into the mission when
     /// running inside a campaign, or `None` in standalone missions. Beggars test [`Self::band_money`].
     pub campaign_money: Option<i32>,
@@ -661,6 +713,7 @@ impl Scene {
             ambient_fx,
             background_animations: true,
             effect_animations: true,
+            pick_slack: PickSlack::default(),
             campaign_money: None,
             timeless: false,
         };
@@ -788,6 +841,32 @@ impl Scene {
     /// the sector query `FUN_004e89d0` behind the mouse pick `FUN_004debf0` skips inactive sectors
     /// **[obs]** (`Link::trigger_active`).
     pub fn door_at(&self, p: (f32, f32)) -> Option<usize> {
+        self.door_hit(p).or_else(|| match crate::game::near_pick(self, p, self.actions.now) {
+            Some(crate::game::NearPick::Door(l)) => Some(l),
+            _ => None,
+        })
+    }
+
+    /// Door links whose trigger outline is hot (see [`Self::door_at`]): `(link, outline)`.
+    pub(crate) fn hot_doors(&self) -> impl Iterator<Item = (usize, &[crate::formats::level::Point])> + '_ {
+        let nav = self.nav.as_ref();
+        self.level
+            .buildings
+            .iter()
+            .flat_map(|b| b.doors.iter())
+            .enumerate()
+            .filter(|(_, d)| d.poly.len() >= 3)
+            .filter_map(move |(di, d)| {
+                let nav = nav?;
+                let li = (*nav.door_links.get(di)?)?;
+                let l = &nav.links[li];
+                let door = matches!(l.kind, crate::nav::LinkKind::Door | crate::nav::LinkKind::BuildingDoor);
+                (door && l.trigger_active).then_some((li, d.poly.as_slice()))
+            })
+    }
+
+    /// Door link whose outline contains `p` (no slack).
+    pub(crate) fn door_hit(&self, p: (f32, f32)) -> Option<usize> {
         let nav = self.nav.as_ref()?;
         self.level
             .buildings
@@ -1046,16 +1125,26 @@ impl Scene {
 
     /// Uncollected visible `SKRO` scroll under map point `p`.
     pub fn scroll_at(&self, p: (f32, f32)) -> Option<usize> {
-        self.world
-            .scrolls
-            .scroll_at(p, &self.sprites, &self.frame_sizes, self.actions.now)
+        self.scroll_at_tick(p, self.actions.now)
     }
 
-    /// Scroll under map point `p` at `tick`, using the same frame and bounds as the renderer.
+    /// Scroll under map point `p` at `tick`, using the same frame and bounds as the renderer, or
+    /// the nearest one within the zoomed-out pick slack (`game::near_pick`).
     pub fn scroll_at_tick(&self, p: (f32, f32), tick: u64) -> Option<usize> {
-        self.world
-            .scrolls
-            .scroll_at(p, &self.sprites, &self.frame_sizes, tick)
+        self.scroll_hit(p, tick).or_else(|| match crate::game::near_pick(self, p, tick) {
+            Some(crate::game::NearPick::Scroll(i)) => Some(i),
+            _ => None,
+        })
+    }
+
+    /// Scroll whose frame covers `p` (no slack).
+    pub(crate) fn scroll_hit(&self, p: (f32, f32), tick: u64) -> Option<usize> {
+        self.world.scrolls.scroll_at(p, &self.sprites, &self.frame_sizes, tick)
+    }
+
+    /// Set the UI pick slack from the camera zoom ([`PickSlack::for_zoom`]) **[eng]**.
+    pub fn set_pick_zoom(&mut self, zoom: f32) {
+        self.pick_slack = PickSlack::for_zoom(zoom);
     }
 
     /// Order `hero` to walk to and collect `scroll_idx` (or pick up immediately if already in reach).
@@ -1109,16 +1198,21 @@ impl Scene {
 
     /// Uncollected visible `ZORG` bonus under map point `p`.
     pub fn bonus_at(&self, p: (f32, f32)) -> Option<usize> {
-        self.world
-            .bonuses
-            .bonus_at(p, &self.sprites, &self.frame_sizes, self.actions.now)
+        self.bonus_at_tick(p, self.actions.now)
     }
 
-    /// Bonus under map point `p` at `tick`, using the same frame and bounds as the renderer.
+    /// Bonus under map point `p` at `tick`, using the same frame and bounds as the renderer, or
+    /// the nearest one within the zoomed-out pick slack (`game::near_pick`).
     pub fn bonus_at_tick(&self, p: (f32, f32), tick: u64) -> Option<usize> {
-        self.world
-            .bonuses
-            .bonus_at(p, &self.sprites, &self.frame_sizes, tick)
+        self.bonus_hit(p, tick).or_else(|| match crate::game::near_pick(self, p, tick) {
+            Some(crate::game::NearPick::Bonus(i)) => Some(i),
+            _ => None,
+        })
+    }
+
+    /// Bonus whose frame covers `p` (no slack).
+    pub(crate) fn bonus_hit(&self, p: (f32, f32), tick: u64) -> Option<usize> {
+        self.world.bonuses.bonus_at(p, &self.sprites, &self.frame_sizes, tick)
     }
 
     /// Order `hero` to walk to and pick up `bonus_idx` (or collect immediately if already in reach).
@@ -1154,11 +1248,18 @@ impl Scene {
         self.target_at_tick(p, self.actions.now)
     }
 
-    /// Visible active `BOOM` target under map point `p` at `tick`.
+    /// Visible active `BOOM` target under map point `p` at `tick`, or the nearest interactive /
+    /// shootable one within the zoomed-out pick slack (`game::near_pick`).
     pub fn target_at_tick(&self, p: (f32, f32), tick: u64) -> Option<usize> {
-        self.world
-            .targets
-            .target_at(p, &self.sprites, &self.frame_sizes, tick)
+        self.target_hit(p, tick).or_else(|| match crate::game::near_pick(self, p, tick) {
+            Some(crate::game::NearPick::Target(i)) => Some(i),
+            _ => None,
+        })
+    }
+
+    /// Target whose frame or outline covers `p` (no slack).
+    pub(crate) fn target_hit(&self, p: (f32, f32), tick: u64) -> Option<usize> {
+        self.world.targets.target_at(p, &self.sprites, &self.frame_sizes, tick)
     }
 
     /// True if hero sprite `hero` has `profile.cpf` skill `skill`.

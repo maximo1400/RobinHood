@@ -1,0 +1,506 @@
+//! Build "HD backgrounds" packs **[eng]**: 2× AI-upscaled copies of the level backdrops, made on
+//! this machine from the player's own game data with an upscaler they download themselves
+//! (Real-ESRGAN ncnn-vulkan, `realesrgan-x4plus` model). See `notes/rendering.md` and `hdpack.rs`.
+//!
+//! ```text
+//! rhhdpack [--levels L1,L2,... | --all] [--data GAME_DIR] [--out PACK_ROOT]
+//!          [--upscaler PATH] [--models DIR] [--model NAME] [--model-scale N]
+//!          [--tile N] [--gpu ID] [--margin PX] [--compression fast|balanced|high] [--keep-work]
+//!          [--no-color-fix] [--list]
+//! ```
+//!
+//! A level entry is a backdrop (`Day/Lincoln`), a level name (`Lincoln`: every lighting variant)
+//! or a mission (`H01_Lin_VL`: the backdrop that mission loads). The upscaler is `--upscaler`, else
+//! `$RH_UPSCALER`, else `realesrgan-ncnn-vulkan` on `PATH`; models are `--models`, else
+//! `$RH_UPSCALER_MODELS`, else `<upscaler dir>/models`. The pack root is `--out`, else `$RH_HD_DIR`,
+//! else `<data_dir>/hd`.
+//!
+//! Each 1024-px tile is cropped with a `--margin` of real neighbour pixels (edge-replicated at the
+//! map border), upscaled ×4 by the model, box-filtered down to ×2, colour-fixed (its low
+//! frequencies replaced by the original's, see [`color_fix`]) and cut to the tile plus a 2-texel
+//! border, so neighbouring tiles agree at their seams. Finished tiles are skipped on the
+//! next run (resumable); a changed game file makes the pack stale and it is rebuilt.
+
+use anyhow::{Context, Result, bail};
+use rhviewer::formats::backdrop::{Image565, read_backdrop};
+use rhviewer::formats::mission::Mission;
+use rhviewer::formats::rgb565_to_rgb888;
+use rhviewer::gamedata::GameData;
+use rhviewer::hdpack::{
+    self, HD_BORDER, HD_SCALE, Manifest, SourceId, TileRect, png_size, read_png_rgb, tile_grid, write_png_rgb,
+};
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::time::Instant;
+
+const DEFAULT_MODEL: &str = "realesrgan-x4plus";
+const UPSCALER_EXE: &str = "realesrgan-ncnn-vulkan";
+
+struct Args {
+    data: PathBuf,
+    levels: Vec<String>,
+    all: bool,
+    out: Option<PathBuf>,
+    upscaler: Option<PathBuf>,
+    models: Option<PathBuf>,
+    model: String,
+    model_scale: u32,
+    tile: Option<u32>,
+    gpu: Option<String>,
+    margin: u32,
+    compression: png::Compression,
+    keep_work: bool,
+    no_color_fix: bool,
+    list: bool,
+}
+
+fn usage() -> &'static str {
+    "usage: rhhdpack [--levels L1,L2,... | --all] [--data GAME_DIR] [--out PACK_ROOT] [--upscaler PATH] \
+     [--models DIR] [--model NAME] [--model-scale N] [--tile N] [--gpu ID] [--margin PX] \
+     [--compression fast|balanced|high] [--keep-work] [--no-color-fix] [--list]"
+}
+
+fn parse_args() -> Result<Args> {
+    let mut a = Args {
+        data: PathBuf::from("../game"),
+        levels: Vec::new(),
+        all: false,
+        out: None,
+        upscaler: None,
+        models: None,
+        model: DEFAULT_MODEL.to_string(),
+        model_scale: 4,
+        tile: None,
+        gpu: None,
+        margin: 32,
+        compression: png::Compression::Balanced,
+        keep_work: false,
+        no_color_fix: false,
+        list: false,
+    };
+    let mut it = std::env::args().skip(1);
+    while let Some(arg) = it.next() {
+        let mut val = || it.next().with_context(|| format!("{arg} needs a value\n{}", usage()));
+        match arg.as_str() {
+            "--data" => a.data = val()?.into(),
+            "--levels" => a.levels.extend(val()?.split(',').map(str::trim).filter(|s| !s.is_empty()).map(String::from)),
+            "--all" => a.all = true,
+            "--out" => a.out = Some(val()?.into()),
+            "--upscaler" => a.upscaler = Some(val()?.into()),
+            "--models" => a.models = Some(val()?.into()),
+            "--model" => a.model = val()?,
+            "--model-scale" => a.model_scale = val()?.parse()?,
+            "--tile" => a.tile = Some(val()?.parse()?),
+            "--gpu" => a.gpu = Some(val()?),
+            "--margin" => a.margin = val()?.parse()?,
+            "--compression" => {
+                a.compression = match val()?.as_str() {
+                    "fast" => png::Compression::Fast,
+                    "balanced" => png::Compression::Balanced,
+                    "high" => png::Compression::High,
+                    o => bail!("unknown compression {o:?} (fast, balanced, high)"),
+                }
+            }
+            "--keep-work" => a.keep_work = true,
+            "--no-color-fix" => a.no_color_fix = true,
+            "--list" => a.list = true,
+            "-h" | "--help" => {
+                println!("{}", usage());
+                std::process::exit(0);
+            }
+            o => bail!("unknown argument {o:?}\n{}", usage()),
+        }
+    }
+    if a.model_scale < HD_SCALE || a.model_scale % HD_SCALE != 0 {
+        bail!("--model-scale {} must be a multiple of {HD_SCALE}", a.model_scale);
+    }
+    if !a.all && a.levels.is_empty() && !a.list {
+        bail!("nothing to do: pass --levels or --all\n{}", usage());
+    }
+    Ok(a)
+}
+
+/// Every `.map` backdrop under `DATA/Levels/` (mode folders and the root).
+fn all_backdrops(gd: &GameData) -> Result<Vec<PathBuf>> {
+    let levels = gd.require(&["DATA", "Levels"])?;
+    let mut out = Vec::new();
+    let mut dirs = vec![levels.clone()];
+    for e in std::fs::read_dir(&levels)?.flatten() {
+        if e.path().is_dir() {
+            dirs.push(e.path());
+        }
+    }
+    for d in dirs {
+        for e in std::fs::read_dir(&d)?.flatten() {
+            let p = e.path();
+            if p.is_file() && p.extension().is_some_and(|x| x.eq_ignore_ascii_case("map")) {
+                out.push(p);
+            }
+        }
+    }
+    out.sort_by_key(|p| hdpack::source_key(p).to_ascii_lowercase());
+    Ok(out)
+}
+
+/// Backdrop files named by one `--levels` entry.
+fn resolve(gd: &GameData, all: &[PathBuf], spec: &str) -> Result<Vec<PathBuf>> {
+    let spec = spec.strip_suffix(".map").unwrap_or(spec);
+    if let Some((dir, stem)) = spec.split_once('/') {
+        let p = gd
+            .find(&["DATA", "Levels", dir, &format!("{stem}.map")])
+            .with_context(|| format!("no backdrop DATA/Levels/{dir}/{stem}.map"))?;
+        return Ok(vec![p]);
+    }
+    let mission = spec.strip_suffix(".rhm").unwrap_or(spec);
+    if let Some(p) = gd.find(&["DATA", "Levels", &format!("{mission}.rhm")]) {
+        let m = Mission::parse(&std::fs::read(&p)?).with_context(|| format!("parsing {}", p.display()))?;
+        let b = gd
+            .backdrop_path(&m.level, m.mode)
+            .with_context(|| format!("no backdrop for mission {mission} (level {}, mode {:#x})", m.level, m.mode))?;
+        return Ok(vec![b]);
+    }
+    let v: Vec<PathBuf> = all
+        .iter()
+        .filter(|p| p.file_stem().is_some_and(|s| s.to_string_lossy().eq_ignore_ascii_case(spec)))
+        .cloned()
+        .collect();
+    if v.is_empty() {
+        bail!("{spec:?} is not a backdrop (Day/Lincoln), a level name (Lincoln) or a mission (H01_Lin_VL)");
+    }
+    Ok(v)
+}
+
+fn find_on_path(exe: &str) -> Option<PathBuf> {
+    std::env::var_os("PATH").and_then(|paths| std::env::split_paths(&paths).map(|d| d.join(exe)).find(|p| p.is_file()))
+}
+
+fn env_path(name: &str) -> Option<PathBuf> {
+    std::env::var_os(name).filter(|v| !v.is_empty()).map(PathBuf::from)
+}
+
+/// Locate the upscaler and its model folder, with a clear message when absent.
+fn upscaler(a: &Args) -> Result<(PathBuf, PathBuf)> {
+    let help = "Download Real-ESRGAN ncnn-vulkan (https://github.com/xinntao/Real-ESRGAN/releases, \
+                realesrgan-ncnn-vulkan-*-ubuntu/windows/macos.zip) yourself, unpack it, and pass \
+                --upscaler /path/to/realesrgan-ncnn-vulkan (or set RH_UPSCALER, or put it on PATH).";
+    let exe = match a.upscaler.clone().or_else(|| env_path("RH_UPSCALER")) {
+        Some(p) if p.is_file() => p,
+        Some(p) => bail!("upscaler {} not found. {help}", p.display()),
+        None => find_on_path(UPSCALER_EXE).with_context(|| format!("{UPSCALER_EXE} not found on PATH. {help}"))?,
+    };
+    let models = a
+        .models
+        .clone()
+        .or_else(|| env_path("RH_UPSCALER_MODELS"))
+        .unwrap_or_else(|| exe.parent().unwrap_or(Path::new(".")).join("models"));
+    let param = models.join(format!("{}.param", a.model));
+    if !param.is_file() || !models.join(format!("{}.bin", a.model)).is_file() {
+        bail!(
+            "model {} not found in {} (expected {}.param/.bin; pass --models DIR or set RH_UPSCALER_MODELS)",
+            a.model,
+            models.display(),
+            a.model
+        );
+    }
+    Ok((exe, models))
+}
+
+/// Crop tile `t` plus `margin` pixels on every side (edge-replicated outside the map) as RGB.
+fn crop_rgb(img: &Image565, t: &TileRect, margin: u32) -> (u32, u32, Vec<u8>) {
+    let (cw, ch) = (t.w + 2 * margin, t.h + 2 * margin);
+    let mut rgb = Vec::with_capacity((cw * ch * 3) as usize);
+    for oy in 0..ch {
+        let sy = (t.y as i64 + oy as i64 - margin as i64).clamp(0, img.height as i64 - 1) as u32;
+        for ox in 0..cw {
+            let sx = (t.x as i64 + ox as i64 - margin as i64).clamp(0, img.width as i64 - 1) as u32;
+            rgb.extend_from_slice(&rgb565_to_rgb888(img.pixels[(sy * img.width + sx) as usize]));
+        }
+    }
+    (cw, ch, rgb)
+}
+
+/// Box-filter `rgb` (`w × h`) down by integer factor `f`.
+fn box_down(rgb: &[u8], w: u32, h: u32, f: u32) -> (u32, u32, Vec<u8>) {
+    if f == 1 {
+        return (w, h, rgb.to_vec());
+    }
+    let (ow, oh) = (w / f, h / f);
+    let n = f * f;
+    let mut out = Vec::with_capacity((ow * oh * 3) as usize);
+    for y in 0..oh {
+        for x in 0..ow {
+            let mut s = [0u32; 3];
+            for dy in 0..f {
+                let row = ((y * f + dy) * w + x * f) as usize * 3;
+                for dx in 0..f as usize {
+                    for c in 0..3 {
+                        s[c] += rgb[row + dx * 3 + c] as u32;
+                    }
+                }
+            }
+            out.extend(s.iter().map(|&v| ((v + n / 2) / n) as u8));
+        }
+    }
+    (ow, oh, out)
+}
+
+/// Separable box blur of radius `r`, applied twice (close to a Gaussian), on `f32` RGB planes.
+fn blur(src: &[f32], w: usize, h: usize, r: usize) -> Vec<f32> {
+    let mut a = src.to_vec();
+    let mut b = vec![0f32; a.len()];
+    let n = (2 * r + 1) as f32;
+    for _ in 0..2 {
+        for (horizontal, len, lines) in [(true, w, h), (false, h, w)] {
+            for line in 0..lines {
+                let at = |i: usize| if horizontal { (line * w + i) * 3 } else { (i * w + line) * 3 };
+                for c in 0..3 {
+                    let get = |i: isize| a[at(i.clamp(0, len as isize - 1) as usize) + c];
+                    let mut acc: f32 = (-(r as isize)..=r as isize).map(get).sum();
+                    for i in 0..len {
+                        b[at(i) + c] = acc / n;
+                        acc += get(i as isize + r as isize + 1) - get(i as isize - r as isize);
+                    }
+                }
+            }
+            std::mem::swap(&mut a, &mut b);
+        }
+    }
+    a
+}
+
+/// Colour fix: the upscaler (x4plus) shifts colours and darkens shadows (about -10 % mean
+/// brightness on the Lincoln backdrop). Keep its detail, but replace its low frequencies by the
+/// original's: `hd += upsample(blur(orig) - blur(down(hd)))`. `orig` is `w × h`, `hd` is
+/// `w·s × h·s`.
+fn color_fix(hd: &mut [u8], orig: &[u8], w: u32, h: u32, s: u32) {
+    const RADIUS: usize = 4;
+    let (_, _, hd1) = box_down(hd, w * s, h * s, s);
+    let f = |v: &[u8]| v.iter().map(|&x| x as f32).collect::<Vec<f32>>();
+    let lo_o = blur(&f(orig), w as usize, h as usize, RADIUS);
+    let lo_h = blur(&f(&hd1), w as usize, h as usize, RADIUS);
+    let delta: Vec<f32> = lo_o.iter().zip(&lo_h).map(|(a, b)| a - b).collect();
+    let (wi, hi) = (w as i64, h as i64);
+    let d = |x: i64, y: i64, c: usize| delta[((y.clamp(0, hi - 1) * wi + x.clamp(0, wi - 1)) * 3) as usize + c];
+    for y in 0..h * s {
+        let v = (y as f32 + 0.5) / s as f32 - 0.5;
+        let (y0, fy) = (v.floor() as i64, v - v.floor());
+        for x in 0..w * s {
+            let u = (x as f32 + 0.5) / s as f32 - 0.5;
+            let (x0, fx) = (u.floor() as i64, u - u.floor());
+            let o = ((y * w * s + x) * 3) as usize;
+            for c in 0..3 {
+                let top = d(x0, y0, c) * (1.0 - fx) + d(x0 + 1, y0, c) * fx;
+                let bot = d(x0, y0 + 1, c) * (1.0 - fx) + d(x0 + 1, y0 + 1, c) * fx;
+                let add = top * (1.0 - fy) + bot * fy;
+                hd[o + c] = (hd[o + c] as f32 + add).round().clamp(0.0, 255.0) as u8;
+            }
+        }
+    }
+}
+
+/// Copy the `w × h` window at (`x`, `y`) out of `rgb` (`stride` pixels wide).
+fn cut(rgb: &[u8], stride: u32, x: u32, y: u32, w: u32, h: u32) -> Vec<u8> {
+    let mut out = Vec::with_capacity((w * h * 3) as usize);
+    for r in y..y + h {
+        let o = ((r * stride + x) * 3) as usize;
+        out.extend_from_slice(&rgb[o..o + (w * 3) as usize]);
+    }
+    out
+}
+
+fn dir_size(dir: &Path) -> u64 {
+    std::fs::read_dir(dir)
+        .map(|it| {
+            it.flatten()
+                .filter(|e| e.file_name().to_string_lossy().starts_with("tile_"))
+                .filter_map(|e| e.metadata().ok())
+                .map(|m| m.len())
+                .sum()
+        })
+        .unwrap_or(0)
+}
+
+fn mb(b: u64) -> f64 {
+    b as f64 / (1024.0 * 1024.0)
+}
+
+struct Built {
+    pixels: u64,
+    upscaled_pixels: u64,
+    secs: f64,
+    bytes: u64,
+}
+
+fn build_one(a: &Args, tool: &(PathBuf, PathBuf), root: &Path, backdrop: &Path, label: &str) -> Result<Built> {
+    let t0 = Instant::now();
+    let bytes = std::fs::read(backdrop).with_context(|| format!("reading {}", backdrop.display()))?;
+    let id = SourceId::of(&bytes);
+    let img = read_backdrop(&bytes).with_context(|| format!("decoding {}", backdrop.display()))?;
+    drop(bytes);
+    let key = hdpack::source_key(backdrop);
+    let dir = hdpack::pack_dir(root, backdrop);
+    std::fs::create_dir_all(&dir).with_context(|| format!("creating {}", dir.display()))?;
+    let manifest = Manifest::new(key.clone(), id, img.width, img.height, &a.model);
+    let tiles = tile_grid(img.width, img.height);
+    // A pack built from another file version, layout or model is rebuilt from scratch.
+    if let Ok(old) = Manifest::load(&dir) {
+        let why = old.mismatch(&manifest).or_else(|| (old.model != manifest.model).then(|| format!("model {} -> {}", old.model, manifest.model)));
+        if let Some(why) = why {
+            eprintln!("{label}: rebuilding ({why})");
+            for e in std::fs::read_dir(&dir)?.flatten() {
+                let n = e.file_name().to_string_lossy().into_owned();
+                if n.starts_with("tile_") {
+                    std::fs::remove_file(e.path())?;
+                }
+            }
+            let _ = std::fs::remove_dir_all(dir.join("work"));
+        }
+    }
+    manifest.write(&dir)?;
+    let todo: Vec<&TileRect> = tiles.iter().filter(|t| png_size(&dir.join(t.file_name())) != Some(t.hd_size())).collect();
+    eprintln!(
+        "{label}: {key} {}x{}, {} tiles, {} to upscale -> {}",
+        img.width,
+        img.height,
+        tiles.len(),
+        todo.len(),
+        dir.display()
+    );
+    let upscaled_pixels: u64 = todo.iter().map(|t| t.w as u64 * t.h as u64).sum();
+    if !todo.is_empty() {
+        let work = dir.join("work");
+        let (win, wout) = (work.join("in"), work.join("out"));
+        std::fs::create_dir_all(&win)?;
+        std::fs::create_dir_all(&wout)?;
+        let m = a.margin;
+        let ms = a.model_scale;
+        let expect_out = |t: &TileRect| ((t.w + 2 * m) * ms, (t.h + 2 * m) * ms);
+        let crop_name = |t: &TileRect| format!("crop_{:02}_{:02}.png", t.col, t.row);
+        // Inputs only for tiles whose model output is not already there (an interrupted run).
+        let mut inputs = 0;
+        for t in &todo {
+            let (i, o) = (win.join(crop_name(t)), wout.join(crop_name(t)));
+            if png_size(&o) == Some(expect_out(t)) {
+                let _ = std::fs::remove_file(&i);
+                continue;
+            }
+            let (cw, ch, rgb) = crop_rgb(&img, t, m);
+            write_png_rgb(&i, cw, ch, &rgb, png::Compression::Fast)?;
+            inputs += 1;
+        }
+        if inputs > 0 {
+            eprintln!("{label}: upscaling {inputs} crop(s) with {} ({})...", a.model, tool.0.display());
+            let mut cmd = Command::new(&tool.0);
+            cmd.arg("-i").arg(&win).arg("-o").arg(&wout).arg("-n").arg(&a.model).arg("-m").arg(&tool.1);
+            cmd.arg("-s").arg(ms.to_string()).arg("-f").arg("png");
+            if let Some(t) = a.tile {
+                cmd.arg("-t").arg(t.to_string());
+            }
+            if let Some(g) = &a.gpu {
+                cmd.arg("-g").arg(g);
+            }
+            let st = cmd.status().with_context(|| format!("running {}", tool.0.display()))?;
+            if !st.success() {
+                bail!("{} failed ({st})", tool.0.display());
+            }
+        }
+        for (k, t) in todo.iter().enumerate() {
+            let o = wout.join(crop_name(t));
+            let (w, h, rgb) = read_png_rgb(&o).with_context(|| format!("upscaler output for tile {},{}", t.col, t.row))?;
+            if (w, h) != expect_out(t) {
+                bail!("{}: {w}x{h}, expected {:?} (does --model-scale {ms} match the model?)", o.display(), expect_out(t));
+            }
+            let (dw, _, mut down) = box_down(&rgb, w, h, ms / HD_SCALE);
+            drop(rgb);
+            if !a.no_color_fix {
+                let (cw, ch, orig) = crop_rgb(&img, t, m);
+                color_fix(&mut down, &orig, cw, ch, HD_SCALE);
+            }
+            let off = m * HD_SCALE - HD_BORDER;
+            let (tw, th) = t.hd_size();
+            let tile = cut(&down, dw, off, off, tw, th);
+            write_png_rgb(&dir.join(t.file_name()), tw, th, &tile, a.compression)?;
+            if !a.keep_work {
+                let _ = std::fs::remove_file(&o);
+                let _ = std::fs::remove_file(win.join(crop_name(t)));
+            }
+            eprintln!("{label}: tile {},{} done ({}/{})", t.col, t.row, k + 1, todo.len());
+        }
+        if !a.keep_work {
+            let _ = std::fs::remove_dir(&win);
+            let _ = std::fs::remove_dir(&wout);
+            let _ = std::fs::remove_dir(&work);
+        }
+    }
+    let secs = t0.elapsed().as_secs_f64();
+    let bytes = dir_size(&dir);
+    eprintln!("{label}: done in {secs:.1} s, {:.1} MB on disk", mb(bytes));
+    Ok(Built { pixels: img.width as u64 * img.height as u64, upscaled_pixels, secs, bytes })
+}
+
+fn main() -> Result<()> {
+    let a = parse_args()?;
+    let gd = GameData::new(&a.data)?;
+    let root = a.out.clone().or_else(hdpack::default_root).context("no pack root: pass --out or set RH_HD_DIR")?;
+    let all = all_backdrops(&gd)?;
+    let mut targets: Vec<PathBuf> = Vec::new();
+    if a.all || (a.list && a.levels.is_empty()) {
+        targets = all.clone();
+    } else {
+        for spec in &a.levels {
+            for p in resolve(&gd, &all, spec)? {
+                if !targets.contains(&p) {
+                    targets.push(p);
+                }
+            }
+        }
+    }
+    if a.list {
+        for p in &targets {
+            let img = read_backdrop(&std::fs::read(p)?)?;
+            let dir = hdpack::pack_dir(&root, p);
+            let status = match hdpack::HdPack::open(&root, p, img.width, img.height) {
+                Ok(Some(pack)) => format!("{}/{} tiles, {:.1} MB", pack.present(), pack.tiles.len(), mb(dir_size(&dir))),
+                Ok(None) => "not built".to_string(),
+                Err(e) => format!("unusable: {e:#}"),
+            };
+            println!("{:<24} {:>5}x{:<5} {status}", hdpack::source_key(p), img.width, img.height);
+        }
+        return Ok(());
+    }
+    let tool = upscaler(&a)?;
+    eprintln!("pack root {}", root.display());
+    let t0 = Instant::now();
+    let mut done = Vec::new();
+    for (i, p) in targets.iter().enumerate() {
+        let label = format!("[{}/{}]", i + 1, targets.len());
+        done.push((hdpack::source_key(p), build_one(&a, &tool, &root, p, &label)?));
+    }
+    let (px, up, bytes): (u64, u64, u64) =
+        done.iter().fold((0, 0, 0), |s, (_, b)| (s.0 + b.pixels, s.1 + b.upscaled_pixels, s.2 + b.bytes));
+    let secs = t0.elapsed().as_secs_f64();
+    println!("{:<24} {:>10} {:>9} {:>9}", "backdrop", "pixels", "seconds", "MB");
+    for (k, b) in &done {
+        println!("{k:<24} {:>10} {:>9.1} {:>9.1}", b.pixels, b.secs, mb(b.bytes));
+    }
+    println!("{:<24} {px:>10} {secs:>9.1} {:>9.1}", "total", mb(bytes));
+    if up > 0 {
+        let all_px: u64 = all
+            .iter()
+            .filter_map(|p| std::fs::read(p).ok())
+            .filter_map(|b| read_backdrop(&b).ok())
+            .map(|i| i.width as u64 * i.height as u64)
+            .sum();
+        let rate = up as f64 / secs;
+        println!(
+            "rate {:.0} kpx/s, {:.2} bytes/px; all {} backdrops ({:.1} Mpx): ~{:.0} min, ~{:.0} MB",
+            rate / 1000.0,
+            bytes as f64 / px as f64,
+            all.len(),
+            all_px as f64 / 1e6,
+            all_px as f64 / rate / 60.0,
+            all_px as f64 * bytes as f64 / px as f64 / (1024.0 * 1024.0)
+        );
+    }
+    Ok(())
+}

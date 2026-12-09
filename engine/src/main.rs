@@ -49,7 +49,7 @@ usage: rhviewer [MISSION] [options]
   MISSION / --mission M   start mission M directly (e.g. H01_Lin_VL; Data/Levels/<M>.rhm), skipping
                           the main menu (the briefing is still shown); without it the main menu opens
   --data DIR              game directory containing DATA/ (default ../game)
-  --zoom Z                initial zoom factor (default 1)
+  --zoom Z                initial zoom factor (default 0.6, range 0.4..2)
   --debug                 start with the debug keys enabled (F12 toggles them)
   --overlay               start with the debug overlay on (debug key F1)
   --skip-briefing         start --mission without its briefing
@@ -76,7 +76,7 @@ Right click ground moves selected heroes (double right-click runs); right click 
 scroll, target or door for its context action; right-drag on a hostile enemy performs a directional sword gesture
 (thrust, slash, or circular sweep). G/H/J arm action 1..3, then left click a character or target. 1-5 select,
 Q all, X none, C crouch, E stand, WASD scroll (Shift faster, works while paused), right/middle drag pans, wheel or +/- zoom,
-0 resets zoom, Space pauses/unpauses, Tab toggles accessible-areas overlay, Enter/Space/Esc or left click closes a story popup, Esc otherwise opens pause,
+0 resets zoom (0.6; again: 1:1), Space pauses/unpauses, Tab toggles accessible-areas overlay, Enter/Space/Esc or left click closes a story popup, Esc otherwise opens pause,
 Z plans a QuickAction (orders go into a hero slot; Z again = next of 3 slots), Shift+Space launches the lead's first
 (double tap or the Horn: everyone's first), portrait slot buttons launch / right click clears, Backspace clears, Shift+left-click near a
 door moves selected heroes through the house, F5 quicksave, F9 quickload. HUD: portraits select,
@@ -85,9 +85,20 @@ select all / objectives / minimap / accessible overlay / zoom / horn / menu.
 Debug keys (F12 toggles): F1 overlay, Shift+G pathfinder graph, L labels, O occlusion outlines,
 M wall masks, N night/fog tint, F7 win, F8 lose.";
 
-const MIN_ZOOM: f32 = 0.75;
+/// Widest zoom-out **[eng]**: far zoom is the default so the player can play from higher up;
+/// `MenuSettings::wide_zoom = false` restores the classic range ([`CLASSIC_MIN_ZOOM`]).
+const MIN_ZOOM: f32 = 0.4;
+/// Zoom-out limit of the classic (narrow) range, Options → "Zoom: classic".
+const CLASSIC_MIN_ZOOM: f32 = 0.75;
 const MAX_ZOOM: f32 = 2.0;
-const ZOOM_STEP: f32 = 1.1;
+/// Missions start zoomed out **[eng]** (still clamped to [`zoom_range`]).
+const DEFAULT_ZOOM: f32 = 0.6;
+const ZOOM_STEP: f32 = 1.12;
+/// Height of the HUD's bottom tray in logical UI pixels (`Hud::hits_ui`).
+const HUD_TRAY_H: f32 = 80.0;
+/// Smooth zoom: the zoom closes this fraction of the gap to its goal per second, exponentially
+/// (`1 - e^(-rate * dt)`), so a wheel notch settles in about 150 ms.
+const ZOOM_RATE: f32 = 18.0;
 
 struct Args {
     mission: Option<String>,
@@ -125,7 +136,7 @@ fn parse_args() -> Result<Args> {
     let mut a = Args {
         mission: None,
         data: PathBuf::from("../game"),
-        zoom: 1.0,
+        zoom: DEFAULT_ZOOM,
         overlay: false,
         debug: false,
         skip_briefing: false,
@@ -354,6 +365,19 @@ struct Session<'tc, C> {
     pending_clover_barks: Vec<(usize, (f32, f32))>,
     /// Cheat console (`F11` over the Kneel button, `ui::console`); modal: the mission is frozen.
     console: Console,
+    /// Smooth zoom in progress **[eng]**: the zoom eases toward this goal ([`Session::step_zoom`]).
+    zoom_goal: Option<ZoomGoal>,
+    /// `MenuSettings::wide_zoom`: zoom out to [`MIN_ZOOM`] (default) or only [`CLASSIC_MIN_ZOOM`].
+    wide_zoom: bool,
+    /// HUD / popup magnification this frame (`MenuSettings::ui_scale` for the window size).
+    ui_scale: f32,
+}
+
+/// Target of a smooth zoom: the zoom to reach and the screen point kept fixed (`None` = centre).
+#[derive(Debug, Clone, Copy)]
+struct ZoomGoal {
+    zoom: f32,
+    anchor: Option<(f32, f32)>,
 }
 
 impl<'tc, C> Session<'tc, C> {
@@ -411,6 +435,9 @@ impl<'tc, C> Session<'tc, C> {
         let mut renderer = SceneRenderer::new(creator, bank, &scene)?;
         renderer.outlines = settings.display_outlines;
         renderer.transparent_shadows = settings.transparent_shadows;
+        if settings.hd_backgrounds {
+            eprintln!("{}", renderer.set_hd_backgrounds(true, None));
+        }
         scene.background_animations = settings.background_animations;
         scene.effect_animations = settings.effect_animations;
         let mut hud = Hud::new(gd, sys, &scene)?;
@@ -419,7 +446,9 @@ impl<'tc, C> Session<'tc, C> {
             let f = scene.default_focus();
             (f.0 as f32, f.1 as f32)
         });
-        let cam = game::camera_on(&scene, view, args.zoom, focus);
+        let map = (scene.backdrop.width, scene.backdrop.height);
+        let (lo, hi) = zoom_range(map, view, settings.wide_zoom);
+        let cam = game::camera_on(&scene, view, args.zoom.clamp(lo, hi), focus);
         // The first SCOT start hero, not a TOTO PC that sorts first (review R36 M1).
         let sel = Selection { heroes: scene.start_hero().into_iter().collect(), ..Default::default() };
         on_step(sys, 0.88, loading::STEP_SOUND);
@@ -479,6 +508,9 @@ impl<'tc, C> Session<'tc, C> {
             pending_lucky_notices: VecDeque::new(),
             pending_clover_barks: Vec::new(),
             console: Console::new(),
+            zoom_goal: None,
+            wide_zoom: settings.wide_zoom,
+            ui_scale: settings.ui_scale.factor(view),
         };
         s.sync_scene_campaign_money();
         s.sync_hud(sys);
@@ -528,6 +560,9 @@ impl<'tc, C> Session<'tc, C> {
         let mut renderer = SceneRenderer::new(creator, bank, &scene)?;
         renderer.outlines = settings.display_outlines;
         renderer.transparent_shadows = settings.transparent_shadows;
+        if settings.hd_backgrounds {
+            eprintln!("{}", renderer.set_hd_backgrounds(true, None));
+        }
         scene.background_animations = settings.background_animations;
         scene.effect_animations = settings.effect_animations;
         let mut hud = Hud::new(gd, sys, &scene)?;
@@ -536,7 +571,8 @@ impl<'tc, C> Session<'tc, C> {
         hud.show_objectives = st.show_objectives;
         hud.show_enemy_fov = st.show_enemy_fov;
         hud.restore_reveal(st.minimap_reveal.clone());
-        let mut cam = Camera { x: st.cam_x, y: st.cam_y, zoom: st.cam_zoom.clamp(MIN_ZOOM, MAX_ZOOM) };
+        let (lo, hi) = zoom_range((scene.backdrop.width, scene.backdrop.height), view, settings.wide_zoom);
+        let mut cam = Camera { x: st.cam_x, y: st.cam_y, zoom: st.cam_zoom.clamp(lo, hi) };
         cam.clamp((scene.backdrop.width, scene.backdrop.height), view);
         let sel = Selection { heroes: st.selected_heroes.clone(), ..Default::default() };
         on_step(sys, 0.92, loading::STEP_SOUND);
@@ -593,6 +629,9 @@ impl<'tc, C> Session<'tc, C> {
             pending_lucky_notices: VecDeque::new(),
             pending_clover_barks: Vec::new(),
             console: Console::new(),
+            zoom_goal: None,
+            wide_zoom: settings.wide_zoom,
+            ui_scale: settings.ui_scale.factor(view),
         };
         s.sync_scene_campaign_money();
         s.sync_hud(sys);
@@ -965,10 +1004,52 @@ impl<'tc, C> Session<'tc, C> {
     fn apply_graphics_settings(&mut self, s: &MenuSettings) {
         self.renderer.outlines = s.display_outlines;
         self.renderer.transparent_shadows = s.transparent_shadows;
+        if s.hd_backgrounds != self.renderer.hd_requested() {
+            eprintln!("{}", self.renderer.set_hd_backgrounds(s.hd_backgrounds, None));
+        }
         self.scene.background_animations = s.background_animations;
         self.scene.effect_animations = s.effect_animations;
         self.alpha_fov = s.alpha_fov;
         self.scene.actions.auto_continue_melee = s.auto_continue_melee;
+        self.wide_zoom = s.wide_zoom;
+    }
+
+    /// Zoom range for this level in a `view`-sized window ([`zoom_range`]).
+    fn zoom_range(&self, view: (u32, u32)) -> (f32, f32) {
+        zoom_range((self.scene.backdrop.width, self.scene.backdrop.height), view, self.wide_zoom)
+    }
+
+    /// Start a smooth zoom by `factor` from the current goal, keeping screen point `anchor` (the
+    /// cursor for the wheel; `None` = view centre) over the same map point **[eng]**.
+    fn zoom_by(&mut self, view: (u32, u32), anchor: Option<(f32, f32)>, factor: f32) {
+        let base = self.zoom_goal.map_or(self.cam.zoom, |g| g.zoom);
+        self.zoom_to(view, anchor, base * factor);
+    }
+
+    /// Start a smooth zoom toward `zoom` (clamped to [`Self::zoom_range`]).
+    fn zoom_to(&mut self, view: (u32, u32), anchor: Option<(f32, f32)>, zoom: f32) {
+        let (lo, hi) = self.zoom_range(view);
+        self.zoom_goal = Some(ZoomGoal { zoom: zoom.clamp(lo, hi), anchor });
+    }
+
+    /// Ease the camera zoom toward [`Self::zoom_goal`] over `dt` seconds; with no goal, keep the
+    /// zoom inside the range (window resized, wide zoom switched off).
+    fn step_zoom(&mut self, view: (u32, u32), dt: f32) {
+        let (lo, hi) = self.zoom_range(view);
+        let Some(g) = self.zoom_goal else {
+            let z = self.cam.zoom.clamp(lo, hi);
+            if z != self.cam.zoom {
+                set_zoom(&mut self.cam, view, None, z);
+            }
+            return;
+        };
+        let goal = g.zoom.clamp(lo, hi);
+        let mut z = self.cam.zoom + (goal - self.cam.zoom) * (1.0 - (-ZOOM_RATE * dt.max(0.0)).exp());
+        if (goal - z).abs() <= goal * 0.002 {
+            z = goal;
+            self.zoom_goal = None;
+        }
+        set_zoom(&mut self.cam, view, g.anchor, z);
     }
 
     fn sync_scene_campaign_money(&mut self) {
@@ -1052,6 +1133,8 @@ impl<'tc, C> Session<'tc, C> {
             self.hud.sync_objectives(&rt.host.objectives, sys);
         }
         self.hud.sync_action_slots(&self.scene, &self.sel.heroes, self.armed);
+        self.hud.ui_scale = self.ui_scale;
+        self.scene.set_pick_zoom(self.cam.zoom);
         self.hud.update_cursor_for_scene(
             &self.scene,
             &self.cam,
@@ -1072,7 +1155,7 @@ impl<'tc, C> Session<'tc, C> {
     fn apply_hud(&mut self, a: &UiAction, view: (u32, u32), add: bool) {
         match *a {
             UiAction::MoveCamera(x, y) => self.cam = game::camera_on(&self.scene, view, self.cam.zoom, (x, y)),
-            UiAction::ZoomDelta(d) => zoom_at(&mut self.cam, view, None, 1.0 + d),
+            UiAction::ZoomDelta(d) => self.zoom_by(view, None, 1.0 + d),
             UiAction::SelectHero(h) => {
                 let was_selected = self.sel.heroes.contains(&h);
                 self.sel.pick(h, add);
@@ -1341,6 +1424,11 @@ impl<'tc, C> Session<'tc, C> {
         view: (u32, u32),
         bindings: &InputBindings,
     ) -> Option<UiAction> {
+        // The HUD and the popups live in the logical coordinates of the scaled UI; the map keeps
+        // window pixels (`ev`).
+        let map_ev = ev;
+        let ui_ev = scale_event(ev, self.ui_scale);
+        let ev = &ui_ev;
         if self.victory_prompt_open() {
             match *ev {
                 Event::KeyDown { keycode: Some(Keycode::Return | Keycode::KpEnter | Keycode::Y), repeat: false, .. } => {
@@ -1462,6 +1550,7 @@ impl<'tc, C> Session<'tc, C> {
         }
         let add = shift_held(mods);
         self.shift_held = add;
+        self.hud.ui_scale = self.ui_scale;
         if let Some(a) = self.hud.handle_event(ev, sys) {
             if matches!(a, UiAction::OpenPauseMenu | UiAction::OpenCampaignMap) {
                 return Some(a);
@@ -1484,7 +1573,9 @@ impl<'tc, C> Session<'tc, C> {
             }
             _ => {}
         }
+        let ev = map_ev;
         let tick = self.tick();
+        self.scene.set_pick_zoom(self.cam.zoom);
         match *ev {
             // Debug keys first (Shift+G is the pathfinder graph, not action 1).
             Event::KeyDown { keycode: Some(k), repeat: false, .. } if dbg.keys && debug_key(k, add) => match k {
@@ -1573,8 +1664,8 @@ impl<'tc, C> Session<'tc, C> {
                     a if a.action_slot().is_some() => self.arm_slot(a.action_slot().unwrap()),
                     BindAction::ToggleMinimap => self.hud.show_minimap = !self.hud.show_minimap,
                     BindAction::DisplayOutlines => self.renderer.outlines = !self.renderer.outlines,
-                    BindAction::ZoomIn => zoom_at(&mut self.cam, view, None, ZOOM_STEP),
-                    BindAction::ZoomOut => zoom_at(&mut self.cam, view, None, 1.0 / ZOOM_STEP),
+                    BindAction::ZoomIn => self.zoom_by(view, None, ZOOM_STEP),
+                    BindAction::ZoomOut => self.zoom_by(view, None, 1.0 / ZOOM_STEP),
                     _ => {}
                 }
             }
@@ -1584,11 +1675,15 @@ impl<'tc, C> Session<'tc, C> {
                         rt.close_popup();
                     }
                 }
-                Keycode::Plus | Keycode::Equals | Keycode::KpPlus => zoom_at(&mut self.cam, view, None, ZOOM_STEP),
-                Keycode::Minus | Keycode::KpMinus => zoom_at(&mut self.cam, view, None, 1.0 / ZOOM_STEP),
+                Keycode::Plus | Keycode::Equals | Keycode::KpPlus => self.zoom_by(view, None, ZOOM_STEP),
+                Keycode::Minus | Keycode::KpMinus => self.zoom_by(view, None, 1.0 / ZOOM_STEP),
+                // Back to the default (zoomed-out) view; pressed there, to 1:1 pixels **[eng]**.
                 Keycode::_0 => {
-                    let f = 1.0 / self.cam.zoom;
-                    zoom_at(&mut self.cam, view, None, f)
+                    let (lo, hi) = self.zoom_range(view);
+                    let current = self.zoom_goal.map_or(self.cam.zoom, |g| g.zoom);
+                    let default = DEFAULT_ZOOM.clamp(lo, hi);
+                    let z = if (current - default).abs() < 0.01 { 1.0 } else { default };
+                    self.zoom_to(view, None, z)
                 }
                 _ => {}
             },
@@ -1886,7 +1981,7 @@ impl<'tc, C> Session<'tc, C> {
                 }
             }
             Event::MouseWheel { y, mouse_x, mouse_y, .. } if y != 0.0 => {
-                zoom_at(&mut self.cam, view, Some((mouse_x, mouse_y)), if y > 0.0 { ZOOM_STEP } else { 1.0 / ZOOM_STEP })
+                self.zoom_by(view, Some((mouse_x, mouse_y)), if y > 0.0 { ZOOM_STEP } else { 1.0 / ZOOM_STEP })
             }
             _ => {}
         }
@@ -2110,8 +2205,45 @@ impl<'tc, C> Session<'tc, C> {
         if self.hud.show_enemy_fov || self.fov_held {
             rhviewer::ai::overlay::draw_with_alpha(canvas, &self.scene, &self.scene.ai, &self.cam, self.alpha_fov)?;
         }
-        // Script popups belong to the running mission (not under the briefing / result screens).
         if hud {
+            if self.cam.zoom < rhviewer::scene::PICK_EXACT_ZOOM && !self.hud.hits_ui(self.hud.mouse_pos.0, self.hud.mouse_pos.1) {
+                let (mx, my) = (self.hud.mouse_pos.0 * self.ui_scale, self.hud.mouse_pos.1 * self.ui_scale);
+                self.scene.set_pick_zoom(self.cam.zoom);
+                let picked = game::pick_character(&self.scene, self.to_map(mx, my), tick);
+                draw_hover_ring(canvas, &self.scene, &self.cam, picked)?;
+            }
+            draw_offscreen_hero_arrows(canvas, &self.scene, &self.cam, &self.sel.heroes, view, HUD_TRAY_H * self.ui_scale)?;
+            let scale = self.ui_scale;
+            tex.with_ui_scale(canvas, scale, |c, tex| self.draw_ui(c, tex, tr, sys, ui_tick))?;
+        }
+        // #262 ScreenEffect: fade to black and back over `n` frames (Game.exe 0x57bff0).
+        if let Some((t0, n)) = self.script.as_ref().and_then(|rt| rt.host.screen_effect)
+            && n > 0
+        {
+            let k = tick.saturating_sub(t0) as f32 / n as f32;
+            if k < 1.0 {
+                let a = (1.0 - (2.0 * k - 1.0).abs()) * 255.0;
+                canvas.set_blend_mode(sdl3::render::BlendMode::Blend);
+                canvas.set_draw_color(sdl3::pixels::Color::RGBA(0, 0, 0, a as u8));
+                canvas.fill_rect(None)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Script popups, the HUD and the console, in the logical UI coordinates of
+    /// [`Self::ui_scale`] (drawn through `UiTextures::with_ui_scale`).
+    fn draw_ui<T: RenderTarget<Context = C>>(
+        &mut self,
+        canvas: &mut Canvas<T>,
+        tex: &mut UiTextures<'tc, C>,
+        tr: &mut TextRenderer<'tc, C>,
+        sys: &TextSystem,
+        ui_tick: u64,
+    ) -> Result<()> {
+        let view = canvas.output_size()?;
+        // Script popups belong to the running mission (not under the briefing / result screens).
+        {
             if self.victory_prompt_open() {
                 let mut p = Popups::new();
                 p.push_custom(leave_prompt::question(sys), None, None, u64::MAX);
@@ -2136,23 +2268,9 @@ impl<'tc, C> Session<'tc, C> {
                 }
             }
         }
-        if hud {
-            self.hud.set_view_size(view.0, view.1);
-            self.hud.draw(canvas, tex, tr, sys, &self.cam, ui_tick)?;
-            self.console.draw(canvas)?;
-        }
-        // #262 ScreenEffect: fade to black and back over `n` frames (Game.exe 0x57bff0).
-        if let Some((t0, n)) = self.script.as_ref().and_then(|rt| rt.host.screen_effect)
-            && n > 0
-        {
-            let k = tick.saturating_sub(t0) as f32 / n as f32;
-            if k < 1.0 {
-                let a = (1.0 - (2.0 * k - 1.0).abs()) * 255.0;
-                canvas.set_blend_mode(sdl3::render::BlendMode::Blend);
-                canvas.set_draw_color(sdl3::pixels::Color::RGBA(0, 0, 0, a as u8));
-                canvas.fill_rect(None)?;
-            }
-        }
+        self.hud.set_view_size(view.0, view.1);
+        self.hud.draw(canvas, tex, tr, sys, &self.cam, ui_tick)?;
+        self.console.draw(canvas)?;
         Ok(())
     }
 }
@@ -2341,7 +2459,14 @@ fn run_game(args: &Args, gd: &Gd, bank: &SpriteBank) -> Result<()> {
     let mut team_hits: Vec<campaign_map::Hit<TeamHit>> = Vec::new();
     'main: loop {
         let view = canvas.output_size()?;
-        menu.set_view_size(view.0, view.1);
+        // UI size [eng]: menus and screens are laid out in `view / ui_s` logical pixels.
+        let ui_s = menu.settings.ui_scale.factor(view);
+        let ui_view = (((view.0 as f32 / ui_s).round() as u32).max(1), ((view.1 as f32 / ui_s).round() as u32).max(1));
+        menu.set_view_size(ui_view.0, ui_view.1);
+        if let Some(s) = session.as_mut() {
+            s.ui_scale = ui_s;
+            s.hud.ui_scale = ui_s;
+        }
         let ui_tick = (start.elapsed().as_secs_f64() / TICK_SECONDS) as u64;
         let active_bindings = bindings_set.resolve(&menu.settings);
         for ev in events.poll_iter() {
@@ -2360,6 +2485,9 @@ fn run_game(args: &Args, gd: &Gd, bank: &SpriteBank) -> Result<()> {
                 }
                 _ => {}
             }
+            // Screens other than the mission see pointer coordinates in the scaled UI's pixels
+            // (the mission splits HUD and map itself, `Session::handle_event`).
+            let ev = if flow.state == State::Playing { ev } else { scale_event(&ev, ui_s) };
             match flow.state {
                 State::Cinematic => {
                     if let Some(c) = cinematic.as_mut() {
@@ -2817,6 +2945,7 @@ fn run_game(args: &Args, gd: &Gd, bank: &SpriteBank) -> Result<()> {
             let ks = events.keyboard_state();
             s.fov_held = active_bindings.is_pressed(&ks, BindAction::DisplayFov);
             s.shift_held = ks.is_scancode_pressed(Scancode::LShift) || ks.is_scancode_pressed(Scancode::RShift);
+            s.step_zoom(view, dt as f32);
             if !s.popup_open() && !s.console.is_open() {
                 // Arrow-key / keyset scrolling (Shift = faster, keeps working while paused).
                 let fast = if ks.is_scancode_pressed(Scancode::LShift) || ks.is_scancode_pressed(Scancode::RShift) { 3.0 } else { 1.0 };
@@ -2914,6 +3043,7 @@ fn run_game(args: &Args, gd: &Gd, bank: &SpriteBank) -> Result<()> {
         // Draw.
         canvas.set_draw_color(sdl3::pixels::Color::RGB(0, 0, 0));
         canvas.clear();
+        let mouse_ui = rhviewer::ui::assets::ui_point(mouse, ui_s);
         match (flow.state, session.as_mut()) {
             (State::Cinematic, _) => {
                 if let Some(c) = cinematic.as_ref() {
@@ -2921,40 +3051,51 @@ fn run_game(args: &Args, gd: &Gd, bank: &SpriteBank) -> Result<()> {
                 }
             }
             (State::Menu, _) | (_, None) => {
-                menu.mouse_pos = mouse;
-                menu.draw(&mut canvas, &mut tex, &mut tr, &sys, ui_tick)?;
+                menu.mouse_pos = mouse_ui;
+                tex.with_ui_scale(&mut canvas, ui_s, |c, tex| menu.draw(c, tex, &mut tr, &sys, ui_tick))?;
             }
             (State::Briefing, Some(s)) => {
                 s.draw(&mut canvas, &mut tex, &mut tr, &sys, &dbg, false, ui_tick)?;
-                briefing_buttons = game::draw_briefing(&mut canvas, &mut tex, &mut tr, &sys, &s.scene.mission_name, mouse)?;
-                draw_cursor(&mut canvas, &mut tex, &sys, mouse, ui_tick)?;
+                briefing_buttons = tex.with_ui_scale(&mut canvas, ui_s, |c, tex| {
+                    let b = game::draw_briefing(c, tex, &mut tr, &sys, &s.scene.mission_name, mouse_ui)?;
+                    draw_cursor(c, tex, &sys, mouse_ui, ui_tick)?;
+                    Ok(b)
+                })?;
             }
             (State::Playing, Some(s)) => s.draw(&mut canvas, &mut tex, &mut tr, &sys, &dbg, true, ui_tick)?,
             (State::CampaignMap | State::TeamSelect, Some(s)) => {
                 s.draw(&mut canvas, &mut tex, &mut tr, &sys, &dbg, false, ui_tick)?;
-                if let Some(c) = flow.campaign.as_ref() {
-                    if flow.state == State::CampaignMap {
-                        map_hits = campaign_map::draw_campaign_map(&mut canvas, &mut tex, &mut tr, &sys, c, flow.map_pick, flow.in_hq(), mouse, ui_tick)?;
-                    } else {
-                        team_hits = campaign_map::draw_team_select(&mut canvas, &mut tex, &mut tr, &sys, c, flow.notice.as_deref(), mouse)?;
+                tex.with_ui_scale(&mut canvas, ui_s, |c, tex| {
+                    if let Some(camp) = flow.campaign.as_ref() {
+                        if flow.state == State::CampaignMap {
+                            map_hits = campaign_map::draw_campaign_map(c, tex, &mut tr, &sys, camp, flow.map_pick, flow.in_hq(), mouse_ui, ui_tick)?;
+                        } else {
+                            team_hits = campaign_map::draw_team_select(c, tex, &mut tr, &sys, camp, flow.notice.as_deref(), mouse_ui)?;
+                        }
                     }
-                }
-                draw_cursor(&mut canvas, &mut tex, &sys, mouse, ui_tick)?;
+                    draw_cursor(c, tex, &sys, mouse_ui, ui_tick)
+                })?;
             }
             (State::ProductionReport, Some(s)) => {
                 s.draw(&mut canvas, &mut tex, &mut tr, &sys, &dbg, false, ui_tick)?;
-                report_buttons = game::draw_production_report(&mut canvas, &mut tex, &mut tr, &sys, &flow, mouse)?;
-                draw_cursor(&mut canvas, &mut tex, &sys, mouse, ui_tick)?;
+                report_buttons = tex.with_ui_scale(&mut canvas, ui_s, |c, tex| {
+                    let b = game::draw_production_report(c, tex, &mut tr, &sys, &flow, mouse_ui)?;
+                    draw_cursor(c, tex, &sys, mouse_ui, ui_tick)?;
+                    Ok(b)
+                })?;
             }
             (State::Paused, Some(s)) => {
                 s.draw(&mut canvas, &mut tex, &mut tr, &sys, &dbg, false, ui_tick)?;
-                menu.mouse_pos = mouse;
-                menu.draw(&mut canvas, &mut tex, &mut tr, &sys, ui_tick)?;
+                menu.mouse_pos = mouse_ui;
+                tex.with_ui_scale(&mut canvas, ui_s, |c, tex| menu.draw(c, tex, &mut tr, &sys, ui_tick))?;
             }
             (State::Outcome(o), Some(s)) => {
                 s.draw(&mut canvas, &mut tex, &mut tr, &sys, &dbg, false, ui_tick)?;
-                outcome_buttons = game::draw_outcome(&mut canvas, &mut tex, &mut tr, &sys, &flow, o, mouse)?;
-                draw_cursor(&mut canvas, &mut tex, &sys, mouse, ui_tick)?;
+                outcome_buttons = tex.with_ui_scale(&mut canvas, ui_s, |c, tex| {
+                    let b = game::draw_outcome(c, tex, &mut tr, &sys, &flow, o, mouse_ui)?;
+                    draw_cursor(c, tex, &sys, mouse_ui, ui_tick)?;
+                    Ok(b)
+                })?;
             }
             (State::Quit, _) => break 'main,
         }
@@ -2962,7 +3103,7 @@ fn run_game(args: &Args, gd: &Gd, bank: &SpriteBank) -> Result<()> {
             if at.elapsed().as_secs_f32() >= 2.5 {
                 toast = None;
             } else {
-                draw_toast(&mut canvas, &mut tr, &sys, msg, view)?;
+                tex.with_ui_scale(&mut canvas, ui_s, |c, _| draw_toast(c, &mut tr, &sys, msg, ui_view))?;
             }
         }
         canvas.present();
@@ -3037,10 +3178,12 @@ fn ui_screenshot(args: &Args, gd: &Gd, bank: &SpriteBank, ui: &str, out: &Path) 
     if menu_screen == Some(MenuScreen::Credits) {
         menu.credits_scroll = 420.0;
     }
-    menu.set_view_size(args.size.0, args.size.1);
-    menu.mouse_pos = mouse;
+    let ui_s = menu.settings.ui_scale.factor(args.size);
+    let mouse_ui = rhviewer::ui::assets::ui_point(mouse, ui_s);
+    menu.set_view_size((args.size.0 as f32 / ui_s).round() as u32, (args.size.1 as f32 / ui_s).round() as u32);
+    menu.mouse_pos = mouse_ui;
     if menu_screen.is_some() {
-        menu.draw(&mut canvas, &mut tex, &mut tr, &sys, 0)?;
+        tex.with_ui_scale(&mut canvas, ui_s, |c, tex| menu.draw(c, tex, &mut tr, &sys, 0))?;
         return save_png(&mut canvas, out);
     }
     if ui == "loading" {
@@ -3077,7 +3220,8 @@ fn ui_screenshot(args: &Args, gd: &Gd, bank: &SpriteBank, ui: &str, out: &Path) 
         s.scene.order_move(&[h], target, args.run);
     }
     s.advance(args.time, args.size);
-    s.hud.mouse_pos = mouse;
+    s.hud.ui_scale = s.ui_scale;
+    s.hud.mouse_pos = rhviewer::ui::assets::ui_point(mouse, s.ui_scale);
     s.sync_hud(&sys);
     let mut flow = GameFlow::new(load_campaign(gd, Some(1)));
     let in_campaign = flow.campaign.as_ref().is_some_and(|c| c.next().is_some_and(|n| n.file.eq_ignore_ascii_case(mission)));
@@ -3091,7 +3235,7 @@ fn ui_screenshot(args: &Args, gd: &Gd, bank: &SpriteBank, ui: &str, out: &Path) 
         "hud" => s.draw(&mut canvas, &mut tex, &mut tr, &sys, &dbg, true, 0)?,
         "pause" => {
             s.draw(&mut canvas, &mut tex, &mut tr, &sys, &dbg, false, 0)?;
-            menu.draw(&mut canvas, &mut tex, &mut tr, &sys, 0)?;
+            tex.with_ui_scale(&mut canvas, ui_s, |c, tex| menu.draw(c, tex, &mut tr, &sys, 0))?;
         }
         "victory" | "defeat" | "stats" | "stats-defeat" => {
             let o = if matches!(ui, "victory" | "stats") {
@@ -3317,11 +3461,54 @@ fn screenshot(args: &Args, gd: &Gd, scene: &mut Scene, mut script: Option<Script
     Ok(())
 }
 
-/// Multiply zoom by `factor`, keeping the map point under `anchor` (screen) fixed.
-fn zoom_at(cam: &mut Camera, view: (u32, u32), anchor: Option<(f32, f32)>, factor: f32) {
+/// `ev` with its pointer coordinates divided by the UI `scale` (`UiTextures::with_ui_scale`).
+fn scale_event(ev: &Event, scale: f32) -> Event {
+    let mut e = ev.clone();
+    if (scale - 1.0).abs() < 0.01 || scale <= 0.0 {
+        return e;
+    }
+    match &mut e {
+        Event::MouseMotion { x, y, xrel, yrel, .. } => {
+            *x /= scale;
+            *y /= scale;
+            *xrel /= scale;
+            *yrel /= scale;
+        }
+        Event::MouseButtonDown { x, y, .. } | Event::MouseButtonUp { x, y, .. } => {
+            *x /= scale;
+            *y /= scale;
+        }
+        Event::MouseWheel { mouse_x, mouse_y, .. } => {
+            *mouse_x /= scale;
+            *mouse_y /= scale;
+        }
+        _ => {}
+    }
+    e
+}
+
+/// Gameplay zoom range `(min, max)` for a `map`-sized level in a `view`-sized window **[eng]**:
+/// out to [`MIN_ZOOM`] with `wide` (the default) or [`CLASSIC_MIN_ZOOM`], but in wide mode never
+/// further out than the zoom at which the whole level fits the window (more would only add black
+/// border; [`Camera::clamp`] centres a level that fits), and never above 1 for that fit limit.
+fn zoom_range(map: (u32, u32), view: (u32, u32), wide: bool) -> (f32, f32) {
+    if !wide {
+        return (CLASSIC_MIN_ZOOM, MAX_ZOOM);
+    }
+    let fit = if map.0 == 0 || map.1 == 0 {
+        MIN_ZOOM
+    } else {
+        (view.0 as f32 / map.0 as f32).min(view.1 as f32 / map.1 as f32)
+    };
+    (MIN_ZOOM.max(fit.min(1.0)), MAX_ZOOM)
+}
+
+/// Set the zoom to `zoom`, keeping the map point under screen point `anchor` (`None` = the view
+/// centre) fixed.
+fn set_zoom(cam: &mut Camera, view: (u32, u32), anchor: Option<(f32, f32)>, zoom: f32) {
     let (ax, ay) = anchor.unwrap_or((view.0 as f32 / 2.0, view.1 as f32 / 2.0));
     let (mx, my) = (cam.x + ax / cam.zoom, cam.y + ay / cam.zoom);
-    cam.zoom = (cam.zoom * factor).clamp(MIN_ZOOM, MAX_ZOOM);
+    cam.zoom = zoom;
     cam.x = mx - ax / cam.zoom;
     cam.y = my - ay / cam.zoom;
 }
@@ -3332,11 +3519,42 @@ mod tests {
 
     #[test]
     fn camera_zoom_stays_within_the_gameplay_range() {
-        let mut cam = Camera { x: 0.0, y: 0.0, zoom: 1.0 };
-        zoom_at(&mut cam, (1280, 720), None, 100.0);
-        assert_eq!(cam.zoom, MAX_ZOOM);
-        zoom_at(&mut cam, (1280, 720), None, 0.001);
-        assert_eq!(cam.zoom, MIN_ZOOM);
+        // A big level: the wide range reaches MIN_ZOOM, the classic one stops at 0.75.
+        let big = (6000, 4000);
+        assert_eq!(zoom_range(big, (1280, 720), true), (MIN_ZOOM, MAX_ZOOM));
+        assert_eq!(zoom_range(big, (1280, 720), false), (CLASSIC_MIN_ZOOM, MAX_ZOOM));
+        // A level that fits the window at 0.5 cannot be zoomed out past that (no pointless border).
+        let (lo, _) = zoom_range((2560, 1440), (1280, 720), true);
+        assert!((lo - 0.5).abs() < 1e-6, "{lo}");
+        // A tiny level never forces zooming in past 1:1.
+        assert_eq!(zoom_range((400, 300), (1920, 1080), true).0, 1.0);
+        assert!(MIN_ZOOM <= DEFAULT_ZOOM && DEFAULT_ZOOM < 1.0);
+    }
+
+    #[test]
+    fn offscreen_arrows_sit_on_the_inset_edge_toward_the_hero() {
+        let view = (1280.0, 640.0);
+        let c = (640.0, 320.0);
+        // Far right: on the right inset edge, pointing right.
+        let (tip, dir) = edge_arrow((5000.0, 320.0), c, view, 16.0).unwrap();
+        assert!((tip.0 - 1264.0).abs() < 1e-3 && (tip.1 - 320.0).abs() < 1e-3, "{tip:?}");
+        assert!((dir.0 - 1.0).abs() < 1e-6);
+        // Up-left diagonal beyond the corner: clamped by the nearer edge (top here).
+        let (tip, _) = edge_arrow((-3000.0, -3000.0), c, view, 16.0).unwrap();
+        assert!((tip.1 - 16.0).abs() < 1e-3 && tip.0 > 16.0, "{tip:?}");
+        assert!(edge_arrow(c, c, view, 16.0).is_none());
+    }
+
+    #[test]
+    fn set_zoom_keeps_the_anchor_point_fixed() {
+        let mut cam = Camera { x: 100.0, y: 50.0, zoom: 1.0 };
+        let anchor = (300.0, 200.0);
+        let before = (cam.x + anchor.0 / cam.zoom, cam.y + anchor.1 / cam.zoom);
+        for z in [0.6, 0.4, 1.7, 2.0] {
+            set_zoom(&mut cam, (1280, 720), Some(anchor), z);
+            let after = (cam.x + anchor.0 / cam.zoom, cam.y + anchor.1 / cam.zoom);
+            assert!((after.0 - before.0).abs() < 1e-3 && (after.1 - before.1).abs() < 1e-3, "zoom {z}");
+        }
     }
 
     #[test]
@@ -4767,18 +4985,15 @@ fn draw_orders<T: sdl3::render::RenderTarget>(
             canvas.draw_rect(FRect::new(e.x - 3.0, e.y - 3.0, 7.0, 7.0))?;
         }
     }
-    // Selection: ellipse under the feet.
+    // Selection: ellipse under the feet, never smaller than `Camera::marker_scale` and doubled
+    // into a 2-px ring when zoomed out, so it reads from afar [eng].
     for &i in &sel.heroes {
         let f = scene.sprites[i].pos;
         let c = pt((f.0 as f32, f.1 as f32));
-        let (rx, ry) = (14.0 * cam.zoom, 7.0 * cam.zoom);
-        let pts: Vec<FPoint> = (0..=24)
-            .map(|k| {
-                let a = k as f32 / 24.0 * std::f32::consts::TAU;
-                FPoint::new(c.x + rx * a.cos(), c.y + ry * a.sin())
-            })
-            .collect();
-        canvas.draw_lines(pts.as_slice())?;
+        let ms = cam.marker_scale();
+        for grow in if ms > cam.zoom { &[0.0, 1.0][..] } else { &[0.0][..] } {
+            draw_ellipse(canvas, c, 14.0 * ms + grow, 7.0 * ms + grow)?;
+        }
     }
     if let Some((x0, y0, x1, y1)) = sel.press
         && ((x1 - x0).abs() > 4.0 || (y1 - y0).abs() > 4.0)
@@ -4797,6 +5012,93 @@ fn draw_orders<T: sdl3::render::RenderTarget>(
         canvas.draw_lines(glow.as_slice())?;
     }
     Ok(())
+}
+
+/// Outline of an axis-aligned ellipse centred on `c` in the current draw colour.
+fn draw_ellipse<T: RenderTarget>(canvas: &mut Canvas<T>, c: sdl3::render::FPoint, rx: f32, ry: f32) -> Result<()> {
+    let pts: Vec<sdl3::render::FPoint> = (0..=24)
+        .map(|k| {
+            let a = k as f32 / 24.0 * std::f32::consts::TAU;
+            sdl3::render::FPoint::new(c.x + rx * a.cos(), c.y + ry * a.sin())
+        })
+        .collect();
+    canvas.draw_lines(pts.as_slice())?;
+    Ok(())
+}
+
+/// Hover ring under the character the cursor picks while zoomed out **[eng]**: far away the
+/// minimum pick size ([`game::near_pick`]) can choose a character the pointer is only near, so
+/// the ring shows which one a click would act on (red: hostile, white: anyone else).
+fn draw_hover_ring<T: RenderTarget>(canvas: &mut Canvas<T>, scene: &Scene, cam: &Camera, picked: Option<usize>) -> Result<()> {
+    let Some(i) = picked else { return Ok(()) };
+    let f = scene.feet_of(i);
+    let c = cam.to_screen(f.0, f.1);
+    let ms = cam.marker_scale();
+    canvas.set_blend_mode(sdl3::render::BlendMode::Blend);
+    canvas.set_draw_color(if scene.is_hostile_npc(i) {
+        sdl3::pixels::Color::RGBA(255, 90, 60, 220)
+    } else {
+        sdl3::pixels::Color::RGBA(255, 255, 255, 200)
+    });
+    draw_ellipse(canvas, c, 17.0 * ms, 8.5 * ms)
+}
+
+/// Arrows at the edge of the view pointing at selected heroes who are off screen **[eng]**
+/// (useful zoomed in, or with the team spread out). `bottom` = pixels at the bottom covered by
+/// the HUD tray. Each arrow is a small green triangle on the line from the view centre to the
+/// hero, kept 16 px inside the visible area.
+fn draw_offscreen_hero_arrows<T: RenderTarget>(
+    canvas: &mut Canvas<T>,
+    scene: &Scene,
+    cam: &Camera,
+    heroes: &[usize],
+    view: (u32, u32),
+    bottom: f32,
+) -> Result<()> {
+    use sdl3::pixels::FColor;
+    use sdl3::render::{FPoint, Vertex, VertexIndices};
+    let (vw, vh) = (view.0 as f32, (view.1 as f32 - bottom).max(64.0));
+    let (cx, cy) = (vw / 2.0, vh / 2.0);
+    let inset = 16.0;
+    canvas.set_blend_mode(sdl3::render::BlendMode::Blend);
+    for &h in heroes {
+        let Some(s) = scene.sprites.get(h) else { continue };
+        if s.hidden {
+            continue;
+        }
+        let f = scene.feet_of(h);
+        let p = cam.to_screen(f.0, f.1 - 20.0);
+        if p.x >= 0.0 && p.x <= vw && p.y >= 0.0 && p.y <= vh {
+            continue;
+        }
+        let Some((tip, dir)) = edge_arrow((p.x, p.y), (cx, cy), (vw, vh), inset) else { continue };
+        let side = (-dir.1, dir.0);
+        let (len, half) = (14.0, 8.0);
+        let base = (tip.0 - dir.0 * len, tip.1 - dir.1 * len);
+        let col = |a: f32| FColor { r: 0.45, g: 1.0, b: 0.35, a };
+        let vtx = |x: f32, y: f32, a: f32| Vertex { position: FPoint::new(x, y), color: col(a), tex_coord: FPoint::new(0.0, 0.0) };
+        let tri = [
+            vtx(tip.0, tip.1, 0.95),
+            vtx(base.0 + side.0 * half, base.1 + side.1 * half, 0.85),
+            vtx(base.0 - side.0 * half, base.1 - side.1 * half, 0.85),
+        ];
+        canvas.render_geometry(&tri, None, VertexIndices::Sequential)?;
+    }
+    Ok(())
+}
+
+/// Where an off-screen pointer arrow goes: the point where the ray from the view centre `c` to the
+/// off-screen point `p` leaves the `view` rectangle shrunk by `inset`, and the ray's unit
+/// direction. `None` when `p` is the centre.
+fn edge_arrow(p: (f32, f32), c: (f32, f32), view: (f32, f32), inset: f32) -> Option<((f32, f32), (f32, f32))> {
+    let (dx, dy) = (p.0 - c.0, p.1 - c.1);
+    let len = dx.hypot(dy);
+    if len < 1e-3 {
+        return None;
+    }
+    let (hx, hy) = ((view.0 / 2.0 - inset).max(1.0), (view.1 / 2.0 - inset).max(1.0));
+    let t = (hx / dx.abs().max(1e-6)).min(hy / dy.abs().max(1e-6)).min(1.0);
+    Some(((c.0 + dx * t, c.1 + dy * t), (dx / len, dy / len)))
 }
 
 /// Text system for script popups; `.red` hint indices resolve through the mission's briefing.

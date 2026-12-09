@@ -221,6 +221,34 @@ Decoded from `Game.exe` (round 31). Tags: **[bin]** read in the binary, **[inf]*
   `ui::menu::tests::options_cheats_screen_lists_every_code` covers the Cheats screen. `ai::tests::pam_cheat_stops_guard_strikes`
   checks that a guard in contact strikes normally but never with `PAM`.
 
+## 8. Playing from afar: pick sizes and UI size [eng]
+
+Engine extra (round 42); see `notes/rendering.md` *Far zoom* for the camera side.
+
+- **Minimum pick size** (`scene::PickSlack`, `game::near_pick`): `Scene::set_pick_zoom(cam.zoom)`
+  (before map clicks and the cursor update) turns the zoom into map-space slack. At zoom >= 1 there
+  is none: picks are exactly the drawn sprites, as before (playtest: hitboxes must match the
+  sprites). From 1 down to 0.75 it ramps up to the full minimum on-screen radii, and stays there
+  below: `PICK_CHARACTER_PX = 24` around a character's body line (feet → head point) and
+  `PICK_ITEM_PX = 20` around the centre of a scroll, bonus, interactive / shootable target or hot
+  door outline. Proximity only applies when nothing is hit exactly at the pointer (an exact hit on
+  any kind always wins, so a click on drawn pixels never changes meaning), and among the candidates
+  the nearest wins (ties: characters, then items, targets, doors). `pick_character`,
+  `Scene::{scroll_at_tick, bonus_at_tick, target_at_tick, door_at}` all fall back to it, so the
+  context cursor, the hover ring and the clicks agree.
+- **UI size** (`MenuSettings::ui_scale`, `ui::UiScale`, Options "UI size: auto / 1x / 1.5x / 2x"):
+  the HUD, story / dialogue popups, the console, menus, briefing, campaign map, outcome screens and
+  toasts are drawn by `UiTextures::with_ui_scale` into an off-screen layer of `view / scale`
+  logical pixels, then stretched over the window (premultiplied-alpha composite; nearest at 2×,
+  linear at 1.5×). Auto = 1× under 1000 px of height, 1.5× from 1000 (1080p → 1280×720 logical),
+  2× from 1300 (1440p → 1280×720 logical); every choice is capped so the logical screen stays at
+  least 800×600. Pointer events for the UI are divided by the scale (`scale_event`, `ui_point`);
+  map clicks keep window pixels (`Session::handle_event_inner` splits them). `Hud::ui_scale` maps
+  the cursor back to the map and sizes the minimap's view rectangle.
+- **Options row** (where the "Cheats" label was): `UI size: …` (cycles), `Zoom: far / classic`
+  (`MenuSettings::wide_zoom`, default far), `Cheats...`. Both persist in `settings.toml` v7
+  (`wide_zoom`, `ui_scale`); older files load with far zoom and auto size.
+
 ## 6. Open Questions
 
 - Exact original per-pixel coordinates inside `DEFAULT.RES` dialogs (`0x538a8a` slider bounds, `0x492300` portrait spacing, `0x50e500` minimap inset) were approximated cleanly around image dimensions rather than duplicating every absolute retail offset at fixed `1024×768`, so the layout scales across `1024×768` and `1280×720` **[inf]**.

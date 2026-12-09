@@ -169,6 +169,40 @@ night `H05_Lin_EC_1951_781_*` (guard behind the turret spire; night tint, lit gu
 fog `Str03_Yor_MK_*` (guards behind a roof ridge; fog tint). Others: `H09_Not_VL` (fog), `H02_Not_EC`,
 `H10_Yor_VL`, `S04_Der_EC` (night), `H12_Not_MP` (day, rider behind a bush).
 
+## Far zoom and readability from afar [eng]
+
+Engine extra (round 42), not original parity: the player can play from higher up.
+
+- **Zoom range** (`main.rs`): `MIN_ZOOM = 0.4` .. `MAX_ZOOM = 2.0`, missions start at
+  `DEFAULT_ZOOM = 0.6` (`--zoom` overrides). `zoom_range` never lets the view zoom out further than
+  the zoom at which the whole level fits the window (more would only add black border; capped at 1,
+  so tiny levels never force a zoom-in) — so on H01 at 1080p the floor is ≈0.86, at 1440p 1.0.
+  `Camera::clamp` centres a level that fits on an axis, and its overscroll padding shrinks with
+  the zoom (`0.35 · min(zoom, 1)` of the view) so far views show no wide empty border. Options "Zoom: classic"
+  (`MenuSettings::wide_zoom = false`) restores the old 0.75 floor. The zoom (and camera) is saved
+  with the mission as before (`cam_zoom`), clamped to the range on load.
+- **Smooth zoom**: wheel / `+` `-` / HUD zoom towers / bound Zoom keys set a goal
+  (`Session::zoom_by`, step ×1.12); `Session::step_zoom` eases toward it every frame
+  (`1 - e^(-18·dt)`, ≈150 ms per notch) keeping the map point under the cursor (wheel) or the view
+  centre fixed (`set_zoom`). `0` goes to the default zoom, pressed there to 1:1.
+- **Filtering**: backdrop tiles and sprite frames are always `ScaleMode::Linear` (round 39 dropped
+  the nearest / sharp2x choice), so zoom < 1 is bilinear-minified. SDL3's 2D renderer has no
+  mipmaps; at 0.4 bilinear skips texels, which reads fine in stills but can shimmer slightly while
+  scrolling **[open]**. FACE masks and outlines are baked into the frame textures, so they stay
+  aligned at fractional zooms; tiles share rounded corners (no seams) — checked with `rhshots` at
+  0.4 / 0.6 / 1 / 2.
+- **Screen-space markers**: `Camera::marker_scale() = max(zoom, MARKER_MIN_SCALE = 0.8)` sizes the
+  selection ellipses (doubled to a 2-px ring when zoomed out), KO / exhaustion stars (size and the
+  10-px lift above the head) and QuickAction icons (size, the 50-px lift above the feet, the
+  cross-layer shadow offset), so they never shrink below 80 % when zoomed out. (The engine has no
+  on-map health bars or alert `!`/`?` icons; health is on the portraits.)
+- **Hover ring**: below zoom 1, the character the cursor would act on gets a thin ring (red hostile,
+  white otherwise), using the same pick as the click (`draw_hover_ring`).
+- **Off-screen heroes**: selected heroes outside the view get a green arrow on the view edge (above
+  the HUD tray) pointing at them (`draw_offscreen_hero_arrows`, `edge_arrow`).
+- **Enemy vision**: holding Display field of vision (LAlt, keyset slot 25) already shows every cone
+  while held; the HUD eye button toggles them.
+
 ## Knock-out stars ("titbits", `RHtitbit.cpp`) [obs unless tagged]
 
 The tutorial (`H01`): "The size of the stars over the victim's head indicates how long it will be before
@@ -316,3 +350,60 @@ byte is which toggle and what the renderer does with them is **[unk]**. Engine *
 from `*fx.rhs` files (`Linfx`, `notfx`, `Cr01fx`, …) are effects, other FLIM elements background; with
 the toggle off a map-clock loop (`anim_start == 0`) holds its first frame (`Scene::ambient_frozen`);
 script-driven animations, patches and characters always play. Persisted in `settings.toml` v5.
+
+## HD backgrounds (optional AI-upscaled backdrops) [eng]
+Not in Game.exe. Options → *HD backgrounds* (`MenuSettings::hd_backgrounds`, `settings.toml` v7, default
+off) draws the level backdrop from a 2× upscaled pack that the player builds locally with `rhhdpack`
+(README). Characters, map elements, patches and animations stay original.
+
+**What is "the background"** [data + code]. A level backdrop is one opaque RGB565 image per lighting mode,
+`Levels/<ModeDir>/<level>.map` (`formats/backdrop.rs`: `u16 w, u16 h, u32 codec (2 = bzip2, 1 = zlib),
+u32 size`, then the stream; `GameData::backdrop_path` falls back to `Day/`, then `Levels/`). Night, fog
+and `Custom1` are separate pre-lit files, not a tint: the night/fog tint applies to character sprites only
+(`occlusion::tint_pixel`). There is no alpha and no separate top layer: what hides characters behind
+scenery are the FACE masks, 1-bit bitmaps in backdrop coordinates that *cut the character sprite*
+(`apply_mask`) so the backdrop shows through. So only the `.map` needs upscaling, and masks stay exact
+(they never get resampled). 20 `.map` files, 1408×960 to 3136×2318, 110.7 Mpx in all.
+
+**Pack** (`hdpack.rs`): `<root>/<ModeDir>/<stem>/` (root `$RH_HD_DIR`, else `<data_dir>/hd`), with
+`manifest.txt` (version, source `Day/Lincoln.map`, its CRC-32 + size, size, scale 2, tile 1024, border 2,
+model) and `tile_CC_RR.png` (8-bit RGB). The tiles are the renderer's 1024-px grid, each `2w+4 × 2h+4`:
+the tile ×2 plus 2 texels (1 source px) of real neighbours per side, for seam-free bilinear filtering. A
+manifest whose CRC/size/layout/version differs is stale: the engine ignores it, `rhhdpack` rebuilds it.
+
+**Build** (`bin/rhhdpack.rs`): per tile, crop with a 32-px margin of real neighbours (edge-replicated at
+the map border), run Real-ESRGAN ncnn-vulkan `realesrgan-x4plus` (×4; its `-s 2` with this model writes
+the top-left quarter of the ×4 result, so it is not used), box-filter ×4 → ×2, colour-fix, cut. One
+upscaler run per backdrop on a work folder; finished tiles are skipped (resumable), interrupted model
+outputs are reused. Upscaler from `--upscaler` / `$RH_UPSCALER` / `PATH`, models from `--models` /
+`$RH_UPSCALER_MODELS` / `<exe dir>/models`, with a download hint when missing.
+- *Colour fix*: x4plus darkens and re-contrasts (H01 view: mean RGB 88/71/43 → 79/65/38, about −10 %).
+  `color_fix` adds `upsample(blur(orig) − blur(down(hd)))` (box blur r 4, twice, bilinear up): the
+  model's detail stays, the original's local colour comes back (original vs HD after the fix: H01
+  88.4/71.0/42.5 vs 88.7/71.2/42.8; Sherwood 104.6/74.7/27.2 vs 104.9/74.9/27.4; night Sherwood
+  43.4/31.5/14.4 vs 43.5/31.6/14.6). Pack version 2.
+- *Seams*: the 2 border columns of a tile against the first 2 of its neighbour differ by 0.5 % mean
+  (≈1.3/255), against 4.3 % between ordinary adjacent columns: invisible at zoom 2.
+- *Alignment*: `hdpack::tests::built_packs_line_up_with_the_backdrop_and_its_masks` (runs when a pack
+  exists) box-filters each tile back to 1× and compares with the original: no ±1-px shift beats (0, 0),
+  and the error on FACE-mask edge pixels is only 5–13 % above the error elsewhere (Lincoln 10.4 → 11.7,
+  Sherwood 8.7 → 9.1 per 255, after the colour fix), i.e. no halo or drift where masks cut characters.
+- Timings (Intel Iris Xe, Vulkan): Lincoln Day 2944×2176, 9 tiles: 527–557 s, 47.6 MB; Sherwood Day
+  1920×1088, 4 tiles: 176–211 s, 14.7 MB; Night sherwood: 186 s, 11 MB. ≈11 kpx/s and ≈7.25 bytes/px:
+  all 20 backdrops ≈ 2.7 h and ≈ 770 MB. Decoding a 2052² tile takes ≈60 ms (9 tiles in 0.28 s on 2
+  threads).
+
+**Engine** (`render/hd.rs`, `SceneRenderer::set_hd_backgrounds`): the pack opens per scene (CRC of the
+`.map`); tiles are requested when within half a tile of the view, decoded on 2 worker threads, uploaded
+(XRGB8888, ≤ 2 per frame) and drawn into the *same* screen rectangle as the original tile with
+`src` = the texel rectangle inside the border, so world coordinates, picking and collision are untouched.
+Only at `cam.zoom > 1` (at ≤ 1 the original is as sharp and minifying the pack would alias; the test
+`render::hd::tests::hd_pack_replaces_the_backdrop_only_when_zoomed_in` checks pixel identity at 1 and
+0.75, and texel alignment across the x = 1024 seam at 2). Tiles not loaded yet, missing, or over
+`SDL_PROP_RENDERER_MAX_TEXTURE_SIZE_NUMBER` draw the original. Memory: 4 bytes per texel, only tiles that
+came near the view (full Lincoln 98 MB, Nottingham ≈ 130 MB; one 2052² tile 16.8 MB); turning the option
+off frees them. `rhshots ... --hd ROOT` writes `<mission>_hd.png` next to the other shots.
+
+**Open**: animated map elements and patches drawn over the backdrop stay 1× and can look softer than the
+HD scenery around them; x4plus renders foliage slightly "painterly"; no mipmaps, so the pack is not used
+below zoom 1.

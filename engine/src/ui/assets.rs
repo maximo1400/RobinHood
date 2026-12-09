@@ -16,6 +16,12 @@ use std::collections::HashMap;
 
 pub const TEXT_MENU_STRINGS: u32 = 0xf_443b;
 
+/// A screen point in the logical coordinates of a UI drawn at `scale` ([`UiTextures::with_ui_scale`]).
+pub fn ui_point(p: (f32, f32), scale: f32) -> (f32, f32) {
+    let s = if scale > 0.0 { scale } else { 1.0 };
+    (p.0 / s, p.1 / s)
+}
+
 // Leafy HUD frame pieces
 pub const HUD_TOP_LEFT: u32 = 0x2e;
 pub const HUD_TOP_RIGHT: u32 = 0x2f;
@@ -180,6 +186,8 @@ pub struct UiTextures<'tc, C> {
     res_tex: HashMap<(u32, u8), (u16, u16, Texture<'tc>)>,
     img565_tex: HashMap<String, (u32, u32, Texture<'tc>)>,
     tall_strips: HashMap<u32, (u16, u16, Vec<(u32, u32, Texture<'tc>)>)>,
+    /// Off-screen layer the UI is drawn into when it is scaled ([`Self::with_ui_scale`]).
+    ui_layer: Option<(u32, u32, Texture<'tc>)>,
 }
 
 impl<'tc, C> UiTextures<'tc, C> {
@@ -189,7 +197,52 @@ impl<'tc, C> UiTextures<'tc, C> {
             res_tex: HashMap::new(),
             img565_tex: HashMap::new(),
             tall_strips: HashMap::new(),
+            ui_layer: None,
         }
+    }
+
+    /// Run `draw` with the UI enlarged `scale` times **[eng]** (Options → UI size): at 1 it draws
+    /// straight onto `canvas`; otherwise it draws into a transparent off-screen layer of the view
+    /// size divided by `scale` (so every `output_size`-based layout sees the smaller logical
+    /// screen), which is then stretched over the whole view. Pointer coordinates for the UI must
+    /// be divided by the same `scale` ([`ui_point`]). The layer is composited with premultiplied
+    /// alpha (drawing onto transparent black leaves premultiplied colour), so translucent UI keeps
+    /// its look; integral scales stay crisp (nearest), fractional ones are filtered (linear).
+    pub fn with_ui_scale<T: RenderTarget<Context = C>, R>(
+        &mut self,
+        canvas: &mut Canvas<T>,
+        scale: f32,
+        draw: impl FnOnce(&mut Canvas<T>, &mut Self) -> Result<R>,
+    ) -> Result<R> {
+        if (scale - 1.0).abs() < 0.01 {
+            return draw(canvas, self);
+        }
+        let (w, h) = canvas.output_size()?;
+        let (lw, lh) = (((w as f32 / scale).round() as u32).max(1), ((h as f32 / scale).round() as u32).max(1));
+        let mut layer = match self.ui_layer.take() {
+            Some((a, b, t)) if (a, b) == (lw, lh) => t,
+            _ => {
+                let t = self.creator.create_texture_target(PixelFormat::RGBA32, lw, lh)?;
+                // SAFETY: plain FFI call on a live texture.
+                unsafe {
+                    sdl3::sys::render::SDL_SetTextureBlendMode(t.raw(), sdl3::sys::blendmode::SDL_BLENDMODE_BLEND_PREMULTIPLIED);
+                }
+                t
+            }
+        };
+        layer.set_scale_mode(if scale.fract() == 0.0 { ScaleMode::Nearest } else { ScaleMode::Linear });
+        let mut out = None;
+        canvas
+            .with_texture_canvas(&mut layer, |c| {
+                c.set_draw_color(sdl3::pixels::Color::RGBA(0, 0, 0, 0));
+                c.clear();
+                out = Some(draw(c, self));
+            })
+            .map_err(|e| anyhow!("UI layer: {e}"))?;
+        let copied = canvas.copy(&layer, None, None).map_err(|e| anyhow!("{e}"));
+        self.ui_layer = Some((lw, lh, layer));
+        copied?;
+        out.unwrap_or_else(|| Err(anyhow!("UI layer not drawn")))
     }
 
     /// Draw a tall `PIC` (such as `PIC 0x134` `400×7659` credits roll) sliced into ≤1024px-tall
