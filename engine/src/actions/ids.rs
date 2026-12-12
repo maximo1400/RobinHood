@@ -86,8 +86,11 @@ pub const BOW_DRAW: u16 = 85;
 pub const BOW_PUT_AWAY: u16 = 86;
 /// Shoot standing (case 0x18): the arrow leaves at the key frame (`FUN_0047bb60`).
 pub const BOW_SHOOT: u16 = 93;
-/// Shoot crouched (case 0x19).
-pub const BOW_SHOOT_CROUCHED: u16 = 94;
+/// Shoot an arc, aiming up (case 0x19, sub-posture 5). A standing pose: earlier rounds took it for
+/// the crouched shot, which does not exist (a crouched archer stands up) [bin + vis].
+pub const BOW_SHOOT_ARC: u16 = 94;
+/// From the level aim to the raised one (order 0x5a before an arc shot, `0x472b88`) [bin + vis].
+pub const BOW_RAISE: u16 = 90;
 /// Flying arrow (`ACCESSORIES_Arrow.rhs`, object "ACCESSOIRES Fleche", 16 directions × 9 frames).
 pub const ARROW: u16 = 95;
 /// Bend down and take a body (`RecordTakeCorpse` 0x574a70 → action 0x65).

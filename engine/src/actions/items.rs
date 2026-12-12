@@ -953,10 +953,11 @@ impl Scene {
         }
     }
 
-    /// Point a wasp flies at on character `t` (`FUN_00478c20(…, 0)`): its feet, 40 up **[inf]**.
+    /// Point a wasp flies at on character `t` (`FUN_00478c20(…, 0)`): its feet and
+    /// [`Scene::throw_aim_height`] [bin].
     fn wasp_aim(&self, t: usize) -> (f32, f32, f32) {
         let p = self.feet_of(t);
-        (p.0, p.1, 40.0)
+        (p.0, p.1, self.throw_aim_height(t))
     }
 
     /// New heading `FUN_004bc660` [bin], in map units per tick: toward the target, else a random

@@ -130,7 +130,8 @@ fn distant_shot_walks_into_range_before_playing_the_bow_attack() {
     }
     assert!(shot, "bow never fired after approaching");
     assert!(
-        seen[0].contains(&ids::BOW_DRAW) && seen[0].contains(&ids::BOW_SHOOT),
+        seen[0].contains(&ids::BOW_DRAW)
+            && (seen[0].contains(&ids::BOW_SHOOT) || seen[0].contains(&ids::BOW_SHOOT_ARC)),
         "{:?}",
         seen[0]
     );

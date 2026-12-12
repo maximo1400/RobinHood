@@ -701,10 +701,12 @@ fn catapult_stone_dodge_triggers_event_apple() {
     assert!(heard.iter().any(|h| h.kind == HeardKind::Apple && h.to == Some(v)), "expected EVENT-APPLE on dodge");
     assert_eq!(s.actions.npcs[&v].apple_until, 0, "stone dodge does not set apple mark");
 
-    // 2. Armoured VIP with 0%-dodge sword: still dodges via `vfunc 0xf8`.
+    // 2. Armoured VIP with 0%-dodge sword: still dodges via `vfunc 0xf8`. (The order is refused, a
+    // stone that meets one anyway glances off.)
     s.actions.npcs.get_mut(&v).unwrap().sword = Some(14);
     s.actions.npcs.get_mut(&v).unwrap().armoured = true;
-    s.order_action(w, Order::Catapult, v).unwrap();
+    let at = s.feet_of(v);
+    s.launch_missile(w, Missile::Stone, v, at);
     let (evs, heard) = run_item(&mut s, &mut t, w, &[w], &mut seen);
     assert_eq!(s.actions.npcs[&v].health, hp_before, "armoured soldier should dodge stone");
     assert!(!evs.iter().any(|e| matches!(e, ActionEvent::Hit { target, .. } if *target == v)));

@@ -31,7 +31,8 @@ pub const SAVE_MAGIC: &[u8; 6] = b"RHSAV\0";
 /// v24: one hidden interior node per building (`NavMesh::add_interior`): saved nav area / link
 /// indices of older saves point elsewhere.
 /// v25: archers on their shooting paths (`ai::archery`); `Npc::noise` dropped.
-pub const SAVE_VERSION: u16 = 25;
+/// v26: trajectory of each arrow in flight (`actions::flight::Flight`).
+pub const SAVE_VERSION: u16 = 26;
 
 /// Lightweight metadata stored in the uncompressed save header for slot listings.
 #[derive(Debug, Clone, PartialEq, Eq)]

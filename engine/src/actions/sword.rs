@@ -549,7 +549,6 @@ impl HitPosture {
                     | ids::CROUCH_WALK
                     | ids::SEARCH_BODY_CROUCHED
                     | ids::SET_ALE_CROUCHED
-                    | ids::BOW_SHOOT_CROUCHED
                     | ids::HIT_CROUCHED
             )
         {
@@ -559,6 +558,8 @@ impl HitPosture {
             anim,
             ids::BOW_DRAW
                 | ids::BOW_SHOOT
+                | ids::BOW_SHOOT_ARC
+                | ids::BOW_RAISE
                 | ids::BOW_PUT_AWAY
                 | ids::HIT_BOW
                 | ids::FALL_KO_BOW
@@ -865,9 +866,9 @@ mod tests {
         assert_eq!(HitPosture::Standing.fall_ko_anim(), ids::FALL_KO);
         assert_eq!(HitPosture::Standing.get_up_anim(), ids::GET_UP);
 
-        // Crouched (sprite+0x8c == 10) takes priority even over crouched bow/search anims.
+        // Crouched (sprite+0x8c == 10) takes priority even over crouched search anims.
         assert_eq!(HitPosture::from_anim(ids::CROUCH_IDLE, true), HitPosture::Crouched);
-        assert_eq!(HitPosture::from_anim(ids::BOW_SHOOT_CROUCHED, true), HitPosture::Crouched);
+        assert_eq!(HitPosture::from_anim(ids::SEARCH_BODY_CROUCHED, true), HitPosture::Crouched);
         assert_eq!(HitPosture::Crouched.hit_anim(), ids::HIT_CROUCHED);
         assert_eq!(HitPosture::Crouched.killed_anim(), ids::HIT_DEAD_CROUCHED);
         assert_eq!(HitPosture::Crouched.fall_ko_anim(), ids::KNOCKED_FLAT);

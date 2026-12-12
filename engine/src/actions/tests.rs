@@ -1242,35 +1242,29 @@ fn heroes_and_soldiers_get_profile_experience() {
 fn missed_arrows_scatter_by_archery_level() {
     let Some((mut s, _)) = scene() else { return };
     let h = hero(&s, "RobinHood");
-    // At 400 px (arc, 20 ticks) Robin's hit chance is 50% (`FUN_004500c0`).
-    let dist = 400.0;
-    let (ticks, _) = stats::arrow_flight(dist, true);
+    // At 400 px Robin's hit chance is 50% (`FUN_004500c0`).
     assert_eq!(s.ranged_profile_of(h).unwrap().hit_chance(100, 400), 50);
-    let to = (1000.0, 1000.0);
     s.actions.rng = 7;
     s.actions.experience.get_mut(&h).unwrap().level[1] = 0;
-    let max_off = 2.0 * ticks as f32 / 2.0;
     let mut moved = 0;
     for _ in 0..200 {
-        let (p, z) = s.arrow_scatter(h, to, dist, ticks);
-        let (dx, dy, dz) = (p.0 - to.0, p.1 - to.1, z - 30.0);
-        assert!(dx.abs() <= max_off && dy.abs() <= max_off && dz.abs() <= max_off);
-        // Offsets are whole multiples of `ticks / 2` (`(rand() % 5 − 2)` per velocity component).
-        assert_eq!(dx % (ticks as f32 / 2.0), 0.0);
-        if dx != 0.0 || dy != 0.0 {
-            moved += 1;
+        let j = s.arrow_scatter(h, 400.0);
+        for c in [j.0, j.1, j.2] {
+            // `rand() % 5 − 2` per velocity component.
+            assert!(c.abs() <= 2.0 && c.fract() == 0.0, "{c}");
         }
+        moved += usize::from(j != (0.0, 0.0, 0.0));
     }
     assert!(moved > 40, "only {moved} of 200 shots scattered");
     // Deterministic for a given RNG state.
     s.actions.rng = 7;
-    let a = s.arrow_scatter(h, to, dist, ticks);
+    let a = s.arrow_scatter(h, 400.0);
     s.actions.rng = 7;
-    assert_eq!(s.arrow_scatter(h, to, dist, ticks), a);
+    assert_eq!(s.arrow_scatter(h, 400.0), a);
     // A master archer (level 100) never scatters (`1 − 0.01 · 100 = 0`).
     s.actions.experience.get_mut(&h).unwrap().level[1] = 100;
     for _ in 0..50 {
-        assert_eq!(s.arrow_scatter(h, to, dist, ticks), (to, 30.0));
+        assert_eq!(s.arrow_scatter(h, 400.0), (0.0, 0.0, 0.0));
     }
 }
 
