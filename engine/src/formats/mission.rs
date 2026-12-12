@@ -130,6 +130,7 @@ pub struct ArcheryPoint {
     pub area: i16,
     pub u: u16,
     pub shoot: bool,
+    /// Facing on the point, in sixteenths (it points at the path's polygon in the shipped data).
     pub u2: u16,
 }
 

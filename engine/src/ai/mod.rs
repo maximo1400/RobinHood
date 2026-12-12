@@ -11,6 +11,7 @@
 //! 2 WONDERING, 3 SEEKING, 4 ATTACKING; substates in [`sub`].
 
 pub mod ambush;
+pub mod archery;
 pub mod filter;
 pub mod names;
 pub mod overlay;
@@ -59,6 +60,17 @@ pub mod sub {
     pub const SEEKPOINT_IDENTIFYING_BEGGAR_1: u8 = 0x50;
     /// Reaction to a whistle (hearing noise type 10, `FUN_00433830`).
     pub const SEEKING_JUST_WATCHING: u8 = 0x52;
+    /// Side glance that ends [`SEEKING_JUST_WATCHING`] (`FUN_00424d50` cases 0x4e / 0x4f) [bin].
+    pub const SEEKING_JUST_WATCHING_SIDEWARDS: u8 = 0x53;
+    /// A curious soldier heard a whistle (`FUN_00433830` type 10), then looks that way
+    /// (`FUN_00424d50` cases 0x3e / 0x3f) [bin].
+    pub const HEARD_WHISTLING: u8 = 0x42;
+    pub const WATCHING_WHISTLING: u8 = 0x43;
+    /// Facing a noise, then walking to it (`FUN_00424d50` cases 0x43 / 0x44) [bin].
+    pub const SEEKING_HEARDSTEPS_REACTIONTIME: u8 = 0x47;
+    pub const SEEKING_HEARDSTEPS: u8 = 0x48;
+    /// Blinded by an apple (`EVENT-APPLE`, `0x42e9f3`) [bin].
+    pub const APPLE_SAUCE_IN_THE_VISOR: u8 = 0xed;
     pub const SEEKING_COMBAT_ALERT: u8 = 0x8c;
     pub const SEEKING_COMBAT_ALERT_REACTIONTIME: u8 = 0x8d;
     pub const ATTACKING_REACTIONTIME_TURNING: u8 = 0x98;
@@ -79,7 +91,12 @@ pub mod sub {
     pub const BOW_SHOOTING: u8 = 0xb0;
     pub const BOW_LOADING: u8 = 0xb1;
     pub const BOW_AIMING: u8 = 0xb2;
+    /// The enemy is in view but out of range (`ai::archery`) [bin].
+    pub const BOW_OBSERVING: u8 = 0xb3;
     pub const ARCHER_RETIRE: u8 = 0xb5;
+    /// On the way along an `NLIP` path, and the last leg to his shooting point [bin].
+    pub const ARCHER_RUN_ON_PATH: u8 = 0xc6;
+    pub const ARCHER_FINAL_SPRINT: u8 = 0xc7;
     /// Shield substates (`FUN_00424d50` cases 0xb3–0xb8, `ai::phalanx`) [bin].
     pub const PROTECTING_WITH_SHIELD: u8 = 0xb7;
     pub const ADVANCING_WITH_SHIELD: u8 = 0xb8;
@@ -153,6 +170,8 @@ pub const TURN_BEAT_TICKS: u64 = 12;
 /// Radius of `CALL-LOOKTHERE` (`0x27`) sent by `FUN_00439cb0(body_pos, 100)` when a guard first
 /// spots a body (`EVENT-SEESBODY` at `0x4345c1`: `push 0x64`) [C].
 pub const BODY_SIGHT_CALL_RADIUS: f32 = 100.0;
+/// The same call when a guard spots an enemy (`FUN_00433060`, `0x4332d5`: `push 0x64`) [bin].
+pub const SIGHT_CALL_RADIUS: f32 = 100.0;
 /// Timer set by `CALL-LOOKTHERE` (`0x27`, `FUN_00439e70` at `0x439f48`: `push 0x64` = 100 ticks) [C].
 pub const LOOK_THERE_TICKS: u64 = 100;
 /// `FUN_0043a220` 4th-argument sentinel (`0x29a` = 666, tested at `0x43a634` & `0x43ad3b`):
@@ -193,6 +212,8 @@ pub const SEEK_FLAG_QUICK_DEFAULT: u16 = 0x29;
 /// `FUN_0043a220` flag bit 1 (`0x02`): also look from `pos` — the 4-way look (`FUN_00521d50`)
 /// without a preferred direction, else a single look that way (`FUN_00521c10`) [C].
 pub const SEEK_FLAG_LOOK_DIRECTED: u16 = 0x02;
+/// Flag `0x04` of the noise searches (`flags = 6`): no effect found inside `FUN_0043a220` [unk].
+pub const SEEK_FLAG_REPORT: u16 = 0x04;
 /// `FUN_0043a220` flag `0x100`: move the search spot through a door ahead (`FUN_0043afc0`) [C];
 /// not modelled (the engine passes it along unchanged).
 pub const SEEK_FLAG_DOOR: u16 = 0x100;
@@ -257,6 +278,14 @@ pub const WASP_AWAY_TICKS: u64 = 30;
 pub const WASP_REGROW_START: u16 = 5;
 /// Per-tick sight range regrowth in view mode 8 (`FUN_00486fa0` `0x487192`: +8/tick until base range) [C].
 pub const WASP_REGROW_STEP: u16 = 8;
+/// `(2, 0xed)` after an apple in the face (`FUN_0042e450` case 0x1c: `FUN_00416710(0x3c)`) [bin].
+pub const APPLE_BLIND_TICKS: u64 = 60;
+/// Look at a landed net, arrow or purse (`FUN_00433830`: `FUN_00416710(0x32)`) [bin].
+pub const NOISE_LOOK_TICKS: u64 = 50;
+/// `(3, 0x52)`, `(3, 0x47)` and `(2, 0x43)` timers (`FUN_00416710(0x3c)`) [bin].
+pub const NOISE_WATCH_TICKS: u64 = 60;
+/// Longest walk towards a noise, `(3, 0x48)` (`FUN_00424d50` case 0x43: `FUN_00416710(200)`) [bin].
+pub const NOISE_WALK_TICKS: u64 = 200;
 /// View-mode-8 regrowing sight range packed into [`Npc::idle_ticks`] bits `8..=23` (`0` = normal
 /// view mode 1, non-zero = current regrow range), preserving the save wire format unchanged.
 const SIGHT_REGROW_SHIFT: u32 = 8;
@@ -276,24 +305,12 @@ pub const TRACK_ANGLE: f32 = 0.7;
 pub const TRACK_RANGE: f32 = 1.4;
 /// Head turn of `LookLeft` / `LookRight` (view modes 2 / 3): ∓0.785 rad.
 pub const LOOK_SIDE: f32 = 0.785;
-/// Radius of a call for help **[inf: `FUN_00439cb0(pos, 100)` call seen; the radius used here is 300]**.
+/// Radius of the call after a body or a missing comrade is found, which sends soldiers running to
+/// the spot **[inf]**; spotting an enemy only uses [`SIGHT_CALL_RADIUS`].
 pub const CALL_RADIUS: f32 = 300.0;
 /// Distance at which a chasing guard has reached the hero when it has no sword strikes **[inf]**; with a
 /// fighting profile it is 0.9 × the longest strike reach.
 pub const CONTACT: f32 = 40.0;
-/// Shooting distances of bow / crossbow soldiers **[inf]**.
-pub const RANGED_MIN: f32 = 70.0;
-pub const RANGED_MAX: f32 = 400.0;
-/// Extended bow range when firing from an elevated `NLIP` shooting point onto another layer
-/// (isometric screen-Y elevation offset adds ~150..200 px to ground `dist`) **[inf]**.
-pub const RANGED_VANTAGE_MAX: f32 = 600.0;
-/// Distance within which an archer counts as positioned on an `NLIP` shooting point **[inf]**.
-pub const ARCHERY_VANTAGE_ARRIVE: f32 = 24.0;
-/// Maximum travel cost (ground px + 100/layer) an archer walks to reach an `NLIP` vantage **[inf]**.
-pub const ARCHERY_VANTAGE_SEARCH: f32 = 450.0;
-/// Ticks between two shots of an NPC archer (load + aim) **[inf]**.
-pub const RELOAD_TICKS: u64 = 40;
-
 /// What the AI reports to the rest of the engine; cleared at the start of every [`Ai::step`].
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum AiEvent {
@@ -421,8 +438,6 @@ pub struct Npc {
     pub body_meter: f32,
     /// Next tick a strike / shot may start.
     pub next_act: u64,
-    /// The current WONDERING-WATCHING comes from a noise: walk there afterwards.
-    pub noise: bool,
 }
 
 /// Who holds an NPC's AI lock (bit flags in [`Npc::locks`]).
@@ -488,6 +503,8 @@ pub struct Ai {
     pub stupid_melee: bool,
     /// Soldier shield lines and archer cover (`ai::phalanx`, substates 0xb7–0xbc).
     pub phalanx: phalanx::Phalanx,
+    /// Places of archers on the `NLIP` shooting paths (`ai::archery`).
+    pub archery: archery::Archery,
     /// Script `FilterAIEvent` hook, installed by the script runtime for the duration of a step
     /// ([`filter`]); transient.
     pub filter: filter::FilterSlot,
@@ -530,6 +547,7 @@ impl Default for Ai {
             ambush: BTreeMap::new(),
             stupid_melee: false,
             phalanx: phalanx::Phalanx::default(),
+            archery: archery::Archery::default(),
             filter: filter::FilterSlot::default(),
             filtered: HashSet::new(),
             script_hold: HashSet::new(),
@@ -640,7 +658,6 @@ impl Ai {
                     known: Vec::new(),
                     body_meter: 0.0,
                     next_act: 0,
-                    noise: false,
                 });
             }
         }
@@ -836,22 +853,9 @@ impl Ai {
         if matches!(self.npcs[i].sub, sub::WASP_IN_ARMOUR | sub::UNDER_NET) {
             return 0.0;
         }
-        let mut v = self.view(scene, i);
+        let v = self.view(scene, i);
         let t = self.point3(scene, h);
         let sp = &scene.sprites[h];
-        if scene.mission.mode & 6 != 0 && self.range < RANGE_DAY && sight_regrow(&self.npcs[i]).is_none() {
-            let h_pos = sp.motion.as_deref().map_or((sp.pos.0 as f32, sp.pos.1 as f32), |m| m.pos);
-            let h_layer = sp.motion.as_deref().map_or(0, |m| m.layer);
-            let lit = perception::lit_effective_range(
-                &scene.level,
-                scene.mission.mode,
-                h_layer,
-                h_pos,
-                self.range,
-                RANGE_DAY,
-            );
-            v.range *= lit / self.range;
-        }
         let crouched = scene.crouched(h);
         if scene.ambush_posture(h) {
             // Mission-start pose 134 / 136 = posture 0x15 / 0x16 (`FUN_004a1450`): `FUN_00489680`
@@ -890,12 +894,31 @@ impl Ai {
         } else {
             scene.world.carts.sight_obstacles().iter().map(Prism::new).collect()
         };
-        let seen = v.sees_point_if(
-            &self.prisms,
-            |k| !filter_patches || scene.world.patches.is_obstacle_enabled(k),
-            &cart_prisms,
-            [t[0], t[1], t[2] + tz],
-        );
+        let enabled = |k: usize| !filter_patches || scene.world.patches.is_obstacle_enabled(k);
+        let target = [t[0], t[1], t[2] + tz];
+        // `FUN_0048db80`: the reach on the target's plane, longer at night when the cone covers a
+        // visible lamp. The score below still divides by the plain range `+0x6cc` [bin].
+        let plane = sp.motion.as_deref().and_then(|m| m.area).and_then(|a| self.area_prism.get(&a)).map(|&p| &self.prisms[p]);
+        let eye_height = plane.map_or(v.eye[2], |p| p.height_above_top(v.eye));
+        let mut reach = perception::plane_reach(v.range, eye_height);
+        if matches!(scene.mission.mode, 2 | 4) && reach > 0.0 && reach < RANGE_DAY {
+            let layer = plane.and(sp.motion.as_deref()).map_or(0, |m| m.layer);
+            let probes = perception::light_probes(&v, reach, |x, y| plane.map_or(0.0, |p| p.top.at(x, y)));
+            let lit = |c: (f32, f32)| {
+                let prism = scene.nav.as_ref().and_then(|n| n.locate(c, Some(layer))).and_then(|a| self.area_prism.get(&a));
+                let mut at = prism.map_or([c.0, c.1, 0.0], |&p| self.prisms[p].lift(c));
+                at[2] += 0.1;
+                perception::line_of_sight_if(&self.prisms, enabled, &cart_prisms, v.eye, at)
+            };
+            reach = perception::lit_effective_range(
+                &probes,
+                perception::lamps(&scene.level, scene.mission.mode, layer),
+                lit,
+                reach,
+                RANGE_DAY,
+            );
+        }
+        let seen = View { range: reach, ..v }.sees_point_if(&self.prisms, enabled, &cart_prisms, target);
         match seen {
             // `FUN_00489d00`: the 60 px rule tests the ground vector (x, y·1.743) only [C].
             Some(_) if (t[0] - v.eye[0]).powi(2) + ((t[1] - v.eye[1]) * Y_STRETCH).powi(2) <= perception::NEAR2 => 1.0,
@@ -930,6 +953,7 @@ impl Ai {
             .collect();
         self.stimuli(scene, tick);
         self.prune_phalanx(scene);
+        self.prune_archery(scene);
         for i in 0..self.npcs.len() {
             let si = self.npcs[i].sprite;
             // Only skip truly absent/hidden sprites. An NPC crossing a `BuildingDoor` has
@@ -1183,45 +1207,22 @@ impl Ai {
             if let Some((_, at, h)) = heard
                 && self.allow(i, Some(h), filter::event::HEAR)
             {
-                if rising && self.npcs[i].main <= WONDERING {
-                    self.on_hear(scene, i, at, tick);
-                } else if self.npcs[i].main == SEEKING
-                    && (rising
-                        || matches!(
-                            self.npcs[i].sub,
-                            sub::SEEKPOINT_WATCHING
-                                | sub::SEEKPOINT_LOOKING_LEFT_OR_RIGHT
-                                | sub::WONDERING_LOOKING_1
-                                | sub::WONDERING_LOOKING_2
-                                | sub::WONDERING_LOOKING_3
-                                | sub::WONDERING_LOOKING_1_SIDEWARDS
-                                | sub::WONDERING_LOOKING_2_SIDEWARDS
-                                | sub::WONDERING_LOOKING_3_SIDEWARDS
-                        ))
-                    && matches!(
-                        self.npcs[i].sub,
-                        sub::SEEKING_HEARDSTEPS_PRE_REACTIONTIME
-                            | sub::SEEKPOINT
-                            | sub::SEEKPOINT_WATCHING
-                            | sub::SEEKPOINT_LOOKING_LEFT_OR_RIGHT
-                            | sub::WONDERING_LOOKING_1
-                            | sub::WONDERING_LOOKING_2
-                            | sub::WONDERING_LOOKING_3
-                            | sub::WONDERING_LOOKING_1_SIDEWARDS
-                            | sub::WONDERING_LOOKING_2_SIDEWARDS
-                            | sub::WONDERING_LOOKING_3_SIDEWARDS
-                    )
-                {
-                    let si = self.npcs[i].sprite;
-                    self.release_seek_sprite(si);
-                    self.face_point(scene, i, at);
-                    self.npcs[i].last_seen = at;
-                    if !matches!(self.npcs[i].sub, sub::SEEKING_HEARDSTEPS_PRE_REACTIONTIME | sub::SEEKPOINT) {
-                        self.set(i, SEEKING, sub::SEEKPOINT, u64::MAX);
-                        if !self.go(scene, i, at, false) {
-                            self.start_seek_search(scene, i, at, BODY_SEARCH_RADIUS, tick);
-                        }
-                    }
+                let sub = self.npcs[i].sub;
+                let looking = matches!(
+                    sub,
+                    sub::SEEKPOINT_WATCHING
+                        | sub::SEEKPOINT_LOOKING_LEFT_OR_RIGHT
+                        | sub::WONDERING_LOOKING_1
+                        | sub::WONDERING_LOOKING_2
+                        | sub::WONDERING_LOOKING_3
+                        | sub::WONDERING_LOOKING_1_SIDEWARDS
+                        | sub::WONDERING_LOOKING_2_SIDEWARDS
+                        | sub::WONDERING_LOOKING_3_SIDEWARDS
+                );
+                let seeking = self.npcs[i].main == SEEKING
+                    && (looking || rising && matches!(sub, sub::SEEKPOINT | sub::SEEKING_HEARDSTEPS));
+                if rising && self.npcs[i].main <= WONDERING || seeking {
+                    self.hear_noise(scene, i, at, crate::actions::noise_type::FOOTSTEPS, tick);
                 }
             }
         }
@@ -1236,74 +1237,142 @@ impl Ai {
         self.set(i, DEFAULT, sub::LOOKING_SHADOW, tick + 10);
     }
 
+    /// Reaction time scaled by intelligence (`FUN_00438620(base)`):
+    /// `floor(base · (100 − intel) · 0.01 · m + 1)` with the raw profile `+0x32` and `m` = 2 for an
+    /// enemy on Easy or Hard, 1 on Normal; merry men in a forest mission take 3 ticks [bin].
+    fn reaction_ticks(&self, scene: &Scene, i: usize, base: u64) -> u64 {
+        let si = self.npcs[i].sprite;
+        let rider = scene.actions.npcs.get(&si).is_some_and(|x| x.rider);
+        let enemy = scene.is_enemy_soldier(si);
+        if !enemy && self.forest && !rider {
+            return 3;
+        }
+        let m = if enemy && matches!(scene.difficulty(), 0 | 2) { 2.0 } else { 1.0 };
+        (base as f32 * (100.0 - f32::from(scene.soldier_raw_intel(si))) * 0.01 * m + 1.0).max(1.0) as u64
+    }
+
     /// Soldier reaction to a typed noise (`FUN_00433830`, Game.exe noise types in
     /// [`crate::actions::noise_type`]) [bin]:
-    /// - 1 / 2 / 9 (net, arrow impact, purse): only in DEFAULT → WONDERING-WATCHING (0x1d), face the
-    ///   noise, 50 ticks;
-    /// - 0xb / 0xc (script `MakeNoise`): only in DEFAULT → the same, `70 + rand() % 60` ticks;
-    /// - 7 / 8 (cry, netted wriggle; 8 is ignored by riders and in 0x52): unless the substate is a
-    ///   money / ale reaction (0x29..=0x34) or already 0x47 / 0xf8, SEEKING HEARDSTEPS (0xf8) at the
-    ///   noise; a guard already SEEKING (not 0xfc, profile tier ≠ 1) redirects there instead (0x47);
+    /// - 1 / 2 / 9 (net, arrow impact, purse): only in DEFAULT → `(2, 0x1d)`, look for 50 ticks and
+    ///   go back to duty; 0xb / 0xc (script `MakeNoise`): the same, `70 + rand() % 60` ticks;
+    /// - 10 (whistle): curiosity 0 → `(3, 0x52)` look for 60 ticks, side glance, duty; else
+    ///   `(2, 0x42)` → `(2, 0x43)`, then curiosity >= 2 searches around the spot
+    ///   ([`Self::behave_noise`]);
+    /// - 3 / 0xd (footsteps), 7 (cry), 8 (netted wriggle; ignored by riders and in 0x52), unless the
+    ///   substate is a money / ale reaction (0x29..=0x34) or already 0x47 / 0xf8: `(3, 0xf8)` where
+    ///   he stands, then 0x47 and the walk 0x48 — or only a look if he keeps his post;
+    /// - a guard already SEEKING (not 0xfc, profile tier ≠ 1) turns to a whistle, step or cry and
+    ///   walks there at once (0x47, 1 tick);
     /// - 0 / 4 / 5 / 6 (projectile impact, startled animals) and engine-only noises: nothing.
-    ///
-    /// The wait before the walk: 1 tick after a cry (`FUN_00416710(1)`), the footstep 60 for the
-    /// wriggle **[inf: the game's `FUN_00438620(0x3c)` branch reads main state 1 after the switch]**.
     fn hear_noise(&mut self, scene: &mut Scene, i: usize, pos: Vec2, ty: u8, tick: u64) {
         use crate::actions::noise_type as nt;
         let (main, sub) = (self.npcs[i].main, self.npcs[i].sub);
-        match ty {
-            nt::NET_LANDING | nt::ARROW_IMPACT | nt::PURSE | nt::SCRIPT_400 | nt::SCRIPT_500 if main == DEFAULT => {
-                let ticks = if matches!(ty, nt::SCRIPT_400 | nt::SCRIPT_500) {
-                    70 + u64::from(self.next_rand() % 60)
-                } else {
-                    50
-                };
-                self.halt(scene, i);
-                self.face_point(scene, i, pos);
-                let n = &mut self.npcs[i];
-                (n.last_seen, n.body, n.body_meter, n.noise, n.head) = (pos, None, 0.0, true, 0.0);
-                self.set(i, WONDERING, sub::WONDERING_WATCHING, tick + ticks);
+        let si = self.npcs[i].sprite;
+        let officer = scene.soldier_tier(si) == Some(1);
+        let (state, s, wait, turn) = match ty {
+            nt::NET_LANDING | nt::ARROW_IMPACT | nt::PURSE if main == DEFAULT => {
+                (WONDERING, sub::WONDERING_WATCHING, NOISE_LOOK_TICKS, true)
             }
-            nt::CRY | nt::NET_WRIGGLE => {
-                let sprite = self.npcs[i].sprite;
+            nt::SCRIPT_400 | nt::SCRIPT_500 if main == DEFAULT => {
+                (WONDERING, sub::WONDERING_WATCHING, 70 + u64::from(self.next_rand() % 60), true)
+            }
+            nt::WHISTLE if scene.soldier_curiosity(si) == 0 => (SEEKING, sub::SEEKING_JUST_WATCHING, NOISE_WATCH_TICKS, true),
+            nt::WHISTLE if main != SEEKING || officer => (WONDERING, sub::HEARD_WHISTLING, self.reaction_ticks(scene, i, 50), false),
+            nt::WHISTLE => (SEEKING, sub::SEEKING_HEARDSTEPS_REACTIONTIME, 1, true),
+            nt::FOOTSTEPS | nt::CRY | nt::NET_WRIGGLE => {
                 if ty == nt::NET_WRIGGLE
-                    && (sub == sub::SEEKING_JUST_WATCHING || scene.actions.npcs.get(&sprite).is_some_and(|x| x.rider))
+                    && (sub == sub::SEEKING_JUST_WATCHING || scene.actions.npcs.get(&si).is_some_and(|x| x.rider))
                 {
                     return;
                 }
-                if (0x29..=0x34).contains(&sub) || matches!(sub, 0x47 | sub::SEEKING_HEARDSTEPS_PRE_REACTIONTIME) {
+                if (0x29..=0x34).contains(&sub)
+                    || matches!(sub, sub::SEEKING_HEARDSTEPS_REACTIONTIME | sub::SEEKING_HEARDSTEPS_PRE_REACTIONTIME)
+                {
                     return;
                 }
-                let tier1 = scene.soldier_tier(sprite) == Some(1);
-                if main != SEEKING || sub == 0xfc || tier1 {
-                    let wait = if ty == nt::CRY || main != DEFAULT { 1 } else { 60 };
-                    self.halt(scene, i);
-                    self.face_point(scene, i, pos);
-                    let n = &mut self.npcs[i];
-                    (n.last_seen, n.body, n.body_meter, n.noise, n.head) = (pos, None, 0.0, false, 0.0);
-                    self.set(i, SEEKING, sub::SEEKING_HEARDSTEPS_PRE_REACTIONTIME, tick + wait);
+                if main != SEEKING || sub == 0xfc || officer {
+                    let wait = if ty != nt::CRY && main == DEFAULT { self.reaction_ticks(scene, i, 60) } else { 1 };
+                    (SEEKING, sub::SEEKING_HEARDSTEPS_PRE_REACTIONTIME, wait, false)
                 } else {
-                    // Already SEEKING: (3, 0x47) and walk to the noise; the engine walks it as SEEKPOINT.
-                    self.release_seek_sprite(sprite);
-                    self.face_point(scene, i, pos);
-                    self.npcs[i].last_seen = pos;
-                    self.npcs[i].head = 0.0;
-                    self.set(i, SEEKING, sub::SEEKPOINT, u64::MAX);
-                    if !self.go(scene, i, pos, false) {
-                        self.start_seek_search(scene, i, pos, BODY_SEARCH_RADIUS, tick);
-                    }
+                    (SEEKING, sub::SEEKING_HEARDSTEPS_REACTIONTIME, 1, true)
                 }
             }
-            _ => {}
+            _ => return,
+        };
+        self.release_seek_sprite(si);
+        self.halt(scene, i);
+        if turn {
+            self.face_point(scene, i, pos);
         }
+        let n = &mut self.npcs[i];
+        (n.last_seen, n.body, n.body_meter, n.head) = (pos, None, 0.0, 0.0);
+        self.set(i, state, s, tick + wait);
     }
 
-    fn on_hear(&mut self, scene: &mut Scene, i: usize, at: Vec2, tick: u64) {
-        self.halt(scene, i);
-        self.face_point(scene, i, at);
-        let n = &mut self.npcs[i];
-        (n.last_seen, n.body, n.body_meter, n.noise, n.head) = (at, None, 0.0, false, 0.0);
-        self.set(i, SEEKING, sub::SEEKING_HEARDSTEPS_PRE_REACTIONTIME, tick + 60);
+    /// Noise substates in `behave` (`FUN_00424d50`, case label = substate − 4) [bin]; true when
+    /// handled. An officer in sight whom the soldier asks for advice (`FUN_00443d10`) and the man an
+    /// officer sends to look (`FUN_00443af0`) are not modelled: the soldier goes himself, the officer
+    /// only watches [eng].
+    fn behave_noise(&mut self, scene: &mut Scene, i: usize, tick: u64) -> bool {
+        let (cur, at) = (self.npcs[i].sub, self.npcs[i].last_seen);
+        let timed_out = tick >= self.npcs[i].until;
+        let si = self.npcs[i].sprite;
+        let officer = scene.soldier_tier(si) == Some(1);
+        match cur {
+            sub::SEEKING_JUST_WATCHING if timed_out => {
+                let left = self.next_rand() & 1 == 0;
+                self.npcs[i].head = if left { -LOOK_SIDE } else { LOOK_SIDE };
+                let started = scene.npc_side_glance(si, left, true);
+                let until = if started { 0 } else { tick + SEEK_LOOK_TICKS };
+                self.set(i, SEEKING, sub::SEEKING_JUST_WATCHING_SIDEWARDS, until);
+            }
+            sub::SEEKING_JUST_WATCHING_SIDEWARDS | sub::APPLE_SAUCE_IN_THE_VISOR if timed_out => self.resume(scene, i),
+            sub::HEARD_WHISTLING if timed_out => {
+                self.face_point(scene, i, at);
+                self.set(i, WONDERING, sub::WATCHING_WHISTLING, tick + NOISE_WATCH_TICKS);
+            }
+            sub::WATCHING_WHISTLING if timed_out => {
+                let curiosity = scene.soldier_curiosity(si);
+                if curiosity < 2 || officer {
+                    self.resume(scene, i);
+                } else {
+                    let radius = u32::from(curiosity - 2) * 400 / 98;
+                    let flags = SEEK_FLAG_LOOK_DIRECTED | SEEK_FLAG_REPORT;
+                    self.start_seek_search_with_flags(scene, i, at, radius as f32, flags, tick);
+                }
+            }
+            sub::SEEKING_HEARDSTEPS_PRE_REACTIONTIME if timed_out => {
+                self.face_point(scene, i, at);
+                // Case 0xf4: an officer stays if he has men or the noise is over 100 px away.
+                let stays = if officer {
+                    dist(self.pos(scene, i), at) > 100.0 || !self.npcs[i].squad.is_empty()
+                } else {
+                    scene.soldier_keeps_post(si)
+                };
+                let next = if stays { sub::SEEKING_JUST_WATCHING } else { sub::SEEKING_HEARDSTEPS_REACTIONTIME };
+                self.set(i, SEEKING, next, tick + NOISE_WATCH_TICKS);
+            }
+            sub::SEEKING_HEARDSTEPS_REACTIONTIME if timed_out => {
+                self.set(i, SEEKING, sub::SEEKING_HEARDSTEPS, tick + NOISE_WALK_TICKS);
+                self.go(scene, i, at, false);
+            }
+            sub::SEEKING_HEARDSTEPS if timed_out || !self.moving(scene, i) => {
+                // Case 0x44: a search of radius 0 from where he stands, i.e. the 4-way look only.
+                let here = self.pos(scene, i);
+                self.halt(scene, i);
+                self.start_seek_search_with_flags(scene, i, here, 0.0, SEEK_FLAG_LOOK_DIRECTED | SEEK_FLAG_REPORT, tick);
+            }
+            sub::SEEKING_JUST_WATCHING
+            | sub::SEEKING_JUST_WATCHING_SIDEWARDS
+            | sub::APPLE_SAUCE_IN_THE_VISOR
+            | sub::HEARD_WHISTLING
+            | sub::WATCHING_WHISTLING
+            | sub::SEEKING_HEARDSTEPS_PRE_REACTIONTIME
+            | sub::SEEKING_HEARDSTEPS_REACTIONTIME
+            | sub::SEEKING_HEARDSTEPS => {}
+            _ => return false,
+        }
+        true
     }
 
     /// `EVENT-VIEW` (0) of hero `h` for NPC `i`, through the script filter.
@@ -1329,8 +1398,8 @@ impl Ai {
         scene.npc_cancel_glance(si);
         self.release_seek_sprite(si);
         let n = &mut self.npcs[i];
-        (n.target, n.last_seen, n.lost, n.tracking, n.head, n.contact, n.body, n.body_meter, n.noise) =
-            (Some(h), hp, 0, true, 0.0, false, None, 0.0, false);
+        (n.target, n.last_seen, n.lost, n.tracking, n.head, n.contact, n.body, n.body_meter) =
+            (Some(h), hp, 0, true, 0.0, false, None, 0.0);
         self.halt(scene, i);
         self.face_point(scene, i, hp);
         if dist(me, hp) < 50.0 || prev_main == SEEKING {
@@ -1339,12 +1408,15 @@ impl Ai {
             self.set(i, ATTACKING, sub::ATTACKING_REACTIONTIME_TURNING, tick + 20);
         }
         if prev_main < ATTACKING {
-            self.call_help(scene, i, hp, tick);
+            // `FUN_00433060` `0x4332d5`: `FUN_00439cb0(hero, 100)` only makes the comrades next to him
+            // look there; the others learn of the hero from an officer (`ai::radio`) [bin].
+            self.events.push(AiEvent::Alert { npc: i, pos: hp });
+            self.call_look_there(scene, i, hp, SIGHT_CALL_RADIUS, tick);
         }
     }
 
     /// `FUN_00439cb0(pos, radius)` -> `CALL-LOOKTHERE` (`0x27`) -> `FUN_00439e70` [C]:
-    /// alerts same-side guards within `radius` (100 px on first body sighting, `0x4345c1`) whose
+    /// alerts same-side guards within `radius` (100 px on first body sighting, `0x4345c1`, and on spotting an enemy) whose
     /// state is `DEFAULT`, `WONDERING`, or `SEEKING_JUST_WATCHING` (`0x52`/`0x53`), halting them,
     /// facing `at`, and holding `(WONDERING, WONDERING_WATCHING)` for `LOOK_THERE_TICKS` (100).
     fn call_look_there(&mut self, scene: &mut Scene, caller: usize, at: Vec2, radius: f32, tick: u64) {
@@ -1374,7 +1446,7 @@ impl Ai {
             self.halt(scene, j);
             self.face_point(scene, j, at);
             let o = &mut self.npcs[j];
-            (o.last_seen, o.head, o.noise) = (at, 0.0, false);
+            (o.last_seen, o.head) = (at, 0.0);
             self.set(j, WONDERING, sub::WONDERING_WATCHING, tick + LOOK_THERE_TICKS);
         }
     }
@@ -1406,7 +1478,7 @@ impl Ai {
                 self.halt(scene, j);
                 self.face_point(scene, j, at);
                 let o = &mut self.npcs[j];
-                (o.last_seen, o.body, o.body_meter, o.noise, o.head) = (at, None, 0.0, false, 0.0);
+                (o.last_seen, o.body, o.body_meter, o.head) = (at, None, 0.0, 0.0);
                 self.set(j, SEEKING, sub::SEEKING_COMBAT_ALERT_REACTIONTIME, tick + 10);
             }
         }
@@ -1545,21 +1617,23 @@ impl Ai {
                 if !matches!(h.kind, HeardKind::Whistle | HeardKind::Purse | HeardKind::Apple) || !self.allow(i, from, ev) {
                     continue;
                 }
-                let (state, s, ticks) = match h.kind {
-                    // `FUN_00433830`: hearing type 10 → (3, 0x52 SEEKING-JUST-WATCHING), 60 ticks [C].
-                    HeardKind::Whistle if main < ATTACKING => (SEEKING, sub::SEEKING_JUST_WATCHING, 60),
-                    // Types 1/2/9 in DEFAULT → (2, 0x1d), look, 50 ticks [C]; WONDERING too **[inf]**.
-                    HeardKind::Purse if main <= WONDERING => (WONDERING, sub::WONDERING_WATCHING, 50),
-                    // `EVENT-APPLE` (`FUN_0042e450` case 0x1c, main states 0..3): position stored at AI
-                    // `+0xd0`, main state 2 [C]; substate and timer reuse the noise look **[inf]**.
-                    HeardKind::Apple if main < ATTACKING => (WONDERING, sub::WONDERING_WATCHING, 50),
-                    _ => continue,
-                };
-                self.halt(scene, i);
-                self.face_point(scene, i, h.pos);
-                let n = &mut self.npcs[i];
-                (n.last_seen, n.body, n.body_meter, n.noise, n.head) = (h.pos, None, 0.0, true, 0.0);
-                self.set(i, state, s, tick + ticks);
+                match h.kind {
+                    HeardKind::Whistle if main < ATTACKING => {
+                        self.hear_noise(scene, i, h.pos, crate::actions::noise_type::WHISTLE, tick);
+                    }
+                    HeardKind::Purse => self.hear_noise(scene, i, h.pos, crate::actions::noise_type::PURSE, tick),
+                    // `EVENT-APPLE` (`FUN_0042e450` case 0x1c, main states 0..3): blinded, view mode 8
+                    // regrows the sight range from 5 (`FUN_00486f70`); he does not turn [bin].
+                    HeardKind::Apple if main < ATTACKING => {
+                        self.halt(scene, i);
+                        self.release_seek_sprite(self.npcs[i].sprite);
+                        let n = &mut self.npcs[i];
+                        (n.last_seen, n.body, n.body_meter, n.head) = (h.pos, None, 0.0, 0.0);
+                        set_sight_regrow(n, WASP_REGROW_START);
+                        self.set(i, WONDERING, sub::APPLE_SAUCE_IN_THE_VISOR, tick + APPLE_BLIND_TICKS);
+                    }
+                    _ => {}
+                }
             }
         }
     }
@@ -1680,7 +1754,7 @@ impl Ai {
             self.halt(scene, i);
             self.face_point(scene, i, pos);
             let n = &mut self.npcs[i];
-            (n.body, n.last_seen, n.noise, n.head) = (Some(sprite), pos, false, 0.0);
+            (n.body, n.last_seen, n.head) = (Some(sprite), pos, 0.0);
             n.known.push(sprite);
             match kind {
                 crate::actions::items::SeenItem::Ale => self.set(i, WONDERING, sub::ALE_REACTIONTIME, tick + 60),
@@ -1695,7 +1769,7 @@ impl Ai {
         let Some(i) = self.npc_of(sprite) else { return };
         self.release_seek_sprite(sprite);
         let n = &mut self.npcs[i];
-        (n.goal, n.target, n.tracking, n.noise, n.body, n.head) = (None, None, false, false, None, 0.0);
+        (n.goal, n.target, n.tracking, n.body, n.head) = (None, None, false, None, 0.0);
         set_sight_regrow(n, 0);
         n.prog.clear();
         self.set(i, main, s, until);
@@ -1931,7 +2005,7 @@ impl Ai {
                 let here = self.pos(scene, i);
                 self.release_seek_sprite(sprite);
                 let n = &mut self.npcs[i];
-                (n.last_seen, n.body, n.body_meter, n.noise, n.head, n.prog) = (here, None, 0.0, false, 0.0, VecDeque::new());
+                (n.last_seen, n.body, n.body_meter, n.head, n.prog) = (here, None, 0.0, 0.0, VecDeque::new());
                 self.set(i, SEEKING, sub::SEEKPOINT, u64::MAX);
                 self.start_seek_search(scene, i, here, BODY_SEARCH_RADIUS, tick);
                 true
@@ -1969,7 +2043,7 @@ impl Ai {
     }
 
     fn behave(&mut self, scene: &mut Scene, i: usize, tick: u64) {
-        if self.behave_items(scene, i, tick) || self.behave_radio(scene, i, tick) || self.behave_ambush(scene, i, tick) {
+        if self.behave_items(scene, i, tick) || self.behave_noise(scene, i, tick) || self.behave_radio(scene, i, tick) || self.behave_ambush(scene, i, tick) {
             return;
         }
         let n = &self.npcs[i];
@@ -1991,17 +2065,6 @@ impl Ai {
                         self.npcs[i].sub = sub::ONPOST;
                     } else {
                         self.run_program(scene, i, tick);
-                    }
-                }
-            }
-            sub::WONDERING_WATCHING | sub::SEEKING_JUST_WATCHING if n.noise => {
-                if timed_out {
-                    // Go and look where the noise came from (`FUN_0043a220` seek-point search).
-                    self.npcs[i].noise = false;
-                    let at = self.npcs[i].last_seen;
-                    self.set(i, SEEKING, sub::SEEKPOINT, u64::MAX);
-                    if !self.go(scene, i, at, false) {
-                        self.start_seek_search(scene, i, at, BODY_SEARCH_RADIUS, tick);
                     }
                 }
             }
@@ -2134,7 +2197,7 @@ impl Ai {
                     self.halt(scene, j);
                     self.face_point(scene, j, me);
                     let o = &mut self.npcs[j];
-                    (o.last_seen, o.body, o.body_meter, o.noise, o.head) = (at, None, 0.0, false, 0.0);
+                    (o.last_seen, o.body, o.body_meter, o.head) = (at, None, 0.0, 0.0);
                     self.set(j, SEEKING, sub::SEEKING_COMBAT_ALERT_REACTIONTIME, tick + 25);
                     self.events.push(AiEvent::Alert { npc: i, pos: at });
                     self.npcs[i].target = None;
@@ -2165,12 +2228,11 @@ impl Ai {
                     }
                 }
             }
-            sub::SEEKING_HEARDSTEPS_PRE_REACTIONTIME | sub::SEEKING_COMBAT_ALERT_REACTIONTIME => {
+            sub::SEEKING_COMBAT_ALERT_REACTIONTIME => {
                 if timed_out {
-                    let (at, run) = (self.npcs[i].last_seen, n.sub == sub::SEEKING_COMBAT_ALERT_REACTIONTIME);
-                    let s = if run { sub::SEEKING_COMBAT_ALERT } else { sub::SEEKPOINT };
-                    self.set(i, SEEKING, s, u64::MAX);
-                    if !self.go(scene, i, at, run) {
+                    let at = self.npcs[i].last_seen;
+                    self.set(i, SEEKING, sub::SEEKING_COMBAT_ALERT, u64::MAX);
+                    if !self.go(scene, i, at, true) {
                         self.start_seek_search(scene, i, at, BODY_SEARCH_RADIUS, tick);
                     }
                 }
@@ -2303,9 +2365,15 @@ impl Ai {
                     self.chase(scene, i, tick);
                 }
             }
-            sub::RUNNING_TO_ENEMY | sub::SWORDFIGHT | sub::BOW_AIMING | sub::BOW_SHOOTING | sub::BOW_LOADING | sub::ARCHER_RETIRE => {
-                self.chase(scene, i, tick)
-            }
+            sub::RUNNING_TO_ENEMY
+            | sub::SWORDFIGHT
+            | sub::BOW_AIMING
+            | sub::BOW_SHOOTING
+            | sub::BOW_LOADING
+            | sub::BOW_OBSERVING
+            | sub::ARCHER_RETIRE
+            | sub::ARCHER_RUN_ON_PATH
+            | sub::ARCHER_FINAL_SPRINT => self.chase(scene, i, tick),
             sub::PROTECTING_WITH_SHIELD
             | sub::ADVANCING_WITH_SHIELD
             | sub::BOW_RUNNING_BEHIND_SHIELD_BEARER
@@ -2327,13 +2395,8 @@ impl Ai {
         let hp = scene.sprites[h].motion.as_deref().map_or((0.0, 0.0), |m| m.pos);
         let h_layer = scene.sprites[h].motion.as_deref().map(|m| m.layer);
         let me = self.pos(scene, i);
-        if self.npcs[i].sub == sub::ARCHER_RETIRE {
-            if self.moving(scene, i) {
-                return;
-            }
-            // Finished backing away: turn back to face the target before aiming.
-            self.face_point(scene, i, hp);
-            self.npcs[i].sub = sub::BOW_AIMING;
+        if self.archer_running(scene, i, hp) {
+            return;
         }
         if !scene.sprites[h].hidden && self.visibility(scene, i, h) > 0.0 {
             let n = &mut self.npcs[i];
@@ -2342,6 +2405,12 @@ impl Ai {
             self.npcs[i].lost += 1;
         }
         let at_last = !self.moving(scene, i) && dist(me, self.npcs[i].last_seen) < 20.0;
+        // An archer on his shooting point keeps watching from there for a long while.
+        let holds = self.holds_shooting_point(i) && !scene.sprites[h].hidden && !scene.is_down(h);
+        if holds && self.npcs[i].lost > 0 && self.npcs[i].lost < archery::HOLD_LOST_TICKS {
+            self.hold_shooting_point(scene, i);
+            return;
+        }
         if self.npcs[i].lost >= 75 || scene.sprites[h].hidden || (at_last && self.npcs[i].lost >= 12) {
             // Lost: search level `RHSeekPoint`s around where the hero was last seen (`FUN_0043a220`).
             // `FUN_0042c9c0` / `FUN_004303e0`: a lost hero is searched for in the way he faced
@@ -2382,72 +2451,9 @@ impl Ai {
         let drunk = scene.actions.npcs.get(&si).map_or(0, |npc| npc.drunk);
         let visible = self.npcs[i].lost == 0;
         let strikes = scene.strikes_against(si, h);
-        let my_layer = scene.sprites[si].motion.as_deref().map_or(0, |m| m.layer);
-        let at_vantage = self.npcs[i].ranged
-            && !scene.world.bushes.archery.is_empty()
-            && scene
-                .world
-                .bushes
-                .is_at_shooting_point(me, my_layer, hp, h_layer, ARCHERY_VANTAGE_ARRIVE);
-        let ranged_max = if at_vantage && h_layer.is_some_and(|l| l != my_layer) {
-            RANGED_VANTAGE_MAX
-        } else {
-            RANGED_MAX
-        };
-        // Bow / crossbow soldiers shoot from range (`ATTACKING-BOW-AIMING/SHOOTING/LOADING`); when
-        // `NLIP` archery vantage points cover the target, archers move to a shooting point first.
-        // One that is too close falls back once (`ARCHER-RETIRE-FROM-COMBAT`), then fights with the
-        // sword (or shoots if unarmed in melee).
-        if self.npcs[i].ranged
-            && visible
-            && d <= ranged_max
-            && (d > RANGED_MIN || (strikes.is_empty() && d > 25.0 && self.npcs[i].sub == sub::BOW_AIMING))
-        {
-            if !at_vantage
-                && d > RANGED_MIN
-                && !matches!(self.npcs[i].sub, sub::BOW_SHOOTING | sub::BOW_LOADING)
-                && self.try_move_to_vantage(scene, i, hp, h_layer, tick)
-            {
-                self.npcs[i].sub = sub::RUNNING_TO_ENEMY;
-                return;
-            }
-            // Run behind a shield bearer first (`FUN_004303e0` code 0xe, `ai::phalanx`).
-            if !matches!(self.npcs[i].sub, sub::BOW_SHOOTING | sub::BOW_LOADING)
-                && self.archer_take_cover(scene, i, h, ranged_max)
-            {
-                return;
-            }
-            self.halt(scene, i);
-            self.face_point(scene, i, hp);
-            if tick >= self.npcs[i].next_act && scene.npc_shoot(si, h) {
-                self.npcs[i].sub = sub::BOW_SHOOTING;
-                // `vfunc +0x128` (`0x4a5ba0`): difficulty (`0x438710`) + drunk `(1 − 0.01·drunk)`
-                // scaled ranged skill feeds the aim timer (`(110 − skill) / 2` at `0x42af45` /
-                // `0x431d2c`) [C]. Fall back to `RELOAD_TICKS` when profile ranged skill is 0.
-                let rskill = scene.ranged_skill(si);
-                let reload = if rskill > 0 {
-                    u64::from(110u16.saturating_sub(rskill) / 2)
-                } else {
-                    RELOAD_TICKS + (u64::from(drunk) * RELOAD_TICKS) / 100
-                };
-                self.npcs[i].next_act = tick + reload;
-            } else {
-                self.npcs[i].sub = if tick < self.npcs[i].next_act { sub::BOW_LOADING } else { sub::BOW_AIMING };
-            }
+        // Bow / crossbow soldiers (`ai::archery`); one fought hand to hand uses the sword below.
+        if self.npcs[i].ranged && visible && self.chase_archer(scene, i, h, hp, h_layer, tick) {
             return;
-        }
-        if self.npcs[i].ranged && d <= RANGED_MIN && self.npcs[i].sub != sub::ARCHER_RETIRE && self.npcs[i].sub != sub::SWORDFIGHT {
-            if self.try_move_to_vantage(scene, i, hp, h_layer, tick) {
-                self.npcs[i].sub = sub::ARCHER_RETIRE;
-                return;
-            }
-            for step in [120.0, 80.0] {
-                let away = (me.0 + (me.0 - hp.0) / d.max(1.0) * step, me.1 + (me.1 - hp.1) / d.max(1.0) * step);
-                if self.go(scene, i, away, true) {
-                    self.npcs[i].sub = sub::ARCHER_RETIRE;
-                    return;
-                }
-            }
         }
         let skill = scene.soldier_skill(si);
         let hero_crouched = scene.crouched(h);
@@ -2592,28 +2598,6 @@ impl Ai {
         }
         self.npcs[i].contact = false;
         self.npcs[i].sub = sub::RUNNING_TO_ENEMY;
-        if self.npcs[i].ranged && !scene.world.bushes.archery.is_empty() {
-            let target = self.npcs[i].last_seen;
-            let layer = if visible { h_layer } else { None };
-            let vantage_lim = if layer.is_some_and(|l| l != my_layer) {
-                RANGED_VANTAGE_MAX
-            } else {
-                RANGED_MAX
-            };
-            if dist(me, target) <= vantage_lim
-                && scene
-                    .world
-                    .bushes
-                    .is_at_shooting_point(me, my_layer, target, layer, ARCHERY_VANTAGE_ARRIVE)
-            {
-                self.halt(scene, i);
-                self.face_point(scene, i, target);
-                return;
-            }
-            if self.try_move_to_vantage(scene, i, target, layer, tick) {
-                return;
-            }
-        }
         let repath_interval = if d < 150.0 { 4 } else { 8 };
         if tick >= self.npcs[i].next_repath || !self.moving(scene, i) {
             self.npcs[i].next_repath = tick + repath_interval;
@@ -2621,84 +2605,6 @@ impl Ai {
             let layer = if visible { h_layer } else { None };
             self.go_to(scene, i, target, layer, true);
         }
-    }
-
-    /// Move archer `i` toward an unoccupied `NLIP` shooting point covering `(target, target_layer)` **[inf]**.
-    fn try_move_to_vantage(
-        &mut self,
-        scene: &mut Scene,
-        i: usize,
-        target: Vec2,
-        target_layer: Option<u16>,
-        tick: u64,
-    ) -> bool {
-        if scene.world.bushes.archery.is_empty() {
-            return false;
-        }
-        let me = self.pos(scene, i);
-        let my_layer = scene.sprites[self.npcs[i].sprite]
-            .motion
-            .as_deref()
-            .map_or(0, |m| m.layer);
-        if self.moving(scene, i)
-            && tick < self.npcs[i].next_repath
-            && let Some(g) = self.npcs[i].goal
-            && scene
-                .world
-                .bushes
-                .is_at_shooting_point(g, my_layer, target, target_layer, 8.0)
-        {
-            return true;
-        }
-        let cands = scene.world.bushes.shooting_points_for_target(
-            me,
-            my_layer,
-            target,
-            target_layer,
-            RANGED_MIN,
-            RANGED_MAX,
-            RANGED_VANTAGE_MAX,
-            ARCHERY_VANTAGE_SEARCH,
-        );
-        if cands.is_empty() {
-            return false;
-        }
-        let other_archers: Vec<(Vec2, u16, Option<Vec2>)> = self
-            .npcs
-            .iter()
-            .enumerate()
-            .filter(|&(j, o)| {
-                j != i
-                    && o.ranged
-                    && !scene.sprites[o.sprite].hidden
-                    && !scene.npc_disabled(o.sprite)
-            })
-            .map(|(j, o)| {
-                let l = scene.sprites[o.sprite]
-                    .motion
-                    .as_deref()
-                    .map_or(0, |m| m.layer);
-                (self.pos(scene, j), l, o.goal)
-            })
-            .collect();
-        let occupied = |p: Vec2, layer: u16| -> bool {
-            other_archers.iter().any(|&(op, ol, og)| {
-                og.is_some_and(|g| dist(g, p) < 20.0) || (ol == layer && dist(op, p) < 20.0)
-            })
-        };
-        for pass in 0..2 {
-            for (_, pt) in &cands {
-                let p = (pt.x as f32, pt.y as f32);
-                if pass == 0 && occupied(p, pt.u) {
-                    continue;
-                }
-                if self.go_to(scene, i, p, Some(pt.u), true) && self.moving(scene, i) {
-                    self.npcs[i].next_repath = tick + 8;
-                    return true;
-                }
-            }
-        }
-        false
     }
 
     /// Melee strike selector modelled on `FUN_00485240` / `FUN_00485590` / `FUN_00482240` [C].
@@ -3104,7 +3010,8 @@ impl Ai {
         let r2 = radius * radius;
         let mut in_radius = 1u32;
         let mut candidates: Vec<(f32, usize)> = Vec::new();
-        for (k, sp) in self.seek_points.iter().enumerate() {
+        // `param_5 != 0`: a radius of 0 visits no seek point at all (`0x43a3f0`) [bin].
+        for (k, sp) in self.seek_points.iter().enumerate().filter(|_| radius > 0.0) {
             let dx = sp.pos.0 - at.0;
             let dy = sp.pos.1 - at.1;
             let mut score = dx * dx + dy * dy;
@@ -3417,8 +3324,8 @@ impl Ai {
         self.release_seek_sprite(si);
         self.notify_state(i, DEFAULT);
         let n = &mut self.npcs[i];
-        (n.main, n.head, n.tracking, n.target, n.goal, n.until, n.body, n.body_meter, n.noise) =
-            (DEFAULT, 0.0, false, None, None, 0, None, 0.0, false);
+        (n.main, n.head, n.tracking, n.target, n.goal, n.until, n.body, n.body_meter) =
+            (DEFAULT, 0.0, false, None, None, 0, None, 0.0);
         n.prog.clear();
         if n.posted || n.path.is_none() {
             let (home, dir) = n.home;
@@ -3781,7 +3688,6 @@ impl Ai {
         }
         self.halt(scene, i);
         self.face_point(scene, i, at);
-        self.npcs[i].noise = false;
         self.set(i, DEFAULT, sub::WONDERING_WATCHING, tick + ticks.max(1));
         true
     }

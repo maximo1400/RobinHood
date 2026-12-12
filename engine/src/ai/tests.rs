@@ -511,37 +511,30 @@ fn guard_notices_body_and_noises() {
     assert!(saw_body && woke && alerted, "saw_body={saw_body} woke={woke} alerted={alerted}");
     assert_eq!(s.npc_state(bs), Some(NpcState::Active));
 
-    // Action/arrow noise nearby puts guard into WONDERING_WATCHING then SEEKPOINT, then returns.
+    // A net landing (type 1) nearby: an on-post guard watches for 50 ticks, then goes back to duty
+    // without walking to it (`FUN_00433830`, `FUN_00424d50` case 0x19).
     let mut s2 = Scene::load(&gd, "H01_Lin_VL").unwrap();
     let g2 = find_open_melee_guard(&s2).expect("guard");
-    let gs2 = s2.ai.npcs[g2].sprite;
     lock_other_npcs(&mut s2, &[g2]);
     post_guard_here(&mut s2, g2);
-    // The seek-point route can lead far from the post; keep the heroes out of it.
     for h in s2.heroes() {
         s2.sprites[h].hidden = true;
     }
     let f2 = s2.ai.view(&s2, g2).forward();
     let gp2 = s2.ai.pos(&s2, g2);
     let noise_pt = (gp2.0 - f2.0 * 70.0, gp2.1 - f2.1 * 70.0 / Y_STRETCH);
-    // A net landing (type 1): an on-post guard watches, then walks to the point (`FUN_00433830`).
     s2.actions.stimuli.noises.push((noise_pt, 100.0, usize::MAX, crate::actions::noise_type::NET_LANDING));
-    let (mut wondered, mut sought, mut returned) = (false, false, false);
-    for t in 1..=4000u64 {
+    let mut wondered = false;
+    for t in 1..=100u64 {
         s2.step(t);
-        let n = &s2.ai.npcs[g2];
-        wondered |= n.sub == sub::WONDERING_WATCHING;
-        sought |= n.sub == sub::SEEKPOINT;
-        if sought && n.main == main_state::DEFAULT && n.sub == sub::ONPOST {
-            returned = true;
-            break;
-        }
+        wondered |= s2.ai.npcs[g2].sub == sub::WONDERING_WATCHING;
+        assert!(dist(s2.ai.pos(&s2, g2), gp2) < 5.0, "the guard walked to the noise");
     }
-    assert!(wondered && sought && returned, "wondered={wondered} sought={sought} returned={returned}");
-    let _ = gs2;
+    assert!(wondered && s2.ai.npcs[g2].sub == sub::ONPOST, "wondered={wondered}");
 }
 
-/// Alert spreads to nearby guards (even if already wondering/seeking); a guard who only *sees* a
+/// Spotting a hero makes the comrades within 100 px look there (`FUN_00439cb0(hero, 100)`) and no
+/// one else (one 200 px away stays on post); a guard who only *sees* a
 /// comrade fighting does not join in (Game.exe never posts `EVENT-SEESFRIENDINTROUBLE` 0xc and its
 /// soldier router ignores it [bin]); a guard knocked out in one hit does not shout an alert.
 #[test]
@@ -549,10 +542,10 @@ fn alerts_spread_across_guards() {
     let Some(gd) = test_game_data() else { return };
     use crate::actions::Hit;
 
-    // `with_g2`: g2 within CALL_RADIUS (200px behind g1) and already WONDERING. g3 is 350px behind
-    // g1 (outside CALL_RADIUS, out of every squad) facing g1; the hero stays 100px in front of g1.
+    // `g2_at`: g2 stands that far behind g1 with his back to him. g3 is 350px behind g1 (out of
+    // every squad) facing g1; the hero stays 100px in front of g1.
     // Returns (g2 alerted, g3 alerted, g3 saw g1 attacking).
-    let run = |with_g2: bool| {
+    let run = |g2_at: Option<f32>| {
         let mut s = Scene::load(&gd, "H01_Lin_VL").unwrap();
         s.ai.prisms.clear();
         s.ai.area_prism.clear();
@@ -565,19 +558,20 @@ fn alerts_spread_across_guards() {
         let (g1, g2, g3) = (guards[0], guards[1], guards[2]);
         let (gs1, gs2, gs3) = (s.ai.npcs[g1].sprite, s.ai.npcs[g2].sprite, s.ai.npcs[g3].sprite);
         let h = s.heroes()[0];
-        let active = if with_g2 { vec![g1, g2, g3] } else { vec![g1, g3] };
+        let active = if g2_at.is_some() { vec![g1, g2, g3] } else { vec![g1, g3] };
         lock_other_npcs(&mut s, &active);
         post_guard_here(&mut s, g1);
         post_guard_here(&mut s, g3);
         let f = s.ai.view(&s, g1).forward();
         let dir1 = s.sprites[gs1].motion.as_deref().unwrap().dir;
-        if with_g2 {
+        if let Some(away) = g2_at {
             post_guard_here(&mut s, g2);
-            place_rel(&mut s, gs2, gs1, 200.0, (-f.0, -f.1));
-            s.sprites[gs2].motion.as_deref_mut().unwrap().dir = dir1;
+            place_rel(&mut s, gs2, gs1, away, (-f.0, -f.1));
+            let back = (dir1 + 8) & 15;
+            s.sprites[gs2].motion.as_deref_mut().unwrap().dir = back;
             let gp2 = s.ai.pos(&s, g2);
             let n2 = &mut s.ai.npcs[g2];
-            (n2.home, n2.main, n2.sub, n2.until) = ((gp2, dir1), main_state::WONDERING, sub::WONDERING_WATCHING, 200);
+            n2.home = (gp2, back);
         }
         place_rel(&mut s, gs3, gs1, 350.0, (-f.0, -f.1));
         s.sprites[gs3].motion.as_deref_mut().unwrap().dir = dir1; // facing g1
@@ -590,7 +584,7 @@ fn alerts_spread_across_guards() {
         place_rel(&mut s, h, gs1, 100.0, f);
         let hp = s.feet_of(h);
         let alerted = |s: &Scene, g: usize| {
-            matches!(s.ai.npcs[g].sub, sub::SEEKING_COMBAT_ALERT_REACTIONTIME | sub::SEEKING_COMBAT_ALERT) || s.ai.npcs[g].main == main_state::ATTACKING
+            s.ai.npcs[g].sub == sub::WONDERING_WATCHING || s.ai.npcs[g].main == main_state::ATTACKING
         };
         let (mut g2_alerted, mut g3_alerted, mut g3_saw_fight) = (false, false, false);
         for t in 1..=200u64 {
@@ -606,11 +600,13 @@ fn alerts_spread_across_guards() {
         }
         (g2_alerted, g3_alerted, g3_saw_fight)
     };
-    let (g2_alerted, _, _) = run(true);
-    assert!(g2_alerted, "nearby WONDERING guard g2 did not respond to call_help");
+    let (g2_alerted, _, _) = run(Some(80.0));
+    assert!(g2_alerted, "the comrade next to g1 did not look there");
+    let (g2_alerted, _, _) = run(Some(200.0));
+    assert!(!g2_alerted, "a comrade 200 px away was called");
     // Only g1 and g3: g3 watches g1 fight but hears no call, so it stays out (Game.exe raises no
     // SEESFRIENDINTROUBLE).
-    let (_, g3_alerted, g3_saw_fight) = run(false);
+    let (_, g3_alerted, g3_saw_fight) = run(None);
     assert!(g3_saw_fight, "setup: g3 never saw g1 attacking");
     assert!(!g3_alerted, "guard g3 joined the fight by only seeing g1 attacking (no SEESFRIENDINTROUBLE in Game.exe)");
 
@@ -867,10 +863,10 @@ fn guard_detection_times_match_game_formula() {
     }
 }
 
-/// Item stimuli (`Actions::stimuli.heard`): a purse landing in earshot (hearing type 9) makes a posted
-/// guard watch (2, 0x1d), then walk to it; a whistle (type 10) puts a guard in earshot in
-/// (3, 0x52 SEEKING-JUST-WATCHING) and then sends him to the spot, while a guard beyond 400 px
-/// ignores it; an apple message only reaches the guard it hit.
+/// Item stimuli (`Actions::stimuli.heard`, `FUN_00433830`): a purse landing in earshot makes a
+/// posted guard look at it for 50 ticks and no more; a whistle only turns the head of a soldier
+/// without curiosity, but a curious one goes and searches around the spot; a whistle beyond 400 px
+/// is not heard; an apple only blinds the guard it hit.
 #[test]
 fn guards_react_to_item_stimuli() {
     let Some(gd) = test_game_data() else { return };
@@ -887,32 +883,46 @@ fn guards_react_to_item_stimuli() {
     };
     let heard = |pos, radius, kind, to| Heard { pos, radius, source: usize::MAX, kind, to };
 
-    // Purse 100 px in front: watch, then walk to it.
+    // Purse 100 px in front: (2, 0x1d) for 50 ticks, then back on post without a step.
     let (mut s, g, f, gp) = setup();
     let at = (gp.0 + f.0 * 100.0, gp.1 + f.1 * 100.0 / Y_STRETCH);
     s.actions.stimuli.heard.push(heard(at, PURSE_RADIUS, HeardKind::Purse, None));
-    let (mut watched, mut closest) = (false, f32::MAX);
+    let mut watched = 0;
     for t in 1..=300u64 {
         s.step(t);
         let n = &s.ai.npcs[g];
-        watched |= n.main == main_state::WONDERING && n.sub == sub::WONDERING_WATCHING;
-        closest = closest.min(dist(s.ai.pos(&s, g), at));
+        watched += u32::from(n.main == main_state::WONDERING && n.sub == sub::WONDERING_WATCHING);
+        assert!(dist(s.ai.pos(&s, g), gp) < 5.0, "purse: the guard left his post");
     }
-    assert!(watched, "purse: no WONDERING-WATCHING");
-    assert!(closest < 40.0, "purse: the guard did not walk to it (closest {closest})");
+    assert!((45..=55).contains(&watched), "purse: watched {watched} ticks");
+    assert_eq!(s.ai.npcs[g].sub, sub::ONPOST);
 
-    // Whistle 150 px away (open ground): heard.
-    let (mut s, g, f, gp) = setup();
-    let at = (gp.0 + f.0 * 150.0, gp.1 + f.1 * 150.0 / Y_STRETCH);
-    s.actions.stimuli.heard.push(heard(at, WHISTLE_RADIUS, HeardKind::Whistle, None));
-    let (mut watched, mut sought) = (false, false);
-    for t in 1..=200u64 {
-        s.step(t);
-        let n = &s.ai.npcs[g];
-        watched |= n.main == main_state::SEEKING && n.sub == sub::SEEKING_JUST_WATCHING;
-        sought |= watched && n.sub == sub::SEEKPOINT;
-    }
-    assert!(watched && sought, "whistle: watched={watched} sought={sought}");
+    // Whistle 150 px away, by curiosity (profile +0x56).
+    let whistle = |curiosity: u16| {
+        let (mut s, g, f, gp) = setup();
+        s.actions.set_soldier_curiosity(s.ai.npcs[g].sprite, curiosity);
+        s.actions.set_soldier_rank(s.ai.npcs[g].sprite, 0);
+        let at = (gp.0 + f.0 * 150.0, gp.1 + f.1 * 150.0 / Y_STRETCH);
+        s.actions.stimuli.heard.push(heard(at, WHISTLE_RADIUS, HeardKind::Whistle, None));
+        let (mut subs, mut closest) = (Vec::new(), f32::MAX);
+        for t in 1..=3000u64 {
+            s.step(t);
+            if subs.last() != Some(&s.ai.npcs[g].sub) {
+                subs.push(s.ai.npcs[g].sub);
+            }
+            closest = closest.min(dist(s.ai.pos(&s, g), at));
+            if subs.last() == Some(&sub::ONPOST) {
+                break;
+            }
+        }
+        (subs, closest)
+    };
+    let (subs, closest) = whistle(0);
+    assert_eq!(subs, [sub::SEEKING_JUST_WATCHING, sub::SEEKING_JUST_WATCHING_SIDEWARDS, sub::ONPOST], "whistle, not curious");
+    assert!(closest > 100.0);
+    let (subs, closest) = whistle(60);
+    assert_eq!(subs[..2], [sub::HEARD_WHISTLING, sub::WATCHING_WHISTLING], "whistle, curious");
+    assert!(subs.contains(&sub::SEEKPOINT) && closest < 100.0, "whistle: {subs:x?}, closest {closest}");
 
     // Whistle 450 px away: out of earshot.
     let (mut s, g, f, gp) = setup();
@@ -932,7 +942,12 @@ fn guards_react_to_item_stimuli() {
     assert_eq!(s.ai.npcs[g].sub, sub::ONPOST, "apple for someone else");
     s.actions.stimuli.heard.push(heard(from, 0.0, HeardKind::Apple, Some(gs)));
     s.step(2);
-    assert_eq!((s.ai.npcs[g].main, s.ai.npcs[g].sub), (main_state::WONDERING, sub::WONDERING_WATCHING));
+    assert_eq!((s.ai.npcs[g].main, s.ai.npcs[g].sub), (main_state::WONDERING, sub::APPLE_SAUCE_IN_THE_VISOR));
+    assert!(s.ai.sight_regrow_range(gs).is_some_and(|r| r < 30), "blinded by the apple");
+    for t in 3..=70u64 {
+        s.step(t);
+    }
+    assert_eq!((s.ai.npcs[g].sub, s.ai.sight_regrow_range(gs)), (sub::ONPOST, None), "sees again");
     assert!(dist(s.ai.npcs[g].last_seen, from) < 1.0);
 }
 
@@ -1513,18 +1528,23 @@ fn ai_detours_around_script_repulsive_point() {
 fn dark_lit_zone_extends_night_sight_range() {
     use crate::formats::level::{DarkZone, Level};
 
-    // Formula verification (`FUN_0048db80` at `0x48e050..0x48e2ca`).
+    // Lamp curve `0x48e050..0x48e2ca` and blend towards the day range.
+    assert_eq!(perception::lamp_light(9.0), 1.0);
+    assert!((perception::lamp_light(60.0) - 0.75).abs() < 1e-5);
+    assert_eq!(perception::lamp_light(111.0), 0.5);
     let mut lv = Level::default();
-    lv.dark_zones.push(DarkZone {
-        layer: 0,
-        poly: vec![(0, 0), (40, 0), (40, 40), (0, 40)],
-        modes: 4,
-    });
-    assert!((perception::lit_effective_range(&lv, 4, 0, (20.0, 20.0), 300.0, 400.0) - 400.0).abs() < 1e-4);
-    assert!((perception::lit_effective_range(&lv, 4, 0, (80.0, 20.0), 300.0, 400.0) - 350.0).abs() < 1e-4);
-    assert!((perception::lit_effective_range(&lv, 4, 0, (140.0, 20.0), 300.0, 400.0) - 300.0).abs() < 1e-4);
-    assert!((perception::lit_effective_range(&lv, 1, 0, (20.0, 20.0), 400.0, 400.0) - 400.0).abs() < 1e-4);
-    assert!((perception::lit_effective_range(&lv, 2, 0, (20.0, 20.0), 300.0, 400.0) - 300.0).abs() < 1e-4);
+    lv.dark_zones.push(DarkZone { layer: 0, poly: vec![(0, 0), (40, 0), (40, 40), (0, 40)], modes: 4 });
+    let reach = |x: f32, mode: u32, seen: bool| {
+        let probes = [(x, 20.0), (x + 500.0, 20.0), (x - 500.0, 20.0)];
+        perception::lit_effective_range(&probes, perception::lamps(&lv, mode, 0), |_| seen, 300.0, 400.0)
+    };
+    assert!((reach(20.0, 4, true) - 400.0).abs() < 1e-3);
+    assert!((reach(80.0, 4, true) - 350.0).abs() < 1e-3);
+    assert!((reach(140.0, 4, true) - 300.0).abs() < 1e-3);
+    assert!((reach(20.0, 2, true) - 300.0).abs() < 1e-3, "lamp of another mode");
+    assert!((reach(20.0, 4, false) - 300.0).abs() < 1e-3, "lamp behind a wall");
+    assert!((perception::plane_reach(50.0, 30.0) - 40.0).abs() < 1e-4);
+    assert_eq!(perception::plane_reach(5.0, 45.0), 0.0);
 
     // Real night mission with an active DARK zone (`S04_Der_EC` / `H05_Lin_EC`).
     let Some(gd) = test_game_data() else { return };
@@ -1561,32 +1581,36 @@ fn dark_lit_zone_extends_night_sight_range() {
                 for dir in 0..16u8 {
                     let ang = f32::from(dir) * std::f32::consts::TAU / 16.0;
                     let (fx, fy) = (ang.sin(), -ang.cos());
-                    // Guard stands 340 ground px from lit center, facing back toward `center`.
-                    let gx = center.0 - fx * 340.0;
-                    let gy = center.1 - fy * 340.0 / Y_STRETCH;
-                    if nav.locate((gx, gy), Some(gm.layer)).is_some()
-                        && perception::line_of_sight(
-                            &s.ai.prisms,
-                            [gx, gy, perception::EYE_STANDING],
-                            [center.0, center.1, perception::TARGET_HEIGHT],
-                        )
+                    // The lamp lies at the middle probe of the guard's cone (half the reach), the
+                    // hero in the dark 340 ground px ahead of the guard.
+                    let (gx, gy) = (center.0 - fx * 148.0, center.1 - fy * 148.0);
+                    let h = (gx + fx * 340.0, gy + fy * 340.0 / Y_STRETCH);
+                    let flat = |p: (f32, f32)| {
+                        nav.locate(p, Some(gm.layer)).is_some_and(|a| !s.ai.area_prism.contains_key(&a))
+                    };
+                    let eye = [gx, gy, perception::EYE_STANDING];
+                    if flat((gx, gy))
+                        && flat(h)
+                        && flat(center)
+                        && perception::line_of_sight(&s.ai.prisms, eye, [h.0, h.1, perception::TARGET_HEIGHT])
+                        && perception::line_of_sight(&s.ai.prisms, eye, [center.0, center.1, 0.1])
                     {
-                        found = Some((m, g, gs, center, (gx, gy), dir));
+                        found = Some((m, g, gs, h, (gx, gy), dir));
                         break 'search;
                     }
                 }
             }
         }
     }
-    let (mission, g, gs, lit_pos, guard_pos, dir) =
-        found.expect("night mission guard with clear 340px LOS into DARK zone");
+    let (mission, g, gs, hero_pos, guard_pos, dir) =
+        found.expect("night mission guard with a lamp in his cone and 340 px of clear view");
     let mut s = Scene::load(&gd, &mission).unwrap();
     let hero = s.heroes()[0];
     let guard_layer = s.sprites[gs].motion.as_deref().unwrap().layer;
     {
         let hm = s.sprites[hero].motion.as_deref_mut().unwrap();
-        hm.pos = lit_pos;
-        hm.area = s.nav.as_ref().unwrap().locate(lit_pos, Some(guard_layer));
+        hm.pos = hero_pos;
+        hm.area = s.nav.as_ref().unwrap().locate(hero_pos, Some(guard_layer));
         hm.layer = guard_layer;
         hm.crouched = false;
         s.sprites[hero].hidden = false;
@@ -1603,7 +1627,7 @@ fn dark_lit_zone_extends_night_sight_range() {
 
     assert!(
         s.ai.visibility(&s, g, hero) > 0.0,
-        "{mission}: guard at 340px should see hero standing inside DARK lit zone"
+        "{mission}: a lamp in the cone lets the guard see 340 px away"
     );
     s.level.dark_zones.clear();
     assert_eq!(
@@ -3324,22 +3348,9 @@ fn archer_moves_to_nlip_shooting_point_and_fires() {
                 !p.shoot
                     && shoot_pts
                         .iter()
-                        .all(|&sp| dist((p.x as f32, p.y as f32), sp) > ARCHERY_VANTAGE_ARRIVE + 15.0)
+                        .all(|&sp| dist((p.x as f32, p.y as f32), sp) > 40.0 && dist(hero_pos, sp) < 390.0)
+                    && nlip.points.iter().all(|q| dist((f32::from(q.x), f32::from(q.y)), hero_pos) > 160.0)
                     && nav.resolve((p.x as f32, p.y as f32), Some(p.u), 32).is_some()
-                    && !s
-                        .world
-                        .bushes
-                        .shooting_points_for_target(
-                            (p.x as f32, p.y as f32),
-                            p.u,
-                            hero_pos,
-                            Some(nlip.u),
-                            RANGED_MIN,
-                            RANGED_MAX,
-                            RANGED_VANTAGE_MAX,
-                            ARCHERY_VANTAGE_SEARCH,
-                        )
-                        .is_empty()
             });
             if let Some(&start_pt) = start_pt {
                 found = Some((nlip.clone(), hero_pos, start_pt));
@@ -3362,30 +3373,19 @@ fn archer_moves_to_nlip_shooting_point_and_fires() {
 
     place_at(&mut s, h, hero_pos, nlip.u);
     place_at(&mut s, gs, start_pos, start_pt.u);
-    let hp = s.feet_of(h);
-    assert!(!s.world.bushes.is_at_shooting_point(
-        s.ai.pos(&s, g),
-        start_pt.u,
-        hp,
-        Some(nlip.u),
-        ARCHERY_VANTAGE_ARRIVE
-    ));
-    {
-        let n = &mut s.ai.npcs[g];
-        (n.target, n.main, n.sub, n.last_seen, n.tracking) =
-            (Some(h), main_state::ATTACKING, sub::RUNNING_TO_ENEMY, hp, true);
-    }
+    attack(&mut s, g, h);
 
     let mut reached_vantage = false;
     let mut shot_from_vantage = false;
-    for t in 1..=250u64 {
+    let mut sprinted = false;
+    for t in 1..=600u64 {
         s.step(t);
         let gp = s.ai.pos(&s, g);
-        let gl = s.sprites[gs].motion.as_deref().map_or(0, |m| m.layer);
-        let at_sp = s
-            .world
-            .bushes
-            .is_at_shooting_point(gp, gl, hp, Some(nlip.u), ARCHERY_VANTAGE_ARRIVE);
+        sprinted |= s.ai.npcs[g].sub == sub::ARCHER_FINAL_SPRINT;
+        let at_sp = s.ai.archery.posts.get(&gs).is_some_and(|p| {
+            let pt = s.world.bushes.archery[p.path].points[p.point];
+            p.holding && pt.shoot && dist(gp, (f32::from(pt.x), f32::from(pt.y))) < 24.0
+        });
         reached_vantage |= at_sp;
         for ev in s.drain_action_events() {
             if matches!(ev, ActionEvent::ArrowShot { by, target, .. } if by == gs && target == h) && at_sp {
@@ -3397,9 +3397,11 @@ fn archer_moves_to_nlip_shooting_point_and_fires() {
         }
     }
     assert!(
-        reached_vantage && shot_from_vantage,
-        "archer should move to an NLIP shooting point and shoot from it: reached={reached_vantage} shot={shot_from_vantage} final_pos={:?}",
-        s.ai.pos(&s, g)
+        sprinted && reached_vantage && shot_from_vantage,
+        "archer should move to an NLIP shooting point and shoot from it: reached={reached_vantage} shot={shot_from_vantage} sprinted={sprinted} final_pos={:?} sub={:x} {:?}",
+        s.ai.pos(&s, g),
+        s.ai.npcs[g].sub,
+        s.ai.archery
     );
 }
 
@@ -3800,7 +3802,7 @@ fn hit_cry_draws_only_guards_within_70px() {
             s.step(t);
             let n = &s.ai.npcs[g];
             heard |= n.main == main_state::SEEKING
-                && matches!(n.sub, sub::SEEKING_HEARDSTEPS_PRE_REACTIONTIME | sub::SEEKPOINT);
+                && matches!(n.sub, sub::SEEKING_HEARDSTEPS_PRE_REACTIONTIME | sub::SEEKING_HEARDSTEPS_REACTIONTIME | sub::SEEKING_JUST_WATCHING);
         }
         assert_eq!(heard, expect, "guard {d:.0} px from the cry: heard={heard}");
     }
@@ -3864,4 +3866,166 @@ fn sword_strikes_post_no_noise_only_victim_cries() {
     }
     assert!(landed > 0, "no blow landed");
     assert!(cries > 0, "{landed} blows landed but the guard never cried");
+}
+
+/// Footsteps (`FUN_00433830` types 3 / 0xd): a soldier with profile flag 0x10 only looks, side
+/// glance included, and stays on his post; the others wait `T(60)` ticks scaled by intelligence
+/// (`FUN_00438620`), face the noise, walk towards it and look around where they end up.
+#[test]
+fn footsteps_send_only_soldiers_free_to_leave_their_post() {
+    let Some(gd) = test_game_data() else { return };
+    let run = |flags: u8| {
+        let mut s = Scene::load(&gd, "H01_Lin_VL").unwrap();
+        let g = find_open_melee_guard(&s).expect("guard");
+        let gs = s.ai.npcs[g].sprite;
+        lock_other_npcs(&mut s, &[g]);
+        post_guard_here(&mut s, g);
+        s.actions.set_soldier_flags(gs, flags);
+        s.actions.set_soldier_rank(gs, 0);
+        let (f, gp) = (s.ai.view(&s, g).forward(), s.ai.pos(&s, g));
+        let at = (gp.0 + f.0 * 100.0, gp.1 + f.1 * 100.0 / Y_STRETCH);
+        let mut ai = std::mem::take(&mut s.ai);
+        ai.hear_noise(&mut s, g, at, crate::actions::noise_type::FOOTSTEPS, 0);
+        let wait = ai.npcs[g].until;
+        s.ai = ai;
+        let intel = u64::from(s.soldier_raw_intel(gs));
+        assert_eq!(wait, (60 * (100 - intel)) / 100 + 1, "T(60) with intel {intel}");
+        let (mut subs, mut closest) = (vec![s.ai.npcs[g].sub], f32::MAX);
+        for t in 1..=900u64 {
+            s.step(t);
+            if subs.last() != Some(&s.ai.npcs[g].sub) {
+                subs.push(s.ai.npcs[g].sub);
+            }
+            closest = closest.min(dist(s.ai.pos(&s, g), at));
+        }
+        (subs, closest)
+    };
+    let (subs, closest) = run(0xf1);
+    assert_eq!(
+        subs,
+        [
+            sub::SEEKING_HEARDSTEPS_PRE_REACTIONTIME,
+            sub::SEEKING_JUST_WATCHING,
+            sub::SEEKING_JUST_WATCHING_SIDEWARDS,
+            sub::ONPOST
+        ]
+    );
+    assert!(closest > 50.0, "left his post (closest {closest})");
+    let (subs, closest) = run(0xe1);
+    assert_eq!(
+        subs[..4],
+        [
+            sub::SEEKING_HEARDSTEPS_PRE_REACTIONTIME,
+            sub::SEEKING_HEARDSTEPS_REACTIONTIME,
+            sub::SEEKING_HEARDSTEPS,
+            sub::SEEKPOINT_WATCHING
+        ],
+        "{subs:x?}"
+    );
+    assert!(!subs.contains(&sub::SEEKPOINT), "no seek point is visited: {subs:x?}");
+    assert!(closest < 20.0 && subs.last() == Some(&sub::ONPOST), "closest {closest}, {subs:x?}");
+}
+
+/// An archer alone in the open (no shield bearer, no shooting path), with the hero `d` px ahead of
+/// him.
+fn archer_duel(gd: &crate::gamedata::GameData, d: f32) -> Option<(Scene, usize, usize)> {
+    for m in ["H01_Lin_VL", "H02_Not_EC", "H03_Der_MK"] {
+        let Ok(mut s) = Scene::load(gd, m) else { continue };
+        s.ai.prisms.clear();
+        s.ai.area_prism.clear();
+        s.world.bushes.archery.clear();
+        let h = s.heroes()[0];
+        stand(&mut s, h);
+        for g in 0..s.ai.npcs.len() {
+            let gs = s.ai.npcs[g].sprite;
+            if !s.ai.npcs[g].ranged || s.ai.npcs[g].role != Role::Guard || s.sprites[gs].hidden {
+                continue;
+            }
+            let gp = s.ai.pos(&s, g);
+            let f = s.ai.view(&s, g).forward();
+            let Some(layer) = s.sprites[gs].motion.as_deref().map(|m| m.layer) else { continue };
+            let at = (gp.0 + f.0 * d, gp.1 + f.1 * d / Y_STRETCH);
+            let back = (gp.0 - f.0 * 120.0, gp.1 - f.1 * 120.0 / Y_STRETCH);
+            if !s.ai.walk_ok(&s, g, gp, back) || s.nav.as_ref()?.locate(at, Some(layer)).is_none() {
+                continue;
+            }
+            place_at(&mut s, h, at, layer);
+            lock_other_npcs(&mut s, &[g]);
+            attack(&mut s, g, h);
+            return Some((s, g, h));
+        }
+    }
+    None
+}
+
+/// `FUN_004303e0` code 0xa: the first arrow leaves after the aim time `(110 − skill) / 2` (`0x42af45`),
+/// and the following ones are an aim time plus the shot apart; the archer never comes closer.
+#[test]
+fn archer_aims_before_each_shot() {
+    use crate::actions::ActionEvent;
+    let Some(gd) = test_game_data() else { return };
+    let (mut s, g, h) = archer_duel(&gd, 250.0).expect("archer in the open");
+    let gs = s.ai.npcs[g].sprite;
+    let aim = u64::from((110 - s.ranged_skill(gs)) / 2);
+    let start = s.ai.pos(&s, g);
+    let mut shots = Vec::new();
+    for t in 1..=600u64 {
+        s.step(t);
+        if let Some(x) = s.actions.heroes.get_mut(&h) {
+            x.health = 10_000;
+        }
+        for e in s.drain_action_events() {
+            if matches!(e, ActionEvent::ArrowShot { by, .. } if by == gs) {
+                shots.push(t);
+            }
+        }
+        if shots.len() == 3 {
+            break;
+        }
+    }
+    assert_eq!(shots.len(), 3, "{shots:?}, sub {}", sub::name(s.ai.npcs[g].sub));
+    assert!(shots[0] > aim, "first shot at {} (aim {aim})", shots[0]);
+    assert!(shots.windows(2).all(|w| w[1] - w[0] >= aim), "{shots:?} (aim {aim})");
+    assert!(dist(s.ai.pos(&s, g), start) < 5.0, "the archer moved");
+}
+
+/// Codes 0xb and 0x12: a hero walking up to an archer drives him back sooner than one standing
+/// still at the same distance (`FUN_00445510`), and one out of bow range is only watched.
+#[test]
+fn archer_retires_by_gait_and_watches_out_of_range() {
+    let Some(gd) = test_game_data() else { return };
+    let retires = |d: f32, away: bool, gait: Option<bool>| {
+        let (mut s, g, h) = archer_duel(&gd, d).expect("archer in the open");
+        let gp = s.ai.pos(&s, g);
+        let hp = s.feet_of(h);
+        let m = s.sprites[h].motion.as_deref_mut().unwrap();
+        let to = crate::anim::dir_from_vector(gp.0 - hp.0, gp.1 - hp.1);
+        m.dir = if away { (to + 8) & 15 } else { to };
+        if let Some(run) = gait {
+            m.running = run;
+            m.path = vec![crate::nav::PathPoint { pos: gp, area: 0, layer: 0, link: None }];
+            m.next = 0;
+        }
+        Ai::archer_in_danger(&s, gp, h)
+    };
+    assert!(!retires(170.0, false, None), "standing at 170 px");
+    assert!(retires(140.0, false, None), "standing at 140 px");
+    assert!(retires(170.0, false, Some(false)), "walking at 170 px");
+    assert!(retires(260.0, false, Some(true)), "running at 260 px");
+    assert!(!retires(90.0, true, Some(true)), "running away");
+
+    let (mut s, g, h) = archer_duel(&gd, 300.0).expect("archer in the open");
+    let gs = s.ai.npcs[g].sprite;
+    let start = s.ai.pos(&s, g);
+    // Same place, but out of a shorter bow's range.
+    let f = s.ai.view(&s, g).forward();
+    let far = (start.0 + f.0 * 450.0, start.1 + f.1 * 450.0 / Y_STRETCH);
+    s.sprites[h].motion.as_deref_mut().unwrap().pos = far;
+    let hp = far;
+    let layer = s.sprites[h].motion.as_deref().map(|m| m.layer);
+    let mut ai = std::mem::take(&mut s.ai);
+    assert!(ai.chase_archer(&mut s, g, h, hp, layer, 1));
+    assert_eq!((ai.npcs[g].sub, ai.npcs[g].next_act), (sub::BOW_OBSERVING, 51));
+    s.ai = ai;
+    assert!(!s.npc_busy(gs) && !s.sprites[gs].motion.as_deref().unwrap().is_moving());
 }

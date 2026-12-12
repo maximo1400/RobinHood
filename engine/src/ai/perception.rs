@@ -172,6 +172,12 @@ impl Prism {
         [s.0, s.1 + z, z]
     }
 
+    /// Distance of a 3D point to the top plane, in ground units (`FUN_005df5f0`).
+    pub fn height_above_top(&self, p: [f32; 3]) -> f32 {
+        let t = self.top;
+        (p[2] - t.at(p[0], p[1])) / (1.0 + t.p * t.p + (t.q / Y_STRETCH).powi(2)).sqrt()
+    }
+
     /// `FUN_00608400` + `FUN_0060c660`: the ground point lies in the bounding box and the footprint.
     fn contains(&self, x: f32, y: f32) -> bool {
         x >= self.bbox.0 && x <= self.bbox.2 && y >= self.bbox.1 && y <= self.bbox.3 && point_in_poly((x, y), &self.ground)
@@ -380,50 +386,72 @@ pub fn distance_score(dist: f32, range: f32) -> f32 {
     v.max(0.0)
 }
 
-/// Lighting boost inside `DARK` lit zones (`FUN_0048db80`, `0x48e050..0x48e2ca`) **[C]**.
+/// Reach of a view of range `range` on the target's plane (`FUN_0048db80`, `0x48dbf6..0x48dd21`):
+/// `sqrt(range² − h²)` with `h` the eye's height above that plane, 0 when the plane is out of
+/// reach [bin].
+pub fn plane_reach(range: f32, eye_height: f32) -> f32 {
+    (range * range - eye_height * eye_height).max(0.0).sqrt()
+}
+
+/// How much a lamp at distance `d` (map pixels) lights a probe point (`0x48e050..0x48e2ca`): 1
+/// under 10 px, `1.05 − 0.005·d` up to 110 px, 0.5 (no light) beyond [bin].
+pub fn lamp_light(d: f32) -> f32 {
+    if d < 10.0 {
+        1.0
+    } else if d <= 110.0 {
+        1.05 - 0.005 * d
+    } else {
+        0.5
+    }
+}
+
+/// The three map points `FUN_0048db80` samples for light, halfway along the view: straight ahead
+/// (`+0x69c`, whose y is not compressed) and along both cone edges (`+0x6a4`, `+0x6ac`). `plane_z`
+/// gives the height of the target's plane under a ground point [bin].
+pub fn light_probes(view: &View, reach: f32, plane_z: impl Fn(f32, f32) -> f32) -> [(f32, f32); 3] {
+    let half = reach * 0.5;
+    let f = view.forward();
+    let edge = |a: f32| (a.sin(), -a.cos() / Y_STRETCH);
+    [f, edge(view.angle - view.half_angle), edge(view.angle + view.half_angle)].map(|(dx, dy)| {
+        let (x, y) = (view.eye[0] + dx * half, view.eye[1] + dy * half);
+        (x, y - plane_z(x, y))
+    })
+}
+
+/// Sight reach at night or in fog (`FUN_0048db80`, modes 4 and 2) [bin]: the reach grows from
+/// `reach` towards `day_range` with the best light the lamps (`DARK` polygon centres, already
+/// filtered by line of sight in `visible`) throw on one of the three `probes`.
 ///
-/// In night/fog missions (`mode & 6 != 0`), `base_range` (300 px) scales up toward `day_range` (400 px)
-/// when the observed character stands inside an active `DARK` polygon (`light = 1.0`) or near its
-/// centroid (`d < 10 -> 1.0`, `10..110 -> 1.05 - 0.005 * d`, `>= 110 -> 0.5`).
+/// So a guard sees further when *his cone covers a lamp*, wherever the hero stands in that cone.
 pub fn lit_effective_range(
-    level: &Level,
-    mode: u32,
-    layer: u16,
-    pos: (f32, f32),
-    base_range: f32,
+    probes: &[(f32, f32); 3],
+    lamps: impl IntoIterator<Item = (f32, f32)>,
+    mut visible: impl FnMut((f32, f32)) -> bool,
+    reach: f32,
     day_range: f32,
 ) -> f32 {
-    if mode & 6 == 0 || base_range >= day_range {
-        return base_range;
-    }
     let mut light = 0.5f32;
-    for z in &level.dark_zones {
-        if z.layer != layer || z.modes & mode == 0 || z.poly.is_empty() {
+    for c in lamps {
+        if (c.0 - probes[0].0).abs() > 400.0 || (c.1 - probes[0].1).abs() > 400.0 {
             continue;
         }
-        if crate::formats::level::point_in_poly(&z.poly, pos.0, pos.1) {
-            light = 1.0;
-            break;
+        let f = probes.iter().map(|p| lamp_light((p.0 - c.0).hypot(p.1 - c.1))).fold(0.5, f32::max);
+        if f > light && visible(c) {
+            light = f;
         }
-        let n = z.poly.len() as f32;
-        let (sx, sy) = z
-            .poly
-            .iter()
-            .fold((0.0f32, 0.0f32), |acc, &(x, y)| (acc.0 + x as f32, acc.1 + y as f32));
-        let (cx, cy) = (sx / n, sy / n);
-        let d = (pos.0 - cx).hypot(pos.1 - cy);
-        let f = if d < 10.0 {
-            1.0
-        } else if d >= 110.0 {
-            0.5
-        } else {
-            1.05 - 0.005 * d
-        };
-        light = light.max(f);
     }
-    light = light.clamp(0.5, 1.0);
-    let t = 2.0 * light - 1.0;
-    (1.0 - t) * base_range + t * day_range
+    let t = 2.0 * light.clamp(0.5, 1.0) - 1.0;
+    (1.0 - t) * reach + t * day_range
+}
+
+/// Lamps of a `layer` lit in `mode`: the mean of each `DARK` polygon's vertices (`+0x5c`,
+/// `FUN_0057ef70`) [bin].
+pub fn lamps(level: &Level, mode: u32, layer: u16) -> impl Iterator<Item = (f32, f32)> + '_ {
+    level.dark_zones.iter().filter(move |z| z.layer == layer && z.modes & mode != 0 && !z.poly.is_empty()).map(|z| {
+        let n = z.poly.len() as f32;
+        let s = z.poly.iter().fold((0.0f32, 0.0f32), |a, &(x, y)| (a.0 + x as f32, a.1 + y as f32));
+        (s.0 / n, s.1 / n)
+    })
 }
 
 /// Line of sight between two 3D points through enabled prisms (`FUN_004eff80(…, 2)` /
