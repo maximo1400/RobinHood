@@ -7,7 +7,7 @@
 //!   ([`key_tick`], `FUN_005b7720`).
 //! * Punch = 123 (`FUN_00475bd0` case 0x2e): at the key frame a KO hit (`FUN_00586210`) of 150 if the
 //!   attacker holds item 3 (Little John), else 80; non-player attackers 40.
-//! * Bow: 85 draw, 93 shoot (94 crouched; arrow spawned at the key frame by `FUN_0047bb60`), 86 put away.
+//! * Bow: 85 draw, 93 shoot, or 90 + 94 for an arc (arrow spawned at the key frame by `FUN_0047bb60`, flight in `flight.rs`), 86 put away.
 //! * Take a body = 101 (`RecordTakeCorpse` 0x574a70), leave it = 102 (`RecordLeaveCorpse` 0x574db0).
 //! * Hit reactions (`FUN_004748f0` / `FUN_00474ad0`): standing hit 40, death 41, knocked down 44, get
 //!   up 49. Knock-out uses the character's KO meter (`+0x1c8`) and recovery period (`+0xc0`).
@@ -23,6 +23,7 @@ mod item_tests;
 pub mod ids;
 pub mod bush;
 pub mod disguise;
+pub mod flight;
 pub mod items;
 pub mod legup;
 pub mod quick;
@@ -92,6 +93,8 @@ pub const THROW_Y_STRETCH: f32 = 1.33;
 /// Downhill angle parameter in `FUN_004a16c0` (`0x4a173f` = `0x3dcccccd` = 0.1 rad;
 /// `r = max_range + (hero_z - target_z) * tan(0.1)` when `hero_z > target_z`) [bin].
 const THROW_DOWNHILL_SLOPE: f32 = 0.1;
+/// Downhill angle of the bow range (`[0x677b60]` = 0.3 rad in `FUN_0047b8a0`) [bin].
+const BOW_DOWNHILL_SLOPE: f32 = 0.3;
 /// Legacy arrow speed constant kept for callers; arrow flight now uses [`stats::arrow_flight`]
 /// (`FUN_0047bb60` + `FUN_004b4260`: direct `1 + floor(d * 0.003)` steps, arc `height = max(1, 0.1*d)`,
 /// `gravity = 0.9`, 4 ticks per segment) [bin].
@@ -962,6 +965,9 @@ struct Projectile {
     start: u64,
     ticks: u64,
     peak: f32,
+    /// Arrow shot at a character: the Game.exe trajectory (`flight.rs`); `from` / `to` are then ground
+    /// points with their height. `None`: arc from `from` to `to`, in feet coordinates.
+    flight: Option<flight::Flight>,
     landed: Option<u64>,
     /// Coin `+0xfc` flag (`FUN_004a06e0` / `FUN_0048e870` `0x48eb6d`): set on alms coins and on
     /// coins within 100 px of a disguised beggar so guards ignore them (`0x489b30`) [bin].
@@ -1039,6 +1045,8 @@ pub struct Actions {
     /// Characters currently panting in order `0x65` (anim `101`, `FUN_00481d40`): maps sprite index
     /// to minimum animation end tick; drains `-5/tick` and holds until `melee_fatigue == 0` [bin].
     exhausted: HashMap<usize, u64>,
+    /// Last feet and velocity (px per tick) of each hero, for the lead of arrows (transient).
+    hero_track: HashMap<usize, ((f32, f32), (f32, f32))>,
     rng: u32,
     /// Thrown items, nets, wasps, ales and coins (`items.rs`).
     pub items: items::Items,
@@ -1095,6 +1103,7 @@ impl Default for Actions {
             endurance: HashMap::new(),
             melee_fatigue: HashMap::new(),
             exhausted: HashMap::new(),
+            hero_track: HashMap::new(),
             rng: 0,
             items: items::Items::default(),
             shields: shield::Shields::default(),
@@ -1751,6 +1760,26 @@ impl Scene {
         }
     }
 
+    /// Validator of the knock-out punch (order 0x56) and the strangle (0x73, `strangle`) on a
+    /// standing character (`0x49c680`) [bin]: an enemy, neither a rider nor in full armour. Nothing
+    /// asks for an approach from behind. (Civilians stay punchable when the click asks for it.)
+    fn can_grapple(&self, target: usize, strangle: bool) -> Result<(), &'static str> {
+        let n = self.actions.npcs.get(&target).ok_or("not a character")?;
+        if n.rider {
+            return Err("on horseback");
+        }
+        if n.armoured {
+            return Err("in full armour");
+        }
+        if strangle && n.is_civilian {
+            return Err("not a soldier");
+        }
+        if !n.is_civilian && !self.is_hostile_npc(target) {
+            return Err("not an enemy");
+        }
+        Ok(())
+    }
+
     /// Whether hero `h` could carry out `order` on `target` now (ignores distance).
     pub fn can_order(&self, h: usize, order: Order, target: usize) -> Result<(), &'static str> {
         if order == Order::Shield {
@@ -1793,7 +1822,14 @@ impl Scene {
                 return Err("carrying a body");
             }
             if order.on_self() {
-                return if target == h { Ok(()) } else { Err("used on oneself") };
+                if target != h {
+                    return Err("used on oneself");
+                }
+                // Order 0x69 (`FUN_0047ac90`): nobody eats at full health [bin].
+                if order == Order::EatMeat && hero.health >= HEAL_CAP {
+                    return Err("not hurt");
+                }
+                return Ok(());
             }
             if order.targets_ground() {
                 return Ok(());
@@ -1801,6 +1837,17 @@ impl Scene {
             let n = self.actions.npcs.get(&target).ok_or("not a character")?;
             if n.down() || n.carried_by.is_some() {
                 return Err("already down");
+            }
+            // Net and wasps go through the ground checks; the rest have their own (`0x49c680` [bin]).
+            match order {
+                // 0x73: not a civilian, a rider (`vfunc 0xf4`) or a boss in full armour (`0xf8`).
+                Order::Strangle => return self.can_grapple(target, true),
+                // 0x58 / 0x59: enemy soldiers; a stone also needs one without full armour.
+                Order::ThrowApple | Order::Catapult if !self.is_hostile_npc(target) => {
+                    return Err("not an enemy soldier");
+                }
+                Order::Catapult if n.armoured => return Err("in full armour"),
+                _ => {}
             }
             return Ok(());
         }
@@ -1828,8 +1875,8 @@ impl Scene {
             return Ok(());
         }
         if order == Order::Heal {
-            // The pick (`FUN_004c7d80`, mode 10) is not decoded; the key frame heals a target whose
-            // `type & 0xf == 0xc` (0x497e83). The engine heals heroes only **[inf]**.
+            // Order 0x57 (`FUN_0047ac90`): a living character below 100 health; the key frame heals
+            // a target whose `type & 0xf == 0xc` (0x497e83), a PC [bin].
             let t = self.actions.heroes.get(&target).ok_or("not a teammate")?;
             if t.state == Some(NpcState::Dead) {
                 return Err("dead");
@@ -1845,6 +1892,9 @@ impl Scene {
             }
             if hero.heal_charges() == 0 {
                 return Err("no charges");
+            }
+            if t.health >= HEAL_CAP {
+                return Err("not hurt");
             }
             return Ok(());
         }
@@ -1863,11 +1913,22 @@ impl Scene {
                 if hero.carrying.is_some() {
                     return Err("carrying a body");
                 }
+                self.can_grapple(target, false)?;
                 ht.has(ids::PUNCH).then_some(()).ok_or("cannot punch")
             }
             Order::Shoot => {
-                if n.state == NpcState::Dead {
-                    return Err("already dead");
+                // Order 0x23 (`0x49c680`): a standing enemy soldier without full armour [bin].
+                if n.down() {
+                    return Err("already down");
+                }
+                if n.tied || n.netted.is_some() {
+                    return Err("cannot defend");
+                }
+                if !self.is_hostile_npc(target) {
+                    return Err("not an enemy soldier");
+                }
+                if n.armoured {
+                    return Err("in full armour");
                 }
                 if hero.carrying.is_some() {
                     return Err("carrying a body");
@@ -1888,6 +1949,13 @@ impl Scene {
                 }
                 if n.tied {
                     return Err("already tied");
+                }
+                // Order 0x45 (`0x49c680`): soldiers only, not a boss in full armour [bin].
+                if n.is_civilian {
+                    return Err("not a soldier");
+                }
+                if n.armoured {
+                    return Err("in full armour");
                 }
                 if hero.carrying.is_some() {
                     return Err("carrying a body");
@@ -1928,6 +1996,11 @@ impl Scene {
                 }
                 if self.hero_strikes(h).is_empty() {
                     return Err("no sword");
+                }
+                // Order 0x32 (`0x49c680`): only Robin (`PC +0x5f5`, set for the profiles "RobinHood"
+                // and "RobinTown" in `0x48f280`) may duel a boss in full armour [bin].
+                if n.armoured && !matches!(hero_stem(hs), "RobinHood" | "RobinTown") {
+                    return Err("only Robin can fight this one");
                 }
                 if self.is_exhausted(h) {
                     return Err("exhausted");
@@ -2073,21 +2146,28 @@ impl Scene {
         if boom && self.level.forest { range * 2.0 } else { range }
     }
 
-    /// True when shooter `h` stands within bow range of `BOOM` target sprite `target`, as
-    /// `FUN_0047b8a0` measures it [bin]: the vector shooter → target point
-    /// (`[target+0x50]+0x10`) with its y stretched by `[0x677b68] = 1.33` ([`bow_dist`]), in range
-    /// while `|v|² < range²` (`range` = [`Self::shoot_range_at`], doubled in the forest). The
-    /// downhill bonus (`+ tan(0.3) · Δz` when the shooter is higher) needs heights the engine does
-    /// not keep for targets and is left out **[eng]**.
+    /// True when shooter `h` stands within bow range of `target`, as `FUN_0047b8a0` measures it
+    /// [bin]: the ground vector between the two aim points ([`Self::arrow_aim`]), its y stretched by
+    /// `[0x677b68] = 1.33` ([`bow_dist`]), in range while `|v| < range` ([`Self::shoot_range_at`]),
+    /// plus `tan(0.3) · Δz` when the shooter's point is `Δz` higher (`[0x677b60]`). The heights of
+    /// `BOOM` targets are not kept: feet points and no bonus there **[eng]**.
     pub fn target_in_bow_range(&self, h: usize, target: usize) -> bool {
-        bow_dist(self.feet_of(h), self.feet_of(target)) < self.shoot_range_at(h, target)
+        let range = self.shoot_range_at(h, target);
+        if self.sprites.get(target).is_some_and(|s| s.kind == SpriteKind::Target) {
+            return bow_dist(self.feet_of(h), self.feet_of(target)) < range;
+        }
+        let (a, b) = (self.arrow_aim(h), self.arrow_aim(target));
+        let up = (a.2 - b.2).max(0.0);
+        bow_dist((a.0, a.1), (b.0, b.1)) < range + BOW_DOWNHILL_SLOPE.tan() * up
     }
 
     /// Reach of the walk-up before shooting a character out of bow range **[eng]**: the hero
     /// approaches until [`ground_dist`] to the target is `0.9 ·` [`Self::shoot_range_at`]. As
-    /// `bow_dist ≤ ground_dist` (`1.33 < 1 / ISO_Y`), the stop is always inside bow range.
+    /// `bow_dist ≤ ground_dist` (`1.33 < 1 / ISO_Y`), the stop is inside bow range; a height
+    /// difference, which shifts the feet on screen, is taken off the reach.
     pub fn shoot_walk_reach(&self, h: usize, target: usize) -> f32 {
-        self.shoot_range_at(h, target) * 0.9
+        let dz = (self.foot3(h).2 - self.foot3(target).2).abs();
+        (self.shoot_range_at(h, target) * 0.9 - dz * Y_STRETCH).max(60.0)
     }
 
     /// Where hero `h` stops to shoot character `target` when out of bow range
@@ -2441,39 +2521,30 @@ impl Scene {
     pub fn order_shoot_target(&mut self, h: usize, target: usize) -> Result<(), &'static str> {
         self.can_shoot_target(h, target)?;
         let crouched = self.crouched(h);
-        let t = AnimTable::new(self.sprites[h].object());
         let mut steps = VecDeque::new();
-        if crouched && t.has(ids::BOW_SHOOT_CROUCHED) {
+        if crouched {
             steps.push_back(Step::Play {
-                anim: ids::BOW_SHOOT_CROUCHED,
-                face: Some(target),
-                effect: Effect::Shoot(target),
-            });
-        } else {
-            if crouched {
-                steps.push_back(Step::Play {
-                    anim: ids::STAND_UP,
-                    face: None,
-                    effect: Effect::None,
-                });
-                steps.push_back(Step::SetCrouched(false));
-            }
-            steps.push_back(Step::Play {
-                anim: ids::BOW_DRAW,
-                face: Some(target),
+                anim: ids::STAND_UP,
+                face: None,
                 effect: Effect::None,
             });
-            steps.push_back(Step::Play {
-                anim: ids::BOW_SHOOT,
-                face: Some(target),
-                effect: Effect::Shoot(target),
-            });
-            steps.push_back(Step::Play {
-                anim: ids::BOW_PUT_AWAY,
-                face: Some(target),
-                effect: Effect::None,
-            });
+            steps.push_back(Step::SetCrouched(false));
         }
+        steps.push_back(Step::Play {
+            anim: ids::BOW_DRAW,
+            face: Some(target),
+            effect: Effect::None,
+        });
+        steps.push_back(Step::Play {
+            anim: ids::BOW_SHOOT,
+            face: Some(target),
+            effect: Effect::Shoot(target),
+        });
+        steps.push_back(Step::Play {
+            anim: ids::BOW_PUT_AWAY,
+            face: Some(target),
+            effect: Effect::None,
+        });
         self.start_steps(h, steps);
         Ok(())
     }
@@ -2575,7 +2646,6 @@ impl Scene {
                 });
             }
             Order::Shoot => {
-                let t = AnimTable::new(self.sprites[h].object());
                 // Out of bow range (the `FUN_0047b760` test, [`Self::target_in_bow_range`]):
                 // walk up first **[eng]** (Game.exe refuses the shot); `shoot_walk_stop` previews it.
                 if !self.target_in_bow_range(h, target) {
@@ -2584,30 +2654,22 @@ impl Scene {
                         reach: self.shoot_walk_reach(h, target),
                     });
                 }
-                if crouched && t.has(ids::BOW_SHOOT_CROUCHED) {
-                    steps.push_back(Step::Play {
-                        anim: ids::BOW_SHOOT_CROUCHED,
-                        face: Some(target),
-                        effect: Effect::Shoot(target),
-                    });
-                } else {
-                    stand(&mut steps);
-                    steps.push_back(Step::Play {
-                        anim: ids::BOW_DRAW,
-                        face: Some(target),
-                        effect: Effect::None,
-                    });
-                    steps.push_back(Step::Play {
-                        anim: ids::BOW_SHOOT,
-                        face: Some(target),
-                        effect: Effect::Shoot(target),
-                    });
-                    steps.push_back(Step::Play {
-                        anim: ids::BOW_PUT_AWAY,
-                        face: Some(target),
-                        effect: Effect::None,
-                    });
-                }
+                stand(&mut steps);
+                steps.push_back(Step::Play {
+                    anim: ids::BOW_DRAW,
+                    face: Some(target),
+                    effect: Effect::None,
+                });
+                steps.push_back(Step::Play {
+                    anim: ids::BOW_SHOOT,
+                    face: Some(target),
+                    effect: Effect::Shoot(target),
+                });
+                steps.push_back(Step::Play {
+                    anim: ids::BOW_PUT_AWAY,
+                    face: Some(target),
+                    effect: Effect::None,
+                });
             }
             Order::Tie => {
                 stand(&mut steps);
@@ -4068,9 +4130,21 @@ impl Scene {
         )
     }
 
-    /// NPC `i` draws (85), shoots (93, arrow at the key frame) and lowers (86) its bow or crossbow.
+    /// NPC `i` draws (85), shoots (93, or 90 + 94 for an arc; arrow at the key frame) and lowers (86) its bow or crossbow.
     pub fn npc_shoot(&mut self, i: usize, target: usize) -> bool {
         let face = Some(target);
+        if self.shoots_arc(i, target) && AnimTable::new(self.sprites[i].object()).has(ids::BOW_RAISE) {
+            let act = |anim, effect| NpcAct { anim, face, effect };
+            return self.npc_queue(
+                i,
+                &[
+                    act(ids::BOW_DRAW, NpcEffect::None),
+                    act(ids::BOW_RAISE, NpcEffect::None),
+                    act(ids::BOW_SHOOT_ARC, NpcEffect::Arrow { target }),
+                    act(ids::BOW_PUT_AWAY, NpcEffect::None),
+                ],
+            );
+        }
         self.npc_queue(
             i,
             &[
@@ -4565,7 +4639,12 @@ impl Scene {
                     hero.steps.pop_front();
                 }
                 Step::Approach { target, reach } => {
-                    if !self.approach(h, target, reach, moving) {
+                    // A shot up or down a height: the feet on screen say little about the range.
+                    let shot = moving
+                        && self.actions.heroes[&h].steps.iter().any(|s| matches!(s, Step::Play { effect: Effect::Shoot(_), .. }))
+                        && (self.foot3(h).2 - self.foot3(target).2).abs() > 1.0
+                        && self.target_in_bow_range(h, target);
+                    if !shot && !self.approach(h, target, reach, moving) {
                         return;
                     }
                     self.order_stop(&[h]);
@@ -4592,6 +4671,22 @@ impl Scene {
                                 return;
                             }
                             self.actions.heroes.get_mut(&h).unwrap().approaching = None;
+                            if !self.target_in_bow_range(h, target) {
+                                self.cancel(h);
+                                return;
+                            }
+                            continue;
+                        }
+                        // No straight line, or too far for one: aim up (90) and shoot an arc (94)
+                        // (`FUN_00472070` case 0x23, `0x472b88`) [bin].
+                        if anim == ids::BOW_SHOOT && !moving && self.shoots_arc(h, target) {
+                            let t = AnimTable::new(self.sprites[h].object());
+                            let raise = t.has(ids::BOW_RAISE);
+                            let steps = &mut self.actions.heroes.get_mut(&h).unwrap().steps;
+                            steps[0] = Step::Play { anim: ids::BOW_SHOOT_ARC, face, effect };
+                            if raise {
+                                steps.push_front(Step::Play { anim: ids::BOW_RAISE, face, effect: Effect::None });
+                            }
                             continue;
                         }
                         if moving
@@ -5082,16 +5177,14 @@ impl Scene {
     ) {
         let now = self.actions.now;
         let (ticks, peak) = items::flight(kind);
-        // Lead a moving character target by the flight time **[inf]**.
-        let mut to = to;
+        // `FUN_004b4260` leads an NPC (`type & 0xf == 4`, `0x49ece0` / `0x49eeb0`) by its current
+        // velocity over the flight, and aims at `FUN_00478c20`'s height [bin].
+        let (mut to, mut height) = (to, 30.0);
         if target != usize::MAX {
             let at = self.feet_of(target);
             let vel = self.actions.npcs.get(&target).map_or((0.0, 0.0), |n| n.vel);
-            let s = &self.sprites[target];
-            to = match s.walk_state(now + ticks) {
-                Some(w) if s.motion.is_none() => (w.pos.0 as f32, w.pos.1 as f32),
-                _ => (at.0 + vel.0 * ticks as f32, at.1 + vel.1 * ticks as f32),
-            };
+            to = (at.0 + vel.0 * ticks as f32, at.1 + vel.1 * ticks as f32);
+            height = self.throw_aim_height(target);
         }
         let sprite = self.take_prop(items::missile_prop(kind));
         let p = Projectile {
@@ -5100,10 +5193,11 @@ impl Scene {
             shooter,
             target,
             from,
-            to: (to.0, to.1, if kind == Missile::Coin { 0.0 } else { 30.0 }),
+            to: (to.0, to.1, if kind == Missile::Coin { 0.0 } else { height }),
             start: now,
             ticks,
             peak,
+            flight: None,
             landed: None,
             beggar_ignored: false,
         };
@@ -5128,6 +5222,7 @@ impl Scene {
             start: now,
             ticks,
             peak,
+            flight: None,
             landed: None,
             beggar_ignored: true,
         };
@@ -5281,62 +5376,44 @@ impl Scene {
         self.launch_arrow(h, t);
     }
 
-    /// An arrow from `h` (hero or NPC) at `t`, leading a moving NPC target.
-    /// Hit roll and miss scatter of an arrow aimed at `to` from `dist` away (`0x47be4e..0x47bf48`)
+    /// Hit roll and miss scatter of an arrow shot from `dist` away (3D; `0x47be4e..0x47bf48`)
     /// **[bin]**: `chance = FUN_004500c0(vfunc +0x128 skill, dist)`; a roll `rand() % 100 + 1 > chance`
     /// misses, adding `(rand() % 5 − 2) · (1 − 0.01 · archery level)` to each launch velocity
-    /// component (drawn z, y, x for the `0x5df4f0` argument order). `FUN_004b4260` applies that
-    /// velocity once per 2 ticks of flight (`v = Δ · 0.5 / (steps + 1)`, `ticks = 4 · (steps + 1)`),
-    /// so the landing point moves by `δ · ticks / 2`. The vertical part only changes the arrow's end
-    /// height here: the engine's hit test stays the ground radius [`ARROW_HIT_RADIUS`] **[eng]**.
-    /// Returns the (possibly scattered) ground aim point and end height.
-    fn arrow_scatter(&mut self, h: usize, to: (f32, f32), dist: f32, ticks: u64) -> ((f32, f32), f32) {
-        const AIM_Z: f32 = 30.0;
-        let Some(chance) = self
-            .ranged_profile_of(h)
-            .map(|r| r.hit_chance(self.ranged_skill(h), dist.max(0.0) as u32))
-        else {
-            return (to, AIM_Z);
+    /// component (drawn z, y, x for the `0x5df4f0` argument order). Returns that offset.
+    fn arrow_scatter(&mut self, h: usize, dist: f32) -> (f32, f32, f32) {
+        let Some(chance) = self.ranged_profile_of(h).map(|r| r.hit_chance(self.ranged_skill(h), dist.max(0.0) as u32)) else {
+            return (0.0, 0.0, 0.0);
         };
         let roll = u32::from(self.actions.rand_mod(100)) + 1;
         if roll <= chance {
-            return (to, AIM_Z);
+            return (0.0, 0.0, 0.0);
         }
         let mut jitter = [0f32; 3];
         for j in &mut jitter {
             *j = f32::from(self.actions.rand_mod(5)) - 2.0;
         }
         let [dz, dy, dx] = jitter;
-        let archery = self.actions.experience.get(&h).map_or(0, |e| e.level[1]);
-        let k = stats::miss_scatter_scale(archery) * ticks as f32 / 2.0;
-        ((to.0 + dx * k, to.1 + dy * k), AIM_Z + dz * k)
+        let k = stats::miss_scatter_scale(self.actions.experience.get(&h).map_or(0, |e| e.level[1]));
+        (dx * k, dy * k, dz * k)
     }
 
+    /// An arrow from `h` (hero or NPC) at `t`: at a character along `flight.rs`; at a `BOOM` target
+    /// straight to it (its aim height, half its sprite, is not modelled, so nothing in the way stops
+    /// the arrow; in the forest Game.exe does the same, projectile flag `+0x135`) **[eng]**.
     fn launch_arrow(&mut self, h: usize, t: usize) {
         let now = self.actions.now;
-        let from = self.feet_of(h);
-        // Lead the target: where a patrolling target will be when the arrow arrives.
-        let at = self.feet_of(t);
-        let vel = self.actions.npcs.get(&t).map_or((0.0, 0.0), |n| n.vel);
-        let ranged = self.ranged_profile_of(h).cloned();
-        let flight_for = |dist: f32| -> (u64, f32) {
-            let is_arc = ranged.as_ref().is_some_and(|r| r.is_arc(dist));
-            stats::arrow_flight(dist, is_arc)
+        let character = self.actions.npcs.contains_key(&t) || self.actions.heroes.contains_key(&t);
+        let (flight, from, to, ticks, peak) = if character {
+            let (f, from, to, ticks) = self.arrow_path(h, t);
+            (Some(f), from, to, ticks, 0.0)
+        } else {
+            let (from, to) = (self.feet_of(h), self.feet_of(t));
+            let d = (from.0 - to.0).hypot(from.1 - to.1);
+            let (ticks, peak) = stats::arrow_flight(d, self.ranged_profile_of(h).is_some_and(|r| r.is_arc(d)));
+            let j = self.arrow_scatter(h, d);
+            let k = ticks as f32 / 2.0;
+            (None, (from.0, from.1, 40.0), (to.0 + j.0 * k, to.1 + j.1 * k, 30.0 + j.2 * k), ticks, peak)
         };
-        let mut to = at;
-        for _ in 0..3 {
-            let (ticks, _) = flight_for(ground_dist(from, to));
-            to = match self.sprites.get(t) {
-                Some(s) => match s.walk_state(now + ticks) {
-                    Some(w) if s.motion.is_none() => (w.pos.0 as f32, w.pos.1 as f32),
-                    _ => (at.0 + vel.0 * ticks as f32, at.1 + vel.1 * ticks as f32),
-                },
-                None => (at.0 + vel.0 * ticks as f32, at.1 + vel.1 * ticks as f32),
-            };
-        }
-        let d = ground_dist(from, to);
-        let (ticks, peak) = flight_for(d);
-        let (to, to_z) = self.arrow_scatter(h, to, d, ticks);
         let sprite = match self
             .actions
             .arrow_sprites
@@ -5376,11 +5453,12 @@ impl Scene {
             sprite: sprite.unwrap_or(usize::MAX),
             shooter: h,
             target: t,
-            from: (from.0, from.1, 40.0),
-            to: (to.0, to.1, to_z),
+            from,
+            to,
             start: now,
             ticks,
             peak,
+            flight,
             landed: None,
             beggar_ignored: false,
         };
@@ -5390,6 +5468,12 @@ impl Scene {
 
     /// Ground position and height of a flying arrow.
     fn arrow_at(p: &Projectile, now: u64) -> (f32, f32, f32) {
+        if let Some(f) = p.flight {
+            if p.landed.is_some() {
+                return p.to;
+            }
+            return f.at(p.from, p.to, p.ticks, now.saturating_sub(p.start));
+        }
         let f = (now.saturating_sub(p.start) as f32 / p.ticks as f32).min(1.0);
         let lerp = |a: f32, b: f32| a + (b - a) * f;
         (
@@ -5728,6 +5812,7 @@ impl Scene {
         }
         let mut heroes: Vec<usize> = self.actions.heroes.keys().copied().collect();
         heroes.sort_unstable();
+        self.track_heroes(&heroes);
         for &h in &heroes {
             self.hero_timers(h, tick);
             if !self.hero_down(h) && !self.hero_netted(h) {
@@ -5790,6 +5875,12 @@ impl Scene {
                 shield::FlightBlock::Deflected(b) => Some(b),
                 shield::FlightBlock::None => None,
             };
+            if p.flight.is_some() {
+                if !self.step_arrow(i, tick) {
+                    i += 1;
+                }
+                continue;
+            }
             if tick < p.start + p.ticks {
                 self.place_missile(&p, tick);
                 i += 1;
@@ -5805,6 +5896,7 @@ impl Scene {
                 self.missile_landed(&p);
                 continue;
             }
+            // An arrow at a `BOOM` target (those at characters have a `flight`).
             let aim = (p.to.0, p.to.1);
             let is_target_obj = self.is_shootable_target(p.target);
             let hit = self.sprites.get(p.target).is_some_and(|s| !s.hidden)
@@ -5821,26 +5913,6 @@ impl Scene {
                 let p = self.actions.projectiles[i];
                 self.place_arrow(&p, tick);
                 i += 1;
-            } else if hit && !self.is_down(p.target) {
-                self.actions.stimuli.arrow_hits.push((p.target, p.shooter));
-                let dmg = self.arrow_damage_of(p.shooter);
-                self.on_hit(
-                    p.target,
-                    Some(p.shooter),
-                    Hit {
-                        health: dmg,
-                        ko: 0,
-                    },
-                );
-                // `0x473995..0x4739af`: a victim left at `health <= 0` (`vfunc +0x48` = `0x470160`)
-                // gives the shooter 20 archery points [bin].
-                if self.health_of(p.target).is_some_and(|hp| hp <= 0) {
-                    self.actions.add_experience(p.shooter, 1, stats::ARROW_KILL_XP);
-                }
-                if let Some(s) = self.sprites.get_mut(p.sprite) {
-                    s.hidden = true;
-                }
-                self.actions.projectiles.remove(i);
             } else {
                 self.actions.noise(aim, NoiseKind::ArrowImpact, p.shooter);
                 self.actions.projectiles[i].landed = Some(tick);
@@ -6078,6 +6150,12 @@ impl Actions {
             w.f32(p.peak);
             w.opt(p.landed.as_ref(), |w, &t| w.u64(t));
             w.bool(p.beggar_ignored);
+            w.opt(p.flight.as_ref(), |w, f| {
+                w.f32(f.vel.0);
+                w.f32(f.vel.1);
+                w.f32(f.vel.2);
+                w.bool(f.arc);
+            });
         });
         w.vec(&self.stimuli.noises, |w, &(pos, rad, src, ty)| {
             w.f32_pair(pos);
@@ -6358,6 +6436,7 @@ impl Actions {
                 peak: r.f32()?,
                 landed: r.opt(|r| r.u64())?,
                 beggar_ignored: r.bool()?,
+                flight: r.opt(|r| Ok(flight::Flight { vel: (r.f32()?, r.f32()?, r.f32()?), arc: r.bool()? }))?,
             })
         })?;
         self.stimuli = Stimuli {

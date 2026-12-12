@@ -3420,6 +3420,12 @@ mod tests {
             CursorKind::Cancel
         );
 
+        // Nobody eats at full health (order 0x69, `FUN_0047ac90`).
+        assert_eq!(
+            context_cursor(&scene, &hud, &[tuck], Some(Order::EatMeat), open, 0),
+            CursorKind::Cancel
+        );
+        scene.actions.heroes.get_mut(&tuck).unwrap().health = 50;
         // Self-targeting orders (meat, whistle, ale) → Interact when executable, Cancel otherwise.
         assert_eq!(
             context_cursor(&scene, &hud, &[tuck], Some(Order::EatMeat), open, 0),
@@ -4123,6 +4129,12 @@ mod tests {
         // A standing character the cursor picks.
         let mut npcs: Vec<usize> = scene.actions.npcs.iter().filter(|(_, n)| !n.down()).map(|(&v, _)| v).collect();
         npcs.sort_unstable();
+        // Enemies Robin may shoot, none up on a tower: the range is measured on the ground.
+        npcs.retain(|&v| {
+            let f = scene.feet_of(v);
+            put(&mut scene, (f.0 + range * 0.5, f.1));
+            scene.can_order(robin, Order::Shoot, v).is_ok() && scene.target_in_bow_range(robin, v)
+        });
         let (v, vp) = npcs
             .into_iter()
             .find_map(|v| {

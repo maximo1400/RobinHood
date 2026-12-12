@@ -238,10 +238,10 @@ Order/action system of Game.exe, and what `engine/src/actions/` implements. Tags
 |---|---|---|---|
 | crouch / sneak | 13 down, 14 idle, 16 walk, 18 up | posture 10 | keyset1 C / S; noise code treats 0, 1, 3, 0xe as idle |
 | punch (knock out) | 123 | key frame: `FUN_00586210` KO hit. **150** if the PC's slots `+0x48..+0x50` contain item 3 (`FUN_0049d4f0(3)`), else **80**; non-PC attackers **40** | case 0x2e at 0x477a59 [bin] |
-| bow | 85 draw → 93 shoot (94 crouched) → 86 put away | key frame of 93/94: `FUN_0047bb60` spawns the arrow | cases 0x11, 0x12, 0x18, 0x19 [bin] |
+| bow | 85 draw → 93 shoot, or 90 raise → 94 shoot an arc (**not** a crouched shot, round 45) → 86 put away | key frame of 93/94: `FUN_0047bb60` spawns the arrow | cases 0x11, 0x12, 0x18, 0x19 [bin] |
 | take a body | hero 101; victim 118 → 119 | carry | `RecordTakeCorpse` 0x574a70: move (walk 6 / run 10), then action 0x65 [bin] |
 | leave a body | hero 102; victim 178 | drop | `RecordLeaveCorpse` 0x574db0: action 0x66 [bin]; 178 [vis] |
-| tie up | hero 101 + 102 **[inf]** | state 0x12 | only the tied state is confirmed (IsActorTied) |
+| tie up | hero 101 + 102 **[inf]** | state 0x12 | target rules: round 45; only the tied state is confirmed (IsActorTied) |
 | search a body | 122 (crouched 282) | key frame takes the purse `+0x4f0` | [bin] |
 | pickpocket | 124 | standing steal from unaware NPC (RobinHood / RobinTown only) | [vis] |
 | fist / staff blow | 138 / 139 | post 149 / 148 to the target | [bin] |
@@ -261,7 +261,7 @@ Arrow [bin]:
   added to the launch velocity returned by `FUN_004b4260` (`v = Δ · 0.5 / (steps + 1)`, applied every
   2 ticks), so the landing moves by `δ · ticks / 2`. PC vfunc `+0x128` = `0x48f9c0` (profile `+0x36`,
   static): Robin (skill 100, archery 100) never scatters. Engine: `Scene::arrow_scatter`; the vertical
-  part only moves the end height, hit test stays the 15 px ground radius [eng].
+  part moves the arrow for real since round 45 (3D flight).
 - **Experience objects (actor `+0x1c4`, vtable `0x6790bc`)** [bin]: `[combat, archery]` progress
   `+0x4/+0xc`, level `+0x8/+0x10`. PCs: `0x51d480` (section 3 `+0x38` / `+0x36`), and in a campaign
   `+0x1c4` *is* the band member (`0x55bc90` → `0x51d480`; also PC `+0x600`). Soldiers: `0x51d4b0`
@@ -400,8 +400,7 @@ Keyset1 (Level.res TEXT [151..178]):
     `flag` = the SPOK forest byte `[level+0x4aa8]`; `flag` doubles the profile range (`fVar7 + fVar7`, also on
     the downhill branch) and skips the line-of-sight test `FUN_004eff80`. Humans always use `flag = 0`. So in
     forest levels (Debut / Croisement*) Robin shoots cages / nets / bullseyes from 800 px, in town from 400.
-    Engine: `Scene::shoot_range_at` (used by `order_shoot_target` and the `Effect::Shoot` launch check); the
-    LOS skip needs no code (the engine has no bow LOS test yet).
+    Engine: `Scene::shoot_range_at` (used by `order_shoot_target` and the `Effect::Shoot` launch check); `BOOM` shots in the engine are never stopped by obstacles, in town either **[eng]**.
   - **Range metric and out-of-range clicks at `BOOM` targets (R43) [bin]**: `FUN_0047b8a0` builds the vector
     shooter → target point (`[target+0x50]+0x10`) as `(dx, dy · [0x677b68])` with `[0x677b68] = 1.33` (the
     throw factor, not `1 / ISO_Y = 1.743`), squares it (`FUN_005fc6d0(1.0)` = `x² + y²`) and is in range while
@@ -415,7 +414,7 @@ Keyset1 (Level.res TEXT [151..178]):
     `TargetRed`) and QuickAction playback refuse it; the `Effect::Shoot` launch check no longer walks for
     `BOOM` targets. Before R43 the engine walked the hero from anywhere on the map to 0.9 × range and shot
     (playtest: "the targets that trigger the traps are too permissive in the distance") **[eng: fixed]**.
-    Downhill bonus not modelled (no target heights) **[eng]**; whether element 0x23 re-checks the range at
+    Downhill bonus not modelled for `BOOM` targets (no target heights) **[eng]**, for characters see round 45; whether element 0x23 re-checks the range at
     QuickAction playback **[unk]** (engine: refuses). Characters: the same `FUN_004df070` rule applies to
     humans (out of range = no shot), but the engine keeps walking into range for a character (user decision,
     R43) and says so on screen (next bullet) **[eng]**.
@@ -430,7 +429,7 @@ Keyset1 (Level.res TEXT [151..178]):
     Since R43 the walk-up decision uses the bow metric too (`!Scene::target_in_bow_range`, `bow_dist` with
     `dy · 1.33`, was `ground_dist > range` with `dy / ISO_Y`), in `order_action(Shoot)` and the `Effect::Shoot`
     re-check, reach `Scene::shoot_walk_reach` = 0.9 × `shoot_range_at`; as `bow_dist ≤ ground_dist` the stop is
-    always in bow range. A shot at a character slightly above / below now fires from where the hero stands instead
+    in bow range on level ground (a height difference is taken off the reach, round 45). A shot at a character slightly above / below now fires from where the hero stands instead
     of a short walk **[eng]**.
   - **Walk-to-range indication (R43) [eng]**: with the bow armed (Robin, Marian, Merry Men A — every `Order::Shoot`
     user; the apple and catapult are refused out of range, `in_throw_range`, and never walk; no other ranged item
@@ -468,18 +467,17 @@ Keyset1 (Level.res TEXT [151..178]):
   arrow in flight, hit, Little John's punch, KO, lift, carry, drop, tie.
 
 ## 5. Open questions
-- What order 0x16 / 0x17 (posted to a healed / woken PC) and order 0xa1 at `+0x138` (`FUN_00464630`) play;
-  which slot item opens heal mode 10 (`FUN_004df550`); the substate of each soldier-AI 0x4b call site.
-- KO and health thresholds (vtable+0xd8, +0x164).
-- Exact arrow speed and damage, and the hit-chance table `FUN_004500c0`.
-- Strike choice of players and soldiers; vfunc `+0x124` (PC fighting skill?); parry animations; sweep arcs (`FUN_0047f520`).
-- The tie-up order id and the hero animation for it. The tied victim anims may be soldier 140–151
-  (hands bound?) [vis, unsure].
+- What order 0x16 / 0x17 (posted to a healed / woken PC) and order 0xa1 at `+0x138` (`FUN_00464630`) play **[unk]**.
 - Uses of 120/121/179 (body hanging upright).
-- Item → action mapping for slots other than 1 and 3.
-- The original right-click / cursor-mode logic.
-- Noise kinds of `FUN_005c2ec0` (kinds 2, 4 and 0xd were seen) and their radii. `FUN_005c2ec0` is the generic titbit poster (`RHtitbit.cpp`); type 1 = the knock-out stars (`notes/rendering.md`) [bin].
-- Scripts and actions share `Ai::set_locked`. If a script locks an NPC that is then hit, the recovery unlocks it.
+- The tie-up order id and the hero animation for it (the engine plays 101 + 102 **[inf]**).
+- `Ai::set_locked` is shared by scripts and actions: if a script locks an NPC that is then hit, the recovery unlocks it.
+- Bow: arrows at `BOOM` targets ignore walls in town; thrown items (apples, stones, purses, nets) are not stopped by
+  obstacles; water landings make the usual impact noise; the short tumble of an arrow turned aside is not drawn;
+  shooting is not refused from areas with flag bit 9 / 13. The wasps' 7-step obstacle probe.
+
+Solved since round 5: ~~KO and health thresholds~~ (§2), ~~arrow speed, damage, hit chance~~ (§3, round 45),
+~~strike choice, vfunc `+0x124`, parries, sweep arcs~~ (§6), ~~item → action mapping~~ (§7), ~~noise kinds and radii~~
+(WP-H), ~~right click / cursor modes~~ (§4; right click moves by user choice).
 
 ## 6. Sword fighting (round 6, workstream U)
 
@@ -606,7 +604,9 @@ Keyset1 (Level.res TEXT [151..178]):
 - The crouch order 13 (`FUN_00464b20` case 0xd) sets posture 10 (`+0x144`, and sprite `+0x8c` through vfunc
   `+0x44` = `FUN_00485e90` → `FUN_00462940` → `FUN_00462970`, which also keeps the previous posture at sprite
   `+0x90`). The PC dispatcher 0x496510 handles only orders ≥ 14, so crouching has **no combat check** in the order
-  code. The input layer was not traced **[unknown: whether the C key is refused during a fight]**.
+  code. The crouch command `FUN_004d21b0` → `FUN_0046b9e0` and the validators
+  of orders 0x51 / 0x52 have no test for a fight, so nothing found refuses it [bin] (round 45); what the running element
+  does with it (its vfunc `+0x98`) was not traced **[unk]**.
 - `FUN_0047e7d0` on posture 10: strikes 0xc / 0xd → code 0, others → code 4; nothing is dealt. The blow reaction
   vfunc `+0xb8` (PC `0x474d60`) returns at once for code 4 at posture 10 / 11.
 - **But case 0x27 of `FUN_00472070` calls vfunc `+0xb4` before it looks at the code**, for strike types 2, 4, 6 or
@@ -886,7 +886,7 @@ Code: `actions/items.rs` (state `Actions::items`), wiring in `actions/mod.rs`, A
   **There is no lifetime**: wasps without a target hover around the nest until they sting. The nest
   (`0x4be1a0`, vtable `0x678aa0`) keeps the live count `+0x15c` (20, −1 per death `FUN_004be290`) and loops sound
   `0x1fb` while it is non-zero. Engine (`items::step_wasps` / `wasp_heading`, save v19 `Wasp::vel`): all of the
-  above in ground metric; the obstacle probe is not modelled and the aim point is feet + 40 **[inf]**.
+  above in ground metric; the obstacle probe is not modelled **[eng]**; the aim point follows the posture (45 standing, round 45) [bin].
 - The apple mark is stored in `Npc::apple_until` = hit tick + 1500 [bin].
 
 **Ale** (item 12, order 241, or 323 when crouched; played as 248) [bin]:
@@ -1325,3 +1325,56 @@ shipped missions, 10 of 427 `OILE` civilians have nonzero `wealth` (5 with 25, 5
 - **Crouch while walking with the shield up** drops the shield (`Scene::drop_shield`) before switching to the crouch gait **[inf]**; the standing branch keeps lowering it with 173 (`shield_before_steps`).
 - **Sword-stance knock-down daze [bin]:** `FUN_00483d90` (sword posture, order 0x13d) queues get-up 0x6e (110) and then **0x67 (103) when the KO meter `+0x1c8` > 40** (`0x483f1e..0x483f77`; `sword::DAZED_KO_METER`). The engine plays 103 when 110 ends (heroes: `rising = 103`, still floored, cannot act; NPCs: `recover_at` held, knock grace after it). The meter is read when 110 ends rather than at the fall **[inf]**. The crouched branch of `FUN_00483d90` (postures 10/20/22 → `0x483ee0`, order 0x13e) queues **no** get-up; the engine's 46 → 49 pairing comes from `FUN_00474d60` only **[inf]**.
 
+### Round 45: bow shots and target rules as Game.exe has them (`actions/flight.rs`)
+Coordinates are `(x, ground y, z)`; the screen shows `y − z`.
+
+**Direct or arc (`FUN_0047b760` → `FUN_0047b8a0`) [bin]**
+- Ground vector between the shooter's point (`FUN_00479430`) and the target's aim point, y × 1.33, in range while
+  `|v| < range`; a shooter whose point is Δz **higher** gets `+ tan(0.3) · Δz`. Nothing is taken off uphill.
+- Arc when the plain 3D distance exceeds the direct range (`FUN_004504b0`) **or** the line from the launch point of
+  anim 93 to the aim point + (0, 0, 1) meets an obstacle that has both the sight and the projection flag
+  (`FUN_004eff80(…, 3)`). A blocked line never refuses the shot.
+- Arc = order 90 (raise the bow), then 94 (`FUN_00472070` case 0x23, `0x472b88`). 94 is a standing pose [vis]: there is
+  no crouched shot, a crouched archer gets up first (18). The old notes called 94 "crouched".
+
+**Aim points [bin]** (height over the feet)
+
+| | standing | rider | crouched | lying / tied / netted | on Little John's hands |
+|---|---|---|---|---|---|
+| arrows `FUN_00479320` | 25 | 30 | 10 | 5 | 65 |
+| apples, stones, wasps `FUN_00478c20` | 45 | 60 | 25 | 5 | 85 |
+
+**Flight [bin]**
+- Launch (`FUN_0047bb60`, `FUN_004795f0`): the `.rhs` group point of the shot, z + 40 (93) or + 50 (94).
+- Solver `FUN_004b4260`: one step → `v = Δ / 2`; N + 1 steps → `v = Δ · 0.5 / (N + 1)`, `v.z += N · g · 8.01`
+  (g 0.1 direct, 0.9 arc). Lead: `v += 2 · target velocity`, the velocity of that moment, for arrows at any character
+  and for apples / stones at NPCs.
+- Path `FUN_004b44b0`: segments of 4 ticks, `p += 2 v`, `v.z −= 16.02 · g`, at most 50; each is clipped by the
+  projection obstacles, the carts and the ground (`FUN_004f0fd0`). So walls stop arrows, and an arrow that misses flies
+  on past the aim point. (`+0x135`: a PC's forest shot at a `BOOM` target ignores obstacles.)
+- Hit test per tick (`FUN_004b82e0` → `FUN_004b7b30`): any character but the shooter whose aim point lies within 15 of
+  the flown line and within one step; never postures 3, 7, 0xc, 0xd, 0x11, 0x12, 0x16 (down, netted, tied, hidden). An NPC's arrow skips
+  civilians and its own side.
+
+**Effect of a hit (`0x4a68e0`, then vfunc `+0x10c` = `0x4a18c0`, civilians `0x4859b0`) [bin]**
+- Full armour (vfunc `0xf8`: the bosses): the arrow flies through.
+- Own side: the arrow stops, no wound (civilians: flies on); a PC's arrow on Hard wounds anybody.
+- Otherwise wounded if `swordprofile +0x14 < rand() % 101`, else the arrow is turned aside and drops (`FUN_004a6b80`).
+  `+0x14`: foot knights and riders 100 (**arrows never hurt them**), halberdiers, lancers, officers 10, swordsmen and
+  archers 0. Damage `0x4502e0(is_arc)`.
+
+**Who an order accepts (`FUN_0047ac90`, PC `0x49c680`, vtable `+0x108`) [bin]**
+
+| order | target |
+|---|---|
+| 0x23 shoot | enemy soldier, not down / tied / netted, not in full armour |
+| 0x56 punch, 0x73 strangle | enemy, no rider, no full armour; strangle no civilian. Nothing asks for an approach from behind |
+| 0x32 sword | a boss in full armour only by Robin (`PC +0x5f5`, profiles RobinHood / RobinTown, `0x48f280`) |
+| 0x45 tie | knocked-out soldier, no full armour |
+| 0x57 heal | `0 < health < 100`; 0x69 eat: own health < 100 |
+| 0x58 apple, 0x59 stone | enemy soldier; stone: no full armour |
+
+Engine: `flight.rs`, `Scene::can_order`, `can_grapple`, `target_in_bow_range`. Choices **[eng]**: with several characters in
+reach the one aimed at is taken first, then the nearest (Game.exe: the last of its list); shields are still tested in
+feet coordinates; shots at `BOOM` targets keep the old straight flight. Arrows in flight save their velocity (mission
+save v25). Tests: `actions/flight_tests.rs`.

@@ -2492,6 +2492,8 @@ fn building_interior_stays_hidden_under_the_script_runtime() {
         rt.popup_auto_close = Some(5);
         rt.start(&scene);
         rt.apply(&mut scene);
+        // The guards of H03 lead their arrows and would stop him on the way.
+        scene.ai.enabled = false;
         let robin = *scene.heroes().iter().find(|&&h| scene.sprites[h].label.starts_with("RobinHood")).unwrap();
         // The building door closest to Robin that he can reach.
         let nav = scene.nav.as_ref().unwrap();

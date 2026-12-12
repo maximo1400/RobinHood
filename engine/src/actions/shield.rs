@@ -629,7 +629,10 @@ impl Scene {
         }
         let prev = Self::arrow_at(&p, tick.saturating_sub(1).max(p.start));
         let cur = Self::arrow_at(&p, tick.max(p.start));
-        let Some(b) = self.shield_block((prev.0, prev.1), (cur.0, cur.1), p.shooter) else {
+        // Shields are tested in feet coordinates: a flight is brought to the target's level [eng].
+        let lift = if p.flight.is_some() { self.foot3(p.target).2 } else { 0.0 };
+        let (prev, cur) = ((prev.0, prev.1 - lift), (cur.0, cur.1 - lift));
+        let Some(b) = self.shield_block(prev, cur, p.shooter) else {
             return FlightBlock::None;
         };
         let at = self.feet_of(b);
@@ -641,6 +644,10 @@ impl Scene {
         let q = &mut self.actions.projectiles[i];
         (q.to.0, q.to.1) = at;
         q.landed = Some(tick);
+        if q.flight.take().is_some() {
+            q.to.2 = 30.0;
+            q.ticks = 1;
+        }
         let q = *q;
         self.place_arrow(&q, tick);
         self.shield_struck(b);
@@ -1007,6 +1014,7 @@ mod tests {
             start: s.actions.now,
             ticks,
             peak: 0.001,
+            flight: None,
             landed: None,
             beggar_ignored: false,
         };
@@ -1106,6 +1114,7 @@ mod tests {
                 start: s.actions.now,
                 ticks: 1,
                 peak: 0.001,
+                flight: None,
                 landed: None,
                 beggar_ignored: false,
             };
