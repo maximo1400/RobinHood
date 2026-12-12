@@ -302,6 +302,8 @@ pub mod noise_type {
     pub const NET_LANDING: u8 = 1;
     /// Arrow landing / impact (`0x4b82c7`), 50.
     pub const ARROW_IMPACT: u8 = 2;
+    /// Footsteps of a hero (`FUN_0048cec0`; 0xd is handled alike).
+    pub const FOOTSTEPS: u8 = 3;
     /// Startled animal calls (`0x46f290`: animal kind `+0x1d0` 1 / 5 / 3 → 4 / 5 / 6), 500 / 200 / 200.
     pub const ANIMAL_1: u8 = 4;
     pub const ANIMAL_5: u8 = 5;
@@ -1015,6 +1017,8 @@ pub struct Actions {
     /// Per-soldier flags byte (`profile.cpf` section 4 `+0x5c`: bit `0x10` selects 150 px vs
     /// 300 px seek radius in `0x43cd21..0x43cd44`) [bin].
     soldier_flags: HashMap<usize, u8>,
+    /// Per-soldier curiosity (`profile.cpf` section 4 `+0x56`; `FUN_00438cb0` cases 0xd / 0xe) [bin].
+    soldier_curiosity: HashMap<usize, u16>,
     /// Per-soldier unscaled base health (`profile.cpf` section 4 `+0x30`, `0x4a1d00` / `0x435ec6`).
     soldier_base_health: HashMap<usize, u16>,
     /// Per-soldier rank/tier (`profile.cpf` section 4 `+0x58`: 0 = regular guard/soldier, 1 = officer,
@@ -1086,6 +1090,7 @@ impl Default for Actions {
             soldier_quick_skills: HashMap::new(),
             soldier_ai_roles: HashMap::new(),
             soldier_flags: HashMap::new(),
+            soldier_curiosity: HashMap::new(),
             soldier_base_health: HashMap::new(),
             soldier_tier: HashMap::new(),
             ranged_profiles: Vec::new(),
@@ -1168,6 +1173,25 @@ fn sprite_dir(s: &Sprite) -> u8 {
 }
 
 impl Actions {
+    /// Override a soldier's curiosity (profile `+0x56`).
+    #[cfg(test)]
+    pub(crate) fn set_soldier_curiosity(&mut self, i: usize, v: u16) {
+        self.soldier_curiosity.insert(i, v);
+    }
+
+    /// Override a soldier's rank (profile `+0x58`).
+    #[cfg(test)]
+    pub(crate) fn set_soldier_rank(&mut self, i: usize, v: u32) {
+        self.soldier_tier.insert(i, v);
+        self.soldier_ai_roles.insert(i, v);
+    }
+
+    /// Override a soldier's profile flags (`+0x5c`).
+    #[cfg(test)]
+    pub(crate) fn set_soldier_flags(&mut self, i: usize, v: u8) {
+        self.soldier_flags.insert(i, v);
+    }
+
     /// Sprites currently panting from melee exhaustion (`FUN_00481d40` / titbit type 2).
     pub fn exhausted_sprites(&self) -> Vec<usize> {
         let mut out: Vec<usize> = self.exhausted.keys().copied().collect();
@@ -1258,6 +1282,7 @@ struct ProfileCombatExtras {
     soldier_endurance: Vec<u16>,
     soldier_ai_role: Vec<u32>,
     soldier_flags: Vec<u8>,
+    soldier_curiosity: Vec<u16>,
     soldier_ranged: Vec<u32>,
 }
 
@@ -1299,6 +1324,7 @@ fn parse_profile_combat_extras(d: &[u8]) -> anyhow::Result<ProfileCombatExtras> 
     let mut soldier_endurance = Vec::with_capacity(n4);
     let mut soldier_ai_role = Vec::with_capacity(n4);
     let mut soldier_flags = Vec::with_capacity(n4);
+    let mut soldier_curiosity = Vec::with_capacity(n4);
     let mut soldier_ranged = Vec::with_capacity(n4);
     for _ in 0..n4 {
         r.str16()?;
@@ -1316,7 +1342,9 @@ fn parse_profile_combat_extras(d: &[u8]) -> anyhow::Result<ProfileCombatExtras> 
         r.skip(4)?; // class code +0x44
         r.skip(2)?; // wasp_stings +0x42
         let flags = r.u8()?; // +0x5c (bit 0x10 = 150 px seek radius `0x43cd21`)
-        r.skip(2 + 2 + 2 + 2 + 4)?; // +0x54, +0x52, +0x50, +0x56, sword +0x48
+        r.skip(2 + 2 + 2)?; // +0x54, +0x52, +0x50
+        let curiosity = r.u16()?; // +0x56 (`FUN_00438cb0` cases 0xd / 0xe)
+        r.skip(4)?; // sword +0x48
         let ranged = r.u32()?; // +0x4c (1-based index into section 2)
         r.skip(1 + 17 + 8 + 2 + 4 + 4)?;
         soldier_intel.push(intel);
@@ -1326,6 +1354,7 @@ fn parse_profile_combat_extras(d: &[u8]) -> anyhow::Result<ProfileCombatExtras> 
         soldier_endurance.push(endurance);
         soldier_ai_role.push(ai_role);
         soldier_flags.push(flags);
+        soldier_curiosity.push(curiosity);
         soldier_ranged.push(ranged);
     }
     Ok(ProfileCombatExtras {
@@ -1340,6 +1369,7 @@ fn parse_profile_combat_extras(d: &[u8]) -> anyhow::Result<ProfileCombatExtras> 
         soldier_endurance,
         soldier_ai_role,
         soldier_flags,
+        soldier_curiosity,
         soldier_ranged,
     })
 }
@@ -1462,6 +1492,9 @@ pub fn attach(scene: &mut Scene, gd: &GameData) {
                         }
                         if let Some(&fl) = extras.soldier_flags.get(idx) {
                             a.soldier_flags.insert(i, fl);
+                        }
+                        if let Some(&c) = extras.soldier_curiosity.get(idx) {
+                            a.soldier_curiosity.insert(i, c);
                         }
                         if let Some(&rskill) = extras.soldier_ranged_skill.get(idx) {
                             a.soldier_ranged_skills.insert(i, rskill);
@@ -2161,6 +2194,16 @@ impl Scene {
         }
     }
 
+    /// Soldier of the enemy side (vfunc `+0x130` == 1).
+    pub fn is_enemy_soldier(&self, i: usize) -> bool {
+        self.actions.enemy_soldiers.contains(&i)
+    }
+
+    /// Unscaled intel (`profile.cpf` section 4 `+0x32`), as `FUN_00438620` reads it [bin].
+    pub fn soldier_raw_intel(&self, i: usize) -> u16 {
+        self.actions.soldier_intel_skills.get(&i).copied().unwrap_or(0)
+    }
+
     /// Quick-search / initiative stat (`profile.cpf` section 4 `+0x36`, checked `>= 50` by
     /// `FUN_00438cb0(10, 0)` at `0x438eb6` to pass flag `0x08` in `0x43ccc0`) [bin].
     pub fn soldier_quick_skill(&self, i: usize) -> u16 {
@@ -2171,6 +2214,18 @@ impl Scene {
     /// `2` = knight/elite; `0x43cd09`) [bin].
     pub fn soldier_ai_role(&self, i: usize) -> u32 {
         self.actions.soldier_ai_roles.get(&i).copied().unwrap_or(0)
+    }
+
+    /// Curiosity (`profile.cpf` section 4 `+0x56`): 0 = a whistle only turns his head, >= 2 = he
+    /// searches `(v - 2) * 400 / 98` px around it (`FUN_00438cb0` cases 0xd / 0xe) [bin].
+    pub fn soldier_curiosity(&self, i: usize) -> u16 {
+        self.actions.soldier_curiosity.get(&i).copied().unwrap_or(0)
+    }
+
+    /// Soldier who does not leave his post for a noise (profile `+0x5c` bit `0x10`;
+    /// `FUN_00438cb0` cases 0, 3, 4) [bin].
+    pub fn soldier_keeps_post(&self, i: usize) -> bool {
+        self.actions.soldier_flags.get(&i).is_some_and(|&fl| fl & 0x10 != 0)
     }
 
     /// Seek search radius from soldier profile `+0x5c` bit `0x10`: `150.0` when set, else `300.0`

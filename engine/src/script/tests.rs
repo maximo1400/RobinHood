@@ -2490,6 +2490,8 @@ fn building_interior_stays_hidden_under_the_script_runtime() {
     for mission in ["H02_Not_EC", "H03_Der_MK"] {
         let (mut scene, mut rt) = runtime(&gd, mission);
         rt.popup_auto_close = Some(5);
+        // Robin crosses the guarded town: nobody may stop him on the way.
+        scene.ai.perception = false;
         rt.start(&scene);
         rt.apply(&mut scene);
         let robin = *scene.heroes().iter().find(|&&h| scene.sprites[h].label.starts_with("RobinHood")).unwrap();

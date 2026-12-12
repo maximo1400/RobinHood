@@ -180,14 +180,14 @@ impl Phalanx {
 }
 
 /// Ground-space unit vector of facing `dir` (0 = up, clockwise).
-fn ground(dir: u8) -> Vec2 {
+pub(super) fn ground(dir: u8) -> Vec2 {
     let a = (dir & 15) as f32 * std::f32::consts::TAU / 16.0;
     (a.sin(), -a.cos())
 }
 
 /// Screen point `p` moved `len` px along ground vector `g` (y squashed by `ISO_Y`, as the game's
 /// `* 0.57357645`).
-fn offset(p: Vec2, g: Vec2, len: f32) -> Vec2 {
+pub(super) fn offset(p: Vec2, g: Vec2, len: f32) -> Vec2 {
     (p.0 + g.0 * len, p.1 + g.1 * len * crate::anim::ISO_Y)
 }
 
@@ -276,7 +276,7 @@ impl Ai {
     }
 
     /// `FUN_004f9170`: the segment `from → to` stays inside `i`'s walk area.
-    fn walk_ok(&self, scene: &Scene, i: usize, from: Vec2, to: Vec2) -> bool {
+    pub(super) fn walk_ok(&self, scene: &Scene, i: usize, from: Vec2, to: Vec2) -> bool {
         let Some(nav) = scene.nav.as_ref() else { return false };
         let s = &scene.sprites[self.npcs[i].sprite];
         let layer = s.motion.as_deref().map(|m| m.layer);

@@ -70,8 +70,8 @@ Seeing a human, `FUN_00489680` **[C]**:
 2. Distance vector `(dx, dy·1.7434468, dz)` (y un-squashed); must be ≤ range, and the target in
    front (dot ≥ 0) unless d² ≤ 3600.
 3. d² < 400 → 1.0 at once.
-4. Lighting `FUN_0048db80(eye, …)`: in fog/night the usable range depends on lit zones **[I: details
-   open; the engine uses the 300 range only]**.
+4. Lighting `FUN_0048db80(eye, …)`: in fog/night the usable range depends on the lamps in the
+   observer's cone **[bin]** (Round 45).
 5. Cone + LOS `FUN_00489eb0`: within 60 px the relative direction must be within ±4 of 16 sectors;
    otherwise two cone-edge half-plane tests; then LOS `FUN_004eff80(eye, target, 2)`.
 6. Score `FUN_00489d00`, f = d / range: within 60 px 1; f < 0.3: 1 − f/6; f < 0.7:
@@ -183,7 +183,7 @@ Seeing a human, `FUN_00489680` **[C]**:
 - The engine takes the material from the level TEXT chunk (`u16 n × {u8 material, poly}` **[D]**:
   parses exactly in all tested levels).
 - NPCs check every 3 ticks while not in state 4. On the rising edge they get HEAR type 3 (walk) or
-  13 (run) **[C]**; crouched sneak-walking scales footstep noise by ×0.5 **[inf]**. Both `DEFAULT` and `WONDERING` guards react with `HEARDSTEPS`, and `SEEKING` guards (non-combat-alert) redirect to fresh footsteps **[inf]**.
+  13 (run) **[C]**; crouched sneak-walking scales footstep noise by ×0.5 **[inf]**. Both `DEFAULT` and `WONDERING` guards react with `HEARDSTEPS`, and `SEEKING` guards (non-combat-alert) redirect to fresh footsteps (`(3, 0x47)`, Round 45 **[bin]**).
 
 ## Suspicion meter (`FUN_00487d00`, `FUN_00488f60`, `FUN_004887a0`, `FUN_00488e00`, `FUN_00488b80`)
 
@@ -274,8 +274,8 @@ Round 12 re-check of the whole chain against Game.exe (all **[C]** unless marked
   - shadow on the rising edge of `value ≠ 0 && meter ≥ 100` (was only the crossing of 100), with
     the flag kept in `Npc::idle_ticks` bit 0;
   - a SEEKING guard re-detects only when the sum is ≠ 0 (a far crouched hero adds 0).
-  - Still **[inf]** / not modelled: the ×1.5 movement group (the engine has no hero movement state;
-    bow stance ×2 is now wired from `BOW_DRAW | BOW_SHOOT | BOW_PUT_AWAY` **[C]**), recompute cadence
+  - The ×1.5 sword-stance group is wired since WP-3 (`perception::movement_vis_mult`). Still **[inf]** / not modelled:
+    (bow stance ×2 is wired from `BOW_DRAW | BOW_SHOOT | BOW_PUT_AWAY` **[C]**), recompute cadence
     (the engine samples every tick), the carry ×4 and bush factors (both wired in `Ai::visibility` /
     `Ai::perceive`, exact Game.exe multipliers not verified).
   - the 60 px rule now tests the ground vector (x, y·1.743) as `FUN_00489d00` does (was the 3D
@@ -298,7 +298,7 @@ Round 12 re-check of the whole chain against Game.exe (all **[C]** unless marked
     - Distance < 50 → (4, 0x99) + `FUN_004303e0`.
     - Flag +0x285 set → (4, 0x99) with a 5-tick timer.
     - Otherwise (4, 0x98): face the enemy, 20-tick timer.
-    - `FUN_00439cb0(pos, 100)` **[I]**: the alert call.
+    - `FUN_00439cb0(hero, 100)` at `0x4332d5` **[bin]**: comrades within 100 px look there (Round 45).
   - **Shadow** (`FUN_00433790`): (1, 0x19), look at the position, 10-tick timer.
   - **Hear** (`FUN_00433830`):
     - Reached only in main states 0..3 (dispatcher `FUN_0042e450` case 2) and through the gate
@@ -311,19 +311,20 @@ Round 12 re-check of the whole chain against Game.exe (all **[C]** unless marked
       0x2f, timer 60 via `FUN_00438620` when main reads 1, else 1). Already SEEKING → (3, 0x47),
       remark 0x2f unless type 7, walk/look at the noise (`FUN_00412d60`), timer 1.
     - Type 10 → (3, 0x52), 60 ticks (whistle; with `FUN_00438cb0(0xd)` → (2, 0x42) 50 / (3, 0x47)).
+      What follows each reaction: Round 45.
     - Types 0xb/0xc (script `MakeNoise`) in DEFAULT only → (2, 0x1d), look, `70 + rand() % 60`.
     - Types 0 (projectile impact), 4/5/6 (animals), 0xe: no case → no reaction.
     - Engine: `Ai::hear_noise` implements the 1/2/9/7/8/0xb/0xc cases on `Stimuli::noises`, which
-      now carry the Game.exe type (`actions::noise_type`, save v23); the (3, 0x47) redirect is walked
-      as SEEKPOINT **[eng]**.
+      now carry the Game.exe type (`actions::noise_type`, save v23); the rest of the chain is in
+      `Ai::behave_noise` since Round 45.
 - Engine chain after these **[I]** (later game substates not traced):
   - 0x98/0x99 → 0x9b runs at the hero and re-paths every 10 ticks.
   - Within 40 px: `AiEvent::ReachedHero` (combat hook) and 0xa0.
   - Hero out of sight 75 ticks → 0x49 to the last seen point → 0x4a + 0x1e/0x20/0x22 looks
     (25 ticks each) → back to the route (GOTOROUTE).
-  - HEARDSTEPS → walk to the noise, same search.
-  - Detection calls the squad and enemy soldiers within 300 px: (3, 0x8d) for 10 ticks, then 0x8c
-    runs to the spot and searches.
+  - HEARDSTEPS and the call on detection: replaced in Round 45.
+  - Finding a body or missing a comrade still calls the squad and enemy soldiers within 300 px:
+    (3, 0x8d) for 10 ticks, then 0x8c runs to the spot and searches **[inf]**.
   - Civilians: VIEW → (2, 0x3b) admire, facing the hero, for 50 ticks.
   - Allied soldiers and TOTO PCs only patrol.
 
@@ -396,8 +397,7 @@ Round 12 re-check of the whole chain against Game.exe (all **[C]** unless marked
     blow, `FUN_00483d90` knock-down) first calls the human vfunc `+0x164` = `0x48ec70`: a speech
     line plus `FUN_0048cca0(7, pos)` (70 px) unless AI substate `0x29..0x34` or flag `+0x1ce`; soldiers
     within 70 px go (3, 0xf8) at the cry (engine: `Scene::npc_cry` → `NoiseKind::Cry`); (2) the
-    detecting soldier's alert call (`FUN_00439cb0(pos, 100)`, CALL-ALERT / CALL-COMBAT-ALERT
-    0x22/0x23 via `FUN_0042c9c0`), already modelled; (3) ENEMY-NEAR 0x43 from the soldier tick
+    detecting soldier's look-there call (`FUN_00439cb0(pos, 100)`, posts only 0x27: Round 45); (3) ENEMY-NEAR 0x43 from the soldier tick
     (`FUN_0044da40`, only in 0x98/0x99/0xa6/0xa7). No sword-clash noise and no "sees a fight" event
     handler exist in the soldier AI.
   - **Bodies**: dead / KO / tied NPCs in the cone fill a body meter (100 × sight score every 2 ticks;
@@ -447,7 +447,7 @@ Round 12 re-check of the whole chain against Game.exe (all **[C]** unless marked
 - Round-5 values checked:
   - REACTIONTIME 0x98/0x99 and the 20 / 5-tick timers **[C]**;
   - the 40 px "reached hero" distance is replaced by the sword reach **[inf → profile data]**;
-  - the 75-tick lost-target timing and the 300 px alert radius stay **[inf]**; the look timings are decoded (WP-8, below).
+  - the 75-tick lost-target timing and the 300 px call after a body stay **[inf]** (the call on sight is 100 px, Round 45); the look timings are decoded (WP-8, below).
 - **WONDERING-LOOKING chain (WP-8) [C]** (`FUN_00424d50`, case = substate − 4; names `0x6a9dc4..`):
   - Entering `(2, 0x1e)` LOOKING-1 always sets timer 30 (`FUN_00416710(0x1e)`; e.g. case 0, wasp-away `0x42d91f`).
   - LOOKING-n TIMER (cases 0x1a / 0x1c / 0x1e) → `(2, n-SIDEWARDS = sub + 1)` and a side glance, view mode 2
@@ -460,21 +460,20 @@ Round 12 re-check of the whole chain against Game.exe (all **[C]** unless marked
 
 ## Open questions
 
-- `FUN_0048db80` lighting range (lit DARK zones at night/fog).
+- ~~`FUN_0048db80` lighting range (lit DARK zones at night/fog)~~ solved in Round 45.
 - What `path2` is for exactly; squad patrol commands (0xe–0x10) and `PatrolCoordinate`.
 - How `sight_area` is stored for OILE/BORG: it would need the BOYZ header field in `formats/actors.rs`.
 - Not traced in the game:
-  - the body meter rate;
-  - the noise radii;
-  - the archer distances and reload;
-  - alarm objects (bells, horns) and reinforcement spawns;
-  - whistles and the remaining noise types.
+  - ~~the body meter rate~~ (`FUN_00488f60` case 1, `ai::BODY_VALUE`), ~~the noise radii~~ (Round 41,
+    `actions::noise_type`), ~~the archer distances and reload~~ and ~~whistles and the remaining noise
+    types~~ (Round 45): solved;
+  - ~~alarm objects (bells, horns)~~: there are none, reinforcements go through officers (Round 26).
 - Whether main states 5 / 6 are MENACING / FLEEING, and how the script `alert` values map.
 
 ## Round 13: reactions to hero items
 
 - **EVENT-APPLE 0x1c** **[C]**: soldier dispatcher `FUN_0042e450`. Unless flag `+0x268` is set, it stores the thrower's position at AI `+0xd0` and sets main state 2 (WONDERING).
-  - Engine: `HeardKind::Apple` goes only to the guard hit. If main < ATTACKING, it gives (WONDERING, WATCHING 0x1d, 50 ticks), facing the thrower **[sub/ticks inf]**.
+  - Engine: `HeardKind::Apple` goes only to the guard hit; since Round 45 it blinds him (`(2, 0xed)`).
 - **Purse** **[C]** noise type 9 (radius 200).
   - **Round 39 (playtest "a soldier thought my purse was an arrow")** [C]: this is Game.exe behaviour.
     The hearing handler `FUN_00433830` treats noise types 1 (net landing `0x4b0a75`), 2 (arrow impact
@@ -485,9 +484,9 @@ Round 12 re-check of the whole chain against Game.exe (all **[C]** unless marked
     MONEY-REACTIONTIME) → APPROACHING-MONEY → TAKING-MONEY. Engine trace (H02, AI on, purse 80 px
     from an on-post guard): ONPOST → WONDERING-WATCHING (t+41) → MONEY-REACTIONTIME → APPROACHING →
     TAKING, once per coin. No engine change.
-  - Engine: guards in earshot whose main ≤ WONDERING get (WONDERING, 0x1d, 50). On timeout they walk to the point (SEEKPOINT) **[inf]**.
+  - Engine: DEFAULT guards in earshot look for 50 ticks and go back to duty (Round 45).
 - **Whistle** **[C]** noise type 10 (radius 400).
-  - Engine: guards in earshot whose main < ATTACKING get (SEEKING, SEEKING_JUST_WATCHING 0x52, 60), then walk to the point **[inf]**.
+  - Engine: by curiosity (`profile.cpf` `+0x56`), Round 45.
 - **Stone dodge** (`0x4baa30`) **[C]**: armoured VIPs (`vfunc 0xf8`) or soldiers rolling `rand() % 100 < swordprofile +0x14` dodge catapult stones and receive `EVENT-APPLE` (`0x1c`, thrower pos) instead of damage (wired in `Scene::missile_landed`).
 
 ## Round 15: ale, coins, net and wasps
@@ -504,7 +503,7 @@ Code: `ai/mod.rs` `perceive_items` / `behave_items`; `actions/items.rs`.
   - Engine: guards see an ale (visibility > 0, checked every 4 ticks **[inf]**) → (2, 0x35), 60 ticks → walk → verify ground distance ≤ 40 px (`CONTACT`; if unreachable, resume) → `npc_drink` (anim 165, `NpcEffect::Drink` at the key frame) → (2, 0x37) → resume. Gone on arrival → (2, 0x38), 30 ticks. Drunk += profile `+0x50` (`Npc::ale_drunk`, capped at 100) **[C]**. Consumed/recycled prop sprites are cleared from `Npc::known` (`Ai::forget_known` / `prune_known`) so guards notice subsequent ales/coins reusing the same sprite. Speech lines not played.
   - **Drunkenness effects (`+0x4c0`)** **[C]**:
     - Sight cone (`FUN_00486fa0`, `0x4877ed..0x487973`): 4-oscillator range & half-angle shrinkage/wobble (wired in `Ai::view`).
-    - Ranged skill (`vfunc +0x128` = `0x4a5ba0`, called at `0x42af45`, `0x431d2c`, `0x47be5d`): `effective_skill = floor(skill · (1 − 0.01 · drunk))`, lengthening aim time and reducing hit chance (`0x47be5d` feeds `FUN_004500c0`; wired in `Scene::arrow_scatter` via `Scene::ranged_skill`). Engine also keeps the slower ranged reload `RELOAD_TICKS + drunk · RELOAD_TICKS / 100` **[inf]**.
+    - Ranged skill (`vfunc +0x128` = `0x4a5ba0`, called at `0x42af45`, `0x431d2c`, `0x47be5d`): `effective_skill = floor(skill · (1 − 0.01 · drunk))`, lengthening aim time and reducing hit chance (`0x47be5d` feeds `FUN_004500c0`; wired in `Scene::arrow_scatter` via `Scene::ranged_skill`). The engine's extra drunk reload is gone since Round 45 (the skill already includes the drink).
     - Melee strikes (`vfunc +0x158` = `0x4701a0`; `FUN_00485240` `0x485373`/`0x4853bd`, `FUN_00485590` `0x4855f4`): rejects strike slots `0..=6` when `drunk > [80, 50, 0, 20, 20, 0, 0, 80, 80][slot]`, bypasses skill cap on wide sweeps 7/8 and adds `+500` score when `drunk > 0` (wired in `Ai::chase`).
     - Walk anim & lateral stagger (`0x4a3040` order `6` at `0x4a348a`; `0x4a44d0` loop `0x4a4597..0x4a4911`) **[C]**:
       - Soldier order `6` (`WALK`) plays anim `0x8f` (`143`, 22 frames / 22 ticks, present on 56/57 soldier `.rhs` files) when alert/weapon-ready `[+0xa2c] != 0`, and checks `drunk > 0` at `0x4a34de` (alert) and `0x4a3565` (calm) to call `0x4a4a40` (slower turn throttle).
@@ -822,14 +821,10 @@ around him and sends them searching. Rank is `profile.cpf` section 4 `+0x58` (0 
 
 
 
-### NLIP archery paths and the archer AI (WP-3) **[inf]**
+### NLIP archery paths and the archer AI (WP-3; engine part replaced in Round 45)
 - Sector class 0x84 (`FUN_0057f360`) [bin]: `+0x5c` point vector, `+0x7c` first shooting point index
   (−1 if none), `+0x7e` last, `+0x80` count; a shooting point at either end of the path logs
-  "Archery path with shooting point". The runtime consumer of these fields was not found **[unk]**.
-- Engine: a ranged soldier whose target stands inside an `NLIP` polygon walks to the cheapest free
-  shooting point (`BushSystem::shooting_points_for_target`, cost = ground distance + 100/layer, ≤ 450)
-  and shoots from there; from a point on another layer its range is 600 instead of 400
-  (`ai::RANGED_VANTAGE_MAX`). All constants **[inf]**.
+  "Archery path with shooting point". The runtime consumer is `FUN_0044b4e0` (called at `0x430e3b`), see Round 45.
 
 ## Round 33: soldier shields and the phalanx (substates 0xb7–0xbc)
 
@@ -897,3 +892,94 @@ human `+0x90c`, AI `+0x228` = human `+0x910`) [bin].
 - Tests: `shield_soldier_shields_against_a_bow_and_lowers_it_for_melee`,
   `shield_soldiers_form_a_phalanx_and_break_it_up_close`, `archer_runs_behind_a_shield_bearer` (Emb01_FoA_EC),
   `phalanx::tests::*`; thrown-missile fix: `missile_landing_on_the_bearer_in_the_blocking_step_misses_him`.
+
+## Round 45: night sight, archers, noise reactions, the call on sight
+
+Substate handlers are in `FUN_00424d50`, whose case label is the substate − 4; event 3 = REACHPOINT,
+5 = DONE, 7 = TIMER.
+
+### Sight reach at night and in fog (`FUN_0048db80`) **[bin]**
+
+- All modes: the reach on the target's plane is `r = sqrt(range² − h²)`, with `h` the eye's height over
+  the target's projection obstacle (over z = 0 without one); 0 if the plane is out of range. A target is
+  in reach when its 3D distance (y × 1.7434) is ≤ r. The distance score still divides by `+0x6cc`.
+- Mode 2 or 4 only: light `f` starts at 0.5. Three probe points lie at `r / 2` from the eye: straight
+  ahead (`+0x69c`, y not compressed) and on both cone edges (`+0x6a4`, `+0x6ac`, y × 0.5736), moved
+  onto the target's plane. Lamps are the active `DARK` zones (type 0x4000) of the target's layer within
+  ±400 px of the middle probe whose 3D centre (`+0x64`, `FUN_0057ef70`: mean of the vertices on their
+  area's plane) the eye sees (`FUN_004eff80(…, 2)`). Per lamp and probe: d < 10 → 1, d ≤ 110 →
+  `1.05 − 0.005·d`, else 0.5; the best one counts. Reach = `(1 − t)·r + t·400`, `t = 2f − 1`.
+- So a guard sees further when **his cone covers a lamp**; the old engine rule (the hero stands in the
+  lit polygon) was wrong. Engine: `perception::{plane_reach, light_probes, lamps, lit_effective_range}`.
+
+### Noise reactions, from the first look to the end **[bin]**
+
+- Net landing / arrow / purse (types 1, 2, 9) and script noises (0xb, 0xc): `(2, 0x1d)`, TIMER → duty.
+  **Nobody walks to the noise**; the purse lures by its coins.
+- Reaction time `FUN_00438620(base)` = `floor(base · (100 − intel) · 0.01 · m + 1)`, raw intel `+0x32`,
+  `m` = 2 for enemies when the difficulty field is 0 or 2, else 1; merry men on foot in a forest: 3 ticks.
+- Footsteps (3, 0xd), cry (7), wriggle (8): `(3, 0xf8)` for T(60) if he was in DEFAULT (main 1); 1 tick for a
+  cry or from any other state. TIMER: profile flag `+0x5c & 0x10` ("keeps his post":
+  Guard A, the archers, the trainer) → face, `(3, 0x52)` 60 ticks → side glance `(3, 0x53)` → duty.
+  Others: face, `(3, 0x47)` 60 ticks → walk `(3, 0x48)` for at most 200 ticks → `FUN_0043a220(own
+  place, 0, 6, 666)`: radius 0 visits no seek point, he only looks four ways → duty. An officer (rank 1)
+  stays if he has men or the noise is over 100 px away. Already SEEKING (not 0xfc, not an officer):
+  `(3, 0x47)` with 1 tick, then the same walk.
+- Whistle (10): curiosity (`+0x56`, `FUN_00438cb0(0xd)`) 0 → `(3, 0x52)` as above. Else `(2, 0x42)` T(50)
+  → face, `(2, 0x43)` 60 ticks → curiosity < 2 (`FUN_00438cb0(0xe)`): duty; rank 0 / 2: search
+  `FUN_0043a220(noise, (curiosity − 2)·400/98, 6, 666)`.
+  Data: Soldier A 75..55, Archer 50..30, Guard A and Knights 25..5, Officers 100..80; Soldier B, Guard B,
+  Crossbowman, VIPs and merry men 0: whistling does not lure those.
+- Apple (`EVENT-APPLE`, `FUN_0042e450` case 0x1c): `(2, 0xed)` for 60 ticks and view mode 8 (`FUN_00486f70`):
+  the sight range drops to 5 and grows back by 8 per tick; he does not turn to the thrower.
+- Engine: `Ai::hear_noise`, `Ai::behave_noise`. Not modelled **[eng]**: a soldier who sees an officer asks
+  him first (`FUN_00443d10`, `(1, 0x12)` 100 ticks), an officer sends a man to look (`FUN_00443af0`,
+  `(3, 0x73)`): here the soldier goes himself and the officer only watches.
+
+### The call on sighting an enemy **[bin]**
+
+- `FUN_00433060` `0x4332d5` → `FUN_00439cb0(hero, 100)`: same-side soldiers **within 100 px of the caller**
+  in DEFAULT / WONDERING / 0x52 / 0x53 get `CALL-LOOKTHERE` 0x27: `(2, 0x1d)`, facing the hero, 100 ticks.
+  Nobody is sent running; the engine's 300 px "combat alert" on sight (and to the whole `squad`) is gone.
+  They join once they see the hero themselves, hear a cry, or an officer sends them.
+
+### Archers (`FUN_004303e0`) **[bin]**
+
+- Order: too close → retire (0xb); behind the shield bearer; on a shooting point → shoot (0xa);
+  `FUN_0044b4e0` archery path (0x13); look for a bearer (0xe); shoot (0xa) or, with no one in range, watch
+  (0x12, `(4, 0xb3)`, 50 ticks, no step towards the enemy).
+- **Too close** (`FUN_00445510`, false with a bearer and for merry men on foot in a forest), ground
+  distance by the sector of the archer seen from the enemy's heading and the enemy's gait:
+
+  | sector | standing | walking {2, 8, 0xe} | running {3, 9} |
+  |---|---|---|---|
+  | 0 (straight at him) | 150 | 250 | 300 |
+  | 1, 15 | 100 | 150 | 250 |
+  | 2, 14 | 100 | 150 | 180 |
+  | 3, 4, 12, 13 | 100 | 100 | 100 |
+  | 5..11 | 80 | 80 | 80 |
+
+- **Retire** (`FUN_00445210(threat, 250, 50)`): run `250 − d` px, shortened by 10 while above
+  `max(50 − d, 10)`, in the directions 0, ±1, ±2, ±3 sixteenths off straight away; first free straight
+  segment (`FUN_004f9170`) → `(4, 0xb5)` → `(4, 0xb6)` turn → decide again, as often as needed. No room:
+  he shoots anyway. He draws the sword only on `EVENT-ENTER-SWORDFIGHT` (0x17).
+- **Shoot**: range `FUN_004500a0` (400 for Archer / Crossbowman, 250 for the merry men's bow), ground
+  distance. Bow up `(4, 0xb1)`, aim `(4, 0xb2)` for `(110 − ranged skill) / 2` ticks, danger check, shot
+  `(4, 0xb0)`, decide again: so a shot every aim time + shot animation.
+- **Archery path** (`FUN_0044b4e0`): first `NLIP` path with fewer archers than shooting points whose
+  polygon (and its layer) holds the enemy; none of its points may be "too close". Start at the nearest
+  plain point if it lies outside the shooting points' index range, else next to the nearest free shooting
+  point; run point to point `(4, 0xc6)`, skipping taken shooting points, final sprint `(4, 0xc7)`, turn
+  `(4, 0xc8)`. There he shoots, and waits up to 1000 ticks for an enemy he lost. The point's last field
+  (`+0x16`, `ArcheryPoint::u2`) is his facing in sixteenths: in the data it points at the polygon's centre
+  within ±2 sixteenths for most shooting points.
+- Engine: `ai::archery`, saved since **v25**. **[eng]**: an archer already on a free shooting point stays;
+  one who cannot walk his path shoots from where he is for the rest of the fight; the bow is raised and
+  lowered around every shot, and that time is taken off the aim time.
+
+### Still open
+
+- The hearing gate `FUN_00438cb0(0xf)`; officers sending a man (above); empty quivers (code 0x14);
+  the parapet crouch of archers 50 px above the target (`+0x285`, pose 0x1f); the same-building score 0.5;
+  the group-call house variant `0x65`; search flag `0x100` (through a door, `FUN_0043afc0`);
+  the reaction to being shot at (`FUN_00433f90`, look-there call with 200 px).

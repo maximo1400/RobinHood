@@ -30,7 +30,8 @@ pub const SAVE_MAGIC: &[u8; 6] = b"RHSAV\0";
 /// v23: Game.exe noise type on each pending noise stimulus (`Stimuli::noises`, `noise_type`).
 /// v24: one hidden interior node per building (`NavMesh::add_interior`): saved nav area / link
 /// indices of older saves point elsewhere.
-pub const SAVE_VERSION: u16 = 24;
+/// v25: archers on their shooting paths (`ai::archery`); `Npc::noise` dropped.
+pub const SAVE_VERSION: u16 = 25;
 
 /// Lightweight metadata stored in the uncompressed save header for slot listings.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -636,6 +637,8 @@ fn write_ai(w: &mut BinWriter, ai: &crate::ai::Ai) {
     w.bool(ai.stupid_melee);
     // v18: phalanx links, slots and archer pairs (`ai::phalanx`).
     ai.phalanx.serialize(w);
+    // v25: archers on `NLIP` paths (`ai::archery`).
+    ai.archery.serialize(w);
     // v21: NPCs held in SCRIPT-DRIVEN by `SetAIState(npc, 7)`.
     w.vec(&ai.script_hold_entries(), |w, &s| w.usize(s));
 }
@@ -706,6 +709,7 @@ fn read_ai(r: &mut BinReader<'_>, ai: &mut crate::ai::Ai) -> Result<()> {
     ai.deserialize_radio(r)?;
     ai.stupid_melee = r.bool()?;
     ai.phalanx = crate::ai::phalanx::Phalanx::restore(r)?;
+    ai.archery = crate::ai::archery::Archery::restore(r)?;
     let script_hold = r.vec(|r| r.usize())?;
     ai.rebuild_sprite_index();
     ai.restore_script_hold(script_hold);
@@ -762,7 +766,6 @@ fn write_ai_npc(w: &mut BinWriter, n: &AiNpc) {
     w.vec(&n.known, |w, &k| w.usize(k));
     w.f32(n.body_meter);
     w.u64(n.next_act);
-    w.bool(n.noise);
 }
 
 fn read_ai_npc(r: &mut BinReader<'_>) -> Result<AiNpc> {
@@ -811,7 +814,6 @@ fn read_ai_npc(r: &mut BinReader<'_>) -> Result<AiNpc> {
         known: r.vec(|r| r.usize())?,
         body_meter: r.f32()?,
         next_act: r.u64()?,
-        noise: r.bool()?,
     })
 }
 

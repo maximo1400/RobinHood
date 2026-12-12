@@ -106,7 +106,7 @@ fn apple_hits_a_guard_with_event_apple() {
     assert_eq!(s.actions.npcs[&v].health, health, "an apple does no damage");
 }
 
-/// With the AI on, the guard hit by an apple turns to watch where it came from (main state 2).
+/// With the AI on, the guard hit by an apple is blinded (main state 2, substate 0xed).
 #[test]
 fn apple_makes_the_guard_wonder() {
     let Some(mut s) = scene(true) else { return };
@@ -124,7 +124,7 @@ fn apple_makes_the_guard_wonder() {
     for _ in 0..300 {
         run(&mut s, &mut t, 1, &[st], &mut seen);
         let n = &s.ai.npcs[k];
-        if n.main == main_state::WONDERING && n.sub == sub::WONDERING_WATCHING {
+        if n.main == main_state::WONDERING && n.sub == sub::APPLE_SAUCE_IN_THE_VISOR {
             wondered = true;
             break;
         }
@@ -156,7 +156,7 @@ fn purse_lands_on_the_ground_as_a_lure() {
 }
 
 /// Little John's whistle: anim 254 in place, hearing noise type 10 (radius 400) at his feet; with the
-/// AI on, a guard in earshot goes to SEEKING-JUST-WATCHING.
+/// AI on, a curious guard in earshot goes to WONDERING-HEARD-WHISTLING.
 #[test]
 fn whistle_calls_a_guard_over() {
     let Some(mut s) = scene(true) else { return };
@@ -166,6 +166,7 @@ fn whistle_calls_a_guard_over() {
     for (i, n) in s.ai.npcs.iter_mut().enumerate() {
         n.locked = i != k;
     }
+    s.actions.set_soldier_curiosity(v, 50);
     // Keep Little John outside visual sight range so the guard reacts purely to the 400 px whistle
     // rather than visually spotting him in the open the moment he turns around.
     s.ai.range = 100.0;
@@ -179,7 +180,7 @@ fn whistle_calls_a_guard_over() {
         if let Some(h) = s.actions.stimuli.heard.iter().find(|h| h.kind == HeardKind::Whistle) {
             heard = Some(*h);
         }
-        watched |= s.ai.npcs[k].sub == sub::SEEKING_JUST_WATCHING;
+        watched |= s.ai.npcs[k].sub == sub::HEARD_WHISTLING;
         if watched {
             break;
         }
@@ -189,7 +190,7 @@ fn whistle_calls_a_guard_over() {
     assert_eq!(h.radius, WHISTLE_RADIUS);
     assert!(ground_dist(h.pos, at) < 1.0);
     assert!(watched, "guard {:?} / {:x}", s.ai.npcs[k].main, s.ai.npcs[k].sub);
-    assert_eq!(s.ai.npcs[k].main, main_state::SEEKING);
+    assert_eq!(s.ai.npcs[k].main, main_state::WONDERING);
 }
 
 /// Tuck eats a leg of lamb: anim 238 in place, health + 80 capped at 100, one leg used.

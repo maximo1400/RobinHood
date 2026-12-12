@@ -303,7 +303,7 @@ impl Ai {
         self.release_seek_sprite(si);
         self.radio.insert(i, Radio { link: Some(o), pos: at, kind, route, group: Vec::new(), since: tick });
         let n = &mut self.npcs[i];
-        (n.last_seen, n.body, n.body_meter, n.noise, n.head) = (at, None, 0.0, false, 0.0);
+        (n.last_seen, n.body, n.body_meter, n.head) = (at, None, 0.0, 0.0);
         self.set(i, SEEKING, RUNNING_TO_OFFICER, tick + RUN_REPATH_TICKS);
         let op = self.pos(scene, o);
         self.go(scene, i, op, true);
@@ -353,7 +353,7 @@ impl Ai {
             self.face_point(scene, j, op);
             self.radio.insert(j, Radio { link: Some(o), pos: at, kind, route, group: Vec::new(), since: tick });
             let n = &mut self.npcs[j];
-            (n.body, n.body_meter, n.noise, n.head) = (None, 0.0, false, 0.0);
+            (n.body, n.body_meter, n.head) = (None, 0.0, 0.0);
             self.set(j, SEEKING, GROUP_CALLED_BY_OFFICER, tick + GROUP_WAIT_TICKS);
         }
         let so = self.npcs[o].sprite;
