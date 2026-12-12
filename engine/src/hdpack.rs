@@ -268,10 +268,24 @@ impl HdPack {
 
 /// Decode an 8-bit RGB or RGBA PNG to packed RGB.
 pub fn read_png_rgb(path: &Path) -> Result<(u32, u32, Vec<u8>)> {
+    read_png(path, None)
+}
+
+/// [`read_png_rgb`] of an image that must be `size`: checked in the header, before the pixel buffer
+/// is allocated (a corrupted tile can claim 2³¹ rows).
+pub fn read_png_rgb_sized(path: &Path, size: (u32, u32)) -> Result<Vec<u8>> {
+    read_png(path, Some(size)).map(|r| r.2)
+}
+
+fn read_png(path: &Path, expected: Option<(u32, u32)>) -> Result<(u32, u32, Vec<u8>)> {
     let file = std::io::BufReader::new(std::fs::File::open(path).with_context(|| format!("opening {}", path.display()))?);
     let mut dec = png::Decoder::new(file);
     dec.set_transformations(png::Transformations::EXPAND | png::Transformations::STRIP_16);
     let mut reader = dec.read_info().with_context(|| format!("reading {}", path.display()))?;
+    let (iw, ih) = reader.info().size();
+    if let Some(want) = expected.filter(|&want| want != (iw, ih)) {
+        bail!("{}: {iw}x{ih}, expected {want:?}", path.display());
+    }
     let mut buf = vec![0; reader.output_buffer_size().context("png too large")?];
     let info = reader.next_frame(&mut buf).with_context(|| format!("decoding {}", path.display()))?;
     buf.truncate(info.buffer_size());
@@ -323,6 +337,24 @@ mod tests {
         assert_eq!(g[11].hd_size(), (256 * 2 + 4, 448 * 2 + 4));
         let area: u32 = g.iter().map(|t| t.w * t.h).sum();
         assert_eq!(area, 2304 * 3520);
+    }
+
+    /// Review R44: a corrupted tile header must not make the decoder allocate its claimed size.
+    #[test]
+    fn tile_of_the_wrong_size_is_refused_by_its_header() {
+        let p = std::env::temp_dir().join(format!("rh-hd-header-{}.png", std::process::id()));
+        write_png_rgb(&p, 4, 4, &[7; 48], png::Compression::Fast).unwrap();
+        assert_eq!(read_png_rgb_sized(&p, (4, 4)).unwrap().len(), 48);
+        let mut b = std::fs::read(&p).unwrap();
+        // IHDR height (offset 20) = 2^30, with the chunk CRC fixed.
+        b[20..24].copy_from_slice(&[0x40, 0, 0, 0]);
+        let mut crc = flate2::Crc::new();
+        crc.update(&b[12..29]);
+        b[29..33].copy_from_slice(&crc.sum().to_be_bytes());
+        std::fs::write(&p, b).unwrap();
+        let e = read_png_rgb_sized(&p, (4, 4)).unwrap_err();
+        std::fs::remove_file(&p).unwrap();
+        assert!(format!("{e:#}").contains("4x1073741824, expected"), "{e:#}");
     }
 
     #[test]

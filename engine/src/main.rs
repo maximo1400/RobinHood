@@ -1123,7 +1123,7 @@ impl<'tc, C> Session<'tc, C> {
     fn sync_hud(&mut self, sys: &TextSystem) {
         let tick = self.tick();
         self.sync_scene_campaign_money();
-        self.sel.heroes.retain(|&h| !self.scene.sprites[h].hidden);
+        self.sel.heroes.retain(|&h| self.scene.hero_in_play(h));
         let purse_ok = self.can_afford_purse();
         self.hud.purse_available = purse_ok;
         // The band's money (`"Money: £%i"`, `FUN_004c8140`): campaign counter 1 plus this mission's
@@ -2080,7 +2080,7 @@ impl<'tc, C> Session<'tc, C> {
     fn quick_command_valid(&self, c: &QuickCommand) -> bool {
         let sc = &self.scene;
         let hero = c.hero();
-        if hero >= sc.sprites.len() || sc.hero_down(hero) || sc.is_down(hero) || sc.sprites[hero].hidden {
+        if hero >= sc.sprites.len() || sc.hero_down(hero) || sc.is_down(hero) || !sc.hero_in_play(hero) {
             return false;
         }
         let visible = |i: usize| i < sc.sprites.len() && !sc.sprites[i].hidden;
@@ -2672,7 +2672,12 @@ fn run_game(args: &Args, gd: &Gd, bank: &SpriteBank) -> Result<()> {
                             {
                                 flow.absorb_script(rt, &s.scene);
                             }
-                            pending.push(flow.team_send());
+                            pending.push(match session.as_mut() {
+                                Some(s) if s.script.is_some() => {
+                                    flow.team_send_from_camp(s.script.as_mut().expect("checked"), &mut s.scene)
+                                }
+                                _ => flow.team_send(),
+                            });
                         }
                         None => {}
                     }

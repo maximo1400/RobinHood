@@ -340,21 +340,28 @@ fn is_bottom(stop: u8, door: Vec2, inner: Vec2) -> bool {
 
 /// Called once per tick before [`Mover::step`]: starts the transition of a link point the mover just
 /// reached, and keeps track of the shaft it is in.
-pub fn prepare(m: &mut Mover, nav: &NavMesh, table: &AnimTable) {
+///
+/// Returns false when a `hero` stands at a door locked since his path was planned: order 0x13
+/// (`FUN_00467a50`, calls at `0x4684ca` going in, `0x468475` coming out, `0x46852c` open doorways) asks
+/// the door again (`0x51abe0`) and fails there **[bin]**; the caller stops him.
+pub fn prepare(m: &mut Mover, nav: &NavMesh, table: &AnimTable, hero: bool) -> bool {
     if m.climb.transit.is_some() {
-        return;
+        return true;
     }
     m.climb.shaft = m.area.and_then(|a| shaft_of(nav, a));
     if m.climb.at_link.is_none() {
         top_reached(m, nav);
         skip_interior(m, nav);
     }
-    let Some(k) = m.climb.at_link.take() else { return };
+    let Some(k) = m.climb.at_link.take() else { return true };
     if k + 1 >= m.path.len() || m.next != k + 1 {
-        return;
+        return true;
     }
-    let Some(li) = m.path[k].link else { return };
-    let Some(link) = nav.links.get(li) else { return };
+    let Some(li) = m.path[k].link else { return true };
+    let Some(link) = nav.links.get(li) else { return true };
+    if hero && matches!(link.kind, LinkKind::Door | LinkKind::BuildingDoor) && !nav.is_door_open_for_pc(li) {
+        return false;
+    }
     let (p0, p1) = (m.path[k].pos, m.path[k + 1].pos);
     let (to_area, to_layer) = (m.path[k + 1].area, m.path[k + 1].layer);
     let from_a = m.path[k].area == link.a.area;
@@ -508,6 +515,7 @@ pub fn prepare(m: &mut Mover, nav: &NavMesh, table: &AnimTable) {
         }
     }
     m.climb.transit = Some(Transit { link: li, kind: link.kind, end_idx: k + 1, end: m.path[k + 1], phases: ph.into(), started: false, elapsed: 0, hang: None });
+    true
 }
 
 /// Inside a building a move is instant: `FUN_00467a50` case 0x14 skips path planning when the actor's
@@ -777,7 +785,7 @@ mod tests {
         assert!(m.follow(path, false, obj, &table));
         let mut out = Vec::new();
         for _ in 0..4000 {
-            prepare(&mut m, nav, &table);
+            prepare(&mut m, nav, &table, true);
             m.step(obj, &table);
             out.push(Tick {
                 anim: m.anim,

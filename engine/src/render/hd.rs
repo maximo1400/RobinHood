@@ -2,7 +2,7 @@
 //! the view, uploaded on the render thread, and drawn over the same backdrop rectangles as the
 //! original tiles. Tiles not loaded yet (or that failed) fall back to the original pixels.
 
-use crate::hdpack::{HD_BORDER, HD_SCALE, HdPack, read_png_rgb};
+use crate::hdpack::{HD_BORDER, HD_SCALE, HdPack, read_png_rgb_sized};
 use sdl3::pixels::PixelFormat;
 use sdl3::render::{FRect, ScaleMode, Texture, TextureCreator};
 use std::sync::mpsc::{Receiver, Sender, channel};
@@ -59,13 +59,11 @@ impl<'tc> HdBackdrop<'tc> {
             std::thread::spawn(move || {
                 loop {
                     let Ok(i) = rx.lock().map_err(|_| ()).and_then(|r| r.recv().map_err(|_| ())) else { break };
-                    let r = read_png_rgb(&paths[i]).and_then(|(w, h, rgb)| {
-                        if (w, h) != sizes[i] {
-                            anyhow::bail!("{}: {w}x{h}, expected {:?}", paths[i].display(), sizes[i]);
-                        }
+                    let r = read_png_rgb_sized(&paths[i], sizes[i]).map(|rgb| {
+                        let (w, h) = sizes[i];
                         // XRGB8888 little-endian: B, G, R, X.
                         let px = rgb.as_chunks::<3>().0.iter().flat_map(|p| [p[2], p[1], p[0], 255]).collect();
-                        Ok((w, h, px))
+                        (w, h, px)
                     });
                     if tx.send((i, r)).is_err() {
                         break;

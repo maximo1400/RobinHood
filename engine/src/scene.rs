@@ -390,6 +390,9 @@ pub struct Scene {
     pub effect_animations: bool,
     /// UI pick slack for the current camera zoom **[eng]** ([`Self::set_pick_zoom`]); not saved.
     pub pick_slack: PickSlack,
+    /// Sprites the script hides (removed, in a scripted building, carried, taken): refreshed by
+    /// `ScriptRuntime::apply`, not saved. Tells them from heroes inside a building.
+    pub script_absent: std::collections::BTreeSet<usize>,
     /// Campaign band money (`Campaign::money`, campaign value 1) carried into the mission when
     /// running inside a campaign, or `None` in standalone missions. Beggars test [`Self::band_money`].
     pub campaign_money: Option<i32>,
@@ -714,6 +717,7 @@ impl Scene {
             background_animations: true,
             effect_animations: true,
             pick_slack: PickSlack::default(),
+            script_absent: Default::default(),
             campaign_money: None,
             timeless: false,
         };
@@ -737,9 +741,21 @@ impl Scene {
             .filter(|&i| {
                 self.sprites[i].kind == SpriteKind::Hero
                     && self.sprites[i].motion.is_some()
-                    && !self.sprites[i].hidden
+                    && self.hero_in_play(i)
             })
             .collect()
+    }
+
+    /// Sprite `i` is hidden only because it walked into a building (`climb.inside`), not because the
+    /// script took it out of the game or somebody carries it.
+    pub fn inside_building(&self, i: usize) -> bool {
+        self.sprites.get(i).and_then(|s| s.motion.as_deref()).is_some_and(|m| m.climb.inside) && !self.script_absent.contains(&i)
+    }
+
+    /// Hero `i` can be commanded: visible, or inside a building. In Game.exe a PC in a house stays in
+    /// the PC list (only its area changes), so it keeps its portrait and its selection.
+    pub fn hero_in_play(&self, i: usize) -> bool {
+        self.sprites.get(i).is_some_and(|s| !s.hidden) || self.inside_building(i)
     }
 
     /// Whether sprite `i` is a TOTO (`RHPC` level element) player character rather than a SCOT
@@ -751,7 +767,7 @@ impl Scene {
         self.actor_of_sprite(i).is_some_and(|a| a.kind == ActorKind::Pc)
     }
 
-    /// The visible SCOT start heroes: the deployed band members, the only heroes the campaign's
+    /// The SCOT start heroes in play ([`Self::hero_in_play`]): the deployed band members, the only heroes the campaign's
     /// band↔hero pairing applies to (review R36 H1).
     pub fn campaign_heroes(&self) -> Vec<usize> {
         self.heroes().into_iter().filter(|&h| !self.is_toto_pc(h)).collect()
@@ -1071,7 +1087,12 @@ impl Scene {
             let table = AnimTable::new(obj);
             m.ticks = tick.saturating_sub(1);
             if let Some(nav) = self.nav.as_ref() {
-                crate::climb::prepare(m, nav, &table);
+                let hero = self.actions.heroes.contains_key(&i);
+                if !crate::climb::prepare(m, nav, &table, hero) {
+                    m.stop(obj, &table);
+                    sync_motion(s);
+                    continue;
+                }
             }
             match shield_walkers.get(&i) {
                 // Walking with the shield up (`crate::actions::shield`, case 305 of 0x496510).

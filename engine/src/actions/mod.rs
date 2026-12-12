@@ -1848,6 +1848,11 @@ impl Scene {
             }
             return Ok(());
         }
+        // The bow click `FUN_004df070` returns at once when the shooter's area has bit 13 (a
+        // building) [bin].
+        if order == Order::Shoot && self.inside_building(h) {
+            return Err("inside a building");
+        }
         let n = self.actions.npcs.get(&target).ok_or("not a character")?;
         if n.carried_by.is_some() {
             return Err("being carried");
@@ -2430,6 +2435,9 @@ impl Scene {
         if hero.arrows() == 0 {
             return Err("no arrows");
         }
+        if self.inside_building(h) {
+            return Err("inside a building"); // as `can_order` [bin]
+        }
         if !self.target_in_bow_range(h, target) {
             return Err("out of range");
         }
@@ -2662,7 +2670,7 @@ impl Scene {
                 hero.next_strike = start + pick_off + 1;
                 let max_reach = prof.as_ref().map_or(PUNCH_REACH, |p| p.reach(slot).1);
                 stand(&mut steps);
-                if dist > max_reach {
+                if dist > max_reach || self.inside_building(h) {
                     steps.push_back(Step::Approach {
                         target,
                         reach: max_reach * 0.8,
@@ -4582,7 +4590,8 @@ impl Scene {
                     if let Effect::Shoot(target) = effect
                         && !self.is_shootable_target(target)
                     {
-                        if !self.target_in_bow_range(h, target) {
+                        // On the way through a building: keep walking (no shot from inside, below).
+                        if !self.target_in_bow_range(h, target) || (moving && self.inside_building(h)) {
                             let reach = self.shoot_walk_reach(h, target);
                             if !self.approach(h, target, reach, moving) {
                                 return;
@@ -4795,7 +4804,8 @@ impl Scene {
             .map_or((false, hp), |m| (m.climb.transit.is_some(), m.plan_from().1));
         let d = ground_dist(hp, tp);
         let d_plan = ground_dist(plan_pos, tp);
-        if d <= reach && (!in_transit || d_plan <= reach) {
+        // Not through the wall of a house: from inside a building the hero walks out first.
+        if d <= reach && (!in_transit || d_plan <= reach) && !self.inside_building(h) {
             return true;
         }
         let tpi = (tp.0.round() as i32, tp.1.round() as i32);

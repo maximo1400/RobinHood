@@ -169,6 +169,9 @@ pub struct GameFlow {
     pub camp_notice: Option<String>,
     /// First visible portrait row of the team screen's scrolling grid **[eng]**.
     pub team_scroll: usize,
+    /// Band indices of the merry men the last "Send" swapped for coats of arms
+    /// ([`Self::team_send_from_camp`] takes them).
+    sent_men: Vec<usize>,
 }
 
 /// Longest the epilogue runs when its script never locks the user (5 minutes of game time).
@@ -206,6 +209,7 @@ impl GameFlow {
             report_unread: false,
             camp_notice: None,
             team_scroll: 0,
+            sent_men: Vec::new(),
         }
     }
 
@@ -642,6 +646,35 @@ impl GameFlow {
         self.state = State::CampaignMap;
     }
 
+    /// [`Self::team_send`] with the camp running behind the screen: merry men swapped for coats of
+    /// arms left the band (`FUN_00455a70`), so their characters leave the camp too. Otherwise the
+    /// camp's heroes would no longer pair with the band ([`Campaign::hq_member_for_hero`]) and a man
+    /// who stays would be taken for one who left **[eng]**.
+    pub fn team_send_from_camp(&mut self, rt: &mut ScriptRuntime, scene: &mut Scene) -> Command {
+        let mut used = Vec::new();
+        let mut pairs = Vec::new();
+        if let Some(c) = self.campaign.as_ref().filter(|c| c.sending_men) {
+            for h in scene.campaign_heroes() {
+                let Some(p) = crate::campaign::pc_index(&scene.sprites[h].label) else { continue };
+                let Some(b) = c.hq_member_for_hero(p, &used) else { continue };
+                used.push(b);
+                pairs.push((h, b));
+            }
+        }
+        self.sent_men.clear();
+        let cmd = self.team_send();
+        let sent = std::mem::take(&mut self.sent_men);
+        for (h, _) in pairs.into_iter().filter(|(_, b)| sent.contains(b)) {
+            if let Some(e) = rt.host.world.entities.iter_mut().find(|e| e.sprite == Some(h)) {
+                e.removed = true;
+            }
+        }
+        if !sent.is_empty() {
+            rt.apply(scene);
+        }
+        cmd
+    }
+
     /// Team screen: "Send the selected characters on a mission".
     pub fn team_send(&mut self) -> Command {
         if self.state != State::TeamSelect {
@@ -650,6 +683,7 @@ impl GameFlow {
         // Converting merry men into coats of arms (`FUN_005145b0`): back to the map.
         if let Some(c) = self.campaign.as_mut().filter(|c| c.sending_men) {
             let r = c.send_men();
+            self.sent_men = r.members;
             c.map_message = Some(format!(
                 "{} Coat(s) of Arms won; {} Merry Men captured, {} killed.",
                 r.coats,
@@ -817,6 +851,7 @@ impl GameFlow {
         if let Some(c) = self.campaign.as_mut() {
             for (_, b) in shared {
                 c.band[b].health = 100;
+                c.band[b].state = crate::campaign::MemberState::Ready;
                 self.campaign_dirty = true;
             }
         }
@@ -862,6 +897,8 @@ impl GameFlow {
         h.hq.chosen = l.chosen;
         h.hq.hq_method = l.hq_method;
         h.hq.required = l.required;
+        h.hq.required_skills = l.required_skills;
+        h.hq.profile_skills = l.profile_skills;
         if !c.team.is_empty() || h.hq.team.is_empty() {
             h.hq.team = l.team;
         }
@@ -911,6 +948,25 @@ impl GameFlow {
         // #166 from the deployment zone, e.g. a hero pushed out of it by SendAway) must not
         // replace it (playtest: Robin left the team on "Send") **[eng]**.
         let screen_team = (self.state == State::TeamSelect && link.in_hq).then(|| c.team.clone());
+        if !link.in_hq {
+            // Before `absorb`: a captured merry man leaves the band there, and the pairing of every
+            // later hero of his profile would shift onto the wrong member.
+            let inv: Vec<(String, u8, [u16; 3])> = scene
+                .campaign_heroes()
+                .into_iter()
+                .filter_map(|h| {
+                    let hero = scene.actions.heroes.get(&h)?;
+                    Some((scene.sprites[h].label.clone(), hero.health.clamp(0, 100) as u8, hero.ammo))
+                })
+                .collect();
+            c.absorb_hero_inventory(&inv);
+            let exp: Vec<(String, crate::actions::stats::Experience)> = scene
+                .campaign_heroes()
+                .into_iter()
+                .filter_map(|h| Some((scene.sprites[h].label.clone(), *scene.actions.experience.get(&h)?)))
+                .collect();
+            c.absorb_hero_experience(&exp);
+        }
         let created = c.absorb(&link, &rt.host.campaign, money, &heroes);
         if let Some(team) = screen_team {
             c.team = team;
@@ -966,22 +1022,6 @@ impl GameFlow {
                 .filter_map(|h| Some((scene.sprites[h].label.clone(), scene.actions.heroes.get(&h)?.ammo)))
                 .collect();
             c.absorb_hero_ammo(&ammo);
-        } else {
-            let inv: Vec<(String, u8, [u16; 3])> = scene
-                .campaign_heroes()
-                .into_iter()
-                .filter_map(|h| {
-                    let hero = scene.actions.heroes.get(&h)?;
-                    Some((scene.sprites[h].label.clone(), hero.health.clamp(0, 100) as u8, hero.ammo))
-                })
-                .collect();
-            c.absorb_hero_inventory(&inv);
-            let exp: Vec<(String, crate::actions::stats::Experience)> = scene
-                .campaign_heroes()
-                .into_iter()
-                .filter_map(|h| Some((scene.sprites[h].label.clone(), *scene.actions.experience.get(&h)?)))
-                .collect();
-            c.absorb_hero_experience(&exp);
         }
         c.survivors = survivors;
         // Coats of arms won in the level: `WinBlazon` #178 adds the bonus' `+0xae` value to campaign
@@ -4829,6 +4869,94 @@ mod tests {
         let bytes = w.into_bytes();
         let mut r = crate::save::codec::BinReader::new(&bytes);
         assert_eq!(crate::script::host::VictoryGate::restore(&mut r).unwrap(), g);
+    }
+
+    /// Review R44: a captured merry man leaves the band at the end of the mission; his comrade of the
+    /// same profile must still get his own wounds, arrows and experience, and a member who set out
+    /// wounded and was healed on the way comes back ready.
+    #[test]
+    fn mission_end_state_survives_a_captured_comrade_of_the_same_profile() {
+        let Some(gd) = crate::gamedata::test_game_data() else { return };
+        let mut c = Campaign::load(&gd, 1).unwrap();
+        c.band = vec![c.new_member(0), c.new_member(7), c.new_member(7), c.new_member(7)];
+        c.band[0].health = 40;
+        c.band[0].state = crate::campaign::MemberState::Wounded;
+        c.band[3].exp = [77, 77]; // stays in Sherwood
+        c.team = vec![0, 1, 2];
+        let team = c.team_rhs();
+        let (stem, mut scene) = ["H07_Not_MK", "H02_Not_EC", "H03_Der_MK", "H05_Lin_EC", "H09_Not_VL", "H12_Not_MP"]
+            .into_iter()
+            .map(|m| (m, Scene::load_with_team(&gd, m, Some(&team)).unwrap()))
+            .find(|(_, s)| s.campaign_heroes().len() == 3)
+            .expect("a mission with three starts");
+        let mut f = GameFlow::new(Some(c));
+        f.in_campaign = true;
+        f.save_sidecars = false;
+        f.mission = Some(stem.into());
+        let mut rt = ScriptRuntime::load(&gd, &scene).unwrap().unwrap();
+        f.link_script(&mut rt);
+        f.apply_campaign_to_scene(&mut scene);
+        let robin = scene.campaign_heroes().into_iter().find(|&h| scene.sprites[h].label.starts_with("Robin")).unwrap();
+        let men: Vec<usize> = scene.campaign_heroes().into_iter().filter(|&h| h != robin).collect();
+        rt.host.world.entities.iter_mut().find(|e| e.sprite == Some(men[0])).unwrap().tied = true;
+        for (h, health, level) in [(robin, 100, 9), (men[0], 10, 11), (men[1], 70, 22)] {
+            scene.actions.heroes.get_mut(&h).unwrap().health = health;
+            scene.actions.experience.get_mut(&h).unwrap().level = [level, 0];
+        }
+        f.absorb_script(&mut rt, &scene);
+        let c = f.campaign.as_ref().unwrap();
+        let got: Vec<_> = c.band.iter().map(|m| (m.profile, m.health, m.exp[0], m.state)).collect();
+        use crate::campaign::MemberState::{Ready, Wounded};
+        assert_eq!(got, [(0, 100, 9, Ready), (7, 70, 22, Wounded), (7, 100, 77, Ready)]);
+        assert_eq!(c.lost.len(), 1);
+        assert_eq!(c.lost[0].exp[0], 11);
+    }
+
+    /// Review R44: merry men swapped for coats of arms leave the camp as well, so the ones who stay
+    /// keep their own arrows; the jobs listed in the report follow the shifted band indices; and the
+    /// camp script's team check (#170) knows the chosen mission's required actions.
+    #[test]
+    fn swapped_merry_men_leave_the_camp_and_the_others_keep_their_place() {
+        let Some(gd) = crate::gamedata::test_game_data() else { return };
+        let mut c = Campaign::load(&gd, 1).unwrap();
+        c.random_appearance = false;
+        c.done.extend(["HA", "SA", "EZ", "HB", "SB", "HC", "SC", "HD", "HE", "SD", "HF"].map(String::from));
+        c.level = Some(3);
+        c.refresh();
+        let s = c.active_strategic().expect("a defence at level 3");
+        c.missions[s].strategy.men_per_coat = 1;
+        c.band = vec![c.new_member(0), c.new_member(7), c.new_member(7), c.new_member(8)];
+        c.band[1].ammo = Some([1, 1, 1]);
+        c.band[2].ammo = Some([2, 2, 2]);
+        c.auto_assigned = vec![(1, crate::campaign::ProductionKind::Arrows), (3, crate::campaign::ProductionKind::Herbs)];
+        let mut f = GameFlow::new(Some(c));
+        f.in_campaign = true;
+        f.save_sidecars = false;
+        f.mission = Some(HQ_FILE.into());
+        let team = f.team_for_load(HQ_FILE).unwrap();
+        let mut scene = Scene::load_with_team(&gd, HQ_FILE, Some(&team)).unwrap();
+        let mut rt = ScriptRuntime::load(&gd, &scene).unwrap().unwrap();
+        f.link_script(&mut rt);
+        f.apply_campaign_to_scene(&mut scene);
+        assert_eq!(scene.campaign_heroes().len(), 4);
+        assert!(f.campaign.as_mut().unwrap().begin_send_men(s));
+        f.state = State::TeamSelect;
+        f.campaign.as_mut().unwrap().team = vec![1];
+        f.team_send_from_camp(&mut rt, &mut scene);
+        assert_eq!(f.campaign.as_ref().unwrap().band.len(), 3);
+        assert_eq!(scene.campaign_heroes().len(), 3, "he left the camp");
+        assert_eq!(f.campaign.as_ref().unwrap().auto_assigned, [(2, crate::campaign::ProductionKind::Herbs)]);
+
+        let c = f.campaign.as_mut().unwrap();
+        let mut m = c.missions[0].clone();
+        (m.id, m.required_skills) = ("ZZ".into(), vec![23]);
+        c.missions.push(m);
+        c.chosen = Some("ZZ".into());
+        f.relink_hq(&mut rt);
+        assert_eq!(rt.host.hq.required_skills, [23]);
+
+        f.absorb_script(&mut rt, &scene);
+        assert_eq!(f.campaign.as_ref().unwrap().band[1].ammo, Some([2, 2, 2]), "the one who stayed keeps his arrows");
     }
 
     /// Round 44 playtest: "the team screen only shows Robin and Merry Men" while the camp showed

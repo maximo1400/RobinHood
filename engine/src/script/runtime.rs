@@ -1571,7 +1571,13 @@ impl ScriptRuntime {
             // A character inside a building interior (`crate::climb`, `climb.inside`) stays hidden:
             // Game.exe gives it no visibility while its area is a building (bit 13, `FUN_00489680`).
             let inside = scene.sprites[si].motion.as_deref().is_some_and(|m| m.climb.inside);
-            scene.sprites[si].hidden = !e.present() || carried || picked || inside;
+            let absent = !e.present() || carried || picked;
+            scene.sprites[si].hidden = absent || inside;
+            if absent {
+                scene.script_absent.insert(si);
+            } else {
+                scene.script_absent.remove(&si);
+            }
             scene.set_blipped(si, e.blipped);
             let sp = &mut scene.sprites[si];
             if !e.scripted || e.moving.is_some_and(|m| m.delegated) {

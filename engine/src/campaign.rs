@@ -1001,6 +1001,8 @@ pub struct SendReport {
     /// Members captured (to the lost list) and killed, by profile.
     pub captured: Vec<u32>,
     pub killed: Vec<u32>,
+    /// Band indices (before the swap) of the men who left.
+    pub members: Vec<usize>,
 }
 
 impl Campaign {
@@ -1751,10 +1753,9 @@ impl Campaign {
     pub fn absorb_joined_pc(&mut self, b: usize, health: u8, ammo: [u16; 3], exp: Option<crate::actions::stats::Experience>) {
         let Some(m) = self.band.get_mut(b) else { return };
         m.ammo = Some(ammo);
-        m.health = health.min(100);
-        if m.health < 100 {
-            m.state = MemberState::Wounded;
-        }
+        // Dead or dying: 50, as `Self::absorb` does for the deployed heroes.
+        m.health = if health == 0 { 50 } else { health.min(100) };
+        m.state = if m.health < 100 { MemberState::Wounded } else { MemberState::Ready };
         if let Some(e) = exp {
             m.set_experience(e);
         }
@@ -1981,6 +1982,7 @@ impl Campaign {
         men.dedup();
         let coats = (i32::try_from(men.len()).unwrap_or(0) / per).min(self.open_coats(idx)).max(0);
         men.truncate(usize::try_from(coats * per).unwrap_or(0));
+        report.members = men.clone();
         for b in men {
             let m = self.remove_band_member(b);
             if self.rng.next() % 200 < u32::from(m.health) {
@@ -2145,7 +2147,7 @@ impl Campaign {
         }
     }
 
-    /// Remove band member `b`, keeping `team` and `production[*].workers` indices valid.
+    /// Remove band member `b`, keeping `team`, `production[*].workers` and `auto_assigned` indices valid.
     fn remove_band_member(&mut self, b: usize) -> Member {
         let m = self.band.remove(b);
         self.team.retain(|&x| x != b);
@@ -2160,6 +2162,12 @@ impl Campaign {
                 if *w > b {
                     *w -= 1;
                 }
+            }
+        }
+        self.auto_assigned.retain(|&(x, _)| x != b);
+        for (x, _) in &mut self.auto_assigned {
+            if *x > b {
+                *x -= 1;
             }
         }
         m
@@ -2380,6 +2388,8 @@ impl Campaign {
     }
 
     /// Record live hero health and carried slot charges back onto `self.band` at mission end.
+    /// Before [`Self::absorb`]: it sets the downed members to 50 and removes the captured ones, after
+    /// which heroes and members no longer pair up.
     pub fn absorb_hero_inventory(&mut self, inv: &[(String, u8, [u16; 3])]) {
         let mut used = Vec::new();
         for (rhs, health, ammo) in inv {
@@ -2389,12 +2399,9 @@ impl Campaign {
             {
                 let m = &mut self.band[b];
                 m.ammo = Some(*ammo);
-                if m.state != MemberState::Wounded {
-                    m.health = (*health).min(100);
-                    if m.health < 100 {
-                        m.state = MemberState::Wounded;
-                    }
-                }
+                // Also for a member who set out wounded: healed or hurt again on the mission.
+                m.health = (*health).min(100);
+                m.state = if m.health < 100 { MemberState::Wounded } else { MemberState::Ready };
             }
         }
     }

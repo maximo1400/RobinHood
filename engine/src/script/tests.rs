@@ -2492,6 +2492,8 @@ fn building_interior_stays_hidden_under_the_script_runtime() {
         rt.popup_auto_close = Some(5);
         rt.start(&scene);
         rt.apply(&mut scene);
+        // The scripts lock doors on their first tick (H03).
+        run_ticks(&mut scene, &mut rt, 1..2);
         let robin = *scene.heroes().iter().find(|&&h| scene.sprites[h].label.starts_with("RobinHood")).unwrap();
         // The building door closest to Robin that he can reach.
         let nav = scene.nav.as_ref().unwrap();
@@ -2509,7 +2511,7 @@ fn building_interior_stays_hidden_under_the_script_runtime() {
         let inside = nav.links[li].b;
         assert_eq!(scene.order_move_into(&[robin], inside.area, inside.pos, true), 1, "{mission}");
         let (mut inside_ticks, mut visible) = (0, 0);
-        for t in 1..3000u64 {
+        for t in 2..3000u64 {
             crate::script::runtime::step_scene(&mut scene, Some(&mut rt), t);
             rt.tick(&mut scene);
             rt.apply(&mut scene);
@@ -2529,7 +2531,82 @@ fn building_interior_stays_hidden_under_the_script_runtime() {
         assert!(want.is_some());
         let e = rt.host.world.entities.iter().find(|e| e.sprite == Some(robin)).unwrap();
         assert_eq!(e.area_building, want, "{mission}: IsActorInBuilding");
+        // Review R44: he is still one of the player's heroes (portrait, selection, end tally)...
+        assert!(scene.heroes().contains(&robin) && scene.hero_in_play(robin), "{mission}: Robin lost in the house");
+        // ... but does not act through the wall: the bow is refused (`FUN_004df070`, area bit 13), and
+        // a sword order on an enemy standing right at the wall first takes him out of the house.
+        let v = (0..scene.sprites.len())
+            .find(|&v| scene.is_hostile_npc(v) && !scene.sprites[v].hidden && scene.can_order(robin, crate::actions::Order::Sword, v).is_ok())
+            .expect("an enemy");
+        assert_eq!(scene.can_order(robin, crate::actions::Order::Shoot, v), Err("inside a building"));
+        let out = scene.nav.as_ref().unwrap().links[li].a;
+        let out_layer = scene.nav.as_ref().unwrap().areas[out.area].layer;
+        // (At the door when the wall is too far from any walk area to stand there.)
+        let wall = (inside.pos.0 + 8.0, inside.pos.1);
+        let at = if scene.nav.as_ref().unwrap().resolve(wall, Some(out_layer), 32).is_some() { wall } else { out.pos };
+        let m = scene.sprites[v].motion.as_deref_mut().unwrap();
+        (m.pos, m.area, m.layer) = (at, Some(out.area), out_layer);
+        (m.path, m.next) = (Vec::new(), 0);
+        scene.ai.enabled = false;
+        scene.order_action(robin, crate::actions::Order::Sword, v).unwrap();
+        let hp = scene.actions.npcs[&v].health;
+        let mut came_out = false;
+        for t in 3000..3400u64 {
+            scene.step(t);
+            if !scene.sprites[robin].motion.as_deref().unwrap().climb.inside {
+                came_out = true;
+                break;
+            }
+            let anim = scene.sprites[robin].anim;
+            assert!(!(59..=75).contains(&anim), "{mission}: sword blow {anim} from inside the house");
+            assert_eq!(scene.actions.npcs[&v].health, hp, "{mission}: hit through the wall");
+        }
+        assert!(came_out, "{mission}: Robin walks out to fight");
     }
+}
+
+/// Review R44: a door locked while a hero is on his way to it stops him there, going in and coming out
+/// (order 0x13 asks `0x51abe0` again at the crossing). He used to walk through the locked door.
+#[test]
+fn a_door_locked_on_the_way_stops_the_hero() {
+    let Some(gd) = test_game_data() else { return };
+    let mut scene = Scene::load(&gd, "H02_Not_EC").unwrap();
+    scene.ai.enabled = false;
+    let robin = *scene.heroes().iter().find(|&&h| scene.sprites[h].label.starts_with("RobinHood")).unwrap();
+    let (fa, from) = { let m = scene.sprites[robin].motion.as_deref().unwrap(); (m.area.unwrap(), m.pos) };
+    let nav = scene.nav.as_ref().unwrap();
+    let d = |li: &usize| (nav.links[*li].a.pos.0 - from.0).hypot(nav.links[*li].a.pos.1 - from.1);
+    // A house with a single door, so that there is no way round.
+    let li = (0..nav.links.len())
+        .filter(|&li| nav.links[li].kind == crate::nav::LinkKind::BuildingDoor && nav.is_door_open_for_pc(li))
+        .filter(|&li| nav.areas[nav.links[li].b.area].links.len() == 1)
+        .filter(|&li| nav.find_path_caps(fa, from, nav.links[li].b.area, nav.links[li].b.pos, crate::nav::Caps::NPC).is_some())
+        .min_by(|x, y| d(x).total_cmp(&d(y)))
+        .expect("a reachable single-door house");
+    let (out, inside) = (nav.links[li].a, nav.links[li].b);
+    let lock = |scene: &mut Scene, on: bool| scene.nav.as_mut().unwrap().links[li].door_flags[0] = on;
+    let mut t = 0u64;
+    let mut walk = |scene: &mut Scene| {
+        for _ in 0..1500 {
+            t += 1;
+            scene.step(t);
+        }
+        let m = scene.sprites[robin].motion.as_deref().unwrap();
+        assert!(!m.is_moving(), "still walking at {:?}", m.pos);
+        m.climb.inside
+    };
+    assert_eq!(scene.order_move_into(&[robin], inside.area, inside.pos, true), 1);
+    lock(&mut scene, true);
+    assert!(!walk(&mut scene), "went in through the locked door");
+    lock(&mut scene, false);
+    assert_eq!(scene.order_move_into(&[robin], inside.area, inside.pos, true), 1);
+    assert!(walk(&mut scene), "the open door lets him in");
+    assert_eq!(scene.order_move_into(&[robin], out.area, out.pos, true), 1);
+    lock(&mut scene, true);
+    assert!(walk(&mut scene), "came out through the locked door");
+    lock(&mut scene, false);
+    assert_eq!(scene.order_move_into(&[robin], out.area, out.pos, true), 1);
+    assert!(!walk(&mut scene), "the open door lets him out");
 }
 
 /// Playtest "an NPC to train melee combat": `sherwood.scb` `MakeRandomSwordTraining` (Hourglass,
