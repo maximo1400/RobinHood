@@ -4140,7 +4140,8 @@ mod tests {
         let si = scene.world.bonuses.bonuses[b_idx].sprite.unwrap();
         let frame = scene.sprites[si].placement_at(0).unwrap();
         let (fw, fh) = scene.frame_sizes[frame.bank_frame as usize];
-        let p = (frame.x as f32 + fw as f32 * 0.5, frame.y as f32 + fh as f32 * 0.5);
+        // Emb01 bonus 0 has a transparent centre. Aim at the item below it.
+        let p = (frame.x as f32 + fw as f32 * 0.5, frame.y as f32 + fh as f32 * 0.75);
         assert_eq!(scene.bonus_at_tick(p, 0), Some(b_idx));
 
         // No hero selected: falls through to default cursor (Game.exe 0x4a7851).

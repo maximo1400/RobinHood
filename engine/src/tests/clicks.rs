@@ -613,16 +613,21 @@ impl Mouse<'_> {
         let sc = &s.scene;
         let nav = sc.nav.as_ref().ok_or("no nav")?;
         let mut samples = vec![];
-        let centre = |sprite: Option<usize>| {
-            let sp = &sc.sprites[sprite?];
+        let sample = |sprite: Option<usize>| {
+            let i = sprite?;
+            let sp = &sc.sprites[i];
             let (x, y, w, h) = rhviewer::scene::sprite_rect_at(sp, &sc.frame_sizes, s.tick())?;
-            (!sp.hidden).then_some((x + w / 2., y + h / 2.))
+            // A floating icon can have a transparent centre (Emb01 bonus 0).
+            [(0.5, 0.5), (0.5, 0.75), (0.5, 0.25), (0.25, 0.5), (0.75, 0.5)]
+                .into_iter()
+                .map(|(u, v)| (x + w * u, y + h * v))
+                .find(|&p| ink(sc, i, p, s.tick()))
         };
         match name {
             "scroll" => {
                 for x in &sc.world.scrolls.scrolls {
                     if !x.collected
-                        && let Some(p) = centre(x.sprite)
+                        && let Some(p) = sample(x.sprite)
                     {
                         samples.push((p, Cursor::Interact, QuickCommand::Collect { hero, scroll: x.index }))
                     }
@@ -632,7 +637,7 @@ impl Mouse<'_> {
                 for x in &sc.world.bonuses.bonuses {
                     if sc.can_collect_bonus(hero, x.index)
                         && !sc.world.bonuses.is_trophy(x.index)
-                        && let Some(p) = centre(x.sprite)
+                        && let Some(p) = sample(x.sprite)
                     {
                         samples.push((p, Cursor::Interact, QuickCommand::Bonus { hero, bonus: x.index }))
                     }
@@ -640,7 +645,7 @@ impl Mouse<'_> {
             }
             "object" => {
                 for x in &sc.world.targets.targets {
-                    if let (Some(kind), Some(p)) = (sc.target_interact_kind(hero, x.index), centre(x.sprite)) {
+                    if let (Some(kind), Some(p)) = (sc.target_interact_kind(hero, x.index), sample(x.sprite)) {
                         samples.push((p, game::target_cursor(kind), QuickCommand::Interact { hero, target: x.index }))
                     }
                 }
@@ -721,7 +726,7 @@ impl Mouse<'_> {
                 return Ok(());
             }
         }
-        Err("no exposed active centre")
+        Err("no exposed sample")
     }
 }
 

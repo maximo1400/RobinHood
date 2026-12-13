@@ -471,7 +471,12 @@ mod tests {
             frame.x as f32 + w as f32 / 2.0,
             frame.y as f32 + h as f32 / 2.0,
         );
-        assert_eq!(s.bonus_at_tick(centre, 0), Some(0));
+        // The centre of Emb01's first bonus is in the gap between the two
+        // drawn parts of the frame. Check both the hole and the item below it.
+        assert_eq!(s.bank.as_ref().unwrap().pixel(frame.bank_frame, i32::from(w / 2), i32::from(h / 2)), Some(crate::formats::KEY_TRANSPARENT));
+        assert_eq!(s.bonus_at_tick(centre, 0), None);
+        let item = (centre.0, centre.1 + h as f32 / 4.0);
+        assert_eq!(s.bonus_at_tick(item, 0), Some(0));
 
         let hero = s.heroes()[0];
         assert!(s.order_collect_bonus(hero, 0));
@@ -488,7 +493,7 @@ mod tests {
         assert!(collected, "hero never collected Emb01 bonus 0");
         assert!(s.world.bonuses.bonuses[0].collected);
         assert!(s.sprites[sprite].hidden);
-        assert_eq!(s.bonus_at(centre), None);
+        assert_eq!(s.bonus_at(item), None);
     }
 
     /// `FUN_004ba030`: a scroll starts revealed (status 1, drawn) only when its SKRO flag byte is
