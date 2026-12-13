@@ -18,7 +18,7 @@
 use anyhow::Result;
 use rhviewer::actions::{Hit, NpcState, Order, ids};
 use rhviewer::actions::items::dir_offset;
-use rhviewer::ai::{AiEvent, Role, main_state, sub};
+use rhviewer::ai::{AiEvent, Role, main_state, patrol, sub};
 use rhviewer::anim::AnimTable;
 use rhviewer::gamedata::GameData;
 use rhviewer::nav::{Caps, LinkKind, NavMesh, Vec2};
@@ -183,6 +183,7 @@ struct MissionHunt {
     warmup_tick: u64,
     guards_total: usize,
     guards_checked: usize,
+    patrols_checked: usize,
     links_checked: usize,
     pickups_checked: usize,
     issues: Vec<String>,
@@ -774,6 +775,15 @@ fn hunt_mission(gd: &GameData, mission: &str) -> MissionHunt {
                             if saw_hero {
                                 // Let him finish turning to his resumed facing / route for 10 ticks.
                                 for _ in 0..10 {
+                                    t += 1;
+                                    step_one(&mut scene, &mut script, t);
+                                }
+                                // If a posted guard (e.g. patrol man whose chief is hidden above) is
+                                // walking back to his home post, let him arrive and face post first.
+                                for _ in 0..200 {
+                                    if !(scene.ai.npcs[i].sub == sub::GOTOROUTE && scene.ai.npcs[i].posted) {
+                                        break;
+                                    }
                                     t += 1;
                                     step_one(&mut scene, &mut script, t);
                                 }
@@ -1418,6 +1428,266 @@ fn hunt_mission(gd: &GameData, mission: &str) -> MissionHunt {
         }
     }
 
+    // ----------------------------------------------------------------
+    // 8) PATROLS: alarm + reform, chief removed (calm), chief killed (alarmed)
+    // ----------------------------------------------------------------
+    let _ = snap.restore(&mut scene, script.as_mut());
+    let patrol_chiefs: Vec<usize> = (0..scene.ai.npcs.len())
+        .filter(|&c| {
+            let n = &scene.ai.npcs[c];
+            let cs = n.sprite;
+            n.role == Role::Guard
+                && !n.squad.is_empty()
+                && !scene.sprites[cs].hidden
+                && !scene.npc_disabled(cs)
+                && scene.sprites[cs].motion.as_deref().is_some_and(|m| !m.climb.inside)
+        })
+        .collect();
+
+    let hide_heroes_and_friendlies = |scene: &mut Scene, script: &mut Option<ScriptRuntime>| {
+        for &hh in &scene.heroes() {
+            scene.sprites[hh].hidden = true;
+            scene.ai.set_invisible(hh, true);
+            if let Some(rt) = script.as_mut()
+                && let Some(e) = rt.host.world.entity_of_sprite(hh)
+            {
+                rt.host.world.entities[e].invisible = true;
+                rt.host.world.entities[e].active = false;
+            }
+        }
+        for other in &scene.ai.npcs {
+            if other.role == Role::Friendly {
+                let os = other.sprite;
+                scene.sprites[os].hidden = true;
+                if let Some(rt) = script.as_mut()
+                    && let Some(e) = rt.host.world.entity_of_sprite(os)
+                {
+                    rt.host.world.entities[e].active = false;
+                }
+            }
+        }
+    };
+
+    let man_standing = |scene: &Scene, j: usize| -> bool {
+        let n = &scene.ai.npcs[j];
+        let sj = n.sprite;
+        !scene.sprites[sj].hidden
+            && !scene.npc_disabled(sj)
+            && !n.locked
+            && n.sub != sub::SCRIPT_DRIVEN
+    };
+
+    let man_at_route_or_post = |scene: &Scene, j: usize| -> bool {
+        let n = &scene.ai.npcs[j];
+        if n.main != main_state::DEFAULT {
+            return false;
+        }
+        if n.path.is_some() && !n.posted {
+            matches!(n.sub, sub::ENROUTE | sub::ONPOST | sub::ONPOST_LOOKING_SIDEWARDS | sub::GOTOROUTE)
+        } else {
+            n.sub == sub::ONPOST && dist(scene.feet_of(n.sprite), n.home.0) <= 24.0
+        }
+    };
+
+    let man_in_formation_or_duty = |scene: &Scene, c: usize, j: usize| -> bool {
+        let n = &scene.ai.npcs[j];
+        if n.main != main_state::DEFAULT {
+            return false;
+        }
+        if scene.ai.patrol_men(c).contains(&j)
+            && matches!(n.sub, patrol::ENROUTE | patrol::WAITING | patrol::RUNNING)
+        {
+            return true;
+        }
+        man_at_route_or_post(scene, j)
+    };
+
+    for &c in &patrol_chiefs {
+        let _ = snap.restore(&mut scene, script.as_mut());
+        let squad: Vec<usize> = scene.ai.npcs[c]
+            .squad
+            .iter()
+            .copied()
+            .filter(|&j| man_standing(&scene, j))
+            .collect();
+        if squad.is_empty() {
+            continue;
+        }
+        rep.patrols_checked += 1;
+        let ctag = guard_tag(&scene, script.as_ref(), c);
+
+        // 8a) Alarm patrol, hide heroes -> every standing man returns to formation, route or post.
+        {
+            let _ = snap.restore(&mut scene, script.as_mut());
+            hide_heroes_and_friendlies(&mut scene, &mut script);
+            let trigger = squad[0];
+            let ts = scene.ai.npcs[trigger].sprite;
+            let (at, z) = (scene.feet_of(ts), scene.ai.point3(&scene, ts)[2]);
+            scene.actions.stimuli.noises.push(rhviewer::actions::Noise {
+                pos: at,
+                z,
+                radius: 30.0,
+                source: usize::MAX,
+                game_type: rhviewer::actions::noise_type::FOOTSTEPS,
+            });
+            let mut t = tick;
+            let mut settled = false;
+            for _ in 0..4500 {
+                t += 1;
+                step_one(&mut scene, &mut script, t);
+                let chief_ok = !man_standing(&scene, c) || scene.ai.npcs[c].main == main_state::DEFAULT;
+                let men_ok = squad
+                    .iter()
+                    .all(|&j| !man_standing(&scene, j) || man_in_formation_or_duty(&scene, c, j));
+                if chief_ok && men_ok {
+                    settled = true;
+                    break;
+                }
+            }
+            if !settled {
+                let bad: Vec<String> = squad
+                    .iter()
+                    .copied()
+                    .filter(|&j| man_standing(&scene, j) && !man_in_formation_or_duty(&scene, c, j))
+                    .map(|j| {
+                        let n = &scene.ai.npcs[j];
+                        format!(
+                            "npc[{j}](main={} sub={:#x} in_men={} d_home={:.0} d_chief={:.0})",
+                            n.main,
+                            n.sub,
+                            scene.ai.patrol_men(c).contains(&j),
+                            dist(scene.feet_of(n.sprite), n.home.0),
+                            dist(scene.feet_of(n.sprite), scene.feet_of(scene.ai.npcs[c].sprite))
+                        )
+                    })
+                    .collect();
+                rep.issue(
+                    "patrol_alarm_reform",
+                    format!(
+                        "{ctag} did not reform in 4500t: chief(main={} sub={:#x}) bad=[{}]",
+                        scene.ai.npcs[c].main,
+                        scene.ai.npcs[c].sub,
+                        bad.join(", ")
+                    ),
+                );
+            }
+        }
+
+        // 8b) Remove chief while in formation -> every standing man returns to route or post.
+        {
+            let _ = snap.restore(&mut scene, script.as_mut());
+            hide_heroes_and_friendlies(&mut scene, &mut script);
+            let cs = scene.ai.npcs[c].sprite;
+            scene.sprites[cs].hidden = true;
+            if let Some(rt) = script.as_mut()
+                && let Some(e) = rt.host.world.entity_of_sprite(cs)
+            {
+                rt.host.world.entities[e].active = false;
+            }
+            let mut t = tick;
+            let mut settled = false;
+            for _ in 0..4500 {
+                t += 1;
+                step_one(&mut scene, &mut script, t);
+                let men_ok = squad
+                    .iter()
+                    .all(|&j| !man_standing(&scene, j) || man_at_route_or_post(&scene, j));
+                if men_ok {
+                    settled = true;
+                    break;
+                }
+            }
+            if !settled {
+                let bad: Vec<String> = squad
+                    .iter()
+                    .copied()
+                    .filter(|&j| man_standing(&scene, j) && !man_at_route_or_post(&scene, j))
+                    .map(|j| {
+                        let n = &scene.ai.npcs[j];
+                        format!(
+                            "npc[{j}](main={} sub={:#x} path={:?} posted={} d_home={:.0})",
+                            n.main,
+                            n.sub,
+                            n.path,
+                            n.posted,
+                            dist(scene.feet_of(n.sprite), n.home.0),
+                        )
+                    })
+                    .collect();
+                rep.issue(
+                    "patrol_chief_removed",
+                    format!("{ctag} men did not return to route/post in 4500t after chief removed: [{}]", bad.join(", ")),
+                );
+            }
+        }
+
+        // 8c) Alarm patrol, kill chief (body left on ground, unrelated guards hidden so city-wide
+        //     corpse chains don't re-alarm) -> every standing man returns to route or post.
+        {
+            let _ = snap.restore(&mut scene, script.as_mut());
+            hide_heroes_and_friendlies(&mut scene, &mut script);
+            for j in 0..scene.ai.npcs.len() {
+                if j != c && !squad.contains(&j) && scene.ai.npcs[j].role == Role::Guard {
+                    let os = scene.ai.npcs[j].sprite;
+                    scene.sprites[os].hidden = true;
+                    if let Some(rt) = script.as_mut()
+                        && let Some(e) = rt.host.world.entity_of_sprite(os)
+                    {
+                        rt.host.world.entities[e].active = false;
+                    }
+                }
+            }
+            let cs = scene.ai.npcs[c].sprite;
+            let trigger = squad[0];
+            let ts = scene.ai.npcs[trigger].sprite;
+            let (at, z) = (scene.feet_of(ts), scene.ai.point3(&scene, ts)[2]);
+            scene.actions.stimuli.noises.push(rhviewer::actions::Noise {
+                pos: at,
+                z,
+                radius: 30.0,
+                source: usize::MAX,
+                game_type: rhviewer::actions::noise_type::FOOTSTEPS,
+            });
+            let mut t = tick + 1;
+            step_one(&mut scene, &mut script, t);
+            scene.on_npc_hit(cs, None, Hit { health: 1000, ko: 0 });
+            let mut settled = false;
+            for _ in 0..9000 {
+                t += 1;
+                step_one(&mut scene, &mut script, t);
+                let men_ok = squad
+                    .iter()
+                    .all(|&j| !man_standing(&scene, j) || man_at_route_or_post(&scene, j));
+                if men_ok {
+                    settled = true;
+                    break;
+                }
+            }
+            if !settled {
+                let bad: Vec<String> = squad
+                    .iter()
+                    .copied()
+                    .filter(|&j| man_standing(&scene, j) && !man_at_route_or_post(&scene, j))
+                    .map(|j| {
+                        let n = &scene.ai.npcs[j];
+                        format!(
+                            "npc[{j}](main={} sub={:#x} path={:?} posted={} d_home={:.0})",
+                            n.main,
+                            n.sub,
+                            n.path,
+                            n.posted,
+                            dist(scene.feet_of(n.sprite), n.home.0),
+                        )
+                    })
+                    .collect();
+                rep.issue(
+                    "patrol_chief_killed",
+                    format!("{ctag} men did not return to route/post in 9000t after chief killed: [{}]", bad.join(", ")),
+                );
+            }
+        }
+    }
+
     rep
 }
 
@@ -1449,10 +1719,11 @@ pub fn run_hunt(data_dir: &Path, missions: &[String], verbose: bool) -> Result<u
                     let m_t0 = Instant::now();
                     let rep = hunt_mission(&gd, &m);
                     eprintln!(
-                        "  done {:<18} {:.1}s (g={} l={} p={} issues={})",
+                        "  done {:<18} {:.1}s (g={} pat={} l={} p={} issues={})",
                         rep.mission,
                         m_t0.elapsed().as_secs_f32(),
                         rep.guards_checked,
+                        rep.patrols_checked,
                         rep.links_checked,
                         rep.pickups_checked,
                         rep.issues.len()
@@ -1467,6 +1738,7 @@ pub fn run_hunt(data_dir: &Path, missions: &[String], verbose: bool) -> Result<u
     reports.sort_by(|a, b| a.mission.cmp(&b.mission));
 
     let mut total_guards = 0usize;
+    let mut total_patrols = 0usize;
     let mut total_links = 0usize;
     let mut total_pickups = 0usize;
     let mut total_issues = 0usize;
@@ -1475,6 +1747,7 @@ pub fn run_hunt(data_dir: &Path, missions: &[String], verbose: bool) -> Result<u
 
     for rep in &reports {
         total_guards += rep.guards_checked;
+        total_patrols += rep.patrols_checked;
         total_links += rep.links_checked;
         total_pickups += rep.pickups_checked;
         total_issues += rep.issues.len();
@@ -1488,8 +1761,8 @@ pub fn run_hunt(data_dir: &Path, missions: &[String], verbose: bool) -> Result<u
         }
         let status = if rep.issues.is_empty() { "OK" } else { "ISSUE" };
         println!(
-            "[{status}] {} (t={}, guards={}, links={}, pickups={}, issues={})",
-            rep.mission, rep.warmup_tick, rep.guards_checked, rep.links_checked, rep.pickups_checked, rep.issues.len()
+            "[{status}] {} (t={}, guards={}, patrols={}, links={}, pickups={}, issues={})",
+            rep.mission, rep.warmup_tick, rep.guards_checked, rep.patrols_checked, rep.links_checked, rep.pickups_checked, rep.issues.len()
         );
         for iss in &rep.issues {
             println!("  ISSUE: {iss}");
@@ -1502,10 +1775,11 @@ pub fn run_hunt(data_dir: &Path, missions: &[String], verbose: bool) -> Result<u
     }
 
     println!(
-        "\nHunt finished in {:.1}s: {} missions, {} guards, {} links, {} pickups, {} issues",
+        "\nHunt finished in {:.1}s: {} missions, {} guards, {} patrols, {} links, {} pickups, {} issues",
         t0.elapsed().as_secs_f32(),
         reports.len(),
         total_guards,
+        total_patrols,
         total_links,
         total_pickups,
         total_issues
