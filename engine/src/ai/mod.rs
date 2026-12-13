@@ -2598,10 +2598,10 @@ impl Ai {
             }
             sub::MENACING_PC_IN_COMA => {
                 let t = self.npcs[i].target;
-                if timed_out || t.is_some_and(|h| !scene.hero_down(h)) {
+                if timed_out || t.is_some_and(|h| scene.sprites[h].hidden || !scene.hero_down(h)) {
                     let n = &mut self.npcs[i];
                     (n.target, n.contact) = (None, false);
-                    if let Some(h) = t.filter(|&h| !scene.hero_down(h)) {
+                    if let Some(h) = t.filter(|&h| !scene.sprites[h].hidden && !scene.hero_down(h) && self.visibility(scene, i, h) > 0.0) {
                         self.on_view(scene, i, h, tick);
                     } else {
                         self.resume(scene, i);

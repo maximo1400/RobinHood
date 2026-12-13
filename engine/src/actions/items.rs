@@ -1345,7 +1345,12 @@ impl Scene {
     pub fn can_collect_bonus(&self, h: usize, bonus: usize) -> bool {
         let Some(b) = self.world.bonuses.bonuses.get(bonus) else { return false };
         let Some(hero) = self.actions.heroes.get(&h) else { return false };
-        if b.collected || hero.down() || hero.netted.is_some() || self.sprites.get(h).is_none_or(|s| s.hidden) {
+        if b.collected
+            || b.sprite.is_some_and(|si| self.sprites.get(si).is_some_and(|s| s.hidden))
+            || hero.down()
+            || hero.netted.is_some()
+            || self.sprites.get(h).is_none_or(|s| s.hidden)
+        {
             return false;
         }
         match crate::world::bonus_effect(b.kind, b.value) {

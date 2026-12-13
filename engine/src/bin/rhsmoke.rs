@@ -12,6 +12,9 @@
 //! team and script, linked to the campaign and run for `--ticks` ticks (default 100); the epilogue runs
 //! until its sequences end.
 
+#[path = "support/hunt.rs"]
+mod hunt;
+
 use anyhow::{Context, Result, bail};
 use rhviewer::actions::Order;
 use rhviewer::campaign::{Campaign, pc_index};
@@ -149,6 +152,7 @@ struct Args {
     no_script: bool,
     verbose: bool,
     campaign: bool,
+    hunt: bool,
     no_load: bool,
     ticks_set: bool,
 }
@@ -162,6 +166,7 @@ fn parse_args() -> Result<Args> {
         no_script: false,
         verbose: false,
         campaign: false,
+        hunt: false,
         no_load: false,
         ticks_set: false,
     };
@@ -192,6 +197,7 @@ fn parse_args() -> Result<Args> {
                 a.ticks_set = true;
             }
             "--campaign" => a.campaign = true,
+            "--hunt" => a.hunt = true,
             "--no-load" => a.no_load = true,
             "--no-script" => a.no_script = true,
             "-v" | "--verbose" => a.verbose = true,
@@ -1176,6 +1182,14 @@ fn main() -> Result<()> {
         LAST_PANIC.with(|c| *c.borrow_mut() = loc);
         let _ = &prev_hook;
     }));
+
+    if args.hunt {
+        let issues = hunt::run_hunt(&args.data, &missions, args.verbose)?;
+        if issues > 0 {
+            std::process::exit(1);
+        }
+        return Ok(());
+    }
 
     let mut total_runs = 0usize;
     let mut failed_runs = 0usize;

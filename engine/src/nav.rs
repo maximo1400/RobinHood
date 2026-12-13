@@ -1051,24 +1051,44 @@ impl NavMesh {
     /// (or too close to a wall) the nearest free point within `radius` px is used.
     pub fn resolve(&self, p: Vec2, prefer_layer: Option<u16>, radius: i32) -> Option<(usize, Vec2)> {
         if let Some(a) = self.locate(p, prefer_layer)
+            && prefer_layer.is_none_or(|l| self.areas[a].layer == l)
             && let Some(q) = self.areas[a].nearest_free(p, self.half, radius)
         {
             return Some((a, q));
         }
         let r = radius as f32;
-        let mut best: Option<(f32, usize, Vec2)> = None;
-        for (i, a) in self.areas.iter().enumerate() {
-            if a.interior || p.0 < a.bbox.0 - r || p.0 > a.bbox.2 + r || p.1 < a.bbox.1 - r || p.1 > a.bbox.3 + r {
-                continue;
-            }
-            if let Some(q) = a.nearest_free(p, self.half, radius) {
-                let d = dist(p, q) - a.layer as f32 * 0.01;
-                if best.is_none_or(|b| d < b.0) {
-                    best = Some((d, i, q));
+        let find_in = |only_layer: Option<u16>| -> Option<(usize, Vec2)> {
+            let mut best: Option<(f32, usize, Vec2)> = None;
+            for (i, a) in self.areas.iter().enumerate() {
+                if a.interior
+                    || only_layer.is_some_and(|l| a.layer != l)
+                    || p.0 < a.bbox.0 - r
+                    || p.0 > a.bbox.2 + r
+                    || p.1 < a.bbox.1 - r
+                    || p.1 > a.bbox.3 + r
+                {
+                    continue;
+                }
+                if let Some(q) = a.nearest_free(p, self.half, radius) {
+                    let d = dist(p, q) - a.layer as f32 * 0.01;
+                    if best.is_none_or(|b| d < b.0) {
+                        best = Some((d, i, q));
+                    }
                 }
             }
+            best.map(|(_, a, q)| (a, q))
+        };
+        if let Some(pl) = prefer_layer {
+            if let Some(hit) = find_in(Some(pl)) {
+                return Some(hit);
+            }
+            if let Some(a) = self.locate(p, None)
+                && let Some(q) = self.areas[a].nearest_free(p, self.half, radius)
+            {
+                return Some((a, q));
+            }
         }
-        best.map(|(_, a, q)| (a, q))
+        find_in(None)
     }
 
     /// Area for an actor/hero start: stored flat index if it contains the point, else [`locate`](Self::locate).
