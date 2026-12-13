@@ -35,7 +35,32 @@ fn ink(sc: &Scene, i: usize, p: Point, tick: u64) -> bool {
         .as_ref()
         .unwrap()
         .pixel(pl.bank_frame, p.0.floor() as i32 - pl.x, p.1.floor() as i32 - pl.y);
-    !sc.sprites[i].hidden && !matches!(colour, None | Some(KEY_TRANSPARENT | KEY_TRANSPARENT_ALT | KEY_SHADOW))
+    // A fog-of-war marker uses the shadow tint for its body [bin].
+    !sc.sprites[i].hidden
+        && match colour {
+            None | Some(KEY_TRANSPARENT | KEY_TRANSPARENT_ALT) => false,
+            Some(KEY_SHADOW) => sc.is_blipped(i),
+            Some(_) => true,
+        }
+}
+
+// Use a lying animation from this character's own bank. Save both the
+// sprite and its visibility marker so the next case sees the original level.
+fn lie_down(sc: &mut Scene, i: usize) -> Option<(rhviewer::scene::Sprite, bool)> {
+    use rhviewer::actions::ids::{KO_LIE, KO_LIE_BOW, KO_LIE_SWORD};
+    let sp = &sc.sprites[i];
+    let obj = sp.object();
+    let table = rhviewer::anim::AnimTable::new(obj);
+    let (anim, group) = [KO_LIE, KO_LIE_SWORD, KO_LIE_BOW]
+        .into_iter()
+        .find_map(|a| Some((a, table.group(obj, a, 0)?)))?;
+    let saved = (sp.clone(), sc.is_blipped(i));
+    sc.set_blipped(i, false);
+    let sp = &mut sc.sprites[i];
+    sp.walk = None;
+    sp.anim = anim;
+    sp.group = group;
+    Some(saved)
 }
 
 struct Mouse<'a> {
@@ -403,9 +428,13 @@ impl Mouse<'_> {
         ids.sort_unstable();
         for target in ids {
             let old = s.scene.actions.npcs[&target].state;
-            if down {
+            let pose = if down {
+                let Some(saved) = lie_down(&mut s.scene, target) else { continue };
                 s.scene.actions.npcs.get_mut(&target).unwrap().state = NpcState::KnockedOut { until: 500 };
-            }
+                Some(saved)
+            } else {
+                None
+            };
             let order = s.scene.npc_context_order(hero, target, false);
             let point = self.body(s, target, down);
             let valid = order.is_ok_and(|o| s.scene.can_order(hero, o, target).is_ok());
@@ -423,6 +452,10 @@ impl Mouse<'_> {
                 );
             }
             s.scene.actions.npcs.get_mut(&target).unwrap().state = old;
+            if let Some((sprite, blip)) = pose {
+                s.scene.sprites[target] = sprite;
+                s.scene.set_blipped(target, blip);
+            }
             if point.is_some() && valid {
                 return Ok(());
             }
@@ -432,6 +465,7 @@ impl Mouse<'_> {
 
     fn teammate<C>(&mut self, s: &mut Session<C>, hero: usize) -> Result<(), &'static str> {
         let target = s.scene.heroes().into_iter().find(|&i| i != hero).ok_or("solo")?;
+        let (sprite, blip) = lie_down(&mut s.scene, target).ok_or("no teammate knockout pose")?;
         let old = s.scene.actions.heroes[&target].state;
         s.scene.actions.heroes.get_mut(&target).unwrap().state = Some(NpcState::KnockedOut { until: 500 });
         let p = self.body(s, target, true);
@@ -450,6 +484,8 @@ impl Mouse<'_> {
             );
         }
         s.scene.actions.heroes.get_mut(&target).unwrap().state = old;
+        s.scene.sprites[target] = sprite;
+        s.scene.set_blipped(target, blip);
         if !valid {
             return Err("cannot revive");
         }
