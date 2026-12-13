@@ -327,7 +327,15 @@ impl DecodedSave {
         read_scene(&mut r, scene)?;
         let has_script = r.bool()?;
         match (has_script, script) {
-            (true, Some(rt)) => read_script(&mut r, rt)?,
+            (true, Some(rt)) => {
+                read_script(&mut r, rt)?;
+                // The scene's copy of who is revealed decides what the first step's guards see.
+                for e in &rt.host.world.entities {
+                    if let Some(si) = e.sprite {
+                        scene.set_blipped(si, e.blipped);
+                    }
+                }
+            }
             (true, None) => bail!("save has script VM state, but ScriptRuntime was not loaded"),
             (false, Some(_)) => {}
             (false, None) => {}

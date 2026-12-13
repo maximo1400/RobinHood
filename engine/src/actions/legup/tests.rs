@@ -337,6 +337,7 @@ fn low_ceiling_refuses_the_mount() {
     let p = x.s.ai.point3(&x.s, john);
     let ground = vec![(p[0] - 20.0, p[1] - 20.0), (p[0] + 20.0, p[1] - 20.0), (p[0] + 20.0, p[1] + 20.0), (p[0] - 20.0, p[1] + 20.0)];
     let ceiling = Prism {
+        screen: ground.iter().map(|&(x, y)| (x, y - p[2] - 200.0)).collect(),
         ground,
         bottom: Plane { p: 0.0, q: 0.0, r: p[2] + 70.0 },
         top: Plane { p: 0.0, q: 0.0, r: p[2] + 200.0 },

@@ -371,6 +371,8 @@ mod tests {
         // (campaign money, mission purse, payable)
         for (campaign, purse, payable) in [(None, 0, false), (Some(0), 0, false), (Some(30), 0, false), (Some(100), 0, true), (None, 60, true), (Some(20), 40, true)] {
             let mut scene = Scene::load(&gd, "H01_Lin_VL").unwrap();
+            // Four guards see Robin on the way and scare the beggar off; not the matter here.
+            scene.ai.perception = false;
             let mut rt = ScriptRuntime::load(&gd, &scene).unwrap().expect("H01 script");
             rt.popup_auto_close = Some(5);
             rt.start(&scene);

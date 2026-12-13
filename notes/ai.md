@@ -144,10 +144,8 @@ Seeing a human, `FUN_00489680` **[C]**:
   vtables, not the primary ones. Engine: `TARGET_HEIGHT` 45 / `TARGET_CROUCHED` 25 (were 30 / 18
   **[inf]**); lying targets are not scored by this path in the engine. For a lying body
   `FUN_00478e50` gives the head's screen point lifted by z + 5 on both y and z.
-- `sight_area` is set on 1,337 characters, all of WOAW obstacles with flag b0 = 1 **[D]**. The engine
-  does not keep the BOYZ header field (`formats/actors.rs` drops it). Walk area → prism comes from
-  the hero starts (`SCOT c`). Other areas on layers above 0 use the tallest prism whose top face
-  covers the area's centre **[I]**.
+- `sight_area` is set on 1,337 characters, all of WOAW obstacles with flag b0 = 1 **[D]**. How
+  the engine finds it for moving people: "Round 53" below.
 
 ## Hearing
 
@@ -1221,3 +1219,50 @@ have the animations **[data]**.
 - It goes through the normal event entry (script filter, AI lock), so a man held by a script walks on.
 - **Engine**: `Ai::on_event_stop`. **[eng]**: any main state from ATTACKING on ignores it; the script filter is not asked and a
   locked man drops it even when his lock queues events.
+
+## Round 53: ground heights, bodies, archers, search spots (playtest part B)
+
+### The ground under a person (`FUN_0057d800`) **[bin]**
+
+- The WOAW header has the walk area (`+0x15c`) and layer (`+0x15a`) of the people standing on the obstacle
+  (`SightObstacle::area`). A person stands on the obstacle of his area whose top face, as drawn on the screen,
+  holds his map point; of several, the one with the highest maximum z. With none he is at z 0.
+- The rule gives the `sight_area` in the level files for 3405 of 3408 placed people **[data]**. Exceptions: targets
+  H10 9, S02 0, S03 1.
+- This replaces the guess "one prism per area, none on layer 0". Courtyards on layer 0 can be high: S02's is at
+  z 50. Between points of patrol routes on layer 0, the old heights blocked 45 % (H10), 25 % (H01) and 8 % (S02)
+  of the lines that are free.
+- Engine: `Ai::{prism_under, lift_in, eye_point}`, `Ai::area_prism` (area → obstacles), `Prism::screen`. Somebody a
+  script placed without an area gets the one at his point (`Ai::ground_area`) **[eng]**.
+
+### Revealing grey shadows (`FUN_004a0a30`) **[bin]**
+
+- Range × 1.3 on Easy and × 0.7 on Hard; the eyes of both sides follow the posture.
+- A soldier who is still a shadow does not notice heroes outdoors (`FUN_00488f60` case 0). Bodies, noises and
+  arrows reach him. Engine: only while the mission script runs (`Ai::reveals`), which does the revealing **[eng]**.
+  Loading a save restores who is revealed before the first step.
+- Open: an allied soldier who sees a shadow also reveals it (`FUN_00488b80` case 0); not in the engine.
+
+### Bodies **[bin]**
+
+- Knock-out (`0x48d990`) and death (`0x48b510`) both set `+0x4ee` when a hero did it. The victim's next tick
+  (`FUN_0048a980`, dead men included) puts him on the body list of every NPC (`FUN_0048c4d0`). Nothing treats
+  DEAD apart. A man killed after his knock-out is listed again, so he is noticed again (`Ai::forget_body`).
+- A man shot by his own side (`+0x748`) is noticed only from more than 700 px away. Game.exe does not list bodies
+  nobody of the heroes felled; the engine's guards do notice them **[eng]**.
+- A lying body is looked at 2 px above the ground.
+
+### Archers out of sight (`FUN_004303e0`, `FUN_00430020`) **[bin]**
+
+- He collects the enemies in range all round him. With none in range he watches (`(4, 0xb3)`) for 50 ticks without
+  a step closer. With none in sight he searches from the last place (`FUN_0043a220(last, 300, 0x102)`), running.
+  On a shooting path or bent over a parapet he stays. Engine: `Ai::archer_lost_sight`.
+
+### Why a wall guard runs to the bridge outside **[bin]**
+
+- `FUN_0043a220` sorts the search spots by `dx² + dy² + 100·|Δlayer|`. The way there is not looked at, only
+  whether there is one. In S02 spot 2 (589, 1574) is 450 px from the gate wall in a straight line and 2340 px on
+  foot. It enters the route once the near spots were visited in the last 200 s (15 of 20 second searches, 0 of 20
+  first ones).
+- Open: `Δlayer` and the "same layer" test of the preferred direction use the layer of the searched place
+  (`param_5`); the engine uses the guard's own layer.

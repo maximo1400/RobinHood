@@ -69,6 +69,7 @@ impl Cart {
         self.base_obstacles
             .iter()
             .map(|o| SightObstacle {
+                area: None,
                 points: o
                     .points
                     .iter()

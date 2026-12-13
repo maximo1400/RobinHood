@@ -503,13 +503,17 @@ pub struct Ai {
     pub enabled: bool,
     /// Perception on (sight, hearing, meters); off = patrols only.
     pub perception: bool,
+    /// The mission script runs, so grey silhouettes get revealed (`update_hero_sight_unblips`). Without
+    /// it nobody would ever be, and silhouettes see heroes like everyone else **[eng]**. Not saved: set
+    /// on every step.
+    pub reveals: bool,
     pub npcs: Vec<Npc>,
     pub rails: Vec<Vec<RailPoint>>,
     /// Level `RHSeekPoint`s merged from `HIRN/HOLE` (`0x6c06f4`, `0x418390`, `0x522070`) [C].
     pub seek_points: Vec<SeekPoint>,
     pub prisms: Vec<Prism>,
-    /// Walk area → WOAW projection obstacle the characters on it stand on (`sight_area`).
-    pub area_prism: HashMap<usize, usize>,
+    /// Walk area → the WOAW projection obstacles its ground is made of; see [`Ai::prism_under`].
+    pub area_prism: HashMap<usize, Vec<usize>>,
     pub materials: Materials,
     pub range: f32,
     pub forest: bool,
@@ -723,6 +727,7 @@ impl Default for Ai {
         Ai {
             enabled: false,
             perception: false,
+            reveals: false,
             npcs: Vec::new(),
             rails: Vec::new(),
             seek_points: Vec::new(),
@@ -783,6 +788,7 @@ impl Ai {
         let mut ai = Ai {
             enabled: true,
             perception: true,
+            reveals: false,
             rails: rail::read_rails(rhm).unwrap_or_default(),
             seek_points: build_seek_points(&scene.mission.seek_points),
             prisms: scene.level.obstacles.iter().map(Prism::new).collect(),
@@ -793,7 +799,7 @@ impl Ai {
             rng: scene.mission_name.bytes().fold(0x1234_5678u32, |h, b| h.rotate_left(5) ^ b as u32) | 1,
             ..Ai::default()
         };
-        ai.area_prism = area_prisms(scene, &ai.prisms);
+        ai.area_prism = area_prisms(scene);
         // Bind actors to sprites like `script::world::World::from_scene` (BOYZ chunk order, same position).
         let mut used = vec![false; scene.sprites.len()];
         let mut borg_npc: HashMap<usize, usize> = HashMap::new();
@@ -975,6 +981,14 @@ impl Ai {
         self.sprite_npc.get(&sprite).is_some_and(|&i| self.npcs[i].locked)
     }
 
+    /// A body killed where it lay is news again: `FUN_0048c4d0` puts it back on everybody's list, like
+    /// a fresh knock-out. A patrol whose last shared event was this body still passes it by [bin].
+    pub fn forget_body(&mut self, sprite: usize) {
+        for n in &mut self.npcs {
+            n.known.retain(|&k| k != sprite);
+        }
+    }
+
     /// Forget `sprite` from every NPC's `known` list (used when a pooled prop is consumed/recycled
     /// or when a netted/knocked-out comrade is freed/woken).
     pub fn forget_known(&mut self, sprite: usize) {
@@ -1022,13 +1036,45 @@ impl Ai {
     pub fn point3(&self, scene: &Scene, si: usize) -> [f32; 3] {
         let s = &scene.sprites[si];
         let (pos, area) = match s.motion.as_deref() {
-            Some(m) => (m.pos, m.area),
+            Some(m) => (m.pos, Self::ground_area(scene, m)),
             None => ((s.pos.0 as f32, s.pos.1 as f32), None),
         };
-        match area.and_then(|a| self.area_prism.get(&a)) {
-            Some(&p) => self.prisms[p].lift(pos),
-            None => [pos.0, pos.1, 0.0],
-        }
+        self.lift_in(area, pos)
+    }
+
+    /// Walk area `m` stands on; looked up when a script put him there without one.
+    pub fn ground_area(scene: &Scene, m: &crate::orders::Mover) -> Option<usize> {
+        m.area.or_else(|| scene.nav.as_ref()?.locate(m.pos, Some(m.layer)))
+    }
+
+    /// The projection obstacle someone of walk area `area` stands on at map point `p`
+    /// (`sprite+0xec`, `FUN_0057d800`): of the area's obstacles whose top face covers the point, the
+    /// highest; `None` = the plain ground at z 0 [bin]. The level files' own `sight_area` of 3405 of
+    /// the 3408 placed people follows it [data].
+    pub fn prism_under(&self, area: Option<usize>, p: Vec2) -> Option<usize> {
+        let on = |k: &usize| self.prisms.get(*k).is_some_and(|o| perception::point_in_poly(p, &o.screen));
+        let over = self.area_prism.get(&area?)?.iter().copied().filter(on);
+        over.max_by(|&a, &b| self.prisms[a].zmax.total_cmp(&self.prisms[b].zmax))
+    }
+
+    /// 3D point of map point `p` on the ground of walk area `area` (`FUN_0055f290`).
+    pub fn lift_in(&self, area: Option<usize>, p: Vec2) -> [f32; 3] {
+        self.prism_under(area, p).map_or([p.0, p.1, 0.0], |k| self.prisms[k].lift(p))
+    }
+
+    /// Eye point of character `si` by posture (`FUN_00478c20`) [bin].
+    pub fn eye_point(&self, scene: &Scene, si: usize) -> [f32; 3] {
+        let f = self.point3(scene, si);
+        let h = if scene.is_down(si) {
+            perception::EYE_LYING
+        } else if scene.crouched(si) {
+            TARGET_CROUCHED
+        } else if scene.actions.npcs.get(&si).is_some_and(|n| n.rider) {
+            EYE_RIDER
+        } else {
+            EYE_STANDING
+        };
+        [f[0], f[1], f[2] + h]
     }
 
     /// The current view of NPC `i` (`FUN_00486fa0` cone update: mode-8 wasp regrowth `0x487192`,
@@ -1113,7 +1159,7 @@ impl Ai {
                 }
             }
         }
-        let tz = if crouched { TARGET_CROUCHED } else { TARGET_HEIGHT };
+        let tz = if scene.is_down(h) { perception::TARGET_LYING } else if crouched { TARGET_CROUCHED } else { TARGET_HEIGHT };
         let filter_patches = self.prisms.len() == scene.level.obstacles.len();
         let cart_prisms: Vec<Prism> = if scene.world.carts.carts.is_empty() {
             Vec::new()
@@ -1124,15 +1170,14 @@ impl Ai {
         let target = [t[0], t[1], t[2] + tz];
         // `FUN_0048db80`: the reach on the target's plane, longer at night when the cone covers a
         // visible lamp. The score below still divides by the plain range `+0x6cc` [bin].
-        let plane = sp.motion.as_deref().and_then(|m| m.area).and_then(|a| self.area_prism.get(&a)).map(|&p| &self.prisms[p]);
+        let plane = sp.motion.as_deref().and_then(|m| self.prism_under(Self::ground_area(scene, m), m.pos)).map(|p| &self.prisms[p]);
         let eye_height = plane.map_or(v.eye[2], |p| p.height_above_top(v.eye));
         let mut reach = perception::plane_reach(v.range, eye_height);
         if matches!(scene.mission.mode, 2 | 4) && reach > 0.0 && reach < RANGE_DAY {
             let layer = plane.and(sp.motion.as_deref()).map_or(0, |m| m.layer);
             let probes = perception::light_probes(&v, reach, |x, y| plane.map_or(0.0, |p| p.top.at(x, y)));
             let lit = |c: (f32, f32)| {
-                let prism = scene.nav.as_ref().and_then(|n| n.locate(c, Some(layer))).and_then(|a| self.area_prism.get(&a));
-                let mut at = prism.map_or([c.0, c.1, 0.0], |&p| self.prisms[p].lift(c));
+                let mut at = self.lift_in(scene.nav.as_ref().and_then(|n| n.locate(c, Some(layer))), c);
                 at[2] += 0.1;
                 perception::line_of_sight_if(&self.prisms, enabled, &cart_prisms, v.eye, at)
             };
@@ -1327,7 +1372,10 @@ impl Ai {
             let mut input = 0.0;
             let mut best: Option<(f32, usize)> = None;
             let observer = self.npcs[i].sprite;
-            for &h in heroes {
+            // `FUN_00488f60` case 0: a man the player has not made out yet (`+8`, the grey silhouette)
+            // does not see heroes either, unless he is indoors (`FUN_00485e60`) [bin].
+            let unknown = self.reveals && scene.is_blipped(observer) && self.outdoors(scene, i);
+            for &h in heroes.iter().filter(|_| !unknown) {
                 if self.invisible.contains(&h) || perception::disguise_hides(scene, observer, h) {
                     continue;
                 }
@@ -3138,6 +3186,16 @@ impl Ai {
         if self.npcs[i].ranged && self.npcs[i].lost > 0 && !scene.sprites[h].hidden && !scene.is_down(h) && self.hold_bent(scene, i) {
             return;
         }
+        if self.npcs[i].ranged
+            && self.npcs[i].lost > 0
+            && self.npcs[i].sub != sub::SWORDFIGHT
+            && !scene.sprites[h].hidden
+            && !scene.is_down(h)
+            && dist(me, hp) > archery::MELEE_MAX
+        {
+            self.archer_lost_sight(scene, i, h, tick);
+            return;
+        }
         if self.npcs[i].lost >= 75 || scene.sprites[h].hidden || (at_last && self.npcs[i].lost >= 12) {
             // Lost: search level `RHSeekPoint`s around where the hero was last seen (`FUN_0043a220`).
             // `FUN_0042c9c0` / `FUN_004303e0`: a lost hero is searched for in the way he faced
@@ -4702,32 +4760,17 @@ pub fn dist(a: Vec2, b: Vec2) -> f32 {
     ((a.0 - b.0).powi(2) + ((a.1 - b.1) * Y_STRETCH).powi(2)).sqrt()
 }
 
-/// Walk area → projection obstacle. Heroes carry it (`SCOT c`); for the other areas **[inf]**:
-/// areas on a layer above 0 stand on the tallest obstacle whose top face covers their centre.
-fn area_prisms(scene: &Scene, prisms: &[Prism]) -> HashMap<usize, usize> {
-    let mut out = HashMap::new();
+/// Walk area → the projection obstacles that name it (`FUN_005a3810`: `+0x15c`, kept in the area's
+/// list `+0xac`) [bin].
+fn area_prisms(scene: &Scene) -> HashMap<usize, Vec<usize>> {
+    let mut out: HashMap<usize, Vec<usize>> = HashMap::new();
     let Some(nav) = scene.nav.as_ref() else { return out };
-    for h in &scene.mission.heroes {
-        if h.c >= 0
-            && (h.c as usize) < prisms.len()
-            && let Some(a) = nav.area_of((h.x as f32, h.y as f32), h.area as i16 as i32, h.layer)
+    for (k, o) in scene.level.obstacles.iter().enumerate() {
+        if o.flags & crate::formats::level::WOAW_PROJECTION != 0
+            && let Some((flat, _)) = o.area
+            && let Some(Some(a)) = nav.flat.get(usize::from(flat))
         {
-            out.insert(a, h.c as usize);
-        }
-    }
-    for (ai, a) in nav.areas.iter().enumerate() {
-        if a.layer == 0 || out.contains_key(&ai) || a.outline.is_empty() {
-            continue;
-        }
-        let n = a.outline.len() as f32;
-        let c = a.outline.iter().fold((0.0, 0.0), |s, p| (s.0 + p.0 / n, s.1 + p.1 / n));
-        let best = prisms
-            .iter()
-            .enumerate()
-            .filter(|(_, p)| p.zmax > 8.0 && perception::point_in_poly(c, &p.top_screen()))
-            .max_by(|x, y| x.1.zmax.total_cmp(&y.1.zmax));
-        if let Some((pi, _)) = best {
-            out.insert(ai, pi);
+            out.entry(*a).or_default().push(k);
         }
     }
     out

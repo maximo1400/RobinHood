@@ -47,6 +47,8 @@ const GRAVITY: f32 = -16.02;
 /// Solver gravity of a direct and an arc arrow.
 const G_DIRECT: f32 = 0.1;
 const G_ARC: f32 = 0.9;
+/// Ground px around the shooter within which teammates let his arrow pass [eng, user choice].
+const DODGE_RADIUS: f32 = 150.0;
 
 /// The trajectory of a missile (`Projectile::flight`). It starts at `Projectile::from` and ends (wall
 /// or ground) at `to` after `ticks` ticks.
@@ -209,28 +211,16 @@ fn prism_hit(p: &Prism, a: P3, b: P3) -> Option<(f32, Face)> {
 }
 
 impl Scene {
-    // The area-to-prism map is inferred from spawn points. A ground area can
-    // extend well beyond the platform one of its occupants started on. Don't
-    // extrapolate that platform's plane over the rest of the map.
     fn flight_ground(&self, p: (f32, f32), area: Option<usize>) -> P3 {
-        if let Some(a) = area
-            && let Some(prism) = self.ai.area_prism.get(&a).and_then(|&k| self.ai.prisms.get(k))
-        {
-            let q = prism.lift(p);
-            if self.nav.as_ref().is_none_or(|nav| nav.areas[a].layer != 0)
-                || crate::ai::perception::point_in_poly((q[0], q[1]), &prism.ground)
-            {
-                return (q[0], q[1], q[2]);
-            }
-        }
-        (p.0, p.1, 0.0)
+        let q = self.ai.lift_in(area, p);
+        (q[0], q[1], q[2])
     }
 
     /// Ground point of character `i`'s feet, on its own walk area's obstacle.
     pub(super) fn foot3(&self, i: usize) -> P3 {
         let p = self.feet_of(i);
         let area = self.sprites.get(i).and_then(|s| s.motion.as_deref()).and_then(|m| {
-            m.area.or_else(|| (m.layer > 0).then(|| self.nav.as_ref()?.locate(p, Some(m.layer))).flatten())
+            m.area.or_else(|| self.nav.as_ref()?.locate(p, Some(m.layer)))
         });
         self.flight_ground(p, area)
     }
@@ -564,7 +554,7 @@ impl Scene {
             (Face::Top(_), Some(k)) => {
                 self.ai.prisms.get(k).is_some_and(|o| o.flags & WOAW_HAS_AREA != 0)
                     && self.nav.as_ref().is_none_or(|n| {
-                        n.areas_at(p).iter().any(|&a| self.ai.area_prism.get(&a) == Some(&k))
+                        n.areas_at(p).iter().any(|&a| self.ai.area_prism.get(&a).is_some_and(|ks| ks.contains(&k)))
                     })
             }
             _ => false,
@@ -621,6 +611,16 @@ impl Scene {
             .find(|&s| Self::on_line(a, b, self.target_aim(s)).is_some())
     }
 
+    /// A teammate (hero or allied man) next to the shooter steps out of the way of his arrow. In
+    /// Game.exe the arrow hits him [bin]; the user wants it to fly on [eng, user choice].
+    fn lets_arrow_pass(&self, p: &Projectile, v: usize) -> bool {
+        p.kind == Missile::Arrow
+            && v != p.target
+            && !self.is_hostile_npc(v)
+            && !self.is_civilian(v)
+            && ground_dist(p.origin.0, self.feet_of(v)) <= DODGE_RADIUS
+    }
+
     /// The characters an arrow, apple or stone meets between `a` and `b` (`FUN_004b7b30`) [bin].
     /// Several in reach: Game.exe takes the last of its list, the engine the one aimed at, then the
     /// nearest, going on to the next when one is flown through [eng].
@@ -645,6 +645,7 @@ impl Scene {
                     && (pc || (!self.is_civilian(v) && !self.same_side(p.shooter, v)))
                     // A PC's missile passes a PC behind a raised shield (`+0x144` 0xc..0xe).
                     && !(pc && self.actions.heroes.contains_key(&v) && self.shield_raised(v))
+                    && !(pc && self.lets_arrow_pass(p, v))
             })
             .filter_map(|v| {
                 // Stones aim higher (`FUN_00478c20`), apples are tested like arrows.

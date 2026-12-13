@@ -2999,3 +2999,32 @@ fn untied_guard_is_free_for_the_script() {
     run_ticks(&mut scene, &mut rt, 82..84);
     assert!(!rt.host.world.entities[154].tied);
 }
+
+/// Playtest B4: the courtyard of the Leicester castle is a raised area (z 50). Measured from height 0,
+/// the line from Robin to the guard beside him went through the courtyard's own ground, and the guard
+/// stayed a grey shadow.
+#[test]
+fn guard_beside_robin_on_raised_ground_is_revealed() {
+    let Some(gd) = test_game_data() else { return };
+    let (mut scene, mut rt) = runtime(&gd, "S02_Lei_MP");
+    rt.popup_auto_close = Some(5);
+    rt.start(&scene);
+    rt.apply(&mut scene);
+    let guard = scene.ai.npcs[22].sprite;
+    let (gp, area, layer) = scene.sprites[guard].motion.as_deref().map(|m| (m.pos, m.area, m.layer)).unwrap();
+    assert!(scene.is_blipped(guard), "unseen at the start");
+    let robin = scene.heroes()[0];
+    let m = scene.sprites[robin].motion.as_deref_mut().unwrap();
+    (m.pos, m.area, m.layer) = ((gp.0 + 15.0, gp.1 + 26.0), area, layer);
+    m.path.clear();
+    m.next = 0;
+    let (a, b) = (scene.ai.eye_point(&scene, robin), scene.ai.eye_point(&scene, guard));
+    assert!(a[2] > 80.0 && b[2] > 80.0, "both stand on the raised courtyard: {a:?} {b:?}");
+    let free = |a, b| crate::ai::perception::line_of_sight_if(&scene.ai.prisms, |_| true, &[], a, b);
+    assert!(free(a, b));
+    let z = scene.ai.point3(&scene, guard)[2];
+    let low = |p: [f32; 3]| [p[0], p[1] - z, p[2] - z];
+    assert!(!free(low(a), low(b)), "the old heights");
+    run_ticks(&mut scene, &mut rt, 1..40);
+    assert!(!scene.is_blipped(guard));
+}

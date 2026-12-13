@@ -30,7 +30,7 @@
 use super::perception::Y_STRETCH;
 use super::phalanx::{ground, offset};
 use super::main_state::FLEEING;
-use super::{Ai, Role, dist, sub};
+use super::{Ai, Role, dist, perception, sub};
 use crate::actions::ids;
 use crate::anim::{AnimTable, dir_from_vector, group_ticks};
 use crate::formats::mission::{ArcheryPath, ArcheryPoint};
@@ -60,7 +60,7 @@ pub const BENT_HALF_ANGLE: f32 = 1.520_8;
 /// the engine compares layers [inf].
 const OTHER_AREA_COST: f32 = 10_000.0;
 /// An enemy fighting the archer within this distance makes him draw the sword **[inf: distance]**.
-const MELEE_MAX: f32 = 70.0;
+pub(super) const MELEE_MAX: f32 = 70.0;
 /// Arrows a soldier starts with and takes from a reserve (`0x48646a`, `0x42c06f`) [bin]. Merry men on
 /// foot in the forest get 3 (`0x435d6e`) and then run off the map (`(6, 0xe8)`, `FUN_0044d1d0`) [bin];
 /// the engine does not count theirs [eng].
@@ -378,6 +378,54 @@ impl Ai {
             return true;
         }
         scene.npc_unbend(si, false)
+    }
+
+    /// The enemy of an archer on open ground went out of sight: he finishes his aim and watches the spot
+    /// for [`OBSERVE_TICKS`] (`(4, 0xb3)`), without a step towards it. Then `FUN_00430020` gathers the
+    /// enemies in sight range whatever way he looks, and `FUN_004303e0` decides: the nearest of them, or
+    /// the search for a lost enemy [bin].
+    pub(super) fn archer_lost_sight(&mut self, scene: &mut Scene, i: usize, h: usize, tick: u64) {
+        let n = &mut self.npcs[i];
+        let at = n.last_seen;
+        if u64::from(n.lost) < OBSERVE_TICKS {
+            if n.sub != sub::BOW_LOADING && n.sub != sub::BOW_AIMING {
+                n.sub = sub::BOW_OBSERVING;
+            }
+            self.halt(scene, i);
+            self.face_point(scene, i, at);
+            return;
+        }
+        let me = self.pos(scene, i);
+        let mut heroes: Vec<usize> = scene.actions.heroes.keys().copied().collect();
+        heroes.retain(|&o| {
+            !scene.sprites[o].hidden && !scene.hero_down(o) && !self.invisible.contains(&o) && !perception::disguise_hides(scene, self.npcs[i].sprite, o)
+        });
+        heroes.retain(|&o| !scene.ambush_posture(o) && scene.bush_hidden(o).is_none() && self.sees_around(scene, i, o));
+        let next = heroes.into_iter().min_by(|&a, &b| dist(me, scene.feet_of(a)).total_cmp(&dist(me, scene.feet_of(b))).then(a.cmp(&b)));
+        if let Some(o) = next {
+            let at = scene.feet_of(o);
+            let n = &mut self.npcs[i];
+            (n.target, n.last_seen, n.lost, n.sub, n.next_act) = (Some(o), at, 0, sub::BOW_OBSERVING, 0);
+            self.face_point(scene, i, at);
+            return;
+        }
+        if !scene.actions.heroes.contains_key(&h) {
+            // Not a hero (`FUN_00441f20`): the foe if he can still see him, else back to duty.
+            if self.sees_around(scene, i, h) {
+                let at = scene.feet_of(h);
+                let n = &mut self.npcs[i];
+                (n.last_seen, n.lost, n.next_act) = (at, 0, 0);
+                self.face_point(scene, i, at);
+            } else {
+                self.npcs[i].target = None;
+                self.resume(scene, i);
+            }
+            return;
+        }
+        let way = scene.sprites[h].motion.as_deref().map(|m| m.dir);
+        let n = &mut self.npcs[i];
+        (n.target, n.contact) = (None, false);
+        self.start_lost_enemy_search(scene, i, at, way, tick);
     }
 
     /// Per step: an archer bent over a parapet who left the fight stands up; a blow, a script or a

@@ -431,6 +431,8 @@ fn hunt_mission(gd: &GameData, mission: &str) -> MissionHunt {
                     let mut max_meter = 0.0f32;
                     let mut ever_lost_sight = false;
                     let mut turned_away = false;
+                    // Ticks with the hero in view, and those of them as an unrevealed silhouette.
+                    let (mut seen_for, mut shadow_for) = (0u32, 0u32);
                     for step in 0..200 {
                         t += 1;
                         if let Some(hero) = scene.actions.heroes.get_mut(&h) {
@@ -441,6 +443,9 @@ fn hunt_mission(gd: &GameData, mission: &str) -> MissionHunt {
                         let vis_now = scene.ai.visibility(&scene, i, h);
                         if vis_now <= 0.0 {
                             ever_lost_sight = true;
+                        } else {
+                            seen_for += 1;
+                            shadow_for += u32::from(scene.is_blipped(si));
                         }
                         let cur_dir = scene.sprites[si].motion.as_deref().map_or(gdir, |m| m.dir);
                         if cur_dir != gdir {
@@ -483,11 +488,15 @@ fn hunt_mission(gd: &GameData, mission: &str) -> MissionHunt {
                                     "sight_patrol_passed",
                                     format!("{gtag} vis0={vis0:.2} max_meter={max_meter:.0} moved={moved:.0}px dir={gdir}->{gdir_end}"),
                                 );
+                            } else if seen_for < 16 {
+                                // He walked on or turned: too short to notice anybody, and a silhouette
+                                // is revealed only every 16 ticks.
+                                rep.note("sight_too_brief", format!("{gtag} seen_for={seen_for} shadow_for={shadow_for} moved={moved:.0}px"));
                             } else {
                                 rep.issue(
                                     "sight",
                                     format!(
-                                        "{gtag} NOT noticed in 200t! vis0={vis0:.2} max_meter={max_meter:.0} end_main={} end_sub={:#x} locks={} moved={moved:.0}px dir={gdir}->{gdir_end}",
+                                        "{gtag} NOT noticed in 200t! vis0={vis0:.2} max_meter={max_meter:.0} end_main={} end_sub={:#x} locks={} seen_for={seen_for} shadow_for={shadow_for} moved={moved:.0}px dir={gdir}->{gdir_end}",
                                         n.main, n.sub, n.locks
                                     ),
                                 );

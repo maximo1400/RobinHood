@@ -1534,3 +1534,19 @@ From standing and within about 45 px of a man walking away the first blow falls 
 the rule has it; the engine's second try then counts as made on the move, so he gets the stop event **[eng]**. Bowmen drawn
 into the fight stay in it while the hero is within 70 px, also those without a strike **[eng]**.
 Tests: `punch_walk_stops_a_walking_guard`, `event_stop_holds_a_guard_for_100_ticks`; those of Round 49 are unchanged.
+
+### Round 53: sneaking up, lost arrows, teammates in the line of fire
+
+- **Crouched orders** (`FUN_004e0550` → `FUN_004a0020`) **[bin]**: the walk to a victim is order `0x10` (sneak) in
+  posture 10, else 6 (walk), or 10 when the run flag is set. He gets up at the target, before the blow
+  (`0x4128cd`). Strangle (`0x4df330`), revive and heal (`0x4e0770`) and the orders on bodies (`0x49ffe0`) use the
+  same helper. Engine: in `order_action` the get-up follows the approach; sword and bow stand up first.
+- **Shot arrows cannot be taken back** (`0x4a6cb0`) **[bin]**: with its flight used up and not moved since the last
+  tick, the arrow clears `+0x12` and is gone. Arrow bundles are separate items.
+- **Teammates** (`FUN_004b7b30`) **[bin]**: a hero's arrow hits other heroes and allies on its way, except heroes
+  with a raised shield. **[eng, user choice]**: one within `DODGE_RADIUS` (150 ground px) of the shooter lets a
+  hero's arrow pass, unless he is the target (`Scene::lets_arrow_pass`). Civilians and enemies are hit as before.
+- A man who was knocked out and is then killed by a blow counts as a new body for the guards (`notes/ai.md`,
+  Round 53).
+- A hero walking up to shoot does not end his walk midway on stairs or a ladder: his height, and so the range,
+  still changes there **[eng]**.

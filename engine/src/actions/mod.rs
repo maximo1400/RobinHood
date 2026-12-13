@@ -2871,13 +2871,15 @@ impl Scene {
                 steps.push_back(Step::SetCrouched(false));
             }
         };
+        // A crouched hero sneaks up to his target and gets up only there: `FUN_004a0020` walks with
+        // order 0x10 in posture 10, 6 otherwise [bin].
         match order {
             Order::Punch => {
-                stand(&mut steps);
                 steps.push_back(Step::Approach {
                     target,
                     reach: PUNCH_REACH,
                 });
+                stand(&mut steps);
                 steps.push_back(Step::Play {
                     anim: ids::PUNCH,
                     face: Some(target),
@@ -2911,11 +2913,11 @@ impl Scene {
                 });
             }
             Order::Tie => {
-                stand(&mut steps);
                 steps.push_back(Step::Approach {
                     target,
                     reach: self.tie_reach(h),
                 });
+                stand(&mut steps);
                 steps.push_back(Step::Play {
                     anim: ids::TIE_UP,
                     face: Some(target),
@@ -2923,11 +2925,11 @@ impl Scene {
                 });
             }
             Order::Finish => {
-                stand(&mut steps);
                 steps.push_back(Step::Approach {
                     target,
                     reach: FINISH_REACH,
                 });
+                stand(&mut steps);
                 steps.push_back(Step::Play {
                     anim: ids::FINISH_OFF,
                     face: Some(target),
@@ -2935,11 +2937,11 @@ impl Scene {
                 });
             }
             Order::Carry => {
-                stand(&mut steps);
                 steps.push_back(Step::Approach {
                     target,
                     reach: BODY_REACH,
                 });
+                stand(&mut steps);
                 steps.push_back(Step::Play {
                     // Little John / MerryManC: order 185 (element 0x65, `legup.rs`) [bin].
                     anim: self.take_body_anim(h),
@@ -2989,13 +2991,15 @@ impl Scene {
                 let anim = if crouched && t.has(ids::SEARCH_BODY_CROUCHED) {
                     ids::SEARCH_BODY_CROUCHED
                 } else {
-                    stand(&mut steps);
                     ids::SEARCH_BODY
                 };
                 steps.push_back(Step::Approach {
                     target,
                     reach: BODY_REACH,
                 });
+                if anim == ids::SEARCH_BODY {
+                    stand(&mut steps);
+                }
                 steps.push_back(Step::Play {
                     anim,
                     face: Some(target),
@@ -3003,11 +3007,11 @@ impl Scene {
                 });
             }
             Order::Pickpocket => {
-                stand(&mut steps);
                 steps.push_back(Step::Approach {
                     target,
                     reach: BODY_REACH,
                 });
+                stand(&mut steps);
                 steps.push_back(Step::Play {
                     anim: ids::PICKPOCKET,
                     face: Some(target),
@@ -3015,11 +3019,11 @@ impl Scene {
                 });
             }
             Order::Revive => {
-                stand(&mut steps);
                 steps.push_back(Step::Approach {
                     target,
                     reach: REVIVE_REACH,
                 });
+                stand(&mut steps);
                 let table = AnimTable::new(self.sprites[h].object());
                 let anim = if table.has(ids::WAKE_COMRADE) {
                     ids::WAKE_COMRADE
@@ -3078,11 +3082,11 @@ impl Scene {
                 });
             }
             Order::Strangle => {
-                stand(&mut steps);
                 steps.push_back(Step::Approach {
                     target,
                     reach: STRANGLE_REACH,
                 });
+                stand(&mut steps);
                 steps.push_back(Step::Play {
                     anim: ids::STRANGLE,
                     face: Some(target),
@@ -3102,7 +3106,6 @@ impl Scene {
                 });
             }
             Order::Heal => {
-                stand(&mut steps);
                 let anim = if target == h {
                     ids::HEAL_SELF
                 } else {
@@ -3112,6 +3115,7 @@ impl Scene {
                     });
                     ids::HEAL
                 };
+                stand(&mut steps);
                 steps.push_back(Step::Play {
                     anim,
                     face: Some(target),
@@ -3583,6 +3587,9 @@ impl Scene {
             play = Some((anim, true));
         }
         let state = n.state;
+        if was_down && state == NpcState::Dead {
+            self.ai.forget_body(target);
+        }
         // Every hit reaction (`FUN_004748f0` standing hit / killed, `FUN_00474ad0` KO) first calls
         // the cry vfunc `+0x164` (`0x48ec70`): speech plus noise type 7 (70 px) at the victim, unless
         // its AI substate is a money / ale reaction (`0x29..=0x34`) or it already lies [bin].
@@ -3619,10 +3626,7 @@ impl Scene {
     /// Height `z` of map point `pos` on `(area_hint, layer)` (`FUN_00414360` / `FUN_0055f290`) [bin].
     pub fn height_at(&self, pos: (f32, f32), area_hint: i16, layer: u16) -> f32 {
         let area = self.nav.as_ref().and_then(|n| n.area_of(pos, i32::from(area_hint), layer));
-        match area.and_then(|a| self.ai.area_prism.get(&a)).and_then(|&k| self.ai.prisms.get(k)) {
-            Some(prism) => prism.lift(pos)[2],
-            None => 0.0,
-        }
+        self.ai.lift_in(area, pos)[2]
     }
 
     /// Soldier rank/tier of NPC sprite `i` (`profile.cpf` section 4 `+0x58`; 1 = officer) [bin].
@@ -4987,7 +4991,9 @@ impl Scene {
                 }
                 Step::Approach { target, reach } => {
                     // A shot up or down a height: the feet on screen say little about the range.
+                    // Not midway on stairs: he cannot stop there, and his height still changes.
                     let shot = moving
+                        && self.sprites[h].motion.as_deref().is_none_or(|m| m.climb.transit.is_none())
                         && self.actions.heroes[&h].steps.iter().any(|s| matches!(s, Step::Play { effect: Effect::Shoot(_), .. }))
                         && (self.foot3(h).2 - self.foot3(target).2).abs() > 1.0
                         && self.target_in_bow_range(h, target);
@@ -5208,10 +5214,13 @@ impl Scene {
 
     /// Walk toward `target`; true once within `reach`.
     fn approach(&mut self, h: usize, target: usize, reach: f32, moving: bool) -> bool {
-        let blow = match self.actions.heroes.get(&h).and_then(|x| x.steps.get(1)) {
-            Some(&Step::Play { effect, .. }) => Some(effect),
-            _ => None,
-        };
+        // The blow may follow the getting up of a crouched hero.
+        let blow = self.actions.heroes.get(&h).and_then(|x| {
+            x.steps.iter().skip(1).find_map(|s| match s {
+                Step::Play { effect, .. } if !matches!(effect, Effect::None) => Some(*effect),
+                _ => None,
+            })
+        });
         if let Some(blow @ (Effect::Punch(_) | Effect::Strangle(_) | Effect::Sword(..))) = blow
             && let Some(runs) = self.target_gait(target)
         {

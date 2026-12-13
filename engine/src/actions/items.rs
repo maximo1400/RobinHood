@@ -452,13 +452,8 @@ impl Scene {
     pub(super) fn purse_landed(&mut self, p: &Projectile, at: (f32, f32, f32)) {
         let spot = (at.0, at.1 - at.2);
         let lift_in = |s: &Scene, a: usize, pt: (f32, f32)| -> (f32, f32, f32) {
-            match s.ai.area_prism.get(&a).and_then(|&k| s.ai.prisms.get(k)) {
-                Some(pr) => {
-                    let q = pr.lift(pt);
-                    (q[0], q[1], q[2])
-                }
-                None => (pt.0, pt.1, 0.0),
-            }
+            let q = s.ai.lift_in(Some(a), pt);
+            (q[0], q[1], q[2])
         };
         let area = self.nav.as_ref().and_then(|n| {
             n.areas_at(spot).into_iter().min_by(|&a, &b| {
