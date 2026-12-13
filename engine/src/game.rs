@@ -1867,6 +1867,12 @@ pub enum NearPick {
     Door(usize),
 }
 
+/// Bonus a plain right click at `p` sends hero `h` to: the net over the character under the cursor when he
+/// can take it ([`Scene::net_to_take`]). Characters come before bonuses otherwise.
+pub fn net_under(scene: &Scene, h: usize, p: (f32, f32), tick: u64) -> Option<usize> {
+    scene.net_to_take(h, pick_character(scene, p, tick)?)
+}
+
 /// Distance from `p` to the segment `a`–`b`.
 fn segment_distance(p: (f32, f32), a: (f32, f32), b: (f32, f32)) -> f32 {
     let (dx, dy) = (b.0 - a.0, b.1 - a.1);
@@ -2067,6 +2073,10 @@ pub fn context_cursor_with_modifier(
         if scene.legup_rider_for(selected, h).is_some() {
             return CursorKind::Interact;
         }
+        // Stuteley takes the net off a teammate like off anybody (`0x4b14a0`).
+        if selected.first().is_some_and(|&x| scene.net_to_take(x, h).is_some()) {
+            return CursorKind::Interact;
+        }
         // A knocked-out or netted teammate: wake / free them (`FUN_00483500`).
         if (scene.hero_down(h) || scene.hero_netted(h))
             && let Some(&lead) = selected.iter().find(|&&x| x != h)
@@ -2104,6 +2114,9 @@ pub fn context_cursor_with_modifier(
                 (_, false) => CursorKind::AttackRed,
             };
         }
+        if scene.net_to_take(h, v).is_some() {
+            return CursorKind::Interact;
+        }
         let down = scene.actions.npcs.get(&v).is_some_and(|n| n.down());
         if !down && !modifier {
             // Beggar (`FUN_00470f70`): give money `0x67`, or `0x68` when the purse holds under 50 [obs].
@@ -2122,7 +2135,7 @@ pub fn context_cursor_with_modifier(
             }
         }
         return match scene.npc_context_order(h, v, modifier) {
-            Ok(order @ (Order::Tie | Order::Search | Order::Carry)) => {
+            Ok(order @ (Order::Tie | Order::Finish | Order::Search | Order::Carry)) => {
                 if scene.can_order(h, order, v).is_ok() {
                     CursorKind::Interact
                 } else {

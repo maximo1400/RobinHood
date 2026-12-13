@@ -644,6 +644,92 @@ fn tied_soldier_stays_down() {
     );
 }
 
+/// Will (skill 29) finishes off a knocked-out enemy soldier: the plain click offers it after the loot
+/// (`0x48c065`, `0x48c1c4`); element 0x45 → order 100, dead at the key frame without a noise (`0x477166`,
+/// `0x4737fe`) [bin]. Nobody on his feet, tied, in full armour or of the player's side (`0x48af40`).
+#[test]
+fn finishing_blow_kills_a_knocked_out_soldier() {
+    let Some((mut s, mut t)) = scene() else {
+        return;
+    };
+    let h = hero(&s, "WillScarlet");
+    let robin = hero(&s, "RobinHood");
+    let v = soldier(&s, 1);
+    place_near(&mut s, h, v, 120.0);
+    assert_eq!(s.can_order(h, Order::Finish, v), Err("not knocked out"));
+    assert_ne!(s.npc_context_order(h, v, false), Ok(Order::Finish));
+    {
+        let n = s.actions.npcs.get_mut(&v).unwrap();
+        n.ko_meter = 300;
+        n.state = NpcState::KnockedOut { until: u64::MAX };
+        n.money = 0;
+    }
+    assert_eq!(s.can_order(robin, Order::Finish, v), Err("cannot finish off"));
+    assert_eq!(s.npc_context_order(h, v, false), Ok(Order::Finish));
+    let set = |s: &mut Scene, tied: bool, armoured: bool| {
+        let n = s.actions.npcs.get_mut(&v).unwrap();
+        (n.tied, n.armoured) = (tied, armoured);
+    };
+    set(&mut s, true, false);
+    assert_eq!(s.can_order(h, Order::Finish, v), Err("tied"));
+    set(&mut s, false, true);
+    assert_eq!(s.can_order(h, Order::Finish, v), Err("in full armour"));
+    set(&mut s, false, false);
+    // What can be looted goes first.
+    s.actions.npcs.get_mut(&v).unwrap().money = 10;
+    if s.can_order(h, Order::Search, v).is_ok() {
+        assert_eq!(s.npc_context_order(h, v, false), Ok(Order::Search));
+    }
+    s.actions.npcs.get_mut(&v).unwrap().money = 0;
+    s.drain_action_events();
+    assert_eq!(s.order_context(h, v, false), Ok(Order::Finish));
+    let mut seen = vec![vec![], vec![]];
+    let (mut started, mut noises) = (None, 0);
+    while s.npc_state(v) != Some(NpcState::Dead) {
+        run(&mut s, &mut t, 1, &[h, v], &mut seen);
+        assert!(t < 400, "{:?}", seen[0]);
+        if s.sprites[h].anim == ids::FINISH_OFF {
+            started.get_or_insert(t);
+            noises += s.actions.stimuli.noises.iter().filter(|n| n.source == v).count();
+        }
+    }
+    // 15 ticks, key frame at 10 [data].
+    let d = t - started.expect("order 100");
+    assert!((9..=11).contains(&d), "dead {d} ticks into order 100");
+    assert_eq!(noises, 0);
+    let evs = s.drain_action_events();
+    assert!(evs.iter().any(|e| matches!(e, ActionEvent::Hit { target, source, .. } if *target == v && *source == Some(h))));
+    assert!(evs.iter().any(|e| matches!(e, ActionEvent::Died { target, .. } if *target == v)));
+    // The body lies on as it was: no death fall.
+    run(&mut s, &mut t, 60, &[h, v], &mut seen);
+    assert!(!seen[1].contains(&ids::HIT_DEAD), "{:?}", seen[1]);
+}
+
+/// A soldier who comes round before the key frame is not finished off (check `0x47708f`) [bin].
+#[test]
+fn finishing_blow_needs_him_still_out() {
+    let Some((mut s, mut t)) = scene() else {
+        return;
+    };
+    let h = hero(&s, "WillScarlet");
+    let v = soldier(&s, 1);
+    place_near(&mut s, h, v, 20.0);
+    let n = s.actions.npcs.get_mut(&v).unwrap();
+    n.ko_meter = 300;
+    n.money = 0;
+    n.state = NpcState::KnockedOut { until: u64::MAX };
+    let health = n.health;
+    s.order_action(h, Order::Finish, v).unwrap();
+    let mut seen = vec![vec![], vec![]];
+    while s.sprites[h].anim != ids::FINISH_OFF {
+        run(&mut s, &mut t, 1, &[h, v], &mut seen);
+        assert!(t < 100, "{:?}", seen[0]);
+    }
+    s.wake_character(v, h);
+    run(&mut s, &mut t, 60, &[h, v], &mut seen);
+    assert_eq!(s.actions.npcs[&v].health, health);
+}
+
 /// A soldier who comes round while being tied is not tied (check `0x49cf79` at the key frame), and a
 /// boss in full armour can be tied (only the finishing blow 0x45 excludes him, `0x48c1ae`) [bin].
 #[test]

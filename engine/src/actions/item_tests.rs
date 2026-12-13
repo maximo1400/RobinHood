@@ -326,23 +326,36 @@ fn net_catches_a_guard_until_freed() {
     assert_eq!(s.sprites[v].anim, ids::NETTED);
     assert!(!s.sprites[net].hidden);
     assert_eq!(s.sprites[net].anim, items::NET_HOLD);
-    // The comrade kneels and takes the net off.
-    assert!(s.npc_free_net(mate, v));
+    // The comrade tugs at the net and takes it off.
+    assert!(s.npc_take_net_off(mate, v));
+    let (from, mut pulled, mut mate_anims) = (t, None, vec![]);
     for _ in 0..300 {
         run(&mut s, &mut t, 1, &[st, v], &mut seen);
+        let a = s.sprites[mate].anim;
+        if mate_anims.last() != Some(&a) {
+            mate_anims.push(a);
+        }
+        if pulled.is_none() && s.sprites[net].anim == items::NET_TAKEN {
+            pulled = Some(t);
+        }
         if s.net_of(v).is_none() {
             break;
         }
     }
+    // Four tugs (122, 17 ticks each), then 169 with its key frame at tick 9..11 [bin + data].
+    assert_eq!(mate_anims, [ids::SEARCH_BODY, ids::TAKE_NET]);
+    assert!((83..=91).contains(&(t - from)), "{} ticks", t - from);
     assert_eq!(s.net_of(v), None, "freed");
-    assert!(!s.ai.is_locked(v));
-    // Order 169: pulled away with 223, gone 8 ticks later (`0x4784f6`) [bin].
-    assert_eq!(s.sprites[net].anim, items::NET_TAKEN);
-    run(&mut s, &mut t, items::NET_TAKEN_TICKS - 2, &[st, v], &mut seen);
-    assert!(!s.sprites[net].hidden);
-    run(&mut s, &mut t, 3, &[st, v], &mut seen);
+    // Order 169: pulled away with 223, gone 8 ticks after the key frame, which frees him (`0x478525`) [bin].
+    let pulled = pulled.expect("pulled away");
+    assert_eq!(t - pulled, items::NET_TAKEN_TICKS);
     assert!(s.sprites[net].hidden, "the net is gone");
     assert!(s.actions.items.nets.is_empty());
+    assert!(s.world.bonuses.bonuses.iter().all(|b| b.collected || b.sprite != Some(net)), "nothing left to click");
+    // He gets up (49, `0x4b12d0` → `FUN_00464630`), then his AI has him back.
+    assert_eq!(s.sprites[v].anim, ids::GET_UP);
+    run(&mut s, &mut t, 60, &[st, v], &mut seen);
+    assert!(!s.ai.is_locked(v));
 }
 
 /// An empty net lies where it fell (anim 195; update `0x4b0a90` never ends it) and only the owner of item
@@ -378,6 +391,8 @@ fn empty_and_torn_nets_stay_until_taken_back() {
         }
         assert_eq!(s.actions.heroes[&st].item_count(ITEM_NET), 6);
         assert!(s.actions.items.nets.is_empty() && s.sprites[net].hidden);
+        // No hero has anim 169: he bends down with 126 (`0x478390`) [bin + data].
+        assert!(seen[0].contains(&ids::PICK_UP), "{:?}", seen[0]);
     }
 }
 
@@ -399,6 +414,82 @@ fn ale_stays_until_taken_back() {
     run(&mut s, &mut t, 60, &[tuck], &mut seen);
     assert_eq!(s.actions.heroes[&tuck].item_count(ITEM_ALE), 6);
     assert!(!s.item_present(ale) && s.sprites[ale].hidden);
+    assert!(seen[0].contains(&ids::PICK_UP), "{:?}", seen[0]);
+}
+
+/// Picking something up is order 126, or 248 for a crouched hero, who stays down (`0x495304..0x49536e`); he
+/// has it at the key frame, not before [bin].
+#[test]
+fn pick_up_bends_down() {
+    for crouch in [false, true] {
+        let Some(mut s) = scene(false) else { return };
+        let tuck = hero(&s, "Friar Tuck");
+        s.order_action(tuck, Order::SetAle, tuck).unwrap();
+        let (mut t, mut seen) = (1, vec![vec![]]);
+        run_item(&mut s, &mut t, tuck, &[tuck], &mut seen);
+        s.order_crouch(tuck, crouch).ok();
+        run(&mut s, &mut t, 60, &[tuck], &mut seen);
+        assert_eq!(s.crouched(tuck), crouch);
+        let ale = s.actions.items.ales[0].sprite;
+        let b = s.world.bonuses.bonuses.iter().find(|b| b.sprite == Some(ale) && !b.collected).unwrap().index;
+        assert!(s.order_collect_bonus(tuck, b));
+        let anim = if crouch { ids::PICK_UP_CROUCHED } else { ids::PICK_UP };
+        let from = t;
+        while s.actions.heroes[&tuck].item_count(ITEM_ALE) < 6 {
+            run(&mut s, &mut t, 1, &[tuck], &mut seen);
+            assert!(t < from + 100, "{:?}", seen[0]);
+        }
+        assert_eq!(s.sprites[tuck].anim, anim);
+        // Key frame 4 of both, 11 ticks in [data].
+        assert!((10..=13).contains(&(t - from)), "{} ticks", t - from);
+        run(&mut s, &mut t, 40, &[tuck], &mut seen);
+        assert_eq!(s.crouched(tuck), crouch);
+    }
+}
+
+/// Stuteley takes back a net with a guard in it: the plain click goes to the net (`0x48af40` case 3 passes
+/// over the guard, `0x4b14a0` does not look at the victims). 8 ticks after the key frame the net is his
+/// again and the guard free, getting up (`0x478525..0x478554`, `0x4b1270`) [bin]. A save in between keeps
+/// the taker (v31).
+#[test]
+fn stuteley_takes_back_a_net_with_somebody_in_it() {
+    let Some(mut s) = scene(false) else { return };
+    let st = hero(&s, "Stuteley");
+    let robin = hero(&s, "RobinHood");
+    let v = soldier(&s, 0);
+    place_near(&mut s, st, v, 150.0);
+    let at = s.feet_of(v);
+    s.order_at(st, Order::ThrowNet, at).unwrap();
+    let (mut t, mut seen) = (1, vec![vec![], vec![]]);
+    run_item(&mut s, &mut t, st, &[st, v], &mut seen);
+    let net = s.net_of(v).expect("caught");
+    assert_eq!(s.net_to_take(robin, v), None, "no net slot");
+    let b = s.net_to_take(st, v).expect("his net");
+    assert!(s.order_collect_bonus(st, b));
+    let from = t;
+    while s.sprites[net].anim != items::NET_TAKEN {
+        run(&mut s, &mut t, 1, &[st, v], &mut seen);
+        assert!(t < from + 400, "{:?}", seen[0]);
+    }
+    assert_eq!(s.sprites[st].anim, ids::PICK_UP);
+    assert_eq!(s.net_of(v), Some(net), "still in it while it slides");
+    assert_eq!(s.actions.heroes[&st].item_count(ITEM_NET), 5);
+    let mut w = crate::save::codec::BinWriter::new();
+    s.actions.items.serialize(&mut w);
+    let bytes = w.into_bytes();
+    let mut back = s.actions.items.clone();
+    back.nets.clear();
+    back.restore(&mut crate::save::codec::BinReader::new(&bytes)).unwrap();
+    assert_eq!(back.nets, s.actions.items.nets);
+    assert_eq!(back.nets[0].taker, Some(st));
+    run(&mut s, &mut t, items::NET_TAKEN_TICKS, &[st, v], &mut seen);
+    assert_eq!(s.net_of(v), None, "free");
+    assert_eq!(s.actions.heroes[&st].item_count(ITEM_NET), 6);
+    assert!(s.actions.items.nets.is_empty() && s.sprites[net].hidden);
+    assert_eq!(s.sprites[v].anim, ids::GET_UP);
+    assert!(!s.actions.npcs[&v].down() && s.ai.is_locked(v));
+    run(&mut s, &mut t, 60, &[st, v], &mut seen);
+    assert!(!s.ai.is_locked(v));
 }
 
 /// Tuck's wasps' nest (order 243, `FUN_0049f210`): 20 wasps take off and sting the guard by it
@@ -1002,6 +1093,8 @@ fn malformed_items_restore_does_not_panic() {
         victims: vec![bad],
         since: 0,
         gone_at: None,
+        taker: None,
+        slide: (0.0, 0.0),
     });
     bad_actions.items.wasps.push(items::Wasp {
         sprite: bad,
@@ -1387,7 +1480,7 @@ fn net_catches_a_soldier_with_the_ai_running() {
     assert!(!s.sprites[net].hidden);
     let k = s.ai.npc_of(v).unwrap();
     assert_eq!(s.ai.npcs[k].sub, sub::UNDER_NET);
-    // The comrade, brought next to him and let go, comes over and takes the net off after kneeling.
+    // The comrade, brought next to him and let go, comes over and takes the net off.
     place_near(&mut s, mate, v, 70.0);
     s.ai.set_locked(mate, false);
     let km = s.ai.npc_of(mate).unwrap();
@@ -1404,6 +1497,7 @@ fn net_catches_a_soldier_with_the_ai_running() {
     let since = taking_since.expect("the comrade takes the net off");
     assert_eq!(s.net_of(v), None, "freed");
     // The AI sets the substate during the step that queues the kneel: one tick of ordering slack.
-    assert!(t - since + 1 >= items::NET_FREE_TICKS, "net off {} ticks after kneeling", t - since);
+    // Four tugs, the key frame of order 169 and 8 ticks (`0x4279ab..0x427afd`) [bin].
+    assert!((82..=92).contains(&(t - since)), "net off {} ticks after his arrival", t - since);
 }
 

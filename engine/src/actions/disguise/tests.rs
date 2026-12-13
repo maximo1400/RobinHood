@@ -554,6 +554,11 @@ fn beggar_receives_alms_from_rich_passing_civilian_and_hero_collects_coin() {
     let purse_before = s.actions.purse;
     assert!(put(&mut s, robin, coin_pos, 0));
     assert!(s.order_collect_bonus(robin, coin_bonus), "hero collects alms coin");
+    // He has it at the key frame of order 126, 18 ticks in (`0x49795b`) [bin + data].
+    let from = s.actions.now;
+    for k in 1..=30 {
+        s.step(from + k);
+    }
     assert_eq!(s.actions.purse, purse_before + items::COIN_VALUE);
     assert!(s.actions.items.coins.is_empty(), "coin removed from ground");
     assert!(s.sprites[coin_sp].hidden, "coin sprite hidden after pickup");

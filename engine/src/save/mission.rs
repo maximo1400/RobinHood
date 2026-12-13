@@ -36,7 +36,9 @@ pub const SAVE_MAGIC: &[u8; 6] = b"RHSAV\0";
 /// v28: lock being picked (`climb::Pick`), seek steps inside houses (`ai::SeekStep::house`).
 /// v29: thrown items' flight, bouncing nets / nests, soldiers' arrows (round 46).
 /// v30: noise heights (`actions::Noise::z`, `Heard::z`, `WorldOp::Noise` area/layer, temp location layer).
-pub const SAVE_VERSION: u16 = 30;
+/// v31: who pulls a net away and its slide (`items::NetItem::taker` / `slide`), `Order::Finish`, and the
+/// hero effects `Finish` / `PickUp` (round 48).
+pub const SAVE_VERSION: u16 = 31;
 
 /// Lightweight metadata stored in the uncompressed save header for slot listings.
 #[derive(Debug, Clone, PartialEq, Eq)]

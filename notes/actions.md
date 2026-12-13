@@ -468,12 +468,10 @@ Keyset1 (Level.res TEXT [151..178]):
 
 ## 5. Open questions
 - Uses of 120/121/179 (body hanging upright).
-- The finishing blow on a knocked-out soldier (element 0x45 → order 100, skill 29: Will, MerryManB; round 47) is decoded
-  but not in the engine.
-- A guard taking a net off plays order 169 (25 ticks, key frame, then 8 ticks) [bin]; the engine kneels with 158–160. How it
-  lines up with the 30-tick timer of `SEEKING-TAKING-NET` is not traced.
-- Stuteley can also take back a net that still holds somebody (`0x4b14a0` does not look at the victims) [bin]; the engine
-  offers only empty and torn nets. Picking up a net / ale plays 169-or-126 / 126 (248 crouched); the engine plays nothing.
+- The plain cursor (`0x48af40` case 3) offers the tie-up neither on riders nor on bosses in full armour, nor when
+  `FUN_0048efa0` (not decoded) holds, although the click function `0x48be40` would accept them; the engine still ties them.
+- A pickup of a net broken off between its start and the end (`FUN_00479970`, `0x48d799`, `0x49d4b5`) is completed at once
+  [bin]; in the engine the countdown simply runs out, and before the key frame the net stays.
 - `Ai::set_locked` is shared by scripts and actions: if a script locks an NPC that is then hit, the recovery unlocks it.
 - The short tumble of an arrow turned aside is not drawn. Merry men on foot in the forest have 3 arrows (`0x435d6e`)
   and then leave the map (`(6, 0xe8)`, `FUN_0044d1d0`) [bin]; the engine does not count theirs [eng].
@@ -1375,7 +1373,7 @@ Coordinates are `(x, ground y, z)`; the screen shows `y − z`.
 | 0x23 shoot | enemy soldier, not down / tied / netted, not in full armour |
 | 0x56 punch, 0x73 strangle | enemy, no rider, no full armour; strangle no civilian. Nothing asks for an approach from behind |
 | 0x32 sword | a boss in full armour only by Robin (`PC +0x5f5`, profiles RobinHood / RobinTown, `0x48f280`) |
-| 0x45 finishing blow (not the tie-up, round 47) | knocked-out soldier, no full armour |
+| 0x45 finishing blow (rounds 47, 48) | knocked-out soldier, no full armour; loose or tied |
 | 0x57 heal | `0 < health < 100`; 0x69 eat: own health < 100 |
 | 0x58 apple, 0x59 stone | enemy soldier; stone: no full armour |
 
@@ -1467,3 +1465,43 @@ tested (`healed_or_woken_hero_only_gets_up`).
   walk and saves work as for coins; no save change. Extra pool sprites for charges found in the mission [eng].
 - Tests: `empty_and_torn_nets_stay_until_taken_back`, `ale_stays_until_taken_back`, `tied_soldier_stays_down`,
   `tie_needs_a_body_out_cold`.
+
+### Round 48: finishing blow, taking nets, bending down
+
+**Finishing blow [bin]**
+- Trigger: the plain context click, no modifier, with one character selected. The cursor test `0x48af40` case 3 and the click
+  `0x48be40` share the order loot (skill 23) → finishing blow (skill 29) → tie-up (skill 27) → revive / take body. Nobody has both
+  29 and 27 [data], so for Will and MerryManB a plain click on a loose knocked-out soldier kills him once there is nothing (they
+  could take) to loot.
+- Target: KO flag, alive, posture 3, `type & 0x1f == 0x14`, not blipped, no full armour (`0x48c190..0x48c1c2`), and not of the
+  player's side (vfunc `+0x130 != 0`, cursor only). The check during the order (`0x47ac90` case 0x45) also takes posture 0x12
+  (tied) and wants him within 45 (squared 2025); the walk goes to 40 (`0x48c20b`). Marker icon 0xb.
+- Order 100: Will 15 ticks / key 10, MerryManB 17 / 13 [data]. At the start he turns to the body (`0x4770b5`); at the key frame
+  (`0x47708f` check again, `0x477166`) element 0x4a: damage = the victim's health (`0x4737fe`), by the hero.
+- Effects: soldier vfunc `+0xbc` (`0x4a5a00`) scores +50 like every kill; the body counts as dead, not spared, in the end tally
+  (`FUN_004e3260`: no +70, fewer recruits). No experience. No noise and no cry (`0x48ec70` is silent while the KO flag is set),
+  no death fall: he stays as he lay (posture 0xd).
+- Engine: `Order::Finish`, `Effect::Finish`. With Shift the click still asks for the tie-up. The spoken answer to the order is
+  the same as for the tie-up **[inf]**. Tests `finishing_blow_kills_a_knocked_out_soldier`, `finishing_blow_needs_him_still_out`.
+
+**Bending down (element 0x54, `0x49529a..0x4953b6`) [bin]**
+- Every pickup of a PC (bonus, coin, ale): order 126, crouched (posture 10) 248; the item is his at the key frame (`0x49795b`).
+  A thrown net (type 9): order 169, standing; heroes have no 169 [data] and play 126 (`0x47839b`).
+- Engine: `Scene::start_pick_up`, `Effect::PickUp`, for all bonuses, so they arrive 5..18 ticks later than before. Scrolls are
+  unchanged.
+
+**Taking a net (order 169, human case 0x31, `0x47834d`) [bin]**
+- Key frame: the net plays 223 (torn 226) and slides toward the taker's hands, 40 px (torn 7) over the length of the anim per
+  tick (`0x47847f`, `0x4784c5`), for 8 ticks. Then (`0x478525..0x478554`) the net is removed, the victims are freed (`0x4b1270`:
+  posture 3, `FUN_00464630` → get-up 49, event 0x1e) and a PC has one net more.
+- With somebody in it: in the plain mode the cursor passes over a man under a net (no KO flag; no loot while `+0x23c != 0`), so
+  the click reaches the net (`0x4b14a0`). Engine: `Scene::net_to_take`, `game::net_under`: a plain click of Stuteley on a netted
+  soldier or comrade takes the net; others act as before.
+- Soldiers (`0x427937..0x427b38`, state (3, 0x70)): at the netted comrade, 4 × element 0x55 without a target (order 122, 17
+  ticks each) and element 0x54 on the net; **no timer** (the 30 ticks of the older notes were wrong), event 5 ends it: net
+  still there → again, comrade out cold → he is woken. So he is free about 87 ticks after the rescuer's arrival
+  (engine: `npc_take_net_off`; the old kneeling 158..160 is gone).
+- Mission save v31: `NetItem::taker` / `slide`, `Order::Finish`, effects `Finish` / `PickUp`.
+- Tests: `stuteley_takes_back_a_net_with_somebody_in_it`, `pick_up_bends_down`, `net_catches_a_guard_until_freed`,
+  `empty_and_torn_nets_stay_until_taken_back`.
+- QuickAction markers: take body 0x27, revive 0x28, loot 0x33 (the icon argument of `FUN_0049ffe0` in `0x48be40` / `0x483500`).

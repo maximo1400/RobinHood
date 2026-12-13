@@ -68,6 +68,12 @@ pub const BODY_REACH: f32 = 39.0;
 pub const REVIVE_REACH: f32 = 40.0;
 /// Skill 27 "tie up" (`0x48c243`): Tuck, Stuteley and MerryManA [bin + data].
 pub const SKILL_TIE: u32 = 0x1b;
+/// Finishing blow on a knocked-out soldier (`0x48c1c4`): Will and MerryManB [bin + data].
+pub const SKILL_FINISH: u32 = 0x1d;
+/// Walking reach of the finishing blow (`0x48c20b`: 0x28) and the one checked at its start and key frame
+/// (`0x47ac90` case 0x45: squared distance ≤ 2025) [bin].
+pub const FINISH_REACH: f32 = 40.0;
+const FINISH_CHECK_REACH: f32 = 45.0;
 /// PC skill that lets a hero wake a knocked-out teammate (`FUN_0049d560(0x18)` in `FUN_00483500`):
 /// Little John, Marian and MerryManB **[bin + data]**.
 pub const SKILL_REVIVE: u32 = 24;
@@ -546,6 +552,8 @@ pub enum Order {
     Punch,
     Shoot,
     Tie,
+    /// Finishing blow on a knocked-out enemy soldier (element 0x45 → order 100, skill 29) [bin].
+    Finish,
     Carry,
     /// Sword attack (strikes 67..75, `FUN_004820e0`).
     Sword,
@@ -645,6 +653,7 @@ impl Order {
             Order::LegUp => 21,
             Order::Disguise => 22,
             Order::Spy => 23,
+            Order::Finish => 24,
         }
     }
 
@@ -672,6 +681,7 @@ impl Order {
             21 => Order::LegUp,
             22 => Order::Disguise,
             23 => Order::Spy,
+            24 => Order::Finish,
             t => anyhow::bail!("unknown Order tag {t}"),
         })
     }
@@ -757,6 +767,10 @@ enum Effect {
     Lift(usize),
     Drop,
     Tie(usize),
+    /// Finishing blow (target): element 0x4a takes his whole health.
+    Finish(usize),
+    /// Take a bonus, net or ale (bonus index) from the ground.
+    PickUp(usize),
     /// Sword strike (target, slot).
     Sword(usize, usize),
     /// Search a downed body (target).
@@ -2122,6 +2136,28 @@ impl Scene {
                     .then_some(())
                     .ok_or("cannot tie")
             }
+            Order::Finish => {
+                // `0x48c177..0x48c1cd`: out cold but alive, a soldier without full armour, lying loose
+                // (posture 3); the cursor test `0x48af40` case 3 adds: not of the player's side [bin].
+                if !matches!(n.state, NpcState::KnockedOut { .. }) {
+                    return Err("not knocked out");
+                }
+                if n.tied {
+                    return Err("tied");
+                }
+                if !self.is_hostile_npc(target) {
+                    return Err("not an enemy soldier");
+                }
+                if n.armoured {
+                    return Err("in full armour");
+                }
+                if hero.carrying.is_some() {
+                    return Err("carrying a body");
+                }
+                (ht.has(ids::FINISH_OFF) && hero.stats.as_ref().is_some_and(|s| s.has_skill(SKILL_FINISH)))
+                    .then_some(())
+                    .ok_or("cannot finish off")
+            }
             Order::Carry => {
                 if !n.down() {
                     return Err("not down");
@@ -2860,6 +2896,18 @@ impl Scene {
                     effect: Effect::Tie(target),
                 });
             }
+            Order::Finish => {
+                stand(&mut steps);
+                steps.push_back(Step::Approach {
+                    target,
+                    reach: FINISH_REACH,
+                });
+                steps.push_back(Step::Play {
+                    anim: ids::FINISH_OFF,
+                    face: Some(target),
+                    effect: Effect::Finish(target),
+                });
+            }
             Order::Carry => {
                 stand(&mut steps);
                 steps.push_back(Step::Approach {
@@ -3148,6 +3196,8 @@ impl Scene {
             }
             // The plain click ties when there is nothing to loot, ahead of the revive / take-body
             // branch (`FUN_0048be40`: `0x48c177`, `0x48c225`, then `FUN_00483500`) [bin].
+            // The finishing blow (`0x48c177..0x48c1cd`) stands between the two; no hero has both skills.
+            (true, false) if self.can_order(h, Order::Finish, target).is_ok() => Order::Finish,
             (true, false) if self.can_order(h, Order::Tie, target).is_ok() => Order::Tie,
             (true, false) => Order::Carry,
             (false, _)
@@ -3177,7 +3227,7 @@ impl Scene {
         Ok(order)
     }
 
-    /// Right-click context action on `target`: search/carry/tie a body, pickpocket an unaware
+    /// Right-click context action on `target`: search/finish off/tie/carry a body, pickpocket an unaware
     /// rich civilian (or Shift+right-click an unaware rich NPC), fight an alerted soldier, else punch
     /// (or sword for heroes without a punch animation).
     pub fn order_context(
@@ -4572,7 +4622,7 @@ impl Scene {
                 self.wake_character(target, i);
             }
             NpcEffect::Drink { ale } => self.drink_ale(i, ale),
-            NpcEffect::FreeNet { net } => self.free_net(net),
+            NpcEffect::FreeNet { net } => self.free_net(net, i),
         }
     }
 
@@ -4891,6 +4941,7 @@ impl Scene {
                     if let Effect::Punch(t)
                     | Effect::Shoot(t)
                     | Effect::Tie(t)
+                    | Effect::Finish(t)
                     | Effect::Lift(t)
                     | Effect::Sword(t, _)
                     | Effect::Search(t)
@@ -4983,6 +5034,7 @@ impl Scene {
                 }
             }
             Effect::Tie(_) => self.can_order(h, Order::Tie, t),
+            Effect::Finish(_) => self.can_order(h, Order::Finish, t),
             Effect::Lift(_) => self.can_order(h, Order::Carry, t),
             Effect::Search(_) => self.can_order(h, Order::Search, t),
             Effect::Pickpocket(_) => self.can_order(h, Order::Pickpocket, t),
@@ -5211,6 +5263,22 @@ impl Scene {
                     by: h,
                 });
             }
+            Effect::Finish(t) => {
+                // Case 0x1b key frame (`0x47708f..0x4771af`): the check once more, then element 0x4a:
+                // damage equal to the victim's health (`0x4737fe`), credited to the hero like any kill
+                // (soldier vfunc `+0xbc` `0x4a5a00`: +50 score). No noise, no cry: `0x48ec70` is silent
+                // while the KO flag is set [bin].
+                if self.can_order(h, Order::Finish, t).is_err()
+                    || ground_dist(self.feet_of(h), self.feet_of(t)) > FINISH_CHECK_REACH
+                {
+                    return;
+                }
+                let health = self.actions.npcs[&t].health.clamp(1, i32::from(u16::MAX)) as u16;
+                self.on_hit(t, Some(h), Hit { health, ko: 0 });
+            }
+            Effect::PickUp(b) => {
+                self.pick_up_bonus(h, b);
+            }
             Effect::Search(t) | Effect::Pickpocket(t) => {
                 let pickpocket = matches!(effect, Effect::Pickpocket(_));
                 let slack = if pickpocket {
@@ -5245,7 +5313,7 @@ impl Scene {
             Effect::Revive(t) => {
                 if ground_dist(self.feet_of(h), self.feet_of(t)) <= REVIVE_REACH * 1.5 {
                     if let Some(net) = self.actions.heroes.get(&t).and_then(|x| x.netted) {
-                        self.free_net(net);
+                        self.free_net(net, h);
                     }
                     if self.actions.heroes.get(&t).is_some_and(|x| x.down()) {
                         self.wake_character(t, h);
@@ -5482,6 +5550,35 @@ impl Scene {
             .map(|g| ground_dist((g.point.0 as f32, g.point.1 as f32), (a.0 as f32, a.1 as f32)))
             .filter(|r| (1.0..=BODY_REACH).contains(r))
             .unwrap_or(BODY_REACH)
+    }
+
+    /// Hero `h` stands by bonus `bonus`: he bends down for it and has it at the key frame. Element 0x54 is
+    /// order 126, or 248 when he crouches (`0x495304..0x49536e`); a thrown net is order 169, played
+    /// standing (`0x4783b5`), with 126 for who lacks that anim, as all heroes do (`0x478390`) [bin].
+    pub(crate) fn start_pick_up(&mut self, h: usize, bonus: usize) -> bool {
+        if !self.can_collect_bonus(h, bonus) {
+            return false;
+        }
+        let sprite = self.world.bonuses.bonuses[bonus].sprite;
+        let is_net = sprite.is_some_and(|s| self.actions.items.nets.iter().any(|n| n.sprite == s));
+        let t = AnimTable::new(self.sprites[h].object());
+        let crouched = self.crouched(h);
+        let anim = match (is_net, crouched) {
+            (true, _) if t.has(ids::TAKE_NET) => ids::TAKE_NET,
+            (false, true) => ids::PICK_UP_CROUCHED,
+            _ => ids::PICK_UP,
+        };
+        if !t.has(anim) {
+            return self.pick_up_bonus(h, bonus);
+        }
+        let mut steps = VecDeque::new();
+        if crouched && is_net {
+            steps.push_back(Step::Play { anim: ids::STAND_UP, face: None, effect: Effect::None });
+            steps.push_back(Step::SetCrouched(false));
+        }
+        steps.push_back(Step::Play { anim, face: sprite, effect: Effect::PickUp(bonus) });
+        self.start_steps(h, steps);
+        true
     }
 
     fn retry_attack(&mut self, h: usize, target: usize, reach: f32, anim: u16, effect: Effect) {
@@ -6694,6 +6791,14 @@ fn write_effect(w: &mut crate::save::codec::BinWriter, e: Effect) {
             w.u8(5);
             w.usize(v);
         }
+        Effect::Finish(v) => {
+            w.u8(17);
+            w.usize(v);
+        }
+        Effect::PickUp(b) => {
+            w.u8(18);
+            w.usize(b);
+        }
         Effect::Sword(t, s) => {
             w.u8(6);
             w.usize(t);
@@ -6784,6 +6889,8 @@ fn read_effect(r: &mut crate::save::codec::BinReader<'_>) -> anyhow::Result<Effe
         14 => Effect::SetAle,
         15 => Effect::Strangle(r.usize()?),
         16 => Effect::GiveMoney(r.usize()?),
+        17 => Effect::Finish(r.usize()?),
+        18 => Effect::PickUp(r.usize()?),
         t => anyhow::bail!("unknown Effect tag {t}"),
     })
 }

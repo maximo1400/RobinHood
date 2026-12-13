@@ -224,26 +224,30 @@ pub mod icon {
     pub const PURSE: u16 = 0x1e;
     /// Pick up a bonus **[inf]**.
     pub const BONUS: u16 = 0x1f;
+    /// Finishing blow (`0x48c209`, element 0x45) [bin].
+    pub const FINISH: u16 = 0x0b;
     /// Tie up a knocked-out character (`0x48be40`, element 0x72) [bin].
     pub const TIE: u16 = 0x20;
     /// Eat (items 13 / 14, `FUN_004e14a0`, element 0x69) [bin].
     pub const EAT: u16 = 0x21;
     /// Imitate a beggar (item 18, `FUN_004e09d0`, element 0x61) [bin].
     pub const BEGGAR: u16 = 0x22;
-    /// Carry or drop a body **[inf]**.
-    pub const CARRY: u16 = 0x23;
+    /// Take up a body (`FUN_00483500`, element 0x65) [bin]; also shown for putting it down **[inf]**.
+    pub const CARRY: u16 = 0x27;
     /// Apple (item 11, `FUN_004df7b0`, element 0x58) [bin].
     pub const APPLE: u16 = 0x25;
-    /// Search a body / pick a pocket **[inf]**.
-    pub const SEARCH: u16 = 0x26;
+    /// Pick a pocket **[inf]**.
+    pub const PICKPOCKET: u16 = 0x26;
+    /// Loot a body (`0x48c065`, element 0x55) [bin].
+    pub const SEARCH: u16 = 0x33;
     /// Whistle (item 20, `FUN_004e1630`, element 0x75) [bin].
     pub const WHISTLE: u16 = 0x2c;
     /// Heal (item 16, `FUN_004df550`, element 0x57) [bin].
     pub const HEAL: u16 = 0x2d;
     /// Click on an NPC: simple type 3 (`0x4ccad0`) [bin].
     pub const CLICK_NPC: u16 = 0x31;
-    /// Wake a teammate (`0x48be40`, element 0x55) **[inf: which context order that is]**.
-    pub const REVIVE: u16 = 0x33;
+    /// Wake a teammate (`FUN_00483500`, element 0x4b) [bin].
+    pub const REVIVE: u16 = 0x28;
     /// Leg-up (item 10, `FUN_004e0d80`, element 0x5d) [bin]; climbing onto the hands **[inf]**.
     pub const LEG_UP: u16 = 0x34;
     /// Click on a PC: simple type 3 (`0x4ccad0`) [bin].
@@ -256,9 +260,11 @@ fn order_icon(order: Order) -> u16 {
         Order::Punch => PUNCH,
         Order::Shoot => SHOOT,
         Order::Tie => TIE,
+        Order::Finish => FINISH,
         Order::Carry => CARRY,
         Order::Sword => SWORD,
-        Order::Search | Order::Pickpocket => SEARCH,
+        Order::Search => SEARCH,
+        Order::Pickpocket => PICKPOCKET,
         Order::Revive => REVIVE,
         Order::Heal => HEAL,
         Order::ThrowApple => APPLE,

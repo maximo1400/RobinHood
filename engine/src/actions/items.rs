@@ -17,8 +17,8 @@ pub const NET_RADIUS: f32 = 40.0;
 pub const NET_WRIGGLE_NOISE: f32 = 200.0;
 /// Odds of the wriggle (order 0x85) on each pass of the netted loop: `rand() % 31 == 0` [bin].
 pub const WRIGGLE_ODDS: u32 = 31;
-/// Ticks a comrade spends taking the net off (`SEEKING-TAKING-NET` timer 0x1e) [bin].
-pub const NET_FREE_TICKS: u64 = 30;
+/// Elements 0x55 a soldier plays before he takes the net off a comrade (`0x4279ab..0x427ac6`) [bin].
+pub const NET_TUGS: usize = 4;
 /// Ticks a net taken off its victims stays drawn (anim 223) before it is gone: the countdown
 /// `+0x14c` = 8 of order 169 (`0x4784f6`, `0x478541`) [bin].
 pub const NET_TAKEN_TICKS: u64 = 8;
@@ -86,6 +86,8 @@ pub const NET_HOLD: u16 = 222;
 pub const NET_TORN: u16 = 224;
 /// Being taken off the victims (order 169, `0x478487`) [bin].
 pub const NET_TAKEN: u16 = 223;
+/// The same for a torn net (`+0x1c4`, `0x478447`) [bin].
+pub const NET_TORN_TAKEN: u16 = 226;
 /// Torn net on the ground, after 224 (update `0x4b0d98`) [bin].
 pub const NET_TORN_LIE: u16 = 225;
 /// `ACCESSORIES_WaspSting` anim 190: one wasp.
@@ -204,6 +206,10 @@ pub struct NetItem {
     pub since: u64,
     /// Cleared (hidden) at this tick: taken off its victims. Empty and torn nets stay.
     pub gone_at: Option<u64>,
+    /// Who is taking it (`gone_at` set): a hero gets it back.
+    pub taker: Option<usize>,
+    /// Its way to him, map pixels per tick (`+0x6c`).
+    pub slide: (f32, f32),
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -585,6 +591,8 @@ impl Scene {
                 victims,
                 since: now,
                 gone_at: None,
+                taker: None,
+                slide: (0.0, 0.0),
             });
             return;
         }
@@ -598,6 +606,7 @@ impl Scene {
             self.net_lies(sprite, pos);
         } else if sprite != usize::MAX {
             self.show_prop(sprite, NET_FALL, 0, pos, 0.0, true);
+            self.net_lies(sprite, pos);
         }
         self.actions.push(ActionEvent::MissileLanded {
             tick: now,
@@ -611,12 +620,14 @@ impl Scene {
             victims,
             since: now,
             gone_at: None,
+            taker: None,
+            slide: (0.0, 0.0),
         });
     }
 
-    /// An empty or torn net stays on the ground: its update `0x4b0a90` never ends it [bin]. Who has item
-    /// 17 (Stuteley) can take it back (cursor `0x4b14a0`, order 169 → `+0xe8(0x11, 1)` at `0x47854c`)
-    /// [bin]. A net that still holds somebody cannot be clicked in the engine [eng].
+    /// A net stays on the ground: its update `0x4b0a90` never ends it [bin]. Who has item 17 (Stuteley) can
+    /// take it back, also while it holds somebody (cursor `0x4b14a0`, order 169 → `+0xe8(0x11, 1)` at
+    /// `0x47854c`) [bin].
     fn net_lies(&mut self, sprite: usize, pos: (f32, f32)) {
         if sprite != usize::MAX {
             self.world.bonuses.spawn_item_drop(NET_BONUS, sprite, pos);
@@ -681,36 +692,82 @@ impl Scene {
         self.ai.set_item_state(v, crate::ai::main_state::WONDERING, crate::ai::sub::UNDER_NET, u64::MAX);
     }
 
-    /// A comrade takes the net off (`SEEKING-TAKING-NET`, then `EVENT-NET-AWAY` 0x1e to the victims)
-    /// [bin]: every victim stands, looks around (`WONDERING-WATCHING`) and resumes **[inf]**. The net
-    /// is pulled away (anim 223) and gone 8 ticks later (order 169, `0x478487..0x478541`) [bin].
-    pub(crate) fn free_net(&mut self, net: usize) {
+    /// Key frame of order 169 (`0x4783c4..0x478500`): `taker` (a soldier or a hero) pulls the net away. It
+    /// plays 223 (torn: 226) and slides toward his hands; 8 ticks later it is gone, its victims are free
+    /// and a hero has it back ([`Self::net_taken`]) [bin].
+    pub(crate) fn free_net(&mut self, net: usize, taker: usize) {
         let now = self.actions.now;
-        let Some(k) = self.actions.items.nets.iter().position(|x| x.sprite == net && !x.victims.is_empty() && x.gone_at.is_none())
-        else {
+        let Some(k) = self.actions.items.nets.iter().position(|x| x.sprite == net && x.gone_at.is_none()) else {
             return;
         };
-        let victims = std::mem::take(&mut self.actions.items.nets[k].victims);
-        for v in victims {
-            self.release_from_net(v, now);
-        }
+        self.world.bonuses.remove_coin_drop(net);
         let pos = self.actions.items.nets[k].pos;
+        let mut slide = (0.0, 0.0);
         if net != usize::MAX {
-            self.show_prop(net, NET_TAKEN, 0, pos, 0.0, true);
+            let torn = self.sprites.get(net).is_some_and(|s| matches!(s.anim, NET_TORN | NET_TORN_LIE));
+            let (anim, way) = if torn { (NET_TORN_TAKEN, 7.0) } else { (NET_TAKEN, 40.0) };
+            let len = self.show_prop(net, anim, 0, pos, 0.0, true);
+            // Step per tick: 40 px (torn: 7) over the length of the anim (`0x47847f`, `0x4784c5`).
+            let hands = self.hands_of(taker);
+            let (dx, dy) = (hands.0 - pos.0, hands.1 - pos.1);
+            let (d, n) = (dx.hypot(dy), way / len.max(1) as f32);
+            if d > 0.0 {
+                slide = (dx / d * n, dy / d * n);
+            }
         }
-        self.actions.items.nets[k].gone_at = Some(now + NET_TAKEN_TICKS);
+        let net = &mut self.actions.items.nets[k];
+        net.gone_at = Some(now + NET_TAKEN_TICKS);
+        net.taker = Some(taker);
+        net.slide = slide;
     }
 
+    /// Point of character `i`'s current animation group (`FUN_005bb520`), his feet without one [bin].
+    fn hands_of(&self, i: usize) -> (f32, f32) {
+        let at = self.feet_of(i);
+        let Some(s) = self.sprites.get(i) else { return at };
+        let (p, a) = (s.group().point, s.object().anchor);
+        if p == (0, 0) { at } else { (at.0 + p.0 as f32 - a.0 as f32, at.1 + p.1 as f32 - a.1 as f32) }
+    }
+
+    /// End of the countdown (`0x478525..0x478554`): the net element goes (`0x4d88e0`), its victims are
+    /// freed (`0x4b1270`) and a hero gets one net (`+0xe8(0x11, 1)`) [bin].
+    fn net_taken(&mut self, net: &NetItem, now: u64) {
+        self.release_prop(net.sprite);
+        for &v in &net.victims {
+            self.release_from_net(v, now);
+        }
+        if let Some(h) = net.taker
+            && let Some((slot, room)) = self.bonus_slot_room(h, ITEM_NET)
+            && room > 0
+        {
+            self.actions.heroes.get_mut(&h).unwrap().ammo[slot] += 1;
+        }
+    }
+
+    /// The pickup of the net that holds `v`, if hero `h` can take it: Game.exe's plain cursor passes over
+    /// somebody under a net (`0x48af40` case 3: not knocked out, no loot while `+0x23c != 0`) to the net
+    /// itself, whose test `0x4b14a0` does not look at the victims [bin].
+    pub fn net_to_take(&self, h: usize, v: usize) -> Option<usize> {
+        let net = self.net_of(v).filter(|_| h != v)?;
+        let b = self.world.bonuses.bonuses.iter().find(|b| !b.collected && b.sprite == Some(net))?.index;
+        self.can_collect_bonus(h, b).then_some(b)
+    }
+
+    /// Freed victims (`0x4b1270`): the idle of a lying man who is awake, the get-up 49 (`FUN_00464630`),
+    /// then `EVENT-NET-AWAY` 0x1e [bin]; the AI looks around (`WONDERING-WATCHING`) and resumes **[inf]**.
     fn release_from_net(&mut self, v: usize, now: u64) {
         if let Some(hero) = self.actions.heroes.get_mut(&v) {
             if hero.netted.take().is_none() {
                 return;
             }
-            let down = hero.down();
             hero.recover_at = None;
-            if !down {
-                self.hero_idle(v);
+            if hero.down() {
+                return;
             }
+            let len = self.play(v, ids::GET_UP, sprite_dir(&self.sprites[v]), true);
+            let hero = self.actions.heroes.get_mut(&v).unwrap();
+            hero.rising = Some(ids::GET_UP);
+            hero.recover_at = Some(now + len.max(1));
             return;
         }
         let Some(n) = self.actions.npcs.get_mut(&v) else {
@@ -723,10 +780,10 @@ impl Scene {
             return;
         }
         let dir = n.dir;
-        n.recover_at = None;
-        self.play(v, anim::ids::STAND, dir, false);
-        self.ai.set_lock(v, crate::ai::LockOwner::Combat, false);
-        self.ai.set_item_state(v, crate::ai::main_state::WONDERING, crate::ai::sub::WONDERING_WATCHING, now + 50);
+        // The end of the get-up hands him back to his AI (`step_actions`).
+        let len = self.play(v, ids::GET_UP, dir, true).max(1);
+        self.actions.npcs.get_mut(&v).unwrap().recover_at = Some(now + len);
+        self.ai.set_item_state(v, crate::ai::main_state::WONDERING, crate::ai::sub::WONDERING_WATCHING, now + len + 50);
         self.ai.forget_known(v);
     }
 
@@ -864,7 +921,13 @@ impl Scene {
             let net = self.actions.items.nets[k].clone();
             if let Some(at) = net.gone_at {
                 if tick >= at {
-                    self.release_prop(net.sprite);
+                    self.net_taken(&net, tick);
+                } else {
+                    let pos = (net.pos.0 + net.slide.0, net.pos.1 + net.slide.1);
+                    self.actions.items.nets[k].pos = pos;
+                    if let Some(s) = self.sprites.get(net.sprite) {
+                        self.show_prop(net.sprite, s.anim, 0, pos, 0.0, false);
+                    }
                 }
                 continue;
             }
@@ -1198,84 +1261,28 @@ impl Scene {
         true
     }
 
-    /// Soldier `i` kneels by the netted `victim` and takes the net off at the key frame.
-    pub fn npc_free_net(&mut self, i: usize, victim: usize) -> bool {
+    /// The AI's `SEEKING-TAKING-NET` (3, 0x70) [bin]: at the stop the soldier queues four elements 0x55
+    /// without a target (`0x4279ab..0x427ac6`, order 122 each, `0x473fb8`: he tugs at the net) and
+    /// element 0x54 on the net (`0x427afd`, order 169), with no timer (`0x427b38`); event 5 (done) ends the
+    /// state. The net slips off from the key frame of 169 ([`Self::free_net`]).
+    pub fn npc_take_net_off(&mut self, i: usize, victim: usize) -> bool {
         let Some(net) = self.net_of(victim) else {
             return false;
         };
-        let face = Some(victim);
-        let effect = NpcEffect::FreeNet { net };
         let Some(sp) = self.sprites.get(i) else {
             return false;
         };
         let t = AnimTable::new(sp.object());
-        if !t.has(ids::KNEEL_DOWN) {
-            self.free_net(net);
+        if !t.has(ids::TAKE_NET) {
+            self.free_net(net, i);
             return true;
         }
-        self.npc_queue(
-            i,
-            &[
-                NpcAct {
-                    anim: ids::KNEEL_DOWN,
-                    face,
-                    effect: NpcEffect::None,
-                },
-                NpcAct {
-                    anim: ids::KNEELING,
-                    face,
-                    effect,
-                },
-                NpcAct {
-                    anim: ids::KNEEL_UP,
-                    face,
-                    effect: NpcEffect::None,
-                },
-            ],
-        )
-    }
-
-    /// The AI's `SEEKING-TAKING-NET` (3, 0x70, timer 0x1e = 30) [bin: `FUN_00424d50`]: soldier `i`
-    /// kneels by the netted `victim` and the net comes off (`EVENT-NET-AWAY` 0x1e to the victims) only
-    /// once `ticks` have passed: the kneeling loop repeats until then, the last pass carries the
-    /// release, then he stands up. The kneel animations are **[inf]**.
-    pub fn npc_take_net_off(&mut self, i: usize, victim: usize, ticks: u64) -> bool {
-        let Some(net) = self.net_of(victim) else {
-            return false;
-        };
-        let Some(sp) = self.sprites.get(i) else {
-            return false;
-        };
-        let obj = sp.object();
-        let t = AnimTable::new(obj);
-        let dir = self.actions.npcs.get(&i).map_or(0, |n| n.dir);
-        let len = |a: u16| t.group(obj, a, dir).map_or(0, |g| anim::group_ticks(&obj.groups[g]));
-        if !t.has(ids::KNEEL_DOWN) || !t.has(ids::KNEELING) {
-            self.free_net(net);
-            return true;
-        }
-        let (down, loop_len) = (len(ids::KNEEL_DOWN), len(ids::KNEELING).max(1));
-        let loops = ticks.saturating_sub(down).div_ceil(loop_len).max(1) as usize;
         let face = Some(victim);
-        let mut acts = vec![NpcAct {
-            anim: ids::KNEEL_DOWN,
-            face,
-            effect: NpcEffect::None,
-        }];
-        for k in 0..loops {
-            acts.push(NpcAct {
-                anim: ids::KNEELING,
-                face,
-                effect: if k + 1 == loops { NpcEffect::FreeNet { net } } else { NpcEffect::None },
-            });
+        let mut acts = Vec::new();
+        if t.has(ids::SEARCH_BODY) {
+            acts = vec![NpcAct { anim: ids::SEARCH_BODY, face, effect: NpcEffect::None }; NET_TUGS];
         }
-        if t.has(ids::KNEEL_UP) {
-            acts.push(NpcAct {
-                anim: ids::KNEEL_UP,
-                face,
-                effect: NpcEffect::None,
-            });
-        }
+        acts.push(NpcAct { anim: ids::TAKE_NET, face, effect: NpcEffect::FreeNet { net } });
         self.npc_queue(i, &acts)
     }
 
@@ -1371,6 +1378,12 @@ impl Scene {
         match crate::world::bonus_effect(b.kind, b.value) {
             Some(crate::world::BonusEffect::AddItem { item_id, amount }) => {
                 let Some((slot, room)) = self.bonus_slot_room(h, item_id) else { return false };
+                // A thrown net first slides to him, then frees its victims and counts (`0x478525`) [bin].
+                if let Some(net) = drop_sprite.filter(|&sp| self.actions.items.nets.iter().any(|n| n.sprite == sp)) {
+                    self.world.bonuses.collect_applied(h, bonus, &mut self.sprites);
+                    self.free_net(net, h);
+                    return true;
+                }
                 let taken = room.min(amount);
                 let hero = self.actions.heroes.get_mut(&h).unwrap();
                 hero.ammo[slot] = hero.ammo[slot].saturating_add(taken);
@@ -1533,6 +1546,8 @@ impl Items {
             w.vec(&n.victims, |w, &v| w.usize(v));
             w.u64(n.since);
             w.opt(n.gone_at.as_ref(), |w, &t| w.u64(t));
+            w.opt(n.taker.as_ref(), |w, &t| w.usize(t));
+            w.f32_pair(n.slide);
         });
         w.vec(&self.wasps, |w, x| {
             w.usize(x.sprite);
@@ -1575,6 +1590,8 @@ impl Items {
                 victims: r.vec(|r| r.usize())?,
                 since: r.u64()?,
                 gone_at: r.opt(|r| r.u64())?,
+                taker: r.opt(|r| r.usize())?,
+                slide: r.f32_pair()?,
             })
         })?;
         self.wasps = r.vec(|r| {

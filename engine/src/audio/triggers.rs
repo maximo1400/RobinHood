@@ -623,6 +623,7 @@ impl GameplayAudio {
                 Order::Heal
                 | Order::Revive
                 | Order::Tie
+                | Order::Finish
                 | Order::Carry
                 | Order::Search
                 | Order::Pickpocket => pc_sit::MOVE_ORDER,

@@ -1260,7 +1260,7 @@ impl Scene {
         self.world.bonuses.bonus_at(p, &self.sprites, &self.frame_sizes, tick)
     }
 
-    /// Order `hero` to walk to and pick up `bonus_idx` (or collect immediately if already in reach).
+    /// Order `hero` to walk to and pick up `bonus_idx` (or bend down at once if already in reach).
     pub fn order_collect_bonus(&mut self, hero: usize, bonus_idx: usize) -> bool {
         self.world.targets.cancel_pending(Some(hero));
         let Some(b) = self.world.bonuses.bonuses.get(bonus_idx) else {
@@ -1275,11 +1275,7 @@ impl Scene {
         }
         let target = (b.x as f32, b.y as f32);
         match self.order_walk_to_pickup(hero, target, crate::world::BONUS_PICKUP_REACH, crate::world::BONUS_PICKUP_REACH) {
-            Some(true) => {
-                let collected = self.pick_up_bonus(hero, bonus_idx);
-                self.apply_collected_bonuses();
-                collected
-            }
+            Some(true) => self.start_pick_up(hero, bonus_idx),
             Some(false) => {
                 self.world.bonuses.pending = Some((hero, bonus_idx));
                 true
@@ -1597,7 +1593,7 @@ impl Scene {
     fn apply_collected_bonuses(&mut self) {
         // Walk-to-collect orders that arrived: the hero takes what he can (`0x49795b`).
         for (hero, bonus) in self.world.bonuses.take_arrivals() {
-            self.pick_up_bonus(hero, bonus);
+            self.start_pick_up(hero, bonus);
         }
         for ev in self.world.bonuses.drain_action_effects() {
             let crate::world::BonusEvent::Collected { hero, kind, value, .. } = ev;
@@ -2452,6 +2448,10 @@ mod tests {
             .unwrap();
         s2.actions.heroes.get_mut(&robin).unwrap().ammo[slot] = 2;
         assert!(s2.order_collect_bonus(robin, arrow_bonus));
+        // He has them at the key frame of order 126, 18 ticks in (`0x49795b`) [bin + data].
+        for t in 1..=30 {
+            s2.step(t);
+        }
         assert!(s2.actions.heroes[&robin].arrows() > 2);
     }
 

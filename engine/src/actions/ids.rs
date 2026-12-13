@@ -132,8 +132,7 @@ pub const PUNCH: u16 = 123;
 /// Pickpocket a standing unaware NPC (RobinHood / RobinTown only) **[vis]**.
 pub const PICKPOCKET: u16 = 124;
 /// Finishing blow on a knocked-out soldier (element 0x45 → order 0x64, `0x474016`; skill 29: Will and
-/// MerryManB). Not modelled: named only because it was once taken for the tie-up [bin].
-#[allow(dead_code)]
+/// MerryManB, who alone among the heroes have the anim [data]): the key frame kills (`0x477166`) [bin].
 pub const FINISH_OFF: u16 = 100;
 /// Tie up a knocked-out character (element 0x72 → order 0xf0, `0x495cfa`; PC dispatcher case 0x30,
 /// `0x49a607`). Only Tuck, Stuteley and MerryManA have it, the owners of skill 27 [bin + data].
@@ -142,6 +141,14 @@ pub const TIE_UP: u16 = 240;
 pub const TIED_LIE: u16 = 219;
 /// Search a knocked-out, tied, or dead body for money (key frame takes `+0x4f0`; Robin / Marian).
 pub const SEARCH_BODY: u16 = 122;
+/// Pick up something from the ground (element 0x54 → order 126, crouched 248: `0x495304..0x49536e`) [bin].
+/// Every hero has both [data].
+pub const PICK_UP: u16 = 126;
+pub const PICK_UP_CROUCHED: u16 = 248;
+/// Take a thrown net, with or without somebody in it (element 0x54 on a type 9 element → order 169,
+/// `0x4953ac` PC, `0x474590` soldier; 126 for who lacks the anim, `0x47839b`) [bin]. Only soldiers have it
+/// [data].
+pub const TAKE_NET: u16 = 169;
 /// Crouched variant of [`SEARCH_BODY`] (Robin / Marian).
 pub const SEARCH_BODY_CROUCHED: u16 = 282;
 /// Wake a knocked-out comrade (order 189: `FUN_00475bd0` case 189 zeroes the target's KO meter at

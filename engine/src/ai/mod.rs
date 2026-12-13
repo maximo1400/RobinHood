@@ -1977,10 +1977,9 @@ impl Ai {
                         // Could not get there.
                         self.resume(scene, i);
                     } else {
-                        // (3, 0x70 SEEKING-TAKING-NET), timer 0x1e: the net comes off when it ends [bin].
-                        let ticks = crate::actions::items::NET_FREE_TICKS;
-                        scene.npc_take_net_off(si, b, ticks);
-                        self.set(i, SEEKING, sub::TAKING_NET, tick + ticks);
+                        // (3, 0x70 SEEKING-TAKING-NET), no timer: it ends with his orders (`0x427b38`) [bin].
+                        scene.npc_take_net_off(si, b);
+                        self.set(i, SEEKING, sub::TAKING_NET, tick);
                     }
                 }
             }

@@ -1891,6 +1891,14 @@ impl<'tc, C> Session<'tc, C> {
                             && let Some(ti) = self.scene.aim_target_at(order, p, tick)
                         {
                             self.fire_armed_target(order, ti);
+                        } else if let Some((h, bonus)) =
+                            who.first().and_then(|&h| Some((h, game::net_under(&self.scene, h, p, tick)?)))
+                        {
+                            // The net over somebody, taken back with him in it (`0x4b14a0`).
+                            if !self.plan_or_direct(QuickCommand::Bonus { hero: h, bonus }) {
+                                let ok = self.scene.order_collect_bonus(h, bonus);
+                                self.gameplay_audio.on_hero_move(&self.scene, h, ok, tick);
+                            }
                         } else if let Some(v) = game::pick_npc(&self.scene, p, tick).or_else(|| {
                             game::pick_hero(&self.scene, p, tick)
                                 .filter(|&v| self.scene.hero_down(v) || self.scene.hero_netted(v))
