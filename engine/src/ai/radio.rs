@@ -222,12 +222,12 @@ fn radio_sub(s: u8) -> bool {
 }
 
 impl Ai {
-    fn able(&self, scene: &Scene, j: usize) -> bool {
+    pub(super) fn able(&self, scene: &Scene, j: usize) -> bool {
         let o = &self.npcs[j];
         o.role == Role::Guard && !o.locked && !scene.npc_disabled(o.sprite) && !scene.sprites[o.sprite].hidden
     }
 
-    fn rank(&self, scene: &Scene, j: usize) -> u32 {
+    pub(super) fn rank(&self, scene: &Scene, j: usize) -> u32 {
         scene.soldier_ai_role(self.npcs[j].sprite)
     }
 
@@ -235,7 +235,7 @@ impl Ai {
         scene.sprites[self.npcs[j].sprite].motion.as_deref().map_or(0, |m| m.layer)
     }
 
-    fn emit_radio_bark(&mut self, sprite: usize, bark: u8, flags: u16) {
+    pub(super) fn emit_radio_bark(&mut self, sprite: usize, bark: u8, flags: u16) {
         self.radio_barks.push(RadioBark { sprite, bark, flags });
     }
 
@@ -370,7 +370,7 @@ impl Ai {
         (OFFICER_WAIT_FOR_GROUP..=OFFICER_INSTRUCT_GROUP_POINTING).contains(&self.npcs[o].sub) && self.npcs[o].main == SEEKING
     }
 
-    fn drop_radio(&mut self, scene: &mut Scene, i: usize) {
+    pub(super) fn drop_radio(&mut self, scene: &mut Scene, i: usize) {
         self.radio.remove(&i);
         let n = &mut self.npcs[i];
         (n.head, n.tracking, n.target) = (0.0, false, None);

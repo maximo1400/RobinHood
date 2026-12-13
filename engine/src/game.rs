@@ -2194,20 +2194,28 @@ pub fn context_cursor_with_modifier(
     if lead.is_some()
         && let Some(i) = scene.door_at(p)
     {
-        return if nav.is_door_open_for_pc(i) {
-            CursorKind::Door
-        } else {
-            CursorKind::Locked
+        // `FUN_004cc970` [bin]: the lock picks for exactly one selected hero with skill 0x1c.
+        return match nav.is_door_open_for_pc(i) {
+            true => CursorKind::Door,
+            false if !lock_picker_alone(scene, selected) => CursorKind::Locked,
+            false if nav.is_door_lockpickable(i) => CursorKind::PickLock,
+            false => CursorKind::PickLockNo,
         };
     }
     if lead.is_some() && scene.locked_door_frame_at(p).is_some() {
-        return CursorKind::Locked;
+        return if lock_picker_alone(scene, selected) { CursorKind::PickLockNo } else { CursorKind::Locked };
     }
     match (lead, nav.locate(p, None)) {
         // Plain arrow over walkable ground (playtest: the sandal cursor read as "no cursor").
         (None, _) | (Some(_), Some(_)) => CursorKind::Default,
         (Some(_), None) => CursorKind::Blocked,
     }
+}
+
+/// One hero is selected and holds skill 0x1c (`FUN_004e34f0`).
+fn lock_picker_alone(scene: &Scene, selected: &[usize]) -> bool {
+    matches!(selected, &[h] if scene.actions.heroes.contains_key(&h)
+        && scene.door_user_of(h) == crate::nav::DoorUser::Pc { pick: true })
 }
 
 /// Cursor over a `BOOM` target the hero can use, by interaction kind (`RHElementTarget::vfunc+0x1c`

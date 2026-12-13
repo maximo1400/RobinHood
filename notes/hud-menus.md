@@ -98,7 +98,8 @@ Rendered with each entry's `(hot_x, hot_y)` offset anchored at `mouse_pos` and f
 - `GiveMoney` / `GiveMoneyShort`: `0x67` / `0x68` (`24×22`, hand holding out a purse; pay a beggar / purse under 50,
   `FUN_00470f70`) **[obs]**
 - `Attack` / `AttackRed` / `Knockout` / `Bow`: `0xc4` / `0xc5` / `0x5e` / `0x60`
-- `Interact` / `InteractDisabled` / `Talk` / `Door` / `Locked` / `Target` / `TargetRed` / `Cancel`: `0x5b` / `0x5c` (`hot = (17, 34)`, greyed-out hand with red arrow for bonuses the hero cannot take, `RHElementBonus::vfunc+0x1c` `0x4b2a55` **[bin]**) / `0xf8` / `0x10e` / `0x110` / `0x34` / `0x35` / `0x1d`
+- `Interact` / `InteractDisabled` / `Talk` / `Door` / `Locked` / `Target` / `TargetRed` / `Cancel`: `0x5b` / `0x5c` (`hot = (17, 34)`, greyed-out hand with red arrow for bonuses the hero cannot take, `RHElementBonus::vfunc+0x1c` `0x4b2a55` **[bin]**) / `0xf8` / `0x10e` / `0x10f` / `0x34` / `0x35` / `0x1d`
+- `PickLock` / `PickLockNo`: `0x60` / `0x61` (`0x4cc970` **[bin]**, `notes/world-objects.md` doors)
 - `TargetWalk` **[eng]**: `0x34` with `0x3a` at 0.75 scale over its lower-left corner (`CursorKind::badge`): armed bow
   over a character out of range, the hero walks into range first (`notes/actions.md`, walk-to-range indication)
 - `BOOM` targets (round 44) **[bin]**: `RHElementTarget` vtable `0x6789a4`: `+0x18` = `0x4bb240` (hit test; mode 3,

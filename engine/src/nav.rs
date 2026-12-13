@@ -49,9 +49,27 @@ pub enum LinkKind {
     Jump { kind: u8 },
 }
 
+/// Who asks a door to let him through: the actor tests of `FUN_0051abe0` (door vtable `0x6790a4`
+/// slot 0), used by the route planners `0x4f9a80` / `0x4fa080` and again at every crossing
+/// (`FUN_00467a50` case 0x13) for every actor **[bin]**.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DoorUser {
+    /// Player character: lock flag `+0x8c`; with `pick` (skill 0x1c, `FUN_0049d560`) a locked door
+    /// also lets him plan through when it may be picked (`+0x8f`).
+    Pc { pick: bool },
+    /// Soldier on foot, the merry-men soldiers included (class 0x14): `+0x8d`.
+    Soldier,
+    /// Mounted soldier (vfunc `+0xf4`): `+0x8d`, but never a building door (types 1 / 2) nor a lift.
+    Rider,
+    /// Civilian (class 4): `+0x8e`, never a type-2 door; of the lifts only stairs (`FUN_0057de30`).
+    Civilian,
+}
+
 /// What a character may cross besides doors, stairs and ladders.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Caps {
+    /// Whose lock flags the doors on the route are asked with.
+    pub user: DoorUser,
     /// PPPP jumps: player characters holding skill 0x16 "jump" (`0x51b870` calls `FUN_0049d560(0x16)`).
     pub jump: bool,
     /// Climbing walls (lift type 3, anims 19–24): skill 0x15 "climb" **[inf: only climbers have the anims]**.
@@ -63,12 +81,16 @@ pub struct Caps {
 }
 
 impl Caps {
-    pub const ALL: Caps = Caps { jump: true, climb: true, legup: false };
-    /// Guards and civilians: doors, stairs and ladders only.
-    pub const NPC: Caps = Caps { jump: false, climb: false, legup: false };
+    pub const ALL: Caps = Caps { user: DoorUser::Pc { pick: false }, jump: true, climb: true, legup: false };
+    /// Soldiers on foot: doors, stairs and ladders only. Riders and civilians: [`Caps::npc`].
+    pub const NPC: Caps = Caps { user: DoorUser::Soldier, jump: false, climb: false, legup: false };
     /// From a PC's skill ids (profile.cpf `+0x5c..+0x68`; names at `0x56c700`: 0x15 climb, 0x16 jump).
     pub fn from_skills(skills: &[u32]) -> Caps {
-        Caps { jump: skills.contains(&0x16), climb: skills.contains(&0x15), legup: false }
+        Caps { user: DoorUser::Pc { pick: skills.contains(&0x1c) }, jump: skills.contains(&0x16), climb: skills.contains(&0x15), legup: false }
+    }
+    /// Caps of a soldier, rider or civilian.
+    pub fn npc(user: DoorUser) -> Caps {
+        Caps { user, ..Caps::NPC }
     }
     /// These caps from Little John's hands (`legup`), see [`Caps::legup`].
     pub fn with_legup(self, legup: bool) -> Caps {
@@ -911,6 +933,35 @@ impl NavMesh {
         }
     }
 
+    /// Whether link `link_idx` lets `user` through (`FUN_0051abe0`, see [`DoorUser`]) **[bin]**. For a
+    /// lock picker a locked door with `+0x8f` counts: he picks it on arrival (`crate::climb`).
+    pub fn is_link_open(&self, link_idx: usize, user: DoorUser) -> bool {
+        let Some(link) = self.links.get(link_idx) else { return false };
+        if !link.enabled || !link.door_active {
+            return false;
+        }
+        let [pc, soldier, civilian, _] = link.door_flags;
+        match link.kind {
+            LinkKind::Door | LinkKind::BuildingDoor => match user {
+                DoorUser::Pc { pick } => !pc || (pick && self.is_door_lockpickable(link_idx)),
+                DoorUser::Soldier => !soldier,
+                DoorUser::Rider => !soldier && link.kind != LinkKind::BuildingDoor,
+                DoorUser::Civilian => !civilian && link.stop != 2,
+            },
+            LinkKind::Lift { kind } => match user {
+                DoorUser::Pc { .. } | DoorUser::Soldier => true,
+                DoorUser::Rider => false,
+                DoorUser::Civilian => kind == 1,
+            },
+            LinkKind::Jump { .. } => true,
+        }
+    }
+
+    /// `FARM` door index of link `link_idx`.
+    pub fn door_of_link(&self, link_idx: usize) -> Option<usize> {
+        self.door_links.iter().position(|&l| l == Some(link_idx))
+    }
+
     /// True if `link_idx` is locked for normal PCs (`+0x8c`) but lockpickable (`+0x8f`) by a PC
     /// with skill `0x1c` (Friar Tuck / Stuteley / MerryManB).
     pub fn is_door_lockpickable(&self, link_idx: usize) -> bool {
@@ -1125,7 +1176,7 @@ impl NavMesh {
             }
             for &li in &self.areas[area].links {
                 let link = &self.links[li];
-                if !self.is_door_open_for_pc(li) || !caps.allows(link.kind) {
+                if !self.is_link_open(li, caps.user) || !caps.allows(link.kind) {
                     continue;
                 }
                 for side in 0..2 {

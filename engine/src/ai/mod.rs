@@ -12,7 +12,9 @@
 
 pub mod ambush;
 pub mod archery;
+pub mod dispatch;
 pub mod filter;
+pub mod house;
 pub mod names;
 pub mod overlay;
 pub mod perception;
@@ -215,7 +217,7 @@ pub const SEEK_FLAG_LOOK_DIRECTED: u16 = 0x02;
 /// Flag `0x04` of the noise searches (`flags = 6`): no effect found inside `FUN_0043a220` [unk].
 pub const SEEK_FLAG_REPORT: u16 = 0x04;
 /// `FUN_0043a220` flag `0x100`: move the search spot through a door ahead (`FUN_0043afc0`) [C];
-/// not modelled (the engine passes it along unchanged).
+/// see [`house`].
 pub const SEEK_FLAG_DOOR: u16 = 0x100;
 /// Lost-enemy search flags (`FUN_0042c9c0` / `FUN_004303e0`: `0x102`) [C].
 pub const SEEK_FLAG_LOST_ENEMY: u16 = SEEK_FLAG_DOOR | SEEK_FLAG_LOOK_DIRECTED;
@@ -370,6 +372,8 @@ pub struct SeekStep {
     pub point: Option<usize>,
     /// The guard took this stop (walking there or looking from it).
     pub active: bool,
+    /// Building interior node `pos` lies in (search flag 0x100, [`house`]); `None` outdoors.
+    pub house: Option<usize>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1067,7 +1071,11 @@ impl Ai {
             // original's sight tick runs only for an observer not flagged out of the world
             // (`FUN_00487d00` `0x487f2b..`: vcall `+0x48` == 0 and byte `+0x1ce` == 0) [C]; that
             // this is the flag set inside a `FARM` building is **[inf]**.
+            // It does see who is in the same building ([`house`]).
             if climb_inside {
+                if self.perception && self.perceive_indoors(scene, i, tick) {
+                    continue;
+                }
                 if !scene.npc_busy(si) {
                     self.behave(scene, i, tick);
                 }
@@ -1362,9 +1370,7 @@ impl Ai {
     }
 
     /// Noise substates in `behave` (`FUN_00424d50`, case label = substate − 4) [bin]; true when
-    /// handled. An officer in sight whom the soldier asks for advice (`FUN_00443d10`) and the man an
-    /// officer sends to look (`FUN_00443af0`) are not modelled: the soldier goes himself, the officer
-    /// only watches [eng].
+    /// handled. A soldier who sees an officer asks him first, an officer sends a man ([`dispatch`]).
     fn behave_noise(&mut self, scene: &mut Scene, i: usize, tick: u64) -> bool {
         let (cur, at) = (self.npcs[i].sub, self.npcs[i].last_seen);
         let timed_out = tick >= self.npcs[i].until;
@@ -1378,6 +1384,8 @@ impl Ai {
                 let until = if started { 0 } else { tick + SEEK_LOOK_TICKS };
                 self.set(i, SEEKING, sub::SEEKING_JUST_WATCHING_SIDEWARDS, until);
             }
+            // Case 0x4f: an officer now looks for a man to send.
+            sub::SEEKING_JUST_WATCHING_SIDEWARDS if timed_out && officer => self.look_for_man(scene, i, tick),
             sub::SEEKING_JUST_WATCHING_SIDEWARDS | sub::APPLE_SAUCE_IN_THE_VISOR if timed_out => self.resume(scene, i),
             sub::HEARD_WHISTLING if timed_out => {
                 self.face_point(scene, i, at);
@@ -1385,9 +1393,12 @@ impl Ai {
             }
             sub::WATCHING_WHISTLING if timed_out => {
                 let curiosity = scene.soldier_curiosity(si);
-                if curiosity < 2 || officer {
+                if curiosity < 2 {
                     self.resume(scene, i);
-                } else {
+                } else if officer && (scene.soldier_quick_skill(si) < 50 || !self.npcs[i].squad.is_empty()) {
+                    // `FUN_00438cb0(0xc)`; an enterprising officer without men goes himself.
+                    self.look_for_man(scene, i, tick);
+                } else if officer || !self.ask_officer(scene, i, tick) {
                     let radius = u32::from(curiosity - 2) * 400 / 98;
                     let flags = SEEK_FLAG_LOOK_DIRECTED | SEEK_FLAG_REPORT;
                     self.start_seek_search_with_flags(scene, i, at, radius as f32, flags, tick);
@@ -1404,6 +1415,7 @@ impl Ai {
                 let next = if stays { sub::SEEKING_JUST_WATCHING } else { sub::SEEKING_HEARDSTEPS_REACTIONTIME };
                 self.set(i, SEEKING, next, tick + NOISE_WATCH_TICKS);
             }
+            sub::SEEKING_HEARDSTEPS_REACTIONTIME if timed_out && self.ask_officer(scene, i, tick) => {}
             sub::SEEKING_HEARDSTEPS_REACTIONTIME if timed_out => {
                 self.set(i, SEEKING, sub::SEEKING_HEARDSTEPS, tick + NOISE_WALK_TICKS);
                 self.go(scene, i, at, false);
@@ -2137,7 +2149,7 @@ impl Ai {
     }
 
     fn behave(&mut self, scene: &mut Scene, i: usize, tick: u64) {
-        if self.behave_items(scene, i, tick) || self.behave_noise(scene, i, tick) || self.behave_radio(scene, i, tick) || self.behave_ambush(scene, i, tick) {
+        if self.behave_items(scene, i, tick) || self.behave_noise(scene, i, tick) || self.behave_dispatch(scene, i, tick) || self.behave_radio(scene, i, tick) || self.behave_ambush(scene, i, tick) {
             return;
         }
         let n = &self.npcs[i];
@@ -3239,6 +3251,7 @@ impl Ai {
                 dirs: self.seek_points[k].dirs.iter().copied().collect(),
                 point: Some(k),
                 active: false,
+                house: None,
             })
             .collect();
         if flags & SEEK_FLAG_LOOK_DIRECTED != 0 {
@@ -3246,11 +3259,21 @@ impl Ai {
                 Some(d) => vec![d & 15],
                 None => SEEK_FALLBACK_DIRS[(self.next_rand() & 3) as usize].to_vec(),
             };
-            queue.push_back(SeekStep { pos: at, layer: origin_layer, dirs: dirs.into(), point: None, active: false });
+            let indoors = pref
+                .filter(|_| flags & SEEK_FLAG_DOOR != 0)
+                .and_then(|d| self.house_search_step(scene, i, at, origin_layer, d));
+            queue.push_back(indoors.unwrap_or(SeekStep {
+                pos: at,
+                layer: origin_layer,
+                dirs: dirs.into(),
+                point: None,
+                active: false,
+                house: None,
+            }));
         }
         if flags & SEEK_FLAG_LOOK_ORIGIN != 0 || queue.is_empty() {
             let dirs: &[u8] = SEEK_FALLBACK_DIRS[(self.next_rand() & 3) as usize];
-            queue.push_back(SeekStep { pos: at, layer: origin_layer, dirs: dirs.iter().copied().collect(), point: None, active: false });
+            queue.push_back(SeekStep { pos: at, layer: origin_layer, dirs: dirs.iter().copied().collect(), point: None, active: false, house: None });
         }
         self.seek_queue.insert(si, queue);
         self.seek_flags.insert(si, flags);
@@ -3329,7 +3352,7 @@ impl Ai {
                 continue;
             }
             let Some(step) = q.front() else { break };
-            let (pos, layer, point) = (step.pos, step.layer, step.point);
+            let (pos, layer, point, house) = (step.pos, step.layer, step.point, step.house);
             if let Some(k) = point {
                 let avail = self.seek_points[k].availability(tick);
                 if self.seek_points[k].taken || u32::from(self.next_rand()) % 100 >= u32::from(avail) {
@@ -3343,11 +3366,12 @@ impl Ai {
             self.seek_queue.get_mut(&si).unwrap().front_mut().unwrap().active = true;
             self.npcs[i].last_seen = pos;
             self.npcs[i].head = 0.0;
-            if dist(self.pos(scene, i), pos) <= 16.0 {
+            let indoors = scene.sprites[si].motion.as_deref().filter(|m| m.climb.inside).and_then(|m| m.area);
+            if indoors == house && dist(self.pos(scene, i), pos) <= 16.0 {
                 self.begin_seek_look(scene, i, tick);
                 return;
             }
-            if self.go_to(scene, i, pos, Some(layer), false) {
+            if self.go_into(scene, i, pos, Some(layer), house, false) {
                 self.set(i, SEEKING, sub::SEEKPOINT, u64::MAX);
                 return;
             }
@@ -3361,7 +3385,9 @@ impl Ai {
         self.release_seek_sprite(si);
         let n = &mut self.npcs[i];
         (n.head, n.tracking, n.target) = (0.0, false, None);
-        self.resume(scene, i);
+        if flags & SEEK_FLAG_QUIET == 0 || !self.return_to_officer(scene, i, tick) {
+            self.resume(scene, i);
+        }
         // `0x43d6d2..0x43d6ee`: emit "nothing found" bark `0x2d` (`45`) unless `(flags & 0x18) != 0` [C].
         if (flags & (SEEK_FLAG_QUICK | SEEK_FLAG_QUIET)) == 0 {
             self.events.push(AiEvent::SearchNothingFound { npc: si });
@@ -3645,12 +3671,18 @@ impl Ai {
 
     /// Path to `to` (optionally resolving on `to_layer`) and start walking/running.
     fn go_to(&mut self, scene: &mut Scene, i: usize, to: Vec2, to_layer: Option<u16>, run: bool) -> bool {
+        self.go_into(scene, i, to, to_layer, None, run)
+    }
+
+    /// [`Self::go_to`]; with `house`, `to` lies in that building interior node.
+    fn go_into(&mut self, scene: &mut Scene, i: usize, to: Vec2, to_layer: Option<u16>, house: Option<usize>, run: bool) -> bool {
         let si = self.npcs[i].sprite;
         let drunk = scene.actions.npcs.get(&si).map_or(0, |npc| npc.drunk);
         let mut path = {
             let Some(nav) = scene.nav.as_ref() else { return false };
             let Some(m) = scene.sprites[si].motion.as_deref() else { return false };
-            let Some(p) = plan(nav, m, to, to_layer) else { return false };
+            let user = crate::scene::door_user(&scene.actions, self, si);
+            let Some(p) = plan(nav, m, to, to_layer, house, user) else { return false };
             p
         };
         if self.npcs[i].main != ATTACKING
@@ -3980,15 +4012,17 @@ fn n_clear(n: &mut Npc) {
     n.goal = None;
 }
 
-fn plan(nav: &NavMesh, m: &Mover, to: Vec2, to_layer: Option<u16>) -> Option<Vec<crate::nav::PathPoint>> {
+fn plan(nav: &NavMesh, m: &Mover, to: Vec2, to_layer: Option<u16>, house: Option<usize>, user: crate::nav::DoorUser) -> Option<Vec<crate::nav::PathPoint>> {
     let (start_area, start_pos) = m.plan_from();
     let start_layer = m.climb.transit.as_ref().map_or(m.layer, |t| t.end().layer);
     let fa = start_area.or_else(|| nav.resolve(start_pos, Some(start_layer), 32).map(|r| r.0))?;
-    let (ta, tp) = nav
-        .resolve(to, to_layer.or(Some(start_layer)), 48)
+    let (ta, tp) = house
+        .map(|a| (a, to))
+        .or_else(|| nav.resolve(to, to_layer.or(Some(start_layer)), 48))
         .or_else(|| nav.resolve(to, None, 48))?;
-    // Guards use doors, stairs and ladders but never jump or climb walls (`crate::nav::Caps::NPC`).
-    nav.find_path_caps(fa, start_pos, ta, tp, crate::nav::Caps::NPC)
+    // Guards use doors, stairs and ladders but never jump or climb walls; each kind of character has
+    // its own door lock (`crate::nav::DoorUser`).
+    nav.find_path_caps(fa, start_pos, ta, tp, crate::nav::Caps::npc(user))
 }
 
 /// Copy mover state into the sprite fields (as `scene::sync_motion`).

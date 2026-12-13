@@ -92,6 +92,22 @@ Tags: **[obs]** observed in Game.exe or game files, **[inf]** inferred, **[unk]*
     - 9 bytes after `kind`: `active` (`+0x08`), `flags` (`+0x8c` PC lock, `+0x8f` lockpickable by skill `0x1c`, `+0x8d` soldier lock, `+0x8e` civilian lock), and alternate flags (`+0x90`, `+0x93`, `+0x91`, `+0x92`) swapped with `+0x8c..+0x8f` when an owning patch toggles.
     - Clearing `+0x8c`/`+0x8d`/`+0x8e` via `#186/#188/#189` also sets `door+0x08 = 1` (`0x579850..0x5798b6`).
     - `NavMesh::is_door_open_for_pc(link_idx)` checks `enabled && door_active && !door_flags[0]`; `NavMesh::is_door_lockpickable(link_idx)` checks `door_flags[0] && door_flags[3]`.
+    - **Who may pass (`0x51abe0`, vtable `0x6790a4` slot 0) [bin]**: nobody when `+0x08 == 0`. PC: `+0x8c` clear, or
+      skill 0x1c and `+0x8f` set. Soldier: `+0x8d` clear. Civilian: `+0x8e` clear. Riders never enter buildings or
+      type-2 doors, civilians never type 2. Lift stops ignore the locks: riders never, civilians only stairs, walls need
+      PC skill 0x15. Asked by the planners (`0x4f9a80`, `0x4fa080`) and again at every crossing for every actor
+      (`0x467a50` case 0x13; refusal = error 5, he stops). Engine: `nav::DoorUser`, `NavMesh::is_link_open`,
+      `climb::prepare`.
+    - **[data]** The locks differ per kind in H01 1–7, 10, 20, 22, 28; H02 57–59, 76, 83; H03 3, 4, 15, 21–23, 29; H05
+      (many), H07, H09, H10 15, 17, 20; H12, S01, S02 25, 26; S04 7, 24; S05, Str01, Str02 16, 17, 24, 26; Str03 52–57;
+      Emb07 0. Only in the Lincoln levels does it change which rails are in reach at mission start: H05 guards gain
+      several; one H01 Soldier B loses alert rail 23 behind gate 1 (heroes' passage).
+    - **Lock picking [bin]**: the path builders (`0x582640`, `0x583630`) put a turn to the door (element 0x1a) and
+      element 10 before the crossing. `0x494920` plays animation 239 once (271 for type-2 doors: none is pickable); its
+      end (`0x496510` case 0x2f) clears all four flags `+0x8c..+0x8f`, so the door is open to **everybody** for good. No noise.
+      Stopping or a new order before the end leaves it locked. Skill 0x1c: Friar Tuck, Stuteley, MerryManB.
+      Pickable doors: H01 / H05 / Str01 8; H02 59, 76; H04 / S02 55; H10 15, 17, 20; H12 26, 30, 58, 83, 84, 88, 93;
+      S01 9, 10, 13, 15, 24; S04 7. Engine: `climb::Pick`, `climb::step_pick`, saved since **v27**.
 
 ---
 
@@ -203,7 +219,9 @@ Tags: **[obs]** observed in Game.exe or game files, **[inf]** inferred, **[unk]*
 - **Door / padlock cursor** **[inf; pick obs since round 25]**: only doors with a drawn frame poly and an active
   trigger sector are hot,
   hit-tested point-in-poly (`Scene::door_at`). The 120 poly-less kind-0 connectors (open doorways, bridges) show no
-  door icon. Padlock = `!is_door_open_for_pc` (flag set of the current patch state).
+  door icon. Locked = `!is_door_open_for_pc` (flag set of the current patch state).
+  **[bin]** (`0x4cc970`, `0x4e34f0`): open `0x10e`, locked `0x10f` (grey door, red mark); with exactly one hero selected
+  who has skill 0x1c, the lock picks `0x60` (`+0x8f` set) or `0x61` (cannot be picked). `0x110` / `0x111` are never returned here.
 - **H01 drawbridge (round 25; reach decoded round 29)** **[obs script; bin reach]**:
   - The rope mechanism is BOOM slot 4: actor 99 `mecanisme_pont_levis_800001e9`, `Lincoln - Mecanisme_target`,
     flag `0x0002`.

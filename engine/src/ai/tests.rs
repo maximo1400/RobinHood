@@ -877,6 +877,11 @@ fn guards_react_to_item_stimuli() {
         let g = find_open_melee_guard(&s).expect("guard");
         lock_other_npcs(&mut s, &[g]);
         post_guard_here(&mut s, g);
+        // Robin hides in a bush on the only way soldiers have to the far seek points (the short cut, gate 1,
+        // is locked for them, `+0x8d`): a searcher passing him would hear him and stay there.
+        for h in s.heroes() {
+            s.sprites[h].hidden = true;
+        }
         let f = s.ai.view(&s, g).forward();
         let gp = s.ai.pos(&s, g);
         (s, g, f, gp)
@@ -1783,11 +1788,34 @@ fn set_patrol_path_reroutes_guard() {
     let Some(gd) = test_game_data() else { return };
     let mut s = Scene::load(&gd, "H01_Lin_VL").unwrap();
     s.ai.perception = false;
-    let Some(g) = (0..s.ai.npcs.len()).find(|&k| s.ai.npcs[k].role == Role::Guard && !s.ai.npcs[k].locked && !s.sprites[s.ai.npcs[k].sprite].hidden) else { return };
+    // A guard and a different rail whose nearest waypoint is far enough to see the walk, and which
+    // he can reach: gates locked for soldiers (`+0x8d`) cut some rails off.
+    let nav = s.nav.clone().unwrap();
+    let (g, p) = (0..s.ai.npcs.len())
+        .filter(|&k| {
+            let n = &s.ai.npcs[k];
+            n.role == Role::Guard && !n.locked && !s.sprites[n.sprite].hidden
+        })
+        .find_map(|k| {
+            let gs = s.ai.npcs[k].sprite;
+            let m = s.sprites[gs].motion.as_deref()?;
+            let (area, here) = (m.area?, s.ai.pos(&s, k));
+            let caps = crate::nav::Caps::npc(s.door_user_of(gs));
+            (0..s.ai.rails.len())
+                .filter(|&p| Some(p) != s.ai.npcs[k].path && s.ai.rails[p].len() >= 2)
+                .find(|&p| {
+                    let near = s.ai.rails[p].iter().min_by(|a, b| dist(a.pos, here).total_cmp(&dist(b.pos, here))).unwrap();
+                    dist(near.pos, here) > 150.0
+                        && nav
+                            .resolve(near.pos, Some(near.layer), 48)
+                            .and_then(|(a, q)| nav.find_path_caps(area, m.pos, a, q, caps))
+                            .is_some()
+                })
+                .map(|p| (k, p))
+        })
+        .expect("a guard with a rail he can reach");
     let gs = s.ai.npcs[g].sprite;
     let here = s.ai.pos(&s, g);
-    // A different rail whose nearest waypoint is far enough to see the walk.
-    let Some(p) = (0..s.ai.rails.len()).filter(|&p| Some(p) != s.ai.npcs[g].path && s.ai.rails[p].len() >= 2).find(|&p| s.ai.rails[p].iter().all(|w| dist(w.pos, here) > 150.0)) else { return };
     let mut ai = std::mem::take(&mut s.ai);
     assert!(ai.set_patrol_path(&s, gs, p));
     s.ai = ai;

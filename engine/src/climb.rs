@@ -153,6 +153,19 @@ pub struct ClimbState {
     /// The next PPPP jump is taken from Little John's hands (posture 0x10): 131 / 132 instead of
     /// 25 / 31, jump-up threshold 100, take-off 40 higher (`FUN_0049dbc0`, 0x496c4a) [bin].
     pub from_hands: bool,
+    /// Lock being picked: a hero with skill 0x1c stands at the locked door `at_link` ([`Pick`]).
+    pub pick: Option<Pick>,
+    /// Link whose lock was just picked; the scene clears its lock flags the same tick.
+    pub unlocked: Option<usize>,
+}
+
+/// Picking a lock, order element 10 (inserted by the path builders `0x582640` / `0x583630` after a
+/// turn toward the far side of the door) **[bin]**.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Pick {
+    pub link: usize,
+    /// Ticks of the pick anim played; 0 while still turning to the door.
+    pub elapsed: u32,
 }
 
 impl ClimbState {
@@ -236,6 +249,11 @@ impl ClimbState {
         // Leg-up (save version 12).
         w.opt(self.legup.as_ref(), |w, l| l.serialize(w));
         w.bool(self.from_hands);
+        // Lock being picked (save version 27).
+        w.opt(self.pick.as_ref(), |w, p| {
+            w.usize(p.link);
+            w.u32(p.elapsed);
+        });
     }
 
     pub fn restore_state(r: &mut crate::save::codec::BinReader<'_>) -> anyhow::Result<Self> {
@@ -298,6 +316,8 @@ impl ClimbState {
             vis_change: r.opt(|r| r.bool())?,
             legup: r.opt(crate::actions::legup::LegUp::restore)?,
             from_hands: r.bool()?,
+            pick: r.opt(|r| Ok(Pick { link: r.usize()?, elapsed: r.u32()? }))?,
+            unlocked: None,
         })
     }
 }
@@ -341,12 +361,20 @@ fn is_bottom(stop: u8, door: Vec2, inner: Vec2) -> bool {
 /// Called once per tick before [`Mover::step`]: starts the transition of a link point the mover just
 /// reached, and keeps track of the shaft it is in.
 ///
-/// Returns false when a `hero` stands at a door locked since his path was planned: order 0x13
-/// (`FUN_00467a50`, calls at `0x4684ca` going in, `0x468475` coming out, `0x46852c` open doorways) asks
-/// the door again (`0x51abe0`) and fails there **[bin]**; the caller stops him.
-pub fn prepare(m: &mut Mover, nav: &NavMesh, table: &AnimTable, hero: bool) -> bool {
+/// Returns false when the mover (door `user`) stands at a door locked for him since his path was planned:
+/// order 0x13 (`FUN_00467a50`, calls at `0x4684ca` going in, `0x468475` coming out, `0x46852c` open
+/// doorways) asks the door again (`0x51abe0`) and fails there, for heroes, soldiers and civilians alike
+/// **[bin]**; the caller stops him. A lock picker at a locked door with `+0x8f` starts [`Pick`] instead.
+pub fn prepare(m: &mut Mover, nav: &NavMesh, table: &AnimTable, user: crate::nav::DoorUser) -> bool {
     if m.climb.transit.is_some() {
         return true;
+    }
+    if let Some(p) = m.climb.pick {
+        // The door may have been unlocked (or its pick forbidden) by a script meanwhile.
+        if nav.is_door_lockpickable(p.link) && m.climb.at_link.is_some() {
+            return true;
+        }
+        m.climb.pick = None;
     }
     m.climb.shaft = m.area.and_then(|a| shaft_of(nav, a));
     if m.climb.at_link.is_none() {
@@ -359,8 +387,15 @@ pub fn prepare(m: &mut Mover, nav: &NavMesh, table: &AnimTable, hero: bool) -> b
     }
     let Some(li) = m.path[k].link else { return true };
     let Some(link) = nav.links.get(li) else { return true };
-    if hero && matches!(link.kind, LinkKind::Door | LinkKind::BuildingDoor) && !nav.is_door_open_for_pc(li) {
-        return false;
+    if matches!(link.kind, LinkKind::Door | LinkKind::BuildingDoor) {
+        if !nav.is_link_open(li, user) {
+            return false;
+        }
+        if matches!(user, crate::nav::DoorUser::Pc { .. }) && nav.is_door_lockpickable(li) {
+            m.climb.at_link = Some(k);
+            m.climb.pick = Some(Pick { link: li, elapsed: 0 });
+            return true;
+        }
     }
     let (p0, p1) = (m.path[k].pos, m.path[k + 1].pos);
     let (to_area, to_layer) = (m.path[k + 1].area, m.path[k + 1].layer);
@@ -569,6 +604,39 @@ fn top_reached(m: &mut Mover, nav: &NavMesh) {
         m.climb.at_link = Some(m.next);
         m.next += 1;
     }
+}
+
+/// Lock-picking anim, element 10 expanded by `FUN_00494920`: 239, or 271 at a type-2 door (no shipped
+/// type-2 door can be picked) **[bin]**. Only Friar Tuck, Stuteley and MerryManB have them, the
+/// profiles with skill 0x1c **[data]**.
+const PICK_LOCK: u16 = 239;
+
+/// One tick of picking a lock: turn to the far side of the door, play [`PICK_LOCK`] once, then report the
+/// door in [`ClimbState::unlocked`] (`FUN_00496510` case 0x2f clears `+0x8c..+0x8f` when the anim ends).
+/// No noise is posted **[bin]**. Returns false when no lock is being picked.
+pub fn step_pick(m: &mut Mover, obj: &RhsObject, table: &AnimTable) -> bool {
+    let Some(mut p) = m.climb.pick else { return false };
+    let far = m.climb.at_link.and_then(|k| m.path.get(k + 1)).map_or(m.pos, |e| e.pos);
+    if p.elapsed == 0 {
+        let wanted = if dist(m.pos, far) > 0.5 { dir_to(m.pos, far) } else { m.dir };
+        if m.dir != wanted {
+            m.dir = crate::orders::step_turn(m.dir, wanted);
+            m.group = table.group(obj, m.anim, m.dir).unwrap_or(m.group);
+            return true;
+        }
+        if table.has(PICK_LOCK) {
+            m.set_anim(PICK_LOCK, obj, table);
+        }
+    }
+    p.elapsed += 1;
+    m.play_tick(obj, true);
+    if p.elapsed as u64 >= m.group_ticks(obj) || !table.has(PICK_LOCK) {
+        m.climb.pick = None;
+        m.climb.unlocked = Some(p.link);
+    } else {
+        m.climb.pick = Some(p);
+    }
+    true
 }
 
 /// One tick of the current transition. Returns false when there is none.
@@ -785,7 +853,7 @@ mod tests {
         assert!(m.follow(path, false, obj, &table));
         let mut out = Vec::new();
         for _ in 0..4000 {
-            prepare(&mut m, nav, &table, true);
+            prepare(&mut m, nav, &table, caps.user);
             m.step(obj, &table);
             out.push(Tick {
                 anim: m.anim,
