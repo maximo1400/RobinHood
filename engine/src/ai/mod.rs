@@ -525,12 +525,31 @@ pub struct Ai {
     script_hold: HashSet<usize>,
     /// NPCs already sent `EVENT-LOSE-CONSCIOUSNESS` for their current knock-out (transient).
     unconscious: HashSet<usize>,
-    /// What script-held NPCs do with what they see ([`ScriptWatch`]); refreshed every tick.
+    /// What script-held NPCs do with what they see or hear ([`ScriptWatch`]); refreshed every tick.
     script_watch: BTreeMap<usize, ScriptWatch>,
-    /// Hero each held NPC spotted, delivered when the script lets go (AI `+0x178` list).
-    queued_views: BTreeMap<usize, usize>,
+    /// Events queued for script-held NPCs (`FUN_00410620`: AI `+0x178`), replayed FIFO on unlock
+    /// (`FUN_0048a980` `0x48ad1f..0x48aee5`) [bin].
+    queued_events: BTreeMap<usize, VecDeque<QueuedEvent>>,
     /// NPCs that must leave their script sequence to react; taken by the script runtime.
     script_breaks: Vec<usize>,
+}
+
+/// Event held in an NPC's queue while a script owns it (`FUN_00410620`: AI `+0x178`, every event
+/// except `REACHPOINT` 3 and `DONE` 5, drained FIFO on unlock by `FUN_0048a980`) [bin].
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum QueuedEvent {
+    /// `EVENT-VIEW` (0) or hit from hero `h`.
+    View(usize),
+    /// `EVENT-HEAR` (2): noise at `pos` with Game.exe type `ty` and `radius` (for civilians).
+    Noise { pos: Vec2, ty: u8, radius: f32 },
+    /// `EVENT-APPLE` (0x1c): apple hit from `pos`.
+    Apple { pos: Vec2 },
+    /// `EVENT-SEESBODY` (9): downed or netted sprite `b`.
+    Body(usize),
+    /// `CALL-LOOKTHERE` (0x27): comrade told him to look at `pos`.
+    LookThere { pos: Vec2 },
+    /// `CALL-COMBAT-ALERT` (0x23): comrade alerted him to `pos`.
+    CombatAlert { pos: Vec2 },
 }
 
 /// The sight tick (`FUN_00487d00`) also runs for NPCs a script holds; the event entry
@@ -579,7 +598,7 @@ impl Default for Ai {
             filtered: HashSet::new(),
             script_hold: HashSet::new(),
             script_watch: BTreeMap::new(),
-            queued_views: BTreeMap::new(),
+            queued_events: BTreeMap::new(),
             script_breaks: Vec::new(),
             unconscious: HashSet::new(),
         }
@@ -1010,6 +1029,7 @@ impl Ai {
             // can still inspect it (a dead/tied searcher never resumes).
             if scene.npc_disabled(si) {
                 self.release_seek_sprite(si);
+                self.queued_events.remove(&si);
                 continue;
             }
             // A combat hold (hit reaction) keeps the NPC's state: it fights on afterwards.
@@ -1022,14 +1042,16 @@ impl Ai {
                     let n = &mut self.npcs[i];
                     (n.sub, n.main, n.prog, n.goal, n.tracking, n.head) = (sub::SCRIPT_DRIVEN, DEFAULT, VecDeque::new(), None, false, 0.0);
                 }
-                // Held by a script, he still watches (`ScriptWatch`).
+                // Held by a script, he still watches and hears (`FUN_00487d00` + `FUN_00410620`).
                 if self.perception
                     && self.npcs[i].role != Role::Friendly
                     && self.npcs[i].locks == LockOwner::Script as u8
                     && self.script_watch.contains_key(&si)
                     && !climb_inside
                 {
+                    self.prune_known(scene, i);
                     self.perceive(scene, i, &heroes, tick);
+                    self.perceive_bodies(scene, i, tick);
                 }
                 continue;
             }
@@ -1039,12 +1061,11 @@ impl Ai {
             if self.npcs[i].sub == sub::SCRIPT_DRIVEN && !held {
                 self.resume(scene, i);
             }
-            // What he saw while the script held him.
-            if let Some(h) = self.queued_views.remove(&si)
-                && heroes.contains(&h)
-                && self.npcs[i].main < ATTACKING
-            {
-                self.engage(scene, i, h, tick);
+            // Replay events queued while a script held him (`FUN_0048a980` `0x48ad1f..0x48aee5`) [bin].
+            if let Some(events) = self.queued_events.remove(&si) {
+                for ev in events {
+                    self.replay_queued_event(scene, i, &heroes, ev, tick);
+                }
             }
             // Scroll hand-over (`FUN_0048be40` `+0x500 != 0`: elements `0x7f` LockAI + `0x1b`
             // TurnTo + `0x80` UnlockAI): while a hero approaches to take a scroll from this NPC
@@ -1248,8 +1269,8 @@ impl Ai {
             n.meter = (n.meter - 1.0).max(0.0);
         }
         // Hearing (guards only, every 3 ticks while not in state 4, `FUN_0048cec0`).
-        // Noises met while a script holds him are not queued [eng].
-        if self.npcs[i].locked {
+        // Script-held guards with `ScriptWatch` still hear and route through `FUN_00410620` [bin].
+        if self.npcs[i].locked && self.script_watching(scene, i).is_none() {
             return;
         }
         if role == Role::Guard && tick.is_multiple_of(3) {
@@ -1277,6 +1298,15 @@ impl Ai {
             if let Some((_, at, h)) = heard
                 && self.allow(i, Some(h), filter::event::HEAR)
             {
+                if self.npcs[i].locked {
+                    if rising {
+                        self.queue_script_event(
+                            self.npcs[i].sprite,
+                            QueuedEvent::Noise { pos: at, ty: crate::actions::noise_type::FOOTSTEPS, radius: 0.0 },
+                        );
+                    }
+                    return;
+                }
                 let sub = self.npcs[i].sub;
                 let looking = matches!(
                     sub,
@@ -1449,19 +1479,183 @@ impl Ai {
         true
     }
 
+    /// Whether a script-held NPC `i` can watch/hear under [`ScriptWatch`] (locked only by
+    /// `LockOwner::Script`, visible, outdoors, and not disabled).
+    fn script_watching(&self, scene: &Scene, i: usize) -> Option<ScriptWatch> {
+        let n = &self.npcs[i];
+        if n.locks != LockOwner::Script as u8 {
+            return None;
+        }
+        let si = n.sprite;
+        if scene.npc_disabled(si)
+            || scene.sprites[si].hidden
+            || scene.sprites[si].motion.as_deref().is_some_and(|m| m.climb.inside)
+        {
+            return None;
+        }
+        self.script_watch.get(&si).copied()
+    }
+
+    /// Route an event for a script-held NPC through [`ScriptWatch`] (`FUN_00410620`) [bin]:
+    /// `Drop` loses it, `Queue` appends to `queued_events`, `React` also breaks out of the script.
+    fn queue_script_event(&mut self, si: usize, ev: QueuedEvent) -> bool {
+        let Some(&watch) = self.script_watch.get(&si) else {
+            return false;
+        };
+        match watch {
+            ScriptWatch::Drop => return false,
+            ScriptWatch::Queue => {}
+            ScriptWatch::React => self.script_breaks.push(si),
+        }
+        let q = self.queued_events.entry(si).or_default();
+        match ev {
+            QueuedEvent::View(h) if q.iter().any(|e| matches!(e, QueuedEvent::View(x) if *x == h)) => return true,
+            QueuedEvent::Body(b) if q.iter().any(|e| matches!(e, QueuedEvent::Body(x) if *x == b)) => return true,
+            QueuedEvent::Noise { ty, .. } => {
+                if let Some(slot) = q.iter_mut().rev().find(|e| matches!(e, QueuedEvent::Noise { ty: t, .. } if *t == ty)) {
+                    *slot = ev;
+                    return true;
+                }
+            }
+            QueuedEvent::Apple { .. } => {
+                if let Some(slot) = q.iter_mut().rev().find(|e| matches!(e, QueuedEvent::Apple { .. })) {
+                    *slot = ev;
+                    return true;
+                }
+            }
+            QueuedEvent::LookThere { .. } => {
+                if let Some(slot) = q.iter_mut().rev().find(|e| matches!(e, QueuedEvent::LookThere { .. })) {
+                    *slot = ev;
+                    return true;
+                }
+            }
+            QueuedEvent::CombatAlert { .. } => {
+                if let Some(slot) = q.iter_mut().rev().find(|e| matches!(e, QueuedEvent::CombatAlert { .. })) {
+                    *slot = ev;
+                    return true;
+                }
+            }
+            _ => {}
+        }
+        if q.len() < 16 {
+            q.push_back(ev);
+        }
+        true
+    }
+
+    /// Whether a soldier reacts to Game.exe noise type `ty` (`FUN_00433830`) [bin].
+    fn guard_noise_reacts(&self, scene: &Scene, i: usize, ty: u8) -> bool {
+        use crate::actions::noise_type as nt;
+        let si = self.npcs[i].sprite;
+        match ty {
+            nt::NET_LANDING | nt::ARROW_IMPACT | nt::PURSE | nt::SCRIPT_400 | nt::SCRIPT_500 => {
+                self.npcs[i].main == DEFAULT
+            }
+            nt::WHISTLE | nt::FOOTSTEPS | nt::CRY => true,
+            nt::NET_WRIGGLE => {
+                self.npcs[i].sub != sub::SEEKING_JUST_WATCHING
+                    && !scene.actions.npcs.get(&si).is_some_and(|x| x.rider)
+            }
+            _ => false,
+        }
+    }
+
+    /// Replay one event queued while a script held NPC `i` (`FUN_0048a980` `0x48ad1f..0x48aee5`) [bin].
+    fn replay_queued_event(&mut self, scene: &mut Scene, i: usize, heroes: &[usize], ev: QueuedEvent, tick: u64) {
+        match ev {
+            QueuedEvent::View(h) => {
+                if heroes.contains(&h) && self.npcs[i].main < ATTACKING {
+                    self.engage(scene, i, h, tick);
+                }
+            }
+            QueuedEvent::Noise { pos, ty, radius } => match self.npcs[i].role {
+                Role::Guard if self.npcs[i].main < ATTACKING => self.hear_noise(scene, i, pos, ty, tick),
+                Role::Civilian if self.npcs[i].main < FLEEING && radius >= 150.0 => {
+                    self.civilian_alarm(scene, i, pos, false, tick);
+                }
+                _ => {}
+            },
+            QueuedEvent::Apple { pos } => {
+                if self.npcs[i].role == Role::Guard && self.npcs[i].main < ATTACKING {
+                    self.on_apple(scene, i, pos, tick);
+                }
+            }
+            QueuedEvent::Body(b) => {
+                let still_body = scene.actions.npcs.get(&b).is_some_and(|bn| {
+                    (bn.down() || bn.netted.is_some()) && bn.carried_by.is_none() && !scene.sprites[b].hidden
+                });
+                if still_body
+                    && self.npcs[i].main < ATTACKING
+                    && self.npcs[i].body.is_none()
+                    && !self.npcs[i].known.contains(&b)
+                {
+                    self.on_body_seen(scene, i, b, tick);
+                }
+            }
+            QueuedEvent::LookThere { pos } => {
+                let o = &self.npcs[i];
+                if o.main <= WONDERING || (o.main == SEEKING && o.sub == sub::SEEKING_JUST_WATCHING) {
+                    self.halt(scene, i);
+                    self.face_point(scene, i, pos);
+                    let o = &mut self.npcs[i];
+                    (o.last_seen, o.head) = (pos, 0.0);
+                    self.set(i, WONDERING, sub::WONDERING_WATCHING, tick + LOOK_THERE_TICKS);
+                }
+            }
+            QueuedEvent::CombatAlert { pos } => {
+                let o = &self.npcs[i];
+                if o.role == Role::Guard
+                    && o.main < ATTACKING
+                    && !matches!(o.sub, sub::SEEKING_COMBAT_ALERT | sub::SEEKING_COMBAT_ALERT_REACTIONTIME)
+                {
+                    let os = o.sprite;
+                    scene.npc_cancel_glance(os);
+                    self.release_seek_sprite(os);
+                    self.halt(scene, i);
+                    self.face_point(scene, i, pos);
+                    let o = &mut self.npcs[i];
+                    (o.last_seen, o.body, o.body_meter, o.head) = (pos, None, 0.0, 0.0);
+                    self.set(i, SEEKING, sub::SEEKING_COMBAT_ALERT_REACTIONTIME, tick + 10);
+                }
+            }
+        }
+    }
+
+    fn on_apple(&mut self, scene: &mut Scene, i: usize, pos: Vec2, tick: u64) {
+        self.halt(scene, i);
+        self.release_seek_sprite(self.npcs[i].sprite);
+        let n = &mut self.npcs[i];
+        (n.last_seen, n.body, n.body_meter, n.head) = (pos, None, 0.0, 0.0);
+        set_sight_regrow(n, WASP_REGROW_START);
+        self.set(i, WONDERING, sub::APPLE_SAUCE_IN_THE_VISOR, tick + APPLE_BLIND_TICKS);
+    }
+
+    fn on_body_seen(&mut self, scene: &mut Scene, i: usize, b: usize, tick: u64) {
+        let n = &mut self.npcs[i];
+        if !n.known.contains(&b) {
+            n.known.push(b);
+        }
+        n.body = Some(b);
+        let bp = scene.feet_of(b);
+        self.halt(scene, i);
+        self.face_point(scene, i, bp);
+        if self.npcs[i].role == Role::Civilian {
+            self.civilian_alarm(scene, i, bp, true, tick);
+        } else {
+            self.npcs[i].last_seen = bp;
+            self.set(i, SEEKING, sub::BODY_REACTIONTIME, tick + 20);
+            // `EVENT-SEESBODY` (`0x4345c1..0x4345d8`): call nearby guards within radius 100 to look at the body [C].
+            self.call_look_there(scene, i, bp, BODY_SIGHT_CALL_RADIUS, tick);
+        }
+    }
+
     /// `EVENT-VIEW` (0) of hero `h` for NPC `i`, through the script filter.
     fn on_view(&mut self, scene: &mut Scene, i: usize, h: usize, tick: u64) {
         if !self.allow(i, Some(h), filter::event::VIEW) {
             return;
         }
         if self.npcs[i].locked {
-            let si = self.npcs[i].sprite;
-            match self.script_watch.get(&si) {
-                None | Some(ScriptWatch::Drop) => return,
-                Some(ScriptWatch::Queue) => {}
-                Some(ScriptWatch::React) => self.script_breaks.push(si),
-            }
-            self.queued_views.insert(si, h);
+            self.queue_script_event(self.npcs[i].sprite, QueuedEvent::View(h));
             return;
         }
         self.engage(scene, i, h, tick);
@@ -1513,7 +1707,7 @@ impl Ai {
             }
             let o = &self.npcs[j];
             if o.role != role
-                || o.locked
+                || (o.locked && self.script_watching(scene, j).is_none())
                 || matches!(o.sub, sub::WASP_IN_ARMOUR | sub::UNDER_NET)
                 || scene.npc_disabled(o.sprite)
                 || scene.sprites[o.sprite].hidden
@@ -1526,6 +1720,10 @@ impl Ai {
             }
             let caller_sprite = self.npcs[caller].sprite;
             if !self.allow(j, Some(caller_sprite), filter::event::CALL_LOOKTHERE) {
+                continue;
+            }
+            if self.npcs[j].locked {
+                self.queue_script_event(self.npcs[j].sprite, QueuedEvent::LookThere { pos: at });
                 continue;
             }
             self.halt(scene, j);
@@ -1544,7 +1742,7 @@ impl Ai {
             let o = &self.npcs[j];
             if j == i
                 || o.role != Role::Guard
-                || o.locked
+                || (o.locked && self.script_watching(scene, j).is_none())
                 || o.main >= ATTACKING
                 || matches!(o.sub, sub::SEEKING_COMBAT_ALERT | sub::SEEKING_COMBAT_ALERT_REACTIONTIME)
                 || scene.npc_disabled(o.sprite)
@@ -1555,6 +1753,10 @@ impl Ai {
             if self.npcs[i].squad.contains(&j) || dist(self.pos(scene, j), me) <= CALL_RADIUS {
                 let caller = self.npcs[i].sprite;
                 if !self.allow(j, Some(caller), filter::event::CALL_COMBAT_ALERT) {
+                    continue;
+                }
+                if self.npcs[j].locked {
+                    self.queue_script_event(self.npcs[j].sprite, QueuedEvent::CombatAlert { pos: at });
                     continue;
                 }
                 let os = self.npcs[j].sprite;
@@ -1630,16 +1832,7 @@ impl Ai {
                 && scene.actions.heroes.contains_key(&src)
             {
                 if n.locks & LockOwner::Script as u8 != 0 {
-                    match self.script_watch.get(&victim) {
-                        None | Some(ScriptWatch::Drop) => {}
-                        Some(ScriptWatch::Queue) => {
-                            self.queued_views.insert(victim, src);
-                        }
-                        Some(ScriptWatch::React) => {
-                            self.script_breaks.push(victim);
-                            self.queued_views.insert(victim, src);
-                        }
-                    }
+                    self.queue_script_event(victim, QueuedEvent::View(src));
                     continue;
                 }
                 if n.main != ATTACKING {
@@ -1663,7 +1856,7 @@ impl Ai {
             let (pos, z, radius, src, ty) = (n_ev.pos, n_ev.z, n_ev.radius, n_ev.source, n_ev.game_type);
             for i in 0..self.npcs.len() {
                 let n = &self.npcs[i];
-                if n.locked
+                if (n.locked && self.script_watching(scene, i).is_none())
                     || n.role == Role::Friendly
                     || n.sprite == src
                     || scene.npc_disabled(n.sprite)
@@ -1680,6 +1873,18 @@ impl Ai {
                     continue;
                 }
                 let n = &self.npcs[i];
+                if n.locked {
+                    let si = n.sprite;
+                    let reacts = match n.role {
+                        Role::Guard => self.guard_noise_reacts(scene, i, ty),
+                        Role::Civilian => radius >= 150.0,
+                        Role::Friendly => false,
+                    };
+                    if reacts {
+                        self.queue_script_event(si, QueuedEvent::Noise { pos, ty, radius });
+                    }
+                    continue;
+                }
                 match n.role {
                     // Soldier `EVENT-HEAR` (dispatcher `FUN_0042e450` case 2: main states 0..3 only,
                     // then `FUN_00433830`, which switches on the noise type) [bin].
@@ -1692,7 +1897,7 @@ impl Ai {
         for h in st.heard {
             for i in 0..self.npcs.len() {
                 let n = &self.npcs[i];
-                if n.locked
+                if (n.locked && self.script_watching(scene, i).is_none())
                     || n.role != Role::Guard
                     || n.sprite == h.source
                     || scene.npc_disabled(n.sprite)
@@ -1715,6 +1920,21 @@ impl Ai {
                 if !matches!(h.kind, HeardKind::Whistle | HeardKind::Purse | HeardKind::Apple) || !self.allow(i, from, ev) {
                     continue;
                 }
+                if self.npcs[i].locked {
+                    let si = self.npcs[i].sprite;
+                    match h.kind {
+                        HeardKind::Whistle => {
+                            self.queue_script_event(si, QueuedEvent::Noise { pos: h.pos, ty: crate::actions::noise_type::WHISTLE, radius: h.radius });
+                        }
+                        HeardKind::Purse => {
+                            self.queue_script_event(si, QueuedEvent::Noise { pos: h.pos, ty: crate::actions::noise_type::PURSE, radius: h.radius });
+                        }
+                        HeardKind::Apple => {
+                            self.queue_script_event(si, QueuedEvent::Apple { pos: h.pos });
+                        }
+                    }
+                    continue;
+                }
                 match h.kind {
                     HeardKind::Whistle if main < ATTACKING => {
                         self.hear_noise(scene, i, h.pos, crate::actions::noise_type::WHISTLE, tick);
@@ -1722,14 +1942,7 @@ impl Ai {
                     HeardKind::Purse => self.hear_noise(scene, i, h.pos, crate::actions::noise_type::PURSE, tick),
                     // `EVENT-APPLE` (`FUN_0042e450` case 0x1c, main states 0..3): blinded, view mode 8
                     // regrows the sight range from 5 (`FUN_00486f70`); he does not turn [bin].
-                    HeardKind::Apple if main < ATTACKING => {
-                        self.halt(scene, i);
-                        self.release_seek_sprite(self.npcs[i].sprite);
-                        let n = &mut self.npcs[i];
-                        (n.last_seen, n.body, n.body_meter, n.head) = (h.pos, None, 0.0, 0.0);
-                        set_sight_regrow(n, WASP_REGROW_START);
-                        self.set(i, WONDERING, sub::APPLE_SAUCE_IN_THE_VISOR, tick + APPLE_BLIND_TICKS);
-                    }
+                    HeardKind::Apple if main < ATTACKING => self.on_apple(scene, i, h.pos, tick),
                     _ => {}
                 }
             }
@@ -1761,7 +1974,7 @@ impl Ai {
             }
         }
         // Civilians also panic at a sword fight in view.
-        if best.is_none() && self.npcs[i].role == Role::Civilian && self.npcs[i].main < FLEEING {
+        if best.is_none() && !self.npcs[i].locked && self.npcs[i].role == Role::Civilian && self.npcs[i].main < FLEEING {
             for j in 0..self.npcs.len() {
                 let o = &self.npcs[j];
                 if o.role == Role::Guard && o.sub == sub::SWORDFIGHT && self.visibility(scene, i, o.sprite) > 0.0 {
@@ -1776,27 +1989,18 @@ impl Ai {
         if self.npcs[i].body_meter < METER_VIEW {
             return;
         }
-        let n = &mut self.npcs[i];
-        n.body_meter = 0.0;
-        n.known.push(b);
+        self.npcs[i].body_meter = 0.0;
         // `EVENT-SEESBODY` (9) through the script filter (S02 `Soldat_tour_ouest__1` drops it):
         // a dropped sighting is forgotten for this body **[inf]**.
         if !self.allow(i, Some(b), filter::event::SEESBODY) {
+            self.npcs[i].known.push(b);
             return;
         }
-        let n = &mut self.npcs[i];
-        n.body = Some(b);
-        let bp = scene.feet_of(b);
-        self.halt(scene, i);
-        self.face_point(scene, i, bp);
-        if self.npcs[i].role == Role::Civilian {
-            self.civilian_alarm(scene, i, bp, true, tick);
-        } else {
-            self.npcs[i].last_seen = bp;
-            self.set(i, SEEKING, sub::BODY_REACTIONTIME, tick + 20);
-            // `EVENT-SEESBODY` (`0x4345c1..0x4345d8`): call nearby guards within radius 100 to look at the body [C].
-            self.call_look_there(scene, i, bp, BODY_SIGHT_CALL_RADIUS, tick);
+        if self.npcs[i].locked {
+            self.queue_script_event(me_sprite, QueuedEvent::Body(b));
+            return;
         }
+        self.on_body_seen(scene, i, b, tick);
     }
 
     /// Merry men (`Role::Friendly`: SDMD, the soldier AI with the side flipped) and guards fight each other
@@ -2142,10 +2346,41 @@ impl Ai {
             w.usize(s);
             w.u8(k);
         });
-        let views: Vec<(usize, usize)> = self.queued_views.iter().map(|(&s, &h)| (s, h)).collect();
-        w.vec(&views, |w, &(s, h)| {
-            w.usize(s);
-            w.usize(h);
+        let queued: Vec<(usize, Vec<QueuedEvent>)> = self
+            .queued_events
+            .iter()
+            .map(|(&s, q)| (s, q.iter().copied().collect()))
+            .collect();
+        w.vec(&queued, |w, (s, evs)| {
+            w.usize(*s);
+            w.vec(evs, |w, &ev| match ev {
+                QueuedEvent::View(h) => {
+                    w.u8(0);
+                    w.usize(h);
+                }
+                QueuedEvent::Noise { pos, ty, radius } => {
+                    w.u8(1);
+                    w.f32_pair(pos);
+                    w.u8(ty);
+                    w.f32(radius);
+                }
+                QueuedEvent::Apple { pos } => {
+                    w.u8(2);
+                    w.f32_pair(pos);
+                }
+                QueuedEvent::Body(b) => {
+                    w.u8(3);
+                    w.usize(b);
+                }
+                QueuedEvent::LookThere { pos } => {
+                    w.u8(4);
+                    w.f32_pair(pos);
+                }
+                QueuedEvent::CombatAlert { pos } => {
+                    w.u8(5);
+                    w.f32_pair(pos);
+                }
+            });
         });
         w.vec(&self.script_breaks, |w, &s| w.usize(s));
     }
@@ -2162,7 +2397,22 @@ impl Ai {
             Ok((s, k))
         })?;
         self.script_watch = watch.into_iter().collect();
-        self.queued_views = r.vec(|r| Ok((r.usize()?, r.usize()?)))?.into_iter().collect();
+        let queued = r.vec(|r| {
+            let s = r.usize()?;
+            let evs = r.vec(|r| {
+                Ok(match r.u8()? {
+                    0 => QueuedEvent::View(r.usize()?),
+                    1 => QueuedEvent::Noise { pos: r.f32_pair()?, ty: r.u8()?, radius: r.f32()? },
+                    2 => QueuedEvent::Apple { pos: r.f32_pair()? },
+                    3 => QueuedEvent::Body(r.usize()?),
+                    4 => QueuedEvent::LookThere { pos: r.f32_pair()? },
+                    5 => QueuedEvent::CombatAlert { pos: r.f32_pair()? },
+                    t => anyhow::bail!("bad queued script event {t}"),
+                })
+            })?;
+            Ok((s, VecDeque::from(evs)))
+        })?;
+        self.queued_events = queued.into_iter().collect();
         self.script_breaks = r.vec(|r| r.usize())?;
         Ok(())
     }

@@ -36,7 +36,8 @@ pub const SAVE_MAGIC: &[u8; 6] = b"RHSAV\0";
 /// v28: lock being picked (`climb::Pick`), seek steps inside houses (`ai::SeekStep::house`).
 /// v29: thrown items' flight, bouncing nets / nests, soldiers' arrows (round 46).
 /// v30: noise heights (`actions::Noise::z`, `Heard::z`, `WorldOp::Noise` area/layer, temp location layer).
-pub const SAVE_VERSION: u16 = 30;
+/// v31: full queued script-held AI event FIFO (`Ai::queued_events` replacing `queued_views`: views, noises, apples, bodies, comrade calls).
+pub const SAVE_VERSION: u16 = 31;
 
 /// Lightweight metadata stored in the uncompressed save header for slot listings.
 #[derive(Debug, Clone, PartialEq, Eq)]

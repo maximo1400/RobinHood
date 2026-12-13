@@ -4375,4 +4375,44 @@ fn archer_reserve_and_post_do_not_loop_or_match_wrong_layer() {
     let _ = ai.archer_running(&mut s, g, mpos);
     assert!(!ai.holds_shooting_point(g), "archer on layer {mlayer} claimed holding on layer {upper}");
     s.ai = ai;
+
+    // 3) `FUN_00417ed0`: arrow_reserve skips soldier-locked doors and hero-occupied buildings.
+    let mut s2 = Scene::load(&gd, "S01_Not_VL").unwrap();
+    s2.ai.perception = false;
+    let g2 = s2.ai.npcs.iter().position(|n| n.role == Role::Guard && n.ranged).expect("an archer in S01");
+    let h2 = s2.heroes()[0];
+    let first_res = s2.ai.reserves[0];
+    s2.ai.reserves = vec![first_res];
+    let (li2, house2) = {
+        let nav = s2.nav.as_ref().unwrap();
+        let (mut door, mut bld, mut found) = (0usize, 0usize, None);
+        for b in &s2.level.buildings {
+            let is_target = b.is_building && bld == first_res;
+            bld += usize::from(b.is_building);
+            for di in door..door + b.doors.len() {
+                if is_target && let Some(li) = nav.door_links.get(di).copied().flatten() {
+                    found = Some((li, nav.links[li].b.area));
+                    break;
+                }
+            }
+            if found.is_some() {
+                break;
+            }
+            door += b.doors.len();
+        }
+        found.expect("first reserve door in S01")
+    };
+    assert!(s2.ai.arrow_reserve_for_test(&s2, g2).is_some(), "open empty reserve is chosen");
+    {
+        let m = s2.sprites[h2].motion.as_deref_mut().unwrap();
+        m.area = Some(house2);
+        m.climb.inside = true;
+    }
+    assert!(s2.ai.arrow_reserve_for_test(&s2, g2).is_none(), "hero-occupied reserve must be skipped");
+    {
+        let m = s2.sprites[h2].motion.as_deref_mut().unwrap();
+        m.climb.inside = false;
+    }
+    s2.nav.as_mut().unwrap().links[li2].door_flags[1] = true;
+    assert!(s2.ai.arrow_reserve_for_test(&s2, g2).is_none(), "soldier-locked reserve door must be skipped");
 }

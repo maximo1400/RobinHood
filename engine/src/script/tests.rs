@@ -2817,6 +2817,147 @@ fn script_held_guards_react_when_struck_from_behind() {
     }
 }
 
+/// Script-held `ScriptWatch::React` guards (Tac04's digging soldiers under `SetAIState(7)` +
+/// `PlayAnimLoop`) react to noises (whistle, purse, footsteps) and spotted bodies, while ignoring
+/// noise type 0 (`PROJECTILE_IMPACT`); `ScriptWatch::Queue` guards (S02's `Officier_jaloux` under
+/// `LockAI(1)`) queue noises and bodies across unlock (including across mission save/load).
+#[test]
+fn script_held_guards_react_to_noises_and_bodies() {
+    let Some(gd) = test_game_data() else { return };
+    // 1) Tac04 digging soldier (e=49, SetAIState(7) + PlayAnimLoop -> ScriptWatch::React):
+    //    ignores noise type 0 (projectile impact), breaks out on a whistle.
+    {
+        let (mut scene, mut rt) = runtime(&gd, "Tac04_FoA_EC");
+        rt.popup_auto_close = Some(5);
+        rt.start(&scene);
+        rt.apply(&mut scene);
+        run_ticks(&mut scene, &mut rt, 1..900);
+        let ei = 49usize;
+        let g = rt.host.world.entities[ei].sprite.unwrap();
+        assert!(rt.host.world.entities[ei].scripted && !rt.host.world.entities[ei].ai_locked);
+        let gp = scene.feet_of(g);
+        let gz = scene.ai.point3(&scene, g)[2];
+        // Noise type 0 (projectile impact): Game.exe `FUN_00433830` ignores it -> stays digging.
+        scene.actions.stimuli.noises.push(crate::actions::Noise {
+            pos: (gp.0 + 40.0, gp.1),
+            z: gz,
+            radius: 300.0,
+            source: usize::MAX,
+            game_type: crate::actions::noise_type::PROJECTILE_IMPACT,
+        });
+        run_ticks(&mut scene, &mut rt, 900..910);
+        assert!(rt.host.world.entities[ei].scripted, "noise type 0 must not break digging loop");
+        // Whistle within range: breaks out of digging loop and enters whistle reaction.
+        let h = scene.heroes()[0];
+        scene.actions.stimuli.heard.push(crate::actions::Heard {
+            kind: crate::actions::HeardKind::Whistle,
+            pos: (gp.0 + 60.0, gp.1),
+            z: gz,
+            radius: 400.0,
+            source: h,
+            to: None,
+        });
+        run_ticks(&mut scene, &mut rt, 910..930);
+        assert!(!rt.host.world.entities[ei].scripted, "digging guard left loop on whistle");
+        let n = scene.ai.npcs.iter().find(|n| n.sprite == g).unwrap();
+        assert!(
+            matches!(
+                n.sub,
+                crate::ai::sub::HEARD_WHISTLING
+                    | crate::ai::sub::WATCHING_WHISTLING
+                    | crate::ai::sub::SEEKING_JUST_WATCHING
+                    | crate::ai::sub::SEEKPOINT
+            ),
+            "unexpected substate after whistle: main={} sub={:#x}",
+            n.main,
+            n.sub
+        );
+    }
+    // 2) Tac04 digging soldier (e=49): breaks out when a downed comrade lies in his sight cone.
+    {
+        let (mut scene, mut rt) = runtime(&gd, "Tac04_FoA_EC");
+        rt.popup_auto_close = Some(5);
+        rt.start(&scene);
+        rt.apply(&mut scene);
+        run_ticks(&mut scene, &mut rt, 1..900);
+        let ei = 49usize;
+        let g = rt.host.world.entities[ei].sprite.unwrap();
+        let other = rt.host.world.entities[53].sprite.unwrap();
+        let (gp, dir, area, layer) = {
+            let m = scene.sprites[g].motion.as_deref().unwrap();
+            (m.pos, m.dir, m.area, m.layer)
+        };
+        let ahead = crate::actions::items::dir_offset(dir, 50.0);
+        {
+            let m = scene.sprites[other].motion.as_deref_mut().unwrap();
+            (m.pos, m.area, m.layer, m.path, m.next) = ((gp.0 + ahead.0, gp.1 + ahead.1), area, layer, Vec::new(), 0);
+            scene.sprites[other].pos = m.feet();
+        }
+        scene.on_npc_hit(other, None, crate::actions::Hit { health: 9999, ko: 0 });
+        run_ticks(&mut scene, &mut rt, 900..940);
+        assert!(!rt.host.world.entities[ei].scripted, "digging guard left loop on spotted body");
+        let n = scene.ai.npcs.iter().find(|n| n.sprite == g).unwrap();
+        assert!(
+            n.main >= crate::ai::main_state::SEEKING,
+            "digging guard should investigate spotted body: main={} sub={:#x}",
+            n.main,
+            n.sub
+        );
+    }
+    // 3) S02 Officier_jaloux (e=109, LockAI(1) -> ScriptWatch::Queue): queues a whistle while locked,
+    //    survives save/load, and reacts once unlocked.
+    {
+        let (mut scene, mut rt) = runtime(&gd, "S02_Lei_MP");
+        rt.popup_auto_close = Some(5);
+        rt.start(&scene);
+        rt.apply(&mut scene);
+        run_ticks(&mut scene, &mut rt, 1..1000);
+        let ei = 109usize;
+        let g = rt.host.world.entities[ei].sprite.unwrap();
+        assert!(rt.host.world.entities[ei].ai_locked && rt.host.world.entities[ei].ai_lock_queues);
+        let gp = scene.feet_of(g);
+        let gz = scene.ai.point3(&scene, g)[2];
+        let h = scene.heroes()[0];
+        scene.actions.stimuli.heard.push(crate::actions::Heard {
+            kind: crate::actions::HeardKind::Whistle,
+            pos: (gp.0 + 60.0, gp.1),
+            z: gz,
+            radius: 400.0,
+            source: h,
+            to: None,
+        });
+        run_ticks(&mut scene, &mut rt, 1000..1005);
+        assert!(rt.host.world.entities[ei].ai_locked, "still locked while gesturing");
+        // Round-trip save/load while the whistle is queued.
+        let hdr = crate::save::SaveHeader {
+            version: crate::save::SAVE_VERSION,
+            mission_name: "S02_Lei_MP".into(),
+            mission_title: "S02".into(),
+            timestamp_secs: 0,
+            sim_tick: 1005,
+            in_campaign: false,
+            difficulty: crate::ui::Difficulty::Medium,
+        };
+        let bytes = crate::save::encode_mission_save(&hdr, &crate::save::SessionState::default(), &scene, Some(&rt)).unwrap();
+        let decoded = crate::save::decode_mission_save(&bytes).unwrap();
+        let (mut scene2, mut rt2) = runtime(&gd, "S02_Lei_MP");
+        let _ = decoded.restore(&mut scene2, Some(&mut rt2)).unwrap();
+        // Run until Officier_jaloux unlocks (~tick 1180) and check he reacts to the queued whistle.
+        let mut reacted = false;
+        for t in 1005..1220 {
+            run_ticks(&mut scene2, &mut rt2, t..t + 1);
+            if !rt2.host.world.entities[ei].ai_locked {
+                let n = scene2.ai.npcs.iter().find(|n| n.sprite == g).unwrap();
+                if n.main >= crate::ai::main_state::WONDERING {
+                    reacted = true;
+                    break;
+                }
+            }
+        }
+        assert!(reacted, "queued whistle did not replay after unlock + save/load");
+    }
+}
+
 /// H12_Not_MP: actor 156's waypoint sequence plays salute anims (141/142) on actors 154 and 155.
 /// A dead or tied guard must not stand back up to play a script animation.
 #[test]
