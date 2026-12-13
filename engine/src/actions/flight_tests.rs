@@ -602,3 +602,16 @@ fn purse_refuses_side_of_walkable_wall_and_coins_stay_on_ground_under_overhang()
         );
     }
 }
+
+#[test]
+fn ground_throw_does_not_extend_a_distant_platform_across_the_street() {
+    let Some((mut s, h, _)) = range() else { return };
+    let area = s.nav.as_ref().unwrap().areas.iter().position(|a| a.layer == 0).unwrap();
+    s.sprites[h].motion.as_mut().unwrap().area = Some(area);
+    let p = s.feet_of(h);
+    wall(&mut s, p.0 + 500.0, p.0 + 600.0, p.1, 40.0);
+    s.ai.area_prism.insert(area, 0);
+    assert_eq!(s.foot3(h), (p.0, p.1, 0.0));
+    assert_eq!(s.flight_ground((p.0 + 90.0, p.1), Some(area)).2, 0.0);
+    assert_eq!(s.flight_ground((p.0 + 550.0, p.1), Some(area)).2, 40.0);
+}
