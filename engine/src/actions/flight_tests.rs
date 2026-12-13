@@ -232,6 +232,8 @@ fn arrow_in_flight_survives_a_save() {
     back.restore_state(&mut crate::save::codec::BinReader::new(&bytes)).unwrap();
     assert!(back.projectiles[0].flight.is_some());
     assert_eq!(back.projectiles[0].flight, s.actions.projectiles[0].flight);
+    assert_eq!(back.projectiles[0].origin, s.actions.projectiles[0].origin);
+    assert_eq!(back.projectiles[0].origin.0, s.feet_of(h));
 }
 
 /// Steps until every missile but stuck arrows is down; the events.
@@ -586,6 +588,7 @@ fn purse_refuses_side_of_walkable_wall_and_coins_stay_on_ground_under_overhang()
         flight: None,
         landed: None,
         beggar_ignored: false,
+            origin: (spot, 0),
     };
     s.purse_landed(&purse, (spot.0, spot.1, 0.0));
     fly_out(&mut s);

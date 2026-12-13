@@ -2202,7 +2202,7 @@ fn b3_h05_crossbowman_arrow_starts_escape_scene() {
     let xbow = entity_named(&rt, "J_Arbalet01b");
     let xs = rt.host.world.entities[xbow].sprite.unwrap();
     let hero = scene.heroes()[0];
-    scene.actions.stimuli.arrow_hits.push((xs, hero));
+    scene.actions.stimuli.arrow_hits.push(crate::actions::ArrowHit { victim: xs, shooter: hero, from: (0.0, 0.0), layer: 0 });
     for t in 5..30 {
         game_tick(&mut scene, &mut rt, t);
     }

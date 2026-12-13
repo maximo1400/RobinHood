@@ -182,7 +182,7 @@ impl Ai {
             return;
         }
         if dist(self.pos(scene, i), pos) <= 16.0 || !self.go_to(scene, i, pos, Some(layer), false) {
-            self.begin_seek_look(scene, i, tick);
+            self.arrive_at_seek(scene, i, tick);
         }
     }
 }

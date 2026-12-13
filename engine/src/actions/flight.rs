@@ -726,7 +726,7 @@ impl Scene {
             let at = self.feet_of(v);
             self.actions.push(ActionEvent::ArrowLanded { tick, pos: at, hit: hit.then_some(v) });
             if hit {
-                self.actions.stimuli.arrow_hits.push((v, p.shooter));
+                self.actions.stimuli.arrow_hits.push(super::ArrowHit { victim: v, shooter: p.shooter, from: p.origin.0, layer: p.origin.1 });
                 let health = self.arrow_damage(p.shooter, p.flight.is_some_and(|f| f.arc));
                 self.on_hit(v, Some(p.shooter), Hit { health, ko: 0 });
                 // `0x473995..0x4739af`: a victim left at `health <= 0` (`vfunc +0x48` = `0x470160`)
@@ -734,6 +734,8 @@ impl Scene {
                 if self.health_of(v).is_some_and(|hp| hp <= 0) {
                     self.actions.add_experience(p.shooter, 1, stats::ARROW_KILL_XP);
                 }
+                // `0x4739cb..0x4739e4`: he is turned to where the arrow came from (`dir ^ 8`) [bin].
+                self.face_dir(v, dir_from_vector(p.from.0 - p.to.0, p.from.1 - p.to.1));
                 if let Some(s) = self.sprites.get_mut(p.sprite) {
                     s.hidden = true;
                 }

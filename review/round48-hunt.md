@@ -18,10 +18,15 @@ see again, can he be tied, searched and carried, does he fight, does he go back 
 Tried and dropped: preferring the asked layer in `NavMesh::resolve`. It broke three tests (body alarm,
 scroll handover, Emb tutorial) and the hunt found nothing more with it than without it.
 
-## Remaining reports: 124
+## Remaining reports: 124, then 29 (round 49)
+Round 49 compared the search with Game.exe: searchers run between stops and skip the looks back the way
+they came. 8 of the 96 `return_route` guards were then still searching after 4500 ticks. Game.exe has no time
+limit on a search, so the hunt now waits 9000 ticks, and none is left. `swordfight` went from 9 to 10: H07
+npc 177, beside three guards already listed, loses the hero and, searching, no longer minds his steps.
+
 | Check | Count | Reading |
 |---|---|---|
-| `return_route` | 96 | Still searching after 4500 ticks, moving from point to point. Search length not compared with Game.exe. |
+| `return_route` | 96 | Still searching after 4500 ticks, moving from point to point. **Fixed in round 49.** |
 | `punch_ko` | 14 | Mostly guards walking away from the puncher; two are scripted (Tac04). Not all traced. |
 | `swordfight` | 9 | Mostly archers and crossbowmen backing off. Not all traced. |
 | `wake_sees` | 2 | H09 npc 138 turns away while looking round (meter 791 of 1000). Tac01 npc 28 walks off; not traced. |

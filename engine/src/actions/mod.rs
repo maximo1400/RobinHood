@@ -313,8 +313,11 @@ pub mod noise_type {
     pub const NET_LANDING: u8 = 1;
     /// Arrow landing / impact (`0x4b82c7`), 50.
     pub const ARROW_IMPACT: u8 = 2;
-    /// Footsteps of a hero (`FUN_0048cec0`; 0xd is handled alike).
+    /// Footsteps of a hero (`FUN_0048cec0`).
     pub const FOOTSTEPS: u8 = 3;
+    /// The same noise while the hero has melee opponents (count `+0x268 != 0`, `0x488ad9..0x488af4`):
+    /// handled like [`FOOTSTEPS`], but with attention rank 9 instead of 2 (`0x439004`).
+    pub const FIGHT_STEPS: u8 = 0xd;
     /// Startled animal calls (`0x46f290`: animal kind `+0x1d0` 1 / 5 / 3 → 4 / 5 / 6), 500 / 200 / 200.
     pub const ANIMAL_1: u8 = 4;
     pub const ANIMAL_5: u8 = 5;
@@ -497,9 +500,18 @@ pub struct Stimuli {
     /// Fighters that just entered melee exhaustion (`FUN_00481d40` → `EVENT-ADVERSARY-WEAK` 0x38).
     /// Unlike the other stimuli it persists until the AI reads it.
     pub exhausted: Vec<usize>,
-    /// (victim, shooter) of arrows that hit a character (`EVENT-GET-ARROW` 0x20, `0x4a69d9`);
-    /// not saved (a save between the hit and the next AI step loses it).
-    pub arrow_hits: Vec<(usize, usize)>,
+    /// Arrows that hit a character (`EVENT-GET-ARROW` 0x20, `0x4a69d9`).
+    pub arrow_hits: Vec<ArrowHit>,
+}
+
+/// An arrow that went home (`FUN_004a68e0` `0x4a69d9`) [bin].
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ArrowHit {
+    pub victim: usize,
+    pub shooter: usize,
+    /// Where the shooter stood when the arrow left the bow (arrow `+0x118`, written at `0x47c0dc`).
+    pub from: (f32, f32),
+    pub layer: u16,
 }
 
 /// Effect of an NPC action at its key frame.
@@ -1004,6 +1016,8 @@ struct Projectile {
     /// Coin `+0xfc` flag (`FUN_004a06e0` / `FUN_0048e870` `0x48eb6d`): set on alms coins and on
     /// coins within 100 px of a disguised beggar so guards ignore them (`0x489b30`) [bin].
     beggar_ignored: bool,
+    /// Ground position and layer of the shooter at the launch (`+0x118`, `0x47c0dc`) [bin].
+    origin: ((f32, f32), u16),
 }
 
 /// Action and combat state of a scene (`Scene::actions`).
@@ -5436,6 +5450,7 @@ impl Scene {
             flight: Some(flight),
             landed: None,
             beggar_ignored: false,
+            origin: self.shot_origin(shooter),
         };
         self.actions.projectiles.push(p);
         self.place_missile(&p, now);
@@ -5461,6 +5476,7 @@ impl Scene {
             flight: None,
             landed: None,
             beggar_ignored: true,
+            origin: self.shot_origin(giver),
         };
         self.actions.projectiles.push(p);
         self.place_missile(&p, now);
@@ -5727,9 +5743,15 @@ impl Scene {
             flight: Some(f),
             landed: None,
             beggar_ignored: false,
+            origin: self.shot_origin(h),
         };
         self.actions.projectiles.push(p);
         self.place_arrow(&p, now);
+    }
+
+    /// Ground position and layer of `shooter` ([`Projectile::origin`]).
+    fn shot_origin(&self, shooter: usize) -> ((f32, f32), u16) {
+        (self.feet_of(shooter), self.sprites[shooter].motion.as_deref().map_or(0, |m| m.layer))
     }
 
     /// Ground position and height of a flying arrow.
@@ -6386,6 +6408,8 @@ impl Actions {
             w.f32(p.peak);
             w.opt(p.landed.as_ref(), |w, &t| w.u64(t));
             w.bool(p.beggar_ignored);
+            w.f32_pair(p.origin.0);
+            w.u16(p.origin.1);
             w.opt(p.flight.as_ref(), |w, f| {
                 w.f32(f.vel.0);
                 w.f32(f.vel.1);
@@ -6421,6 +6445,12 @@ impl Actions {
             w.opt(h.to.as_ref(), |w, &t| w.usize(t));
         });
         w.vec(&self.stimuli.exhausted, |w, &s| w.usize(s));
+        w.vec(&self.stimuli.arrow_hits, |w, a| {
+            w.usize(a.victim);
+            w.usize(a.shooter);
+            w.f32_pair(a.from);
+            w.u16(a.layer);
+        });
         w.vec(&self.events, write_action_event);
         w.i32(self.purse);
         w.vec(&self.stolen, |w, &(t, a)| {
@@ -6677,6 +6707,7 @@ impl Actions {
                 peak: r.f32()?,
                 landed: r.opt(|r| r.u64())?,
                 beggar_ignored: r.bool()?,
+                origin: (r.f32_pair()?, r.u16()?),
                 flight: r.opt(|r| {
                     let vel = (r.f32()?, r.f32()?, r.f32()?);
                     Ok(flight::Flight { vel, g: r.f32()?, arc: r.bool()?, free: r.bool()?, steps: r.u64()? })
@@ -6710,7 +6741,9 @@ impl Actions {
                 })
             })?,
             exhausted: r.vec(|r| r.usize())?,
-            arrow_hits: Vec::new(),
+            arrow_hits: r.vec(|r| {
+                Ok(ArrowHit { victim: r.usize()?, shooter: r.usize()?, from: r.f32_pair()?, layer: r.u16()? })
+            })?,
         };
         self.events = r.vec(read_action_event)?;
         self.purse = r.i32()?;

@@ -304,6 +304,7 @@ impl Ai {
         self.radio.insert(i, Radio { link: Some(o), pos: at, kind, route, group: Vec::new(), since: tick });
         let n = &mut self.npcs[i];
         (n.last_seen, n.body, n.body_meter, n.head) = (at, None, 0.0, 0.0);
+        self.attention.insert(i, attention::ORDERS);
         self.set(i, SEEKING, RUNNING_TO_OFFICER, tick + RUN_REPATH_TICKS);
         let op = self.pos(scene, o);
         self.go(scene, i, op, true);
@@ -354,6 +355,7 @@ impl Ai {
             self.radio.insert(j, Radio { link: Some(o), pos: at, kind, route, group: Vec::new(), since: tick });
             let n = &mut self.npcs[j];
             (n.body, n.body_meter, n.head) = (None, 0.0, 0.0);
+            self.attention.insert(j, attention::ORDERS);
             self.set(j, SEEKING, GROUP_CALLED_BY_OFFICER, tick + GROUP_WAIT_TICKS);
         }
         let so = self.npcs[o].sprite;
@@ -362,6 +364,7 @@ impl Ai {
         self.halt(scene, o);
         self.radio.insert(o, Radio { link: None, pos: at, kind, route, group, since: tick });
         self.emit_radio_bark(so, BARK_OFFICER_CALL, BARK_FLAGS_PLAIN);
+        self.attention.insert(o, attention::ORDERS);
         self.set(o, SEEKING, OFFICER_WAIT_FOR_GROUP, tick + GROUP_WAIT_TICKS);
         true
     }
@@ -422,6 +425,7 @@ impl Ai {
                             o,
                             Radio { link: Some(i), pos: r.pos, kind: r.kind, route: r.route, group: Vec::new(), since: tick },
                         );
+                        self.attention.insert(o, attention::ORDERS);
                         self.set(o, SEEKING, OFFICER_WAIT_FOR_ALERTING_SOLDIER, tick + GROUP_WAIT_TICKS);
                     }
                     self.set(i, SEEKING, RUNNING_TO_OFFICER_SEEN, tick + 1);

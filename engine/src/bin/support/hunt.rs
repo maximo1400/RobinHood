@@ -527,7 +527,7 @@ fn hunt_mission(gd: &GameData, mission: &str) -> MissionHunt {
                         );
                         let mut stagnant = 0u64;
                         let mut t2 = t;
-                        let limit = if trace { 12000 } else { 4500 };
+                        let limit = if trace { 12000 } else { 9000 };
                         for _ in 0..limit {
                             t2 += 1;
                             step_one(&mut scene, &mut script, t2);

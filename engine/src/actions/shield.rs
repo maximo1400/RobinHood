@@ -1020,6 +1020,7 @@ mod tests {
             flight: None,
             landed: None,
             beggar_ignored: false,
+            origin: ((from.0, from.1), 0),
         };
         s.actions.projectiles.push(p);
     }

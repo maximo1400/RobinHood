@@ -478,6 +478,11 @@ fn arrow_flies_and_hits_a_soldier() {
     );
     assert_eq!(s.actions.heroes[&h].arrows(), 11);
     assert_eq!(s.actions.npcs[&v].health, hp0 - dmg as i32);
+    // `0x4739cb..0x4739e4`: the blow turns him to where the arrow came from.
+    let (hp, vp) = (s.feet_of(h), s.feet_of(v));
+    let back = crate::anim::dir_from_vector(hp.0 - vp.0, hp.1 - vp.1);
+    let dir = s.sprites[v].motion.as_deref().unwrap().dir;
+    assert!(matches!(dir.wrapping_sub(back) & 15, 0 | 1 | 15), "faces {dir}, arrow from {back}");
     run(&mut s, &mut t, 40, &[h, v], &mut seen);
     assert!(
         contains_seq(

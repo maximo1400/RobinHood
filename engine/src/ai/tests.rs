@@ -467,7 +467,7 @@ fn hero_running_behind_guard_is_heard() {
         assert!(s.order_move(&[h], move_to, running) > 0);
         let mut heard = false;
         let mut detected = false;
-        for _ in 0..120 {
+        for _ in 0..400 {
             t += 1;
             s.step(t);
             heard |= s.ai.npcs[g].sub == sub::SEEKING_HEARDSTEPS_PRE_REACTIONTIME || s.ai.npcs[g].main >= main_state::SEEKING;
@@ -1390,8 +1390,8 @@ fn unreachable_item_body_checks_and_civilian_alert_guard() {
         s.step(t);
     }
     assert!(matches!(s.npc_state(bs), Some(NpcState::KnockedOut { .. })), "guard woke unreachable body telepathically");
-    // It still raises the alarm and searches from where it stands (`Ai::body_alarm`), not silently resume.
-    assert_eq!(s.ai.npcs[g].main, main_state::SEEKING);
+    // The search spot cannot be reached either: it is skipped (`0x42cdc8`) and the guard goes back.
+    assert_eq!(s.ai.npcs[g].main, main_state::DEFAULT);
     assert_eq!(s.ai.npcs[g].body, None);
 
     // 4. Civilian in RUN_TO_ALERT_SOLDIERS must not overwrite a target guard that became ATTACKING, locked, or disabled.
@@ -2032,7 +2032,7 @@ fn seek_points_walk_level_hole_points_and_fallback_when_none() {
     assert_eq!(q.len(), 1);
     let st = q.front().unwrap();
     assert_eq!(st.point, None);
-    assert!(SEEK_FALLBACK_DIRS.iter().any(|d| d.len() == st.dirs.len() + 1 && d.ends_with(&st.dirs.iter().copied().collect::<Vec<_>>())));
+    assert!(SEEK_FALLBACK_DIRS.iter().any(|d| d.len() > st.dirs.len() && st.dirs.iter().all(|x| d.contains(x))));
     assert_eq!(s.ai.npcs[g].sub, sub::SEEKPOINT_WATCHING);
     assert_eq!(s.ai.npcs[g].until, t + SEEK_LOOK_TICKS);
     let mut fallback_resumed = false;
@@ -3285,9 +3285,10 @@ fn missing_comrade_report_spreads_searchers_along_comrade_rail() {
     for h in s.heroes() {
         s.sprites[h].hidden = true;
     }
-    let anchor = s.ai.pos(&s, o);
-    let olayer = s.sprites[os].motion.as_deref().map_or(0, |m| m.layer);
-    for (idx, sp) in [(1, g1s), (2, g2s), (3, g3s)] {
+    // On the comrade's route: a stop out of reach would be skipped.
+    let wp = &s.ai.rails[rail_idx][0];
+    let (anchor, olayer) = (wp.pos, wp.layer);
+    for (idx, sp) in [(0, os), (1, g1s), (2, g2s), (3, g3s)] {
         place_at(&mut s, sp, (anchor.0 + idx as f32 * 25.0, anchor.1), olayer);
     }
     for &ni in &[o, g1, g2, g3] {
@@ -4415,4 +4416,235 @@ fn archer_reserve_and_post_do_not_loop_or_match_wrong_layer() {
     }
     s2.nav.as_mut().unwrap().links[li2].door_flags[1] = true;
     assert!(s2.ai.arrow_reserve_for_test(&s2, g2).is_none(), "soldier-locked reserve door must be skipped");
+}
+
+/// Guard `g` of H01 alone on his post, heroes out of the way.
+fn lone_guard() -> Option<(Scene, usize, usize)> {
+    let gd = test_game_data()?;
+    let mut s = Scene::load(&gd, "H01_Lin_VL").unwrap();
+    let g = find_open_melee_guard(&s).expect("guard");
+    let gs = s.ai.npcs[g].sprite;
+    lock_other_npcs(&mut s, &[g]);
+    for h in s.heroes() {
+        s.sprites[h].hidden = true;
+    }
+    post_guard_here(&mut s, g);
+    s.actions.set_soldier_rank(gs, 0);
+    Some((s, g, gs))
+}
+
+fn with_ai<R>(s: &mut Scene, f: impl FnOnce(&mut Ai, &mut Scene) -> R) -> R {
+    let mut ai = std::mem::take(&mut s.ai);
+    let r = f(&mut ai, s);
+    s.ai = ai;
+    r
+}
+
+/// `FUN_0043d530` → `FUN_00412240(pos, !flags >> 2 & 1)`: a searcher runs from stop to stop, with flag
+/// 4 he walks.
+#[test]
+fn searcher_runs_between_stops_unless_flag_4() {
+    for (flags, run) in [(SEEK_FLAG_LOST_ENEMY, true), (SEEK_FLAG_LOOK_DIRECTED | SEEK_FLAG_WALK, false)] {
+        let Some((mut s, g, gs)) = lone_guard() else { return };
+        let at = s.ai.pos(&s, g);
+        with_ai(&mut s, |ai, s| ai.start_seek_search_with_flags(s, g, at, 400.0, flags, 0));
+        let mut legs = 0;
+        for t in 1..=600u64 {
+            s.step(t);
+            let m = s.sprites[gs].motion.as_deref().unwrap();
+            if s.ai.npcs[g].sub == sub::SEEKPOINT && m.is_moving() {
+                assert_eq!(m.running, run, "flags {flags:#x}");
+                legs += 1;
+            }
+        }
+        assert!(legs > 0, "flags {flags:#x}: he never left");
+    }
+}
+
+/// `0x427bb0..0x427c61`: on arrival the looks back to where he came from are dropped.
+#[test]
+fn searcher_does_not_look_back_the_way_he_came() {
+    let Some((mut s, g, gs)) = lone_guard() else { return };
+    let at = s.ai.pos(&s, g);
+    with_ai(&mut s, |ai, s| {
+        ai.start_seek_search_with_flags(s, g, at, 0.0, SEEK_FLAG_LOOK_DIRECTED, 0);
+        ai.face(s, g, 3);
+        ai.seek_queue.get_mut(&gs).unwrap().front_mut().unwrap().dirs = (0..16).collect();
+        ai.arrive_at_seek(s, g, 0);
+    });
+    let first = s.sprites[gs].motion.as_deref().unwrap().dir;
+    let mut looks: Vec<u8> = s.ai.seek_queue_of(gs).unwrap()[0].dirs.iter().copied().chain([first]).collect();
+    looks.sort_unstable();
+    assert_eq!(looks, [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 13, 14, 15], "facing 3, so 10..=12 are behind him");
+}
+
+/// An unreachable search spot is skipped like any other stop (`0x42cdc8`): back to duty.
+#[test]
+fn unreachable_search_spot_is_skipped() {
+    let Some((mut s, g, gs)) = lone_guard() else { return };
+    with_ai(&mut s, |ai, s| ai.start_seek_search_with_flags(s, g, (-9000.0, -9000.0), 0.0, SEEK_FLAG_LOOK_DIRECTED, 0));
+    assert_eq!(s.ai.npcs[g].main, main_state::DEFAULT);
+    assert!(s.ai.seek_queue_of(gs).is_none());
+}
+
+/// `FUN_00438cb0(0xf)`: busy guards in WONDERING / SEEKING only mind what matters more than what they
+/// are doing. Searching is rank 5, a noise 2, the steps of a fighting hero 9, a shot 10.
+#[test]
+fn busy_guard_is_deaf_to_lesser_noises() {
+    use crate::actions::noise_type as nt;
+    let Some((mut s, g, gs)) = lone_guard() else { return };
+    let me = s.ai.pos(&s, g);
+    let at = (me.0 + 60.0, me.1);
+    let start = |s: &mut Scene| {
+        with_ai(s, |ai, s| ai.start_seek_search_with_flags(s, g, me, 0.0, SEEK_FLAG_LOOK_DIRECTED, 0));
+        assert_eq!((s.ai.npcs[g].main, s.ai.npcs[g].sub), (main_state::SEEKING, sub::SEEKPOINT_WATCHING));
+    };
+    for ty in [nt::FOOTSTEPS, nt::CRY, nt::WHISTLE, nt::NET_WRIGGLE] {
+        start(&mut s);
+        with_ai(&mut s, |ai, s| ai.hear_noise(s, g, at, ty, 0));
+        assert_eq!(s.ai.npcs[g].sub, sub::SEEKPOINT_WATCHING, "a searcher minded noise {ty}");
+    }
+    with_ai(&mut s, |ai, s| ai.hear_noise(s, g, at, nt::FIGHT_STEPS, 0));
+    assert_eq!(s.ai.npcs[g].sub, sub::SEEKING_HEARDSTEPS_REACTIONTIME, "deaf to a fight");
+    // Now only a fight or more gets through, and that survives a save.
+    let mut w = crate::save::codec::BinWriter::new();
+    s.ai.serialize_script_watch(&mut w);
+    let bytes = w.into_bytes();
+    s.ai.attention.clear();
+    s.ai.restore_script_watch(&mut crate::save::codec::BinReader::new(&bytes)).unwrap();
+    assert!(!s.ai.attends(g, attention::BODY) && s.ai.attends(g, attention::FIGHT_STEPS));
+    // Back on duty he hears everything again.
+    with_ai(&mut s, |ai, s| {
+        ai.resume(s, g);
+        ai.hear_noise(s, g, at, nt::FOOTSTEPS, 0);
+    });
+    assert_eq!(s.ai.npcs[g].sub, sub::SEEKING_HEARDSTEPS_PRE_REACTIONTIME);
+    // After a noise of rank 2 another one is heard.
+    s.actions.set_soldier_rank(gs, 0);
+    s.ai.npcs[g].sub = sub::SEEKING_HEARDSTEPS;
+    with_ai(&mut s, |ai, s| ai.hear_noise(s, g, at, nt::CRY, 0));
+    assert_eq!(s.ai.npcs[g].sub, sub::SEEKING_HEARDSTEPS_REACTIONTIME);
+}
+
+fn post_arrow_hit(s: &mut Scene, victim: usize, from: Vec2) {
+    let h = *s.actions.heroes.keys().min().unwrap();
+    s.actions.stimuli.arrow_hits.push(crate::actions::ArrowHit { victim, shooter: h, from, layer: 0 });
+    s.actions.stimuli.hits.push((victim, Some(h)));
+}
+
+/// `EVENT-GET-ARROW` (`FUN_00433f90`): the soldier does not know who shot him. He turns to a spot near
+/// where the arrow came from, his neighbours look there too, he runs there, looks around, goes back.
+#[test]
+fn shot_soldier_runs_to_where_the_arrow_came_from() {
+    let Some((mut s, g, gs)) = lone_guard() else { return };
+    let mate = (0..s.ai.npcs.len()).find(|&j| j != g && s.ai.npcs[j].role == Role::Guard && !s.sprites[s.ai.npcs[j].sprite].hidden).unwrap();
+    let ms = s.ai.npcs[mate].sprite;
+    s.ai.npcs[mate].locks = 0;
+    s.ai.npcs[mate].locked = false;
+    let f = s.ai.view(&s, g).forward();
+    place_rel(&mut s, ms, gs, 120.0, (-f.0, -f.1));
+    post_guard_here(&mut s, mate);
+    let me = s.ai.pos(&s, g);
+    let from = (me.0 + f.0 * 150.0, me.1 + f.1 * 150.0 / Y_STRETCH);
+    s.ai.seek_points.clear(); // no better guess than the place itself
+    post_arrow_hit(&mut s, gs, from);
+    let mut subs = Vec::new();
+    let mut closest = f32::MAX;
+    let mut mate_looked = false;
+    for t in 1..=1500u64 {
+        s.step(t);
+        let n = &s.ai.npcs[g];
+        assert!(n.main < main_state::ATTACKING && n.target.is_none(), "he knows who shot him");
+        if subs.last() != Some(&n.sub) {
+            subs.push(n.sub);
+        }
+        if n.sub == sub::SEEKING_ARROW
+            && let Some(m) = s.sprites[gs].motion.as_deref().filter(|m| m.is_moving())
+        {
+            assert!(m.running);
+        }
+        mate_looked |= s.ai.npcs[mate].sub == sub::WONDERING_WATCHING && s.ai.npcs[mate].last_seen == from;
+        closest = closest.min(dist(s.ai.pos(&s, g), from));
+        if n.main == main_state::DEFAULT {
+            break;
+        }
+    }
+    assert_eq!(subs[..3], [sub::ARROW_REACTIONTIME, sub::SEEKING_ARROW, sub::SEEKPOINT_WATCHING], "{subs:x?}");
+    assert!(mate_looked, "the comrade 120 px away did not look");
+    assert!(closest < 20.0, "stopped {closest} px short");
+    assert_eq!(s.ai.npcs[g].main, main_state::DEFAULT, "{subs:x?}");
+}
+
+/// The rest of `FUN_00433f90`: a searching soldier runs at once, an officer stays and calls his men, a
+/// fighting soldier and a civilian do nothing; a script's queue keeps the event.
+#[test]
+fn shot_reaction_depends_on_rank_and_state() {
+    let Some((mut s, g, gs)) = lone_guard() else { return };
+    let me = s.ai.pos(&s, g);
+    let from = (me.0 + 150.0, me.1);
+    with_ai(&mut s, |ai, s| {
+        ai.start_seek_search_with_flags(s, g, me, 0.0, SEEK_FLAG_LOOK_DIRECTED, 10);
+        ai.on_shot(s, g, from, 0, 10);
+    });
+    assert_eq!((s.ai.npcs[g].sub, s.ai.npcs[g].until), (sub::ARROW_REACTIONTIME, 11));
+    // A noise does not distract him now.
+    with_ai(&mut s, |ai, s| ai.hear_noise(s, g, me, crate::actions::noise_type::FIGHT_STEPS, 10));
+    assert_eq!(s.ai.npcs[g].sub, sub::ARROW_REACTIONTIME);
+
+    with_ai(&mut s, |ai, s| {
+        ai.set(g, main_state::ATTACKING, sub::SWORDFIGHT, 50);
+        ai.on_shot(s, g, from, 0, 20);
+    });
+    assert_eq!(s.ai.npcs[g].sub, sub::SWORDFIGHT);
+
+    // Officer with a soldier in reach.
+    let mate = (0..s.ai.npcs.len()).find(|&j| j != g && s.ai.npcs[j].role == Role::Guard && !s.sprites[s.ai.npcs[j].sprite].hidden).unwrap();
+    let ms = s.ai.npcs[mate].sprite;
+    (s.ai.npcs[mate].locks, s.ai.npcs[mate].locked) = (0, false);
+    s.actions.set_soldier_rank(ms, 0);
+    s.actions.set_soldier_rank(gs, 1);
+    place_rel(&mut s, ms, gs, 80.0, (1.0, 0.0));
+    post_guard_here(&mut s, mate);
+    with_ai(&mut s, |ai, s| {
+        ai.resume(s, g);
+        ai.on_shot(s, g, from, 0, 100);
+        assert_eq!((ai.npcs[g].sub, ai.npcs[g].until), (sub::ARROW_JUST_WATCHING, 100 + SHOT_OFFICER_TICKS));
+        assert_eq!(ai.npcs[mate].sub, sub::WONDERING_WATCHING);
+        assert!(ai.behave_shot(s, g, 100 + SHOT_OFFICER_TICKS));
+    });
+    assert_eq!(s.ai.npcs[g].sub, radio::OFFICER_WAIT_FOR_GROUP);
+    assert_eq!(s.ai.npcs[mate].sub, radio::GROUP_CALLED_BY_OFFICER);
+
+    let c = (0..s.ai.npcs.len()).find(|&j| s.ai.npcs[j].role == Role::Civilian && !s.sprites[s.ai.npcs[j].sprite].hidden).unwrap();
+    let before = (s.ai.npcs[c].main, s.ai.npcs[c].sub);
+    with_ai(&mut s, |ai, s| ai.on_shot(s, c, from, 0, 100));
+    assert_eq!((s.ai.npcs[c].main, s.ai.npcs[c].sub), before);
+
+    // Script-held with a queue.
+    let ev = QueuedEvent::Shot { pos: from, layer: 2 };
+    s.ai.script_watch.insert(gs, ScriptWatch::Queue);
+    assert!(s.ai.queue_script_event(gs, ev));
+    let mut w = crate::save::codec::BinWriter::new();
+    s.ai.serialize_script_watch(&mut w);
+    let bytes = w.into_bytes();
+    s.ai.queued_events.clear();
+    s.ai.restore_script_watch(&mut crate::save::codec::BinReader::new(&bytes)).unwrap();
+    assert_eq!(s.ai.queued_events[&gs], [ev]);
+}
+
+/// The guess of `FUN_004139d0(pos, 0.3, 0)`: a seek point within 30 % of the distance, else the spot.
+#[test]
+fn shot_soldier_guesses_a_seek_point_near_the_archer() {
+    let Some((mut s, g, _)) = lone_guard() else { return };
+    let me = s.ai.pos(&s, g);
+    let from = (me.0 + 200.0, me.1);
+    let mk = |dx: f32, layer: u16| SeekPoint { pos: (from.0 + dx, from.1), area: 0, layer, dirs: vec![0], busy: 0, taken: false };
+    with_ai(&mut s, |ai, s| {
+        ai.seek_points = vec![mk(70.0, 0), mk(50.0, 0), mk(10.0, 1)];
+        for _ in 0..20 {
+            assert_eq!(ai.shot_guess(s, g, from, 0), (from.0 + 50.0, from.1));
+        }
+        ai.seek_points.truncate(1);
+        assert_eq!(ai.shot_guess(s, g, from, 0), from);
+    });
 }

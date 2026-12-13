@@ -197,6 +197,7 @@ impl Ai {
                 let j = r.link.unwrap_or(i);
                 let n = &self.npcs[j];
                 let accepts = j != i
+                    && self.attends(j, attention::ORDERS)
                     && self.able(scene, j)
                     && (matches!(n.main, DEFAULT | WONDERING)
                         || (n.main == SEEKING
@@ -212,6 +213,7 @@ impl Ai {
                 self.face_point(scene, j, me);
                 self.npcs[j].head = 0.0;
                 self.radio.insert(j, Radio { link: Some(i), ..Default::default() });
+                self.attention.insert(j, attention::ORDERS);
                 self.set(j, SEEKING, CALLED_BY_OFFICER, tick + GROUP_WAIT_TICKS);
                 self.emit_radio_bark(si, BARK_CALL_SOLDIER, BARK_FLAGS_PLAIN);
                 self.set(i, SEEKING, WAIT_FOR_SOLDIER, tick + GROUP_WAIT_TICKS);

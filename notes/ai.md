@@ -190,7 +190,7 @@ Seeing a human, `FUN_00489680` **[C]**:
 - The engine takes the material from the level TEXT chunk (`u16 n × {u8 material, poly}` **[D]**:
   parses exactly in all tested levels).
 - NPCs check every 3 ticks while not in state 4. On the rising edge they get HEAR type 3 (walk) or
-  13 (run) **[C]**; crouched sneak-walking scales footstep noise by ×0.5 **[inf]**. Both `DEFAULT` and `WONDERING` guards react with `HEARDSTEPS`, and `SEEKING` guards (non-combat-alert) redirect to fresh footsteps (`(3, 0x47)`, Round 45 **[bin]**).
+  13 (the hero has melee opponents, not "run": Round 49) **[bin]**; crouched sneak-walking scales footstep noise by ×0.5 **[inf]**. Both `DEFAULT` and `WONDERING` guards react with `HEARDSTEPS`; a `SEEKING` guard does so (`(3, 0x47)`) only if the noise outranks what he is busy with, so not during a search (Round 49 **[bin]**).
 
 ## Suspicion meter (`FUN_00487d00`, `FUN_00488f60`, `FUN_004887a0`, `FUN_00488e00`, `FUN_00488b80`)
 
@@ -309,10 +309,9 @@ Round 12 re-check of the whole chain against Game.exe (all **[C]** unless marked
   - **Shadow** (`FUN_00433790`): (1, 0x19), look at the position, 10-tick timer.
   - **Hear** (`FUN_00433830`):
     - Reached only in main states 0..3 (dispatcher `FUN_0042e450` case 2) and through the gate
-      `FUN_00438cb0(0xf, 0)` (a hearing throttle on AI `+0x10` / `+0x14`, base mode `+0x24 > 1`
-      never hears; not modelled **[unk]**). Full switch on the noise type (Round 41, **[bin]**):
+      `FUN_00438cb0(0xf, 0)` (is this more important than what he is busy with? Round 49). Full switch on the noise type (Round 41, **[bin]**):
     - Noise types 1/2/9 in DEFAULT only → (2, 0x1d), look, 50 ticks (type 2 adds remark 0x1c).
-    - Types 3/13 (footsteps), 7 (hit cry), 8 (netted wriggle; ignored by riders `vfunc +0xf4` and in
+    - Types 3/13 (footsteps; 13 while the hero has melee opponents, `0x488ad9`), 7 (hit cry), 8 (netted wriggle; ignored by riders `vfunc +0xf4` and in
       0x52): ignored in substates 0x29..0x34 (money/ale), 0x47, 0xf8. Else, if main ≠ 3 or sub = 0xfc
       or profile `+0x58` = 1 → (3, 0xf8) at the noise (type 7: no remark, timer 1; others: remark
       0x2f, timer 60 via `FUN_00438620` when main reads 1, else 1). Already SEEKING → (3, 0x47),
@@ -555,7 +554,7 @@ Code: `ai/mod.rs` `perceive_items` / `behave_items`; `actions/items.rs`.
     - Multi-target sweeps `5..=8` require `enemies_hit > 1` (`0x4854d0..0x4854d8`) unless drunk or target is
       crouched (`knock_flat` fallback).
     - Expected score (`FUN_00482240` / `FUN_00485590`): `dmg.min(target_hp) * (100 - parry) / 100 + ko * (100 - ko_resist) / 100 + 30` per hit enemy, minus `3.0 * fatigue[slot]` (`0x677480` at `0x4854b2`; per-NPC `strike_fatigue` decays `-10` per call, `+50` when chosen at `0x485511`).
-- **Responsiveness** **[I]**: searching guards (`SEEKPOINT_WATCHING` / `WONDERING_LOOKING_1..3`) re-orient to fresh footsteps, and flanked attacking guards switch target when struck by a closer hero from behind.
+- **Responsiveness** **[I]**: (searching guards no longer re-orient to footsteps, Round 49) flanked attacking guards switch target when struck by a closer hero from behind.
 
 ## Round 20 playtest fixes (bodies, H07 invisibility, turn taking, merry men, SetPatrolPath)
 
@@ -658,7 +657,7 @@ Code: `ai/mod.rs` `perceive_items` / `behave_items`; `actions/items.rs`.
 - **Walking the route** **[C unless tagged]**:
   - `FUN_0043d530` pops the next stop and frees the previous point's `+0x39`.
   - It skips a stop that another searcher holds, or that fails `rand % 100 < availability`. Otherwise it visits
-    the stop, sets `+0x39`, and walks there in `(3, 0x49)`.
+    the stop, sets `+0x39`, and goes there in `(3, 0x49)`, running unless flag 4 is set (Round 49).
   - At the stop (`0x427c61`), each direction gets `(3, 0x4a SEEKPOINT_WATCHING)` facing it for 20 ticks, then
     `(3, 0x4b)`, a random side glance.
     - `0x427cc0` calls `FUN_0043d890(2 | 3)` (elements `0x87`/`0x88` → soldier accept `0x4a2590` anims
@@ -1026,9 +1025,9 @@ Substate handlers are in `FUN_00424d50`, whose case label is the substate − 4;
 
 ### Still open
 
-- The hearing gate `FUN_00438cb0(0xf)`;
-  the parapet crouch of archers 50 px above the target (`+0x285`, pose 0x1f);
-  the reaction to being shot at (`FUN_00433f90`, look-there call with 200 px).
+- The parapet crouch of archers 50 px above the target (`+0x285`, pose 0x1f).
+- Patrols: `FUN_0044d750` passes noises, sights, bodies and shots on to the chief and his men while they are
+  in DEFAULT or WONDERING **[bin]**; the engine lets each man react for himself.
 
 ## Round 46: NPCs held by a script still watch (playtest, S02 "Officier_jaloux")
 
@@ -1039,3 +1038,63 @@ Substate handlers are in `FUN_00424d50`, whose case label is the substate − 4;
   the list is drained FIFO on unlock by `FUN_0048a980` (`0x48ad1f..0x48aee5`) **[bin]**. The KO flag `+0x1ce` blocks events separately.
 - Engine: `ScriptWatch::{Drop, Queue, React}` and `Ai::queued_events` (`QueuedEvent::{View, Noise, Apple, Body, LookThere, CombatAlert}`, save v31). A character busy with a sequence but *not* locked (`React`, e.g. `Tac04`'s digging soldiers) reacts at once to sight, hits, noises (footsteps, whistles, purses, cries, script `MakeNoise`), apples, bodies, and comrade calls, and the sequence loses him; one locked with `q = 1` or walking under a script (`Queue`) queues those same events and replays them FIFO on unlock. Before this, every script-held NPC was blind, and a knocked-out one kept playing the
   sequence's gestures standing up (`ScriptRuntime::interrupt` now ends his steps).
+
+## Round 49: attention, being shot, how long a search lasts
+
+### Attention: the gate `FUN_00438cb0(0xf)` **[bin]**
+
+- 0xf is only the number of the question ("does this event matter more than what I am doing?").
+  `FUN_00438f80`, called for every event (`0x424c58`), puts the event's rank in AI `+0x14`; AI `+0x10` holds the
+  rank of what occupies him.
+
+  | rank | event |
+  |---|---|
+  | 10 | VIEW 0, 8, GOTHIT 0xe, 0x17, 0x19, CALL-COMBAT-ALERT 0x23 |
+  | 9 | GET-ARROW 0x20; HEAR of type 0xd (steps of a hero with melee opponents, count `+0x268`, `0x488ad9`) |
+  | 8 | calls 0x16, 0x22, 0x24, 0x25, 0x26, 0x2b |
+  | 7 / 6 / 4 | 0xc / SEESBODY 9 / 0xb, 0x10, 0x12 |
+  | 3 / 2 | LOOKTHERE 0x27 / SEESOBJECT 0xa, every other HEAR |
+
+- The answer is no only in WONDERING or SEEKING (main 2, 3) and for a rank below `+0x10`. In any other state
+  everything passes (base rank `+0x12` is always 0, mode byte `+0x24` never above 1).
+- `+0x10` becomes: the noise's rank (`0x43384d`), 10 on seeing an enemy (`0x433080`) or being shot (`0x433f9b`), 6 for
+  a body (`0x43447a`), 8 for orders and reports (`0x43b388`, `0x43c286`, `0x43cbd4`, `0x42d21d`), 5 for a search, again at
+  each stop (`0x43a2bc`, `0x43d54b`), 0 back on duty (`0x4356d4`). Asked for noises (`0x43383a`), views (`0x43306d`),
+  bodies (`0x434467`, after noting them), calls (`0x42d209`, `0x42d48e`). LOOKTHERE and objects do not ask.
+- So a **searching guard is deaf** to walking and running steps, cries, whistles and net wriggles; only a hero in a
+  sword fight gets his ear. A guard who was shot hears nothing until he is back on duty.
+- A hero's steps post HEAR only when they *begin* to be heard (`FUN_00488a40`).
+- Engine: `ai::attention`, `Ai::attends`, `Ai::attention` (save v33). The Round-45 rule "a searching guard turns to fresh
+  footsteps" was wrong and is gone. [eng] "has melee opponents" = some soldier fights him in `0xa0`.
+
+### Being shot (`EVENT-GET-ARROW` 0x20)
+
+- `FUN_004a68e0`: nothing for an armoured NPC or an arrow turned aside. A hit queues the damage element 0x28 (`0x473976`:
+  damage, cry, then the victim is turned to where the arrow came from, `dir ^ 8`, `0x4739cb..0x4739e4`) and, for an NPC, event
+  0x20 (`0x4a69d9`) with the shooter's position **when he shot** (arrow `+0x118`, `0x47c0dc`). **No GOTHIT**: that comes only
+  from blows (`0x473665..0x473740`), so the victim does not learn who shot him **[bin]**.
+- Soldier, `FUN_00433f90`, main states 0..3 only **[bin]**. He turns to a guess `FUN_004139d0(pos, 0.3, 0)`: a random seek point
+  closer to the shooter's place (+100 on another layer) than 0.3 × his own distance to it, else that place.
+  - Already SEEKING, no officer: `(3, 0x7c)`, 1 tick, no call.
+  - Officer (rank 1): `(3, 0x7e)`, comrades within 200 px look at the shooter's place; 60 ticks → bark 0x1c → at its
+    end a group call for that place (`FUN_0043b1b0`), nobody there → duty.
+  - Others: `(3, 0x7c)`, the same call, T(100) ticks.
+  - 0x7c TIMER (`0x4271b1`): bark 0x1c, `(3, 0x7d)`, he **runs** to the guess, comrades within 100 px of him look there, at
+    most 200 ticks. Then (`0x42721f`) `FUN_0043a220(own place, 0, 0xe for rank 0 else 6, 666)`: four looks → duty.
+- A near miss is only the arrow's landing noise (type 2, 50 px, `0x4b82c7`): soldiers in DEFAULT look there for 50 ticks. EVENT 8
+  (PC-SHOT-AT-ME) has no case. Civilians have no case for 0x20 (`FUN_0040d150`) nor for the landing noise (`FUN_0040d690`):
+  they react only to a victim's cry **[bin]**.
+- Engine: `Ai::on_shot`, `Ai::shot_guess`, `Ai::behave_shot`, `actions::ArrowHit`, `QueuedEvent::Shot`. Before, an arrow made the
+  victim attack the archer at once, however far away. **[eng]**: the officer's group call does not wait for the bark's end.
+
+### How long a search lasts **[bin]**
+
+- There is **no time limit**. Number of stops and the visiting chances: Round 22 (they matched). The search ends when
+  the list is empty (`0x43d6af`) → duty, bark 0x2d.
+- `FUN_0043d530` runs to each stop unless flag 4 is set (`!flags >> 2 & 1` → `FUN_00412240`). Noise searches (6) and the one after a
+  shot (6 / 0xe) walk; the searches for a lost hero (0x102), a body, a comrade run.
+- Arrival (`0x427bb0..0x427c61`): look directions within 1/16 of straight back (`((dir − facing) ^ 8) & 15` ∈ {0, 1, 15}) are dropped, the
+  rest shuffled. Each takes 20 ticks and one side glance; none left → next stop.
+- A stop he cannot reach, the search spot included, is skipped (`0x42cdc8`). Soldiers on the heroes' side never search.
+- Engine: `advance_seek` walked everywhere, looked in every direction, and looked around on the spot for an unreachable
+  place. With that fixed the hunt's 96 guards still searching after 4500 ticks became 8, and all finish within 9000.
