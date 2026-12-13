@@ -3597,7 +3597,9 @@ impl Scene {
         let busy = self.ai.npc_of(i).is_some_and(|k| (0x29..=0x34).contains(&self.ai.npcs[k].sub));
         if !busy {
             let p = self.feet_of(i);
-            let z = self.foot3(i).2;
+            // Sound sources and listeners must use the same AI height map, even
+            // where a projectile would fall through to the ground.
+            let z = self.ai.point3(self, i)[2];
             self.actions.noise(p, z, NoiseKind::Cry, i);
         }
     }
@@ -5395,6 +5397,17 @@ impl Scene {
     }
 
     fn fire(&mut self, h: usize, effect: Effect) {
+        // A script can remove a character between the start of the animation and
+        // its key frame. The sprite and its combat record still exist at that point.
+        if let Effect::Punch(t) | Effect::Shoot(t) | Effect::Lift(t) | Effect::Tie(t)
+            | Effect::Finish(t) | Effect::Sword(t, _) | Effect::Search(t)
+            | Effect::Pickpocket(t) | Effect::Revive(t) | Effect::Heal(t)
+            | Effect::Throw { target: t, .. } | Effect::Strangle(t) = effect
+            && t != h && self.sprites.get(t).is_some_and(|s| s.hidden)
+            && (self.actions.npcs.contains_key(&t) || self.actions.heroes.contains_key(&t))
+        {
+            return;
+        }
         let now = self.actions.now;
         match effect {
             Effect::None => {}
@@ -5419,7 +5432,7 @@ impl Scene {
                     let ko = sword::punch_ko_for_difficulty(base_ko, self.actions.difficulty);
                     self.on_npc_hit(t, Some(h), Hit { health: 0, ko });
                     let p = self.feet_of(t);
-                    let z = self.foot3(t).2;
+                    let z = self.ai.point3(self, t)[2];
                     self.actions.noise(p, z, NoiseKind::Punch, h);
                 }
             }
@@ -5573,7 +5586,7 @@ impl Scene {
                 // Case 0x3b of 0x496510: `FUN_0048cca0(10, hero position, …)` at the key frame [bin].
                 // No charge is used (the whistle has no ammunition) [bin: no `+0xe0` call].
                 let pos = self.feet_of(h);
-                let z = self.foot3(h).2;
+                let z = self.ai.point3(self, h)[2];
                 self.heard(pos, z, WHISTLE_RADIUS, h, HeardKind::Whistle, None);
                 self.actions.push(ActionEvent::Whistled { tick: now, by: h });
             }
@@ -5838,7 +5851,7 @@ impl Scene {
         self.follow_carrier(t, h);
         self.play(t, drop, dir, true);
         let p = self.feet_of(t);
-        let z = self.foot3(t).2;
+        let z = self.ai.point3(self, t)[2];
         self.actions.noise(p, z, NoiseKind::BodyDrop, h);
         self.actions.push(ActionEvent::Dropped {
             tick: self.actions.now,
@@ -6006,7 +6019,7 @@ impl Scene {
         let tick = self.actions.now;
         self.actions.push(ActionEvent::MissileLanded { tick, kind: p.kind, pos: self.feet_of(t), hit: Some(t) });
         let thrower = self.feet_of(p.shooter);
-        let thrower_z = self.foot3(p.shooter).2;
+        let thrower_z = self.ai.point3(self, p.shooter)[2];
         let n = self.actions.npcs.get_mut(&t);
         let soldier = n.as_ref().is_some_and(|n| !n.is_civilian);
         // Apple hit callback 0x4a6450: on a soldier (`type & 0x1f == 0x14`), `FUN_004a5810(1)` (a
@@ -6314,6 +6327,18 @@ impl Scene {
             let Some(t) = self.actions.heroes[&h].carrying else {
                 continue;
             };
+            // A script may remove a body even after the lift has fired. Release
+            // both ends without playing a drop or making noise for an absent NPC.
+            if self.sprites.get(t).is_some_and(|s| s.hidden) && self.script_absent.contains(&t) {
+                self.actions.heroes.get_mut(&h).unwrap().carrying = None;
+                if let Some(n) = self.actions.npcs.get_mut(&t) {
+                    n.carried_by = None;
+                }
+                if !self.actions.heroes[&h].busy() && !self.hero_moving(h) {
+                    self.hero_idle(h);
+                }
+                continue;
+            }
             self.follow_carrier(t, h);
             let Some(s) = self.sprites.get(t) else {
                 continue;

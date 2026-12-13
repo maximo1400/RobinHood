@@ -14,6 +14,8 @@
 
 #[path = "support/hunt.rs"]
 mod hunt;
+#[path = "support/abilities.rs"]
+mod abilities;
 
 use anyhow::{Context, Result, bail};
 use rhviewer::actions::Order;
@@ -153,6 +155,7 @@ struct Args {
     verbose: bool,
     campaign: bool,
     hunt: bool,
+    abilities: bool,
     no_load: bool,
     ticks_set: bool,
 }
@@ -167,6 +170,7 @@ fn parse_args() -> Result<Args> {
         verbose: false,
         campaign: false,
         hunt: false,
+        abilities: false,
         no_load: false,
         ticks_set: false,
     };
@@ -176,7 +180,7 @@ fn parse_args() -> Result<Args> {
         match arg.as_str() {
             "-h" | "--help" => {
                 println!(
-                    "usage: rhsmoke [--data DIR] [--mission M]... [--seeds S1,S2,...] [--ticks N] [--no-script] [-v]\n       rhsmoke --campaign [--no-load] [--seeds S1,S2,...] [--ticks N] [-v]"
+                    "usage: rhsmoke [--abilities | --hunt] [--data DIR] [--mission M]... [--seeds S1,S2,...] [--ticks N] [--no-script] [-v]\n       rhsmoke --campaign [--no-load] [--seeds S1,S2,...] [--ticks N] [-v]"
                 );
                 std::process::exit(0);
             }
@@ -198,6 +202,7 @@ fn parse_args() -> Result<Args> {
             }
             "--campaign" => a.campaign = true,
             "--hunt" => a.hunt = true,
+            "--abilities" => a.abilities = true,
             "--no-load" => a.no_load = true,
             "--no-script" => a.no_script = true,
             "-v" | "--verbose" => a.verbose = true,
@@ -1182,6 +1187,13 @@ fn main() -> Result<()> {
         LAST_PANIC.with(|c| *c.borrow_mut() = loc);
         let _ = &prev_hook;
     }));
+
+    if args.abilities {
+        if abilities::run(&args.data, &missions, args.verbose)? > 0 {
+            std::process::exit(1);
+        }
+        return Ok(());
+    }
 
     if args.hunt {
         let issues = hunt::run_hunt(&args.data, &missions, args.verbose)?;

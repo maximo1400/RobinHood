@@ -1561,3 +1561,52 @@ fn finishing_blow_edge_cases_and_save_load() {
         .count();
     assert_eq!(died, 1);
 }
+
+#[test]
+fn removed_guard_cannot_be_shot_or_searched_during_windup() {
+    for order in [Order::Shoot, Order::Search] {
+        let Some((mut s, mut tick)) = scene() else { return };
+        let h = hero(&s, "RobinHood");
+        let t = soldier(&s, 0);
+        place_near(&mut s, h, t, if order == Order::Shoot { 90.0 } else { 20.0 });
+        if order == Order::Search {
+            s.on_npc_hit(t, None, Hit { health: 0, ko: 300 });
+            s.actions.npcs.get_mut(&t).unwrap().money = 25;
+        }
+        let ammo = s.actions.heroes[&h].ammo;
+        let money = s.actions.npcs[&t].money;
+        s.order_action(h, order, t).unwrap();
+        s.step(tick);
+        assert!(s.actions.heroes[&h].action().is_some());
+        s.sprites[t].hidden = true;
+        s.script_absent.insert(t);
+        for _ in 0..150 {
+            tick += 1;
+            s.step(tick);
+        }
+        assert!(!s.actions.heroes[&h].busy());
+        assert_eq!(s.actions.heroes[&h].ammo, ammo);
+        assert_eq!(s.actions.npcs[&t].money, money);
+        assert!(!s.drain_action_events().iter().any(|e| matches!(e,
+            ActionEvent::ArrowShot { by, .. } | ActionEvent::Stole { by, .. } if *by == h)));
+    }
+}
+
+#[test]
+fn removed_body_frees_the_carrier_after_lift() {
+    let Some((mut s, mut tick)) = scene() else { return };
+    let h = hero(&s, "LittleJohn");
+    let t = soldier(&s, 0);
+    place_near(&mut s, h, t, 20.0);
+    s.on_npc_hit(t, None, Hit { health: 0, ko: 300 });
+    s.order_action(h, Order::Carry, t).unwrap();
+    run(&mut s, &mut tick, 5, &[], &mut []);
+    assert_eq!(s.actions.heroes[&h].carrying, Some(t));
+    s.sprites[t].hidden = true;
+    s.script_absent.insert(t);
+    run(&mut s, &mut tick, 60, &[], &mut []);
+    assert_eq!(s.actions.heroes[&h].carrying, None);
+    assert_eq!(s.actions.npcs[&t].carried_by, None);
+    assert!(!s.drain_action_events().iter().any(|e| matches!(e, ActionEvent::Dropped { .. })));
+    s.order_crouch(h, true).unwrap();
+}
