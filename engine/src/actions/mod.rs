@@ -5171,7 +5171,8 @@ impl Scene {
             .map(|m| m.layer);
         // When pursuing a moving target for a melee blow, stopping at the static `reach` lets the
         // target walk out of execution reach before the key frame fires (causing an infinite whiff
-        // and retry loop). Close tighter and lead the target when it is moving away.
+        // and retry loop). Close tighter and lead the target when it is moving away [eng]: how
+        // Game.exe aims this walk is not decoded.
         let v = self.target_velocity(target);
         if v.0 != 0.0 || v.1 != 0.0 {
             let hp = self.feet_of(h);
