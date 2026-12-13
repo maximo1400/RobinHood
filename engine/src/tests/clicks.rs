@@ -1,0 +1,829 @@
+//! cargo test --release --bin rhviewer mission_clicks -- --ignored --nocapture
+use super::*;
+use MouseButton::{Left, Right};
+use rhviewer::{
+    actions::NpcState,
+    nav::LinkKind,
+    ui::{CursorKind as Cursor, assets::RectI},
+};
+use std::collections::BTreeMap;
+
+type Point = (f32, f32);
+
+#[derive(Default)]
+struct Report {
+    passed: BTreeMap<&'static str, usize>,
+    missing: BTreeMap<(&'static str, &'static str), usize>,
+}
+
+impl Report {
+    fn count(&mut self, name: &'static str, result: Result<(), &'static str>) {
+        match result {
+            Ok(()) => *self.passed.entry(name).or_default() += 1,
+            Err(reason) => *self.missing.entry((name, reason)).or_default() += 1,
+        }
+    }
+}
+
+// Sample the render placement and palette directly. Choosing test points
+// through the same picker as the click would hide a broken hit area.
+fn ink(sc: &Scene, i: usize, p: Point, tick: u64) -> bool {
+    use rhviewer::formats::{KEY_SHADOW, KEY_TRANSPARENT, KEY_TRANSPARENT_ALT};
+    let Some(pl) = sc.sprite_placement_at(i, tick) else { return false };
+    let colour = sc
+        .bank
+        .as_ref()
+        .unwrap()
+        .pixel(pl.bank_frame, p.0.floor() as i32 - pl.x, p.1.floor() as i32 - pl.y);
+    !sc.sprites[i].hidden && !matches!(colour, None | Some(KEY_TRANSPARENT | KEY_TRANSPARENT_ALT | KEY_SHADOW))
+}
+
+struct Mouse<'a> {
+    sys: &'a TextSystem,
+    view: (u32, u32),
+    bindings: InputBindings,
+    dbg: Debug,
+    ms: u64,
+}
+
+impl Mouse<'_> {
+    fn send<C>(&mut self, s: &mut Session<C>, ev: Event, mods: Mod) -> Option<UiAction> {
+        self.ms += 10;
+        let result = s.handle_event(&ev, self.sys, &mut self.dbg, mods, self.ms, self.view, &self.bindings);
+        s.sync_hud(self.sys);
+        result
+    }
+
+    fn press<C>(&mut self, s: &mut Session<C>, sc: Scancode, k: Keycode) -> Option<UiAction> {
+        self.send(s, key(sc, k), Mod::empty())
+    }
+
+    fn hover<C>(&mut self, s: &mut Session<C>, (x, y): Point) -> Cursor {
+        self.send(
+            s,
+            Event::MouseMotion {
+                timestamp: 0,
+                window_id: 0,
+                which: 0,
+                mousestate: sdl3::mouse::MouseState::from_sdl_state(0),
+                x,
+                y,
+                xrel: 0.,
+                yrel: 0.,
+            },
+            Mod::empty(),
+        );
+        s.hud.cursor
+    }
+
+    fn click<C>(&mut self, s: &mut Session<C>, btn: MouseButton, p: Point, mods: Mod) {
+        self.hover(s, p);
+        for ev in click(btn, p) {
+            assert!(self.send(s, ev, mods).is_none());
+        }
+    }
+
+    // Z stores the next click in the game's real plan slot. Inspect a completed plan
+    // through its validation callback, then discard it without executing or ticking.
+    fn order<C>(&mut self, s: &mut Session<C>, p: Point, btn: MouseButton, cursor: Cursor, expected: QuickCommand) {
+        self.ms += 1000;
+        self.press(s, Scancode::Z, Keycode::Z);
+        assert_eq!(s.quick_actions.planning(), Some(0));
+        assert_eq!(self.hover(s, p), cursor, "{expected:?} at {p:?}");
+        self.click(s, btn, p, Mod::empty());
+        let mut actual = vec![];
+        std::mem::take(&mut s.quick_actions).launch_all(0, |cmd| {
+            actual.push(cmd.clone());
+            true
+        });
+        assert_eq!(actual, [expected], "at {p:?}");
+    }
+
+    fn centre<C>(&self, s: &Session<C>, r: RectI) -> Point {
+        (((r.x + r.w / 2) as f32) * s.ui_scale, ((r.y + r.h / 2) as f32) * s.ui_scale)
+    }
+
+    fn visible<C>(&self, s: &Session<C>, p: Point) -> bool {
+        p.0 >= 0.
+            && p.1 >= 0.
+            && p.0 < self.view.0 as f32
+            && p.1 < self.view.1 as f32
+            && !s.hud.hits_interactive(self.sys, p.0 / s.ui_scale, p.1 / s.ui_scale)
+    }
+
+    fn focus<C>(&self, s: &mut Session<C>, at: Point) -> Point {
+        s.cam = game::camera_on(&s.scene, self.view, s.cam.zoom, at);
+        let p = s.cam.to_screen(at.0, at.1);
+        (p.x.round(), p.y.round())
+    }
+
+    // Use real pixels, independently of the click picker. A second body on
+    // the same pixel must lose on standing priority or draw order.
+    fn body<C>(&self, s: &mut Session<C>, i: usize, down: bool) -> Option<Point> {
+        let f = s.scene.feet_of(i);
+        let c = self.focus(s, (f.0, f.1 - 24.));
+        let tick = s.tick();
+        let sc = &s.scene;
+        let others: Vec<_> = sc
+            .actions
+            .heroes
+            .keys()
+            .chain(sc.actions.npcs.keys())
+            .copied()
+            .filter(|&j| j != i && !sc.sprites[j].hidden && !sc.actions.npcs.get(&j).is_some_and(|n| n.carried_by.is_some()))
+            .filter(|&j| {
+                let g = sc.feet_of(j);
+                (g.0 - f.0).abs() < 120. && (g.1 - f.1).abs() < 120.
+            })
+            .collect();
+        for dy in [0, -8, 8, 16, -16, 24, -24, 32] {
+            for dx in [0, 4, -4, 8, -8, 12, -12] {
+                let p = (c.0 + (dx as f32 * s.cam.zoom).round(), c.1 + (dy as f32 * s.cam.zoom).round());
+                let at = s.to_map(p.0, p.1);
+                if !self.visible(s, p) || !ink(sc, i, at, tick) {
+                    continue;
+                }
+                if others
+                    .iter()
+                    .any(|&j| ink(sc, j, at, tick) && (down || sc.sprites[j].sort_y_at(tick) >= sc.sprites[i].sort_y_at(tick)))
+                {
+                    continue;
+                }
+                return Some(p);
+            }
+        }
+        None
+    }
+
+    fn select<C>(&mut self, s: &mut Session<C>, h: usize, add: bool) -> Result<(), &'static str> {
+        let p = self.body(s, h, false).ok_or("no exposed hero pixel")?;
+        let slot = s.hud.heroes.iter().position(|x| x.sprite_idx == h).unwrap();
+        assert_eq!(self.hover(s, p), Cursor::SelectHero(slot.min(4) as u8));
+        let mut expected = if add { s.sel.heroes.clone() } else { vec![] };
+        expected.push(h);
+        self.click(s, Left, p, if add { Mod::LSHIFTMOD } else { Mod::empty() });
+        assert_eq!(s.sel.heroes, expected);
+        Ok(())
+    }
+
+    fn portrait<C>(&mut self, s: &mut Session<C>, h: usize) -> Result<(), &'static str> {
+        let (_, r) = s
+            .hud
+            .portrait_rects()
+            .into_iter()
+            .find(|&(slot, _)| s.hud.heroes[slot].sprite_idx == h)
+            .ok_or("off carousel")?;
+        let p = self.centre(s, r);
+        self.press(s, Scancode::X, Keycode::X);
+        assert!(s.sel.heroes.is_empty());
+        self.click(s, Left, p, Mod::empty());
+        assert_eq!(s.sel.heroes, [h]);
+        self.press(s, Scancode::Z, Keycode::Z);
+        self.click(s, Right, p, Mod::empty());
+        assert!(!s.quick_actions.any_first(), "right click through portrait");
+        s.quick_actions = Default::default();
+        Ok(())
+    }
+
+    fn group<C>(&mut self, s: &mut Session<C>, h: usize) -> Result<(), &'static str> {
+        let other = s
+            .scene
+            .heroes()
+            .into_iter()
+            .find(|&j| j != h && self.body(s, j, false).is_some())
+            .ok_or("no second exposed hero")?;
+        self.select(s, other, true)?;
+        let a = s.scene.feet_of(h);
+        let b = s.scene.feet_of(other);
+        self.focus(s, ((a.0 + b.0) / 2., (a.1 + b.1) / 2.));
+        let lo = s.cam.to_screen(a.0.min(b.0) - 10., a.1.min(b.1) - 10.);
+        let hi = s.cam.to_screen(a.0.max(b.0) + 10., a.1.max(b.1) + 10.);
+        if !self.visible(s, (lo.x, lo.y)) || !self.visible(s, (hi.x, hi.y)) {
+            return Err("box outside playfield");
+        }
+        self.press(s, Scancode::X, Keycode::X);
+        self.send(s, click(Left, (lo.x, lo.y))[0].clone(), Mod::empty());
+        self.hover(s, (hi.x, hi.y));
+        self.send(s, click(Left, (hi.x, hi.y))[1].clone(), Mod::empty());
+        let inside: Vec<_> = s
+            .scene
+            .heroes()
+            .into_iter()
+            .filter(|&i| {
+                let f = s.scene.feet_of(i);
+                let p = s.cam.to_screen(f.0, f.1);
+                (lo.x..=hi.x).contains(&p.x) && (lo.y..=hi.y).contains(&p.y)
+            })
+            .collect();
+        assert!(inside.contains(&h) && inside.contains(&other));
+        assert_eq!(s.sel.heroes, inside);
+        Ok(())
+    }
+
+    fn movement<C>(&mut self, s: &mut Session<C>) -> Result<(), &'static str> {
+        let f = s.scene.feet_of(s.sel.heroes[0]);
+        self.ms += 1000;
+        for (dx, dy) in [(80., 0.), (-80., 0.), (0., 60.), (0., -60.), (40., 30.), (-40., -30.)] {
+            let p = self.focus(s, (f.0 + dx, f.1 + dy));
+            if !self.visible(s, p) || self.hover(s, p) != Cursor::Default {
+                continue;
+            }
+            let at = s.to_map(p.0, p.1);
+            if game::pick_character(&s.scene, at, s.tick()).is_some() {
+                continue;
+            }
+            let sc = &s.scene;
+            let nav = sc.nav.as_ref().ok_or("no nav")?;
+            let Some((area, goal)) = nav.resolve(at, None, 32) else { continue };
+            let goals = rhviewer::orders::group_targets(nav, area, goal, s.sel.heroes.len());
+            if !s.sel.heroes.iter().zip(&goals).all(|(&h, &(a, g))| {
+                let m = sc.sprites[h].motion.as_ref().unwrap();
+                m.area == Some(a) && (m.pos.0 - g.0).hypot(m.pos.1 - g.1) > 5. && nav.find_path(a, m.pos, a, g).is_some()
+            }) {
+                continue;
+            }
+            for run in [false, true] {
+                self.click(s, Right, p, Mod::empty());
+                for (&h, &(_, goal)) in s.sel.heroes.iter().zip(&goals) {
+                    let m = s.scene.sprites[h].motion.as_ref().unwrap();
+                    assert_eq!(m.path.last().map(|pt| pt.pos), Some(goal), "{h} at {at:?}");
+                    assert_eq!(m.running, run);
+                }
+            }
+            return Ok(());
+        }
+        Err("no shared reachable ground sample")
+    }
+    fn modals<C>(&mut self, s: &mut Session<C>, gd: &Gd, h: usize, report: &mut Report) {
+        let p = self.body(s, h, false).unwrap();
+        for name in ["story", "dialogue", "pause"] {
+            self.press(s, Scancode::Z, Keycode::Z);
+            match name {
+                "story" => {
+                    let Some(rt) = s.script.as_mut() else {
+                        report.count(name, Err("no mission script"));
+                        s.quick_actions = Default::default();
+                        continue;
+                    };
+                    rt.host.open_popup(UiEvent::Popup { text: 0 });
+                }
+                "dialogue" => s.dialog_popups.push_back(Popup {
+                    text_id: 0,
+                    line_index: None,
+                    text_override: Some("test".into()),
+                    speaker: None,
+                    portrait_id: None,
+                    remaining_ticks: u64::MAX,
+                }),
+                _ => {
+                    self.press(s, Scancode::Space, Keycode::Space);
+                }
+            }
+            assert!(s.popup_open() || s.paused);
+            assert_eq!(self.hover(s, p), Cursor::Default);
+            self.click(s, Right, p, Mod::empty());
+            assert!(!s.quick_actions.any_first(), "{name} took a map order");
+            s.quick_actions = Default::default();
+            self.send(s, click(Left, p)[0].clone(), Mod::empty());
+            assert!(s.sel.press.is_none(), "map press under {name}");
+            self.send(s, click(Left, p)[1].clone(), Mod::empty());
+            if name == "pause" {
+                self.press(s, Scancode::Space, Keycode::Space);
+            }
+            if name == "dialogue" {
+                self.press(s, Scancode::Escape, Keycode::Escape);
+            }
+            assert!(!s.popup_open() && !s.paused);
+            self.press(s, Scancode::X, Keycode::X);
+            self.select(s, h, false).unwrap();
+            report.count(name, Ok(()));
+        }
+        self.press(s, Scancode::X, Keycode::X);
+        let mut flow = GameFlow::new(None);
+        flow.state = State::Playing;
+        let a = self.press(s, Scancode::Escape, Keycode::Escape).unwrap();
+        assert_eq!(flow.on_ui(&a), Command::OpenMenu(MenuScreen::Pause));
+        let mut menu = Menu::with_screen(gd, self.sys, MenuScreen::Pause).unwrap();
+        for e in click(Right, p) {
+            assert_eq!(flow.state, State::Paused);
+            assert!(menu.handle_event(&scale_event(&e, s.ui_scale), self.sys, None).is_none());
+        }
+        let a = menu.handle_event(&key(Scancode::Escape, Keycode::Escape), self.sys, None).unwrap();
+        flow.on_ui(&a);
+        assert_eq!(flow.state, State::Playing);
+        self.select(s, h, false).unwrap();
+        report.count("menu", Ok(()));
+    }
+
+    fn edge<C>(&mut self, s: &mut Session<C>, hero: usize) -> Result<(), &'static str> {
+        let map = (s.scene.backdrop.width as f32, s.scene.backdrop.height as f32);
+        for at in [(0., 0.), map, (0., map.1), (map.0, 0.)] {
+            self.focus(s, at);
+            for y in 1..8 {
+                for x in 1..10 {
+                    let p = ((self.view.0 * x / 10) as f32, (self.view.1 * y / 10) as f32);
+                    let q = s.to_map(p.0, p.1);
+                    if self.visible(s, p)
+                        && game::pick_character(&s.scene, q, s.tick()).is_none()
+                        && s.scene.nav.as_ref().is_some_and(|n| n.locate(q, None).is_some())
+                        && self.hover(s, p) == Cursor::Default
+                    {
+                        self.order(
+                            s,
+                            p,
+                            Right,
+                            Cursor::Default,
+                            QuickCommand::Move {
+                                hero,
+                                target: q,
+                                run: false,
+                            },
+                        );
+                        return Ok(());
+                    }
+                }
+            }
+        }
+        Err("no walkable corner sample")
+    }
+
+    fn overlap<C>(&mut self, s: &mut Session<C>, hero: usize) -> Result<(), &'static str> {
+        let mut ids: Vec<_> = s
+            .scene
+            .actions
+            .npcs
+            .keys()
+            .copied()
+            .filter(|&i| {
+                s.scene.is_hostile_npc(i)
+                    && !s.scene.sprites[i].hidden
+                    && !s.scene.actions.npcs[&i].down()
+                    && s.context_valid(hero, i, false)
+            })
+            .collect();
+        ids.sort_unstable();
+        let &[back, ref rest @ ..] = ids.as_slice() else {
+            return Err("no hostile");
+        };
+        let (target, p) = rest
+            .iter()
+            .find_map(|&i| Some((i, self.body(s, i, false)?)))
+            .ok_or("no second exposed hostile")?;
+        // Two standing guards with identical pixels and depth. Renderer tie-break is index.
+        let copy = s.scene.sprites[target].clone();
+        let saved = std::mem::replace(&mut s.scene.sprites[back], copy);
+        let was_blipped = s.scene.is_blipped(back);
+        s.scene.set_blipped(back, s.scene.is_blipped(target));
+        assert!(ink(&s.scene, back, s.to_map(p.0, p.1), s.tick()));
+        self.order(
+            s,
+            p,
+            Right,
+            Cursor::Attack,
+            QuickCommand::Context {
+                hero,
+                target,
+                modifier: false,
+            },
+        );
+        s.scene.sprites[back] = saved;
+        s.scene.set_blipped(back, was_blipped);
+        Ok(())
+    }
+
+    fn guard<C>(&mut self, s: &mut Session<C>, hero: usize, down: bool) -> Result<(), &'static str> {
+        let mut ids: Vec<_> = s
+            .scene
+            .actions
+            .npcs
+            .keys()
+            .copied()
+            .filter(|&i| s.scene.is_hostile_npc(i) && !s.scene.sprites[i].hidden && !s.scene.actions.npcs[&i].down())
+            .collect();
+        ids.sort_unstable();
+        for target in ids {
+            let old = s.scene.actions.npcs[&target].state;
+            if down {
+                s.scene.actions.npcs.get_mut(&target).unwrap().state = NpcState::KnockedOut { until: 500 };
+            }
+            let order = s.scene.npc_context_order(hero, target, false);
+            let point = self.body(s, target, down);
+            let valid = order.is_ok_and(|o| s.scene.can_order(hero, o, target).is_ok());
+            if let (Some(p), true) = (point, valid) {
+                self.order(
+                    s,
+                    p,
+                    Right,
+                    if down { Cursor::Interact } else { Cursor::Attack },
+                    QuickCommand::Context {
+                        hero,
+                        target,
+                        modifier: false,
+                    },
+                );
+            }
+            s.scene.actions.npcs.get_mut(&target).unwrap().state = old;
+            if point.is_some() && valid {
+                return Ok(());
+            }
+        }
+        Err("no exposed actionable hostile")
+    }
+
+    fn teammate<C>(&mut self, s: &mut Session<C>, hero: usize) -> Result<(), &'static str> {
+        let target = s.scene.heroes().into_iter().find(|&i| i != hero).ok_or("solo")?;
+        let old = s.scene.actions.heroes[&target].state;
+        s.scene.actions.heroes.get_mut(&target).unwrap().state = Some(NpcState::KnockedOut { until: 500 });
+        let p = self.body(s, target, true);
+        let valid = s.scene.can_order(hero, Order::Revive, target).is_ok();
+        if let (Some(p), true) = (p, valid) {
+            self.order(
+                s,
+                p,
+                Right,
+                Cursor::Interact,
+                QuickCommand::Context {
+                    hero,
+                    target,
+                    modifier: false,
+                },
+            );
+        }
+        s.scene.actions.heroes.get_mut(&target).unwrap().state = old;
+        if !valid {
+            return Err("cannot revive");
+        }
+        p.map(|_| ()).ok_or("teammate obscured")
+    }
+
+    fn ability<C>(&mut self, s: &mut Session<C>, order: Order) -> Result<(), &'static str> {
+        let (hero, k, r) = s
+            .hud
+            .action_slots
+            .iter()
+            .filter(|x| x.usable && s.scene.slot_order(x.hero, x.slot) == Some(order))
+            .find_map(|x| Some((x.hero, x.slot, s.hud.hero_slot_rect(x.hero, x.slot)?)))
+            .ok_or("no visible usable slot")?;
+        self.select(s, hero, false)?;
+        let mut targets = if order == Order::Heal {
+            s.scene.heroes()
+        } else {
+            s.scene.actions.npcs.keys().copied().collect()
+        };
+        targets.sort_by_key(|&i| (i == hero, i));
+        for target in targets {
+            let Some(p) = self.body(s, target, false) else { continue };
+            let saved = if order == Order::Heal {
+                Some(std::mem::replace(&mut s.scene.actions.heroes.get_mut(&target).unwrap().health, 25))
+            } else {
+                None
+            };
+            let valid = s.scene.can_order(hero, order, target).is_ok();
+            if valid {
+                let cursor = if order == Order::Heal {
+                    Cursor::Item(order, true)
+                } else if s.scene.target_in_bow_range(hero, target) {
+                    Cursor::Target
+                } else {
+                    Cursor::TargetWalk
+                };
+                self.click(s, Left, self.centre(s, r), Mod::empty());
+                assert_eq!(s.armed, Some(order));
+                self.press(s, Scancode::Escape, Keycode::Escape);
+                assert_eq!(s.armed, None);
+                let (sc, key) = [(Scancode::G, Keycode::G), (Scancode::H, Keycode::H), (Scancode::J, Keycode::J)][k];
+                self.press(s, sc, key);
+                assert_eq!(s.armed, Some(order));
+                self.order(s, p, Left, cursor, QuickCommand::Action { hero, order, target });
+                assert_eq!(s.armed, None);
+                assert_eq!(s.sel.heroes, [hero]);
+            }
+            if let Some(hp) = saved {
+                s.scene.actions.heroes.get_mut(&target).unwrap().health = hp;
+            }
+            if valid {
+                return Ok(());
+            }
+        }
+        Err("no exposed legal ability target")
+    }
+
+    // At 1:1 even a pixel just beyond a pickup must belong to the ground.
+    fn pickup_edge<C>(&mut self, s: &mut Session<C>, hero: usize, scroll: bool) -> Result<(), &'static str> {
+        let sc = &s.scene;
+        let sprites: Vec<_> = if scroll {
+            sc.world
+                .scrolls
+                .scrolls
+                .iter()
+                .filter(|x| !x.collected)
+                .filter_map(|x| x.sprite)
+                .collect()
+        } else {
+            sc.world
+                .bonuses
+                .bonuses
+                .iter()
+                .filter(|x| sc.can_collect_bonus(hero, x.index))
+                .filter_map(|x| x.sprite)
+                .collect()
+        };
+        for i in sprites {
+            if s.scene.sprites[i].hidden {
+                continue;
+            }
+            let Some((x, y, w, h)) = rhviewer::scene::sprite_rect_at(&s.scene.sprites[i], &s.scene.frame_sizes, s.tick()) else {
+                continue;
+            };
+            for at in [(x - 2., y + h / 2.), (x + w + 2., y + h / 2.)] {
+                let p = self.focus(s, at);
+                let q = s.to_map(p.0, p.1);
+                let sc = &s.scene;
+                if !self.visible(s, p)
+                    || game::pick_character(sc, q, s.tick()).is_some()
+                    || sc.door_at(q).is_some()
+                    || sc.crossing_at(hero, q).is_some()
+                    || sc.target_at_tick(q, s.tick()).is_some()
+                {
+                    continue;
+                }
+                if sc.sprites.iter().any(|sp| {
+                    !sp.hidden
+                        && matches!(sp.kind, rhviewer::scene::SpriteKind::Bonus | rhviewer::scene::SpriteKind::Scroll)
+                        && rhviewer::scene::sprite_contains_point(sp, &sc.frame_sizes, q, s.tick(), 0.)
+                }) {
+                    continue;
+                }
+                if sc.nav.as_ref().is_some_and(|n| n.locate(q, None).is_some()) {
+                    self.order(
+                        s,
+                        p,
+                        Right,
+                        Cursor::Default,
+                        QuickCommand::Move {
+                            hero,
+                            target: q,
+                            run: false,
+                        },
+                    );
+                    return Ok(());
+                }
+            }
+        }
+        Err("no bare ground beside pickup")
+    }
+
+    fn world<C>(&mut self, s: &mut Session<C>, hero: usize, name: &str) -> Result<(), &'static str> {
+        let sc = &s.scene;
+        let nav = sc.nav.as_ref().ok_or("no nav")?;
+        let mut samples = vec![];
+        let centre = |sprite: Option<usize>| {
+            let sp = &sc.sprites[sprite?];
+            let (x, y, w, h) = rhviewer::scene::sprite_rect_at(sp, &sc.frame_sizes, s.tick())?;
+            (!sp.hidden).then_some((x + w / 2., y + h / 2.))
+        };
+        match name {
+            "scroll" => {
+                for x in &sc.world.scrolls.scrolls {
+                    if !x.collected
+                        && let Some(p) = centre(x.sprite)
+                    {
+                        samples.push((p, Cursor::Interact, QuickCommand::Collect { hero, scroll: x.index }))
+                    }
+                }
+            }
+            "bonus" => {
+                for x in &sc.world.bonuses.bonuses {
+                    if sc.can_collect_bonus(hero, x.index)
+                        && !sc.world.bonuses.is_trophy(x.index)
+                        && let Some(p) = centre(x.sprite)
+                    {
+                        samples.push((p, Cursor::Interact, QuickCommand::Bonus { hero, bonus: x.index }))
+                    }
+                }
+            }
+            "object" => {
+                for x in &sc.world.targets.targets {
+                    if let (Some(kind), Some(p)) = (sc.target_interact_kind(hero, x.index), centre(x.sprite)) {
+                        samples.push((p, game::target_cursor(kind), QuickCommand::Interact { hero, target: x.index }))
+                    }
+                }
+            }
+            "door" => {
+                for (di, d) in sc.level.buildings.iter().flat_map(|b| &b.doors).enumerate() {
+                    if let Some(link) = nav.door_links[di]
+                        && nav.is_door_open_for_pc(link)
+                        && nav.links[link].trigger_active
+                        && d.poly.len() >= 3
+                    {
+                        let n = d.poly.len() as f32;
+                        let p = d.poly.iter().fold((0., 0.), |(x, y), &(a, b)| (x + a as f32 / n, y + b as f32 / n));
+                        if !rhviewer::formats::level::point_in_poly(&d.poly, p.0, p.1) {
+                            continue;
+                        }
+                        samples.push((p, Cursor::Door, QuickCommand::Door { hero, link, run: false }))
+                    }
+                }
+            }
+            "ladder" => {
+                for l in &nav.links {
+                    if matches!(l.kind, LinkKind::Lift { kind: 2 })
+                        && l.enabled
+                        && sc.sprites[hero].motion.as_ref().unwrap().area != Some(l.a.area)
+                    {
+                        samples.push((
+                            l.a.pos,
+                            if l.stop == 4 { Cursor::JumpUp } else { Cursor::JumpDown },
+                            QuickCommand::MoveInto {
+                                hero,
+                                area: l.a.area,
+                                target: l.a.pos,
+                                run: false,
+                            },
+                        ))
+                    }
+                }
+            }
+            _ => unreachable!(),
+        }
+        if samples.is_empty() {
+            return Err("no eligible level element");
+        }
+        for (at, cursor, cmd) in samples {
+            let p = self.focus(s, at);
+            if !self.visible(s, p) {
+                continue;
+            }
+            let q = s.to_map(p.0, p.1);
+            let sc = &s.scene;
+            if game::pick_character(sc, q, s.tick()).is_some() {
+                continue;
+            }
+            // York has a bonus inside the ladder stop's 40-pixel circle. At
+            // distant zoom its pickup cursor and command must take precedence.
+            if matches!(cmd, QuickCommand::MoveInto { .. })
+                && let Some(bonus) = sc.bonus_at_tick(q, s.tick())
+            {
+                let hand = if sc.can_collect_bonus(hero, bonus) {
+                    Cursor::Interact
+                } else {
+                    Cursor::InteractDisabled
+                };
+                self.order(s, p, Right, hand, QuickCommand::Bonus { hero, bonus });
+                continue;
+            }
+            let exposed = match cmd {
+                QuickCommand::Collect { scroll, .. } => ink(sc, sc.world.scrolls.scrolls[scroll].sprite.unwrap(), q, s.tick()),
+                QuickCommand::Bonus { bonus, .. } => ink(sc, sc.world.bonuses.bonuses[bonus].sprite.unwrap(), q, s.tick()),
+                QuickCommand::Interact { target, .. } => ink(sc, sc.world.targets.targets[target].sprite.unwrap(), q, s.tick()),
+                QuickCommand::Door { .. } => sc.crossing_at(hero, q).is_none(),
+                QuickCommand::MoveInto { .. } => true,
+                _ => unreachable!(),
+            };
+            if exposed {
+                self.order(s, p, Right, cursor, cmd);
+                return Ok(());
+            }
+        }
+        Err("no exposed active centre")
+    }
+}
+
+#[test]
+#[ignore = "loads all installed missions on software surfaces"]
+fn mission_clicks() {
+    let gd = rhviewer::gamedata::test_game_data().expect("install game or set RH_GAME_DIR");
+    let mut names: Vec<_> = std::fs::read_dir(gd.require(&["DATA", "Levels"]).unwrap())
+        .unwrap()
+        .map(|e| e.unwrap().file_name().into_string().unwrap())
+        .filter_map(|n| n.strip_suffix(".rhm").map(str::to_owned))
+        .collect();
+    names.sort();
+    assert!(!names.is_empty());
+    let report = check(
+        &gd,
+        &names,
+        &[((1024, 768), 1., 1.), ((1600, 900), 0.6, 1.25), ((1920, 1080), 1.5, 1.5)],
+    );
+    for name in [
+        "mission", "portrait", "group", "move", "guard", "down", "teammate", "overlap", "door", "ladder", "object", "scroll", "bonus",
+        "bow", "heal", "edge", "story", "dialogue", "pause", "menu",
+    ] {
+        assert!(report.passed.contains_key(name), "no coverage for {name}");
+    }
+}
+
+#[test]
+fn portrait_pause_heal_and_pickup_boundaries() {
+    let Some(gd) = rhviewer::gamedata::test_game_data() else {
+        eprintln!("game data unavailable");
+        return;
+    };
+    let report = check(
+        &gd,
+        &["Emb04_FoA_MP".into(), "EmbTut_FoC_EC".into(), "H03_Der_MK".into()],
+        &[((1024, 768), 1., 1.)],
+    );
+    for name in ["portrait", "pause", "heal", "beside bonus", "beside scroll"] {
+        assert!(report.passed.contains_key(name), "no coverage for {name}");
+    }
+}
+
+#[test]
+fn unarmed_ground_click_beside_bow_target() {
+    let Some(gd) = rhviewer::gamedata::test_game_data() else {
+        eprintln!("game data unavailable");
+        return;
+    };
+    let report = check(&gd, &["Tac04_FoA_EC".into()], &[((1600, 900), 0.6, 1.25)]);
+    assert_eq!(report.passed.get("move"), Some(&1));
+}
+
+type Display = ((u32, u32), f32, f32);
+
+fn check(gd: &Gd, names: &[String], displays: &[Display]) -> Report {
+    let bank = SpriteBank::open_game(gd).unwrap();
+    let mut sys = TextSystem::load(gd).unwrap();
+    let mut report = Report::default();
+    for &(view, zoom, scale) in displays {
+        eprintln!("view {view:?} zoom {zoom} scale {scale}");
+        for name in names {
+            let canvas = Canvas::from_surface(Surface::new(view.0, view.1, PixelFormat::RGBA32).unwrap()).unwrap();
+            let creator = canvas.texture_creator();
+            let mut s = Session::load(
+                &test_args(),
+                gd,
+                &bank,
+                &creator,
+                &mut sys,
+                name,
+                view,
+                &MenuSettings::default(),
+                None,
+            )
+            .unwrap();
+            s.cam.zoom = zoom;
+            s.ui_scale = scale;
+            let mut m = Mouse {
+                sys: &sys,
+                view,
+                bindings: InputBindings::wasd(),
+                ms: 1000,
+                dbg: Debug::default(),
+            };
+            m.send(
+                &mut s,
+                Event::Window {
+                    timestamp: 0,
+                    window_id: 0,
+                    win_event: sdl3::event::WindowEvent::Resized(view.0 as i32, view.1 as i32),
+                },
+                Mod::empty(),
+            );
+            for _ in 0..32 {
+                if !s.popup_open() {
+                    break;
+                }
+                m.press(&mut s, Scancode::Escape, Keycode::Escape);
+            }
+            assert!(!s.popup_open());
+            if s.epilogue_input_locked() {
+                report.count("mission", Err("epilogue input lock"));
+                continue;
+            }
+            let Some(h) = s.scene.heroes().into_iter().find(|&i| m.body(&mut s, i, false).is_some()) else {
+                report.count("mission", Err("no exposed hero"));
+                continue;
+            };
+            report.count("mission", Ok(()));
+            m.press(&mut s, Scancode::X, Keycode::X);
+            m.select(&mut s, h, false).unwrap();
+            report.count("portrait", m.portrait(&mut s, h));
+            m.modals(&mut s, gd, h, &mut report);
+            report.count("edge", m.edge(&mut s, h));
+            report.count("overlap", m.overlap(&mut s, h));
+            report.count("guard", m.guard(&mut s, h, false));
+            report.count("down", m.guard(&mut s, h, true));
+            report.count("teammate", m.teammate(&mut s, h));
+            for kind in ["scroll", "bonus", "object", "door", "ladder"] {
+                report.count(kind, m.world(&mut s, h, kind));
+            }
+            if zoom >= 1. {
+                report.count("beside scroll", m.pickup_edge(&mut s, h, true));
+                report.count("beside bonus", m.pickup_edge(&mut s, h, false));
+            }
+            report.count("bow", m.ability(&mut s, Order::Shoot));
+            report.count("heal", m.ability(&mut s, Order::Heal));
+            m.select(&mut s, h, false).unwrap();
+            report.count("group", m.group(&mut s, h));
+            report.count("move", m.movement(&mut s));
+        }
+    }
+    eprintln!(
+        "{} missions, passed {:?}, unavailable {:?}",
+        names.len(),
+        report.passed,
+        report.missing
+    );
+    report
+}

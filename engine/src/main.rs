@@ -1975,7 +1975,9 @@ impl<'tc, C> Session<'tc, C> {
                         } else if let Some(ti) = self
                             .scene
                             .target_at_tick(p, tick)
-                            .filter(|&ti| self.scene.world.targets.targets[ti].flags != 0)
+                            // An arrow-only target needs an armed bow. A normal right
+                            // click there still belongs to the ground (mode 3, 0x4bb240).
+                            .filter(|&ti| self.scene.world.targets.targets[ti].flags & !rhviewer::world::TARGET_FLAG_ARROW != 0)
                         {
                             if let Some((h, kind)) = who
                                 .iter()

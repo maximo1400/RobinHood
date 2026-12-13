@@ -2206,13 +2206,9 @@ pub fn context_cursor_with_modifier(
             return target_cursor(kind);
         }
         if let Some(t) = scene.world.targets.targets.get(ti)
-            && t.flags != 0
+            && t.flags & !crate::world::TARGET_FLAG_ARROW != 0
         {
-            return if t.flags & crate::world::TARGET_FLAG_ARROW != 0 {
-                CursorKind::Default
-            } else {
-                CursorKind::Cancel
-            };
+            return CursorKind::Cancel;
         }
     }
     if let Some(h) = lead
