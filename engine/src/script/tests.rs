@@ -2692,3 +2692,149 @@ fn s02_scripted_officer_sees_and_falls() {
         }
     }
 }
+
+/// A guard or hero knocked out (not tied) who wakes up must clear `Entity::ko` so the script
+/// runtime unlocks their AI again instead of leaving them permanently blind and frozen.
+#[test]
+fn woken_npc_and_hero_clear_script_ko_and_resume_ai() {
+    let Some(gd) = test_game_data() else { return };
+    let (mut scene, mut rt) = runtime(&gd, "H01_Lin_VL");
+    rt.popup_auto_close = Some(5);
+    rt.start(&scene);
+    rt.apply(&mut scene);
+    run_ticks(&mut scene, &mut rt, 1..40);
+
+    // Pick a free enemy guard and knock him out.
+    let (gei, gs) = rt
+        .host
+        .world
+        .entities
+        .iter()
+        .enumerate()
+        .find_map(|(ei, e)| {
+            let s = e.sprite?;
+            (e.kind == EntityKind::Soldier
+                && !e.ally
+                && e.present()
+                && !e.ai_locked
+                && !e.scripted
+                && scene.ai.npc_of(s).is_some_and(|k| !scene.ai.npcs[k].locked))
+            .then_some((ei, s))
+        })
+        .expect("free enemy guard");
+    scene.on_npc_hit(gs, None, crate::actions::Hit { health: 0, ko: 300 });
+    run_ticks(&mut scene, &mut rt, 40..45);
+    assert!(rt.host.world.entities[gei].ko, "entity marked KO while unconscious");
+    // Fast-forward his KO meter just below the wake-up threshold so he gets up naturally.
+    if let Some(n) = scene.actions.npcs.get_mut(&gs) {
+        n.ko_meter = 1;
+        n.ko_countdown = 1;
+    }
+    run_ticks(&mut scene, &mut rt, 45..95);
+    assert_eq!(scene.npc_state(gs), Some(crate::actions::NpcState::Active), "guard woke up in actions");
+    assert!(!rt.host.world.entities[gei].ko, "script entity ko cleared after waking up");
+    let k = scene.ai.npc_of(gs).unwrap();
+    assert!(!scene.ai.npcs[k].locked, "woken guard AI unlocked again");
+
+    // Same for a hero recovering from KO.
+    let (hei, hs) = rt
+        .host
+        .world
+        .entities
+        .iter()
+        .enumerate()
+        .find_map(|(ei, e)| {
+            let s = e.sprite?;
+            (e.kind.is_pc() && e.present() && scene.actions.heroes.contains_key(&s)).then_some((ei, s))
+        })
+        .expect("present hero");
+    scene.on_hero_hit(hs, None, crate::actions::Hit { health: 0, ko: 300 });
+    run_ticks(&mut scene, &mut rt, 95..100);
+    assert!(rt.host.world.entities[hei].ko, "hero marked KO while unconscious");
+    if let Some(h) = scene.actions.heroes.get_mut(&hs) {
+        h.ko_meter = 1;
+        h.ko_countdown = 1;
+    }
+    run_ticks(&mut scene, &mut rt, 100..150);
+    assert!(!scene.hero_down(hs), "hero woke up in actions");
+    assert!(!rt.host.world.entities[hei].ko, "script hero ko cleared after waking up");
+}
+
+/// Script-held guards (`ScriptWatch::React` like Tac04's digging soldiers, and `ScriptWatch::Queue`
+/// like S02's gesturing officer) must react when struck from behind rather than ignoring the blow.
+#[test]
+fn script_held_guards_react_when_struck_from_behind() {
+    let Some(gd) = test_game_data() else { return };
+    // 1) Tac04 digging soldier (SetAIState 7 + PlayAnimLoop 159 -> ScriptWatch::React).
+    {
+        let (mut scene, mut rt) = runtime(&gd, "Tac04_FoA_EC");
+        rt.popup_auto_close = Some(5);
+        rt.start(&scene);
+        rt.apply(&mut scene);
+        run_ticks(&mut scene, &mut rt, 1..900);
+        let ei = 49usize;
+        let g = rt.host.world.entities[ei].sprite.unwrap();
+        assert!(rt.host.world.entities[ei].scripted && !rt.host.world.entities[ei].ai_locked);
+        let h = scene.heroes()[0];
+        let (gp, dir, area, layer) = {
+            let m = scene.sprites[g].motion.as_deref().unwrap();
+            (m.pos, m.dir, m.area, m.layer)
+        };
+        // Place hero behind the guard (out of sight cone).
+        let back = crate::actions::items::dir_offset((dir + 8) & 15, 35.0);
+        let m = scene.sprites[h].motion.as_deref_mut().unwrap();
+        (m.pos, m.area, m.layer) = ((gp.0 + back.0, gp.1 + back.1), area, layer);
+        (m.path, m.next) = (Vec::new(), 0);
+        scene.on_npc_hit(g, Some(h), crate::actions::Hit { health: 5, ko: 0 });
+        run_ticks(&mut scene, &mut rt, 900..940);
+        assert!(!rt.host.world.entities[ei].scripted, "digging guard left his scripted loop");
+        let n = scene.ai.npcs.iter().find(|n| n.sprite == g).unwrap();
+        assert!(n.main >= crate::ai::main_state::ATTACKING && n.target == Some(h), "main={} target={:?}", n.main, n.target);
+    }
+    // 2) S02 Officier_jaloux (LockAI(1) -> ScriptWatch::Queue): hit from behind queues his attacker.
+    {
+        let (mut scene, mut rt) = runtime(&gd, "S02_Lei_MP");
+        rt.popup_auto_close = Some(5);
+        rt.start(&scene);
+        rt.apply(&mut scene);
+        run_ticks(&mut scene, &mut rt, 1..1000);
+        let ei = 109usize;
+        let g = rt.host.world.entities[ei].sprite.unwrap();
+        assert!(rt.host.world.entities[ei].ai_locked && rt.host.world.entities[ei].ai_lock_queues);
+        let h = scene.heroes()[0];
+        let (gp, dir, area, layer) = {
+            let m = scene.sprites[g].motion.as_deref().unwrap();
+            (m.pos, m.dir, m.area, m.layer)
+        };
+        let back = crate::actions::items::dir_offset((dir + 8) & 15, 35.0);
+        let m = scene.sprites[h].motion.as_deref_mut().unwrap();
+        (m.pos, m.area, m.layer) = ((gp.0 + back.0, gp.1 + back.1), area, layer);
+        (m.path, m.next) = (Vec::new(), 0);
+        scene.on_npc_hit(g, Some(h), crate::actions::Hit { health: 5, ko: 0 });
+        run_ticks(&mut scene, &mut rt, 1000..1220);
+        let n = scene.ai.npcs.iter().find(|n| n.sprite == g).unwrap();
+        assert!(n.main >= crate::ai::main_state::ATTACKING && n.target == Some(h), "main={} target={:?}", n.main, n.target);
+    }
+}
+
+/// H12_Not_MP: actor 156's waypoint sequence plays salute anims (141/142) on actors 154 and 155.
+/// A dead or tied guard must not stand back up to play a script animation.
+#[test]
+fn dead_or_tied_guard_does_not_play_script_anim() {
+    let Some(gd) = test_game_data() else { return };
+    let (mut scene, mut rt) = runtime(&gd, "H12_Not_MP");
+    rt.popup_auto_close = Some(5);
+    rt.start(&scene);
+    rt.apply(&mut scene);
+    run_ticks(&mut scene, &mut rt, 1..50);
+    let g154 = rt.host.world.entities[154].sprite.unwrap();
+    scene.on_npc_hit(g154, None, crate::actions::Hit { health: 9999, ko: 0 });
+    run_ticks(&mut scene, &mut rt, 50..80);
+    assert!(rt.host.world.entities[154].dead);
+    let dead_anim = scene.sprites[g154].anim;
+    // Run long enough for actor 156 to reach the waypoint and run the salute sequence on 154.
+    for t in 80..2500 {
+        run_ticks(&mut scene, &mut rt, t..t + 1);
+        assert_eq!(scene.sprites[g154].anim, dead_anim, "tick {t}: dead guard played script anim {}", scene.sprites[g154].anim);
+    }
+}

@@ -4145,3 +4145,102 @@ fn archer_retires_by_gait_and_watches_out_of_range() {
     s.ai = ai;
     assert!(!s.npc_busy(gs) && !s.sprites[gs].motion.as_deref().unwrap().is_moving());
 }
+
+/// An empty-quiver archer whose reserve door cannot be approached within `ARRIVED` (24 px) — e.g.
+/// because `nav.resolve` snaps it 30 px short — must flee instead of looping forever in `RUN_FOR_ARROWS`.
+/// Likewise, an archer on layer 0 directly under a layer-1 `NLIP` point must not claim `holding` there.
+#[test]
+fn archer_reserve_and_post_do_not_loop_or_match_wrong_layer() {
+    let Some(gd) = test_game_data() else { return };
+    let mut s = Scene::load(&gd, "S01_Not_VL").unwrap();
+    s.ai.perception = false;
+    let g = s.ai.npcs.iter().position(|n| n.role == Role::Guard && n.ranged).expect("an archer in S01");
+    let gs = s.ai.npcs[g].sprite;
+    let h = s.heroes()[0];
+    // Find a reserve door and shift its `a.pos` 32 px off the walk area (still within `nav.resolve`'s
+    // 48 px snap radius, so `go_to` succeeds and walks to the snapped point > 24 px away!).
+    let (link_idx, door_area) = {
+        let nav = s.nav.as_ref().unwrap();
+        let mut door = 0;
+        let mut building = 0;
+        let mut found = None;
+        for b in &s.level.buildings {
+            let stocked = b.is_building && s.ai.reserves.contains(&building);
+            building += usize::from(b.is_building);
+            for di in door..door + b.doors.len() {
+                if stocked && let Some(li) = nav.door_links.get(di).copied().flatten() {
+                    found = Some((li, nav.links[li].a.area));
+                    break;
+                }
+            }
+            if found.is_some() {
+                break;
+            }
+            door += b.doors.len();
+        }
+        found.expect("reserve door in S01")
+    };
+    let nav = s.nav.as_ref().unwrap();
+    // Pick a point outside `door_area` (32 px from an outline vertex) whose `resolve` snaps back > 25 px away.
+    let shifted = nav.areas[door_area]
+        .outline
+        .iter()
+        .find_map(|&v| {
+            (0..16u8).find_map(|d| {
+                let o = crate::actions::items::dir_offset(d, 32.0);
+                let p = (v.0 + o.0, v.1 + o.1);
+                (!nav.areas[door_area].contains(p)
+                    && nav.resolve(p, Some(nav.areas[door_area].layer), 48).is_some_and(|(a, rp)| {
+                        a == door_area && (rp.0 - p.0).hypot(rp.1 - p.1) > 25.0
+                    }))
+                .then_some(p)
+            })
+        })
+        .expect("a point 32 px outside the door area");
+    let (_, snapped) = nav.resolve(shifted, Some(nav.areas[door_area].layer), 48).unwrap();
+    // Keep only this single reserve building and move its door point to `shifted`.
+    s.ai.reserves.truncate(1);
+    s.nav.as_mut().unwrap().links[link_idx].a.pos = shifted;
+    // Place archer at `snapped` (so `go_to` returns true without moving, while `dist(snapped, shifted) > 24`!).
+    {
+        let m = s.sprites[gs].motion.as_deref_mut().unwrap();
+        (m.pos, m.area, m.layer, m.path, m.next) = (snapped, Some(door_area), s.nav.as_ref().unwrap().areas[door_area].layer, Vec::new(), 0);
+        s.sprites[gs].pos = m.feet();
+    }
+    s.ai.archery.quiver.insert(gs, 0);
+    {
+        let n = &mut s.ai.npcs[g];
+        (n.main, n.sub, n.target, n.until) = (main_state::FLEEING, sub::RUN_FOR_ARROWS, Some(h), u64::MAX);
+    }
+    for t in 1..=20 {
+        s.step(t);
+    }
+    assert_ne!(s.ai.npcs[g].sub, sub::RUN_FOR_ARROWS, "archer stuck looping in RUN_FOR_ARROWS");
+
+    // 2) Wrong-layer archery point: archer on layer 0 horizontally at (p.x, p.y) of a layer-1 shooting point
+    // must NOT claim `holding: true` on the upper layer.
+    let mpos = s.sprites[gs].motion.as_deref().unwrap().pos;
+    let mlayer = s.sprites[gs].motion.as_deref().unwrap().layer;
+    let upper = mlayer + 1;
+    let path_idx = s.world.bushes.archery.len();
+    s.world.bushes.archery.push(crate::formats::mission::ArcheryPath {
+        area: 0,
+        u: upper,
+        poly: Vec::new(),
+        points: vec![crate::formats::mission::ArcheryPoint {
+            x: mpos.0.round() as u16,
+            y: mpos.1.round() as u16,
+            area: 0,
+            u: upper,
+            shoot: true,
+            u2: 0,
+        }],
+    });
+    let mut ai = std::mem::take(&mut s.ai);
+    ai.archery.posts.insert(gs, crate::ai::archery::Post { path: path_idx, point: 0, dir: 1, holding: false });
+    ai.npcs[g].main = main_state::ATTACKING;
+    ai.npcs[g].sub = sub::ARCHER_FINAL_SPRINT;
+    let _ = ai.archer_running(&mut s, g, mpos);
+    assert!(!ai.holds_shooting_point(g), "archer on layer {mlayer} claimed holding on layer {upper}");
+    s.ai = ai;
+}

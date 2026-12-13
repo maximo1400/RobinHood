@@ -315,3 +315,210 @@ fn officer_sends_the_soldier_who_asks_him() {
     in_order(&officer, &[sub::SEEKING_JUST_WATCHING, d::LOOK_FOR_MAN_1, d::CALL_SOLDIER, d::WAIT_FOR_SOLDIER, d::INSTRUCT_SOLDIER, d::WAIT_FOR_INSTRUCTED_SOLDIER, d::GET_REPORT, sub::ONPOST]);
     in_order(&soldier, &[d::ASKING_OFFICER, d::CALLED_BY_OFFICER, d::GO_TO_OFFICER, d::GET_INSTRUCTED, sub::SEEKPOINT, d::RETURN_TO_OFFICER, d::GIVE_REPORT, sub::ONPOST]);
 }
+
+/// Real chase into a house: Robin runs through an unlocked house door while chased by a guard > 20 px
+/// behind. The guard must preserve the lost-enemy house search and follow him inside, bringing both out
+/// to fight.
+#[test]
+fn chased_hero_fleeing_into_house_is_searched_for_indoors() {
+    let Some(mut s) = scene("H01_Lin_VL", &["RobinHood"]) else { return };
+    let h = s.heroes()[0];
+    let li = *doors(&s, LinkKind::BuildingDoor).iter().find(|&&i| s.nav.as_ref().unwrap().links[i].stop == 1).unwrap();
+    let (a, b) = (s.nav.as_ref().unwrap().links[li].a, s.nav.as_ref().unwrap().links[li].b);
+    for d in doors(&s, LinkKind::BuildingDoor) {
+        set_flags(&mut s, d, if d == li { [false; 4] } else { [true; 4] });
+    }
+    let g = s.ai.npcs.iter().position(|n| n.role == Role::Guard && !n.ranged && s.door_user_of(n.sprite) == DoorUser::Soldier).unwrap();
+    let gs = s.ai.npcs[g].sprite;
+    for k in 0..s.ai.npcs.len() {
+        let sp = s.ai.npcs[k].sprite;
+        s.ai.set_lock(sp, crate::ai::LockOwner::Script, k != g);
+    }
+    s.ai.restore_seek_point_states(&vec![(u64::MAX / 2, true); s.ai.seek_points.len()]);
+    // Place Robin just outside the door and the guard ~80 px behind him, already chasing.
+    let nav = s.nav.clone().unwrap();
+    let into_dir = crate::anim::dir_from_vector(b.pos.0 - a.pos.0, b.pos.1 - a.pos.1);
+    let back = crate::actions::items::dir_offset((into_dir + 8) & 15, 70.0);
+    let gpos = nav.areas[a.area].nearest_free((a.pos.0 + back.0, a.pos.1 + back.1), nav.half, 24).unwrap();
+    put(&mut s, h, li, 0);
+    put(&mut s, gs, li, 0);
+    {
+        let m = s.sprites[gs].motion.as_deref_mut().unwrap();
+        m.pos = gpos;
+        s.sprites[gs].pos = m.feet();
+    }
+    s.ai.perception = true;
+    {
+        let n = &mut s.ai.npcs[g];
+        (n.main, n.sub, n.target, n.last_seen, n.lost) = (main_state::ATTACKING, sub::RUNNING_TO_ENEMY, Some(h), a.pos, 0);
+    }
+    assert_eq!(s.order_move_into(&[h], b.area, b.pos, true), 1);
+    let (mut robin_in, mut guard_in, mut fought_out) = (false, false, false);
+    for t in 1..=1200 {
+        s.step(t);
+        if s.sprites[h].motion.as_deref().unwrap().climb.inside {
+            robin_in = true;
+        }
+        if s.sprites[gs].motion.as_deref().unwrap().climb.inside {
+            guard_in = true;
+        }
+        if robin_in && guard_in && !s.sprites[h].hidden && !s.sprites[gs].hidden && s.ai.npcs[g].main == main_state::ATTACKING {
+            fought_out = true;
+            break;
+        }
+    }
+    assert!(robin_in, "Robin entered the house");
+    assert!(guard_in, "chasing guard searched inside the house (sub={})", sub::name(s.ai.npcs[g].sub));
+    assert!(fought_out, "guard found Robin inside and pulled him out");
+}
+
+/// A posted guard who ends a search inside a house must still walk out to his outside post even if his
+/// post happens to lie within 4 px of the interior node's 2D coordinates.
+#[test]
+fn posted_guard_inside_house_walks_out_on_resume() {
+    let Some(mut s) = scene("H01_Lin_VL", &["RobinHood"]) else { return };
+    let li = *doors(&s, LinkKind::BuildingDoor).iter().find(|&&i| s.nav.as_ref().unwrap().links[i].stop == 1).unwrap();
+    let (a, b) = (s.nav.as_ref().unwrap().links[li].a, s.nav.as_ref().unwrap().links[li].b);
+    set_flags(&mut s, li, [false; 4]);
+    let g = s.ai.npcs.iter().position(|n| n.role == Role::Guard && !n.ranged && s.door_user_of(n.sprite) == DoorUser::Soldier).unwrap();
+    let gs = s.ai.npcs[g].sprite;
+    for k in 0..s.ai.npcs.len() {
+        let sp = s.ai.npcs[k].sprite;
+        s.ai.set_lock(sp, crate::ai::LockOwner::Script, k != g);
+    }
+    put(&mut s, gs, li, 1);
+    // Home is outside (doorway `a.pos` or interior 2D coords), within 4 px of `b.pos` in 2D.
+    {
+        let n = &mut s.ai.npcs[g];
+        (n.path, n.posted, n.home, n.main, n.sub, n.until) = (None, true, (b.pos, 0), main_state::WONDERING, sub::WONDERING_WATCHING, 5);
+    }
+    // Wait: make sure `home` resolves to the outside area `a.area`, even though `dist(b.pos, home) <= 4.0`.
+    let nav = s.nav.clone().unwrap();
+    let near_out = nav.areas[a.area].nearest_free(b.pos, nav.half, 32).unwrap();
+    s.ai.npcs[g].home.0 = near_out;
+    // Put guard's interior pos within 3 px of `near_out` to hit the `dist <= 4.0` edge case.
+    s.sprites[gs].motion.as_deref_mut().unwrap().pos = near_out;
+    s.sprites[gs].pos = s.sprites[gs].motion.as_deref().unwrap().feet();
+    for t in 1..=500 {
+        s.step(t);
+    }
+    let m = s.sprites[gs].motion.as_deref().unwrap();
+    assert!(!m.climb.inside && !s.sprites[gs].hidden, "guard stayed inside the house on post");
+}
+
+/// Lock picking: clicking the hero's own position cancels the pick and returns him to idle (not stuck in
+/// anim 239); damage restarts the pick after the hit reaction; KO cancels it; and a full scene save/load
+/// mid-pick finishes unlocking the door and walks him inside.
+#[test]
+fn lock_pick_handles_inplace_order_damage_ko_and_save_load() {
+    let Some(mut s) = scene("S01_Not_VL", &["RobinHood", "Friar Tuck"]) else { return };
+    s.ai.enabled = false;
+    let tuck = s.heroes().into_iter().find(|&h| s.actions.heroes.contains_key(&h) && s.door_user_of(h) == PICKER).unwrap();
+    let li = *doors(&s, LinkKind::BuildingDoor).iter().find(|&&i| s.nav.as_ref().unwrap().links[i].stop == 1).unwrap();
+    let house = s.nav.as_ref().unwrap().links[li].b.area;
+    for d in doors(&s, LinkKind::BuildingDoor) {
+        if s.nav.as_ref().unwrap().links[d].b.area == house {
+            set_flags(&mut s, d, [true, true, true, d == li]);
+        }
+    }
+    put(&mut s, tuck, li, 0);
+    let far = s.nav.as_ref().unwrap().links[li].b;
+
+    // 1) In-place click while picking: cancels pick, clears at_link, leaves anim 239.
+    assert_eq!(s.order_move_into(&[tuck], far.area, far.pos, false), 1);
+    let mut t = 0u64;
+    while s.sprites[tuck].anim != 239 {
+        t += 1;
+        assert!(t < 200);
+        s.step(t);
+    }
+    let here = s.sprites[tuck].motion.as_deref().unwrap().pos;
+    let here_area = s.sprites[tuck].motion.as_deref().unwrap().area.unwrap();
+    s.order_move_into(&[tuck], here_area, here, false);
+    t += 1;
+    s.step(t);
+    let m = s.sprites[tuck].motion.as_deref().unwrap();
+    assert!(m.climb.pick.is_none(), "pick cancelled by in-place order");
+    assert!(m.climb.at_link.is_none(), "at_link cleared by in-place order");
+    assert_ne!(s.sprites[tuck].anim, 239, "hero must not stay frozen in pick-lock anim 239");
+    assert!(s.nav.as_ref().unwrap().is_door_lockpickable(li), "door still locked");
+
+    // 2) Non-lethal damage mid-pick: hit reaction plays, then pick resumes and unlocks.
+    assert_eq!(s.order_move_into(&[tuck], far.area, far.pos, false), 1);
+    let start = t;
+    while s.sprites[tuck].anim != 239 {
+        t += 1;
+        assert!(t < start + 200);
+        s.step(t);
+    }
+    s.on_hero_hit(tuck, None, crate::actions::Hit { health: 5, ko: 0 });
+    assert!(s.sprites[tuck].motion.as_deref().unwrap().climb.pick.is_none());
+    for _ in 0..600 {
+        t += 1;
+        s.step(t);
+        if s.sprites[tuck].motion.as_deref().unwrap().climb.inside {
+            break;
+        }
+    }
+    assert!(s.sprites[tuck].motion.as_deref().unwrap().climb.inside, "resumed pick and entered after non-lethal hit");
+    assert_eq!(s.nav.as_ref().unwrap().links[li].door_flags, [false; 4]);
+
+    // 3) KO mid-pick: pick & at_link cleared, door stays locked.
+    set_flags(&mut s, li, [true, true, true, true]);
+    put(&mut s, tuck, li, 0);
+    assert_eq!(s.order_move_into(&[tuck], far.area, far.pos, false), 1);
+    let start = t;
+    while s.sprites[tuck].anim != 239 {
+        t += 1;
+        assert!(t < start + 200);
+        s.step(t);
+    }
+    s.on_hero_hit(tuck, None, crate::actions::Hit { health: 0, ko: 400 });
+    t += 1;
+    s.step(t);
+    let m = s.sprites[tuck].motion.as_deref().unwrap();
+    assert!(m.climb.pick.is_none() && m.climb.at_link.is_none(), "KO clears pick and at_link");
+    assert!(s.nav.as_ref().unwrap().is_door_lockpickable(li), "door stays locked on KO");
+
+    // 4) Save and load mid-pick: restored hero finishes unlocking the door and enters the house.
+    let team: Vec<String> = ["RobinHood", "Friar Tuck"].iter().map(|t| t.to_string()).collect();
+    let mut s2 = scene("S01_Not_VL", &["RobinHood", "Friar Tuck"]).unwrap();
+    s2.ai.enabled = false;
+    let tuck2 = s2.heroes().into_iter().find(|&h| s2.actions.heroes.contains_key(&h) && s2.door_user_of(h) == PICKER).unwrap();
+    for d in doors(&s2, LinkKind::BuildingDoor) {
+        if s2.nav.as_ref().unwrap().links[d].b.area == house {
+            set_flags(&mut s2, d, [true, true, true, d == li]);
+        }
+    }
+    put(&mut s2, tuck2, li, 0);
+    assert_eq!(s2.order_move_into(&[tuck2], far.area, far.pos, false), 1);
+    let mut t2 = 0u64;
+    while s2.sprites[tuck2].motion.as_deref().and_then(|m| m.climb.pick).is_none_or(|p| p.elapsed < 5) {
+        t2 += 1;
+        assert!(t2 < 200);
+        s2.step(t2);
+    }
+    let header = crate::save::SaveHeader {
+        version: crate::save::SAVE_VERSION,
+        mission_name: "S01_Not_VL".into(),
+        mission_title: "S01".into(),
+        timestamp_secs: 0,
+        sim_tick: t2,
+        difficulty: crate::ui::Difficulty::default(),
+        in_campaign: false,
+    };
+    let blob = crate::save::encode_mission_save_with_team(&header, &crate::save::SessionState::default(), &s2, None, &team).unwrap();
+    let decoded = crate::save::decode_mission_save(&blob).unwrap();
+    let mut loaded = scene("S01_Not_VL", &["RobinHood", "Friar Tuck"]).unwrap();
+    decoded.restore(&mut loaded, None).unwrap();
+    assert!(loaded.sprites[tuck2].motion.as_deref().unwrap().climb.pick.is_some());
+    for _ in 0..600 {
+        t2 += 1;
+        loaded.step(t2);
+        if loaded.sprites[tuck2].motion.as_deref().unwrap().climb.inside {
+            break;
+        }
+    }
+    assert!(loaded.sprites[tuck2].motion.as_deref().unwrap().climb.inside, "reloaded picker unlocked and entered");
+    assert_eq!(loaded.nav.as_ref().unwrap().links[li].door_flags, [false; 4]);
+}

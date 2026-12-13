@@ -157,7 +157,7 @@ impl Mover {
             return false;
         }
         // A new order interrupts lock picking; the door stays locked [inf].
-        self.climb.pick = None;
+        let was_picking = self.climb.pick.take().is_some();
         if self.climb.transit.is_some() {
             // Mid-crossing: `path` was planned from the far end ([`Mover::plan_from`]); keep crossing
             // and let `crate::climb::step` pick the path up where the link lands.
@@ -170,6 +170,7 @@ impl Mover {
             self.running = self.move_anim(table) == ids::RUN;
             return true;
         }
+        self.climb.at_link = None;
         let first_far = path.iter().position(|p| dist(p.pos, self.pos) > 0.5).unwrap_or(path.len());
         self.path = path;
         self.next = first_far;
@@ -180,6 +181,9 @@ impl Mover {
         if !self.is_moving() {
             self.path.clear();
             self.next = 0;
+            if was_picking {
+                self.go_idle(obj, table);
+            }
             return false;
         }
         if running {

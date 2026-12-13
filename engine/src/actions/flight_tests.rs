@@ -528,3 +528,74 @@ fn apples_hit_flagged_targets() {
         assert_eq!(hit, met.then_some(t), "{kind:?}");
     }
 }
+
+/// A purse whose trajectory slams into the vertical side of an obstacle with `WOAW_HAS_AREA` (e.g. a
+/// castle wall with a walkway on top) must be refused; and coins scattered from a purse landing on the
+/// ground underneath an elevated walk area must stay on the ground rather than flying up onto the overhang.
+#[test]
+fn purse_refuses_side_of_walkable_wall_and_coins_stay_on_ground_under_overhang() {
+    let Some((mut s, h, v)) = range() else { return };
+    let p = s.feet_of(v);
+    let at = (p.0 + 120.0, p.1);
+    assert_eq!(s.can_throw_at(h, Order::ThrowPurse, at), Ok(()));
+    // Wall with WOAW_HAS_AREA (walkway on top) just in front of `at`: the purse hits the
+    // vertical side over walkable ground (`patched == true` so `end.obstacle == Some(k)`).
+    let mid = (p.0 + 125.0, p.1);
+    wall(&mut s, mid.0 - 5.0, mid.0 + 5.0, mid.1, 400.0);
+    s.ai.prisms[0].flags |= WOAW_HAS_AREA;
+    // Match `level.obstacles.len()` so `obstacles()` reports `Some(0)` like a real level.
+    s.level.obstacles.truncate(1);
+    let (f, from, ..) = s.throw_path(h, Missile::Purse, usize::MAX, at);
+    let end = s.flight_end(&f, from);
+    assert!(end.obstacle == Some(0) && matches!(end.face, Face::Side(..)), "expected side hit: {end:?}");
+    let screen = (end.at.0, end.at.1 - end.at.2);
+    assert!(!s.nav.as_ref().unwrap().areas_at(screen).is_empty(), "side hit projects onto a walk area: {screen:?}");
+    assert_eq!(
+        s.can_throw_at(h, Order::ThrowPurse, at),
+        Err("it would be lost"),
+        "purse hitting side of a walkable wall must be refused"
+    );
+
+    // Coins under an overhang: add a layer-1 walk area directly over `at` mapped to a z=100 prism.
+    s.ai.prisms.clear();
+    s.ai.area_prism.clear();
+    let spot = (p.0 + 120.0, p.1);
+    wall(&mut s, spot.0 - 80.0, spot.0 + 80.0, spot.1 + 100.0, 100.0);
+    s.ai.prisms[0].flags = WOAW_HAS_AREA;
+    let upper_area = {
+        let nav = s.nav.as_mut().unwrap();
+        let base = nav.locate(spot, Some(0)).expect("ground walk area at spot");
+        let mut upper = nav.areas[base].clone();
+        upper.layer = 1;
+        let idx = nav.areas.len();
+        nav.areas.push(upper);
+        idx
+    };
+    s.ai.area_prism.insert(upper_area, 0);
+    // Land a purse on the ground (`z = 0`) right under the overhang.
+    let purse = Projectile {
+        kind: Missile::Purse,
+        sprite: usize::MAX,
+        shooter: h,
+        target: usize::MAX,
+        from: (spot.0, spot.1, 10.0),
+        to: (spot.0, spot.1, 0.0),
+        start: s.actions.now,
+        ticks: 1,
+        peak: 0.0,
+        flight: None,
+        landed: None,
+        beggar_ignored: false,
+    };
+    s.purse_landed(&purse, (spot.0, spot.1, 0.0));
+    fly_out(&mut s);
+    assert_eq!(s.actions.items.coins.len(), 5, "all 5 coins landed");
+    for c in &s.actions.items.coins {
+        assert!(
+            (c.pos.1 - spot.1).abs() < 60.0,
+            "coin flew up onto the overhang instead of staying on the ground: coin={:?} spot={:?}",
+            c.pos,
+            spot
+        );
+    }
+}

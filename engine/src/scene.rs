@@ -1006,6 +1006,8 @@ impl Scene {
                 s.anim = m.anim;
                 s.anim_hold = false;
                 moved.push(i);
+            } else if s.anim != m.anim {
+                sync_motion(s);
             }
         }
         // The new order replaces a walk paused by a blow (`crate::actions`) or pending target walk.
@@ -1025,6 +1027,8 @@ impl Scene {
                 if let Some(m) = s.motion.as_deref_mut() {
                     m.path.clear();
                     m.next = 0;
+                    m.climb.pick = None;
+                    m.climb.at_link = None;
                     if m.cancel_transit(self.nav.as_ref()) {
                         sync_feet(s);
                     }
@@ -1081,6 +1085,7 @@ impl Scene {
                 m.path.clear();
                 m.next = 0;
                 m.climb.pick = None;
+                m.climb.at_link = None;
                 if m.cancel_transit(self.nav.as_ref()) {
                     sync_feet(s);
                 }
