@@ -161,7 +161,7 @@ Order/action system of Game.exe, and what `engine/src/actions/` implements. Tags
     - It plays 189 facing the target `order+0x30`.
     - At the key frame, unless the target is dead, it calls target `+0x44(3)` (posture lying), then target
       `+0xdc(0, 0, 0)` (**KO meter set to 0**), then `FUN_00464630(target)`, which queues order 0xa1 at `+0x138`.
-    - For a PC target it also posts order 0x17 with priority 0xff.
+    - For a PC target it also says bark 0x17 (`+0x104` = `0x49bfd0`, round 47).
     - The KO meter is not reduced through `+0xd8`; it is set to 0 outright.
     - Setting posture 3 first replaces a tied posture (0x12), so the `FUN_00471c00` hold-at-30 rule no longer
       applies: a tied body is freed and wakes **[inf: from the call order]**. A carried body stays held by `+0x254`.
@@ -241,7 +241,7 @@ Order/action system of Game.exe, and what `engine/src/actions/` implements. Tags
 | bow | 85 draw → 93 shoot, or 90 raise → 94 shoot an arc (**not** a crouched shot, round 45) → 86 put away | key frame of 93/94: `FUN_0047bb60` spawns the arrow | cases 0x11, 0x12, 0x18, 0x19 [bin] |
 | take a body | hero 101; victim 118 → 119 | carry | `RecordTakeCorpse` 0x574a70: move (walk 6 / run 10), then action 0x65 [bin] |
 | leave a body | hero 102; victim 178 | drop | `RecordLeaveCorpse` 0x574db0: action 0x66 [bin]; 178 [vis] |
-| tie up | hero 101 + 102 **[inf]** | state 0x12 | target rules: round 45; only the tied state is confirmed (IsActorTied) |
+| tie up | hero 240 (element 0x72) [bin] | posture 0x12, anim 219 | skill 27: Tuck, Stuteley, MerryManA; round 47 |
 | search a body | 122 (crouched 282) | key frame takes the purse `+0x4f0` | [bin] |
 | pickpocket | 124 | standing steal from unaware NPC (RobinHood / RobinTown only) | [vis] |
 | fist / staff blow | 138 / 139 | post 149 / 148 to the target | [bin] |
@@ -467,13 +467,18 @@ Keyset1 (Level.res TEXT [151..178]):
   arrow in flight, hit, Little John's punch, KO, lift, carry, drop, tie.
 
 ## 5. Open questions
-- What order 0x16 / 0x17 (posted to a healed / woken PC) and order 0xa1 at `+0x138` (`FUN_00464630`) play **[unk]**.
 - Uses of 120/121/179 (body hanging upright).
-- The tie-up order id and the hero animation for it (the engine plays 101 + 102 **[inf]**).
+- The finishing blow on a knocked-out soldier (element 0x45 → order 100, skill 29: Will, MerryManB; round 47) is decoded
+  but not in the engine.
+- A guard taking a net off plays order 169 (25 ticks, key frame, then 8 ticks) [bin]; the engine kneels with 158–160. How it
+  lines up with the 30-tick timer of `SEEKING-TAKING-NET` is not traced.
+- Stuteley can also take back a net that still holds somebody (`0x4b14a0` does not look at the victims) [bin]; the engine
+  offers only empty and torn nets. Picking up a net / ale plays 169-or-126 / 126 (248 crouched); the engine plays nothing.
 - `Ai::set_locked` is shared by scripts and actions: if a script locks an NPC that is then hit, the recovery unlocks it.
 - The short tumble of an arrow turned aside is not drawn. Merry men on foot in the forest have 3 arrows (`0x435d6e`)
   and then leave the map (`(6, 0xe8)`, `FUN_0044d1d0`) [bin]; the engine does not count theirs [eng].
-- Still **[inf]**: how long an empty net stays, where the ale is put down, some leg-up timings.
+- No leg-up timing is a constant any more: each phase lasts as long as its `.rhs` group. Still a choice: `LAUNCH_REACH` 40 and
+  what a rider does when the path has a door (`legup.rs`).
 
 Solved since round 5: ~~arrows at `BOOM` targets and throws against walls, water, areas without shooting, the wasps'
 probe~~ (round 46), ~~KO and health thresholds~~ (§2), ~~arrow speed, damage, hit chance~~ (§3, round 45),
@@ -863,8 +868,7 @@ Code: `actions/items.rs` (state `Actions::items`), wiring in `actions/mod.rs`, A
   - The catch is resolved at the landing tick, by ground distance < 40 **[inf]**. If any active character in range is an armoured/mounted soldier (`armoured || rider`), a VIP civilian (`Npc::vip_civilian`, `profile.cpf` section-6 kind `== 5` via `stats::Profiles::civilian_is_vip`), or a visible hero holding `ITEM_NET` (Stuteley), the net plays anim 224 (`NET_TORN`) and catches nobody [bin]. Otherwise caught guards, civilians, and non-Stuteley heroes (`Hero::netted`) struggle in `NETTED` (133) until freed.
   - Victims: `freeze`, `Npc::netted = Some(net sprite)`, anim 133 looped, combat lock held, AI (2, 0x3a). Hits on a victim play their reaction, then 133 again.
   - Wriggle: on each pass of 133, 1 in 31: a random facing and a noise (radius 60, **[inf]** for type 8).
-  - The net plays 221, then 222 while it holds someone. Freed → 224, then cleared. Empty, or all its victims knocked out → 195, cleared after 100 ticks **[inf]** (WP-8: not traced; the net element's
-    removal path was not reached this round).
+  - The net plays 221, then 222 while it holds someone. Freed → 223, gone after 8 ticks. Empty, or all its victims knocked out → 195, and it stays (round 47).
   - Landing noise: `NoiseKind::BodyDrop` **[inf: radius of type 1]**.
 
 **Wasps** (item 19, order 243, `FUN_0049f210`) [bin]:
@@ -1371,7 +1375,7 @@ Coordinates are `(x, ground y, z)`; the screen shows `y − z`.
 | 0x23 shoot | enemy soldier, not down / tied / netted, not in full armour |
 | 0x56 punch, 0x73 strangle | enemy, no rider, no full armour; strangle no civilian. Nothing asks for an approach from behind |
 | 0x32 sword | a boss in full armour only by Robin (`PC +0x5f5`, profiles RobinHood / RobinTown, `0x48f280`) |
-| 0x45 tie | knocked-out soldier, no full armour |
+| 0x45 finishing blow (not the tie-up, round 47) | knocked-out soldier, no full armour |
 | 0x57 heal | `0 < health < 100`; 0x69 eat: own health < 100 |
 | 0x58 apple, 0x59 stone | enemy soldier; stone: no full armour |
 
@@ -1422,3 +1426,44 @@ save v26). Tests: `actions/flight_tests.rs`.
 **Empty quivers (decision 0x14, `FUN_00433680`) [bin]**: `notes/ai.md`, engine `ai::archery`.
 
 Mission save v27: `Flight` (gravity, free, steps), world points of wasps and nests, `Splash`, quivers.
+
+### Round 47: healed and woken heroes, tie-up, nets and ales on the ground
+
+**0x16 / 0x17 are barks [bin].** PC vfunc `+0x104` is `0x49bfd0`, the remark function (vtable `0x677dfc`): E22 "healed",
+E23 "woken". Nothing is played on the body. The tables of §1 use vtable bases 8 lower (`0x677df4`), which hid this.
+
+**Element 0xa1, `FUN_00464630` [bin]** = "play the idle of the posture you are in" (PC accept `0x494983`, human accept
+`0x4720f7`, tables `0x474768` / `0x474740`; `+0x5c` = 9 is its priority class):
+- 3 lying: KO flag `+0x1ce` set → 48 / 108 / 115; clear → **get-up 49 / 110 / 117** (unarmed / sword / bow, by `+0x40`);
+- 7 carried → 119 / 121; 0xc → 47 / 106 / 113; 0xd → 45 / 109 / 116; 0x11 → 324 (netted); 0x12 → **219** (tied); 0x18 → 270.
+
+So a woken hero gets up as after any knock-out, and a healed hero on his feet plays nothing. The engine already did this; now
+tested (`healed_or_woken_hero_only_gets_up`).
+
+**Tie-up [bin]**
+- Context action `FUN_0048be40` on a body, first match wins: loot (skill 23, `0x48c065`, element 0x55), finishing blow
+  (skill **29**, `0x48c1c4`, element 0x45, reach 40; soldier, no full armour), tie-up (skill **27**, `0x48c243`, element
+  0x72), then revive / take body (`FUN_00483500`). Tie-up: KO flag and posture 3 only, so civilians and bosses in full armour too.
+- Skills [data]: 27 Tuck, Stuteley, MerryManA; 29 Will, MerryManB. Anim 240 exists for exactly the first three.
+- Element 0x72 → order **240** (`0x495cfa`) → PC dispatcher case 0x30 (`0x49a607`). Reach = length of the 240 group's `point`
+  (`0x48c281..0x48c349`); within 40 at execution (`0x49cf79`: squared distance against 1600), checked again at the key frame.
+- Key frame: posture 0x12 on the victim, NPC bark 0x20 when he is a soldier, element 0xa1 → 219 (one frame, looped).
+  Tuck 43 ticks / key 33, Stuteley 70 / 55 [data].
+- Element 0x45 → order 100 (`0x474016`; case 0x1b `0x477073`): at the key frame element 0x4a, which takes the victim's whole
+  health. The old notes took it for the tie-up.
+- Engine: `Order::Tie` plays 240 and needs skill 27 (**Robin, Will, Little John and Marian can no longer tie**). A plain right
+  click ties when there is nothing to loot; Shift still works.
+
+**Nets and ales stay [bin]**
+- Net update `0x4b0a90` always returns "alive": empty → 195, torn 224 → 225 (tables `0x4b0e2c` / `0x4b0e14`), with no timer.
+- Cursor `0x4b14a0`: a landed net can be picked up by a PC with item 17. Order 169 (human case 0x31, `0x47834d`): at the key
+  frame the net plays 223 (torn: 226) and slides to the taker for 8 ticks (`+0x14c`), then it is removed, its victims are
+  freed (`0x4b1270`) and a PC gets one net back (`+0xe8(0x11, 1)`, `0x47854c`).
+- Ale (update `0x4a6060` = its active flag): until a soldier drinks it, or a hero with the ale slot and room picks it up
+  (`0x4b26a0`, `FUN_004b2420`; element 0x54 → order 126, 248 crouched). It is put down at the group `point` (WP-8).
+- Wasps' nest (`0x4be1a0`): lies for good, only its sound ends with the last wasp; not clickable. The landed purse is removed
+  (`0x4b970f`), as in the engine.
+- Engine: empty / torn nets and ales are dynamic bonuses (kinds 6 and 3, `BonusSystem::spawn_item_drop`), so hover, click,
+  walk and saves work as for coins; no save change. Extra pool sprites for charges found in the mission [eng].
+- Tests: `empty_and_torn_nets_stay_until_taken_back`, `ale_stays_until_taken_back`, `tied_soldier_stays_down`,
+  `tie_needs_a_body_out_cold`.
