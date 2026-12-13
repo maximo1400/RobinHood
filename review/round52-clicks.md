@@ -13,10 +13,13 @@ The long test is opt-in. The ordinary suite runs the four mission fixtures in `p
 | Player symptom | Cause and fix | Regression |
 | --- | --- | --- |
 | Right-clicking a portrait could send heroes walking behind the HUD. | Only left presses were intercepted after the HUD checked its own shortcuts. Consume right presses and releases over controls, preserving the horn and slot actions. | Emb01 reproduced this with a new move in the plan slot. The portrait case now requires an empty slot. |
-| A click during Space pause could queue a map order or change selection. | Space stopped the clock while dispatch still processed map gestures. Cancel pending input at the transition and block map selection and orders while paused. Camera movement and zoom remain available. | Check the plan slot and unfinished press, then resume and click a hero again. |
 | In H03, a valid Heal cursor over a wounded teammate led to selection instead of healing. | Only right click checked an armed Heal against heroes. Left click now sends Heal to the pointed hero before ordinary selection. | Arm from the portrait strip, cancel with Escape, rearm from the keyboard and require the exact healer, order and patient. |
 | Clicking beside a pickup could give a hand cursor and a pickup order on bare ground. | Both pickup systems expanded the frame by five map pixels. Test the drawn pixels and use the same tick for hover and dispatch. Shaded bases remain clickable, including EmbTut scroll 0's anchor. Without a sprite bank the frame bounds apply. The existing distant-zoom aid remains. | Emb04 reproduced this two pixels outside a bonus. At 1× and 1.5× test clear ground beside bonuses and scrolls for a ground cursor and move. |
 | In Tac04 two heroes ignored an unarmed move near an archery target at 0.6× zoom. | The proximity pick found bow target 11. Its arrow flag alone took the click into the interaction branch, where there was nothing to do. Unarmed dispatch and hover now fall through for arrow-only targets, consistent with the default pointer flags in the round 44 notes. | Check both paths and run flags at the Tac04 starting position with the 1600×900 view. |
+
+## Reverted at merge
+
+The first version also blocked selecting and ordering during Space pause. That was no bug: Space stops only the clock, and giving orders meanwhile is useful and worked before **[eng]**. The "pause" case now checks that selecting and moving work while paused. Its passed count in the table below was taken before this change.
 
 ## Method and limits
 

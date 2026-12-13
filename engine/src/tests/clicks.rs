@@ -305,6 +305,20 @@ impl Mouse<'_> {
                 }
             }
             assert!(s.popup_open() || s.paused);
+            if name == "pause" {
+                // Space stops the clock only: selecting and ordering go on, and play resumes normally.
+                s.quick_actions = Default::default();
+                self.press(s, Scancode::X, Keycode::X);
+                assert!(s.sel.heroes.is_empty());
+                self.select(s, h, false).expect("selecting while paused");
+                let tick = s.sim_tick;
+                let moved = self.movement(s);
+                assert!(s.paused && s.sim_tick == tick);
+                self.press(s, Scancode::Space, Keycode::Space);
+                assert!(!s.paused);
+                report.count(name, moved);
+                continue;
+            }
             assert_eq!(self.hover(s, p), Cursor::Default);
             self.click(s, Right, p, Mod::empty());
             assert!(!s.quick_actions.any_first(), "{name} took a map order");
@@ -312,9 +326,6 @@ impl Mouse<'_> {
             self.send(s, click(Left, p)[0].clone(), Mod::empty());
             assert!(s.sel.press.is_none(), "map press under {name}");
             self.send(s, click(Left, p)[1].clone(), Mod::empty());
-            if name == "pause" {
-                self.press(s, Scancode::Space, Keycode::Space);
-            }
             if name == "dialogue" {
                 self.press(s, Scancode::Escape, Keycode::Escape);
             }

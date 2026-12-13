@@ -1154,7 +1154,7 @@ impl<'tc, C> Session<'tc, C> {
         self.hud.sync_action_slots(&self.scene, &self.sel.heroes, self.armed);
         self.hud.ui_scale = self.ui_scale;
         self.scene.set_pick_zoom(self.cam.zoom);
-        if self.popup_open() || self.paused {
+        if self.popup_open() {
             // A modal popup takes the clicks: the plain arrow, not a context cursor of the map
             // under it **[eng]**.
             self.hud.cursor = rhviewer::ui::CursorKind::Default;
@@ -1651,7 +1651,7 @@ impl<'tc, C> Session<'tc, C> {
                 if add {
                     self.start_quick_tap(now_ms);
                 } else {
-                    self.cancel_play_input();
+                    // Only the clock stops: selecting and giving orders still work [eng].
                     self.paused = !self.paused;
                     self.hud.paused = self.paused;
                 }
@@ -1740,12 +1740,6 @@ impl<'tc, C> Session<'tc, C> {
                 }
                 _ => {}
             },
-            // Space leaves camera controls available, but map clicks cannot select or order.
-            Event::MouseButtonDown { mouse_btn: MouseButton::Left, .. } if self.paused => {}
-            Event::MouseButtonUp { mouse_btn: MouseButton::Right | MouseButton::Middle, .. } if self.paused => {
-                self.sel.pan_from = None;
-                self.sel.combat_drag = None;
-            }
             Event::MouseButtonDown { mouse_btn: MouseButton::Left, x, y, .. } => self.sel.press = Some((x, y, x, y)),
             Event::MouseMotion { x, y, .. } if self.sel.press.is_some() => {
                 if let Some(p) = self.sel.press.as_mut() {
@@ -1835,7 +1829,7 @@ impl<'tc, C> Session<'tc, C> {
                 // heroes got deselected after knock-outs and scrolls); X / the UnselectAll key deselects.
             }
             Event::MouseButtonDown { mouse_btn: MouseButton::Right, x, y, .. } => {
-                self.sel.combat_drag = if !self.paused && self.armed.is_none()
+                self.sel.combat_drag = if self.armed.is_none()
                     && let Some(&h) = self.sel.heroes.first()
                     && let Some(v) = game::pick_npc(&self.scene, self.to_map(x, y), tick)
                     && self.scene.is_hostile_npc(v)
