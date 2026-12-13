@@ -218,6 +218,19 @@ impl TextSystem {
         self.default_res.pic(id).or_else(|| self.level_res.pic(id))
     }
 
+    /// Look up frame `frame` of a `PICC` strip by resource id (searches `DEFAULT.RES` then `Level.res`).
+    pub fn picc_frame(&self, id: u32, frame: usize) -> Option<&ResImage> {
+        self.default_res
+            .picc(id)
+            .or_else(|| self.level_res.picc(id))
+            .and_then(|frames| frames.get(frame))
+    }
+
+    /// Look up a popup / dialogue portrait by resource id (`PIC ` or frame 0 of a `PICC` strip).
+    pub fn portrait(&self, id: u32) -> Option<&ResImage> {
+        self.pic(id).or_else(|| self.picc_frame(id, 0))
+    }
+
     /// Look up a `.red` briefing by two-letter code (`"HA"`) or stem (`"RHLevelHA"`).
     pub fn briefing(&self, code_or_stem: &str) -> Option<&BriefingRecord> {
         self.briefings.get(&code_or_stem.to_ascii_lowercase())
@@ -299,6 +312,9 @@ impl TextSystem {
 
     /// Resolve a `.red` dialogue line `(briefing_code, dialog_idx, line_idx)` into
     /// `(speaker_name, text, portrait_id)`.
+    ///
+    /// Uses `Game.exe`'s per-speaker `DEFAULT.RES` `PICC` portrait table (`0x6b0b6c`,
+    /// `0x52b5dd..0x52b5f6`) **[bin]**, falling back to the briefing's `picture_id` if absent.
     pub fn dialog_line(
         &self,
         briefing_code: &str,
@@ -308,12 +324,13 @@ impl TextSystem {
         let b = self.briefing(briefing_code)?;
         let d = b.dialogs.get(dialog_idx)?;
         let txt = self.text(d.text_id, line_idx)?;
-        let sp = d
-            .speakers
-            .get(line_idx)
-            .and_then(|&c| speaker_name(c))
-            .unwrap_or("Unknown");
-        Some((sp, txt, b.picture_id))
+        let code = d.speakers.get(line_idx).copied();
+        let sp = code.and_then(speaker_name).unwrap_or("Unknown");
+        let portrait_id = code
+            .map(crate::formats::red::speaker_portrait_id)
+            .filter(|&pid| self.portrait(pid).is_some())
+            .unwrap_or(b.picture_id);
+        Some((sp, txt, portrait_id))
     }
 
     /// All mouse cursor (`CUR `) entries from `DEFAULT.RES`.

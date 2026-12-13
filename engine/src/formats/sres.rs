@@ -345,6 +345,13 @@ impl ResArchive {
         }
     }
 
+    pub fn picc(&self, id: u32) -> Option<&[ResImage]> {
+        match &self.get(id)?.body {
+            ResBody::Picc(frames) => Some(frames),
+            _ => None,
+        }
+    }
+
     pub fn cursors(&self) -> impl Iterator<Item = (u32, CursorMeta, &[ResImage])> {
         self.entries.iter().filter_map(|e| match &e.body {
             ResBody::Cur { meta, frames } => Some((e.id, *meta, frames.as_slice())),

@@ -1130,6 +1130,62 @@ impl NavMesh {
         None
     }
 
+    /// Path from `(fa, from)` through `enter_link` into its building interior, across to
+    /// `exit_link`, and out to `(ta, to)` **[eng]**. Forces the route through the clicked passage
+    /// even when an outdoor detour exists, and skips the interior via [`crate::climb`].
+    #[allow(clippy::too_many_arguments)]
+    pub fn find_path_through_passage(
+        &self,
+        fa: usize,
+        from: Vec2,
+        enter_link: usize,
+        exit_link: usize,
+        ta: usize,
+        to: Vec2,
+        caps: Caps,
+    ) -> Option<Vec<PathPoint>> {
+        if !self.is_link_open(enter_link, DoorUser::Pc { pick: false })
+            || !self.is_link_open(exit_link, DoorUser::Pc { pick: false })
+        {
+            return None;
+        }
+        let enter = self.links.get(enter_link)?;
+        let exit = self.links.get(exit_link)?;
+        if enter.b.area != exit.b.area {
+            return None;
+        }
+        let interior = self.areas.get(enter.b.area)?;
+        if !interior.interior {
+            return None;
+        }
+        let mut path = self.find_path_caps(fa, from, enter.a.area, enter.a.pos, caps)?;
+        path.last_mut()?.link = Some(enter_link);
+        if enter.b.pos == exit.b.pos {
+            path.push(PathPoint {
+                pos: enter.b.pos,
+                area: enter.b.area,
+                layer: interior.layer,
+                link: Some(exit_link),
+            });
+        } else {
+            path.push(PathPoint {
+                pos: enter.b.pos,
+                area: enter.b.area,
+                layer: interior.layer,
+                link: None,
+            });
+            path.push(PathPoint {
+                pos: exit.b.pos,
+                area: enter.b.area,
+                layer: interior.layer,
+                link: Some(exit_link),
+            });
+        }
+        let tail = self.find_path_caps(exit.a.area, exit.a.pos, ta, to, caps)?;
+        path.extend(tail);
+        Some(path)
+    }
+
     /// Dijkstra over link ends with straight-line costs inside areas.
     fn area_route(&self, fa: usize, from: Vec2, ta: usize, to: Vec2, banned: &HashSet<(usize, usize)>, caps: Caps) -> Option<Vec<Leg>> {
         if fa == ta && !banned.contains(&(START, GOAL)) {

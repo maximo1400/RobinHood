@@ -278,7 +278,7 @@ impl<'tc, C> TextRenderer<'tc, C> {
         for p in popups.active() {
             let resolved = sys.resolve_popup_entry(p);
             let Some(text) = resolved.text else { continue };
-            let portrait = resolved.portrait_id.and_then(|pid| sys.pic(pid).map(|im| (pid, im)));
+            let portrait = resolved.portrait_id.and_then(|pid| sys.portrait(pid).map(|im| (pid, im)));
 
             let (pw, ph) = portrait
                 .map(|(_, im)| (im.width as i32, im.height as i32))

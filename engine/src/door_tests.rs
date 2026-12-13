@@ -522,3 +522,152 @@ fn lock_pick_handles_inplace_order_damage_ko_and_save_load() {
     assert!(loaded.sprites[tuck2].motion.as_deref().unwrap().climb.inside, "reloaded picker unlocked and entered");
     assert_eq!(loaded.nav.as_ref().unwrap().links[li].door_flags, [false; 4]);
 }
+
+fn place_at(s: &mut Scene, i: usize, pos: (f32, f32), area: usize, layer: u16) {
+    let sp = &mut s.sprites[i];
+    sp.hidden = false;
+    let m = sp.motion.as_deref_mut().unwrap();
+    m.pos = pos;
+    m.area = Some(area);
+    m.layer = layer;
+    m.path.clear();
+    m.next = 0;
+    m.climb = Default::default();
+}
+
+/// C4 (`S02_Lei_MP`, Leicester building 18 gates 25 & 26): after freeing Will Scarlet, a plain
+/// click on the sacristy secret-passage door takes the selected merry men straight through to the
+/// southeast exit instead of leaving them hidden inside the building interior.
+#[test]
+fn s02_sacristy_secret_door_takes_merry_men_through() {
+    use crate::script::ScriptRuntime;
+
+    let Some(gd) = crate::gamedata::test_game_data() else { return };
+    let mut s = Scene::load_with_team(&gd, "S02_Lei_MP", Some(&["RobinHood".into()])).unwrap();
+    let mut rt = ScriptRuntime::load(&gd, &s).unwrap().unwrap();
+    rt.popup_auto_close = Some(1);
+    rt.start(&s);
+    rt.apply(&mut s);
+    // Run PostInitialize on tick 1 (deactivates & PC-locks gates 25 and 26).
+    s.step(1);
+    rt.tick(&mut s);
+    rt.apply(&mut s);
+
+    // Gates 25 (SE city) and 26 (sacristy) start deactivated & PC-locked.
+    let l25 = s.nav.as_ref().unwrap().door_links[25].expect("gate 25 link");
+    let l26 = s.nav.as_ref().unwrap().door_links[26].expect("gate 26 link");
+    assert!(!s.nav.as_ref().unwrap().links[l26].trigger_active);
+
+    // Move Robin into Prison_800001ba (area 62, layer 2, inside polygon) to free Will Scarlet.
+    let robin = s.heroes()[0];
+    let prison_area = s.nav.as_ref().unwrap().resolve((255.0, 1045.0), Some(2), 32).unwrap().0;
+    place_at(&mut s, robin, (255.0, 1045.0), prison_area, 2);
+    for t in 2..=15 {
+        s.step(t);
+        rt.tick(&mut s);
+        rt.apply(&mut s);
+    }
+    let open_pc = DoorUser::Pc { pick: false };
+    assert!(
+        s.nav.as_ref().unwrap().links[l25].trigger_active
+            && s.nav.as_ref().unwrap().is_link_open(l25, open_pc)
+    );
+    assert!(
+        s.nav.as_ref().unwrap().links[l26].trigger_active
+            && s.nav.as_ref().unwrap().is_link_open(l26, open_pc)
+    );
+
+    // Place Robin and Will in the sacristy near gate 26 (1501, 797) and click gate 26.
+    let will = s
+        .heroes()
+        .into_iter()
+        .find(|&h| s.sprites[h].label.starts_with("WillScarlet"))
+        .expect("Will Scarlet active");
+    let sacristy_area = s.nav.as_ref().unwrap().links[l26].a.area;
+    let sacristy_layer = s.nav.as_ref().unwrap().areas[sacristy_area].layer;
+    place_at(&mut s, robin, (1450.0, 820.0), sacristy_area, sacristy_layer);
+    place_at(&mut s, will, (1470.0, 835.0), sacristy_area, sacristy_layer);
+    let clicked = s.door_at((1505.0, 770.0));
+    assert_eq!(clicked, Some(l26), "clicking the sacristy door polygon picks gate 26");
+    let moved = s.order_through_door(&[robin, will], l26, true);
+    assert_eq!(moved, 2, "both Robin and Will must receive a through-passage order");
+
+    for t in 11..=400 {
+        s.step(t);
+    }
+    let exit_a = s.nav.as_ref().unwrap().links[l25].a;
+    for h in [robin, will] {
+        let sp = &s.sprites[h];
+        let m = sp.motion.as_deref().unwrap();
+        assert!(!sp.hidden && !m.climb.inside, "{} must emerge outside, not stay hidden inside", sp.label);
+        assert_eq!(m.area, Some(exit_a.area), "{} must emerge in the SE exit area", sp.label);
+        let d = (m.pos.0 - exit_a.pos.0).hypot(m.pos.1 - exit_a.pos.1);
+        assert!(d < 80.0, "{} emerged too far from gate 25: dist={d}", sp.label);
+    }
+}
+
+/// C7 (`sherwood.rhp` + `sherwood.scb`): the stream water is blocked in `STAT`, the fallen tree
+/// trunk at `(1396..1556, 392..486)` is a walkable crossing onto the east bank, and crossing into
+/// `Zone_de_deployement_8000002d` bounces heroes back via `SendAway` only when no mission is chosen.
+#[test]
+fn sherwood_stream_blocked_except_fallen_trunk_crossing() {
+    use crate::script::ScriptRuntime;
+
+    let Some(gd) = crate::gamedata::test_game_data() else { return };
+    let mut s = Scene::load_with_team(&gd, "Sherwood", Some(&["RobinHood".into()])).unwrap();
+    let nav = s.nav.as_ref().unwrap();
+    // Stream water north of the fallen trunk is outside the walkable STAT polygon.
+    assert!(!nav.areas[0].contains((1415.0, 380.0)), "stream water must be blocked in STAT");
+    // The fallen trunk itself is walkable and connects west bank (1376, 486) to east bank (1624, 336).
+    assert!(nav.areas[0].contains((1480.0, 440.0)), "fallen trunk midpoint must be walkable");
+    let path = nav.find_path(0, (1376.0, 486.0), 0, (1624.0, 336.0));
+    assert!(path.is_some(), "pathfinder must route across the fallen trunk");
+
+    // Walk Robin across the fallen trunk with no mission chosen -> Zone_de_deployement SendAway.
+    let mut rt = ScriptRuntime::load(&gd, &s).unwrap().unwrap();
+    rt.host.hq.in_hq = true;
+    rt.host.hq.chosen = 0;
+    rt.host.hq.band_profiles = vec![0];
+    rt.start(&s);
+    rt.apply(&mut s);
+
+    let robin = s.heroes()[0];
+    place_at(&mut s, robin, (1376.0, 486.0), 0, 0);
+    assert_eq!(s.order_move(&[robin], (1624.0, 336.0), true), 1);
+    let mut crossed = false;
+    for t in 1..=350 {
+        s.step(t);
+        rt.tick(&mut s);
+        rt.apply(&mut s);
+        if s.feet_of(robin).0 > 1545.0 {
+            crossed = true;
+        }
+    }
+    assert!(crossed, "Robin must cross the fallen trunk onto the east bank");
+    // With no mission chosen (#172 == 0), SendAway sends Robin back to GULP point 10 (1376, 486).
+    let back = s.feet_of(robin);
+    assert!(back.0 < 1450.0, "with no mission chosen, SendAway returns Robin west of the log (got {back:?})");
+
+    // With a mission chosen, Robin crosses and stays in the deployment zone (joins next mission team).
+    let mut s2 = Scene::load_with_team(&gd, "Sherwood", Some(&["RobinHood".into()])).unwrap();
+    let mut rt2 = ScriptRuntime::load(&gd, &s2).unwrap().unwrap();
+    let chosen = crate::campaign::id_value("HB");
+    rt2.host.hq.in_hq = true;
+    rt2.host.hq.chosen = chosen;
+    rt2.host.campaign_current = chosen;
+    rt2.host.hq.hq_method = 5;
+    rt2.host.hq.band_profiles = vec![0];
+    rt2.start(&s2);
+    rt2.apply(&mut s2);
+    let robin2 = s2.heroes()[0];
+    place_at(&mut s2, robin2, (1376.0, 486.0), 0, 0);
+    assert_eq!(s2.order_move(&[robin2], (1624.0, 336.0), true), 1);
+    for t in 1..=250 {
+        s2.step(t);
+        rt2.tick(&mut s2);
+        rt2.apply(&mut s2);
+    }
+    let east = s2.feet_of(robin2);
+    assert!(east.0 > 1550.0, "with a mission chosen, Robin stays across the stream (got {east:?})");
+    assert!(rt2.host.hq.team.contains(&0), "crossing into Zone_de_deployement adds Robin to the team");
+}

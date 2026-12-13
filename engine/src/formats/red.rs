@@ -34,6 +34,32 @@ pub fn speaker_name(code: u32) -> Option<&'static str> {
     SPEAKERS.get(code as usize).copied()
 }
 
+/// `DEFAULT.RES` `PICC` portrait resource id per `.red` speaker code `0..=15` (`Game.exe`
+/// `RHMenuDialogue` `0x52b5dd..0x52b5f6`, table `0x6b0b6c`; codes above 15 clamp to 15) **[bin]**.
+pub const SPEAKER_PORTRAITS: [u32; 16] = [
+    0x102, // 0 Robin
+    0x0fd, // 1 LittleJohn
+    0x106, // 2 FriarTuck
+    0x103, // 3 WillScarlet
+    0x0ff, // 4 Stuteley
+    0x100, // 5 LadyMarian
+    0x101, // 6 Godwin
+    0x108, // 7 Ranulph
+    0x107, // 8 Sheriff
+    0x10a, // 9 PrinceJohn
+    0x109, // 10 Richard
+    0x0fe, // 11 PoorMan
+    0x0fc, // 12 PoorWoman
+    0x104, // 13 Child
+    0x105, // 14 Officer
+    0x10b, // 15 Crossbowman
+];
+
+/// Dialogue portrait `PICC` id for `.red` speaker code `code` (`0x52b5dd..0x52b5f6`) **[bin]**.
+pub fn speaker_portrait_id(code: u32) -> u32 {
+    SPEAKER_PORTRAITS[(code as usize).min(SPEAKER_PORTRAITS.len() - 1)]
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BriefingDialog {
     pub text_id: u32,

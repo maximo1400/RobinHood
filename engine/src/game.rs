@@ -151,6 +151,9 @@ pub struct GameFlow {
     pub save_sidecars: bool,
     /// Active page of [`State::Outcome`] (`Debrief` → `Stats`).
     pub outcome_page: OutcomePage,
+    /// Debrief text index set by script native `#28 SetMissionEndState` (`[level+0x4a58]`,
+    /// `Game.exe` `0x50fde4` / `0x50fe60` → `0x52a130`) **[bin]**.
+    pub mission_end_state: i32,
     /// Statistics collected at mission end (`RHMissionStat`), shown on [`OutcomePage::Stats`].
     pub mission_stats: Option<crate::ui::stats::MissionStats>,
     /// Running campaign totals across completed missions in this session (`TEXT[79]/[81]/[83]`).
@@ -200,6 +203,7 @@ impl GameFlow {
             loading_slot: None,
             save_sidecars: true,
             outcome_page: OutcomePage::Debrief,
+            mission_end_state: 0,
             mission_stats: None,
             campaign_total_score: 0,
             campaign_total_spared: 0,
@@ -1167,6 +1171,7 @@ impl GameFlow {
         self.blazons_checked = 0;
         self.relics_taken.clear();
         self.outcome_page = OutcomePage::Debrief;
+        self.mission_end_state = 0;
         self.mission_stats = None;
         // The epilogue is a cut-scene: no briefing **[eng]**.
         self.state = if self.in_epilogue() { State::Playing } else { State::Briefing };
@@ -1363,9 +1368,11 @@ impl GameFlow {
         if self.state != State::Playing {
             return Vec::new();
         }
+        let mut end_state = 0i32;
         if let Some(rt) = rt.as_deref_mut() {
             // End tally `FUN_004c6ef0`: `Finalize(0)` won / `Finalize(1)` lost (audit B7) [bin].
             rt.finalize(i32::from(outcome != Outcome::Victory));
+            end_state = rt.host.mission_end_state;
         }
         let restored: Vec<usize> = scene.world.bonuses.lucky.iter().copied().collect();
         if !restored.is_empty() {
@@ -1421,6 +1428,7 @@ impl GameFlow {
         }
         self.mission_over(outcome);
         self.outcome_page = OutcomePage::Debrief;
+        self.mission_end_state = end_state;
         self.mission_stats = Some(stats);
         restored
     }
@@ -1507,6 +1515,7 @@ impl GameFlow {
         self.mission = None;
         self.in_campaign = false;
         self.outcome_page = OutcomePage::Debrief;
+        self.mission_end_state = 0;
         self.mission_stats = None;
         Command::Unload
     }
@@ -1673,20 +1682,47 @@ pub fn briefing_text(sys: &TextSystem, mission: &str) -> Option<(String, String,
     Some((get(0), get(1), body.trim().to_string()))
 }
 
-/// The mission's `.red` victory or defeat text (all its strings, joined).
-pub fn outcome_text(sys: &TextSystem, mission: &str, outcome: Outcome) -> Option<String> {
+/// Filter out blank and placeholder debrief strings (`"notused"`, `"not used"`, `"notsued"`).
+fn usable_debrief_line(s: &str) -> Option<String> {
+    let t = s.trim();
+    if t.is_empty()
+        || t.eq_ignore_ascii_case("notused")
+        || t.eq_ignore_ascii_case("not used")
+        || t.eq_ignore_ascii_case("notsued")
+    {
+        None
+    } else {
+        Some(t.to_string())
+    }
+}
+
+/// The mission's `.red` victory or defeat text for `end_state` (`#28 SetMissionEndState`,
+/// `Game.exe` `0x50fde4`/`0x50fe60` → `0x52a130` `GetText(text_id, mission_end_state)`) **[bin]**.
+///
+/// Falls back to the first usable string when `end_state` is out of range or points at a blank /
+/// `"notused"` placeholder.
+pub fn outcome_text_for(
+    sys: &TextSystem,
+    mission: &str,
+    outcome: Outcome,
+    end_state: i32,
+) -> Option<String> {
     let red = sys.briefing(mission_to_red_code(mission)?)?;
     let r = match outcome {
         Outcome::Victory => &red.victory,
         Outcome::Defeat => &red.defeat,
     };
     let t = sys.text_strings(r.text_id)?;
-    let s: Vec<&str> = t
-        .iter()
-        .map(|s| s.trim())
-        .filter(|s| !s.is_empty())
-        .collect();
-    (!s.is_empty()).then(|| s.join("\n"))
+    usize::try_from(end_state)
+        .ok()
+        .and_then(|i| t.get(i))
+        .and_then(|s| usable_debrief_line(s))
+        .or_else(|| t.iter().find_map(|s| usable_debrief_line(s)))
+}
+
+/// The mission's default (index 0) `.red` victory or defeat text.
+pub fn outcome_text(sys: &TextSystem, mission: &str, outcome: Outcome) -> Option<String> {
+    outcome_text_for(sys, mission, outcome, 0)
 }
 
 /// Script entity of hero sprite `h`, if the script runs.
@@ -2525,7 +2561,7 @@ pub fn draw_outcome<T: RenderTarget<Context = C>, C>(
         .map(|t| t.0)
         .unwrap_or_else(|| mission.to_string());
     if flow.outcome_page == OutcomePage::Debrief
-        && let Some(body) = outcome_text(sys, mission, outcome)
+        && let Some(body) = outcome_text_for(sys, mission, outcome, flow.mission_end_state)
     {
         return crate::ui::stats::draw_debrief_scroll(
             canvas, tex, tr, sys, outcome, &sub, &body, mouse,
@@ -5215,5 +5251,76 @@ mod tests {
         let cmd = f.team_send_from_camp(&mut rt, &mut scene);
         assert!(matches!(cmd, Command::Load(_)), "expected mission load, got {cmd:?}");
         assert_eq!(f.campaign.as_ref().unwrap().team, [2, 0]);
+    }
+
+    /// C5 (`Game.exe` `0x52a130`): the outcome debrief scroll picks the single `.red` string
+    /// selected by `#28 SetMissionEndState` instead of joining every variant (which duplicated the
+    /// paragraph on `S02_Lei_MP` and printed `"notused"` on other missions).
+    #[test]
+    fn outcome_text_picks_mission_end_state_without_duplicating_sb_victory() {
+        let Some(gd) = crate::gamedata::test_game_data() else { return };
+        let sys = TextSystem::load(&gd).unwrap();
+
+        let sb_win = outcome_text_for(&sys, "S02_Lei_MP", Outcome::Victory, 0).unwrap();
+        assert!(sb_win.contains("doesn't care much"), "{sb_win}");
+        assert!(!sb_win.contains("doesn't much care"), "must not append draft [1]: {sb_win}");
+        assert!(!sb_win.contains('\n'), "single paragraph expected: {sb_win}");
+
+        let sb_loss0 = outcome_text_for(&sys, "S02_Lei_MP", Outcome::Defeat, 0).unwrap();
+        let sb_loss1 = outcome_text_for(&sys, "S02_Lei_MP", Outcome::Defeat, 1).unwrap();
+        assert_ne!(sb_loss0, sb_loss1);
+        assert!(sb_loss0.contains("captured"), "{sb_loss0}");
+        assert!(sb_loss1.contains("skills required"), "{sb_loss1}");
+
+        // Missions with `"notused"` in slot 1 fall back cleanly to slot 0 and never print `"notused"`.
+        let aa_win = outcome_text_for(&sys, "Str01_Lin_EC", Outcome::Victory, 1).unwrap();
+        assert!(!aa_win.to_ascii_lowercase().contains("notused"), "{aa_win}");
+    }
+
+    /// C6: returning to Sherwood produces supplies/healing whenever stay-behind members had camp
+    /// jobs (as `auto_jobs` assigns on departure since Round 44), and reports "Nothing" only when
+    /// no worker was assigned when the team left (e.g. a mission started before Round 44).
+    #[test]
+    fn sherwood_production_runs_on_return_from_auto_assigned_departure() {
+        let Some(gd) = crate::gamedata::test_game_data() else { return };
+        let sys = TextSystem::load(&gd).unwrap();
+        let mut c = Campaign::load(&gd, 1).unwrap();
+        // Match the user's campaign state after SB: 12-member band, auto_jobs on, departing HQ for EF.
+        c.done.extend(["HA", "SA", "EZ", "EH", "SB"].map(String::from));
+        c.current = Some("HQ".into());
+        c.previous = Some("SB".into());
+        c.band = vec![
+            crate::campaign::Member::new(0),  // 0 Robin
+            crate::campaign::Member::new(9),  // 1 MerryManC
+            crate::campaign::Member::new(9),  // 2 MerryManC
+            crate::campaign::Member::new(8),  // 3 MerryManB
+            crate::campaign::Member::new(4),  // 4 Stuteley
+            crate::campaign::Member::new(7),  // 5 MerryManA
+            crate::campaign::Member::new(8),  // 6 MerryManB
+            crate::campaign::Member::new(7),  // 7 MerryManA (wounded 90 HP)
+            crate::campaign::Member::new(7),  // 8 MerryManA
+            crate::campaign::Member::new(9),  // 9 MerryManC
+            crate::campaign::Member::new(5),  // 10 WillScarlet
+            crate::campaign::Member::new(7),  // 11 MerryManA
+        ];
+        c.band[7].health = 90;
+        c.band[7].state = crate::campaign::MemberState::Wounded;
+        c.auto_jobs = true;
+        c.chosen = Some("EF".into());
+        c.team = vec![5, 3, 10, 0, 6];
+
+        // Leaving HQ for EF auto-assigns the 7 stay-behind members.
+        assert!(matches!(c.advance(), Destination::Mission(_)));
+        assert_eq!(c.auto_assigned.len(), 7);
+        // Winning EF and returning to HQ runs production (effort 600).
+        assert!(c.complete_file("Emb06_FoC_EC"));
+        assert_eq!(c.advance(), Destination::Hq);
+        assert!(c.production_report_ready, "returning from won EF must produce");
+        let rep = c.production_report(6160, 63, 1328);
+        assert!(!rep.is_empty());
+        let lines = crate::ui::production_report::format_report_lines(&rep, &sys);
+        assert!(!lines[0].contains("Nothing"), "expected produced items, got {lines:?}");
+        assert_eq!(c.band[7].health, 100, "wounded member in infirmary must heal");
+        assert!(lines.iter().any(|l| l.starts_with("Jobs given out when the team left:")));
     }
 }
