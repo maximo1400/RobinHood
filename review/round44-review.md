@@ -20,12 +20,13 @@ H1, H2, M1, M2, M3 are fixed in the code. M4: the loosened tests were already re
 
 ## Open
 
-- **NPC door locks**: NPCs plan with the heroes' lock flag and are not re-checked at the door; Game.exe uses
-  `+0x8d` (soldiers) and `+0x8e` (civilians). Left alone: guard AI is being changed concurrently.
-- **Lockpicking**: `0x51abe0` lets a PC with skill 0x1c through a locked door with `+0x8f`. The planner never did.
+- ~~NPC door locks~~, ~~lockpicking~~: done in round 46 (`notes/world-objects.md`, door flags).
 - Script calls #165/#166 track the deployment team by profile: with two merry men of one profile, one walking
-  out drops both.
-- Bonus and scroll pickups are refused while the hero is in a house (he must be walked out first). Throw, ground
+  out drops both. Game.exe (`0x579210` / `0x579280` → `0x455400` / `0x4555f0`) lists the PC's campaign member
+  object (`+0x5f8`) **[bin]**; the engine's `hq.team` holds profile indices, so this needs a campaign save change.
+- Bonus and scroll pickups are refused while the hero is in a house (he must be walked out first). Game.exe takes
+  the order (`0x49c680` cases 0x55 / 0x72 → `0x493ae0(1, …)`) and refuses when the pickup runs inside (`0x493ae0(_, 0)`,
+  area bit 13) **[bin]**: same result, left as it is. Throw, ground
   and self orders from inside were not checked against Game.exe.
 - `FUN_004df070` also refuses the bow on ladders and walls (area bit 9, `+0xf0 != 1`); not implemented.
 - The team list may overshoot slightly after a resize or a fast wheel.

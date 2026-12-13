@@ -98,7 +98,8 @@ Seeing a human, `FUN_00489680` **[C]**:
   a target inside a building (`0x48979b..0x4897a4`). `FUN_0048a130` (same pair of tests) and script
   `IsActorInBuilding` (`0x577cf0`, native 98) read the same bit. Engine: characters crossing a
   building are hidden (`climb.inside`), so outside guards never see them and NPCs inside neither see
-  nor hear (`Ai::step`) **[eng: the 0.5 same-building score is not modelled]**.
+  nor hear (`Ai::step`). A soldier and a hero in the **same** building score 0.5 (`0x489680`) **[bin]**: see
+  "Searching a house" below.
   Data (all 39 missions, round-39 probe, LOS between each door's two approach points at eye height
   45 with the initial patch states): of 425 on-map door links (kind 0), 338 have clear LOS and 72 are
   blocked by WOAW; only 5 are a narrow gap in an otherwise blocking WOAW wall (lines 30 px to either
@@ -752,7 +753,7 @@ around him and sends them searching. Rank is `profile.cpf` section 4 `+0x58` (0 
 - **`FUN_0043b1b0` group call**: rank-0 soldiers of the side, alive (`+0x120`), free (`FUN_0044dc80`),
   < 500 px, at most 20, accepting in DEFAULT/WONDERING or SEEKING `0x5f..0x62` (so the reporter joins).
   Each: `(3, 0x6a)` facing the officer, timer 20 → walk to within 70 px `0x6b` → wait `0x6c`. Officer bark
-  `0x43`, `(3, 0x64)` timer 20 (house variant `0x65` **[not modelled]**; flag `0x80` delays via `0x63`).
+  `0x43`, `(3, 0x64)` timer 20 (house variant `0x65`: see "Searching a house"; flag `0x80` delays via `0x63`).
 - **Instructions**: `0x64` drops members out of `0x6a..0x6c`, waits while any is still coming, then
   `0x67` (timer 10) → `0x68` facing the point (bark `0x44`, or `0x45` for kind 3) → on anim end each member
   gets `0x26` and searches `FUN_0043a220(point, 300, 0x10 | 2 if officer–point > 100, 666)`; officer
@@ -785,7 +786,7 @@ around him and sends them searching. Rank is `profile.cpf` section 4 `+0x58` (0 
   (`type & 0xf == 0xc`) and `FUN_00438cb0(2, 0)` passes — base-AI byte `+0x24` ≤ 1, AI `+0x351` clear and AI `+0x338` ≠ 100, all three only ever zeroed by the constructors, so it always passes **[bin]** (`ai::lost_enemy_search_allowed`), bark 4 and
   `FUN_0043a220(last_pos, 300, 0x102, enemy facing +0xd8)`. Engine: `chase` → `start_lost_enemy_search`.
 - Flag `0x100` (`FUN_0043afc0`): the search spot jumps through the nearest door (type-1 object within
-  300 px, same layer, direction within ±1 of `pref`) to its far side **[not modelled]**.
+  300 px, same layer, direction within ±1 of `pref`) to its far side (`ai::house`, below).
 
 ### P2-1: guards and bushes
 
@@ -932,10 +933,39 @@ Substate handlers are in `FUN_00424d50`, whose case label is the substate − 4;
   Crossbowman, VIPs and merry men 0: whistling does not lure those.
 - Apple (`EVENT-APPLE`, `FUN_0042e450` case 0x1c): `(2, 0xed)` for 60 ticks and view mode 8 (`FUN_00486f70`):
   the sight range drops to 5 and grows back by 8 per tick; he does not turn to the thrower.
-- Engine: `Ai::hear_noise`, `Ai::behave_noise`. Not modelled **[eng]**: a soldier who sees an officer asks
-  him first (`FUN_00443d10`, `(1, 0x12)` 100 ticks), an officer sends a man to look (`FUN_00443af0`,
-  `(3, 0x73)`): here the soldier goes himself and the officer only watches.
+- Engine: `Ai::hear_noise`, `Ai::behave_noise`. Officers and
+  their errands: next section.
 
+### Officers send a man to a noise (`ai::dispatch`) **[bin]**
+
+- **Asking** (`0x443d10`): a rank-0 soldier about to walk to a whistle (`(2, 0x43)`) or a step / cry
+  (`(3, 0x47)`) who **sees** an officer of his side that heard the same noise (equal `+0xd0`) turns to him and
+  waits 100 ticks in `(1, 0x12)`; not called → back to duty, he does not look himself.
+- **Looking for a man** (`0x443af0`): an officer after `(2, 0x43)` or `(3, 0x53)` enters `(3, 0x73)`, turned to
+  his first man, else the nearest soldier on duty within 200 px (`0x443e20`), else +5 sixteenths; side glance
+  `0x74`, turn `0x75` (30 ticks), … `0x78`, then duty.
+- **Call**: the first rank-0 soldier he sees meanwhile (event 0xb in `0x42c9c0`) → `(3, 0x55)`, CALL 0x24,
+  accepted in DEFAULT / WONDERING and 0x47, 0x6d, 0x79, 0x7a. Officer `0x56` (bark 0x41); soldier `0x5b` 20
+  ticks → `0x5c` walks to 40 px → `0x5d` (bark 0x12); officer `0x57` points at the noise (bark 0x42) → `0x58`.
+- **Errand**: search of radius 0 at the noise with flags 0x12; the duty function `0x435530` sends a man with
+  flag 0x10 back to his officer (`0x5e`), report `0x5f` (bark 0x13, 100 ticks), officer `0x59`, both → duty. An
+  officer who has not seen his man for 100 ticks calls the group (0x43), or searches himself.
+- **[eng]**: fixed bark times; sight of a man tested each tick without the "new in view" edge. Not modelled: a
+  man sent to a body (`0x443af0(2)`, case 0x69), group members returning to the officer after a group search.
+- Noises carry no height: the point is compared at the listener's own height, so a guard on a wall judges a
+  noise on his own level as further away than it is **[eng]**.
+
+### Searching a house (`ai::house`) **[bin]**
+
+- Flag `0x100` (`0x43afc0`), set when an enemy is lost (`0x102`): the last stop of the directed search moves into
+  the nearest house whose type-1 door opens on the spot's area (< 300 px, direction ±1 of `pref`), lets him in and is
+  not the building he is in. Doors locked for soldiers (`+0x8d`) keep him out.
+- Same building: `0x489680` gives a fixed score 0.5, whatever the target does, except in a doorway. VIEW
+  indoors (`0x433060` / `0x42e450` → `0x41b220` → `0x41b5c0`) starts no fight inside: both sides come out by the
+  nearest house door open to heroes and soldiers (no such door: nothing happens) and the soldiers attack.
+- **[eng]**: no 10-tick stagger between several soldiers; civilians inside do not flee (`0x4132d0`).
+- Group-call variant `0x65` (`0x43b1b0`: an officer calls while himself in a house) is not modelled: practically
+  unreachable **[inf]**.
 ### The call on sighting an enemy **[bin]**
 
 - `FUN_00433060` `0x4332d5` → `FUN_00439cb0(hero, 100)`: same-side soldiers **within 100 px of the caller**
@@ -979,7 +1009,6 @@ Substate handlers are in `FUN_00424d50`, whose case label is the substate − 4;
 
 ### Still open
 
-- The hearing gate `FUN_00438cb0(0xf)`; officers sending a man (above); empty quivers (code 0x14);
-  the parapet crouch of archers 50 px above the target (`+0x285`, pose 0x1f); the same-building score 0.5;
-  the group-call house variant `0x65`; search flag `0x100` (through a door, `FUN_0043afc0`);
+- The hearing gate `FUN_00438cb0(0xf)`; empty quivers (code 0x14);
+  the parapet crouch of archers 50 px above the target (`+0x285`, pose 0x1f);
   the reaction to being shot at (`FUN_00433f90`, look-there call with 200 px).
