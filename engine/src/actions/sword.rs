@@ -560,6 +560,12 @@ impl HitPosture {
                 | ids::BOW_SHOOT
                 | ids::BOW_SHOOT_ARC
                 | ids::BOW_RAISE
+                | ids::BOW_STRETCH
+                | ids::BOW_RELAX
+                | ids::BOW_BEND
+                | ids::BOW_STRAIGHTEN
+                | ids::BOW_BENT
+                | ids::BOW_SHOOT_DOWN
                 | ids::BOW_PUT_AWAY
                 | ids::HIT_BOW
                 | ids::FALL_KO_BOW

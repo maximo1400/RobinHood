@@ -96,6 +96,8 @@ pub mod sub {
     pub const LOOKING_DEAD_BODY: u8 = 0x71;
     pub const AWAKENING_SLEEPER: u8 = 0x72;
     pub const GOT_HIT: u8 = 0xa9;
+    /// Stopped by `EVENT-STOP` (0x46): somebody runs up behind him [bin].
+    pub const SEEKING_GOT_STOP_EVENT: u8 = 0xfc;
     pub const BOW_SHOOTING: u8 = 0xb0;
     pub const BOW_LOADING: u8 = 0xb1;
     pub const BOW_AIMING: u8 = 0xb2;
@@ -144,6 +146,7 @@ pub mod sub {
                 "WONDERING-LOOKING-SIDEWARDS"
             }
             WASP_IN_ARMOUR => "WASP-IN-ARMOUR",
+            SEEKING_GOT_STOP_EVENT => "SEEKING-GOT-STOP-EVENT",
             CIVILIAN_ADMIRING_HERO => "ADMIRING-HERO",
             SEEKPOINT => "SEEKPOINT",
             SEEKPOINT_WATCHING => "SEEKPOINT-WATCHING",
@@ -309,6 +312,8 @@ const CARRY_SUSPICION_MULTIPLIER: f32 = 4.0;
 /// First `WONDERING-LOOKING-1` timer wherever Game.exe enters it (`FUN_00416710(0x1e)` right after
 /// `(2, 0x1e)`, e.g. `FUN_00424d50` case 0) [C].
 pub const WONDER_LOOK_FIRST_TICKS: u64 = 30;
+/// `(3, 0xfc) SEEKING-GOT-STOP-EVENT` timer (`0x42ed93`: `0x64`) [C].
+pub const STOP_EVENT_TICKS: u64 = 100;
 /// `WONDERING-LOOKING-2/3` timer: `(rand() & 7) + 0x1e` (`FUN_00424d50` cases 0x1b / 0x1d) [C].
 pub const WONDER_LOOK_TICKS: u64 = 30;
 /// Body turn between two wondering looks: `facing + 5`, in sixteenths (`FUN_00412f70`) [C].
@@ -1036,6 +1041,11 @@ impl Ai {
         let base_range = sight_regrow(n).map_or(self.range, |r| f32::from(r).min(self.range));
         let (mut half, mut range) = if n.tracking { (HALF_ANGLE * TRACK_ANGLE, base_range * TRACK_RANGE) } else { (HALF_ANGLE, base_range) };
         let npc_act = scene.actions.npcs.get(&n.sprite);
+        // View mode 4 of posture 0x13 (`0x486fa0`): half the circle, straight ahead [C].
+        let bent = npc_act.is_some_and(|x| x.bent);
+        if bent {
+            (half, range) = (archery::BENT_HALF_ANGLE, base_range);
+        }
         let rider = npc_act.is_some_and(|x| x.rider);
         if rider {
             range *= TRACK_RANGE;
@@ -1057,7 +1067,7 @@ impl Ai {
         let eye_z = if rider { EYE_RIDER } else { EYE_STANDING };
         View {
             eye: [f[0], f[1], f[2] + eye_z],
-            angle: dir as f32 * std::f32::consts::TAU / 16.0 + n.head,
+            angle: dir as f32 * std::f32::consts::TAU / 16.0 + if bent { 0.0 } else { n.head },
             half_angle: half,
             range,
         }
@@ -1171,6 +1181,7 @@ impl Ai {
         self.stimuli(scene, tick);
         self.prune_phalanx(scene);
         self.prune_archery(scene);
+        self.straighten_archers(scene);
         for i in 0..self.npcs.len() {
             let si = self.npcs[i].sprite;
             // Only skip truly absent/hidden sprites. An NPC crossing a `BuildingDoor` has
@@ -1361,7 +1372,8 @@ impl Ai {
                     16.0 * s
                 };
                 // `FUN_00487d00` (`0x488258`): multiply by 20.0 (normal) before `_ftol()` [C].
-                let value = (raw * PERCEPTION_MULT).floor();
+                let lookout = if scene.npc_bent(self.npcs[i].sprite) { PERCEPTION_LOOKOUT_MULT } else { PERCEPTION_MULT };
+                let value = (raw * lookout).floor();
                 input += value;
                 if best.is_none_or(|b| score > b.0) {
                     best = Some((score, h));
@@ -2395,6 +2407,39 @@ impl Ai {
         self.set(i, main, s, until);
     }
 
+    /// `EVENT-STOP` (0x46) to the NPC on `sprite`, from the hero about to punch or strangle him
+    /// (`Scene::pursue`): soldier `0x42ed93`, civilian `0x40d37d`. Off duty (main state 0), held by a
+    /// script or in a fight he goes on; otherwise he stops, `(3, 0xfc)` for [`STOP_EVENT_TICKS`], and
+    /// then looks around (`(2, 0x1e)`, 30 ticks) [bin]. Any fight counts here, the original goes by
+    /// seven melee substates [eng].
+    pub fn on_event_stop(&mut self, scene: &mut Scene, sprite: usize) {
+        let Some(i) = self.npc_of(sprite) else { return };
+        let n = &self.npcs[i];
+        if n.locked || n.main == 0 || n.main >= ATTACKING || n.sub == sub::SCRIPT_DRIVEN {
+            return;
+        }
+        self.set_item_state(sprite, SEEKING, sub::SEEKING_GOT_STOP_EVENT, scene.actions.now + STOP_EVENT_TICKS);
+        self.halt(scene, i);
+    }
+
+    /// `EVENT-ENTER-SWORDFIGHT` (0x17) to a walking guard: hero `h` has come up to him sword in hand.
+    /// He stops, turns to the hero and fights (`0x42e87f`, `(4, 0xa0)`) [bin].
+    pub fn on_enter_swordfight(&mut self, scene: &mut Scene, sprite: usize, h: usize) {
+        let Some(i) = self.npc_of(sprite) else { return };
+        let n = &self.npcs[i];
+        if n.locked || n.main == 0 || n.sub == sub::SCRIPT_DRIVEN || n.role != Role::Guard {
+            return;
+        }
+        let hp = scene.feet_of(h);
+        self.release_seek_sprite(sprite);
+        self.halt(scene, i);
+        self.face_point(scene, i, hp);
+        let n = &mut self.npcs[i];
+        n.prog.clear();
+        (n.target, n.last_seen, n.lost, n.body, n.head, n.next_repath) = (Some(h), hp, 0, None, 0.0, 0);
+        self.set(i, ATTACKING, sub::SWORDFIGHT, u64::MAX);
+    }
+
     /// `EVENT-WASP-AWAY` (`0x1b`): posted when element `0x89` finishes (`FUN_0048d790` `0x48d8bd`)
     /// and handled by `FUN_0042c9c0` (`0x42d8cd..0x42d92b`): if still in `WASP-IN-ARMOUR` (`0x24`),
     /// start view mode 8 (`FUN_00486f70`: sight range regrows from 5 at +8/tick) and enter
@@ -3021,6 +3066,11 @@ impl Ai {
                     self.resume(scene, i);
                 }
             }
+            sub::SEEKING_GOT_STOP_EVENT => {
+                if timed_out {
+                    self.set(i, WONDERING, sub::WONDERING_LOOKING_1, tick + WONDER_LOOK_FIRST_TICKS);
+                }
+            }
             sub::ATTACKING_REACTIONTIME | sub::ATTACKING_REACTIONTIME_TURNING => {
                 if let Some(h) = n.target
                     && !scene.sprites[h].hidden
@@ -3083,6 +3133,9 @@ impl Ai {
         let holds = self.holds_shooting_point(i) && !scene.sprites[h].hidden && !scene.is_down(h);
         if holds && self.npcs[i].lost > 0 && self.npcs[i].lost < archery::HOLD_LOST_TICKS {
             self.hold_shooting_point(scene, i);
+            return;
+        }
+        if self.npcs[i].ranged && self.npcs[i].lost > 0 && !scene.sprites[h].hidden && !scene.is_down(h) && self.hold_bent(scene, i) {
             return;
         }
         if self.npcs[i].lost >= 75 || scene.sprites[h].hidden || (at_last && self.npcs[i].lost >= 12) {

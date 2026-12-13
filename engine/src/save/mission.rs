@@ -45,7 +45,9 @@ pub const SAVE_MAGIC: &[u8; 6] = b"RHSAV\0";
 /// v34: header CRC32 after difficulty. The compressed payload is unchanged.
 /// v35: patrol groups (`Ai::patrols`), relayed marks of queued events (`ai::Queued::relayed`) and the
 /// stride factor of a move (`orders::Mover::speed`).
-pub const SAVE_VERSION: u16 = 35;
+/// v36: tick a hero last aimed his walk at a target (`actions::Approaching::aimed_tick`) and archers
+/// bent over a parapet (`actions::Npc::bent`).
+pub const SAVE_VERSION: u16 = 36;
 
 /// Lightweight metadata stored in the uncompressed save header for slot listings.
 #[derive(Debug, Clone, PartialEq, Eq)]

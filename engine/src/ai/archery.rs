@@ -14,6 +14,11 @@
 //! archer draws the sword only when an enemy fights him hand to hand (`EVENT-ENTER-SWORDFIGHT`,
 //! `FUN_0042e450` case 0x17).
 //!
+//! **Bending over the parapet** (AI `+0x285`, posture 0x13): an archer who stands above his enemy
+//! ([`bends_over`]) bends over the wall before he aims, sees half the circle around him and shoots
+//! straight down. He stays bent while the fight lasts, [`HOLD_BENT_TICKS`] after losing the enemy
+//! too, and stands up to retire, to go back on duty or when an enemy fights him sword in hand.
+//!
 //! **Empty quiver** (code 0x14, `FUN_00433680`): a soldier starts with [`QUIVER`] arrows
 //! (`0x48646a`) and checks his count at every decision. With none left he runs to the nearest
 //! building with a reserve (`(6, 0xdf) FLEEING-RUN-FOR-ARROW-RESERVES`; the sight of enemies does not
@@ -45,6 +50,12 @@ const RETIRE_TURNS: [i32; 7] = [0, 1, -1, 2, -2, 3, -3];
 pub const OBSERVE_TICKS: u64 = 50;
 /// How long an archer on a shooting point waits for an enemy he lost (`0x3e8`) [bin].
 pub const HOLD_LOST_TICKS: u32 = 1000;
+/// How long an archer bent over a parapet waits for an enemy he lost (`(4, 0xd5)`, `0x1f4`) [bin].
+pub const HOLD_BENT_TICKS: u32 = 500;
+/// He bends over for any enemy more than this far below him (`FUN_004334b0`) [bin].
+const BEND_DEPTH: f32 = 50.0;
+/// Half angle of sight while bent over the parapet (view mode 4, `0x3fc2a975`) [bin].
+pub const BENT_HALF_ANGLE: f32 = 1.520_8;
 /// Extra cost of a path point in another area (`FUN_0044b4e0`: `+10000` on the squared distance);
 /// the engine compares layers [inf].
 const OTHER_AREA_COST: f32 = 10_000.0;
@@ -150,6 +161,14 @@ pub fn danger_distance(sector: u8, moving: bool, running: bool) -> f32 {
         3 | 4 | 12 | 13 => 100.0,
         _ => 80.0,
     }
+}
+
+/// An archer at `me` bends over the parapet for an enemy at `enemy` (world points): the enemy is
+/// more than [`BEND_DEPTH`] below, or lower by at least the screen distance to him
+/// (`FUN_004334b0`) [bin].
+pub fn bends_over(me: [f32; 3], enemy: [f32; 3]) -> bool {
+    let dz = enemy[2] - me[2];
+    dz < 0.0 && (dz < -BEND_DEPTH || (enemy[0] - me[0]).hypot(enemy[1] - me[1]) <= -dz)
 }
 
 /// Where an archer at `from` joins `path` (`FUN_0044b4e0`): start point and direction. `free` tells
@@ -337,6 +356,46 @@ impl Ai {
         }
     }
 
+    /// Bent over the parapet with the enemy out of sight: he watches the spot where he lost him
+    /// (`(4, 0xd5) ARCHER-WAIT-ON-BEND-POINT`) for [`HOLD_BENT_TICKS`], then stands up and goes back
+    /// on duty without a search (`0x42740c`) [bin]. False when he is not (or no longer) waiting.
+    pub(super) fn hold_bent(&mut self, scene: &mut Scene, i: usize) -> bool {
+        let si = self.npcs[i].sprite;
+        let lost = self.npcs[i].lost;
+        if !scene.npc_bent(si) {
+            if lost < HOLD_BENT_TICKS || self.holds_shooting_point(i) {
+                return false;
+            }
+            self.npcs[i].target = None;
+            self.resume(scene, i);
+            return true;
+        }
+        if lost < HOLD_BENT_TICKS {
+            let at = self.npcs[i].last_seen;
+            self.halt(scene, i);
+            self.npcs[i].sub = sub::BOW_OBSERVING;
+            self.face_point(scene, i, at);
+            return true;
+        }
+        scene.npc_unbend(si, false)
+    }
+
+    /// Per step: an archer bent over a parapet who left the fight stands up; a blow, a script or a
+    /// walk ends the pose at once.
+    pub(super) fn straighten_archers(&self, scene: &mut Scene) {
+        for i in 0..self.npcs.len() {
+            let si = self.npcs[i].sprite;
+            if !scene.npc_bent(si) {
+                continue;
+            }
+            if scene.npc_struck(si) || self.npcs[i].locked || self.moving(scene, i) {
+                scene.npc_bend_broken(si);
+            } else if self.npcs[i].main != super::main_state::ATTACKING && !scene.npc_busy(si) {
+                scene.npc_unbend(si, false);
+            }
+        }
+    }
+
     /// Runs (retreat, archery path) that no decision interrupts; true while one is under way.
     pub(super) fn archer_running(&mut self, scene: &mut Scene, i: usize, hp: Vec2) -> bool {
         match self.npcs[i].sub {
@@ -387,10 +446,24 @@ impl Ai {
         // `EVENT-ENTER-SWORDFIGHT`: the enemy fights him sword in hand.
         let fought = scene.hero_melee_target(h) == Some(si)
             || self.npc_of(h).is_some_and(|j| self.npcs[j].target == Some(si) && self.npcs[j].sub == sub::SWORDFIGHT);
-        if fought && dist(self.pos(scene, i), hp) <= MELEE_MAX && !scene.strikes_against(si, h).is_empty() {
-            return false;
-        }
+        // Drawn into the fight (`(4, 0xa0)`, [`Ai::on_enter_swordfight`]) he stays in it, although some
+        // bowmen have no strike to give.
         let cur = self.npcs[i].sub;
+        let drawn = cur == sub::SWORDFIGHT;
+        if (fought || drawn) && dist(self.pos(scene, i), hp) <= MELEE_MAX {
+            let armed = !scene.strikes_against(si, h).is_empty();
+            if armed || drawn {
+                scene.npc_bend_broken(si);
+            }
+            if armed {
+                return false;
+            }
+            if drawn {
+                self.halt(scene, i);
+                self.face_point(scene, i, hp);
+                return true;
+            }
+        }
         let waiting = tick < self.npcs[i].next_act;
         // Between two decisions: aiming, or watching an enemy out of range.
         if waiting && matches!(cur, sub::BOW_LOADING | sub::BOW_AIMING | sub::BOW_OBSERVING) {
@@ -405,6 +478,11 @@ impl Ai {
         let covered = self.phalanx.bearer_of.contains_key(&i);
         let danger = !covered && self.archers_fear(i) && Self::archer_in_danger(scene, self.pos(scene, i), h);
         if danger && self.archer_retire(scene, i, hp) {
+            // Bent over the parapet he steps back first, then runs (`0x42b7ff`, `FUN_0046e2e0`).
+            if scene.npc_bent(si) && scene.npc_unbend(si, true) {
+                self.halt(scene, i);
+                (self.npcs[i].sub, self.npcs[i].next_act) = (sub::BOW_OBSERVING, 0);
+            }
             return true;
         }
         let range = scene.shoot_range_of(si);
@@ -422,13 +500,18 @@ impl Ai {
         }
         self.halt(scene, i);
         self.face_point(scene, i, hp);
+        let bent = scene.npc_bent(si);
+        if !aimed && !bent && bends_over(self.point3(scene, si), self.point3(scene, h)) && scene.npc_bend(si, h) {
+            (self.npcs[i].sub, self.npcs[i].next_act) = (sub::BOW_OBSERVING, 0);
+            return true;
+        }
         if self.ground_gap(scene, si, h) > range {
             let n = &mut self.npcs[i];
             (n.sub, n.next_act) = (sub::BOW_OBSERVING, tick + OBSERVE_TICKS);
         } else if !aimed {
             // The shot's queue raises the bow again and lowers it afterwards, which the game does
             // only once per fight: that time counts as aiming after the first shot [eng].
-            let handling = if cur == sub::BOW_SHOOTING {
+            let handling = if cur == sub::BOW_SHOOTING && !bent {
                 let obj = scene.sprites[si].object();
                 let t = AnimTable::new(obj);
                 let len = |id| t.group(obj, id, 0).map_or(0, |g| group_ticks(&obj.groups[g]));

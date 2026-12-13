@@ -1025,7 +1025,7 @@ Substate handlers are in `FUN_00424d50`, whose case label is the substate − 4;
 
 ### Still open
 
-- The parapet crouch of archers 50 px above the target (`+0x285`, pose 0x1f).
+- ~~The parapet crouch of archers 50 px above the target (`+0x285`, pose 0x1f)~~: Round 51 (they bend over the wall).
 - ~~Patrols pass events on (`FUN_0044d750`)~~: Round 50.
 
 ## Round 46: NPCs held by a script still watch (playtest, S02 "Officier_jaloux")
@@ -1115,7 +1115,7 @@ Called by the soldier dispatcher `FUN_0042e450` before the handler; 1 = the hand
 | SEESOBJECT 0xa | 0..3 | `0x42eaad` |
 | GET-ARROW 0x20 | 0..3 | `0x42e84d` |
 | CALL-LOOKTHERE 0x27 | any | `0x42e8fd` |
-| CALL-TOWER-GUARD-ALERT 0x2e | 1..2 | `0x42e93d` (call not modelled in the engine) |
+| CALL-TOWER-GUARD-ALERT 0x2e | 1..2 | `0x42e93d` (nobody ever calls it: Round 51) |
 | SEES-SHADOW 0x35 | 1 | `0x42e6b2` |
 
 Blows (0xe, 0x17), apples (0x1c) and the calls of officers (0x22..0x24) are nobody else's business.
@@ -1176,4 +1176,48 @@ Blows (0xe, 0x17), apples (0x1c) and the calls of officers (0x22..0x24) are nobo
   buildings; an unreachable place sends the man to duty at once.
 - Natives 218 / 219 change the AI's squads; `Entity::subordinates` starts with the file's squads (same list in the game).
 - Save v35: groups, trails, last events, `Queued::relayed`, `Mover::speed`. Older saves form their groups at the next step.
-- Not modelled: the tower guard call 0x2e.
+- The tower guard call 0x2e is dead code in the game: Round 51.
+
+## Round 51: tower guards, archers at the parapet, EVENT-STOP
+
+### Tower guard call (0x2e / 0x2f): never happens **[bin]**
+
+- Sender `FUN_0044a2d0` (posts at `0x44a49b` through `FUN_0044a730`), only from DONE of `(4, 0xc4) TOWER-GUARD-ALERT` in
+  `FUN_00424d50`: bark 0x33, then 0x2e (enemy's place, caller) to every able man of his side outdoors within 800 px. The
+  nearest officer within 800 px gets 0x2f; with none there, the soldier nearest to the nearest officer gets it.
+- Hearers: main states 1..2, the patrol relay first (`FUN_0044d750`), then `FUN_00439f60`: attention 2, the enemy's place is
+  noted, `(2, 0x39) WATCHING-TOWER-GUARD` (knights `(3, 0x54)`), turn to the **caller**, 100 ticks.
+- `(4, 0xc4)` / `(4, 0xc5)` come from decision codes 0x10 / 0x11 of `FUN_004303e0`, which need the soldier AI byte `+0x350`.
+  It is read at `0x42af85`, `0x430bb7`, `0x430e72`, `0x438db7` and **written nowhere**: not by the constructor `0x424540` (it
+  sets `+0x351` only), not by the loader `0x4a1e90`, not by a native. The memory is a fresh heap block, so 0 **[inf]**. No guard
+  is a tower guard and the engine rightly has no such call.
+
+### Archers bend over the parapet **[bin]**
+
+The "crouch" is a bow stance of its own, posture 0x13, flag AI `+0x285`. All 13 bowman / crossbowman files and `MerryManBow`
+have the animations **[data]**.
+
+- When (`FUN_004334b0`): the archer is bent already; or `dz = enemy z - own z < 0` and `dz < -50` or screen distance
+  `<= |dz|`. Never level or uphill. Set on seeing an enemy (`FUN_00433060`), on seeing him again in 0xc9 / 0xca / 0xd5, and
+  on arrival at a shooting point 50 above the path's polygon (`(4, 0xc8)`, `+0x286`).
+- Down: element 0x1f instead of 0x1d: orders 85 draw, 87 stretch, 234 bend; then 236. Shot: 237 always straight
+  (`0x47b8a0`), arrow from 40 up and 20 px out (`FUN_004795f0`), then 87 and 234 for the next arrow (`0x472cfb`).
+- Up: 235 before a level or raised shot or with the bow put away (element 0x20: 88, 86); 208 when he runs off
+  (`FUN_0046e2e0`). The flag is cleared by ENTER-SWORDFIGHT (`0x42e87f`) and when the enemy is too close after a shot (he
+  retires, case 0xae of `FUN_00424d50`).
+- Enemy lost: on a shooting point `(4, 0xca)` (bent) or `(4, 0xc9)` (below the 50 px) for 1000 ticks (`0x432512`), elsewhere
+  `(4, 0xd5) WAIT-ON-BEND-POINT` for 500 (`0x4325be`); then duty, no search (`0x42740c`).
+- Sight: view mode 4 (half angle 1.5208, no head turn) and suspicion x200 (`+0x654`, `0x487112`).
+- **Engine**: `archery::bends_over`, `Ai::hold_bent`, `Ai::straighten_archers`, `Scene::npc_bend` / `npc_unbend`,
+  `actions::Npc::bent` (save v36). **[eng]**: the rule is asked at the decision before he aims, not on the sight event; the path
+  height `+0x286` is not used (the enemy's height decides); leaving for an archery path or a shield bearer skips 208.
+- Tests: `archer_bends_over_the_parapet_and_stands_up_again`, `bends_over_by_depth_and_distance`.
+
+### EVENT-STOP (0x46) **[bin]**
+
+- Sent by a hero who walks up to a moving man to punch or strangle him (`notes/actions.md`, Round 51). Soldier `0x42ed93`:
+  ignored in main state 0 and in `(4, 0xa0..0xa2, 0xac, 0xad, 0xec)`; else he stops, attention 2, `(3, 0xfc)
+  GOT-STOP-EVENT` for 100 ticks, then `(2, 0x1e)` for 30 and the usual look around. Civilian `0x40d37d`: the same 100 ticks.
+- It goes through the normal event entry (script filter, AI lock), so a man held by a script walks on.
+- **Engine**: `Ai::on_event_stop`. **[eng]**: any main state from ATTACKING on ignores it; the script filter is not asked and a
+  locked man drops it even when his lock queues events.

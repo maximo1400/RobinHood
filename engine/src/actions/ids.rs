@@ -91,6 +91,18 @@ pub const BOW_SHOOT: u16 = 93;
 pub const BOW_SHOOT_ARC: u16 = 94;
 /// From the level aim to the raised one (order 0x5a before an arc shot, `0x472b88`) [bin + vis].
 pub const BOW_RAISE: u16 = 90;
+/// The bow is up: nock and stretch, after [`BOW_DRAW`] and after every shot (`0x472747`) [bin].
+pub const BOW_STRETCH: u16 = 87;
+/// Let the string go without a shot, before [`BOW_PUT_AWAY`] (element 0x20) [bin].
+pub const BOW_RELAX: u16 = 88;
+/// An archer above his enemy bends over the parapet (element 0x1f, order 0xea: posture 0x13), stays
+/// so (0xec), shoots down (0xed), straightens up (0xeb), or steps back to run (0xd0,
+/// `FUN_0046e2e0`). All bowmen and crossbowmen have them [bin + data].
+pub const BOW_BEND: u16 = 234;
+pub const BOW_STRAIGHTEN: u16 = 235;
+pub const BOW_BENT: u16 = 236;
+pub const BOW_SHOOT_DOWN: u16 = 237;
+pub const LEAVE_PARAPET: u16 = 208;
 /// Flying arrow (`ACCESSORIES_Arrow.rhs`, object "ACCESSOIRES Fleche", 16 directions × 9 frames).
 pub const ARROW: u16 = 95;
 /// Bend down and take a body (`RecordTakeCorpse` 0x574a70 → action 0x65).

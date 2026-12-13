@@ -690,6 +690,9 @@ fn hunt_mission(gd: &GameData, mission: &str) -> MissionHunt {
                         rep.note("punch_invulnerable", format!("{gtag} ko_meter={ko_m}"));
                     } else if taken {
                         rep.note("punch_script_moved_hero", format!("{gtag} hero={} ko_meter={ko_m}", scene.sprites[h].label));
+                    } else if ko_m > 0 && scene.ai.npcs[i].main == main_state::ATTACKING {
+                        // Punches landed but he took them and fights back (a tough guard walking away).
+                        rep.note("punch_landed_guard_fights_back", format!("{gtag} ko_meter={ko_m}"));
                     } else {
                         rep.issue(
                             "punch_ko",
