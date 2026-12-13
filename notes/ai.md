@@ -977,9 +977,16 @@ Substate handlers are in `FUN_00424d50`, whose case label is the substate − 4;
   one who cannot walk his path shoots from where he is for the rest of the fight; the bow is raised and
   lowered around every shot, and that time is taken off the aim time.
 
+- **Empty quiver (round 46) [bin]**: a soldier starts with 20 arrows (`0x48646a`, `+0x4ca`). Without any, decision code
+  0x14 (`FUN_00433680`) sends him to the nearest building with a reserve (`FUN_00417ed0(0, 1)`, +300 for another
+  layer, +500 for another area) in `(6, 0xdf)`; enemies in sight do not stop him. At the door he has 20 again
+  (`0x42c06f`) and searches around the enemy's last place (`FUN_0043a220(pos, 300, 2, 666)`). Without a reserve: code 3,
+  he flees (`FUN_00413240` / `FUN_004132d0`). Reserve = last byte of a building's `CAVE` record (`0x4c2078`), one record per
+  enterable `FARM` entry: H07 34; S01 7, 19, 37; Str03 2, 45, 67 [data].
+
 ### Still open
 
-- The hearing gate `FUN_00438cb0(0xf)`; officers sending a man (above); empty quivers (code 0x14);
+- The hearing gate `FUN_00438cb0(0xf)`; officers sending a man (above);
   the parapet crouch of archers 50 px above the target (`+0x285`, pose 0x1f); the same-building score 0.5;
   the group-call house variant `0x65`; search flag `0x100` (through a door, `FUN_0043afc0`);
   the reaction to being shot at (`FUN_00433f90`, look-there call with 200 px).

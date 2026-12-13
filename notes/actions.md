@@ -414,7 +414,7 @@ Keyset1 (Level.res TEXT [151..178]):
     `TargetRed`) and QuickAction playback refuse it; the `Effect::Shoot` launch check no longer walks for
     `BOOM` targets. Before R43 the engine walked the hero from anywhere on the map to 0.9 × range and shot
     (playtest: "the targets that trigger the traps are too permissive in the distance") **[eng: fixed]**.
-    Downhill bonus not modelled for `BOOM` targets (no target heights) **[eng]**, for characters see round 45; whether element 0x23 re-checks the range at
+    Downhill bonus: round 45, for `BOOM` targets round 46; whether element 0x23 re-checks the range at
     QuickAction playback **[unk]** (engine: refuses). Characters: the same `FUN_004df070` rule applies to
     humans (out of range = no shot), but the engine keeps walking into range for a character (user decision,
     R43) and says so on screen (next bullet) **[eng]**.
@@ -471,11 +471,12 @@ Keyset1 (Level.res TEXT [151..178]):
 - Uses of 120/121/179 (body hanging upright).
 - The tie-up order id and the hero animation for it (the engine plays 101 + 102 **[inf]**).
 - `Ai::set_locked` is shared by scripts and actions: if a script locks an NPC that is then hit, the recovery unlocks it.
-- Bow: arrows at `BOOM` targets ignore walls in town; thrown items (apples, stones, purses, nets) are not stopped by
-  obstacles; water landings make the usual impact noise; the short tumble of an arrow turned aside is not drawn;
-  shooting is not refused from areas with flag bit 9 / 13. The wasps' 7-step obstacle probe.
+- The short tumble of an arrow turned aside is not drawn. Merry men on foot in the forest have 3 arrows (`0x435d6e`)
+  and then leave the map (`(6, 0xe8)`, `FUN_0044d1d0`) [bin]; the engine does not count theirs [eng].
+- Still **[inf]**: how long an empty net stays, where the ale is put down, some leg-up timings.
 
-Solved since round 5: ~~KO and health thresholds~~ (§2), ~~arrow speed, damage, hit chance~~ (§3, round 45),
+Solved since round 5: ~~arrows at `BOOM` targets and throws against walls, water, areas without shooting, the wasps'
+probe~~ (round 46), ~~KO and health thresholds~~ (§2), ~~arrow speed, damage, hit chance~~ (§3, round 45),
 ~~strike choice, vfunc `+0x124`, parries, sweep arcs~~ (§6), ~~item → action mapping~~ (§7), ~~noise kinds and radii~~
 (WP-H), ~~right click / cursor modes~~ (§4; right click moves by user choice).
 
@@ -886,7 +887,7 @@ Code: `actions/items.rs` (state `Actions::items`), wiring in `actions/mod.rs`, A
   **There is no lifetime**: wasps without a target hover around the nest until they sting. The nest
   (`0x4be1a0`, vtable `0x678aa0`) keeps the live count `+0x15c` (20, −1 per death `FUN_004be290`) and loops sound
   `0x1fb` while it is non-zero. Engine (`items::step_wasps` / `wasp_heading`, save v19 `Wasp::vel`): all of the
-  above in ground metric; the obstacle probe is not modelled **[eng]**; the aim point follows the posture (45 standing, round 45) [bin].
+  above in ground metric, with the obstacle probe since round 46; the aim point follows the posture (45 standing, round 45) [bin].
 - The apple mark is stored in `Npc::apple_until` = hit tick + 1500 [bin].
 
 **Ale** (item 12, order 241, or 323 when crouched; played as 248) [bin]:
@@ -1098,8 +1099,8 @@ Engine (`actions/shield.rs`):
   one (`+0x2c` → `+0x10`) through `FUN_004b8890` before the hit test, for every human (`type & 7 == 4`) in posture
   0xc / 0xd / 0xe [bin]. An arrow sticks at the bearer; apples, stones, purses, nets and nests fly on (vfunc `+0x84`
   no-op) but the bearer still plays 172 [bin]. The bearer's shape stays a 16 px ground disc **[inf]**. Round 33: a thrown
-  missile deflected by a shield in the step it lands does not hit that bearer (`FlightBlock::Deflected`, landing
-  target cleared in the projectile loop) [inf: from the round-32 reading of `FUN_004b82e0`, not re-traced this round].
+  missile that strikes a shield hits nobody in that step (`FlightBlock::Deflected`): `FUN_004b82e0` returns before the
+  hit tests; the next step may hit the bearer [bin, re-traced in round 46].
 
 ### Round 24 (WP-B): "Give someone a leg-up" (Little John item 10)
 Engine: `engine/src/actions/legup.rs` (+ `legup/tests.rs`), jump sequence in `climb.rs`, link caps in `nav.rs`.
@@ -1376,5 +1377,48 @@ Coordinates are `(x, ground y, z)`; the screen shows `y − z`.
 
 Engine: `flight.rs`, `Scene::can_order`, `can_grapple`, `target_in_bow_range`. Choices **[eng]**: with several characters in
 reach the one aimed at is taken first, then the nearest (Game.exe: the last of its list); shields are still tested in
-feet coordinates; shots at `BOOM` targets keep the old straight flight. Arrows in flight save their velocity (mission
+feet coordinates; shots at `BOOM` targets: round 46. Arrows in flight save their velocity (mission
 save v26). Tests: `actions/flight_tests.rs`.
+
+### Round 46: throws, `BOOM` shots, water, empty quivers
+
+**Refusals (`FUN_004dd410` cursor, `FUN_004d9700` click) [bin]**
+- Bow and throws are refused while the thrower's area is a building (bit 13) or a ladder / climbing wall (bit 9,
+  area `+0xf0` 2 / 3; stairs are fine). These are the only "no shooting" areas of the shipped levels [data].
+- Purse (mode 4), net (0x11): the cursor must be on a walk area, not on a door sector (bit 12), ladder or wall, within
+  `FUN_004a16c0`. The purse also needs its trajectory to end on a walk area (`+0xde != -1`, set in `FUN_004b44b0`): the
+  ground layer, or the layer of the obstacle it falls on if that has one (`+0x00` bit 2). So a wall in the way, a roof or
+  water refuses it. Wasps (0x13): range only. Apple (0xb), stone (5): a target and range. No other throw is refused for a
+  wall: the missile meets it.
+- Cursors green / red: purse 0x64 / 0x65, heal 0x69 / 0x6a, strangle 0xa9 / 0xaa, ale 0xab / 0xac, net 0xad / 0xae, wasps
+  0xaf / 0xb0, apple 0xb1 / 0xb2, stone 0xb3 / 0xb4, eat 0xb6 / 0xb7, knock out 0x5e / 0x5f.
+
+**Flight (`FUN_004b4260`, `FUN_004b44b0`) [bin]**
+- Throws leave from the `.rhs` point, 25 over the feet (`FUN_00479430`). Gravity: apple 0.8, stone 0.1, purse 0.2, coin 0.1,
+  net 0.6, nest 0.5; the rest as for arrows (round 45).
+- Stones, apples, purses, coins and arrows stop at the first projection obstacle. Net and nest bounce (`FUN_004f3510`),
+  damped 0.1 / 0.1 and 0.3 / 0.33 (horizontal / vertical), and rest on the ground once `v.z + g <= 0`, on a roof below speed 5.
+- Material 5 (water): splash effect 0xb, sound 0x1d6 (470), noise type 0, and no landing effect (`FUN_004b8860(.., 1)`).
+  Material 8 (void): gone in silence. Water zones: H01 H02 H04 H05 H07 H09 H10 H12 S01 S02 S03 S05 Str01 Str03, Sherwood and
+  some forests; voids: H03 S04 Str02 [data]. Obstacles never have material 5 / 8 themselves [data].
+- Hit order per tick (`FUN_004b82e0`): shields, characters (`FUN_004b7b30`), `BOOM` targets (`FUN_004b8000`: arrow flag 1,
+  stone 0x20, apple 0x40). In H07 the man in the pillory stands on his own apple target, so he is hit, not the target.
+- A PC's missile passes a PC behind a raised shield (`+0x144` 0xc..0xe). A spent apple bursts with anim 197 (`FUN_004a6510`).
+- Impact sounds are the vfunc `+0x74`: arrow 0x1fe (510, `0x4a6ff0`), apple 509 (`0x4a6370`), stone 508 (`0x4ba970`). 470,
+  used before for hits on people, is the splash.
+- Net capture `FUN_004b0e50`: 3D distance < 40 to the end of the trajectory. Coins `FUN_004b9220`: up to 7 tries for a spot
+  with a free straight line, else on the spot. Wasps `FUN_004bc660`: 10 headings with a 7-tick probe
+  (`FUN_004eff80(.., 1)`), then the wasp dies.
+
+**Arrows at `BOOM` targets (`FUN_0047bb60`) [bin]**
+- Aim point `FUN_004bb180`: the record's point plus half the frame height. Point `FUN_004bb820`: `z >= 0` gives
+  `(x, y + z, z)`, else it is lifted onto the obstacle `sight_area`. No lead, no scatter.
+- Range from the shooter's aim point (feet + 25) to the target's own point, downhill bonus `tan(0.3) * dz`, doubled in
+  the forest. Arc when too far for a direct shot, or (town only) when the line is blocked.
+- In the forest the arrow ignores obstacles (`+0x135`), in town walls stop it. Town targets: H01 T0-T3, H07 T1 T4 T5,
+  H12 T1 T2, S04 T7, Str02 T2. Test `shipped_arrow_targets_can_be_hit`: every arrow target of the missions with an archer in
+  the start band (122) can be hit from a walkable spot in range.
+
+**Empty quivers (decision 0x14, `FUN_00433680`) [bin]**: `notes/ai.md`, engine `ai::archery`.
+
+Mission save v27: `Flight` (gravity, free, steps), world points of wasps and nests, `Splash`, quivers.
