@@ -1139,7 +1139,7 @@ impl Hud {
         ))
     }
 
-    fn portrait_rects(&self) -> Vec<(usize, RectI)> {
+    pub fn portrait_rects(&self) -> Vec<(usize, RectI)> {
         self.portrait_layout().cards
     }
 

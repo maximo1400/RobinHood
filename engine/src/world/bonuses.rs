@@ -4,7 +4,7 @@ use crate::anim::AnimTable;
 use crate::formats::mission::{Bonus, Mission};
 use crate::formats::rhs::Rhs;
 use crate::gamedata::GameData;
-use crate::scene::{PICK_TOLERANCE, Sprite, SpriteKind, sprite_contains_point};
+use crate::scene::{Sprite, SpriteKind};
 use std::collections::HashMap;
 use std::rc::Rc;
 
@@ -542,6 +542,7 @@ impl BonusSystem {
         p: (f32, f32),
         sprites: &[Sprite],
         frame_sizes: &[(u16, u16)],
+        bank: Option<&crate::formats::bank::SpriteBank>,
         tick: u64,
     ) -> Option<usize> {
         self.bonuses
@@ -550,9 +551,8 @@ impl BonusSystem {
             .filter_map(|b| {
                 let i = b.sprite?;
                 let sp = sprites.get(i)?;
-                (!sp.hidden
-                    && sprite_contains_point(sp, frame_sizes, p, tick, PICK_TOLERANCE))
-                .then_some((sp.sort_y_at(tick), i, b.index))
+                (!sp.hidden && crate::scene::pickup_hit(sp, frame_sizes, bank, p, tick))
+                    .then_some((sp.sort_y_at(tick), i, b.index))
             })
             .max_by_key(|&(depth, sprite, _)| (depth, sprite))
             .map(|(_, _, bonus)| bonus)

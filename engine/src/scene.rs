@@ -299,6 +299,26 @@ pub fn sprite_contains_point(
         && p.1 <= placement.y as f32 + h as f32 + tolerance
 }
 
+/// Pickups own their drawn pixels (including the scroll's shaded base). Only
+/// the zoomed-out proximity pass in `near_pick` should reach outside the frame.
+pub(crate) fn pickup_hit(
+    sprite: &Sprite,
+    frame_sizes: &[(u16, u16)],
+    bank: Option<&crate::formats::bank::SpriteBank>,
+    p: (f32, f32),
+    tick: u64,
+) -> bool {
+    let Some(pl) = sprite.placement_at(tick) else { return false };
+    let (x, y) = (p.0.floor() as i32 - pl.x, p.1.floor() as i32 - pl.y);
+    if let Some(bank) = bank {
+        use crate::formats::{KEY_TRANSPARENT, KEY_TRANSPARENT_ALT};
+        return !matches!(bank.pixel(pl.bank_frame, x, y), None | Some(KEY_TRANSPARENT | KEY_TRANSPARENT_ALT));
+    }
+    frame_sizes.get(pl.bank_frame as usize).is_some_and(|&(w, h)| {
+        (0..w as i32).contains(&x) && (0..h as i32).contains(&y)
+    })
+}
+
 /// The shared sprite bank and every frame's `(width, height)`. Without a bank (missing or unmappable
 /// `.bks`), the sizes still come from the `.dic` index so frame-rectangle picking keeps working.
 fn open_sprite_frames(
@@ -1187,7 +1207,7 @@ impl Scene {
 
     /// Scroll whose frame covers `p` (no slack).
     pub(crate) fn scroll_hit(&self, p: (f32, f32), tick: u64) -> Option<usize> {
-        self.world.scrolls.scroll_at(p, &self.sprites, &self.frame_sizes, tick)
+        self.world.scrolls.scroll_at(p, &self.sprites, &self.frame_sizes, self.bank.as_deref(), tick)
     }
 
     /// Set the UI pick slack from the camera zoom ([`PickSlack::for_zoom`]) **[eng]**.
@@ -1260,7 +1280,7 @@ impl Scene {
 
     /// Bonus whose frame covers `p` (no slack).
     pub(crate) fn bonus_hit(&self, p: (f32, f32), tick: u64) -> Option<usize> {
-        self.world.bonuses.bonus_at(p, &self.sprites, &self.frame_sizes, tick)
+        self.world.bonuses.bonus_at(p, &self.sprites, &self.frame_sizes, self.bank.as_deref(), tick)
     }
 
     /// Order `hero` to walk to and pick up `bonus_idx` (or bend down at once if already in reach).

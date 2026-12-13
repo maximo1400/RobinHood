@@ -188,6 +188,7 @@ impl ScrollSystem {
         p: (f32, f32),
         sprites: &[Sprite],
         frame_sizes: &[(u16, u16)],
+        bank: Option<&crate::formats::bank::SpriteBank>,
         tick: u64,
     ) -> Option<usize> {
         self.scrolls
@@ -196,15 +197,8 @@ impl ScrollSystem {
             .filter_map(|s| {
                 let i = s.sprite?;
                 let sp = sprites.get(i)?;
-                (!sp.hidden
-                    && crate::scene::sprite_contains_point(
-                        sp,
-                        frame_sizes,
-                        p,
-                        tick,
-                        crate::scene::PICK_TOLERANCE,
-                    ))
-                .then_some((sp.sort_y_at(tick), i, s.index))
+                (!sp.hidden && crate::scene::pickup_hit(sp, frame_sizes, bank, p, tick))
+                    .then_some((sp.sort_y_at(tick), i, s.index))
             })
             .max_by_key(|&(depth, sprite, _)| (depth, sprite))
             .map(|(_, _, scroll)| scroll)
