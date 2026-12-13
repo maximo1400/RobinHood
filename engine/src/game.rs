@@ -1511,27 +1511,30 @@ impl GameFlow {
         Command::Unload
     }
 
-    /// Write the campaign sidecar of a mission save (start and live campaign), or remove a stale
-    /// one for a save outside the campaign.
-    fn save_campaign_sidecar(&self, slot: crate::save::SaveSlot) {
+    /// Stage campaign data before writing the mission. A failed mission write must leave the
+    /// previous slot's campaign intact, even when overwriting it with a standalone mission.
+    pub fn save_with_campaign(&self, path: &std::path::Path, write_mission: impl FnOnce() -> Result<()>) -> Result<()> {
+        use crate::save::campaign::{MissionCampaign, delete_mission_campaign, mission_campaign_path, save_mission_campaign};
+
         if !self.save_sidecars {
-            return;
+            return write_mission();
         }
-        let Some(path) = crate::save::slot_path(slot) else { return };
-        let res = match (self.campaign.as_ref().filter(|_| self.in_campaign), self.mission.as_ref()) {
-            (Some(c), Some(m)) => crate::save::campaign::save_mission_campaign(
-                &path,
-                &crate::save::campaign::MissionCampaign {
-                    mission: m.clone(),
-                    start: self.mission_start.as_ref().map(crate::save::CampaignProgress::from_campaign),
-                    live: crate::save::CampaignProgress::from_campaign(c),
-                },
-            ),
-            _ => crate::save::campaign::delete_mission_campaign(&path),
+        let (Some(c), Some(m)) = (self.campaign.as_ref().filter(|_| self.in_campaign), self.mission.as_ref()) else {
+            write_mission()?;
+            return delete_mission_campaign(path);
         };
-        if let Err(e) = res {
-            eprintln!("warning: mission save campaign: {e:#}");
+        let pending = path.with_extension("pending");
+        save_mission_campaign(&pending, &MissionCampaign {
+            mission: m.clone(),
+            start: self.mission_start.as_ref().map(crate::save::CampaignProgress::from_campaign),
+            live: crate::save::CampaignProgress::from_campaign(c),
+        })?;
+        if let Err(e) = write_mission() {
+            let _ = delete_mission_campaign(&pending);
+            return Err(e);
         }
+        std::fs::rename(mission_campaign_path(&pending), mission_campaign_path(path))?;
+        Ok(())
     }
 
     /// Answer a HUD/menu action. Scene-level actions (camera, selection, crouch …) are the caller's
@@ -1552,7 +1555,6 @@ impl GameFlow {
                 Command::LoadSave(*slot)
             }
             (State::Playing | State::Paused, UiAction::SaveSlot(slot)) => {
-                self.save_campaign_sidecar(*slot);
                 Command::SaveToSlot(*slot)
             }
             // HQ campaign button (`hud+0x22b0` → `FUN_0050e880`, `Hud::hq_campaign`) [bin].
@@ -2869,6 +2871,30 @@ mod tests {
         assert!(f.in_campaign);
         assert_eq!(f.load_failed(), Command::OpenMenu(MenuScreen::Main));
         assert_eq!(f.state, State::Menu);
+    }
+
+    #[test]
+    fn failed_mission_write_preserves_previous_campaign() {
+        use crate::save::campaign::{load_mission_campaign, mission_campaign_path};
+        let dir = std::env::temp_dir().join(format!("rh-save-pair-{}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        let path = dir.join("slot.rhsav");
+        let sidecar = mission_campaign_path(&path);
+        std::fs::write(&sidecar, "previous").unwrap();
+        let mut f = GameFlow::new(Some(Campaign::new(vec![], 1)));
+        f.mission = Some("test".into());
+        for campaign in [false, true] {
+            f.in_campaign = campaign;
+            assert!(f.save_with_campaign(&path, || anyhow::bail!("disk full")).is_err());
+            assert_eq!(std::fs::read_to_string(&sidecar).unwrap(), "previous");
+            assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
+        }
+        f.save_with_campaign(&path, || Ok(())).unwrap();
+        assert_eq!(load_mission_campaign(&path).unwrap().unwrap().mission, "test");
+        f.in_campaign = false;
+        f.save_with_campaign(&path, || Ok(())).unwrap();
+        assert!(!sidecar.exists());
+        std::fs::remove_dir(dir).unwrap();
     }
 
     #[test]

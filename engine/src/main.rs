@@ -18,7 +18,7 @@ use rhviewer::render::{Camera, DrawOptions, SceneRenderer};
 use rhviewer::save::{
     ProfileStore, SaveHeader, SaveSlot, SessionState, load_campaign_progress, load_from_slot,
     load_settings, now_unix_secs, profiles_root, save_campaign_progress, save_settings,
-    save_to_slot_with_team, set_active_profile,
+    save_mission_to_with_team, set_active_profile, slot_path,
 };
 use rhviewer::scene::{Scene, TICK_SECONDS};
 use rhviewer::script::ScriptRuntime;
@@ -650,7 +650,7 @@ impl<'tc, C> Session<'tc, C> {
         &self,
         slot: SaveSlot,
         sys: &TextSystem,
-        in_campaign: bool,
+        flow: &GameFlow,
         difficulty: rhviewer::ui::Difficulty,
         music: Option<(&str, f64)>,
     ) -> Result<()> {
@@ -664,7 +664,7 @@ impl<'tc, C> Session<'tc, C> {
             mission_title,
             timestamp_secs: now_unix_secs(),
             sim_tick: self.sim_tick,
-            in_campaign,
+            in_campaign: flow.in_campaign,
             difficulty,
         };
         let st = SessionState {
@@ -684,7 +684,10 @@ impl<'tc, C> Session<'tc, C> {
             music_pos_secs: music.map_or(0.0, |(_, p)| p),
             quick_actions: self.quick_actions.clone(),
         };
-        save_to_slot_with_team(slot, &header, &st, &self.scene, self.script.as_ref(), &self.team)
+        let path = slot_path(slot).context("cannot determine save directory")?;
+        flow.save_with_campaign(&path, || {
+            save_mission_to_with_team(&path, &header, &st, &self.scene, self.script.as_ref(), &self.team)
+        })
     }
 
     fn tick(&self) -> u64 {
@@ -1344,6 +1347,17 @@ impl<'tc, C> Session<'tc, C> {
         }
     }
 
+    // Focus changes and modal screens can take the release belonging to a map press.
+    fn cancel_play_input(&mut self) {
+        self.hud.cancel_mouse_press();
+        self.sel.press = None;
+        self.sel.pan_from = None;
+        self.sel.combat_drag = None;
+        self.clicks = ClickTracker::default();
+        self.ui_press = false;
+        self.go_behind_house_held = false;
+    }
+
     /// Cheat console input (`FUN_005138b0` / `FUN_0045bc80`): `F11` with the pointer over the
     /// Kneel button and a character selected opens it; while open it takes every key. Returns
     /// `true` when the event was the console's.
@@ -1359,15 +1373,12 @@ impl<'tc, C> Session<'tc, C> {
             if matches!(ev, Event::Window { .. }) {
                 return false;
             }
-            self.hud.cancel_mouse_press();
-            self.sel.press = None;
-            self.sel.pan_from = None;
-            self.sel.combat_drag = None;
-            self.ui_press = false;
+            self.cancel_play_input();
             return true;
         };
         if !self.console.is_open() {
             if k == Keycode::F11 && !self.popup_open() && self.hud.kneel_hovered() && !self.sel.heroes.is_empty() {
+                self.cancel_play_input();
                 self.console.open();
                 return true;
             }
@@ -1422,6 +1433,11 @@ impl<'tc, C> Session<'tc, C> {
         view: (u32, u32),
         bindings: &InputBindings,
     ) -> Option<UiAction> {
+        if matches!(ev, Event::Window { win_event: sdl3::event::WindowEvent::FocusLost, .. }) {
+            self.cancel_play_input();
+            self.dialog_press = None;
+            return None;
+        }
         let r = self.handle_event_inner(ev, sys, dbg, mods, now_ms, view, bindings);
         // A planned click ends plan mode once all its orders are stored (HUD msg 6 after the slot
         // setter) [bin]: one event is one click, so a group order fills every selected hero's
@@ -1473,10 +1489,7 @@ impl<'tc, C> Session<'tc, C> {
                 }
                 _ => {}
             }
-            self.hud.cancel_mouse_press();
-            self.sel.press = None;
-            self.sel.pan_from = None;
-            self.ui_press = false;
+            self.cancel_play_input();
             return None;
         }
         if self.popup_open() {
@@ -1529,9 +1542,7 @@ impl<'tc, C> Session<'tc, C> {
                 Event::MouseButtonUp { mouse_btn: MouseButton::Left, .. } => self.dialog_press = None,
                 _ => {}
             }
-            self.hud.cancel_mouse_press();
-            self.sel.press = None;
-            self.sel.pan_from = None;
+            self.cancel_play_input();
             self.ui_press = release_pending;
             return None;
         }
@@ -2698,6 +2709,9 @@ fn run_game(args: &Args, gd: &Gd, bank: &SpriteBank) -> Result<()> {
                     {
                         pending.push(flow.on_ui(&a));
                     }
+                    if flow.state != State::Playing && let Some(s) = session.as_mut() {
+                        s.cancel_play_input();
+                    }
                 }
                 State::Outcome(o) => {
                     let on_debrief = flow.outcome_page == OutcomePage::Debrief
@@ -2849,7 +2863,7 @@ fn run_game(args: &Args, gd: &Gd, bank: &SpriteBank) -> Result<()> {
                     if let Some(s) = session.as_ref() {
                         let music = audio.as_ref().and_then(|a| a.current_music());
                         let diff = level_to_difficulty(s.scene.difficulty());
-                        match s.save_to_slot(slot, &sys, flow.in_campaign, diff, music) {
+                        match s.save_to_slot(slot, &sys, &flow, diff, music) {
                             Ok(()) => {
                                 eprintln!("saved {} (tick {})", slot.display_name(), s.sim_tick);
                                 menu.refresh_save_slots();
@@ -4124,6 +4138,38 @@ mod tests {
         let host = &mut s.script.as_mut().unwrap().host;
         assert!(host.call(258, &[NativeArg::Handle(ArgKind::Pc, handle(tag::ACTOR, pc0))]).unwrap().as_bool());
         assert!(!host.call(258, &[NativeArg::Handle(ArgKind::Pc, handle(tag::ACTOR, pc1))]).unwrap().as_bool());
+    }
+
+    #[test]
+    fn focus_loss_and_modal_input_drop_unfinished_gestures() {
+        let Some(gd) = rhviewer::gamedata::test_game_data() else { return };
+        let bank = SpriteBank::open_game(&gd).unwrap();
+        let mut sys = TextSystem::load(&gd).unwrap();
+        let canvas = Canvas::from_surface(Surface::new(1280, 720, PixelFormat::RGBA32).unwrap()).unwrap();
+        let creator = canvas.texture_creator();
+        let view = (1280, 720);
+        let mut s = Session::load(&test_args(), &gd, &bank, &creator, &mut sys, "H01_Lin_VL", view, &MenuSettings::default(), None).unwrap();
+        let bindings = InputBindings::wasd();
+        let mut dbg = Debug::default();
+        s.dialog_press = Some(DialogueButton::End);
+        for modal in [false, true] {
+            s.script.as_mut().unwrap().host.victory.prompt = modal;
+            s.sel.press = Some((1.0, 2.0, 3.0, 4.0));
+            s.sel.pan_from = Some((1.0, 2.0));
+            s.sel.combat_drag = Some(CombatDrag { hero: 0, target: 1, points: vec![(1.0, 2.0)] });
+            s.go_behind_house_held = true;
+            s.clicks = ClickTracker::default();
+            assert!(!s.clicks.click(0, 1.0, 2.0));
+            let ev = if modal {
+                key(Scancode::A, Keycode::A)
+            } else {
+                Event::Window { timestamp: 0, window_id: 0, win_event: sdl3::event::WindowEvent::FocusLost }
+            };
+            s.handle_event(&ev, &sys, &mut dbg, Mod::empty(), 0, view, &bindings);
+            assert!(s.sel.press.is_none() && s.sel.pan_from.is_none() && s.sel.combat_drag.is_none());
+            assert!(!s.go_behind_house_held && s.dialog_press.is_none());
+            assert!(!s.clicks.click(10, 1.0, 2.0));
+        }
     }
 
     /// Playtest R42: with a modal popup open the drawn cursor froze while the pointer moved. The
