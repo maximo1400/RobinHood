@@ -155,11 +155,34 @@ impl BinWriter {
 pub struct BinReader<'a> {
     data: &'a [u8],
     pos: usize,
+    version: u16,
 }
 
 impl<'a> BinReader<'a> {
     pub fn new(data: &'a [u8]) -> Self {
-        Self { data, pos: 0 }
+        Self::for_version(data, super::SAVE_VERSION)
+    }
+
+    pub(super) fn for_version(data: &'a [u8], version: u16) -> Self {
+        Self { data, pos: 0, version }
+    }
+
+    pub(super) fn read_version(&mut self) -> Result<u16> {
+        self.version = self.u16()?;
+        Ok(self.version)
+    }
+
+    pub fn version(&self) -> u16 {
+        self.version
+    }
+
+    /// Only older layouts omit this field. Errors in a present field always propagate.
+    pub fn since<T>(&mut self, introduced: u16, read: impl FnOnce(&mut Self) -> Result<T>) -> Result<Option<T>> {
+        if self.version >= introduced {
+            read(self).map(Some)
+        } else {
+            Ok(None)
+        }
     }
 
     pub fn remaining(&self) -> usize {

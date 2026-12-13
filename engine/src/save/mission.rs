@@ -13,13 +13,14 @@ use crate::script::world::{AnimMode, AnimState, Arrival, Entity, Gate, Movement,
 use crate::ui::Difficulty;
 use crate::world::{BonusEvent, ScrollEvent, TargetEvent, TargetInteractKind};
 use anyhow::{Context, Result, bail};
-use flate2::Compression;
-use flate2::read::ZlibDecoder;
+use flate2::{Compression, Decompress, FlushDecompress, Status};
 use flate2::write::ZlibEncoder;
-use std::io::{Read, Write};
+use std::io::Write;
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+/// v32 lacks the nested AI and projectile state introduced in v33.
+pub const MIN_SAVE_VERSION: u16 = 33;
 pub const SAVE_MAGIC: &[u8; 6] = b"RHSAV\0";
 /// v17: shield state `cover` flag (order 319, `actions::shield`).
 /// v18: soldier shield lines and archer cover (`ai::phalanx`).
@@ -41,7 +42,8 @@ pub const SAVE_MAGIC: &[u8; 6] = b"RHSAV\0";
 /// v32: full queued script-held AI event FIFO (`Ai::queued_events` replacing `queued_views`: views, noises, apples, bodies, comrade calls).
 /// v33: guards' attention ranks (`Ai::attention`), queued shots (`ai::QueuedEvent::Shot`), the launch point
 /// of arrows (`Projectile::origin`) and pending arrow hits (`Stimuli::arrow_hits`).
-pub const SAVE_VERSION: u16 = 33;
+/// v34: header CRC32 after difficulty. The compressed payload is unchanged.
+pub const SAVE_VERSION: u16 = 34;
 
 /// Lightweight metadata stored in the uncompressed save header for slot listings.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -60,6 +62,13 @@ pub struct SaveHeader {
 pub struct SaveSlotInfo {
     pub slot: SaveSlot,
     pub header: Option<SaveHeader>,
+    pub error: Option<String>,
+}
+
+impl SaveSlotInfo {
+    pub fn occupied(&self) -> bool {
+        self.header.is_some() || self.error.is_some()
+    }
 }
 
 /// Window/session state outside [`crate::scene::Scene`] and [`ScriptRuntime`].
@@ -175,6 +184,7 @@ pub fn encode_mission_save_with_team(
         Difficulty::Medium => 1,
         Difficulty::Hard => 2,
     });
+    fw.u32(crc32(fw.as_bytes()));
     fw.u32(payload.len() as u32);
     fw.u32(checksum);
     fw.u32(compressed.len() as u32);
@@ -184,18 +194,21 @@ pub fn encode_mission_save_with_team(
 
 /// Read only the save header from `.rhsav` bytes (no decompression).
 pub fn decode_save_header(bytes: &[u8]) -> Result<SaveHeader> {
-    let mut r = BinReader::new(bytes);
-    read_header(&mut r)
+    read_header(bytes).map(|(header, _)| header)
 }
 
-fn read_header(r: &mut BinReader<'_>) -> Result<SaveHeader> {
+fn read_header(bytes: &[u8]) -> Result<(SaveHeader, BinReader<'_>)> {
+    let mut r = BinReader::new(bytes);
     let magic = r.bytes(SAVE_MAGIC.len())?;
     if magic != SAVE_MAGIC {
         bail!("not an RHSAV file");
     }
-    let version = r.u16()?;
-    if version != SAVE_VERSION {
-        bail!("unsupported save version {version} (expected {SAVE_VERSION})");
+    let version = r.read_version()?;
+    if version < MIN_SAVE_VERSION {
+        bail!("Save v{version} is too old (minimum v{MIN_SAVE_VERSION})");
+    }
+    if version > SAVE_VERSION {
+        bail!("Save v{version} is too new (maximum v{SAVE_VERSION})");
     }
     let mission_name = r.str()?;
     let mission_title = r.str()?;
@@ -208,7 +221,14 @@ fn read_header(r: &mut BinReader<'_>) -> Result<SaveHeader> {
         2 => Difficulty::Hard,
         d => bail!("unknown difficulty tag {d}"),
     };
-    Ok(SaveHeader {
+    let header_len = bytes.len() - r.remaining();
+    // v33 has only the payload checksum.
+    if let Some(expected) = r.since(34, BinReader::u32)?
+        && expected != crc32(&bytes[..header_len])
+    {
+        bail!("save header CRC32 mismatch");
+    }
+    let header = SaveHeader {
         version,
         mission_name,
         mission_title,
@@ -216,7 +236,8 @@ fn read_header(r: &mut BinReader<'_>) -> Result<SaveHeader> {
         sim_tick,
         in_campaign,
         difficulty,
-    })
+    };
+    Ok((header, r))
 }
 
 /// Decoded save payload ready to restore onto a freshly loaded `Scene` and `Option<ScriptRuntime>`.
@@ -229,8 +250,7 @@ pub struct DecodedSave {
 
 /// Decode and CRC-verify a `.rhsav` byte buffer.
 pub fn decode_mission_save(bytes: &[u8]) -> Result<DecodedSave> {
-    let mut r = BinReader::new(bytes);
-    let header = read_header(&mut r)?;
+    let (header, mut r) = read_header(bytes)?;
     let raw_len = r.u32()? as usize;
     let expected_crc = r.u32()?;
     let comp_len = r.u32()? as usize;
@@ -238,18 +258,22 @@ pub fn decode_mission_save(bytes: &[u8]) -> Result<DecodedSave> {
         bail!("save payload too large ({raw_len} bytes)");
     }
     let comp = r.bytes(comp_len)?;
-    // Bounded: a corrupt stream cannot inflate past the declared length (+1 to detect overruns).
-    let mut dec = ZlibDecoder::new(comp).take(raw_len as u64 + 1);
-    let mut payload = Vec::with_capacity(raw_len);
-    dec.read_to_end(&mut payload).context("decompressing save payload")?;
-    if payload.len() != raw_len {
-        bail!("save payload length mismatch (expected {raw_len}, got {})", payload.len());
+    if r.remaining() != 0 {
+        bail!("trailing bytes after compressed save");
+    }
+    // Require the zlib trailer even if a truncated stream yielded all raw bytes.
+    let mut dec = Decompress::new(true);
+    let mut payload = Vec::with_capacity(raw_len + 1);
+    let status = dec.decompress_vec(comp, &mut payload, FlushDecompress::Finish)
+        .context("decompressing save payload")?;
+    if status != Status::StreamEnd || dec.total_in() != comp_len as u64 || payload.len() != raw_len {
+        bail!("incomplete save stream or payload length mismatch");
     }
     let actual_crc = crc32(&payload);
     if actual_crc != expected_crc {
         bail!("save CRC32 mismatch ({actual_crc:#010x} != {expected_crc:#010x})");
     }
-    let mut pr = BinReader::new(&payload);
+    let mut pr = BinReader::for_version(&payload, header.version);
     let team = pr.vec(|r| r.str())?;
     Ok(DecodedSave { header, team, payload })
 }
@@ -261,6 +285,7 @@ impl DecodedSave {
     }
 
     /// Apply the decoded save onto a freshly loaded `scene` and `script` for `header.mission_name`.
+    /// Discard these fresh objects on error. Only install the session after success.
     pub fn restore(
         &self,
         scene: &mut crate::scene::Scene,
@@ -273,7 +298,7 @@ impl DecodedSave {
                 scene.mission_name
             );
         }
-        let mut r = BinReader::new(&self.payload);
+        let mut r = BinReader::for_version(&self.payload, self.header.version);
         let _team = r.vec(|r| r.str())?;
         let session = read_session(&mut r)?;
         read_scene(&mut r, scene)?;
@@ -359,11 +384,14 @@ pub fn list_slots() -> Vec<SaveSlotInfo> {
     SaveSlot::all()
         .into_iter()
         .map(|slot| {
-            let header = slot_path(slot)
+            let result = slot_path(slot)
                 .filter(|p| p.exists())
-                .and_then(|p| std::fs::read(p).ok())
-                .and_then(|b| decode_save_header(&b).ok());
-            SaveSlotInfo { slot, header }
+                .map(|p| decode_save_header(&std::fs::read(p)?))
+                .transpose();
+            match result {
+                Ok(header) => SaveSlotInfo { slot, header, error: None },
+                Err(e) => SaveSlotInfo { slot, header: None, error: Some(e.to_string()) },
+            }
         })
         .collect()
 }

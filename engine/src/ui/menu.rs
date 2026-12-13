@@ -543,7 +543,7 @@ impl Menu {
     }
 
     pub fn has_any_save(&self) -> bool {
-        self.save_slots.iter().any(|s| s.header.is_some())
+        self.save_slots.iter().any(SaveSlotInfo::occupied)
     }
 
     /// Switch to `screen`, saving settings when entering [`MenuScreen::Options`].
@@ -1212,7 +1212,7 @@ impl Menu {
                         Some(UiAction::LoadSlot(entry.slot))
                     }
                     SaveLoadMode::Save => {
-                        if entry.header.is_some() {
+                        if entry.occupied() {
                             play_sfx(&mut audio, SFX_CLICK);
                             self.confirm = Some(ConfirmKind::Overwrite(self.selected_slot));
                             None
@@ -1227,7 +1227,7 @@ impl Menu {
             }
             BtnAction::DeleteSelectedSlot => {
                 if let Some(entry) = self.save_slots.get(self.selected_slot)
-                    && entry.header.is_some()
+                    && entry.occupied()
                 {
                     play_sfx(&mut audio, SFX_CLICK);
                     self.confirm = Some(ConfirmKind::Delete(self.selected_slot));
@@ -1244,7 +1244,7 @@ impl Menu {
                 match kind {
                     ConfirmKind::Delete(idx) => {
                         if let Some(entry) = self.save_slots.get(idx)
-                            && entry.header.is_some()
+                            && entry.occupied()
                         {
                             let _ = delete_slot(entry.slot);
                             self.refresh_save_slots();
@@ -1834,11 +1834,12 @@ impl Menu {
                         slot_rows.push((idx, RectI::new(list_x, list_y + idx as i32 * (row_h + gap), list_w, row_h)));
                     }
 
-                    let occupied = self.save_slots.get(self.selected_slot).is_some_and(|s| s.header.is_some());
+                    let selected = self.save_slots.get(self.selected_slot);
+                    let occupied = selected.is_some_and(SaveSlotInfo::occupied);
                     let valid_sel = self.selected_slot < self.save_slots.len();
                     let btn_y = py + panel_h - 56;
                     let (confirm_label, confirm_ok) = match self.save_load_mode {
-                        SaveLoadMode::Load => (self.label_or(sys, 10, "Load"), occupied),
+                        SaveLoadMode::Load => (self.label_or(sys, 10, "Load"), selected.is_some_and(|s| s.header.is_some())),
                         SaveLoadMode::Save => (self.label_or(sys, 11, "Save"), valid_sel),
                     };
                     buttons.push(BtnSpec {
@@ -2609,7 +2610,7 @@ impl Menu {
                         format_timestamp(h.timestamp_secs)
                     )
                 }
-                None => format!("{}: (Empty)", entry.slot.display_name()),
+                None => format!("{}: {}", entry.slot.display_name(), entry.error.as_deref().unwrap_or("(Empty)")),
             };
             let f = if is_sel { row_font_sel } else { list_font };
             if let Some(font) = f {
@@ -3594,6 +3595,7 @@ mod tests {
     fn sample_slot(slot: SaveSlot, occupied: bool) -> SaveSlotInfo {
         SaveSlotInfo {
             slot,
+            error: None,
             header: occupied.then(|| SaveHeader {
                 version: 1,
                 mission_name: "H01_Lin_VL".to_string(),

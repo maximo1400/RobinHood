@@ -324,16 +324,25 @@ fn legacy_profile_migration_is_per_file_and_retried() {
 }
 
 #[test]
-fn old_save_version_is_rejected_cleanly() {
-    // Round 29 added binary fields: a v13 save must fail on the header, not mid-stream.
-    assert!(SAVE_VERSION >= 14);
-    let mut bytes = SAVE_MAGIC.to_vec();
-    bytes.extend_from_slice(&13u16.to_le_bytes());
-    bytes.extend_from_slice(&[0u8; 64]);
-    let err = decode_save_header(&bytes).unwrap_err().to_string();
-    assert!(err.contains("unsupported save version 13"), "{err}");
-    let err = decode_mission_save(&bytes).err().unwrap().to_string();
-    assert!(err.contains("unsupported save version 13"), "{err}");
+fn unsupported_versions_are_refused_before_reading_fields() {
+    for (version, reason) in [(MIN_SAVE_VERSION - 1, "too old"), (SAVE_VERSION + 1, "too new")] {
+        let mut bytes = SAVE_MAGIC.to_vec();
+        bytes.extend_from_slice(&version.to_le_bytes());
+        let msg = decode_save_header(&bytes).unwrap_err().to_string();
+        assert!(msg.contains(&format!("v{version} is {reason}")), "{msg}");
+        assert_eq!(decode_mission_save(&bytes).err().unwrap().to_string(), msg);
+    }
+}
+
+#[test]
+fn missing_fields_default_only_in_older_layouts() {
+    use codec::BinReader;
+    let bytes = [1];
+    let mut old = BinReader::for_version(&bytes, 33);
+    assert_eq!(old.since(34, BinReader::u32).unwrap().unwrap_or(7), 7);
+    assert!(old.bool().unwrap());
+    let mut current = BinReader::for_version(&bytes, 34);
+    assert!(current.since(34, BinReader::u32).is_err());
 }
 
 #[test]
@@ -503,6 +512,43 @@ fn canonical_bytes(scene: &Scene, rt: Option<&ScriptRuntime>, sim_tick: u64) -> 
         quick_actions: Default::default(),
     };
     encode_mission_save(&hdr, &st, scene, rt).unwrap()
+}
+
+#[test]
+fn v33_without_header_checksum_restores_and_upgrades() {
+    let Some(gd) = test_game_data() else { return };
+    let mission = "H01_Lin_VL";
+    let scene = Scene::load(&gd, mission).unwrap();
+    let current = canonical_bytes(&scene, None, 42);
+    // v33 has exactly the same payload as v34. Remove the new field, leaving
+    // the original length and payload checksum in their historical positions.
+    let crc_offset = SAVE_MAGIC.len() + 2 + 2 * (4 + mission.len()) + 8 + 8 + 1 + 1;
+    let mut old = current.clone();
+    old[6..8].copy_from_slice(&33u16.to_le_bytes());
+    old.drain(crc_offset..crc_offset + 4);
+    let decoded = decode_mission_save(&old).unwrap();
+    assert_eq!(decoded.header.version, 33);
+    let mut restored = Scene::load(&gd, mission).unwrap();
+    let session = decoded.restore(&mut restored, None).unwrap();
+    let upgraded = encode_mission_save(&decoded.header, &session, &restored, None).unwrap();
+    assert_eq!(upgraded, current);
+
+    let mut damaged = current.clone();
+    damaged[crc_offset - 2] ^= 1; // valid campaign flag, wrong checksum
+    assert!(decode_save_header(&damaged).is_err());
+    assert!(decode_mission_save(&damaged).is_err());
+    for end in [0, crc_offset + 1, current.len() / 2, current.len() - 1] {
+        assert!(decode_mission_save(&current[..end]).is_err());
+    }
+    let mut trailing = current.clone();
+    trailing.push(0);
+    assert!(decode_mission_save(&trailing).is_err());
+    let mut truncated = current;
+    truncated.pop();
+    let length_offset = crc_offset + 12;
+    let shorter = (truncated.len() - length_offset - 4) as u32;
+    truncated[length_offset..length_offset + 4].copy_from_slice(&shorter.to_le_bytes());
+    assert!(decode_mission_save(&truncated).is_err());
 }
 
 fn verify_mission_determinism(mission: &str, n_ticks: u64, m_ticks: u64) {
