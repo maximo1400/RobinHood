@@ -114,6 +114,10 @@ pub struct TargetItem {
     pub flags: u32,
     pub x: i16,
     pub y: i16,
+    /// Height of its point; below 0 it is taken from obstacle `sight_area` (`FUN_004bb820`) [bin].
+    pub z: i16,
+    /// Index of the obstacle it stands on, -1 = the ground [bin].
+    pub sight_area: i16,
     pub facing: u8,
     pub anim: u16,
     pub area: i16,
@@ -188,10 +192,10 @@ impl TargetSystem {
             for index in 0..n {
                 let x = r.s16()?;
                 let y = r.s16()?;
-                let _z = r.s16()?;
+                let z = r.s16()?;
                 let facing = (r.u32()? & 15) as u8;
                 let anim = r.u32()? as u16;
-                let _sight_area = r.s16()?;
+                let sight_area = r.s16()?;
                 let area = r.s16()?;
                 let layer = r.u16()?;
                 let rhs = r.str16()?;
@@ -208,6 +212,8 @@ impl TargetSystem {
                     flags,
                     x,
                     y,
+                    z,
+                    sight_area,
                     facing,
                     anim,
                     area,
@@ -597,6 +603,8 @@ mod tests {
                 flags,
                 x: 100,
                 y: 200,
+                z: 0,
+                sight_area: -1,
                 facing: 0,
                 anim: 190,
                 area: 0,

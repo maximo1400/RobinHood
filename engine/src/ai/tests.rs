@@ -4017,6 +4017,94 @@ fn archer_aims_before_each_shot() {
     assert!(dist(s.ai.pos(&s, g), start) < 5.0, "the archer moved");
 }
 
+/// Code 0x14: every shot of a soldier takes an arrow; with none left and no reserve in the mission he
+/// flees (`FUN_00433680` → code 3).
+#[test]
+fn archer_without_arrows_flees() {
+    let Some(gd) = test_game_data() else { return };
+    let (mut s, g, h) = archer_duel(&gd, 250.0).expect("archer in the open");
+    assert!(s.ai.reserves.is_empty());
+    let gs = s.ai.npcs[g].sprite;
+    s.ai.archery.quiver.insert(gs, 2);
+    let (mut shots, mut fled) = (0, None);
+    for t in 1..=900u64 {
+        s.step(t);
+        s.actions.heroes.get_mut(&h).unwrap().health = 10_000;
+        let shot = |e: &crate::actions::ActionEvent| matches!(e, crate::actions::ActionEvent::ArrowShot { by, .. } if *by == gs);
+        shots += s.drain_action_events().iter().filter(|e| shot(e)).count();
+        if s.ai.npcs[g].main == main_state::FLEEING {
+            fled = Some(t);
+            break;
+        }
+    }
+    assert_eq!(shots, 2, "sub {}", sub::name(s.ai.npcs[g].sub));
+    assert!(fled.is_some(), "still there with sub {}", sub::name(s.ai.npcs[g].sub));
+    assert_eq!(s.ai.archery.quiver[&gs], 0);
+    assert_ne!(s.ai.npcs[g].sub, sub::RUN_FOR_ARROWS);
+}
+
+/// `(6, 0xdf)`: an archer out of arrows runs to the house with the reserve, whatever he sees, and comes
+/// away with 20 arrows, searching for the enemy.
+#[test]
+fn archer_fetches_arrows_from_the_reserve() {
+    let Some(gd) = test_game_data() else { return };
+    // Shipped reserves (last byte of the `CAVE` records, `0x4c2078`); one record per enterable house.
+    let mut found = None;
+    for (m, houses) in [("H07", vec![34]), ("S01", vec![7, 19, 37]), ("Str03", vec![2, 45, 67])] {
+        let dir = gd.find(&["DATA", "Levels"]).unwrap();
+        let name = std::fs::read_dir(dir)
+            .unwrap()
+            .filter_map(|e| e.ok()?.file_name().to_str()?.strip_suffix(".rhm").map(str::to_string))
+            .find(|n| n.starts_with(m))
+            .unwrap();
+        let mut s = Scene::load(&gd, &name).unwrap();
+        assert_eq!(s.ai.reserves, houses, "{name}");
+        let cave = &s.mission.raw.iter().find(|c| c.tag == "CAVE").unwrap().data;
+        let n = u16::from_le_bytes([cave[0], cave[1]]) as usize;
+        assert_eq!(n, s.level.buildings.iter().filter(|b| b.is_building).count(), "{name}");
+        if found.is_some() {
+            continue;
+        }
+        let h = s.heroes()[0];
+        for g in 0..s.ai.npcs.len() {
+            let gs = s.ai.npcs[g].sprite;
+            if !s.ai.npcs[g].ranged || s.ai.npcs[g].role != Role::Guard || s.sprites[gs].hidden {
+                continue;
+            }
+            lock_other_npcs(&mut s, &[g]);
+            let p = s.ai.pos(&s, g);
+            let layer = s.sprites[gs].motion.as_deref().unwrap().layer;
+            place_at(&mut s, h, (p.0 + 60.0, p.1), layer);
+            stand(&mut s, h);
+            attack(&mut s, g, h);
+            s.ai.npcs[g].sub = sub::BOW_LOADING;
+            s.ai.archery.quiver.insert(gs, 0);
+            let (mut ran, mut full) = (None, None);
+            for t in 1..=6000u64 {
+                s.step(t);
+                s.actions.heroes.get_mut(&h).unwrap().health = 10_000;
+                if ran.is_none() && s.ai.npcs[g].sub == sub::RUN_FOR_ARROWS {
+                    ran = Some(t);
+                }
+                if s.ai.archery.quiver[&gs] == crate::ai::archery::QUIVER {
+                    full = Some((t, s.ai.npcs[g].main));
+                    break;
+                }
+                if ran.is_none() && t > 300 || ran.is_some() && s.ai.npcs[g].sub != sub::RUN_FOR_ARROWS {
+                    break;
+                }
+            }
+            if let Some((t, main)) = full {
+                assert!(ran.is_some_and(|r| r < t));
+                assert_eq!(main, main_state::SEEKING);
+                found = Some((name.clone(), g));
+                break;
+            }
+        }
+    }
+    assert!(found.is_some(), "nobody fetched arrows");
+}
+
 /// Codes 0xb and 0x12: a hero walking up to an archer drives him back sooner than one standing
 /// still at the same distance (`FUN_00445510`), and one out of bow range is only watched.
 #[test]

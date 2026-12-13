@@ -54,6 +54,15 @@ fn landed(evs: &[ActionEvent]) -> ((f32, f32), Option<usize>) {
         .expect("the arrow never landed")
 }
 
+/// The `.rhm` missions, sorted.
+fn missions(gd: &crate::gamedata::GameData) -> Vec<String> {
+    let dir = gd.find(&["DATA", "Levels"]).expect("Levels dir");
+    let names = std::fs::read_dir(dir).unwrap().filter_map(|e| e.ok()).map(|e| e.file_name().to_string_lossy().to_string());
+    let mut v: Vec<String> = names.filter_map(|n| n.strip_suffix(".rhm").map(str::to_string)).collect();
+    v.sort();
+    v
+}
+
 #[test]
 fn clear_line_is_shot_flat_and_hits() {
     let Some((mut s, h, v)) = range() else { return };
@@ -161,8 +170,8 @@ fn moving_targets_are_led() {
 /// The closed form equals `FUN_004b44b0`'s loop.
 #[test]
 fn flight_follows_the_original_steps() {
-    for (arc, g) in [(false, GRAVITY_DIRECT), (true, GRAVITY_ARC)] {
-        let f = Flight { vel: (10.0, -3.0, 40.0), arc };
+    for (gravity, g) in [(G_DIRECT, -1.602), (G_ARC, -14.418)] {
+        let f = Flight::new((10.0, -3.0, 40.0), gravity);
         let (mut p, mut v) = ((5.0f32, 6.0f32, 50.0f32), f.vel);
         for n in 0..10 {
             let q = f.node((5.0, 6.0, 50.0), n);
@@ -223,4 +232,299 @@ fn arrow_in_flight_survives_a_save() {
     back.restore_state(&mut crate::save::codec::BinReader::new(&bytes)).unwrap();
     assert!(back.projectiles[0].flight.is_some());
     assert_eq!(back.projectiles[0].flight, s.actions.projectiles[0].flight);
+}
+
+/// Steps until every missile but stuck arrows is down; the events.
+fn fly_out(s: &mut Scene) -> Vec<ActionEvent> {
+    let (mut t, mut evs) = (s.actions.now, Vec::new());
+    for _ in 0..400 {
+        run(s, &mut t, 1, &[], &mut []);
+        evs.extend(s.drain_action_events());
+        if s.actions.projectiles.iter().all(|p| p.landed.is_some()) {
+            break;
+        }
+    }
+    evs
+}
+
+fn came_down(evs: &[ActionEvent], k: Missile) -> Option<((f32, f32), Option<usize>)> {
+    evs.iter().find_map(|e| match e {
+        ActionEvent::MissileLanded { kind, pos, hit, .. } if *kind == k => Some((*pos, *hit)),
+        _ => None,
+    })
+}
+
+fn zone(s: &mut Scene, material: u8, p: (f32, f32), r: f32) {
+    s.ai.materials.push(material, vec![(p.0 - r, p.1 - r), (p.0 + r, p.1 - r), (p.0 + r, p.1 + r), (p.0 - r, p.1 + r)]);
+}
+
+fn give(s: &mut Scene, h: usize, o: Order) {
+    assert!((0..3).any(|k| s.slot_order(h, k) == Some(o)), "{} has no {o:?}", s.sprites[h].label);
+}
+
+/// A wall stops every throw; without it the stone and the apple hit (`FUN_004b44b0`).
+#[test]
+fn walls_stop_throws() {
+    let Some((mut s, h, v)) = range() else { return };
+    let p = s.feet_of(v);
+    for k in [Missile::Apple, Missile::Stone] {
+        s.launch_missile(h, k, v, p);
+        assert_eq!(came_down(&fly_out(&mut s), k).expect("no hit").1, Some(v), "{k:?}");
+    }
+    wall(&mut s, p.0 + 95.0, p.0 + 105.0, p.1, 400.0);
+    let hp = s.health_of(v);
+    for k in [Missile::Stone, Missile::Apple, Missile::Purse, Missile::Net, Missile::Nest] {
+        let to = if matches!(k, Missile::Stone | Missile::Apple) { v } else { usize::MAX };
+        s.launch_missile(h, k, to, p);
+        let start = s.actions.now;
+        let (at, hit) = came_down(&fly_out(&mut s), k).unwrap_or_else(|| panic!("{k:?} never landed"));
+        assert_eq!(hit, None, "{k:?}");
+        assert!(at.0 >= p.0 + 104.0, "{k:?} at {at:?}, wall at {}", p.0 + 105.0);
+        // Nets and nests bounce off and fall to the ground (`FUN_004f3510`).
+        if matches!(k, Missile::Net | Missile::Nest) {
+            assert!(s.actions.now > start + 8 && (at.1 - p.1).abs() < 40.0, "{k:?} at {at:?}");
+        }
+    }
+    assert_eq!(s.health_of(v), hp);
+    assert!(s.actions.npcs[&v].netted.is_none());
+    for c in &s.actions.items.coins {
+        assert!(c.pos.0 >= p.0 + 60.0, "a coin flew through the wall: {:?}", c.pos);
+    }
+}
+
+/// Water (material 5) swallows missiles with a splash, and a purse is not thrown there
+/// (`FUN_004b8860(…, 1)`, `FUN_004dd410`).
+#[test]
+fn water_swallows_missiles() {
+    let Some((mut s, h, v)) = range() else { return };
+    give(&mut s, h, Order::ThrowPurse);
+    let p = s.feet_of(v);
+    let at = (p.0 + 80.0, p.1);
+    assert_eq!(s.can_throw_at(h, Order::ThrowPurse, at), Ok(()));
+    zone(&mut s, 5, at, 60.0);
+    assert!(s.can_throw_at(h, Order::ThrowPurse, at).is_err());
+    for k in [Missile::Purse, Missile::Net, Missile::Nest] {
+        s.launch_missile(h, k, usize::MAX, at);
+        let evs = fly_out(&mut s);
+        assert!(evs.iter().any(|e| matches!(e, ActionEvent::Splash { .. })), "{k:?}: {evs:?}");
+        assert!(came_down(&evs, k).is_none(), "{k:?}");
+    }
+    assert!(s.actions.items.coins.is_empty() && s.actions.items.nets.is_empty() && s.actions.items.wasps.is_empty());
+}
+
+/// An arrow that misses over water is gone, and a void (material 8) takes missiles without a splash.
+#[test]
+fn arrows_sink_and_voids_are_silent() {
+    let Some((mut s, h, v)) = range() else { return };
+    let p = s.feet_of(v);
+    let path = |s: &Scene| s.missile_path(Missile::Stone, (p.0 + 150.0, p.1, 25.0), (p.0 + 100.0, p.1, 0.0), (0.0, 0.0));
+    for (m, splash) in [(5, true), (8, false)] {
+        s.ai.materials = Default::default();
+        zone(&mut s, m, (p.0 + 100.0, p.1), 60.0);
+        for k in [Missile::Arrow, Missile::Stone] {
+            let f = path(&s);
+            s.launch_flight(h, k, usize::MAX, f);
+            let evs = fly_out(&mut s);
+            assert_eq!(evs.iter().any(|e| matches!(e, ActionEvent::Splash { .. })), splash, "{k:?} {m}: {evs:?}");
+            assert!(s.actions.projectiles.is_empty(), "{k:?} is left");
+        }
+    }
+}
+
+/// The purse is refused out of range and where its flight ends against a wall (an obstacle without a
+/// walk area); the net is thrown at the wall all the same.
+#[test]
+fn purse_refusals() {
+    let Some((mut s, h, v)) = range() else { return };
+    let p = s.feet_of(v);
+    let at = (p.0 + 120.0, p.1);
+    assert_eq!(s.can_throw_at(h, Order::ThrowPurse, at), Ok(()));
+    assert_eq!(s.can_throw_at(h, Order::ThrowPurse, (1.0, 1.0)), Err("out of range"));
+    wall(&mut s, p.0 + 155.0, p.0 + 165.0, p.1, 400.0);
+    assert_eq!(s.can_throw_at(h, Order::ThrowPurse, at), Err("it would be lost"));
+    let net = hero(&s, "Stuteley");
+    place_near(&mut s, net, v, 200.0);
+    assert_eq!(s.can_throw_at(net, Order::ThrowNet, at), Ok(()));
+}
+
+/// Neither bow nor throws on a ladder or a climbing wall (stairs are fine), nor in a building.
+#[test]
+fn no_missiles_from_ladders_and_buildings() {
+    let Some((mut s, h, v)) = range() else { return };
+    let at = s.feet_of(v);
+    let at = (at.0 + 120.0, at.1);
+    let shaft = |s: &mut Scene, kind| {
+        s.sprites[h].motion.as_deref_mut().unwrap().climb.shaft = Some(crate::climb::Shaft { kind, up_dir: 0 });
+    };
+    for kind in [2, 3] {
+        shaft(&mut s, kind);
+        assert_eq!(s.can_throw_at(h, Order::ThrowPurse, at), Err("on a ladder"));
+        assert_eq!(s.can_order(h, Order::Shoot, v), Err("on a ladder"));
+    }
+    shaft(&mut s, 1);
+    assert_eq!(s.can_throw_at(h, Order::ThrowPurse, at), Ok(()));
+    assert_eq!(s.can_order(h, Order::Shoot, v), Ok(()));
+    s.sprites[h].motion.as_deref_mut().unwrap().climb.inside = true;
+    assert_eq!(s.can_throw_at(h, Order::ThrowPurse, at), Err("inside a building"));
+    assert_eq!(s.can_order(h, Order::Shoot, v), Err("inside a building"));
+}
+
+/// A wasp looks 7 ticks ahead: ten blocked headings in a row kill it (`FUN_004bc660`), so nobody is
+/// stung through a wall.
+#[test]
+fn wasps_do_not_cross_walls() {
+    let Some((mut s, h, v)) = range() else { return };
+    let p = s.feet_of(v);
+    for walled in [false, true] {
+        if walled {
+            wall(&mut s, p.0 + 60.0, p.0 + 70.0, p.1, 400.0);
+        }
+        s.launch_missile(h, Missile::Nest, usize::MAX, (p.0 + 120.0, p.1));
+        let mut t = s.actions.now;
+        for _ in 0..200 {
+            run(&mut s, &mut t, 1, &[], &mut []);
+            if !s.actions.items.wasps.is_empty() {
+                break;
+            }
+        }
+        assert!(!s.actions.items.wasps.is_empty(), "no wasps");
+        for w in &mut s.actions.items.wasps {
+            (w.pos, w.target, w.landed, w.retarget_at) = ((p.0 + 85.0, p.1, 45.0), Some(v), None, 0);
+            w.nest = (p.0 + 85.0, p.1, 45.0);
+        }
+        s.actions.npcs.get_mut(&v).unwrap().apple_until = u64::MAX; // kept from farther away
+        run(&mut s, &mut t, 1, &[], &mut []);
+        assert_eq!(s.actions.items.wasps.is_empty(), walled);
+        s.actions.items.wasps.clear();
+    }
+}
+
+/// A bouncing missile and a splash survive a save.
+#[test]
+fn bounced_net_survives_a_save() {
+    let Some((mut s, h, v)) = range() else { return };
+    let p = s.feet_of(v);
+    wall(&mut s, p.0 + 95.0, p.0 + 105.0, p.1, 400.0);
+    s.launch_missile(h, Missile::Net, usize::MAX, p);
+    let mut t = s.actions.now;
+    while s.actions.projectiles[0].flight.unwrap().steps == 0 {
+        run(&mut s, &mut t, 1, &[], &mut []);
+        assert!(!s.actions.projectiles.is_empty(), "it never bounced");
+    }
+    s.actions.push(ActionEvent::Splash { tick: 3, pos: (1.0, 2.0) });
+    let mut w = crate::save::codec::BinWriter::new();
+    s.actions.serialize_state(&mut w);
+    let bytes = w.into_bytes();
+    let mut back = Actions::default();
+    back.restore_state(&mut crate::save::codec::BinReader::new(&bytes)).unwrap();
+    assert_eq!(back.projectiles[0].flight, s.actions.projectiles[0].flight);
+    assert!(back.events.iter().any(|e| matches!(e, ActionEvent::Splash { tick: 3, .. })));
+}
+
+/// Put hero `h` on walk area `area` at `p`.
+fn put(s: &mut Scene, h: usize, p: (f32, f32), area: usize) {
+    let layer = s.nav.as_ref().unwrap().areas[area].layer;
+    let sp = &mut s.sprites[h];
+    let a = sp.object().anchor;
+    let m = sp.motion.as_deref_mut().unwrap();
+    (m.pos, m.area, m.layer) = (p, Some(area), layer);
+    sp.pos = m.feet();
+    sp.origin = (sp.pos.0 - a.0 as i32, sp.pos.1 - a.1 as i32);
+}
+
+/// Whether `h`'s arrow from where he stands meets `BOOM` target sprite `t`.
+fn arrow_meets(s: &mut Scene, h: usize, t: usize) -> bool {
+    s.sprites[h].anim = if s.shoots_arc(h, t) { ids::BOW_SHOOT_ARC } else { ids::BOW_SHOOT };
+    let (from, to) = (s.sprites[h].pos, s.sprites[t].pos);
+    s.sprites[h].group = 0;
+    let dir = dir_from_vector((to.0 - from.0) as f32, (to.1 - from.1) as f32);
+    s.play(h, s.sprites[h].anim, dir, false);
+    let (f, from, end, ticks) = s.arrow_path(h, t);
+    let aim = s.target_aim(t);
+    (1..=ticks).any(|k| Scene::on_line(f.at(from, end, ticks, k - 1), f.at(from, end, ticks, k), aim).is_some())
+}
+
+/// Every shipped `BOOM` target with the arrow flag can be hit from a spot in range the hero can walk
+/// to from his start.
+#[test]
+fn shipped_arrow_targets_can_be_hit() {
+    let Some(gd) = test_game_data() else { return };
+    let (mut tested, mut bad) = (0, Vec::new());
+    for m in missions(&gd) {
+        let Ok(mut s) = Scene::load(&gd, &m) else { continue };
+        let mask = crate::world::TARGET_FLAG_ARROW;
+        let targets: Vec<(usize, usize)> =
+            s.world.targets.targets.iter().enumerate().filter(|(_, t)| t.flags & mask != 0).filter_map(|(k, t)| Some((k, t.sprite?))).collect();
+        let archer = s.heroes().into_iter().find(|&h| {
+            AnimTable::new(s.sprites[h].object()).has(ids::BOW_SHOOT) && s.actions.heroes.get(&h).is_some_and(|x| x.stats.as_ref().is_some_and(|x| x.has_item(ITEM_BOW)))
+        });
+        let Some(h) = archer else {
+            if !targets.is_empty() {
+                println!("{m}: {} targets, no archer in the start band", targets.len());
+            }
+            continue;
+        };
+        let nav = s.nav.clone().unwrap();
+        let start = s.sprites[h].motion.as_deref().map(|m| (m.area, m.pos)).unwrap();
+        for (k, t) in targets {
+            tested += 1;
+            let c = (s.sprites[t].pos.0 as f32, s.sprites[t].pos.1 as f32);
+            let (mut hits, mut tries) = (0, 0);
+            'grid: for ring in 1..24 {
+                for d in 0..16u8 {
+                    let o = items::dir_offset(d, ring as f32 * 40.0);
+                    let p = (c.0 + o.0, c.1 + o.1);
+                    let Some(area) = nav.locate(p, None).filter(|&a| nav.areas[a].lift == 0 && nav.areas[a].building.is_none()) else { continue };
+                    put(&mut s, h, p, area);
+                    if !s.target_in_bow_range(h, t) {
+                        continue;
+                    }
+                    tries += 1;
+                    if arrow_meets(&mut s, h, t) {
+                        let way = start.0.is_none_or(|a| nav.find_path_caps(a, start.1, area, p, crate::nav::Caps::ALL).is_some());
+                        if way {
+                            hits += 1;
+                            break 'grid;
+                        }
+                    }
+                }
+            }
+            if hits == 0 {
+                bad.push(format!("{m} T{k} ({tries} spots in range)"));
+            }
+        }
+    }
+    println!("{tested} targets");
+    assert!(bad.is_empty(), "{bad:#?}");
+    assert!(tested > 20, "{tested}");
+}
+
+/// H07's man in the pillory (flags 0x44) is hit by apples, not by stones (`FUN_004b8000`).
+#[test]
+fn apples_hit_flagged_targets() {
+    use crate::world::TARGET_FLAG_APPLE;
+    let Some(gd) = test_game_data() else { return };
+    let m = missions(&gd).into_iter().find(|m| m.starts_with("H07")).expect("H07");
+    let mut s = Scene::load(&gd, &m).unwrap();
+    s.ai.enabled = false;
+    let k = s.world.targets.targets.iter().position(|t| t.flags & TARGET_FLAG_APPLE != 0).expect("a target for apples");
+    let t = s.world.targets.targets[k].sprite.unwrap();
+    s.world.targets.targets[k].active = true;
+    s.sprites[t].hidden = false;
+    let h = s.heroes()[0];
+    // The man himself stands on the same spot and is tested first (`FUN_004b7b30` before `FUN_004b8000`).
+    let man = s.actions.npcs.keys().copied().find(|&n| s.sprites[n].pos == s.sprites[t].pos).expect("the man");
+    s.sprites[man].hidden = true;
+    let aim = s.target_aim(t);
+    let from = (0..16u8)
+        .map(|d| items::dir_offset(d, 60.0))
+        .map(|o| (aim.0 + o.0, aim.1 + o.1, aim.2 + 5.0))
+        .find(|&f| !s.line_blocked(f, aim))
+        .expect("a free line to it");
+    for (kind, met) in [(Missile::Stone, false), (Missile::Apple, true)] {
+        let path = s.missile_path(kind, from, aim, (0.0, 0.0));
+        s.launch_flight(h, kind, t, path);
+        let (_, hit) = came_down(&fly_out(&mut s), kind).unwrap();
+        assert_eq!(hit, met.then_some(t), "{kind:?}");
+    }
 }

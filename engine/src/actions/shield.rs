@@ -72,8 +72,8 @@ pub enum FlightBlock {
     None,
     /// An arrow stuck in a shield.
     Stuck,
-    /// A thrown missile struck bearer `b`'s shield and flies on.
-    Deflected(usize),
+    /// A thrown missile struck a shield and flies on.
+    Deflected,
 }
 
 /// MerryManA's shield item (`FUN_004e0fb0` handles HUD modes 6 and 7) [bin + data].
@@ -617,9 +617,8 @@ impl Scene {
     /// Flight step of projectile `i` at `tick` (`FUN_004b82e0`): the segment flown since the last
     /// tick meets a raised shield's front (`FUN_004b8890`) [bin]. An arrow sticks in it
     /// (`FUN_004a6a70` → `FUN_004a6b80(bearer, 1)`) → [`FlightBlock::Stuck`]; other missiles fly on
-    /// (their vfunc `+0x84` is a no-op) → [`FlightBlock::Deflected`]: in `FUN_004b82e0` the blocking
-    /// bearer is skipped by the hit test of that same step, so a missile landing on him then does
-    /// not hit him [inf: round-32 reading, not re-traced]. Either way the impact sound plays
+    /// (their vfunc `+0x84` is a no-op) → [`FlightBlock::Deflected`]: `FUN_004b82e0` returns
+    /// before the hit tests of that step, the next step may hit the bearer [bin]. Either way the impact sound plays
     /// (`FUN_004b8860`) and the bearer gets element 0x6c (172) unless 172 is current. A spent arrow
     /// (vfunc `+0x8c`, `+0x161`) is never tested.
     pub(super) fn shield_flight_step(&mut self, i: usize, tick: u64) -> FlightBlock {
@@ -629,8 +628,12 @@ impl Scene {
         }
         let prev = Self::arrow_at(&p, tick.saturating_sub(1).max(p.start));
         let cur = Self::arrow_at(&p, tick.max(p.start));
-        // Shields are tested in feet coordinates: a flight is brought to the target's level [eng].
-        let lift = if p.flight.is_some() { self.foot3(p.target).2 } else { 0.0 };
+        // Shields are tested in feet coordinates: a flight is brought to the level it ends on [eng].
+        let lift = match p.flight {
+            Some(_) if self.actions.npcs.contains_key(&p.target) || self.actions.heroes.contains_key(&p.target) => self.foot3(p.target).2,
+            Some(_) => p.to.2,
+            None => 0.0,
+        };
         let (prev, cur) = ((prev.0, prev.1 - lift), (cur.0, cur.1 - lift));
         let Some(b) = self.shield_block(prev, cur, p.shooter) else {
             return FlightBlock::None;
@@ -638,7 +641,7 @@ impl Scene {
         let at = self.feet_of(b);
         if p.kind != Missile::Arrow {
             self.shield_struck(b);
-            return FlightBlock::Deflected(b);
+            return FlightBlock::Deflected;
         }
         self.actions.push(ActionEvent::ArrowLanded { tick, pos: at, hit: None });
         let q = &mut self.actions.projectiles[i];
@@ -1073,6 +1076,8 @@ mod tests {
     #[test]
     fn soldier_shield_blocks_arrows() {
         let Some(mut s) = scene() else { return };
+        s.ai.prisms.clear(); // no walls in the way
+        s.ai.area_prism.clear();
         let r = hero(&s, "RobinHood");
         let mut v: Vec<usize> = s.actions.npcs.keys().copied().filter(|&i| AnimTable::new(s.sprites[i].object()).has(SHIELD_RAISE) && !s.sprites[i].hidden).collect();
         v.sort_unstable();
@@ -1093,45 +1098,40 @@ mod tests {
         assert_eq!(s.sprites[g].anim, SHIELD_LOWER);
     }
 
-    /// `FUN_004b82e0`: an apple that strikes a soldier's shield and lands on him in the same flight
-    /// step does not hit him (no `EVENT-APPLE` mark); the same throw without the shield does.
+    /// `FUN_004b82e0`: an apple does not hit a soldier in the step it strikes his shield (no `EVENT-APPLE` mark); the same throw without the shield does.
     #[test]
     fn missile_landing_on_the_bearer_in_the_blocking_step_misses_him() {
         let Some(mut s) = scene() else { return };
+        s.ai.prisms.clear(); // no walls in the way
+        s.ai.area_prism.clear();
         let r = hero(&s, "RobinHood");
         let mut v: Vec<usize> = s.actions.npcs.keys().copied().filter(|&i| AnimTable::new(s.sprites[i].object()).has(SHIELD_RAISE) && !s.sprites[i].hidden).collect();
         v.sort_unstable();
         let &g = v.first().expect("a shield soldier in H02");
         let p = s.feet_of(g);
         let throw = |s: &mut Scene| {
-            let mut q = Projectile {
-                kind: Missile::Apple,
-                sprite: usize::MAX,
-                shooter: r,
-                target: g,
-                from: (p.0 + 100.0, p.1, 40.0),
-                to: (p.0, p.1, 0.0),
-                start: s.actions.now,
-                ticks: 1,
-                peak: 0.001,
-                flight: None,
-                landed: None,
-                beggar_ignored: false,
-            };
-            q.from.2 = 30.0;
-            s.actions.projectiles.push(q);
+            let w = s.foot3(g);
+            let path = s.missile_path(Missile::Apple, (w.0 + 100.0, w.1, w.2 + 25.0), (w.0, w.1, w.2 + 45.0), (0.0, 0.0));
+            s.launch_flight(r, Missile::Apple, g, path);
         };
         s.npc_raise_shield(g, (p.0 + 100.0, p.1)).unwrap();
         let (mut t, mut seen) = (1, vec![vec![]]);
         run(&mut s, &mut t, 20, &[g], &mut seen);
         throw(&mut s);
-        run(&mut s, &mut t, 3, &[g], &mut seen);
+        seen[0].clear();
+        for _ in 0..30 {
+            run(&mut s, &mut t, 1, &[g], &mut seen);
+            if seen[0].contains(&SHIELD_BLOCK) {
+                break;
+            }
+        }
         assert!(seen[0].contains(&SHIELD_BLOCK), "the shield took it: {:?}", seen[0]);
-        assert!(s.actions.npcs[&g].apple_until <= s.actions.now, "not hit through the shield");
+        assert!(s.actions.npcs[&g].apple_until <= s.actions.now, "not hit in the step that strikes the shield");
+        s.actions.projectiles.clear();
         s.npc_lower_shield(g);
         run(&mut s, &mut t, 20, &[g], &mut seen);
         throw(&mut s);
-        run(&mut s, &mut t, 3, &[g], &mut seen);
+        run(&mut s, &mut t, 30, &[g], &mut seen);
         assert!(s.actions.npcs[&g].apple_until > s.actions.now, "hit without the shield");
     }
 

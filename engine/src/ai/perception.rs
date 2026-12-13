@@ -293,6 +293,17 @@ impl Materials {
         Materials { zones }
     }
 
+    #[cfg(test)]
+    pub(crate) fn push(&mut self, material: u8, zone: Vec<(f32, f32)>) {
+        self.zones.push((material, zone));
+    }
+
+    /// Material of the first zone under `p` that `keep(index, material)` accepts (0 if none).
+    pub fn find(&self, p: (f32, f32), keep: impl Fn(usize, u8) -> bool) -> u8 {
+        let hit = self.zones.iter().enumerate().find(|(k, (m, poly))| keep(*k, *m) && point_in_poly(p, poly));
+        hit.map_or(0, |(_, z)| z.0)
+    }
+
     /// Material under a map point (0 if none).
     pub fn at(&self, p: (f32, f32)) -> u8 {
         self.zones.iter().find(|(_, poly)| point_in_poly(p, poly)).map_or(0, |z| z.0)

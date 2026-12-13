@@ -197,6 +197,7 @@ pub struct SightObstacle {
     pub points: Vec<[f32; 4]>,
     pub min: [f32; 3],
     pub max: [f32; 3],
+    /// `TEXT` material zones lying on it (`+0x174` list, `FUN_005a3810`) [bin].
     pub areas: Vec<u16>,
     /// Obstacle flag word `+0x00` as `FUN_005a3810` builds it from the file bytes [bin]:
     /// [`WOAW_HAS_AREA`] (4), [`WOAW_SIGHT`] (2), [`WOAW_PROJECTION`] (1), 8 (with 1), 0x20.
@@ -235,7 +236,7 @@ pub fn read_woaw_obstacles(r: &mut Reader) -> Result<Vec<SightObstacle>> {
         if r.u8()? != 0 {
             flags |= 0x20;
         }
-        r.skip(1)?;
+        r.skip(1)?; // its own material `+0x168`: never water (5) or void (8) in shipped levels [data]
         let areas = r.list(|r| r.u16())?;
         Ok(SightObstacle { points, min, max, areas, flags })
     })

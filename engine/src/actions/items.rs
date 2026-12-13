@@ -9,11 +9,10 @@ use crate::save::codec::{BinReader, BinWriter};
 
 /// Apple mark (`FUN_004a5810(1)`: a 1500-tick timer at soldier `+0xa3c`) [bin].
 pub const APPLE_MARK_TICKS: u64 = 1500;
-/// Net capture radius: 3D distance (y × 1.7434) under 40 from the falling net (`FUN_004b0e50`) [bin].
+/// Net capture radius: 3D distance (y × 1.7434) under 40 from the end of the net's trajectory
+/// (`FUN_004b0e50`) [bin]. Game.exe starts the catch when the falling net is within 60 of that height,
+/// the engine at the landing tick [eng].
 pub const NET_RADIUS: f32 = 40.0;
-/// The net catches when within 60 of the ground and falling (`FUN_004b0e50`) [bin]; the engine
-/// resolves the catch at the landing tick **[inf]**.
-pub const NET_CATCH_HEIGHT: f32 = 60.0;
 /// Hearing radius of the wriggle: noise type 8 (`FUN_0048cc20` table) = 200 [bin].
 pub const NET_WRIGGLE_NOISE: f32 = 200.0;
 /// Odds of the wriggle (order 0x85) on each pass of the netted loop: `rand() % 31 == 0` [bin].
@@ -160,23 +159,20 @@ pub fn solver_steps(height: f32, gravity: f32) -> u64 {
 /// Ticks per trajectory node in `FUN_004b44b0` (`0x4b52b2`: `[node + 0xc] = 4`) / `0x4b82e0` [bin].
 pub const SEGMENT_TICKS: u64 = 4;
 
-/// Flight of a thrown missile: (ticks, arc peak). Parameters per thrower [bin]: apple 15 / 0.8,
-/// purse 15 / 0.2, net 30 / 0.6, nest 50 / 0.5, stone 0.001 / 0.1 (`steps = 1` at `0x49efbd`), coin
-/// 3.0 / 0.1. `FUN_004b44b0` stamps 4 ticks per trajectory node (`0x4b52b2`), interpolated by
-/// `0x4b82e0`, so flight duration is `(steps + 1) × 4` ticks (`1 × 4` for the catapult stone's
-/// `cmp si, 1` special case at `0x4b42c4`) [bin]. Arrows keep their speed.
+/// Trajectory solver input of a thrown missile (`FUN_004b4260`): `(steps, gravity)`. Height and
+/// gravity per thrower [bin]: apple 15 / 0.8, purse 15 / 0.2, net 30 / 0.6, nest 50 / 0.5, coin
+/// 3 / 0.1, catapult stone 0.001 / 0.1 in a single step (`steps = 1` at `0x49efbd`, special case
+/// `0x4b42c4`); the others take one step more than the solver's count.
 pub fn flight(kind: Missile) -> (u64, f32) {
-    let (h, g, fixed_segments) = match kind {
-        Missile::Arrow => return (1, 0.0),
-        Missile::Apple => (15.0, 0.8, None),
-        Missile::Purse => (15.0, 0.2, None),
-        Missile::Net => (30.0, 0.6, None),
-        Missile::Nest => (50.0, 0.5, None),
-        Missile::Stone => (0.001, 0.1, Some(1)),
-        Missile::Coin => (3.0, 0.1, None),
+    let (h, g) = match kind {
+        Missile::Arrow | Missile::Stone => return (1, 0.1),
+        Missile::Apple => (15.0, 0.8),
+        Missile::Purse => (15.0, 0.2),
+        Missile::Net => (30.0, 0.6),
+        Missile::Nest => (50.0, 0.5),
+        Missile::Coin => (3.0, 0.1),
     };
-    let segments = fixed_segments.unwrap_or_else(|| solver_steps(h, g) + 1);
-    (segments * SEGMENT_TICKS, h)
+    (solver_steps(h, g) + 1, g)
 }
 
 /// 3D distance between two wasp-space points (map x / y + height), y stretched to ground pixels.
@@ -205,11 +201,12 @@ pub struct NetItem {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Wasp {
     pub sprite: usize,
-    /// Map x, y and height.
+    /// World point (map x, ground y, height).
     pub pos: (f32, f32, f32),
     /// Heading per tick (map x, y, height), recomputed at each retarget (`+0x16c`, save v19) [bin].
     pub vel: (f32, f32, f32),
-    pub nest: (f32, f32),
+    /// Its nest's world point.
+    pub nest: (f32, f32, f32),
     pub target: Option<usize>,
     pub retarget_at: u64,
     /// Sitting on its target until this tick, then stings.
@@ -221,7 +218,8 @@ pub struct Wasp {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Nest {
     pub sprite: usize,
-    pub pos: (f32, f32),
+    /// World point.
+    pub pos: (f32, f32, f32),
 }
 
 /// A placed ale (object type 3, `FUN_004a5fe0`) or a scattered coin (type 8, `FUN_004a7e90`).
@@ -416,27 +414,44 @@ impl Scene {
         self.show_prop(p.sprite, PROP_FLY, dir, (x, y), z, false);
     }
 
-    /// Purse landing `FUN_004b9220`: 5 coins thrown with the solver (3.0, 0.1), each toward a random
-    /// 16th direction, `rand() & 0x1f + 10` px away; the purse value drops by 5 per coin (the bag is
-    /// then empty and removed **[inf]**) [bin].
-    pub(super) fn purse_landed(&mut self, p: &Projectile) {
-        let aim = (p.to.0, p.to.1);
+    /// Purse landing `FUN_004b9220` at world point `at`: 5 coins thrown with the solver (3.0, 0.1),
+    /// each toward a random 16th direction, `rand() & 0x1f + 10` px away. A point that cannot be
+    /// reached in a straight line inside the walk area (`FUN_004f9170`) is drawn again, 7 times at
+    /// most, then the coin falls on the spot; the purse value drops by 5 per coin (the bag is then
+    /// empty and removed **[inf]**) [bin].
+    pub(super) fn purse_landed(&mut self, p: &Projectile, at: (f32, f32, f32)) {
+        let spot = (at.0, at.1 - at.2);
+        let area = self.nav.as_ref().and_then(|n| n.locate(spot, None));
         for _ in 0..COINS_PER_PURSE {
-            let dir = (self.item_rand() % 16) as u8;
-            let r = (self.item_rand() & 0x1f) as f32 + 10.0;
-            let o = dir_offset(dir, r);
-            self.launch_from(p.shooter, Missile::Coin, usize::MAX, (aim.0, aim.1, 0.0), (aim.0 + o.0, aim.1 + o.1));
+            let mut to = spot;
+            for _ in 0..7 {
+                let dir = (self.item_rand() % 16) as u8;
+                let r = (self.item_rand() & 0x1f) as f32 + 10.0;
+                let o = dir_offset(dir, r);
+                let q = (spot.0 + o.0, spot.1 + o.1);
+                let free = match (&self.nav, area) {
+                    (Some(n), Some(a)) => n.areas[a].contains(q) && n.areas[a].segment_free(spot, q, (0.0, 0.0)),
+                    (Some(_), None) => false,
+                    (None, _) => true,
+                };
+                if free {
+                    to = q;
+                    break;
+                }
+            }
+            let to = self.ground_point(to);
+            let path = self.missile_path(Missile::Coin, (at.0, at.1, at.2 + 1.0), to, (0.0, 0.0));
+            self.launch_flight(p.shooter, Missile::Coin, usize::MAX, path);
         }
         self.release_prop(p.sprite);
     }
 
     /// A coin comes to rest (anim 197); soldiers notice it as object type 8 (unless `+0xfc`
     /// `beggar_ignored` is set) and heroes can pick it up as a 10-gold bonus (`0x497a07`) [bin].
-    pub(super) fn coin_landed(&mut self, p: &Projectile) {
+    pub(super) fn coin_landed(&mut self, p: &Projectile, pos: (f32, f32)) {
         if p.sprite == usize::MAX || self.sprites.get(p.sprite).is_none() {
             return;
         }
-        let pos = (p.to.0, p.to.1);
         self.show_prop(p.sprite, PROP_LYING, 0, pos, 0.0, true);
         self.actions.items.coins.push(Placed {
             sprite: p.sprite,
@@ -457,9 +472,11 @@ impl Scene {
     /// - a hero holding `ITEM_NET` (`0x11` = 17, Stuteley: `FUN_0049d4f0(0x11)` at `0x4b0fb3..0x4b0fbe`) [bin].
     /// Other heroes in range are trapped like NPCs (`netted`), and a teammate frees them with the
     /// revive order (`Order::Revive`, see [`Self::free_netted`]).
-    pub(super) fn net_landed(&mut self, p: &Projectile) {
+    pub(super) fn net_landed(&mut self, p: &Projectile, at: (f32, f32, f32)) {
         let now = self.actions.now;
-        let pos = (p.to.0, p.to.1);
+        let pos = (at.0, at.1 - at.2);
+        // 3D distance (y × 1.7434) from the end of the trajectory to the victims' feet.
+        let under = |s: &Scene, i: usize| wasp_dist(s.foot3(i), at) < NET_RADIUS;
         // Net landing: noise type 1 (70, `0x4b0a75`) [bin].
         self.actions.noise_typed(pos, NoiseKind::BodyDrop, NoiseKind::BodyDrop.radius(), super::noise_type::NET_LANDING, p.shooter);
         let mut victims: Vec<usize> = self
@@ -473,7 +490,7 @@ impl Scene {
                     && self.sprites.get(**i).is_some_and(|s| !s.hidden)
             })
             .map(|(&i, _)| i)
-            .filter(|&i| ground_dist(self.feet_of(i), pos) < NET_RADIUS)
+            .filter(|&i| under(self, i))
             .collect();
         victims.extend(
             self.actions
@@ -485,7 +502,7 @@ impl Scene {
                         && self.sprites.get(**i).is_some_and(|s| !s.hidden)
                 })
                 .map(|(&i, _)| i)
-                .filter(|&i| ground_dist(self.feet_of(i), pos) < NET_RADIUS),
+                .filter(|&i| under(self, i)),
         );
         victims.sort_unstable();
         let sprite = p.sprite;
@@ -505,7 +522,7 @@ impl Scene {
             !hero.down()
                 && self.sprites.get(h).is_some_and(|s| !s.hidden)
                 && hero.stats.as_ref().is_some_and(|st| st.has_item(ITEM_NET))
-                && ground_dist(self.feet_of(h), pos) < NET_RADIUS
+                && under(self, h)
         });
         let broken = broken_by_npc || broken_by_hero;
         if broken {
@@ -671,11 +688,10 @@ impl Scene {
 
     /// Nest landing `FUN_004be0e0`: the nest lies (anim 197) and 20 wasps (`FUN_004bc540`, vtable
     /// 0x678a0c) take off from it [bin].
-    pub(super) fn nest_landed(&mut self, p: &Projectile) {
+    pub(super) fn nest_landed(&mut self, p: &Projectile, pos: (f32, f32, f32)) {
         let now = self.actions.now;
-        let pos = (p.to.0, p.to.1);
         if p.sprite != usize::MAX && self.sprites.get(p.sprite).is_some() {
-            self.show_prop(p.sprite, PROP_LYING, 0, pos, 0.0, true);
+            self.show_prop(p.sprite, PROP_LYING, 0, (pos.0, pos.1), pos.2, true);
             self.actions.items.nests.push(Nest { sprite: p.sprite, pos });
         }
         for _ in 0..WASP_COUNT {
@@ -683,7 +699,7 @@ impl Scene {
             // `FUN_004bc540`: countdown `+0x164` = 0, so the first update steers at once [bin].
             self.actions.items.wasps.push(Wasp {
                 sprite,
-                pos: (pos.0, pos.1, 5.0),
+                pos: (pos.0, pos.1, pos.2 + 5.0),
                 vel: (0.0, 0.0, 0.0),
                 nest: pos,
                 target: None,
@@ -729,7 +745,8 @@ impl Scene {
             }
             let marked = n.apple_until > now;
             let reach = if marked { WASP_REACH_MARKED } else { WASP_REACH };
-            let d = ground_dist(self.feet_of(i), at);
+            let f = self.foot3(i);
+            let d = ground_dist((f.0, f.1), at);
             if d > reach {
                 continue;
             }
@@ -873,7 +890,7 @@ impl Scene {
             .nets
             .retain(|n| n.gone_at.is_none_or(|at| tick < at));
         // A nest with no wasps left is cleared **[inf]**.
-        let wasps: Vec<(f32, f32)> = self.actions.items.wasps.iter().map(|w| w.nest).collect();
+        let wasps: Vec<(f32, f32, f32)> = self.actions.items.wasps.iter().map(|w| w.nest).collect();
         let gone: Vec<usize> = self
             .actions
             .items
@@ -926,14 +943,21 @@ impl Scene {
                 if let Some(t) = target {
                     let marked = self.actions.npcs.get(&t).is_some_and(|n| n.apple_until > tick);
                     let keep = if marked { WASP_KEEP_MARKED } else { WASP_KEEP };
-                    if ground_dist(self.feet_of(t), (w.pos.0, w.pos.1)) >= keep {
+                    let f = self.foot3(t);
+                    if ground_dist((f.0, f.1), (w.pos.0, w.pos.1)) >= keep {
                         target = None;
                     }
                 } else {
                     self.actions.items.wasps[k].target = None;
                     target = self.wasp_target(k);
                 }
-                vel = self.wasp_heading(&w, target);
+                // Ten blocked headings in a row: the wasp dies (`0x4bcaa2`) [bin].
+                let Some(v) = self.wasp_heading(&w, target) else {
+                    self.release_prop(w.sprite);
+                    self.actions.items.wasps.remove(k);
+                    continue;
+                };
+                vel = v;
                 let d = (self.item_rand() % 3 + 7) as u64;
                 self.actions.items.wasps[k].retarget_at = tick + d;
             }
@@ -956,44 +980,50 @@ impl Scene {
     /// Point a wasp flies at on character `t` (`FUN_00478c20(…, 0)`): its feet and
     /// [`Scene::throw_aim_height`] [bin].
     fn wasp_aim(&self, t: usize) -> (f32, f32, f32) {
-        let p = self.feet_of(t);
-        (p.0, p.1, self.throw_aim_height(t))
+        let p = self.foot3(t);
+        (p.0, p.1, p.2 + self.throw_aim_height(t))
     }
 
     /// New heading `FUN_004bc660` [bin], in map units per tick: toward the target, else a random
     /// `rand() % 11 − 6` vector that never points down within [`WASP_CLIMB`] of the nest's height
     /// and is pulled back by `(nest − wasp) × 0.08` beyond [`WASP_HOVER`]; rescaled to
-    /// [`WASP_SPEED`]. The 7-step obstacle probe (`FUN_004eff80`) is not modelled **[eng]**.
-    fn wasp_heading(&mut self, w: &Wasp, target: Option<usize>) -> (f32, f32, f32) {
+    /// [`WASP_SPEED`]. A heading whose next 7 ticks meet an obstacle or the ground (`FUN_004eff80`)
+    /// is drawn again; `None` after 10 of them.
+    fn wasp_heading(&mut self, w: &Wasp, target: Option<usize>) -> Option<(f32, f32, f32)> {
         // Ground metric (y stretched), as Game.exe's world vectors.
         let ground = |a: (f32, f32, f32), b: (f32, f32, f32)| (b.0 - a.0, (b.1 - a.1) * Y_STRETCH, b.2 - a.2);
-        let mut v = match target {
-            Some(t) => ground(w.pos, self.wasp_aim(t)),
-            None => {
-                let mut r = [0.0f32; 3];
-                for c in &mut r {
-                    *c = (self.item_rand() % WASP_JITTER) as f32 - 6.0;
+        let norm = |v: (f32, f32, f32)| (v.0 * v.0 + v.1 * v.1 + v.2 * v.2).sqrt();
+        for _ in 0..10 {
+            let mut v = match target {
+                Some(t) => ground(w.pos, self.wasp_aim(t)),
+                None => {
+                    let mut r = [0.0f32; 3];
+                    for c in &mut r {
+                        *c = (self.item_rand() % WASP_JITTER) as f32 - 6.0;
+                    }
+                    let mut v = (r[0], r[1], r[2]);
+                    if (w.pos.2 - w.nest.2).abs() < WASP_CLIMB {
+                        v.2 = v.2.abs();
+                    }
+                    let home = ground(w.pos, w.nest);
+                    if norm(home) > WASP_HOVER {
+                        let f = WASP_SPEED / norm(v).max(1e-3);
+                        v = (v.0 * f + home.0 * WASP_PULL, v.1 * f + home.1 * WASP_PULL, v.2 * f + home.2 * WASP_PULL);
+                    }
+                    v
                 }
-                let mut v = (r[0], r[1], r[2]);
-                if w.pos.2.abs() < WASP_CLIMB {
-                    v.2 = v.2.abs();
-                }
-                let home = ground(w.pos, (w.nest.0, w.nest.1, 0.0));
-                if (home.0 * home.0 + home.1 * home.1 + home.2 * home.2).sqrt() > WASP_HOVER {
-                    let l = (v.0 * v.0 + v.1 * v.1 + v.2 * v.2).sqrt().max(1e-3);
-                    let f = WASP_SPEED / l;
-                    v = (v.0 * f + home.0 * WASP_PULL, v.1 * f + home.1 * WASP_PULL, v.2 * f + home.2 * WASP_PULL);
-                }
-                v
+            };
+            let l = norm(v);
+            if l == 0.0 {
+                return Some((0.0, 0.0, 0.0));
             }
-        };
-        let l = (v.0 * v.0 + v.1 * v.1 + v.2 * v.2).sqrt();
-        if l == 0.0 {
-            return (0.0, 0.0, 0.0);
+            let f = WASP_SPEED / l;
+            v = (v.0 * f, v.1 * f / Y_STRETCH, v.2 * f);
+            if !self.line_blocked(w.pos, (w.pos.0 + 7.0 * v.0, w.pos.1 + 7.0 * v.1, w.pos.2 + 7.0 * v.2)) {
+                return Some(v);
+            }
         }
-        let f = WASP_SPEED / l;
-        v = (v.0 * f, v.1 * f, v.2 * f);
-        (v.0, v.1 / Y_STRETCH, v.2)
+        None
     }
 
     fn draw_wasp(&mut self, k: usize, dir: u8) {
@@ -1462,7 +1492,9 @@ impl Items {
             w.f32(x.vel.0);
             w.f32(x.vel.1);
             w.f32(x.vel.2);
-            w.f32_pair(x.nest);
+            w.f32(x.nest.0);
+            w.f32(x.nest.1);
+            w.f32(x.nest.2);
             w.opt(x.target.as_ref(), |w, &t| w.usize(t));
             w.u64(x.retarget_at);
             w.opt(x.landed.as_ref(), |w, &t| w.u64(t));
@@ -1471,7 +1503,9 @@ impl Items {
         });
         w.vec(&self.nests, |w, n| {
             w.usize(n.sprite);
-            w.f32_pair(n.pos);
+            w.f32(n.pos.0);
+            w.f32(n.pos.1);
+            w.f32(n.pos.2);
         });
         let placed = |w: &mut BinWriter, p: &Placed| {
             w.usize(p.sprite);
@@ -1498,7 +1532,7 @@ impl Items {
                 sprite: r.usize()?,
                 pos: (r.f32()?, r.f32()?, r.f32()?),
                 vel: (r.f32()?, r.f32()?, r.f32()?),
-                nest: r.f32_pair()?,
+                nest: (r.f32()?, r.f32()?, r.f32()?),
                 target: r.opt(|r| r.usize())?,
                 retarget_at: r.u64()?,
                 landed: r.opt(|r| r.u64())?,
@@ -1509,7 +1543,7 @@ impl Items {
         self.nests = r.vec(|r| {
             Ok(Nest {
                 sprite: r.usize()?,
-                pos: r.f32_pair()?,
+                pos: (r.f32()?, r.f32()?, r.f32()?),
             })
         })?;
         let placed = |r: &mut BinReader<'_>| {

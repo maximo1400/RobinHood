@@ -34,7 +34,8 @@ pub const SAVE_MAGIC: &[u8; 6] = b"RHSAV\0";
 /// v26: trajectory of each arrow in flight (`actions::flight::Flight`).
 /// v27: queue flag of a script's AI lock (`Entity::ai_lock_queues`) and what held NPCs saw (`Ai::queued_views`).
 /// v28: lock being picked (`climb::Pick`), seek steps inside houses (`ai::SeekStep::house`).
-pub const SAVE_VERSION: u16 = 28;
+/// v29: thrown items' flight, bouncing nets / nests, soldiers' arrows (round 46).
+pub const SAVE_VERSION: u16 = 29;
 
 /// Lightweight metadata stored in the uncompressed save header for slot listings.
 #[derive(Debug, Clone, PartialEq, Eq)]

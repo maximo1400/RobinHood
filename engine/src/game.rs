@@ -30,6 +30,7 @@ use crate::script::ScriptRuntime;
 use crate::script::host::Outcome;
 use crate::text::{TextRenderer, TextSystem, mission_to_red_code};
 use crate::ui::campaign_map::MapHit;
+use crate::ui::hud::item_cursor;
 use crate::ui::{CursorKind, Hud, MenuScreen, MenuSettings, UiAction, UiTextures};
 use anyhow::Result;
 use sdl3::pixels::Color;
@@ -2028,15 +2029,17 @@ pub fn context_cursor_with_modifier(
         let Some(h) = scene.armed_hero(selected, o) else {
             return CursorKind::Cancel;
         };
-        let target = if o.on_self() { h } else { usize::MAX };
-        return if scene.can_order(h, o, target).is_ok() {
-            if o.targets_ground() {
-                CursorKind::Target
-            } else {
-                CursorKind::Interact
-            }
+        let ok = if o.on_self() || o == Order::Shield {
+            scene.can_order(h, o, if o.on_self() { h } else { usize::MAX }).is_ok()
         } else {
-            CursorKind::Cancel
+            scene.can_throw_at(h, o, p).is_ok()
+        };
+        let owns = (0..3).any(|k| scene.slot_order(h, k) == Some(o));
+        return match (item_cursor(o).filter(|_| owns), ok) {
+            (Some(_), _) => CursorKind::Item(o, ok),
+            (None, true) if o.targets_ground() => CursorKind::Target,
+            (None, true) => CursorKind::Interact,
+            (None, false) => CursorKind::Cancel,
         };
     }
     if let Some(h) = pick_hero(scene, p, tick) {
@@ -2044,11 +2047,7 @@ pub fn context_cursor_with_modifier(
         if armed == Some(Order::Heal)
             && let Some(healer) = scene.armed_hero(selected, Order::Heal)
         {
-            return if scene.can_order(healer, Order::Heal, h).is_ok() {
-                CursorKind::Interact
-            } else {
-                CursorKind::Cancel
-            };
+            return CursorKind::Item(Order::Heal, scene.can_order(healer, Order::Heal, h).is_ok());
         }
         // Little John with his hands cupped: a selected jumper climbs onto them (`0x490f10`).
         if scene.legup_rider_for(selected, h).is_some() {
@@ -2080,7 +2079,9 @@ pub fn context_cursor_with_modifier(
         if let Some(o) = armed {
             let h = scene.armed_hero(selected, o).unwrap_or(h);
             let ok = scene.can_order(h, o, v).is_ok();
+            let in_range = scene.in_throw_range(h, o, scene.feet_of(v), Some(v));
             return match (o, ok) {
+                _ if item_cursor(o).is_some() => CursorKind::Item(o, ok && in_range),
                 // Out of bow range the hero walks up first **[eng]** (`shoot_walk_preview`).
                 (Order::Shoot, true) if !scene.target_in_bow_range(h, v) => CursorKind::TargetWalk,
                 (Order::Shoot, true) => CursorKind::Target,
@@ -2126,19 +2127,20 @@ pub fn context_cursor_with_modifier(
             Err(_) => CursorKind::Default,
         };
     }
-    if armed == Some(Order::Shoot)
-        && let Some(ti) = scene.target_at_tick(p, tick)
-        && scene.world.targets.is_shootable(ti)
+    if let Some(order) = armed
+        && let Some(ti) = scene.aim_target_at(order, p, tick)
     {
         // `FUN_004dd410` case 1: the bow cursor is green only when `FUN_0047b760` finds the
         // target in range; out of range it is `CUR 0x113` (red target art) and the click shoots
-        // nothing (`FUN_004df070`) [bin]. Same test as the order (`Scene::can_shoot_target`).
+        // nothing (`FUN_004df070`) [bin]. Same test as the order (`Scene::can_aim_target`).
         let sprite = scene.world.targets.targets.get(ti).and_then(|t| t.sprite);
         let can_shoot = scene
-            .armed_hero(selected, Order::Shoot)
+            .armed_hero(selected, order)
             .zip(sprite)
-            .is_some_and(|(h, s)| scene.can_shoot_target(h, s).is_ok());
-        return if can_shoot {
+            .is_some_and(|(h, s)| scene.can_aim_target(h, order, s).is_ok());
+        return if order != Order::Shoot {
+            CursorKind::Item(order, can_shoot)
+        } else if can_shoot {
             CursorKind::Target
         } else {
             CursorKind::TargetRed
@@ -2147,6 +2149,7 @@ pub fn context_cursor_with_modifier(
     match armed {
         // The bow keeps its aiming cursor everywhere; red where there is nothing to shoot.
         Some(Order::Shoot) => return CursorKind::TargetRed,
+        Some(o) if item_cursor(o).is_some() && scene.armed_hero(selected, o).is_some() => return CursorKind::Item(o, false),
         Some(_) => return CursorKind::Cancel,
         None => {}
     }
@@ -3440,23 +3443,25 @@ mod tests {
         );
         let open = (1.0, 1.0);
 
-        // Ground-targeting orders (purse, net, wasps) → Target when executable, Cancel otherwise.
-        assert_eq!(
-            context_cursor(&scene, &hud, &[robin], Some(Order::ThrowPurse), open, 0),
-            CursorKind::Target
-        );
-        assert_eq!(
-            context_cursor(&scene, &hud, &[stuteley], Some(Order::ThrowNet), open, 0),
-            CursorKind::Target
-        );
-        assert_eq!(
-            context_cursor(&scene, &hud, &[tuck], Some(Order::ThrowWasps), open, 0),
-            CursorKind::Target
-        );
+        // Ground-targeting orders (purse, net, wasps): the item's green cursor within range, its red
+        // one out of range (`FUN_004dd410`).
+        let near = |s: &Scene, h: usize, o: Order| {
+            let f = s.feet_of(h);
+            (0..16u8)
+                .map(|d| crate::actions::items::dir_offset(d, 80.0))
+                .map(|q| (f.0 + q.0, f.1 + q.1))
+                .find(|&p| s.can_throw_at(h, o, p).is_ok())
+                .expect("a spot to throw at")
+        };
+        for (h, o) in [(robin, Order::ThrowPurse), (stuteley, Order::ThrowNet), (tuck, Order::ThrowWasps)] {
+            let p = near(&scene, h, o);
+            assert_eq!(context_cursor(&scene, &hud, &[h], Some(o), p, 0), CursorKind::Item(o, true));
+            assert_eq!(context_cursor(&scene, &hud, &[h], Some(o), open, 0), CursorKind::Item(o, false));
+        }
         // Mixed selection picks the hero who owns the armed slot.
         assert_eq!(
-            context_cursor(&scene, &hud, &[john, stuteley], Some(Order::ThrowNet), open, 0),
-            CursorKind::Target
+            context_cursor(&scene, &hud, &[john, stuteley], Some(Order::ThrowNet), near(&scene, stuteley, Order::ThrowNet), 0),
+            CursorKind::Item(Order::ThrowNet, true)
         );
         // Wrong hero or empty selection → Cancel.
         assert_eq!(
@@ -3471,17 +3476,17 @@ mod tests {
         // Nobody eats at full health (order 0x69, `FUN_0047ac90`).
         assert_eq!(
             context_cursor(&scene, &hud, &[tuck], Some(Order::EatMeat), open, 0),
-            CursorKind::Cancel
+            CursorKind::Item(Order::EatMeat, false)
         );
         scene.actions.heroes.get_mut(&tuck).unwrap().health = 50;
-        // Self-targeting orders (meat, whistle, ale) → Interact when executable, Cancel otherwise.
+        // Self-targeting orders (meat, whistle, ale) → the item's green or red cursor.
         assert_eq!(
             context_cursor(&scene, &hud, &[tuck], Some(Order::EatMeat), open, 0),
-            CursorKind::Interact
+            CursorKind::Item(Order::EatMeat, true)
         );
         assert_eq!(
             context_cursor(&scene, &hud, &[tuck], Some(Order::SetAle), open, 0),
-            CursorKind::Interact
+            CursorKind::Item(Order::SetAle, true)
         );
         assert_eq!(
             context_cursor(&scene, &hud, &[john], Some(Order::Whistle), open, 0),
@@ -3492,29 +3497,29 @@ mod tests {
             CursorKind::Cancel
         );
 
-        // Character-targeting non-bow orders (catapult, apple) keep Cancel over open ground.
+        // Character-targeting non-bow orders (catapult, apple) are red over open ground.
         assert_eq!(
             context_cursor(&scene, &hud, &[will], Some(Order::Catapult), open, 0),
-            CursorKind::Cancel
+            CursorKind::Item(Order::Catapult, false)
         );
         assert_eq!(
             context_cursor(&scene, &hud, &[stuteley], Some(Order::ThrowApple), open, 0),
-            CursorKind::Cancel
+            CursorKind::Item(Order::ThrowApple, false)
         );
 
-        // Out of ammo → Cancel even for ground / self orders.
+        // Out of ammo → red even for ground / self orders.
         scene.actions.heroes.get_mut(&tuck).unwrap().ammo = [0, 0, 0];
         assert_eq!(
             context_cursor(&scene, &hud, &[tuck], Some(Order::ThrowWasps), open, 0),
-            CursorKind::Cancel
+            CursorKind::Item(Order::ThrowWasps, false)
         );
         assert_eq!(
             context_cursor(&scene, &hud, &[tuck], Some(Order::SetAle), open, 0),
-            CursorKind::Cancel
+            CursorKind::Item(Order::SetAle, false)
         );
         assert_eq!(
             context_cursor(&scene, &hud, &[tuck], Some(Order::EatMeat), open, 0),
-            CursorKind::Cancel
+            CursorKind::Item(Order::EatMeat, false)
         );
     }
 

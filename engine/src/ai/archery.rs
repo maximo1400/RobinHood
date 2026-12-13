@@ -12,14 +12,24 @@
 //!
 //! A shot comes `(110 − ranged skill) / 2` ticks after the bow is up (`0x42af45`, `0x431d2c`). An
 //! archer draws the sword only when an enemy fights him hand to hand (`EVENT-ENTER-SWORDFIGHT`,
-//! `FUN_0042e450` case 0x17); the empty quiver (code 0x14) is not modelled, NPCs have no ammo count.
+//! `FUN_0042e450` case 0x17).
+//!
+//! **Empty quiver** (code 0x14, `FUN_00433680`): a soldier starts with [`QUIVER`] arrows
+//! (`0x48646a`) and checks his count at every decision. With none left he runs to the nearest
+//! building with a reserve (`(6, 0xdf) FLEEING-RUN-FOR-ARROW-RESERVES`; the sight of enemies does not
+//! stop him), fills the quiver at the door (`0x42c06f`) and searches around where he saw the enemy.
+//! The buildings are those whose record in the mission's `CAVE` chunk ends in a non-zero byte
+//! (`0x4c2078`): H07, S01 and Str03 have some. Without one he flees (code 3), and so every time he
+//! meets an enemy again; hand to hand he still draws the sword.
 
 use super::perception::Y_STRETCH;
 use super::phalanx::{ground, offset};
+use super::main_state::FLEEING;
 use super::{Ai, Role, dist, sub};
 use crate::actions::ids;
 use crate::anim::{AnimTable, dir_from_vector, group_ticks};
 use crate::formats::mission::{ArcheryPath, ArcheryPoint};
+use crate::formats::reader::Reader;
 use crate::nav::Vec2;
 use crate::save::codec::{BinReader, BinWriter};
 use crate::scene::Scene;
@@ -40,6 +50,12 @@ pub const HOLD_LOST_TICKS: u32 = 1000;
 const OTHER_AREA_COST: f32 = 10_000.0;
 /// An enemy fighting the archer within this distance makes him draw the sword **[inf: distance]**.
 const MELEE_MAX: f32 = 70.0;
+/// Arrows a soldier starts with and takes from a reserve (`0x48646a`, `0x42c06f`) [bin]. Merry men on
+/// foot in the forest get 3 (`0x435d6e`) and then run off the map (`(6, 0xe8)`, `FUN_0044d1d0`) [bin];
+/// the engine does not count theirs [eng].
+pub const QUIVER: u16 = 20;
+/// Extra distance to a reserve on another layer (`FUN_00417ed0`: `+300`) [bin].
+const OTHER_LAYER_COST: f32 = 300.0;
 /// An archer this close to a point stands on it [eng].
 const ARRIVED: f32 = 24.0;
 
@@ -62,6 +78,19 @@ pub struct Archery {
     /// Archers that could not walk to their path: they shoot from where they are for the rest of
     /// this fight [eng].
     pub barred: BTreeSet<usize>,
+    /// Arrows left, of the soldiers who have shot.
+    pub quiver: BTreeMap<usize, u16>,
+}
+
+/// Buildings (index among the enterable `FARM` entries, `is_building`) with an arrow reserve: `CAVE` chunk, per building
+/// `u16 n, n × u16 tenant, u8 reserve` (`FUN_004c1f90`) [bin].
+pub fn reserves(cave: &[u8]) -> Vec<usize> {
+    let mut r = Reader::new(cave);
+    let flags = r.list(|r| {
+        r.list(|r| r.u16())?;
+        r.u8()
+    });
+    flags.unwrap_or_default().iter().enumerate().filter(|f| *f.1 != 0).map(|f| f.0).collect()
 }
 
 impl Archery {
@@ -76,6 +105,11 @@ impl Archery {
         });
         let barred: Vec<usize> = self.barred.iter().copied().collect();
         w.vec(&barred, |w, &k| w.usize(k));
+        let quiver: Vec<(usize, u16)> = self.quiver.iter().map(|(&k, &n)| (k, n)).collect();
+        w.vec(&quiver, |w, &(k, n)| {
+            w.usize(k);
+            w.u16(n);
+        });
     }
 
     pub fn restore(r: &mut BinReader<'_>) -> Result<Archery> {
@@ -89,7 +123,8 @@ impl Archery {
             .into_iter()
             .collect();
         let barred = r.vec(|r| r.usize())?.into_iter().collect();
-        Ok(Archery { posts, barred })
+        let quiver = r.vec(|r| Ok((r.usize()?, r.u16()?)))?.into_iter().collect();
+        Ok(Archery { posts, barred, quiver })
     }
 }
 
@@ -340,6 +375,10 @@ impl Ai {
             self.face_point(scene, i, hp);
             return true;
         }
+        if self.archery.quiver.get(&si) == Some(&0) {
+            self.out_of_arrows(scene, i, tick);
+            return true;
+        }
         let covered = self.phalanx.bearer_of.contains_key(&i);
         let danger = !covered && self.archers_fear(i) && Self::archer_in_danger(scene, self.pos(scene, i), h);
         if danger && self.archer_retire(scene, i, hp) {
@@ -378,8 +417,63 @@ impl Ai {
             (n.sub, n.next_act) = (sub::BOW_LOADING, tick + Self::aim_ticks(scene, si) - handling);
         } else if scene.npc_shoot(si, h) {
             self.npcs[i].sub = sub::BOW_SHOOTING;
+            if self.npcs[i].role == Role::Guard {
+                let left = self.archery.quiver.entry(si).or_insert(QUIVER);
+                *left = left.saturating_sub(1);
+            }
         }
         true
+    }
+
+    /// Door point of the nearest building with an arrow reserve (`FUN_00417ed0`) [bin], and its layer.
+    fn arrow_reserve(&self, scene: &Scene, i: usize) -> Option<(Vec2, u16)> {
+        let nav = scene.nav.as_ref()?;
+        let me = self.pos(scene, i);
+        let layer = scene.sprites[self.npcs[i].sprite].motion.as_deref().map_or(0, |m| m.layer);
+        let mut door = 0;
+        let mut best: Option<(f32, Vec2, u16)> = None;
+        let mut building = 0;
+        for x in &scene.level.buildings {
+            let stocked = x.is_building && self.reserves.contains(&building);
+            building += usize::from(x.is_building);
+            for di in door..door + x.doors.len() {
+                let Some(link) = nav.door_links.get(di).copied().flatten().filter(|_| stocked) else { continue };
+                let end = nav.links[link].a;
+                let l = nav.areas[end.area].layer;
+                let d = dist(me, end.pos) + if l == layer { 0.0 } else { OTHER_LAYER_COST };
+                if best.is_none_or(|b| d < b.0) {
+                    best = Some((d, end.pos, l));
+                }
+            }
+            door += x.doors.len();
+        }
+        best.map(|b| (b.1, b.2))
+    }
+
+    /// Decision 0x14: run for arrows, else flee [bin].
+    fn out_of_arrows(&mut self, scene: &mut Scene, i: usize, tick: u64) {
+        self.archery.posts.remove(&self.npcs[i].sprite);
+        self.set(i, FLEEING, sub::RUN_FOR_ARROWS, u64::MAX);
+        let way = self.arrow_reserve(scene, i);
+        if !way.is_some_and(|(p, layer)| self.go_to(scene, i, p, Some(layer), true)) {
+            self.flee(scene, i, tick);
+        }
+    }
+
+    /// `(6, 0xdf)` REACHPOINT: the quiver is full again; he searches around the enemy's last place
+    /// (`FUN_0043a220(pos, 300, 2, 666)`) [bin].
+    pub(super) fn run_for_arrows(&mut self, scene: &mut Scene, i: usize, arrived: bool, tick: u64) {
+        if !arrived {
+            return;
+        }
+        let near = self.arrow_reserve(scene, i).is_some_and(|(p, _)| dist(self.pos(scene, i), p) <= ARRIVED);
+        if !near {
+            self.out_of_arrows(scene, i, tick); // pushed off his way
+            return;
+        }
+        self.archery.quiver.insert(self.npcs[i].sprite, QUIVER);
+        let at = self.npcs[i].last_seen;
+        self.start_seek_search_with_flags(scene, i, at, super::BODY_SEARCH_RADIUS, super::SEEK_FLAG_LOOK_DIRECTED, tick);
     }
 
     /// Per step: forget the path places of archers who left the fight.
@@ -439,6 +533,7 @@ mod tests {
         let mut a = Archery::default();
         a.posts.insert(4, Post { path: 1, point: 3, dir: -1, holding: true });
         a.barred.insert(9);
+        a.quiver.insert(4, 0);
         let mut w = BinWriter::default();
         a.serialize(&mut w);
         let bytes = w.into_bytes();
