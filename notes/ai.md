@@ -1017,9 +1017,9 @@ Substate handlers are in `FUN_00424d50`, whose case label is the substate − 4;
   one who cannot walk his path shoots from where he is for the rest of the fight; the bow is raised and
   lowered around every shot, and that time is taken off the aim time.
 
-- **Empty quiver (round 46) [bin]**: a soldier starts with 20 arrows (`0x48646a`, `+0x4ca`). Without any, decision code
-  0x14 (`FUN_00433680`) sends him to the nearest building with a reserve (`FUN_00417ed0(0, 1)`, +300 for another
-  layer, +500 for another area) in `(6, 0xdf)`; enemies in sight do not stop him. At the door he has 20 again
+- **Empty quiver (round 46, re-checked round 48) [bin]**: a soldier starts with 20 arrows (`0x48646a`, `+0x4ca`). Without any, decision code
+  0x14 (`FUN_00433680`) sends him to the nearest open building with a reserve (`FUN_00417ed0(0, 1)`, skipping closed/soldier-locked doors via `door->vfunc0(1, human)` at `0x417fff`, the building he is already in at `0x417fdb`, and for enemy soldiers any building containing a hero at `0x4181b7..0x418324`; +300 for another
+  layer, +500 for another area) in `(6, 0xdf)`; enemies in sight do not stop him. `FUN_00417ed0` does **not** check pathability and `FUN_00433680` / `0x42cd9e` → `FUN_0044d0b0` does **not** try a second stocked building when the nearest open reserve is unreachable (on `COULDNT-REACHPOINT`, Game.exe returns to duty via `vfunc 0(2)`; the engine flees cleanly instead of looping **[eng]**). At the door he has 20 again
   (`0x42c06f`) and searches around the enemy's last place (`FUN_0043a220(pos, 300, 2, 666)`). Without a reserve: code 3,
   he flees (`FUN_00413240` / `FUN_004132d0`). Reserve = last byte of a building's `CAVE` record (`0x4c2078`), one record per
   enterable `FARM` entry: H07 34; S01 7, 19, 37; Str03 2, 45, 67 [data].
@@ -1035,9 +1035,7 @@ Substate handlers are in `FUN_00424d50`, whose case label is the substate − 4;
 - `LockAI(actor, q)` (`0x576d80` -> `FUN_00418b80`) sets AI `+0x1c4 = 1` and `+0x1c5 = q`; `RecordLockAI` always
   passes `q = 0` (`0x48daac`); unlock = `FUN_00418bc0` **[bin]**.
 - The sight tick does not test the lock. The event entry `FUN_00410620` does, after the script filter: with
-  `+0x1c4` set the event is lost (`q = 0`) or appended to the list at `+0x178` (`q = 1`, except events 3 and 5) **[bin]**;
-  that the list is replayed at the unlock is **[inf]**. The KO flag `+0x1ce` blocks events separately.
-- Engine: `ScriptWatch::{Drop, Queue, React}`. A character busy with a sequence but *not* locked reacts at once and
-  the sequence loses him; one walking under a script reacts on arrival **[eng]**. Only `EVENT-VIEW` is queued
-  (noises are not) **[eng]**. Before this, every script-held NPC was blind, and a knocked-out one kept playing the
+  `+0x1c4` set the event is lost (`q = 0`) or appended to the FIFO list at `+0x178` (`q = 1`, every event except 3 `REACHPOINT` and 5 `DONE`) **[bin]**;
+  the list is drained FIFO on unlock by `FUN_0048a980` (`0x48ad1f..0x48aee5`) **[bin]**. The KO flag `+0x1ce` blocks events separately.
+- Engine: `ScriptWatch::{Drop, Queue, React}` and `Ai::queued_events` (`QueuedEvent::{View, Noise, Apple, Body, LookThere, CombatAlert}`, save v31). A character busy with a sequence but *not* locked (`React`, e.g. `Tac04`'s digging soldiers) reacts at once to sight, hits, noises (footsteps, whistles, purses, cries, script `MakeNoise`), apples, bodies, and comrade calls, and the sequence loses him; one locked with `q = 1` or walking under a script (`Queue`) queues those same events and replays them FIFO on unlock. Before this, every script-held NPC was blind, and a knocked-out one kept playing the
   sequence's gestures standing up (`ScriptRuntime::interrupt` now ends his steps).

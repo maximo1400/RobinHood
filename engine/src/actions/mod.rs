@@ -5190,7 +5190,10 @@ impl Scene {
         match effect {
             Effect::None => {}
             Effect::Punch(t) => {
-                let distance = ground_dist(self.feet_of(h), self.feet_of(t));
+                // `FUN_0047ac90` (`0x47ae8b..0x47aeb6`): 2D map distance `dx² + dy² <= 1600.0`
+                // (`0x5fc6d0(1.0f)`, no isometric Y stretch) [bin].
+                let (hp, tp) = (self.feet_of(h), self.feet_of(t));
+                let distance = (hp.0 - tp.0).hypot(hp.1 - tp.1);
                 if distance > PUNCH_EXEC_REACH && self.npc_state(t) == Some(NpcState::Active) {
                     self.retry_attack(h, t, PUNCH_REACH, ids::PUNCH, Effect::Punch(t));
                     return;

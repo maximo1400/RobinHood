@@ -54,7 +54,9 @@ const MELEE_MAX: f32 = 70.0;
 /// foot in the forest get 3 (`0x435d6e`) and then run off the map (`(6, 0xe8)`, `FUN_0044d1d0`) [bin];
 /// the engine does not count theirs [eng].
 pub const QUIVER: u16 = 20;
-/// Extra distance to a reserve on another layer (`FUN_00417ed0`: `+300`) [bin].
+/// Extra distance to a reserve on another area (`+500`) or layer (`+300`) (`FUN_00417ed0`:
+/// `0x41818b` `add esi, 0x1f4`, `0x4181a2` `add esi, 0x12c`) [bin].
+const OTHER_AREA_RESERVE_COST: f32 = 500.0;
 const OTHER_LAYER_COST: f32 = 300.0;
 /// An archer this close to a point stands on it [eng].
 const ARRIVED: f32 = 24.0;
@@ -431,11 +433,26 @@ impl Ai {
         true
     }
 
-    /// Door point of the nearest building with an arrow reserve (`FUN_00417ed0`) [bin], and its layer.
+    /// Door point of the nearest open building with an arrow reserve (`FUN_00417ed0(0, 1)`) [bin],
+    /// and its layer.
+    ///
+    /// Matches `FUN_00417ed0`: skips doors closed/locked to the soldier (`door->vfunc0(1, human)`
+    /// at `0x417fff`), the building the soldier is already inside (`0x417fdb`), and for enemy
+    /// soldiers any building currently containing a hero (`0x4181b7..0x418324`); scores by
+    /// `dist + 500*(other area) + 300*(other layer)`. Game.exe does **not** check pathability in
+    /// `FUN_00417ed0` and does **not** try a second stocked building when the nearest open reserve
+    /// is unreachable (`FUN_00433680` runs straight to that one door; on `COULDNT-REACHPOINT`,
+    /// `0x42cd9e` → `FUN_0044d0b0` returns to duty via `vfunc 0(2)`, while the engine flees cleanly
+    /// in `out_of_arrows` instead of looping).
     fn arrow_reserve(&self, scene: &Scene, i: usize) -> Option<(Vec2, u16)> {
         let nav = scene.nav.as_ref()?;
+        let si = self.npcs[i].sprite;
         let me = self.pos(scene, i);
-        let layer = scene.sprites[self.npcs[i].sprite].motion.as_deref().map_or(0, |m| m.layer);
+        let (area, layer, here_inside) = scene.sprites[si].motion.as_deref().map_or((None, 0, None), |m| {
+            (m.area, m.layer, m.climb.inside.then_some(m.area).flatten())
+        });
+        let user = crate::scene::door_user(&scene.actions, self, si);
+        let enemy = self.npcs[i].role == Role::Guard;
         let mut door = 0;
         let mut best: Option<(f32, Vec2, u16)> = None;
         let mut building = 0;
@@ -444,9 +461,28 @@ impl Ai {
             building += usize::from(x.is_building);
             for di in door..door + x.doors.len() {
                 let Some(link) = nav.door_links.get(di).copied().flatten().filter(|_| stocked) else { continue };
-                let end = nav.links[link].a;
+                if !nav.is_link_open(link, user) {
+                    continue;
+                }
+                let lk = &nav.links[link];
+                let house = lk.b.area;
+                if here_inside == Some(house) {
+                    continue;
+                }
+                if enemy
+                    && scene.sprites.iter().enumerate().any(|(h, sp)| {
+                        sp.kind == crate::scene::SpriteKind::Hero
+                            && !scene.hero_down(h)
+                            && sp.motion.as_deref().is_some_and(|m| m.climb.inside && m.area == Some(house))
+                    })
+                {
+                    continue;
+                }
+                let end = lk.a;
                 let l = nav.areas[end.area].layer;
-                let d = dist(me, end.pos) + if l == layer { 0.0 } else { OTHER_LAYER_COST };
+                let d = dist(me, end.pos)
+                    + if area == Some(end.area) { 0.0 } else { OTHER_AREA_RESERVE_COST }
+                    + if l == layer { 0.0 } else { OTHER_LAYER_COST };
                 if best.is_none_or(|b| d < b.0) {
                     best = Some((d, end.pos, l));
                 }
@@ -454,6 +490,11 @@ impl Ai {
             door += x.doors.len();
         }
         best.map(|b| (b.1, b.2))
+    }
+
+    #[cfg(test)]
+    pub(super) fn arrow_reserve_for_test(&self, scene: &Scene, i: usize) -> Option<(Vec2, u16)> {
+        self.arrow_reserve(scene, i)
     }
 
     /// Decision 0x14: run for arrows, else flee [bin].

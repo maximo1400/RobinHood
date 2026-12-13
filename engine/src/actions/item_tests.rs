@@ -1285,6 +1285,20 @@ fn bonus_as(s: &mut Scene, kind: u16, value: u16) -> usize {
     0
 }
 
+/// A bonus the mission script has not shown yet cannot be picked up.
+#[test]
+fn hidden_bonus_cannot_be_collected() {
+    let Some(mut s) = scene(false) else { return };
+    let Some(sprite) = s.world.bonuses.bonuses.first().and_then(|b| b.sprite) else { return };
+    let b = bonus_as(&mut s, 0, 5);
+    let robin = hero(&s, "RobinHood");
+    s.actions.heroes.get_mut(&robin).unwrap().ammo = [0; 3];
+    s.sprites[sprite].hidden = false;
+    assert!(s.can_collect_bonus(robin, b));
+    s.sprites[sprite].hidden = true;
+    assert!(!s.can_collect_bonus(robin, b));
+}
+
 /// `FUN_004a78c0` → `FUN_004b2420`: an arrow bundle (bonus kind 0 → item 1) only goes to a hero with
 /// the bow slot and room in it; he takes `min(room, amount)` and the rest stays on the ground
 /// (`FUN_0049fbf0`). Nobody else gets it.

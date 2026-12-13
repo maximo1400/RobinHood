@@ -1004,9 +1004,7 @@ impl ScriptRuntime {
                         }
                     }
                 }
-                if n.tied {
-                    e.tied = true;
-                }
+                e.tied = n.tied;
                 // Properties 2 (life) and 3 (concussion) read the character (`FUN_00571fb0`).
                 e.properties.insert(2, n.health);
                 e.properties.insert(3, i32::from(n.ko_meter));

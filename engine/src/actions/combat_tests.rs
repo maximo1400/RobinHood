@@ -1702,3 +1702,30 @@ fn sword_knock_down_with_ko_over_40_is_dazed_after_getting_up() {
         assert!(floored_in_daze, "cannot act while dazed");
     }
 }
+
+/// `FUN_0047ac90` measures the blow in plain map pixels: a guard 36 px up the screen is hit, though
+/// he is further than the reach on the ground.
+#[test]
+fn punch_reach_is_measured_on_the_map() {
+    let Some(gd) = test_game_data() else { return };
+    let mut s = Scene::load(&gd, MISSION).unwrap();
+    s.ai.enabled = false;
+    let h = hero(&s, "LittleJohn");
+    let v = soldier(&s, 4);
+    place_near(&mut s, h, v, 20.0);
+    s.order_action(h, Order::Punch, v).unwrap();
+    let mut t = 0;
+    let mut seen = vec![vec![]];
+    for _ in 0..100 {
+        run(&mut s, &mut t, 1, &[h], &mut seen);
+        if seen[0].contains(&ids::PUNCH) {
+            break;
+        }
+    }
+    let p = s.feet_of(h);
+    s.sprites[v].motion.as_deref_mut().unwrap().pos = (p.0, p.1 - 36.0);
+    s.sprites[v].pos = s.sprites[v].motion.as_deref().unwrap().feet();
+    assert!(crate::actions::ground_dist(s.feet_of(h), s.feet_of(v)) > crate::actions::PUNCH_EXEC_REACH);
+    run(&mut s, &mut t, 30, &[h], &mut seen);
+    assert!(s.is_down(v), "the blow fell short");
+}

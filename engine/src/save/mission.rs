@@ -38,7 +38,8 @@ pub const SAVE_MAGIC: &[u8; 6] = b"RHSAV\0";
 /// v30: noise heights (`actions::Noise::z`, `Heard::z`, `WorldOp::Noise` area/layer, temp location layer).
 /// v31: who pulls a net away and its slide (`items::NetItem::taker` / `slide`), `Order::Finish`, and the
 /// hero effects `Finish` / `PickUp` (round 48).
-pub const SAVE_VERSION: u16 = 31;
+/// v32: full queued script-held AI event FIFO (`Ai::queued_events` replacing `queued_views`: views, noises, apples, bodies, comrade calls).
+pub const SAVE_VERSION: u16 = 32;
 
 /// Lightweight metadata stored in the uncompressed save header for slot listings.
 #[derive(Debug, Clone, PartialEq, Eq)]
