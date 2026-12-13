@@ -122,6 +122,10 @@ impl Player {
     fn set_anim(host: &mut EngineHost, e: usize, id: i32, mode: AnimMode) {
         let tick = host.tick;
         if let (Some(en), Ok(id)) = (host.world.entities.get_mut(e), u16::try_from(id)) {
+            // Out cold: the body keeps lying whatever the sequence wanted played.
+            if en.ko {
+                return;
+            }
             en.anim = Some(AnimState { id, start: tick, mode });
             en.scripted = true;
             en.moving = None;
@@ -278,7 +282,7 @@ impl Player {
                 let lock = matches!(a, A::LockAI { .. });
                 if let Some(e) = Self::ent(host, actor) {
                     let en = &mut host.world.entities[e];
-                    en.ai_locked = lock;
+                    (en.ai_locked, en.ai_lock_queues) = (lock, false);
                     if !lock {
                         en.release_to_ai();
                     }

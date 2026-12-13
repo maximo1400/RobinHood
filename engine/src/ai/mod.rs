@@ -517,6 +517,24 @@ pub struct Ai {
     script_hold: HashSet<usize>,
     /// NPCs already sent `EVENT-LOSE-CONSCIOUSNESS` for their current knock-out (transient).
     unconscious: HashSet<usize>,
+    /// What script-held NPCs do with what they see ([`ScriptWatch`]); refreshed every tick.
+    script_watch: BTreeMap<usize, ScriptWatch>,
+    /// Hero each held NPC spotted, delivered when the script lets go (AI `+0x178` list).
+    queued_views: BTreeMap<usize, usize>,
+    /// NPCs that must leave their script sequence to react; taken by the script runtime.
+    script_breaks: Vec<usize>,
+}
+
+/// The sight tick (`FUN_00487d00`) also runs for NPCs a script holds; the event entry
+/// `FUN_00410620` then looks at the AI lock `+0x1c4` and its queue flag `+0x1c5` **[bin]**.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ScriptWatch {
+    /// Locked, queue flag clear: the event is lost.
+    Drop,
+    /// Locked with the queue flag: the event waits for the unlock.
+    Queue,
+    /// Busy with a sequence but not locked: he reacts at once, the sequence loses him.
+    React,
 }
 
 impl Default for Ai {
@@ -551,6 +569,9 @@ impl Default for Ai {
             filter: filter::FilterSlot::default(),
             filtered: HashSet::new(),
             script_hold: HashSet::new(),
+            script_watch: BTreeMap::new(),
+            queued_views: BTreeMap::new(),
+            script_breaks: Vec::new(),
             unconscious: HashSet::new(),
         }
     }
@@ -716,6 +737,17 @@ impl Ai {
 
     pub fn set_locked(&mut self, sprite: usize, locked: bool) {
         self.set_lock(sprite, LockOwner::Script, locked);
+    }
+
+    pub fn set_script_watch(&mut self, sprite: usize, watch: Option<ScriptWatch>) {
+        match watch {
+            Some(w) => self.script_watch.insert(sprite, w),
+            None => self.script_watch.remove(&sprite),
+        };
+    }
+
+    pub fn take_script_breaks(&mut self) -> Vec<usize> {
+        std::mem::take(&mut self.script_breaks)
     }
 
     /// Take (`on`) or release `owner`'s hold on this sprite's AI. The AI stays off while any owner
@@ -980,6 +1012,15 @@ impl Ai {
                     let n = &mut self.npcs[i];
                     (n.sub, n.main, n.prog, n.goal, n.tracking, n.head) = (sub::SCRIPT_DRIVEN, DEFAULT, VecDeque::new(), None, false, 0.0);
                 }
+                // Held by a script, he still watches (`ScriptWatch`).
+                if self.perception
+                    && self.npcs[i].role != Role::Friendly
+                    && self.npcs[i].locks == LockOwner::Script as u8
+                    && self.script_watch.contains_key(&si)
+                    && !climb_inside
+                {
+                    self.perceive(scene, i, &heroes, tick);
+                }
                 continue;
             }
             // `SetAIState(npc, 7)` keeps the NPC in SCRIPT-DRIVEN after the script lets go of it;
@@ -987,6 +1028,13 @@ impl Ai {
             let held = self.npcs[i].sub == sub::SCRIPT_DRIVEN && self.script_hold.contains(&si);
             if self.npcs[i].sub == sub::SCRIPT_DRIVEN && !held {
                 self.resume(scene, i);
+            }
+            // What he saw while the script held him.
+            if let Some(h) = self.queued_views.remove(&si)
+                && heroes.contains(&h)
+                && self.npcs[i].main < ATTACKING
+            {
+                self.engage(scene, i, h, tick);
             }
             // Scroll hand-over (`FUN_0048be40` `+0x500 != 0`: elements `0x7f` LockAI + `0x1b`
             // TurnTo + `0x80` UnlockAI): while a hero approaches to take a scroll from this NPC
@@ -1162,7 +1210,7 @@ impl Ai {
                     }
                     return;
                 }
-                if role == Role::Guard && shadow && !was_shadow {
+                if role == Role::Guard && shadow && !was_shadow && !self.npcs[i].locked {
                     self.on_shadow(scene, i, h, hp, tick);
                 }
                 let n = &mut self.npcs[i];
@@ -1182,6 +1230,10 @@ impl Ai {
             n.meter = (n.meter - 1.0).max(0.0);
         }
         // Hearing (guards only, every 3 ticks while not in state 4, `FUN_0048cec0`).
+        // Noises met while a script holds him are not queued [eng].
+        if self.npcs[i].locked {
+            return;
+        }
         if role == Role::Guard && tick.is_multiple_of(3) {
             if self.npcs[i].main >= ATTACKING {
                 self.npcs[i].heard = false;
@@ -1377,9 +1429,20 @@ impl Ai {
 
     /// `EVENT-VIEW` (0) of hero `h` for NPC `i`, through the script filter.
     fn on_view(&mut self, scene: &mut Scene, i: usize, h: usize, tick: u64) {
-        if self.allow(i, Some(h), filter::event::VIEW) {
-            self.engage(scene, i, h, tick);
+        if !self.allow(i, Some(h), filter::event::VIEW) {
+            return;
         }
+        if self.npcs[i].locked {
+            let si = self.npcs[i].sprite;
+            match self.script_watch.get(&si) {
+                None | Some(ScriptWatch::Drop) => return,
+                Some(ScriptWatch::Queue) => {}
+                Some(ScriptWatch::React) => self.script_breaks.push(si),
+            }
+            self.queued_views.insert(si, h);
+            return;
+        }
+        self.engage(scene, i, h, tick);
     }
 
     /// React to hero `h` (seen, or striking this NPC): civilians admire, guards attack.
@@ -2036,6 +2099,37 @@ impl Ai {
         let mut v: Vec<usize> = self.script_hold.iter().copied().collect();
         v.sort_unstable();
         v
+    }
+
+    pub fn serialize_script_watch(&self, w: &mut crate::save::codec::BinWriter) {
+        let watch: Vec<(usize, u8)> = self.script_watch.iter().map(|(&s, &k)| (s, k as u8)).collect();
+        w.vec(&watch, |w, &(s, k)| {
+            w.usize(s);
+            w.u8(k);
+        });
+        let views: Vec<(usize, usize)> = self.queued_views.iter().map(|(&s, &h)| (s, h)).collect();
+        w.vec(&views, |w, &(s, h)| {
+            w.usize(s);
+            w.usize(h);
+        });
+        w.vec(&self.script_breaks, |w, &s| w.usize(s));
+    }
+
+    pub fn restore_script_watch(&mut self, r: &mut crate::save::codec::BinReader<'_>) -> anyhow::Result<()> {
+        let watch = r.vec(|r| {
+            let s = r.usize()?;
+            let k = match r.u8()? {
+                0 => ScriptWatch::Drop,
+                1 => ScriptWatch::Queue,
+                2 => ScriptWatch::React,
+                k => anyhow::bail!("bad script watch {k}"),
+            };
+            Ok((s, k))
+        })?;
+        self.script_watch = watch.into_iter().collect();
+        self.queued_views = r.vec(|r| Ok((r.usize()?, r.usize()?)))?.into_iter().collect();
+        self.script_breaks = r.vec(|r| r.usize())?;
+        Ok(())
     }
 
     pub fn restore_script_hold(&mut self, sprites: Vec<usize>) {

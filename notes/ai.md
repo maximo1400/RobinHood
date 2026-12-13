@@ -983,3 +983,15 @@ Substate handlers are in `FUN_00424d50`, whose case label is the substate − 4;
   the parapet crouch of archers 50 px above the target (`+0x285`, pose 0x1f); the same-building score 0.5;
   the group-call house variant `0x65`; search flag `0x100` (through a door, `FUN_0043afc0`);
   the reaction to being shot at (`FUN_00433f90`, look-there call with 200 px).
+
+## Round 46: NPCs held by a script still watch (playtest, S02 "Officier_jaloux")
+
+- `LockAI(actor, q)` (`0x576d80` -> `FUN_00418b80`) sets AI `+0x1c4 = 1` and `+0x1c5 = q`; `RecordLockAI` always
+  passes `q = 0` (`0x48daac`); unlock = `FUN_00418bc0` **[bin]**.
+- The sight tick does not test the lock. The event entry `FUN_00410620` does, after the script filter: with
+  `+0x1c4` set the event is lost (`q = 0`) or appended to the list at `+0x178` (`q = 1`, except events 3 and 5) **[bin]**;
+  that the list is replayed at the unlock is **[inf]**. The KO flag `+0x1ce` blocks events separately.
+- Engine: `ScriptWatch::{Drop, Queue, React}`. A character busy with a sequence but *not* locked reacts at once and
+  the sequence loses him; one walking under a script reacts on arrival **[eng]**. Only `EVENT-VIEW` is queued
+  (noises are not) **[eng]**. Before this, every script-held NPC was blind, and a knocked-out one kept playing the
+  sequence's gestures standing up (`ScriptRuntime::interrupt` now ends his steps).

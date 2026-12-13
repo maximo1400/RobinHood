@@ -838,7 +838,7 @@ impl EngineHost {
                 Value::ZERO
             }
             134 => {
-                self.with_ent(h(0), "LockAI", |e| e.ai_locked = true);
+                self.with_ent(h(0), "LockAI", |e| (e.ai_locked, e.ai_lock_queues) = (true, b(1)));
                 Value::ZERO
             }
             135 => {
@@ -849,7 +849,7 @@ impl EngineHost {
                 Value::ZERO
             }
             138 => {
-                self.with_ent(h(0), "Freeze", |e| e.ai_locked = b(1));
+                self.with_ent(h(0), "Freeze", |e| (e.ai_locked, e.ai_lock_queues) = (b(1), false));
                 Value::ZERO
             }
             140 => {

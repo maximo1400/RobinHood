@@ -32,7 +32,8 @@ pub const SAVE_MAGIC: &[u8; 6] = b"RHSAV\0";
 /// indices of older saves point elsewhere.
 /// v25: archers on their shooting paths (`ai::archery`); `Npc::noise` dropped.
 /// v26: trajectory of each arrow in flight (`actions::flight::Flight`).
-pub const SAVE_VERSION: u16 = 26;
+/// v27: queue flag of a script's AI lock (`Entity::ai_lock_queues`) and what held NPCs saw (`Ai::queued_views`).
+pub const SAVE_VERSION: u16 = 27;
 
 /// Lightweight metadata stored in the uncompressed save header for slot listings.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -642,6 +643,8 @@ fn write_ai(w: &mut BinWriter, ai: &crate::ai::Ai) {
     ai.archery.serialize(w);
     // v21: NPCs held in SCRIPT-DRIVEN by `SetAIState(npc, 7)`.
     w.vec(&ai.script_hold_entries(), |w, &s| w.usize(s));
+    // v27: what script-held NPCs saw.
+    ai.serialize_script_watch(w);
 }
 
 fn read_ai(r: &mut BinReader<'_>, ai: &mut crate::ai::Ai) -> Result<()> {
@@ -712,6 +715,7 @@ fn read_ai(r: &mut BinReader<'_>, ai: &mut crate::ai::Ai) -> Result<()> {
     ai.phalanx = crate::ai::phalanx::Phalanx::restore(r)?;
     ai.archery = crate::ai::archery::Archery::restore(r)?;
     let script_hold = r.vec(|r| r.usize())?;
+    ai.restore_script_watch(r)?;
     ai.rebuild_sprite_index();
     ai.restore_script_hold(script_hold);
     ai.restore_strike_fatigue(strike_fatigue);
@@ -1414,6 +1418,7 @@ fn write_entity(w: &mut BinWriter, e: &Entity) {
     w.bool(e.ko);
     w.bool(e.tied);
     w.bool(e.ai_locked);
+    w.bool(e.ai_lock_queues);
     w.bool(e.scripted);
     w.opt(e.anim.as_ref(), |w, a| {
         w.u16(a.id);
@@ -1485,6 +1490,7 @@ fn read_entity(r: &mut BinReader<'_>, e: &mut Entity) -> Result<()> {
     e.ko = r.bool()?;
     e.tied = r.bool()?;
     e.ai_locked = r.bool()?;
+    e.ai_lock_queues = r.bool()?;
     e.scripted = r.bool()?;
     e.anim = r.opt(|r| {
         Ok(AnimState {

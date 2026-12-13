@@ -977,15 +977,22 @@ impl ScriptRuntime {
                 e.money = e.money.saturating_add(delta).max(0);
             }
         }
-        for e in &mut self.host.world.entities {
+        let mut felled = Vec::new();
+        for (ei, e) in self.host.world.entities.iter_mut().enumerate() {
             let Some(s) = e.sprite else { continue };
             if let Some(n) = scene.actions.npcs.get(&s) {
                 match n.state {
                     crate::actions::NpcState::Dead => {
+                        if !e.dead && !e.ko {
+                            felled.push(ei);
+                        }
                         e.dead = true;
                         e.ko = false;
                     }
                     crate::actions::NpcState::KnockedOut { .. } => {
+                        if !e.ko {
+                            felled.push(ei);
+                        }
                         e.ko = true;
                     }
                     crate::actions::NpcState::Active => {}
@@ -1012,6 +1019,11 @@ impl ScriptRuntime {
                 // Keep PC arrow count synced to script property 0 (`0x571ff4`).
                 e.properties.insert(0, h.arrows() as i32);
             }
+        }
+        // A blow replaces whatever the script had the character doing: without this the body stood
+        // up again for the rest of the sequence (S02's officer 109 and his waypoint gestures).
+        for ei in felled {
+            self.interrupt(ei);
         }
         let mut actions_to_sync = Vec::new();
         for (ei, e) in self.host.world.entities.iter_mut().enumerate() {
@@ -1179,10 +1191,25 @@ impl ScriptRuntime {
 
     fn sync_ai(&mut self, scene: &mut Scene) {
         self.sync_filtered(scene);
+        for s in scene.ai.take_script_breaks() {
+            if let Some(e) = self.host.world.entities.iter().position(|e| e.sprite == Some(s) && !e.ai_locked) {
+                self.interrupt(e);
+            }
+        }
         for e in &self.host.world.entities {
             if let Some(s) = e.sprite {
-                let held = e.ai_locked || e.scripted || e.moving.is_some() || !e.present() || e.dead || e.ko || e.tied;
+                let able = e.present() && !e.dead && !e.ko && !e.tied;
+                let held = e.ai_locked || e.scripted || e.moving.is_some() || !able;
                 scene.ai.set_locked(s, held);
+                let watch = match (held && able, e.ai_locked) {
+                    (false, _) => None,
+                    (true, true) if e.ai_lock_queues => Some(crate::ai::ScriptWatch::Queue),
+                    (true, true) => Some(crate::ai::ScriptWatch::Drop),
+                    // Walking in under a script: he reacts on arrival [eng: he may still be off the map].
+                    (true, false) if e.moving.is_some() => Some(crate::ai::ScriptWatch::Queue),
+                    (true, false) => Some(crate::ai::ScriptWatch::React),
+                };
+                scene.ai.set_script_watch(s, watch);
                 scene.ai.set_invisible(s, e.invisible);
                 if let Some(p) = e.path.map(usize::from).filter(|&p| scene.ai.patrol_path(s) != Some(p)) {
                     let mut ai = std::mem::take(&mut scene.ai);
@@ -1373,10 +1400,16 @@ impl ScriptRuntime {
     /// not undone by a delegated move's arrival or a later "return to duty" step.
     pub fn player_ordered(&mut self, sprite: usize) {
         let Some(e) = self.host.world.entities.iter().position(|en| en.sprite == Some(sprite)) else { return };
-        self.player.drop_actor(&self.host, e);
         if let Some(sp) = self.host.spars.remove(&e) {
             end_spar_opponent(&mut self.host, sp.opponent);
         }
+        self.interrupt(e);
+    }
+
+    /// Entity `e` stops what the sequences had it doing: its steps still to come are dropped and
+    /// its scripted move / anim end where it stands.
+    fn interrupt(&mut self, e: usize) {
+        self.player.drop_actor(&self.host, e);
         let en = &mut self.host.world.entities[e];
         en.moving = None;
         en.anim = None;

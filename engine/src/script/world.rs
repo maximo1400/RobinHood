@@ -114,6 +114,9 @@ pub struct Entity {
     pub ko: bool,
     pub tied: bool,
     pub ai_locked: bool,
+    /// `LockAI`'s second argument (AI `+0x1c5`): events met while locked are kept for the unlock
+    /// (`FUN_00410620`) instead of dropped. `RecordLockAI` pushes 0 (`0x48daac`) [bin].
+    pub ai_lock_queues: bool,
     /// Script took over position/animation (patrol stand-in stops).
     pub scripted: bool,
     pub anim: Option<AnimState>,
@@ -207,6 +210,7 @@ impl Entity {
             ko: false,
             tied: false,
             ai_locked: false,
+            ai_lock_queues: false,
             scripted: false,
             anim: None,
             path: None,

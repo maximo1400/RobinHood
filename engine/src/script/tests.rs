@@ -2652,3 +2652,43 @@ fn sherwood_trainer_spars_with_an_idle_pc_in_the_training_zone() {
     assert!(!trainer_strikes.is_empty(), "the trainer strikes back");
     assert!(rt.errors.is_empty(), "{:?}", rt.errors);
 }
+/// S02 (Leicester) "Officier_jaloux" (actor 109): his waypoints lock his AI (`LockAI` / `RecordLockAI`) for a
+/// few seconds of gestures. Playtest: a hero next to him was never seen, and a punch left him
+/// standing because the gestures went on over the knock-out.
+#[test]
+fn s02_scripted_officer_sees_and_falls() {
+    let Some(gd) = test_game_data() else { return };
+    let at = 1000u64; // in the middle of a locked gesture
+    for punch in [false, true] {
+        let (mut scene, mut rt) = runtime(&gd, "S02_Lei_MP");
+        rt.popup_auto_close = Some(5);
+        rt.start(&scene);
+        rt.apply(&mut scene);
+        run_ticks(&mut scene, &mut rt, 1..at);
+        let g = rt.host.world.entities[109].sprite.unwrap();
+        assert!(rt.host.world.entities[109].ai_locked);
+        let h = *scene.heroes().iter().find(|&&x| scene.can_order(x, crate::actions::Order::Punch, g).is_ok()).unwrap();
+        let (gp, area, layer) = {
+            let m = scene.sprites[g].motion.as_deref().unwrap();
+            (m.pos, m.area, m.layer)
+        };
+        let m = scene.sprites[h].motion.as_deref_mut().unwrap();
+        (m.pos, m.area, m.layer) = ((gp.0 - 5.0, gp.1 + 20.0), area, layer);
+        (m.path, m.next) = (Vec::new(), 0);
+        if punch {
+            scene.order_action(h, crate::actions::Order::Punch, g).unwrap();
+            run_ticks(&mut scene, &mut rt, at..at + 60);
+            assert!(scene.is_down(g), "knocked out");
+            let lying = scene.sprites[g].anim;
+            for t in at + 60..at + 260 {
+                run_ticks(&mut scene, &mut rt, t..t + 1);
+                assert_eq!(scene.sprites[g].anim, lying, "tick {t}: the body plays a script gesture");
+            }
+        } else {
+            // One locked gesture lasts about 100 ticks; he reacts when it ends at the latest.
+            run_ticks(&mut scene, &mut rt, at..at + 220);
+            let n = scene.ai.npcs.iter().find(|n| n.sprite == g).unwrap();
+            assert!(n.main >= crate::ai::main_state::ATTACKING && n.target.is_some(), "main {} target {:?}", n.main, n.target);
+        }
+    }
+}
