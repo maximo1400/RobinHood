@@ -590,25 +590,43 @@ fn carry_and_drop_a_body() {
     }
 }
 
+/// Little John knocks him out, Tuck (skill 27) ties him: element 0x72 → order 240 (`0x495cfa`), the
+/// body lies tied (219) from the key frame on (`0x49a6a6`) [bin].
 #[test]
 fn tied_soldier_stays_down() {
     let Some((mut s, mut t)) = scene() else {
         return;
     };
-    let h = hero(&s, "LittleJohn");
+    let john = hero(&s, "LittleJohn");
+    let h = hero(&s, "Friar Tuck");
     let v = soldier(&s, 1);
-    place_near(&mut s, h, v, 20.0);
-    s.order_action(h, Order::Punch, v).unwrap();
+    place_near(&mut s, john, v, 20.0);
+    s.order_action(john, Order::Punch, v).unwrap();
     let mut seen = vec![vec![], vec![]];
     run(&mut s, &mut t, 40, &[h, v], &mut seen);
+    s.actions.npcs.get_mut(&v).unwrap().money = 0;
+    assert_eq!(s.can_order(john, Order::Tie, v), Err("cannot tie"), "no skill 27");
+    place_near(&mut s, h, v, 60.0);
+    // The plain click offers it, with or without the modifier.
+    assert_eq!(s.npc_context_order(h, v, false), Ok(Order::Tie));
     assert_eq!(s.order_context(h, v, true), Ok(Order::Tie));
-    run(&mut s, &mut t, 60, &[h, v], &mut seen);
+    // 43 ticks, key frame at 33 [data].
+    let mut started = None;
+    for _ in 0..200 {
+        run(&mut s, &mut t, 1, &[h, v], &mut seen);
+        if started.is_none() && s.sprites[h].anim == ids::TIE_UP {
+            started = Some(t);
+            assert!(ground_dist(s.feet_of(h), s.feet_of(v)) < 30.0, "hands over the body");
+        }
+        if s.actions.npcs[&v].tied {
+            break;
+        }
+    }
+    let d = t - started.expect("order 240");
+    assert!((32..=34).contains(&d), "tied {d} ticks into order 240");
     assert!(s.actions.npcs[&v].tied);
-    assert!(
-        contains_seq(&seen[0], &[ids::PUNCH, ids::TAKE_BODY, ids::LEAVE_BODY]),
-        "{:?}",
-        seen[0]
-    );
+    assert_eq!(s.sprites[v].anim, ids::TIED_LIE);
+    assert!(!seen[0].contains(&ids::TAKE_BODY), "{:?}", seen[0]);
     // A tied body never wakes: put the meter on the wake edge.
     {
         let n = s.actions.npcs.get_mut(&v).unwrap();
@@ -624,6 +642,58 @@ fn tied_soldier_stays_down() {
             .iter()
             .any(|e| matches!(e, ActionEvent::Tied { target, .. } if *target == v))
     );
+}
+
+/// A soldier who comes round while being tied is not tied (check `0x49cf79` at the key frame), and a
+/// boss in full armour can be tied (only the finishing blow 0x45 excludes him, `0x48c1ae`) [bin].
+#[test]
+fn tie_needs_a_body_out_cold() {
+    let Some((mut s, mut t)) = scene() else {
+        return;
+    };
+    let h = hero(&s, "Stuteley");
+    let v = soldier(&s, 1);
+    place_near(&mut s, h, v, 20.0);
+    let n = s.actions.npcs.get_mut(&v).unwrap();
+    n.armoured = true;
+    n.ko_meter = 300;
+    n.state = NpcState::KnockedOut { until: u64::MAX };
+    s.order_action(h, Order::Tie, v).unwrap();
+    let mut seen = vec![vec![], vec![]];
+    while s.sprites[h].anim != ids::TIE_UP {
+        run(&mut s, &mut t, 1, &[h, v], &mut seen);
+        assert!(t < 100, "{:?}", seen[0]);
+    }
+    s.wake_character(v, h);
+    run(&mut s, &mut t, 120, &[h, v], &mut seen);
+    assert!(!s.actions.npcs[&v].tied);
+    assert!(seen[1].contains(&ids::GET_UP), "{:?}", seen[1]);
+}
+
+/// Element 0xa1 (`FUN_00464630`) after waking a teammate or healing him: the idle of the lying posture
+/// with the KO flag cleared is the get-up 49 (`0x47245c`, `0x4724e7`); a healed hero on his feet plays
+/// nothing (0x16 / 0x17 are barks, vfunc `+0x104` = `0x49bfd0`) [bin].
+#[test]
+fn healed_or_woken_hero_only_gets_up() {
+    for ko in [true, false] {
+        let Some((mut s, mut t)) = scene() else {
+            return;
+        };
+        let by = hero(&s, "LittleJohn");
+        let r = hero(&s, "RobinHood");
+        let x = s.actions.heroes.get_mut(&r).unwrap();
+        x.health = 20;
+        if ko {
+            x.ko_meter = 300;
+            x.state = Some(NpcState::KnockedOut { until: u64::MAX });
+        }
+        let mut seen = vec![vec![]];
+        s.heal(by, r);
+        run(&mut s, &mut t, 60, &[r], &mut seen);
+        assert_eq!(s.actions.heroes[&r].health, 95);
+        assert!(!s.hero_down(r));
+        assert_eq!(seen[0].contains(&ids::GET_UP), ko, "{:?}", seen[0]);
+    }
 }
 
 #[test]

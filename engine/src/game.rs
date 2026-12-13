@@ -4335,16 +4335,28 @@ mod tests {
         }
         let gp = pick_pt(&scene, guard);
         assert_eq!(pick_npc(&scene, gp, 0), Some(guard));
-        assert_eq!(scene.can_order(robin, Order::Tie, guard), Ok(()));
+        // Robin lacks skill 27 (Tuck, Stuteley, MerryManA: `0x48c243` [bin]): his cursor refuses.
+        assert_eq!(scene.can_order(robin, Order::Tie, guard), Err("cannot tie"));
         assert_eq!(
             context_cursor_with_modifier(&scene, &hud, &[robin], None, gp, 0, true),
+            CursorKind::Cancel
+        );
+        let tier = *scene
+            .actions
+            .heroes
+            .keys()
+            .find(|&&h| scene.hero_has_skill(h, crate::actions::SKILL_TIE))
+            .expect("a hero with skill 27 in Emb01");
+        assert_eq!(scene.can_order(tier, Order::Tie, guard), Ok(()));
+        assert_eq!(
+            context_cursor_with_modifier(&scene, &hud, &[tier], None, gp, 0, true),
             CursorKind::Interact
         );
         // Once tied: Shift+Tie fails -> Cancel. Robin cannot carry (only Little John /
         // MerryManC may take a body [bin]).
         scene.actions.npcs.get_mut(&guard).unwrap().tied = true;
         assert_eq!(scene.can_order(robin, Order::Carry, guard), Err("cannot carry"));
-        assert_eq!(scene.can_order(robin, Order::Tie, guard), Err("already tied"));
+        assert_eq!(scene.can_order(tier, Order::Tie, guard), Err("already tied"));
         assert_eq!(
             context_cursor_with_modifier(&scene, &hud, &[robin], None, gp, 0, true),
             CursorKind::Cancel

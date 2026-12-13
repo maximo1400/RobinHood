@@ -336,9 +336,69 @@ fn net_catches_a_guard_until_freed() {
     }
     assert_eq!(s.net_of(v), None, "freed");
     assert!(!s.ai.is_locked(v));
-    run(&mut s, &mut t, 100, &[st, v], &mut seen);
-    assert!(s.sprites[net].hidden, "the torn net is cleared");
+    // Order 169: pulled away with 223, gone 8 ticks later (`0x4784f6`) [bin].
+    assert_eq!(s.sprites[net].anim, items::NET_TAKEN);
+    run(&mut s, &mut t, items::NET_TAKEN_TICKS - 2, &[st, v], &mut seen);
+    assert!(!s.sprites[net].hidden);
+    run(&mut s, &mut t, 3, &[st, v], &mut seen);
+    assert!(s.sprites[net].hidden, "the net is gone");
     assert!(s.actions.items.nets.is_empty());
+}
+
+/// An empty net lies where it fell (anim 195; update `0x4b0a90` never ends it) and only the owner of item
+/// 17 takes it back for one charge (`0x4b14a0`, `0x47854c`); a torn one lies with 225 [bin].
+#[test]
+fn empty_and_torn_nets_stay_until_taken_back() {
+    for torn in [false, true] {
+        let Some(mut s) = scene(false) else { return };
+        let st = hero(&s, "Stuteley");
+        let robin = hero(&s, "RobinHood");
+        let v = soldier(&s, 0);
+        place_near(&mut s, st, v, 150.0);
+        let at = s.feet_of(v);
+        if torn {
+            s.actions.npcs.get_mut(&v).unwrap().armoured = true;
+        } else {
+            s.sprites[v].hidden = true;
+        }
+        s.order_at(st, Order::ThrowNet, at).unwrap();
+        let (mut t, mut seen) = (1, vec![vec![]]);
+        run_item(&mut s, &mut t, st, &[st], &mut seen);
+        assert_eq!(s.actions.heroes[&st].item_count(ITEM_NET), 5);
+        let net = s.actions.items.nets[0].sprite;
+        run(&mut s, &mut t, 1500, &[st], &mut seen);
+        assert!(!s.sprites[net].hidden, "still there after a minute");
+        assert_eq!(s.sprites[net].anim, if torn { items::NET_TORN_LIE } else { items::PROP_STAND });
+        let b = s.world.bonuses.bonuses.iter().find(|b| b.sprite == Some(net) && !b.collected).unwrap().index;
+        assert!(!s.can_collect_bonus(robin, b), "no net slot");
+        s.sprites[v].hidden = true;
+        assert!(s.order_collect_bonus(st, b));
+        for _ in 0..400 {
+            run(&mut s, &mut t, 1, &[st], &mut seen);
+        }
+        assert_eq!(s.actions.heroes[&st].item_count(ITEM_NET), 6);
+        assert!(s.actions.items.nets.is_empty() && s.sprites[net].hidden);
+    }
+}
+
+/// An ale nobody drinks stays; Tuck can take it back (`0x4b26a0`, `FUN_004b2420`), after which no soldier
+/// sees it any more [bin].
+#[test]
+fn ale_stays_until_taken_back() {
+    let Some(mut s) = scene(false) else { return };
+    let tuck = hero(&s, "Friar Tuck");
+    s.order_action(tuck, Order::SetAle, tuck).unwrap();
+    let (mut t, mut seen) = (1, vec![vec![]]);
+    run_item(&mut s, &mut t, tuck, &[tuck], &mut seen);
+    run(&mut s, &mut t, 1500, &[tuck], &mut seen);
+    let ale = s.actions.items.ales[0].sprite;
+    assert!(!s.sprites[ale].hidden && s.item_present(ale));
+    assert_eq!(s.actions.heroes[&tuck].item_count(ITEM_ALE), 5);
+    let b = s.world.bonuses.bonuses.iter().find(|b| b.sprite == Some(ale) && !b.collected).unwrap().index;
+    assert!(s.order_collect_bonus(tuck, b));
+    run(&mut s, &mut t, 60, &[tuck], &mut seen);
+    assert_eq!(s.actions.heroes[&tuck].item_count(ITEM_ALE), 6);
+    assert!(!s.item_present(ale) && s.sprites[ale].hidden);
 }
 
 /// Tuck's wasps' nest (order 243, `FUN_0049f210`): 20 wasps take off and sting the guard by it
@@ -367,6 +427,11 @@ fn wasps_sting_a_guard() {
     assert!(seen[1].contains(&ids::STUNG), "guard anims {:?}", seen[1]);
     assert_eq!(s.actions.npcs[&v].health, health, "stings do no damage");
     assert!(s.actions.items.wasps.len() < items::WASP_COUNT, "a stinging wasp dies");
+    // The nest outlives its wasps (`0x4be1a0`) [bin].
+    let nest = s.actions.items.nests[0].sprite;
+    s.actions.items.wasps.clear();
+    run(&mut s, &mut t, 50, &[tuck, v], &mut seen);
+    assert!(!s.sprites[nest].hidden && s.actions.items.nests.len() == 1);
 }
 
 /// Tuck sets down an ale (order 241, case 0x31): one ale used, the ale object placed; a guard with the

@@ -19,8 +19,12 @@ pub const NET_WRIGGLE_NOISE: f32 = 200.0;
 pub const WRIGGLE_ODDS: u32 = 31;
 /// Ticks a comrade spends taking the net off (`SEEKING-TAKING-NET` timer 0x1e) [bin].
 pub const NET_FREE_TICKS: u64 = 30;
-/// An empty net lies this long before it is cleared **[inf]**.
-pub const NET_EMPTY_TICKS: u64 = 100;
+/// Ticks a net taken off its victims stays drawn (anim 223) before it is gone: the countdown
+/// `+0x14c` = 8 of order 169 (`0x4784f6`, `0x478541`) [bin].
+pub const NET_TAKEN_TICKS: u64 = 8;
+/// `ZORG` bonus kinds of a net and an ale that lie on the map and can be picked up again.
+const NET_BONUS: u16 = 6;
+const ALE_BONUS: u16 = 3;
 
 /// Wasps spawned by a landing nest (`FUN_004be0e0`: 20 × `FUN_004bc540`) [bin].
 pub const WASP_COUNT: usize = 20;
@@ -80,6 +84,10 @@ pub const PROP_LYING: u16 = 197;
 pub const NET_FALL: u16 = 221;
 pub const NET_HOLD: u16 = 222;
 pub const NET_TORN: u16 = 224;
+/// Being taken off the victims (order 169, `0x478487`) [bin].
+pub const NET_TAKEN: u16 = 223;
+/// Torn net on the ground, after 224 (update `0x4b0d98`) [bin].
+pub const NET_TORN_LIE: u16 = 225;
 /// `ACCESSORIES_WaspSting` anim 190: one wasp.
 pub const WASP_ANIM: u16 = 190;
 
@@ -194,7 +202,7 @@ pub struct NetItem {
     pub victims: Vec<usize>,
     /// Landing tick.
     pub since: u64,
-    /// Cleared (hidden) at this tick: empty, torn or freed.
+    /// Cleared (hidden) at this tick: taken off its victims. Empty and torn nets stay.
     pub gone_at: Option<u64>,
 }
 
@@ -280,6 +288,22 @@ pub fn attach(scene: &mut Scene, gd: &GameData, a: &mut Actions) {
     }
     if want.iter().all(|&n| n == 0) {
         return;
+    }
+    // Nets, ales and empty nests stay on the map, so charges found during the mission need their own
+    // sprites [eng].
+    for b in &scene.world.bonuses.bonuses {
+        if let Some(crate::world::BonusEffect::AddItem { item_id, amount }) = crate::world::bonus_effect(b.kind, b.value) {
+            let p = match item_id {
+                ITEM_NET => Prop::Net,
+                ITEM_ALE => Prop::Ale,
+                ITEM_WASPS => Prop::Nest,
+                _ => continue,
+            };
+            let n = &mut want[p.tag() as usize];
+            if *n > 0 {
+                *n += usize::from(amount);
+            }
+        }
     }
     let Some(template) = scene
         .sprites
@@ -527,11 +551,10 @@ impl Scene {
         let broken = broken_by_npc || broken_by_hero;
         if broken {
             victims.clear();
-            let len = if sprite != usize::MAX {
-                self.show_prop(sprite, NET_TORN, 0, pos, 0.0, true)
-            } else {
-                0
-            };
+            if sprite != usize::MAX {
+                self.show_prop(sprite, NET_TORN, 0, pos, 0.0, true);
+            }
+            self.net_lies(sprite, pos);
             self.actions.push(ActionEvent::MissileLanded {
                 tick: now,
                 kind: Missile::Net,
@@ -543,24 +566,21 @@ impl Scene {
                 pos,
                 victims,
                 since: now,
-                gone_at: Some(now + len.max(1)),
+                gone_at: None,
             });
             return;
         }
         for &v in &victims {
             self.catch_in_net(v, sprite);
         }
-        let gone_at = if victims.is_empty() {
+        if victims.is_empty() {
             if sprite != usize::MAX {
                 self.show_prop(sprite, PROP_STAND, 0, pos, 0.0, true);
             }
-            Some(now + NET_EMPTY_TICKS)
-        } else {
-            if sprite != usize::MAX {
-                self.show_prop(sprite, NET_FALL, 0, pos, 0.0, true);
-            }
-            None
-        };
+            self.net_lies(sprite, pos);
+        } else if sprite != usize::MAX {
+            self.show_prop(sprite, NET_FALL, 0, pos, 0.0, true);
+        }
         self.actions.push(ActionEvent::MissileLanded {
             tick: now,
             kind: Missile::Net,
@@ -572,8 +592,25 @@ impl Scene {
             pos,
             victims,
             since: now,
-            gone_at,
+            gone_at: None,
         });
+    }
+
+    /// An empty or torn net stays on the ground: its update `0x4b0a90` never ends it [bin]. Who has item
+    /// 17 (Stuteley) can take it back (cursor `0x4b14a0`, order 169 → `+0xe8(0x11, 1)` at `0x47854c`)
+    /// [bin]. A net that still holds somebody cannot be clicked in the engine [eng].
+    fn net_lies(&mut self, sprite: usize, pos: (f32, f32)) {
+        if sprite != usize::MAX {
+            self.world.bonuses.spawn_item_drop(NET_BONUS, sprite, pos);
+        }
+    }
+
+    /// Hero took the net or ale `sprite` back from the ground: its prop is free again.
+    fn lying_item_taken(&mut self, sprite: usize) {
+        self.actions.items.nets.retain(|n| n.sprite != sprite);
+        self.actions.items.ales.retain(|a| a.sprite != sprite);
+        self.actions.items.coins.retain(|c| c.sprite != sprite);
+        self.release_prop(sprite);
     }
 
     fn catch_in_net(&mut self, v: usize, net: usize) {
@@ -628,10 +665,10 @@ impl Scene {
 
     /// A comrade takes the net off (`SEEKING-TAKING-NET`, then `EVENT-NET-AWAY` 0x1e to the victims)
     /// [bin]: every victim stands, looks around (`WONDERING-WATCHING`) and resumes **[inf]**. The net
-    /// lies torn (anim 224) and is then cleared.
+    /// is pulled away (anim 223) and gone 8 ticks later (order 169, `0x478487..0x478541`) [bin].
     pub(crate) fn free_net(&mut self, net: usize) {
         let now = self.actions.now;
-        let Some(k) = self.actions.items.nets.iter().position(|x| x.sprite == net && x.gone_at.is_none())
+        let Some(k) = self.actions.items.nets.iter().position(|x| x.sprite == net && !x.victims.is_empty() && x.gone_at.is_none())
         else {
             return;
         };
@@ -640,12 +677,10 @@ impl Scene {
             self.release_from_net(v, now);
         }
         let pos = self.actions.items.nets[k].pos;
-        let len = if net != usize::MAX {
-            self.show_prop(net, NET_TORN, 0, pos, 0.0, true)
-        } else {
-            0
-        };
-        self.actions.items.nets[k].gone_at = Some(now + len.max(1));
+        if net != usize::MAX {
+            self.show_prop(net, NET_TAKEN, 0, pos, 0.0, true);
+        }
+        self.actions.items.nets[k].gone_at = Some(now + NET_TAKEN_TICKS);
     }
 
     fn release_from_net(&mut self, v: usize, now: u64) {
@@ -815,6 +850,16 @@ impl Scene {
                 }
                 continue;
             }
+            if net.victims.is_empty() {
+                // Empty (195) or torn: 224 once, then 225 [bin].
+                if let Some(s) = self.sprites.get(net.sprite)
+                    && s.anim == NET_TORN
+                    && tick.saturating_sub(s.anim_start) >= anim::group_ticks(s.group())
+                {
+                    self.show_prop(net.sprite, NET_TORN_LIE, 0, net.pos, 0.0, true);
+                }
+                continue;
+            }
             let mut victims = net.victims.clone();
             victims.retain(|v| {
                 self.sprites.get(*v).is_some()
@@ -843,14 +888,12 @@ impl Scene {
                 self.ai.forget_known(*v);
             }
             if victims.is_empty() {
-                let len = if net.sprite != usize::MAX {
-                    self.show_prop(net.sprite, PROP_STAND, 0, net.pos, 0.0, true)
-                } else {
-                    0
-                };
-                let x = &mut self.actions.items.nets[k];
-                x.victims.clear();
-                x.gone_at = Some(tick + NET_EMPTY_TICKS.max(len));
+                // `0x4b0d22`: no victim left → 195 [bin].
+                if net.sprite != usize::MAX {
+                    self.show_prop(net.sprite, PROP_STAND, 0, net.pos, 0.0, true);
+                }
+                self.actions.items.nets[k].victims.clear();
+                self.net_lies(net.sprite, net.pos);
                 continue;
             }
             self.actions.items.nets[k].victims = victims.clone();
@@ -889,20 +932,7 @@ impl Scene {
             .items
             .nets
             .retain(|n| n.gone_at.is_none_or(|at| tick < at));
-        // A nest with no wasps left is cleared **[inf]**.
-        let wasps: Vec<(f32, f32, f32)> = self.actions.items.wasps.iter().map(|w| w.nest).collect();
-        let gone: Vec<usize> = self
-            .actions
-            .items
-            .nests
-            .iter()
-            .filter(|n| !wasps.contains(&n.pos))
-            .map(|n| n.sprite)
-            .collect();
-        for s in gone {
-            self.release_prop(s);
-        }
-        self.actions.items.nests.retain(|n| wasps.contains(&n.pos));
+        // A nest stays after its last wasp: `0x4be1a0` only stops its sound (count `+0x15c` = 0) [bin].
         let n_sprites = self.sprites.len();
         self.actions.items.ales.retain(|p| p.sprite < n_sprites);
         self.actions.items.coins.retain(|p| p.sprite < n_sprites);
@@ -1062,6 +1092,9 @@ impl Scene {
         };
         self.show_prop(sprite, PROP_STAND, 0, pos, 0.0, true);
         self.actions.items.ales.push(Placed { sprite, pos, beggar_ignored: false });
+        // It stays until a soldier drinks it (update `0x4a6060`) or a hero with the ale slot and room
+        // takes it back (`0x4b26a0`, `FUN_004b2420`) [bin].
+        self.world.bonuses.spawn_item_drop(ALE_BONUS, sprite, pos);
     }
 
     /// Placed ales and coins (with their sprite and spot) that soldiers can notice.
@@ -1123,6 +1156,7 @@ impl Scene {
             return;
         };
         self.actions.items.ales.remove(k);
+        self.world.bonuses.remove_coin_drop(ale);
         self.release_prop(ale);
         if let Some(n) = self.actions.npcs.get_mut(&i) {
             let add = n.ale_drunk.min(100) as u8;
@@ -1314,6 +1348,7 @@ impl Scene {
             return false;
         }
         let b = &self.world.bonuses.bonuses[bonus];
+        let drop_sprite = self.world.bonuses.is_dynamic(bonus).then_some(b.sprite).flatten();
         match crate::world::bonus_effect(b.kind, b.value) {
             Some(crate::world::BonusEffect::AddItem { item_id, amount }) => {
                 let Some((slot, room)) = self.bonus_slot_room(h, item_id) else { return false };
@@ -1324,6 +1359,9 @@ impl Scene {
                     self.world.bonuses.leave_rest(bonus, amount - taken);
                 } else {
                     self.world.bonuses.collect_applied(h, bonus, &mut self.sprites);
+                    if let Some(sp) = drop_sprite {
+                        self.lying_item_taken(sp);
+                    }
                 }
             }
             Some(crate::world::BonusEffect::Clover) => {
@@ -1331,17 +1369,10 @@ impl Scene {
                 self.world.bonuses.collect_applied(h, bonus, &mut self.sprites);
             }
             _ => {
-                let coin_sprite = self
-                    .world
-                    .bonuses
-                    .is_dynamic(bonus)
-                    .then(|| self.world.bonuses.bonuses[bonus].sprite)
-                    .flatten();
                 if self.world.bonuses.collect_now(h, bonus, &mut self.sprites).is_some()
-                    && let Some(sp) = coin_sprite
+                    && let Some(sp) = drop_sprite
                 {
-                    self.actions.items.coins.retain(|c| c.sprite != sp);
-                    self.release_prop(sp);
+                    self.lying_item_taken(sp);
                 }
             }
         }

@@ -488,11 +488,20 @@ impl BonusSystem {
     /// Register a dropped coin sprite (thrown purse or beggar alms, `Game.exe` `Coin` `+0xb0 == 8`,
     /// PC pickup `0x497a07`: `+10` money) as a collectible bonus pickup [bin].
     pub fn spawn_coin_drop(&mut self, sprite: usize, pos: (f32, f32), value: u16) -> usize {
+        self.spawn_drop(COIN_BONUS_KIND, value, sprite, pos)
+    }
+
+    /// Register a net or ale lying on the map as a pickup of one charge (bonus kind `kind`) [bin].
+    pub fn spawn_item_drop(&mut self, kind: u16, sprite: usize, pos: (f32, f32)) -> usize {
+        self.spawn_drop(kind, 1, sprite, pos)
+    }
+
+    fn spawn_drop(&mut self, kind: u16, value: u16, sprite: usize, pos: (f32, f32)) -> usize {
         self.remove_coin_drop(sprite);
         let index = self.bonuses.len();
         self.bonuses.push(BonusItem {
             index,
-            kind: COIN_BONUS_KIND,
+            kind,
             value,
             x: pos.0.round().clamp(0.0, u16::MAX as f32) as u16,
             y: pos.1.round().clamp(0.0, u16::MAX as f32) as u16,
@@ -505,7 +514,7 @@ impl BonusSystem {
         index
     }
 
-    /// Mark any uncollected dynamic coin drop bound to `sprite` as gone (e.g. a guard picked it up).
+    /// Mark any uncollected dynamic drop (coin, net, ale) bound to `sprite` as gone (e.g. a guard picked it up).
     pub fn remove_coin_drop(&mut self, sprite: usize) {
         for b in self.bonuses.iter_mut().skip(self.base_count) {
             if !b.collected && b.sprite == Some(sprite) {

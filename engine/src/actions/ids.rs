@@ -131,6 +131,15 @@ pub const TAKE_COVER: u16 = 319;
 pub const PUNCH: u16 = 123;
 /// Pickpocket a standing unaware NPC (RobinHood / RobinTown only) **[vis]**.
 pub const PICKPOCKET: u16 = 124;
+/// Finishing blow on a knocked-out soldier (element 0x45 → order 0x64, `0x474016`; skill 29: Will and
+/// MerryManB). Not modelled: named only because it was once taken for the tie-up [bin].
+#[allow(dead_code)]
+pub const FINISH_OFF: u16 = 100;
+/// Tie up a knocked-out character (element 0x72 → order 0xf0, `0x495cfa`; PC dispatcher case 0x30,
+/// `0x49a607`). Only Tuck, Stuteley and MerryManA have it, the owners of skill 27 [bin + data].
+pub const TIE_UP: u16 = 240;
+/// Lying tied up, one frame looped (posture 0x12 → order 0xdb, `0x4725a3`) [bin].
+pub const TIED_LIE: u16 = 219;
 /// Search a knocked-out, tied, or dead body for money (key frame takes `+0x4f0`; Robin / Marian).
 pub const SEARCH_BODY: u16 = 122;
 /// Crouched variant of [`SEARCH_BODY`] (Robin / Marian).

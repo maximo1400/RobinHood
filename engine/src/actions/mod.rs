@@ -66,6 +66,8 @@ pub const BODY_REACH: f32 = 39.0;
 /// Approach distance of the wake-a-comrade action: `FUN_00483500` passes 0x28 to `FUN_0049ffe0`
 /// **[bin: value; inf: that it is the approach distance]**.
 pub const REVIVE_REACH: f32 = 40.0;
+/// Skill 27 "tie up" (`0x48c243`): Tuck, Stuteley and MerryManA [bin + data].
+pub const SKILL_TIE: u32 = 0x1b;
 /// PC skill that lets a hero wake a knocked-out teammate (`FUN_0049d560(0x18)` in `FUN_00483500`):
 /// Little John, Marian and MerryManB **[bin + data]**.
 pub const SKILL_REVIVE: u32 = 24;
@@ -2097,17 +2099,14 @@ impl Scene {
                 if n.tied {
                     return Err("already tied");
                 }
-                // Order 0x45 (`0x49c680`): soldiers only, not a boss in full armour [bin].
-                if n.is_civilian {
-                    return Err("not a soldier");
-                }
-                if n.armoured {
-                    return Err("in full armour");
-                }
                 if hero.carrying.is_some() {
                     return Err("carrying a body");
                 }
-                (ht.has(ids::TAKE_BODY) && ht.has(ids::LEAVE_BODY))
+                // Element 0x72: the context action `FUN_0048be40` (`0x48c225..0x48c270`) and the
+                // check `0x49cf79` ask for a knocked-out body in posture 3 and skill 27 of the hero;
+                // civilians and bosses in full armour are not excluded [bin]. Heroes without stats
+                // (test rigs) keep the anim check alone.
+                (ht.has(ids::TIE_UP) && hero.stats.as_ref().is_none_or(|s| s.has_skill(SKILL_TIE)))
                     .then_some(())
                     .ok_or("cannot tie")
             }
@@ -2841,15 +2840,10 @@ impl Scene {
                 stand(&mut steps);
                 steps.push_back(Step::Approach {
                     target,
-                    reach: BODY_REACH,
+                    reach: self.tie_reach(h),
                 });
                 steps.push_back(Step::Play {
-                    anim: ids::TAKE_BODY,
-                    face: Some(target),
-                    effect: Effect::None,
-                });
-                steps.push_back(Step::Play {
-                    anim: ids::LEAVE_BODY,
+                    anim: ids::TIE_UP,
                     face: Some(target),
                     effect: Effect::Tie(target),
                 });
@@ -3140,6 +3134,9 @@ impl Scene {
             (true, false) if has_money && self.can_order(h, Order::Search, target).is_ok() => {
                 Order::Search
             }
+            // The plain click ties when there is nothing to loot, ahead of the revive / take-body
+            // branch (`FUN_0048be40`: `0x48c177`, `0x48c225`, then `FUN_00483500`) [bin].
+            (true, false) if self.can_order(h, Order::Tie, target).is_ok() => Order::Tie,
             (true, false) => Order::Carry,
             (false, _)
                 if !alerted
@@ -4963,7 +4960,7 @@ impl Scene {
                     self.can_order(h, Order::Shoot, t)
                 }
             }
-            Effect::Tie(_) => Ok(()),
+            Effect::Tie(_) => self.can_order(h, Order::Tie, t),
             Effect::Lift(_) => self.can_order(h, Order::Carry, t),
             Effect::Search(_) => self.can_order(h, Order::Search, t),
             Effect::Pickpocket(_) => self.can_order(h, Order::Pickpocket, t),
@@ -5172,8 +5169,18 @@ impl Scene {
                 self.drop_carried_body(h);
             }
             Effect::Tie(t) => {
+                // Case 0x30 key frame (`0x49a6a6..0x49a6d7`): the check once more (he may have come
+                // round), posture 0x12, then element 0xa1 (`FUN_00464630`), the idle of the current
+                // posture: 219 [bin].
+                if self.can_order(h, Order::Tie, t).is_err() {
+                    return;
+                }
                 if let Some(n) = self.actions.npcs.get_mut(&t) {
                     n.tied = true;
+                }
+                if AnimTable::new(self.sprites[t].object()).has(ids::TIED_LIE) {
+                    let dir = self.dir_of(t);
+                    self.play(t, ids::TIED_LIE, dir, false);
                 }
                 self.actions.push(ActionEvent::Tied {
                     tick: now,
@@ -5437,6 +5444,19 @@ impl Scene {
             });
         }
         woke
+    }
+
+    /// Reach of the tie-up: the length of the 240 group's `point` offset for the hero's facing
+    /// (`0x48c281..0x48c349`), so that his hands end up over the body [bin]; Game.exe measures it in
+    /// screen pixels, the engine on the ground like every approach [eng].
+    fn tie_reach(&self, h: usize) -> f32 {
+        let s = &self.sprites[h];
+        let obj = s.object();
+        let a = obj.anchor;
+        obj.group_for(ids::TIE_UP, sprite_dir(s) as usize)
+            .map(|g| ground_dist((g.point.0 as f32, g.point.1 as f32), (a.0 as f32, a.1 as f32)))
+            .filter(|r| (1.0..=BODY_REACH).contains(r))
+            .unwrap_or(BODY_REACH)
     }
 
     fn retry_attack(&mut self, h: usize, target: usize, reach: f32, anim: u16, effect: Effect) {

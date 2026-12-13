@@ -106,7 +106,7 @@ fn main() -> Result<()> {
     report(&mut s, "punch");
 
     // 3. Robin stands up; Little John (skill 25: only he and MerryManC may take a body,
-    //    `0x483500`) picks the body up, walks with it, drops it, then ties it up.
+    //    `0x483500`) picks the body up, walks with it and drops it; Tuck (skill 27, `0x48c243`) ties it up.
     s.order_crouch(robin, false).map_err(anyhow::Error::msg)?;
     step(&mut s, &mut t, 10);
     place_near(&mut s, john, b, -24.0);
@@ -124,10 +124,11 @@ fn main() -> Result<()> {
     s.order_drop(john).map_err(anyhow::Error::msg)?;
     step(&mut s, &mut t, 20);
     shot(&s, t, "08_body_dropped", s.feet_of(b))?;
-    place_near(&mut s, john, b, 24.0);
-    s.order_action(john, Order::Tie, b).map_err(anyhow::Error::msg)?;
-    step(&mut s, &mut t, 14);
-    shot(&s, t, "09_john_ties_body", s.feet_of(b))?;
+    let tuck = hero(&s, "Friar Tuck");
+    place_near(&mut s, tuck, b, 24.0);
+    s.order_action(tuck, Order::Tie, b).map_err(anyhow::Error::msg)?;
+    step(&mut s, &mut t, 24);
+    shot(&s, t, "09_tuck_ties_body", s.feet_of(b))?;
     step(&mut s, &mut t, 40);
     report(&mut s, "carry/tie");
     Ok(())
