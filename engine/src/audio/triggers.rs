@@ -225,8 +225,11 @@ pub mod sfx_id {
     pub const BODY_DROP: u32 = 378;
     /// Set down ale (`fx_0468.wav`, anim 241) **[obs]**.
     pub const SET_ALE: u32 = 468;
-    /// Projectile hitting a character (`0x1d6`, `fx_0470.wav`, `Game.exe` `0x4b8868`) **[obs]**.
-    pub const PROJECTILE_HIT_HUMAN: u32 = 470;
+    /// A missile lost in water (`0x1d6`, `fx_0470.wav`, `FUN_004b8860(…, 1)`) [bin].
+    pub const SPLASH: u32 = 470;
+    /// Arrow hitting a character (`0x1fe`, the arrow's `vfunc +0x74` = `0x4a6ff0`) [bin]; apples and
+    /// stones play their landing sound (`0x4a6370`, `0x4ba970`).
+    pub const ARROW_HIT: u32 = 510;
     /// Purse landing (`0x1fa`, `fx_0506.wav`, `Game.exe` `0x4b9200`) **[obs]**.
     pub const PURSE_LAND: u32 = 506;
     /// Wasps' nest landing / swarm (`0x1fb`, `fx_0507.wav`, `Game.exe` `0x4be1c5`) **[obs]**.
@@ -1028,7 +1031,7 @@ impl GameplayAudio {
             }
             ActionEvent::ArrowLanded { pos, hit, .. } => {
                 let sfx = if hit.is_some() {
-                    sfx_id::PROJECTILE_HIT_HUMAN
+                    sfx_id::ARROW_HIT
                 } else {
                     let mat = scene.ai.materials.at(pos) as usize;
                     sfx_id::arrow_ground_sfx(mat)
@@ -1041,9 +1044,16 @@ impl GameplayAudio {
                     tick,
                 });
             }
+            ActionEvent::Splash { pos, .. } => self.pending.push(PendingTrigger::ActionSfx {
+                sprite: None,
+                sfx_id: sfx_id::SPLASH,
+                pos,
+                volume: 1.0,
+                tick,
+            }),
             ActionEvent::MissileLanded { kind, pos, hit, .. } => {
-                let (sfx, vol) = if hit.is_some() {
-                    (sfx_id::PROJECTILE_HIT_HUMAN, 1.0)
+                let (sfx, vol) = if hit.is_some() && kind == Missile::Arrow {
+                    (sfx_id::ARROW_HIT, 1.0)
                 } else {
                     match kind {
                         Missile::Stone => (sfx_id::STONE_LAND, 1.0),

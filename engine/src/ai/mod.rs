@@ -104,6 +104,8 @@ pub mod sub {
     pub const PHALANX: u8 = 0xbb;
     pub const RUNNING_TO_PHALANX: u8 = 0xbc;
     pub const MENACING_PC_IN_COMA: u8 = 0xd9;
+    /// An archer out of arrows on his way to a reserve (`ai::archery`) [bin].
+    pub const RUN_FOR_ARROWS: u8 = 0xdf;
     pub const FLEEING_PANIC: u8 = 0xe0;
     pub const RUN_TO_ALERT_SOLDIERS: u8 = 0xe5;
     pub const MONEY_REACTIONTIME: u8 = 0x29;
@@ -505,6 +507,8 @@ pub struct Ai {
     pub phalanx: phalanx::Phalanx,
     /// Places of archers on the `NLIP` shooting paths (`ai::archery`).
     pub archery: archery::Archery,
+    /// Buildings with an arrow reserve ([`archery::reserves`], static mission data).
+    pub reserves: Vec<usize>,
     /// Script `FilterAIEvent` hook, installed by the script runtime for the duration of a step
     /// ([`filter`]); transient.
     pub filter: filter::FilterSlot,
@@ -548,6 +552,7 @@ impl Default for Ai {
             stupid_melee: false,
             phalanx: phalanx::Phalanx::default(),
             archery: archery::Archery::default(),
+            reserves: Vec::new(),
             filter: filter::FilterSlot::default(),
             filtered: HashSet::new(),
             script_hold: HashSet::new(),
@@ -581,6 +586,7 @@ impl Ai {
             seek_points: build_seek_points(&scene.mission.seek_points),
             prisms: scene.level.obstacles.iter().map(Prism::new).collect(),
             materials: Materials::new(&scene.level),
+            reserves: scene.mission.raw.iter().find(|c| c.tag == "CAVE").map_or_else(Vec::new, |c| archery::reserves(&c.data)),
             range: if scene.mission.mode & 6 != 0 { RANGE_DARK } else { RANGE_DAY },
             forest: scene.level.forest,
             rng: scene.mission_name.bytes().fold(0x1234_5678u32, |h, b| h.rotate_left(5) ^ b as u32) | 1,
@@ -1137,6 +1143,10 @@ impl Ai {
                 let hp = scene.sprites[h].motion.as_deref().map_or((0.0, 0.0), |m| m.pos);
                 // Seeking / attacking / menacing soldiers react at once (`FUN_004887a0`: state > 2).
                 if role == Role::Guard && n.main >= SEEKING && (n.main != SEEKING || input > 0.0) {
+                    if n.main >= FLEEING {
+                        n.last_seen = hp; // running for arrows, or away: no new fight
+                        return;
+                    }
                     if n.main == MENACING {
                         self.on_view(scene, i, h, tick);
                         return;
@@ -2210,6 +2220,7 @@ impl Ai {
                     }
                 }
             }
+            sub::RUN_FOR_ARROWS => self.run_for_arrows(scene, i, arrived, tick),
             sub::FLEEING_PANIC => {
                 if timed_out {
                     self.npcs[i].body = None;

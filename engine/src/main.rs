@@ -1296,22 +1296,17 @@ impl<'tc, C> Session<'tc, C> {
         }
     }
 
-    /// Fire an armed bow shot (`Order::Shoot`) at a shootable `BOOM` target (`targets` index `ti`).
-    fn fire_armed_target(&mut self, ti: usize) {
-        let Some(h) = self.scene.armed_hero(&self.sel.heroes, Order::Shoot) else { return };
-        if self.plan_or_direct(QuickCommand::ShootTarget { hero: h, target: ti }) {
+    /// Aim the armed `order` (bow, apple, stone) at `BOOM` target `ti` (`targets` index).
+    fn fire_armed_target(&mut self, order: Order, ti: usize) {
+        let Some(h) = self.scene.armed_hero(&self.sel.heroes, order) else { return };
+        if self.plan_or_direct(QuickCommand::ShootTarget { hero: h, order, target: ti }) {
             return;
         }
-        let Some(sprite_idx) = self.scene.world.targets.targets.get(ti).and_then(|t| t.sprite) else {
-            self.gameplay_audio.on_hero_order(&self.scene, h, Order::Shoot, false, self.tick());
-            return;
-        };
-        match self.scene.order_shoot_target(h, sprite_idx) {
-            Ok(_) => self.gameplay_audio.on_hero_order(&self.scene, h, Order::Shoot, true, self.tick()),
-            Err(e) => {
-                self.gameplay_audio.on_hero_order(&self.scene, h, Order::Shoot, false, self.tick());
-                eprintln!("Shoot target: {e}");
-            }
+        let sprite = self.scene.world.targets.targets.get(ti).and_then(|t| t.sprite);
+        let r = sprite.map_or(Err("not a target"), |s| self.scene.order_aim_target(h, order, s));
+        self.gameplay_audio.on_hero_order(&self.scene, h, order, r.is_ok(), self.tick());
+        if let Err(e) = r {
+            eprintln!("{order:?} at target: {e}");
         }
     }
 
@@ -1768,11 +1763,11 @@ impl<'tc, C> Session<'tc, C> {
                 } else if let (Some(order), false, Some(v)) = (self.armed, self.sel.heroes.is_empty(), game::pick_npc(&self.scene, p, tick)) {
                     self.armed = None;
                     self.fire_armed(order, v);
-                } else if let (Some(Order::Shoot), false, Some(ti)) = (self.armed, self.sel.heroes.is_empty(), self.scene.target_at_tick(p, tick))
-                    && self.scene.world.targets.is_shootable(ti)
+                } else if let (Some(order), false) = (self.armed, self.sel.heroes.is_empty())
+                    && let Some(ti) = self.scene.aim_target_at(order, p, tick)
                 {
                     self.armed = None;
-                    self.fire_armed_target(ti);
+                    self.fire_armed_target(order, ti);
                 } else if let Some((r, base)) = game::pick_hero(&self.scene, p, tick)
                     .and_then(|b| self.scene.legup_rider_for(&self.sel.heroes, b).map(|r| (r, b)))
                 {
@@ -1892,10 +1887,10 @@ impl<'tc, C> Session<'tc, C> {
                             self.fire_armed_at(order, p);
                         } else if let (Some(order), Some(v)) = (armed, heal_target.or_else(|| game::pick_npc(&self.scene, p, tick))) {
                             self.fire_armed(order, v);
-                        } else if let (Some(Order::Shoot), Some(ti)) = (armed, self.scene.target_at_tick(p, tick))
-                            && self.scene.world.targets.is_shootable(ti)
+                        } else if let Some(order) = armed
+                            && let Some(ti) = self.scene.aim_target_at(order, p, tick)
                         {
-                            self.fire_armed_target(ti);
+                            self.fire_armed_target(order, ti);
                         } else if let Some(v) = game::pick_npc(&self.scene, p, tick).or_else(|| {
                             game::pick_hero(&self.scene, p, tick)
                                 .filter(|&v| self.scene.hero_down(v) || self.scene.hero_netted(v))
@@ -2109,10 +2104,11 @@ impl<'tc, C> Session<'tc, C> {
                 let target = if order.targets_ground() { usize::MAX } else { hero };
                 (order != Order::ThrowPurse || self.can_afford_purse()) && sc.can_order(hero, order, target).is_ok()
             }
-            QuickCommand::ShootTarget { target, .. } => {
-                sc.world.targets.is_shootable(target)
-                    && sc.world.targets.targets.get(target).and_then(|t| t.sprite).is_some_and(visible)
-                    && sc.actions.heroes.get(&hero).is_some_and(|x| x.arrows() > 0)
+            QuickCommand::ShootTarget { order, target, .. } => {
+                let flag = Scene::aim_flag(order).unwrap_or(0);
+                let item = order.item().unwrap_or(rhviewer::actions::ITEM_BOW);
+                sc.world.targets.targets.get(target).is_some_and(|t| t.active && t.flags & flag != 0 && t.sprite.is_some_and(visible))
+                    && sc.actions.heroes.get(&hero).is_some_and(|x| x.item_count(item) > 0)
             }
             QuickCommand::Bonus { bonus, .. } => {
                 sc.world.bonuses.bonuses.get(bonus).is_some_and(|b| !b.collected) && sc.can_collect_bonus(hero, bonus)
@@ -2193,14 +2189,14 @@ impl<'tc, C> Session<'tc, C> {
                     self.scene.order_action(hero, order, hero).is_ok()
                 }
             }
-            QuickCommand::ShootTarget { hero, target } => self
+            QuickCommand::ShootTarget { hero, order, target } => self
                 .scene
                 .world
                 .targets
                 .targets
                 .get(target)
                 .and_then(|t| t.sprite)
-                .is_some_and(|si| self.scene.order_shoot_target(hero, si).is_ok()),
+                .is_some_and(|si| self.scene.order_aim_target(hero, order, si).is_ok()),
             QuickCommand::Bonus { hero, bonus } => self.scene.order_collect_bonus(hero, bonus),
             QuickCommand::Drop { hero } => self.scene.order_drop(hero).is_ok(),
             QuickCommand::Crouch { hero, crouch } => self.scene.order_crouch(hero, crouch).is_ok(),

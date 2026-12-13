@@ -10,6 +10,7 @@
 //! - Level `.min` minimap (`DATA/Levels/{Day,Fog,Night}/{level}.min`) docked in the top-right
 //!   corner below the action buttons, leaving the top-center 496px clear for [`crate::text::Popups`].
 
+use crate::actions::Order;
 use crate::formats::backdrop::{Image565, read_images};
 use crate::formats::bfn::BitmapFont;
 use crate::formats::sres::{ResBody, ResImage};
@@ -60,6 +61,8 @@ pub enum CursorKind {
     Locked,
     Target,
     TargetRed,
+    /// Armed item, green (true) or red: the item's own cursor (`FUN_004dd410`) [bin].
+    Item(Order, bool),
     /// Armed bow over a character out of bow range: the hero walks into range, then shoots
     /// **[eng]** (Game.exe shows `TargetRed` and refuses). The green target `CUR 0x34` with the
     /// walk sandal `CUR 0x3a` shrunk into its lower-left corner ([`Self::badge`]).
@@ -104,6 +107,10 @@ impl CursorKind {
             Self::Door => CUR_DOOR,
             Self::Locked => CUR_LOCKED,
             Self::Target => CUR_TARGET_GREEN,
+            Self::Item(order, ok) => {
+                let (green, red) = item_cursor(order).unwrap_or((CUR_HAND, CUR_CANCEL_X));
+                if ok { green } else { red }
+            }
             Self::TargetRed => CUR_TARGET_RED,
             Self::TargetWalk => CUR_TARGET_GREEN,
             Self::Cancel => CUR_CANCEL_X,
@@ -126,6 +133,22 @@ impl CursorKind {
             _ => None,
         }
     }
+}
+
+/// Green and red `CUR ` of an armed item (`FUN_004dd410`) [bin].
+pub fn item_cursor(order: Order) -> Option<(u32, u32)> {
+    Some(match order {
+        Order::ThrowPurse => (0x64, 0x65),
+        Order::Heal => (0x69, 0x6a),
+        Order::Strangle => (0xa9, 0xaa),
+        Order::SetAle => (0xab, 0xac),
+        Order::ThrowNet => (0xad, 0xae),
+        Order::ThrowWasps => (0xaf, 0xb0),
+        Order::ThrowApple => (0xb1, 0xb2),
+        Order::Catapult => (0xb3, 0xb4),
+        Order::EatMeat => (0xb6, 0xb7),
+        _ => return None,
+    })
 }
 
 /// Scale of a composite cursor's badge ([`CursorKind::badge`]): the `22×32` sandal at `0.75`

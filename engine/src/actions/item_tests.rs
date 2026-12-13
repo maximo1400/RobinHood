@@ -227,12 +227,12 @@ fn trajectory_solver_flight_times() {
     assert_eq!(items::solver_steps(50.0, 0.5), 8);
     assert_eq!(items::solver_steps(0.001, 0.1), 2);
     assert_eq!(items::solver_steps(3.0, 0.1), 4);
-    assert_eq!(items::flight(Missile::Apple), (20, 15.0));
-    assert_eq!(items::flight(Missile::Purse), (28, 15.0));
-    assert_eq!(items::flight(Missile::Net), (28, 30.0));
-    assert_eq!(items::flight(Missile::Nest), (36, 50.0));
-    assert_eq!(items::flight(Missile::Stone), (4, 0.001));
-    assert_eq!(items::flight(Missile::Coin), (20, 3.0));
+    assert_eq!(items::flight(Missile::Apple), (5, 0.8));
+    assert_eq!(items::flight(Missile::Purse), (7, 0.2));
+    assert_eq!(items::flight(Missile::Net), (7, 0.6));
+    assert_eq!(items::flight(Missile::Nest), (9, 0.5));
+    assert_eq!(items::flight(Missile::Stone), (1, 0.1));
+    assert_eq!(items::flight(Missile::Coin), (5, 0.1));
     // A facing offset goes back to the same facing.
     for d in 0..16 {
         let o = items::dir_offset(d, 30.0);
@@ -942,7 +942,7 @@ fn malformed_items_restore_does_not_panic() {
         sprite: bad,
         pos: (100.0, 100.0, 10.0),
         vel: (0.0, 0.0, 0.0),
-        nest: (100.0, 100.0),
+        nest: (100.0, 100.0, 0.0),
         target: Some(bad),
         retarget_at: 1,
         landed: Some(2),
@@ -951,7 +951,7 @@ fn malformed_items_restore_does_not_panic() {
     });
     bad_actions.items.nests.push(items::Nest {
         sprite: bad,
-        pos: (100.0, 100.0),
+        pos: (100.0, 100.0, 0.0),
     });
     bad_actions.items.ales.push(items::Placed {
         sprite: bad,
@@ -1008,7 +1008,12 @@ fn merry_man_c_item_13_heals_40_and_ground_throw_faces_target() {
     let r = hero(&s, "RobinHood");
     let rp = s.feet_of(r);
     for (dx, dy) in [(100.0, 0.0), (-100.0, 0.0), (0.0, 100.0), (0.0, -100.0)] {
-        let target = (rp.0 + dx, rp.1 + dy);
+        // A purse is only taken over a walk area (`FUN_004dd410`), so not every 100 px spot will do.
+        let target = (2..=10)
+            .rev()
+            .map(|k| (rp.0 + dx * k as f32 / 10.0, rp.1 + dy * k as f32 / 10.0))
+            .find(|&p| s.can_throw_at(r, Order::ThrowPurse, p).is_ok())
+            .expect("no spot for a purse");
         let want_dir = anim::dir_from_vector(dx, dy);
         s.order_at(r, Order::ThrowPurse, target).unwrap();
         assert_eq!(

@@ -427,6 +427,8 @@ pub enum ActionEvent {
         pos: (f32, f32),
         hit: Option<usize>,
     },
+    /// A missile fell into water at `pos` and is lost.
+    Splash { tick: u64, pos: (f32, f32) },
     /// Hero `by` whistled (item 20).
     Whistled {
         tick: u64,
@@ -967,8 +969,8 @@ struct Projectile {
     start: u64,
     ticks: u64,
     peak: f32,
-    /// Arrow shot at a character: the Game.exe trajectory (`flight.rs`); `from` / `to` are then ground
-    /// points with their height. `None`: arc from `from` to `to`, in feet coordinates.
+    /// The Game.exe trajectory (`flight.rs`); `from` / `to` are then ground points with their height.
+    /// `None` (alms coins, arrows stuck in a shield): arc from `from` to `to`, in feet coordinates.
     flight: Option<flight::Flight>,
     landed: Option<u64>,
     /// Coin `+0xfc` flag (`FUN_004a06e0` / `FUN_0048e870` `0x48eb6d`): set on alms coins and on
@@ -1771,26 +1773,108 @@ impl Scene {
         let Some(max_range) = Self::throw_range(order) else {
             return true;
         };
-        let hp = self.ai.point3(self, h);
+        let hp = self.foot3(h);
         let tp = match target {
-            Some(t) => self.ai.point3(self, t),
-            None => {
-                let area = self.nav.as_ref().and_then(|nv| nv.locate(to, None));
-                match area.and_then(|a| self.ai.area_prism.get(&a)) {
-                    Some(&p) => self.ai.prisms[p].lift(to),
-                    None => [to.0, to.1, 0.0],
-                }
-            }
+            Some(t) if self.is_boom(t) => self.range_point(t),
+            Some(t) => self.foot3(t),
+            None => self.ground_point(to),
         };
-        let dx = tp[0] - hp[0];
-        let dy = (tp[1] - hp[1]) * THROW_Y_STRETCH;
-        let dz = hp[2] - tp[2];
+        let dx = tp.0 - hp.0;
+        let dy = (tp.1 - hp.1) * THROW_Y_STRETCH;
+        let dz = hp.2 - tp.2;
         if dz > 0.0 {
             let r = max_range + dz * THROW_DOWNHILL_SLOPE.tan();
             dx * dx + dy * dy < r * r
         } else {
             dx * dx + dy * dy + dz * dz < max_range * max_range
         }
+    }
+
+    /// Whether `h` is on a ladder or a climbing wall (area bit 9, `+0xf0` 2 / 3; stairs are allowed):
+    /// neither bow nor throws there (`FUN_004dd410`, `FUN_004df070`) [bin].
+    fn on_ladder(&self, h: usize) -> bool {
+        self.sprites[h].motion.as_deref().is_some_and(|m| {
+            m.climb.shaft.is_some_and(|s| matches!(s.kind, 2 | 3))
+                || m.climb.transit.as_ref().is_some_and(|t| matches!(t.kind, crate::nav::LinkKind::Lift { kind: 2 | 3 }))
+        })
+    }
+
+    /// Whether hero `h` can throw `order` (purse, net, wasps' nest) at map point `at`: the green
+    /// cursor of `FUN_004dd410`, without which the click does nothing [bin]. A wall in the way refuses
+    /// no nest or net, the missile meets it. Purse and net need a walk area under the cursor that is no
+    /// door, ladder or climbing wall; a purse must also come to rest on a walk area ([`Self::purse_lands`]).
+    pub fn can_throw_at(&self, h: usize, order: Order, at: (f32, f32)) -> Result<(), &'static str> {
+        self.can_order(h, order, usize::MAX)?;
+        if !self.in_throw_range(h, order, at, None) {
+            return Err("out of range");
+        }
+        if matches!(order, Order::ThrowPurse | Order::ThrowNet)
+            && self.nav.as_ref().is_some_and(|n| n.locate(at, None).is_none() || self.door_hit(at).is_some())
+        {
+            return Err("not on the ground");
+        }
+        if order == Order::ThrowPurse && !self.purse_lands(h, at) {
+            return Err("it would be lost");
+        }
+        Ok(())
+    }
+
+    /// `target_flags` bit of the `BOOM` targets the armed `order` can be aimed at (`FUN_004baea0`
+    /// masks 1 / 0x20 / 0x40) [bin].
+    pub fn aim_flag(order: Order) -> Option<u32> {
+        match order {
+            Order::Shoot => Some(crate::world::TARGET_FLAG_ARROW),
+            Order::Catapult => Some(crate::world::TARGET_FLAG_STONE),
+            Order::ThrowApple => Some(crate::world::TARGET_FLAG_APPLE),
+            _ => None,
+        }
+    }
+
+    /// `BOOM` target (`targets` index) under map point `p` that the armed `order` can be aimed at.
+    pub fn aim_target_at(&self, order: Order, p: (f32, f32), tick: u64) -> Option<usize> {
+        let flag = Self::aim_flag(order)?;
+        let t = self.target_at_tick(p, tick)?;
+        (self.world.targets.targets[t].flags & flag != 0).then_some(t)
+    }
+
+    /// Whether hero `h` can shoot / throw `order` at `BOOM` target sprite `target` now.
+    pub fn can_aim_target(&self, h: usize, order: Order, target: usize) -> Result<(), &'static str> {
+        if order == Order::Shoot {
+            return self.can_shoot_target(h, target);
+        }
+        self.can_use_item(h, order)?;
+        let flag = Self::aim_flag(order).ok_or("not a target")?;
+        let t = self.world.targets.target_of_sprite(target).ok_or("not a target")?;
+        let t = &self.world.targets.targets[t];
+        if !t.active || t.flags & flag == 0 || self.sprites[target].hidden {
+            return Err("not a target");
+        }
+        if !self.in_throw_range(h, order, self.feet_of(target), Some(target)) {
+            return Err("out of range");
+        }
+        Ok(())
+    }
+
+    /// Order hero `h` to shoot / throw `order` at `BOOM` target sprite `target` from where they stand.
+    pub fn order_aim_target(&mut self, h: usize, order: Order, target: usize) -> Result<(), &'static str> {
+        if order == Order::Shoot {
+            return self.order_shoot_target(h, target);
+        }
+        self.can_aim_target(h, order, target)?;
+        let kind = if order == Order::Catapult { Missile::Stone } else { Missile::Apple };
+        self.throw_steps(h, order, Some(target), Effect::Throw { kind, target, at: (0, 0) });
+        Ok(())
+    }
+
+    /// Stand up if need be and play the throw of `order`.
+    fn throw_steps(&mut self, h: usize, order: Order, face: Option<usize>, effect: Effect) {
+        let mut steps = VecDeque::new();
+        if self.crouched(h) {
+            steps.push_back(Step::Play { anim: ids::STAND_UP, face: None, effect: Effect::None });
+            steps.push_back(Step::SetCrouched(false));
+        }
+        steps.push_back(Step::Play { anim: item_anim(order), face, effect });
+        self.start_steps(h, steps);
     }
 
     /// Validator of the knock-out punch (order 0x56) and the strangle (0x73, `strangle`) on a
@@ -1813,6 +1897,52 @@ impl Scene {
         Ok(())
     }
 
+    /// Hero `h` when neither down nor trapped in a net.
+    fn standing_hero(&self, h: usize) -> Result<&Hero, &'static str> {
+        let hero = self.actions.heroes.get(&h).ok_or("not a hero")?;
+        if hero.down() {
+            return Err("hero is down");
+        }
+        if hero.netted.is_some() {
+            return Err("trapped in a net");
+        }
+        Ok(hero)
+    }
+
+    /// Whether hero `h` has the item of `order`, a charge left and free hands. Throws are refused in a
+    /// building and on ladders and walls like the bow (`FUN_004dd410`, area bits 13 and 9) [bin].
+    fn can_use_item(&self, h: usize, order: Order) -> Result<(), &'static str> {
+        let hero = self.standing_hero(h)?;
+        let default_item = order.item().ok_or("no such item")?;
+        let item = if order == Order::EatMeat {
+            hero.food_item().map_or(default_item, |(id, _)| id)
+        } else {
+            default_item
+        };
+        if !hero.stats.as_ref().is_some_and(|s| s.has_item(item))
+            || !AnimTable::new(self.sprites[h].object()).has(item_anim(order))
+        {
+            return Err("no such item");
+        }
+        // The whistle and the strangle have no ammunition (their slot counts are 0) and their key
+        // frames use none [bin].
+        if !order.uses_no_charge() && hero.item_count(item) == 0 {
+            return Err("none left");
+        }
+        if hero.carrying.is_some() {
+            return Err("carrying a body");
+        }
+        if Self::throw_range(order).is_some() {
+            if self.inside_building(h) {
+                return Err("inside a building");
+            }
+            if self.on_ladder(h) {
+                return Err("on a ladder");
+            }
+        }
+        Ok(())
+    }
+
     /// Whether hero `h` could carry out `order` on `target` now (ignores distance).
     pub fn can_order(&self, h: usize, order: Order, target: usize) -> Result<(), &'static str> {
         if order == Order::Shield {
@@ -1827,33 +1957,9 @@ impl Scene {
         if order == Order::Spy {
             return self.can_spy(h);
         }
-        let hero = self.actions.heroes.get(&h).ok_or("not a hero")?;
-        if hero.down() {
-            return Err("hero is down");
-        }
-        if hero.netted.is_some() {
-            return Err("trapped in a net");
-        }
-        if let Some(default_item) = order.item() {
-            let item = if order == Order::EatMeat {
-                hero.food_item().map_or(default_item, |(id, _)| id)
-            } else {
-                default_item
-            };
-            let anim = item_anim(order);
-            if !hero.stats.as_ref().is_some_and(|s| s.has_item(item))
-                || !AnimTable::new(self.sprites[h].object()).has(anim)
-            {
-                return Err("no such item");
-            }
-            // The whistle and the strangle have no ammunition (their slot counts are 0) and their key
-            // frames use none [bin].
-            if !order.uses_no_charge() && hero.item_count(item) == 0 {
-                return Err("none left");
-            }
-            if hero.carrying.is_some() {
-                return Err("carrying a body");
-            }
+        let hero = self.standing_hero(h)?;
+        if order.item().is_some() {
+            self.can_use_item(h, order)?;
             if order.on_self() {
                 if target != h {
                     return Err("used on oneself");
@@ -1935,6 +2041,9 @@ impl Scene {
         // building) [bin].
         if order == Order::Shoot && self.inside_building(h) {
             return Err("inside a building");
+        }
+        if order == Order::Shoot && self.on_ladder(h) {
+            return Err("on a ladder");
         }
         let n = self.actions.npcs.get(&target).ok_or("not a character")?;
         if n.carried_by.is_some() {
@@ -2187,16 +2296,13 @@ impl Scene {
     /// True when shooter `h` stands within bow range of `target`, as `FUN_0047b8a0` measures it
     /// [bin]: the ground vector between the two aim points ([`Self::arrow_aim`]), its y stretched by
     /// `[0x677b68] = 1.33` ([`bow_dist`]), in range while `|v| < range` ([`Self::shoot_range_at`]),
-    /// plus `tan(0.3) · Δz` when the shooter's point is `Δz` higher (`[0x677b60]`). The heights of
-    /// `BOOM` targets are not kept: feet points and no bonus there **[eng]**.
+    /// plus `tan(0.3) · Δz` when the shooter's point is `Δz` higher (`[0x677b60]`; doubled with the
+    /// range in the forest). A `BOOM` target is measured to its own point, at its height.
     pub fn target_in_bow_range(&self, h: usize, target: usize) -> bool {
+        let (a, b) = (self.arrow_aim(h), self.range_point(target));
         let range = self.shoot_range_at(h, target);
-        if self.sprites.get(target).is_some_and(|s| s.kind == SpriteKind::Target) {
-            return bow_dist(self.feet_of(h), self.feet_of(target)) < range;
-        }
-        let (a, b) = (self.arrow_aim(h), self.arrow_aim(target));
-        let up = (a.2 - b.2).max(0.0);
-        bow_dist((a.0, a.1), (b.0, b.1)) < range + BOW_DOWNHILL_SLOPE.tan() * up
+        let bonus = BOW_DOWNHILL_SLOPE.tan() * (a.2 - b.2).max(0.0) * range / self.shoot_range_of(h).max(1.0);
+        bow_dist((a.0, a.1), (b.0, b.1)) < range + bonus
     }
 
     /// Reach of the walk-up before shooting a character out of bow range **[eng]**: the hero
@@ -2550,13 +2656,7 @@ impl Scene {
     /// `FUN_0047b760` returns 0, and the bow cursor `FUN_004dd410` shows `CUR 0x113` (the red
     /// target, same art as `0x35`) when it returns 2 = out of range [bin].
     pub fn can_shoot_target(&self, h: usize, target: usize) -> Result<(), &'static str> {
-        let hero = self.actions.heroes.get(&h).ok_or("not a hero")?;
-        if hero.down() {
-            return Err("hero is down");
-        }
-        if hero.netted.is_some() {
-            return Err("trapped in a net");
-        }
+        let hero = self.standing_hero(h)?;
         if hero.carrying.is_some() {
             return Err("carrying a body");
         }
@@ -2572,6 +2672,9 @@ impl Scene {
         }
         if self.inside_building(h) {
             return Err("inside a building"); // as `can_order` [bin]
+        }
+        if self.on_ladder(h) {
+            return Err("on a ladder");
         }
         if !self.target_in_bow_range(h, target) {
             return Err("out of range");
@@ -3118,7 +3221,7 @@ impl Scene {
     }
 
     /// Queue a ground-aimed item order (purse, net, wasps' nest) for hero `h` at map point `at` if
-    /// within [`THROW_RANGE`] (`FUN_004a16c0`). Other orders go to [`Scene::order_action`].
+    /// the click is not refused ([`Self::can_throw_at`]). Other orders go to [`Scene::order_action`].
     pub fn order_at(&mut self, h: usize, order: Order, at: (f32, f32)) -> Result<(), &'static str> {
         if order == Order::Shield {
             return self.order_shield_at(h, at);
@@ -3126,19 +3229,7 @@ impl Scene {
         if !order.targets_ground() {
             return Err("needs a character");
         }
-        self.can_order(h, order, usize::MAX)?;
-        if !self.in_throw_range(h, order, at, None) {
-            return Err("out of range");
-        }
-        let mut steps = VecDeque::new();
-        if self.crouched(h) {
-            steps.push_back(Step::Play {
-                anim: ids::STAND_UP,
-                face: None,
-                effect: Effect::None,
-            });
-            steps.push_back(Step::SetCrouched(false));
-        }
+        self.can_throw_at(h, order, at)?;
         let at = (at.0.round() as i32, at.1.round() as i32);
         // Thrown from where the hero stands: no approach element (`FUN_004df950`, `FUN_004dfe70`,
         // `FUN_004dfcf0`) [bin].
@@ -3147,18 +3238,8 @@ impl Scene {
             Order::ThrowWasps => Missile::Nest,
             _ => Missile::Purse,
         };
-        // `face` holds a sprite index (None for ground points); `advance_hero` turns the hero
-        // toward `Effect::Throw { target: usize::MAX, at }` when playing the throw animation.
-        steps.push_back(Step::Play {
-            anim: item_anim(order),
-            face: None,
-            effect: Effect::Throw {
-                kind,
-                target: usize::MAX,
-                at,
-            },
-        });
-        self.start_steps(h, steps);
+        // No `face` sprite for ground points: `advance_hero` turns the hero toward `at`.
+        self.throw_steps(h, order, None, Effect::Throw { kind, target: usize::MAX, at });
         Ok(())
     }
 
@@ -4741,18 +4822,6 @@ impl Scene {
                             }
                             continue;
                         }
-                        // No straight line, or too far for one: aim up (90) and shoot an arc (94)
-                        // (`FUN_00472070` case 0x23, `0x472b88`) [bin].
-                        if anim == ids::BOW_SHOOT && !moving && self.shoots_arc(h, target) {
-                            let t = AnimTable::new(self.sprites[h].object());
-                            let raise = t.has(ids::BOW_RAISE);
-                            let steps = &mut self.actions.heroes.get_mut(&h).unwrap().steps;
-                            steps[0] = Step::Play { anim: ids::BOW_SHOOT_ARC, face, effect };
-                            if raise {
-                                steps.push_front(Step::Play { anim: ids::BOW_RAISE, face, effect: Effect::None });
-                            }
-                            continue;
-                        }
                         if moving
                             && let Some(ap) = self.actions.heroes[&h].approaching
                             && self.sprites[h]
@@ -4771,6 +4840,22 @@ impl Scene {
                             self.actions.heroes.get_mut(&h).unwrap().approaching = None;
                             continue;
                         }
+                    }
+                    // No straight line, or too far for one: aim up (90) and shoot an arc (94)
+                    // (`FUN_00472070` case 0x23, `0x472b88`) [bin].
+                    if let Effect::Shoot(target) = effect
+                        && anim == ids::BOW_SHOOT
+                        && !moving
+                        && self.shoots_arc(h, target)
+                    {
+                        let t = AnimTable::new(self.sprites[h].object());
+                        let raise = t.has(ids::BOW_RAISE);
+                        let steps = &mut self.actions.heroes.get_mut(&h).unwrap().steps;
+                        steps[0] = Step::Play { anim: ids::BOW_SHOOT_ARC, face, effect };
+                        if raise {
+                            steps.push_front(Step::Play { anim: ids::BOW_RAISE, face, effect: Effect::None });
+                        }
+                        continue;
                     }
                     if moving {
                         if self.sprites[h]
@@ -4799,26 +4884,21 @@ impl Scene {
                         return;
                     }
                     if let Some(order) = effect_item_order(effect) {
-                        let t = match effect {
-                            Effect::Throw { target, .. } if target != usize::MAX => target,
-                            Effect::Throw { .. } => usize::MAX,
-                            Effect::Strangle(t) => t,
-                            _ => h,
+                        let t = if let Effect::Strangle(t) = effect { t } else { h };
+                        let ok = match effect {
+                            Effect::Throw { target: usize::MAX, at, .. } => {
+                                self.can_throw_at(h, order, (at.0 as f32, at.1 as f32)).is_ok()
+                            }
+                            Effect::Throw { target, .. } if self.is_boom(target) => self.can_aim_target(h, order, target).is_ok(),
+                            Effect::Throw { target, .. } => {
+                                self.can_order(h, order, target).is_ok()
+                                    && self.in_throw_range(h, order, self.feet_of(target), Some(target))
+                            }
+                            _ => self.can_order(h, order, t).is_ok(),
                         };
-                        if self.can_order(h, order, t).is_err() {
+                        if !ok {
                             self.cancel(h);
                             return;
-                        }
-                        if let Effect::Throw { target, at, .. } = effect {
-                            let (to, tgt) = if target == usize::MAX {
-                                ((at.0 as f32, at.1 as f32), None)
-                            } else {
-                                (self.feet_of(target), Some(target))
-                            };
-                            if !self.in_throw_range(h, order, to, tgt) {
-                                self.cancel(h);
-                                return;
-                            }
                         }
                     }
                     let face_at = match effect {
@@ -5223,34 +5303,22 @@ impl Scene {
         });
     }
 
-    /// A thrown missile from hero `h` toward `to` (aimed at `target`, or a ground point when
-    /// `target == usize::MAX`). Its flight time and arc height come from the trajectory solver
-    /// `FUN_004b4260` ([`items::flight`]); the missile is drawn with its `ACCESSORIES_*.rhs` sprite.
+    /// A missile thrown by hero `h` at sprite `target`, or at map point `to` when it is `usize::MAX`
+    /// ([`Self::throw_path`]); drawn with its `ACCESSORIES_*.rhs` sprite.
     pub(crate) fn launch_missile(&mut self, h: usize, kind: Missile, target: usize, to: (f32, f32)) {
-        let from = self.feet_of(h);
-        self.launch_from(h, kind, target, (from.0, from.1, 40.0), to);
+        let path = self.throw_path(h, kind, target, to);
+        self.launch_flight(h, kind, target, path);
     }
 
-    /// A missile from map point `from` (with height) to `to`; `shooter` is who threw it.
-    pub(crate) fn launch_from(
+    /// Start a missile of `shooter` along `path` = `(flight, from, end, ticks)`.
+    fn launch_flight(
         &mut self,
         shooter: usize,
         kind: Missile,
         target: usize,
-        from: (f32, f32, f32),
-        to: (f32, f32),
+        (flight, from, to, ticks): (flight::Flight, (f32, f32, f32), (f32, f32, f32), u64),
     ) {
         let now = self.actions.now;
-        let (ticks, peak) = items::flight(kind);
-        // `FUN_004b4260` leads an NPC (`type & 0xf == 4`, `0x49ece0` / `0x49eeb0`) by its current
-        // velocity over the flight, and aims at `FUN_00478c20`'s height [bin].
-        let (mut to, mut height) = (to, 30.0);
-        if target != usize::MAX {
-            let at = self.feet_of(target);
-            let vel = self.actions.npcs.get(&target).map_or((0.0, 0.0), |n| n.vel);
-            to = (at.0 + vel.0 * ticks as f32, at.1 + vel.1 * ticks as f32);
-            height = self.throw_aim_height(target);
-        }
         let sprite = self.take_prop(items::missile_prop(kind));
         let p = Projectile {
             kind,
@@ -5258,11 +5326,11 @@ impl Scene {
             shooter,
             target,
             from,
-            to: (to.0, to.1, if kind == Missile::Coin { 0.0 } else { height }),
+            to,
             start: now,
             ticks,
-            peak,
-            flight: None,
+            peak: 0.0,
+            flight: Some(flight),
             landed: None,
             beggar_ignored: false,
         };
@@ -5462,23 +5530,10 @@ impl Scene {
         (dx * k, dy * k, dz * k)
     }
 
-    /// An arrow from `h` (hero or NPC) at `t`: at a character along `flight.rs`; at a `BOOM` target
-    /// straight to it (its aim height, half its sprite, is not modelled, so nothing in the way stops
-    /// the arrow; in the forest Game.exe does the same, projectile flag `+0x135`) **[eng]**.
+    /// An arrow from `h` (hero or NPC) at character or `BOOM` target `t`, along [`Self::arrow_path`].
     fn launch_arrow(&mut self, h: usize, t: usize) {
         let now = self.actions.now;
-        let character = self.actions.npcs.contains_key(&t) || self.actions.heroes.contains_key(&t);
-        let (flight, from, to, ticks, peak) = if character {
-            let (f, from, to, ticks) = self.arrow_path(h, t);
-            (Some(f), from, to, ticks, 0.0)
-        } else {
-            let (from, to) = (self.feet_of(h), self.feet_of(t));
-            let d = (from.0 - to.0).hypot(from.1 - to.1);
-            let (ticks, peak) = stats::arrow_flight(d, self.ranged_profile_of(h).is_some_and(|r| r.is_arc(d)));
-            let j = self.arrow_scatter(h, d);
-            let k = ticks as f32 / 2.0;
-            (None, (from.0, from.1, 40.0), (to.0 + j.0 * k, to.1 + j.1 * k, 30.0 + j.2 * k), ticks, peak)
-        };
+        let (f, from, to, ticks) = self.arrow_path(h, t);
         let sprite = match self
             .actions
             .arrow_sprites
@@ -5522,8 +5577,8 @@ impl Scene {
             to,
             start: now,
             ticks,
-            peak,
-            flight,
+            peak: 0.0,
+            flight: Some(f),
             landed: None,
             beggar_ignored: false,
         };
@@ -5583,82 +5638,81 @@ impl Scene {
         s.hidden = false;
     }
 
-    /// Arrival of a thrown missile (apple, stone, purse, net, nest, coin).
-    fn missile_landed(&mut self, p: &Projectile) {
+    /// An apple or a stone strikes character `t`.
+    fn missile_hits(&mut self, p: &Projectile, t: usize) {
         let tick = self.actions.now;
-        let aim = (p.to.0, p.to.1);
-        // `net_landed` resolves victims/tearing and emits the single `MissileLanded` event.
-        if p.kind == Missile::Net {
-            self.net_landed(p);
+        self.actions.push(ActionEvent::MissileLanded { tick, kind: p.kind, pos: self.feet_of(t), hit: Some(t) });
+        let thrower = self.feet_of(p.shooter);
+        let n = self.actions.npcs.get_mut(&t);
+        let soldier = n.as_ref().is_some_and(|n| !n.is_civilian);
+        // Apple hit callback 0x4a6450: on a soldier (`type & 0x1f == 0x14`), `FUN_004a5810(1)` (a
+        // 1500-tick timer at `+0xa3c` and a marker) and `FUN_004a64a0(0x1c, +0x118)`: AI message
+        // type 2, `EVENT-APPLE`, with the thrower's position [bin].
+        if p.kind == Missile::Apple {
+            if let Some(n) = n.filter(|_| soldier) {
+                n.apple_until = tick + items::APPLE_MARK_TICKS;
+                self.heard(thrower, 0.0, p.shooter, HeardKind::Apple, Some(t));
+            }
             return;
         }
-        let hit = (p.target != usize::MAX
-            && self.sprites.get(p.target).is_some_and(|s| !s.hidden)
-            && !self.is_down(p.target)
-            && ground_dist(self.feet_of(p.target), aim) <= ARROW_HIT_RADIUS)
-            .then_some(p.target);
-        self.actions.push(ActionEvent::MissileLanded {
-            tick,
-            kind: p.kind,
-            pos: aim,
-            hit,
-        });
-        let thrower = (p.from.0, p.from.1);
-        match (p.kind, hit) {
-            // Apple hit callback 0x4a6450: on a soldier (`type & 0x1f == 0x14`), `FUN_004a5810(1)` (a
-            // 1500-tick timer at `+0xa3c` and a marker) and `FUN_004a64a0(0x1c, +0x118)`: AI message
-            // type 2, `EVENT-APPLE`, with the thrower's position [bin].
-            (Missile::Apple, Some(t)) => {
-                if let Some(n) = self.actions.npcs.get_mut(&t)
-                    && !n.is_civilian
-                {
-                    n.apple_until = tick + items::APPLE_MARK_TICKS;
-                    self.heard(thrower, 0.0, p.shooter, HeardKind::Apple, Some(t));
-                }
-            }
-            // Stone hit 0x4baa30: armoured (`vfunc 0xf8` = `0x4a5690`) or a soldier whose dodge roll
-            // succeeds (`rand() % 100 < swordprofile u16 +0x14`, `0x4baa86`) receives `EVENT-APPLE`
-            // (AI message 0x1c with thrower pos, `0x4baaf4`) instead of damage; otherwise element 0x29
-            // with (10, 100) [bin].
-            (Missile::Stone, Some(t)) => {
-                let (is_soldier, armoured) = self
-                    .actions
-                    .npcs
-                    .get(&t)
-                    .map_or((false, false), |n| (!n.is_civilian, n.armoured));
-                let dodge_chance = if is_soldier && !armoured {
-                    self.sword_of(t).map_or(0, |sp| sp.stone_dodge())
-                } else {
-                    0
-                };
-                let dodged = armoured
-                    || (dodge_chance > 0 && self.actions.roll100() < dodge_chance);
-                if dodged {
-                    if is_soldier {
-                        self.heard(thrower, 0.0, p.shooter, HeardKind::Apple, Some(t));
-                    }
-                } else {
-                    self.on_hit(t, Some(p.shooter), STONE_HIT);
-                }
-            }
+        // Stone hit 0x4baa30: armoured (`vfunc 0xf8` = `0x4a5690`) or a soldier whose dodge roll
+        // succeeds (`rand() % 100 < swordprofile u16 +0x14`, `0x4baa86`) receives `EVENT-APPLE`
+        // (AI message 0x1c with thrower pos, `0x4baaf4`) instead of damage; otherwise element 0x29
+        // with (10, 100) [bin].
+        let armoured = n.is_some_and(|n| n.armoured);
+        let dodge = if soldier && !armoured { self.sword_of(t).map_or(0, |sp| sp.stone_dodge()) } else { 0 };
+        if !armoured && (dodge == 0 || self.actions.roll100() >= dodge) {
+            self.on_hit(t, Some(p.shooter), STONE_HIT);
+        } else if soldier {
+            self.heard(thrower, 0.0, p.shooter, HeardKind::Apple, Some(t));
+        }
+    }
+
+    /// An apple or a stone strikes `BOOM` target sprite `t`: its script learns of it (elements 0x99 /
+    /// 0x98) [bin].
+    fn missile_hits_target(&mut self, p: &Projectile, t: usize) {
+        let tick = self.actions.now;
+        self.actions.push(ActionEvent::MissileLanded { tick, kind: p.kind, pos: self.feet_of(t), hit: Some(t) });
+        if p.kind == Missile::Apple {
+            self.world.targets.on_apple_hit_sprite(t, p.shooter);
+        } else {
+            self.world.targets.on_stone_hit_sprite(t, p.shooter);
+        }
+    }
+
+    /// A spent apple bursts where it is (anim 197) and is gone when that ends (`FUN_004a6510`) [bin].
+    fn break_missile(&mut self, p: &Projectile, at: (f32, f32, f32)) {
+        let lying = self.sprites.get(p.sprite).is_some_and(|s| AnimTable::new(s.object()).has(items::PROP_LYING));
+        if p.kind != Missile::Apple || !lying {
+            self.release_prop(p.sprite);
+            return;
+        }
+        let now = self.actions.now;
+        let ticks = self.show_prop(p.sprite, items::PROP_LYING, 0, (at.0, at.1), at.2, true);
+        self.actions.projectiles.push(Projectile { to: at, start: now, ticks, landed: Some(now), ..*p });
+    }
+
+    /// A thrown missile (apple, stone, purse, net, nest, coin) comes to rest at world point `at`.
+    fn missile_landed(&mut self, p: &Projectile, at: (f32, f32, f32)) {
+        let tick = self.actions.now;
+        let pos = (at.0, at.1 - at.2);
+        // `net_landed` resolves victims/tearing and emits the single `MissileLanded` event.
+        if p.kind == Missile::Net {
+            self.net_landed(p, at);
+            return;
+        }
+        self.actions.push(ActionEvent::MissileLanded { tick, kind: p.kind, pos, hit: None });
+        match p.kind {
             // Purse landing `FUN_004b9220`: hearing noise type 9 at the landing point, then 5-coin
             // pieces scattered around it (`FUN_004a7e90`) [bin].
-            (Missile::Purse, _) => {
-                self.heard(aim, PURSE_RADIUS, p.shooter, HeardKind::Purse, None);
-                self.purse_landed(p);
-                return;
+            Missile::Purse => {
+                self.heard(pos, PURSE_RADIUS, p.shooter, HeardKind::Purse, None);
+                self.purse_landed(p, at);
             }
-            (Missile::Nest, _) => {
-                self.nest_landed(p);
-                return;
-            }
-            (Missile::Coin, _) => {
-                self.coin_landed(p);
-                return;
-            }
-            _ => {}
+            Missile::Nest => self.nest_landed(p, at),
+            Missile::Coin => self.coin_landed(p, pos),
+            _ => self.break_missile(p, at),
         }
-        self.release_prop(p.sprite);
     }
 
     /// Hit reactions end, KO meters decay and knocked-out heroes get up.
@@ -5920,7 +5974,8 @@ impl Scene {
         while i < self.actions.projectiles.len() {
             let p = self.actions.projectiles[i];
             if let Some(at) = p.landed {
-                if tick >= at + ARROW_STUCK_TICKS {
+                let stays = if p.kind == Missile::Arrow { ARROW_STUCK_TICKS } else { p.ticks };
+                if tick >= at + stays {
                     if let Some(s) = self.sprites.get_mut(p.sprite) {
                         s.hidden = true;
                     }
@@ -5932,16 +5987,16 @@ impl Scene {
             }
             // Every flight step first meets the raised shields (`FUN_004b82e0` → `FUN_004b8890`):
             // an arrow sticks in the first one it strikes (`shield.rs`) [bin].
-            let deflected = match self.shield_flight_step(i, tick) {
+            let blocked = match self.shield_flight_step(i, tick) {
                 shield::FlightBlock::Stuck => {
                     i += 1;
                     continue;
                 }
-                shield::FlightBlock::Deflected(b) => Some(b),
-                shield::FlightBlock::None => None,
+                shield::FlightBlock::Deflected => true,
+                shield::FlightBlock::None => false,
             };
             if p.flight.is_some() {
-                if !self.step_arrow(i, tick) {
+                if !self.step_flight(i, tick, blocked) {
                     i += 1;
                 }
                 continue;
@@ -5951,40 +6006,9 @@ impl Scene {
                 i += 1;
                 continue;
             }
-            if p.kind != Missile::Arrow {
-                self.actions.projectiles.remove(i);
-                // `FUN_004b82e0`: the bearer whose shield it struck this step is not hit [inf: round-32 reading].
-                let mut p = p;
-                if deflected.is_some_and(|b| b == p.target) {
-                    p.target = usize::MAX;
-                }
-                self.missile_landed(&p);
-                continue;
-            }
-            // An arrow at a `BOOM` target (those at characters have a `flight`).
-            let aim = (p.to.0, p.to.1);
-            let is_target_obj = self.is_shootable_target(p.target);
-            let hit = self.sprites.get(p.target).is_some_and(|s| !s.hidden)
-                && ground_dist(self.feet_of(p.target), aim) <= ARROW_HIT_RADIUS;
-            self.actions.push(ActionEvent::ArrowLanded {
-                tick,
-                pos: aim,
-                hit: hit.then_some(p.target),
-            });
-            if hit && is_target_obj {
-                self.actions.target_arrow_hits.push((p.target, p.shooter));
-                self.actions.noise(aim, NoiseKind::ArrowImpact, p.shooter);
-                self.actions.projectiles[i].landed = Some(tick);
-                let p = self.actions.projectiles[i];
-                self.place_arrow(&p, tick);
-                i += 1;
-            } else {
-                self.actions.noise(aim, NoiseKind::ArrowImpact, p.shooter);
-                self.actions.projectiles[i].landed = Some(tick);
-                let p = self.actions.projectiles[i];
-                self.place_arrow(&p, tick);
-                i += 1;
-            }
+            // An alms coin, the only missile without a trajectory.
+            self.actions.projectiles.remove(i);
+            self.missile_landed(&p, (p.to.0, p.to.1, 0.0));
         }
         self.step_items(tick);
         self.step_shields(tick);
@@ -6219,7 +6243,10 @@ impl Actions {
                 w.f32(f.vel.0);
                 w.f32(f.vel.1);
                 w.f32(f.vel.2);
+                w.f32(f.g);
                 w.bool(f.arc);
+                w.bool(f.free);
+                w.u64(f.steps);
             });
         });
         w.vec(&self.stimuli.noises, |w, &(pos, rad, src, ty)| {
@@ -6501,7 +6528,10 @@ impl Actions {
                 peak: r.f32()?,
                 landed: r.opt(|r| r.u64())?,
                 beggar_ignored: r.bool()?,
-                flight: r.opt(|r| Ok(flight::Flight { vel: (r.f32()?, r.f32()?, r.f32()?), arc: r.bool()? }))?,
+                flight: r.opt(|r| {
+                    let vel = (r.f32()?, r.f32()?, r.f32()?);
+                    Ok(flight::Flight { vel, g: r.f32()?, arc: r.bool()?, free: r.bool()?, steps: r.u64()? })
+                })?,
             })
         })?;
         self.stimuli = Stimuli {
@@ -6909,6 +6939,11 @@ fn write_action_event(w: &mut crate::save::codec::BinWriter, ev: &ActionEvent) {
             w.u64(tick);
             w.usize(by);
         }
+        E::Splash { tick, pos } => {
+            w.u8(19);
+            w.u64(tick);
+            w.f32_pair(pos);
+        }
         E::Exhausted { tick, sprite } => {
             w.u8(18);
             w.u64(tick);
@@ -7038,6 +7073,7 @@ fn read_action_event(r: &mut crate::save::codec::BinReader<'_>) -> anyhow::Resul
             tick: r.u64()?,
             sprite: r.usize()?,
         },
+        19 => E::Splash { tick: r.u64()?, pos: r.f32_pair()? },
         t => anyhow::bail!("unknown ActionEvent tag {t}"),
     })
 }

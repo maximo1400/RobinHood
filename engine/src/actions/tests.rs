@@ -807,6 +807,8 @@ fn spawn_bow_target(s: &mut Scene, h: usize, tp: (i32, i32)) -> (usize, usize) {
         flags: crate::world::TARGET_FLAG_ARROW,
         x: tp.0 as i16,
         y: tp.1 as i16,
+        z: 0,
+        sight_area: -1,
         facing: 0,
         anim: 0,
         area: 0,
@@ -829,11 +831,15 @@ fn bow_target_range_is_checked_not_walked() {
     let Some((mut s, mut t)) = scene() else { return };
     assert!(!s.level.forest);
     let h = hero(&s, "RobinHood");
+    // Only the range matters here: no walls in the way of the shot below.
+    s.ai.prisms.clear();
+    s.ai.area_prism.clear();
     let range = s.shoot_range_of(h);
     assert_eq!(range, 400.0);
     let hp = s.feet_of(h);
     let at = |dx: f32, dy: f32| ((hp.0 + dx).round() as i32, (hp.1 + dy).round() as i32);
-    let (far, _) = spawn_bow_target(&mut s, h, at(range + 2.0, 0.0));
+    // The target's own point lies 25 under the bow hand: the downhill bonus is tan(0.3) · 25 = 7.7.
+    let (far, _) = spawn_bow_target(&mut s, h, at(range + 9.0, 0.0));
     let (near, _) = spawn_bow_target(&mut s, h, at(range - 2.0, 0.0));
     // 266 px down: 1.33 · 266 = 354 < 400, but 1 / ISO_Y · 266 = 464 (the ground metric) would refuse.
     let (below, below_ti) = spawn_bow_target(&mut s, h, at(0.0, 266.0));
@@ -882,6 +888,8 @@ fn shoot_target_records_hit_and_approach_does_not_self_cancel() {
         flags: crate::world::TARGET_FLAG_ARROW,
         x: tp.0 as i16,
         y: tp.1 as i16,
+        z: 0,
+        sight_area: -1,
         facing: 0,
         anim: 0,
         area: 0,

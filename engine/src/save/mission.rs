@@ -32,7 +32,7 @@ pub const SAVE_MAGIC: &[u8; 6] = b"RHSAV\0";
 /// indices of older saves point elsewhere.
 /// v25: archers on their shooting paths (`ai::archery`); `Npc::noise` dropped.
 /// v26: trajectory of each arrow in flight (`actions::flight::Flight`).
-pub const SAVE_VERSION: u16 = 26;
+pub const SAVE_VERSION: u16 = 27;
 
 /// Lightweight metadata stored in the uncompressed save header for slot listings.
 #[derive(Debug, Clone, PartialEq, Eq)]

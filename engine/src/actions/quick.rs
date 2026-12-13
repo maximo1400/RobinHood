@@ -63,8 +63,8 @@ pub enum QuickCommand {
     /// An armed item aimed at a ground point (purse, net, wasps, shield point) or used on oneself
     /// (whistle, food, ale, leg-up, disguise, spy): `at` is the clicked map point.
     ActionAt { hero: usize, order: Order, at: (f32, f32) },
-    /// A bow shot at a shootable `BOOM` target (`targets` index).
-    ShootTarget { hero: usize, target: usize },
+    /// An armed bow, apple or stone aimed at a `BOOM` target (`targets` index).
+    ShootTarget { hero: usize, order: Order, target: usize },
     /// Walk to and pick up a bonus.
     Bonus { hero: usize, bonus: usize },
     /// Put down the carried body.
@@ -140,8 +140,7 @@ impl QuickCommand {
                     CLICK_NPC
                 }
             }
-            Self::Action { order, .. } | Self::ActionAt { order, .. } => order_icon(order),
-            Self::ShootTarget { .. } => SHOOT,
+            Self::Action { order, .. } | Self::ActionAt { order, .. } | Self::ShootTarget { order, .. } => order_icon(order),
             Self::Bonus { .. } => BONUS,
             Self::Collect { .. } => SCROLL,
             Self::Drop { .. } => CARRY,
@@ -639,9 +638,10 @@ fn write_command(w: &mut BinWriter, c: &QuickCommand) {
             w.u8(order.tag());
             w.f32_pair(at);
         }
-        QuickCommand::ShootTarget { hero, target } => {
+        QuickCommand::ShootTarget { hero, order, target } => {
             w.u8(5);
             w.usize(hero);
+            w.u8(order.tag());
             w.usize(target);
         }
         QuickCommand::Bonus { hero, bonus } => {
@@ -691,7 +691,7 @@ fn read_command(r: &mut BinReader<'_>) -> anyhow::Result<QuickCommand> {
         2 => QuickCommand::Context { hero: r.usize()?, target: r.usize()?, modifier: r.bool()? },
         3 => QuickCommand::Collect { hero: r.usize()?, scroll: r.usize()? },
         4 => QuickCommand::ActionAt { hero: r.usize()?, order: Order::from_tag(r.u8()?)?, at: r.f32_pair()? },
-        5 => QuickCommand::ShootTarget { hero: r.usize()?, target: r.usize()? },
+        5 => QuickCommand::ShootTarget { hero: r.usize()?, order: Order::from_tag(r.u8()?)?, target: r.usize()? },
         6 => QuickCommand::Bonus { hero: r.usize()?, bonus: r.usize()? },
         7 => QuickCommand::Drop { hero: r.usize()? },
         8 => QuickCommand::Crouch { hero: r.usize()?, crouch: r.bool()? },
@@ -806,7 +806,7 @@ mod tests {
         q.plan(QuickCommand::Collect { hero: 3, scroll: 4 });
         for c in [
             QuickCommand::ActionAt { hero: 3, order: Order::ThrowNet, at: (10.5, 20.0) },
-            QuickCommand::ShootTarget { hero: 3, target: 2 },
+            QuickCommand::ShootTarget { hero: 3, order: Order::ThrowApple, target: 2 },
             QuickCommand::Bonus { hero: 3, bonus: 1 },
             QuickCommand::Drop { hero: 3 },
             QuickCommand::Crouch { hero: 3, crouch: true },
