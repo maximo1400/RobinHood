@@ -4909,3 +4909,111 @@ fn script_subordinates_join_and_leave_the_patrol() {
     assert!(matches!(s.ai.npcs[men[0]].sub, patrol::ENROUTE | patrol::WAITING), "{:x}", s.ai.npcs[men[0]].sub);
     assert!(men[1..].iter().all(|&j| d(j) < 5.0), "at their posts again");
 }
+
+/// `FUN_004334b0` (AI `+0x285`): an archer above his enemy bends over the parapet (85, 87, 234),
+/// aims bent (236) and shoots straight down (237); with the enemy gone he waits bent for 500 ticks
+/// (`(4, 0xd5)`) and stands up again (235). The pose survives a save (v36).
+#[test]
+fn archer_bends_over_the_parapet_and_stands_up_again() {
+    let Some(gd) = test_game_data() else { return };
+    use crate::actions::ids;
+    let mut done = false;
+    'missions: for name in missions(&gd) {
+        let Ok(mut s) = Scene::load(&gd, &name) else { continue };
+        let Some(&h) = s.heroes().first() else { continue };
+        for g in 0..s.ai.npcs.len() {
+            let gs = s.ai.npcs[g].sprite;
+            let gz = s.ai.point3(&s, gs)[2];
+            if s.ai.npcs[g].role != Role::Guard || !s.ai.npcs[g].ranged || s.sprites[gs].hidden || gz < 80.0 {
+                continue;
+            }
+            let Some(gp) = s.sprites[gs].motion.as_deref().map(|m| m.pos) else { continue };
+            // A spot on lower ground, far enough for him not to retire, that he sees.
+            let mut spot = None;
+            'spots: for d in [200.0f32, 260.0, 160.0, 320.0] {
+                for k in 0..16u8 {
+                    let v = crate::anim::dir_vector(k);
+                    let at = (gp.0 + v.0 * d, gp.1 + v.1 * d);
+                    let nav = s.nav.as_ref().unwrap();
+                    let Some(area) = nav.locate(at, Some(0)) else { continue };
+                    let layer = nav.areas[area].layer;
+                    let m = s.sprites[h].motion.as_deref_mut().unwrap();
+                    (m.pos, m.area, m.layer) = (at, Some(area), layer);
+                    s.sprites[h].pos = m.feet();
+                    s.sprites[gs].motion.as_deref_mut().unwrap().dir = k;
+                    let low = s.ai.point3(&s, h)[2] < gz - 60.0;
+                    if low && s.ai.visibility(&s, g, h) > 0.0 {
+                        spot = Some(at);
+                        break 'spots;
+                    }
+                }
+            }
+            if spot.is_none() {
+                continue;
+            }
+            lock_other_npcs(&mut s, &[g]);
+            post_guard_here(&mut s, g);
+            s.heroes().into_iter().filter(|&o| o != h).for_each(|o| s.sprites[o].hidden = true);
+            let n = &mut s.ai.npcs[g];
+            (n.target, n.main, n.sub, n.until) = (Some(h), main_state::ATTACKING, sub::RUNNING_TO_ENEMY, u64::MAX);
+            s.ai.archery.barred.insert(gs); // stays where he is
+            let mut seen: Vec<u16> = Vec::new();
+            let mut t = 0u64;
+            while t < 400 && !seen.contains(&ids::BOW_SHOOT_DOWN) {
+                t += 1;
+                s.step(t);
+                s.actions.heroes.get_mut(&h).unwrap().health = 10_000;
+                if seen.last() != Some(&s.sprites[gs].anim) {
+                    seen.push(s.sprites[gs].anim);
+                }
+            }
+            if !seen.contains(&ids::BOW_SHOOT_DOWN) {
+                continue;
+            }
+            let at = |a: u16| seen.iter().position(|&x| x == a);
+            assert!(at(ids::BOW_STRETCH) < at(ids::BOW_BEND) && at(ids::BOW_BEND) < at(ids::BOW_BENT), "{seen:?}");
+            assert!(at(ids::BOW_BENT) < at(ids::BOW_SHOOT_DOWN) && !seen.contains(&ids::BOW_SHOOT), "{seen:?}");
+            assert!(s.npc_bent(gs));
+            assert_eq!(s.ai.view(&s, g).half_angle, crate::ai::archery::BENT_HALF_ANGLE);
+
+            let mut w = crate::save::codec::BinWriter::default();
+            s.actions.serialize_state(&mut w);
+            let bytes = w.into_bytes();
+            let mut back = Scene::load(&gd, &name).unwrap();
+            back.actions.restore_state(&mut crate::save::codec::BinReader::new(&bytes)).unwrap();
+            assert!(back.npc_bent(gs), "the pose is saved");
+
+            // Gone: he waits bent, then stands up.
+            let far = s.sprites[h].motion.as_deref_mut().unwrap();
+            far.pos = (-5000.0, -5000.0);
+            let gone = t;
+            let mut up = None;
+            while t < gone + 700 {
+                t += 1;
+                s.step(t);
+                if up.is_none() && s.sprites[gs].anim == ids::BOW_STRAIGHTEN {
+                    up = Some(t - gone);
+                }
+            }
+            let up = up.expect("never stood up");
+            assert!((500..560).contains(&up), "stood up after {up} ticks");
+            assert!(!s.npc_bent(gs));
+            assert_ne!(s.ai.npcs[g].main, main_state::ATTACKING);
+            done = true;
+            break 'missions;
+        }
+    }
+    assert!(done, "no archer above a hero found");
+}
+
+/// `FUN_004334b0`: more than 50 below always, less only close by, never level or uphill.
+#[test]
+fn bends_over_by_depth_and_distance() {
+    use crate::ai::archery::bends_over;
+    let me = [0.0, 0.0, 100.0];
+    assert!(bends_over(me, [300.0, 0.0, 49.0]));
+    assert!(!bends_over(me, [300.0, 0.0, 50.0]));
+    assert!(bends_over(me, [30.0, 40.0, 50.0]));
+    assert!(!bends_over(me, [10.0, 0.0, 100.0]));
+    assert!(!bends_over(me, [10.0, 0.0, 120.0]));
+}

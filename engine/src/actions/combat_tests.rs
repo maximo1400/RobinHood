@@ -1840,3 +1840,112 @@ fn sword_pursues_retiring_crossbowman_and_retire_turn_steps_facing() {
     }
     assert!(s.npc_disabled(v), "hero failed to defeat retiring ranged guard (saw_retire_turn={saw_retire_turn})");
 }
+
+/// Round 51: `FUN_0046dae0` / `FUN_0046bea0` (walk element 0x15 with a target): he aims again every
+/// 25 ticks at the place where the target is now, steps 1.2 times as far on the way, and within
+/// 2 x the stop distance the walking target gets `EVENT-STOP`: (3, 0xfc), standing, for 100 ticks.
+#[test]
+fn punch_walk_stops_a_walking_guard() {
+    let Some(gd) = test_game_data() else { return };
+    let mut s = Scene::load(&gd, "H09_Not_VL").unwrap();
+    let h = hero(&s, "RobinHood");
+    let (mut t, mut seen) = (0u64, vec![vec![]]);
+    run(&mut s, &mut t, 40, &[h], &mut seen);
+    let g = s
+        .ai
+        .npcs
+        .iter()
+        .position(|n| {
+            n.role == Role::Guard
+                && !s.sprites[n.sprite].hidden
+                && !s.npc_disabled(n.sprite)
+                && s.actions.npcs.get(&n.sprite).is_some_and(|a| !a.armoured && !a.rider)
+                && s.sprites[n.sprite].motion.as_deref().is_some_and(|m| {
+                    m.is_moving()
+                        && !m.running
+                        && m.path.get(m.next).is_some_and(|p| (p.pos.0 - m.pos.0).hypot(p.pos.1 - m.pos.1) > 80.0)
+                })
+        })
+        .expect("walking guard");
+    let v = s.ai.npcs[g].sprite;
+    for j in (0..s.ai.npcs.len()).filter(|&j| j != g) {
+        let os = s.ai.npcs[j].sprite;
+        s.sprites[os].hidden = true;
+        s.ai.set_locked(os, true);
+    }
+    // 120 px behind him: Robin is not there before the second aim.
+    let (gp, gdir, glayer) = s.sprites[v].motion.as_deref().map(|m| (m.pos, m.dir, m.layer)).unwrap();
+    let back = items::dir_offset((gdir + 8) & 15, 120.0);
+    let hp = (gp.0 + back.0, gp.1 + back.1);
+    let area = s.nav.as_ref().unwrap().resolve(hp, Some(glayer), 32).unwrap().0;
+    let m = s.sprites[h].motion.as_deref_mut().unwrap();
+    (m.pos, m.area, m.layer, m.dir, m.next, m.running) = (hp, Some(area), glayer, gdir, 0, false);
+    m.path.clear();
+    s.sprites[h].pos = m.feet();
+    s.order_action(h, Order::Punch, v).unwrap();
+    let start = t;
+    let mut aims: Vec<u64> = Vec::new();
+    let mut goal = (0.0, 0.0); // reaching it allows an early aim
+    let (mut stopped, mut fast) = (None, false);
+    for _ in 0..200 {
+        run(&mut s, &mut t, 1, &[h], &mut seen);
+        if let Some(a) = s.actions.heroes[&h].approaching
+            && aims.last() != Some(&a.aimed_tick)
+        {
+            let at = s.sprites[h].motion.as_deref().unwrap().pos;
+            let ended = (at.0 - goal.0).hypot(at.1 - goal.1) < 6.0;
+            assert!(ended || aims.last().is_none_or(|&l| a.aimed_tick >= l + 25), "aimed at {} after {aims:?}", a.aimed_tick);
+            aims.push(a.aimed_tick);
+            goal = a.goal;
+        }
+        fast |= s.sprites[h].motion.as_deref().unwrap().speed > crate::orders::SPEED * 1.19;
+        if stopped.is_none() && s.ai.npcs[g].sub == sub::SEEKING_GOT_STOP_EVENT {
+            stopped = Some(t - start);
+            assert!(!s.sprites[v].motion.as_deref().unwrap().is_moving(), "he stands");
+        }
+        if s.is_down(v) {
+            break;
+        }
+    }
+    assert!(aims.len() >= 2 && stopped.is_some_and(|x| x + start >= aims[1]), "stopped after {stopped:?}, aims {aims:?}");
+    assert!(fast, "the chase is no faster than a walk");
+    assert!(s.is_down(v), "never hit");
+}
+
+/// `EVENT-STOP` (`0x42ed93`): 100 ticks in (3, 0xfc), then a look around; not for a man a script
+/// holds or one who fights.
+#[test]
+fn event_stop_holds_a_guard_for_100_ticks() {
+    let Some(gd) = test_game_data() else { return };
+    let mut s = Scene::load(&gd, "H09_Not_VL").unwrap();
+    for h in s.heroes() {
+        s.sprites[h].hidden = true;
+    }
+    let g = s.ai.npcs.iter().position(|n| n.role == Role::Guard && !s.sprites[n.sprite].hidden).unwrap();
+    let v = s.ai.npcs[g].sprite;
+    for j in (0..s.ai.npcs.len()).filter(|&j| j != g) {
+        s.ai.set_locked(s.ai.npcs[j].sprite, true);
+    }
+    let (mut t, mut seen) = (0u64, vec![vec![]]);
+    run(&mut s, &mut t, 5, &[v], &mut seen);
+
+    s.ai.set_locked(v, true);
+    s.npc_event_stop(v);
+    assert_ne!(s.ai.npcs[g].sub, sub::SEEKING_GOT_STOP_EVENT, "held by a script");
+    s.ai.set_locked(v, false);
+    run(&mut s, &mut t, 1, &[v], &mut seen);
+    let calm = (s.ai.npcs[g].main, s.ai.npcs[g].sub);
+    (s.ai.npcs[g].main, s.ai.npcs[g].sub) = (crate::ai::main_state::ATTACKING, sub::SWORDFIGHT);
+    s.npc_event_stop(v);
+    assert_eq!(s.ai.npcs[g].sub, sub::SWORDFIGHT);
+    (s.ai.npcs[g].main, s.ai.npcs[g].sub) = calm;
+
+    let at = t;
+    s.npc_event_stop(v);
+    while s.ai.npcs[g].sub == sub::SEEKING_GOT_STOP_EVENT {
+        run(&mut s, &mut t, 1, &[v], &mut seen);
+        assert!(t < at + 200);
+    }
+    assert!((99..=101).contains(&(t - at)), "{} ticks", t - at);
+    assert_eq!(s.ai.npcs[g].sub, sub::WONDERING_LOOKING_1);
+}

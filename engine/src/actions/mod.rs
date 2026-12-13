@@ -60,6 +60,13 @@ pub const PUNCH_REACH: f32 = 30.0;
 /// Maximum punch / strangle execution distance at the key frame (`FUN_0047ac90` `0x47aeb6`,
 /// `[0x6775c4] = 1600.0` = `40²` px) [bin].
 pub const PUNCH_EXEC_REACH: f32 = 40.0;
+/// Walking up to a moving enemy ([`Scene::pursue`]): ticks between two aims (`+0x14c` = 0x19), how far
+/// the target must have moved (`FUN_0046dae0`), arrival within this factor of the stop distance
+/// (d² < stop² · 1.1025), and the stride of a hero who gains on him (`0x3f99999a`) [bin].
+const AIM_TICKS: u64 = 25;
+const AIM_MOVED: i32 = 10;
+const ARRIVE_FACTOR: f32 = 1.05;
+const PURSUIT_SPEED: f32 = 1.2;
 /// Reach for lifting / tying up a body: `FUN_00483500` approaches to 39 px (`FUN_0049c7f3` /
 /// `FUN_0047b56a` execution check = 40 px) [bin].
 pub const BODY_REACH: f32 = 39.0;
@@ -760,6 +767,8 @@ pub struct Npc {
     recover_at: Option<u64>,
     /// Fighting profile (index into [`Actions::swords`]).
     pub sword: Option<usize>,
+    /// An archer bent over the parapet to shoot down (posture 0x13) [bin].
+    pub bent: bool,
     acts: VecDeque<NpcAct>,
     running: Option<NpcRun>,
 }
@@ -848,6 +857,8 @@ struct Approaching {
     goal: (f32, f32),
     aimed_at: (i32, i32),
     tries: u8,
+    /// Tick of that aim ([`Scene::pursue`] waits [`AIM_TICKS`] before the next).
+    aimed_tick: u64,
 }
 
 /// Per-hero action state.
@@ -1689,6 +1700,7 @@ pub fn attach(scene: &mut Scene, gd: &GameData) {
                     vel: (0.0, 0.0),
                     recover_at: None,
                     sword,
+                    bent: false,
                     acts: VecDeque::new(),
                     running: None,
                 };
@@ -2958,7 +2970,7 @@ impl Scene {
                 hero.next_strike = start + pick_off + 1;
                 let max_reach = prof.as_ref().map_or(PUNCH_REACH, |p| p.reach(slot).1);
                 stand(&mut steps);
-                let moving_target = self.target_velocity(target) != (0.0, 0.0);
+                let moving_target = self.target_gait(target).is_some();
                 if dist > max_reach || moving_target || self.inside_building(h) {
                     steps.push_back(Step::Approach {
                         target,
@@ -4358,9 +4370,62 @@ impl Scene {
         )
     }
 
+    /// Archer `i` is bent over the parapet (posture 0x13).
+    pub fn npc_bent(&self, i: usize) -> bool {
+        self.actions.npcs.get(&i).is_some_and(|n| n.bent)
+    }
+
+    /// Archer `i` draws the bow and bends over the parapet toward `target` (element 0x1f: 85, 87,
+    /// 234) [bin]. False if he cannot now.
+    pub(crate) fn npc_bend(&mut self, i: usize, target: usize) -> bool {
+        let act = |anim| NpcAct { anim, face: Some(target), effect: NpcEffect::None };
+        let can = self.sprites.get(i).is_some_and(|s| {
+            let t = AnimTable::new(s.object());
+            [ids::BOW_BENT, ids::BOW_SHOOT_DOWN].iter().all(|&a| t.has(a))
+        });
+        can && self.npc_queue(i, &[act(ids::BOW_DRAW), act(ids::BOW_STRETCH), act(ids::BOW_BEND)])
+    }
+
+    /// A bent archer stands up again: back from the wall to run (208, `FUN_0046e2e0`), or upright
+    /// (235) and the bow away (element 0x20: 88, 86) [bin].
+    pub(crate) fn npc_unbend(&mut self, i: usize, to_run: bool) -> bool {
+        let acts: &[u16] =
+            if to_run { &[ids::LEAVE_PARAPET] } else { &[ids::BOW_STRAIGHTEN, ids::BOW_RELAX, ids::BOW_PUT_AWAY] };
+        let acts: Vec<NpcAct> = acts.iter().map(|&anim| NpcAct { anim, face: None, effect: NpcEffect::None }).collect();
+        let queued = self.npc_queue(i, &acts);
+        if !queued && !self.npc_busy(i) && let Some(n) = self.actions.npcs.get_mut(&i) {
+            n.bent = false;
+        }
+        queued
+    }
+
+    /// A blow, a script or a walk ended the bent pose of archer `i`.
+    pub(crate) fn npc_bend_broken(&mut self, i: usize) {
+        if let Some(n) = self.actions.npcs.get_mut(&i) {
+            n.bent = false;
+        }
+    }
+
+    /// Archer `i` is in a hit reaction, caught or down.
+    pub(crate) fn npc_struck(&self, i: usize) -> bool {
+        self.actions.npcs.get(&i).is_some_and(|n| n.recover_at.is_some() || n.netted.is_some() || n.down())
+    }
+
     /// NPC `i` draws (85), shoots (93, or 90 + 94 for an arc; arrow at the key frame) and lowers (86) its bow or crossbow.
     pub fn npc_shoot(&mut self, i: usize, target: usize) -> bool {
         let face = Some(target);
+        if self.npc_bent(i) {
+            // From the parapet always straight down (`0x47b8a0`), then the next arrow (`0x472cfb`) [bin].
+            let act = |anim, effect| NpcAct { anim, face, effect };
+            return self.npc_queue(
+                i,
+                &[
+                    act(ids::BOW_SHOOT_DOWN, NpcEffect::Arrow { target }),
+                    act(ids::BOW_STRETCH, NpcEffect::None),
+                    act(ids::BOW_BEND, NpcEffect::None),
+                ],
+            );
+        }
         if self.shoots_arc(i, target) && AnimTable::new(self.sprites[i].object()).has(ids::BOW_RAISE) {
             let act = |anim, effect| NpcAct { anim, face, effect };
             return self.npc_queue(
@@ -4568,7 +4633,12 @@ impl Scene {
                 }
                 let n = self.actions.npcs.get_mut(&i).unwrap();
                 n.running = None;
-                let dir = n.dir;
+                match r.anim {
+                    ids::BOW_BEND => n.bent = true,
+                    ids::BOW_STRAIGHTEN | ids::LEAVE_PARAPET => n.bent = false,
+                    _ => {}
+                }
+                let (dir, bent) = (n.dir, n.bent);
                 let empty = n.acts.is_empty();
                 if let NpcEffect::Strike { slot, .. } = r.effect {
                     self.on_strike_finished(i, slot);
@@ -4581,6 +4651,7 @@ impl Scene {
                     // the sitting beggars that have no anim 3 [inf].
                     let idle = self.sprites.get(i).map_or(anim::ids::STAND, |s| {
                         let t = AnimTable::new(s.object());
+                        if bent && t.has(ids::BOW_BENT) { return ids::BOW_BENT; }
                         if t.has(anim::ids::STAND) || !t.has(anim::ids::IDLE_REST) { anim::ids::STAND } else { anim::ids::IDLE_REST }
                     });
                     self.play(i, idle, dir, false);
@@ -4795,8 +4866,23 @@ impl Scene {
         if self.world.bonuses.pending.is_some_and(|(bh, _)| bh == h) {
             self.world.bonuses.pending = None;
         }
+        let walking = self.hero_moving(h);
         self.order_stop(&[h]);
+        if walking && !self.hero_moving(h) {
+            self.approach_in_stride(h);
+        }
         self.advance_hero(h);
+    }
+
+    /// The hero's next walk to a target does not start from standing, so the chase rules of
+    /// [`Scene::pursue`] hold from its first aim on (`FUN_0046bea0` goes by the posture, `+0x144`).
+    fn approach_in_stride(&mut self, h: usize) {
+        let goal = self.feet_of(h);
+        if let Some(hero) = self.actions.heroes.get_mut(&h)
+            && matches!(hero.steps.front(), Some(Step::Approach { .. }))
+        {
+            hero.approaching = Some(Approaching { goal, aimed_at: (-100_000, -100_000), tries: 0, aimed_tick: 0 });
+        }
     }
 
     fn cancel(&mut self, h: usize) {
@@ -5103,172 +5189,144 @@ impl Scene {
             .is_some_and(|m| m.is_moving())
     }
 
-    /// Estimated velocity of moving sprite `target` in map pixels per tick (0 when standing still).
-    fn target_velocity(&self, target: usize) -> (f32, f32) {
-        let Some(s) = self.sprites.get(target) else {
-            return (0.0, 0.0);
-        };
-        let Some(m) = s.motion.as_deref() else {
-            return (0.0, 0.0);
-        };
-        let speed_from_group = |obj: &crate::formats::rhs::RhsObject, gi: usize, mult: f32, fallback: f32| -> f32 {
-            let Some(g) = obj.groups.get(gi) else {
-                return fallback;
-            };
-            let ticks = anim::group_ticks(g);
-            if ticks == 0 {
-                return fallback;
-            }
-            let sum: f32 = g.frames.iter().map(|f| f.extra.unsigned_abs() as f32).sum();
-            let v = sum * crate::orders::SPEED * mult / ticks as f32;
-            if v > 0.1 { v } else { fallback }
-        };
-        if m.is_moving()
-            && let Some(next) = m.path.get(m.next)
-        {
-            let dx = next.pos.0 - m.pos.0;
-            let dy = (next.pos.1 - m.pos.1) * Y_STRETCH;
-            let len = dx.hypot(dy);
-            if len > 1e-3 {
-                let fallback = if m.running { 4.2 } else { 2.0 };
-                let v = speed_from_group(s.object(), m.group, m.speed, fallback);
-                return (dx / len * v, dy / len * v / Y_STRETCH);
-            }
+    /// Gait of sprite `target`: `Some(true)` running, `Some(false)` walking, `None` standing still.
+    /// Script-driven moves advance the feet directly while the walk or run animation plays.
+    fn target_gait(&self, target: usize) -> Option<bool> {
+        let s = self.sprites.get(target)?;
+        let m = s.motion.as_deref()?;
+        if m.is_moving() {
+            return Some(m.running);
         }
-        // Script-driven moves advance `m.pos` directly while playing a walk/run animation.
-        if matches!(s.anim, anim::ids::WALK | anim::ids::RUN | ids::CROUCH_WALK | ids::DRUNK_WALK) {
-            let v = if s.anim == anim::ids::RUN { 4.2 } else { 2.0 };
-            return items::dir_offset(m.dir, v);
+        match s.anim {
+            anim::ids::RUN => Some(true),
+            anim::ids::WALK | ids::CROUCH_WALK | ids::DRUNK_WALK => Some(false),
+            _ => None,
         }
-        (0.0, 0.0)
-    }
-
-    /// Ticks from starting `anim` on hero `h` facing `tp` until its key frame fires.
-    fn attack_key_ticks(&self, h: usize, anim_id: u16, hp: (f32, f32), tp: (f32, f32)) -> u64 {
-        let Some(s) = self.sprites.get(h) else {
-            return 8;
-        };
-        let dir = if (hp.0 - tp.0).abs() + (hp.1 - tp.1).abs() < 1.0 {
-            sprite_dir(s)
-        } else {
-            dir_from_vector(tp.0 - hp.0, tp.1 - hp.1)
-        };
-        let obj = s.object();
-        let table = AnimTable::new(obj);
-        table
-            .group(obj, anim_id, dir)
-            .and_then(|gi| key_tick(&obj.groups[gi]))
-            .unwrap_or(8)
     }
 
     /// Walk toward `target`; true once within `reach`.
     fn approach(&mut self, h: usize, target: usize, reach: f32, moving: bool) -> bool {
+        let blow = match self.actions.heroes.get(&h).and_then(|x| x.steps.get(1)) {
+            Some(&Step::Play { effect, .. }) => Some(effect),
+            _ => None,
+        };
+        if let Some(blow @ (Effect::Punch(_) | Effect::Strangle(_) | Effect::Sword(..))) = blow
+            && let Some(runs) = self.target_gait(target)
+        {
+            return self.pursue(h, target, reach, moving, runs, matches!(blow, Effect::Sword(..)));
+        }
         let tp = self.feet_of(target);
         let target_layer = self
             .sprites
             .get(target)
             .and_then(|s| s.motion.as_deref())
             .map(|m| m.layer);
-        // When pursuing a moving target for a melee blow, stopping at the static `reach` lets the
-        // target walk out of execution reach before the key frame fires (causing an infinite whiff
-        // and retry loop). Close tighter and lead the target when it is moving away [eng]: how
-        // Game.exe aims this walk is not decoded.
-        let v = self.target_velocity(target);
-        if v.0 != 0.0 || v.1 != 0.0 {
-            let hp = self.feet_of(h);
-            let moving_away = (tp.0 - hp.0) * v.0 + (tp.1 - hp.1) * v.1 > 0.0;
-            if moving_away
-                && let Some(Step::Play { anim, effect, .. }) = self.actions.heroes.get(&h).and_then(|x| x.steps.get(1).copied())
-                && matches!(effect, Effect::Punch(_) | Effect::Sword(..))
-            {
-                let in_transit = self
-                    .sprites
-                    .get(h)
-                    .and_then(|s| s.motion.as_deref())
-                    .is_some_and(|m| m.climb.transit.is_some());
-                let key = self.attack_key_ticks(h, anim, hp, tp) as f32;
-                let pred = (tp.0 + v.0 * key, tp.1 + v.1 * key);
-                let pred_ok = match effect {
-                    Effect::Punch(_) => (hp.0 - pred.0).hypot(hp.1 - pred.1) <= PUNCH_EXEC_REACH - 4.0,
-                    Effect::Sword(_, slot) => {
-                        let max_reach = self.sword_of(h).map_or(PUNCH_REACH, |p| p.reach(slot).1);
-                        ground_dist(hp, pred) <= (max_reach - 4.0).max(12.0)
-                    }
-                    _ => true,
-                };
-                let d_now = ground_dist(hp, tp);
-                if !in_transit && !self.inside_building(h) && ((pred_ok && d_now <= reach) || d_now <= 12.0) {
-                    return true;
-                }
-                let lead = (tp.0 + v.0 * 6.0, tp.1 + v.1 * 6.0);
-                return self.approach_lead(h, tp, lead, target_layer, moving);
-            }
-        }
         self.approach_to(h, tp, target_layer, reach, moving)
     }
 
-    /// Pursue a moving target by aiming at `lead` (falling back to `tp`) without a behind-target
-    /// stand-off offset.
-    fn approach_lead(
-        &mut self,
-        h: usize,
-        tp: (f32, f32),
-        lead: (f32, f32),
-        target_layer: Option<u16>,
-        moving: bool,
-    ) -> bool {
+    /// Walk up to a character that moves (walk element 0x15 with a target actor, built by
+    /// `FUN_004a0020` for the punch and the strangle and at `0x4a4fe8` for the sword) [bin]:
+    ///
+    /// - every tick (`FUN_0046dae0`) the walk ends once the target is nearer than 1.05 × `reach`;
+    /// - he aims again only when [`AIM_TICKS`] have passed and the target is more than
+    ///   [`AIM_MOVED`] px (larger of dx, dy) from the place aimed at, or when his path has ended
+    ///   (`FUN_0046bea0`), and then at the place where the target is *now*: no lead;
+    /// - aiming again on the way he steps [`PURSUIT_SPEED`] times as far when the target walks, or
+    ///   when both run;
+    /// - with a punch or strangle (flag 0x40000) such an aim within 2 × `reach` (3 × when both run)
+    ///   sends the target `EVENT-STOP`.
+    ///
+    /// The sword walk has no stop event. At its end the hero enters the swordfight (element 0x32)
+    /// and his opponent with him, who stops to fight (`FUN_0047c600`, event 0x17).
+    fn pursue(&mut self, h: usize, target: usize, reach: f32, moving: bool, target_runs: bool, sword: bool) -> bool {
+        let now = self.actions.now;
+        let (hp, tp) = (self.feet_of(h), self.feet_of(target));
+        let place = |s: &Scene, i: usize| {
+            s.sprites.get(i).and_then(|s| s.motion.as_deref()).map(|m| (m.area, m.layer, m.climb.transit.is_some()))
+        };
+        let (area, _, in_transit) = place(self, h).unwrap_or_default();
+        let (target_area, target_layer) = place(self, target).map_or((None, None), |p| (p.0, Some(p.1)));
+        let stop = reach.max(4.0);
+        // Screen distance; the engine's sword reaches are ground distances.
+        let near = if sword {
+            ground_dist(hp, tp) <= stop
+        } else {
+            (hp.0 - tp.0).hypot(hp.1 - tp.1) < stop * ARRIVE_FACTOR
+        };
+        if near && !in_transit && !self.inside_building(h) && (area == target_area || !moving) {
+            if sword {
+                self.draw_into_swordfight(target, h);
+            }
+            return true;
+        }
         let tpi = (tp.0.round() as i32, tp.1.round() as i32);
         let state = self.actions.heroes.get(&h).and_then(|x| x.approaching);
-        let path_goal = self.sprites[h]
-            .motion
-            .as_deref()
-            .and_then(|m| m.path.last())
-            .map(|p| p.pos);
-        let target_moved =
-            state.is_some_and(|a| (a.aimed_at.0 - tpi.0).abs() + (a.aimed_at.1 - tpi.1).abs() > 12);
+        let path_goal = self.sprites[h].motion.as_deref().and_then(|m| m.path.last()).map(|p| p.pos);
+        let strayed = state.is_some_and(|a| (a.aimed_at.0 - tpi.0).abs().max((a.aimed_at.1 - tpi.1).abs()) > AIM_MOVED);
         if let Some(a) = state {
-            if moving
-                && path_goal.is_some_and(|g| (g.0 - a.goal.0).abs() + (g.1 - a.goal.1).abs() > 0.5)
-            {
+            if moving && path_goal.is_some_and(|g| (g.0 - a.goal.0).abs() + (g.1 - a.goal.1).abs() > 0.5) {
                 self.cancel(h); // re-ordered by the player
                 return false;
             }
-            if moving && !target_moved {
+            if moving && !(strayed && now >= a.aimed_tick + AIM_TICKS) {
                 return false;
             }
-            if !moving && a.tries >= 3 && !target_moved {
+            if !moving && a.tries >= 3 && !strayed {
                 self.cancel(h);
                 return false;
             }
         }
         let running = self.sprites[h].motion.as_deref().is_some_and(|m| m.running);
-        let tries = if target_moved {
-            1
-        } else {
-            state.map_or(0, |a| a.tries) + 1
-        };
-        if !self.approach_move(h, lead, target_layer, running)
-            && !self.approach_move(h, tp, target_layer, running)
-        {
-            if moving && state.is_some() {
-                return false;
+        // The first aim from standing: none of the chase rules apply to it.
+        let chasing = state.is_some();
+        if chasing && !sword {
+            let range = if running && target_runs { 3.0 } else { 2.0 } * stop;
+            let dz = self.foot3(h).2 - self.foot3(target).2;
+            if (hp.0 - tp.0).hypot(hp.1 - tp.1).hypot(dz) < range {
+                self.npc_event_stop(target);
             }
-            self.cancel(h);
+        }
+        if !self.approach_move(h, tp, target_layer, running) {
+            if !(moving && chasing) {
+                self.cancel(h);
+            }
             return false;
         }
-        let goal = self.sprites[h]
-            .motion
-            .as_deref()
-            .and_then(|m| m.path.last())
-            .map_or(lead, |p| p.pos);
+        let goal = {
+            let Some(m) = self.sprites[h].motion.as_deref_mut() else { return false };
+            if chasing && (running || !target_runs) {
+                m.speed = crate::orders::SPEED * PURSUIT_SPEED;
+            }
+            m.path.last().map_or(tp, |p| p.pos)
+        };
         if let Some(hero) = self.actions.heroes.get_mut(&h) {
-            hero.approaching = Some(Approaching {
-                goal,
-                aimed_at: tpi,
-                tries,
-            });
+            let tries = if strayed { 1 } else { state.map_or(0, |a| a.tries) + 1 };
+            hero.approaching = Some(Approaching { goal, aimed_at: tpi, tries, aimed_tick: now });
         }
         false
+    }
+
+    /// `EVENT-STOP` (0x46) to the NPC on sprite `t`: he stops and wonders what is behind him.
+    fn npc_event_stop(&mut self, t: usize) {
+        if self.npc_busy(t) || self.npc_state(t) != Some(NpcState::Active) {
+            return;
+        }
+        let mut ai = std::mem::take(&mut self.ai);
+        ai.on_event_stop(self, t);
+        self.ai = ai;
+    }
+
+    /// Hero `h` reaches the moving guard `t` sword in hand: `EVENT-ENTER-SWORDFIGHT` (0x17).
+    fn draw_into_swordfight(&mut self, t: usize, h: usize) {
+        if self.npc_busy(t)
+            || !self.is_hostile_npc(t)
+            || self.actions.npcs.get(&t).is_some_and(|n| n.rider || n.state != NpcState::Active)
+        {
+            return;
+        }
+        let mut ai = std::mem::take(&mut self.ai);
+        ai.on_enter_swordfight(self, t, h);
+        self.ai = ai;
     }
 
     /// Resolve `target` preferring `target_layer` (or the landing layer of an active crossing) and
@@ -5389,6 +5447,7 @@ impl Scene {
                 goal,
                 aimed_at: tpi,
                 tries,
+                aimed_tick: self.actions.now,
             });
         }
         false
@@ -5807,6 +5866,8 @@ impl Scene {
             effect,
         });
         hero.steps.push_front(Step::Approach { target, reach });
+        // A miss ends the order in the game; the engine goes after him at once, without a new start [eng].
+        self.approach_in_stride(h);
         self.hero_idle(h);
     }
 
@@ -6524,6 +6585,7 @@ impl Actions {
                     w.i32(ap.aimed_at.0);
                     w.i32(ap.aimed_at.1);
                     w.u8(ap.tries);
+                    w.since(36, |w| w.u64(ap.aimed_tick));
                 });
                 // Knock-down / hit-reaction state (save version 4).
                 w.opt(h.flat.as_ref(), |w, &a| w.u16(a));
@@ -6572,6 +6634,7 @@ impl Actions {
                 w.f32_pair(n.vel);
                 w.opt(n.recover_at.as_ref(), |w, &t| w.u64(t));
                 w.opt(n.sword.as_ref(), |w, &s| w.usize(s));
+                w.since(36, |w| w.bool(n.bent));
                 w.deque(&n.acts, |w, act| {
                     w.u16(act.anim);
                     w.opt(act.face.as_ref(), |w, &f| w.usize(f));
@@ -6753,6 +6816,7 @@ impl Actions {
                     goal: r.f32_pair()?,
                     aimed_at: (r.i32()?, r.i32()?),
                     tries: r.u8()?,
+                    aimed_tick: r.since(36, |r| r.u64())?.unwrap_or(0),
                 })
             })?;
             let flat = r.opt(|r| r.u16())?;
@@ -6868,6 +6932,7 @@ impl Actions {
                 vel: r.f32_pair()?,
                 recover_at: r.opt(|r| r.u64())?,
                 sword: r.opt(|r| r.usize())?,
+                bent: r.since(36, |r| r.bool())?.unwrap_or(false),
                 acts: r.deque(|r| {
                     Ok(NpcAct {
                         anim: r.u16()?,

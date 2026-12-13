@@ -513,7 +513,8 @@ probe~~ (round 46), ~~KO and health thresholds~~ (§2), ~~arrow speed, damage, h
 | offset | field | read by |
 |---|---|---|
 | +0x00, +0x04 | default reach window (25, 70 typical) | `FUN_005c1e80` / `FUN_005c1ea0` for slot ≥ 10 |
-| +0x02, +0x06 | 50, 150 typical **[inf: preferred / engage distance]** | |
+| +0x02 | 50 typical: distance at which the walk to an opponent ends [bin] | `0x4a4fbe` |
+| +0x06 | 150 typical: farthest distance to engage an opponent [bin] | `FUN_0047c600` |
 | +0x08 | parry % against an attacker 20+ higher | `FUN_005c1b70` |
 | +0x0a / +0x10 / +0x0e / +0x0c | parry % by relative-direction sector 0,1,15 / 2..5 / 6..10 / 11..14 | `FUN_005c1b70` |
 | +0x12 | KO resistance % | `FUN_0047e7d0` |
@@ -1505,3 +1506,31 @@ tested (`healed_or_woken_hero_only_gets_up`).
 - Tests: `stuteley_takes_back_a_net_with_somebody_in_it`, `pick_up_bends_down`, `net_catches_a_guard_until_freed`,
   `empty_and_torn_nets_stay_until_taken_back`.
 - QuickAction markers: take body 0x27, revive 0x28, loot 0x33 (the icon argument of `FUN_0049ffe0` in `0x48be40` / `0x483500`).
+
+### Round 51: walking up to a moving enemy
+
+**The walk [bin]** (element 0x15 with a target actor, `FUN_00588530(prio, 0x15, hero, gait, target, stop, flags)`)
+- Punch `FUN_004e0550` (element 0x56) and strangle `FUN_004df330` (0x73) through `FUN_004a0020` with the key-frame offset of
+  the blow as stop distance (about 30) and flags 0x40040; sword click `0x4a4c30..0x4a518a` with the second word of the sword
+  record (`FUN_005c1b50(1)`, +0x02, 50 typical) and no flags, then element 0x32 (swordfight, 0x21 = opponent). Gait 6 walk,
+  10 run, 0x10 crouched. Already near enough: the blow at once.
+- Start `FUN_00467a50`: stop = max(stop, 4), countdown `+0x14c` = 25.
+- Every tick `FUN_0046dae0`: same area and d² < 1.1025 stop² on the screen (1.05 x stop, no y stretch) → the walk ends and
+  the blow starts. Else he aims again only when the 25 ticks are over **and** the target is more than 10 px (larger of dx, dy)
+  from the place aimed at, or when the path has ended.
+- Aim `FUN_0046bea0`: the path goes to where the target is **now**, no lead. On the way (posture walk / run): target walks →
+  half the path's stop, stride x1.2; both run → path stop 1 px, stride x1.2; he walks, target runs → half the stop, stride x1.
+- Flag 0x40000 (punch, strangle), an NPC that moves, 3D distance < 2 x stop (3 x when both run) at such an aim → the target
+  gets EVENT-STOP (`notes/ai.md`, Round 51) and stands. **That** is why a patrolling guard can be punched.
+- Key frame `FUN_0047ac90`: d² <= 1600. A miss does nothing and ends the order.
+- Sword: no stop event. Element 0x32 engages the opponent (`FUN_0047c600`: within +0x06, height <= 40 or the same area, free
+  line, not a running rider), who gets ENTER-SWORDFIGHT, stops and fights.
+
+**Engine**: `Scene::pursue` replaces the guessed lead of Round 49 (`approach_lead`, `target_velocity`, `attack_key_ticks`).
+`Approaching::aimed_tick` is saved (v36). **[eng]**: a standing target is approached as before (`approach_to`); a walk to a man a
+script moves gets no stop event and may miss, then auto-continue tries again **[inf]**; the sword keeps its stop of 0.8 x the
+strike's reach; only a *walking* guard is drawn into the fight on arrival, a standing one by the blow itself.
+From standing and within about 45 px of a man walking away the first blow falls short (he is 20 px on by the key frame), as
+the rule has it; the engine's second try then counts as made on the move, so he gets the stop event **[eng]**. Bowmen drawn
+into the fight stay in it while the hero is within 70 px, also those without a strike **[eng]**.
+Tests: `punch_walk_stops_a_walking_guard`, `event_stop_holds_a_guard_for_100_ticks`; those of Round 49 are unchanged.

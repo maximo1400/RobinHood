@@ -262,7 +262,9 @@ impl Scene {
             .filter(|&q| q != (0, 0))
             .map_or((0.0, 0.0), |q| (q.0 as f32 - obj.anchor.0 as f32, q.1 as f32 - obj.anchor.1 as f32));
         let up = if anim == ids::BOW_SHOOT_ARC { 50.0 } else { 40.0 };
-        (p.0 + o.0, p.1 + o.1, p.2 + up)
+        // Bent over the parapet the bow is 20 px out in front of the wall (`0x41a00000`).
+        let out = if anim == ids::BOW_SHOOT_DOWN { items::dir_offset(dir, 20.0) } else { (0.0, 0.0) };
+        (p.0 + o.0 + out.0, p.1 + o.1 + out.1, p.2 + up)
     }
 
     fn facing_to(&self, i: usize, t: usize) -> u8 {
@@ -377,7 +379,10 @@ impl Scene {
     /// A `BOOM` target gets no lead and no miss scatter.
     pub(super) fn arrow_path(&mut self, i: usize, t: usize) -> (Flight, P3, P3, u64) {
         let arc = self.sprites[i].anim == ids::BOW_SHOOT_ARC;
-        let anim = if arc { ids::BOW_SHOOT_ARC } else { ids::BOW_SHOOT };
+        let anim = match self.sprites[i].anim {
+            a @ (ids::BOW_SHOOT_ARC | ids::BOW_SHOOT_DOWN) => a,
+            _ => ids::BOW_SHOOT,
+        };
         let from = self.bow_point(i, anim, sprite_dir(&self.sprites[i]));
         let boom = self.is_boom(t);
         let to = if boom { self.target_aim(t) } else { self.arrow_aim(t) };
