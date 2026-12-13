@@ -55,3 +55,5 @@ The final sweep ran all 39 missions in each configuration in 63.37 s. It recorde
 | Heal | 15 | 102 without a usable visible slot |
 
 The release build of all targets was warning-free. The two-seed smoke run completed 78 runs with zero failures and 50 party-down defeats. A verbose follow-up traced 16 nonfatal script diagnostics to duplicate subordinate assignment in Emb09, an HQ method outside the HQ mission in Sherwood, and attempted money confiscation from non-human entities in Tac03 and Tac21. These remain outside input handling. The abilities sweep ran 7,281 checks across 39 missions with zero issues and 934 notes, including 707 cases without a removable target.
+
+After merging local main at `0c77dac`, `cargo test --release -- --test-threads=4` passed all 643 library tests and 31 application tests. The application suite took 4.90 s including the two new short regressions. Its only ignored test was the separate full sweep reported above.
