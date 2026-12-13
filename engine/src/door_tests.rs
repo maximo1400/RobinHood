@@ -122,6 +122,23 @@ fn lock_picker_opens_a_locked_door() {
     }
     put(&mut s, robin, li, 0);
     put(&mut s, tuck, li, 0);
+    // Cursor: padlock for Robin and for a group, lock pick for Tuck alone.
+    {
+        use crate::game::context_cursor;
+        use crate::ui::hud::{CursorKind, Hud};
+        let gd = crate::gamedata::test_game_data().unwrap();
+        let hud = Hud::new(&gd, &crate::text::TextSystem::load(&gd).unwrap(), &s).unwrap();
+        let feet = s.nav.as_ref().unwrap().links[li].door.unwrap();
+        let free = |s: &Scene, p| s.door_at(p) == Some(li) && s.hero_at(p, 0).is_none() && s.npc_at(p, 0).is_none() && s.target_at_tick(p, 0).is_none();
+        let p = (0..60).map(|k| (feet.0, feet.1 - 60.0 + k as f32)).find(|&p| free(&s, p)).expect("a free spot on the door");
+        let cur = |s: &Scene, sel: &[usize]| context_cursor(s, &hud, sel, None, p, 0);
+        assert_eq!(cur(&s, &[robin]), CursorKind::Locked);
+        assert_eq!(cur(&s, &[robin, tuck]), CursorKind::Locked);
+        assert_eq!(cur(&s, &[tuck]), CursorKind::PickLock);
+        set_flags(&mut s, li, [true, true, true, false]);
+        assert_eq!(cur(&s, &[tuck]), CursorKind::PickLockNo);
+        set_flags(&mut s, li, [true, true, true, true]);
+    }
     let far = s.nav.as_ref().unwrap().links[li].b;
     assert_eq!(s.order_move_into(&[robin], far.area, far.pos, false), 0);
     assert_eq!(s.order_move_into(&[tuck], far.area, far.pos, false), 1);
@@ -260,7 +277,7 @@ fn officer_sends_the_soldier_who_asks_him() {
         let sp = s.ai.npcs[k].sprite;
         s.ai.set_lock(sp, crate::ai::LockOwner::Script, k != a && k != b);
     }
-    for (sp, p) in [(sa, at.0), (sb, at.1)] {
+    for (sp, p) in [(sa, at.1), (sb, at.0)] {
         let m = s.sprites[sp].motion.as_deref_mut().unwrap();
         (m.pos, m.area, m.layer, m.path, m.next) = (p, area, layer, Vec::new(), 0);
         s.sprites[sp].pos = s.sprites[sp].motion.as_deref().unwrap().feet();
@@ -274,7 +291,7 @@ fn officer_sends_the_soldier_who_asks_him() {
     // Whistled at, the officer only looks `(3, 0x52)`, the soldier is curious.
     s.actions.set_soldier_curiosity(sa, 0);
     s.actions.set_soldier_curiosity(sb, 60);
-    // `a` is the officer, `b` the soldier: the officer, the soldier and then the noise in a line.
+    // `a` is the officer, `b` the soldier: the soldier, the officer and then the noise in a line.
     s.actions.set_soldier_rank(sa, 1);
     s.actions.set_soldier_rank(sb, 0);
     s.ai.restore_seek_point_states(&vec![(u64::MAX / 2, true); s.ai.seek_points.len()]);
