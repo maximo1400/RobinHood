@@ -1226,6 +1226,17 @@ impl ScriptRuntime {
                 }
             }
         }
+        for (chief, man) in std::mem::take(&mut self.host.squad_changes) {
+            let sprite = |e: usize| self.host.world.entities[e].sprite;
+            let Some(c) = sprite(chief) else { continue };
+            let mut ai = std::mem::take(&mut scene.ai);
+            match man.map(sprite) {
+                Some(Some(m)) => ai.add_subordinate(scene, c, m),
+                Some(None) => {}
+                None => ai.remove_subordinates(scene, c),
+            }
+            scene.ai = ai;
+        }
         // Alert level / AI state natives (#121–#126) read what the AI is doing.
         for e in &mut self.host.world.entities {
             if let Some((alert, state)) = e.sprite.and_then(|s| scene.ai.script_state(s)) {

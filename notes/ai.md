@@ -42,7 +42,7 @@ an engine stand-in.
   soldier `path2` 1466 (311 valid indices), civilians 465.
 - `path2` **[I]**: probably the alert path (native #220 `SwitchToAlertPath`); not used yet.
 - Engine stand-ins **[I]**: turns are instant (game turns over several ticks);
-  `CheckFor*` = 25-tick pause; LookLeft/Right last 25 ticks; patrol squad commands are ignored;
+  `CheckFor*` = 25-tick pause; LookLeft/Right last 25 ticks; patrol squad commands: Round 50;
   NPCs start by walking to the nearest waypoint of their path; an unreachable waypoint is handled
   as reached where the NPC stands (the game posts `EVENT-COULDNT-REACHPOINT` 4).
 
@@ -467,7 +467,7 @@ Round 12 re-check of the whole chain against Game.exe (all **[C]** unless marked
 ## Open questions
 
 - ~~`FUN_0048db80` lighting range (lit DARK zones at night/fog)~~ solved in Round 45.
-- What `path2` is for exactly; squad patrol commands (0xe–0x10) and `PatrolCoordinate`.
+- What `path2` is for exactly. ~~Squad patrol commands (0xe–0x10) and `PatrolCoordinate`~~: Round 50.
 - How `sight_area` is stored for OILE/BORG: it would need the BOYZ header field in `formats/actors.rs`.
 - Not traced in the game:
   - ~~the body meter rate~~ (`FUN_00488f60` case 1, `ai::BODY_VALUE`), ~~the noise radii~~ (Round 41,
@@ -979,7 +979,7 @@ Substate handlers are in `FUN_00424d50`, whose case label is the substate − 4;
 
 - `FUN_00433060` `0x4332d5` → `FUN_00439cb0(hero, 100)`: same-side soldiers **within 100 px of the caller**
   in DEFAULT / WONDERING / 0x52 / 0x53 get `CALL-LOOKTHERE` 0x27: `(2, 0x1d)`, facing the hero, 100 ticks.
-  Nobody is sent running; the engine's 300 px "combat alert" on sight (and to the whole `squad`) is gone.
+  Nobody is sent running (but a patrol goes as one, Round 50); the engine's 300 px "combat alert" on sight (and to the whole `squad`) is gone.
   They join once they see the hero themselves, hear a cry, or an officer sends them.
 
 ### Archers (`FUN_004303e0`) **[bin]**
@@ -1026,8 +1026,7 @@ Substate handlers are in `FUN_00424d50`, whose case label is the substate − 4;
 ### Still open
 
 - The parapet crouch of archers 50 px above the target (`+0x285`, pose 0x1f).
-- Patrols: `FUN_0044d750` passes noises, sights, bodies and shots on to the chief and his men while they are
-  in DEFAULT or WONDERING **[bin]**; the engine lets each man react for himself.
+- ~~Patrols pass events on (`FUN_0044d750`)~~: Round 50.
 
 ## Round 46: NPCs held by a script still watch (playtest, S02 "Officier_jaloux")
 
@@ -1098,3 +1097,83 @@ Substate handlers are in `FUN_00424d50`, whose case label is the substate − 4;
 - A stop he cannot reach, the search spot included, is skipped (`0x42cdc8`). Soldiers on the heroes' side never search.
 - Engine: `advance_seek` walked everywhere, looked in every direction, and looked around on the spot for an unreachable
   place. With that fixed the hunt's 96 guards still searching after 4500 ticks became 8, and all finish within 9000.
+
+## Round 50: patrols, one for all (`ai::patrol`)
+
+Data **[D]**: some 60 BORG soldiers have a squad list (file field → human `+0x79c`, AI `+0x300`); most are officers
+with a route of many points, their men stand 30..300 px away, mostly without a path of their own.
+
+### Passing events on (`FUN_0044d750`) **[bin]**
+
+Called by the soldier dispatcher `FUN_0042e450` before the handler; 1 = the handler does not run:
+
+| event | main states | call |
+|---|---|---|
+| VIEW 0 | 1..3 | `0x42e4ba` |
+| HEAR 2 | 0..3 | `0x42e812` |
+| SEESBODY 9 | 0..3 | `0x42e8dc` |
+| SEESOBJECT 0xa | 0..3 | `0x42eaad` |
+| GET-ARROW 0x20 | 0..3 | `0x42e84d` |
+| CALL-LOOKTHERE 0x27 | any | `0x42e8fd` |
+| CALL-TOWER-GUARD-ALERT 0x2e | 1..2 | `0x42e93d` (call not modelled in the engine) |
+| SEES-SHADOW 0x35 | 1 | `0x42e6b2` |
+
+Blows (0xe, 0x17), apples (0x1c) and the calls of officers (0x22..0x24) are nobody else's business.
+
+1. Event flag `+0x28` set (the chief sent it) → 0: he handles it himself.
+2. HEAR, SEESBODY, SEESOBJECT equal to the last event he kept at soldier AI `+0x2b0` (`FUN_0040f840`: same x, y and
+   noise type; same body; same object) → 1: nobody minds. This comes before the state test and holds for a soldier
+   without a patrol too: a lone guard ignores a noise repeated on the same spot with nothing in between.
+3. Main state neither WONDERING nor DEFAULT, or substate 0xee (running after his patrol) → 0.
+4. He sees his chief (AI `+0x2b0`, a soldier) → the result of the chief's own `FUN_0044d750`. So a chief who searches
+   or fights passes nothing on and the man reacts alone.
+5. Else he is the chief: the event is kept at `+0x2b0`; no men (`+0x2bc`) → 0. He sends himself, then every man of his
+   he sees, a copy with the flag, through the normal event entry (`FUN_00424bc0`: script filter, AI lock and queue, rank,
+   dispatcher) → 1.
+
+- Who noticed it reacts **only** as one of the chief's men (present and seen by him).
+- "Sees" = `FUN_0048a130`: both in the world and outside buildings, 3D distance within the sight reach `+0x6cc`, free
+  line of sight; **no cone**. Round a corner a patrol does not pass anything on (S02, patrol 46).
+- No distance limit besides and no attention rank here; every handler still asks `FUN_00438cb0(0xf)` (Round 49).
+- The "look there" calls for a hero (`0x4332d5`) or a body (`0x4345d8`) go out before the caller changes state: his whole
+  patrol looks there through him. A shot soldier changes state first.
+
+### Groups (`FUN_0041ac50`) **[bin]**
+
+- Formed at mission start (`0x435dd8`), on every return to duty (`0x435b9e`), at PatrolStart (`0x4101d1`), when a chief
+  reaches his route (`0x410ef5`) and by `AddAsSubordinate` (`0x57ac94`). Assigned men the chief sees, in DEFAULT and
+  alive: present list, nearest first, the right one of each pair first; the others: absent list. The chief pointer of a man stays
+  once set. `RemoveAllSubordinates` (`FUN_0041b0e0`) clears it and sends calm men to their own duty.
+- An alarm does not change the lists: men leave the formation by their state. On return to duty (`FUN_00411a00`) a man
+  who sees his living chief walks to within 70 px of him, `(1, 0xef)` GOTOCHIEF, **before** his own route or post counts;
+  no way there: route or post. All soldiers do this at tick 0, so a man with a chief never walks his own path.
+- A chief who left his men for ale or money first goes back to where he left them, `(1, 0xf0)` (`0x435530`).
+
+### Formation **[bin]**
+
+- Chief's tick `FUN_0041a530`: in DEFAULT, not 0xf0, with a route, not stopped (`+0x344`), not on a ladder or jump. Every tick
+  a trail point (`FUN_005512a0`: position, facing, layer, ground distance so far); every 8 ticks the places
+  (`FUN_00551530`): ranks 30 px of trail apart, each 20 px right / left of it across the facing at that point (0.6, 0.3 or 0
+  of that where something is in the way), a last single man on the trail. Afterwards absent men he sees again, able and
+  in DEFAULT, join at the end. Duty empties the trail; at tick 0 a chief within 50 px of his waypoint starts with the waypoints
+  before it (`FUN_005510b0`).
+- A man over 3 px from his place gets `CALL-PATROL-COORDINATE` 0x2d (`FUN_0041be60`; only on post, on his way there, at his
+  route stops or in the formation): `v = d / 30 + 0.3`; `v > 2` → `(1, 0xee)` running, else `(1, 0x17)` walking at `v` times
+  the stride. Within 30 px and the place lies away from the chief: he only turns to the chief. There: the chief's facing
+  at that trail point, `(1, 0x18)` for 200 ticks, again as long as the chief is in state 1 or 2, else duty.
+- Waypoint commands: 0xe PatrolStop (`+0x344` = 1), 0xf PatrolDirection (all present men turn, `FUN_0041a960`), 0x10
+  PatrolStart (moves on, forms anew). Officers bark 0x3b / 0x3c.
+- "Officer with men" in noise reactions (`FUN_00438cb0(0xc)`, case 0xf4, `0x443af0`) means the **present** list.
+
+### Engine
+
+- `Ai::relay` / `Ai::handle_event` (dispatcher) / `Ai::react`: sight, steps, noises, bodies, items, shots, shadows and look-there
+  calls all go through `handle_event`, queued ones too. `Ai::queued_events` holds `Queued { ev, relayed }`: an event the
+  chief passed on is not passed on again after the unlock, one the man noticed himself is **[bin]**.
+- Script-held men queue or drop what the chief sends like anything else. A script-held chief still leads: his trail runs on
+  and he passes events on, as nothing in either function tests the lock **[bin]**.
+- **[eng]**: coordinates to held or busy men are skipped, not queued (the next follows in 8 ticks); no trail is recorded inside
+  buildings; an unreachable place sends the man to duty at once.
+- Natives 218 / 219 change the AI's squads; `Entity::subordinates` starts with the file's squads (same list in the game).
+- Save v35: groups, trails, last events, `Queued::relayed`, `Mover::speed`. Older saves form their groups at the next step.
+- Not modelled: the tower guard call 0x2e.

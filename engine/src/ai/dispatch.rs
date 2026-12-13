@@ -97,7 +97,7 @@ impl Ai {
     pub(super) fn look_for_man(&mut self, scene: &mut Scene, i: usize, tick: u64) {
         let me = self.pos(scene, i);
         let rank0 = |ai: &Self, j: usize| ai.able(scene, j) && ai.rank(scene, j) == 0;
-        let man = self.npcs[i].squad.first().copied().filter(|&j| rank0(self, j)).or_else(|| {
+        let man = self.patrol_men(i).first().copied().filter(|&j| rank0(self, j)).or_else(|| {
             (0..self.npcs.len())
                 .filter(|&j| {
                     j != i

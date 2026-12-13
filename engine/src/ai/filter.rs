@@ -26,6 +26,7 @@ pub mod event {
     pub const VIEW: u8 = 0x00;
     pub const HEAR: u8 = 0x02;
     pub const SEESBODY: u8 = 0x09;
+    pub const SEESOBJECT: u8 = 0x0a;
     /// Named and remapped (script code 11; S03 `Hunter01` tests it) but never posted by Game.exe,
     /// and ignored by the soldier and civilian routers [bin], so the engine never raises it.
     pub const SEESFRIENDINTROUBLE: u8 = 0x0c;

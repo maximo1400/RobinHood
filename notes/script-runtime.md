@@ -209,6 +209,7 @@ patch on/off, door state and cart positions back, so the query natives see the s
   its *second* argument first (must be a human, not already a chief or subordinate) and appends it to
   the first argument's list +0x79c, so (arg0 = chief, arg1 = subordinate) — the scripts' order is right;
   the round-4 doubt came from reading the validation order. Both must be NPC humans; self → error.
+  The list starts with the mission file's squad; the AI's patrols follow (`ai::patrol`, `notes/ai.md` Round 50).
 - `GetSpecialItem(i)` (#215, `FUN_0057a950`): first active object (`type & 3 == 3`) whose subtype +0xb0
   is `0x1a + i` (i ≤ 6); modelled as ZORG bonuses with `kind == 0x1a + i` **[I: ZORG kind = subtype]**.
 - `GetPCType` (#256, `FUN_0057ba60`): RobinHood/RobinTown 0, LittleJohn 1, Friar Tuck 2, Stuteley 3,

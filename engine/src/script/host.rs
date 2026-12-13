@@ -315,6 +315,9 @@ pub struct EngineHost {
     pub dialog_boxes: Vec<i32>,
     rng: u32,
     repulsors: usize,
+    /// `AddAsSubordinate` (chief, man) and `RemoveAllSubordinates` (chief, `None`) calls of this tick,
+    /// taken by the AI (`ai::patrol`).
+    pub squad_changes: Vec<(usize, Option<usize>)>,
     selected: i32,
     beam_me: HashMap<i32, u32>,
     repulsive_points: BTreeMap<usize, RepulsivePoint>,
@@ -405,6 +408,7 @@ impl EngineHost {
             dialog_boxes: Vec::new(),
             rng: 0x1234_5678,
             repulsors: 0,
+            squad_changes: Vec::new(),
             selected: 31,
             beam_me: HashMap::new(),
             repulsive_points: BTreeMap::new(),
@@ -1324,12 +1328,16 @@ impl EngineHost {
                         self.diag("AddAsSubordinate: the chief is a subordinate".into());
                     } else {
                         self.world.entities[c].subordinates.push(s);
+                        self.squad_changes.push((c, Some(s)));
                     }
                 }
                 Value::ZERO
             }
             219 => {
-                self.with_ent(h(0), "RemoveAllSubordinates", |e| e.subordinates.clear());
+                if let Some(c) = self.npc_index(h(0), "RemoveAllSubordinates") {
+                    self.world.entities[c].subordinates.clear();
+                    self.squad_changes.push((c, None));
+                }
                 Value::ZERO
             }
             222 => Value::from_bool(w.entity(h(0)).is_some_and(|e| !e.blipped)),

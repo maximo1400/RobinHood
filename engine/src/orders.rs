@@ -97,6 +97,9 @@ pub struct Mover {
     pub path: Vec<PathPoint>,
     pub next: usize,
     pub running: bool,
+    /// Stride factor of the order (`FUN_00412240`, 5th argument of `FUN_005b86b0`); 1 for all but
+    /// patrol men keeping their places (`ai::patrol`).
+    pub speed: f32,
     /// Animation played and its group.
     pub anim: u16,
     pub group: usize,
@@ -123,6 +126,7 @@ impl Mover {
             path: Vec::new(),
             next: 0,
             running: false,
+            speed: SPEED,
             anim,
             group,
             frame: 0,
@@ -156,6 +160,7 @@ impl Mover {
         if path.is_empty() {
             return false;
         }
+        self.speed = SPEED;
         // A new order interrupts lock picking; the door stays locked [inf].
         let was_picking = self.climb.pick.take().is_some();
         if self.climb.transit.is_some() {
@@ -338,6 +343,7 @@ impl Mover {
         if step == 0.0 {
             return;
         }
+        step *= self.speed;
         if still_turning {
             step = (step * TURN_SPEED_FACTOR).max(TURN_MIN_STEP);
         }

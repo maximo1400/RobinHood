@@ -22,11 +22,25 @@ pub fn crc32(data: &[u8]) -> u32 {
 #[derive(Debug, Default)]
 pub struct BinWriter {
     buf: Vec<u8>,
+    /// Older layout to write, for the compatibility tests; `None` = the current one.
+    layout: Option<u16>,
 }
 
 impl BinWriter {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Writer that leaves out what [`Self::since`] marks as newer than save version `layout`.
+    pub fn with_layout(layout: u16) -> Self {
+        BinWriter { buf: Vec::new(), layout: Some(layout) }
+    }
+
+    /// Counterpart of [`BinReader::since`]: a field added in version `introduced`.
+    pub fn since(&mut self, introduced: u16, write: impl FnOnce(&mut Self)) {
+        if self.layout.is_none_or(|v| v >= introduced) {
+            write(self);
+        }
     }
 
     pub fn into_bytes(self) -> Vec<u8> {

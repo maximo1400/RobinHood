@@ -43,7 +43,9 @@ pub const SAVE_MAGIC: &[u8; 6] = b"RHSAV\0";
 /// v33: guards' attention ranks (`Ai::attention`), queued shots (`ai::QueuedEvent::Shot`), the launch point
 /// of arrows (`Projectile::origin`) and pending arrow hits (`Stimuli::arrow_hits`).
 /// v34: header CRC32 after difficulty. The compressed payload is unchanged.
-pub const SAVE_VERSION: u16 = 34;
+/// v35: patrol groups (`Ai::patrols`), relayed marks of queued events (`ai::Queued::relayed`) and the
+/// stride factor of a move (`orders::Mover::speed`).
+pub const SAVE_VERSION: u16 = 35;
 
 /// Lightweight metadata stored in the uncompressed save header for slot listings.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -159,7 +161,24 @@ pub fn encode_mission_save_with_team(
     script: Option<&ScriptRuntime>,
     team: &[String],
 ) -> Result<Vec<u8>> {
-    let mut pw = BinWriter::new();
+    encode_with(BinWriter::new(), SAVE_VERSION, header, session, scene, script, team)
+}
+
+/// A save as version `version` wrote it, for the compatibility tests.
+#[cfg(test)]
+pub(crate) fn encode_old_save(version: u16, header: &SaveHeader, session: &SessionState, scene: &crate::scene::Scene, script: Option<&ScriptRuntime>) -> Result<Vec<u8>> {
+    encode_with(BinWriter::with_layout(version), version, header, session, scene, script, &[])
+}
+
+fn encode_with(
+    mut pw: BinWriter,
+    version: u16,
+    header: &SaveHeader,
+    session: &SessionState,
+    scene: &crate::scene::Scene,
+    script: Option<&ScriptRuntime>,
+    team: &[String],
+) -> Result<Vec<u8>> {
     pw.vec(team, |w, s| w.str(s));
     write_session(&mut pw, session);
     write_scene(&mut pw, scene);
@@ -173,7 +192,7 @@ pub fn encode_mission_save_with_team(
 
     let mut fw = BinWriter::new();
     fw.raw(SAVE_MAGIC);
-    fw.u16(SAVE_VERSION);
+    fw.u16(version);
     fw.str(&header.mission_name);
     fw.str(&header.mission_title);
     fw.u64(header.timestamp_secs);
@@ -184,7 +203,9 @@ pub fn encode_mission_save_with_team(
         Difficulty::Medium => 1,
         Difficulty::Hard => 2,
     });
-    fw.u32(crc32(fw.as_bytes()));
+    if version >= 34 {
+        fw.u32(crc32(fw.as_bytes()));
+    }
     fw.u32(payload.len() as u32);
     fw.u32(checksum);
     fw.u32(compressed.len() as u32);
@@ -563,6 +584,7 @@ fn write_mover(w: &mut BinWriter, m: &Mover) {
     w.u64(m.ticks);
     w.bool(m.crouched);
     m.climb.serialize_state(w);
+    w.since(35, |w| w.f32(m.speed));
 }
 
 fn read_mover(r: &mut BinReader<'_>) -> Result<Mover> {
@@ -589,6 +611,7 @@ fn read_mover(r: &mut BinReader<'_>) -> Result<Mover> {
         ticks: r.u64()?,
         crouched: r.bool()?,
         climb: crate::climb::ClimbState::restore_state(r)?,
+        speed: r.since(35, |r| r.f32())?.unwrap_or(crate::orders::SPEED),
     })
 }
 
@@ -682,6 +705,8 @@ fn write_ai(w: &mut BinWriter, ai: &crate::ai::Ai) {
     w.vec(&ai.script_hold_entries(), |w, &s| w.usize(s));
     // v27: what script-held NPCs saw.
     ai.serialize_script_watch(w);
+    // v35: patrol groups.
+    w.since(35, |w| ai.patrols.serialize(w));
 }
 
 fn read_ai(r: &mut BinReader<'_>, ai: &mut crate::ai::Ai) -> Result<()> {
@@ -754,6 +779,8 @@ fn read_ai(r: &mut BinReader<'_>, ai: &mut crate::ai::Ai) -> Result<()> {
     ai.archery = crate::ai::archery::Archery::restore(r)?;
     let script_hold = r.vec(|r| r.usize())?;
     ai.restore_script_watch(r)?;
+    // Older saves: the groups form at the next step.
+    ai.patrols = r.since(35, crate::ai::patrol::Patrols::restore)?.unwrap_or_default();
     ai.rebuild_sprite_index();
     ai.restore_script_hold(script_hold);
     ai.restore_strike_fatigue(strike_fatigue);

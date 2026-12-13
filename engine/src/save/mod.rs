@@ -7,6 +7,8 @@
 //! `mission.rs`, and write the current layout only. At the matching read position,
 //! use e.g. `r.since(35, BinReader::u32)?.unwrap_or(0)` for a new counter.
 //! For changed layouts branch on `r.version()` and convert the old representation.
+//! Write such a field through `w.since(35, |w| ...)`: the game always writes the current
+//! layout, the compatibility tests can still build an older one ([`codec::BinWriter::with_layout`]).
 //! Keep existing tag numbers stable. Never default a read error or EOF.
 //! Test the previous layout and a current round trip. Raise `MIN_SAVE_VERSION`
 //! only when older state cannot be reconstructed safely.

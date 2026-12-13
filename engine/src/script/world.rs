@@ -405,6 +405,9 @@ impl World {
         // BOYZ sub-chunks in file order. `scene.actors` holds SCOT, TOTO, OILE, BORG, BOOM.
         let by_kind = |k: ActorKind| scene.actors.iter().filter(move |a| a.kind == k);
         let mut target_slot = 0usize;
+        // BORG squads (`human +0x79c`, the list natives 218 / 219 change) by actor index.
+        let mut soldiers = std::collections::HashMap::new();
+        let mut squads = Vec::new();
         for c in &m.actor_chunks {
             let (ak, ek, sk) = match c.tag.as_str() {
                 "OILE" => (ActorKind::Civilian, EntityKind::Civilian, SpriteKind::Actor),
@@ -437,8 +440,15 @@ impl World {
                 } else {
                     en.sprite = bind(sk, pos, None);
                 }
+                if ek == EntityKind::Soldier {
+                    soldiers.insert(a.index, entities.len());
+                    squads.push((entities.len(), &a.squad));
+                }
                 entities.push(en);
             }
+        }
+        for (e, squad) in squads {
+            entities[e].subordinates = squad.iter().filter_map(|&k| soldiers.get(&usize::from(k)).copied()).collect();
         }
         for (k, b) in m.bonuses.iter().enumerate() {
             let pos = (b.x as i32, b.y as i32);

@@ -15,7 +15,8 @@ fn missions(gd: &crate::gamedata::GameData) -> Vec<String> {
     v
 }
 
-/// Every patrolling NPC walks its RAIL path and stays on walk areas for 60 s (perception off).
+/// Every patrolling NPC walks its RAIL path and stays on walk areas for 60 s (perception off). Men
+/// with a chief walk with him instead of their own path (`FUN_00411a00`).
 #[test]
 fn patrols_follow_rails_on_walk_areas() {
     let Some(gd) = test_game_data() else { return };
@@ -28,6 +29,7 @@ fn patrols_follow_rails_on_walk_areas() {
         s.ai.perception = false;
         let patrol: Vec<usize> = (0..s.ai.npcs.len())
             .filter(|&i| s.ai.npcs[i].path.is_some_and(|p| s.ai.rails[p].len() >= 2))
+            .filter(|&i| !s.ai.npcs.iter().any(|c| c.squad.contains(&i)))
             .collect();
         let start: Vec<Vec2> = patrol.iter().map(|&i| s.ai.pos(&s, i)).collect();
         let mut visited: Vec<std::collections::BTreeSet<usize>> = vec![Default::default(); patrol.len()];
@@ -242,6 +244,9 @@ fn post_guard_here(s: &mut Scene, g: usize) {
     let gs = s.ai.npcs[g].sprite;
     let dir = s.sprites[gs].motion.as_deref().unwrap().dir;
     let gp = s.ai.pos(s, g);
+    // Alone: a patrol man would walk to his chief (`FUN_00411a00`).
+    s.ai.npcs.iter_mut().for_each(|n| n.squad.retain(|&j| j != g));
+    s.ai.patrols.chief.remove(&g);
     let n = &mut s.ai.npcs[g];
     (n.posted, n.home, n.main, n.sub, n.until) = (true, (gp, dir), main_state::DEFAULT, sub::ONPOST, u64::MAX);
 }
@@ -4647,4 +4652,260 @@ fn shot_soldier_guesses_a_seek_point_near_the_archer() {
         ai.seek_points.truncate(1);
         assert_eq!(ai.shot_guess(s, g, from, 0), from);
     });
+}
+
+// ---------------------------------------------------------------------- patrols (`ai::patrol`)
+
+/// A mission after `ticks` calm ticks: every patrol walks in formation.
+fn patrol_scene(gd: &crate::gamedata::GameData, m: &str, ticks: u64) -> Scene {
+    let mut s = Scene::load(gd, m).unwrap();
+    s.ai.perception = false;
+    for t in 1..=ticks {
+        s.step(t);
+    }
+    s.ai.perception = true;
+    s
+}
+
+/// Let only NPC `i` hear a noise of type `ty` (dropped at their feet) in step `tick`; returns its spot.
+fn noise_at(s: &mut Scene, i: usize, ty: u8, tick: u64) -> Vec2 {
+    let si = s.ai.npcs[i].sprite;
+    let (pos, z) = (s.feet_of(si), s.ai.point3(s, si)[2]);
+    s.actions.stimuli.noises.push(crate::actions::Noise { pos, z, radius: 15.0, source: usize::MAX, game_type: ty });
+    s.step(tick);
+    s.actions.stimuli.noises.clear();
+    pos
+}
+
+fn mains(s: &Scene, who: &[usize]) -> Vec<u8> {
+    who.iter().map(|&j| s.ai.npcs[j].main).collect()
+}
+
+/// `FUN_0041a530` / `FUN_00551530` / `FUN_0041be60`: on real patrols the men keep their two files on
+/// the chief's trail all the way round his route.
+#[test]
+fn patrol_men_follow_their_chief_in_files() {
+    let Some(gd) = test_game_data() else { return };
+    for (m, c) in [("S02_Lei_MP", 46), ("H07_Not_MK", 150), ("H03_Der_MK", 42), ("H12_Not_MP", 165)] {
+        let mut s = Scene::load(&gd, m).unwrap();
+        s.ai.perception = false;
+        let men = s.ai.npcs[c].squad.clone();
+        assert!(men.len() >= 4, "{m}: patrol of {c}");
+        let (start, mut far, mut worst, mut samples) = (s.ai.pos(&s, c), 0.0f32, 0.0f32, 0);
+        for t in 1..=3000 {
+            s.step(t);
+            let cp = s.ai.pos(&s, c);
+            far = far.max(dist(cp, start));
+            if t < 300 || t % 10 != 0 {
+                continue;
+            }
+            samples += 1;
+            assert_eq!(s.ai.patrol_men(c).len(), men.len(), "{m} {t}: nobody lost");
+            let reach = 30.0 * men.len().div_ceil(2) as f32;
+            for &j in &men {
+                assert!(matches!(s.ai.npcs[j].sub, patrol::ENROUTE | patrol::WAITING | patrol::RUNNING), "{m} {t}: {j} {:x}", s.ai.npcs[j].sub);
+                worst = worst.max(dist(s.ai.pos(&s, j), cp) - reach);
+            }
+        }
+        assert!(samples > 200 && far > 150.0, "{m}: the chief walked {far}");
+        assert!(worst < 70.0, "{m}: a man {worst} px behind his rank");
+    }
+}
+
+/// `FUN_0044d750`: what one man hears goes to his chief and from him to all his men, in one tick. The
+/// same noise again is swallowed; a chief who is busy passes nothing on.
+#[test]
+fn patrol_passes_a_noise_through_the_chief() {
+    use crate::actions::noise_type as nt;
+    let Some(gd) = test_game_data() else { return };
+    let mut s = patrol_scene(&gd, "S02_Lei_MP", 400);
+    let c = 30;
+    let men = s.ai.patrol_men(c).to_vec();
+    assert_eq!(men.len(), 4);
+    let all: Vec<usize> = std::iter::once(c).chain(men.iter().copied()).collect();
+    let at = noise_at(&mut s, men[3], nt::FOOTSTEPS, 401);
+    for &j in &all {
+        let n = &s.ai.npcs[j];
+        assert_eq!((n.main, n.sub, n.last_seen), (main_state::SEEKING, sub::SEEKING_HEARDSTEPS_PRE_REACTIONTIME, at), "{j}");
+    }
+    assert_eq!(s.ai.patrols.last_event[&c], QueuedEvent::Noise { pos: at, ty: nt::FOOTSTEPS, radius: 15.0 });
+
+    // All calm again, the same noise from the same spot: nobody minds it (`FUN_0040f840`).
+    let ev = QueuedEvent::Noise { pos: at, ty: nt::FOOTSTEPS, radius: 15.0 };
+    let calm = |s: &mut Scene| {
+        for &j in &all {
+            s.ai.set(j, main_state::DEFAULT, patrol::WAITING, u64::MAX);
+        }
+    };
+    let tell = |s: &mut Scene, j: usize, ev: QueuedEvent| {
+        let mut ai = std::mem::take(&mut s.ai);
+        ai.handle_event(s, j, ev, false, 402);
+        s.ai = ai;
+    };
+    calm(&mut s);
+    tell(&mut s, men[1], ev);
+    assert_eq!(mains(&s, &all), [main_state::DEFAULT; 5]);
+    // Another spot counts as another noise.
+    tell(&mut s, men[1], QueuedEvent::Noise { pos: (at.0 + 1.0, at.1), ty: nt::FOOTSTEPS, radius: 15.0 });
+    assert_eq!(mains(&s, &all), [main_state::SEEKING; 5]);
+
+    // The chief is searching: the man reacts by himself.
+    calm(&mut s);
+    s.ai.set(c, main_state::SEEKING, sub::SEEKPOINT_WATCHING, u64::MAX);
+    tell(&mut s, men[1], QueuedEvent::Noise { pos: (at.0 + 2.0, at.1), ty: nt::FOOTSTEPS, radius: 15.0 });
+    assert_eq!(mains(&s, &men), [1, 3, 1, 1]);
+    // So does a man who runs after the others, and one who does not see the chief.
+    for lost in [false, true] {
+        calm(&mut s);
+        if lost {
+            let m = s.sprites[s.ai.npcs[men[1]].sprite].motion.as_deref_mut().unwrap();
+            m.pos.0 += 3000.0;
+        } else {
+            s.ai.set(men[1], main_state::DEFAULT, patrol::RUNNING, u64::MAX);
+        }
+        tell(&mut s, men[1], QueuedEvent::Noise { pos: (at.0 + 3.0, at.1), ty: nt::FOOTSTEPS, radius: 15.0 });
+        assert_eq!(mains(&s, &all), [1, 1, 3, 1, 1], "lost {lost}");
+    }
+    // What the chief notices himself reaches the men he sees, not the lost one.
+    calm(&mut s);
+    tell(&mut s, c, QueuedEvent::Noise { pos: (at.0 + 4.0, at.1), ty: nt::FOOTSTEPS, radius: 15.0 });
+    assert_eq!(mains(&s, &all), [3, 3, 1, 3, 3]);
+
+    // The other patrol of the mission stands round a corner: its last man does not see the chief.
+    let mut s = patrol_scene(&gd, "S02_Lei_MP", 400);
+    let men = s.ai.patrol_men(46).to_vec();
+    noise_at(&mut s, men[3], nt::FOOTSTEPS, 401);
+    assert_eq!((mains(&s, &men), s.ai.npcs[46].main), (vec![1, 1, 1, 3], main_state::DEFAULT));
+}
+
+/// `FUN_0042e450`: sightings, bodies, shots, shadows and "look there" calls take the same way, an
+/// apple in the visor does not.
+#[test]
+fn patrol_passes_sightings_bodies_and_shots() {
+    let Some(gd) = test_game_data() else { return };
+    let c = 150;
+    let scene = || patrol_scene(&gd, "H07_Not_MK", 400);
+    let fresh = scene();
+    let men = fresh.ai.patrol_men(c).to_vec();
+    let all: Vec<usize> = std::iter::once(c).chain(men.iter().copied()).collect();
+    assert_eq!(all.len(), 5);
+    let at = fresh.ai.pos(&fresh, men[0]);
+    let hero = fresh.heroes().into_iter().find(|&h| !fresh.sprites[h].hidden).unwrap();
+    let tell = |ev: QueuedEvent| {
+        let mut s = scene();
+        let mut ai = std::mem::take(&mut s.ai);
+        ai.handle_event(&mut s, men[2], ev, false, 401);
+        s.ai = ai;
+        s
+    };
+    let s = tell(QueuedEvent::View(hero));
+    for &j in &all {
+        assert_eq!((s.ai.npcs[j].main, s.ai.npcs[j].target), (main_state::ATTACKING, Some(hero)), "{j}");
+    }
+    assert_eq!(mains(&tell(QueuedEvent::Shot { pos: (at.0 + 200.0, at.1), layer: 0 }), &all), [main_state::SEEKING; 5]);
+    let s = tell(QueuedEvent::Shadow { hero, pos: at });
+    assert!(all.iter().all(|&j| s.ai.npcs[j].sub == sub::LOOKING_SHADOW));
+    let s = tell(QueuedEvent::LookThere { pos: at });
+    assert!(all.iter().all(|&j| s.ai.npcs[j].sub == sub::WONDERING_WATCHING));
+    assert_eq!(mains(&tell(QueuedEvent::Apple { pos: at }), &all), [1, 1, 1, 2, 1]);
+
+    // A real body in front of the last man only.
+    let mut s = scene();
+    let victim = (0..s.ai.npcs.len())
+        .find(|&i| !all.contains(&i) && s.ai.npcs[i].role == Role::Guard && s.ai.npcs[i].squad.is_empty() && !s.sprites[s.ai.npcs[i].sprite].hidden)
+        .unwrap();
+    let b = s.ai.npcs[victim].sprite;
+    s.on_npc_hit(b, None, crate::actions::Hit { health: 1, ko: 1000 });
+    let layer = s.sprites[s.ai.npcs[c].sprite].motion.as_deref().unwrap().layer;
+    place_at(&mut s, b, at, layer);
+    let mut ai = std::mem::take(&mut s.ai);
+    ai.handle_event(&mut s, men[2], QueuedEvent::Body(b), false, 401);
+    s.ai = ai;
+    for &j in &all {
+        assert_eq!((s.ai.npcs[j].sub, s.ai.npcs[j].body), (sub::BODY_REACTIONTIME, Some(b)), "{j}");
+    }
+}
+
+/// A script-held man keeps (or loses) what his chief tells him like any other event and, let go, does
+/// not pass it on again.
+#[test]
+fn script_held_patrol_man_queues_or_drops_relayed_events() {
+    use crate::actions::noise_type as nt;
+    let Some(gd) = test_game_data() else { return };
+    for watch in [ScriptWatch::Queue, ScriptWatch::Drop] {
+        let mut s = patrol_scene(&gd, "S02_Lei_MP", 400);
+        let c = 30;
+        let men = s.ai.patrol_men(c).to_vec();
+        let held = s.ai.npcs[men[0]].sprite;
+        s.ai.set_lock(held, LockOwner::Script, true);
+        s.ai.set_script_watch(held, Some(watch));
+        let at = noise_at(&mut s, men[3], nt::FOOTSTEPS, 401);
+        assert_eq!(mains(&s, &men), [1, 3, 3, 3]);
+        let ev = QueuedEvent::Noise { pos: at, ty: nt::FOOTSTEPS, radius: 15.0 };
+        if watch == ScriptWatch::Drop {
+            assert!(!s.ai.queued_events.contains_key(&held));
+            continue;
+        }
+        assert_eq!(s.ai.queued_events[&held], [Queued { ev, relayed: true }]);
+        for &j in men.iter().skip(1).chain([&c]) {
+            s.ai.set(j, main_state::DEFAULT, patrol::WAITING, u64::MAX);
+        }
+        s.ai.set_lock(held, LockOwner::Script, false);
+        s.ai.set_script_watch(held, None);
+        s.step(402);
+        assert_eq!(mains(&s, &men), [3, 1, 1, 1], "only he reacts");
+    }
+}
+
+/// The alarm breaks the formation up; afterwards everybody finds back to the chief (`FUN_00411a00`,
+/// GOTOCHIEF) and the files form again.
+#[test]
+fn patrol_forms_again_after_an_alarm() {
+    let Some(gd) = test_game_data() else { return };
+    let mut s = patrol_scene(&gd, "S02_Lei_MP", 400);
+    let c = 30;
+    let men = s.ai.patrol_men(c).to_vec();
+    for h in s.heroes() {
+        s.sprites[h].hidden = true;
+    }
+    noise_at(&mut s, men[3], crate::actions::noise_type::FOOTSTEPS, 401);
+    assert!(mains(&s, &men).iter().all(|&m| m == main_state::SEEKING));
+    let mut back = None;
+    for t in 402..6000 {
+        s.step(t);
+        let cp = s.ai.pos(&s, c);
+        let formed = s.ai.npcs[c].main == main_state::DEFAULT
+            && s.ai.patrol_men(c).len() == 4
+            && men.iter().all(|&j| matches!(s.ai.npcs[j].sub, patrol::ENROUTE | patrol::WAITING) && dist(s.ai.pos(&s, j), cp) < 130.0);
+        if formed {
+            back = Some(t);
+            break;
+        }
+    }
+    assert!(back.is_some(), "apart: {:x?}", men.iter().chain([&c]).map(|&j| (j, s.ai.npcs[j].main, s.ai.npcs[j].sub)).collect::<Vec<_>>());
+}
+
+/// Natives 218 / 219 (`0x57aa70`, `FUN_0041b0e0`): a new man falls in, a dissolved patrol goes back to
+/// its posts.
+#[test]
+fn script_subordinates_join_and_leave_the_patrol() {
+    let Some(gd) = test_game_data() else { return };
+    let mut s = patrol_scene(&gd, "S02_Lei_MP", 400);
+    let c = 46;
+    let chief = s.ai.npcs[c].sprite;
+    let men = s.ai.patrol_men(c).to_vec();
+    let mut ai = std::mem::take(&mut s.ai);
+    ai.remove_subordinates(&mut s, chief);
+    assert!(ai.patrol_men(c).is_empty() && men.iter().all(|&j| ai.patrol_chief(j).is_none()));
+    assert!(men.iter().all(|&j| !matches!(ai.npcs[j].sub, patrol::ENROUTE | patrol::WAITING | patrol::GOTOCHIEF)));
+    ai.add_subordinate(&s, chief, ai.npcs[men[0]].sprite);
+    assert_eq!(ai.patrol_men(c), [men[0]]);
+    s.ai = ai;
+    s.ai.perception = false;
+    for t in 401..1200 {
+        s.step(t);
+    }
+    let d = |j: usize| dist(s.ai.pos(&s, j), s.ai.npcs[j].home.0);
+    assert!(matches!(s.ai.npcs[men[0]].sub, patrol::ENROUTE | patrol::WAITING), "{:x}", s.ai.npcs[men[0]].sub);
+    assert!(men[1..].iter().all(|&j| d(j) < 5.0), "at their posts again");
 }

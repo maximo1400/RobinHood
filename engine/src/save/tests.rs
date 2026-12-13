@@ -520,12 +520,12 @@ fn v33_without_header_checksum_restores_and_upgrades() {
     let mission = "H01_Lin_VL";
     let scene = Scene::load(&gd, mission).unwrap();
     let current = canonical_bytes(&scene, None, 42);
-    // v33 has exactly the same payload as v34. Remove the new field, leaving
-    // the original length and payload checksum in their historical positions.
     let crc_offset = SAVE_MAGIC.len() + 2 + 2 * (4 + mission.len()) + 8 + 8 + 1 + 1;
-    let mut old = current.clone();
-    old[6..8].copy_from_slice(&33u16.to_le_bytes());
-    old.drain(crc_offset..crc_offset + 4);
+    let now = decode_mission_save(&current).unwrap();
+    let session_now = now.restore(&mut Scene::load(&gd, mission).unwrap(), None).unwrap();
+    // v33 has no header checksum and none of the v35 fields.
+    let old = mission::encode_old_save(33, &now.header, &session_now, &scene, None).unwrap();
+    assert_eq!(old[6..8], 33u16.to_le_bytes());
     let decoded = decode_mission_save(&old).unwrap();
     assert_eq!(decoded.header.version, 33);
     let mut restored = Scene::load(&gd, mission).unwrap();
@@ -648,6 +648,8 @@ fn mission_save_determinism_three_missions() {
         ("Emb01_FoA_EC", 35, 55),
         ("H03_Der_MK", 50, 75),
         ("H09_Not_VL", 30, 50),
+        // Five patrols in formation (`ai::patrol`).
+        ("S02_Lei_MP", 200, 100),
     ] {
         verify_mission_determinism(mission, n, m);
     }
