@@ -1631,3 +1631,82 @@ fn crouched_hero_sneaks_up_to_punch() {
     assert!(contains_seq(before, &[ids::CROUCH_WALK, ids::STAND_UP]), "{:?}", seen[0]);
     assert!(!before.contains(&anim::ids::WALK), "{:?}", seen[0]);
 }
+
+/// C1 (`Game.exe` `FUN_004a66f0` + `FUN_004a6cb0`): arrow pitch frame follows the unstretched
+/// trajectory angle (`0` = −60° down, `4` = level, `8` = +60° up) and stays frozen on the impact
+/// frame while stuck in the ground instead of cycling through all 9 pitch frames.
+#[test]
+fn arrow_pitch_matches_flight_slope_and_freezes_when_stuck() {
+    use crate::actions::flight::{Flight, arrow_pose};
+    use crate::actions::{Missile, Projectile};
+
+    let make = |vel: (f32, f32, f32), g: f32, ticks: u64, landed: Option<u64>| Projectile {
+        kind: Missile::Arrow,
+        shooter: 0,
+        target: 0,
+        sprite: 0,
+        from: (0.0, 0.0, 40.0),
+        to: (200.0, 0.0, 0.0),
+        peak: 0.0,
+        start: 100,
+        ticks,
+        landed,
+        origin: ((0.0, 0.0), 0),
+        flight: Some(Flight { vel, g, arc: g < -5.0, free: false, steps: 0 }),
+        beggar_ignored: false,
+    };
+
+    // Level shot east: dir = 4, pitch frame = 4 (horizontal).
+    assert_eq!(arrow_pose(&make((20.0, 0.0, 0.0), -1.602, 20, None), 100), (4, 4));
+    // Climbing arc shot (+45°): pitch > 4 (pointing up, frame 7).
+    let (dir_up, f_up) = arrow_pose(&make((10.0, 0.0, 10.0), -14.418, 20, None), 100);
+    assert_eq!(dir_up, 4);
+    assert_eq!(f_up, 7, "climbing +45° arrow must point up (frame 7)");
+    // Falling arrow (-45°): pitch < 4 (pointing down, frame 2).
+    let (dir_dn, f_dn) = arrow_pose(&make((10.0, 0.0, -10.0), -14.418, 20, None), 100);
+    assert_eq!(dir_dn, 4);
+    assert_eq!(f_dn, 2, "falling -45° arrow must point down (frame 2)");
+    // Steep climb (> 60°) clamps to 60° (frame 8).
+    assert_eq!(arrow_pose(&make((1.0, 0.0, 100.0), -14.418, 20, None), 100).1, 8);
+    // Landed arrow keeps its impact pitch frame across every stuck tick.
+    let stuck = make((10.0, 0.0, -10.0), -14.418, 20, Some(120));
+    let at_land = arrow_pose(&stuck, 120);
+    assert_eq!(arrow_pose(&stuck, 150), at_land);
+
+    // End-to-end: fire an actual arrow in a scene and verify it does not cycle frames while stuck.
+    let Some((mut s, mut tick)) = scene() else { return };
+    let h = hero(&s, "RobinHood");
+    let t = soldier(&s, 0);
+    place_near(&mut s, h, t, 140.0);
+    s.order_action(h, Order::Shoot, t).unwrap();
+    let mut stuck_sprite = None;
+    let mut stuck_frame = None;
+    for _ in 0..160 {
+        tick += 1;
+        s.step(tick);
+        if let Some(p) = s.actions.projectiles.iter().find(|p| p.kind == Missile::Arrow) {
+            if p.landed.is_none() {
+                // Move the target aside right after launch so the arrow misses and sticks in the ground.
+                if let Some(m) = s.sprites[t].motion.as_deref_mut() {
+                    m.pos.1 += 80.0;
+                }
+            }
+            if p.landed.is_some() {
+                let sp = &s.sprites[p.sprite];
+                let f = crate::anim::frame_index_at(sp.group(), tick.saturating_sub(sp.anim_start));
+                match stuck_frame {
+                    None => {
+                        stuck_sprite = Some(p.sprite);
+                        stuck_frame = Some(f);
+                    }
+                    Some(prev) => {
+                        assert_eq!(f, prev, "stuck arrow must hold its impact pitch frame (tick {tick})");
+                    }
+                }
+            }
+        } else if stuck_sprite.is_some() {
+            break;
+        }
+    }
+    assert!(stuck_frame.is_some(), "arrow should have stuck in the ground");
+}

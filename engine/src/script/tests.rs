@@ -3028,3 +3028,86 @@ fn guard_beside_robin_on_raised_ground_is_revealed() {
     run_ticks(&mut scene, &mut rt, 1..40);
     assert!(!scene.is_blipped(guard));
 }
+
+/// C2 (`S02_Lei_MP`, `SKRO[2]` `ParchmentWill_8000023c` at `(2988, 1179)`): starts hidden
+/// (`flag = 0`), is NOT revealed by any timer or guard, and appears immediately when Wielfried the
+/// beggar (`OILE[1]` at `(2814, 701)`) is paid (`Game.exe` `FUN_00471090` → `0x4ba7a0`).
+#[test]
+fn s02_will_parchment_revealed_by_beggar_wielfried() {
+    let Some(gd) = test_game_data() else { return };
+    let (mut scene, mut rt) = runtime(&gd, "S02_Lei_MP");
+    rt.start(&scene);
+    rt.apply(&mut scene);
+
+    let scroll = &scene.world.scrolls.scrolls[2];
+    assert_eq!(scroll.script.as_deref(), Some("ParchmentWill_8000023c"));
+    assert_eq!(scroll.status, 0, "SKRO[2] starts hidden until Wielfried is paid");
+
+    // Ticking the mission without paying Wielfried does not reveal SKRO[2].
+    run_ticks(&mut scene, &mut rt, 1..120);
+    assert_eq!(scene.world.scrolls.scrolls[2].status, 0, "no timer/guard reveals SKRO[2]");
+
+    // Paying Wielfried (`beggars[0]`) immediately reveals SKRO[2] (`info[0] = [2]`).
+    let robin = scene.heroes()[0];
+    let wielfried = scene.world.beggars.beggars[0].sprite;
+    assert_eq!(scene.world.beggars.beggars[0].info[0], vec![2]);
+    let wpos = scene.feet_of(wielfried);
+    let warea = scene.nav.as_ref().unwrap().locate(wpos, Some(0));
+    place_hero(&mut scene, robin, (wpos.0 + 15.0, wpos.1), warea, 0);
+    scene.actions.purse = 100;
+    scene.beggar_paid(robin, wielfried);
+    assert_eq!(scene.world.scrolls.scrolls[2].status, 1, "paying Wielfried reveals SKRO[2]");
+    let skro2_sprite = scene.world.scrolls.scrolls[2].sprite.expect("scroll sprite");
+    assert!(!scene.sprites[skro2_sprite].hidden);
+}
+
+/// C3 (`S02_Lei_MP` `Prison_800001ba::EnterZone` → `RecordPlayDialog(0)`): freeing Will Scarlet
+/// queues all 8 lines (alternating Scarlet / Robin), each with its own `Game.exe` `0x6b0b6c`
+/// speaker portrait (`PICC 0x103` Will Scarlet vs `PICC 0x102` Robin) and a playable spoken WAV.
+#[test]
+fn s02_scarlet_dialogue_has_all_eight_lines_portraits_and_wavs() {
+    use crate::audio::{Audio, triggers::resolve_dialog_wav};
+    use crate::text::TextSystem;
+
+    let Some(gd) = test_game_data() else { return };
+    let sys = TextSystem::load(&gd).unwrap();
+    let mut audio = Audio::new_offline(&gd).unwrap();
+    let (mut scene, mut rt) = runtime(&gd, "S02_Lei_MP");
+    rt.popup_auto_close = Some(1);
+    rt.start(&scene);
+    rt.apply(&mut scene);
+    run_ticks(&mut scene, &mut rt, 1..5);
+
+    // Trigger Prison_800001ba::EnterZone by moving Robin (GetMainPC) into the prison polygon (layer 2).
+    let robin = scene
+        .heroes()
+        .into_iter()
+        .find(|&h| scene.sprites[h].label.starts_with("RobinHood"))
+        .expect("RobinHood in S02");
+    let prison_area = scene.nav.as_ref().unwrap().resolve((255.0, 1045.0), Some(2), 32).unwrap().0;
+    place_hero(&mut scene, robin, (255.0, 1045.0), Some(prison_area), 2);
+    run_ticks(&mut scene, &mut rt, 5..150);
+    assert!(
+        rt.host.dialog_boxes.contains(&0),
+        "freeing Will Scarlet must queue RecordPlayDialog(0): {:?}",
+        rt.host.dialog_boxes
+    );
+
+    let dlg = &sys.briefing("SB").unwrap().dialogs[0];
+    assert_eq!(dlg.speakers, [3, 0, 3, 0, 3, 0, 3, 0]);
+    for line in 0..8 {
+        let (sp, text, pid) = sys.dialog_line("SB", 0, line).expect("dialog line");
+        let is_robin = line % 2 == 1;
+        assert_eq!(sp, if is_robin { "Robin" } else { "Scarlet" });
+        assert_eq!(pid, if is_robin { 0x102 } else { 0x103 });
+        assert!(sys.portrait(pid).is_some(), "line {line} portrait {pid:#x} must resolve");
+        assert!(!text.trim().is_empty(), "line {line} text empty");
+
+        let wav = resolve_dialog_wav(&sys, "S02_Lei_MP", 0, line).expect("dialog wav");
+        let vid = audio.play_dialog_wav(&wav).unwrap().expect("dialog voice started");
+        assert!(audio.is_voice_playing(vid), "line {line} ({wav}) must play");
+        let _ = audio.render_frames(44_100); // 1 second in — every line is > 2.3s long
+        assert!(audio.is_voice_playing(vid), "line {line} ({wav}) ended prematurely");
+        audio.stop_voice(vid);
+    }
+}

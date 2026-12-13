@@ -6054,18 +6054,11 @@ impl Scene {
         let Some(s) = self.sprites.get_mut(p.sprite) else {
             return;
         };
-        let (x, y, z) = Self::arrow_at(p, now);
-        let (x2, y2, z2) = Self::arrow_at(p, now + 1);
-        let dir = dir_from_vector(p.to.0 - p.from.0, p.to.1 - p.from.1);
-        // Pitch frame: 9 frames, 4 = level **[inf: frame order from the sprite sheet]**.
-        let slope = (z2 - z) / ground_dist((x, y), (x2, y2)).max(0.1);
-        let pitch = if p.landed.is_some() {
-            6
-        } else {
-            (4.0 - slope.atan() / std::f32::consts::FRAC_PI_2 * 8.0)
-                .round()
-                .clamp(0.0, 8.0) as usize
+        let (x, y, z) = match p.landed {
+            Some(_) => p.to,
+            None => Self::arrow_at(p, now),
         };
+        let (dir, pitch) = flight::arrow_pose(p, now);
         let obj = &s.rhs.objects[s.object];
         let t = AnimTable::new(obj);
         let Some(g) = t.group(obj, ids::ARROW, dir) else {
@@ -6441,6 +6434,11 @@ impl Scene {
                     }
                     self.actions.projectiles.remove(i);
                     continue;
+                }
+                if p.kind == Missile::Arrow {
+                    // Hold the impact pitch frame while stuck (`FUN_004a66f0` returns cached
+                    // `[+0x163, +0x164]`): otherwise `anim_start` advances through all 9 pitch frames.
+                    self.place_arrow(&p, tick);
                 }
                 i += 1;
                 continue;

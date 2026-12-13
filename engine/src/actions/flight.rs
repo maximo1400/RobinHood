@@ -160,6 +160,50 @@ impl Flight {
             lerp(a, self.node(from, n + 1), k / items::SEGMENT_TICKS as f32)
         }
     }
+
+    /// Trajectory segment displacement `(dx, dy, dz)` at elapsed tick `t` (`FUN_004a66f0`:
+    /// `next_node - cur_pos`) **[bin]**.
+    pub fn segment_dir(&self, from: P3, to: P3, ticks: u64, t: u64) -> P3 {
+        let last = ticks.saturating_sub(1) / items::SEGMENT_TICKS;
+        let clamped = t.min(ticks.saturating_sub(1));
+        let n = clamped / items::SEGMENT_TICKS;
+        let a = self.node(from, n);
+        let b = if n == last { to } else { self.node(from, n + 1) };
+        sub(b, a)
+    }
+}
+
+/// Direction (`0..16`) and pitch frame (`0..=8`) of an arrow at `now` (`Game.exe` `FUN_004a66f0` +
+/// `FUN_004a6cb0` `0x4a6da5..0x4a6dc8`) **[bin]**.
+///
+/// `ACCESSORIES_Arrow.rhs` (`anim 95`) stores 9 pitch frames per direction: `0` = −60° (pointing
+/// down), `4` = 0° (level), `8` = +60° (pointing up). `FUN_004a66f0` measures `atan2(|dz|, hypot(dx,
+/// dy))` in unstretched world units, clamps to `60°`, restores the sign of `dz`, and `0x4a6da5`
+/// selects `4 + trunc(angle_deg * (1 / 15) + 0.5)`. Once landed (`p.landed.is_some()`), the arrow
+/// keeps its impact direction and pitch instead of rotating.
+pub(super) fn arrow_pose(p: &Projectile, now: u64) -> (u8, usize) {
+    let eval = p.landed.unwrap_or(now);
+    let (dx, dy, dz) = match p.flight {
+        Some(f) => f.segment_dir(p.from, p.to, p.ticks, eval.saturating_sub(p.start)),
+        None => {
+            let t = eval.min(p.start + p.ticks.saturating_sub(1));
+            let (x, y, z) = Scene::arrow_at(p, t);
+            let (x2, y2, z2) = Scene::arrow_at(p, t + 1);
+            (x2 - x, y2 - y, z2 - z)
+        }
+    };
+    let horiz = dx.hypot(dy);
+    let dir = if horiz > 1e-4 {
+        dir_from_vector(dx, dy)
+    } else {
+        dir_from_vector(p.to.0 - p.from.0, p.to.1 - p.from.1)
+    };
+    let mut deg = (dz.abs().atan2(horiz).to_degrees() as i32).min(60);
+    if dz < 0.0 {
+        deg = -deg;
+    }
+    let frame = (4 + ((f64::from(deg) * (1.0 / 15.0) + 0.5) as i32)).clamp(0, 8) as usize;
+    (dir, frame)
 }
 
 /// First point (as a fraction) where segment a→b enters or leaves prism `p`, and through which face

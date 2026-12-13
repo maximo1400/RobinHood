@@ -966,7 +966,96 @@ impl Scene {
         };
         let near_a = (m.pos.0 - l.a.pos.0).hypot(m.pos.1 - l.a.pos.1) <= (m.pos.0 - l.b.pos.0).hypot(m.pos.1 - l.b.pos.1);
         let far = if m.area == Some(l.a.area) || (m.area != Some(l.b.area) && near_a) { l.b } else { l.a };
+        // A two-door building passage (e.g. Leicester's sacristy secret corridor in S02, gates 25
+        // and 26) clicked from outside takes the heroes straight through to the other exit instead
+        // of leaving them hidden inside the interior node **[eng]**. Single-door houses and
+        // multi-door halls still enter the interior as before.
+        if l.kind == crate::nav::LinkKind::BuildingDoor
+            && far.area == l.b.area
+            && let Some(exit_link) = self.other_open_building_exit(link, l.b.area)
+        {
+            return self.order_through_passage(who, link, exit_link, run);
+        }
         self.order_move_into(who, far.area, far.pos, run)
+    }
+
+    /// When building interior `interior_area` has exactly one other open, active `BuildingDoor`
+    /// besides `enter_link` (and `enter_link` itself is open to PCs), return that exit link.
+    fn other_open_building_exit(&self, enter_link: usize, interior_area: usize) -> Option<usize> {
+        let nav = self.nav.as_ref()?;
+        let open_pc = crate::nav::DoorUser::Pc { pick: false };
+        if !nav.areas.get(interior_area).is_some_and(|a| a.interior) || !nav.is_link_open(enter_link, open_pc) {
+            return None;
+        }
+        let mut exits = nav.links.iter().enumerate().filter(|&(i, o)| {
+            i != enter_link
+                && o.kind == crate::nav::LinkKind::BuildingDoor
+                && o.b.area == interior_area
+                && o.trigger_active
+                && nav.is_link_open(i, open_pc)
+        });
+        let (first, _) = exits.next()?;
+        exits.next().is_none().then_some(first)
+    }
+
+    /// Order heroes `who` through a two-door building passage (`enter_link` → interior → `exit_link`
+    /// → spread around `exit_link.a.pos`).
+    fn order_through_passage(&mut self, who: &[usize], enter_link: usize, exit_link: usize, run: bool) -> usize {
+        let Some((exit_area, exit_pos)) = self
+            .nav
+            .as_ref()
+            .and_then(|n| n.links.get(exit_link))
+            .map(|e| (e.a.area, e.a.pos))
+        else {
+            return 0;
+        };
+        let (taken, rest) = self.legup_take_moves(who, exit_area, exit_pos, run);
+        let (taken2, rest) = self.disguise_take_moves(&rest, exit_area, exit_pos, run);
+        let taken = taken + taken2;
+        let who = &rest[..];
+        let Some(nav) = self.nav.as_ref() else {
+            return taken;
+        };
+        let targets = crate::orders::group_targets(nav, exit_area, exit_pos, who.len());
+        let mut n = 0;
+        let mut moved = Vec::new();
+        for (&i, &(area, goal)) in who.iter().zip(&targets) {
+            if self.hero_down(i) || self.hero_netted(i) {
+                continue;
+            }
+            let s = &self.sprites[i];
+            let Some(m) = s.motion.as_deref() else {
+                continue;
+            };
+            let (start_area, start) = m.plan_from();
+            let from_area = start_area.or_else(|| nav.resolve(start, Some(m.layer), 32).map(|r| r.0));
+            let Some(fa) = from_area else { continue };
+            let caps = self.caps_of(i);
+            let Some(path) = nav.find_path_through_passage(fa, start, enter_link, exit_link, area, goal, caps) else {
+                continue;
+            };
+            let rhs = s.rhs.clone();
+            let obj = &rhs.objects[s.object];
+            let table = AnimTable::new(obj);
+            let s = &mut self.sprites[i];
+            let m = s.motion.as_deref_mut().unwrap();
+            if m.follow(path, run, obj, &table) {
+                n += 1;
+                s.anim = m.anim;
+                s.anim_hold = false;
+                moved.push(i);
+            } else if s.anim != m.anim {
+                sync_motion(s);
+            }
+        }
+        for i in moved {
+            self.world.targets.cancel_pending(Some(i));
+            if self.world.bonuses.pending.is_some_and(|(bh, _)| bh == i) {
+                self.world.bonuses.pending = None;
+            }
+            self.drop_paused_walk(i);
+        }
+        n + taken
     }
 
     /// Order heroes `who` to walk (or run) to map point `target`. Returns how many got a path.
