@@ -34,7 +34,7 @@ Answer questions in plain words; the user reads them.
 | # | Remark | Wanted | Result |
 |---|---|---|---|
 | C1 | The flying arrow rotates too much | Right sprite direction / pitch for the flight, as in Game.exe | |
-| C2 | "This blue paper took a while to appear" | Which scroll this is (probably The Scarlet Night) and whether the delay is the script's | |
+| C2 | "This blue paper took a while to appear" | The Scarlet Night: the paper where a soldier walks in front of the door, saying where Scarlet is. Find what makes it appear and whether the delay is the original's | |
 | C3 | The dialogue after freeing Scarlet seems to skip Robin's part | Every line shown and spoken, in order | |
 | C4 | After freeing Scarlet, the door should take the merry men through; now unintuitive | Find the script's intent and make it work with a plain click | |
 | C5 | "Mission won" shows nearly the same paragraph twice | Show the right one | |
