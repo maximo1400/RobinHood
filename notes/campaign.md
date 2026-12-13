@@ -130,9 +130,9 @@ buttons `[326]` Buy a blazon (`0x146`), `[325]` Swap companions (`0x145`), `[327
 
 | # | name | Game.exe | engine |
 |---|---|---|---|
-| 163/164 | team size / member PC | 0x5791d0 / 0x5791f0 | `hq.team` in the HQ [c] |
-| 165 | AddPCToNextMissionTeam | 0x579210 → `FUN_00455400` (pc +0x92=1, +0xa0=0, +0xa4=2) | adds profile [c] |
-| 166 | RemovePCFromNextMissionTeam | `FUN_004555f0` | [c] |
+| 163/164 | team size / member PC | 0x5791d0 / 0x5791f0 → `0x4e3020` (matches `pc+0x5f8 == member`) | `hq.team` (band indices) in the HQ [c] |
+| 165 | AddPCToNextMissionTeam | 0x579210 → `FUN_00455400(pc+0x5f8)` (pc +0x92=1, +0xa0=0, +0xa4=2) | adds band member index [c] |
+| 166 | RemovePCFromNextMissionTeam | 0x579280 → `FUN_004555f0(pc+0x5f8)` | removes band member index [c] |
 | 167/168 | required PC count / PC i | chosen +0x78, `FUN_004e3090` by profile +0x5fc | [c] |
 | 169 | IsPCRequired | profile in +0x78 | [c] |
 | 170 | IsTeamValid | `FUN_00453cd0` (all required in team + skill list +0x88) | required PCs and profile skills (IDs 21..29); `FUN_00457480` / `FUN_004574b0` |

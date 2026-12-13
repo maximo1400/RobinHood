@@ -21,9 +21,10 @@ H1, H2, M1, M2, M3 are fixed in the code. M4: the loosened tests were already re
 ## Open
 
 - ~~NPC door locks~~, ~~lockpicking~~: done in round 46 (`notes/world-objects.md`, door flags).
-- Script calls #165/#166 track the deployment team by profile: with two merry men of one profile, one walking
-  out drops both. Game.exe (`0x579210` / `0x579280` → `0x455400` / `0x4555f0`) lists the PC's campaign member
-  object (`+0x5f8`) **[bin]**; the engine's `hq.team` holds profile indices, so this needs a campaign save change.
+- ~~Script calls #165/#166 track the deployment team by profile~~: fixed — `HqLink::team` now tracks
+  band member indices (`0..band.len()`, matching `campaign.toml` `team` and `Game.exe` `0x579210` /
+  `0x579280` → `0x455400` / `0x4555f0` member pointers), `#164` resolves each member's own PC entity
+  (`0x4e3020`), and `absorb_script` pairs camp heroes individually (`game::tests::sherwood_deployment_team_tracks_same_profile_members_individually`).
 - Bonus and scroll pickups are refused while the hero is in a house (he must be walked out first). Game.exe takes
   the order (`0x49c680` cases 0x55 / 0x72 → `0x493ae0(1, …)`) and refuses when the pickup runs inside (`0x493ae0(_, 0)`,
   area bit 13) **[bin]**: same result, left as it is. Throw, ground

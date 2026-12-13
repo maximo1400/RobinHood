@@ -672,6 +672,19 @@ impl GameFlow {
         }
         if !sent.is_empty() {
             rt.apply(scene);
+            if let Some(c) = self.campaign.as_ref() {
+                rt.host.hq.band_profiles = c.band.iter().map(|m| m.profile).collect();
+                rt.host.hq.team = rt
+                    .host
+                    .hq
+                    .team
+                    .iter()
+                    .copied()
+                    .filter(|b| !sent.contains(b))
+                    .map(|b| b - sent.iter().filter(|&&s| s < b).count())
+                    .filter(|&b| b < c.band.len())
+                    .collect();
+            }
         }
         cmd
     }
@@ -900,7 +913,8 @@ impl GameFlow {
         h.hq.required = l.required;
         h.hq.required_skills = l.required_skills;
         h.hq.profile_skills = l.profile_skills;
-        if !c.team.is_empty() || h.hq.team.is_empty() {
+        h.hq.band_profiles = l.band_profiles;
+        if self.state == State::TeamSelect || !c.team.is_empty() || h.hq.team.is_empty() || c.chosen.is_none() {
             h.hq.team = l.team;
         }
     }
@@ -949,6 +963,7 @@ impl GameFlow {
         // #166 from the deployment zone, e.g. a hero pushed out of it by SendAway) must not
         // replace it (playtest: Robin left the team on "Send") **[eng]**.
         let screen_team = (self.state == State::TeamSelect && link.in_hq).then(|| c.team.clone());
+        let keep_team = screen_team.is_some();
         if !link.in_hq {
             // Before `absorb`: a captured merry man leaves the band there, and the pairing of every
             // later hero of his profile would shift onto the wrong member.
@@ -994,9 +1009,11 @@ impl GameFlow {
                 for b in 0..c.band.len() {
                     c.assign_production(b, None);
                 }
-                let mut assigned_members = Vec::new();
+                let mut paired_members = Vec::new();
                 for h in scene.campaign_heroes() {
                     let Some(p) = crate::campaign::pc_index(&scene.sprites[h].label) else { continue };
+                    let Some(b) = c.hq_member_for_hero(p, &paired_members) else { continue };
+                    paired_members.push(b);
                     let pos = scene.feet_of(h);
                     let zone_kind = rt.host.production.iter().find_map(|(&sec_idx, &(loc_h, _, _))| {
                         let kind = crate::campaign::ProductionKind::from_index(usize::try_from(sec_idx).ok()?)?;
@@ -1004,13 +1021,7 @@ impl GameFlow {
                         let loc = rt.host.world.locations.get(loc_idx)?;
                         loc.contains(pos).then_some(kind)
                     });
-                    if let Some(kind) = zone_kind
-                        && let Some(b) = (0..c.band.len()).find(|&b| {
-                            !assigned_members.contains(&b)
-                                && (c.band[b].profile == p || (c.band[b].profile <= 1 && p <= 1))
-                        })
-                    {
-                        assigned_members.push(b);
+                    if let Some(kind) = zone_kind {
                         c.assign_production(b, Some(kind));
                     }
                 }
@@ -1044,8 +1055,11 @@ impl GameFlow {
             chosen: link.chosen,
             previous: link.previous,
             hq_method: link.hq_method,
-            team: link.team,
+            team: if keep_team { c.team.clone() } else { link.team },
+            band_profiles: if link.in_hq { c.band.iter().map(|m| m.profile).collect() } else { Vec::new() },
             required: link.required,
+            required_skills: link.required_skills,
+            profile_skills: link.profile_skills,
             ..Default::default()
         };
     }
@@ -3639,6 +3653,7 @@ mod tests {
         let li = rt.host.world.locations.len();
         rt.host.world.locations.push(Location {
             pos: (x, y),
+            area: -1,
             layer: 0,
             kind: LocationKind::Sector { poly: square(x, y), name: None },
         });
@@ -3810,7 +3825,7 @@ mod tests {
         let scene = Scene::load(&gd, "H01_Lin_VL").unwrap();
         let mut rt = ScriptRuntime::load(&gd, &scene).unwrap().unwrap();
         rt.host.hq = f.campaign.as_ref().unwrap().hq_link(HQ_FILE);
-        rt.host.hq.team = vec![7];
+        rt.host.hq.team = vec![1];
         rt.host.production.clear();
         let before = f.campaign.as_ref().unwrap().team.clone();
         f.absorb_script(&mut rt, &scene);
@@ -3818,7 +3833,7 @@ mod tests {
         // Outside the team screen (the deployment zone's victory) the script's team is the team.
         f.state = State::Playing;
         rt.host.hq = f.campaign.as_ref().unwrap().hq_link(HQ_FILE);
-        rt.host.hq.team = vec![7];
+        rt.host.hq.team = vec![1];
         f.absorb_script(&mut rt, &scene);
         assert_eq!(f.campaign.as_ref().unwrap().team, vec![1]);
     }
@@ -5037,5 +5052,132 @@ mod tests {
                 assert!(c.auto_assigned.is_empty() && (0..4).all(|b| c.member_production_zone(b).is_none()));
             }
         }
+    }
+
+    /// Sherwood deployment team (#163/#164/#165/#166/#170, `0x579210` / `0x579280` -> `0x455400` /
+    /// `0x4555f0`): with two merry men of the same profile, walking both into `Zone_de_deployement`
+    /// keeps both on the team, walking one out drops only that member, and the campaign save, team
+    /// screen and Send all keep the individual member.
+    #[test]
+    fn sherwood_deployment_team_tracks_same_profile_members_individually() {
+        let Some(gd) = crate::gamedata::test_game_data() else { return };
+        let mut c = Campaign::load(&gd, 1).unwrap();
+        c.random_appearance = false;
+        c.current = Some("HQ".into());
+        c.band = vec![c.new_member(0), c.new_member(7), c.new_member(7)];
+        c.band[1].exp = [10, 10];
+        c.band[2].exp = [45, 30];
+        let mut mission = c.missions[0].clone();
+        mission.id = "ZZ".into();
+        mission.pcs = vec![0];
+        mission.required_skills.clear();
+        mission.deployment_count = 5;
+        c.missions.push(mission);
+        c.chosen = Some("ZZ".into());
+        c.prepare = false;
+        c.team.clear();
+
+        let mut f = GameFlow::new(Some(c));
+        f.in_campaign = true;
+        f.save_sidecars = false;
+        f.mission = Some(HQ_FILE.into());
+        f.state = State::Playing;
+
+        let team = f.team_for_load(HQ_FILE).unwrap();
+        let mut scene = Scene::load_with_team(&gd, HQ_FILE, Some(&team)).unwrap();
+        let mut rt = ScriptRuntime::load(&gd, &scene).unwrap().unwrap();
+        f.link_script(&mut rt);
+        f.apply_campaign_to_scene(&mut scene);
+        let step = |rt: &mut ScriptRuntime, scene: &mut Scene, t: u64| {
+            rt.step_scene(scene, t);
+            rt.tick(scene);
+        };
+        // Prime initial zone occupancy so only subsequent walks trigger EnterZone / ExitZone.
+        step(&mut rt, &mut scene, 1);
+
+        let heroes = scene.campaign_heroes();
+        assert_eq!(heroes.len(), 3);
+        let (robin, man1, man2) = (heroes[0], heroes[1], heroes[2]);
+        let ent_of = |rt: &ScriptRuntime, sp: usize| rt.host.world.entity_of_sprite(sp).unwrap();
+        let (e1, e2) = (ent_of(&rt, man1), ent_of(&rt, man2));
+
+        let zone = rt
+            .host
+            .world
+            .locations
+            .iter()
+            .find(|l| l.name().is_some_and(|n| n.starts_with("Zone_de_deployement")))
+            .expect("Sherwood deployment zone");
+        let inside = zone.pos;
+        let outside = (inside.0 + 400.0, inside.1 + 400.0);
+        assert!(zone.contains(inside) && !zone.contains(outside));
+        let place = |scene: &mut Scene, sp: usize, p: (f32, f32)| {
+            if let Some(m) = scene.sprites[sp].motion.as_deref_mut() {
+                (m.pos, m.path, m.next) = (p, Vec::new(), 0);
+            }
+            scene.sprites[sp].pos = (p.0 as i32, p.1 as i32);
+        };
+        for h in [robin, man1, man2] {
+            place(&mut scene, h, outside);
+        }
+        step(&mut rt, &mut scene, 2);
+        rt.host.hq.team.clear();
+
+        // Both same-profile merry men walk into the deployment zone.
+        place(&mut scene, man1, inside);
+        step(&mut rt, &mut scene, 3);
+        place(&mut scene, man2, inside);
+        step(&mut rt, &mut scene, 4);
+        assert_eq!(rt.host.hq.team, [1, 2], "both merry men added individually");
+        assert_eq!(rt.host.call_native_for_test(163, &[]), 2);
+        let h0 = rt.host.call_native_for_test(164, &[0]) as u32;
+        let h1 = rt.host.call_native_for_test(164, &[1]) as u32;
+        assert_eq!(h0, crate::script::world::handle(crate::script::world::tag::ACTOR, e1));
+        assert_eq!(h1, crate::script::world::handle(crate::script::world::tag::ACTOR, e2));
+
+        // Across an Hourglass (`CheckDeploymentZone`) neither merry man is evicted.
+        for t in 5..=30 {
+            step(&mut rt, &mut scene, t);
+        }
+        assert_eq!(rt.host.hq.team, [1, 2], "CheckDeploymentZone recognises both merry men");
+
+        // Walking the first merry man out removes only him; the second stays.
+        place(&mut scene, man1, outside);
+        step(&mut rt, &mut scene, 31);
+        assert_eq!(rt.host.hq.team, [2], "only the exiting merry man was removed");
+        assert_eq!(rt.host.call_native_for_test(163, &[]), 1);
+        let remaining = rt.host.call_native_for_test(164, &[0]) as u32;
+        assert_eq!(remaining, crate::script::world::handle(crate::script::world::tag::ACTOR, e2));
+
+        // Robin enters: team is valid and absorbing keeps band member 2 (not 1).
+        place(&mut scene, robin, inside);
+        step(&mut rt, &mut scene, 32);
+        assert_eq!(rt.host.hq.team, [2, 0]);
+        assert_ne!(rt.host.call_native_for_test(170, &[]), 0);
+        f.absorb_script(&mut rt, &scene);
+        assert_eq!(f.campaign.as_ref().unwrap().team, [2, 0]);
+
+        // Campaign save round-trips band member 2 specifically (not member 1).
+        let saved = crate::save::encode_campaign(&crate::save::CampaignProgress::from_campaign(f.campaign.as_ref().unwrap()));
+        let mut reloaded = Campaign::load(&gd, 9).unwrap();
+        crate::save::decode_campaign(&saved).unwrap().apply_to(&mut reloaded);
+        assert_eq!(reloaded.team, [2, 0]);
+        assert_eq!(reloaded.band[2].exp, [45, 30]);
+
+        // Team screen toggles individual members independently and Send deploys band member 2.
+        f.state = State::TeamSelect;
+        f.team_toggle(1);
+        f.relink_hq(&mut rt);
+        assert_eq!(f.campaign.as_ref().unwrap().team, [2, 0, 1]);
+        assert_eq!(rt.host.hq.team, [2, 0, 1]);
+        f.team_toggle(1);
+        f.relink_hq(&mut rt);
+        assert_eq!(f.campaign.as_ref().unwrap().team, [2, 0]);
+        assert_eq!(rt.host.hq.team, [2, 0]);
+        assert!(f.team_send_ready());
+        f.absorb_script(&mut rt, &scene);
+        let cmd = f.team_send_from_camp(&mut rt, &mut scene);
+        assert!(matches!(cmd, Command::Load(_)), "expected mission load, got {cmd:?}");
+        assert_eq!(f.campaign.as_ref().unwrap().team, [2, 0]);
     }
 }

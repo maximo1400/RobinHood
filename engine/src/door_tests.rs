@@ -295,7 +295,7 @@ fn officer_sends_the_soldier_who_asks_him() {
     s.actions.set_soldier_rank(sa, 1);
     s.actions.set_soldier_rank(sb, 0);
     s.ai.restore_seek_point_states(&vec![(u64::MAX / 2, true); s.ai.seek_points.len()]);
-    s.actions.stimuli.heard.push(Heard { pos: at.2, radius: 400.0, source: usize::MAX, kind: HeardKind::Whistle, to: None });
+    s.actions.stimuli.heard.push(Heard { pos: at.2, z: 0.0, radius: 400.0, source: usize::MAX, kind: HeardKind::Whistle, to: None });
     let (mut soldier, mut officer) = (Vec::new(), Vec::new());
     for t in 1..=2500 {
         s.step(t);

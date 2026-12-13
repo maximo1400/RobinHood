@@ -522,8 +522,15 @@ fn guard_notices_body_and_noises() {
     }
     let f2 = s2.ai.view(&s2, g2).forward();
     let gp2 = s2.ai.pos(&s2, g2);
+    let gz2 = s2.ai.point3(&s2, s2.ai.npcs[g2].sprite)[2];
     let noise_pt = (gp2.0 - f2.0 * 70.0, gp2.1 - f2.1 * 70.0 / Y_STRETCH);
-    s2.actions.stimuli.noises.push((noise_pt, 100.0, usize::MAX, crate::actions::noise_type::NET_LANDING));
+    s2.actions.stimuli.noises.push(crate::actions::Noise {
+        pos: noise_pt,
+        z: gz2,
+        radius: 100.0,
+        source: usize::MAX,
+        game_type: crate::actions::noise_type::NET_LANDING,
+    });
     let mut wondered = false;
     for t in 1..=100u64 {
         s2.step(t);
@@ -884,14 +891,15 @@ fn guards_react_to_item_stimuli() {
         }
         let f = s.ai.view(&s, g).forward();
         let gp = s.ai.pos(&s, g);
-        (s, g, f, gp)
+        let gz = s.ai.point3(&s, s.ai.npcs[g].sprite)[2];
+        (s, g, f, gp, gz)
     };
-    let heard = |pos, radius, kind, to| Heard { pos, radius, source: usize::MAX, kind, to };
+    let heard = |pos, z, radius, kind, to| Heard { pos, z, radius, source: usize::MAX, kind, to };
 
     // Purse 100 px in front: (2, 0x1d) for 50 ticks, then back on post without a step.
-    let (mut s, g, f, gp) = setup();
+    let (mut s, g, f, gp, gz) = setup();
     let at = (gp.0 + f.0 * 100.0, gp.1 + f.1 * 100.0 / Y_STRETCH);
-    s.actions.stimuli.heard.push(heard(at, PURSE_RADIUS, HeardKind::Purse, None));
+    s.actions.stimuli.heard.push(heard(at, gz, PURSE_RADIUS, HeardKind::Purse, None));
     let mut watched = 0;
     for t in 1..=300u64 {
         s.step(t);
@@ -904,11 +912,11 @@ fn guards_react_to_item_stimuli() {
 
     // Whistle 150 px away, by curiosity (profile +0x56).
     let whistle = |curiosity: u16| {
-        let (mut s, g, f, gp) = setup();
+        let (mut s, g, f, gp, gz) = setup();
         s.actions.set_soldier_curiosity(s.ai.npcs[g].sprite, curiosity);
         s.actions.set_soldier_rank(s.ai.npcs[g].sprite, 0);
         let at = (gp.0 + f.0 * 150.0, gp.1 + f.1 * 150.0 / Y_STRETCH);
-        s.actions.stimuli.heard.push(heard(at, WHISTLE_RADIUS, HeardKind::Whistle, None));
+        s.actions.stimuli.heard.push(heard(at, gz, WHISTLE_RADIUS, HeardKind::Whistle, None));
         let (mut subs, mut closest) = (Vec::new(), f32::MAX);
         for t in 1..=3000u64 {
             s.step(t);
@@ -930,22 +938,22 @@ fn guards_react_to_item_stimuli() {
     assert!(subs.contains(&sub::SEEKPOINT) && closest < 100.0, "whistle: {subs:x?}, closest {closest}");
 
     // Whistle 450 px away: out of earshot.
-    let (mut s, g, f, gp) = setup();
+    let (mut s, g, f, gp, gz) = setup();
     let at = (gp.0 - f.0 * 450.0, gp.1);
-    s.actions.stimuli.heard.push(heard(at, WHISTLE_RADIUS, HeardKind::Whistle, None));
+    s.actions.stimuli.heard.push(heard(at, gz, WHISTLE_RADIUS, HeardKind::Whistle, None));
     for t in 1..=20u64 {
         s.step(t);
         assert_eq!(s.ai.npcs[g].sub, sub::ONPOST, "whistle out of earshot");
     }
 
     // Apple message for another sprite: ignored; for this guard: he looks at the thrower.
-    let (mut s, g, f, gp) = setup();
+    let (mut s, g, f, gp, gz) = setup();
     let gs = s.ai.npcs[g].sprite;
     let from = (gp.0 + f.0 * 150.0, gp.1 + f.1 * 150.0 / Y_STRETCH);
-    s.actions.stimuli.heard.push(heard(from, 0.0, HeardKind::Apple, Some(gs + 1)));
+    s.actions.stimuli.heard.push(heard(from, gz, 0.0, HeardKind::Apple, Some(gs + 1)));
     s.step(1);
     assert_eq!(s.ai.npcs[g].sub, sub::ONPOST, "apple for someone else");
-    s.actions.stimuli.heard.push(heard(from, 0.0, HeardKind::Apple, Some(gs)));
+    s.actions.stimuli.heard.push(heard(from, gz, 0.0, HeardKind::Apple, Some(gs)));
     s.step(2);
     assert_eq!((s.ai.npcs[g].main, s.ai.npcs[g].sub), (main_state::WONDERING, sub::APPLE_SAUCE_IN_THE_VISOR));
     assert!(s.ai.sight_regrow_range(gs).is_some_and(|r| r < 30), "blinded by the apple");
@@ -3071,7 +3079,14 @@ fn npcs_inside_buildings_ignore_the_outside() {
                 if inside && s.sprites[si].hidden && s.ai.npcs[ni].main == DEFAULT {
                     // A loud script noise (`MakeNoise(loc, 1)`, type 0xc) right at the guard's feet, every tick.
                     let at = s.feet_of(si);
-                    s.actions.stimuli.noises.push((at, 500.0, usize::MAX, crate::actions::noise_type::SCRIPT_500));
+                    let z = s.ai.point3(&s, si)[2];
+                    s.actions.stimuli.noises.push(crate::actions::Noise {
+                        pos: at,
+                        z,
+                        radius: 500.0,
+                        source: usize::MAX,
+                        game_type: crate::actions::noise_type::SCRIPT_500,
+                    });
                     inside_ticks[k] += 1;
                     shut_in[k] = true;
                 }
@@ -3821,7 +3836,7 @@ fn hit_cry_draws_only_guards_within_70px() {
         let d = dist(s.feet_of(gs), s.feet_of(bs));
         s.on_npc_hit(bs, None, Hit { health: 1, ko: 0 });
         assert!(
-            s.actions.stimuli.noises.iter().any(|n| n.2 == bs && n.3 == noise_type::CRY && n.1 == 70.0),
+            s.actions.stimuli.noises.iter().any(|n| n.source == bs && n.game_type == noise_type::CRY && n.radius == 70.0),
             "the hit NPC cries (type 7, 70): {:?}",
             s.actions.stimuli.noises
         );
@@ -3852,7 +3867,14 @@ fn soldiers_ignore_projectile_and_animal_noise_types() {
             s.sprites[h].hidden = true;
         }
         let at = s.feet_of(gs);
-        s.actions.stimuli.noises.push((at, 500.0, usize::MAX, ty));
+        let z = s.ai.point3(&s, gs)[2];
+        s.actions.stimuli.noises.push(crate::actions::Noise {
+            pos: at,
+            z,
+            radius: 500.0,
+            source: usize::MAX,
+            game_type: ty,
+        });
         for t in 1..=5u64 {
             s.step(t);
         }
@@ -4144,4 +4166,114 @@ fn archer_retires_by_gait_and_watches_out_of_range() {
     assert_eq!((ai.npcs[g].sub, ai.npcs[g].next_act), (sub::BOW_OBSERVING, 51));
     s.ai = ai;
     assert!(!s.npc_busy(gs) && !s.sprites[gs].motion.as_deref().unwrap().is_moving());
+}
+
+/// Noise heights (`FUN_0048cca0` `noise+0x16` and `FUN_0048cec0` `(x, y + z, z)`): a guard on a
+/// raised wall hears a cry on his own level 40 px away (previously `y` was not lifted by `z`, so
+/// a 70 px cry on a high wall was unheard), ignores a 70 px cry on the ground directly below the
+/// wall, and pending noise heights survive mission save/load (save v30).
+#[test]
+fn guard_on_wall_hears_same_level_noise_with_its_height() {
+    let Some(gd) = test_game_data() else { return };
+    use crate::actions::{Hit, Noise, noise_type};
+    use crate::save::{SAVE_VERSION, SaveHeader, SessionState, decode_mission_save, encode_mission_save};
+
+    // Find a raised guard (wall / parapet, z >= 80) in H02_Not_EC (Nottingham castle walls).
+    let find_raised = |s: &Scene| {
+        (0..s.ai.npcs.len()).find(|&k| {
+            let n = &s.ai.npcs[k];
+            n.role == Role::Guard
+                && !s.sprites[n.sprite].hidden
+                && s.ai.point3(s, n.sprite)[2] >= 80.0
+        })
+    };
+    let setup = |mission: &str| {
+        let mut s = Scene::load(&gd, mission).unwrap();
+        let g = find_raised(&s).expect("raised guard on wall");
+        let gs = s.ai.npcs[g].sprite;
+        let other = (0..s.ai.npcs.len()).find(|&k| k != g && s.ai.npcs[k].role == Role::Guard).unwrap();
+        let bs = s.ai.npcs[other].sprite;
+        lock_other_npcs(&mut s, &[g]);
+        post_guard_here(&mut s, g);
+        for h in s.heroes() {
+            s.sprites[h].hidden = true;
+        }
+        s.sprites[bs].hidden = false;
+        let m = s.sprites[gs].motion.as_deref().unwrap().clone();
+        let gz = s.ai.point3(&s, gs)[2];
+        assert!(gz >= 80.0);
+        (s, g, gs, bs, m, gz)
+    };
+
+    // 1. A hit cry from another NPC on the SAME wall 35 px away carries the wall's height and is heard.
+    let (mut s, g, _gs, bs, m, gz) = setup("H02_Not_EC");
+    let same_level = (m.pos.0 + 35.0, m.pos.1);
+    {
+        let bm = s.sprites[bs].motion.as_deref_mut().unwrap();
+        (bm.pos, bm.area, bm.layer, bm.path, bm.next) = (same_level, m.area, m.layer, Vec::new(), 0);
+        s.sprites[bs].pos = (same_level.0 as i32, same_level.1 as i32);
+    }
+    let cry_z = s.ai.point3(&s, bs)[2];
+    assert!((cry_z - gz).abs() < 15.0, "cry source on same wall: gz={gz}, cry_z={cry_z}");
+    s.on_npc_hit(bs, None, Hit { health: 1, ko: 0 });
+    let cry = s
+        .actions
+        .stimuli
+        .noises
+        .iter()
+        .find(|n| n.source == bs && n.game_type == noise_type::CRY)
+        .copied()
+        .expect("cry stimulus posted");
+    assert!((cry.z - cry_z).abs() < 1e-3, "cry carries source height: {cry:?}");
+    let mut heard = false;
+    for t in 1..=5u64 {
+        s.step(t);
+        heard |= s.ai.npcs[g].main == main_state::SEEKING;
+    }
+    assert!(heard, "wall guard at z={gz:.1} should hear same-level cry at 35 px");
+
+    // 2. A 70 px cry on the ground (z = 0) directly below the guard (same 3D X/Y footprint) is > 80 px away vertically -> unheard.
+    let (mut s, g, gs, _bs, m, gz) = setup("H02_Not_EC");
+    let g3 = s.ai.point3(&s, gs);
+    let ground_below = (g3[0], g3[1]); // z = 0 -> noise_point3 = [g3[0], g3[1], 0]
+    s.actions.stimuli.noises.push(Noise {
+        pos: ground_below,
+        z: 0.0,
+        radius: 70.0,
+        source: usize::MAX,
+        game_type: noise_type::CRY,
+    });
+    for t in 1..=5u64 {
+        s.step(t);
+    }
+    assert_eq!(s.ai.npcs[g].main, main_state::DEFAULT, "ground cry {gz:.1} px below wall must not be heard");
+
+    // 3. Save v30 round-trip preserves pending noise height `z` and `Heard::z`.
+    let mut s = Scene::load(&gd, "H02_Not_EC").unwrap();
+    let expected_noise = Noise { pos: m.pos, z: gz, radius: 70.0, source: gs, game_type: noise_type::CRY };
+    let expected_heard = crate::actions::Heard {
+        pos: m.pos,
+        z: gz,
+        radius: 400.0,
+        source: gs,
+        kind: crate::actions::HeardKind::Whistle,
+        to: None,
+    };
+    s.actions.stimuli.noises.push(expected_noise);
+    s.actions.stimuli.heard.push(expected_heard);
+    let hdr = SaveHeader {
+        version: SAVE_VERSION,
+        mission_name: "H02_Not_EC".into(),
+        mission_title: "Test".into(),
+        timestamp_secs: 0,
+        sim_tick: 1,
+        in_campaign: false,
+        difficulty: crate::ui::Difficulty::default(),
+    };
+    let bytes = encode_mission_save(&hdr, &SessionState::default(), &s, None).unwrap();
+    let decoded = decode_mission_save(&bytes).unwrap();
+    let mut back = Scene::load(&gd, "H02_Not_EC").unwrap();
+    decoded.restore(&mut back, None).unwrap();
+    assert_eq!(back.actions.stimuli.noises, [expected_noise]);
+    assert_eq!(back.actions.stimuli.heard, [expected_heard]);
 }

@@ -447,7 +447,7 @@ pub fn required_portrait_frame(profile: u32) -> usize {
 }
 
 /// Robin in the forest or in town is the same member (profiles 0 and 1 share "Robin des bois").
-fn same_pc(a: u32, b: u32) -> bool {
+pub(crate) fn same_pc(a: u32, b: u32) -> bool {
     a == b || (a <= 1 && b <= 1)
 }
 
@@ -812,8 +812,11 @@ pub struct HqLink {
     pub previous: i32,
     /// #174: chosen mission's SCOT start count (written to `campaign+0x72`) or 5 with none chosen.
     pub hq_method: i32,
-    /// Next mission team (`campaign+0x1b4`) as PC profile indices; #163/#164 count it in the HQ.
-    pub team: Vec<u32>,
+    /// Next mission team (`campaign+0x1b4`) as band member indices; #163/#164/#165/#166 track
+    /// individual members in the HQ (`0x579210` / `0x579280` → `0x455400` / `0x4555f0`) [bin].
+    pub team: Vec<usize>,
+    /// Profile index of each band member (`0..band.len()`), for #170 and HQ PC↔member pairing.
+    pub band_profiles: Vec<u32>,
     /// Required PCs of the chosen mission (+0x78): #167/#168/#169/#170.
     pub required: Vec<u32>,
     /// Mission skills from +0x88 for #170.
@@ -839,11 +842,15 @@ pub struct HqLink {
 impl HqLink {
     /// #170's required-PC and required-skill checks; the game treats Robin's forest/town profiles as aliases.
     pub fn team_valid(&self) -> bool {
+        let profile = |b: usize| self.band_profiles.get(b).copied();
         self.required
             .iter()
-            .all(|&required| self.team.iter().any(|&member| same_pc(member, required)))
+            .all(|&required| self.team.iter().filter_map(|&b| profile(b)).any(|p| same_pc(p, required)))
             && self.required_skills.iter().all(|&skill| {
-                self.team.iter().any(|member| self.profile_skills.get(member).is_some_and(|skills| has_skill(skills, skill)))
+                self.team
+                    .iter()
+                    .filter_map(|&b| profile(b))
+                    .any(|p| self.profile_skills.get(&p).is_some_and(|skills| has_skill(skills, skill)))
             })
     }
 }
@@ -1658,7 +1665,8 @@ impl Campaign {
                 .as_deref()
                 .and_then(|id| self.by_id(id))
                 .map_or(MAX_TEAM as i32, |mission| i32::from(mission.deployment_count)),
-            team: if in_hq { self.team.iter().filter_map(|&b| self.band.get(b)).map(|m| m.profile).collect() } else { Vec::new() },
+            team: if in_hq { self.team.clone() } else { Vec::new() },
+            band_profiles: if in_hq { self.band.iter().map(|m| m.profile).collect() } else { Vec::new() },
             required: self.required(),
             required_skills: self.required_skills(),
             profile_skills: self.pc_skills.clone(),
@@ -1700,8 +1708,8 @@ impl Campaign {
         }
         if link.in_hq {
             let mut team = Vec::new();
-            for &p in &link.team {
-                if let Some(b) = (0..self.band.len()).find(|&b| !team.contains(&b) && same_pc(self.band[b].profile, p)) {
+            for &b in &link.team {
+                if b < self.band.len() && !team.contains(&b) {
                     team.push(b);
                 }
             }
@@ -2748,7 +2756,8 @@ mod tests {
     #[test]
     fn hq_team_valid_checks_required_skills_and_robin_alias() {
         let link = HqLink {
-            team: vec![1, 4],
+            team: vec![0, 1],
+            band_profiles: vec![1, 4],
             required: vec![0],
             required_skills: vec![23],
             profile_skills: HashMap::from([(4, vec![21, 22, 23, 24])]),

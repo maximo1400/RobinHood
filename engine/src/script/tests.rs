@@ -2425,7 +2425,7 @@ fn h07_silver_arrow_won_with_player_orders() {
         step(&mut scene, &mut rt, &mut t);
         // Game.exe has no bowstring noise: guards by the butts must not come looking for Robin.
         assert!(
-            phase(&rt) >= 2 || !scene.actions.stimuli.noises.iter().any(|n| n.2 == robin),
+            phase(&rt) >= 2 || !scene.actions.stimuli.noises.iter().any(|n| n.source == robin),
             "the contest shot makes a noise at {t}"
         );
     }

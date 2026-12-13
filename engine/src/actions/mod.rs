@@ -455,23 +455,35 @@ pub enum HeardKind {
     Apple,
 }
 
-/// A typed stimulus: `pos` is where the guard should look (the thrower for an apple), `to` limits it
-/// to one NPC sprite.
+/// A typed stimulus: `pos` is where the guard should look (the thrower for an apple), `z` is the
+/// source's height above ground (`FUN_0048cca0` `noise+0x16`), `to` limits it to one NPC sprite.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Heard {
     pub pos: (f32, f32),
+    pub z: f32,
     pub radius: f32,
     pub source: usize,
     pub kind: HeardKind,
     pub to: Option<usize>,
 }
 
+/// A pending noise stimulus (`FUN_0048cca0`): map point `(x, y)`, height `z` (`noise+0x16`),
+/// hearing radius (`noise+0x14`), source sprite, and Game.exe noise type [`noise_type`].
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Noise {
+    pub pos: (f32, f32),
+    pub z: f32,
+    pub radius: f32,
+    pub source: usize,
+    pub game_type: u8,
+}
+
 /// Noises and hits of the last action step; the AI reads them on the next tick (cleared at the start of
 /// every `step_actions`).
 #[derive(Debug, Clone, Default)]
 pub struct Stimuli {
-    /// (map point, radius, source sprite, Game.exe noise type [`noise_type`]).
-    pub noises: Vec<((f32, f32), f32, usize, u8)>,
+    /// Pending noises (`FUN_0048cca0`).
+    pub noises: Vec<Noise>,
     /// (victim, attacker).
     pub hits: Vec<(usize, Option<usize>)>,
     /// Item stimuli (whistle, purse, apple).
@@ -1248,14 +1260,14 @@ impl Actions {
         ((self.rng >> 16) & 0x7fff) as u16 % 100
     }
 
-    fn noise(&mut self, pos: (f32, f32), kind: NoiseKind, source: usize) {
-        self.noise_typed(pos, kind, kind.radius(), kind.game_type(), source);
+    fn noise(&mut self, pos: (f32, f32), z: f32, kind: NoiseKind, source: usize) {
+        self.noise_typed(pos, z, kind, kind.radius(), kind.game_type(), source);
     }
 
     /// A noise whose Game.exe type has no [`NoiseKind`] of its own (e.g. the net wriggle, type 8;
     /// the net landing, type 1): `kind` only picks the sound effect.
-    fn noise_typed(&mut self, pos: (f32, f32), kind: NoiseKind, radius: f32, game_type: u8, source: usize) {
-        self.stimuli.noises.push((pos, radius, source, game_type));
+    fn noise_typed(&mut self, pos: (f32, f32), z: f32, kind: NoiseKind, radius: f32, game_type: u8, source: usize) {
+        self.stimuli.noises.push(Noise { pos, z, radius, source, game_type });
         let tick = self.now;
         self.push(ActionEvent::Noise {
             tick,
@@ -3520,7 +3532,17 @@ impl Scene {
         let busy = self.ai.npc_of(i).is_some_and(|k| (0x29..=0x34).contains(&self.ai.npcs[k].sub));
         if !busy {
             let p = self.feet_of(i);
-            self.actions.noise(p, NoiseKind::Cry, i);
+            let z = self.foot3(i).2;
+            self.actions.noise(p, z, NoiseKind::Cry, i);
+        }
+    }
+
+    /// Height `z` of map point `pos` on `(area_hint, layer)` (`FUN_00414360` / `FUN_0055f290`) [bin].
+    pub fn height_at(&self, pos: (f32, f32), area_hint: i16, layer: u16) -> f32 {
+        let area = self.nav.as_ref().and_then(|n| n.area_of(pos, i32::from(area_hint), layer));
+        match area.and_then(|a| self.ai.area_prism.get(&a)).and_then(|&k| self.ai.prisms.get(k)) {
+            Some(prism) => prism.lift(pos)[2],
+            None => 0.0,
         }
     }
 
@@ -5133,7 +5155,8 @@ impl Scene {
                     let ko = sword::punch_ko_for_difficulty(base_ko, self.actions.difficulty);
                     self.on_npc_hit(t, Some(h), Hit { health: 0, ko });
                     let p = self.feet_of(t);
-                    self.actions.noise(p, NoiseKind::Punch, h);
+                    let z = self.foot3(t).2;
+                    self.actions.noise(p, z, NoiseKind::Punch, h);
                 }
             }
             Effect::Shoot(t) => self.shoot(h, t),
@@ -5270,15 +5293,17 @@ impl Scene {
                 // Case 0x3b of 0x496510: `FUN_0048cca0(10, hero position, …)` at the key frame [bin].
                 // No charge is used (the whistle has no ammunition) [bin: no `+0xe0` call].
                 let pos = self.feet_of(h);
-                self.heard(pos, WHISTLE_RADIUS, h, HeardKind::Whistle, None);
+                let z = self.foot3(h).2;
+                self.heard(pos, z, WHISTLE_RADIUS, h, HeardKind::Whistle, None);
                 self.actions.push(ActionEvent::Whistled { tick: now, by: h });
             }
         }
     }
 
-    fn heard(&mut self, pos: (f32, f32), radius: f32, source: usize, kind: HeardKind, to: Option<usize>) {
+    fn heard(&mut self, pos: (f32, f32), z: f32, radius: f32, source: usize, kind: HeardKind, to: Option<usize>) {
         self.actions.stimuli.heard.push(Heard {
             pos,
+            z,
             radius,
             source,
             kind,
@@ -5502,7 +5527,8 @@ impl Scene {
         self.follow_carrier(t, h);
         self.play(t, drop, dir, true);
         let p = self.feet_of(t);
-        self.actions.noise(p, NoiseKind::BodyDrop, h);
+        let z = self.foot3(t).2;
+        self.actions.noise(p, z, NoiseKind::BodyDrop, h);
         self.actions.push(ActionEvent::Dropped {
             tick: self.actions.now,
             target: t,
@@ -5663,6 +5689,7 @@ impl Scene {
         let tick = self.actions.now;
         self.actions.push(ActionEvent::MissileLanded { tick, kind: p.kind, pos: self.feet_of(t), hit: Some(t) });
         let thrower = self.feet_of(p.shooter);
+        let thrower_z = self.foot3(p.shooter).2;
         let n = self.actions.npcs.get_mut(&t);
         let soldier = n.as_ref().is_some_and(|n| !n.is_civilian);
         // Apple hit callback 0x4a6450: on a soldier (`type & 0x1f == 0x14`), `FUN_004a5810(1)` (a
@@ -5671,7 +5698,7 @@ impl Scene {
         if p.kind == Missile::Apple {
             if let Some(n) = n.filter(|_| soldier) {
                 n.apple_until = tick + items::APPLE_MARK_TICKS;
-                self.heard(thrower, 0.0, p.shooter, HeardKind::Apple, Some(t));
+                self.heard(thrower, thrower_z, 0.0, p.shooter, HeardKind::Apple, Some(t));
             }
             return;
         }
@@ -5684,7 +5711,7 @@ impl Scene {
         if !armoured && (dodge == 0 || self.actions.roll100() >= dodge) {
             self.on_hit(t, Some(p.shooter), STONE_HIT);
         } else if soldier {
-            self.heard(thrower, 0.0, p.shooter, HeardKind::Apple, Some(t));
+            self.heard(thrower, thrower_z, 0.0, p.shooter, HeardKind::Apple, Some(t));
         }
     }
 
@@ -5726,7 +5753,7 @@ impl Scene {
             // Purse landing `FUN_004b9220`: hearing noise type 9 at the landing point, then 5-coin
             // pieces scattered around it (`FUN_004a7e90`) [bin].
             Missile::Purse => {
-                self.heard(pos, PURSE_RADIUS, p.shooter, HeardKind::Purse, None);
+                self.heard(pos, at.2, PURSE_RADIUS, p.shooter, HeardKind::Purse, None);
                 self.purse_landed(p, at);
             }
             Missile::Nest => self.nest_landed(p, at),
@@ -6269,19 +6296,21 @@ impl Actions {
                 w.u64(f.steps);
             });
         });
-        w.vec(&self.stimuli.noises, |w, &(pos, rad, src, ty)| {
-            w.f32_pair(pos);
-            w.f32(rad);
-            w.usize(src);
-            w.u8(ty);
+        w.vec(&self.stimuli.noises, |w, n| {
+            w.f32_pair(n.pos);
+            w.f32(n.z);
+            w.f32(n.radius);
+            w.usize(n.source);
+            w.u8(n.game_type);
         });
         w.vec(&self.stimuli.hits, |w, &(v, s)| {
             w.usize(v);
             w.opt(s.as_ref(), |w, &x| w.usize(x));
         });
-        // Item stimuli (save version 5).
+        // Item stimuli (save version 5; height z added in v30).
         w.vec(&self.stimuli.heard, |w, h| {
             w.f32_pair(h.pos);
+            w.f32(h.z);
             w.f32(h.radius);
             w.usize(h.source);
             w.u8(match h.kind {
@@ -6555,11 +6584,20 @@ impl Actions {
             })
         })?;
         self.stimuli = Stimuli {
-            noises: r.vec(|r| Ok((r.f32_pair()?, r.f32()?, r.usize()?, r.u8()?)))?,
+            noises: r.vec(|r| {
+                Ok(Noise {
+                    pos: r.f32_pair()?,
+                    z: r.f32()?,
+                    radius: r.f32()?,
+                    source: r.usize()?,
+                    game_type: r.u8()?,
+                })
+            })?,
             hits: r.vec(|r| Ok((r.usize()?, r.opt(|r| r.usize())?)))?,
             heard: r.vec(|r| {
                 Ok(Heard {
                     pos: r.f32_pair()?,
+                    z: r.f32()?,
                     radius: r.f32()?,
                     source: r.usize()?,
                     kind: match r.u8()? {

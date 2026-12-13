@@ -2655,7 +2655,12 @@ fn run_game(args: &Args, gd: &Gd, bank: &SpriteBank) -> Result<()> {
                                 flow.team_scroll_by(if h == TeamHit::ScrollUp { -1 } else { 1 });
                             }
                         }
-                        Some(TeamHit::Back) => flow.team_back(),
+                        Some(TeamHit::Back) => {
+                            flow.team_back();
+                            if let Some(rt) = session.as_mut().and_then(|s| s.script.as_mut()) {
+                                flow.relink_hq(rt);
+                            }
+                        }
                         Some(TeamHit::AutoJobs) => flow.toggle_auto_jobs(),
                         Some(TeamHit::Send) => {
                             // Recruits / experiences / gang changes made in the camp go back to the

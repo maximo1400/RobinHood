@@ -151,11 +151,17 @@ Seeing a human, `FUN_00489680` **[C]**:
 
 ## Hearing
 
-- Noise registry `FUN_0048cca0` posts `EVENT-HEAR` to civilians and enemy soldiers **[C]**.
+- Noise registry `FUN_0048cca0(type, pos2d, float z, source)` stores map `(x, y)` at `noise+0x00/+0x04`
+  and `u16` height `ftol(z)` at `noise+0x16` (each emitter passes `[actor+0x50]+0x18`; `MakeNoise`
+  calls `FUN_0048ce80` → `FUN_00414360` to lift `(x, y, area, layer)` onto its obstacle and take `z`),
+  and posts `EVENT-HEAR` to civilians and enemy soldiers **[C]**.
   Radius by noise type (`FUN_0048cc20`): 0:300, 1/7:70, 2:50, 4/0xc:500, 5/6/8/9:200, 10/0xb:400,
   0xe:0.
-- Hear test `FUN_0048cec0`: strength = radius − distance − deafness (`FUN_0048a830`: temporary
-  deafness decaying, plus ambient LOUD sources). Heard if > 0 **[C]**. Engine: deafness 0.
+- Hear test `FUN_0048cec0` (`0x48ceec..0x48cf2f`): builds the noise's 3D point `(x, y + z, z)` and
+  compares against the listener's 3D feet `[listener+0x50]+0x10`; strength = radius − 3D distance
+  (y × 1.7434468) − deafness (`FUN_0048a830`: temporary deafness decaying, plus ambient LOUD sources).
+  Heard if > 0 **[C]**. Engine: `actions::Noise::z` / `Heard::z` (mission save v30), `Scene::height_at`
+  for `MakeNoise`, `perception::noise_point3` + `perception::hear`; deafness 0.
   WP-8 **[bin + data]**: the LOUD part is `max` over active sources of `FUN_005b3c40` = source
   `+0x16` − distance to its point / polyline (`0x5b3c20`; global sources return `+0x16` unreduced).
   `+0x16` (`PositionalArea::volume_extra[1]`) is 0 in all 115 shipped positional sources, so the
@@ -952,8 +958,12 @@ Substate handlers are in `FUN_00424d50`, whose case label is the substate − 4;
   officer who has not seen his man for 100 ticks calls the group (0x43), or searches himself.
 - **[eng]**: fixed bark times; sight of a man tested each tick without the "new in view" edge. Not modelled: a
   man sent to a body (`0x443af0(2)`, case 0x69), group members returning to the officer after a group search.
-- Noises carry no height: the point is compared at the listener's own height, so a guard on a wall judges a
-  noise on his own level as further away than it is **[eng]**.
+- ~~Noises carry no height~~: fixed — every noise (`actions::Noise::z`, `Heard::z`, script `MakeNoise`
+  via `Scene::height_at`, save v30) now carries its source height `z` and `perception::hear` compares
+  against `perception::noise_point3(pos, z) = [pos.0, pos.1 + z, z]`, matching `FUN_0048cca0` /
+  `FUN_0048cec0` (`0x48ceec..0x48cf2f`) **[bin]**. Tests:
+  `ai::perception::tests::wall_guard_hears_same_level_noise_and_measures_vertical_drop`,
+  `ai::tests::guard_on_wall_hears_same_level_noise_with_its_height`.
 
 ### Searching a house (`ai::house`) **[bin]**
 

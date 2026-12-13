@@ -695,7 +695,7 @@ impl Scene {
                     let pos = (end.at.0, end.at.1 - end.at.2);
                     self.actions.push(ActionEvent::Splash { tick, pos });
                     // Noise type 0, heard within 300 (`FUN_0048cca0(0, …)`); no soldier reacts to it [bin].
-                    self.actions.noise_typed(pos, NoiseKind::ArrowImpact, 300.0, noise_type::PROJECTILE_IMPACT, p.shooter);
+                    self.actions.noise_typed(pos, end.at.2, NoiseKind::ArrowImpact, 300.0, noise_type::PROJECTILE_IMPACT, p.shooter);
                 }
                 return Landing::Gone;
             }
@@ -736,7 +736,7 @@ impl Scene {
             // Turned aside (`FUN_004a6b80`): the arrow drops by the victim. Its short tumble is not
             // drawn [eng].
             let z = self.foot3(v);
-            self.land_arrow(i, tick, (z.0 + 6.0, z.1 + 3.0, z.2), at);
+            self.land_arrow(i, tick, (z.0 + 6.0, z.1 + 3.0, z.2), at, z.2);
             return false;
         }
         if tick > p.start
@@ -744,9 +744,10 @@ impl Scene {
         {
             let at = self.target_aim(t);
             let pos = self.feet_of(t);
+            let tz = self.foot3(t).2;
             self.actions.push(ActionEvent::ArrowLanded { tick, pos, hit: Some(t) });
             self.actions.target_arrow_hits.push((t, p.shooter));
-            self.land_arrow(i, tick, at, pos);
+            self.land_arrow(i, tick, at, pos, tz);
             return false;
         }
         if tick >= p.start + p.ticks {
@@ -758,19 +759,20 @@ impl Scene {
                 return true;
             }
             let pos = self.floor_under(p.to);
+            let z = (p.to.1 - pos.1).max(0.0);
             self.actions.push(ActionEvent::ArrowLanded { tick, pos, hit: None });
-            self.land_arrow(i, tick, p.to, pos);
+            self.land_arrow(i, tick, p.to, pos, z);
             return false;
         }
         self.place_arrow(&p, tick);
         false
     }
 
-    fn land_arrow(&mut self, i: usize, tick: u64, to: P3, noise: (f32, f32)) {
+    fn land_arrow(&mut self, i: usize, tick: u64, to: P3, noise: (f32, f32), noise_z: f32) {
         let q = &mut self.actions.projectiles[i];
         (q.to, q.landed) = (to, Some(tick));
         let q = *q;
-        self.actions.noise(noise, NoiseKind::ArrowImpact, q.shooter);
+        self.actions.noise(noise, noise_z, NoiseKind::ArrowImpact, q.shooter);
         self.place_arrow(&q, tick);
     }
 
