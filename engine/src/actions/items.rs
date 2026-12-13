@@ -445,7 +445,22 @@ impl Scene {
     /// empty and removed **[inf]**) [bin].
     pub(super) fn purse_landed(&mut self, p: &Projectile, at: (f32, f32, f32)) {
         let spot = (at.0, at.1 - at.2);
-        let area = self.nav.as_ref().and_then(|n| n.locate(spot, None));
+        let lift_in = |s: &Scene, a: usize, pt: (f32, f32)| -> (f32, f32, f32) {
+            match s.ai.area_prism.get(&a).and_then(|&k| s.ai.prisms.get(k)) {
+                Some(pr) => {
+                    let q = pr.lift(pt);
+                    (q[0], q[1], q[2])
+                }
+                None => (pt.0, pt.1, 0.0),
+            }
+        };
+        let area = self.nav.as_ref().and_then(|n| {
+            n.areas_at(spot).into_iter().min_by(|&a, &b| {
+                (lift_in(self, a, spot).2 - at.2)
+                    .abs()
+                    .total_cmp(&(lift_in(self, b, spot).2 - at.2).abs())
+            })
+        });
         for _ in 0..COINS_PER_PURSE {
             let mut to = spot;
             for _ in 0..7 {
@@ -463,7 +478,10 @@ impl Scene {
                     break;
                 }
             }
-            let to = self.ground_point(to);
+            let to = match area {
+                Some(a) => lift_in(self, a, to),
+                None => (to.0, to.1 + at.2, at.2),
+            };
             let path = self.missile_path(Missile::Coin, (at.0, at.1, at.2 + 1.0), to, (0.0, 0.0));
             self.launch_flight(p.shooter, Missile::Coin, usize::MAX, path);
         }

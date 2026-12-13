@@ -4225,7 +4225,7 @@ impl Scene {
     }
 
     /// NPC `i` is falling or getting up after [`Self::knock_flat`].
-    fn npc_floored(&self, i: usize) -> bool {
+    pub(crate) fn npc_floored(&self, i: usize) -> bool {
         self.actions.npcs.get(&i).is_some_and(|n| n.recover_at.is_some())
             && (sword::is_fall_ko_anim(self.sprites[i].anim)
                 || sword::is_get_up_anim(self.sprites[i].anim))

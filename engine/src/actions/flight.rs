@@ -212,7 +212,9 @@ impl Scene {
     /// Ground point of character `i`'s feet, on its own walk area's obstacle.
     pub(super) fn foot3(&self, i: usize) -> P3 {
         let p = self.feet_of(i);
-        let area = self.sprites.get(i).and_then(|s| s.motion.as_deref()).and_then(|m| m.area);
+        let area = self.sprites.get(i).and_then(|s| s.motion.as_deref()).and_then(|m| {
+            m.area.or_else(|| (m.layer > 0).then(|| self.nav.as_ref()?.locate(p, Some(m.layer))).flatten())
+        });
         match area.and_then(|a| self.ai.area_prism.get(&a)).and_then(|&k| self.ai.prisms.get(k)) {
             Some(prism) => {
                 let q = prism.lift(p);
@@ -544,14 +546,19 @@ impl Scene {
         let (f, from, ..) = self.throw_path(h, Missile::Purse, usize::MAX, at);
         let end = self.flight_end(&f, from);
         let p = (end.at.0, end.at.1 - end.at.2);
-        let ground = end.obstacle.is_none();
-        if let Some(o) = end.obstacle.and_then(|k| self.ai.prisms.get(k))
-            && o.flags & WOAW_HAS_AREA == 0
-        {
+        if self.landing_material(&end) != 0 {
             return false;
         }
-        self.landing_material(&end) == 0
-            && self.nav.as_ref().is_none_or(|n| n.areas_at(p).iter().any(|&a| !ground || n.areas[a].layer == 0))
+        match (end.face, end.obstacle) {
+            (Face::Ground, None) => self.nav.as_ref().is_none_or(|n| n.areas_at(p).iter().any(|&a| n.areas[a].layer == 0)),
+            (Face::Top(_), Some(k)) => {
+                self.ai.prisms.get(k).is_some_and(|o| o.flags & WOAW_HAS_AREA != 0)
+                    && self.nav.as_ref().is_none_or(|n| {
+                        n.areas_at(p).iter().any(|&a| self.ai.area_prism.get(&a) == Some(&k))
+                    })
+            }
+            _ => false,
+        }
     }
 
     /// Screen point of the ground (or the roof) under `p`.

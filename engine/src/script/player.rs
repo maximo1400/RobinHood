@@ -122,8 +122,8 @@ impl Player {
     fn set_anim(host: &mut EngineHost, e: usize, id: i32, mode: AnimMode) {
         let tick = host.tick;
         if let (Some(en), Ok(id)) = (host.world.entities.get_mut(e), u16::try_from(id)) {
-            // Out cold: the body keeps lying whatever the sequence wanted played.
-            if en.ko {
+            // Out cold, dead or tied: the body keeps lying whatever the sequence wanted played.
+            if en.ko || en.dead || en.tied {
                 return;
             }
             en.anim = Some(AnimState { id, start: tick, mode });
@@ -144,6 +144,9 @@ impl Player {
     fn start_move(host: &mut EngineHost, actor: u32, loc: (f32, f32), style: i32, arrival: Arrival, near: f32) -> Option<Wait> {
         let e = Self::ent(host, actor)?;
         let en = &mut host.world.entities[e];
+        if en.ko || en.dead || en.tied {
+            return None;
+        }
         let mut m = Movement::new(loc, style, arrival);
         m.near = near;
         en.moving = Some(m);

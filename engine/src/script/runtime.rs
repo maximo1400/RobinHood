@@ -997,7 +997,12 @@ impl ScriptRuntime {
                         }
                         e.ko = true;
                     }
-                    crate::actions::NpcState::Active => {}
+                    crate::actions::NpcState::Active => {
+                        e.ko = false;
+                        if e.scripted && (scene.npc_floored(s) || n.netted.is_some()) {
+                            felled.push(ei);
+                        }
+                    }
                 }
                 if n.tied {
                     e.tied = true;
@@ -1016,7 +1021,10 @@ impl ScriptRuntime {
                     Some(crate::actions::NpcState::KnockedOut { .. }) => {
                         e.ko = true;
                     }
-                    _ => {}
+                    Some(crate::actions::NpcState::Active) => {
+                        e.ko = false;
+                    }
+                    None => {}
                 }
                 // Keep PC arrow count synced to script property 0 (`0x571ff4`).
                 e.properties.insert(0, h.arrows() as i32);

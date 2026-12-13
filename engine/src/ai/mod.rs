@@ -1625,11 +1625,23 @@ impl Ai {
             let Some(src) = source.filter(|_| hit_ok) else { continue };
             let n = &self.npcs[i];
             if n.role == Role::Guard
-                && (n.locks & LockOwner::Script as u8 == 0)
                 && !matches!(n.sub, sub::WASP_IN_ARMOUR | sub::UNDER_NET)
                 && !scene.npc_disabled(victim)
                 && scene.actions.heroes.contains_key(&src)
             {
+                if n.locks & LockOwner::Script as u8 != 0 {
+                    match self.script_watch.get(&victim) {
+                        None | Some(ScriptWatch::Drop) => {}
+                        Some(ScriptWatch::Queue) => {
+                            self.queued_views.insert(victim, src);
+                        }
+                        Some(ScriptWatch::React) => {
+                            self.script_breaks.push(victim);
+                            self.queued_views.insert(victim, src);
+                        }
+                    }
+                    continue;
+                }
                 if n.main != ATTACKING {
                     self.engage(scene, i, src, tick);
                 } else if n.target != Some(src) {
@@ -2537,7 +2549,7 @@ impl Ai {
             let pref = scene.actions.heroes.contains_key(&h).then(|| scene.sprites[h].motion.as_deref().map(|m| m.dir)).flatten();
             let n = &mut self.npcs[i];
             (n.target, n.contact) = (None, false);
-            if at_last {
+            if at_last || scene.sprites[h].hidden {
                 self.start_lost_enemy_search(scene, i, at, pref, tick);
             } else {
                 self.set(i, SEEKING, sub::SEEKPOINT, u64::MAX);
@@ -3463,7 +3475,8 @@ impl Ai {
             let (home, dir) = n.home;
             n.sub = sub::GOTOROUTE;
             n.posted = true;
-            if dist(self.pos(scene, i), home) > 4.0 && self.go(scene, i, home, false) {
+            let inside = scene.sprites[si].motion.as_deref().is_some_and(|m| m.climb.inside);
+            if (inside || dist(self.pos(scene, i), home) > 4.0) && self.go(scene, i, home, false) {
                 return;
             }
             self.halt(scene, i);

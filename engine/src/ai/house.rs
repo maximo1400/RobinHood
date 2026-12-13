@@ -54,7 +54,12 @@ impl Ai {
                     && nav.is_link_open(*li, user)
             })
             .filter(|(_, l)| {
-                let d = crate::anim::dir_from_vector(l.a.pos.0 - at.0, l.a.pos.1 - at.1);
+                let (dx, dy) = match l.door {
+                    Some(door) if gap(door, at) <= gap(door, l.a.pos) + 2.0 => (door.0 - l.a.pos.0, door.1 - l.a.pos.1),
+                    _ if gap(l.a.pos, at) <= 1.0 => (l.b.pos.0 - l.a.pos.0, l.b.pos.1 - l.a.pos.1),
+                    _ => (l.a.pos.0 - at.0, l.a.pos.1 - at.1),
+                };
+                let d = crate::anim::dir_from_vector(dx, dy);
                 matches!((d + 16 - (pref & 15)) % 16, 0 | 1 | 15)
             })
             .map(|(_, l)| (gap(l.a.pos, at), l))

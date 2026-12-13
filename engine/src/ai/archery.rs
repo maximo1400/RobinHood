@@ -263,7 +263,9 @@ impl Ai {
         let si = self.npcs[i].sprite;
         let p = scene.world.bushes.archery[post.path].points[post.point];
         let to = (f32::from(p.x), f32::from(p.y));
-        if dist(self.pos(scene, i), to) > ARRIVED && !self.go_to(scene, i, to, Some(p.u), true) {
+        let layer = scene.sprites[si].motion.as_deref().map_or(0, |m| m.layer);
+        let here = layer == p.u && dist(self.pos(scene, i), to) <= ARRIVED;
+        if !here && (!self.go_to(scene, i, to, Some(p.u), true) || !self.moving(scene, i)) {
             self.archery.posts.remove(&si);
             self.archery.barred.insert(si);
             return false;
@@ -280,7 +282,8 @@ impl Ai {
         let Some(post) = self.archery.posts.get(&si).copied() else { return false };
         let Some(points) = scene.world.bushes.archery.get(post.path).map(|p| p.points.clone()) else { return false };
         let here = points[post.point];
-        if dist(self.pos(scene, i), (f32::from(here.x), f32::from(here.y))) > ARRIVED {
+        let layer = scene.sprites[si].motion.as_deref().map_or(0, |m| m.layer);
+        if layer != here.u || dist(self.pos(scene, i), (f32::from(here.x), f32::from(here.y))) > ARRIVED {
             self.archery.posts.remove(&si);
             self.archery.barred.insert(si);
             return false;
@@ -421,6 +424,9 @@ impl Ai {
                 let left = self.archery.quiver.entry(si).or_insert(QUIVER);
                 *left = left.saturating_sub(1);
             }
+        } else {
+            let n = &mut self.npcs[i];
+            (n.sub, n.next_act) = (sub::BOW_OBSERVING, tick + OBSERVE_TICKS);
         }
         true
     }
@@ -452,12 +458,26 @@ impl Ai {
 
     /// Decision 0x14: run for arrows, else flee [bin].
     fn out_of_arrows(&mut self, scene: &mut Scene, i: usize, tick: u64) {
-        self.archery.posts.remove(&self.npcs[i].sprite);
+        let si = self.npcs[i].sprite;
+        self.archery.posts.remove(&si);
         self.set(i, FLEEING, sub::RUN_FOR_ARROWS, u64::MAX);
-        let way = self.arrow_reserve(scene, i);
-        if !way.is_some_and(|(p, layer)| self.go_to(scene, i, p, Some(layer), true)) {
-            self.flee(scene, i, tick);
+        let layer = scene.sprites[si].motion.as_deref().map_or(0, |m| m.layer);
+        if let Some((p, rl)) = self.arrow_reserve(scene, i) {
+            if rl == layer && dist(self.pos(scene, i), p) <= ARRIVED {
+                self.refill_quiver(scene, i, tick);
+                return;
+            }
+            if self.go_to(scene, i, p, Some(rl), true) && self.moving(scene, i) {
+                return;
+            }
         }
+        self.flee(scene, i, tick);
+    }
+
+    fn refill_quiver(&mut self, scene: &mut Scene, i: usize, tick: u64) {
+        self.archery.quiver.insert(self.npcs[i].sprite, QUIVER);
+        let at = self.npcs[i].last_seen;
+        self.start_seek_search_with_flags(scene, i, at, super::BODY_SEARCH_RADIUS, super::SEEK_FLAG_LOOK_DIRECTED, tick);
     }
 
     /// `(6, 0xdf)` REACHPOINT: the quiver is full again; he searches around the enemy's last place
@@ -466,14 +486,13 @@ impl Ai {
         if !arrived {
             return;
         }
-        let near = self.arrow_reserve(scene, i).is_some_and(|(p, _)| dist(self.pos(scene, i), p) <= ARRIVED);
+        let layer = scene.sprites[self.npcs[i].sprite].motion.as_deref().map_or(0, |m| m.layer);
+        let near = self.arrow_reserve(scene, i).is_some_and(|(p, rl)| rl == layer && dist(self.pos(scene, i), p) <= ARRIVED);
         if !near {
-            self.out_of_arrows(scene, i, tick); // pushed off his way
+            self.out_of_arrows(scene, i, tick); // pushed off his way, or reserve unreachable -> flee
             return;
         }
-        self.archery.quiver.insert(self.npcs[i].sprite, QUIVER);
-        let at = self.npcs[i].last_seen;
-        self.start_seek_search_with_flags(scene, i, at, super::BODY_SEARCH_RADIUS, super::SEEK_FLAG_LOOK_DIRECTED, tick);
+        self.refill_quiver(scene, i, tick);
     }
 
     /// Per step: forget the path places of archers who left the fight.
