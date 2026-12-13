@@ -518,12 +518,9 @@ impl Menu {
             .or_else(|| self.profiles.first())
     }
 
-    /// Whether the menu is currently capturing text or key-binding input (suppressing global hotkeys).
+    /// Modal prompts and key binding capture suppress global hotkeys.
     pub fn is_capturing_input(&self) -> bool {
-        matches!(
-            self.profile_modal,
-            Some(ProfileModal::New { .. } | ProfileModal::Rename { .. })
-        ) || self.shortcuts_listening.is_some()
+        self.confirm.is_some() || self.profile_modal.is_some() || self.shortcuts_listening.is_some()
     }
 
     /// Advance time-driven menu animations (currently the `50 px/s` Credits scroll, `0x52fcf7`).
@@ -622,7 +619,15 @@ impl Menu {
     ) -> Option<UiAction> {
         match event {
             Event::Window { win_event: sdl3::event::WindowEvent::Resized(w, h), .. } => {
-                self.last_view = ((*w).max(1), (*h).max(1));
+                let view = ((*w).max(1) as u32, (*h).max(1) as u32);
+                let scale = self.settings.ui_scale.factor(view);
+                self.set_view_size((view.0 as f32 / scale).round() as u32, (view.1 as f32 / scale).round() as u32);
+                None
+            }
+            Event::Window { win_event: sdl3::event::WindowEvent::FocusLost, .. } => {
+                self.pressed_btn = None;
+                self.dragging_slider = None;
+                self.hover = None;
                 None
             }
             Event::TextInput { text, .. } => {
@@ -3609,6 +3614,24 @@ mod tests {
     }
 
     #[test]
+    fn menu_window_events_keep_logical_size_and_cancel_presses() {
+        let Some(gd) = test_game_data() else { return };
+        let sys = TextSystem::load(&gd).unwrap();
+        let mut menu = Menu::new(&gd, &sys).unwrap();
+        menu.open(MenuScreen::Options);
+        menu.settings.ui_scale = UiScale::X2;
+        let window = |win_event| Event::Window { timestamp: 0, window_id: 0, win_event };
+        menu.handle_event(&window(sdl3::event::WindowEvent::Resized(1920, 1200)), &sys, None);
+        assert_eq!(menu.last_view, (960, 600));
+        menu.dragging_slider = Some(menu.layout(&sys).sliders[0].id);
+        menu.pressed_btn = Some(0);
+        menu.handle_event(&window(sdl3::event::WindowEvent::FocusLost), &sys, None);
+        assert!(menu.dragging_slider.is_none() && menu.pressed_btn.is_none());
+        menu.profile_modal = Some(ProfileModal::Delete { id: 1 });
+        assert!(menu.is_capturing_input());
+    }
+
+    #[test]
     fn save_overwrite_and_delete_confirmation_flow() {
         let Some(gd) = test_game_data() else { return };
         let sys = TextSystem::load(&gd).unwrap();
@@ -3637,6 +3660,7 @@ mod tests {
         menu.selected_slot = 1;
         assert_eq!(menu.trigger_button(BtnAction::ConfirmSlotAction, None), None);
         assert!(menu.pending_confirm());
+        assert!(menu.is_capturing_input());
         assert_eq!(menu_text(&sys, 33).trim(), "Are you sure to want to overwrite this saved game ?");
         assert_eq!(menu_text(&sys, 32).trim(), "Are you sure to want to delete this saved game ?");
 
@@ -3648,6 +3672,7 @@ mod tests {
         // Confirming overwrite with Return/Yes emits SaveSlot(Manual(1)).
         assert_eq!(menu.trigger_button(BtnAction::ConfirmSlotAction, None), None);
         assert!(menu.pending_confirm());
+        assert!(menu.is_capturing_input());
         assert_eq!(menu.handle_key(Keycode::Return, None), Some(UiAction::SaveSlot(SaveSlot::Manual(1))));
         assert!(!menu.pending_confirm());
 
@@ -3660,6 +3685,7 @@ mod tests {
         menu.selected_slot = 1;
         assert_eq!(menu.trigger_button(BtnAction::DeleteSelectedSlot, None), None);
         assert!(menu.pending_confirm());
+        assert!(menu.is_capturing_input());
         assert_eq!(menu.handle_key(Keycode::N, None), None);
         assert!(!menu.pending_confirm());
     }
