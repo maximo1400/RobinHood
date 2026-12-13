@@ -209,19 +209,30 @@ fn prism_hit(p: &Prism, a: P3, b: P3) -> Option<(f32, Face)> {
 }
 
 impl Scene {
+    // The area-to-prism map is inferred from spawn points. A ground area can
+    // extend well beyond the platform one of its occupants started on. Don't
+    // extrapolate that platform's plane over the rest of the map.
+    fn flight_ground(&self, p: (f32, f32), area: Option<usize>) -> P3 {
+        if let Some(a) = area
+            && let Some(prism) = self.ai.area_prism.get(&a).and_then(|&k| self.ai.prisms.get(k))
+        {
+            let q = prism.lift(p);
+            if self.nav.as_ref().is_none_or(|nav| nav.areas[a].layer != 0)
+                || crate::ai::perception::point_in_poly((q[0], q[1]), &prism.ground)
+            {
+                return (q[0], q[1], q[2]);
+            }
+        }
+        (p.0, p.1, 0.0)
+    }
+
     /// Ground point of character `i`'s feet, on its own walk area's obstacle.
     pub(super) fn foot3(&self, i: usize) -> P3 {
         let p = self.feet_of(i);
         let area = self.sprites.get(i).and_then(|s| s.motion.as_deref()).and_then(|m| {
             m.area.or_else(|| (m.layer > 0).then(|| self.nav.as_ref()?.locate(p, Some(m.layer))).flatten())
         });
-        match area.and_then(|a| self.ai.area_prism.get(&a)).and_then(|&k| self.ai.prisms.get(k)) {
-            Some(prism) => {
-                let q = prism.lift(p);
-                (q[0], q[1], q[2])
-            }
-            None => (p.0, p.1, 0.0),
-        }
+        self.flight_ground(p, area)
     }
 
     /// Height over the feet picked by posture from `[lying, crouched, standing, rider, on hands]`.
@@ -402,13 +413,7 @@ impl Scene {
     /// World point of map point `at` on the walk area there (the ground when there is none).
     pub(super) fn ground_point(&self, at: (f32, f32)) -> P3 {
         let area = self.nav.as_ref().and_then(|nv| nv.locate(at, None));
-        match area.and_then(|a| self.ai.area_prism.get(&a)).and_then(|&k| self.ai.prisms.get(k)) {
-            Some(p) => {
-                let q = p.lift(at);
-                (q[0], q[1], q[2])
-            }
-            None => (at.0, at.1, 0.0),
-        }
+        self.flight_ground(at, area)
     }
 
     /// Where a throw of `kind` leaves hero `i` facing `dir` (`FUN_00479430`) [bin]: the throw

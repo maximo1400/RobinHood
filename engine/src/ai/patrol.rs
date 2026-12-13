@@ -161,10 +161,23 @@ impl Ai {
         !s.hidden && !s.motion.as_deref().is_some_and(|m| m.climb.inside)
     }
 
+    /// Chief `c` is outdoors, on his feet, and not trapped under a net or stung by wasps.
+    pub(super) fn chief_able(&self, scene: &Scene, c: usize) -> bool {
+        let n = &self.npcs[c];
+        !scene.npc_disabled(n.sprite)
+            && self.outdoors(scene, c)
+            && !matches!(n.sub, sub::WASP_IN_ARMOUR | sub::UNDER_NET)
+    }
+
     /// `FUN_0048a130` [bin]: `j` within `i`'s sight range with a free line of sight, whatever the
     /// direction he looks in (no cone).
     pub(super) fn patrol_sees(&self, scene: &Scene, i: usize, j: usize) -> bool {
-        if i == j || !self.outdoors(scene, i) || !self.outdoors(scene, j) {
+        if i == j
+            || !self.outdoors(scene, i)
+            || !self.outdoors(scene, j)
+            || scene.npc_disabled(self.npcs[i].sprite)
+            || matches!(self.npcs[i].sub, sub::WASP_IN_ARMOUR | sub::UNDER_NET)
+        {
             return false;
         }
         let v = self.view(scene, i);
@@ -175,7 +188,11 @@ impl Ai {
             return false;
         }
         let patched = self.prisms.len() == scene.level.obstacles.len();
-        let carts: Vec<Prism> = scene.world.carts.sight_obstacles().iter().map(Prism::new).collect();
+        let carts: Vec<Prism> = if scene.world.carts.carts.is_empty() {
+            Vec::new()
+        } else {
+            scene.world.carts.sight_obstacles().iter().map(Prism::new).collect()
+        };
         perception::line_of_sight_if(&self.prisms, |k| !patched || scene.world.patches.is_obstacle_enabled(k), &carts, v.eye, t)
     }
 
@@ -195,7 +212,10 @@ impl Ai {
                 return true;
             }
             let n = &self.npcs[k];
-            if scene.npc_disabled(n.sprite) || !(n.main == WONDERING || (n.main == DEFAULT && n.sub != RUNNING)) {
+            if scene.npc_disabled(n.sprite)
+                || matches!(n.sub, sub::WASP_IN_ARMOUR | sub::UNDER_NET)
+                || !(n.main == WONDERING || (n.main == DEFAULT && n.sub != RUNNING))
+            {
                 return false;
             }
             match self.patrol_chief(k).filter(|&c| self.npcs[c].role != Role::Civilian && self.patrol_sees(scene, k, c)) {
@@ -203,17 +223,21 @@ impl Ai {
                 None => break,
             }
         }
-        self.patrols.last_event.insert(k, ev);
         let men = self.patrol_men(k).to_vec();
         if men.is_empty() {
+            // `i` handles `ev` alone; do not poison a chief `k != i` who never reacted.
+            self.patrols.last_event.insert(i, ev);
             return false;
         }
+        self.patrols.last_event.insert(k, ev);
+        let prev = self.active_relay.replace(k);
         self.deliver(scene, k, ev, tick);
         for j in men {
             if self.npcs[j].role != Role::Civilian && self.patrol_sees(scene, k, j) {
                 self.deliver(scene, j, ev, tick);
             }
         }
+        self.active_relay = prev;
         true
     }
 
@@ -224,7 +248,7 @@ impl Ai {
         if scene.npc_disabled(si) || !self.outdoors(scene, j) || !self.allow(j, ev.source(), ev.id()) {
             return;
         }
-        if self.npcs[j].locked {
+        if self.npcs[j].locks & LockOwner::Script as u8 != 0 {
             self.queue_event(si, ev, true);
         } else {
             self.handle_event(scene, j, ev, true, tick);
@@ -272,7 +296,7 @@ impl Ai {
                 let d = (p[0] - cp[0]).powi(2) + ((p[1] - cp[1]) * Y_STRETCH).powi(2) + (p[2] - cp[2]).powi(2);
                 let at = near.iter().position(|x| d <= x.0).unwrap_or(near.len());
                 near.insert(at, (d, j));
-            } else if self.outdoors(scene, j) {
+            } else if !matches!(scene.npc_state(si), Some(crate::actions::NpcState::Dead)) {
                 absent.push(j);
             }
         }
@@ -341,7 +365,7 @@ impl Ai {
         self.regroup(scene, i);
         let joins = self
             .patrol_chief(i)
-            .is_some_and(|c| !scene.npc_disabled(self.npcs[c].sprite) && self.patrol_sees(scene, i, c));
+            .is_some_and(|c| self.chief_able(scene, c) && self.patrol_sees(scene, i, c));
         if joins {
             self.go_to_chief(scene, i);
         }
@@ -423,36 +447,42 @@ impl Ai {
     pub(super) fn patrol_tick(&mut self, scene: &mut Scene, i: usize, tick: u64) {
         let Some(g) = self.patrols.groups.get(&i) else { return };
         let n = &self.npcs[i];
-        if g.stopped || (g.men.is_empty() && g.absent.is_empty()) || n.path.is_none() || n.main != DEFAULT || n.sub == RETURN_TO_PATROL {
+        if (g.men.is_empty() && g.absent.is_empty()) || n.main != DEFAULT || n.sub == RETURN_TO_PATROL {
             return;
         }
         let Some(m) = scene.sprites[n.sprite].motion.as_deref() else { return };
-        if scene.sprites[n.sprite].hidden || m.climb.inside || m.climb.transit.is_some() || m.climb.shaft.is_some() {
+        if scene.sprites[n.sprite].hidden || m.climb.inside {
             return;
         }
-        let here = TrailPoint { pos: m.pos, area: m.area, layer: m.layer, dir: m.dir, dist: 0.0 };
-        let g = self.patrols.groups.get_mut(&i).unwrap();
-        match g.trail.back() {
-            Some(last) if last.pos == here.pos => {}
-            last => {
-                let dist = last.map_or(0.0, |l| l.dist + dist(l.pos, here.pos));
-                g.trail.push_back(TrailPoint { dist, ..here });
+        let walking = !g.men.is_empty() && !g.stopped && n.path.is_some() && m.climb.transit.is_none() && m.climb.shaft.is_none();
+        if walking {
+            let here = TrailPoint { pos: m.pos, area: m.area, layer: m.layer, dir: m.dir, dist: 0.0 };
+            let g = self.patrols.groups.get_mut(&i).unwrap();
+            match g.trail.back() {
+                Some(last) if last.pos == here.pos => {}
+                last => {
+                    let dist = last.map_or(0.0, |l| l.dist + dist(l.pos, here.pos));
+                    g.trail.push_back(TrailPoint { dist, ..here });
+                }
             }
         }
         if !tick.is_multiple_of(ORDER_TICKS) {
             return;
         }
-        let half = scene.nav.as_ref().map_or((0.0, 0.0), |n| n.half);
-        let places = places(&mut g.trail, g.men.len(), |t, to| {
-            let area = t.area.and_then(|a| scene.nav.as_ref().and_then(|n| n.areas.get(a)));
-            area.is_some_and(|a| a.segment_free(t.pos, to, (half.0 + PLACE_REACH, half.1 + PLACE_REACH)))
-        });
-        let men = g.men.clone();
-        for (j, (at, layer, dir)) in men.into_iter().zip(places) {
-            let p = self.pos(scene, j);
-            if (p.0 - at.0).hypot(p.1 - at.1) > PLACE_REACH {
-                self.patrol_coordinate(scene, i, j, at, layer);
-                self.set_patrol_facing(scene, j, dir);
+        if walking {
+            let half = scene.nav.as_ref().map_or((0.0, 0.0), |n| n.half);
+            let g = self.patrols.groups.get_mut(&i).unwrap();
+            let places = places(&mut g.trail, g.men.len(), |t, to| {
+                let area = t.area.and_then(|a| scene.nav.as_ref().and_then(|n| n.areas.get(a)));
+                area.is_some_and(|a| a.segment_free(t.pos, to, (half.0 + PLACE_REACH, half.1 + PLACE_REACH)))
+            });
+            let men = g.men.clone();
+            for (j, (at, layer, dir)) in men.into_iter().zip(places) {
+                let p = self.pos(scene, j);
+                if (p.0 - at.0).hypot(p.1 - at.1) > PLACE_REACH {
+                    self.patrol_coordinate(scene, i, j, at, layer);
+                    self.set_patrol_facing(scene, j, dir);
+                }
             }
         }
         for j in self.patrols.groups[&i].absent.clone() {
@@ -469,7 +499,7 @@ impl Ai {
     /// `CALL-PATROL-COORDINATE` (0x2d, `FUN_0041be60`) [bin]: walk to the place at
     /// `distance / 30 + 0.3` times the walking speed, above 2 run. A place behind a man near the chief
     /// is waited for. Held men miss the call; the next one comes 8 ticks later [eng].
-    fn patrol_coordinate(&mut self, scene: &mut Scene, c: usize, j: usize, at: Vec2, layer: u16) {
+    pub(super) fn patrol_coordinate(&mut self, scene: &mut Scene, c: usize, j: usize, at: Vec2, layer: u16) {
         let (si, cur) = (self.npcs[j].sprite, self.npcs[j].sub);
         if self.npcs[j].locked || self.npcs[j].main != DEFAULT || scene.npc_disabled(si) || scene.sprites[si].hidden {
             return;
@@ -488,27 +518,35 @@ impl Ai {
         if scene.npc_busy(si) {
             return;
         }
-        if !matches!(cur, ENROUTE | WAITING | RUNNING) {
-            self.halt(scene, j);
-            (self.npcs[j].head, self.npcs[j].fails) = (0.0, 0);
-            self.npcs[j].prog.clear();
-        }
         let (me, cp) = (self.pos(scene, j), self.pos(scene, c));
         let (v, w) = ((at.0 - me.0, at.1 - me.1), (cp.0 - me.0, cp.1 - me.1));
         let d = v.0.hypot(v.1);
         if d <= RANK_STEP && v.0 * w.0 + v.1 * w.1 * Y_STRETCH * Y_STRETCH < 0.0 {
+            if !matches!(cur, ENROUTE | WAITING | RUNNING) {
+                (self.npcs[j].head, self.npcs[j].fails) = (0.0, 0);
+                self.npcs[j].prog.clear();
+            }
             self.halt(scene, j);
             self.face_point(scene, j, cp);
             return;
         }
         let speed = d / 30.0 + 0.3;
         let run = speed > 2.0;
-        self.set(j, DEFAULT, if run { RUNNING } else { ENROUTE }, u64::MAX);
         if !self.go_to(scene, j, at, Some(layer), run) {
-            // EVENT-COULDNT-REACHPOINT in DEFAULT: back to duty (`FUN_0044d0b0`).
-            self.resume(scene, j);
-        } else if !run && let Some(m) = scene.sprites[si].motion.as_deref_mut() {
-            m.speed = speed;
+            // EVENT-COULDNT-REACHPOINT in DEFAULT: leave formation for own duty (`FUN_0044d0b0`),
+            // without interrupting a walk already heading to his post.
+            if matches!(cur, ENROUTE | WAITING | RUNNING | GOTOCHIEF) {
+                self.resume(scene, j);
+            }
+        } else {
+            if !matches!(cur, ENROUTE | WAITING | RUNNING) {
+                (self.npcs[j].head, self.npcs[j].fails) = (0.0, 0);
+                self.npcs[j].prog.clear();
+            }
+            self.set(j, DEFAULT, if run { RUNNING } else { ENROUTE }, u64::MAX);
+            if !run && let Some(m) = scene.sprites[si].motion.as_deref_mut() {
+                m.speed = speed;
+            }
         }
     }
 
@@ -526,7 +564,9 @@ impl Ai {
             }
             WAITING if timed_out => {
                 let calm = self.patrol_chief(i).is_some_and(|c| {
-                    matches!(self.npcs[c].main, DEFAULT | WONDERING) && !scene.npc_disabled(self.npcs[c].sprite)
+                    matches!(self.npcs[c].main, DEFAULT | WONDERING)
+                        && self.chief_able(scene, c)
+                        && self.patrol_men(c).contains(&i)
                 });
                 if calm {
                     self.npcs[i].until = tick + WAIT_TICKS;
@@ -539,12 +579,29 @@ impl Ai {
                     self.resume(scene, i);
                     return true;
                 };
+                if !self.chief_able(scene, c) {
+                    self.go_to_post(scene, i);
+                    return true;
+                }
                 let cp = self.pos(scene, c);
                 let near = dist(self.pos(scene, i), cp) <= CHIEF_REACH;
-                if near || (arrived && self.npcs[i].goal.is_some()) {
+                if near {
                     self.halt(scene, i);
                     self.face_point(scene, i, cp);
                     self.set(i, DEFAULT, WAITING, tick + WAIT_TICKS);
+                } else if arrived && self.npcs[i].goal.is_some() {
+                    if !self.patrol_sees(scene, i, c) {
+                        self.go_to_post(scene, i);
+                    } else if self.npcs[i].goal.is_some_and(|g| dist(g, cp) > 20.0) {
+                        let layer = scene.sprites[self.npcs[c].sprite].motion.as_deref().map(|m| m.layer);
+                        if !self.go_to(scene, i, cp, layer, false) {
+                            self.go_to_post(scene, i);
+                        }
+                    } else {
+                        self.halt(scene, i);
+                        self.face_point(scene, i, cp);
+                        self.set(i, DEFAULT, WAITING, tick + WAIT_TICKS);
+                    }
                 } else if self.npcs[i].goal.is_none() {
                     let layer = scene.sprites[self.npcs[c].sprite].motion.as_deref().map(|m| m.layer);
                     if !self.go_to(scene, i, cp, layer, false) {

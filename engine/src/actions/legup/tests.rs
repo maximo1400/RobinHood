@@ -505,3 +505,33 @@ fn merrymanc_carries_a_body_hanging() {
     assert!(seq[0].contains(&ids::CARRY_PUT_DOWN), "{:?}", seq[0]);
     assert!(seq[1].contains(&179), "{:?}", seq[1]);
 }
+
+#[test]
+fn walk_while_raising_hands_lowers_them_and_reaches_the_goal() {
+    let Some(Setup { mut s, mut t, john, robin, .. }) = setup() else { return };
+    let m = s.sprites[robin].motion.as_deref().unwrap();
+    let (area, goal) = (m.area.unwrap(), m.pos);
+    s.order_legup(john).unwrap();
+    run(&mut s, &mut t, 40, &[john], |s| s.legup_of(john).is_none());
+    s.order_legup(john).unwrap();
+    run(&mut s, &mut t, 2, &[john], |_| false);
+    assert!(s.legup_transitioning(john));
+    assert_eq!(s.order_move_into(&[john], area, goal, false), 1);
+    run(&mut s, &mut t, 150, &[john], |_| false);
+    assert!(s.legup_of(john).is_none());
+    assert!(crate::actions::ground_dist(s.feet_of(john), goal) < 3.0);
+}
+
+#[test]
+fn removing_the_base_mid_mount_releases_both_heroes() {
+    let Some(mut x) = setup() else { return };
+    let (r, b) = (x.robin, x.john);
+    x.s.order_legup_mount(r, b).unwrap();
+    run(&mut x.s, &mut x.t, 100, &[r], |s| s.sprites[r].anim == anims::RIDER_MOUNT);
+    assert_eq!(x.s.sprites[r].anim, anims::RIDER_MOUNT);
+    x.s.sprites[b].hidden = true;
+    x.s.script_absent.insert(b);
+    run(&mut x.s, &mut x.t, 40, &[r], |_| false);
+    assert!(x.s.legup_of(r).is_none() && x.s.legup_of(b).is_none());
+    assert!(!x.s.hero_transitioning(r));
+}

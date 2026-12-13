@@ -553,6 +553,8 @@ pub struct Ai {
     pub phalanx: phalanx::Phalanx,
     /// Patrol groups and their chiefs' last events (`ai::patrol`).
     pub patrols: patrol::Patrols,
+    /// Chief currently relaying an event (`ai::patrol::relay`, transient).
+    active_relay: Option<usize>,
     /// Places of archers on the `NLIP` shooting paths (`ai::archery`).
     pub archery: archery::Archery,
     /// Buildings with an arrow reserve ([`archery::reserves`], static mission data).
@@ -745,6 +747,7 @@ impl Default for Ai {
             stupid_melee: false,
             phalanx: phalanx::Phalanx::default(),
             patrols: patrol::Patrols::default(),
+            active_relay: None,
             archery: archery::Archery::default(),
             reserves: Vec::new(),
             filter: filter::FilterSlot::default(),
@@ -978,7 +981,9 @@ impl Ai {
         for n in &mut self.npcs {
             n.known.retain(|&k| k != sprite);
         }
-        self.patrols.last_event.retain(|_, e| *e != QueuedEvent::Item(sprite)); // another object from now on
+        self.patrols
+            .last_event
+            .retain(|_, e| !matches!(*e, QueuedEvent::Item(s) | QueuedEvent::Body(s) if s == sprite));
     }
 
     /// Prune stale entries from `self.npcs[i].known` so guards react again to recycled prop sprites
@@ -1670,23 +1675,22 @@ impl Ai {
             ScriptWatch::React => self.script_breaks.push(si),
         }
         let q = self.queued_events.entry(si).or_default();
-        let known = match ev {
-            E::View(_) | E::Body(_) | E::Item(_) => q.iter().any(|e| e.ev == ev),
-            _ => false,
-        };
-        if known {
+        if matches!(ev, E::View(_) | E::Body(_) | E::Item(_))
+            && let Some(slot) = q.iter_mut().find(|e| e.ev == ev)
+        {
+            slot.relayed |= relayed;
             return true;
         }
-        // A newer event of these kinds takes the place of the last one.
-        let older = q.iter().rposition(|e| match (&e.ev, &ev) {
+        // A newer event of these kinds replaces the last one and moves to the back to keep FIFO order.
+        if let Some(k) = q.iter().rposition(|e| match (&e.ev, &ev) {
             (E::Noise { ty: a, .. }, E::Noise { ty: b, .. }) => a == b,
             (E::View(_) | E::Body(_) | E::Item(_), _) => false,
             (a, b) => a.id() == b.id(),
-        });
-        match older {
-            Some(k) => q[k] = Queued { ev, relayed },
-            None if q.len() < 16 => q.push_back(Queued { ev, relayed }),
-            None => {}
+        }) {
+            q.remove(k);
+        }
+        if q.len() < 16 {
+            q.push_back(Queued { ev, relayed });
         }
         true
     }
@@ -1716,7 +1720,11 @@ impl Ai {
         if n.role != Role::Civilian {
             let open = match ev {
                 QueuedEvent::Shadow { .. } => n.main == DEFAULT,
-                QueuedEvent::LookThere { .. } => true,
+                QueuedEvent::LookThere { .. } => {
+                    n.main <= WONDERING
+                        || (n.main == SEEKING
+                            && matches!(n.sub, sub::SEEKING_JUST_WATCHING | sub::SEEKING_JUST_WATCHING_SIDEWARDS))
+                }
                 _ => n.main < ATTACKING,
             };
             // `0x410620`: wasps in the armour and the net leave him no ear for anything.
@@ -1983,8 +1991,14 @@ impl Ai {
     fn call_look_there(&mut self, scene: &mut Scene, caller: usize, at: Vec2, radius: f32, tick: u64) {
         let origin = self.pos(scene, caller);
         let role = self.npcs[caller].role;
+        let mut relayed_chiefs: Vec<usize> = Vec::new();
         for j in 0..self.npcs.len() {
             if j == caller {
+                continue;
+            }
+            // If `caller` is already relaying a primary event to his patrol, don't bounce LookThere
+            // back through `caller` (which would clobber `last_event[caller]` and double-notify).
+            if self.active_relay == Some(caller) && self.patrol_chief(j) == Some(caller) {
                 continue;
             }
             let o = &self.npcs[j];
@@ -1996,8 +2010,18 @@ impl Ai {
             {
                 continue;
             }
-            let eligible = o.main <= WONDERING || (o.main == SEEKING && o.sub == sub::SEEKING_JUST_WATCHING);
+            let eligible = o.main <= WONDERING
+                || (o.main == SEEKING
+                    && matches!(o.sub, sub::SEEKING_JUST_WATCHING | sub::SEEKING_JUST_WATCHING_SIDEWARDS));
             if !eligible || dist(self.pos(scene, j), origin) >= radius {
+                continue;
+            }
+            // Skip patrol chiefs and men whose patrol already relayed this LookThere call.
+            if relayed_chiefs.contains(&j)
+                || self
+                    .patrol_chief(j)
+                    .is_some_and(|c| relayed_chiefs.contains(&c) && self.patrol_sees(scene, c, j))
+            {
                 continue;
             }
             let caller_sprite = self.npcs[caller].sprite;
@@ -2008,7 +2032,24 @@ impl Ai {
                 self.queue_script_event(self.npcs[j].sprite, QueuedEvent::LookThere { pos: at });
                 continue;
             }
-            self.handle_event(scene, j, QueuedEvent::LookThere { pos: at }, false, tick);
+            let chief_before = self
+                .patrol_chief(j)
+                .filter(|&c| self.patrol_sees(scene, j, c))
+                .or_else(|| (!self.patrol_men(j).is_empty()).then_some(j))
+                .filter(|&c| {
+                    !self.patrol_men(c).is_empty()
+                        && self.chief_able(scene, c)
+                        && (self.npcs[c].main == WONDERING
+                            || (self.npcs[c].main == DEFAULT && self.npcs[c].sub != patrol::RUNNING))
+                });
+            let ev = QueuedEvent::LookThere { pos: at };
+            self.handle_event(scene, j, ev, false, tick);
+            if let Some(c) = chief_before
+                && self.patrols.last_event.get(&c) == Some(&ev)
+                && !relayed_chiefs.contains(&c)
+            {
+                relayed_chiefs.push(c);
+            }
         }
     }
 
@@ -2727,7 +2768,11 @@ impl Ai {
                     self.head_to_waypoint(scene, i);
                 } else if arrived {
                     self.npcs[i].goal = None;
-                    self.at_waypoint(scene, i, tick);
+                    if self.npcs[i].posted {
+                        self.resume(scene, i);
+                    } else {
+                        self.at_waypoint(scene, i, tick);
+                    }
                 }
             }
             sub::ONPOST | sub::ONPOST_LOOKING_SIDEWARDS => {

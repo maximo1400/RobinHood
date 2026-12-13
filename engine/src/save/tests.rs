@@ -888,3 +888,112 @@ fn minimap_reveal_queue_round_trip() {
     assert!(closed_tick.is_some(), "popped minimap never auto-closed after reveal finished");
     assert!(!hud_b.reveal.active());
 }
+
+/// Round 51: save/load determinism during a patrol formation walk, a relayed script-held event,
+/// a guard search, and an arrow-hit run, plus loading v33 and v34 saves mid-mission.
+#[test]
+fn save_load_patrol_relay_search_shot_and_v33_v34_compat() {
+    use crate::ai::{LockOwner, ScriptWatch, main_state, patrol, sub};
+    let Some(gd) = test_game_data() else { return };
+    let mission = "S02_Lei_MP";
+    let mut scene_a = Scene::load(&gd, mission).unwrap();
+    scene_a.ai.perception = false;
+    for t in 1..=200 {
+        scene_a.step(t);
+    }
+    scene_a.ai.perception = true;
+
+    // 1) Patrol 30 walking in formation (non-1.0 Mover::speed, trail, facing).
+    let c = 30usize;
+    let men = scene_a.ai.patrol_men(c).to_vec();
+    assert_eq!(men.len(), 4);
+
+    // 2) Script-held man in patrol 27 receives a relayed noise event (`Queued { relayed: true }`).
+    let c2 = 27usize;
+    let men2 = scene_a.ai.patrol_men(c2).to_vec();
+    assert!(!men2.is_empty());
+    let held_sprite = scene_a.ai.npcs[men2[0]].sprite;
+    scene_a.ai.set_lock(held_sprite, LockOwner::Script, true);
+    scene_a.ai.set_script_watch(held_sprite, Some(ScriptWatch::Queue));
+    let trigger_s = scene_a.ai.npcs[men2[1]].sprite;
+    let (npos, nz) = (scene_a.feet_of(trigger_s), scene_a.ai.point3(&scene_a, trigger_s)[2]);
+    scene_a.actions.stimuli.noises.push(crate::actions::Noise {
+        pos: npos,
+        z: nz,
+        radius: 20.0,
+        source: usize::MAX,
+        game_type: crate::actions::noise_type::FOOTSTEPS,
+    });
+
+    // 3) Lone guard hit by an arrow (`ARROW_REACTIONTIME` -> `SEEKING_ARROW` + attention rank 10).
+    let shooter = *scene_a.actions.heroes.keys().min().unwrap();
+    let lone = (0..scene_a.ai.npcs.len())
+        .find(|&i| {
+            scene_a.ai.npcs[i].role == crate::ai::Role::Guard
+                && scene_a.ai.npcs[i].squad.is_empty()
+                && scene_a.ai.patrol_chief(i).is_none()
+                && !scene_a.sprites[scene_a.ai.npcs[i].sprite].hidden
+        })
+        .expect("lone guard");
+    let lone_s = scene_a.ai.npcs[lone].sprite;
+    let from = (scene_a.feet_of(lone_s).0 + 180.0, scene_a.feet_of(lone_s).1);
+    scene_a.actions.stimuli.arrow_hits.push(crate::actions::ArrowHit {
+        victim: lone_s,
+        shooter,
+        from,
+        layer: 0,
+    });
+
+    // Step 2 ticks so relay, arrow reaction, and formation walk are all live.
+    scene_a.step(201);
+    scene_a.step(202);
+    assert_eq!(scene_a.ai.npcs[lone].main, main_state::SEEKING);
+    assert!(matches!(scene_a.ai.npcs[lone].sub, sub::ARROW_REACTIONTIME | sub::SEEKING_ARROW | sub::ARROW_JUST_WATCHING));
+
+    // Save v35 mid-state and compare 120 more ticks (including unlocking `held_sprite` at tick 210).
+    let bytes_v35 = canonical_bytes(&scene_a, None, 202);
+    let dec_v35 = decode_mission_save(&bytes_v35).unwrap();
+    let mut scene_b = Scene::load(&gd, mission).unwrap();
+    let session = dec_v35.restore(&mut scene_b, None).unwrap();
+    assert_eq!(scene_b.ai.patrols, scene_a.ai.patrols);
+
+    // Also verify v33 and v34 compatibility loads on this exact mid-mission scene.
+    for old_ver in [33u16, 34u16] {
+        let old_bytes = mission::encode_old_save(old_ver, &dec_v35.header, &session, &scene_a, None).unwrap();
+        assert_eq!(old_bytes[6..8], old_ver.to_le_bytes());
+        let old_dec = decode_mission_save(&old_bytes).unwrap();
+        assert_eq!(old_dec.header.version, old_ver);
+        let mut restored = Scene::load(&gd, mission).unwrap();
+        old_dec.restore(&mut restored, None).unwrap();
+        assert!(!restored.ai.patrols.formed, "v{old_ver} save starts unformed");
+        for t in 203..=240 {
+            restored.step(t);
+        }
+        assert!(restored.ai.patrols.formed, "v{old_ver} save reformed patrols on next step");
+        assert!(
+            !restored.ai.patrol_men(c).is_empty(),
+            "v{old_ver} save restored patrol {c} formation"
+        );
+    }
+
+    // Continue A and B identically through arrow run, search, formation walk, and script unlock.
+    for t in 203..=320 {
+        if t == 210 {
+            for sc in [&mut scene_a, &mut scene_b] {
+                sc.ai.set_lock(held_sprite, LockOwner::Script, false);
+                sc.ai.set_script_watch(held_sprite, None);
+            }
+        }
+        scene_a.step(t);
+        scene_b.step(t);
+    }
+    assert_eq!(
+        canonical_bytes(&scene_a, None, 320),
+        canonical_bytes(&scene_b, None, 320),
+        "v35 save/load diverged across patrol formation, relayed queue, search, and arrow run"
+    );
+    assert!(
+        men.iter().all(|&j| matches!(scene_a.ai.npcs[j].sub, patrol::ENROUTE | patrol::WAITING | patrol::RUNNING)),
+        "patrol 30 broke formation"
+    );
+}

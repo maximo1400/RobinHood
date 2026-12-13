@@ -5017,3 +5017,310 @@ fn bends_over_by_depth_and_distance() {
     assert!(!bends_over(me, [10.0, 0.0, 100.0]));
     assert!(!bends_over(me, [10.0, 0.0, 120.0]));
 }
+
+/// Round 51: a patrol chief removed, inside a building, or netted must not leave his men stuck in
+/// `patrol::WAITING` forever; a man left behind in `absent` must also return; a stationary chief
+/// (`path == None`) must re-admit returning `absent` men into `g.men`.
+#[test]
+fn patrol_men_recover_when_chief_removed_netted_indoors_or_stationary() {
+    let Some(gd) = test_game_data() else { return };
+
+    // 1) Chief removed (`hidden = true`) while men are in formation -> men return to post.
+    let mut s = patrol_scene(&gd, "S02_Lei_MP", 400);
+    let c = 30;
+    let cs = s.ai.npcs[c].sprite;
+    let men = s.ai.patrol_men(c).to_vec();
+    assert_eq!(men.len(), 4);
+    s.ai.perception = false;
+    s.sprites[cs].hidden = true;
+    for t in 401..=1400 {
+        s.step(t);
+    }
+    for &j in &men {
+        assert_eq!(
+            s.ai.npcs[j].sub,
+            sub::ONPOST,
+            "removed chief left npc {j} stuck in sub={:#x} (d_home={:.1})",
+            s.ai.npcs[j].sub,
+            dist(s.ai.pos(&s, j), s.ai.npcs[j].home.0)
+        );
+    }
+
+    // 2) Chief netted (`WONDERING, UNDER_NET`) -> men facing away do not wait in WAITING forever,
+    //    and netted chief does not swallow/intercept events relayed by his men.
+    let mut s = patrol_scene(&gd, "S02_Lei_MP", 400);
+    let men = s.ai.patrol_men(c).to_vec();
+    let cs = s.ai.npcs[c].sprite;
+    s.ai.set_item_state(cs, main_state::WONDERING, sub::UNDER_NET, u64::MAX);
+    // Man hears footsteps: netted chief must not swallow the event; man reacts alone.
+    s.ai.perception = true;
+    let _ = noise_at(&mut s, men[0], crate::actions::noise_type::FOOTSTEPS, 401);
+    assert_eq!(
+        s.ai.npcs[men[0]].main,
+        main_state::SEEKING,
+        "netted chief swallowed/blocked man's noise reaction"
+    );
+    assert_eq!(s.ai.npcs[men[1]].main, main_state::DEFAULT, "netted chief should not relay to others");
+    // Remaining men in WAITING must leave WAITING and return to their posts when chief stays netted.
+    s.ai.perception = false;
+    for t in 402..=1400 {
+        s.step(t);
+    }
+    for &j in &men[1..] {
+        assert_eq!(
+            s.ai.npcs[j].sub,
+            sub::ONPOST,
+            "netted chief left npc {j} stuck in sub={:#x}",
+            s.ai.npcs[j].sub
+        );
+    }
+
+    // 3) Stationary chief (`path = None`): after an alarm moves men to `absent`, returning men must
+    //    rejoin `g.men` instead of leaving `g.men` empty forever.
+    let mut s = patrol_scene(&gd, "S02_Lei_MP", 400);
+    let men = s.ai.patrol_men(c).to_vec();
+    s.ai.npcs[c].path = None;
+    s.ai.npcs[c].posted = true;
+    s.ai.npcs[c].sub = sub::ONPOST;
+    if let Some(g) = s.ai.patrols.groups.get_mut(&c) {
+        g.absent = std::mem::take(&mut g.men);
+    }
+    for t in 401..=450 {
+        s.step(t);
+    }
+    assert_eq!(
+        s.ai.patrol_men(c).len(),
+        men.len(),
+        "stationary chief never re-admitted absent men: men={:?}",
+        s.ai.patrol_men(c)
+    );
+
+    // 4) Chief inside a building (`climb.inside = true`) -> men leave WAITING and return to posts.
+    let mut s = patrol_scene(&gd, "S02_Lei_MP", 400);
+    let men = s.ai.patrol_men(c).to_vec();
+    let cs = s.ai.npcs[c].sprite;
+    s.ai.perception = false;
+    s.sprites[cs].motion.as_deref_mut().unwrap().climb.inside = true;
+    for t in 401..=1400 {
+        s.step(t);
+    }
+    for &j in &men {
+        assert_eq!(
+            s.ai.npcs[j].sub,
+            sub::ONPOST,
+            "indoors chief left npc {j} stuck in sub={:#x}",
+            s.ai.npcs[j].sub
+        );
+    }
+
+    // 5) Man temporarily inside a building when chief calls `regroup` -> kept in `absent`, rejoins
+    //    `g.men` once back outdoors (instead of being permanently dropped).
+    let mut s = patrol_scene(&gd, "S02_Lei_MP", 400);
+    let men = s.ai.patrol_men(c).to_vec();
+    let indoor = men[0];
+    let indoor_sp = s.ai.npcs[indoor].sprite;
+    s.ai.perception = false;
+    s.sprites[indoor_sp].motion.as_deref_mut().unwrap().climb.inside = true;
+    with_ai(&mut s, |ai, s| ai.regroup(s, c));
+    assert!(!s.ai.patrol_men(c).contains(&indoor));
+    s.sprites[indoor_sp].motion.as_deref_mut().unwrap().climb.inside = false;
+    for t in 401..=440 {
+        s.step(t);
+    }
+    assert!(
+        s.ai.patrol_men(c).contains(&indoor),
+        "man who was indoors during regroup never rejoined g.men"
+    );
+
+    // 6) Unreachable `patrol_coordinate` while a man is in `GOTOROUTE` returning to his post must
+    //    not halt his walk back to post.
+    let mut s = patrol_scene(&gd, "S02_Lei_MP", 400);
+    let men = s.ai.patrol_men(c).to_vec();
+    let walker = men[0];
+    let ws = s.ai.npcs[walker].sprite;
+    s.ai.perception = false;
+    with_ai(&mut s, |ai, s| {
+        ai.go_to_post(s, walker);
+    });
+    assert_eq!(s.ai.npcs[walker].sub, sub::GOTOROUTE);
+    let was_moving = s.sprites[ws].motion.as_deref().is_some_and(|m| m.is_moving());
+    assert!(was_moving, "expected walker to be walking back to post");
+    with_ai(&mut s, |ai, s| {
+        ai.patrol_coordinate(s, c, walker, (-9999.0, -9999.0), 0);
+    });
+    assert_eq!(s.ai.npcs[walker].sub, sub::GOTOROUTE);
+    assert!(
+        s.sprites[ws].motion.as_deref().is_some_and(|m| m.is_moving()),
+        "unreachable patrol_coordinate halted GOTOROUTE walk to post"
+    );
+}
+
+/// Round 51: a patrol soldier (or chief) hit by an actual arrow (`LockOwner::Combat` set on the
+/// victim) must still receive his own relayed `Shot` event instead of `deliver` dropping it.
+#[test]
+fn shot_patrol_soldier_with_combat_lock_reacts_to_arrow() {
+    let Some(gd) = test_game_data() else { return };
+    let mut s = patrol_scene(&gd, "S02_Lei_MP", 400);
+    let c = 30;
+    let men = s.ai.patrol_men(c).to_vec();
+    let victim = men[1];
+    let vs = s.ai.npcs[victim].sprite;
+    let from = (s.ai.pos(&s, victim).0 + 180.0, s.ai.pos(&s, victim).1);
+    // Simulate a surviving arrow hit: `actions` sets LockOwner::Combat on the victim and queues ArrowHit.
+    s.ai.set_lock(vs, LockOwner::Combat, true);
+    post_arrow_hit(&mut s, vs, from);
+    s.step(401);
+    assert_eq!(
+        s.ai.npcs[victim].sub,
+        sub::ARROW_REACTIONTIME,
+        "combat-locked shot patrol man dropped his relayed Shot event (main={} sub={:#x})",
+        s.ai.npcs[victim].main,
+        s.ai.npcs[victim].sub
+    );
+    assert_eq!(s.ai.npcs[c].sub, sub::ARROW_JUST_WATCHING);
+}
+
+/// Round 51: a relayed `LookThere` must not yank an already-fighting (`ATTACKING`) or searching
+/// (`SEEKING`) patrol man out of combat/search, and `call_look_there` during a chief's `on_body_seen`
+/// must not overwrite `last_event[chief]` or deliver `LookThere` back to the chief.
+#[test]
+fn relayed_look_there_does_not_interrupt_fighting_man_or_clobber_body_repeat() {
+    let Some(gd) = test_game_data() else { return };
+    let mut s = patrol_scene(&gd, "H07_Not_MK", 400);
+    let c = 150;
+    let men = s.ai.patrol_men(c).to_vec();
+    let hero = s.heroes().into_iter().find(|&h| !s.sprites[h].hidden).unwrap();
+    let fighter = men[0];
+    let calm_man = men[1];
+    // Put `fighter` into SWORDFIGHT while chief and `calm_man` remain DEFAULT.
+    s.ai.npcs[fighter].target = Some(hero);
+    s.ai.set(fighter, main_state::ATTACKING, sub::SWORDFIGHT, u64::MAX);
+    let at = s.ai.pos(&s, calm_man);
+    with_ai(&mut s, |ai, s| {
+        ai.handle_event(s, calm_man, QueuedEvent::LookThere { pos: (at.0 + 40.0, at.1) }, false, 401);
+    });
+    assert_eq!(
+        (s.ai.npcs[fighter].main, s.ai.npcs[fighter].sub, s.ai.npcs[fighter].target),
+        (main_state::ATTACKING, sub::SWORDFIGHT, Some(hero)),
+        "relayed LookThere pulled fighting patrol man out of combat"
+    );
+    assert_eq!(s.ai.npcs[calm_man].sub, sub::WONDERING_WATCHING);
+
+    // Body seen by chief's patrol: `last_event[c]` must stay `Body(b)` (not overwritten by bounced LookThere).
+    let mut s = patrol_scene(&gd, "H07_Not_MK", 400);
+    let men = s.ai.patrol_men(c).to_vec();
+    let all: Vec<usize> = std::iter::once(c).chain(men.iter().copied()).collect();
+    let victim = (0..s.ai.npcs.len())
+        .find(|&i| !all.contains(&i) && s.ai.npcs[i].role == Role::Guard && s.ai.npcs[i].squad.is_empty() && !s.sprites[s.ai.npcs[i].sprite].hidden)
+        .unwrap();
+    let b = s.ai.npcs[victim].sprite;
+    s.on_npc_hit(b, None, crate::actions::Hit { health: 1, ko: 1000 });
+    let layer = s.sprites[s.ai.npcs[c].sprite].motion.as_deref().unwrap().layer;
+    let cp = s.ai.pos(&s, c);
+    place_at(&mut s, b, cp, layer);
+    with_ai(&mut s, |ai, s| {
+        ai.handle_event(s, men[0], QueuedEvent::Body(b), false, 401);
+    });
+    assert_eq!(
+        s.ai.patrols.last_event.get(&c),
+        Some(&QueuedEvent::Body(b)),
+        "bounced LookThere overwrote chief's last_event"
+    );
+}
+
+/// Round 51: waking/freeing a downed comrade (`forget_known`) must clear `Body(b)` from
+/// `patrols.last_event` so guards react if the same comrade is downed a second time; and relaying
+/// through a chief with an empty `men` list must not poison `last_event[chief]`.
+#[test]
+fn woken_body_is_noticed_again_and_empty_chief_last_event_not_poisoned() {
+    let Some(gd) = test_game_data() else { return };
+    let mut s = patrol_scene(&gd, "S02_Lei_MP", 400);
+    let c = 30;
+    let men = s.ai.patrol_men(c).to_vec();
+    let all: Vec<usize> = std::iter::once(c).chain(men.iter().copied()).collect();
+    let victim = (0..s.ai.npcs.len())
+        .find(|&i| !all.contains(&i) && s.ai.npcs[i].role == Role::Guard && !s.sprites[s.ai.npcs[i].sprite].hidden)
+        .unwrap();
+    let b = s.ai.npcs[victim].sprite;
+    s.on_npc_hit(b, None, crate::actions::Hit { health: 1, ko: 1000 });
+    let layer = s.sprites[s.ai.npcs[c].sprite].motion.as_deref().unwrap().layer;
+    let cp = s.ai.pos(&s, c);
+    place_at(&mut s, b, cp, layer);
+    with_ai(&mut s, |ai, s| {
+        ai.handle_event(s, men[0], QueuedEvent::Body(b), false, 401);
+    });
+    assert_eq!(s.ai.npcs[c].sub, sub::BODY_REACTIONTIME);
+    // Comrade wakes up -> `forget_known(b)`, patrol returns to DEFAULT, comrade is downed again.
+    s.ai.forget_known(b);
+    for &j in &all {
+        s.ai.set(j, main_state::DEFAULT, patrol::WAITING, u64::MAX);
+        s.ai.npcs[j].body = None;
+    }
+    with_ai(&mut s, |ai, s| {
+        ai.handle_event(s, men[0], QueuedEvent::Body(b), false, 402);
+    });
+    assert_eq!(
+        s.ai.npcs[c].sub,
+        sub::BODY_REACTIONTIME,
+        "stale last_event Body(b) caused patrol to ignore comrade downed a second time"
+    );
+
+    // Empty-men chief must not have `last_event[c]` poisoned when subordinate reacts alone.
+    let mut s = patrol_scene(&gd, "S02_Lei_MP", 400);
+    let men = s.ai.patrol_men(c).to_vec();
+    s.ai.patrols.groups.get_mut(&c).unwrap().men.clear();
+    let ev = QueuedEvent::Noise { pos: s.ai.pos(&s, c), ty: crate::actions::noise_type::FOOTSTEPS, radius: 30.0 };
+    with_ai(&mut s, |ai, s| {
+        ai.handle_event(s, men[0], ev, false, 401);
+        assert_eq!(ai.npcs[men[0]].main, main_state::SEEKING);
+        assert_eq!(ai.npcs[c].main, main_state::DEFAULT);
+        ai.handle_event(s, c, ev, false, 401);
+    });
+    assert_eq!(
+        s.ai.npcs[c].main,
+        main_state::SEEKING,
+        "empty-men chief ignored noise he never reacted to because last_event[c] was poisoned"
+    );
+}
+
+/// Round 51: script-held `queue_event` preserves chronological FIFO order on replacement and
+/// propagates `relayed = true` onto an existing `View`/`Body`/`Item` entry so it is not re-relayed.
+#[test]
+fn script_queue_preserves_order_and_relayed_flag() {
+    let Some(gd) = test_game_data() else { return };
+    let mut s = patrol_scene(&gd, "S02_Lei_MP", 400);
+    let c = 30;
+    let men = s.ai.patrol_men(c).to_vec();
+    let held = s.ai.npcs[men[0]].sprite;
+    s.ai.set_lock(held, LockOwner::Script, true);
+    s.ai.set_script_watch(held, Some(ScriptWatch::Queue));
+    let p1 = s.ai.pos(&s, men[0]);
+    let p2 = (p1.0 + 10.0, p1.1);
+    let p3 = (p1.0 + 20.0, p1.1);
+    s.ai.queue_event(held, QueuedEvent::Apple { pos: p1 }, false);
+    s.ai.queue_event(held, QueuedEvent::Noise { pos: p2, ty: crate::actions::noise_type::WHISTLE, radius: 400.0 }, false);
+    s.ai.queue_event(held, QueuedEvent::Apple { pos: p3 }, false);
+    // Chronological order: Whistle (p2) then newer Apple (p3), so after replay he ends up blinded by Apple (p3).
+    assert_eq!(
+        s.ai.queued_events[&held].iter().map(|q| q.ev).collect::<Vec<_>>(),
+        vec![
+            QueuedEvent::Noise { pos: p2, ty: crate::actions::noise_type::WHISTLE, radius: 400.0 },
+            QueuedEvent::Apple { pos: p3 },
+        ]
+    );
+    s.ai.set_lock(held, LockOwner::Script, false);
+    s.ai.set_script_watch(held, None);
+    s.step(401);
+    assert_eq!(s.ai.npcs[men[0]].sub, sub::APPLE_SAUCE_IN_THE_VISOR);
+
+    // Duplicate View arriving with relayed = true must mark the queued entry relayed so unlock won't re-relay.
+    let hero = s.heroes().into_iter().find(|&h| !s.sprites[h].hidden).unwrap();
+    let mut s = patrol_scene(&gd, "S02_Lei_MP", 400);
+    let men = s.ai.patrol_men(c).to_vec();
+    let held = s.ai.npcs[men[0]].sprite;
+    s.ai.set_lock(held, LockOwner::Script, true);
+    s.ai.set_script_watch(held, Some(ScriptWatch::Queue));
+    s.ai.queue_event(held, QueuedEvent::View(hero), false);
+    s.ai.queue_event(held, QueuedEvent::View(hero), true);
+    assert!(s.ai.queued_events[&held][0].relayed, "relayed flag was lost on duplicate View");
+}

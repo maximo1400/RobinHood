@@ -574,7 +574,8 @@ impl Scene {
                 continue;
             }
             if let Some(p) = self.shield_protege(b)
-                && (!(self.actions.heroes.contains_key(&p) || self.actions.npcs.contains_key(&p)) || self.is_down(p))
+                && (!(self.actions.heroes.contains_key(&p) || self.actions.npcs.contains_key(&p)) || self.is_down(p)
+                    || (self.sprites[p].hidden && !self.inside_building(p)))
             {
                 self.unlink_protege(b);
             }
@@ -978,6 +979,21 @@ mod tests {
         assert_eq!(walk_speed(25.0), 1.5);
         assert_eq!(walk_speed(99.9), 1.5);
         assert_eq!(walk_speed(100.0), 2.0);
+    }
+
+    #[test]
+    fn shield_stops_escorting_a_removed_teammate() {
+        let Some(mut s) = scene() else { return };
+        let w = hero(&s, "WillScarlet");
+        let r = hero(&s, "RobinHood");
+        s.order_shield(w, None, Some(r)).unwrap();
+        s.step(1);
+        assert_eq!(s.shield_protege(w), Some(r));
+        s.sprites[r].hidden = true;
+        s.script_absent.insert(r);
+        s.step(2);
+        assert_eq!(s.shield_protege(w), None);
+        assert!(s.shield_raised(w));
     }
 
     #[test]

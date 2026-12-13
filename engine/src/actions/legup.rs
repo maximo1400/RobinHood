@@ -768,6 +768,11 @@ impl Scene {
         who.sort_unstable();
         for h in who {
             let Some(st) = self.legup_of(h) else { continue };
+            // The mission can remove either partner while they are mounting.
+            if self.sprites[h].hidden {
+                self.legup_break(h);
+                continue;
+            }
             if let LegUp::Base { phase: BasePhase::Hold, rider: Some(r), .. } = st
                 && !self.hero_down(h)
                 && !self.hero_netted(h)
@@ -807,6 +812,8 @@ impl Scene {
                 LegUp::Base { phase, rider, since, quit, after } => {
                     let done = tick.saturating_sub(since) >= self.anim_len(h);
                     match phase {
+                        // A walk ordered while raising the hands was queued by legup_intercept_move.
+                        BasePhase::Raise if done && quit => self.base_lower(h, after),
                         BasePhase::Raise if done => {
                             let dir = sprite_dir(&self.sprites[h]);
                             self.play(h, anims::STANCE_IDLE, dir, false);
