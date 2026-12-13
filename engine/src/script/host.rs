@@ -47,7 +47,7 @@ pub enum WorldOp {
     /// `SetScrollStatus` (#194): scroll `slot`, status 0..3 (anim 190 + status).
     ScrollStatus { scroll: usize, status: u8 },
     /// `MakeNoise` (#137): a noise the AI hears (`Scene::actions.stimuli`).
-    Noise { pos: (f32, f32), radius: f32 },
+    Noise { pos: (f32, f32), area: i16, layer: u16, radius: f32 },
     /// `StareAtActor` / `StareAtLocation` (#130/#131): entity looks at `at` for `ticks`.
     Stare { entity: usize, at: (f32, f32), ticks: u64 },
     /// `SwitchToAlertPath` (#220).
@@ -451,14 +451,69 @@ impl EngineHost {
         Some(f(&mut self.world.entities[i]))
     }
 
+    /// PC entity index of handle `h` (SCOT hero or TOTO PC).
+    fn pc_entity(&mut self, h: u32) -> Option<usize> {
+        let e = self.ent(h, "PC")?;
+        self.world.entities[e].kind.is_pc().then_some(e)
+    }
+
     /// PC profile index (`campaign::PC_PROFILES`) of a PC entity handle.
     fn pc_profile(&mut self, h: u32) -> Option<u32> {
-        let e = self.ent(h, "PC")?;
-        let en = &self.world.entities[e];
-        if !en.kind.is_pc() {
+        let e = self.pc_entity(h)?;
+        self.world.entities[e].profile.as_deref().and_then(crate::campaign::pc_index)
+    }
+
+    /// Band index (`0..hq.band_profiles.len()`) paired with HQ SCOT hero entity `entity`
+    /// (`pc+0x5f8`, same band-order pairing as `Campaign::hq_member_for_hero`) [bin].
+    fn pc_band_member(&self, entity: usize) -> Option<usize> {
+        if self.hq.band_profiles.is_empty() {
             return None;
         }
-        en.profile.as_deref().and_then(crate::campaign::pc_index)
+        let mut used = Vec::new();
+        for (i, en) in self.world.entities.iter().enumerate() {
+            if en.kind != EntityKind::Hero || en.sprite.is_none() || en.removed {
+                continue;
+            }
+            let Some(p) = en.profile.as_deref().and_then(crate::campaign::pc_index) else {
+                continue;
+            };
+            let Some(b) = (0..self.hq.band_profiles.len())
+                .find(|&b| !used.contains(&b) && crate::campaign::same_pc(self.hq.band_profiles[b], p))
+            else {
+                continue;
+            };
+            if i == entity {
+                return Some(b);
+            }
+            used.push(b);
+        }
+        None
+    }
+
+    /// The HQ PC entity of band member `member` (`0x5791f0` → `0x4e3020`, `pc+0x5f8 == member`) [bin].
+    fn pc_of_member(&self, member: usize) -> Option<usize> {
+        if member >= self.hq.band_profiles.len() {
+            return None;
+        }
+        let mut used = Vec::new();
+        for (i, en) in self.world.entities.iter().enumerate() {
+            if en.kind != EntityKind::Hero || en.sprite.is_none() || en.removed {
+                continue;
+            }
+            let Some(p) = en.profile.as_deref().and_then(crate::campaign::pc_index) else {
+                continue;
+            };
+            let Some(b) = (0..self.hq.band_profiles.len())
+                .find(|&b| !used.contains(&b) && crate::campaign::same_pc(self.hq.band_profiles[b], p))
+            else {
+                continue;
+            };
+            if b == member {
+                return Some(i);
+            }
+            used.push(b);
+        }
+        None
     }
 
     /// The PC entity of profile `p` on the map (`FUN_004e3090`).
@@ -679,8 +734,8 @@ impl EngineHost {
                     .is_some(),
                 )
             }
-            95 => match w.entity(h(0)).map(|e| e.pos) {
-                Some(p) => Value::from_u32(self.world.temp_location(p)),
+            95 => match w.entity(h(0)).map(|e| (e.pos, e.layer)) {
+                Some((p, layer)) => Value::from_u32(self.world.temp_location(p, layer)),
                 None => {
                     self.diag(format!("GetActorLocation({:#x})", h(0)));
                     Value::NULL
@@ -871,9 +926,9 @@ impl EngineHost {
                 Value::ZERO
             }
             137 => {
-                // MakeNoise(location, 0|1) → noise type 0xb / 0xc (`FUN_00571160`), hearing radius 400 /
-                // 500 (`FUN_0048cc20`).
-                let at = w.location_pos(h(0));
+                // MakeNoise(location, 0|1) → noise type 0xb / 0xc (`FUN_00571160` -> `FUN_0048ce80`),
+                // hearing radius 400 / 500 (`FUN_0048cc20`).
+                let at = w.location_pos_area_layer(h(0));
                 let radius = match i(1) {
                     0 => 400.0,
                     1 => 500.0,
@@ -883,7 +938,7 @@ impl EngineHost {
                     }
                 };
                 match at {
-                    Some(pos) => self.world_ops.push(WorldOp::Noise { pos, radius }),
+                    Some((pos, area, layer)) => self.world_ops.push(WorldOp::Noise { pos, area, layer, radius }),
                     None => self.diag("MakeNoise at NULL".into()),
                 }
                 Value::ZERO
@@ -917,14 +972,16 @@ impl EngineHost {
             // --- HQ / campaign team (RHScript.cpp 0x579210..0x5795b0, `notes/campaign.md`)
             165 | 166 => {
                 let add = index == 165;
-                match self.pc_profile(h(0)) {
-                    Some(p) => {
-                        if add {
-                            if !self.hq.team.contains(&p) {
-                                self.hq.team.push(p);
+                match self.pc_entity(h(0)) {
+                    Some(e) => {
+                        if let Some(b) = self.pc_band_member(e) {
+                            if add {
+                                if !self.hq.team.contains(&b) {
+                                    self.hq.team.push(b);
+                                }
+                            } else {
+                                self.hq.team.retain(|&x| x != b);
                             }
-                        } else {
-                            self.hq.team.retain(|&x| x != p);
                         }
                     }
                     None => self.diag(format!("{}: not a PC {:#x}", if add { "AddPCToNextMissionTeam" } else { "RemovePCFromNextMissionTeam" }, h(0))),
@@ -1123,8 +1180,8 @@ impl EngineHost {
             // In the HQ the "gang" is the next mission team (`campaign+0x1b4`, 0x5791d0 / 0x5791f0).
             163 if self.hq.in_hq => Value::from_i32(self.hq.team.len() as i32),
             164 if self.hq.in_hq => {
-                let p = usize::try_from(i(0)).ok().and_then(|k| self.hq.team.get(k).copied());
-                Self::actor_handle(p.and_then(|p| self.pc_of_profile(p)))
+                let b = usize::try_from(i(0)).ok().and_then(|k| self.hq.team.get(k).copied());
+                Self::actor_handle(b.and_then(|b| self.pc_of_member(b)))
             }
             163 => Value::from_i32(w.pcs.len() as i32),
             164 | 217 => {
@@ -1243,10 +1300,10 @@ impl EngineHost {
                 Value::from_bool(has)
             }
             211 => Self::actor_handle(self.living_pcs().next().or_else(|| self.world.pcs.first().copied())),
-            213 => match (w.location_pos(h(0)), w.location_pos(h(1))) {
-                (Some(p), Some(q)) => {
+            213 => match (w.location_pos_area_layer(h(0)), w.location_pos(h(1))) {
+                (Some((p, _, layer)), Some(q)) => {
                     let t = f(2);
-                    Value::from_u32(self.world.temp_location((p.0 + (q.0 - p.0) * t, p.1 + (q.1 - p.1) * t)))
+                    Value::from_u32(self.world.temp_location((p.0 + (q.0 - p.0) * t, p.1 + (q.1 - p.1) * t), layer))
                 }
                 _ => Value::NULL,
             },

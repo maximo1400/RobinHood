@@ -35,7 +35,8 @@ pub const SAVE_MAGIC: &[u8; 6] = b"RHSAV\0";
 /// v27: queue flag of a script's AI lock (`Entity::ai_lock_queues`) and what held NPCs saw (`Ai::queued_views`).
 /// v28: lock being picked (`climb::Pick`), seek steps inside houses (`ai::SeekStep::house`).
 /// v29: thrown items' flight, bouncing nets / nests, soldiers' arrows (round 46).
-pub const SAVE_VERSION: u16 = 29;
+/// v30: noise heights (`actions::Noise::z`, `Heard::z`, `WorldOp::Noise` area/layer, temp location layer).
+pub const SAVE_VERSION: u16 = 30;
 
 /// Lightweight metadata stored in the uncompressed save header for slot listings.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1211,7 +1212,10 @@ fn write_script(w: &mut BinWriter, rt: &ScriptRuntime) {
     // Host World
     let hw = &rt.host.world;
     w.vec(&hw.entities, write_entity);
-    w.vec(&hw.temps, |w, &p| w.f32_pair(p));
+    w.vec(&hw.temps, |w, &(p, layer)| {
+        w.f32_pair(p);
+        w.u16(layer);
+    });
     w.vec(&hw.gates, |w, g| {
         for b in g.flags {
             w.bool(b);
@@ -1323,7 +1327,7 @@ fn read_script(r: &mut BinReader<'_>, rt: &mut ScriptRuntime) -> Result<()> {
     for en in &mut hw.entities {
         read_entity(r, en)?;
     }
-    hw.temps = r.vec(|r| r.f32_pair())?;
+    hw.temps = r.vec(|r| Ok((r.f32_pair()?, r.u16()?)))?;
     hw.gates = r.vec(|r| {
         Ok(Gate {
             flags: [r.bool()?, r.bool()?, r.bool()?, r.bool()?],
@@ -1580,7 +1584,7 @@ fn write_world_op(w: &mut BinWriter, op: &WorldOp) {
         WorldOp::PatchFlagC { patch, value } => { w.u8(2); w.usize(patch); w.bool(value); }
         WorldOp::Door { gate, open } => { w.u8(3); w.usize(gate); w.bool(open); }
         WorldOp::ScrollStatus { scroll, status } => { w.u8(4); w.usize(scroll); w.u8(status); }
-        WorldOp::Noise { pos, radius } => { w.u8(5); w.f32_pair(pos); w.f32(radius); }
+        WorldOp::Noise { pos, area, layer, radius } => { w.u8(5); w.f32_pair(pos); w.i16(area); w.u16(layer); w.f32(radius); }
         WorldOp::Stare { entity, at, ticks } => { w.u8(6); w.usize(entity); w.f32_pair(at); w.u64(ticks); }
         WorldOp::AlertPath { entity } => { w.u8(7); w.usize(entity); }
     }
@@ -1593,7 +1597,7 @@ fn read_world_op(r: &mut BinReader<'_>) -> Result<WorldOp> {
         2 => WorldOp::PatchFlagC { patch: r.usize()?, value: r.bool()? },
         3 => WorldOp::Door { gate: r.usize()?, open: r.bool()? },
         4 => WorldOp::ScrollStatus { scroll: r.usize()?, status: r.u8()? },
-        5 => WorldOp::Noise { pos: r.f32_pair()?, radius: r.f32()? },
+        5 => WorldOp::Noise { pos: r.f32_pair()?, area: r.i16()?, layer: r.u16()?, radius: r.f32()? },
         6 => WorldOp::Stare { entity: r.usize()?, at: r.f32_pair()?, ticks: r.u64()? },
         7 => WorldOp::AlertPath { entity: r.usize()? },
         t => bail!("unknown WorldOp tag {t}"),

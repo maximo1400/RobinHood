@@ -238,7 +238,12 @@ impl CampaignProgress {
                     }
                 }
             }
-            c.team = self.team.iter().copied().filter(|&b| b < c.band.len()).collect();
+            c.team.clear();
+            for &b in &self.team {
+                if b < c.band.len() && !c.team.contains(&b) {
+                    c.team.push(b);
+                }
+            }
             c.values = self.values.clone();
             c.current_over = self.current_over;
             c.history = self.history.clone();

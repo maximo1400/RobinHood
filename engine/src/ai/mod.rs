@@ -1647,7 +1647,8 @@ impl Ai {
                 }
             }
         }
-        for (pos, radius, src, ty) in st.noises {
+        for n_ev in st.noises {
+            let (pos, z, radius, src, ty) = (n_ev.pos, n_ev.z, n_ev.radius, n_ev.source, n_ev.game_type);
             for i in 0..self.npcs.len() {
                 let n = &self.npcs[i];
                 if n.locked
@@ -1659,7 +1660,7 @@ impl Ai {
                     continue;
                 }
                 let me = self.point3(scene, n.sprite);
-                if perception::hear(me, [pos.0, pos.1, me[2]], radius, 0.0) <= 0.0 {
+                if perception::hear(me, perception::noise_point3(pos, z), radius, 0.0) <= 0.0 {
                     continue;
                 }
                 let from = (src < scene.sprites.len()).then_some(src);
@@ -1692,7 +1693,7 @@ impl Ai {
                 }
                 if h.to.is_none() {
                     let me = self.point3(scene, n.sprite);
-                    if perception::hear(me, [h.pos.0, h.pos.1, me[2]], h.radius, 0.0) <= 0.0 {
+                    if perception::hear(me, perception::noise_point3(h.pos, h.z), h.radius, 0.0) <= 0.0 {
                         continue;
                     }
                 }

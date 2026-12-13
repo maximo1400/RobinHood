@@ -843,12 +843,14 @@ impl ScriptRuntime {
                 WorldOp::ScrollStatus { scroll, status } => {
                     scene.world.scrolls.set_status(scroll, status, &mut scene.sprites);
                 }
-                WorldOp::Noise { pos, radius } => {
+                WorldOp::Noise { pos, area, layer, radius } => {
                     // Heard by the AI on the next scene step (`Ai::stimuli`); no source sprite.
-                    // `MakeNoise(loc, 0 | 1)`: noise type 0xb (400) / 0xc (500) [bin].
-                    use crate::actions::noise_type as nt;
+                    // `MakeNoise(loc, 0 | 1)`: `FUN_0048ce80` lifts `(pos, area, layer)` to get `z`,
+                    // noise type 0xb (400) / 0xc (500) [bin].
+                    use crate::actions::{Noise, noise_type as nt};
                     let ty = if radius > 400.0 { nt::SCRIPT_500 } else { nt::SCRIPT_400 };
-                    scene.actions.stimuli.noises.push((pos, radius, usize::MAX, ty));
+                    let z = scene.height_at(pos, area, layer);
+                    scene.actions.stimuli.noises.push(Noise { pos, z, radius, source: usize::MAX, game_type: ty });
                 }
                 WorldOp::Stare { entity, at, ticks } => {
                     if let Some(s) = self.host.world.entities[entity].sprite {
@@ -1363,6 +1365,7 @@ impl ScriptRuntime {
                 if delegated || m.is_moving() || !e.scripted {
                     e.pos = m.pos;
                     e.dir = m.dir;
+                    e.layer = m.layer;
                 }
                 if delegated && !m.is_moving() {
                     arrive(e, &mut msgs);

@@ -348,7 +348,13 @@ pub fn walk_noise(moving: bool, running: bool, material: u8) -> f32 {
     }
 }
 
-/// Hearing strength (`FUN_0048cec0`): radius − ground distance − deafness; heard if > 0.
+/// 3D world point of a noise stored as map `(x, y)` and height `z` (`FUN_0048cec0`
+/// `0x48ceec..0x48cf2b`: `(x, y + z, z)`) [bin].
+pub fn noise_point3(pos: (f32, f32), z: f32) -> [f32; 3] {
+    [pos.0, pos.1 + z, z]
+}
+
+/// Hearing strength (`FUN_0048cec0`): radius − 3D distance − deafness; heard if > 0.
 pub fn hear(listener: [f32; 3], source: [f32; 3], radius: f32, deafness: f32) -> f32 {
     radius - dist3(listener, source) - deafness
 }
@@ -594,5 +600,19 @@ mod tests {
         assert_eq!(movement_vis_mult(false, false, false, 54, false), SWORD_VIS_MULT);
         assert_eq!(movement_vis_mult(false, false, false, crate::anim::ids::STAND, true), SWORD_VIS_MULT);
         assert_eq!(movement_vis_mult(false, false, false, crate::anim::ids::STAND, false), 1.0);
+    }
+
+    #[test]
+    fn wall_guard_hears_same_level_noise_and_measures_vertical_drop() {
+        // Guard on top of a wall (height 100) at screen (150, 25) -> 3D [150, 125, 100].
+        let guard = [150.0, 125.0, 100.0];
+        // Cry (radius 70) 30 px away on the same wall (screen (180, 25), z = 100) -> dist 30, heard.
+        let same_wall = noise_point3((180.0, 25.0), 100.0);
+        assert!((hear(guard, same_wall, 70.0, 0.0) - 40.0).abs() < 1e-4);
+        // Cry on the ground directly below the wall (screen (150, 125), z = 0) -> dist 100, unheard.
+        let ground_below = noise_point3((150.0, 125.0), 0.0);
+        assert!(hear(guard, ground_below, 70.0, 0.0) < 0.0);
+        // Whistle (radius 400) on the ground directly below -> dist 100, heard at strength 300.
+        assert!((hear(guard, ground_below, 400.0, 0.0) - 300.0).abs() < 1e-4);
     }
 }

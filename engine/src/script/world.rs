@@ -288,6 +288,8 @@ pub enum LocationKind {
 #[derive(Debug, Clone)]
 pub struct Location {
     pub pos: (f32, f32),
+    /// Walk-area index from GULP (`-1` when absent, e.g. sectors).
+    pub area: i16,
     pub layer: u16,
     pub kind: LocationKind,
 }
@@ -345,8 +347,8 @@ pub struct Objective {
 pub struct World {
     pub entities: Vec<Entity>,
     pub locations: Vec<Location>,
-    /// Temporary locations from `GetActorLocation` / `ComputeLocationBetween`.
-    pub temps: Vec<(f32, f32)>,
+    /// Temporary locations from `GetActorLocation` / `ComputeLocationBetween`: `(pos, layer)`.
+    pub temps: Vec<((f32, f32), u16)>,
     pub gates: Vec<Gate>,
     pub patches: Vec<PatchState>,
     /// Per patch: `flags[0] != 0`, so `ActivatePatch` on an active patch toggles it off
@@ -481,13 +483,14 @@ impl World {
         let mut locations: Vec<Location> = m
             .script_points
             .iter()
-            .map(|&(p, _area, layer)| Location { pos: (p.0 as f32, p.1 as f32), layer, kind: LocationKind::Point })
+            .map(|&(p, area, layer)| Location { pos: (p.0 as f32, p.1 as f32), area, layer, kind: LocationKind::Point })
             .collect();
         for s in &m.script_sectors {
             let n = s.poly.len().max(1) as f32;
             let c = s.poly.iter().fold((0.0, 0.0), |a, p| (a.0 + p.0 as f32 / n, a.1 + p.1 as f32 / n));
             locations.push(Location {
                 pos: c,
+                area: -1,
                 layer: s.layer,
                 kind: LocationKind::Sector { poly: s.poly.clone(), name: s.name.clone() },
             });
@@ -528,18 +531,23 @@ impl World {
 
     /// Map position of a location handle (script point, sector centre or temporary location).
     pub fn location_pos(&self, h: u32) -> Option<(f32, f32)> {
+        self.location_pos_area_layer(h).map(|(pos, _, _)| pos)
+    }
+
+    /// Map position, walk-area hint (`-1` if none) and layer of a location handle.
+    pub fn location_pos_area_layer(&self, h: u32) -> Option<((f32, f32), i16, u16)> {
         if let Some(i) = unhandle(h, tag::LOCATION) {
-            return self.locations.get(i).map(|l| l.pos);
+            return self.locations.get(i).map(|l| (l.pos, l.area, l.layer));
         }
-        self.temps.get(unhandle(h, tag::TEMP_LOCATION)?).copied()
+        self.temps.get(unhandle(h, tag::TEMP_LOCATION)?).map(|&(pos, layer)| (pos, -1, layer))
     }
 
     pub fn sector(&self, h: u32) -> Option<&Location> {
         self.locations.get(unhandle(h, tag::LOCATION)?).filter(|l| l.is_sector())
     }
 
-    pub fn temp_location(&mut self, p: (f32, f32)) -> u32 {
-        self.temps.push(p);
+    pub fn temp_location(&mut self, p: (f32, f32), layer: u16) -> u32 {
+        self.temps.push((p, layer));
         handle(tag::TEMP_LOCATION, self.temps.len() - 1)
     }
 
