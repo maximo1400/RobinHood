@@ -156,7 +156,7 @@ impl Ai {
     }
 
     /// In the world: not removed, not inside a building.
-    fn outdoors(&self, scene: &Scene, i: usize) -> bool {
+    pub(super) fn outdoors(&self, scene: &Scene, i: usize) -> bool {
         let s = &scene.sprites[self.npcs[i].sprite];
         !s.hidden && !s.motion.as_deref().is_some_and(|m| m.climb.inside)
     }
@@ -172,16 +172,19 @@ impl Ai {
     /// `FUN_0048a130` [bin]: `j` within `i`'s sight range with a free line of sight, whatever the
     /// direction he looks in (no cone).
     pub(super) fn patrol_sees(&self, scene: &Scene, i: usize, j: usize) -> bool {
-        if i == j
-            || !self.outdoors(scene, i)
-            || !self.outdoors(scene, j)
+        i != j && self.outdoors(scene, j) && self.sees_around(scene, i, self.npcs[j].sprite)
+    }
+
+    /// [`Self::patrol_sees`] for any character, by sprite.
+    pub(super) fn sees_around(&self, scene: &Scene, i: usize, target: usize) -> bool {
+        if !self.outdoors(scene, i)
             || scene.npc_disabled(self.npcs[i].sprite)
             || matches!(self.npcs[i].sub, sub::WASP_IN_ARMOUR | sub::UNDER_NET)
         {
             return false;
         }
         let v = self.view(scene, i);
-        let mut t = self.point3(scene, self.npcs[j].sprite);
+        let mut t = self.point3(scene, target);
         t[2] += TARGET_HEIGHT;
         let d = [t[0] - v.eye[0], (t[1] - v.eye[1]) * Y_STRETCH, t[2] - v.eye[2]];
         if d[0] * d[0] + d[1] * d[1] + d[2] * d[2] > v.range * v.range {

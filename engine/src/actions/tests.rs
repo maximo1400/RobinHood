@@ -1610,3 +1610,24 @@ fn removed_body_frees_the_carrier_after_lift() {
     assert!(!s.drain_action_events().iter().any(|e| matches!(e, ActionEvent::Dropped { .. })));
     s.order_crouch(h, true).unwrap();
 }
+
+/// Playtest B1 (`FUN_004e0550` → `FUN_004a0020`): a crouching hero sneaks up to his victim and only
+/// gets up beside him for the blow.
+#[test]
+fn crouched_hero_sneaks_up_to_punch() {
+    let Some((mut s, mut t)) = scene() else { return };
+    let h = hero(&s, "LittleJohn");
+    let v = soldier(&s, 2);
+    let started = [90.0, -90.0, 70.0, -70.0].into_iter().any(|dx| {
+        place_near(&mut s, h, v, dx);
+        s.sprites[h].motion.as_deref_mut().unwrap().crouched = true;
+        s.order_action(h, Order::Punch, v).is_ok() && s.actions.heroes[&h].busy()
+    });
+    assert!(started);
+    let mut seen = vec![vec![]];
+    run(&mut s, &mut t, 300, &[h], &mut seen);
+    let punch = seen[0].iter().position(|&a| a == ids::PUNCH).unwrap_or_else(|| panic!("no blow: {:?}", seen[0]));
+    let before = &seen[0][..punch];
+    assert!(contains_seq(before, &[ids::CROUCH_WALK, ids::STAND_UP]), "{:?}", seen[0]);
+    assert!(!before.contains(&anim::ids::WALK), "{:?}", seen[0]);
+}

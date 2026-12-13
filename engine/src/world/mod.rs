@@ -439,6 +439,7 @@ mod tests {
             parts: Vec::new(),
             base_poly: vec![(90, 190), (110, 210)],
             base_obstacles: vec![SightObstacle {
+                area: None,
                 points: vec![[90.0, 190.0, 0.0, 40.0], [110.0, 210.0, 0.0, 40.0]],
                 min: [90.0, 190.0, 0.0],
                 max: [110.0, 210.0, 40.0],

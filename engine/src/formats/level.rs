@@ -202,6 +202,9 @@ pub struct SightObstacle {
     /// Obstacle flag word `+0x00` as `FUN_005a3810` builds it from the file bytes [bin]:
     /// [`WOAW_HAS_AREA`] (4), [`WOAW_SIGHT`] (2), [`WOAW_PROJECTION`] (1), 8 (with 1), 0x20.
     pub flags: u32,
+    /// Walk area (flat index like [`super::actors::Actor::area`], `+0x15c`) and layer (`+0x15a`) of
+    /// a [`WOAW_HAS_AREA`] obstacle: the ground people of that area stand on [bin].
+    pub area: Option<(u16, u16)>,
 }
 
 /// `+0x00` bit 0: projection (stand-on) obstacle (`FUN_005a3810`, 3rd flag byte).
@@ -221,9 +224,10 @@ pub fn read_woaw_obstacles(r: &mut Reader) -> Result<Vec<SightObstacle>> {
         // `FUN_005a3810`: has-area byte (+ u16 area `+0x15c`, u16 layer `+0x15a`), then the sight,
         // projection, 0x8 and 0x20 bytes and a byte kept at `+0x168` [bin].
         let mut flags = 0;
+        let mut area = None;
         if r.u8()? != 0 {
             flags |= WOAW_HAS_AREA;
-            r.skip(4)?;
+            area = Some((r.u16()?, r.u16()?));
         }
         if r.u8()? != 0 {
             flags |= WOAW_SIGHT;
@@ -238,7 +242,7 @@ pub fn read_woaw_obstacles(r: &mut Reader) -> Result<Vec<SightObstacle>> {
         }
         r.skip(1)?; // its own material `+0x168`: never water (5) or void (8) in shipped levels [data]
         let areas = r.list(|r| r.u16())?;
-        Ok(SightObstacle { points, min, max, areas, flags })
+        Ok(SightObstacle { points, min, max, areas, flags, area })
     })
 }
 

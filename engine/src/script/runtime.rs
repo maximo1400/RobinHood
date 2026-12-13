@@ -267,6 +267,7 @@ impl ScriptRuntime {
     /// (`crate::ai::filter`). Use it instead of `Scene::step` whenever a script runs.
     pub fn step_scene(&mut self, scene: &mut Scene, t: u64) {
         self.sync_filtered(scene);
+        scene.ai.reveals = true;
         if !self.started || scene.ai.filtered.is_empty() {
             scene.step(t);
             return;
@@ -1302,6 +1303,11 @@ impl ScriptRuntime {
             .iter()
             .map(crate::ai::perception::Prism::new)
             .collect();
+        let difficulty = match scene.difficulty() {
+            0 => 1.3,
+            2 => 0.7,
+            _ => 1.0,
+        };
         let pc_eyes: Vec<([f32; 3], f32)> = self
             .host
             .world
@@ -1313,11 +1319,10 @@ impl ScriptRuntime {
                     return None;
                 }
                 let si = pc.sprite?;
-                let mut eye = scene.ai.point3(scene, si);
-                eye[2] += crate::ai::perception::EYE_STANDING;
-                // `FUN_004a0a30`: 1.5x normally, 1.95x in lookout posture 0x10 (Normal difficulty).
+                // `FUN_004a0a30`: 1.5x normally, 1.95x in lookout posture 0x10; x1.3 on Easy, x0.7 on
+                // Hard [bin].
                 let mult = if pc.posture == 0x10 { 1.95 } else { 1.5 };
-                Some((eye, mult))
+                Some((scene.ai.eye_point(scene, si), mult * difficulty))
             })
             .collect();
         for (ei, e) in self.host.world.entities.iter_mut().enumerate() {
@@ -1336,8 +1341,7 @@ impl ScriptRuntime {
                 continue;
             }
             let Some(si) = e.sprite else { continue };
-            let mut target = scene.ai.point3(scene, si);
-            target[2] += crate::ai::perception::EYE_STANDING;
+            let target = scene.ai.eye_point(scene, si);
             let seen = pc_eyes.iter().any(|&(eye, mult)| {
                 let dx = target[0] - eye[0];
                 let dy = (target[1] - eye[1]) * crate::ai::perception::Y_STRETCH;

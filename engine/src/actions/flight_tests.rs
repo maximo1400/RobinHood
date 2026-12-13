@@ -21,6 +21,7 @@ fn wall(s: &mut Scene, x0: f32, x1: f32, y: f32, top: f32) {
     let ground = vec![(x0, y - 100.0), (x1, y - 100.0), (x1, y + 100.0), (x0, y + 100.0)];
     let plane = |r| crate::ai::perception::Plane { p: 0.0, q: 0.0, r };
     s.ai.prisms.push(Prism {
+        screen: ground.iter().map(|&(x, y)| (x, y - top)).collect(),
         bbox: (x0, y - 100.0, x1, y + 100.0),
         ground,
         bottom: plane(0.0),
@@ -144,7 +145,7 @@ fn range_grows_downhill_only() {
     assert!(!s.target_in_bow_range(h, v));
     let p = s.feet_of(v);
     wall(&mut s, p.0 + r - 50.0, p.0 + r + 50.0, p.1 + 100.0, 100.0);
-    s.ai.area_prism.insert(area, 0);
+    s.ai.area_prism.insert(area, vec![0]);
     // Same area, so both stand up there: no bonus.
     assert!(!s.target_in_bow_range(h, v));
     s.sprites[v].motion.as_deref_mut().unwrap().area = None;
@@ -573,7 +574,7 @@ fn purse_refuses_side_of_walkable_wall_and_coins_stay_on_ground_under_overhang()
         nav.areas.push(upper);
         idx
     };
-    s.ai.area_prism.insert(upper_area, 0);
+    s.ai.area_prism.insert(upper_area, vec![0]);
     // Land a purse on the ground (`z = 0`) right under the overhang.
     let purse = Projectile {
         kind: Missile::Purse,
@@ -610,8 +611,23 @@ fn ground_throw_does_not_extend_a_distant_platform_across_the_street() {
     s.sprites[h].motion.as_mut().unwrap().area = Some(area);
     let p = s.feet_of(h);
     wall(&mut s, p.0 + 500.0, p.0 + 600.0, p.1, 40.0);
-    s.ai.area_prism.insert(area, 0);
+    s.ai.area_prism.insert(area, vec![0]);
     assert_eq!(s.foot3(h), (p.0, p.1, 0.0));
     assert_eq!(s.flight_ground((p.0 + 90.0, p.1), Some(area)).2, 0.0);
     assert_eq!(s.flight_ground((p.0 + 550.0, p.1), Some(area)).2, 40.0);
+}
+
+/// Playtest B7 **[eng, user choice]**: a teammate near the shooter lets the arrow pass; one far down
+/// the line is hit as in `FUN_004b7b30`.
+#[test]
+fn teammate_beside_the_shooter_lets_the_arrow_pass() {
+    for (d, passes) in [(50.0, true), (170.0, false)] {
+        let Some((mut s, h, v)) = range() else { return };
+        place_near(&mut s, h, v, 220.0);
+        let mate = s.heroes().into_iter().find(|&o| o != h).expect("second hero");
+        place_near(&mut s, mate, v, 220.0 - d);
+        let (pos, _) = landed(&shoot(&mut s, h, v).0);
+        // Will may turn the arrow aside with his sword; it stops at him either way.
+        assert_eq!(pos, s.feet_of(if passes { v } else { mate }), "{d} px ahead");
+    }
 }

@@ -148,6 +148,7 @@ fn guard_sees_hero_in_front_not_behind_wall() {
     let (px, py) = (f.1, -f.0);
     let corner = |a: f32, b: f32| [mid.0 + a * px * 80.0 + b * f.0 * 5.0, mid.1 + (a * py * 80.0 + b * f.1 * 5.0) / Y_STRETCH, 0.0, 200.0];
     let o = crate::formats::level::SightObstacle {
+            area: None,
         points: vec![corner(-1.0, -1.0), corner(1.0, -1.0), corner(1.0, 1.0), corner(-1.0, 1.0)],
         min: [0.0; 3],
         max: [0.0; 3],
@@ -223,7 +224,8 @@ fn find_open_melee_guard(s: &Scene) -> Option<usize> {
                 let walkable = |p: Vec2| nav.resolve(p, Some(layer), 4).is_some_and(|(a, q)| nav.areas[a].layer == layer && dist(p, q) < 4.0);
                 [50.0, 100.0, 120.0, 150.0].iter().all(|&d| {
                     let p = at(d, 0.0);
-                    walkable(p) && v.sees_point(&s.ai.prisms, [p.0, p.1, perception::TARGET_HEIGHT]).is_some()
+                    let g = s.ai.lift_in(nav.resolve(p, Some(layer), 4).map(|r| r.0), p);
+                    walkable(p) && v.sees_point(&s.ai.prisms, [g[0], g[1], g[2] + perception::TARGET_HEIGHT]).is_some()
                 }) && walkable(at(120.0, 80.0))
                     && walkable(at(120.0, -80.0))
                     && walkable(at(-120.0, 0.0))
@@ -1015,10 +1017,12 @@ fn dynamic_los_toggled_patch_and_moving_cart() {
         let gp = s.ai.pos(&s, g0);
         let mid = (gp.0 + 60.0 * f.0, gp.1 + 60.0 * f.1 / Y_STRETCH);
         let (px, py) = (f.1, -f.0);
+        let z = s.ai.point3(&s, gs0)[2];
         let corner = |a: f32, b: f32| {
-            [mid.0 + a * px * 60.0 + b * f.0 * 5.0, mid.1 + (a * py * 60.0 + b * f.1 * 5.0) / Y_STRETCH, 0.0, 200.0]
+            [mid.0 + a * px * 60.0 + b * f.0 * 5.0, mid.1 + z + (a * py * 60.0 + b * f.1 * 5.0) / Y_STRETCH, 0.0, z + 200.0]
         };
         s.ai.prisms[obs_idx] = Prism::new(&crate::formats::level::SightObstacle {
+            area: None,
             points: vec![corner(-1.0, -1.0), corner(1.0, -1.0), corner(1.0, 1.0), corner(-1.0, 1.0)],
             min: [0.0; 3],
             max: [0.0; 3],
@@ -1059,6 +1063,7 @@ fn dynamic_los_toggled_patch_and_moving_cart() {
     if s.world.carts.carts[0].base_obstacles.is_empty() {
         let (x, y) = s.world.carts.carts[0].initial_pos;
         s.world.carts.carts[0].base_obstacles.push(crate::formats::level::SightObstacle {
+            area: None,
             points: vec![
                 [x - 30.0, y - 30.0, 0.0, 120.0],
                 [x + 30.0, y - 30.0, 0.0, 120.0],
@@ -4771,11 +4776,11 @@ fn patrol_passes_a_noise_through_the_chief() {
     tell(&mut s, c, QueuedEvent::Noise { pos: (at.0 + 4.0, at.1), ty: nt::FOOTSTEPS, radius: 15.0 });
     assert_eq!(mains(&s, &all), [3, 3, 1, 3, 3]);
 
-    // The other patrol of the mission stands round a corner: its last man does not see the chief.
+    // The patrol in the raised courtyard of S02: all see the chief there (round 53 heights).
     let mut s = patrol_scene(&gd, "S02_Lei_MP", 400);
     let men = s.ai.patrol_men(46).to_vec();
     noise_at(&mut s, men[3], nt::FOOTSTEPS, 401);
-    assert_eq!((mains(&s, &men), s.ai.npcs[46].main), (vec![1, 1, 1, 3], main_state::DEFAULT));
+    assert_eq!((mains(&s, &men), s.ai.npcs[46].main), (vec![3; 4], main_state::SEEKING));
 }
 
 /// `FUN_0042e450`: sightings, bodies, shots, shadows and "look there" calls take the same way, an
@@ -5323,4 +5328,148 @@ fn script_queue_preserves_order_and_relayed_flag() {
     s.ai.queue_event(held, QueuedEvent::View(hero), false);
     s.ai.queue_event(held, QueuedEvent::View(hero), true);
     assert!(s.ai.queued_events[&held][0].relayed, "relayed flag was lost on duplicate View");
+}
+
+/// `FUN_0057d800`: a person stands on the highest obstacle of his walk area whose screen outline holds
+/// him; the level files store the same obstacle for every placed person (`sight_area`).
+#[test]
+fn surface_under_a_person_matches_the_level_files() {
+    let Some(gd) = test_game_data() else { return };
+    let (mut same, mut all) = (0, 0);
+    for m in ["H01_Lin_VL", "S02_Lei_MP", "H10_Yor_VL", "Emb01_FoA_EC"] {
+        let s = Scene::load(&gd, m).unwrap();
+        let nav = s.nav.as_ref().unwrap();
+        for a in s.actors.iter().filter(|a| a.poly.is_empty() && a.area >= 0) {
+            let rule = s.ai.prism_under(nav.flat.get(a.area as usize).copied().flatten(), (f32::from(a.x), f32::from(a.y)));
+            all += 1;
+            same += usize::from(rule.map_or(-1, |k| k as i16) == a.sight_area);
+        }
+    }
+    // Two targets (S02 0, H10 9) store another obstacle.
+    assert!(all > 300 && same + 2 >= all, "{same} of {all}");
+}
+
+/// Playtest B3: the chief of a patrol is shot while the men have the shooter in view. Every man who
+/// sees him attacks, except those sent to an officer (`0x79`).
+#[test]
+fn patrol_attacks_the_shooter_it_sees_when_the_chief_falls() {
+    let Some(gd) = test_game_data() else { return };
+    let mut attacked = 0;
+    for c in [27, 30] {
+        let mut s = patrol_scene(&gd, "S02_Lei_MP", 200);
+        let men = s.ai.patrol_men(c).to_vec();
+        let h = s.heroes()[0];
+        stand(&mut s, h);
+        let cs = s.ai.npcs[c].sprite;
+        let (cp, f) = (s.ai.pos(&s, c), s.ai.view(&s, c).forward());
+        let layer = s.sprites[cs].motion.as_deref().unwrap().layer;
+        place_at(&mut s, h, (cp.0 + f.0 * 200.0, cp.1 + f.1 * 200.0 / Y_STRETCH), layer);
+        s.ai.prisms.clear();
+        s.ai.area_prism.clear();
+        let from = s.feet_of(h);
+        s.actions.stimuli.arrow_hits.push(crate::actions::ArrowHit { victim: cs, shooter: h, from, layer });
+        s.on_npc_hit(cs, Some(h), crate::actions::Hit { health: 30_000, ko: 0 });
+        let mut saw = vec![0; men.len()];
+        let mut fought = vec![false; men.len()];
+        for t in 201..=350 {
+            s.step(t);
+            s.actions.heroes.get_mut(&h).unwrap().health = 10_000;
+            for (j, &m) in men.iter().enumerate() {
+                saw[j] += u32::from(s.ai.visibility(&s, m, h) > 0.0);
+                fought[j] |= s.ai.npcs[m].main == main_state::ATTACKING || s.ai.npcs[m].sub == 0x79;
+            }
+        }
+        for j in 0..men.len() {
+            assert!(saw[j] < 25 || fought[j], "chief {c}, man {j}: saw {saw:?}, fought {fought:?}");
+            attacked += usize::from(fought[j]);
+        }
+    }
+    assert!(attacked >= 4, "{attacked}");
+}
+
+/// Playtest B5: a patrol reports a dead man in its way like a knocked-out one; and a man it knows as
+/// knocked out is news again once he is dead (`0x48b510` sets `+0x4ee` like `0x48d990`).
+#[test]
+fn patrol_notices_dead_men_like_knocked_out_ones() {
+    let Some(gd) = test_game_data() else { return };
+    let c = 27;
+    for (health, ko) in [(30_000, 0), (0, 1000)] {
+        let mut s = patrol_scene(&gd, "S02_Lei_MP", 200);
+        s.heroes().into_iter().for_each(|h| s.sprites[h].hidden = true);
+        let men = s.ai.patrol_men(c).to_vec();
+        let victim = (0..s.ai.npcs.len())
+            .find(|&i| {
+                let n = &s.ai.npcs[i];
+                i != c && !men.contains(&i) && n.role == Role::Guard && n.squad.is_empty() && !s.sprites[n.sprite].hidden
+            })
+            .unwrap();
+        let b = s.ai.npcs[victim].sprite;
+        let h = s.heroes().first().copied();
+        let (cp, f) = (s.ai.pos(&s, c), s.ai.view(&s, c).forward());
+        let layer = s.sprites[s.ai.npcs[c].sprite].motion.as_deref().unwrap().layer;
+        place_at(&mut s, b, (cp.0 + f.0 * 150.0, cp.1 + f.1 * 150.0 / Y_STRETCH), layer);
+        s.on_npc_hit(b, h, crate::actions::Hit { health, ko });
+        let noticed = (201..=260).find(|&t| {
+            s.step(t);
+            s.ai.npcs[c].body == Some(b) || men.iter().any(|&m| s.ai.npcs[m].body == Some(b))
+        });
+        assert!(noticed.is_some(), "health {health}, ko {ko}");
+        if ko > 0 {
+            let knows = |s: &Scene| s.ai.npcs.iter().filter(|n| n.known.contains(&b)).count();
+            assert!(knows(&s) > 0);
+            s.on_npc_hit(b, h, crate::actions::Hit { health: 30_000, ko: 0 });
+            assert_eq!(knows(&s), 0, "dead now: to be noticed anew");
+        }
+    }
+}
+
+/// Playtest B9 (`FUN_004303e0`): an archer whose enemy goes out of sight does not run after him: he
+/// watches the spot for 50 ticks and then begins a search.
+#[test]
+fn archer_watches_before_he_searches() {
+    let Some(gd) = test_game_data() else { return };
+    let (mut s, g, h) = archer_duel(&gd, 250.0).expect("archer in the open");
+    for t in 1..=100u64 {
+        s.step(t);
+        s.actions.heroes.get_mut(&h).unwrap().health = 10_000;
+    }
+    assert_eq!((s.ai.npcs[g].main, s.ai.npcs[g].target), (main_state::ATTACKING, Some(h)));
+    let start = s.ai.pos(&s, g);
+    s.sprites[h].motion.as_deref_mut().unwrap().pos.0 += 3000.0;
+    let mut left = None;
+    for t in 101..=400u64 {
+        s.step(t);
+        if s.ai.npcs[g].main != main_state::ATTACKING {
+            left = Some(t - 100);
+            break;
+        }
+        assert!(dist(start, s.ai.pos(&s, g)) < 5.0, "he ran off at {t}");
+    }
+    assert!(left.is_some_and(|t| t >= archery::OBSERVE_TICKS), "{left:?}");
+    assert_eq!(s.ai.npcs[g].main, main_state::SEEKING);
+}
+
+/// `FUN_00488f60` case 0: a soldier the player has not revealed yet does not notice heroes in the open.
+#[test]
+fn unrevealed_guard_does_not_notice_heroes() {
+    let Some(gd) = test_game_data() else { return };
+    for blipped in [true, false] {
+        let mut s = Scene::load(&gd, "H01_Lin_VL").unwrap();
+        s.ai.prisms.clear();
+        s.ai.area_prism.clear();
+        let g = find_open_melee_guard(&s).unwrap();
+        lock_other_npcs(&mut s, &[g]);
+        post_guard_here(&mut s, g);
+        let (gs, h) = (s.ai.npcs[g].sprite, s.heroes()[0]);
+        stand(&mut s, h);
+        let f = s.ai.view(&s, g).forward();
+        place_rel(&mut s, h, gs, 120.0, f);
+        s.set_blipped(gs, blipped);
+        s.ai.reveals = true;
+        let noticed = (1..=100).any(|t| {
+            s.step(t);
+            s.ai.npcs[g].main == main_state::ATTACKING
+        });
+        assert_eq!(noticed, !blipped);
+    }
 }

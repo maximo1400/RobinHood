@@ -26,6 +26,10 @@ pub const TARGET_HEIGHT: f32 = 45.0;
 /// Crouched target point (`0x478960`: postures `7,8,10,0x14,0x16` → z + 25) [bin]. Lying postures
 /// (`3,0xc,0xd,0x11,0x12`) use z + 2 and posture 0x10 (on Little John's hands) z + 85 [bin].
 pub const TARGET_CROUCHED: f32 = 25.0;
+/// Looked-at point of somebody lying on the ground (dead, knocked out, tied, under a net) [bin].
+pub const TARGET_LYING: f32 = 2.0;
+/// Eye height of somebody lying on the ground (`FUN_00478c20`) [bin].
+pub const EYE_LYING: f32 = 5.0;
 /// Visibility multiplier when crouched (`FUN_00489680`: target posture 10 -> x0.5) **[C]**.
 pub const CROUCH_VIS_MULT: f32 = 0.5;
 /// Visibility multiplier when standing in sword stance (`FUN_00489680`: sub-posture `+0x144` in
@@ -140,6 +144,8 @@ pub struct Prism {
     /// gathers only [`WOAW_SIGHT`] obstacles, `FUN_004eff80(…, 1)` (leg-up headroom) only
     /// [`WOAW_PROJECTION`] ones (`FUN_004ee770`: `flags & mode == mode`) [bin].
     pub flags: u32,
+    /// Screen outline of the top face (ground y − top height).
+    pub screen: Vec<(f32, f32)>,
 }
 
 impl Prism {
@@ -152,17 +158,13 @@ impl Prism {
         let bbox = ground.iter().fold((f32::MAX, f32::MAX, f32::MIN, f32::MIN), |b, p| (b.0.min(p.0), b.1.min(p.1), b.2.max(p.0), b.3.max(p.1)));
         let zmax = o.points.iter().map(|p| p[3]).fold(0.0, f32::max);
         let flat = bottoms.iter().all(|p| p.2 == 0.0);
-        Prism { ground, bottom, top, bbox, zmax, flat, flags: o.flags }
+        let screen = ground.iter().map(|&(x, y)| (x, y - top.at(x, y))).collect();
+        Prism { ground, bottom, top, bbox, zmax, flat, flags: o.flags, screen }
     }
 
     /// Blocks sight lines (`FUN_004eff80(…, 2)` gathers it) [bin].
     pub fn blocks_sight(&self) -> bool {
         self.flags & WOAW_SIGHT != 0
-    }
-
-    /// Screen outline of the top face (ground y − top height).
-    pub fn top_screen(&self) -> Vec<(f32, f32)> {
-        self.ground.iter().map(|&(x, y)| (x, y - self.top.at(x, y))).collect()
     }
 
     /// Ground 3D point of a character standing on this prism at screen `s` (`FUN_0055f290`).
@@ -550,6 +552,7 @@ mod tests {
 
     fn wall() -> Prism {
         let o = SightObstacle {
+            area: None,
             points: vec![[100.0, 100.0, 0.0, 80.0], [200.0, 100.0, 0.0, 80.0], [200.0, 110.0, 0.0, 80.0], [100.0, 110.0, 0.0, 80.0]],
             min: [100.0, 100.0, 0.0],
             max: [200.0, 110.0, 80.0],
