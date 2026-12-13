@@ -1,6 +1,6 @@
 # Round 51: review of commits f1840971 (guard search / shot / attention) and d5b3590 (patrols)
 
-Status: **fixes implemented, running verification** (all 6 targeted regression tests + full 39-mission patrol hunt + smoke + full test suite).
+Status: **done**. The reviewing agent ran out of quota before the last checks; the main thread ran them and merged.
 
 ## Scope
 
@@ -78,4 +78,4 @@ Status: **fixes implemented, running verification** (all 6 targeted regression t
 
 ## Hunt harness & verification
 
-- Pending final verification runs.
+- Merged with the abilities round: 639 + 29 tests pass; `--hunt` 39 missions, 1972 guards, 56 patrols, 0 issues; `--seeds 1,2`, `--campaign` and `--abilities` without failures.
