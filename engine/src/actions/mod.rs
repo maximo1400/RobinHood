@@ -2958,7 +2958,8 @@ impl Scene {
                 hero.next_strike = start + pick_off + 1;
                 let max_reach = prof.as_ref().map_or(PUNCH_REACH, |p| p.reach(slot).1);
                 stand(&mut steps);
-                if dist > max_reach || self.inside_building(h) {
+                let moving_target = self.target_velocity(target) != (0.0, 0.0);
+                if dist > max_reach || moving_target || self.inside_building(h) {
                     steps.push_back(Step::Approach {
                         target,
                         reach: max_reach * 0.8,
@@ -4587,6 +4588,34 @@ impl Scene {
                 }
                 continue;
             }
+            if let Some(net) = self.actions.npcs.get(&i).and_then(|n| {
+                n.acts.iter().find_map(|a| match a.effect {
+                    NpcEffect::FreeNet { net } => Some(net),
+                    _ => None,
+                })
+            }) && !self
+                .actions
+                .items
+                .nets
+                .iter()
+                .any(|x| x.sprite == net && x.gone_at.is_none() && !x.victims.is_empty())
+            {
+                let dir = {
+                    let n = self.actions.npcs.get_mut(&i).unwrap();
+                    n.acts.clear();
+                    n.dir
+                };
+                let idle = self.sprites.get(i).map_or(anim::ids::STAND, |s| {
+                    let t = AnimTable::new(s.object());
+                    if t.has(anim::ids::STAND) || !t.has(anim::ids::IDLE_REST) {
+                        anim::ids::STAND
+                    } else {
+                        anim::ids::IDLE_REST
+                    }
+                });
+                self.play(i, idle, dir, false);
+                return;
+            }
             let Some(act) = self.actions.npcs.get_mut(&i).unwrap().acts.pop_front() else {
                 return;
             };
@@ -4762,6 +4791,9 @@ impl Scene {
             hero.approaching = None;
             hero.auto_counter = None;
             hero.melee_lock = None;
+        }
+        if self.world.bonuses.pending.is_some_and(|(bh, _)| bh == h) {
+            self.world.bonuses.pending = None;
         }
         self.order_stop(&[h]);
         self.advance_hero(h);
@@ -4952,6 +4984,12 @@ impl Scene {
                         self.cancel(h);
                         return;
                     }
+                    if let Effect::PickUp(b) = effect
+                        && !self.can_collect_bonus(h, b)
+                    {
+                        self.cancel(h);
+                        return;
+                    }
                     if let Effect::Punch(t)
                     | Effect::Shoot(t)
                     | Effect::Tie(t)
@@ -5065,6 +5103,64 @@ impl Scene {
             .is_some_and(|m| m.is_moving())
     }
 
+    /// Estimated velocity of moving sprite `target` in map pixels per tick (0 when standing still).
+    fn target_velocity(&self, target: usize) -> (f32, f32) {
+        let Some(s) = self.sprites.get(target) else {
+            return (0.0, 0.0);
+        };
+        let Some(m) = s.motion.as_deref() else {
+            return (0.0, 0.0);
+        };
+        let speed_from_group = |obj: &crate::formats::rhs::RhsObject, gi: usize, mult: f32, fallback: f32| -> f32 {
+            let Some(g) = obj.groups.get(gi) else {
+                return fallback;
+            };
+            let ticks = anim::group_ticks(g);
+            if ticks == 0 {
+                return fallback;
+            }
+            let sum: f32 = g.frames.iter().map(|f| f.extra.unsigned_abs() as f32).sum();
+            let v = sum * crate::orders::SPEED * mult / ticks as f32;
+            if v > 0.1 { v } else { fallback }
+        };
+        if m.is_moving()
+            && let Some(next) = m.path.get(m.next)
+        {
+            let dx = next.pos.0 - m.pos.0;
+            let dy = (next.pos.1 - m.pos.1) * Y_STRETCH;
+            let len = dx.hypot(dy);
+            if len > 1e-3 {
+                let fallback = if m.running { 4.2 } else { 2.0 };
+                let v = speed_from_group(s.object(), m.group, m.speed, fallback);
+                return (dx / len * v, dy / len * v / Y_STRETCH);
+            }
+        }
+        // Script-driven moves advance `m.pos` directly while playing a walk/run animation.
+        if matches!(s.anim, anim::ids::WALK | anim::ids::RUN | ids::CROUCH_WALK | ids::DRUNK_WALK) {
+            let v = if s.anim == anim::ids::RUN { 4.2 } else { 2.0 };
+            return items::dir_offset(m.dir, v);
+        }
+        (0.0, 0.0)
+    }
+
+    /// Ticks from starting `anim` on hero `h` facing `tp` until its key frame fires.
+    fn attack_key_ticks(&self, h: usize, anim_id: u16, hp: (f32, f32), tp: (f32, f32)) -> u64 {
+        let Some(s) = self.sprites.get(h) else {
+            return 8;
+        };
+        let dir = if (hp.0 - tp.0).abs() + (hp.1 - tp.1).abs() < 1.0 {
+            sprite_dir(s)
+        } else {
+            dir_from_vector(tp.0 - hp.0, tp.1 - hp.1)
+        };
+        let obj = s.object();
+        let table = AnimTable::new(obj);
+        table
+            .group(obj, anim_id, dir)
+            .and_then(|gi| key_tick(&obj.groups[gi]))
+            .unwrap_or(8)
+    }
+
     /// Walk toward `target`; true once within `reach`.
     fn approach(&mut self, h: usize, target: usize, reach: f32, moving: bool) -> bool {
         let tp = self.feet_of(target);
@@ -5073,7 +5169,105 @@ impl Scene {
             .get(target)
             .and_then(|s| s.motion.as_deref())
             .map(|m| m.layer);
+        // When pursuing a moving target for a melee blow, stopping at the static `reach` lets the
+        // target walk out of execution reach before the key frame fires (causing an infinite whiff
+        // and retry loop). Close tighter and lead the target when it is moving away.
+        let v = self.target_velocity(target);
+        if v.0 != 0.0 || v.1 != 0.0 {
+            let hp = self.feet_of(h);
+            let moving_away = (tp.0 - hp.0) * v.0 + (tp.1 - hp.1) * v.1 > 0.0;
+            if moving_away
+                && let Some(Step::Play { anim, effect, .. }) = self.actions.heroes.get(&h).and_then(|x| x.steps.get(1).copied())
+                && matches!(effect, Effect::Punch(_) | Effect::Sword(..))
+            {
+                let in_transit = self
+                    .sprites
+                    .get(h)
+                    .and_then(|s| s.motion.as_deref())
+                    .is_some_and(|m| m.climb.transit.is_some());
+                let key = self.attack_key_ticks(h, anim, hp, tp) as f32;
+                let pred = (tp.0 + v.0 * key, tp.1 + v.1 * key);
+                let pred_ok = match effect {
+                    Effect::Punch(_) => (hp.0 - pred.0).hypot(hp.1 - pred.1) <= PUNCH_EXEC_REACH - 4.0,
+                    Effect::Sword(_, slot) => {
+                        let max_reach = self.sword_of(h).map_or(PUNCH_REACH, |p| p.reach(slot).1);
+                        ground_dist(hp, pred) <= (max_reach - 4.0).max(12.0)
+                    }
+                    _ => true,
+                };
+                let d_now = ground_dist(hp, tp);
+                if !in_transit && !self.inside_building(h) && ((pred_ok && d_now <= reach) || d_now <= 12.0) {
+                    return true;
+                }
+                let lead = (tp.0 + v.0 * 6.0, tp.1 + v.1 * 6.0);
+                return self.approach_lead(h, tp, lead, target_layer, moving);
+            }
+        }
         self.approach_to(h, tp, target_layer, reach, moving)
+    }
+
+    /// Pursue a moving target by aiming at `lead` (falling back to `tp`) without a behind-target
+    /// stand-off offset.
+    fn approach_lead(
+        &mut self,
+        h: usize,
+        tp: (f32, f32),
+        lead: (f32, f32),
+        target_layer: Option<u16>,
+        moving: bool,
+    ) -> bool {
+        let tpi = (tp.0.round() as i32, tp.1.round() as i32);
+        let state = self.actions.heroes.get(&h).and_then(|x| x.approaching);
+        let path_goal = self.sprites[h]
+            .motion
+            .as_deref()
+            .and_then(|m| m.path.last())
+            .map(|p| p.pos);
+        let target_moved =
+            state.is_some_and(|a| (a.aimed_at.0 - tpi.0).abs() + (a.aimed_at.1 - tpi.1).abs() > 12);
+        if let Some(a) = state {
+            if moving
+                && path_goal.is_some_and(|g| (g.0 - a.goal.0).abs() + (g.1 - a.goal.1).abs() > 0.5)
+            {
+                self.cancel(h); // re-ordered by the player
+                return false;
+            }
+            if moving && !target_moved {
+                return false;
+            }
+            if !moving && a.tries >= 3 && !target_moved {
+                self.cancel(h);
+                return false;
+            }
+        }
+        let running = self.sprites[h].motion.as_deref().is_some_and(|m| m.running);
+        let tries = if target_moved {
+            1
+        } else {
+            state.map_or(0, |a| a.tries) + 1
+        };
+        if !self.approach_move(h, lead, target_layer, running)
+            && !self.approach_move(h, tp, target_layer, running)
+        {
+            if moving && state.is_some() {
+                return false;
+            }
+            self.cancel(h);
+            return false;
+        }
+        let goal = self.sprites[h]
+            .motion
+            .as_deref()
+            .and_then(|m| m.path.last())
+            .map_or(lead, |p| p.pos);
+        if let Some(hero) = self.actions.heroes.get_mut(&h) {
+            hero.approaching = Some(Approaching {
+                goal,
+                aimed_at: tpi,
+                tries,
+            });
+        }
+        false
     }
 
     /// Resolve `target` preferring `target_layer` (or the landing layer of an active crossing) and

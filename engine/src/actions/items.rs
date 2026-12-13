@@ -630,7 +630,18 @@ impl Scene {
     /// `0x47854c`) [bin].
     fn net_lies(&mut self, sprite: usize, pos: (f32, f32)) {
         if sprite != usize::MAX {
-            self.world.bonuses.spawn_item_drop(NET_BONUS, sprite, pos);
+            if let Some(b) = self
+                .world
+                .bonuses
+                .bonuses
+                .iter_mut()
+                .find(|b| !b.collected && b.sprite == Some(sprite))
+            {
+                b.x = pos.0.round().clamp(0.0, u16::MAX as f32) as u16;
+                b.y = pos.1.round().clamp(0.0, u16::MAX as f32) as u16;
+            } else {
+                self.world.bonuses.spawn_item_drop(NET_BONUS, sprite, pos);
+            }
         }
     }
 
@@ -776,6 +787,7 @@ impl Scene {
         if n.netted.take().is_none() {
             return;
         }
+        self.ai.forget_known(v);
         if n.down() {
             return;
         }
@@ -784,7 +796,6 @@ impl Scene {
         let len = self.play(v, ids::GET_UP, dir, true).max(1);
         self.actions.npcs.get_mut(&v).unwrap().recover_at = Some(now + len);
         self.ai.set_item_state(v, crate::ai::main_state::WONDERING, crate::ai::sub::WONDERING_WATCHING, now + len + 50);
-        self.ai.forget_known(v);
     }
 
     /// Sprite of the net holding NPC or hero `i`, if any.
@@ -1356,6 +1367,7 @@ impl Scene {
             || b.sprite.is_some_and(|si| self.sprites.get(si).is_some_and(|s| s.hidden))
             || hero.down()
             || hero.netted.is_some()
+            || hero.carrying.is_some()
             || self.sprites.get(h).is_none_or(|s| s.hidden)
         {
             return false;

@@ -1461,3 +1461,103 @@ fn arrow_kill_gives_the_shooter_archery_experience() {
     restored.restore_state(&mut r).unwrap();
     assert_eq!(restored.experience, s.actions.experience);
 }
+
+/// Round 49 review of commit 443d870: `Order::Finish` cancelled before key frame leaves the
+/// soldier alive, a body picked up or tied by another hero is not killed, and a full mission
+/// save/load mid-animation completes the kill cleanly once.
+#[test]
+fn finishing_blow_edge_cases_and_save_load() {
+    let Some(gd) = test_game_data() else { return };
+    let mut s = Scene::load(&gd, MISSION).unwrap();
+    s.ai.enabled = false;
+    let will = hero(&s, "WillScarlet");
+    let john = hero(&s, "LittleJohn");
+    let v = soldier(&s, 1);
+    place_near(&mut s, will, v, 20.0);
+    place_near(&mut s, john, v, 20.0);
+    let set_ko = |s: &mut Scene, v: usize| {
+        let n = s.actions.npcs.get_mut(&v).unwrap();
+        n.ko_meter = 300;
+        n.money = 0;
+        n.tied = false;
+        n.state = NpcState::KnockedOut { until: u64::MAX };
+    };
+    set_ko(&mut s, v);
+
+    // 1) Cancelled before key frame: soldier stays alive and knocked out.
+    let (mut t, mut seen) = (1, vec![vec![], vec![]]);
+    s.order_action(will, Order::Finish, v).unwrap();
+    while s.sprites[will].anim != ids::FINISH_OFF {
+        run(&mut s, &mut t, 1, &[will, v], &mut seen);
+        assert!(t < 80);
+    }
+    let p = s.feet_of(will);
+    assert!(
+        s.order_move(&[will], (p.0 + 40.0, p.1), false) > 0
+            || s.order_move(&[will], (p.0 - 40.0, p.1), false) > 0
+    );
+    run(&mut s, &mut t, 40, &[will, v], &mut seen);
+    assert!(matches!(s.npc_state(v), Some(NpcState::KnockedOut { .. })), "cancelled finish killed target");
+
+    // 2) Another hero picks up the body during FINISH_OFF: key frame refuses to kill a carried body.
+    place_near(&mut s, will, v, 20.0);
+    s.order_action(will, Order::Finish, v).unwrap();
+    while s.sprites[will].anim != ids::FINISH_OFF {
+        run(&mut s, &mut t, 1, &[will, v], &mut seen);
+        assert!(t < 200);
+    }
+    s.actions.npcs.get_mut(&v).unwrap().carried_by = Some(john);
+    run(&mut s, &mut t, 30, &[will, v], &mut seen);
+    assert!(matches!(s.npc_state(v), Some(NpcState::KnockedOut { .. })), "carried body was killed");
+    s.actions.npcs.get_mut(&v).unwrap().carried_by = None;
+
+    // 3) Target dies during FINISH_OFF (e.g. shot/finished by a second hero): no second Died event.
+    s.order_action(will, Order::Finish, v).unwrap();
+    while s.sprites[will].anim != ids::FINISH_OFF {
+        run(&mut s, &mut t, 1, &[will, v], &mut seen);
+        assert!(t < 300);
+    }
+    s.on_npc_hit(v, Some(john), Hit { health: 500, ko: 0 });
+    s.drain_action_events();
+    run(&mut s, &mut t, 30, &[will, v], &mut seen);
+    let extra_died = s
+        .drain_action_events()
+        .into_iter()
+        .filter(|e| matches!(e, ActionEvent::Died { target, .. } if *target == v))
+        .count();
+    assert_eq!(extra_died, 0, "dead target should not be killed again");
+
+    // 4) Save/load mid-FINISH_OFF animation completes the kill cleanly once.
+    let v2 = soldier(&s, 2);
+    set_ko(&mut s, v2);
+    place_near(&mut s, will, v2, 20.0);
+    s.order_action(will, Order::Finish, v2).unwrap();
+    while s.sprites[will].anim != ids::FINISH_OFF {
+        run(&mut s, &mut t, 1, &[will, v2], &mut seen);
+        assert!(t < 400);
+    }
+    let header = crate::save::SaveHeader {
+        version: crate::save::SAVE_VERSION,
+        mission_name: s.mission_name.clone(),
+        mission_title: s.mission_name.clone(),
+        timestamp_secs: 0,
+        sim_tick: t,
+        in_campaign: false,
+        difficulty: crate::ui::Difficulty::Medium,
+    };
+    let bytes = crate::save::encode_mission_save(&header, &Default::default(), &s, None).unwrap();
+    let mut s2 = Scene::load(&gd, MISSION).unwrap();
+    s2.ai.enabled = false;
+    crate::save::decode_mission_save(&bytes).unwrap().restore(&mut s2, None).unwrap();
+    s2.drain_action_events();
+    let mut t2 = t;
+    let mut seen2 = vec![vec![], vec![]];
+    run(&mut s2, &mut t2, 40, &[will, v2], &mut seen2);
+    assert_eq!(s2.npc_state(v2), Some(NpcState::Dead), "reloaded finish did not kill");
+    let died = s2
+        .drain_action_events()
+        .into_iter()
+        .filter(|e| matches!(e, ActionEvent::Died { target, .. } if *target == v2))
+        .count();
+    assert_eq!(died, 1);
+}

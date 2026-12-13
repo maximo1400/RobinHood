@@ -1729,3 +1729,114 @@ fn punch_reach_is_measured_on_the_map() {
     run(&mut s, &mut t, 30, &[h], &mut seen);
     assert!(s.is_down(v), "the blow fell short");
 }
+
+/// Regression (round 49): punching a guard walking away must close/lead instead of stopping at
+/// `PUNCH_REACH` and whiffing every key frame.
+#[test]
+fn punch_pursues_and_lands_on_walking_guard() {
+    let Some(gd) = test_game_data() else { return };
+    let mut s = Scene::load(&gd, "H09_Not_VL").unwrap();
+    // Step 40 ticks (same warmup as `rhsmoke --hunt`) and pick a patrolling guard walking a
+    // straight segment > 80 px (`H09_Not_VL` npc 115 was a hunt case).
+    let h = hero(&s, "RobinHood");
+    let mut t = 0u64;
+    let mut seen = vec![vec![]];
+    run(&mut s, &mut t, 40, &[h], &mut seen);
+    let Some(g) = s.ai.npcs.iter().position(|n| {
+        n.role == Role::Guard
+            && !s.sprites[n.sprite].hidden
+            && !s.npc_disabled(n.sprite)
+            && s.actions.npcs.get(&n.sprite).is_some_and(|a| !a.armoured && !a.rider)
+            && s.sprites[n.sprite].motion.as_deref().is_some_and(|m| {
+                m.is_moving()
+                    && !m.running
+                    && m.path
+                        .get(m.next)
+                        .is_some_and(|next| (next.pos.0 - m.pos.0).hypot(next.pos.1 - m.pos.1) > 80.0)
+            })
+    }) else {
+        panic!("no walking guard found in H09_Not_VL after warmup");
+    };
+    let v = s.ai.npcs[g].sprite;
+    // Hide other NPCs so they don't interfere.
+    for j in 0..s.ai.npcs.len() {
+        if j != g {
+            let os = s.ai.npcs[j].sprite;
+            s.sprites[os].hidden = true;
+            s.ai.set_locked(os, true);
+        }
+    }
+    // Place hero ~28 px directly behind the walking guard (the exact distance that used to whiff forever).
+    let (gp, gdir, glayer) = {
+        let m = s.sprites[v].motion.as_deref().unwrap();
+        (m.pos, m.dir, m.layer)
+    };
+    let back = items::dir_offset((gdir + 8) & 15, 28.0);
+    let hp = (gp.0 + back.0, gp.1 + back.1);
+    let area = s.nav.as_ref().unwrap().resolve(hp, Some(glayer), 32).unwrap().0;
+    {
+        let m = s.sprites[h].motion.as_deref_mut().unwrap();
+        m.pos = hp;
+        m.area = Some(area);
+        m.layer = glayer;
+        m.dir = gdir;
+        m.path.clear();
+        m.next = 0;
+        m.running = false;
+        s.sprites[h].pos = m.feet();
+    }
+    s.order_action(h, Order::Punch, v).unwrap();
+    for _ in 0..80 {
+        run(&mut s, &mut t, 1, &[h], &mut seen);
+        if s.is_down(v) {
+            break;
+        }
+    }
+    assert!(s.is_down(v), "punch whiffed endlessly behind walking guard");
+}
+
+/// Regression (round 49): retiring archers turn back over multiple ticks in `(4, 0xb6)` instead of
+/// snapping 180° in 0 ticks, and a sword-capable hero running after a retiring crossbowman closes
+/// in and finishes the fight.
+#[test]
+fn sword_pursues_retiring_crossbowman_and_retire_turn_steps_facing() {
+    let Some(gd) = test_game_data() else { return };
+    let mut s = Scene::load(&gd, "Tac06_FoB_EC").unwrap();
+    let Some(g) = s.ai.npcs.iter().position(|n| {
+        n.role == Role::Guard
+            && n.ranged
+            && !s.sprites[n.sprite].hidden
+            && !s.npc_disabled(n.sprite)
+    }) else {
+        return;
+    };
+    let v = s.ai.npcs[g].sprite;
+    for j in 0..s.ai.npcs.len() {
+        if j != g {
+            let os = s.ai.npcs[j].sprite;
+            s.sprites[os].hidden = true;
+            s.ai.set_locked(os, true);
+        }
+    }
+    let h = s.heroes()[0];
+    place_near(&mut s, h, v, 38.0);
+    s.sprites[h].motion.as_deref_mut().unwrap().running = true;
+    s.order_action(h, Order::Sword, v).unwrap();
+    let mut t = 0u64;
+    let mut seen = vec![vec![]];
+    let mut saw_retire_turn = false;
+    for step in 0..550 {
+        run(&mut s, &mut t, 1, &[h], &mut seen);
+        if s.ai.npcs[g].sub == sub::ARCHER_RETIRE_TURN {
+            saw_retire_turn = true;
+        }
+        if s.npc_disabled(v) {
+            break;
+        }
+        if step % 40 == 39 && s.hero_melee_target(h).is_none() {
+            s.sprites[h].motion.as_deref_mut().unwrap().running = true;
+            let _ = s.order_action(h, Order::Sword, v);
+        }
+    }
+    assert!(s.npc_disabled(v), "hero failed to defeat retiring ranged guard (saw_retire_turn={saw_retire_turn})");
+}

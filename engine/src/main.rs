@@ -1902,8 +1902,10 @@ impl<'tc, C> Session<'tc, C> {
                             && let Some(ti) = self.scene.aim_target_at(order, p, tick)
                         {
                             self.fire_armed_target(order, ti);
-                        } else if let Some((h, bonus)) =
-                            who.first().and_then(|&h| Some((h, game::net_under(&self.scene, h, p, tick)?)))
+                        } else if armed.is_none()
+                            && !add
+                            && let Some((h, bonus)) =
+                                who.first().and_then(|&h| Some((h, game::net_under(&self.scene, h, p, tick)?)))
                         {
                             // The net over somebody, taken back with him in it (`0x4b14a0`).
                             if !self.plan_or_direct(QuickCommand::Bonus { hero: h, bonus }) {

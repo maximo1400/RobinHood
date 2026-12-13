@@ -102,6 +102,8 @@ pub mod sub {
     /// The enemy is in view but out of range (`ai::archery`) [bin].
     pub const BOW_OBSERVING: u8 = 0xb3;
     pub const ARCHER_RETIRE: u8 = 0xb5;
+    /// Turn back to face the target after retiring (`FUN_00412f70`, `ai::archery`) [bin].
+    pub const ARCHER_RETIRE_TURN: u8 = 0xb6;
     /// On the way along an `NLIP` path, and the last leg to his shooting point [bin].
     pub const ARCHER_RUN_ON_PATH: u8 = 0xc6;
     pub const ARCHER_FINAL_SPRINT: u8 = 0xc7;
@@ -2998,6 +3000,7 @@ impl Ai {
             | sub::BOW_LOADING
             | sub::BOW_OBSERVING
             | sub::ARCHER_RETIRE
+            | sub::ARCHER_RETIRE_TURN
             | sub::ARCHER_RUN_ON_PATH
             | sub::ARCHER_FINAL_SPRINT => self.chase(scene, i, tick),
             sub::PROTECTING_WITH_SHIELD

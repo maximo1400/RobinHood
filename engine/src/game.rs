@@ -2075,8 +2075,8 @@ pub fn context_cursor_with_modifier(
         if scene.legup_rider_for(selected, h).is_some() {
             return CursorKind::Interact;
         }
-        // Stuteley takes the net off a teammate like off anybody (`0x4b14a0`).
-        if selected.first().is_some_and(|&x| scene.net_to_take(x, h).is_some()) {
+        // Stuteley takes the net off a teammate like off anybody (`0x4b14a0`) on a plain click.
+        if !modifier && selected.first().is_some_and(|&x| scene.net_to_take(x, h).is_some()) {
             return CursorKind::Interact;
         }
         // A knocked-out or netted teammate: wake / free them (`FUN_00483500`).
@@ -2116,7 +2116,7 @@ pub fn context_cursor_with_modifier(
                 (_, false) => CursorKind::AttackRed,
             };
         }
-        if scene.net_to_take(h, v).is_some() {
+        if !modifier && scene.net_to_take(h, v).is_some() {
             return CursorKind::Interact;
         }
         let down = scene.actions.npcs.get(&v).is_some_and(|n| n.down());

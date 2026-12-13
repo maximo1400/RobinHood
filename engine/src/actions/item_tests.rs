@@ -1515,3 +1515,188 @@ fn net_catches_a_soldier_with_the_ai_running() {
     assert!((82..=92).contains(&(t - since)), "net off {} ticks after his arrival", t - since);
 }
 
+/// Round 49 review of commit 443d870:
+/// - If the netted victim dies/is KO'd while Stuteley is walking to or bending down for the net,
+///   `net_lies` preserves the bonus index so Stuteley still recovers his net.
+/// - If Stuteley takes the net while a comrade is tugging (`npc_take_net_off`), the comrade stops
+///   tugging immediately instead of kneeling for 70 ticks on empty air.
+/// - If a victim goes down during the 8-tick net slide, `release_from_net` still calls
+///   `ai.forget_known(v)` so comrades notice the body.
+/// - Shift+click (`modifier = true`) on a netted guard does not hijack the cursor to take-net.
+#[test]
+fn net_pickup_survives_victim_death_and_aborts_stale_tugs() {
+    let Some(gd) = test_game_data() else { return };
+    let mut s = Scene::load(&gd, MISSION).unwrap();
+    s.ai.enabled = false;
+    let st = hero(&s, "Stuteley");
+    let v = soldier(&s, 0);
+    let mate = soldier(&s, 1);
+    place_near(&mut s, st, v, 150.0);
+    let at = s.feet_of(v);
+    s.order_at(st, Order::ThrowNet, at).unwrap();
+    let (mut t, mut seen) = (1, vec![vec![], vec![]]);
+    run_item(&mut s, &mut t, st, &[st, v], &mut seen);
+    let _net = s.net_of(v).expect("caught");
+    // Plain click cursor on netted soldier is Interact (take net), Shift+click is NOT hijacked.
+    let sys = crate::text::TextSystem::load(&gd).unwrap();
+    let hud = crate::ui::Hud::new(&gd, &sys, &s).unwrap();
+    let vp = s.feet_of(v);
+    assert_eq!(
+        crate::game::context_cursor_with_modifier(&s, &hud, &[st], None, vp, t, false),
+        crate::ui::CursorKind::Interact
+    );
+    assert_ne!(
+        crate::game::context_cursor_with_modifier(&s, &hud, &[st], None, vp, t, true),
+        crate::ui::CursorKind::Interact
+    );
+
+    // Order Stuteley to walk from 150 px away to take the net, then kill the victim mid-walk.
+    let b = s.net_to_take(st, v).expect("net bonus");
+    assert!(s.order_collect_bonus(st, b));
+    run(&mut s, &mut t, 5, &[st, v], &mut seen);
+    assert!(s.world.bonuses.pending == Some((st, b)));
+    s.on_npc_hit(v, None, Hit { health: 500, ko: 0 });
+    run(&mut s, &mut t, 1, &[st, v], &mut seen);
+    assert_eq!(s.world.bonuses.pending, Some((st, b)), "bonus index invalidated when victim died");
+    for _ in 0..250 {
+        run(&mut s, &mut t, 1, &[st, v], &mut seen);
+        if s.actions.heroes[&st].item_count(ITEM_NET) == 6 {
+            break;
+        }
+    }
+    assert_eq!(s.actions.heroes[&st].item_count(ITEM_NET), 6, "Stuteley lost his net pickup");
+    assert!(s.actions.items.nets.is_empty());
+
+    // Second net on `mate`: a third soldier starts tugging, Stuteley takes the net mid-tug ->
+    // comrade aborts remaining tugs promptly.
+    let v2 = mate;
+    let helper = soldier(&s, 2);
+    place_near(&mut s, st, v2, 150.0);
+    let at2 = s.feet_of(v2);
+    s.order_at(st, Order::ThrowNet, at2).unwrap();
+    run_item(&mut s, &mut t, st, &[st, v2], &mut seen);
+    let net2 = s.net_of(v2).expect("caught v2");
+    place_near(&mut s, helper, v2, 30.0);
+    assert!(s.npc_take_net_off(helper, v2));
+    run(&mut s, &mut t, 3, &[st, v2], &mut seen);
+    assert!(s.npc_busy(helper));
+    // Stuteley pulls the net away; during the 8-tick slide, v2 gets knocked out.
+    let k_helper = s.ai.npc_of(helper).unwrap();
+    s.ai.npcs[k_helper].known.push(v2);
+    s.free_net(net2, st);
+    s.on_npc_hit(v2, None, Hit { health: 0, ko: 300 });
+    // After the current single tug ends (~17 ticks), helper must not play the remaining 3 tugs + 169.
+    run(&mut s, &mut t, 25, &[st, v2], &mut seen);
+    assert!(!s.npc_busy(helper), "comrade kept tugging empty air after net was taken");
+    assert_eq!(s.net_of(v2), None);
+    assert!(
+        !s.ai.npcs[k_helper].known.contains(&v2),
+        "victim downed during net slide stayed in AI known list"
+    );
+}
+
+/// Round 49 review of commit 443d870: bonus pickup cancellation, carrying refusal, stale pickup
+/// after crouching stand-up, and save/load mid-`PICK_UP` animation.
+#[test]
+fn pickup_cancelled_carrying_stale_and_save_load() {
+    let Some(gd) = test_game_data() else { return };
+    let mut s = Scene::load(&gd, MISSION).unwrap();
+    s.ai.enabled = false;
+    let tuck = hero(&s, "Friar Tuck");
+    let john = hero(&s, "LittleJohn");
+    let st = hero(&s, "Stuteley");
+    let (mut t, mut seen) = (1, vec![vec![]]);
+
+    // Drop an ale so we have a guaranteed collectible bonus on walkable ground.
+    s.order_action(tuck, Order::SetAle, tuck).unwrap();
+    run_item(&mut s, &mut t, tuck, &[tuck], &mut seen);
+    let ale = s.actions.items.ales[0].sprite;
+    let b = s
+        .world
+        .bonuses
+        .bonuses
+        .iter()
+        .find(|x| !x.collected && x.sprite == Some(ale))
+        .unwrap()
+        .index;
+
+    // 1) Hero carrying a body cannot collect a bonus (`can_collect_bonus` refuses).
+    let v = soldier(&s, 0);
+    s.actions.heroes.get_mut(&tuck).unwrap().carrying = Some(v);
+    assert!(!s.can_collect_bonus(tuck, b));
+    s.actions.heroes.get_mut(&tuck).unwrap().carrying = None;
+
+    // 2) Walk-to-bonus cancelled by `order_move` clears `bonuses.pending`.
+    let ap = s.feet_of(ale);
+    let move_tuck = |s: &mut Scene, goal: (f32, f32)| {
+        let (area, pos) = s.nav.as_ref().unwrap().resolve(goal, None, 64).unwrap();
+        let layer = s.nav.as_ref().unwrap().areas[area].layer;
+        let sp = &mut s.sprites[tuck];
+        let m = sp.motion.as_deref_mut().unwrap();
+        m.pos = pos;
+        m.area = Some(area);
+        m.layer = layer;
+        m.path.clear();
+        m.next = 0;
+        sp.pos = m.feet();
+    };
+    move_tuck(&mut s, (ap.0 + 90.0, ap.1));
+    assert!(s.order_collect_bonus(tuck, b));
+    assert_eq!(s.world.bonuses.pending, Some((tuck, b)));
+    let tp = s.feet_of(tuck);
+    assert!(
+        s.order_move(&[tuck], (tp.0 + 30.0, tp.1), false) > 0
+            || s.order_move(&[tuck], (tp.0 - 30.0, tp.1), false) > 0
+    );
+    assert_eq!(s.world.bonuses.pending, None, "order_move left bonuses.pending set");
+
+    // 3) Save/load in the middle of `PICK_UP` animation finishes collecting on reload.
+    move_tuck(&mut s, (ap.0 + 10.0, ap.1));
+    assert!(s.order_collect_bonus(tuck, b));
+    run(&mut s, &mut t, 3, &[tuck], &mut seen);
+    assert_eq!(s.sprites[tuck].anim, ids::PICK_UP);
+    assert_eq!(s.actions.heroes[&tuck].item_count(ITEM_ALE), 5);
+    let header = crate::save::SaveHeader {
+        version: crate::save::SAVE_VERSION,
+        mission_name: s.mission_name.clone(),
+        mission_title: s.mission_name.clone(),
+        timestamp_secs: 0,
+        sim_tick: t,
+        in_campaign: false,
+        difficulty: crate::ui::Difficulty::Medium,
+    };
+    let bytes = crate::save::encode_mission_save(&header, &Default::default(), &s, None).unwrap();
+    let mut s2 = Scene::load(&gd, MISSION).unwrap();
+    s2.ai.enabled = false;
+    crate::save::decode_mission_save(&bytes).unwrap().restore(&mut s2, None).unwrap();
+    let mut t2 = t;
+    let mut seen2 = vec![vec![]];
+    run(&mut s2, &mut t2, 30, &[tuck], &mut seen2);
+    assert_eq!(s2.actions.heroes[&tuck].item_count(ITEM_ALE), 6, "reloaded PICK_UP did not collect");
+    assert!(s2.sprites[ale].hidden);
+
+    // 4) Crouched hero standing up to take a net whose net disappears during STAND_UP cancels
+    // instead of playing PICK_UP on empty air.
+    let _ = (john, ap);
+    s.order_at(st, Order::ThrowNet, s.feet_of(st)).unwrap();
+    run_item(&mut s, &mut t, st, &[st], &mut seen);
+    let net = s.actions.items.nets[0].sprite;
+    let nb = s
+        .world
+        .bonuses
+        .bonuses
+        .iter()
+        .find(|x| !x.collected && x.sprite == Some(net))
+        .unwrap()
+        .index;
+    s.order_crouch(st, true).unwrap();
+    run(&mut s, &mut t, 40, &[st], &mut seen);
+    assert!(s.crouched(st));
+    assert!(s.order_collect_bonus(st, nb));
+    // During STAND_UP, remove the net bonus before PICK_UP starts.
+    s.world.bonuses.remove_coin_drop(net);
+    seen[0].clear();
+    run(&mut s, &mut t, 40, &[st], &mut seen);
+    assert!(!seen[0].contains(&ids::PICK_UP), "played PICK_UP after net disappeared: {:?}", seen[0]);
+}
+

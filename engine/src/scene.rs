@@ -1010,9 +1010,12 @@ impl Scene {
                 sync_motion(s);
             }
         }
-        // The new order replaces a walk paused by a blow (`crate::actions`) or pending target walk.
+        // The new order replaces a walk paused by a blow (`crate::actions`) or pending target/bonus walk.
         for i in moved {
             self.world.targets.cancel_pending(Some(i));
+            if self.world.bonuses.pending.is_some_and(|(bh, _)| bh == i) {
+                self.world.bonuses.pending = None;
+            }
             self.drop_paused_walk(i);
         }
         n + taken

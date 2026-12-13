@@ -265,6 +265,7 @@ fn is_lying_or_down_anim(anim: u16) -> bool {
             | ids::TIE_UP
             | 41..=51
             | 105..=110
+            | ids::HIT_DEAD_BOW..=ids::GET_UP_BOW
             | 125..=132
             | 244..=248
     )
@@ -404,6 +405,7 @@ fn hunt_mission(gd: &GameData, mission: &str) -> MissionHunt {
         let orig_rider = scene.actions.npcs.get(&si).is_some_and(|a| a.rider);
         let orig_ko_period = scene.actions.npcs.get(&si).map_or(25, |a| a.ko_period);
         let orig_money = scene.actions.npcs.get(&si).map_or(0, |a| a.money);
+        let orig_sub = scene.ai.npcs[i].sub;
 
         // ------------------------------------------------------------
         // 1) SIGHT + RETURN TO ROUTE
@@ -426,6 +428,8 @@ fn hunt_mission(gd: &GameData, mission: &str) -> MissionHunt {
                     let mut t = tick;
                     let mut detected = false;
                     let mut max_meter = 0.0f32;
+                    let mut ever_lost_sight = false;
+                    let mut turned_away = false;
                     for step in 0..200 {
                         t += 1;
                         if let Some(hero) = scene.actions.heroes.get_mut(&h) {
@@ -433,11 +437,19 @@ fn hunt_mission(gd: &GameData, mission: &str) -> MissionHunt {
                             hero.ko_meter = 0;
                         }
                         step_one(&mut scene, &mut script, t);
+                        let vis_now = scene.ai.visibility(&scene, i, h);
+                        if vis_now <= 0.0 {
+                            ever_lost_sight = true;
+                        }
+                        let cur_dir = scene.sprites[si].motion.as_deref().map_or(gdir, |m| m.dir);
+                        if cur_dir != gdir {
+                            turned_away = true;
+                        }
                         let n = &scene.ai.npcs[i];
                         if trace && (step < 10 || step % 25 == 0) {
                             eprintln!("  sight t+{step}: vis={:.2} meter={:.1} main={} sub={:#x} locks={} gdir={} gpos={:?}",
-                                scene.ai.visibility(&scene, i, h), n.meter, n.main, n.sub, n.locks,
-                                scene.sprites[si].motion.as_deref().map_or(0, |m| m.dir), scene.feet_of(si));
+                                vis_now, n.meter, n.main, n.sub, n.locks,
+                                cur_dir, scene.feet_of(si));
                         }
                         max_meter = max_meter.max(n.meter);
                         let ev_det = scene.ai.events.iter().any(|e| matches!(e, AiEvent::Detected { npc, .. } if *npc == i));
@@ -465,7 +477,7 @@ fn hunt_mission(gd: &GameData, mission: &str) -> MissionHunt {
                                 .as_deref()
                                 .map_or(((0.0, 0.0), 0), |m| (m.pos, m.dir));
                             let moved = dist(gp, gp_end);
-                            if max_meter >= 500.0 && (moved > 30.0 || gdir != gdir_end) {
+                            if max_meter >= 400.0 && ever_lost_sight && (moved > 30.0 || turned_away) {
                                 rep.note(
                                     "sight_patrol_passed",
                                     format!("{gtag} vis0={vis0:.2} max_meter={max_meter:.0} moved={moved:.0}px dir={gdir}->{gdir_end}"),
@@ -612,6 +624,7 @@ fn hunt_mission(gd: &GameData, mission: &str) -> MissionHunt {
                 let mut t = tick;
                 let mut ko_achieved = false;
                 let mut died = false;
+                let mut taken = false;
                 for attempt in 0..3 {
                     if attempt > 0 {
                         // Re-position next to guard if he walked away between punches.
@@ -645,6 +658,7 @@ fn hunt_mission(gd: &GameData, mission: &str) -> MissionHunt {
                             hero.ko_meter = 0;
                         }
                         step_one(&mut scene, &mut script, t);
+                        taken |= script_moves(&script, h);
                         if trace && (step < 15 || step % 15 == 0) {
                             let d2 = dist(scene.feet_of(h), scene.feet_of(si));
                             let hm = scene.sprites[h].motion.as_deref().unwrap();
@@ -673,6 +687,8 @@ fn hunt_mission(gd: &GameData, mission: &str) -> MissionHunt {
                     let ko_m = scene.actions.npcs.get(&si).map_or(0, |a| a.ko_meter);
                     if orig_trainer || scene.actions.invulnerable.contains(&si) {
                         rep.note("punch_invulnerable", format!("{gtag} ko_meter={ko_m}"));
+                    } else if taken {
+                        rep.note("punch_script_moved_hero", format!("{gtag} hero={} ko_meter={ko_m}", scene.sprites[h].label));
                     } else {
                         rep.issue(
                             "punch_ko",
@@ -742,10 +758,17 @@ fn hunt_mission(gd: &GameData, mission: &str) -> MissionHunt {
                             }
                             let now_scripted = ent.and_then(|e| script.as_ref().map(|rt| rt.host.world.entities[e].scripted && !rt.host.world.entities[e].ai_locked)).unwrap_or(false);
                             if !orig_ai_locked && scene.ai.is_locked(si) && !now_scripted {
-                                rep.issue(
-                                    "wake_locked",
-                                    format!("{gtag} AI still locked after waking (locks={})", scene.ai.npcs[i].locks),
-                                );
+                                if orig_sub == sub::SCRIPT_DRIVEN {
+                                    rep.note(
+                                        "wake_locked_script_driven",
+                                        format!("{gtag} AI held by script after waking (locks={})", scene.ai.npcs[i].locks),
+                                    );
+                                } else {
+                                    rep.issue(
+                                        "wake_locked",
+                                        format!("{gtag} AI still locked after waking (locks={})", scene.ai.npcs[i].locks),
+                                    );
+                                }
                             }
                             // Check he sees again after waking (if he saw before!).
                             if saw_hero {
@@ -771,6 +794,8 @@ fn hunt_mission(gd: &GameData, mission: &str) -> MissionHunt {
                                         let mut saw_again = false;
                                         let mut taken = false;
                                         let mut max_m2 = 0.0f32;
+                                        let mut ever_lost_sight2 = false;
+                                        let mut turned_away2 = false;
                                         for step in 0..200 {
                                             t += 1;
                                             if let Some(hero) = scene.actions.heroes.get_mut(&h) {
@@ -779,12 +804,20 @@ fn hunt_mission(gd: &GameData, mission: &str) -> MissionHunt {
                                             }
                                             step_one(&mut scene, &mut script, t);
                                             taken |= script_moves(&script, h);
+                                            let vis_now = scene.ai.visibility(&scene, i, h);
+                                            if vis_now <= 0.0 {
+                                                ever_lost_sight2 = true;
+                                            }
+                                            let cur_dir = scene.sprites[si].motion.as_deref().map_or(gd2, |m| m.dir);
+                                            if cur_dir != gd2 {
+                                                turned_away2 = true;
+                                            }
                                             if trace && (step < 10 || step % 25 == 0) {
                                                 let n = &scene.ai.npcs[i];
                                                 let hm = scene.sprites[h].motion.as_deref().unwrap();
                                                 let gm = scene.sprites[si].motion.as_deref().unwrap();
                                                 eprintln!("  wake_sees t+{step}: vis={:.2} meter={:.1} main={} sub={:#x} locks={} gpos={:?} gdir={} hpos={:?} h_hid={} h_invis={} h_crouch={}",
-                                                    scene.ai.visibility(&scene, i, h), n.meter, n.main, n.sub, n.locks,
+                                                    vis_now, n.meter, n.main, n.sub, n.locks,
                                                     gm.pos, gm.dir, hm.pos, scene.sprites[h].hidden, scene.ai.is_invisible(h), hm.crouched);
                                             }
                                             max_m2 = max_m2.max(scene.ai.npcs[i].meter);
@@ -799,7 +832,7 @@ fn hunt_mission(gd: &GameData, mission: &str) -> MissionHunt {
                                             let moved = dist(gp2, gp_end);
                                             if taken {
                                                 rep.note("wake_sees_script_moved_hero", gtag.clone());
-                                            } else if max_m2 >= 500.0 && (moved > 30.0 || gd2 != gd_end) {
+                                            } else if max_m2 >= 400.0 && ever_lost_sight2 && (moved > 30.0 || turned_away2) {
                                                 rep.note(
                                                     "wake_sees_patrol_passed",
                                                     format!("{gtag} vis2={vis2:.2} max_m={max_m2:.0} moved={moved:.0}px dir={gd2}->{gd_end}"),
@@ -960,9 +993,11 @@ fn hunt_mission(gd: &GameData, mission: &str) -> MissionHunt {
                         }
                         if scene.order_action(h, Order::Tie, si).is_ok() {
                             let mut tied = false;
+                            let mut taken = false;
                             for step in 0..120 {
                                 t += 1;
                                 step_one(&mut scene, &mut script, t);
+                                taken |= script_moves(&script, h);
                                 if trace && (step < 10 || step % 20 == 0) {
                                     let gm = scene.sprites[si].motion.as_deref().unwrap();
                                     let hm = scene.sprites[h].motion.as_deref().unwrap();
@@ -976,20 +1011,24 @@ fn hunt_mission(gd: &GameData, mission: &str) -> MissionHunt {
                                 }
                             }
                             if !tied {
-                                let hpos = scene.feet_of(h);
-                                let gpos = scene.feet_of(si);
-                                let harea = scene.sprites[h].motion.as_deref().and_then(|m| m.area);
-                                let garea = scene.sprites[si].motion.as_deref().and_then(|m| m.area);
-                                rep.issue(
-                                    "tie",
-                                    format!(
-                                        "{gtag} not tied by {} in 120t (h_area={harea:?} g_area={garea:?} dist={:.1} h_anim={} g_anim={})",
-                                        scene.sprites[h].label,
-                                        dist(hpos, gpos),
-                                        scene.sprites[h].anim,
-                                        scene.sprites[si].anim
-                                    ),
-                                );
+                                if taken {
+                                    rep.note("tie_script_moved_hero", format!("{gtag} hero={}", scene.sprites[h].label));
+                                } else {
+                                    let hpos = scene.feet_of(h);
+                                    let gpos = scene.feet_of(si);
+                                    let harea = scene.sprites[h].motion.as_deref().and_then(|m| m.area);
+                                    let garea = scene.sprites[si].motion.as_deref().and_then(|m| m.area);
+                                    rep.issue(
+                                        "tie",
+                                        format!(
+                                            "{gtag} not tied by {} in 120t (h_area={harea:?} g_area={garea:?} dist={:.1} h_anim={} g_anim={})",
+                                            scene.sprites[h].label,
+                                            dist(hpos, gpos),
+                                            scene.sprites[h].anim,
+                                            scene.sprites[si].anim
+                                        ),
+                                    );
+                                }
                             } else {
                                 // Fast-forward KO meter -> tied guard must NOT wake up!
                                 if let Some(a) = scene.actions.npcs.get_mut(&si) {
@@ -1042,9 +1081,11 @@ fn hunt_mission(gd: &GameData, mission: &str) -> MissionHunt {
                 let _ = scene.order_action(h, Order::Sword, si);
                 let mut t = tick;
                 let mut ended = false;
+                let mut taken = false;
                 for step in 0..600 {
                     t += 1;
                     step_one(&mut scene, &mut script, t);
+                    taken |= script_moves(&script, h);
                     if trace && (step < 10 || step % 60 == 0) {
                         let ghp = scene.actions.npcs.get(&si).map_or(0, |a| a.health);
                         let hhp = scene.actions.heroes.get(&h).map_or(0, |a| a.health);
@@ -1075,6 +1116,11 @@ fn hunt_mission(gd: &GameData, mission: &str) -> MissionHunt {
                     let hhp = scene.actions.heroes.get(&h).map_or(0, |a| a.health);
                     if orig_trainer || scene.actions.invulnerable.contains(&si) {
                         rep.note("sword_invulnerable", format!("{gtag} ghp={ghp} hhp={hhp}"));
+                    } else if taken {
+                        rep.note(
+                            "sword_script_moved_hero",
+                            format!("{gtag} hero={} ghp={ghp} hhp={hhp}", scene.sprites[h].label),
+                        );
                     } else {
                         rep.issue(
                             "swordfight",

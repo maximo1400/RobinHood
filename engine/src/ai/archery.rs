@@ -342,12 +342,12 @@ impl Ai {
         match self.npcs[i].sub {
             sub::ARCHER_RETIRE | sub::ARCHER_RUN_ON_PATH | sub::ARCHER_FINAL_SPRINT if self.moving(scene, i) => true,
             sub::ARCHER_RETIRE => {
-                // `(4, 0xb6)`: turn back to the target, then decide again.
-                self.face_point(scene, i, hp);
-                self.npcs[i].sub = sub::BOW_OBSERVING;
-                self.npcs[i].next_act = 0;
-                false
+                // `(4, 0xb6) SUBSTATE-ATTACKING-ARCHER-RETIRE-FROM-COMBAT-TURN`: turn back to the
+                // target at `step_turn` rate (`FUN_00412f70`) before deciding again [bin].
+                self.npcs[i].sub = sub::ARCHER_RETIRE_TURN;
+                self.step_retire_turn(scene, i, hp)
             }
+            sub::ARCHER_RETIRE_TURN => self.step_retire_turn(scene, i, hp),
             sub::ARCHER_RUN_ON_PATH | sub::ARCHER_FINAL_SPRINT => {
                 if self.next_archery_point(scene, i) {
                     return true;
@@ -361,6 +361,24 @@ impl Ai {
             }
             _ => false,
         }
+    }
+
+    /// One tick of `(4, 0xb6)` turning back toward `hp`; returns true while still turning.
+    fn step_retire_turn(&mut self, scene: &mut Scene, i: usize, hp: Vec2) -> bool {
+        let me = self.pos(scene, i);
+        let si = self.npcs[i].sprite;
+        let cur = scene.sprites[si].motion.as_deref().map_or(0, |m| m.dir);
+        let wanted = dir_from_vector(hp.0 - me.0, hp.1 - me.1);
+        if cur != wanted {
+            let next = crate::orders::step_turn(cur, wanted);
+            self.face(scene, i, next);
+            if next != wanted {
+                return true;
+            }
+        }
+        self.npcs[i].sub = sub::BOW_OBSERVING;
+        self.npcs[i].next_act = 0;
+        false
     }
 
     /// Combat decision of an archer who sees his target `h`. False when he fights hand to hand.
