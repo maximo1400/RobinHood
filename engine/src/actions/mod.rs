@@ -5403,7 +5403,8 @@ impl Scene {
             | Effect::Finish(t) | Effect::Sword(t, _) | Effect::Search(t)
             | Effect::Pickpocket(t) | Effect::Revive(t) | Effect::Heal(t)
             | Effect::Throw { target: t, .. } | Effect::Strangle(t) = effect
-            && t != h && self.sprites.get(t).is_some_and(|s| s.hidden)
+            // People inside a building are hidden too, but still there.
+            && t != h && self.sprites.get(t).is_some_and(|s| s.hidden) && !self.inside_building(t)
             && (self.actions.npcs.contains_key(&t) || self.actions.heroes.contains_key(&t))
         {
             return;
