@@ -23,7 +23,7 @@ use crate::ui::assets::{
     BTN_CLOVER, BTN_CROUCH, BTN_SCROLL_DOWN, BTN_SCROLL_UP, BTN_FOV, BTN_HORN, BTN_LEAVE_MISSION, BTN_MENU, BTN_MINIMAP_TOGGLE, BTN_OBJECTIVES, BTN_SELECT_TEAM, BTN_PLAN_QUICK,
     BTN_SELECT_ALL, BTN_STAND, BTN_ZOOM_IN, BTN_ZOOM_OUT, CUR_ATTACK, CUR_ATTACK_RED, CUR_BLOCKED,
     CUR_CANCEL_X, CUR_DEFAULT, CUR_DOOR, CUR_GIVE_MONEY, CUR_GIVE_MONEY_SHORT, CUR_HAND, CUR_HAND_DISABLED, CUR_HOVER_UI, CUR_JUMP_DOWN,
-    CUR_JUMP_UP, CUR_KO, CUR_LOCKED, CUR_RUN, CUR_SELECT_HEROES, CUR_TALK, CUR_TARGET_GREEN,
+    CUR_JUMP_UP, CUR_KO, CUR_LOCKED, CUR_PICK_LOCK, CUR_PICK_LOCK_NO, CUR_RUN, CUR_SELECT_HEROES, CUR_TALK, CUR_TARGET_GREEN,
     CUR_TARGET_HANDLE, CUR_TARGET_KICK, CUR_TARGET_MECHANISM, CUR_TARGET_RED, CUR_TARGET_SKILL, CUR_WALK, HUD_BOTTOM_CENTER, HUD_BOTTOM_FILLER, HUD_BOTTOM_LEFT,
     HUD_BOTTOM_RIGHT, HUD_TOP_LEFT, HUD_TOP_RIGHT, MINIMAP_SCROLL_FRAME, PIC_HP_DARK,
     PIC_ITEM_MARKER_ARROW, PICC_ACTION_ICONS, PICC_MINIMAP, PORTRAIT_JOHN, PORTRAIT_MARIAN, PORTRAIT_MERRY_A, PORTRAIT_MERRY_B,
@@ -58,6 +58,10 @@ pub enum CursorKind {
     Talk,
     Door,
     Locked,
+    /// Locked door the only selected hero, a lock picker (skill 0x1c), can open (`CUR 0x60`).
+    PickLock,
+    /// Locked door he cannot pick (`CUR 0x61`).
+    PickLockNo,
     Target,
     TargetRed,
     /// Armed bow over a character out of bow range: the hero walks into range, then shoots
@@ -103,6 +107,8 @@ impl CursorKind {
             Self::Talk => CUR_TALK,
             Self::Door => CUR_DOOR,
             Self::Locked => CUR_LOCKED,
+            Self::PickLock => CUR_PICK_LOCK,
+            Self::PickLockNo => CUR_PICK_LOCK_NO,
             Self::Target => CUR_TARGET_GREEN,
             Self::TargetRed => CUR_TARGET_RED,
             Self::TargetWalk => CUR_TARGET_GREEN,

@@ -1,0 +1,300 @@
+//! Door locks per character, lock picking and guards inside houses (Game.exe `0x51abe0`, element 10,
+//! `0x43afc0`, `0x41b5c0`).
+
+use crate::ai::{Role, main_state, sub};
+use crate::gamedata::test_game_data;
+use crate::nav::{Caps, DoorUser, LinkKind};
+use crate::scene::Scene;
+
+const PICKER: DoorUser = DoorUser::Pc { pick: true };
+const HERO: DoorUser = DoorUser::Pc { pick: false };
+
+fn scene(mission: &str, team: &[&str]) -> Option<Scene> {
+    let gd = test_game_data()?;
+    let team: Vec<String> = team.iter().map(|t| t.to_string()).collect();
+    let mut s = Scene::load_with_team(&gd, mission, Some(&team)).unwrap();
+    s.ai.perception = false;
+    Some(s)
+}
+
+/// Links of `kind` whose ends can be joined on foot, every lock open.
+fn doors(s: &Scene, kind: LinkKind) -> Vec<usize> {
+    let nav = s.nav.as_ref().unwrap();
+    (0..nav.links.len())
+        .filter(|&i| {
+            let l = &nav.links[i];
+            l.kind == kind && l.enabled && l.door_active && l.start_ok[0] && l.start_ok[1] && nav.door_of_link(i).is_some()
+        })
+        .collect()
+}
+
+fn set_flags(s: &mut Scene, link: usize, flags: [bool; 4]) {
+    let di = s.nav.as_ref().unwrap().door_of_link(link).unwrap();
+    s.world.patches.set_gate_flags(di, flags, s.nav.as_mut());
+}
+
+/// Put character `i` on end `a` (`side` 0) or `b` of link `li`.
+fn put(s: &mut Scene, i: usize, li: usize, side: usize) {
+    let nav = s.nav.as_ref().unwrap();
+    let l = &nav.links[li];
+    let e = if side == 0 { l.a } else { l.b };
+    let (layer, inside) = (nav.areas[e.area].layer, nav.areas[e.area].interior);
+    let sp = &mut s.sprites[i];
+    let m = sp.motion.as_deref_mut().unwrap();
+    (m.pos, m.area, m.layer, m.path, m.next) = (e.pos, Some(e.area), layer, Vec::new(), 0);
+    m.climb = Default::default();
+    m.climb.inside = inside;
+    sp.hidden = inside;
+    sp.pos = m.feet();
+}
+
+#[test]
+fn each_kind_of_character_has_its_own_lock() {
+    let Some(mut s) = scene("H01_Lin_VL", &["RobinHood"]) else { return };
+    let house = *doors(&s, LinkKind::BuildingDoor).iter().find(|&&i| s.nav.as_ref().unwrap().links[i].stop == 1).unwrap();
+    let gate = doors(&s, LinkKind::Door)[0];
+    let users = [HERO, PICKER, DoorUser::Soldier, DoorUser::Rider, DoorUser::Civilian];
+    for (li, flags, want) in [
+        (gate, [false; 4], [true; 5]),
+        (gate, [true, false, false, false], [false, false, true, true, true]),
+        (gate, [true, true, true, true], [false, true, false, false, false]),
+        (gate, [false, true, false, false], [true, true, false, false, true]),
+        (gate, [false, false, true, false], [true, true, true, true, false]),
+        // A rider never enters a house.
+        (house, [false; 4], [true, true, true, false, true]),
+    ] {
+        set_flags(&mut s, li, flags);
+        let nav = s.nav.as_ref().unwrap();
+        assert_eq!(users.map(|u| nav.is_link_open(li, u)), want, "door {li} flags {flags:?}");
+    }
+    let nav = s.nav.as_ref().unwrap();
+    for (li, l) in nav.links.iter().enumerate().filter(|(_, l)| l.enabled && l.door_active) {
+        if let LinkKind::Lift { kind } = l.kind {
+            assert!(!nav.is_link_open(li, DoorUser::Rider));
+            assert_eq!(nav.is_link_open(li, DoorUser::Civilian), kind == 1, "lift kind {kind}");
+        }
+    }
+}
+
+/// A door locked for soldiers while one is walking to it stops him there (order 0x13 asks `+0x8d` again);
+/// locking it for heroes does not.
+#[test]
+fn soldier_stops_at_a_door_locked_for_soldiers_only() {
+    for (flags, crosses) in [([true, false, true, false], true), ([false, true, false, false], false)] {
+        let Some(mut s) = scene("H01_Lin_VL", &["RobinHood"]) else { return };
+        let li = *doors(&s, LinkKind::BuildingDoor).iter().find(|&&i| s.nav.as_ref().unwrap().links[i].stop == 1).unwrap();
+        set_flags(&mut s, li, [false; 4]);
+        let g = s.ai.npcs.iter().find(|n| n.role == Role::Guard && s.door_user_of(n.sprite) == DoorUser::Soldier).unwrap().sprite;
+        s.ai.enabled = false;
+        put(&mut s, g, li, 0);
+        let nav = s.nav.as_ref().unwrap();
+        let (a, b) = (nav.links[li].a, nav.links[li].b);
+        let path = nav.find_path_caps(a.area, a.pos, b.area, b.pos, Caps::npc(DoorUser::Soldier)).unwrap();
+        let rhs = s.sprites[g].rhs.clone();
+        let obj = &rhs.objects[s.sprites[g].object];
+        let m = s.sprites[g].motion.as_deref_mut().unwrap();
+        assert!(m.follow(path, false, obj, &crate::anim::AnimTable::new(obj)));
+        set_flags(&mut s, li, flags);
+        for t in 1..=400 {
+            s.step(t);
+        }
+        let m = s.sprites[g].motion.as_deref().unwrap();
+        assert!(!m.is_moving());
+        assert_eq!(m.area, Some(if crosses { b.area } else { a.area }), "flags {flags:?}");
+    }
+}
+
+/// Friar Tuck picks the lock of a door with `+0x8f`: anim 239 once, then the door is open for everybody.
+/// Robin gets no path, and a new order in the middle leaves the door locked.
+#[test]
+fn lock_picker_opens_a_locked_door() {
+    let Some(mut s) = scene("S01_Not_VL", &["RobinHood", "Friar Tuck"]) else { return };
+    s.ai.enabled = false;
+    let hero = |s: &Scene, u: DoorUser| s.heroes().into_iter().find(|&h| s.actions.heroes.contains_key(&h) && s.door_user_of(h) == u).unwrap();
+    let (robin, tuck) = (hero(&s, HERO), hero(&s, PICKER));
+    let li = *doors(&s, LinkKind::BuildingDoor).iter().find(|&&i| s.nav.as_ref().unwrap().links[i].stop == 1).unwrap();
+    let house = s.nav.as_ref().unwrap().links[li].b.area;
+    // Every way into the house is locked; only this one can be picked.
+    for d in doors(&s, LinkKind::BuildingDoor) {
+        if s.nav.as_ref().unwrap().links[d].b.area == house {
+            set_flags(&mut s, d, [true, true, true, d == li]);
+        }
+    }
+    put(&mut s, robin, li, 0);
+    put(&mut s, tuck, li, 0);
+    let far = s.nav.as_ref().unwrap().links[li].b;
+    assert_eq!(s.order_move_into(&[robin], far.area, far.pos, false), 0);
+    assert_eq!(s.order_move_into(&[tuck], far.area, far.pos, false), 1);
+    let mut t = 0;
+    while s.sprites[tuck].anim != 239 {
+        t += 1;
+        assert!(t < 200, "never started on the lock");
+        s.step(t);
+    }
+    // Interrupted: still locked.
+    s.order_stop(&[tuck]);
+    s.step(t + 1);
+    assert!(!s.sprites[tuck].motion.as_deref().unwrap().is_moving());
+    assert!(s.nav.as_ref().unwrap().is_door_lockpickable(li));
+    // To the end.
+    assert_eq!(s.order_move_into(&[tuck], far.area, far.pos, false), 1);
+    let mut picking = 0;
+    for k in t + 2..t + 600 {
+        s.step(k);
+        picking += u32::from(s.sprites[tuck].anim == 239);
+    }
+    assert!(picking > 10, "pick anim shown for {picking} ticks");
+    let m = s.sprites[tuck].motion.as_deref().unwrap();
+    assert!(m.climb.inside && m.area == Some(house), "Tuck is in the house");
+    let nav = s.nav.as_ref().unwrap();
+    assert_eq!(nav.links[li].door_flags, [false; 4]);
+    assert_eq!(s.world.patches.door_flags[nav.door_of_link(li).unwrap()], [false; 4]);
+    assert_eq!(s.order_move_into(&[robin], far.area, far.pos, false), 1, "open for Robin too");
+}
+
+/// A lock being picked survives a save.
+#[test]
+fn half_picked_lock_is_saved() {
+    use crate::save::codec::{BinReader, BinWriter};
+    let c = crate::climb::ClimbState {
+        at_link: Some(3),
+        pick: Some(crate::climb::Pick { link: 7, elapsed: 12 }),
+        ..Default::default()
+    };
+    let mut w = BinWriter::new();
+    c.serialize_state(&mut w);
+    let bytes = w.into_bytes();
+    assert_eq!(crate::climb::ClimbState::restore_state(&mut BinReader::new(&bytes)).unwrap(), c);
+}
+
+/// Flag 0x100: a guard who lost a hero walks on into the house behind the spot, finds him there, and both
+/// end up fighting in front of the door. Without the flag, or with the door locked for soldiers, he does
+/// not go in.
+#[test]
+fn lost_hero_is_searched_for_in_the_house() {
+    use crate::ai::{SEEK_FLAG_LOOK_DIRECTED, SEEK_FLAG_LOST_ENEMY};
+    for (flags, locked, found) in [(SEEK_FLAG_LOST_ENEMY, false, true), (SEEK_FLAG_LOST_ENEMY, true, false), (SEEK_FLAG_LOOK_DIRECTED, false, false)] {
+        let Some(mut s) = scene("H01_Lin_VL", &["RobinHood"]) else { return };
+        let h = s.heroes()[0];
+        let li = *doors(&s, LinkKind::BuildingDoor).iter().find(|&&i| s.nav.as_ref().unwrap().links[i].stop == 1).unwrap();
+        let (a, b) = (s.nav.as_ref().unwrap().links[li].a, s.nav.as_ref().unwrap().links[li].b);
+        for d in doors(&s, LinkKind::BuildingDoor) {
+            set_flags(&mut s, d, if d == li { [false, locked, false, false] } else { [true; 4] });
+        }
+        let g = s.ai.npcs.iter().position(|n| n.role == Role::Guard && !n.ranged && s.door_user_of(n.sprite) == DoorUser::Soldier).unwrap();
+        let gs = s.ai.npcs[g].sprite;
+        for k in 0..s.ai.npcs.len() {
+            let sp = s.ai.npcs[k].sprite;
+            s.ai.set_lock(sp, crate::ai::LockOwner::Script, k != g);
+        }
+        s.ai.restore_seek_point_states(&vec![(u64::MAX / 2, true); s.ai.seek_points.len()]);
+        put(&mut s, h, li, 1);
+        put(&mut s, gs, li, 0);
+        s.ai.perception = true;
+        let dir = crate::anim::dir_from_vector(b.pos.0 - a.pos.0, b.pos.1 - a.pos.1);
+        // The spot lies a little before the door, the door straight ahead of it.
+        let nav = s.nav.as_ref().unwrap();
+        let off = crate::actions::items::dir_offset((dir + 8) & 15, 30.0);
+        let spot = nav.areas[a.area].nearest_free((a.pos.0 + off.0, a.pos.1 + off.1), nav.half, 8).unwrap();
+        let dir = crate::anim::dir_from_vector(a.pos.0 - spot.0, a.pos.1 - spot.1);
+        let mut ai = std::mem::take(&mut s.ai);
+        ai.start_seek_search_dir(&mut s, g, spot, 0.0, flags, Some(dir), 1);
+        s.ai = ai;
+        let (mut went_in, mut attacked) = (false, false);
+        for t in 1..=900 {
+            s.step(t);
+            went_in |= s.sprites[gs].motion.as_deref().unwrap().climb.inside;
+            if s.ai.npcs[g].main == main_state::ATTACKING {
+                attacked = true;
+                break;
+            }
+        }
+        assert_eq!((went_in, attacked), (found, found), "flags {flags:#x} locked {locked} sub {}", sub::name(s.ai.npcs[g].sub));
+        if found {
+            for c in [h, gs] {
+                assert!(!s.sprites[c].hidden, "out of the house");
+                assert_eq!(s.sprites[c].motion.as_deref().unwrap().area, Some(a.area));
+            }
+            assert_eq!(s.ai.npcs[g].target, Some(h));
+        }
+    }
+}
+
+/// A soldier and an officer hear a whistle. The soldier sees the officer and waits for orders `(1, 0x12)`; the
+/// officer looks round, calls him, points, and the soldier searches the spot and reports back.
+#[test]
+fn officer_sends_the_soldier_who_asks_him() {
+    use crate::ai::dispatch as d;
+    use crate::actions::{Heard, HeardKind};
+    let Some(mut s) = scene("H01_Lin_VL", &["RobinHood"]) else { return };
+    // Robin out of everybody's sight.
+    s.ai.perception = true;
+    let robin = s.heroes()[0];
+    s.ai.set_invisible(robin, true);
+    let nav = s.nav.clone().unwrap();
+    // Flat ground: a noise has no height of its own, so raised listeners hear it badly.
+    s.ai.prisms.clear();
+    s.ai.area_prism.clear();
+    let foot = |s: &Scene, k: usize| {
+        let n = &s.ai.npcs[k];
+        n.role == Role::Guard && !n.ranged && s.door_user_of(n.sprite) == DoorUser::Soldier && !s.sprites[n.sprite].hidden
+    };
+    // A man with 300 px of open ground beside him.
+    let (a, at) = (0..s.ai.npcs.len())
+        .filter(|&k| foot(&s, k))
+        .find_map(|k| {
+            let m = s.sprites[s.ai.npcs[k].sprite].motion.as_deref()?;
+            let area = m.area?;
+            let p = m.pos;
+            [(1.0, 0.0), (-1.0, 0.0), (0.0, 1.0), (0.0, -1.0)].into_iter().find_map(|(x, y)| {
+                let q = (p.0 + x * 90.0, p.1 + y * 90.0);
+                let r = (p.0 + x * 180.0, p.1 + y * 180.0);
+                (nav.areas[area].point_free(q, nav.half) && nav.areas[area].segment_free(p, r, nav.half)).then_some((k, (p, q, r)))
+            })
+        })
+        .expect("open ground");
+    let b = (0..s.ai.npcs.len()).find(|&k| k != a && foot(&s, k)).unwrap();
+    let (sa, sb) = (s.ai.npcs[a].sprite, s.ai.npcs[b].sprite);
+    let (area, layer) = { let m = s.sprites[sa].motion.as_deref().unwrap(); (m.area, m.layer) };
+    for k in 0..s.ai.npcs.len() {
+        let sp = s.ai.npcs[k].sprite;
+        s.ai.set_lock(sp, crate::ai::LockOwner::Script, k != a && k != b);
+    }
+    for (sp, p) in [(sa, at.0), (sb, at.1)] {
+        let m = s.sprites[sp].motion.as_deref_mut().unwrap();
+        (m.pos, m.area, m.layer, m.path, m.next) = (p, area, layer, Vec::new(), 0);
+        s.sprites[sp].pos = s.sprites[sp].motion.as_deref().unwrap().feet();
+    }
+    for k in [a, b] {
+        let m = s.sprites[s.ai.npcs[k].sprite].motion.as_deref().unwrap();
+        let home = (m.pos, m.dir);
+        let n = &mut s.ai.npcs[k];
+        (n.path, n.posted, n.home, n.main, n.sub, n.until, n.squad) = (None, true, home, main_state::DEFAULT, sub::ONPOST, u64::MAX, Vec::new());
+    }
+    // Whistled at, the officer only looks `(3, 0x52)`, the soldier is curious.
+    s.actions.set_soldier_curiosity(sa, 0);
+    s.actions.set_soldier_curiosity(sb, 60);
+    // `a` is the officer, `b` the soldier: the officer, the soldier and then the noise in a line.
+    s.actions.set_soldier_rank(sa, 1);
+    s.actions.set_soldier_rank(sb, 0);
+    s.ai.restore_seek_point_states(&vec![(u64::MAX / 2, true); s.ai.seek_points.len()]);
+    s.actions.stimuli.heard.push(Heard { pos: at.2, radius: 400.0, source: usize::MAX, kind: HeardKind::Whistle, to: None });
+    let (mut soldier, mut officer) = (Vec::new(), Vec::new());
+    for t in 1..=2500 {
+        s.step(t);
+        for (log, k) in [(&mut officer, a), (&mut soldier, b)] {
+            if log.last() != Some(&s.ai.npcs[k].sub) {
+                log.push(s.ai.npcs[k].sub);
+            }
+        }
+        if soldier.contains(&d::GIVE_REPORT) && officer.last() == Some(&sub::ONPOST) && soldier.last() == Some(&sub::ONPOST) {
+            break;
+        }
+    }
+    let in_order = |log: &[u8], want: &[u8]| {
+        let mut it = log.iter();
+        assert!(want.iter().all(|w| it.any(|x| x == w)), "{log:x?} lacks {want:x?}; officer {officer:x?} soldier {soldier:x?}");
+    };
+    in_order(&officer, &[sub::SEEKING_JUST_WATCHING, d::LOOK_FOR_MAN_1, d::CALL_SOLDIER, d::WAIT_FOR_SOLDIER, d::INSTRUCT_SOLDIER, d::WAIT_FOR_INSTRUCTED_SOLDIER, d::GET_REPORT, sub::ONPOST]);
+    in_order(&soldier, &[d::ASKING_OFFICER, d::CALLED_BY_OFFICER, d::GO_TO_OFFICER, d::GET_INSTRUCTED, sub::SEEKPOINT, d::RETURN_TO_OFFICER, d::GIVE_REPORT, sub::ONPOST]);
+}

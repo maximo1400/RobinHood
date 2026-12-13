@@ -806,6 +806,11 @@ impl Scene {
         self.actions.heroes.contains_key(&i).then_some(i)
     }
 
+    /// Whose door locks character `i` is held to ([`door_user`]).
+    pub fn door_user_of(&self, i: usize) -> crate::nav::DoorUser {
+        door_user(&self.actions, &self.ai, i)
+    }
+
     /// Movement capabilities of character `i`: PCs by their skills, everyone else doors/stairs/ladders.
     fn caps_of(&self, i: usize) -> crate::nav::Caps {
         self.actions
@@ -1059,6 +1064,7 @@ impl Scene {
         let shield_walkers = self.shield_walkers();
         // Carry walk 187 / leg-up walk 201 (`FUN_00468f40`, `crate::actions::legup`).
         let gaits = self.gait_overrides();
+        let mut unlocked = Vec::new();
         for (i, s) in self.sprites.iter_mut().enumerate() {
             let Some(m) = s.motion.as_deref_mut() else {
                 continue;
@@ -1074,6 +1080,7 @@ impl Scene {
                 m.ticks = tick;
                 m.path.clear();
                 m.next = 0;
+                m.climb.pick = None;
                 if m.cancel_transit(self.nav.as_ref()) {
                     sync_feet(s);
                 }
@@ -1087,8 +1094,8 @@ impl Scene {
             let table = AnimTable::new(obj);
             m.ticks = tick.saturating_sub(1);
             if let Some(nav) = self.nav.as_ref() {
-                let hero = self.actions.heroes.contains_key(&i);
-                if !crate::climb::prepare(m, nav, &table, hero) {
+                let user = door_user(&self.actions, &self.ai, i);
+                if !crate::climb::prepare(m, nav, &table, user) {
                     m.stop(obj, &table);
                     sync_motion(s);
                     continue;
@@ -1097,12 +1104,24 @@ impl Scene {
             match shield_walkers.get(&i) {
                 // Walking with the shield up (`crate::actions::shield`, case 305 of 0x496510).
                 Some(&w) => crate::actions::shield::step_mover(m, obj, &table, w),
-                None => match gaits.get(&i) {
+                None => match gaits.get(&i).filter(|_| m.climb.pick.is_none()) {
                     Some(&a) => crate::actions::legup::step_gait(m, obj, &table, a),
                     None => m.step(obj, &table),
                 },
             }
+            unlocked.extend(m.climb.unlocked.take());
             sync_motion(s);
+        }
+        // Picked locks: all four flags go, the door is open to everybody from now on (`FUN_00496510`
+        // case 0x2f: `+0x8c`, `+0x8e`, `+0x8d`, `+0x8f` = 0) [bin].
+        for li in unlocked {
+            if let Some(nav) = self.nav.as_mut()
+                && let Some(di) = nav.door_of_link(li)
+            {
+                for slot in 0..4 {
+                    self.world.patches.set_gate_flag(di, slot, false, Some(nav));
+                }
+            }
         }
         // Hero actions, arrows, knocked-out timers (`crate::actions`).
         self.step_actions(tick);
@@ -1729,6 +1748,20 @@ impl Scene {
         obs.extend(self.world.carts.sight_obstacles());
         obs
     }
+}
+
+/// Whose door locks character `i` is held to ([`crate::nav::DoorUser`]): heroes by their skills,
+/// everyone else by class and mount. `ai` is passed apart because [`Scene::step`] takes it out of the scene
+/// while it runs.
+pub(crate) fn door_user(actions: &crate::actions::Actions, ai: &crate::ai::Ai, i: usize) -> crate::nav::DoorUser {
+    use crate::nav::{Caps, DoorUser};
+    if let Some(h) = actions.heroes.get(&i) {
+        return h.stats.as_ref().map_or(Caps::ALL, |st| Caps::from_skills(&st.skills)).user;
+    }
+    if ai.npc_of(i).is_some_and(|k| ai.npcs[k].role == crate::ai::Role::Civilian) {
+        return DoorUser::Civilian;
+    }
+    if actions.npcs.get(&i).is_some_and(|n| n.rider) { DoorUser::Rider } else { DoorUser::Soldier }
 }
 
 /// Copy only a mover's feet into the sprite (the anim is left to `crate::actions`).

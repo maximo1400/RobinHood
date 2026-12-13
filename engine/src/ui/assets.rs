@@ -124,8 +124,10 @@ pub const CUR_GIVE_MONEY_SHORT: u32 = 0x68;
 pub const PICC_MINIMAP: u32 = 0x1e;
 /// `PICC_MINIMAP` frame drawn on a scroll a beggar revealed (`FUN_0054b490` → `FUN_0054b5e0(pos, 0x12)`).
 pub const MINIMAP_SCROLL_FRAME: usize = 0x12;
-/// Bunch of keys (formerly mislabelled as the bow cursor; the bow aims with `CUR_TARGET_*`).
-pub const CUR_KEYS: u32 = 0x60;
+/// Lock picks, green mark: a locked door the selected lock picker can open (`FUN_004cc970`) [bin].
+pub const CUR_PICK_LOCK: u32 = 0x60;
+/// Lock picks, red mark: a locked door that cannot be picked (`+0x8f` clear) [bin].
+pub const CUR_PICK_LOCK_NO: u32 = 0x61;
 /// Green arrows up / down: a jump or climb is possible here.
 pub const CUR_JUMP_UP: u32 = 0x42;
 pub const CUR_JUMP_DOWN: u32 = 0x43;
@@ -134,7 +136,8 @@ pub const CUR_ATTACK_RED: u32 = 0xc5;
 pub const CUR_SELECT_HEROES: [u32; 5] = [0xca, 0xcb, 0xcc, 0xcd, 0xce];
 pub const CUR_TALK: u32 = 0xf8;
 pub const CUR_DOOR: u32 = 0x10e;
-pub const CUR_LOCKED: u32 = 0x110;
+/// Grey door, red mark: a locked door, `FUN_004cc970` (`0x110` / `0x111` are padlocks it never returns) [bin].
+pub const CUR_LOCKED: u32 = 0x10f;
 pub const CUR_RUN: u32 = 0x112;
 /// `BOOM` target cursors (`FUN_004baff0`, `RHElementTarget::vfunc+0x1c`) [bin]: `0x70` skill-0x17
 /// target, `0x112` kick (a boot; the engine's [`CUR_RUN`] uses the same art **[unk: Game.exe's own

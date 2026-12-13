@@ -32,7 +32,8 @@ pub const SAVE_MAGIC: &[u8; 6] = b"RHSAV\0";
 /// indices of older saves point elsewhere.
 /// v25: archers on their shooting paths (`ai::archery`); `Npc::noise` dropped.
 /// v26: trajectory of each arrow in flight (`actions::flight::Flight`).
-pub const SAVE_VERSION: u16 = 26;
+/// v27: lock being picked (`climb::Pick`), seek steps inside houses (`ai::SeekStep::house`).
+pub const SAVE_VERSION: u16 = 27;
 
 /// Lightweight metadata stored in the uncompressed save header for slot listings.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -617,6 +618,7 @@ fn write_ai(w: &mut BinWriter, ai: &crate::ai::Ai) {
             w.deque(&st.dirs, |w, &d| w.u8(d));
             w.opt(st.point.as_ref(), |w, &k| w.usize(k));
             w.bool(st.active);
+            w.opt(st.house.as_ref(), |w, &a| w.usize(a));
         });
     });
     w.vec(&ai.seek_point_states(), |w, &(busy, taken)| {
@@ -700,6 +702,7 @@ fn read_ai(r: &mut BinReader<'_>, ai: &mut crate::ai::Ai) -> Result<()> {
                 dirs: r.deque(|r| r.u8())?,
                 point: r.opt(|r| r.usize())?,
                 active: r.bool()?,
+                house: r.opt(|r| r.usize())?,
             })
         })?;
         Ok((k, steps))

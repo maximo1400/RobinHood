@@ -156,6 +156,8 @@ impl Mover {
         if path.is_empty() {
             return false;
         }
+        // A new order interrupts lock picking; the door stays locked [inf].
+        self.climb.pick = None;
         if self.climb.transit.is_some() {
             // Mid-crossing: `path` was planned from the far end ([`Mover::plan_from`]); keep crossing
             // and let `crate::climb::step` pick the path up where the link lands.
@@ -257,6 +259,8 @@ impl Mover {
         }
         self.path.clear();
         self.next = 0;
+        self.climb.pick = None;
+        self.climb.at_link = None;
         self.go_idle(obj, table);
     }
 
@@ -287,6 +291,9 @@ impl Mover {
         }
         // Inside a bush (orders 134–136): come out first (order 137, `crate::actions::bush`).
         if crate::actions::bush::exit_before_move(self, obj, table) {
+            return;
+        }
+        if crate::climb::step_pick(self, obj, table) {
             return;
         }
         if crate::climb::step(self, obj, table) {

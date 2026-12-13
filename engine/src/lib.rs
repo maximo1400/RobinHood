@@ -9,6 +9,8 @@ pub mod anim;
 pub mod audio;
 pub mod campaign;
 pub mod climb;
+#[cfg(test)]
+mod door_tests;
 pub mod formats;
 pub mod game;
 pub mod gamedata;
