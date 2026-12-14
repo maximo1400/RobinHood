@@ -1,6 +1,7 @@
 //! Round 55 part C: headless audit and regression tests for vision between floors,
 //! towers, wall walks, stairs, ladders, platforms, building interiors, and view cones.
 
+use rhviewer::ai::overlay::cone_strips;
 use rhviewer::ai::perception::{
     self, EYE_STANDING, HALF_ANGLE, NEAR2, Prism, TARGET_CROUCHED, TARGET_HEIGHT, TOUCH2, View, Y_STRETCH,
 };
@@ -217,7 +218,7 @@ fn facing_toward(from: (f32, f32), to: (f32, f32)) -> (u8, f32) {
     (dir, quant)
 }
 
-/// Whether `target_map` falls inside the flat unoccluded green wedge currently drawn by `overlay.rs`.
+/// Original flat wedge, retained as a baseline for the audit.
 fn in_drawn_flat_cone(g_pos: (f32, f32), angle: f32, range: f32, target_map: (f32, f32)) -> bool {
     let dx = target_map.0 - g_pos.0;
     let dy = (target_map.1 - g_pos.1) * Y_STRETCH;
@@ -378,8 +379,9 @@ fn audit_places() {
                                 let ev = scene.ai.visibility(&scene, g, h) > 0.0;
                                 let rv = gref.visibility(&scene, g_a, gp, ang, h_a, hp, crouched, mode) > 0.0;
                                 let flat_cone = in_drawn_flat_cone(gp, ang, scene.ai.range, hp);
-                                let clip_poly = rhviewer::ai::overlay::cone_points(&scene, &scene.ai, g, 32);
-                                let clip_cone = perception::point_in_poly(hp, &clip_poly);
+                                let floor = scene.ai.prism_under(Some(h_a), hp);
+                                let clip_cone = cone_strips(&scene, &scene.ai, g).iter()
+                                    .any(|s| s.prism == floor && s.contains(hp));
                                 if rv { ref_see += 1; }
                                 if ev { eng_see += 1; }
                                 if rv && !ev {
@@ -838,14 +840,186 @@ fn drawn_view_cone_is_clipped_by_tower_walls() {
     scene.ai.npcs[g].sub = rhviewer::ai::sub::ONPOST;
     place(&mut scene, gs, area, gp, 4, false); // facing east into tower wall
 
-    let poly = rhviewer::ai::overlay::cone_points(&scene, &scene.ai, g, 32);
-    let max_reach = poly[1..]
-        .iter()
-        .map(|&(x, y)| (x - gp.0).hypot((y - gp.1) * Y_STRETCH))
+    let strips = cone_strips(&scene, &scene.ai, g);
+    assert!(!strips.is_empty());
+    let max_reach = strips.iter()
+        .flat_map(|s| [(s.left, s.y), (s.right, s.y)])
+        .map(|(x, y)| (x - gp.0).hypot((y - gp.1) * Y_STRETCH))
         .fold(0.0f32, f32::max);
     let unclipped = scene.ai.view(&scene, g).range;
     assert!(
         max_reach < unclipped * 0.75,
         "cone inside Leicester Prison Tower L4 must clip against walls (got max_reach={max_reach:.1} vs unclipped={unclipped:.1})"
     );
+}
+
+/// Include every mission, even when the viewport would normally cull distant guards.
+#[test]
+#[ignore]
+fn time_cones() {
+    use std::time::Instant;
+    let Some(gd) = test_game_data() else { return };
+    // Use the game's renderer. Set SDL_VIDEO_DRIVER=offscreen on a headless host.
+    let sdl = sdl3::init().unwrap();
+    let video = sdl.video().unwrap();
+    let mut canvas = video.window("Cone benchmark", 1920, 1080).hidden().build().unwrap().into_canvas();
+    println!("mission guards first_ms turning_ms cached_ms cached_draw_ms turning_draw_ms");
+    for file in std::fs::read_dir(gd.find(&["DATA", "Levels"]).unwrap())
+        .unwrap()
+        .flatten()
+    {
+        let name = file.file_name();
+        let Some(mission) = name.to_str().unwrap().strip_suffix(".rhm") else {
+            continue;
+        };
+        let mut scene = Scene::load(&gd, mission).unwrap();
+        let guards: Vec<_> = scene
+            .ai
+            .npcs
+            .iter()
+            .enumerate()
+            .filter(|(_, n)| n.role == rhviewer::ai::Role::Guard && !scene.sprites[n.sprite].hidden)
+            .map(|(i, _)| i)
+            .take(60)
+            .collect();
+        if guards.is_empty() {
+            continue;
+        }
+        let mut measure = |delta: f32, frames: usize| {
+            let mut times = Vec::with_capacity(frames);
+            for _ in 0..frames {
+                let start = Instant::now();
+                for &i in &guards {
+                    scene.ai.npcs[i].head += delta;
+                    std::hint::black_box(cone_strips(&scene, &scene.ai, i));
+                }
+                times.push(start.elapsed());
+            }
+            times.sort_unstable();
+            times[frames / 2].as_secs_f64() * 1000.
+        };
+        let cold = measure(0., 1);
+        let fresh = measure(0.001, 11);
+        let cached = measure(0., 51);
+        // Time the full overlay separately, with the whole map fitted in the viewport.
+        let cam = rhviewer::render::Camera {
+            x: 0.,
+            y: 0.,
+            zoom: (1920. / scene.backdrop.width as f32).min(1080. / scene.backdrop.height as f32),
+        };
+        for (i, npc) in scene.ai.npcs.iter().enumerate() {
+            if !guards.contains(&i) {
+                scene.sprites[npc.sprite].hidden = true;
+            }
+        }
+        let mut draw = |delta: f32| {
+            let mut times = Vec::new();
+            for _ in 0..11 {
+                for &i in &guards {
+                    scene.ai.npcs[i].head += delta;
+                }
+                let start = Instant::now();
+                rhviewer::ai::overlay::draw(&mut canvas, &scene, &scene.ai, &cam).unwrap();
+                assert!(canvas.present());
+                times.push(start.elapsed());
+            }
+            times.sort_unstable();
+            times[5].as_secs_f64() * 1000.
+        };
+        let still = draw(0.);
+        let turning = draw(0.001);
+        println!("{mission} {} {cold:.3} {fresh:.3} {cached:.3} {still:.3} {turning:.3}", guards.len());
+    }
+}
+
+#[test]
+fn lower_floor_cones_follow_surface_sightlines() {
+    let Some(gd) = test_game_data() else { return };
+    for (id, mission, low, high) in [
+        ("P09", "H01_Lin_VL", 79, 90),
+        ("P13", "H03_Der_MK", 49, 50),
+        ("P22", "Sherwood", 0, 31),
+    ] {
+        let mut scene = Scene::load(&gd, mission).unwrap();
+        let nav = scene.nav.as_ref().unwrap().clone();
+        let (a, b) = (nav.flat[low].unwrap(), nav.flat[high].unwrap());
+        let g = scene
+            .ai
+            .npcs
+            .iter()
+            .position(|n| {
+                scene.sprites[n.sprite].motion.is_some()
+                    && !scene
+                        .actions
+                        .npcs
+                        .get(&n.sprite)
+                        .is_some_and(|x| x.rider || x.drunk > 0)
+            })
+            .unwrap();
+        let gs = scene.ai.npcs[g].sprite;
+        scene.ai.range = 400.;
+        scene.ai.npcs[g].head = 0.;
+        scene.ai.npcs[g].tracking = false;
+        scene.ai.npcs[g].sub = rhviewer::ai::sub::ONPOST;
+        let mut total = 0;
+        let mut visible = 0;
+        let mut misses = 0;
+        let mut extra = 0;
+        let mut covered = 0;
+        let bb = nav.areas[a].bbox;
+        let carts: Vec<_> = scene.world.carts.sight_obstacles().iter().map(Prism::new).collect();
+        for gp in sample_area(&nav, b, 8) {
+            let [gx, gy, gz] = scene.ai.lift_in(Some(b), gp);
+            let eye = [gx, gy, gz + EYE_STANDING];
+            let mut cones = Vec::new();
+            for dir in 0..16 {
+                place(&mut scene, gs, b, gp, dir, false);
+                cones.push(cone_strips(&scene, &scene.ai, g));
+            }
+            for y in ((bb.1.max(gy - gz - 465.) as i32)..(bb.3.min(gy - gz + 465.) as i32)).step_by(7) {
+                for x in ((bb.0.max(gx - 400.) as i32)..(bb.2.min(gx + 400.) as i32)).step_by(9) {
+                    let pt = (x as f32 + 0.35, y as f32 + 0.45);
+                    if !nav.areas[a].contains(pt) {
+                        continue;
+                    }
+                    let [hx, hy, hz] = scene.ai.lift_in(Some(a), pt);
+                    // Aim at the lifted target. Rounding to the nearest of 16 directions
+                    // leaves it within the half-angle, even across a large drop.
+                    let (dir, _) = facing_toward((gx, gy), (hx, hy));
+                    let prism = scene.ai.prism_under(Some(a), pt);
+                    let drawn = cones[dir as usize]
+                        .iter()
+                        .any(|s| s.prism == prism && s.contains(pt));
+                    let enabled = |k| scene.world.patches.is_obstacle_enabled(k);
+                    let hidden = scene.ai.area_prism.iter().any(|(&area, ks)| {
+                        nav.areas[area].contains(pt)
+                            && ks.iter().any(|&k| {
+                                let p = &scene.ai.prisms[k];
+                                enabled(k)
+                                    && p.zmax > hz + 0.1
+                                    && Some(k) != prism
+                                    && perception::point_in_poly(pt, &p.screen)
+                            })
+                    });
+                    let reach = perception::plane_reach(400., eye[2] - hz);
+                    let distance = (hx - gx).hypot((hy - gy) * Y_STRETCH);
+                    let truth = !hidden
+                        && distance <= reach
+                        && perception::line_of_sight_if(&scene.ai.prisms, enabled, &carts, eye, [hx, hy, hz + 0.1]);
+                    total += 1;
+                    covered += usize::from(hidden);
+                    visible += usize::from(truth);
+                    misses += usize::from(truth && !drawn);
+                    extra += usize::from(!truth && drawn);
+                }
+            }
+        }
+        println!("{id} total={total} visible={visible} covered={covered} missed={misses} extra={extra}");
+        assert!(total > 0 && (misses + extra) * 100 <= total * 2);
+        if id == "P22" {
+            assert!(visible > 1000 && misses * 50 < visible && extra * 50 < visible);
+        } else {
+            assert_eq!(visible + extra, 0, "{id} has a solid floor between the two levels");
+        }
+    }
 }
