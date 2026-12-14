@@ -8,104 +8,79 @@
 //! available via purchase 0x146, exchange 0x145 or ambush 0x147. The purse is the mission
 //! table's renown (+0x40/+0x44). Missing BlazonBar drawn locally [eng].
 
+use super::assets::{PICC_ACTION_ICONS, RectI, WidgetState, bttn_size, format_text, menu_text};
+use super::hud::{Portrait, hero_portrait};
+use super::paint::{Rgba, Ui};
 use crate::campaign::{
     Campaign, LOCATION_NAMES, MAX_TEAM, MapMark, MemberState, MissionType, pc_display_name, required_portrait_frame, skill_icon_frame,
     skill_name,
 };
-use crate::formats::sres::ResBody;
 use crate::formats::bfn::BitmapFont as Font;
-use crate::text::{TextRenderer, TextSystem, wrap_text};
-use crate::ui::assets::{PICC_ACTION_ICONS, menu_text};
-use crate::ui::{UiTextures, WidgetState, hero_portrait_spec};
+use crate::game::{NOTICE_EMPTY, PanelButton, briefing_text};
+use crate::text::{TextSystem, wrap_text};
 use anyhow::Result;
-use sdl3::pixels::Color;
-use sdl3::render::{BlendMode, Canvas, FRect, RenderTarget};
+use sdl3::render::{FPoint, FRect, RenderTarget};
 
 /// Map picture (`DEFAULT.RES PIC 0x7b`).
-pub const MAP_PIC: u32 = 0x7b;
-pub const MAP_SIZE: (i32, i32) = (629, 480);
+const MAP_PIC: u32 = 0x7b;
+const MAP_SIZE: (i32, i32) = (629, 480);
 
-/// One location slot of the map: button id and position, marker id and position, banner position.
+const GOLD: Rgba = (230, 200, 120, 255);
+const YELLOW: Rgba = (250, 210, 60, 255);
+
+/// One location of the map: button and position, marker and position, position of Richard's banner.
 #[derive(Debug, Clone, Copy)]
-pub struct MapSlot {
-    pub bttn: u32,
-    pub bttn_pos: (i32, i32),
-    pub marker: u32,
-    pub marker_pos: (i32, i32),
-    pub banner_pos: Option<(i32, i32)>,
+struct MapSlot {
+    bttn: u32,
+    at: (i32, i32),
+    marker: (u32, i32, i32),
+    banner: Option<(i32, i32)>,
 }
 
-/// Slots by location id (index); 0 and 8 have none (`FUN_00527d20` skips them).
-pub const SLOTS: [Option<MapSlot>; 10] = [
-    None,
-    Some(MapSlot { bttn: 0x82, bttn_pos: (214, 145), marker: 0xee, marker_pos: (220, 178), banner_pos: None }),
-    Some(MapSlot { bttn: 0x83, bttn_pos: (240, 298), marker: 0xee, marker_pos: (246, 331), banner_pos: None }),
-    Some(MapSlot { bttn: 0x84, bttn_pos: (349, 137), marker: 0xee, marker_pos: (355, 170), banner_pos: None }),
-    Some(MapSlot { bttn: 0x80, bttn_pos: (70, 198), marker: 0xef, marker_pos: (102, 260), banner_pos: Some((109, 176)) }),
-    Some(MapSlot { bttn: 0x81, bttn_pos: (413, 339), marker: 0xef, marker_pos: (443, 369), banner_pos: Some((452, 316)) }),
-    Some(MapSlot { bttn: 0x7e, bttn_pos: (427, 57), marker: 0xef, marker_pos: (474, 106), banner_pos: Some((486, 33)) }),
-    Some(MapSlot { bttn: 0x7f, bttn_pos: (307, 238), marker: 0xef, marker_pos: (349, 299), banner_pos: Some((319, 217)) }),
-    None,
-    Some(MapSlot { bttn: 0x7d, bttn_pos: (126, 48), marker: 0xef, marker_pos: (171, 89), banner_pos: Some((173, 33)) }),
-];
+/// Slot of a location id; 0 and 8 have none (`FUN_00527d20` skips them).
+fn slot(location: u32) -> Option<MapSlot> {
+    let (bttn, at, marker, banner) = match location {
+        1 => (0x82, (214, 145), (0xee, 220, 178), None),
+        2 => (0x83, (240, 298), (0xee, 246, 331), None),
+        3 => (0x84, (349, 137), (0xee, 355, 170), None),
+        4 => (0x80, (70, 198), (0xef, 102, 260), Some((109, 176))),
+        5 => (0x81, (413, 339), (0xef, 443, 369), Some((452, 316))),
+        6 => (0x7e, (427, 57), (0xef, 474, 106), Some((486, 33))),
+        7 => (0x7f, (307, 238), (0xef, 349, 299), Some((319, 217))),
+        9 => (0x7d, (126, 48), (0xef, 171, 89), Some((173, 33))),
+        _ => return None,
+    };
+    Some(MapSlot { bttn, at, marker, banner })
+}
 
 /// Richard's banner `PIC 0xe1`.
-pub const BANNER_PIC: u32 = 0xe1;
+const BANNER_PIC: u32 = 0xe1;
 
-/// One army-arrow overlay slot of `RHMenuCampaignMap` (`+0x1a74`, stride `0xcc`, `FUN_00525de0`
-/// `0x526e93..0x52756c`), toggled by `FUN_00527a70` using the town lookup `FUN_00527cc0`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct ArmyOverlay {
-    pub pic: u32,
-    pub pos: (i32, i32),
-    /// Town location id checked for an offered Attack/Defence mission (`FUN_00527cc0`), or `0` (none).
-    pub location: u32,
-}
-
-/// Army-arrow overlays `PIC 0xe3..0xec` indexed by strategic level `0..=9` (`FUN_00525de0`).
-/// Levels 0 and 9 map to location 0 in `FUN_00527cc0` (unused slot), so only levels `1..=8` display.
-pub const ARMY_OVERLAYS: [ArmyOverlay; 10] = [
-    ArmyOverlay { pic: 0xeb, pos: (0, 0), location: 0 },     // level 0 (inactive)
-    ArmyOverlay { pic: 0xe3, pos: (144, 173), location: 5 }, // level 1 -> Leicester
-    ArmyOverlay { pic: 0xe4, pos: (493, 159), location: 6 }, // level 2 -> Lincoln
-    ArmyOverlay { pic: 0xe5, pos: (255, 26), location: 6 },  // level 3 -> Lincoln
-    ArmyOverlay { pic: 0xe6, pos: (141, 322), location: 4 }, // level 4 -> Derby
-    ArmyOverlay { pic: 0xe7, pos: (65, 106), location: 4 },  // level 5 -> Derby
-    ArmyOverlay { pic: 0xe8, pos: (77, 24), location: 9 },   // level 6 -> York
-    ArmyOverlay { pic: 0xe9, pos: (250, 123), location: 9 }, // level 7 -> York
-    ArmyOverlay { pic: 0xea, pos: (179, 115), location: 7 }, // level 8 -> Nottingham
-    ArmyOverlay { pic: 0xec, pos: (0, 0), location: 0 },     // level 9 (inactive)
+/// The army arrows of strategic levels `1..=8`: picture, position, and the town whose offered Attack
+/// or Defence shows it (`+0x1a74`, stride `0xcc`, `FUN_00525de0` `0x526e93..0x52756c`). Levels 0 and 9
+/// (`PIC 0xeb`, `0xec`) have no town in `FUN_00527cc0`.
+const ARMY_OVERLAYS: [(u32, (i32, i32), u32); 8] = [
+    (0xe3, (144, 173), 5), // Leicester
+    (0xe4, (493, 159), 6), // Lincoln
+    (0xe5, (255, 26), 6),
+    (0xe6, (141, 322), 4), // Derby
+    (0xe7, (65, 106), 4),
+    (0xe8, (77, 24), 9), // York
+    (0xe9, (250, 123), 9),
+    (0xea, (179, 115), 7), // Nottingham
 ];
 
-/// Active army-arrow overlay for `c`'s strategic level and the currently displayed `marks`
-/// (`FUN_00527a70` + `FUN_00527cc0`). Shown only when `level` is `1..=8` and its town slot carries
-/// a displayed strategic (`Attack` or `Defence`) mission.
-pub fn active_army_overlay(c: &Campaign, marks: &[MapMark]) -> Option<ArmyOverlay> {
-    let lvl = usize::from(c.level?);
-    let ov = *ARMY_OVERLAYS.get(lvl)?;
-    if ov.location == 0 {
-        return None;
-    }
-    let has_strategic = marks.iter().any(|mk| {
-        mk.location == ov.location
-            && c.missions
-                .get(mk.mission)
-                .is_some_and(|m| m.kind.strategic())
-    });
-    has_strategic.then_some(ov)
+/// Picture and position of the army arrow shown with `marks` (`FUN_00527a70` + `FUN_00527cc0`).
+fn active_army_overlay(c: &Campaign, marks: &[MapMark]) -> Option<(u32, (i32, i32))> {
+    let (pic, at, town) = *ARMY_OVERLAYS.get(usize::from(c.level?).checked_sub(1)?)?;
+    let offered = |mk: &MapMark| mk.location == town && c.missions.get(mk.mission).is_some_and(|m| m.kind.strategic());
+    marks.iter().any(offered).then_some((pic, at))
 }
 
-/// Towns showing Richard's banner at strategic level `level` (`FUN_00527ae0`, table 5, 6, 4, 9, 7).
-pub fn banner_towns(level: Option<u8>) -> Vec<u32> {
-    let n = match level {
-        Some(1 | 2) => 1,
-        Some(3 | 4) => 2,
-        Some(5 | 6) => 3,
-        Some(7 | 8) => 4,
-        Some(9) => 5,
-        _ => 0,
-    };
-    [5, 6, 4, 9, 7][..n].to_vec()
+/// Towns showing Richard's banner at strategic level `level` (`FUN_00527ae0`).
+fn banner_towns(level: Option<u8>) -> &'static [u32] {
+    let n = level.filter(|l| *l <= 9).map_or(0, |l| l.div_ceil(2));
+    &[5, 6, 4, 9, 7][..n.into()]
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -140,38 +115,33 @@ pub enum TeamHit {
     AutoJobs,
 }
 
-#[derive(Debug, Clone, Copy)]
-pub struct Hit<A> {
-    pub rect: FRect,
-    pub action: A,
-}
+pub type Hit<A> = PanelButton<A>;
 
+/// The topmost part at `(x, y)`.
 pub fn hit_test<A: Copy>(hits: &[Hit<A>], x: f32, y: f32) -> Option<A> {
-    hits.iter().rev().find(|h| inside(&h.rect, x, y)).map(|h| h.action)
+    hits.iter().rev().find(|h| inside(h.rect, (x, y))).map(|h| h.action)
 }
 
-fn inside(r: &FRect, x: f32, y: f32) -> bool {
+fn inside(r: FRect, (x, y): (f32, f32)) -> bool {
     x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h
 }
 
-pub fn map_origin(view: (u32, u32)) -> (i32, i32) {
-    let x = (view.0 as i32 - MAP_SIZE.0) / 2;
-    let y = ((view.1 as i32 - MAP_SIZE.1 - 190) / 2).max(8);
-    (x.max(0), y)
+fn map_origin(view: (i32, i32)) -> (i32, i32) {
+    (((view.0 - MAP_SIZE.0) / 2).max(0), ((view.1 - MAP_SIZE.1 - 190) / 2).max(8))
 }
 
-fn info_panel(view: (u32, u32), origin: (i32, i32)) -> FRect {
-    let y = (origin.1 + MAP_SIZE.1 + 6).min((view.1 as i32 - 8).max(0));
-    let h = (view.1 as i32 - y - 8).clamp(0, 240);
-    FRect::new(origin.0 as f32, y as f32, MAP_SIZE.0 as f32, h as f32)
+fn info_panel(view: (i32, i32)) -> RectI {
+    let (x, y) = map_origin(view);
+    let y = (y + MAP_SIZE.1 + 6).min((view.1 - 8).max(0));
+    RectI::new(x, y, MAP_SIZE.0, (view.1 - y - 8).clamp(0, 240))
 }
 
-pub fn mark_rect(sys: &TextSystem, view: (u32, u32), location: u32) -> Option<FRect> {
-    let s = SLOTS.get(location as usize).copied().flatten()?;
-    let (ox, oy) = map_origin(view);
-    let (w, h) = crate::ui::assets::bttn_size(sys, s.bttn);
-    let (w, h) = if w == 0 { (40, 40) } else { (w, h) };
-    Some(FRect::new((ox + s.bttn_pos.0) as f32, (oy + s.bttn_pos.1) as f32, w as f32, h as f32))
+/// Button of `location` on a map drawn into `view`.
+pub fn mark_rect(sys: &TextSystem, view: (i32, i32), location: u32) -> Option<RectI> {
+    let s = slot(location)?;
+    let (x, y) = map_origin(view);
+    let (w, h) = bttn_size(sys, s.bttn);
+    Some(RectI::new(x + s.at.0, y + s.at.1, w, h))
 }
 
 fn kind_label(k: MissionType) -> &'static str {
@@ -186,127 +156,75 @@ fn kind_label(k: MissionType) -> &'static str {
     }
 }
 
-fn button<T: RenderTarget<Context = C>, C>(
-    canvas: &mut Canvas<T>,
-    tr: &mut TextRenderer<'_, C>,
-    sys: &TextSystem,
-    r: FRect,
-    label: &str,
-    mouse: (f32, f32),
-    enabled: bool,
-) -> Result<()> {
-    let hover = enabled && inside(&r, mouse.0, mouse.1);
-    canvas.set_draw_color(match (enabled, hover) {
-        (false, _) => Color::RGBA(60, 50, 40, 200),
-        (true, true) => Color::RGBA(120, 80, 30, 235),
-        (true, false) => Color::RGBA(80, 52, 22, 225),
-    });
-    canvas.fill_rect(r)?;
-    canvas.set_draw_color(if enabled { Color::RGB(230, 200, 120) } else { Color::RGB(120, 105, 80) });
-    canvas.draw_rect(r)?;
-    let font = if enabled { sys.font("MenuButtonEnabled") } else { sys.font("MenuButtonDisabled").or_else(|| sys.font("MenuButtonEnabled")) };
-    if let Some(f) = font.or_else(|| sys.font("PopupScroll")) {
-        let w = f.measure_line(label);
-        tr.draw_line(canvas, f, label, (r.x + (r.w - w as f32) / 2.0) as i32, (r.y + (r.h - f.height as f32) / 2.0) as i32)?;
+/// Fill and border of a button.
+fn button_colours(enabled: bool, hover: bool) -> (Rgba, Rgba) {
+    match (enabled, hover) {
+        (false, _) => ((60, 50, 40, 200), (120, 105, 80, 255)),
+        (true, true) => ((120, 80, 30, 235), GOLD),
+        (true, false) => ((80, 52, 22, 225), GOLD),
     }
-    Ok(())
 }
 
+fn button<T: RenderTarget>(ui: &mut Ui<T>, r: FRect, label: &str, mouse: (f32, f32), enabled: bool) -> Result<()> {
+    let (fill, border) = button_colours(enabled, inside(r, mouse));
+    let font = ui.sys.font(if enabled { "MenuButtonEnabled" } else { "MenuButtonDisabled" });
+    ui.box_button(r, label, font, fill, border)
+}
+
+/// Title and text of mission `i`.
 fn mission_title(sys: &TextSystem, c: &Campaign, i: usize) -> (String, String) {
     let m = &c.missions[i];
-    match crate::game::briefing_text(sys, &m.file) {
-        Some((t, sub, body)) => {
-            let t = if t.is_empty() { m.name.clone() } else { t };
-            let text = if sub.is_empty() { body } else { format!("{sub}\n{body}") };
-            (t, text)
-        }
-        None => (m.name.clone(), String::new()),
-    }
+    let Some((title, sub, body)) = briefing_text(sys, &m.file) else { return (m.name.clone(), String::new()) };
+    let title = if title.is_empty() { m.name.clone() } else { title };
+    (title, if sub.is_empty() { body } else { format!("{sub}\n{body}") })
 }
 
-/// Wrap `text` cleanly inside a `(max_width, max_height)` campaign map text box.
-///
-/// Every returned line fits within `max_width` pixels and the stacked lines fit within
-/// `max_height` pixels. If text exceeds the vertical budget, the last fitting line is cleanly
-/// truncated with `"..."` so descriptions never overflow the panel or collide with buttons.
-pub fn wrap_panel_lines(
-    font: &Font,
-    text: &str,
-    max_width: i32,
-    max_height: i32,
-    line_gap: i32,
-) -> Vec<String> {
-    let lh = font.height as i32;
-    if max_width <= 0 || max_height < lh || lh <= 0 {
+/// `text` wrapped into `max_width` x `max_height` pixels without its blank lines; what does not fit
+/// is cut, the last line then ending in `"..."`.
+fn wrap_panel_lines(font: &Font, text: &str, max_width: i32, max_height: i32, line_gap: i32) -> Vec<String> {
+    let line_h = font.height as i32;
+    let paragraphs: Vec<&str> = text.split('\n').map(str::trim).filter(|s| !s.is_empty()).collect();
+    if max_width <= 0 || max_height < line_h || paragraphs.is_empty() {
         return Vec::new();
     }
-    let step = (lh + line_gap).max(1);
-    let max_lines = ((max_height - lh) / step + 1) as usize;
-    let normalized = text
-        .split('\n')
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .collect::<Vec<_>>()
-        .join("\n");
-    if normalized.is_empty() {
-        return Vec::new();
-    }
-    let mut lines = wrap_text(font, &normalized, max_width);
-    if lines.len() <= max_lines {
-        return lines;
-    }
-    lines.truncate(max_lines);
-    if let Some(last) = lines.last_mut() {
-        let ell = "...";
-        let ell_w = font.measure_line(ell);
-        if ell_w <= max_width {
-            let mut trimmed = last.trim_end().to_string();
-            while !trimmed.is_empty() && font.measure_line(&format!("{trimmed}{ell}")) > max_width {
-                trimmed.pop();
-                trimmed = trimmed.trim_end().to_string();
+    let max_lines = ((max_height - line_h) / (line_h + line_gap) + 1) as usize;
+    let mut lines = wrap_text(font, &paragraphs.join("\n"), max_width);
+    if lines.len() > max_lines {
+        lines.truncate(max_lines);
+        if let Some(last) = lines.last_mut().filter(|_| font.measure_line("...") <= max_width) {
+            let mut kept = last.trim_end();
+            while !kept.is_empty() && font.measure_line(&format!("{kept}...")) > max_width {
+                kept = kept[..kept.len() - kept.chars().last().map_or(0, char::len_utf8)].trim_end();
             }
-            if !trimmed.is_empty() {
-                trimmed.push_str(ell);
-                *last = trimmed;
-            } else {
-                *last = ell.to_string();
-            }
+            *last = format!("{kept}...");
         }
     }
     lines
 }
 
-#[allow(clippy::too_many_arguments)]
-fn draw_panel_wrapped<T: RenderTarget<Context = C>, C>(
-    canvas: &mut Canvas<T>,
-    tr: &mut TextRenderer<'_, C>,
-    font: &Font,
-    text: &str,
+/// Where running text goes: its left edge, width and lower limit; `y` moves down with each paragraph.
+struct Column {
     x: i32,
     y: i32,
-    max_width: i32,
-    max_y: i32,
-    line_gap: i32,
-) -> Result<i32> {
-    let max_h = (max_y - y).max(0);
-    let lines = wrap_panel_lines(font, text, max_width, max_h, line_gap);
-    let step = font.height as i32 + line_gap;
-    let mut cy = y;
-    for line in &lines {
-        if !line.is_empty() {
-            tr.draw_line(canvas, font, line, x, cy)?;
-        }
-        cy += step;
-    }
-    Ok(cy)
+    w: i32,
+    bottom: i32,
 }
 
-#[allow(clippy::too_many_arguments)]
-pub fn draw_campaign_map<T: RenderTarget<Context = C>, C>(
-    canvas: &mut Canvas<T>,
-    tex: &mut UiTextures<'_, C>,
-    tr: &mut TextRenderer<'_, C>,
-    sys: &TextSystem,
+impl Column {
+    fn draw<T: RenderTarget>(&mut self, ui: &mut Ui<T>, font: &Font, text: &str, line_gap: i32, after: i32) -> Result<()> {
+        for line in wrap_panel_lines(font, text, self.w, (self.bottom - self.y).max(0), line_gap) {
+            ui.text(font, &line, self.x, self.y)?;
+            self.y += font.height as i32 + line_gap;
+        }
+        self.y += after;
+        Ok(())
+    }
+}
+
+/// Draw the map with mission `pick` described under it; returns the clickable parts. `can_camp`: the
+/// player may go back to Sherwood; `report`: there is a production report (`true` = unread).
+pub fn draw_campaign_map<T: RenderTarget>(
+    ui: &mut Ui<T>,
     c: &Campaign,
     pick: Option<usize>,
     can_camp: bool,
@@ -314,298 +232,192 @@ pub fn draw_campaign_map<T: RenderTarget<Context = C>, C>(
     mouse: (f32, f32),
     tick: u64,
 ) -> Result<Vec<Hit<MapHit>>> {
-    let view = canvas.output_size()?;
-    let mut hits = Vec::new();
-    canvas.set_blend_mode(BlendMode::Blend);
-    canvas.set_draw_color(Color::RGBA(0, 0, 0, 170));
-    canvas.fill_rect(FRect::new(0.0, 0.0, view.0 as f32, view.1 as f32))?;
+    let sys = ui.sys;
+    let view = ui.view();
     let (ox, oy) = map_origin(view);
-    if tex.draw_pic(canvas, sys, MAP_PIC, ox, oy)?.is_none() {
-        canvas.set_draw_color(Color::RGB(200, 170, 110));
-        canvas.fill_rect(FRect::new(ox as f32, oy as f32, MAP_SIZE.0 as f32, MAP_SIZE.1 as f32))?;
+    // Half a second on, half off **[inf: rate]**.
+    let blink = (tick / 12).is_multiple_of(2);
+    let mut hits = Vec::new();
+    ui.dim(170)?;
+    ui.pic(MAP_PIC, ox, oy)?;
+    let marks = if c.ambush_view { c.tactical_marks() } else { c.map_marks() };
+    // Arrow, banners, buttons, markers: in the order of their registration (0x527e03..0x527e68).
+    if let Some((pic, (x, y))) = active_army_overlay(c, &marks) {
+        ui.pic(pic, ox + x, oy + y)?;
     }
-    let marks: Vec<MapMark> = if c.ambush_view { c.tactical_marks() } else { c.map_marks() };
-    // Army-arrow overlay (FUN_00527a70) sits directly over PIC 0x7b and beneath banners/buttons/markers
-    // (child registration order in FUN_00527d20 0x527e03..0x527e68).
-    if let Some(ov) = active_army_overlay(c, &marks) {
-        tex.draw_pic(canvas, sys, ov.pic, ox + ov.pos.0, oy + ov.pos.1)?;
-    }
-    for town in banner_towns(c.level) {
-        if let Some((bx, by)) = SLOTS[town as usize].and_then(|s| s.banner_pos) {
-            tex.draw_pic(canvas, sys, BANNER_PIC, ox + bx, oy + by)?;
-        }
+    for (x, y) in banner_towns(c.level).iter().filter_map(|&town| slot(town)?.banner) {
+        ui.pic(BANNER_PIC, ox + x, oy + y)?;
     }
     for mk in &marks {
-        let Some(s) = SLOTS.get(mk.location as usize).copied().flatten() else { continue };
-        let Some(r) = mark_rect(sys, view, mk.location) else { continue };
-        let state = if pick == Some(mk.mission) {
-            WidgetState::Pressed
-        } else if inside(&r, mouse.0, mouse.1) {
-            WidgetState::Hover
-        } else {
-            WidgetState::Normal
-        };
-        tex.draw_bttn(canvas, sys, s.bttn, state, r.x as i32, r.y as i32)?;
-        // Last turn on offer: the marker blinks (half a second on, half off) **[inf: rate]**.
-        if !mk.last_turn || (tick / 12).is_multiple_of(2) {
-            tex.draw_pic(canvas, sys, s.marker, ox + s.marker_pos.0, oy + s.marker_pos.1)?;
+        let (Some(s), Some(r)) = (slot(mk.location), mark_rect(sys, view, mk.location)) else { continue };
+        let picked = pick == Some(mk.mission);
+        ui.bttn(s.bttn, WidgetState::of(picked || r.contains(mouse.0, mouse.1), picked), r.x, r.y)?;
+        // Last turn on offer: the marker blinks.
+        if !mk.last_turn || blink {
+            ui.pic(s.marker.0, ox + s.marker.1, oy + s.marker.2)?;
         }
-        hits.push(Hit { rect: r, action: MapHit::Mission(mk.mission) });
+        hits.push(Hit { rect: r.into(), action: MapHit::Mission(mk.mission) });
     }
-    // Last production report (`report` = Some(unread)) **[eng]**: top right on the map.
     if let Some(unread) = report.filter(|_| can_camp) {
         let label = if unread { "Production report (new)" } else { "Production report" };
-        let bw = sys
-            .font("MenuButtonEnabled")
-            .or_else(|| sys.font("PopupScroll"))
-            .map_or(190, |f| f.measure_line(label) + 24)
-            .max(150) as f32;
-        let r = FRect::new((ox + MAP_SIZE.0) as f32 - bw - 8.0, oy as f32 + 8.0, bw, 28.0);
-        button(canvas, tr, sys, r, label, mouse, true)?;
-        if unread && (tick / 12).is_multiple_of(2) {
-            canvas.set_draw_color(Color::RGB(250, 210, 60));
-            canvas.draw_rect(FRect::new(r.x - 2.0, r.y - 2.0, r.w + 4.0, r.h + 4.0))?;
+        let w = (sys.font("MenuButtonEnabled").measure_line(label) + 24).max(150);
+        let r = RectI::new(ox + MAP_SIZE.0 - w - 8, oy + 8, w, 28);
+        button(ui, r.into(), label, mouse, true)?;
+        if unread && blink {
+            ui.frame(r.shrink(-2), YELLOW)?;
         }
-        hits.push(Hit { rect: r, action: MapHit::Report });
+        hits.push(Hit { rect: r.into(), action: MapHit::Report });
     }
-    let panel = info_panel(view, (ox, oy));
-    canvas.set_draw_color(Color::RGBA(40, 28, 14, 225));
-    canvas.fill_rect(panel)?;
-    canvas.set_draw_color(Color::RGB(200, 160, 90));
-    canvas.draw_rect(panel)?;
-    let title_font = sys.font("MissionTitle").or_else(|| sys.font("MenuButtonEnabled"));
-    let body_font = sys.font("ActiveShortBriefing").or_else(|| sys.font("PopupScroll"));
-    let (px, mut py) = (panel.x as i32 + 14, panel.y as i32 + 8);
-    let panel_text_w = (panel.w as i32 - 28).max(1);
-    let bw = 190.0f32;
-    let by = panel.y + panel.h - 38.0;
-    let text_max_y = (by as i32 - 6).max(py);
-    let money_w = if let Some(f) = body_font {
-        let money = fmt_i(menu_text(sys, 244), c.money);
-        let w = f.measure_line(&money);
-        tr.draw_line(canvas, f, &money, (panel.x + panel.w) as i32 - 14 - w, py)?;
-        w
+
+    let panel = info_panel(view);
+    ui.panel(panel, (40, 28, 14, 225), (200, 160, 90, 255))?;
+    let (title_font, font) = (sys.font("MissionTitle"), sys.font("ActiveShortBriefing"));
+    const BUTTON_W: i32 = 190;
+    let (left, right) = (panel.x + 14, panel.x + panel.w - 14);
+    let buttons_y = panel.y + panel.h - 38;
+    let money = format_text(menu_text(sys, 244), &[&c.money]);
+    let money_w = font.measure_line(&money);
+    ui.text(font, &money, right - money_w, panel.y + 8)?;
+    let full_w = right - left;
+    let title_w = (full_w - money_w - 12).max(120);
+    let mut col = Column { x: left, y: panel.y + 8, w: title_w, bottom: (buttons_y - 6).max(panel.y + 8) };
+
+    let pick = pick.filter(|i| marks.iter().any(|m| m.mission == *i));
+    let strategic = pick.is_some() && !c.ambush_view && c.active_strategic() == pick;
+    let mut line = String::new();
+    if let Some(i) = pick {
+        let m = &c.missions[i];
+        col.draw(ui, title_font, &mission_title(sys, c, i).0, 2, 2)?;
+        line = format!("{} - {}", kind_label(m.kind), LOCATION_NAMES.get(m.location_id as usize).unwrap_or(&"?"));
     } else {
-        0
-    };
-    let title_max_w = (panel_text_w - money_w - 12).max(120);
-    let strategic = pick.filter(|&i| !c.ambush_view && c.active_strategic() == Some(i));
-    match pick.filter(|i| marks.iter().any(|m| m.mission == *i)) {
-        Some(i) if strategic.is_some() => {
+        let msg = if marks.is_empty() { "No mission is accessible." } else { "Choose the next mission on the map." };
+        col.draw(ui, font, msg, 1, 4)?;
+    }
+    col.w = full_w;
+
+    let button_at = |x, w| FRect::from(RectI::new(x, buttons_y, w, 30));
+    let mut buttons: Vec<(FRect, MapHit, &str, bool)> = Vec::new();
+    match pick {
+        Some(i) if strategic => {
             let m = &c.missions[i];
-            let (title, _) = mission_title(sys, c, i);
-            if let Some(f) = title_font {
-                py = draw_panel_wrapped(canvas, tr, f, &title, px, py, title_max_w, text_max_y, 2)? + 2;
-            }
-            if let Some(f) = body_font {
-                let age = c.age.get(&m.id).copied().unwrap_or(0);
-                let left = m.lifetime.saturating_sub(age);
-                let line = format!("{} - {}  ({left} turn(s) left)", kind_label(m.kind), LOCATION_NAMES.get(m.location_id as usize).copied().unwrap_or("?"));
-                py = draw_panel_wrapped(canvas, tr, f, &line, px, py, panel_text_w, text_max_y, 1)? + 4;
-            }
             let st = m.strategy;
-            let (bx, bs) = (px, 22);
-            let box_y = py;
-            let hovered = blazon_boxes(canvas, (bx, box_y), bs, st.goal, st.reserve, c.blazons, mouse)?;
-            py += bs + 6;
-            if let Some(f) = body_font {
-                if let Some(k) = hovered {
-                    let t = if (k as i32) < c.blazons { 322 } else if k >= st.goal.saturating_sub(st.reserve) { 321 } else { 320 };
-                    let tip_x = bx + i32::from(st.goal) * (bs + 4) + 10;
-                    let tip_w = (panel.x as i32 + panel.w as i32 - 14 - tip_x).max(0);
-                    if tip_w >= 60 {
-                        let tip_y = box_y + ((bs - f.height as i32) / 2).max(0);
-                        draw_panel_wrapped(canvas, tr, f, menu_text(sys, t), tip_x, tip_y, tip_w, (box_y + bs + 6).min(text_max_y), 1)?;
-                    }
+            let left_turns = m.lifetime.saturating_sub(c.age.get(&m.id).copied().unwrap_or(0));
+            col.draw(ui, font, &format!("{line}  ({left_turns} turn(s) left)"), 1, 4)?;
+            const COAT: i32 = 22;
+            if let Some((k, reserved)) = blazon_boxes(ui, (left, col.y), COAT, st.goal, st.reserve, c.blazons, mouse)? {
+                let x = left + i32::from(st.goal) * (COAT + 4) + 10;
+                if right - x >= 60 {
+                    let text = if i32::from(k) < c.blazons { 322 } else if reserved { 321 } else { 320 };
+                    let y = col.y + ((COAT - font.height as i32) / 2).max(0);
+                    let mut tip = Column { x, y, w: right - x, bottom: (col.y + COAT + 6).min(col.bottom) };
+                    tip.draw(ui, font, menu_text(sys, text), 1, 0)?;
                 }
-                let lines = [
-                    fmt_i(menu_text(sys, 240), c.coat_price(i)),
-                    format!("{}  ({}: {})", fmt_i(menu_text(sys, 242), i32::from(st.men_per_coat)), menu_text(sys, 99), c.merry_men()),
-                ];
-                for l in lines {
-                    py = draw_panel_wrapped(canvas, tr, f, &l, px, py, panel_text_w, text_max_y, 1)? + 1;
-                }
-                status_lines(canvas, tr, sys, f, c, px, py, panel_text_w, text_max_y)?;
             }
-            let mut buttons: Vec<(MapHit, String, bool)> = vec![
-                (MapHit::Buy, menu_text(sys, 326).to_string(), c.can_buy(i)),
-                (MapHit::SendMen, menu_text(sys, 325).to_string(), c.can_send_men(i)),
-                (MapHit::Ambush, menu_text(sys, 327).to_string(), c.can_ambush(i)),
+            col.y += COAT + 6;
+            col.draw(ui, font, &format_text(menu_text(sys, 240), &[&c.coat_price(i)]), 1, 1)?;
+            let per_coat = format_text(menu_text(sys, 242), &[&st.men_per_coat]);
+            col.draw(ui, font, &format!("{per_coat}  ({}: {})", menu_text(sys, 99), c.merry_men()), 1, 1)?;
+            status_lines(ui, font, c, &mut col)?;
+            let mut row = vec![
+                (MapHit::Buy, menu_text(sys, 326), c.can_buy(i)),
+                (MapHit::SendMen, menu_text(sys, 325), c.can_send_men(i)),
+                (MapHit::Ambush, menu_text(sys, 327), c.can_ambush(i)),
             ];
             if m.kind == MissionType::Attack {
-                buttons.push((MapHit::SelectTeam, menu_text(sys, 323).to_string(), true));
+                row.push((MapHit::SelectTeam, menu_text(sys, 323), true));
             }
             if can_camp {
-                buttons.push((MapHit::Camp, "Return to Sherwood".to_string(), true));
+                row.push((MapHit::Camp, "Return to Sherwood", true));
             }
-            let n = buttons.len() as f32;
-            let w = (panel.w - 28.0 - (n - 1.0) * 8.0) / n;
-            for (k, (hit, label, enabled)) in buttons.into_iter().enumerate() {
-                let r = FRect::new(panel.x + 14.0 + k as f32 * (w + 8.0), by, w, 30.0);
-                button(canvas, tr, sys, r, &label, mouse, enabled)?;
-                if enabled {
-                    hits.push(Hit { rect: r, action: hit });
-                }
-            }
+            let w = (full_w as f32 - (row.len() - 1) as f32 * 8.0) / row.len() as f32;
+            let rects = (0..).map(|k| FRect::new(left as f32 + k as f32 * (w + 8.0), buttons_y as f32, w, 30.0));
+            buttons.extend(rects.zip(row).map(|(r, (hit, label, enabled))| (r, hit, label, enabled)));
         }
         Some(i) => {
             let m = &c.missions[i];
-            let mk = marks.iter().find(|x| x.mission == i).copied();
-            let (title, text) = mission_title(sys, c, i);
-            if let Some(f) = title_font {
-                py = draw_panel_wrapped(canvas, tr, f, &title, px, py, title_max_w, text_max_y, 2)? + 2;
+            if marks.iter().any(|mk| mk.mission == i && mk.last_turn) {
+                line += "  (last chance!)";
             }
-            if let Some(f) = body_font {
-                let mut line = format!("{} - {}", kind_label(m.kind), LOCATION_NAMES.get(m.location_id as usize).copied().unwrap_or("?"));
-                if mk.is_some_and(|k| k.last_turn) {
-                    line.push_str("  (last chance!)");
-                }
-                let mut req: Vec<&str> = m.pcs.iter().map(|&p| pc_display_name(p)).collect();
-                req.dedup();
-                if !req.is_empty() {
-                    line.push_str(&format!("  Required: {}", req.join(", ")));
-                }
-                if !m.required_skills.is_empty() {
-                    let skills = m.required_skills.iter().map(|&k| skill_name(k)).collect::<Vec<_>>().join(", ");
-                    line.push_str(&format!("  Needed actions: {skills}"));
-                }
-                py = draw_panel_wrapped(canvas, tr, f, &line, px, py, panel_text_w, text_max_y, 1)? + 4;
-                py = status_lines(canvas, tr, sys, f, c, px, py, panel_text_w, text_max_y)?;
-                draw_panel_wrapped(canvas, tr, f, &text, px, py, panel_text_w, text_max_y, 1)?;
+            let mut pcs: Vec<&str> = m.pcs.iter().map(|&p| pc_display_name(p)).collect();
+            pcs.dedup();
+            if !pcs.is_empty() {
+                line += &format!("  Required: {}", pcs.join(", "));
             }
-            let r = FRect::new(panel.x + panel.w - bw - 14.0, by, bw, 30.0);
-            button(canvas, tr, sys, r, menu_text(sys, 299), mouse, true)?;
-            hits.push(Hit { rect: r, action: MapHit::SelectTeam });
-            if c.ambush_view {
-                let r = FRect::new(panel.x + 14.0, by, panel.w - bw - 40.0, 30.0);
-                button(canvas, tr, sys, r, menu_text(sys, 324), mouse, true)?;
-                hits.push(Hit { rect: r, action: MapHit::BackToMap });
-            } else if can_camp {
-                let r = FRect::new(panel.x + panel.w - 2.0 * bw - 26.0, by, bw, 30.0);
-                button(canvas, tr, sys, r, "Return to Sherwood", mouse, true)?;
-                hits.push(Hit { rect: r, action: MapHit::Camp });
+            if !m.required_skills.is_empty() {
+                let skills: Vec<&str> = m.required_skills.iter().map(|&k| skill_name(k)).collect();
+                line += &format!("  Needed actions: {}", skills.join(", "));
             }
+            col.draw(ui, font, &line, 1, 4)?;
+            status_lines(ui, font, c, &mut col)?;
+            col.draw(ui, font, &mission_title(sys, c, i).1, 1, 0)?;
+            buttons.push((button_at(right - BUTTON_W, BUTTON_W), MapHit::SelectTeam, menu_text(sys, 299), true));
         }
-        None => {
-            if let Some(f) = body_font {
-                let msg = if marks.is_empty() { "No mission is accessible." } else { "Choose the next mission on the map." };
-                py = draw_panel_wrapped(canvas, tr, f, msg, px, py, title_max_w, text_max_y, 1)? + 4;
-                status_lines(canvas, tr, sys, f, c, px, py, panel_text_w, text_max_y)?;
-            }
-            if c.ambush_view {
-                let r = FRect::new(panel.x + 14.0, by, panel.w - 28.0, 30.0);
-                button(canvas, tr, sys, r, menu_text(sys, 324), mouse, true)?;
-                hits.push(Hit { rect: r, action: MapHit::BackToMap });
-            } else if can_camp {
-                let r = FRect::new(panel.x + panel.w - bw - 14.0, by, bw, 30.0);
-                button(canvas, tr, sys, r, "Return to Sherwood", mouse, true)?;
-                hits.push(Hit { rect: r, action: MapHit::Camp });
-            }
+        None => status_lines(ui, font, c, &mut col)?,
+    }
+    if c.ambush_view {
+        let w = if pick.is_some() { full_w - BUTTON_W - 12 } else { full_w };
+        buttons.push((button_at(left, w), MapHit::BackToMap, menu_text(sys, 324), true));
+    } else if can_camp && !strategic {
+        let x = if pick.is_some() { right - 2 * BUTTON_W - 12 } else { right - BUTTON_W };
+        buttons.push((button_at(x, BUTTON_W), MapHit::Camp, "Return to Sherwood", true));
+    }
+    for (r, hit, label, enabled) in buttons {
+        button(ui, r, label, mouse, enabled)?;
+        if enabled {
+            hits.push(Hit { rect: r, action: hit });
         }
     }
     Ok(hits)
 }
 
-/// A `%i` menu string with its number.
-fn fmt_i(template: &str, v: i32) -> String {
-    template.replacen("%i", &v.to_string(), 1)
-}
-
-fn blazon_boxes<T: RenderTarget>(canvas: &mut Canvas<T>, at: (i32, i32), size: i32, goal: u16, reserve: u16, won: i32, mouse: (f32, f32)) -> Result<Option<u16>> {
+/// The coats of arms to win, the last `reserve` of them struck through (only the mission gives
+/// them); returns the one under the mouse and whether it is such a one.
+fn blazon_boxes<T: RenderTarget>(
+    ui: &mut Ui<T>,
+    at: (i32, i32),
+    size: i32,
+    goal: u16,
+    reserve: u16,
+    won: i32,
+    mouse: (f32, f32),
+) -> Result<Option<(u16, bool)>> {
     let mut hovered = None;
     for k in 0..goal {
-        let r = FRect::new((at.0 + i32::from(k) * (size + 4)) as f32, at.1 as f32, size as f32, size as f32);
-        let only_mission = k >= goal.saturating_sub(reserve);
-        canvas.set_draw_color(if i32::from(k) < won {
-            Color::RGB(210, 170, 40)
-        } else if only_mission {
-            Color::RGBA(90, 40, 30, 220)
-        } else {
-            Color::RGBA(70, 55, 35, 220)
-        });
-        canvas.fill_rect(r)?;
-        canvas.set_draw_color(Color::RGB(230, 200, 120));
-        canvas.draw_rect(r)?;
-        if only_mission && i32::from(k) >= won {
-            canvas.draw_line((r.x, r.y), (r.x + r.w, r.y + r.h))?;
+        let r = FRect::from(RectI::new(at.0 + i32::from(k) * (size + 4), at.1, size, size));
+        let reserved = k >= goal.saturating_sub(reserve);
+        let has = i32::from(k) < won;
+        let fill = if has { (210, 170, 40, 255) } else if reserved { (90, 40, 30, 220) } else { (70, 55, 35, 220) };
+        ui.panel(r, fill, GOLD)?;
+        if reserved && !has {
+            ui.canvas.draw_line((r.x, r.y), (r.x + r.w, r.y + r.h))?;
         }
-        if inside(&r, mouse.0, mouse.1) {
-            hovered = Some(k);
+        if inside(r, mouse) {
+            hovered = Some((k, reserved));
         }
     }
     Ok(hovered)
 }
 
-#[allow(clippy::too_many_arguments)]
-fn status_lines<T: RenderTarget<Context = C>, C>(
-    canvas: &mut Canvas<T>,
-    tr: &mut TextRenderer<'_, C>,
-    sys: &TextSystem,
-    f: &Font,
-    c: &Campaign,
-    x: i32,
-    mut y: i32,
-    max_width: i32,
-    max_y: i32,
-) -> Result<i32> {
-    let mut lines = Vec::new();
-    if let Some(m) = &c.map_message {
-        lines.push(m.clone());
-    }
+fn status_lines<T: RenderTarget>(ui: &mut Ui<T>, font: &Font, c: &Campaign, col: &mut Column) -> Result<()> {
+    let mut lines: Vec<String> = c.map_message.iter().cloned().collect();
     if let Some((_, won)) = &c.defence_result {
-        lines.push(menu_text(sys, if *won { 260 } else { 259 }).to_string());
+        lines.push(menu_text(ui.sys, if *won { 260 } else { 259 }).to_string());
     }
     if let Some((id, need)) = c.money_needed() {
-        let name = c.by_id(&id).map_or(id.clone(), |m| mission_title(sys, c, c.missions.iter().position(|x| x.id == m.id).unwrap_or(0)).0);
-        lines.push(format!("{name}: £{need} needed"));
+        let name = c.missions.iter().position(|m| m.id == id).map(|i| mission_title(ui.sys, c, i).0);
+        lines.push(format!("{}: £{need} needed", name.unwrap_or(id)));
     }
     for l in lines {
-        y = draw_panel_wrapped(canvas, tr, f, &l, x, y, max_width, max_y, 1)? + 2;
-        if y >= max_y {
+        col.draw(ui, font, &l, 1, 2)?;
+        if col.y >= col.bottom {
             break;
         }
-    }
-    Ok(y)
-}
-
-#[allow(clippy::too_many_arguments)]
-fn draw_picc<T: RenderTarget<Context = C>, C>(
-    canvas: &mut Canvas<T>,
-    tex: &mut UiTextures<'_, C>,
-    sys: &TextSystem,
-    id: u32,
-    frame: usize,
-    x: i32,
-    y: i32,
-) -> Result<bool> {
-    let Some(ResBody::Picc(frames)) = sys.default_res.get(id).map(|e| &e.body) else { return Ok(false) };
-    let Some(img) = frames.get(frame) else { return Ok(false) };
-    tex.draw_res_at(canvas, id, frame as u8, img, x, y)?;
-    Ok(true)
-}
-
-/// A small up / down arrow button (filled triangle) for the team grid's scroll bar **[eng]**.
-fn arrow_button<T: RenderTarget>(canvas: &mut Canvas<T>, r: FRect, up: bool, enabled: bool, hover: bool) -> Result<()> {
-    canvas.set_draw_color(match (enabled, hover) {
-        (false, _) => Color::RGBA(60, 50, 40, 160),
-        (true, true) => Color::RGBA(120, 80, 30, 235),
-        (true, false) => Color::RGBA(80, 52, 22, 225),
-    });
-    canvas.fill_rect(r)?;
-    canvas.set_draw_color(if enabled { Color::RGB(230, 200, 120) } else { Color::RGB(120, 105, 80) });
-    canvas.draw_rect(r)?;
-    let (cx, h) = (r.x + r.w / 2.0, (r.h * 0.4).round());
-    let top = r.y + (r.h - h) / 2.0;
-    for k in 0..h as i32 {
-        let half = if up { k as f32 } else { h - 1.0 - k as f32 } * 0.9;
-        let yy = top + k as f32;
-        canvas.draw_line((cx - half, yy), (cx + half, yy))?;
     }
     Ok(())
 }
 
+/// Band indices in the order shown: heroes, then the best trained **[eng]**. Hits and saved teams keep band indices.
 fn team_display(c: &Campaign) -> Vec<usize> {
-    // Stable display permutation only [eng]. Hits and saved teams keep band indices.
     let mut display: Vec<_> = (0..c.band.len()).collect();
     display.sort_by_key(|&b| {
         let named = c.band[b].is_hero();
@@ -614,80 +426,61 @@ fn team_display(c: &Campaign) -> Vec<usize> {
     display
 }
 
-/// Height of one portrait cell of the team grid: portrait, health bar, name, levels.
-fn team_cell_height(name_h: i32, small_h: i32) -> i32 {
-    TEAM_PORTRAIT.1 + 6 + name_h + small_h + 8
-}
-
 /// Team grid portrait (the HUD's `112×50` portrait buttons).
-const TEAM_PORTRAIT: (i32, i32) = (112, 50);
+const PORTRAIT: (i32, i32) = (112, 50);
 
 /// One requirement of the chosen mission, as the camp's "Requirements" widget lists them
 /// (`FUN_005db920`: required characters `PICC 0xf2`, then required actions `PICC 0xf3`, each
 /// with a tick / cross `PICC 0x8e` for "in the team") **[bin]**.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Requirement {
+enum Requirement {
     /// A required PC profile.
     Pc(u32),
     /// A required action / skill id.
     Skill(u32),
 }
 
-pub fn team_requirements(c: &Campaign) -> Vec<(Requirement, bool)> {
-    let missing_pcs = c.missing_required();
-    let missing_skills = c.missing_skills();
-    let mut out: Vec<(Requirement, bool)> = Vec::new();
+/// The requirements and whether the team meets them; both Robins are one.
+fn team_requirements(c: &Campaign) -> Vec<(Requirement, bool)> {
+    let (missing_pcs, missing_skills) = (c.missing_required(), c.missing_skills());
+    let mut pcs: Vec<u32> = Vec::new();
     for p in c.required() {
-        if !out.iter().any(|(r, _)| matches!(r, Requirement::Pc(q) if *q == p || (*q <= 1 && p <= 1))) {
-            out.push((Requirement::Pc(p), !missing_pcs.contains(&p)));
+        if !pcs.iter().any(|&q| q == p || (q <= 1 && p <= 1)) {
+            pcs.push(p);
         }
     }
-    for s in c.required_skills() {
-        out.push((Requirement::Skill(s), !missing_skills.contains(&s)));
-    }
-    out
+    let pcs = pcs.into_iter().map(|p| (Requirement::Pc(p), !missing_pcs.contains(&p)));
+    pcs.chain(c.required_skills().into_iter().map(|s| (Requirement::Skill(s), !missing_skills.contains(&s)))).collect()
 }
 
 fn requirement_text(c: &Campaign, r: Requirement, met: bool) -> String {
-    match r {
-        Requirement::Pc(p) => format!(
-            "Required character: {} - {}",
-            pc_display_name(p),
-            if met { "in the team" } else { "not selected yet" }
-        ),
-        Requirement::Skill(s) => {
-            let who: Vec<&str> = c
-                .team
-                .iter()
-                .copied()
-                .filter(|&b| c.member_has_skill(b, s))
-                .filter_map(|b| c.band.get(b))
-                .map(|m| hero_portrait_spec(m.rhs()).2)
-                .collect();
-            if who.is_empty() {
-                let can: Vec<&str> = (0..c.band.len())
-                    .filter(|&b| c.member_has_skill(b, s))
-                    .map(|b| hero_portrait_spec(c.band[b].rhs()).2)
-                    .collect();
-                if can.is_empty() {
-                    format!("Required action: {} - nobody in the band can do it", skill_name(s))
-                } else {
-                    format!("Required action: {} - take {}", skill_name(s), can.join(" or "))
-                }
-            } else {
-                format!("Required action: {} - {}", skill_name(s), who.join(", "))
-            }
+    let s = match r {
+        Requirement::Pc(p) => {
+            let state = if met { "in the team" } else { "not selected yet" };
+            return format!("Required character: {} - {state}", pc_display_name(p));
         }
-    }
+        Requirement::Skill(s) => s,
+    };
+    let names = |band: &mut dyn Iterator<Item = usize>| -> Vec<&str> {
+        band.filter(|&b| c.member_has_skill(b, s)).map(|b| hero_portrait(c.band[b].rhs()).name).collect()
+    };
+    let (who, can) = (names(&mut c.team.iter().copied()), names(&mut (0..c.band.len())));
+    let answer = match (&who[..], &can[..]) {
+        ([], []) => "nobody in the band can do it".to_string(),
+        ([], _) => format!("take {}", can.join(" or ")),
+        _ => who.join(", "),
+    };
+    format!("Required action: {} - {answer}", skill_name(s))
 }
 
 /// What the player still has to do before "Send" works, or that the team is ready **[eng]**.
-pub fn team_status_line(c: &Campaign) -> String {
+fn team_status_line(c: &Campaign) -> String {
     if c.team.is_empty() {
-        return menu_text_fallback(303);
+        return NOTICE_EMPTY.to_string();
     }
-    let mut missing: Vec<String> = c.missing_required().into_iter().map(|p| pc_display_name(p).to_string()).collect();
-    missing.extend(c.missing_skills().into_iter().map(|s| format!("someone who can {}", skill_name(s).to_ascii_lowercase())));
+    let pcs = c.missing_required().into_iter().map(|p| pc_display_name(p).to_string());
+    let skills = c.missing_skills().into_iter().map(|s| format!("someone who can {}", skill_name(s).to_ascii_lowercase()));
+    let missing: Vec<String> = pcs.chain(skills).collect();
     if missing.is_empty() {
         "Team ready: click \"Send\" (or press Enter) to start the mission.".to_string()
     } else {
@@ -695,41 +488,22 @@ pub fn team_status_line(c: &Campaign) -> String {
     }
 }
 
-/// `Level.res TEXT 0xf443b` team-screen strings for code without a `TextSystem`.
-fn menu_text_fallback(idx: usize) -> String {
-    match idx {
-        301 => crate::game::NOTICE_REQUIRED,
-        302 => crate::game::NOTICE_SKILL,
-        _ => crate::game::NOTICE_EMPTY,
-    }
-    .to_string()
-}
-
 /// Hover description of band member `b` **[eng]**: health, experience levels, actions.
 pub fn member_details(c: &Campaign, b: usize) -> Vec<String> {
     let Some(m) = c.band.get(b) else { return Vec::new() };
-    let (_, _, name) = hero_portrait_spec(m.rhs());
-    let mut head = name.to_string();
-    if c.member_required(b) {
-        head.push_str(" (must take part)");
-    }
-    head.push_str(&format!(": health {}%", m.health));
-    if m.state == MemberState::Wounded {
-        head.push_str(" (wounded, can still go)");
-    }
-    let mut levels = format!("Fighting {}/100", m.exp[0]);
-    if c.member_can_archery(b) {
-        levels.push_str(&format!(", archery {}/100", m.exp[1]));
-    }
-    levels.push_str(" - raised by Sherwood training");
+    let must = if c.member_required(b) { " (must take part)" } else { "" };
+    let wounded = if m.state == MemberState::Wounded { " (wounded, can still go)" } else { "" };
+    let archery = if c.member_can_archery(b) { format!(", archery {}/100", m.exp[1]) } else { String::new() };
+    let mut out = vec![
+        format!("{}{must}: health {}%{wounded}", hero_portrait(m.rhs()).name, m.health),
+        format!("Fighting {}/100{archery} - raised by Sherwood training", m.exp[0]),
+    ];
     let mut acts: Vec<&str> = Vec::new();
-    for &s in c.profile_skills(m.profile) {
-        let n = skill_name(s);
-        if s != 0 && n != "Special action" && !acts.contains(&n) {
+    for n in c.profile_skills(m.profile).iter().filter(|&&s| s != 0).map(|&s| skill_name(s)) {
+        if n != "Special action" && !acts.contains(&n) {
             acts.push(n);
         }
     }
-    let mut out = vec![head, levels];
     if !acts.is_empty() {
         out.push(format!("Can: {}", acts.join(", ")));
     }
@@ -739,278 +513,217 @@ pub fn member_details(c: &Campaign, b: usize) -> Vec<String> {
 /// Draw the team selection screen **[eng]** (Game.exe sends the team across the camp's river
 /// instead: `Zone_de_deployement`, TEXT 0xf4364 [1]); returns the clickable parts. `scroll` is the
 /// first visible portrait row (clamped here); the scroll hits appear only when they can move.
-#[allow(clippy::too_many_arguments)]
-pub fn draw_team_select<T: RenderTarget<Context = C>, C>(
-    canvas: &mut Canvas<T>,
-    tex: &mut UiTextures<'_, C>,
-    tr: &mut TextRenderer<'_, C>,
-    sys: &TextSystem,
+pub fn draw_team_select<T: RenderTarget>(
+    ui: &mut Ui<T>,
     c: &Campaign,
     notice: Option<&str>,
     mouse: (f32, f32),
     scroll: usize,
 ) -> Result<Vec<Hit<TeamHit>>> {
-    let view = canvas.output_size()?;
+    let sys = ui.sys;
+    let view = ui.view();
     let mut hits = Vec::new();
-    canvas.set_blend_mode(BlendMode::Blend);
-    canvas.set_draw_color(Color::RGBA(0, 0, 0, 150));
-    canvas.fill_rect(FRect::new(0.0, 0.0, view.0 as f32, view.1 as f32))?;
-    let w = sys.pic(0xa2).map_or(520, |p| p.width as i32).max(520).min(view.0 as i32 - 16);
-    let h = 640.min(view.1 as i32 - 16);
-    let (x, y) = ((view.0 as i32 - w) / 2, (view.1 as i32 - h) / 2);
-    if tex.draw_vertical_parchment(canvas, sys, 0xa2, x, y, h as u32)?.is_none() {
-        canvas.set_draw_color(Color::RGBA(196, 168, 112, 240));
-        canvas.fill_rect(FRect::new(x as f32, y as f32, w as f32, h as f32))?;
-    }
-    let title_font = sys.font("MissionTitle").or_else(|| sys.font("MenuButtonEnabled"));
-    let body_font = sys.font("PopupScroll").or_else(|| sys.font("ActiveShortBriefing"));
-    let small_font = sys.font("Tooltips").or(body_font);
-    let (inner_x, inner_w) = (x + 40, w - 80);
+    ui.dim(150)?;
+    let page = RectI::new(0, 0, view.0, view.1).centre(520.min(view.0 - 16), 640.min(view.1 - 16));
+    let RectI { x, y, w, h } = page;
+    ui.parchment(x, y, h)?;
+    let (title_font, font, small) = (sys.font("MissionTitle"), sys.font("PopupScroll"), sys.font("Tooltips"));
+    let (line_h, small_h) = (font.height as i32 + 2, small.height as i32 + 1);
     // Text stays inside the parchment's painted area.
-    let (text_x, text_w) = (x + 52, w - 104);
+    let text_x = x + 52;
     let mut cy = y + 24;
     let chosen = c.chosen.as_deref().and_then(|id| c.missions.iter().position(|m| m.id == id));
     let sending = c.sending_men.then(|| c.active_strategic()).flatten();
-    if let (Some(f), Some(i)) = (title_font, chosen.or(sending)) {
-        let t = mission_title(sys, c, i).0;
-        let tw = f.measure_line(&t);
-        tr.draw_line(canvas, f, &t, x + (w - tw) / 2, cy)?;
-        cy += f.height as i32 + 4;
+    if let Some(i) = chosen.or(sending) {
+        ui.centered_at(title_font, &mission_title(sys, c, i).0, page, cy)?;
+        cy += title_font.height as i32 + 4;
     }
-    let mut hover_lines: Vec<String> = Vec::new();
-    if let (Some(f), Some(i)) = (body_font, sending) {
-        let per = i32::from(c.missions[i].strategy.men_per_coat);
-        for s in [menu_text(sys, 241).to_string(), format!("{}  ({})", fmt_i(menu_text(sys, 242), per), c.team.len())] {
-            let tw = f.measure_line(&s);
-            tr.draw_line(canvas, f, &s, x + (w - tw) / 2, cy)?;
-            cy += f.height as i32 + 4;
+    if let Some(i) = sending {
+        let per = format_text(menu_text(sys, 242), &[&c.missions[i].strategy.men_per_coat]);
+        for s in [menu_text(sys, 241), &format!("{per}  ({})", c.team.len())] {
+            ui.centered_at(font, s, page, cy)?;
+            cy += font.height as i32 + 4;
         }
         cy += 4;
-    } else if let Some(f) = body_font {
-        let s = format!("{}: {} of {} places taken", menu_text(sys, 299), c.team.len(), MAX_TEAM);
-        let tw = f.measure_line(&s);
-        tr.draw_line(canvas, f, &s, x + (w - tw) / 2, cy)?;
-        cy += f.height as i32 + 6;
+    } else {
+        let s = format!("{}: {} of {MAX_TEAM} places taken", menu_text(sys, 299), c.team.len());
+        ui.centered_at(font, &s, page, cy)?;
+        cy += font.height as i32 + 6;
     }
+    let mut hover_lines: Vec<String> = Vec::new();
     // Requirement icons, the camp widget's assets (`FUN_005db920`) [bin; layout eng].
-    if sending.is_none() {
-        let reqs = team_requirements(c);
-        if !reqs.is_empty() {
-            let label = "Needed:";
-            let lw = small_font.map_or(0, |f| f.measure_line(label));
-            let step = 46;
-            let total = lw + 8 + reqs.len() as i32 * step;
-            let mut rx = x + (w - total) / 2;
-            if let Some(f) = small_font {
-                tr.draw_line(canvas, f, label, rx, cy + (50 - f.height as i32) / 2)?;
+    let reqs = if sending.is_none() { team_requirements(c) } else { Vec::new() };
+    if !reqs.is_empty() {
+        const STEP: i32 = 46;
+        let label_w = small.measure_line("Needed:") + 8;
+        let left = x + (w - label_w - reqs.len() as i32 * STEP) / 2;
+        ui.text(small, "Needed:", left, cy + (50 - small.height as i32) / 2)?;
+        for (&(req, met), k) in reqs.iter().zip(0..) {
+            let r = RectI::new(left + label_w + k * STEP, cy, 40, 50);
+            let (id, frame, hint) = match req {
+                Requirement::Pc(p) => (0xf2, required_portrait_frame(p), 301),
+                Requirement::Skill(s) => (PICC_ACTION_ICONS, skill_icon_frame(s), 302),
+            };
+            ui.picc(id, frame, r.x, r.y)?;
+            if met {
+                // "You will only be able to start once all these icons have been greyed out" (TEXT 0xf4364 [3]).
+                ui.fill(r, (60, 60, 60, 120))?;
             }
-            rx += lw + 8;
-            for (r, met) in &reqs {
-                let (id, frame) = match *r {
-                    Requirement::Pc(p) => (0xf2, required_portrait_frame(p)),
-                    Requirement::Skill(s) => (PICC_ACTION_ICONS, skill_icon_frame(s)),
-                };
-                if !draw_picc(canvas, tex, sys, id, frame, rx, cy)? {
-                    canvas.set_draw_color(Color::RGB(90, 120, 60));
-                    canvas.fill_rect(FRect::new(rx as f32, cy as f32, 40.0, 50.0))?;
-                }
-                if *met {
-                    // "You will only be able to start once all these icons have been greyed out" (TEXT 0xf4364 [3]).
-                    canvas.set_draw_color(Color::RGBA(60, 60, 60, 120));
-                    canvas.fill_rect(FRect::new(rx as f32, cy as f32, 40.0, 50.0))?;
-                }
-                draw_picc(canvas, tex, sys, 0x8e, if *met { 0 } else { 1 }, rx + 28, cy + 38)?;
-                let rr = FRect::new(rx as f32, cy as f32, 40.0, 50.0);
-                if inside(&rr, mouse.0, mouse.1) {
-                    hover_lines = vec![
-                        requirement_text(c, *r, *met),
-                        match r {
-                            Requirement::Pc(_) => menu_text(sys, 301).to_string(),
-                            Requirement::Skill(_) => menu_text(sys, 302).to_string(),
-                        },
-                    ];
-                }
-                rx += step;
+            ui.picc(0x8e, usize::from(!met), r.x + 28, r.y + 38)?;
+            if r.contains(mouse.0, mouse.1) {
+                hover_lines = vec![requirement_text(c, req, met), menu_text(sys, hint).to_string()];
             }
-            cy += 50 + 6;
         }
+        cy += 50 + 6;
     }
-    let send = FRect::new((x + 55) as f32, (y + h - 106) as f32, (w - 110) as f32, 30.0);
-    let back = FRect::new((x + 55) as f32, (y + h - 70) as f32, (w - 110) as f32, 30.0);
-    let lh = body_font.map_or(16, |f| f.height as i32 + 2);
-    let sh = small_font.map_or(14, |f| f.height as i32 + 1);
-    let msg_lines = 3;
-    let msg_y = send.y as i32 - 6 - msg_lines * lh;
+
+    let [send, back] = [106, 70].map(|dy| RectI::new(x + 55, y + h - dy, w - 110, 30));
+    const MSG_LINES: i32 = 3;
+    let msg_y = send.y - 6 - MSG_LINES * line_h;
     // "Auto-assign camp jobs" checkbox above the message lines (not when swapping men for coats).
-    let check_h = if sending.is_none() { lh.max(16) + 4 } else { 0 };
-    let grid_top = cy;
-    let grid_bottom = msg_y - 6 - check_h;
+    let check_h = if sending.is_none() { line_h.max(16) + 4 } else { 0 };
     if sending.is_none() {
         let label = "Auto-assign camp jobs to those who stay";
-        let box_y = msg_y - check_h + (check_h - 14) / 2 - 2;
-        let bx = text_x;
-        let lw = body_font.map_or(200, |f| f.measure_line(label));
-        let area = FRect::new(bx as f32 - 2.0, (msg_y - check_h - 2) as f32, (20 + lw + 4) as f32, check_h as f32);
-        let hover = inside(&area, mouse.0, mouse.1);
-        let b = FRect::new(bx as f32, box_y as f32, 14.0, 14.0);
-        canvas.set_draw_color(if hover { Color::RGBA(250, 235, 190, 230) } else { Color::RGBA(235, 215, 165, 200) });
-        canvas.fill_rect(b)?;
-        canvas.set_draw_color(Color::RGB(70, 45, 20));
-        canvas.draw_rect(b)?;
+        let top = msg_y - check_h;
+        let area = RectI::new(text_x - 2, top - 2, font.measure_line(label) + 24, check_h);
+        let hover = area.contains(mouse.0, mouse.1);
+        let b = RectI::new(text_x, top + (check_h - 14) / 2 - 2, 14, 14);
+        ui.panel(b, if hover { (250, 235, 190, 230) } else { (235, 215, 165, 200) }, (70, 45, 20, 255))?;
         if c.auto_jobs {
             // A drawn tick (two strokes), crisp at any UI scale.
-            for d in 0..2 {
-                let d = d as f32;
-                canvas.draw_line((b.x + 3.0, b.y + 7.0 + d), (b.x + 6.0, b.y + 10.0 + d))?;
-                canvas.draw_line((b.x + 6.0, b.y + 10.0 + d), (b.x + 11.0, b.y + 3.0 + d))?;
+            for d in [0, 1] {
+                let p = |dx, dy| FPoint::new((b.x + dx) as f32, (b.y + dy + d) as f32);
+                ui.canvas.draw_line(p(3, 7), p(6, 10))?;
+                ui.canvas.draw_line(p(6, 10), p(11, 3))?;
             }
         }
-        if let Some(f) = body_font {
-            tr.draw_line(canvas, f, label, bx + 20, box_y + (14 - f.height as i32) / 2)?;
-        }
+        ui.text(font, label, b.x + 20, b.y + (14 - font.height as i32) / 2)?;
         if hover {
             hover_lines = vec![
                 "When the team leaves, band members who stay and are not standing in a workplace get a job:".to_string(),
                 "wounded to the infirmary, the strongest to training, the others to the emptiest reserves.".to_string(),
             ];
         }
-        hits.push(Hit { rect: area, action: TeamHit::AutoJobs });
+        hits.push(Hit { rect: area.into(), action: TeamHit::AutoJobs });
     }
+
     // Portrait grid **[eng]**: as many 3+ columns as fit, scrolling rows.
+    let (inner_x, inner_w) = (x + 40, w - 80);
+    let grid_top = cy;
     let cols = ((inner_w - 24) / 128).clamp(3, 4);
-    let cw = (inner_w - 24) / cols;
-    let ch = team_cell_height(lh, sh);
+    let (cw, ch) = ((inner_w - 24) / cols, PORTRAIT.1 + 6 + line_h + small_h + 8);
     let n = c.band.len() as i32;
-    let total_rows = (n + cols - 1) / cols;
-    let visible_rows = ((grid_bottom - grid_top) / ch).max(1);
-    let max_scroll = (total_rows - visible_rows).max(0) as usize;
-    let scroll = scroll.min(max_scroll);
+    let rows = (n + cols - 1) / cols;
+    let visible = ((msg_y - 6 - check_h - grid_top) / ch).max(1);
+    let max_scroll = (rows - visible).max(0);
+    let scroll = (scroll as i32).min(max_scroll);
     let gx = inner_x + (inner_w - 24 - cols * cw) / 2;
-    for (cell, b) in team_display(c).into_iter().enumerate() {
-        let m = &c.band[b];
-        let (col, row) = (cell as i32 % cols, cell as i32 / cols - scroll as i32);
-        if row < 0 || row >= visible_rows {
+    for (b, k) in team_display(c).into_iter().zip(0..) {
+        let (col, row) = (k % cols, k / cols - scroll);
+        if !(0..visible).contains(&row) {
             continue;
         }
-        let (px, py) = (gx + col * cw + (cw - TEAM_PORTRAIT.0) / 2, grid_top + row * ch);
-        let r = FRect::new(px as f32, py as f32, TEAM_PORTRAIT.0 as f32, TEAM_PORTRAIT.1 as f32);
+        let m = &c.band[b];
+        let cell = RectI::new(gx + col * cw, grid_top + row * ch, cw, ch - 4);
+        let r = RectI::new(cell.x + (cw - PORTRAIT.0) / 2, cell.y, PORTRAIT.0, PORTRAIT.1);
         let in_team = c.team.contains(&b);
-        let hover = inside(&r, mouse.0, mouse.1);
-        let state = if in_team { WidgetState::Pressed } else if hover { WidgetState::Hover } else { WidgetState::Normal };
-        let (bttn, _, name) = hero_portrait_spec(m.rhs());
-        if tex.draw_bttn(canvas, sys, bttn, state, px, py)?.is_none() {
-            canvas.set_draw_color(Color::RGB(90, 70, 40));
-            canvas.fill_rect(r)?;
-        }
-        if m.state == MemberState::Wounded {
-            canvas.set_draw_color(Color::RGBA(160, 0, 0, 70));
-            canvas.fill_rect(r)?;
+        let wounded = m.state == MemberState::Wounded;
+        let Portrait { bttn, name, .. } = *hero_portrait(m.rhs());
+        ui.bttn(bttn, WidgetState::of(in_team || r.contains(mouse.0, mouse.1), in_team), r.x, r.y)?;
+        if wounded {
+            ui.fill(r, (160, 0, 0, 70))?;
         }
         if in_team {
-            canvas.set_draw_color(Color::RGB(250, 210, 60));
-            canvas.draw_rect(FRect::new(r.x - 2.0, r.y - 2.0, r.w + 4.0, r.h + 4.0))?;
-            canvas.draw_rect(FRect::new(r.x - 1.0, r.y - 1.0, r.w + 2.0, r.h + 2.0))?;
-            draw_picc(canvas, tex, sys, 0x8e, 0, px + TEAM_PORTRAIT.0 - 14, py + 2)?;
+            ui.frame(r.shrink(-2), YELLOW)?;
+            ui.frame(r.shrink(-1), YELLOW)?;
+            ui.picc(0x8e, 0, r.x + r.w - 14, r.y + 2)?;
         }
-        let hb = FRect::new(px as f32, (py + TEAM_PORTRAIT.1 + 2) as f32, TEAM_PORTRAIT.0 as f32, 4.0);
-        canvas.set_draw_color(Color::RGBA(40, 25, 10, 200));
-        canvas.fill_rect(hb)?;
-        canvas.set_draw_color(if m.health >= 100 { Color::RGB(70, 170, 60) } else { Color::RGB(200, 50, 30) });
-        canvas.fill_rect(FRect::new(hb.x, hb.y, hb.w * f32::from(m.health.min(100)) / 100.0, hb.h))?;
-        let mut ty = py + TEAM_PORTRAIT.1 + 7;
-        if let Some(f) = body_font {
-            let label = if c.member_required(b) { format!("{name} *") } else { name.to_string() };
-            let tw = f.measure_line(&label);
-            tr.draw_line(canvas, f, &label, px + (TEAM_PORTRAIT.0 - tw) / 2, ty)?;
-            ty += lh;
-        }
-        if let Some(f) = small_font {
-            // Experience levels (`[combat, archery]`, `0x51d4e0`) **[eng: Game.exe shows none]**.
-            let mut lv = format!("Fight {}", m.exp[0]);
-            if c.member_can_archery(b) {
-                lv.push_str(&format!("  Bow {}", m.exp[1]));
-            }
-            if m.state == MemberState::Wounded {
-                lv = format!("{}%  {lv}", m.health);
-            }
-            let tw = f.measure_line(&lv);
-            tr.draw_line(canvas, f, &lv, px + (TEAM_PORTRAIT.0 - tw) / 2, ty)?;
-        }
-        let cell = FRect::new((gx + col * cw) as f32, py as f32, cw as f32, (ch - 4) as f32);
-        if inside(&cell, mouse.0, mouse.1) {
+        let bar = FRect::from(RectI::new(r.x, r.y + r.h + 2, r.w, 4));
+        ui.fill(bar, (40, 25, 10, 200))?;
+        let left = FRect { w: bar.w * f32::from(m.health.min(100)) / 100.0, ..bar };
+        ui.fill(left, if m.health >= 100 { (70, 170, 60, 255) } else { (200, 50, 30, 255) })?;
+        let mark = if c.member_required(b) { " *" } else { "" };
+        ui.centered_at(font, &format!("{name}{mark}"), r, r.y + r.h + 7)?;
+        // Experience levels (`[combat, archery]`, `0x51d4e0`) **[eng: Game.exe shows none]**.
+        let health = if wounded { format!("{}%  ", m.health) } else { String::new() };
+        let bow = if c.member_can_archery(b) { format!("  Bow {}", m.exp[1]) } else { String::new() };
+        ui.centered_at(small, &format!("{health}Fight {}{bow}", m.exp[0]), r, r.y + r.h + 7 + line_h)?;
+        if cell.contains(mouse.0, mouse.1) {
             hover_lines = member_details(c, b);
         }
-        hits.push(Hit { rect: cell, action: TeamHit::Member(b) });
+        hits.push(Hit { rect: cell.into(), action: TeamHit::Member(b) });
     }
     if max_scroll > 0 {
-        let (aw, ah) = (22, 22);
-        let ax = inner_x + inner_w - aw;
-        let grid_h = visible_rows * ch - 4;
-        let up = FRect::new(ax as f32, grid_top as f32, aw as f32, ah as f32);
-        let down = FRect::new(ax as f32, (grid_top + grid_h - ah) as f32, aw as f32, ah as f32);
-        let track = FRect::new(ax as f32 + 7.0, up.y + up.h + 3.0, 8.0, (grid_h - 2 * ah - 6) as f32);
-        canvas.set_draw_color(Color::RGBA(70, 50, 25, 120));
-        canvas.fill_rect(track)?;
-        let thumb_h = (track.h * visible_rows as f32 / total_rows as f32).max(12.0);
+        const ARROW: i32 = 22;
+        let grid_h = visible * ch - 4;
+        let up = RectI::new(inner_x + inner_w - ARROW, grid_top, ARROW, ARROW);
+        let track = FRect::from(RectI::new(up.x + 7, up.y + ARROW + 3, 8, grid_h - 2 * ARROW - 6));
+        ui.fill(track, (70, 50, 25, 120))?;
+        let thumb_h = (track.h * visible as f32 / rows as f32).max(12.0);
         let thumb_y = track.y + (track.h - thumb_h) * scroll as f32 / max_scroll as f32;
-        canvas.set_draw_color(Color::RGB(150, 100, 40));
-        canvas.fill_rect(FRect::new(track.x, thumb_y, track.w, thumb_h))?;
-        for (rect, enabled, hit) in [(up, scroll > 0, TeamHit::ScrollUp), (down, scroll < max_scroll, TeamHit::ScrollDown)] {
-            arrow_button(canvas, rect, hit == TeamHit::ScrollUp, enabled, inside(&rect, mouse.0, mouse.1))?;
+        ui.fill(FRect::new(track.x, thumb_y, track.w, thumb_h), (150, 100, 40, 255))?;
+        let down = up.at(0, grid_h - ARROW);
+        for (r, enabled, action) in [(up, scroll > 0, TeamHit::ScrollUp), (down, scroll < max_scroll, TeamHit::ScrollDown)] {
+            arrow_button(ui, r, action == TeamHit::ScrollUp, enabled, r.contains(mouse.0, mouse.1))?;
             if enabled {
-                hits.push(Hit { rect, action: hit });
+                hits.push(Hit { rect: r.into(), action });
             }
         }
-        if let Some(f) = small_font {
-            let s = format!("{} more", n - ((scroll as i32 + visible_rows) * cols).min(n));
-            if scroll < max_scroll {
-                let tw = f.measure_line(&s);
-                tr.draw_line(canvas, f, &s, inner_x + inner_w - tw, grid_top + grid_h + 1)?;
-            }
+        if scroll < max_scroll {
+            let s = format!("{} more", n - ((scroll + visible) * cols).min(n));
+            ui.text(small, &s, inner_x + inner_w - small.measure_line(&s), grid_top + grid_h + 1)?;
         }
     }
+
     // Message lines: hover details, else the last refusal, else what is still missing.
-    if let Some(f) = body_font {
-        let lines: Vec<String> = if !hover_lines.is_empty() {
-            hover_lines
-        } else if let Some(n) = notice {
-            vec![n.to_string()]
-        } else if sending.is_some() {
-            vec!["Click the Merry Men to swap for Coats of Arms.".to_string()]
-        } else {
-            vec![
-                team_status_line(c),
-                "Click a portrait to add or remove a character. * = must take part.".to_string(),
-            ]
-        };
-        let mut ly = msg_y;
-        let bottom = msg_y + msg_lines * lh;
-        for l in lines {
-            if ly + f.height as i32 > bottom {
-                break;
-            }
-            ly = draw_panel_wrapped(canvas, tr, f, &l, text_x, ly, text_w, bottom, 2)?;
-        }
+    let lines = if !hover_lines.is_empty() {
+        hover_lines
+    } else if let Some(n) = notice {
+        vec![n.to_string()]
+    } else if sending.is_some() {
+        vec!["Click the Merry Men to swap for Coats of Arms.".to_string()]
+    } else {
+        vec![team_status_line(c), "Click a portrait to add or remove a character. * = must take part.".to_string()]
+    };
+    let mut col = Column { x: text_x, y: msg_y, w: w - 104, bottom: msg_y + MSG_LINES * line_h };
+    for l in lines {
+        col.draw(ui, font, &l, 2, 0)?;
     }
-    match sending {
-        Some(i) => {
-            let per = usize::from(c.missions[i].strategy.men_per_coat).max(1);
-            button(canvas, tr, sys, send, menu_text(sys, 325), mouse, c.team.len() >= per)?;
-            button(canvas, tr, sys, back, menu_text(sys, 324), mouse, true)?;
-        }
-        None => {
-            button(canvas, tr, sys, send, menu_text(sys, 298), mouse, c.team_complete())?;
-            button(canvas, tr, sys, back, menu_text(sys, 300), mouse, true)?;
-        }
+    let (send_text, back_text, ready) = match sending {
+        Some(i) => (325, 324, c.team.len() >= usize::from(c.missions[i].strategy.men_per_coat).max(1)),
+        None => (298, 300, c.team_complete()),
+    };
+    for (r, text, ready, action) in [(send, send_text, ready, TeamHit::Send), (back, back_text, true, TeamHit::Back)] {
+        button(ui, r.into(), menu_text(sys, text), mouse, ready)?;
+        hits.push(Hit { rect: r.into(), action });
     }
-    hits.push(Hit { rect: send, action: TeamHit::Send });
-    hits.push(Hit { rect: back, action: TeamHit::Back });
     Ok(hits)
+}
+
+/// A small up / down arrow button (filled triangle) for the team grid's scroll bar **[eng]**.
+fn arrow_button<T: RenderTarget>(ui: &mut Ui<T>, r: RectI, up: bool, enabled: bool, hover: bool) -> Result<()> {
+    let (mut fill, border) = button_colours(enabled, hover);
+    if !enabled {
+        fill.3 = 160;
+    }
+    ui.panel(r, fill, border)?;
+    let r = FRect::from(r);
+    let (cx, h) = (r.x + r.w / 2.0, (r.h * 0.4).round());
+    let top = r.y + (r.h - h) / 2.0;
+    for k in 0..h as i32 {
+        let k = k as f32;
+        let half = if up { k } else { h - 1.0 - k } * 0.9;
+        ui.canvas.draw_line((cx - half, top + k), (cx + half, top + k))?;
+    }
+    Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::gamedata::test_game_data;
+    use crate::text::block_height;
+    use crate::ui::paint::headless;
 
     #[test]
     fn team_display_keeps_band_indices_and_stable_ties() {
@@ -1028,154 +741,92 @@ mod tests {
 
     #[test]
     fn banners_follow_the_strategic_level() {
-        assert!(banner_towns(None).is_empty());
-        assert_eq!(banner_towns(Some(2)), vec![5]);
-        assert_eq!(banner_towns(Some(9)), vec![5, 6, 4, 9, 7]);
-        assert!(SLOTS.iter().enumerate().all(|(i, s)| s.is_some() == !matches!(i, 0 | 8)));
+        for (level, towns) in [(None, &[][..]), (Some(0), &[]), (Some(2), &[5]), (Some(3), &[5, 6]), (Some(9), &[5, 6, 4, 9, 7]), (Some(10), &[])] {
+            assert_eq!(banner_towns(level), towns, "{level:?}");
+        }
+        assert!((0..10).all(|i| slot(i).is_some() == !matches!(i, 0 | 8)));
     }
 
     #[test]
     fn info_panel_stays_inside_the_viewport() {
         for height in [480, 600, 720, 1080] {
-            let view = (1280, height);
-            let panel = info_panel(view, map_origin(view));
-            assert!(panel.y >= 0.0);
-            assert!(panel.y + panel.h <= height as f32 - 8.0);
+            let panel = info_panel((1280, height));
+            assert!(panel.y >= 0 && panel.y + panel.h <= height - 8);
         }
+    }
+
+    /// The campaign at strategic level 3 with `DB` (defence of Lincoln, location 6) on offer.
+    fn level_3() -> Option<(TextSystem, Campaign)> {
+        let gd = test_game_data()?;
+        let mut c = Campaign::load(&gd, 1).unwrap();
+        c.random_appearance = false;
+        c.done.extend(["HA", "SA", "EZ", "HB", "SB", "HC", "SC", "HD", "HE", "SD", "HF"].map(String::from));
+        c.level = Some(3);
+        c.refresh();
+        Some((TextSystem::load(&gd).unwrap(), c))
+    }
+
+    /// The same at level 4, with `AB` (attack on Derby, location 4) on offer.
+    fn to_level_4(c: &mut Campaign) {
+        c.done.insert("DB".into());
+        c.level = Some(4);
+        c.refresh();
     }
 
     #[test]
     fn strategic_panel_includes_return_to_sherwood_button() {
-        let Some(gd) = crate::gamedata::test_game_data() else { return };
-        let sys = TextSystem::load(&gd).unwrap();
-        let mut canvas = Canvas::from_surface(
-            sdl3::surface::Surface::new(1280, 720, sdl3::pixels::PixelFormat::RGBA32).unwrap(),
-        )
-        .unwrap();
-        let creator = canvas.texture_creator();
-        let mut tex = UiTextures::new(&creator);
-        let mut tr = TextRenderer::new(&creator);
-
-        let mut c = Campaign::load(&gd, 1).unwrap();
-        c.random_appearance = false;
-        c.done.extend(["HA", "SA", "EZ", "HB", "SB", "HC", "SC", "HD", "HE", "SD", "HF"].map(String::from));
-        c.level = Some(3);
-        c.refresh();
-        let db = c.active_strategic().expect("DB active at level 3");
-        let hits = draw_campaign_map(&mut canvas, &mut tex, &mut tr, &sys, &c, Some(db), true, None, (0.0, 0.0), 0).unwrap();
-        assert!(hits.iter().any(|h| h.action == MapHit::Camp), "expected Return to Sherwood button on Defence panel");
-        let hits_no_camp = draw_campaign_map(&mut canvas, &mut tex, &mut tr, &sys, &c, Some(db), false, None, (0.0, 0.0), 0).unwrap();
-        assert!(!hits_no_camp.iter().any(|h| h.action == MapHit::Camp));
-
-        c.done.insert("DB".into());
-        c.level = Some(4);
-        c.refresh();
-        let ab = c.active_strategic().expect("AB active at level 4");
-        let hits_attack = draw_campaign_map(&mut canvas, &mut tex, &mut tr, &sys, &c, Some(ab), true, None, (0.0, 0.0), 0).unwrap();
-        assert!(hits_attack.iter().any(|h| h.action == MapHit::Camp), "expected Return to Sherwood button on Attack panel");
-        assert!(hits_attack.iter().any(|h| h.action == MapHit::SelectTeam));
+        let Some((sys, mut c)) = level_3() else { return };
+        let has = |c: &Campaign, can_camp, hit| {
+            let pick = c.active_strategic();
+            assert!(pick.is_some());
+            let (hits, _) = headless(&sys, (1280, 720), |ui| draw_campaign_map(ui, c, pick, can_camp, None, (0.0, 0.0), 0));
+            hits.iter().any(|h| h.action == hit)
+        };
+        assert!(has(&c, true, MapHit::Camp) && !has(&c, false, MapHit::Camp));
+        to_level_4(&mut c);
+        assert!(has(&c, true, MapHit::Camp) && has(&c, true, MapHit::SelectTeam));
     }
 
     #[test]
     fn army_overlays_follow_strategic_level_and_require_strategic_mark() {
-        let Some(gd) = crate::gamedata::test_game_data() else { return };
-        let mut c = Campaign::load(&gd, 1).unwrap();
-        c.random_appearance = false;
-
-        let sys = TextSystem::load(&gd).unwrap();
-        for ov in ARMY_OVERLAYS {
-            let pic = sys.pic(ov.pic).unwrap_or_else(|| panic!("missing PIC {:#x}", ov.pic));
-            assert!(
-                ov.pos.0 + pic.width as i32 <= MAP_SIZE.0 && ov.pos.1 + pic.height as i32 <= MAP_SIZE.1,
-                "PIC {:#x} at {:?} ({}x{}) overflows map",
-                ov.pic,
-                ov.pos,
-                pic.width,
-                pic.height
-            );
+        let Some((sys, mut c)) = level_3() else { return };
+        for (pic, at, _) in ARMY_OVERLAYS {
+            let im = sys.pic(pic).unwrap();
+            let inside = at.0 + im.width as i32 <= MAP_SIZE.0 && at.1 + im.height as i32 <= MAP_SIZE.1;
+            assert!(inside, "PIC {pic:#x} overflows the map");
         }
-
-        // Level None, 0, and 9 never display an army arrow (FUN_00527a70 / FUN_00527cc0).
-        c.level = None;
-        assert_eq!(active_army_overlay(&c, &c.map_marks()), None);
-        c.level = Some(0);
-        assert_eq!(active_army_overlay(&c, &c.map_marks()), None);
-        c.level = Some(9);
-        assert_eq!(active_army_overlay(&c, &c.map_marks()), None);
-
-        // Level 3 with DB (Defence of Lincoln, loc 6) offered shows PIC 0xe5 at (255, 26).
-        c.done.extend(["HA", "SA", "EZ", "HB", "SB", "HC", "SC", "HD", "HE", "SD", "HF"].map(String::from));
-        c.level = Some(3);
-        c.refresh();
-        let marks = c.map_marks();
-        let ov3 = active_army_overlay(&c, &marks).expect("level 3 DB should show army overlay 0xe5");
-        assert_eq!(ov3, ARMY_OVERLAYS[3]);
-        assert_eq!((ov3.pic, ov3.pos, ov3.location), (0xe5, (255, 26), 6));
-
-        // In ambush view (tactical marks only), no army arrow is shown.
-        assert_eq!(active_army_overlay(&c, &c.tactical_marks()), None);
-
-        // Level 4 with AB (Attack on Derby, loc 4) offered shows PIC 0xe6 at (141, 322).
-        c.done.insert("DB".into());
-        c.level = Some(4);
-        c.refresh();
-        let ov4 = active_army_overlay(&c, &c.map_marks()).expect("level 4 AB should show army overlay 0xe6");
-        assert_eq!((ov4.pic, ov4.pos, ov4.location), (0xe6, (141, 322), 4));
-
-        let render = |camp: &Campaign| -> Vec<u8> {
-            let mut canvas = Canvas::from_surface(
-                sdl3::surface::Surface::new(1280, 720, sdl3::pixels::PixelFormat::RGBA32).unwrap(),
-            )
-            .unwrap();
-            let creator = canvas.texture_creator();
-            let mut tex = UiTextures::new(&creator);
-            let mut tr = TextRenderer::new(&creator);
-            draw_campaign_map(&mut canvas, &mut tex, &mut tr, &sys, camp, None, true, Some(true), (0.0, 0.0), 0).unwrap();
-            let shot = canvas.read_pixels(None).unwrap().convert_format(sdl3::pixels::PixelFormat::RGBA32).unwrap();
-            let (w, h, pitch) = (shot.width() as usize, shot.height() as usize, shot.pitch() as usize);
-            shot.with_lock(|px| (0..h).flat_map(|y| px[y * pitch..y * pitch + w * 4].to_vec()).collect())
-        };
+        assert_eq!(active_army_overlay(&c, &c.map_marks()), Some((0xe5, (255, 26))));
+        assert_eq!(active_army_overlay(&c, &c.tactical_marks()), None, "ambush view");
+        to_level_4(&mut c);
+        assert_eq!(active_army_overlay(&c, &c.map_marks()), Some((0xe6, (141, 322))));
+        let render = |c: &Campaign| headless(&sys, (1280, 720), |ui| draw_campaign_map(ui, c, None, true, Some(true), (0.0, 0.0), 0)).1;
         let with_arrow = render(&c);
+        for level in [None, Some(0), Some(9)] {
+            c.level = level;
+            assert_eq!(active_army_overlay(&c, &c.map_marks()), None);
+        }
         c.level = None;
-        let without_arrow = render(&c);
-        assert_ne!(with_arrow, without_arrow, "army overlay / banners should render onto the map");
+        assert!(with_arrow != render(&c), "arrow and banners are drawn");
     }
 
     #[test]
     fn mission_descriptions_wrap_within_campaign_panel_bounds() {
-        let Some(gd) = crate::gamedata::test_game_data() else { return };
+        let Some(gd) = test_game_data() else { return };
         let sys = TextSystem::load(&gd).unwrap();
         let c = Campaign::load(&gd, 1).unwrap();
-        let body_font = sys.font("ActiveShortBriefing").or_else(|| sys.font("PopupScroll")).unwrap();
-        let panel = info_panel((1280, 720), map_origin((1280, 720)));
-        let max_w = panel.w as i32 - 28;
-        let max_h = 80;
-
+        let font = sys.font("ActiveShortBriefing");
+        let max_w = info_panel((1280, 720)).w - 28;
+        let wrap = |text: &str, max_h| {
+            let lines = wrap_panel_lines(font, text, max_w, max_h, 1);
+            assert!(lines.iter().all(|l| font.measure_line(l) <= max_w), "{lines:?}");
+            assert!(block_height(font, lines.len(), 1) <= max_h, "{lines:?}");
+            lines
+        };
         for i in 0..c.missions.len() {
-            let (_title, body) = mission_title(&sys, &c, i);
-            let lines = wrap_panel_lines(body_font, &body, max_w, max_h, 1);
-            for line in &lines {
-                assert!(
-                    body_font.measure_line(line) <= max_w,
-                    "mission {} line {:?} exceeded {max_w}px",
-                    c.missions[i].id,
-                    line
-                );
-            }
-            assert!(
-                crate::text::layout::block_height(body_font, lines.len(), 1) <= max_h,
-                "mission {} wrapped lines exceeded {max_h}px",
-                c.missions[i].id
-            );
+            wrap(&mission_title(&sys, &c, i).1, 80);
         }
-
-        // Long synthetic text triggers vertical truncation with "..." still within max_w.
         let long = "Robin Hood and his Merry Men ride across Sherwood Forest toward Nottingham Castle. ".repeat(12);
-        let clipped = wrap_panel_lines(body_font, &long, max_w, (body_font.height as i32) * 2 + 1, 1);
-        assert_eq!(clipped.len(), 2);
-        assert!(clipped[1].ends_with("..."), "expected ellipsis on clipped line, got {:?}", clipped[1]);
-        for line in &clipped {
-            assert!(body_font.measure_line(line) <= max_w);
-        }
+        let clipped = wrap(&long, font.height as i32 * 2 + 1);
+        assert!(clipped.len() == 2 && clipped[1].ends_with("..."), "{clipped:?}");
     }
 }

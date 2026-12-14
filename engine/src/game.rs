@@ -8,13 +8,12 @@ use crate::render::Camera;
 use crate::scene::{Scene, SpriteKind};
 use crate::script::ScriptRuntime;
 use crate::script::host::Outcome;
-use crate::text::{TextRenderer, TextSystem, mission_to_red_code};
+use crate::text::{TextSystem, mission_to_red_code};
 use crate::ui::campaign_map::MapHit;
 use crate::ui::hud::item_cursor;
-use crate::ui::{CursorKind, Hud, MenuScreen, MenuSettings, UiAction, UiTextures};
+use crate::ui::{CursorKind, Hud, MenuScreen, MenuSettings, RectI, Ui, UiAction};
 use anyhow::Result;
-use sdl3::pixels::Color;
-use sdl3::render::{BlendMode, Canvas, FRect, RenderTarget};
+use sdl3::render::{FRect, RenderTarget};
 
 /// Where the game is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -2186,133 +2185,51 @@ fn button_rects(p: &Panel, n: usize) -> Vec<FRect> {
         .collect()
 }
 
-/// Draw a panel: dimmed backdrop, parchment, title, body text, buttons (hovered one highlighted).
-#[allow(clippy::too_many_arguments)]
-fn draw_panel<T: RenderTarget<Context = C>, C>(
-    canvas: &mut Canvas<T>,
-    tex: &mut UiTextures<'_, C>,
-    tr: &mut TextRenderer<'_, C>,
-    sys: &TextSystem,
+/// Draw a panel over the dimmed view: parchment, title, body text, buttons.
+fn draw_panel<T: RenderTarget>(
+    ui: &mut Ui<T>,
     p: &Panel,
-    title: &str,
-    subtitle: &str,
-    body: &str,
-    buttons: &[(FRect, String)],
+    [title, subtitle, body]: [&str; 3],
+    buttons: &[(FRect, &str)],
     mouse: (f32, f32),
 ) -> Result<()> {
-    let view = canvas.output_size()?;
-    canvas.set_blend_mode(BlendMode::Blend);
-    canvas.set_draw_color(Color::RGBA(0, 0, 0, 140));
-    canvas.fill_rect(FRect::new(0.0, 0.0, view.0 as f32, view.1 as f32))?;
-    // Parchment body (tiled `PIC 0xa2` strips across the panel width), else a brown box.
+    ui.dim(140)?;
     let r = p.rect;
-    let drawn = tex
-        .draw_vertical_parchment(canvas, sys, 0xa2, r.x as i32, r.y as i32, r.h as u32)?
-        .is_some();
-    if !drawn {
-        canvas.set_draw_color(Color::RGBA(196, 168, 112, 240));
-        canvas.fill_rect(r)?;
-    }
-    if !drawn {
-        canvas.set_draw_color(Color::RGB(70, 45, 20));
-        canvas.draw_rect(r)?;
-    }
-    let title_font = sys
-        .font("MissionTitle")
-        .or_else(|| sys.font("MenuButtonEnabled"))
-        .or_else(|| sys.font("PopupScroll"));
-    let body_font = sys
-        .font("PopupScroll")
-        .or_else(|| sys.font("ActiveShortBriefing"));
+    let (x, w) = (r.x as i32, r.w as i32);
+    ui.parchment(x, r.y as i32, r.h as i32)?;
+    let sys = ui.sys;
+    let (title_font, font) = (sys.font("MissionTitle"), sys.font("PopupScroll"));
     let mut y = r.y as i32 + 26;
-    let inner = (r.x as i32 + 40, (r.w as i32 - 80).max(40) as u32);
-    if let Some(f) = title_font {
-        let w = line_width(f, title);
-        tr.draw_line(canvas, f, title, r.x as i32 + (r.w as i32 - w) / 2, y)?;
-        y += f.height as i32 + 8;
+    let whole = RectI::new(x, y, w, 0);
+    ui.centered_at(title_font, title, whole, y)?;
+    y += title_font.height as i32 + 8;
+    if !subtitle.is_empty() {
+        ui.centered_at(font, subtitle, whole, y)?;
+        y += font.height as i32 + 12;
     }
-    if let Some(f) = body_font {
-        if !subtitle.is_empty() {
-            let w = line_width(f, subtitle);
-            tr.draw_line(canvas, f, subtitle, r.x as i32 + (r.w as i32 - w) / 2, y)?;
-            y += f.height as i32 + 12;
+    let bottom = r.y as i32 + r.h as i32 - 70;
+    for para in body.split('\n') {
+        if y >= bottom {
+            break;
         }
-        let bottom = r.y as i32 + r.h as i32 - 70;
-        for para in body.split('\n') {
-            if y >= bottom {
-                break;
-            }
-            y += tr
-                .draw_wrapped(
-                    canvas,
-                    f,
-                    para,
-                    (inner.0, y, inner.1, (bottom - y).max(0) as u32),
-                    2,
-                )?
-                .max(f.height as i32 / 2)
-                + 6;
-        }
+        let h = ui.wrapped(font, para, RectI::new(x + 40, y, (w - 80).max(40), bottom - y), 2)?;
+        y += h.max(font.height as i32 / 2) + 6;
     }
-    let bfont = sys.font("MenuButtonEnabled").or(body_font);
-    for (br, label) in buttons {
-        let hover = contains(br, mouse.0, mouse.1);
-        canvas.set_draw_color(if hover {
-            Color::RGBA(120, 80, 30, 230)
-        } else {
-            Color::RGBA(80, 52, 22, 220)
-        });
-        canvas.fill_rect(*br)?;
-        canvas.set_draw_color(Color::RGB(230, 200, 120));
-        canvas.draw_rect(*br)?;
-        if let Some(f) = bfont {
-            let w = line_width(f, label);
-            tr.draw_line(
-                canvas,
-                f,
-                label,
-                (br.x + (br.w - w as f32) / 2.0) as i32,
-                (br.y + (br.h - f.height as f32) / 2.0) as i32,
-            )?;
-        }
+    for &(br, label) in buttons {
+        let fill = if contains(&br, mouse.0, mouse.1) { (120, 80, 30, 230) } else { (80, 52, 22, 220) };
+        ui.box_button(br, label, sys.font("MenuButtonEnabled"), fill, (230, 200, 120, 255))?;
     }
     Ok(())
 }
 
-fn line_width(f: &crate::formats::bfn::BitmapFont, s: &str) -> i32 {
-    f.measure_line(s)
-}
-
 /// Draw the briefing screen of `mission`; returns its single button ("Start", Enter).
-#[allow(clippy::too_many_arguments)]
-pub fn draw_briefing<T: RenderTarget<Context = C>, C>(
-    canvas: &mut Canvas<T>,
-    tex: &mut UiTextures<'_, C>,
-    tr: &mut TextRenderer<'_, C>,
-    sys: &TextSystem,
-    mission: &str,
-    mouse: (f32, f32),
-) -> Result<Vec<PanelButton<()>>> {
-    let (title, sub, body) = briefing_text(sys, mission)
-        .unwrap_or_else(|| (mission.to_string(), String::new(), String::new()));
-    let p = panel_rect(sys, canvas.output_size()?, 560.0);
-    let rects = button_rects(&p, 1);
-    draw_panel(
-        canvas,
-        tex,
-        tr,
-        sys,
-        &p,
-        &title,
-        &sub,
-        &body,
-        &[(rects[0], "Start".into())],
-        mouse,
-    )?;
-    Ok(vec![PanelButton {
-        rect: rects[0],
-        action: (),
-    }])
+pub fn draw_briefing<T: RenderTarget>(ui: &mut Ui<T>, mission: &str, mouse: (f32, f32)) -> Result<Vec<PanelButton<()>>> {
+    let (title, sub, body) =
+        briefing_text(ui.sys, mission).unwrap_or_else(|| (mission.to_string(), String::new(), String::new()));
+    let p = panel_rect(ui.sys, ui.canvas.output_size()?, 560.0);
+    let rect = button_rects(&p, 1)[0];
+    draw_panel(ui, &p, [&title, &sub, &body], &[(rect, "Start")], mouse)?;
+    Ok(vec![PanelButton { rect, action: () }])
 }
 
 /// Fallback mission statistics builder when running without a [`ScriptRuntime`] (`--no-script`).
@@ -2380,61 +2297,32 @@ fn collect_scene_mission_stats(
 }
 
 /// Victory/defeat screen (`0x529ab0`): debrief scroll (`0x529e60`), then statistics (`0x52a090` → `0x528e00`).
-#[allow(clippy::too_many_arguments)]
-pub fn draw_outcome<T: RenderTarget<Context = C>, C>(
-    canvas: &mut Canvas<T>,
-    tex: &mut UiTextures<'_, C>,
-    tr: &mut TextRenderer<'_, C>,
-    sys: &TextSystem,
+pub fn draw_outcome<T: RenderTarget>(
+    ui: &mut Ui<T>,
     flow: &GameFlow,
     outcome: Outcome,
     mouse: (f32, f32),
 ) -> Result<Vec<PanelButton<OutcomeChoice>>> {
     let mission = flow.mission.as_deref().unwrap_or("");
-    let sub = briefing_text(sys, mission)
-        .map(|t| t.0)
-        .unwrap_or_else(|| mission.to_string());
+    let sub = briefing_text(ui.sys, mission).map_or_else(|| mission.to_string(), |t| t.0);
     if flow.outcome_page == OutcomePage::Debrief
-        && let Some(body) = outcome_text_for(sys, mission, outcome, flow.mission_end_state)
+        && let Some(body) = outcome_text_for(ui.sys, mission, outcome, flow.mission_end_state)
     {
-        return crate::ui::stats::draw_debrief_scroll(
-            canvas, tex, tr, sys, outcome, &sub, &body, mouse,
-        );
+        return crate::ui::stats::draw_debrief_scroll(ui, outcome, &sub, &body, mouse);
     }
-    let fallback;
-    let stats = match flow.mission_stats.as_ref() {
-        Some(s) => s,
-        None => {
-            fallback = crate::ui::stats::MissionStats {
-                outcome,
-                ..Default::default()
-            };
-            &fallback
-        }
-    };
-    let choices = flow.outcome_choices();
-    crate::ui::stats::draw_stats_screen(canvas, tex, tr, sys, stats, &sub, &choices, mouse)
+    let fallback = crate::ui::stats::MissionStats { outcome, ..Default::default() };
+    let stats = flow.mission_stats.as_ref().unwrap_or(&fallback);
+    crate::ui::stats::draw_stats_screen(ui, stats, &sub, &flow.outcome_choices(), mouse)
 }
 
 /// Draw the Sherwood production report modal (`0x57b160` `#239 Debrief` → `0x5a1c30` / `0x539530`).
-#[allow(clippy::too_many_arguments)]
-pub fn draw_production_report<T: RenderTarget<Context = C>, C>(
-    canvas: &mut Canvas<T>,
-    tex: &mut UiTextures<'_, C>,
-    tr: &mut TextRenderer<'_, C>,
-    sys: &TextSystem,
+pub fn draw_production_report<T: RenderTarget>(
+    ui: &mut Ui<T>,
     flow: &GameFlow,
     mouse: (f32, f32),
-) -> Result<Vec<PanelButton<crate::ui::production_report::ProductionReportChoice>>> {
-    let fallback;
-    let report = match flow.production_report.as_ref() {
-        Some(r) => r,
-        None => {
-            fallback = crate::campaign::ProductionReport::default();
-            &fallback
-        }
-    };
-    crate::ui::production_report::draw_production_report(canvas, tex, tr, sys, report, mouse)
+) -> Result<Vec<PanelButton<()>>> {
+    let fallback = crate::campaign::ProductionReport::default();
+    crate::ui::production_report::draw_production_report(ui, flow.production_report.as_ref().unwrap_or(&fallback), mouse)
 }
 
 /// Camera after a minimap click: centred on `(x, y)`, clamped to the map.

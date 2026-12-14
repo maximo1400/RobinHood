@@ -4,16 +4,13 @@
 //! with ease-out (0x523387..0x5233a7, 0x523253..0x523269). Labels use DEFAULT.RES TEXT 0x25
 //! (0x5233e5), fallback Level.res TEXT 0xf443b[262]. Font roles 0x522c6e..0x522d78.
 
+use super::assets::menu_text_or;
+use super::paint::Ui;
 use crate::formats::backdrop::{Image565, read_images};
 use crate::gamedata::GameData;
-use crate::text::{TextRenderer, TextSystem};
-use crate::ui::assets::menu_text;
-use anyhow::{Context, Result, anyhow, bail};
-use sdl3::pixels::{Color, PixelFormat};
-use sdl3::render::{Canvas, FRect, RenderTarget, ScaleMode, Texture, TextureCreator};
-
-/// `DEFAULT.RES` `TEXT` resource containing loading-stage labels (`0x5233e5`) **[bin]**.
-pub const TEXT_LOADING_STEPS: u32 = 0x25;
+use crate::text::TextSystem;
+use anyhow::{Context, Result, ensure};
+use sdl3::render::{FRect, RenderTarget};
 
 /// Loading stage indices in `DEFAULT.RES TEXT 0x25` (`RHloadingscreen.cpp` / `0x4c0bea..`) **[bin]**.
 pub const STEP_MAP: usize = 7;
@@ -22,67 +19,13 @@ pub const STEP_SCRIPTS: usize = 20;
 pub const STEP_SOUND: usize = 26;
 pub const STEP_BONUSES: usize = 28;
 
-/// Fallback text index in `Level.res TEXT 0xf443b`: `"Please wait a moment…"` **[data]**.
-const MENU_PLEASE_WAIT: usize = 262;
-
 pub struct LoadingScreen {
     base: Image565,
-    filled: Image565,
-    /// Normalized 0..=255 reveal mask built from frame 2 (`0x522e40..0x52310a`) **[bin]**.
-    mask: Vec<u8>,
-    /// Pixel indices where `base` and `filled` differ (progress bar region) for fast updates.
-    diff_indices: Vec<usize>,
-    composed: Image565,
-    last_threshold: Option<u32>,
+    /// Progress bar pixels: index, reveal mask 0..=255 (frame 2, `0x522e40..0x52310a`), lit colour **[bin]**.
+    bar: Vec<(usize, u8, u16)>,
 }
 
-pub struct LoadingTexture<'tc> {
-    tex: Option<(u32, u32, Texture<'tc>)>,
-}
-
-impl<'tc> LoadingTexture<'tc> {
-    pub fn new() -> Self {
-        Self { tex: None }
-    }
-
-    pub fn draw<T: RenderTarget<Context = C>, C>(
-        &mut self,
-        canvas: &mut Canvas<T>,
-        creator: &'tc TextureCreator<C>,
-        img: &Image565,
-    ) -> Result<FRect> {
-        let (vw, vh) = canvas.output_size().map_err(|e| anyhow!("{e}"))?;
-        let recreate = self
-            .tex
-            .as_ref()
-            .is_none_or(|(w, h, _)| *w != img.width || *h != img.height);
-        if recreate {
-            let mut t = creator
-                .create_texture_streaming(PixelFormat::RGB565, img.width.max(1), img.height.max(1))
-                .map_err(|e| anyhow!("{e}"))?;
-            t.set_scale_mode(ScaleMode::Linear);
-            self.tex = Some((img.width, img.height, t));
-        }
-        let (_, _, tex) = self.tex.as_mut().expect("texture created above");
-        if img.width > 0 && img.height > 0 {
-            let bytes = img.as_le_bytes();
-            tex.update(None, &bytes, img.width as usize * 2)
-                .map_err(|e| anyhow!("{e}"))?;
-        }
-        canvas.set_draw_color(Color::RGB(0, 0, 0));
-        canvas.clear();
-        let dst = fit_rect(img.width, img.height, vw, vh);
-        canvas.copy(tex, None, dst).map_err(|e| anyhow!("{e}"))?;
-        Ok(dst)
-    }
-}
-
-impl Default for LoadingTexture<'_> {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
+/// Largest centred rectangle of the shape `src_w` x `src_h` inside `dst_w` x `dst_h`.
 pub fn fit_rect(src_w: u32, src_h: u32, dst_w: u32, dst_h: u32) -> FRect {
     if src_w == 0 || src_h == 0 || dst_w == 0 || dst_h == 0 {
         return FRect::new(0.0, 0.0, dst_w as f32, dst_h as f32);
@@ -94,8 +37,7 @@ pub fn fit_rect(src_w: u32, src_h: u32, dst_w: u32, dst_h: u32) -> FRect {
 }
 
 /// Exact RGB565 luminance formula from `RHloadingscreen.cpp` (`0x522f4f..0x522f93`) **[bin]**.
-#[inline]
-pub fn rgb565_luma(p: u16) -> u8 {
+fn rgb565_luma(p: u16) -> u8 {
     let r8 = ((p >> 8) & 0xf8) as u32;
     let g8 = ((p >> 3) & 0xfc) as u32;
     let b8 = ((p & 0x1f) << 3) as u32;
@@ -104,167 +46,58 @@ pub fn rgb565_luma(p: u16) -> u8 {
 
 /// Exact threshold from `RHloadingscreen.cpp` (`0x523387..0x5233a2`) **[bin]**:
 /// `trunc((1.0 - p)^2 * 256.0)`.
-#[inline]
-pub fn progress_threshold(progress: f32) -> u32 {
+fn progress_threshold(progress: f32) -> u32 {
     let q = 1.0 - progress.clamp(0.0, 1.0);
     (q * q * 256.0) as u32
 }
 
-/// Build the normalized `0..=255` reveal mask from `Loading.pak` frame 2 (`0x522f2d..0x52310a`) **[bin]**.
-fn build_mask(mask_img: &Image565) -> Vec<u8> {
-    let mut raw = Vec::with_capacity(mask_img.pixels.len());
-    let mut min_l = 256u32;
-    let mut max_l = 0u32;
-    for &p in &mask_img.pixels {
-        let l = u32::from(rgb565_luma(p));
-        if l > max_l {
-            max_l = l;
-        }
-        if l < min_l {
-            min_l = l;
-        }
-        raw.push(l as u8);
+/// The luminance of `pixels` stretched to `0..=255` (`0x522f2d..0x52310a`) **[bin]**.
+fn build_mask(pixels: &[u16]) -> Vec<u8> {
+    let raw: Vec<u8> = pixels.iter().map(|&p| rgb565_luma(p)).collect();
+    let (min, max) = (raw.iter().copied().min().unwrap_or(0), raw.iter().copied().max().unwrap_or(0));
+    if min == max {
+        return raw;
     }
-    let span = max_l.saturating_sub(min_l);
-    if span > 0 {
-        let scale = 255.0f32 / span as f32;
-        for b in &mut raw {
-            let v = ((u32::from(*b) - min_l) as f32 * scale) as u32;
-            *b = v.min(255) as u8;
-        }
-    }
-    raw
+    let scale = 255.0f32 / f32::from(max - min);
+    raw.into_iter().map(|l| (f32::from(l - min) * scale) as u8).collect()
+}
+
+/// Label of a loading stage (`DEFAULT.RES TEXT 0x25`), else "Please wait a moment…".
+fn step_label(sys: &TextSystem, step: usize) -> &str {
+    let label = sys.default_res.text(0x25).and_then(|v| v.get(step)).filter(|s| !s.trim().is_empty());
+    label.map_or_else(|| menu_text_or(sys, 262, "Loading..."), |s| s)
 }
 
 impl LoadingScreen {
     pub fn load(gd: &GameData) -> Result<Self> {
-        let path = gd
-            .find(&["DATA", "Interface", "Loading.pak"])
-            .context("DATA/Interface/Loading.pak not found")?;
-        let bytes = std::fs::read(&path)
-            .with_context(|| format!("reading {}", path.display()))?;
-        Self::from_pak_bytes(&bytes)
+        let images = read_images(&gd.read(&["DATA", "Interface", "Loading.pak"])?).context("decoding Loading.pak")?;
+        let [base, filled, mask, ..] = &images[..] else { anyhow::bail!("Loading.pak expected 3 images, got {}", images.len()) };
+        let same_size = |i: &Image565| (i.width, i.height) == (base.width, base.height);
+        ensure!(same_size(filled) && same_size(mask), "Loading.pak frame size mismatch");
+        let pixels = filled.pixels.iter().zip(build_mask(&mask.pixels)).enumerate();
+        let bar = pixels.filter(|&(i, (&lit, _))| base.pixels[i] != lit).map(|(i, (&lit, mask))| (i, mask, lit)).collect();
+        Ok(Self { base: base.clone(), bar })
     }
 
-    pub fn from_pak_bytes(bytes: &[u8]) -> Result<Self> {
-        let mut imgs = read_images(bytes).context("decoding Loading.pak")?;
-        if imgs.len() < 3 {
-            bail!("Loading.pak expected 3 images, got {}", imgs.len());
-        }
-        let mask_img = imgs.remove(2);
-        let filled = imgs.remove(1);
-        let base = imgs.remove(0);
-        if base.width != filled.width
-            || base.height != filled.height
-            || base.width != mask_img.width
-            || base.height != mask_img.height
-        {
-            bail!(
-                "Loading.pak frame size mismatch: {}x{}, {}x{}, {}x{}",
-                base.width,
-                base.height,
-                filled.width,
-                filled.height,
-                mask_img.width,
-                mask_img.height
-            );
-        }
-        let mask = build_mask(&mask_img);
-        let diff_indices: Vec<usize> = base
-            .pixels
-            .iter()
-            .zip(&filled.pixels)
-            .enumerate()
-            .filter_map(|(i, (a, b))| (a != b).then_some(i))
-            .collect();
-        let composed = base.clone();
-        Ok(Self {
-            base,
-            filled,
-            mask,
-            diff_indices,
-            composed,
-            last_threshold: Some(256),
-        })
-    }
-
-    pub fn dimensions(&self) -> (u32, u32) {
-        (self.base.width, self.base.height)
-    }
-
-    pub fn composite(&mut self, progress: f32) -> &Image565 {
+    /// The picture with the bar at `progress`.
+    fn composite(&self, progress: f32) -> Image565 {
         let threshold = progress_threshold(progress);
-        if self.last_threshold != Some(threshold) {
-            for &i in &self.diff_indices {
-                self.composed.pixels[i] = if u32::from(self.mask[i]) > threshold {
-                    self.filled.pixels[i]
-                } else {
-                    self.base.pixels[i]
-                };
-            }
-            self.last_threshold = Some(threshold);
+        let mut img = self.base.clone();
+        for &(i, _, lit) in self.bar.iter().filter(|(_, mask, _)| u32::from(*mask) > threshold) {
+            img.pixels[i] = lit;
         }
-        &self.composed
+        img
     }
 
-    /// Resolve a loading-stage label from `DEFAULT.RES TEXT 0x25` (`0x5233e5`), falling back to
-    /// `Level.res TEXT 0xf443b[262]` (`"Please wait a moment…"`).
-    pub fn step_label<'a>(sys: &'a TextSystem, step_id: usize) -> &'a str {
-        if let Some(s) = sys.default_res.text(TEXT_LOADING_STEPS).and_then(|v| v.get(step_id))
-            && !s.trim().is_empty()
-        {
-            return s.as_str();
+    pub fn draw<T: RenderTarget>(&self, ui: &mut Ui<T>, progress: f32, step: usize, mission_title: Option<&str>) -> Result<()> {
+        let dst = ui.fit565("loading", &self.composite(progress))?;
+        // The bar is at y = 611..622 of 768: the title goes above it, the step below it [eng: placement].
+        let title = mission_title.unwrap_or("");
+        for (text, role, y) in [(title, "MissionTitle", 560.0), (step_label(ui.sys, step), "Version", 642.0)] {
+            let font = ui.sys.font(role);
+            let x = dst.x + (dst.w - font.measure_line(text) as f32) * 0.5;
+            ui.text(font, text, x.round() as i32, (dst.y + dst.h * (y / 768.0)).round() as i32)?;
         }
-        let fallback = menu_text(sys, MENU_PLEASE_WAIT);
-        if !fallback.is_empty() {
-            fallback
-        } else {
-            "Loading..."
-        }
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    pub fn draw<'tc, T: RenderTarget<Context = C>, C>(
-        &mut self,
-        canvas: &mut Canvas<T>,
-        creator: &'tc TextureCreator<C>,
-        cache: &mut LoadingTexture<'tc>,
-        tr: &mut TextRenderer<'_, C>,
-        sys: &TextSystem,
-        progress: f32,
-        step_id: usize,
-        mission_title: Option<&str>,
-    ) -> Result<()> {
-        let img = self.composite(progress);
-        let dst = cache.draw(canvas, creator, img)?;
-
-        // Mission title centred just above the progress bar (bar sits at y = 611..622 in 1024x768) [eng].
-        if let Some(title) = mission_title.filter(|t| !t.trim().is_empty())
-            && let Some(font) = sys
-                .font("MissionTitle")
-                .or_else(|| sys.font("MenuButtonEnabled"))
-                .or_else(|| sys.font("Loading"))
-        {
-            let tw = font.measure_line(title);
-            let tx = (dst.x + (dst.w - tw as f32) * 0.5).round() as i32;
-            let ty = (dst.y + dst.h * (560.0 / 768.0)).round() as i32;
-            tr.draw_line(canvas, font, title, tx, ty)?;
-        }
-
-        // Loading step label centred below the progress bar [bin: TEXT 0x25; eng: placement].
-        let label = Self::step_label(sys, step_id);
-        if !label.is_empty()
-            && let Some(font) = sys
-                .font("Version")
-                .or_else(|| sys.font("Loading"))
-                .or_else(|| sys.font("Tooltips"))
-        {
-            let lw = font.measure_line(label);
-            let lx = (dst.x + (dst.w - lw as f32) * 0.5).round() as i32;
-            let ly = (dst.y + dst.h * (642.0 / 768.0)).round() as i32;
-            tr.draw_line(canvas, font, label, lx, ly)?;
-        }
-
         Ok(())
     }
 }
@@ -273,84 +106,30 @@ impl LoadingScreen {
 mod tests {
     use super::*;
     use crate::gamedata::test_game_data;
-    use crate::text::write_rgba_png;
-    use sdl3::surface::Surface;
+    use crate::ui::paint::headless;
 
     #[test]
     fn loading_pak_decodes_and_reveals_progressively() {
         let Some(gd) = test_game_data() else { return };
-        let mut ls = LoadingScreen::load(&gd).unwrap();
-        assert_eq!(ls.dimensions(), (1024, 768));
-        assert!(!ls.diff_indices.is_empty(), "expected differing progress-bar pixels");
-
-        // At 0%: threshold 256 -> identical to base frame.
-        let p0 = ls.composite(0.0).pixels.clone();
-        assert_eq!(p0, ls.base.pixels);
-
-        // At 50%: threshold 64 -> partial reveal (some filled, some still base).
-        let p50 = ls.composite(0.5).pixels.clone();
-        let filled_at_50 = ls
-            .diff_indices
-            .iter()
-            .filter(|&&i| p50[i] == ls.filled.pixels[i])
-            .count();
-        assert!(
-            filled_at_50 > 0 && filled_at_50 < ls.diff_indices.len(),
-            "expected partial bar reveal at 50%, got {filled_at_50}/{}",
-            ls.diff_indices.len()
-        );
-
-        // At 100%: threshold 0 -> strictly more pixels revealed than at 50%.
-        let p100 = ls.composite(1.0).pixels.clone();
-        let filled_at_100 = ls
-            .diff_indices
-            .iter()
-            .filter(|&&i| p100[i] == ls.filled.pixels[i])
-            .count();
-        assert!(
-            filled_at_100 > filled_at_50,
-            "expected more filled pixels at 100% ({filled_at_100}) than 50% ({filled_at_50})"
-        );
+        let ls = LoadingScreen::load(&gd).unwrap();
+        assert_eq!((ls.base.width, ls.base.height), (1024, 768));
+        let lit = |progress| {
+            let img = ls.composite(progress);
+            ls.bar.iter().filter(|&&(i, _, lit)| img.pixels[i] == lit).count()
+        };
+        assert!(ls.composite(0.0).pixels == ls.base.pixels);
+        assert!(0 < lit(0.5) && lit(0.5) < lit(1.0));
     }
 
     #[test]
-    fn headless_loading_screen_renders_to_png() {
+    fn loading_screen_shows_title_and_step() {
         let Some(gd) = test_game_data() else { return };
         let sys = TextSystem::load(&gd).unwrap();
-        let mut ls = LoadingScreen::load(&gd).unwrap();
-        assert_eq!(LoadingScreen::step_label(&sys, STEP_MAP), "Loading map");
-        assert_eq!(LoadingScreen::step_label(&sys, STEP_SCRIPTS), "Loading scripts");
-
-        let surf = Surface::new(1024, 768, PixelFormat::ABGR8888).unwrap();
-        let mut canvas = Canvas::from_surface(surf).unwrap();
-        let tc = canvas.texture_creator();
-        let mut cache = LoadingTexture::new();
-        let mut tr = TextRenderer::new(&tc);
-
-        ls.draw(
-            &mut canvas,
-            &tc,
-            &mut cache,
-            &mut tr,
-            &sys,
-            0.6,
-            STEP_SCRIPTS,
-            Some("Lincoln"),
-        )
-        .unwrap();
-
-        let shot = canvas.read_pixels(None).unwrap();
-        let shot = shot.convert_format(PixelFormat::RGBA32).unwrap();
-        let (w, h, pitch) = (shot.width(), shot.height(), shot.pitch() as usize);
-        let rgba: Vec<u8> = shot.with_lock(|px| {
-            (0..h as usize)
-                .flat_map(|y| px[y * pitch..y * pitch + w as usize * 4].to_vec())
-                .collect()
-        });
-        assert!(rgba.chunks_exact(4).any(|p| p[0] > 20 || p[1] > 20 || p[2] > 20));
-        let png = std::env::temp_dir().join("rh_test_loading.png");
-        write_rgba_png(&png, w, h, &rgba).unwrap();
-        assert!(std::fs::metadata(&png).unwrap().len() > 10_000);
-        let _ = std::fs::remove_file(&png);
+        let ls = LoadingScreen::load(&gd).unwrap();
+        assert_eq!(step_label(&sys, STEP_MAP), "Loading map");
+        assert_eq!(step_label(&sys, STEP_SCRIPTS), "Loading scripts");
+        let shot = |title| headless(&sys, (1024, 768), |ui| ls.draw(ui, 0.6, STEP_SCRIPTS, title)).1;
+        assert!(shot(None).chunks(4).any(|p| p[..3].iter().any(|&c| c > 20)));
+        assert!(shot(None) != shot(Some("Lincoln")));
     }
 }

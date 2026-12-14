@@ -1,0 +1,474 @@
+//! [`Ui`]: everything the screens draw with (canvas, texture cache, fonts and DEFAULT.RES art).
+
+use super::assets::{CUR_DEFAULT, PIC_WIDE_SCROLL, RectI, SLID_OPTIONS, WidgetState, find_slot, slot_for_bttn};
+use super::dagger;
+use super::loading::fit_rect;
+use crate::formats::backdrop::Image565;
+use crate::formats::bfn::BitmapFont;
+use crate::formats::sres::{ResBody, ResImage};
+use crate::text::{Popup, TextSystem, block_height, wrap_text, write_rgba_png};
+use anyhow::{Result, anyhow};
+use sdl3::pixels::{Color, PixelFormat};
+use sdl3::rect::Rect;
+use sdl3::render::{BlendMode, Canvas, FPoint, FRect, RenderTarget, ScaleMode, Texture, TextureAccess, TextureCreator};
+use sdl3::sys::{blendmode::SDL_BLENDMODE_BLEND_PREMULTIPLIED, render::SDL_SetTextureBlendMode};
+use std::collections::HashMap;
+
+/// Red, green, blue, alpha.
+pub type Rgba = (u8, u8, u8, u8);
+
+/// Slot bit of pictures kept as decoded (popup portraits), without [`clean_green`].
+const RAW: u8 = 0x80;
+/// Height of one GPU texture of a tall picture, below every hardware limit.
+const STRIP_H: usize = 1024;
+
+#[derive(PartialEq, Eq, Hash)]
+enum Key {
+    /// Resource id and slot (or frame).
+    Res(u32, u8),
+    Image(String),
+    /// Font name and strip size; `true` = its drop shadow.
+    Font(String, u32, u32, bool),
+}
+
+struct Tex<'tc> {
+    w: i32,
+    h: i32,
+    tex: Texture<'tc>,
+}
+
+pub struct UiTextures<'tc, C> {
+    creator: &'tc TextureCreator<C>,
+    cache: HashMap<Key, Tex<'tc>>,
+    /// Off-screen layer of the scaled UI ([`Ui::scaled`]).
+    layer: Option<((u32, u32), Texture<'tc>)>,
+}
+
+impl<'tc, C> UiTextures<'tc, C> {
+    pub fn new(creator: &'tc TextureCreator<C>) -> Self {
+        Self { creator, cache: HashMap::new(), layer: None }
+    }
+
+    /// Texture `key`, made from the pixels `make` returns when it is new.
+    fn get(&mut self, key: Key, format: PixelFormat, w: u32, h: u32, make: impl FnOnce() -> Result<Vec<u8>>) -> Result<&mut Tex<'tc>> {
+        use std::collections::hash_map::Entry;
+        Ok(match self.cache.entry(key) {
+            Entry::Occupied(e) => e.into_mut(),
+            Entry::Vacant(e) => {
+                // SDL's software renderer rounds the blending of the two kinds differently.
+                let access = match e.key() {
+                    Key::Res(_, slot) if slot & RAW == 0 => TextureAccess::Streaming,
+                    Key::Image(_) => TextureAccess::Streaming,
+                    _ => TextureAccess::Static,
+                };
+                let mut tex = self.creator.create_texture(format, access, w.max(1), h.max(1))?;
+                if format != PixelFormat::RGB565 {
+                    tex.set_blend_mode(BlendMode::Blend);
+                }
+                tex.set_scale_mode(ScaleMode::Nearest);
+                if w > 0 && h > 0 {
+                    let px = make()?;
+                    tex.update(None, &px, px.len() / h as usize)?;
+                }
+                e.insert(Tex { w: w as i32, h: h as i32, tex })
+            }
+        })
+    }
+
+    fn res(&mut self, id: u32, slot: u8, img: &ResImage) -> Result<&Tex<'tc>> {
+        let tex = self.get(Key::Res(id, slot), PixelFormat::RGBA32, img.width.into(), img.height.into(), || {
+            let mut rgba = img.decode_rgba()?;
+            if slot & RAW == 0 {
+                clean_green(&mut rgba);
+            }
+            Ok(rgba)
+        })?;
+        Ok(tex)
+    }
+
+    fn font(&mut self, font: &BitmapFont, shadow: bool) -> Result<&Tex<'tc>> {
+        let key = Key::Font(font.name.clone(), font.strip_width, font.height, shadow);
+        let tex = self.get(key, PixelFormat::RGBA32, font.strip_width, font.height, || {
+            let px = &font.strip_rgba;
+            Ok(if shadow { px.chunks(4).flat_map(|p| [0, 0, 0, p[3] / 3]).collect() } else { px.clone() })
+        })?;
+        Ok(tex)
+    }
+}
+
+/// Remove stray near-pure-green anti-aliased key pixels (corners of compressed pictures).
+fn clean_green(rgba: &mut [u8]) {
+    for px in rgba.as_chunks_mut::<4>().0 {
+        if px[1] >= 160 && px[0] <= 16 && px[2] <= 16 {
+            px[3] = 0;
+        }
+    }
+}
+
+pub struct Ui<'a, 'tc, T: RenderTarget> {
+    pub canvas: &'a mut Canvas<T>,
+    pub tex: &'a mut UiTextures<'tc, T::Context>,
+    pub sys: &'a TextSystem,
+}
+
+impl<'tc, T: RenderTarget> Ui<'_, 'tc, T> {
+    pub fn view(&self) -> (i32, i32) {
+        self.canvas.output_size().map_or((0, 0), |(w, h)| (w as i32, h as i32))
+    }
+
+    pub fn fill(&mut self, r: impl Into<FRect>, color: Rgba) -> Result<()> {
+        self.canvas.set_blend_mode(BlendMode::Blend);
+        self.canvas.set_draw_color(color);
+        Ok(self.canvas.fill_rect(r.into())?)
+    }
+
+    pub fn frame(&mut self, r: impl Into<FRect>, color: Rgba) -> Result<()> {
+        self.canvas.set_blend_mode(BlendMode::Blend);
+        self.canvas.set_draw_color(color);
+        Ok(self.canvas.draw_rect(r.into())?)
+    }
+
+    pub fn panel(&mut self, r: impl Into<FRect>, fill: Rgba, border: Rgba) -> Result<()> {
+        let r = r.into();
+        self.fill(r, fill)?;
+        self.frame(r, border)
+    }
+
+    /// Line strip through `pts`.
+    pub fn lines(&mut self, pts: &[FPoint], color: Rgba) -> Result<()> {
+        self.canvas.set_blend_mode(BlendMode::Blend);
+        self.canvas.set_draw_color(color);
+        Ok(self.canvas.draw_lines(pts)?)
+    }
+
+    /// Darken the whole view.
+    pub fn dim(&mut self, alpha: u8) -> Result<()> {
+        let (w, h) = self.view();
+        self.fill(RectI::new(0, 0, w, h), (0, 0, 0, alpha))
+    }
+
+    fn glyphs(&mut self, font: &BitmapFont, text: &str, x: i32, y: i32, shadow: bool) -> Result<i32> {
+        let tex = &self.tex.font(font, shadow)?.tex;
+        let mut pen = x;
+        for ch in text.chars() {
+            let Some(g) = font.glyph(ch) else { continue };
+            if ch != ' ' && g.width > 0 {
+                let dst = RectI::new(pen + g.pre, y, g.width as i32, font.height as i32);
+                self.canvas.copy(tex, Rect::new(g.x as i32, 0, g.width, font.height), FRect::from(dst))?;
+            }
+            pen += font.advance_of(g);
+        }
+        Ok(pen)
+    }
+
+    /// Draw one line; returns the x after it.
+    pub fn text(&mut self, font: &BitmapFont, text: &str, x: i32, y: i32) -> Result<i32> {
+        self.glyphs(font, text, x, y, false)
+    }
+
+    fn shadowed(&mut self, font: &BitmapFont, text: &str, x: i32, y: i32) -> Result<i32> {
+        self.glyphs(font, text, x + 1, y + 1, true)?;
+        self.text(font, text, x, y)
+    }
+
+    /// One line centred in `r`.
+    pub fn centered(&mut self, font: &BitmapFont, text: &str, r: RectI) -> Result<()> {
+        self.centered_at(font, text, r, r.y + (r.h - font.height as i32) / 2)
+    }
+
+    /// One line centred across `r` with its top at `y`.
+    pub fn centered_at(&mut self, font: &BitmapFont, text: &str, r: RectI, y: i32) -> Result<()> {
+        self.text(font, text, r.x + (r.w - font.measure_line(text)) / 2, y).map(drop)
+    }
+
+    /// Wrapped text; lines that do not fit into `r` are left out. Returns the height of all lines.
+    pub fn wrapped(&mut self, font: &BitmapFont, text: &str, r: RectI, gap: i32) -> Result<i32> {
+        self.wrapped_with(font, text, r, gap, Self::text)
+    }
+
+    fn wrapped_with(
+        &mut self,
+        font: &BitmapFont,
+        text: &str,
+        r: RectI,
+        gap: i32,
+        draw: fn(&mut Self, &BitmapFont, &str, i32, i32) -> Result<i32>,
+    ) -> Result<i32> {
+        let lines = wrap_text(font, text, r.w);
+        let h = font.height as i32;
+        for (line, y) in lines.iter().zip((r.y..).step_by((h + gap) as usize)).take_while(|(_, y)| y + h <= r.y + r.h) {
+            draw(self, font, line, r.x, y)?;
+        }
+        Ok(block_height(font, lines.len(), gap))
+    }
+
+    /// Image `slot` of resource `id` over `dst`.
+    pub fn image(&mut self, id: u32, slot: u8, img: &ResImage, dst: impl Into<FRect>) -> Result<()> {
+        Ok(self.canvas.copy(&self.tex.res(id, slot, img)?.tex, None, dst.into())?)
+    }
+
+    /// [`Self::image`] at its own size.
+    pub fn image_at(&mut self, id: u32, slot: u8, img: &ResImage, x: i32, y: i32) -> Result<()> {
+        self.image(id, slot, img, RectI::new(x, y, img.width.into(), img.height.into()))
+    }
+
+    /// The part `src` of an image.
+    pub fn image_part(&mut self, id: u32, slot: u8, img: &ResImage, src: FRect, dst: FRect) -> Result<()> {
+        Ok(self.canvas.copy(&self.tex.res(id, slot, img)?.tex, src, dst)?)
+    }
+
+    /// Picture `id` at its own size (nothing when there is none).
+    pub fn pic(&mut self, id: u32, x: i32, y: i32) -> Result<()> {
+        self.sys.pic(id).map_or(Ok(()), |img| self.image_at(id, 0, img, x, y))
+    }
+
+    /// Frame `frame` of the strip `id`.
+    pub fn picc(&mut self, id: u32, frame: usize, x: i32, y: i32) -> Result<()> {
+        self.sys.picc_frame(id, frame).map_or(Ok(()), |img| self.image_at(id, frame as u8, img, x, y))
+    }
+
+    /// A plain box with a centred label.
+    pub fn box_button(&mut self, r: FRect, label: &str, font: &BitmapFont, fill: Rgba, border: Rgba) -> Result<()> {
+        self.panel(r, fill, border)?;
+        let x = r.x + (r.w - font.measure_line(label) as f32) / 2.0;
+        self.text(font, label, x as i32, (r.y + (r.h - font.height as f32) / 2.0) as i32).map(drop)
+    }
+
+    pub fn bttn(&mut self, id: u32, state: WidgetState, x: i32, y: i32) -> Result<()> {
+        match self.sys.default_res.get(id).and_then(|e| slot_for_bttn(e, state)) {
+            Some((slot, img)) => self.image_at(id, slot, img, x, y),
+            None => Ok(()),
+        }
+    }
+
+    /// A button stretched over `r`; a wide one keeps its ends.
+    pub fn bttn_in(&mut self, id: u32, state: WidgetState, r: RectI) -> Result<()> {
+        let Some((slot, img)) = self.sys.default_res.get(id).and_then(|e| slot_for_bttn(e, state)) else { return Ok(()) };
+        if r.w <= img.width.into() || img.width <= 44 {
+            return self.image(id, slot, img, RectI { w: r.w.max(0), h: r.h.max(0), ..r });
+        }
+        self.three_slices(id, slot, img, r, 20, false)
+    }
+
+    /// The parchment `PIC 0xa2`, stretched downwards between its rolled ends.
+    pub fn parchment(&mut self, x: i32, y: i32, h: i32) -> Result<()> {
+        let Some(img) = self.sys.pic(PIC_WIDE_SCROLL) else { return Ok(()) };
+        self.three_slices(PIC_WIDE_SCROLL, 0, img, RectI::new(x, y, img.width.into(), h.max(96)), 40, true)
+    }
+
+    /// An image whose ends of `cap` pixels keep their size while the middle is stretched.
+    fn three_slices(&mut self, id: u32, slot: u8, img: &ResImage, r: RectI, cap: i32, down: bool) -> Result<()> {
+        let t = self.tex.res(id, slot, img)?;
+        let (len, out) = if down { (t.h, r.h) } else { (t.w, r.w) };
+        for (from, from_len, to, to_len) in [(0, cap, 0, cap), (cap, len - 2 * cap, cap, out - 2 * cap), (len - cap, cap, out - cap, cap)] {
+            let (src, dst) = if down {
+                (RectI::new(0, from, t.w, from_len), RectI::new(r.x, r.y + to, r.w, to_len))
+            } else {
+                (RectI::new(from, 0, from_len, t.h), RectI::new(r.x + to, r.y, to_len, r.h))
+            };
+            self.canvas.copy(&t.tex, FRect::from(src), FRect::from(dst))?;
+        }
+        Ok(())
+    }
+
+    /// A picture taller than a GPU texture may be (the credits roll), as strips; only those in view are drawn.
+    pub fn tall_pic(&mut self, id: u32, x: i32, top: i32) -> Result<()> {
+        let Some(img) = self.sys.pic(id) else { return Ok(()) };
+        let (w, h) = (img.width as usize, img.height as usize);
+        let mut rgba = None;
+        for (i, y0) in (0..h).step_by(STRIP_H).enumerate() {
+            let sh = STRIP_H.min(h - y0);
+            let t = self.tex.get(Key::Res(id, i as u8), PixelFormat::RGBA32, w as u32, sh as u32, || {
+                if rgba.is_none() {
+                    rgba = Some(img.decode_rgba()?);
+                }
+                Ok(rgba.as_ref().map_or(Vec::new(), |px| px[y0 * w * 4..(y0 + sh) * w * 4].to_vec()))
+            })?;
+            let dst = RectI::new(x, top + y0 as i32, w as i32, sh as i32);
+            if dst.y + dst.h > 0 && dst.y < self.canvas.output_size()?.1 as i32 {
+                self.canvas.copy(&t.tex, None, FRect::from(dst))?;
+            }
+        }
+        Ok(())
+    }
+
+    /// A 16-bit picture cached under `key`.
+    pub fn image565(&mut self, key: &str, img: &Image565, dst: impl Into<FRect>) -> Result<()> {
+        let t = self.tex.get(Key::Image(key.into()), PixelFormat::RGB565, img.width, img.height, || Ok(img.as_le_bytes()))?;
+        Ok(self.canvas.copy(&t.tex, None, dst.into())?)
+    }
+
+    /// Show a 16-bit picture that changes, as large as fits on a black view; returns where.
+    pub fn fit565(&mut self, key: &str, img: &Image565) -> Result<FRect> {
+        let (w, h) = self.canvas.output_size()?;
+        let bytes = img.as_le_bytes();
+        let t = self.tex.get(Key::Image(key.into()), PixelFormat::RGB565, img.width, img.height, || Ok(bytes.clone()))?;
+        t.tex.set_scale_mode(ScaleMode::Linear);
+        t.tex.update(None, &bytes, img.width as usize * 2)?;
+        self.canvas.set_draw_color(Color::BLACK);
+        self.canvas.clear();
+        let dst = fit_rect(img.width, img.height, w, h);
+        self.canvas.copy(&t.tex, None, dst)?;
+        Ok(dst)
+    }
+
+    /// [`Self::image565`] with its green key colour see-through.
+    pub fn image565_keyed(&mut self, key: &str, img: &Image565, dst: impl Into<FRect>) -> Result<()> {
+        let t = self.tex.get(Key::Image(key.into()), PixelFormat::RGBA32, img.width, img.height, || {
+            let rgba = img.pixels.iter().flat_map(|&p| {
+                let [r, g, b] = [(p >> 11) as u32 * 255 / 31, (p as u32 >> 5 & 0x3f) * 255 / 63, (p as u32 & 0x1f) * 255 / 31].map(|v| v as u8);
+                [r, g, b, if g >= 200 && r <= 24 && b <= 24 { 0 } else { 255 }]
+            });
+            Ok(rgba.collect())
+        })?;
+        Ok(self.canvas.copy(&t.tex, None, dst.into())?)
+    }
+
+    /// The options slider: end caps `s0` / `s2`, rail `s4`, knob `s3` (`s5` while dragged).
+    pub fn slider(&mut self, r: RectI, value: f32, active: bool) -> Result<()> {
+        let Some(ResBody::Masked { slots, .. }) = self.sys.default_res.get(SLID_OPTIONS).map(|e| &e.body) else { return Ok(()) };
+        let knob_slot = if active { 5 } else { 3 };
+        let [Some(left), Some(right), Some(rail), Some(knob)] = [0, 2, 4, knob_slot].map(|s| find_slot(slots, s)) else {
+            return Ok(());
+        };
+        let (lw, rw, kw) = (left.width as i32, right.width as i32, knob.width as i32);
+        let rail_h = (rail.height as f32).max(5.0);
+        let rail_y = r.y as f32 + (r.h as f32 - rail_h) * 0.5;
+        let y = r.y + (r.h - left.height as i32) / 2;
+        self.image(SLID_OPTIONS, 4, rail, FRect::new((r.x + lw - 4) as f32, rail_y, (r.w - lw - rw + 8) as f32, rail_h))?;
+        self.image_at(SLID_OPTIONS, 0, left, r.x, y)?;
+        self.image_at(SLID_OPTIONS, 2, right, r.x + r.w - rw, y)?;
+        let travel = (r.w - lw - rw - kw).max(1) as f32;
+        let x = r.x + lw + (value.clamp(0.0, 1.0) * travel).round() as i32;
+        self.image_at(SLID_OPTIONS, knob_slot, knob, x, r.y + (r.h - knob.height as i32) / 2)
+    }
+
+    /// Cursor `id` pointing at `(mx, my)`, animated by `tick`.
+    pub fn cursor(&mut self, id: u32, mx: i32, my: i32, tick: u64) -> Result<()> {
+        if matches!(id, dagger::CUR_FINISH | dagger::CUR_FINISH_NO_KEY) {
+            let (w, h) = (dagger::WIDTH, dagger::HEIGHT);
+            let t = self.tex.get(Key::Res(id, 0), PixelFormat::RGBA32, w, h, || Ok(dagger::pixels(id == dagger::CUR_FINISH)))?;
+            let dst = RectI::new(mx - dagger::HOT.0, my - dagger::HOT.1, w as i32, h as i32);
+            return Ok(self.canvas.copy(&t.tex, None, FRect::from(dst))?);
+        }
+        let Some(cur) = self.sys.cursor(id).or_else(|| self.sys.cursor(CUR_DEFAULT)) else { return Ok(()) };
+        let step = tick.checked_div(cur.meta.delay.into()).map_or(0, |t| t as usize % cur.frames.len().max(1));
+        let Some(img) = cur.frames.get(step) else { return Ok(()) };
+        self.image_at(cur.id, step as u8, img, mx - cur.meta.hot_x as i32, my - cur.meta.hot_y as i32)
+    }
+
+    /// Cursor `badge`, `scale` times its size, at the lower left corner of cursor `id` at `(mx, my)`,
+    /// 3 px outside it so that it reads as a separate sign **[eng]**.
+    pub fn cursor_badge(&mut self, id: u32, badge: u32, scale: f32, mx: i32, my: i32) -> Result<()> {
+        let (Some(cur), Some(badge)) = (self.sys.cursor(id), self.sys.cursor(badge)) else { return Ok(()) };
+        let ([main, ..], [img, ..]) = (cur.frames, badge.frames) else { return Ok(()) };
+        let (w, h) = (img.width as f32 * scale, img.height as f32 * scale);
+        let x = (mx - cur.meta.hot_x as i32) as f32 - 3.0;
+        let y = (my - cur.meta.hot_y as i32) as f32 + main.height as f32 - h + 3.0;
+        self.image(badge.id, 0, img, FRect::new(x, y, w, h))
+    }
+
+    /// Popup `p` on a parchment, with `extra_bottom` pixels left free under its text; returns the
+    /// box, `None` without a text.
+    pub fn popup(&mut self, p: &Popup, extra_bottom: i32) -> Result<Option<RectI>> {
+        const PAD: i32 = 42;
+        const GAP: i32 = 3;
+        let sys = self.sys;
+        let (font, head) = (sys.font("PopupScroll"), sys.font("Debrief"));
+        let resolved = sys.resolve_popup_entry(p);
+        let Some(text) = resolved.text else { return Ok(None) };
+        let portrait = resolved.portrait_id.and_then(|id| Some((id, sys.portrait_frame(id, p.portrait_frame)?)));
+        let (mut pw, mut ph) = portrait.map_or((0, 0), |(_, im)| (im.width as i32, im.height as i32));
+        // Large portraits are drawn smaller, to leave room for the text.
+        if pw > 120 {
+            (pw, ph) = (110, (ph as f32 * (110.0 / pw as f32)).round() as i32);
+        }
+        let text_dx = if pw > 0 { pw + 14 } else { 0 };
+        let w = sys.pic(PIC_WIDE_SCROLL).map_or(496, |im| im.width as i32);
+        let text_w = (w - PAD * 2 - text_dx).max(120);
+        let head_h = if p.speaker.is_some() { head.height as i32 + 6 } else { 0 };
+        let body_h = block_height(font, wrap_text(font, &text, text_w).len(), GAP);
+        let h = (head_h + body_h).max(ph) + PAD * 2 + extra_bottom.max(0);
+        let r = RectI::new(((self.view().0 - w) / 2).max(8), 18, w, h);
+
+        self.parchment(r.x, r.y, r.h)?;
+        if let Some((id, im)) = portrait {
+            self.image(id, p.portrait_frame as u8 | RAW, im, RectI::new(r.x + PAD, r.y + PAD, pw, ph))?;
+        }
+        let (x, y) = (r.x + PAD + text_dx, r.y + PAD);
+        if let Some(speaker) = &p.speaker {
+            self.shadowed(head, &format!("{speaker}:"), x, y)?;
+        }
+        self.wrapped_with(font, &text, RectI::new(x, y + head_h, text_w, r.h - PAD), GAP, Self::shadowed)?;
+        Ok(Some(r))
+    }
+
+    /// A small framed label over the middle of `r`.
+    pub fn tooltip_above(&mut self, text: &str, r: RectI) -> Result<()> {
+        let font = self.sys.font("Tooltips");
+        let (w, h) = (font.measure_line(text) + 16, font.height as i32 + 8);
+        let (x, y) = ((r.x + r.w / 2 - w / 2).max(0), (r.y - h - 4).max(0));
+        self.panel(RectI::new(x, y, w, h), (20, 17, 12, 220), (156, 128, 72, 220))?;
+        self.text(font, text, x + 8, y + 4).map(drop)
+    }
+
+    /// Run `draw` with the UI enlarged `scale` times **[eng]** (Options → UI size): into a
+    /// transparent layer of the view size divided by `scale`, so that every layout sees the smaller
+    /// screen, then stretched over the view. Pointer coordinates must be divided by `scale` too
+    /// ([`super::assets::ui_point`]). The layer is composited with premultiplied alpha (what drawing
+    /// onto transparent black leaves), so translucent UI keeps its look; whole scales stay crisp.
+    pub fn scaled<R>(&mut self, scale: f32, draw: impl FnOnce(&mut Ui<'_, 'tc, T>) -> Result<R>) -> Result<R> {
+        if (scale - 1.0).abs() < 0.01 {
+            return draw(&mut Ui { canvas: self.canvas, tex: self.tex, sys: self.sys });
+        }
+        let (w, h) = self.canvas.output_size()?;
+        let size = [w, h].map(|v| ((v as f32 / scale).round() as u32).max(1)).into();
+        let mut layer = match self.tex.layer.take() {
+            Some((s, t)) if s == size => t,
+            _ => {
+                let t = self.tex.creator.create_texture_target(PixelFormat::RGBA32, size.0, size.1)?;
+                // SAFETY: plain FFI call on a live texture.
+                unsafe { SDL_SetTextureBlendMode(t.raw(), SDL_BLENDMODE_BLEND_PREMULTIPLIED) };
+                t
+            }
+        };
+        layer.set_scale_mode(if scale.fract() == 0.0 { ScaleMode::Nearest } else { ScaleMode::Linear });
+        let mut out = Err(anyhow!("UI layer not drawn"));
+        self.canvas.with_texture_canvas(&mut layer, |canvas| {
+            canvas.set_draw_color(Color::RGBA(0, 0, 0, 0));
+            canvas.clear();
+            out = draw(&mut Ui { canvas, tex: self.tex, sys: self.sys });
+        })?;
+        let copied = self.canvas.copy(&layer, None, None);
+        self.tex.layer = Some((size, layer));
+        copied?;
+        out
+    }
+}
+
+/// Write what `canvas` shows to a PNG file; returns its size and RGBA pixels.
+pub fn save_canvas_png<T: RenderTarget>(canvas: &Canvas<T>, path: &std::path::Path) -> Result<(u32, u32, Vec<u8>)> {
+    let shot = canvas.read_pixels(None)?.convert_format(PixelFormat::RGBA32)?;
+    let (w, h, pitch) = (shot.width(), shot.height(), shot.pitch() as usize);
+    let rgba = shot.with_lock(|px| px.chunks(pitch).take(h as usize).flat_map(|row| &row[..w as usize * 4]).copied().collect::<Vec<u8>>());
+    write_rgba_png(path, w, h, &rgba)?;
+    Ok((w, h, rgba))
+}
+
+/// Run `draw` on a software canvas; returns its result and the RGBA pixels.
+#[cfg(test)]
+pub fn headless<R>(
+    sys: &TextSystem,
+    (w, h): (u32, u32),
+    draw: impl FnOnce(&mut Ui<'_, '_, sdl3::surface::Surface<'static>>) -> Result<R>,
+) -> (R, Vec<u8>) {
+    use std::sync::atomic::{AtomicU32, Ordering};
+    static N: AtomicU32 = AtomicU32::new(0);
+    let mut canvas = Canvas::from_surface(sdl3::surface::Surface::new(w, h, PixelFormat::ABGR8888).unwrap()).unwrap();
+    let creator = canvas.texture_creator();
+    let out = draw(&mut Ui { canvas: &mut canvas, tex: &mut UiTextures::new(&creator), sys }).unwrap();
+    let png = std::env::temp_dir().join(format!("rh_ui_{}_{}.png", std::process::id(), N.fetch_add(1, Ordering::Relaxed)));
+    let rgba = save_canvas_png(&canvas, &png).unwrap().2;
+    std::fs::remove_file(png).unwrap();
+    (out, rgba)
+}

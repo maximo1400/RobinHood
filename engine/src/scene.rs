@@ -1532,17 +1532,6 @@ impl Scene {
         (self.order_move(&[hero], destination, false) > 0).then_some(false)
     }
 
-    pub fn show_scroll_text(
-        &self,
-        scroll_idx: usize,
-        text_sys: &mut crate::text::TextSystem,
-        popups: &mut crate::text::Popups,
-    ) -> bool {
-        self.world
-            .scrolls
-            .show_scroll_text(scroll_idx, &self.mission_name, text_sys, popups)
-    }
-
     pub fn set_patch_active(&mut self, patch_idx: usize, active: bool, tick: u64) -> bool {
         self.world.patches.set_patch_active(
             patch_idx,

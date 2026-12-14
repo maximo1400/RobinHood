@@ -9,11 +9,13 @@ use rhviewer::formats::bank::SpriteBank;
 use rhviewer::gamedata::GameData;
 use rhviewer::render::{Camera, DrawOptions, SceneRenderer};
 use rhviewer::scene::Scene;
-use rhviewer::text::{DEFAULT_POPUP_TICKS, Popups, TextRenderer, TextSystem, write_rgba_png};
+use rhviewer::text::{Popup, TextSystem};
+use rhviewer::ui::paint::save_canvas_png;
+use rhviewer::ui::{Ui, UiTextures};
 use sdl3::pixels::{Color, PixelFormat};
 use sdl3::render::Canvas;
 use sdl3::surface::Surface;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 const USAGE: &str = "\
 usage: rhtext [MISSION] --show-text ID [options]
@@ -101,51 +103,18 @@ fn parse_args() -> Result<Args> {
     Ok(a)
 }
 
-fn draw_hud_overlay<T: sdl3::render::RenderTarget<Context = C>, C>(
-    canvas: &mut Canvas<T>,
-    tr: &mut TextRenderer<'_, C>,
-    sys: &TextSystem,
-    size: (u32, u32),
-) -> Result<()> {
-    let (w, h) = (size.0 as i32, size.1 as i32);
-    if let Some(im) = sys.pic(0x2e) {
-        tr.draw_res_image(canvas, 0x2e, im, 0, 0)?;
+fn draw_hud_overlay<T: sdl3::render::RenderTarget>(ui: &mut Ui<T>) -> Result<()> {
+    let (w, h) = ui.view();
+    // The slot bit keeps the pictures as decoded.
+    let frames = [(0x2e, 0, 0), (0x2f, 2, 0), (0x30, 0, 2), (0x31, 2, 2), (0x33, 1, 2)];
+    for (id, right, down) in frames {
+        if let Some(im) = ui.sys.pic(id) {
+            ui.image_at(id, 0x80, im, (w - im.width as i32) * right / 2, (h - im.height as i32) * down / 2)?;
+        }
     }
-    if let Some(im) = sys.pic(0x2f) {
-        tr.draw_res_image(canvas, 0x2f, im, w - im.width as i32, 0)?;
+    if let Some(im) = ui.sys.cursor(0x11).and_then(|cur| cur.frames.first()) {
+        ui.image_at(0x11, 0x80, im, w / 2 + 120, h / 2 + 40)?;
     }
-    if let Some(im) = sys.pic(0x30) {
-        tr.draw_res_image(canvas, 0x30, im, 0, h - im.height as i32)?;
-    }
-    if let Some(im) = sys.pic(0x31) {
-        tr.draw_res_image(canvas, 0x31, im, w - im.width as i32, h - im.height as i32)?;
-    }
-    if let Some(im) = sys.pic(0x33) {
-        tr.draw_res_image(canvas, 0x33, im, (w - im.width as i32) / 2, h - im.height as i32)?;
-    }
-    if let Some(cur) = sys.cursor(0x11)
-        && let Some(im) = cur.frames.first()
-    {
-        tr.draw_res_image(canvas, 0x11, im, w / 2 + 120, h / 2 + 40)?;
-    }
-    Ok(())
-}
-
-fn save_canvas_png<T: sdl3::render::RenderTarget>(canvas: &Canvas<T>, path: &Path) -> Result<()> {
-    let shot = canvas.read_pixels(None)?.convert_format(PixelFormat::RGBA32)?;
-    let (w, h, pitch) = (shot.width(), shot.height(), shot.pitch() as usize);
-    let rgba: Vec<u8> = shot.with_lock(|px| {
-        (0..h as usize)
-            .flat_map(|y| px[y * pitch..y * pitch + w as usize * 4].to_vec())
-            .collect()
-    });
-    if let Some(parent) = path.parent()
-        && !parent.as_os_str().is_empty()
-    {
-        std::fs::create_dir_all(parent)?;
-    }
-    write_rgba_png(path, w, h, &rgba)?;
-    println!("wrote {}", path.display());
     Ok(())
 }
 
@@ -194,21 +163,22 @@ fn main() -> Result<()> {
         canvas.clear();
     }
 
-    let mut tr = TextRenderer::new(&creator);
+    let mut tex = UiTextures::new(&creator);
+    let mut ui = Ui { canvas: &mut canvas, tex: &mut tex, sys: &sys };
     if args.hud {
-        draw_hud_overlay(&mut canvas, &mut tr, &sys, args.size)?;
+        draw_hud_overlay(&mut ui)?;
     }
 
-    let mut popups = Popups::new();
-    match args.line {
-        Some(line) => popups.push_line(text_id, line, args.speaker.as_deref(), DEFAULT_POPUP_TICKS),
-        None => popups.push(text_id, args.speaker.as_deref(), DEFAULT_POPUP_TICKS),
-    }
-    let resolved = sys.resolve_popup_entry(&popups.active()[0]);
+    let popup = Popup { text_id, line_index: args.line, speaker: args.speaker, ..Popup::default() };
+    let resolved = sys.resolve_popup_entry(&popup);
     if resolved.text.is_none() {
         bail!("text id {text_id:#x} ({text_id}) not found");
     }
-    popups.draw(&mut canvas, &mut tr, &sys)?;
+    ui.popup(&popup, 0)?;
+    if let Some(parent) = args.out.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
     save_canvas_png(&canvas, &args.out)?;
+    println!("wrote {}", args.out.display());
     Ok(())
 }

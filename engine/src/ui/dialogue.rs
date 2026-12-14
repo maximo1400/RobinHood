@@ -6,22 +6,16 @@
 //! (FUN_0052b520 → FUN_00544b30), 0x1000 frame (FUN_0052b530). Voice end (+0x278,
 //! FUN_005a9bf0) advances, else update mouth (FUN_0052b760). Next line stops old voice
 //! (FUN_005a9c10), clamps speaker to 0..=15 (0x6b0b6c), starts DLG WAV (FUN_005a99d0).
-//! Level.res TEXT 0xf443b[340] unused here [unk]. Auto-sized popup [eng], row centring [inf].
-
+//! Level.res TEXT 0xf443b[340] "Stop dialogue" is unused here [unk]. Auto-sized popup [eng], row centring [inf].
 //!
 //! The portraits are `PICC` strips of five mouths; [`Mouth`] picks the frame from the loudness of the voice.
+//! The two buttons also answer the "leave now?" question ([`super::leave_prompt`]).
 
+use super::assets::{RectI, WidgetState};
+use super::paint::Ui;
 use anyhow::Result;
-use sdl3::pixels::Color;
-use sdl3::render::{BlendMode, Canvas, FRect, RenderTarget};
+use sdl3::render::RenderTarget;
 
-use super::assets::{RectI, UiTextures, WidgetState, menu_text};
-use crate::text::{TextRenderer, TextSystem};
-
-/// "Skip to next line" icon button (`FUN_0052a9a0`, element `0x91`).
-pub const BTTN_DIALOGUE_NEXT: u32 = 0x91;
-/// "End of dialogue" icon button (`FUN_0052a9a0`, element `0x92`).
-pub const BTTN_DIALOGUE_END: u32 = 0x92;
 /// Mouth of the speaker's portrait (`FUN_0052b760`, shown frame and the counter `+0x554`) **[bin]**.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Mouth {
@@ -40,125 +34,54 @@ impl Mouth {
     }
 }
 
-/// `Level.res TEXT 0xf443b` tooltip indices.
-pub const TEXT_SKIP_LINE: usize = 338;
-pub const TEXT_END_DIALOGUE: usize = 339;
-/// "Stop dialogue": present in the table but unused by `RHMenuDialogue` **[unk]**.
-pub const TEXT_STOP_DIALOGUE: usize = 340;
-/// Native `BTTN 0x91` / `0x92` size.
-pub const BUTTON_W: i32 = 41;
-pub const BUTTON_H: i32 = 44;
+/// Size of the icon buttons `BTTN 0x91` "skip to next line" and `0x92` "end" (`FUN_0052a9a0`).
+const BUTTON_W: i32 = 41;
+const BUTTON_H: i32 = 44;
 /// Gap between the buttons (`FUN_005449e0(list, 8)`) **[bin]**.
-pub const BUTTON_GAP: i32 = 8;
+const BUTTON_GAP: i32 = 8;
 /// Extra popup height reserved for the button row **[eng]**.
 pub const BUTTON_ROW_RESERVE: i32 = BUTTON_H + 4;
-/// Popup bottom padding in `TextRenderer::draw_popups_reserving`.
-const POPUP_PAD: i32 = 42;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum DialogueButton {
-    SkipLine,
-    End,
+/// Tooltips of the two buttons: `Level.res TEXT 0xf443b` index and English text.
+pub type Labels = [(usize, &'static str); 2];
+pub const LABELS: Labels = [(338, "Skip to next line"), (339, "End of dialogue")];
+
+/// The first button ("skip", "yes") and the second one ("end", "no") in the bottom padding of `popup`.
+pub fn button_rects(popup: RectI) -> [RectI; 2] {
+    let x = popup.x + (popup.w - BUTTON_W * 2 - BUTTON_GAP) / 2;
+    let y = popup.y + popup.h - 78;
+    [0, 1].map(|i| RectI::new(x + i * (BUTTON_W + BUTTON_GAP), y, BUTTON_W, BUTTON_H))
 }
 
-impl DialogueButton {
-    pub const ALL: [DialogueButton; 2] = [DialogueButton::SkipLine, DialogueButton::End];
-
-    pub fn bttn(self) -> u32 {
-        match self {
-            DialogueButton::SkipLine => BTTN_DIALOGUE_NEXT,
-            DialogueButton::End => BTTN_DIALOGUE_END,
-        }
-    }
-
-    pub fn text_index(self) -> usize {
-        match self {
-            DialogueButton::SkipLine => TEXT_SKIP_LINE,
-            DialogueButton::End => TEXT_END_DIALOGUE,
-        }
-    }
-
-    fn fallback(self) -> &'static str {
-        match self {
-            DialogueButton::SkipLine => "Skip to next line",
-            DialogueButton::End => "End of dialogue",
-        }
-    }
-
-    pub fn tooltip(self, sys: &TextSystem) -> String {
-        let s = menu_text(sys, self.text_index());
-        if s.is_empty() { self.fallback() } else { s }.to_string()
-    }
+/// Index of the button at `(x, y)`.
+pub fn hit(popup: RectI, x: f32, y: f32) -> Option<usize> {
+    button_rects(popup).iter().position(|r| r.contains(x, y))
 }
 
-pub fn button_rects(popup: RectI) -> [(DialogueButton, RectI); 2] {
-    let row_w = BUTTON_W * 2 + BUTTON_GAP;
-    let x0 = popup.x + (popup.w - row_w) / 2;
-    let y = popup.y + popup.h - POPUP_PAD - BUTTON_ROW_RESERVE + (BUTTON_ROW_RESERVE - BUTTON_H) + 8;
-    [
-        (DialogueButton::SkipLine, RectI::new(x0, y, BUTTON_W, BUTTON_H)),
-        (DialogueButton::End, RectI::new(x0 + BUTTON_W + BUTTON_GAP, y, BUTTON_W, BUTTON_H)),
-    ]
-}
-
-pub fn hit(popup: RectI, x: f32, y: f32) -> Option<DialogueButton> {
-    button_rects(popup).into_iter().find(|(_, r)| r.contains(x, y)).map(|(b, _)| b)
-}
-
-#[allow(clippy::too_many_arguments)]
-pub fn draw<T: RenderTarget<Context = C>, C>(
-    canvas: &mut Canvas<T>,
-    tex: &mut UiTextures<'_, C>,
-    tr: &mut TextRenderer<'_, C>,
-    sys: &TextSystem,
-    popup: RectI,
-    hover: Option<DialogueButton>,
-    pressed: bool,
-) -> Result<()> {
-    for (b, r) in button_rects(popup) {
-        let state = match hover {
-            Some(h) if h == b && pressed => WidgetState::Pressed,
-            Some(h) if h == b => WidgetState::Hover,
-            _ => WidgetState::Normal,
-        };
-        if tex.draw_bttn(canvas, sys, b.bttn(), state, r.x, r.y)?.is_none() {
-            canvas.set_blend_mode(BlendMode::Blend);
-            canvas.set_draw_color(Color::RGBA(60, 45, 25, 220));
-            canvas.fill_rect(FRect::new(r.x as f32, r.y as f32, r.w as f32, r.h as f32))?;
-        }
+pub fn draw<T: RenderTarget>(ui: &mut Ui<T>, popup: RectI, labels: &Labels, hover: Option<usize>, pressed: bool) -> Result<()> {
+    let rects = button_rects(popup);
+    for (i, r) in rects.into_iter().enumerate() {
+        ui.bttn(0x91 + i as u32, WidgetState::of(hover == Some(i), pressed), r.x, r.y)?;
     }
-    let Some(h) = hover else { return Ok(()) };
-    let Some(font) = sys.font("Tooltips").or_else(|| sys.font("PopupScroll")) else { return Ok(()) };
-    let text = h.tooltip(sys);
-    let r = button_rects(popup).into_iter().find(|(b, _)| *b == h).map(|(_, r)| r).unwrap_or(popup);
-    let bw = font.measure_line(&text) + 16;
-    let bh = font.height as i32 + 8;
-    let bx = (r.x + r.w / 2 - bw / 2).max(0);
-    let by = (r.y - bh - 4).max(0);
-    canvas.set_blend_mode(BlendMode::Blend);
-    canvas.set_draw_color(Color::RGBA(20, 17, 12, 220));
-    canvas.fill_rect(FRect::new(bx as f32, by as f32, bw as f32, bh as f32))?;
-    canvas.set_draw_color(Color::RGBA(156, 128, 72, 220));
-    canvas.draw_rect(FRect::new(bx as f32, by as f32, bw as f32, bh as f32))?;
-    tr.draw_line(canvas, font, &text, bx + 8, by + 4)?;
-    Ok(())
+    let Some(i) = hover else { return Ok(()) };
+    ui.tooltip_above(super::assets::menu_text_or(ui.sys, labels[i].0, labels[i].1), rects[i])
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::text::TextSystem;
+    use crate::ui::{assets::menu_text, leave_prompt};
 
     #[test]
     fn buttons_sit_inside_the_popup_in_retail_order() {
         let popup = RectI::new(392, 18, 496, 250);
-        let [(a, ra), (b, rb)] = button_rects(popup);
-        assert_eq!((a, b), (DialogueButton::SkipLine, DialogueButton::End));
-        assert_eq!(rb.x - (ra.x + ra.w), BUTTON_GAP);
-        assert!(ra.y >= popup.y && ra.y + ra.h <= popup.y + popup.h);
-        assert_eq!(ra.x - popup.x, popup.x + popup.w - (rb.x + rb.w));
-        assert_eq!(hit(popup, (ra.x + 5) as f32, (ra.y + 5) as f32), Some(DialogueButton::SkipLine));
-        assert_eq!(hit(popup, (rb.x + 5) as f32, (rb.y + 5) as f32), Some(DialogueButton::End));
-        assert_eq!(hit(popup, popup.x as f32 + 2.0, popup.y as f32 + 2.0), None);
+        let [a, b] = button_rects(popup);
+        assert_eq!(b.x - (a.x + a.w), BUTTON_GAP);
+        assert!(a.y >= popup.y && a.y + a.h <= popup.y + popup.h);
+        assert_eq!(a.x - popup.x, popup.x + popup.w - (b.x + b.w));
+        let hit = |r: RectI| hit(popup, r.x as f32 + 5.0, r.y as f32 + 5.0);
+        assert_eq!([a, b, popup].map(hit), [Some(0), Some(1), None]);
     }
 
     /// `FUN_0052b760`.
@@ -185,14 +108,16 @@ mod tests {
     }
 
     #[test]
-    fn tooltips_come_from_level_res() {
+    fn button_texts_come_from_level_res() {
         let Some(gd) = crate::gamedata::test_game_data() else { return };
         let sys = TextSystem::load(&gd).unwrap();
-        assert_eq!(DialogueButton::SkipLine.tooltip(&sys), "Skip to next line");
-        assert_eq!(DialogueButton::End.tooltip(&sys), "End of dialogue");
-        assert_eq!(menu_text(&sys, TEXT_STOP_DIALOGUE), "Stop dialogue");
-        for b in DialogueButton::ALL {
-            assert!(sys.default_res.get(b.bttn()).is_some(), "BTTN {:#x}", b.bttn());
+        let (i, question) = leave_prompt::QUESTION;
+        assert_eq!(menu_text(&sys, i), question);
+        for (i, text) in [LABELS, leave_prompt::LABELS].concat() {
+            assert_eq!(menu_text(&sys, i), text);
+        }
+        for id in [0x91, 0x92, 0x119] {
+            assert!(sys.default_res.get(id).is_some(), "BTTN {id:#x}");
         }
     }
 }

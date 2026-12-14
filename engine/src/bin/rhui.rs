@@ -8,10 +8,11 @@ use rhviewer::formats::bank::SpriteBank;
 use rhviewer::gamedata::{GameData, mode_dir};
 use rhviewer::render::{Camera, DrawOptions, SceneRenderer};
 use rhviewer::scene::Scene;
-use rhviewer::text::{Popups, TextRenderer, TextSystem, write_rgba_png};
-use rhviewer::ui::{CursorKind, Hud, Menu, MenuScreen, UiTextures};
+use rhviewer::text::{Popup, TextSystem};
+use rhviewer::ui::paint::save_canvas_png;
+use rhviewer::ui::{CursorKind, Hud, Menu, MenuScreen, Ui, UiTextures};
 use sdl3::pixels::PixelFormat;
-use sdl3::render::{Canvas, RenderTarget};
+use sdl3::render::Canvas;
 use sdl3::surface::Surface;
 use std::path::{Path, PathBuf};
 
@@ -138,8 +139,8 @@ fn main() -> Result<()> {
         let mut canvas = Canvas::from_surface(surf).map_err(|e| anyhow::anyhow!("{e}"))?;
         let tc = canvas.texture_creator();
         let mut sr = SceneRenderer::new(&tc, &bank, &day_scene)?;
-        let mut tr = TextRenderer::new(&tc);
         let mut tex = UiTextures::new(&tc);
+        let mut ui = Ui { canvas: &mut canvas, tex: &mut tex, sys: &sys };
 
         if screen == MenuScreen::Pause {
             let f = day_scene.default_focus();
@@ -148,14 +149,14 @@ fn main() -> Result<()> {
                 (day_scene.backdrop.width, day_scene.backdrop.height),
                 (1024, 768),
             );
-            sr.draw(&mut canvas, &day_scene, &cam, 0, DrawOptions::default())?;
+            sr.draw(ui.canvas, &day_scene, &cam, 0, DrawOptions::default())?;
             let mut hud = Hud::new(&gd, &sys, &day_scene)?;
             hud.set_view_size(1024, 768);
             hud.draw_cursor = false;
-            hud.draw(&mut canvas, &mut tex, &mut tr, &sys, &cam, 0)?;
+            hud.draw(&mut ui, &cam, 0)?;
         }
 
-        menu.draw(&mut canvas, &mut tex, &mut tr, &sys, 0)?;
+        menu.draw(&mut ui, 0)?;
         let path = out_dir.join(file);
         save_canvas_png(&canvas, &path)?;
         println!("wrote {}", path.display());
@@ -178,16 +179,17 @@ fn render_hud_png(
     let mut canvas = Canvas::from_surface(surf).map_err(|e| anyhow::anyhow!("{e}"))?;
     let tc = canvas.texture_creator();
     let mut sr = SceneRenderer::new(&tc, bank, scene)?;
-    let mut tr = TextRenderer::new(&tc);
+    let mut hud = Hud::new(gd, sys, scene)?;
+    let code = rhviewer::text::mission_to_red_code(&scene.mission_name).filter(|code| sys.set_briefing(code));
     let mut tex = UiTextures::new(&tc);
+    let mut ui = Ui { canvas: &mut canvas, tex: &mut tex, sys };
 
     let f = scene.default_focus();
     let mut cam = Camera::centered_on((f.0 as f32, f.1 as f32), size, 1.0);
     cam.clamp((scene.backdrop.width, scene.backdrop.height), size);
-    sr.draw(&mut canvas, scene, &cam, 0, DrawOptions::default())?;
+    sr.draw(ui.canvas, scene, &cam, 0, DrawOptions::default())?;
 
-    let mut hud = Hud::new(gd, sys, scene)?;
-    rhviewer::render::draw_ko_stars(&mut canvas, scene, &cam, 0, &mut tex, sys)?;
+    rhviewer::render::draw_ko_stars(&mut ui, scene, &cam, 0)?;
     hud.set_view_size(size.0, size.1);
     if !hud.heroes.is_empty() {
         hud.set_hero_health(0, 82.0, 100.0);
@@ -210,30 +212,13 @@ fn render_hud_png(
         hud.sync_action_slots(scene, &all, armed);
     }
 
-    let mut popups = Popups::new();
-    if let Some(code) = rhviewer::text::mission_to_red_code(&scene.mission_name)
-        && sys.set_briefing(code)
-        && let Some(b) = sys.briefing(code)
+    if let Some(b) = code.and_then(|code| sys.briefing(code))
         && let Some(d) = b.dialogs.first()
     {
-        popups.push_line(d.text_id, 0, Some("Robin Hood"), 150);
-        popups.draw(&mut canvas, &mut tr, sys)?;
+        let speaker = Some("Robin Hood".to_string());
+        ui.popup(&Popup { text_id: d.text_id, line_index: Some(0), speaker, ..Popup::default() }, 0)?;
     }
 
-    hud.draw(&mut canvas, &mut tex, &mut tr, sys, &cam, 0)?;
-    save_canvas_png(&canvas, out_path)
-}
-
-fn save_canvas_png<T: RenderTarget>(canvas: &Canvas<T>, path: &Path) -> Result<()> {
-    let shot = canvas.read_pixels(None).map_err(|e| anyhow::anyhow!("{e}"))?;
-    let shot = shot
-        .convert_format(PixelFormat::RGBA32)
-        .map_err(|e| anyhow::anyhow!("{e}"))?;
-    let (w, h, pitch) = (shot.width(), shot.height(), shot.pitch() as usize);
-    let rgba: Vec<u8> = shot.with_lock(|px| {
-        (0..h as usize)
-            .flat_map(|y| px[y * pitch..y * pitch + w as usize * 4].to_vec())
-            .collect()
-    });
-    write_rgba_png(path, w, h, &rgba)
+    hud.draw(&mut ui, &cam, 0)?;
+    save_canvas_png(&canvas, out_path).map(drop)
 }

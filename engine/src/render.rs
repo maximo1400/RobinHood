@@ -9,6 +9,7 @@ use crate::nav::{Caps, LinkKind};
 use crate::occlusion::{self, DecodedMask};
 use crate::formats::level::Point;
 use crate::scene::{Placement, Scene, SpriteKind};
+use crate::ui::Ui;
 use anyhow::{Result, anyhow};
 use sdl3::pixels::{Color, PixelFormat};
 use sdl3::render::{BlendMode, Canvas, FPoint, FRect, RenderTarget, ScaleMode, Texture, TextureCreator};
@@ -851,62 +852,26 @@ pub fn exhausted_titbit_targets(scene: &Scene) -> Vec<usize> {
     v
 }
 
-/// Draw one overhead titbit `PICC` sprite (`id`) centred above character `i`.
-#[allow(clippy::too_many_arguments)]
-fn draw_overhead_titbit<T: RenderTarget<Context = C>, C>(
-    canvas: &mut Canvas<T>,
-    scene: &Scene,
-    cam: &Camera,
-    tick: u64,
-    tex: &mut crate::ui::assets::UiTextures<'_, C>,
-    sys: &crate::text::TextSystem,
-    vw: f32,
-    vh: f32,
-    i: usize,
-    id: u32,
-) -> Result<()> {
-    let Some(head) = scene.head_point(i, tick) else { return Ok(()) };
-    let Some(crate::formats::sres::ResBody::Picc(frames)) = sys.default_res.get(id).map(|e| &e.body) else {
-        return Ok(());
-    };
-    if frames.is_empty() {
-        return Ok(());
-    }
-    let k = ((tick / KO_STAR_FRAME_TICKS) as usize + i) % frames.len();
-    let img = &frames[k];
-    // Readable when zoomed out [eng]: the stars keep at least `MARKER_MIN_SCALE` of their size,
-    // and so does their lift above the head.
-    let ms = cam.marker_scale();
-    let (w, h) = (img.width as f32 * ms, img.height as f32 * ms);
-    // `FUN_005c3fc0` cases 1/2: centre (half the frame, `0.5`) on (x, y − z − 10) of the head point.
-    let c = cam.to_screen(head.0, head.1);
-    let c = FPoint::new(c.x, c.y - TITBIT_ABOVE_HEAD * ms);
-    let dst = FRect::new(c.x - w * 0.5, c.y - h * 0.5, w, h);
-    if dst.x > vw || dst.y > vh || dst.x + dst.w < 0.0 || dst.y + dst.h < 0.0 {
-        return Ok(());
-    }
-    tex.draw_res_rect(canvas, id, k as u8, img, None, dst)?;
-    Ok(())
-}
-
 /// Draw the overhead titbits over knocked-out (titbit type 1, `FUN_005c3fc0` case 1) and
 /// melee-exhausted (titbit type 2, `FUN_005c3fc0` case 2 → `PICC 0x0d`) characters. The game
 /// centres both 10 px above the actor's head point (`FUN_00478e50`, [`Scene::head_point`]) [bin].
-pub fn draw_ko_stars<T: RenderTarget<Context = C>, C>(
-    canvas: &mut Canvas<T>,
-    scene: &Scene,
-    cam: &Camera,
-    tick: u64,
-    tex: &mut crate::ui::assets::UiTextures<'_, C>,
-    sys: &crate::text::TextSystem,
-) -> Result<()> {
-    let (vw, vh) = canvas.output_size()?;
-    canvas.set_blend_mode(BlendMode::Blend);
-    for (i, meter) in ko_star_targets(scene, tick) {
-        draw_overhead_titbit(canvas, scene, cam, tick, tex, sys, vw as f32, vh as f32, i, ko_star_picc(meter))?;
-    }
-    for i in exhausted_titbit_targets(scene) {
-        draw_overhead_titbit(canvas, scene, cam, tick, tex, sys, vw as f32, vh as f32, i, EXHAUSTED_TITBIT_PICC)?;
+pub fn draw_ko_stars<T: RenderTarget>(ui: &mut Ui<T>, scene: &Scene, cam: &Camera, tick: u64) -> Result<()> {
+    let (vw, vh) = ui.canvas.output_size()?;
+    ui.canvas.set_blend_mode(BlendMode::Blend);
+    let stars = ko_star_targets(scene, tick).into_iter().map(|(i, meter)| (i, ko_star_picc(meter)));
+    for (i, id) in stars.chain(exhausted_titbit_targets(scene).into_iter().map(|i| (i, EXHAUSTED_TITBIT_PICC))) {
+        let (Some(head), Some(frames @ [_, ..])) = (scene.head_point(i, tick), ui.sys.default_res.picc(id)) else { continue };
+        let k = ((tick / KO_STAR_FRAME_TICKS) as usize + i) % frames.len();
+        // Readable when zoomed out [eng]: the stars keep at least `MARKER_MIN_SCALE` of their size,
+        // and so does their lift above the head.
+        let ms = cam.marker_scale();
+        let (w, h) = (frames[k].width as f32 * ms, frames[k].height as f32 * ms);
+        // `FUN_005c3fc0` cases 1/2: centre (half the frame, `0.5`) on (x, y − z − 10) of the head point.
+        let c = cam.to_screen(head.0, head.1);
+        let dst = FRect::new(c.x - w * 0.5, c.y - TITBIT_ABOVE_HEAD * ms - h * 0.5, w, h);
+        if dst.x <= vw as f32 && dst.y <= vh as f32 && dst.x + dst.w >= 0.0 && dst.y + dst.h >= 0.0 {
+            ui.image(id, k as u8, &frames[k], dst)?;
+        }
     }
     Ok(())
 }
@@ -1884,17 +1849,12 @@ mod tests {
         let mut canvas = Canvas::from_surface(Surface::new(vw, vh, PixelFormat::RGBA32).unwrap()).unwrap();
         let creator = canvas.texture_creator();
         let mut sr = SceneRenderer::new(&creator, &bank, &scene).unwrap();
-        let mut tex = crate::ui::assets::UiTextures::new(&creator);
+        let mut tex = crate::ui::UiTextures::new(&creator);
         let c = scene.feet_of(victims[0]);
         let cam = Camera::centered_on(c, (vw, vh), 2.0);
         sr.draw(&mut canvas, &scene, &cam, tick, DrawOptions::default()).unwrap();
-        draw_ko_stars(&mut canvas, &scene, &cam, tick, &mut tex, &sys).unwrap();
-        let shot = canvas.read_pixels(None).unwrap().convert_format(PixelFormat::RGBA32).unwrap();
-        let (w, h, pitch) = (shot.width(), shot.height(), shot.pitch() as usize);
-        let rgba: Vec<u8> = shot.with_lock(|px| {
-            (0..h as usize).flat_map(|y| px[y * pitch..y * pitch + w as usize * 4].to_vec()).collect()
-        });
-        crate::text::write_rgba_png(&std::path::Path::new(&dir).join("ko_stars_head.png"), w, h, &rgba).unwrap();
+        draw_ko_stars(&mut Ui { canvas: &mut canvas, tex: &mut tex, sys: &sys }, &scene, &cam, tick).unwrap();
+        crate::ui::paint::save_canvas_png(&canvas, &std::path::Path::new(&dir).join("ko_stars_head.png")).unwrap();
     }
     /// H01 drawbridge tower (`Lincoln - Patch01`, anim flags `[1, 0, 0]`, zone `ZP01TourPtLevis`
     /// → `ActivatePatch(5)`): inactive, the patch is the closed front wall and its first FACE list

@@ -8,20 +8,13 @@
 //! 0x529ab0 shows .red debrief (0x529e60) then stats (0x52a090 → 0x528e00,
 //! Level.res TEXT 0xf443b [73..=85]) on PIC 0x93.
 
+use super::assets::{BTTN_MENU, PIC_DIVIDER, PIC_PAUSE_SCROLL, RectI, WidgetState, format_text, menu_text_or};
+use super::paint::Ui;
 use crate::game::{OutcomeChoice, PanelButton};
 use crate::script::host::Outcome;
-use crate::text::{TextRenderer, TextSystem};
-use crate::ui::assets::{
-    BTTN_MENU, PIC_DIVIDER, PIC_PAUSE_SCROLL, RectI, UiTextures, WidgetState,
-    draw_centered_in_rect, menu_text,
-};
-use anyhow::{Result, anyhow};
-use sdl3::pixels::Color;
-use sdl3::render::{BlendMode, Canvas, FRect, RenderTarget};
-
-// ---------------------------------------------------------------------------
-// Exact score constants (`AddCampaignValue(2, delta)` at `0x450b60`) [bin]
-// ---------------------------------------------------------------------------
+use crate::text::TextSystem;
+use anyhow::Result;
+use sdl3::render::RenderTarget;
 
 /// Score awarded per hostile enemy soldier killed (`0x4a5a3d`: `0x32`) **[bin]**.
 pub const SCORE_ENEMY_KILLED: i32 = 50;
@@ -35,109 +28,33 @@ pub const SCORE_RELIC_BONUS: i32 = 1000;
 pub const SCORE_LEVEL_UP_BONUS: i32 = 100;
 
 /// Score awarded for collecting a money coffer of `amount` gold (`0x497a68..0x497a83`) **[bin]**.
-#[inline]
 pub const fn coffer_score(amount: i32) -> i32 {
-    (amount * 10) / 100
+    amount * 10 / 100
 }
 
-// ---------------------------------------------------------------------------
-// `Level.res TEXT 0xf443b` string indices (`0x54e090`, `0x52a300`, `0x55d370`) [bin]
-// ---------------------------------------------------------------------------
-
-pub const TXT_MISSION_WON: usize = 24;
-pub const TXT_MISSION_LOST: usize = 25;
-pub const TXT_MONEY_RAISED: usize = 73;
-pub const TXT_LIVES_SPARED: usize = 74;
-pub const TXT_NEW_MEN: usize = 75;
-pub const TXT_JOINED_BAND: usize = 76;
-pub const TXT_MERRY_MEN_LOST: usize = 77;
-pub const TXT_MISSION_SCORE: usize = 78;
-pub const TXT_TOTAL_SCORE: usize = 79;
-pub const TXT_MISSION_DURATION: usize = 80;
-pub const TXT_TOTAL_SPARED_PCT: usize = 81;
-pub const TXT_TOTAL_DURATION: usize = 83;
-pub const TXT_ALLIED_LOST: usize = 84;
-pub const TXT_MONEY_IN_LEVEL: usize = 85;
-pub const TXT_MERRY_MAN: usize = 98;
-pub const TXT_CONTINUE: usize = 9;
-
-/// `PC_PROFILES` (`0..=6`) display name index in `Level.res TEXT 0xf443b` **[data]**.
-pub fn pc_profile_display_name(sys: &TextSystem, profile: u32) -> String {
-    let idx = match profile {
-        0 => 144, // Robin Hood
-        1 => 145, // Robin Town
-        2 => 147, // Little John
-        3 => 148, // Friar Tuck
-        4 => 150, // Stuteley
-        5 => 146, // Will Scarlet
-        6 => 149, // Maid Marian
-        _ => TXT_MERRY_MAN,
-    };
-    let s = menu_text(sys, idx).trim();
-    if !s.is_empty() {
-        return s.to_string();
-    }
-    match profile {
-        0 => "Robin Hood",
-        1 => "Robin Town",
-        2 => "Little John",
-        3 => "Friar Tuck",
-        4 => "Stuteley",
-        5 => "Will Scarlet",
-        6 => "Maid Marian",
-        _ => "Merry Man",
-    }
-    .to_string()
+/// `PC_PROFILES` (`0..=6`) display name in `Level.res TEXT 0xf443b` **[data]**.
+pub fn pc_profile_display_name(sys: &TextSystem, profile: u32) -> &str {
+    const NAMES: [(usize, &str); 8] = [
+        (144, "Robin Hood"),
+        (145, "Robin Town"),
+        (147, "Little John"),
+        (148, "Friar Tuck"),
+        (150, "Stuteley"),
+        (146, "Will Scarlet"),
+        (149, "Maid Marian"),
+        (98, "Merry Man"),
+    ];
+    let (idx, name) = NAMES[(profile as usize).min(7)];
+    menu_text_or(sys, idx, name)
 }
 
-/// Format duration in seconds as `HH:MM` (`%02i:%02i`, `Game.exe` `0x5e2bf0`) **[bin]**.
+/// Duration as `HH:MM` (`%02i:%02i`, `Game.exe` `0x5e2bf0`) **[bin]**.
 pub fn format_duration_hhmm(secs: u32) -> String {
-    let hours = secs / 3600;
-    let mins = (secs % 3600) / 60;
-    format!("{hours:02}:{mins:02}")
-}
-
-fn format_printf_ints(template: &str, args: &[i64]) -> String {
-    let mut out = String::with_capacity(template.len() + 16);
-    let mut rest = template;
-    let mut arg_i = 0usize;
-    while let Some(pos) = rest.find('%') {
-        out.push_str(&rest[..pos]);
-        let after = &rest[pos + 1..];
-        if let Some(ch) = after.chars().next() {
-            if (ch == 'i' || ch == 'd') && arg_i < args.len() {
-                out.push_str(&args[arg_i].to_string());
-                arg_i += 1;
-                rest = &after[ch.len_utf8()..];
-                continue;
-            }
-            if ch == '%' {
-                out.push('%');
-                rest = &after[1..];
-                continue;
-            }
-        }
-        out.push('%');
-        rest = after;
-    }
-    out.push_str(rest);
-    out
-}
-
-fn format_printf_str(template: &str, value: &str) -> String {
-    if let Some(pos) = template.find("%s") {
-        let mut out = String::with_capacity(template.len() + value.len());
-        out.push_str(&template[..pos]);
-        out.push_str(value);
-        out.push_str(&template[pos + 2..]);
-        out
-    } else {
-        format!("{template} {value}")
-    }
+    format!("{:02}:{:02}", secs / 3600, secs % 3600 / 60)
 }
 
 /// End-of-mission statistics snapshot mirroring `RHMissionStat` (`0x54cf60..0x54e45b`) **[bin]**.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct MissionStats {
     pub outcome: Outcome,
     /// Gold collected during the mission (`RHMissionStat +0x04`).
@@ -171,479 +88,202 @@ pub struct MissionStats {
     pub campaign_total_duration_secs: Option<u32>,
 }
 
-impl Default for MissionStats {
-    fn default() -> Self {
-        Self {
-            outcome: Outcome::Victory,
-            money_raised: 0,
-            money_in_coffers: 0,
-            money_on_characters: 0,
-            lives_spared: 0,
-            total_enemies: 0,
-            enemies_killed: 0,
-            enemies_neutralized: 0,
-            new_men_recruited: 0,
-            merry_men_lost: 0,
-            allied_soldiers_lost: 0,
-            mission_score: 0,
-            duration_secs: 0,
-            joined_profiles: Vec::new(),
-            campaign_total_score: None,
-            campaign_spared_pct: None,
-            campaign_total_duration_secs: None,
-        }
-    }
-}
-
 impl MissionStats {
-    /// Total gold available in the level (`money_in_coffers + money_on_characters`).
-    pub fn total_money_in_level(&self) -> u32 {
-        self.money_in_coffers.saturating_add(self.money_on_characters)
-    }
-
-    /// Build the localized summary lines matching `RHMissionStat::BuildSummary` (`0x54e090`) **[bin]**,
-    /// followed by campaign running totals (`0x55d370`, `TEXT[79]/[81]/[83]`) when present.
+    /// The summary lines of `RHMissionStat::BuildSummary` (`0x54e090`) **[bin]**, then the campaign
+    /// totals (`0x55d370`).
     pub fn format_summary_lines(&self, sys: &TextSystem) -> Vec<String> {
+        let t = |idx, english, args: &[&dyn std::fmt::Display]| format_text(menu_text_or(sys, idx, english), args);
         let mut lines = Vec::new();
-        let tmpl = |idx: usize, fallback: &'static str| -> &str {
-            let s = menu_text(sys, idx);
-            if s.is_empty() { fallback } else { s }
-        };
-
-        // 1. Money raised (only if non-zero, `0x54e0a0`).
         if self.money_raised != 0 {
-            lines.push(format_printf_ints(
-                tmpl(TXT_MONEY_RAISED, "You have raised: £%i."),
-                &[i64::from(self.money_raised)],
-            ));
+            lines.push(t(73, "You have raised: £%i.", &[&self.money_raised]));
         }
-
-        // 2. Money in this level (only if coffers + characters > 0, `0x54e0d8`).
-        let total_money = self.total_money_in_level();
-        if total_money > 0 {
-            let formatted = format_printf_ints(
-                tmpl(
-                    TXT_MONEY_IN_LEVEL,
-                    "Money in this level: £%i\n(£%i in the coffers, £%i on characters).",
-                ),
-                &[
-                    i64::from(total_money),
-                    i64::from(self.money_in_coffers),
-                    i64::from(self.money_on_characters),
-                ],
-            );
-            for part in formatted.split('\n') {
-                lines.push(part.to_string());
-            }
+        let money = self.money_in_coffers.saturating_add(self.money_on_characters);
+        if money > 0 {
+            let text = "Money in this level: £%i\n(£%i in the coffers, £%i on characters).";
+            let text = t(85, text, &[&money, &self.money_in_coffers, &self.money_on_characters]);
+            lines.extend(text.split('\n').map(str::to_string));
         }
-
         if !lines.is_empty() {
             lines.push(String::new());
         }
-
-        // 3. Lives spared (`0x54e120`).
-        lines.push(format_printf_ints(
-            tmpl(TXT_LIVES_SPARED, "Lives spared: %i (%i)."),
-            &[i64::from(self.lives_spared), i64::from(self.total_enemies)],
-        ));
-
-        // 4. New men (`new_men_recruited + joined_profiles.len()`, `0x54e148`).
-        let new_men_total = self.new_men_recruited.saturating_add(self.joined_profiles.len() as u32);
-        lines.push(format_printf_ints(
-            tmpl(TXT_NEW_MEN, "New Men: %i."),
-            &[i64::from(new_men_total)],
-        ));
-
-        // 5. Named characters who joined the band (`0x54e172`).
-        let joined_suffix = tmpl(TXT_JOINED_BAND, "has joined the band!");
-        for &prof in &self.joined_profiles {
-            let name = pc_profile_display_name(sys, prof);
-            lines.push(format!("{name} {joined_suffix}"));
-        }
-
-        // 6. Merry Men lost in combat (`0x54e1ac`).
-        lines.push(format_printf_ints(
-            tmpl(TXT_MERRY_MEN_LOST, "Merry Men lost in combat: %i."),
-            &[i64::from(self.merry_men_lost)],
-        ));
-
-        // 7. Allied soldiers lost in combat (only if > 0, `0x54e1ce`).
+        lines.push(t(74, "Lives spared: %i (%i).", &[&self.lives_spared, &self.total_enemies]));
+        let new_men = self.new_men_recruited.saturating_add(self.joined_profiles.len() as u32);
+        lines.push(t(75, "New Men: %i.", &[&new_men]));
+        let joined = menu_text_or(sys, 76, "has joined the band!");
+        lines.extend(self.joined_profiles.iter().map(|&p| format!("{} {joined}", pc_profile_display_name(sys, p))));
+        lines.push(t(77, "Merry Men lost in combat: %i.", &[&self.merry_men_lost]));
         if self.allied_soldiers_lost > 0 {
-            lines.push(format_printf_ints(
-                tmpl(TXT_ALLIED_LOST, "Allied soldiers lost in combat: %i."),
-                &[i64::from(self.allied_soldiers_lost)],
-            ));
+            lines.push(t(84, "Allied soldiers lost in combat: %i.", &[&self.allied_soldiers_lost]));
         }
-
         lines.push(String::new());
-
-        // 8. Mission score (`0x54e1f9`).
-        lines.push(format_printf_ints(
-            tmpl(TXT_MISSION_SCORE, "Score for this mission: %i."),
-            &[i64::from(self.mission_score)],
-        ));
-
-        // 9. Mission duration (`0x54e21a` -> `HH:MM`).
-        let dur = format_duration_hhmm(self.duration_secs);
-        lines.push(format_printf_str(
-            tmpl(TXT_MISSION_DURATION, "Duration of the mission: %s."),
-            &dur,
-        ));
-
-        // 10. Campaign running totals (`0x55d370`: TEXT[79], TEXT[81], TEXT[83]).
-        if self.campaign_total_score.is_some()
-            || self.campaign_spared_pct.is_some()
-            || self.campaign_total_duration_secs.is_some()
-        {
+        lines.push(t(78, "Score for this mission: %i.", &[&self.mission_score]));
+        lines.push(t(80, "Duration of the mission: %s.", &[&format_duration_hhmm(self.duration_secs)]));
+        let totals = campaign_total_lines(sys, self.campaign_total_score, self.campaign_spared_pct, self.campaign_total_duration_secs);
+        if !totals.is_empty() {
             lines.push(String::new());
-            if let Some(total_score) = self.campaign_total_score {
-                lines.push(format_printf_ints(
-                    tmpl(TXT_TOTAL_SCORE, "Your total score is %i."),
-                    &[i64::from(total_score)],
-                ));
-            }
-            if let Some(pct) = self.campaign_spared_pct {
-                lines.push(format_printf_ints(
-                    tmpl(TXT_TOTAL_SPARED_PCT, "Total percentage of spared lives : %i."),
-                    &[i64::from(pct)],
-                ));
-            }
-            if let Some(total_secs) = self.campaign_total_duration_secs {
-                let tdur = format_duration_hhmm(total_secs);
-                lines.push(format_printf_str(
-                    tmpl(TXT_TOTAL_DURATION, "Total time spent on missions: %s."),
-                    &tdur,
-                ));
-            }
         }
-
+        lines.extend(totals);
         lines
     }
 }
 
-/// Outcome title string from `Level.res TEXT 0xf443b[24]` / `[25]` (`0x52a300`) **[bin]**.
-pub fn outcome_title(sys: &TextSystem, outcome: Outcome) -> String {
-    let (idx, fallback) = match outcome {
-        Outcome::Victory => (TXT_MISSION_WON, "Mission won"),
-        Outcome::Defeat => (TXT_MISSION_LOST, "Mission lost"),
-    };
-    let s = menu_text(sys, idx).trim();
-    if s.is_empty() {
-        fallback.to_string()
-    } else {
-        s.to_string()
+/// Running campaign totals (`0x55d370`, `0x5a1900`).
+pub fn campaign_total_lines(sys: &TextSystem, score: Option<i32>, spared_pct: Option<u32>, secs: Option<u32>) -> Vec<String> {
+    let score = score.map(|v| format_text(menu_text_or(sys, 79, "Your total score is %i."), &[&v]));
+    let spared = spared_pct.map(|v| format_text(menu_text_or(sys, 81, "Total percentage of spared lives : %i."), &[&v]));
+    let time = secs.map(|v| format_text(menu_text_or(sys, 83, "Total time spent on missions: %s."), &[&format_duration_hhmm(v)]));
+    [score, spared, time].into_iter().flatten().collect()
+}
+
+/// Spacing of a [`scroll_page`].
+pub struct PageLayout {
+    /// Under the title and under the divider.
+    pub gaps: (i32, i32),
+    /// Body margin left and right, and below.
+    pub margin: (i32, i32),
+    pub blank: i32,
+    pub line_gap: i32,
+    pub paragraph_gap: i32,
+    /// Button width: padding around the label, and minimum.
+    pub button: (i32, i32),
+}
+
+impl PageLayout {
+    /// For a list of `lines` short lines: closer together when there are more than `many`, so that
+    /// they fit on the scroll.
+    pub fn list(lines: usize, many: usize) -> Self {
+        let (blank, gap) = if lines > many { (5, 1) } else { (8, 2) };
+        Self { gaps: (2, 5), margin: (50, 82), blank, line_gap: gap, paragraph_gap: gap, button: (28, 112) }
     }
 }
 
-fn scroll_rect(sys: &TextSystem, view: (u32, u32)) -> RectI {
-    let (w, h) = sys
-        .pic(PIC_PAUSE_SCROLL)
-        .map_or((496, 463), |p| (p.width as i32, p.height as i32));
-    let x = (view.0 as i32 - w) / 2;
-    let y = (view.1 as i32 - h) / 2;
-    RectI::new(x, y, w, h)
-}
-
-#[allow(clippy::too_many_arguments)]
-fn draw_scroll_chrome<T: RenderTarget<Context = C>, C>(
-    canvas: &mut Canvas<T>,
-    tex: &mut UiTextures<'_, C>,
-    tr: &mut TextRenderer<'_, C>,
-    sys: &TextSystem,
-    panel: RectI,
-    title: &str,
-    subtitle: &str,
-) -> Result<i32> {
-    let view = canvas.output_size().map_err(|e| anyhow!("{e}"))?;
-    canvas.set_blend_mode(BlendMode::Blend);
-    canvas.set_draw_color(Color::RGBA(0, 0, 0, 145));
-    canvas
-        .fill_rect(FRect::new(0.0, 0.0, view.0 as f32, view.1 as f32))
-        .map_err(|e| anyhow!("{e}"))?;
-
-    let drawn = tex
-        .draw_pic(canvas, sys, PIC_PAUSE_SCROLL, panel.x, panel.y)?
-        .is_some();
-    if !drawn {
-        canvas.set_draw_color(Color::RGBA(196, 168, 112, 240));
-        canvas.fill_rect(panel.to_frect()).map_err(|e| anyhow!("{e}"))?;
-        canvas.set_draw_color(Color::RGB(70, 45, 20));
-        canvas.draw_rect(panel.to_frect()).map_err(|e| anyhow!("{e}"))?;
-    }
-
-    let title_font = sys
-        .font("MissionTitle")
-        .or_else(|| sys.font("MenuButtonEnabled"))
-        .or_else(|| sys.font("Debrief"))
-        .or_else(|| sys.font("PopupScroll"));
-    let sub_font = sys
-        .font("Debrief")
-        .or_else(|| sys.font("PopupScroll"))
-        .or_else(|| sys.font("ActiveShortBriefing"));
-
-    // Retail title rect starts near top of `PIC 0x93` (`0x528e00`) [bin].
-    let mut y = panel.y + 30;
-    if let Some(f) = title_font {
-        let tw = f.measure_line(title);
-        tr.draw_line(canvas, f, title, panel.x + (panel.w - tw) / 2, y)?;
-        y += f.height as i32 + 2;
-    }
-    if !subtitle.trim().is_empty()
-        && let Some(f) = sub_font
-    {
-        let sw = f.measure_line(subtitle);
-        tr.draw_line(canvas, f, subtitle, panel.x + (panel.w - sw) / 2, y)?;
-        y += f.height as i32 + 3;
-    }
-    if let Some(div) = sys.pic(PIC_DIVIDER) {
-        let dx = panel.x + (panel.w - div.width as i32) / 2;
-        tex.draw_pic(canvas, sys, PIC_DIVIDER, dx, y)?;
-        y += div.height as i32 + 5;
-    } else {
-        y += 4;
-    }
-    Ok(y)
-}
-
-#[allow(clippy::too_many_arguments)]
-fn draw_scroll_buttons<T: RenderTarget<Context = C>, C>(
-    canvas: &mut Canvas<T>,
-    tex: &mut UiTextures<'_, C>,
-    tr: &mut TextRenderer<'_, C>,
-    sys: &TextSystem,
-    panel: RectI,
-    items: &[(OutcomeChoice, String)],
+/// A page on the scroll `PIC 0x93` (title from `0x528e00`): title, subtitle, divider, body and a row
+/// of buttons, which it returns.
+pub fn scroll_page<T: RenderTarget, A: Copy>(
+    ui: &mut Ui<T>,
+    layout: &PageLayout,
+    (title, subtitle): (&str, &str),
+    body: &[String],
+    items: &[(A, &str)],
     mouse: (f32, f32),
-) -> Result<Vec<PanelButton<OutcomeChoice>>> {
-    if items.is_empty() {
-        return Ok(Vec::new());
-    }
-    let btn_font = sys
-        .font("MenuButtonEnabled")
-        .or_else(|| sys.font("Debrief"))
-        .or_else(|| sys.font("PopupScroll"));
-    let bh = 36i32;
-    let gap = 8i32;
-    let max_row_w = panel.w - 48; // 448px inside 496px scroll
+) -> Result<Vec<PanelButton<A>>> {
+    let (view_w, view_h) = ui.view();
+    let page = RectI::new(0, 0, view_w, view_h).centre(496, 463);
+    let (font, button_font) = (ui.sys.font("Debrief"), ui.sys.font("MenuButtonEnabled"));
+    let title_font = ui.sys.font("MissionTitle");
+    ui.dim(145)?;
+    ui.pic(PIC_PAUSE_SCROLL, page.x, page.y)?;
 
-    let mut widths: Vec<i32> = items
-        .iter()
-        .map(|(_, label)| {
-            let tw = btn_font.map_or(label.len() as i32 * 8, |f| f.measure_line(label));
-            (tw + 28).max(112)
-        })
-        .collect();
-    let total_gaps = gap * (items.len().saturating_sub(1) as i32);
-    let sum_w: i32 = widths.iter().sum();
-    if sum_w + total_gaps > max_row_w && sum_w > 0 {
-        let avail = (max_row_w - total_gaps).max(60);
-        for w in &mut widths {
-            *w = ((*w as i64 * avail as i64) / sum_w as i64).max(70) as i32;
-        }
+    let mut y = page.y + 30;
+    ui.centered_at(title_font, title, page, y)?;
+    y += title_font.height as i32 + layout.gaps.0;
+    if !subtitle.trim().is_empty() {
+        ui.centered_at(font, subtitle, page, y)?;
+        y += font.height as i32 + 3;
     }
-    let row_w: i32 = widths.iter().sum::<i32>() + total_gaps;
-    let mut x = panel.x + (panel.w - row_w) / 2;
-    let y = panel.y + panel.h - bh - 38; // y = panel.y + 389 on 463px scroll
+    if let Some(div) = ui.sys.pic(PIC_DIVIDER) {
+        ui.pic(PIC_DIVIDER, page.x + (page.w - div.width as i32) / 2, y)?;
+        y += div.height as i32 + layout.gaps.1;
+    }
 
-    let mut out = Vec::with_capacity(items.len());
-    for ((action, label), bw) in items.iter().zip(widths) {
-        let rect = RectI::new(x, y, bw, bh);
-        let hovered = rect.contains(mouse.0, mouse.1);
-        let state = if hovered {
-            WidgetState::Hover
-        } else {
-            WidgetState::Normal
-        };
-        if !tex.draw_bttn_in_rect(canvas, sys, BTTN_MENU, state, rect)? {
-            canvas.set_draw_color(if hovered {
-                Color::RGBA(120, 80, 30, 230)
-            } else {
-                Color::RGBA(80, 52, 22, 220)
-            });
-            canvas.fill_rect(rect.to_frect()).map_err(|e| anyhow!("{e}"))?;
-            canvas.set_draw_color(Color::RGB(230, 200, 120));
-            canvas.draw_rect(rect.to_frect()).map_err(|e| anyhow!("{e}"))?;
+    let bottom = page.y + page.h - layout.margin.1;
+    for line in body {
+        if y >= bottom {
+            break;
         }
-        if let Some(f) = btn_font {
-            let f_draw = if hovered {
-                sys.font("MenuButtonOver").unwrap_or(f)
-            } else {
-                f
-            };
-            draw_centered_in_rect(canvas, tr, f_draw, label, rect)?;
+        if line.trim().is_empty() {
+            y += layout.blank;
+            continue;
         }
-        out.push(PanelButton {
-            rect: rect.to_frect(),
-            action: *action,
-        });
-        x += bw + gap;
+        let r = RectI::new(page.x + layout.margin.0, y, page.w - 2 * layout.margin.0, bottom - y);
+        y += ui.wrapped(font, line, r, layout.line_gap)?.max(font.height as i32) + layout.paragraph_gap;
+    }
+
+    const GAP: i32 = 8;
+    let gaps = GAP * (items.len() as i32 - 1);
+    let room = page.w - 48;
+    let mut widths: Vec<i32> = items.iter().map(|(_, s)| (button_font.measure_line(s) + layout.button.0).max(layout.button.1)).collect();
+    let sum: i32 = widths.iter().sum();
+    if sum + gaps > room {
+        widths.iter_mut().for_each(|w| *w = (*w * (room - gaps) / sum).max(70));
+    }
+    let mut x = page.x + (page.w - widths.iter().sum::<i32>() - gaps) / 2;
+    let mut out = Vec::new();
+    for (&(action, label), w) in items.iter().zip(widths) {
+        let r = RectI::new(x, page.y + page.h - 74, w, 36);
+        ui.bttn_in(BTTN_MENU, WidgetState::of(r.contains(mouse.0, mouse.1), false), r)?;
+        ui.centered(button_font, label, r)?;
+        out.push(PanelButton { rect: r.into(), action });
+        x += w + GAP;
     }
     Ok(out)
 }
 
-/// Draw page 1 of the end-of-mission sequence: the `.red` debrief text on `PIC 0x93` (`0x529e60`),
-/// with a "Continue" button that advances to the statistics screen.
-#[allow(clippy::too_many_arguments)]
-pub fn draw_debrief_scroll<T: RenderTarget<Context = C>, C>(
-    canvas: &mut Canvas<T>,
-    tex: &mut UiTextures<'_, C>,
-    tr: &mut TextRenderer<'_, C>,
-    sys: &TextSystem,
+/// "Mission won" / "Mission lost" (`0x52a300`) **[bin]**.
+fn outcome_title(sys: &TextSystem, outcome: Outcome) -> &str {
+    match outcome {
+        Outcome::Victory => menu_text_or(sys, 24, "Mission won"),
+        Outcome::Defeat => menu_text_or(sys, 25, "Mission lost"),
+    }
+}
+
+/// Page 1 of the end of a mission: the `.red` debrief text (`0x529e60`) and "Continue".
+pub fn draw_debrief_scroll<T: RenderTarget>(
+    ui: &mut Ui<T>,
     outcome: Outcome,
     subtitle: &str,
     body: &str,
     mouse: (f32, f32),
 ) -> Result<Vec<PanelButton<OutcomeChoice>>> {
-    let view = canvas.output_size().map_err(|e| anyhow!("{e}"))?;
-    let panel = scroll_rect(sys, view);
-    let title = outcome_title(sys, outcome);
-    let mut y = draw_scroll_chrome(canvas, tex, tr, sys, panel, &title, subtitle)?;
-
-    let body_font = sys
-        .font("Debrief")
-        .or_else(|| sys.font("PopupScroll"))
-        .or_else(|| sys.font("ActiveShortBriefing"));
-    let body_x = panel.x + 38;
-    let body_w = (panel.w - 76).max(80) as u32;
-    let body_bottom = panel.y + panel.h - 78;
-
-    if let Some(f) = body_font {
-        for para in body.split('\n') {
-            if y >= body_bottom {
-                break;
-            }
-            if para.trim().is_empty() {
-                y += (f.height as i32 / 2).max(5);
-                continue;
-            }
-            let drawn_h = tr.draw_wrapped(
-                canvas,
-                f,
-                para,
-                (body_x, y, body_w, (body_bottom - y).max(0) as u32),
-                1,
-            )?;
-            y += drawn_h.max(f.height as i32) + 4;
-        }
-    }
-
-    let cont = menu_text(sys, TXT_CONTINUE).trim();
-    let label = if cont.is_empty() { "Continue" } else { cont };
-    draw_scroll_buttons(
-        canvas,
-        tex,
-        tr,
-        sys,
-        panel,
-        &[(OutcomeChoice::Continue, label.to_string())],
-        mouse,
-    )
+    let sys = ui.sys;
+    let blank = (sys.font("Debrief").height as i32 / 2).max(5);
+    let layout = PageLayout { margin: (38, 78), blank, line_gap: 1, paragraph_gap: 4, ..PageLayout::list(0, 0) };
+    let body: Vec<String> = body.split('\n').map(str::to_string).collect();
+    let items = [(OutcomeChoice::Continue, menu_text_or(sys, 9, "Continue"))];
+    scroll_page(ui, &layout, (outcome_title(sys, outcome), subtitle), &body, &items, mouse)
 }
 
-/// Draw page 2 of the end-of-mission sequence: the `RHMissionStat` statistics scroll on
-/// `PIC 0x93` (`0x52a090` → `0x528e00`), with the mission's post-outcome navigation buttons.
-#[allow(clippy::too_many_arguments)]
-pub fn draw_stats_screen<T: RenderTarget<Context = C>, C>(
-    canvas: &mut Canvas<T>,
-    tex: &mut UiTextures<'_, C>,
-    tr: &mut TextRenderer<'_, C>,
-    sys: &TextSystem,
+/// Page 2: the statistics (`0x52a090` → `0x528e00`) and the ways on.
+pub fn draw_stats_screen<T: RenderTarget>(
+    ui: &mut Ui<T>,
     stats: &MissionStats,
     subtitle: &str,
     choices: &[OutcomeChoice],
     mouse: (f32, f32),
 ) -> Result<Vec<PanelButton<OutcomeChoice>>> {
-    let view = canvas.output_size().map_err(|e| anyhow!("{e}"))?;
-    let panel = scroll_rect(sys, view);
-    let title = outcome_title(sys, stats.outcome);
-    let mut y = draw_scroll_chrome(canvas, tex, tr, sys, panel, &title, subtitle)?;
-
-    let body_font = sys
-        .font("Debrief")
-        .or_else(|| sys.font("PopupScroll"))
-        .or_else(|| sys.font("ActiveShortBriefing"));
-    let body_x = panel.x + 50;
-    let body_w = (panel.w - 100).max(80) as u32;
-    let body_bottom = panel.y + panel.h - 82;
-
-    if let Some(f) = body_font {
-        let lines = stats.format_summary_lines(sys);
-        // Adapt line spacing slightly when campaign totals + joined names add extra lines so
-        // everything fits cleanly inside the native 496×463 scroll (`y = 90..381`).
-        let blank_h = if lines.len() > 12 { 5 } else { 8 };
-        let line_gap = if lines.len() > 12 { 1 } else { 2 };
-        for line in &lines {
-            if y >= body_bottom {
-                break;
-            }
-            if line.is_empty() {
-                y += blank_h;
-                continue;
-            }
-            let drawn_h = tr.draw_wrapped(
-                canvas,
-                f,
-                line,
-                (body_x, y, body_w, (body_bottom - y).max(0) as u32),
-                line_gap,
-            )?;
-            y += drawn_h.max(f.height as i32) + line_gap;
-        }
-    }
-
-    let items: Vec<(OutcomeChoice, String)> = choices
-        .iter()
-        .map(|&c| {
-            let label = match c {
-                OutcomeChoice::Continue => {
-                    let s = menu_text(sys, TXT_CONTINUE).trim();
-                    if s.is_empty() { "Continue" } else { s }
-                }
-                OutcomeChoice::Next if stats.outcome == Outcome::Defeat => "Return to Sherwood",
-                OutcomeChoice::Next => "Next mission",
-                OutcomeChoice::Retry => "Retry",
-                OutcomeChoice::Menu => "Main menu",
-            };
-            (c, label.to_string())
+    let sys = ui.sys;
+    let lines = stats.format_summary_lines(sys);
+    let label = |&c: &OutcomeChoice| {
+        (c, match c {
+            OutcomeChoice::Continue => menu_text_or(sys, 9, "Continue"),
+            OutcomeChoice::Next if stats.outcome == Outcome::Defeat => "Return to Sherwood",
+            OutcomeChoice::Next => "Next mission",
+            OutcomeChoice::Retry => "Retry",
+            OutcomeChoice::Menu => "Main menu",
         })
-        .collect();
-
-    draw_scroll_buttons(canvas, tex, tr, sys, panel, &items, mouse)
+    };
+    let items: Vec<_> = choices.iter().map(label).collect();
+    scroll_page(ui, &PageLayout::list(lines.len(), 12), (outcome_title(sys, stats.outcome), subtitle), &lines, &items, mouse)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::gamedata::test_game_data;
-    use crate::text::write_rgba_png;
-    use sdl3::pixels::PixelFormat;
-    use sdl3::surface::Surface;
+    use crate::ui::paint::headless;
 
     #[test]
-    fn score_constants_and_duration_formatting_match_binary() {
-        assert_eq!(SCORE_ENEMY_KILLED, 50);
-        assert_eq!(SCORE_ENEMY_NEUTRALIZED, 70);
-        assert_eq!(SCORE_MISSION_WIN_BONUS, 1000);
-        assert_eq!(SCORE_RELIC_BONUS, 1000);
-        assert_eq!(SCORE_LEVEL_UP_BONUS, 100);
-        assert_eq!(coffer_score(100), 10);
-        assert_eq!(coffer_score(500), 50);
-        assert_eq!(coffer_score(2500), 250);
-        assert_eq!(coffer_score(5000), 500);
-
-        assert_eq!(format_duration_hhmm(0), "00:00");
-        assert_eq!(format_duration_hhmm(59), "00:00");
-        assert_eq!(format_duration_hhmm(60), "00:01");
-        assert_eq!(format_duration_hhmm(3665), "01:01");
-        assert_eq!(format_duration_hhmm(12 * 3600 + 34 * 60 + 56), "12:34");
+    fn coffer_score_and_duration_match_binary() {
+        for (gold, score) in [(100, 10), (500, 50), (2500, 250), (5000, 500)] {
+            assert_eq!(coffer_score(gold), score);
+        }
+        for (secs, text) in [(0, "00:00"), (59, "00:00"), (60, "00:01"), (3665, "01:01"), (45296, "12:34")] {
+            assert_eq!(format_duration_hhmm(secs), text);
+        }
     }
 
-    #[test]
-    fn summary_lines_use_retail_level_res_strings() {
-        let Some(gd) = test_game_data() else { return };
-        let sys = TextSystem::load(&gd).unwrap();
-        let stats = MissionStats {
-            outcome: Outcome::Victory,
+    fn sample() -> MissionStats {
+        MissionStats {
             money_raised: 750,
             money_in_coffers: 500,
             money_on_characters: 320,
@@ -652,100 +292,41 @@ mod tests {
             enemies_killed: 4,
             enemies_neutralized: 6,
             new_men_recruited: 2,
-            merry_men_lost: 0,
             allied_soldiers_lost: 1,
             mission_score: 1670,
             duration_secs: 425,
-            joined_profiles: vec![2], // Little John
+            joined_profiles: vec![2],
             campaign_total_score: Some(2670),
             campaign_spared_pct: Some(77),
             campaign_total_duration_secs: Some(900),
-        };
-
-        let lines = stats.format_summary_lines(&sys);
-        let joined = lines.join("\n");
-        assert!(joined.contains("750"), "money_raised missing:\n{joined}");
-        assert!(joined.contains("820"), "total money in level missing:\n{joined}");
-        assert!(joined.contains("500") && joined.contains("320"), "coffer/char split missing:\n{joined}");
-        assert!(joined.contains("14 (18)"), "lives spared missing:\n{joined}");
-        assert!(joined.contains("New Men: 3"), "new men (2 + 1 joined) missing:\n{joined}");
-        assert!(joined.contains("Little John"), "joined hero name missing:\n{joined}");
-        assert!(joined.contains("1670"), "mission score missing:\n{joined}");
-        assert!(joined.contains("00:07"), "duration HH:MM missing:\n{joined}");
-        assert!(joined.contains("2670"), "campaign total score missing:\n{joined}");
-        assert!(joined.contains("77"), "campaign spared pct missing:\n{joined}");
-        assert!(joined.contains("00:15"), "campaign total time missing:\n{joined}");
+            ..MissionStats::default()
+        }
     }
 
     #[test]
-    fn headless_stats_and_debrief_screens_render_to_png() {
+    fn summary_lines_use_retail_level_res_strings() {
         let Some(gd) = test_game_data() else { return };
         let sys = TextSystem::load(&gd).unwrap();
-        let surf = Surface::new(1024, 768, PixelFormat::ABGR8888).unwrap();
-        let mut canvas = Canvas::from_surface(surf).unwrap();
-        let tc = canvas.texture_creator();
-        let mut tex = UiTextures::new(&tc);
-        let mut tr = TextRenderer::new(&tc);
+        let text = sample().format_summary_lines(&sys).join("\n");
+        let wanted = ["750", "820", "500", "320", "14 (18)", "New Men: 3", "Little John", "1670", "00:07", "2670", "77", "00:15"];
+        for part in wanted {
+            assert!(text.contains(part), "{part} missing:\n{text}");
+        }
+    }
 
-        let stats = MissionStats {
-            outcome: Outcome::Victory,
-            money_raised: 600,
-            money_in_coffers: 500,
-            money_on_characters: 200,
-            lives_spared: 12,
-            total_enemies: 15,
-            enemies_killed: 3,
-            enemies_neutralized: 5,
-            new_men_recruited: 1,
-            merry_men_lost: 0,
-            allied_soldiers_lost: 0,
-            mission_score: 1550,
-            duration_secs: 615,
-            joined_profiles: vec![3], // Friar Tuck
-            campaign_total_score: Some(1550),
-            campaign_spared_pct: Some(80),
-            campaign_total_duration_secs: Some(615),
-        };
-
-        let debrief_btns = draw_debrief_scroll(
-            &mut canvas,
-            &mut tex,
-            &mut tr,
-            &sys,
-            Outcome::Victory,
-            "Lincoln",
-            "You have rescued Stuteley and escaped Lincoln.",
-            (512.0, 560.0),
-        )
-        .unwrap();
-        assert_eq!(debrief_btns.len(), 1);
-        assert_eq!(debrief_btns[0].action, OutcomeChoice::Continue);
-
-        let stats_btns = draw_stats_screen(
-            &mut canvas,
-            &mut tex,
-            &mut tr,
-            &sys,
-            &stats,
-            "Lincoln",
-            &[OutcomeChoice::Next, OutcomeChoice::Retry, OutcomeChoice::Menu],
-            (512.0, 560.0),
-        )
-        .unwrap();
-        assert_eq!(stats_btns.len(), 3);
-
-        let shot = canvas.read_pixels(None).unwrap();
-        let shot = shot.convert_format(PixelFormat::RGBA32).unwrap();
-        let (w, h, pitch) = (shot.width(), shot.height(), shot.pitch() as usize);
-        let rgba: Vec<u8> = shot.with_lock(|px| {
-            (0..h as usize)
-                .flat_map(|y| px[y * pitch..y * pitch + w as usize * 4].to_vec())
-                .collect()
+    #[test]
+    fn debrief_and_stats_screens_return_their_buttons() {
+        let Some(gd) = test_game_data() else { return };
+        let sys = TextSystem::load(&gd).unwrap();
+        let mouse = (512.0, 560.0);
+        let (_, rgba) = headless(&sys, (1024, 768), |ui| {
+            let buttons = draw_debrief_scroll(ui, Outcome::Victory, "Lincoln", "You have rescued Stuteley.", mouse)?;
+            assert!(matches!(buttons[..], [PanelButton { action: OutcomeChoice::Continue, .. }]));
+            let choices = [OutcomeChoice::Next, OutcomeChoice::Retry, OutcomeChoice::Menu];
+            let buttons = draw_stats_screen(ui, &sample(), "Lincoln", &choices, mouse)?;
+            assert_eq!(buttons.iter().map(|b| b.action).collect::<Vec<_>>(), choices);
+            Ok(())
         });
-        assert!(rgba.chunks_exact(4).any(|p| p[0] > 40 || p[1] > 40 || p[2] > 40));
-        let png = std::env::temp_dir().join("rh_test_stats.png");
-        write_rgba_png(&png, w, h, &rgba).unwrap();
-        assert!(std::fs::metadata(&png).unwrap().len() > 10_000);
-        let _ = std::fs::remove_file(&png);
+        assert!(rgba.chunks(4).any(|p| p[..3].iter().any(|&c| c > 40)));
     }
 }

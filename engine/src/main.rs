@@ -25,20 +25,22 @@ use rhviewer::save::{
 use rhviewer::scene::{Scene, TICK_SECONDS};
 use rhviewer::script::ScriptRuntime;
 use rhviewer::script::host::{Outcome, UiEvent};
-use rhviewer::text::{Popups, Popup, TextRenderer, TextSystem, mission_to_red_code};
+use rhviewer::text::{Popup, TextSystem, mission_to_red_code};
 use rhviewer::ui::assets::menu_text;
 use rhviewer::ui::campaign_map::{self, MapHit, TeamHit};
 use rhviewer::ui::console::{self, Console, ConsoleInput, ConsoleKey};
-use rhviewer::ui::dialogue::{self as dialogue_menu, DialogueButton};
+use rhviewer::ui::dialogue as dialogue_menu;
 use rhviewer::ui::leave_prompt;
-use rhviewer::ui::loading::{self, LoadingScreen, LoadingTexture};
-use rhviewer::ui::{Hud, Menu, MenuScreen, MenuSettings, SaveLoadMode, UiAction, UiTextures};
+use rhviewer::ui::loading::{self, LoadingScreen};
+use rhviewer::ui::assets::ui_point;
+use rhviewer::ui::paint::save_canvas_png;
+use rhviewer::ui::{Hud, Menu, MenuScreen, MenuSettings, SaveLoadMode, Ui, UiAction, UiTextures};
 
 use sdl3::event::Event;
 use sdl3::keyboard::{Keycode, Mod, Scancode};
 use sdl3::mouse::MouseButton;
 use sdl3::pixels::PixelFormat;
-use sdl3::render::{Canvas, RenderTarget, TextureCreator};
+use sdl3::render::{Canvas, FRect, RenderTarget, TextureCreator};
 use sdl3::surface::Surface;
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
@@ -331,7 +333,8 @@ struct Session<'tc, C> {
     /// Last drawn dialogue popup box and the pointer, for the Skip / End buttons (`ui::dialogue`).
     dialog_box: Option<rhviewer::ui::assets::RectI>,
     dialog_mouse: (f32, f32),
-    dialog_press: Option<DialogueButton>,
+    /// Button held down: 0 = skip line / yes, 1 = end / no.
+    dialog_press: Option<usize>,
     gameplay_audio: GameplayAudio,
     /// Script UI events (`Speech`, `Dialog`) waiting to be dispatched to `Audio`.
     pending_ui_events: Vec<UiEvent>,
@@ -743,7 +746,7 @@ impl<'tc, C> Session<'tc, C> {
                 .scene
                 .sprites
                 .get(h)
-                .map(|sp| rhviewer::ui::hero_portrait_spec(&sp.label).2)
+                .map(|sp| rhviewer::ui::hero_portrait(&sp.label).name)
                 .unwrap_or("");
             self.pending_lucky_notices.push_back(game::clover_saved_message(name));
             self.queue_clover_bark(h);
@@ -816,13 +819,10 @@ impl<'tc, C> Session<'tc, C> {
                 for line in 0..dlg.speakers.len() {
                     if let Some((speaker, text, portrait_id)) = sys.dialog_line(code, idx, line) {
                         self.dialog_popups.push_back(Popup {
-                            text_id: 0,
-                            line_index: None,
                             text_override: Some(text.to_string()),
                             speaker: Some(speaker.to_string()),
                             portrait_id: Some(portrait_id),
-                            portrait_frame: 0,
-                            remaining_ticks: u64::MAX,
+                            ..Popup::default()
                         });
                         self.dialog_wavs.push_back(resolve_dialog_wav(
                             sys,
@@ -836,15 +836,7 @@ impl<'tc, C> Session<'tc, C> {
                 }
             }
             if !pushed {
-                self.dialog_popups.push_back(Popup {
-                    text_id: id.max(0) as u32,
-                    line_index: None,
-                    text_override: None,
-                    speaker: None,
-                    portrait_id: None,
-                    portrait_frame: 0,
-                    remaining_ticks: u64::MAX,
-                });
+                self.dialog_popups.push_back(script_popup(id));
                 self.dialog_wavs.push_back(None);
                 self.dialog_groups.push_back(group);
             }
@@ -1437,15 +1429,12 @@ impl<'tc, C> Session<'tc, C> {
                 MouseMotion { x, y, .. } => self.dialog_mouse = (x, y),
                 MouseButtonDown { mouse_btn: MouseButton::Left, x, y, .. } => {
                     self.dialog_mouse = (x, y);
-                    self.dialog_press = self.dialog_box.and_then(|b| leave_prompt::hit(b, x, y)).map(|yes| {
-                        if yes { DialogueButton::SkipLine } else { DialogueButton::End }
-                    });
+                    self.dialog_press = self.dialog_box.and_then(|b| dialogue_menu::hit(b, x, y));
                 }
                 MouseButtonUp { mouse_btn: MouseButton::Left, x, y, .. } => {
-                    let pressed = self.dialog_press.take().map(|b| b == DialogueButton::SkipLine);
-                    let hit = self.dialog_box.and_then(|b| leave_prompt::hit(b, x, y));
-                    if let Some(yes) = hit.filter(|&h| pressed == Some(h)) {
-                        self.answer_victory_prompt(yes);
+                    let hit = self.dialog_box.and_then(|b| dialogue_menu::hit(b, x, y));
+                    if let (Some(button), true) = (hit, self.dialog_press.take() == hit) {
+                        self.answer_victory_prompt(button == 0);
                     }
                 }
                 _ => {}
@@ -1479,17 +1468,17 @@ impl<'tc, C> Session<'tc, C> {
                     // Dialogue menu (`RHMenuDialogue`): the Skip / End icon buttons; keys stand in
                     // for them (Escape ends the dialogue) **[eng]**.
                     let button = match *ev {
-                        KeyDown { keycode: Some(Keycode::Escape), .. } => Some(DialogueButton::End),
-                        KeyDown { .. } => Some(DialogueButton::SkipLine),
+                        KeyDown { keycode: Some(Keycode::Escape), .. } => Some(1),
+                        KeyDown { .. } => Some(0),
                         MouseButtonDown { x, y, .. } => match self.dialog_box {
                             Some(b) => dialogue_menu::hit(b, x, y),
-                            None => Some(DialogueButton::SkipLine),
+                            None => Some(0),
                         },
                         _ => None,
                     };
                     match button {
-                        Some(DialogueButton::SkipLine) => self.dialogue_skip_line(),
-                        Some(DialogueButton::End) => self.dialogue_end(),
+                        Some(0) => self.dialogue_skip_line(),
+                        Some(_) => self.dialogue_end(),
                         None => {}
                     }
                 }
@@ -2328,30 +2317,18 @@ impl<'tc, C> Session<'tc, C> {
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
-    fn draw<T: RenderTarget<Context = C>>(
-        &mut self,
-        canvas: &mut Canvas<T>,
-        tex: &mut UiTextures<'tc, C>,
-        tr: &mut TextRenderer<'tc, C>,
-        sys: &TextSystem,
-        dbg: &Debug,
-        hud: bool,
-        ui_tick: u64,
-    ) -> Result<()> {
+    fn draw<T: RenderTarget<Context = C>>(&mut self, ui: &mut Ui<'_, 'tc, T>, dbg: &Debug, hud: bool, ui_tick: u64) -> Result<()> {
         let tick = self.tick();
-        let view = canvas.output_size()?;
+        let view = ui.canvas.output_size()?;
         self.cam.clamp((self.scene.backdrop.width, self.scene.backdrop.height), view);
-        self.renderer.draw(canvas, &self.scene, &self.cam, tick, dbg.opts)?;
-        rhviewer::render::draw_ko_stars(canvas, &self.scene, &self.cam, tick, tex, sys)?;
+        self.renderer.draw(ui.canvas, &self.scene, &self.cam, tick, dbg.opts)?;
+        rhviewer::render::draw_ko_stars(ui, &self.scene, &self.cam, tick)?;
         if hud {
-            rhviewer::render::draw_informer_marks(canvas, &self.scene, &self.cam, tick)?;
-        }
-        if hud {
-            self.hud.draw_quick_markers(canvas, tex, sys, &self.scene, &self.quick_actions, &self.sel.heroes, &self.cam, ui_tick)?;
+            rhviewer::render::draw_informer_marks(ui.canvas, &self.scene, &self.cam, tick)?;
+            self.hud.draw_quick_markers(ui, &self.scene, &self.quick_actions, &self.sel.heroes, &self.cam, ui_tick)?;
         }
         if self.hud.show_walk_overlay {
-            rhviewer::render::draw_accessible_overlay(canvas, &self.scene, &self.cam, &self.sel.heroes)?;
+            rhviewer::render::draw_accessible_overlay(ui.canvas, &self.scene, &self.cam, &self.sel.heroes)?;
         }
         let line = self.sel.line_start.filter(|_| !self.shift_held && self.armed.is_none());
         let line_draw = if let (Some(a), Some((x0, y0, x1, y1))) = (line, self.sel.press)
@@ -2369,51 +2346,42 @@ impl<'tc, C> Session<'tc, C> {
             self.sel.line_preview = None;
             None
         };
-        draw_orders(canvas, &self.scene, &self.cam, &self.sel, dbg.opts.overlay, dbg.graph, &[], line_draw)?;
+        draw_orders(ui.canvas, &self.scene, &self.cam, &self.sel, dbg.opts.overlay, dbg.graph, &[], line_draw)?;
         if self.hud.show_enemy_fov || self.fov_held {
-            rhviewer::ai::overlay::draw_with_alpha(canvas, &self.scene, &self.scene.ai, &self.cam, self.alpha_fov)?;
+            rhviewer::ai::overlay::draw_with_alpha(ui.canvas, &self.scene, &self.scene.ai, &self.cam, self.alpha_fov)?;
         }
         if hud {
-            if self.cam.zoom < rhviewer::scene::PICK_EXACT_ZOOM
-                && !self.popup_open()
-                && !self.hud.hits_ui(self.hud.mouse_pos.0, self.hud.mouse_pos.1)
-            {
-                let (mx, my) = (self.hud.mouse_pos.0 * self.ui_scale, self.hud.mouse_pos.1 * self.ui_scale);
+            let (x, y) = self.hud.mouse_pos;
+            let (mx, my) = (x * self.ui_scale, y * self.ui_scale);
+            let at = self.to_map(mx, my);
+            let on_map = !self.popup_open() && !self.hud.hits_ui(x, y);
+            if self.cam.zoom < rhviewer::scene::PICK_EXACT_ZOOM && on_map {
                 self.scene.set_pick_zoom(self.cam.zoom);
-                let picked = game::pick_character(&self.scene, self.to_map(mx, my), tick);
-                draw_hover_ring(canvas, &self.scene, &self.cam, picked)?;
+                let picked = game::pick_character(&self.scene, at, tick);
+                draw_hover_ring(ui.canvas, &self.scene, &self.cam, picked)?;
             }
             // Sherwood: outline and name the workplace under the pointer [eng].
-            if let Some(rt) = self.script.as_ref().filter(|rt| rt.host.hq.in_hq)
-                && !self.popup_open()
-                && !self.hud.hits_ui(self.hud.mouse_pos.0, self.hud.mouse_pos.1)
-            {
-                let (mx, my) = (self.hud.mouse_pos.0 * self.ui_scale, self.hud.mouse_pos.1 * self.ui_scale);
-                let at = self.to_map(mx, my);
-                rhviewer::ui::workplaces::draw_workplace_hover(canvas, tr, sys, &self.cam, &self.scene, rt, at, (mx, my))?;
+            if let Some(rt) = self.script.as_ref().filter(|rt| rt.host.hq.in_hq && on_map) {
+                rhviewer::ui::workplaces::draw_workplace_hover(ui, &self.cam, &self.scene, rt, at, (mx, my))?;
             }
             // Armed bow over a character out of range: show the walk-up before the shot [eng].
             // Not while planning QuickActions (the hero starts from the end of earlier steps).
             if self.hud.cursor == rhviewer::ui::CursorKind::TargetWalk
                 && self.quick_actions.planning().is_none()
                 && !self.popup_open()
+                && let Some((h, v)) = game::shoot_walk_pair(&self.scene, &self.sel.heroes, self.armed, at, tick)
             {
-                let (mx, my) = (self.hud.mouse_pos.0 * self.ui_scale, self.hud.mouse_pos.1 * self.ui_scale);
-                let p = self.to_map(mx, my);
-                if let Some((h, v)) = game::shoot_walk_pair(&self.scene, &self.sel.heroes, self.armed, p, tick) {
-                    // Search again only when one of them moves, and every second for doors and bridges.
-                    let key = (h, v, self.scene.feet_of(h), self.scene.feet_of(v), tick / 25);
-                    if self.sel.walk_stop.is_none_or(|(k, _)| k != key) {
-                        self.sel.walk_stop = Some((key, self.scene.shoot_walk_stop(h, v)));
-                    }
-                    if let Some((_, Some(stop))) = self.sel.walk_stop {
-                        draw_shoot_walk_preview(canvas, &self.scene, &self.cam, (h, v, stop))?;
-                    }
+                // Search again only when one of them moves, and every second for doors and bridges.
+                let key = (h, v, self.scene.feet_of(h), self.scene.feet_of(v), tick / 25);
+                if self.sel.walk_stop.is_none_or(|(k, _)| k != key) {
+                    self.sel.walk_stop = Some((key, self.scene.shoot_walk_stop(h, v)));
+                }
+                if let Some((_, Some(stop))) = self.sel.walk_stop {
+                    draw_shoot_walk_preview(ui.canvas, &self.scene, &self.cam, (h, v, stop))?;
                 }
             }
-            draw_offscreen_hero_arrows(canvas, &self.scene, &self.cam, &self.sel.heroes, view, HUD_TRAY_H * self.ui_scale)?;
-            let scale = self.ui_scale;
-            tex.with_ui_scale(canvas, scale, |c, tex| self.draw_ui(c, tex, tr, sys, ui_tick))?;
+            draw_offscreen_hero_arrows(ui.canvas, &self.scene, &self.cam, &self.sel.heroes, view, HUD_TRAY_H * self.ui_scale)?;
+            ui.scaled(self.ui_scale, |ui| self.draw_ui(ui, ui_tick))?;
         }
         // #262 ScreenEffect: fade to black and back over `n` frames (Game.exe 0x57bff0).
         if let Some((t0, n)) = self.script.as_ref().and_then(|rt| rt.host.screen_effect)
@@ -2422,55 +2390,35 @@ impl<'tc, C> Session<'tc, C> {
             let k = tick.saturating_sub(t0) as f32 / n as f32;
             if k < 1.0 {
                 let a = (1.0 - (2.0 * k - 1.0).abs()) * 255.0;
-                canvas.set_blend_mode(sdl3::render::BlendMode::Blend);
-                canvas.set_draw_color(sdl3::pixels::Color::RGBA(0, 0, 0, a as u8));
-                canvas.fill_rect(None)?;
+                ui.dim(a as u8)?;
             }
         }
         Ok(())
     }
 
-    fn draw_ui<T: RenderTarget<Context = C>>(
-        &mut self,
-        canvas: &mut Canvas<T>,
-        tex: &mut UiTextures<'tc, C>,
-        tr: &mut TextRenderer<'tc, C>,
-        sys: &TextSystem,
-        ui_tick: u64,
-    ) -> Result<()> {
-        let view = canvas.output_size()?;
+    fn draw_ui<T: RenderTarget<Context = C>>(&mut self, ui: &mut Ui<'_, 'tc, T>, ui_tick: u64) -> Result<()> {
         // Script popups belong to the running mission (not under the briefing / result screens).
-        {
-            if self.victory_prompt_open() {
-                let mut p = Popups::new();
-                p.push_custom(leave_prompt::question(sys), None, None, u64::MAX);
-                let boxes = tr.draw_popups_reserving(canvas, sys, &p, dialogue_menu::BUTTON_ROW_RESERVE)?;
-                self.dialog_box = boxes.first().map(|&(x, y, w, h)| rhviewer::ui::assets::RectI::new(x, y, w as i32, h as i32));
-                if let Some(b) = self.dialog_box {
-                    let (mx, my) = self.dialog_mouse;
-                    let hover = leave_prompt::hit(b, mx, my);
-                    let pressed = hover.is_some() && self.dialog_press.map(|d| d == DialogueButton::SkipLine) == hover;
-                    leave_prompt::draw(canvas, tex, tr, sys, b, hover, pressed)?;
-                }
-            } else if let Some(id) = self.script.as_ref().and_then(|rt| rt.popup()) {
-                script_popups(id).draw(canvas, tr, sys)?;
-            } else if let Some(popup) = self.dialog_popups.front() {
-                let mut shown = popup_to_popups(popup);
-                shown.set_portrait_frame(self.dialog_mouth.0.frame);
-                let boxes = tr.draw_popups_reserving(canvas, sys, &shown, dialogue_menu::BUTTON_ROW_RESERVE)?;
-                self.dialog_box = boxes.first().map(|&(x, y, w, h)| rhviewer::ui::assets::RectI::new(x, y, w as i32, h as i32));
-                if let Some(b) = self.dialog_box {
-                    let (mx, my) = self.dialog_mouse;
-                    let hover = dialogue_menu::hit(b, mx, my);
-                    let pressed = hover.is_some() && self.dialog_press == hover;
-                    dialogue_menu::draw(canvas, tex, tr, sys, b, hover, pressed)?;
-                }
+        let boxed = if self.victory_prompt_open() {
+            let text_override = Some(leave_prompt::question(ui.sys));
+            Some((Popup { text_override, ..Popup::default() }, &leave_prompt::LABELS))
+        } else if let Some(id) = self.script.as_ref().and_then(|rt| rt.popup()) {
+            ui.popup(&script_popup(id), 0)?;
+            None
+        } else {
+            let portrait_frame = self.dialog_mouth.0.frame;
+            self.dialog_popups.front().map(|p| (Popup { portrait_frame, ..p.clone() }, &dialogue_menu::LABELS))
+        };
+        if let Some((popup, labels)) = boxed {
+            self.dialog_box = ui.popup(&popup, dialogue_menu::BUTTON_ROW_RESERVE)?;
+            if let Some(b) = self.dialog_box {
+                let hover = dialogue_menu::hit(b, self.dialog_mouse.0, self.dialog_mouse.1);
+                dialogue_menu::draw(ui, b, labels, hover, self.dialog_press == hover)?;
             }
         }
-        self.hud.set_view_size(view.0, view.1);
-        self.hud.draw(canvas, tex, tr, sys, &self.cam, ui_tick)?;
-        self.console.draw(canvas)?;
-        Ok(())
+        let (w, h) = ui.canvas.output_size()?;
+        self.hud.set_view_size(w, h);
+        self.hud.draw(ui, &self.cam, ui_tick)?;
+        self.console.draw(ui)
     }
 }
 
@@ -2596,7 +2544,6 @@ fn run_game(args: &Args, gd: &Gd, bank: &SpriteBank) -> Result<()> {
     let creator = canvas.texture_creator();
     let mut sys = TextSystem::load(gd).context("text system (fonts, DEFAULT.RES, Level.res)")?;
     let mut tex = UiTextures::new(&creator);
-    let mut tr = TextRenderer::new(&creator);
     let mut profile_store = ProfileStore::load_or_init();
     let mut menu = Menu::new(gd, &sys)?;
     menu.set_settings(load_settings());
@@ -2618,10 +2565,9 @@ fn run_game(args: &Args, gd: &Gd, bank: &SpriteBank) -> Result<()> {
     }
     let mut cinematic: Option<rhviewer::video::Cinematic> = None;
     let mut video_cache = rhviewer::video::VideoTexture::new(&creator);
-    let mut loading_screen = LoadingScreen::load(gd)
+    let loading_screen = LoadingScreen::load(gd)
         .map_err(|e| eprintln!("warning: loading screen disabled: {e:#}"))
         .ok();
-    let mut loading_tex = LoadingTexture::new();
     let mut dbg = Debug {
         keys: args.debug,
         opts: DrawOptions {
@@ -2899,19 +2845,10 @@ fn run_game(args: &Args, gd: &Gd, bank: &SpriteBank) -> Result<()> {
                         view,
                         &menu.settings,
                         Some(&flow),
-                        |s, progress, step_id| {
-                            draw_loading_progress(
-                                &mut canvas,
-                                &creator,
-                                loading_screen.as_mut(),
-                                &mut loading_tex,
-                                &mut tr,
-                                s,
-                                progress,
-                                step_id,
-                                mission_title.as_deref(),
-                            );
-                        },
+                        |sys, progress, step| {
+                                let ui = &mut Ui { canvas: &mut canvas, tex: &mut tex, sys };
+                                draw_loading_progress(ui, loading_screen.as_ref(), progress, step, mission_title.as_deref());
+                            },
                     ) {
                         Ok(s) => {
                             if let Some(a) = audio.as_mut() {
@@ -2965,18 +2902,9 @@ fn run_game(args: &Args, gd: &Gd, bank: &SpriteBank) -> Result<()> {
                             view,
                             &menu.settings,
                             flow.campaign.as_ref(),
-                            |s, progress, step_id| {
-                                draw_loading_progress(
-                                    &mut canvas,
-                                    &creator,
-                                    loading_screen.as_mut(),
-                                    &mut loading_tex,
-                                    &mut tr,
-                                    s,
-                                    progress,
-                                    step_id,
-                                    mission_title.as_deref(),
-                                );
+                            |sys, progress, step| {
+                                let ui = &mut Ui { canvas: &mut canvas, tex: &mut tex, sys };
+                                draw_loading_progress(ui, loading_screen.as_ref(), progress, step, mission_title.as_deref());
                             },
                         )
                         .map(|(s, st)| (decoded.header, decoded.campaign, s, st))
@@ -3230,57 +3158,58 @@ fn run_game(args: &Args, gd: &Gd, bank: &SpriteBank) -> Result<()> {
         }
         canvas.set_draw_color(sdl3::pixels::Color::RGB(0, 0, 0));
         canvas.clear();
-        let mouse_ui = rhviewer::ui::assets::ui_point(mouse, ui_s);
+        let mouse_ui = ui_point(mouse, ui_s);
+        let mut ui = Ui { canvas: &mut canvas, tex: &mut tex, sys: &sys };
         match (flow.state, session.as_mut()) {
             (State::Cinematic, _) => {
                 if let Some(c) = cinematic.as_ref() {
-                    c.draw_cached(&mut canvas, &mut video_cache)?;
+                    c.draw_cached(ui.canvas, &mut video_cache)?;
                 }
             }
             (State::Menu, _) | (_, None) => {
                 menu.mouse_pos = mouse_ui;
-                tex.with_ui_scale(&mut canvas, ui_s, |c, tex| menu.draw(c, tex, &mut tr, &sys, ui_tick))?;
+                ui.scaled(ui_s, |ui| menu.draw(ui, ui_tick))?;
             }
             (State::Briefing, Some(s)) => {
-                s.draw(&mut canvas, &mut tex, &mut tr, &sys, &dbg, false, ui_tick)?;
-                briefing_buttons = tex.with_ui_scale(&mut canvas, ui_s, |c, tex| {
-                    let b = game::draw_briefing(c, tex, &mut tr, &sys, &s.scene.mission_name, mouse_ui)?;
-                    draw_cursor(c, tex, &sys, mouse_ui, ui_tick)?;
+                s.draw(&mut ui, &dbg, false, ui_tick)?;
+                briefing_buttons = ui.scaled(ui_s, |ui| {
+                    let b = game::draw_briefing(ui, &s.scene.mission_name, mouse_ui)?;
+                    draw_cursor(ui, mouse_ui, ui_tick)?;
                     Ok(b)
                 })?;
             }
-            (State::Playing, Some(s)) => s.draw(&mut canvas, &mut tex, &mut tr, &sys, &dbg, true, ui_tick)?,
+            (State::Playing, Some(s)) => s.draw(&mut ui, &dbg, true, ui_tick)?,
             (State::CampaignMap | State::TeamSelect, Some(s)) => {
-                s.draw(&mut canvas, &mut tex, &mut tr, &sys, &dbg, false, ui_tick)?;
-                tex.with_ui_scale(&mut canvas, ui_s, |c, tex| {
+                s.draw(&mut ui, &dbg, false, ui_tick)?;
+                ui.scaled(ui_s, |ui| {
                     if let Some(camp) = flow.campaign.as_ref() {
                         if flow.state == State::CampaignMap {
-                            map_hits = campaign_map::draw_campaign_map(c, tex, &mut tr, &sys, camp, flow.map_pick, flow.in_hq(), flow.report_button(), mouse_ui, ui_tick)?;
+                            map_hits = campaign_map::draw_campaign_map(ui, camp, flow.map_pick, flow.in_hq(), flow.report_button(), mouse_ui, ui_tick)?;
                         } else {
-                            team_hits = campaign_map::draw_team_select(c, tex, &mut tr, &sys, camp, flow.notice.as_deref(), mouse_ui, flow.team_scroll)?;
+                            team_hits = campaign_map::draw_team_select(ui, camp, flow.notice.as_deref(), mouse_ui, flow.team_scroll)?;
                         }
                     }
-                    draw_cursor(c, tex, &sys, mouse_ui, ui_tick)
+                    draw_cursor(ui, mouse_ui, ui_tick)
                 })?;
             }
             (State::ProductionReport, Some(s)) => {
-                s.draw(&mut canvas, &mut tex, &mut tr, &sys, &dbg, false, ui_tick)?;
-                report_buttons = tex.with_ui_scale(&mut canvas, ui_s, |c, tex| {
-                    let b = game::draw_production_report(c, tex, &mut tr, &sys, &flow, mouse_ui)?;
-                    draw_cursor(c, tex, &sys, mouse_ui, ui_tick)?;
+                s.draw(&mut ui, &dbg, false, ui_tick)?;
+                report_buttons = ui.scaled(ui_s, |ui| {
+                    let b = game::draw_production_report(ui, &flow, mouse_ui)?;
+                    draw_cursor(ui, mouse_ui, ui_tick)?;
                     Ok(b)
                 })?;
             }
             (State::Paused, Some(s)) => {
-                s.draw(&mut canvas, &mut tex, &mut tr, &sys, &dbg, false, ui_tick)?;
+                s.draw(&mut ui, &dbg, false, ui_tick)?;
                 menu.mouse_pos = mouse_ui;
-                tex.with_ui_scale(&mut canvas, ui_s, |c, tex| menu.draw(c, tex, &mut tr, &sys, ui_tick))?;
+                ui.scaled(ui_s, |ui| menu.draw(ui, ui_tick))?;
             }
             (State::Outcome(o), Some(s)) => {
-                s.draw(&mut canvas, &mut tex, &mut tr, &sys, &dbg, false, ui_tick)?;
-                outcome_buttons = tex.with_ui_scale(&mut canvas, ui_s, |c, tex| {
-                    let b = game::draw_outcome(c, tex, &mut tr, &sys, &flow, o, mouse_ui)?;
-                    draw_cursor(c, tex, &sys, mouse_ui, ui_tick)?;
+                s.draw(&mut ui, &dbg, false, ui_tick)?;
+                outcome_buttons = ui.scaled(ui_s, |ui| {
+                    let b = game::draw_outcome(ui, &flow, o, mouse_ui)?;
+                    draw_cursor(ui, mouse_ui, ui_tick)?;
                     Ok(b)
                 })?;
             }
@@ -3292,7 +3221,7 @@ fn run_game(args: &Args, gd: &Gd, bank: &SpriteBank) -> Result<()> {
             if at.elapsed().as_secs_f32() >= ttl {
                 toast = None;
             } else {
-                tex.with_ui_scale(&mut canvas, ui_s, |c, _| draw_toast(c, &mut tr, &sys, msg, ui_view))?;
+                ui.scaled(ui_s, |ui| draw_toast(ui, msg))?;
             }
         }
         canvas.present();
@@ -3311,24 +3240,9 @@ fn run_game(args: &Args, gd: &Gd, bank: &SpriteBank) -> Result<()> {
     Ok(())
 }
 
-#[allow(clippy::too_many_arguments)]
-fn draw_loading_progress<'tc, T: RenderTarget<Context = C>, C>(
-    canvas: &mut Canvas<T>,
-    creator: &'tc TextureCreator<C>,
-    loading_screen: Option<&mut LoadingScreen>,
-    loading_tex: &mut LoadingTexture<'tc>,
-    tr: &mut TextRenderer<'_, C>,
-    sys: &TextSystem,
-    progress: f32,
-    step_id: usize,
-    mission_title: Option<&str>,
-) {
-    if let Some(ls) = loading_screen
-        && ls
-            .draw(canvas, creator, loading_tex, tr, sys, progress, step_id, mission_title)
-            .is_ok()
-    {
-        canvas.present();
+fn draw_loading_progress<T: RenderTarget>(ui: &mut Ui<T>, screen: Option<&LoadingScreen>, progress: f32, step: usize, title: Option<&str>) {
+    if screen.is_some_and(|ls| ls.draw(ui, progress, step, title).is_ok()) {
+        ui.canvas.present();
     }
 }
 
@@ -3369,20 +3283,18 @@ fn arm_bow_out_of_range<C>(s: &mut Session<'_, C>, size: (u32, u32)) -> Result<(
     bail!("no character out of bow range to aim at")
 }
 
-fn draw_cursor<T: RenderTarget<Context = C>, C>(canvas: &mut Canvas<T>, tex: &mut UiTextures<'_, C>, sys: &TextSystem, at: (f32, f32), tick: u64) -> Result<()> {
-    tex.draw_cursor(canvas, sys, rhviewer::ui::CursorKind::Default.cur_id(), at.0 as i32, at.1 as i32, tick)?;
-    Ok(())
+fn draw_cursor<T: RenderTarget>(ui: &mut Ui<T>, at: (f32, f32), tick: u64) -> Result<()> {
+    ui.cursor(rhviewer::ui::CursorKind::Default.cur_id(), at.0 as i32, at.1 as i32, tick)
 }
 
-fn ui_screenshot(args: &Args, gd: &Gd, bank: &SpriteBank, ui: &str, out: &Path) -> Result<()> {
+fn ui_screenshot(args: &Args, gd: &Gd, bank: &SpriteBank, name: &str, out: &Path) -> Result<()> {
     let mut canvas = Canvas::from_surface(Surface::new(args.size.0, args.size.1, PixelFormat::RGBA32)?)?;
     let creator = canvas.texture_creator();
     let mut sys = TextSystem::load(gd)?;
     let mut tex = UiTextures::new(&creator);
-    let mut tr = TextRenderer::new(&creator);
     let mouse = args.mouse.unwrap_or((args.size.0 as f32 * 0.5, args.size.1 as f32 * 0.5));
     let dbg = Debug { opts: DrawOptions { overlay: args.overlay, labels: false, ..Default::default() }, graph: args.graph, ..Default::default() };
-    let menu_screen = match ui {
+    let menu_screen = match name {
         "menu" => Some(MenuScreen::Main),
         "select" => Some(MenuScreen::MissionSelect),
         "options" => Some(MenuScreen::Options),
@@ -3390,6 +3302,7 @@ fn ui_screenshot(args: &Args, gd: &Gd, bank: &SpriteBank, ui: &str, out: &Path) 
         "profiles" => Some(MenuScreen::Profiles),
         "movies" => Some(MenuScreen::Movies),
         "credits" => Some(MenuScreen::Credits),
+        "cheats" => Some(MenuScreen::Cheats),
         "shortcuts" => Some(MenuScreen::Shortcuts),
         _ => None,
     };
@@ -3400,41 +3313,36 @@ fn ui_screenshot(args: &Args, gd: &Gd, bank: &SpriteBank, ui: &str, out: &Path) 
     if menu_screen == Some(MenuScreen::Credits) {
         menu.credits_scroll = 420.0;
     }
+    macro_rules! screen {
+        () => {
+            Ui { canvas: &mut canvas, tex: &mut tex, sys: &sys }
+        };
+    }
     let ui_s = menu.settings.ui_scale.factor(args.size);
-    let mouse_ui = rhviewer::ui::assets::ui_point(mouse, ui_s);
+    let mouse_ui = ui_point(mouse, ui_s);
     menu.set_view_size((args.size.0 as f32 / ui_s).round() as u32, (args.size.1 as f32 / ui_s).round() as u32);
     menu.mouse_pos = mouse_ui;
     if menu_screen.is_some() {
-        tex.with_ui_scale(&mut canvas, ui_s, |c, tex| menu.draw(c, tex, &mut tr, &sys, 0))?;
-        return save_png(&mut canvas, out);
+        screen!().scaled(ui_s, |ui| menu.draw(ui, 0))?;
+        return save_png(&canvas, out);
     }
-    if ui == "loading" {
-        let mut ls = LoadingScreen::load(gd)?;
-        let mut cache = LoadingTexture::new();
+    if name == "loading" {
+        let ls = LoadingScreen::load(gd)?;
         let title = args
             .mission
             .as_deref()
             .and_then(|m| game::briefing_text(&sys, m).map(|(t, _, _)| t))
             .filter(|t| !t.is_empty());
-        ls.draw(
-            &mut canvas,
-            &creator,
-            &mut cache,
-            &mut tr,
-            &sys,
-            0.6,
-            loading::STEP_SCRIPTS,
-            title.as_deref().or(Some("Lincoln")),
-        )?;
-        return save_png(&mut canvas, out);
+        ls.draw(&mut screen!(), 0.6, loading::STEP_SCRIPTS, title.as_deref().or(Some("Lincoln")))?;
+        return save_png(&canvas, out);
     }
-    if ui == "camp" {
-        return camp_screenshot(args, gd, bank, out, (&mut canvas, &creator, &mut sys, &mut tex, &mut tr), &menu.settings);
+    if name == "camp" {
+        return camp_screenshot(args, gd, bank, out, (&mut canvas, &creator, &mut sys, &mut tex), &menu.settings);
     }
-    if matches!(ui, "map" | "team" | "team-big") {
-        return campaign_screenshot(args, gd, bank, ui, out, (&mut canvas, &creator, &mut sys, &mut tex, &mut tr), mouse, &menu.settings);
+    if matches!(name, "map" | "team" | "team-big") {
+        return campaign_screenshot(args, gd, bank, name, out, (&mut canvas, &creator, &mut sys, &mut tex), mouse, &menu.settings);
     }
-    let Some(mission) = args.mission.as_deref() else { bail!("--ui {ui} needs a MISSION") };
+    let Some(mission) = args.mission.as_deref() else { bail!("--ui {name} needs a MISSION") };
     let mut s = Session::load(args, gd, bank, &creator, &mut sys, mission, args.size, &menu.settings, None)?;
     if let Some(rt) = s.script.as_mut() {
         rt.popup_auto_close = Some(50);
@@ -3446,10 +3354,10 @@ fn ui_screenshot(args: &Args, gd: &Gd, bank: &SpriteBank, ui: &str, out: &Path) 
     }
     s.advance(args.time, args.size);
     s.hud.ui_scale = s.ui_scale;
-    let mouse = if ui == "hud-bow" { arm_bow_out_of_range(&mut s, args.size)? } else { mouse };
-    s.hud.mouse_pos = rhviewer::ui::assets::ui_point(mouse, s.ui_scale);
+    let mouse = if name == "hud-bow" { arm_bow_out_of_range(&mut s, args.size)? } else { mouse };
+    s.hud.mouse_pos = ui_point(mouse, s.ui_scale);
     s.sync_hud(&sys);
-    if ui == "hud-band" {
+    if name == "hud-band" {
         // A Sherwood-sized band (18 portraits, the mission's heroes repeated) with the last one
         // selected: the portrait carousel scrolls to it.
         let base = s.hud.heroes.clone();
@@ -3471,41 +3379,42 @@ fn ui_screenshot(args: &Args, gd: &Gd, bank: &SpriteBank, ui: &str, out: &Path) 
     let mut flow = GameFlow::new(load_campaign(gd, Some(1)));
     let in_campaign = flow.campaign.as_ref().is_some_and(|c| c.next().is_some_and(|n| n.file.eq_ignore_ascii_case(mission)));
     flow.start_mission(mission, in_campaign);
-    match ui {
+    let mut ui = screen!();
+    match name {
         "briefing" => {
-            s.draw(&mut canvas, &mut tex, &mut tr, &sys, &dbg, false, 0)?;
-            game::draw_briefing(&mut canvas, &mut tex, &mut tr, &sys, mission, mouse)?;
-            draw_cursor(&mut canvas, &mut tex, &sys, mouse, 0)?;
+            s.draw(&mut ui, &dbg, false, 0)?;
+            game::draw_briefing(&mut ui, mission, mouse)?;
+            draw_cursor(&mut ui, mouse, 0)?;
         }
-        "hud" | "hud-bow" | "hud-band" => s.draw(&mut canvas, &mut tex, &mut tr, &sys, &dbg, true, 0)?,
+        "hud" | "hud-bow" | "hud-band" => s.draw(&mut ui, &dbg, true, 0)?,
         "pause" => {
-            s.draw(&mut canvas, &mut tex, &mut tr, &sys, &dbg, false, 0)?;
-            tex.with_ui_scale(&mut canvas, ui_s, |c, tex| menu.draw(c, tex, &mut tr, &sys, 0))?;
+            s.draw(&mut ui, &dbg, false, 0)?;
+            ui.scaled(ui_s, |ui| menu.draw(ui, 0))?;
         }
         "victory" | "defeat" | "stats" | "stats-defeat" => {
-            let o = if matches!(ui, "victory" | "stats") {
+            let o = if matches!(name, "victory" | "stats") {
                 Outcome::Victory
             } else {
                 Outcome::Defeat
             };
             flow.briefing_closed();
             flow.finish_mission(&mut s.scene, s.script.as_mut(), o);
-            if matches!(ui, "stats" | "stats-defeat") {
+            if matches!(name, "stats" | "stats-defeat") {
                 flow.advance_outcome_page();
             }
-            s.draw(&mut canvas, &mut tex, &mut tr, &sys, &dbg, false, 0)?;
-            game::draw_outcome(&mut canvas, &mut tex, &mut tr, &sys, &flow, o, mouse)?;
-            draw_cursor(&mut canvas, &mut tex, &sys, mouse, 0)?;
+            s.draw(&mut ui, &dbg, false, 0)?;
+            game::draw_outcome(&mut ui, &flow, o, mouse)?;
+            draw_cursor(&mut ui, mouse, 0)?;
         }
         "production-report" => {
             flow.open_production_report(State::CampaignMap);
-            s.draw(&mut canvas, &mut tex, &mut tr, &sys, &dbg, false, 0)?;
-            game::draw_production_report(&mut canvas, &mut tex, &mut tr, &sys, &flow, mouse)?;
-            draw_cursor(&mut canvas, &mut tex, &sys, mouse, 0)?;
+            s.draw(&mut ui, &dbg, false, 0)?;
+            game::draw_production_report(&mut ui, &flow, mouse)?;
+            draw_cursor(&mut ui, mouse, 0)?;
         }
         other => bail!("unknown --ui screen {other:?}"),
     }
-    save_png(&mut canvas, out)
+    save_png(&canvas, out)
 }
 
 type ShotCtx<'a, 'tc> = (
@@ -3513,13 +3422,12 @@ type ShotCtx<'a, 'tc> = (
     &'tc TextureCreator<sdl3::surface::SurfaceContext<'static>>,
     &'a mut TextSystem,
     &'a mut UiTextures<'tc, sdl3::surface::SurfaceContext<'static>>,
-    &'a mut TextRenderer<'tc, sdl3::surface::SurfaceContext<'static>>,
 );
 
 #[allow(clippy::too_many_arguments)]
 fn campaign_screenshot<'tc>(args: &Args, gd: &Gd, bank: &'tc SpriteBank, ui: &str, out: &Path, ctx: ShotCtx<'_, 'tc>, mouse: (f32, f32), settings: &MenuSettings) -> Result<()> {
     use rhviewer::campaign::Destination;
-    let (canvas, creator, sys, tex, tr) = ctx;
+    let (canvas, creator, sys, tex) = ctx;
     let mut c = load_campaign(gd, Some(1)).context("campaign")?;
     c.reset(1);
     for _ in 0..40 {
@@ -3575,19 +3483,20 @@ fn campaign_screenshot<'tc>(args: &Args, gd: &Gd, bank: &'tc SpriteBank, ui: &st
     s.advance(args.time, args.size);
     s.sync_hud(sys);
     let dbg = Debug::default();
-    s.draw(canvas, tex, tr, sys, &dbg, false, 0)?;
+    let mut painter = Ui { canvas, tex, sys };
+    s.draw(&mut painter, &dbg, false, 0)?;
     let c = flow.campaign.as_ref().context("campaign")?;
     if ui == "map" {
-        campaign_map::draw_campaign_map(canvas, tex, tr, sys, c, flow.map_pick, true, Some(true), mouse, 0)?;
+        campaign_map::draw_campaign_map(&mut painter, c, flow.map_pick, true, Some(true), mouse, 0)?;
     } else {
-        campaign_map::draw_team_select(canvas, tex, tr, sys, c, flow.notice.as_deref(), mouse, 0)?;
+        campaign_map::draw_team_select(&mut painter, c, flow.notice.as_deref(), mouse, 0)?;
     }
-    draw_cursor(canvas, tex, sys, mouse, 0)?;
+    draw_cursor(&mut painter, mouse, 0)?;
     save_png(canvas, out)
 }
 
 fn camp_screenshot<'tc>(args: &Args, gd: &Gd, bank: &'tc SpriteBank, out: &Path, ctx: ShotCtx<'_, 'tc>, settings: &MenuSettings) -> Result<()> {
-    let (canvas, creator, sys, tex, tr) = ctx;
+    let (canvas, creator, sys, tex) = ctx;
     let mut c = load_campaign(gd, Some(1)).context("campaign")?;
     c.reset(1);
     for id in ["SA", "SB", "SC"] {
@@ -3616,32 +3525,19 @@ fn camp_screenshot<'tc>(args: &Args, gd: &Gd, bank: &'tc SpriteBank, out: &Path,
     s.cam = rhviewer::render::Camera::centered_on(at, args.size, 1.0);
     let mouse = (args.size.0 as f32 / 2.0, args.size.1 as f32 / 2.0);
     s.hud.ui_scale = s.ui_scale;
-    s.hud.mouse_pos = rhviewer::ui::assets::ui_point(mouse, s.ui_scale);
+    s.hud.mouse_pos = ui_point(mouse, s.ui_scale);
     s.sync_hud(sys);
     let dbg = Debug::default();
-    s.draw(canvas, tex, tr, sys, &dbg, true, 0)?;
-    draw_cursor(canvas, tex, sys, mouse, 0)?;
+    let mut painter = Ui { canvas, tex, sys };
+    s.draw(&mut painter, &dbg, true, 0)?;
+    draw_cursor(&mut painter, mouse, 0)?;
     save_png(canvas, out)
 }
 
-fn save_png(canvas: &mut Canvas<Surface<'static>>, out: &Path) -> Result<()> {
-    let (w, h) = write_png(canvas, out)?;
+fn save_png(canvas: &Canvas<Surface<'static>>, out: &Path) -> Result<()> {
+    let (w, h, _) = save_canvas_png(canvas, out)?;
     eprintln!("wrote {} ({w}x{h})", out.display());
     Ok(())
-}
-
-fn write_png(canvas: &mut Canvas<Surface<'static>>, out: &Path) -> Result<(u32, u32)> {
-    let shot = canvas.read_pixels(None)?.convert_format(PixelFormat::RGBA32)?;
-    let (w, h, pitch) = (shot.width(), shot.height(), shot.pitch() as usize);
-    let rgba: Vec<u8> = shot.with_lock(|px| (0..h as usize).flat_map(|y| px[y * pitch..y * pitch + w as usize * 4].to_vec()).collect());
-    let file = std::io::BufWriter::new(std::fs::File::create(out).with_context(|| format!("creating {}", out.display()))?);
-    let mut enc = png::Encoder::new(file, w, h);
-    enc.set_color(png::ColorType::Rgba);
-    enc.set_depth(png::BitDepth::Eight);
-    let mut wr = enc.write_header()?;
-    wr.write_image_data(&rgba)?;
-    wr.finish()?;
-    Ok((w, h))
 }
 
 fn run_script(script: Option<&mut ScriptRuntime>, scene: &mut Scene, tick: u64) {
@@ -3728,10 +3624,9 @@ fn screenshot(args: &Args, gd: &Gd, scene: &mut Scene, mut script: Option<Script
     if let Some(id) = script.as_ref().and_then(|rt| rt.popup())
         && let Some(text) = load_text(gd, scene)
     {
-        let mut tr = TextRenderer::new(&creator);
-        script_popups(id).draw(&mut canvas, &mut tr, &text)?;
+        Ui { canvas: &mut canvas, tex: &mut UiTextures::new(&creator), sys: &text }.popup(&script_popup(id), 0)?;
     }
-    let (w, h) = write_png(&mut canvas, out)?;
+    let (w, h, _) = save_canvas_png(&canvas, out)?;
     let c = cam.center(size);
     eprintln!(
         "wrote {} ({w}x{h}, centre {:.0},{:.0}, zoom {}, {} frames decoded)",
@@ -4077,7 +3972,7 @@ mod tests {
         s.sync_hud(&sys);
         let k = (0..3).find(|&k| s.scene.slot_order(robin, k) == Some(Order::Shoot)).unwrap();
         let slot = s.hud.action_slots.iter().find(|x| x.slot == k).copied().expect("bow slot shown");
-        assert_eq!((slot.item, slot.count, slot.armed), (1, Some(12), false));
+        assert_eq!((slot.item, slot.count, slot.armed), (1, Some((12, 12)), false));
         let r = s.hud.action_slot_rect(k).unwrap();
         let button = (r.x as f32 + r.w as f32 / 2.0, r.y as f32 + r.h as f32 / 2.0);
         for _ in 0..2 {
@@ -4139,7 +4034,7 @@ mod tests {
         let mut s = game.mission(&mut sys, "H01_Lin_VL");
         let bindings = InputBindings::wasd();
         let mut dbg = Debug::default();
-        s.dialog_press = Some(DialogueButton::End);
+        s.dialog_press = Some(1);
         for modal in [false, true] {
             s.script.as_mut().unwrap().host.victory.prompt = modal;
             s.sel.press = Some((1.0, 2.0, 3.0, 4.0));
@@ -4188,15 +4083,7 @@ mod tests {
                 assert_eq!(s.hud.cursor, rhviewer::ui::CursorKind::Default);
             }
             s.script.as_mut().unwrap().host.victory.prompt = false;
-            s.dialog_popups.push_back(Popup {
-                text_id: 0,
-                line_index: None,
-                text_override: Some("test".into()),
-                speaker: None,
-                portrait_id: None,
-                portrait_frame: 0,
-                remaining_ticks: u64::MAX,
-            });
+            s.dialog_popups.push_back(Popup { text_override: Some("test".into()), ..Popup::default() });
             s.input(&motion(640.0, 360.0), &sys, &mut dbg, &bindings);
             assert_eq!(s.hud.mouse_pos, (640.0 / scale, 360.0 / scale), "dialogue, scale {scale}");
             s.dialog_popups.clear();
@@ -4347,7 +4234,7 @@ mod tests {
 
         let b = rhviewer::ui::assets::RectI::new(392, 18, 496, 250);
         s.dialog_box = Some(b);
-        let [(_, skip), _] = dialogue_menu::button_rects(b);
+        let [skip, _] = dialogue_menu::button_rects(b);
         for ev in click(MouseButton::Left, (b.x as f32 + 3.0, b.y as f32 + 3.0)) {
             s.input(&ev, &sys, &mut dbg, &bindings);
         }
@@ -4786,7 +4673,7 @@ mod tests {
         assert!(s.quick_actions.has(robin, 0));
         assert!(!s.scene.sprites[robin].motion.as_deref().is_some_and(|m| m.is_moving()));
         assert!(s.hud.quick_action_ready);
-        assert!(s.hud.heroes.iter().any(|h| h.sprite_idx == robin && h.quick == [true, false, false]));
+        assert!(s.hud.heroes.iter().any(|h| h.sprite_idx == robin && h.quick_icon.map(|i| i.is_some()) == [true, false, false]));
         assert_eq!(s.quick_actions.planning(), None);
         let icon = s.hud.heroes.iter().find(|h| h.sprite_idx == robin).unwrap().quick_icon[0];
         assert!(matches!(icon, Some(0) | Some(1)), "{icon:?}");
@@ -5138,36 +5025,13 @@ fn non_empty_menu_text(sys: &TextSystem, idx: usize, fallback: &str) -> String {
     if s.is_empty() { fallback.to_string() } else { s.to_string() }
 }
 
-fn draw_toast<T: RenderTarget<Context = C>, C>(
-    canvas: &mut Canvas<T>,
-    tr: &mut TextRenderer<'_, C>,
-    sys: &TextSystem,
-    msg: &str,
-    view: (u32, u32),
-) -> Result<()> {
-    use sdl3::pixels::Color;
-    use sdl3::render::{BlendMode, FRect};
-    let Some(font) = sys.font("MenuButtonEnabled").or_else(|| sys.font("PopupScroll")) else {
-        return Ok(());
-    };
+fn draw_toast<T: RenderTarget>(ui: &mut Ui<T>, msg: &str) -> Result<()> {
+    let font = ui.sys.font("MenuButtonEnabled");
     let tw = font.measure_line(msg);
-    let bw = (tw + 36).max(200) as f32;
-    let bh = (font.height as i32 + 16) as f32;
-    let bx = (view.0 as f32 - bw) * 0.5;
-    let by = 22.0;
-    canvas.set_blend_mode(BlendMode::Blend);
-    canvas.set_draw_color(Color::RGBA(22, 18, 12, 230));
-    canvas.fill_rect(FRect::new(bx, by, bw, bh))?;
-    canvas.set_draw_color(Color::RGBA(205, 168, 88, 240));
-    canvas.draw_rect(FRect::new(bx, by, bw, bh))?;
-    tr.draw_line(
-        canvas,
-        font,
-        msg,
-        (bx + (bw - tw as f32) * 0.5).round() as i32,
-        (by + 8.0) as i32,
-    )?;
-    Ok(())
+    let w = (tw + 36).max(200) as f32;
+    let x = (ui.view().0 as f32 - w) * 0.5;
+    ui.panel(FRect::new(x, 22.0, w, (font.height as i32 + 16) as f32), (22, 18, 12, 230), (205, 168, 88, 240))?;
+    ui.text(font, msg, (x + (w - tw as f32) * 0.5).round() as i32, 30).map(drop)
 }
 
 fn draw_orders<T: sdl3::render::RenderTarget>(
@@ -5446,18 +5310,7 @@ fn load_text(gd: &Gd, scene: &Scene) -> Option<TextSystem> {
     }
 }
 
-fn script_popups(id: i32) -> Popups {
-    let mut p = Popups::new();
-    p.push(id.max(0) as u32, None, u64::MAX);
-    p
+fn script_popup(id: i32) -> Popup {
+    Popup { text_id: id.max(0) as u32, ..Popup::default() }
 }
 
-fn popup_to_popups(popup: &Popup) -> Popups {
-    let mut p = Popups::new();
-    if let Some(txt) = &popup.text_override {
-        p.push_custom(txt.clone(), popup.speaker.as_deref(), popup.portrait_id, u64::MAX);
-    } else {
-        p.push(popup.text_id, popup.speaker.as_deref(), u64::MAX);
-    }
-    p
-}

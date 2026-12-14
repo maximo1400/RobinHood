@@ -1,28 +1,20 @@
 //! Bitmap fonts, .red briefings and timed popups from DEFAULT.RES and Level.res.
 
 pub mod layout;
-pub mod render;
 
-pub use layout::wrap_text;
-pub use render::TextRenderer;
+pub use layout::{block_height, wrap_text};
 
-use crate::formats::bfn::{BitmapFont, FontRole, TtfFont, parse_manager_cfg};
+use crate::formats::bfn::{BitmapFont, parse_manager_cfg};
 use crate::formats::reader::latin1;
 use crate::formats::red::{BriefingRecord, speaker_name};
-use crate::formats::sres::{CursorMeta, ResArchive, ResBody, ResImage, ResTag};
+use crate::formats::sres::{CursorMeta, ResArchive, ResBody, ResImage};
 use crate::gamedata::GameData;
-use anyhow::{Context, Result};
-use sdl3::render::{Canvas, RenderTarget};
+use anyhow::{Context, Result, ensure};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
-/// Default popup duration in game ticks (150 ticks = 6.0 s at 25 ticks/s).
-pub const DEFAULT_POPUP_TICKS: u64 = 150;
 
-/// Wide top-and-bottom rolled parchment scroll in `DEFAULT.RES` (496×200).
-pub const WIDE_SCROLL_PARCHMENT_ID: u32 = 0xa2;
-
-pub const HUD_FRAME_IDS: &[(u32, &str)] = &[
+const HUD_FRAME_IDS: &[(u32, &str)] = &[
     (0x2e, "hud_top_left"),
     (0x2f, "hud_top_right"),
     (0x30, "hud_bottom_left"),
@@ -38,14 +30,6 @@ pub struct CursorEntry<'a> {
     pub id: u32,
     pub meta: CursorMeta,
     pub frames: &'a [ResImage],
-}
-
-#[derive(Debug, Clone, Copy)]
-pub struct HudPiece<'a> {
-    pub id: u32,
-    pub name: &'static str,
-    pub slot: u8,
-    pub image: &'a ResImage,
 }
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -64,122 +48,73 @@ pub struct ResolvedPopup {
 pub struct TextSystem {
     pub default_res: ResArchive,
     pub level_res: ResArchive,
-    pub actors_res: Option<ResArchive>,
-    pub roles: HashMap<String, FontRole>,
-    pub fonts: HashMap<String, BitmapFont>,
-    pub ttf_fonts: HashMap<String, TtfFont>,
-    pub briefings: HashMap<String, BriefingRecord>,
+    /// Lower-case font role → lower-case file.
+    roles: HashMap<String, String>,
+    fonts: HashMap<String, BitmapFont>,
+    briefings: HashMap<String, BriefingRecord>,
     pub active_briefing: Option<String>,
 }
 
+/// `Level.res`, else the one of a language overlay directory (`<lcid>/data/Text/Level.res`).
 fn find_level_res(gd: &GameData) -> Result<PathBuf> {
-    if let Some(p) = gd.find(&["DATA", "Text", "Level.res"]) {
-        return Ok(p);
-    }
-    if let Some(p) = gd.find(&["2047", "data", "Text", "Level.res"]) {
-        return Ok(p);
-    }
-    // Fallback: scan any language overlay directory under root (e.g. <lcid>/data/Text/Level.res).
-    if let Ok(entries) = std::fs::read_dir(&gd.root) {
-        for e in entries.flatten() {
-            let p = e.path();
-            if p.is_dir() {
-                for sub in ["data", "DATA"] {
-                    let candidate = p.join(sub).join("Text").join("Level.res");
-                    if candidate.is_file() {
-                        return Ok(candidate);
-                    }
-                }
-            }
+    let in_overlay = || {
+        let dirs = std::fs::read_dir(&gd.root).ok()?.flatten().map(|e| e.path());
+        dirs.flat_map(|d| ["data", "DATA"].map(|sub| d.join(sub).join("Text/Level.res"))).find(|p| p.is_file())
+    };
+    gd.find(&["DATA", "Text", "Level.res"])
+        .or_else(|| gd.find(&["2047", "data", "Text", "Level.res"]))
+        .or_else(in_overlay)
+        .map_or_else(|| gd.require(&["DATA", "Text", "Level.res"]), Ok)
+}
+
+/// Parse every file of `dir` with one of the extensions `exts`, by its lower-case name.
+fn read_all<F>(dir: &Path, exts: &[&str], parse: fn(&[u8]) -> Result<F>) -> Result<Vec<(String, F)>> {
+    let mut out = Vec::new();
+    for p in std::fs::read_dir(dir)?.flatten().map(|e| e.path()) {
+        let name = p.file_name().and_then(|s| s.to_str()).unwrap_or("").to_ascii_lowercase();
+        if exts.iter().any(|x| name.ends_with(x)) {
+            out.push((name, parse(&std::fs::read(&p)?).with_context(|| format!("parsing {}", p.display()))?));
         }
     }
-    gd.require(&["DATA", "Text", "Level.res"])
+    Ok(out)
+}
+
+fn briefing_key(code_or_stem: &str) -> String {
+    code_or_stem.to_ascii_lowercase().trim_start_matches("rhlevel").to_string()
 }
 
 impl TextSystem {
     pub fn load(gd: &GameData) -> Result<Self> {
-        let default_res = ResArchive::parse(&gd.read(&["DATA", "Interface", "DEFAULT.RES"])?)
-            .context("parsing DEFAULT.RES")?;
-        let level_res_path = find_level_res(gd)?;
-        let level_res = ResArchive::parse(
-            &std::fs::read(&level_res_path)
-                .with_context(|| format!("reading {}", level_res_path.display()))?,
-        )
-        .context("parsing Level.res")?;
-        let actors_res = gd
-            .find(&["DATA", "Sounds", "Exclamations", "actors.res"])
-            .or_else(|| gd.find(&["DATA", "Text", "actors.res"]))
-            .and_then(|p| std::fs::read(&p).ok())
-            .and_then(|b| ResArchive::parse(&b).ok());
-
-        let font_dir = gd.require(&["DATA", "Interface", "Fonts"])?;
-        let mut fonts = HashMap::new();
-        let mut ttf_fonts = HashMap::new();
-        for entry in std::fs::read_dir(&font_dir)?.flatten() {
-            let p = entry.path();
-            let Some(fname) = p.file_name().and_then(|s| s.to_str()) else { continue };
-            let ext = p.extension().and_then(|s| s.to_str()).unwrap_or("").to_ascii_lowercase();
-            let key = fname.to_ascii_lowercase();
-            match ext.as_str() {
-                "bfn" | "fnt" => {
-                    let f = BitmapFont::parse(&std::fs::read(&p)?)
-                        .with_context(|| format!("parsing {}", p.display()))?;
-                    fonts.insert(key, f);
-                }
-                "tfn" => {
-                    let t = TtfFont::parse(&std::fs::read(&p)?)
-                        .with_context(|| format!("parsing {}", p.display()))?;
-                    ttf_fonts.insert(key, t);
-                }
-                _ => {}
-            }
-        }
+        let default_res = ResArchive::parse(&gd.read(&["DATA", "Interface", "DEFAULT.RES"])?).context("parsing DEFAULT.RES")?;
+        let level_res = ResArchive::parse(&std::fs::read(find_level_res(gd)?)?).context("parsing Level.res")?;
+        let fonts = read_all(&gd.require(&["DATA", "Interface", "Fonts"])?, &[".bfn", ".fnt"], BitmapFont::parse)?.into_iter().collect();
 
         let mut roles = HashMap::new();
-        if let Some(cfg_path) = gd.find(&["DATA", "Interface", "Fonts", "manager.cfg"]) {
-            let cfg_text = latin1(&std::fs::read(&cfg_path)?);
-            for r in parse_manager_cfg(&cfg_text)? {
-                roles.insert(r.role.to_ascii_lowercase(), r);
+        if let Some(cfg) = gd.find(&["DATA", "Interface", "Fonts", "manager.cfg"]) {
+            for r in parse_manager_cfg(&latin1(&std::fs::read(cfg)?))? {
+                roles.extend(r.bitmap_font.map(|f| (r.role.to_ascii_lowercase(), f.to_ascii_lowercase())));
             }
         }
 
         let mut briefings = HashMap::new();
-        if let Some(text_dir) = gd.find(&["DATA", "Text"]) {
-            for entry in std::fs::read_dir(&text_dir)?.flatten() {
-                let p = entry.path();
-                if p.extension().and_then(|s| s.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("red")) {
-                    let stem = p.file_stem().and_then(|s| s.to_str()).unwrap_or("").to_ascii_lowercase();
-                    let rec = BriefingRecord::parse(&std::fs::read(&p)?)
-                        .with_context(|| format!("parsing {}", p.display()))?;
-                    if let Some(code) = stem.strip_prefix("rhlevel") {
-                        briefings.insert(code.to_string(), rec.clone());
-                    }
-                    briefings.insert(stem, rec);
-                }
+        if let Some(dir) = gd.find(&["DATA", "Text"]) {
+            for (name, rec) in read_all(&dir, &[".red"], BriefingRecord::parse)? {
+                briefings.insert(briefing_key(name.trim_end_matches(".red")), rec);
             }
         }
 
-        Ok(Self {
-            default_res,
-            level_res,
-            actors_res,
-            roles,
-            fonts,
-            ttf_fonts,
-            briefings,
-            active_briefing: None,
-        })
+        let sys = Self { default_res, level_res, roles, fonts, briefings, active_briefing: None };
+        ensure!(sys.find_font("PopupScroll").is_some(), "no font for PopupScroll");
+        Ok(sys)
     }
 
-    pub fn font(&self, role_or_file: &str) -> Option<&BitmapFont> {
-        let key = role_or_file.to_ascii_lowercase();
-        if let Some(role) = self.roles.get(&key)
-            && let Some(bfn) = &role.bitmap_font
-            && let Some(f) = self.fonts.get(&bfn.to_ascii_lowercase())
-        {
-            return Some(f);
-        }
-        self.fonts.get(&key)
+    fn find_font(&self, role: &str) -> Option<&BitmapFont> {
+        self.fonts.get(self.roles.get(&role.to_ascii_lowercase())?)
+    }
+
+    /// The font of a `manager.cfg` role, else that of `PopupScroll`.
+    pub fn font(&self, role: &str) -> &BitmapFont {
+        self.find_font(role).or_else(|| self.find_font("PopupScroll")).expect("checked by load")
     }
 
     pub fn text_strings(&self, id: u32) -> Option<&[String]> {
@@ -210,80 +145,51 @@ impl TextSystem {
         self.pic(id).or_else(|| self.picc_frame(id, frame)).or_else(|| self.picc_frame(id, 0))
     }
 
+    /// The briefing of a code (`"HA"`) or file stem (`"RHLevelHA"`).
     pub fn briefing(&self, code_or_stem: &str) -> Option<&BriefingRecord> {
-        self.briefings.get(&code_or_stem.to_ascii_lowercase())
+        self.briefings.get(&briefing_key(code_or_stem))
     }
 
     pub fn set_briefing(&mut self, code_or_stem: &str) -> bool {
-        let key = code_or_stem.to_ascii_lowercase();
-        if self.briefings.contains_key(&key) {
-            self.active_briefing = Some(key);
-            true
-        } else {
-            false
+        let found = self.briefing(code_or_stem).is_some();
+        if found {
+            self.active_briefing = Some(briefing_key(code_or_stem));
         }
+        found
     }
 
-    /// Best-effort mapping from a mission name (e.g. `"H01_Lin_VL"`, `"Emb01_FoA_EC"`) to its
-    /// `.red` briefing code.
+    /// Make the `.red` briefing of a mission name (such as `"H01_Lin_VL"`) the active one.
     pub fn set_mission(&mut self, mission: &str) -> bool {
-        if let Some(code) = mission_to_red_code(mission) {
-            return self.set_briefing(code);
-        }
-        false
+        mission_to_red_code(mission).is_some_and(|code| self.set_briefing(code))
     }
 
     pub fn resolve_popup_entry(&self, popup: &Popup) -> ResolvedPopup {
-        if let Some(txt) = &popup.text_override {
-            return ResolvedPopup {
-                text: Some(txt.clone()),
-                portrait_id: popup.portrait_id,
-            };
+        let portrait_id = popup.portrait_id;
+        if popup.text_override.is_some() {
+            return ResolvedPopup { text: popup.text_override.clone(), portrait_id };
         }
-
-        // Script hint indices (< 1000) resolve via the active .red briefing if set.
-        if popup.text_id < 1000
+        // Script hint indices (< 1000) are lines of the active briefing.
+        let index = popup.text_id as usize;
+        if index < 1000
             && popup.line_index.is_none()
-            && let Some(bkey) = &self.active_briefing
-            && let Some(b) = self.briefings.get(bkey)
-            && let Some(hints) = self.text_strings(b.hints.text_id)
-            && let Some(line) = hints.get(popup.text_id as usize)
+            && let Some(b) = self.active_briefing.as_ref().and_then(|b| self.briefings.get(b))
+            && let Some(line) = self.text(b.hints.text_id, index)
         {
-            let pic = popup
-                .portrait_id
-                .or_else(|| b.hints.picture_ids.get(popup.text_id as usize).copied());
-            return ResolvedPopup { text: Some(line.clone()), portrait_id: pic };
+            let portrait_id = portrait_id.or_else(|| b.hints.picture_ids.get(index).copied());
+            return ResolvedPopup { text: Some(line.to_string()), portrait_id };
         }
-
-        let Some(strings) = self.text_strings(popup.text_id) else {
-            return ResolvedPopup { text: None, portrait_id: popup.portrait_id };
-        };
-
-        let text = if let Some(idx) = popup.line_index {
-            strings.get(idx).cloned()
-        } else if strings.len() == 1 {
-            Some(strings[0].clone())
-        } else {
-            let parts: Vec<&str> = strings
-                .iter()
-                .map(String::as_str)
-                .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("NOTUSED") && !s.eq_ignore_ascii_case("not used"))
-                .collect();
-            if parts.is_empty() {
-                strings.first().cloned()
-            } else {
-                Some(parts.join("\n"))
+        let Some(strings) = self.text_strings(popup.text_id) else { return ResolvedPopup { text: None, portrait_id } };
+        let text = match (popup.line_index, strings) {
+            (Some(i), _) => strings.get(i).cloned(),
+            (None, [one]) => Some(one.clone()),
+            _ => {
+                let unused = |s: &str| s.is_empty() || s.eq_ignore_ascii_case("NOTUSED") || s.eq_ignore_ascii_case("not used");
+                let parts: Vec<&str> = strings.iter().map(String::as_str).filter(|s| !unused(s)).collect();
+                if parts.is_empty() { strings.first().cloned() } else { Some(parts.join("\n")) }
             }
         };
-
-        let portrait_id = popup.portrait_id.or_else(|| {
-            self.briefings
-                .values()
-                .find(|b| b.title_text_id == popup.text_id)
-                .map(|b| b.picture_id)
-        });
-
-        ResolvedPopup { text, portrait_id }
+        let of_title = || self.briefings.values().find(|b| b.title_text_id == popup.text_id).map(|b| b.picture_id);
+        ResolvedPopup { text, portrait_id: portrait_id.or_else(of_title) }
     }
 
     /// Resolve a `.red` dialogue line `(briefing_code, dialog_idx, line_idx)` into
@@ -309,7 +215,7 @@ impl TextSystem {
         Some((sp, txt, portrait_id))
     }
 
-    pub fn cursors(&self) -> impl Iterator<Item = CursorEntry<'_>> {
+    fn cursors(&self) -> impl Iterator<Item = CursorEntry<'_>> {
         self.default_res.cursors().map(|(id, meta, frames)| CursorEntry { id, meta, frames })
     }
 
@@ -321,59 +227,27 @@ impl TextSystem {
         }
     }
 
-    pub fn hud_frames(&self) -> Vec<HudPiece<'_>> {
-        let mut out = Vec::new();
-        for &(id, name) in HUD_FRAME_IDS {
-            let Some(e) = self.default_res.get(id) else { continue };
-            match e.tag {
-                ResTag::Pic => {
-                    if let ResBody::Pic(im) = &e.body {
-                        out.push(HudPiece { id, name, slot: 0, image: im });
-                    }
-                }
-                ResTag::Nptf => {
-                    if let ResBody::Masked { slots, .. } = &e.body {
-                        for (slot, im) in slots {
-                            out.push(HudPiece { id, name, slot: *slot, image: im });
-                        }
-                    }
-                }
-                _ => {}
-            }
-        }
-        out
-    }
-
+    /// Write every cursor and the [`HUD_FRAME_IDS`] as PNG files.
     pub fn export_cursors_and_hud(&self, out_dir: &Path) -> Result<ExportStats> {
-        let cur_dir = out_dir.join("cursors");
-        let hud_dir = out_dir.join("hud");
-        std::fs::create_dir_all(&cur_dir)?;
-        std::fs::create_dir_all(&hud_dir)?;
         let mut stats = ExportStats::default();
-
+        let write = |path: String, im: &ResImage| {
+            let path = out_dir.join(path);
+            std::fs::create_dir_all(path.parent().unwrap_or(out_dir))?;
+            write_rgba_png(&path, im.width.into(), im.height.into(), &im.decode_rgba()?)
+        };
         for cur in self.cursors() {
             stats.cursor_entries += 1;
-            for (fi, im) in cur.frames.iter().enumerate() {
-                let path = cur_dir.join(format!("cur_{:03x}_{}.png", cur.id, fi));
-                write_rgba_png(&path, im.width as u32, im.height as u32, &im.decode_rgba()?)?;
+            for (i, im) in cur.frames.iter().enumerate() {
+                write(format!("cursors/cur_{:03x}_{i}.png", cur.id), im)?;
                 stats.cursor_frames += 1;
             }
         }
-
-        for piece in self.hud_frames() {
-            let suffix = if piece.slot == 0 {
-                String::new()
-            } else {
-                format!("_s{}", piece.slot)
-            };
-            let path = hud_dir.join(format!("{}_{:03x}{suffix}.png", piece.name, piece.id));
-            write_rgba_png(
-                &path,
-                piece.image.width as u32,
-                piece.image.height as u32,
-                &piece.image.decode_rgba()?,
-            )?;
-            stats.hud_images += 1;
+        for &(id, name) in HUD_FRAME_IDS {
+            for (slot, im) in self.default_res.get(id).map_or(Vec::new(), |e| e.body.images()) {
+                let suffix = if slot == 0 { String::new() } else { format!("_s{slot}") };
+                write(format!("hud/{name}_{id:03x}{suffix}.png"), im)?;
+                stats.hud_images += 1;
+            }
         }
         Ok(stats)
     }
@@ -392,7 +266,7 @@ pub fn write_rgba_png(path: &Path, width: u32, height: u32, rgba: &[u8]) -> Resu
     Ok(())
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct Popup {
     pub text_id: u32,
     pub line_index: Option<usize>,
@@ -401,147 +275,19 @@ pub struct Popup {
     pub portrait_id: Option<u32>,
     /// Frame of a `PICC` portrait (the mouth of a speaker, `ui::dialogue::Mouth`).
     pub portrait_frame: usize,
-    pub remaining_ticks: u64,
-}
-
-#[derive(Debug, Clone, Default)]
-pub struct Popups {
-    entries: Vec<Popup>,
-}
-
-impl Popups {
-    pub fn new() -> Self {
-        Self::default()
-    }
-
-    pub fn push(&mut self, text_id: u32, speaker: Option<&str>, ticks: u64) {
-        if ticks == 0 {
-            return;
-        }
-        self.entries.push(Popup {
-            text_id,
-            line_index: None,
-            text_override: None,
-            speaker: speaker.map(str::to_string),
-            portrait_id: None,
-            portrait_frame: 0,
-            remaining_ticks: ticks,
-        });
-    }
-
-    pub fn push_line(&mut self, text_id: u32, line: usize, speaker: Option<&str>, ticks: u64) {
-        if ticks == 0 {
-            return;
-        }
-        self.entries.push(Popup {
-            text_id,
-            line_index: Some(line),
-            text_override: None,
-            speaker: speaker.map(str::to_string),
-            portrait_id: None,
-            portrait_frame: 0,
-            remaining_ticks: ticks,
-        });
-    }
-
-    pub fn push_custom(
-        &mut self,
-        text: impl Into<String>,
-        speaker: Option<&str>,
-        portrait_id: Option<u32>,
-        ticks: u64,
-    ) {
-        if ticks == 0 {
-            return;
-        }
-        self.entries.push(Popup {
-            text_id: 0,
-            line_index: None,
-            text_override: Some(text.into()),
-            speaker: speaker.map(str::to_string),
-            portrait_id,
-            portrait_frame: 0,
-            remaining_ticks: ticks,
-        });
-    }
-
-    pub fn set_portrait_frame(&mut self, frame: usize) {
-        self.entries.iter_mut().for_each(|p| p.portrait_frame = frame);
-    }
-
-    pub fn tick(&mut self) {
-        self.advance(1);
-    }
-
-    pub fn advance(&mut self, ticks: u64) {
-        for p in &mut self.entries {
-            p.remaining_ticks = p.remaining_ticks.saturating_sub(ticks);
-        }
-        self.entries.retain(|p| p.remaining_ticks > 0);
-    }
-
-    pub fn active(&self) -> &[Popup] {
-        &self.entries
-    }
-
-    pub fn clear(&mut self) {
-        self.entries.clear();
-    }
-
-    pub fn draw<T: RenderTarget<Context = C>, C>(
-        &self,
-        canvas: &mut Canvas<T>,
-        renderer: &mut TextRenderer<'_, C>,
-        sys: &TextSystem,
-    ) -> Result<()> {
-        renderer.draw_popups(canvas, sys, self)
-    }
 }
 
 pub fn mission_to_red_code(mission: &str) -> Option<&'static str> {
-    let prefix = mission.split('_').next().unwrap_or(mission);
-    match prefix.to_ascii_lowercase().as_str() {
-        "str01" => Some("aa"),
-        "str02" => Some("ab"),
-        "str03" => Some("ac"),
-        "emb01" => Some("ea"),
-        "emb02" => Some("eb"),
-        "emb03" => Some("ec"),
-        "emb04" => Some("ed"),
-        "emb05" => Some("ee"),
-        "emb06" => Some("ef"),
-        "emb07" => Some("eg"),
-        "emb08" => Some("eh"),
-        "emb09" => Some("ei"),
-        "embtut" => Some("ez"),
-        "h01" => Some("ha"),
-        "h02" => Some("hb"),
-        "h03" => Some("hc"),
-        "h04" => Some("hd"),
-        "h05" => Some("he"),
-        "h07" => Some("hf"),
-        "h09" => Some("hg"),
-        "h10" => Some("hh"),
-        "h12" => Some("hi"),
-        "sherwood" => Some("hq"),
-        "sherwoodoutro" => Some("vo"),
-        "s01" => Some("sa"),
-        "s02" => Some("sb"),
-        "s03" => Some("sc"),
-        "s04" => Some("sd"),
-        "s05" => Some("se"),
-        "tac01" => Some("ta"),
-        "tac02" => Some("tb"),
-        "tac03" => Some("tc"),
-        "tac04" => Some("td"),
-        "tac05" => Some("te"),
-        "tac06" => Some("tf"),
-        "tac17" => Some("tq"),
-        "tac18" => Some("tr"),
-        "tac19" => Some("ts"),
-        "tac21" => Some("tu"),
-        _ => None,
-    }
+    const CODES: [[&str; 2]; 39] = [
+        ["str01", "aa"], ["str02", "ab"], ["str03", "ac"], ["emb01", "ea"], ["emb02", "eb"], ["emb03", "ec"], ["emb04", "ed"],
+        ["emb05", "ee"], ["emb06", "ef"], ["emb07", "eg"], ["emb08", "eh"], ["emb09", "ei"], ["embtut", "ez"], ["h01", "ha"],
+        ["h02", "hb"], ["h03", "hc"], ["h04", "hd"], ["h05", "he"], ["h07", "hf"], ["h09", "hg"], ["h10", "hh"], ["h12", "hi"],
+        ["sherwood", "hq"], ["sherwoodoutro", "vo"], ["s01", "sa"], ["s02", "sb"], ["s03", "sc"], ["s04", "sd"], ["s05", "se"],
+        ["tac01", "ta"], ["tac02", "tb"], ["tac03", "tc"], ["tac04", "td"], ["tac05", "te"], ["tac06", "tf"], ["tac17", "tq"],
+        ["tac18", "tr"], ["tac19", "ts"], ["tac21", "tu"],
+    ];
+    let prefix = mission.split('_').next()?;
+    CODES.iter().find(|[m, _]| prefix.eq_ignore_ascii_case(m)).map(|[_, code]| *code)
 }
 
 #[cfg(test)]
@@ -554,22 +300,18 @@ mod tests {
         let Some(gd) = test_game_data() else { return };
         let mut sys = TextSystem::load(&gd).unwrap();
         assert_eq!(sys.fonts.len(), 11);
-        assert_eq!(sys.ttf_fonts.len(), 16);
-        assert!(sys.font("PopupScroll").is_some());
-        assert!(sys.font("Dialogue").is_some());
+        let roles = [
+            "ActiveShortBriefing", "Debrief", "Dialogue", "EditField", "Loading", "MenuButtonDisabled", "MenuButtonEnabled",
+            "MissionTitle", "PopupScroll", "Titbits", "Tooltips", "Version",
+        ];
+        assert!(roles.iter().all(|r| sys.find_font(r).is_some()));
 
         // Resolve Level.res text directly and via .red hint index
         assert_eq!(sys.text(0xf4240, 0), Some("Free Lincoln"));
         assert!(sys.set_mission("H01_Lin_VL"));
-        let mut popups = Popups::new();
-        popups.push(0, Some("Godwin"), 50);
-        assert_eq!(popups.active().len(), 1);
-        let res = sys.resolve_popup_entry(&popups.active()[0]);
+        let res = sys.resolve_popup_entry(&Popup::default());
         assert!(res.text.unwrap().contains("Young Robin of Locksley"));
         assert!(res.portrait_id.is_some());
-
-        popups.advance(50);
-        assert!(popups.active().is_empty());
 
         let out = std::env::temp_dir().join(format!("rh_ui_export_test_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&out);

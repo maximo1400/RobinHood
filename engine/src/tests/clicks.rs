@@ -290,15 +290,7 @@ impl Mouse<'_> {
                     };
                     rt.host.open_popup(UiEvent::Popup { text: 0 });
                 }
-                "dialogue" => s.dialog_popups.push_back(Popup {
-                    text_id: 0,
-                    line_index: None,
-                    text_override: Some("test".into()),
-                    speaker: None,
-                    portrait_id: None,
-                    portrait_frame: 0,
-                    remaining_ticks: u64::MAX,
-                }),
+                "dialogue" => s.dialog_popups.push_back(Popup { text_override: Some("test".into()), ..Popup::default() }),
                 _ => {
                     self.press(s, Scancode::Space, Keycode::Space);
                 }

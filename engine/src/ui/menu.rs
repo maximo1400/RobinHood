@@ -1,36 +1,26 @@
-//! Menus: Main Menu, Pause Menu, Options Menu, and Mission-Select Screen.
-//!
-//! Uses `DEFAULT.RES` widgets (`BTTN 0xbe`, `NPTF 0xbf`, `SLID 0xc9`, `RDO 0xd3`, `PIC 0x93`/`0xa2`/`0x135`/`0x7b`/`0x11b`),
-//! `Start.sxt` (`2047/data/Interface/Start.sxt`) for the Main Menu backdrop, `Level.res TEXT 0xF443B`
-//! localized strings, `.red` mission briefings, and `menu.fxg` SFX via [`Audio::play_menu_sfx`].
+//! Menus: main, pause, options, mission select, saves, players, movies, credits, shortcuts, cheats.
+//! Art from `DEFAULT.RES` and `Start.sxt`, labels from `Level.res TEXT 0xF443B`, sounds from `menu.fxg`.
 
+use super::UiAction;
+use super::assets::*;
+use super::console::CHEAT_INFO;
+use super::paint::{Rgba, Ui};
 use crate::audio::Audio;
 use crate::formats::backdrop::{Image565, read_images};
-use crate::formats::sres::ResBody;
+use crate::formats::bfn::BitmapFont;
 use crate::gamedata::GameData;
-use crate::input::{
-    BindAction, InputBindings, NUM_ACTIVE_KEYS, RebindOutcome, key_display_name,
-};
+use crate::input::{BindAction, InputBindings, NUM_ACTIVE_KEYS, RebindOutcome, key_display_name};
 use crate::save::{
-    DEFAULT_PROFILE_NAME, MAX_PROFILE_NAME_LEN, MAX_PROFILES, PlayerProfile, SaveSlot,
-    SaveSlotInfo, delete_slot, format_timestamp, list_slots, sanitize_profile_name,
+    DEFAULT_PROFILE_NAME, MAX_PROFILE_NAME_LEN, MAX_PROFILES, PlayerProfile, SaveSlot, SaveSlotInfo, delete_slot,
+    format_timestamp, list_slots, sanitize_profile_name,
 };
-use crate::text::{TextRenderer, TextSystem, mission_to_red_code, wrap_text};
-use crate::ui::UiAction;
-use crate::ui::assets::{
-    BTN_SCROLL_DOWN, BTN_SCROLL_UP, BTTN_MENU, BTTN_MOVIE_INTRO, BTTN_MOVIE_OUTRO, CUR_DEFAULT,
-    CUR_HOVER_UI, NPTF_BAR, PIC_CAMPAIGN_SCROLL, PIC_CREDITS_ROLL, PIC_DIVIDER, PIC_MAIN_SPLASH,
-    PIC_MENU_COLUMN, PIC_PAUSE_SCROLL, PIC_WIDE_SCROLL, RectI, SFX_CLICK, SFX_CONFIRM,
-    SFX_HOVER, SFX_MISSION_SLIDER, SLID_OPTIONS, UiTextures, WidgetState, draw_centered_in_rect,
-    find_slot, menu_text,
-};
+use crate::text::{TextSystem, mission_to_red_code, wrap_text};
 use anyhow::Result;
-use sdl3::event::Event;
+use sdl3::event::{Event, WindowEvent};
 use sdl3::keyboard::{Keycode, Mod, Scancode};
 use sdl3::mouse::MouseButton;
-use sdl3::pixels::Color;
-use sdl3::render::{BlendMode, Canvas, FRect, RenderTarget};
-use std::path::Path;
+use sdl3::render::{FPoint, RenderTarget};
+use std::ops::Range;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum MenuScreen {
@@ -44,7 +34,7 @@ pub enum MenuScreen {
     Movies,
     Credits,
     Shortcuts,
-    /// Options → Cheats **[eng]**: every console code as a button (in a mission only).
+    /// Every console code as a button, in a mission only **[eng]**.
     Cheats,
 }
 
@@ -63,6 +53,13 @@ pub enum Difficulty {
     Hard,
 }
 
+impl Difficulty {
+    fn label(self, sys: &TextSystem) -> &str {
+        let (idx, english) = [(34, "Easy"), (35, "Medium"), (36, "Hard")][self as usize];
+        label(sys, idx, english)
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum KeySet {
     #[default]
@@ -72,12 +69,10 @@ pub enum KeySet {
     UserDefined,
 }
 
-/// Size of the HUD and menus **[eng]** (Options → "UI size"). `Auto` stays at 1× up to 1440p and
-/// only enlarges them on very tall windows, where the original's 800×600-era layout gets tiny:
-/// 1.25× from 1600 px of height, 1.5× from 2000 px (4K) ([`UiScale::factor`]). R42 used 1.5× from
-/// 1000 px and 2× from 1300 px, which playtesting found far too big.
+/// Size of the HUD and menus **[eng]**.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum UiScale {
+    /// 1x up to 1440p; larger only on very tall windows.
     #[default]
     Auto,
     X1,
@@ -89,8 +84,8 @@ pub enum UiScale {
 impl UiScale {
     pub const ALL: [UiScale; 5] = [UiScale::Auto, UiScale::X1, UiScale::X1_25, UiScale::X1_5, UiScale::X2];
 
-    /// UI magnification for a `view`-sized window: the chosen size, but never so large that the
-    /// logical UI screen drops under the 800×600 layout minimum.
+    /// UI magnification for a `view`-sized window: never so large that the logical UI screen drops
+    /// under the 800x600 layout minimum, and one of the offered steps, which keep the pixel art sharp.
     pub fn factor(self, view: (u32, u32)) -> f32 {
         let want: f32 = match self {
             UiScale::Auto if view.1 >= 2000 => 1.5,
@@ -100,109 +95,76 @@ impl UiScale {
             UiScale::X1_5 => 1.5,
             UiScale::X2 => 2.0,
         };
-        let room = (view.0 as f32 / 800.0).min(view.1 as f32 / 600.0).max(1.0);
-        // Keep to the offered steps (other fractional steps would blur the pixel art for nothing).
-        let fits = if room >= 2.0 {
-            2.0
-        } else if room >= 1.5 {
-            1.5
-        } else if room >= 1.25 {
-            1.25
-        } else {
-            1.0
-        };
-        want.min(fits)
+        let room = (view.0 as f32 / 800.0).min(view.1 as f32 / 600.0);
+        want.min([2.0, 1.5, 1.25].into_iter().find(|&s| room >= s).unwrap_or(1.0))
     }
 
     pub fn next(self) -> UiScale {
-        let i = Self::ALL.iter().position(|&u| u == self).unwrap_or(0);
-        Self::ALL[(i + 1) % Self::ALL.len()]
+        Self::ALL[(self as usize + 1) % Self::ALL.len()]
     }
 
     pub fn config_str(self) -> &'static str {
-        match self {
-            UiScale::Auto => "auto",
-            UiScale::X1 => "1",
-            UiScale::X1_25 => "1.25",
-            UiScale::X1_5 => "1.5",
-            UiScale::X2 => "2",
-        }
+        ["auto", "1", "1.25", "1.5", "2"][self as usize]
     }
 
     pub fn from_config_str(s: &str) -> Option<UiScale> {
         Self::ALL.into_iter().find(|u| u.config_str() == s)
     }
-
-    fn label(self) -> &'static str {
-        match self {
-            UiScale::Auto => "Auto",
-            UiScale::X1 => "1x",
-            UiScale::X1_25 => "1.25x",
-            UiScale::X1_5 => "1.5x",
-            UiScale::X2 => "2x",
-        }
-    }
 }
 
-/// Default PC comments frequency notch (`0..=9`, `Game.exe` `RHSoundConfig::ctor` `0x5b2138`) **[obs]**.
+/// Default comments frequency (`RHSoundConfig::ctor` `0x5b2138`) **[obs]**.
 pub const DEFAULT_COMMENTS_FREQUENCY: u8 = 5;
-/// Maximum PC comments frequency notch (`Game.exe` `RHMenuSound` `0x542d1b`, 10 steps `0..=9`) **[obs]**.
+/// Highest comments frequency (`RHMenuSound` `0x542d1b`) **[obs]**.
 pub const MAX_COMMENTS_FREQUENCY: u8 = 9;
-/// Credits scroll speed in pixels per second (`Game.exe` `0x52fcf7`: 1 px per 20 ms = 50 px/s) **[obs]**.
-pub const CREDITS_SCROLL_PX_PER_SEC: f32 = 50.0;
+/// Credits speed in px/s (`0x52fcf7`: 1 px per 20 ms) **[obs]**.
+const CREDITS_SCROLL_PX_PER_SEC: f32 = 50.0;
+/// Credits step of the arrow keys and the wheel, in pixels.
+const CREDITS_STEP: f32 = 48.0;
 
-/// Cheats screen geometry (same 592 px scroll as Options): first row, row pitch, Back button.
-const CHEAT_ROW_Y: i32 = 72;
-const CHEAT_ROW_STEP: i32 = 37;
-const CHEAT_BTN_W: i32 = 150;
-
-/// Options scroll geometry (`MenuScreen::Options`): the original's `PIC 0xa2` scroll is 3-sliced
-/// to 592 px (`notes/hud-menus.md`), so the whole panel fits the 800x600 minimum window. Offsets
-/// are from the panel top [eng: rows packed to fit].
+/// Size of the Options and Cheats scroll: the original's `PIC 0xa2` is sliced to 592 px, which fits
+/// an 800x600 window. The offsets below count from its top **[eng: rows packed to fit]**.
 const OPT_W: i32 = 520;
 const OPT_H: i32 = 592;
-const OPT_SLIDER_Y: i32 = 90;
-const OPT_SLIDER_STEP: i32 = 26;
 const OPT_GFX_Y: i32 = 230;
-/// Graphics toggles: two columns of [`OPT_TOGGLE_ROWS`] (4 rows since "HD backgrounds" [eng]).
 const OPT_TOGGLE_Y: i32 = 252;
 const OPT_TOGGLE_STEP: i32 = 28;
-const OPT_TOGGLE_ROWS: i32 = 4;
-const OPT_TOGGLE_X0: i32 = 40;
+/// Width of the two columns of toggles.
 const OPT_TOGGLE_COL_W: i32 = 220;
 const OPT_DIFF_Y: i32 = 368;
-/// UI scale and zoom share one row.
 const OPT_SCALE_Y: i32 = 406;
 const OPT_KEYS_Y: i32 = 444;
 const OPT_ACTIONS_Y: i32 = 482;
 const OPT_HELP_Y: i32 = 524;
+/// First row, row pitch and button width of the Cheats screen.
+const CHEAT_ROW_Y: i32 = 72;
+const CHEAT_ROW_STEP: i32 = 37;
+const CHEAT_BTN_W: i32 = 150;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct MenuSettings {
     pub fx_volume: f32,
     pub music_volume: f32,
     pub dialogue_volume: f32,
-    /// Actor voice-bark volume (`Level.res TEXT 0xf443b[59]`, `RHSoundConfig+0x06`) **[obs]**.
+    /// Volume of the actors' barks (`RHSoundConfig+0x06`) **[obs]**.
     pub comments_volume: f32,
-    /// Hero voice-bark frequency tier `0..=9` (`Level.res TEXT 0xf443b[60]`, `RHSoundConfig+0x08`) **[obs]**.
+    /// How often heroes bark, `0..=9` (`RHSoundConfig+0x08`) **[obs]**.
     pub comments_frequency: u8,
     pub transparent_shadows: bool,
     pub alpha_fov: bool,
-    /// Render ambient background map animations (`Level.res TEXT 0xf443b[50]`, `RHGraphicConfig+0x00`) **[obs]**.
+    /// Animate the scenery (`RHGraphicConfig+0x00`) **[obs]**.
     pub background_animations: bool,
-    /// Render effect animations (`Level.res TEXT 0xf443b[49]`, `RHGraphicConfig+0x03`) **[obs]**.
+    /// Animate effects (`RHGraphicConfig+0x03`) **[obs]**.
     pub effect_animations: bool,
     pub display_outlines: bool,
     pub auto_continue_melee: bool,
     pub difficulty: Difficulty,
     pub key_set: KeySet,
-    /// User-defined 28-slot DirectInput scan codes (`RHPlayerProfile+0x3c`, `0` = unbound) **[obs]**.
+    /// User-defined DirectInput scan codes (`RHPlayerProfile+0x3c`, `0` = unbound) **[obs]**.
     pub custom_keys: [u16; NUM_ACTIVE_KEYS],
-    /// Zoom out to 0.4× (default) instead of the classic 0.75× limit **[eng]**.
+    /// Zoom out to 0.4x instead of the classic 0.75x **[eng]**.
     pub wide_zoom: bool,
-    /// HUD and menu size **[eng]**.
     pub ui_scale: UiScale,
-    /// Draw level backdrops from the player's AI-upscaled pack (`rhhdpack`) when zoomed in **[eng]**.
+    /// Use the player's upscaled backdrops (`rhhdpack`) when zoomed in **[eng]**.
     pub hd_backgrounds: bool,
 }
 
@@ -236,177 +198,216 @@ impl Default for MenuSettings {
     }
 }
 
+/// An option `T` on the Options screen: string index and English label, setting, help line.
+struct OptionRow<T: 'static>(usize, &'static str, fn(&mut MenuSettings) -> &mut T, &'static str);
+
+/// String index of labels the original does not have.
+const NO_TEXT: usize = usize::MAX;
+const VOLUME_HELP: &str = "Drag the knob or click the end buttons to change the volume.";
+/// The volume sliders; one more slider sets the comments frequency.
+const VOLUMES: [OptionRow<f32>; 4] = [
+    OptionRow(56, "FX volume", |s| &mut s.fx_volume, VOLUME_HELP),
+    OptionRow(58, "Music volume", |s| &mut s.music_volume, VOLUME_HELP),
+    OptionRow(57, "Dialogue volume", |s| &mut s.dialogue_volume, VOLUME_HELP),
+    OptionRow(
+        59, "Comments volume", |s| &mut s.comments_volume, "Volume of character voice barks (guards, civilians and heroes).",
+    ),
+];
+const FREQUENCY_HELP: &str = "How often heroes speak comments: 0 = silent, 5 = combat/status, 9 = all clicks and orders.";
+const TOGGLES: [OptionRow<bool>; 7] = [
+    OptionRow(
+        48, "Transparent shadows", |s| &mut s.transparent_shadows,
+        "Shadows darken the ground under them. Off: shadows are drawn solid.",
+    ),
+    OptionRow(
+        47, "Alpha field of vision", |s| &mut s.alpha_fov,
+        "Enemy vision cones are filled see-through. Off: only their outlines are drawn.",
+    ),
+    OptionRow(
+        168, "Display outlines", |s| &mut s.display_outlines,
+        "Show the outline of characters hidden behind walls, roofs and trees.",
+    ),
+    OptionRow(
+        NO_TEXT, "HD backgrounds", |s| &mut s.hd_backgrounds,
+        "Sharper backgrounds when zoomed in, from an upscaled pack you build with rhhdpack (see README).",
+    ),
+    OptionRow(
+        50, "Background animations", |s| &mut s.background_animations,
+        "Animate ambient scenery such as flowing rivers, water ripples and chimney smoke.",
+    ),
+    OptionRow(
+        49, "Effect animations", |s| &mut s.effect_animations,
+        "Animate torches, candles, flames, butterflies and overhead status effects.",
+    ),
+    OptionRow(
+        NO_TEXT, "Auto-continue melee", |s| &mut s.auto_continue_melee,
+        "After a sword blow, your hero keeps fighting the same enemy until you order otherwise.",
+    ),
+];
+
 #[derive(Debug, Clone)]
 pub struct MissionEntry {
     pub stem: String,
-    pub code: String,
     pub title: String,
     pub subtitle: String,
     pub briefing_preview: String,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 enum BtnAction {
     Open(MenuScreen),
-    QuickPlay,
-    NewGame,
-    LoadGame,
-    SaveGame,
-    QuitGame,
-    ResumeGame,
-    RestartMission,
-    ReturnFromPause,
-    ConfirmOptions,
+    /// [`Self::Open`] with the confirming sound.
+    Go(MenuScreen),
+    Do(UiAction),
+    Set(MenuSettings),
+    Ask(Modal),
+    /// Scroll the list by rows.
+    Scroll(isize),
+    RunCheat(&'static str),
+    OpenSaves(SaveLoadMode),
+    QuitMission,
+    OkOptions,
     CancelOptions,
-    SetDifficulty(Difficulty),
-    OpenCheats,
-    CloseCheats,
-    CycleUiScale,
-    ToggleWideZoom,
-    RunCheat(crate::ui::console::Cheat),
-    SetKeySet(KeySet),
     StartSelectedMission,
-    BackToMain,
-    ScrollMissionsUp,
-    ScrollMissionsDown,
-    ConfirmSlotAction,
-    DeleteSelectedSlot,
-    BackFromSaveLoad,
-    ConfirmYes,
-    ConfirmNo,
-    SelectHighlightedProfile,
-    OpenNewProfile,
-    OpenRenameProfile,
-    OpenDeleteProfile,
-    ProfileModalDifficulty(Difficulty),
-    ProfileModalConfirm,
-    ProfileModalCancel,
-    PlayIntroMovie,
-    PlayOutroMovie,
+    /// Load or save the selected slot.
+    UseSlot,
+    LeaveSaves,
+    UseProfile,
+    NewProfileDifficulty(Difficulty),
+    Yes,
+    No,
     ShortcutPreset(KeySet),
-    ScrollShortcutsUp,
-    ScrollShortcutsDown,
-    ClearSelectedShortcut,
-    ConfirmShortcuts,
+    Unbind,
+    OkShortcuts,
     CancelShortcuts,
 }
+use BtnAction::*;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum ConfirmKind {
-    Delete(usize),
-    Overwrite(usize),
-}
-
+/// A question over the screen.
 #[derive(Debug, Clone, PartialEq, Eq)]
-enum ProfileModal {
-    New { name: String, difficulty: Difficulty },
-    Rename { id: u32, name: String },
-    Delete { id: u32 },
+enum Modal {
+    DeleteSave(SaveSlot),
+    Overwrite(SaveSlot),
+    NewProfile { name: String, difficulty: Difficulty },
+    RenameProfile { id: u32, name: String },
+    DeleteProfile(u32),
+}
+
+impl Modal {
+    fn size(&self) -> (i32, i32) {
+        match self {
+            Modal::NewProfile { .. } => (480, 280),
+            Modal::RenameProfile { .. } => (460, 210),
+            _ => (460, 180),
+        }
+    }
+
+    /// The name being typed.
+    fn name(&mut self) -> Option<&mut String> {
+        match self {
+            Modal::NewProfile { name, .. } | Modal::RenameProfile { name, .. } => Some(name),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum SliderId {
-    Fx,
-    Music,
-    Dialogue,
-    CommentsVolume,
-    CommentsFrequency,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum ToggleId {
-    TransparentShadows,
-    AlphaFov,
-    BackgroundAnimations,
-    EffectAnimations,
-    DisplayOutlines,
-    AutoContinueMelee,
-    HdBackgrounds,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum HoverTarget {
+enum Target {
     Button(usize),
-    Slider(SliderId),
-    Toggle(ToggleId),
-    MissionRow(usize),
-    SaveSlotRow(usize),
-    ProfileRow(usize),
-    ShortcutRow(usize),
+    Slider(usize),
+    Toggle(usize),
+    Row(usize),
 }
 
-struct BtnSpec {
+struct Btn {
     rect: RectI,
     label: String,
     action: BtnAction,
     enabled: bool,
     selected: bool,
+    /// Help line on the Options screen.
+    help: &'static str,
 }
 
-struct SliderSpec {
-    id: SliderId,
-    label: String,
-    rect: RectI,
-    value: f32,
+impl Btn {
+    fn enabled(self, enabled: bool) -> Self {
+        Self { enabled, ..self }
+    }
+
+    fn selected(self, selected: bool) -> Self {
+        Self { selected, ..self }
+    }
+
+    fn help(self, help: &'static str) -> Self {
+        Self { help, ..self }
+    }
 }
 
-struct ToggleSpec {
-    id: ToggleId,
-    label: String,
-    rect: RectI,
-    checked: bool,
+fn btn(rect: RectI, label: impl Into<String>, action: BtnAction) -> Btn {
+    Btn { rect, label: label.into(), action, enabled: true, selected: false, help: "" }
 }
 
-struct ScreenLayout {
-    buttons: Vec<BtnSpec>,
-    sliders: Vec<SliderSpec>,
-    toggles: Vec<ToggleSpec>,
-    mission_rows: Vec<(usize, RectI)>,
-    slot_rows: Vec<(usize, RectI)>,
-    profile_rows: Vec<(usize, RectI)>,
-    shortcut_rows: Vec<(usize, RectI)>,
+/// Where the widgets of a screen are.
+#[derive(Default)]
+struct Layout {
+    buttons: Vec<Btn>,
+    /// The [`VOLUMES`] and the comments frequency.
+    sliders: Vec<RectI>,
+    /// Boxes of the [`TOGGLES`].
+    toggles: Vec<RectI>,
+    /// The visible rows of the list, with their index.
+    rows: Vec<(usize, RectI)>,
 }
 
+#[derive(Debug, Clone, Copy, Default)]
+struct List {
+    selected: usize,
+    scroll: usize,
+}
+
+// Index of the lists in `Menu::lists`.
+const MISSIONS: usize = 0;
+const SLOTS: usize = 1;
+const PROFILES: usize = 2;
+const KEYS: usize = 3;
+
+#[derive(Default)]
 pub struct Menu {
     pub screen: MenuScreen,
     pub return_screen: MenuScreen,
     pub settings: MenuSettings,
     saved_settings: MenuSettings,
     pub missions: Vec<MissionEntry>,
-    pub selected_mission: usize,
-    pub mission_scroll: usize,
     pub has_campaign_progress: bool,
-    pub save_load_mode: SaveLoadMode,
-    pub save_slots: Vec<SaveSlotInfo>,
-    pub selected_slot: usize,
-    pub profiles: Vec<PlayerProfile>,
-    pub active_profile_id: u32,
-    pub selected_profile: usize,
-    profile_modal: Option<ProfileModal>,
-    pub outro_unlocked: bool,
+    save_load_mode: SaveLoadMode,
+    save_slots: Vec<SaveSlotInfo>,
+    /// Never empty.
+    profiles: Vec<PlayerProfile>,
+    active_profile_id: u32,
+    lists: [List; 4],
+    modal: Option<Modal>,
     pub credits_scroll: f32,
     credits_max_scroll: f32,
     shortcuts_keys: [u16; NUM_ACTIVE_KEYS],
     shortcuts_key_set: KeySet,
-    /// Working copy of the user-defined set while the Shortcuts screen is open: preset switches
-    /// stash edits here, and only `OK` copies it into `settings.custom_keys` (Cancel discards).
+    /// The user-defined set while the Shortcuts screen is open: presets keep edits here, and only
+    /// `OK` copies it into the settings.
     shortcuts_custom_draft: [u16; NUM_ACTIVE_KEYS],
-    shortcuts_scroll: usize,
-    shortcuts_selected: usize,
     shortcuts_listening: Option<usize>,
     shortcuts_status: Option<String>,
-    pub start_backdrop: Option<Image565>,
-    /// Cheats screen **[eng]**: current state of the toggle codes (set by the game each frame).
-    pub cheat_toggles: Vec<(crate::ui::console::Cheat, bool)>,
-    /// Cheats screen: what the last code answered (the console's lines).
+    start_backdrop: Option<Image565>,
+    /// State of the toggle codes, set by the game each frame.
+    pub cheat_toggles: Vec<(super::console::Cheat, bool)>,
+    /// What the last code answered.
     pub cheat_status: Vec<String>,
     pub mouse_pos: (f32, f32),
     pub draw_cursor: bool,
     last_view: (i32, i32),
-    hover: Option<HoverTarget>,
-    pressed_btn: Option<usize>,
-    dragging_slider: Option<SliderId>,
-    confirm: Option<ConfirmKind>,
+    hover: Option<Target>,
+    /// Button held or slider dragged.
+    pressed: Option<Target>,
+    /// Sounds to play after the current event.
+    sounds: Vec<u32>,
 }
 
 impl Menu {
@@ -415,52 +416,20 @@ impl Menu {
     }
 
     pub fn with_screen(gd: &GameData, sys: &TextSystem, screen: MenuScreen) -> Result<Self> {
-        let start_backdrop = gd
-            .find(&["2047", "data", "Interface", "Start.sxt"])
-            .or_else(|| gd.find(&["DATA", "Interface", "Start.sxt"]))
-            .and_then(|p| std::fs::read(p).ok())
-            .and_then(|bytes| read_images(&bytes).ok())
-            .and_then(|mut imgs| (!imgs.is_empty()).then(|| imgs.swap_remove(0)));
-
-        let credits_h = sys.pic(PIC_CREDITS_ROLL).map_or(7659.0, |p| p.height as f32);
-        let missions = discover_missions(gd, sys);
-        let save_slots = list_slots();
+        let start = gd.find(&["2047", "data", "Interface", "Start.sxt"]);
+        let start = start.or_else(|| gd.find(&["DATA", "Interface", "Start.sxt"])).and_then(|p| std::fs::read(p).ok());
         Ok(Self {
             screen,
-            return_screen: MenuScreen::Main,
-            settings: MenuSettings::default(),
-            saved_settings: MenuSettings::default(),
-            missions,
-            selected_mission: 0,
-            mission_scroll: 0,
-            has_campaign_progress: false,
-            save_load_mode: SaveLoadMode::Load,
-            save_slots,
-            selected_slot: 0,
+            missions: discover_missions(gd, sys),
+            save_slots: list_slots(),
             profiles: vec![PlayerProfile::new(0, DEFAULT_PROFILE_NAME, 1)],
-            active_profile_id: 0,
-            selected_profile: 0,
-            profile_modal: None,
-            outro_unlocked: false,
-            credits_scroll: 0.0,
-            credits_max_scroll: credits_h,
+            credits_max_scroll: sys.pic(PIC_CREDITS_ROLL).map_or(0.0, |p| p.height as f32),
             shortcuts_keys: InputBindings::preset_diks(KeySet::Wasd),
-            shortcuts_key_set: KeySet::Wasd,
-            shortcuts_custom_draft: [0; NUM_ACTIVE_KEYS],
-            shortcuts_scroll: 0,
-            shortcuts_selected: 0,
-            shortcuts_listening: None,
-            shortcuts_status: None,
-            start_backdrop,
-            cheat_toggles: Vec::new(),
-            cheat_status: Vec::new(),
+            start_backdrop: start.and_then(|bytes| read_images(&bytes).ok()?.into_iter().next()),
             mouse_pos: (512.0, 384.0),
             draw_cursor: true,
             last_view: (1024, 768),
-            hover: None,
-            pressed_btn: None,
-            dragging_slider: None,
-            confirm: None,
+            ..Self::default()
         })
     }
 
@@ -470,90 +439,76 @@ impl Menu {
     }
 
     pub fn set_profiles(&mut self, profiles: Vec<PlayerProfile>, active_id: u32) {
-        self.profiles = if profiles.is_empty() {
-            vec![PlayerProfile::new(0, DEFAULT_PROFILE_NAME, 1)]
-        } else {
-            profiles
-        };
-        self.active_profile_id = active_id;
-        if let Some(pos) = self.profiles.iter().position(|p| p.id == active_id) {
-            self.selected_profile = pos;
-            self.outro_unlocked = self.profiles[pos].outro_unlocked();
-        } else {
-            self.selected_profile = 0;
-            self.outro_unlocked = self.profiles[0].outro_unlocked();
+        self.profiles = profiles;
+        if self.profiles.is_empty() {
+            self.profiles.push(PlayerProfile::new(0, DEFAULT_PROFILE_NAME, 1));
         }
+        self.active_profile_id = active_id;
+        self.lists[PROFILES].selected = self.active_profile();
     }
 
-    pub fn active_profile(&self) -> Option<&PlayerProfile> {
-        self.profiles
-            .iter()
-            .find(|p| p.id == self.active_profile_id)
-            .or_else(|| self.profiles.first())
+    /// Index of the active profile, else the first.
+    fn active_profile(&self) -> usize {
+        self.profiles.iter().position(|p| p.id == self.active_profile_id).unwrap_or(0)
     }
 
     /// Modal prompts and key binding capture suppress global hotkeys.
     pub fn is_capturing_input(&self) -> bool {
-        self.confirm.is_some() || self.profile_modal.is_some() || self.shortcuts_listening.is_some()
+        self.modal.is_some() || self.shortcuts_listening.is_some()
     }
 
-    /// Advance time-driven menu animations (currently the `50 px/s` Credits scroll, `0x52fcf7`).
+    /// Run the credits (`0x52fcf7`).
     pub fn update(&mut self, dt: f64) {
         if self.screen == MenuScreen::Credits {
-            self.credits_scroll = (self.credits_scroll + dt.max(0.0) as f32 * CREDITS_SCROLL_PX_PER_SEC)
-                .min(self.credits_max_scroll);
+            self.scroll_credits(dt.max(0.0) as f32 * CREDITS_SCROLL_PX_PER_SEC);
         }
+    }
+
+    fn scroll_credits(&mut self, by: f32) {
+        self.credits_scroll = (self.credits_scroll + by).clamp(0.0, self.credits_max_scroll);
     }
 
     pub fn refresh_save_slots(&mut self) {
         self.save_slots = list_slots();
-        if self.selected_slot >= self.save_slots.len() {
-            self.selected_slot = 0;
+        if self.lists[SLOTS].selected >= self.save_slots.len() {
+            self.lists[SLOTS].selected = 0;
         }
     }
 
-    pub fn has_any_save(&self) -> bool {
+    fn has_any_save(&self) -> bool {
         self.save_slots.iter().any(SaveSlotInfo::occupied)
     }
 
     pub fn open(&mut self, screen: MenuScreen) {
-        if screen == MenuScreen::Options && !matches!(self.screen, MenuScreen::Options | MenuScreen::Shortcuts | MenuScreen::Cheats) {
-            self.return_screen = self.screen;
-            self.saved_settings = self.settings;
-        }
-        if matches!(screen, MenuScreen::Main | MenuScreen::Pause | MenuScreen::SaveLoad) {
-            self.refresh_save_slots();
-        }
-        if screen == MenuScreen::Credits {
-            self.credits_scroll = 0.0;
-        }
-        if screen == MenuScreen::Cheats {
-            self.cheat_status.clear();
-        }
-        if screen == MenuScreen::Shortcuts {
-            self.init_shortcuts_editor();
+        use MenuScreen::*;
+        match screen {
+            Options if !matches!(self.screen, Options | Shortcuts | Cheats) => {
+                self.return_screen = self.screen;
+                self.saved_settings = self.settings;
+            }
+            Main | Pause | SaveLoad => self.refresh_save_slots(),
+            Credits => self.credits_scroll = 0.0,
+            Cheats => self.cheat_status.clear(),
+            Shortcuts => {
+                self.shortcuts_key_set = self.settings.key_set;
+                self.shortcuts_custom_draft = self.settings.custom_keys;
+                self.load_shortcut_preset();
+                self.lists[KEYS] = List::default();
+            }
+            _ => {}
         }
         self.screen = screen;
         self.hover = None;
-        self.pressed_btn = None;
-        self.dragging_slider = None;
-        self.confirm = None;
-        self.profile_modal = None;
+        self.pressed = None;
+        self.modal = None;
         self.shortcuts_listening = None;
         self.shortcuts_status = None;
     }
 
-    fn init_shortcuts_editor(&mut self) {
-        self.shortcuts_key_set = self.settings.key_set;
-        self.shortcuts_custom_draft = self.settings.custom_keys;
-        self.shortcuts_keys = match self.settings.key_set {
-            KeySet::UserDefined if self.settings.has_custom_keys() => self.settings.custom_keys,
-            other => InputBindings::preset_diks(other),
-        };
-        self.shortcuts_scroll = 0;
-        self.shortcuts_selected = 0;
-        self.shortcuts_listening = None;
-        self.shortcuts_status = None;
+    fn load_shortcut_preset(&mut self) {
+        let custom = self.shortcuts_key_set == KeySet::UserDefined && self.shortcuts_custom_draft.iter().any(|&k| k != 0);
+        self.shortcuts_keys =
+            if custom { self.shortcuts_custom_draft } else { InputBindings::preset_diks(self.shortcuts_key_set) };
     }
 
     pub fn open_save_load(&mut self, mode: SaveLoadMode) {
@@ -561,776 +516,352 @@ impl Menu {
             self.return_screen = self.screen;
         }
         self.save_load_mode = mode;
-        self.refresh_save_slots();
-        if mode == SaveLoadMode::Save && self.save_slots.get(self.selected_slot).is_some_and(|s| s.slot == SaveSlot::Quicksave) {
-            // Default manual Save cursor to Slot 1 rather than Quicksave.
-            if self.save_slots.len() > 1 {
-                self.selected_slot = 1;
-            }
+        self.open(MenuScreen::SaveLoad);
+        if mode == SaveLoadMode::Save && self.selected_slot().slot == SaveSlot::Quicksave {
+            self.lists[SLOTS].selected = 1;
         }
-        self.screen = MenuScreen::SaveLoad;
-        self.hover = None;
-        self.pressed_btn = None;
-        self.dragging_slider = None;
-        self.confirm = None;
-        self.profile_modal = None;
+    }
+
+    fn selected_slot(&self) -> &SaveSlotInfo {
+        &self.save_slots[self.lists[SLOTS].selected]
     }
 
     pub fn set_view_size(&mut self, width: u32, height: u32) {
         self.last_view = (width.max(1) as i32, height.max(1) as i32);
     }
 
-    pub fn handle_event(
-        &mut self,
-        event: &Event,
-        sys: &TextSystem,
-        mut audio: Option<&mut Audio>,
-    ) -> Option<UiAction> {
-        match event {
-            Event::Window { win_event: sdl3::event::WindowEvent::Resized(w, h), .. } => {
-                let view = ((*w).max(1) as u32, (*h).max(1) as u32);
+    pub fn handle_event(&mut self, event: &Event, sys: &TextSystem, audio: Option<&mut Audio>) -> Option<UiAction> {
+        let action = self.event(event, sys);
+        let sounds = std::mem::take(&mut self.sounds);
+        if let Some(audio) = audio {
+            for id in sounds {
+                let _ = audio.play_menu_sfx(id);
+            }
+        }
+        action
+    }
+
+    fn event(&mut self, event: &Event, sys: &TextSystem) -> Option<UiAction> {
+        match *event {
+            Event::Window { win_event: WindowEvent::Resized(w, h), .. } => {
+                let view = (w.max(1) as u32, h.max(1) as u32);
                 let scale = self.settings.ui_scale.factor(view);
                 self.set_view_size((view.0 as f32 / scale).round() as u32, (view.1 as f32 / scale).round() as u32);
-                None
             }
-            Event::Window { win_event: sdl3::event::WindowEvent::FocusLost, .. } => {
-                self.pressed_btn = None;
-                self.dragging_slider = None;
+            Event::Window { win_event: WindowEvent::FocusLost, .. } => {
+                self.pressed = None;
                 self.hover = None;
-                None
             }
-            Event::TextInput { text, .. } => {
-                if let Some(ProfileModal::New { name, .. } | ProfileModal::Rename { name, .. }) =
-                    self.profile_modal.as_mut()
-                {
-                    for ch in text.chars() {
-                        if !ch.is_control() && name.chars().count() < MAX_PROFILE_NAME_LEN {
-                            name.push(ch);
-                        }
-                    }
-                    play_sfx(&mut audio, SFX_HOVER);
+            Event::TextInput { ref text, .. } => {
+                if let Some(name) = self.modal.as_mut().and_then(Modal::name) {
+                    let room = MAX_PROFILE_NAME_LEN.saturating_sub(name.chars().count());
+                    name.extend(text.chars().filter(|ch| !ch.is_control()).take(room));
+                    self.sounds.push(SFX_HOVER);
                 }
-                None
             }
             Event::KeyDown { keycode, scancode, keymod, repeat: false, .. } => {
                 if let Some(slot) = self.shortcuts_listening {
-                    return self.handle_shortcut_capture(slot, *scancode, sys, audio);
+                    self.bind_shortcut(slot, scancode?, sys);
+                } else if self.modal.is_some() {
+                    return self.modal_key(keycode?, keymod);
+                } else {
+                    return self.handle_key(keycode?);
                 }
-                if self.profile_modal.is_some() {
-                    return self.handle_profile_modal_key(*keycode, *keymod, audio);
-                }
-                if let Some(key) = *keycode {
-                    return self.handle_key(key, audio.as_deref_mut());
-                }
-                None
             }
-            Event::MouseWheel { y, .. } => {
-                if *y != 0.0 {
-                    match self.screen {
-                        MenuScreen::MissionSelect => {
-                            self.scroll_missions(if *y > 0.0 { -2 } else { 2 });
-                            play_sfx(&mut audio, SFX_HOVER);
-                        }
-                        MenuScreen::Shortcuts if self.shortcuts_listening.is_none() => {
-                            self.scroll_shortcuts(if *y > 0.0 { -2 } else { 2 });
-                            play_sfx(&mut audio, SFX_HOVER);
-                        }
-                        MenuScreen::Credits => {
-                            let step = if *y > 0.0 { -48.0 } else { 48.0 };
-                            self.credits_scroll = (self.credits_scroll + step).clamp(0.0, self.credits_max_scroll);
-                        }
-                        _ => {}
-                    }
+            Event::MouseWheel { y, .. } if y != 0.0 => match self.screen {
+                MenuScreen::Credits => self.scroll_credits(if y > 0.0 { -CREDITS_STEP } else { CREDITS_STEP }),
+                MenuScreen::MissionSelect | MenuScreen::Shortcuts if self.shortcuts_listening.is_none() => {
+                    return self.trigger(Scroll(if y > 0.0 { -2 } else { 2 }));
                 }
-                None
-            }
+                _ => {}
+            },
             Event::MouseMotion { x, y, .. } => {
-                let (x, y) = (*x, *y);
                 self.mouse_pos = (x, y);
-                if let Some(sid) = self.dragging_slider {
-                    let layout = self.layout(sys);
-                    if let Some(sl) = layout.sliders.iter().find(|s| s.id == sid) {
-                        self.set_slider_from_x(sid, sl.rect, x);
-                        return Some(UiAction::UpdateSettings(self.settings));
-                    }
-                    return None;
+                if let Some(Target::Slider(i)) = self.pressed {
+                    return self.drag_slider(i, sys);
                 }
                 let prev = self.hover;
-                self.hover = self.hit_test(sys, x, y);
+                self.hover = self.hit_test(sys);
                 if self.hover.is_some() && self.hover != prev {
-                    play_sfx(&mut audio, SFX_HOVER);
+                    self.sounds.push(SFX_HOVER);
                 }
-                None
             }
             Event::MouseButtonDown { mouse_btn: MouseButton::Right, x, y, .. } => {
-                let (x, y) = (*x, *y);
                 self.mouse_pos = (x, y);
                 if self.screen == MenuScreen::Shortcuts
-                    && let Some(HoverTarget::ShortcutRow(idx)) = self.hit_test(sys, x, y)
-                    && idx < NUM_ACTIVE_KEYS
+                    && let Some(Target::Row(idx)) = self.hit_test(sys)
                 {
-                    self.shortcuts_selected = idx;
-                    self.shortcuts_listening = None;
-                    self.shortcuts_keys[idx] = 0;
-                    self.shortcuts_key_set = KeySet::UserDefined;
-                    self.shortcuts_status = Some(self.label_or(sys, 233, "Empty!"));
-                    play_sfx(&mut audio, SFX_CLICK);
+                    self.lists[KEYS].selected = idx;
+                    self.trigger(Unbind);
+                    self.shortcuts_status = Some(label(sys, 233, "Empty!").into());
                 }
-                None
             }
             Event::MouseButtonDown { mouse_btn: MouseButton::Left, x, y, clicks, .. } => {
-                let (x, y, clicks) = (*x, *y, *clicks);
                 self.mouse_pos = (x, y);
                 if self.screen == MenuScreen::Credits {
-                    play_sfx(&mut audio, SFX_CONFIRM);
-                    self.open(MenuScreen::Main);
-                    return None;
+                    return self.trigger(Go(MenuScreen::Main));
                 }
-                if self.shortcuts_listening.is_some() {
-                    self.shortcuts_listening = None;
-                }
-                let hit = self.hit_test(sys, x, y);
-                self.hover = hit;
-                match hit {
-                    Some(HoverTarget::Button(i)) => {
-                        let layout = self.layout(sys);
-                        if layout.buttons.get(i).is_some_and(|b| b.enabled) {
-                            self.pressed_btn = Some(i);
-                        }
-                        None
+                self.shortcuts_listening = None;
+                self.hover = self.hit_test(sys);
+                match self.hover? {
+                    hit @ Target::Button(i) => self.pressed = self.layout(sys).buttons[i].enabled.then_some(hit),
+                    hit @ Target::Slider(i) => {
+                        self.pressed = Some(hit);
+                        self.sounds.push(SFX_MISSION_SLIDER);
+                        return self.drag_slider(i, sys);
                     }
-                    Some(HoverTarget::Slider(sid)) => {
-                        self.dragging_slider = Some(sid);
-                        let layout = self.layout(sys);
-                        if let Some(sl) = layout.sliders.iter().find(|s| s.id == sid) {
-                            self.set_slider_from_x(sid, sl.rect, x);
-                            play_sfx(&mut audio, SFX_MISSION_SLIDER);
-                            return Some(UiAction::UpdateSettings(self.settings));
-                        }
-                        None
+                    Target::Toggle(i) => {
+                        let on = TOGGLES[i].2(&mut self.settings);
+                        *on = !*on;
+                        return self.trigger(Set(self.settings));
                     }
-                    Some(HoverTarget::Toggle(tid)) => {
-                        match tid {
-                            ToggleId::TransparentShadows => {
-                                self.settings.transparent_shadows = !self.settings.transparent_shadows
-                            }
-                            ToggleId::AlphaFov => self.settings.alpha_fov = !self.settings.alpha_fov,
-                            ToggleId::BackgroundAnimations => {
-                                self.settings.background_animations =
-                                    !self.settings.background_animations
-                            }
-                            ToggleId::EffectAnimations => {
-                                self.settings.effect_animations = !self.settings.effect_animations
-                            }
-                            ToggleId::DisplayOutlines => {
-                                self.settings.display_outlines = !self.settings.display_outlines
-                            }
-                            ToggleId::AutoContinueMelee => {
-                                self.settings.auto_continue_melee =
-                                    !self.settings.auto_continue_melee
-                            }
-                            ToggleId::HdBackgrounds => self.settings.hd_backgrounds = !self.settings.hd_backgrounds,
+                    Target::Row(idx) => {
+                        let (list, ..) = self.list()?;
+                        self.lists[list].selected = idx;
+                        if list == KEYS {
+                            self.listen();
+                            return None;
                         }
-                        play_sfx(&mut audio, SFX_CLICK);
-                        Some(UiAction::UpdateSettings(self.settings))
-                    }
-                    Some(HoverTarget::MissionRow(idx)) => {
-                        if idx < self.missions.len() {
-                            self.selected_mission = idx;
-                            play_sfx(&mut audio, SFX_MISSION_SLIDER);
+                        self.sounds.push(SFX_MISSION_SLIDER);
+                        match list {
+                            SLOTS if clicks >= 2 && self.save_load_mode == SaveLoadMode::Load => return self.trigger(UseSlot),
+                            PROFILES if clicks >= 2 => return self.trigger(UseProfile),
+                            _ => {}
                         }
-                        None
                     }
-                    Some(HoverTarget::SaveSlotRow(idx)) => {
-                        if idx < self.save_slots.len() {
-                            self.selected_slot = idx;
-                            play_sfx(&mut audio, SFX_MISSION_SLIDER);
-                            if clicks >= 2 && self.save_load_mode == SaveLoadMode::Load
-                                && self.save_slots[idx].header.is_some()
-                            {
-                                return self.trigger_button(BtnAction::ConfirmSlotAction, audio);
-                            }
-                        }
-                        None
-                    }
-                    Some(HoverTarget::ProfileRow(idx)) => {
-                        if idx < self.profiles.len() {
-                            self.selected_profile = idx;
-                            play_sfx(&mut audio, SFX_MISSION_SLIDER);
-                            if clicks >= 2 {
-                                return self.trigger_button(BtnAction::SelectHighlightedProfile, audio);
-                            }
-                        }
-                        None
-                    }
-                    Some(HoverTarget::ShortcutRow(idx)) => {
-                        if idx < NUM_ACTIVE_KEYS {
-                            self.shortcuts_selected = idx;
-                            self.shortcuts_listening = Some(idx);
-                            self.shortcuts_status = Some("Press a key to bind (Esc to cancel)".to_string());
-                            play_sfx(&mut audio, SFX_CLICK);
-                        }
-                        None
-                    }
-                    None => None,
                 }
             }
             Event::MouseButtonUp { mouse_btn: MouseButton::Left, x, y, .. } => {
-                let (x, y) = (*x, *y);
                 self.mouse_pos = (x, y);
-                let was_slider = self.dragging_slider.take();
-                let pressed = self.pressed_btn.take();
-                let hit = self.hit_test(sys, x, y);
-                self.hover = hit;
-                if was_slider.is_some() {
-                    return Some(UiAction::UpdateSettings(self.settings));
-                }
-                if let (Some(p_idx), Some(HoverTarget::Button(h_idx))) = (pressed, hit)
-                    && p_idx == h_idx
-                {
-                    let layout = self.layout(sys);
-                    if let Some(btn) = layout.buttons.get(p_idx)
-                        && btn.enabled
-                    {
-                        return self.trigger_button(btn.action, audio);
+                self.hover = self.hit_test(sys);
+                match self.pressed.take()? {
+                    Target::Slider(_) => return Some(UiAction::UpdateSettings(self.settings)),
+                    hit @ Target::Button(i) if self.hover == Some(hit) => {
+                        let button = self.layout(sys).buttons.swap_remove(i);
+                        return button.enabled.then(|| self.trigger(button.action)).flatten();
                     }
+                    _ => {}
                 }
-                None
             }
-            _ => None,
-        }
-    }
-
-    pub fn pending_confirm(&self) -> bool {
-        self.confirm.is_some() || matches!(self.profile_modal, Some(ProfileModal::Delete { .. }))
-    }
-
-    fn handle_shortcut_capture(
-        &mut self,
-        slot: usize,
-        scancode: Option<Scancode>,
-        sys: &TextSystem,
-        mut audio: Option<&mut Audio>,
-    ) -> Option<UiAction> {
-        let Some(sc) = scancode else {
-            return None;
-        };
-        if sc == Scancode::Escape {
-            self.shortcuts_listening = None;
-            self.shortcuts_status = None;
-            play_sfx(&mut audio, SFX_CLICK);
-            return None;
-        }
-        match InputBindings::rebind_slot(&mut self.shortcuts_keys, slot, sc) {
-            RebindOutcome::Bound { cleared_slot } => {
-                self.shortcuts_key_set = KeySet::UserDefined;
-                self.shortcuts_listening = None;
-                self.shortcuts_status = cleared_slot.and_then(|c| {
-                    BindAction::from_slot(c).map(|act| {
-                        let name = self.label_or(sys, act.text_index(), "action");
-                        let empty = self.label_or(sys, 233, "Empty!");
-                        format!("{name}: {empty}")
-                    })
-                });
-                play_sfx(&mut audio, SFX_CONFIRM);
-            }
-            RebindOutcome::Reserved => {
-                self.shortcuts_listening = None;
-                self.shortcuts_status = Some(self.label_or(sys, 234, "Reserved!"));
-                play_sfx(&mut audio, SFX_CLICK);
-            }
-            RebindOutcome::Unsupported => {
-                self.shortcuts_listening = None;
-                self.shortcuts_status = Some("Key not supported".to_string());
-                play_sfx(&mut audio, SFX_CLICK);
-            }
+            _ => {}
         }
         None
     }
 
-    fn handle_profile_modal_key(
-        &mut self,
-        keycode: Option<Keycode>,
-        keymod: Mod,
-        mut audio: Option<&mut Audio>,
-    ) -> Option<UiAction> {
-        let Some(key) = keycode else {
-            return None;
-        };
-        match &self.profile_modal {
-            Some(ProfileModal::Delete { .. }) => match key {
-                Keycode::Return | Keycode::KpEnter | Keycode::Y => {
-                    self.trigger_button(BtnAction::ProfileModalConfirm, audio)
-                }
-                Keycode::Escape | Keycode::N => {
-                    self.trigger_button(BtnAction::ProfileModalCancel, audio)
-                }
-                _ => None,
-            },
-            Some(ProfileModal::New { .. } | ProfileModal::Rename { .. }) => match key {
-                Keycode::Return | Keycode::KpEnter => {
-                    self.trigger_button(BtnAction::ProfileModalConfirm, audio)
-                }
-                Keycode::Escape => self.trigger_button(BtnAction::ProfileModalCancel, audio),
-                Keycode::Backspace => {
-                    if let Some(ProfileModal::New { name, .. } | ProfileModal::Rename { name, .. }) =
-                        self.profile_modal.as_mut()
-                    {
-                        name.pop();
-                        play_sfx(&mut audio, SFX_HOVER);
-                    }
-                    None
-                }
-                other => {
-                    if let Some(ch) = keycode_to_profile_char(other, keymod)
-                        && let Some(ProfileModal::New { name, .. } | ProfileModal::Rename { name, .. }) =
-                            self.profile_modal.as_mut()
-                        && name.chars().count() < MAX_PROFILE_NAME_LEN
-                    {
-                        name.push(ch);
-                        play_sfx(&mut audio, SFX_HOVER);
-                    }
-                    None
-                }
-            },
-            None => None,
+    /// Set slider `i` from the pointer.
+    fn drag_slider(&mut self, i: usize, sys: &TextSystem) -> Option<UiAction> {
+        const PAD: f32 = 16.0;
+        let r = *self.layout(sys).sliders.get(i)?;
+        let span = (r.w as f32 - PAD * 2.0).max(1.0);
+        let v = ((self.mouse_pos.0 - (r.x as f32 + PAD)) / span).clamp(0.0, 1.0);
+        match VOLUMES.get(i) {
+            Some(volume) => *volume.2(&mut self.settings) = v,
+            None => self.settings.comments_frequency = (v * MAX_COMMENTS_FREQUENCY as f32).round() as u8,
+        }
+        Some(UiAction::UpdateSettings(self.settings))
+    }
+
+    /// Whether a question waits for yes or no.
+    pub fn pending_confirm(&self) -> bool {
+        self.modal.clone().is_some_and(|mut m| m.name().is_none())
+    }
+
+    fn listen(&mut self) {
+        self.shortcuts_listening = Some(self.lists[KEYS].selected);
+        self.shortcuts_status = Some("Press a key to bind (Esc to cancel)".into());
+        self.sounds.push(SFX_CLICK);
+    }
+
+    fn bind_shortcut(&mut self, slot: usize, key: Scancode, sys: &TextSystem) {
+        self.shortcuts_listening = None;
+        self.shortcuts_status = None;
+        self.sounds.push(SFX_CLICK);
+        if key == Scancode::Escape {
+            return;
+        }
+        match InputBindings::rebind_slot(&mut self.shortcuts_keys, slot, key) {
+            RebindOutcome::Bound { cleared_slot } => {
+                self.shortcuts_key_set = KeySet::UserDefined;
+                self.shortcuts_status = cleared_slot.and_then(BindAction::from_slot).map(|act| {
+                    format!("{}: {}", label(sys, act.text_index(), "action"), label(sys, 233, "Empty!"))
+                });
+                self.sounds = vec![SFX_CONFIRM];
+            }
+            RebindOutcome::Reserved => self.shortcuts_status = Some(label(sys, 234, "Reserved!").into()),
+            RebindOutcome::Unsupported => self.shortcuts_status = Some("Key not supported".into()),
         }
     }
 
-    fn handle_key(&mut self, key: Keycode, mut audio: Option<&mut Audio>) -> Option<UiAction> {
-        if self.confirm.is_some() {
-            return match key {
-                Keycode::Return | Keycode::KpEnter | Keycode::Y => {
-                    self.trigger_button(BtnAction::ConfirmYes, audio)
-                }
-                Keycode::Escape | Keycode::N => self.trigger_button(BtnAction::ConfirmNo, audio),
-                _ => None,
-            };
+    fn modal_key(&mut self, key: Keycode, keymod: Mod) -> Option<UiAction> {
+        let name = self.modal.as_mut()?.name();
+        match (key, name) {
+            (Keycode::Return | Keycode::KpEnter, _) | (Keycode::Y, None) => return self.trigger(Yes),
+            (Keycode::Escape, _) | (Keycode::N, None) => return self.trigger(No),
+            (Keycode::Backspace, Some(name)) => {
+                name.pop();
+            }
+            (_, Some(name)) if name.chars().count() < MAX_PROFILE_NAME_LEN => name.push(typed_char(key, keymod)?),
+            _ => return None,
         }
+        self.sounds.push(SFX_HOVER);
+        None
+    }
+
+    fn handle_key(&mut self, key: Keycode) -> Option<UiAction> {
+        use MenuScreen::*;
+        let enter = matches!(key, Keycode::Return | Keycode::KpEnter);
         match (self.screen, key) {
-            (MenuScreen::Pause, Keycode::Escape) => {
-                play_sfx(&mut audio, SFX_CONFIRM);
-                Some(UiAction::ResumeGame)
+            (Pause, Keycode::Escape) => return self.trigger(Do(UiAction::ResumeGame)),
+            (Options, Keycode::Escape) => {
+                self.sounds.push(SFX_CONFIRM);
+                return self.cancel_options();
             }
-            (MenuScreen::Options, Keycode::Escape) => {
-                self.settings = self.saved_settings;
-                self.screen = self.return_screen;
-                play_sfx(&mut audio, SFX_CONFIRM);
-                Some(UiAction::UpdateSettings(self.settings))
+            (Cheats, Keycode::Escape) => return self.trigger(Go(Options)),
+            (MissionSelect, Keycode::Escape) => {
+                self.screen = Main;
+                self.sounds.push(SFX_CONFIRM);
             }
-            (MenuScreen::Cheats, Keycode::Escape) => {
-                play_sfx(&mut audio, SFX_CONFIRM);
-                self.open(MenuScreen::Options);
-                None
-            }
-            (MenuScreen::MissionSelect, Keycode::Escape) => {
-                self.screen = MenuScreen::Main;
-                play_sfx(&mut audio, SFX_CONFIRM);
-                None
-            }
-            (MenuScreen::MissionSelect, Keycode::Up) => {
-                if self.selected_mission > 0 {
-                    self.selected_mission -= 1;
-                    self.ensure_mission_visible();
-                    play_sfx(&mut audio, SFX_HOVER);
+            (MissionSelect, Keycode::Return) => return self.trigger(StartSelectedMission),
+            (SaveLoad, Keycode::Escape) => return self.trigger(LeaveSaves),
+            (SaveLoad, Keycode::Return) => return self.trigger(UseSlot),
+            (Profiles, _) if enter => return self.trigger(UseProfile),
+            (Profiles | Movies | Credits, Keycode::Escape) | (Credits, Keycode::Space) => return self.trigger(Go(Main)),
+            (Movies | Credits, _) if enter => return self.trigger(Go(Main)),
+            (Credits, Keycode::Up) => self.scroll_credits(-CREDITS_STEP),
+            (Credits, Keycode::Down) => self.scroll_credits(CREDITS_STEP),
+            (Shortcuts, Keycode::Escape) => return self.trigger(CancelShortcuts),
+            (Shortcuts, _) if enter => self.listen(),
+            (_, Keycode::Up | Keycode::Down) => {
+                let (list, len, visible) = self.list()?;
+                let List { selected, scroll } = &mut self.lists[list];
+                let next = if key == Keycode::Up { selected.checked_sub(1)? } else { *selected + 1 };
+                if next < len {
+                    *selected = next;
+                    *scroll = (*scroll).min(next).max((next + 1).saturating_sub(visible));
+                    self.sounds.push(SFX_HOVER);
                 }
-                None
             }
-            (MenuScreen::MissionSelect, Keycode::Down) => {
-                if self.selected_mission + 1 < self.missions.len() {
-                    self.selected_mission += 1;
-                    self.ensure_mission_visible();
-                    play_sfx(&mut audio, SFX_HOVER);
-                }
-                None
-            }
-            (MenuScreen::MissionSelect, Keycode::Return) => {
-                self.trigger_button(BtnAction::StartSelectedMission, audio)
-            }
-            (MenuScreen::SaveLoad, Keycode::Escape) => {
-                self.screen = self.return_screen;
-                play_sfx(&mut audio, SFX_CONFIRM);
-                None
-            }
-            (MenuScreen::SaveLoad, Keycode::Up) => {
-                if self.selected_slot > 0 {
-                    self.selected_slot -= 1;
-                    play_sfx(&mut audio, SFX_HOVER);
-                }
-                None
-            }
-            (MenuScreen::SaveLoad, Keycode::Down) => {
-                if self.selected_slot + 1 < self.save_slots.len() {
-                    self.selected_slot += 1;
-                    play_sfx(&mut audio, SFX_HOVER);
-                }
-                None
-            }
-            (MenuScreen::SaveLoad, Keycode::Return) => {
-                self.trigger_button(BtnAction::ConfirmSlotAction, audio)
-            }
-            (MenuScreen::Profiles, Keycode::Escape) => {
-                self.open(MenuScreen::Main);
-                play_sfx(&mut audio, SFX_CONFIRM);
-                None
-            }
-            (MenuScreen::Profiles, Keycode::Up) => {
-                if self.selected_profile > 0 {
-                    self.selected_profile -= 1;
-                    play_sfx(&mut audio, SFX_HOVER);
-                }
-                None
-            }
-            (MenuScreen::Profiles, Keycode::Down) => {
-                if self.selected_profile + 1 < self.profiles.len() {
-                    self.selected_profile += 1;
-                    play_sfx(&mut audio, SFX_HOVER);
-                }
-                None
-            }
-            (MenuScreen::Profiles, Keycode::Return | Keycode::KpEnter) => {
-                self.trigger_button(BtnAction::SelectHighlightedProfile, audio)
-            }
-            (MenuScreen::Movies, Keycode::Escape | Keycode::Return | Keycode::KpEnter) => {
-                self.open(MenuScreen::Main);
-                play_sfx(&mut audio, SFX_CONFIRM);
-                None
-            }
-            (MenuScreen::Credits, Keycode::Escape | Keycode::Space | Keycode::Return | Keycode::KpEnter) => {
-                self.open(MenuScreen::Main);
-                play_sfx(&mut audio, SFX_CONFIRM);
-                None
-            }
-            (MenuScreen::Credits, Keycode::Up) => {
-                self.credits_scroll = (self.credits_scroll - 48.0).max(0.0);
-                None
-            }
-            (MenuScreen::Credits, Keycode::Down) => {
-                self.credits_scroll = (self.credits_scroll + 48.0).min(self.credits_max_scroll);
-                None
-            }
-            (MenuScreen::Shortcuts, Keycode::Escape) => {
-                self.trigger_button(BtnAction::CancelShortcuts, audio)
-            }
-            (MenuScreen::Shortcuts, Keycode::Up) => {
-                if self.shortcuts_selected > 0 {
-                    self.shortcuts_selected -= 1;
-                    self.ensure_shortcut_visible();
-                    play_sfx(&mut audio, SFX_HOVER);
-                }
-                None
-            }
-            (MenuScreen::Shortcuts, Keycode::Down) => {
-                if self.shortcuts_selected + 1 < NUM_ACTIVE_KEYS {
-                    self.shortcuts_selected += 1;
-                    self.ensure_shortcut_visible();
-                    play_sfx(&mut audio, SFX_HOVER);
-                }
-                None
-            }
-            (MenuScreen::Shortcuts, Keycode::Return | Keycode::KpEnter) => {
-                self.shortcuts_listening = Some(self.shortcuts_selected);
-                self.shortcuts_status = Some("Press a key to bind (Esc to cancel)".to_string());
-                play_sfx(&mut audio, SFX_CLICK);
-                None
-            }
-            _ => None,
+            _ => {}
         }
+        None
     }
 
-    fn trigger_button(
-        &mut self,
-        action: BtnAction,
-        mut audio: Option<&mut Audio>,
-    ) -> Option<UiAction> {
-        use BtnAction::*;
+    /// The list of this screen: its index, length and number of rows in view.
+    fn list(&self) -> Option<(usize, usize, usize)> {
+        Some(match self.screen {
+            MenuScreen::MissionSelect => (MISSIONS, self.missions.len(), 10),
+            MenuScreen::SaveLoad => (SLOTS, self.save_slots.len(), usize::MAX),
+            MenuScreen::Profiles => (PROFILES, self.profiles.len(), usize::MAX),
+            MenuScreen::Shortcuts => (KEYS, NUM_ACTIVE_KEYS, ((self.panel().h - 256) / 39).clamp(1, 10) as usize),
+            _ => return None,
+        })
+    }
 
+    fn cancel_options(&mut self) -> Option<UiAction> {
+        self.settings = self.saved_settings;
+        self.screen = self.return_screen;
+        Some(UiAction::UpdateSettings(self.settings))
+    }
+
+    /// Run a button, with its sound.
+    fn trigger(&mut self, action: BtnAction) -> Option<UiAction> {
+        let overwrite = self.save_load_mode == SaveLoadMode::Save
+            && action == UseSlot
+            && self.selected_slot().occupied();
+        self.sounds.extend(match action {
+            UseSlot if self.save_load_mode == SaveLoadMode::Load && self.selected_slot().header.is_none() => None,
+            UseSlot if overwrite => Some(SFX_CLICK),
+            Scroll(_) => Some(SFX_HOVER),
+            Open(_) | Set(_) | Ask(_) | RunCheat(_) | OpenSaves(_) | CancelOptions | NewProfileDifficulty(_) | No
+            | ShortcutPreset(_) | Unbind | CancelShortcuts => Some(SFX_CLICK),
+            _ => Some(SFX_CONFIRM),
+        });
         match action {
-            Open(screen) => {
-                play_sfx(&mut audio, SFX_CLICK);
-                self.open(screen);
-                None
+            Open(screen) | Go(screen) => self.open(screen),
+            Do(action) => return Some(action),
+            Set(settings) => {
+                self.settings = settings;
+                return Some(UiAction::UpdateSettings(settings));
             }
-            QuickPlay => {
-                play_sfx(&mut audio, SFX_CONFIRM);
-                Some(UiAction::PlayCampaign)
+            Ask(modal) => self.modal = Some(modal),
+            Scroll(by) => {
+                let (list, len, visible) = self.list()?;
+                let scroll = &mut self.lists[list].scroll;
+                *scroll = scroll.saturating_add_signed(by).min(len.saturating_sub(visible));
             }
-            NewGame => {
-                play_sfx(&mut audio, SFX_CONFIRM);
-                Some(UiAction::NewCampaign)
-            }
-            StartSelectedMission => {
-                play_sfx(&mut audio, SFX_CONFIRM);
-                self.missions
-                    .get(self.selected_mission)
-                    .map(|m| UiAction::StartMission(m.stem.clone()))
-            }
-            LoadGame => {
-                play_sfx(&mut audio, SFX_CLICK);
-                self.open_save_load(SaveLoadMode::Load);
-                None
-            }
-            SaveGame => {
-                play_sfx(&mut audio, SFX_CLICK);
-                self.open_save_load(SaveLoadMode::Save);
-                None
-            }
-            QuitGame => {
-                play_sfx(&mut audio, SFX_CONFIRM);
-                Some(UiAction::QuitGame)
-            }
-            ResumeGame => {
-                play_sfx(&mut audio, SFX_CONFIRM);
-                Some(UiAction::ResumeGame)
-            }
-            RestartMission => {
-                play_sfx(&mut audio, SFX_CONFIRM);
-                Some(UiAction::RestartMission)
-            }
-            ReturnFromPause => {
-                play_sfx(&mut audio, SFX_CONFIRM);
+            RunCheat(code) => return Some(UiAction::RunCheat(code.into())),
+            OpenSaves(mode) => self.open_save_load(mode),
+            QuitMission => {
                 self.open(MenuScreen::Main);
-                Some(UiAction::QuitToMainMenu)
+                return Some(UiAction::QuitToMainMenu);
             }
-            ConfirmOptions => {
-                play_sfx(&mut audio, SFX_CONFIRM);
+            OkOptions => {
                 self.saved_settings = self.settings;
-                self.screen = self.return_screen;
-                Some(UiAction::UpdateSettings(self.settings))
+                return self.cancel_options();
             }
-            CancelOptions => {
-                play_sfx(&mut audio, SFX_CLICK);
-                self.settings = self.saved_settings;
-                self.screen = self.return_screen;
-                Some(UiAction::UpdateSettings(self.settings))
+            CancelOptions => return self.cancel_options(),
+            StartSelectedMission => {
+                let mission = self.missions.get(self.lists[MISSIONS].selected)?;
+                return Some(UiAction::StartMission(mission.stem.clone()));
             }
-            SetDifficulty(d) => {
-                play_sfx(&mut audio, SFX_CLICK);
-                self.settings.difficulty = d;
-                Some(UiAction::UpdateSettings(self.settings))
-            }
-            OpenCheats => {
-                play_sfx(&mut audio, SFX_CONFIRM);
-                self.open(MenuScreen::Cheats);
-                None
-            }
-            CycleUiScale => {
-                play_sfx(&mut audio, SFX_CLICK);
-                self.settings.ui_scale = self.settings.ui_scale.next();
-                Some(UiAction::UpdateSettings(self.settings))
-            }
-            ToggleWideZoom => {
-                play_sfx(&mut audio, SFX_CLICK);
-                self.settings.wide_zoom = !self.settings.wide_zoom;
-                Some(UiAction::UpdateSettings(self.settings))
-            }
-            CloseCheats => {
-                play_sfx(&mut audio, SFX_CONFIRM);
-                self.open(MenuScreen::Options);
-                None
-            }
-            RunCheat(c) => {
-                play_sfx(&mut audio, SFX_CLICK);
-                let code = crate::ui::console::CHEAT_INFO.iter().find(|i| i.cheat == c).map_or("", |i| i.code);
-                Some(UiAction::RunCheat(code.to_string()))
-            }
-            SetKeySet(k) => {
-                play_sfx(&mut audio, SFX_CLICK);
-                self.settings.key_set = k;
-                Some(UiAction::UpdateSettings(self.settings))
-            }
-            BackToMain => {
-                play_sfx(&mut audio, SFX_CONFIRM);
-                self.open(MenuScreen::Main);
-                None
-            }
-            ScrollMissionsUp => {
-                play_sfx(&mut audio, SFX_HOVER);
-                self.scroll_missions(-3);
-                None
-            }
-            ScrollMissionsDown => {
-                play_sfx(&mut audio, SFX_HOVER);
-                self.scroll_missions(3);
-                None
-            }
-            ConfirmSlotAction => {
-                let entry = self.save_slots.get(self.selected_slot)?;
-                match self.save_load_mode {
-                    SaveLoadMode::Load => {
-                        entry.header.as_ref()?;
-                        play_sfx(&mut audio, SFX_CONFIRM);
-                        Some(UiAction::LoadSlot(entry.slot))
-                    }
-                    SaveLoadMode::Save => {
-                        if entry.occupied() {
-                            play_sfx(&mut audio, SFX_CLICK);
-                            self.confirm = Some(ConfirmKind::Overwrite(self.selected_slot));
-                            None
-                        } else {
-                            play_sfx(&mut audio, SFX_CONFIRM);
-                            let slot = entry.slot;
-                            self.screen = self.return_screen;
-                            Some(UiAction::SaveSlot(slot))
-                        }
-                    }
+            UseSlot => {
+                let SaveSlotInfo { slot, ref header, .. } = *self.selected_slot();
+                if self.save_load_mode == SaveLoadMode::Load {
+                    return header.is_some().then_some(UiAction::LoadSlot(slot));
+                }
+                if overwrite {
+                    self.modal = Some(Modal::Overwrite(slot));
+                } else {
+                    self.screen = self.return_screen;
+                    return Some(UiAction::SaveSlot(slot));
                 }
             }
-            DeleteSelectedSlot => {
-                if let Some(entry) = self.save_slots.get(self.selected_slot)
-                    && entry.occupied()
-                {
-                    play_sfx(&mut audio, SFX_CLICK);
-                    self.confirm = Some(ConfirmKind::Delete(self.selected_slot));
-                }
-                None
-            }
-            BackFromSaveLoad => {
-                play_sfx(&mut audio, SFX_CONFIRM);
-                self.screen = self.return_screen;
-                None
-            }
-            ConfirmYes => {
-                let kind = self.confirm.take()?;
-                match kind {
-                    ConfirmKind::Delete(idx) => {
-                        if let Some(entry) = self.save_slots.get(idx)
-                            && entry.occupied()
-                        {
-                            let _ = delete_slot(entry.slot);
-                            self.refresh_save_slots();
-                        }
-                        play_sfx(&mut audio, SFX_CONFIRM);
-                        None
-                    }
-                    ConfirmKind::Overwrite(idx) => {
-                        let slot = self.save_slots.get(idx)?.slot;
-                        play_sfx(&mut audio, SFX_CONFIRM);
-                        self.screen = self.return_screen;
-                        Some(UiAction::SaveSlot(slot))
-                    }
-                }
-            }
-            ConfirmNo => {
-                self.confirm = None;
-                play_sfx(&mut audio, SFX_CLICK);
-                None
-            }
-            SelectHighlightedProfile => {
-                let id = self.profiles.get(self.selected_profile)?.id;
-                play_sfx(&mut audio, SFX_CONFIRM);
+            LeaveSaves => self.screen = self.return_screen,
+            UseProfile => {
+                let id = self.profiles[self.lists[PROFILES].selected].id;
                 self.active_profile_id = id;
                 self.open(MenuScreen::Main);
-                Some(UiAction::SelectProfile(id))
+                return Some(UiAction::SelectProfile(id));
             }
-            OpenNewProfile => {
-                if self.profiles.len() < MAX_PROFILES {
-                    play_sfx(&mut audio, SFX_CLICK);
-                    self.profile_modal = Some(ProfileModal::New {
-                        name: String::new(),
-                        difficulty: Difficulty::Medium,
-                    });
-                }
-                None
-            }
-            OpenRenameProfile => {
-                if let Some(p) = self.profiles.get(self.selected_profile) {
-                    play_sfx(&mut audio, SFX_CLICK);
-                    self.profile_modal = Some(ProfileModal::Rename {
-                        id: p.id,
-                        name: p.name.clone(),
-                    });
-                }
-                None
-            }
-            OpenDeleteProfile => {
-                if self.profiles.len() > 1
-                    && let Some(p) = self.profiles.get(self.selected_profile)
-                {
-                    play_sfx(&mut audio, SFX_CLICK);
-                    self.profile_modal = Some(ProfileModal::Delete { id: p.id });
-                }
-                None
-            }
-            ProfileModalDifficulty(d) => {
-                if let Some(ProfileModal::New { difficulty, .. }) = self.profile_modal.as_mut() {
+            NewProfileDifficulty(d) => {
+                if let Some(Modal::NewProfile { difficulty, .. }) = &mut self.modal {
                     *difficulty = d;
-                    play_sfx(&mut audio, SFX_CLICK);
-                }
-                None
-            }
-            ProfileModalConfirm => {
-                let modal = self.profile_modal.take()?;
-                play_sfx(&mut audio, SFX_CONFIRM);
-                match modal {
-                    ProfileModal::New { name, difficulty } => {
-                        let clean = sanitize_profile_name(&name);
-                        Some(UiAction::CreateProfile { name: clean, difficulty })
-                    }
-                    ProfileModal::Rename { id, name } => {
-                        let clean = sanitize_profile_name(&name);
-                        Some(UiAction::RenameProfile { id, name: clean })
-                    }
-                    ProfileModal::Delete { id } => Some(UiAction::DeleteProfile(id)),
                 }
             }
-            ProfileModalCancel => {
-                self.profile_modal = None;
-                play_sfx(&mut audio, SFX_CLICK);
-                None
-            }
-            PlayIntroMovie => {
-                play_sfx(&mut audio, SFX_CONFIRM);
-                Some(UiAction::PlayMovie("Intro".to_string()))
-            }
-            PlayOutroMovie => {
-                if self.outro_unlocked {
-                    play_sfx(&mut audio, SFX_CONFIRM);
-                    Some(UiAction::PlayMovie("Outro".to_string()))
-                } else {
-                    None
+            Yes => return Some(match self.modal.take()? {
+                Modal::DeleteSave(slot) => {
+                    let _ = delete_slot(slot);
+                    self.refresh_save_slots();
+                    return None;
                 }
-            }
-            ShortcutPreset(ks) => {
-                play_sfx(&mut audio, SFX_CLICK);
+                Modal::Overwrite(slot) => {
+                    self.screen = self.return_screen;
+                    UiAction::SaveSlot(slot)
+                }
+                Modal::NewProfile { name, difficulty } => {
+                    UiAction::CreateProfile { name: sanitize_profile_name(&name), difficulty }
+                }
+                Modal::RenameProfile { id, name } => UiAction::RenameProfile { id, name: sanitize_profile_name(&name) },
+                Modal::DeleteProfile(id) => UiAction::DeleteProfile(id),
+            }),
+            No => self.modal = None,
+            ShortcutPreset(key_set) => {
                 self.shortcuts_listening = None;
                 self.shortcuts_status = None;
+                // Keep the edits when another set is chosen (`0x54054d`, `0x54059d`).
                 if self.shortcuts_key_set == KeySet::UserDefined {
-                    // Save in-progress user edits before switching presets (`0x54054d`, `0x54059d`),
-                    // into the draft so Cancel still discards them.
                     self.shortcuts_custom_draft = self.shortcuts_keys;
                 }
-                self.shortcuts_key_set = ks;
-                self.shortcuts_keys = match ks {
-                    KeySet::UserDefined if self.shortcuts_custom_draft.iter().any(|&k| k != 0) => {
-                        self.shortcuts_custom_draft
-                    }
-                    other => InputBindings::preset_diks(other),
-                };
-                None
+                self.shortcuts_key_set = key_set;
+                self.load_shortcut_preset();
             }
-            ScrollShortcutsUp => {
-                play_sfx(&mut audio, SFX_HOVER);
-                self.scroll_shortcuts(-3);
-                None
+            Unbind => {
+                self.shortcuts_listening = None;
+                self.shortcuts_keys[self.lists[KEYS].selected] = 0;
+                self.shortcuts_key_set = KeySet::UserDefined;
+                self.shortcuts_status = None;
             }
-            ScrollShortcutsDown => {
-                play_sfx(&mut audio, SFX_HOVER);
-                self.scroll_shortcuts(3);
-                None
-            }
-            ClearSelectedShortcut => {
-                if self.shortcuts_selected < NUM_ACTIVE_KEYS {
-                    self.shortcuts_listening = None;
-                    self.shortcuts_keys[self.shortcuts_selected] = 0;
-                    self.shortcuts_key_set = KeySet::UserDefined;
-                    self.shortcuts_status = None;
-                    play_sfx(&mut audio, SFX_CLICK);
-                }
-                None
-            }
-            ConfirmShortcuts => {
-                play_sfx(&mut audio, SFX_CONFIRM);
+            OkShortcuts => {
                 self.shortcuts_listening = None;
                 self.settings.key_set = self.shortcuts_key_set;
                 if self.shortcuts_key_set == KeySet::UserDefined {
@@ -1338,1986 +869,803 @@ impl Menu {
                 }
                 self.settings.custom_keys = self.shortcuts_custom_draft;
                 self.screen = MenuScreen::Options;
-                Some(UiAction::UpdateSettings(self.settings))
+                return Some(UiAction::UpdateSettings(self.settings));
             }
             CancelShortcuts => {
-                play_sfx(&mut audio, SFX_CLICK);
                 self.shortcuts_listening = None;
                 self.screen = MenuScreen::Options;
-                None
-            }
-        }
-    }
-
-    fn scroll_missions(&mut self, delta: isize) {
-        let max_rows = 10usize;
-        let max_scroll = self.missions.len().saturating_sub(max_rows);
-        self.mission_scroll = (self.mission_scroll as isize + delta)
-            .clamp(0, max_scroll as isize) as usize;
-    }
-
-    fn ensure_mission_visible(&mut self) {
-        let max_rows = 10usize;
-        if self.selected_mission < self.mission_scroll {
-            self.mission_scroll = self.selected_mission;
-        } else if self.selected_mission >= self.mission_scroll + max_rows {
-            self.mission_scroll = self.selected_mission + 1 - max_rows;
-        }
-    }
-
-    fn shortcut_rows_visible(&self) -> usize {
-        (((self.last_view.1 - 64).min(620) - 256) / 39).clamp(1, 10) as usize
-    }
-
-    fn scroll_shortcuts(&mut self, delta: isize) {
-        let max_rows = self.shortcut_rows_visible();
-        let max_scroll = NUM_ACTIVE_KEYS.saturating_sub(max_rows);
-        self.shortcuts_scroll = (self.shortcuts_scroll as isize + delta)
-            .clamp(0, max_scroll as isize) as usize;
-    }
-
-    fn ensure_shortcut_visible(&mut self) {
-        let max_rows = self.shortcut_rows_visible();
-        if self.shortcuts_selected < self.shortcuts_scroll {
-            self.shortcuts_scroll = self.shortcuts_selected;
-        } else if self.shortcuts_selected >= self.shortcuts_scroll + max_rows {
-            self.shortcuts_scroll = self.shortcuts_selected + 1 - max_rows;
-        }
-    }
-
-    fn set_slider_from_x(&mut self, id: SliderId, rect: RectI, mx: f32) {
-        let pad = 16.0;
-        let span = (rect.w as f32 - pad * 2.0).max(1.0);
-        let v = ((mx - (rect.x as f32 + pad)) / span).clamp(0.0, 1.0);
-        match id {
-            SliderId::Fx => self.settings.fx_volume = v,
-            SliderId::Music => self.settings.music_volume = v,
-            SliderId::Dialogue => self.settings.dialogue_volume = v,
-            SliderId::CommentsVolume => self.settings.comments_volume = v,
-            SliderId::CommentsFrequency => {
-                self.settings.comments_frequency =
-                    ((v * MAX_COMMENTS_FREQUENCY as f32).round() as u8).min(MAX_COMMENTS_FREQUENCY);
-            }
-        }
-    }
-
-    fn hit_test(&self, sys: &TextSystem, x: f32, y: f32) -> Option<HoverTarget> {
-        let layout = self.layout(sys);
-        for (i, b) in layout.buttons.iter().enumerate() {
-            if b.rect.contains(x, y) {
-                return Some(HoverTarget::Button(i));
-            }
-        }
-        for s in &layout.sliders {
-            if s.rect.contains(x, y) {
-                return Some(HoverTarget::Slider(s.id));
-            }
-        }
-        for t in &layout.toggles {
-            if t.rect.contains(x, y) {
-                return Some(HoverTarget::Toggle(t.id));
-            }
-        }
-        for &(idx, r) in &layout.mission_rows {
-            if r.contains(x, y) {
-                return Some(HoverTarget::MissionRow(idx));
-            }
-        }
-        for &(idx, r) in &layout.slot_rows {
-            if r.contains(x, y) {
-                return Some(HoverTarget::SaveSlotRow(idx));
-            }
-        }
-        for &(idx, r) in &layout.profile_rows {
-            if r.contains(x, y) {
-                return Some(HoverTarget::ProfileRow(idx));
-            }
-        }
-        for &(idx, r) in &layout.shortcut_rows {
-            if r.contains(x, y) {
-                return Some(HoverTarget::ShortcutRow(idx));
             }
         }
         None
     }
 
-    fn label_or<'a>(&self, sys: &'a TextSystem, idx: usize, fallback: &'a str) -> String {
-        let s = menu_text(sys, idx);
-        if s.trim().is_empty() {
-            fallback.to_string()
+    /// The widget under the pointer.
+    fn hit_test(&self, sys: &TextSystem) -> Option<Target> {
+        let l = self.layout(sys);
+        let hit = |r: &RectI| r.contains(self.mouse_pos.0, self.mouse_pos.1);
+        let button = l.buttons.iter().position(|b| hit(&b.rect)).map(Target::Button);
+        button
+            .or_else(|| l.sliders.iter().position(hit).map(Target::Slider))
+            .or_else(|| l.toggles.iter().position(hit).map(Target::Toggle))
+            .or_else(|| l.rows.iter().find(|(_, r)| hit(r)).map(|&(i, _)| Target::Row(i)))
+    }
+
+    fn view(&self) -> RectI {
+        RectI::new(0, 0, self.last_view.0, self.last_view.1)
+    }
+
+    /// The scroll or box the screen is on.
+    fn panel(&self) -> RectI {
+        let view = self.view();
+        let (w, h) = match self.screen {
+            MenuScreen::Options | MenuScreen::Cheats => {
+                let r = view.centre(OPT_W, OPT_H);
+                return RectI { y: r.y.max(0), ..r };
+            }
+            MenuScreen::Pause => return view.centre(496, 463),
+            MenuScreen::MissionSelect => (960, 640),
+            MenuScreen::SaveLoad => (760, 560),
+            MenuScreen::Profiles => (820, 560),
+            MenuScreen::Movies => (680, 380),
+            MenuScreen::Shortcuts => (780, 620),
+            MenuScreen::Main | MenuScreen::Credits => return view,
+        };
+        view.centre((view.w - 64).min(w), (view.h - 64).min(h))
+    }
+
+    /// Left and right part of the panel: the list and the details of its selected row.
+    fn columns(&self) -> (RectI, RectI) {
+        let p = self.panel();
+        if self.screen == MenuScreen::MissionSelect {
+            let left = p.w * 46 / 100;
+            let y = p.y + 76;
+            (RectI::new(p.x + 24, y, left - 42, p.h - 144), RectI::new(p.x + left + 26, y, p.w - left - 50, p.h - 144))
         } else {
-            s.trim().to_string()
+            let left = p.w * 52 / 100;
+            let y = p.y + 76;
+            (RectI::new(p.x + 24, y, left - 32, p.h - 144), RectI::new(p.x + left + 16, y, p.w - left - 40, p.h - 150))
         }
     }
 
-    fn layout(&self, sys: &TextSystem) -> ScreenLayout {
-        let (vw, vh) = self.last_view;
-        use BtnAction::*;
+    fn layout(&self, sys: &TextSystem) -> Layout {
+        let p = self.panel();
+        let text = |idx, english| label(sys, idx, english);
+        let (ok, cancel, back) = (text(15, "OK"), text(16, "Cancel"), text(17, "Back"));
+        let footer = p.y + p.h - 56;
+        // `n` cells of `r`'s size beside each other, centred in `outer`.
+        let centred = |outer: RectI, n: i32, r: RectI, gap: i32| RectI { x: outer.x + (outer.w - (r.w * n + gap * (n - 1))) / 2, ..r };
+        let across = |r: RectI, gap: i32| (0..).map(move |i| r.at(i * (r.w + gap), 0));
+        let below = |r: RectI, gap: i32| (0..).map(move |i| r.at(0, i * (r.h + gap)));
+        let mut l = Layout::default();
+        let rows = |range: Range<usize>, r, gap| range.zip(below(r, gap)).collect();
 
-        let mut buttons = Vec::new();
-        let mut button = |rect, label, action, enabled, selected| {
-            buttons.push(BtnSpec { rect, label, action, enabled, selected });
-        };
-        let mut sliders = Vec::new();
-        let mut toggles = Vec::new();
-        let mut mission_rows = Vec::new();
-        let mut slot_rows = Vec::new();
-        let mut profile_rows = Vec::new();
-        let mut shortcut_rows = Vec::new();
+        if let Some(modal) = &self.modal {
+            let (w, h) = modal.size();
+            let m = self.view().centre(w, h);
+            let asks_name = !self.pending_confirm();
+            if let Modal::NewProfile { difficulty, .. } = modal {
+                let cells = across(centred(m, 3, RectI::new(0, m.y + 166, 126, 34), 12), 12);
+                l.buttons.extend(cells.zip([Difficulty::Easy, Difficulty::Medium, Difficulty::Hard]).map(|(r, d)| {
+                    btn(r, d.label(sys), NewProfileDifficulty(d)).selected(*difficulty == d)
+                }));
+            }
+            let labels = if asks_name { [ok, cancel] } else { [text(330, "Yes"), text(331, "No")] };
+            let y = m.y + m.h - 38 - if asks_name { 18 } else { 20 };
+            let cells = across(centred(m, 2, RectI::new(0, y, 152, 38), 24), 24);
+            l.buttons.extend(cells.zip(labels.into_iter().zip([Yes, No])).map(|(r, (label, action))| btn(r, label, action)));
+            return l;
+        }
 
         match self.screen {
             MenuScreen::Main => {
-                let bw = 216;
-                let bh = 36;
-                let gap_x = 16;
-                let gap_y = 8;
-                let total_w = bw * 2 + gap_x;
-                let lx = (vw - total_w) / 2;
-                let rx = lx + bw + gap_x;
-                let start_y = (vh as f32 * 0.54).round() as i32;
                 let can_play = !self.missions.is_empty();
-                let can_load = self.has_any_save();
+                let select = btn(p, text(297, "Select mission"), Open(MenuScreen::MissionSelect)).enabled(can_play);
+                let play = |label| btn(p, label, Do(UiAction::PlayCampaign)).enabled(can_play);
                 let mut left = if self.has_campaign_progress {
-                    vec![
-                        (self.label_or(sys, 9, "Continue"), QuickPlay, can_play),
-                        ("New game".to_string(), NewGame, can_play),
-                    ]
+                    vec![play(text(9, "Continue")), btn(p, "New game", Do(UiAction::NewCampaign)).enabled(can_play)]
                 } else {
-                    vec![(self.label_or(sys, 0, "Play!"), QuickPlay, can_play)]
+                    vec![play(text(0, "Play!"))]
                 };
                 left.extend([
-                    (self.label_or(sys, 297, "Select mission"), Open(MenuScreen::MissionSelect), can_play),
-                    (self.label_or(sys, 10, "Load"), LoadGame, can_load),
-                    (self.label_or(sys, 4, "Exit to windows"), QuitGame, true),
+                    select,
+                    btn(p, text(10, "Load"), OpenSaves(SaveLoadMode::Load)).enabled(self.has_any_save()),
+                    btn(p, text(4, "Exit to windows"), Do(UiAction::QuitGame)),
                 ]);
                 let right = vec![
-                    (self.label_or(sys, 1, "Select player"), Open(MenuScreen::Profiles), true),
-                    (self.label_or(sys, 12, "Options"), Open(MenuScreen::Options), true),
-                    (self.label_or(sys, 2, "Show movies"), Open(MenuScreen::Movies), true),
-                    (self.label_or(sys, 3, "Credits"), Open(MenuScreen::Credits), true),
+                    btn(p, text(1, "Select player"), Open(MenuScreen::Profiles)),
+                    btn(p, text(12, "Options"), Open(MenuScreen::Options)),
+                    btn(p, text(2, "Show movies"), Open(MenuScreen::Movies)),
+                    btn(p, text(3, "Credits"), Open(MenuScreen::Credits)),
                 ];
-                for (x, column) in [(lx, left), (rx, right)] {
-                    for (i, (label, action, enabled)) in column.into_iter().enumerate() {
-                        button(RectI::new(x, start_y + i as i32 * (bh + gap_y), bw, bh), label, action, enabled, false);
-                    }
+                let first = centred(p, 2, RectI::new(0, (p.h as f32 * 0.54).round() as i32, 216, 36), 16);
+                for (top, column) in across(first, 16).zip([left, right]) {
+                    l.buttons.extend(below(top, 8).zip(column).map(|(rect, b)| Btn { rect, ..b }));
                 }
             }
             MenuScreen::Pause => {
-                let sw = 496;
-                let sh = 463;
-                let sx = (vw - sw) / 2;
-                let sy = (vh - sh) / 2;
-                let bw = 220;
-                let bh = 39;
-                let bx = sx + (sw - bw) / 2;
-                let start_y = sy + 96;
-                let gap = 12;
-                let defs = [
-                    (self.label_or(sys, 9, "Continue"), ResumeGame, true),
-                    (self.label_or(sys, 10, "Load"), LoadGame, self.has_any_save()),
-                    (self.label_or(sys, 11, "Save"), SaveGame, true),
-                    (self.label_or(sys, 12, "Options"), Open(MenuScreen::Options), true),
-                    (self.label_or(sys, 13, "Restart"), RestartMission, true),
-                    (self.label_or(sys, 14, "Quit"), ReturnFromPause, true),
+                let buttons = [
+                    btn(p, text(9, "Continue"), Do(UiAction::ResumeGame)),
+                    btn(p, text(10, "Load"), OpenSaves(SaveLoadMode::Load)).enabled(self.has_any_save()),
+                    btn(p, text(11, "Save"), OpenSaves(SaveLoadMode::Save)),
+                    btn(p, text(12, "Options"), Open(MenuScreen::Options)),
+                    btn(p, text(13, "Restart"), Do(UiAction::RestartMission)),
+                    btn(p, text(14, "Quit"), QuitMission),
                 ];
-                for (i, (label, action, enabled)) in defs.into_iter().enumerate() {
-                    button(RectI::new(bx, start_y + i as i32 * (bh + gap), bw, bh), label, action, enabled, false);
-                }
+                let first = RectI::new(p.x + 138, p.y + 96, 220, 39);
+                l.buttons.extend(below(first, 12).zip(buttons).map(|(rect, b)| Btn { rect, ..b }));
             }
             MenuScreen::Options => {
-                let (pw, ph) = (OPT_W, OPT_H);
-                let px = (vw - pw) / 2;
-                let py = ((vh - ph) / 2).max(0);
-                let sx = px + 244;
-                let sw = 210;
+                let s = self.settings;
+                l.sliders = below(RectI::new(p.x + 244, p.y + 90, 210, 26), 0).take(VOLUMES.len() + 1).collect();
+                // Two columns of four rows; the Cheats button takes the last cell.
+                let toggle = RectI::new(p.x + 40 + OPT_TOGGLE_COL_W - 41, p.y + OPT_TOGGLE_Y + 5, 18, 18);
+                let cell = |i| toggle.at(i / 4 * OPT_TOGGLE_COL_W, i % 4 * OPT_TOGGLE_STEP);
+                l.toggles = (0..TOGGLES.len() as i32).map(cell).collect();
 
-                let slider_defs = [
-                    (SliderId::Fx, 56, "FX volume", self.settings.fx_volume),
-                    (SliderId::Music, 58, "Music volume", self.settings.music_volume),
-                    (SliderId::Dialogue, 57, "Dialogue volume", self.settings.dialogue_volume),
-                    (SliderId::CommentsVolume, 59, "Comments volume", self.settings.comments_volume),
-                    (
-                        SliderId::CommentsFrequency,
-                        60,
-                        "Comments frequency",
-                        (self.settings.comments_frequency.min(MAX_COMMENTS_FREQUENCY) as f32) / MAX_COMMENTS_FREQUENCY as f32,
+                let cells = |y| across(RectI::new(p.x + 148, p.y + y, 100, 34), 10);
+                let difficulties = [
+                    (Difficulty::Easy, "Easy: more of the spared soldiers join your band after a victory."),
+                    (Difficulty::Medium, "Medium: the normal campaign balance."),
+                    (Difficulty::Hard, "Hard: every soldier you kill costs you more recruits after a victory."),
+                ];
+                l.buttons.extend(cells(OPT_DIFF_Y).zip(difficulties).map(|(r, (d, help))| {
+                    let set = Set(MenuSettings { difficulty: d, ..s });
+                    btn(r, d.label(sys), set).selected(s.difficulty == d).help(help)
+                }));
+                let size = if s.ui_scale == UiScale::Auto { "Auto".into() } else { format!("{}x", s.ui_scale.config_str()) };
+                let wide = RectI::new(p.x + 148, p.y + OPT_SCALE_Y, 120, 34);
+                l.buttons.extend([
+                    btn(wide, size, Set(MenuSettings { ui_scale: s.ui_scale.next(), ..s })).help(
+                        "Size of the HUD and menus. Auto keeps 1x up to 1440p (1.25x from 1600 px tall, 1.5x on 4K).",
                     ),
+                    btn(
+                        wide.at(200, 0), if s.wide_zoom { "Far" } else { "Classic" },
+                        Set(MenuSettings { wide_zoom: !s.wide_zoom, ..s }),
+                    )
+                    .help("Far: zoom out to 0.4x (mouse wheel, +/-). Classic: stop at 0.75x like before. 0 resets the zoom."),
+                    btn(
+                        RectI::new(p.x + 276, p.y + OPT_TOGGLE_Y + 3 * OPT_TOGGLE_STEP, 180, 26), "Cheats...",
+                        Go(MenuScreen::Cheats),
+                    )
+                    .enabled(self.return_screen == MenuScreen::Pause)
+                    .help("Every cheat code as a button (only during a mission). The F11 console still works."),
+                ]);
+                let key_sets = [
+                    (KeySet::Wasd, "Modern", "Modern keys: WASD moves the camera, E stands up, X deselects, Z saves a QuickAction."),
+                    (KeySet::Default1, "Original", "Original keys: the game's first key set (keyset1.cfg)."),
+                    (KeySet::Default2, "Numpad", "Original numpad keys: the game's second key set (keyset2.cfg)."),
                 ];
-                for (i, (id, idx, fb, value)) in slider_defs.into_iter().enumerate() {
-                    sliders.push(SliderSpec {
-                        id,
-                        label: self.label_or(sys, idx, fb),
-                        rect: RectI::new(sx, py + OPT_SLIDER_Y + i as i32 * OPT_SLIDER_STEP, sw, 26),
-                        value,
-                    });
-                }
-
-                // Graphics toggles: two columns of four rows (the original scroll is 592 px tall,
-                // which a single column of seven no longer fits next to the 800x600 minimum) [eng].
-                let toggle_defs = [
-                    (ToggleId::TransparentShadows, self.label_or(sys, 48, "Transparent shadows"), self.settings.transparent_shadows),
-                    (ToggleId::AlphaFov, self.label_or(sys, 47, "Alpha field of vision"), self.settings.alpha_fov),
-                    (ToggleId::DisplayOutlines, self.label_or(sys, 168, "Display outlines"), self.settings.display_outlines),
-                    (ToggleId::HdBackgrounds, "HD backgrounds".to_string(), self.settings.hd_backgrounds),
-                    (ToggleId::BackgroundAnimations, self.label_or(sys, 50, "Background animations"), self.settings.background_animations),
-                    (ToggleId::EffectAnimations, self.label_or(sys, 49, "Effect animations"), self.settings.effect_animations),
-                    (ToggleId::AutoContinueMelee, "Auto-continue melee".to_string(), self.settings.auto_continue_melee),
+                l.buttons.extend(cells(OPT_KEYS_Y).zip(key_sets).map(|(r, (k, label, help))| {
+                    btn(r, label, Set(MenuSettings { key_set: k, ..s })).selected(s.key_set == k).help(help)
+                }));
+                let buttons = [
+                    btn(p, ok, OkOptions),
+                    btn(p, text(20, "Shortcuts"), Open(MenuScreen::Shortcuts))
+                        .selected(s.key_set == KeySet::UserDefined)
+                        .help("Customize individual key bindings on top of any key set."),
+                    btn(p, cancel, CancelOptions),
                 ];
-                for (i, (id, label, checked)) in toggle_defs.into_iter().enumerate() {
-                    let (col, row) = (i as i32 / OPT_TOGGLE_ROWS, i as i32 % OPT_TOGGLE_ROWS);
-                    let col_x = px + OPT_TOGGLE_X0 + col * OPT_TOGGLE_COL_W;
-                    toggles.push(ToggleSpec {
-                        id,
-                        label,
-                        rect: RectI::new(col_x + OPT_TOGGLE_COL_W - 41, py + OPT_TOGGLE_Y + row * OPT_TOGGLE_STEP + 5, 18, 18),
-                        checked,
-                    });
-                }
-
-                let diff_y = py + OPT_DIFF_Y;
-                let dbw = 100;
-                let dx0 = px + 148;
-                for (i, (idx, fb, d)) in [
-                    (34, "Easy", Difficulty::Easy),
-                    (35, "Medium", Difficulty::Medium),
-                    (36, "Hard", Difficulty::Hard),
-                ]
-                .into_iter()
-                .enumerate()
-                {
-                    button(
-                        RectI::new(dx0 + i as i32 * (dbw + 10), diff_y, dbw, 34),
-                        self.label_or(sys, idx, fb), SetDifficulty(d), true, self.settings.difficulty == d,
-                    );
-                }
-
-                // UI size and zoom range [eng], then Cheats [eng]: the codes of the F11 console
-                // as buttons, while a mission runs. Use the last free graphics cell.
-                button(
-                    RectI::new(dx0, py + OPT_SCALE_Y, 120, 34),
-                    self.settings.ui_scale.label().to_string(), CycleUiScale, true, false,
-                );
-                button(
-                    RectI::new(px + 348, py + OPT_SCALE_Y, 120, 34),
-                    if self.settings.wide_zoom { "Far" } else { "Classic" }.to_string(), ToggleWideZoom, true, false,
-                );
-                button(
-                    RectI::new(px + 276, py + OPT_TOGGLE_Y + 3 * OPT_TOGGLE_STEP, 180, 26),
-                    "Cheats...".to_string(), OpenCheats, self.return_screen == MenuScreen::Pause, false,
-                );
-
-                let ks_y = py + OPT_KEYS_Y;
-                let kbw = dbw;
-                let gap = 10;
-                let kx0 = dx0;
-                for (i, (fb, ks)) in [
-                    ("Modern", KeySet::Wasd),
-                    ("Original", KeySet::Default1),
-                    ("Numpad", KeySet::Default2),
-                ]
-                .into_iter()
-                .enumerate()
-                {
-                    button(
-                        RectI::new(kx0 + i as i32 * (kbw + gap), ks_y, kbw, 34),
-                        fb.to_string(), SetKeySet(ks), true, self.settings.key_set == ks,
-                    );
-                }
-
-                let act_y = py + OPT_ACTIONS_Y;
-                let abw = 132;
-                let agap = 10;
-                let ax0 = px + (pw - (abw * 3 + agap * 2)) / 2;
-                button(RectI::new(ax0, act_y, abw, 39), self.label_or(sys, 15, "OK"), ConfirmOptions, true, false);
-                let custom_lbl = self.label_or(sys, 20, "Shortcuts");
-                button(
-                    RectI::new(ax0 + abw + agap, act_y, abw, 39),
-                    custom_lbl, Open(MenuScreen::Shortcuts), true, self.settings.key_set == KeySet::UserDefined,
-                );
-                button(
-                    RectI::new(ax0 + (abw + agap) * 2, act_y, abw, 39),
-                    self.label_or(sys, 16, "Cancel"), CancelOptions, true, false,
-                );
+                let first = centred(p, 3, RectI::new(0, p.y + OPT_ACTIONS_Y, 132, 39), 10);
+                l.buttons.extend(across(first, 10).zip(buttons).map(|(rect, b)| Btn { rect, ..b }));
             }
             MenuScreen::MissionSelect => {
-                let panel_w = (vw - 64).min(960);
-                let panel_h = (vh - 64).min(640);
-                let px = (vw - panel_w) / 2;
-                let py = (vh - panel_h) / 2;
-
-                let left_w = (panel_w * 46) / 100;
-                let list_rect = RectI::new(px + 24, py + 76, left_w - 42, panel_h - 144);
-                let row_h = 38;
-                let gap = 6;
-                let max_rows = ((list_rect.h / (row_h + gap)).max(1) as usize).min(11);
-                let end = (self.mission_scroll + max_rows).min(self.missions.len());
-                for (slot, idx) in (self.mission_scroll..end).enumerate() {
-                    mission_rows.push((
-                        idx,
-                        RectI::new(
-                            list_rect.x,
-                            list_rect.y + slot as i32 * (row_h + gap),
-                            list_rect.w,
-                            row_h,
-                        ),
-                    ));
-                }
-
-                let arrow_x = list_rect.x + list_rect.w + 8;
-                button(
-                    RectI::new(arrow_x, list_rect.y, 26, 26),
-                    String::new(), ScrollMissionsUp, self.mission_scroll > 0, false,
-                );
-                button(
-                    RectI::new(arrow_x, list_rect.y + list_rect.h - 26, 26, 26),
-                    String::new(), ScrollMissionsDown, self.mission_scroll + max_rows < self.missions.len(), false,
-                );
-
-                let right_x = px + left_w + 26;
-                let right_w = panel_w - left_w - 50;
-                let btn_y = py + panel_h - 56;
-                button(
-                    RectI::new(right_x, btn_y, (right_w - 14).min(238), 39),
-                    self.label_or(sys, 323, "Play this mission"), StartSelectedMission, !self.missions.is_empty(), false,
-                );
-                button(RectI::new(px + panel_w - 190, btn_y, 166, 39), self.label_or(sys, 17, "Back"), BackToMain, true, false);
+                let (list, detail) = self.columns();
+                let scroll = self.lists[MISSIONS].scroll;
+                let end = (scroll + (list.h / 44).clamp(1, 11) as usize).min(self.missions.len());
+                l.rows = rows(scroll..end, RectI { h: 38, ..list }, 6);
+                let up = RectI::new(list.x + list.w + 8, list.y, 26, 26);
+                l.buttons.extend([
+                    btn(up, "", Scroll(-3)).enabled(scroll > 0),
+                    btn(up.at(0, list.h - 26), "", Scroll(3)).enabled(end < self.missions.len()),
+                    btn(
+                        RectI::new(detail.x, footer, (detail.w - 14).min(238), 39), text(323, "Play this mission"),
+                        StartSelectedMission,
+                    )
+                    .enabled(!self.missions.is_empty()),
+                    btn(RectI::new(p.x + p.w - 190, footer, 166, 39), back, Go(MenuScreen::Main)),
+                ]);
             }
             MenuScreen::SaveLoad => {
-                if self.confirm.is_some() {
-                    let mw = 460;
-                    let mh = 180;
-                    let mx = (vw - mw) / 2;
-                    let my = (vh - mh) / 2;
-                    let bw = 152;
-                    let bh = 38;
-                    let gap = 24;
-                    let bx = mx + (mw - (bw * 2 + gap)) / 2;
-                    let by = my + mh - bh - 20;
-                    button(RectI::new(bx, by, bw, bh), self.label_or(sys, 330, "Yes"), ConfirmYes, true, false);
-                    button(RectI::new(bx + bw + gap, by, bw, bh), self.label_or(sys, 331, "No"), ConfirmNo, true, false);
-                } else {
-                    let panel_w = (vw - 64).min(760);
-                    let panel_h = (vh - 64).min(560);
-                    let px = (vw - panel_w) / 2;
-                    let py = (vh - panel_h) / 2;
-
-                    let list_x = px + 28;
-                    let list_w = panel_w - 56;
-                    let list_y = py + 76;
-                    let row_h = 38;
-                    let gap = 6;
-                    for (idx, _) in self.save_slots.iter().enumerate() {
-                        if list_y + idx as i32 * (row_h + gap) + row_h > py + panel_h - 68 {
-                            break;
-                        }
-                        slot_rows.push((idx, RectI::new(list_x, list_y + idx as i32 * (row_h + gap), list_w, row_h)));
-                    }
-
-                    let selected = self.save_slots.get(self.selected_slot);
-                    let occupied = selected.is_some_and(SaveSlotInfo::occupied);
-                    let valid_sel = self.selected_slot < self.save_slots.len();
-                    let btn_y = py + panel_h - 56;
-                    let (confirm_label, confirm_ok) = match self.save_load_mode {
-                        SaveLoadMode::Load => (self.label_or(sys, 10, "Load"), selected.is_some_and(|s| s.header.is_some())),
-                        SaveLoadMode::Save => (self.label_or(sys, 11, "Save"), valid_sel),
-                    };
-                    button(RectI::new(px + 28, btn_y, 176, 39), confirm_label, ConfirmSlotAction, confirm_ok, false);
-                    button(
-                        RectI::new(px + 216, btn_y, 160, 39),
-                        self.label_or(sys, 8, "Delete"), DeleteSelectedSlot, occupied, false,
-                    );
-                    button(
-                        RectI::new(px + panel_w - 194, btn_y, 166, 39),
-                        self.label_or(sys, 17, "Back"), BackFromSaveLoad, true, false,
-                    );
-                }
+                l.rows = rows(0..self.save_slots.len(), RectI::new(p.x + 28, p.y + 76, p.w - 56, 38), 6);
+                l.rows.retain(|(_, r)| r.y + r.h <= footer - 12);
+                let slot = self.selected_slot();
+                let (label, usable) = match self.save_load_mode {
+                    SaveLoadMode::Load => (text(10, "Load"), slot.header.is_some()),
+                    SaveLoadMode::Save => (text(11, "Save"), true),
+                };
+                l.buttons.extend([
+                    btn(RectI::new(p.x + 28, footer, 176, 39), label, UseSlot).enabled(usable),
+                    btn(RectI::new(p.x + 216, footer, 160, 39), text(8, "Delete"), Ask(Modal::DeleteSave(slot.slot)))
+                        .enabled(slot.occupied()),
+                    btn(RectI::new(p.x + p.w - 194, footer, 166, 39), back, LeaveSaves),
+                ]);
             }
             MenuScreen::Profiles => {
-                if let Some(modal) = &self.profile_modal {
-                    match modal {
-                        ProfileModal::Delete { .. } => {
-                            let mw = 460;
-                            let mh = 180;
-                            let mx = (vw - mw) / 2;
-                            let my = (vh - mh) / 2;
-                            let bw = 152;
-                            let bh = 38;
-                            let gap = 24;
-                            let bx = mx + (mw - (bw * 2 + gap)) / 2;
-                            let by = my + mh - bh - 20;
-                            button(
-                                RectI::new(bx, by, bw, bh),
-                                self.label_or(sys, 330, "Yes"), ProfileModalConfirm, true, false,
-                            );
-                            button(
-                                RectI::new(bx + bw + gap, by, bw, bh),
-                                self.label_or(sys, 331, "No"), ProfileModalCancel, true, false,
-                            );
-                        }
-                        ProfileModal::New { difficulty, .. } => {
-                            let mw = 480;
-                            let mh = 280;
-                            let mx = (vw - mw) / 2;
-                            let my = (vh - mh) / 2;
-                            let dbw = 126;
-                            let dgap = 12;
-                            let dx0 = mx + (mw - (dbw * 3 + dgap * 2)) / 2;
-                            let dy = my + 166;
-                            for (i, (idx, fb, d)) in [
-                                (34, "Easy", Difficulty::Easy),
-                                (35, "Medium", Difficulty::Medium),
-                                (36, "Hard", Difficulty::Hard),
-                            ]
-                            .into_iter()
-                            .enumerate()
-                            {
-                                button(
-                                    RectI::new(dx0 + i as i32 * (dbw + dgap), dy, dbw, 34),
-                                    self.label_or(sys, idx, fb), ProfileModalDifficulty(d), true, *difficulty == d,
-                                );
-                            }
-                            let bw = 152;
-                            let bh = 38;
-                            let gap = 24;
-                            let bx = mx + (mw - (bw * 2 + gap)) / 2;
-                            let by = my + mh - bh - 18;
-                            button(RectI::new(bx, by, bw, bh), self.label_or(sys, 15, "OK"), ProfileModalConfirm, true, false);
-                            button(
-                                RectI::new(bx + bw + gap, by, bw, bh),
-                                self.label_or(sys, 16, "Cancel"), ProfileModalCancel, true, false,
-                            );
-                        }
-                        ProfileModal::Rename { .. } => {
-                            let mw = 460;
-                            let mh = 210;
-                            let mx = (vw - mw) / 2;
-                            let my = (vh - mh) / 2;
-                            let bw = 152;
-                            let bh = 38;
-                            let gap = 24;
-                            let bx = mx + (mw - (bw * 2 + gap)) / 2;
-                            let by = my + mh - bh - 18;
-                            button(RectI::new(bx, by, bw, bh), self.label_or(sys, 15, "OK"), ProfileModalConfirm, true, false);
-                            button(
-                                RectI::new(bx + bw + gap, by, bw, bh),
-                                self.label_or(sys, 16, "Cancel"), ProfileModalCancel, true, false,
-                            );
-                        }
-                    }
-                } else {
-                    let panel_w = (vw - 64).min(820);
-                    let panel_h = (vh - 64).min(560);
-                    let px = (vw - panel_w) / 2;
-                    let py = (vh - panel_h) / 2;
-
-                    let left_w = (panel_w * 52) / 100;
-                    let list_x = px + 24;
-                    let list_w = left_w - 32;
-                    let list_y = py + 76;
-                    let row_h = 36;
-                    let gap = 5;
-                    for (idx, _) in self.profiles.iter().take(MAX_PROFILES).enumerate() {
-                        if list_y + idx as i32 * (row_h + gap) + row_h > py + panel_h - 68 {
-                            break;
-                        }
-                        profile_rows.push((
-                            idx,
-                            RectI::new(list_x, list_y + idx as i32 * (row_h + gap), list_w, row_h),
-                        ));
-                    }
-
-                    let has_sel = self.selected_profile < self.profiles.len();
-                    let btn_y = py + panel_h - 56;
-                    let bw = 136;
-                    let bgap = 12;
-                    let bx0 = px + (panel_w - (bw * 5 + bgap * 4)) / 2;
-                    let defs = [
-                        (self.label_or(sys, 5, "Select"), SelectHighlightedProfile, has_sel),
-                        (self.label_or(sys, 6, "New"), OpenNewProfile, self.profiles.len() < MAX_PROFILES),
-                        (self.label_or(sys, 7, "Rename"), OpenRenameProfile, has_sel),
-                        (self.label_or(sys, 8, "Delete"), OpenDeleteProfile, has_sel && self.profiles.len() > 1),
-                        (self.label_or(sys, 17, "Back"), BackToMain, true),
-                    ];
-                    for (i, (label, action, enabled)) in defs.into_iter().enumerate() {
-                        button(RectI::new(bx0 + i as i32 * (bw + bgap), btn_y, bw, 39), label, action, enabled, false);
-                    }
-                }
+                let (list, _) = self.columns();
+                l.rows = rows(0..self.profiles.len().min(MAX_PROFILES), RectI { h: 36, ..list }, 5);
+                l.rows.retain(|(_, r)| r.y + r.h <= footer - 12);
+                let PlayerProfile { id, ref name, .. } = self.profiles[self.lists[PROFILES].selected];
+                let new = Modal::NewProfile { name: String::new(), difficulty: Difficulty::Medium };
+                let buttons = [
+                    btn(p, text(5, "Select"), UseProfile),
+                    btn(p, text(6, "New"), Ask(new)).enabled(self.profiles.len() < MAX_PROFILES),
+                    btn(p, text(7, "Rename"), Ask(Modal::RenameProfile { id, name: name.clone() })),
+                    btn(p, text(8, "Delete"), Ask(Modal::DeleteProfile(id))).enabled(self.profiles.len() > 1),
+                    btn(p, back, Go(MenuScreen::Main)),
+                ];
+                let first = centred(p, 5, RectI::new(0, footer, 136, 39), 12);
+                l.buttons.extend(across(first, 12).zip(buttons).map(|(rect, b)| Btn { rect, ..b }));
             }
             MenuScreen::Movies => {
-                let panel_w = (vw - 64).min(680);
-                let panel_h = (vh - 64).min(380);
-                let px = (vw - panel_w) / 2;
-                let py = (vh - panel_h) / 2;
-                let mw = 264;
-                let mh = 134;
-                let mgap = 36;
-                let mx0 = px + (panel_w - (mw * 2 + mgap)) / 2;
-                let my = py + 104;
-                button(RectI::new(mx0, my, mw, mh), "Intro".to_string(), PlayIntroMovie, true, false);
-                button(
-                    RectI::new(mx0 + mw + mgap, my, mw, mh),
-                    "Outro".to_string(), PlayOutroMovie, self.outro_unlocked, false,
-                );
-                button(
-                    RectI::new(px + (panel_w - 180) / 2, py + panel_h - 58, 180, 39),
-                    self.label_or(sys, 15, "OK"), BackToMain, true, false,
-                );
+                let first = centred(p, 2, RectI::new(0, p.y + 104, 264, 134), 36);
+                let outro = self.profiles[self.active_profile()].outro_unlocked();
+                l.buttons.extend(across(first, 36).zip([("Intro", true), ("Outro", outro)]).map(|(r, (name, on))| {
+                    btn(r, name, Do(UiAction::PlayMovie(name.into()))).enabled(on)
+                }));
+                l.buttons.push(btn(RectI::new(p.x + (p.w - 180) / 2, footer - 2, 180, 39), ok, Go(MenuScreen::Main)));
             }
             MenuScreen::Cheats => {
-                let (pw, ph) = (OPT_W, OPT_H);
-                let px = (vw - pw) / 2;
-                let py = ((vh - ph) / 2).max(0);
-                for (i, info) in crate::ui::console::CHEAT_INFO.iter().enumerate() {
-                    let on = self.cheat_toggles.iter().find(|t| t.0 == info.cheat).map(|t| t.1).or(info.toggle.then_some(false));
-                    let label = match on {
-                        Some(true) => format!("{}: ON", info.code),
-                        Some(false) => format!("{}: OFF", info.code),
-                        None => info.code.to_string(),
-                    };
-                    button(
-                        RectI::new(px + 52, py + CHEAT_ROW_Y + i as i32 * CHEAT_ROW_STEP, CHEAT_BTN_W, 34),
-                        label, RunCheat(info.cheat), true, on == Some(true),
-                    );
-                }
-                button(
-                    RectI::new(px + (pw - 132) / 2, py + OPT_ACTIONS_Y, 132, 39),
-                    self.label_or(sys, 15, "OK"), CloseCheats, true, false,
-                );
+                let cells = below(RectI::new(p.x + 52, p.y + CHEAT_ROW_Y, CHEAT_BTN_W, 34), CHEAT_ROW_STEP - 34);
+                l.buttons.extend(cells.zip(&CHEAT_INFO).map(|(r, info)| {
+                    let state = self.cheat_toggles.iter().find(|t| t.0 == info.cheat).map(|t| t.1);
+                    let on = state.or(info.cheat.is_toggle().then_some(false));
+                    let state = on.map_or("", |on| if on { ": ON" } else { ": OFF" });
+                    btn(r, format!("{}{state}", info.code), RunCheat(info.code)).selected(on == Some(true))
+                }));
+                l.buttons.push(btn(
+                    RectI::new(p.x + (p.w - 132) / 2, p.y + OPT_ACTIONS_Y, 132, 39), ok, Go(MenuScreen::Options),
+                ));
             }
+            // A click anywhere ends them (`FUN_0052f540`).
+            MenuScreen::Credits => {}
+            MenuScreen::Shortcuts => {
+                let presets = [
+                    (KeySet::Wasd, "Modern"),
+                    (KeySet::Default1, text(21, "Default 1")),
+                    (KeySet::Default2, text(22, "Default 2")),
+                    (KeySet::UserDefined, text(23, "User defined")),
+                ];
+                let cells = across(centred(p, 4, RectI::new(0, p.y + 72, 166, 34), 10), 10);
+                l.buttons.extend(cells.zip(presets).map(|(r, (key_set, label))| {
+                    btn(r, label, ShortcutPreset(key_set)).selected(self.shortcuts_key_set == key_set)
+                }));
+                let scroll = self.lists[KEYS].scroll;
+                let end = (scroll + self.list().map_or(0, |l| l.2)).min(NUM_ACTIVE_KEYS);
+                let row = RectI::new(p.x + 28, p.y + 118, p.w - 92, 34);
+                l.rows = rows(scroll..end, row, 5);
+                let up = RectI::new(row.x + row.w + 10, row.y, 26, 26);
+                l.buttons.extend([
+                    btn(up, "", Scroll(-3)).enabled(scroll > 0),
+                    btn(up.at(0, p.h - 256 - 26), "", Scroll(3)).enabled(end < NUM_ACTIVE_KEYS),
+                ]);
+                let first = centred(p, 3, RectI::new(0, footer, 166, 39), 16);
+                let buttons = [(ok, OkShortcuts), ("Unbind", Unbind), (cancel, CancelShortcuts)];
+                l.buttons.extend(across(first, 16).zip(buttons).map(|(r, (label, action))| btn(r, label, action)));
+            }
+        }
+        l
+    }
+
+    pub fn draw<T: RenderTarget>(&mut self, ui: &mut Ui<T>, tick: u64) -> Result<()> {
+        self.last_view = ui.view();
+        let sys = ui.sys;
+        let l = self.layout(sys);
+        let p = self.panel();
+        self.draw_background(ui)?;
+
+        // Title with its offset and height, and the offset of the line under it.
+        let title = |idx, english| label(sys, idx, english).to_string();
+        let save_title = || if self.save_load_mode == SaveLoadMode::Load { title(10, "Load") } else { title(11, "Save") };
+        let (title, dy, h, line) = match self.screen {
+            MenuScreen::Main | MenuScreen::Credits => (String::new(), 0, 0, 0),
+            MenuScreen::Pause => ("Pause".into(), 30, 40, 76),
+            MenuScreen::Options => (title(27, "Options"), 20, 38, 60),
+            MenuScreen::Cheats => ("Cheats".into(), 20, 38, 60),
+            MenuScreen::MissionSelect => (format!("{} ({})", title(297, "Select mission"), self.missions.len()), 14, 40, 60),
+            MenuScreen::SaveLoad => (save_title(), 14, 40, 60),
+            MenuScreen::Profiles => (title(1, "Select player"), 14, 40, 60),
+            MenuScreen::Movies => (title(2, "Show movies"), 16, 40, 64),
+            MenuScreen::Shortcuts => (title(20, "Shortcuts"), 12, 38, 56),
+        };
+        match self.screen {
+            MenuScreen::Main | MenuScreen::Credits => {}
+            MenuScreen::Pause => ui.pic(PIC_PAUSE_SCROLL, p.x, p.y)?,
+            MenuScreen::Options | MenuScreen::Cheats => ui.parchment((ui.view().0 - 496) / 2, p.y, OPT_H)?,
+            screen => {
+                let alpha = match screen {
+                    MenuScreen::MissionSelect => 228,
+                    MenuScreen::Shortcuts => 236,
+                    _ => 232,
+                };
+                ui.panel(p, (20, 16, 11, alpha), (154, 126, 72, 235))?;
+                ui.frame(p.shrink(3), (82, 66, 38, 220))?;
+            }
+        }
+        if !title.is_empty() {
+            ui.centered(sys.font("MissionTitle"), &title, RectI { y: p.y + dy, h, ..p })?;
+            ui.pic(PIC_DIVIDER, (ui.view().0 - 422) / 2, p.y + line)?;
+        }
+
+        for &(i, r) in &l.rows {
+            self.draw_row(ui, i, r)?;
+        }
+        match self.screen {
+            MenuScreen::Main => self.draw_profile_strip(ui)?,
+            MenuScreen::Options => self.draw_options(ui, &l)?,
+            MenuScreen::MissionSelect => self.draw_mission(ui)?,
+            MenuScreen::Profiles => self.draw_profile(ui)?,
             MenuScreen::Credits => {
-                // Full-screen scrolling credits (`FUN_0052f540`): click anywhere or press Esc/Space/Enter to exit.
+                let width = sys.pic(PIC_CREDITS_ROLL).map_or(0, |p| p.width as i32);
+                ui.tall_pic(PIC_CREDITS_ROLL, (p.w - width) / 2, p.h - self.credits_scroll.round() as i32)?;
+                let (font, hint) = (sys.font("ActiveShortBriefing"), "Click or press Esc to return");
+                ui.text(font, hint, p.w - font.measure_line(hint) - 16, p.h - font.height as i32 - 10)?;
             }
             MenuScreen::Shortcuts => {
-                let panel_w = (vw - 64).min(780);
-                let panel_h = (vh - 64).min(620);
-                let px = (vw - panel_w) / 2;
-                let py = (vh - panel_h) / 2;
-
-                let pbw = 166;
-                let pgap = 10;
-                let px0 = px + (panel_w - (pbw * 4 + pgap * 3)) / 2;
-                let preset_y = py + 72;
-                for (i, (label, ks)) in [
-                    ("Modern".to_string(), KeySet::Wasd),
-                    (self.label_or(sys, 21, "Default 1"), KeySet::Default1),
-                    (self.label_or(sys, 22, "Default 2"), KeySet::Default2),
-                    (self.label_or(sys, 23, "User defined"), KeySet::UserDefined),
-                ]
-                .into_iter()
-                .enumerate()
-                {
-                    button(
-                        RectI::new(px0 + i as i32 * (pbw + pgap), preset_y, pbw, 34),
-                        label, ShortcutPreset(ks), true, self.shortcuts_key_set == ks,
-                    );
+                let font = sys.font("ActiveShortBriefing");
+                let y = p.y + p.h;
+                for (i, text) in [
+                    "V + right click queues an order. Double left click empty ground to deselect.",
+                    "Drag ground with a group for a line. Shift + drag selects a box.",
+                    "Heal: click a portrait. Shield: press again to lower. Finish off: Ctrl + right click.",
+                ].into_iter().enumerate() {
+                    ui.centered(font, text, RectI { y: y - 141 + 18 * i as i32, h: 18, ..p })?;
                 }
-
-                // Scrollable 28-action binding rows (`TEXT 0xF443B[151..=178]`)
-                let list_x = px + 28;
-                let list_w = panel_w - 92;
-                let list_y = py + 118;
-                let list_h = panel_h - 256;
-                let row_h = 34;
-                let gap = 5;
-                let max_rows = self.shortcut_rows_visible();
-                let end = (self.shortcuts_scroll + max_rows).min(NUM_ACTIVE_KEYS);
-                for (slot_i, idx) in (self.shortcuts_scroll..end).enumerate() {
-                    shortcut_rows.push((
-                        idx,
-                        RectI::new(list_x, list_y + slot_i as i32 * (row_h + gap), list_w, row_h),
-                    ));
+                let status = self.shortcuts_status.as_deref();
+                let status = status.unwrap_or("Click an action and press a key to rebind (right-click to unbind).");
+                ui.centered(font, &fit_line(font, status, p.w - 56), RectI { y: y - 86, h: 24, ..p })?;
+            }
+            MenuScreen::Cheats => {
+                let font = sys.font("PopupScroll");
+                for (b, info) in l.buttons.iter().zip(&CHEAT_INFO) {
+                    let text = if info.cheat.is_engine() { format!("{} (engine extra)", info.help) } else { info.help.into() };
+                    let x = b.rect.x + CHEAT_BTN_W + 14;
+                    ui.text(font, &fit_line(font, &text, p.x + p.w - 50 - x), x, b.rect.y + 9)?;
                 }
-
-                let arrow_x = list_x + list_w + 10;
-                button(RectI::new(arrow_x, list_y, 26, 26), String::new(), ScrollShortcutsUp, self.shortcuts_scroll > 0, false);
-                button(
-                    RectI::new(arrow_x, list_y + list_h - 26, 26, 26),
-                    String::new(), ScrollShortcutsDown, self.shortcuts_scroll + max_rows < NUM_ACTIVE_KEYS, false,
-                );
-
-                let btn_y = py + panel_h - 56;
-                let bw = 166;
-                let bgap = 16;
-                let bx0 = px + (panel_w - (bw * 3 + bgap * 2)) / 2;
-                button(RectI::new(bx0, btn_y, bw, 39), self.label_or(sys, 15, "OK"), ConfirmShortcuts, true, false);
-                button(
-                    RectI::new(bx0 + bw + bgap, btn_y, bw, 39),
-                    "Unbind".to_string(), ClearSelectedShortcut, self.shortcuts_selected < NUM_ACTIVE_KEYS, false,
-                );
-                button(
-                    RectI::new(bx0 + (bw + bgap) * 2, btn_y, bw, 39),
-                    self.label_or(sys, 16, "Cancel"), CancelShortcuts, true, false,
-                );
+                let hint = "Click a cheat to use it now. F11 over the Kneel button opens the code console.";
+                let status = self.cheat_status.join("  ");
+                draw_foot(ui, if status.is_empty() { hint } else { &status }, p, 120)?;
             }
+            _ => {}
+        }
+        if let Some(modal) = &self.modal {
+            self.draw_modal(ui, modal.clone(), tick)?;
         }
 
-        ScreenLayout {
-            buttons,
-            sliders,
-            toggles,
-            mission_rows,
-            slot_rows,
-            profile_rows,
-            shortcut_rows,
+        for (i, b) in l.buttons.iter().enumerate() {
+            self.draw_button(ui, i, b)?;
         }
-    }
-
-    pub fn draw<T: RenderTarget<Context = C>, C>(
-        &mut self,
-        canvas: &mut Canvas<T>,
-        tex: &mut UiTextures<'_, C>,
-        tr: &mut TextRenderer<'_, C>,
-        sys: &TextSystem,
-        tick: u64,
-    ) -> Result<()> {
-        let (vw, vh) = canvas.output_size().map_err(|e| anyhow::anyhow!("{e}"))?;
-        let (vw, vh) = (vw as i32, vh as i32);
-        self.last_view = (vw, vh);
-
-        let layout = self.layout(sys);
-        canvas.set_blend_mode(BlendMode::Blend);
-
-        let view = (vw, vh);
-        match self.screen {
-            MenuScreen::Main => self.draw_main(canvas, tex, tr, sys, &layout, view)?,
-            MenuScreen::Pause => self.draw_pause(canvas, tex, tr, sys, &layout, view)?,
-            MenuScreen::Options => self.draw_options(canvas, tex, tr, sys, &layout, view)?,
-            MenuScreen::MissionSelect => {
-                self.draw_mission_select(canvas, tex, tr, sys, &layout, view)?
-            }
-            MenuScreen::SaveLoad => self.draw_save_load(canvas, tex, tr, sys, &layout, view)?,
-            MenuScreen::Profiles => self.draw_profiles(canvas, tex, tr, sys, &layout, view, tick)?,
-            MenuScreen::Movies => self.draw_movies(canvas, tex, tr, sys, &layout, view)?,
-            MenuScreen::Credits => self.draw_credits(canvas, tex, tr, sys, view)?,
-            MenuScreen::Shortcuts => self.draw_shortcuts(canvas, tex, tr, sys, &layout, view)?,
-            MenuScreen::Cheats => self.draw_cheats(canvas, tex, tr, sys, &layout, view)?,
-        }
-
         if self.draw_cursor && self.screen != MenuScreen::Credits {
-            let cur_id = if self.hover.is_some() { CUR_HOVER_UI } else { CUR_DEFAULT };
-            let (mx, my) = (self.mouse_pos.0.round() as i32, self.mouse_pos.1.round() as i32);
-            let _ = tex.draw_cursor(canvas, sys, cur_id, mx, my, tick)?;
+            let id = if self.hover.is_some() { CUR_HOVER_UI } else { CUR_DEFAULT };
+            ui.cursor(id, self.mouse_pos.0.round() as i32, self.mouse_pos.1.round() as i32, tick)?;
         }
         Ok(())
     }
 
-    fn draw_full_bg<T: RenderTarget<Context = C>, C>(
-        &self,
-        canvas: &mut Canvas<T>,
-        tex: &mut UiTextures<'_, C>,
-        sys: &TextSystem,
-        vw: i32,
-        vh: i32,
-    ) -> Result<()> {
-        canvas.set_draw_color(Color::RGB(12, 15, 10));
-        canvas.clear();
-        if let Some(start) = &self.start_backdrop {
-            let target_h = vh;
-            let target_w = (target_h as f32 * (start.width as f32 / start.height as f32)).round() as i32;
-            tex.draw_img565(
-                canvas,
-                "start.sxt",
-                start,
-                FRect::new(((vw - target_w) / 2) as f32, 0.0, target_w as f32, target_h as f32),
-            )?;
-            canvas.set_draw_color(Color::RGBA(10, 12, 8, 165));
-            let _ = canvas.fill_rect(FRect::new(0.0, 0.0, vw as f32, vh as f32));
+    fn draw_background<T: RenderTarget>(&self, ui: &mut Ui<T>) -> Result<()> {
+        use MenuScreen::*;
+        let view = self.view();
+        // A picture of `w` x `h` in the middle, scaled to the height `to`.
+        let scaled = |w, h, to: i32| view.centre((to as f32 * (w as f32 / h as f32)).round() as i32, to);
+        let in_view = view.h.min((view.w as f32 * 0.75).round() as i32);
+        let start = self.start_backdrop.as_ref();
+        match self.screen {
+            Main => {
+                ui.canvas.set_draw_color((8, 8, 6));
+                ui.canvas.clear();
+                start.map_or(Ok(()), |s| ui.image565("start.sxt", s, scaled(s.width, s.height, in_view)))
+            }
+            Credits => {
+                ui.canvas.set_draw_color((0, 0, 0));
+                ui.canvas.clear();
+                let Some(bg) = ui.sys.pic(PIC_MAIN_SPLASH) else { return Ok(()) };
+                ui.image(PIC_MAIN_SPLASH, 0, bg, scaled(bg.width.into(), bg.height.into(), in_view))
+            }
+            Pause => ui.fill(view, (6, 5, 4, 155)),
+            Options | SaveLoad | Shortcuts if self.return_screen == Pause => ui.fill(view, (6, 5, 4, 165)),
+            Cheats => ui.fill(view, (6, 5, 4, 165)),
+            _ => {
+                ui.canvas.set_draw_color((12, 15, 10));
+                ui.canvas.clear();
+                if let Some(s) = start {
+                    ui.image565("start.sxt", s, scaled(s.width, s.height, view.h))?;
+                    ui.fill(view, (10, 12, 8, 165))?;
+                }
+                let Some(column) = ui.sys.pic(PIC_MENU_COLUMN) else { return Ok(()) };
+                ui.image(PIC_MENU_COLUMN, 0, column, view)
+            }
         }
-        if let Some(col) = sys.pic(PIC_MENU_COLUMN) {
-            tex.draw_res_rect(
-                canvas,
-                PIC_MENU_COLUMN,
-                0,
-                col,
-                None,
-                FRect::new(0.0, 0.0, vw as f32, vh as f32),
-            )?;
-        }
-        Ok(())
     }
 
-    fn draw_main<T: RenderTarget<Context = C>, C>(
-        &self,
-        canvas: &mut Canvas<T>,
-        tex: &mut UiTextures<'_, C>,
-        tr: &mut TextRenderer<'_, C>,
-        sys: &TextSystem,
-        layout: &ScreenLayout,
-        (vw, vh): (i32, i32),
-    ) -> Result<()> {
-        canvas.set_draw_color(Color::RGB(8, 8, 6));
-        canvas.clear();
-        if let Some(start) = &self.start_backdrop {
-            // Preserve Start.sxt aspect ratio inside the window (1024x768)
-            let target_h = vh.min((vw as f32 * 0.75).round() as i32);
-            let target_w = (target_h as f32 * (start.width as f32 / start.height as f32)).round() as i32;
-            let sx = (vw - target_w) / 2;
-            let sy = (vh - target_h) / 2;
-            tex.draw_img565(
-                canvas,
-                "start.sxt",
-                start,
-                FRect::new(sx as f32, sy as f32, target_w as f32, target_h as f32),
-            )?;
-        }
-
-        self.draw_buttons(canvas, tex, tr, sys, &layout.buttons)?;
-
-        // Compact active-profile status strip at the bottom (`RHMenuMain` `0x52f180..0x52f372`).
-        if let Some(profile) = self.active_profile() {
-            let bar_w = (vw - 48).min(660);
-            let bar_h = 34;
-            let bx = (vw - bar_w) / 2;
-            let by = vh - bar_h - 14;
-            canvas.set_draw_color(Color::RGBA(18, 14, 10, 205));
-            let _ = canvas.fill_rect(FRect::new(bx as f32, by as f32, bar_w as f32, bar_h as f32));
-            canvas.set_draw_color(Color::RGBA(154, 126, 72, 210));
-            let _ = canvas.draw_rect(FRect::new(bx as f32, by as f32, bar_w as f32, bar_h as f32));
-
-            let diff_label = match profile.difficulty {
-                0 => self.label_or(sys, 34, "Easy"),
-                2 => self.label_or(sys, 36, "Hard"),
-                _ => self.label_or(sys, 35, "Medium"),
-            };
-            let money_txt = self.label_or(sys, 63, "Money: £%i").replace("%i", &profile.money.to_string());
-            let prog_lbl = self.label_or(sys, 66, "Progress");
-            let score_lbl = self.label_or(sys, 64, "Score");
-            let summary = format!(
-                "{}  |  {}  |  {}: {}%  |  {}  |  {}: {}",
-                profile.name, diff_label, prog_lbl, profile.progress_pct, money_txt, score_lbl, profile.score
-            );
-            if let Some(font) = sys.font("ActiveShortBriefing").or_else(|| sys.font("PopupScroll")) {
-                let fitted = fit_line(font, &summary, bar_w - 20);
-                draw_centered_in_rect(canvas, tr, font, &fitted, RectI::new(bx + 10, by, bar_w - 20, bar_h))?;
+    /// Row `i` of the screen's list.
+    fn draw_row<T: RenderTarget>(&self, ui: &mut Ui<T>, i: usize, r: RectI) -> Result<()> {
+        let sys = ui.sys;
+        let Some((list, ..)) = self.list() else { return Ok(()) };
+        let listening = list == KEYS && self.shortcuts_listening == Some(i);
+        let selected = i == self.lists[list].selected;
+        let hovered = self.hover == Some(Target::Row(i));
+        // The text at the left, the space kept free beside it, and the text at the right.
+        let (text, margin, right) = match list {
+            MISSIONS => (format!("{}. {}", i + 1, self.missions[i].title), 22, String::new()),
+            SLOTS => (slot_label(&self.save_slots[i]), 24, String::new()),
+            PROFILES => {
+                let p = &self.profiles[i];
+                let marker = if p.id == self.active_profile_id { "* " } else { "" };
+                (format!("{marker}{} ({}%)", p.name, p.progress_pct), 22, String::new())
             }
-        }
-        Ok(())
-    }
-
-    fn draw_pause<T: RenderTarget<Context = C>, C>(
-        &self,
-        canvas: &mut Canvas<T>,
-        tex: &mut UiTextures<'_, C>,
-        tr: &mut TextRenderer<'_, C>,
-        sys: &TextSystem,
-        layout: &ScreenLayout,
-        (vw, vh): (i32, i32),
-    ) -> Result<()> {
-        canvas.set_draw_color(Color::RGBA(6, 5, 4, 155));
-        let _ = canvas.fill_rect(FRect::new(0.0, 0.0, vw as f32, vh as f32));
-
-        let sx = (vw - 496) / 2;
-        let sy = (vh - 463) / 2;
-        let _ = tex.draw_pic(canvas, sys, PIC_PAUSE_SCROLL, sx, sy)?;
-        let _ = tex.draw_pic(canvas, sys, PIC_DIVIDER, sx + 37, sy + 76)?;
-
-        if let Some(title_font) = sys
-            .font("MissionTitle")
-            .or_else(|| sys.font("MenuButtonEnabled"))
-        {
-            draw_centered_in_rect(
-                canvas,
-                tr,
-                title_font,
-                "Pause",
-                RectI::new(sx + 40, sy + 30, 416, 40),
-            )?;
-        }
-
-        self.draw_buttons(canvas, tex, tr, sys, &layout.buttons)?;
-        Ok(())
-    }
-
-    fn options_help_target(&self, layout: &ScreenLayout, px: i32) -> Option<OptionHelp> {
-        let (mx, my) = self.mouse_pos;
-        for tg in &layout.toggles {
-            let row = RectI::new(tg.rect.x + 41 - OPT_TOGGLE_COL_W, tg.rect.y, OPT_TOGGLE_COL_W - 6, tg.rect.h);
-            if row.contains(mx, my) {
-                return Some(OptionHelp::Toggle(tg.id));
+            _ => {
+                let action = BindAction::from_slot(i).map_or("", |a| label(sys, a.text_index(), a.config_key()));
+                let key = if listening { "[ Press a key... ]".into() } else { key_display_name(self.shortcuts_keys[i], sys) };
+                (action.into(), 190, key)
             }
-        }
-        for b in &layout.buttons {
-            if b.rect.contains(mx, my) {
-                return match b.action {
-                    BtnAction::SetDifficulty(d) => Some(OptionHelp::Difficulty(d)),
-                    BtnAction::OpenCheats => Some(OptionHelp::Cheats),
-                    BtnAction::CycleUiScale => Some(OptionHelp::UiScale),
-                    BtnAction::ToggleWideZoom => Some(OptionHelp::WideZoom),
-                    BtnAction::SetKeySet(k) => Some(OptionHelp::Keys(k)),
-                    BtnAction::Open(MenuScreen::Shortcuts) => Some(OptionHelp::Keys(KeySet::UserDefined)),
-                    _ => None,
-                };
-            }
-        }
-        for sl in &layout.sliders {
-            if RectI::new(px + 50, sl.rect.y, sl.rect.x + sl.rect.w - (px + 50), sl.rect.h)
-                .contains(mx, my)
-            {
-                return Some(match sl.id {
-                    SliderId::CommentsVolume => OptionHelp::CommentsVolume,
-                    SliderId::CommentsFrequency => OptionHelp::CommentsFrequency,
-                    SliderId::Fx | SliderId::Music | SliderId::Dialogue => OptionHelp::Volume,
-                });
-            }
-        }
-        None
-    }
-
-    fn draw_options<T: RenderTarget<Context = C>, C>(
-        &self,
-        canvas: &mut Canvas<T>,
-        tex: &mut UiTextures<'_, C>,
-        tr: &mut TextRenderer<'_, C>,
-        sys: &TextSystem,
-        layout: &ScreenLayout,
-        (vw, vh): (i32, i32),
-    ) -> Result<()> {
-        if self.return_screen == MenuScreen::Pause {
-            canvas.set_draw_color(Color::RGBA(6, 5, 4, 165));
-            let _ = canvas.fill_rect(FRect::new(0.0, 0.0, vw as f32, vh as f32));
-        } else {
-            self.draw_full_bg(canvas, tex, sys, vw, vh)?;
-        }
-
-        let (pw, ph) = (OPT_W, OPT_H);
-        let px = (vw - pw) / 2;
-        let py = ((vh - ph) / 2).max(0);
-        // Wide scroll 0xa2 (496 px wide) 3-sliced to the 592 px height
-        let scroll_x = (vw - 496) / 2;
-        let _ = tex.draw_vertical_parchment(canvas, sys, PIC_WIDE_SCROLL, scroll_x, py, ph as u32)?;
-
-        if let Some(title_font) = sys
-            .font("MissionTitle")
-            .or_else(|| sys.font("MenuButtonEnabled"))
-        {
-            let title = self.label_or(sys, 27, "Options");
-            draw_centered_in_rect(
-                canvas,
-                tr,
-                title_font,
-                &title,
-                RectI::new(px + 40, py + 20, pw - 80, 38),
-            )?;
-        }
-        let _ = tex.draw_pic(canvas, sys, PIC_DIVIDER, (vw - 422) / 2, py + 60)?;
-
-        let label_font = sys
-            .font("PopupScroll")
-            .or_else(|| sys.font("Tooltips"));
-        let sec_font = sys
-            .font("MenuButtonEnabled")
-            .or(label_font);
-
-        if let Some(sf) = sec_font {
-            let sounds_hdr = self.label_or(sys, 19, "Sounds");
-            tr.draw_line(canvas, sf, &sounds_hdr, px + 56, py + 68)?;
-        }
-        for sl in &layout.sliders {
-            if let Some(lf) = label_font {
-                tr.draw_line(canvas, lf, &sl.label, px + 60, sl.rect.y + 4)?;
-            }
-            let active = self.dragging_slider == Some(sl.id)
-                || self.hover == Some(HoverTarget::Slider(sl.id));
-            tex.draw_slider(canvas, sys, SLID_OPTIONS, sl.rect, sl.value, active)?;
-        }
-
-        let _ = tex.draw_pic(canvas, sys, PIC_DIVIDER, (vw - 422) / 2, py + OPT_GFX_Y - 8)?;
-        if let Some(sf) = sec_font {
-            let gfx_hdr = self.label_or(sys, 18, "Graphics");
-            tr.draw_line(canvas, sf, &gfx_hdr, px + 56, py + OPT_GFX_Y)?;
-        }
-        for tg in &layout.toggles {
-            if let Some(lf) = label_font {
-                let label = fit_line(lf, &tg.label, OPT_TOGGLE_COL_W - 58);
-                tr.draw_line(canvas, lf, &label, tg.rect.x + 41 - OPT_TOGGLE_COL_W + 4, tg.rect.y + 1)?;
-            }
-            let state = if self.hover == Some(HoverTarget::Toggle(tg.id)) {
-                WidgetState::Hover
-            } else {
-                WidgetState::Normal
-            };
-            // [eng] The original wax seal is taller than one row.
-            let (x, y) = (tg.rect.x as f32, tg.rect.y as f32);
-            let r = FRect::new(x, y, 18., 18.);
-            canvas.set_draw_color(if state == WidgetState::Hover {
-                Color::RGB(255, 238, 173)
-            } else if tg.checked {
-                Color::RGB(51, 87, 60)
-            } else {
-                Color::RGB(226, 197, 144)
-            });
-            canvas.fill_rect(r)?;
-            canvas.set_draw_color(Color::RGB(88, 53, 24));
-            canvas.draw_rect(r)?;
-            if tg.checked {
-                if state != WidgetState::Hover {
-                    canvas.set_draw_color(Color::RGB(255, 228, 135));
-                }
-                for d in [0., 1.] {
-                    canvas.draw_line((x+3., y+8.+d), (x+7., y+12.+d))?;
-                    canvas.draw_line((x+7., y+12.+d), (x+14., y+4.+d))?;
-                }
-            }
-        }
-        if let Some(f) = label_font {
-            for (label, x, y) in [("Difficulty", 54, OPT_DIFF_Y), ("UI size", 54, OPT_SCALE_Y),
-                ("Zoom", 286, OPT_SCALE_Y), ("Keys", 54, OPT_KEYS_Y)] {
-                tr.draw_line(canvas, f, label, px+x, py+y+(34-f.height as i32)/2)?;
-            }
-        }
-
-        self.draw_buttons(canvas, tex, tr, sys, &layout.buttons)?;
-
-        if let Some(lf) = label_font {
-            let help = self.options_help_target(layout, px).map(option_help).filter(|t| !t.is_empty());
-            let text = help.unwrap_or("Point at an option for a short explanation.");
-            let lines = crate::text::wrap_text(lf, text, pw - 98);
-            let y0 = py + OPT_HELP_Y;
-            for (i, line) in lines.iter().take(2).enumerate() {
-                let w = lf.measure_line(line);
-                tr.draw_line(canvas, lf, line, px + (pw - w) / 2, y0 + i as i32 * (lf.height as i32 + 1))?;
-            }
-        }
-        Ok(())
-    }
-
-    /// Options → Cheats **[eng]**: one button per code (toggles show ON / OFF) with its effect,
-    /// and the console's answer to the last one at the foot of the scroll.
-    fn draw_cheats<T: RenderTarget<Context = C>, C>(
-        &self,
-        canvas: &mut Canvas<T>,
-        tex: &mut UiTextures<'_, C>,
-        tr: &mut TextRenderer<'_, C>,
-        sys: &TextSystem,
-        layout: &ScreenLayout,
-        (vw, vh): (i32, i32),
-    ) -> Result<()> {
-        canvas.set_draw_color(Color::RGBA(6, 5, 4, 165));
-        let _ = canvas.fill_rect(FRect::new(0.0, 0.0, vw as f32, vh as f32));
-        let (pw, ph) = (OPT_W, OPT_H);
-        let px = (vw - pw) / 2;
-        let py = ((vh - ph) / 2).max(0);
-        let scroll_x = (vw - 496) / 2;
-        let _ = tex.draw_vertical_parchment(canvas, sys, PIC_WIDE_SCROLL, scroll_x, py, ph as u32)?;
-        if let Some(title_font) = sys.font("MissionTitle").or_else(|| sys.font("MenuButtonEnabled")) {
-            draw_centered_in_rect(canvas, tr, title_font, "Cheats", RectI::new(px + 40, py + 20, pw - 80, 38))?;
-        }
-        let _ = tex.draw_pic(canvas, sys, PIC_DIVIDER, (vw - 422) / 2, py + 60)?;
-        let label_font = sys.font("PopupScroll").or_else(|| sys.font("Tooltips"));
-        if let Some(lf) = label_font {
-            let x = px + 52 + CHEAT_BTN_W + 14;
-            let w = pw - (x - px) - 50;
-            for (i, info) in crate::ui::console::CHEAT_INFO.iter().enumerate() {
-                let y = py + CHEAT_ROW_Y + i as i32 * CHEAT_ROW_STEP + 9;
-                let text = if info.engine { format!("{} (engine extra)", info.help) } else { info.help.to_string() };
-                let line = fit_line(lf, &text, w);
-                tr.draw_line(canvas, lf, &line, x, y)?;
-            }
-        }
-        self.draw_buttons(canvas, tex, tr, sys, &layout.buttons)?;
-        if let Some(lf) = label_font {
-            let text = if self.cheat_status.is_empty() {
-                "Click a cheat to use it now. F11 over the Kneel button opens the code console.".to_string()
-            } else {
-                self.cheat_status.join("  ")
-            };
-            let lines = crate::text::wrap_text(lf, &text, pw - 120);
-            for (i, line) in lines.iter().take(2).enumerate() {
-                let w = lf.measure_line(line);
-                tr.draw_line(canvas, lf, line, px + (pw - w) / 2, py + OPT_HELP_Y + i as i32 * (lf.height as i32 + 1))?;
-            }
-        }
-        Ok(())
-    }
-
-    fn draw_save_load<T: RenderTarget<Context = C>, C>(
-        &self,
-        canvas: &mut Canvas<T>,
-        tex: &mut UiTextures<'_, C>,
-        tr: &mut TextRenderer<'_, C>,
-        sys: &TextSystem,
-        layout: &ScreenLayout,
-        (vw, vh): (i32, i32),
-    ) -> Result<()> {
-        if self.return_screen == MenuScreen::Pause {
-            canvas.set_draw_color(Color::RGBA(6, 5, 4, 165));
-            let _ = canvas.fill_rect(FRect::new(0.0, 0.0, vw as f32, vh as f32));
-        } else {
-            self.draw_full_bg(canvas, tex, sys, vw, vh)?;
-        }
-
-        let panel_w = (vw - 64).min(760);
-        let panel_h = (vh - 64).min(560);
-        let px = (vw - panel_w) / 2;
-        let py = (vh - panel_h) / 2;
-
-        draw_panel(canvas, RectI::new(px, py, panel_w, panel_h), 232);
-
-        if let Some(title_font) = sys
-            .font("MissionTitle")
-            .or_else(|| sys.font("MenuButtonEnabled"))
-        {
-            let title = match self.save_load_mode {
-                SaveLoadMode::Load => self.label_or(sys, 10, "Load"),
-                SaveLoadMode::Save => self.label_or(sys, 11, "Save"),
-            };
-            draw_centered_in_rect(canvas, tr, title_font, &title, RectI::new(px, py + 14, panel_w, 40))?;
-        }
-        let _ = tex.draw_pic(canvas, sys, PIC_DIVIDER, (vw - 422) / 2, py + 60)?;
-
-        let list_font = sys
-            .font("ActiveShortBriefing")
-            .or_else(|| sys.font("PopupScroll"));
-        let row_font_sel = sys
-            .font("MenuButtonEnabled")
-            .or(list_font);
-
-        for &(idx, rect) in &layout.slot_rows {
-            let entry = &self.save_slots[idx];
-            let is_sel = idx == self.selected_slot;
-            let is_hov = self.hover == Some(HoverTarget::SaveSlotRow(idx));
-
-            draw_list_row(canvas, tex, sys, rect, is_sel, is_hov)?;
-
-            let label = match &entry.header {
-                Some(h) => {
-                    let secs = h.sim_tick / crate::anim::TICKS_PER_SECOND;
-                    let mm = secs / 60;
-                    let ss = secs % 60;
-                    let tag = if h.in_campaign { " [Campaign]" } else { "" };
-                    let title = if h.mission_title.is_empty() { &h.mission_name } else { &h.mission_title };
-                    format!(
-                        "{}: {title}{tag} ({mm:02}:{ss:02}) - {}",
-                        entry.slot.display_name(),
-                        format_timestamp(h.timestamp_secs)
-                    )
-                }
-                None => format!("{}: {}", entry.slot.display_name(), entry.error.as_deref().unwrap_or("(Empty)")),
-            };
-            let f = if is_sel { row_font_sel } else { list_font };
-            if let Some(font) = f {
-                let fitted = fit_line(font, &label, rect.w - 24);
-                let ty = rect.y + (rect.h - font.height as i32) / 2;
-                tr.draw_line(canvas, font, &fitted, rect.x + 12, ty)?;
-            }
-        }
-
-        if let Some(kind) = self.confirm {
-            canvas.set_draw_color(Color::RGBA(0, 0, 0, 150));
-            let _ = canvas.fill_rect(FRect::new(0.0, 0.0, vw as f32, vh as f32));
-            let mw = 460;
-            let mh = 180;
-            let (mx, my) = draw_modal(canvas, vw, vh, mw, mh);
-            let prompt = match kind {
-                ConfirmKind::Delete(_) => self.label_or(sys, 32, "Are you sure you want to delete this saved game ?"),
-                ConfirmKind::Overwrite(_) => self.label_or(sys, 33, "Are you sure you want to overwrite this saved game ?"),
-            };
-            if let Some(font) = row_font_sel.or(list_font) {
-                let mut ty = my + 24;
-                for line in wrap_text(font, &prompt, mw - 40).into_iter().take(3) {
-                    draw_centered_in_rect(canvas, tr, font, &line, RectI::new(mx + 20, ty, mw - 40, font.height as i32 + 4))?;
-                    ty += font.height as i32 + 4;
-                }
-            }
-        }
-
-        self.draw_buttons(canvas, tex, tr, sys, &layout.buttons)?;
-        Ok(())
-    }
-
-    fn draw_profiles<T: RenderTarget<Context = C>, C>(
-        &self,
-        canvas: &mut Canvas<T>,
-        tex: &mut UiTextures<'_, C>,
-        tr: &mut TextRenderer<'_, C>,
-        sys: &TextSystem,
-        layout: &ScreenLayout,
-        (vw, vh): (i32, i32),
-        tick: u64,
-    ) -> Result<()> {
-        self.draw_full_bg(canvas, tex, sys, vw, vh)?;
-
-        let panel_w = (vw - 64).min(820);
-        let panel_h = (vh - 64).min(560);
-        let px = (vw - panel_w) / 2;
-        let py = (vh - panel_h) / 2;
-
-        draw_panel(canvas, RectI::new(px, py, panel_w, panel_h), 232);
-
-        if let Some(title_font) = sys
-            .font("MissionTitle")
-            .or_else(|| sys.font("MenuButtonEnabled"))
-        {
-            let title = self.label_or(sys, 1, "Select player");
-            draw_centered_in_rect(canvas, tr, title_font, &title, RectI::new(px, py + 14, panel_w, 40))?;
-        }
-        let _ = tex.draw_pic(canvas, sys, PIC_DIVIDER, (vw - 422) / 2, py + 60)?;
-
-        let list_font = sys
-            .font("ActiveShortBriefing")
-            .or_else(|| sys.font("PopupScroll"));
-        let row_font_sel = sys
-            .font("MenuButtonEnabled")
-            .or(list_font);
-
-        for &(idx, rect) in &layout.profile_rows {
-            let p = &self.profiles[idx];
-            let is_sel = idx == self.selected_profile;
-            let is_hov = self.hover == Some(HoverTarget::ProfileRow(idx));
-            let is_active = p.id == self.active_profile_id;
-
-            draw_list_row(canvas, tex, sys, rect, is_sel, is_hov)?;
-
-            let marker = if is_active { "* " } else { "" };
-            let label = format!("{marker}{} ({}%)", p.name, p.progress_pct);
-            let f = if is_sel { row_font_sel } else { list_font };
-            if let Some(font) = f {
-                let fitted = fit_line(font, &label, rect.w - 22);
-                let ty = rect.y + (rect.h - font.height as i32) / 2;
-                tr.draw_line(canvas, font, &fitted, rect.x + 12, ty)?;
-            }
-        }
-
-        // Right-hand detail card for the highlighted profile (`RHMenuMain` `0x52f180..0x52f372`).
-        let left_w = (panel_w * 52) / 100;
-        let rx = px + left_w + 16;
-        let rw = panel_w - left_w - 40;
-        let ry = py + 76;
-        let rh = panel_h - 150;
-        canvas.set_draw_color(Color::RGBA(28, 23, 16, 215));
-        let _ = canvas.fill_rect(FRect::new(rx as f32, ry as f32, rw as f32, rh as f32));
-        canvas.set_draw_color(Color::RGBA(138, 112, 64, 210));
-        let _ = canvas.draw_rect(FRect::new(rx as f32, ry as f32, rw as f32, rh as f32));
-
-        if let Some(p) = self.profiles.get(self.selected_profile) {
-            let mut cy = ry + 16;
-            if let Some(hf) = row_font_sel {
-                let hdr = fit_line(hf, &p.name, rw - 24);
-                tr.draw_line(canvas, hf, &hdr, rx + 14, cy)?;
-                cy += hf.height as i32 + 12;
-            }
-            if let Some(bf) = list_font {
-                let diff = match p.difficulty {
-                    0 => self.label_or(sys, 34, "Easy"),
-                    2 => self.label_or(sys, 36, "Hard"),
-                    _ => self.label_or(sys, 35, "Medium"),
-                };
-                let hh = p.duration_secs / 3600;
-                let mm = (p.duration_secs % 3600) / 60;
-                let lines = [
-                    format!("{}: {diff}", self.label_or(sys, 67, "Difficulty level")),
-                    self.label_or(sys, 63, "Money: £%i").replace("%i", &p.money.to_string()),
-                    format!("{}: {}", self.label_or(sys, 64, "Score"), p.score),
-                    format!("{}: {}%", self.label_or(sys, 65, "Spared lives"), p.spared_pct),
-                    format!("{}: {}%", self.label_or(sys, 66, "Progress"), p.progress_pct),
-                    format!("{}: {hh:02}:{mm:02}", self.label_or(sys, 258, "Game length")),
-                    format!("Folder: {}", p.folder_name()),
-                    if p.outro_unlocked() {
-                        "Outro movie: Unlocked".to_string()
-                    } else {
-                        "Outro movie: Locked".to_string()
-                    },
-                ];
-                for line in lines {
-                    let fitted = fit_line(bf, &line, rw - 24);
-                    tr.draw_line(canvas, bf, &fitted, rx + 14, cy)?;
-                    cy += bf.height as i32 + 8;
-                }
-            }
-        }
-
-        // Modal overlays for New / Rename / Delete (`RHMenuNewPlayer` `0x537a00`, `TEXT[254]`).
-        if let Some(modal) = &self.profile_modal {
-            canvas.set_draw_color(Color::RGBA(0, 0, 0, 160));
-            let _ = canvas.fill_rect(FRect::new(0.0, 0.0, vw as f32, vh as f32));
-            match modal {
-                ProfileModal::Delete { .. } => {
-                    let mw = 460;
-                    let mh = 180;
-                    let (mx, my) = draw_modal(canvas, vw, vh, mw, mh);
-                    let prompt = self.label_or(sys, 254, "Do you want to erase this Player Profile?");
-                    if let Some(font) = row_font_sel.or(list_font) {
-                        let mut ty = my + 26;
-                        for line in wrap_text(font, &prompt, mw - 40).into_iter().take(3) {
-                            draw_centered_in_rect(
-                                canvas,
-                                tr,
-                                font,
-                                &line,
-                                RectI::new(mx + 20, ty, mw - 40, font.height as i32 + 4),
-                            )?;
-                            ty += font.height as i32 + 4;
-                        }
-                    }
-                }
-                ProfileModal::New { name, .. } | ProfileModal::Rename { name, .. } => {
-                    let is_new = matches!(modal, ProfileModal::New { .. });
-                    let mw = if is_new { 480 } else { 460 };
-                    let mh = if is_new { 280 } else { 210 };
-                    let (mx, my) = draw_modal(canvas, vw, vh, mw, mh);
-                    let title = if is_new {
-                        self.label_or(sys, 30, "New player")
-                    } else {
-                        self.label_or(sys, 7, "Rename")
-                    };
-                    if let Some(tf) = sys.font("MissionTitle").or(row_font_sel) {
-                        draw_centered_in_rect(canvas, tr, tf, &title, RectI::new(mx + 20, my + 14, mw - 40, 34))?;
-                    }
-                    if let Some(lf) = list_font {
-                        let name_lbl = self.label_or(sys, 61, "Name");
-                        tr.draw_line(canvas, lf, &name_lbl, mx + 28, my + 60)?;
-                    }
-                    let field_rect = RectI::new(mx + 28, my + 84, mw - 56, 36);
-                    canvas.set_draw_color(Color::RGBA(16, 13, 9, 245));
-                    let _ = canvas.fill_rect(field_rect.to_frect());
-                    canvas.set_draw_color(Color::RGBA(246, 212, 98, 240));
-                    let _ = canvas.draw_rect(field_rect.to_frect());
-                    let caret = if (tick / 12).is_multiple_of(2) { "_" } else { "" };
-                    let display = if name.is_empty() {
-                        format!("{}{caret}", self.label_or(sys, 62, "Anonymous"))
-                    } else {
-                        format!("{name}{caret}")
-                    };
-                    if let Some(ef) = sys.font("EditField").or(row_font_sel).or(list_font) {
-                        let fitted = fit_line(ef, &display, field_rect.w - 16);
-                        let ty = field_rect.y + (field_rect.h - ef.height as i32) / 2;
-                        tr.draw_line(canvas, ef, &fitted, field_rect.x + 10, ty)?;
-                    }
-                    if is_new && let Some(lf) = list_font {
-                        let dlbl = self.label_or(sys, 67, "Difficulty level");
-                        tr.draw_line(canvas, lf, &dlbl, mx + 28, my + 138)?;
-                    }
-                }
-            }
-        }
-
-        self.draw_buttons(canvas, tex, tr, sys, &layout.buttons)?;
-        Ok(())
-    }
-
-    fn draw_movies<T: RenderTarget<Context = C>, C>(
-        &self,
-        canvas: &mut Canvas<T>,
-        tex: &mut UiTextures<'_, C>,
-        tr: &mut TextRenderer<'_, C>,
-        sys: &TextSystem,
-        layout: &ScreenLayout,
-        (vw, vh): (i32, i32),
-    ) -> Result<()> {
-        self.draw_full_bg(canvas, tex, sys, vw, vh)?;
-
-        let panel_w = (vw - 64).min(680);
-        let panel_h = (vh - 64).min(380);
-        let px = (vw - panel_w) / 2;
-        let py = (vh - panel_h) / 2;
-
-        draw_panel(canvas, RectI::new(px, py, panel_w, panel_h), 232);
-
-        if let Some(title_font) = sys
-            .font("MissionTitle")
-            .or_else(|| sys.font("MenuButtonEnabled"))
-        {
-            let title = self.label_or(sys, 2, "Show movies");
-            draw_centered_in_rect(canvas, tr, title_font, &title, RectI::new(px, py + 16, panel_w, 40))?;
-        }
-        let _ = tex.draw_pic(canvas, sys, PIC_DIVIDER, (vw - 422) / 2, py + 64)?;
-
-        let cap_font = sys
-            .font("MenuButtonEnabled")
-            .or_else(|| sys.font("PopupScroll"));
-        let hint_font = sys
-            .font("ActiveShortBriefing")
-            .or_else(|| sys.font("PopupScroll"));
-
-        for (i, b) in layout.buttons.iter().enumerate() {
-            let state = btn_state(self.hover, self.pressed_btn, i, b);
-            match b.action {
-                BtnAction::PlayIntroMovie | BtnAction::PlayOutroMovie => {
-                    let res_id = if b.action == BtnAction::PlayIntroMovie {
-                        BTTN_MOVIE_INTRO
-                    } else {
-                        BTTN_MOVIE_OUTRO
-                    };
-                    let _ = tex.draw_bttn(canvas, sys, res_id, state, b.rect.x, b.rect.y)?;
-                    if !b.enabled {
-                        canvas.set_draw_color(Color::RGBA(12, 10, 8, 175));
-                        let _ = canvas.fill_rect(b.rect.to_frect());
-                    } else if state == WidgetState::Hover || state == WidgetState::Pressed {
-                        canvas.set_draw_color(Color::RGBA(246, 214, 102, 235));
-                        let _ = canvas.draw_rect(b.rect.to_frect());
-                    }
-                    if let Some(cf) = cap_font {
-                        draw_centered_in_rect(
-                            canvas,
-                            tr,
-                            cf,
-                            &b.label,
-                            RectI::new(b.rect.x, b.rect.y + b.rect.h + 10, b.rect.w, 26),
-                        )?;
-                    }
-                    if !b.enabled && let Some(hf) = hint_font {
-                        draw_centered_in_rect(
-                            canvas,
-                            tr,
-                            hf,
-                            "Complete the campaign to unlock",
-                            RectI::new(b.rect.x, b.rect.y + b.rect.h + 36, b.rect.w, 22),
-                        )?;
-                    }
-                }
-                _ => self.draw_single_button(canvas, tex, tr, sys, b, state)?,
-            }
-        }
-        Ok(())
-    }
-
-    fn draw_credits<T: RenderTarget<Context = C>, C>(
-        &self,
-        canvas: &mut Canvas<T>,
-        tex: &mut UiTextures<'_, C>,
-        tr: &mut TextRenderer<'_, C>,
-        sys: &TextSystem,
-        (vw, vh): (i32, i32),
-    ) -> Result<()> {
-        canvas.set_draw_color(Color::RGB(0, 0, 0));
-        canvas.clear();
-        if let Some(bg) = sys.pic(PIC_MAIN_SPLASH) {
-            let target_h = vh.min((vw as f32 * 0.75).round() as i32);
-            let target_w = (target_h as f32 * (bg.width as f32 / bg.height as f32)).round() as i32;
-            let sx = (vw - target_w) / 2;
-            let sy = (vh - target_h) / 2;
-            tex.draw_res_rect(
-                canvas,
-                PIC_MAIN_SPLASH,
-                0,
-                bg,
-                None,
-                FRect::new(sx as f32, sy as f32, target_w as f32, target_h as f32),
-            )?;
-        }
-        let roll_w = sys.pic(PIC_CREDITS_ROLL).map_or(400, |p| p.width as i32);
-        let x = (vw - roll_w) / 2;
-        let top_y = vh - self.credits_scroll.round() as i32;
-        let _ = tex.draw_tall_pic(canvas, sys, PIC_CREDITS_ROLL, x, top_y, vh)?;
-
-        if let Some(font) = sys.font("ActiveShortBriefing").or_else(|| sys.font("Tooltips")) {
-            let hint = "Click or press Esc to return";
-            let hw = font.measure_line(hint);
-            tr.draw_line(canvas, font, hint, vw - hw - 16, vh - font.height as i32 - 10)?;
-        }
-        Ok(())
-    }
-
-    fn draw_shortcuts<T: RenderTarget<Context = C>, C>(
-        &self,
-        canvas: &mut Canvas<T>,
-        tex: &mut UiTextures<'_, C>,
-        tr: &mut TextRenderer<'_, C>,
-        sys: &TextSystem,
-        layout: &ScreenLayout,
-        (vw, vh): (i32, i32),
-    ) -> Result<()> {
-        if self.return_screen == MenuScreen::Pause {
-            canvas.set_draw_color(Color::RGBA(6, 5, 4, 165));
-            let _ = canvas.fill_rect(FRect::new(0.0, 0.0, vw as f32, vh as f32));
-        } else {
-            self.draw_full_bg(canvas, tex, sys, vw, vh)?;
-        }
-
-        let panel_w = (vw - 64).min(780);
-        let panel_h = (vh - 64).min(620);
-        let px = (vw - panel_w) / 2;
-        let py = (vh - panel_h) / 2;
-
-        draw_panel(canvas, RectI::new(px, py, panel_w, panel_h), 236);
-
-        if let Some(title_font) = sys
-            .font("MissionTitle")
-            .or_else(|| sys.font("MenuButtonEnabled"))
-        {
-            let title = self.label_or(sys, 20, "Shortcuts");
-            draw_centered_in_rect(canvas, tr, title_font, &title, RectI::new(px, py + 12, panel_w, 38))?;
-        }
-        let _ = tex.draw_pic(canvas, sys, PIC_DIVIDER, (vw - 422) / 2, py + 56)?;
-
-        let list_font = sys
-            .font("ActiveShortBriefing")
-            .or_else(|| sys.font("PopupScroll"));
-        let row_font_sel = sys
-            .font("MenuButtonEnabled")
-            .or(list_font);
-
-        for &(idx, rect) in &layout.shortcut_rows {
-            let is_listen = self.shortcuts_listening == Some(idx);
-            let is_sel = idx == self.shortcuts_selected;
-            let is_hov = self.hover == Some(HoverTarget::ShortcutRow(idx));
-
-            let slot = if is_listen || is_sel { 2 } else if is_hov { 1 } else { 0 };
-            if let Some(ResBody::Masked { slots, .. }) = sys.default_res.get(NPTF_BAR).map(|e| &e.body)
-                && let Some(img) = find_slot(slots, slot).or_else(|| slots.first().map(|(_, i)| i))
-            {
-                tex.draw_res_rect(canvas, NPTF_BAR, slot, img, None, rect.to_frect())?;
-            } else {
-                canvas.set_draw_color(if is_listen {
-                    Color::RGBA(106, 78, 28, 240)
-                } else if is_sel {
-                    Color::RGBA(72, 58, 32, 235)
-                } else if is_hov {
-                    Color::RGBA(52, 42, 26, 220)
-                } else {
-                    Color::RGBA(32, 26, 18, 210)
-                });
-                let _ = canvas.fill_rect(rect.to_frect());
-            }
-
-            if is_listen {
-                canvas.set_draw_color(Color::RGBA(255, 228, 110, 255));
-                let _ = canvas.draw_rect(rect.to_frect());
-            } else if is_sel {
-                canvas.set_draw_color(Color::RGBA(246, 212, 98, 230));
-                let _ = canvas.draw_rect(rect.to_frect());
-            } else if is_hov {
-                canvas.set_draw_color(Color::RGBA(175, 146, 86, 190));
-                let _ = canvas.draw_rect(rect.to_frect());
-            }
-
-            let action_label = BindAction::from_slot(idx)
-                .map(|a| self.label_or(sys, a.text_index(), a.config_key()))
-                .unwrap_or_default();
-            let key_label = if is_listen {
-                "[ Press a key... ]".to_string()
-            } else {
-                key_display_name(self.shortcuts_keys[idx], sys)
-            };
-
-            let f = if is_sel || is_listen { row_font_sel } else { list_font };
-            if let Some(font) = f {
-                let ty = rect.y + (rect.h - font.height as i32) / 2;
-                let left_fit = fit_line(font, &action_label, rect.w - 190);
-                tr.draw_line(canvas, font, &left_fit, rect.x + 12, ty)?;
-                let kw = font.measure_line(&key_label);
-                tr.draw_line(canvas, font, &key_label, rect.x + rect.w - kw - 14, ty)?;
-            }
-        }
-
-        if let Some(sf) = list_font {
-            for (i, text) in [
-                "V + right click queues an order. Double left click empty ground to deselect.",
-                "Drag ground with a group for a line. Shift + drag selects a box.",
-                "Heal: click a portrait. Shield: press again to lower. Finish off: Ctrl + right click.",
-            ].into_iter().enumerate() {
-                draw_centered_in_rect(canvas, tr, sf, text, RectI::new(px + 16, py + panel_h - 141 + 18*i as i32, panel_w - 32, 18))?;
-            }
-            let status = self
-                .shortcuts_status
-                .as_deref()
-                .unwrap_or("Click an action and press a key to rebind (right-click to unbind).");
-            let fitted = fit_line(sf, status, panel_w - 56);
-            draw_centered_in_rect(
-                canvas,
-                tr,
-                sf,
-                &fitted,
-                RectI::new(px + 28, py + panel_h - 86, panel_w - 56, 24),
-            )?;
-        }
-
-        for (i, b) in layout.buttons.iter().enumerate() {
-            let state = btn_state(self.hover, self.pressed_btn, i, b);
-            match b.action {
-                BtnAction::ScrollShortcutsUp => {
-                    let _ = tex.draw_bttn(canvas, sys, BTN_SCROLL_UP, state, b.rect.x, b.rect.y)?;
-                }
-                BtnAction::ScrollShortcutsDown => {
-                    let _ = tex.draw_bttn(canvas, sys, BTN_SCROLL_DOWN, state, b.rect.x, b.rect.y)?;
-                }
-                _ => self.draw_single_button(canvas, tex, tr, sys, b, state)?,
-            }
-        }
-        Ok(())
-    }
-
-    fn draw_mission_select<T: RenderTarget<Context = C>, C>(
-        &self,
-        canvas: &mut Canvas<T>,
-        tex: &mut UiTextures<'_, C>,
-        tr: &mut TextRenderer<'_, C>,
-        sys: &TextSystem,
-        layout: &ScreenLayout,
-        (vw, vh): (i32, i32),
-    ) -> Result<()> {
-        self.draw_full_bg(canvas, tex, sys, vw, vh)?;
-
-        let panel_w = (vw - 64).min(960);
-        let panel_h = (vh - 64).min(640);
-        let px = (vw - panel_w) / 2;
-        let py = (vh - panel_h) / 2;
-
-        draw_panel(canvas, RectI::new(px, py, panel_w, panel_h), 228);
-
-        if let Some(title_font) = sys
-            .font("MissionTitle")
-            .or_else(|| sys.font("MenuButtonEnabled"))
-        {
-            let title = format!(
-                "{} ({})",
-                self.label_or(sys, 297, "Select mission"),
-                self.missions.len()
-            );
-            draw_centered_in_rect(canvas, tr, title_font, &title, RectI::new(px, py + 14, panel_w, 40))?;
-        }
-        let _ = tex.draw_pic(canvas, sys, PIC_DIVIDER, (vw - 422) / 2, py + 60)?;
-
-        let list_font = sys
-            .font("ActiveShortBriefing")
-            .or_else(|| sys.font("PopupScroll"));
-        let row_font_sel = sys
-            .font("MenuButtonEnabled")
-            .or(list_font);
-
-        for &(idx, rect) in &layout.mission_rows {
-            let m = &self.missions[idx];
-            let is_sel = idx == self.selected_mission;
-            let is_hov = self.hover == Some(HoverTarget::MissionRow(idx));
-
-            draw_list_row(canvas, tex, sys, rect, is_sel, is_hov)?;
-
-            let label = format!("{}. {}", idx + 1, m.title);
-            let f = if is_sel { row_font_sel } else { list_font };
-            if let Some(font) = f {
-                let fitted = fit_line(font, &label, rect.w - 22);
-                let ty = rect.y + (rect.h - font.height as i32) / 2;
-                tr.draw_line(canvas, font, &fitted, rect.x + 12, ty)?;
-            }
-        }
-
-        let left_w = (panel_w * 46) / 100;
-        let rx = px + left_w + 26;
-        let rw = panel_w - left_w - 50;
-        let ry = py + 76;
-        let rh = panel_h - 144;
-
-        if let Some(camp) = sys.pic(PIC_CAMPAIGN_SCROLL) {
-            tex.draw_res_rect(
-                canvas,
-                PIC_CAMPAIGN_SCROLL,
-                0,
-                camp,
-                None,
-                FRect::new(rx as f32, ry as f32, rw as f32, (rh / 2).max(200) as f32),
-            )?;
-        }
-
-        let box_y = ry + (rh / 2).max(200) + 10;
-        let box_h = (ry + rh - box_y).max(80);
-        canvas.set_draw_color(Color::RGBA(28, 23, 16, 215));
-        let _ = canvas.fill_rect(FRect::new(rx as f32, box_y as f32, rw as f32, box_h as f32));
-        canvas.set_draw_color(Color::RGBA(138, 112, 64, 210));
-        let _ = canvas.draw_rect(FRect::new(rx as f32, box_y as f32, rw as f32, box_h as f32));
-
-        if let Some(m) = self.missions.get(self.selected_mission) {
-            let hdr_font = sys
-                .font("MenuButtonEnabled")
-                .or_else(|| sys.font("PopupScroll"));
-            let body_font = sys
-                .font("ActiveShortBriefing")
-                .or_else(|| sys.font("PopupScroll"));
-            let mut cy = box_y + 10;
-            if let Some(hf) = hdr_font {
-                let hdr = fit_line(hf, &m.title, rw - 24);
-                tr.draw_line(canvas, hf, &hdr, rx + 12, cy)?;
-                cy += hf.height as i32 + 6;
-            }
-            if let Some(bf) = body_font {
-                let sub = if !m.subtitle.is_empty() && m.subtitle != m.title {
-                    format!("{} ({})\n{}", m.subtitle, m.stem, m.briefing_preview)
-                } else {
-                    format!("{}\n{}", m.stem, m.briefing_preview)
-                };
-                for line in wrap_text(bf, &sub, rw - 24).into_iter().take(6) {
-                    if cy + bf.height as i32 > box_y + box_h - 8 {
-                        break;
-                    }
-                    tr.draw_line(canvas, bf, &line, rx + 12, cy)?;
-                    cy += bf.height as i32 + 3;
-                }
-            }
-        }
-
-        for (i, b) in layout.buttons.iter().enumerate() {
-            let state = btn_state(self.hover, self.pressed_btn, i, b);
-            match b.action {
-                BtnAction::ScrollMissionsUp => {
-                    let _ = tex.draw_bttn(canvas, sys, BTN_SCROLL_UP, state, b.rect.x, b.rect.y)?;
-                }
-                BtnAction::ScrollMissionsDown => {
-                    let _ = tex.draw_bttn(canvas, sys, BTN_SCROLL_DOWN, state, b.rect.x, b.rect.y)?;
-                }
-                _ => self.draw_single_button(canvas, tex, tr, sys, b, state)?,
-            }
-        }
-        Ok(())
-    }
-
-    fn draw_buttons<T: RenderTarget<Context = C>, C>(
-        &self,
-        canvas: &mut Canvas<T>,
-        tex: &mut UiTextures<'_, C>,
-        tr: &mut TextRenderer<'_, C>,
-        sys: &TextSystem,
-        buttons: &[BtnSpec],
-    ) -> Result<()> {
-        for (i, b) in buttons.iter().enumerate() {
-            let state = btn_state(self.hover, self.pressed_btn, i, b);
-            self.draw_single_button(canvas, tex, tr, sys, b, state)?;
-        }
-        Ok(())
-    }
-
-    fn draw_single_button<T: RenderTarget<Context = C>, C>(
-        &self,
-        canvas: &mut Canvas<T>,
-        tex: &mut UiTextures<'_, C>,
-        tr: &mut TextRenderer<'_, C>,
-        sys: &TextSystem,
-        b: &BtnSpec,
-        state: WidgetState,
-    ) -> Result<()> {
-        let _ = tex.draw_bttn_in_rect(canvas, sys, BTTN_MENU, state, b.rect)?;
-        if b.selected {
-            canvas.set_draw_color(Color::RGBA(246, 214, 102, 235));
-            let _ = canvas.draw_rect(b.rect.to_frect());
-        }
-        let font = if !b.enabled {
-            sys.font("MenuButtonDisabled")
-                .or_else(|| sys.font("MenuButtonEnabled"))
-        } else {
-            sys.font("MenuButtonEnabled")
-                .or_else(|| sys.font("MenuButtonDisabled"))
         };
-        if let Some(f) = font {
-            let fitted = fit_line(f, &b.label, b.rect.w - 18);
-            draw_centered_in_rect(canvas, tr, f, &fitted, b.rect)?;
+        let art = if listening || selected { 2 } else { hovered as u8 };
+        if let Some((slot, img)) = sys.default_res.get(NPTF_BAR).and_then(|e| slot_for_rdo_index(e, art)) {
+            ui.image(NPTF_BAR, slot, img, r)?;
+        }
+        if listening {
+            ui.frame(r, (255, 228, 110, 255))?;
+        } else if selected {
+            ui.frame(r, (246, 212, 98, if list == KEYS { 230 } else { 240 }))?;
+        } else if hovered {
+            ui.frame(r, (175, 146, 86, 190))?;
+        }
+        let font = sys.font(if listening || selected { "MenuButtonEnabled" } else { "ActiveShortBriefing" });
+        let y = r.y + (r.h - font.height as i32) / 2;
+        ui.text(font, &fit_line(font, &text, r.w - margin), r.x + 12, y)?;
+        ui.text(font, &right, r.x + r.w - font.measure_line(&right) - 14, y).map(drop)
+    }
+
+    /// The active profile at the foot of the main menu (`RHMenuMain` `0x52f180..0x52f372`).
+    fn draw_profile_strip<T: RenderTarget>(&self, ui: &mut Ui<T>) -> Result<()> {
+        let sys = ui.sys;
+        let view = self.view();
+        let p = &self.profiles[self.active_profile()];
+        let w = (view.w - 48).min(660);
+        let r = RectI::new((view.w - w) / 2, view.h - 48, w, 34);
+        ui.panel(r, (18, 14, 10, 205), (154, 126, 72, 210))?;
+        let [_, money, score, _, progress, ..] = profile_lines(p, sys);
+        let summary = format!("{}  |  {}  |  {progress}  |  {money}  |  {score}", p.name, profile_difficulty(p, sys));
+        let font = sys.font("ActiveShortBriefing");
+        ui.centered(font, &fit_line(font, &summary, w - 20), r)
+    }
+
+    /// Details of the highlighted profile.
+    fn draw_profile<T: RenderTarget>(&self, ui: &mut Ui<T>) -> Result<()> {
+        let sys = ui.sys;
+        let (_, r) = self.columns();
+        ui.panel(r, (28, 23, 16, 215), (138, 112, 64, 210))?;
+        let p = &self.profiles[self.lists[PROFILES].selected];
+        let (head, body) = (sys.font("MenuButtonEnabled"), sys.font("ActiveShortBriefing"));
+        ui.text(head, &fit_line(head, &p.name, r.w - 24), r.x + 14, r.y + 16)?;
+        let mut y = r.y + 16 + head.height as i32 + 12;
+        for line in profile_lines(p, sys) {
+            ui.text(body, &fit_line(body, &line, r.w - 24), r.x + 14, y)?;
+            y += body.height as i32 + 8;
         }
         Ok(())
     }
-}
 
-fn draw_panel<T: RenderTarget>(canvas: &mut Canvas<T>, panel: RectI, alpha: u8) {
-    let RectI { x, y, w, h } = panel;
-    let rect = FRect::new(x as f32, y as f32, w as f32, h as f32);
-    canvas.set_draw_color(Color::RGBA(20, 16, 11, alpha));
-    let _ = canvas.fill_rect(rect);
-    canvas.set_draw_color(Color::RGBA(154, 126, 72, 235));
-    let _ = canvas.draw_rect(rect);
-    canvas.set_draw_color(Color::RGBA(82, 66, 38, 220));
-    let _ = canvas.draw_rect(FRect::new((x + 3) as f32, (y + 3) as f32, (w - 6) as f32, (h - 6) as f32));
-}
-
-fn draw_modal<T: RenderTarget>(canvas: &mut Canvas<T>, vw: i32, vh: i32, mw: i32, mh: i32) -> (i32, i32) {
-    let rect = RectI::new((vw - mw) / 2, (vh - mh) / 2, mw, mh);
-    canvas.set_draw_color(Color::RGBA(26, 21, 14, 245));
-    let _ = canvas.fill_rect(rect.to_frect());
-    canvas.set_draw_color(Color::RGBA(198, 162, 86, 245));
-    let _ = canvas.draw_rect(rect.to_frect());
-    (rect.x, rect.y)
-}
-
-fn draw_list_row<T: RenderTarget<Context = C>, C>(
-    canvas: &mut Canvas<T>,
-    tex: &mut UiTextures<'_, C>,
-    sys: &TextSystem,
-    rect: RectI,
-    is_sel: bool,
-    is_hov: bool,
-) -> Result<()> {
-    let slot = if is_sel { 2 } else if is_hov { 1 } else { 0 };
-    if let Some(ResBody::Masked { slots, .. }) = sys.default_res.get(NPTF_BAR).map(|e| &e.body)
-        && let Some(img) = find_slot(slots, slot).or_else(|| slots.first().map(|(_, i)| i))
-    {
-        tex.draw_res_rect(canvas, NPTF_BAR, slot, img, None, rect.to_frect())?;
-    } else {
-        canvas.set_draw_color(if is_sel {
-            Color::RGBA(72, 58, 32, 235)
-        } else if is_hov {
-            Color::RGBA(52, 42, 26, 220)
-        } else {
-            Color::RGBA(32, 26, 18, 210)
-        });
-        let _ = canvas.fill_rect(rect.to_frect());
+    /// The question over the screen; the profile ones are `RHMenuNewPlayer` (`0x537a00`).
+    fn draw_modal<T: RenderTarget>(&self, ui: &mut Ui<T>, mut modal: Modal, tick: u64) -> Result<()> {
+        let sys = ui.sys;
+        let (w, h) = modal.size();
+        let m = self.view().centre(w, h);
+        ui.fill(self.view(), (0, 0, 0, if self.screen == MenuScreen::SaveLoad { 150 } else { 160 }))?;
+        ui.panel(m, (26, 21, 14, 245), (198, 162, 86, 245))?;
+        let (strong, body) = (sys.font("MenuButtonEnabled"), sys.font("ActiveShortBriefing"));
+        let is_new = matches!(modal, Modal::NewProfile { .. });
+        if let Some(name) = modal.name() {
+            let title = if is_new { label(sys, 30, "New player") } else { label(sys, 7, "Rename") };
+            ui.centered(sys.font("MissionTitle"), title, m.at(0, 14).with_h(34))?;
+            ui.text(body, label(sys, 61, "Name"), m.x + 28, m.y + 60)?;
+            let field = RectI::new(m.x + 28, m.y + 84, m.w - 56, 36);
+            ui.panel(field, (16, 13, 9, 245), (246, 212, 98, 240))?;
+            let caret = if (tick / 12).is_multiple_of(2) { "_" } else { "" };
+            let shown = if name.is_empty() { label(sys, 62, "Anonymous") } else { name };
+            let font = sys.font("EditField");
+            let y = field.y + (field.h - font.height as i32) / 2;
+            ui.text(font, &fit_line(font, &format!("{shown}{caret}"), field.w - 16), field.x + 10, y)?;
+            if is_new {
+                ui.text(body, label(sys, 67, "Difficulty level"), m.x + 28, m.y + 138)?;
+            }
+            return Ok(());
+        }
+        let (question, dy) = match modal {
+            Modal::DeleteSave(_) => (label(sys, 32, "Are you sure you want to delete this saved game ?"), 26),
+            Modal::Overwrite(_) => (label(sys, 33, "Are you sure you want to overwrite this saved game ?"), 26),
+            _ => (label(sys, 254, "Do you want to erase this Player Profile?"), 28),
+        };
+        for (line, y) in wrap_text(strong, question, m.w - 40).iter().take(3).zip((m.y + dy..).step_by(strong.height as usize + 4)) {
+            ui.centered_at(strong, line, m, y)?;
+        }
+        Ok(())
     }
 
-    if is_sel {
-        canvas.set_draw_color(Color::RGBA(246, 212, 98, 240));
-        let _ = canvas.draw_rect(rect.to_frect());
-    } else if is_hov {
-        canvas.set_draw_color(Color::RGBA(175, 146, 86, 190));
-        let _ = canvas.draw_rect(rect.to_frect());
+    fn draw_options<T: RenderTarget>(&self, ui: &mut Ui<T>, l: &Layout) -> Result<()> {
+        let sys = ui.sys;
+        let p = self.panel();
+        let (font, head) = (sys.font("PopupScroll"), sys.font("MenuButtonEnabled"));
+        let mut settings = self.settings;
+        // The help of the option under the pointer.
+        let mut help = "";
+        let pointed = |r: RectI| r.contains(self.mouse_pos.0, self.mouse_pos.1);
+
+        ui.text(head, label(sys, 19, "Sounds"), p.x + 56, p.y + 68)?;
+        for (i, &r) in l.sliders.iter().enumerate() {
+            let (idx, english, value, text) = match VOLUMES.get(i) {
+                Some(&OptionRow(idx, english, volume, text)) => (idx, english, *volume(&mut settings), text),
+                None => {
+                    let steps = settings.comments_frequency.min(MAX_COMMENTS_FREQUENCY);
+                    (60, "Comments frequency", steps as f32 / MAX_COMMENTS_FREQUENCY as f32, FREQUENCY_HELP)
+                }
+            };
+            ui.text(font, label(sys, idx, english), p.x + 60, r.y + 4)?;
+            let target = Some(Target::Slider(i));
+            ui.slider(r, value, self.pressed == target || self.hover == target)?;
+            if pointed(RectI::new(p.x + 50, r.y, r.x + r.w - (p.x + 50), r.h)) {
+                help = text;
+            }
+        }
+
+        ui.pic(PIC_DIVIDER, (ui.view().0 - 422) / 2, p.y + OPT_GFX_Y - 8)?;
+        ui.text(head, label(sys, 18, "Graphics"), p.x + 56, p.y + OPT_GFX_Y)?;
+        for (i, (&r, OptionRow(idx, english, value, text))) in l.toggles.iter().zip(&TOGGLES).enumerate() {
+            let row = toggle_row(r);
+            let on = *value(&mut settings);
+            let hovered = self.hover == Some(Target::Toggle(i));
+            ui.text(font, &fit_line(font, label(sys, *idx, english), OPT_TOGGLE_COL_W - 58), row.x + 4, r.y + 1)?;
+            // The original wax seal is taller than one row: a plain box **[eng]**.
+            let fill = if hovered { HOT } else if on { (51, 87, 60, 255) } else { (226, 197, 144, 255) };
+            ui.panel(r, fill, (88, 53, 24, 255))?;
+            if on {
+                let tick = if hovered { (88, 53, 24, 255) } else { (255, 228, 135, 255) };
+                for d in [0, 1] {
+                    let pt = |x, y| FPoint::new((r.x + x) as f32, (r.y + y + d) as f32);
+                    ui.canvas.set_draw_color(tick);
+                    ui.canvas.draw_line(pt(3, 8), pt(7, 12))?;
+                    ui.canvas.draw_line(pt(7, 12), pt(14, 4))?;
+                }
+            }
+            if pointed(row) {
+                help = text;
+            }
+        }
+        for (text, x, y) in [
+            ("Difficulty", 54, OPT_DIFF_Y), ("UI size", 54, OPT_SCALE_Y), ("Zoom", 286, OPT_SCALE_Y), ("Keys", 54, OPT_KEYS_Y),
+        ] {
+            ui.text(font, text, p.x + x, p.y + y + (34 - font.height as i32) / 2)?;
+        }
+        if let Some(b) = l.buttons.iter().find(|b| pointed(b.rect)) {
+            help = b.help;
+        }
+        draw_foot(ui, if help.is_empty() { "Point at an option for a short explanation." } else { help }, p, 98)
+    }
+
+    /// The campaign picture over the briefing of the selected mission.
+    fn draw_mission<T: RenderTarget>(&self, ui: &mut Ui<T>) -> Result<()> {
+        let sys = ui.sys;
+        let (_, r) = self.columns();
+        let picture = RectI { h: (r.h / 2).max(200), ..r };
+        if let Some(img) = sys.pic(PIC_CAMPAIGN_SCROLL) {
+            ui.image(PIC_CAMPAIGN_SCROLL, 0, img, picture)?;
+        }
+        let top = picture.y + picture.h + 10;
+        let card = RectI { y: top, h: (r.y + r.h - top).max(80), ..r };
+        ui.panel(card, (28, 23, 16, 215), (138, 112, 64, 210))?;
+        let Some(m) = self.missions.get(self.lists[MISSIONS].selected) else { return Ok(()) };
+        let (head, body) = (sys.font("MenuButtonEnabled"), sys.font("ActiveShortBriefing"));
+        ui.text(head, &fit_line(head, &m.title, r.w - 24), r.x + 12, top + 10)?;
+        let y = top + 10 + head.height as i32 + 6;
+        let named = !m.subtitle.is_empty() && m.subtitle != m.title;
+        let stem = if named { format!("{} ({})", m.subtitle, m.stem) } else { m.stem.clone() };
+        let six_lines = 6 * (body.height as i32 + 3) - 3;
+        let area = RectI::new(r.x + 12, y, r.w - 24, six_lines.min(card.y + card.h - 8 - y));
+        ui.wrapped(body, &format!("{stem}\n{}", m.briefing_preview), area, 3).map(drop)
+    }
+
+    fn draw_button<T: RenderTarget>(&self, ui: &mut Ui<T>, i: usize, b: &Btn) -> Result<()> {
+        const SELECTED: Rgba = (246, 214, 102, 235);
+        let target = Some(Target::Button(i));
+        let state = if !b.enabled {
+            WidgetState::Disabled
+        } else if self.pressed == target || b.selected {
+            WidgetState::Pressed
+        } else if self.hover == target {
+            WidgetState::Hover
+        } else {
+            WidgetState::Normal
+        };
+        let r = b.rect;
+        let strong = ui.sys.font("MenuButtonEnabled");
+        match &b.action {
+            Scroll(by) => ui.bttn(if *by < 0 { BTN_SCROLL_UP } else { BTN_SCROLL_DOWN }, state, r.x, r.y),
+            Do(UiAction::PlayMovie(name)) => {
+                ui.bttn(if name == "Intro" { BTTN_MOVIE_INTRO } else { BTTN_MOVIE_OUTRO }, state, r.x, r.y)?;
+                if !b.enabled {
+                    ui.fill(r, (12, 10, 8, 175))?;
+                    let font = ui.sys.font("ActiveShortBriefing");
+                    ui.centered(font, "Complete the campaign to unlock", r.at(0, r.h + 36).with_h(22))?;
+                } else if state != WidgetState::Normal {
+                    ui.frame(r, SELECTED)?;
+                }
+                ui.centered(strong, &b.label, r.at(0, r.h + 10).with_h(26))
+            }
+            _ => {
+                ui.bttn_in(BTTN_MENU, state, r)?;
+                if b.selected {
+                    ui.frame(r, SELECTED)?;
+                }
+                let font = if b.enabled { strong } else { ui.sys.font("MenuButtonDisabled") };
+                ui.centered(font, &fit_line(font, &b.label, r.w - 18), r)
+            }
+        }
+    }
+}
+
+/// Fill of a toggle box under the pointer.
+const HOT: Rgba = (255, 238, 173, 255);
+
+/// Label and box of the toggle whose box is `r`.
+fn toggle_row(r: RectI) -> RectI {
+    RectI::new(r.x + 41 - OPT_TOGGLE_COL_W, r.y, OPT_TOGGLE_COL_W - 6, r.h)
+}
+
+/// Two lines at the foot of the Options scroll, `margin` narrower than it.
+fn draw_foot<T: RenderTarget>(ui: &mut Ui<T>, text: &str, p: RectI, margin: i32) -> Result<()> {
+    let font = ui.sys.font("PopupScroll");
+    for (i, line) in wrap_text(font, text, p.w - margin).iter().take(2).enumerate() {
+        ui.centered_at(font, line, p, p.y + OPT_HELP_Y + i as i32 * (font.height as i32 + 1))?;
     }
     Ok(())
 }
 
-fn option_help(target: OptionHelp) -> &'static str {
-    match target {
-        OptionHelp::Toggle(ToggleId::TransparentShadows) => {
-            "Shadows darken the ground under them. Off: shadows are drawn solid."
-        }
-        OptionHelp::Toggle(ToggleId::AlphaFov) => {
-            "Enemy vision cones are filled see-through. Off: only their outlines are drawn."
-        }
-        OptionHelp::Toggle(ToggleId::BackgroundAnimations) => {
-            "Animate ambient scenery such as flowing rivers, water ripples and chimney smoke."
-        }
-        OptionHelp::Toggle(ToggleId::EffectAnimations) => {
-            "Animate torches, candles, flames, butterflies and overhead status effects."
-        }
-        OptionHelp::Toggle(ToggleId::DisplayOutlines) => {
-            "Show the outline of characters hidden behind walls, roofs and trees."
-        }
-        OptionHelp::Toggle(ToggleId::AutoContinueMelee) => {
-            "After a sword blow, your hero keeps fighting the same enemy until you order otherwise."
-        }
-        OptionHelp::Toggle(ToggleId::HdBackgrounds) => {
-            "Sharper backgrounds when zoomed in, from an upscaled pack you build with rhhdpack (see README)."
-        }
-        OptionHelp::Difficulty(Difficulty::Easy) => {
-            "Easy: more of the spared soldiers join your band after a victory."
-        }
-        OptionHelp::Difficulty(Difficulty::Medium) => "Medium: the normal campaign balance.",
-        OptionHelp::Difficulty(Difficulty::Hard) => {
-            "Hard: every soldier you kill costs you more recruits after a victory."
-        }
-        OptionHelp::UiScale => {
-            "Size of the HUD and menus. Auto keeps 1x up to 1440p (1.25x from 1600 px tall, 1.5x on 4K)."
-        }
-        OptionHelp::WideZoom => {
-            "Far: zoom out to 0.4x (mouse wheel, +/-). Classic: stop at 0.75x like before. 0 resets the zoom."
-        }
-        OptionHelp::Cheats => {
-            "Every cheat code as a button (only during a mission). The F11 console still works."
-        }
-        OptionHelp::Keys(KeySet::Wasd) => {
-            "Modern keys: WASD moves the camera, E stands up, X deselects, Z saves a QuickAction."
-        }
-        OptionHelp::Keys(KeySet::Default1) => "Original keys: the game's first key set (keyset1.cfg).",
-        OptionHelp::Keys(KeySet::Default2) => {
-            "Original numpad keys: the game's second key set (keyset2.cfg)."
-        }
-        OptionHelp::Keys(KeySet::UserDefined) => {
-            "Customize individual key bindings on top of any key set."
-        }
-        OptionHelp::Volume => "Drag the knob or click the end buttons to change the volume.",
-        OptionHelp::CommentsVolume => {
-            "Volume of character voice barks (guards, civilians and heroes)."
-        }
-        OptionHelp::CommentsFrequency => {
-            "How often heroes speak comments: 0 = silent, 5 = combat/status, 9 = all clicks and orders."
-        }
-    }
+/// Menu string `idx` without the spaces around it, or the `english` one when the data has none.
+fn label<'a>(sys: &'a TextSystem, idx: usize, english: &'a str) -> &'a str {
+    Some(menu_text(sys, idx).trim()).filter(|s| !s.is_empty()).unwrap_or(english)
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum OptionHelp {
-    Toggle(ToggleId),
-    Difficulty(Difficulty),
-    Cheats,
-    UiScale,
-    WideZoom,
-    Keys(KeySet),
-    Volume,
-    CommentsVolume,
-    CommentsFrequency,
+fn slot_label(entry: &SaveSlotInfo) -> String {
+    let slot = entry.slot.display_name();
+    let Some(h) = &entry.header else { return format!("{slot}: {}", entry.error.as_deref().unwrap_or("(Empty)")) };
+    let secs = h.sim_tick / crate::anim::TICKS_PER_SECOND;
+    let title = if h.mission_title.is_empty() { &h.mission_name } else { &h.mission_title };
+    let tag = if h.in_campaign { " [Campaign]" } else { "" };
+    format!("{slot}: {title}{tag} ({:02}:{:02}) - {}", secs / 60, secs % 60, format_timestamp(h.timestamp_secs))
 }
 
-fn btn_state(
-    hover: Option<HoverTarget>,
-    pressed: Option<usize>,
-    idx: usize,
-    b: &BtnSpec,
-) -> WidgetState {
-    if !b.enabled {
-        WidgetState::Disabled
-    } else if pressed == Some(idx) || b.selected {
-        WidgetState::Pressed
-    } else if hover == Some(HoverTarget::Button(idx)) {
-        WidgetState::Hover
-    } else {
-        WidgetState::Normal
-    }
+fn profile_difficulty<'a>(p: &PlayerProfile, sys: &'a TextSystem) -> &'a str {
+    let difficulty = match p.difficulty {
+        0 => Difficulty::Easy,
+        2 => Difficulty::Hard,
+        _ => Difficulty::Medium,
+    };
+    difficulty.label(sys)
 }
 
-fn play_sfx(audio: &mut Option<&mut Audio>, id: u32) {
-    if let Some(a) = audio.as_deref_mut() {
-        let _ = a.play_menu_sfx(id);
-    }
+/// What the menus tell about a profile.
+fn profile_lines(p: &PlayerProfile, sys: &TextSystem) -> [String; 8] {
+    let (hours, minutes) = (p.duration_secs / 3600, p.duration_secs % 3600 / 60);
+    [
+        format!("{}: {}", label(sys, 67, "Difficulty level"), profile_difficulty(p, sys)),
+        label(sys, 63, "Money: £%i").replace("%i", &p.money.to_string()),
+        format!("{}: {}", label(sys, 64, "Score"), p.score),
+        format!("{}: {}%", label(sys, 65, "Spared lives"), p.spared_pct),
+        format!("{}: {}%", label(sys, 66, "Progress"), p.progress_pct),
+        format!("{}: {hours:02}:{minutes:02}", label(sys, 258, "Game length")),
+        format!("Folder: {}", p.folder_name()),
+        format!("Outro movie: {}", if p.outro_unlocked() { "Unlocked" } else { "Locked" }),
+    ]
 }
 
-fn keycode_to_profile_char(key: Keycode, keymod: Mod) -> Option<char> {
+/// The character a key types into a name.
+fn typed_char(key: Keycode, keymod: Mod) -> Option<char> {
     let shift = keymod.intersects(Mod::LSHIFTMOD | Mod::RSHIFTMOD);
-    Some(match key {
-        Keycode::A => if shift { 'A' } else { 'a' },
-        Keycode::B => if shift { 'B' } else { 'b' },
-        Keycode::C => if shift { 'C' } else { 'c' },
-        Keycode::D => if shift { 'D' } else { 'd' },
-        Keycode::E => if shift { 'E' } else { 'e' },
-        Keycode::F => if shift { 'F' } else { 'f' },
-        Keycode::G => if shift { 'G' } else { 'g' },
-        Keycode::H => if shift { 'H' } else { 'h' },
-        Keycode::I => if shift { 'I' } else { 'i' },
-        Keycode::J => if shift { 'J' } else { 'j' },
-        Keycode::K => if shift { 'K' } else { 'k' },
-        Keycode::L => if shift { 'L' } else { 'l' },
-        Keycode::M => if shift { 'M' } else { 'm' },
-        Keycode::N => if shift { 'N' } else { 'n' },
-        Keycode::O => if shift { 'O' } else { 'o' },
-        Keycode::P => if shift { 'P' } else { 'p' },
-        Keycode::Q => if shift { 'Q' } else { 'q' },
-        Keycode::R => if shift { 'R' } else { 'r' },
-        Keycode::S => if shift { 'S' } else { 's' },
-        Keycode::T => if shift { 'T' } else { 't' },
-        Keycode::U => if shift { 'U' } else { 'u' },
-        Keycode::V => if shift { 'V' } else { 'v' },
-        Keycode::W => if shift { 'W' } else { 'w' },
-        Keycode::X => if shift { 'X' } else { 'x' },
-        Keycode::Y => if shift { 'Y' } else { 'y' },
-        Keycode::Z => if shift { 'Z' } else { 'z' },
-        Keycode::_0 => '0',
-        Keycode::_1 => '1',
-        Keycode::_2 => '2',
-        Keycode::_3 => '3',
-        Keycode::_4 => '4',
-        Keycode::_5 => '5',
-        Keycode::_6 => '6',
-        Keycode::_7 => '7',
-        Keycode::_8 => '8',
-        Keycode::_9 => '9',
-        Keycode::Space => ' ',
-        Keycode::Minus => if shift { '_' } else { '-' },
-        Keycode::Period => '.',
-        Keycode::Apostrophe => '\'',
-        _ => return None,
-    })
+    match char::from_u32(key as u32)? {
+        '-' if shift => Some('_'),
+        ch if ch.is_ascii_lowercase() && shift => Some(ch.to_ascii_uppercase()),
+        ch => (ch.is_ascii_lowercase() || ch.is_ascii_digit() || " -.'".contains(ch)).then_some(ch),
+    }
 }
 
-fn fit_line(font: &crate::formats::bfn::BitmapFont, s: &str, max_w: i32) -> String {
+/// `s` cut to `max_w` pixels, with two dots at the cut.
+fn fit_line(font: &BitmapFont, s: &str, max_w: i32) -> String {
     if font.measure_line(s) <= max_w {
         return s.to_string();
     }
     let mut out = String::new();
     for ch in s.chars() {
-        let mut next = out.clone();
-        next.push(ch);
-        next.push_str("..");
-        if font.measure_line(&next) > max_w {
+        if font.measure_line(&format!("{out}{ch}..")) > max_w {
             out.push_str("..");
-            return out;
+            break;
         }
         out.push(ch);
     }
     out
 }
 
-pub fn discover_missions(gd: &GameData, sys: &TextSystem) -> Vec<MissionEntry> {
-    let Some(dir) = gd.find(&["DATA", "Levels"]) else {
-        return Vec::new();
-    };
-    let mut stems = Vec::new();
-    if let Ok(rd) = std::fs::read_dir(&dir) {
-        for entry in rd.flatten() {
-            let p = entry.path();
-            if p.extension()
-                .and_then(|e| e.to_str())
-                .is_some_and(|e| e.eq_ignore_ascii_case("rhm"))
-                && let Some(stem) = p.file_stem().and_then(|s| s.to_str())
-            {
-                stems.push(stem.to_string());
-            }
+/// The missions of `DATA/Levels`: tutorial, main, ambushes, sieges, the rest.
+fn discover_missions(gd: &GameData, sys: &TextSystem) -> Vec<MissionEntry> {
+    let files = gd.find(&["DATA", "Levels"]).and_then(|dir| std::fs::read_dir(dir).ok());
+    let mut stems: Vec<(u8, String, String)> = Vec::new();
+    for path in files.into_iter().flatten().flatten().map(|entry| entry.path()) {
+        if path.extension().is_none_or(|e| !e.eq_ignore_ascii_case("rhm")) {
+            continue;
         }
-    }
-    stems.sort_by_key(|s| (mission_sort_key(s), s.clone()));
-    stems
-        .into_iter()
-        .map(|stem| mission_entry_for_stem(&stem, sys))
-        .collect()
-}
-
-fn mission_entry_for_stem(stem: &str, sys: &TextSystem) -> MissionEntry {
-    let code = mission_to_red_code(stem).unwrap_or(stem);
-    let rec = sys.briefing(code);
-    let (title, subtitle, preview) = if let Some(b) = rec {
-        let strs = sys.text_strings(b.title_text_id).unwrap_or(&[]);
-        let s0 = strs.first().map(|s| s.trim()).unwrap_or("");
-        let s1 = strs.get(1).map(|s| s.trim()).unwrap_or("");
-        let s2 = strs.get(2).map(|s| s.trim()).unwrap_or("");
-        let t = if !s0.is_empty() { s0 } else { stem }.to_string();
-        let sub = s1.to_string();
-        let p = if !s2.is_empty() {
-            s2.to_string()
-        } else {
-            sys.text_strings(b.objectives.text_id)
-                .and_then(|v| v.first())
-                .map(|s| s.trim().to_string())
-                .unwrap_or_default()
+        let Some(stem) = path.file_stem().and_then(|s| s.to_str()) else { continue };
+        let upper = stem.to_ascii_uppercase();
+        let group = match () {
+            _ if upper.starts_with("EMBTUT") => 0,
+            _ if upper.starts_with('H') => 1,
+            _ if upper.starts_with("EMB") => 2,
+            _ if upper.starts_with('S') && !upper.starts_with("SHERWOOD") => 3,
+            _ => 4,
         };
-        (t, sub, p)
-    } else {
-        (pretty_stem(stem), String::new(), String::new())
-    };
-    MissionEntry {
-        stem: stem.to_string(),
-        code: code.to_string(),
-        title,
-        subtitle,
-        briefing_preview: preview,
+        stems.push((group, upper, stem.to_string()));
     }
+    stems.sort();
+    stems.into_iter().map(|(.., stem)| mission_entry(stem, sys)).collect()
 }
 
-fn pretty_stem(stem: &str) -> String {
-    Path::new(stem)
-        .file_stem()
-        .and_then(|s| s.to_str())
-        .unwrap_or(stem)
-        .replace('_', " ")
-}
-
-fn mission_sort_key(stem: &str) -> (u8, String) {
-    let u = stem.to_ascii_uppercase();
-    let group = if u.starts_with("EMBTUT") {
-        0
-    } else if u.starts_with('H') {
-        1
-    } else if u.starts_with("EMB") {
-        2
-    } else if u.starts_with('S') && !u.starts_with("SHERWOOD") {
-        3
-    } else {
-        4
+fn mission_entry(stem: String, sys: &TextSystem) -> MissionEntry {
+    let text = |id, idx| sys.text(id, idx).unwrap_or("").trim();
+    let or = |a: &str, b: &str| if a.is_empty() { b.to_string() } else { a.to_string() };
+    let Some(b) = sys.briefing(mission_to_red_code(&stem).unwrap_or(&stem)) else {
+        return MissionEntry { title: stem.replace('_', " "), subtitle: String::new(), briefing_preview: String::new(), stem };
     };
-    (group, u)
+    let id = b.title_text_id;
+    MissionEntry {
+        title: or(text(id, 0), &stem),
+        subtitle: text(id, 1).into(),
+        briefing_preview: or(text(id, 2), text(b.objectives.text_id, 0)),
+        stem,
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::gamedata::test_game_data;
     use crate::save::SaveHeader;
+    use crate::ui::console::Cheat;
 
-    /// UI size [eng]: auto stays 1x up to 1440p (playtest R42: 1.5x / 2x there was too big), grows
-    /// to 1.25x / 1.5x only on very tall windows, and no choice shrinks the logical UI screen
-    /// under the 800x600 layout minimum.
+    fn menu(screen: MenuScreen, view: (u32, u32)) -> Option<(TextSystem, Menu)> {
+        let gd = crate::gamedata::test_game_data()?;
+        let sys = TextSystem::load(&gd).unwrap();
+        let mut menu = Menu::with_screen(&gd, &sys, screen).unwrap();
+        menu.set_view_size(view.0, view.1);
+        Some((sys, menu))
+    }
+
+    /// Run the button `label`; `None` when it is disabled.
+    fn click(menu: &mut Menu, sys: &TextSystem, label: &str) -> Option<UiAction> {
+        let b = menu.layout(sys).buttons.into_iter().find(|b| b.label == label).expect(label);
+        b.enabled.then(|| menu.trigger(b.action)).flatten()
+    }
+
+    fn press(menu: &mut Menu, sys: &TextSystem, keycode: Keycode, scancode: Scancode) -> Option<UiAction> {
+        let (keycode, scancode) = (Some(keycode), Some(scancode));
+        let event = Event::KeyDown {
+            timestamp: 0, window_id: 0, keycode, scancode, keymod: Mod::NOMOD, repeat: false, which: 0, raw: 0,
+        };
+        menu.handle_event(&event, sys, None)
+    }
+
     #[test]
     fn ui_scale_factor_steps_and_respects_the_layout_minimum() {
-        assert_eq!(UiScale::Auto.factor((1280, 720)), 1.0);
-        assert_eq!(UiScale::Auto.factor((1920, 1080)), 1.0);
-        assert_eq!(UiScale::Auto.factor((1920, 1200)), 1.0);
-        assert_eq!(UiScale::Auto.factor((2560, 1440)), 1.0);
-        assert_eq!(UiScale::Auto.factor((2560, 1600)), 1.25);
-        assert_eq!(UiScale::Auto.factor((3840, 2160)), 1.5);
-        assert_eq!(UiScale::X1_25.factor((1280, 720)), 1.0, "1024x576 logical would be under 800x600");
-        assert_eq!(UiScale::X1_25.factor((1920, 1080)), 1.25);
-        assert_eq!(UiScale::X2.factor((1280, 720)), 1.0, "640x360 logical would be under 800x600");
-        assert_eq!(UiScale::X2.factor((1920, 1080)), 1.5);
-        assert_eq!(UiScale::X1.factor((3840, 2160)), 1.0);
+        for (scale, view, factor) in [
+            (UiScale::Auto, (1280, 720), 1.0),
+            (UiScale::Auto, (1920, 1080), 1.0),
+            (UiScale::Auto, (1920, 1200), 1.0),
+            (UiScale::Auto, (2560, 1440), 1.0),
+            (UiScale::Auto, (2560, 1600), 1.25),
+            (UiScale::Auto, (3840, 2160), 1.5),
+            (UiScale::X1_25, (1280, 720), 1.0),
+            (UiScale::X1_25, (1920, 1080), 1.25),
+            (UiScale::X2, (1280, 720), 1.0),
+            (UiScale::X2, (1920, 1080), 1.5),
+            (UiScale::X1, (3840, 2160), 1.0),
+        ] {
+            assert_eq!(scale.factor(view), factor, "{scale:?} {view:?}");
+        }
         for u in UiScale::ALL {
             assert_eq!(UiScale::from_config_str(u.config_str()), Some(u));
             for view in [(800, 600), (1366, 768), (1920, 1200), (3840, 2160)] {
@@ -3328,278 +1676,168 @@ mod tests {
         assert_eq!(UiScale::X2.next(), UiScale::Auto);
     }
 
-    fn sample_slot(slot: SaveSlot, occupied: bool) -> SaveSlotInfo {
-        SaveSlotInfo {
-            slot,
-            error: None,
-            header: occupied.then(|| SaveHeader {
-                version: 1,
-                mission_name: "H01_Lin_VL".to_string(),
-                mission_title: "Lincoln".to_string(),
-                timestamp_secs: 1_700_000_000,
-                sim_tick: 50,
-                in_campaign: true,
-                difficulty: Difficulty::Medium,
-            }),
-        }
-    }
-
     #[test]
     fn menu_window_events_keep_logical_size_and_cancel_presses() {
-        let Some(gd) = test_game_data() else { return };
-        let sys = TextSystem::load(&gd).unwrap();
-        let mut menu = Menu::new(&gd, &sys).unwrap();
+        let Some((sys, mut menu)) = menu(MenuScreen::Main, (1024, 768)) else { return };
         menu.open(MenuScreen::Options);
         menu.settings.ui_scale = UiScale::X2;
         let window = |win_event| Event::Window { timestamp: 0, window_id: 0, win_event };
-        menu.handle_event(&window(sdl3::event::WindowEvent::Resized(1920, 1200)), &sys, None);
+        menu.handle_event(&window(WindowEvent::Resized(1920, 1200)), &sys, None);
         assert_eq!(menu.last_view, (960, 600));
-        menu.dragging_slider = Some(menu.layout(&sys).sliders[0].id);
-        menu.pressed_btn = Some(0);
-        menu.handle_event(&window(sdl3::event::WindowEvent::FocusLost), &sys, None);
-        assert!(menu.dragging_slider.is_none() && menu.pressed_btn.is_none());
-        menu.profile_modal = Some(ProfileModal::Delete { id: 1 });
+        menu.pressed = Some(Target::Slider(0));
+        menu.handle_event(&window(WindowEvent::FocusLost), &sys, None);
+        assert!(menu.pressed.is_none());
+        menu.modal = Some(Modal::DeleteProfile(1));
         assert!(menu.is_capturing_input());
     }
 
     #[test]
     fn save_overwrite_and_delete_confirmation_flow() {
-        let Some(gd) = test_game_data() else { return };
-        let sys = TextSystem::load(&gd).unwrap();
-        let mut menu = Menu::new(&gd, &sys).unwrap();
-        menu.set_view_size(1024, 768);
-        menu.open_save_load(SaveLoadMode::Save);
-        menu.save_slots = vec![
-            sample_slot(SaveSlot::Quicksave, false),
-            sample_slot(SaveSlot::Manual(1), true),
-            sample_slot(SaveSlot::Manual(2), false),
-        ];
-
-        menu.selected_slot = 2;
-        let act = menu.trigger_button(BtnAction::ConfirmSlotAction, None);
-        assert_eq!(act, Some(UiAction::SaveSlot(SaveSlot::Manual(2))));
+        let Some((sys, mut menu)) = menu(MenuScreen::Pause, (1024, 768)) else { return };
+        let slots = [(SaveSlot::Quicksave, false), (SaveSlot::Manual(1), true), (SaveSlot::Manual(2), false)];
+        let slots = slots.map(|(slot, occupied)| {
+            let header = occupied.then(|| SaveHeader {
+                version: 1,
+                mission_name: "H01_Lin_VL".into(),
+                mission_title: "Lincoln".into(),
+                timestamp_secs: 1_700_000_000,
+                sim_tick: 50,
+                in_campaign: true,
+                difficulty: Difficulty::Medium,
+            });
+            SaveSlotInfo { slot, error: None, header }
+        });
+        let show = |menu: &mut Menu, mode, selected| {
+            menu.open_save_load(mode);
+            menu.save_slots = slots.to_vec();
+            menu.lists[SLOTS].selected = selected;
+        };
+        show(&mut menu, SaveLoadMode::Save, 2);
+        assert_eq!(click(&mut menu, &sys, "Save"), Some(UiAction::SaveSlot(SaveSlot::Manual(2))));
         assert!(!menu.pending_confirm());
 
-        menu.open_save_load(SaveLoadMode::Save);
-        menu.save_slots = vec![
-            sample_slot(SaveSlot::Quicksave, false),
-            sample_slot(SaveSlot::Manual(1), true),
-            sample_slot(SaveSlot::Manual(2), false),
-        ];
-        menu.selected_slot = 1;
-        assert_eq!(menu.trigger_button(BtnAction::ConfirmSlotAction, None), None);
+        show(&mut menu, SaveLoadMode::Save, 1);
+        assert_eq!(click(&mut menu, &sys, "Save"), None);
+        assert!(menu.pending_confirm() && menu.is_capturing_input());
+        assert_eq!(label(&sys, 33, ""), "Are you sure to want to overwrite this saved game ?");
+        assert_eq!(label(&sys, 32, ""), "Are you sure to want to delete this saved game ?");
+        assert_eq!(press(&mut menu, &sys, Keycode::Escape, Scancode::Escape), None);
+        assert!(!menu.pending_confirm() && menu.screen == MenuScreen::SaveLoad);
+        assert_eq!(click(&mut menu, &sys, "Save"), None);
         assert!(menu.pending_confirm());
-        assert!(menu.is_capturing_input());
-        assert_eq!(menu_text(&sys, 33).trim(), "Are you sure to want to overwrite this saved game ?");
-        assert_eq!(menu_text(&sys, 32).trim(), "Are you sure to want to delete this saved game ?");
-
-        assert_eq!(menu.handle_key(Keycode::Escape, None), None);
-        assert!(!menu.pending_confirm());
-        assert_eq!(menu.screen, MenuScreen::SaveLoad);
-
-        assert_eq!(menu.trigger_button(BtnAction::ConfirmSlotAction, None), None);
-        assert!(menu.pending_confirm());
-        assert!(menu.is_capturing_input());
-        assert_eq!(menu.handle_key(Keycode::Return, None), Some(UiAction::SaveSlot(SaveSlot::Manual(1))));
+        let save = press(&mut menu, &sys, Keycode::Return, Scancode::Return);
+        assert_eq!(save, Some(UiAction::SaveSlot(SaveSlot::Manual(1))));
         assert!(!menu.pending_confirm());
 
-        menu.open_save_load(SaveLoadMode::Load);
-        menu.save_slots = vec![
-            sample_slot(SaveSlot::Quicksave, false),
-            sample_slot(SaveSlot::Manual(1), true),
-        ];
-        menu.selected_slot = 1;
-        assert_eq!(menu.trigger_button(BtnAction::DeleteSelectedSlot, None), None);
-        assert!(menu.pending_confirm());
-        assert!(menu.is_capturing_input());
-        assert_eq!(menu.handle_key(Keycode::N, None), None);
+        show(&mut menu, SaveLoadMode::Load, 1);
+        assert_eq!(click(&mut menu, &sys, "Delete"), None);
+        assert!(menu.pending_confirm() && menu.is_capturing_input());
+        assert_eq!(press(&mut menu, &sys, Keycode::N, Scancode::N), None);
         assert!(!menu.pending_confirm());
     }
 
-    /// Review R33 L2: every Options widget (toggle hit rows, sliders, buttons) lies inside an
-    /// 800x600 window without overlapping, and the help line stays on the scroll.
+    /// Every Options widget is inside an 800x600 window, overlaps no other and shows its whole label.
     #[test]
     fn options_fit_the_minimum_window() {
-        let Some(gd) = test_game_data() else { return };
-        let sys = TextSystem::load(&gd).unwrap();
-        let mut menu = Menu::new(&gd, &sys).unwrap();
-        menu.set_view_size(800, 600);
+        let Some((sys, mut menu)) = menu(MenuScreen::Main, (800, 600)) else { return };
         menu.open(MenuScreen::Options);
         let l = menu.layout(&sys);
-        assert_eq!(l.sliders.len(), 5);
-        assert_eq!(l.toggles.len(), 7);
-        let font = sys.font("MenuButtonEnabled").unwrap();
+        assert_eq!((l.sliders.len(), l.toggles.len()), (5, 7));
+        let font = sys.font("MenuButtonEnabled");
         for b in &l.buttons {
             assert!(font.measure_line(&b.label) <= b.rect.w - 18, "clipped label {}", b.label);
         }
-        let py = (600 - OPT_H) / 2;
-        assert!(py >= 0 && py + OPT_HELP_Y + 30 <= 600);
-        let rects: Vec<RectI> = l
-            .sliders
-            .iter()
-            .map(|s| s.rect)
-            .chain(l.toggles.iter().map(|t| RectI::new(t.rect.x + 41 - OPT_TOGGLE_COL_W, t.rect.y, OPT_TOGGLE_COL_W - 6, t.rect.h)))
-            .chain(l.buttons.iter().map(|b| b.rect))
-            .collect();
-        for r in &rects {
+        let top = menu.panel().y;
+        assert!(top >= 0 && top + OPT_HELP_Y + 30 <= 600);
+        let toggles = l.toggles.iter().map(|&r| toggle_row(r));
+        let rects: Vec<RectI> = l.sliders.iter().copied().chain(toggles).chain(l.buttons.iter().map(|b| b.rect)).collect();
+        for (i, r) in rects.iter().enumerate() {
             assert!(r.x >= 0 && r.y >= 0 && r.x + r.w <= 800 && r.y + r.h <= 600, "{r:?} off screen");
-        }
-        for (i, a) in rects.iter().enumerate() {
-            for b in &rects[i + 1..] {
-                let overlap = a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h;
-                assert!(!overlap, "{a:?} overlaps {b:?}");
-            }
+            assert!(rects[i + 1..].iter().all(|o| !r.overlaps(*o)), "{r:?} overlaps");
         }
     }
 
     #[test]
     fn profiles_movies_credits_and_shortcuts_flows() {
-        let Some(gd) = test_game_data() else { return };
-        let sys = TextSystem::load(&gd).unwrap();
-        let mut menu = Menu::new(&gd, &sys).unwrap();
-        menu.set_view_size(1280, 720);
-
+        let Some((sys, mut menu)) = menu(MenuScreen::Main, (1280, 720)) else { return };
+        let movie = |name: &str| Some(UiAction::PlayMovie(name.into()));
         menu.open(MenuScreen::Movies);
-        assert_eq!(
-            menu.trigger_button(BtnAction::PlayIntroMovie, None),
-            Some(UiAction::PlayMovie("Intro".to_string()))
-        );
-        assert_eq!(menu.trigger_button(BtnAction::PlayOutroMovie, None), None);
+        assert_eq!(click(&mut menu, &sys, "Intro"), movie("Intro"));
+        assert_eq!(click(&mut menu, &sys, "Outro"), None);
         let mut completed = PlayerProfile::new(0, "Robin", 1);
         completed.progress_pct = 100;
         menu.set_profiles(vec![completed], 0);
-        assert!(menu.outro_unlocked);
-        assert_eq!(
-            menu.trigger_button(BtnAction::PlayOutroMovie, None),
-            Some(UiAction::PlayMovie("Outro".to_string()))
-        );
+        assert_eq!(click(&mut menu, &sys, "Outro"), movie("Outro"));
 
         menu.open(MenuScreen::Credits);
         assert_eq!(menu.credits_scroll, 0.0);
         menu.update(2.0);
         assert!((menu.credits_scroll - 100.0).abs() < 1e-3);
-        menu.handle_key(Keycode::Escape, None);
+        press(&mut menu, &sys, Keycode::Escape, Scancode::Escape);
         assert_eq!(menu.screen, MenuScreen::Main);
 
         menu.open(MenuScreen::Profiles);
-        assert_eq!(menu.trigger_button(BtnAction::OpenNewProfile, None), None);
+        assert_eq!(click(&mut menu, &sys, label(&sys, 6, "New")), None);
         assert!(menu.is_capturing_input());
-        assert_eq!(
-            menu.trigger_button(BtnAction::ProfileModalDifficulty(Difficulty::Hard), None),
-            None
-        );
-        let ev = Event::TextInput {
-            timestamp: 0,
-            window_id: 0,
-            text: "Will".to_string(),
-        };
-        assert_eq!(menu.handle_event(&ev, &sys, None), None);
-        assert_eq!(
-            menu.trigger_button(BtnAction::ProfileModalConfirm, None),
-            Some(UiAction::CreateProfile {
-                name: "Will".to_string(),
-                difficulty: Difficulty::Hard,
-            })
-        );
+        assert_eq!(click(&mut menu, &sys, label(&sys, 36, "Hard")), None);
+        let typed = Event::TextInput { timestamp: 0, window_id: 0, text: "Will".into() };
+        assert_eq!(menu.handle_event(&typed, &sys, None), None);
+        let create = click(&mut menu, &sys, label(&sys, 15, "OK"));
+        assert_eq!(create, Some(UiAction::CreateProfile { name: "Will".into(), difficulty: Difficulty::Hard }));
         assert!(!menu.is_capturing_input());
 
         menu.open(MenuScreen::Options);
         menu.open(MenuScreen::Shortcuts);
-        let crouch_slot = BindAction::CrouchDown.slot();
-        menu.shortcuts_listening = Some(crouch_slot);
-        assert!(menu.is_capturing_input());
-        let reserved_ev = Event::KeyDown {
-            timestamp: 0,
-            window_id: 0,
-            keycode: Some(Keycode::Home),
-            scancode: Some(Scancode::Home),
-            keymod: Mod::NOMOD,
-            repeat: false,
-            which: 0,
-            raw: 0,
+        let crouch = BindAction::CrouchDown.slot();
+        let bind = |menu: &mut Menu, keycode, scancode| {
+            menu.shortcuts_listening = Some(crouch);
+            assert!(menu.is_capturing_input());
+            assert_eq!(press(menu, &sys, keycode, scancode), None);
         };
-        assert_eq!(menu.handle_event(&reserved_ev, &sys, None), None);
+        bind(&mut menu, Keycode::Home, Scancode::Home);
         assert_eq!(menu.shortcuts_status.as_deref(), Some("Reserved!"));
-
-        menu.shortcuts_listening = Some(crouch_slot);
-        let bind_v = Event::KeyDown {
-            timestamp: 1,
-            window_id: 0,
-            keycode: Some(Keycode::V),
-            scancode: Some(Scancode::V),
-            keymod: Mod::NOMOD,
-            repeat: false,
-            which: 0,
-            raw: 0,
-        };
-        assert_eq!(menu.handle_event(&bind_v, &sys, None), None);
+        bind(&mut menu, Keycode::V, Scancode::V);
         assert_eq!(menu.shortcuts_key_set, KeySet::UserDefined);
-        let act = menu.trigger_button(BtnAction::ConfirmShortcuts, None);
-        assert!(matches!(act, Some(UiAction::UpdateSettings(s)) if s.key_set == KeySet::UserDefined && s.custom_keys[crouch_slot] == 0x2f));
+        let act = menu.trigger(OkShortcuts);
+        assert!(matches!(act, Some(UiAction::UpdateSettings(s)) if s.key_set == KeySet::UserDefined && s.custom_keys[crouch] == 0x2f));
         assert_eq!(menu.screen, MenuScreen::Options);
 
         let before = menu.settings;
         menu.open(MenuScreen::Shortcuts);
-        menu.shortcuts_listening = Some(crouch_slot);
-        let bind_b = Event::KeyDown {
-            timestamp: 2,
-            window_id: 0,
-            keycode: Some(Keycode::B),
-            scancode: Some(Scancode::B),
-            keymod: Mod::NOMOD,
-            repeat: false,
-            which: 0,
-            raw: 0,
-        };
-        menu.handle_event(&bind_b, &sys, None);
+        bind(&mut menu, Keycode::B, Scancode::B);
         assert_eq!(menu.shortcuts_key_set, KeySet::UserDefined);
-        menu.trigger_button(BtnAction::ShortcutPreset(KeySet::Default1), None);
-        // Switching back to user-defined restores the in-progress edit.
-        menu.trigger_button(BtnAction::ShortcutPreset(KeySet::UserDefined), None);
-        assert_eq!(menu.shortcuts_keys[crouch_slot], 0x30);
-        menu.trigger_button(BtnAction::ShortcutPreset(KeySet::Default1), None);
-        menu.trigger_button(BtnAction::CancelShortcuts, None);
-        assert_eq!(menu.settings.custom_keys, before.custom_keys, "Cancel leaked custom key edits");
-        assert_eq!(menu.settings.key_set, before.key_set);
+        // Another set and back keeps the edit; cancel drops it.
+        menu.trigger(ShortcutPreset(KeySet::Default1));
+        menu.trigger(ShortcutPreset(KeySet::UserDefined));
+        assert_eq!(menu.shortcuts_keys[crouch], 0x30);
+        menu.trigger(ShortcutPreset(KeySet::Default1));
+        menu.trigger(CancelShortcuts);
+        assert_eq!(menu.settings, before);
     }
 
-    /// Options → Cheats [eng]: the texture filter row is gone, the Cheats button opens (only in a
-    /// mission) a screen with one button per console code that emits `UiAction::RunCheat`.
+    /// The Cheats button opens, only in a mission, a screen with one button per console code.
     #[test]
     fn options_cheats_screen_lists_every_code() {
-        let Some(gd) = test_game_data() else { return };
-        let sys = TextSystem::load(&gd).unwrap();
-        let mut menu = Menu::with_screen(&gd, &sys, MenuScreen::Main).unwrap();
-        menu.set_view_size(1024, 768);
-        menu.open(MenuScreen::Options);
-        let cheats_btn = |m: &Menu| m.layout(&sys).buttons.into_iter().find(|b| b.action == BtnAction::OpenCheats).unwrap();
-        assert!(!cheats_btn(&menu).enabled, "no cheats from the main menu");
-        assert!(menu.layout(&sys).buttons.iter().all(|b| b.label != "Nearest" && b.label != "Sharp 2x"));
+        let Some((sys, mut main)) = menu(MenuScreen::Main, (1024, 768)) else { return };
+        main.open(MenuScreen::Options);
+        click(&mut main, &sys, "Cheats...");
+        assert_eq!(main.screen, MenuScreen::Options, "no cheats from the main menu");
 
-        let mut menu = Menu::with_screen(&gd, &sys, MenuScreen::Pause).unwrap();
-        menu.set_view_size(1024, 768);
+        let Some((sys, mut menu)) = menu(MenuScreen::Pause, (1024, 768)) else { return };
         menu.open(MenuScreen::Options);
-        menu.settings.fx_volume = 0.1; // an unconfirmed Options edit
-        assert!(cheats_btn(&menu).enabled);
-        assert_eq!(menu.trigger_button(BtnAction::OpenCheats, None), None);
+        menu.settings.fx_volume = 0.1; // an unconfirmed edit
+        assert_eq!(click(&mut menu, &sys, "Cheats..."), None);
         assert_eq!(menu.screen, MenuScreen::Cheats);
-        menu.cheat_toggles = vec![(crate::ui::console::Cheat::Timeless, true)];
-        let layout = menu.layout(&sys);
-        let runs: Vec<_> = layout.buttons.iter().filter(|b| matches!(b.action, BtnAction::RunCheat(_))).collect();
-        assert_eq!(runs.len(), crate::ui::console::CHEAT_INFO.len());
-        assert!(runs.iter().any(|b| b.label == "TIMELESS: ON" && b.selected));
-        assert!(runs.iter().any(|b| b.label == "PAM: OFF"));
-        for b in &layout.buttons {
-            assert!(b.rect.y + b.rect.h <= (768 + OPT_H) / 2, "{} inside the scroll", b.label);
-        }
-        assert_eq!(
-            menu.trigger_button(BtnAction::RunCheat(crate::ui::console::Cheat::Unlock), None),
-            Some(UiAction::RunCheat("UNLOCK".into()))
-        );
-        assert_eq!(menu.trigger_button(BtnAction::CloseCheats, None), None);
-        assert_eq!(menu.screen, MenuScreen::Options);
-        assert_eq!(menu.return_screen, MenuScreen::Pause);
-        assert!((menu.settings.fx_volume - 0.1).abs() < 1e-6);
-        assert!((menu.saved_settings.fx_volume - 0.1).abs() > 1e-3);
+        menu.cheat_toggles = vec![(Cheat::Timeless, true)];
+        let buttons = menu.layout(&sys).buttons;
+        assert_eq!(buttons.iter().filter(|b| matches!(b.action, RunCheat(_))).count(), CHEAT_INFO.len());
+        assert!(buttons.iter().any(|b| b.label == "TIMELESS: ON" && b.selected));
+        assert!(buttons.iter().any(|b| b.label == "PAM: OFF"));
+        assert!(buttons.iter().all(|b| b.rect.y + b.rect.h <= (768 + OPT_H) / 2));
+        assert_eq!(click(&mut menu, &sys, "UNLOCK"), Some(UiAction::RunCheat("UNLOCK".into())));
+        assert_eq!(click(&mut menu, &sys, "OK"), None);
+        assert_eq!((menu.screen, menu.return_screen), (MenuScreen::Options, MenuScreen::Pause));
+        assert_eq!(menu.settings.fx_volume, 0.1);
+        assert_ne!(menu.saved_settings.fx_volume, 0.1);
     }
 }

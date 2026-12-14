@@ -81,8 +81,9 @@ pub struct RepulsivePoint {
 }
 
 /// Result of `CheckVictoryCondition` (1 victory, 2 defeat).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum Outcome {
+    #[default]
     Victory,
     Defeat,
 }

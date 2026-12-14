@@ -5,7 +5,7 @@ use crate::formats::mission::{Mission, ScrollRecord};
 use crate::formats::rhs::Rhs;
 use crate::gamedata::GameData;
 use crate::scene::{Sprite, SpriteKind};
-use crate::text::{DEFAULT_POPUP_TICKS, Popups, TextSystem};
+use crate::text::{Popup, TextSystem};
 use rhvm::{Instruction, Script};
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -351,39 +351,7 @@ impl ScrollSystem {
         }
     }
 
-    /// Push the scroll's popup text into `popups` using `text_sys` (sets the mission briefing if needed).
-    pub fn show_scroll_text(
-        &self,
-        scroll_idx: usize,
-        mission_name: &str,
-        text_sys: &mut TextSystem,
-        popups: &mut Popups,
-    ) -> bool {
-        let Some(text_id) = self
-            .scrolls
-            .get(scroll_idx)
-            .and_then(Scroll::primary_text_id)
-        else {
-            return false;
-        };
-        if text_id < 0 {
-            return false;
-        }
-        text_sys.set_mission(mission_name);
-        let title = text_sys
-            .active_briefing
-            .as_deref()
-            .and_then(|k| text_sys.briefing(k))
-            .and_then(|b| text_sys.text(b.title_text_id, 0))
-            .map(str::to_string);
-        popups.push(text_id as u32, title.as_deref(), DEFAULT_POPUP_TICKS);
-        popups
-            .active()
-            .last()
-            .is_some_and(|p| text_sys.resolve_popup_entry(p).text.is_some())
-    }
-
-    /// Resolve the display text for `scroll_idx` via [`TextSystem`], without queueing a popup.
+    /// Resolve the display text for `scroll_idx` via [`TextSystem`].
     pub fn resolve_scroll_text(
         &self,
         scroll_idx: usize,
@@ -398,10 +366,7 @@ impl ScrollSystem {
             return None;
         }
         text_sys.set_mission(mission_name);
-        let mut popups = Popups::new();
-        popups.push(text_id as u32, None, 1);
-        let entry = popups.active().first()?;
-        text_sys.resolve_popup_entry(entry).text
+        text_sys.resolve_popup_entry(&Popup { text_id: text_id as u32, ..Popup::default() }).text
     }
 }
 
