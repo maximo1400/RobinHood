@@ -134,7 +134,6 @@ fn main() {
         let Some(rt) = ScriptRuntime::load(&gd, &scene).unwrap() else { continue };
         let mut flow = GameFlow::new(Campaign::load(&gd, 1).ok());
         flow.cinematics = false;
-        flow.save_sidecars = false;
         let _ = flow.start_mission(&name, false);
         let mut c = Ctx { scene, rt, flow, t: 0, log: String::new() };
         c.rt.popup_auto_close = Some(5);

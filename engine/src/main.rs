@@ -689,7 +689,11 @@ impl<'tc, C> Session<'tc, C> {
             quick_actions: self.quick_actions.clone(),
         };
         let path = slot_path(slot).context("cannot determine save directory")?;
-        save_snapshot(&path, &header, &st, &self.scene, self.script.as_ref(), &self.team, flow.campaign_snapshot().as_ref())
+        let snapshot = flow.campaign_snapshot();
+        if header.in_campaign && snapshot.as_ref().is_none_or(|mc| !mc.mission.eq_ignore_ascii_case(&header.mission_name)) {
+            bail!("missing or mismatched campaign snapshot");
+        }
+        save_snapshot(&path, &header, &st, &self.scene, self.script.as_ref(), &self.team, snapshot.as_ref())
     }
 
     fn tick(&self) -> u64 {

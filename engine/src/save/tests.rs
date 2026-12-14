@@ -1229,7 +1229,8 @@ fn save_load_round51_and_53_behaviours_and_v35_compat() {
 
 #[test]
 fn interrupted_slot_upgrade_never_mixes_snapshots() {
-    use campaign::{MissionCampaign, save_mission_campaign};
+    use campaign::save_mission_campaign;
+    use crate::game::GameFlow;
     let Some(gd) = test_game_data() else { return };
     let dir = TempDir::new("atomic_slot");
     let path = dir.0.join("slot.rhsav");
@@ -1245,11 +1246,13 @@ fn interrupted_slot_upgrade_never_mixes_snapshots() {
     };
     let mut st = SessionState { sim_tick: 1, ..Default::default() };
     let old = mission::encode_old_save(36, &hdr, &st, &scene, None).unwrap();
-    let mut live = CampaignProgress::from_campaign(&Campaign::new(vec![], 1));
-    live.money = 1;
-    let mut mc = MissionCampaign { mission: hdr.mission_name.clone(), start: Some(live.clone()), live };
-    save_mission_campaign(&path, &mc).unwrap();
-    mc.live.money = 2;
+    let mut c = Campaign::load(&gd, 1).unwrap();
+    c.money = 1;
+    let mut flow = GameFlow::new(Some(c));
+    flow.start_mission(&hdr.mission_name, true);
+    save_mission_campaign(&path, &flow.campaign_snapshot().unwrap()).unwrap();
+    flow.campaign.as_mut().unwrap().money = 2;
+    let mc = flow.campaign_snapshot().unwrap();
     hdr.sim_tick = 2;
     st.sim_tick = 2;
     for campaign in [true, false] {
@@ -1266,11 +1269,16 @@ fn interrupted_slot_upgrade_never_mixes_snapshots() {
             let tick = if committed { 2 } else { 1 };
             assert_eq!(save.restore(&mut scene, None).unwrap().sim_tick, tick);
             assert_eq!(save.header.sim_tick, tick);
-            let money = save.campaign.map(|c| {
-                assert_eq!(c.start.unwrap().money, 1);
-                c.live.money
-            });
-            assert_eq!(money, (!committed || campaign).then_some(tick as i32));
+            let mut loaded = GameFlow::new(flow.campaign.clone());
+            loaded.campaign.as_mut().unwrap().money = 999;
+            loaded.save_loaded(save.header.mission_name, save.header.in_campaign, save.campaign);
+            assert_eq!(loaded.in_campaign, !committed || campaign);
+            if loaded.in_campaign {
+                assert_eq!(loaded.campaign.as_ref().unwrap().money, tick as i32);
+                assert_eq!(loaded.campaign_snapshot().unwrap().start.unwrap().money, 1);
+            } else {
+                assert_eq!(loaded.campaign.as_ref().unwrap().money, 999);
+            }
         }
     }
 }
