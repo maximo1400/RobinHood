@@ -2754,6 +2754,14 @@ impl Ai {
         v
     }
 
+    /// Pending commands, searches and deferred events for long-session diagnostics.
+    pub fn queued_count(&self) -> usize {
+        self.queued_events.values().map(VecDeque::len).sum::<usize>()
+            + self.seek_queue.values().map(VecDeque::len).sum::<usize>()
+            + self.seek_beggars.values().map(VecDeque::len).sum::<usize>()
+            + self.npcs.iter().map(|n| n.prog.len()).sum::<usize>()
+    }
+
     pub fn serialize_script_watch(&self, w: &mut crate::save::codec::BinWriter) {
         let watch: Vec<(usize, u8)> = self.script_watch.iter().map(|(&s, &k)| (s, k as u8)).collect();
         w.vec(&watch, |w, &(s, k)| {

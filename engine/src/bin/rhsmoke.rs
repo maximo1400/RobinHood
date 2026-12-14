@@ -12,6 +12,11 @@
 //! team and script, linked to the campaign and run for `--ticks` ticks (default 100); the epilogue runs
 //! until its sequences end.
 
+//! `rhsmoke --soak` keeps heroes invulnerable and exercises three busy missions
+//! for a game hour each, reloading every five minutes. Override with --mission or --ticks.
+
+#[path = "support/soak.rs"]
+mod soak;
 #[path = "support/hunt.rs"]
 mod hunt;
 #[path = "support/abilities.rs"]
@@ -121,6 +126,7 @@ struct MissionReport {
     script_errors: Vec<String>,
     script_diagnostics: Vec<String>,
     diagnostic_count: usize,
+    growth: Vec<String>,
     stuck_events: Vec<String>,
     save_mismatches: Vec<String>,
     outcome: Option<(u64, Outcome)>,
@@ -141,6 +147,7 @@ impl MissionReport {
         self.panic.is_some()
             || self.load_error.is_some()
             || !self.script_errors.is_empty()
+            || !self.growth.is_empty()
             || !self.stuck_events.is_empty()
             || !self.save_mismatches.is_empty()
     }
@@ -158,6 +165,7 @@ struct Args {
     abilities: bool,
     no_load: bool,
     ticks_set: bool,
+    soak: bool,
 }
 
 fn parse_args() -> Result<Args> {
@@ -173,6 +181,7 @@ fn parse_args() -> Result<Args> {
         abilities: false,
         no_load: false,
         ticks_set: false,
+        soak: false,
     };
     let mut it = std::env::args().skip(1);
     while let Some(arg) = it.next() {
@@ -180,7 +189,7 @@ fn parse_args() -> Result<Args> {
         match arg.as_str() {
             "-h" | "--help" => {
                 println!(
-                    "usage: rhsmoke [--abilities | --hunt] [--data DIR] [--mission M]... [--seeds S1,S2,...] [--ticks N] [--no-script] [-v]\n       rhsmoke --campaign [--no-load] [--seeds S1,S2,...] [--ticks N] [-v]"
+                    "usage: rhsmoke [--abilities | --hunt | --soak] [--data DIR] [--mission M]... [--seeds S1,S2,...] [--ticks N] [--no-script] [-v]\n       rhsmoke --campaign [--no-load] [--seeds S1,S2,...] [--ticks N] [-v]"
                 );
                 std::process::exit(0);
             }
@@ -201,12 +210,24 @@ fn parse_args() -> Result<Args> {
                 a.ticks_set = true;
             }
             "--campaign" => a.campaign = true,
+            "--soak" => a.soak = true,
             "--hunt" => a.hunt = true,
             "--abilities" => a.abilities = true,
             "--no-load" => a.no_load = true,
             "--no-script" => a.no_script = true,
             "-v" | "--verbose" => a.verbose = true,
             s => bail!("unknown option {s}"),
+        }
+    }
+    if a.soak {
+        if a.hunt || a.campaign || a.abilities || a.no_load {
+            bail!("--soak runs independently and requires reloading");
+        }
+        if !a.ticks_set {
+            a.ticks = soak::HOUR;
+        }
+        if a.missions.is_empty() {
+            a.missions = soak::MISSIONS.map(String::from).into();
         }
     }
     Ok(a)
@@ -464,12 +485,11 @@ fn describe_scene_diff(a: &Scene, b: &Scene, sa: Option<&ScriptRuntime>, sb: Opt
 fn smoke_flow(campaign: Option<&Campaign>, mission: &str) -> GameFlow {
     let mut f = GameFlow::new(campaign.cloned());
     f.cinematics = false;
-    f.save_sidecars = false;
     let _ = f.start_mission(mission, false);
     f
 }
 
-fn run_mission(gd: &GameData, mission: &str, seed: u64, ticks: u64, no_script: bool) -> MissionReport {
+fn run_mission(gd: &GameData, mission: &str, seed: u64, ticks: u64, no_script: bool, soak: bool) -> MissionReport {
     let mut rep = MissionReport::default();
     let campaign = Campaign::load(gd, 1).ok();
     let mut flow = smoke_flow(campaign.as_ref(), mission);
@@ -483,6 +503,10 @@ fn run_mission(gd: &GameData, mission: &str, seed: u64, ticks: u64, no_script: b
         }
     };
     rep.warnings = scene.warnings.clone();
+    let mut monitor = soak.then(soak::Monitor::default);
+    if soak {
+        scene.actions.invulnerable.extend(scene.heroes());
+    }
 
     let mut script = if no_script {
         None
@@ -517,11 +541,10 @@ fn run_mission(gd: &GameData, mission: &str, seed: u64, ticks: u64, no_script: b
 
     let mut trackers: HashMap<usize, HeroTracker> = HashMap::new();
     let mut pending_verify: Option<PendingVerify> = None;
-    let mut checked_early = false;
-    let mut checked_mid = false;
 
     for t in 1..=ticks {
         rep.ticks_run = t;
+        let started = soak.then(std::time::Instant::now);
 
         if let Some(rt) = script.as_mut() {
             let _ = rt.host.dialog_boxes.drain(..);
@@ -582,6 +605,10 @@ fn run_mission(gd: &GameData, mission: &str, seed: u64, ticks: u64, no_script: b
                 rep.outcome = Some((t, Outcome::Defeat));
                 rep.party_down = true;
             }
+        }
+
+        if let (Some(m), Some(start)) = (&mut monitor, started) {
+            m.step(t, start.elapsed(), &scene, script.as_ref());
         }
 
         // Step any in-flight save/load comparison instance identically.
@@ -739,15 +766,12 @@ fn run_mission(gd: &GameData, mission: &str, seed: u64, ticks: u64, no_script: b
         }
 
         // Trigger save/load verification checkpoints mid-run.
-        let should_save = pending_verify.is_none()
-            && rep.outcome.is_none()
-            && ((!checked_early && t == SAVE_EARLY_TICK) || (!checked_mid && t == SAVE_MID_TICK));
-        if should_save {
-            if t == SAVE_EARLY_TICK {
-                checked_early = true;
-            } else {
-                checked_mid = true;
-            }
+        let should_save = if soak {
+            t.is_multiple_of(soak::SAVE_INTERVAL)
+        } else {
+            rep.outcome.is_none() && matches!(t, SAVE_EARLY_TICK | SAVE_MID_TICK)
+        };
+        if pending_verify.is_none() && should_save {
             let hdr = make_save_header(&scene, t);
             let st = make_session_state(t, &selected_heroes, armed, script.as_ref());
             match encode_mission_save(&hdr, &st, &scene, script.as_ref()) {
@@ -762,25 +786,34 @@ fn run_mission(gd: &GameData, mission: &str, seed: u64, ticks: u64, no_script: b
                                 }
                                 if let Some(rt_b) = script_b.as_mut() {
                                     rt_b.popup_auto_close = Some(5);
+                                    // Diagnostics belong to this run, outside the saved game state.
+                                    if let Some(rt) = &script {
+                                        rt_b.host.diagnostics.clone_from(&rt.host.diagnostics);
+                                        rt_b.host.diagnostic_count = rt.host.diagnostic_count;
+                                    }
                                 }
                                 // Also check immediate re-encode byte equality.
-                                if let Ok(re_bytes) =
-                                    encode_mission_save(&hdr, &st_b, &scene_b, script_b.as_ref())
-                                    && re_bytes != bytes
-                                {
-                                    let diff = describe_scene_diff(
-                                        &scene,
-                                        &scene_b,
-                                        script.as_ref(),
-                                        script_b.as_ref(),
-                                    );
-                                    rep.save_mismatches.push(format!(
-                                        "tick {t}: immediate save/load mismatch: {diff}"
-                                    ));
+                                match encode_mission_save(&hdr, &st_b, &scene_b, script_b.as_ref()) {
+                                    Ok(re_bytes) if re_bytes == bytes => {}
+                                    Ok(_) => {
+                                        let diff = describe_scene_diff(&scene, &scene_b, script.as_ref(), script_b.as_ref());
+                                        rep.save_mismatches.push(format!("tick {t}: immediate save/load mismatch: {diff}"));
+                                    }
+                                    Err(e) => rep.save_mismatches.push(format!("tick {t}: re-encode error: {e:#}")),
                                 }
                                 let mut flow_b = smoke_flow(campaign.as_ref(), mission);
                                 if let Some(rt_b) = script_b.as_mut() {
                                     flow_b.check_blazon_victory(rt_b, &scene_b);
+                                }
+                                if soak {
+                                    // Continue on the reloaded instance even after a mission outcome.
+                                    scene = scene_b;
+                                    script = script_b;
+                                    flow = flow_b;
+                                    selected_heroes = st_b.selected_heroes;
+                                    armed = st_b.armed;
+                                    rep.saves_checked += 1;
+                                    continue;
                                 }
                                 pending_verify = Some(PendingVerify {
                                     scene_b,
@@ -802,7 +835,7 @@ fn run_mission(gd: &GameData, mission: &str, seed: u64, ticks: u64, no_script: b
         }
 
         // Skip issuing new orders while a save/load determinism comparison window is running.
-        if pending_verify.is_some() || popup_open || rep.outcome.is_some() {
+        if pending_verify.is_some() || popup_open || (!soak && rep.outcome.is_some()) {
             continue;
         }
 
@@ -986,6 +1019,9 @@ fn run_mission(gd: &GameData, mission: &str, seed: u64, ticks: u64, no_script: b
         rep.diagnostic_count = rt.host.diagnostic_count;
         rep.script_diagnostics = rt.host.diagnostics.clone();
     }
+    if let Some(m) = monitor {
+        rep.growth = m.finish();
+    }
     rep
 }
 
@@ -1011,10 +1047,11 @@ fn run_mission_catching_panics(
     seed: u64,
     ticks: u64,
     no_script: bool,
+    soak: bool,
 ) -> MissionReport {
     LAST_PANIC.with(|c| *c.borrow_mut() = None);
     let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        run_mission(gd, mission, seed, ticks, no_script)
+        run_mission(gd, mission, seed, ticks, no_script, soak)
     }));
     match res {
         Ok(rep) => rep,
@@ -1203,6 +1240,9 @@ fn main() -> Result<()> {
         return Ok(());
     }
 
+    if args.soak {
+        println!("Soak sample columns: {:?}", soak::METRICS);
+    }
     let mut total_runs = 0usize;
     let mut failed_runs = 0usize;
     let mut party_down_runs = 0usize;
@@ -1211,7 +1251,7 @@ fn main() -> Result<()> {
         println!("=== rhsmoke seed={seed} ticks={} missions={} ===", args.ticks, missions.len());
         for m in &missions {
             total_runs += 1;
-            let rep = run_mission_catching_panics(&gd, m, seed, args.ticks, args.no_script);
+            let rep = run_mission_catching_panics(&gd, m, seed, args.ticks, args.no_script, args.soak);
             let status = if rep.has_failure() {
                 failed_runs += 1;
                 "FAIL"
@@ -1247,6 +1287,9 @@ fn main() -> Result<()> {
             }
             for e in &rep.script_errors {
                 println!("  SCRIPT ERROR: {e}");
+            }
+            for s in &rep.growth {
+                println!("  SOAK: {s}");
             }
             for s in &rep.stuck_events {
                 println!("  STUCK: {s}");

@@ -145,10 +145,6 @@ pub struct GameFlow {
     blazons_checked: usize,
     /// Mission relics (static `ZORG` bonus indices) already pushed onto `Campaign::relics`.
     relics_taken: Vec<usize>,
-    /// Mission save slot being loaded: its campaign sidecar is applied by [`Self::save_loaded`].
-    loading_slot: Option<crate::save::SaveSlot>,
-    /// Write / read the campaign sidecar of mission saves (off in unit tests).
-    pub save_sidecars: bool,
     /// Active page of [`State::Outcome`] (`Debrief` → `Stats`).
     pub outcome_page: OutcomePage,
     /// Debrief text index set by script native `#28 SetMissionEndState` (`[level+0x4a58]`,
@@ -200,8 +196,6 @@ impl GameFlow {
             blazons_taken: 0,
             blazons_checked: 0,
             relics_taken: Vec::new(),
-            loading_slot: None,
-            save_sidecars: true,
             outcome_page: OutcomePage::Debrief,
             mission_end_state: 0,
             mission_stats: None,
@@ -1262,40 +1256,30 @@ impl GameFlow {
     }
 
     /// Update state after a mid-mission save was loaded successfully.
-    pub fn save_loaded(&mut self, mission: String, in_campaign: bool) {
+    pub fn save_loaded(&mut self, mission: String, in_campaign: bool, snapshot: Option<crate::save::campaign::MissionCampaign>) {
         self.blazons_taken = 0;
         self.blazons_checked = 0;
         self.relics_taken.clear();
-        // The save's own campaign (sidecar, as the original's mission save holds `Campaign.bck` and
-        // the live campaign, `FUN_00511340`) replaces the current one.
-        if let Some(slot) = self.loading_slot.take()
-            && in_campaign
-            && self.save_sidecars
-            && let Some(path) = crate::save::slot_path(slot)
+        if in_campaign
+            && let Some(mc) = snapshot
+            && mc.mission.eq_ignore_ascii_case(&mission)
+            && let Some(c) = self.campaign.as_mut()
         {
-            match crate::save::campaign::load_mission_campaign(&path) {
-                Ok(Some(mc)) if mc.mission.eq_ignore_ascii_case(&mission) => {
-                    if let Some(c) = self.campaign.as_mut() {
-                        let mut live = c.clone();
-                        mc.live.apply_to(&mut live);
-                        let start = mc.start.map(|p| {
-                            let mut s = c.clone();
-                            p.apply_to(&mut s);
-                            s
-                        });
-                        *c = live;
-                        self.campaign_dirty = true;
-                        self.mission = Some(mission);
-                        self.in_campaign = true;
-                        self.mission_start = start.or_else(|| self.campaign.clone());
-                        self.epilogue_locked = false;
-                        self.state = State::Playing;
-                        return;
-                    }
-                }
-                Ok(_) => {}
-                Err(e) => eprintln!("warning: mission save campaign: {e:#}"),
-            }
+            let mut live = c.clone();
+            mc.live.apply_to(&mut live);
+            let start = mc.start.map(|p| {
+                let mut s = c.clone();
+                p.apply_to(&mut s);
+                s
+            });
+            *c = live;
+            self.campaign_dirty = true;
+            self.mission = Some(mission);
+            self.in_campaign = true;
+            self.mission_start = start.or_else(|| self.campaign.clone());
+            self.epilogue_locked = false;
+            self.state = State::Playing;
+            return;
         }
         // Without its campaign a save only counts for the campaign when it is the campaign's current
         // mission: an older save plays as a free mission.
@@ -1311,14 +1295,8 @@ impl GameFlow {
         self.state = State::Playing;
     }
 
-    /// Loading a mission save failed: clear any pending sidecar slot so a later load does not reuse it.
-    pub fn save_load_failed(&mut self) {
-        self.loading_slot = None;
-    }
-
     /// Loading the mission failed: back to the menu.
     pub fn load_failed(&mut self) -> Command {
-        self.loading_slot = None;
         self.mission = None;
         self.state = State::Menu;
         Command::OpenMenu(MenuScreen::Main)
@@ -1520,30 +1498,13 @@ impl GameFlow {
         Command::Unload
     }
 
-    /// Stage campaign data before writing the mission. A failed mission write must leave the
-    /// previous slot's campaign intact, even when overwriting it with a standalone mission.
-    pub fn save_with_campaign(&self, path: &std::path::Path, write_mission: impl FnOnce() -> Result<()>) -> Result<()> {
-        use crate::save::campaign::{MissionCampaign, delete_mission_campaign, mission_campaign_path, save_mission_campaign};
-
-        if !self.save_sidecars {
-            return write_mission();
-        }
-        let (Some(c), Some(m)) = (self.campaign.as_ref().filter(|_| self.in_campaign), self.mission.as_ref()) else {
-            write_mission()?;
-            return delete_mission_campaign(path);
-        };
-        let pending = path.with_extension("pending");
-        save_mission_campaign(&pending, &MissionCampaign {
-            mission: m.clone(),
+    pub fn campaign_snapshot(&self) -> Option<crate::save::campaign::MissionCampaign> {
+        let c = self.campaign.as_ref().filter(|_| self.in_campaign)?;
+        Some(crate::save::campaign::MissionCampaign {
+            mission: self.mission.clone()?,
             start: self.mission_start.as_ref().map(crate::save::CampaignProgress::from_campaign),
             live: crate::save::CampaignProgress::from_campaign(c),
-        })?;
-        if let Err(e) = write_mission() {
-            let _ = delete_mission_campaign(&pending);
-            return Err(e);
-        }
-        std::fs::rename(mission_campaign_path(&pending), mission_campaign_path(path))?;
-        Ok(())
+        })
     }
 
     /// Answer a HUD/menu action. Scene-level actions (camera, selection, crouch …) are the caller's
@@ -1560,7 +1521,6 @@ impl GameFlow {
             (State::Menu, UiAction::PlayCampaign) => self.play_campaign(),
             (State::Menu, UiAction::NewCampaign) => self.new_campaign(),
             (State::Menu | State::Playing | State::Paused, UiAction::LoadSlot(slot)) => {
-                self.loading_slot = Some(*slot);
                 Command::LoadSave(*slot)
             }
             (State::Playing | State::Paused, UiAction::SaveSlot(slot)) => {
@@ -2641,7 +2601,6 @@ mod tests {
         c.band[rb].ammo = Some([0, 0, 0]);
         let mut f = GameFlow::new(Some(c));
         f.in_campaign = true;
-        f.save_sidecars = false;
         f.mission = Some(HQ_FILE.to_string());
         let mut scene = Scene::load(&gd, HQ_FILE).unwrap();
         f.apply_campaign_to_scene(&mut scene);
@@ -2745,7 +2704,6 @@ mod tests {
         );
         let mut f = GameFlow::new(Some(c));
         f.cinematics = false;
-        f.save_sidecars = false;
         f
     }
 
@@ -2783,9 +2741,9 @@ mod tests {
         assert_eq!(f.on_ui(&UiAction::QuitToMainMenu), Command::Unload);
         assert_eq!(f.on_ui(&UiAction::PlayCampaign), Command::Load("H01_Lin_VL".into()));
         // A mid-mission save of another mission does not count for the campaign.
-        f.save_loaded("S01_Not_VL".into(), true);
+        f.save_loaded("S01_Not_VL".into(), true, None);
         assert!(!f.in_campaign);
-        f.save_loaded("H01_Lin_VL".into(), true);
+        f.save_loaded("H01_Lin_VL".into(), true, None);
         assert!(f.in_campaign && f.state == State::Playing);
         f.mission_over(Outcome::Victory);
         // Won and quit to the menu: Continue moves on instead of replaying it.
@@ -2915,30 +2873,6 @@ mod tests {
         assert!(f.in_campaign);
         assert_eq!(f.load_failed(), Command::OpenMenu(MenuScreen::Main));
         assert_eq!(f.state, State::Menu);
-    }
-
-    #[test]
-    fn failed_mission_write_preserves_previous_campaign() {
-        use crate::save::campaign::{load_mission_campaign, mission_campaign_path};
-        let dir = std::env::temp_dir().join(format!("rh-save-pair-{}", std::process::id()));
-        std::fs::create_dir(&dir).unwrap();
-        let path = dir.join("slot.rhsav");
-        let sidecar = mission_campaign_path(&path);
-        std::fs::write(&sidecar, "previous").unwrap();
-        let mut f = GameFlow::new(Some(Campaign::new(vec![], 1)));
-        f.mission = Some("test".into());
-        for campaign in [false, true] {
-            f.in_campaign = campaign;
-            assert!(f.save_with_campaign(&path, || anyhow::bail!("disk full")).is_err());
-            assert_eq!(std::fs::read_to_string(&sidecar).unwrap(), "previous");
-            assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
-        }
-        f.save_with_campaign(&path, || Ok(())).unwrap();
-        assert_eq!(load_mission_campaign(&path).unwrap().unwrap().mission, "test");
-        f.in_campaign = false;
-        f.save_with_campaign(&path, || Ok(())).unwrap();
-        assert!(!sidecar.exists());
-        std::fs::remove_dir(dir).unwrap();
     }
 
     #[test]
@@ -3630,7 +3564,6 @@ mod tests {
         c.missions[ha_idx].recruits = (2, 10);
         let mut f = GameFlow::new(Some(c));
         f.cinematics = false;
-        f.save_sidecars = false;
         f.on_ui(&UiAction::PlayCampaign);
         f.briefing_closed();
 
@@ -3718,7 +3651,6 @@ mod tests {
         let c = Campaign::load(&gd, 1).unwrap();
         let mut f = GameFlow::new(Some(c));
         f.in_campaign = true;
-        f.save_sidecars = false;
         let scene = Scene::load(&gd, "H01_Lin_VL").unwrap();
         let mut rt = ScriptRuntime::load(&gd, &scene).unwrap().unwrap();
         let Some(robin) = scene
@@ -3766,7 +3698,6 @@ mod tests {
         c.band[0].exp_progress = [10, 90];
         let mut f = GameFlow::new(Some(c));
         f.in_campaign = true;
-        f.save_sidecars = false;
         f.mission = Some("H01_Lin_VL".into());
         let mut scene = Scene::load(&gd, "H01_Lin_VL").unwrap();
         let Some(robin) = scene
@@ -3807,7 +3738,6 @@ mod tests {
         c.choose(ab_idx, true);
         let mut f = GameFlow::new(Some(c));
         f.cinematics = false;
-        f.save_sidecars = false;
         assert_eq!(f.advance_campaign(), Command::Load("Str02_Der_MP".into()));
         f.briefing_closed();
         f.mission_over(Outcome::Defeat);
@@ -3831,7 +3761,6 @@ mod tests {
         c2.choose(ab_idx, true);
         let mut f2 = GameFlow::new(Some(c2));
         f2.cinematics = false;
-        f2.save_sidecars = false;
         assert_eq!(f2.advance_campaign(), Command::Load("Str02_Der_MP".into()));
         f2.briefing_closed();
         f2.mission_over(Outcome::Defeat);
@@ -3857,7 +3786,6 @@ mod tests {
         c.choose(pick, true);
         let mut f = GameFlow::new(Some(c));
         f.cinematics = false;
-        f.save_sidecars = false;
         let Command::Load(_) = f.advance_campaign() else { panic!("mission load") };
         f.briefing_closed();
         f.mission_over(Outcome::Victory);
@@ -3937,7 +3865,6 @@ mod tests {
 
         let mut f = GameFlow::new(Some(c));
         f.cinematics = false;
-        f.save_sidecars = false;
         f.mission = Some(HQ_FILE.into());
         f.in_campaign = true;
         f.state = State::CampaignMap;
@@ -3950,14 +3877,10 @@ mod tests {
         assert!(f.campaign.as_ref().unwrap().defence_result.is_none());
         assert!(f.campaign_dirty);
 
-        // Failed quickload during gameplay clears loading_slot.
         assert_eq!(
             f.on_ui(&UiAction::LoadSlot(crate::save::SaveSlot::Quicksave)),
             Command::LoadSave(crate::save::SaveSlot::Quicksave)
         );
-        assert!(f.loading_slot.is_some());
-        f.save_load_failed();
-        assert!(f.loading_slot.is_none());
     }
 
     #[test]
@@ -4131,7 +4054,6 @@ mod tests {
         let c = Campaign::load(&gd, 1).unwrap();
         let mut f = GameFlow::new(Some(c));
         f.cinematics = false;
-        f.save_sidecars = false;
         f.on_ui(&UiAction::PlayCampaign);
         f.briefing_closed();
 
@@ -4583,7 +4505,6 @@ mod tests {
         let team = c.team_rhs();
         let mut f = GameFlow::new(Some(c));
         f.in_campaign = true;
-        f.save_sidecars = false;
         f.mission = Some("H07_Not_MK".into());
         let mut scene = Scene::load_with_team(&gd, "H07_Not_MK", Some(&team)).unwrap();
         f.apply_campaign_to_scene(&mut scene);
@@ -4627,7 +4548,6 @@ mod tests {
         let team = c.team_rhs();
         let mut f = GameFlow::new(Some(c));
         f.in_campaign = true;
-        f.save_sidecars = false;
         f.mission = Some("H03_Der_MK".into());
         let mut scene = Scene::load_with_team(&gd, "H03_Der_MK", Some(&team)).unwrap();
         f.apply_campaign_to_scene(&mut scene);
@@ -4669,7 +4589,6 @@ mod tests {
         let team = c.team_rhs();
         let mut f = GameFlow::new(Some(c));
         f.in_campaign = true;
-        f.save_sidecars = false;
         f.mission = Some("H09_Not_VL".into());
         let mut scene = Scene::load_with_team(&gd, "H09_Not_VL", Some(&team)).unwrap();
         assert!(
@@ -4740,7 +4659,6 @@ mod tests {
         assert!(c.choose(idx, true));
         let mut f = GameFlow::new(Some(c));
         f.cinematics = false;
-        f.save_sidecars = false;
         let stem = f.campaign.as_ref().unwrap().missions[idx].file.clone();
         assert_eq!(f.advance_campaign(), Command::Load(stem));
         f.briefing_closed();
@@ -4834,7 +4752,6 @@ mod tests {
         c.random_appearance = false;
         let mut f = GameFlow::new(Some(c));
         f.cinematics = false;
-        f.save_sidecars = false;
         assert_eq!(f.start_mission("Str02_Der_MP", false), Command::Load("Str02_Der_MP".into()));
         f.briefing_closed();
         let scene = Scene::load(&gd, "Str02_Der_MP").unwrap();
@@ -4903,7 +4820,6 @@ mod tests {
         let file = c.missions.iter().find(|m| m.kind == kind && m.playable()).unwrap().file.clone();
         let mut f = GameFlow::new(Some(c));
         f.cinematics = false;
-        f.save_sidecars = false;
         assert_eq!(f.start_mission(&file, false), Command::Load(file.clone()));
         f.briefing_closed();
         assert_eq!(f.state, State::Playing);
@@ -5028,7 +4944,6 @@ mod tests {
             .expect("a mission with three starts");
         let mut f = GameFlow::new(Some(c));
         f.in_campaign = true;
-        f.save_sidecars = false;
         f.mission = Some(stem.into());
         let mut rt = ScriptRuntime::load(&gd, &scene).unwrap().unwrap();
         f.link_script(&mut rt);
@@ -5068,7 +4983,6 @@ mod tests {
         c.auto_assigned = vec![(1, crate::campaign::ProductionKind::Arrows), (3, crate::campaign::ProductionKind::Herbs)];
         let mut f = GameFlow::new(Some(c));
         f.in_campaign = true;
-        f.save_sidecars = false;
         f.mission = Some(HQ_FILE.into());
         let team = f.team_for_load(HQ_FILE).unwrap();
         let mut scene = Scene::load_with_team(&gd, HQ_FILE, Some(&team)).unwrap();
@@ -5109,7 +5023,6 @@ mod tests {
         c.band[3].state = crate::campaign::MemberState::Wounded;
         let mut f = GameFlow::new(Some(c));
         f.in_campaign = true;
-        f.save_sidecars = false;
         let team = f.team_for_load(HQ_FILE).expect("the band goes to Sherwood");
         assert_eq!(team, ["RobinHood", "Stuteley", "MerryManA", "MerryManA"]);
         let scene = Scene::load_with_team(&gd, HQ_FILE, Some(&team)).unwrap();
@@ -5164,7 +5077,6 @@ mod tests {
 
         let mut f = GameFlow::new(Some(c));
         f.in_campaign = true;
-        f.save_sidecars = false;
         f.mission = Some(HQ_FILE.into());
         f.state = State::Playing;
 

@@ -1226,3 +1226,59 @@ fn save_load_round51_and_53_behaviours_and_v35_compat() {
         "scripted save/load with blipped shadow guards diverged"
     );
 }
+
+#[test]
+fn interrupted_slot_upgrade_never_mixes_snapshots() {
+    use campaign::save_mission_campaign;
+    use crate::game::GameFlow;
+    let Some(gd) = test_game_data() else { return };
+    let dir = TempDir::new("atomic_slot");
+    let path = dir.0.join("slot.rhsav");
+    let mut scene = Scene::load(&gd, "Emb01_FoA_EC").unwrap();
+    let mut hdr = SaveHeader {
+        version: SAVE_VERSION,
+        mission_name: scene.mission_name.clone(),
+        mission_title: String::new(),
+        timestamp_secs: 0,
+        sim_tick: 1,
+        in_campaign: true,
+        difficulty: Difficulty::Easy,
+    };
+    let mut st = SessionState { sim_tick: 1, ..Default::default() };
+    let old = mission::encode_old_save(36, &hdr, &st, &scene, None).unwrap();
+    let mut c = Campaign::load(&gd, 1).unwrap();
+    c.money = 1;
+    let mut flow = GameFlow::new(Some(c));
+    flow.start_mission(&hdr.mission_name, true);
+    save_mission_campaign(&path, &flow.campaign_snapshot().unwrap()).unwrap();
+    flow.campaign.as_mut().unwrap().money = 2;
+    let mc = flow.campaign_snapshot().unwrap();
+    hdr.sim_tick = 2;
+    st.sim_tick = 2;
+    for campaign in [true, false] {
+        hdr.in_campaign = campaign;
+        mission::save_snapshot(&path, &hdr, &st, &scene, None, &[], campaign.then_some(&mc)).unwrap();
+        let new = std::fs::read(&path).unwrap();
+        for stop in ["directory", "created", "partial", "written", "synced", "renamed", "durable"] {
+            std::fs::write(&path, &old).unwrap();
+            paths::publish(&path, &new, |stage| {
+                if stage == stop { Err(std::io::Error::other("interrupted")) } else { Ok(()) }
+            }).unwrap_err();
+            let save = load_mission_from(&path).unwrap();
+            let committed = matches!(stop, "renamed" | "durable");
+            let tick = if committed { 2 } else { 1 };
+            assert_eq!(save.restore(&mut scene, None).unwrap().sim_tick, tick);
+            assert_eq!(save.header.sim_tick, tick);
+            let mut loaded = GameFlow::new(flow.campaign.clone());
+            loaded.campaign.as_mut().unwrap().money = 999;
+            loaded.save_loaded(save.header.mission_name, save.header.in_campaign, save.campaign);
+            assert_eq!(loaded.in_campaign, !committed || campaign);
+            if loaded.in_campaign {
+                assert_eq!(loaded.campaign.as_ref().unwrap().money, tick as i32);
+                assert_eq!(loaded.campaign_snapshot().unwrap().start.unwrap().money, 1);
+            } else {
+                assert_eq!(loaded.campaign.as_ref().unwrap().money, 999);
+            }
+        }
+    }
+}

@@ -5,6 +5,7 @@ use crate::ai::rail::Cmd;
 use crate::ai::{AiEvent, Npc as AiNpc, Role};
 use crate::nav::PathPoint;
 use crate::orders::Mover;
+use crate::save::campaign::{MissionCampaign, encode_mission_campaign, decode_mission_campaign};
 use crate::save::codec::{BinReader, BinWriter, crc32};
 use crate::save::paths::{SaveSlot, slot_path, write_atomic};
 use crate::script::ScriptRuntime;
@@ -47,7 +48,8 @@ pub const SAVE_MAGIC: &[u8; 6] = b"RHSAV\0";
 /// stride factor of a move (`orders::Mover::speed`).
 /// v36: tick a hero last aimed his walk at a target (`actions::Approaching::aimed_tick`) and archers
 /// bent over a parapet (`actions::Npc::bent`).
-pub const SAVE_VERSION: u16 = 36;
+/// v37: optional MissionCampaign text before the team, covered by the payload CRC.
+pub const SAVE_VERSION: u16 = 37;
 
 /// Lightweight metadata stored in the uncompressed save header for slot listings.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -163,13 +165,13 @@ pub fn encode_mission_save_with_team(
     script: Option<&ScriptRuntime>,
     team: &[String],
 ) -> Result<Vec<u8>> {
-    encode_with(BinWriter::new(), SAVE_VERSION, header, session, scene, script, team)
+    encode_with(BinWriter::new(), SAVE_VERSION, header, session, scene, script, team, None)
 }
 
 /// A save as version `version` wrote it, for the compatibility tests.
 #[cfg(test)]
 pub(crate) fn encode_old_save(version: u16, header: &SaveHeader, session: &SessionState, scene: &crate::scene::Scene, script: Option<&ScriptRuntime>) -> Result<Vec<u8>> {
-    encode_with(BinWriter::with_layout(version), version, header, session, scene, script, &[])
+    encode_with(BinWriter::with_layout(version), version, header, session, scene, script, &[], None)
 }
 
 fn encode_with(
@@ -180,7 +182,9 @@ fn encode_with(
     scene: &crate::scene::Scene,
     script: Option<&ScriptRuntime>,
     team: &[String],
+    campaign: Option<&MissionCampaign>,
 ) -> Result<Vec<u8>> {
+    pw.since(37, |w| w.opt(campaign, |w, c| w.str(&encode_mission_campaign(c))));
     pw.vec(team, |w, s| w.str(s));
     write_session(&mut pw, session);
     write_scene(&mut pw, scene);
@@ -268,6 +272,8 @@ pub struct DecodedSave {
     pub header: SaveHeader,
     /// Deployed hero `.rhs` stems passed to `Scene::load_with_team` (empty = default SCOT heroes).
     pub team: Vec<String>,
+    pub campaign: Option<MissionCampaign>,
+    state_offset: usize,
     payload: Vec<u8>,
 }
 
@@ -297,8 +303,15 @@ pub fn decode_mission_save(bytes: &[u8]) -> Result<DecodedSave> {
         bail!("save CRC32 mismatch ({actual_crc:#010x} != {expected_crc:#010x})");
     }
     let mut pr = BinReader::for_version(&payload, header.version);
+    let campaign = pr.since(37, |r| r.opt(|r| decode_mission_campaign(&r.str()?)))?.flatten();
+    if let Some(c) = &campaign
+        && (!header.in_campaign || !c.mission.eq_ignore_ascii_case(&header.mission_name))
+    {
+        bail!("campaign does not match mission header");
+    }
     let team = pr.vec(|r| r.str())?;
-    Ok(DecodedSave { header, team, payload })
+    let state_offset = payload.len() - pr.remaining();
+    Ok(DecodedSave { header, team, campaign, state_offset, payload })
 }
 
 impl DecodedSave {
@@ -321,8 +334,7 @@ impl DecodedSave {
                 scene.mission_name
             );
         }
-        let mut r = BinReader::for_version(&self.payload, self.header.version);
-        let _team = r.vec(|r| r.str())?;
+        let mut r = BinReader::for_version(&self.payload[self.state_offset..], self.header.version);
         let session = read_session(&mut r)?;
         read_scene(&mut r, scene)?;
         let has_script = r.bool()?;
@@ -365,13 +377,33 @@ pub fn save_mission_to_with_team(
     script: Option<&ScriptRuntime>,
     team: &[String],
 ) -> Result<()> {
-    let bytes = encode_mission_save_with_team(header, session, scene, script, team)?;
+    save_snapshot(path, header, session, scene, script, team, None)
+}
+
+pub fn save_snapshot(
+    path: &Path,
+    header: &SaveHeader,
+    session: &SessionState,
+    scene: &crate::scene::Scene,
+    script: Option<&ScriptRuntime>,
+    team: &[String],
+    campaign: Option<&MissionCampaign>,
+) -> Result<()> {
+    let bytes = encode_with(BinWriter::new(), SAVE_VERSION, header, session, scene, script, team, campaign)?;
     write_atomic(path, &bytes).with_context(|| format!("writing {}", path.display()))
 }
 
 pub fn load_mission_from(path: &Path) -> Result<DecodedSave> {
     let bytes = std::fs::read(path).with_context(|| format!("reading {}", path.display()))?;
-    decode_mission_save(&bytes)
+    let mut save = decode_mission_save(&bytes)?;
+    // Never consult a stale sidecar once a slot has been upgraded.
+    if save.header.version < 37 && save.header.in_campaign {
+        match crate::save::campaign::load_mission_campaign(path) {
+            Ok(c) => save.campaign = c.filter(|c| c.mission.eq_ignore_ascii_case(&save.header.mission_name)),
+            Err(e) => eprintln!("warning: mission save campaign: {e:#}"),
+        }
+    }
+    Ok(save)
 }
 
 pub fn save_to_slot(

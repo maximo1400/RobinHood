@@ -438,6 +438,15 @@ impl EngineHost {
         }
     }
 
+    // Keep other runtime errors countable. Only known redundant data calls use this path.
+    fn data_diag_once(&mut self, msg: &str) {
+        let line = format!("[{}] {msg}", self.current_handler);
+        if self.diagnostics.len() < 200 && !self.diagnostics.contains(&line) {
+            self.diagnostics.push(line);
+            self.diagnostic_count += 1;
+        }
+    }
+
     fn ent(&mut self, h: u32, what: &str) -> Option<usize> {
         match unhandle(h, tag::ACTOR).filter(|&i| i < self.world.entities.len()) {
             Some(i) => Some(i),
@@ -1009,6 +1018,10 @@ impl EngineHost {
             174 => {
                 if self.hq.in_hq {
                     Value::from_i32(self.hq.hq_method)
+                } else if w.is_hq {
+                    // Standalone Sherwood has no chosen mission. Keep #163/#164
+                    // on the scene PC list and use the same limit as Campaign::hq_link.
+                    Value::from_i32(crate::campaign::MAX_TEAM as i32)
                 } else {
                     self.diag("HQMissionMethod outside the HQ mission".into());
                     Value::ZERO
@@ -1322,6 +1335,8 @@ impl EngineHost {
                     let w = &self.world;
                     if c == s {
                         self.diag("AddAsSubordinate: a guard cannot be his own subordinate".into());
+                    } else if w.entities[c].subordinates.contains(&s) {
+                        self.data_diag_once("AddAsSubordinate: ignored duplicate squad membership");
                     } else if !w.entities[s].subordinates.is_empty() || w.entities.iter().any(|e| e.subordinates.contains(&s)) {
                         self.diag("AddAsSubordinate: the subordinate already is a chief or subordinate".into());
                     } else if w.entities.iter().any(|e| e.subordinates.contains(&c)) {
@@ -1376,6 +1391,7 @@ impl EngineHost {
                         self.purse += taken;
                         self.confiscated_purse += taken;
                     }
+                    Some(EntityKind::Target) => self.data_diag_once("ConfiscateMoney: ignored BOOM target"),
                     _ => self.diag(format!("Trying to confiscate money from a non-human {:#x}", h(0))),
                 }
                 Value::ZERO

@@ -17,8 +17,8 @@
 //! order); older files credit the relics of the relic missions already won
 //! ([`Campaign::relics_from_history`]).
 //!
-//! A mission save (`.rhsav`) carries its campaign in a sidecar `<slot>.campaign.toml`
-//! ([`save_mission_campaign`]): the original's mission save holds both the campaign as it was when
+//! A mission save (`.rhsav`) carries its campaign in the payload (before v37, in a sidecar `<slot>.campaign.toml`
+//! via [`save_mission_campaign`]): the original's mission save holds both the campaign as it was when
 //! the mission started (`Campaign.bck`) and the live one (`FUN_00511340`).
 
 use crate::campaign::{Campaign, Member, MemberState, PRODUCTION_SECTOR_COUNT, ProductionKind, ProductionSector};
@@ -605,7 +605,7 @@ pub fn delete_campaign_progress() -> Result<()> {
     Ok(())
 }
 
-/// Campaign state carried by a mission save (`.rhsav` sidecar).
+/// Campaign state carried by a mission save (embedded or legacy sidecar).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MissionCampaign {
     /// `.rhm` stem of the saved mission.

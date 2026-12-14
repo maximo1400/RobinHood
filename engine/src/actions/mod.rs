@@ -1264,6 +1264,13 @@ impl Actions {
         out
     }
 
+    /// Live projectiles and pending action steps for the long-session smoke check.
+    pub fn workload(&self) -> (usize, usize) {
+        let steps = self.heroes.values().map(|h| h.steps.len()).sum::<usize>()
+            + self.npcs.values().map(|n| n.acts.len()).sum::<usize>();
+        (self.projectiles.len(), steps)
+    }
+
     /// Drain pending `(target_sprite, shooter_sprite)` arrow hits on `SpriteKind::Target` objects.
     pub fn drain_target_arrow_hits(&mut self) -> Vec<(usize, usize)> {
         std::mem::take(&mut self.target_arrow_hits)
@@ -2051,6 +2058,9 @@ impl Scene {
             }
             let t = self.actions.heroes.get(&target).ok_or("not a teammate")?;
             let knocked_out = matches!(t.state, Some(NpcState::KnockedOut { .. }));
+            if !knocked_out && t.netted.is_some_and(|n| self.net_being_taken(n)) {
+                return Err("net already being removed");
+            }
             if !knocked_out && (t.state == Some(NpcState::Dead) || t.netted.is_none()) {
                 return Err("not knocked out");
             }
