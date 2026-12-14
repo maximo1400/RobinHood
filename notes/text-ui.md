@@ -36,23 +36,9 @@
   - `PIC 0x11b` (`422×3`, horizontal divider)
 - **Mouse cursors**: 79 `CUR ` entries (101 total frames) with hotspot `(hot_x, hot_y)` and frame delay `d` (`0` or `2`).
 
-## Public Rust API (for Script VM & Engine Integration)
+## Runtime text
 
-```rust
-use rhviewer::text::{DEFAULT_POPUP_TICKS, Popups, TextRenderer, TextSystem};
-
-let mut text_sys = TextSystem::load(&game_data)?;
-text_sys.set_mission("H01_Lin_VL"); // binds RHLevelHA.red for hint indices < 1000
-
-let mut popups = Popups::new();
-popups.push(0, Some("Godwin"), DEFAULT_POPUP_TICKS); // resolves RHLevelHA hint[0] + portrait
-popups.push(0xf4240, Some("Godwin"), 150);           // resolves Level.res TEXT 0xf4240 directly
-popups.push_line(0xf442b, 0, Some("Scathlock"), 150);// single dialog line
-
-// Per frame (25 ticks/s):
-popups.tick();
-popups.draw(&mut canvas, &mut text_renderer, &text_sys)?;
-```
+Bind the mission first. H01_Lin_VL uses RHLevelHA.red for hints below 1000. Popup 0 selects hint[0], 0xf4240 selects Level.res TEXT, and `push_line(0xf442b, 0, …)` selects one dialogue line. Tick at 25 Hz (150 ticks = 6 s).
 
 - `TextRenderer::draw_line(canvas, font, text, x, y)` and `TextRenderer::draw_wrapped(canvas, font, text, (x, y, w, h), line_gap)` draw arbitrary strings with any `.bfn` font.
 - `TextSystem::export_cursors_and_hud(&out_dir)` exports all 79 cursors (101 frames) and 13 HUD frame slot images as RGBA PNGs.
