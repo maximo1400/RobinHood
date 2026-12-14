@@ -1,9 +1,5 @@
 # Campaign map, Sherwood HQ and the band
 
-Engine: `engine/src/campaign.rs` (turn, band, team, recruits, Sherwood production), `engine/src/game.rs` (states
-`CampaignMap` / `TeamSelect` / `ProductionReport`, script linking), `engine/src/ui/campaign_map.rs` &
-`engine/src/ui/production_report.rs` (screens), `engine/src/script/host.rs` (natives), `engine/src/save/campaign.rs`
-(save v4 + mission-save sidecars).
 Mission table / offer rules: `notes/game-flow.md`. **[c]** = confirmed in Game.exe, **[inf]** =
 inferred, **[eng]** = engine choice.
 
@@ -432,7 +428,7 @@ Rescues via #232: S01 (Stuteley), S02–S05, H04, H05, H07 (H07: two + `#241(3, 
   already won (`Campaign::relics_from_history`) **[eng]**. Auto-play credits a won mission's relic
   (`Campaign::autoplay_relics`) **[eng]**.
 
-## Save (`campaign.toml`, version 4; mission-save sidecars)
+## Campaign persistence
 
 Version 2 added `chosen`, `current`, `previous`, `level`, `money`, `prepare` (flag57), `flag_1c0`,
 `band`/`lost` (`profile:health:R|W:combat:archery`), `team` (band indices), `[values]`
@@ -440,9 +436,7 @@ Version 2 added `chosen`, `current`, `previous`, `level`, `money`, `prepare` (fl
 `strategic`, `tactical`, `[price]`, `defence_result`, and `difficulty`. Version 4 adds Sherwood
 `[production]` sectors (`0..13`: `rate:spawn_points:stock:last_produced:full:workers`) and extends
 `band`/`lost` entries with `exp_progress` and optional carried `ammo` (`p:h:R|W:c:a:pc:pa[:a0:a1:a2]`).
-Version 1–3 files migrate cleanly. Mission saves (`.rhsav`) write a sibling `<slot>.campaign.toml`
-sidecar (`MissionCampaign`: mission stem, mission-start `Campaign.bck`, and live campaign, matching
-`FUN_00511340`) so loading an older mission save rewinds the campaign.
+Mission saves rewind the campaign (`FUN_00511340`). See [save format](save-format.md) for v5–6 and embedded snapshots.
 
 ## Open questions
 
