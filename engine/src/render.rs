@@ -17,6 +17,8 @@ use std::rc::Rc;
 use std::path::{Path, PathBuf};
 
 mod hd;
+mod informer;
+pub use informer::{draw_informer_marks, informer_targets};
 mod stroke;
 pub use stroke::stroke;
 

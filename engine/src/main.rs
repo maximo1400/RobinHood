@@ -2491,6 +2491,9 @@ impl<'tc, C> Session<'tc, C> {
         self.renderer.draw(canvas, &self.scene, &self.cam, tick, dbg.opts)?;
         rhviewer::render::draw_ko_stars(canvas, &self.scene, &self.cam, tick, tex, sys)?;
         if hud {
+            rhviewer::render::draw_informer_marks(canvas, &self.scene, &self.cam, tick)?;
+        }
+        if hud {
             // QuickAction markers & hover preview (titbit type 3, msg 0xa).
             self.hud.draw_quick_markers(canvas, tex, sys, &self.scene, &self.quick_actions, &self.sel.heroes, &self.cam, ui_tick)?;
         }
