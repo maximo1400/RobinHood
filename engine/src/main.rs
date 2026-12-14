@@ -425,22 +425,6 @@ impl<'tc, C> Session<'tc, C> {
         Ok(session)
     }
 
-    #[cfg(test)]
-    #[allow(clippy::too_many_arguments)]
-    fn load_saved(
-        args: &Args,
-        gd: &Gd,
-        bank: &'tc SpriteBank,
-        creator: &'tc TextureCreator<C>,
-        sys: &mut TextSystem,
-        decoded: &rhviewer::save::DecodedSave,
-        view: (u32, u32),
-        settings: &MenuSettings,
-        campaign: Option<&Campaign>,
-    ) -> Result<(Self, SessionState)> {
-        Self::load_saved_with_progress(args, gd, bank, creator, sys, decoded, view, settings, campaign, |_, _, _| {})
-    }
-
     #[allow(clippy::too_many_arguments)]
     fn load_saved_with_progress(
         args: &Args,
@@ -3936,14 +3920,8 @@ mod tests {
 
     #[test]
     fn story_popup_freezes_scene_and_script_ticks() {
-        let Some(gd) = rhviewer::gamedata::test_game_data() else { return };
-        let bank = SpriteBank::open_game(&gd).unwrap();
-        let mut sys = TextSystem::load(&gd).unwrap();
-        let surface = Surface::new(1280, 720, PixelFormat::RGBA32).unwrap();
-        let canvas = Canvas::from_surface(surface).unwrap();
-        let creator = canvas.texture_creator();
-        let args = test_args();
-        let mut s = Session::load(&args, &gd, &bank, &creator, &mut sys, "H01_Lin_VL", (1280, 720), &MenuSettings::default(), None).unwrap();
+        let Some((game, mut sys)) = TestGame::new() else { return };
+        let mut s = game.mission(&mut sys, "H01_Lin_VL");
         s.script
             .as_mut()
             .unwrap()
@@ -3972,25 +3950,60 @@ mod tests {
         ] {
             s.script.as_mut().unwrap().host.open_popup(UiEvent::Popup { text: 0 });
             let event = key(scancode, code);
-            assert_eq!(s.handle_event(&event, &sys, &mut dbg, Mod::empty(), 0, (1280, 720), &bindings), None);
+            assert_eq!(s.input(&event, &sys, &mut dbg, &bindings), None);
             assert!(!s.popup_open());
         }
 
         s.script.as_mut().unwrap().host.open_popup(UiEvent::Popup { text: 0 });
         let selected = s.sel.heroes.clone();
         let [down, up] = click(MouseButton::Left, (0.0, 0.0));
-        assert_eq!(s.handle_event(&down, &sys, &mut dbg, Mod::empty(), 0, (1280, 720), &bindings), None);
-        assert_eq!(s.handle_event(&up, &sys, &mut dbg, Mod::empty(), 0, (1280, 720), &bindings), None);
+        assert_eq!(s.input(&down, &sys, &mut dbg, &bindings), None);
+        assert_eq!(s.input(&up, &sys, &mut dbg, &bindings), None);
         assert!(!s.popup_open());
         assert_eq!(s.sel.heroes, selected);
     }
 
-    fn test_canvas() -> Option<(Gd, SpriteBank, TextSystem, Canvas<Surface<'static>>)> {
-        let gd = rhviewer::gamedata::test_game_data()?;
-        let bank = SpriteBank::open_game(&gd).unwrap();
-        let sys = TextSystem::load(&gd).unwrap();
-        let canvas = Canvas::from_surface(Surface::new(1280, 720, PixelFormat::RGBA32).unwrap()).unwrap();
-        Some((gd, bank, sys, canvas))
+    type TestSession<'a> = Session<'a, sdl3::surface::SurfaceContext<'static>>;
+
+    struct TestGame {
+        creator: TextureCreator<sdl3::surface::SurfaceContext<'static>>,
+        _canvas: Canvas<Surface<'static>>,
+        bank: SpriteBank,
+        gd: Gd,
+    }
+
+    impl TestGame {
+        fn new() -> Option<(Self, TextSystem)> {
+            let gd = rhviewer::gamedata::test_game_data()?;
+            let bank = SpriteBank::open_game(&gd).unwrap();
+            let sys = TextSystem::load(&gd).unwrap();
+            let surface = Surface::new(1280, 720, PixelFormat::RGBA32).unwrap();
+            let canvas = Canvas::from_surface(surface).unwrap();
+            let creator = canvas.texture_creator();
+            Some((Self { gd, bank, creator, _canvas: canvas }, sys))
+        }
+
+        fn mission(&self, sys: &mut TextSystem, name: &str) -> TestSession<'_> {
+            self.load(sys, name, &MenuSettings::default(), None)
+        }
+
+        fn load(
+            &self,
+            sys: &mut TextSystem,
+            name: &str,
+            settings: &MenuSettings,
+            flow: Option<&GameFlow>,
+        ) -> TestSession<'_> {
+            Session::load(
+                &test_args(), &self.gd, &self.bank, &self.creator, sys, name, (1280, 720), settings, flow,
+            ).unwrap()
+        }
+    }
+
+    impl<C> Session<'_, C> {
+        fn input(&mut self, ev: &Event, sys: &TextSystem, dbg: &mut Debug, bindings: &InputBindings) -> Option<UiAction> {
+            self.handle_event(ev, sys, dbg, Mod::empty(), 0, (1280, 720), bindings)
+        }
     }
 
     fn test_args() -> Args {
@@ -4029,12 +4042,10 @@ mod tests {
     /// H01 with Robin selected, the camera on the nearest enemy he may shoot, and the screen point
     /// over that enemy.
     fn shooting_session<'a>(
-        gd: &rhviewer::gamedata::GameData,
-        bank: &'a SpriteBank,
+        game: &'a TestGame,
         sys: &mut TextSystem,
-        creator: &'a sdl3::render::TextureCreator<sdl3::surface::SurfaceContext<'a>>,
-    ) -> (Session<'a, sdl3::surface::SurfaceContext<'a>>, usize, usize, (f32, f32)) {
-        let mut s = Session::load(&test_args(), gd, bank, creator, sys, "H01_Lin_VL", (1280, 720), &MenuSettings::default(), None).unwrap();
+    ) -> (TestSession<'a>, usize, usize, (f32, f32)) {
+        let mut s = game.mission(sys, "H01_Lin_VL");
         play(&mut s, 1.0);
         let robin = *s.scene.actions.heroes.keys().find(|&&h| s.scene.sprites[h].label.starts_with("RobinHood")).unwrap();
         s.sel.heroes = vec![robin];
@@ -4072,15 +4083,14 @@ mod tests {
 
     #[test]
     fn bow_key_then_left_click_shoots() {
-        let Some((gd, bank, mut sys, canvas)) = test_canvas() else { return };
-        let creator = canvas.texture_creator();
-        let (mut s, robin, v, at) = shooting_session(&gd, &bank, &mut sys, &creator);
+        let Some((game, mut sys)) = TestGame::new() else { return };
+        let (mut s, robin, v, at) = shooting_session(&game, &mut sys);
         let bindings = InputBindings::wasd();
         let mut dbg = Debug::default();
-        s.handle_event(&key(Scancode::G, Keycode::G), &sys, &mut dbg, Mod::empty(), 0, (1280, 720), &bindings);
+        s.input(&key(Scancode::G, Keycode::G), &sys, &mut dbg, &bindings);
         assert_eq!(s.armed, Some(Order::Shoot));
         for e in click(MouseButton::Left, at) {
-            s.handle_event(&e, &sys, &mut dbg, Mod::empty(), 0, (1280, 720), &bindings);
+            s.input(&e, &sys, &mut dbg, &bindings);
         }
         assert_eq!(s.armed, None);
         assert_shot(&mut s, robin, v);
@@ -4088,22 +4098,21 @@ mod tests {
 
     #[test]
     fn right_click_fires_an_armed_bow() {
-        let Some((gd, bank, mut sys, canvas)) = test_canvas() else { return };
-        let creator = canvas.texture_creator();
-        let (mut s, robin, v, at) = shooting_session(&gd, &bank, &mut sys, &creator);
+        let Some((game, mut sys)) = TestGame::new() else { return };
+        let (mut s, robin, v, at) = shooting_session(&game, &mut sys);
         let bindings = InputBindings::wasd();
         let mut dbg = Debug::default();
         let g = key(Scancode::G, Keycode::G);
-        s.handle_event(&g, &sys, &mut dbg, Mod::empty(), 0, (1280, 720), &bindings);
-        s.handle_event(&g, &sys, &mut dbg, Mod::empty(), 0, (1280, 720), &bindings);
+        s.input(&g, &sys, &mut dbg, &bindings);
+        s.input(&g, &sys, &mut dbg, &bindings);
         assert_eq!(s.armed, None);
-        s.handle_event(&g, &sys, &mut dbg, Mod::empty(), 0, (1280, 720), &bindings);
+        s.input(&g, &sys, &mut dbg, &bindings);
         assert_eq!(s.armed, Some(Order::Shoot));
         let tick = s.tick();
         let p = s.to_map(at.0, at.1);
         assert_eq!(game::context_cursor(&s.scene, &s.hud, &s.sel.heroes, s.armed, p, tick), rhviewer::ui::CursorKind::Target);
         for e in click(MouseButton::Right, at) {
-            s.handle_event(&e, &sys, &mut dbg, Mod::empty(), 0, (1280, 720), &bindings);
+            s.input(&e, &sys, &mut dbg, &bindings);
         }
         assert_eq!(s.armed, None);
         assert_shot(&mut s, robin, v);
@@ -4111,9 +4120,8 @@ mod tests {
 
     #[test]
     fn clicking_the_bow_slot_button_arms_the_bow() {
-        let Some((gd, bank, mut sys, canvas)) = test_canvas() else { return };
-        let creator = canvas.texture_creator();
-        let (mut s, robin, v, at) = shooting_session(&gd, &bank, &mut sys, &creator);
+        let Some((game, mut sys)) = TestGame::new() else { return };
+        let (mut s, robin, v, at) = shooting_session(&game, &mut sys);
         let bindings = InputBindings::wasd();
         let mut dbg = Debug::default();
         s.sync_hud(&sys);
@@ -4124,18 +4132,18 @@ mod tests {
         let button = (r.x as f32 + r.w as f32 / 2.0, r.y as f32 + r.h as f32 / 2.0);
         for _ in 0..2 {
             for e in click(MouseButton::Left, button) {
-                s.handle_event(&e, &sys, &mut dbg, Mod::empty(), 0, (1280, 720), &bindings);
+                s.input(&e, &sys, &mut dbg, &bindings);
             }
         }
         assert_eq!(s.armed, None);
         for e in click(MouseButton::Left, button) {
-            s.handle_event(&e, &sys, &mut dbg, Mod::empty(), 0, (1280, 720), &bindings);
+            s.input(&e, &sys, &mut dbg, &bindings);
         }
         assert_eq!(s.armed, Some(Order::Shoot));
         s.sync_hud(&sys);
         assert!(s.hud.action_slots.iter().any(|x| x.slot == k && x.armed));
         for e in click(MouseButton::Left, at) {
-            s.handle_event(&e, &sys, &mut dbg, Mod::empty(), 0, (1280, 720), &bindings);
+            s.input(&e, &sys, &mut dbg, &bindings);
         }
         assert_eq!(s.armed, None);
         assert_shot(&mut s, robin, v);
@@ -4146,9 +4154,8 @@ mod tests {
         use rhviewer::script::world::{handle, tag};
         use rhvm::{ArgKind, NativeArg, NativeHost};
 
-        let Some((gd, bank, mut sys, canvas)) = test_canvas() else { return };
-        let creator = canvas.texture_creator();
-        let mut s = Session::load(&test_args(), &gd, &bank, &creator, &mut sys, "S05_Yrk_EC", (1280, 720), &MenuSettings::default(), None).unwrap();
+        let Some((game, mut sys)) = TestGame::new() else { return };
+        let mut s = game.mission(&mut sys, "S05_Yrk_EC");
         play(&mut s, 0.5);
 
         let pc0 = s.script.as_ref().unwrap().host.world.pcs[0];
@@ -4167,7 +4174,7 @@ mod tests {
         s.sel.heroes = vec![sp0];
         let bindings = InputBindings::wasd();
         let mut dbg = Debug::default();
-        s.handle_event(&key(Scancode::G, Keycode::G), &sys, &mut dbg, Mod::empty(), 0, (1280, 720), &bindings);
+        s.input(&key(Scancode::G, Keycode::G), &sys, &mut dbg, &bindings);
         assert_eq!(s.armed, Some(Order::Shoot));
         s.advance(TICK_SECONDS, (1280, 720));
         let host = &mut s.script.as_mut().unwrap().host;
@@ -4177,10 +4184,9 @@ mod tests {
 
     #[test]
     fn focus_loss_and_modal_input_drop_unfinished_gestures() {
-        let Some((gd, bank, mut sys, canvas)) = test_canvas() else { return };
-        let creator = canvas.texture_creator();
+        let Some((game, mut sys)) = TestGame::new() else { return };
         let view = (1280, 720);
-        let mut s = Session::load(&test_args(), &gd, &bank, &creator, &mut sys, "H01_Lin_VL", view, &MenuSettings::default(), None).unwrap();
+        let mut s = game.mission(&mut sys, "H01_Lin_VL");
         let bindings = InputBindings::wasd();
         let mut dbg = Debug::default();
         s.dialog_press = Some(DialogueButton::End);
@@ -4206,9 +4212,8 @@ mod tests {
 
     #[test]
     fn drawn_cursor_follows_the_pointer_under_modal_popups() {
-        let Some((gd, bank, mut sys, canvas)) = test_canvas() else { return };
-        let creator = canvas.texture_creator();
-        let mut s = Session::load(&test_args(), &gd, &bank, &creator, &mut sys, "H01_Lin_VL", (1280, 720), &MenuSettings::default(), None).unwrap();
+        let Some((game, mut sys)) = TestGame::new() else { return };
+        let mut s = game.mission(&mut sys, "H01_Lin_VL");
         play(&mut s, 0.5);
         let bindings = InputBindings::wasd();
         let mut dbg = Debug::default();
@@ -4227,7 +4232,7 @@ mod tests {
             s.script.as_mut().unwrap().host.victory.prompt = true;
             assert!(s.popup_open());
             for (x, y) in [(100.0, 80.0), (900.0, 500.0)] {
-                s.handle_event(&motion(x, y), &sys, &mut dbg, Mod::empty(), 0, (1280, 720), &bindings);
+                s.input(&motion(x, y), &sys, &mut dbg, &bindings);
                 assert_eq!(s.hud.mouse_pos, (x / scale, y / scale), "victory prompt, scale {scale}");
                 s.sync_hud(&sys);
                 assert_eq!(s.hud.cursor, rhviewer::ui::CursorKind::Default);
@@ -4242,7 +4247,7 @@ mod tests {
                 portrait_frame: 0,
                 remaining_ticks: u64::MAX,
             });
-            s.handle_event(&motion(640.0, 360.0), &sys, &mut dbg, Mod::empty(), 0, (1280, 720), &bindings);
+            s.input(&motion(640.0, 360.0), &sys, &mut dbg, &bindings);
             assert_eq!(s.hud.mouse_pos, (640.0 / scale, 360.0 / scale), "dialogue, scale {scale}");
             s.dialog_popups.clear();
         }
@@ -4252,9 +4257,8 @@ mod tests {
     fn session_consumes_dialog_boxes_and_map_displayed() {
         use rhvm::{NativeArg, NativeHost};
 
-        let Some((gd, bank, mut sys, canvas)) = test_canvas() else { return };
-        let creator = canvas.texture_creator();
-        let mut s = Session::load(&test_args(), &gd, &bank, &creator, &mut sys, "H05_Lin_EC", (1280, 720), &MenuSettings::default(), None).unwrap();
+        let Some((game, mut sys)) = TestGame::new() else { return };
+        let mut s = game.mission(&mut sys, "H05_Lin_EC");
         play(&mut s, 0.5);
 
         // #17 ShowDialogBox(0) in H05 queues Godwin's liberation dialog (4 lines in RHLevelHE.red).
@@ -4270,7 +4274,7 @@ mod tests {
         let mut dbg = Debug::default();
         for _ in 0..4 {
             assert!(s.popup_open());
-            s.handle_event(&key(Scancode::Return, Keycode::Return), &sys, &mut dbg, Mod::empty(), 0, (1280, 720), &bindings);
+            s.input(&key(Scancode::Return, Keycode::Return), &sys, &mut dbg, &bindings);
         }
         assert!(!s.popup_open());
 
@@ -4319,13 +4323,12 @@ mod tests {
     /// loop.
     #[test]
     fn console_takes_hq_keys_and_blocks_the_mouse() {
-        let Some((gd, bank, mut sys, canvas)) = test_canvas() else { return };
-        let creator = canvas.texture_creator();
-        let mut flow = GameFlow::new(Some(Campaign::load(&gd, 1).unwrap()));
+        let Some((game, mut sys)) = TestGame::new() else { return };
+        let mut flow = GameFlow::new(Some(Campaign::load(&game.gd, 1).unwrap()));
         flow.in_campaign = true;
         flow.mission = Some(rhviewer::campaign::HQ_FILE.to_string());
         flow.state = State::Playing;
-        let mut s = Session::load(&test_args(), &gd, &bank, &creator, &mut sys, rhviewer::campaign::HQ_FILE, (1280, 720), &MenuSettings::default(), Some(&flow)).unwrap();
+        let mut s = game.load(&mut sys, rhviewer::campaign::HQ_FILE, &MenuSettings::default(), Some(&flow));
         let mut dbg = Debug::default();
         let band0 = flow.campaign.as_ref().unwrap().band.len();
         s.console.open();
@@ -4371,11 +4374,10 @@ mod tests {
     fn dialogue_menu_end_skip_and_voice_end_advance() {
         use rhvm::{NativeArg, NativeHost};
 
-        let Some((gd, bank, mut sys, canvas)) = test_canvas() else { return };
-        let creator = canvas.texture_creator();
-        let mut s = Session::load(&test_args(), &gd, &bank, &creator, &mut sys, "H05_Lin_EC", (1280, 720), &MenuSettings::default(), None).unwrap();
+        let Some((game, mut sys)) = TestGame::new() else { return };
+        let mut s = game.mission(&mut sys, "H05_Lin_EC");
         play(&mut s, 0.5);
-        let mut audio = Audio::new_offline(&gd).unwrap();
+        let mut audio = Audio::new_offline(&game.gd).unwrap();
         let bindings = InputBindings::wasd();
         let mut dbg = Debug::default();
 
@@ -4388,7 +4390,7 @@ mod tests {
         assert!(s.dialogue_menu_open());
 
         s.flush_audio(&mut audio, &sys);
-        s.handle_event(&key(Scancode::Escape, Keycode::Escape), &sys, &mut dbg, Mod::empty(), 0, (1280, 720), &bindings);
+        s.input(&key(Scancode::Escape, Keycode::Escape), &sys, &mut dbg, &bindings);
         assert_eq!(s.dialog_popups.len(), 4);
         assert_eq!(s.dialog_wavs.len(), 4);
         assert_eq!(s.dialog_groups.len(), 4);
@@ -4397,11 +4399,11 @@ mod tests {
         s.dialog_box = Some(b);
         let [(_, skip), _] = dialogue_menu::button_rects(b);
         for ev in click(MouseButton::Left, (b.x as f32 + 3.0, b.y as f32 + 3.0)) {
-            s.handle_event(&ev, &sys, &mut dbg, Mod::empty(), 0, (1280, 720), &bindings);
+            s.input(&ev, &sys, &mut dbg, &bindings);
         }
         assert_eq!(s.dialog_popups.len(), 4);
         for ev in click(MouseButton::Left, ((skip.x + 5) as f32, (skip.y + 5) as f32)) {
-            s.handle_event(&ev, &sys, &mut dbg, Mod::empty(), 0, (1280, 720), &bindings);
+            s.input(&ev, &sys, &mut dbg, &bindings);
         }
         assert_eq!(s.dialog_popups.len(), 3);
 
@@ -4434,11 +4436,10 @@ mod tests {
     fn show_dialog_box_plays_spoken_wavs_through_dialogue_channel() {
         use rhvm::{NativeArg, NativeHost};
 
-        let Some((gd, bank, mut sys, canvas)) = test_canvas() else { return };
-        let creator = canvas.texture_creator();
-        let mut s = Session::load(&test_args(), &gd, &bank, &creator, &mut sys, "H05_Lin_EC", (1280, 720), &MenuSettings::default(), None).unwrap();
+        let Some((game, mut sys)) = TestGame::new() else { return };
+        let mut s = game.mission(&mut sys, "H05_Lin_EC");
         play(&mut s, 0.5);
-        let mut audio = Audio::new_offline(&gd).unwrap();
+        let mut audio = Audio::new_offline(&game.gd).unwrap();
 
         s.script.as_mut().unwrap().host.call(17, &[NativeArg::Int(0)]).unwrap();
         s.sync_hud(&sys);
@@ -4451,7 +4452,7 @@ mod tests {
 
         let bindings = InputBindings::wasd();
         let mut dbg = Debug::default();
-        s.handle_event(&key(Scancode::Return, Keycode::Return), &sys, &mut dbg, Mod::empty(), 0, (1280, 720), &bindings);
+        s.input(&key(Scancode::Return, Keycode::Return), &sys, &mut dbg, &bindings);
         s.flush_audio(&mut audio, &sys);
         assert!(!audio.is_voice_playing(first_voice));
         let second_voice = s.dialog_voice.expect("line 1 spoken wav started");
@@ -4461,10 +4462,9 @@ mod tests {
 
     #[test]
     fn session_load_saved_restores_custom_campaign_team() {
-        let Some((gd, bank, mut sys, canvas)) = test_canvas() else { return };
-        let creator = canvas.texture_creator();
+        let Some((game, mut sys)) = TestGame::new() else { return };
 
-        let mut c = Campaign::load(&gd, 1).unwrap();
+        let mut c = Campaign::load(&game.gd, 1).unwrap();
         let mission = "Emb01_FoA_EC";
         let mid = c.by_file(mission).unwrap().id.clone();
         c.band = vec![
@@ -4479,7 +4479,7 @@ mod tests {
         flow.mission = Some(mission.to_string());
 
         let settings = MenuSettings::default();
-        let mut s = Session::load(&test_args(), &gd, &bank, &creator, &mut sys, mission, (1280, 720), &settings, Some(&flow)).unwrap();
+        let mut s = game.load(&mut sys, mission, &settings, Some(&flow));
         assert_eq!(s.team, vec!["RobinHood", "Friar Tuck", "Stuteley"]);
         play(&mut s, 0.5);
         let hero = s.scene.heroes()[0];
@@ -4514,7 +4514,10 @@ mod tests {
         };
         let bytes = rhviewer::save::encode_mission_save_with_team(&hdr, &st, &s.scene, s.script.as_ref(), &s.team).unwrap();
         let decoded = rhviewer::save::decode_mission_save(&bytes).unwrap();
-        let (loaded, loaded_st) = Session::load_saved(&test_args(), &gd, &bank, &creator, &mut sys, &decoded, (1280, 720), &settings, flow.campaign.as_ref()).unwrap();
+        let (loaded, loaded_st) = Session::load_saved_with_progress(
+            &test_args(), &game.gd, &game.bank, &game.creator, &mut sys, &decoded,
+            (1280, 720), &settings, flow.campaign.as_ref(), |_, _, _| {},
+        ).unwrap();
         assert_eq!(loaded.team, s.team);
         assert_eq!(loaded.scene.sprites.len(), s.scene.sprites.len());
         assert_eq!(loaded_st, st);
@@ -4525,8 +4528,7 @@ mod tests {
 
     #[test]
     fn options_graphics_toggles_apply_at_load_and_live() {
-        let Some((gd, bank, mut sys, canvas)) = test_canvas() else { return };
-        let creator = canvas.texture_creator();
+        let Some((game, mut sys)) = TestGame::new() else { return };
 
         let mut settings = MenuSettings::default();
         settings.transparent_shadows = false;
@@ -4534,7 +4536,7 @@ mod tests {
         settings.display_outlines = true;
         settings.auto_continue_melee = false;
 
-        let mut s = Session::load(&test_args(), &gd, &bank, &creator, &mut sys, "H01_Lin_VL", (1280, 720), &settings, None).unwrap();
+        let mut s = game.load(&mut sys, "H01_Lin_VL", &settings, None);
         assert!(!s.renderer.transparent_shadows);
         assert!(!s.alpha_fov);
         assert!(s.renderer.outlines);
@@ -4553,28 +4555,27 @@ mod tests {
 
     #[test]
     fn space_pauses_and_tab_toggles_walk_overlay() {
-        let Some((gd, bank, mut sys, canvas)) = test_canvas() else { return };
-        let creator = canvas.texture_creator();
+        let Some((game, mut sys)) = TestGame::new() else { return };
         let bindings = InputBindings::from_config(rhviewer::input::KeyConfig::fallback(rhviewer::ui::KeySet::Default1));
         let mut dbg = Debug { keys: true, ..Debug::default() };
 
-        let mut s = Session::load(&test_args(), &gd, &bank, &creator, &mut sys, "H01_Lin_VL", (1280, 720), &MenuSettings::default(), None).unwrap();
+        let mut s = game.mission(&mut sys, "H01_Lin_VL");
         assert!(!s.paused);
         assert!(!s.hud.paused);
         assert!(!s.hud.show_walk_overlay);
 
-        let key_ev = |keycode: Keycode, scancode: Scancode, keymod: Mod| Event::KeyDown {
+        let shift_space = Event::KeyDown {
             timestamp: 0,
             window_id: 0,
-            keycode: Some(keycode),
-            scancode: Some(scancode),
-            keymod,
+            keycode: Some(Keycode::Space),
+            scancode: Some(Scancode::Space),
+            keymod: Mod::LSHIFTMOD,
             repeat: false,
             which: 0,
             raw: 0,
         };
 
-        s.handle_event(&key_ev(Keycode::Space, Scancode::Space, Mod::empty()), &sys, &mut dbg, Mod::empty(), 0, (1280, 720), &bindings);
+        s.input(&key(Scancode::Space, Keycode::Space), &sys, &mut dbg, &bindings);
         assert!(s.paused);
         assert!(s.hud.paused);
         assert!(!dbg.frozen);
@@ -4582,17 +4583,17 @@ mod tests {
         s.advance(1.0, (1280, 720));
         assert_eq!(s.sim_tick, tick0);
 
-        s.handle_event(&key_ev(Keycode::Space, Scancode::Space, Mod::LSHIFTMOD), &sys, &mut dbg, Mod::LSHIFTMOD, 0, (1280, 720), &bindings);
+        s.handle_event(&shift_space, &sys, &mut dbg, Mod::LSHIFTMOD, 0, (1280, 720), &bindings);
         assert!(s.paused);
         assert!(s.hud.paused);
 
-        s.handle_event(&key_ev(Keycode::Space, Scancode::Space, Mod::empty()), &sys, &mut dbg, Mod::empty(), 0, (1280, 720), &bindings);
+        s.input(&key(Scancode::Space, Keycode::Space), &sys, &mut dbg, &bindings);
         assert!(!s.paused);
         assert!(!s.hud.paused);
 
-        s.handle_event(&key_ev(Keycode::Tab, Scancode::Tab, Mod::empty()), &sys, &mut dbg, Mod::empty(), 0, (1280, 720), &bindings);
+        s.input(&key(Scancode::Tab, Keycode::Tab), &sys, &mut dbg, &bindings);
         assert!(s.hud.show_walk_overlay);
-        s.handle_event(&key_ev(Keycode::Tab, Scancode::Tab, Mod::empty()), &sys, &mut dbg, Mod::empty(), 0, (1280, 720), &bindings);
+        s.input(&key(Scancode::Tab, Keycode::Tab), &sys, &mut dbg, &bindings);
         assert!(!s.hud.show_walk_overlay);
 
         let mut slots = InputBindings::preset_diks(rhviewer::ui::KeySet::Default1);
@@ -4601,39 +4602,38 @@ mod tests {
         let custom = InputBindings::from_dik_slots(&slots);
         s.hud.show_walk_overlay = false;
         s.sel.heroes.clear();
-        s.handle_event(&key_ev(Keycode::Tab, Scancode::Tab, Mod::empty()), &sys, &mut dbg, Mod::empty(), 0, (1280, 720), &custom);
+        s.input(&key(Scancode::Tab, Keycode::Tab), &sys, &mut dbg, &custom);
         assert!(!s.hud.show_walk_overlay, "rebound Tab must not toggle the overlay");
         assert!(!s.sel.heroes.is_empty(), "rebound Tab selects all");
-        s.handle_event(&key_ev(Keycode::Space, Scancode::Space, Mod::empty()), &sys, &mut dbg, Mod::empty(), 0, (1280, 720), &custom);
+        s.input(&key(Scancode::Space, Keycode::Space), &sys, &mut dbg, &custom);
         assert!(!s.paused, "rebound Space must not pause");
         assert!(s.sel.heroes.is_empty(), "rebound Space unselects all");
 
         s.sel.heroes = s.scene.heroes();
         s.hud.show_walk_overlay = true;
         s.hud.show_enemy_fov = true;
-        let esc = key_ev(Keycode::Escape, Scancode::Escape, Mod::empty());
-        assert!(s.handle_event(&esc, &sys, &mut dbg, Mod::empty(), 0, (1280, 720), &bindings).is_none());
+        let esc = key(Scancode::Escape, Keycode::Escape);
+        assert!(s.input(&esc, &sys, &mut dbg, &bindings).is_none());
         assert!(!s.hud.show_walk_overlay && !s.hud.show_enemy_fov);
         assert!(!s.sel.heroes.is_empty(), "the first Esc only closes the overlays");
-        s.handle_event(&esc, &sys, &mut dbg, Mod::empty(), 0, (1280, 720), &bindings);
+        s.input(&esc, &sys, &mut dbg, &bindings);
         assert!(s.sel.heroes.is_empty());
     }
 
     #[test]
     fn campaign_purse_disables_under_50_and_standalone_stays_unrestricted() {
-        let Some((gd, bank, mut sys, canvas)) = test_canvas() else { return };
-        let creator = canvas.texture_creator();
+        let Some((game, mut sys)) = TestGame::new() else { return };
         let bindings = InputBindings::wasd();
         let mut dbg = Debug::default();
 
         // Campaign mission with £40 (< £50): purse is disabled, cannot be armed or thrown.
-        let mut c = Campaign::load(&gd, 1).unwrap();
+        let mut c = Campaign::load(&game.gd, 1).unwrap();
         c.money = 40;
         let mut flow = GameFlow::new(Some(c));
         flow.in_campaign = true;
         flow.mission = Some("H01_Lin_VL".to_string());
 
-        let mut s = Session::load(&test_args(), &gd, &bank, &creator, &mut sys, "H01_Lin_VL", (1280, 720), &MenuSettings::default(), Some(&flow)).unwrap();
+        let mut s = game.load(&mut sys, "H01_Lin_VL", &MenuSettings::default(), Some(&flow));
         play(&mut s, 0.5);
         let robin = *s.scene.actions.heroes.keys().find(|&&h| s.scene.sprites[h].label.starts_with("RobinHood")).unwrap();
         let purse_slot = (0..3).find(|&k| s.scene.slot_order(robin, k) == Some(Order::ThrowPurse)).unwrap();
@@ -4644,7 +4644,7 @@ mod tests {
         assert!(!s.hud.purse_available);
         assert!(!s.hud.action_slots.iter().find(|x| x.slot == purse_slot).unwrap().usable);
 
-        s.handle_event(&key(Scancode::J, Keycode::J), &sys, &mut dbg, Mod::empty(), 0, (1280, 720), &bindings);
+        s.input(&key(Scancode::J, Keycode::J), &sys, &mut dbg, &bindings);
         assert_eq!(s.armed, None);
 
         let f = s.scene.feet_of(robin);
@@ -4657,27 +4657,26 @@ mod tests {
         assert!(s.hud.purse_available);
         assert!(s.hud.action_slots.iter().find(|x| x.slot == purse_slot).unwrap().usable);
 
-        s.handle_event(&key(Scancode::J, Keycode::J), &sys, &mut dbg, Mod::empty(), 0, (1280, 720), &bindings);
+        s.input(&key(Scancode::J, Keycode::J), &sys, &mut dbg, &bindings);
         assert_eq!(s.armed, Some(Order::ThrowPurse));
 
-        let mut standalone = Session::load(&test_args(), &gd, &bank, &creator, &mut sys, "H01_Lin_VL", (1280, 720), &MenuSettings::default(), None).unwrap();
+        let mut standalone = game.mission(&mut sys, "H01_Lin_VL");
         play(&mut standalone, 0.5);
         let r2 = *standalone.scene.actions.heroes.keys().find(|&&h| standalone.scene.sprites[h].label.starts_with("RobinHood")).unwrap();
         standalone.sel.heroes = vec![r2];
         standalone.sync_hud(&sys);
         assert!(standalone.can_afford_purse());
-        standalone.handle_event(&key(Scancode::J, Keycode::J), &sys, &mut dbg, Mod::empty(), 0, (1280, 720), &bindings);
+        standalone.input(&key(Scancode::J, Keycode::J), &sys, &mut dbg, &bindings);
         assert_eq!(standalone.armed, Some(Order::ThrowPurse));
     }
 
     #[test]
     fn session_dynamic_music_resolves_campaign_tracks_and_respects_saved_track() {
-        let Some((gd, bank, mut sys, canvas)) = test_canvas() else { return };
-        let creator = canvas.texture_creator();
-        let c = Campaign::load(&gd, 1).unwrap();
+        let Some((game, mut sys)) = TestGame::new() else { return };
+        let c = Campaign::load(&game.gd, 1).unwrap();
         let flow = GameFlow::new(Some(c));
 
-        let mut s = Session::load(&test_args(), &gd, &bank, &creator, &mut sys, "H01_Lin_VL", (1280, 720), &MenuSettings::default(), Some(&flow)).unwrap();
+        let mut s = game.load(&mut sys, "H01_Lin_VL", &MenuSettings::default(), Some(&flow));
         assert_eq!(s.music.initial_track(), Some("Lincoln_D"));
 
         let hdr = SaveHeader {
@@ -4708,11 +4707,14 @@ mod tests {
         };
         let bytes = rhviewer::save::encode_mission_save_with_team(&hdr, &st, &s.scene, s.script.as_ref(), &s.team).unwrap();
         let decoded = rhviewer::save::decode_mission_save(&bytes).unwrap();
-        let (mut loaded, loaded_st) = Session::load_saved(&test_args(), &gd, &bank, &creator, &mut sys, &decoded, (1280, 720), &MenuSettings::default(), flow.campaign.as_ref()).unwrap();
+        let (mut loaded, loaded_st) = Session::load_saved_with_progress(
+            &test_args(), &game.gd, &game.bank, &game.creator, &mut sys, &decoded,
+            (1280, 720), &MenuSettings::default(), flow.campaign.as_ref(), |_, _, _| {},
+        ).unwrap();
         assert_eq!(loaded.music.current_mood(), rhviewer::audio::MusicMood::Fight);
         assert_eq!(loaded.music.active_track(), Some("Cast_Fight"));
 
-        let mut audio = Audio::new_offline(&gd).unwrap();
+        let mut audio = Audio::new_offline(&game.gd).unwrap();
         resume_level_audio(&mut audio, &loaded.scene, loaded.music.initial_track(), loaded_st.music_track.as_deref(), loaded_st.music_pos_secs);
         assert_eq!(audio.current_music().map(|(n, _)| n), Some("Cast_Fight"));
 
@@ -4734,9 +4736,8 @@ mod tests {
     #[test]
     fn plan_mode_captures_item_crouch_and_drop_orders() {
         // Review R26 P2-3: ground / self items, crouch and drop are stored, not carried out.
-        let Some((gd, bank, mut sys, canvas)) = test_canvas() else { return };
-        let creator = canvas.texture_creator();
-        let mut s = Session::load(&test_args(), &gd, &bank, &creator, &mut sys, "H01_Lin_VL", (1280, 720), &MenuSettings::default(), None).unwrap();
+        let Some((game, mut sys)) = TestGame::new() else { return };
+        let mut s = game.mission(&mut sys, "H01_Lin_VL");
         play(&mut s, 0.5);
         let robin = s.sel.heroes[0];
         s.sel.heroes = vec![robin];
@@ -4767,9 +4768,8 @@ mod tests {
 
     #[test]
     fn a_direct_order_stops_the_running_quick_action() {
-        let Some((gd, bank, mut sys, canvas)) = test_canvas() else { return };
-        let creator = canvas.texture_creator();
-        let mut s = Session::load(&test_args(), &gd, &bank, &creator, &mut sys, "H01_Lin_VL", (1280, 720), &MenuSettings::default(), None).unwrap();
+        let Some((game, mut sys)) = TestGame::new() else { return };
+        let mut s = game.mission(&mut sys, "H01_Lin_VL");
         play(&mut s, 0.5);
         let robin = s.sel.heroes[0];
         s.sel.heroes = vec![robin];
@@ -4786,7 +4786,7 @@ mod tests {
         let bindings = InputBindings::wasd();
         let mut dbg = Debug::default();
         for ev in click(MouseButton::Right, (back.x, back.y)) {
-            s.handle_event(&ev, &sys, &mut dbg, Mod::empty(), 0, (1280, 720), &bindings);
+            s.input(&ev, &sys, &mut dbg, &bindings);
         }
         assert!(!s.quick_actions.is_playing(), "the sequence is dropped");
         s.quick_actions.plan_slot(1);
@@ -4800,9 +4800,8 @@ mod tests {
     #[test]
     fn launch_keeps_a_slot_whose_order_can_no_longer_be_done() {
         // Review R26 P3-1: `FUN_004904c0` checks every order with the PC's accept vfunc first.
-        let Some((gd, bank, mut sys, canvas)) = test_canvas() else { return };
-        let creator = canvas.texture_creator();
-        let mut s = Session::load(&test_args(), &gd, &bank, &creator, &mut sys, "H01_Lin_VL", (1280, 720), &MenuSettings::default(), None).unwrap();
+        let Some((game, mut sys)) = TestGame::new() else { return };
+        let mut s = game.mission(&mut sys, "H01_Lin_VL");
         play(&mut s, 0.5);
         let robin = s.sel.heroes[0];
         let Some(&guard) = s.scene.actions.npcs.iter().find(|(_, n)| !n.is_civilian && !n.down()).map(|(k, _)| k) else { return };
@@ -4817,9 +4816,8 @@ mod tests {
 
     #[test]
     fn plan_button_and_horn_run_first_quick_actions() {
-        let Some((gd, bank, mut sys, canvas)) = test_canvas() else { return };
-        let creator = canvas.texture_creator();
-        let mut s = Session::load(&test_args(), &gd, &bank, &creator, &mut sys, "H01_Lin_VL", (1280, 720), &MenuSettings::default(), None).unwrap();
+        let Some((game, mut sys)) = TestGame::new() else { return };
+        let mut s = game.mission(&mut sys, "H01_Lin_VL");
         play(&mut s, 0.5);
         let robin = s.sel.heroes[0];
         let rf = s.scene.feet_of(robin);
@@ -4832,7 +4830,7 @@ mod tests {
         s.apply_hud(&UiAction::PlanQuickAction(None), (1280, 720), false);
         assert_eq!(s.quick_actions.planning(), Some(0));
         for ev in click(MouseButton::Right, (scr.x, scr.y)) {
-            s.handle_event(&ev, &sys, &mut dbg, Mod::empty(), 0, (1280, 720), &bindings);
+            s.input(&ev, &sys, &mut dbg, &bindings);
         }
         s.sync_hud(&sys);
         assert!(s.quick_actions.has(robin, 0));
@@ -4868,9 +4866,8 @@ mod tests {
     fn right_drag_on_hostile_triggers_sword_gesture() {
         use rhviewer::actions::sword::{CombatGesture, anim_of_strike, classify_gesture};
 
-        let Some((gd, bank, mut sys, canvas)) = test_canvas() else { return };
-        let creator = canvas.texture_creator();
-        let mut s = Session::load(&test_args(), &gd, &bank, &creator, &mut sys, "H01_Lin_VL", (1280, 720), &MenuSettings::default(), None).unwrap();
+        let Some((game, mut sys)) = TestGame::new() else { return };
+        let mut s = game.mission(&mut sys, "H01_Lin_VL");
         play(&mut s, 0.5);
         s.scene.ai.enabled = false;
         let robin = *s
@@ -5005,11 +5002,10 @@ mod tests {
     /// already-spawned soldiers' health or skills mid-mission.
     #[test]
     fn apply_graphics_settings_does_not_rescale_live_soldiers() {
-        let Some((gd, bank, mut sys, canvas)) = test_canvas() else { return };
-        let creator = canvas.texture_creator();
+        let Some((game, mut sys)) = TestGame::new() else { return };
         let mut settings = MenuSettings::default();
         settings.difficulty = rhviewer::ui::Difficulty::Hard;
-        let mut s = Session::load(&test_args(), &gd, &bank, &creator, &mut sys, "Emb01_FoA_EC", (1280, 720), &settings, None).unwrap();
+        let mut s = game.load(&mut sys, "Emb01_FoA_EC", &settings, None);
         assert_eq!(s.scene.difficulty(), 2);
 
         let guard = s
@@ -5044,13 +5040,12 @@ mod tests {
     /// `Some(true)` and `order_give_money` succeeds.
     #[test]
     fn session_beggar_uses_campaign_money() {
-        let Some((gd, bank, mut sys, canvas)) = test_canvas() else { return };
-        let creator = canvas.texture_creator();
-        let mut camp = Campaign::load(&gd, 1).unwrap();
+        let Some((game, mut sys)) = TestGame::new() else { return };
+        let mut camp = Campaign::load(&game.gd, 1).unwrap();
         camp.money = 100;
         let mut flow = GameFlow::new(Some(camp));
         flow.in_campaign = true;
-        let mut s = Session::load(&test_args(), &gd, &bank, &creator, &mut sys, "H12_Not_MP", (1280, 720), &MenuSettings::default(), Some(&flow)).unwrap();
+        let mut s = game.load(&mut sys, "H12_Not_MP", &MenuSettings::default(), Some(&flow));
         assert_eq!(s.scene.actions.purse, 0);
         let beggar = s.scene.world.beggars.beggars.first().expect("H12 beggar").sprite;
         let hero = s
@@ -5072,13 +5067,12 @@ mod tests {
     fn player_order_ends_a_heros_script_work_routine() {
         use rhviewer::script::world::{handle, tag};
         use rhvm::{RecordedAction as A, Sequence, SequenceStep};
-        let Some((gd, bank, mut sys, canvas)) = test_canvas() else { return };
-        let creator = canvas.texture_creator();
-        let mut flow = GameFlow::new(Some(Campaign::load(&gd, 1).unwrap()));
+        let Some((game, mut sys)) = TestGame::new() else { return };
+        let mut flow = GameFlow::new(Some(Campaign::load(&game.gd, 1).unwrap()));
         flow.in_campaign = true;
         flow.mission = Some(rhviewer::campaign::HQ_FILE.to_string());
         flow.state = State::Playing;
-        let mut s = Session::load(&test_args(), &gd, &bank, &creator, &mut sys, rhviewer::campaign::HQ_FILE, (1280, 720), &MenuSettings::default(), Some(&flow)).unwrap();
+        let mut s = game.load(&mut sys, rhviewer::campaign::HQ_FILE, &MenuSettings::default(), Some(&flow));
         play(&mut s, 1.0);
         let bindings = InputBindings::wasd();
         let mut dbg = Debug::default();
@@ -5110,7 +5104,7 @@ mod tests {
         let at = s.cam.to_screen(target.0, target.1);
         s.sel.heroes = vec![robin];
         for ev in click(MouseButton::Right, (at.x, at.y)) {
-            s.handle_event(&ev, &sys, &mut dbg, Mod::empty(), 0, (1280, 720), &bindings);
+            s.input(&ev, &sys, &mut dbg, &bindings);
         }
         for _ in 0..(20 * 25) {
             play(&mut s, 0.04);
