@@ -21,7 +21,7 @@ Outcome(Victory|Defeat) <─ CheckVictoryCondition 1/2, or every hero dead/tied 
   └─ Main menu (Esc) → Menu
 ```
 
-Round 8 — campaign turn (`Campaign::advance` = Game.exe `FUN_004539f0`, details `notes/campaign.md`):
+Campaign turn (`Campaign::advance` = Game.exe `FUN_004539f0`, details `notes/campaign.md`):
 
 ```
 advance ─┬─ a mission was chosen on the map ─────────────────────────────> Briefing (team = chosen)
@@ -34,7 +34,7 @@ advance ─┬─ a mission was chosen on the map ──────────
                                          └──── CampaignMap <─ "Select another mission" ┘
 ```
 
-Round 43: arrival (and "Continue" in the camp) is the camp itself, as in Game.exe (the map is
+arrival (and "Continue" in the camp) is the camp itself, as in Game.exe (the map is
 built only from the HUD button `hud+0x22b0` or after a settled defence, `game+0x54`) **[bin]**; the
 production report is no longer forced (map button + toast) **[eng]**, see `notes/campaign.md`
 "Arriving in Sherwood". In the camp `M` / the HUD button opens the map (or the team screen once a
@@ -42,8 +42,7 @@ mission is chosen); `sherwood.scb` objectives completed by the deployment zone (
 also send the team. The camp has no outcome screen.
 
 - `GameFlow` is SDL-free and returns a `Command` (`Load`, `Unload`, `OpenMenu`, `ApplySettings`,
-  `Quit`) for the window loop. Tests: `game::tests` (menu → briefing → play → pause → resume /
-  restart / quit, victory advances the campaign, defeat retries, mission select outside the campaign).
+  `Quit`) for the window loop.
 - Victory/defeat: `ScriptRuntime::outcome()` (the `.scb` `StartUp.CheckVictoryCondition` result,
   1 = victory, 2 = defeat, `notes/script-runtime.md`), else **[inf]** defeat when every active hero
   bound to a script entity is dead, tied (captured), or has zero live action health. HUD portraits use
@@ -145,13 +144,7 @@ later script result 2 (`runtime.rs`, was ignored) or the party down, and otherwi
 question once no hero is held (`game::hero_held`). The popup (`ui::leave_prompt`) uses the dialogue
 menu look (green check = leave, red seal = keep playing; Return/Y, Esc/N); the HUD shows the leave
 button (`BTTN 0x119`, engine position left of the objectives toggle) while enabled. The HQ and the
-epilogue still end at once. Smoke / audit runs count the flag as won (= answering yes). Victory-flow tests:
-`game::tests::victory_asks_to_leave_and_yes_ends_as_won`,
-`victory_no_keeps_playing_and_a_later_party_down_still_wins`,
-`ambush_and_tactical_victories_enable_the_leave_button_without_asking`,
-`defeat_ends_at_once_and_the_victory_gate_is_saved`. Tests: `game::tests::strategic_attacks_are_won_with_coats_of_arms`,
-`strategic_attacks_are_lost_when_the_party_is_down`, `coats_of_arms_victory_needs_the_goal`.
-`Finalize(0/1)` (audit B7) still needs a runtime entry point (WP-C) **[unk: engine]**.
+epilogue still end at once. Smoke / audit runs count the flag as won (= answering yes). See [runtime](script-runtime.md) for Finalize(0/1).
 
 ## Campaign (`profile.cpf` section 5, `RHCampaign.cpp`)
 
@@ -184,8 +177,8 @@ Offer for one campaign turn (`FUN_00451a90` + `FUN_00451b70`), confirmed in Game
    missions"). A second pass runs steps 2, 3, 5, 6 on the ambush list.
 
 Engine choices **[inf / stand-in]**:
-- Round 8: ages advance on the map pick (`FUN_004560d0`, see `notes/campaign.md`), not on victory.
-- Round 15: the strategic/defence coat-of-arms rules (`FUN_00514730`, `FUN_00525040`, `FUN_005145b0`,
+- ages advance on the map pick (`FUN_004560d0`, see `notes/campaign.md`), not on victory.
+- the strategic/defence coat-of-arms rules (`FUN_00514730`, `FUN_00525040`, `FUN_005145b0`,
   `FUN_00456190`, `FUN_004561d0`, `FUN_00456230`) and victory recruits (`FUN_004e3260`) are wired
   into the campaign map (`ui/campaign_map.rs`) and `GameFlow`. Defences (`DA`..`DD`) are settled on
   the map (buying coats, converting merry men, or playing ambushes from `+0x164`). Tactical missions
@@ -204,7 +197,7 @@ Scripts (`LockAI`, `Freeze`, scripted moves, removed/dead/tied entities — `Scr
 tick) and combat (hit reactions, knocked out, carried — `actions`) both hold NPCs off the AI.
 `Ai::set_lock(sprite, LockOwner::{Script, Combat}, on)` keeps one bit per owner; the AI runs only
 when no owner holds the NPC, so a hit recovering no longer frees a script's `LockAI`.
-`Ai::set_locked` = the script owner. Test: `game::tests::combat_lock_does_not_release_script_lock`.
+`Ai::set_locked` = the script owner.
 
 ## Campaign route and endings
 
@@ -215,7 +208,6 @@ the campaign map) → AC Str03 → HI H12 → `Outro.vid` → EY SherwoodOutro (
 `FUN_00455f00` places tactical missions in the ambush list, allowing EI directly after SE.
 
 - WinMain (`0x40b436`..`0x40b726`, confirmed): a won mission with +0x60 = 9
-
   at level 9 plays `Data\Cinematics\Outro.vid` (when cinematics are on, `DAT_006c0685`) and sets
   level 10; level 10 loads `Sherwood` + `SherwoodOutro` with the heroes (`FUN_00455810`, only when
   the 7 HQ production zones at campaign +0x84 exist — assumed once the HQ was visited **[inf]**) and
