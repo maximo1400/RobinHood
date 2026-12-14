@@ -14,6 +14,7 @@ pub mod ambush;
 pub mod archery;
 pub mod dispatch;
 pub mod filter;
+pub mod flee;
 pub mod house;
 pub mod names;
 pub mod overlay;
@@ -118,6 +119,9 @@ pub mod sub {
     pub const MENACING_PC_IN_COMA: u8 = 0xd9;
     /// An archer out of arrows on his way to a reserve (`ai::archery`) [bin].
     pub const RUN_FOR_ARROWS: u8 = 0xdf;
+    /// Flight into a house, hiding (there or after the panic runs) and the runs ([`super::flee`]) [bin].
+    pub const RUN_TO_DOOR: u8 = 0xdd;
+    pub const HIDING: u8 = 0xde;
     pub const FLEEING_PANIC: u8 = 0xe0;
     pub const RUN_TO_ALERT_SOLDIERS: u8 = 0xe5;
     pub const MONEY_REACTIONTIME: u8 = 0x29;
@@ -612,6 +616,8 @@ pub enum QueuedEvent {
     Item(usize),
     /// `EVENT-SEES-SHADOW` (0x35): hero `hero` glimpsed at `pos`.
     Shadow { hero: usize, pos: Vec2 },
+    /// `EVENT-STOP` (0x46): a hero is about to punch or strangle him.
+    Stop,
 }
 
 /// Entry of an NPC's event queue.
@@ -642,6 +648,7 @@ impl QueuedEvent {
             QueuedEvent::Shot { .. } => e::GET_ARROW,
             QueuedEvent::Item(_) => e::SEESOBJECT,
             QueuedEvent::Shadow { .. } => e::SEES_SHADOW,
+            QueuedEvent::Stop => e::STOP,
         }
     }
 
@@ -695,6 +702,7 @@ impl QueuedEvent {
                 w.usize(hero);
                 w.f32_pair(pos);
             }
+            QueuedEvent::Stop => w.u8(9),
         }
     }
 
@@ -709,6 +717,7 @@ impl QueuedEvent {
             6 => QueuedEvent::Shot { pos: r.f32_pair()?, layer: r.u16()? },
             7 => QueuedEvent::Item(r.usize()?),
             8 => QueuedEvent::Shadow { hero: r.usize()?, pos: r.f32_pair()? },
+            9 => QueuedEvent::Stop,
             t => anyhow::bail!("bad queued script event {t}"),
         })
     }
@@ -724,6 +733,9 @@ pub enum ScriptWatch {
     Queue,
     /// Busy with a sequence but not locked: he reacts at once, the sequence loses him.
     React,
+    /// Walking in a sequence, not locked: like `Queue`, he reacts on arrival (he may still be off the
+    /// map) **[eng]**. `EVENT-STOP` comes from a hero next to him, so it stops him at once [bin].
+    Walk,
 }
 
 impl Default for Ai {
@@ -1423,6 +1435,7 @@ impl Ai {
             }
             self.behave(scene, i, tick);
         }
+        self.step_back_from_parapet(scene);
     }
 
     // ------------------------------------------------------------------ perception
@@ -1450,6 +1463,7 @@ impl Ai {
             let me = self.pos(scene, i);
             let mut input = 0.0;
             let mut best: Option<(f32, usize)> = None;
+            let mut fighter: Option<usize> = None;
             let observer = self.npcs[i].sprite;
             // `FUN_00488f60` case 0: a man the player has not made out yet (`+8`, the grey silhouette)
             // does not see heroes either, unless he is indoors (`FUN_00485e60`) [bin].
@@ -1463,6 +1477,9 @@ impl Ai {
                     continue;
                 }
                 perception::note_disguise_change(scene, observer, h);
+                if fighter.is_none() && self.has_opponents(scene, h) {
+                    fighter = Some(h);
+                }
                 let hs = &scene.sprites[h];
                 let mv = hs.motion.as_deref();
                 let crouched = scene.crouched(h);
@@ -1471,7 +1488,7 @@ impl Ai {
                 // `FUN_00489680`: posture 10 (crouched) returns score × 0.5 before the movement
                 // switch; otherwise movement/sub-posture `+0x144`: {2,8,0xe} ×3, {3,9} ×20,
                 // {4,5,6} (bow stance) ×2, {7,10,11} (sword stance) ×1.5, else ×1 [C].
-                let in_melee = scene.hero_melee_target(h).is_some();
+                let in_melee = self.has_opponents(scene, h);
                 let mult = perception::movement_vis_mult(crouched, moving, running, hs.anim, in_melee);
                 let hp_map = mv.map_or((hs.pos.0 as f32, hs.pos.1 as f32), |m| m.pos);
                 let h_layer = mv.map(|m| m.layer);
@@ -1506,6 +1523,28 @@ impl Ai {
                     best = Some((score, h));
                 }
             }
+            if self.npcs[i].main == FLEEING {
+                // Heroes do not frighten civilians unless they fight (`0x40d244`) [bin].
+                let enemy = if role == Role::Civilian { fighter } else { best.map(|b| b.1) };
+                let at = enemy.map(|h| scene.feet_of(h));
+                self.npcs[i].score = best.map_or(0.0, |b| b.0);
+                if let Some(at) = at.filter(|_| role == Role::Guard) {
+                    self.npcs[i].last_seen = at;
+                }
+                self.sight_in_flight(scene, i, at, tick);
+                return;
+            }
+            // `0x40d440`: a hero with melee opponents makes a civilian run at once, without a report [bin].
+            if role == Role::Civilian
+                && !self.npcs[i].locked
+                && matches!(self.npcs[i].main, DEFAULT | WONDERING)
+                && let Some(h) = fighter
+                && self.allow(i, Some(h), filter::event::VIEW)
+            {
+                self.npcs[i].meter = 0.0;
+                self.flee_from(scene, i, Some(scene.feet_of(h)), flee::RUNS, tick);
+                return;
+            }
             let n = &mut self.npcs[i];
             n.score = best.map_or(0.0, |b| b.0);
             // Shadow flag (`FUN_00488e00`, item `+0xc`): value ≠ 0 while the meter is ≥ 100.
@@ -1516,10 +1555,6 @@ impl Ai {
                 let hp = scene.sprites[h].motion.as_deref().map_or((0.0, 0.0), |m| m.pos);
                 // Seeking / attacking / menacing soldiers react at once (`FUN_004887a0`: state > 2).
                 if role == Role::Guard && n.main >= SEEKING && (n.main != SEEKING || input > 0.0) {
-                    if n.main >= FLEEING {
-                        n.last_seen = hp; // running for arrows, or away: no new fight
-                        return;
-                    }
                     if n.main == MENACING {
                         self.on_view(scene, i, h, tick);
                         return;
@@ -1597,8 +1632,7 @@ impl Ai {
             {
                 // `FUN_00488a40` posts the event when the hero starts to be heard (`0x488aba`), type
                 // 3, or 0xd while he has melee opponents (`0x488ad9`) [bin].
-                let fights = self.npcs.iter().any(|n| n.sub == sub::SWORDFIGHT && n.target == Some(h));
-                let ty = if fights { crate::actions::noise_type::FIGHT_STEPS } else { crate::actions::noise_type::FOOTSTEPS };
+                let ty = if self.has_opponents(scene, h) { crate::actions::noise_type::FIGHT_STEPS } else { crate::actions::noise_type::FOOTSTEPS };
                 let ev = QueuedEvent::Noise { pos: at, ty, radius: 0.0 };
                 if self.npcs[i].locked {
                     self.queue_script_event(self.npcs[i].sprite, ev);
@@ -1798,8 +1832,9 @@ impl Ai {
         };
         match watch {
             ScriptWatch::Drop => return false,
+            ScriptWatch::Walk if ev != E::Stop => {}
             ScriptWatch::Queue => {}
-            ScriptWatch::React => self.script_breaks.push(si),
+            ScriptWatch::React | ScriptWatch::Walk => self.script_breaks.push(si),
         }
         let q = self.queued_events.entry(si).or_default();
         if matches!(ev, E::View(_) | E::Body(_) | E::Item(_))
@@ -1915,6 +1950,13 @@ impl Ai {
                 self.set(i, WONDERING, sub::WONDERING_WATCHING, tick + LOOK_THERE_TICKS);
             }
             QueuedEvent::Shot { pos, layer } => self.on_shot(scene, i, pos, layer, tick),
+            QueuedEvent::Stop => {
+                if matches!(self.npcs[i].main, DEFAULT..ATTACKING) {
+                    let si = self.npcs[i].sprite;
+                    self.set_item_state(si, SEEKING, sub::SEEKING_GOT_STOP_EVENT, tick + STOP_EVENT_TICKS);
+                    self.halt(scene, i);
+                }
+            }
             QueuedEvent::CombatAlert { pos } => {
                 let o = &self.npcs[i];
                 if o.role == Role::Guard
@@ -2415,17 +2457,6 @@ impl Ai {
                 best = Some((score, b));
             }
         }
-        // Civilians also panic at a sword fight in view.
-        if best.is_none() && !self.npcs[i].locked && self.npcs[i].role == Role::Civilian && self.npcs[i].main < FLEEING {
-            for j in 0..self.npcs.len() {
-                let o = &self.npcs[j];
-                if o.role == Role::Guard && o.sub == sub::SWORDFIGHT && self.visibility(scene, i, o.sprite) > 0.0 {
-                    let at = self.pos(scene, j);
-                    self.civilian_alarm(scene, i, at, false, tick);
-                    return;
-                }
-            }
-        }
         let Some((score, b)) = best else { return };
         self.npcs[i].body_meter += BODY_VALUE * PERCEPTION_MULT * score;
         if self.npcs[i].body_meter < METER_VIEW {
@@ -2535,18 +2566,27 @@ impl Ai {
     }
 
     /// `EVENT-STOP` (0x46) to the NPC on `sprite`, from the hero about to punch or strangle him
-    /// (`Scene::pursue`): soldier `0x42ed93`, civilian `0x40d37d`. Off duty (main state 0), held by a
-    /// script or in a fight he goes on; otherwise he stops, `(3, 0xfc)` for [`STOP_EVENT_TICKS`], and
-    /// then looks around (`(2, 0x1e)`, 30 ticks) [bin]. Any fight counts here, the original goes by
-    /// seven melee substates [eng].
+    /// (`Scene::pursue`): soldier `0x42ed93`, civilian `0x40d37d`. Off duty (main state 0) or in a fight
+    /// he goes on; otherwise he stops, `(3, 0xfc)` for [`STOP_EVENT_TICKS`], and then looks around
+    /// (`(2, 0x1e)`, 30 ticks) [bin]. Any fight counts here, the original goes by seven melee substates
+    /// [eng].
+    ///
+    /// Like every event it passes the script filter and the script lock first (`FUN_00410620`): locked he
+    /// walks on and, with the queue flag, stops after the unlock; a man a sequence only walks about stops
+    /// at once and the sequence loses him [bin].
     pub fn on_event_stop(&mut self, scene: &mut Scene, sprite: usize) {
         let Some(i) = self.npc_of(sprite) else { return };
-        let n = &self.npcs[i];
-        if n.locked || n.main == 0 || n.main >= ATTACKING || n.sub == sub::SCRIPT_DRIVEN {
+        let ev = QueuedEvent::Stop;
+        if self.npcs[i].locks & LockOwner::Combat as u8 != 0 || !self.allow(i, ev.source(), ev.id()) {
             return;
         }
-        self.set_item_state(sprite, SEEKING, sub::SEEKING_GOT_STOP_EVENT, scene.actions.now + STOP_EVENT_TICKS);
-        self.halt(scene, i);
+        if self.npcs[i].locked {
+            if self.script_watching(scene, i).is_some() {
+                self.queue_script_event(sprite, ev);
+            }
+            return;
+        }
+        self.handle_event(scene, i, ev, true, scene.actions.now);
     }
 
     /// `EVENT-ENTER-SWORDFIGHT` (0x17) to a walking guard: hero `h` has come up to him sword in hand.
@@ -2807,10 +2847,7 @@ impl Ai {
             }
             5 => {
                 self.script_hold.remove(&sprite);
-                if self.npcs[i].last_seen == (0.0, 0.0) {
-                    self.npcs[i].last_seen = self.pos(scene, i);
-                }
-                self.flee(scene, i, tick);
+                self.flee_from(scene, i, None, flee::SCRIPT_RUNS, tick);
                 true
             }
             7 => {
@@ -2872,6 +2909,7 @@ impl Ai {
                 0 => ScriptWatch::Drop,
                 1 => ScriptWatch::Queue,
                 2 => ScriptWatch::React,
+                3 => ScriptWatch::Walk,
                 k => anyhow::bail!("bad script watch {k}"),
             };
             Ok((s, k))
@@ -3063,11 +3101,8 @@ impl Ai {
                 }
             }
             sub::RUN_FOR_ARROWS => self.run_for_arrows(scene, i, arrived, tick),
-            sub::FLEEING_PANIC => {
-                if timed_out {
-                    self.npcs[i].body = None;
-                    self.resume(scene, i);
-                }
+            sub::RUN_TO_DOOR | sub::FLEEING_PANIC | sub::HIDING => {
+                self.behave_flee(scene, i, tick);
             }
             sub::MENACING_PC_IN_COMA => {
                 let t = self.npcs[i].target;
@@ -3653,13 +3688,10 @@ impl Ai {
         scene.npc_kneel(si, b, wake);
     }
 
-    /// `SUBSTATE-FLEEING-PANIC`: run away from the event point **[inf: 150 px, 100 ticks]**.
+    /// Run away from the event point ([`flee`]).
     fn flee(&mut self, scene: &mut Scene, i: usize, tick: u64) {
-        let (me, at) = (self.pos(scene, i), self.npcs[i].last_seen);
-        let d = dist(me, at).max(1.0);
-        let away = (me.0 + (me.0 - at.0) / d * 150.0, me.1 + (me.1 - at.1) / d * 150.0);
-        self.set(i, FLEEING, sub::FLEEING_PANIC, tick + 100);
-        self.go(scene, i, away, true);
+        let at = self.npcs[i].last_seen;
+        self.flee_from(scene, i, Some(at), flee::RUNS, tick);
     }
 
     /// The body cannot be reached (path blocked or ends short): the soldier still raises the alarm
@@ -3884,7 +3916,7 @@ impl Ai {
                 .known
                 .retain(|&s| !(scene.world.beggars.is_beggar(s) && !scene.is_down(s)));
         }
-        let origin_layer = scene.sprites[si].motion.as_deref().map_or(0, |m| m.layer);
+        let origin_layer = self.place_layer(scene, i, at);
         let r2 = radius * radius;
         let mut in_radius = 1u32;
         let mut candidates: Vec<(f32, usize)> = Vec::new();
@@ -4053,6 +4085,53 @@ impl Ai {
             self.scan_visible_beggars(scene, i);
         }
         self.advance_seek(scene, i, tick);
+    }
+
+    /// Layer of a searched place, part of the position `FUN_0043a220` is given (`param_5`): it scores
+    /// the seek points, decides the "same layer" test of the preferred direction and is where the
+    /// looks at the place itself happen — not the layer the guard stands on [bin].
+    ///
+    /// The engine's remembered places have no layer, but 97 % of the walkable points of the shipped
+    /// levels lie on one layer only. Elsewhere the hero he looks for, then somebody standing on the
+    /// spot, then the topmost layer decides **[eng]**.
+    pub(super) fn place_layer(&self, scene: &Scene, i: usize, at: Vec2) -> u16 {
+        let layer_of = |s: usize| scene.sprites[s].motion.as_deref().map(|m| m.layer);
+        let own = layer_of(self.npcs[i].sprite).unwrap_or(0);
+        let Some(nav) = scene.nav.as_ref() else { return own };
+        let layers: Vec<u16> = nav.areas_at(at).into_iter().map(|a| nav.areas[a].layer).collect();
+        match layers.iter().max() {
+            None => nav.resolve(at, Some(own), 48).map_or(own, |(a, _)| nav.areas[a].layer),
+            Some(&top) if layers.iter().all(|&l| l == top) => top,
+            Some(&top) => {
+                let there = (0..scene.sprites.len()).filter(|&s| {
+                    scene.sprites[s].motion.is_some() && dist(scene.feet_of(s), at) <= 4.0
+                });
+                self.npcs[i]
+                    .target
+                    .into_iter()
+                    .chain(there)
+                    .filter_map(layer_of)
+                    .find(|l| layers.contains(l))
+                    .unwrap_or(top)
+            }
+        }
+    }
+
+    /// Does an allied soldier see the enemy soldier on `sprite`, still a grey silhouette to the player?
+    /// `FUN_00488b80` case 0 (`0x488b80`): the sight event of a soldier on the heroes' side (vfunc
+    /// `+0x130` = 0) about an enemy soldier reveals him (vfunc `+0x34`). Sight alone counts: no meter
+    /// (`FUN_004887a0` is 1 for that side), no AI state, and a script may hold the observer [bin].
+    pub fn ally_sees(&self, scene: &Scene, sprite: usize) -> bool {
+        self.perception
+            && self.npc_of(sprite).is_some_and(|t| self.npcs[t].role == Role::Guard)
+            && (0..self.npcs.len()).any(|i| {
+                let s = self.npcs[i].sprite;
+                self.npcs[i].role == Role::Friendly
+                    && !scene.sprites[s].hidden
+                    && !scene.is_down(s)
+                    && !scene.npc_disabled(s)
+                    && self.visibility(scene, i, sprite) > 0.0
+            })
     }
 
     /// Drop NPC `i`'s seek route and free the level point it was heading for (`+0x39`) [inf].

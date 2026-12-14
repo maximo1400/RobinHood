@@ -1215,7 +1215,7 @@ impl ScriptRuntime {
                     (true, true) if e.ai_lock_queues => Some(crate::ai::ScriptWatch::Queue),
                     (true, true) => Some(crate::ai::ScriptWatch::Drop),
                     // Walking in under a script: he reacts on arrival [eng: he may still be off the map].
-                    (true, false) if e.moving.is_some() => Some(crate::ai::ScriptWatch::Queue),
+                    (true, false) if e.moving.is_some() => Some(crate::ai::ScriptWatch::Walk),
                     (true, false) => Some(crate::ai::ScriptWatch::React),
                 };
                 scene.ai.set_script_watch(s, watch);
@@ -1342,14 +1342,16 @@ impl ScriptRuntime {
                 e.blipped = false;
                 continue;
             }
-            if pc_eyes.is_empty() {
-                continue;
-            }
             let Some(si) = e.sprite else { continue };
             // `0x487d81`: hidden NPCs (including inside a closed building) are not revealed [bin].
             if scene.sprites.get(si).is_none_or(|sp| {
                 sp.hidden || sp.motion.as_deref().is_some_and(|m| m.climb.inside)
             }) {
+                continue;
+            }
+            // `FUN_00488b80` case 0: an allied soldier who sees him reveals him as well [bin].
+            if e.kind == EntityKind::Soldier && scene.ai.ally_sees(scene, si) {
+                e.blipped = false;
                 continue;
             }
             let target = scene.ai.eye_point(scene, si);

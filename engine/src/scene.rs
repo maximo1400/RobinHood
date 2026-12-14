@@ -1184,8 +1184,9 @@ impl Scene {
             ai.step(self, tick);
             self.ai = ai;
         }
-        let frozen: Vec<bool> =
-            (0..self.sprites.len()).map(|i| self.timeless && !self.actions.heroes.contains_key(&i)).collect();
+        let frozen: Vec<bool> = (0..self.sprites.len())
+            .map(|i| (self.timeless && !self.actions.heroes.contains_key(&i)) || self.npc_leaves_parapet(i))
+            .collect();
         let down: Vec<bool> = (0..self.sprites.len()).map(|i| self.hero_down(i)).collect();
         let shield_walkers = self.shield_walkers();
         // Carry walk 187 / leg-up walk 201 (`FUN_00468f40`, `crate::actions::legup`).
