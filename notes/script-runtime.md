@@ -1,8 +1,6 @@
-# Script runtime in the engine (workstream L)
+# Script runtime in the engine
 
-Engine side of the `.scb` VM: `engine/src/script/` (`world.rs`, `host.rs`, `player.rs`, `runtime.rs`),
-using the `rhvm` crate. This file records the native semantics confirmed in Game.exe (Ghidra via REA)
-and the assumptions the runtime makes. Tags: **[O]** observed in code, **[I]** inferred, **[?]** open.
+The engine supplies natives to [rhvm](../rhvm/README.md). [O] observed, [I] inferred, [?] open.
 
 ## Index spaces
 
@@ -80,7 +78,7 @@ Mission tick counter `T` (`engine+0x4a94`, one per 40 ms tick, incremented after
   run 7 px/tick, straight line), ScrollCameraTo / MoveCameraTo (until the camera arrives;
   20 px/tick, 10 px/tick per speed unit), PlayAnim / PlayAnimFreeze (one pass of the animation).
   Everything else is instant. H01 PostInitialize: popup 0 → popup 1 → popup 2 → camera jump to the main PC.
-- **A player order ends the hero's sequence steps (round 41)**: `ScriptRuntime::player_ordered(sprite)` (called from
+- **A player order ends the hero's sequence steps**: `ScriptRuntime::player_ordered(sprite)` (called from
   `Session::plan_each` for every direct order) drops that hero's actor steps still to come (Move, MoveAndFace,
   MoveNear, EnterGame, EnterBuilding, TurnTo, PlayAnim*, SeekActor*, Action, Take/LeaveCorpse), stops the running
   level waiting for his move (`Player::drop_actor`) and clears his scripted move / anim. Camera, timer, message and
@@ -129,7 +127,7 @@ mission's `.red` (the hint picture is the popup portrait); not confirmed (the po
 `FUN_0053a0b0` → `FUN_0053a4c0` was not traced) and the mission → `.red` mapping is still open.
 `AddObjective(text, primary)` / `CompleteObjective(text)` index the `.red` objectives list **[I]**.
 
-## World objects (round 7, workstream X)
+## World objects
 Natives that change scene objects queue a `host::WorldOp`; `ScriptRuntime::apply_world_ops` applies
 them to `Scene::world` / the AI / the action stimuli at the end of the tick. `sync_from_scene` reads
 patch on/off, door state and cart positions back, so the query natives see the scene's state.
@@ -140,7 +138,7 @@ patch on/off, door state and cart positions back, so the query natives see the s
   `WorldOp::Patch` with the resulting state. The `0x94` / `0x95` ids passed to `FUN_005b76e0` there
   are `SetAnimation` ids (the patch's 148 / 149 groups), not sounds: no `SoundEvent` is emitted [O].
   Patch *entities* hidden by `Deactivate` stay hidden; otherwise `PatchSystem` draws them.
-- **Doors**: `SetDoorActivation(on, gate)` (#191, `FUN_005787f0`) writes door+0xac→+0x34, the trigger sector's active flag (`Scene::set_gate_open` → `Link::trigger_active`). An inactive door is never picked: no door cursor, no door order. Routes ignore it (`notes/world-objects.md` §7, round 25) [O]. Gate lock flags `+0x8c..+0x8f` (#182–#189) are initialized from `FARM` (`FUN_0051b2a0`), swapped with `+0x90..+0x93` on patch toggle (`FUN_0051b660`), and pushed into `PatchSystem` / `NavMesh::set_door_flag` (`NavMesh::is_door_open_for_pc` gates PC pathfinding on `enabled && door_active && !door_flags[0]`; clearing `+0x8c..+0x8e` also sets `door_active = true` per `0x579850..0x5798b6`) [O].
+- **Doors**: `SetDoorActivation(on, gate)` (#191, `FUN_005787f0`) writes door+0xac→+0x34, the trigger sector's active flag (`Scene::set_gate_open` → `Link::trigger_active`). An inactive door is never picked: no door cursor, no door order. Routes ignore it (`notes/world-objects.md` §7) [O]. Gate lock flags `+0x8c..+0x8f` (#182–#189) are initialized from `FARM` (`FUN_0051b2a0`), swapped with `+0x90..+0x93` on patch toggle (`FUN_0051b660`), and pushed into `PatchSystem` / `NavMesh::set_door_flag` (`NavMesh::is_door_open_for_pc` gates PC pathfinding on `enabled && door_active && !door_flags[0]`; clearing `+0x8c..+0x8e` also sets `door_active = true` per `0x579850..0x5798b6`) [O].
 - **Targets (`BOOM`)**: `ScriptRuntime::targets_activated` drains `Scene::world.targets.drain_events()` and dispatches `ActivatedByArrow` / `ActivatedBySword` (for `0x0002` levers) / `ActivatedByLever` (for `0x0010` kickables) / `ActivatedByHand` (for `0x0004`/`0x0400`/`0x0008`/`0x0100`) / `ActivatedByStone` / `ActivatedByApple` / `ActivatedByHeal` (`RHElementTarget::HandleEvent`, `0x4bc1d0..0x4bc374`, `0x4bae60`) with the acting hero handle as argument and context [O]. `#247 TransformHandleTargetToTakeTarget` toggles `TargetSystem` flags `^= 0x404`; `#263 LinkTargetToPatch` (`0x57c500`) records linked anim/patch entities.
 - **`SetInvisible` (#180, `0x579760` → `BYTE [actor+0x23e]`)**: ONLY hides characters from AI sight cone checks (`0x489021`), **never** hides their rendered sprite [O]. (`H07_Not_MK` calls `SetInvisible(RobinHood, 1)` during the archery contest disguise.)
 - **Property 0 (`GetProperty`/`SetProperty` _, 0, `0x571ff4`/`0x57234f`)**: PC arrow ammo, synced with `Scene::actions.heroes` (used by `H07_Not_MK` `iNumberOfArrowAtTheBeginning`) [O].
@@ -188,7 +186,7 @@ patch on/off, door state and cart positions back, so the query natives see the s
   `AttachScrollToNPC(npc, scroll|NULL)` (#233, `FUN_005785f0` → `FUN_0048ec00`): NPC humans only; the
   scroll is hidden and follows the NPC; it drops where the NPC goes down (dead / KO / tied / removed) **[I]**.
 
-## AI, sound and other natives (round 7)
+## AI, sound and other natives
 - `MakeNoise(loc, 0|1)` (#137, `FUN_00571160`): noise type 0xb / 0xc, radius 400 / 500 (radius table
   `FUN_0048cc20`) [O] → `Scene::actions.stimuli.noises` (heard by guards / civilians next step).
 - `StareAtActor` / `StareAtLocation` (#130/#131, `FUN_00575fc0`, humans only) → `Ai::stare_at`: halt,
@@ -262,30 +260,10 @@ patch on/off, door state and cart positions back, so the query natives see the s
 248 of 265 natives are real (`host::is_real` = `!host::is_stub`), including Game.exe no-ops
 (#58, #127 obsolete error, #129, #155). 17 remain stubs returning 0 (counted in
 `EngineHost::stub_calls`): 22, 23, 25, 104–108, 136, 141, 153, 154, 157, 176, 190, 225, 238. None is
-called by a shipped script. The Sherwood HQ / campaign natives
-(165–171, 174, 199, 200, 241, 242, 257, 258) and 17 / 262 were stubs in earlier rounds and are now
-implemented.
-Test `all_missions_full_systems`: every mission 3 min of game time with scene step (AI, actions,
-world) + scripts: no VM errors, no stub hit at all (`ALLOWED_STUB_HITS` is empty since WP-7: the
-HQ / experience / 17 / 262 natives above are real now, and `host::is_stub` = 22, 23, 25, 104–108,
-136, 141, 153, 154, 157, 176, 190, 225, 238, none statically called), no kind
-mismatches except #229. Missions that end on their own: only `SherwoodOutro` (victory at 0 s, by
-design: its CheckVictoryCondition returns 1 on the first poll).
+called by shipped scripts. #229 has a kind mismatch. SherwoodOutro returns victory on its first poll.
 
-## Open
+### Redundant script calls
 - Mission → `.red` file mapping; popup / dialog layout (agent N renders text).
-- Sound events / scroll pickup sound are produced but the game loop does not feed them to `crate::audio`.
-- `EngineHost` round-7 fields (`purse`, `world_ops`, campaign values, entity money / carried scroll /
-  remarks) need to be covered by the save/load serializer.
-- Hero theft should move NPC money (property 1) to the purse; `SetDoorActivation` vs gate flags +0x8c..f.
-- Original movement/pathfinding for scripted moves (straight lines here); what PlayAnimLoop waits for.
-- `GetMainPC` = first living hero **[I]**; PC list order (heroes then TOTO) **[I]**.
-- Camera speeds (#18 passes 2.0; unit unknown).
-
-### Round 55 — smoke diagnostics
-
-The two-seed run on this checkout produced 19 calls before the changes (12 on seed 1, 7 on seed 2). Counts vary with which handlers run before and after a reload. Smoke now keeps the diagnostic history across its restore checkpoints. The two redundant data calls log once per handler per run. Other errors, including conflicting chiefs and invalid handles, remain visible.
-
-- Emb09, `SQ3WAY_Officer__5___800001a5.ReachPoint` (2 calls). Actor 72 already led 76 and 77 when the script tried to add each again. The rejection keeps the same followers and queues no second AI change. No missing men or change in formation results from these calls. Retaining diagnostics across reloads also exposes the same duplicate assignment in H07 (`Touristes__76___800007e8.ReachPoint`, both seeds).
-- Sherwood, deployment zone `EnterZone` (3 calls). Standalone loading lacked the campaign link, so #174 incorrectly returned zero available places. The script can now use the five-place default for no chosen mission. A linked campaign still supplies the chosen mission's deployment count. This only changes the standalone query, leaving the campaign roster and production alone.
-- Tac03 (1 + 3 calls, actors 0x73–0x75) and Tac21 (6 + 4, 0x52–0x53), `StartUp.ProcessMessage`. All are BOOM targets. #229 takes money only from NPC humans. No purse change, lost loot or target change occurs on these calls. See the ConfiscateMoney notes above.
+Duplicate subordinates leave formation unchanged and log once per handler across reloads. Emb09 officer 72 already leads 76 and 77. H07 Touristes also repeats assignments.
+- Sherwood #174 returns the chosen mission’s deployment count or five without a chosen mission.
+- Tac03 (0x73–0x75) and Tac21 (0x52–0x53) call #229 on BOOM targets. Only human NPCs can lose money.
