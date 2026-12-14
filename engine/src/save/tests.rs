@@ -345,7 +345,7 @@ fn missing_fields_default_only_in_older_layouts() {
 
 #[test]
 fn campaign_round_trip() {
-    let Some(gd) = test_game_data() else { return };
+    let gd = game_data!();
     let dir = TempDir::new("campaign");
     let path = dir.0.join("campaign.toml");
 
@@ -428,7 +428,7 @@ fn campaign_round_trip() {
 
 #[test]
 fn campaign_v1_file_migrates() {
-    let Some(gd) = test_game_data() else { return };
+    let gd = game_data!();
     // A version 1 file (round 7): no HQ state.
     let v1 = "version = 1\nrenown = 2\nrng = 77\nrandom_appearance = true\n\
               done = [\"HA\", \"SA\", \"SB\", \"EZ\"]\nexpired = []\noffer = [\"SC\"]\n\n[age]\n\"SC\" = 1\n\n[failed]\n";
@@ -456,7 +456,7 @@ fn campaign_v1_file_migrates() {
 #[test]
 fn mission_save_carries_its_campaign() {
     use crate::save::campaign::{MissionCampaign, load_mission_campaign, mission_campaign_path, save_mission_campaign};
-    let Some(gd) = test_game_data() else { return };
+    let gd = game_data!();
     let dir = TempDir::new("mission-campaign");
     let slot = dir.0.join("slot1.rhsav");
     let mut c = Campaign::load(&gd, 3).unwrap();
@@ -544,7 +544,7 @@ fn canonical_bytes(scene: &Scene, rt: Option<&ScriptRuntime>, sim_tick: u64) -> 
 
 #[test]
 fn v33_without_header_checksum_restores_and_upgrades() {
-    let Some(gd) = test_game_data() else { return };
+    let gd = game_data!();
     let mission = "H01_Lin_VL";
     let scene = Scene::load(&gd, mission).unwrap();
     let current = canonical_bytes(&scene, None, 42);
@@ -580,7 +580,7 @@ fn v33_without_header_checksum_restores_and_upgrades() {
 }
 
 fn verify_mission_determinism(mission: &str, n_ticks: u64, m_ticks: u64) {
-    let Some(gd) = test_game_data() else { return };
+    let gd = game_data!();
     let dir = TempDir::new(&format!("mission_{mission}"));
     let save_path = dir.0.join("slot_01.rhsav");
 
@@ -663,7 +663,7 @@ fn mission_save_determinism_three_missions() {
 
 #[test]
 fn custom_team_mission_save_round_trip() {
-    let Some(gd) = test_game_data() else { return };
+    let gd = game_data!();
     let dir = TempDir::new("custom_team_mission");
     let save_path = dir.0.join("slot_custom.rhsav");
     let mission = "Emb01_FoA_EC";
@@ -721,7 +721,7 @@ fn place_hero_near(scene: &mut Scene, h: usize, npc: usize, dx: f32) {
 /// v11 keeps beggar payments and revealed scroll statuses.
 #[test]
 fn beggar_payment_round_trip() {
-    let Some(gd) = test_game_data() else { return };
+    let gd = game_data!();
     let mission = "H12_Not_MP";
     let dir = TempDir::new("beggar_payment");
     let save_path = dir.0.join("slot_beggar.rhsav");
@@ -779,7 +779,7 @@ fn beggar_payment_round_trip() {
 /// The minimap reveal queue (`0x549650`) survives a save mid-reveal.
 #[test]
 fn minimap_reveal_queue_round_trip() {
-    let Some(gd) = test_game_data() else { return };
+    let gd = game_data!();
     let mission = "H12_Not_MP";
     let scene_a = Scene::load(&gd, mission).unwrap();
     let rt_a = ScriptRuntime::load(&gd, &scene_a).unwrap();
@@ -845,7 +845,7 @@ fn minimap_reveal_queue_round_trip() {
 #[test]
 fn save_load_patrol_relay_search_shot_and_v33_v34_compat() {
     use crate::ai::{LockOwner, ScriptWatch, main_state, patrol, sub};
-    let Some(gd) = test_game_data() else { return };
+    let gd = game_data!();
     let mission = "S02_Lei_MP";
     let mut scene_a = Scene::load(&gd, mission).unwrap();
     scene_a.ai.perception = false;
@@ -954,7 +954,7 @@ fn save_load_patrol_relay_search_shot_and_v33_v34_compat() {
 fn save_load_round51_and_53_behaviours_and_v35_compat() {
     use crate::actions::quick::{QuickActions, QuickCommand};
     use crate::ai::{Role, main_state, sub};
-    let Some(gd) = test_game_data() else { return };
+    let gd = game_data!();
 
     // Mid-shoot-walk, crouched approach, EVENT-STOP, lost sight, bent archer, on H02_Not_EC.
     let mission = "H02_Not_EC";
@@ -1175,7 +1175,7 @@ fn save_load_round51_and_53_behaviours_and_v35_compat() {
 fn interrupted_slot_upgrade_never_mixes_snapshots() {
     use campaign::save_mission_campaign;
     use crate::game::GameFlow;
-    let Some(gd) = test_game_data() else { return };
+    let gd = game_data!();
     let dir = TempDir::new("atomic_slot");
     let path = dir.0.join("slot.rhsav");
     let mut scene = Scene::load(&gd, "Emb01_FoA_EC").unwrap();

@@ -177,11 +177,10 @@ pub fn parse_loud(data: &[u8]) -> Result<Vec<SoundSource>> {
 mod tests {
     use super::*;
     use crate::formats::level::Level;
-    use crate::gamedata::test_game_data;
 
     #[test]
     fn parses_all_real_level_loud_chunks() {
-        let Some(gd) = test_game_data() else { return };
+        let gd = game_data!();
         let dir = gd.require(&["DATA", "Levels"]).unwrap();
         let mut total_sources = 0usize;
         let mut levels = 0usize;

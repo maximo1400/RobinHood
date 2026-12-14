@@ -136,11 +136,10 @@ impl BriefingRecord {
 mod tests {
     use super::*;
     use crate::formats::sres::ResArchive;
-    use crate::gamedata::test_game_data;
 
     #[test]
     fn parses_all_57_red_files_and_validates_level_res_refs() {
-        let Some(gd) = test_game_data() else { return };
+        let gd = game_data!();
         let level = ResArchive::parse(&gd.read(&["2047", "data", "Text", "Level.res"]).unwrap()).unwrap();
         let text_dir = gd.require(&["DATA", "Text"]).unwrap();
         let mut count = 0;

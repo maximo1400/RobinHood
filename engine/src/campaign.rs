@@ -2412,7 +2412,7 @@ mod tests {
 
     #[test]
     fn parses_mission_table_and_follows_the_story() {
-        let Some(gd) = test_game_data() else { return };
+        let gd = game_data!();
         let d = gd.read(&["DATA", "Configuration", "profile.cpf"]).unwrap();
         let ms = parse_missions(&d).unwrap();
         assert_eq!(ms.len(), 63);
@@ -2458,7 +2458,7 @@ mod tests {
 
     #[test]
     fn campaign_map_turns_reach_h12() {
-        let Some(gd) = test_game_data() else { return };
+        let gd = game_data!();
         let mut c = Campaign::load(&gd, 7).unwrap();
         let ha = c.by_id("HA").unwrap();
         let ha_level = gd.read(&["DATA", "Levels", &format!("{}.rhm", ha.file)]).unwrap();
@@ -2591,7 +2591,7 @@ mod tests {
 
     #[test]
     fn mission_team_requires_decoded_profile_skills() {
-        let Some(gd) = test_game_data() else { return };
+        let gd = game_data!();
         let mut c = Campaign::load(&gd, 1).unwrap();
         let mut mission = c.missions[0].clone();
         mission.id = "ZZ".into();
@@ -2611,7 +2611,7 @@ mod tests {
     #[test]
     fn wounded_member_still_supplies_skills_and_joins_the_default_team() {
         // A wounded member still counts (`0x453cd0`).
-        let Some(gd) = test_game_data() else { return };
+        let gd = game_data!();
         let mut c = Campaign::load(&gd, 1).unwrap();
         let mut mission = c.missions[0].clone();
         mission.id = "ZZ".into();
@@ -2733,7 +2733,7 @@ mod tests {
 
     #[test]
     fn scot_flags_give_the_mission_skills() {
-        let Some(gd) = test_game_data() else { return };
+        let gd = game_data!();
         let c = Campaign::load(&gd, 1).unwrap();
         // Every skill comes from the SCOT flag table.
         for m in &c.missions {
@@ -2924,7 +2924,7 @@ mod tests {
 
     #[test]
     fn sherwood_production_formulas_and_inventory_restock() {
-        let Some(gd) = test_game_data() else { return };
+        let gd = game_data!();
         let mut c = Campaign::load(&gd, 1).unwrap();
         // Verify mission effort (+0x52) decoded from profile.cpf.
         assert_eq!(c.by_id("HA").unwrap().effort, 600);

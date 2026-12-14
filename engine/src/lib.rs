@@ -3,6 +3,17 @@
 //! `formats` holds the file-format parsers (no SDL dependency); `scene` turns a parsed mission into
 //! animated, depth-sorted drawables; `render` draws a scene with SDL3 (window or offscreen surface).
 
+/// The game data, or return from the calling test when it is absent.
+#[cfg(test)]
+macro_rules! game_data {
+    () => {
+        match crate::gamedata::test_game_data() {
+            Some(gd) => gd,
+            None => return,
+        }
+    };
+}
+
 pub mod actions;
 pub mod ai;
 pub mod anim;

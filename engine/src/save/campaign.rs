@@ -659,7 +659,6 @@ pub fn delete_mission_campaign(slot: &Path) -> Result<()> {
 mod tests {
     use super::*;
     use crate::campaign::{Member, MemberState, ProductionKind};
-    use crate::gamedata::test_game_data;
 
     /// "Auto-assign camp jobs" and the last jobs are saved; older files read as on, none.
     #[test]
@@ -682,7 +681,7 @@ mod tests {
 
     #[test]
     fn campaign_v4_production_round_trips_and_v3_migrates() {
-        let Some(gd) = test_game_data() else { return };
+        let gd = game_data!();
         let mut c = Campaign::load(&gd, 17).unwrap();
         c.band.push(Member::new(7)); // MerryManA (bow-capable)
         c.band.push(Member::new(8)); // MerryManB

@@ -280,7 +280,6 @@ pub fn decode_spans(data: &[u8], w: usize, h: usize, out: &mut [u16]) -> Result<
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::gamedata::test_game_data;
 
     #[test]
     fn span_decoder_synthetic() {
@@ -294,7 +293,7 @@ mod tests {
 
     #[test]
     fn single_pixel_matches_full_decode() {
-        let Some(gd) = test_game_data() else { return };
+        let gd = game_data!();
         let bank = SpriteBank::open_game(&gd).unwrap();
         let raw = (0..bank.frames.len() as u32).find(|&i| bank.frames[i as usize].is_raw()).unwrap();
         for id in [0, 58_841, 300_000, raw] {
@@ -311,7 +310,7 @@ mod tests {
 
     #[test]
     fn frame_dimensions_match_bank_index() {
-        let Some(gd) = test_game_data() else { return };
+        let gd = game_data!();
         let bytes = gd.read(&["DATA", "robinhood.dic"]).unwrap();
         let dimensions = SpriteBank::frame_dimensions(&bytes).unwrap();
         let bank = SpriteBank::open_game(&gd).unwrap();
@@ -326,7 +325,7 @@ mod tests {
 
     #[test]
     fn real_bank_index_and_frames() {
-        let Some(gd) = test_game_data() else { return };
+        let gd = game_data!();
         let bank = SpriteBank::open_game(&gd).unwrap();
         assert_eq!(bank.palettes.len(), 134);
         assert_eq!(bank.frames.len(), 404_855);

@@ -186,11 +186,10 @@ fn read_node(r: &mut Reader, seen: &mut usize, total: usize) -> Result<FxgNode> 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::gamedata::test_game_data;
 
     #[test]
     fn parses_real_fxg_banks() {
-        let Some(gd) = test_game_data() else { return };
+        let gd = game_data!();
 
         let rh = FxgBank::parse(&gd.read(&["DATA", "Sounds", "Robin Hood.fxg"]).unwrap()).unwrap();
         assert_eq!(rh.len(), 417);

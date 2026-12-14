@@ -427,11 +427,10 @@ impl Mission {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::gamedata::test_game_data;
 
     #[test]
     fn parses_all_real_missions() {
-        let Some(gd) = test_game_data() else { return };
+        let gd = game_data!();
         let dir = gd.require(&["DATA", "Levels"]).unwrap();
         let mut n = 0;
         for e in std::fs::read_dir(dir).unwrap().flatten() {
@@ -455,7 +454,7 @@ mod tests {
 
     #[test]
     fn parses_world_chunks_across_all_missions() {
-        let Some(gd) = test_game_data() else { return };
+        let gd = game_data!();
         let dir = gd.require(&["DATA", "Levels"]).unwrap();
         let (mut scrolls, mut carts, mut bushes, mut archery, mut patches) = (0, 0, 0, 0, 0);
         for e in std::fs::read_dir(dir).unwrap().flatten() {

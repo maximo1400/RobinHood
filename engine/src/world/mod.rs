@@ -104,13 +104,12 @@ impl WorldObjects {
 mod tests {
     use super::*;
     use crate::formats::level::SightObstacle;
-    use crate::gamedata::test_game_data;
     use crate::scene::{Scene, SpriteKind};
     use crate::text::{Popups, TextSystem};
 
     #[test]
     fn loads_all_39_missions_world_objects_and_scroll_texts() {
-        let Some(gd) = test_game_data() else { return };
+        let gd = game_data!();
         let mut text_sys = TextSystem::load(&gd).unwrap();
         let dir = gd.require(&["DATA", "Levels"]).unwrap();
         let mut missions = 0usize;
@@ -169,7 +168,7 @@ mod tests {
 
     #[test]
     fn hero_walks_to_scroll_collects_and_shows_text() {
-        let Some(gd) = test_game_data() else { return };
+        let gd = game_data!();
         let mut s = Scene::load(&gd, "EmbTut_FoC_EC").unwrap();
         let mut text_sys = TextSystem::load(&gd).unwrap();
         let mut popups = Popups::new();
@@ -218,7 +217,7 @@ mod tests {
 
     #[test]
     fn parchment_and_cart_frame_centres_are_pickable() {
-        let Some(gd) = test_game_data() else { return };
+        let gd = game_data!();
         let s = Scene::load(&gd, "EmbTut_FoC_EC").unwrap();
         for scroll in &s.world.scrolls.scrolls {
             let sprite = scroll.sprite.expect("scroll sprite");
@@ -248,7 +247,7 @@ mod tests {
 
     #[test]
     fn bush_and_archery_queries_match_real_missions() {
-        let Some(gd) = test_game_data() else { return };
+        let gd = game_data!();
         let s = Scene::load(&gd, "H01_Lin_VL").unwrap();
         let b0 = s.world.bushes.bushes[0];
         assert_eq!(s.bush_at((b0.x as f32, b0.y as f32)), Some(0));
@@ -277,7 +276,7 @@ mod tests {
     /// off (`0x550220`).
     #[test]
     fn patches_start_inactive_and_activate_toggles_only_repeatable() {
-        let Some(gd) = test_game_data() else { return };
+        let gd = game_data!();
         for (mission, repeatable) in [("H03_Der_MK", 6usize), ("H01_Lin_VL", 9)] {
             let mut s = Scene::load(&gd, mission).unwrap();
             let ps = &s.world.patches.patches;
@@ -309,7 +308,7 @@ mod tests {
 
     #[test]
     fn toggling_gate_and_patch_swaps_door_flags_masks_and_obstacles() {
-        let Some(gd) = test_game_data() else { return };
+        let gd = game_data!();
         let mut s = Scene::load(&gd, "H01_Lin_VL").unwrap();
         // TUPO[1] Patch03: doors [7]; the first cell list is on while inactive (`0x54fe50`).
         assert!(!s.is_patch_active(1));
@@ -372,7 +371,7 @@ mod tests {
 
     #[test]
     fn carts_move_on_walkable_ground_and_translate_woaw() {
-        let Some(gd) = test_game_data() else { return };
+        let gd = game_data!();
         for mission in [
             "Emb01_FoA_EC",
             "Emb03_FoC_MP",
@@ -449,7 +448,7 @@ mod tests {
 
     #[test]
     fn hero_walks_to_and_collects_bonus() {
-        let Some(gd) = test_game_data() else { return };
+        let gd = game_data!();
         let mut s = Scene::load(&gd, "Emb01_FoA_EC").unwrap();
         assert_eq!(s.world.bonuses.bonuses.len(), 3);
         let b0 = &s.world.bonuses.bonuses[0];
@@ -487,7 +486,7 @@ mod tests {
     /// Scrolls start revealed only with the SKRO flag byte (`0x4ba030`); H01 shows 7 of 15.
     #[test]
     fn scrolls_start_hidden_unless_flagged() {
-        let Some(gd) = test_game_data() else { return };
+        let gd = game_data!();
         for (stem, shown) in [("H01_Lin_VL", 7), ("H04_Lei_VL", 0), ("Sherwood", 14), ("EmbTut_FoC_EC", 5)] {
             let s = Scene::load(&gd, stem).unwrap();
             let mut n = 0;
@@ -518,7 +517,7 @@ mod tests {
     /// below.
     #[test]
     fn platform_scroll_needs_the_platform() {
-        let Some(gd) = test_game_data() else { return };
+        let gd = game_data!();
         let mut s = Scene::load(&gd, "Sherwood").unwrap();
         let i = s.world.scrolls.scrolls.iter().position(|sc| sc.script.as_deref() == Some("Info_filets_8000014a")).unwrap();
         let (sx, sy) = (s.world.scrolls.scrolls[i].x as f32, s.world.scrolls.scrolls[i].y as f32);
@@ -548,7 +547,7 @@ mod tests {
     /// The route to a Sherwood scroll runs through a building door, which hides the hero; the order survives.
     #[test]
     fn sherwood_heroes_reach_scrolls_through_huts() {
-        let Some(gd) = test_game_data() else { return };
+        let gd = game_data!();
         for name in ["Info_guepes_8000014e", "Info_cailloux_8000014b", "Info_filets_8000014a"] {
             let mut s = Scene::load(&gd, "Sherwood").unwrap();
             let i = s.world.scrolls.scrolls.iter().position(|sc| sc.script.as_deref() == Some(name)).unwrap();
@@ -571,7 +570,7 @@ mod tests {
     /// hero up the ladder.
     #[test]
     fn click_on_treehouse_targets_the_platform() {
-        let Some(gd) = test_game_data() else { return };
+        let gd = game_data!();
         let mut s = Scene::load(&gd, "Sherwood").unwrap();
         let nav = s.nav.as_ref().unwrap();
         // A point of the big treehouse floor (layer 4) that the ground area also covers.

@@ -210,11 +210,10 @@ pub fn parse_actors(m: &Mission, prof: &Profiles) -> Result<Vec<Actor>> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::gamedata::test_game_data;
 
     #[test]
     fn parses_actors_of_all_missions() {
-        let Some(gd) = test_game_data() else { return };
+        let gd = game_data!();
         let prof = Profiles::open_game(&gd).unwrap();
         let dir = gd.require(&["DATA", "Levels"]).unwrap();
         let mut counts = [0usize; 5];

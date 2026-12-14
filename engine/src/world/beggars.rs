@@ -272,10 +272,9 @@ mod tests {
     /// A scroll held by an NPC is taken by talking to it, and the script detaches it.
     #[test]
     fn hero_takes_scroll_held_by_npc() {
-        use crate::gamedata::test_game_data;
         use crate::scene::Scene;
         use crate::script::ScriptRuntime;
-        let Some(gd) = test_game_data() else { return };
+        let gd = game_data!();
         let mut scene = Scene::load(&gd, "H01_Lin_VL").unwrap();
         let mut rt = ScriptRuntime::load(&gd, &scene).unwrap().expect("H01 script");
         rt.popup_auto_close = Some(5);
@@ -333,12 +332,11 @@ mod tests {
     #[test]
     fn h01_player_pays_beggar() {
         use crate::game::{context_cursor, pick_npc};
-        use crate::gamedata::test_game_data;
         use crate::scene::Scene;
         use crate::script::ScriptRuntime;
         use crate::text::TextSystem;
         use crate::ui::{CursorKind, Hud};
-        let Some(gd) = test_game_data() else { return };
+        let gd = game_data!();
         let sys = TextSystem::load(&gd).unwrap();
         // (campaign money, mission purse, payable)
         for (campaign, purse, payable) in [(None, 0, false), (Some(0), 0, false), (Some(30), 0, false), (Some(100), 0, true), (None, 60, true), (Some(20), 40, true)] {

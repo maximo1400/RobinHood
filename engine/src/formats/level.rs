@@ -522,11 +522,10 @@ impl Level {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::gamedata::test_game_data;
 
     #[test]
     fn parses_all_real_levels() {
-        let Some(gd) = test_game_data() else { return };
+        let gd = game_data!();
         let dir = gd.require(&["DATA", "Levels"]).unwrap();
         let mut n = 0;
         for e in std::fs::read_dir(dir).unwrap().flatten() {
@@ -554,7 +553,7 @@ mod tests {
 
     #[test]
     fn face_masks_decode_exactly() {
-        let Some(gd) = test_game_data() else { return };
+        let gd = game_data!();
         let mut total = 0;
         for (name, n) in [
             ("Croisement01", 103),
@@ -594,7 +593,7 @@ mod tests {
 
     #[test]
     fn patches_index_valid_masks_obstacles_doors() {
-        let Some(gd) = test_game_data() else { return };
+        let gd = game_data!();
         let dir = gd.require(&["DATA", "Levels"]).unwrap();
         let mut total = 0usize;
         for e in std::fs::read_dir(dir).unwrap().flatten() {

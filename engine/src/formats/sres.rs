@@ -342,11 +342,10 @@ impl ResArchive {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::gamedata::test_game_data;
 
     #[test]
     fn parses_all_real_res_archives_byte_exact() {
-        let Some(gd) = test_game_data() else { return };
+        let gd = game_data!();
         let paths = [
             gd.require(&["DATA", "Interface", "DEFAULT.RES"]).unwrap(),
             gd.require(&["2047", "data", "Text", "Level.res"]).unwrap(),
@@ -375,7 +374,7 @@ mod tests {
 
     #[test]
     fn resolves_level_and_default_text() {
-        let Some(gd) = test_game_data() else { return };
+        let gd = game_data!();
         let level = ResArchive::parse(&gd.read(&["2047", "data", "Text", "Level.res"]).unwrap()).unwrap();
         let t = level.text(0xf4240).unwrap();
         assert_eq!(t[0], "Free Lincoln");

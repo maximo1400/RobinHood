@@ -170,11 +170,10 @@ fn find_civilians(d: &[u8], start: usize) -> Result<Vec<ProfileEntry>> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::gamedata::test_game_data;
 
     #[test]
     fn parses_real_profiles() {
-        let Some(gd) = test_game_data() else { return };
+        let gd = game_data!();
         let p = Profiles::open_game(&gd).unwrap();
         assert_eq!(p.pcs.len(), 10);
         assert_eq!(p.pcs[0].rhs, "RobinHood");

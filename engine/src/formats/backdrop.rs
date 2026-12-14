@@ -62,11 +62,10 @@ pub fn read_backdrop(data: &[u8]) -> Result<Image565> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::gamedata::test_game_data;
 
     #[test]
     fn decodes_real_backdrops() {
-        let Some(gd) = test_game_data() else { return };
+        let gd = game_data!();
         let img = read_backdrop(&gd.read(&["DATA", "Levels", "Day", "Croisement01.map"]).unwrap()).unwrap();
         assert_eq!(img.pixels.len(), (img.width * img.height) as usize);
         let img = read_backdrop(&gd.read(&["DATA", "Levels", "Day", "Nottingham.map"]).unwrap()).unwrap();

@@ -123,7 +123,6 @@ impl Rhs {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::gamedata::test_game_data;
 
     #[test]
     fn frame_timing_loops() {
@@ -137,7 +136,7 @@ mod tests {
 
     #[test]
     fn parses_all_real_rhs_files() {
-        let Some(gd) = test_game_data() else { return };
+        let gd = game_data!();
         let mut files = Vec::new();
         for dir in [vec!["DATA", "Characters"], vec!["DATA", "Animations", "Day"], vec!["DATA", "Animations", "Fog"], vec!["DATA", "Animations", "Night"]] {
             let Some(p) = gd.find(&dir) else { continue };
