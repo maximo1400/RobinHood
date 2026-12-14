@@ -7,12 +7,23 @@ use crate::gamedata::test_game_data;
 use crate::scene::Scene;
 use crate::script::ScriptRuntime;
 
-const STUTELEY_MISSION: &str = "H02_Not_EC";
-const MARIAN_MISSION: &str = "H09_Not_VL";
+use super::super::tests::{MISSION as STUTELEY_MISSION, hero_named, watch_until};
+use crate::save::{SAVE_VERSION, SaveHeader, SessionState, decode_mission_save, encode_mission_save};
 
-fn hero_named(s: &Scene, stem: &str) -> Option<usize> {
-    s.heroes().into_iter().find(|&h| s.actions.heroes.get(&h).and_then(|x| x.stats.as_ref()).is_some_and(|st| st.rhs == stem))
+fn encode(s: &Scene, t: u64) -> Vec<u8> {
+    let hdr = SaveHeader {
+        version: SAVE_VERSION,
+        mission_name: s.mission_name.clone(),
+        mission_title: s.mission_name.clone(),
+        timestamp_secs: 0,
+        sim_tick: t,
+        in_campaign: false,
+        difficulty: crate::ui::Difficulty::Medium,
+    };
+    encode_mission_save(&hdr, &SessionState { sim_tick: t, ..Default::default() }, s, None).unwrap()
 }
+
+const MARIAN_MISSION: &str = "H09_Not_VL";
 
 fn slot_of(s: &Scene, h: usize, item: u32) -> usize {
     s.actions.heroes[&h].stats.as_ref().unwrap().slots.iter().position(|&i| i == item).expect("item in a slot")
@@ -33,26 +44,13 @@ fn put(s: &mut Scene, i: usize, p: (f32, f32), dir: u8) -> bool {
     true
 }
 
-fn run(s: &mut Scene, t: &mut u64, max: u64, h: usize, mut done: impl FnMut(&Scene) -> bool) -> Vec<u16> {
-    let mut seq = Vec::new();
-    for _ in 0..max {
-        *t += 1;
-        s.step(*t);
-        let a = s.sprites[h].anim;
-        if seq.last() != Some(&a) {
-            seq.push(a);
-        }
-        if done(s) {
-            break;
-        }
-    }
-    seq
+fn run(s: &mut Scene, t: &mut u64, max: u64, h: usize, done: impl FnMut(&Scene) -> bool) -> Vec<u16> {
+    watch_until(s, t, max, &[h], done).pop().unwrap()
 }
 
 #[test]
 fn stuteley_puts_on_and_takes_off_the_beggar_disguise() {
-    let Some(gd) = test_game_data() else { return };
-    let mut s = Scene::load(&gd, STUTELEY_MISSION).unwrap();
+    let Some(mut s) = Scene::test_load(STUTELEY_MISSION) else { return };
     s.ai.enabled = false;
     let h = hero_named(&s, "Stuteley").expect("Stuteley in H02");
     let order = s.slot_order(h, slot_of(&s, h, ITEM_BEGGAR));
@@ -79,8 +77,7 @@ fn stuteley_puts_on_and_takes_off_the_beggar_disguise() {
 
 #[test]
 fn moving_takes_the_disguise_off_first() {
-    let Some(gd) = test_game_data() else { return };
-    let mut s = Scene::load(&gd, STUTELEY_MISSION).unwrap();
+    let Some(mut s) = Scene::test_load(STUTELEY_MISSION) else { return };
     s.ai.enabled = false;
     let h = hero_named(&s, "Stuteley").unwrap();
     let mut t = 0;
@@ -104,8 +101,7 @@ fn moving_takes_the_disguise_off_first() {
 #[test]
 fn quick_action_waits_for_the_walk_a_disguise_defers() {
     use crate::actions::quick::{QuickActions, QuickCommand};
-    let Some(gd) = test_game_data() else { return };
-    let mut s = Scene::load(&gd, STUTELEY_MISSION).unwrap();
+    let Some(mut s) = Scene::test_load(STUTELEY_MISSION) else { return };
     s.ai.enabled = false;
     let h = hero_named(&s, "Stuteley").unwrap();
     let mut t = 0;
@@ -170,7 +166,7 @@ fn place_in_front(s: &mut Scene, g: usize, h: usize, d: f32) {
     let dir = s.sprites[gs].motion.as_deref().unwrap().dir;
     let (fx, fy) = crate::anim::dir_vector(dir);
     let p = (gp.0 + fx * d, gp.1 + fy * d);
-    assert!(put(s, h, p, dir_from_vector(-fx, -fy)), "walkable spot in front of the guard");
+    assert!(put(s, h, p, dir_from_vector(-fx, -fy)));
 }
 
 fn meter_after(s: &mut Scene, g: usize, t: &mut u64, ticks: u64) -> f32 {
@@ -192,8 +188,8 @@ fn guards_ignore_the_disguise_unless_they_saw_the_change() {
     let gs = s.ai.npcs[g].sprite;
     place_in_front(&mut s, g, h, 80.0);
     let mut t = 0;
-    assert!(s.ai.visibility(&s, g, h) > 0.0, "the guard sees Stuteley");
-    assert!(meter_after(&mut s, g, &mut t, 60) > 0.0, "undisguised: noticed");
+    assert!(s.ai.visibility(&s, g, h) > 0.0);
+    assert!(meter_after(&mut s, g, &mut t, 60) > 0.0);
 
     let Some((mut s, g, h)) = guard_and_stuteley() else { return };
     let gp = s.feet_of(gs);
@@ -201,14 +197,14 @@ fn guards_ignore_the_disguise_unless_they_saw_the_change() {
     let far = [(900.0, 0.0), (-900.0, 0.0), (0.0, 900.0), (0.0, -900.0)]
         .into_iter()
         .find(|&(dx, dy)| put(&mut s, h, (gp.0 + dx, gp.1 + dy), 0) && s.ai.visibility(&s, g, h) == 0.0);
-    assert!(far.is_some(), "a spot out of the guard's sight");
+    assert!(far.is_some());
     s.order_action(h, Order::Disguise, h).unwrap();
     run(&mut s, &mut t, 40, h, |s| s.is_disguised(h));
     assert!(s.is_disguised(h));
     assert!(!s.disguise_witnessed(gs, h));
     place_in_front(&mut s, g, h, 80.0);
-    assert!(s.ai.visibility(&s, g, h) > 0.0, "in plain view");
-    assert_eq!(meter_after(&mut s, g, &mut t, 200), 0.0, "disguised: ignored");
+    assert!(s.ai.visibility(&s, g, h) > 0.0);
+    assert_eq!(meter_after(&mut s, g, &mut t, 200), 0.0);
 
     let Some((mut s, g, h)) = guard_and_stuteley() else { return };
     place_in_front(&mut s, g, h, 80.0);
@@ -216,7 +212,7 @@ fn guards_ignore_the_disguise_unless_they_saw_the_change() {
     s.order_action(h, Order::Disguise, h).unwrap();
     run(&mut s, &mut t, 40, h, |s| s.is_disguised(h));
     assert!(s.disguise_witnessed(gs, h), "0xf6 seen: flag +0x7e4");
-    assert!(meter_after(&mut s, g, &mut t, 60) > 0.0, "witness still notices him");
+    assert!(meter_after(&mut s, g, &mut t, 60) > 0.0);
 }
 
 #[test]
@@ -253,8 +249,8 @@ fn intel_searcher_inspects_and_unmasks_a_disguised_hero() {
     }
     let (a, b) = (identify_from.expect("the searcher looks at the disguised hero"), unmasked.expect("and stops looking"));
     assert!(b - a >= IDENTIFY_DISGUISED_TICKS, "100-tick look ({a}..{b})");
-    assert!(s.disguise_witnessed(gs, h), "seen through");
-    assert!(s.ai.npcs[g].main > main_state::DEFAULT, "reacts to him");
+    assert!(s.disguise_witnessed(gs, h));
+    assert!(s.ai.npcs[g].main > main_state::DEFAULT);
 }
 
 fn step_sim(s: &mut Scene, rt: &mut Option<ScriptRuntime>, t: u64) {
@@ -342,7 +338,7 @@ fn marian_listens_unblips_and_fires_a_listenable_target() {
     assert!(!s.is_spying(h), "listen over: {seq:?}");
     assert_eq!(&seq[..3], &[anims::LISTEN_DOWN, anims::LISTEN, anims::LISTEN_UP], "{seq:?}");
     assert!(heard, "a listenable target within 750 px fires ActivatedByListenable");
-    assert_eq!(s.world.targets.targets[k].flags & crate::world::targets::TARGET_FLAG_LISTENABLE, 0, "one-shot");
+    assert_eq!(s.world.targets.targets[k].flags & crate::world::targets::TARGET_FLAG_LISTENABLE, 0);
     if let Some(r) = rt.as_ref() {
         for &e in &blipped_in {
             assert!(!r.host.world.entities[e].blipped, "actor {e} revealed by the listen");
@@ -352,20 +348,7 @@ fn marian_listens_unblips_and_fires_a_listenable_target() {
 
 #[test]
 fn disguise_and_listen_survive_save_and_load() {
-    use crate::save::{SAVE_VERSION, SaveHeader, SessionState, decode_mission_save, encode_mission_save};
     let Some(gd) = test_game_data() else { return };
-    let encode = |s: &Scene, t: u64| {
-        let hdr = SaveHeader {
-            version: SAVE_VERSION,
-            mission_name: s.mission_name.clone(),
-            mission_title: s.mission_name.clone(),
-            timestamp_secs: 0,
-            sim_tick: t,
-            in_campaign: false,
-            difficulty: crate::ui::Difficulty::Medium,
-        };
-        encode_mission_save(&hdr, &SessionState { sim_tick: t, ..Default::default() }, s, None).unwrap()
-    };
     for (mission, stem, order, ticks) in [(STUTELEY_MISSION, "Stuteley", Order::Disguise, 30), ("Sherwood", "LadyMarian", Order::Spy, 20)] {
         let mut a = Scene::load(&gd, mission).unwrap();
         a.ai.enabled = false;
@@ -428,7 +411,7 @@ fn walk_npc(s: &mut Scene, npc: usize, from: (f32, f32), to: (f32, f32)) {
     let area = s.sprites[npc].motion.as_deref().unwrap().area.unwrap();
     let nav = s.nav.as_ref().unwrap();
     let path = nav.find_path(area, from, area, to).expect("path for npc");
-    assert!(!path.is_empty(), "non-empty path for npc");
+    assert!(!path.is_empty());
     let m = s.sprites[npc].motion.as_deref_mut().unwrap();
     m.path = path;
     m.next = 0;
@@ -439,8 +422,7 @@ fn walk_npc(s: &mut Scene, npc: usize, from: (f32, f32), to: (f32, f32)) {
 /// FUN_004a0670 FUN_0048e670 FUN_0048e870
 #[test]
 fn beggar_receives_alms_from_rich_passing_civilian_and_hero_collects_coin() {
-    let Some(gd) = test_game_data() else { return };
-    let mut s = Scene::load(&gd, STUTELEY_MISSION).unwrap();
+    let Some(mut s) = Scene::test_load(STUTELEY_MISSION) else { return };
     s.ai.enabled = false;
     let h = hero_named(&s, "Stuteley").expect("Stuteley");
     let robin = hero_named(&s, "RobinHood").expect("RobinHood");
@@ -505,15 +487,15 @@ fn beggar_receives_alms_from_rich_passing_civilian_and_hero_collects_coin() {
     s.actions.npcs.get_mut(&civ).unwrap().money = 250;
     walk_npc(&mut s, civ, east_from, east_to);
     run(&mut s, &mut t, 25, h, |s| !s.actions.items.coins.is_empty());
-    assert!(s.actions.disguise.alms_given.contains(&civ), "alms_given recorded");
+    assert!(s.actions.disguise.alms_given.contains(&civ));
     assert_eq!(s.actions.npcs[&civ].money, 240, "civilian paid 10 gold");
-    assert_eq!(s.actions.items.coins.len(), 1, "one alms coin landed");
+    assert_eq!(s.actions.items.coins.len(), 1);
     assert!(s.actions.items.coins[0].beggar_ignored, "alms coin has +0xfc set");
 
     // Does not give a second time even if walking past again.
     walk_npc(&mut s, civ, east_from, east_to);
     run(&mut s, &mut t, 15, h, |_| false);
-    assert_eq!(s.actions.npcs[&civ].money, 240, "civilian only gives alms once");
+    assert_eq!(s.actions.npcs[&civ].money, 240);
     assert_eq!(s.actions.items.coins.len(), 1);
 
     let coin_sp = s.actions.items.coins[0].sprite;
@@ -527,22 +509,21 @@ fn beggar_receives_alms_from_rich_passing_civilian_and_hero_collects_coin() {
     let coin_pos = s.actions.items.coins[0].pos;
     let purse_before = s.actions.purse;
     assert!(put(&mut s, robin, coin_pos, 0));
-    assert!(s.order_collect_bonus(robin, coin_bonus), "hero collects alms coin");
+    assert!(s.order_collect_bonus(robin, coin_bonus));
     // 0x49795b [bin + data]
     let from = s.actions.now;
     for k in 1..=30 {
         s.step(from + k);
     }
     assert_eq!(s.actions.purse, purse_before + items::COIN_VALUE);
-    assert!(s.actions.items.coins.is_empty(), "coin removed from ground");
+    assert!(s.actions.items.coins.is_empty());
     assert!(s.sprites[coin_sp].hidden, "coin sprite hidden after pickup");
 }
 
 /// FUN_004a06e0 0x489b30
 #[test]
 fn beggar_disguise_flags_nearby_coins_for_guards_and_clears_on_exit() {
-    let Some(gd) = test_game_data() else { return };
-    let mut s = Scene::load(&gd, STUTELEY_MISSION).unwrap();
+    let Some(mut s) = Scene::test_load(STUTELEY_MISSION) else { return };
     let h = hero_named(&s, "Stuteley").expect("Stuteley");
     let base = s.feet_of(h);
     let area = s.sprites[h].motion.as_deref().unwrap().area.unwrap();
@@ -609,7 +590,7 @@ fn beggar_disguise_flags_nearby_coins_for_guards_and_clears_on_exit() {
         t += 1;
         s.step(t);
     }
-    assert_eq!(s.ai.npcs[g_idx].main, main_state::DEFAULT, "guard ignored beggar's coin");
+    assert_eq!(s.ai.npcs[g_idx].main, main_state::DEFAULT);
 
     // FUN_004a06e0
     s.order_action(h, Order::Disguise, h).unwrap();
@@ -633,25 +614,12 @@ fn beggar_disguise_flags_nearby_coins_for_guards_and_clears_on_exit() {
             break;
         }
     }
-    assert!(noticed, "guard noticed coin once Stuteley left disguise");
+    assert!(noticed);
 }
 
 #[test]
 fn alms_coins_and_flags_survive_save_and_load() {
-    use crate::save::{SAVE_VERSION, SaveHeader, SessionState, decode_mission_save, encode_mission_save};
     let Some(gd) = test_game_data() else { return };
-    let encode = |s: &Scene, t: u64| {
-        let hdr = SaveHeader {
-            version: SAVE_VERSION,
-            mission_name: s.mission_name.clone(),
-            mission_title: s.mission_name.clone(),
-            timestamp_secs: 0,
-            sim_tick: t,
-            in_campaign: false,
-            difficulty: crate::ui::Difficulty::Medium,
-        };
-        encode_mission_save(&hdr, &SessionState { sim_tick: t, ..Default::default() }, s, None).unwrap()
-    };
     let mut a = Scene::load(&gd, STUTELEY_MISSION).unwrap();
     a.ai.enabled = false;
     let h = hero_named(&a, "Stuteley").unwrap();

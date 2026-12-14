@@ -603,16 +603,8 @@ impl Scene {
 #[cfg(test)]
 mod tests {
     //! Shield tests on the shipped data (skipped when `game/` is missing).
-    use super::super::tests::{MISSION, hero, place_near, run};
+    use super::super::tests::{mission, hero, place_near, run};
     use super::*;
-    use crate::gamedata::test_game_data;
-
-    fn scene() -> Option<Scene> {
-        let gd = test_game_data()?;
-        let mut s = Scene::load(&gd, MISSION).unwrap();
-        s.ai.enabled = false;
-        Some(s)
-    }
 
     fn archer(s: &Scene) -> Option<usize> {
         let mut v: Vec<usize> = s
@@ -640,7 +632,7 @@ mod tests {
 
     #[test]
     fn will_slot_raises_and_lowers_the_shield() {
-        let Some(mut s) = scene() else { return };
+        let Some(mut s) = mission(false) else { return };
         let w = hero(&s, "WillScarlet");
         assert!(
             (0..3).any(|k| s.slot_order(w, k) == Some(Order::Shield)),
@@ -657,7 +649,7 @@ mod tests {
         assert!(s.shield_raised(w));
         assert!(seen[0].contains(&SHIELD_RAISE), "anims {:?}", seen[0]);
         assert_eq!(s.sprites[w].anim, SHIELD_HOLD, "anims {:?}", seen[0]);
-        assert_eq!(sprite_dir(&s.sprites[w]), feet_dir(&s, w, point), "faces the clicked point");
+        assert_eq!(sprite_dir(&s.sprites[w]), feet_dir(&s, w, point));
         s.order_action(w, Order::Shield, w).unwrap();
         run(&mut s, &mut t, 40, &[w], &mut seen);
         assert!(!s.shield_raised(w));
@@ -667,7 +659,7 @@ mod tests {
 
     #[test]
     fn another_order_lowers_the_shield_first() {
-        let Some(mut s) = scene() else { return };
+        let Some(mut s) = mission(false) else { return };
         let w = hero(&s, "WillScarlet");
         let p = s.feet_of(w);
         s.order_shield(w, Some((p.0 - 100.0, p.1)), None).unwrap();
@@ -684,7 +676,7 @@ mod tests {
 
     #[test]
     fn shield_blocks_arrows_from_the_front_only() {
-        let Some(mut s) = scene() else { return };
+        let Some(mut s) = mission(false) else { return };
         let a = archer(&s).expect("an archer in H02");
         let w = hero(&s, "WillScarlet");
         let r = hero(&s, "RobinHood");
@@ -693,10 +685,10 @@ mod tests {
         s.order_shield(w, Some(s.feet_of(a)), None).unwrap();
         let (mut t, mut seen) = (1, vec![vec![], vec![]]);
         run(&mut s, &mut t, 30, &[w, a], &mut seen);
-        assert!(s.npc_shoot(a, w), "archer shoots");
+        assert!(s.npc_shoot(a, w));
         run(&mut s, &mut t, 150, &[w, a], &mut seen);
         assert!(seen[1].contains(&ids::BOW_SHOOT), "archer anims {:?}", seen[1]);
-        assert_eq!(s.actions.heroes[&w].health, health, "blocked from the front");
+        assert_eq!(s.actions.heroes[&w].health, health);
         assert!(seen[0].contains(&SHIELD_BLOCK), "will anims {:?}", seen[0]);
         assert!(s.shield_raised(w));
 
@@ -705,19 +697,19 @@ mod tests {
         run(&mut s, &mut t, 30, &[w, a], &mut seen);
         assert!(s.npc_shoot(a, r));
         run(&mut s, &mut t, 150, &[w, a], &mut seen);
-        assert_eq!(s.actions.heroes[&r].health, rh, "covered behind the shield");
+        assert_eq!(s.actions.heroes[&r].health, rh);
 
         let p = s.feet_of(w);
         s.order_shield(w, Some((p.0 + 200.0, p.1)), None).unwrap();
         run(&mut s, &mut t, 30, &[w, a], &mut seen);
         assert!(s.npc_shoot(a, w));
         run(&mut s, &mut t, 150, &[w, a], &mut seen);
-        assert!(s.actions.heroes[&w].health < health, "hit from behind");
+        assert!(s.actions.heroes[&w].health < health);
     }
 
     #[test]
     fn block_check_geometry() {
-        let Some(mut s) = scene() else { return };
+        let Some(mut s) = mission(false) else { return };
         let w = hero(&s, "WillScarlet");
         let p = s.feet_of(w);
         s.order_shield(w, Some((p.0 + 100.0, p.1)), None).unwrap();
@@ -730,7 +722,7 @@ mod tests {
 
     #[test]
     fn walking_with_the_shield_keeps_facing() {
-        let Some(mut s) = scene() else { return };
+        let Some(mut s) = mission(false) else { return };
         let w = hero(&s, "WillScarlet");
         let p = s.feet_of(w);
         let point = (p.0 + 400.0, p.1);
@@ -739,7 +731,7 @@ mod tests {
         run(&mut s, &mut t, 30, &[w], &mut seen);
         let face = sprite_dir(&s.sprites[w]);
         let n = s.order_move(&[w], (p.0 - 80.0, p.1), false);
-        assert!(n > 0, "Will can walk there");
+        assert!(n > 0);
         let mut walked = false;
         for _ in 0..200 {
             run(&mut s, &mut t, 1, &[w], &mut seen);
@@ -780,7 +772,7 @@ mod tests {
 
     #[test]
     fn shield_stops_escorting_a_removed_teammate() {
-        let Some(mut s) = scene() else { return };
+        let Some(mut s) = mission(false) else { return };
         let w = hero(&s, "WillScarlet");
         let r = hero(&s, "RobinHood");
         s.order_shield(w, None, Some(r)).unwrap();
@@ -795,7 +787,7 @@ mod tests {
 
     #[test]
     fn protege_is_escorted_and_shield_state_round_trips() {
-        let Some(mut s) = scene() else { return };
+        let Some(mut s) = mission(false) else { return };
         let w = hero(&s, "WillScarlet");
         let r = hero(&s, "RobinHood");
         s.order_shield(w, None, Some(r)).unwrap();
@@ -839,7 +831,7 @@ mod tests {
     /// FUN_004b82e0
     #[test]
     fn arrow_sticks_in_the_shield_mid_flight() {
-        let Some(mut s) = scene() else { return };
+        let Some(mut s) = mission(false) else { return };
         let w = hero(&s, "WillScarlet");
         let r = hero(&s, "RobinHood");
         let p = s.feet_of(w);
@@ -868,7 +860,7 @@ mod tests {
 
     #[test]
     fn thrown_missiles_fly_past_the_shield() {
-        let Some(mut s) = scene() else { return };
+        let Some(mut s) = mission(false) else { return };
         let w = hero(&s, "WillScarlet");
         let r = hero(&s, "RobinHood");
         let p = s.feet_of(w);
@@ -878,12 +870,12 @@ mod tests {
         fly(&mut s, Missile::Apple, r, (p.0 + 100.0, p.1), (p.0 - 100.0, p.1), 20);
         run(&mut s, &mut t, 12, &[w], &mut seen);
         assert!(seen[0].contains(&SHIELD_BLOCK), "{:?}", seen[0]);
-        assert!(s.actions.projectiles.iter().any(|q| q.kind == Missile::Apple), "still flying");
+        assert!(s.actions.projectiles.iter().any(|q| q.kind == Missile::Apple));
     }
 
     #[test]
     fn soldier_shield_blocks_arrows() {
-        let Some(mut s) = scene() else { return };
+        let Some(mut s) = mission(false) else { return };
         s.ai.prisms.clear(); // no walls in the way
         s.ai.area_prism.clear();
         let r = hero(&s, "RobinHood");
@@ -900,7 +892,7 @@ mod tests {
         fly(&mut s, Missile::Arrow, r, (p.0 + 200.0, p.1), (p.0 - 50.0, p.1), 20);
         run(&mut s, &mut t, 25, &[g], &mut seen);
         let q = s.actions.projectiles.iter().find(|q| q.kind == Missile::Arrow && q.target == usize::MAX).unwrap();
-        assert_eq!((q.to.0, q.to.1), s.feet_of(g), "stuck in the soldier's shield");
+        assert_eq!((q.to.0, q.to.1), s.feet_of(g));
         s.npc_lower_shield(g);
         assert!(!s.shield_raised(g));
         assert_eq!(s.sprites[g].anim, SHIELD_LOWER);
@@ -909,7 +901,7 @@ mod tests {
     /// `FUN_004b82e0`: an apple does not hit a soldier in the step it strikes his shield (no `EVENT-APPLE` mark); the same throw without the shield does.
     #[test]
     fn missile_landing_on_the_bearer_in_the_blocking_step_misses_him() {
-        let Some(mut s) = scene() else { return };
+        let Some(mut s) = mission(false) else { return };
         s.ai.prisms.clear(); // no walls in the way
         s.ai.area_prism.clear();
         let r = hero(&s, "RobinHood");
@@ -934,7 +926,7 @@ mod tests {
             }
         }
         assert!(seen[0].contains(&SHIELD_BLOCK), "the shield took it: {:?}", seen[0]);
-        assert!(s.actions.npcs[&g].apple_until <= s.actions.now, "not hit in the step that strikes the shield");
+        assert!(s.actions.npcs[&g].apple_until <= s.actions.now);
         s.actions.projectiles.clear();
         s.npc_lower_shield(g);
         run(&mut s, &mut t, 20, &[g], &mut seen);

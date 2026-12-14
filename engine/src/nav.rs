@@ -1182,7 +1182,7 @@ mod tests {
     #[test]
     fn jump_oneway_either_end() {
         assert!(jump_oneway([true, false]));
-        assert!(jump_oneway([false, true]), "only end b may start the jump: still one-way");
+        assert!(jump_oneway([false, true]));
         assert!(!jump_oneway([true, true]));
         assert!(!jump_oneway([false, false]));
         for name in LEVELS {

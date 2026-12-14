@@ -33,11 +33,45 @@ fn key_frame_rule() {
     assert_eq!(key_tick(&group(0, &[1])), None);
 }
 
+pub(super) fn mission(ai: bool) -> Option<Scene> {
+    let mut s = Scene::test_load(MISSION)?;
+    s.ai.enabled = ai;
+    Some(s)
+}
+
 fn scene() -> Option<(Scene, u64)> {
-    let gd = test_game_data()?;
-    let mut s = Scene::load(&gd, MISSION).unwrap();
-    s.ai.enabled = false;
-    Some((s, 1))
+    Some((mission(false)?, 1))
+}
+
+impl Actions {
+    pub(super) fn round_trip(&self) -> Self {
+        let mut w = BinWriter::new();
+        self.serialize_state(&mut w);
+        let mut r = BinReader::new(w.as_bytes());
+        let mut restored = Self::default();
+        restored.restore_state(&mut r).unwrap();
+        assert_eq!(r.remaining(), 0);
+        restored
+    }
+}
+
+pub(super) fn hero_named(s: &Scene, stem: &str) -> Option<usize> {
+    s.heroes().into_iter().find(|&h| {
+        s.actions.heroes.get(&h).and_then(|x| x.stats.as_ref()).is_some_and(|st| st.rhs == stem)
+    })
+}
+
+pub(super) fn watch_until(
+    s: &mut Scene, t: &mut u64, max: u64, watch: &[usize], mut done: impl FnMut(&Scene) -> bool,
+) -> Vec<Vec<u16>> {
+    let mut seen = vec![Vec::new(); watch.len()];
+    for _ in 0..max {
+        run(s, t, 1, watch, &mut seen);
+        if done(s) {
+            break;
+        }
+    }
+    seen
 }
 
 pub(super) fn hero(s: &Scene, stem: &str) -> usize {
@@ -377,12 +411,7 @@ fn ko_meter_state_round_trips_save() {
         npc.ko_meter = 123;
         npc.ko_countdown = 2;
     }
-    let mut w = crate::save::codec::BinWriter::new();
-    s.actions.serialize_state(&mut w);
-    let bytes = w.into_bytes();
-    let mut r = crate::save::codec::BinReader::new(&bytes);
-    let mut restored = Actions::default();
-    restored.restore_state(&mut r).unwrap();
+    let restored = s.actions.round_trip();
 
     let hero = &restored.heroes[&h];
     assert_eq!(
@@ -455,10 +484,7 @@ fn arrow_flies_and_hits_a_soldier() {
     }
     // FUN_0047bb60 FUN_004b4260 0x4b52b2 [bin]
     assert_eq!(flight.len(), 4, "arrow flew {} ticks", flight.len());
-    assert!(
-        flight.windows(2).all(|w| w[0] != w[1]),
-        "arrow moves every tick"
-    );
+    assert!(flight.windows(2).all(|w| w[0] != w[1]));
     assert_eq!(s.actions.heroes[&h].arrows(), 11);
     assert_eq!(s.actions.npcs[&v].health, hp0 - dmg as i32);
     // 0x4739cb..0x4739e4
@@ -522,11 +548,7 @@ fn carry_and_drop_a_body() {
             frame.y as f32 + height as f32 / 2.0,
         );
         s.sprites[h].hidden = true;
-        assert_eq!(
-            s.npc_at(centre, t),
-            Some(v),
-            "body frame centre was not pickable"
-        );
+        assert_eq!(s.npc_at(centre, t), Some(v));
         s.sprites[h].hidden = false;
         if stem == "RobinHood" {
             // [bin]
@@ -600,7 +622,7 @@ fn tied_soldier_stays_down() {
         run(&mut s, &mut t, 1, &[h, v], &mut seen);
         if started.is_none() && s.sprites[h].anim == ids::TIE_UP {
             started = Some(t);
-            assert!(ground_dist(s.feet_of(h), s.feet_of(v)) < 30.0, "hands over the body");
+            assert!(ground_dist(s.feet_of(h), s.feet_of(v)) < 30.0);
         }
         if s.actions.npcs[&v].tied {
             break;
@@ -801,8 +823,7 @@ fn healed_or_woken_hero_only_gets_up() {
 
 #[test]
 fn ai_leaves_a_knocked_out_soldier_alone() {
-    let Some(gd) = test_game_data() else { return };
-    let mut s = Scene::load(&gd, MISSION).unwrap();
+    let Some(mut s) = Scene::test_load(MISSION) else { return };
     let mut t = 1;
     let h = hero(&s, "LittleJohn");
     let v = soldier(&s, 3);
@@ -867,7 +888,7 @@ fn search_body_wins_emb02_steal_mission() {
             break;
         }
     }
-    assert!(stole, "expected ActionEvent::Stole");
+    assert!(stole);
     assert_eq!(s.actions.npcs[&tc].money, 0);
     assert_eq!(rt.host.purse, 4000);
     assert_eq!(rt.outcome(), Some(crate::script::host::Outcome::Victory));
@@ -1007,15 +1028,15 @@ fn bow_target_range_is_checked_not_walked() {
     assert!(ground_dist(hp, s.feet_of(below)) > range);
     assert_eq!(s.can_shoot_target(h, far), Err("out of range"));
     assert_eq!(s.order_shoot_target(h, far), Err("out of range"));
-    assert!(s.actions.heroes[&h].steps.is_empty(), "no walk-up queued");
+    assert!(s.actions.heroes[&h].steps.is_empty());
     let mut seen = vec![vec![]];
     run(&mut s, &mut t, 30, &[h], &mut seen);
-    assert_eq!(s.feet_of(h), hp, "Robin stays put");
+    assert_eq!(s.feet_of(h), hp);
     assert!(s.target_in_bow_range(h, near));
     assert!(s.target_in_bow_range(h, below), "y stretched by 1.33, not 1 / ISO_Y");
     s.order_shoot_target(h, below).expect("in range below");
     run(&mut s, &mut t, 200, &[h], &mut seen);
-    assert_eq!(s.feet_of(h), hp, "shot where he stood");
+    assert_eq!(s.feet_of(h), hp);
     assert_eq!(
         s.world.targets.drain_events(),
         vec![crate::world::TargetEvent::Arrow { target: below_ti, hero: h }]
@@ -1139,7 +1160,7 @@ fn shoot_target_records_hit_and_approach_does_not_self_cancel() {
             break;
         }
     }
-    assert!(pulled, "BOW_DRAW never started");
+    assert!(pulled);
     assert!(fired && !cancelled, "shoot approach self-cancelled: fired={fired} cancelled={cancelled}");
 }
 
@@ -1197,7 +1218,7 @@ fn melee_fatigue_rises_exhausts_and_decays_for_hero_and_soldier() {
     assert_eq!(s.endurance(robin), 50);
     assert_eq!(s.melee_skill(john), 30);
     assert_eq!(s.endurance(john), 70);
-    assert!(s.endurance(guard) > 0, "soldier endurance should be parsed");
+    assert!(s.endurance(guard) > 0);
 
     let gp = s.feet_of(guard);
     {
@@ -1247,7 +1268,7 @@ fn melee_fatigue_rises_exhausts_and_decays_for_hero_and_soldier() {
             break;
         }
     }
-    assert!(!s.is_exhausted(robin), "hero should recover from exhaustion");
+    assert!(!s.is_exhausted(robin));
     assert_eq!(s.melee_fatigue(robin), 0);
 
     // FUN_00471b00
@@ -1284,7 +1305,7 @@ fn melee_fatigue_rises_exhausts_and_decays_for_hero_and_soldier() {
             break;
         }
     }
-    assert!(!s.is_exhausted(guard), "soldier should recover from exhaustion");
+    assert!(!s.is_exhausted(guard));
     assert_eq!(s.melee_fatigue(guard), 0);
 }
 
@@ -1437,12 +1458,7 @@ fn arrow_kill_gives_the_shooter_archery_experience() {
     // 0x4739af
     assert_eq!(s.actions.experience[&h].progress, [0, stats::ARROW_KILL_XP]);
     assert_eq!(s.actions.level_ups, 0);
-    let mut w = crate::save::codec::BinWriter::new();
-    s.actions.serialize_state(&mut w);
-    let bytes = w.into_bytes();
-    let mut r = crate::save::codec::BinReader::new(&bytes);
-    let mut restored = Actions::default();
-    restored.restore_state(&mut r).unwrap();
+    let restored = s.actions.round_trip();
     assert_eq!(restored.experience, s.actions.experience);
 }
 
@@ -1477,7 +1493,7 @@ fn finishing_blow_edge_cases_and_save_load() {
             || s.order_move(&[will], (p.0 - 40.0, p.1), false) > 0
     );
     run(&mut s, &mut t, 40, &[will, v], &mut seen);
-    assert!(matches!(s.npc_state(v), Some(NpcState::KnockedOut { .. })), "cancelled finish killed target");
+    assert!(matches!(s.npc_state(v), Some(NpcState::KnockedOut { .. })));
 
     place_near(&mut s, will, v, 20.0);
     s.order_action(will, Order::Finish, v).unwrap();
@@ -1487,7 +1503,7 @@ fn finishing_blow_edge_cases_and_save_load() {
     }
     s.actions.npcs.get_mut(&v).unwrap().carried_by = Some(john);
     run(&mut s, &mut t, 30, &[will, v], &mut seen);
-    assert!(matches!(s.npc_state(v), Some(NpcState::KnockedOut { .. })), "carried body was killed");
+    assert!(matches!(s.npc_state(v), Some(NpcState::KnockedOut { .. })));
     s.actions.npcs.get_mut(&v).unwrap().carried_by = None;
 
     s.order_action(will, Order::Finish, v).unwrap();
@@ -1503,7 +1519,7 @@ fn finishing_blow_edge_cases_and_save_load() {
         .into_iter()
         .filter(|e| matches!(e, ActionEvent::Died { target, .. } if *target == v))
         .count();
-    assert_eq!(extra_died, 0, "dead target should not be killed again");
+    assert_eq!(extra_died, 0);
 
     let v2 = soldier(&s, 2);
     set_ko(&mut s, v2);
@@ -1530,7 +1546,7 @@ fn finishing_blow_edge_cases_and_save_load() {
     let mut t2 = t;
     let mut seen2 = vec![vec![], vec![]];
     run(&mut s2, &mut t2, 40, &[will, v2], &mut seen2);
-    assert_eq!(s2.npc_state(v2), Some(NpcState::Dead), "reloaded finish did not kill");
+    assert_eq!(s2.npc_state(v2), Some(NpcState::Dead));
     let died = s2
         .drain_action_events()
         .into_iter()
@@ -1676,5 +1692,5 @@ fn arrow_pitch_matches_flight_slope_and_freezes_when_stuck() {
             break;
         }
     }
-    assert!(stuck_frame.is_some(), "arrow should have stuck in the ground");
+    assert!(stuck_frame.is_some());
 }

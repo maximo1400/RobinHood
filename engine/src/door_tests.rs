@@ -27,6 +27,23 @@ fn doors(s: &Scene, kind: LinkKind) -> Vec<usize> {
         .collect()
 }
 
+fn house_door(s: &Scene) -> usize {
+    let nav = s.nav.as_ref().unwrap();
+    doors(s, LinkKind::BuildingDoor).into_iter().find(|&i| nav.links[i].stop == 1).unwrap()
+}
+
+fn isolate_guard(s: &mut Scene) -> (usize, usize) {
+    let g = s.ai.npcs.iter().position(|n| {
+        n.role == Role::Guard && !n.ranged && s.door_user_of(n.sprite) == DoorUser::Soldier
+    }).unwrap();
+    let gs = s.ai.npcs[g].sprite;
+    for k in 0..s.ai.npcs.len() {
+        let sp = s.ai.npcs[k].sprite;
+        s.ai.set_lock(sp, crate::ai::LockOwner::Script, k != g);
+    }
+    (g, gs)
+}
+
 fn set_flags(s: &mut Scene, link: usize, flags: [bool; 4]) {
     let di = s.nav.as_ref().unwrap().door_of_link(link).unwrap();
     s.world.patches.set_gate_flags(di, flags, s.nav.as_mut());
@@ -49,7 +66,7 @@ fn put(s: &mut Scene, i: usize, li: usize, side: usize) {
 #[test]
 fn each_kind_of_character_has_its_own_lock() {
     let Some(mut s) = scene("H01_Lin_VL", &["RobinHood"]) else { return };
-    let house = *doors(&s, LinkKind::BuildingDoor).iter().find(|&&i| s.nav.as_ref().unwrap().links[i].stop == 1).unwrap();
+    let house = house_door(&s);
     let gate = doors(&s, LinkKind::Door)[0];
     let users = [HERO, PICKER, DoorUser::Soldier, DoorUser::Rider, DoorUser::Civilian];
     for (li, flags, want) in [
@@ -78,7 +95,7 @@ fn each_kind_of_character_has_its_own_lock() {
 fn soldier_stops_at_a_door_locked_for_soldiers_only() {
     for (flags, crosses) in [([true, false, true, false], true), ([false, true, false, false], false)] {
         let Some(mut s) = scene("H01_Lin_VL", &["RobinHood"]) else { return };
-        let li = *doors(&s, LinkKind::BuildingDoor).iter().find(|&&i| s.nav.as_ref().unwrap().links[i].stop == 1).unwrap();
+        let li = house_door(&s);
         set_flags(&mut s, li, [false; 4]);
         let g = s.ai.npcs.iter().find(|n| n.role == Role::Guard && s.door_user_of(n.sprite) == DoorUser::Soldier).unwrap().sprite;
         s.ai.enabled = false;
@@ -106,7 +123,7 @@ fn lock_picker_opens_a_locked_door() {
     s.ai.enabled = false;
     let hero = |s: &Scene, u: DoorUser| s.heroes().into_iter().find(|&h| s.actions.heroes.contains_key(&h) && s.door_user_of(h) == u).unwrap();
     let (robin, tuck) = (hero(&s, HERO), hero(&s, PICKER));
-    let li = *doors(&s, LinkKind::BuildingDoor).iter().find(|&&i| s.nav.as_ref().unwrap().links[i].stop == 1).unwrap();
+    let li = house_door(&s);
     let house = s.nav.as_ref().unwrap().links[li].b.area;
     for d in doors(&s, LinkKind::BuildingDoor) {
         if s.nav.as_ref().unwrap().links[d].b.area == house {
@@ -180,17 +197,12 @@ fn lost_hero_is_searched_for_in_the_house() {
     for (flags, locked, found) in [(SEEK_FLAG_LOST_ENEMY, false, true), (SEEK_FLAG_LOST_ENEMY, true, false), (SEEK_FLAG_LOOK_DIRECTED, false, false)] {
         let Some(mut s) = scene("H01_Lin_VL", &["RobinHood"]) else { return };
         let h = s.heroes()[0];
-        let li = *doors(&s, LinkKind::BuildingDoor).iter().find(|&&i| s.nav.as_ref().unwrap().links[i].stop == 1).unwrap();
+        let li = house_door(&s);
         let (a, b) = (s.nav.as_ref().unwrap().links[li].a, s.nav.as_ref().unwrap().links[li].b);
         for d in doors(&s, LinkKind::BuildingDoor) {
             set_flags(&mut s, d, if d == li { [false, locked, false, false] } else { [true; 4] });
         }
-        let g = s.ai.npcs.iter().position(|n| n.role == Role::Guard && !n.ranged && s.door_user_of(n.sprite) == DoorUser::Soldier).unwrap();
-        let gs = s.ai.npcs[g].sprite;
-        for k in 0..s.ai.npcs.len() {
-            let sp = s.ai.npcs[k].sprite;
-            s.ai.set_lock(sp, crate::ai::LockOwner::Script, k != g);
-        }
+        let (g, gs) = isolate_guard(&mut s);
         s.ai.restore_seek_point_states(&vec![(u64::MAX / 2, true); s.ai.seek_points.len()]);
         put(&mut s, h, li, 1);
         put(&mut s, gs, li, 0);
@@ -300,17 +312,12 @@ fn officer_sends_the_soldier_who_asks_him() {
 fn chased_hero_fleeing_into_house_is_searched_for_indoors() {
     let Some(mut s) = scene("H01_Lin_VL", &["RobinHood"]) else { return };
     let h = s.heroes()[0];
-    let li = *doors(&s, LinkKind::BuildingDoor).iter().find(|&&i| s.nav.as_ref().unwrap().links[i].stop == 1).unwrap();
+    let li = house_door(&s);
     let (a, b) = (s.nav.as_ref().unwrap().links[li].a, s.nav.as_ref().unwrap().links[li].b);
     for d in doors(&s, LinkKind::BuildingDoor) {
         set_flags(&mut s, d, if d == li { [false; 4] } else { [true; 4] });
     }
-    let g = s.ai.npcs.iter().position(|n| n.role == Role::Guard && !n.ranged && s.door_user_of(n.sprite) == DoorUser::Soldier).unwrap();
-    let gs = s.ai.npcs[g].sprite;
-    for k in 0..s.ai.npcs.len() {
-        let sp = s.ai.npcs[k].sprite;
-        s.ai.set_lock(sp, crate::ai::LockOwner::Script, k != g);
-    }
+    let (g, gs) = isolate_guard(&mut s);
     s.ai.restore_seek_point_states(&vec![(u64::MAX / 2, true); s.ai.seek_points.len()]);
     let nav = s.nav.clone().unwrap();
     let into_dir = crate::anim::dir_from_vector(b.pos.0 - a.pos.0, b.pos.1 - a.pos.1);
@@ -353,15 +360,10 @@ fn chased_hero_fleeing_into_house_is_searched_for_indoors() {
 #[test]
 fn posted_guard_inside_house_walks_out_on_resume() {
     let Some(mut s) = scene("H01_Lin_VL", &["RobinHood"]) else { return };
-    let li = *doors(&s, LinkKind::BuildingDoor).iter().find(|&&i| s.nav.as_ref().unwrap().links[i].stop == 1).unwrap();
+    let li = house_door(&s);
     let (a, b) = (s.nav.as_ref().unwrap().links[li].a, s.nav.as_ref().unwrap().links[li].b);
     set_flags(&mut s, li, [false; 4]);
-    let g = s.ai.npcs.iter().position(|n| n.role == Role::Guard && !n.ranged && s.door_user_of(n.sprite) == DoorUser::Soldier).unwrap();
-    let gs = s.ai.npcs[g].sprite;
-    for k in 0..s.ai.npcs.len() {
-        let sp = s.ai.npcs[k].sprite;
-        s.ai.set_lock(sp, crate::ai::LockOwner::Script, k != g);
-    }
+    let (g, gs) = isolate_guard(&mut s);
     put(&mut s, gs, li, 1);
     {
         let n = &mut s.ai.npcs[g];
@@ -384,7 +386,7 @@ fn lock_pick_handles_inplace_order_damage_ko_and_save_load() {
     let Some(mut s) = scene("S01_Not_VL", &["RobinHood", "Friar Tuck"]) else { return };
     s.ai.enabled = false;
     let tuck = s.heroes().into_iter().find(|&h| s.actions.heroes.contains_key(&h) && s.door_user_of(h) == PICKER).unwrap();
-    let li = *doors(&s, LinkKind::BuildingDoor).iter().find(|&&i| s.nav.as_ref().unwrap().links[i].stop == 1).unwrap();
+    let li = house_door(&s);
     let house = s.nav.as_ref().unwrap().links[li].b.area;
     for d in doors(&s, LinkKind::BuildingDoor) {
         if s.nav.as_ref().unwrap().links[d].b.area == house {

@@ -832,7 +832,7 @@ mod tests {
         }
         s.on_hero_hit(h, Some(v), Hit { health: 0, ko: 250 });
         assert_eq!(s.sprites[h].anim, ids::KNOCKED_FLAT, "crouched KO plays 46");
-        assert!(!s.crouched(h), "crouched KO clears crouch");
+        assert!(!s.crouched(h));
 
         let (mut s, h, v) = load_h02();
         s.order_crouch(h, true).unwrap();

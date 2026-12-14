@@ -955,7 +955,7 @@ mod tests {
         let from = (near(&nav, l1.a.area, l1.a.pos), l1.a.area);
         let to = (near(&nav, l2.a.area, l2.a.pos), l2.a.area);
         let path = nav.find_path_caps(from.1, from.0, to.1, to.0, Caps::NPC).unwrap();
-        assert!(path.iter().any(|p| nav.areas[p.area].interior), "route through the building");
+        assert!(path.iter().any(|p| nav.areas[p.area].interior));
         let ticks = run(&nav, &robin, from, to, Caps::NPC).unwrap();
         assert!(!ticks.last().unwrap().inside);
         assert!(ticks.iter().any(|t| t.inside));
@@ -1039,7 +1039,7 @@ mod scene_tests {
                 let ticks = walk(&mut s, h, target, 8000);
                 let flight = ticks.iter().find(|x| [26, 29, 32].contains(&x.1));
                 eprintln!("{mission} jump {:?} {:?} -> {:?} h {:?}: hero {hi} {} target {target:?} flight {:?}", l.kind, l.a.pos, l.b.pos, l.heights, s.sprites[h].label, flight);
-                assert!(flight.is_some(), "no jump anim");
+                assert!(flight.is_some());
                 return;
             }
         }
@@ -1076,7 +1076,7 @@ mod scene_tests {
             if hit {
                 return Some((s, h, start));
             }
-            assert!(m.is_moving(), "never climbed");
+            assert!(m.is_moving());
         }
         panic!("never climbed");
     }
@@ -1094,15 +1094,15 @@ mod scene_tests {
             assert!([crate::actions::ids::HIT_DEAD, crate::actions::ids::FALL_KO].contains(&anim), "anim {anim}");
             s.step(now);
             let m = s.sprites[h].motion.as_deref().unwrap();
-            assert!(m.climb.transit.is_none() && !m.is_moving(), "still crossing");
+            assert!(m.climb.transit.is_none() && !m.is_moving());
             assert_eq!(m.climb.lift, 0.0);
             let feet = s.sprites[h].pos;
             for t in now + 1..now + 20 {
                 s.step(t);
                 let m = s.sprites[h].motion.as_deref().unwrap();
                 assert!(m.climb.transit.is_none() && !m.is_moving());
-                assert_eq!(s.sprites[h].pos, feet, "downed hero moved");
-                assert_eq!(s.sprites[h].anim, anim, "KO / death anim overwritten");
+                assert_eq!(s.sprites[h].pos, feet);
+                assert_eq!(s.sprites[h].anim, anim);
                 assert_eq!(m.anim, anim);
             }
         }
@@ -1115,13 +1115,13 @@ mod scene_tests {
         let Some((mut s, h, start)) = on_ladder(true) else { return };
         let nav = s.nav.clone().unwrap();
         let end = *s.sprites[h].motion.as_deref().unwrap().climb.transit.as_ref().unwrap().end();
-        assert_ne!(s.sprites[h].motion.as_deref().unwrap().area, Some(end.area), "still on the near side");
+        assert_ne!(s.sprites[h].motion.as_deref().unwrap().area, Some(end.area));
         let (ga, gp) = nav.resolve(start, None, 32).unwrap();
         assert_eq!(s.order_move_into(&[h], ga, gp, false), 1);
         let m = s.sprites[h].motion.as_deref().unwrap();
-        assert!(m.climb.transit.is_some(), "the crossing is finished first");
+        assert!(m.climb.transit.is_some());
         let p0 = m.path[0];
-        assert_eq!(p0.area, end.area, "new path starts on the landing side");
+        assert_eq!(p0.area, end.area);
         assert!((p0.pos.0 - end.pos.0).hypot(p0.pos.1 - end.pos.1) < 16.0, "{:?} vs {:?}", p0.pos, end.pos);
         let mut landed = false;
         for t in 7000..13000 {
@@ -1148,8 +1148,7 @@ mod scene_tests {
 
     #[test]
     fn hero_climbs_to_upper_floor_in_derby() {
-        let Some(gd) = test_game_data() else { return };
-        let mut s = Scene::load(&gd, "S04_Der_EC").unwrap();
+        let Some(mut s) = Scene::test_load("S04_Der_EC") else { return };
         let h = s.heroes().into_iter().find(|&h| s.actor_of_sprite(h).is_none()).unwrap();
         let nav = s.nav.clone().unwrap();
         let start = s.sprites[h].motion.as_deref().unwrap().pos;
@@ -1175,8 +1174,7 @@ mod scene_tests {
     /// FUN_00469770
     #[test]
     fn ladder_get_off_pulls_up_at_the_doorway() {
-        let Some(gd) = test_game_data() else { return };
-        let mut s = Scene::load(&gd, "S04_Der_EC").unwrap();
+        let Some(mut s) = Scene::test_load("S04_Der_EC") else { return };
         s.ai.enabled = false;
         let h = s.heroes().into_iter().find(|&h| s.actor_of_sprite(h).is_none()).unwrap();
         let nav = s.nav.clone().unwrap();
@@ -1221,8 +1219,7 @@ mod scene_tests {
     /// from the hang point, so the ledge masks (196 / 206) do not hide him for its last frames.
     #[test]
     fn wall_get_off_is_not_hidden_by_the_ledge_masks() {
-        let Some(gd) = test_game_data() else { return };
-        let mut s = Scene::load(&gd, "H01_Lin_VL").unwrap();
+        let Some(mut s) = Scene::test_load("H01_Lin_VL") else { return };
         s.ai.enabled = false;
         let nav = s.nav.clone().unwrap();
         let h = *s.heroes().iter().find(|&&h| crate::anim::AnimTable::new(s.sprites[h].object()).has(22)).unwrap();

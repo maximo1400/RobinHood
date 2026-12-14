@@ -5,11 +5,7 @@ use crate::gamedata::test_game_data;
 use crate::nav::{Caps, Link, LinkKind};
 use crate::scene::Scene;
 
-const MISSION: &str = "H02_Not_EC";
-
-fn hero_named(s: &Scene, stem: &str) -> Option<usize> {
-    s.heroes().into_iter().find(|&h| s.actions.heroes.get(&h).and_then(|x| x.stats.as_ref()).is_some_and(|st| st.rhs == stem))
-}
+use super::super::tests::{MISSION, hero_named, watch_until as run};
 
 fn caps(s: &Scene, h: usize) -> Caps {
     Caps::from_skills(&s.actions.heroes[&h].stats.as_ref().unwrap().skills)
@@ -37,24 +33,6 @@ fn put(s: &mut Scene, h: usize, area: usize, p: (f32, f32)) {
     sp.sort_y = sp.pos.1;
 }
 
-/// Step until `done` (or `max` ticks); returns the distinct anims of `watch` in play order.
-fn run(s: &mut Scene, t: &mut u64, max: u64, watch: &[usize], mut done: impl FnMut(&Scene) -> bool) -> Vec<Vec<u16>> {
-    let mut seq: Vec<Vec<u16>> = vec![Vec::new(); watch.len()];
-    for _ in 0..max {
-        *t += 1;
-        s.step(*t);
-        for (k, &h) in watch.iter().enumerate() {
-            let a = s.sprites[h].anim;
-            if seq[k].last() != Some(&a) {
-                seq[k].push(a);
-            }
-        }
-        if done(s) {
-            break;
-        }
-    }
-    seq
-}
 
 struct Setup {
     s: Scene,
@@ -92,20 +70,19 @@ fn setup_in(mission: &str) -> Option<Setup> {
 fn mount(x: &mut Setup) {
     let (john, robin) = (x.john, x.robin);
     assert_eq!(x.s.legup_rider_for(&[robin], john), Some(robin));
-    assert_eq!(x.s.legup_rider_for(&[john], john), None, "Little John cannot climb on himself");
+    assert_eq!(x.s.legup_rider_for(&[john], john), None);
     x.s.order_legup_mount(robin, john).unwrap();
     let seq = run(&mut x.s, &mut x.t, 400, &[robin, john], |s| s.on_legup_hands(robin));
     assert!(x.s.on_legup_hands(robin), "Robin on the hands: {seq:?}");
     assert!(seq[0].ends_with(&[anims::RIDER_MOUNT, anims::RIDER_ON_HANDS]), "rider anims {:?}", seq[0]);
     assert!(seq[1].ends_with(&[anims::BASE_MOUNT, anims::BASE_HOLD]), "base anims {:?}", seq[1]);
-    assert_eq!(x.s.feet_of(robin), x.s.feet_of(john), "the rider stands on Little John's feet position");
-    assert!(x.s.sprites[robin].sort_y > x.s.sprites[john].sort_y, "drawn in front of him");
+    assert_eq!(x.s.feet_of(robin), x.s.feet_of(john));
+    assert!(x.s.sprites[robin].sort_y > x.s.sprites[john].sort_y);
 }
 
 #[test]
 fn legup_ledge_is_closed_without_little_john() {
-    let Some(gd) = test_game_data() else { return };
-    let s = Scene::load(&gd, MISSION).unwrap();
+    let Some(s) = Scene::test_load(MISSION) else { return };
     let robin = hero_named(&s, "RobinHood").unwrap();
     let (l, side) = legup_ledge(&s, robin).expect("nottingham has a ledge that needs a leg-up");
     let (lo, hi) = if side == 0 { (l.a, l.b) } else { (l.b, l.a) };
@@ -233,7 +210,7 @@ fn get_off_walls_skip_shared_area_seams() {
         }
     }
     let walls = solid_walls(&edges);
-    assert!(!walls.contains(&((10.0, 8.0), (10.0, 2.0))), "right area's seam edge kept as a wall");
+    assert!(!walls.contains(&((10.0, 8.0), (10.0, 2.0))));
     assert!(walls.contains(&((0.0, 0.0), (10.0, 0.0))));
     assert!(walls.contains(&((20.0, 2.0), (20.0, 8.0))));
 }
@@ -270,9 +247,9 @@ fn only_jumpers_climb_onto_the_hands() {
     let Some(x) = setup() else { return };
     let tuck = hero_named(&x.s, "Friar Tuck").or_else(|| hero_named(&x.s, "FriarTuck"));
     if let Some(tuck) = tuck {
-        assert_eq!(x.s.legup_rider_for(&[tuck], x.john), None, "Tuck has no jump skill");
+        assert_eq!(x.s.legup_rider_for(&[tuck], x.john), None);
     }
-    assert_eq!(x.s.legup_rider_for(&[x.robin], x.robin), None, "Robin is not in a stance");
+    assert_eq!(x.s.legup_rider_for(&[x.robin], x.robin), None);
 }
 
 #[test]
@@ -295,7 +272,7 @@ fn shield_bearer_climbs_onto_the_hands() {
         x.s.order_legup_mount(will, john).unwrap();
         let seq = run(&mut x.s, &mut x.t, 400, &[will, john], |s| s.on_legup_hands(will));
         assert!(x.s.on_legup_hands(will), "Will on the hands (offset {offset}): {seq:?}");
-        assert!(!x.s.shield_raised(will), "shield put away");
+        assert!(!x.s.shield_raised(will));
         assert!(seq[0].ends_with(&[anims::RIDER_MOUNT, anims::RIDER_ON_HANDS]), "rider anims {:?}", seq[0]);
         run(&mut x.s, &mut x.t, 30, &[will], |_| false);
         assert!(x.s.on_legup_hands(will));
@@ -308,7 +285,7 @@ fn low_ceiling_refuses_the_mount() {
     use crate::ai::perception::{Plane, Prism};
     let Some(mut x) = setup() else { return };
     let (john, robin) = (x.john, x.robin);
-    assert!(x.s.legup_headroom(john), "open sky at the ledge foot");
+    assert!(x.s.legup_headroom(john));
     let p = x.s.ai.point3(&x.s, john);
     let ground = vec![(p[0] - 20.0, p[1] - 20.0), (p[0] + 20.0, p[1] - 20.0), (p[0] + 20.0, p[1] + 20.0), (p[0] - 20.0, p[1] + 20.0)];
     let ceiling = Prism {
@@ -324,7 +301,7 @@ fn low_ceiling_refuses_the_mount() {
     let low = Prism { bottom: Plane { p: 0.0, q: 0.0, r: p[2] + 40.0 }, ..ceiling.clone() };
     assert!(!low.blocks_vertical(p[0], p[1], p[2] + 90.0, p[2] + 50.0));
     assert!(ceiling.blocks_vertical(p[0], p[1], p[2] + 90.0, p[2] + 50.0));
-    assert!(!ceiling.blocks_vertical(p[0] + 30.0, p[1], p[2] + 90.0, p[2] + 50.0), "outside the footprint");
+    assert!(!ceiling.blocks_vertical(p[0] + 30.0, p[1], p[2] + 90.0, p[2] + 50.0));
     x.s.ai.prisms.push(ceiling);
     assert!(!x.s.legup_headroom(john));
     x.s.order_legup_mount(robin, john).unwrap();
@@ -354,7 +331,7 @@ fn little_john_walks_with_the_rider_on_his_hands() {
     let seq = run(&mut x.s, &mut x.t, 300, &[john, robin], |s| {
         if s.sprites[john].anim == ids::LEGUP_WALK {
             rode = true;
-            assert_eq!(s.feet_of(robin), s.feet_of(john), "the rider rides on Little John's position");
+            assert_eq!(s.feet_of(robin), s.feet_of(john));
             assert_eq!(sprite_dir(&s.sprites[robin]), (sprite_dir(&s.sprites[john]) + 8) & 15);
             assert_eq!(s.sprites[robin].anim, anims::RIDER_ON_HANDS);
         }
@@ -372,8 +349,7 @@ fn little_john_walks_with_the_rider_on_his_hands() {
 /// 0x496510 [bin]
 #[test]
 fn little_john_carries_with_his_own_anims() {
-    let Some(gd) = test_game_data() else { return };
-    let mut s = Scene::load(&gd, MISSION).unwrap();
+    let Some(mut s) = Scene::test_load(MISSION) else { return };
     s.ai.enabled = false;
     let john = hero_named(&s, "LittleJohn").unwrap();
     let robin = hero_named(&s, "RobinHood").unwrap();

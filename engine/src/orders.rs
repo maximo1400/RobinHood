@@ -391,7 +391,6 @@ impl ClickTracker {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::gamedata::test_game_data;
     use crate::scene::Scene;
 
     #[test]
@@ -411,8 +410,7 @@ mod tests {
     /// FUN_005b86b0
     #[test]
     fn mover_step_turn_penalty_matches_post_step_check() {
-        let Some(gd) = test_game_data() else { return };
-        let scene = Scene::load(&gd, "H01_Lin_VL").unwrap();
+        let Some(scene) = Scene::test_load("H01_Lin_VL") else { return };
         let robin = scene.heroes()[0];
         let obj = scene.sprites[robin].object();
         let table = AnimTable::new(obj);
@@ -436,7 +434,7 @@ mod tests {
                 break;
             }
         }
-        assert!(m_aligned.pos.0 > 0.0, "aligned mover advances");
+        assert!(m_aligned.pos.0 > 0.0);
         assert_eq!(m_one.dir, 4);
         assert!((m_one.pos.0 - m_aligned.pos.0).abs() < 1e-4, "1-step turn takes full stride");
         assert!(m_four.dir < 4, "4-step turn still turning");

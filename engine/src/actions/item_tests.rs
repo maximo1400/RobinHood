@@ -1,17 +1,10 @@
 //! Hero items on the shipped data (skipped when `game/` is missing): the slot → order mapping, the
 //! animation, the charge used and the effect each item has on a guard.
 
-use super::tests::{MISSION, hero, place_near, run, soldier};
+use super::tests::{MISSION, mission as scene, hero, place_near, run, soldier};
 use super::*;
 use crate::ai::{main_state, sub};
 use crate::gamedata::test_game_data;
-
-fn scene(ai: bool) -> Option<Scene> {
-    let gd = test_game_data()?;
-    let mut s = Scene::load(&gd, MISSION).unwrap();
-    s.ai.enabled = ai;
-    Some(s)
-}
 
 /// Run until hero `h` is idle (at most `max` ticks), collecting the action events and the item
 /// stimuli the AI would read.
@@ -57,7 +50,7 @@ fn item_slots_map_to_orders() {
     let v = soldier(&s, 0);
     assert_eq!(s.can_order(r, Order::Catapult, v), Err("no such item"));
     assert_eq!(s.can_order(j, Order::Whistle, v), Err("used on oneself"));
-    assert!(s.can_order(j, Order::Whistle, j).is_ok(), "the whistle needs no charge");
+    assert!(s.can_order(j, Order::Whistle, j).is_ok());
 }
 
 #[test]
@@ -96,8 +89,8 @@ fn apple_hits_a_guard_with_event_apple() {
     assert!(evs.iter().any(|e| matches!(e, ActionEvent::MissileLanded { kind: Missile::Apple, hit: Some(x), .. } if *x == v)));
     let h = heard.iter().find(|h| h.kind == HeardKind::Apple).expect("EVENT-APPLE");
     assert_eq!(h.to, Some(v));
-    assert!(ground_dist(h.pos, from) < 1.0, "the thrower's position");
-    assert_eq!(s.actions.npcs[&v].health, health, "an apple does no damage");
+    assert!(ground_dist(h.pos, from) < 1.0);
+    assert_eq!(s.actions.npcs[&v].health, health);
 }
 
 #[test]
@@ -142,7 +135,7 @@ fn purse_lands_on_the_ground_as_a_lure() {
     let h = heard.iter().find(|h| h.kind == HeardKind::Purse).expect("purse noise");
     assert!(ground_dist(h.pos, at) < 2.0);
     assert_eq!(h.radius, PURSE_RADIUS);
-    assert!(ground_dist(h.pos, s.feet_of(v)) < PURSE_RADIUS, "the guard is in earshot");
+    assert!(ground_dist(h.pos, s.feet_of(v)) < PURSE_RADIUS);
 }
 
 #[test]
@@ -236,7 +229,7 @@ fn round15_item_slots() {
     assert_eq!(s.actions.heroes[&tuck].item_count(ITEM_WASPS), 6);
     assert_eq!(s.actions.heroes[&tuck].item_count(ITEM_ALE), 6);
     let v = soldier(&s, 0);
-    assert!(s.can_order(w, Order::Strangle, v).is_ok(), "the strangle needs no charge");
+    assert!(s.can_order(w, Order::Strangle, v).is_ok());
     assert!(s.can_order(tuck, Order::SetAle, tuck).is_ok());
     // Pool sprites for the carried items, hidden until used.
     for p in [items::Prop::Net, items::Prop::Nest, items::Prop::Wasp, items::Prop::Ale, items::Prop::Coin, items::Prop::Apple] {
@@ -265,7 +258,7 @@ fn thrown_apple_is_drawn_in_flight() {
             break;
         }
     }
-    assert!(flew, "apple drawn in flight");
+    assert!(flew);
     assert!(s.actions.items.pool.iter().filter(|x| x.0 == items::Prop::Apple).all(|&(_, i)| s.sprites[i].hidden));
 }
 
@@ -299,7 +292,7 @@ fn net_catches_a_guard_until_freed() {
         assert_eq!(s.ai.npcs[k].sub, sub::UNDER_NET);
     }
     run(&mut s, &mut t, 200, &[st, v], &mut seen);
-    assert_eq!(s.net_of(v), Some(net), "still caught");
+    assert_eq!(s.net_of(v), Some(net));
     assert_eq!(s.sprites[v].anim, ids::NETTED);
     assert!(!s.sprites[net].hidden);
     assert_eq!(s.sprites[net].anim, items::NET_HOLD);
@@ -321,13 +314,13 @@ fn net_catches_a_guard_until_freed() {
     // [bin + data]
     assert_eq!(mate_anims, [ids::SEARCH_BODY, ids::TAKE_NET]);
     assert!((83..=91).contains(&(t - from)), "{} ticks", t - from);
-    assert_eq!(s.net_of(v), None, "freed");
+    assert_eq!(s.net_of(v), None);
     // 0x478525 [bin]
     let pulled = pulled.expect("pulled away");
     assert_eq!(t - pulled, items::NET_TAKEN_TICKS);
-    assert!(s.sprites[net].hidden, "the net is gone");
+    assert!(s.sprites[net].hidden);
     assert!(s.actions.items.nets.is_empty());
-    assert!(s.world.bonuses.bonuses.iter().all(|b| b.collected || b.sprite != Some(net)), "nothing left to click");
+    assert!(s.world.bonuses.bonuses.iter().all(|b| b.collected || b.sprite != Some(net)));
     // 0x4b12d0 FUN_00464630
     assert_eq!(s.sprites[v].anim, ids::GET_UP);
     run(&mut s, &mut t, 60, &[st, v], &mut seen);
@@ -359,7 +352,7 @@ fn empty_and_torn_nets_stay_until_taken_back() {
         assert!(!s.sprites[net].hidden, "still there after a minute");
         assert_eq!(s.sprites[net].anim, if torn { items::NET_TORN_LIE } else { items::PROP_STAND });
         let b = s.world.bonuses.bonuses.iter().find(|b| b.sprite == Some(net) && !b.collected).unwrap().index;
-        assert!(!s.can_collect_bonus(robin, b), "no net slot");
+        assert!(!s.can_collect_bonus(robin, b));
         s.sprites[v].hidden = true;
         assert!(s.order_collect_bonus(st, b));
         for _ in 0..400 {
@@ -434,7 +427,7 @@ fn stuteley_takes_back_a_net_with_somebody_in_it() {
     let (mut t, mut seen) = (1, vec![vec![], vec![]]);
     run_item(&mut s, &mut t, st, &[st, v], &mut seen);
     let net = s.net_of(v).expect("caught");
-    assert_eq!(s.net_to_take(robin, v), None, "no net slot");
+    assert_eq!(s.net_to_take(robin, v), None);
     let b = s.net_to_take(st, v).expect("his net");
     assert!(s.order_collect_bonus(st, b));
     let from = t;
@@ -458,7 +451,7 @@ fn stuteley_takes_back_a_net_with_somebody_in_it() {
     s.cancel_actions(&[st]);
     assert!(!s.order_collect_bonus(st, b));
     assert!(!s.npc_take_net_off(soldier(&s, 1), v));
-    assert_eq!(s.net_of(v), Some(net), "still in it while it slides");
+    assert_eq!(s.net_of(v), Some(net));
     assert_eq!(s.actions.heroes[&st].item_count(ITEM_NET), 5);
     let mut w = crate::save::codec::BinWriter::new();
     s.actions.items.serialize(&mut w);
@@ -469,7 +462,7 @@ fn stuteley_takes_back_a_net_with_somebody_in_it() {
     assert_eq!(back.nets, s.actions.items.nets);
     assert_eq!(back.nets[0].taker, Some(st));
     run(&mut s, &mut t, items::NET_TAKEN_TICKS, &[st, v], &mut seen);
-    assert_eq!(s.net_of(v), None, "free");
+    assert_eq!(s.net_of(v), None);
     assert_eq!(s.actions.heroes[&st].item_count(ITEM_NET), 6);
     assert!(s.actions.items.nets.is_empty() && s.sprites[net].hidden);
     assert_eq!(s.sprites[v].anim, ids::GET_UP);
@@ -493,7 +486,7 @@ fn wasps_sting_a_guard() {
     assert!(seen[0].contains(&ids::THROW_WASPS), "anims {:?}", seen[0]);
     assert_eq!(s.actions.heroes[&tuck].item_count(ITEM_WASPS), 5);
     assert_eq!(s.actions.items.wasps.len(), items::WASP_COUNT);
-    assert!(s.actions.items.wasps.iter().any(|w| !s.sprites[w.sprite].hidden), "wasps drawn");
+    assert!(s.actions.items.wasps.iter().any(|w| !s.sprites[w.sprite].hidden));
     for _ in 0..400 {
         run(&mut s, &mut t, 1, &[tuck, v], &mut seen);
         if seen[1].contains(&ids::STUNG) {
@@ -501,8 +494,8 @@ fn wasps_sting_a_guard() {
         }
     }
     assert!(seen[1].contains(&ids::STUNG), "guard anims {:?}", seen[1]);
-    assert_eq!(s.actions.npcs[&v].health, health, "stings do no damage");
-    assert!(s.actions.items.wasps.len() < items::WASP_COUNT, "a stinging wasp dies");
+    assert_eq!(s.actions.npcs[&v].health, health);
+    assert!(s.actions.items.wasps.len() < items::WASP_COUNT);
     // 0x4be1a0 [bin]
     let nest = s.actions.items.nests[0].sprite;
     s.actions.items.wasps.clear();
@@ -574,7 +567,7 @@ fn ale_is_drunk_by_a_guard() {
     assert!(reacted, "guard {:x}", s.ai.npcs[k].sub);
     assert!(drank, "guard anims {:?}", seen[1]);
     assert_eq!(s.actions.npcs[&v].drunk, expected_drunk);
-    assert!(s.actions.items.ales.is_empty(), "the ale is consumed");
+    assert!(s.actions.items.ales.is_empty());
     assert!(s.sprites[ale].hidden);
     // FUN_00486fa0 0x4877ed..0x487973
     s.ai.npcs[k].tracking = false;
@@ -645,13 +638,7 @@ fn item_state_round_trips() {
     let (mut t, mut seen) = (1, vec![vec![]]);
     run_item(&mut s, &mut t, st, &[st], &mut seen);
     assert!(s.net_of(v).is_some());
-    let mut w = crate::save::codec::BinWriter::new();
-    s.actions.serialize_state(&mut w);
-    let bytes = w.into_bytes();
-    let mut a = Actions::default();
-    let mut r = crate::save::codec::BinReader::new(&bytes);
-    a.restore_state(&mut r).unwrap();
-    assert_eq!(r.remaining(), 0);
+    let a = s.actions.round_trip();
     assert_eq!(a.npcs[&v].netted, s.actions.npcs[&v].netted);
     assert_eq!(a.items.nets, s.actions.items.nets);
     assert_eq!(a.items.pool, s.actions.items.pool);
@@ -695,7 +682,7 @@ fn wasp_sting_triggers_wasp_in_armour_and_wasp_away() {
     let stung_tick = stung_at.expect("guard never entered WASP_IN_ARMOUR");
     assert_eq!(s.ai.npcs[k].main, main_state::WONDERING);
     assert!(s.ai.is_locked(v));
-    assert_eq!(s.ai.visibility(&s, k, tuck), 0.0, "blind during WASP_IN_ARMOUR");
+    assert_eq!(s.ai.visibility(&s, k, tuck), 0.0);
     let recover = s.actions.npcs[&v].recover_at.expect("recover_at set");
     let expected_dur = one_pass * u64::from(loops);
     assert!((recover - stung_tick) <= expected_dur && (recover + 2) >= stung_tick + expected_dur,
@@ -708,7 +695,7 @@ fn wasp_sting_triggers_wasp_in_armour_and_wasp_away() {
         if s.ai.npcs[k].sub == sub::WONDERING_LOOKING_1 {
             looking1 = true;
             assert_eq!(s.ai.npcs[k].main, main_state::WONDERING);
-            assert!(!s.ai.is_locked(v), "combat lock released on EVENT-WASP-AWAY");
+            assert!(!s.ai.is_locked(v));
             break;
         }
     }
@@ -732,8 +719,7 @@ fn wasp_sting_triggers_wasp_in_armour_and_wasp_away() {
 /// 0x4bccfd
 #[test]
 fn armoured_and_rider_break_net_and_resist_wasps() {
-    let Some(gd) = test_game_data() else { return };
-    let h07 = Scene::load(&gd, "H07_Not_MK").unwrap();
+    let Some(h07) = Scene::test_load("H07_Not_MK") else { return };
     assert!(
         h07.actions.npcs.values().any(|n| n.armoured),
         "expected armoured bosses (Guisbourne/Longchamp/sherif) in H07_Not_MK"
@@ -765,8 +751,8 @@ fn armoured_and_rider_break_net_and_resist_wasps() {
         matches!(torn_evs[0], ActionEvent::MissileLanded { kind: Missile::Net, hit: None, .. }),
         "torn net should report hit: None, got {evs:?}"
     );
-    assert_eq!(s.net_of(boss), None, "armoured soldier cannot be netted");
-    assert_eq!(s.net_of(buddy), None, "torn net traps nobody in range");
+    assert_eq!(s.net_of(boss), None);
+    assert_eq!(s.net_of(buddy), None);
     assert!(
         s.actions.items.nets.iter().any(|n| s.sprites[n.sprite].anim == items::NET_TORN),
         "net should play NET_TORN (224)"
@@ -791,7 +777,7 @@ fn armoured_and_rider_break_net_and_resist_wasps() {
     let mut boss_seen = vec![vec![]];
     run(&mut s, &mut t, 200, &[boss], &mut boss_seen);
     assert!(!boss_seen[0].contains(&ids::STUNG), "armoured soldier was stung: {:?}", boss_seen[0]);
-    assert_eq!(s.actions.items.wasps.len(), items::WASP_COUNT, "no wasp stung the armoured soldier");
+    assert_eq!(s.actions.items.wasps.len(), items::WASP_COUNT);
 }
 
 /// 0x4baa30
@@ -814,15 +800,15 @@ fn catapult_stone_dodge_triggers_event_apple() {
     let (evs, heard) = run_item(&mut s, &mut t, w, &[w], &mut seen);
     assert_eq!(s.actions.npcs[&v].health, hp_before, "100% dodge should take 0 damage");
     assert!(!evs.iter().any(|e| matches!(e, ActionEvent::Hit { target, .. } if *target == v)));
-    assert!(heard.iter().any(|h| h.kind == HeardKind::Apple && h.to == Some(v)), "expected EVENT-APPLE on dodge");
-    assert_eq!(s.actions.npcs[&v].apple_until, 0, "stone dodge does not set apple mark");
+    assert!(heard.iter().any(|h| h.kind == HeardKind::Apple && h.to == Some(v)));
+    assert_eq!(s.actions.npcs[&v].apple_until, 0);
 
     s.actions.npcs.get_mut(&v).unwrap().sword = Some(14);
     s.actions.npcs.get_mut(&v).unwrap().armoured = true;
     let at = s.feet_of(v);
     s.launch_missile(w, Missile::Stone, v, at);
     let (evs, heard) = run_item(&mut s, &mut t, w, &[w], &mut seen);
-    assert_eq!(s.actions.npcs[&v].health, hp_before, "armoured soldier should dodge stone");
+    assert_eq!(s.actions.npcs[&v].health, hp_before);
     assert!(!evs.iter().any(|e| matches!(e, ActionEvent::Hit { target, .. } if *target == v)));
     assert!(heard.iter().any(|h| h.kind == HeardKind::Apple && h.to == Some(v)));
 
@@ -928,7 +914,7 @@ fn prop_pools_cover_all_carried_charges_without_leaking_usize_max() {
         .unwrap();
     s.actions.heroes.get_mut(&tuck).unwrap().ammo[ale_slot] = 1;
     s.set_ale(tuck);
-    assert_eq!(s.actions.items.ales.len(), 6, "no usize::MAX ale leaked");
+    assert_eq!(s.actions.items.ales.len(), 6);
     assert!(s.actions.items.ales.iter().all(|a| a.sprite != usize::MAX));
     let _ = st;
 }
@@ -960,8 +946,7 @@ fn wasps_ignore_friendly_soldiers() {
 /// so the hero gets up and resumes walking.
 #[test]
 fn damaging_sweep_preserves_hero_resume() {
-    let Some(gd) = test_game_data() else { return };
-    let mut s = Scene::load(&gd, "H01_Lin_VL").unwrap();
+    let Some(mut s) = Scene::test_load("H01_Lin_VL") else { return };
     s.ai.enabled = false;
     let h = hero(&s, "RobinHood");
     let g = *s
@@ -1005,10 +990,7 @@ fn damaging_sweep_preserves_hero_resume() {
         let hp_before = s.actions.heroes[&h].health;
         s.strike(g, h, sweep);
         if s.actions.heroes[&h].health < hp_before && s.hero_floored(h) && !s.hero_down(h) {
-            assert!(
-                s.hero_walk_pending(h),
-                "damaging sweep clobbered hero.resume"
-            );
+            assert!(s.hero_walk_pending(h));
             hit_and_floored = true;
             break;
         }
@@ -1018,7 +1000,7 @@ fn damaging_sweep_preserves_hero_resume() {
         place_near(&mut s, h, g, 35.0);
         s.order_move(&[h], end, false);
     }
-    assert!(hit_and_floored, "never landed a damaging sweep");
+    assert!(hit_and_floored);
     let at = s.feet_of(h);
     for _ in 0..600 {
         run(&mut s, &mut t, 1, &[h], &mut seen);
@@ -1181,7 +1163,7 @@ fn net_catches_non_stuteley_hero_and_teammate_frees_them() {
             break;
         }
     }
-    assert!(s.hero_netted(robin), "non-Stuteley hero should be trapped by thrown net");
+    assert!(s.hero_netted(robin));
     assert!(s.net_of(robin).is_some());
     assert_eq!(s.sprites[robin].anim, ids::NETTED);
     assert_eq!(s.order_move(&[robin], (rp.0 + 40.0, rp.1), false), 0);
@@ -1264,13 +1246,13 @@ fn bonus_pickup_needs_the_slot_and_room() {
     let cap = s.actions.heroes[&robin].stats.as_ref().unwrap().ammo[slot];
     let others: Vec<(usize, [u16; 3])> = s.actions.heroes.iter().map(|(&h, x)| (h, x.ammo)).collect();
     s.actions.heroes.get_mut(&robin).unwrap().ammo[slot] = cap;
-    assert!(!s.can_collect_bonus(robin, b), "full quiver");
+    assert!(!s.can_collect_bonus(robin, b));
     s.actions.heroes.get_mut(&robin).unwrap().ammo[slot] = cap - 2;
     assert!(s.can_collect_bonus(robin, b));
     assert!(s.pick_up_bonus(robin, b));
     assert_eq!(s.actions.heroes[&robin].ammo[slot], cap);
     let left = &s.world.bonuses.bonuses[b];
-    assert!(!left.collected, "the rest stays on the ground");
+    assert!(!left.collected);
     assert_eq!(left.value, 3);
     for (h, ammo) in others.into_iter().filter(|&(h, _)| h != robin) {
         assert_eq!(s.actions.heroes[&h].ammo, ammo, "hero {h} got some of Robin's bonus");
@@ -1319,7 +1301,7 @@ fn clover_saves_a_named_hero_from_a_lethal_blow() {
     assert!(matches!(s.actions.heroes[&robin].state, Some(NpcState::KnockedOut { .. })));
     assert_eq!(s.actions.heroes[&robin].ko_meter, KO_METER_MAX);
     s.on_hero_hit(robin, None, lethal);
-    assert!(matches!(s.actions.heroes[&robin].state, Some(NpcState::KnockedOut { .. })), "lucky hero died");
+    assert!(matches!(s.actions.heroes[&robin].state, Some(NpcState::KnockedOut { .. })));
     // FUN_004a05a0
     s.restore_lucky_heroes();
     assert!(!s.hero_lucky(robin));
@@ -1386,7 +1368,7 @@ fn clover_button_revives_a_lucky_hero_unless_held() {
     let (mut t, mut seen) = (s.actions.now, vec![vec![]]);
     run(&mut s, &mut t, 200, &[robin], &mut seen);
     assert!(!s.actions.heroes[&robin].down(), "{:?}", s.actions.heroes[&robin].state);
-    assert!(!s.clover_revive(robin), "no longer lucky");
+    assert!(!s.clover_revive(robin));
 }
 
 /// FUN_004b0e50 0x4b0a90 FUN_004b19d0 [bin] FUN_0044a750 FUN_0044a830
@@ -1438,7 +1420,7 @@ fn net_catches_a_soldier_with_the_ai_running() {
         }
     }
     let since = taking_since.expect("the comrade takes the net off");
-    assert_eq!(s.net_of(v), None, "freed");
+    assert_eq!(s.net_of(v), None);
     // 0x4279ab..0x427afd [bin]
     assert!((82..=92).contains(&(t - since)), "net off {} ticks after his arrival", t - since);
 }
@@ -1482,7 +1464,7 @@ fn net_pickup_survives_victim_death_and_aborts_stale_tugs() {
             break;
         }
     }
-    assert_eq!(s.actions.heroes[&st].item_count(ITEM_NET), 6, "Stuteley lost his net pickup");
+    assert_eq!(s.actions.heroes[&st].item_count(ITEM_NET), 6);
     assert!(s.actions.items.nets.is_empty());
 
     let v2 = mate;
@@ -1504,10 +1486,7 @@ fn net_pickup_survives_victim_death_and_aborts_stale_tugs() {
     run(&mut s, &mut t, 25, &[st, v2], &mut seen);
     assert!(!s.npc_busy(helper), "comrade kept tugging empty air after net was taken");
     assert_eq!(s.net_of(v2), None);
-    assert!(
-        !s.ai.npcs[k_helper].known.contains(&v2),
-        "victim downed during net slide stayed in AI known list"
-    );
+    assert!(!s.ai.npcs[k_helper].known.contains(&v2));
 }
 
 #[test]
@@ -1559,7 +1538,7 @@ fn pickup_cancelled_carrying_stale_and_save_load() {
         s.order_move(&[tuck], (tp.0 + 30.0, tp.1), false) > 0
             || s.order_move(&[tuck], (tp.0 - 30.0, tp.1), false) > 0
     );
-    assert_eq!(s.world.bonuses.pending, None, "order_move left bonuses.pending set");
+    assert_eq!(s.world.bonuses.pending, None);
 
     move_tuck(&mut s, (ap.0 + 10.0, ap.1));
     assert!(s.order_collect_bonus(tuck, b));
@@ -1582,7 +1561,7 @@ fn pickup_cancelled_carrying_stale_and_save_load() {
     let mut t2 = t;
     let mut seen2 = vec![vec![]];
     run(&mut s2, &mut t2, 30, &[tuck], &mut seen2);
-    assert_eq!(s2.actions.heroes[&tuck].item_count(ITEM_ALE), 6, "reloaded PICK_UP did not collect");
+    assert_eq!(s2.actions.heroes[&tuck].item_count(ITEM_ALE), 6);
     assert!(s2.sprites[ale].hidden);
 
     let _ = (john, ap);

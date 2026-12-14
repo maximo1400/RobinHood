@@ -1951,14 +1951,20 @@ impl RhsLoader<'_> {
 }
 
 #[cfg(test)]
+impl Scene {
+    pub(crate) fn test_load(mission: &str) -> Option<Self> {
+        Some(Self::load(&crate::gamedata::test_game_data()?, mission).unwrap())
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::gamedata::test_game_data;
 
     #[test]
     fn loads_emb01() {
-        let Some(gd) = test_game_data() else { return };
-        let s = Scene::load(&gd, "Emb01_FoA_EC").unwrap();
+        let Some(s) = Scene::test_load("Emb01_FoA_EC") else { return };
         assert!(s.warnings.is_empty(), "{:?}", s.warnings);
         assert_eq!(
             s.sprites
@@ -1984,8 +1990,7 @@ mod tests {
 
     #[test]
     fn rendered_character_centres_pick_the_frontmost_actor() {
-        let Some(gd) = test_game_data() else { return };
-        let s = Scene::load(&gd, "H01_Lin_VL").unwrap();
+        let Some(s) = Scene::test_load("H01_Lin_VL") else { return };
         let candidates: Vec<usize> = s
             .actions
             .heroes
@@ -2115,15 +2120,11 @@ mod tests {
 
     #[test]
     fn heroes_walk_and_run_to_orders() {
-        let Some(gd) = test_game_data() else { return };
-        let mut s = Scene::load(&gd, "Emb01_FoA_EC").unwrap();
+        let Some(mut s) = Scene::test_load("Emb01_FoA_EC") else { return };
         let heroes = s.heroes();
         assert_eq!(heroes.len(), 5);
         let h = heroes[0];
-        assert!(
-            s.sprites[h].motion.as_ref().unwrap().area.is_some(),
-            "hero start resolved to a walk area"
-        );
+        assert!(s.sprites[h].motion.as_ref().unwrap().area.is_some());
         let start = s.sprites[h].pos;
         let target = (start.0 as f32 + 150.0, start.1 as f32 + 40.0);
         assert_eq!(s.order_move(&[h], target, false), 1);
@@ -2164,8 +2165,7 @@ mod tests {
 
     #[test]
     fn heroes_change_layer_through_doors_and_stairs() {
-        let Some(gd) = test_game_data() else { return };
-        let mut s = Scene::load(&gd, "H01_Lin_VL").unwrap();
+        let Some(mut s) = Scene::test_load("H01_Lin_VL") else { return };
         let h = s.heroes()[0];
         let nav = s.nav.as_ref().unwrap();
         let m = s.sprites[h].motion.as_ref().unwrap();
@@ -2206,8 +2206,7 @@ mod tests {
 
     #[test]
     fn ground_water_elements_sort_behind_heroes() {
-        let Some(gd) = test_game_data() else { return };
-        let s = Scene::load(&gd, "Sherwood").unwrap();
+        let Some(s) = Scene::test_load("Sherwood") else { return };
         let hero_min_y = s
             .sprites
             .iter()
@@ -2221,7 +2220,7 @@ mod tests {
             .iter()
             .filter(|e| e.poly.is_empty() && e.flags[2] == 0 && e.z == 0)
             .count();
-        assert!(bg_water_count > 0, "expected background FLIM elements in sherwood");
+        assert!(bg_water_count > 0);
         assert!(
             s.sprites.iter().any(|sp| sp.kind == SpriteKind::Element && sp.sort_y == i32::MIN + 1),
             "expected background elements to sort at i32::MIN + 1"
@@ -2300,8 +2299,7 @@ mod tests {
 
     #[test]
     fn animation_toggles_freeze_ambient_elements() {
-        let Some(gd) = test_game_data() else { return };
-        let mut s = Scene::load(&gd, "H01_Lin_VL").unwrap();
+        let Some(mut s) = Scene::test_load("H01_Lin_VL") else { return };
         let animated = |s: &Scene, fx: bool| {
             (0..s.sprites.len()).find(|&i| {
                 s.ambient_class(i) == Some(fx)
@@ -2316,10 +2314,10 @@ mod tests {
         let moves = |s: &Scene, i: usize| (1..400u64).any(|t| frame(s, i, t) != frame(s, i, 0));
         assert!(moves(&s, bg) && moves(&s, fx));
         s.background_animations = false;
-        assert!(!moves(&s, bg) && moves(&s, fx), "background off freezes only background loops");
+        assert!(!moves(&s, bg) && moves(&s, fx));
         s.background_animations = true;
         s.effect_animations = false;
-        assert!(moves(&s, bg) && !moves(&s, fx), "effects off freezes only fx loops");
+        assert!(moves(&s, bg) && !moves(&s, fx));
         // Characters are never frozen.
         let h = s.heroes()[0];
         assert!(!s.ambient_frozen(h));
@@ -2328,8 +2326,7 @@ mod tests {
     /// WP-4 / P3-2: a rider's standing head point is `z + 60` instead of `z + 45` (`0x478c20`).
     #[test]
     fn rider_head_point_is_sixty_above_feet() {
-        let Some(gd) = test_game_data() else { return };
-        let mut s = Scene::load(&gd, "H01_Lin_VL").unwrap();
+        let Some(mut s) = Scene::test_load("H01_Lin_VL") else { return };
         let Some(&g) = s.actions.npcs.keys().min() else { return };
         s.actions.npcs.get_mut(&g).unwrap().rider = false;
         let foot = s.head_point(g, 0).unwrap();

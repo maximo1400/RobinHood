@@ -156,8 +156,8 @@ fn range_grows_downhill_only() {
     s.sprites[h].motion.as_deref_mut().unwrap().pos.1 -= 100.0;
     let sp = &mut s.sprites[h];
     sp.pos = sp.motion.as_deref().unwrap().feet();
-    assert!(s.target_in_bow_range(h, v), "no downhill bonus");
-    assert!(!s.target_in_bow_range(v, h), "bonus uphill");
+    assert!(s.target_in_bow_range(h, v));
+    assert!(!s.target_in_bow_range(v, h));
 }
 
 #[test]
@@ -227,11 +227,7 @@ fn missiles_aim_by_posture() {
 fn arrow_in_flight_survives_a_save() {
     let Some((mut s, h, v)) = range() else { return };
     s.launch_arrow(h, v);
-    let mut w = crate::save::codec::BinWriter::new();
-    s.actions.serialize_state(&mut w);
-    let bytes = w.into_bytes();
-    let mut back = Actions::default();
-    back.restore_state(&mut crate::save::codec::BinReader::new(&bytes)).unwrap();
+    let back = s.actions.round_trip();
     assert!(back.projectiles[0].flight.is_some());
     assert_eq!(back.projectiles[0].flight, s.actions.projectiles[0].flight);
     assert_eq!(back.projectiles[0].origin, s.actions.projectiles[0].origin);
@@ -388,7 +384,7 @@ fn wasps_do_not_cross_walls() {
                 break;
             }
         }
-        assert!(!s.actions.items.wasps.is_empty(), "no wasps");
+        assert!(!s.actions.items.wasps.is_empty());
         for w in &mut s.actions.items.wasps {
             (w.pos, w.target, w.landed, w.retarget_at) = ((p.0 + 85.0, p.1, 45.0), Some(v), None, 0);
             w.nest = (p.0 + 85.0, p.1, 45.0);
@@ -409,14 +405,10 @@ fn bounced_net_survives_a_save() {
     let mut t = s.actions.now;
     while s.actions.projectiles[0].flight.unwrap().steps == 0 {
         run(&mut s, &mut t, 1, &[], &mut []);
-        assert!(!s.actions.projectiles.is_empty(), "it never bounced");
+        assert!(!s.actions.projectiles.is_empty());
     }
     s.actions.push(ActionEvent::Splash { tick: 3, pos: (1.0, 2.0) });
-    let mut w = crate::save::codec::BinWriter::new();
-    s.actions.serialize_state(&mut w);
-    let bytes = w.into_bytes();
-    let mut back = Actions::default();
-    back.restore_state(&mut crate::save::codec::BinReader::new(&bytes)).unwrap();
+    let back = s.actions.round_trip();
     assert_eq!(back.projectiles[0].flight, s.actions.projectiles[0].flight);
     assert!(back.events.iter().any(|e| matches!(e, ActionEvent::Splash { tick: 3, .. })));
 }

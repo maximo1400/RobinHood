@@ -686,7 +686,7 @@ mod tests {
     #[test]
     fn orders_given_while_planning_fill_the_planned_slot() {
         let mut q = QuickActions::default();
-        assert!(!q.plan(mv(1, 1.0)), "not planning: the order is carried out");
+        assert!(!q.plan(mv(1, 1.0)));
         assert_eq!(q.plan_key(&[1, 2]), 0);
         assert!(q.plan(mv(1, 1.0)));
         assert!(q.plan(mv(1, 2.0)));
@@ -725,8 +725,8 @@ mod tests {
         q.plan(mv(1, 2.0));
         q.plan(mv(2, 3.0));
         assert_eq!(q.launch_all(0, |_| true), 2);
-        assert_eq!(q.planning(), None, "launching ends plan mode");
-        assert!(!q.any_first(), "QuickActions are one-shot");
+        assert_eq!(q.planning(), None);
+        assert!(!q.any_first());
         assert!(q.is_playing());
         let first = q.next_when(|_| false);
         assert_eq!(first, vec![mv(1, 1.0), mv(2, 3.0)]);
@@ -801,7 +801,7 @@ mod tests {
         q.serialize_state(&mut w);
         let bytes = w.into_bytes();
         let back = QuickActions::deserialize_state(&mut BinReader::new(&bytes)).unwrap();
-        assert_eq!(back.pending_tap, None, "the tap window is not saved");
+        assert_eq!(back.pending_tap, None);
         q.pending_tap = None;
         assert_eq!(back, q);
         assert_eq!(back.planning(), Some(1));
@@ -815,14 +815,14 @@ mod tests {
         q.settle();
         assert_eq!(q.plan_key(&[1, 2]), 0);
         q.settle();
-        assert_eq!(q.planning(), Some(0), "nothing planned yet: plan mode stays");
+        assert_eq!(q.planning(), Some(0));
         q.plan(mv(1, 1.0));
         q.plan(mv(2, 1.0));
         q.settle();
         assert_eq!(q.planning(), None);
         assert_eq!(q.filled(1), [true, false, false]);
         assert_eq!(q.filled(2), [true, false, false]);
-        assert!(!q.plan(mv(1, 2.0)), "the next order is carried out, not planned");
+        assert!(!q.plan(mv(1, 2.0)));
     }
 
     #[test]
@@ -853,7 +853,7 @@ mod tests {
     fn start_key_single_and_double_tap() {
         let mut q = QuickActions::default();
         assert!(!q.start_tap(1000));
-        assert!(!q.take_single_tap(1200), "still inside the double-tap window");
+        assert!(!q.take_single_tap(1200));
         assert!(q.start_tap(1200), "second tap within 250 ms");
         assert!(!q.take_single_tap(2000));
         assert!(!q.start_tap(3000));
