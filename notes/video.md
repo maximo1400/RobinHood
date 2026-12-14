@@ -1,4 +1,4 @@
-# Cinematic Video Player (workstream V, round 6)
+# Cinematic Video Player
 
 Clean-room Bink 1 (`.vid`) playback implemented in Rust + SDL3 (`engine/src/video/bink.rs`,
 `engine/src/video/mod.rs`, `engine/src/bin/rhvideo.rs`), backed by `/usr/bin/ffmpeg` and the
@@ -46,14 +46,8 @@ patch overlay (`game/2047/data/Cinematics/`):
 - **Missing `ffmpeg` fallback**: If spawning `ffmpeg` returns `ErrorKind::NotFound`, `Cinematic::open` prints a warning to `stderr` and returns a valid player with `ffmpeg_missing() == true`, `was_skipped() == true`, and `finished() == true` so callers continue cleanly.
 - **Rendering & input**: `draw` / `draw_cached` (`VideoTexture` persistent streaming `RGBA32` texture) clear to black and blit centered with aspect-ratio-preserving letterboxing (`fit_rect`). `handle_event` skips on `Esc`, `Space`, `Return`, or any mouse button press.
 
-## 4. Public API (`rhviewer::video`) & `rhvideo` CLI
+## 4. Playback (`rhvideo`)
 
-- `video::Cinematic::open(&GameData, name)` / `open_with_audio(&GameData, name, Option<&Audio>)`
-- `Cinematic::update(&mut self, dt: f64) -> Option<Arc<VideoFrame>>`
-- `Cinematic::draw(&self, canvas)` / `draw_cached(&self, canvas, &mut VideoTexture)`
-- `Cinematic::skip(&mut self)`, `finished(&self) -> bool`, `handle_event(&mut self, &Event) -> bool`
-- `Audio::play_pcm_stream(sample_rate, channels, volume) -> Result<(VoiceId, PcmStreamHandle)>`
-- `rhvideo` (`engine/src/bin/rhvideo.rs`):
   - `rhvideo Intro` — interactive SDL3 window with audio and Esc/Space/Return/click skip
   - `rhvideo Intro --frames ../extracted/round6 --at 5,10,20` — headless PNG frame dump (`video_intro_5s.png`, etc.)
 
