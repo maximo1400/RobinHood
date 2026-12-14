@@ -5473,3 +5473,80 @@ fn unrevealed_guard_does_not_notice_heroes() {
         assert_eq!(noticed, !blipped);
     }
 }
+
+/// Round 54: a friendly merry-man archer who loses sight of an enemy guard must never pick a hero
+/// as his next target in `archer_lost_sight`.
+#[test]
+fn friendly_archer_lost_sight_does_not_target_heroes() {
+    let Some(gd) = test_game_data() else { return };
+    let mut s = Scene::load(&gd, "Emb01_FoA_EC").unwrap();
+    let fa = s.ai.npcs.iter().position(|n| n.role == Role::Friendly && n.ranged && !s.sprites[n.sprite].hidden).unwrap();
+    let g = s.ai.npcs.iter().position(|n| n.role == Role::Guard && !s.sprites[n.sprite].hidden).unwrap();
+    let (fas, gs, h) = (s.ai.npcs[fa].sprite, s.ai.npcs[g].sprite, s.heroes()[0]);
+    s.ai.prisms.clear();
+    s.ai.area_prism.clear();
+    s.world.bushes.bushes.clear();
+    let fp = s.feet_of(fas);
+    let farea = s.sprites[fas].motion.as_deref().unwrap().area;
+    let m = s.sprites[h].motion.as_deref_mut().unwrap();
+    (m.pos, m.area, m.layer, m.crouched) = ((fp.0 + 120.0, fp.1), farea, 0, false);
+    m.path.clear();
+    s.sprites[h].pos = m.feet();
+    s.sprites[h].hidden = false;
+    s.sprites[h].anim = crate::anim::ids::STAND;
+    s.ai.set_locked(fas, false);
+    let gm = s.sprites[gs].motion.as_deref_mut().unwrap();
+    gm.pos = (-5000.0, -5000.0);
+    s.sprites[gs].pos = gm.feet();
+    let n = &mut s.ai.npcs[fa];
+    (n.main, n.sub, n.target, n.last_seen, n.lost, n.until) =
+        (main_state::ATTACKING, sub::BOW_OBSERVING, Some(gs), (fp.0 - 100.0, fp.1), 49, u64::MAX);
+    s.step(1);
+    assert_ne!(s.ai.npcs[fa].target, Some(h), "friendly archer targeted hero {h}");
+    assert_ne!(s.ai.npcs[fa].main, main_state::ATTACKING, "friendly archer should resume duty");
+}
+
+/// Round 54: `sees_around` uses crouched posture height like `visibility`, so a crouched hero behind
+/// a waist-high obstacle does not trap an archer in a 50-tick `lost` reset loop.
+#[test]
+fn archer_lost_sight_respects_crouched_cover() {
+    let Some(gd) = test_game_data() else { return };
+    let mut s = Scene::load(&gd, "H01_Lin_VL").unwrap();
+    let g = s.ai.npcs.iter().position(|n| n.role == Role::Guard && n.ranged && !s.sprites[n.sprite].hidden).unwrap();
+    let (gs, h) = (s.ai.npcs[g].sprite, s.heroes()[0]);
+    lock_other_npcs(&mut s, &[g]);
+    for &oh in &s.heroes() {
+        if oh != h {
+            s.sprites[oh].hidden = true;
+        }
+    }
+    let gp = s.feet_of(gs);
+    let hp = (gp.0 + 150.0, gp.1);
+    let hm = s.sprites[h].motion.as_deref_mut().unwrap();
+    (hm.pos, hm.area, hm.layer, hm.crouched) = (hp, None, 0, true);
+    s.sprites[h].pos = hm.feet();
+    s.ai.area_prism.clear();
+    let wall = crate::formats::level::SightObstacle {
+        area: None,
+        areas: Vec::new(),
+        points: vec![
+            [gp.0 + 70.0, gp.1 - 50.0, 0.0, 35.0],
+            [gp.0 + 80.0, gp.1 - 50.0, 0.0, 35.0],
+            [gp.0 + 80.0, gp.1 + 50.0, 0.0, 35.0],
+            [gp.0 + 70.0, gp.1 + 50.0, 0.0, 35.0],
+        ],
+        min: [gp.0 + 70.0, gp.1 - 50.0, 0.0],
+        max: [gp.0 + 80.0, gp.1 + 50.0, 35.0],
+        flags: crate::formats::level::WOAW_SIGHT | crate::formats::level::WOAW_PROJECTION,
+    };
+    s.ai.prisms = vec![perception::Prism::new(&wall)];
+    let n = &mut s.ai.npcs[g];
+    (n.main, n.sub, n.target, n.last_seen, n.lost, n.until) =
+        (main_state::ATTACKING, sub::BOW_OBSERVING, Some(h), hp, 0, u64::MAX);
+    assert_eq!(s.ai.visibility(&s, g, h), 0.0);
+    let left_attacking = (1..=120).any(|t| {
+        s.step(t);
+        s.ai.npcs[g].main != main_state::ATTACKING
+    });
+    assert!(left_attacking, "archer stayed stuck in ATTACKING (lost={})", s.ai.npcs[g].lost);
+}

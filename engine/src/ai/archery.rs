@@ -395,19 +395,21 @@ impl Ai {
             self.face_point(scene, i, at);
             return;
         }
-        let me = self.pos(scene, i);
-        let mut heroes: Vec<usize> = scene.actions.heroes.keys().copied().collect();
-        heroes.retain(|&o| {
-            !scene.sprites[o].hidden && !scene.hero_down(o) && !self.invisible.contains(&o) && !perception::disguise_hides(scene, self.npcs[i].sprite, o)
-        });
-        heroes.retain(|&o| !scene.ambush_posture(o) && scene.bush_hidden(o).is_none() && self.sees_around(scene, i, o));
-        let next = heroes.into_iter().min_by(|&a, &b| dist(me, scene.feet_of(a)).total_cmp(&dist(me, scene.feet_of(b))).then(a.cmp(&b)));
-        if let Some(o) = next {
-            let at = scene.feet_of(o);
-            let n = &mut self.npcs[i];
-            (n.target, n.last_seen, n.lost, n.sub, n.next_act) = (Some(o), at, 0, sub::BOW_OBSERVING, 0);
-            self.face_point(scene, i, at);
-            return;
+        if self.npcs[i].role == Role::Guard {
+            let me = self.pos(scene, i);
+            let mut heroes: Vec<usize> = scene.actions.heroes.keys().copied().collect();
+            heroes.retain(|&o| {
+                !scene.sprites[o].hidden && !scene.hero_down(o) && !self.invisible.contains(&o) && !perception::disguise_hides(scene, self.npcs[i].sprite, o)
+            });
+            heroes.retain(|&o| !scene.ambush_posture(o) && scene.bush_hidden(o).is_none() && self.sees_around(scene, i, o));
+            let next = heroes.into_iter().min_by(|&a, &b| dist(me, scene.feet_of(a)).total_cmp(&dist(me, scene.feet_of(b))).then(a.cmp(&b)));
+            if let Some(o) = next {
+                let at = scene.feet_of(o);
+                let n = &mut self.npcs[i];
+                (n.target, n.last_seen, n.lost, n.sub, n.next_act) = (Some(o), at, 0, sub::BOW_OBSERVING, 0);
+                self.face_point(scene, i, at);
+                return;
+            }
         }
         if !scene.actions.heroes.contains_key(&h) {
             // Not a hero (`FUN_00441f20`): the foe if he can still see him, else back to duty.

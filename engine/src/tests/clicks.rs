@@ -1060,3 +1060,151 @@ fn paused_formation_ground_click_queue_and_shield() {
             modifier: true
         }));
 }
+
+/// Round 54: formation line skips downed/netted heroes and stays on elevated wall layers near edges;
+/// V + double right click upgrades to run without aborting subsequent queued orders; Shield stays
+/// raised in plan mode and when a move order fails, and drops when a move succeeds.
+#[test]
+fn round54_formation_v_queue_and_shield_fixes() {
+    let Some(gd) = rhviewer::gamedata::test_game_data() else { return };
+    let bank = SpriteBank::open_game(&gd).unwrap();
+    let mut sys = TextSystem::load(&gd).unwrap();
+    let view = (1280, 720);
+    let canvas = Canvas::from_surface(Surface::new(view.0, view.1, PixelFormat::RGBA32).unwrap()).unwrap();
+    let creator = canvas.texture_creator();
+    let mut s = Session::load(&test_args(), &gd, &bank, &creator, &mut sys, "H02_Not_EC", view, &MenuSettings::default(), None).unwrap();
+    let mut m = Mouse { sys: &sys, view, bindings: InputBindings::wasd(), ms: 1000, dbg: Debug::default() };
+    play(&mut s, 0.5);
+    let heroes = s.scene.heroes();
+    let f = s.scene.feet_of(heroes[0]);
+
+    // 1. Formation line with 1 downed hero among 3 selected still places the 2 able heroes.
+    s.scene.actions.heroes.get_mut(&heroes[2]).unwrap().state = Some(NpcState::KnockedOut { until: 500 });
+    let spots = formation::line(&s.scene, &heroes[..3], (f.0 - 30., f.1), (f.0 + 30., f.1))
+        .expect("able heroes should still form a line");
+    assert_eq!(spots.len(), 2);
+    assert!(spots.iter().all(|&(h, _, _)| h != heroes[2]));
+    s.scene.actions.heroes.get_mut(&heroes[2]).unwrap().state = None;
+
+    // 2. Formation line starting on an elevated wall (layer 1) stays on layer 1 near the parapet edge.
+    {
+        let nav = s.scene.nav.as_ref().unwrap();
+        let (wall_area, p0, p1) = (0..nav.areas.len())
+            .find_map(|ai| {
+                let a = &nav.areas[ai];
+                if a.layer == 0 || a.interior || a.outline.is_empty() {
+                    return None;
+                }
+                let p0 = a.nearest_free(a.outline[0], nav.half, 16)?;
+                if heroes.iter().filter(|&&h| s.scene.can_walk_to(h, ai, p0)).count() < 2 {
+                    return None;
+                }
+                let p1 = a.outline.iter().find_map(|&v| {
+                    let (dx, dy) = (v.0 - p0.0, v.1 - p0.1);
+                    let len = dx.hypot(dy);
+                    if len < 35.0 {
+                        return None;
+                    }
+                    let beyond = (v.0 + dx / len * 6.0, v.1 + dy / len * 6.0);
+                    nav.locate(beyond, None)
+                        .is_some_and(|oa| nav.areas[oa].layer == 0)
+                        .then_some(beyond)
+                })?;
+                Some((ai, p0, p1))
+            })
+            .expect("wall walk reachable by 2 heroes with edge over layer 0");
+        let a = &nav.areas[wall_area];
+        let able: Vec<usize> = heroes
+            .iter()
+            .copied()
+            .filter(|&h| s.scene.can_walk_to(h, wall_area, p0))
+            .take(2)
+            .collect();
+        let wall_spots = formation::line(&s.scene, &able, p0, p1).expect("wall formation");
+        assert!(
+            wall_spots.iter().all(|&(_, area, _)| nav.areas[area].layer == a.layer),
+            "hero dropped off wall layer {}: {:?}",
+            a.layer,
+            wall_spots.iter().map(|&(_, ar, _)| nav.areas[ar].layer).collect::<Vec<_>>()
+        );
+    }
+
+    // 3. V + double right click B, then V + right click C: runs to B and continues to C.
+    let h = heroes[0];
+    s.sel.heroes = vec![h];
+    s.scene.ai.enabled = false;
+    m.focus(&mut s, f);
+    let b_map = (f.0 + 40.0, f.1);
+    let c_map = (f.0 + 80.0, f.1);
+    let b_scr = s.cam.to_screen(b_map.0, b_map.1);
+    let c_scr = s.cam.to_screen(c_map.0, c_map.1);
+    m.press(&mut s, Scancode::V, Keycode::V);
+    m.click(&mut s, Right, (b_scr.x, b_scr.y), Mod::empty());
+    m.ms += 80;
+    m.click(&mut s, Right, (b_scr.x, b_scr.y), Mod::empty());
+    m.ms += 500;
+    m.click(&mut s, Right, (c_scr.x, c_scr.y), Mod::empty());
+    m.send(
+        &mut s,
+        Event::KeyUp {
+            timestamp: 0,
+            window_id: 0,
+            keycode: Some(Keycode::V),
+            scancode: Some(Scancode::V),
+            keymod: Mod::empty(),
+            repeat: false,
+            which: 0,
+            raw: 0,
+        },
+        Mod::empty(),
+    );
+    assert_eq!(s.quick_actions.markers(&s.scene, &[h], None, 0).len(), 2, "double click upgrades B in place");
+    for _ in 0..200 {
+        s.advance(0.04, view);
+        s.step_quick_action(m.ms);
+        m.ms += 40;
+    }
+    let end_pos = s.scene.feet_of(h);
+    assert!(
+        (end_pos.0 - c_map.0).hypot(end_pos.1 - c_map.1) < 6.0,
+        "hero stopped at {end_pos:?} instead of reaching C {c_map:?}"
+    );
+
+    // 4. Shield stays raised in QuickAction plan mode and on an unreachable move, and drops on a valid move.
+    let will = *heroes.iter().find(|&&i| s.scene.sprites[i].label.starts_with("WillScarlet")).unwrap();
+    let k = (0..3).find(|&k| s.scene.slot_order(will, k) == Some(Order::Shield)).unwrap();
+    s.sel.heroes = vec![will];
+    let wf = s.scene.feet_of(will);
+    s.scene.order_shield(will, Some((wf.0 + 100., wf.1)), None).unwrap();
+    s.quick_actions.plan_slot(0);
+    s.arm_slot(k);
+    assert!(s.scene.shield_raised(will), "planning shield must not lower the live shield");
+    assert_eq!(s.armed, Some(Order::Shield));
+    s.armed = None;
+    s.quick_actions.end_plan();
+
+    let unreach = {
+        let nav = s.scene.nav.as_ref().unwrap();
+        nav.areas
+            .iter()
+            .enumerate()
+            .find_map(|(ai, a)| {
+                if a.interior || a.outline.is_empty() {
+                    return None;
+                }
+                let p = a.nearest_free(a.outline[0], nav.half, 16)?;
+                (!s.scene.can_walk_to(will, ai, p)).then_some(p)
+            })
+            .expect("unreachable area for Will")
+    };
+    m.focus(&mut s, unreach);
+    let scr = s.cam.to_screen(unreach.0, unreach.1);
+    m.click(&mut s, Right, (scr.x, scr.y), Mod::empty());
+    assert!(s.scene.shield_raised(will), "failed move to unreachable ground must not lower shield");
+
+    m.focus(&mut s, wf);
+    let ok_pt = (wf.0 + 40.0, wf.1);
+    let ok_scr = s.cam.to_screen(ok_pt.0, ok_pt.1);
+    m.click(&mut s, Right, (ok_scr.x, ok_scr.y), Mod::empty());
+    assert!(!s.scene.shield_raised(will), "successful move must drop shield");
+}
