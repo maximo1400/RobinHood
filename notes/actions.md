@@ -1372,7 +1372,7 @@ Coordinates are `(x, ground y, z)`; the screen shows `y − z`.
 | order | target |
 |---|---|
 | 0x23 shoot | enemy soldier, not down / tied / netted, not in full armour |
-| 0x56 punch, 0x73 strangle | enemy, no rider, no full armour; strangle no civilian. Nothing asks for an approach from behind |
+| 0x56 punch, 0x73 strangle | enemy, no rider, no full armour; strangle no civilian, punch of civilians only the sheriff's (`notes/ai.md`, Round 56). Nothing asks for an approach from behind |
 | 0x32 sword | a boss in full armour only by Robin (`PC +0x5f5`, profiles RobinHood / RobinTown, `0x48f280`) |
 | 0x45 finishing blow (rounds 47, 48) | knocked-out soldier, no full armour; loose or tied |
 | 0x57 heal | `0 < health < 100`; 0x69 eat: own health < 100 |

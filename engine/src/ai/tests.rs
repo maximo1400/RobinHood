@@ -6031,3 +6031,58 @@ fn sheriffs_civilian_sight_rules() {
     s.step(t + 1);
     assert_eq!(s.ai.npcs[c].until, until);
 }
+
+/// A save in the middle of the errand (running to the guard, and while telling him) goes on the same way: the
+/// report table holds soldier, place and kind.
+#[test]
+fn sheriffs_civilian_errand_survives_a_save() {
+    let Some(gd) = test_game_data() else { return };
+    use crate::save::{SAVE_VERSION, SaveHeader, SessionState, decode_mission_save, encode_mission_save};
+    let save = |s: &Scene, tick: u64| {
+        let head = SaveHeader {
+            version: SAVE_VERSION,
+            mission_name: s.mission_name.clone(),
+            mission_title: s.mission_name.clone(),
+            timestamp_secs: 0,
+            sim_tick: tick,
+            in_campaign: false,
+            difficulty: crate::ui::Difficulty::Medium,
+        };
+        let session = SessionState {
+            time_bits: 0,
+            sim_tick: tick,
+            cam_x: 0.0,
+            cam_y: 0.0,
+            cam_zoom: 1.0,
+            selected_heroes: Vec::new(),
+            armed: None,
+            script_focus: None,
+            show_minimap: false,
+            show_objectives: false,
+            show_enemy_fov: false,
+            minimap_reveal: Default::default(),
+            music_track: None,
+            music_pos_secs: 0.0,
+            quick_actions: Default::default(),
+        };
+        encode_mission_save(&head, &session, s, None).unwrap()
+    };
+    for stop in [sub::CIVILIAN_RUNNING_TO_SOLDIER, sub::CIVILIAN_REPORT_POINT] {
+        let (mut a, g, c, h) = informer_scene(&gd);
+        let seen = substates(&mut a, c, 1, 600, |n| n.sub == sub::CIVILIAN_ENEMY_REACTIONTIME).1;
+        a.sprites[h].hidden = true;
+        let t = substates(&mut a, c, seen + 1, seen + 900, |n| n.sub == stop).1;
+        let mut b = Scene::load(&gd, "H01_Lin_VL").unwrap();
+        decode_mission_save(&save(&a, t)).unwrap().restore(&mut b, None).unwrap();
+        b.ai.prisms.clear();
+        b.ai.area_prism.clear();
+        let mut heard = false;
+        for t in t + 1..=t + 400 {
+            a.step(t);
+            b.step(t);
+            heard |= b.ai.npcs[g].sub == sub::GET_ALERTING_REPORT_LOOK;
+        }
+        assert!(heard, "the guard got the news after the reload");
+        assert_eq!(save(&a, t + 400), save(&b, t + 400), "stop {stop:#x}");
+    }
+}
