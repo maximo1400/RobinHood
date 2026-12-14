@@ -1,4 +1,4 @@
-//! Patrols: a chief with his men (`notes/ai.md`, "Round 50") [bin].
+//! Patrols: a chief with his men (`notes/ai.md`) [bin].
 //!
 //! - **Event relay** (`FUN_0044d750`): a calm soldier hands what he notices to his chief, who hands it to himself
 //!   and to every man of his he sees.
@@ -7,7 +7,6 @@
 
 use super::*;
 use crate::actions::items::dir_offset;
-use anyhow::Result;
 
 /// Substates of DEFAULT.
 pub const ENROUTE: u8 = 0x17;
@@ -71,62 +70,6 @@ pub struct Patrols {
     pub last_event: BTreeMap<usize, QueuedEvent>,
     /// The groups were formed.
     pub formed: bool,
-}
-
-impl Patrols {
-    pub fn serialize(&self, w: &mut BinWriter) {
-        let list = |w: &mut BinWriter, v: &[usize]| w.vec(v, |w, &k| w.usize(k));
-        w.btree_map(
-            &self.groups,
-            |w, &k| w.usize(k),
-            |w, g| {
-                list(w, &g.men);
-                list(w, &g.absent);
-                w.bool(g.stopped);
-                w.deque(&g.trail, |w, t| {
-                    w.f32_pair(t.pos);
-                    w.opt(t.area.as_ref(), |w, &a| w.usize(a));
-                    w.u16(t.layer);
-                    w.u8(t.dir);
-                    w.f32(t.dist);
-                });
-                w.opt(g.back.as_ref(), |w, &p| w.f32_pair(p));
-            },
-        );
-        w.btree_map(&self.chief, |w, &k| w.usize(k), |w, &c| w.usize(c));
-        w.btree_map(&self.facing, |w, &k| w.usize(k), |w, &d| w.u8(d));
-        w.btree_map(&self.last_event, |w, &k| w.usize(k), |w, e| e.write(w));
-        w.bool(self.formed);
-    }
-
-    pub fn restore(r: &mut BinReader<'_>) -> Result<Patrols> {
-        Ok(Patrols {
-            groups: r.btree_map(
-                |r| r.usize(),
-                |r| {
-                    Ok(Group {
-                        men: r.vec(|r| r.usize())?,
-                        absent: r.vec(|r| r.usize())?,
-                        stopped: r.bool()?,
-                        trail: r.deque(|r| {
-                            Ok(TrailPoint {
-                                pos: r.f32_pair()?,
-                                area: r.opt(|r| r.usize())?,
-                                layer: r.u16()?,
-                                dir: r.u8()?,
-                                dist: r.f32()?,
-                            })
-                        })?,
-                        back: r.opt(|r| r.f32_pair())?,
-                    })
-                },
-            )?,
-            chief: r.btree_map(|r| r.usize(), |r| r.usize())?,
-            facing: r.btree_map(|r| r.usize(), |r| r.u8())?,
-            last_event: r.btree_map(|r| r.usize(), QueuedEvent::read)?,
-            formed: r.bool()?,
-        })
-    }
 }
 
 /// `FUN_0040f840` for the events of `0x44d7b8` [bin].

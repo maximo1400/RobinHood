@@ -16,7 +16,6 @@ use anyhow::Result;
 use sdl3::pixels::Color;
 use sdl3::render::{BlendMode, Canvas, FRect, RenderTarget};
 
-/// Where the game is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum State {
     /// Front-end menus (the [`crate::ui::Menu`] screen says which one).
@@ -24,13 +23,9 @@ pub enum State {
     /// Mission loaded, its briefing on screen; the simulation waits.
     Briefing,
     Playing,
-    /// Pause menu (and the options reached from it) over the frozen mission.
     Paused,
-    /// Victory or defeat screen over the frozen mission.
     Outcome(Outcome),
-    /// Campaign map over the HQ (`RHMenuCampaignMap`): pick the next mission.
     CampaignMap,
-    /// Team selection for the chosen mission (the HQ's deployment zone as a screen).
     TeamSelect,
     /// Sherwood production report scroll (`0x57b160` `#239 Debrief` → `0x5a1c30` / `0x539530`).
     ProductionReport,
@@ -49,20 +44,15 @@ pub enum Command {
     NewCampaign(String),
     /// Load a saved mission from `slot` (skips briefing and enters Playing).
     LoadSave(crate::save::SaveSlot),
-    /// Save the active mission into `slot`.
     SaveToSlot(crate::save::SaveSlot),
-    /// Drop the current mission.
     Unload,
-    /// Switch the menu to this screen.
     OpenMenu(MenuScreen),
     /// Play `Data/Cinematics/<name>.vid`, then call [`GameFlow::cinematic_done`] (also when it cannot play).
     PlayCinematic(String),
     ApplySettings(MenuSettings),
     /// Switch active player profile to `id` (reload settings, campaign, save slots).
     SelectProfile(u32),
-    /// Create a new player profile, activate it, and reload settings/campaign/saves.
     CreateProfile { name: String, difficulty: crate::ui::Difficulty },
-    /// Rename player profile `id`.
     RenameProfile { id: u32, name: String },
     /// Delete player profile `id` and its folder (switching active profile if needed).
     DeleteProfile(u32),
@@ -79,7 +69,6 @@ pub enum OutcomePage {
     Stats,
 }
 
-/// Buttons of the victory/defeat screen.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OutcomeChoice {
     /// Advance from the debrief scroll to the mission statistics scroll (`0x529e60` → `0x52a090`).
@@ -90,14 +79,12 @@ pub enum OutcomeChoice {
     Menu,
 }
 
-/// Game state machine.
 pub struct GameFlow {
     pub state: State,
     /// Mission loaded (`.rhm` stem).
     pub mission: Option<String>,
     /// Campaign progress (`None` when `profile.cpf` has no mission table).
     pub campaign: Option<Campaign>,
-    /// The current mission was started from the campaign (a victory advances it).
     pub in_campaign: bool,
     /// Mission highlighted on the campaign map (index into `Campaign::missions`), not yet confirmed.
     pub map_pick: Option<usize>,
@@ -107,7 +94,6 @@ pub struct GameFlow {
     pub cinematics: bool,
     /// The intro already played this session (at start-up, WinMain `0x40b0b0`).
     pub intro_seen: bool,
-    /// Cinematic on screen, and the state / command it resumes with.
     pub cinematic: Option<String>,
     after_cinematic: Option<(State, Command)>,
     /// Campaign at the start of the current campaign mission; defeat and restart go back to it, keeping only the
@@ -154,6 +140,22 @@ pub struct GameFlow {
 /// Longest the epilogue runs when its script never locks the user (5 minutes of game time).
 pub const EPILOGUE_MAX_TICKS: u64 = 25 * 300;
 
+/// Pair SCOT sprites in scene order. Only eligible heroes consume a same-profile member.
+/// Camp uses band order, missions give the deployed team priority.
+fn member_pairs(c: &Campaign, scene: &Scene, camp: bool, eligible: impl Fn(usize) -> bool) -> Vec<(usize, usize)> {
+    let mut used = Vec::new();
+    let lookup = if camp { Campaign::hq_member_for_hero } else { Campaign::member_for_hero };
+    scene.campaign_heroes().into_iter().filter_map(|h| {
+        if !eligible(h) {
+            return None;
+        }
+        let profile = crate::campaign::pc_index(&scene.sprites[h].label)?;
+        let b = lookup(c, profile, &used)?;
+        used.push(b);
+        Some((h, b))
+    }).collect()
+}
+
 impl GameFlow {
     pub fn new(campaign: Option<Campaign>) -> GameFlow {
         GameFlow {
@@ -195,7 +197,6 @@ impl GameFlow {
         self.with_cinematic("Intro", Command::None)
     }
 
-    /// Show cinematic `name` first, then go on with `then` (whose state transition is already done).
     fn with_cinematic(&mut self, name: &str, then: Command) -> Command {
         if !self.cinematics {
             return then;
@@ -231,7 +232,6 @@ impl GameFlow {
         self.campaign_total_duration_secs = duration_secs;
     }
 
-    /// Replace the loaded campaign (used when switching or creating a player profile).
     pub fn replace_campaign(&mut self, campaign: Option<Campaign>) {
         self.campaign = campaign;
         self.mission = None;
@@ -246,7 +246,6 @@ impl GameFlow {
         self.campaign_total_duration_secs = 0;
     }
 
-    /// The cinematic ended, was skipped, or could not play: carry on.
     pub fn cinematic_done(&mut self) -> Command {
         if self.state != State::Cinematic {
             return Command::None;
@@ -264,7 +263,6 @@ impl GameFlow {
         }
     }
 
-    /// The loaded mission is the epilogue (`SherwoodOutro`).
     pub fn in_epilogue(&self) -> bool {
         self.in_campaign
             && self
@@ -288,7 +286,6 @@ impl GameFlow {
         self.epilogue_locked || rt.tick >= EPILOGUE_MAX_TICKS
     }
 
-    /// The loaded mission is the HQ.
     pub fn in_hq(&self) -> bool {
         self.mission
             .as_deref()
@@ -308,7 +305,6 @@ impl GameFlow {
             .then(|| c.team_rhs())
     }
 
-    /// Go to the campaign's next stop: a mission (briefing first), the HQ with the map, or the main menu.
     pub fn advance_campaign(&mut self) -> Command {
         let Some(c) = self.campaign.as_mut() else {
             return Command::None;
@@ -371,7 +367,6 @@ impl GameFlow {
         }
     }
 
-    /// Campaign map: highlight an offered mission.
     pub fn map_select(&mut self, idx: usize) {
         if self.state == State::CampaignMap
             && self
@@ -525,7 +520,6 @@ impl GameFlow {
         }
     }
 
-    /// Team screen: toggle band member `b`.
     pub fn team_toggle(&mut self, b: usize) {
         if self.state != State::TeamSelect {
             return;
@@ -553,7 +547,6 @@ impl GameFlow {
         }
     }
 
-    /// Team screen: scroll the portrait grid by `rows` (clamped when drawn).
     pub fn team_scroll_by(&mut self, rows: i32) {
         if self.state == State::TeamSelect {
             self.team_scroll = self.team_scroll.saturating_add_signed(rows as isize);
@@ -584,7 +577,6 @@ impl GameFlow {
         }
     }
 
-    /// Team screen: "Select another mission".
     pub fn team_back(&mut self) {
         if self.state != State::TeamSelect {
             return;
@@ -607,16 +599,8 @@ impl GameFlow {
     /// [`Self::team_send`] with the camp running: swapped merry men left the band (`0x455a70`), so their
     /// characters leave the camp too, else heroes no longer pair with the band **[eng]**.
     pub fn team_send_from_camp(&mut self, rt: &mut ScriptRuntime, scene: &mut Scene) -> Command {
-        let mut used = Vec::new();
-        let mut pairs = Vec::new();
-        if let Some(c) = self.campaign.as_ref().filter(|c| c.sending_men) {
-            for h in scene.campaign_heroes() {
-                let Some(p) = crate::campaign::pc_index(&scene.sprites[h].label) else { continue };
-                let Some(b) = c.hq_member_for_hero(p, &used) else { continue };
-                used.push(b);
-                pairs.push((h, b));
-            }
-        }
+        let pairs = self.campaign.as_ref().filter(|c| c.sending_men)
+            .map(|c| member_pairs(c, scene, true, |_| true)).unwrap_or_default();
         self.sent_men.clear();
         let cmd = self.team_send();
         let sent = std::mem::take(&mut self.sent_men);
@@ -644,7 +628,6 @@ impl GameFlow {
         cmd
     }
 
-    /// Team screen: "Send the selected characters on a mission".
     pub fn team_send(&mut self) -> Command {
         if self.state != State::TeamSelect {
             return Command::None;
@@ -724,7 +707,6 @@ impl GameFlow {
         self.state = State::ProductionReport;
     }
 
-    /// Dismiss the Sherwood production report modal and resume `production_report_return`.
     pub fn close_production_report(&mut self) {
         if self.state == State::ProductionReport {
             self.state = self.production_report_return;
@@ -739,26 +721,13 @@ impl GameFlow {
             return;
         };
         let in_hq = self.in_hq();
-        let mut used_members = Vec::new();
-        // TOTO PCs carry their own member objects (`0x4a0f10`), never a deployed one (R36 H1).
-        for h in scene.campaign_heroes() {
-            let Some(p) = crate::campaign::pc_index(&scene.sprites[h].label) else { continue };
-            let b = if in_hq { c.hq_member_for_hero(p, &used_members) } else { c.member_for_hero(p, &used_members) };
-            let Some(b) = b else { continue };
-            used_members.push(b);
+        // TOTO PCs have their own member objects (0x4a0f10).
+        for (h, b) in member_pairs(c, scene, in_hq, |_| true) {
             let m = &c.band[b];
-            if in_hq {
-                if let Some(hero) = scene.actions.heroes.get_mut(&h) {
-                    if let Some(ammo) = m.ammo {
-                        hero.ammo = ammo;
-                    } else if let Some(st) = hero.stats.as_ref() {
-                        hero.ammo = st.ammo.map(|a| crate::campaign::max_slot_ammo(a, c.difficulty));
-                    }
-                }
-                continue;
-            }
             if let Some(hero) = scene.actions.heroes.get_mut(&h) {
-                hero.health = i32::from(m.health).clamp(1, i32::from(hero.max_health));
+                if !in_hq {
+                    hero.health = i32::from(m.health).clamp(1, i32::from(hero.max_health));
+                }
                 if let Some(ammo) = m.ammo {
                     hero.ammo = ammo;
                 } else if let Some(st) = hero.stats.as_ref() {
@@ -766,7 +735,9 @@ impl GameFlow {
                 }
             }
             // The PC's experience object (`+0x1c4`) is its band member (`0x55bc90`) [bin].
-            scene.actions.experience.insert(h, m.experience());
+            if !in_hq {
+                scene.actions.experience.insert(h, m.experience());
+            }
         }
         // A named TOTO PC has the experience of the band member it is built on [bin].
         for (h, b) in self.toto_shared_members(scene) {
@@ -781,12 +752,7 @@ impl GameFlow {
         let Some(c) = self.campaign.as_ref().filter(|_| self.in_campaign) else {
             return Vec::new();
         };
-        let mut used = Vec::new();
-        for h in scene.campaign_heroes() {
-            if let Some(b) = crate::campaign::pc_index(&scene.sprites[h].label).and_then(|p| c.member_for_hero(p, &used)) {
-                used.push(b);
-            }
-        }
+        let deployed = member_pairs(c, scene, false, |_| true);
         let mut toto: Vec<usize> = scene.actions.heroes.keys().copied().filter(|&h| scene.is_toto_pc(h)).collect();
         toto.sort_unstable();
         let mut out = Vec::new();
@@ -794,7 +760,7 @@ impl GameFlow {
             let named = scene.actions.heroes[&h].stats.as_ref().is_some_and(|st| st.named);
             let Some(p) = crate::campaign::pc_index(&scene.sprites[h].label).filter(|_| named) else { continue };
             if let Some(b) = (0..c.band.len()).find(|&b| c.band[b].profile == p) {
-                if !used.contains(&b) && !out.iter().any(|&(_, ob)| ob == b) {
+                if !deployed.iter().any(|&(_, member)| member == b) && !out.iter().any(|&(_, ob)| ob == b) {
                     out.push((h, b));
                 }
             }
@@ -814,7 +780,6 @@ impl GameFlow {
         }
     }
 
-    /// Hand the campaign state to a freshly loaded mission's script host.
     pub fn link_script(&self, rt: &mut ScriptRuntime) {
         let (Some(c), Some(m)) = (
             self.campaign.as_ref().filter(|_| self.in_campaign),
@@ -903,21 +868,19 @@ impl GameFlow {
         let keep_team = screen_team.is_some();
         if !link.in_hq {
             // Before `absorb`, where a captured merry man leaves the band and the pairing by profile would shift.
-            let inv: Vec<(String, u8, [u16; 3])> = scene
-                .campaign_heroes()
-                .into_iter()
-                .filter_map(|h| {
-                    let hero = scene.actions.heroes.get(&h)?;
-                    Some((scene.sprites[h].label.clone(), hero.health.clamp(0, 100) as u8, hero.ammo))
-                })
-                .collect();
-            c.absorb_hero_inventory(&inv);
-            let exp: Vec<(String, crate::actions::stats::Experience)> = scene
-                .campaign_heroes()
-                .into_iter()
-                .filter_map(|h| Some((scene.sprites[h].label.clone(), *scene.actions.experience.get(&h)?)))
-                .collect();
-            c.absorb_hero_experience(&exp);
+            use crate::campaign::MemberState::{Ready, Wounded};
+            for (h, b) in member_pairs(c, scene, false, |h| scene.actions.heroes.contains_key(&h)) {
+                let hero = &scene.actions.heroes[&h];
+                let m = &mut c.band[b];
+                m.ammo = Some(hero.ammo);
+                m.health = hero.health.clamp(0, 100) as u8;
+                m.state = if m.health < 100 { Wounded } else { Ready };
+            }
+            // The PC's experience belongs to the member (+0x1c4, 0x49fc80) [bin].
+            let experience = &scene.actions.experience;
+            for (h, b) in member_pairs(c, scene, false, |h| experience.contains_key(&h)) {
+                c.band[b].set_experience(experience[&h]);
+            }
         }
         let created = c.absorb(&link, &rt.host.campaign, money, &heroes);
         if let Some(team) = screen_team {
@@ -942,11 +905,7 @@ impl GameFlow {
                 for b in 0..c.band.len() {
                     c.assign_production(b, None);
                 }
-                let mut paired_members = Vec::new();
-                for h in scene.campaign_heroes() {
-                    let Some(p) = crate::campaign::pc_index(&scene.sprites[h].label) else { continue };
-                    let Some(b) = c.hq_member_for_hero(p, &paired_members) else { continue };
-                    paired_members.push(b);
+                for (h, b) in member_pairs(c, scene, true, |_| true) {
                     let pos = scene.feet_of(h);
                     let zone_kind = rt.host.production.iter().find_map(|(&sec_idx, &(loc_h, _, _))| {
                         let kind = crate::campaign::ProductionKind::from_index(usize::try_from(sec_idx).ok()?)?;
@@ -960,12 +919,9 @@ impl GameFlow {
                 }
             }
             // Piles picked up from the reserve left `stock`; they ride on in the inventories.
-            let ammo: Vec<(String, [u16; 3])> = scene
-                .campaign_heroes()
-                .into_iter()
-                .filter_map(|h| Some((scene.sprites[h].label.clone(), scene.actions.heroes.get(&h)?.ammo)))
-                .collect();
-            c.absorb_hero_ammo(&ammo);
+            for (h, b) in member_pairs(c, scene, true, |h| scene.actions.heroes.contains_key(&h)) {
+                c.band[b].ammo = Some(scene.actions.heroes[&h].ammo);
+            }
         }
         c.survivors = survivors;
         // Coats of arms won in the level: `WinBlazon` #178 adds the bonus' `+0xae` to campaign value 3
@@ -1033,7 +989,6 @@ impl GameFlow {
         }
     }
 
-    /// Type of the loaded mission in the campaign's mission table (also outside the campaign).
     pub fn mission_kind(&self) -> Option<crate::campaign::MissionType> {
         let stem = self.mission.as_deref()?;
         let c = self.campaign.as_ref()?;
@@ -1090,7 +1045,6 @@ impl GameFlow {
         Command::Load(stem.to_string())
     }
 
-    /// Put the campaign back as it was when the mission started, keeping the failure counts.
     fn restore_mission_start(&mut self) {
         if let (Some(start), Some(c)) = (self.mission_start.as_ref(), self.campaign.as_mut()) {
             let failed = std::mem::take(&mut c.failed);
@@ -1100,7 +1054,6 @@ impl GameFlow {
         }
     }
 
-    /// "Play!" / "Continue": the campaign's next stop (a chosen or direct mission, else the HQ).
     pub fn play_campaign(&mut self) -> Command {
         let Some(c) = self.campaign.as_mut() else {
             return Command::None;
@@ -1148,7 +1101,6 @@ impl GameFlow {
         }
     }
 
-    /// "New game": reset campaign progress and start from the first mission.
     pub fn new_campaign(&mut self) -> Command {
         if let Some(c) = self.campaign.as_mut() {
             let next_seed = c.rng_state().wrapping_add(1).max(1);
@@ -1172,7 +1124,6 @@ impl GameFlow {
         }
     }
 
-    /// Update state after a mid-mission save was loaded successfully.
     pub fn save_loaded(&mut self, mission: String, in_campaign: bool, snapshot: Option<crate::save::campaign::MissionCampaign>) {
         self.blazons_taken = 0;
         self.blazons_checked = 0;
@@ -1212,21 +1163,18 @@ impl GameFlow {
         self.state = State::Playing;
     }
 
-    /// Loading the mission failed: back to the menu.
     pub fn load_failed(&mut self) -> Command {
         self.mission = None;
         self.state = State::Menu;
         Command::OpenMenu(MenuScreen::Main)
     }
 
-    /// The briefing was dismissed.
     pub fn briefing_closed(&mut self) {
         if self.state == State::Briefing {
             self.state = State::Playing;
         }
     }
 
-    /// A victory advances the campaign by one turn; a defeat counts a failure.
     pub fn mission_over(&mut self, outcome: Outcome) {
         if self.state != State::Playing {
             return;
@@ -1358,7 +1306,6 @@ impl GameFlow {
             || self.defeated_strategic_attack()
     }
 
-    /// The buttons of the outcome screen, in order.
     pub fn outcome_choices(&self) -> Vec<OutcomeChoice> {
         let mut v = Vec::new();
         if self.has_next() {
@@ -1545,7 +1492,6 @@ pub fn briefing_text(sys: &TextSystem, mission: &str) -> Option<(String, String,
     Some((get(0), get(1), body.trim().to_string()))
 }
 
-/// Filter out blank and placeholder debrief strings (`"notused"`, `"not used"`, `"notsued"`).
 fn usable_debrief_line(s: &str) -> Option<String> {
     let t = s.trim();
     if t.is_empty()
@@ -1708,7 +1654,6 @@ pub fn on_body(scene: &Scene, i: usize, p: (f32, f32), tick: u64) -> bool {
     (p.0 - f.0).abs() <= hw && p.1 >= f.1 - above && p.1 <= f.1 + below
 }
 
-/// Characters the player can point at: heroes and NPCs, not carried, not hidden.
 fn pickable_characters(scene: &Scene) -> impl Iterator<Item = usize> + '_ {
     scene
         .actions
@@ -1746,12 +1691,10 @@ pub enum NearPick {
     Door(usize),
 }
 
-/// The net over the character under the cursor, if hero `h` can take it. Characters come before bonuses otherwise.
 pub fn net_under(scene: &Scene, h: usize, p: (f32, f32), tick: u64) -> Option<usize> {
     scene.net_to_take(h, pick_character(scene, p, tick)?)
 }
 
-/// Distance from `p` to the segment `a`–`b`.
 fn segment_distance(p: (f32, f32), a: (f32, f32), b: (f32, f32)) -> f32 {
     let (dx, dy) = (b.0 - a.0, b.1 - a.1);
     let len2 = dx * dx + dy * dy;
@@ -1926,12 +1869,13 @@ pub fn context_cursor_with_modifier(
     tick: u64,
     modifier: bool,
 ) -> CursorKind {
+    use CursorKind::*;
     // Armed ground and self orders fire on any map click (`main.rs::fire_armed_at`).
     if let Some(o) = armed
         && (o.targets_ground() || o.on_self())
     {
         let Some(h) = scene.armed_hero(selected, o) else {
-            return CursorKind::Cancel;
+            return Cancel;
         };
         let ok = if o.on_self() || o == Order::Shield {
             scene.can_order(h, o, if o.on_self() { h } else { usize::MAX }).is_ok()
@@ -1940,10 +1884,10 @@ pub fn context_cursor_with_modifier(
         };
         let owns = (0..3).any(|k| scene.slot_order(h, k) == Some(o));
         return match (item_cursor(o).filter(|_| owns), ok) {
-            (Some(_), _) => CursorKind::Item(o, ok),
-            (None, true) if o.targets_ground() => CursorKind::Target,
-            (None, true) => CursorKind::Interact,
-            (None, false) => CursorKind::Cancel,
+            (Some(_), _) => Item(o, ok),
+            (None, true) if o.targets_ground() => Target,
+            (None, true) => Interact,
+            (None, false) => Cancel,
         };
     }
     if let Some(h) = pick_hero(scene, p, tick) {
@@ -1951,24 +1895,24 @@ pub fn context_cursor_with_modifier(
         if armed == Some(Order::Heal)
             && let Some(healer) = scene.armed_hero(selected, Order::Heal)
         {
-            return CursorKind::Item(Order::Heal, scene.can_order(healer, Order::Heal, h).is_ok());
+            return Item(Order::Heal, scene.can_order(healer, Order::Heal, h).is_ok());
         }
         // Little John with his hands cupped: a selected jumper climbs onto them (`0x490f10`).
         if scene.legup_rider_for(selected, h).is_some() {
-            return CursorKind::Interact;
+            return Interact;
         }
         // Stuteley takes the net off a teammate like off anybody (`0x4b14a0`) on a plain click.
         if !modifier && selected.first().is_some_and(|&x| scene.net_to_take(x, h).is_some()) {
-            return CursorKind::Interact;
+            return Interact;
         }
         // A knocked-out or netted teammate: wake / free them (`FUN_00483500`).
         if (scene.hero_down(h) || scene.hero_netted(h))
             && let Some(&lead) = selected.iter().find(|&&x| x != h)
         {
             return if scene.can_order(lead, Order::Revive, h).is_ok() {
-                CursorKind::Interact
+                Interact
             } else {
-                CursorKind::Cancel
+                Cancel
             };
         }
         let slot = hud
@@ -1977,29 +1921,29 @@ pub fn context_cursor_with_modifier(
             .position(|x| x.sprite_idx == h)
             .unwrap_or(0)
             .min(4) as u8;
-        return CursorKind::SelectHero(slot);
+        return SelectHero(slot);
     }
     let lead = selected.first().copied();
     if let Some(v) = pick_npc(scene, p, tick) {
         let Some(h) = lead else {
-            return CursorKind::Default;
+            return Default;
         };
         if let Some(o) = armed {
             let h = scene.armed_hero(selected, o).unwrap_or(h);
             let ok = scene.can_order(h, o, v).is_ok();
             let in_range = scene.in_throw_range(h, o, scene.feet_of(v), Some(v));
             return match (o, ok) {
-                _ if item_cursor(o).is_some() => CursorKind::Item(o, ok && in_range),
+                _ if item_cursor(o).is_some() => Item(o, ok && in_range),
                 // Out of bow range the hero walks up first **[eng]** (`shoot_walk_preview`).
-                (Order::Shoot, true) if !scene.target_in_bow_range(h, v) => CursorKind::TargetWalk,
-                (Order::Shoot, true) => CursorKind::Target,
-                (Order::Shoot, false) => CursorKind::TargetRed,
-                (_, true) => CursorKind::Knockout,
-                (_, false) => CursorKind::AttackRed,
+                (Order::Shoot, true) if !scene.target_in_bow_range(h, v) => TargetWalk,
+                (Order::Shoot, true) => Target,
+                (Order::Shoot, false) => TargetRed,
+                (_, true) => Knockout,
+                (_, false) => AttackRed,
             };
         }
         if !modifier && scene.net_to_take(h, v).is_some() {
-            return CursorKind::Interact;
+            return Interact;
         }
         let down = scene.actions.npcs.get(&v).is_some_and(|n| n.down());
         if !down && !modifier {
@@ -2007,34 +1951,33 @@ pub fn context_cursor_with_modifier(
             // here [obs].
             if let Some(can_pay) = scene.beggar_cursor(h, v) {
                 return if can_pay {
-                    CursorKind::GiveMoney
+                    GiveMoney
                 } else {
-                    CursorKind::GiveMoneyShort
+                    GiveMoneyShort
                 };
             }
             // An NPC holding a scroll: talk cursor `0xf8`, right click takes it (`0x48c380` / `0x48be40`) [obs].
             if scene.npc_scroll_for(h, v).is_some() {
-                return CursorKind::Talk;
+                return Talk;
             }
         }
         return match scene.npc_context_order(h, v, modifier) {
             // `FUN_0048c380`: coins with a question mark over loot (`0x48c404`), the rope (`0x48c496`) [bin].
             Ok(order @ (Order::Tie | Order::Search | Order::Carry)) => match order {
-                _ if scene.can_order(h, order, v).is_err() => CursorKind::Cancel,
-                Order::Tie => CursorKind::Tie,
-                Order::Search => CursorKind::TargetSkill,
-                _ => CursorKind::Interact,
+                _ if scene.can_order(h, order, v).is_err() => Cancel,
+                Order::Tie => Tie,
+                Order::Search => TargetSkill,
+                _ => Interact,
             },
-            Ok(Order::Pickpocket) => CursorKind::Interact,
             Ok(order @ (Order::Punch | Order::Sword)) => {
                 if scene.can_order(h, order, v).is_ok() {
-                    CursorKind::Attack
+                    Attack
                 } else {
-                    CursorKind::AttackRed
+                    AttackRed
                 }
             }
-            Ok(_) => CursorKind::Interact,
-            Err(_) => CursorKind::Default,
+            Ok(_) => Interact,
+            Err(_) => Default,
         };
     }
     if let Some(order) = armed
@@ -2047,22 +1990,21 @@ pub fn context_cursor_with_modifier(
             .zip(sprite)
             .is_some_and(|(h, s)| scene.can_aim_target(h, order, s).is_ok());
         return if order != Order::Shoot {
-            CursorKind::Item(order, can_shoot)
+            Item(order, can_shoot)
         } else if can_shoot {
-            CursorKind::Target
+            Target
         } else {
-            CursorKind::TargetRed
+            TargetRed
         };
     }
     match armed {
-        // The bow keeps its aiming cursor everywhere; red where there is nothing to shoot.
-        Some(Order::Shoot) => return CursorKind::TargetRed,
-        Some(o) if item_cursor(o).is_some() && scene.armed_hero(selected, o).is_some() => return CursorKind::Item(o, false),
-        Some(_) => return CursorKind::Cancel,
+        Some(Order::Shoot) => return TargetRed,
+        Some(o) if item_cursor(o).is_some() && scene.armed_hero(selected, o).is_some() => return Item(o, false),
+        Some(_) => return Cancel,
         None => {}
     }
     if scene.scroll_at_tick(p, tick).is_some() {
-        return CursorKind::Interact;
+        return Interact;
     }
     // Bonus cursor (`0x4a7840` → `0x4b29c0`): `CUR 0x5b`, or `0x5c` when the lead hero cannot collect (`0x4b2a55`)
     // [bin]. The original wants one selected hero and has `0xca..=0xce` by value; here the first selected.
@@ -2070,9 +2012,9 @@ pub fn context_cursor_with_modifier(
         && let Some(b) = scene.bonus_at_tick(p, tick)
     {
         return if scene.can_collect_bonus(h, b) {
-            CursorKind::Interact
+            Interact
         } else {
-            CursorKind::InteractDisabled
+            InteractDisabled
         };
     }
     if let Some(ti) = scene.target_at_tick(p, tick) {
@@ -2082,35 +2024,34 @@ pub fn context_cursor_with_modifier(
         if let Some(t) = scene.world.targets.targets.get(ti)
             && t.flags & !crate::world::TARGET_FLAG_ARROW != 0
         {
-            return CursorKind::Cancel;
+            return Cancel;
         }
     }
     if let Some(h) = lead
         && let Some((_, _, up)) = scene.crossing_at(h, p)
     {
-        return if up { CursorKind::JumpUp } else { CursorKind::JumpDown };
+        return if up { JumpUp } else { JumpDown };
     }
     let Some(nav) = scene.nav.as_ref() else {
-        return CursorKind::Default;
+        return Default;
     };
     if lead.is_some()
         && let Some(i) = scene.door_at(p)
     {
         // `FUN_004cc970` [bin]: the lock picks for exactly one selected hero with skill 0x1c.
         return match nav.is_door_open_for_pc(i) {
-            true => CursorKind::Door,
-            false if !lock_picker_alone(scene, selected) => CursorKind::Locked,
-            false if nav.is_door_lockpickable(i) => CursorKind::PickLock,
-            false => CursorKind::PickLockNo,
+            true => Door,
+            false if !lock_picker_alone(scene, selected) => Locked,
+            false if nav.is_door_lockpickable(i) => PickLock,
+            false => PickLockNo,
         };
     }
     if lead.is_some() && scene.locked_door_frame_at(p).is_some() {
-        return if lock_picker_alone(scene, selected) { CursorKind::PickLockNo } else { CursorKind::Locked };
+        return if lock_picker_alone(scene, selected) { PickLockNo } else { Locked };
     }
     match (lead, nav.locate(p, None)) {
-        // Plain arrow over walkable ground (playtest: the sandal cursor read as "no cursor").
-        (None, _) | (Some(_), Some(_)) => CursorKind::Default,
-        (Some(_), None) => CursorKind::Blocked,
+        (None, _) | (Some(_), Some(_)) => Default,
+        (Some(_), None) => Blocked,
     }
 }
 
@@ -2135,7 +2076,6 @@ pub fn target_cursor(kind: crate::world::TargetInteractKind) -> CursorKind {
     }
 }
 
-/// A clickable button of the briefing / outcome screens.
 #[derive(Debug, Clone, Copy)]
 pub struct PanelButton<A> {
     pub rect: FRect,
@@ -2146,7 +2086,6 @@ fn contains(r: &FRect, x: f32, y: f32) -> bool {
     x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h
 }
 
-/// The button under `(x, y)`.
 pub fn hit<A: Copy>(buttons: &[PanelButton<A>], x: f32, y: f32) -> Option<A> {
     buttons
         .iter()
@@ -2154,7 +2093,6 @@ pub fn hit<A: Copy>(buttons: &[PanelButton<A>], x: f32, y: f32) -> Option<A> {
         .map(|b| b.action)
 }
 
-/// Layout of a centred parchment panel with a title, a body and a row of buttons.
 struct Panel {
     rect: FRect,
 }
@@ -2186,7 +2124,6 @@ fn button_rects(p: &Panel, n: usize) -> Vec<FRect> {
         .collect()
 }
 
-/// Draw a panel: dimmed backdrop, parchment, title, body text, buttons (hovered one highlighted).
 #[allow(clippy::too_many_arguments)]
 fn draw_panel<T: RenderTarget<Context = C>, C>(
     canvas: &mut Canvas<T>,
@@ -2283,7 +2220,6 @@ fn line_width(f: &crate::formats::bfn::BitmapFont, s: &str) -> i32 {
     f.measure_line(s)
 }
 
-/// Draw the briefing screen of `mission`; returns its single button ("Start", Enter).
 #[allow(clippy::too_many_arguments)]
 pub fn draw_briefing<T: RenderTarget<Context = C>, C>(
     canvas: &mut Canvas<T>,
@@ -2437,12 +2373,11 @@ pub fn draw_production_report<T: RenderTarget<Context = C>, C>(
     crate::ui::production_report::draw_production_report(canvas, tex, tr, sys, report, mouse)
 }
 
-/// Camera after a minimap click: centred on `(x, y)`, clamped to the map.
 pub fn camera_on(scene: &Scene, view: (u32, u32), zoom: f32, at: (f32, f32)) -> Camera {
     let map = (scene.backdrop.width, scene.backdrop.height);
     let mut cam = Camera::centered_on(at, view, zoom);
     cam.clamp(map, view);
-    // A level smaller than the window (far zoom) is centred on that axis (R44) [eng].
+    // A level smaller than the window (far zoom) is centred on that axis [eng].
     cam.centre_small_axes(map, view);
     cam
 }
@@ -2451,12 +2386,29 @@ pub fn camera_on(scene: &Scene, view: (u32, u32), zoom: f32, at: (f32, f32)) -> 
 mod tests {
     use super::*;
     use crate::campaign::{CampaignMission, MissionType};
+    use crate::gamedata::GameData;
+    use crate::actions::NpcState;
 
-    /// A reserve pile picked up in Sherwood: stock + band ammo is unchanged after leaving.
+    fn campaign(gd: &GameData) -> Campaign {
+        Campaign::load(gd, 1).unwrap()
+    }
+
+    fn lincoln(gd: &GameData) -> Scene {
+        Scene::load(gd, "H01_Lin_VL").unwrap()
+    }
+
+    fn script(gd: &GameData, scene: &Scene) -> ScriptRuntime {
+        ScriptRuntime::load(gd, scene).unwrap().unwrap()
+    }
+
+    fn hero_named(scene: &Scene, prefix: &str) -> usize {
+        scene.actions.heroes.keys().copied().find(|&h| scene.sprites[h].label.starts_with(prefix)).unwrap()
+    }
+
     #[test]
     fn sherwood_reserve_pickup_rides_on_in_band_ammo() {
         let gd = game_data!();
-        let mut c = Campaign::load(&gd, 1).unwrap();
+        let mut c = campaign(&gd);
         c.production[0].stock = 12;
         let rb = c.band.iter().position(|m| m.profile <= 1).expect("Robin in the band");
         c.band[rb].ammo = Some([0, 0, 0]);
@@ -2471,7 +2423,7 @@ mod tests {
             .find(|&h| crate::campaign::pc_index(&scene.sprites[h].label).is_some_and(|p| p <= 1))
             .expect("Robin in Sherwood");
         assert_eq!(scene.actions.heroes[&robin].ammo, [0, 0, 0], "camp heroes carry their band ammo");
-        let mut rt = ScriptRuntime::load(&gd, &scene).unwrap().unwrap();
+        let mut rt = script(&gd, &scene);
         f.link_script(&mut rt);
         rt.start(&scene);
         for t in 1..5 {
@@ -2497,7 +2449,7 @@ mod tests {
         assert_eq!((c.production[0].stock, carried), (12 - taken, taken));
     }
 
-    fn scene_with_team_character(gd: &crate::gamedata::GameData, rhs: &str) -> (Scene, usize) {
+    fn scene_with_team_character(gd: &GameData, rhs: &str) -> (Scene, usize) {
         let dir = gd.find(&["DATA", "Levels"]).unwrap();
         let mut files: Vec<_> = std::fs::read_dir(dir)
             .unwrap()
@@ -2572,7 +2524,6 @@ mod tests {
     fn cinematics_wrap_the_flow_and_defeat_restores_the_campaign() {
         let mut f = flow();
         f.cinematics = true;
-        // Start-up intro, then the menu; New game does not repeat it.
         assert_eq!(f.startup(), Command::PlayCinematic("Intro".into()));
         assert_eq!(f.state, State::Cinematic);
         assert_eq!(f.cinematic_done(), Command::None);
@@ -2584,7 +2535,6 @@ mod tests {
         assert_eq!(g.on_ui(&UiAction::NewCampaign), Command::PlayCinematic("Intro".into()));
         assert_eq!(g.cinematic_done(), Command::NewCampaign("H01_Lin_VL".into()));
         assert_eq!(g.state, State::Briefing);
-        // A lost attempt leaves no trace but the failure count.
         f.briefing_closed();
         let before = crate::save::CampaignProgress::from_campaign(f.campaign.as_ref().unwrap());
         f.campaign.as_mut().unwrap().recruit(1, 0, 0);
@@ -2595,19 +2545,16 @@ mod tests {
         let mut after = crate::save::CampaignProgress::from_campaign(c);
         after.failed.clear();
         assert_eq!(after, before);
-        // Quit mid-mission and Continue: the same mission again.
         assert_eq!(f.choose(OutcomeChoice::Retry), Command::Load("H01_Lin_VL".into()));
         f.briefing_closed();
         assert_eq!(f.on_ui(&UiAction::OpenPauseMenu), Command::OpenMenu(MenuScreen::Pause));
         assert_eq!(f.on_ui(&UiAction::QuitToMainMenu), Command::Unload);
         assert_eq!(f.on_ui(&UiAction::PlayCampaign), Command::Load("H01_Lin_VL".into()));
-        // A mid-mission save of another mission does not count for the campaign.
         f.save_loaded("S01_Not_VL".into(), true, None);
         assert!(!f.in_campaign);
         f.save_loaded("H01_Lin_VL".into(), true, None);
         assert!(f.in_campaign && f.state == State::Playing);
         f.mission_over(Outcome::Victory);
-        // Won and quit to the menu: Continue moves on instead of replaying it.
         assert_eq!(f.choose(OutcomeChoice::Menu), Command::Unload);
         assert_eq!(f.on_ui(&UiAction::PlayCampaign), Command::Load("S01_Not_VL".into()));
     }
@@ -2652,7 +2599,6 @@ mod tests {
         );
         assert_eq!(f.state, State::Briefing);
         assert!(f.in_campaign);
-        // Esc in the briefing does not pause; Enter starts.
         assert_eq!(f.on_ui(&UiAction::OpenPauseMenu), Command::None);
         f.briefing_closed();
         assert_eq!(f.state, State::Playing);
@@ -2668,7 +2614,6 @@ mod tests {
         assert_eq!(f.state, State::Paused);
         assert_eq!(f.on_ui(&UiAction::ResumeGame), Command::None);
         assert_eq!(f.state, State::Playing);
-        // Restart from the pause menu reloads the same mission.
         f.on_ui(&UiAction::OpenPauseMenu);
         assert_eq!(
             f.on_ui(&UiAction::RestartMission),
@@ -2698,7 +2643,6 @@ mod tests {
         );
         f.briefing_closed();
         f.mission_over(Outcome::Victory);
-        // A second outcome report is ignored.
         f.mission_over(Outcome::Defeat);
         assert_eq!(f.state, State::Outcome(Outcome::Victory));
         assert!(f.campaign.as_ref().unwrap().done.contains("HA"));
@@ -2709,7 +2653,6 @@ mod tests {
         );
         f.briefing_closed();
         f.mission_over(Outcome::Victory);
-        // Campaign finished: no next mission.
         assert!(!f.has_next());
         assert_eq!(f.choose(OutcomeChoice::Next), Command::None);
         assert_eq!(f.choose(OutcomeChoice::Menu), Command::Unload);
@@ -2728,7 +2671,6 @@ mod tests {
         f.mission_over(Outcome::Victory);
         assert!(f.campaign.as_ref().unwrap().done.is_empty());
         assert!(!f.has_next());
-        // Picking the campaign's next mission in mission select counts as campaign play.
         let mut f = flow();
         f.on_ui(&UiAction::StartMission("h01_lin_vl".into()));
         assert!(f.in_campaign);
@@ -2764,7 +2706,7 @@ mod tests {
     #[test]
     fn combat_lock_does_not_release_script_lock() {
         let gd = game_data!();
-        let scene = Scene::load(&gd, "H01_Lin_VL").unwrap();
+        let scene = lincoln(&gd);
         let mut ai = scene.ai.clone();
         let Some(g) = ai.npcs.first().map(|n| n.sprite) else {
             return;
@@ -2785,7 +2727,6 @@ mod tests {
         );
         ai.set_lock(g, LockOwner::Combat, false);
         assert!(!ai.is_locked(g));
-        // Taking the same lock twice is still one hold.
         ai.set_locked(g, true);
         ai.set_locked(g, true);
         ai.set_locked(g, false);
@@ -2800,7 +2741,7 @@ mod tests {
         assert!(!title.is_empty() && !body.is_empty());
         assert!(outcome_text(&sys, "H01_Lin_VL", Outcome::Victory).is_some());
         assert!(outcome_text(&sys, "H01_Lin_VL", Outcome::Defeat).is_some());
-        let scene = Scene::load(&gd, "H01_Lin_VL").unwrap();
+        let scene = lincoln(&gd);
         let hud = Hud::new(&gd, &sys, &scene).unwrap();
         let heroes = scene.heroes();
         let h = heroes[0];
@@ -2816,7 +2757,6 @@ mod tests {
             ),
             CursorKind::SelectHero(_)
         ));
-        // Nothing selected over empty ground: plain cursor; far outside the walk areas: blocked.
         assert_eq!(
             context_cursor(&scene, &hud, &[], None, (1.0, 1.0), 0),
             CursorKind::Default
@@ -2846,7 +2786,6 @@ mod tests {
                 }
             }
         );
-        // Every standing hostile NPC under the cursor is an attack target for Robin.
         if let Some((&v, _)) = scene
             .actions
             .npcs
@@ -2867,13 +2806,13 @@ mod tests {
     #[test]
     fn hud_and_party_defeat_use_live_hero_health() {
         let gd = game_data!();
-        let mut scene = Scene::load(&gd, "H01_Lin_VL").unwrap();
+        let mut scene = lincoln(&gd);
         let h = scene.heroes()[0];
         let max = scene.actions.heroes[&h].max_health;
         scene.actions.heroes.get_mut(&h).unwrap().health = 37;
         assert_eq!(hero_health(&scene, None, h), (37.0, f32::from(max)));
 
-        let rt = ScriptRuntime::load(&gd, &scene).unwrap().unwrap();
+        let rt = script(&gd, &scene);
         assert!(!party_down(&scene, Some(&rt)));
         for hero in scene.actions.heroes.values_mut() {
             hero.health = 0;
@@ -2886,8 +2825,8 @@ mod tests {
     #[test]
     fn mission_fails_when_every_living_hero_is_held() {
         let gd = game_data!();
-        let mut scene = Scene::load(&gd, "H01_Lin_VL").unwrap();
-        let rt = ScriptRuntime::load(&gd, &scene).unwrap().unwrap();
+        let mut scene = lincoln(&gd);
+        let rt = script(&gd, &scene);
         let heroes: Vec<usize> = scene
             .heroes()
             .into_iter()
@@ -2918,13 +2857,8 @@ mod tests {
     #[test]
     fn bow_reaches_and_shoots_nearby_enemies() {
         let gd = game_data!();
-        let base = Scene::load(&gd, "H01_Lin_VL").unwrap();
-        let robin = *base
-            .actions
-            .heroes
-            .keys()
-            .find(|&&h| base.sprites[h].label.starts_with("RobinHood"))
-            .unwrap();
+        let base = lincoln(&gd);
+        let robin = hero_named(&base, "RobinHood");
         let mut targets: Vec<usize> = base
             .actions
             .npcs
@@ -2938,7 +2872,7 @@ mod tests {
         targets.sort_unstable();
         assert!(targets.len() >= 5, "{targets:?}");
         for v in targets {
-            let mut s = Scene::load(&gd, "H01_Lin_VL").unwrap();
+            let mut s = lincoln(&gd);
             s.ai.enabled = false;
             s.order_action(robin, Order::Shoot, v).unwrap();
             let shot = (1..=750).any(|t| {
@@ -2953,7 +2887,7 @@ mod tests {
     fn armed_bow_belongs_to_the_selected_archer() {
         let gd = game_data!();
         let s = Scene::load(&gd, "H02_Not_EC").unwrap();
-        let by = |stem: &str| *s.actions.heroes.keys().find(|&&h| s.sprites[h].label.starts_with(stem)).unwrap();
+        let by = |stem: &str| hero_named(&s, stem);
         let (robin, john) = (by("RobinHood"), by("LittleJohn"));
         assert_eq!(s.armed_hero(&[john, robin], Order::Shoot), Some(robin));
         assert_eq!(s.armed_hero(&[john], Order::Shoot), Some(john));
@@ -2962,11 +2896,10 @@ mod tests {
         assert_eq!(s.slot_order(robin, 0), Some(Order::Shoot));
     }
 
-    /// A corpse next to a live enemy never steals the cursor.
     #[test]
     fn picking_prefers_the_live_enemy_over_a_corpse_in_front() {
         let gd = game_data!();
-        let mut scene = Scene::load(&gd, "H01_Lin_VL").unwrap();
+        let mut scene = lincoln(&gd);
         let mut live: Vec<usize> = scene
             .actions
             .npcs
@@ -2978,7 +2911,7 @@ mod tests {
         let Some((&v, rest)) = live.split_first() else { return };
         let Some(&b) = rest.first() else { return };
         // Kill `b` and move it just in front of `v` (larger y sorts in front).
-        scene.actions.npcs.get_mut(&b).unwrap().state = crate::actions::NpcState::Dead;
+        scene.actions.npcs.get_mut(&b).unwrap().state = NpcState::Dead;
         let (fv, fb) = (scene.feet_of(v), scene.feet_of(b));
         let d = ((fv.0 - fb.0 + 6.0) as i32, (fv.1 - fb.1 + 4.0) as i32);
         let sb = &mut scene.sprites[b];
@@ -3018,7 +2951,7 @@ mod tests {
     #[test]
     fn zoomed_out_picks_have_a_minimum_size_and_nearest_wins() {
         let gd = game_data!();
-        let mut scene = Scene::load(&gd, "H01_Lin_VL").unwrap();
+        let mut scene = lincoln(&gd);
         let zoom = 0.6;
         // A point `dx` screen pixels right of character `v`'s body line, clear of any exact hit.
         let mut npcs: Vec<usize> = scene.actions.npcs.keys().copied().filter(|&i| !scene.sprites[i].hidden).collect();
@@ -3032,7 +2965,6 @@ mod tests {
                     && scene.bonus_hit(p, 0).is_none()
                     && scene.target_hit(p, 0).is_none()
                     && scene.door_hit(p).is_none();
-                // No other character is as close (the nearest must be `v`).
                 let alone = pickable_characters(&scene).filter(|&o| o != v).all(|o| {
                     let fo = scene.feet_of(o);
                     (fo.0 - p.0).hypot(fo.1 - p.1) > 120.0
@@ -3046,11 +2978,8 @@ mod tests {
         scene.set_pick_zoom(zoom);
         assert_eq!(pick_character(&scene, p, 0), Some(v), "zoom {zoom}: picked off its pixels");
         assert_eq!(near_pick(&scene, p, 0), Some(NearPick::Character(v)));
-        // Far beyond the minimum size: nothing.
         let far = (p.0 + 60.0 / zoom, p.1);
         assert_ne!(pick_character(&scene, far, 0), Some(v));
-        // A second character placed a little further away loses to the nearer one, and wins
-        // once it is nearer.
         let Some(&w) = npcs.iter().find(|&&o| o != v) else { return };
         let place = |scene: &mut Scene, at: (f32, f32)| {
             let fw = scene.feet_of(w);
@@ -3073,7 +3002,6 @@ mod tests {
                 assert_eq!(pick_character(&scene, p, 0), Some(w), "now the other one is nearer");
             }
         }
-        // Exact hits are untouched by the slack.
         let bank_hit = (0..80).map(|dy| (fv.0, fv.1 - dy as f32)).find(|&q| character_hit(&scene, q, 0) == Some(v));
         if let Some(q) = bank_hit {
             assert_eq!(pick_character(&scene, q, 0), Some(v));
@@ -3084,7 +3012,7 @@ mod tests {
     #[test]
     fn cursor_pick_is_pixel_exact() {
         let gd = game_data!();
-        let mut scene = Scene::load(&gd, "H01_Lin_VL").unwrap();
+        let mut scene = lincoln(&gd);
         let bank = scene.bank.clone().expect("sprite bank");
         let mut npcs: Vec<usize> = scene.actions.npcs.keys().copied().collect();
         npcs.sort_unstable();
@@ -3112,11 +3040,8 @@ mod tests {
             }
         }
         assert!(hit > 0 && miss > 0, "{w}x{h}: {hit} hits, {miss} misses");
-        // Just outside the frame: no tolerance margin.
         assert!(!on_body(&scene, v, (pl.x as f32 - 0.5, pl.y as f32 + h as f32 / 2.0), 0));
         if let Some(k) = shadow {
-            // Same frame, blipped flag set: the shadow pixel now picks (frames swapped back so
-            // only the flag differs).
             let blip_rhs = scene.blip_rhs.take();
             scene.set_blipped(v, true);
             assert_eq!(scene.sprite_placement_at(v, 0), Some(pl));
@@ -3125,12 +3050,11 @@ mod tests {
         }
     }
 
-    /// Without a pixel bank: frame rectangle and body box; frame sizes still come from the `.dic`.
     #[test]
     fn cursor_pick_falls_back_without_sprite_bank() {
         let gd = game_data!();
-        let mut scene = Scene::load(&gd, "H01_Lin_VL").unwrap();
-        let again = Scene::load(&gd, "H01_Lin_VL").unwrap();
+        let mut scene = lincoln(&gd);
+        let again = lincoln(&gd);
         assert!(std::rc::Rc::ptr_eq(scene.bank.as_ref().unwrap(), again.bank.as_ref().unwrap()), "bank not shared");
         let mut npcs: Vec<usize> = scene.actions.npcs.keys().copied().collect();
         npcs.sort_unstable();
@@ -3176,7 +3100,6 @@ mod tests {
             assert!(!levers.is_empty(), "{m}: no mechanism");
             for (ti, si) in levers {
                 let (x, y, w, hh) = crate::scene::sprite_rect_at(&scene.sprites[si], &scene.frame_sizes, 0).unwrap();
-                // Exact pick: the drawn pixel nearest the frame centre.
                 scene.set_pick_zoom(1.0);
                 let c = (x + w / 2.0, y + hh / 2.0);
                 let mut best: Option<(f32, (f32, f32))> = None;
@@ -3194,7 +3117,6 @@ mod tests {
                 let (_, p) = best.unwrap_or_else(|| panic!("{m}: mechanism {ti} has no visible pixel"));
                 assert_eq!(context_cursor(&scene, &hud, &[h], None, p, 0), CursorKind::TargetMechanism, "{m} t{ti} at {p:?}");
                 assert_eq!(CursorKind::TargetMechanism.cur_id(), 0xc5);
-                // Far zoom: a point a few screen pixels right of the frame still finds it.
                 scene.set_pick_zoom(0.3);
                 let beside = (x + w + 6.0, c.1);
                 // (Skipped where an exact pick under the point wins.)
@@ -3278,21 +3200,9 @@ mod tests {
         let mut scene = Scene::load(&gd, "H02_Not_EC").unwrap();
         let sys = TextSystem::load(&gd).unwrap();
         let hud = Hud::new(&gd, &sys, &scene).unwrap();
-        let by = |stem: &str| {
-            *scene
-                .actions
-                .heroes
-                .keys()
-                .find(|&&h| scene.sprites[h].label.starts_with(stem))
-                .unwrap()
-        };
-        let (robin, will, john, tuck, stuteley) = (
-            by("RobinHood"),
-            by("WillScarlet"),
-            by("LittleJohn"),
-            by("Friar Tuck"),
-            by("Stuteley"),
-        );
+        use Order::*;
+        let [robin, will, john, tuck, stuteley] =
+            ["RobinHood", "WillScarlet", "LittleJohn", "Friar Tuck", "Stuteley"].map(|name| hero_named(&scene, name));
         let open = (1.0, 1.0);
 
         // Item cursor green in range, red out of range (`0x4dd410`).
@@ -3309,75 +3219,37 @@ mod tests {
             assert_eq!(context_cursor(&scene, &hud, &[h], Some(o), p, 0), CursorKind::Item(o, true));
             assert_eq!(context_cursor(&scene, &hud, &[h], Some(o), open, 0), CursorKind::Item(o, false));
         }
-        // Mixed selection picks the hero who owns the armed slot.
         assert_eq!(
             context_cursor(&scene, &hud, &[john, stuteley], Some(Order::ThrowNet), near(&scene, stuteley, Order::ThrowNet), 0),
             CursorKind::Item(Order::ThrowNet, true)
         );
-        // Wrong hero or empty selection → Cancel.
-        assert_eq!(
-            context_cursor(&scene, &hud, &[john], Some(Order::ThrowNet), open, 0),
-            CursorKind::Cancel
-        );
-        assert_eq!(
-            context_cursor(&scene, &hud, &[], Some(Order::ThrowPurse), open, 0),
-            CursorKind::Cancel
-        );
+        let at_open = |s: &Scene, heroes: &[usize], order| context_cursor(s, &hud, heroes, Some(order), open, 0);
+        assert_eq!(at_open(&scene, &[john], ThrowNet), CursorKind::Cancel);
+        assert_eq!(at_open(&scene, &[], ThrowPurse), CursorKind::Cancel);
 
-        // Nobody eats at full health (order 0x69, `FUN_0047ac90`).
-        assert_eq!(
-            context_cursor(&scene, &hud, &[tuck], Some(Order::EatMeat), open, 0),
-            CursorKind::Item(Order::EatMeat, false)
-        );
+        // Nobody eats at full health (order 0x69, FUN_0047ac90).
+        assert_eq!(at_open(&scene, &[tuck], EatMeat), CursorKind::Item(EatMeat, false));
         scene.actions.heroes.get_mut(&tuck).unwrap().health = 50;
-        // Self-targeting orders (meat, whistle, ale) → the item's green or red cursor.
-        assert_eq!(
-            context_cursor(&scene, &hud, &[tuck], Some(Order::EatMeat), open, 0),
-            CursorKind::Item(Order::EatMeat, true)
-        );
-        assert_eq!(
-            context_cursor(&scene, &hud, &[tuck], Some(Order::SetAle), open, 0),
-            CursorKind::Item(Order::SetAle, true)
-        );
-        assert_eq!(
-            context_cursor(&scene, &hud, &[john], Some(Order::Whistle), open, 0),
-            CursorKind::Interact
-        );
-        assert_eq!(
-            context_cursor(&scene, &hud, &[robin], Some(Order::Whistle), open, 0),
-            CursorKind::Cancel
-        );
-
-        // Character-targeting non-bow orders (catapult, apple) are red over open ground.
-        assert_eq!(
-            context_cursor(&scene, &hud, &[will], Some(Order::Catapult), open, 0),
-            CursorKind::Item(Order::Catapult, false)
-        );
-        assert_eq!(
-            context_cursor(&scene, &hud, &[stuteley], Some(Order::ThrowApple), open, 0),
-            CursorKind::Item(Order::ThrowApple, false)
-        );
-
-        // Out of ammo → red even for ground / self orders.
+        for (h, order, want) in [
+            (tuck, EatMeat, CursorKind::Item(EatMeat, true)),
+            (tuck, SetAle, CursorKind::Item(SetAle, true)),
+            (john, Whistle, CursorKind::Interact),
+            (robin, Whistle, CursorKind::Cancel),
+            (will, Catapult, CursorKind::Item(Catapult, false)),
+            (stuteley, ThrowApple, CursorKind::Item(ThrowApple, false)),
+        ] {
+            assert_eq!(at_open(&scene, &[h], order), want);
+        }
         scene.actions.heroes.get_mut(&tuck).unwrap().ammo = [0, 0, 0];
-        assert_eq!(
-            context_cursor(&scene, &hud, &[tuck], Some(Order::ThrowWasps), open, 0),
-            CursorKind::Item(Order::ThrowWasps, false)
-        );
-        assert_eq!(
-            context_cursor(&scene, &hud, &[tuck], Some(Order::SetAle), open, 0),
-            CursorKind::Item(Order::SetAle, false)
-        );
-        assert_eq!(
-            context_cursor(&scene, &hud, &[tuck], Some(Order::EatMeat), open, 0),
-            CursorKind::Item(Order::EatMeat, false)
-        );
+        for order in [ThrowWasps, SetAle, EatMeat] {
+            assert_eq!(at_open(&scene, &[tuck], order), CursorKind::Item(order, false));
+        }
     }
 
     #[test]
     fn victory_recruits_count_spared_enemy_soldiers_per_difficulty() {
         let gd = game_data!();
-        let mut c = Campaign::load(&gd, 1).unwrap();
+        let mut c = campaign(&gd);
         let ha_idx = c.missions.iter().position(|m| m.id == "HA").unwrap();
         c.missions[ha_idx].recruits = (2, 10);
         let mut f = GameFlow::new(Some(c));
@@ -3385,8 +3257,8 @@ mod tests {
         f.on_ui(&UiAction::PlayCampaign);
         f.briefing_closed();
 
-        let mut scene = Scene::load(&gd, "H01_Lin_VL").unwrap();
-        let mut rt = ScriptRuntime::load(&gd, &scene).unwrap().unwrap();
+        let mut scene = lincoln(&gd);
+        let mut rt = script(&gd, &scene);
         rt.start(&scene);
 
         let guards: Vec<usize> = scene
@@ -3401,61 +3273,37 @@ mod tests {
 
         // A knocked out guard counts as spared; a dead hero does not reduce the survivors.
         if let Some(g0) = scene.actions.npcs.get_mut(&guards[0]) {
-            g0.state = crate::actions::NpcState::KnockedOut { until: 999 };
+            g0.state = NpcState::KnockedOut { until: 999 };
             assert!(g0.health > 0);
         }
         let h0 = scene.heroes()[0];
         if let Some(e) = rt.host.world.entities.iter_mut().find(|e| e.sprite == Some(h0)) {
             e.dead = true;
         }
-        f.absorb_script(&mut rt, &scene);
-        {
+        let mut recruits = |scene: &Scene, killed: u32| {
+            f.absorb_script(&mut rt, scene);
             let c = f.campaign.as_mut().unwrap();
-            assert_eq!(c.survivors, (total, 0));
-            for diff in [0u8, 1, 2] {
+            assert_eq!(c.survivors, (total - killed, killed));
+            [0, 1, 2].map(|diff| {
                 c.difficulty = diff;
-                assert_eq!(c.victory_recruits(ha_idx), 10, "sparing all guards gives max recruits on diff {diff}");
+                c.victory_recruits(ha_idx)
+            })
+        };
+        assert_eq!(recruits(&scene, 0), [10; 3]);
+        for killed in [total / 2, total] {
+            for g in &guards[..killed as usize] {
+                if let Some(a) = scene.actions.npcs.get_mut(g) {
+                    a.state = NpcState::Dead;
+                    a.health = 0;
+                }
             }
-        }
-
-        // Killing half the guards reduces recruits, scaled by difficulty (Easy > Medium > Hard).
-        let kill_n = (total / 2) as usize;
-        for &g in &guards[..kill_n] {
-            if let Some(a) = scene.actions.npcs.get_mut(&g) {
-                a.state = crate::actions::NpcState::Dead;
-                a.health = 0;
+            let counts = recruits(&scene, killed);
+            if killed == total {
+                assert_eq!(counts, [6, 2, 2]);
+            } else {
+                let [easy, medium, hard] = counts;
+                assert!(easy > medium && medium > hard, "{counts:?}");
             }
-        }
-        f.absorb_script(&mut rt, &scene);
-        {
-            let c = f.campaign.as_mut().unwrap();
-            assert_eq!(c.survivors, (total - kill_n as u32, kill_n as u32));
-            c.difficulty = 0;
-            let easy = c.victory_recruits(ha_idx);
-            c.difficulty = 1;
-            let med = c.victory_recruits(ha_idx);
-            c.difficulty = 2;
-            let hard = c.victory_recruits(ha_idx);
-            assert!(easy > med && med > hard, "expected easy ({easy}) > med ({med}) > hard ({hard})");
-        }
-
-        // Killing every enemy guard gives minimum recruits on Medium/Hard.
-        for &g in &guards {
-            if let Some(a) = scene.actions.npcs.get_mut(&g) {
-                a.state = crate::actions::NpcState::Dead;
-                a.health = 0;
-            }
-        }
-        f.absorb_script(&mut rt, &scene);
-        {
-            let c = f.campaign.as_mut().unwrap();
-            assert_eq!(c.survivors, (0, total));
-            c.difficulty = 0;
-            assert_eq!(c.victory_recruits(ha_idx), 6); // 2 + 8 * 0.5
-            c.difficulty = 1;
-            assert_eq!(c.victory_recruits(ha_idx), 2);
-            c.difficulty = 2;
-            assert_eq!(c.victory_recruits(ha_idx), 2);
         }
     }
 
@@ -3464,11 +3312,11 @@ mod tests {
         use crate::campaign::ProductionKind;
         use crate::script::world::{Location, LocationKind, handle, tag};
         let gd = game_data!();
-        let c = Campaign::load(&gd, 1).unwrap();
+        let c = campaign(&gd);
         let mut f = GameFlow::new(Some(c));
         f.in_campaign = true;
-        let scene = Scene::load(&gd, "H01_Lin_VL").unwrap();
-        let mut rt = ScriptRuntime::load(&gd, &scene).unwrap().unwrap();
+        let scene = lincoln(&gd);
+        let mut rt = script(&gd, &scene);
         let Some(robin) = scene
             .heroes()
             .into_iter()
@@ -3505,7 +3353,7 @@ mod tests {
     #[test]
     fn campaign_experience_reaches_the_mission_and_comes_back() {
         let gd = game_data!();
-        let mut c = Campaign::load(&gd, 1).unwrap();
+        let mut c = campaign(&gd);
         // A new Robin starts at his profile levels (`0x51d480`: combat +0x38 = 20, archery +0x36 = 100).
         assert_eq!(c.band[0].exp, [20, 100]);
         c.band[0].exp = [55, 40];
@@ -3513,7 +3361,7 @@ mod tests {
         let mut f = GameFlow::new(Some(c));
         f.in_campaign = true;
         f.mission = Some("H01_Lin_VL".into());
-        let mut scene = Scene::load(&gd, "H01_Lin_VL").unwrap();
+        let mut scene = lincoln(&gd);
         let Some(robin) = scene
             .heroes()
             .into_iter()
@@ -3528,7 +3376,7 @@ mod tests {
         scene.actions.add_experience(robin, 1, crate::actions::stats::ARROW_KILL_XP);
         assert_eq!(scene.actions.experience[&robin].level, [55, 41]);
         assert_eq!(scene.actions.level_ups, 1);
-        let mut rt = ScriptRuntime::load(&gd, &scene).unwrap().unwrap();
+        let mut rt = script(&gd, &scene);
         rt.update_counters(&scene);
         assert_eq!(rt.counters.xp_score, crate::ui::stats::SCORE_LEVEL_UP_BONUS);
         f.absorb_script(&mut rt, &scene);
@@ -3539,7 +3387,7 @@ mod tests {
     #[test]
     fn defeated_strategic_attack_returns_to_sherwood_and_continue_does_not_loop() {
         let gd = game_data!();
-        let mut c = Campaign::load(&gd, 1).unwrap();
+        let mut c = campaign(&gd);
         c.random_appearance = false;
         c.done.extend(["HA", "SA", "EZ", "HB", "SB", "HC", "SC", "HD", "HE", "SD", "HF", "SE", "DB"].map(String::from));
         c.level = Some(4);
@@ -3557,14 +3405,11 @@ mod tests {
             f.outcome_choices(),
             vec![OutcomeChoice::Next, OutcomeChoice::Retry, OutcomeChoice::Menu]
         );
-        // Choosing Main Menu then Continue must not loop on the defeated Attack mission.
         assert_eq!(f.choose(OutcomeChoice::Menu), Command::Unload);
         assert_eq!(f.on_ui(&UiAction::PlayCampaign), Command::Load(HQ_FILE.into()));
-        // Back in the camp, not on the map (Game.exe opens the map only from its HUD button).
         assert_eq!(f.state, State::Playing);
 
-        // Choosing Next ("Return to Sherwood") directly from Defeat also returns to HQ.
-        let mut c2 = Campaign::load(&gd, 1).unwrap();
+        let mut c2 = campaign(&gd);
         c2.random_appearance = false;
         c2.done.extend(["HA", "SA", "EZ", "HB", "SB", "HC", "SC", "HD", "HE", "SD", "HF", "SE", "DB"].map(String::from));
         c2.level = Some(4);
@@ -3587,7 +3432,7 @@ mod tests {
         // The map opens only from the HUD button / a settled defence; the report is the camp's scroll (#239)
         // [bin].
         let gd = game_data!();
-        let mut c = Campaign::load(&gd, 1).unwrap();
+        let mut c = campaign(&gd);
         c.random_appearance = false;
         c.done.extend(["HA", "SA", "EZ"].map(String::from));
         c.band_from_history();
@@ -3615,7 +3460,7 @@ mod tests {
     #[test]
     fn team_screen_says_what_is_missing_and_keeps_its_team_on_send() {
         let gd = game_data!();
-        let mut c = Campaign::load(&gd, 1).unwrap();
+        let mut c = campaign(&gd);
         c.random_appearance = false;
         let mut mission = c.missions[0].clone();
         mission.id = "ZZ".into();
@@ -3636,13 +3481,12 @@ mod tests {
         assert_eq!(f.team_send(), Command::None);
         let n = f.notice.clone().unwrap();
         assert!(n.starts_with(NOTICE_SKILL) && n.contains("Carry a body"), "{n}");
-        // Required Robin cannot leave the team.
         f.team_toggle(0);
         assert!(f.campaign.as_ref().unwrap().team.contains(&0));
         assert_eq!(f.notice.as_deref(), Some(NOTICE_REQUIRED));
         // The camp script's copy of the team (#166 removed Robin) does not replace the screen's.
-        let scene = Scene::load(&gd, "H01_Lin_VL").unwrap();
-        let mut rt = ScriptRuntime::load(&gd, &scene).unwrap().unwrap();
+        let scene = lincoln(&gd);
+        let mut rt = script(&gd, &scene);
         rt.host.hq = f.campaign.as_ref().unwrap().hq_link(HQ_FILE);
         rt.host.hq.team = vec![1];
         rt.host.production.clear();
@@ -3660,7 +3504,7 @@ mod tests {
     #[test]
     fn defence_result_clears_on_map_dismissal_and_failed_load_clears_slot() {
         let gd = game_data!();
-        let mut c = Campaign::load(&gd, 1).unwrap();
+        let mut c = campaign(&gd);
         c.random_appearance = false;
         c.done.extend(["HA", "SA", "EZ", "HB", "SB", "HC", "SC", "HD", "HE", "SD", "HF"].map(String::from));
         c.level = Some(3);
@@ -3676,7 +3520,6 @@ mod tests {
         f.state = State::CampaignMap;
         f.map_pick = Some(db_idx);
 
-        // "Return to Sherwood" with a Defence selected closes the map and clears defence_result.
         assert_eq!(f.map_click(MapHit::Camp), Command::None);
         assert_eq!(f.state, State::Playing);
         assert!(f.campaign.as_ref().unwrap().chosen.is_none());
@@ -3695,14 +3538,9 @@ mod tests {
         let sys = TextSystem::load(&gd).unwrap();
 
         // 1. H01_Lin_VL: civilians never show Attack cursor; armed bow highlights hay target.
-        let mut h01 = Scene::load(&gd, "H01_Lin_VL").unwrap();
+        let mut h01 = lincoln(&gd);
         let hud01 = Hud::new(&gd, &sys, &h01).unwrap();
-        let robin = *h01
-            .actions
-            .heroes
-            .keys()
-            .find(|&&h| h01.sprites[h].label.starts_with("RobinHood"))
-            .unwrap();
+        let robin = hero_named(&h01, "RobinHood");
         let civ = h01
             .actions
             .npcs
@@ -3791,18 +3629,8 @@ mod tests {
             Some(&["RobinHood".into(), "LittleJohn".into()]),
         )
         .unwrap();
-        let john = *s
-            .actions
-            .heroes
-            .keys()
-            .find(|&&h| s.sprites[h].label.starts_with("LittleJohn"))
-            .unwrap();
-        let robin2 = *s
-            .actions
-            .heroes
-            .keys()
-            .find(|&&h| s.sprites[h].label.starts_with("RobinHood"))
-            .unwrap();
+        let john = hero_named(&s, "LittleJohn");
+        let robin2 = hero_named(&s, "RobinHood");
         if let Some(ti) = s
             .world
             .targets
@@ -3852,14 +3680,14 @@ mod tests {
     #[test]
     fn finish_mission_restores_lucky_heroes_and_clears_script_ko() {
         let gd = game_data!();
-        let c = Campaign::load(&gd, 1).unwrap();
+        let c = campaign(&gd);
         let mut f = GameFlow::new(Some(c));
         f.cinematics = false;
         f.on_ui(&UiAction::PlayCampaign);
         f.briefing_closed();
 
-        let mut scene = Scene::load(&gd, "H01_Lin_VL").unwrap();
-        let mut rt = ScriptRuntime::load(&gd, &scene).unwrap().unwrap();
+        let mut scene = lincoln(&gd);
+        let mut rt = script(&gd, &scene);
         rt.start(&scene);
 
         let h = scene.heroes()[0];
@@ -3868,7 +3696,7 @@ mod tests {
         if let Some(hero) = scene.actions.heroes.get_mut(&h) {
             hero.health = 5;
             hero.ko_meter = 300;
-            hero.state = Some(crate::actions::NpcState::KnockedOut { until: u64::MAX });
+            hero.state = Some(NpcState::KnockedOut { until: u64::MAX });
         }
         if let Some(e) = rt.host.world.entities.iter_mut().find(|e| e.sprite == Some(h)) {
             e.ko = true;
@@ -3881,11 +3709,10 @@ mod tests {
         let hero = &scene.actions.heroes[&h];
         assert!(hero.health >= 50, "expected >= 50 health after restore, got {}", hero.health);
         assert_eq!(hero.ko_meter, 0);
-        assert_eq!(hero.state, Some(crate::actions::NpcState::Active));
+        assert_eq!(hero.state, Some(NpcState::Active));
         let e = hero_entity(&rt, h).unwrap();
         assert!(!e.ko, "script KO flag cleared for restored lucky hero");
         assert_eq!(f.campaign.as_ref().unwrap().clovers, 2);
-        // Second call is a no-op once out of State::Playing.
         assert!(f.finish_mission(&mut scene, Some(&mut rt), Outcome::Defeat).is_empty());
     }
 
@@ -3964,12 +3791,11 @@ mod tests {
         }
     }
 
-    /// Armed bow out of range: walk-then-shoot cursor and preview; in range plain; a `BOOM` target stays red.
     #[test]
     fn armed_bow_cursor_shows_walk_to_range_for_characters_only() {
         let gd = game_data!();
         let sys = TextSystem::load(&gd).unwrap();
-        let mut scene = Scene::load(&gd, "H01_Lin_VL").unwrap();
+        let mut scene = lincoln(&gd);
         scene.ai.enabled = false;
         let hud = Hud::new(&gd, &sys, &scene).unwrap();
         let robin = scene
@@ -3993,7 +3819,6 @@ mod tests {
         let range = scene.shoot_range_of(robin);
         let shoot = Some(Order::Shoot);
 
-        // A standing character the cursor picks.
         let mut npcs: Vec<usize> = scene.actions.npcs.iter().filter(|(_, n)| !n.down()).map(|(&v, _)| v).collect();
         npcs.sort_unstable();
         // Enemies Robin may shoot, none up on a tower: the range is measured on the ground.
@@ -4016,14 +3841,12 @@ mod tests {
         assert!(scene.can_order(robin, Order::Shoot, v).is_ok(), "Robin has a bow and arrows");
         let vf = scene.feet_of(v);
 
-        // In range: green target, no walk preview.
         put(&mut scene, (vf.0 + range * 0.5, vf.1));
         assert!(scene.target_in_bow_range(robin, v));
         assert_eq!(context_cursor(&scene, &hud, &[robin], shoot, vp, 0), CursorKind::Target);
         assert_eq!(shoot_walk_preview(&scene, &[robin], shoot, vp, 0), None);
         assert_eq!(scene.shoot_walk_stop(robin, v), None);
 
-        // Out of range: walk-then-shoot cursor, a preview stop inside bow range on the way.
         let walkable = |sc: &Scene, p: (f32, f32)| sc.nav.as_ref().and_then(|n| n.locate(p, None)).is_some();
         let out = [(1.6f32, 0.1f32), (-1.6, 0.1), (1.3, 0.5), (-1.3, 0.5), (1.3, -0.5), (-1.3, -0.5), (0.0, 1.0), (0.0, -1.0)]
             .into_iter()
@@ -4041,9 +3864,7 @@ mod tests {
         assert!(crate::actions::bow_dist(stop, vf) < range, "the stop is in bow range");
         let gd = crate::actions::ground_dist;
         assert!(gd(stop, vf) < gd(rf, vf) && gd(stop, rf) > 0.0, "the stop lies between Robin and the target");
-        // Not armed, or another order armed: no preview.
         assert_eq!(shoot_walk_preview(&scene, &[robin], None, vp, 0), None);
-        // The order agrees: an out-of-range shot at a character queues the walk-up.
         scene.order_action(robin, Order::Shoot, v).unwrap();
         for t in 1..20 {
             scene.step(t);
@@ -4053,7 +3874,6 @@ mod tests {
         assert!(scene.actions.heroes[&robin].busy() && scene.feet_of(robin) != rf, "Robin walks up");
         scene.cancel_actions(&[robin]);
 
-        // A `BOOM` target out of range: Game.exe's red target, no walk preview.
         let ti = scene
             .world
             .targets
@@ -4076,8 +3896,6 @@ mod tests {
         }
     }
 
-    /// `context_cursor_with_modifier` agrees with `order_context` for civilians with money, Shift tie and
-    /// search-only bodies.
     #[test]
     fn context_cursor_matches_order_context_for_friendly_shift_and_search() {
         let gd = game_data!();
@@ -4091,7 +3909,6 @@ mod tests {
             .find(|&h| scene.sprites[h].label.starts_with("RobinHood"))
             .expect("Robin in Emb01");
 
-        // Helper: find a map point that `pick_npc` resolves to `npc`.
         let pick_pt = |sc: &Scene, npc: usize| -> (f32, f32) {
             let f = sc.feet_of(npc);
             for dy in [15.0f32, 25.0, 5.0, 35.0, 0.0] {
@@ -4142,7 +3959,7 @@ mod tests {
             .sprite;
         {
             let gn = scene.actions.npcs.get_mut(&guard).unwrap();
-            gn.state = crate::actions::NpcState::KnockedOut { until: u64::MAX };
+            gn.state = NpcState::KnockedOut { until: u64::MAX };
             gn.tied = false;
             gn.money = 0;
         }
@@ -4166,13 +3983,15 @@ mod tests {
             CursorKind::Tie
         );
         // `0x48b2e6` / `0x48b2f8`: no tie cursor on a knocked out rider or armoured boss [bin].
-        scene.actions.npcs.get_mut(&guard).unwrap().rider = true;
-        assert_eq!(context_cursor_with_modifier(&scene, &hud, &[tier], None, gp, 0, false), CursorKind::Cancel);
-        assert_eq!(context_cursor_with_modifier(&scene, &hud, &[tier], None, gp, 0, true), CursorKind::Cancel);
-        scene.actions.npcs.get_mut(&guard).unwrap().rider = false;
-        scene.actions.npcs.get_mut(&guard).unwrap().armoured = true;
-        assert_eq!(context_cursor_with_modifier(&scene, &hud, &[tier], None, gp, 0, false), CursorKind::Cancel);
-        assert_eq!(context_cursor_with_modifier(&scene, &hud, &[tier], None, gp, 0, true), CursorKind::Cancel);
+        for (rider, armoured) in [(true, false), (false, true)] {
+            let npc = scene.actions.npcs.get_mut(&guard).unwrap();
+            npc.rider = rider;
+            npc.armoured = armoured;
+            for shift in [false, true] {
+                let cursor = context_cursor_with_modifier(&scene, &hud, &[tier], None, gp, 0, shift);
+                assert_eq!(cursor, CursorKind::Cancel);
+            }
+        }
         scene.actions.npcs.get_mut(&guard).unwrap().armoured = false;
         // Tied: no Shift tie; only Little John / MerryManC carry [bin].
         scene.actions.npcs.get_mut(&guard).unwrap().tied = true;
@@ -4183,60 +4002,40 @@ mod tests {
             CursorKind::Cancel
         );
 
-        // A hero who can search but not carry gets the loot cursor.
-        let mut checked_search_only = false;
-        let marian = scene
-            .heroes()
-            .into_iter()
-            .find(|&h| {
-                scene.can_order(h, Order::Carry, guard).is_err()
-                    && {
-                        scene.actions.npcs.get_mut(&guard).unwrap().money = 50;
-                        let ok = scene.can_order(h, Order::Search, guard).is_ok();
-                        scene.actions.npcs.get_mut(&guard).unwrap().money = 0;
-                        ok
-                    }
-            });
-        if let Some(h) = marian {
-            scene.actions.npcs.get_mut(&guard).unwrap().money = 50;
-            assert!(scene.can_order(h, Order::Carry, guard).is_err());
-            assert!(scene.can_order(h, Order::Search, guard).is_ok());
-            assert_eq!(context_cursor(&scene, &hud, &[h], None, gp, 0), CursorKind::TargetSkill);
-            assert_eq!(scene.npc_context_order(h, guard, false), Ok(Order::Search));
-            checked_search_only = true;
-        } else {
-            let uncarryable = scene
-                .actions
-                .npcs
-                .keys()
-                .copied()
-                .find(|&i| {
-                    !scene.sprites[i].hidden
-                        && !crate::anim::AnimTable::new(scene.sprites[i].object()).has(119)
-                });
-            if let Some(u) = uncarryable {
-                {
-                    let un = scene.actions.npcs.get_mut(&u).unwrap();
-                    un.state = crate::actions::NpcState::Dead;
-                    un.money = 50;
-                }
-                let up = pick_pt(&scene, u);
-                assert_eq!(pick_npc(&scene, up, 0), Some(u));
-                assert!(scene.can_order(robin, Order::Carry, u).is_err());
-                assert!(scene.can_order(robin, Order::Search, u).is_ok());
-                assert_eq!(context_cursor(&scene, &hud, &[robin], None, up, 0), CursorKind::TargetSkill);
-                assert_eq!(scene.npc_context_order(robin, u, false), Ok(Order::Search));
-                checked_search_only = true;
+        let searcher = scene.heroes().into_iter().find(|&h| {
+            if scene.can_order(h, Order::Carry, guard).is_ok() {
+                return false;
             }
-        }
-        assert!(checked_search_only, "expected a Search-only body case in Emb01");
+            scene.actions.npcs.get_mut(&guard).unwrap().money = 50;
+            let ok = scene.can_order(h, Order::Search, guard).is_ok();
+            scene.actions.npcs.get_mut(&guard).unwrap().money = 0;
+            ok
+        });
+        let (h, body, pos) = if let Some(h) = searcher {
+            scene.actions.npcs.get_mut(&guard).unwrap().money = 50;
+            (h, guard, gp)
+        } else {
+            let body = scene.actions.npcs.keys().copied().find(|&i| {
+                !scene.sprites[i].hidden && !crate::anim::AnimTable::new(scene.sprites[i].object()).has(119)
+            }).expect("expected a Search-only body case in Emb01");
+            let npc = scene.actions.npcs.get_mut(&body).unwrap();
+            npc.state = NpcState::Dead;
+            npc.money = 50;
+            let pos = pick_pt(&scene, body);
+            assert_eq!(pick_npc(&scene, pos, 0), Some(body));
+            (robin, body, pos)
+        };
+        assert!(scene.can_order(h, Order::Carry, body).is_err());
+        assert!(scene.can_order(h, Order::Search, body).is_ok());
+        assert_eq!(context_cursor(&scene, &hud, &[h], None, pos, 0), CursorKind::TargetSkill);
+        assert_eq!(scene.npc_context_order(h, body, false), Ok(Order::Search));
     }
 
     #[test]
     fn finish_mission_populates_stats_and_transitions_debrief_to_stats() {
         let gd = game_data!();
-        let mut scene = Scene::load(&gd, "H01_Lin_VL").unwrap();
-        let mut rt = ScriptRuntime::load(&gd, &scene).unwrap().unwrap();
+        let mut scene = lincoln(&gd);
+        let mut rt = script(&gd, &scene);
         rt.start(&scene);
         // 1 kill (+50), 1 KO (+70), 500 gold (+50), 1 relic (+1000), 1 level-up (+100), 125 s.
         let mut enemies = rt
@@ -4280,7 +4079,6 @@ mod tests {
         assert_eq!(stats.campaign_total_score, Some(2270));
         assert_eq!(stats.campaign_total_duration_secs, Some(125));
 
-        // Clicking Continue advances Debrief -> Stats without leaving State::Outcome.
         assert_eq!(f.choose(OutcomeChoice::Continue), Command::None);
         assert_eq!(f.outcome_page, OutcomePage::Stats);
         assert_eq!(f.state, State::Outcome(Outcome::Victory));
@@ -4291,7 +4089,7 @@ mod tests {
     #[test]
     fn r36_h07_toto_merry_men_leave_veteran_levels_alone() {
         let gd = game_data!();
-        let mut c = Campaign::load(&gd, 1).unwrap();
+        let mut c = campaign(&gd);
         let robin = c.band.iter().position(|m| m.profile <= 1).expect("Robin");
         let vet = c.band.len();
         let mut m = c.new_member(9);
@@ -4304,7 +4102,7 @@ mod tests {
         f.mission = Some("H07_Not_MK".into());
         let mut scene = Scene::load_with_team(&gd, "H07_Not_MK", Some(&team)).unwrap();
         f.apply_campaign_to_scene(&mut scene);
-        let mut rt = ScriptRuntime::load(&gd, &scene).unwrap().unwrap();
+        let mut rt = script(&gd, &scene);
         f.link_script(&mut rt);
         rt.start(&scene);
         rt.apply(&mut scene);
@@ -4330,7 +4128,7 @@ mod tests {
     #[test]
     fn named_toto_pc_shares_the_band_member_of_its_profile() {
         let gd = game_data!();
-        let mut c = Campaign::load(&gd, 1).unwrap();
+        let mut c = campaign(&gd);
         let robin = c.band.iter().position(|m| m.profile <= 1).expect("Robin");
         c.band.retain(|m| m.profile != 6);
         let marian = c.band.len();
@@ -4354,8 +4152,7 @@ mod tests {
         assert_eq!(scene.actions.experience[&h].level, [40, 30]);
         f.heal_toto_members(&scene);
         assert_eq!(f.campaign.as_ref().unwrap().band[marian].health, 100);
-        // End of the mission: the PC's state is the member's.
-        let mut rt = ScriptRuntime::load(&gd, &scene).unwrap().unwrap();
+        let mut rt = script(&gd, &scene);
         f.link_script(&mut rt);
         rt.start(&scene);
         scene.actions.heroes.get_mut(&h).unwrap().health = 70;
@@ -4372,7 +4169,7 @@ mod tests {
     #[test]
     fn r36_h09_scot_robin_keeps_campaign_health_and_ammo() {
         let gd = game_data!();
-        let mut c = Campaign::load(&gd, 1).unwrap();
+        let mut c = campaign(&gd);
         let robin = c.band.iter().position(|m| m.profile <= 1).expect("Robin");
         c.band[robin].health = 60;
         c.band[robin].ammo = Some([3, 0, 0]);
@@ -4410,7 +4207,7 @@ mod tests {
         let gd = game_data!();
         for stem in ["S01_Not_VL", "S02_Lei_MP", "S04_Der_EC", "S05_Yrk_EC", "H07_Not_MK", "H09_Not_VL"] {
             let mut scene = Scene::load(&gd, stem).unwrap();
-            let mut rt = ScriptRuntime::load(&gd, &scene).unwrap().unwrap();
+            let mut rt = script(&gd, &scene);
             rt.start(&scene);
             rt.apply(&mut scene);
             let h = scene.start_hero().unwrap_or_else(|| panic!("{stem}: no start hero"));
@@ -4439,7 +4236,7 @@ mod tests {
     }
 
     /// A campaign at the attack `id`, its map share of coats (`goal − reserve`) filled, launched.
-    fn attack_flow(gd: &crate::gamedata::GameData, id: &str) -> (GameFlow, usize) {
+    fn attack_flow(gd: &GameData, id: &str) -> (GameFlow, usize) {
         let mut c = Campaign::load(gd, 1).unwrap();
         c.random_appearance = false;
         c.refresh();
@@ -4459,7 +4256,7 @@ mod tests {
         (f, idx)
     }
 
-    fn load_attack(gd: &crate::gamedata::GameData, f: &GameFlow) -> (Scene, ScriptRuntime) {
+    fn load_attack(gd: &GameData, f: &GameFlow) -> (Scene, ScriptRuntime) {
         let stem = f.mission.clone().unwrap();
         let team = f.team_for_load(&stem);
         let mut scene = Scene::load_with_team(gd, &stem, team.as_deref()).unwrap();
@@ -4535,14 +4332,14 @@ mod tests {
     #[test]
     fn coats_of_arms_victory_needs_the_goal() {
         let gd = game_data!();
-        let mut c = Campaign::load(&gd, 1).unwrap();
+        let mut c = campaign(&gd);
         c.random_appearance = false;
         let mut f = GameFlow::new(Some(c));
         f.cinematics = false;
         assert_eq!(f.start_mission("Str02_Der_MP", false), Command::Load("Str02_Der_MP".into()));
         f.briefing_closed();
         let scene = Scene::load(&gd, "Str02_Der_MP").unwrap();
-        let mut rt = ScriptRuntime::load(&gd, &scene).unwrap().unwrap();
+        let mut rt = script(&gd, &scene);
         let shields = level_shields(&scene, &rt);
         let m = f.campaign.as_ref().unwrap().by_id("AB").unwrap().clone();
         assert_eq!(f.blazon_goal(0), Some((i32::from(m.strategy.goal), m.strategy.fillable())));
@@ -4597,8 +4394,7 @@ mod tests {
         }
     }
 
-    /// Mission-select flow for the first playable mission of `kind` (campaign table loaded).
-    fn kind_flow(gd: &crate::gamedata::GameData, kind: MissionType) -> GameFlow {
+    fn kind_flow(gd: &GameData, kind: MissionType) -> GameFlow {
         let c = Campaign::load(gd, 1).unwrap();
         let file = c.missions.iter().find(|m| m.kind == kind && m.playable()).unwrap().file.clone();
         let mut f = GameFlow::new(Some(c));
@@ -4647,7 +4443,6 @@ mod tests {
             assert_eq!(f.mission_end(&scene, Some(&mut rt)), None, "the mission ended after \"no\"");
         }
         assert!(!rt.host.victory.prompt, "the question came back by itself");
-        // The leave button opens the same question; "no" again.
         assert!(rt.host.victory.press_leave());
         assert!(rt.host.victory.prompt && !rt.host.victory.leave_button);
         rt.host.victory.answer(false);
@@ -4683,7 +4478,6 @@ mod tests {
         }
     }
 
-    /// A defeat before any victory still ends at once, and the victory gate survives a save.
     #[test]
     fn defeat_ends_at_once_and_the_victory_gate_is_saved() {
         let gd = game_data!();
@@ -4696,18 +4490,16 @@ mod tests {
         g.open_pending(false);
         g.answer(false);
         let mut w = crate::save::codec::BinWriter::new();
-        g.serialize(&mut w);
+        w.put(&g);
         let bytes = w.into_bytes();
         let mut r = crate::save::codec::BinReader::new(&bytes);
-        assert_eq!(crate::script::host::VictoryGate::restore(&mut r).unwrap(), g);
+        assert_eq!(r.get::<crate::script::host::VictoryGate>().unwrap(), g);
     }
 
-    /// A captured merry man leaves the band; his comrade of the same profile keeps his own wounds, arrows and
-    /// experience.
     #[test]
     fn mission_end_state_survives_a_captured_comrade_of_the_same_profile() {
         let gd = game_data!();
-        let mut c = Campaign::load(&gd, 1).unwrap();
+        let mut c = campaign(&gd);
         c.band = vec![c.new_member(0), c.new_member(7), c.new_member(7), c.new_member(7)];
         c.band[0].health = 40;
         c.band[0].state = crate::campaign::MemberState::Wounded;
@@ -4722,7 +4514,7 @@ mod tests {
         let mut f = GameFlow::new(Some(c));
         f.in_campaign = true;
         f.mission = Some(stem.into());
-        let mut rt = ScriptRuntime::load(&gd, &scene).unwrap().unwrap();
+        let mut rt = script(&gd, &scene);
         f.link_script(&mut rt);
         f.apply_campaign_to_scene(&mut scene);
         let robin = scene.campaign_heroes().into_iter().find(|&h| scene.sprites[h].label.starts_with("Robin")).unwrap();
@@ -4746,7 +4538,7 @@ mod tests {
     #[test]
     fn swapped_merry_men_leave_the_camp_and_the_others_keep_their_place() {
         let gd = game_data!();
-        let mut c = Campaign::load(&gd, 1).unwrap();
+        let mut c = campaign(&gd);
         c.random_appearance = false;
         c.done.extend(["HA", "SA", "EZ", "HB", "SB", "HC", "SC", "HD", "HE", "SD", "HF"].map(String::from));
         c.level = Some(3);
@@ -4762,7 +4554,7 @@ mod tests {
         f.mission = Some(HQ_FILE.into());
         let team = f.team_for_load(HQ_FILE).unwrap();
         let mut scene = Scene::load_with_team(&gd, HQ_FILE, Some(&team)).unwrap();
-        let mut rt = ScriptRuntime::load(&gd, &scene).unwrap().unwrap();
+        let mut rt = script(&gd, &scene);
         f.link_script(&mut rt);
         f.apply_campaign_to_scene(&mut scene);
         assert_eq!(scene.campaign_heroes().len(), 4);
@@ -4790,7 +4582,7 @@ mod tests {
     #[test]
     fn sherwood_holds_the_band_and_leaving_it_hands_out_jobs() {
         let gd = game_data!();
-        let mut c = Campaign::load(&gd, 1).unwrap();
+        let mut c = campaign(&gd);
         c.band = vec![c.new_member(0), c.new_member(4), c.new_member(7), c.new_member(7)];
         c.band[3].health = 50;
         c.band[3].state = crate::campaign::MemberState::Wounded;
@@ -4829,7 +4621,7 @@ mod tests {
     #[test]
     fn sherwood_deployment_team_tracks_same_profile_members_individually() {
         let gd = game_data!();
-        let mut c = Campaign::load(&gd, 1).unwrap();
+        let mut c = campaign(&gd);
         c.random_appearance = false;
         c.current = Some("HQ".into());
         c.band = vec![c.new_member(0), c.new_member(7), c.new_member(7)];
@@ -4852,7 +4644,7 @@ mod tests {
 
         let team = f.team_for_load(HQ_FILE).unwrap();
         let mut scene = Scene::load_with_team(&gd, HQ_FILE, Some(&team)).unwrap();
-        let mut rt = ScriptRuntime::load(&gd, &scene).unwrap().unwrap();
+        let mut rt = script(&gd, &scene);
         f.link_script(&mut rt);
         f.apply_campaign_to_scene(&mut scene);
         let step = |rt: &mut ScriptRuntime, scene: &mut Scene, t: u64| {
@@ -4890,7 +4682,6 @@ mod tests {
         step(&mut rt, &mut scene, 2);
         rt.host.hq.team.clear();
 
-        // Both same-profile merry men walk into the deployment zone.
         place(&mut scene, man1, inside);
         step(&mut rt, &mut scene, 3);
         place(&mut scene, man2, inside);
@@ -4908,7 +4699,6 @@ mod tests {
         }
         assert_eq!(rt.host.hq.team, [1, 2], "CheckDeploymentZone recognises both merry men");
 
-        // Walking the first merry man out removes only him; the second stays.
         place(&mut scene, man1, outside);
         step(&mut rt, &mut scene, 31);
         assert_eq!(rt.host.hq.team, [2], "only the exiting merry man was removed");
@@ -4970,12 +4760,11 @@ mod tests {
         assert!(!aa_win.to_ascii_lowercase().contains("notused"), "{aa_win}");
     }
 
-    /// Supplies and healing when stay-behind members had jobs, "Nothing" only without workers.
     #[test]
     fn sherwood_production_runs_on_return_from_auto_assigned_departure() {
         let gd = game_data!();
         let sys = TextSystem::load(&gd).unwrap();
-        let mut c = Campaign::load(&gd, 1).unwrap();
+        let mut c = campaign(&gd);
         // Match the user's campaign state after SB: 12-member band, auto_jobs on, departing HQ for EF.
         c.done.extend(["HA", "SA", "EZ", "EH", "SB"].map(String::from));
         c.current = Some("HQ".into());

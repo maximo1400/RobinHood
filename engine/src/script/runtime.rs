@@ -5,7 +5,7 @@
 //! (`FUN_0057fcc0`/`FUN_0057fdb0`), every second `Hourglass` and every 3rd `CheckVictoryCondition`,
 //! queued messages, then the natives' requests and the script state → scene.
 
-use super::host::{EngineHost, Outcome, SoundEvent, Spar, UiEvent, WALK_SPEED, WorldOp};
+use super::host::{EngineHost, Outcome, SoundEvent, UiEvent, WALK_SPEED, WorldOp};
 use super::player::{Player, anim_ticks, arrive, step_movement};
 use super::world::{AnimMode, AnimState, Entity, EntityKind, World, handle, tag, unhandle};
 use crate::actions::NpcState;
@@ -17,7 +17,7 @@ use crate::anim::{self, AnimTable};
 use crate::campaign::ProductionKind;
 use crate::formats::actors::ActorKind;
 use crate::gamedata::GameData;
-use crate::save::codec::{BinReader, BinWriter};
+use crate::save::codec::{BinReader, BinWriter, Part, part};
 use crate::scene::Scene;
 use crate::ui::stats as score;
 use crate::world::bonuses::{ReservePile, reserve_bonus_kind};
@@ -1200,7 +1200,7 @@ impl ScriptRuntime {
         }
     }
 
-    /// Plays the sparring bouts ([`Spar`]): PC low strike 59 / 60, its duck 61 / 62, trainer strike 67..75, the
+    /// Plays the sparring bouts ([`super::host::Spar`]): PC low strike 59 / 60, its duck 61 / 62, trainer strike 67..75, the
     /// idle fighter waiting in the sword stance **[bin: turn order `FUN_0047dc00`; eng: timing]**.
     fn step_spars(&mut self, scene: &Scene) {
         let tick = self.tick;
@@ -1339,49 +1339,11 @@ impl ScriptRuntime {
             }
         }
     }
-
-    pub fn serialize_private_state(&self, w: &mut BinWriter) {
-        w.vec(&self.occupancy, |w, set| w.btree_set(set, |w, &v| w.usize(v)));
-        w.opt(self.popup_shown.as_ref(), |w, &(a, b)| {
-            w.u64(a);
-            w.u64(b);
-        });
-        w.bool(self.started);
-        w.vec(&self.actions, |w, a| w.opt(a.as_ref(), |w, &v| w.u16(v)));
-        w.bool(self.finalized);
-        // Older saves end here.
-        w.btree_map(&self.host.spars, |w, &pc| w.usize(pc), |w, s| {
-            w.usize(s.opponent);
-            w.u8(s.phase);
-            w.u64(s.until);
-            w.u16(s.strike);
-        });
-    }
-
-    pub fn restore_private_state(&mut self, r: &mut BinReader<'_>) -> anyhow::Result<()> {
-        self.occupancy = r.vec(|r| r.btree_set(|r| r.usize()))?;
-        self.popup_shown = r.opt(|r| Ok((r.u64()?, r.u64()?)))?;
-        self.started = r.bool()?;
-        self.actions = r.vec(|r| r.opt(|r| r.u16()))?;
-        self.finalized = r.bool()?;
-        self.host.spars = if r.remaining() > 0 {
-            r.btree_map(
-                |r| r.usize(),
-                |r| {
-                    Ok(Spar {
-                        opponent: r.usize()?,
-                        phase: r.u8()?,
-                        until: r.u64()?,
-                        strike: r.u16()?,
-                    })
-                },
-            )?
-        } else {
-            Default::default()
-        };
-        Ok(())
-    }
 }
+
+part!(ScriptRuntime {
+    tick, popup_auto_close, handler_calls, occupancy, popup_shown, started, actions, finalized,
+});
 
 /// Sword-stance order / animation (54) of a fighter waiting for his turn (`FUN_0047dc00`) [bin].
 pub(crate) const SPAR_STANCE: u16 = 54;

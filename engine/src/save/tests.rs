@@ -120,7 +120,7 @@ fn settings_round_trip() {
     assert!(!back.wide_zoom);
     assert_eq!(back.ui_scale, crate::ui::UiScale::X1_5);
     assert!(decode_settings("version = 7\nui_scale = \"3\"\n").is_err());
-    // R43 [eng]: a saved "auto" (the v7 default) now means the conservative size: 1x up to
+    // [eng] a saved "auto" (the v7 default) now means the conservative size: 1x up to
     // 1440p. The new 1.25x step round-trips.
     let auto = decode_settings("version = 7\nui_scale = \"auto\"\n").unwrap();
     assert_eq!(auto.ui_scale, crate::ui::UiScale::Auto);
@@ -130,7 +130,6 @@ fn settings_round_trip() {
     q.ui_scale = crate::ui::UiScale::X1_25;
     assert_eq!(decode_settings(&encode_settings(&q)).unwrap().ui_scale, crate::ui::UiScale::X1_25);
 
-    // Unsupported future version is rejected.
     assert!(decode_settings("version = 999\n").is_err());
     // Version-1 "default1" (the old default) migrates to WASD; an explicit v2 choice is kept.
     assert_eq!(decode_settings("version = 1\nkey_set = \"default1\"\n").unwrap().key_set, KeySet::Wasd);
@@ -194,7 +193,6 @@ fn player_profiles_crud_migration_and_progress() {
     let p1_settings = load_settings_from(&root.join("Profile_001").join("settings.toml")).unwrap();
     assert_eq!(p1_settings.difficulty, Difficulty::Hard);
 
-    // Rename and round-trip through profiles.toml.
     assert!(store.rename(1, "Lady Marian"));
     assert!(!store.by_id(1).unwrap().outro_unlocked());
     store.active_mut().unwrap().progress_pct = 100;
@@ -204,11 +202,9 @@ fn player_profiles_crud_migration_and_progress() {
     let reloaded = ProfileStore::load_or_create_in(&idx, &root, Some(&data_dir), Some(&cfg_dir)).unwrap();
     assert_eq!(reloaded, store);
 
-    // Deleting active profile removes its folder and selects the first remaining profile.
     assert!(store.delete_in(&root, 1).unwrap());
     assert!(!root.join("Profile_001").exists());
     assert_eq!(store.active_id, 0);
-    // Refuses to delete the last remaining profile.
     assert!(!store.delete_in(&root, 0).unwrap());
     assert_eq!(store.profiles.len(), 1);
 
@@ -242,7 +238,6 @@ fn profile_store_recovery_never_loses_data() {
     std::fs::write(root.join("Profile_001").join("saves").join("slot_01.rhsav"), b"bob").unwrap();
     store.save_to(&idx).unwrap();
 
-    // A corrupt index is backed up, not silently overwritten, and folders are recovered.
     let corrupt = "version = 1\nthis is not valid\n";
     std::fs::write(&idx, corrupt).unwrap();
     let mut recovered = ProfileStore::load_or_create_in(&idx, &root, None, None).unwrap();
@@ -251,7 +246,6 @@ fn profile_store_recovery_never_loses_data() {
     assert_eq!(ids, vec![0, 1]);
     assert_eq!(recovered.next_id, 2);
 
-    // A newer-version index is backed up to the next free backup name.
     let future = "version = 99\nnext_id = 5\n";
     std::fs::write(&idx, future).unwrap();
     let _ = ProfileStore::load_or_create_in(&idx, &root, None, None).unwrap();
@@ -263,7 +257,6 @@ fn profile_store_recovery_never_loses_data() {
     assert_eq!(charlie, 2);
     assert_eq!(std::fs::read(root.join("Profile_001").join("saves").join("slot_01.rhsav")).unwrap(), b"bob");
     assert!(root.join("Profile_001").join("campaign.toml").exists());
-    // Deleting Charlie leaves Bob intact.
     assert!(recovered.delete_in(&root, charlie).unwrap());
     assert!(root.join("Profile_001").join("saves").join("slot_01.rhsav").exists());
 
@@ -273,7 +266,6 @@ fn profile_store_recovery_never_loses_data() {
     let reloaded = ProfileStore::load_or_create_in(&idx, &root, None, None).unwrap();
     assert_eq!(reloaded.next_id, 8);
 
-    // Names containing `#` survive a round trip.
     let mut named = reloaded.clone();
     named.rename(0, "Robin #1");
     let decoded = decode_profiles(&encode_profiles(&named)).unwrap();
@@ -412,7 +404,6 @@ fn campaign_round_trip() {
     assert_eq!(restored.difficulty, 2);
     assert_eq!(restored.next().map(|m| &m.id), orig.next().map(|m| &m.id));
 
-    // Continuing both campaigns yields identical offers and completion order.
     for _ in 0..8 {
         let a = orig.next().map(|m| m.id.clone());
         let b = restored.next().map(|m| m.id.clone());
@@ -441,7 +432,6 @@ fn campaign_v1_file_migrates() {
     let band: Vec<u32> = c.band.iter().map(|m| m.profile).collect();
     assert_eq!(band, vec![0, 4, 5]);
     assert!(c.team.is_empty() && c.chosen.is_none() && c.values.is_empty());
-    // Saved again it is the current version and survives the round trip.
     let text = encode_campaign(&CampaignProgress::from_campaign(&c));
     assert!(text.contains(&format!("version = {CAMPAIGN_VERSION}")));
     let again = decode_campaign(&text).unwrap();
@@ -449,7 +439,6 @@ fn campaign_v1_file_migrates() {
     let mut d = Campaign::load(&gd, 5).unwrap();
     again.apply_to(&mut d);
     assert_eq!(d.band, c.band);
-    // Future versions are refused.
     assert!(decode_campaign(&format!("version = {}\n", CAMPAIGN_VERSION + 1)).is_err());
 }
 
@@ -515,7 +504,6 @@ fn session(sim_tick: u64) -> SessionState {
     SessionState { time_bits, sim_tick, ..Default::default() }
 }
 
-/// Restore save `bytes` onto a fresh scene and script of its mission (script not started).
 fn reload(gd: &GameData, bytes: &[u8]) -> (Scene, Option<ScriptRuntime>, SessionState) {
     let save = decode_mission_save(bytes).unwrap();
     let mut scene = Scene::load_with_team(gd, &save.header.mission_name, save.team_for_load()).unwrap();
@@ -601,7 +589,6 @@ fn verify_mission_determinism(mission: &str, n_ticks: u64, m_ticks: u64) {
 
     run(&mut scene_a, &mut rt_a, 0..=n_ticks);
 
-    // Save at tick N.
     let hdr_n = SaveHeader { in_campaign: true, difficulty: Difficulty::Hard, ..header(&scene_a, n_ticks) };
     let st_n = SessionState {
         cam_x: 250.0,
@@ -617,7 +604,6 @@ fn verify_mission_determinism(mission: &str, n_ticks: u64, m_ticks: u64) {
     };
     save_snapshot(&save_path, &hdr_n, &st_n, &scene_a, rt_a.as_ref(), &[], None).unwrap();
 
-    // Header check & CRC tampering check.
     let raw_bytes = std::fs::read(&save_path).unwrap();
     let parsed_hdr = decode_save_header(&raw_bytes).unwrap();
     assert_eq!(parsed_hdr, hdr_n);
@@ -626,7 +612,6 @@ fn verify_mission_determinism(mission: &str, n_ticks: u64, m_ticks: u64) {
     corrupt[last] ^= 0xff;
     assert!(decode_mission_save(&corrupt).is_err());
 
-    // Restore into a fresh scene + script (without calling start()).
     let decoded = load_mission_from(&save_path).unwrap();
     let mut scene_b = Scene::load(&gd, mission).unwrap();
     let mut rt_b = ScriptRuntime::load(&gd, &scene_b).unwrap();
@@ -687,7 +672,6 @@ fn custom_team_mission_save_round_trip() {
     let st = SessionState { selected_heroes: scene_a.heroes().into_iter().take(2).collect(), ..session(25) };
     save_snapshot(&save_path, &hdr, &st, &scene_a, rt_a.as_ref(), &team, None).unwrap();
 
-    // Self-contained load (no sidecar): decoded.team restores the exact custom team.
     let decoded = load_mission_from(&save_path).unwrap();
     assert_eq!(decoded.team, team);
     assert_eq!(decoded.team_for_load(), Some(team.as_slice()));
@@ -768,7 +752,6 @@ fn beggar_payment_round_trip() {
             assert_eq!(rt.host.world.entities[e].scroll_status, 1, "script mirror of scroll {s}");
         }
     }
-    // Both runs stay identical afterwards.
     run(&mut scene_a, &mut rt_a, t + 1..=t + 20);
     run(&mut scene_b, &mut rt_b, t + 1..=t + 20);
     let bytes_a = canonical_bytes(&scene_a, rt_a.as_ref(), t + 20);
@@ -825,7 +808,6 @@ fn minimap_reveal_queue_round_trip() {
     assert_eq!(hud_b.reveal, hud_a.reveal);
     assert!(hud_b.show_minimap);
 
-    // Tick both queues to completion; both must stay identical and auto-close the minimap together.
     let mut closed_tick = None;
     for k in 1..=200 {
         hud_a.tick_reveal();
@@ -927,7 +909,6 @@ fn save_load_patrol_relay_search_shot_and_v33_v34_compat() {
         );
     }
 
-    // Continue A and B identically through arrow run, search, formation walk, and script unlock.
     for t in 203..=320 {
         if t == 210 {
             for sc in [&mut scene_a, &mut scene_b] {

@@ -20,7 +20,7 @@
 use super::main_state::{ATTACKING, FLEEING, NONE};
 use super::perception::{self, Y_STRETCH};
 use super::phalanx::{ground, offset};
-use super::{Ai, Role, dist, facing, layer_of, rides, sub};
+use super::{Ai, Role, dist, facing, layer_of, rides, sub::*};
 use crate::actions::ids;
 use crate::anim::{AnimTable, dir_from_vector, dir_vector, group_ticks};
 use crate::formats::mission::{ArcheryPath, ArcheryPoint, ExitPoint};
@@ -93,32 +93,14 @@ pub fn reserves(cave: &[u8]) -> Vec<usize> {
     flags.unwrap_or_default().iter().enumerate().filter(|f| *f.1 != 0).map(|f| f.0).collect()
 }
 
-impl Archery {
-    pub fn serialize(&self, w: &mut BinWriter) {
-        w.btree_map(
-            &self.posts,
-            |w, &k| w.usize(k),
-            |w, p| {
-                w.usize(p.path);
-                w.usize(p.point);
-                w.bool(p.dir > 0);
-                w.bool(p.holding);
-            },
-        );
-        w.btree_set(&self.barred, |w, &k| w.usize(k));
-        w.btree_map(&self.quiver, |w, &k| w.usize(k), |w, &n| w.u16(n));
+impl crate::save::codec::Bin for Post {
+    fn write(&self, w: &mut BinWriter) {
+        w.put(&(self.path, self.point, self.dir > 0, self.holding));
     }
 
-    pub fn restore(r: &mut BinReader<'_>) -> Result<Archery> {
-        let post = |r: &mut BinReader<'_>| -> Result<Post> {
-            let (path, point) = (r.usize()?, r.usize()?);
-            Ok(Post { path, point, dir: if r.bool()? { 1 } else { -1 }, holding: r.bool()? })
-        };
-        Ok(Archery {
-            posts: r.btree_map(|r| r.usize(), post)?,
-            barred: r.btree_set(|r| r.usize())?,
-            quiver: r.btree_map(|r| r.usize(), |r| r.u16())?,
-        })
+    fn read(r: &mut BinReader<'_>) -> Result<Self> {
+        let (path, point, forward, holding) = r.get()?;
+        Ok(Self { path, point, dir: if forward { 1 } else { -1 }, holding })
     }
 }
 
@@ -228,7 +210,7 @@ impl Ai {
                 let to = offset(me, ground((away + turn).rem_euclid(16) as u8), step);
                 if self.walk_ok(scene, i, me, to) && self.go(scene, i, to, true) {
                     self.archery.posts.remove(&self.npcs[i].sprite);
-                    self.npcs[i].sub = sub::ARCHER_RETIRE;
+                    self.npcs[i].sub = ARCHER_RETIRE;
                     return true;
                 }
             }
@@ -294,7 +276,7 @@ impl Ai {
             return false;
         }
         self.archery.posts.insert(si, post);
-        self.npcs[i].sub = if p.shoot { sub::ARCHER_FINAL_SPRINT } else { sub::ARCHER_RUN_ON_PATH };
+        self.npcs[i].sub = if p.shoot { ARCHER_FINAL_SPRINT } else { ARCHER_RUN_ON_PATH };
         true
     }
 
@@ -338,7 +320,7 @@ impl Ai {
     pub(super) fn hold_shooting_point(&mut self, scene: &mut Scene, i: usize) {
         self.halt(scene, i);
         let n = &mut self.npcs[i];
-        n.sub = sub::BOW_OBSERVING;
+        n.sub = BOW_OBSERVING;
         if u64::from(n.lost) <= OBSERVE_TICKS {
             let at = n.last_seen;
             self.face_point(scene, i, at);
@@ -356,7 +338,7 @@ impl Ai {
         let waits = lost < HOLD_BENT_TICKS;
         match (scene.npc_bent(si), waits) {
             (true, true) => {
-                self.npcs[i].sub = sub::BOW_OBSERVING;
+                self.npcs[i].sub = BOW_OBSERVING;
                 self.turn_to(scene, i, last_seen);
                 true
             }
@@ -377,8 +359,8 @@ impl Ai {
         let n = &mut self.npcs[i];
         let (si, at) = (n.sprite, n.last_seen);
         if u64::from(n.lost) < OBSERVE_TICKS {
-            if n.sub != sub::BOW_LOADING && n.sub != sub::BOW_AIMING {
-                n.sub = sub::BOW_OBSERVING;
+            if n.sub != BOW_LOADING && n.sub != BOW_AIMING {
+                n.sub = BOW_OBSERVING;
             }
             self.turn_to(scene, i, at);
             return;
@@ -398,7 +380,7 @@ impl Ai {
             if let Some(o) = heroes.min_by(|&a, &b| d(a).total_cmp(&d(b)).then(a.cmp(&b))) {
                 let at = scene.feet_of(o);
                 let n = &mut self.npcs[i];
-                (n.target, n.last_seen, n.lost, n.sub, n.next_act) = (Some(o), at, 0, sub::BOW_OBSERVING, 0);
+                (n.target, n.last_seen, n.lost, n.sub, n.next_act) = (Some(o), at, 0, BOW_OBSERVING, 0);
                 self.face_point(scene, i, at);
                 return;
             }
@@ -453,18 +435,18 @@ impl Ai {
     /// Runs (retreat, archery path) that no decision interrupts; true while one is under way.
     pub(super) fn archer_running(&mut self, scene: &mut Scene, i: usize, hp: Vec2) -> bool {
         match self.npcs[i].sub {
-            sub::ARCHER_RETIRE | sub::ARCHER_RUN_ON_PATH | sub::ARCHER_FINAL_SPRINT if self.moving(scene, i) => true,
-            sub::ARCHER_RETIRE | sub::ARCHER_RETIRE_TURN => {
-                self.npcs[i].sub = sub::ARCHER_RETIRE_TURN;
+            ARCHER_RETIRE | ARCHER_RUN_ON_PATH | ARCHER_FINAL_SPRINT if self.moving(scene, i) => true,
+            ARCHER_RETIRE | ARCHER_RETIRE_TURN => {
+                self.npcs[i].sub = ARCHER_RETIRE_TURN;
                 self.step_retire_turn(scene, i, hp)
             }
-            sub::ARCHER_RUN_ON_PATH | sub::ARCHER_FINAL_SPRINT => {
+            ARCHER_RUN_ON_PATH | ARCHER_FINAL_SPRINT => {
                 if self.next_archery_point(scene, i) {
                     return true;
                 }
                 // The game turns him to the point's own facing first (`(4, 0xc8)`) [eng].
                 self.face_point(scene, i, hp);
-                (self.npcs[i].sub, self.npcs[i].next_act) = (sub::BOW_OBSERVING, 0);
+                (self.npcs[i].sub, self.npcs[i].next_act) = (BOW_OBSERVING, 0);
                 false
             }
             _ => false,
@@ -483,7 +465,7 @@ impl Ai {
                 return true;
             }
         }
-        (self.npcs[i].sub, self.npcs[i].next_act) = (sub::BOW_OBSERVING, 0);
+        (self.npcs[i].sub, self.npcs[i].next_act) = (BOW_OBSERVING, 0);
         false
     }
 
@@ -499,9 +481,9 @@ impl Ai {
     ) -> bool {
         let super::Npc { sprite: si, sub: cur, next_act, role, .. } = self.npcs[i];
         let fought = scene.hero_melee_target(h) == Some(si)
-            || self.npc_of(h).is_some_and(|j| self.npcs[j].target == Some(si) && self.npcs[j].sub == sub::SWORDFIGHT);
+            || self.npc_of(h).is_some_and(|j| self.npcs[j].target == Some(si) && self.npcs[j].sub == SWORDFIGHT);
         // Drawn into the fight (`(4, 0xa0)`) he stays in it, although some bowmen have no strike to give.
-        let drawn = cur == sub::SWORDFIGHT;
+        let drawn = cur == SWORDFIGHT;
         if (fought || drawn) && dist(self.pos(scene, i), hp) <= MELEE_MAX {
             // `0x43e1fb..0x43e254`: a forest merry man leaves the map instead [bin].
             if self.is_forest_merry_archer(scene, i) && self.start_leave_map(scene, i, tick) {
@@ -520,8 +502,8 @@ impl Ai {
             }
         }
         // Between two decisions: aiming, or watching an enemy out of range.
-        let aimed = matches!(cur, sub::BOW_LOADING | sub::BOW_AIMING);
-        if tick < next_act && (aimed || cur == sub::BOW_OBSERVING) {
+        let aimed = matches!(cur, BOW_LOADING | BOW_AIMING);
+        if tick < next_act && (aimed || cur == BOW_OBSERVING) {
             self.turn_to(scene, i, hp);
             return true;
         }
@@ -546,7 +528,7 @@ impl Ai {
         self.turn_to(scene, i, hp);
         let bent = scene.npc_bent(si);
         if !aimed && !bent && bends_over(self.point3(scene, si), self.point3(scene, h)) && scene.npc_bend(si, h) {
-            (self.npcs[i].sub, self.npcs[i].next_act) = (sub::BOW_OBSERVING, 0);
+            (self.npcs[i].sub, self.npcs[i].next_act) = (BOW_OBSERVING, 0);
             return true;
         }
         let in_range = self.ground_gap(scene, si, h) <= range;
@@ -554,7 +536,7 @@ impl Ai {
             let aim = Self::aim_ticks(scene, si);
             // The shot's queue raises and lowers the bow every time, the game only once per fight: that time
             // counts as aiming after the first shot [eng].
-            let handling = if cur == sub::BOW_SHOOTING && !bent {
+            let handling = if cur == BOW_SHOOTING && !bent {
                 let obj = scene.sprites[si].object();
                 let t = AnimTable::new(obj);
                 let len = |id| t.group(obj, id, 0).map_or(0, |g| group_ticks(&obj.groups[g]));
@@ -562,16 +544,16 @@ impl Ai {
             } else {
                 0
             };
-            (self.npcs[i].sub, self.npcs[i].next_act) = (sub::BOW_LOADING, tick + aim - handling);
+            (self.npcs[i].sub, self.npcs[i].next_act) = (BOW_LOADING, tick + aim - handling);
         } else if in_range && scene.npc_shoot(si, h) {
-            self.npcs[i].sub = sub::BOW_SHOOTING;
+            self.npcs[i].sub = BOW_SHOOTING;
             if role == Role::Guard || self.is_forest_merry_archer(scene, i) {
                 let full = if role == Role::Guard { QUIVER } else { FOREST_MERRY_QUIVER };
                 let left = self.archery.quiver.entry(si).or_insert(full);
                 *left = left.saturating_sub(1);
             }
         } else {
-            (self.npcs[i].sub, self.npcs[i].next_act) = (sub::BOW_OBSERVING, tick + OBSERVE_TICKS);
+            (self.npcs[i].sub, self.npcs[i].next_act) = (BOW_OBSERVING, tick + OBSERVE_TICKS);
         }
         true
     }
@@ -586,7 +568,7 @@ impl Ai {
     /// others flee [bin].
     fn out_of_arrows(&mut self, scene: &mut Scene, i: usize, tick: u64) {
         self.archery.posts.remove(&self.npcs[i].sprite);
-        self.set(i, FLEEING, sub::RUN_FOR_ARROWS, u64::MAX);
+        self.set(i, FLEEING, RUN_FOR_ARROWS, u64::MAX);
         if let Some((p, layer)) = self.arrow_reserve(scene, i) {
             if self.arrived_on(scene, i, p, layer) {
                 self.refill_quiver(scene, i, tick);
@@ -627,7 +609,7 @@ impl Ai {
         }
         let goes = self.go_to(scene, i, on_map, Some(exit.layer), true);
         if goes {
-            self.set(i, FLEEING, sub::MERRY_MAN_RUN_TO_LEAVE_MAP, tick + LEAVE_MAP_RETRY_TICKS);
+            self.set(i, FLEEING, MERRY_MAN_RUN_TO_LEAVE_MAP, tick + LEAVE_MAP_RETRY_TICKS);
         }
         goes
     }
@@ -655,7 +637,7 @@ impl Ai {
 
     fn begin_leave_map_offscreen(&mut self, scene: &mut Scene, i: usize, exit: ExitPoint) {
         let off_map = exit_off_map(exit, scene.backdrop.width as f32, scene.backdrop.height as f32);
-        self.set(i, FLEEING, sub::MERRY_MAN_LEAVE_MAP, u64::MAX);
+        self.set(i, FLEEING, MERRY_MAN_LEAVE_MAP, u64::MAX);
         if !self.go_direct(scene, i, off_map, true) {
             self.leave_map_offscreen(scene, i, true);
         }
@@ -666,7 +648,7 @@ impl Ai {
         if arrived {
             self.halt(scene, i);
             scene.sprites[self.npcs[i].sprite].hidden = true;
-            self.set(i, NONE, sub::MERRY_MAN_LEAVE_MAP, u64::MAX);
+            self.set(i, NONE, MERRY_MAN_LEAVE_MAP, u64::MAX);
         }
     }
 
@@ -746,7 +728,7 @@ mod tests {
             quiver: [(4, 0)].into(),
         };
         let mut w = BinWriter::default();
-        a.serialize(&mut w);
-        assert_eq!(Archery::restore(&mut BinReader::new(&w.into_bytes())).unwrap(), a);
+        w.put(&a);
+        assert_eq!(BinReader::new(&w.into_bytes()).get::<Archery>().unwrap(), a);
     }
 }

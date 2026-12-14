@@ -1,4 +1,4 @@
-//! Searching guards check the bushes they pass (`FUN_004387e0`, `notes/ai.md` "Round 26") [bin].
+//! Searching guards check the bushes they pass (`FUN_004387e0`, `notes/ai.md`) [bin].
 //!
 //! While he walks to a seek point each bush around him has a state: 0 not noticed, 1 hidden behind something, 2 seen.
 //! One that comes out from cover (1 → 2) is noticed (`FUN_00438aa0`): he stops and looks at it, or only turns his

@@ -407,7 +407,6 @@ macro_rules! foreign {
 foreign! {
     crate::actions::quick::QuickActions: serialize_state, deserialize_state;
     crate::climb::ClimbState: serialize_state, restore_state;
-    crate::script::host::VictoryGate: serialize, restore;
 }
 
 tagged!(Difficulty, "difficulty" { 0 => Easy, 1 => Medium, 2 => Hard });
@@ -543,18 +542,19 @@ tagged!(Cmd, "Cmd" {
     13 => Bend(a), 14 => PatrolStop, 15 => PatrolDirection(a), 16 => PatrolStart, 17 => End(a),
 });
 
+record!(crate::ai::Queued { ev, relayed since 35 = false });
+record!(crate::ai::radio::Radio { link, pos, kind, route, group, since });
+record!(crate::ai::patrol::TrailPoint { pos, area, layer, dir, dist });
+record!(crate::ai::patrol::Group { men, absent, stopped, trail, back });
+record!(crate::ai::patrol::Patrols { groups, chief, facing, last_event, formed });
+record!(crate::ai::phalanx::Phalanx { prev, next, slot, bearer_of, retired, advanced });
+record!(crate::ai::archery::Archery { posts, barred, quiver });
+part!(crate::ai::Ai {
+    enabled, perception, range, forest, rng, events, npcs, strike_fatigue, invisible, turn_wait, seek_queue,
+});
+
 fn write_ai(w: &mut BinWriter, ai: &crate::ai::Ai) {
-    w.put(&ai.enabled);
-    w.put(&ai.perception);
-    w.put(&ai.range);
-    w.put(&ai.forest);
-    w.put(&ai.rng);
-    w.put(&ai.events);
-    w.put(&ai.npcs);
-    w.put(&ai.strike_fatigue);
-    w.put(&ai.invisible);
-    w.put(&ai.turn_wait);
-    w.put(&ai.seek_queue);
+    ai.save(w);
     w.vec(&ai.seek_points, |w, p| w.put(&(p.busy, p.taken)));
     // v12: search flags (`[esi+0x134]`) and beggar-inspection queue (`[esi+0x78]`) of `0x43a220`.
     w.put(&ai.seek_flags);
@@ -564,39 +564,29 @@ fn write_ai(w: &mut BinWriter, ai: &crate::ai::Ai) {
     // Cheat PAM (`0x6c07de`).
     w.put(&ai.stupid_melee);
     // v18 phalanx, v25 archers on `NLIP` paths, v21 `SetAIState(npc, 7)` holds, v27 what held NPCs saw.
-    ai.phalanx.serialize(w);
-    ai.archery.serialize(w);
+    w.put(&ai.phalanx);
+    w.put(&ai.archery);
     w.put(&ai.script_hold);
     ai.serialize_script_watch(w);
-    w.since(35, |w| ai.patrols.serialize(w));
+    w.since(35, |w| w.put(&ai.patrols));
     // v38 sword opponents, v39 bodies looked at.
     w.since(38, |w| w.put(&ai.fights));
     w.since(39, |w| w.put(&ai.examined));
 }
 
 fn read_ai(r: &mut BinReader<'_>, ai: &mut crate::ai::Ai) -> Result<()> {
-    ai.enabled = r.get()?;
-    ai.perception = r.get()?;
-    ai.range = r.get()?;
-    ai.forest = r.get()?;
-    ai.rng = r.get()?;
-    ai.events = r.get()?;
-    ai.npcs = r.get()?;
-    ai.strike_fatigue = r.get()?;
-    ai.invisible = r.get()?;
-    ai.turn_wait = r.get()?;
-    ai.seek_queue = r.get()?;
+    ai.load(r)?;
     ai.restore_seek_point_states(&r.get::<Vec<_>>()?);
     ai.seek_flags = r.get()?;
     ai.seek_beggars = r.get()?;
     ai.deserialize_radio(r)?;
     ai.stupid_melee = r.get()?;
-    ai.phalanx = crate::ai::phalanx::Phalanx::restore(r)?;
-    ai.archery = crate::ai::archery::Archery::restore(r)?;
+    ai.phalanx = r.get()?;
+    ai.archery = r.get()?;
     ai.script_hold = r.get()?;
     ai.restore_script_watch(r)?;
     // Older saves: the groups form, the fighting pairs are found and bodies are looked at again.
-    ai.patrols = r.since(35, crate::ai::patrol::Patrols::restore)?.unwrap_or_default();
+    ai.patrols = r.since(35, |r| r.get())?.unwrap_or_default();
     ai.fights = r.since(38, |r| r.get())?.unwrap_or_default();
     ai.examined = r.since(39, |r| r.get())?.unwrap_or_default();
     ai.rebuild_sprite_index();
@@ -657,25 +647,23 @@ impl Bin for Dropped {
     }
 }
 
+part!(crate::world::patches::PatchSystem { mask_enabled, obstacle_enabled, door_enabled, door_flags });
+part!(crate::world::bonuses::BonusSystem { clovers, lucky, pending, events });
+part!(crate::world::beggars::BeggarSystem { holding, carried_scrolls, held, take_pending, detached, script_sync });
+
 fn write_world_objects(w: &mut BinWriter, wo: &crate::world::WorldObjects) {
     w.vec(&wo.scrolls.scrolls, |w, s| s.save(w));
     w.put(&wo.scrolls.pending);
     w.put(&wo.scrolls.events);
     w.vec(&wo.carts.carts, |w, c| c.save(w));
     w.vec(&wo.patches.patches, |w, p| p.save(w));
-    w.put(&wo.patches.mask_enabled);
-    w.put(&wo.patches.obstacle_enabled);
-    w.put(&wo.patches.door_enabled);
-    w.put(&wo.patches.door_flags);
+    wo.patches.save(w);
     w.vec(wo.patches.door_alt_flags(), |w, f| w.put(f));
 
     let (base, dropped) = wo.bonuses.bonuses.split_at(wo.bonuses.base_count());
     w.vec(base, |w, b| b.save(w));
     w.vec(dropped, |w, b| Dropped(b.clone()).write(w));
-    w.put(&wo.bonuses.clovers);
-    w.put(&wo.bonuses.lucky);
-    w.put(&wo.bonuses.pending);
-    w.put(&wo.bonuses.events);
+    wo.bonuses.save(w);
     w.vec(wo.bonuses.pending_action_effects(), |w, e| w.put(e));
 
     w.vec(&wo.targets.targets, |w, t| t.save(w));
@@ -685,12 +673,7 @@ fn write_world_objects(w: &mut BinWriter, wo: &crate::world::WorldObjects) {
     // Beggars (v11): payments per beggar (`+0x704`), NPC-held scrolls and the take-scroll order.
     let bg = &wo.beggars;
     w.put(&bg.paid_counts());
-    w.put(&bg.holding);
-    w.put(&bg.carried_scrolls);
-    w.put(&bg.held);
-    w.put(&bg.take_pending);
-    w.put(&bg.detached);
-    w.put(&bg.script_sync);
+    bg.save(w);
 }
 
 fn read_world_objects(r: &mut BinReader<'_>, wo: &mut crate::world::WorldObjects) -> Result<()> {
@@ -699,20 +682,14 @@ fn read_world_objects(r: &mut BinReader<'_>, wo: &mut crate::world::WorldObjects
     wo.scrolls.events = r.get()?;
     load_each(r, &mut wo.carts.carts, "cart", "scene")?;
     load_each(r, &mut wo.patches.patches, "patch", "scene")?;
-    wo.patches.mask_enabled = r.get()?;
-    wo.patches.obstacle_enabled = r.get()?;
-    wo.patches.door_enabled = r.get()?;
-    wo.patches.door_flags = r.get()?;
+    wo.patches.load(r)?;
     wo.patches.set_door_alt_flags(r.get()?);
 
     let base = wo.bonuses.base_count();
     load_each(r, &mut wo.bonuses.bonuses[..base], "bonus", "scene")?;
     let dropped: Vec<Dropped> = r.get()?;
     wo.bonuses.restore_dynamic_bonuses(dropped.into_iter().map(|d| d.0).collect());
-    wo.bonuses.clovers = r.get()?;
-    wo.bonuses.lucky = r.get()?;
-    wo.bonuses.pending = r.get()?;
-    wo.bonuses.events = r.get()?;
+    wo.bonuses.load(r)?;
     wo.bonuses.restore_pending_action_effects(r.get()?);
 
     load_each(r, &mut wo.targets.targets, "target", "scene")?;
@@ -725,12 +702,7 @@ fn read_world_objects(r: &mut BinReader<'_>, wo: &mut crate::world::WorldObjects
     }
     let bg = &mut wo.beggars;
     bg.set_paid_counts(&paid);
-    bg.holding = r.get()?;
-    bg.carried_scrolls = r.get()?;
-    bg.held = r.get()?;
-    bg.take_pending = r.get()?;
-    bg.detached = r.get()?;
-    bg.script_sync = r.get()?;
+    bg.load(r)?;
     bg.events.clear();
     Ok(())
 }
@@ -751,13 +723,6 @@ part!(Entity {
     anim, path, walk_style, post, properties, custom, alert, ai_state, posture, action_state, attentive, emoticon,
     minimap, scroll_status, building, subordinates, character_available, moving, money, carried_scroll,
     forbidden_remarks, combat_trainer, take_target,
-});
-part!(crate::script::host::EngineHost {
-    camera.pos, camera.moving, camera.lock, camera.zoom, camera.jumps, globals, campaign, objectives, messages,
-    new_sequences, ui_events, popups, mission_end_state, end_check_requested, outcome, victory, user_locked, frozen,
-    debrief_requested, ransom, blazons, world_ops, sound_events, purse, campaign_current, campaign_flag_1c0,
-    game_flag_57, engine_flag_4d84, context, self_object, current_handler, tick, production, screen_effect,
-    dialog_boxes,
 });
 tagged!(UiEvent, "UiEvent" {
     0 => Popup { text },
@@ -781,6 +746,11 @@ tagged!(SoundEvent, "SoundEvent" {
     6 => Jingle(id),
 });
 
+record!(crate::script::host::VictoryGate { reached, ask, prompt, leave_button, leave, end });
+record!(crate::script::host::RepulsivePoint { pos, radius, strength, kind });
+record!(crate::script::host::Spar { opponent, phase, until, strike });
+part!(crate::script::world::World { temps, gates, patches, pcs });
+
 fn write_script(w: &mut BinWriter, rt: &ScriptRuntime) {
     w.put(&rt.vm.g_vars);
     w.u32(rt.vm.instances.len() as u32);
@@ -791,19 +761,13 @@ fn write_script(w: &mut BinWriter, rt: &ScriptRuntime) {
 
     let hw = &rt.host.world;
     w.vec(&hw.entities, |w, e| e.save(w));
-    w.put(&hw.temps);
-    w.put(&hw.gates);
-    w.put(&hw.patches);
-    w.put(&hw.pcs);
+    hw.save(w);
 
     rt.host.save(w);
-    rt.host.serialize_private_state(w);
 
-    rt.player.serialize_state(w);
-    w.put(&rt.tick);
-    w.put(&rt.popup_auto_close);
-    w.put(&rt.handler_calls);
-    rt.serialize_private_state(w);
+    rt.player.save(w);
+    rt.save(w);
+    w.put(&rt.host.spars);
 }
 
 fn read_script(r: &mut BinReader<'_>, rt: &mut ScriptRuntime) -> Result<()> {
@@ -822,17 +786,13 @@ fn read_script(r: &mut BinReader<'_>, rt: &mut ScriptRuntime) -> Result<()> {
 
     let hw = &mut rt.host.world;
     load_each(r, &mut hw.entities, "script entity", "scene")?;
-    hw.temps = r.get()?;
-    hw.gates = r.get()?;
-    hw.patches = r.get()?;
-    hw.pcs = r.get()?;
+    hw.load(r)?;
 
     rt.host.load(r)?;
-    rt.host.restore_private_state(r)?;
 
-    rt.player.restore_state(r)?;
-    rt.tick = r.get()?;
-    rt.popup_auto_close = r.get()?;
-    rt.handler_calls = r.get()?;
-    rt.restore_private_state(r)
+    rt.player.load(r)?;
+    rt.load(r)?;
+    // Older saves end before sparring bouts.
+    rt.host.spars = if r.remaining() > 0 { r.get()? } else { Default::default() };
+    Ok(())
 }

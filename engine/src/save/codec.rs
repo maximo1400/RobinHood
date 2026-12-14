@@ -426,7 +426,7 @@ macro_rules! tagged {
         $a
     }};
 }
-pub(super) use {part, record, tagged};
+pub(crate) use {part, record, tagged};
 
 macro_rules! bin_primitive {
     ($($t:ident)*) => {$(
@@ -579,12 +579,4 @@ impl Bin for RecordedAction {
             .collect::<Result<Vec<_>>>()?;
         Self::from_native(index, &args).with_context(|| format!("unknown RecordedAction tag {tag}"))
     }
-}
-
-pub fn write_sequence(w: &mut BinWriter, seq: &Sequence) {
-    seq.write(w);
-}
-
-pub fn read_sequence(r: &mut BinReader<'_>) -> Result<Sequence> {
-    Sequence::read(r)
 }

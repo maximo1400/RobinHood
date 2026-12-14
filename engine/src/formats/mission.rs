@@ -77,7 +77,6 @@ pub struct ScrollRecord {
     pub sight_area: i16,
     pub area: i16,
     pub layer: u16,
-    pub b16c: [u8; 3],
     pub b16f: u8,
     pub flag: u8,
     pub script: Option<String>,
@@ -90,8 +89,6 @@ pub struct CartRecord {
     pub sight_obstacles: Vec<SightObstacle>,
     pub poly: Vec<Point>,
     pub pos: Point,
-    pub pos_a: Option<Point>,
-    pub pos_b: Option<Point>,
     pub path: u16,
     pub path_start: u32,
     pub u: u32,
@@ -171,11 +168,13 @@ fn read_scrolls(r: &mut Reader) -> Result<Vec<ScrollRecord>> {
         let sight_area = r.s16()?;
         let area = r.s16()?;
         let layer = r.u16()?;
-        let b16c = [r.u8()?, r.u8()?, r.u8()?];
+        for _ in 0..3 {
+            r.u8()?;
+        }
         let b16f = r.u8()?;
         let flag = r.u8()?;
         let script = if r.u8()? != 0 { Some(r.str16()?) } else { None };
-        Ok(ScrollRecord { x, y, facing, action, sight_area, area, layer, b16c, b16f, flag, script })
+        Ok(ScrollRecord { x, y, facing, action, sight_area, area, layer, b16f, flag, script })
     })
 }
 
@@ -194,13 +193,17 @@ fn read_carts(r: &mut Reader) -> Result<Vec<CartRecord>> {
         }
         let poly = read_poly(r)?;
         let pos = (r.s16()?, r.s16()?);
-        let pos_a = if r.u8()? != 0 { Some((r.s16()?, r.s16()?)) } else { None };
-        let pos_b = if r.u8()? != 0 { Some((r.s16()?, r.s16()?)) } else { None };
+        for _ in 0..2 {
+            if r.u8()? != 0 {
+                r.s16()?;
+                r.s16()?;
+            }
+        }
         let path = r.u16()?;
         let path_start = r.u32()?;
         let u = r.u32()?;
         let sight_area = r.s16()?;
-        Ok(CartRecord { elements, sight_obstacles, poly, pos, pos_a, pos_b, path, path_start, u, sight_area })
+        Ok(CartRecord { elements, sight_obstacles, poly, pos, path, path_start, u, sight_area })
     })
 }
 

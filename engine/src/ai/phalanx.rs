@@ -1,4 +1,4 @@
-//! Soldier shields and the phalanx: attack substates 0xb7–0xbc (`notes/ai.md`, "Round 33") [bin].
+//! Soldier shields and the phalanx: attack substates 0xb7–0xbc (`notes/ai.md`) [bin].
 //!
 //! A shield soldier raises his shield against archers (`FUN_00447070`), joins the nearest line if he can
 //! (`FUN_004477c0`), and covers an archer behind him (`FUN_004303e0` code 0xe). The head of a line leads it
@@ -11,7 +11,6 @@
 use super::*;
 use crate::actions::shield::SHIELD_RAISE;
 use crate::actions::sword::HitPosture;
-use anyhow::Result;
 use std::collections::BTreeSet;
 
 /// An enemy closer than this breaks the line (`FUN_00447070`, `FUN_00447e50`) [bin].
@@ -54,35 +53,6 @@ pub struct Phalanx {
 }
 
 impl Phalanx {
-    pub fn serialize(&self, w: &mut BinWriter) {
-        let pairs = |w: &mut BinWriter, m: &_| w.btree_map(m, |w, &a| w.usize(a), |w, &b| w.usize(b));
-        pairs(w, &self.prev);
-        pairs(w, &self.next);
-        w.btree_map(
-            &self.slot,
-            |w, &k| w.usize(k),
-            |w, &(p, d)| {
-                w.f32_pair(p);
-                w.u8(d);
-            },
-        );
-        pairs(w, &self.bearer_of);
-        w.btree_set(&self.retired, |w, &k| w.usize(k));
-        w.btree_set(&self.advanced, |w, &k| w.usize(k));
-    }
-
-    pub fn restore(r: &mut BinReader<'_>) -> Result<Phalanx> {
-        let pairs = |r: &mut BinReader<'_>| r.btree_map(|r| r.usize(), |r| r.usize());
-        Ok(Phalanx {
-            prev: pairs(r)?,
-            next: pairs(r)?,
-            slot: r.btree_map(|r| r.usize(), |r| Ok((r.f32_pair()?, r.u8()?)))?,
-            bearer_of: pairs(r)?,
-            retired: r.btree_set(|r| r.usize())?,
-            advanced: r.btree_set(|r| r.usize())?,
-        })
-    }
-
     /// Bearer `b`'s archer (`+0x224`).
     pub fn archer_of(&self, b: usize) -> Option<usize> {
         self.bearer_of.iter().find(|&(_, &x)| x == b).map(|(&a, _)| a)
@@ -143,7 +113,7 @@ fn quarter(g: Vec2, side: bool) -> Vec2 {
 
 /// Substates that hold a place in a line.
 fn holds(s: u8) -> bool {
-    matches!(s, sub::PROTECTING_WITH_SHIELD | sub::PHALANX | sub::RUNNING_TO_PHALANX)
+    matches!(s, PROTECTING_WITH_SHIELD | PHALANX | RUNNING_TO_PHALANX)
 }
 
 /// PC in the bow stance (`+0x144` 4..6) [inf: from the current anim].
@@ -198,7 +168,7 @@ impl Ai {
             } else if j != i
                 && self.can_bear_shield(scene, j)
                 && self.phalanx.archer_of(j).is_none()
-                && (holds(n.sub) || n.sub == sub::ADVANCING_WITH_SHIELD)
+                && (holds(n.sub) || n.sub == ADVANCING_WITH_SHIELD)
             {
                 count -= 1;
             }
@@ -223,7 +193,7 @@ impl Ai {
     fn anchor(&self, scene: &Scene, j: usize) -> (Vec2, u8) {
         let Npc { sub: s, sprite: si, .. } = self.npcs[j];
         match self.phalanx.slot.get(&j) {
-            Some(&slot) if s == sub::RUNNING_TO_PHALANX => slot,
+            Some(&slot) if s == RUNNING_TO_PHALANX => slot,
             _ => (self.pos(scene, j), scene.shield_dir(si).unwrap_or_else(|| facing(&scene.sprites[si]))),
         }
     }
@@ -286,18 +256,18 @@ impl Ai {
         }
         self.halt(scene, i);
         let _ = scene.npc_raise_shield(si, tp);
-        if bow.is_some() && self.npcs[i].sub != sub::ADVANCING_WITH_SHIELD {
+        if bow.is_some() && self.npcs[i].sub != ADVANCING_WITH_SHIELD {
             self.emit_radio_bark(si, BARK_SHIELD, 0);
         }
         self.phalanx.advanced.remove(&i);
-        self.set(i, ATTACKING, sub::PROTECTING_WITH_SHIELD, tick + 10);
+        self.set(i, ATTACKING, PROTECTING_WITH_SHIELD, tick + 10);
         true
     }
 
     /// Raise decision from the melee chase (`0x4424a9`, `0x42efd9`).
     pub(super) fn chase_try_shield(&mut self, scene: &mut Scene, i: usize, tick: u64) -> bool {
         tick.is_multiple_of(TRY_PERIOD)
-            && matches!(self.npcs[i].sub, sub::RUNNING_TO_ENEMY | sub::SWORDFIGHT)
+            && matches!(self.npcs[i].sub, RUNNING_TO_ENEMY | SWORDFIGHT)
             && self.try_shield(scene, i, tick)
     }
 
@@ -308,7 +278,7 @@ impl Ai {
         self.phalanx.advanced.remove(&i);
         self.phalanx.bearer_of.retain(|_, b| *b != i);
         scene.npc_lower_shield(self.npcs[i].sprite);
-        self.set(i, ATTACKING, sub::RUNNING_TO_ENEMY, u64::MAX);
+        self.set(i, ATTACKING, RUNNING_TO_ENEMY, u64::MAX);
         self.npcs[i].next_repath = 0;
     }
 
@@ -323,7 +293,7 @@ impl Ai {
     /// CALL-INSTRUCTION (0x26) to member `j`: run to `at`, face `dir`.
     fn instruct(&mut self, scene: &mut Scene, j: usize, at: Vec2, dir: u8) {
         self.phalanx.slot.insert(j, (at, dir));
-        self.set(j, ATTACKING, sub::RUNNING_TO_PHALANX, u64::MAX);
+        self.set(j, ATTACKING, RUNNING_TO_PHALANX, u64::MAX);
         if !self.go(scene, j, at, true) {
             self.halt(scene, j);
         }
@@ -351,7 +321,7 @@ impl Ai {
             let n = &mut self.npcs[m];
             (n.target, n.last_seen, n.lost) = (Some(target.sprite), tp, 0);
         }
-        if line.iter().any(|&m| self.npcs[m].sub != sub::PHALANX) || line.len() == 1 {
+        if line.iter().any(|&m| self.npcs[m].sub != PHALANX) || line.len() == 1 {
             return false;
         }
         let mid = line[line.len() / 2];
@@ -432,15 +402,15 @@ impl Ai {
         if dist(self.pos(scene, i), at) < ARCHER_SLACK {
             return false;
         }
-        if self.npcs[i].sub != sub::BOW_RUNNING_BEHIND_SHIELD_BEARER {
+        if self.npcs[i].sub != BOW_RUNNING_BEHIND_SHIELD_BEARER {
             self.emit_radio_bark(self.npcs[i].sprite, BARK_COVER, 0);
         }
         self.phalanx.slot.insert(i, (at, bd));
-        self.set(i, ATTACKING, sub::BOW_RUNNING_BEHIND_SHIELD_BEARER, u64::MAX);
+        self.set(i, ATTACKING, BOW_RUNNING_BEHIND_SHIELD_BEARER, u64::MAX);
         if !self.go(scene, i, at, true) {
             self.phalanx.bearer_of.remove(&i);
             self.phalanx.slot.remove(&i);
-            self.npcs[i].sub = sub::BOW_AIMING;
+            self.npcs[i].sub = BOW_AIMING;
             return false;
         }
         true
@@ -452,14 +422,14 @@ impl Ai {
             let ok = self.comrade_ok(scene, i);
             let Npc { sub: s, sprite: si, role, .. } = self.npcs[i];
             let in_line = ok && holds(s);
-            if s != sub::ADVANCING_WITH_SHIELD {
+            if s != ADVANCING_WITH_SHIELD {
                 self.phalanx.advanced.remove(&i);
             }
             if in_line {
                 continue;
             }
             self.phalanx.unlink(i);
-            if !matches!(s, sub::BOW_RUNNING_BEHIND_SHIELD_BEARER | sub::ADVANCING_WITH_SHIELD) {
+            if !matches!(s, BOW_RUNNING_BEHIND_SHIELD_BEARER | ADVANCING_WITH_SHIELD) {
                 self.phalanx.slot.remove(&i);
             }
             self.phalanx.bearer_of.retain(|&a, &mut b| b != i && (ok || a != i));
@@ -474,8 +444,8 @@ impl Ai {
         let Npc { sub: cur, target, until, goal, ranged, sprite: si, .. } = self.npcs[i];
         let Some(t) = target.filter(|&t| hero_up(scene, t) && !scene.is_down(t)) else {
             if ranged {
-                self.npcs[i].sub = sub::RUNNING_TO_ENEMY;
-            } else if !matches!(cur, sub::PHALANX | sub::RUNNING_TO_PHALANX)
+                self.npcs[i].sub = RUNNING_TO_ENEMY;
+            } else if !matches!(cur, PHALANX | RUNNING_TO_PHALANX)
                 || !self.lead_phalanx(scene, i) && self.npcs[i].target.is_none()
             {
                 self.quit_shield(scene, i);
@@ -487,40 +457,40 @@ impl Ai {
         let timed_out = tick >= until;
         let moving = self.moving(scene, i);
         match cur {
-            sub::PROTECTING_WITH_SHIELD | sub::PHALANX if !timed_out => {}
-            sub::PROTECTING_WITH_SHIELD | sub::PHALANX if !scene.shield_raised(si) => {
+            PROTECTING_WITH_SHIELD | PHALANX if !timed_out => {}
+            PROTECTING_WITH_SHIELD | PHALANX if !scene.shield_raised(si) => {
                 let _ = scene.npc_raise_shield(si, tp);
                 self.npcs[i].until = tick + 20;
             }
-            sub::PROTECTING_WITH_SHIELD if self.phalanx.linked(i) => {
+            PROTECTING_WITH_SHIELD if self.phalanx.linked(i) => {
                 self.face_point(scene, i, tp);
-                self.set(i, ATTACKING, sub::PHALANX, tick + 5);
+                self.set(i, ATTACKING, PHALANX, tick + 5);
             }
-            sub::PROTECTING_WITH_SHIELD if self.phalanx.archer_of(i).is_some() => {
+            PROTECTING_WITH_SHIELD if self.phalanx.archer_of(i).is_some() => {
                 self.hold_shield(scene, i, tp, tick + 30);
             }
-            sub::PROTECTING_WITH_SHIELD if !bow_stance(scene, t) => self.quit_shield(scene, i),
-            sub::PROTECTING_WITH_SHIELD if self.next_rand() & 3 != 0 => self.npcs[i].until = tick + 10,
-            sub::PROTECTING_WITH_SHIELD => {
+            PROTECTING_WITH_SHIELD if !bow_stance(scene, t) => self.quit_shield(scene, i),
+            PROTECTING_WITH_SHIELD if self.next_rand() & 3 != 0 => self.npcs[i].until = tick + 10,
+            PROTECTING_WITH_SHIELD => {
                 scene.npc_lower_shield(si);
                 self.phalanx.advanced.remove(&i);
-                self.set(i, ATTACKING, sub::ADVANCING_WITH_SHIELD, tick + LOWER_TICKS);
+                self.set(i, ATTACKING, ADVANCING_WITH_SHIELD, tick + LOWER_TICKS);
             }
-            sub::ADVANCING_WITH_SHIELD if goal.is_some() => {
+            ADVANCING_WITH_SHIELD if goal.is_some() => {
                 if !far || !moving {
                     self.halt(scene, i);
                     self.phalanx.advanced.insert(i);
                     self.npcs[i].until = tick + 10;
                 }
             }
-            sub::ADVANCING_WITH_SHIELD if !timed_out => {}
-            sub::ADVANCING_WITH_SHIELD if self.phalanx.advanced.contains(&i) => {
+            ADVANCING_WITH_SHIELD if !timed_out => {}
+            ADVANCING_WITH_SHIELD if self.phalanx.advanced.contains(&i) => {
                 self.phalanx.advanced.remove(&i);
                 if !self.try_shield(scene, i, tick) {
                     self.quit_shield(scene, i);
                 }
             }
-            sub::ADVANCING_WITH_SHIELD => {
+            ADVANCING_WITH_SHIELD => {
                 if far && self.go(scene, i, tp, true) {
                     self.npcs[i].until = u64::MAX;
                 } else {
@@ -528,7 +498,7 @@ impl Ai {
                     self.npcs[i].until = tick + 10;
                 }
             }
-            sub::RUNNING_TO_PHALANX if !moving => {
+            RUNNING_TO_PHALANX if !moving => {
                 if let Some((_, d)) = self.phalanx.slot.remove(&i) {
                     self.face(scene, i, d);
                 }
@@ -537,21 +507,21 @@ impl Ai {
                 let theirs = neighbours.into_iter().flatten().find_map(|&j| self.npcs[j].target);
                 let target = theirs.filter(|&x| hero_up(scene, x)).unwrap_or(t);
                 self.npcs[i].target = Some(target);
-                self.set(i, ATTACKING, sub::PHALANX, tick + 20);
+                self.set(i, ATTACKING, PHALANX, tick + 20);
                 let p = scene.feet_of(target);
                 let _ = scene.npc_raise_shield(si, p);
                 self.face_point(scene, i, p);
             }
-            sub::PHALANX => {
+            PHALANX => {
                 if !self.lead_phalanx(scene, i) {
                     let p = scene.feet_of(self.npcs[i].target.unwrap_or(t));
                     self.hold_shield(scene, i, p, tick + 20);
                 }
             }
-            sub::BOW_RUNNING_BEHIND_SHIELD_BEARER if !moving => {
+            BOW_RUNNING_BEHIND_SHIELD_BEARER if !moving => {
                 self.face_point(scene, i, tp);
                 self.phalanx.slot.remove(&i);
-                self.npcs[i].sub = sub::BOW_AIMING;
+                self.npcs[i].sub = BOW_AIMING;
             }
             _ => {}
         }
@@ -582,9 +552,9 @@ mod tests {
         assert_eq!(p.line(2), vec![1, 2, 3]);
         assert_eq!(p.archer_of(2), Some(7));
         let mut w = BinWriter::default();
-        p.serialize(&mut w);
+        w.put(&p);
         let bytes = w.into_bytes();
-        assert_eq!(Phalanx::restore(&mut BinReader::new(&bytes)).unwrap(), p);
+        assert_eq!(BinReader::new(&bytes).get::<Phalanx>().unwrap(), p);
         p.unlink(2);
         assert_eq!(p.line(1), vec![1]);
         assert_eq!(p.line(3), vec![3]);

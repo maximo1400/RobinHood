@@ -11,17 +11,12 @@ pub struct Value(pub u32);
 impl Value {
     pub const NULL: Self = Self(0);
     pub const ZERO: Self = Self(0);
-    pub const ONE: Self = Self(1);
 
     pub const fn from_u32(v: u32) -> Self {
         Self(v)
     }
 
     pub const fn from_i32(v: i32) -> Self {
-        Self(v as u32)
-    }
-
-    pub const fn from_bool(v: bool) -> Self {
         Self(v as u32)
     }
 
