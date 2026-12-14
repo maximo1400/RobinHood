@@ -30,12 +30,15 @@ use rhviewer::game::GameFlow;
 use rhviewer::playthrough::{WalkOptions, walk};
 use rhviewer::gamedata::GameData;
 use rhviewer::nav::{Caps, NavMesh, Vec2};
+use rhviewer::orders::Mover;
+use rhviewer::actions::ActionEvent;
 use rhviewer::save::{
     DecodedSave, SAVE_VERSION, SaveHeader, SessionState, decode_mission_save, encode_mission_save,
 };
-use rhviewer::scene::{Scene, TICK_SECONDS};
+use rhviewer::scene::{Scene, Sprite, TICK_SECONDS};
 use rhviewer::script::ScriptRuntime;
 use rhviewer::script::host::Outcome;
+use rhviewer::script::world::Entity;
 use rhviewer::ui::Difficulty;
 use std::cell::RefCell;
 use std::collections::{HashMap, VecDeque};
@@ -365,20 +368,22 @@ fn make_session_state(
     SessionState {
         time_bits: (sim_tick as f64 * TICK_SECONDS).to_bits(),
         sim_tick,
-        cam_x: 0.0,
-        cam_y: 0.0,
-        cam_zoom: 1.0,
         selected_heroes: selected_heroes.to_vec(),
         armed,
         script_focus: script.and_then(|rt| rt.camera_focus()),
-        show_minimap: true,
-        show_objectives: true,
-        show_enemy_fov: false,
-        minimap_reveal: Default::default(),
-        music_track: None,
-        music_pos_secs: 0.0,
-        quick_actions: Default::default(),
+        ..Default::default()
     }
+}
+
+/// Run the mission script up to tick `t` and discard what it queued.
+fn catch_up(rt: &mut ScriptRuntime, scene: &mut Scene, t: u64) {
+    while rt.tick <= t {
+        rt.tick(scene);
+    }
+    let _ = rt.host.dialog_boxes.drain(..);
+    let _ = rt.take_ui_events();
+    let _ = rt.take_sound_events();
+    let _ = rt.errors.drain(..);
 }
 
 fn describe_scene_diff(a: &Scene, b: &Scene, sa: Option<&ScriptRuntime>, sb: Option<&ScriptRuntime>) -> String {
@@ -386,36 +391,26 @@ fn describe_scene_diff(a: &Scene, b: &Scene, sa: Option<&ScriptRuntime>, sb: Opt
     if a.sprites.len() != b.sprites.len() {
         diffs.push(format!("sprites.len {} != {}", a.sprites.len(), b.sprites.len()));
     } else {
-        for i in 0..a.sprites.len() {
-            let (xa, xb) = (&a.sprites[i], &b.sprites[i]);
-            if xa.pos != xb.pos || xa.hidden != xb.hidden || xa.anim != xb.anim || xa.group != xb.group {
-                diffs.push(format!(
-                    "sprite[{i}:{}] pos/vis/anim/grp {:?}/{}/{}/{} != {:?}/{}/{}/{}",
-                    xa.label, xa.pos, xa.hidden, xa.anim, xa.group, xb.pos, xb.hidden, xb.anim, xb.group
-                ));
+        for (i, (xa, xb)) in a.sprites.iter().zip(&b.sprites).enumerate() {
+            if (xa.pos, xa.hidden, xa.anim, xa.group) != (xb.pos, xb.hidden, xb.anim, xb.group) {
+                let show = |x: &Sprite| format!("{:?}/{}/{}/{}", x.pos, x.hidden, x.anim, x.group);
+                diffs.push(format!("sprite[{i}:{}] pos/vis/anim/grp {} != {}", xa.label, show(xa), show(xb)));
                 break;
             }
             if let (Some(ma), Some(mb)) = (xa.motion.as_deref(), xb.motion.as_deref()) {
-                if ma.pos != mb.pos
-                    || ma.area != mb.area
-                    || ma.next != mb.next
-                    || ma.crouched != mb.crouched
-                    || ma.climb != mb.climb
-                    || ma.frame != mb.frame
-                    || ma.frame_tick != mb.frame_tick
-                    || ma.anim_start != mb.anim_start
-                    || ma.ticks != mb.ticks
-                    || ma.dir != mb.dir
-                    || ma.group != mb.group
-                    || ma.running != mb.running
-                    || ma.path.len() != mb.path.len()
+                if (ma.pos, ma.area, ma.next, ma.crouched, &ma.climb, ma.path.len())
+                    != (mb.pos, mb.area, mb.next, mb.crouched, &mb.climb, mb.path.len())
+                    || (ma.frame, ma.frame_tick, ma.anim_start, ma.ticks, ma.dir, ma.group, ma.running)
+                        != (mb.frame, mb.frame_tick, mb.anim_start, mb.ticks, mb.dir, mb.group, mb.running)
                 {
-                    diffs.push(format!(
-                        "motion[{i}:{}] (pos={:?},area={:?},next={},crouch={},frame={}/{},ticks={}/{},dir={},grp={},run={},path={},climb={:?}) != (pos={:?},area={:?},next={},crouch={},frame={}/{},ticks={}/{},dir={},grp={},run={},path={},climb={:?})",
-                        xa.label,
-                        ma.pos, ma.area, ma.next, ma.crouched, ma.frame, ma.frame_tick, ma.anim_start, ma.ticks, ma.dir, ma.group, ma.running, ma.path.len(), ma.climb,
-                        mb.pos, mb.area, mb.next, mb.crouched, mb.frame, mb.frame_tick, mb.anim_start, mb.ticks, mb.dir, mb.group, mb.running, mb.path.len(), mb.climb
-                    ));
+                    let show = |m: &Mover| {
+                        format!(
+                            "(pos={:?},area={:?},next={},crouch={},frame={}/{},ticks={}/{},dir={},grp={},run={},path={},climb={:?})",
+                            m.pos, m.area, m.next, m.crouched, m.frame, m.frame_tick, m.anim_start, m.ticks, m.dir, m.group,
+                            m.running, m.path.len(), m.climb
+                        )
+                    };
+                    diffs.push(format!("motion[{i}:{}] {} != {}", xa.label, show(ma), show(mb)));
                     break;
                 }
             }
@@ -425,11 +420,9 @@ fn describe_scene_diff(a: &Scene, b: &Scene, sa: Option<&ScriptRuntime>, sb: Opt
         if a.ai.rng_state() != b.ai.rng_state() {
             diffs.push(format!("ai.rng {} != {}", a.ai.rng_state(), b.ai.rng_state()));
         }
-        for i in 0..a.ai.npcs.len() {
-            let (na, nb) = (&a.ai.npcs[i], &b.ai.npcs[i]);
-            if (na.main, na.sub, na.target, na.locked, na.until, na.meter, na.head, na.next_repath)
-                != (nb.main, nb.sub, nb.target, nb.locked, nb.until, nb.meter, nb.head, nb.next_repath)
-                || na.prog.len() != nb.prog.len()
+        for (i, (na, nb)) in a.ai.npcs.iter().zip(&b.ai.npcs).enumerate() {
+            if (na.main, na.sub, na.target, na.locked, na.until, na.meter, na.head, na.next_repath, na.prog.len())
+                != (nb.main, nb.sub, nb.target, nb.locked, nb.until, nb.meter, nb.head, nb.next_repath, nb.prog.len())
             {
                 diffs.push(format!(
                     "ai.npcs[{i}:{}] (main={},sub={},tgt={:?},lock={},until={},meter={},head={},prog={}) != ({},{},{:?},{},{},{},{},{})",
@@ -458,21 +451,14 @@ fn describe_scene_diff(a: &Scene, b: &Scene, sa: Option<&ScriptRuntime>, sb: Opt
             diffs.push(format!("script.outcome {:?} != {:?}", ra.host.outcome, rb.host.outcome));
         }
         if ra.host.world.entities.len() == rb.host.world.entities.len() {
-            for i in 0..ra.host.world.entities.len() {
-                let (ea, eb) = (&ra.host.world.entities[i], &rb.host.world.entities[i]);
-                if ea.pos != eb.pos
-                    || ea.active != eb.active
-                    || ea.dead != eb.dead
-                    || ea.ko != eb.ko
-                    || ea.dir != eb.dir
-                    || ea.ai_state != eb.ai_state
-                    || ea.action_state != eb.action_state
+            for (i, (ea, eb)) in ra.host.world.entities.iter().zip(&rb.host.world.entities).enumerate() {
+                if (ea.pos, ea.active, ea.dead, ea.ko, ea.dir, ea.ai_state, ea.action_state)
+                    != (eb.pos, eb.active, eb.dead, eb.ko, eb.dir, eb.ai_state, eb.action_state)
                 {
-                    diffs.push(format!(
-                        "entity[{i}] pos/act/dead/ko/dir/ai/as {:?}/{}/{}/{}/{}/{}/{} != {:?}/{}/{}/{}/{}/{}/{}",
-                        ea.pos, ea.active, ea.dead, ea.ko, ea.dir, ea.ai_state, ea.action_state,
-                        eb.pos, eb.active, eb.dead, eb.ko, eb.dir, eb.ai_state, eb.action_state
-                    ));
+                    let show = |e: &Entity| {
+                        format!("{:?}/{}/{}/{}/{}/{}/{}", e.pos, e.active, e.dead, e.ko, e.dir, e.ai_state, e.action_state)
+                    };
+                    diffs.push(format!("entity[{i}] pos/act/dead/ko/dir/ai/as {} != {}", show(ea), show(eb)));
                     break;
                 }
             }
@@ -575,13 +561,13 @@ fn run_mission(gd: &GameData, mission: &str, seed: u64, ticks: u64, no_script: b
         for ev in scene.drain_action_events() {
             hash(&mut trace, format!("{ev:?}").as_bytes());
             let hero_idx = match ev {
-                rhviewer::actions::ActionEvent::Crouched { hero, .. }
-                | rhviewer::actions::ActionEvent::Cancelled { hero, .. }
-                | rhviewer::actions::ActionEvent::Strike { by: hero, .. }
-                | rhviewer::actions::ActionEvent::ArrowShot { by: hero, .. } => Some(hero),
-                rhviewer::actions::ActionEvent::Hit { target, .. }
-                | rhviewer::actions::ActionEvent::KnockedOut { target, .. }
-                | rhviewer::actions::ActionEvent::Died { target, .. } => Some(target),
+                ActionEvent::Crouched { hero, .. }
+                | ActionEvent::Cancelled { hero, .. }
+                | ActionEvent::Strike { by: hero, .. }
+                | ActionEvent::ArrowShot { by: hero, .. } => Some(hero),
+                ActionEvent::Hit { target, .. }
+                | ActionEvent::KnockedOut { target, .. }
+                | ActionEvent::Died { target, .. } => Some(target),
                 _ => None,
             };
             if let Some(hi) = hero_idx
@@ -590,14 +576,14 @@ fn run_mission(gd: &GameData, mission: &str, seed: u64, ticks: u64, no_script: b
                 tr.log(format!("t={t} ev={ev:?}"));
                 if matches!(
                     ev,
-                    rhviewer::actions::ActionEvent::Hit { .. }
-                        | rhviewer::actions::ActionEvent::KnockedOut { .. }
-                        | rhviewer::actions::ActionEvent::Died { .. }
-                        | rhviewer::actions::ActionEvent::Cancelled { .. }
+                    ActionEvent::Hit { .. }
+                        | ActionEvent::KnockedOut { .. }
+                        | ActionEvent::Died { .. }
+                        | ActionEvent::Cancelled { .. }
                 ) {
                     tr.active_move_order = false;
                     tr.crouch_expect = None;
-                } else if let rhviewer::actions::ActionEvent::Crouched { crouched, .. } = ev
+                } else if let ActionEvent::Crouched { crouched, .. } = ev
                     && tr.crouch_expect.is_some_and(|(exp, _)| exp == crouched)
                 {
                     tr.crouch_expect = None;
@@ -638,13 +624,7 @@ fn run_mission(gd: &GameData, mission: &str, seed: u64, ticks: u64, no_script: b
             let _ = v.scene_b.drain_action_events();
             sync_script_selection(&v.scene_b, &mut v.script_b, &v.session_b.selected_heroes, v.session_b.armed);
             if let Some(rt_b) = v.script_b.as_mut() {
-                while rt_b.tick <= t {
-                    rt_b.tick(&mut v.scene_b);
-                }
-                let _ = rt_b.host.dialog_boxes.drain(..);
-                let _ = rt_b.take_ui_events();
-                let _ = rt_b.take_sound_events();
-                let _ = rt_b.errors.drain(..);
+                catch_up(rt_b, &mut v.scene_b, t);
                 v.flow_b.check_blazon_victory(rt_b, &v.scene_b);
             }
         }
