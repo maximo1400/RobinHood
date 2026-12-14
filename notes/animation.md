@@ -1,4 +1,4 @@
-# Animation timing and selection (workstream I, round 3)
+# Animation timing and selection
 
 Sources: Ghidra 12.2 decompilation of `game/Game.exe` (all functions 0x400000–0x640000 exported with REA),
 `.rhs`/`.rhm` data. Tools: `tools/rhanim.py` (anim tables, contact sheets, JSON), engine module
@@ -152,17 +152,11 @@ The group `point` is read into a float pair (facing vector / hot spot, not used 
 - Viewer (`engine/src/anim.rs::assign_heroes`): fixed heroes from `last`. The rest come from a default team
   (Robin, Little John, Will, Tuck, Stuteley, Marian, MerryManA) without repeats. Flag requirements are ignored.
 
-## Engine changes (round 3)
-- `engine/src/anim.rs` (new): `TICK_MS = 40`, `frame_ticks = duration + 1`, `AnimTable` (283 entries,
-  `table[anim] + dir`), `dir_vector`/`dir_from_vector`, `Stride` (|extra| per frame start), `Route` (patrol
-  polyline), SCOT `last` reader and hero assignment. 5 unit and real-data tests.
-- `engine/src/scene.rs`: `TICK_SECONDS = 0.04`. Characters start in their mission action (falling back to 3, then 0).
-  Heroes are assigned per SCOT `last`. Soldiers and civilians in action 0/3 with a RAIL path walk it in anim 6 at the
-  data speed and face along it **[inf: the patrol route is walked back and forth, or round if closed]**.
-  `placements()` re-sorts walkers by their current feet.
-  Screenshots: `extracted/round3/anim_*.png` (`anim_S01_patrol_strip.png` = 4 moments, 0.6 s apart).
+## Playback
 
-## Round 5 (workstream Q): action and reaction anims
+Actors start in their mission action, falling back to 3 then 0. Sort by current feet. See [AI](ai.md) for RAIL patrols.
+
+## action and reaction anims
 Full addresses in `notes/actions.md`.
 
 | ids | meaning | confidence |
@@ -197,7 +191,7 @@ Little John lacks 118/119/178, so he cannot be carried. The earlier guess that 1
 carrier's side was wrong: these are the victim's frames, drawn at the carrier's feet.
 
 ## Open questions
-- Names of the remaining 162 anim ids. `FUN_00475bd0`'s 0x11e-entry jump table (0x4787f4) and the AI state machine
+- Names of the unidentified anim ids. `FUN_00475bd0`'s 0x11e-entry jump table (0x4787f4) and the AI state machine
   (RHartificialintelligence) would give the rest. Use `rhanim.py sheet` to look at the frames.
 - Real patrol behaviour (pauses at waypoints, waypoint scripts, `path2`) and walk vs run choice per soldier.
 - Skill ids behind the SCOT flag bits (profile.cpf PC numeric fields).
