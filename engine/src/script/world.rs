@@ -345,6 +345,8 @@ pub struct Objective {
 
 #[derive(Default)]
 pub struct World {
+    /// Static level identity, including standalone Sherwood without a campaign link.
+    pub is_hq: bool,
     pub entities: Vec<Entity>,
     pub locations: Vec<Location>,
     /// Temporary locations from `GetActorLocation` / `ComputeLocationBetween`: `(pos, layer)`.
@@ -519,6 +521,7 @@ impl World {
             gates.push(Gate::default());
         }
         World {
+            is_hq: scene.mission_name.eq_ignore_ascii_case(crate::campaign::HQ_FILE),
             entities,
             locations,
             temps: Vec::new(),

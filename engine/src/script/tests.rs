@@ -3111,3 +3111,45 @@ fn s02_scarlet_dialogue_has_all_eight_lines_portraits_and_wavs() {
         audio.stop_voice(vid);
     }
 }
+
+#[test]
+fn standalone_hq_limit_and_redundant_mission_calls() {
+    use super::world::{handle, tag};
+    let Some(gd) = test_game_data() else { return };
+    let actor = |i| handle(tag::ACTOR, i) as i32;
+    {
+        let (_, mut rt) = runtime(&gd, "Sherwood");
+        assert_eq!(rt.host.call_native_for_test(174, &[]), crate::campaign::MAX_TEAM as i32);
+        assert_eq!(rt.host.diagnostic_count, 0);
+        rt.host.hq.in_hq = true;
+        rt.host.hq.hq_method = 2;
+        assert_eq!(rt.host.call_native_for_test(174, &[]), 2);
+    }
+    for (mission, indices) in [("Tac03_FoC_MP", 0x73..=0x75), ("Tac21_FoB_EC", 0x52..=0x53)] {
+        let (_, mut rt) = runtime(&gd, mission);
+        rt.host.purse = 30;
+        for i in indices {
+            assert_eq!(rt.host.world.entities[i].kind, EntityKind::Target);
+            for _ in 0..3 {
+                rt.host.call_native_for_test(229, &[actor(i)]);
+            }
+        }
+        assert_eq!(rt.host.diagnostic_count, 1);
+        assert_eq!(rt.host.purse, 30);
+        assert_eq!(rt.host.confiscated_purse, 0);
+    }
+    let (_, mut rt) = runtime(&gd, "Emb09_FoB_JMS");
+    let (chief, sub) = (72, 76);
+    let entities = &mut rt.host.world.entities;
+    // Reproduce the state at the officer's ReachPoint callback.
+    if !entities[chief].subordinates.contains(&sub) {
+        entities[chief].subordinates.push(sub);
+    }
+    let before = entities[chief].subordinates.clone();
+    for _ in 0..3 {
+        rt.host.call_native_for_test(218, &[actor(chief), actor(sub)]);
+    }
+    assert_eq!(rt.host.world.entities[chief].subordinates, before);
+    assert!(rt.host.squad_changes.is_empty());
+    assert_eq!(rt.host.diagnostic_count, 1);
+}

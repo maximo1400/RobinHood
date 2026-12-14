@@ -761,6 +761,11 @@ fn run_mission(gd: &GameData, mission: &str, seed: u64, ticks: u64, no_script: b
                                 }
                                 if let Some(rt_b) = script_b.as_mut() {
                                     rt_b.popup_auto_close = Some(5);
+                                    // Diagnostics belong to this run, outside the saved game state.
+                                    if let Some(rt) = &script {
+                                        rt_b.host.diagnostics.clone_from(&rt.host.diagnostics);
+                                        rt_b.host.diagnostic_count = rt.host.diagnostic_count;
+                                    }
                                 }
                                 // Also check immediate re-encode byte equality.
                                 if let Ok(re_bytes) =
