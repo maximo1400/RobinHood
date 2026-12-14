@@ -598,6 +598,7 @@ fn read_scene(r: &mut BinReader<'_>, s: &mut crate::scene::Scene) -> Result<()> 
     read_ai(r, &mut s.ai)?;
     if s.ai.npcs.iter().any(|n| n.sprite >= n_sprites)
         || s.ai.fights.iter().any(|&(h, g)| h >= n_sprites || g >= n_sprites)
+        || s.ai.examined.iter().any(|&(_, b)| b >= n_sprites)
     {
         bail!("AI references a missing sprite");
     }
