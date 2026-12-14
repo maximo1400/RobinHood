@@ -102,7 +102,7 @@ impl<'tc> HdBackdrop<'tc> {
         self.pending += 1;
     }
 
-    pub(super) fn poll<C>(&mut self, creator: &'tc TextureCreator<C>, max: usize, block: bool) -> usize {
+    pub(super) fn poll<C>(&mut self, creator: &'tc TextureCreator<C>, scale: ScaleMode, max: usize, block: bool) -> usize {
         let mut n = 0;
         while self.pending > 0 && (max == 0 || n < max) {
             let msg = if block { self.res.recv().ok() } else { self.res.try_recv().ok() };
@@ -111,7 +111,7 @@ impl<'tc> HdBackdrop<'tc> {
             let up = r.and_then(|(w, h, px)| {
                 let mut t = creator.create_texture_static(PixelFormat::XRGB8888, w, h)?;
                 t.update(None, &px, (w * 4) as usize)?;
-                t.set_scale_mode(ScaleMode::Linear);
+                t.set_scale_mode(scale);
                 Ok((t, w as u64 * h as u64 * 4))
             });
             match up {
@@ -148,7 +148,7 @@ mod tests {
     use crate::render::{Camera, DrawOptions, SceneRenderer};
     use crate::scene::Scene;
     use sdl3::pixels::PixelFormat;
-    use sdl3::render::Canvas;
+    use sdl3::render::{Canvas, ScaleMode};
     use sdl3::surface::Surface;
     use std::path::Path;
 
@@ -202,11 +202,8 @@ mod tests {
         assert!(missing.contains("no pack") && r.hd.is_none(), "{missing}");
 
         write_inverted_pack(&root, &scene, true);
-        let mut r = SceneRenderer::new(&creator, &bank, &scene).unwrap();
-        // Compare exact source texels without bilinear interpolation at 2×.
-        for tile in &mut r.tiles {
-            tile.tex.set_scale_mode(sdl3::render::ScaleMode::Nearest);
-        }
+        // Compare exact texels without interpolation on either layer or the sprites.
+        let mut r = SceneRenderer::with_filter(&creator, &bank, &scene, ScaleMode::Nearest).unwrap();
         // Across the x = 1024 tile seam, integer camera position.
         for zoom in [1.0f32, 0.75, 2.0] {
             let cam = Camera { x: 1024.0 - 60.0, y: 400.0, zoom };

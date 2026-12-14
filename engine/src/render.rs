@@ -185,6 +185,7 @@ fn sample_backdrop(img: &Image565, x: i32, y: i32) -> u16 {
 fn build_backdrop_tiles<'tc, C>(
     creator: &'tc TextureCreator<C>,
     img: &Image565,
+    filter: ScaleMode,
 ) -> Result<Vec<BackdropTile<'tc>>> {
     let mut tiles = Vec::new();
     if img.width == 0 || img.height == 0 {
@@ -207,7 +208,7 @@ fn build_backdrop_tiles<'tc, C>(
             let src = FRect::new(1.0, 1.0, w as f32, h as f32);
             let mut tex = creator.create_texture_static(PixelFormat::RGB565, bw, bh)?;
             tex.update(None, &bytes, (bw * 2) as usize)?;
-            tex.set_scale_mode(ScaleMode::Linear);
+            tex.set_scale_mode(filter);
             tiles.push(BackdropTile { world, src, tex });
         }
     }
@@ -269,6 +270,7 @@ pub struct SceneRenderer<'tc, C> {
     creator: &'tc TextureCreator<C>,
     bank: &'tc SpriteBank,
     backdrop_size: (u32, u32),
+    filter: ScaleMode,
     tiles: Vec<BackdropTile<'tc>>,
     /// Backdrop file the scene loaded (finds its HD pack).
     backdrop_path: PathBuf,
@@ -416,7 +418,16 @@ fn hidden_share(enemy: &Body, at: (i32, i32), masks: &[&DecodedMask], over: &[(&
 
 impl<'tc, C> SceneRenderer<'tc, C> {
     pub fn new(creator: &'tc TextureCreator<C>, bank: &'tc SpriteBank, scene: &Scene) -> Result<Self> {
-        let tiles = build_backdrop_tiles(creator, &scene.backdrop)?;
+        Self::with_filter(creator, bank, scene, ScaleMode::Linear)
+    }
+
+    fn with_filter(
+        creator: &'tc TextureCreator<C>,
+        bank: &'tc SpriteBank,
+        scene: &Scene,
+        filter: ScaleMode,
+    ) -> Result<Self> {
+        let tiles = build_backdrop_tiles(creator, &scene.backdrop, filter)?;
         let masks = scene
             .level
             .masks
@@ -428,6 +439,7 @@ impl<'tc, C> SceneRenderer<'tc, C> {
             creator,
             bank,
             backdrop_size: (scene.backdrop.width, scene.backdrop.height),
+            filter,
             tiles,
             backdrop_path: scene.backdrop_path.clone(),
             hd: None,
@@ -491,7 +503,7 @@ impl<'tc, C> SceneRenderer<'tc, C> {
     pub fn preload_hd(&mut self) -> usize {
         let Some(hd) = &mut self.hd else { return 0 };
         (0..hd.pack.tiles.len()).for_each(|i| hd.request(i));
-        hd.poll(self.creator, 0, true)
+        hd.poll(self.creator, self.filter, 0, true)
     }
 
     pub fn hd_stats(&self) -> Option<(usize, usize, u64)> {
@@ -550,7 +562,7 @@ impl<'tc, C> SceneRenderer<'tc, C> {
                 let tex = self.creator.create_texture_static(PixelFormat::RGBA32, w, h).ok().and_then(|mut t| {
                     t.update(None, &rgba, (w * 4) as usize).ok()?;
                     t.set_blend_mode(BlendMode::Blend);
-                    t.set_scale_mode(ScaleMode::Linear);
+                    t.set_scale_mode(self.filter);
                     Some(t)
                 });
                 self.rings.insert(key, tex.map(|tex| RingTex { pad: r as i32 + 1, w, h, tex }));
@@ -601,14 +613,14 @@ impl<'tc, C> SceneRenderer<'tc, C> {
             }
         }
         let any_color = rgba.as_chunks::<4>().0.iter().any(|p| p[3] != 0);
-        if any_color {
+        if any_color && self.filter == ScaleMode::Linear {
             bleed_transparent_rgb(&mut rgba, w, h);
         }
         let upload = |bytes: &[u8], mode: BlendMode| -> Option<Texture<'tc>> {
             let mut t = self.creator.create_texture_static(PixelFormat::RGBA32, w, h).ok()?;
             t.update(None, bytes, (w * 4) as usize).ok()?;
             t.set_blend_mode(mode);
-            t.set_scale_mode(ScaleMode::Linear);
+            t.set_scale_mode(self.filter);
             Some(t)
         };
         Some(FrameTex {
@@ -642,7 +654,7 @@ impl<'tc, C> SceneRenderer<'tc, C> {
                     hd.request(i);
                 }
             }
-            hd.poll(self.creator, 2, false);
+            hd.poll(self.creator, self.filter, 2, false);
         }
         for (i, tile) in self.tiles.iter().enumerate() {
             let r = tile.world;
