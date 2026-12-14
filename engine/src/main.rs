@@ -1252,7 +1252,10 @@ impl<'tc, C> Session<'tc, C> {
             eprintln!("action {} is not available for {}", slot + 1, self.scene.sprites[h].label);
             return;
         };
-        if order == Order::Shield && self.lower_active_shield(h) {
+        if order == Order::Shield
+            && self.quick_actions.planning().is_none()
+            && self.lower_active_shield(h)
+        {
             return;
         }
         if order == Order::ThrowPurse && !self.can_afford_purse() {
@@ -1301,6 +1304,7 @@ impl<'tc, C> Session<'tc, C> {
     fn arm_slot(&mut self, slot: usize) {
         let order = self.sel.heroes.iter().find_map(|&h| self.scene.slot_order(h, slot));
         if order == Some(Order::Shield)
+            && self.quick_actions.planning().is_none()
             && let Some(h) = self.scene.armed_hero(&self.sel.heroes, Order::Shield)
             && self.lower_active_shield(h)
         {
@@ -1394,6 +1398,7 @@ impl<'tc, C> Session<'tc, C> {
         self.sel.ground_clicks = ClickTracker::default();
         self.sel.queue_held = false;
         self.sel.line_start = None;
+        self.sel.line_preview = None;
         self.ui_press = false;
         self.go_behind_house_held = false;
     }
@@ -1808,6 +1813,7 @@ impl<'tc, C> Session<'tc, C> {
                 let (x0, y0, _, _) = self.sel.press.take()?;
                 let p = self.to_map(x, y);
                 let start = self.sel.line_start.take();
+                self.sel.line_preview = None;
                 let drag = (x - x0).abs() > 4.0 || (y - y0).abs() > 4.0;
                 if drag || add || self.armed.is_some() || !self.empty_ground(p, tick) {
                     self.sel.ground_clicks = ClickTracker::default();
@@ -1820,8 +1826,10 @@ impl<'tc, C> Session<'tc, C> {
                     if !add && let Some(a) = start {
                         if let Some(spots) = formation::line(&self.scene, &self.sel.heroes, a, p) {
                             for (hero, area, target) in spots {
-                                if !self.plan_or_direct(QuickCommand::MoveInto { hero, area, target, run: false }) {
-                                    self.scene.order_move_into(&[hero], area, target, false);
+                                if !self.plan_or_direct(QuickCommand::MoveInto { hero, area, target, run: false })
+                                    && self.scene.order_move_into(&[hero], area, target, false) > 0
+                                {
+                                    self.scene.drop_shield(hero);
                                 }
                             }
                         }
@@ -1892,7 +1900,7 @@ impl<'tc, C> Session<'tc, C> {
                     if let Some(target) = door_target(&self.scene, &self.sel.heroes, p, 96.0) {
                         let who = self.sel.heroes.clone();
                         if !self.plan_moves(&who, target, false) {
-                            let moved = self.scene.order_move(&who, target, false);
+                            let moved = self.move_dropping_shields(&who, target, false);
                             if let Some(&h) = who.first() {
                                 self.gameplay_audio.on_hero_move(&self.scene, h, moved > 0, tick);
                             }
@@ -1927,6 +1935,9 @@ impl<'tc, C> Session<'tc, C> {
             }
             Event::MouseButtonUp { mouse_btn: btn @ (MouseButton::Right | MouseButton::Middle), x, y, .. } => {
                 let combat_drag = self.sel.combat_drag.take();
+                if btn == MouseButton::Right {
+                    self.sel.append = self.sel.queue_held;
+                }
                 if btn == MouseButton::Right
                     && let Some(mut drag) = combat_drag
                 {
@@ -1969,7 +1980,6 @@ impl<'tc, C> Session<'tc, C> {
                 if self.sel.pan_from.take().is_some_and(|(px, py)| (px - x).abs() <= 4.0 && (py - y).abs() <= 4.0) {
                     let who = self.sel.heroes.clone();
                     let p = self.to_map(x, y);
-                    self.sel.append = self.sel.queue_held;
                     // An armed action (the bow) also fires on a right click; anywhere else the right
                     // click puts it away and does its usual job.
                     let armed = self.armed.take();
@@ -2003,6 +2013,9 @@ impl<'tc, C> Session<'tc, C> {
                             // The net over somebody, taken back with him in it (`0x4b14a0`).
                             if !self.plan_or_direct(QuickCommand::Bonus { hero: h, bonus }) {
                                 let ok = self.scene.order_collect_bonus(h, bonus);
+                                if ok {
+                                    self.clear_shield_after_order(h);
+                                }
                                 self.gameplay_audio.on_hero_move(&self.scene, h, ok, tick);
                             }
                         } else if let Some(v) = game::pick_npc(&self.scene, p, tick).or_else(|| {
@@ -2028,6 +2041,7 @@ impl<'tc, C> Session<'tc, C> {
                                 && !self.plan_or_direct(QuickCommand::Collect { hero: h, scroll })
                             {
                                 if self.scene.order_collect_scroll(h, scroll) {
+                                    self.clear_shield_after_order(h);
                                     self.gameplay_audio.on_hero_move(&self.scene, h, true, tick);
                                 } else {
                                     self.gameplay_audio.on_hero_move(&self.scene, h, false, tick);
@@ -2039,6 +2053,9 @@ impl<'tc, C> Session<'tc, C> {
                                 && !self.plan_or_direct(QuickCommand::Bonus { hero: h, bonus })
                             {
                                 let ok = self.scene.order_collect_bonus(h, bonus);
+                                if ok {
+                                    self.clear_shield_after_order(h);
+                                }
                                 self.gameplay_audio.on_hero_move(&self.scene, h, ok, tick);
                                 if !ok {
                                     eprintln!("could not pick up bonus at {p:?}");
@@ -2060,6 +2077,9 @@ impl<'tc, C> Session<'tc, C> {
                                     return None;
                                 }
                                 let ok = self.scene.order_interact_target(h, ti, kind);
+                                if ok {
+                                    self.clear_shield_after_order(h);
+                                }
                                 self.gameplay_audio.on_hero_move(&self.scene, h, ok, tick);
                                 if !ok {
                                     eprintln!("could not interact with target {ti} at {p:?}");
@@ -2073,7 +2093,7 @@ impl<'tc, C> Session<'tc, C> {
                             if self.plan_each(&who, |hero| QuickCommand::MoveInto { hero, area, target: landing, run }) {
                                 return None;
                             }
-                            let moved = self.scene.order_move_into(&who, area, landing, run);
+                            let moved = self.move_into_dropping_shields(&who, area, landing, run);
                             if let Some(&h) = who.first() {
                                 self.gameplay_audio.on_hero_move(&self.scene, h, moved > 0, tick);
                             }
@@ -2085,7 +2105,7 @@ impl<'tc, C> Session<'tc, C> {
                             if self.plan_each(&who, |hero| QuickCommand::Door { hero, link, run }) {
                                 return None;
                             }
-                            let moved = self.scene.order_through_door(&who, link, run);
+                            let moved = self.door_dropping_shields(&who, link, run);
                             if let Some(&h) = who.first() {
                                 self.gameplay_audio.on_hero_move(&self.scene, h, moved > 0, tick);
                             }
@@ -2096,7 +2116,7 @@ impl<'tc, C> Session<'tc, C> {
                             let target = p;
                             let run = self.clicks.click(now_ms, x, y);
                             if !self.plan_moves(&who, target, run) {
-                                let moved = self.scene.order_move(&who, target, run);
+                                let moved = self.move_dropping_shields(&who, target, run);
                                 if let Some(&h) = who.first() {
                                     self.gameplay_audio.on_hero_move(&self.scene, h, moved > 0, tick);
                                 }
@@ -2171,9 +2191,6 @@ impl<'tc, C> Session<'tc, C> {
         }
         for &h in who {
             self.quick_actions.abort(h);
-            if self.scene.shield_raised(h) {
-                self.prepare_walk_order(&command(h));
-            }
             // ... and whatever a script sequence had him do (the Sherwood work routines).
             if let Some(rt) = self.script.as_mut() {
                 rt.player_ordered(h);
@@ -2299,25 +2316,105 @@ impl<'tc, C> Session<'tc, C> {
         }
     }
 
-    /// Action animations already lower a shield in Scene::start_steps. Player walks
-    /// and pickups must also leave the stance, while automatic escort walks keep it.
-    fn prepare_walk_order(&mut self, command: &QuickCommand) {
-        if matches!(command,
-            QuickCommand::Move { .. } | QuickCommand::MoveInto { .. } | QuickCommand::Door { .. }
-            | QuickCommand::Collect { .. } | QuickCommand::Bonus { .. } | QuickCommand::Interact { .. }
-        ) {
-            self.scene.lower_shield(command.hero());
+    /// Drop or lower a raised shield only after a player walk/pickup/door order succeeded
+    /// (automatic escort walks keep the shield up, failed orders leave it raised).
+    fn clear_shield_after_order(&mut self, h: usize) {
+        if !self.scene.shield_raised(h) {
+            return;
         }
+        if self.scene.sprites[h].motion.as_deref().is_some_and(|m| m.is_moving()) {
+            self.scene.drop_shield(h);
+        } else {
+            self.scene.lower_shield(h);
+        }
+    }
+
+    fn shield_walk_snapshot(&self, who: &[usize]) -> Vec<(usize, usize, Option<(usize, (f32, f32))>)> {
+        who.iter()
+            .copied()
+            .filter(|&h| self.scene.shield_raised(h))
+            .map(|h| {
+                let (len, last) = self.scene.sprites[h]
+                    .motion
+                    .as_deref()
+                    .map_or((0, None), |m| (m.path.len(), m.path.last().map(|p| (p.area, p.pos))));
+                (h, len, last)
+            })
+            .collect()
+    }
+
+    fn finish_shield_walk(
+        &mut self,
+        who: &[usize],
+        before: &[(usize, usize, Option<(usize, (f32, f32))>)],
+        moved: usize,
+    ) -> usize {
+        if moved > 0 {
+            for &(h, old_len, old_last) in before {
+                let Some(m) = self.scene.sprites[h].motion.as_deref() else { continue };
+                let last = m.path.last().map(|p| (p.area, p.pos));
+                if who.len() == 1 || (m.is_moving() && (old_len == 0 || m.path.len() != old_len || last != old_last)) {
+                    self.scene.drop_shield(h);
+                }
+            }
+        }
+        moved
+    }
+
+    fn move_dropping_shields(&mut self, who: &[usize], target: (f32, f32), run: bool) -> usize {
+        let before = self.shield_walk_snapshot(who);
+        let moved = self.scene.order_move(who, target, run);
+        self.finish_shield_walk(who, &before, moved)
+    }
+
+    fn move_into_dropping_shields(&mut self, who: &[usize], area: usize, target: (f32, f32), run: bool) -> usize {
+        let before = self.shield_walk_snapshot(who);
+        let moved = self.scene.order_move_into(who, area, target, run);
+        self.finish_shield_walk(who, &before, moved)
+    }
+
+    fn door_dropping_shields(&mut self, who: &[usize], link: usize, run: bool) -> usize {
+        let before = self.shield_walk_snapshot(who);
+        let moved = self.scene.order_through_door(who, link, run);
+        self.finish_shield_walk(who, &before, moved)
+    }
+
+    fn hero_at_area_target(&self, hero: usize, area: usize, target: (f32, f32)) -> bool {
+        if self.scene.hero_down(hero) || self.scene.hero_netted(hero) {
+            return false;
+        }
+        self.scene.sprites[hero].motion.as_deref().is_some_and(|m| {
+            m.area == Some(area) && (m.pos.0 - target.0).hypot(m.pos.1 - target.1) <= 4.0
+        })
+    }
+
+    fn hero_at_move_target(&self, hero: usize, target: (f32, f32)) -> bool {
+        let Some((ta, tp)) = self.scene.nav.as_ref().and_then(|n| n.resolve(target, None, 32)) else {
+            return false;
+        };
+        self.hero_at_area_target(hero, ta, tp)
     }
 
     /// Carry out one replayed QuickAction order. False when it cannot be done (the sequence stops).
     fn run_quick_command(&mut self, command: &QuickCommand) -> bool {
-        self.prepare_walk_order(command);
         match *command {
-            QuickCommand::Move { hero, target, run } => self.scene.order_move(&[hero], target, run) > 0,
+            QuickCommand::Move { hero, target, run } => {
+                if self.scene.order_move(&[hero], target, run) > 0 {
+                    self.scene.drop_shield(hero);
+                    true
+                } else {
+                    self.hero_at_move_target(hero, target)
+                }
+            }
             QuickCommand::Action { hero, order, target } => self.scene.order_action(hero, order, target).is_ok(),
             QuickCommand::Context { hero, target, modifier } => self.context_order(hero, target, modifier).is_ok(),
-            QuickCommand::Collect { hero, scroll } => self.scene.order_collect_scroll(hero, scroll),
+            QuickCommand::Collect { hero, scroll } => {
+                let ok = self.scene.order_collect_scroll(hero, scroll);
+                if ok {
+                    self.clear_shield_after_order(hero);
+                }
+                ok
+            }
             QuickCommand::ActionAt { hero, order, at } => {
                 if order == Order::ThrowPurse && !self.can_afford_purse() {
                     return false;
@@ -2336,13 +2433,38 @@ impl<'tc, C> Session<'tc, C> {
                 .get(target)
                 .and_then(|t| t.sprite)
                 .is_some_and(|si| self.scene.order_aim_target(hero, order, si).is_ok()),
-            QuickCommand::Bonus { hero, bonus } => self.scene.order_collect_bonus(hero, bonus),
+            QuickCommand::Bonus { hero, bonus } => {
+                let ok = self.scene.order_collect_bonus(hero, bonus);
+                if ok {
+                    self.clear_shield_after_order(hero);
+                }
+                ok
+            }
             QuickCommand::Drop { hero } => self.scene.order_drop(hero).is_ok(),
             QuickCommand::Crouch { hero, crouch } => self.scene.order_crouch(hero, crouch).is_ok(),
-            QuickCommand::MoveInto { hero, area, target, run } => self.scene.order_move_into(&[hero], area, target, run) > 0,
-            QuickCommand::Door { hero, link, run } => self.scene.order_through_door(&[hero], link, run) > 0,
+            QuickCommand::MoveInto { hero, area, target, run } => {
+                if self.scene.order_move_into(&[hero], area, target, run) > 0 {
+                    self.scene.drop_shield(hero);
+                    true
+                } else {
+                    self.hero_at_area_target(hero, area, target)
+                }
+            }
+            QuickCommand::Door { hero, link, run } => {
+                let ok = self.scene.order_through_door(&[hero], link, run) > 0;
+                if ok {
+                    self.scene.drop_shield(hero);
+                }
+                ok
+            }
             QuickCommand::Interact { hero, target } => match self.scene.target_interact_kind(hero, target) {
-                Some(kind) => self.scene.order_interact_target(hero, target, kind),
+                Some(kind) => {
+                    let ok = self.scene.order_interact_target(hero, target, kind);
+                    if ok {
+                        self.clear_shield_after_order(hero);
+                    }
+                    ok
+                }
                 None => false,
             },
             QuickCommand::Mount { hero, base } => self.scene.order_legup_mount(hero, base).is_ok(),
@@ -2374,7 +2496,22 @@ impl<'tc, C> Session<'tc, C> {
             rhviewer::render::draw_accessible_overlay(canvas, &self.scene, &self.cam, &self.sel.heroes)?;
         }
         let line = self.sel.line_start.filter(|_| !self.shift_held && self.armed.is_none());
-        draw_orders(canvas, &self.scene, &self.cam, &self.sel, dbg.opts.overlay, dbg.graph, &[], line)?;
+        let line_draw = if let (Some(a), Some((x0, y0, x1, y1))) = (line, self.sel.press)
+            && ((x1 - x0).abs() > 4.0 || (y1 - y0).abs() > 4.0)
+        {
+            let b = (self.cam.x + x1 / self.cam.zoom, self.cam.y + y1 / self.cam.zoom);
+            let feet: Vec<(f32, f32)> = self.sel.heroes.iter().map(|&h| self.scene.feet_of(h)).collect();
+            let key: LineKey = (self.sel.heroes.clone(), feet, a, (b.0.round() as i32, b.1.round() as i32), tick / 25);
+            if self.sel.line_preview.as_ref().is_none_or(|(k, _)| *k != key) {
+                let spots = formation::line(&self.scene, &self.sel.heroes, a, b);
+                self.sel.line_preview = Some((key, spots));
+            }
+            Some((a, b, self.sel.line_preview.as_ref().and_then(|(_, s)| s.as_deref())))
+        } else {
+            self.sel.line_preview = None;
+            None
+        };
+        draw_orders(canvas, &self.scene, &self.cam, &self.sel, dbg.opts.overlay, dbg.graph, &[], line_draw)?;
         if self.hud.show_enemy_fov || self.fov_held {
             rhviewer::ai::overlay::draw_with_alpha(canvas, &self.scene, &self.scene.ai, &self.cam, self.alpha_fov)?;
         }
@@ -5334,6 +5471,8 @@ struct CombatDrag {
 /// Hero selection and mouse gesture state (window mode, workstream M).
 /// Shooter, target, their feet, and the second.
 type WalkKey = (usize, usize, (f32, f32), (f32, f32), u64);
+/// Selected heroes, their feet, line start, rounded line end, and the second.
+type LineKey = (Vec<usize>, Vec<(f32, f32)>, (f32, f32), (i32, i32), u64);
 
 #[derive(Default)]
 struct Selection {
@@ -5342,6 +5481,8 @@ struct Selection {
     /// Last firing spot of the bow preview, with what it was searched for.
     walk_stop: Option<(WalkKey, Option<(f32, f32)>)>,
     line_start: Option<(f32, f32)>,
+    /// Last formation preview while line-dragging, cached to avoid per-frame pathfinding stutter.
+    line_preview: Option<(LineKey, Option<Vec<formation::Spot>>)>,
     queue_held: bool,
     append: bool,
     /// Left button press (x0, y0) and current (x, y), screen pixels.
@@ -5413,7 +5554,7 @@ fn draw_orders<T: sdl3::render::RenderTarget>(
     links: bool,
     graph: bool,
     planned: &[Vec<(f32, f32)>],
-    start: Option<(f32, f32)>,
+    line_draw: Option<((f32, f32), (f32, f32), Option<&[formation::Spot]>)>,
 ) -> Result<()> {
     use rhviewer::nav::LinkKind;
     use sdl3::pixels::Color;
@@ -5491,10 +5632,9 @@ fn draw_orders<T: sdl3::render::RenderTarget>(
     if let Some((x0, y0, x1, y1)) = sel.press
         && ((x1 - x0).abs() > 4.0 || (y1 - y0).abs() > 4.0)
     {
-        if let Some(a) = start {
-            let b = (cam.x + x1 / cam.zoom, cam.y + y1 / cam.zoom);
-            if let Some(spots) = formation::line(scene, &sel.heroes, a, b) {
-                for (h, _, p) in spots {
+        if let Some((a, b, spots)) = line_draw {
+            if let Some(spots) = spots {
+                for &(h, _, p) in spots {
                     line(canvas, scene.feet_of(h), p)?;
                     draw_ellipse(canvas, pt(p), 9., 5.)?;
                 }

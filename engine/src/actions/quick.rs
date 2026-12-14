@@ -554,10 +554,38 @@ impl QuickActions {
     }
 
     /// [eng] Wait for any current order, including a directly issued one.
+    /// A double right-click upgrades the last queued walk/door to run instead of duplicating it.
     pub fn append(&mut self, command: QuickCommand) {
         let h = command.hero();
         self.issued.insert(h);
-        self.playback.entry(h).or_default().push_back(command);
+        let q = self.playback.entry(h).or_default();
+        if let Some(prev) = q.back_mut() {
+            match (prev, &command) {
+                (
+                    QuickCommand::Move { target: pt, run: pr @ false, .. },
+                    QuickCommand::Move { target: ct, run: true, .. },
+                ) if (pt.0 - ct.0).hypot(pt.1 - ct.1) <= 12.0 => {
+                    *pr = true;
+                    return;
+                }
+                (
+                    QuickCommand::MoveInto { area: pa, target: pt, run: pr @ false, .. },
+                    QuickCommand::MoveInto { area: ca, target: ct, run: true, .. },
+                ) if *pa == *ca && (pt.0 - ct.0).hypot(pt.1 - ct.1) <= 12.0 => {
+                    *pr = true;
+                    return;
+                }
+                (
+                    QuickCommand::Door { link: pl, run: pr @ false, .. },
+                    QuickCommand::Door { link: cl, run: true, .. },
+                ) if *pl == *cl => {
+                    *pr = true;
+                    return;
+                }
+                _ => {}
+            }
+        }
+        q.push_back(command);
     }
 
     fn next_when(&mut self, mut is_busy: impl FnMut(usize) -> bool) -> Vec<QuickCommand> {
@@ -748,6 +776,17 @@ mod tests {
         assert_eq!(q.next_when(|_| false), [mv(1, 80.)]);
         q.abort(1);
         assert!(!q.is_playing());
+    }
+
+    #[test]
+    fn append_upgrades_double_click_walk_to_run_in_place() {
+        let mut q = QuickActions::default();
+        q.append(QuickCommand::Move { hero: 1, target: (50.0, 10.0), run: false });
+        q.append(QuickCommand::Move { hero: 1, target: (51.0, 10.0), run: true });
+        q.append(QuickCommand::Move { hero: 1, target: (90.0, 10.0), run: false });
+        assert_eq!(q.next_when(|_| false), [QuickCommand::Move { hero: 1, target: (50.0, 10.0), run: true }]);
+        assert_eq!(q.next_when(|_| false), [QuickCommand::Move { hero: 1, target: (90.0, 10.0), run: false }]);
+        assert!(q.next_when(|_| false).is_empty());
     }
 
     #[test]

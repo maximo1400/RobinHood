@@ -451,7 +451,7 @@ impl Scene {
 
     /// Put hero `h`'s shield away without the lowering anim: another pose (a walk, an item anim, a
     /// crouch) takes the stance over **[inf]**.
-    pub(crate) fn drop_shield(&mut self, h: usize) {
+    pub fn drop_shield(&mut self, h: usize) {
         self.actions.shields.raised.remove(&h);
     }
 

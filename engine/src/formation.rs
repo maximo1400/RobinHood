@@ -16,7 +16,14 @@ pub fn line(scene: &Scene, heroes: &[usize], a: Vec2, b: Vec2) -> Option<Vec<Spo
         return None;
     }
     let (ux, uy) = (dx / len, dy / len);
-    let mut who = heroes.to_vec();
+    let mut who: Vec<usize> = heroes
+        .iter()
+        .copied()
+        .filter(|&h| !scene.hero_down(h) && !scene.hero_netted(h))
+        .collect();
+    if who.is_empty() {
+        return None;
+    }
     who.sort_by(|&h, &k| {
         let project = |i| {
             let p = scene.feet_of(i);
@@ -24,16 +31,56 @@ pub fn line(scene: &Scene, heroes: &[usize], a: Vec2, b: Vec2) -> Option<Vec<Spo
         };
         project(h).total_cmp(&project(k))
     });
+    // When dragging along an elevated wall walk or platform, try all offsets on that layer first
+    // before falling back to other layers (avoids dropping a hero off a parapet onto layer 0).
+    let start_layer = nav
+        .resolve(a, None, 28)
+        .map(|(ar, _)| nav.areas[ar].layer)
+        .filter(|&l| l > 0);
+    let resolve_on = |pt: Vec2, only_layer: Option<u16>| -> Option<(usize, Vec2)> {
+        if let Some(layer) = only_layer {
+            let r = 28.0;
+            let mut best: Option<(f32, usize, Vec2)> = None;
+            for (ai, area) in nav.areas.iter().enumerate() {
+                if area.interior
+                    || area.layer != layer
+                    || pt.0 < area.bbox.0 - r
+                    || pt.0 > area.bbox.2 + r
+                    || pt.1 < area.bbox.1 - r
+                    || pt.1 > area.bbox.3 + r
+                {
+                    continue;
+                }
+                if let Some(q) = area.nearest_free(pt, nav.half, 28) {
+                    let d = (pt.0 - q.0).hypot(pt.1 - q.1);
+                    if best.is_none_or(|b| d < b.0) {
+                        best = Some((d, ai, q));
+                    }
+                }
+            }
+            return best.map(|(_, ai, q)| (ai, q));
+        }
+        nav.resolve(pt, None, 28)
+    };
     let mut spots: Vec<Spot> = Vec::new();
-    let step = (len / (who.len() - 1) as f32).max(22.0);
+    let step = if who.len() > 1 {
+        (len / (who.len() - 1) as f32).max(22.0)
+    } else {
+        0.0
+    };
+    let passes: &[Option<u16>] = if start_layer.is_some() {
+        &[start_layer, None]
+    } else {
+        &[None]
+    };
     for i in 0..who.len() {
         let t = step * i as f32;
         let p = (a.0 + ux * t, a.1 + uy * t);
-        let (hero, area, q) =
+        let (hero, area, q) = passes.iter().find_map(|&only_layer| {
             [0., 22., -22., 44., -44., 66., -66.]
                 .into_iter()
                 .find_map(|off| {
-                    let (area, q) = nav.resolve((p.0 - uy * off, p.1 + ux * off), None, 28)?;
+                    let (area, q) = resolve_on((p.0 - uy * off, p.1 + ux * off), only_layer)?;
                     if spots
                         .iter()
                         .any(|&(_, _, r)| (r.0 - q.0).hypot(r.1 - q.1) < 16.)
@@ -54,7 +101,8 @@ pub fn line(scene: &Scene, heroes: &[usize], a: Vec2, b: Vec2) -> Option<Vec<Spo
                         }
                     }
                     None
-                })?;
+                })
+        })?;
         spots.push((hero, area, q));
     }
     // A crossing strictly increases the sum of the two distances.
