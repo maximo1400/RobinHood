@@ -118,6 +118,16 @@ fn knights_turn_arrows_aside_and_armour_lets_them_pass() {
         assert_eq!(landed(&evs), (s.feet_of(v), None));
     }
     assert_eq!(s.health_of(v), hp);
+    // Each tumbles from the man to the ground by him, turning, and lies still there.
+    let p = *s.actions.projectiles.last().unwrap();
+    let at = p.landed.unwrap();
+    let poses: Vec<_> = (at..at + 30).map(|t| tumble(&p, t).unwrap()).collect();
+    assert_eq!(poses[0].0, p.from);
+    assert_eq!((poses[0].1 + 14) % 16, poses[1].1);
+    assert!(poses[0].0.2 > poses[29].0.2 + 10.0, "{poses:?}");
+    assert!(poses[10..].iter().all(|q| *q == poses[29]) && poses[29].0 == p.to);
+    let feet = s.feet_of(v);
+    assert!((p.to.0 - feet.0).hypot(p.to.1 - feet.1) < 31.0);
 
     let behind = soldier(&s, 1);
     place_near(&mut s, behind, v, -40.0);

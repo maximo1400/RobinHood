@@ -206,6 +206,23 @@ pub(super) fn arrow_pose(p: &Projectile, now: u64) -> (u8, usize) {
     (dir, frame)
 }
 
+/// [`Projectile::peak`] of an arrow somebody turned aside: after `landed` it still falls from `from` to `to`.
+const TUMBLING: f32 = -1.0;
+/// Ticks of that fall **[eng]**.
+const TUMBLE_TICKS: u64 = 10;
+
+/// Place, direction and pitch frame of a tumbling arrow (`0x4a6cb0`): it turns by −2 of 16 directions each
+/// tick, with a pitch frame 3..=5 **[bin]** (random there, by the tick here). `None` for every other arrow.
+pub(super) fn tumble(p: &Projectile, now: u64) -> Option<(P3, u8, usize)> {
+    let landed = p.landed.filter(|_| p.peak == TUMBLING)?;
+    let n = now.saturating_sub(landed).min(TUMBLE_TICKS);
+    let f = n as f32 / TUMBLE_TICKS as f32;
+    let lerp = |a: f32, b: f32| a + (b - a) * f;
+    let at = (lerp(p.from.0, p.to.0), lerp(p.from.1, p.to.1), p.from.2 + (p.to.2 - p.from.2) * f * f);
+    let dir = (i64::from(dir_from_vector(p.to.0 - p.from.0, p.to.1 - p.from.1)) - 2 * n as i64).rem_euclid(16) as u8;
+    Some((at, dir, 3 + (n * 7 % 3) as usize))
+}
+
 /// First point (as a fraction) where segment a→b enters or leaves prism `p`, and through which face
 /// (`FUN_004f0fd0` / `FUN_004f3510`; same crossings as [`Prism::blocks`]).
 fn prism_hit(p: &Prism, a: P3, b: P3) -> Option<(f32, Face)> {
@@ -797,10 +814,15 @@ impl Scene {
                 self.actions.projectiles.remove(i);
                 return true;
             }
-            // Turned aside (`FUN_004a6b80`): the arrow drops by the victim. Its short tumble is not
-            // drawn [eng].
+            // Turned aside (`FUN_004a6b80`): it bounces back 30 x 10 px and tumbles to the ground [bin].
+            // It counts as landed at once; only the drawing falls ([`tumble`]).
             let z = self.foot3(v);
-            self.land_arrow(i, tick, (z.0 + 6.0, z.1 + 3.0, z.2), at, z.2);
+            let (dx, dy) = (p.from.0 - cur.0, p.from.1 - cur.1);
+            let len = dx.hypot(dy).max(1.0);
+            let to = (z.0 + dx / len * 30.0, z.1 + dy / len * 10.0, z.2);
+            let q = &mut self.actions.projectiles[i];
+            (q.from, q.flight, q.peak) = (cur, None, TUMBLING);
+            self.land_arrow(i, tick, to, at, z.2);
             return false;
         }
         if tick > p.start

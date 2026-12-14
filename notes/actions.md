@@ -473,7 +473,8 @@ Keyset1 (Level.res TEXT [151..178]):
 - A pickup of a net broken off between its start and the end (`FUN_00479970`, `0x48d799`, `0x49d4b5`) is completed at once
   [bin]; in the engine the countdown simply runs out, and before the key frame the net stays.
 - `Ai::set_locked` is shared by scripts and actions: if a script locks an NPC that is then hit, the recovery unlocks it.
-- The short tumble of an arrow turned aside is not drawn.
+- An arrow turned aside (`FUN_004a6b80`, `0x4a6cb0`) **[bin]**: bounces back 30 x 10 px, turns by -2/16 each tick, pitch
+  frames 3-5. Engine: `flight::tumble`, 10 ticks of fall **[eng]**; it counts as landed (noise, event) at once.
 - No leg-up timing is a constant any more: each phase lasts as long as its `.rhs` group. Still a choice: what a rider does when the path has a door (`legup.rs`).
 
 Solved since round 5: ~~arrows at `BOOM` targets and throws against walls, water, areas without shooting, the wasps'

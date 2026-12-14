@@ -49,7 +49,8 @@ pub const SAVE_MAGIC: &[u8; 6] = b"RHSAV\0";
 /// v36: tick a hero last aimed his walk at a target (`actions::Approaching::aimed_tick`) and archers
 /// bent over a parapet (`actions::Npc::bent`).
 /// v37: optional MissionCampaign text before the team, covered by the payload CRC.
-pub const SAVE_VERSION: u16 = 37;
+/// v38: sword opponents (`Ai::fights`).
+pub const SAVE_VERSION: u16 = 38;
 
 /// Lightweight metadata stored in the uncompressed save header for slot listings.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -749,6 +750,12 @@ fn write_ai(w: &mut BinWriter, ai: &crate::ai::Ai) {
     ai.serialize_script_watch(w);
     // v35: patrol groups.
     w.since(35, |w| ai.patrols.serialize(w));
+    // v38: sword opponents.
+    let fights: Vec<_> = ai.fights.iter().copied().collect();
+    w.since(38, |w| w.vec(&fights, |w, &(h, g)| {
+        w.usize(h);
+        w.usize(g);
+    }));
 }
 
 fn read_ai(r: &mut BinReader<'_>, ai: &mut crate::ai::Ai) -> Result<()> {
@@ -823,6 +830,8 @@ fn read_ai(r: &mut BinReader<'_>, ai: &mut crate::ai::Ai) -> Result<()> {
     ai.restore_script_watch(r)?;
     // Older saves: the groups form at the next step.
     ai.patrols = r.since(35, crate::ai::patrol::Patrols::restore)?.unwrap_or_default();
+    // Older saves: the pairs still fighting are found again at the next step.
+    ai.fights = r.since(38, |r| r.vec(|r| Ok((r.usize()?, r.usize()?))))?.unwrap_or_default().into_iter().collect();
     ai.rebuild_sprite_index();
     ai.restore_script_hold(script_hold);
     ai.restore_strike_fatigue(strike_fatigue);

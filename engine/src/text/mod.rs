@@ -228,7 +228,12 @@ impl TextSystem {
 
     /// Look up a popup / dialogue portrait by resource id (`PIC ` or frame 0 of a `PICC` strip).
     pub fn portrait(&self, id: u32) -> Option<&ResImage> {
-        self.pic(id).or_else(|| self.picc_frame(id, 0))
+        self.portrait_frame(id, 0)
+    }
+
+    /// [`Self::portrait`] with frame `frame` of a `PICC` strip (frame 0 when it has no such frame).
+    pub fn portrait_frame(&self, id: u32, frame: usize) -> Option<&ResImage> {
+        self.pic(id).or_else(|| self.picc_frame(id, frame)).or_else(|| self.picc_frame(id, 0))
     }
 
     /// Look up a `.red` briefing by two-letter code (`"HA"`) or stem (`"RHLevelHA"`).
@@ -429,6 +434,8 @@ pub struct Popup {
     pub text_override: Option<String>,
     pub speaker: Option<String>,
     pub portrait_id: Option<u32>,
+    /// Frame of a `PICC` portrait (the mouth of a speaker, `ui::dialogue::Mouth`).
+    pub portrait_frame: usize,
     pub remaining_ticks: u64,
 }
 
@@ -455,6 +462,7 @@ impl Popups {
             text_override: None,
             speaker: speaker.map(str::to_string),
             portrait_id: None,
+            portrait_frame: 0,
             remaining_ticks: ticks,
         });
     }
@@ -470,6 +478,7 @@ impl Popups {
             text_override: None,
             speaker: speaker.map(str::to_string),
             portrait_id: None,
+            portrait_frame: 0,
             remaining_ticks: ticks,
         });
     }
@@ -491,8 +500,14 @@ impl Popups {
             text_override: Some(text.into()),
             speaker: speaker.map(str::to_string),
             portrait_id,
+            portrait_frame: 0,
             remaining_ticks: ticks,
         });
+    }
+
+    /// Show frame `frame` of the portraits that have several.
+    pub fn set_portrait_frame(&mut self, frame: usize) {
+        self.entries.iter_mut().for_each(|p| p.portrait_frame = frame);
     }
 
     /// Advance popup timers by 1 tick (40 ms) and remove expired entries.

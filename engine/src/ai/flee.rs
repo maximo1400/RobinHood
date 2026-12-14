@@ -84,10 +84,25 @@ pub(super) struct HouseDoor {
 impl Ai {
     /// Opponent list `+0x264` / `+0x268` of hero `h` not empty. `FUN_0047c600` puts both men on each other's
     /// list when one has come up to the other sword in hand, whoever began; fists and the way there do not
-    /// count [bin]. The engine keeps no list: somebody is in the sword fight state against him, or he
-    /// strikes at somebody in front of him **[eng]**.
+    /// count [bin]. Pairs stay in [`Ai::fights`] until the two are apart ([`Ai::update_fights`]).
     pub(super) fn has_opponents(&self, scene: &Scene, h: usize) -> bool {
-        scene.hero_sword_opponent(h).is_some() || self.npcs.iter().any(|n| n.sub == sub::SWORDFIGHT && n.target == Some(h))
+        scene.hero_sword_opponent(h).is_some()
+            || self.npcs.iter().any(|n| n.sub == sub::SWORDFIGHT && n.target == Some(h))
+            || self.fights.iter().any(|&(x, _)| x == h)
+    }
+
+    /// Keeps the opponent lists. A pair begins when a soldier is in the sword fight state against the hero, or
+    /// the hero strikes at somebody in front of him **[eng]**. It ends when one of them is down (`0x47ca50`),
+    /// or when they are further apart than the reach (sword record `+0x06`) of both (`FUN_0047cb00`) [bin].
+    pub(super) fn update_fights(&mut self, scene: &Scene) {
+        let heroes = (0..scene.sprites.len()).filter(|&i| scene.sprites[i].kind == SpriteKind::Hero);
+        self.fights.extend(heroes.filter_map(|h| Some((h, scene.hero_sword_opponent(h)?))));
+        self.fights.extend(self.npcs.iter().filter(|n| n.sub == sub::SWORDFIGHT).filter_map(|n| Some((n.target?, n.sprite))));
+        let gone = |i: usize| scene.sprites.get(i).is_none_or(|s| s.hidden) || scene.is_down(i);
+        let reach = |i: usize| scene.sword_of(i).map_or(0.0, |p| f32::from(p.dist[3]));
+        self.fights.retain(|&(h, g)| {
+            !gone(h) && !gone(g) && dist(scene.feet_of(h), scene.feet_of(g)) <= reach(h).max(reach(g))
+        });
     }
 
     /// `FUN_00417ed0`: nearest house door open to NPC `i` that does not lead to the building he is in;

@@ -652,6 +652,19 @@ impl Mixer {
         })
     }
 
+    /// Loudness `0..=1` of voice `id` where it plays now, without its volume: peak of the last 20 ms of each
+    /// channel, averaged (Game.exe adds FMOD's two current levels and divides by the volume). `None` for a
+    /// stream or a voice that already ended.
+    pub fn voice_level(&self, id: VoiceId) -> Option<f32> {
+        let v = self.voices.iter().find(|v| v.id == id)?;
+        let VoiceSource::Buffer(b) = &v.source else { return None };
+        let ch = usize::from(b.channels.max(1));
+        let end = (v.mix.pos as usize).min(b.frame_count());
+        let window = &b.samples[end.saturating_sub(b.sample_rate as usize / 50) * ch..end * ch];
+        let peak = |c: usize| window.iter().skip(c).step_by(ch).fold(0.0f32, |m, s| m.max(s.abs()));
+        Some(((0..ch).map(peak).sum::<f32>() / ch as f32).min(1.0))
+    }
+
     pub fn active_voice_count(&self) -> usize {
         self.voices.len()
     }
@@ -809,6 +822,21 @@ mod tests {
         m.render(&mut out);
         assert!(out[0].abs() > 0.4);
         assert!(!m.is_voice_playing(id));
+    }
+
+    #[test]
+    fn voice_level_is_the_peak_at_the_playing_place_without_volume() {
+        let quarter = OUTPUT_SAMPLE_RATE as usize / 4;
+        let samples = [vec![0.0; quarter], vec![-0.5; quarter]].concat();
+        let mut m = Mixer::new();
+        let id = m.play_buffer(Arc::new(AudioBuffer { sample_rate: OUTPUT_SAMPLE_RATE, channels: 1, samples }), 0.1, 0.0, false);
+        let mut out = vec![0.0f32; quarter * 2];
+        m.render(&mut out);
+        assert_eq!(m.voice_level(id), Some(0.0));
+        m.render(&mut out[..quarter]);
+        assert_eq!(m.voice_level(id), Some(0.5));
+        m.render(&mut out);
+        assert_eq!(m.voice_level(id), None);
     }
 
     #[test]

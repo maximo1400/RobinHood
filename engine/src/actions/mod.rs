@@ -1251,6 +1251,12 @@ impl Actions {
         self.soldier_ai_roles.insert(i, v);
     }
 
+    /// Override a soldier's initiative (`+0x36`).
+    #[cfg(test)]
+    pub(crate) fn set_soldier_quick_skill(&mut self, i: usize, v: u16) {
+        self.soldier_quick_skills.insert(i, v);
+    }
+
     /// Override a soldier's profile flags (`+0x5c`).
     #[cfg(test)]
     pub(crate) fn set_soldier_flags(&mut self, i: usize, v: u8) {
@@ -6125,7 +6131,9 @@ impl Scene {
             Some(_) => p.to,
             None => Self::arrow_at(p, now),
         };
-        let (dir, pitch) = flight::arrow_pose(p, now);
+        let tumble = flight::tumble(p, now);
+        let (dir, pitch) = tumble.map_or_else(|| flight::arrow_pose(p, now), |t| (t.1, t.2));
+        let (x, y, z) = tumble.map_or((x, y, z), |t| t.0);
         let obj = &s.rhs.objects[s.object];
         let t = AnimTable::new(obj);
         let Some(g) = t.group(obj, ids::ARROW, dir) else {

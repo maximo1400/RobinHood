@@ -25,6 +25,9 @@
 //! two retail icon buttons as a centred row at its bottom (retail row centring is **[inf]**).
 //! `Return` / `Space` skip the line and `Escape` ends the dialogue.
 
+//!
+//! The portraits are `PICC` strips of five mouths; [`Mouth`] picks the frame from the loudness of the voice.
+
 use anyhow::Result;
 use sdl3::pixels::Color;
 use sdl3::render::{BlendMode, Canvas, FRect, RenderTarget};
@@ -36,6 +39,26 @@ use crate::text::{TextRenderer, TextSystem};
 pub const BTTN_DIALOGUE_NEXT: u32 = 0x91;
 /// "End of dialogue" icon button (`FUN_0052a9a0`, element `0x92`).
 pub const BTTN_DIALOGUE_END: u32 = 0x92;
+/// Mouth of the speaker's portrait (`FUN_0052b760`, shown frame and the counter `+0x554`) **[bin]**.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Mouth {
+    pub frame: usize,
+    same: u8,
+}
+
+impl Mouth {
+    /// One frame of the menu with the voice at loudness `level` (`0..=1`). A mouth that did not change three
+    /// times in a row is set to 0 or 1, as `random` says.
+    pub fn step(&mut self, level: f32, random: bool) {
+        let frame = [0.01, 0.02, 0.15, 0.3].iter().filter(|&&t| level >= t).count();
+        self.same = if frame == self.frame { self.same + 1 } else { 0 };
+        self.frame = frame;
+        if self.same >= 3 {
+            *self = Mouth { frame: usize::from(random), same: 0 };
+        }
+    }
+}
+
 /// `Level.res TEXT 0xf443b` tooltip indices.
 pub const TEXT_SKIP_LINE: usize = 338;
 pub const TEXT_END_DIALOGUE: usize = 339;
@@ -161,6 +184,29 @@ mod tests {
         assert_eq!(hit(popup, (ra.x + 5) as f32, (ra.y + 5) as f32), Some(DialogueButton::SkipLine));
         assert_eq!(hit(popup, (rb.x + 5) as f32, (rb.y + 5) as f32), Some(DialogueButton::End));
         assert_eq!(hit(popup, popup.x as f32 + 2.0, popup.y as f32 + 2.0), None);
+    }
+
+    /// `FUN_0052b760`.
+    #[test]
+    fn mouth_follows_the_voice_and_does_not_freeze() {
+        let mut m = Mouth::default();
+        for (level, frame) in [(0.5, 4), (0.2, 3), (0.1, 2), (0.015, 1), (0.0, 0), (0.5, 4), (0.5, 4), (0.5, 4)] {
+            m.step(level, true);
+            assert_eq!(m.frame, frame, "{level}");
+        }
+        m.step(0.5, true);
+        assert_eq!(m, Mouth { frame: 1, same: 0 });
+    }
+
+    #[test]
+    fn every_speaker_has_five_mouths_of_one_size() {
+        let Some(gd) = crate::gamedata::test_game_data() else { return };
+        let sys = TextSystem::load(&gd).unwrap();
+        for id in crate::formats::red::SPEAKER_PORTRAITS {
+            let frames = sys.default_res.picc(id).unwrap();
+            assert_eq!(frames.len(), 5, "{id:#x}");
+            assert!(frames.iter().all(|f| (f.width, f.height) == (frames[0].width, frames[0].height)), "{id:#x}");
+        }
     }
 
     #[test]

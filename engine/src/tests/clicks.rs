@@ -298,6 +298,7 @@ impl Mouse<'_> {
                     text_override: Some("test".into()),
                     speaker: None,
                     portrait_id: None,
+                    portrait_frame: 0,
                     remaining_ticks: u64::MAX,
                 }),
                 _ => {

@@ -348,6 +348,8 @@ struct Session<'tc, C> {
     dialog_group_serial: u64,
     /// Voice spoken for the front dialogue-menu line; its end advances the line (`FUN_0052b530`).
     dialog_menu_voice: Option<VoiceId>,
+    /// Mouth of the speaker's portrait and when it last moved.
+    dialog_mouth: (dialogue_menu::Mouth, std::time::Instant),
     /// Last drawn dialogue popup box and the pointer, for the Skip / End buttons (`ui::dialogue`).
     dialog_box: Option<rhviewer::ui::assets::RectI>,
     dialog_mouse: (f32, f32),
@@ -509,6 +511,7 @@ impl<'tc, C> Session<'tc, C> {
             dialog_groups: VecDeque::new(),
             dialog_group_serial: 0,
             dialog_menu_voice: None,
+            dialog_mouth: (dialogue_menu::Mouth::default(), std::time::Instant::now()),
             dialog_box: None,
             dialog_mouse: (0.0, 0.0),
             dialog_press: None,
@@ -632,6 +635,7 @@ impl<'tc, C> Session<'tc, C> {
             dialog_groups: VecDeque::new(),
             dialog_group_serial: 0,
             dialog_menu_voice: None,
+            dialog_mouth: (dialogue_menu::Mouth::default(), std::time::Instant::now()),
             dialog_box: None,
             dialog_mouse: (0.0, 0.0),
             dialog_press: None,
@@ -921,6 +925,7 @@ impl<'tc, C> Session<'tc, C> {
                             text_override: Some(text.to_string()),
                             speaker: Some(speaker.to_string()),
                             portrait_id: Some(portrait_id),
+                            portrait_frame: 0,
                             remaining_ticks: u64::MAX,
                         });
                         self.dialog_wavs.push_back(resolve_dialog_wav(
@@ -941,6 +946,7 @@ impl<'tc, C> Session<'tc, C> {
                     text_override: None,
                     speaker: None,
                     portrait_id: None,
+                    portrait_frame: 0,
                     remaining_ticks: u64::MAX,
                 });
                 self.dialog_wavs.push_back(None);
@@ -950,6 +956,20 @@ impl<'tc, C> Session<'tc, C> {
     }
 
     /// Dispatch queued dialogue WAVs, script speech/dialog events, and gameplay SFX/barks to `audio`.
+    /// The speaker's mouth follows the loudness of the line, once per game tick of real time **[eng]**
+    /// (Game.exe: once per drawn frame, `FUN_0052b530`). Closed without a voice.
+    fn move_mouth(&mut self, level: Option<f32>) {
+        let (mouth, at) = &mut self.dialog_mouth;
+        let Some(level) = level else {
+            *mouth = dialogue_menu::Mouth::default();
+            return;
+        };
+        if at.elapsed() >= std::time::Duration::from_millis(40) {
+            *at = std::time::Instant::now();
+            mouth.step(level, level.to_bits().count_ones() % 2 == 1);
+        }
+    }
+
     fn flush_audio(&mut self, audio: &mut rhviewer::audio::Audio, sys: &TextSystem) {
         if self.stop_dialog_voice {
             self.stop_dialog_voice = false;
@@ -982,6 +1002,7 @@ impl<'tc, C> Session<'tc, C> {
                 }
             }
         }
+        self.move_mouth(self.dialog_menu_voice.and_then(|v| audio.voice_level(v)));
         for ev in std::mem::take(&mut self.pending_ui_events) {
             if let Some(vid) = play_script_ui_event(
                 audio,
@@ -2623,7 +2644,9 @@ impl<'tc, C> Session<'tc, C> {
             } else if let Some(id) = self.script.as_ref().and_then(|rt| rt.popup()) {
                 script_popups(id).draw(canvas, tr, sys)?;
             } else if let Some(popup) = self.dialog_popups.front() {
-                let boxes = tr.draw_popups_reserving(canvas, sys, &popup_to_popups(popup), dialogue_menu::BUTTON_ROW_RESERVE)?;
+                let mut shown = popup_to_popups(popup);
+                shown.set_portrait_frame(self.dialog_mouth.0.frame);
+                let boxes = tr.draw_popups_reserving(canvas, sys, &shown, dialogue_menu::BUTTON_ROW_RESERVE)?;
                 self.dialog_box = boxes.first().map(|&(x, y, w, h)| rhviewer::ui::assets::RectI::new(x, y, w as i32, h as i32));
                 if let Some(b) = self.dialog_box {
                     let (mx, my) = self.dialog_mouse;
@@ -4504,6 +4527,7 @@ mod tests {
                 text_override: Some("test".into()),
                 speaker: None,
                 portrait_id: None,
+                portrait_frame: 0,
                 remaining_ticks: u64::MAX,
             });
             s.handle_event(&motion(640.0, 360.0), &sys, &mut dbg, Mod::empty(), 0, (1280, 720), &bindings);
@@ -4685,6 +4709,15 @@ mod tests {
         // The spoken line ending advances the menu by itself (`FUN_0052b530`).
         s.flush_audio(&mut audio, &sys);
         let vid = s.dialog_menu_voice.expect("line voice started");
+        // Meanwhile the speaker's mouth moves.
+        let mut mouths = std::collections::BTreeSet::new();
+        for _ in 0..20 {
+            let _ = audio.render_frames(1764);
+            s.dialog_mouth.1 -= std::time::Duration::from_millis(40);
+            s.flush_audio(&mut audio, &sys);
+            mouths.insert(s.dialog_mouth.0.frame);
+        }
+        assert!(mouths.len() > 2, "{mouths:?}");
         let mut secs = 0;
         while audio.is_voice_playing(vid) && secs < 60 {
             let _ = audio.render_frames(44_100);

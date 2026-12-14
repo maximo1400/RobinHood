@@ -15,7 +15,7 @@ pub struct TextRenderer<'tc, C> {
     creator: &'tc TextureCreator<C>,
     font_tex: HashMap<String, Texture<'tc>>,
     font_shadow_tex: HashMap<String, Texture<'tc>>,
-    pic_tex: HashMap<u32, (u16, u16, Texture<'tc>)>,
+    pic_tex: HashMap<(u32, usize), (u16, u16, Texture<'tc>)>,
 }
 
 impl<'tc, C> TextRenderer<'tc, C> {
@@ -54,7 +54,7 @@ impl<'tc, C> TextRenderer<'tc, C> {
         Ok(&self.font_tex[&key])
     }
 
-    fn pic_texture(&mut self, id: u32, img: &ResImage) -> Result<&(u16, u16, Texture<'tc>)> {
+    fn pic_texture(&mut self, id: (u32, usize), img: &ResImage) -> Result<&(u16, u16, Texture<'tc>)> {
         if !self.pic_tex.contains_key(&id) {
             let rgba = img.decode_rgba()?;
             let tex = self.upload_rgba(img.width as u32, img.height as u32, &rgba)?;
@@ -180,8 +180,8 @@ impl<'tc, C> TextRenderer<'tc, C> {
         x: i32,
         y: i32,
     ) -> Result<()> {
-        let _ = self.pic_texture(id, img)?;
-        let (w, h, tex) = &self.pic_tex[&id];
+        let _ = self.pic_texture((id, 0), img)?;
+        let (w, h, tex) = &self.pic_tex[&(id, 0)];
         let dst = FRect::new(x as f32, y as f32, *w as f32, *h as f32);
         canvas.copy(tex, None, dst).map_err(|e| anyhow!("{e}"))?;
         Ok(())
@@ -199,8 +199,8 @@ impl<'tc, C> TextRenderer<'tc, C> {
         let Some(scroll) = sys.pic(WIDE_SCROLL_PARCHMENT_ID) else {
             return Ok(0);
         };
-        let _ = self.pic_texture(WIDE_SCROLL_PARCHMENT_ID, scroll)?;
-        let (sw, sh, tex) = &self.pic_tex[&WIDE_SCROLL_PARCHMENT_ID];
+        let _ = self.pic_texture((WIDE_SCROLL_PARCHMENT_ID, 0), scroll)?;
+        let (sw, sh, tex) = &self.pic_tex[&(WIDE_SCROLL_PARCHMENT_ID, 0)];
         let top_h = 40u32.min(*sh as u32 / 2);
         let bot_h = 40u32.min(*sh as u32 / 2);
         let src_mid_h = (*sh as u32).saturating_sub(top_h + bot_h).max(1);
@@ -278,7 +278,7 @@ impl<'tc, C> TextRenderer<'tc, C> {
         for p in popups.active() {
             let resolved = sys.resolve_popup_entry(p);
             let Some(text) = resolved.text else { continue };
-            let portrait = resolved.portrait_id.and_then(|pid| sys.portrait(pid).map(|im| (pid, im)));
+            let portrait = resolved.portrait_id.and_then(|pid| sys.portrait_frame(pid, p.portrait_frame).map(|im| ((pid, p.portrait_frame), im)));
 
             let (pw, ph) = portrait
                 .map(|(_, im)| (im.width as i32, im.height as i32))

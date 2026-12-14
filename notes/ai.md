@@ -953,8 +953,14 @@ Substate handlers are in `FUN_00424d50`, whose case label is the substate − 4;
 - **Errand**: search of radius 0 at the noise with flags 0x12; the duty function `0x435530` sends a man with
   flag 0x10 back to his officer (`0x5e`), report `0x5f` (bark 0x13, 100 ticks), officer `0x59`, both → duty. An
   officer who has not seen his man for 100 ticks calls the group (0x43), or searches himself.
-- **[eng]**: fixed bark times; sight of a man tested each tick without the "new in view" edge. Not modelled: a
-  man sent to a body (`0x443af0(2)`, case 0x69), group members returning to the officer after a group search.
+- **[eng]**: fixed bark times; sight of a man tested each tick without the "new in view" edge. Not modelled:
+  group members returning to the officer after a group search.
+- **Bodies** (case 0x69, `0x4272e3`, timer of `(3, 0x6d)`): a rank-0 soldier who sees an unlocked officer of his side
+  that has noticed the same body (`0x443c40`: no longer in his list 1) leaves it to him, `(1, 0x12)`, 100 ticks. An
+  officer more than 150 px off (`0x677430`) who has men or initiative < 50 (`FUN_00438cb0(0xc)`) looks for a man
+  (`0x443af0(2)`), else goes himself; rank 2 always goes himself. The errand is the one above, at the body; it is
+  put back on the man's list 1 (`0x42881b`), so he notices and examines it himself. One who has examined it before
+  (`+0x230`) reports at once (`0x428799`); in the engine he looks again **[eng]**.
 - ~~Noises carry no height~~: fixed — every noise (`actions::Noise::z`, `Heard::z`, script `MakeNoise`
   via `Scene::height_at`, save v30) now carries its source height `z` and `perception::hear` compares
   against `perception::noise_point3(pos, z) = [pos.0, pos.1 + z, z]`, matching `FUN_0048cca0` /
@@ -1303,11 +1309,10 @@ have the animations **[data]**.
 ### "Has melee opponents" (`+0x264`, count `+0x268`) **[bin]**
 
 - `FUN_0047c600` puts both fighters on each other's list once one has come up to the other sword in hand; `FUN_0047cb00` ends it
-  beyond twice the reach (sword record `+0x06`), `0x47ca50` at death or knock-out. Fists never make an opponent.
-- Engine: `Ai::has_opponents` = somebody is in `0xa0` against him, or he strikes at somebody in front of him
-  (`Scene::hero_sword_opponent`) **[eng]**. Used for the noise type of his steps, for civilians, and for the sword stance factor
-  x 1.5 of his visibility, which asked the melee lock before and so also counted fists. Still different: a guard who has to run
-  after him (`0x9f`) does not count, although the list would last to twice the reach.
+  once they are further apart than the reach (sword record `+0x06`) of both, `0x47ca50` at death or knock-out. Fists never make an opponent.
+- Engine: `Ai::fights` keeps the pairs (saved since v38, `Ai::update_fights`). One begins when somebody is in `0xa0`
+  against him, or he strikes at somebody in front of him (`Scene::hero_sword_opponent`) **[eng]**. Used for the noise type of his steps, for civilians, and for the sword stance factor
+  x 1.5 of his visibility. A guard who has to run after him (`0x9f`) still counts while within reach.
 
 ### EVENT-STOP and scripts (`FUN_00410620`) **[bin]**
 

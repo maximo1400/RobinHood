@@ -1162,11 +1162,13 @@ fn save_load_round51_and_53_behaviours_and_v35_compat() {
         music_pos_secs: 0.0,
         quick_actions: qa.clone(),
     };
+    scene_a.ai.fights.insert((robin, bent_sprite));
     let bytes_v36 = encode_mission_save(&hdr, &st, &scene_a, None).unwrap();
     let dec = decode_mission_save(&bytes_v36).unwrap();
     let mut scene_b = Scene::load(&gd, mission).unwrap();
     let st_b = dec.restore(&mut scene_b, None).unwrap();
     assert_eq!(st_b.quick_actions, qa, "V-queue playback must round-trip exactly");
+    assert_eq!(scene_b.ai.fights, scene_a.ai.fights, "sword opponents must survive save/load");
     assert!(scene_b.npc_bent(bent_sprite), "parapet bent flag must survive save/load");
     assert_eq!(scene_b.ai.npcs[stop_guard].sub, sub::SEEKING_GOT_STOP_EVENT);
     assert_eq!(scene_b.ai.npcs[lost_archer].lost, scene_a.ai.npcs[lost_archer].lost);
@@ -1178,6 +1180,7 @@ fn save_load_round51_and_53_behaviours_and_v35_compat() {
     let mut scene_v35 = Scene::load(&gd, mission).unwrap();
     dec_v35.restore(&mut scene_v35, None).unwrap();
     assert!(!scene_v35.npc_bent(bent_sprite), "v35 save defaults bent to false");
+    assert!(scene_v35.ai.fights.is_empty());
     for t in 31..=50 {
         scene_v35.step(t);
     }

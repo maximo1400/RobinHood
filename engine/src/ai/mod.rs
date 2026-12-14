@@ -33,7 +33,7 @@ use crate::orders::Mover;
 use crate::scene::{Scene, SpriteKind};
 use perception::{EYE_RIDER, EYE_STANDING, HALF_ANGLE, Materials, Prism, TARGET_CROUCHED, TARGET_HEIGHT, View, Y_STRETCH};
 use rail::{Cmd, Cursor, Program, RailPoint};
-use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 
 /// Substate codes (names from the state-name table, `FUN_0041c130`).
 pub mod sub {
@@ -586,6 +586,8 @@ pub struct Ai {
     pub phalanx: phalanx::Phalanx,
     /// Patrol groups and their chiefs' last events (`ai::patrol`).
     pub patrols: patrol::Patrols,
+    /// Sword opponents `(hero, NPC)`, sprite indices: the lists `+0x264` of Game.exe ([`Ai::has_opponents`]).
+    pub fights: BTreeSet<(usize, usize)>,
     /// Chief currently relaying an event (`ai::patrol::relay`, transient).
     active_relay: Option<usize>,
     /// Places of archers on the `NLIP` shooting paths (`ai::archery`).
@@ -790,6 +792,7 @@ impl Default for Ai {
             stupid_melee: false,
             phalanx: phalanx::Phalanx::default(),
             patrols: patrol::Patrols::default(),
+            fights: BTreeSet::new(),
             active_relay: None,
             archery: archery::Archery::default(),
             reserves: Vec::new(),
@@ -1367,6 +1370,7 @@ impl Ai {
             .filter(|&i| scene.sprites[i].kind == SpriteKind::Hero && !scene.sprites[i].hidden && !scene.hero_down(i))
             .collect();
         self.form_patrols(scene, tick);
+        self.update_fights(scene);
         self.stimuli(scene, tick);
         self.prune_phalanx(scene);
         self.prune_archery(scene);
@@ -1833,8 +1837,8 @@ impl Ai {
                 let curiosity = scene.soldier_curiosity(si);
                 if curiosity < 2 {
                     self.resume(scene, i);
-                } else if officer && (scene.soldier_quick_skill(si) < 50 || !self.patrol_men(i).is_empty()) {
-                    // `FUN_00438cb0(0xc)`; an enterprising officer without men goes himself.
+                } else if officer && self.sends_men(scene, i) {
+                    // An enterprising officer without men goes himself.
                     self.look_for_man(scene, i, tick);
                 } else if officer || !self.ask_officer(scene, i, tick) {
                     let radius = u32::from(curiosity - 2) * 400 / 98;
@@ -3039,7 +3043,9 @@ impl Ai {
                 }
             }
             sub::BODY_REACTIONTIME => {
-                if timed_out && let Some(b) = self.npcs[i].body.filter(|&b| scene.net_of(b).is_some()) {
+                if timed_out && self.delegate_body(scene, i, tick) {
+                    // An officer deals with it.
+                } else if timed_out && let Some(b) = self.npcs[i].body.filter(|&b| scene.net_of(b).is_some()) {
                     // `FUN_0044a750`: a netted "body" (net counter `+0x23c != 0`) → `FUN_0044a830`
                     // (3, 0x6f SEEKING-NET) toward it [bin].
                     let bp = scene.feet_of(b);

@@ -17,9 +17,14 @@
 //!   100 ticks); officer `0x59` 100 ticks → duty. An officer who has not seen his man for 100 ticks calls
 //!   the group to his place, else looks around himself.
 //!
+//! - **Bodies** (case 0x69, [`Ai::delegate_body`]): a soldier who sees an officer that knows of the body too
+//!   leaves it to him (`0x443c40`, again `(1, 0x12)`). The officer looks for a man (`0x443af0(2)`) when the
+//!   body is more than 150 px off and he has men or little initiative (`FUN_00438cb0(0xc)`). The man walks
+//!   there with the body put back on his list of unseen ones (`0x42881b`): he notices and examines it himself.
+//!
 //! The barks run on fixed times instead of their end events, and the sight of a man is tested each tick
-//! without the "new in view" edge **[eng]**. The officer also sends a man after finding a body
-//! (`0x443af0(2)`, case 0x69): not modelled, he inspects bodies through `Ai::perceive_bodies` **[eng]**.
+//! without the "new in view" edge **[eng]**. A man who already examined the body (list `+0x230`) reports at
+//! once in Game.exe (`0x428799`); here he looks again **[eng]**.
 
 use super::radio::{BARK_FLAGS_PLAIN, GROUP_SEARCH_RADIUS, GROUP_WAIT_TICKS, POINT_TICKS, REPORT_DIST, Radio};
 use super::*;
@@ -43,6 +48,8 @@ pub const LOOK_FOR_MAN_6: u8 = 0x78;
 const ASK_TICKS: u64 = 100;
 const REPORT_TICKS: u64 = 100;
 const MAN_RADIUS: f32 = 200.0;
+/// An officer goes to a body no further off than this himself (`0x677430`).
+const BODY_NEAR: f32 = 150.0;
 /// How close a called man walks (`0x28`).
 const TALK_DIST: f32 = 40.0;
 /// Unseen ticks (`+0x18e` ≥ 0x65) before the officer acts himself.
@@ -89,11 +96,49 @@ impl Ai {
         true
     }
 
+    /// Case 0x69: NPC `i`, startled by the body at his `last_seen`, leaves it to somebody else. False when he
+    /// goes himself.
+    pub(super) fn delegate_body(&mut self, scene: &mut Scene, i: usize, tick: u64) -> bool {
+        let Some(b) = self.npcs[i].body else { return false };
+        let at = self.npcs[i].last_seen;
+        match self.rank(scene, i) {
+            0 => {
+                let Some(o) = (0..self.npcs.len()).find(|&o| {
+                    o != i
+                        && self.able(scene, o)
+                        && self.rank(scene, o) == 1
+                        && !self.npcs[o].locked
+                        && self.npcs[o].known.contains(&b)
+                        && self.same_side(scene, i, o)
+                        && self.sees_comrade(scene, i, o)
+                }) else {
+                    return false;
+                };
+                self.halt(scene, i);
+                let op = self.pos(scene, o);
+                self.face_point(scene, i, op);
+                self.npcs[i].body = None;
+                self.set(i, DEFAULT, ASKING_OFFICER, tick + ASK_TICKS);
+                true
+            }
+            1 if dist(self.pos(scene, i), at) > BODY_NEAR && self.sends_men(scene, i) => {
+                self.look_for_man(scene, i, tick);
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// `FUN_00438cb0(0xc)`: officer `i` has men, or too little initiative (`+0x36` < 50) to go himself.
+    pub(super) fn sends_men(&self, scene: &Scene, i: usize) -> bool {
+        scene.soldier_quick_skill(self.npcs[i].sprite) < 50 || !self.patrol_men(i).is_empty()
+    }
+
     fn same_side(&self, scene: &Scene, a: usize, b: usize) -> bool {
         scene.is_enemy_soldier(self.npcs[a].sprite) == scene.is_enemy_soldier(self.npcs[b].sprite)
     }
 
-    /// `0x443af0(1)`: officer `i` looks round for a man to send to the noise at his `last_seen`.
+    /// `0x443af0`: officer `i` looks round for a man to send to the noise, or to his `body`, at his `last_seen`.
     pub(super) fn look_for_man(&mut self, scene: &mut Scene, i: usize, tick: u64) {
         let me = self.pos(scene, i);
         let rank0 = |ai: &Self, j: usize| ai.able(scene, j) && ai.rank(scene, j) == 0;
@@ -211,7 +256,7 @@ impl Ai {
                 self.release_seek_sprite(sj);
                 self.halt(scene, j);
                 self.face_point(scene, j, me);
-                self.npcs[j].head = 0.0;
+                (self.npcs[j].head, self.npcs[j].body) = (0.0, None);
                 self.radio.insert(j, Radio { link: Some(i), ..Default::default() });
                 self.attention.insert(j, attention::ORDERS);
                 self.set(j, SEEKING, CALLED_BY_OFFICER, tick + GROUP_WAIT_TICKS);
@@ -232,6 +277,9 @@ impl Ai {
                     self.radio.insert(i, Radio { since: tick, ..r.clone() });
                     self.set(i, SEEKING, WAIT_FOR_INSTRUCTED_SOLDIER, tick + 30);
                     self.radio.remove(&j);
+                    if let Some(b) = self.npcs[i].body.take() {
+                        self.npcs[j].known.retain(|&k| k != b);
+                    }
                     self.start_seek_search_with_flags(scene, j, r.pos, 0.0, SEEK_FLAG_LOOK_DIRECTED | SEEK_FLAG_QUIET, tick);
                 }
                 None => self.drop_radio(scene, i),

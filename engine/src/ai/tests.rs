@@ -4451,6 +4451,95 @@ fn with_ai<R>(s: &mut Scene, f: impl FnOnce(&mut Ai, &mut Scene) -> R) -> R {
     r
 }
 
+/// Case 0x69 (`0x4272e3`): an officer without initiative sends a man to a body more than 150 px off, who finds
+/// it himself; he goes himself to a nearer one, and so does one with initiative and no men.
+#[test]
+fn officer_sends_a_man_to_a_far_body() {
+    for (d, initiative, sends) in [(220.0, 0, true), (100.0, 0, false), (220.0, 60, false)] {
+        let Some((mut s, o, os)) = lone_guard() else { return };
+        let mut others = (0..s.ai.npcs.len()).filter(|&j| j != o && s.ai.npcs[j].role == Role::Guard && !s.sprites[s.ai.npcs[j].sprite].hidden);
+        let (m, v) = (others.next().unwrap(), others.next().unwrap());
+        let (ms, vs) = (s.ai.npcs[m].sprite, s.ai.npcs[v].sprite);
+        (s.ai.npcs[m].locked, s.ai.npcs[m].locks) = (false, 0);
+        s.set_soldier_profile_for_test(os, Some(1), None);
+        s.set_soldier_profile_for_test(ms, Some(0), None);
+        s.actions.set_soldier_quick_skill(os, initiative);
+        let f = s.ai.view(&s, o).forward();
+        place_rel(&mut s, ms, os, 60.0, (-f.0, -f.1));
+        post_guard_here(&mut s, m);
+        place_rel(&mut s, vs, os, d, f);
+        s.on_npc_hit(vs, None, crate::actions::Hit { health: 500, ko: 0 });
+        with_ai(&mut s, |ai, s| {
+            ai.npcs[m].known.push(vs);
+            ai.on_body_seen(s, o, vs, 0);
+        });
+        let (mut officer, mut man, mut found) = (Vec::new(), Vec::new(), false);
+        for t in 1..=900 {
+            s.step(t);
+            for (k, subs) in [(o, &mut officer), (m, &mut man)] {
+                if subs.last() != Some(&s.ai.npcs[k].sub) {
+                    subs.push(s.ai.npcs[k].sub);
+                }
+            }
+            found |= s.ai.npcs[m].body == Some(vs);
+        }
+        let case = format!("{d} px, initiative {initiative}: officer {officer:x?}, man {man:x?}");
+        assert_eq!(officer.contains(&dispatch::WAIT_FOR_INSTRUCTED_SOLDIER), sends, "{case}");
+        assert_eq!(officer.contains(&sub::SEEKING_BODY), !sends, "{case}");
+        assert_eq!(found, sends, "{case}");
+    }
+}
+
+/// A soldier leaves a body to an officer he sees who knows of it too (`0x443c40`).
+#[test]
+fn soldier_leaves_a_body_to_the_officer_who_saw_it() {
+    for knows in [true, false] {
+        let Some((mut s, g, gs)) = lone_guard() else { return };
+        let mut others = (0..s.ai.npcs.len()).filter(|&j| j != g && s.ai.npcs[j].role == Role::Guard && !s.sprites[s.ai.npcs[j].sprite].hidden);
+        let (o, v) = (others.next().unwrap(), others.next().unwrap());
+        let (os, vs) = (s.ai.npcs[o].sprite, s.ai.npcs[v].sprite);
+        (s.ai.npcs[o].locked, s.ai.npcs[o].locks) = (false, 0);
+        s.set_soldier_profile_for_test(os, Some(1), None);
+        let f = s.ai.view(&s, g).forward();
+        place_rel(&mut s, os, gs, 80.0, f);
+        place_rel(&mut s, vs, gs, 160.0, f);
+        s.on_npc_hit(vs, None, crate::actions::Hit { health: 500, ko: 0 });
+        let left = with_ai(&mut s, |ai, s| {
+            if knows {
+                ai.npcs[o].known.push(vs);
+            }
+            ai.on_body_seen(s, g, vs, 0);
+            ai.delegate_body(s, g, 20)
+        });
+        assert_eq!(left, knows);
+        assert_eq!(s.ai.npcs[g].sub == dispatch::ASKING_OFFICER, knows);
+    }
+}
+
+/// `FUN_0047cb00`: two who crossed swords stay opponents up to the longer reach of the two, whatever the
+/// guard does; not beyond, and not when one is down.
+#[test]
+fn sword_opponents_last_up_to_the_reach() {
+    let Some((mut s, g, gs)) = lone_guard() else { return };
+    let h = (0..s.sprites.len()).find(|&i| s.sprites[i].kind == SpriteKind::Hero).unwrap();
+    s.sprites[h].hidden = false;
+    let reach = [h, gs].into_iter().filter_map(|i| s.sword_of(i)).map(|p| p.dist[3]).max().unwrap();
+    let at = |s: &mut Scene, d: f32, state: u8| {
+        place_rel(s, h, gs, d, (1.0, 0.0));
+        (s.ai.npcs[g].sub, s.ai.npcs[g].target) = (state, Some(h));
+        with_ai(s, |ai, s| {
+            ai.update_fights(s);
+            ai.has_opponents(s, h)
+        })
+    };
+    let run = sub::RUNNING_TO_ENEMY;
+    assert!(!at(&mut s, 60.0, run));
+    assert!(at(&mut s, 60.0, sub::SWORDFIGHT));
+    assert!(at(&mut s, f32::from(reach) - 5.0, run));
+    assert!(!at(&mut s, f32::from(reach) + 5.0, run));
+    assert!(!at(&mut s, 60.0, run), "only a new exchange begins it again");
+}
+
 /// `FUN_0043d530` → `FUN_00412240(pos, !flags >> 2 & 1)`: a searcher runs from stop to stop, with flag
 /// 4 he walks.
 #[test]

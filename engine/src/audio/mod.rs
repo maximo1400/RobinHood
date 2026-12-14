@@ -1070,6 +1070,11 @@ impl Audio {
         self.mixer.lock().ok().and_then(|m| m.voice_duration_secs(id))
     }
 
+    /// Loudness `0..=1` of voice `id` right now ([`Mixer::voice_level`]).
+    pub fn voice_level(&self, id: VoiceId) -> Option<f32> {
+        self.mixer.lock().ok().and_then(|m| m.voice_level(id))
+    }
+
     /// Render `frames` stereo frames directly from the mixer (for headless rendering/testing).
     pub fn render_frames(&self, frames: usize) -> Vec<f32> {
         let mut out = vec![0.0f32; frames * OUTPUT_CHANNELS as usize];
