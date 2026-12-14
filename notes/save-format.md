@@ -1,10 +1,10 @@
 # Persistence & Save Format (`engine/src/save/`)
 
-This document specifies the clean-room persistence formats used by `rhviewer` (Workstream Y). The original 2002 retail `.sav` format is not reproduced; `robinhood-rs` uses its own versioned TOML and binary formats.
+The engine uses versioned TOML and binary saves, incompatible with retail `.sav`.
 
 ## 1. File Locations
 
-Resolved via XDG Base Directory variables on Linux/Unix (and platform equivalents on macOS/Windows):
+The active profile stores settings.toml, campaign.toml and saves/ under `$XDG_DATA_HOME/robinhood-rs/profiles/Profile_%03i/`. The index is profiles.toml. Without an active profile use these legacy paths (platform equivalents on macOS/Windows).
 
 | Artifact | Path | Override env var |
 | --- | --- | --- |
@@ -17,26 +17,15 @@ All writes go through `write_atomic` (sibling `.tmp` file + atomic `rename`).
 
 ---
 
-## 2. Settings (`settings.toml`, version `1`)
+## 2. Settings (`settings.toml`, v7)
 
 Written whenever Options are changed/confirmed (`Command::ApplySettings`) and loaded at startup before `Menu` and `Audio` are initialized.
 
-```toml
-# robinhood-rs settings
-version = 1
-fx_volume = 0.8500
-music_volume = 0.7000
-dialogue_volume = 0.9000
-transparent_shadows = true
-alpha_fov = true
-display_outlines = true
-difficulty = "medium"   # "easy" | "medium" | "hard"
-key_set = "default1"    # "default1" | "default2"
-```
+Legacy v1 keys include `fx_volume`, `music_volume`, `dialogue_volume`, `transparent_shadows`, `alpha_fov`, `display_outlines`, `difficulty` (easy/medium/hard) and `key_set` (default1/default2).
 
 - Missing file or omitted keys fall back to `MenuSettings::default()`.
 - Volumes are clamped to `[0.0, 1.0]`.
-- `version > 1` is rejected with an error (falling back to defaults with a warning on startup).
+- Reject versions above 7 (warn and use defaults). Before v2, default1 migrates to WASD. Before v5, enable both animation toggles. Before v7, use wide zoom and Auto UI scale.
 
 ---
 
@@ -92,7 +81,7 @@ Versions 33–36 read a sibling `<slot>.campaign.toml` (`MissionCampaign` in `en
 
 Version 37 embeds the same text before the team in the compressed payload. A synced temporary file replaces the entire slot in one rename, followed on Unix by a directory sync. Any leftover sidecar is ignored until slot deletion.
 
-## 4. Mission Savegames (`.rhsav`, versions `33`–`38`)
+## 4. Mission saves (`.rhsav`, versions 33–39)
 
 Binary little-endian stream (`engine/src/save/codec.rs`). Floating-point values (`f32`/`f64`) are encoded via `.to_bits()` / `f*::from_bits()` for bit-exact deterministic restoration.
 
@@ -103,7 +92,7 @@ Uncompressed header prefix (allows `list_slots()` to scan all slots without deco
 | Offset / Field | Type | Description |
 | --- | --- | --- |
 | `magic` | `[u8; 6]` | `"RHSAV\0"` |
-| `version` | `u16` | `38`, see `save/mission.rs` for changes since v19. Earlier history (v5: purse/apple/catapult/whistle/meat; v6: net/wasps/ale/strangle/items/missiles; v7: deployed `team` `.rhs` stem list in payload; v11: beggars; v12: `minimap_reveal` queue, `AiEvent::SearchNothingFound`, `seek_flags`, `seek_beggars`; v13: QuickAction slots in `SessionState`, patch `opening`; v15/16: cheat state, `Ai::stupid_melee` after the radio state and `Actions::invulnerable` after the disguises; v16 also: `Actions::experience` (per-sprite `[combat, archery]` level `i32` + progress `u32`) and `Actions::level_ups` `u32` after `invulnerable`; v17: shield `cover` flag; v18: phalanx state; v19: each wasp's heading `vel` (3 × `f32`) after its `pos`) |
+| `version` | `u16` | 39. Readers accept 33–39. |
 | `mission_name` | `str` | `.rhm` stem (e.g. `"H01_Lin_VL"`), encoded as `u32 len + UTF-8` |
 | `mission_title` | `str` | Localized title from `.red` for UI display |
 | `timestamp_secs` | `u64` | Save wall-clock timestamp (Unix UTC seconds) |
@@ -118,12 +107,11 @@ Uncompressed header prefix (allows `list_slots()` to scan all slots without deco
 
 ### 4.2 Compressed Payload Sections
 
-On load, `decode_mission_save` verifies the CRC32 and reads the deployed `team` list (`Vec<String>`, empty when loaded with default SCOT heroes) from the start of the payload so the file is self-contained even without a `<slot>.campaign.toml` sidecar. `Scene::load_with_team` (passing `decoded.team_for_load()`) and `ScriptRuntime::load` (without `ScriptRuntime::start`) reconstruct all immutable level/mission/profile/script assets and per-hero item prop pools in deterministic order; the payload then restores every mutable runtime field in order:
+Check CRC32, read the optional campaign snapshot and deployed team, then reconstruct immutable assets and item pools in deterministic order. Load scripts without starting them. Restore mutable state in stream order.
 
 1. **Campaign and deployed team**:
    - (v37) `Option<String>` with the mission campaign snapshot (§3.1).
-   - (v38, in the AI part after the patrol groups) sword opponents, list of `(hero, NPC)` sprite index pairs.
-   - (v39, next) dead or tied bodies a man has looked at, list of `(NPC index, body sprite index)`.
+
    - `team: Vec<String>` — `.rhs` hero stems passed to `Scene::load_with_team` (empty = default SCOT heroes).
 2. **`SessionState`**:
    - `time_bits: u64`, `sim_tick: u64`
@@ -135,7 +123,7 @@ On load, `decode_mission_save` verifies the CRC32 and reads the deployed `team` 
 3. **`Scene` runtime state**:
    - `sprites`: count-verified against `Scene::sprites.len()`; per sprite: `group`, `pos`, `origin`, `sort_y`, `anim`, `has_walk` (clears `walk` if false), `hidden`, `anim_start`, `anim_hold`, `motion: Option<Mover>` (`pos`, `area`, `layer`, `dir`, `path`, `next`, `running`, `anim`, `group`, `frame`, `frame_tick`, `anim_start`, `ticks`, `crouched`).
    - `nav`: `links[i].enabled` flags (`NavMesh`).
-   - `ai` (`crate::ai::Ai`): `enabled`, `perception`, `range`, `forest`, `rng`, pending `events` (`AiEvent`, v12 adds tag 5 `SearchNothingFound`), all `npcs` (role, squad, patrol `path`/`path2`/`cursor`, `main`/`sub` state, `until` timer, `prog` `VecDeque<Cmd>`, `home`, `head`, `tracking`, `meter`, `body_meter`, `target`, `last_seen`, `lost`, `heard`, `goal`, `next_repath`, `locks`/`locked`, `fails`, `contact`, `ranged`, `body`, `known`, `next_act`, `noise`), `strike_fatigue`, `invisible`, `turn_wait`, `seek_queue`, `seek_points`, and (v12) `seek_flags` and `seek_beggars`, rebuilding `sprite_npc`.
+   - `ai` (`crate::ai::Ai`): `enabled`, `perception`, `range`, `forest`, `rng`, pending `events` (`AiEvent`, v12 adds tag 5 `SearchNothingFound`), all `npcs` (role, squad, patrol `path`/`path2`/`cursor`, `main`/`sub` state, `until` timer, `prog` `VecDeque<Cmd>`, `home`, `head`, `tracking`, `meter`, `body_meter`, `target`, `last_seen`, `lost`, `heard`, `goal`, `next_repath`, `locks`/`locked`, `fails`, `contact`, `ranged`, `body`, `known`, `next_act`, `noise`), `strike_fatigue`, `invisible`, `turn_wait`, `seek_queue`, `seek_points`, and (v12) `seek_flags` and `seek_beggars`, rebuilding `sprite_npc`. After patrol groups: v38 sword opponents as (hero, NPC) sprite indices, then v39 examined bodies as (NPC index, body sprite index).
    - `actions` (`crate::actions::Actions`): `now`, `rng`, `arrow_sprites`, `purse`, `stolen`, `items` (`pool`, `nets`, `wasps`, `nests`, `ales`, `coins`), sorted `heroes` (`ammo`, `carrying`, `health`, `max_health`, `ko`, `state`, `sword`, `recover_at`, `next_strike`, `steps`, `running`, `approaching`), sorted `npcs` (`health`, `max_health`, `ko`, `state`, `tied`, `carried_by`, `dir`, `last`, `vel`, `recover_at`, `sword`, `acts`, `running`, `netted`, `apple_until`, `drunk`), `projectiles`, `stimuli` (`noises`, `hits`), and queued `events` (`ActionEvent`, including armed `Order` tags `0..=17` and `Missile`/`Effect`/`NpcEffect` variants).
    - `world` (`crate::world::WorldObjects`): v11 appends `beggars` after `targets`: `paid_counts` (one `usize` per beggar, count checked on load), `holding`, `carried_scrolls`, `held` `(npc, scroll)`, `take_pending` `(hero, npc)`, `detached`, `script_sync` `(scroll, status)`; `events` are not saved (UI). `scrolls` (`status`, `collected`, `sprite`, `pending`, `events`), `carts` (`pos`, `facing`, `next_wp`, `speed`, `active`, `moving`, `anim_start`, `riders`), `patches` (`active`, `anim_active`, `flag_c`, `activated_at`, v13 `opening` = `patch+0xb`, then `mask_enabled`, `obstacle_enabled`, `door_enabled`, `door_flags`, alternate door flags).
 4. **`Option<ScriptRuntime>`**:
@@ -151,4 +139,4 @@ On load, `decode_mission_save` verifies the CRC32 and reads the deployed `team` 
 
 - `F5`: Quicksave (`quicksave.rhsav`) during mission gameplay.
 - `F9`: Quickload (`quicksave.rhsav`) from gameplay, Pause menu, or Main menu.
-- Debug victory/defeat keys (behind `F12` debug toggle) were moved from `F5`/`F6` to `F7`/`F8` to avoid conflicting with `F5` quicksave.
+- F12 enables debug victory/defeat (F7/F8).
