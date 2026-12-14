@@ -1,8 +1,5 @@
-# World objects: scrolls, carts, bushes/archery, gates & patches (workstream W)
+# World objects
 
-Implementation: `engine/src/world/` (`scrolls.rs`, `bonuses.rs`, `carts.rs`, `bushes.rs`, `patches.rs`, `targets.rs`, `mod.rs`),
-with hooks in `engine/src/scene.rs`, `engine/src/render.rs`, `engine/src/nav.rs`, and parsers in
-`engine/src/formats/{level,mission,actors}.rs`.
 Tags: **[obs]** observed in Game.exe or game files, **[inf]** inferred, **[unk]** unknown.
 
 ---
@@ -71,7 +68,7 @@ Tags: **[obs]** observed in Game.exe or game files, **[inf]** inferred, **[unk]*
 - **Counts**: 80 `TUPO` patches across 9 `.rhp` levels + 349 `POUF` patches across 39 `.rhm` missions = 429 total **[obs]**.
 - **Index mapping (verified across all 9 levels and 39 missions)**:
   - `cells_on` / `cells_off`: `(layer, mask_index_within_layer)` pairs into `Level::masks` (`FACE` occlusion masks). Verified `< layer_face_count` for 100% of entries **[obs]**.
-  - **Semantics [bin, round 25]**: despite the names, the *first* lists (`cells_on`, `obs_on`) are enabled while the patch is **inactive** and the second (`cells_off`, `obs_off`) while it is **active** (`FUN_0054fe50(on)`: first = `!on`, second = `on`; loader `FUN_0054eea0`: first 1, second 0). See notes/rendering.md *Cutaway patches*.
+  - **Semantics [bin]**: despite the names, the *first* lists (`cells_on`, `obs_on`) are enabled while the patch is **inactive** and the second (`cells_off`, `obs_off`) while it is **active** (`FUN_0054fe50(on)`: first = `!on`, second = `on`; loader `FUN_0054eea0`: first 1, second 0). See notes/rendering.md *Cutaway patches*.
   - `obs_on` / `obs_off`: indices into `Level::obstacles` (`WOAW` sight obstacles). Verified `< obstacles.len()` for 100% of entries **[obs]**.
   - `doors`: flat indices into `Level::buildings` `FARM` doors (`GetGate(i)`), matching `NavMesh::door_links` **[obs]**.
 - **Visual & initial state**:
@@ -170,14 +167,14 @@ Tags: **[obs]** observed in Game.exe or game files, **[inf]** inferred, **[unk]*
 - **Mission failure when no PC is free [bin]**: the level tick `FUN_004c6ef0` (skipped while `+0x4790`/`+0x4791`/`+0xd0` are set or with cheat `DAT_006c0695`) scans the PC list `+0x493c` and fails the mission (`FUN_0054b150(0,1)` + `FUN_004e3260`) unless some PC has `+0x4e8 != 0` (alive) and `+0x5e8 == 0` (not held). It is the general "party down" check, so it also covers every PC dead. Two further defeat branches follow (camera on `+0x4a40`, or on a kind-4 element of list `+0x495c` whose vfunc `+0x48` is true and `+0x490 == 0`) **[unk: meaning]**. Engine: `game::party_down` now also counts a downed hero held by a standing guard in `MENACING_PC_IN_COMA` (`game::hero_held`, any downed hero, not only a lucky one, as the soldier AI sets `+0x5e8` on any PC in a coma) as out; tied heroes stay "out" **[inf]**. main.rs turns it into `Outcome::Defeat`. Test: `game::tests::mission_fails_when_every_living_hero_is_held`.
 - **[inf]**: a teammate reviving a lucky hero is allowed (the flag drops when he is up).
 
-## 7. Doors, mechanisms, info scrolls, beggars (playtest round, 2026-12)
+## 7. Doors, mechanisms, information and beggars
 
 - **`SetDoorActivation` #191** (`FUN_005787f0`) **[obs]**: writes `*(door+0xac)+0x34`, the activation flag of the door's
   0x5c-byte trigger sector (built by the FARM loader `FUN_0051b2a0` via `FUN_0057ed80`, back-pointer `+0x58`,
   registered by `FUN_004e8bd0`; only when the door poly has points, `FUN_00610f30`). Door traversal `0x51abe0`
   never reads it, so it is not a route-planning switch. *Round 20 concluded "only record it"; that was wrong,
   because it switches the door's pick (see below).*
-- **What #191 does (round 25)** **[obs]**:
+- **What #191 does** **[obs]**:
   - The sector base class (`FUN_0057ca80`, vtable `0x679bf4`) has `+0x30` flags, `+0x34` active (default 1),
     `+0x36` layer and `+0x38` id. Door sectors (`FUN_0057ed80`, vtable `0x679c6c`) start with flags `0x1040`.
   - `FUN_004e8bd0` registers each sector in its grid cells (`level+0x3f80`, 0xa0 per cell, list at `+0x40`).
@@ -202,20 +199,19 @@ Tags: **[obs]** observed in Game.exe or game files, **[inf]** inferred, **[unk]*
     restored from `door_enabled` by `sync_all` and the mission-save reader. `Scene::door_at` skips inactive
     doors, so no Door / Locked cursor shows. `Scene::order_through_door` refuses them. `find_path_caps` ignores
     the flag.
-  - Tests: `h02_prison_tower_interior_reachable` (gate 83 is off at start and on after prison02),
-    `h01_gate_start_state`.
+
 - **Padlock on single-door houses** **[obs pick; inf padlock]**: since round 41 every building door leads into its
   building's interior node (`notes/movement.md` §Inter-Area Links), so single-door houses (H01 gates 20–50) have a
   nav link and go through `Scene::door_at` like any door: Door cursor when open, padlock when PC-locked (`+0x8c`,
   H01 #186 on gates 20 and 28). `Scene::locked_door_frame_at` only covers a door whose side A lies off every walk
   area.
-- **Which door flag set applies when (round 26) [bin]**: the FARM loader `FUN_0051b2a0` reads the file bytes into `+0x8c, +0x8f, +0x8d, +0x8e` then `+0x90, +0x93, +0x91, +0x92` (the engine's `Door::flags` / `Door::unknown`, normalised to `8c..8f` / `90..93`). `FUN_0054fe10` (swap every owned door) is called only from `FUN_00550070` (go active, and the repeatable toggle-off) and `FUN_00550220` (`DeactivatePatch`, when active and not mid-animation); the patch loader `FUN_0054eea0` never calls it and every patch starts inactive. So the file's first set (`+0x8c..`) always applies while the patch is inactive and the second while it is active; no pre-swap at load. The engine's `PatchSystem` already did this (unchanged since round 20).
+- **Which door flag set applies when [bin]**: the FARM loader `FUN_0051b2a0` reads the file bytes into `+0x8c, +0x8f, +0x8d, +0x8e` then `+0x90, +0x93, +0x91, +0x92` (the engine's `Door::flags` / `Door::unknown`, normalised to `8c..8f` / `90..93`). `FUN_0054fe10` (swap every owned door) is called only from `FUN_00550070` (go active, and the repeatable toggle-off) and `FUN_00550220` (`DeactivatePatch`, when active and not mid-animation); the patch loader `FUN_0054eea0` never calls it and every patch starts inactive. So the file's first set (`+0x8c..`) always applies while the patch is inactive and the second while it is active; no pre-swap at load. The engine's `PatchSystem` already did this (unchanged since round 20).
   - Door traversal `0x51abe0` (kinds 0/1/3/7/8): soldiers (type `0x14`) need `+0x8d == 0`, civilians (`4`) `+0x8e == 0`; a PC (`0xc`) passes unless `+0x8c` is set and he lacks skill `0x1c` or `+0x8f` is clear.
   - H01 patch-owned doors: 4 and 5 (Patch06), 6 (Patch04), 22 (Patch07) are kind 3/0 with `+0x8c..` = `[0, 1, 1, 0]` and an all-clear second set: heroes pass from the start, soldiers and civilians only once the cutaway is open. Doors 11–16 (drawbridge, patch 4 `mecanisme`) are `[1, 1, 1, 0]` → all-clear: shut until the bridge comes down.
-  - **The playtest "balcony door that used to be locked" is gate 22** (frame centre (1739, 1009), the small round turret by the ivy east of the keep; balcony area 75 ↔ room area 69). It is PC-passable at mission start in Game.exe as well. Its lock flags never changed in the engine; round 25 only flipped the single-group `Patch07` overlay (now the closed roof/wall drawn while inactive, the cutaway once a PC enters `ZP07Bas` / `ZP07Haut`, which sends msg 7: `ActivatePatch(7)`, gate 23 hot, gate 22 off). Test: `script::tests::h01_balcony_door_22_start_state`.
+  - H01 gate 22 (1739, 1009) links balcony 75 to room 69. PCs can pass at start. Entering ZP07Bas / ZP07Haut sends msg 7: ActivatePatch(7) cuts away the roof, activates gate 23 and disables 22.
 - **Patch toggle** `FUN_0054fe10` (call `0x54fe3d`) **[obs]**: per owned door only `FUN_0051b660` = swap lock
-  flags `+0x8c..8f` ↔ `+0x90..93`; never enables/disables a door. Fixes H02's prison tower (gates 81/83, test
-  `h02_prison_tower_interior_reachable`).
+  flags `+0x8c..8f` ↔ `+0x90..93`; never enables/disables a door.
+
 - **Door / padlock cursor** **[inf; pick obs since round 25]**: only doors with a drawn frame poly and an active
   trigger sector are hot,
   hit-tested point-in-poly (`Scene::door_at`). The 120 poly-less kind-0 connectors (open doorways, bridges) show no
@@ -238,7 +234,7 @@ Tags: **[obs]** observed in Game.exe or game files, **[inf]** inferred, **[unk]*
     (`+0x24`), area (`+0xe0`) and layer (`+0xde`); reach 6 standing, 16 crouched (posture 10), 10 with flag 8.
     The rope's area (flat 51) is nav area 19, layer 2, so the hero walks into the room to the nearest free point
     (1241, 1756). Engine: `TargetSystem::approach`, `TARGET_REACH` / `TARGET_REACH_CROUCHED`.
-  - Test: `h01_drawbridge_mechanism_after_tower_zone`.
+
 - **BOOM map-file targets** **[obs]**: anchored at `pos − anchor` like characters (Emb `chariot05` wreck lands on
   the road at origin (0,378); drawbridge rope/mechanism targets hang from their frames).
 - **Mechanism / rope (`0x0002`, `ActivatedBySword`)** **[inf]**: hero order switch `FUN_00464b20` plays each order id
@@ -272,8 +268,8 @@ Tags: **[obs]** observed in Game.exe or game files, **[inf]** inferred, **[unk]*
     purple (`7..9`, boss/armoured), green (`10..12`, ally), or blue (`13..15`, civilian).
   - **Engine**: `Scene::{blip_rhs, is_blipped, set_blipped, sprite_placement_at}` (`scene.rs`), grey occluded outline
     `OUTLINE_BLIP` **[inf]** (`render.rs`), city-only initial `blipped` + `UnBlip` return + 16-tick hero LOS reveal +
-    `apply` sync (`script/{world,host,runtime}.rs`), and `MinimapDotKind::Blipped` (`ui/hud.rs`). Test:
-    `render::tests::blip_silhouette_swaps_to_real_sprite_on_red_scroll_unblip`.
+    `apply` sync (`script/{world,host,runtime}.rs`), and `MinimapDotKind::Blipped` (`ui/hud.rs`).
+
   - `RecordSpeak` (`FUN_00572ef0`) **[obs]**: element 0x92, param 0xf = NPC bark id (< 0x78), 0x10 = 0xc — a voiced bark, no text.
 - **Beggars** **[partial]**: beggars (civilian `kind == 4`, `FUN_00470ca0`) carry their info scroll via
   `AttachScrollToNPC` #233 (H01: actor 53 ← scroll 113, only in the script's stage `P0 == 5`, quad 1331;
@@ -298,10 +294,8 @@ Tags: **[obs]** observed in Game.exe or game files, **[inf]** inferred, **[unk]*
     QuickActions included): held scroll → take it; beggar cursor → `order_give_money`, `Err("not enough
     money")` when short (main.rs plays the hero's "impossible" bark, `pc_sit::IMPOSSIBLE` **[eng]**). Before
     2026-12 a short purse fell through to the generic pickpocket / punch choice ("not hostile").
-    Playtest "paying the beggar does nothing" (H01): a campaign starts at £0 and H01's script gives no
-    money, so the beggar refuses until Robin steals ≥ 50 — faithful. Test
-    `world::beggars::tests::h01_player_pays_beggar` (cursor, click, walk-up, anim 125 / 265, reveal of
-    scroll 12, bark 99, purse − 50; standalone, campaign and stolen money; held-scroll hand-over at £0).
+    H01 starts at £0. Steal ≥50 for scroll 12 (anim 125 / 265, bark 99). A held scroll costs nothing.
+
   - **Taking a scroll from an NPC** **[obs]** (`FUN_0048be40`, branch `+0x500 != 0`, checked before anything
     else, no hero test): a talk sequence — element `0x7f` (`FUN_00584d60(1, 0x7f, npc)`, skipped when a
     per-hero flag `npc+0x660+idx` is set), `0x1b` hero→NPC, `0x1b` NPC→hero, `0x80`, then level element `0xaf`
@@ -326,8 +320,7 @@ Tags: **[obs]** observed in Game.exe or game files, **[inf]** inferred, **[unk]*
     - Cursor `+0x1c` (`0x4a5190`): falls back to `0x48c380` only when dead/KO; live soldiers return `0x23`
       (refused armoured boss) or `0x40` (sword) even with `+0x500 != 0`; the engine shows `CursorKind::Talk`
       via `npc_scroll_for` **[eng]**.
-    - Tests: `world::beggars::tests::hero_takes_scroll_held_by_npc`,
-      `ai::tests::scroll_handover_stops_and_faces_npc_and_allows_soldiers`.
+
   - PC accept `FUN_00494920`: element `0x71` → order `0x7d` = 125. Dispatcher `FUN_00496510` case `0x11`
     (`0x49a49a`): hero turns to the beggar and plays anim 125; at its end a civilian target gets element `0x76`
     (type-9 target: `0x9b`), then `FUN_0049b520(1, -50)` + `FUN_00450b60(1, -50)`: purse − 50.
@@ -358,13 +351,8 @@ Tags: **[obs]** observed in Game.exe or game files, **[inf]** inferred, **[unk]*
     out → low, dialogue bus) and the revealed scrolls to `Hud::reveal_scrolls` (`MinimapReveal`). Saves
     (v11+) keep `paid_counts`, the held-scroll lists and the take-scroll order; scroll statuses were
     already saved (`world.scrolls` + script `scroll_status`); v12 also saves `Hud::reveal` (`MinimapReveal`)
-    in `SessionState::minimap_reveal` (`save::tests::minimap_reveal_queue_round_trip`).
-    Tests: `script::tests::h12_beggar_sells_scroll_locations`,
-    `script::tests::beggar_uses_campaign_money_and_deducts_back_to_campaign`,
-    `world::beggars::tests::sell_info_barks_and_statuses`,
-    `save::tests::beggar_payment_round_trip`, `ui::hud::tests::minimap_reveal_queue_timing`.
-    **Not done** **[unk/impl]**: the minimap reveal queue is UI state and is not saved (the original
-    serializes it, `FUN_00549650`).
+    in `SessionState::minimap_reveal`. Game.exe serializes it in `FUN_00549650`.
+
 - **Scroll visibility & pickup (playtest round 39)** **[bin]**:
   - `FUN_004ba7e0` sets the scroll's drawn flag `+0x8c` only for status `+0x164` 1 (revealed) or 3 (taken, left on the
     map); 0 (unrevealed) and 2 (carried by an NPC / taken off the map) are not drawn. The filter `0x4ba470` (vtable
@@ -390,9 +378,7 @@ Tags: **[obs]** observed in Game.exe or game files, **[inf]** inferred, **[unk]*
     (Sherwood huts between the treehouses and the ground). Only a hidden hero who has stopped cancels it **[eng]**.
   - The Sherwood production report (`Production_Rapport`, area 27, layer 1) is reachable only by PPPP jump link 12
     (a hop), so only jump-skilled heroes (Robin, Will) can take it [data].
-  - Tests: `world::tests::{scrolls_start_hidden_unless_flagged, platform_scroll_needs_the_platform,
-    sherwood_heroes_reach_scrolls_through_huts}`; `world::beggars::tests::h01_player_pays_beggar` checks that scroll
-    12 appears only once paid.
+
 - **Silver Arrow (H07_Not_MK) start** **[obs]**: `InitializePCs` does `SetInvisible(Robin 282, 1)` (#180,
   `FUN_00579760` "HollowMan": human `+0x23e`) and `SetPosture(Robin, 100)` (`FUN_005763e0` case 100:
   `FUN_0046bcf0(0x17, 0)` + element 0xf). The engine stores `Entity::invisible`/`posture` but AI perception reads
@@ -406,34 +392,15 @@ Tags: **[obs]** observed in Game.exe or game files, **[inf]** inferred, **[unk]*
   `ActionChange` sends msg 6 once his life is <= 150 (and sets it to 200): phase 5, `RecordPlayDialog(2)`, the Sheriff
   runs off (msg 7 removes him and locks gates 87–89), soldiers unlocked. The `Arena` sector's `ExitZone` sends msg 16,
   which walks Robin back to location 0 while phase <= 3.
-  **Playtest "no dialog, trapped, Sheriff killable, still invisible to guards" [eng, fixed]**: the engine never ran
-  `ActionChange` and kept property 2 script-only, so the Sheriff died instead of fleeing; phase stayed 3 (arena push-back)
-  and the soldiers stayed AI-locked from msg 4 (they ignore Robin). `RecordPlayDialog` showed hint popups instead of the
-  `.red` dialogues. Test: `script::tests::h07_silver_arrow_contest_dialogue_and_sheriff_duel` (real bow shot, sword
-  duel, Sheriff alive, phase 5, dialogues 0 and 2, soldier 146 unlocked).
-  **Playtest "I shoot, the soldiers start looking for Robin, the objective doesn't advance, shield soldiers kill me"
-  (round 39)**:
-  - [eng, fixed] `launch_arrow` emitted an engine-only `Bowstring` noise (radius 60). Game.exe has no bow-release
-    noise (none of the `0x48cca0` / `0x48ce80` call sites is in `FUN_0047bb60`) **[bin]**. It made the contest
-    guard 143 (`SDLN Guard B02`) by the butts walk a seek point onto Robin after the shot.
+  - [bin] No bow-release noise (`FUN_0047bb60` calls neither `0x48cca0` nor `0x48ce80`).
+
   - [obs] The contest itself works through the session loop. A shot from the start spot hits `Target_concours_01`
     (Robin's archery 100 → no scatter) → phase 2 → phase 3 about 460 ticks later.
   - [obs] Shield guard 161 (`SDHL Guard A02`, battlement path 44) is not in `LockAllSoldierAI`. When the disguise
     drops at msg 5, he joins the Sheriff against Robin. Robin dies in about 140 ticks unless the player fights.
     Answered with sword orders, the duel is won (phase 5). This is script data, unchanged.
-  - **[eng, fixed] Marian's balcony was unreachable.** `DIalogMarianne` (msg 22) lies on area 53 (layer 6, north-west
-    tower). Its only way in is building 56 (door 93 from the battlement area 46, door 94 onto the balcony). Both
-    doors' inner sides (flat 0, layer 0) lie off the walk mesh, so the nav dropped them. The house areas 53–59 were
-    an island, and after the duel the unlocked guards (147, 153, 161) killed a Robin who could not reach Marian. See
-    `notes/movement.md` (building interiors).
-  - [eng, superseded in round 41] Building door 68 (building 41) was linked from the battlement down to the
-    courtyard, and round 39 showed the hero again on landing. In Game.exe doors 68–73 (buildings 41 / 42) join
-    battlement areas 104 / 105 / 109 and 105 / 103 / 110 among themselves and never reach the courtyard; the
-    engine now links them to the buildings' interior nodes **[bin]**.
-  - Test: `script::tests::h07_silver_arrow_won_with_player_orders`. Player orders only, through `step_scene` +
-    `tick`. One shot, then sword orders in the duel, then a run to Marian through building 56, then Robin and
-    Marian run to `Zone_de_sortie_sud`, giving a victory. It also checks that the shot makes no noise. Running
-    instead to the far `Zone_sortie_nord` through the alerted town (about 30 soldiers converge) loses both heroes.
+  - `DIalogMarianne` (msg 22) requires area 53, layer 6. From battlement 46 take building 56 doors 93 → 94. Both inner sides are off mesh (flat 0, layer 0). Leave with Marian via `Zone_de_sortie_sud`.
+  - [bin] Doors 68–73 (buildings 41 / 42) join battlements 104 / 105 / 109 and 105 / 103 / 110 via interior nodes. None reaches the courtyard.
 
 ---
 
