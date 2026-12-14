@@ -81,10 +81,12 @@ pub(super) struct HouseDoor {
 }
 
 impl Ai {
-    /// Opponent list `+0x264` / `+0x268` of hero `h` not empty: somebody crosses swords with him [bin];
-    /// the engine asks who is in the sword fight state against him **[eng]**.
-    pub(super) fn has_opponents(&self, h: usize) -> bool {
-        self.npcs.iter().any(|n| n.sub == sub::SWORDFIGHT && n.target == Some(h))
+    /// Opponent list `+0x264` / `+0x268` of hero `h` not empty. `FUN_0047c600` puts both men on each other's
+    /// list when one has come up to the other sword in hand, whoever began; fists and the way there do not
+    /// count [bin]. The engine keeps no list: somebody is in the sword fight state against him, or he
+    /// strikes at somebody in front of him **[eng]**.
+    pub(super) fn has_opponents(&self, scene: &Scene, h: usize) -> bool {
+        scene.hero_sword_opponent(h).is_some() || self.npcs.iter().any(|n| n.sub == sub::SWORDFIGHT && n.target == Some(h))
     }
 
     /// `FUN_00417ed0`: nearest house door open to NPC `i` that does not lead to the building he is in;

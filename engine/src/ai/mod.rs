@@ -1398,7 +1398,7 @@ impl Ai {
                     continue;
                 }
                 perception::note_disguise_change(scene, observer, h);
-                if fighter.is_none() && self.has_opponents(h) {
+                if fighter.is_none() && self.has_opponents(scene, h) {
                     fighter = Some(h);
                 }
                 let hs = &scene.sprites[h];
@@ -1409,7 +1409,7 @@ impl Ai {
                 // `FUN_00489680`: posture 10 (crouched) returns score × 0.5 before the movement
                 // switch; otherwise movement/sub-posture `+0x144`: {2,8,0xe} ×3, {3,9} ×20,
                 // {4,5,6} (bow stance) ×2, {7,10,11} (sword stance) ×1.5, else ×1 [C].
-                let in_melee = scene.hero_melee_target(h).is_some();
+                let in_melee = self.has_opponents(scene, h);
                 let mult = perception::movement_vis_mult(crouched, moving, running, hs.anim, in_melee);
                 let hp_map = mv.map_or((hs.pos.0 as f32, hs.pos.1 as f32), |m| m.pos);
                 let h_layer = mv.map(|m| m.layer);
@@ -1553,7 +1553,7 @@ impl Ai {
             {
                 // `FUN_00488a40` posts the event when the hero starts to be heard (`0x488aba`), type
                 // 3, or 0xd while he has melee opponents (`0x488ad9`) [bin].
-                let ty = if self.has_opponents(h) { crate::actions::noise_type::FIGHT_STEPS } else { crate::actions::noise_type::FOOTSTEPS };
+                let ty = if self.has_opponents(scene, h) { crate::actions::noise_type::FIGHT_STEPS } else { crate::actions::noise_type::FOOTSTEPS };
                 let ev = QueuedEvent::Noise { pos: at, ty, radius: 0.0 };
                 if self.npcs[i].locked {
                     self.queue_script_event(self.npcs[i].sprite, ev);

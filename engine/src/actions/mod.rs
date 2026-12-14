@@ -3772,6 +3772,18 @@ impl Scene {
     }
 
     /// Hero or NPC sprite `i` lies on the ground (knocked out, dead or tied).
+    /// The NPC hero `h` fights sword in hand: he was told to strike him and has come up to him.
+    pub(crate) fn hero_sword_opponent(&self, h: usize) -> Option<usize> {
+        let x = self.actions.heroes.get(&h)?;
+        let (t, order, _) = x.melee_lock?;
+        let there = order == Order::Sword
+            && !x.steps.iter().any(|s| matches!(s, Step::Approach { .. }))
+            && !self.hero_moving(h)
+            && !self.is_down(t)
+            && ground_dist(self.feet_of(h), self.feet_of(t)) <= AUTO_MELEE_MAX_RANGE;
+        there.then_some(t)
+    }
+
     /// The NPC a hero is locked onto in melee (explicit attack order or auto-continue), if any: the AI's
     /// sword-stance turn taking (`FUN_0047dc00`) treats that NPC's opponent as "fighting back".
     pub fn hero_melee_target(&self, h: usize) -> Option<usize> {
@@ -5468,7 +5480,7 @@ impl Scene {
                 // (`0x5fc6d0(1.0f)`, no isometric Y stretch) [bin].
                 let (hp, tp) = (self.feet_of(h), self.feet_of(t));
                 let distance = (hp.0 - tp.0).hypot(hp.1 - tp.1);
-                if distance > PUNCH_EXEC_REACH && self.npc_state(t) == Some(NpcState::Active) {
+                if self.actions.auto_continue_melee && distance > PUNCH_EXEC_REACH && self.npc_state(t) == Some(NpcState::Active) {
                     self.retry_attack(h, t, PUNCH_REACH, ids::PUNCH, Effect::Punch(t));
                     return;
                 }
@@ -5491,7 +5503,8 @@ impl Scene {
             Effect::Shoot(t) => self.shoot(h, t),
             Effect::Sword(t, slot) => {
                 let reach = self.sword_of(h).map_or(PUNCH_REACH, |p| p.reach(slot).1);
-                if ground_dist(self.feet_of(h), self.feet_of(t)) > reach + STRIKE_SLACK
+                if self.actions.auto_continue_melee
+                    && ground_dist(self.feet_of(h), self.feet_of(t)) > reach + STRIKE_SLACK
                     && self.npc_state(t) == Some(NpcState::Active)
                     && let Some(anim) = sword::anim_of_strike(slot)
                 {
@@ -5860,6 +5873,8 @@ impl Scene {
         true
     }
 
+    /// A blow found nobody in reach. That ends the order in the game (`FUN_0047ac90`); with "Auto-continue
+    /// melee" the hero goes after him at once, without a new start [eng].
     fn retry_attack(&mut self, h: usize, target: usize, reach: f32, anim: u16, effect: Effect) {
         let Some(hero) = self.actions.heroes.get_mut(&h) else {
             return;
@@ -5872,7 +5887,6 @@ impl Scene {
             effect,
         });
         hero.steps.push_front(Step::Approach { target, reach });
-        // A miss ends the order in the game; the engine goes after him at once, without a new start [eng].
         self.approach_in_stride(h);
         self.hero_idle(h);
     }

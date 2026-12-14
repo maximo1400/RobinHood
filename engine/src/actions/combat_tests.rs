@@ -2113,3 +2113,63 @@ fn shoot_walk_finds_spot_on_sloped_ramp() {
     let stop = s.shoot_walk_stop(h, gs).expect("spot on or near sloped ramp");
     assert!(bow_dist(stop, s.feet_of(gs)) > 200.0, "stop {stop:?} should not collapse close to target");
 }
+
+/// Round 55 (`FUN_0047ac90`): a punch that finds nobody in reach does nothing and ends the order. Only
+/// "Auto-continue melee" makes the hero try again.
+#[test]
+fn missed_punch_ends_the_order() {
+    for auto in [false, true] {
+        let Some((mut s, h, g)) = h01_guard_a00() else { return };
+        s.actions.auto_continue_melee = auto;
+        s.actions.npcs.get_mut(&g).unwrap().health = 2000;
+        place_near(&mut s, h, g, 20.0);
+        s.drain_action_events();
+        s.order_action(h, Order::Punch, g).unwrap();
+        let (mut t, mut seen) = (1u64, vec![vec![]]);
+        while s.sprites[h].anim != ids::PUNCH {
+            run(&mut s, &mut t, 1, &[h], &mut seen);
+            assert!(t < 60, "never punched");
+        }
+        assert!(s.hero_sword_opponent(h).is_none(), "fists are no sword fight");
+        place_near(&mut s, h, g, 60.0); // out of reach, inside the range of another try
+        seen[0].clear();
+        let mut punches = 0;
+        let mut hits = 0;
+        let mut last = ids::PUNCH;
+        for _ in 0..120 {
+            run(&mut s, &mut t, 1, &[h], &mut seen);
+            let a = s.sprites[h].anim;
+            punches += u32::from(a == ids::PUNCH && last != ids::PUNCH);
+            last = a;
+            hits += s.drain_action_events().iter().filter(|e| matches!(e, ActionEvent::Hit { target, .. } if *target == g)).count();
+            if !auto {
+                assert!(s.actions.heroes[&h].melee_lock.is_none() && !s.hero_moving(h));
+            }
+        }
+        assert_eq!((punches > 0, hits > 0), (auto, auto), "auto-continue {auto}: {:?}", seen[0]);
+    }
+}
+
+/// Round 55 (`FUN_0047c600`): a hero has a melee opponent once he strikes at him sword in hand, not on the
+/// way there.
+#[test]
+fn sword_opponent_counts_from_arrival() {
+    let Some((mut s, h, g)) = h01_guard_a00() else { return };
+    s.actions.npcs.get_mut(&g).unwrap().health = 2000;
+    place_near(&mut s, h, g, 110.0);
+    assert_eq!(s.hero_sword_opponent(h), None);
+    s.order_action(h, Order::Sword, g).unwrap();
+    let (mut t, mut seen) = (1u64, vec![vec![]]);
+    let mut walked = false;
+    for _ in 0..80 {
+        run(&mut s, &mut t, 1, &[h], &mut seen);
+        if s.hero_moving(h) {
+            walked = true;
+            assert_eq!(s.hero_sword_opponent(h), None);
+        } else if s.hero_sword_opponent(h) == Some(g) {
+            assert!(walked);
+            return;
+        }
+    }
+    panic!("he never got there");
+}
