@@ -3245,8 +3245,8 @@ impl Scene {
             }
             // The plain click ties when there is nothing to loot, ahead of the revive / take-body
             // branch (`FUN_0048be40`: `0x48c177`, `0x48c225`, then `FUN_00483500`) [bin].
-            // The finishing blow (`0x48c177..0x48c1cd`) stands between the two; no hero has both skills.
-            (true, false) if self.can_order(h, Order::Finish, target).is_ok() => Order::Finish,
+            // In Game.exe the finishing blow (`0x48c177..0x48c1cd`) stands between the two; here it
+            // needs Ctrl (`game::finish_target`) [eng, user choice].
             (true, false) if self.can_order(h, Order::Tie, target).is_ok() => Order::Tie,
             (true, false) if self.can_order(h, Order::Carry, target).is_ok() => Order::Carry,
             (true, false) if self.hero_has_skill(h, SKILL_TIE) => Order::Tie,
@@ -3280,7 +3280,7 @@ impl Scene {
         Ok(order)
     }
 
-    /// Right-click context action on `target`: search/finish off/tie/carry a body, pickpocket an unaware
+    /// Right-click context action on `target`: search/tie/carry a body, pickpocket an unaware
     /// rich civilian (or Shift+right-click an unaware rich NPC), fight an alerted soldier, else punch
     /// (or sword for heroes without a punch animation).
     pub fn order_context(

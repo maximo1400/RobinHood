@@ -1,5 +1,6 @@
 //! Shared UI resource IDs, widget slot helpers, and SDL3 texture cache.
 
+use super::dagger;
 use crate::formats::backdrop::Image565;
 use crate::formats::bfn::BitmapFont;
 use crate::formats::sres::{ResBody, ResEntry, ResImage};
@@ -116,6 +117,8 @@ pub const CUR_HAND: u32 = 0x5b;
 pub const CUR_HAND_DISABLED: u32 = 0x5c;
 pub const CUR_HOVER_UI: u32 = 0x5d;
 pub const CUR_KO: u32 = 0x5e;
+/// Two hands with a rope: tie up a knocked-out man (`FUN_0048c380`, `0x48c496`) [bin].
+pub const CUR_TIE: u32 = 0x66;
 /// Hand holding out a coin purse (`24x22`): pay a beggar 50 gold for information (`FUN_00470f70`).
 pub const CUR_GIVE_MONEY: u32 = 0x67;
 /// Same purse, refused (`24x22`): the purse holds less than 50 (`FUN_00470f70`).
@@ -665,6 +668,10 @@ impl<'tc, C> UiTextures<'tc, C> {
         my: i32,
         tick: u64,
     ) -> Result<bool> {
+        if matches!(cur_id, dagger::CUR_FINISH | dagger::CUR_FINISH_NO_KEY) {
+            self.draw_dagger(canvas, cur_id, mx, my)?;
+            return Ok(true);
+        }
         let Some(cur) = sys.cursor(cur_id).or_else(|| sys.cursor(CUR_DEFAULT)) else {
             return Ok(false);
         };
@@ -681,6 +688,19 @@ impl<'tc, C> UiTextures<'tc, C> {
         let y = my - cur.meta.hot_y as i32;
         self.draw_res_at(canvas, cur.id, step as u8, img, x, y)?;
         Ok(true)
+    }
+
+    fn draw_dagger<T: RenderTarget<Context = C>>(&mut self, canvas: &mut Canvas<T>, id: u32, mx: i32, my: i32) -> Result<()> {
+        let (w, h) = (dagger::WIDTH, dagger::HEIGHT);
+        if !self.res_tex.contains_key(&(id, 0)) {
+            let mut tex = self.creator.create_texture_streaming(PixelFormat::ABGR8888, w, h).map_err(|e| anyhow!("{e}"))?;
+            tex.set_blend_mode(BlendMode::Blend);
+            tex.set_scale_mode(ScaleMode::Nearest);
+            tex.update(None, &dagger::pixels(id == dagger::CUR_FINISH), w as usize * 4).map_err(|e| anyhow!("{e}"))?;
+            self.res_tex.insert((id, 0), (w as u16, h as u16, tex));
+        }
+        let dst = FRect::new((mx - dagger::HOT.0) as f32, (my - dagger::HOT.1) as f32, w as f32, h as f32);
+        canvas.copy(&self.res_tex[&(id, 0)].2, None, dst).map_err(|e| anyhow!("{e}"))
     }
 
     /// Draw frame 0 of `CUR ` `badge_id` scaled by `scale` in the lower-left corner of cursor

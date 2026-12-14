@@ -54,6 +54,11 @@ pub enum CursorKind {
     Knockout,
     Bow,
     Interact,
+    /// Tie up a knocked-out man (`CUR 0x66`) [bin].
+    Tie,
+    /// Finishing blow, a bloody dagger ([`super::dagger`]): true with Ctrl held, false (grey) as a hint
+    /// that the key is missing **[eng, user choice]**.
+    Finish(bool),
     /// Greyed-out hand with red arrow (`CUR 0x5c`): bonus the hero cannot take (`0x4b2a55`).
     InteractDisabled,
     Talk,
@@ -106,6 +111,9 @@ impl CursorKind {
             Self::Knockout => CUR_KO,
             Self::Bow => CUR_TARGET_GREEN,
             Self::Interact => CUR_HAND,
+            Self::Tie => super::assets::CUR_TIE,
+            Self::Finish(true) => super::dagger::CUR_FINISH,
+            Self::Finish(false) => super::dagger::CUR_FINISH_NO_KEY,
             Self::InteractDisabled => CUR_HAND_DISABLED,
             Self::Talk => CUR_TALK,
             Self::Door => CUR_DOOR,
@@ -870,6 +878,7 @@ impl Hud {
         selected: &[usize],
         armed: Option<crate::actions::Order>,
         modifier: bool,
+        finish_key: bool,
     ) {
         let (mx, my) = self.mouse_pos;
         // Slots come and go with the selection: keep their hover current under a still mouse.
@@ -892,6 +901,13 @@ impl Hud {
         self.cursor = crate::game::context_cursor_with_modifier(
             scene, self, selected, armed, p, tick, modifier,
         );
+        // The dagger, or its grey hint where the plain click has nothing to do.
+        if armed.is_none()
+            && (finish_key || self.cursor == CursorKind::Cancel)
+            && crate::game::finish_target(scene, selected, p, tick).is_some()
+        {
+            self.cursor = CursorKind::Finish(finish_key);
+        }
     }
 
     /// Follow the pointer of a mouse event (logical UI coordinates) without any other HUD effect:

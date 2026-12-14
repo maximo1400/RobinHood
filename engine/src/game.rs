@@ -1994,6 +1994,14 @@ pub fn pick_npc(scene: &Scene, p: (f32, f32), tick: u64) -> Option<usize> {
     pick_character(scene, p, tick).filter(|i| scene.actions.npcs.contains_key(i))
 }
 
+/// Ctrl + right click at `p`: the first of the selected heroes who can finish off the man there, and
+/// that man **[eng, user choice]**. Game.exe does it on the plain click (`0x48c177`).
+pub fn finish_target(scene: &Scene, selected: &[usize], p: (f32, f32), tick: u64) -> Option<(usize, usize)> {
+    let v = pick_npc(scene, p, tick)?;
+    let h = selected.iter().copied().find(|&h| scene.can_order(h, Order::Finish, v).is_ok())?;
+    Some((h, v))
+}
+
 /// Context cursor for the map point `p` (map pixels): what a click there would do for the selected
 /// heroes. `armed` = order armed by G/H/J. HUD hits are checked by the caller **[inf: the original
 /// cursor modes, `notes/hud-menus.md`]**.
@@ -2145,13 +2153,13 @@ pub fn context_cursor_with_modifier(
             }
         }
         return match scene.npc_context_order(h, v, modifier) {
-            Ok(order @ (Order::Tie | Order::Finish | Order::Search | Order::Carry)) => {
-                if scene.can_order(h, order, v).is_ok() {
-                    if order == Order::Finish { CursorKind::Attack } else { CursorKind::Interact }
-                } else {
-                    CursorKind::Cancel
-                }
-            }
+            // `FUN_0048c380`: coins with a question mark over loot (`0x48c404`), the rope (`0x48c496`) [bin].
+            Ok(order @ (Order::Tie | Order::Search | Order::Carry)) => match order {
+                _ if scene.can_order(h, order, v).is_err() => CursorKind::Cancel,
+                Order::Tie => CursorKind::Tie,
+                Order::Search => CursorKind::TargetSkill,
+                _ => CursorKind::Interact,
+            },
             Ok(Order::Pickpocket) => CursorKind::Interact,
             Ok(order @ (Order::Punch | Order::Sword)) => {
                 if scene.can_order(h, order, v).is_ok() {
@@ -4337,7 +4345,7 @@ mod tests {
         );
         assert_eq!(scene.npc_context_order(robin, friendly, true), Ok(Order::Pickpocket));
 
-        // P3-2 (Shift tie): KO'd guard -> Shift shows Interact while untied, Cancel once tied.
+        // P3-2 (Shift tie): KO'd guard -> Shift shows the rope while untied, Cancel once tied.
         let guard = scene
             .ai
             .npcs
@@ -4372,7 +4380,7 @@ mod tests {
         assert_eq!(scene.can_order(tier, Order::Tie, guard), Ok(()));
         assert_eq!(
             context_cursor_with_modifier(&scene, &hud, &[tier], None, gp, 0, true),
-            CursorKind::Interact
+            CursorKind::Tie
         );
         // `0x48af40` case 3 (`0x48b2e6`, `0x48b2f8`): a tier pointing at a knocked-out rider or
         // armoured boss does not get the tie cursor (neither plain nor with Shift) [bin].
@@ -4395,7 +4403,7 @@ mod tests {
         );
 
         // P3-2 (Search-only body): hero who can Search but cannot Carry (e.g. Lady Marian) or
-        // body with money when Carry fails shows Interact instead of Cancel.
+        // body with money when Carry fails shows the loot cursor instead of Cancel.
         let mut checked_search_only = false;
         let marian = scene
             .heroes()
@@ -4413,7 +4421,7 @@ mod tests {
             scene.actions.npcs.get_mut(&guard).unwrap().money = 50;
             assert!(scene.can_order(h, Order::Carry, guard).is_err());
             assert!(scene.can_order(h, Order::Search, guard).is_ok());
-            assert_eq!(context_cursor(&scene, &hud, &[h], None, gp, 0), CursorKind::Interact);
+            assert_eq!(context_cursor(&scene, &hud, &[h], None, gp, 0), CursorKind::TargetSkill);
             assert_eq!(scene.npc_context_order(h, guard, false), Ok(Order::Search));
             checked_search_only = true;
         } else {
@@ -4436,7 +4444,7 @@ mod tests {
                 assert_eq!(pick_npc(&scene, up, 0), Some(u));
                 assert!(scene.can_order(robin, Order::Carry, u).is_err());
                 assert!(scene.can_order(robin, Order::Search, u).is_ok());
-                assert_eq!(context_cursor(&scene, &hud, &[robin], None, up, 0), CursorKind::Interact);
+                assert_eq!(context_cursor(&scene, &hud, &[robin], None, up, 0), CursorKind::TargetSkill);
                 assert_eq!(scene.npc_context_order(robin, u, false), Ok(Order::Search));
                 checked_search_only = true;
             }

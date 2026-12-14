@@ -3121,7 +3121,7 @@ impl Menu {
             for (i, text) in [
                 "V + right click queues an order. Double left click empty ground to deselect.",
                 "Drag ground with a group for a line. Shift + drag selects a box.",
-                "Heal by clicking a portrait. Press Shield again to lower it.",
+                "Heal: click a portrait. Shield: press again to lower. Finish off: Ctrl + right click.",
             ].into_iter().enumerate() {
                 draw_centered_in_rect(canvas, tr, sf, text, RectI::new(px + 16, py + panel_h - 141 + 18*i as i32, panel_w - 32, 18))?;
             }

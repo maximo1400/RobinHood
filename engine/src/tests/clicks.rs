@@ -454,7 +454,12 @@ impl Mouse<'_> {
                     s,
                     p,
                     Right,
-                    if down && order != Ok(Order::Finish) { Cursor::Interact } else { Cursor::Attack },
+                    match order {
+                        Ok(Order::Tie) => Cursor::Tie,
+                        Ok(Order::Search) => Cursor::TargetSkill,
+                        _ if down => Cursor::Interact,
+                        _ => Cursor::Attack,
+                    },
                     QuickCommand::Context {
                         hero,
                         target,
@@ -1021,7 +1026,7 @@ fn paused_formation_ground_click_queue_and_shield() {
     m.click(&mut s, Right, a, Mod::empty());
     assert!(!s.quick_actions.is_playing());
 
-    // The same exposed body shows the sword for Will and the hand for a rope user.
+    // The same exposed body: the dagger for Will, grey until Ctrl is held, and the rope for a rope user.
     let mut guards: Vec<_> = s
         .scene
         .actions
@@ -1038,19 +1043,31 @@ fn paused_formation_ground_click_queue_and_shield() {
             let n = s.scene.actions.npcs.get_mut(&v)?;
             n.money = 0;
             n.state = NpcState::KnockedOut { until: 500 };
-            if s.scene.npc_context_order(h, v, false) != Ok(Order::Finish) {
+            if s.scene.can_order(h, Order::Finish, v).is_err() {
                 return None;
             }
             Some((v, m.body(&mut s, v, true)?))
         })
         .unwrap();
-    assert_eq!(m.hover(&mut s, p), Cursor::Attack);
+    assert_eq!(m.hover(&mut s, p), Cursor::Finish(false));
+    s.quick_actions.plan_slot(0);
+    m.click(&mut s, Right, p, Mod::LCTRLMOD);
+    s.ctrl_held = true;
+    s.sync_hud(m.sys);
+    assert_eq!(s.hud.cursor, Cursor::Finish(true));
+    let finish = QuickCommand::Action { hero: h, order: Order::Finish, target };
+    assert!(s.quick_actions.launch(h, 0, |c| *c == finish));
+    s.quick_actions = Default::default();
+    // Without the key he leaves the man alone.
+    assert_eq!(m.hover(&mut s, p), Cursor::Finish(false));
+    m.click(&mut s, Right, p, Mod::empty());
+    assert!(s.scene.order_context(h, target, false).is_err());
     let roper = heroes
         .into_iter()
         .find(|&id| s.scene.can_order(id, Order::Tie, target).is_ok())
         .unwrap();
     s.sel.heroes = vec![roper];
-    assert_eq!(m.hover(&mut s, p), Cursor::Interact);
+    assert_eq!(m.hover(&mut s, p), Cursor::Tie);
     s.quick_actions.plan_slot(0);
     m.click(&mut s, Right, p, Mod::LSHIFTMOD);
     assert!(s.quick_actions.launch(roper, 0, |c| *c

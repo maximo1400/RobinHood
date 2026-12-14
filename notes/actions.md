@@ -1467,6 +1467,10 @@ tested (`healed_or_woken_hero_only_gets_up`).
 
 ### Round 48: finishing blow, taking nets, bending down
 
+Cursors over a body, `FUN_0048c380` [bin]: scroll held → `0xf8`; money and skill 23 → `0x70`; skill 29, posture 3 → `0x41`;
+skill 27 → `0x66`; else `0x4837f0`. Engine since round 60: the finishing blow asks for Ctrl and shows `ui/dagger.rs`
+[eng, user choice].
+
 **Finishing blow [bin]**
 - Trigger: the plain context click, no modifier, with one character selected. The cursor test `0x48af40` case 3 and the click
   `0x48be40` share the order loot (skill 23) → finishing blow (skill 29) → tie-up (skill 27) → revive / take body. Nobody has both

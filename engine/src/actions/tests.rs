@@ -670,7 +670,8 @@ fn finishing_blow_kills_a_knocked_out_soldier() {
         n.money = 0;
     }
     assert_eq!(s.can_order(robin, Order::Finish, v), Err("cannot finish off"));
-    assert_eq!(s.npc_context_order(h, v, false), Ok(Order::Finish));
+    // The plain click never kills: Ctrl is needed (`game::finish_target`).
+    assert_ne!(s.npc_context_order(h, v, false), Ok(Order::Finish));
     let set = |s: &mut Scene, tied: bool, armoured: bool| {
         let n = s.actions.npcs.get_mut(&v).unwrap();
         (n.tied, n.armoured) = (tied, armoured);
@@ -687,7 +688,7 @@ fn finishing_blow_kills_a_knocked_out_soldier() {
     }
     s.actions.npcs.get_mut(&v).unwrap().money = 0;
     s.drain_action_events();
-    assert_eq!(s.order_context(h, v, false), Ok(Order::Finish));
+    s.order_action(h, Order::Finish, v).unwrap();
     let mut seen = vec![vec![], vec![]];
     let (mut started, mut noises) = (None, 0);
     while s.npc_state(v) != Some(NpcState::Dead) {

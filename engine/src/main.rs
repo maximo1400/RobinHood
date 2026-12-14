@@ -76,7 +76,7 @@ usage: rhviewer [MISSION] [options]
 
 Game keys (WASD): left click selects heroes (Shift adds), double left click empty ground deselects.
 Drag empty ground with a group to form a line, Shift+drag to box-select. V + right click appends an order.
-Heal: click a portrait. Shield: press the same action again to lower it. Esc / X deselects (Esc again pauses).
+Ctrl + right click a knocked-out soldier to finish him off (Will Scarlet). Heal: click a portrait. Shield: press the same action again to lower it. Esc / X deselects (Esc again pauses).
 Right click ground moves selected heroes (double right-click runs); right click a character/body,
 scroll, target or door for its context action; right-drag on a hostile enemy performs a directional sword gesture
 (thrust, slash, or circular sweep). G/H/J arm action 1..3, then left click a character or target. 1-5 select,
@@ -279,6 +279,10 @@ fn shift_held(m: Mod) -> bool {
     m.intersects(Mod::LSHIFTMOD | Mod::RSHIFTMOD)
 }
 
+fn ctrl_held(m: Mod) -> bool {
+    m.intersects(Mod::LCTRLMOD | Mod::RCTRLMOD)
+}
+
 fn door_target(scene: &Scene, heroes: &[usize], point: (f32, f32), radius: f32) -> Option<(f32, f32)> {
     let nav = scene.nav.as_ref()?;
     let area = heroes
@@ -358,6 +362,8 @@ struct Session<'tc, C> {
     fov_held: bool,
     /// Shift modifier held this frame (tie-up / forced pickpocket context cursor).
     shift_held: bool,
+    /// Ctrl held this frame (finishing blow).
+    ctrl_held: bool,
     /// `MenuSettings::alpha_fov`: alpha-blended vs wireframe enemy FOV cones.
     alpha_fov: bool,
     /// Gameplay paused via `Space` (camera scroll/zoom still works while simulation pauses).
@@ -511,6 +517,7 @@ impl<'tc, C> Session<'tc, C> {
             ui_press: false,
             fov_held: false,
             shift_held: false,
+            ctrl_held: false,
             alpha_fov: settings.alpha_fov,
             paused: false,
             music: MissionMusic::new(music_tracks),
@@ -633,6 +640,7 @@ impl<'tc, C> Session<'tc, C> {
             ui_press: false,
             fov_held: false,
             shift_held: false,
+            ctrl_held: false,
             alpha_fov: settings.alpha_fov,
             paused: false,
             music: MissionMusic::from_restored(music_tracks, st.music_track.as_deref(), st.sim_tick),
@@ -1173,6 +1181,7 @@ impl<'tc, C> Session<'tc, C> {
             &self.sel.heroes,
             self.armed,
             self.shift_held,
+            self.ctrl_held,
         );
     }
 
@@ -1629,6 +1638,7 @@ impl<'tc, C> Session<'tc, C> {
         }
         let add = shift_held(mods);
         self.shift_held = add;
+        self.ctrl_held = ctrl_held(mods);
         self.hud.ui_scale = self.ui_scale;
         // The wheel over a portrait carousel rotates it instead of zooming (`Hud::wheel_portraits`).
         if let Event::MouseWheel { y, mouse_x, mouse_y, .. } = *ev
@@ -2007,6 +2017,14 @@ impl<'tc, C> Session<'tc, C> {
                             && let Some(ti) = self.scene.aim_target_at(order, p, tick)
                         {
                             self.fire_armed_target(order, ti);
+                        } else if armed.is_none()
+                            && self.ctrl_held
+                            && let Some((h, v)) = game::finish_target(&self.scene, &who, p, tick)
+                        {
+                            if !self.plan_or_direct(QuickCommand::Action { hero: h, order: Order::Finish, target: v }) {
+                                let ok = self.scene.order_action(h, Order::Finish, v).is_ok();
+                                self.gameplay_audio.on_hero_order(&self.scene, h, Order::Finish, ok, tick);
+                            }
                         } else if armed.is_none()
                             && !add
                             && let Some((h, bonus)) =
@@ -3324,6 +3342,7 @@ fn run_game(args: &Args, gd: &Gd, bank: &SpriteBank) -> Result<()> {
             let ks = events.keyboard_state();
             s.fov_held = active_bindings.is_pressed(&ks, BindAction::DisplayFov);
             s.shift_held = ks.is_scancode_pressed(Scancode::LShift) || ks.is_scancode_pressed(Scancode::RShift);
+            s.ctrl_held = ks.is_scancode_pressed(Scancode::LCtrl) || ks.is_scancode_pressed(Scancode::RCtrl);
             s.step_zoom(view, dt as f32);
             if !s.popup_open() && !s.console.is_open() {
                 // Arrow-key / keyset scrolling (Shift = faster, keeps working while paused).
