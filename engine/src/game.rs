@@ -4374,6 +4374,16 @@ mod tests {
             context_cursor_with_modifier(&scene, &hud, &[tier], None, gp, 0, true),
             CursorKind::Interact
         );
+        // `0x48af40` case 3 (`0x48b2e6`, `0x48b2f8`): a tier pointing at a knocked-out rider or
+        // armoured boss does not get the tie cursor (neither plain nor with Shift) [bin].
+        scene.actions.npcs.get_mut(&guard).unwrap().rider = true;
+        assert_eq!(context_cursor_with_modifier(&scene, &hud, &[tier], None, gp, 0, false), CursorKind::Cancel);
+        assert_eq!(context_cursor_with_modifier(&scene, &hud, &[tier], None, gp, 0, true), CursorKind::Cancel);
+        scene.actions.npcs.get_mut(&guard).unwrap().rider = false;
+        scene.actions.npcs.get_mut(&guard).unwrap().armoured = true;
+        assert_eq!(context_cursor_with_modifier(&scene, &hud, &[tier], None, gp, 0, false), CursorKind::Cancel);
+        assert_eq!(context_cursor_with_modifier(&scene, &hud, &[tier], None, gp, 0, true), CursorKind::Cancel);
+        scene.actions.npcs.get_mut(&guard).unwrap().armoured = false;
         // Once tied: Shift+Tie fails -> Cancel. Robin cannot carry (only Little John /
         // MerryManC may take a body [bin]).
         scene.actions.npcs.get_mut(&guard).unwrap().tied = true;

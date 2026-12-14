@@ -2163,13 +2163,25 @@ impl Scene {
                 if n.tied {
                     return Err("already tied");
                 }
+                // Hit-test gates `0x48af40` case 3 (`0x48b2a3..0x48b32a`) and QuickAction mode
+                // 0x10 (`0x483160`, `0x4833ba..0x48341a`): tying excludes riders (`vfunc +0xf4`),
+                // bosses in full armour (`vfunc +0xf8`) and forest friendlies on foot
+                // (`FUN_0048efa0`: side 0, `[level+0x4aa8] != 0`, not a rider) [bin]. `0x48be40`
+                // (`0x48c225`) and `0x49cf79` rely on those hit-test gates and only re-check KO,
+                // posture 3 and skill 27.
+                if n.rider {
+                    return Err("cannot tie a rider");
+                }
+                if n.armoured {
+                    return Err("in full armour");
+                }
+                if self.level.forest && !self.is_hostile_npc(target) && !self.is_sheriff_civilian(target) {
+                    return Err("friendly in the forest");
+                }
                 if hero.carrying.is_some() {
                     return Err("carrying a body");
                 }
-                // Element 0x72: the context action `FUN_0048be40` (`0x48c225..0x48c270`) and the
-                // check `0x49cf79` ask for a knocked-out body in posture 3 and skill 27 of the hero;
-                // civilians and bosses in full armour are not excluded [bin]. Heroes without stats
-                // (test rigs) keep the anim check alone.
+                // Heroes without stats (test rigs) keep the anim check alone.
                 (ht.has(ids::TIE_UP) && hero.stats.as_ref().is_none_or(|s| s.has_skill(SKILL_TIE)))
                     .then_some(())
                     .ok_or("cannot tie")
@@ -2199,6 +2211,14 @@ impl Scene {
             Order::Carry => {
                 if !n.down() {
                     return Err("not down");
+                }
+                // `0x483160` case 3 (`0x4834bc`) and mode 0x10 (`0x48325e`) exclude riders;
+                // `0x4a4c4f` rejects non-Robin clicks on armoured bosses with element 0x52 [bin].
+                if n.rider {
+                    return Err("cannot carry a rider");
+                }
+                if n.armoured && !matches!(hero_stem(hs), "RobinHood" | "RobinTown") {
+                    return Err("in full armour");
                 }
                 if hero.carrying.is_some() {
                     return Err("already carrying");
@@ -2242,6 +2262,11 @@ impl Scene {
             Order::Search => {
                 if !n.down() {
                     return Err("not down");
+                }
+                // `0x48af40` case 3 (`0x48b217..0x48b239`) and `0x4a4c4f`: only Robin can loot
+                // an armoured boss [bin].
+                if n.armoured && !matches!(hero_stem(hs), "RobinHood" | "RobinTown") {
+                    return Err("only Robin can search this one");
                 }
                 if hero.carrying.is_some() {
                     return Err("carrying a body");
@@ -3223,6 +3248,8 @@ impl Scene {
             // The finishing blow (`0x48c177..0x48c1cd`) stands between the two; no hero has both skills.
             (true, false) if self.can_order(h, Order::Finish, target).is_ok() => Order::Finish,
             (true, false) if self.can_order(h, Order::Tie, target).is_ok() => Order::Tie,
+            (true, false) if self.can_order(h, Order::Carry, target).is_ok() => Order::Carry,
+            (true, false) if self.hero_has_skill(h, SKILL_TIE) => Order::Tie,
             (true, false) => Order::Carry,
             (false, _)
                 if !alerted
@@ -3449,7 +3476,7 @@ impl Scene {
         if self.actions.heroes[&h].carrying.is_some() && crouch {
             return Err("carrying a body");
         }
-        let moving = s.motion.as_deref().is_some_and(|m| m.is_moving());
+        let moving = s.motion.as_deref().is_some_and(|m| m.is_moving()) && !self.in_legup_stance(h);
         if moving {
             // Crouching or standing changes the posture: a raised shield is put away (the
             // non-moving branch lowers it with 173 through `shield_before_steps`), else the bearer
@@ -3660,6 +3687,8 @@ impl Scene {
         if hero.state == Some(NpcState::Dead) {
             return Some(NpcState::Dead);
         }
+        let legup_hit = self.legup_in_hit_posture(h);
+        let in_legup = self.legup_of(h).is_some();
         let carrying = hero.carrying.is_some();
         // Already lying after a knock-down: the blow reaction (`FUN_00474d60`, sprite posture 3) plays
         // nothing [bin]. Capture posture before `cancel` / `order_stop` reset the sprite animation.
@@ -3668,7 +3697,7 @@ impl Scene {
         let posture = sword::HitPosture::from_anim(self.sprites[h].anim, was_crouched);
         // A plain walk is paused by the blow and resumed after the reaction (see `Hero::resume`).
         let saved_melee_lock = hero.melee_lock;
-        let walk = if hero.busy() { None } else { self.walk_left(h) };
+        let walk = if hero.busy() || legup_hit { None } else { self.walk_left(h) };
         if hero.busy() {
             self.cancel(h);
         }
@@ -3757,6 +3786,17 @@ impl Scene {
             });
         }
         let state = self.actions.heroes[&h].state;
+        // Posture 0xe / 0xf / 0x10: `FUN_0049e760..0x49e8e8` → `FUN_0049e8f0` detaches both men
+        // and knocks any surviving partner flat (order 44 / 301) [bin].
+        if legup_hit && !was_down {
+            let survived = state == Some(NpcState::Active);
+            self.legup_on_hit(h, survived);
+            if survived {
+                play = None;
+            }
+        } else if in_legup {
+            self.legup_on_hit(h, false);
+        }
         if let Some(anim) = play {
             let dir = sprite_dir(&self.sprites[h]);
             let len = self.play(h, anim, dir, true);
@@ -4045,10 +4085,14 @@ impl Scene {
         if !crouched && self.actions.heroes[&h].knock_grace_until > now {
             return;
         }
+        let legup_hit = self.legup_in_hit_posture(h);
+        if legup_hit {
+            self.legup_on_hit(h, false);
+        }
         let posture = sword::HitPosture::from_anim(self.sprites[h].anim, crouched);
         // The sweep (element 0x27) pauses a plain walk like any blow: he gets up and walks on.
         // Preserve `hero.resume` if `on_hero_hit` already saved the walk and stopped the mover.
-        let walk = if self.actions.heroes[&h].busy() {
+        let walk = if self.actions.heroes[&h].busy() || legup_hit {
             None
         } else {
             self.walk_left(h)
@@ -4886,6 +4930,10 @@ impl Scene {
         if self.world.bonuses.pending.is_some_and(|(bh, _)| bh == h) {
             self.world.bonuses.pending = None;
         }
+        self.legup_exit_before_action(h);
+        if self.legup_of(h).is_some() {
+            return;
+        }
         let walking = self.hero_moving(h);
         self.order_stop(&[h]);
         if walking && !self.hero_moving(h) {
@@ -4919,6 +4967,9 @@ impl Scene {
 
     /// Run hero `h`'s queue as far as it goes this tick.
     fn advance_hero(&mut self, h: usize) {
+        if self.legup_of(h).is_some_and(|l| !matches!(l, legup::LegUp::Rider { phase: legup::RiderPhase::Approach, .. })) {
+            return;
+        }
         let now = self.actions.now;
         for _ in 0..8 {
             let Some(hero) = self.actions.heroes.get(&h) else {
@@ -6174,6 +6225,17 @@ impl Scene {
 
     /// Hit reactions end, KO meters decay and knocked-out heroes get up.
     fn hero_timers(&mut self, h: usize, tick: u64) {
+        // Order 301 (`0x498faa`): a rider knocked off Little John's hands drops 40 px at 10 px/tick [bin].
+        if let Some(m) = self.sprites[h].motion.as_deref_mut()
+            && m.climb.transit.is_none()
+            && m.climb.lift > 0.0
+        {
+            m.climb.lift = (m.climb.lift - legup::FALL_OFF_SPEED).max(0.0);
+            let lift = m.climb.lift.round() as i32;
+            let s = &mut self.sprites[h];
+            let a = s.rhs.objects[s.object].anchor;
+            s.origin = (s.pos.0 - a.0 as i32, s.pos.1 - a.1 as i32 - lift);
+        }
         let woke = {
             let Some(hero) = self.actions.heroes.get_mut(&h) else {
                 return;

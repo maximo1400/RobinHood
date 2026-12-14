@@ -43,14 +43,28 @@
 //!   0x27) puts down with 178 / 179, then posture 0xc on the body (`FUN_0049bb20(0xc, …)`). Only
 //!   Little John (skill 25) and MerryManC (skill 26) have those anims [data]. 184 is element 0x6e.
 //!
-//! Engine choices **[inf]**: a rider on the hands takes a jump only when its take-off is within
-//! [`LAUNCH_REACH`] of Little John; any other move order of the rider makes him get off (129) first.
-//! A move order to Little John holding a rider walks with 201 when the path has no door, ladder or
-//! jump (crossing those with a rider is not modelled); otherwise the rider gets off first.
-//!
-//! Get-off spot **[bin]** (`0x498560..0x4985b6`, `FUN_004f5e50`): the rider is put on Little John's
-//! feet, then walks to the centre of his footprint box pushed clear of the walls; see
-//! [`get_off_spot`].
+//! * Reaching a jump from the hands (`0x4d797e`, `0x5829d7`, `0x49bf1e`) **[bin]**: there is no
+//!   fixed launch reach. When a rider in posture 0x10 is ordered across a PPPP jump (either by
+//!   clicking a jump zone `0x8000` or via general pathfinding, which sets flag `0x800` on moves
+//!   preceding the first jump), `0x49bf1e` redirects the approach walk to Little John (`+0x254`),
+//!   who carries the rider (order 201) to the jump take-off before the rider launches (131 / 132).
+//!   Walking with a rider (posture 0xf) is allowed across ground, plain doors and stairs
+//!   (`0x46b0c4`: mask `0x3041`, bit `0x2000`), and releases first before building doors, ladders,
+//!   climbing walls or jumps (`0x4962fb`).
+//! * Ordering either man to another action (`0x496270`) **[bin]**: non-jump actions require posture
+//!   1, so Little John drops the stance first (`0x5e`: 181, or 200 / 129 then 181 with a rider),
+//!   and a rider gets off first (`0x60`: 129 / 200, leaving Little John in posture 0xe).
+//! * Being hit (`0x49e760..0x49ea95`, `0x49519b`, `0x498faa`) **[bin]**: any blow (including the
+//!   zero-damage low-ceiling hit) on a PC in posture 0xe, 0xf or 0x10 calls `FUN_0049e8f0` instead
+//!   of the standing hit reaction: Little John falls flat with order 44 (`FALL_KO`) and sends
+//!   element `0x2d` to his rider; a rider gets order `0x12d` (301: `FALL_KO` while dropping 40 px
+//!   at 10 px/tick over 4 ticks onto Little John's feet) and sends element `0x2d` (order 44) to
+//!   Little John. Both get up with 49 unless knocked out or dead.
+//! * Get-off spot **[bin]** (`0x498429..0x498600`, `0x498760..0x498860`, `0x464242`, `FUN_004f5e50`):
+//!   at the end of anim 129 / 200 (return code 3 of `0x5b8050`), the rider's footprint box is
+//!   centred on Little John's anim-200 group `point` (`FUN_00462920` → `FUN_005bb520`, ~25 ground
+//!   px ahead of his feet), pushed clear of walls toward Little John's feet, and applied directly
+//!   to the rider's position (`+0x71 = 1`, falling back to Little John's feet); see [`get_off_spot`].
 
 use super::*;
 use crate::nav::{Caps, LinkKind, PathPoint, Vec2};
@@ -94,12 +108,16 @@ pub const HEADROOM_TOP: f32 = 90.0;
 pub const HEADROOM_BOTTOM: f32 = 50.0;
 /// Approach distance of the rider to Little John (element 0x15 radius `8.0f`, `0x490f10`) [bin].
 pub const MOUNT_REACH: f32 = 8.0;
-/// Height of the hands: the rider's height grows by 40 at 131's key frame (`0x6774c8`) [bin].
+/// Execution distance check for element 0x5f mount (`0x49c927`, `[0x6774c8] = 40.0f`) [bin].
+pub const MOUNT_EXEC_REACH: f32 = 40.0;
+/// Height of the hands: the rider's height grows by 40 at 131/132's end (`0x6774c8`) [bin].
 pub const HANDS_HEIGHT: f32 = 40.0;
+/// Vertical fall speed of order 301 (`0x498fd2`, `[0x677438] = 10.0f`: 40 px in 4 ticks) [bin].
+pub const FALL_OFF_SPEED: f32 = 10.0;
 /// Jump-up threshold from the hands (`FUN_0049dbc0`, posture 0x10: 100 instead of 60) [bin].
 pub const BIG_STEP_FROM_HANDS: i32 = 100;
-/// Farthest jump take-off a rider on the hands jumps from directly **[inf]**.
-pub const LAUNCH_REACH: f32 = 40.0;
+/// Already standing at the jump take-off point (within the walk-area inset): launch without walking.
+const AT_TAKEOFF_REACH: f32 = 12.0;
 /// Passes of the get-off push (`FUN_004f5e50`: `CMP CX, 0x32`) [bin].
 pub const GET_OFF_PASSES: usize = 50;
 /// A box corner within this distance behind a wall line is pushed (`0x6787f8` = −0.1f) [bin].
@@ -548,40 +566,58 @@ impl Scene {
         self.set_legup(base, Some(LegUp::Base { phase: BasePhase::Release, rider: Some(r), since: now, quit, after: base_after }));
     }
 
-    /// Rider `r` back on the ground: put on Little John's feet, standing and free, then (case 20/41,
-    /// `0x498560..0x4985b6`) [`get_off_spot`] from his footprint box placed on Little John's feet;
-    /// on success he walks to it (`+0x80`, `+0x71 = 1`), else he stays on Little John's feet [bin].
-    /// Returns the walk target `(area, point)`.
-    fn rider_off(&mut self, r: usize, base: usize) -> Option<(usize, Vec2)> {
-        let (bp, layer) = match self.sprites[base].motion.as_deref() {
-            Some(m) => (m.pos, m.layer),
-            None => return None,
+    /// Rider `r` back on the ground: at the end of 129 / 200 (case 20/41, `0x498429..0x498600`,
+    /// `0x498760..0x498860`), [`get_off_spot`] runs on his footprint box centred at Little John's
+    /// anim-200 group `point` (`FUN_00462920` → `FUN_005bb520`, ~25 ground px ahead) and pushes it
+    /// clear of walls toward Little John's feet; the result is placed directly (`+0x71 = 1` in
+    /// `0x464242`), falling back to Little John's feet [bin].
+    fn rider_off(&mut self, r: usize, base: usize) {
+        let (bp, barea, layer, bdir) = match self.sprites[base].motion.as_deref() {
+            Some(m) => (m.pos, m.area, m.layer, sprite_dir(&self.sprites[base])),
+            None => return,
         };
-        self.place_on(r, base);
-        if let Some(m) = self.sprites[r].motion.as_deref_mut() {
+        let offset = {
+            let s = &self.sprites[base];
+            let obj = s.object();
+            let table = AnimTable::new(obj);
+            table
+                .group(obj, anims::BASE_GET_OFF, bdir)
+                .and_then(|gi| obj.groups.get(gi))
+                .map(|g| (g.point.0 as f32 - obj.anchor.0 as f32, g.point.1 as f32 - obj.anchor.1 as f32))
+                .unwrap_or((0.0, 0.0))
+        };
+        let dest = self.nav.as_ref().and_then(|nav| {
+            let edges: Vec<(usize, (Vec2, Vec2))> = nav
+                .areas
+                .iter()
+                .enumerate()
+                .filter(|(_, a)| a.layer == layer)
+                .flat_map(|(ai, a)| std::iter::once(&a.outline).chain(a.holes.iter()).map(move |p| (ai, p)))
+                .flat_map(|(ai, poly)| (0..poly.len()).map(move |i| (ai, (poly[i], poly[(i + 1) % poly.len()]))))
+                .collect();
+            let walls = solid_walls(&edges);
+            let target = (bp.0 + offset.0, bp.1 + offset.1);
+            let h = nav.size;
+            let lo = (target.0 - h.0, target.1 - h.1);
+            let hi = (target.0 + h.0, target.1 + h.1);
+            let spot = get_off_spot(&walls, lo, hi, bp)?;
+            nav.resolve(spot, Some(layer), 0)
+                .filter(|(a, _)| nav.areas[*a].layer == layer)
+                .map(|(a, _)| (Some(a), spot))
+        });
+        let (area, pos) = dest.unwrap_or((barea, bp));
+        let s = &mut self.sprites[r];
+        if let Some(m) = s.motion.as_deref_mut() {
+            m.path.clear();
+            m.next = 0;
             m.climb.legup = None;
+            (m.pos, m.area, m.layer) = (pos, area, layer);
+            let a = s.rhs.objects[s.object].anchor;
+            s.pos = m.feet();
+            s.origin = (s.pos.0 - a.0 as i32, s.pos.1 - a.1 as i32);
+            s.sort_y = s.pos.1;
         }
-        self.sprites[r].sort_y = self.sprites[r].pos.1;
         self.hero_idle(r);
-        let nav = self.nav.as_ref()?;
-        let edges: Vec<(usize, (Vec2, Vec2))> = nav
-            .areas
-            .iter()
-            .enumerate()
-            .filter(|(_, a)| a.layer == layer)
-            .flat_map(|(ai, a)| std::iter::once(&a.outline).chain(a.holes.iter()).map(move |p| (ai, p)))
-            .flat_map(|(ai, poly)| (0..poly.len()).map(move |i| (ai, (poly[i], poly[(i + 1) % poly.len()]))))
-            .collect();
-        let walls = solid_walls(&edges);
-        // Mover box `+0x94` **[inf: taken as ± the size-class-0 box]**, on Little John's anchor point
-        // (`FUN_00462920` → `FUN_005bb520`: canvas origin + group point = his feet).
-        let h = nav.size;
-        let lo = (bp.0 - h.0, bp.1 - h.1);
-        let hi = (bp.0 + h.0, bp.1 + h.1);
-        let spot = get_off_spot(&walls, lo, hi, bp)?;
-        nav.resolve(spot, Some(layer), 0)
-            .filter(|(a, _)| nav.areas[*a].layer == layer)
-            .map(|(a, _)| (a, spot))
     }
 
     /// Back to the idle loop if `h` still shows a leg-up anim (a blow or fall keeps its own).
@@ -597,8 +633,158 @@ impl Scene {
         }
     }
 
-    /// Drop both sides of a leg-up on the spot (a hero knocked out, hit, netted or given another
-    /// action). A rider on the hands is left standing on Little John's feet position **[inf]**.
+    /// Hero `h` is in leg-up posture 0xe, 0xf or 0x10, where `FUN_0049e760..0x49e8e8` routes every
+    /// hit through `FUN_0049e8f0` (knocking both partners flat with 44 / 301) [bin].
+    pub(crate) fn legup_in_hit_posture(&self, h: usize) -> bool {
+        match self.legup_of(h) {
+            Some(LegUp::Base { phase, .. }) => phase != BasePhase::Raise,
+            Some(LegUp::Rider { phase, .. }) => phase != RiderPhase::Approach,
+            None => false,
+        }
+    }
+
+    /// `FUN_0049e8f0` + element `0x2d` (`0x49519b`) + order `301` (`0x498faa`) [bin]: when either
+    /// hero in posture 0xe / 0xf / 0x10 takes a blow (or a low-ceiling headroom hit), detach both
+    /// and floor any surviving partner with `FALL_KO` (44) → `GET_UP` (49). A rider knocked off
+    /// the hands drops from `HANDS_HEIGHT` (40 px) at `FALL_OFF_SPEED` (10 px/tick).
+    /// Returns true if `h` itself was in a leg-up hit posture and should fall flat instead of a
+    /// standing hit flinch.
+    pub(crate) fn legup_on_hit(&mut self, h: usize, floor_self: bool) -> bool {
+        let Some(st) = self.legup_of(h) else { return false };
+        match st {
+            LegUp::Base { phase: BasePhase::Raise, .. } => {
+                self.legup_break(h);
+                false
+            }
+            LegUp::Rider { phase: RiderPhase::Approach, .. } => {
+                self.legup_break(h);
+                false
+            }
+            LegUp::Base { phase, rider, .. } => {
+                let attached = rider.filter(|&r| {
+                    matches!(phase, BasePhase::Mount | BasePhase::Hold | BasePhase::Release)
+                        && matches!(self.legup_of(r), Some(LegUp::Rider { base, phase: rp, .. }) if base == h && rp != RiderPhase::Approach)
+                });
+                self.set_legup(h, None);
+                if let Some(r) = attached {
+                    self.place_on(r, h);
+                    self.set_legup(r, None);
+                    self.sprites[r].sort_y = self.sprites[r].pos.1;
+                    self.legup_fall_flat(r, true);
+                } else if let Some(r) = rider {
+                    self.set_legup(r, None);
+                    self.order_stop(&[r]);
+                    self.legup_idle(r);
+                }
+                if floor_self {
+                    self.legup_fall_flat(h, false);
+                }
+                true
+            }
+            LegUp::Rider { base, .. } => {
+                self.place_on(h, base);
+                self.set_legup(h, None);
+                self.sprites[h].sort_y = self.sprites[h].pos.1;
+                if let Some(m) = self.sprites[h].motion.as_deref_mut() {
+                    m.climb.lift = HANDS_HEIGHT;
+                }
+                {
+                    let s = &mut self.sprites[h];
+                    let a = s.rhs.objects[s.object].anchor;
+                    s.origin = (s.pos.0 - a.0 as i32, s.pos.1 - a.1 as i32 - HANDS_HEIGHT.round() as i32);
+                }
+                if matches!(self.legup_of(base), Some(LegUp::Base { rider: Some(x), .. }) if x == h) {
+                    self.stop_base_walk(base);
+                    self.set_legup(base, None);
+                    self.legup_fall_flat(base, false);
+                }
+                if floor_self {
+                    self.legup_fall_flat(h, true);
+                }
+                true
+            }
+        }
+    }
+
+    /// Put hero `h` into `FALL_KO` (44) → `GET_UP` (49); with `from_hands`, drop from `HANDS_HEIGHT`
+    /// (order 301 `0x498faa`) [bin].
+    fn legup_fall_flat(&mut self, h: usize, from_hands: bool) {
+        if self.hero_down(h) {
+            if from_hands && let Some(m) = self.sprites[h].motion.as_deref_mut() {
+                m.climb.lift = HANDS_HEIGHT;
+                let s = &mut self.sprites[h];
+                let a = s.rhs.objects[s.object].anchor;
+                s.origin = (s.pos.0 - a.0 as i32, s.pos.1 - a.1 as i32 - HANDS_HEIGHT.round() as i32);
+            }
+            return;
+        }
+        let now = self.actions.now;
+        if self.actions.heroes.get(&h).is_some_and(|x| x.busy()) {
+            self.cancel(h);
+        }
+        self.order_stop(&[h]);
+        self.actions.exhausted.remove(&h);
+        if let Some(m) = self.sprites[h].motion.as_deref_mut() {
+            m.crouched = false;
+            if from_hands {
+                m.climb.lift = HANDS_HEIGHT;
+            }
+        }
+        if from_hands {
+            let s = &mut self.sprites[h];
+            let a = s.rhs.objects[s.object].anchor;
+            s.origin = (s.pos.0 - a.0 as i32, s.pos.1 - a.1 as i32 - HANDS_HEIGHT.round() as i32);
+        }
+        let t = AnimTable::new(self.sprites[h].object());
+        let anim = if t.has(ids::FALL_KO) { ids::FALL_KO } else { ids::HIT };
+        let dir = sprite_dir(&self.sprites[h]);
+        let len = self.play(h, anim, dir, true);
+        if let Some(hero) = self.actions.heroes.get_mut(&h) {
+            hero.recover_at = Some(now + len.max(1));
+            hero.flat = Some(anim);
+            hero.get_up = true;
+            hero.rising = None;
+            hero.resume = None;
+            hero.auto_counter = None;
+            hero.melee_lock = None;
+        }
+    }
+
+    /// Leave a leg-up cleanly before a non-move action runs (`0x496270`: posture 0xe → `0x5e` 181,
+    /// posture 0xf → `0x5e` 200 / 129 then 181, posture 0x10 → `0x60` 129 / 200 leaving Little
+    /// John in 0xe) [bin]. `advance_hero` waits until `legup_of(h)` becomes `None`.
+    pub(crate) fn legup_exit_before_action(&mut self, h: usize) {
+        match self.legup_of(h) {
+            None => {}
+            Some(LegUp::Rider { phase: RiderPhase::Approach, .. }) => self.legup_break(h),
+            Some(LegUp::Rider { phase: RiderPhase::OnHands, base, .. }) => {
+                let base_after = match self.legup_of(base) {
+                    Some(LegUp::Base { after, .. }) => after,
+                    _ => None,
+                };
+                self.rider_get_off(h, base, None, false, base_after);
+            }
+            Some(LegUp::Rider { phase, base, since, .. }) => {
+                self.set_legup(h, Some(LegUp::Rider { phase, base, since, after: None }));
+            }
+            Some(LegUp::Base { phase: BasePhase::Ready, rider, .. }) => {
+                if let Some(r) = rider {
+                    self.set_legup(r, None);
+                    self.order_stop(&[r]);
+                    self.legup_idle(r);
+                }
+                self.base_lower(h, None);
+            }
+            Some(LegUp::Base { phase: BasePhase::Hold, rider: Some(r), .. }) => {
+                self.rider_get_off(r, h, None, true, None);
+            }
+            Some(LegUp::Base { phase, rider, since, .. }) => {
+                self.set_legup(h, Some(LegUp::Base { phase, rider, since, quit: true, after: None }));
+            }
+        }
+    }
+
+    /// Drop both sides of a leg-up on the spot (removed hero, net, or direct state clear).
     fn legup_break(&mut self, h: usize) {
         match self.legup_of(h) {
             Some(LegUp::Base { rider, .. }) => {
@@ -685,6 +871,12 @@ impl Scene {
                 true
             }
             Some(LegUp::Base { phase: BasePhase::Hold, rider: Some(r), .. }) => {
+                // Direct move order to Little John cancels any pending jump approach of the rider.
+                if let Some(LegUp::Rider { phase: RiderPhase::OnHands, base, since, after: Some(_) }) = self.legup_of(r)
+                    && base == i
+                {
+                    self.set_legup(r, Some(LegUp::Rider { phase: RiderPhase::OnHands, base, since, after: None }));
+                }
                 // Posture 0xf: the move becomes order 201 (`FUN_00468f40`) [bin].
                 if !self.legup_walk(i, r, area, goal, run) {
                     self.rider_get_off(r, i, None, true, g);
@@ -698,21 +890,82 @@ impl Scene {
         }
     }
 
-    /// Rider `r` on Little John's hands jumps toward `goal` when the planned path (with
-    /// [`Caps::legup`]) starts with a PPPP jump whose take-off is within [`LAUNCH_REACH`] and which
-    /// is not a drop: 131 / 132 from the hands ([`crate::climb::ClimbState::from_hands`]).
+    /// Link kind that Little John may cross in posture 0xf carrying a rider (`0x46b0c4`: plain
+    /// door type 0 and stairs lift kind 1 return outer posture mask `0x3041`, bit `0x2000` set) [bin].
+    fn link_ok_with_rider(kind: LinkKind) -> bool {
+        matches!(kind, LinkKind::Door | LinkKind::Lift { kind: 1 })
+    }
+
+    /// Rider `r` on Little John's hands jumps toward `goal` (`0x4d797e`, `0x5829d7`, `0x49bf1e`)
+    /// [bin]: if the planned path (with [`Caps::legup`]) reaches a non-drop PPPP jump across only
+    /// links Little John can walk with a rider, Little John carries the rider (order 201) to the
+    /// jump take-off (or launches immediately when already there), and the rider jumps from the
+    /// hands (`ClimbState::from_hands` → 131 / 132) while Little John recovers with 249.
     fn legup_launch(&mut self, r: usize, base: usize, area: usize, goal: (f32, f32), run: bool) -> bool {
-        let Some(nav) = self.nav.as_ref() else { return false };
-        let Some(m) = self.sprites[r].motion.as_deref() else { return false };
-        let (pos, layer) = (m.pos, m.layer);
-        let Some(fa) = m.area else { return false };
-        let caps = self.actions.heroes.get(&r).and_then(|h| h.stats.as_ref()).map_or(Caps::ALL, |st| Caps::from_skills(&st.skills)).with_legup(true);
-        let Some(path) = nav.find_path_caps(fa, pos, area, goal, caps) else { return false };
-        let Some(k) = path.iter().position(|p| p.link.is_some()) else { return false };
-        let li = path[k].link.unwrap();
-        let link = nav.links[li].clone();
-        if !matches!(link.kind, LinkKind::Jump { .. }) {
+        let Some((path, k, walk)) = self.find_legup_jump(r, area, goal) else { return false };
+        let direct = path[..k].iter().all(|p| p.link.is_none()) && walk <= AT_TAKEOFF_REACH;
+        if direct {
+            return self.launch_from_hands(r, base, &path, k, run);
+        }
+        // `0x4d797e` / `0x49bf1e`: redirect the walk up to the jump take-off to Little John (201).
+        let takeoff = path[k];
+        if !self.legup_walk(base, r, takeoff.area, takeoff.pos, run) {
             return false;
+        }
+        if let Some(LegUp::Rider { phase: RiderPhase::OnHands, since, .. }) = self.legup_of(r) {
+            self.set_legup(
+                r,
+                Some(LegUp::Rider { phase: RiderPhase::OnHands, base, since, after: Some(Goal { area, pos: goal, run }) }),
+            );
+        }
+        true
+    }
+
+    /// Launch rider `r` immediately after Little John finished carrying him to the jump take-off.
+    fn legup_launch_now(&mut self, r: usize, base: usize, g: Goal) -> bool {
+        let Some((path, k, walk)) = self.find_legup_jump(r, g.area, g.pos) else { return false };
+        if !path[..k].iter().all(|p| p.link.is_none()) || walk > MOUNT_EXEC_REACH {
+            return false;
+        }
+        self.launch_from_hands(r, base, &path, k, g.run)
+    }
+
+    /// Plan a path with [`Caps::legup`] and locate the first jump link `k` whose prefix only uses
+    /// links walkable in posture 0xf and which is not a deep drop (`Δh > -100`, `FUN_0049dbc0`).
+    fn find_legup_jump(&self, r: usize, area: usize, goal: (f32, f32)) -> Option<(Vec<PathPoint>, usize, f32)> {
+        let nav = self.nav.as_ref()?;
+        let m = self.sprites[r].motion.as_deref()?;
+        let (pos, fa) = (m.pos, m.area?);
+        let caps = self
+            .actions
+            .heroes
+            .get(&r)
+            .and_then(|h| h.stats.as_ref())
+            .map_or(Caps::ALL, |st| Caps::from_skills(&st.skills))
+            .with_legup(true);
+        let path = nav.find_path_caps(fa, pos, area, goal, caps)?;
+        let mut k = None;
+        for (idx, p) in path.iter().enumerate() {
+            let Some(li) = p.link else { continue };
+            let kind = nav.links[li].kind;
+            if matches!(kind, LinkKind::Jump { .. }) {
+                k = Some(idx);
+                break;
+            }
+            if !Self::link_ok_with_rider(kind) {
+                return None;
+            }
+        }
+        let k = k?;
+        if k + 1 >= path.len() {
+            return None;
+        }
+        let li = path[k].link?;
+        let link = &nav.links[li];
+        let from_a = path[k].area == link.a.area;
+        let (hf, ht) = if from_a { (link.heights.0, link.heights.1) } else { (link.heights.1, link.heights.0) };
+        if (ht as i32 - hf as i32) <= -BIG_STEP_FROM_HANDS {
+            return None;
         }
         let mut walk = 0.0;
         let mut at = pos;
@@ -720,18 +973,17 @@ impl Scene {
             walk += dist(at, p.pos);
             at = p.pos;
         }
-        if walk > LAUNCH_REACH || k + 1 >= path.len() {
-            return false;
-        }
-        let from_a = path[k].area == link.a.area;
-        let (hf, ht) = if from_a { (link.heights.0, link.heights.1) } else { (link.heights.1, link.heights.0) };
-        if (ht as i32 - hf as i32) <= -60 {
-            return false;
-        }
+        Some((path, k, walk))
+    }
+
+    fn launch_from_hands(&mut self, r: usize, base: usize, path: &[PathPoint], k: usize, run: bool) -> bool {
+        let Some(m) = self.sprites[r].motion.as_deref() else { return false };
+        let (pos, fa, layer) = (m.pos, m.area.unwrap_or(path[k].area), m.layer);
+        let Some(li) = path[k].link else { return false };
         // Take off from where he stands, on the hands.
         let mut launch = vec![PathPoint { pos, area: fa, layer, link: Some(li) }];
         launch.extend_from_slice(&path[k + 1..]);
-        // 131 detaches the rider and sends Little John element 0x5e → 249 (0x496c4a).
+        // 131 / 132 detaches the rider and sends Little John element 0x5e → 249 (0x496c4a / 0x496df6).
         self.set_legup(r, None);
         let s = &mut self.sprites[r];
         let obj = &s.rhs.objects[s.object];
@@ -798,12 +1050,14 @@ impl Scene {
                     RiderPhase::GetOff => Some(anims::RIDER_GET_OFF),
                 },
             };
-            // Little John walking with the rider plays 201 instead of 199 (case 0x2a).
-            let walking = matches!(st, LegUp::Base { phase: BasePhase::Hold, .. }) && self.sprites[h].anim == ids::LEGUP_WALK;
+            // Little John walking with the rider plays 201 (or plain door / stairs crossing anims).
+            let walking = matches!(st, LegUp::Base { phase: BasePhase::Hold, .. })
+                && (self.sprites[h].anim == ids::LEGUP_WALK
+                    || self.sprites[h].motion.as_deref().is_some_and(|m| m.is_moving()));
             let broken = self.hero_down(h)
                 || self.hero_netted(h)
                 || own.is_some_and(|a| self.sprites[h].anim != a && !walking)
-                || (self.actions.heroes.get(&h).is_some_and(|x| x.busy()) && own.is_some());
+                || (self.actions.heroes.get(&h).is_some_and(|x| x.running.is_some()) && own.is_some());
             if broken {
                 self.legup_break(h);
                 continue;
@@ -848,14 +1102,16 @@ impl Scene {
                                 // Lowering his shield before he climbs (`order_legup_mount`).
                                 continue;
                             }
-                            if dist(rp, bp) <= MOUNT_REACH + 0.5 && ready && !self.legup_headroom(base) {
+                            let d = dist(rp, bp);
+                            let in_reach = d <= MOUNT_REACH + 0.5 || (!moving && d <= MOUNT_EXEC_REACH);
+                            if in_reach && ready && !self.legup_headroom(base) {
                                 // Accept case 0x5f (0x494e7b): no headroom → element 0x5e to
                                 // Little John (181), and the rider stays where he is [bin].
                                 self.set_legup(h, None);
                                 self.order_stop(&[h]);
                                 self.legup_idle(h);
                                 self.base_lower(base, None);
-                            } else if dist(rp, bp) <= MOUNT_REACH + 0.5 && ready {
+                            } else if in_reach && ready {
                                 // Element 0x5f → order 128: onto Little John's feet, facing him.
                                 self.order_stop(&[h]);
                                 if self.sprites[h].motion.as_deref().is_some_and(|m| m.is_moving()) {
@@ -888,10 +1144,26 @@ impl Scene {
                             }
                             if let Some(g) = after {
                                 self.legup_intercept_move(h, g.area, g.pos, g.run);
+                            } else if self.actions.heroes.get(&h).is_some_and(|x| x.busy()) {
+                                self.rider_get_off(h, base, None, false, None);
+                            }
+                        }
+                        RiderPhase::OnHands => {
+                            if let Some(g) = after
+                                && !self.sprites[base].motion.as_deref().is_some_and(|m| m.is_moving())
+                            {
+                                self.set_legup(h, Some(LegUp::Rider { phase: RiderPhase::OnHands, base, since, after: None }));
+                                if !self.legup_launch_now(h, base, g) {
+                                    let base_after = match self.legup_of(base) {
+                                        Some(LegUp::Base { after, .. }) => after,
+                                        _ => None,
+                                    };
+                                    self.rider_get_off(h, base, Some(g), false, base_after);
+                                }
                             }
                         }
                         RiderPhase::GetOff if done => {
-                            let spot = self.rider_off(h, base);
+                            self.rider_off(h, base);
                             let (quit, bafter) = match self.legup_of(base) {
                                 Some(LegUp::Base { quit, after, .. }) => (quit, after),
                                 _ => (true, None),
@@ -905,10 +1177,6 @@ impl Scene {
                             }
                             if let Some(g) = after {
                                 self.order_move_into(&[h], g.area, g.pos, g.run);
-                            } else if let Some((a, p)) = spot
-                                && ((p.0 - self.sprites[h].pos.0 as f32).abs() >= 1.0 || (p.1 - self.sprites[h].pos.1 as f32).abs() >= 1.0)
-                            {
-                                self.order_move_into(&[h], a, p, false);
                             }
                         }
                         _ => {}
@@ -1068,8 +1336,8 @@ impl Scene {
     }
 
     /// Order 201: Little John `base`, holding rider `r` (posture 0xf), walks to `goal` with him
-    /// (`FUN_00468f40`, case 0x2a) [bin]. Refused (`false`) when the path crosses a door, ladder,
-    /// lift or jump **[inf]**, or there is no path.
+    /// (`FUN_00468f40`, case 0x2a) [bin]. Plain doors and stairs are allowed (`0x46b0c4`); building
+    /// doors, ladders, climbing walls and jumps are refused (`false`) so the rider gets off first.
     pub(crate) fn legup_walk(&mut self, base: usize, r: usize, area: usize, goal: (f32, f32), run: bool) -> bool {
         if !self.on_legup_hands(r) || !self.hero_has_anim(base, ids::LEGUP_WALK) {
             return false;
@@ -1082,7 +1350,7 @@ impl Scene {
         let Some(fa) = m.area else { return false };
         let caps = self.actions.heroes.get(&base).and_then(|h| h.stats.as_ref()).map_or(Caps::ALL, |st| Caps::from_skills(&st.skills));
         let Some(path) = nav.find_path_caps(fa, m.pos, area, goal, caps) else { return false };
-        if path.iter().any(|p| p.link.is_some()) {
+        if path.iter().filter_map(|p| p.link).any(|li| !Self::link_ok_with_rider(nav.links[li].kind)) {
             return false;
         }
         let s = &mut self.sprites[base];
@@ -1114,15 +1382,19 @@ impl Scene {
         }
         let moving = self.sprites[base].motion.as_deref().is_some_and(|m| m.is_moving());
         let anim = self.sprites[base].anim;
-        let walked = anim == ids::LEGUP_WALK || (!moving && (anim == anim::ids::IDLE_REST || anim == anim::ids::STAND));
+        let walked = moving
+            || anim == ids::LEGUP_WALK
+            || anim == anim::ids::IDLE_REST
+            || anim == anim::ids::STAND
+            || anim == crate::climb::anims::STAIRS_WALK;
         if !walked {
             return true;
         }
         if moving && !self.legup_headroom(base) {
-            // Element 0x26 with no damage to the rider (`FUN_005861c0(1, 0x26, rider, 0, 0)`) [bin].
+            // Element 0x26 with no damage to the rider (`FUN_005861c0(1, 0x26, rider, 0, 0)`):
+            // `FUN_0049e8a0` → `FUN_0049e8f0` floors both men (order 301 / 44) [bin].
             self.order_stop(&[base]);
             self.on_hit(r, None, Hit { health: 0, ko: 0 });
-            self.legup_break(base);
             return false;
         }
         let bdir = sprite_dir(&self.sprites[base]);

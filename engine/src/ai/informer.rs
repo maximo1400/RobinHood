@@ -51,10 +51,15 @@ const OTHER_LAYER: f32 = 250.0;
 const SEARCH_RADIUS: f32 = 300.0;
 /// Report kind of a body seen by a civilian (`0x40d89c`) [bin]; a hero is [`REPORT_ENEMY`].
 const REPORT_CIVILIAN_BODY: u8 = 2;
-/// Speeches: "guard!", "over there", "help!" [bin].
+/// Speeches: "guard!", "over there", "help!", child coming to a whistle (`0x40c33b`) [bin].
 const BARK_CALL: u8 = 0x50;
 const BARK_THERE: u8 = 0x51;
 const BARK_HELP: u8 = 0x53;
+const BARK_CHILD_WHISTLE: u8 = 0x5e;
+/// Child whistle timers and arrival stop distance (`0x40d740`: 0x46, `0x40c358`: 0x32, `0x40c384`: 0x64) [bin].
+const CHILD_WHISTLE_LOOK_TICKS: u64 = 70;
+const CHILD_WHISTLE_WAIT_TICKS: u64 = 100;
+const CHILD_WHISTLE_DIST: f32 = 50.0;
 
 impl Ai {
     /// Side of NPC `i` (vfunc `+0x130`): true for the sheriff's.
@@ -68,6 +73,12 @@ impl Ai {
 
     pub(crate) fn is_informer(&self, scene: &Scene, i: usize) -> bool {
         self.npcs[i].role == Role::Civilian && self.sheriff_side(scene, i)
+    }
+
+    /// Child civilian (`0x470cc0`: profile `+0x30 == 3`, `CVCH`) [bin].
+    pub(crate) fn is_child(&self, scene: &Scene, i: usize) -> bool {
+        self.npcs[i].role == Role::Civilian
+            && scene.actors.get(self.npcs[i].actor).is_some_and(|a| a.civilian_kind == 3)
     }
 
     /// Sight of heroes: `seen` are those with a value this tick, `input` is its sum. [`super::Npc::known`]
@@ -125,12 +136,22 @@ impl Ai {
         self.informer_look(scene, i, at, sub::CIVILIAN_BODY_REACTIONTIME, tick + BODY_TICKS);
     }
 
-    /// A victim's cry at `at` (`0x40d690`, both sides).
+    /// A victim's cry at `at` (`0x40d690` type 7, both sides).
     pub(super) fn civilian_hears_cry(&mut self, scene: &mut Scene, i: usize, at: Vec2, tick: u64) {
         self.npcs[i].last_seen = at;
         if !self.is_informer(scene, i) || !self.run_to_soldier(scene, i, tick) {
             self.flee_from(scene, i, Some(at), flee::RUNS, tick);
         }
+    }
+
+    /// A child (`0x470cc0`) hears a whistle (`0x40d690` type 10): stops, faces the whistle for
+    /// 70 ticks (`(2, 0x43)`), barks `0x5e`, runs to within 50 px (`(2, 0x44)`), waits 100 ticks
+    /// (`(1, 0x1a)`), then returns to duty [bin].
+    pub(super) fn child_hears_whistle(&mut self, scene: &mut Scene, i: usize, at: Vec2, tick: u64) {
+        self.halt(scene, i);
+        self.face_point(scene, i, at);
+        self.npcs[i].last_seen = at;
+        self.set(i, WONDERING, sub::WATCHING_WHISTLING, tick + CHILD_WHISTLE_LOOK_TICKS);
     }
 
     /// What he will report (`+0x26c`, kind `+0x27c`): a body does not replace a hero.
@@ -314,6 +335,24 @@ impl Ai {
                     self.flee(scene, i, tick);
                 }
             }
+            sub::WATCHING_WHISTLING if self.npcs[i].role == Role::Civilian && timed_out => {
+                let (si, at) = (self.npcs[i].sprite, self.npcs[i].last_seen);
+                self.emit_radio_bark(si, BARK_CHILD_WHISTLE, BARK_FLAGS_PLAIN);
+                self.set(i, WONDERING, sub::CHILD_APPROACHING_WHISTLING, 0);
+                if dist(self.pos(scene, i), at) > CHILD_WHISTLE_DIST {
+                    self.go(scene, i, at, true);
+                }
+            }
+            sub::CHILD_APPROACHING_WHISTLING if self.npcs[i].role == Role::Civilian => {
+                let at = self.npcs[i].last_seen;
+                if !self.moving(scene, i) || dist(self.pos(scene, i), at) <= CHILD_WHISTLE_DIST {
+                    self.halt(scene, i);
+                    self.set(i, DEFAULT, sub::CHILD_APPROACHED_WHISTLING, tick + CHILD_WHISTLE_WAIT_TICKS);
+                }
+            }
+            sub::CHILD_APPROACHED_WHISTLING if self.npcs[i].role == Role::Civilian && timed_out => {
+                self.resume(scene, i);
+            }
             sub::CIVILIAN_RUNNING_TO_SOLDIER => self.running_to_soldier(scene, i, tick),
             sub::CIVILIAN_RUNNING_TO_SOLDIER_SEEN => {
                 let waits = link.is_some_and(|j| self.waits_for(scene, j));
@@ -332,6 +371,7 @@ impl Ai {
                     }
                 }
             }
+            sub::WATCHING_WHISTLING | sub::CHILD_APPROACHED_WHISTLING if self.npcs[i].role == Role::Civilian => {}
             sub::CIVILIAN_REPORT_START if timed_out => {
                 if let Some(j) = link {
                     self.tell_soldier(scene, i, j, tick);
@@ -368,6 +408,7 @@ impl Ai {
                 self.set(i, SEEKING, sub::GET_ALERTING_REPORT_LOOK, tick + SOLDIER_LOOK_TICKS);
             }
             sub::GET_ALERTING_REPORT_LOOK if timed_out => self.act_on_report(scene, i, tick),
+            sub::WATCHING_WHISTLING | sub::CHILD_APPROACHED_WHISTLING if self.npcs[i].role == Role::Civilian => {}
             sub::CIVILIAN_REPORT_START
             | sub::CIVILIAN_REPORT_POINT
             | sub::CIVILIAN_REPORT_END

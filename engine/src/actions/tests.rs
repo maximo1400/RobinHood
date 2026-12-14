@@ -735,8 +735,7 @@ fn finishing_blow_needs_him_still_out() {
     assert_eq!(s.actions.npcs[&v].health, health);
 }
 
-/// A soldier who comes round while being tied is not tied (check `0x49cf79` at the key frame), and a
-/// boss in full armour can be tied (only the finishing blow 0x45 excludes him, `0x48c1ae`) [bin].
+/// A soldier who comes round while being tied is not tied (check `0x49cf79` at the key frame) [bin].
 #[test]
 fn tie_needs_a_body_out_cold() {
     let Some((mut s, mut t)) = scene() else {
@@ -746,7 +745,6 @@ fn tie_needs_a_body_out_cold() {
     let v = soldier(&s, 1);
     place_near(&mut s, h, v, 20.0);
     let n = s.actions.npcs.get_mut(&v).unwrap();
-    n.armoured = true;
     n.ko_meter = 300;
     n.state = NpcState::KnockedOut { until: u64::MAX };
     s.order_action(h, Order::Tie, v).unwrap();
@@ -759,6 +757,50 @@ fn tie_needs_a_body_out_cold() {
     run(&mut s, &mut t, 120, &[h, v], &mut seen);
     assert!(!s.actions.npcs[&v].tied);
     assert!(seen[1].contains(&ids::GET_UP), "{:?}", seen[1]);
+}
+
+/// `0x48af40` case 3 (`0x48b2e6..0x48b313`) and QuickAction mode 0x10 (`0x4833ef..0x483409`):
+/// tying refuses riders (`vfunc +0xf4`), armoured bosses (`vfunc +0xf8`) and forest friendlies
+/// on foot (`FUN_0048efa0`) [bin].
+#[test]
+fn cannot_tie_rider_armoured_boss_or_forest_friendly() {
+    let Some((mut s, _)) = scene() else {
+        return;
+    };
+    let h = hero(&s, "Stuteley");
+    let v = soldier(&s, 1);
+    place_near(&mut s, h, v, 20.0);
+    {
+        let n = s.actions.npcs.get_mut(&v).unwrap();
+        n.ko_meter = 300;
+        n.state = NpcState::KnockedOut { until: u64::MAX };
+        n.tied = false;
+        n.money = 0;
+    }
+    assert_eq!(s.can_order(h, Order::Tie, v), Ok(()));
+
+    // Rider: refused for tying and context click.
+    s.actions.npcs.get_mut(&v).unwrap().rider = true;
+    assert_eq!(s.can_order(h, Order::Tie, v), Err("cannot tie a rider"));
+    assert_eq!(s.order_context(h, v, false), Err("cannot tie a rider"));
+    assert_eq!(s.order_context(h, v, true), Err("cannot tie a rider"));
+    s.actions.npcs.get_mut(&v).unwrap().rider = false;
+
+    // Armoured boss: refused for tying and context click.
+    s.actions.npcs.get_mut(&v).unwrap().armoured = true;
+    assert_eq!(s.can_order(h, Order::Tie, v), Err("in full armour"));
+    assert_eq!(s.order_context(h, v, false), Err("in full armour"));
+    assert_eq!(s.order_context(h, v, true), Err("in full armour"));
+    s.actions.npcs.get_mut(&v).unwrap().armoured = false;
+
+    // Forest friendly on foot (`FUN_0048efa0`: side 0, forest, !rider): refused only in forest levels.
+    let k = s.ai.npc_of(v).unwrap();
+    s.ai.npcs[k].role = crate::ai::Role::Friendly;
+    s.level.forest = false;
+    assert_eq!(s.can_order(h, Order::Tie, v), Ok(()));
+    s.level.forest = true;
+    assert_eq!(s.can_order(h, Order::Tie, v), Err("friendly in the forest"));
+    assert_eq!(s.order_context(h, v, false), Err("friendly in the forest"));
 }
 
 /// Element 0xa1 (`FUN_00464630`) after waking a teammate or healing him: the idle of the lying posture

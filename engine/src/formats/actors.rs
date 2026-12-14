@@ -47,6 +47,8 @@ pub struct Actor {
     pub ally: bool,
     /// Civilian on the sheriff's side ([`crate::formats::profile::ProfileEntry::sheriff_civilian`]).
     pub sheriff_civilian: bool,
+    /// Civilian kind (`profile+0x30`: 0 man, 1 woman, 3 child `0x470cc0`, 4 beggar `0x470ca0`, 5 VIP) [bin].
+    pub civilian_kind: u32,
     /// Projection sight-obstacle index (`BOYZ` `sight_area`, `-1` if none).
     pub sight_area: i16,
     /// Money carried (OILE / BORG `wealth`, actor+0x4f0: script property 1, `ConfiscateMoney`).
@@ -86,6 +88,7 @@ impl Actor {
             class_code: None,
             ally: false,
             sheriff_civilian: false,
+            civilian_kind: 0,
             sight_area: -1,
             wealth: 0,
             path: None,
@@ -167,6 +170,7 @@ pub fn parse_actors(m: &Mission, prof: &Profiles) -> Result<Vec<Actor>> {
                     }
                     a.script = script(&mut r)?;
                     a.sheriff_civilian = p.sheriff_civilian;
+                    a.civilian_kind = p.kind;
                     (a.rhs, a.class_code) = (Some(p.rhs.clone()), Some(p.code.clone()));
                     a
                 }
