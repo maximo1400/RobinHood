@@ -82,288 +82,285 @@ BINOP_SYM = {
 }
 
 # ---------------------------------------------------------------------------
-# Native functions: index -> (nargs, ret, name, confidence, thunk, impl)
-# nargs/ret/thunk/impl observed from the registration routine at 0x4075c0
-# (fills table *0x6c1944 with 265 thunks) and each thunk's arg-popping code.
-# ret: 'void' (thunk returns 0), 'bool' (and eax,0xff), 'int' (raw eax / pointer).
-# confidence: 'S' = name appears verbatim in an error string inside the impl,
-#             'I' = inferred from error text / tiny body, '' = unknown.
-_NAT = {
-    0: (2, 'void', 0x404a80, 0x577090, '', ''),
-    1: (2, 'void', 0x404ab0, 0x5770b0, 'SetScriptGlobal', 'I'),
-    2: (1, 'int', 0x404ae0, 0x577100, 'GetScriptGlobal', 'I'),
-    3: (1, 'int', 0x404b00, 0x571590, 'GetActor', 'I'),
-    4: (1, 'int', 0x404b20, 0x5716a0, 'GetGate', 'I'),
-    5: (1, 'int', 0x404b40, 0x571700, 'GetPatch', 'I'),
-    6: (1, 'int', 0x404b60, 0x5714f0, 'GetLocation', 'I'),
-    7: (1, 'int', 0x404b80, 0x5755f0, 'GetSoundSource', 'I'),
-    8: (1, 'int', 0x404ba0, 0x571760, '', ''),
-    9: (1, 'int', 0x404bc0, 0x571780, '', ''),
-    10: (1, 'int', 0x404be0, 0x579bd0, '', ''),
-    11: (1, 'int', 0x404c00, 0x579c90, '', ''),
-    12: (1, 'int', 0x404c20, 0x579d00, '', ''),
-    13: (1, 'int', 0x404c40, 0x579d70, '', ''),
-    14: (1, 'int', 0x404c60, 0x579de0, 'GetSoundSourceIndex', 'S'),
-    15: (1, 'int', 0x404c80, 0x579e80, '', ''),
-    16: (1, 'int', 0x404ca0, 0x579ef0, '', ''),
-    17: (1, 'void', 0x404cc0, 0x5714a0, '', ''),
-    18: (1, 'bool', 0x404cf0, 0x571270, 'CameraScrollTo?', 'I'),
-    19: (2, 'bool', 0x404d20, 0x571330, 'CameraMoveTo?', 'I'),
-    20: (1, 'bool', 0x404d50, 0x5713f0, 'CameraJumpTo?', 'I'),
-    21: (1, 'bool', 0x404d80, 0x571200, 'SetZoom', 'I'),
-    22: (1, 'bool', 0x404db0, 0x5714b0, '', ''),
-    23: (0, 'void', 0x404de0, 0x576170, '', ''),
-    24: (2, 'void', 0x404df0, 0x5788a0, 'SetMinimapDisplay', 'I'),
-    25: (2, 'void', 0x404e20, 0x578c70, 'ForceEmergencyBox', 'I'),
-    26: (2, 'void', 0x404e50, 0x5785b0, '', ''),
-    27: (1, 'void', 0x404e80, 0x5785d0, '', ''),
-    28: (1, 'void', 0x404eb0, 0x570a30, '', ''),
-    29: (0, 'void', 0x404ee0, 0x578c60, '', ''),
-    30: (0, 'bool', 0x404ef0, 0x570f00, 'BeginSequence?', 'I'),
-    31: (0, 'bool', 0x404f00, 0x571020, 'EndSequence', 'I'),
-    32: (0, 'int', 0x404f10, 0x571100, 'IncrementSequenceLevel', 'I'),
-    33: (1, 'bool', 0x404f20, 0x572ab0, 'RecordScrollCameraTo', 'S'),
-    34: (1, 'bool', 0x404f50, 0x572ba0, 'RecordJumpCameraTo', 'S'),
-    35: (1, 'bool', 0x404f80, 0x572d50, 'RecordSetZoom', 'S'),
-    36: (1, 'bool', 0x404fb0, 0x572e40, 'RecordDisplayMap', 'S'),
-    37: (3, 'bool', 0x404fe0, 0x577d30, 'RecordActionAvailable', 'S'),
-    38: (2, 'bool', 0x405020, 0x577e70, 'RecordCharacterAvailable', 'S'),
-    39: (1, 'bool', 0x405050, 0x577f30, 'RecordLockCameraOn', 'S'),
-    40: (0, 'bool', 0x405080, 0x577fe0, 'RecordClearCameraLock', 'S'),
-    41: (1, 'bool', 0x405090, 0x572a20, 'RecordPlayDialog', 'S'),
-    42: (2, 'bool', 0x4050c0, 0x572c70, 'RecordMoveCameraTo', 'S'),
-    43: (2, 'void', 0x4050f0, 0x578cb0, 'RecordSendMessage', 'S'),
-    44: (4, 'void', 0x405120, 0x578e50, 'RecordSendMessageWithArguments', 'S'),
-    45: (3, 'bool', 0x405150, 0x5740b0, 'RecordMove', 'S'),
-    46: (4, 'bool', 0x405180, 0x577650, 'RecordEnterGame', 'S'),
-    47: (4, 'bool', 0x4051c0, 0x5779a0, '', ''),
-    48: (2, 'bool', 0x405200, 0x574e70, 'RecordTurnTo', 'S'),
-    49: (2, 'bool', 0x405230, 0x573190, 'RecordPlayAnim', 'S'),
-    50: (2, 'bool', 0x405260, 0x573280, 'RecordPlayAnimLoop', 'S'),
-    51: (2, 'bool', 0x405290, 0x573370, 'RecordPlayAnimFreeze', 'S'),
-    52: (1, 'bool', 0x4052c0, 0x575120, 'RecordLockAI', 'S'),
-    53: (1, 'bool', 0x4052f0, 0x5751d0, 'RecordUnlockAI', 'S'),
-    54: (0, 'bool', 0x405320, 0x5753d0, 'RecordLockUser', 'S'),
-    55: (0, 'bool', 0x405330, 0x575470, 'RecordUnLockUser', 'S'),
-    56: (1, 'bool', 0x405340, 0x575350, 'RecordTimer', 'S'),
-    57: (4, 'bool', 0x405370, 0x573d10, 'RecordSeekActor', 'S'),
-    58: (1, 'bool', 0x4053b0, 0x6390a0, '(stub: returns 0)', 'I'),
-    59: (3, 'bool', 0x4053e0, 0x573450, 'RecordAction', 'S'),
-    60: (3, 'bool', 0x405410, 0x574f80, 'RecordReplaceAnim', 'S'),
-    61: (2, 'bool', 0x405440, 0x575050, 'RecordRestoreAnim', 'S'),
-    62: (3, 'bool', 0x405470, 0x5730b0, 'RecordSpeakPC', 'S'),
-    63: (3, 'bool', 0x4054a0, 0x574a70, 'RecordTakeCorpse', 'S'),
-    64: (3, 'bool', 0x4054d0, 0x574860, 'RecordEnterBuilding?', 'I'),
-    65: (1, 'bool', 0x405500, 0x574db0, 'RecordLeaveCorpse', 'S'),
-    66: (1, 'bool', 0x405530, 0x570dd0, '', ''),
-    67: (1, 'void', 0x405560, 0x5783b0, 'RecordStartMobileElement', 'S'),
-    68: (1, 'void', 0x405590, 0x578430, 'RecordStopMobileElement', 'S'),
-    69: (2, 'bool', 0x4055c0, 0x572ef0, 'RecordSpeak', 'S'),
-    70: (6, 'bool', 0x4055f0, 0x573da0, 'RecordSeekActorMessage', 'S'),
-    71: (8, 'bool', 0x405630, 0x573f00, 'RecordSeekActorMessageWithArguments', 'S'),
-    72: (1, 'void', 0x405680, 0x5784b0, 'RecordActiveMobileElement', 'S'),
-    73: (1, 'void', 0x4056b0, 0x578530, 'RecordDeactivateMobileElement', 'S'),
-    74: (0, 'int', 0x4056e0, 0x578050, '', ''),
-    75: (0, 'int', 0x4056f0, 0x5714d0, 'GetNumberOfActors?', 'I'),
-    76: (1, 'bool', 0x405700, 0x570a70, 'IsActor?', 'I'),
-    77: (1, 'bool', 0x405730, 0x570ae0, 'IsActorObject', 'S'),
-    78: (1, 'bool', 0x405760, 0x570a90, 'IsActorCharacter', 'S'),
-    79: (1, 'bool', 0x405790, 0x570b80, 'IsActorPC', 'S'),
-    80: (1, 'bool', 0x4057c0, 0x570c10, 'IsActorNPC', 'S'),
-    81: (1, 'bool', 0x4057f0, 0x570c60, 'IsActorSoldier', 'S'),
-    82: (1, 'bool', 0x405820, 0x570cb0, 'IsActorCivilian', 'S'),
-    83: (1, 'bool', 0x405850, 0x570bd0, 'IsActorAnimal', 'S'),
-    84: (1, 'bool', 0x405880, 0x570b30, 'IsActorCart', 'S'),
-    85: (1, 'bool', 0x4058b0, 0x570a50, 'IsNull', 'I'),
-    86: (2, 'bool', 0x4058e0, 0x570a60, 'IsSame', 'I'),
-    87: (1, 'bool', 0x405910, 0x579a70, 'IsActorDead', 'S'),
-    88: (1, 'bool', 0x405940, 0x579ac0, 'IsActorKO', 'S'),
-    89: (1, 'bool', 0x405970, 0x579b10, 'IsActorTied', 'S'),
-    90: (1, 'bool', 0x4059a0, 0x579b60, 'IsActorHS', 'S'),
-    91: (1, 'int', 0x4059d0, 0x5762d0, 'GetPosture', 'I'),
-    92: (2, 'void', 0x4059f0, 0x5763e0, 'SetPosture', 'I'),
-    93: (1, 'int', 0x405a20, 0x571a70, 'GetActorDirection', 'I'),
-    94: (2, 'bool', 0x405a40, 0x571ab0, 'SetActorDirection', 'I'),
-    95: (1, 'int', 0x405a70, 0x5717a0, 'GetActorLocation', 'S'),
-    96: (2, 'bool', 0x405a90, 0x5718d0, 'SetActorLocation', 'I'),
-    97: (2, 'bool', 0x405ac0, 0x571de0, 'IsCharacterInside', 'I'),
-    98: (2, 'bool', 0x405af0, 0x577cf0, '', ''),
-    99: (1, 'bool', 0x405b20, 0x570e70, 'UnBlip', 'S'),
-    100: (1, 'int', 0x405b50, 0x571550, 'GetMovementStyle', 'S'),
-    101: (1, 'int', 0x405b70, 0x578060, 'GetAction', 'S'),
-    102: (3, 'void', 0x405b90, 0x577500, 'InflictPain', 'I'),
-    103: (1, 'bool', 0x405bc0, 0x571b30, 'StopActor', 'I'),
-    104: (2, 'bool', 0x405bf0, 0x578160, 'NPCSees', 'I'),
-    105: (1, 'void', 0x405c20, 0x5786b0, 'EnableViewCone', 'I'),
-    106: (0, 'bool', 0x405c50, 0x578820, '', ''),
-    107: (1, 'void', 0x405c60, 0x578830, '', ''),
-    108: (3, 'bool', 0x405c90, 0x578690, '', ''),
-    109: (2, 'void', 0x405cc0, 0x578d80, 'SendMessage', 'I'),
-    110: (4, 'void', 0x405cf0, 0x578f20, 'SendMessageWithArguments', 'I'),
-    111: (0, 'int', 0x405d20, 0x579a20, '(stub: returns 0)', 'I'),
-    112: (1, 'bool', 0x405d30, 0x578710, '', ''),
-    113: (1, 'bool', 0x405d60, 0x575640, 'Deactivate', 'I'),
-    114: (1, 'bool', 0x405d90, 0x5756f0, 'Activate', 'S'),
-    115: (3, 'bool', 0x405dc0, 0x575760, 'SetActionAvailable', 'I'),
-    116: (2, 'bool', 0x405e00, 0x575870, 'SetCharacterAvailable', 'I'),
-    117: (3, 'bool', 0x405e30, 0x572300, 'SetProperty', 'I'),
-    118: (2, 'int', 0x405e60, 0x571fb0, 'GetProperty', 'I'),
-    119: (0, 'bool', 0x405e90, 0x5761f0, '', ''),
-    120: (0, 'bool', 0x405ea0, 0x576260, '', ''),
-    121: (0, 'int', 0x405eb0, 0x576a30, '', ''),
-    122: (0, 'int', 0x405ec0, 0x576af0, '', ''),
-    123: (2, 'bool', 0x405ed0, 0x575af0, 'SetAlertState', 'I'),
-    124: (1, 'int', 0x405f00, 0x575bf0, 'GetAlertState', 'I'),
-    125: (2, 'bool', 0x405f20, 0x575c80, 'SetAIState', 'I'),
-    126: (1, 'int', 0x405f50, 0x575e20, 'GetAIState', 'I'),
-    127: (2, 'bool', 0x405f70, 0x575ee0, '', ''),
-    128: (1, 'int', 0x405fa0, 0x575f00, 'GetAttitude', 'I'),
-    129: (3, 'bool', 0x405fc0, 0x575f70, 'SetAILevel', 'I'),
-    130: (3, 'void', 0x405ff0, 0x575fc0, 'StareAtActor', 'I'),
-    131: (3, 'void', 0x406020, 0x5760b0, 'StareAtLocation', 'I'),
-    132: (2, 'void', 0x406050, 0x576c50, 'SetPatrolPath', 'I'),
-    133: (3, 'void', 0x406080, 0x576cc0, 'SetPost', 'I'),
-    134: (2, 'void', 0x4060b0, 0x576d80, 'LockAI', 'I'),
-    135: (1, 'void', 0x4060e0, 0x576e00, 'UnlockAI', 'I'),
-    136: (2, 'void', 0x406110, 0x576eb0, 'ForceBattleDecision', 'I'),
-    137: (2, 'void', 0x406140, 0x571160, 'MakeNoise', 'S'),
-    138: (2, 'void', 0x406170, 0x576bb0, 'Freeze', 'I'),
-    139: (1, 'void', 0x4061a0, 0x576c30, '', ''),
-    140: (2, 'void', 0x4061d0, 0x5780d0, 'SetPathWalkingStyle', 'I'),
-    141: (1, 'int', 0x406200, 0x579a30, 'GetRank', 'I'),
-    142: (1, 'bool', 0x406220, 0x570d00, 'IsAnimationActive', 'S'),
-    143: (2, 'bool', 0x406250, 0x570d80, 'SetAnimationState', 'S'),
-    144: (1, 'bool', 0x406280, 0x570e20, '', ''),
-    145: (1, 'bool', 0x4062b0, 0x570e30, '', ''),
-    146: (1, 'bool', 0x4062e0, 0x570e50, '', ''),
-    147: (0, 'bool', 0x406310, 0x575510, '', ''),
-    148: (0, 'bool', 0x406320, 0x575530, '', ''),
-    149: (1, 'bool', 0x406330, 0x575560, '', ''),
-    150: (1, 'bool', 0x406360, 0x575590, '', ''),
-    151: (1, 'bool', 0x406390, 0x5755c0, '', ''),
-    152: (1, 'bool', 0x4063c0, 0x577150, 'RemoveActorFromBuilding', 'I'),
-    153: (2, 'bool', 0x4063f0, 0x577220, 'RemoveActorFromScriptZone', 'I'),
-    154: (2, 'bool', 0x406420, 0x577390, 'AddActorToScriptZone', 'I'),
-    155: (1, 'void', 0x406450, 0x578c50, '(stub: no-op)', 'I'),
-    156: (2, 'void', 0x406480, 0x5781f0, 'PutActorInBuilding', 'I'),
-    157: (2, 'void', 0x4064b0, 0x5782a0, '', ''),
-    158: (1, 'int', 0x4064e0, 0x571ea0, 'IsAnyCharacterInside', 'I'),
-    159: (0, 'int', 0x405d20, 0x579a20, '(stub: returns 0)', 'I'),
-    160: (2, 'int', 0x406500, 0x571b80, 'GetDistance', 'S'),
-    161: (1, 'int', 0x406530, 0x578680, 'Random', 'I'),
-    162: (1, 'void', 0x406550, 0x579f10, '', ''),
-    163: (0, 'int', 0x406580, 0x5791d0, '', ''),
-    164: (1, 'int', 0x406590, 0x5791f0, '', ''),
-    165: (1, 'void', 0x4065b0, 0x579210, 'AddPCToNextMissionTeam', 'I'),
-    166: (1, 'void', 0x4065e0, 0x579280, 'RemovePCFromNextMissionTeam', 'I'),
-    167: (0, 'int', 0x406610, 0x5792d0, '', ''),
-    168: (1, 'int', 0x406620, 0x579350, '', ''),
-    169: (1, 'bool', 0x406640, 0x5793a0, '', ''),
-    170: (0, 'bool', 0x406670, 0x5793e0, '', ''),
-    171: (0, 'int', 0x406680, 0x5793f0, '', ''),
-    172: (0, 'int', 0x406690, 0x579410, '', ''),
-    173: (0, 'bool', 0x4066a0, 0x5795b0, '', ''),
-    174: (0, 'int', 0x4066b0, 0x579300, '(HQ-mission method)', 'I'),
-    175: (2, 'void', 0x4066c0, 0x579000, '', ''),
-    176: (2, 'void', 0x4066f0, 0x5790b0, 'SetCompanyNumber', 'I'),
-    177: (2, 'void', 0x406720, 0x5790f0, 'SetAlwaysAttentive', 'S'),
-    178: (1, 'void', 0x406750, 0x5795c0, 'WinBlazon', 'S'),
-    179: (1, 'void', 0x406780, 0x5796d0, 'LoseBlazon', 'S'),
-    180: (2, 'void', 0x4067b0, 0x579760, 'SetInvisible', 'S'),
-    181: (1, 'bool', 0x4067e0, 0x5797c0, 'IsInvisible', 'S'),
-    182: (1, 'bool', 0x406810, 0x579810, '', ''),
-    183: (1, 'bool', 0x406840, 0x579820, '', ''),
-    184: (1, 'bool', 0x406870, 0x579830, '', ''),
-    185: (1, 'bool', 0x4068a0, 0x579840, '', ''),
-    186: (2, 'void', 0x4068d0, 0x579850, '', ''),
-    187: (2, 'void', 0x406900, 0x579870, '', ''),
-    188: (2, 'void', 0x406930, 0x579880, '', ''),
-    189: (2, 'void', 0x406960, 0x5798a0, '', ''),
-    190: (3, 'void', 0x406990, 0x5786f0, '', ''),
-    191: (2, 'void', 0x4069c0, 0x5787f0, 'ActivateDoor?', 'I'),
-    192: (0, 'int', 0x4069f0, 0x5798c0, '', ''),
-    193: (1, 'int', 0x406a00, 0x5798f0, 'GetScrollStatus', 'S'),
-    194: (2, 'void', 0x406a20, 0x579950, 'SetScrollStatus', 'S'),
-    195: (1, 'int', 0x406a50, 0x579430, 'GetCampaignValue', 'I'),
-    196: (2, 'void', 0x406a70, 0x579470, 'SetCampaignCustomValue', 'I'),
-    197: (2, 'int', 0x406aa0, 0x5794b0, 'GetNPCCustomValue', 'I'),
-    198: (3, 'void', 0x406ad0, 0x579520, 'SetNPCCustomValue', 'I'),
-    199: (3, 'void', 0x406b00, 0x5799d0, '', ''),
-    200: (2, 'void', 0x406b30, 0x579a00, '', ''),
-    201: (1, 'int', 0x406b60, 0x571610, 'GetBeamMe', 'I'),
-    202: (1, 'void', 0x406b80, 0x579f30, '', ''),
-    203: (1, 'void', 0x406bb0, 0x579fa0, 'RecordDisplayPopupText', 'S'),
-    204: (1, 'int', 0x406be0, 0x57a060, 'GetNumberOfActorsInSector', 'S'),
-    205: (2, 'int', 0x406c00, 0x57a0a0, 'GetActorInSector', 'S'),
-    206: (2, 'int', 0x406c30, 0x57a280, 'BitAnd', 'I'),
-    207: (2, 'int', 0x406c60, 0x57a290, 'BitOr', 'I'),
-    208: (2, 'int', 0x406c90, 0x57a2a0, 'BitXor', 'I'),
-    209: (2, 'bool', 0x406cc0, 0x57a2b0, 'HasPCAction', 'S'),
-    210: (1, 'bool', 0x406cf0, 0x57a4c0, 'HasAnyPCAction', 'S'),
-    211: (0, 'int', 0x406d20, 0x57a8e0, '', ''),
-    212: (4, 'bool', 0x406d30, 0x5743a0, 'RecordMoveNear?', 'I'),
-    213: (3, 'int', 0x406d70, 0x571c60, 'ComputeLocationBetween', 'S'),
-    214: (1, 'void', 0x406da0, 0x579160, 'DeclareAsCombatTrainer', 'S'),
-    215: (1, 'int', 0x406dd0, 0x57a950, '', ''),
-    216: (0, 'int', 0x406df0, 0x57aa20, '', ''),
-    217: (1, 'int', 0x406e00, 0x57aa50, '', ''),
-    218: (2, 'void', 0x406e20, 0x57aa70, 'AddAsSubordinate', 'S'),
-    219: (1, 'void', 0x406e50, 0x57acc0, 'RemoveAllSubordinates', 'S'),
-    220: (1, 'void', 0x406e80, 0x57ad30, 'SwitchToAlertPath', 'S'),
-    221: (1, 'bool', 0x406eb0, 0x57ad90, 'IsActorRider', 'S'),
-    222: (1, 'bool', 0x406ee0, 0x570ec0, 'IsUnblipped', 'S'),
-    223: (1, 'bool', 0x406f10, 0x579730, 'IsBlazonWon?', 'I'),
-    224: (4, 'int', 0x406f40, 0x57adf0, 'CreateRepulsivePoint', 'I'),
-    225: (1, 'void', 0x406f70, 0x57ae60, '', ''),
-    226: (1, 'void', 0x406fa0, 0x577df0, 'RecordFreezeAll', 'S'),
-    227: (1, 'void', 0x406fd0, 0x57ae40, '', ''),
-    228: (3, 'void', 0x407000, 0x57aed0, 'SetEmoticon', 'I'),
-    229: (1, 'void', 0x407030, 0x5729a0, 'ConfiscateMoney', 'I'),
-    230: (1, 'bool', 0x407060, 0x571e30, '', ''),
-    231: (1, 'bool', 0x407090, 0x571ef0, 'AreAllEnemiesInsideHS', 'S'),
-    232: (1, 'void', 0x4070c0, 0x57afe0, 'AddPCToGang?', 'I'),
-    233: (2, 'void', 0x4070f0, 0x5785f0, 'AttachScrollToNPC', 'I'),
-    234: (0, 'bool', 0x407120, 0x579690, '', ''),
-    235: (1, 'bool', 0x407130, 0x57b080, 'IsBonusItemPickedUp', 'S'),
-    236: (0, 'int', 0x407160, 0x57b0f0, 'GetRansomMoney', 'S'),
-    237: (1, 'void', 0x407170, 0x57b120, 'SetRansomMoney', 'S'),
-    238: (0, 'int', 0x4071a0, 0x57b150, '', ''),
-    239: (0, 'void', 0x4071b0, 0x57b160, 'Debrief', 'I'),
-    240: (1, 'bool', 0x4071c0, 0x570d40, 'IsActorActive', 'S'),
-    241: (3, 'void', 0x4071f0, 0x57b2b0, '', ''),
-    242: (3, 'void', 0x407220, 0x57b2f0, 'SetExperiences', 'S'),
-    243: (1, 'bool', 0x407250, 0x575290, 'RecordUnBlip', 'S'),
-    244: (2, 'void', 0x407280, 0x57b350, '', ''),
-    245: (0, 'int', 0x4072b0, 0x57b370, '', ''),
-    246: (1, 'bool', 0x4072c0, 0x57b3d0, '', ''),
-    247: (1, 'void', 0x4072f0, 0x57b450, 'TransformHandleTargetToTakeTarget', 'S'),
-    248: (1, 'bool', 0x407320, 0x57b4f0, 'IsPCSelected', 'S'),
-    249: (0, 'int', 0x407350, 0x57b5e0, '', ''),
-    250: (1, 'int', 0x407360, 0x57b5f0, 'GetSelectedPC', 'S'),
-    251: (0, 'void', 0x407380, 0x57b780, '', ''),
-    252: (1, 'void', 0x407390, 0x57b7a0, 'MakePCCrouched', 'S'),
-    253: (1, 'bool', 0x4073c0, 0x57b800, '', ''),
-    254: (2, 'void', 0x4073f0, 0x57ba50, '', ''),
-    255: (1, 'bool', 0x407420, 0x57a6d0, '', ''),
-    256: (1, 'int', 0x407450, 0x57ba60, 'GetPCType', 'I'),
-    257: (2, 'void', 0x407470, 0x57bdb0, 'SelectPC', 'I'),
-    258: (1, 'bool', 0x4074a0, 0x57bed0, 'HasAnyActionSelected', 'S'),
-    259: (1, 'int', 0x4074d0, 0x5766f0, 'GetActionState', 'I'),
-    260: (2, 'void', 0x4074f0, 0x576830, 'SetActionState', 'I'),
-    261: (0, 'bool', 0x407520, 0x57bfe0, '', ''),
-    262: (1, 'void', 0x407530, 0x57bff0, '', ''),
-    263: (2, 'void', 0x407560, 0x57c500, 'LinkTargetToPatch', 'S'),
-    264: (3, 'void', 0x407590, 0x573010, 'ForbidNPCRemark', 'I'),
-}
-
-
-# ---------------------------------------------------------------------------
-# Native signatures (workstream F round 2): index -> (name, src, args, ret, conf, description)
-#  src : 'E' = name verbatim from an error string in the implementation (or its thunk text),
-#        'I' = descriptive name inferred from the implementation body / script usage.
-#  args: comma-separated argument kinds (see ARG_KINDS); '' = no args.
-#  ret : return kind ('void' = thunk returns 0).
-#  conf: 'O' purpose observed in code, 'I' inferred, '?' purpose unknown.
+# Native functions, one row per index. Registration routine 0x4075c0 (table 0x6c1944).
+#  name, src: 'E' = verbatim from an error string, 'I' = inferred
+#  args: argument kinds (ARG_KINDS), '-' = none; ret: return kind
+#  conf: 'O' observed in code, 'I' inferred, '?' unknown
+#  thunk-ret: 'void' (thunk returns 0), 'bool' (and eax,0xff), 'int' (raw eax); thunk and impl addresses
+_TABLE = r"""
+  0 InitScriptGlobal                     I int,int            void     O void 404a80 577090  Grow the engine script-global vector (engine+0x4c5c) to hold id and store value
+  1 SetScriptGlobal                      I int,int            void     O void 404ab0 5770b0  Store value in script global [id]
+  2 GetScriptGlobal                      I int                int      O int  404ae0 577100  Read script global [id]
+  3 GetActor                             I int                actor    O int  404b00 571590  Actor handle by level index (0x6c0f34 list, then engine+0x497c)
+  4 GetGate                              I int                gate     O int  404b20 5716a0  Gate/door handle by level index
+  5 GetPatch                             I int                patch    O int  404b40 571700  Patch handle by level index
+  6 GetLocation                          I int                location O int  404b60 5714f0  Location (point/zone) handle by level index
+  7 GetSoundSource                       I int                sound    O int  404b80 5755f0  Sound-source handle by level index
+  8 GetBuilding                          I int                building I int  404ba0 571760  Building handle by index (level+0x40c4)
+  9 GetPath                              I int                path     I int  404bc0 571780  Patrol path handle by index (0x6c0b9c+8)
+ 10 GetActorIndex                        I actor              int      O int  404be0 579bd0  Reverse lookup: level index of actor, -1 if none
+ 11 GetGateIndex                         I gate               int      O int  404c00 579c90  Reverse lookup of a gate, -1 if none
+ 12 GetPatchIndex                        I patch              int      O int  404c20 579d00  Reverse lookup of a patch, -1 if none
+ 13 GetLocationIndex                     I location           int      O int  404c40 579d70  Reverse lookup of a location (level+0x40e4), -1 if none
+ 14 GetSoundSourceIndex                  E sound              int      O int  404c60 579de0  Reverse lookup of a sound source, -1 if none
+ 15 GetBuildingIndex                     I building           int      O int  404c80 579e80  Reverse lookup of a building, -1 if none
+ 16 GetPathIndex                         I path               int      O int  404ca0 579ef0  Reverse lookup of a path, -1 if none
+ 17 ShowDialogBox                        I int                void     ? void 404cc0 5714a0  Opens a UI dialog via FUN_0052b070; exact meaning unknown
+ 18 CameraScrollTo                       I location           bool     O bool 404cf0 571270  Scroll camera to location (speed 2.0); error on NULL
+ 19 CameraMoveTo                         I location,float     bool     O bool 404d20 571330  Move camera to location at given speed
+ 20 CameraJumpTo                         I location           bool     O bool 404d50 5713f0  Jump camera to location ("Trying to move the camera to NULL")
+ 21 SetZoom                              I float              bool     O bool 404d80 571200  Set map zoom (0.5 / 1.0 / 2.0)
+ 22 SetScreenFade                        I bool               bool     ? bool 404db0 5714b0  Toggles a display effect FUN_0054b150(p,0) (same as sequence order 9); fade guess
+ 23 PostUIEvent24                        I -                  void     ? void 404de0 576170  Posts UI event 0x24; purpose unknown
+ 24 SetMinimapDisplay                    I actor,int          void     O void 404df0 5788a0  Minimap dot code for actor (0,1,100-102,111,200-202,222,300-302,333,500,666)
+ 25 ForceEmergencyBox                    I zone,int           void     I void 404e20 578c70  Force emergency box on a zone; int converted to float
+ 26 AddObjective                         I text,bool          void     I void 404e50 5785b0  Add mission objective (text id, primary flag) to engine+0x42f4
+ 27 CompleteObjective                    I text               void     I void 404e80 5785d0  Mark objective done (FUN_005a2df0)
+ 28 SetMissionEndState                   I int                void     I void 404eb0 570a30  Mission result 0 running / 1 / 2 (0x6c0fa8+0x4a58); used by CheckVictoryCondition
+ 29 SetMissionEndFlag                    I -                  void     ? void 404ee0 578c60  Sets 0x6c0fa8+0x4a56 = 1; purpose unknown
+ 30 BeginSequence                        I -                  bool     O bool 404ef0 570f00  Open a recorded sequence (error text says "Script error in Start")
+ 31 EndSequence                          I -                  bool     O bool 404f00 571020  Close and launch the current sequence (error text "Script Error in Thanx")
+ 32 IncrementSequenceLevel               I -                  int      O int  404f10 571100  Increment sequence nesting level, returns it
+ 33 RecordScrollCameraTo                 E location           bool     O bool 404f20 572ab0  Sequence: scroll camera to location
+ 34 RecordJumpCameraTo                   E location           bool     O bool 404f50 572ba0  Sequence: jump camera to location
+ 35 RecordSetZoom                        E float              bool     O bool 404f80 572d50  Sequence: set zoom
+ 36 RecordDisplayMap                     E int                bool     O bool 404fb0 572e40  Sequence: show/hide map
+ 37 RecordActionAvailable                E pc,action,bool     bool     O bool 404fe0 577d30  Sequence: enable/disable a PC action
+ 38 RecordCharacterAvailable             E pc,bool            bool     O bool 405020 577e70  Sequence: enable/disable a PC
+ 39 RecordLockCameraOn                   E actor              bool     O bool 405050 577f30  Sequence: lock camera on actor
+ 40 RecordClearCameraLock                E -                  bool     O bool 405080 577fe0  Sequence: clear camera lock
+ 41 RecordPlayDialog                     E text               bool     O bool 405090 572a20  Sequence: play dialog id
+ 42 RecordMoveCameraTo                   E location,int       bool     O bool 4050c0 572c70  Sequence: move camera to location at speed
+ 43 RecordSendMessage                    E actor,msg          void     O void 4050f0 578cb0  Sequence: send message (actor NULL = StartUp)
+ 44 RecordSendMessageWithArguments       E actor,msg,int,int  void     O void 405120 578e50  Sequence: send message with two args
+ 45 RecordMove                           E actor,location,style bool     O bool 405150 5740b0  Sequence: move actor to location (0 walk, 1 run, 2 ?)
+ 46 RecordEnterGame                      E actor,location,dir,style bool     O bool 405180 577650  Sequence: actor enters map at location
+ 47 RecordMoveAndFace                    I actor,location,dir,style bool     I bool 4051c0 5779a0  Sequence: move to location then face direction (no name string)
+ 48 RecordTurnTo                         E actor,location     bool     O bool 405200 574e70  Sequence: turn actor towards location
+ 49 RecordPlayAnim                       E actor,anim_id      bool     O bool 405230 573190  Sequence: play animation once
+ 50 RecordPlayAnimLoop                   E actor,anim_id      bool     O bool 405260 573280  Sequence: loop animation
+ 51 RecordPlayAnimFreeze                 E actor,anim_id      bool     O bool 405290 573370  Sequence: play animation and hold last frame
+ 52 RecordLockAI                         E actor              bool     O bool 4052c0 575120  Sequence: lock AI of actor
+ 53 RecordUnlockAI                       E actor              bool     O bool 4052f0 5751d0  Sequence: unlock AI of actor
+ 54 RecordLockUser                       E -                  bool     O bool 405320 5753d0  Sequence: lock player input
+ 55 RecordUnLockUser                     E -                  bool     O bool 405330 575470  Sequence: unlock player input
+ 56 RecordTimer                          E int                bool     O bool 405340 575350  Sequence: wait N ticks
+ 57 RecordSeekActor                      E actor,actor,style,float bool     O bool 405370 573d10  Sequence: actor walks/runs to within distance of target
+ 58 Stub58                               I any                bool     O bool 4053b0 6390a0  Stub: returns 0
+ 59 RecordAction                         E actor,action,int   bool     O bool 4053e0 573450  Sequence: actor performs action (arg e.g. antagonist index)
+ 60 RecordReplaceAnim                    E actor,anim_id,anim_id bool     O bool 405410 574f80  Sequence: replace one animation by another
+ 61 RecordRestoreAnim                    E actor,anim_id      bool     O bool 405440 575050  Sequence: restore replaced animation
+ 62 RecordSpeakPC                        E pc,text,int        bool     O bool 405470 5730b0  Sequence: PC speech
+ 63 RecordTakeCorpse                     E pc,actor,bool      bool     O bool 4054a0 574a70  Sequence: PC picks up body (run flag)
+ 64 RecordEnterBuilding                  I actor,location,style bool     I bool 4054d0 574860  Sequence: enter building via door within 300 px of location
+ 65 RecordLeaveCorpse                    E pc                 bool     O bool 405500 574db0  Sequence: PC drops carried body
+ 66 RecordRestartAnimation               I anim               bool     I bool 405530 570dd0  Sequence: restart/stop background animation (FUN_005bd5b0(0); SetAnimationState error text)
+ 67 RecordStartMobileElement             E int                void     O void 405560 5783b0  Sequence: start mobile element
+ 68 RecordStopMobileElement              E int                void     O void 405590 578430  Sequence: stop mobile element
+ 69 RecordSpeak                          E human,text         bool     O bool 4055c0 572ef0  Sequence: NPC/PC speech id (<120)
+ 70 RecordSeekActorMessage               E actor,actor,style,float,actor,msg bool     O bool 4055f0 573da0  Sequence: seek target then send message to msgTarget
+ 71 RecordSeekActorMessageWithArguments  E actor,actor,style,float,actor,msg,int,int bool     O bool 405630 573f00  Same, message >= 1000 with two args
+ 72 RecordActiveMobileElement            E int                void     O void 405680 5784b0  Sequence: activate mobile element
+ 73 RecordDeactivateMobileElement        E int                void     O void 4056b0 578530  Sequence: deactivate mobile element
+ 74 GetContextActor                      I -                  actor    O int  4056e0 578050  Returns *0x6c100c: actor the current handler is about (zone enterer, activated object, ...)
+ 75 GetNumberOfActors                    I -                  int      O int  4056f0 5714d0  Number of level actors
+ 76 IsActorAnimation                     I actor              bool     O bool 405700 570a70  actor type&3 == 1 (background animation)
+ 77 IsActorObject                        E actor              bool     O bool 405730 570ae0  type&3 == 3
+ 78 IsActorCharacter                     E actor              bool     O bool 405760 570a90  type&3 == 0
+ 79 IsActorPC                            E actor              bool     O bool 405790 570b80  type&0xf == 0xc
+ 80 IsActorNPC                           E actor              bool     O bool 4057c0 570c10  type&0xf == 4
+ 81 IsActorSoldier                       E actor              bool     O bool 4057f0 570c60  type&0x1f == 0x14
+ 82 IsActorCivilian                      E actor              bool     O bool 405820 570cb0  type&0x1f == 4
+ 83 IsActorAnimal                        E actor              bool     O bool 405850 570bd0  character with type&7 == 0
+ 84 IsActorCart                          E actor              bool     O bool 405880 570b30  type&3 == 2
+ 85 IsNull                               I any                bool     O bool 4058b0 570a50  handle == 0
+ 86 IsSame                               I any,any            bool     O bool 4058e0 570a60  handle == handle
+ 87 IsActorDead                          E actor              bool     O bool 405910 579a70  vfunc +0x48
+ 88 IsActorKO                            E actor              bool     O bool 405940 579ac0  knocked out
+ 89 IsActorTied                          E actor              bool     O bool 405970 579b10  state 0x12
+ 90 IsActorHS                            E actor              bool     O bool 4059a0 579b60  dead, tied or KO ("hors service")
+ 91 GetPosture                           I human              posture  O int  4059d0 5762d0  Posture code (0,2,4..16,666)
+ 92 SetPosture                           I human,posture      void     I void 4059f0 5763e0  Set posture
+ 93 GetActorDirection                    I actor              dir      O int  405a20 571a70  Facing 0..15
+ 94 SetActorDirection                    I actor,dir          bool     O bool 405a40 571ab0  Set facing
+ 95 GetActorLocation                     E actor              location O int  405a70 5717a0  Allocates a temporary location at the actor position
+ 96 SetActorLocation                     I actor,location     bool     O bool 405a90 5718d0  Teleport actor (NULL location = remove from map)
+ 97 IsCharacterInside                    I actor,zone         bool     O bool 405ac0 571de0  Actor is inside zone
+ 98 IsActorInBuilding                    I actor,building     bool     I bool 405af0 577cf0  Actor inside building (0 = any interior)
+ 99 UnBlip                               E actor              bool     O bool 405b20 570e70  Clear blipped flag (actor+8)
+100 GetMovementStyle                     E actor              bool     O int  405b50 571550  Returns (style == 3)
+101 GetAction                            E actor              action   O int  405b70 578060  Current action of actor
+102 InflictPain                          I actor,int,bool     void     I void 405b90 577500  Damage actor by amount
+103 StopActor                            I actor              bool     O bool 405bc0 571b30  Stop current movement/orders
+104 NPCSees                              I npc,human          bool     O bool 405bf0 578160  NPC can see character
+105 EnableViewCone                       I npc                void     O void 405c20 5786b0  Enable view cone display
+106 GetUIFlag17                          I -                  bool     ? bool 405c50 578820  Reads a UI flag (+0x17); unknown
+107 SetUIFlag17                          I bool               void     ? void 405c60 578830  Sets that UI flag and posts UI event 0x27; unknown
+108 CallFilterAIEvent                    I any,int,int        bool     I bool 405c90 578690  Invokes script handler FilterAIEvent(arg2,arg3)
+109 SendMessage                          I actor,msg          void     O void 405cc0 578d80  Call ProcessMessage(msg,0,0) on actor script (NULL = StartUp)
+110 SendMessageWithArguments             I actor,msg,int,int  void     O void 405cf0 578f20  ProcessMessage(msg,a1,a2)
+111 GetNullActor                         I -                  actor    O int  405d20 579a20  Returns 0 (shared thunk with #159)
+112 Select                               E int                bool     O bool 405d30 578710  Select PCs by mask (31 all, 0 none) ("For the method Select")
+113 Deactivate                           I actor              bool     O bool 405d60 575640  Deactivate actor (actor+0x12)
+114 Activate                             E actor              bool     O bool 405d90 5756f0  Activate actor
+115 SetActionAvailable                   I pc,action,bool     bool     O bool 405dc0 575760  Enable/disable PC action 0..5
+116 SetCharacterAvailable                I pc,bool            bool     O bool 405e00 575870  Enable/disable PC
+117 SetProperty                          I actor,int,int      bool     O bool 405e30 572300  Property 0 arrows, 1 money, 2 life, 3 concussion, ...
+118 GetProperty                          I actor,int          int      O int  405e60 571fb0  Read property
+119 IsAnyCivilianDead                    I -                  bool     O bool 405e90 5761f0
+120 IsAnySoldierDead                     I -                  bool     O bool 405ea0 576260
+121 GetMaxSoldierAlertState              I -                  int      O int  405eb0 576a30  0..2
+122 GetMaxCivilianAlertState             I -                  int      I int  405ec0 576af0  0..2
+123 SetAlertState                        I npc,int            bool     O bool 405ed0 575af0  0 calm, 1 suspicious, 2 alert
+124 GetAlertState                        I npc                int      O int  405f00 575bf0
+125 SetAIState                           I npc,int            bool     O bool 405f20 575c80  AI state (1,3,7,...)
+126 GetAIState                           I npc                int      O int  405f50 575e20
+127 SetAIAttitude                        E npc,int            bool     O bool 405f70 575ee0  Obsolete: only raises an error
+128 GetAttitude                          I npc                int      O int  405fa0 575f00
+129 SetAILevel                           I npc,int,int        bool     O bool 405fc0 575f70  No-op
+130 StareAtActor                         I npc,actor,int      void     O void 405ff0 575fc0  NPC stares at actor for duration
+131 StareAtLocation                      I npc,location,int   void     O void 406020 5760b0  NPC stares at location
+132 SetPatrolPath                        I npc,path           void     O void 406050 576c50
+133 SetPost                              I npc,location,dir   void     O void 406080 576cc0  Guard post and facing
+134 LockAI                               I actor,bool         void     O void 4060b0 576d80
+135 UnlockAI                             I actor              void     O void 4060e0 576e00
+136 ForceBattleDecision                  I soldier,int        void     I void 406110 576eb0
+137 MakeNoise                            E location,int       void     O void 406140 571160  Noise at location (0/1 loudness)
+138 Freeze                               I human,bool         void     O void 406170 576bb0
+139 SetEngineFlag4d84                    I bool               void     ? void 4061a0 576c30  Sets engine+0x4d84; unknown
+140 SetPathWalkingStyle                  I npc,style          void     O void 4061d0 5780d0  0 walk / 1 run
+141 GetRank                              I soldier            int      O int  406200 579a30
+142 IsAnimationActive                    E anim               bool     O bool 406220 570d00
+143 SetAnimationState                    E anim,bool          bool     O bool 406250 570d80
+144 IsPatchActive                        I patch              bool     O bool 406280 570e20  First byte of patch
+145 ActivatePatch                        I patch              bool     O bool 4062b0 570e30  FUN_00550150, plays sound 0x95
+146 DeactivatePatch                      I patch              bool     O bool 4062e0 570e50  Plays sound 0x94
+147 StopAllScriptSounds                  I -                  bool     I bool 406310 575510
+148 RestartAmbientSounds                 I -                  bool     I bool 406320 575530
+149 PlaySoundSource                      I sound              bool     I bool 406330 575560
+150 StopSoundSource                      I sound              bool     I bool 406360 575590
+151 DestroySoundSource                   I sound              bool     I bool 406390 5755c0
+152 RemoveActorFromBuilding              I actor              bool     O bool 4063c0 577150
+153 RemoveActorFromScriptZone            I actor,zone         bool     O bool 4063f0 577220
+154 AddActorToScriptZone                 I actor,zone         bool     O bool 406420 577390
+155 Stub155                              I any                void     O void 406450 578c50  No-op
+156 PutActorInBuilding                   I actor,building     void     O void 406480 5781f0
+157 SetZoneFlag                          I zone,bool          void     ? void 4064b0 5782a0  Sets a flag on zone and its actors; unknown
+158 GetFirstActorInSector                I zone               actor    O int  4064e0 571ea0  First actor inside zone (0 if empty)
+159 GetNullLocation                      I -                  location O int  405d20 579a20  Returns 0 (shared thunk with #111)
+160 GetDistance                          E location,location  int      O int  406500 571b80
+161 Random                               I int                int      O int  406530 578680  0..n-1
+162 DebugPrint                           I int                void     I void 406550 579f10  printf("%d\n")
+163 GetNumberOfGangMembers               I -                  int      O int  406580 5791d0
+164 GetGangMemberPC                      I int                pc       O int  406590 5791f0  FUN_004e3020
+165 AddPCToNextMissionTeam               I pc                 void     O void 4065b0 579210
+166 RemovePCFromNextMissionTeam          I pc                 void     O void 4065e0 579280
+167 GetNumberOfMissionTeamProfiles       I -                  int      O int  406610 5792d0
+168 GetMissionTeamPC                     I int                pc       O int  406620 579350
+169 IsPCInMissionTeam                    I pc                 bool     O bool 406640 5793a0
+170 IsMissionTeamComplete                I -                  bool     I bool 406670 5793e0  FUN_00453cd0
+171 GetCampaignCurrent171                I -                  int      ? int  406680 5793f0  Reads a current campaign value; unknown
+172 GetCampaignCurrent172                I -                  int      ? int  406690 579410  Reads a current campaign value; unknown
+173 GetGameFlag57                        I -                  bool     ? bool 4066a0 5795b0  *(0x6c0b3c)+0x57; unknown
+174 HQMissionMethod                      I -                  int      ? int  4066b0 579300  Error text mentions "HQ mission"
+175 SetBeamMeLocation                    I int,location       void     I void 4066c0 579000  Pairs with GetBeamMe
+176 SetCompanyNumber                     I soldier,int        void     O void 4066f0 5790b0
+177 SetAlwaysAttentive                   E npc,bool           void     O void 406720 5790f0
+178 WinBlazon                            E actor              void     O void 406750 5795c0
+179 LoseBlazon                           E actor              void     O void 406780 5796d0
+180 SetInvisible                         E actor,bool         void     O void 4067b0 579760
+181 IsInvisible                          E actor              bool     O bool 4067e0 5797c0
+182 GetGateFlag8c                        I gate               bool     I bool 406810 579810  gate+0x8c (locked?)
+183 GetGateFlag8f                        I gate               bool     I bool 406840 579820  gate+0x8f
+184 GetGateFlag8e                        I gate               bool     I bool 406870 579830  gate+0x8e
+185 GetGateFlag8d                        I gate               bool     I bool 4068a0 579840  gate+0x8d
+186 SetGateFlag8c                        I gate,bool          void     I void 4068d0 579850  gate+0x8c (used by LockDoor helpers)
+187 SetGateFlag8f                        I gate,bool          void     I void 406900 579870  gate+0x8f
+188 SetGateFlag8e                        I gate,bool          void     I void 406930 579880  gate+0x8e
+189 SetGateFlag8d                        I gate,bool          void     I void 406960 5798a0  gate+0x8d
+190 SetObjectFieldB4                     I any,any,any        void     ? void 406990 5786f0  Sets +0xb4; unknown
+191 SetDoorActivation                    I bool,gate          void     O void 4069c0 5787f0  "Door for activation not found"
+192 GetSelfObject                        I -                  object   O int  4069f0 5798c0  *0x6c09ec (current object; used as scroll)
+193 GetScrollStatus                      E scroll             int      O int  406a00 5798f0  0..3
+194 SetScrollStatus                      E scroll,int         void     O void 406a20 579950  0..3
+195 GetCampaignValue                     I int                int      O int  406a50 579430  id 0..19
+196 SetCampaignCustomValue               I int,int            void     O void 406a70 579470
+197 GetNPCCustomValue                    I npc,int            int      O int  406aa0 5794b0  slot 0..9
+198 SetNPCCustomValue                    I npc,int,int        void     O void 406ad0 579520
+199 SetProductionZone                    I int,location,int   void     I void 406b00 5799d0  Sherwood InitializeProductionZones
+200 AddProductionZonePoint               I int,location       void     I void 406b30 579a00
+201 GetBeamMe                            I int                pc       I int  406b60 571610
+202 DisplayPopupText                     I text               void     I void 406b80 579f30  Immediate version of #203
+203 RecordDisplayPopupText               E text               void     O void 406bb0 579fa0
+204 GetNumberOfActorsInSector            E zone               int      O int  406be0 57a060
+205 GetActorInSector                     E zone,int           actor    O int  406c00 57a0a0
+206 BitAnd                               I int,int            int      O int  406c30 57a280
+207 BitOr                                I int,int            int      O int  406c60 57a290
+208 BitXor                               I int,int            int      O int  406c90 57a2a0
+209 HasPCAction                          E pc,action          bool     O bool 406cc0 57a2b0
+210 HasAnyPCAction                       E action             bool     O bool 406cf0 57a4c0
+211 GetMainPC                            I -                  pc       I int  406d20 57a8e0  First PC whose vfunc+0x168 is true
+212 RecordMoveNear                       I actor,location,style,int bool     I bool 406d30 5743a0  Sequence: move to within distance of location
+213 ComputeLocationBetween               E location,location,float location O int  406d70 571c60  Interpolated location (t)
+214 DeclareAsCombatTrainer               E npc                void     O void 406da0 579160
+215 GetSpecialItem                       I int                object   I int  406dd0 57a950  Object with subtype 0x1a+i (0..6)
+216 GetNumberOfPCs                       I -                  int      O int  406df0 57aa20
+217 GetPC                                I int                pc       O int  406e00 57aa50
+218 AddAsSubordinate                     E npc,npc            void     O void 406e20 57aa70  chief, subordinate
+219 RemoveAllSubordinates                E npc                void     O void 406e50 57acc0
+220 SwitchToAlertPath                    E npc                void     O void 406e80 57ad30
+221 IsActorRider                         E actor              bool     O bool 406eb0 57ad90
+222 IsUnblipped                          E actor              bool     O bool 406ee0 570ec0
+223 IsBlazonWon                          I actor              bool     I bool 406f10 579730  Error text mentions LoseBlazon
+224 CreateRepulsivePoint                 I location,float,float,int repulsor I int  406f40 57adf0
+225 SetEngineValue4cc0                   I int                void     ? void 406f70 57ae60  Stores short in engine+0x4cc0 and updates NPCs; unknown
+226 RecordFreezeAll                      E bool               void     O void 406fa0 577df0
+227 RemoveRepulsivePoint                 I repulsor           void     I void 406fd0 57ae40  FUN_004eca10
+228 SetEmoticon                          I npc,int,int        void     O void 407000 57aed0  type, duration
+229 ConfiscateMoney                      I human              void     O void 407030 5729a0
+230 AreAllPCsInside                      I zone               bool     O bool 407060 571e30
+231 AreAllEnemiesInsideHS                E zone               bool     O bool 407090 571ef0
+232 AddPCToGang                          I pc                 void     I void 4070c0 57afe0
+233 AttachScrollToNPC                    I npc,scroll         void     O void 4070f0 5785f0  NULL scroll detaches
+234 AreAllBlazonsWon                     I -                  bool     I bool 407120 579690
+235 IsBonusItemPickedUp                  E object             bool     O bool 407130 57b080
+236 GetRansomMoney                       E -                  int      O int  407160 57b0f0
+237 SetRansomMoney                       E int                void     O void 407170 57b120
+238 GetScreenValue1c                     I -                  int      ? int  4071a0 57b150  Reads screen/camera +0x1c; unknown
+239 Debrief                              I -                  void     O void 4071b0 57b160  Invokes script handler "Debrief"
+240 IsActorActive                        E actor              bool     O bool 4071c0 570d40
+241 SetProfileExperiences                I int,int,int        void     I void 4071f0 57b2b0  Profile variant of #242
+242 SetExperiences                       E pc,int,int         void     O void 407220 57b2f0
+243 RecordUnBlip                         E actor              bool     O bool 407250 575290
+244 SetPatchAnimationActive              I patch,bool         void     I void 407280 57b350  patch+0x18 -> +0x12
+245 GetNumberOfLivingPCs                 I -                  int      I int  4072b0 57b370
+246 AreAllLivingPCsInside                I zone               bool     I bool 4072c0 57b3d0
+247 TransformHandleTargetToTakeTarget    E target             void     O void 4072f0 57b450
+248 IsPCSelected                         E pc                 bool     O bool 407320 57b4f0
+249 GetNumberOfSelectedPCs               I -                  int      I int  407350 57b5e0
+250 GetSelectedPC                        E int                pc       O int  407360 57b5f0
+251 PlayJingle6                          I -                  void     I void 407380 57b780  FUN_005a88e0(6)
+252 MakePCCrouched                       E pc                 void     O void 407390 57b7a0
+253 TestPCActionTable253                 I action             bool     ? bool 4073c0 57b800  PC-action table test like #209/#210; unknown
+254 SetPatchFlagC                        I patch,bool         void     ? void 4073f0 57ba50  Sets patch+0xc; unknown
+255 TestPCActionTable255                 I action             bool     ? bool 407420 57a6d0  PC-action table test like #209/#210; unknown
+256 GetPCType                            I pc                 int      O int  407450 57ba60  Compares profile names (RobinTown, ...)
+257 SelectPC                             I pc,bool            void     O void 407470 57bdb0  NULL allowed
+258 HasAnyActionSelected                 E pc                 bool     O bool 4074a0 57bed0
+259 GetActionState                       I human              int      O int  4074d0 5766f0
+260 SetActionState                       I human,int          void     I void 4074f0 576830
+261 GetCampaignFlag1c0                   I -                  bool     ? bool 407520 57bfe0  campaign+0x1c0; unknown
+262 ScreenEffect262                      I int                void     ? void 407530 57bff0  Screen effect loop; unknown
+263 LinkTargetToPatch                    E target,anim        void     O void 407560 57c500
+264 ForbidNPCRemark                      I npc,int,bool       void     O void 407590 573010  remark id < 120
+"""
+_NAT, _SIG = {}, {}
+for _row in _TABLE.strip().split('\n'):
+    _i, _name, _src, _args, _ret, _conf, _tret, _thunk, _impl, *_desc = _row.split(None, 9)
+    _args = '' if _args == '-' else _args
+    _nargs = len(_args.split(',')) if _args else 0
+    _NAT[int(_i)] = (_nargs, _tret, int(_thunk, 16), int(_impl, 16))
+    _SIG[int(_i)] = (_name, _src, _args, _ret, _conf, _desc[0] if _desc else '')
 ARG_KINDS = {
     'int': 'plain integer', 'bool': '0/1 flag', 'float': 'IEEE float (raw 4 bytes)',
     'actor': 'any actor handle (character/animation/cart/object; type at actor+4)',
@@ -377,273 +374,6 @@ ARG_KINDS = {
     'anim_id': 'character animation id', 'action': 'PC action id', 'dir': 'direction 0..15 (-1 keep)',
     'posture': 'posture code', 'style': 'movement style (0 walk, 1 run, ...)',
     'repulsor': 'repulsive-point handle (#224)', 'any': 'value of unknown kind',
-}
-_SIG = {
-    0: ('InitScriptGlobal', 'I', 'int,int', 'void', 'O', 'Grow the engine script-global vector (engine+0x4c5c) to hold id and store value'),
-    1: ('SetScriptGlobal', 'I', 'int,int', 'void', 'O', 'Store value in script global [id]'),
-    2: ('GetScriptGlobal', 'I', 'int', 'int', 'O', 'Read script global [id]'),
-    3: ('GetActor', 'I', 'int', 'actor', 'O', 'Actor handle by level index (0x6c0f34 list, then engine+0x497c)'),
-    4: ('GetGate', 'I', 'int', 'gate', 'O', 'Gate/door handle by level index'),
-    5: ('GetPatch', 'I', 'int', 'patch', 'O', 'Patch handle by level index'),
-    6: ('GetLocation', 'I', 'int', 'location', 'O', 'Location (point/zone) handle by level index'),
-    7: ('GetSoundSource', 'I', 'int', 'sound', 'O', 'Sound-source handle by level index'),
-    8: ('GetBuilding', 'I', 'int', 'building', 'I', 'Building handle by index (level+0x40c4)'),
-    9: ('GetPath', 'I', 'int', 'path', 'I', 'Patrol path handle by index (0x6c0b9c+8)'),
-    10: ('GetActorIndex', 'I', 'actor', 'int', 'O', 'Reverse lookup: level index of actor, -1 if none'),
-    11: ('GetGateIndex', 'I', 'gate', 'int', 'O', 'Reverse lookup of a gate, -1 if none'),
-    12: ('GetPatchIndex', 'I', 'patch', 'int', 'O', 'Reverse lookup of a patch, -1 if none'),
-    13: ('GetLocationIndex', 'I', 'location', 'int', 'O', 'Reverse lookup of a location (level+0x40e4), -1 if none'),
-    14: ('GetSoundSourceIndex', 'E', 'sound', 'int', 'O', 'Reverse lookup of a sound source, -1 if none'),
-    15: ('GetBuildingIndex', 'I', 'building', 'int', 'O', 'Reverse lookup of a building, -1 if none'),
-    16: ('GetPathIndex', 'I', 'path', 'int', 'O', 'Reverse lookup of a path, -1 if none'),
-    17: ('ShowDialogBox', 'I', 'int', 'void', '?', 'Opens a UI dialog via FUN_0052b070; exact meaning unknown'),
-    18: ('CameraScrollTo', 'I', 'location', 'bool', 'O', 'Scroll camera to location (speed 2.0); error on NULL'),
-    19: ('CameraMoveTo', 'I', 'location,float', 'bool', 'O', 'Move camera to location at given speed'),
-    20: ('CameraJumpTo', 'I', 'location', 'bool', 'O', 'Jump camera to location ("Trying to move the camera to NULL")'),
-    21: ('SetZoom', 'I', 'float', 'bool', 'O', 'Set map zoom (0.5 / 1.0 / 2.0)'),
-    22: ('SetScreenFade', 'I', 'bool', 'bool', '?', 'Toggles a display effect FUN_0054b150(p,0) (same as sequence order 9); fade guess'),
-    23: ('PostUIEvent24', 'I', '', 'void', '?', 'Posts UI event 0x24; purpose unknown'),
-    24: ('SetMinimapDisplay', 'I', 'actor,int', 'void', 'O', 'Minimap dot code for actor (0,1,100-102,111,200-202,222,300-302,333,500,666)'),
-    25: ('ForceEmergencyBox', 'I', 'zone,int', 'void', 'I', 'Force emergency box on a zone; int converted to float'),
-    26: ('AddObjective', 'I', 'text,bool', 'void', 'I', 'Add mission objective (text id, primary flag) to engine+0x42f4'),
-    27: ('CompleteObjective', 'I', 'text', 'void', 'I', 'Mark objective done (FUN_005a2df0)'),
-    28: ('SetMissionEndState', 'I', 'int', 'void', 'I', 'Mission result 0 running / 1 / 2 (0x6c0fa8+0x4a58); used by CheckVictoryCondition'),
-    29: ('SetMissionEndFlag', 'I', '', 'void', '?', 'Sets 0x6c0fa8+0x4a56 = 1; purpose unknown'),
-    30: ('BeginSequence', 'I', '', 'bool', 'O', 'Open a recorded sequence (error text says "Script error in Start")'),
-    31: ('EndSequence', 'I', '', 'bool', 'O', 'Close and launch the current sequence (error text "Script Error in Thanx")'),
-    32: ('IncrementSequenceLevel', 'I', '', 'int', 'O', 'Increment sequence nesting level, returns it'),
-    33: ('RecordScrollCameraTo', 'E', 'location', 'bool', 'O', 'Sequence: scroll camera to location'),
-    34: ('RecordJumpCameraTo', 'E', 'location', 'bool', 'O', 'Sequence: jump camera to location'),
-    35: ('RecordSetZoom', 'E', 'float', 'bool', 'O', 'Sequence: set zoom'),
-    36: ('RecordDisplayMap', 'E', 'int', 'bool', 'O', 'Sequence: show/hide map'),
-    37: ('RecordActionAvailable', 'E', 'pc,action,bool', 'bool', 'O', 'Sequence: enable/disable a PC action'),
-    38: ('RecordCharacterAvailable', 'E', 'pc,bool', 'bool', 'O', 'Sequence: enable/disable a PC'),
-    39: ('RecordLockCameraOn', 'E', 'actor', 'bool', 'O', 'Sequence: lock camera on actor'),
-    40: ('RecordClearCameraLock', 'E', '', 'bool', 'O', 'Sequence: clear camera lock'),
-    41: ('RecordPlayDialog', 'E', 'text', 'bool', 'O', 'Sequence: play dialog id'),
-    42: ('RecordMoveCameraTo', 'E', 'location,int', 'bool', 'O', 'Sequence: move camera to location at speed'),
-    43: ('RecordSendMessage', 'E', 'actor,msg', 'void', 'O', 'Sequence: send message (actor NULL = StartUp)'),
-    44: ('RecordSendMessageWithArguments', 'E', 'actor,msg,int,int', 'void', 'O', 'Sequence: send message with two args'),
-    45: ('RecordMove', 'E', 'actor,location,style', 'bool', 'O', 'Sequence: move actor to location (0 walk, 1 run, 2 ?)'),
-    46: ('RecordEnterGame', 'E', 'actor,location,dir,style', 'bool', 'O', 'Sequence: actor enters map at location'),
-    47: ('RecordMoveAndFace', 'I', 'actor,location,dir,style', 'bool', 'I', 'Sequence: move to location then face direction (no name string)'),
-    48: ('RecordTurnTo', 'E', 'actor,location', 'bool', 'O', 'Sequence: turn actor towards location'),
-    49: ('RecordPlayAnim', 'E', 'actor,anim_id', 'bool', 'O', 'Sequence: play animation once'),
-    50: ('RecordPlayAnimLoop', 'E', 'actor,anim_id', 'bool', 'O', 'Sequence: loop animation'),
-    51: ('RecordPlayAnimFreeze', 'E', 'actor,anim_id', 'bool', 'O', 'Sequence: play animation and hold last frame'),
-    52: ('RecordLockAI', 'E', 'actor', 'bool', 'O', 'Sequence: lock AI of actor'),
-    53: ('RecordUnlockAI', 'E', 'actor', 'bool', 'O', 'Sequence: unlock AI of actor'),
-    54: ('RecordLockUser', 'E', '', 'bool', 'O', 'Sequence: lock player input'),
-    55: ('RecordUnLockUser', 'E', '', 'bool', 'O', 'Sequence: unlock player input'),
-    56: ('RecordTimer', 'E', 'int', 'bool', 'O', 'Sequence: wait N ticks'),
-    57: ('RecordSeekActor', 'E', 'actor,actor,style,float', 'bool', 'O', 'Sequence: actor walks/runs to within distance of target'),
-    58: ('Stub58', 'I', 'any', 'bool', 'O', 'Stub: returns 0'),
-    59: ('RecordAction', 'E', 'actor,action,int', 'bool', 'O', 'Sequence: actor performs action (arg e.g. antagonist index)'),
-    60: ('RecordReplaceAnim', 'E', 'actor,anim_id,anim_id', 'bool', 'O', 'Sequence: replace one animation by another'),
-    61: ('RecordRestoreAnim', 'E', 'actor,anim_id', 'bool', 'O', 'Sequence: restore replaced animation'),
-    62: ('RecordSpeakPC', 'E', 'pc,text,int', 'bool', 'O', 'Sequence: PC speech'),
-    63: ('RecordTakeCorpse', 'E', 'pc,actor,bool', 'bool', 'O', 'Sequence: PC picks up body (run flag)'),
-    64: ('RecordEnterBuilding', 'I', 'actor,location,style', 'bool', 'I', 'Sequence: enter building via door within 300 px of location'),
-    65: ('RecordLeaveCorpse', 'E', 'pc', 'bool', 'O', 'Sequence: PC drops carried body'),
-    66: ('RecordRestartAnimation', 'I', 'anim', 'bool', 'I', 'Sequence: restart/stop background animation (FUN_005bd5b0(0); SetAnimationState error text)'),
-    67: ('RecordStartMobileElement', 'E', 'int', 'void', 'O', 'Sequence: start mobile element'),
-    68: ('RecordStopMobileElement', 'E', 'int', 'void', 'O', 'Sequence: stop mobile element'),
-    69: ('RecordSpeak', 'E', 'human,text', 'bool', 'O', 'Sequence: NPC/PC speech id (<120)'),
-    70: ('RecordSeekActorMessage', 'E', 'actor,actor,style,float,actor,msg', 'bool', 'O', 'Sequence: seek target then send message to msgTarget'),
-    71: ('RecordSeekActorMessageWithArguments', 'E', 'actor,actor,style,float,actor,msg,int,int', 'bool', 'O', 'Same, message >= 1000 with two args'),
-    72: ('RecordActiveMobileElement', 'E', 'int', 'void', 'O', 'Sequence: activate mobile element'),
-    73: ('RecordDeactivateMobileElement', 'E', 'int', 'void', 'O', 'Sequence: deactivate mobile element'),
-    74: ('GetContextActor', 'I', '', 'actor', 'O', 'Returns *0x6c100c: actor the current handler is about (zone enterer, activated object, ...)'),
-    75: ('GetNumberOfActors', 'I', '', 'int', 'O', 'Number of level actors'),
-    76: ('IsActorAnimation', 'I', 'actor', 'bool', 'O', 'actor type&3 == 1 (background animation)'),
-    77: ('IsActorObject', 'E', 'actor', 'bool', 'O', 'type&3 == 3'),
-    78: ('IsActorCharacter', 'E', 'actor', 'bool', 'O', 'type&3 == 0'),
-    79: ('IsActorPC', 'E', 'actor', 'bool', 'O', 'type&0xf == 0xc'),
-    80: ('IsActorNPC', 'E', 'actor', 'bool', 'O', 'type&0xf == 4'),
-    81: ('IsActorSoldier', 'E', 'actor', 'bool', 'O', 'type&0x1f == 0x14'),
-    82: ('IsActorCivilian', 'E', 'actor', 'bool', 'O', 'type&0x1f == 4'),
-    83: ('IsActorAnimal', 'E', 'actor', 'bool', 'O', 'character with type&7 == 0'),
-    84: ('IsActorCart', 'E', 'actor', 'bool', 'O', 'type&3 == 2'),
-    85: ('IsNull', 'I', 'any', 'bool', 'O', 'handle == 0'),
-    86: ('IsSame', 'I', 'any,any', 'bool', 'O', 'handle == handle'),
-    87: ('IsActorDead', 'E', 'actor', 'bool', 'O', 'vfunc +0x48'),
-    88: ('IsActorKO', 'E', 'actor', 'bool', 'O', 'knocked out'),
-    89: ('IsActorTied', 'E', 'actor', 'bool', 'O', 'state 0x12'),
-    90: ('IsActorHS', 'E', 'actor', 'bool', 'O', 'dead, tied or KO ("hors service")'),
-    91: ('GetPosture', 'I', 'human', 'posture', 'O', 'Posture code (0,2,4..16,666)'),
-    92: ('SetPosture', 'I', 'human,posture', 'void', 'I', 'Set posture'),
-    93: ('GetActorDirection', 'I', 'actor', 'dir', 'O', 'Facing 0..15'),
-    94: ('SetActorDirection', 'I', 'actor,dir', 'bool', 'O', 'Set facing'),
-    95: ('GetActorLocation', 'E', 'actor', 'location', 'O', 'Allocates a temporary location at the actor position'),
-    96: ('SetActorLocation', 'I', 'actor,location', 'bool', 'O', 'Teleport actor (NULL location = remove from map)'),
-    97: ('IsCharacterInside', 'I', 'actor,zone', 'bool', 'O', 'Actor is inside zone'),
-    98: ('IsActorInBuilding', 'I', 'actor,building', 'bool', 'I', 'Actor inside building (0 = any interior)'),
-    99: ('UnBlip', 'E', 'actor', 'bool', 'O', 'Clear blipped flag (actor+8)'),
-    100: ('GetMovementStyle', 'E', 'actor', 'bool', 'O', 'Returns (style == 3)'),
-    101: ('GetAction', 'E', 'actor', 'action', 'O', 'Current action of actor'),
-    102: ('InflictPain', 'I', 'actor,int,bool', 'void', 'I', 'Damage actor by amount'),
-    103: ('StopActor', 'I', 'actor', 'bool', 'O', 'Stop current movement/orders'),
-    104: ('NPCSees', 'I', 'npc,human', 'bool', 'O', 'NPC can see character'),
-    105: ('EnableViewCone', 'I', 'npc', 'void', 'O', 'Enable view cone display'),
-    106: ('GetUIFlag17', 'I', '', 'bool', '?', 'Reads a UI flag (+0x17); unknown'),
-    107: ('SetUIFlag17', 'I', 'bool', 'void', '?', 'Sets that UI flag and posts UI event 0x27; unknown'),
-    108: ('CallFilterAIEvent', 'I', 'any,int,int', 'bool', 'I', 'Invokes script handler FilterAIEvent(arg2,arg3)'),
-    109: ('SendMessage', 'I', 'actor,msg', 'void', 'O', 'Call ProcessMessage(msg,0,0) on actor script (NULL = StartUp)'),
-    110: ('SendMessageWithArguments', 'I', 'actor,msg,int,int', 'void', 'O', 'ProcessMessage(msg,a1,a2)'),
-    111: ('GetNullActor', 'I', '', 'actor', 'O', 'Returns 0 (shared thunk with #159)'),
-    112: ('Select', 'E', 'int', 'bool', 'O', 'Select PCs by mask (31 all, 0 none) ("For the method Select")'),
-    113: ('Deactivate', 'I', 'actor', 'bool', 'O', 'Deactivate actor (actor+0x12)'),
-    114: ('Activate', 'E', 'actor', 'bool', 'O', 'Activate actor'),
-    115: ('SetActionAvailable', 'I', 'pc,action,bool', 'bool', 'O', 'Enable/disable PC action 0..5'),
-    116: ('SetCharacterAvailable', 'I', 'pc,bool', 'bool', 'O', 'Enable/disable PC'),
-    117: ('SetProperty', 'I', 'actor,int,int', 'bool', 'O', 'Property 0 arrows, 1 money, 2 life, 3 concussion, ...'),
-    118: ('GetProperty', 'I', 'actor,int', 'int', 'O', 'Read property'),
-    119: ('IsAnyCivilianDead', 'I', '', 'bool', 'O', ''),
-    120: ('IsAnySoldierDead', 'I', '', 'bool', 'O', ''),
-    121: ('GetMaxSoldierAlertState', 'I', '', 'int', 'O', '0..2'),
-    122: ('GetMaxCivilianAlertState', 'I', '', 'int', 'I', '0..2'),
-    123: ('SetAlertState', 'I', 'npc,int', 'bool', 'O', '0 calm, 1 suspicious, 2 alert'),
-    124: ('GetAlertState', 'I', 'npc', 'int', 'O', ''),
-    125: ('SetAIState', 'I', 'npc,int', 'bool', 'O', 'AI state (1,3,7,...)'),
-    126: ('GetAIState', 'I', 'npc', 'int', 'O', ''),
-    127: ('SetAIAttitude', 'E', 'npc,int', 'bool', 'O', 'Obsolete: only raises an error'),
-    128: ('GetAttitude', 'I', 'npc', 'int', 'O', ''),
-    129: ('SetAILevel', 'I', 'npc,int,int', 'bool', 'O', 'No-op'),
-    130: ('StareAtActor', 'I', 'npc,actor,int', 'void', 'O', 'NPC stares at actor for duration'),
-    131: ('StareAtLocation', 'I', 'npc,location,int', 'void', 'O', 'NPC stares at location'),
-    132: ('SetPatrolPath', 'I', 'npc,path', 'void', 'O', ''),
-    133: ('SetPost', 'I', 'npc,location,dir', 'void', 'O', 'Guard post and facing'),
-    134: ('LockAI', 'I', 'actor,bool', 'void', 'O', ''),
-    135: ('UnlockAI', 'I', 'actor', 'void', 'O', ''),
-    136: ('ForceBattleDecision', 'I', 'soldier,int', 'void', 'I', ''),
-    137: ('MakeNoise', 'E', 'location,int', 'void', 'O', 'Noise at location (0/1 loudness)'),
-    138: ('Freeze', 'I', 'human,bool', 'void', 'O', ''),
-    139: ('SetEngineFlag4d84', 'I', 'bool', 'void', '?', 'Sets engine+0x4d84; unknown'),
-    140: ('SetPathWalkingStyle', 'I', 'npc,style', 'void', 'O', '0 walk / 1 run'),
-    141: ('GetRank', 'I', 'soldier', 'int', 'O', ''),
-    142: ('IsAnimationActive', 'E', 'anim', 'bool', 'O', ''),
-    143: ('SetAnimationState', 'E', 'anim,bool', 'bool', 'O', ''),
-    144: ('IsPatchActive', 'I', 'patch', 'bool', 'O', 'First byte of patch'),
-    145: ('ActivatePatch', 'I', 'patch', 'bool', 'O', 'FUN_00550150, plays sound 0x95'),
-    146: ('DeactivatePatch', 'I', 'patch', 'bool', 'O', 'Plays sound 0x94'),
-    147: ('StopAllScriptSounds', 'I', '', 'bool', 'I', ''),
-    148: ('RestartAmbientSounds', 'I', '', 'bool', 'I', ''),
-    149: ('PlaySoundSource', 'I', 'sound', 'bool', 'I', ''),
-    150: ('StopSoundSource', 'I', 'sound', 'bool', 'I', ''),
-    151: ('DestroySoundSource', 'I', 'sound', 'bool', 'I', ''),
-    152: ('RemoveActorFromBuilding', 'I', 'actor', 'bool', 'O', ''),
-    153: ('RemoveActorFromScriptZone', 'I', 'actor,zone', 'bool', 'O', ''),
-    154: ('AddActorToScriptZone', 'I', 'actor,zone', 'bool', 'O', ''),
-    155: ('Stub155', 'I', 'any', 'void', 'O', 'No-op'),
-    156: ('PutActorInBuilding', 'I', 'actor,building', 'void', 'O', ''),
-    157: ('SetZoneFlag', 'I', 'zone,bool', 'void', '?', 'Sets a flag on zone and its actors; unknown'),
-    158: ('GetFirstActorInSector', 'I', 'zone', 'actor', 'O', 'First actor inside zone (0 if empty)'),
-    159: ('GetNullLocation', 'I', '', 'location', 'O', 'Returns 0 (shared thunk with #111)'),
-    160: ('GetDistance', 'E', 'location,location', 'int', 'O', ''),
-    161: ('Random', 'I', 'int', 'int', 'O', '0..n-1'),
-    162: ('DebugPrint', 'I', 'int', 'void', 'I', 'printf("%d\\n")'),
-    163: ('GetNumberOfGangMembers', 'I', '', 'int', 'O', ''),
-    164: ('GetGangMemberPC', 'I', 'int', 'pc', 'O', 'FUN_004e3020'),
-    165: ('AddPCToNextMissionTeam', 'I', 'pc', 'void', 'O', ''),
-    166: ('RemovePCFromNextMissionTeam', 'I', 'pc', 'void', 'O', ''),
-    167: ('GetNumberOfMissionTeamProfiles', 'I', '', 'int', 'O', ''),
-    168: ('GetMissionTeamPC', 'I', 'int', 'pc', 'O', ''),
-    169: ('IsPCInMissionTeam', 'I', 'pc', 'bool', 'O', ''),
-    170: ('IsMissionTeamComplete', 'I', '', 'bool', 'I', 'FUN_00453cd0'),
-    171: ('GetCampaignCurrent171', 'I', '', 'int', '?', 'Reads a current campaign value; unknown'),
-    172: ('GetCampaignCurrent172', 'I', '', 'int', '?', 'Reads a current campaign value; unknown'),
-    173: ('GetGameFlag57', 'I', '', 'bool', '?', '*(0x6c0b3c)+0x57; unknown'),
-    174: ('HQMissionMethod', 'I', '', 'int', '?', 'Error text mentions "HQ mission"'),
-    175: ('SetBeamMeLocation', 'I', 'int,location', 'void', 'I', 'Pairs with GetBeamMe'),
-    176: ('SetCompanyNumber', 'I', 'soldier,int', 'void', 'O', ''),
-    177: ('SetAlwaysAttentive', 'E', 'npc,bool', 'void', 'O', ''),
-    178: ('WinBlazon', 'E', 'actor', 'void', 'O', ''),
-    179: ('LoseBlazon', 'E', 'actor', 'void', 'O', ''),
-    180: ('SetInvisible', 'E', 'actor,bool', 'void', 'O', ''),
-    181: ('IsInvisible', 'E', 'actor', 'bool', 'O', ''),
-    182: ('GetGateFlag8c', 'I', 'gate', 'bool', 'I', 'gate+0x8c (locked?)'),
-    183: ('GetGateFlag8f', 'I', 'gate', 'bool', 'I', 'gate+0x8f'),
-    184: ('GetGateFlag8e', 'I', 'gate', 'bool', 'I', 'gate+0x8e'),
-    185: ('GetGateFlag8d', 'I', 'gate', 'bool', 'I', 'gate+0x8d'),
-    186: ('SetGateFlag8c', 'I', 'gate,bool', 'void', 'I', 'gate+0x8c (used by LockDoor helpers)'),
-    187: ('SetGateFlag8f', 'I', 'gate,bool', 'void', 'I', 'gate+0x8f'),
-    188: ('SetGateFlag8e', 'I', 'gate,bool', 'void', 'I', 'gate+0x8e'),
-    189: ('SetGateFlag8d', 'I', 'gate,bool', 'void', 'I', 'gate+0x8d'),
-    190: ('SetObjectFieldB4', 'I', 'any,any,any', 'void', '?', 'Sets +0xb4; unknown'),
-    191: ('SetDoorActivation', 'I', 'bool,gate', 'void', 'O', '"Door for activation not found"'),
-    192: ('GetSelfObject', 'I', '', 'object', 'O', '*0x6c09ec (current object; used as scroll)'),
-    193: ('GetScrollStatus', 'E', 'scroll', 'int', 'O', '0..3'),
-    194: ('SetScrollStatus', 'E', 'scroll,int', 'void', 'O', '0..3'),
-    195: ('GetCampaignValue', 'I', 'int', 'int', 'O', 'id 0..19'),
-    196: ('SetCampaignCustomValue', 'I', 'int,int', 'void', 'O', ''),
-    197: ('GetNPCCustomValue', 'I', 'npc,int', 'int', 'O', 'slot 0..9'),
-    198: ('SetNPCCustomValue', 'I', 'npc,int,int', 'void', 'O', ''),
-    199: ('SetProductionZone', 'I', 'int,location,int', 'void', 'I', 'Sherwood InitializeProductionZones'),
-    200: ('AddProductionZonePoint', 'I', 'int,location', 'void', 'I', ''),
-    201: ('GetBeamMe', 'I', 'int', 'pc', 'I', ''),
-    202: ('DisplayPopupText', 'I', 'text', 'void', 'I', 'Immediate version of #203'),
-    203: ('RecordDisplayPopupText', 'E', 'text', 'void', 'O', ''),
-    204: ('GetNumberOfActorsInSector', 'E', 'zone', 'int', 'O', ''),
-    205: ('GetActorInSector', 'E', 'zone,int', 'actor', 'O', ''),
-    206: ('BitAnd', 'I', 'int,int', 'int', 'O', ''),
-    207: ('BitOr', 'I', 'int,int', 'int', 'O', ''),
-    208: ('BitXor', 'I', 'int,int', 'int', 'O', ''),
-    209: ('HasPCAction', 'E', 'pc,action', 'bool', 'O', ''),
-    210: ('HasAnyPCAction', 'E', 'action', 'bool', 'O', ''),
-    211: ('GetMainPC', 'I', '', 'pc', 'I', 'First PC whose vfunc+0x168 is true'),
-    212: ('RecordMoveNear', 'I', 'actor,location,style,int', 'bool', 'I', 'Sequence: move to within distance of location'),
-    213: ('ComputeLocationBetween', 'E', 'location,location,float', 'location', 'O', 'Interpolated location (t)'),
-    214: ('DeclareAsCombatTrainer', 'E', 'npc', 'void', 'O', ''),
-    215: ('GetSpecialItem', 'I', 'int', 'object', 'I', 'Object with subtype 0x1a+i (0..6)'),
-    216: ('GetNumberOfPCs', 'I', '', 'int', 'O', ''),
-    217: ('GetPC', 'I', 'int', 'pc', 'O', ''),
-    218: ('AddAsSubordinate', 'E', 'npc,npc', 'void', 'O', 'chief, subordinate'),
-    219: ('RemoveAllSubordinates', 'E', 'npc', 'void', 'O', ''),
-    220: ('SwitchToAlertPath', 'E', 'npc', 'void', 'O', ''),
-    221: ('IsActorRider', 'E', 'actor', 'bool', 'O', ''),
-    222: ('IsUnblipped', 'E', 'actor', 'bool', 'O', ''),
-    223: ('IsBlazonWon', 'I', 'actor', 'bool', 'I', 'Error text mentions LoseBlazon'),
-    224: ('CreateRepulsivePoint', 'I', 'location,float,float,int', 'repulsor', 'I', ''),
-    225: ('SetEngineValue4cc0', 'I', 'int', 'void', '?', 'Stores short in engine+0x4cc0 and updates NPCs; unknown'),
-    226: ('RecordFreezeAll', 'E', 'bool', 'void', 'O', ''),
-    227: ('RemoveRepulsivePoint', 'I', 'repulsor', 'void', 'I', 'FUN_004eca10'),
-    228: ('SetEmoticon', 'I', 'npc,int,int', 'void', 'O', 'type, duration'),
-    229: ('ConfiscateMoney', 'I', 'human', 'void', 'O', ''),
-    230: ('AreAllPCsInside', 'I', 'zone', 'bool', 'O', ''),
-    231: ('AreAllEnemiesInsideHS', 'E', 'zone', 'bool', 'O', ''),
-    232: ('AddPCToGang', 'I', 'pc', 'void', 'I', ''),
-    233: ('AttachScrollToNPC', 'I', 'npc,scroll', 'void', 'O', 'NULL scroll detaches'),
-    234: ('AreAllBlazonsWon', 'I', '', 'bool', 'I', ''),
-    235: ('IsBonusItemPickedUp', 'E', 'object', 'bool', 'O', ''),
-    236: ('GetRansomMoney', 'E', '', 'int', 'O', ''),
-    237: ('SetRansomMoney', 'E', 'int', 'void', 'O', ''),
-    238: ('GetScreenValue1c', 'I', '', 'int', '?', 'Reads screen/camera +0x1c; unknown'),
-    239: ('Debrief', 'I', '', 'void', 'O', 'Invokes script handler "Debrief"'),
-    240: ('IsActorActive', 'E', 'actor', 'bool', 'O', ''),
-    241: ('SetProfileExperiences', 'I', 'int,int,int', 'void', 'I', 'Profile variant of #242'),
-    242: ('SetExperiences', 'E', 'pc,int,int', 'void', 'O', ''),
-    243: ('RecordUnBlip', 'E', 'actor', 'bool', 'O', ''),
-    244: ('SetPatchAnimationActive', 'I', 'patch,bool', 'void', 'I', 'patch+0x18 -> +0x12'),
-    245: ('GetNumberOfLivingPCs', 'I', '', 'int', 'I', ''),
-    246: ('AreAllLivingPCsInside', 'I', 'zone', 'bool', 'I', ''),
-    247: ('TransformHandleTargetToTakeTarget', 'E', 'target', 'void', 'O', ''),
-    248: ('IsPCSelected', 'E', 'pc', 'bool', 'O', ''),
-    249: ('GetNumberOfSelectedPCs', 'I', '', 'int', 'I', ''),
-    250: ('GetSelectedPC', 'E', 'int', 'pc', 'O', ''),
-    251: ('PlayJingle6', 'I', '', 'void', 'I', 'FUN_005a88e0(6)'),
-    252: ('MakePCCrouched', 'E', 'pc', 'void', 'O', ''),
-    253: ('TestPCActionTable253', 'I', 'action', 'bool', '?', 'PC-action table test like #209/#210; unknown'),
-    254: ('SetPatchFlagC', 'I', 'patch,bool', 'void', '?', 'Sets patch+0xc; unknown'),
-    255: ('TestPCActionTable255', 'I', 'action', 'bool', '?', 'PC-action table test like #209/#210; unknown'),
-    256: ('GetPCType', 'I', 'pc', 'int', 'O', 'Compares profile names (RobinTown, ...)'),
-    257: ('SelectPC', 'I', 'pc,bool', 'void', 'O', 'NULL allowed'),
-    258: ('HasAnyActionSelected', 'E', 'pc', 'bool', 'O', ''),
-    259: ('GetActionState', 'I', 'human', 'int', 'O', ''),
-    260: ('SetActionState', 'I', 'human,int', 'void', 'I', ''),
-    261: ('GetCampaignFlag1c0', 'I', '', 'bool', '?', 'campaign+0x1c0; unknown'),
-    262: ('ScreenEffect262', 'I', 'int', 'void', '?', 'Screen effect loop; unknown'),
-    263: ('LinkTargetToPatch', 'E', 'target,anim', 'void', 'O', ''),
-    264: ('ForbidNPCRemark', 'I', 'npc,int,bool', 'void', 'O', 'remark id < 120'),
 }
 
 
@@ -1099,7 +829,7 @@ def natives_json(files=None):
     conf = {'O': 'observed', 'I': 'inferred', '?': 'unknown'}
     out = []
     for i in sorted(_NAT):
-        na, thunk_ret, th, im, _, _ = _NAT[i]
+        na, thunk_ret, th, im = _NAT[i]
         nm, sc, args, ret, cf, desc = _SIG[i]
         out.append({'index': i, 'name': nm, 'name_source': src[sc],
                     'args': native_args(i), 'returns': ret, 'thunk_return': thunk_ret,
@@ -1123,7 +853,7 @@ def cmd_natives(rest):
         return
     print('idx nargs thunk-ret thunk    impl     src conf name(args) -> ret')
     for i in sorted(_NAT):
-        na, ret, th, im, _, _ = _NAT[i]
+        na, ret, th, im = _NAT[i]
         nm, sc, args, r2, cf, desc = _SIG[i]
         print('%3d %d     %-5s     0x%06x 0x%06x %s   %s    %s(%s) -> %s' % (
             i, na, ret, th, im, sc, cf, nm, args.replace(',', ', '), r2))
