@@ -16,9 +16,11 @@ pub const NEAR2: f32 = 3600.0;
 pub const TOUCH2: f32 = 400.0;
 /// Sight cone half angle in radians (`+0x674` = 0.5, ×0.7 while tracking a target).
 pub const HALF_ANGLE: f32 = 0.5;
-/// Eye height of a standing character (`FUN_00478c20`: z + 45; riders + 60, crouched + 25).
+/// Eye height of a standing character (`FUN_00478c20`: z + 45; riders + 60, crouched + 25,
+/// on Little John's hands + 85).
 pub const EYE_STANDING: f32 = 45.0;
 pub const EYE_RIDER: f32 = 60.0;
+pub const EYE_HANDS: f32 = 85.0;
 /// Height of the point looked at on a target: human vfunc `+0x30` = `0x478960` (all human vtables
 /// `0x6779d0` / PC `0x677dfc` / soldier `0x677ff4` / civilian `0x677824`), postures
 /// `1,4,5,6,9,0xb,0xe,0xf,0x15,0x17,0x18` → z + 45 (riders + 60) [bin].
@@ -252,6 +254,62 @@ impl Prism {
         };
         (above_a != above_b && through(ta, tb)) || (!self.flat && below_a != below_b && through(ua, ub))
     }
+
+    /// Earliest fraction `t ∈ [0, 1]` along 3D segment `a -> b` where it hits this prism (for
+    /// sight-cone clipping, matching [`Self::blocks`]).
+    pub fn first_hit(&self, a: [f32; 3], b: [f32; 3]) -> Option<f32> {
+        let (lo_x, hi_x) = (a[0].min(b[0]), a[0].max(b[0]));
+        let (lo_y, hi_y) = (a[1].min(b[1]), a[1].max(b[1]));
+        if hi_x < self.bbox.0 || lo_x > self.bbox.2 || hi_y < self.bbox.1 || lo_y > self.bbox.3 || a[2].min(b[2]) > self.zmax {
+            return None;
+        }
+        let n = self.ground.len();
+        if n < 3 {
+            return None;
+        }
+        let ta = a[2] - self.top.at(a[0], a[1]);
+        let tb = b[2] - self.top.at(b[0], b[1]);
+        let (ua, ub) = if self.flat { (1.0, 1.0) } else { (a[2] - self.bottom.at(a[0], a[1]), b[2] - self.bottom.at(b[0], b[1])) };
+        let (above_a, above_b, below_a, below_b) = (ta > 0.0, tb > 0.0, ua < 0.0, ub < 0.0);
+        if (above_a && above_b) || (below_a && below_b) {
+            return None;
+        }
+        let in_slab = !(above_a || above_b || below_a || below_b);
+        let (a2, b2) = ((a[0], a[1]), (b[0], b[1]));
+        let d = (b[0] - a[0], b[1] - a[1]);
+        let mut best: Option<f32> = None;
+        let mut record = |t: f32| {
+            let t = t.clamp(0.0, 1.0);
+            best = Some(best.map_or(t, |cur| cur.min(t)));
+        };
+        let mut prev = self.ground[n - 1];
+        for &cur in &self.ground {
+            if let Some(Some(t)) = segments_cross(a2, b2, prev, cur) {
+                if in_slab {
+                    record(t);
+                } else {
+                    let (x, y, z) = (a[0] + d.0 * t, a[1] + d.1 * t, a[2] + (b[2] - a[2]) * t);
+                    if z <= self.top.at(x, y) && (self.flat || self.bottom.at(x, y) <= z) {
+                        record(t);
+                    }
+                }
+            }
+            prev = cur;
+        }
+        if above_a != above_b {
+            let t = ta / (ta - tb);
+            if self.contains(a[0] + d.0 * t, a[1] + d.1 * t) {
+                record(t);
+            }
+        }
+        if !self.flat && below_a != below_b {
+            let t = ua / (ua - ub);
+            if self.contains(a[0] + d.0 * t, a[1] + d.1 * t) {
+                record(t);
+            }
+        }
+        best
+    }
 }
 
 /// `FUN_0060a990` + `FUN_0060ada0`: do ground segments a→b and p→q touch (bounding boxes overlap
@@ -322,6 +380,31 @@ pub fn point_in_poly(p: (f32, f32), poly: &[(f32, f32)]) -> bool {
         }
     }
     inside
+}
+
+/// Squared Euclidean distance from `p` to the boundary edges of `poly` (`f32::MAX` if empty).
+pub fn dist_sq_to_poly(p: (f32, f32), poly: &[(f32, f32)]) -> f32 {
+    let n = poly.len();
+    if n == 0 {
+        return f32::MAX;
+    }
+    let mut best = f32::MAX;
+    for i in 0..n {
+        let (a, b) = (poly[i], poly[(i + 1) % n]);
+        let (dx, dy) = (b.0 - a.0, b.1 - a.1);
+        let l2 = dx * dx + dy * dy;
+        let t = if l2 < 1e-9 {
+            0.0
+        } else {
+            (((p.0 - a.0) * dx + (p.1 - a.1) * dy) / l2).clamp(0.0, 1.0)
+        };
+        let (qx, qy) = (a.0 + t * dx, a.1 + t * dy);
+        let d2 = (p.0 - qx) * (p.0 - qx) + (p.1 - qy) * (p.1 - qy);
+        if d2 < best {
+            best = d2;
+        }
+    }
+    best
 }
 
 /// Walk noise radius of a player character (`FUN_0047ef70`, PC `+0x1e4`) by movement and ground
@@ -543,6 +626,51 @@ impl View {
             }
         }
         line_of_sight_if(prisms, enabled, extra, self.eye, target).then_some(d2.sqrt())
+    }
+
+    /// `FUN_00489680` (`0x489872..0x489962`) + `FUN_00489eb0` [bin]: compares the **2D** ground
+    /// squared distance `dx² + (dy·Y_STRETCH)²` against both `self.range²` and the plane-projected
+    /// `reach²` from `FUN_0048db80` (avoiding double-subtracting vertical height), while using 3D
+    /// distance for `TOUCH2` (20 px), `NEAR2` (60 px cone fallback) and the returned score distance.
+    pub fn sees_point_reach_if<F>(
+        &self,
+        prisms: &[Prism],
+        enabled: F,
+        extra: &[Prism],
+        target: [f32; 3],
+        reach: f32,
+    ) -> Option<f32>
+    where
+        F: Fn(usize) -> bool,
+    {
+        let d = [target[0] - self.eye[0], (target[1] - self.eye[1]) * Y_STRETCH, target[2] - self.eye[2]];
+        let d2_2d = d[0] * d[0] + d[1] * d[1];
+        if d2_2d > self.range * self.range {
+            return None;
+        }
+        let f = self.forward();
+        let front = f.0 * d[0] + f.1 * d[1];
+        if front < 0.0 && d2_2d > NEAR2 {
+            return None;
+        }
+        let d2_3d = d2_2d + d[2] * d[2];
+        if d2_3d < TOUCH2 {
+            return Some(d2_3d.sqrt());
+        }
+        if d2_2d > reach * reach {
+            return None;
+        }
+        if d2_3d <= NEAR2 {
+            if front < 0.0 {
+                return None;
+            }
+        } else {
+            let g = d2_2d.sqrt().max(1e-6);
+            if front / g < self.half_angle.cos() {
+                return None;
+            }
+        }
+        line_of_sight_if(prisms, enabled, extra, self.eye, target).then_some(d2_3d.sqrt())
     }
 }
 

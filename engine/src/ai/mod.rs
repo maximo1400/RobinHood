@@ -514,6 +514,10 @@ pub struct Ai {
     pub prisms: Vec<Prism>,
     /// Walk area → the WOAW projection obstacles its ground is made of; see [`Ai::prism_under`].
     pub area_prism: HashMap<usize, Vec<usize>>,
+    /// Walk areas on elevated layers (`layer > 0`, including stairs, ladders, climbing walls and
+    /// towers) that never fall back to plain ground `z = 0` (`Game.exe` keeps `sprite+0xec` across
+    /// doorways and narrow polygon edges) [bin].
+    area_elevated: HashSet<usize>,
     pub materials: Materials,
     pub range: f32,
     pub forest: bool,
@@ -733,6 +737,7 @@ impl Default for Ai {
             seek_points: Vec::new(),
             prisms: Vec::new(),
             area_prism: HashMap::new(),
+            area_elevated: HashSet::new(),
             materials: Materials::default(),
             range: RANGE_DAY,
             forest: false,
@@ -800,6 +805,14 @@ impl Ai {
             ..Ai::default()
         };
         ai.area_prism = area_prisms(scene);
+        if let Some(nav) = scene.nav.as_ref() {
+            ai.area_elevated = nav
+                .areas
+                .iter()
+                .enumerate()
+                .filter_map(|(a, area)| (area.layer > 0).then_some(a))
+                .collect();
+        }
         // Bind actors to sprites like `script::world::World::from_scene` (BOYZ chunk order, same position).
         let mut used = vec![false; scene.sprites.len()];
         let mut borg_npc: HashMap<usize, usize> = HashMap::new();
@@ -1035,11 +1048,29 @@ impl Ai {
     /// 3D point of a sprite's feet (`FUN_0055f290`: lifted onto its projection obstacle).
     pub fn point3(&self, scene: &Scene, si: usize) -> [f32; 3] {
         let s = &scene.sprites[si];
-        let (pos, area) = match s.motion.as_deref() {
-            Some(m) => (m.pos, Self::ground_area(scene, m)),
-            None => ((s.pos.0 as f32, s.pos.1 as f32), None),
-        };
-        self.lift_in(area, pos)
+        match s.motion.as_deref() {
+            Some(m) => self
+                .mover_prism(scene, m)
+                .map_or([m.pos.0, m.pos.1, 0.0], |k| self.prisms[k].lift(m.pos)),
+            None => [s.pos.0 as f32, s.pos.1 as f32, 0.0],
+        }
+    }
+
+    /// Projection obstacle under `m`: tries [`Self::prism_under`] at `m.pos`, and during a doorway
+    /// / lift transit (`0x46d6a4` [bin]) falls back to the transit endpoint lying in the same area
+    /// so crossing a raised layer-0 doorway (e.g. Leicester courtyard z=50) never drops to z=0.
+    fn mover_prism(&self, scene: &Scene, m: &crate::orders::Mover) -> Option<usize> {
+        let area = Self::ground_area(scene, m);
+        if let Some(k) = self.prism_under(area, m.pos) {
+            return Some(k);
+        }
+        let a = area?;
+        let tr = m.climb.transit.as_ref()?;
+        if tr.end().area == a {
+            return self.prism_under(Some(a), tr.end().pos);
+        }
+        let prev = tr.end_idx().checked_sub(1).and_then(|idx| m.path.get(idx))?;
+        (prev.area == a).then(|| self.prism_under(Some(a), prev.pos)).flatten()
     }
 
     /// Walk area `m` stands on; looked up when a script put him there without one.
@@ -1049,12 +1080,29 @@ impl Ai {
 
     /// The projection obstacle someone of walk area `area` stands on at map point `p`
     /// (`sprite+0xec`, `FUN_0057d800`): of the area's obstacles whose top face covers the point, the
-    /// highest; `None` = the plain ground at z 0 [bin]. The level files' own `sight_area` of 3405 of
-    /// the 3408 placed people follows it [data].
+    /// highest; `None` = the plain ground at z 0 [bin]. On elevated layers (`layer > 0`, where no
+    /// z = 0 ground exists), falls back to the nearest obstacle of the area so narrow climbing
+    /// shafts, doorways and walk edges keep their elevation as `Game.exe`'s sticky `sprite+0xec`
+    /// does (`0x462aa0` / `0x46d6a4`) [bin].
     pub fn prism_under(&self, area: Option<usize>, p: Vec2) -> Option<usize> {
+        let a = area?;
+        let list = self.area_prism.get(&a)?;
         let on = |k: &usize| self.prisms.get(*k).is_some_and(|o| perception::point_in_poly(p, &o.screen));
-        let over = self.area_prism.get(&area?)?.iter().copied().filter(on);
-        over.max_by(|&a, &b| self.prisms[a].zmax.total_cmp(&self.prisms[b].zmax))
+        if let Some(hit) = list.iter().copied().filter(on).max_by(|&x, &y| self.prisms[x].zmax.total_cmp(&self.prisms[y].zmax)) {
+            return Some(hit);
+        }
+        if self.area_elevated.contains(&a) {
+            return list
+                .iter()
+                .copied()
+                .filter(|&k| k < self.prisms.len() && !self.prisms[k].screen.is_empty())
+                .min_by(|&x, &y| {
+                    perception::dist_sq_to_poly(p, &self.prisms[x].screen)
+                        .total_cmp(&perception::dist_sq_to_poly(p, &self.prisms[y].screen))
+                        .then_with(|| self.prisms[y].zmax.total_cmp(&self.prisms[x].zmax))
+                });
+        }
+        None
     }
 
     /// 3D point of map point `p` on the ground of walk area `area` (`FUN_0055f290`).
@@ -1065,8 +1113,17 @@ impl Ai {
     /// Eye point of character `si` by posture (`FUN_00478c20`) [bin].
     pub fn eye_point(&self, scene: &Scene, si: usize) -> [f32; 3] {
         let f = self.point3(scene, si);
+        let on_hands = matches!(
+            scene.sprites[si].motion.as_deref().and_then(|m| m.climb.legup.as_ref()),
+            Some(crate::actions::legup::LegUp::Rider {
+                phase: crate::actions::legup::RiderPhase::OnHands,
+                ..
+            })
+        );
         let h = if scene.is_down(si) {
             perception::EYE_LYING
+        } else if on_hands {
+            perception::EYE_HANDS
         } else if scene.crouched(si) {
             TARGET_CROUCHED
         } else if scene.actions.npcs.get(&si).is_some_and(|n| n.rider) {
@@ -1125,9 +1182,16 @@ impl Ai {
         if matches!(self.npcs[i].sub, sub::WASP_IN_ARMOUR | sub::UNDER_NET) {
             return 0.0;
         }
+        // `FUN_00489680` `0x489710..0x4897a4`: nobody outdoors sees into or out of a building
+        // interior (same-building indoor sightings go through `ai::house`) [bin].
+        let sp = &scene.sprites[h];
+        if scene.sprites[self.npcs[i].sprite].motion.as_deref().is_some_and(|m| m.climb.inside)
+            || sp.motion.as_deref().is_some_and(|m| m.climb.inside)
+        {
+            return 0.0;
+        }
         let v = self.view(scene, i);
         let t = self.point3(scene, h);
-        let sp = &scene.sprites[h];
         let crouched = scene.crouched(h);
         if scene.ambush_posture(h) {
             // Mission-start pose 134 / 136 = posture 0x15 / 0x16 (`FUN_004a1450`): `FUN_00489680`
@@ -1159,7 +1223,22 @@ impl Ai {
                 }
             }
         }
-        let tz = if scene.is_down(h) { perception::TARGET_LYING } else if crouched { TARGET_CROUCHED } else { TARGET_HEIGHT };
+        let on_hands = matches!(
+            sp.motion.as_deref().and_then(|m| m.climb.legup.as_ref()),
+            Some(crate::actions::legup::LegUp::Rider {
+                phase: crate::actions::legup::RiderPhase::OnHands,
+                ..
+            })
+        );
+        let tz = if scene.is_down(h) {
+            perception::TARGET_LYING
+        } else if on_hands {
+            perception::EYE_HANDS
+        } else if crouched {
+            TARGET_CROUCHED
+        } else {
+            TARGET_HEIGHT
+        };
         let filter_patches = self.prisms.len() == scene.level.obstacles.len();
         let cart_prisms: Vec<Prism> = if scene.world.carts.carts.is_empty() {
             Vec::new()
@@ -1170,7 +1249,7 @@ impl Ai {
         let target = [t[0], t[1], t[2] + tz];
         // `FUN_0048db80`: the reach on the target's plane, longer at night when the cone covers a
         // visible lamp. The score below still divides by the plain range `+0x6cc` [bin].
-        let plane = sp.motion.as_deref().and_then(|m| self.prism_under(Self::ground_area(scene, m), m.pos)).map(|p| &self.prisms[p]);
+        let plane = sp.motion.as_deref().and_then(|m| self.mover_prism(scene, m)).map(|p| &self.prisms[p]);
         let eye_height = plane.map_or(v.eye[2], |p| p.height_above_top(v.eye));
         let mut reach = perception::plane_reach(v.range, eye_height);
         if matches!(scene.mission.mode, 2 | 4) && reach > 0.0 && reach < RANGE_DAY {
@@ -1189,7 +1268,7 @@ impl Ai {
                 RANGE_DAY,
             );
         }
-        let seen = View { range: reach, ..v }.sees_point_if(&self.prisms, enabled, &cart_prisms, target);
+        let seen = v.sees_point_reach_if(&self.prisms, enabled, &cart_prisms, target, reach);
         match seen {
             // `FUN_00489d00`: the 60 px rule tests the ground vector (x, y·1.743) only [C].
             Some(_) if (t[0] - v.eye[0]).powi(2) + ((t[1] - v.eye[1]) * Y_STRETCH).powi(2) <= perception::NEAR2 => 1.0,
@@ -4768,14 +4847,13 @@ pub fn dist(a: Vec2, b: Vec2) -> f32 {
     ((a.0 - b.0).powi(2) + ((a.1 - b.1) * Y_STRETCH).powi(2)).sqrt()
 }
 
-/// Walk area → the projection obstacles that name it (`FUN_005a3810`: `+0x15c`, kept in the area's
-/// list `+0xac`) [bin].
+/// Walk area → the WOAW obstacles that name it (`FUN_004ef63c` registers every WOAW with `has_area`
+/// bit 2, `+0x15c`, onto the area's list `+0xa4`, without requiring `WOAW_PROJECTION` bit 0) [bin].
 fn area_prisms(scene: &Scene) -> HashMap<usize, Vec<usize>> {
     let mut out: HashMap<usize, Vec<usize>> = HashMap::new();
     let Some(nav) = scene.nav.as_ref() else { return out };
     for (k, o) in scene.level.obstacles.iter().enumerate() {
-        if o.flags & crate::formats::level::WOAW_PROJECTION != 0
-            && let Some((flat, _)) = o.area
+        if let Some((flat, _)) = o.area
             && let Some(Some(a)) = nav.flat.get(usize::from(flat))
         {
             out.entry(*a).or_default().push(k);

@@ -20,6 +20,75 @@ fn state_color(main: u8, role: Role) -> Color {
     }
 }
 
+/// Map-space polygon of NPC `i`'s sight cone (origin at the guard's feet, followed by `steps + 1`
+/// ray endpoints), clipped against active `WOAW_SIGHT` obstacles (respecting toggled patches and
+/// moving carts) along the guard's standing plane (`v.eye[2]`) [eng].
+///
+/// Unlike `Game.exe`'s single-guard `rhshadowpolygon.cpp` (`0x58e7f0`), which projects separate
+/// shadow-clipped polygons onto `z = 0` and every nearby `WOAW` `0x24` surface, the F1 / LAlt
+/// overlay draws all guards at once and clips each cone on the guard's own elevation so solid
+/// walls and closed tower rooms do not bleed green across floors.
+pub fn cone_points(scene: &Scene, ai: &Ai, i: usize, steps: usize) -> Vec<(f32, f32)> {
+    let n = &ai.npcs[i];
+    let s = &scene.sprites[n.sprite];
+    let feet = s.motion.as_deref().map_or((s.pos.0 as f32, s.pos.1 as f32), |m| m.pos);
+    let v = ai.view(scene, i);
+    let eye = v.eye;
+    let rx = v.range;
+    let ry = v.range / Y_STRETCH;
+    let (bx0, by0, bx1, by1) = (eye[0] - rx, eye[1] - ry, eye[0] + rx, eye[1] + ry);
+    let filter_patches = ai.prisms.len() == scene.level.obstacles.len();
+    let static_hits: Vec<&super::perception::Prism> = ai
+        .prisms
+        .iter()
+        .enumerate()
+        .filter_map(|(k, p)| {
+            (p.blocks_sight()
+                && (!filter_patches || scene.world.patches.is_obstacle_enabled(k))
+                && p.zmax >= eye[2]
+                && p.bbox.2 >= bx0
+                && p.bbox.0 <= bx1
+                && p.bbox.3 >= by0
+                && p.bbox.1 <= by1)
+                .then_some(p)
+        })
+        .collect();
+    let cart_hits: Vec<super::perception::Prism> = if scene.world.carts.carts.is_empty() {
+        Vec::new()
+    } else {
+        scene
+            .world
+            .carts
+            .sight_obstacles()
+            .iter()
+            .map(super::perception::Prism::new)
+            .filter(|p| p.zmax >= eye[2] && p.bbox.2 >= bx0 && p.bbox.0 <= bx1 && p.bbox.3 >= by0 && p.bbox.1 <= by1)
+            .collect()
+    };
+
+    let mut pts = Vec::with_capacity(steps + 2);
+    pts.push(feet);
+    for k in 0..=steps {
+        let a = v.angle - v.half_angle + 2.0 * v.half_angle * k as f32 / steps as f32;
+        let dx = v.range * a.sin();
+        let dy = -v.range * a.cos() / Y_STRETCH;
+        let end = [eye[0] + dx, eye[1] + dy, eye[2]];
+        let mut t = 1.0f32;
+        for p in &static_hits {
+            if let Some(hit) = p.first_hit(eye, end) {
+                t = t.min(hit);
+            }
+        }
+        for p in &cart_hits {
+            if let Some(hit) = p.first_hit(eye, end) {
+                t = t.min(hit);
+            }
+        }
+        pts.push((feet.0 + dx * t, feet.1 + dy * t));
+    }
+    pts
+}
+
 /// Draw cones and states of every active NPC (with alpha-blended FOV cones).
 pub fn draw<T: RenderTarget>(canvas: &mut Canvas<T>, scene: &Scene, ai: &Ai, cam: &Camera) -> Result<()> {
     draw_with_alpha(canvas, scene, ai, cam, true)
@@ -35,6 +104,7 @@ pub fn draw_with_alpha<T: RenderTarget>(
     cam: &Camera,
     alpha_fov: bool,
 ) -> Result<()> {
+    let (vw, vh) = canvas.output_size().map(|(w, h)| (w as f32, h as f32)).unwrap_or((4096.0, 4096.0));
     for (i, n) in ai.npcs.iter().enumerate() {
         let s = &scene.sprites[n.sprite];
         if s.hidden {
@@ -46,43 +116,37 @@ pub fn draw_with_alpha<T: RenderTarget>(
             && !cone_suppressed(scene, n)
         {
             let v = ai.view(scene, i);
-            let c = state_color(n.main, n.role);
-            // Cone on the ground plane (drawn at the feet), y de-stretched back to screen.
-            let steps = 40;
-            let mut pts = vec![cam.to_screen(feet.0, feet.1)];
-            for k in 0..=steps {
-                let a = v.angle - v.half_angle + 2.0 * v.half_angle * k as f32 / steps as f32;
-                pts.push(cam.to_screen(feet.0 + v.range * a.sin(), feet.1 - v.range * a.cos() / Y_STRETCH));
-            }
-            if alpha_fov {
-                canvas.set_blend_mode(BlendMode::Blend);
-                canvas.set_draw_color(c);
-                for w in pts[1..].windows(2) {
-                    fill_triangle(canvas, pts[0], w[0], w[1])?;
+            let pad = v.range;
+            let tl = cam.to_screen(feet.0 - pad, feet.1 - pad / Y_STRETCH);
+            let br = cam.to_screen(feet.0 + pad, feet.1 + pad / Y_STRETCH);
+            let visible_on_screen = br.x >= 0.0 && br.y >= 0.0 && tl.x <= vw && tl.y <= vh;
+            if visible_on_screen {
+                let c = state_color(n.main, n.role);
+                let steps = 40;
+                let map_pts = cone_points(scene, ai, i, steps);
+                let pts: Vec<FPoint> = map_pts.iter().map(|&(x, y)| cam.to_screen(x, y)).collect();
+                if alpha_fov {
+                    canvas.set_blend_mode(BlendMode::Blend);
+                    canvas.set_draw_color(c);
+                    for w in pts[1..].windows(2) {
+                        fill_triangle(canvas, pts[0], w[0], w[1])?;
+                    }
                 }
-            }
-            canvas.set_blend_mode(BlendMode::None);
-            canvas.set_draw_color(Color::RGB(c.r, c.g, c.b));
-            let mut outline = pts.clone();
-            outline.push(pts[0]);
-            stroke(canvas, outline.as_slice())?;
-            if !alpha_fov {
-                // Non-alpha mode: mid-range arc and center sight line so cone depth stays legible
-                // without alpha-blending the interior.
-                let mut mid_arc = Vec::with_capacity(steps + 1);
-                for k in 0..=steps {
-                    let a = v.angle - v.half_angle + 2.0 * v.half_angle * k as f32 / steps as f32;
-                    mid_arc.push(cam.to_screen(
-                        feet.0 + 0.5 * v.range * a.sin(),
-                        feet.1 - 0.5 * v.range * a.cos() / Y_STRETCH,
-                    ));
+                canvas.set_blend_mode(BlendMode::None);
+                canvas.set_draw_color(Color::RGB(c.r, c.g, c.b));
+                let mut outline = pts.clone();
+                outline.push(pts[0]);
+                stroke(canvas, outline.as_slice())?;
+                if !alpha_fov {
+                    // Non-alpha mode: mid-range arc (clamped to clipped ray) and center sight line.
+                    let mut mid_arc = Vec::with_capacity(steps + 1);
+                    for &(mx, my) in &map_pts[1..] {
+                        mid_arc.push(cam.to_screen(feet.0 + 0.5 * (mx - feet.0), feet.1 + 0.5 * (my - feet.1)));
+                    }
+                    stroke(canvas, mid_arc.as_slice())?;
+                    let mid = 1 + steps / 2;
+                    stroke(canvas, &[pts[0], pts[mid]])?;
                 }
-                stroke(canvas, mid_arc.as_slice())?;
-                let center_tip = cam.to_screen(
-                    feet.0 + v.range * v.angle.sin(),
-                    feet.1 - v.range * v.angle.cos() / Y_STRETCH,
-                );
-                stroke(canvas, &[pts[0], center_tip])?;
             }
         }
         // Route target.
