@@ -92,7 +92,7 @@ Versions 33–36 read a sibling `<slot>.campaign.toml` (`MissionCampaign` in `en
 
 Version 37 embeds the same text before the team in the compressed payload. A synced temporary file replaces the entire slot in one rename, followed on Unix by a directory sync. Any leftover sidecar is ignored until slot deletion.
 
-## 4. Mission Savegames (`.rhsav`, versions `33`–`37`)
+## 4. Mission Savegames (`.rhsav`, versions `33`–`38`)
 
 Binary little-endian stream (`engine/src/save/codec.rs`). Floating-point values (`f32`/`f64`) are encoded via `.to_bits()` / `f*::from_bits()` for bit-exact deterministic restoration.
 
@@ -103,7 +103,7 @@ Uncompressed header prefix (allows `list_slots()` to scan all slots without deco
 | Offset / Field | Type | Description |
 | --- | --- | --- |
 | `magic` | `[u8; 6]` | `"RHSAV\0"` |
-| `version` | `u16` | `37`, see `save/mission.rs` for changes since v19. Earlier history (v5: purse/apple/catapult/whistle/meat; v6: net/wasps/ale/strangle/items/missiles; v7: deployed `team` `.rhs` stem list in payload; v11: beggars; v12: `minimap_reveal` queue, `AiEvent::SearchNothingFound`, `seek_flags`, `seek_beggars`; v13: QuickAction slots in `SessionState`, patch `opening`; v15/16: cheat state, `Ai::stupid_melee` after the radio state and `Actions::invulnerable` after the disguises; v16 also: `Actions::experience` (per-sprite `[combat, archery]` level `i32` + progress `u32`) and `Actions::level_ups` `u32` after `invulnerable`; v17: shield `cover` flag; v18: phalanx state; v19: each wasp's heading `vel` (3 × `f32`) after its `pos`) |
+| `version` | `u16` | `38`, see `save/mission.rs` for changes since v19. Earlier history (v5: purse/apple/catapult/whistle/meat; v6: net/wasps/ale/strangle/items/missiles; v7: deployed `team` `.rhs` stem list in payload; v11: beggars; v12: `minimap_reveal` queue, `AiEvent::SearchNothingFound`, `seek_flags`, `seek_beggars`; v13: QuickAction slots in `SessionState`, patch `opening`; v15/16: cheat state, `Ai::stupid_melee` after the radio state and `Actions::invulnerable` after the disguises; v16 also: `Actions::experience` (per-sprite `[combat, archery]` level `i32` + progress `u32`) and `Actions::level_ups` `u32` after `invulnerable`; v17: shield `cover` flag; v18: phalanx state; v19: each wasp's heading `vel` (3 × `f32`) after its `pos`) |
 | `mission_name` | `str` | `.rhm` stem (e.g. `"H01_Lin_VL"`), encoded as `u32 len + UTF-8` |
 | `mission_title` | `str` | Localized title from `.red` for UI display |
 | `timestamp_secs` | `u64` | Save wall-clock timestamp (Unix UTC seconds) |
@@ -122,6 +122,7 @@ On load, `decode_mission_save` verifies the CRC32 and reads the deployed `team` 
 
 1. **Campaign and deployed team**:
    - (v37) `Option<String>` with the mission campaign snapshot (§3.1).
+   - (v38, in the AI part after the patrol groups) sword opponents, list of `(hero, NPC)` sprite index pairs.
    - `team: Vec<String>` — `.rhs` hero stems passed to `Scene::load_with_team` (empty = default SCOT heroes).
 2. **`SessionState`**:
    - `time_bits: u64`, `sim_tick: u64`
