@@ -1102,6 +1102,19 @@ impl<'tc, C> Session<'tc, C> {
             && self.script.as_ref().is_some_and(|rt| rt.host.user_locked)
     }
 
+    fn select_hero(&mut self, h: usize, add: bool, tick: u64) {
+        if self.sel.pick(h, add) {
+            self.gameplay_audio.on_hero_selected(&self.scene, h, tick);
+        }
+    }
+
+    fn select_all(&mut self, tick: u64) {
+        self.sel.heroes = self.scene.heroes();
+        if let Some(&h) = self.sel.heroes.first() {
+            self.gameplay_audio.on_hero_selected(&self.scene, h, tick);
+        }
+    }
+
     fn apply_hud(&mut self, a: &UiAction, view: (u32, u32), add: bool) {
         use UiAction::*;
 
@@ -1113,17 +1126,10 @@ impl<'tc, C> Session<'tc, C> {
                 self.fire_armed(Order::Heal, h);
             }
             SelectHero(h) => {
-                let was_selected = self.sel.heroes.contains(&h);
-                self.sel.pick(h, add);
-                if (!add || !was_selected) && self.sel.heroes.contains(&h) {
-                    self.gameplay_audio.on_hero_selected(&self.scene, h, self.tick());
-                }
+                self.select_hero(h, add, self.tick());
             }
             SelectAllHeroes => {
-                self.sel.heroes = self.scene.heroes();
-                if let Some(&h) = self.sel.heroes.first() {
-                    self.gameplay_audio.on_hero_selected(&self.scene, h, self.tick());
-                }
+                self.select_all(self.tick());
             }
             SetCrouch(c) => self.crouch(c),
             // Leave button after a victory (`0x510a8b`): the same "leave now?" question.
@@ -1247,14 +1253,10 @@ impl<'tc, C> Session<'tc, C> {
         if self.plan_or_direct(QuickCommand::Action { hero: h, order, target: v }) {
             return;
         }
-        match self.scene.order_action(h, order, v) {
-            Ok(_) => {
-                self.gameplay_audio.on_hero_order(&self.scene, h, order, true, self.tick());
-            }
-            Err(e) => {
-                self.gameplay_audio.on_hero_order(&self.scene, h, order, false, self.tick());
-                eprintln!("{order:?}: {e}");
-            }
+        let result = self.scene.order_action(h, order, v);
+        self.gameplay_audio.on_hero_order(&self.scene, h, order, result.is_ok(), self.tick());
+        if let Err(e) = result {
+            eprintln!("{order:?}: {e}");
         }
     }
 
@@ -1651,10 +1653,7 @@ impl<'tc, C> Session<'tc, C> {
                     }
                     BindAction::GoBehindHouse => self.go_behind_house_held = true,
                     BindAction::SelectAll => {
-                        self.sel.heroes = self.scene.heroes();
-                        if let Some(&h) = self.sel.heroes.first() {
-                            self.gameplay_audio.on_hero_selected(&self.scene, h, tick);
-                        }
+                        self.select_all(tick);
                     }
                     BindAction::UnselectAll => {
                         self.sel.heroes.clear();
@@ -1663,11 +1662,7 @@ impl<'tc, C> Session<'tc, C> {
                     a if a.hero_index().is_some() => {
                         let heroes = self.scene.heroes();
                         if let Some(&h) = a.hero_index().and_then(|i| heroes.get(i)) {
-                            let was_selected = self.sel.heroes.contains(&h);
-                            self.sel.pick(h, add);
-                            if (!add || !was_selected) && self.sel.heroes.contains(&h) {
-                                self.gameplay_audio.on_hero_selected(&self.scene, h, tick);
-                            }
+                            self.select_hero(h, add, tick);
                         }
                     }
                     BindAction::CrouchDown | BindAction::GetUp => {
@@ -1797,19 +1792,12 @@ impl<'tc, C> Session<'tc, C> {
                     }
                 } else if let Some(h) = game::pick_hero(&self.scene, p, tick) {
                     self.armed = None;
-                    let was_selected = self.sel.heroes.contains(&h);
-                    self.sel.pick(h, add);
-                    if (!add || !was_selected) && self.sel.heroes.contains(&h) {
-                        self.gameplay_audio.on_hero_selected(&self.scene, h, tick);
-                    }
+                    self.select_hero(h, add, tick);
                 } else if self.armed.is_none() && (self.go_behind_house_held || add) && !self.sel.heroes.is_empty() {
                     if let Some(target) = door_target(&self.scene, &self.sel.heroes, p, 96.0) {
                         let who = self.sel.heroes.clone();
                         if !self.plan_moves(&who, target, false) {
-                            let moved = self.move_dropping_shields(&who, target, false);
-                            if let Some(&h) = who.first() {
-                                self.gameplay_audio.on_hero_move(&self.scene, h, moved > 0, tick);
-                            }
+                            self.move_group(&who, tick, |scene| scene.order_move(&who, target, false));
                         }
                     }
                 } else {
@@ -2003,11 +1991,7 @@ impl<'tc, C> Session<'tc, C> {
                             if self.plan_each(&who, |hero| QuickCommand::MoveInto { hero, area, target: landing, run }) {
                                 return None;
                             }
-                            let moved = self.move_into_dropping_shields(&who, area, landing, run);
-                            if let Some(&h) = who.first() {
-                                self.gameplay_audio.on_hero_move(&self.scene, h, moved > 0, tick);
-                            }
-                            if moved == 0 {
+                            if !self.move_group(&who, tick, |scene| scene.order_move_into(&who, area, landing, run)) {
                                 eprintln!("no path to {landing:?}");
                             }
                         } else if let Some(link) = self.scene.door_at(p) {
@@ -2015,24 +1999,16 @@ impl<'tc, C> Session<'tc, C> {
                             if self.plan_each(&who, |hero| QuickCommand::Door { hero, link, run }) {
                                 return None;
                             }
-                            let moved = self.door_dropping_shields(&who, link, run);
-                            if let Some(&h) = who.first() {
-                                self.gameplay_audio.on_hero_move(&self.scene, h, moved > 0, tick);
-                            }
-                            if moved == 0 {
+                            if !self.move_group(&who, tick, |scene| scene.order_through_door(&who, link, run)) {
                                 eprintln!("door {link}: locked or no path");
                             }
                         } else {
                             let target = p;
                             let run = self.clicks.click(now_ms, x, y);
-                            if !self.plan_moves(&who, target, run) {
-                                let moved = self.move_dropping_shields(&who, target, run);
-                                if let Some(&h) = who.first() {
-                                    self.gameplay_audio.on_hero_move(&self.scene, h, moved > 0, tick);
-                                }
-                                if moved == 0 {
-                                    eprintln!("no path to {target:?}");
-                                }
+                            if !self.plan_moves(&who, target, run)
+                                && !self.move_group(&who, tick, |scene| scene.order_move(&who, target, run))
+                            {
+                                eprintln!("no path to {target:?}");
                             }
                         }
                     }
@@ -2235,54 +2211,28 @@ impl<'tc, C> Session<'tc, C> {
         }
     }
 
-    fn shield_walk_snapshot(&self, who: &[usize]) -> Vec<(usize, usize, Option<(usize, (f32, f32))>)> {
-        who.iter()
-            .copied()
+    fn move_group(&mut self, who: &[usize], tick: u64, order: impl FnOnce(&mut Scene) -> usize) -> bool {
+        // Group orders can move only part of the selection. Compare paths before dropping shields.
+        let path = |scene: &Scene, h: usize| {
+            scene.sprites[h].motion.as_deref().map(|m| (m.path.len(), m.path.last().map(|p| (p.area, p.pos))))
+        };
+        let before: Vec<_> = who.iter().copied()
             .filter(|&h| self.scene.shield_raised(h))
-            .map(|h| {
-                let (len, last) = self.scene.sprites[h]
-                    .motion
-                    .as_deref()
-                    .map_or((0, None), |m| (m.path.len(), m.path.last().map(|p| (p.area, p.pos))));
-                (h, len, last)
-            })
-            .collect()
-    }
-
-    fn finish_shield_walk(
-        &mut self,
-        who: &[usize],
-        before: &[(usize, usize, Option<(usize, (f32, f32))>)],
-        moved: usize,
-    ) -> usize {
-        if moved > 0 {
-            for &(h, old_len, old_last) in before {
+            .map(|h| (h, path(&self.scene, h).unwrap_or((0, None))))
+            .collect();
+        let moved = order(&mut self.scene) > 0;
+        if moved {
+            for (h, old) in before {
                 let Some(m) = self.scene.sprites[h].motion.as_deref() else { continue };
-                let last = m.path.last().map(|p| (p.area, p.pos));
-                if who.len() == 1 || (m.is_moving() && (old_len == 0 || m.path.len() != old_len || last != old_last)) {
+                if who.len() == 1 || (m.is_moving() && (old.0 == 0 || path(&self.scene, h) != Some(old))) {
                     self.scene.drop_shield(h);
                 }
             }
         }
+        if let Some(&h) = who.first() {
+            self.gameplay_audio.on_hero_move(&self.scene, h, moved, tick);
+        }
         moved
-    }
-
-    fn move_dropping_shields(&mut self, who: &[usize], target: (f32, f32), run: bool) -> usize {
-        let before = self.shield_walk_snapshot(who);
-        let moved = self.scene.order_move(who, target, run);
-        self.finish_shield_walk(who, &before, moved)
-    }
-
-    fn move_into_dropping_shields(&mut self, who: &[usize], area: usize, target: (f32, f32), run: bool) -> usize {
-        let before = self.shield_walk_snapshot(who);
-        let moved = self.scene.order_move_into(who, area, target, run);
-        self.finish_shield_walk(who, &before, moved)
-    }
-
-    fn door_dropping_shields(&mut self, who: &[usize], link: usize, run: bool) -> usize {
-        let before = self.shield_walk_snapshot(who);
-        let moved = self.scene.order_through_door(who, link, run);
-        self.finish_shield_walk(who, &before, moved)
     }
 
     fn hero_at_area_target(&self, hero: usize, area: usize, target: (f32, f32)) -> bool {
@@ -5170,14 +5120,16 @@ struct Selection {
 }
 
 impl Selection {
-    fn pick(&mut self, h: usize, add: bool) {
+    fn pick(&mut self, h: usize, add: bool) -> bool {
         if !add {
             self.heroes = vec![h];
         } else if let Some(i) = self.heroes.iter().position(|&x| x == h) {
             self.heroes.remove(i);
+            return false;
         } else {
             self.heroes.push(h);
         }
+        true
     }
 }
 
