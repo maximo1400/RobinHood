@@ -454,7 +454,7 @@ impl Mouse<'_> {
                     s,
                     p,
                     Right,
-                    if down { Cursor::Interact } else { Cursor::Attack },
+                    if down && order != Ok(Order::Finish) { Cursor::Interact } else { Cursor::Attack },
                     QuickCommand::Context {
                         hero,
                         target,
@@ -541,6 +541,13 @@ impl Mouse<'_> {
                 let (sc, key) = [(Scancode::G, Keycode::G), (Scancode::H, Keycode::H), (Scancode::J, Keycode::J)][k];
                 self.press(s, sc, key);
                 assert_eq!(s.armed, Some(order));
+                if order == Order::Heal
+                    && let Some((_, rect)) = s.hud.portrait_rects().into_iter().find(|&(slot, _)| s.hud.heroes[slot].sprite_idx == target)
+                {
+                    self.order(s, self.centre(s, rect), Left, cursor, QuickCommand::Action { hero, order, target });
+                    assert_eq!(s.sel.heroes, [hero]);
+                    self.press(s, sc, key);
+                }
                 self.order(s, p, Left, cursor, QuickCommand::Action { hero, order, target });
                 assert_eq!(s.armed, None);
                 assert_eq!(s.sel.heroes, [hero]);
@@ -878,4 +885,178 @@ fn check(gd: &Gd, names: &[String], displays: &[Display]) -> Report {
         report.missing
     );
     report
+}
+
+#[test]
+fn paused_formation_ground_click_queue_and_shield() {
+    let Some(gd) = rhviewer::gamedata::test_game_data() else {
+        return;
+    };
+    let bank = SpriteBank::open_game(&gd).unwrap();
+    let mut sys = TextSystem::load(&gd).unwrap();
+    let view = (1280, 720);
+    let canvas = Canvas::from_surface(Surface::new(view.0, view.1, PixelFormat::RGBA32).unwrap()).unwrap();
+    let creator = canvas.texture_creator();
+    let mut s = Session::load(
+        &test_args(),
+        &gd,
+        &bank,
+        &creator,
+        &mut sys,
+        "H02_Not_EC",
+        view,
+        &MenuSettings::default(),
+        None,
+    )
+    .unwrap();
+    let mut m = Mouse {
+        sys: &sys,
+        view,
+        bindings: InputBindings::wasd(),
+        ms: 1000,
+        dbg: Debug::default(),
+    };
+    play(&mut s, 1.);
+    s.paused = true;
+    let heroes = s.scene.heroes();
+    let h = *heroes
+        .iter()
+        .find(|&&i| s.scene.sprites[i].label.starts_with("WillScarlet"))
+        .unwrap();
+    let k = (0..3).find(|&k| s.scene.slot_order(h, k) == Some(Order::Shield)).unwrap();
+    s.sel.heroes = vec![h];
+    let f = s.scene.feet_of(h);
+    for button in [false, true] {
+        s.scene.order_shield(h, Some((f.0 + 100., f.1)), None).unwrap();
+        s.sync_hud(&sys);
+        assert!(s.hud.action_slots.iter().any(|a| a.hero == h && a.slot == k && a.armed));
+        if button {
+            let p = m.centre(&s, s.hud.hero_slot_rect(h, k).unwrap());
+            m.click(&mut s, Left, p, Mod::empty());
+        } else {
+            s.arm_slot(k);
+        }
+        assert!(!s.scene.shield_raised(h));
+        assert_eq!(s.armed, None);
+        s.scene.cancel_actions(&[h]);
+    }
+    s.sel.heroes = heroes[..2].to_vec();
+    m.focus(&mut s, f);
+    let (a, b, spots) = (-4..=4)
+        .flat_map(|i| (-4..=4).map(move |j| (i, j)))
+        .find_map(|(i, j)| {
+            let a = s.cam.to_screen(f.0 + i as f32 * 32., f.1 + j as f32 * 24.);
+            let (a, b) = ((a.x, a.y), (a.x + 55., a.y));
+            if !m.visible(&s, a) || !m.visible(&s, b) || !s.empty_ground(s.to_map(a.0, a.1), s.tick()) {
+                return None;
+            }
+            let spots = formation::line(&s.scene, &s.sel.heroes, s.to_map(a.0, a.1), s.to_map(b.0, b.1))?;
+            Some((a, b, spots))
+        })
+        .unwrap();
+    let drag = |m: &mut Mouse, s: &mut Session<_>, mods| {
+        m.send(s, click(Left, a)[0].clone(), mods);
+        m.hover(s, b);
+        m.send(s, click(Left, b)[1].clone(), mods);
+    };
+    s.quick_actions.plan_slot(0);
+    s.armed = Some(Order::Shoot);
+    drag(&mut m, &mut s, Mod::empty());
+    assert!(!s.quick_actions.any_first());
+    s.armed = None;
+    drag(&mut m, &mut s, Mod::LSHIFTMOD);
+    assert!(!s.quick_actions.any_first());
+    drag(&mut m, &mut s, Mod::empty());
+    assert_eq!(s.quick_actions.launch_all(0, |_| true), 2);
+    let commands = s.quick_actions.next(&s.scene);
+    for (hero, area, target) in spots {
+        assert!(commands.iter().any(|c| *c
+            == QuickCommand::MoveInto {
+                hero,
+                area,
+                target,
+                run: false
+            }));
+    }
+    s.quick_actions = Default::default();
+    m.click(&mut s, Left, a, Mod::empty());
+    assert_eq!(s.sel.heroes.len(), 2);
+    s.script.as_mut().unwrap().host.open_popup(UiEvent::Popup { text: 0 });
+    m.click(&mut s, Left, a, Mod::empty());
+    m.click(&mut s, Left, a, Mod::empty());
+    assert_eq!(s.sel.heroes.len(), 2, "closing a story interrupts the double click");
+    m.click(&mut s, Left, a, Mod::empty());
+    assert!(s.sel.heroes.is_empty());
+    let (_, rect) = s
+        .hud
+        .portrait_rects()
+        .into_iter()
+        .find(|&(i, _)| s.hud.heroes[i].sprite_idx == h)
+        .unwrap();
+    for mut ev in click(Left, m.centre(&s, rect)) {
+        if let Event::MouseButtonUp { clicks, .. } = &mut ev {
+            *clicks = 2;
+        }
+        m.send(&mut s, ev, Mod::empty());
+    }
+    assert_eq!(s.sel.heroes, [h], "portrait double click centres the hero");
+    m.focus(&mut s, f);
+    m.press(&mut s, Scancode::V, Keycode::V);
+    m.click(&mut s, Right, a, Mod::empty());
+    assert_eq!(s.quick_actions.markers(&s.scene, &[h], None, 0).len(), 1);
+    m.send(
+        &mut s,
+        Event::KeyUp {
+            timestamp: 0,
+            window_id: 0,
+            keycode: Some(Keycode::V),
+            scancode: Some(Scancode::V),
+            keymod: Mod::empty(),
+            repeat: false,
+            which: 0,
+            raw: 0,
+        },
+        Mod::empty(),
+    );
+    m.click(&mut s, Right, a, Mod::empty());
+    assert!(!s.quick_actions.is_playing());
+
+    // The same exposed body shows the sword for Will and the hand for a rope user.
+    let mut guards: Vec<_> = s
+        .scene
+        .actions
+        .npcs
+        .keys()
+        .copied()
+        .filter(|&v| s.scene.is_hostile_npc(v) && !s.scene.sprites[v].hidden)
+        .collect();
+    guards.sort_unstable();
+    let (target, p) = guards
+        .into_iter()
+        .find_map(|v| {
+            lie_down(&mut s.scene, v)?;
+            let n = s.scene.actions.npcs.get_mut(&v)?;
+            n.money = 0;
+            n.state = NpcState::KnockedOut { until: 500 };
+            if s.scene.npc_context_order(h, v, false) != Ok(Order::Finish) {
+                return None;
+            }
+            Some((v, m.body(&mut s, v, true)?))
+        })
+        .unwrap();
+    assert_eq!(m.hover(&mut s, p), Cursor::Attack);
+    let roper = heroes
+        .into_iter()
+        .find(|&id| s.scene.can_order(id, Order::Tie, target).is_ok())
+        .unwrap();
+    s.sel.heroes = vec![roper];
+    assert_eq!(m.hover(&mut s, p), Cursor::Interact);
+    s.quick_actions.plan_slot(0);
+    m.click(&mut s, Right, p, Mod::LSHIFTMOD);
+    assert!(s.quick_actions.launch(roper, 0, |c| *c
+        == QuickCommand::Context {
+            hero: roper,
+            target,
+            modifier: true
+        }));
 }

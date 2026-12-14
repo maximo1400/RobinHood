@@ -792,7 +792,8 @@ impl Hud {
                     count: counted.then(|| hero.ammo[k]),
                     max: counted.then(|| stats.ammo[k].max(hero.ammo[k])),
                     usable,
-                    armed: usable && o == armed && armed_hero == Some(h),
+                    armed: usable && ((o == armed && armed_hero == Some(h))
+                        || (o == Some(Order::Shield) && scene.shield_raised(h))),
                     icon: slot_icon_rdo(bttn, k, item),
                     tile: tiles[k],
                 });
@@ -873,6 +874,15 @@ impl Hud {
         let (mx, my) = self.mouse_pos;
         // Slots come and go with the selection: keep their hover current under a still mouse.
         self.hovered_slot = self.slot_hit(mx, my).map(|s| (s.hero, s.slot));
+        if armed == Some(Order::Heal)
+            && self.portrait_widget_at(mx, my).is_none()
+            && let Some((slot, _)) = self.portrait_rects().into_iter().find(|(_, r)| r.contains(mx, my))
+            && let Some(healer) = scene.armed_hero(selected, Order::Heal)
+        {
+            let patient = self.heroes[slot].sprite_idx;
+            self.cursor = CursorKind::Item(Order::Heal, scene.can_order(healer, Order::Heal, patient).is_ok());
+            return;
+        }
         if self.hits_ui(mx, my) || self.hovered_btn.is_some() {
             self.cursor = CursorKind::HoverUi;
             return;
@@ -1353,6 +1363,13 @@ impl Hud {
                 tex.draw_res_rect(canvas, PICC_QUICK_ICONS, m.icon as u8, img, None, FRect::new(x + dx, y, w, h))?;
             }
             tex.draw_res_rect(canvas, PICC_QUICK_ICONS, m.icon as u8, img, None, FRect::new(x, y, w, h))?;
+            if let Some(index) = m.sequence {
+                let label = index.to_string();
+                canvas.set_draw_color(Color::RGBA(32, 24, 12, 215));
+                canvas.fill_rect(FRect::new(x + w - 3., y - 4., 8. * label.len() as f32 + 4., 12.))?;
+                canvas.set_draw_color(Color::RGB(255, 226, 127));
+                canvas.draw_debug_text(&label, sdl3::render::FPoint::new(x + w - 1., y - 2.))?;
+            }
         }
         Ok(())
     }
@@ -1956,7 +1973,9 @@ impl Hud {
             action_item_tooltip(s.item).map(|(i, fb)| {
                 let name = menu_text(sys, i);
                 let name = if name.is_empty() { fb } else { name };
-                if s.item == crate::actions::ITEM_PURSE && !self.purse_available {
+                if matches!(s.item, 6 | 7) {
+                    format!("{name} - press again to lower")
+                } else if s.item == crate::actions::ITEM_PURSE && !self.purse_available {
                     format!("{name} (< £{})", crate::actions::PURSE_COST)
                 } else {
                     let who = self

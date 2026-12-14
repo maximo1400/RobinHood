@@ -17,6 +17,8 @@ use std::rc::Rc;
 use std::path::{Path, PathBuf};
 
 mod hd;
+mod stroke;
+pub use stroke::stroke;
 
 /// Backdrops are uploaded in tiles so they fit under GPU texture size limits.
 const TILE: u32 = 1024;
@@ -1380,7 +1382,7 @@ fn draw_screen_ring<T: RenderTarget>(canvas: &mut Canvas<T>, pts: &[FPoint]) -> 
     let mut closed = Vec::with_capacity(pts.len() + 1);
     closed.extend_from_slice(pts);
     closed.push(pts[0]);
-    canvas.draw_lines(closed.as_slice())?;
+    stroke(canvas, closed.as_slice())?;
     Ok(())
 }
 
@@ -1581,7 +1583,7 @@ pub fn draw_accessible_overlay<T: RenderTarget>(
         if let Some(m) = pm {
             canvas.fill_rect(FRect::new(m.x - 3.5, m.y - 3.5, 7.0, 7.0))?;
         }
-        canvas.draw_line(pa, pb)?;
+        stroke(canvas, &[pa, pb])?;
         canvas.fill_rect(FRect::new(pa.x - 2.5, pa.y - 2.5, 5.0, 5.0))?;
         canvas.fill_rect(FRect::new(pb.x - 2.5, pb.y - 2.5, 5.0, 5.0))?;
         if link.oneway {
@@ -1594,8 +1596,8 @@ pub fn draw_accessible_overlay<T: RenderTarget>(
                 let tip = FPoint::new(to.x - ux * 4.0, to.y - uy * 4.0);
                 let left = FPoint::new(tip.x - ux * 6.0 - uy * 4.0, tip.y - uy * 6.0 + ux * 4.0);
                 let right = FPoint::new(tip.x - ux * 6.0 + uy * 4.0, tip.y - uy * 6.0 - ux * 4.0);
-                canvas.draw_line(tip, left)?;
-                canvas.draw_line(tip, right)?;
+                stroke(canvas, &[tip, left])?;
+                stroke(canvas, &[tip, right])?;
             }
         }
     }

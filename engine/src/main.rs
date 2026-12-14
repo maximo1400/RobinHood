@@ -1,6 +1,8 @@
 //! `rhviewer` — Robin Hood: The Legend of Sherwood. Main menu, campaign, missions with HUD, pause
 //! menu and victory/defeat screens (`rhviewer::game`); `--screenshot` renders one frame headless.
 
+mod formation;
+
 use anyhow::{Context, Result, bail};
 use rhviewer::actions::quick::{QuickActions, QuickCommand};
 use rhviewer::actions::Order;
@@ -14,7 +16,7 @@ use rhviewer::gamedata::GameData;
 use rhviewer::gamedata::GameData as Gd;
 use rhviewer::input::{BindAction, InputBindings, KeyBindingSet};
 use rhviewer::orders::ClickTracker;
-use rhviewer::render::{Camera, DrawOptions, SceneRenderer};
+use rhviewer::render::{stroke, Camera, DrawOptions, SceneRenderer};
 use rhviewer::save::{
     ProfileStore, SaveHeader, SaveSlot, SessionState, load_campaign_progress, load_from_slot,
     load_settings, now_unix_secs, profiles_root, save_campaign_progress, save_settings,
@@ -72,7 +74,9 @@ usage: rhviewer [MISSION] [options]
   --hero N                with --order: which hero (index among the heroes, default 0)
   --graph                 draw the pathfinder corner graph (debug key Shift+G)
 
-Game keys (WASD): left click selects heroes (Shift adds) or drag-selects; Esc / X deselects (Esc again pauses).
+Game keys (WASD): left click selects heroes (Shift adds), double left click empty ground deselects.
+Drag empty ground with a group to form a line, Shift+drag to box-select. V + right click appends an order.
+Heal: click a portrait. Shield: press the same action again to lower it. Esc / X deselects (Esc again pauses).
 Right click ground moves selected heroes (double right-click runs); right click a character/body,
 scroll, target or door for its context action; right-drag on a hostile enemy performs a directional sword gesture
 (thrust, slash, or circular sweep). G/H/J arm action 1..3, then left click a character or target. 1-5 select,
@@ -1181,6 +1185,10 @@ impl<'tc, C> Session<'tc, C> {
         match *a {
             UiAction::MoveCamera(x, y) => self.cam = game::camera_on(&self.scene, view, self.cam.zoom, (x, y)),
             UiAction::ZoomDelta(d) => self.zoom_by(view, None, 1.0 + d),
+            UiAction::SelectHero(h) if self.armed == Some(Order::Heal) => {
+                self.armed = None;
+                self.fire_armed(Order::Heal, h);
+            }
             UiAction::SelectHero(h) => {
                 let was_selected = self.sel.heroes.contains(&h);
                 self.sel.pick(h, add);
@@ -1244,6 +1252,9 @@ impl<'tc, C> Session<'tc, C> {
             eprintln!("action {} is not available for {}", slot + 1, self.scene.sprites[h].label);
             return;
         };
+        if order == Order::Shield && self.lower_active_shield(h) {
+            return;
+        }
         if order == Order::ThrowPurse && !self.can_afford_purse() {
             eprintln!("not enough money to throw a purse (need £{})", rhviewer::actions::PURSE_COST);
             if self.armed == Some(Order::ThrowPurse) {
@@ -1265,10 +1276,36 @@ impl<'tc, C> Session<'tc, C> {
         self.armed = Some(order);
     }
 
+    fn empty_ground(&self, p: (f32, f32), tick: u64) -> bool {
+        game::pick_character(&self.scene, p, tick).is_none()
+            && self.scene.target_at_tick(p, tick).is_none()
+            && self.scene.scroll_at_tick(p, tick).is_none()
+            && self.scene.bonus_at_tick(p, tick).is_none()
+            && self.scene.door_at(p).is_none()
+            && self.scene.locked_door_frame_at(p).is_none()
+            && !self.sel.heroes.first().is_some_and(|&h| self.scene.crossing_at(h, p).is_some())
+    }
+
+    fn lower_active_shield(&mut self, h: usize) -> bool {
+        if !self.scene.shield_raised(h) {
+            return false;
+        }
+        self.armed = None;
+        self.quick_actions.abort(h);
+        self.scene.lower_shield(h);
+        true
+    }
+
     /// Action slot `slot` (G/H/J or its HUD button): the first selected hero with something in that
     /// slot arms it (Robin's bow with Little John also selected); the same slot again puts it away.
     fn arm_slot(&mut self, slot: usize) {
         let order = self.sel.heroes.iter().find_map(|&h| self.scene.slot_order(h, slot));
+        if order == Some(Order::Shield)
+            && let Some(h) = self.scene.armed_hero(&self.sel.heroes, Order::Shield)
+            && self.lower_active_shield(h)
+        {
+            return;
+        }
         if order == Some(Order::ThrowPurse) && !self.can_afford_purse() {
             eprintln!("not enough money to throw a purse (need £{})", rhviewer::actions::PURSE_COST);
             if self.armed == Some(Order::ThrowPurse) {
@@ -1354,6 +1391,9 @@ impl<'tc, C> Session<'tc, C> {
         self.sel.pan_from = None;
         self.sel.combat_drag = None;
         self.clicks = ClickTracker::default();
+        self.sel.ground_clicks = ClickTracker::default();
+        self.sel.queue_held = false;
+        self.sel.line_start = None;
         self.ui_press = false;
         self.go_behind_house_held = false;
     }
@@ -1442,6 +1482,7 @@ impl<'tc, C> Session<'tc, C> {
         // A planned click ends plan mode once all its orders are stored (HUD msg 6 after the slot
         // setter) [bin]: one event is one click, so a group order fills every selected hero's
         // slot before this runs.
+        self.sel.append = false;
         self.quick_actions.settle();
         r
     }
@@ -1588,6 +1629,12 @@ impl<'tc, C> Session<'tc, C> {
         {
             return None;
         }
+        if matches!(ev, Event::MouseButtonDown { .. } | Event::KeyDown { .. })
+            && !matches!(ev, Event::MouseButtonDown { mouse_btn: MouseButton::Left, x, y, .. }
+                if !self.hud.hits_interactive(sys, *x, *y))
+        {
+            self.sel.ground_clicks = ClickTracker::default();
+        }
         if let Some(a) = self.hud.handle_event(ev, sys) {
             if matches!(a, UiAction::OpenPauseMenu | UiAction::OpenCampaignMap) {
                 return Some(a);
@@ -1623,6 +1670,9 @@ impl<'tc, C> Session<'tc, C> {
         let tick = self.tick();
         self.scene.set_pick_zoom(self.cam.zoom);
         match *ev {
+            Event::KeyDown { scancode: Some(Scancode::V), repeat: false, .. }
+                if bindings.action_for(Scancode::V).is_none() => self.sel.queue_held = true,
+            Event::KeyUp { scancode: Some(Scancode::V), .. } => self.sel.queue_held = false,
             // Debug keys first (Shift+G is the pathfinder graph, not action 1).
             Event::KeyDown { keycode: Some(k), repeat: false, .. } if dbg.keys && debug_key(k, add) => match k {
                 Keycode::F1 => dbg.opts.overlay = !dbg.opts.overlay,
@@ -1740,7 +1790,15 @@ impl<'tc, C> Session<'tc, C> {
                 }
                 _ => {}
             },
-            Event::MouseButtonDown { mouse_btn: MouseButton::Left, x, y, .. } => self.sel.press = Some((x, y, x, y)),
+            Event::MouseButtonDown { mouse_btn: MouseButton::Left, x, y, .. } => {
+                self.sel.press = Some((x, y, x, y));
+                let p = self.to_map(x, y);
+                let plain = !add && self.armed.is_none() && self.empty_ground(p, tick);
+                self.sel.line_start = (plain && self.sel.heroes.len() >= 2).then_some(p);
+                if !plain {
+                    self.sel.ground_clicks = ClickTracker::default();
+                }
+            }
             Event::MouseMotion { x, y, .. } if self.sel.press.is_some() => {
                 if let Some(p) = self.sel.press.as_mut() {
                     (p.2, p.3) = (x, y);
@@ -1749,7 +1807,26 @@ impl<'tc, C> Session<'tc, C> {
             Event::MouseButtonUp { mouse_btn: MouseButton::Left, x, y, .. } => {
                 let (x0, y0, _, _) = self.sel.press.take()?;
                 let p = self.to_map(x, y);
-                if (x - x0).abs() > 4.0 || (y - y0).abs() > 4.0 {
+                let start = self.sel.line_start.take();
+                let drag = (x - x0).abs() > 4.0 || (y - y0).abs() > 4.0;
+                if drag || add || self.armed.is_some() || !self.empty_ground(p, tick) {
+                    self.sel.ground_clicks = ClickTracker::default();
+                } else if self.sel.ground_clicks.click(now_ms, x, y) {
+                    self.sel.heroes.clear();
+                    return None;
+                }
+                if drag {
+                    if self.armed.is_some() { return None; }
+                    if !add && let Some(a) = start {
+                        if let Some(spots) = formation::line(&self.scene, &self.sel.heroes, a, p) {
+                            for (hero, area, target) in spots {
+                                if !self.plan_or_direct(QuickCommand::MoveInto { hero, area, target, run: false }) {
+                                    self.scene.order_move_into(&[hero], area, target, false);
+                                }
+                            }
+                        }
+                        return None;
+                    }
                     // Box selection by feet position.
                     let (a, b) = (self.to_map(x0.min(x), y0.min(y)), self.to_map(x0.max(x), y0.max(y)));
                     let inside: Vec<usize> = self
@@ -1892,6 +1969,7 @@ impl<'tc, C> Session<'tc, C> {
                 if self.sel.pan_from.take().is_some_and(|(px, py)| (px - x).abs() <= 4.0 && (py - y).abs() <= 4.0) {
                     let who = self.sel.heroes.clone();
                     let p = self.to_map(x, y);
+                    self.sel.append = self.sel.queue_held;
                     // An armed action (the bow) also fires on a right click; anywhere else the right
                     // click puts it away and does its usual job.
                     let armed = self.armed.take();
@@ -2076,9 +2154,8 @@ impl<'tc, C> Session<'tc, C> {
         self.plan_each(who, |hero| QuickCommand::Move { hero, target, run })
     }
 
-    /// While planning, store `command(h)` in the planned slot of each hero `h` of `who` (true).
-    /// Otherwise the caller gives them the order directly, which stops their running QuickAction
-    /// and their script sequence steps (`ScriptRuntime::player_ordered`).
+    /// Planning captures the click first. V + right click appends to playback [eng].
+    /// Only a direct order replaces playback and stops the hero’s scripted work.
     fn plan_each(&mut self, who: &[usize], command: impl Fn(usize) -> QuickCommand) -> bool {
         if self.quick_actions.planning().is_some() && !who.is_empty() {
             for &h in who {
@@ -2086,8 +2163,17 @@ impl<'tc, C> Session<'tc, C> {
             }
             return true;
         }
+        if self.sel.append {
+            for &h in who {
+                self.quick_actions.append(command(h));
+            }
+            return true;
+        }
         for &h in who {
             self.quick_actions.abort(h);
+            if self.scene.shield_raised(h) {
+                self.prepare_walk_order(&command(h));
+            }
             // ... and whatever a script sequence had him do (the Sherwood work routines).
             if let Some(rt) = self.script.as_mut() {
                 rt.player_ordered(h);
@@ -2202,6 +2288,9 @@ impl<'tc, C> Session<'tc, C> {
         }
         for command in self.quick_actions.next(&self.scene) {
             let hero = command.hero();
+            if let Some(rt) = self.script.as_mut() {
+                rt.player_ordered(hero);
+            }
             let ok = self.run_quick_command(&command);
             if !ok {
                 eprintln!("QuickAction of {} stopped: {command:?} failed", self.scene.sprites[hero].label);
@@ -2210,8 +2299,20 @@ impl<'tc, C> Session<'tc, C> {
         }
     }
 
+    /// Action animations already lower a shield in Scene::start_steps. Player walks
+    /// and pickups must also leave the stance, while automatic escort walks keep it.
+    fn prepare_walk_order(&mut self, command: &QuickCommand) {
+        if matches!(command,
+            QuickCommand::Move { .. } | QuickCommand::MoveInto { .. } | QuickCommand::Door { .. }
+            | QuickCommand::Collect { .. } | QuickCommand::Bonus { .. } | QuickCommand::Interact { .. }
+        ) {
+            self.scene.lower_shield(command.hero());
+        }
+    }
+
     /// Carry out one replayed QuickAction order. False when it cannot be done (the sequence stops).
     fn run_quick_command(&mut self, command: &QuickCommand) -> bool {
+        self.prepare_walk_order(command);
         match *command {
             QuickCommand::Move { hero, target, run } => self.scene.order_move(&[hero], target, run) > 0,
             QuickCommand::Action { hero, order, target } => self.scene.order_action(hero, order, target).is_ok(),
@@ -2272,7 +2373,8 @@ impl<'tc, C> Session<'tc, C> {
         if self.hud.show_walk_overlay {
             rhviewer::render::draw_accessible_overlay(canvas, &self.scene, &self.cam, &self.sel.heroes)?;
         }
-        draw_orders(canvas, &self.scene, &self.cam, &self.sel, dbg.opts.overlay, dbg.graph, &[])?;
+        let line = self.sel.line_start.filter(|_| !self.shift_held && self.armed.is_none());
+        draw_orders(canvas, &self.scene, &self.cam, &self.sel, dbg.opts.overlay, dbg.graph, &[], line)?;
         if self.hud.show_enemy_fov || self.fov_held {
             rhviewer::ai::overlay::draw_with_alpha(canvas, &self.scene, &self.scene.ai, &self.cam, self.alpha_fov)?;
         }
@@ -3680,7 +3782,7 @@ fn screenshot(args: &Args, gd: &Gd, scene: &mut Scene, mut script: Option<Script
     renderer.draw(&mut canvas, scene, &cam, tick, DrawOptions { overlay: args.overlay, labels: false, ..Default::default() })?;
     if args.order.is_some() || args.overlay || args.graph {
         let sel = Selection { heroes: ordered, ..Default::default() };
-        draw_orders(&mut canvas, scene, &cam, &sel, args.overlay || args.order.is_some(), args.graph, &planned)?;
+        draw_orders(&mut canvas, scene, &cam, &sel, args.overlay || args.order.is_some(), args.graph, &planned, None)?;
     }
     if let Some(id) = script.as_ref().and_then(|rt| rt.popup())
         && let Some(text) = load_text(gd, scene)
@@ -5226,6 +5328,10 @@ struct CombatDrag {
 #[derive(Default)]
 struct Selection {
     heroes: Vec<usize>,
+    ground_clicks: ClickTracker,
+    line_start: Option<(f32, f32)>,
+    queue_held: bool,
+    append: bool,
     /// Left button press (x0, y0) and current (x, y), screen pixels.
     press: Option<(f32, f32, f32, f32)>,
     /// Right/middle press position (pan vs click).
@@ -5295,12 +5401,13 @@ fn draw_orders<T: sdl3::render::RenderTarget>(
     links: bool,
     graph: bool,
     planned: &[Vec<(f32, f32)>],
+    start: Option<(f32, f32)>,
 ) -> Result<()> {
     use rhviewer::nav::LinkKind;
     use sdl3::pixels::Color;
     use sdl3::render::{BlendMode, FPoint, FRect};
     let pt = |p: (f32, f32)| cam.to_screen(p.0, p.1);
-    let line = |canvas: &mut Canvas<T>, a: (f32, f32), b: (f32, f32)| canvas.draw_line(pt(a), pt(b));
+    let line = |canvas: &mut Canvas<T>, a: (f32, f32), b: (f32, f32)| stroke(canvas, &[pt(a), pt(b)]);
     let Some(nav) = scene.nav.as_ref() else { return Ok(()) };
     canvas.set_blend_mode(BlendMode::None);
     if graph {
@@ -5372,7 +5479,20 @@ fn draw_orders<T: sdl3::render::RenderTarget>(
     if let Some((x0, y0, x1, y1)) = sel.press
         && ((x1 - x0).abs() > 4.0 || (y1 - y0).abs() > 4.0)
     {
-        canvas.draw_rect(FRect::new(x0.min(x1), y0.min(y1), (x1 - x0).abs(), (y1 - y0).abs()))?;
+        if let Some(a) = start {
+            let b = (cam.x + x1 / cam.zoom, cam.y + y1 / cam.zoom);
+            if let Some(spots) = formation::line(scene, &sel.heroes, a, b) {
+                for (h, _, p) in spots {
+                    line(canvas, scene.feet_of(h), p)?;
+                    draw_ellipse(canvas, pt(p), 9., 5.)?;
+                }
+            } else {
+                canvas.set_draw_color(Color::RGB(255, 80, 60));
+            }
+            line(canvas, a, b)?;
+        } else {
+            canvas.draw_rect(FRect::new(x0.min(x1), y0.min(y1), (x1 - x0).abs(), (y1 - y0).abs()))?;
+        }
     }
     if let Some(drag) = sel.combat_drag.as_ref()
         && drag.points.len() >= 2
@@ -5380,10 +5500,10 @@ fn draw_orders<T: sdl3::render::RenderTarget>(
         canvas.set_blend_mode(BlendMode::Blend);
         let pts: Vec<FPoint> = drag.points.iter().map(|&(px, py)| FPoint::new(px, py)).collect();
         canvas.set_draw_color(Color::RGBA(246, 214, 102, 210));
-        canvas.draw_lines(pts.as_slice())?;
+        stroke(canvas, pts.as_slice())?;
         let glow: Vec<FPoint> = drag.points.iter().map(|&(px, py)| FPoint::new(px + 1.0, py + 1.0)).collect();
         canvas.set_draw_color(Color::RGBA(255, 245, 200, 140));
-        canvas.draw_lines(glow.as_slice())?;
+        stroke(canvas, glow.as_slice())?;
     }
     Ok(())
 }
@@ -5396,7 +5516,7 @@ fn draw_ellipse<T: RenderTarget>(canvas: &mut Canvas<T>, c: sdl3::render::FPoint
             sdl3::render::FPoint::new(c.x + rx * a.cos(), c.y + ry * a.sin())
         })
         .collect();
-    canvas.draw_lines(pts.as_slice())?;
+    stroke(canvas, pts.as_slice())?;
     Ok(())
 }
 
@@ -5431,10 +5551,10 @@ fn draw_shoot_walk_preview<T: RenderTarget>(
             FPoint::new(a.x + rx * ang.cos(), a.y + ry * ang.sin() + d)
         };
         canvas.set_draw_color(Color::RGBA(30, 18, 0, 140));
-        canvas.draw_line(p(k, 2.0), p(k + 1, 2.0))?;
+        stroke(canvas, &[p(k, 2.0), p(k + 1, 2.0)])?;
         canvas.set_draw_color(Color::RGBA(255, 210, 100, 200));
-        canvas.draw_line(p(k, 0.0), p(k + 1, 0.0))?;
-        canvas.draw_line(p(k, 1.0), p(k + 1, 1.0))?;
+        stroke(canvas, &[p(k, 0.0), p(k + 1, 0.0)])?;
+        stroke(canvas, &[p(k, 1.0), p(k + 1, 1.0)])?;
     }
     // Walk: dashes of 9 px every 15 px, with a dark outline so it reads on bright ground.
     let (dx, dy) = (b.x - a.x, b.y - a.y);
@@ -5446,11 +5566,11 @@ fn draw_shoot_walk_preview<T: RenderTarget>(
             let s1 = (s0 + 9.0).min(len);
             let (p0, p1) = (FPoint::new(a.x + ux * s0, a.y + uy * s0), FPoint::new(a.x + ux * s1, a.y + uy * s1));
             canvas.set_draw_color(Color::RGBA(40, 25, 0, 150));
-            canvas.draw_line(FPoint::new(p0.x + 1.0, p0.y + 1.0), FPoint::new(p1.x + 1.0, p1.y + 1.0))?;
+            stroke(canvas, &[FPoint::new(p0.x + 1.0, p0.y + 1.0), FPoint::new(p1.x + 1.0, p1.y + 1.0)])?;
             canvas.set_draw_color(Color::RGBA(255, 200, 80, 230));
-            canvas.draw_line(p0, p1)?;
+            stroke(canvas, &[p0, p1])?;
             if thick {
-                canvas.draw_line(FPoint::new(p0.x, p0.y - 1.0), FPoint::new(p1.x, p1.y - 1.0))?;
+                stroke(canvas, &[FPoint::new(p0.x, p0.y - 1.0), FPoint::new(p1.x, p1.y - 1.0)])?;
             }
             s0 += 15.0;
         }
@@ -5461,7 +5581,7 @@ fn draw_shoot_walk_preview<T: RenderTarget>(
         draw_ellipse(canvas, b, 10.0 * ms + grow, 5.0 * ms + grow)?;
     }
     canvas.set_draw_color(Color::RGBA(120, 230, 110, 150));
-    canvas.draw_line(b, t)?;
+    stroke(canvas, &[b, t])?;
     Ok(())
 }
 

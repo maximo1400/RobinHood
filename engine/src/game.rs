@@ -2139,7 +2139,7 @@ pub fn context_cursor_with_modifier(
         return match scene.npc_context_order(h, v, modifier) {
             Ok(order @ (Order::Tie | Order::Finish | Order::Search | Order::Carry)) => {
                 if scene.can_order(h, order, v).is_ok() {
-                    CursorKind::Interact
+                    if order == Order::Finish { CursorKind::Attack } else { CursorKind::Interact }
                 } else {
                     CursorKind::Cancel
                 }
@@ -4285,7 +4285,8 @@ mod tests {
         for t in 1..20 {
             scene.step(t);
         }
-        // The route may detour, so only check that the walk-up started.
+        // The drawn stop must be the endpoint even if the route detours.
+        assert_eq!(scene.sprites[robin].motion.as_ref().unwrap().path.last().unwrap().pos, stop);
         assert!(scene.actions.heroes[&robin].busy() && scene.feet_of(robin) != rf, "Robin walks up");
         scene.cancel_actions(&[robin]);
 

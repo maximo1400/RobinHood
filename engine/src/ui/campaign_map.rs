@@ -640,6 +640,16 @@ fn arrow_button<T: RenderTarget>(canvas: &mut Canvas<T>, r: FRect, up: bool, ena
     Ok(())
 }
 
+fn team_display(c: &Campaign) -> Vec<usize> {
+    // Stable display permutation only [eng]. Hits and saved teams keep band indices.
+    let mut display: Vec<_> = (0..c.band.len()).collect();
+    display.sort_by_key(|&b| {
+        let named = c.band[b].is_hero();
+        (!named, std::cmp::Reverse(if named { 0 } else { c.training_level(b) }))
+    });
+    display
+}
+
 /// Height of one portrait cell of the team grid: portrait, health bar, name, levels.
 fn team_cell_height(name_h: i32, small_h: i32) -> i32 {
     TEAM_PORTRAIT.1 + 6 + name_h + small_h + 8
@@ -915,8 +925,9 @@ pub fn draw_team_select<T: RenderTarget<Context = C>, C>(
     let max_scroll = (total_rows - visible_rows).max(0) as usize;
     let scroll = scroll.min(max_scroll);
     let gx = inner_x + (inner_w - 24 - cols * cw) / 2;
-    for (b, m) in c.band.iter().enumerate() {
-        let (col, row) = (b as i32 % cols, b as i32 / cols - scroll as i32);
+    for (cell, b) in team_display(c).into_iter().enumerate() {
+        let m = &c.band[b];
+        let (col, row) = (cell as i32 % cols, cell as i32 / cols - scroll as i32);
         if row < 0 || row >= visible_rows {
             continue;
         }
@@ -1041,6 +1052,20 @@ pub fn draw_team_select<T: RenderTarget<Context = C>, C>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn team_display_keeps_band_indices_and_stable_ties() {
+        use crate::campaign::Member;
+        let mut c = Campaign::new(vec![], 1);
+        c.band = [7, 2, 8, 0, 7].map(Member::new).to_vec();
+        c.band[0].exp = [1, 10];
+        c.band[2].exp = [20, 0];
+        c.band[4].exp = [10, 0];
+        for team in [vec![], vec![4, 3]] {
+            c.team = team;
+            assert_eq!(team_display(&c), [1, 3, 2, 0, 4]);
+        }
+    }
 
     #[test]
     fn banners_follow_the_strategic_level() {

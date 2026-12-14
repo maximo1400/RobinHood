@@ -1,0 +1,84 @@
+//! [eng] One-pixel strokes. Distribute coverage between the two nearest
+//! pixel centres (Wu), batching by opacity for SDL's software and GPU paths.
+use super::*;
+
+pub fn stroke<T: RenderTarget>(canvas: &mut Canvas<T>, points: &[FPoint]) -> Result<()> {
+    const LEVELS: usize = 16;
+    let mut bins: [Vec<FPoint>; LEVELS] = Default::default();
+    let (w, h) = canvas.output_size()?;
+    for edge in points.windows(2) {
+        let (a, b) = (edge[0], edge[1]);
+        let steep = (b.y - a.y).abs() > (b.x - a.x).abs();
+        let axes = |p: FPoint| if steep { (p.y, p.x) } else { (p.x, p.y) };
+        let ((x, y), (end, v)) = (axes(a), axes(b));
+        let (limit, other) = if steep { (h, w) } else { (w, h) };
+        if x == end {
+            continue;
+        }
+        let slope = (v - y) / (end - x);
+        for i in (x.min(end).round() as i32).max(0)..(x.max(end).round() as i32).min(limit as i32) {
+            let j = y + slope * (i as f32 - x);
+            if j < -1. || j >= other as f32 {
+                continue;
+            }
+            let low = j.floor();
+            let k = ((j - low) * LEVELS as f32).round() as usize;
+            for (row, alpha) in [(low, LEVELS - k), (low + 1., k)] {
+                if alpha > 0 {
+                    bins[alpha - 1].push(if steep {
+                        FPoint::new(row, i as f32)
+                    } else {
+                        FPoint::new(i as f32, row)
+                    });
+                }
+            }
+        }
+    }
+    let c = canvas.draw_color();
+    let mode = canvas.blend_mode();
+    canvas.set_blend_mode(BlendMode::Blend);
+    for (i, bin) in bins.iter().enumerate() {
+        if !bin.is_empty() {
+            canvas.set_draw_color(Color::RGBA(
+                c.r,
+                c.g,
+                c.b,
+                ((i + 1) * c.a as usize / LEVELS) as u8,
+            ));
+            canvas.draw_points(bin.as_slice())?;
+        }
+    }
+    canvas.set_draw_color(c);
+    canvas.set_blend_mode(mode);
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use sdl3::surface::Surface;
+
+    #[test]
+    fn fractional_stroke_splits_coverage_and_restores_canvas() {
+        let surface = Surface::new(10, 6, PixelFormat::RGBA32).unwrap();
+        let mut canvas = Canvas::from_surface(surface).unwrap();
+        canvas.set_draw_color(Color::BLACK);
+        canvas.clear();
+        canvas.set_blend_mode(BlendMode::None);
+        canvas.set_draw_color(Color::WHITE);
+        stroke(&mut canvas, &[FPoint::new(1., 2.5), FPoint::new(9., 2.5)]).unwrap();
+        assert_eq!(canvas.draw_color(), Color::WHITE);
+        assert_eq!(canvas.blend_mode(), BlendMode::None);
+        let shot = canvas
+            .read_pixels(None)
+            .unwrap()
+            .convert_format(PixelFormat::RGBA32)
+            .unwrap();
+        let pitch = shot.pitch() as usize;
+        shot.with_lock(|pixels| {
+            for y in [2, 3] {
+                assert!((125..=129).contains(&pixels[y * pitch + 16]));
+            }
+        });
+    }
+}

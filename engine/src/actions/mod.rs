@@ -24,6 +24,7 @@ pub mod ids;
 pub mod bush;
 pub mod disguise;
 pub mod flight;
+mod shoot_walk;
 pub mod items;
 pub mod legup;
 pub mod quick;
@@ -2378,31 +2379,6 @@ impl Scene {
         bow_dist((a.0, a.1), (b.0, b.1)) < range + bonus
     }
 
-    /// Reach of the walk-up before shooting a character out of bow range **[eng]**: the hero
-    /// approaches until [`ground_dist`] to the target is `0.9 ·` [`Self::shoot_range_at`]. As
-    /// `bow_dist ≤ ground_dist` (`1.33 < 1 / ISO_Y`), the stop is inside bow range; a height
-    /// difference, which shifts the feet on screen, is taken off the reach.
-    pub fn shoot_walk_reach(&self, h: usize, target: usize) -> f32 {
-        let dz = (self.foot3(h).2 - self.foot3(target).2).abs();
-        (self.shoot_range_at(h, target) * 0.9 - dz * Y_STRETCH).max(60.0)
-    }
-
-    /// Where hero `h` stops to shoot character `target` when out of bow range
-    /// ([`Self::target_in_bow_range`]); `None` when they shoot from where they stand **[eng]**.
-    /// Game.exe refuses an out-of-range shot at a character too (`FUN_004df070` /
-    /// `FUN_0047b760`), the engine walks up instead (`Order::Shoot` → `Step::Approach`). The point
-    /// is on the straight line to the target, at [`Self::shoot_walk_reach`] from it (the walk
-    /// follows the nav path, so it is the preview's estimate, not the exact stop).
-    pub fn shoot_walk_stop(&self, h: usize, target: usize) -> Option<(f32, f32)> {
-        if self.target_in_bow_range(h, target) {
-            return None;
-        }
-        let (a, b) = (self.feet_of(h), self.feet_of(target));
-        let d = ground_dist(a, b);
-        let k = if d > 0.0 { (1.0 - self.shoot_walk_reach(h, target) / d).clamp(0.0, 1.0) } else { 0.0 };
-        Some((a.0 + (b.0 - a.0) * k, a.1 + (b.1 - a.1) * k))
-    }
-
     /// Melee skill (`vfunc +0x124`: PC `0x48f9b0` = section 3 `+0x38`, soldier `0x4a1cc0` =
     /// difficulty-scaled section 4 `+0x3e` via `0x438710`: `×0.5` Easy / `×1.0` Normal / `×2.0`
     /// Hard capped at 100 for enemy soldiers) of any fighter sprite `i`, used by `FUN_0047ebc0`
@@ -2890,7 +2866,7 @@ impl Scene {
                 if !self.target_in_bow_range(h, target) {
                     steps.push_back(Step::Approach {
                         target,
-                        reach: self.shoot_walk_reach(h, target),
+                        reach: self.shoot_range_at(h, target),
                     });
                 }
                 stand(&mut steps);
@@ -4986,12 +4962,13 @@ impl Scene {
                     hero.steps.pop_front();
                 }
                 Step::Approach { target, reach } => {
-                    // A shot up or down a height: the feet on screen say little about the range.
-                    let shot = moving
-                        && self.actions.heroes[&h].steps.iter().any(|s| matches!(s, Step::Play { effect: Effect::Shoot(_), .. }))
-                        && (self.foot3(h).2 - self.foot3(target).2).abs() > 1.0
-                        && self.target_in_bow_range(h, target);
-                    if !shot && !self.approach(h, target, reach, moving) {
+                    let shot = self.actions.heroes[&h].steps.iter().any(|s| matches!(s, Step::Play { effect: Effect::Shoot(_), .. }));
+                    let ready = if shot {
+                        self.approach_shot(h, target, moving)
+                    } else {
+                        self.approach(h, target, reach, moving)
+                    };
+                    if !ready {
                         return;
                     }
                     self.order_stop(&[h]);
@@ -5010,8 +4987,7 @@ impl Scene {
                     {
                         // On the way through a building: keep walking (no shot from inside, below).
                         if !self.target_in_bow_range(h, target) || (moving && self.inside_building(h)) {
-                            let reach = self.shoot_walk_reach(h, target);
-                            if !self.approach(h, target, reach, moving) {
+                            if !self.approach_shot(h, target, moving) {
                                 return;
                             }
                             self.order_stop(&[h]);

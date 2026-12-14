@@ -212,7 +212,7 @@ impl Scene {
     // The area-to-prism map is inferred from spawn points. A ground area can
     // extend well beyond the platform one of its occupants started on. Don't
     // extrapolate that platform's plane over the rest of the map.
-    fn flight_ground(&self, p: (f32, f32), area: Option<usize>) -> P3 {
+    pub(super) fn flight_ground(&self, p: (f32, f32), area: Option<usize>) -> P3 {
         if let Some(a) = area
             && let Some(prism) = self.ai.area_prism.get(&a).and_then(|&k| self.ai.prisms.get(k))
         {
