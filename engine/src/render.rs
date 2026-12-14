@@ -100,25 +100,6 @@ pub const OVERSCROLL_SHARE: f32 = 0.35;
 /// Smallest scale of screen-space markers ([`Camera::marker_scale`]) **[eng]**.
 pub const MARKER_MIN_SCALE: f32 = 0.8;
 
-/// Texture filtering and optional CPU pixel-art upscaling mode for backdrops and sprites.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum UpscaleMode {
-    Nearest,
-    #[default]
-    Linear,
-    /// Fast CPU 2× EPX / Scale2x edge-preserving upscaler combined with `ScaleMode::Linear`.
-    Sharp2x,
-}
-
-impl UpscaleMode {
-    fn scale_mode(self) -> ScaleMode {
-        match self {
-            Self::Nearest => ScaleMode::Nearest,
-            Self::Linear | Self::Sharp2x => ScaleMode::Linear,
-        }
-    }
-}
-
 #[derive(Debug, Clone, Copy)]
 pub struct DrawOptions {
     pub overlay: bool,
@@ -201,119 +182,36 @@ fn sample_backdrop(img: &Image565, x: i32, y: i32) -> u16 {
     img.pixels[(cy * img.width + cx) as usize]
 }
 
-#[inline]
-fn scale2x_quad<T: Copy + Eq>(p: T, b: T, d: T, f: T, h: T) -> (T, T, T, T) {
-    if b != h && d != f {
-        (
-            if d == b { d } else { p },
-            if b == f { f } else { p },
-            if d == h { d } else { p },
-            if h == f { f } else { p },
-        )
-    } else {
-        (p, p, p, p)
-    }
-}
-
 fn build_backdrop_tiles<'tc, C>(
     creator: &'tc TextureCreator<C>,
     img: &Image565,
-    mode: UpscaleMode,
 ) -> Result<Vec<BackdropTile<'tc>>> {
     let mut tiles = Vec::new();
     if img.width == 0 || img.height == 0 {
         return Ok(tiles);
     }
-    let scale_mode = mode.scale_mode();
     for ty in (0..img.height).step_by(TILE as usize) {
         for tx in (0..img.width).step_by(TILE as usize) {
             let (w, h) = (TILE.min(img.width - tx), TILE.min(img.height - ty));
             let world = FRect::new(tx as f32, ty as f32, w as f32, h as f32);
-            let (tex_w, tex_h, src, bytes) = match mode {
-                UpscaleMode::Nearest | UpscaleMode::Linear => {
-                    let bw = w + 2;
-                    let bh = h + 2;
-                    let mut bytes = Vec::with_capacity((bw * bh * 2) as usize);
-                    for oy in 0..bh {
-                        let sy = ty as i32 + oy as i32 - 1;
-                        for ox in 0..bw {
-                            let sx = tx as i32 + ox as i32 - 1;
-                            bytes.extend_from_slice(&sample_backdrop(img, sx, sy).to_le_bytes());
-                        }
-                    }
-                    (bw, bh, FRect::new(1.0, 1.0, w as f32, h as f32), bytes)
+            let bw = w + 2;
+            let bh = h + 2;
+            let mut bytes = Vec::with_capacity((bw * bh * 2) as usize);
+            for oy in 0..bh {
+                let sy = ty as i32 + oy as i32 - 1;
+                for ox in 0..bw {
+                    let sx = tx as i32 + ox as i32 - 1;
+                    bytes.extend_from_slice(&sample_backdrop(img, sx, sy).to_le_bytes());
                 }
-                UpscaleMode::Sharp2x => {
-                    // Run 2x EPX/Scale2x on the (w + 2) x (h + 2) region sampling true neighbors
-                    // directly from `img`, producing (2w + 4) x (2h + 4) with seamless 2-texel borders.
-                    let bw = w + 2;
-                    let bh = h + 2;
-                    let out_w = bw * 2;
-                    let out_h = bh * 2;
-                    let mut bytes = vec![0u8; (out_w * out_h * 2) as usize];
-                    let row_stride = (out_w * 2) as usize;
-                    for oy in 0..bh {
-                        let sy = ty as i32 + oy as i32 - 1;
-                        let r0 = (oy as usize * 2) * row_stride;
-                        let r1 = r0 + row_stride;
-                        for ox in 0..bw {
-                            let sx = tx as i32 + ox as i32 - 1;
-                            let p = sample_backdrop(img, sx, sy);
-                            let b = sample_backdrop(img, sx, sy - 1);
-                            let h_px = sample_backdrop(img, sx, sy + 1);
-                            let d = sample_backdrop(img, sx - 1, sy);
-                            let f = sample_backdrop(img, sx + 1, sy);
-                            let (e0, e1, e2, e3) = scale2x_quad(p, b, d, f, h_px);
-                            let x0 = ox as usize * 4;
-                            bytes[r0 + x0..r0 + x0 + 2].copy_from_slice(&e0.to_le_bytes());
-                            bytes[r0 + x0 + 2..r0 + x0 + 4].copy_from_slice(&e1.to_le_bytes());
-                            bytes[r1 + x0..r1 + x0 + 2].copy_from_slice(&e2.to_le_bytes());
-                            bytes[r1 + x0 + 2..r1 + x0 + 4].copy_from_slice(&e3.to_le_bytes());
-                        }
-                    }
-                    (out_w, out_h, FRect::new(2.0, 2.0, (w * 2) as f32, (h * 2) as f32), bytes)
-                }
-            };
-            let mut tex = creator.create_texture_static(PixelFormat::RGB565, tex_w, tex_h)?;
-            tex.update(None, &bytes, (tex_w * 2) as usize)?;
-            tex.set_scale_mode(scale_mode);
+            }
+            let src = FRect::new(1.0, 1.0, w as f32, h as f32);
+            let mut tex = creator.create_texture_static(PixelFormat::RGB565, bw, bh)?;
+            tex.update(None, &bytes, (bw * 2) as usize)?;
+            tex.set_scale_mode(ScaleMode::Linear);
             tiles.push(BackdropTile { world, src, tex });
         }
     }
     Ok(tiles)
-}
-
-/// Fast CPU 2× EPX / Scale2x upscaler for packed RGBA32 sprite/shadow images.
-fn scale2x_rgba(src: &[u8], w: u32, h: u32) -> Vec<u8> {
-    let (wi, hi) = (w as i32, h as i32);
-    let out_w = (w * 2) as usize;
-    let out_h = (h * 2) as usize;
-    let mut dst = vec![0u8; out_w * out_h * 4];
-    let px = |x: i32, y: i32| -> u32 {
-        let cx = x.clamp(0, wi - 1) as usize;
-        let cy = y.clamp(0, hi - 1) as usize;
-        let o = (cy * w as usize + cx) * 4;
-        u32::from_ne_bytes([src[o], src[o + 1], src[o + 2], src[o + 3]])
-    };
-    let row_stride = out_w * 4;
-    for y in 0..hi {
-        let r0 = (y as usize * 2) * row_stride;
-        let r1 = r0 + row_stride;
-        for x in 0..wi {
-            let p = px(x, y);
-            let b = px(x, y - 1);
-            let h_px = px(x, y + 1);
-            let d = px(x - 1, y);
-            let f = px(x + 1, y);
-            let (e0, e1, e2, e3) = scale2x_quad(p, b, d, f, h_px);
-            let x0 = x as usize * 8;
-            dst[r0 + x0..r0 + x0 + 4].copy_from_slice(&e0.to_ne_bytes());
-            dst[r0 + x0 + 4..r0 + x0 + 8].copy_from_slice(&e1.to_ne_bytes());
-            dst[r1 + x0..r1 + x0 + 4].copy_from_slice(&e2.to_ne_bytes());
-            dst[r1 + x0 + 4..r1 + x0 + 8].copy_from_slice(&e3.to_ne_bytes());
-        }
-    }
-    dst
 }
 
 /// Copy nearest non-transparent neighbor RGB into `a == 0` pixels (keeping `a = 0`) so GPU
@@ -370,8 +268,7 @@ fn bleed_transparent_rgb(rgba: &mut [u8], w: u32, h: u32) {
 pub struct SceneRenderer<'tc, C> {
     creator: &'tc TextureCreator<C>,
     bank: &'tc SpriteBank,
-    backdrop: Image565,
-    upscale_mode: UpscaleMode,
+    backdrop_size: (u32, u32),
     tiles: Vec<BackdropTile<'tc>>,
     /// Backdrop file the scene loaded (finds its HD pack).
     backdrop_path: PathBuf,
@@ -519,9 +416,7 @@ fn hidden_share(enemy: &Body, at: (i32, i32), masks: &[&DecodedMask], over: &[(&
 
 impl<'tc, C> SceneRenderer<'tc, C> {
     pub fn new(creator: &'tc TextureCreator<C>, bank: &'tc SpriteBank, scene: &Scene) -> Result<Self> {
-        let upscale_mode = UpscaleMode::default();
-        let backdrop = scene.backdrop.clone();
-        let tiles = build_backdrop_tiles(creator, &backdrop, upscale_mode)?;
+        let tiles = build_backdrop_tiles(creator, &scene.backdrop)?;
         let masks = scene
             .level
             .masks
@@ -532,8 +427,7 @@ impl<'tc, C> SceneRenderer<'tc, C> {
         Ok(SceneRenderer {
             creator,
             bank,
-            backdrop,
-            upscale_mode,
+            backdrop_size: (scene.backdrop.width, scene.backdrop.height),
             tiles,
             backdrop_path: scene.backdrop_path.clone(),
             hd: None,
@@ -553,26 +447,6 @@ impl<'tc, C> SceneRenderer<'tc, C> {
         })
     }
 
-    pub fn upscale_mode(&self) -> UpscaleMode {
-        self.upscale_mode
-    }
-
-    /// Change texture filtering / upscaling mode live, rebuilding backdrop tiles and clearing
-    /// cached sprite frames when the mode changes.
-    pub fn set_upscale_mode(&mut self, mode: UpscaleMode) -> Result<()> {
-        if self.upscale_mode == mode {
-            return Ok(());
-        }
-        self.tiles = build_backdrop_tiles(self.creator, &self.backdrop, mode)?;
-        if let Some(hd) = &mut self.hd {
-            hd.set_scale_mode(mode.scale_mode());
-        }
-        self.upscale_mode = mode;
-        self.frames.clear();
-        self.masked.clear();
-        Ok(())
-    }
-
     /// "HD backgrounds" **[eng]**: draw the backdrop from the AI-upscaled pack under `root`
     /// (`hdpack::default_root()` when `None`) wherever the camera zoom is above 1. Tiles load
     /// lazily as they come into view; without a pack (or with a stale one) the original stays.
@@ -589,7 +463,7 @@ impl<'tc, C> SceneRenderer<'tc, C> {
         let Some(root) = root.map(Path::to_path_buf).or_else(crate::hdpack::default_root) else {
             return "HD backgrounds: no pack directory".to_string();
         };
-        match crate::hdpack::HdPack::open(&root, &self.backdrop_path, self.backdrop.width, self.backdrop.height) {
+        match crate::hdpack::HdPack::open(&root, &self.backdrop_path, self.backdrop_size.0, self.backdrop_size.1) {
             Ok(Some(pack)) => {
                 let msg = format!(
                     "HD backgrounds: {} ({}/{} tiles, up to {:.0} MB of textures)",
@@ -610,10 +484,6 @@ impl<'tc, C> SceneRenderer<'tc, C> {
         }
     }
 
-    pub fn hd_active(&self) -> bool {
-        self.hd.is_some()
-    }
-
     pub fn hd_requested(&self) -> bool {
         self.hd_requested
     }
@@ -621,7 +491,7 @@ impl<'tc, C> SceneRenderer<'tc, C> {
     pub fn preload_hd(&mut self) -> usize {
         let Some(hd) = &mut self.hd else { return 0 };
         (0..hd.pack.tiles.len()).for_each(|i| hd.request(i));
-        hd.poll(self.creator, self.upscale_mode.scale_mode(), 0, true)
+        hd.poll(self.creator, 0, true)
     }
 
     pub fn hd_stats(&self) -> Option<(usize, usize, u64)> {
@@ -677,11 +547,10 @@ impl<'tc, C> SceneRenderer<'tc, C> {
             let key = (p.bank_frame, r, *colour);
             if !self.rings.contains_key(&key) {
                 let (w, h, rgba) = ring_rgba(&body, r as i32, rgb565_to_rgb888(*colour));
-                let scale_mode = self.upscale_mode.scale_mode();
                 let tex = self.creator.create_texture_static(PixelFormat::RGBA32, w, h).ok().and_then(|mut t| {
                     t.update(None, &rgba, (w * 4) as usize).ok()?;
                     t.set_blend_mode(BlendMode::Blend);
-                    t.set_scale_mode(scale_mode);
+                    t.set_scale_mode(ScaleMode::Linear);
                     Some(t)
                 });
                 self.rings.insert(key, tex.map(|tex| RingTex { pad: r as i32 + 1, w, h, tex }));
@@ -732,35 +601,18 @@ impl<'tc, C> SceneRenderer<'tc, C> {
             }
         }
         let any_color = rgba.as_chunks::<4>().0.iter().any(|p| p[3] != 0);
-        let (tex_w, tex_h) = match self.upscale_mode {
-            UpscaleMode::Nearest => (w, h),
-            UpscaleMode::Linear => {
-                if any_color {
-                    bleed_transparent_rgb(&mut rgba, w, h);
-                }
-                (w, h)
-            }
-            UpscaleMode::Sharp2x => {
-                if any_color {
-                    rgba = scale2x_rgba(&rgba, w, h);
-                    bleed_transparent_rgb(&mut rgba, w * 2, h * 2);
-                }
-                if any_shadow {
-                    shadow = scale2x_rgba(&shadow, w, h);
-                }
-                (w * 2, h * 2)
-            }
-        };
-        let scale_mode = self.upscale_mode.scale_mode();
+        if any_color {
+            bleed_transparent_rgb(&mut rgba, w, h);
+        }
         let upload = |bytes: &[u8], mode: BlendMode| -> Option<Texture<'tc>> {
-            let mut t = self.creator.create_texture_static(PixelFormat::RGBA32, tex_w, tex_h).ok()?;
-            t.update(None, bytes, (tex_w * 4) as usize).ok()?;
+            let mut t = self.creator.create_texture_static(PixelFormat::RGBA32, w, h).ok()?;
+            t.update(None, bytes, (w * 4) as usize).ok()?;
             t.set_blend_mode(mode);
-            t.set_scale_mode(scale_mode);
+            t.set_scale_mode(ScaleMode::Linear);
             Some(t)
         };
         Some(FrameTex {
-            src: FRect::new(0.0, 0.0, tex_w as f32, tex_h as f32),
+            src: FRect::new(0.0, 0.0, w as f32, h as f32),
             color: if any_color { upload(&rgba, BlendMode::Blend) } else { None },
             shadow: if any_shadow { upload(&shadow, BlendMode::Mod) } else { None },
         })
@@ -790,7 +642,7 @@ impl<'tc, C> SceneRenderer<'tc, C> {
                     hd.request(i);
                 }
             }
-            hd.poll(self.creator, self.upscale_mode.scale_mode(), 2, false);
+            hd.poll(self.creator, 2, false);
         }
         for (i, tile) in self.tiles.iter().enumerate() {
             let r = tile.world;
@@ -1688,25 +1540,6 @@ mod tests {
         }
     }
 
-    #[test]
-    fn scale2x_rgba_smooths_diagonal_edges() {
-        // 3x3 diagonal: top and left of center are green, center/right/bottom are blue.
-        let g = [20u8, 200, 40, 255];
-        let b = [10u8, 30, 220, 255];
-        let grid = [
-            g, g, b,
-            g, b, b,
-            b, b, b,
-        ];
-        let src: Vec<u8> = grid.into_iter().flatten().collect();
-        let out = scale2x_rgba(&src, 3, 3);
-        assert_eq!(out.len(), 6 * 6 * 4);
-        let tl = (2 * 6 + 2) * 4;
-        let br = (3 * 6 + 3) * 4;
-        assert_eq!(&out[tl..tl + 4], &g);
-        assert_eq!(&out[br..br + 4], &b);
-    }
-
     fn read_canvas_rgba<'b>(c: &mut Canvas<Surface<'b>>) -> (usize, usize, Vec<u8>) {
         let shot = c.read_pixels(None).unwrap().convert_format(PixelFormat::RGBA32).unwrap();
         let (w, h, pitch) = (shot.width() as usize, shot.height() as usize, shot.pitch() as usize);
@@ -1734,54 +1567,51 @@ mod tests {
             assert!(scene.backdrop.width > TILE, "{mission} must span x={TILE}");
             let mut renderer = SceneRenderer::new(&creator, &bank, &scene).unwrap();
 
-            for mode in [UpscaleMode::Nearest, UpscaleMode::Linear, UpscaleMode::Sharp2x] {
-                renderer.set_upscale_mode(mode).unwrap();
-                assert_eq!(renderer.upscale_mode(), mode);
-                for &zoom in &[1.0f32, 0.73, 1.37, 1.85] {
-                    // Place the tile seam inside the viewport with fractional camera coordinates,
-                    // keeping the entire viewport strictly within the backdrop bounds.
-                    let cam = Camera {
-                        x: seam_x - 157.37 / zoom,
-                        y: seam_y - 118.61 / zoom,
-                        zoom,
-                    };
-                    assert!(cam.x >= 0.0 && cam.x + vw as f32 / zoom <= scene.backdrop.width as f32);
-                    assert!(cam.y >= 0.0 && cam.y + vh as f32 / zoom <= scene.backdrop.height as f32);
+            assert!(renderer.tiles.iter().all(|t| t.tex.scale_mode() == ScaleMode::Linear));
+            for &zoom in &[1.0f32, 0.73, 1.37, 1.85] {
+                // Place the tile seam inside the viewport with fractional camera coordinates,
+                // keeping the entire viewport strictly within the backdrop bounds.
+                let cam = Camera {
+                    x: seam_x - 157.37 / zoom,
+                    y: seam_y - 118.61 / zoom,
+                    zoom,
+                };
+                assert!(cam.x >= 0.0 && cam.x + vw as f32 / zoom <= scene.backdrop.width as f32);
+                assert!(cam.y >= 0.0 && cam.y + vh as f32 / zoom <= scene.backdrop.height as f32);
 
-                    renderer.draw(&mut canvas, &scene, &cam, 0, DrawOptions::default()).unwrap();
-                    let (w, h, px) = read_canvas_rgba(&mut canvas);
+                renderer.draw(&mut canvas, &scene, &cam, 0, DrawOptions::default()).unwrap();
+                let (w, h, px) = read_canvas_rgba(&mut canvas);
 
-                    for y in 0..h {
-                        let black_in_row = (0..w)
-                            .filter(|&x| {
-                                let o = (y * w + x) * 4;
-                                px[o] == 0 && px[o + 1] == 0 && px[o + 2] == 0
-                            })
-                            .count();
-                        assert!(
-                            black_in_row < w / 2,
-                            "horizontal black seam gap on {mission} at y={y} ({black_in_row}/{w} black px) mode={mode:?} zoom={zoom}"
-                        );
-                    }
-                    for x in 0..w {
-                        let black_in_col = (0..h)
-                            .filter(|&y| {
-                                let o = (y * w + x) * 4;
-                                px[o] == 0 && px[o + 1] == 0 && px[o + 2] == 0
-                            })
-                            .count();
-                        assert!(
-                            black_in_col < h / 2,
-                            "vertical black seam gap on {mission} at x={x} ({black_in_col}/{h} black px) mode={mode:?} zoom={zoom}"
-                        );
-                    }
+                for y in 0..h {
+                    let black_in_row = (0..w)
+                        .filter(|&x| {
+                            let o = (y * w + x) * 4;
+                            px[o] == 0 && px[o + 1] == 0 && px[o + 2] == 0
+                        })
+                        .count();
+                    assert!(
+                        black_in_row < w / 2,
+                        "horizontal black seam gap on {mission} at y={y} ({black_in_row}/{w} black px) zoom={zoom}"
+                    );
+                }
+                for x in 0..w {
+                    let black_in_col = (0..h)
+                        .filter(|&y| {
+                            let o = (y * w + x) * 4;
+                            px[o] == 0 && px[o + 1] == 0 && px[o + 2] == 0
+                        })
+                        .count();
+                    assert!(
+                        black_in_col < h / 2,
+                        "vertical black seam gap on {mission} at x={x} ({black_in_col}/{h} black px) zoom={zoom}"
+                    );
                 }
             }
         }
     }
 
     #[test]
-    fn upscale_mode_switches_live_and_clears_cache() {
+    fn drawing_sprites_populates_frame_cache() {
         let Some(gd) = test_game_data() else { return };
         let bank = SpriteBank::open_game(&gd).unwrap();
         let scene = Scene::load(&gd, "H01_Lin_VL").unwrap();
@@ -1791,26 +1621,9 @@ mod tests {
         let mut canvas = Canvas::from_surface(Surface::new(320, 240, PixelFormat::RGBA32).unwrap()).unwrap();
         let creator = canvas.texture_creator();
         let mut renderer = SceneRenderer::new(&creator, &bank, &scene).unwrap();
-        assert_eq!(renderer.upscale_mode(), UpscaleMode::Linear);
 
         renderer.draw(&mut canvas, &scene, &cam, 0, DrawOptions::default()).unwrap();
         assert!(renderer.cached_frames() > 0);
-        let (_, _, linear_px) = read_canvas_rgba(&mut canvas);
-
-        renderer.set_upscale_mode(UpscaleMode::Nearest).unwrap();
-        assert_eq!(renderer.upscale_mode(), UpscaleMode::Nearest);
-        assert_eq!(renderer.cached_frames(), 0, "changing upscale mode must clear frame cache");
-        renderer.draw(&mut canvas, &scene, &cam, 0, DrawOptions::default()).unwrap();
-        let (_, _, nearest_px) = read_canvas_rgba(&mut canvas);
-
-        renderer.set_upscale_mode(UpscaleMode::Sharp2x).unwrap();
-        assert_eq!(renderer.upscale_mode(), UpscaleMode::Sharp2x);
-        assert_eq!(renderer.cached_frames(), 0);
-        renderer.draw(&mut canvas, &scene, &cam, 0, DrawOptions::default()).unwrap();
-        let (_, _, sharp2x_px) = read_canvas_rgba(&mut canvas);
-
-        assert_ne!(nearest_px, linear_px, "Nearest and Linear should differ under fractional zoom");
-        assert_ne!(nearest_px, sharp2x_px, "Nearest and Sharp2x should differ under fractional zoom");
     }
 
     #[test]

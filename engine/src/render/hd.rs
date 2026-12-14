@@ -102,7 +102,7 @@ impl<'tc> HdBackdrop<'tc> {
         self.pending += 1;
     }
 
-    pub(super) fn poll<C>(&mut self, creator: &'tc TextureCreator<C>, scale: ScaleMode, max: usize, block: bool) -> usize {
+    pub(super) fn poll<C>(&mut self, creator: &'tc TextureCreator<C>, max: usize, block: bool) -> usize {
         let mut n = 0;
         while self.pending > 0 && (max == 0 || n < max) {
             let msg = if block { self.res.recv().ok() } else { self.res.try_recv().ok() };
@@ -111,7 +111,7 @@ impl<'tc> HdBackdrop<'tc> {
             let up = r.and_then(|(w, h, px)| {
                 let mut t = creator.create_texture_static(PixelFormat::XRGB8888, w, h)?;
                 t.update(None, &px, (w * 4) as usize)?;
-                t.set_scale_mode(scale);
+                t.set_scale_mode(ScaleMode::Linear);
                 Ok((t, w as u64 * h as u64 * 4))
             });
             match up {
@@ -134,12 +134,6 @@ impl<'tc> HdBackdrop<'tc> {
         self.tex.get(i)?.as_ref().map(|t| (t, self.src[i]))
     }
 
-    pub(super) fn set_scale_mode(&mut self, scale: ScaleMode) {
-        for t in self.tex.iter_mut().flatten() {
-            t.set_scale_mode(scale);
-        }
-    }
-
     pub(super) fn stats(&self) -> (usize, usize, u64) {
         (self.state.iter().filter(|&&s| s == TileState::Ready).count(), self.state.len(), self.bytes)
     }
@@ -151,7 +145,7 @@ mod tests {
     use crate::formats::rgb565_to_rgb888;
     use crate::gamedata::test_game_data;
     use crate::hdpack::{HD_BORDER, HD_SCALE, Manifest, SourceId, pack_dir, source_key, tile_grid, write_png_rgb};
-    use crate::render::{Camera, DrawOptions, SceneRenderer, UpscaleMode};
+    use crate::render::{Camera, DrawOptions, SceneRenderer};
     use crate::scene::Scene;
     use sdl3::pixels::PixelFormat;
     use sdl3::render::Canvas;
@@ -203,13 +197,16 @@ mod tests {
         write_inverted_pack(&root, &scene, false);
         let mut r = SceneRenderer::new(&creator, &bank, &scene).unwrap();
         let msg = r.set_hd_backgrounds(true, Some(&root));
-        assert!(msg.contains("stale") && !r.hd_active(), "{msg}");
+        assert!(msg.contains("stale") && r.hd.is_none(), "{msg}");
         let missing = r.set_hd_backgrounds(true, Some(&root.join("none")));
-        assert!(missing.contains("no pack") && !r.hd_active(), "{missing}");
+        assert!(missing.contains("no pack") && r.hd.is_none(), "{missing}");
 
         write_inverted_pack(&root, &scene, true);
         let mut r = SceneRenderer::new(&creator, &bank, &scene).unwrap();
-        r.set_upscale_mode(UpscaleMode::Nearest).unwrap();
+        // Compare exact source texels without bilinear interpolation at 2×.
+        for tile in &mut r.tiles {
+            tile.tex.set_scale_mode(sdl3::render::ScaleMode::Nearest);
+        }
         // Across the x = 1024 tile seam, integer camera position.
         for zoom in [1.0f32, 0.75, 2.0] {
             let cam = Camera { x: 1024.0 - 60.0, y: 400.0, zoom };

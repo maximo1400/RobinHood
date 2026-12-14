@@ -247,16 +247,11 @@ pub struct MissionEntry {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum BtnAction {
-    OpenMissionSelect,
+    Open(MenuScreen),
     QuickPlay,
     NewGame,
     LoadGame,
     SaveGame,
-    OpenOptions,
-    OpenProfiles,
-    OpenMovies,
-    OpenCredits,
-    OpenShortcuts,
     QuitGame,
     ResumeGame,
     RestartMission,
@@ -1048,141 +1043,118 @@ impl Menu {
         action: BtnAction,
         mut audio: Option<&mut Audio>,
     ) -> Option<UiAction> {
+        use BtnAction::*;
+
         match action {
-            BtnAction::OpenMissionSelect => {
+            Open(screen) => {
                 play_sfx(&mut audio, SFX_CLICK);
-                self.open(MenuScreen::MissionSelect);
+                self.open(screen);
                 None
             }
-            BtnAction::QuickPlay => {
+            QuickPlay => {
                 play_sfx(&mut audio, SFX_CONFIRM);
                 Some(UiAction::PlayCampaign)
             }
-            BtnAction::NewGame => {
+            NewGame => {
                 play_sfx(&mut audio, SFX_CONFIRM);
                 Some(UiAction::NewCampaign)
             }
-            BtnAction::StartSelectedMission => {
+            StartSelectedMission => {
                 play_sfx(&mut audio, SFX_CONFIRM);
                 self.missions
                     .get(self.selected_mission)
                     .map(|m| UiAction::StartMission(m.stem.clone()))
             }
-            BtnAction::LoadGame => {
+            LoadGame => {
                 play_sfx(&mut audio, SFX_CLICK);
                 self.open_save_load(SaveLoadMode::Load);
                 None
             }
-            BtnAction::SaveGame => {
+            SaveGame => {
                 play_sfx(&mut audio, SFX_CLICK);
                 self.open_save_load(SaveLoadMode::Save);
                 None
             }
-            BtnAction::OpenOptions => {
-                play_sfx(&mut audio, SFX_CLICK);
-                self.open(MenuScreen::Options);
-                None
-            }
-            BtnAction::OpenProfiles => {
-                play_sfx(&mut audio, SFX_CLICK);
-                self.open(MenuScreen::Profiles);
-                None
-            }
-            BtnAction::OpenMovies => {
-                play_sfx(&mut audio, SFX_CLICK);
-                self.open(MenuScreen::Movies);
-                None
-            }
-            BtnAction::OpenCredits => {
-                play_sfx(&mut audio, SFX_CLICK);
-                self.open(MenuScreen::Credits);
-                None
-            }
-            BtnAction::OpenShortcuts => {
-                play_sfx(&mut audio, SFX_CLICK);
-                self.open(MenuScreen::Shortcuts);
-                None
-            }
-            BtnAction::QuitGame => {
+            QuitGame => {
                 play_sfx(&mut audio, SFX_CONFIRM);
                 Some(UiAction::QuitGame)
             }
-            BtnAction::ResumeGame => {
+            ResumeGame => {
                 play_sfx(&mut audio, SFX_CONFIRM);
                 Some(UiAction::ResumeGame)
             }
-            BtnAction::RestartMission => {
+            RestartMission => {
                 play_sfx(&mut audio, SFX_CONFIRM);
                 Some(UiAction::RestartMission)
             }
-            BtnAction::ReturnFromPause => {
+            ReturnFromPause => {
                 play_sfx(&mut audio, SFX_CONFIRM);
                 self.open(MenuScreen::Main);
                 Some(UiAction::QuitToMainMenu)
             }
-            BtnAction::ConfirmOptions => {
+            ConfirmOptions => {
                 play_sfx(&mut audio, SFX_CONFIRM);
                 self.saved_settings = self.settings;
                 self.screen = self.return_screen;
                 Some(UiAction::UpdateSettings(self.settings))
             }
-            BtnAction::CancelOptions => {
+            CancelOptions => {
                 play_sfx(&mut audio, SFX_CLICK);
                 self.settings = self.saved_settings;
                 self.screen = self.return_screen;
                 Some(UiAction::UpdateSettings(self.settings))
             }
-            BtnAction::SetDifficulty(d) => {
+            SetDifficulty(d) => {
                 play_sfx(&mut audio, SFX_CLICK);
                 self.settings.difficulty = d;
                 Some(UiAction::UpdateSettings(self.settings))
             }
-            BtnAction::OpenCheats => {
+            OpenCheats => {
                 play_sfx(&mut audio, SFX_CONFIRM);
                 self.open(MenuScreen::Cheats);
                 None
             }
-            BtnAction::CycleUiScale => {
+            CycleUiScale => {
                 play_sfx(&mut audio, SFX_CLICK);
                 self.settings.ui_scale = self.settings.ui_scale.next();
                 Some(UiAction::UpdateSettings(self.settings))
             }
-            BtnAction::ToggleWideZoom => {
+            ToggleWideZoom => {
                 play_sfx(&mut audio, SFX_CLICK);
                 self.settings.wide_zoom = !self.settings.wide_zoom;
                 Some(UiAction::UpdateSettings(self.settings))
             }
-            BtnAction::CloseCheats => {
+            CloseCheats => {
                 play_sfx(&mut audio, SFX_CONFIRM);
                 self.open(MenuScreen::Options);
                 None
             }
-            BtnAction::RunCheat(c) => {
+            RunCheat(c) => {
                 play_sfx(&mut audio, SFX_CLICK);
                 let code = crate::ui::console::CHEAT_INFO.iter().find(|i| i.cheat == c).map_or("", |i| i.code);
                 Some(UiAction::RunCheat(code.to_string()))
             }
-            BtnAction::SetKeySet(k) => {
+            SetKeySet(k) => {
                 play_sfx(&mut audio, SFX_CLICK);
                 self.settings.key_set = k;
                 Some(UiAction::UpdateSettings(self.settings))
             }
-            BtnAction::BackToMain => {
+            BackToMain => {
                 play_sfx(&mut audio, SFX_CONFIRM);
                 self.open(MenuScreen::Main);
                 None
             }
-            BtnAction::ScrollMissionsUp => {
+            ScrollMissionsUp => {
                 play_sfx(&mut audio, SFX_HOVER);
                 self.scroll_missions(-3);
                 None
             }
-            BtnAction::ScrollMissionsDown => {
+            ScrollMissionsDown => {
                 play_sfx(&mut audio, SFX_HOVER);
                 self.scroll_missions(3);
                 None
             }
-            BtnAction::ConfirmSlotAction => {
+            ConfirmSlotAction => {
                 let entry = self.save_slots.get(self.selected_slot)?;
                 match self.save_load_mode {
                     SaveLoadMode::Load => {
@@ -1204,7 +1176,7 @@ impl Menu {
                     }
                 }
             }
-            BtnAction::DeleteSelectedSlot => {
+            DeleteSelectedSlot => {
                 if let Some(entry) = self.save_slots.get(self.selected_slot)
                     && entry.occupied()
                 {
@@ -1213,12 +1185,12 @@ impl Menu {
                 }
                 None
             }
-            BtnAction::BackFromSaveLoad => {
+            BackFromSaveLoad => {
                 play_sfx(&mut audio, SFX_CONFIRM);
                 self.screen = self.return_screen;
                 None
             }
-            BtnAction::ConfirmYes => {
+            ConfirmYes => {
                 let kind = self.confirm.take()?;
                 match kind {
                     ConfirmKind::Delete(idx) => {
@@ -1239,19 +1211,19 @@ impl Menu {
                     }
                 }
             }
-            BtnAction::ConfirmNo => {
+            ConfirmNo => {
                 self.confirm = None;
                 play_sfx(&mut audio, SFX_CLICK);
                 None
             }
-            BtnAction::SelectHighlightedProfile => {
+            SelectHighlightedProfile => {
                 let id = self.profiles.get(self.selected_profile)?.id;
                 play_sfx(&mut audio, SFX_CONFIRM);
                 self.active_profile_id = id;
                 self.open(MenuScreen::Main);
                 Some(UiAction::SelectProfile(id))
             }
-            BtnAction::OpenNewProfile => {
+            OpenNewProfile => {
                 if self.profiles.len() < MAX_PROFILES {
                     play_sfx(&mut audio, SFX_CLICK);
                     self.profile_modal = Some(ProfileModal::New {
@@ -1261,7 +1233,7 @@ impl Menu {
                 }
                 None
             }
-            BtnAction::OpenRenameProfile => {
+            OpenRenameProfile => {
                 if let Some(p) = self.profiles.get(self.selected_profile) {
                     play_sfx(&mut audio, SFX_CLICK);
                     self.profile_modal = Some(ProfileModal::Rename {
@@ -1271,7 +1243,7 @@ impl Menu {
                 }
                 None
             }
-            BtnAction::OpenDeleteProfile => {
+            OpenDeleteProfile => {
                 if self.profiles.len() > 1
                     && let Some(p) = self.profiles.get(self.selected_profile)
                 {
@@ -1280,14 +1252,14 @@ impl Menu {
                 }
                 None
             }
-            BtnAction::ProfileModalDifficulty(d) => {
+            ProfileModalDifficulty(d) => {
                 if let Some(ProfileModal::New { difficulty, .. }) = self.profile_modal.as_mut() {
                     *difficulty = d;
                     play_sfx(&mut audio, SFX_CLICK);
                 }
                 None
             }
-            BtnAction::ProfileModalConfirm => {
+            ProfileModalConfirm => {
                 let modal = self.profile_modal.take()?;
                 play_sfx(&mut audio, SFX_CONFIRM);
                 match modal {
@@ -1302,16 +1274,16 @@ impl Menu {
                     ProfileModal::Delete { id } => Some(UiAction::DeleteProfile(id)),
                 }
             }
-            BtnAction::ProfileModalCancel => {
+            ProfileModalCancel => {
                 self.profile_modal = None;
                 play_sfx(&mut audio, SFX_CLICK);
                 None
             }
-            BtnAction::PlayIntroMovie => {
+            PlayIntroMovie => {
                 play_sfx(&mut audio, SFX_CONFIRM);
                 Some(UiAction::PlayMovie("Intro".to_string()))
             }
-            BtnAction::PlayOutroMovie => {
+            PlayOutroMovie => {
                 if self.outro_unlocked {
                     play_sfx(&mut audio, SFX_CONFIRM);
                     Some(UiAction::PlayMovie("Outro".to_string()))
@@ -1319,7 +1291,7 @@ impl Menu {
                     None
                 }
             }
-            BtnAction::ShortcutPreset(ks) => {
+            ShortcutPreset(ks) => {
                 play_sfx(&mut audio, SFX_CLICK);
                 self.shortcuts_listening = None;
                 self.shortcuts_status = None;
@@ -1337,17 +1309,17 @@ impl Menu {
                 };
                 None
             }
-            BtnAction::ScrollShortcutsUp => {
+            ScrollShortcutsUp => {
                 play_sfx(&mut audio, SFX_HOVER);
                 self.scroll_shortcuts(-3);
                 None
             }
-            BtnAction::ScrollShortcutsDown => {
+            ScrollShortcutsDown => {
                 play_sfx(&mut audio, SFX_HOVER);
                 self.scroll_shortcuts(3);
                 None
             }
-            BtnAction::ClearSelectedShortcut => {
+            ClearSelectedShortcut => {
                 if self.shortcuts_selected < NUM_ACTIVE_KEYS {
                     self.shortcuts_listening = None;
                     self.shortcuts_keys[self.shortcuts_selected] = 0;
@@ -1357,7 +1329,7 @@ impl Menu {
                 }
                 None
             }
-            BtnAction::ConfirmShortcuts => {
+            ConfirmShortcuts => {
                 play_sfx(&mut audio, SFX_CONFIRM);
                 self.shortcuts_listening = None;
                 self.settings.key_set = self.shortcuts_key_set;
@@ -1368,7 +1340,7 @@ impl Menu {
                 self.screen = MenuScreen::Options;
                 Some(UiAction::UpdateSettings(self.settings))
             }
-            BtnAction::CancelShortcuts => {
+            CancelShortcuts => {
                 play_sfx(&mut audio, SFX_CLICK);
                 self.shortcuts_listening = None;
                 self.screen = MenuScreen::Options;
@@ -1514,15 +1486,15 @@ impl Menu {
                     vec![(self.label_or(sys, 0, "Play!"), QuickPlay, can_play)]
                 };
                 left.extend([
-                    (self.label_or(sys, 297, "Select mission"), OpenMissionSelect, can_play),
+                    (self.label_or(sys, 297, "Select mission"), Open(MenuScreen::MissionSelect), can_play),
                     (self.label_or(sys, 10, "Load"), LoadGame, can_load),
                     (self.label_or(sys, 4, "Exit to windows"), QuitGame, true),
                 ]);
                 let right = vec![
-                    (self.label_or(sys, 1, "Select player"), OpenProfiles, true),
-                    (self.label_or(sys, 12, "Options"), OpenOptions, true),
-                    (self.label_or(sys, 2, "Show movies"), OpenMovies, true),
-                    (self.label_or(sys, 3, "Credits"), OpenCredits, true),
+                    (self.label_or(sys, 1, "Select player"), Open(MenuScreen::Profiles), true),
+                    (self.label_or(sys, 12, "Options"), Open(MenuScreen::Options), true),
+                    (self.label_or(sys, 2, "Show movies"), Open(MenuScreen::Movies), true),
+                    (self.label_or(sys, 3, "Credits"), Open(MenuScreen::Credits), true),
                 ];
                 for (x, column) in [(lx, left), (rx, right)] {
                     for (i, (label, action, enabled)) in column.into_iter().enumerate() {
@@ -1544,7 +1516,7 @@ impl Menu {
                     (self.label_or(sys, 9, "Continue"), ResumeGame, true),
                     (self.label_or(sys, 10, "Load"), LoadGame, self.has_any_save()),
                     (self.label_or(sys, 11, "Save"), SaveGame, true),
-                    (self.label_or(sys, 12, "Options"), OpenOptions, true),
+                    (self.label_or(sys, 12, "Options"), Open(MenuScreen::Options), true),
                     (self.label_or(sys, 13, "Restart"), RestartMission, true),
                     (self.label_or(sys, 14, "Quit"), ReturnFromPause, true),
                 ];
@@ -1660,7 +1632,7 @@ impl Menu {
                 let custom_lbl = self.label_or(sys, 20, "Shortcuts");
                 button(
                     RectI::new(ax0 + abw + agap, act_y, abw, 39),
-                    custom_lbl, OpenShortcuts, true, self.settings.key_set == KeySet::UserDefined,
+                    custom_lbl, Open(MenuScreen::Shortcuts), true, self.settings.key_set == KeySet::UserDefined,
                 );
                 button(
                     RectI::new(ax0 + (abw + agap) * 2, act_y, abw, 39),
@@ -2172,7 +2144,7 @@ impl Menu {
                     BtnAction::CycleUiScale => Some(OptionHelp::UiScale),
                     BtnAction::ToggleWideZoom => Some(OptionHelp::WideZoom),
                     BtnAction::SetKeySet(k) => Some(OptionHelp::Keys(k)),
-                    BtnAction::OpenShortcuts => Some(OptionHelp::Keys(KeySet::UserDefined)),
+                    BtnAction::Open(MenuScreen::Shortcuts) => Some(OptionHelp::Keys(KeySet::UserDefined)),
                     _ => None,
                 };
             }

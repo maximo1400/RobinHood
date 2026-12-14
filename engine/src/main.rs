@@ -8,7 +8,7 @@ use rhviewer::actions::quick::{QuickActions, QuickCommand};
 use rhviewer::actions::Order;
 use rhviewer::audio::mixer::VoiceId;
 use rhviewer::audio::triggers::{GameplayAudio, play_script_ui_event, resolve_dialog_wav};
-use rhviewer::audio::{MissionMusic, resolve_mission_music};
+use rhviewer::audio::{Audio, MissionMusic, resolve_mission_music};
 use rhviewer::campaign::Campaign;
 use rhviewer::formats::bank::SpriteBank;
 use rhviewer::game::{self, Command, GameFlow, OutcomeChoice, OutcomePage, State};
@@ -882,7 +882,7 @@ impl<'tc, C> Session<'tc, C> {
         }
     }
 
-    fn flush_audio(&mut self, audio: &mut rhviewer::audio::Audio, sys: &TextSystem) {
+    fn flush_audio(&mut self, audio: &mut Audio, sys: &TextSystem) {
         if self.stop_dialog_voice {
             self.stop_dialog_voice = false;
             if let Some(vid) = self.dialog_voice.take() {
@@ -1060,7 +1060,7 @@ impl<'tc, C> Session<'tc, C> {
             .is_none_or(|m| m.saturating_add(self.session_purse_delta()) >= rhviewer::actions::PURSE_COST)
     }
 
-    fn update_music(&mut self, audio: &mut rhviewer::audio::Audio) {
+    fn update_music(&mut self, audio: &mut Audio) {
         self.music.update(&self.scene, self.sim_tick, audio);
     }
 
@@ -1119,59 +1119,61 @@ impl<'tc, C> Session<'tc, C> {
     }
 
     fn apply_hud(&mut self, a: &UiAction, view: (u32, u32), add: bool) {
+        use UiAction::*;
+
         match *a {
-            UiAction::MoveCamera(x, y) => self.cam = game::camera_on(&self.scene, view, self.cam.zoom, (x, y)),
-            UiAction::ZoomDelta(d) => self.zoom_by(view, None, 1.0 + d),
-            UiAction::SelectHero(h) if self.armed == Some(Order::Heal) => {
+            MoveCamera(x, y) => self.cam = game::camera_on(&self.scene, view, self.cam.zoom, (x, y)),
+            ZoomDelta(d) => self.zoom_by(view, None, 1.0 + d),
+            SelectHero(h) if self.armed == Some(Order::Heal) => {
                 self.armed = None;
                 self.fire_armed(Order::Heal, h);
             }
-            UiAction::SelectHero(h) => {
+            SelectHero(h) => {
                 let was_selected = self.sel.heroes.contains(&h);
                 self.sel.pick(h, add);
                 if (!add || !was_selected) && self.sel.heroes.contains(&h) {
                     self.gameplay_audio.on_hero_selected(&self.scene, h, self.tick());
                 }
             }
-            UiAction::SelectAllHeroes => {
+            SelectAllHeroes => {
                 self.sel.heroes = self.scene.heroes();
                 if let Some(&h) = self.sel.heroes.first() {
                     self.gameplay_audio.on_hero_selected(&self.scene, h, self.tick());
                 }
             }
-            UiAction::SetCrouch(c) => self.crouch(c),
+            SetCrouch(c) => self.crouch(c),
             // Leave button after a victory (`0x510a8b`): the same "leave now?" question.
-            UiAction::LeaveMission => {
+            LeaveMission => {
                 if let Some(rt) = self.script.as_mut() {
                     rt.host.victory.press_leave();
                 }
             }
             // Horn (`0x510845`): msg 1 without a hero, slot 0 = every hero's first QuickAction [bin].
             // While planning it only leaves plan mode **[eng]**; planning starts from the top-right
-            // `[285]` button (`0x510891`, `UiAction::PlanQuickAction(None)`).
-            UiAction::SoundHorn => {
+            // `[285]` button (`0x510891`, `PlanQuickAction(None)`).
+            SoundHorn => {
                 if self.quick_actions.planning().is_some() {
                     self.quick_actions.end_plan();
                 } else if self.quick_actions.any_first() {
                     self.launch_quick_actions(None, 0);
                 }
             }
-            UiAction::LaunchQuickAction(h, slot) => self.launch_quick_actions(h, slot),
-            UiAction::ClearQuickAction(h, slot) => self.quick_actions.clear_slot(h, slot),
-            UiAction::PlanQuickAction(Some(slot)) => self.quick_actions.plan_slot(slot),
-            UiAction::PlanQuickAction(None) => {
+            LaunchQuickAction(h, slot) => self.launch_quick_actions(h, slot),
+            ClearQuickAction(h, slot) => self.quick_actions.clear_slot(h, slot),
+            PlanQuickAction(Some(slot)) => self.quick_actions.plan_slot(slot),
+            PlanQuickAction(None) => {
                 self.quick_actions.plan_key(&self.sel.heroes);
             }
-            UiAction::CloverRevive(h) => {
+            CloverRevive(h) => {
                 // `FUN_004a05a0` (bark `E19`) then the portrait slides back (`FUN_005d7530`).
                 if self.scene.clover_revive(h) {
                     self.known_lucky.remove(&h);
                     self.queue_clover_bark(h);
                 }
             }
-            UiAction::ArmActionSlot(slot) => self.arm_slot(slot),
-            UiAction::ArmHeroSlot(h, slot) => self.arm_hero_slot(h, slot),
-            UiAction::CenterOnHero(h) => {
+            ArmActionSlot(slot) => self.arm_slot(slot),
+            ArmHeroSlot(h, slot) => self.arm_hero_slot(h, slot),
+            CenterOnHero(h) => {
                 if !self.sel.heroes.contains(&h) {
                     self.sel.pick(h, add);
                 }
@@ -1428,6 +1430,8 @@ impl<'tc, C> Session<'tc, C> {
         view: (u32, u32),
         bindings: &InputBindings,
     ) -> Option<UiAction> {
+        use Event::*;
+
         // The HUD and the popups live in the logical coordinates of the scaled UI; the map keeps
         // window pixels (`ev`).
         let map_ev = ev;
@@ -1438,20 +1442,20 @@ impl<'tc, C> Session<'tc, C> {
         self.hud.track_pointer(ev);
         if self.victory_prompt_open() {
             match *ev {
-                Event::KeyDown { keycode: Some(Keycode::Return | Keycode::KpEnter | Keycode::Y), repeat: false, .. } => {
+                KeyDown { keycode: Some(Keycode::Return | Keycode::KpEnter | Keycode::Y), repeat: false, .. } => {
                     self.answer_victory_prompt(true)
                 }
-                Event::KeyDown { keycode: Some(Keycode::Escape | Keycode::N), repeat: false, .. } => {
+                KeyDown { keycode: Some(Keycode::Escape | Keycode::N), repeat: false, .. } => {
                     self.answer_victory_prompt(false)
                 }
-                Event::MouseMotion { x, y, .. } => self.dialog_mouse = (x, y),
-                Event::MouseButtonDown { mouse_btn: MouseButton::Left, x, y, .. } => {
+                MouseMotion { x, y, .. } => self.dialog_mouse = (x, y),
+                MouseButtonDown { mouse_btn: MouseButton::Left, x, y, .. } => {
                     self.dialog_mouse = (x, y);
                     self.dialog_press = self.dialog_box.and_then(|b| leave_prompt::hit(b, x, y)).map(|yes| {
                         if yes { DialogueButton::SkipLine } else { DialogueButton::End }
                     });
                 }
-                Event::MouseButtonUp { mouse_btn: MouseButton::Left, x, y, .. } => {
+                MouseButtonUp { mouse_btn: MouseButton::Left, x, y, .. } => {
                     let pressed = self.dialog_press.take().map(|b| b == DialogueButton::SkipLine);
                     let hit = self.dialog_box.and_then(|b| leave_prompt::hit(b, x, y));
                     if let Some(yes) = hit.filter(|&h| pressed == Some(h)) {
@@ -1466,7 +1470,7 @@ impl<'tc, C> Session<'tc, C> {
         if self.popup_open() {
             let close_on_click = matches!(
                 ev,
-                Event::MouseButtonDown {
+                MouseButtonDown {
                     mouse_btn: MouseButton::Left,
                     ..
                 }
@@ -1474,11 +1478,11 @@ impl<'tc, C> Session<'tc, C> {
             let release_pending = close_on_click || self.ui_press || self.sel.press.is_some() || self.sel.pan_from.is_some();
             if matches!(
                 ev,
-                Event::KeyDown {
+                KeyDown {
                     keycode: Some(Keycode::Return | Keycode::KpEnter | Keycode::Space | Keycode::Escape),
                     repeat: false,
                     ..
-                } | Event::MouseButtonDown { mouse_btn: MouseButton::Left, .. }
+                } | MouseButtonDown { mouse_btn: MouseButton::Left, .. }
             ) {
                 if self.script.as_ref().is_some_and(|rt| rt.popup().is_some()) {
                     if let Some(rt) = self.script.as_mut() {
@@ -1489,9 +1493,9 @@ impl<'tc, C> Session<'tc, C> {
                     // Dialogue menu (`RHMenuDialogue`): the Skip / End icon buttons; keys stand in
                     // for them (Escape ends the dialogue) **[eng]**.
                     let button = match *ev {
-                        Event::KeyDown { keycode: Some(Keycode::Escape), .. } => Some(DialogueButton::End),
-                        Event::KeyDown { .. } => Some(DialogueButton::SkipLine),
-                        Event::MouseButtonDown { x, y, .. } => match self.dialog_box {
+                        KeyDown { keycode: Some(Keycode::Escape), .. } => Some(DialogueButton::End),
+                        KeyDown { .. } => Some(DialogueButton::SkipLine),
+                        MouseButtonDown { x, y, .. } => match self.dialog_box {
                             Some(b) => dialogue_menu::hit(b, x, y),
                             None => Some(DialogueButton::SkipLine),
                         },
@@ -1505,12 +1509,12 @@ impl<'tc, C> Session<'tc, C> {
                 }
             }
             match *ev {
-                Event::MouseMotion { x, y, .. } => self.dialog_mouse = (x, y),
-                Event::MouseButtonDown { mouse_btn: MouseButton::Left, x, y, .. } => {
+                MouseMotion { x, y, .. } => self.dialog_mouse = (x, y),
+                MouseButtonDown { mouse_btn: MouseButton::Left, x, y, .. } => {
                     self.dialog_mouse = (x, y);
                     self.dialog_press = self.dialog_box.and_then(|b| dialogue_menu::hit(b, x, y));
                 }
-                Event::MouseButtonUp { mouse_btn: MouseButton::Left, .. } => self.dialog_press = None,
+                MouseButtonUp { mouse_btn: MouseButton::Left, .. } => self.dialog_press = None,
                 _ => {}
             }
             self.cancel_play_input();
@@ -1525,13 +1529,13 @@ impl<'tc, C> Session<'tc, C> {
             self.sel.heroes.clear();
             self.sel.press = None;
             self.armed = None;
-            if matches!(ev, Event::MouseButtonDown { .. } | Event::MouseButtonUp { .. })
-                || matches!(ev, Event::KeyDown { keycode: Some(k), .. } if *k != Keycode::Escape)
+            if matches!(ev, MouseButtonDown { .. } | MouseButtonUp { .. })
+                || matches!(ev, KeyDown { keycode: Some(k), .. } if *k != Keycode::Escape)
             {
                 return None;
             }
         }
-        if matches!(ev, Event::KeyDown { keycode: Some(Keycode::Escape), repeat: false, .. })
+        if matches!(ev, KeyDown { keycode: Some(Keycode::Escape), repeat: false, .. })
             && (self.armed.is_some()
                 || self.hud.show_walk_overlay
                 || self.hud.show_enemy_fov
@@ -1552,13 +1556,13 @@ impl<'tc, C> Session<'tc, C> {
         self.shift_held = add;
         self.ctrl_held = ctrl_held(mods);
         self.hud.ui_scale = self.ui_scale;
-        if let Event::MouseWheel { y, mouse_x, mouse_y, .. } = *ev
+        if let MouseWheel { y, mouse_x, mouse_y, .. } = *ev
             && self.hud.wheel_portraits(mouse_x, mouse_y, y)
         {
             return None;
         }
-        if matches!(ev, Event::MouseButtonDown { .. } | Event::KeyDown { .. })
-            && !matches!(ev, Event::MouseButtonDown { mouse_btn: MouseButton::Left, x, y, .. }
+        if matches!(ev, MouseButtonDown { .. } | KeyDown { .. })
+            && !matches!(ev, MouseButtonDown { mouse_btn: MouseButton::Left, x, y, .. }
                 if !self.hud.hits_interactive(sys, *x, *y))
         {
             self.sel.ground_clicks = ClickTracker::default();
@@ -1568,25 +1572,25 @@ impl<'tc, C> Session<'tc, C> {
                 return Some(a);
             }
             self.apply_hud(&a, view, add);
-            if matches!(ev, Event::MouseButtonUp { .. }) {
+            if matches!(ev, MouseButtonUp { .. }) {
                 self.ui_press = false;
             }
             return None;
         }
         match *ev {
-            Event::MouseButtonDown { mouse_btn: MouseButton::Right, x, y, .. }
-            | Event::MouseButtonUp { mouse_btn: MouseButton::Right, x, y, .. }
+            MouseButtonDown { mouse_btn: MouseButton::Right, x, y, .. }
+            | MouseButtonUp { mouse_btn: MouseButton::Right, x, y, .. }
                 if self.hud.hits_interactive(sys, x, y) =>
             {
                 self.sel.pan_from = None;
                 self.sel.combat_drag = None;
                 return None;
             }
-            Event::MouseButtonDown { mouse_btn: MouseButton::Left, x, y, .. } if self.hud.hits_interactive(sys, x, y) => {
+            MouseButtonDown { mouse_btn: MouseButton::Left, x, y, .. } if self.hud.hits_interactive(sys, x, y) => {
                 self.ui_press = true;
                 return None;
             }
-            Event::MouseButtonUp { mouse_btn: MouseButton::Left, .. } if self.ui_press => {
+            MouseButtonUp { mouse_btn: MouseButton::Left, .. } if self.ui_press => {
                 self.ui_press = false;
                 self.sel.press = None;
                 return None;
@@ -1597,10 +1601,10 @@ impl<'tc, C> Session<'tc, C> {
         let tick = self.tick();
         self.scene.set_pick_zoom(self.cam.zoom);
         match *ev {
-            Event::KeyDown { scancode: Some(Scancode::V), repeat: false, .. }
+            KeyDown { scancode: Some(Scancode::V), repeat: false, .. }
                 if bindings.action_for(Scancode::V).is_none() => self.sel.queue_held = true,
-            Event::KeyUp { scancode: Some(Scancode::V), .. } => self.sel.queue_held = false,
-            Event::KeyDown { keycode: Some(k), repeat: false, .. } if dbg.keys && debug_key(k, add) => match k {
+            KeyUp { scancode: Some(Scancode::V), .. } => self.sel.queue_held = false,
+            KeyDown { keycode: Some(k), repeat: false, .. } if dbg.keys && debug_key(k, add) => match k {
                 Keycode::F1 => dbg.opts.overlay = !dbg.opts.overlay,
                 Keycode::G => dbg.graph = !dbg.graph,
                 Keycode::L => dbg.opts.labels = !dbg.opts.labels,
@@ -1617,7 +1621,7 @@ impl<'tc, C> Session<'tc, C> {
                 }
                 _ => {}
             },
-            Event::KeyDown { keycode: Some(Keycode::Space), scancode, repeat: false, .. }
+            KeyDown { keycode: Some(Keycode::Space), scancode, repeat: false, .. }
                 if scancode
                     .and_then(|sc| bindings.action_for(sc))
                     .is_none_or(|a| a == BindAction::StartQuickActions) =>
@@ -1631,18 +1635,18 @@ impl<'tc, C> Session<'tc, C> {
                 }
                 return None;
             }
-            Event::KeyDown { keycode: Some(Keycode::Tab), scancode, repeat: false, .. }
+            KeyDown { keycode: Some(Keycode::Tab), scancode, repeat: false, .. }
                 if scancode.and_then(|sc| bindings.action_for(sc)).is_none() =>
             {
                 self.hud.show_walk_overlay = !self.hud.show_walk_overlay;
                 return None;
             }
-            Event::KeyUp { scancode: Some(sc), .. }
+            KeyUp { scancode: Some(sc), .. }
                 if bindings.action_for(sc) == Some(BindAction::GoBehindHouse) =>
             {
                 self.go_behind_house_held = false;
             }
-            Event::KeyDown { scancode: Some(sc), repeat: false, .. }
+            KeyDown { scancode: Some(sc), repeat: false, .. }
                 if bindings.action_for(sc).is_some() =>
             {
                 let act = bindings.action_for(sc).unwrap();
@@ -1696,7 +1700,7 @@ impl<'tc, C> Session<'tc, C> {
                     _ => {}
                 }
             }
-            Event::KeyDown { keycode: Some(k), repeat: false, .. } => match k {
+            KeyDown { keycode: Some(k), repeat: false, .. } => match k {
                 Keycode::Return | Keycode::KpEnter => {
                     if let Some(rt) = self.script.as_mut() {
                         rt.close_popup();
@@ -1714,7 +1718,7 @@ impl<'tc, C> Session<'tc, C> {
                 }
                 _ => {}
             },
-            Event::MouseButtonDown { mouse_btn: MouseButton::Left, x, y, .. } => {
+            MouseButtonDown { mouse_btn: MouseButton::Left, x, y, .. } => {
                 self.sel.press = Some((x, y, x, y));
                 let p = self.to_map(x, y);
                 let plain = !add && self.armed.is_none() && self.empty_ground(p, tick);
@@ -1723,12 +1727,12 @@ impl<'tc, C> Session<'tc, C> {
                     self.sel.ground_clicks = ClickTracker::default();
                 }
             }
-            Event::MouseMotion { x, y, .. } if self.sel.press.is_some() => {
+            MouseMotion { x, y, .. } if self.sel.press.is_some() => {
                 if let Some(p) = self.sel.press.as_mut() {
                     (p.2, p.3) = (x, y);
                 }
             }
-            Event::MouseButtonUp { mouse_btn: MouseButton::Left, x, y, .. } => {
+            MouseButtonUp { mouse_btn: MouseButton::Left, x, y, .. } => {
                 let (x0, y0, _, _) = self.sel.press.take()?;
                 let p = self.to_map(x, y);
                 let start = self.sel.line_start.take();
@@ -1830,7 +1834,7 @@ impl<'tc, C> Session<'tc, C> {
                 // A plain left click on the ground, an NPC or a scroll keeps the selection (playtest:
                 // heroes got deselected after knock-outs and scrolls); X / the UnselectAll key deselects.
             }
-            Event::MouseButtonDown { mouse_btn: MouseButton::Right, x, y, .. } => {
+            MouseButtonDown { mouse_btn: MouseButton::Right, x, y, .. } => {
                 self.sel.combat_drag = if self.armed.is_none()
                     && let Some(&h) = self.sel.heroes.first()
                     && let Some(v) = game::pick_npc(&self.scene, self.to_map(x, y), tick)
@@ -1847,10 +1851,10 @@ impl<'tc, C> Session<'tc, C> {
                 };
                 self.sel.pan_from = Some((x, y));
             }
-            Event::MouseButtonDown { mouse_btn: MouseButton::Middle, x, y, .. } => {
+            MouseButtonDown { mouse_btn: MouseButton::Middle, x, y, .. } => {
                 self.sel.pan_from = Some((x, y));
             }
-            Event::MouseButtonUp { mouse_btn: btn @ (MouseButton::Right | MouseButton::Middle), x, y, .. } => {
+            MouseButtonUp { mouse_btn: btn @ (MouseButton::Right | MouseButton::Middle), x, y, .. } => {
                 let combat_drag = self.sel.combat_drag.take();
                 if btn == MouseButton::Right {
                     self.sel.append = self.sel.queue_held;
@@ -2050,7 +2054,7 @@ impl<'tc, C> Session<'tc, C> {
                     }
                 }
             }
-            Event::MouseMotion { x, y, .. } if self.sel.combat_drag.is_some() => {
+            MouseMotion { x, y, .. } if self.sel.combat_drag.is_some() => {
                 if let Some(drag) = self.sel.combat_drag.as_mut() {
                     let last = *drag.points.last().unwrap_or(&(x, y));
                     if (x - last.0).hypot(y - last.1) >= 3.0 && drag.points.len() < 64 {
@@ -2062,14 +2066,16 @@ impl<'tc, C> Session<'tc, C> {
                     }
                 }
             }
-            Event::MouseMotion { xrel, yrel, mousestate, .. } if self.sel.pan_from.is_some() && (mousestate.right() || mousestate.middle()) => {
+            MouseMotion { xrel, yrel, mousestate, .. }
+                if self.sel.pan_from.is_some() && (mousestate.right() || mousestate.middle()) =>
+            {
                 self.cam.x -= xrel / self.cam.zoom;
                 self.cam.y -= yrel / self.cam.zoom;
                 if let Some(p) = self.sel.pan_from.as_mut() {
                     p.0 = f32::INFINITY;
                 }
             }
-            Event::MouseWheel { y, mouse_x, mouse_y, .. } if y != 0.0 => {
+            MouseWheel { y, mouse_x, mouse_y, .. } if y != 0.0 => {
                 self.zoom_by(view, Some((mouse_x, mouse_y)), if y > 0.0 { ZOOM_STEP } else { 1.0 / ZOOM_STEP })
             }
             _ => {}
@@ -2312,8 +2318,10 @@ impl<'tc, C> Session<'tc, C> {
     }
 
     fn run_quick_command(&mut self, command: &QuickCommand) -> bool {
+        use QuickCommand::*;
+
         match *command {
-            QuickCommand::Move { hero, target, run } => {
+            Move { hero, target, run } => {
                 if self.scene.order_move(&[hero], target, run) > 0 {
                     self.scene.drop_shield(hero);
                     true
@@ -2321,16 +2329,16 @@ impl<'tc, C> Session<'tc, C> {
                     self.hero_at_move_target(hero, target)
                 }
             }
-            QuickCommand::Action { hero, order, target } => self.scene.order_action(hero, order, target).is_ok(),
-            QuickCommand::Context { hero, target, modifier } => self.context_order(hero, target, modifier).is_ok(),
-            QuickCommand::Collect { hero, scroll } => {
+            Action { hero, order, target } => self.scene.order_action(hero, order, target).is_ok(),
+            Context { hero, target, modifier } => self.context_order(hero, target, modifier).is_ok(),
+            Collect { hero, scroll } => {
                 let ok = self.scene.order_collect_scroll(hero, scroll);
                 if ok {
                     self.clear_shield_after_order(hero);
                 }
                 ok
             }
-            QuickCommand::ActionAt { hero, order, at } => {
+            ActionAt { hero, order, at } => {
                 if order == Order::ThrowPurse && !self.can_afford_purse() {
                     return false;
                 }
@@ -2340,7 +2348,7 @@ impl<'tc, C> Session<'tc, C> {
                     self.scene.order_action(hero, order, hero).is_ok()
                 }
             }
-            QuickCommand::ShootTarget { hero, order, target } => self
+            ShootTarget { hero, order, target } => self
                 .scene
                 .world
                 .targets
@@ -2348,16 +2356,16 @@ impl<'tc, C> Session<'tc, C> {
                 .get(target)
                 .and_then(|t| t.sprite)
                 .is_some_and(|si| self.scene.order_aim_target(hero, order, si).is_ok()),
-            QuickCommand::Bonus { hero, bonus } => {
+            Bonus { hero, bonus } => {
                 let ok = self.scene.order_collect_bonus(hero, bonus);
                 if ok {
                     self.clear_shield_after_order(hero);
                 }
                 ok
             }
-            QuickCommand::Drop { hero } => self.scene.order_drop(hero).is_ok(),
-            QuickCommand::Crouch { hero, crouch } => self.scene.order_crouch(hero, crouch).is_ok(),
-            QuickCommand::MoveInto { hero, area, target, run } => {
+            Drop { hero } => self.scene.order_drop(hero).is_ok(),
+            Crouch { hero, crouch } => self.scene.order_crouch(hero, crouch).is_ok(),
+            MoveInto { hero, area, target, run } => {
                 if self.scene.order_move_into(&[hero], area, target, run) > 0 {
                     self.scene.drop_shield(hero);
                     true
@@ -2365,14 +2373,14 @@ impl<'tc, C> Session<'tc, C> {
                     self.hero_at_area_target(hero, area, target)
                 }
             }
-            QuickCommand::Door { hero, link, run } => {
+            Door { hero, link, run } => {
                 let ok = self.scene.order_through_door(&[hero], link, run) > 0;
                 if ok {
                     self.scene.drop_shield(hero);
                 }
                 ok
             }
-            QuickCommand::Interact { hero, target } => match self.scene.target_interact_kind(hero, target) {
+            Interact { hero, target } => match self.scene.target_interact_kind(hero, target) {
                 Some(kind) => {
                     let ok = self.scene.order_interact_target(hero, target, kind);
                     if ok {
@@ -2382,7 +2390,7 @@ impl<'tc, C> Session<'tc, C> {
                 }
                 None => false,
             },
-            QuickCommand::Mount { hero, base } => self.scene.order_legup_mount(hero, base).is_ok(),
+            Mount { hero, base } => self.scene.order_legup_mount(hero, base).is_ok(),
         }
     }
 
@@ -2537,7 +2545,7 @@ fn debug_key(k: Keycode, shift: bool) -> bool {
         || (k == Keycode::G && shift)
 }
 
-fn apply_settings(s: &MenuSettings, audio: Option<&mut rhviewer::audio::Audio>) {
+fn apply_settings(s: &MenuSettings, audio: Option<&mut Audio>) {
     if let Some(a) = audio {
         a.set_sfx_volume(s.fx_volume);
         a.set_music_volume(s.music_volume);
@@ -2582,7 +2590,7 @@ fn reload_active_profile(
     menu: &mut Menu,
     flow: &mut GameFlow,
     dbg: &mut Debug,
-    mut audio: Option<&mut rhviewer::audio::Audio>,
+    mut audio: Option<&mut Audio>,
 ) {
     let settings = load_settings();
     menu.set_settings(settings);
@@ -2604,18 +2612,18 @@ fn reload_active_profile(
     menu.set_profiles(profile_store.profiles.clone(), profile_store.active_id);
 }
 
-fn start_level_audio(a: &mut rhviewer::audio::Audio, scene: &Scene, mission_ambient: Option<&str>) {
+fn start_level_audio(a: &mut Audio, scene: &Scene, mission_ambient: Option<&str>) {
     resume_level_audio(a, scene, mission_ambient, None, 0.0);
 }
 
 fn resume_level_audio(
-    a: &mut rhviewer::audio::Audio,
+    a: &mut Audio,
     scene: &Scene,
     mission_ambient: Option<&str>,
     saved_track: Option<&str>,
     saved_secs: f64,
 ) {
-    let run = |a: &mut rhviewer::audio::Audio| -> Result<()> {
+    let run = |a: &mut Audio| -> Result<()> {
         if let Some(raw) = scene.level.raw_chunk("LOUD") {
             let loud = rhviewer::formats::loud::parse_loud_chunk(raw)?;
             a.set_level_sources_for_mode(&loud, scene.mission.mode);
@@ -2633,7 +2641,7 @@ fn resume_level_audio(
     }
 }
 
-fn stop_level_audio(a: &mut rhviewer::audio::Audio) {
+fn stop_level_audio(a: &mut Audio) {
     a.set_level_sources(&[]);
     a.stop_music(0.5);
 }
@@ -2660,7 +2668,7 @@ fn run_game(args: &Args, gd: &Gd, bank: &SpriteBank) -> Result<()> {
     menu.set_settings(load_settings());
     menu.set_profiles(profile_store.profiles.clone(), profile_store.active_id);
     let bindings_set = KeyBindingSet::load(gd);
-    let mut audio = rhviewer::audio::Audio::with_sdl(&sdl, gd).map_err(|e| eprintln!("warning: audio disabled: {e:#}")).ok();
+    let mut audio = Audio::with_sdl(&sdl, gd).map_err(|e| eprintln!("warning: audio disabled: {e:#}")).ok();
     apply_settings(&menu.settings, audio.as_mut());
     let mut flow = GameFlow::new(load_campaign(gd, args.seed));
     if let Some(p) = profile_store.active() {
@@ -2933,16 +2941,18 @@ fn run_game(args: &Args, gd: &Gd, bank: &SpriteBank) -> Result<()> {
         for cmd in std::mem::take(&mut pending) {
             match cmd {
                 Command::None => {}
-                Command::NewCampaign(name) => {
-                    flow.set_campaign_difficulty(difficulty_to_level(menu.settings.difficulty));
-                    if let Some(c) = flow.campaign.as_ref()
-                        && let Err(e) = save_campaign_progress(c)
-                    {
-                        eprintln!("warning: saving campaign: {e:#}");
+                Command::NewCampaign(ref name) | Command::Load(ref name) => {
+                    if matches!(cmd, Command::NewCampaign(_)) {
+                        flow.set_campaign_difficulty(difficulty_to_level(menu.settings.difficulty));
+                        if let Some(c) = flow.campaign.as_ref()
+                            && let Err(e) = save_campaign_progress(c)
+                        {
+                            eprintln!("warning: saving campaign: {e:#}");
+                        }
+                        menu.has_campaign_progress = flow.campaign.as_ref().is_some_and(|c| c.has_progress());
                     }
-                    menu.has_campaign_progress = flow.campaign.as_ref().is_some_and(|c| c.has_progress());
                     session = None;
-                    let mission_title = game::briefing_text(&sys, &name)
+                    let mission_title = game::briefing_text(&sys, name)
                         .map(|(t, _, _)| t)
                         .filter(|t| !t.is_empty());
                     match Session::load_with_progress(
@@ -2951,55 +2961,7 @@ fn run_game(args: &Args, gd: &Gd, bank: &SpriteBank) -> Result<()> {
                         bank,
                         &creator,
                         &mut sys,
-                        &name,
-                        view,
-                        &menu.settings,
-                        Some(&flow),
-                        |s, progress, step_id| {
-                            draw_loading_progress(
-                                &mut canvas,
-                                &creator,
-                                loading_screen.as_mut(),
-                                &mut loading_tex,
-                                &mut tr,
-                                s,
-                                progress,
-                                step_id,
-                                mission_title.as_deref(),
-                            );
-                        },
-                    ) {
-                        Ok(s) => {
-                            if let Some(a) = audio.as_mut() {
-                                start_level_audio(a, &s.scene, s.music.initial_track());
-                            }
-                            // Named TOTO PCs heal the band member they are built on (`0x4a1079`).
-                            flow.heal_toto_members(&s.scene);
-                            session = Some(s);
-                            if args.skip_briefing {
-                                flow.briefing_closed();
-                            }
-                        }
-                        Err(e) => {
-                            eprintln!("error: cannot load {name}: {e:#}");
-                            if let Command::OpenMenu(m) = flow.load_failed() {
-                                menu.open(m);
-                            }
-                        }
-                    }
-                }
-                Command::Load(name) => {
-                    session = None;
-                    let mission_title = game::briefing_text(&sys, &name)
-                        .map(|(t, _, _)| t)
-                        .filter(|t| !t.is_empty());
-                    match Session::load_with_progress(
-                        args,
-                        gd,
-                        bank,
-                        &creator,
-                        &mut sys,
-                        &name,
+                        name,
                         view,
                         &menu.settings,
                         Some(&flow),
@@ -4003,46 +3965,20 @@ mod tests {
 
         let bindings = InputBindings::from_config(rhviewer::input::KeyConfig::fallback(rhviewer::ui::KeySet::Default1));
         let mut dbg = Debug::default();
-        for (key, scancode) in [
+        for (code, scancode) in [
             (Keycode::Return, Scancode::Return),
             (Keycode::Space, Scancode::Space),
             (Keycode::Escape, Scancode::Escape),
         ] {
             s.script.as_mut().unwrap().host.open_popup(UiEvent::Popup { text: 0 });
-            let event = Event::KeyDown {
-                timestamp: 0,
-                window_id: 0,
-                keycode: Some(key),
-                scancode: Some(scancode),
-                keymod: Mod::empty(),
-                repeat: false,
-                which: 0,
-                raw: 0,
-            };
+            let event = key(scancode, code);
             assert_eq!(s.handle_event(&event, &sys, &mut dbg, Mod::empty(), 0, (1280, 720), &bindings), None);
             assert!(!s.popup_open());
         }
 
         s.script.as_mut().unwrap().host.open_popup(UiEvent::Popup { text: 0 });
         let selected = s.sel.heroes.clone();
-        let down = Event::MouseButtonDown {
-            timestamp: 0,
-            window_id: 0,
-            which: 0,
-            mouse_btn: MouseButton::Left,
-            clicks: 1,
-            x: 0.0,
-            y: 0.0,
-        };
-        let up = Event::MouseButtonUp {
-            timestamp: 1,
-            window_id: 0,
-            which: 0,
-            mouse_btn: MouseButton::Left,
-            clicks: 1,
-            x: 0.0,
-            y: 0.0,
-        };
+        let [down, up] = click(MouseButton::Left, (0.0, 0.0));
         assert_eq!(s.handle_event(&down, &sys, &mut dbg, Mod::empty(), 0, (1280, 720), &bindings), None);
         assert_eq!(s.handle_event(&up, &sys, &mut dbg, Mod::empty(), 0, (1280, 720), &bindings), None);
         assert!(!s.popup_open());
@@ -4353,7 +4289,7 @@ mod tests {
     #[test]
     fn settings_sync_dialogue_volume_and_campaign_difficulty() {
         let Some(gd) = rhviewer::gamedata::test_game_data() else { return };
-        let mut audio = rhviewer::audio::Audio::new_offline(&gd).unwrap();
+        let mut audio = Audio::new_offline(&gd).unwrap();
         let mut s = MenuSettings::default();
         s.dialogue_volume = 0.42;
         s.comments_volume = 0.37;
@@ -4439,7 +4375,7 @@ mod tests {
         let creator = canvas.texture_creator();
         let mut s = Session::load(&test_args(), &gd, &bank, &creator, &mut sys, "H05_Lin_EC", (1280, 720), &MenuSettings::default(), None).unwrap();
         play(&mut s, 0.5);
-        let mut audio = rhviewer::audio::Audio::new_offline(&gd).unwrap();
+        let mut audio = Audio::new_offline(&gd).unwrap();
         let bindings = InputBindings::wasd();
         let mut dbg = Debug::default();
 
@@ -4502,7 +4438,7 @@ mod tests {
         let creator = canvas.texture_creator();
         let mut s = Session::load(&test_args(), &gd, &bank, &creator, &mut sys, "H05_Lin_EC", (1280, 720), &MenuSettings::default(), None).unwrap();
         play(&mut s, 0.5);
-        let mut audio = rhviewer::audio::Audio::new_offline(&gd).unwrap();
+        let mut audio = Audio::new_offline(&gd).unwrap();
 
         s.script.as_mut().unwrap().host.call(17, &[NativeArg::Int(0)]).unwrap();
         s.sync_hud(&sys);
@@ -4603,8 +4539,6 @@ mod tests {
         assert!(!s.alpha_fov);
         assert!(s.renderer.outlines);
         assert!(!s.scene.actions.auto_continue_melee);
-        // Texture filtering is fixed to the smooth filter (settings v6).
-        assert_eq!(s.renderer.upscale_mode(), rhviewer::render::UpscaleMode::Linear);
 
         settings.transparent_shadows = true;
         settings.alpha_fov = true;
@@ -4615,7 +4549,6 @@ mod tests {
         assert!(s.alpha_fov);
         assert!(!s.renderer.outlines);
         assert!(s.scene.actions.auto_continue_melee);
-        assert_eq!(s.renderer.upscale_mode(), rhviewer::render::UpscaleMode::Linear);
     }
 
     #[test]
@@ -4779,7 +4712,7 @@ mod tests {
         assert_eq!(loaded.music.current_mood(), rhviewer::audio::MusicMood::Fight);
         assert_eq!(loaded.music.active_track(), Some("Cast_Fight"));
 
-        let mut audio = rhviewer::audio::Audio::new_offline(&gd).unwrap();
+        let mut audio = Audio::new_offline(&gd).unwrap();
         resume_level_audio(&mut audio, &loaded.scene, loaded.music.initial_track(), loaded_st.music_track.as_deref(), loaded_st.music_pos_secs);
         assert_eq!(audio.current_music().map(|(n, _)| n), Some("Cast_Fight"));
 

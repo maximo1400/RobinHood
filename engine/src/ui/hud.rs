@@ -1387,6 +1387,8 @@ impl Hud {
     }
 
     fn button_layouts(&self, sys: &TextSystem) -> Vec<HudButtonLayout> {
+        use HudBtnId::*;
+
         let (vw, vh) = self.last_view;
         let mut out = Vec::new();
         let mut push = |id: HudBtnId, res_id: u32, x: i32, y: i32, tip: Option<usize>, fb: &'static str| {
@@ -1405,62 +1407,62 @@ impl Hud {
         // Bottom-left stance & group controls
         // `BTTN 0xf0` (`128×72`) is Game.exe's Select All [bin]; the stack (Select All in the corner,
         // Crouch / Stand on top of it) is the engine's layout **[eng]**.
-        push(HudBtnId::Crouch, BTN_CROUCH, 18, vh - 131, Some(283), "Crouch");
-        push(HudBtnId::Stand, BTN_STAND, 64, vh - 148, Some(284), "Stand");
-        push(HudBtnId::SelectAll, BTN_SELECT_ALL, 8, vh - 80, Some(294), "Select all");
+        push(Crouch, BTN_CROUCH, 18, vh - 131, Some(283), "Crouch");
+        push(Stand, BTN_STAND, 64, vh - 148, Some(284), "Stand");
+        push(SelectAll, BTN_SELECT_ALL, 8, vh - 80, Some(294), "Select all");
 
         let (hw, hh) = bttn_size(sys, BTN_HORN);
         // `[287]` "Launch each character's first QuickAction" (`0x50dba0`) [bin]; planning goes
         // through the top-right plan button.
-        push(HudBtnId::Horn, BTN_HORN, vw - hw - 10, vh - hh - 10, Some(287), "Launch each character's first QuickAction");
+        push(Horn, BTN_HORN, vw - hw - 10, vh - hh - 10, Some(287), "Launch each character's first QuickAction");
 
         // Top-right HUD bar (aligned to top-right leaf corner 0x2f). The plan button ("Clock",
         // `BTTN 0x01`, `[285]`) sits at `(W - 60, 13)` (`FUN_0050a670`) [bin]; the rest of the row
         // is the engine's layout **[eng]**.
-        push(HudBtnId::PlanQuickAction, BTN_PLAN_QUICK, vw - 60, 13, Some(285), "Plan a QuickAction");
-        push(HudBtnId::Menu, BTN_MENU, vw - 100, 12, Some(12), "Options / Menu");
+        push(PlanQuickAction, BTN_PLAN_QUICK, vw - 60, 13, Some(285), "Plan a QuickAction");
+        push(Menu, BTN_MENU, vw - 100, 12, Some(12), "Options / Menu");
         // `BTTN 0xfb` is the HQ's "Select mission" button in Game.exe, not a minimap toggle: in the
         // HQ the slot holds the campaign button (see `Hud::hq_campaign`) [bin]; elsewhere the
         // engine keeps its minimap toggle there **[eng]**.
         match self.hq_campaign {
-            Some(false) => push(HudBtnId::Campaign, BTN_MINIMAP_TOGGLE, vw - 178, 6, Some(297), "Select mission"),
-            Some(true) => push(HudBtnId::Campaign, BTN_SELECT_TEAM, vw - 178, 6, Some(299), "Select team"),
-            None => push(HudBtnId::MinimapToggle, BTN_MINIMAP_TOGGLE, vw - 178, 6, None, "Toggle minimap"),
+            Some(false) => push(Campaign, BTN_MINIMAP_TOGGLE, vw - 178, 6, Some(297), "Select mission"),
+            Some(true) => push(Campaign, BTN_SELECT_TEAM, vw - 178, 6, Some(299), "Select team"),
+            None => push(MinimapToggle, BTN_MINIMAP_TOGGLE, vw - 178, 6, None, "Toggle minimap"),
         }
-        push(HudBtnId::EnemyFov, BTN_FOV, vw - 256, 4, Some(288), "Enemy field of vision");
+        push(EnemyFov, BTN_FOV, vw - 256, 4, Some(288), "Enemy field of vision");
 
         // Zoom controls sit cleanly alongside minimap when visible, or top-right margin when hidden
         let mm = self.minimap_rect();
         let zoom_x = if mm.w > 0 { mm.x - 34 } else { vw - 36 };
-        push(HudBtnId::ZoomIn, BTN_ZOOM_IN, zoom_x, 68, Some(289), "Zoom in");
-        push(HudBtnId::ZoomOut, BTN_ZOOM_OUT, zoom_x, 118, Some(290), "Zoom out");
+        push(ZoomIn, BTN_ZOOM_IN, zoom_x, 68, Some(289), "Zoom in");
+        push(ZoomOut, BTN_ZOOM_OUT, zoom_x, 118, Some(290), "Zoom out");
 
         // Leave button (`+0x27d0`, `BTTN 0x119`, green check) after a victory: its Game.exe
         // position was not traced, the engine puts it left of the objectives toggle **[eng]**.
         if self.leave_mission {
             let obj = self.objectives_button_rect(sys);
             let (bw, bh) = bttn_size(sys, BTN_LEAVE_MISSION);
-            push(HudBtnId::LeaveMission, BTN_LEAVE_MISSION, obj.x - 4 - bw.max(41), 31 - bh.max(41) / 2, None, "Leave the mission");
+            push(LeaveMission, BTN_LEAVE_MISSION, obj.x - 4 - bw.max(41), 31 - bh.max(41) / 2, None, "Leave the mission");
         }
 
         drop(push);
         if let Some((l, r)) = self.portrait_layout().arrows {
             for (id, res_id, rect, tip) in [
-                (HudBtnId::PortraitsLeft, BTN_SCROLL_UP, l, "Previous characters"),
-                (HudBtnId::PortraitsRight, BTN_SCROLL_DOWN, r, "Next characters"),
+                (PortraitsLeft, BTN_SCROLL_UP, l, "Previous characters"),
+                (PortraitsRight, BTN_SCROLL_DOWN, r, "Next characters"),
             ] {
                 out.push(HudButtonLayout { id, res_id: Some(res_id), rect, tooltip_idx: None, fallback_tip: tip });
             }
         }
         out.push(HudButtonLayout {
-            id: HudBtnId::WalkOverlay,
+            id: WalkOverlay,
             res_id: None,
             rect: self.walk_overlay_button_rect(),
             tooltip_idx: None,
             fallback_tip: "Walkable areas & pathing graph",
         });
         out.push(HudButtonLayout {
-            id: HudBtnId::Objectives,
+            id: Objectives,
             res_id: (bttn_size(sys, BTN_OBJECTIVES).0 > 0).then_some(BTN_OBJECTIVES),
             rect: self.objectives_button_rect(sys),
             tooltip_idx: Some(269),
@@ -2457,6 +2459,14 @@ mod tests {
     use crate::actions::{ITEM_PURSE, Order};
     use crate::gamedata::test_game_data;
 
+    fn left_click(x: f32, y: f32) -> [Event; 2] {
+        let mouse_btn = MouseButton::Left;
+        [
+            Event::MouseButtonDown { timestamp: 0, window_id: 0, which: 0, mouse_btn, clicks: 1, x, y },
+            Event::MouseButtonUp { timestamp: 1, window_id: 0, which: 0, mouse_btn, clicks: 1, x, y },
+        ]
+    }
+
     /// `FUN_0054a440` / `FUN_0054b4c0` timing: 25 ticks before the first marker, one marker per 25
     /// ticks, 50 after the last; then the queue clears and a popped-open minimap closes.
     #[test]
@@ -2518,24 +2528,7 @@ mod tests {
         let r = hud.action_slot_rect(purse_slot).unwrap();
         let cx = r.x as f32 + r.w as f32 / 2.0;
         let cy = r.y as f32 + r.h as f32 / 2.0;
-        let down = Event::MouseButtonDown {
-            timestamp: 0,
-            window_id: 0,
-            which: 0,
-            mouse_btn: MouseButton::Left,
-            clicks: 1,
-            x: cx,
-            y: cy,
-        };
-        let up = Event::MouseButtonUp {
-            timestamp: 1,
-            window_id: 0,
-            which: 0,
-            mouse_btn: MouseButton::Left,
-            clicks: 1,
-            x: cx,
-            y: cy,
-        };
+        let [down, up] = left_click(cx, cy);
         assert_eq!(hud.handle_event(&down, &sys), None);
         assert_eq!(hud.handle_event(&up, &sys), Some(UiAction::ArmHeroSlot(robin, purse_slot)));
 
@@ -2577,16 +2570,9 @@ mod tests {
             }
         }
         let (cx, cy) = (plan.rect.x as f32 + 10.0, plan.rect.y as f32 + 10.0);
-        let ev = |down: bool| {
-            let (mouse_btn, clicks, which, window_id) = (MouseButton::Left, 1, 0, 0);
-            if down {
-                Event::MouseButtonDown { timestamp: 0, window_id, which, mouse_btn, clicks, x: cx, y: cy }
-            } else {
-                Event::MouseButtonUp { timestamp: 1, window_id, which, mouse_btn, clicks, x: cx, y: cy }
-            }
-        };
-        assert_eq!(hud.handle_event(&ev(true), &sys), None);
-        assert_eq!(hud.handle_event(&ev(false), &sys), Some(UiAction::PlanQuickAction(None)));
+        let [down, up] = left_click(cx, cy);
+        assert_eq!(hud.handle_event(&down, &sys), None);
+        assert_eq!(hud.handle_event(&up, &sys), Some(UiAction::PlanQuickAction(None)));
     }
 
     /// Playtest "the button to select the next mission toggles the minimap": `BTTN 0xfb` is the
@@ -2610,17 +2596,10 @@ mod tests {
             assert_eq!((b.res_id, b.tooltip_idx), (Some(res), Some(tip)));
             assert_eq!(menu_text(&sys, tip), text);
             let (cx, cy) = (b.rect.x as f32 + 10.0, b.rect.y as f32 + 10.0);
-            let ev = |down: bool| {
-                let (mouse_btn, clicks, which, window_id) = (MouseButton::Left, 1, 0, 0);
-                if down {
-                    Event::MouseButtonDown { timestamp: 0, window_id, which, mouse_btn, clicks, x: cx, y: cy }
-                } else {
-                    Event::MouseButtonUp { timestamp: 1, window_id, which, mouse_btn, clicks, x: cx, y: cy }
-                }
-            };
+            let [down, up] = left_click(cx, cy);
             let shown = hud.show_minimap;
-            assert_eq!(hud.handle_event(&ev(true), &sys), None);
-            assert_eq!(hud.handle_event(&ev(false), &sys), Some(UiAction::OpenCampaignMap));
+            assert_eq!(hud.handle_event(&down, &sys), None);
+            assert_eq!(hud.handle_event(&up, &sys), Some(UiAction::OpenCampaignMap));
             assert_eq!(hud.show_minimap, shown, "the minimap is left alone");
         }
     }
@@ -2806,24 +2785,7 @@ mod tests {
         let cy = walk.rect.y as f32 + walk.rect.h as f32 * 0.5;
         assert!(hud.hits_interactive(&sys, cx, cy));
 
-        let down = Event::MouseButtonDown {
-            timestamp: 0,
-            window_id: 0,
-            which: 0,
-            mouse_btn: MouseButton::Left,
-            clicks: 1,
-            x: cx,
-            y: cy,
-        };
-        let up = Event::MouseButtonUp {
-            timestamp: 1,
-            window_id: 0,
-            which: 0,
-            mouse_btn: MouseButton::Left,
-            clicks: 1,
-            x: cx,
-            y: cy,
-        };
+        let [down, up] = left_click(cx, cy);
         assert_eq!(hud.handle_event(&down, &sys), None);
         assert_eq!(hud.handle_event(&up, &sys), Some(UiAction::ToggleWalkOverlay));
         assert!(hud.show_walk_overlay);
@@ -2831,6 +2793,33 @@ mod tests {
         assert_eq!(hud.handle_event(&down, &sys), None);
         assert_eq!(hud.handle_event(&up, &sys), Some(UiAction::ToggleWalkOverlay));
         assert!(!hud.show_walk_overlay);
+    }
+
+    fn render_badge(hud: &mut Hud, sys: &TextSystem, scene: &Scene, rect: sdl3::rect::Rect) -> Vec<u8> {
+        let cam = Camera::centered_on(
+            (scene.backdrop.width as f32 / 2.0, scene.backdrop.height as f32 / 2.0),
+            (1024, 768),
+            1.0,
+        );
+        let mut canvas = Canvas::from_surface(
+            sdl3::surface::Surface::new(1024, 768, sdl3::pixels::PixelFormat::ABGR8888).unwrap(),
+        )
+        .unwrap();
+        let tc = canvas.texture_creator();
+        let mut tex = UiTextures::new(&tc);
+        let mut tr = TextRenderer::new(&tc);
+        canvas.set_draw_color(Color::RGBA(0, 0, 0, 255));
+        canvas.clear();
+        hud.draw(&mut canvas, &mut tex, &mut tr, sys, &cam, 0).unwrap();
+        let shot = canvas
+            .read_pixels(Some(rect))
+            .unwrap()
+            .convert_format(sdl3::pixels::PixelFormat::RGBA32)
+            .unwrap();
+        let (w, h, pitch) = (shot.width() as usize, shot.height() as usize, shot.pitch() as usize);
+        shot.with_lock(|px| {
+            (0..h).flat_map(|y| px[y * pitch..y * pitch + w * 4].to_vec()).collect()
+        })
     }
 
     #[test]
@@ -2841,33 +2830,10 @@ mod tests {
         let mut hud = Hud::new(&gd, &sys, &scene).unwrap();
         hud.draw_cursor = false;
 
-        let cam = Camera::centered_on(
-            (scene.backdrop.width as f32 / 2.0, scene.backdrop.height as f32 / 2.0),
-            (1024, 768),
-            1.0,
-        );
-        let mut render_top_center = |paused: bool, show_walk: bool| -> Vec<u8> {
-            let mut canvas = Canvas::from_surface(
-                sdl3::surface::Surface::new(1024, 768, sdl3::pixels::PixelFormat::ABGR8888).unwrap(),
-            )
-            .unwrap();
-            let tc = canvas.texture_creator();
-            let mut tex = UiTextures::new(&tc);
-            let mut tr = TextRenderer::new(&tc);
+        let mut render_top_center = |paused, show_walk| {
             hud.paused = paused;
             hud.show_walk_overlay = show_walk;
-            canvas.set_draw_color(Color::RGBA(0, 0, 0, 255));
-            canvas.clear();
-            hud.draw(&mut canvas, &mut tex, &mut tr, &sys, &cam, 0).unwrap();
-            let shot = canvas
-                .read_pixels(Some(sdl3::rect::Rect::new(400, 0, 224, 64)))
-                .unwrap()
-                .convert_format(sdl3::pixels::PixelFormat::RGBA32)
-                .unwrap();
-            let (w, h, pitch) = (shot.width() as usize, shot.height() as usize, shot.pitch() as usize);
-            shot.with_lock(|px| {
-                (0..h).flat_map(|y| px[y * pitch..y * pitch + w * 4].to_vec()).collect()
-            })
+            render_badge(&mut hud, &sys, &scene, sdl3::rect::Rect::new(400, 0, 224, 64))
         };
 
         let unpaused_px = render_top_center(false, false);
@@ -2896,36 +2862,14 @@ mod tests {
         assert!(r.x >= 46 && r.y + r.h < 68 && r.x + r.w < 264, "clover rect: {r:?}");
         assert_eq!(CursorKind::InteractDisabled.cur_id(), CUR_HAND_DISABLED);
 
-        let cam = Camera::centered_on(
-            (scene.backdrop.width as f32 / 2.0, scene.backdrop.height as f32 / 2.0),
-            (1024, 768),
-            1.0,
-        );
-        let mut render_badge = |clovers: i32| -> Vec<u8> {
-            let mut canvas = Canvas::from_surface(
-                sdl3::surface::Surface::new(1024, 768, sdl3::pixels::PixelFormat::ABGR8888).unwrap(),
-            )
-            .unwrap();
-            let tc = canvas.texture_creator();
-            let mut tex = UiTextures::new(&tc);
-            let mut tr = TextRenderer::new(&tc);
+        let mut render_count = |clovers| {
             hud.clovers = clovers;
-            canvas.set_draw_color(Color::RGBA(0, 0, 0, 255));
-            canvas.clear();
-            hud.draw(&mut canvas, &mut tex, &mut tr, &sys, &cam, 0).unwrap();
-            let shot = canvas
-                .read_pixels(Some(sdl3::rect::Rect::new(r.x, r.y, r.w as u32, r.h as u32)))
-                .unwrap()
-                .convert_format(sdl3::pixels::PixelFormat::RGBA32)
-                .unwrap();
-            let (w, h_px, pitch) = (shot.width() as usize, shot.height() as usize, shot.pitch() as usize);
-            shot.with_lock(|px| {
-                (0..h_px).flat_map(|y| px[y * pitch..y * pitch + w * 4].to_vec()).collect()
-            })
+            let rect = sdl3::rect::Rect::new(r.x, r.y, r.w as u32, r.h as u32);
+            render_badge(&mut hud, &sys, &scene, rect)
         };
 
-        let zero_px = render_badge(0);
-        let three_px = render_badge(3);
+        let zero_px = render_count(0);
+        let three_px = render_count(3);
         assert_ne!(zero_px, three_px, "clover counter pixels must change with clover count");
     }
 

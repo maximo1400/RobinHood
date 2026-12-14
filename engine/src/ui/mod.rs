@@ -1,12 +1,4 @@
-//! In-game HUD and menus (Workstream R).
-//!
-//! Public entry points for the main game loop:
-//! - [`Hud::new`], [`Hud::draw`], [`Hud::handle_event`] — leafy frame, hero portrait bar with
-//!   selection & health bars, clickable `.min` minimap, objectives display, and context cursors.
-//! - [`Menu::new`], [`Menu::draw`], [`Menu::handle_event`] — Main, Pause, Options, and
-//!   39-mission Mission-Select screens using `DEFAULT.RES` widgets, `TEXT 0xF443B`, `.red` titles,
-//!   and `menu.fxg` sound effects.
-//! - [`UiTextures`] — shared SDL3 texture cache for `DEFAULT.RES` UI sprites and `Image565` bitmaps.
+//! HUD, menus and shared DEFAULT.RES textures. Menu labels use TEXT 0xF443B.
 
 pub mod dagger;
 pub mod assets;

@@ -1,21 +1,7 @@
-//! Optional "HD backgrounds" packs **[eng]**: AI-upscaled (2×) copies of the level backdrops,
-//! built on the player's machine by `rhhdpack` from their own game data and drawn by
-//! [`crate::render::SceneRenderer`] instead of the original backdrop when the option is on.
-//!
-//! Layout under the pack root (`$RH_HD_DIR`, else `<data_dir>/hd`, e.g.
-//! `~/.local/share/robinhood-rs/hd`): one directory per backdrop file, named after the
-//! lighting-mode folder and the file stem as they are on disk (`Day/Lincoln/`, `Night/sherwood/`):
-//!
-//! - `manifest.txt` — `key = value` lines: format version, source file (`Day/Lincoln.map`), its
-//!   CRC-32 and size (a pack whose source differs is stale and ignored), backdrop size, scale, tile
-//!   size, border and the upscaler model.
-//! - `tile_CC_RR.png` — 8-bit RGB, the source tile at column `CC`, row `RR` of the
-//!   [`HD_TILE`]-pixel grid scaled by [`HD_SCALE`], plus [`HD_BORDER`] texels of true neighbours on
-//!   every side (so bilinear filtering is seamless across tiles). A missing tile falls back to the
-//!   original pixels for that tile.
-//!
-//! World coordinates never change: an HD tile covers the same backdrop rectangle as the original,
-//! with `HD_SCALE` texels per backdrop pixel. Gameplay, picking and collision do not see packs.
+//! Local 2× backdrops [eng], built by rhhdpack under $RH_HD_DIR or <data_dir>/hd.
+//! Each mode/stem directory holds manifest.txt (source size and CRC-32 reject stale packs)
+//! and tile_CC_RR.png. True neighbour texels in the border prevent bilinear seams.
+//! Missing tiles fall back individually. HD changes texel density only, never map coordinates.
 
 use anyhow::{Context, Result, bail};
 use std::io::BufWriter;

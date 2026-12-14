@@ -1,11 +1,5 @@
-//! Sherwood workplaces made discoverable **[eng]** (round 44, open item from round 43).
-//!
-//! Game.exe marks the camp's workplaces only with hint scrolls (TEXT 0xf4319 [2]–[13]); a Merry
-//! Man who stands inside a workplace zone when the team leaves works there (`0x580520`). The
-//! engine outlines the zone under the mouse and names it: the workplace, its leader (whose
-//! presence multiplies the output, `FUN_005806c0`), who is standing in it now and, for the item
-//! workplaces, the reserve against its cap. The zones are the ones `sherwood.scb`
-//! `InitializeProductionZones` registers (`#199 SetProductionZone`, `EngineHost::production`).
+//! Sherwood workplace overlay [eng]. The game gives only hint scrolls (TEXT 0xf4319 [2]–[13]).
+//! #199 registers the zones. Occupants work on departure (0x580520), leaders boost output (FUN_005806c0).
 
 use crate::campaign::{ProductionKind, pc_display_name};
 use crate::render::Camera;

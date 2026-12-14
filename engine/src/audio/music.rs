@@ -1,12 +1,5 @@
-//! Dynamic mission music controller (`CampaignMission.music = [ambient, alarm, fight]`).
-//!
-//! Tracks the live tactical threat level of a [`Scene`] and crossfades smoothly between:
-//! - [`MusicMood::Ambient`] (`music[0]`): calm stealth / exploration,
-//! - [`MusicMood::Alarm`] (`music[1]`): guards alerted, seeking, or running to raise the alarm,
-//! - [`MusicMood::Fight`] (`music[2]`): active combat (hero in swordfight or guard attacking).
-//!
-//! Asymmetric hysteresis and switch cooldowns prevent thrashing on momentary sight glitches or
-//! brief pauses between melee exchanges, while respecting restored music tracks from mission saves.
+//! CampaignMission.music order is ambient, alarm, fight. Asymmetric hold times and a
+//! switch cooldown suppress oscillation during brief sightings or pauses in combat.
 
 use crate::actions::{NpcState, ids};
 use crate::ai::{Role, main_state, sub};

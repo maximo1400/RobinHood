@@ -1,23 +1,10 @@
-//! In-game cheat console (`F11`), decoded from `Game.exe` **[bin]** (see `notes/hud-menus.md` §7).
-//!
-//! - The console object (`game+0x10`, constructor `FUN_0045ad00`) holds two command tables: the
-//!   developer table (`+0x5b8`, 66 commands registered by `FUN_0045b620`, with help strings) and the
-//!   retail table (`+0x5d8`, 9 codes registered by `FUN_0045b900`). `+0x5b6` = locked starts at 1, so
-//!   `FUN_00460600` hands the retail table to the dispatcher; typing the line whose MD5 is
-//!   `8f986776f01f52c1225231ae93ab634f` unlocks the developer table ("Praised be His Name.",
-//!   `FUN_0045c1a0`). The pass phrase is unknown, so only the retail table is reachable here.
-//! - `F11` (HUD message → `FUN_005138b0`): while locked the console opens only when the HUD Kneel
-//!   toggle (`BTTN 0x02`, `hud+0x1f7c`) is in a hover state (`+0x7c` = 5 hover / 8 hover-pressed,
-//!   `0x5138da`), i.e. the pointer is over an enabled Kneel button. It clears the window, prints
-//!   `"Enter Code:"` and runs a modal key loop (the game is frozen) until the handler closes it.
-//! - Keys (`FUN_0045bc80`): printable characters are upper-cased (`toupper`) and inserted at the
-//!   cursor; Backspace, Delete, Left / Right; Up / Down walk a 10-line history ring (`+0x8b`, stride
-//!   `0x84`); Tab completes (`FUN_0045c3d0`); Enter on an empty line closes; otherwise the line goes
-//!   into the history and runs (`FUN_0045c1a0`). Escape is ignored by the original **[eng: closes]**.
-//! - Dispatch (`FUN_0045c1a0` / tokenizer `FUN_0045c360`): the line is split on single spaces into
-//!   words (`argc`, `argv`); the first entry whose words all match runs with `(argc, argv)`. Unknown
-//!   lines print nothing. After a command the console closes when the mission ended
-//!   (`game+0x4a52..0x4a54`) or the command set `+0x684` (`WIN`).
+//! F11 console [bin], notes/hud-menus.md §7. game+0x10 (FUN_0045ad00), locked +0x5b6.
+//! FUN_00460600 selects retail +0x5d8 (FUN_0045b900). Developer +0x5b8 (FUN_0045b620)
+//! requires an unknown phrase (FUN_0045c1a0), so only retail commands are reachable.
+//! FUN_005138b0 requires hovering Kneel (hud+0x1f7c, +0x7c = 5 or 8, 0x5138da).
+//! Modal input FUN_0045bc80, history +0x8b stride 0x84, completion FUN_0045c3d0.
+//! Escape closes [eng]. FUN_0045c360 splits on single spaces. FUN_0045c1a0 runs the first
+//! matching prefix and closes on mission end (game+0x4a52..0x4a54) or WIN (+0x684).
 
 use crate::campaign::Campaign;
 use crate::scene::Scene;

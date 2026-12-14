@@ -133,6 +133,19 @@ pub struct Audio {
     rng_state: u64,
 }
 
+impl LevelSourceRuntime {
+    fn play_loop(&mut self, mixer: &mut Mixer, gain: f32, pan: f32) -> Option<VoiceId> {
+        if let Some(id) = self.voice.filter(|&id| mixer.is_voice_playing(id)) {
+            mixer.set_voice_params(id, gain, pan);
+            Some(id)
+        } else {
+            let id = mixer.play_buffer(self.buffer.clone()?, gain, pan, true);
+            self.voice = Some(id);
+            Some(id)
+        }
+    }
+}
+
 impl Audio {
     pub fn new(gd: &GameData) -> Result<Self> {
         let sdl = sdl3::init().map_err(|e| anyhow::anyhow!("SDL init failed: {e}"))?;
@@ -796,35 +809,12 @@ impl Audio {
                     None
                 }
             }
-            SourceKind::Looping => {
-                if gain > 0.001 {
-                    if let Some(vid) = rt.voice.filter(|&v| m.is_voice_playing(v)) {
-                        m.set_voice_params(vid, gain, pan);
-                        Some(vid)
-                    } else if let Some(buf) = &rt.buffer {
-                        let vid = m.play_buffer(Arc::clone(buf), gain, pan, true);
-                        rt.voice = Some(vid);
-                        Some(vid)
-                    } else {
-                        None
-                    }
-                } else {
-                    None
-                }
-            }
+            SourceKind::Looping if gain > 0.001 => rt.play_loop(&mut m, gain, pan),
+            SourceKind::Looping => None,
             SourceKind::Periodic { min_ticks, max_ticks, .. } => {
                 rt.next_tick = 0;
                 if min_ticks == 0 && max_ticks == 0 && gain > 0.001 {
-                    if let Some(vid) = rt.voice.filter(|&v| m.is_voice_playing(v)) {
-                        m.set_voice_params(vid, gain, pan);
-                        Some(vid)
-                    } else if let Some(buf) = &rt.buffer {
-                        let vid = m.play_buffer(Arc::clone(buf), gain, pan, true);
-                        rt.voice = Some(vid);
-                        Some(vid)
-                    } else {
-                        None
-                    }
+                    rt.play_loop(&mut m, gain, pan)
                 } else {
                     rt.voice
                 }
@@ -934,50 +924,28 @@ impl Audio {
             };
 
             match rt.source.kind {
-                SourceKind::Looping => {
+                SourceKind::Looping | SourceKind::Periodic { min_ticks: 0, max_ticks: 0, .. } => {
                     if gain > 0.001 {
-                        if let Some(vid) = rt.voice
-                            && m.is_voice_playing(vid)
-                        {
-                            m.set_voice_params(vid, gain, pan);
-                        } else if let Some(buf) = &rt.buffer {
-                            rt.voice = Some(m.play_buffer(Arc::clone(buf), gain, pan, true));
-                        }
+                        rt.play_loop(&mut m, gain, pan);
                     } else if let Some(vid) = rt.voice.take() {
                         m.stop_voice(vid);
                     }
                 }
                 SourceKind::Periodic { min_ticks, max_ticks, .. } => {
-                    if min_ticks == 0 && max_ticks == 0 {
-                        // Zero interval behaves as continuous looping.
-                        if gain > 0.001 {
-                            if let Some(vid) = rt.voice
-                                && m.is_voice_playing(vid)
-                            {
-                                m.set_voice_params(vid, gain, pan);
-                            } else if let Some(buf) = &rt.buffer {
-                                rt.voice = Some(m.play_buffer(Arc::clone(buf), gain, pan, true));
-                            }
-                        } else if let Some(vid) = rt.voice.take() {
-                            m.stop_voice(vid);
-                        }
-                    } else if let Some(vid) = rt.voice
+                    if let Some(vid) = rt.voice
                         && m.is_voice_playing(vid)
                     {
                         // The countdown is held while the sound plays (`0x5a9420`) [bin].
                         m.set_voice_params(vid, gain, pan);
-                    } else if rt.voice.take().is_some() {
-                        // Ended: re-arm `min + rand · (max − min)` (`0x5a7220`) [bin].
-                        let lo = min_ticks.max(1) as u64;
-                        let hi = (max_ticks as u64).max(lo);
-                        rt.next_tick = tick + lo + (roll % (hi - lo + 1));
-                    } else if tick >= rt.next_tick {
-                        if gain > 0.001
-                            && let Some(buf) = &rt.buffer
-                        {
+                    } else {
+                        let ended = rt.voice.take().is_some();
+                        if !ended && tick < rt.next_tick {
+                            continue;
+                        }
+                        if !ended && gain > 0.001 && let Some(buf) = &rt.buffer {
                             rt.voice = Some(m.play_buffer(Arc::clone(buf), gain, pan, false));
                         } else {
-                            // Inaudible: re-arm as if it had played **[eng]**.
+                            // Re-arm after playback (0x5a7220 [bin]) or an inaudible trigger [eng].
                             let lo = min_ticks.max(1) as u64;
                             let hi = (max_ticks as u64).max(lo);
                             rt.next_tick = tick + lo + (roll % (hi - lo + 1));

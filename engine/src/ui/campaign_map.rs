@@ -1,29 +1,12 @@
-//! Campaign map and team selection screens (round 8, `notes/campaign.md`).
-//!
-//! The map is `RHMenuCampaignMap.cpp` (constructor `FUN_00525de0`, open `FUN_00527d20`): the
-//! parchment `PIC 0x7b` (629×480) with one button slot per location id 1..9 (8 = Sherwood has
-//! none). An offered mission shows its location button (forest crossroads `BTTN 0x82..0x84`, towns
-//! `BTTN 0x7d..0x81`, `FUN_00527c00`) and a shield marker (`PIC 0xee` forest / `0xef` town) that
-//! blinks on the mission's last turn (slot +0x9a). Richard's banner `PIC 0xe1` flies over the towns
-//! the strategic level has won (`FUN_00527ae0`: level 1–2 Leicester, 3–4 + Lincoln, 5–6 + Derby,
-//! 7–8 + York, 9 + Nottingham), and army-arrow overlays `PIC 0xe3..0xec` (slots at `+0x1a74`,
-//! `FUN_00527a70` / `FUN_00527cc0`) illustrate the active strategic push at levels 1..=8 when the
-//! corresponding town slot carries an offered Attack or Defence mission. All positions below are
-//! the constructor's, relative to the map.
-//!
-//! The pick is confirmed with "Select team" (Game.exe 0x5358d0, game flag +0x57 = 1) or by going
-//! back to the camp (0x535910, flag 0). The team screen stands in for the HQ deployment zone: band
-//! members (portraits = HUD `BTTN`s) toggle in and out of the next mission team; strings are
-//! `Level.res TEXT 0xf443b` [298]–[303]. Panel layout and colours are the engine's **[inf]**.
-//!
-//! A strategic mission (attack / defence, `FUN_00534770`) shows its coats of arms — won [322], still
-//! to win on the map [320], only winnable in the mission itself (+0x6a) [321] — the price
-//! [240] and the men per coat [242], and the three buttons: [326] buy a blazon (0x146), [325] swap
-//! companions for blazons (0x145, the team screen picks the merry men) and [327] play a mission
-//! which earns blazons (0x147: the map then shows the ambush list, [324] returns). An attack can
-//! also be played ([299]). The purse ([244] `Money: £%i`) is the "renown" of the mission table's
-//! window (+0x40/+0x44): the panel names the money the next story mission waits for. The blazon
-//! bar is drawn by the engine (its `BlazonBar` resource was not found) **[eng]**.
+//! RHMenuCampaignMap.cpp (FUN_00525de0 constructor, FUN_00527d20 open). Positions relative
+//! to PIC 0x7b. Locations 1..9 except Sherwood 8 (FUN_00527c00), last-turn blink +0x9a.
+//! Won towns FUN_00527ae0. Army arrows +0x1a74 (FUN_00527a70 / FUN_00527cc0)
+//! require an offered Attack or Defence at the corresponding town.
+//! Select team 0x5358d0 sets +0x57, return to camp 0x535910 clears it. Team panel [inf]
+//! replaces the HQ deployment zone (Level.res TEXT 0xf443b [298]–[303]).
+//! Strategic missions FUN_00534770 distinguish mission-only coats (+0x6a) from those
+//! available via purchase 0x146, exchange 0x145 or ambush 0x147. The purse is the mission
+//! table's renown (+0x40/+0x44). Missing BlazonBar drawn locally [eng].
 
 use crate::campaign::{
     Campaign, LOCATION_NAMES, MAX_TEAM, MapMark, MemberState, MissionType, pc_display_name, required_portrait_frame, skill_icon_frame,

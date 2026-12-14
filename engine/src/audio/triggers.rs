@@ -496,17 +496,22 @@ impl GameplayAudio {
         }
     }
 
+    fn hero_bark(&mut self, sprite: usize, global_sit: usize, pos: (f32, f32), tick: u64) {
+        self.pending.push(PendingTrigger::Bark { sprite, global_sit, pos, flags: 0, is_hero: true, tick });
+    }
+
+    fn npc_bark(&mut self, sprite: usize, global_sit: usize, pos: (f32, f32), flags: u16, tick: u64) {
+        self.pending.push(PendingTrigger::Bark { sprite, global_sit, pos, flags, is_hero: false, tick });
+    }
+
+    fn action_sfx(&mut self, sprite: Option<usize>, sfx_id: u32, pos: (f32, f32), volume: f32, tick: u64) {
+        self.pending.push(PendingTrigger::ActionSfx { sprite, sfx_id, pos, volume, tick });
+    }
+
     /// Queue a hero selection bark (`PC E11`, `Game.exe` `0x4dc0cb`) **[obs]**.
     pub fn on_hero_selected(&mut self, scene: &Scene, hero: usize, tick: u64) {
         if let Some(pos) = sprite_pos(scene, hero) {
-            self.pending.push(PendingTrigger::Bark {
-                sprite: hero,
-                global_sit: pc_sit::SELECTED,
-                pos,
-                flags: 0,
-                is_hero: true,
-                tick,
-            });
+            self.hero_bark(hero, pc_sit::SELECTED, pos, tick);
         }
     }
 
@@ -522,28 +527,14 @@ impl GameplayAudio {
         tick: u64,
     ) {
         if let Some(pos) = sprite_pos(scene, npc) {
-            self.pending.push(PendingTrigger::Bark {
-                sprite: npc,
-                global_sit,
-                pos,
-                flags: flags as u16,
-                is_hero: false,
-                tick,
-            });
+            self.npc_bark(npc, global_sit, pos, flags as u16, tick);
         }
     }
 
     /// Queue a hero movement bark (`PC E12` on valid path, `PC E14` on no path) **[obs]**.
     pub fn on_hero_move(&mut self, scene: &Scene, hero: usize, ok: bool, tick: u64) {
         if let Some(pos) = sprite_pos(scene, hero) {
-            self.pending.push(PendingTrigger::Bark {
-                sprite: hero,
-                global_sit: if ok { pc_sit::MOVE_ORDER } else { pc_sit::IMPOSSIBLE },
-                pos,
-                flags: 0,
-                is_hero: true,
-                tick,
-            });
+            self.hero_bark(hero, if ok { pc_sit::MOVE_ORDER } else { pc_sit::IMPOSSIBLE }, pos, tick);
         }
     }
 
@@ -577,14 +568,7 @@ impl GameplayAudio {
                 | Order::Pickpocket => pc_sit::MOVE_ORDER,
             }
         };
-        self.pending.push(PendingTrigger::Bark {
-            sprite: hero,
-            global_sit: sit,
-            pos,
-            flags: 0,
-            is_hero: true,
-            tick,
-        });
+        self.hero_bark(hero, sit, pos, tick);
     }
 
     pub fn observe_tick(&mut self, scene: &Scene, tick: u64, action_events: &[ActionEvent]) {
@@ -658,14 +642,7 @@ impl GameplayAudio {
             if let Some((sit, flags)) =
                 self.classify_npc_transition(cat, &code, prev, cur)
             {
-                self.pending.push(PendingTrigger::Bark {
-                    sprite: si,
-                    global_sit: sit,
-                    pos,
-                    flags,
-                    is_hero: false,
-                    tick,
-                });
+                self.npc_bark(si, sit, pos, flags, tick);
             }
         }
 
@@ -687,14 +664,7 @@ impl GameplayAudio {
                             BarkCategory::Vip => npc_sit::VP_ATTACK,
                             BarkCategory::Pc => continue,
                         };
-                        self.pending.push(PendingTrigger::Bark {
-                            sprite: si,
-                            global_sit: sit,
-                            pos,
-                            flags: BARK_FLAG_INTERRUPT,
-                            is_hero: false,
-                            tick,
-                        });
+                        self.npc_bark(si, sit, pos, BARK_FLAG_INTERRUPT, tick);
                     }
                 }
                 AiEvent::Detected { npc: si, .. } => {
@@ -714,14 +684,7 @@ impl GameplayAudio {
                             BarkCategory::Vip => npc_sit::VP_ATTACK,
                             BarkCategory::Pc => continue,
                         };
-                        self.pending.push(PendingTrigger::Bark {
-                            sprite: si,
-                            global_sit: sit,
-                            pos,
-                            flags: 0,
-                            is_hero: false,
-                            tick,
-                        });
+                        self.npc_bark(si, sit, pos, 0, tick);
                     }
                 }
                 AiEvent::AdversaryWeak { npc: si, .. } => {
@@ -736,14 +699,7 @@ impl GameplayAudio {
                             BarkCategory::Vip => npc_sit::VP_SPECIAL_STRIKE,
                             BarkCategory::Civilian | BarkCategory::Pc => continue,
                         };
-                        self.pending.push(PendingTrigger::Bark {
-                            sprite: si,
-                            global_sit: sit,
-                            pos,
-                            flags: 0,
-                            is_hero: false,
-                            tick,
-                        });
+                        self.npc_bark(si, sit, pos, 0, tick);
                     }
                 }
                 AiEvent::SearchNothingFound { npc: si } => {
@@ -753,14 +709,7 @@ impl GameplayAudio {
                         && matches!(BarkCategory::from_code(code), Some(BarkCategory::Soldier))
                     {
                         let pos = sprite_pos(scene, si).unwrap_or((0.0, 0.0));
-                        self.pending.push(PendingTrigger::Bark {
-                            sprite: si,
-                            global_sit: npc_sit::SD_RETURN_POST,
-                            pos,
-                            flags: 0,
-                            is_hero: false,
-                            tick,
-                        });
+                        self.npc_bark(si, npc_sit::SD_RETURN_POST, pos, 0, tick);
                     }
                 }
                 _ => {}
@@ -774,14 +723,7 @@ impl GameplayAudio {
                 && matches!(BarkCategory::from_code(code), Some(BarkCategory::Soldier | BarkCategory::Civilian))
             {
                 let pos = sprite_pos(scene, rb.sprite).unwrap_or((0.0, 0.0));
-                self.pending.push(PendingTrigger::Bark {
-                    sprite: rb.sprite,
-                    global_sit: rb.bark as usize,
-                    pos,
-                    flags: rb.flags,
-                    is_hero: false,
-                    tick,
-                });
+                self.npc_bark(rb.sprite, rb.bark as usize, pos, rb.flags, tick);
             } else if rb.flags & BARK_FLAG_END_EVENT != 0 {
                 // Not a voiced soldier: the report bark never starts, so it ends at once.
                 self.bark_end_watch.push((rb.sprite, tick));
@@ -806,14 +748,7 @@ impl GameplayAudio {
                     .zip(hero.ammo.iter())
                     .any(|(&before, &after)| before > 0 && after == 0);
                 if depleted && let Some(pos) = sprite_pos(scene, si) {
-                    self.pending.push(PendingTrigger::Bark {
-                        sprite: si,
-                        global_sit: pc_sit::OUT_OF_AMMO,
-                        pos,
-                        flags: 0,
-                        is_hero: true,
-                        tick,
-                    });
+                    self.hero_bark(si, pc_sit::OUT_OF_AMMO, pos, tick);
                 }
             }
         }
@@ -967,13 +902,7 @@ impl GameplayAudio {
         match *ev {
             ActionEvent::ArrowShot { by, .. } => {
                 if let Some(pos) = sprite_pos(scene, by) {
-                    self.pending.push(PendingTrigger::ActionSfx {
-                        sprite: Some(by),
-                        sfx_id: sfx_id::BOW_RELEASE,
-                        pos,
-                        volume: 1.0,
-                        tick,
-                    });
+                    self.action_sfx(Some(by), sfx_id::BOW_RELEASE, pos, 1.0, tick);
                 }
             }
             ActionEvent::ArrowLanded { pos, hit, .. } => {
@@ -983,13 +912,7 @@ impl GameplayAudio {
                     let mat = scene.ai.materials.at(pos) as usize;
                     sfx_id::arrow_ground_sfx(mat)
                 };
-                self.pending.push(PendingTrigger::ActionSfx {
-                    sprite: None,
-                    sfx_id: sfx,
-                    pos,
-                    volume: 1.0,
-                    tick,
-                });
+                self.action_sfx(None, sfx, pos, 1.0, tick);
             }
             ActionEvent::Splash { pos, .. } => self.pending.push(PendingTrigger::ActionSfx {
                 sprite: None,
@@ -1015,13 +938,7 @@ impl GameplayAudio {
                         }
                     }
                 };
-                self.pending.push(PendingTrigger::ActionSfx {
-                    sprite: None,
-                    sfx_id: sfx,
-                    pos,
-                    volume: vol,
-                    tick,
-                });
+                self.action_sfx(None, sfx, pos, vol, tick);
             }
             ActionEvent::Strike { by, target, parried, health, .. } => {
                 let pos = sprite_pos(scene, target)
@@ -1053,77 +970,32 @@ impl GameplayAudio {
                     } else {
                         pc_sit::STRIKE_LOW
                     };
-                    self.pending.push(PendingTrigger::Bark {
-                        sprite: by,
-                        global_sit: sit,
-                        pos: hpos,
-                        flags: 0,
-                        is_hero: true,
-                        tick,
-                    });
+                    self.hero_bark(by, sit, hpos, tick);
                 }
             }
             ActionEvent::Noise { pos, kind, source, .. } => match kind {
                 NoiseKind::Punch => {
-                    self.pending.push(PendingTrigger::ActionSfx {
-                        sprite: Some(source),
-                        sfx_id: sfx_id::PUNCH,
-                        pos,
-                        volume: 1.0,
-                        tick,
-                    });
+                    self.action_sfx(Some(source), sfx_id::PUNCH, pos, 1.0, tick);
                 }
                 NoiseKind::BodyDrop => {
-                    self.pending.push(PendingTrigger::ActionSfx {
-                        sprite: Some(source),
-                        sfx_id: sfx_id::BODY_DROP,
-                        pos,
-                        volume: 0.9,
-                        tick,
-                    });
+                    self.action_sfx(Some(source), sfx_id::BODY_DROP, pos, 0.9, tick);
                 }
                 _ => {}
             },
             ActionEvent::Whistled { by, .. } => {
                 if let Some(pos) = sprite_pos(scene, by) {
-                    self.pending.push(PendingTrigger::ActionSfx {
-                        sprite: Some(by),
-                        sfx_id: sfx_id::WHISTLE,
-                        pos,
-                        volume: 1.0,
-                        tick,
-                    });
+                    self.action_sfx(Some(by), sfx_id::WHISTLE, pos, 1.0, tick);
                 }
             }
             ActionEvent::Healed { target, .. } => {
                 if let Some(pos) = sprite_pos(scene, target) {
-                    self.pending.push(PendingTrigger::Bark {
-                        sprite: target,
-                        global_sit: pc_sit::HEALED,
-                        pos,
-                        flags: 0,
-                        is_hero: true,
-                        tick,
-                    });
+                    self.hero_bark(target, pc_sit::HEALED, pos, tick);
                 }
             }
             ActionEvent::Stole { by, .. } => {
                 if let Some(pos) = sprite_pos(scene, by) {
-                    self.pending.push(PendingTrigger::ActionSfx {
-                        sprite: Some(by),
-                        sfx_id: sfx_id::PURSE_LAND,
-                        pos,
-                        volume: 0.65,
-                        tick,
-                    });
-                    self.pending.push(PendingTrigger::Bark {
-                        sprite: by,
-                        global_sit: pc_sit::LOOT_BODY,
-                        pos,
-                        flags: 0,
-                        is_hero: true,
-                        tick,
-                    });
+                    self.action_sfx(Some(by), sfx_id::PURSE_LAND, pos, 0.65, tick);
+                    self.hero_bark(by, pc_sit::LOOT_BODY, pos, tick);
                 }
             }
             ActionEvent::Dropped { by, .. } => {
@@ -1131,14 +1003,7 @@ impl GameplayAudio {
                 if scene.actions.heroes.contains_key(&by)
                     && let Some(pos) = sprite_pos(scene, by)
                 {
-                    self.pending.push(PendingTrigger::Bark {
-                        sprite: by,
-                        global_sit: pc_sit::DROP_BODY,
-                        pos,
-                        flags: 0,
-                        is_hero: true,
-                        tick,
-                    });
+                    self.hero_bark(by, pc_sit::DROP_BODY, pos, tick);
                 }
             }
             ActionEvent::WokeUp { target, .. } => {
@@ -1146,14 +1011,7 @@ impl GameplayAudio {
                 if scene.actions.heroes.contains_key(&target)
                     && let Some(pos) = sprite_pos(scene, target)
                 {
-                    self.pending.push(PendingTrigger::Bark {
-                        sprite: target,
-                        global_sit: pc_sit::REVIVED,
-                        pos,
-                        flags: 0,
-                        is_hero: true,
-                        tick,
-                    });
+                    self.hero_bark(target, pc_sit::REVIVED, pos, tick);
                 }
             }
             ActionEvent::Hit { target, source, hit, .. } => {
@@ -1170,14 +1028,7 @@ impl GameplayAudio {
                         } else {
                             pc_sit::HIT_TAKEN
                         };
-                        self.pending.push(PendingTrigger::Bark {
-                            sprite: target,
-                            global_sit: sit,
-                            pos,
-                            flags: 0,
-                            is_hero: true,
-                            tick,
-                        });
+                        self.hero_bark(target, sit, pos, tick);
                     } else if let Some(code) = self.actor_code(target)
                         && let Some(cat) = BarkCategory::from_code(code)
                     {
@@ -1196,14 +1047,7 @@ impl GameplayAudio {
                             BarkCategory::Pc => None,
                         };
                         if let Some(global_sit) = sit {
-                            self.pending.push(PendingTrigger::Bark {
-                                sprite: target,
-                                global_sit,
-                                pos,
-                                flags: BARK_FLAG_INTERRUPT,
-                                is_hero: false,
-                                tick,
-                            });
+                            self.npc_bark(target, global_sit, pos, BARK_FLAG_INTERRUPT, tick);
                         }
                     }
                 }
@@ -1221,14 +1065,7 @@ impl GameplayAudio {
                         } else {
                             pc_sit::BLOW_LIGHT
                         };
-                        self.pending.push(PendingTrigger::Bark {
-                            sprite: by,
-                            global_sit: sit,
-                            pos: apos,
-                            flags: 0,
-                            is_hero: true,
-                            tick,
-                        });
+                        self.hero_bark(by, sit, apos, tick);
                     } else if target_is_hero
                         && let Some(code) = self.actor_code(by)
                         && let Some(cat) = BarkCategory::from_code(code)
@@ -1248,14 +1085,7 @@ impl GameplayAudio {
                             BarkCategory::Civilian | BarkCategory::Pc => None,
                         };
                         if let Some(global_sit) = sit {
-                            self.pending.push(PendingTrigger::Bark {
-                                sprite: by,
-                                global_sit,
-                                pos: apos,
-                                flags: 0,
-                                is_hero: false,
-                                tick,
-                            });
+                            self.npc_bark(by, global_sit, apos, 0, tick);
                         }
                     }
                 }
@@ -1284,14 +1114,7 @@ impl GameplayAudio {
                             BarkCategory::Pc => None,
                         };
                         if let Some(global_sit) = sit {
-                            self.pending.push(PendingTrigger::Bark {
-                                sprite: target,
-                                global_sit,
-                                pos,
-                                flags: BARK_FLAG_INTERRUPT,
-                                is_hero: false,
-                                tick,
-                            });
+                            self.npc_bark(target, global_sit, pos, BARK_FLAG_INTERRUPT, tick);
                         }
                     }
                 }

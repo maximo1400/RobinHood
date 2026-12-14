@@ -1,22 +1,8 @@
-//! Illustrated mission loading screen (`RHloadingscreen.cpp`, `0x5229a0..0x5239ab`).
-//!
-//! Decoded from `Game.exe` **[bin]**:
-//! - `DATA/Interface/Loading.pak` (`0x52389a..0x52391a`) holds three `1024×768` bzip2 `Image565`
-//!   frames:
-//!   - frame 0 (`+0x24`): base artwork with the empty/dark progress bar (`(193, 611)..(830, 622)`);
-//!   - frame 1 (`+0x28`): artwork with the lit/filled progress bar;
-//!   - frame 2 (`0x522e40..0x52310a`): grayscale progress mask converted via
-//!     `luma = (39*r8 + 50*g8 + 11*b8) / 100` and normalized linearly over `[min..=max]` to `0..=255`.
-//! - Progress update (`0x523387..0x5233a7`, `0x523253..0x523269`):
-//!   `q = 1.0 - progress`, `threshold = trunc(q * q * 256.0)`. Each pixel where `mask[i] > threshold`
-//!   takes frame 1 (lit), otherwise frame 0 (unlit). Because the mask gradient runs high→low from
-//!   left to right (`248..8` across `x = 193..793`), decreasing `threshold` reveals the bar from
-//!   left to right with a quadratic ease-out curve.
-//! - Step labels live in `DEFAULT.RES TEXT 0x25` (`0x5233e5`), e.g. `[7]` `"Loading map"`,
-//!   `[9]` `"Loading actors"`, `[20]` `"Loading scripts"`, `[26]` `"Loading sound"`,
-//!   `[28]` `"Loading bonus items"`; fallback `"Please wait a moment…"` is `Level.res TEXT 0xf443b[262]`.
-//! - Fonts (`0x522c6e..0x522d78`, `manager.cfg`): `"Loading"` (`Dialog.fnt`) and `"Version"`
-//!   (`tooltips.bfn`).
+//! RHloadingscreen.cpp 0x5229a0..0x5239ab [bin]. Loading.pak (0x52389a..0x52391a)
+//! contains unlit and lit frames (+0x24, +0x28) and a normalized luma mask (0x522e40..0x52310a).
+//! The mask decreases left to right, so a falling quadratic threshold reveals the bar
+//! with ease-out (0x523387..0x5233a7, 0x523253..0x523269). Labels use DEFAULT.RES TEXT 0x25
+//! (0x5233e5), fallback Level.res TEXT 0xf443b[262]. Font roles 0x522c6e..0x522d78.
 
 use crate::formats::backdrop::{Image565, read_images};
 use crate::gamedata::GameData;

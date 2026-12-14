@@ -1,11 +1,4 @@
-//! UI text, bitmap fonts, level briefings, cursors, HUD assets, and popup overlays.
-//!
-//! Public entry points for engine/script integration:
-//! - [`TextSystem::load(&GameData)`] — loads `DEFAULT.RES`, `Level.res`, `.bfn`/`.tfn` fonts,
-//!   `manager.cfg` font roles, and all `.red` briefings.
-//! - [`Popups`] — queue/overlay of active popup messages (`Popups::push(text_id, speaker, ticks)`
-//!   and `Popups::draw(canvas, &mut renderer, &sys)`).
-//! - [`TextRenderer`] — SDL3 bitmap font text drawing, word wrapping, and scroll/popup rendering.
+//! Bitmap fonts, .red briefings and timed popups from DEFAULT.RES and Level.res.
 
 pub mod layout;
 pub mod render;
