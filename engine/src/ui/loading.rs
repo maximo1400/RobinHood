@@ -39,7 +39,6 @@ pub const STEP_BONUSES: usize = 28;
 /// Fallback text index in `Level.res TEXT 0xf443b`: `"Please wait a moment…"` **[data]**.
 const MENU_PLEASE_WAIT: usize = 262;
 
-/// Decoded `Loading.pak` assets and reusable progressive composite buffer.
 pub struct LoadingScreen {
     base: Image565,
     filled: Image565,
@@ -47,12 +46,10 @@ pub struct LoadingScreen {
     mask: Vec<u8>,
     /// Pixel indices where `base` and `filled` differ (progress bar region) for fast updates.
     diff_indices: Vec<usize>,
-    /// Current composited RGB565 frame.
     composed: Image565,
     last_threshold: Option<u32>,
 }
 
-/// Reusable streaming RGB565 texture for drawing [`LoadingScreen`] without reallocating per step.
 pub struct LoadingTexture<'tc> {
     tex: Option<(u32, u32, Texture<'tc>)>,
 }
@@ -62,8 +59,6 @@ impl<'tc> LoadingTexture<'tc> {
         Self { tex: None }
     }
 
-    /// Upload `img` and draw it aspect-preserved on a black background inside `canvas`.
-    /// Returns the destination rectangle on screen.
     pub fn draw<T: RenderTarget<Context = C>, C>(
         &mut self,
         canvas: &mut Canvas<T>,
@@ -102,7 +97,6 @@ impl Default for LoadingTexture<'_> {
     }
 }
 
-/// Compute the aspect-preserving centred rectangle fitting `(src_w, src_h)` into `(dst_w, dst_h)`.
 pub fn fit_rect(src_w: u32, src_h: u32, dst_w: u32, dst_h: u32) -> FRect {
     if src_w == 0 || src_h == 0 || dst_w == 0 || dst_h == 0 {
         return FRect::new(0.0, 0.0, dst_w as f32, dst_h as f32);
@@ -157,7 +151,6 @@ fn build_mask(mask_img: &Image565) -> Vec<u8> {
 }
 
 impl LoadingScreen {
-    /// Load `DATA/Interface/Loading.pak` and precompute the normalized progress mask.
     pub fn load(gd: &GameData) -> Result<Self> {
         let path = gd
             .find(&["DATA", "Interface", "Loading.pak"])
@@ -167,7 +160,6 @@ impl LoadingScreen {
         Self::from_pak_bytes(&bytes)
     }
 
-    /// Decode a `Loading.pak` byte buffer (three equal-sized `Image565` frames).
     pub fn from_pak_bytes(bytes: &[u8]) -> Result<Self> {
         let mut imgs = read_images(bytes).context("decoding Loading.pak")?;
         if imgs.len() < 3 {
@@ -214,7 +206,6 @@ impl LoadingScreen {
         (self.base.width, self.base.height)
     }
 
-    /// Update and return the composited RGB565 frame at `progress` (`0.0..=1.0`).
     pub fn composite(&mut self, progress: f32) -> &Image565 {
         let threshold = progress_threshold(progress);
         if self.last_threshold != Some(threshold) {
@@ -246,8 +237,6 @@ impl LoadingScreen {
         }
     }
 
-    /// Render the loading screen at `progress` (`0.0..=1.0`) with an optional mission title and
-    /// stage label from `DEFAULT.RES TEXT 0x25[step_id]`.
     #[allow(clippy::too_many_arguments)]
     pub fn draw<'tc, T: RenderTarget<Context = C>, C>(
         &mut self,

@@ -136,7 +136,6 @@ mod tests {
             assert_eq!(bark_radii_for_zoom(z), bark_radii_for_zoom(2.0));
         }
         assert!(sfx_radii_for_zoom(4.0).1 >= 400.0);
-        // Zero radii: a source right at the camera x is centred, not hard right.
         assert_eq!(attenuate_2d((100.0, 100.0), (100.0, 300.0), 0.0, 0.0).pan, 0.0);
         assert_eq!(attenuate_2d((100.0, 100.0), (90.0, 100.0), 0.0, 0.0).pan, -1.0);
     }
@@ -145,7 +144,6 @@ mod tests {
     fn attenuation_and_pan_behavior() {
         let center = (500.0, 500.0);
 
-        // At camera center: full gain, centered pan.
         let s0 = attenuate_2d(center, (500.0, 500.0), 240.0, 800.0);
         assert_eq!(s0.gain, 1.0);
         assert_eq!(s0.pan, 0.0);
@@ -166,7 +164,6 @@ mod tests {
         assert!((vert.gain - expected_gain).abs() < 1e-5, "vert.gain={}", vert.gain);
         assert_eq!(vert.pan, 0.0);
 
-        // Beyond max_radius: zero gain, full pan clamp +/-1.
         let far = attenuate_2d(center, (1400.0, 500.0), 240.0, 800.0);
         assert_eq!(far.gain, 0.0);
         assert_eq!(far.pan, 1.0);

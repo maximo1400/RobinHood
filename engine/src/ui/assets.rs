@@ -11,10 +11,6 @@ use sdl3::rect::Rect;
 use sdl3::render::{BlendMode, Canvas, FRect, RenderTarget, ScaleMode, Texture, TextureCreator};
 use std::collections::HashMap;
 
-// ---------------------------------------------------------------------------
-// DEFAULT.RES & menu.fxg resource identifiers
-// ---------------------------------------------------------------------------
-
 pub const TEXT_MENU_STRINGS: u32 = 0xf_443b;
 
 /// A screen point in the logical coordinates of a UI drawn at `scale` ([`UiTextures::with_ui_scale`]).
@@ -152,7 +148,6 @@ pub const SFX_CONFIRM: u32 = 11;
 pub const SFX_MISSION_SLIDER: u32 = 20;
 pub const SFX_HOVER: u32 = 42;
 
-/// Integer screen rectangle used for HUD/menu layout and hit-testing.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct RectI {
     pub x: i32,
@@ -178,7 +173,6 @@ impl RectI {
     }
 }
 
-/// Interactive visual state of a UI widget (`BTTN`, `RDO `, `SLID`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum WidgetState {
     Disabled,
@@ -188,8 +182,6 @@ pub enum WidgetState {
     Pressed,
 }
 
-/// Texture cache for multi-slot `DEFAULT.RES` entries (`BTTN`, `SLID`, `RDO `, `CUR `, `PIC`)
-/// and decoded `Image565` bitmaps (`Start.sxt`, level `.min` minimaps).
 pub struct UiTextures<'tc, C> {
     creator: &'tc TextureCreator<C>,
     res_tex: HashMap<(u32, u8), (u16, u16, Texture<'tc>)>,
@@ -309,7 +301,6 @@ impl<'tc, C> UiTextures<'tc, C> {
         Ok(Some((*w, *h)))
     }
 
-    /// Look up or upload `(id, slot)` as an `ABGR8888` blended texture.
     pub fn ensure_res(&mut self, id: u32, slot: u8, img: &ResImage) -> Result<(u16, u16)> {
         if let Some(&(w, h, _)) = self.res_tex.get(&(id, slot)) {
             return Ok((w, h));
@@ -337,7 +328,6 @@ impl<'tc, C> UiTextures<'tc, C> {
         Ok((img.width, img.height))
     }
 
-    /// Look up or upload a named [`Image565`] bitmap (e.g. a `.min` minimap or `Start.sxt`).
     pub fn ensure_img565(&mut self, key: &str, img: &Image565) -> Result<(u32, u32)> {
         if let Some(&(w, h, _)) = self.img565_tex.get(key) {
             return Ok((w, h));
@@ -357,8 +347,6 @@ impl<'tc, C> UiTextures<'tc, C> {
         Ok((img.width, img.height))
     }
 
-    /// Look up or upload a named [`Image565`] bitmap with `#00f800` colorkey transparency
-    /// (used for rolled-scroll `.min` minimaps whose corners use chroma-green transparent keys).
     pub fn ensure_img565_keyed(&mut self, key: &str, img: &Image565) -> Result<(u32, u32)> {
         if let Some(&(w, h, _)) = self.img565_tex.get(key) {
             return Ok((w, h));
@@ -386,7 +374,6 @@ impl<'tc, C> UiTextures<'tc, C> {
         Ok((img.width, img.height))
     }
 
-    /// Draw `img` at `(x, y)` in native size.
     pub fn draw_res_at<T: RenderTarget<Context = C>>(
         &mut self,
         canvas: &mut Canvas<T>,
@@ -403,7 +390,6 @@ impl<'tc, C> UiTextures<'tc, C> {
         Ok((w, h))
     }
 
-    /// Draw a cropped/scaled `ResImage` region.
     pub fn draw_res_rect<T: RenderTarget<Context = C>>(
         &mut self,
         canvas: &mut Canvas<T>,
@@ -419,7 +405,6 @@ impl<'tc, C> UiTextures<'tc, C> {
         Ok(())
     }
 
-    /// Draw a `PIC` entry by ID at `(x, y)`. Returns its pixel dimensions if found.
     pub fn draw_pic<T: RenderTarget<Context = C>>(
         &mut self,
         canvas: &mut Canvas<T>,
@@ -434,7 +419,6 @@ impl<'tc, C> UiTextures<'tc, C> {
         Ok(Some(self.draw_res_at(canvas, id, 0, img, x, y)?))
     }
 
-    /// Draw a `BTTN` entry in `state` at `(x, y)`, returning native dimensions if present.
     pub fn draw_bttn<T: RenderTarget<Context = C>>(
         &mut self,
         canvas: &mut Canvas<T>,
@@ -453,7 +437,6 @@ impl<'tc, C> UiTextures<'tc, C> {
         Ok(Some(self.draw_res_at(canvas, id, slot, img, x, y)?))
     }
 
-    /// Draw a `BTTN` entry stretched horizontally via 3-slice (`cap = 20px`) to `rect.w`.
     pub fn draw_bttn_in_rect<T: RenderTarget<Context = C>>(
         &mut self,
         canvas: &mut Canvas<T>,
@@ -504,7 +487,6 @@ impl<'tc, C> UiTextures<'tc, C> {
         Ok(true)
     }
 
-    /// Draw an [`Image565`] into `dst`.
     pub fn draw_img565<T: RenderTarget<Context = C>>(
         &mut self,
         canvas: &mut Canvas<T>,
@@ -518,7 +500,6 @@ impl<'tc, C> UiTextures<'tc, C> {
         Ok(())
     }
 
-    /// Draw an [`Image565`] with chroma-green colorkey transparency into `dst`.
     pub fn draw_img565_keyed<T: RenderTarget<Context = C>>(
         &mut self,
         canvas: &mut Canvas<T>,
@@ -574,7 +555,6 @@ impl<'tc, C> UiTextures<'tc, C> {
         Ok(Some((sw, out_h)))
     }
 
-    /// Draw a horizontal `SLID 0xc9` slider across `rect`, with `value` in `0.0..=1.0`.
     pub fn draw_slider<T: RenderTarget<Context = C>>(
         &mut self,
         canvas: &mut Canvas<T>,
@@ -634,7 +614,6 @@ impl<'tc, C> UiTextures<'tc, C> {
         Ok(())
     }
 
-    /// Draw a `CUR ` cursor entry with its hotspot anchored at `(mx, my)`.
     pub fn draw_cursor<T: RenderTarget<Context = C>>(
         &mut self,
         canvas: &mut Canvas<T>,
@@ -706,7 +685,6 @@ impl<'tc, C> UiTextures<'tc, C> {
     }
 }
 
-/// Find a slot image inside a masked SRES slice list.
 pub fn find_slot(slots: &[(u8, ResImage)], want: u8) -> Option<&ResImage> {
     slots.iter().find(|(idx, _)| *idx == want).map(|(_, img)| img)
 }
@@ -750,7 +728,6 @@ pub fn menu_text(sys: &TextSystem, idx: usize) -> &str {
     sys.text(TEXT_MENU_STRINGS, idx).unwrap_or("")
 }
 
-/// Native `(width, height)` of `BTTN` `id`'s primary slot (`s1`, or first available).
 pub fn bttn_size(sys: &TextSystem, id: u32) -> (i32, i32) {
     sys.default_res
         .get(id)
@@ -758,7 +735,6 @@ pub fn bttn_size(sys: &TextSystem, id: u32) -> (i32, i32) {
         .map_or((0, 0), |(_, img)| (img.width as i32, img.height as i32))
 }
 
-/// Draw `text` horizontally & vertically centered inside `rect` with `font`.
 pub fn draw_centered_in_rect<T: RenderTarget<Context = C>, C>(
     canvas: &mut Canvas<T>,
     tr: &mut TextRenderer<'_, C>,

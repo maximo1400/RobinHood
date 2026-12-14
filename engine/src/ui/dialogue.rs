@@ -47,8 +47,6 @@ pub struct Mouth {
 }
 
 impl Mouth {
-    /// One frame of the menu with the voice at loudness `level` (`0..=1`). A mouth that did not change three
-    /// times in a row is set to 0 or 1, as `random` says.
     pub fn step(&mut self, level: f32, random: bool) {
         let frame = [0.01, 0.02, 0.15, 0.3].iter().filter(|&&t| level >= t).count();
         self.same = if frame == self.frame { self.same + 1 } else { 0 };
@@ -76,9 +74,7 @@ const POPUP_PAD: i32 = 42;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DialogueButton {
-    /// Stop the current voice and show the next line (closes after the last one).
     SkipLine,
-    /// Close the whole dialogue.
     End,
 }
 
@@ -112,7 +108,6 @@ impl DialogueButton {
     }
 }
 
-/// Button rectangles for the popup box `popup` (as drawn with [`BUTTON_ROW_RESERVE`]).
 pub fn button_rects(popup: RectI) -> [(DialogueButton, RectI); 2] {
     let row_w = BUTTON_W * 2 + BUTTON_GAP;
     let x0 = popup.x + (popup.w - row_w) / 2;
@@ -123,12 +118,10 @@ pub fn button_rects(popup: RectI) -> [(DialogueButton, RectI); 2] {
     ]
 }
 
-/// The button under `(x, y)`, if any.
 pub fn hit(popup: RectI, x: f32, y: f32) -> Option<DialogueButton> {
     button_rects(popup).into_iter().find(|(_, r)| r.contains(x, y)).map(|(b, _)| b)
 }
 
-/// Draw the two buttons on `popup` and the hovered one's tooltip above the row.
 #[allow(clippy::too_many_arguments)]
 pub fn draw<T: RenderTarget<Context = C>, C>(
     canvas: &mut Canvas<T>,
@@ -179,7 +172,6 @@ mod tests {
         assert_eq!((a, b), (DialogueButton::SkipLine, DialogueButton::End));
         assert_eq!(rb.x - (ra.x + ra.w), BUTTON_GAP);
         assert!(ra.y >= popup.y && ra.y + ra.h <= popup.y + popup.h);
-        // Centred row.
         assert_eq!(ra.x - popup.x, popup.x + popup.w - (rb.x + rb.w));
         assert_eq!(hit(popup, (ra.x + 5) as f32, (ra.y + 5) as f32), Some(DialogueButton::SkipLine));
         assert_eq!(hit(popup, (rb.x + 5) as f32, (rb.y + 5) as f32), Some(DialogueButton::End));

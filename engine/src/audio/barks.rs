@@ -48,7 +48,6 @@ impl BarkCategory {
 
 }
 
-/// Raw parsed `NEUF` exclamation table from a single `actor<code>.dat` file.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NeufTable {
     pub version: u32,
@@ -59,7 +58,6 @@ pub struct NeufTable {
 }
 
 impl NeufTable {
-    /// Parse a `NEUF` binary table byte-exactly.
     pub fn parse(bytes: &[u8]) -> Result<Self> {
         let mut r = Reader::new(bytes);
         let magic = r.bytes(4)?;
@@ -90,7 +88,6 @@ impl NeufTable {
         Ok(Self { version, res_id, groups })
     }
 
-    /// Re-encode to the exact `NEUF` binary representation (used for round-trip verification).
     pub fn to_bytes(&self) -> Vec<u8> {
         let total_u32 = 4 + self.groups.len() + self.groups.iter().map(Vec::len).sum::<usize>();
         let mut out = Vec::with_capacity(total_u32 * 4);
@@ -108,7 +105,6 @@ impl NeufTable {
     }
 }
 
-/// Loaded bark table for a single actor code (e.g. `"PCRH"`, `"SDHL"`, `"CVCH"`, `"VPGD"`).
 #[derive(Debug, Clone)]
 pub struct ActorBarks {
     pub code: String,
@@ -120,7 +116,6 @@ pub struct ActorBarks {
     pub situations: Vec<Vec<PathBuf>>,
 }
 
-/// Loaded exclamation bark tables across all actor classes.
 pub struct Barks {
     by_code: HashMap<String, ActorBarks>,
     rng_state: AtomicU64,
@@ -242,10 +237,6 @@ impl Barks {
         }
     }
 
-    /// Pick a random WAV path for `(actor_code, situation)` where `situation` is the
-    /// category-local 0-based index (`0..32` for `PC*`, `0..78` for `SD*`, `0..28` for `CV*`,
-    /// `0..14` for `VP*`). Returns `None` if the code is unknown, situation is out of range,
-    /// or the slot only references `X_Empty.wav`.
     pub fn pick(&self, actor_code: &str, situation: usize) -> Option<PathBuf> {
         let variants = self.variants(actor_code, situation);
         if variants.is_empty() {
@@ -271,7 +262,6 @@ impl Barks {
         self.pick(actor_code, local)
     }
 
-    /// All non-empty playable WAV paths for `(actor_code, situation)`.
     pub fn variants(&self, actor_code: &str, situation: usize) -> &[PathBuf] {
         let Some(actor) = self.table(actor_code) else {
             return &[];
@@ -279,7 +269,6 @@ impl Barks {
         actor.situations.get(situation).map_or(&[], Vec::as_slice)
     }
 
-    /// Lookup a loaded actor bark table by 4-letter code (case-insensitive, e.g. `"PCRH"`).
     pub fn table(&self, actor_code: &str) -> Option<&ActorBarks> {
         if let Some(exact) = self.by_code.get(actor_code) {
             return Some(exact);
@@ -287,7 +276,6 @@ impl Barks {
         self.by_code.get(&actor_code.to_ascii_uppercase())
     }
 
-    /// Sorted list of all loaded actor codes.
     pub fn codes(&self) -> Vec<&str> {
         let mut codes: Vec<&str> = self.by_code.keys().map(String::as_str).collect();
         codes.sort_unstable();
@@ -356,7 +344,6 @@ mod tests {
             let raw_path = excl_dir.join(format!("actor{code}.dat"));
             let raw_bytes = std::fs::read(&raw_path).unwrap();
 
-            // Byte-exact round-trip check
             assert_eq!(
                 table.table.to_bytes(),
                 raw_bytes,
@@ -364,7 +351,6 @@ mod tests {
                 raw_path.display()
             );
 
-            // Size & structure invariants per category
             let expected_len = match table.category {
                 BarkCategory::Vip => {
                     counts.0 += 1;
@@ -416,7 +402,6 @@ mod tests {
             }
         }
 
-        // Spot-check pick() and pick_global()
         let rh0 = barks.pick("PCRH", 0).unwrap();
         assert!(rh0.to_string_lossy().ends_with("X_PC_RH_E00_V00.wav"));
         assert!(barks.pick("pcrh", 1).is_some()); // case-insensitive

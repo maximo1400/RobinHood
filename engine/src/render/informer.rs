@@ -14,13 +14,10 @@ const ALARMED: Color = Color::RGB(255, 60, 40);
 const ALARMED_DIM: Color = Color::RGB(150, 25, 20);
 const DARK: Color = Color::RGB(20, 12, 8);
 const BLINK_TICKS: u64 = 6;
-/// Centre above the head point, and half the size of the eye, in pixels at zoom 1.
 const LIFT: f32 = 14.0;
 const HALF_W: f32 = 10.0;
 const HALF_H: f32 = 6.0;
 
-/// Sprites to mark, with `true` for those who have noticed something or are reporting it. Nobody the
-/// player does not see (absent, inside a house, grey silhouette), and nobody who cannot report.
 pub fn informer_targets(scene: &Scene) -> Vec<(usize, bool)> {
     (0..scene.ai.npcs.len())
         .filter(|&i| scene.ai.is_informer(scene, i))

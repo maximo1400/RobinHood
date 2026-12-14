@@ -30,7 +30,6 @@ pub const HD_SCALE: u32 = 2;
 pub const HD_TILE: u32 = 1024;
 /// Extra HD texels stored on each side of a tile (one backdrop pixel).
 pub const HD_BORDER: u32 = HD_SCALE;
-/// Manifest file name inside a pack directory.
 pub const MANIFEST: &str = "manifest.txt";
 
 /// Default pack root: `$RH_HD_DIR`, else `<data_dir>/hd`.
@@ -73,7 +72,6 @@ impl SourceId {
     }
 }
 
-/// One tile of the grid: column/row and backdrop rectangle.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TileRect {
     pub col: u32,
@@ -106,7 +104,6 @@ pub fn tile_grid(width: u32, height: u32) -> Vec<TileRect> {
     v
 }
 
-/// `manifest.txt` contents.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Manifest {
     pub version: u32,
@@ -194,7 +191,6 @@ impl Manifest {
         std::fs::write(&p, self.encode()).with_context(|| format!("writing {}", p.display()))
     }
 
-    /// Why this manifest does not describe a pack for `expected` (`None` = usable).
     pub fn mismatch(&self, expected: &Manifest) -> Option<String> {
         if self.version != HD_VERSION {
             return Some(format!("pack version {} (engine reads {HD_VERSION})", self.version));
@@ -226,7 +222,6 @@ impl Manifest {
     }
 }
 
-/// A validated pack for one backdrop: where its tiles live. Tiles are read on demand.
 #[derive(Debug, Clone)]
 pub struct HdPack {
     pub dir: PathBuf,
@@ -255,12 +250,10 @@ impl HdPack {
         self.dir.join(self.tiles[i].file_name())
     }
 
-    /// Tiles present on disk.
     pub fn present(&self) -> usize {
         (0..self.tiles.len()).filter(|&i| self.tile_path(i).is_file()).count()
     }
 
-    /// Bytes of GPU memory with every tile loaded (4 bytes per texel).
     pub fn full_texture_bytes(&self) -> u64 {
         self.tiles.iter().map(|t| t.hd_size()).map(|(w, h)| w as u64 * h as u64 * 4).sum()
     }
@@ -300,7 +293,6 @@ fn read_png(path: &Path, expected: Option<(u32, u32)>) -> Result<(u32, u32, Vec<
     Ok((w, h, rgb))
 }
 
-/// PNG size from its header only (cheap check that a tile is complete).
 pub fn png_size(path: &Path) -> Option<(u32, u32)> {
     let file = std::io::BufReader::new(std::fs::File::open(path).ok()?);
     let reader = png::Decoder::new(file).read_info().ok()?;

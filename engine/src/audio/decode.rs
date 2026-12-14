@@ -40,7 +40,6 @@ pub enum AudioCodec {
     OggVorbis,
 }
 
-/// Sniff audio container format from file header magic bytes.
 pub fn sniff_codec(bytes: &[u8]) -> Option<AudioCodec> {
     if bytes.starts_with(b"OggS") {
         Some(AudioCodec::OggVorbis)
@@ -370,7 +369,6 @@ fn decode_ms_adpcm(data: &[u8], channels: u16, block_align: u16, extra: &[u8]) -
     Ok(out)
 }
 
-/// Write normalized `f32` samples as a standard 16-bit signed PCM RIFF WAVE file.
 pub fn write_wav_i16(path: &Path, sample_rate: u32, channels: u16, samples: &[f32]) -> Result<()> {
     if let Some(parent) = path.parent()
         && !parent.as_os_str().is_empty()
@@ -431,7 +429,6 @@ mod tests {
 
     #[test]
     fn decodes_pcm_and_adpcm() {
-        // 8-bit PCM
         let w8 = make_wav_bytes(1, 1, 11025, 1, 8, &[128, 255, 0]);
         let b8 = decode_bytes(&w8).unwrap();
         assert_eq!(b8.sample_rate, 11025);
@@ -440,7 +437,6 @@ mod tests {
         assert!(b8.samples[1] > 0.9);
         assert!(b8.samples[2] < -0.9);
 
-        // 16-bit PCM
         let mut pcm16 = Vec::new();
         for s in [0i16, 16384, -16384] {
             pcm16.extend_from_slice(&s.to_le_bytes());

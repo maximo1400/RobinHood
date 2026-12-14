@@ -597,7 +597,6 @@ impl Mixer {
         Ok((id, handle))
     }
 
-    /// Fade out all active music voices over `fade_secs`. Returns `true` if any were active.
     pub fn fade_out_music(&mut self, fade_secs: f32) -> bool {
         let mut any = false;
         if fade_secs <= 0.0 {

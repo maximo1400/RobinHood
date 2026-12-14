@@ -39,7 +39,6 @@ use sdl3::pixels::Color;
 use sdl3::render::{BlendMode, Canvas, FPoint, FRect, RenderTarget};
 use std::path::PathBuf;
 
-/// Context-sensitive mouse cursor states mapped to `DEFAULT.RES` `CUR ` entries.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum CursorKind {
     #[default]
@@ -97,7 +96,6 @@ pub enum CursorKind {
 }
 
 impl CursorKind {
-    /// `DEFAULT.RES` `CUR ` ID representing this context cursor.
     pub fn cur_id(self) -> u32 {
         match self {
             Self::Default => CUR_DEFAULT,
@@ -169,7 +167,6 @@ pub fn item_cursor(order: Order) -> Option<(u32, u32)> {
 /// (`16×24`) fills the lower-left corner of the `46×51` target without covering its centre **[eng]**.
 pub const CURSOR_BADGE_SCALE: f32 = 0.75;
 
-/// One hero entry displayed in the bottom portrait bar and on the minimap.
 #[derive(Debug, Clone)]
 pub struct HudHero {
     pub sprite_idx: usize,
@@ -180,7 +177,6 @@ pub struct HudHero {
     pub hp: f32,
     pub max_hp: f32,
     pub selected: bool,
-    /// Saved by a four-leaved clover and lying knocked out (`Scene::hero_lucky`).
     pub lucky: bool,
     /// Map position of the enemy holding this lucky hero (`Scene::lucky_captor`): the portrait shows
     /// the "show captor" button instead of the clover button (`0x5d8dfa..0x5d8eb2`).
@@ -197,7 +193,6 @@ pub struct HudHero {
     pub levels: Option<(i32, Option<i32>)>,
 }
 
-/// A widget on a portrait card (`RHWidgetPortrait`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum PortraitWidget {
     /// Clover / show-captor button of portrait `.0` (`[portrait+0x5fc]` / `[portrait+0x6c8]`).
@@ -206,23 +201,19 @@ enum PortraitWidget {
     Quick(usize, usize),
 }
 
-/// One action-slot button of a hero, drawn in the strip under his portrait (G/H/J).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct HudActionSlot {
-    /// Hero sprite owning the slot (every portrait carries its own strip of slots).
     pub hero: usize,
     /// Slot index 0..=2 (profile `+0x48 + slot * 4`).
     pub slot: usize,
     /// Item / action number in the slot (1 bow, 3 strong punch, 16 heal, ...).
     pub item: u32,
-    /// Ammunition or charges left, for items that are used up (arrows, heal charges, ...).
     pub count: Option<u16>,
     /// Starting ammunition of the slot (profile `+0x54 + slot * 2`), shown as `count/max`.
     pub max: Option<u16>,
     /// The engine implements this slot's order (`Scene::slot_order`) and the hero is up; others are
     /// drawn disabled.
     pub usable: bool,
-    /// The slot's order is the armed one.
     pub armed: bool,
     /// `DEFAULT.RES RDO` button showing the slot ([`slot_icon_rdo`]); `None` falls back to the
     /// `PICC 0xf3` requirement icons.
@@ -252,14 +243,12 @@ const PORTRAIT_ARROW_H: i32 = 72;
 const PORTRAIT_ARROW_GAP: i32 = 4;
 const PORTRAIT_CAROUSEL_GAP: i32 = 6;
 
-/// Where the portrait row goes ([`Hud::portrait_layout`]).
 #[derive(Debug, Clone, Default)]
 struct PortraitLayout {
     /// `(hero index, card rect)` of every shown portrait, left to right.
     cards: Vec<(usize, RectI)>,
     /// `(left, right)` carousel arrow rects, when the band does not fit the row.
     arrows: Option<(RectI, RectI)>,
-    /// How many cards the carousel shows (all of them without arrows).
     visible: usize,
 }
 
@@ -360,7 +349,6 @@ fn action_item_counted(item: u32) -> bool {
     matches!(item, 1 | 4 | 5 | 11 | 12 | 13 | 14 | 16 | 17 | 19)
 }
 
-/// Objective line shown in the HUD objectives scroll panel.
 #[derive(Debug, Clone)]
 pub struct HudObjective {
     pub text: String,
@@ -422,10 +410,8 @@ pub const REVEAL_STEP_TICKS: u32 = 25;
 /// Delay after the last entry of the queue (`+0xdc = 0x32`) [obs].
 pub const REVEAL_LAST_TICKS: u32 = 50;
 
-/// One scroll on the minimap reveal queue (`RHMinimap +0xd0`, 8-byte `(object, shown)` entries).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct RevealEntry {
-    /// `SKRO` scroll index.
     pub scroll: usize,
     /// Map position (follows an NPC carrying the scroll, `FUN_004ba5d0` marker) [inf].
     pub pos: (f32, f32),
@@ -496,14 +482,12 @@ impl MinimapReveal {
     }
 }
 
-/// In-game HUD overlay and mouse/keyboard UI router.
 pub struct Hud {
     pub mission_name: String,
     pub map_size: (u32, u32),
     pub minimap: Option<Image565>,
     minimap_key: String,
     pub heroes: Vec<HudHero>,
-    /// Action slots of every hero, the lead's first ([`Self::sync_action_slots`]).
     pub action_slots: Vec<HudActionSlot>,
     /// Lead hero (the one G/H/J arm first); his slots come first.
     pub action_owner: Option<usize>,
@@ -511,11 +495,9 @@ pub struct Hud {
     pub objectives: Vec<HudObjective>,
     pub show_objectives: bool,
     pub show_minimap: bool,
-    /// Beggar scroll reveal on the minimap ([`MinimapReveal`]).
     pub reveal: MinimapReveal,
     pub crouching: bool,
     pub show_enemy_fov: bool,
-    /// Whether the accessible walk-areas & pathing-graph overlay is toggled on.
     pub show_walk_overlay: bool,
     /// The leave-the-mission button (`+0x27d0`, `BTTN 0x119`) is shown: enabled after a victory
     /// (`FUN_0050eca0(1)`, `script::host::VictoryGate`).
@@ -527,13 +509,9 @@ pub struct Hud {
     /// `0x50d259`). `+0x22b0` runs the campaign map (`0x510cc8` → `FUN_0050e880` →
     /// `FUN_00525de0`) [bin]. `None` outside the HQ.
     pub hq_campaign: Option<bool>,
-    /// Whether a QuickAction is saved or pending save (shows ready ring on Horn button).
     pub quick_action_ready: bool,
-    /// Whether a QuickAction sequence is currently playing.
     pub quick_action_playing: bool,
-    /// QuickAction slot being planned (plan mode, `HUD +0x59` / `+0x355c`).
     pub quick_planning: Option<usize>,
-    /// Whether gameplay is currently paused (shows a top-center `"PAUSED"` badge).
     pub paused: bool,
     /// Whether Robin's purse (`Order::ThrowPurse`) can be armed (`FUN_00456d20`: requires `£50` in
     /// campaign missions; unrestricted in standalone missions).
@@ -571,7 +549,6 @@ pub struct Hud {
 }
 
 impl Hud {
-    /// Construct a HUD for `scene`, loading its level `.min` minimap and initial `.red` objectives.
     pub fn new(gd: &GameData, sys: &TextSystem, scene: &Scene) -> Result<Self> {
         let minimap_path = find_minimap_path(gd, &scene.mission_name, scene.mission.mode, &scene.mission.level);
         let minimap = minimap_path
@@ -629,7 +606,6 @@ impl Hud {
         Ok(hud)
     }
 
-    /// Set the viewport dimensions used for hit-testing before the first [`Self::draw`].
     pub fn set_view_size(&mut self, width: u32, height: u32) {
         self.last_view = (width.max(1) as i32, height.max(1) as i32);
     }
@@ -665,12 +641,10 @@ impl Hud {
         self.reveal = reveal;
     }
 
-    /// Explicitly override the active context cursor.
     pub fn set_cursor(&mut self, cursor: CursorKind) {
         self.cursor = cursor;
     }
 
-    /// Set a hero's current and maximum HP (matched by portrait slot index).
     pub fn set_hero_health(&mut self, hero_slot: usize, hp: f32, max_hp: f32) {
         if let Some(h) = self.heroes.get_mut(hero_slot) {
             h.max_hp = max_hp.max(1.0);
@@ -678,7 +652,6 @@ impl Hud {
         }
     }
 
-    /// Synchronize hero positions, selection state, clovers, and actor blips from `scene`.
     pub fn sync_from_scene(&mut self, scene: &Scene, selected_sprites: &[usize], tick: u64) {
         self.map_size = (scene.backdrop.width.max(1), scene.backdrop.height.max(1));
         self.clovers = scene.clovers();
@@ -809,13 +782,11 @@ impl Hud {
         }
     }
 
-    /// Screen rectangle of the lead hero's action-slot button for `slot` (0..=2), if shown.
     pub fn action_slot_rect(&self, slot: usize) -> Option<RectI> {
         let owner = self.action_owner?;
         self.hero_slot_rect(owner, slot)
     }
 
-    /// Screen rectangle of `hero`'s action-slot button for `slot`, if shown.
     pub fn hero_slot_rect(&self, hero: usize, slot: usize) -> Option<RectI> {
         self.action_slot_rects()
             .into_iter()
@@ -844,7 +815,6 @@ impl Hud {
             .map(|(s, _)| s)
     }
 
-    /// Replace displayed objectives from live VM state (`ScriptRuntime::host.objectives`).
     pub fn sync_objectives(&mut self, objectives: &[Objective], sys: &TextSystem) {
         if objectives.is_empty() {
             return;
@@ -867,9 +837,6 @@ impl Hud {
             .collect();
     }
 
-    /// Update the context cursor from what sits under [`Self::mouse_pos`]: the HUD, else the live
-    /// scene target for the `selected` heroes and the `armed` order
-    /// ([`crate::game::context_cursor_with_modifier`]).
     pub fn update_cursor_for_scene(
         &mut self,
         scene: &Scene,
@@ -928,7 +895,6 @@ impl Hud {
         self.dragging_minimap = false;
     }
 
-    /// Screen rectangle of the minimap panel `(x, y, w, h)`. Returns zero-sized if hidden/missing.
     pub fn minimap_rect(&self) -> RectI {
         if !self.show_minimap {
             return RectI::default();
@@ -946,7 +912,6 @@ impl Hud {
         RectI::new(vw - mw - 16, 66, mw, mh)
     }
 
-    /// True if screen coordinates `(x, y)` hit any interactive HUD control, minimap, or bottom tray.
     pub fn hits_ui(&self, x: f32, y: f32) -> bool {
         let (_vw, vh) = self.last_view;
         if y >= (vh - 80) as f32 {
@@ -956,7 +921,6 @@ impl Hud {
         if mm.w > 0 && RectI::new(mm.x - 4, mm.y - 4, mm.w + 8, mm.h + 8).contains(x, y) {
             return true;
         }
-        // Check portrait cards, carousel arrows & action buttons (some extend above vh - 80)
         let layout = self.portrait_layout();
         if layout.cards.iter().any(|(_, r)| r.contains(x, y))
             || layout.arrows.is_some_and(|(l, r)| l.contains(x, y) || r.contains(x, y))
@@ -966,7 +930,6 @@ impl Hud {
         self.slot_hit(x, y).is_some()
     }
 
-    /// True if `(x, y)` hits the minimap, a portrait card, or any HUD action button (using `sys` sizes).
     pub fn hits_interactive(&self, sys: &TextSystem, x: f32, y: f32) -> bool {
         if self.hits_ui(x, y) {
             return true;
@@ -974,7 +937,6 @@ impl Hud {
         self.button_layouts(sys).iter().any(|b| b.rect.contains(x, y))
     }
 
-    /// Process an SDL3 event and emit a [`UiAction`] when the player interacts with the HUD.
     pub fn handle_event(&mut self, event: &Event, sys: &TextSystem) -> Option<UiAction> {
         match *event {
             Event::Window { win_event: sdl3::event::WindowEvent::Resized(w, h), .. } => {
@@ -1274,7 +1236,6 @@ impl Hud {
         self.portrait_scroll = if dist(first) <= dist(last) { first } else { last };
     }
 
-    /// Clover (or show-captor) button inside portrait card `rect`, top-right corner.
     fn clover_rect(rect: RectI) -> RectI {
         RectI::new(rect.x + rect.w - 28, rect.y + 4, 24, 28)
     }
@@ -1302,9 +1263,6 @@ impl Hud {
         None
     }
 
-    /// Copy the QuickAction state into the HUD: the icon of each filled slot per hero
-    /// (`icons(sprite)`, `None` = empty), the slot being planned, whether any hero has a first
-    /// QuickAction (horn) and whether one is running.
     pub fn sync_quick_actions(
         &mut self,
         icons: impl Fn(usize) -> [Option<u16>; 3],
@@ -1411,7 +1369,6 @@ impl Hud {
         }
     }
 
-    /// Screen rectangle of the walkable-areas & pathing-graph toggle button beside `EnemyFov`.
     pub fn walk_overlay_button_rect(&self) -> RectI {
         let (vw, _) = self.last_view;
         RectI::new(vw - 304, 10, 44, 42)
@@ -1452,7 +1409,6 @@ impl Hud {
         push(HudBtnId::Stand, BTN_STAND, 64, vh - 148, Some(284), "Stand");
         push(HudBtnId::SelectAll, BTN_SELECT_ALL, 8, vh - 80, Some(294), "Select all");
 
-        // Bottom-right horn
         let (hw, hh) = bttn_size(sys, BTN_HORN);
         // `[287]` "Launch each character's first QuickAction" (`0x50dba0`) [bin]; planning goes
         // through the top-right plan button.
@@ -1514,7 +1470,6 @@ impl Hud {
         out
     }
 
-    /// Render the complete HUD overlay over the active game scene.
     pub fn draw<T: RenderTarget<Context = C>, C>(
         &mut self,
         canvas: &mut Canvas<T>,
@@ -1528,19 +1483,14 @@ impl Hud {
         let (vw, vh) = (vw as i32, vh as i32);
         self.last_view = (vw, vh);
 
-        // 1. Leafy border frame
         self.draw_frame(canvas, tex, sys, vw, vh)?;
 
-        // 2. Hero portraits + HP bars
         self.draw_portraits(canvas, tex, sys)?;
 
-        // 2b. Each hero's action-slot strip, under his portrait
         self.draw_action_slots(canvas, tex, tr, sys)?;
 
-        // 3. Minimap (top-right)
         self.draw_minimap(canvas, tex, sys, cam, vw, vh)?;
 
-        // 4. Objectives scroll (top-left)
         if self.show_objectives {
             self.draw_objectives(canvas, tr, sys, vw)?;
         }
@@ -1549,7 +1499,6 @@ impl Hud {
         //     `TEXT 0xf443b[244]` / `[245]`)
         self.draw_clover_counter(canvas, tex, tr, sys)?;
 
-        // 5. Action buttons
         for btn in self.button_layouts(sys) {
             let active = matches!(
                 btn.id,
@@ -1592,15 +1541,12 @@ impl Hud {
             }
         }
 
-        // 5b. PAUSED indicator badge near top-center when gameplay is paused
         if self.paused {
             self.draw_paused_badge(canvas, tr, sys)?;
         }
 
-        // 6. Hover tooltip pill
         self.draw_tooltip(canvas, tr, sys, vw, vh)?;
 
-        // 7. Context cursor last (on top of everything)
         if self.draw_cursor {
             let (mx, my) = (self.mouse_pos.0.round() as i32, self.mouse_pos.1.round() as i32);
             let _ = tex.draw_cursor(canvas, sys, self.cursor.cur_id(), mx, my, tick)?;
@@ -1856,7 +1802,6 @@ impl Hud {
             let _ = canvas.fill_rect(FRect::new(mx - 1.0, my - 1.0, 3.0, 3.0));
         }
 
-        // Hero dots
         for hero in &self.heroes {
             let mx = inner.x as f32 + (hero.world_pos.0 * sx).clamp(2.0, (inner.w - 4) as f32);
             let my = inner.y as f32 + (hero.world_pos.1 * sy).clamp(2.0, (inner.h - 4) as f32);
@@ -1894,8 +1839,6 @@ impl Hud {
             }
         }
 
-        // Camera viewport rectangle
-        // The map view covers the whole window, `ui_scale` times the HUD's logical view.
         let view_w = (vw as f32 * self.ui_scale / cam.zoom.max(0.01)) * sx;
         let view_h = (vh as f32 * self.ui_scale / cam.zoom.max(0.01)) * sy;
         let rx0 = (inner.x as f32 + cam.x * sx).clamp(inner.x as f32, (inner.x + inner.w - 2) as f32);
@@ -2154,7 +2097,6 @@ impl Hud {
         let row_h = Self::counter_row_h(sys);
 
         canvas.set_blend_mode(BlendMode::Blend);
-        // Dark parchment plate matching the objectives panel and paused badge
         canvas.set_draw_color(Color::RGBA(22, 19, 13, 210));
         let _ = canvas.fill_rect(rect.to_frect());
         canvas.set_draw_color(Color::RGBA(156, 128, 72, 230));
@@ -2173,7 +2115,6 @@ impl Hud {
             Ok(())
         };
 
-        // Row 1: money, with the purse marker (`PIC 0x11d`, 30x38, without its pointer triangle).
         let y0 = rect.y + 2;
         let purse = PIC_ITEM_MARKER_ARROW + 1;
         if let Some(img) = sys.pic(purse) {
@@ -2185,7 +2126,6 @@ impl Hud {
         }
         label_at(tr, canvas, &Self::format_money_label(sys, self.money), y0)?;
 
-        // Row 2: four-leaved clover (`DEFAULT.RES BTTN 0x0a5`, 33x39 scaled to fit).
         let y1 = y0 + row_h;
         let state = if self.clovers > 0 { WidgetState::Normal } else { WidgetState::Disabled };
         if let Some(entry) = sys.default_res.get(BTN_CLOVER)
@@ -2200,8 +2140,6 @@ impl Hud {
         Ok(())
     }
 
-    /// Screen rectangle of the top-center `PAUSED` badge: at `y = 14`, or dropped just below the
-    /// top HUD row when a narrow window (e.g. 800x600) would make it overlap a top button.
     pub fn paused_badge_rect(&self, sys: &TextSystem) -> RectI {
         let (vw, _) = self.last_view;
         let (bw, bh) = Self::paused_badge_size(sys);
@@ -2252,19 +2190,15 @@ impl Hud {
         let RectI { x: bx, y: by, w: bw, h: bh } = self.paused_badge_rect(sys);
 
         canvas.set_blend_mode(BlendMode::Blend);
-        // Drop shadow
         canvas.set_draw_color(Color::RGBA(0, 0, 0, 145));
         let _ = canvas.fill_rect(FRect::new((bx + 2) as f32, (by + 2) as f32, bw as f32, bh as f32));
-        // Dark parchment / wood plate
         canvas.set_draw_color(Color::RGBA(24, 18, 12, 232));
         let _ = canvas.fill_rect(FRect::new(bx as f32, by as f32, bw as f32, bh as f32));
-        // Outer gold border + inner brass trim
         canvas.set_draw_color(Color::RGBA(246, 214, 102, 245));
         let _ = canvas.draw_rect(FRect::new(bx as f32, by as f32, bw as f32, bh as f32));
         canvas.set_draw_color(Color::RGBA(156, 128, 72, 210));
         let _ = canvas.draw_rect(FRect::new((bx + 2) as f32, (by + 2) as f32, (bw - 4) as f32, (bh - 4) as f32));
 
-        // Two gold pause bars ("||") to the left of the label
         let cx0 = bx + (bw - content_w) / 2;
         let bar_h = 14.min(bh - 12);
         let bar_y = by + (bh - bar_h) / 2;
@@ -2284,9 +2218,6 @@ impl Hud {
     }
 }
 
-/// Draw the walkable-areas & pathing-graph toggle button beside `EnemyFov`, matching the dark wood
-/// and gold HUD aesthetic with a miniature polygon + connected waypoint icon.
-/// Dark plate with a brass border for the engine's own HUD toggles; returns the sunk `(x, y, w, h)`.
 fn draw_engine_plate<T: RenderTarget>(
     canvas: &mut Canvas<T>,
     rect: RectI,
@@ -2300,11 +2231,9 @@ fn draw_engine_plate<T: RenderTarget>(
     let h = rect.h as f32;
 
     canvas.set_blend_mode(BlendMode::Blend);
-    // Drop shadow
     canvas.set_draw_color(Color::RGBA(0, 0, 0, 130));
     let _ = canvas.fill_rect(FRect::new(x + 2.0, rect.y as f32 + 2.0, w, h));
 
-    // Plate fill
     let fill = if active || state == WidgetState::Pressed {
         Color::RGBA(22, 74, 62, 240)
     } else if state == WidgetState::Hover {
@@ -2315,7 +2244,6 @@ fn draw_engine_plate<T: RenderTarget>(
     canvas.set_draw_color(fill);
     let _ = canvas.fill_rect(FRect::new(x, y, w, h));
 
-    // Outer & inner brass/gold border
     let outer = if active || state == WidgetState::Hover || state == WidgetState::Pressed {
         Color::RGBA(246, 214, 102, 250)
     } else {
@@ -2341,7 +2269,6 @@ fn draw_walk_overlay_button<T: RenderTarget>(
 ) -> Result<()> {
     let (x, y, w, h) = draw_engine_plate(canvas, rect, state, active)?;
 
-    // Miniature walkable polygon outline
     let poly_pts = [
         FPoint::new(x + 11.0, y + 11.0),
         FPoint::new(x + w - 10.0, y + 9.0),
@@ -2363,7 +2290,6 @@ fn draw_walk_overlay_button<T: RenderTarget>(
     });
     let _ = canvas.draw_lines(poly_pts.as_slice());
 
-    // Pathing graph edges & waypoint nodes inside the polygon
     let n0 = FPoint::new(x + 13.0, y + h - 14.0);
     let n1 = FPoint::new(x + w * 0.52, y + h * 0.48);
     let n2 = FPoint::new(x + w - 12.0, y + 13.0);
@@ -2448,7 +2374,6 @@ fn draw_tiled_horizontal<T: RenderTarget<Context = C>, C>(
     Ok(())
 }
 
-/// Find the level minimap `.min` file following the same directory precedence as [`GameData::backdrop_path`].
 pub fn find_minimap_path(gd: &GameData, mission: &str, mode: u32, level_name: &str) -> Option<PathBuf> {
     let mut dirs: Vec<&str> = mode_dir(mode).into_iter().collect();
     if !dirs.contains(&"Day") {
@@ -2481,7 +2406,6 @@ pub fn find_minimap_path(gd: &GameData, mission: &str, mode: u32, level_name: &s
     None
 }
 
-/// Map a hero SCOT/sprite label to `(portrait BTTN id, KO PIC id, display name)`.
 pub fn hero_portrait_spec(stem: &str) -> (u32, u32, &'static str) {
     let lower = stem.to_ascii_lowercase();
     if lower.contains("robin") {
@@ -2807,7 +2731,6 @@ mod tests {
             assert_eq!(hud.portrait_layout().cards[0].0, n - 1);
             hud.rotate_portraits(1);
             assert_eq!(hud.portrait_layout().cards[0].0, 0);
-            // Every hero shows up while rotating right through the ring; n steps come back.
             let mut seen = vec![false; n];
             for _ in 0..n {
                 for (i, _) in hud.portrait_layout().cards {
@@ -2817,8 +2740,6 @@ mod tests {
             }
             assert!(seen.iter().all(|&s| s), "{w}x{h}");
             assert_eq!(hud.portrait_scroll, 0);
-            // A newly selected hero off the ring is scrolled in; re-syncing the same selection does
-            // not fight the arrows.
             hud.portrait_sel_seen.clear();
             let far = hud.heroes[n / 2 + lay.visible / 2].sprite_idx;
             let far_i = n / 2 + lay.visible / 2;
@@ -2830,14 +2751,12 @@ mod tests {
                 hud.follow_selection(&[far]);
                 assert_eq!(hud.portrait_scroll, (before + 1) % n);
             }
-            // The wheel rotates over the row only.
             let mid = lay.cards[0].1;
             let s0 = hud.portrait_scroll;
             assert!(hud.wheel_portraits(mid.x as f32 + 10.0, mid.y as f32 + 10.0, -1.0));
             assert_eq!(hud.portrait_scroll, (s0 + 1) % n);
             assert!(!hud.wheel_portraits(w as f32 / 2.0, h as f32 / 3.0, -1.0));
         }
-        // A band that fits keeps the centred row without arrows.
         hud.heroes.truncate(5);
         hud.set_view_size(1024, 768);
         let lay = hud.portrait_layout();
@@ -2880,7 +2799,6 @@ mod tests {
         let layouts = hud.button_layouts(&sys);
         let fov = layouts.iter().find(|b| b.id == HudBtnId::EnemyFov).expect("EnemyFov button");
         let walk = layouts.iter().find(|b| b.id == HudBtnId::WalkOverlay).expect("WalkOverlay button");
-        // WalkOverlay sits cleanly to the left of EnemyFov without overlapping it.
         assert!(walk.rect.x + walk.rect.w < fov.rect.x);
         assert_eq!(walk.rect, hud.walk_overlay_button_rect());
 
@@ -2975,7 +2893,6 @@ mod tests {
         assert_eq!(Hud::format_clover_label(&sys, 3), "Clover: 3");
 
         let r = hud.clover_counter_rect(&sys);
-        // Sits right of HUD_TOP_LEFT (46x63), above Objectives (y=68), and left of Popups (x>=264 at 1024).
         assert!(r.x >= 46 && r.y + r.h < 68 && r.x + r.w < 264, "clover rect: {r:?}");
         assert_eq!(CursorKind::InteractDisabled.cur_id(), CUR_HAND_DISABLED);
 
@@ -3048,8 +2965,6 @@ mod tests {
         assert_eq!(slot_icon_rdo(PORTRAIT_ROBIN.0, 0, 0), None);
     }
 
-    /// In every mission, every hero's slots show a real icon (no "?" plate) and sit in the strip right
-    /// under his own portrait, inside its column; strips of different heroes never overlap.
     #[test]
     fn every_mission_hero_slot_has_an_icon_under_its_portrait() {
         let Some(gd) = test_game_data() else { return };

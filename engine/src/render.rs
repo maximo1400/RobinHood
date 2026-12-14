@@ -36,7 +36,6 @@ pub struct Camera {
 }
 
 impl Camera {
-    /// Camera whose view of `view_w × view_h` screen pixels is centred on map point `focus`.
     pub fn centered_on(focus: (f32, f32), view: (u32, u32), zoom: f32) -> Camera {
         Camera { x: focus.0 - view.0 as f32 / zoom / 2.0, y: focus.1 - view.1 as f32 / zoom / 2.0, zoom }
     }
@@ -104,10 +103,7 @@ pub const MARKER_MIN_SCALE: f32 = 0.8;
 /// Texture filtering and optional CPU pixel-art upscaling mode for backdrops and sprites.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum UpscaleMode {
-    /// Crisp pixelated nearest-neighbour sampling (`ScaleMode::Nearest`).
     Nearest,
-    /// Smooth bilinear GPU filtering (`ScaleMode::Linear`) with neighboring-border extruded
-    /// backdrop tiles and transparent-pixel RGB colour bleed on sprites.
     #[default]
     Linear,
     /// Fast CPU 2× EPX / Scale2x edge-preserving upscaler combined with `ScaleMode::Linear`.
@@ -127,10 +123,7 @@ impl UpscaleMode {
 pub struct DrawOptions {
     pub overlay: bool,
     pub labels: bool,
-    /// Render sprite shadows as translucent darkening (`BlendMode::Mod`); `false` draws opaque
-    /// shadows in the level's shadow colour (`MenuSettings::transparent_shadows`).
     pub transparent_shadows: bool,
-    /// Render enemy FOV cones in the F1 overlay with alpha-blended fills (`MenuSettings::alpha_fov`).
     pub alpha_fov: bool,
 }
 
@@ -145,7 +138,6 @@ impl Default for DrawOptions {
     }
 }
 
-/// How a sprite is drawn (see `notes/rendering.md`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 enum Style {
     /// Map element / patch with FLIM flag `+0xa8` = 1: translucent (darkening) shadow.
@@ -190,8 +182,6 @@ struct FrameTex<'tc> {
     shadow: Option<Texture<'tc>>,
 }
 
-/// One uploaded backdrop tile with its map rectangle and texel source sub-rectangle (skipping the
-/// 1-pixel / 2-texel extruded border so linear filtering never bleeds into black).
 struct BackdropTile<'tc> {
     world: FRect,
     src: FRect,
@@ -225,8 +215,6 @@ fn scale2x_quad<T: Copy + Eq>(p: T, b: T, d: T, f: T, h: T) -> (T, T, T, T) {
     }
 }
 
-/// Upload backdrop tiles with a neighboring/clamped border so adjacent tiles sample true neighbors
-/// under bilinear filtering and never bleed black at tile edges.
 fn build_backdrop_tiles<'tc, C>(
     creator: &'tc TextureCreator<C>,
     img: &Image565,
@@ -379,7 +367,6 @@ fn bleed_transparent_rgb(rgba: &mut [u8], w: u32, h: u32) {
     }
 }
 
-/// Owns the SDL textures for one scene: backdrop tiles and a lazily filled sprite-frame cache.
 pub struct SceneRenderer<'tc, C> {
     creator: &'tc TextureCreator<C>,
     bank: &'tc SpriteBank,
@@ -400,12 +387,8 @@ pub struct SceneRenderer<'tc, C> {
     /// Draw hidden parts of characters as a silhouette outline (`FUN_005bc3c0`) instead of
     /// clearing them. In the game this is an option (`FUN_00546050()+0x17`, default 0).
     pub outlines: bool,
-    /// Apply FACE occlusion (on by default; off to compare).
     pub occlusion: bool,
-    /// Apply night/fog tint and the real shadow blend (on by default; off = round-2 look).
     pub lighting: bool,
-    /// Use translucent darkening (`BlendMode::Mod`) for soft shadows (`MenuSettings::transparent_shadows`);
-    /// when `false`, shadow pixels are drawn opaque in the level's shadow colour.
     pub transparent_shadows: bool,
     /// Readability aid **[eng]**: an enemy soldier mostly hidden behind scenery (FACE masks, or map
     /// elements drawn over him such as the 50 %-dithered animated tree canopies) gets a thick
@@ -570,7 +553,6 @@ impl<'tc, C> SceneRenderer<'tc, C> {
         })
     }
 
-    /// Active texture filtering / upscaling mode.
     pub fn upscale_mode(&self) -> UpscaleMode {
         self.upscale_mode
     }
@@ -628,24 +610,20 @@ impl<'tc, C> SceneRenderer<'tc, C> {
         }
     }
 
-    /// Whether an HD pack is loaded for this scene.
     pub fn hd_active(&self) -> bool {
         self.hd.is_some()
     }
 
-    /// The "HD backgrounds" state last passed to [`Self::set_hd_backgrounds`].
     pub fn hd_requested(&self) -> bool {
         self.hd_requested
     }
 
-    /// Load every HD tile now (screenshots, tests); returns the tiles uploaded.
     pub fn preload_hd(&mut self) -> usize {
         let Some(hd) = &mut self.hd else { return 0 };
         (0..hd.pack.tiles.len()).for_each(|i| hd.request(i));
         hd.poll(self.creator, self.upscale_mode.scale_mode(), 0, true)
     }
 
-    /// HD tiles uploaded, tiles in the pack and their texture bytes (`None` when HD is off).
     pub fn hd_stats(&self) -> Option<(usize, usize, u64)> {
         self.hd.as_ref().map(|h| h.stats())
     }
@@ -667,9 +645,6 @@ impl<'tc, C> SceneRenderer<'tc, C> {
         Some(b)
     }
 
-    /// Draw the occluded-enemy outline ([`Self::occluded_outlines`]) of every enemy in `enemies`
-    /// (draw order, placement, FACE masks, outline colour) hidden for at least [`OCCLUDED_SHARE`]
-    /// of his body by his masks and the `scenery` drawn after him.
     fn draw_occluded_outlines<T: RenderTarget<Context = C>>(
         &mut self,
         canvas: &mut Canvas<T>,
@@ -719,7 +694,6 @@ impl<'tc, C> SceneRenderer<'tc, C> {
         Ok(())
     }
 
-    /// Build the textures for one placed frame.
     fn build(&self, key: FrameKey, masks: &[usize]) -> Option<FrameTex<'tc>> {
         let (w, h, mut px) =
             self.bank.decode_565(key.frame).map_err(|e| eprintln!("warning: frame {}: {e:#}", key.frame)).ok()?;
@@ -1202,7 +1176,6 @@ pub fn draw_overlay_with_alpha<T: RenderTarget>(
             }
         }
     }
-    // FACE masks: front polyline (purple) and rectangle (dark purple); DARK zones (yellow).
     for m in &lv.masks {
         canvas.set_draw_color(Color::RGB(90, 0, 120));
         let (x0, y0, x1, y1) = (m.x, m.y, m.x.saturating_add(m.w), m.y.saturating_add(m.h));
@@ -1243,11 +1216,9 @@ pub fn draw_overlay_with_alpha<T: RenderTarget>(
             dot(canvas, cam, b.x as f32, b.y as f32, 3.0, Color::RGB(255, 215, 0))?;
         }
     }
-    // Hiding spots (BUSH): forest green cross/diamond.
     for b in &scene.world.bushes.bushes {
         dot(canvas, cam, b.x as f32, b.y as f32, 3.0, Color::RGB(40, 200, 80))?;
     }
-    // Archery paths and shooting points (NLIP): amber polygon + path, bright yellow shooting points.
     for nlip in &scene.world.bushes.archery {
         canvas.set_draw_color(Color::RGB(255, 180, 40));
         poly(canvas, cam, &nlip.poly, true)?;
@@ -1259,13 +1230,11 @@ pub fn draw_overlay_with_alpha<T: RenderTarget>(
             dot(canvas, cam, pt.x as f32, pt.y as f32, if pt.shoot { 3.5 } else { 2.0 }, col)?;
         }
     }
-    // Scrolls (SKRO): pale yellow marker.
     for s in &scene.world.scrolls.scrolls {
         if !s.collected || !s.consumable {
             dot(canvas, cam, s.x as f32, s.y as f32, 3.0, Color::RGB(255, 255, 160))?;
         }
     }
-    // Carts (TING): brown footprint & centre.
     for c in &scene.world.carts.carts {
         let pts: Vec<Point> = c.transformed_poly().into_iter().map(|(x, y)| (x.round() as i16, y.round() as i16)).collect();
         canvas.set_draw_color(Color::RGB(180, 110, 50));
@@ -1276,7 +1245,6 @@ pub fn draw_overlay_with_alpha<T: RenderTarget>(
         dot(canvas, cam, h.x as f32, h.y as f32, 5.0, Color::RGB(255, 255, 255))?;
         dot(canvas, cam, h.x as f32, h.y as f32, 3.0, Color::RGB(0, 0, 255))?;
     }
-    // Actors (as rhlevel.py's actor overlay): dot by class, tick = facing, dark green = soldier -> its path start.
     for a in scene.actors.iter().filter(|a| a.kind != ActorKind::Hero) {
         let (x, y) = (a.x as f32, a.y as f32);
         if let Some(wp) = a.path.and_then(|p| m.paths.get(p as usize)).and_then(|p| p.first()) {
@@ -1295,13 +1263,10 @@ pub fn draw_overlay_with_alpha<T: RenderTarget>(
         canvas.draw_line(cam.to_screen(x, y), cam.to_screen(x + 12.0 * ang.sin(), y - 6.0 * ang.cos()))?;
         dot(canvas, cam, x, y, 2.0, c)?;
     }
-    // Guard/civilian AI: sight cones, suspicion meters, states.
     crate::ai::overlay::draw_with_alpha(canvas, scene, &scene.ai, cam, alpha_fov)?;
     Ok(())
 }
 
-/// Scanline even-odd fill of a polygon with holes in screen space, appending 1-pixel horizontal
-/// spans inside `(0..vw, 0..vh)` to `out`.
 fn collect_polygon_spans(
     outline: &[FPoint],
     holes: &[Vec<FPoint>],
@@ -1380,10 +1345,6 @@ fn draw_screen_ring<T: RenderTarget>(canvas: &mut Canvas<T>, pts: &[FPoint]) -> 
     Ok(())
 }
 
-/// Draw a toggleable overlay of walkable `STAT` areas (coloured by reachability for the lead
-/// selected hero), obstacle holes, and transitions (doors, locked doors, stairs, ladders, climbing
-/// walls, and jumps). Area-to-area anchor lines were dropped after playtest (too cluttered); the
-/// transition segments alone show how areas connect.
 pub fn draw_accessible_overlay<T: RenderTarget>(
     canvas: &mut Canvas<T>,
     scene: &Scene,
@@ -1431,7 +1392,6 @@ pub fn draw_accessible_overlay<T: RenderTarget>(
         return Ok(());
     };
 
-    // Determine lead selected hero's movement capabilities & current walk area.
     let (caps, start_area) = selected
         .iter()
         .copied()
@@ -1482,7 +1442,6 @@ pub fn draw_accessible_overlay<T: RenderTarget>(
         vec![true; nav.areas.len()]
     };
 
-    // 1. Collect screen-space walkable polygons, scanline fills, and hole rings.
     let mut reach_spans = Vec::new();
     let mut unreach_spans = Vec::new();
     let mut reach_outlines = Vec::new();
@@ -1536,7 +1495,6 @@ pub fn draw_accessible_overlay<T: RenderTarget>(
         draw_screen_ring(canvas, h)?;
     }
 
-    // 2. Area transitions (`nav.links`): doors, locked doors, stairs, ladders, walls, and jumps.
     for link in &nav.links {
         let pa = cam.to_screen(link.a.pos.0, link.a.pos.1);
         let pb = cam.to_screen(link.b.pos.0, link.b.pos.1);
@@ -1617,7 +1575,6 @@ mod tests {
 
     #[test]
     fn camera_clamp_allows_overscroll_padding_and_centers_small_maps() {
-        // Larger map than view: overscroll padding = 0.35 * view.
         let mut cam = Camera { x: -5000.0, y: -5000.0, zoom: 1.0 };
         cam.clamp((2000, 1500), (1000, 800));
         assert!((cam.x - (-350.0)).abs() < 1e-3, "got {}", cam.x);
@@ -1629,19 +1586,16 @@ mod tests {
         assert!((cam.x - 1350.0).abs() < 1e-3, "got {}", cam.x);
         assert!((cam.y - 980.0).abs() < 1e-3, "got {}", cam.y);
 
-        // Inside padded range stays untouched.
         cam.x = -120.0;
         cam.y = 900.0;
         cam.clamp((2000, 1500), (1000, 800));
         assert!((cam.x - (-120.0)).abs() < 1e-3);
         assert!((cam.y - 900.0).abs() < 1e-3);
 
-        // Level much smaller than the view (under 30 % of it): locked centred.
         let mut small = Camera { x: 400.0, y: -300.0, zoom: 1.0 };
         small.clamp((250, 200), (1024, 768));
         assert!((small.x - (-387.0)).abs() < 1e-3, "{small:?}");
         assert!((small.y - (-284.0)).abs() < 1e-3, "{small:?}");
-        // A little smaller: centred range, nudged by the padding left over (358.4 - 112).
         let mut near = Camera { x: 400.0, y: -300.0, zoom: 1.0 };
         near.clamp((800, 600), (1024, 768));
         assert!((near.x - (800.0 - 1024.0 + 358.4)).abs() < 1e-2, "{near:?}");
@@ -1678,7 +1632,6 @@ mod tests {
 
     #[test]
     fn ring_surrounds_the_body_in_colour_then_dark_edge() {
-        // 3x3 body in a 5x5 frame (one clear pixel around it).
         let mut bits = vec![false; 25];
         for y in 1..4 {
             for x in 1..4 {
@@ -1691,7 +1644,6 @@ mod tests {
         let px = |x: u32, y: u32| &rgba[((y * w + x) * 4) as usize..((y * w + x) * 4 + 4) as usize];
         // Frame (0,0) is at (3,3); the body spans 4..=6. Body pixels stay clear.
         assert_eq!(px(5, 5)[3], 0);
-        // Right next to the body: outline colour; 3 px out: dark edge; far corner: clear.
         assert_eq!(px(7, 5), &[255, 0, 0, 235]);
         assert_eq!(px(8, 5), &[255, 0, 0, 235]);
         assert_eq!(px(9, 5), &[0, 0, 0, 150]);
@@ -1717,7 +1669,6 @@ mod tests {
 
     #[test]
     fn bleed_transparent_rgb_copies_neighbor_color_preserving_zero_alpha() {
-        // 3x3 RGBA with one opaque red pixel in the center and transparent black around it.
         let mut rgba = vec![0u8; 3 * 3 * 4];
         let center = (1 * 3 + 1) * 4;
         rgba[center..center + 4].copy_from_slice(&[200, 80, 40, 255]);
@@ -1750,7 +1701,6 @@ mod tests {
         let src: Vec<u8> = grid.into_iter().flatten().collect();
         let out = scale2x_rgba(&src, 3, 3);
         assert_eq!(out.len(), 6 * 6 * 4);
-        // Center pixel (1,1) has top=g, left=g, right=b, bottom=b -> top-left subpixel (2,2) becomes g.
         let tl = (2 * 6 + 2) * 4;
         let br = (3 * 6 + 3) * 4;
         assert_eq!(&out[tl..tl + 4], &g);
@@ -1917,17 +1867,14 @@ mod tests {
 
         let soft_px = render_pixels(&mut renderer, &mut canvas, &scene, &cam, DrawOptions::default());
 
-        // Toggle via SceneRenderer::transparent_shadows live (same renderer & cache).
         renderer.transparent_shadows = false;
         let hard_px = render_pixels(&mut renderer, &mut canvas, &scene, &cam, DrawOptions::default());
         assert_ne!(soft_px, hard_px, "disabling transparent_shadows should change shadow pixels live");
 
-        // Toggling back restores exact translucent rendering.
         renderer.transparent_shadows = true;
         let soft_again = render_pixels(&mut renderer, &mut canvas, &scene, &cam, DrawOptions::default());
         assert_eq!(soft_px, soft_again);
 
-        // DrawOptions::transparent_shadows = false also switches to opaque shadows.
         let hard_via_opts = render_pixels(
             &mut renderer,
             &mut canvas,
@@ -1997,7 +1944,6 @@ mod tests {
             .count();
         assert!(blipped_dots_before >= 3, "expected blipped minimap dots before UnBlip");
 
-        // Render the blipped soldier silhouette on an offscreen canvas.
         let focus = scene.sprites[target_sp].pos;
         let cam = Camera::centered_on((focus.0 as f32, focus.1 as f32), (160, 160), 1.0);
         let mut canvas = Canvas::from_surface(Surface::new(160, 160, PixelFormat::RGBA32).unwrap()).unwrap();
@@ -2006,7 +1952,6 @@ mod tests {
         renderer.draw(&mut canvas, &scene, &cam, 0, DrawOptions::default()).unwrap();
         let (_, _, blipped_px) = read_canvas_rgba(&mut canvas);
 
-        // Trigger the red info scroll (`Scroll_treffle_800003c1`) and advance through `RecordUnBlip`.
         let scroll_idx = scene
             .world
             .scrolls
@@ -2036,7 +1981,6 @@ mod tests {
             "after RecordUnBlip the soldier must draw its real sprite frame"
         );
 
-        // Rendering the same soldier at the same camera now shows the real sprite instead of Blip00.
         renderer.draw(&mut canvas, &scene, &cam, 0, DrawOptions::default()).unwrap();
         let (_, _, unblipped_px) = read_canvas_rgba(&mut canvas);
         assert_ne!(
@@ -2044,7 +1988,6 @@ mod tests {
             "rendered pixels must change when soldier swaps from Blip00 silhouette to real sprite"
         );
 
-        // Minimap blipped dot count drops after the three soldiers are revealed.
         hud.sync_from_scene(&scene, &[], 0);
         let blipped_dots_after = hud
             .actor_dots

@@ -30,7 +30,6 @@ pub const ESCALATE_CROSSFADE_SECS: f32 = 0.8;
 /// Crossfade time (seconds) when calming down from combat or alarm **[eng]**.
 pub const DEESCALATE_CROSSFADE_SECS: f32 = 2.0;
 
-/// Three-tier mission music mood matching `CampaignMission::music` `[ambient, alarm, fight]`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum MusicMood {
     Ambient = 0,
@@ -69,9 +68,6 @@ pub fn level_music_tracks(level: &str, mode: u32) -> [Option<String>; 3] {
     [amb.clone(), amb.clone(), amb]
 }
 
-/// Resolve `[ambient, alarm, fight]` track names for `mission_name`, preferring the
-/// `CampaignMission::music` table from `profile.cpf` and falling back per-slot to
-/// [`level_music_tracks`].
 pub fn resolve_mission_music(
     campaign: Option<&Campaign>,
     mission_name: &str,
@@ -104,7 +100,6 @@ pub fn resolve_mission_music(
     [pick(0), pick(1), pick(2)]
 }
 
-/// Classify the live mission threat mood from hero melee state and enemy AI states.
 pub fn classify_mission_mood(scene: &Scene) -> MusicMood {
     // Any active hero executing a sword strike (anim 67..=75) triggers Fight immediately.
     let hero_fighting = scene.actions.heroes.iter().any(|(&sp, h)| {
@@ -149,7 +144,6 @@ pub fn classify_mission_mood(scene: &Scene) -> MusicMood {
     }
 }
 
-/// Action requested by [`MissionMusic::step`] when a track crossfade should occur.
 #[derive(Debug, Clone, PartialEq)]
 pub struct MusicTransition {
     pub mood: MusicMood,
@@ -157,7 +151,6 @@ pub struct MusicTransition {
     pub crossfade_secs: f32,
 }
 
-/// Stateful mission music controller with asymmetric hysteresis and switch cooldowns.
 #[derive(Debug, Clone)]
 pub struct MissionMusic {
     tracks: [Option<String>; 3],
@@ -169,7 +162,6 @@ pub struct MissionMusic {
 }
 
 impl MissionMusic {
-    /// Start a fresh mission controller in [`MusicMood::Ambient`].
     pub fn new(tracks: [Option<String>; 3]) -> Self {
         let active_track = tracks[0].clone();
         Self {
@@ -229,7 +221,6 @@ impl MissionMusic {
         &self.tracks
     }
 
-    /// Track to start on initial mission load (ambient `music[0]`, if any).
     pub fn initial_track(&self) -> Option<&str> {
         self.tracks[0].as_deref()
     }
@@ -248,8 +239,6 @@ impl MissionMusic {
             .or_else(|| self.tracks[0].as_deref())
     }
 
-    /// Advance the state machine to `tick` with observed `desired` mood.
-    /// Returns `Some(MusicTransition)` only when the audio track actually needs to crossfade.
     pub fn step(&mut self, desired: MusicMood, tick: u64) -> Option<MusicTransition> {
         if desired == self.current_mood {
             self.pending_mood = None;
@@ -302,7 +291,6 @@ impl MissionMusic {
         })
     }
 
-    /// Observe `scene` at `tick` and crossfade `audio` if a transition fires.
     pub fn update(&mut self, scene: &Scene, tick: u64, audio: &mut Audio) -> Option<MusicTransition> {
         let desired = classify_mission_mood(scene);
         let tr = self.step(desired, tick)?;
@@ -331,13 +319,11 @@ mod tests {
         let mut mm = MissionMusic::new(sample_tracks());
         assert_eq!(mm.current_mood(), MusicMood::Ambient);
 
-        // Brief 2-tick alarm spike does not trigger a switch.
         assert_eq!(mm.step(MusicMood::Alarm, 10), None);
         assert_eq!(mm.step(MusicMood::Alarm, 12), None);
         assert_eq!(mm.step(MusicMood::Ambient, 13), None);
         assert_eq!(mm.current_mood(), MusicMood::Ambient);
 
-        // Sustained alarm for ESCALATE_HOLD_TICKS switches to Cast_Alarm.
         assert_eq!(mm.step(MusicMood::Alarm, 20), None);
         assert_eq!(mm.step(MusicMood::Alarm, 20 + ESCALATE_HOLD_TICKS - 1), None);
         let tr = mm.step(MusicMood::Alarm, 20 + ESCALATE_HOLD_TICKS).expect("switch to Alarm");
@@ -345,7 +331,6 @@ mod tests {
         assert_eq!(tr.track, "Cast_Alarm");
         assert_eq!(tr.crossfade_secs, ESCALATE_CROSSFADE_SECS);
 
-        // Immediate escalation to Fight respects ESCALATE_COOLDOWN_TICKS.
         let t_alarm = 20 + ESCALATE_HOLD_TICKS;
         assert_eq!(mm.step(MusicMood::Fight, t_alarm + 1), None);
         assert_eq!(mm.step(MusicMood::Fight, t_alarm + ESCALATE_COOLDOWN_TICKS - 1), None);
@@ -355,15 +340,12 @@ mod tests {
         assert_eq!(tr2.mood, MusicMood::Fight);
         assert_eq!(tr2.track, "Cast_Fight");
 
-        // Dropping back to Ambient briefly must NOT thrash down before DEESCALATE_HOLD_TICKS.
         let t_fight = t_alarm + ESCALATE_COOLDOWN_TICKS;
         assert_eq!(mm.step(MusicMood::Ambient, t_fight + 10), None);
         assert_eq!(mm.step(MusicMood::Ambient, t_fight + 10 + DEESCALATE_HOLD_TICKS - 1), None);
-        // A single Fight tick resets the de-escalation timer!
         assert_eq!(mm.step(MusicMood::Fight, t_fight + 10 + DEESCALATE_HOLD_TICKS), None);
         assert_eq!(mm.current_mood(), MusicMood::Fight);
 
-        // Continuous calm for DEESCALATE_HOLD_TICKS transitions cleanly back to Ambient.
         let t_calm = t_fight + 200;
         assert_eq!(mm.step(MusicMood::Ambient, t_calm), None);
         let tr3 = mm
@@ -395,11 +377,9 @@ mod tests {
         assert_eq!(mm.current_mood(), MusicMood::Fight);
         assert_eq!(mm.active_track(), Some("Cast_Fight"));
 
-        // Ongoing combat does not re-trigger Cast_Fight.
         assert_eq!(mm.step(MusicMood::Fight, 501), None);
         assert_eq!(mm.step(MusicMood::Fight, 600), None);
 
-        // Calming down waits the full de-escalation hold window.
         assert_eq!(mm.step(MusicMood::Ambient, 601), None);
         assert_eq!(mm.step(MusicMood::Ambient, 601 + DEESCALATE_HOLD_TICKS - 1), None);
         let tr = mm
@@ -420,7 +400,6 @@ mod tests {
         let c = Campaign::load(&gd, 1).unwrap();
         let mut audio = Audio::new_offline(&gd).unwrap();
 
-        // Every playable campaign mission's 3 music tracks resolve in DATA/Musics/.
         for m in c.missions.iter().filter(|m| m.playable()) {
             for (slot, name) in m.music.iter().enumerate() {
                 assert!(
@@ -439,7 +418,6 @@ mod tests {
             }
         }
 
-        // Offline crossfade test on H01_Lin_VL: Ambient -> Alarm -> Fight -> Ambient.
         let tracks = resolve_mission_music(Some(&c), "H01_Lin_VL", "lincoln", 1);
         assert_eq!(tracks[0].as_deref(), Some("Lincoln_D"));
         assert_eq!(tracks[1].as_deref(), Some("Cast_Alarm"));
@@ -449,7 +427,6 @@ mod tests {
         audio.play_music(mm.initial_track().unwrap()).unwrap();
         assert_eq!(audio.current_music().map(|(n, _)| n), Some("Lincoln_D"));
 
-        // Step into Alarm and Fight using an offline scene.
         let mut scene = Scene::load(&gd, "H01_Lin_VL").unwrap();
         assert_eq!(classify_mission_mood(&scene), MusicMood::Ambient);
 
@@ -479,7 +456,6 @@ mod tests {
         assert_eq!(tr_fight.track, "Cast_Fight");
         assert_eq!(audio.current_music().map(|(n, _)| n), Some("Cast_Fight"));
 
-        // Verify mixer renders non-silent crossfaded frames without clipping.
         let pcm = audio.render_frames(crate::audio::FRAMES_PER_TICK * 5);
         let peak = pcm.iter().fold(0.0f32, |acc, &x| acc.max(x.abs()));
         assert!(peak > 0.001 && peak <= 1.0, "peak={peak}");

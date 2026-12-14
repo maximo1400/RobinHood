@@ -65,7 +65,6 @@ pub const TXT_MERRY_MEN: usize = 99;
 pub const TXT_NOTHING: usize = 329;
 pub const TXT_OK: usize = 332;
 
-/// Button action of the production report modal.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ProductionReportChoice {
     Close,
@@ -323,7 +322,6 @@ pub fn draw_production_report<T: RenderTarget<Context = C>, C>(
         }
     }
 
-    // Single OK button centered at the bottom of the scroll (`BTTN 0xbe`, `y = panel.y + 389`).
     let btn_font = sys
         .font("MenuButtonEnabled")
         .or_else(|| sys.font("Debrief"))
@@ -370,7 +368,6 @@ mod tests {
         let Some(gd) = test_game_data() else { return };
         let sys = TextSystem::load(&gd).unwrap();
 
-        // Empty production -> "We have produced: Nothing" + campaign totals.
         let empty = ProductionReport {
             items: Vec::new(),
             activities: Vec::new(),
@@ -385,7 +382,6 @@ mod tests {
         assert!(lines.iter().any(|l| l.contains("92")), "{lines:?}");
         assert!(lines.iter().any(|l| l.contains("01:02")), "{lines:?}");
 
-        // Populated report: singular/plural workers, leadership, reserve full, training & healing.
         let full = ProductionReport {
             items: vec![
                 ProductionItemEntry {

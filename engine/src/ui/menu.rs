@@ -32,7 +32,6 @@ use sdl3::pixels::Color;
 use sdl3::render::{BlendMode, Canvas, FRect, RenderTarget};
 use std::path::Path;
 
-/// Visible menu page.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum MenuScreen {
     #[default]
@@ -49,7 +48,6 @@ pub enum MenuScreen {
     Cheats,
 }
 
-/// Whether [`MenuScreen::SaveLoad`] is loading or saving a mission slot.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum SaveLoadMode {
     #[default]
@@ -57,7 +55,6 @@ pub enum SaveLoadMode {
     Save,
 }
 
-/// Gameplay difficulty preset exposed in the Options menu.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Difficulty {
     Easy,
@@ -66,8 +63,6 @@ pub enum Difficulty {
     Hard,
 }
 
-/// Keyboard control preset exposed in the Options menu (`Default 1` = QWERTY/arrows, `Default 2` = numpad,
-/// `UserDefined` = custom per-action DIK scan codes stored in [`MenuSettings::custom_keys`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum KeySet {
     #[default]
@@ -119,13 +114,11 @@ impl UiScale {
         want.min(fits)
     }
 
-    /// The next size (the Options button cycles).
     pub fn next(self) -> UiScale {
         let i = Self::ALL.iter().position(|&u| u == self).unwrap_or(0);
         Self::ALL[(i + 1) % Self::ALL.len()]
     }
 
-    /// `settings.toml` value.
     pub fn config_str(self) -> &'static str {
         match self {
             UiScale::Auto => "auto",
@@ -184,8 +177,6 @@ const OPT_KEYS_Y: i32 = 444;
 const OPT_ACTIONS_Y: i32 = 482;
 const OPT_HELP_Y: i32 = 524;
 
-/// Persistent audio/graphics/difficulty/keyset settings edited in [`MenuScreen::Options`] /
-/// [`MenuScreen::Shortcuts`].
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct MenuSettings {
     pub fx_volume: f32,
@@ -216,7 +207,6 @@ pub struct MenuSettings {
 }
 
 impl MenuSettings {
-    /// Whether any custom key binding has been recorded in [`Self::custom_keys`].
     pub fn has_custom_keys(&self) -> bool {
         self.custom_keys.iter().any(|&k| k != 0)
     }
@@ -246,7 +236,6 @@ impl Default for MenuSettings {
     }
 }
 
-/// One `.rhm` campaign/skirmish mission entry discovered under `DATA/Levels/`.
 #[derive(Debug, Clone)]
 pub struct MissionEntry {
     pub stem: String,
@@ -290,7 +279,6 @@ enum BtnAction {
     BackFromSaveLoad,
     ConfirmYes,
     ConfirmNo,
-    // Profiles screen
     SelectHighlightedProfile,
     OpenNewProfile,
     OpenRenameProfile,
@@ -298,10 +286,8 @@ enum BtnAction {
     ProfileModalDifficulty(Difficulty),
     ProfileModalConfirm,
     ProfileModalCancel,
-    // Movies screen
     PlayIntroMovie,
     PlayOutroMovie,
-    // Shortcuts screen
     ShortcutPreset(KeySet),
     ScrollShortcutsUp,
     ScrollShortcutsDown,
@@ -386,8 +372,6 @@ struct ScreenLayout {
     shortcut_rows: Vec<(usize, RectI)>,
 }
 
-/// Interactive Main, Pause, Options, Mission-Select, Save/Load, Profiles, Movies, Credits, and
-/// Shortcuts menus.
 pub struct Menu {
     pub screen: MenuScreen,
     pub return_screen: MenuScreen,
@@ -431,12 +415,10 @@ pub struct Menu {
 }
 
 impl Menu {
-    /// Build menus, loading `Start.sxt` (if present) and scanning all `.rhm` missions.
     pub fn new(gd: &GameData, sys: &TextSystem) -> Result<Self> {
         Self::with_screen(gd, sys, MenuScreen::Main)
     }
 
-    /// Build menus starting on `screen`.
     pub fn with_screen(gd: &GameData, sys: &TextSystem, screen: MenuScreen) -> Result<Self> {
         let start_backdrop = gd
             .find(&["2047", "data", "Interface", "Start.sxt"])
@@ -487,13 +469,11 @@ impl Menu {
         })
     }
 
-    /// Replace active and saved settings (used at startup or when switching player profiles).
     pub fn set_settings(&mut self, settings: MenuSettings) {
         self.settings = settings;
         self.saved_settings = settings;
     }
 
-    /// Sync the profile list and active profile ID into the menu (and update [`Self::outro_unlocked`]).
     pub fn set_profiles(&mut self, profiles: Vec<PlayerProfile>, active_id: u32) {
         self.profiles = if profiles.is_empty() {
             vec![PlayerProfile::new(0, DEFAULT_PROFILE_NAME, 1)]
@@ -510,7 +490,6 @@ impl Menu {
         }
     }
 
-    /// Active player profile metadata, if present.
     pub fn active_profile(&self) -> Option<&PlayerProfile> {
         self.profiles
             .iter()
@@ -531,7 +510,6 @@ impl Menu {
         }
     }
 
-    /// Re-scan save slot headers from the platform save directory.
     pub fn refresh_save_slots(&mut self) {
         self.save_slots = list_slots();
         if self.selected_slot >= self.save_slots.len() {
@@ -543,7 +521,6 @@ impl Menu {
         self.save_slots.iter().any(SaveSlotInfo::occupied)
     }
 
-    /// Switch to `screen`, saving settings when entering [`MenuScreen::Options`].
     pub fn open(&mut self, screen: MenuScreen) {
         if screen == MenuScreen::Options && !matches!(self.screen, MenuScreen::Options | MenuScreen::Shortcuts | MenuScreen::Cheats) {
             self.return_screen = self.screen;
@@ -584,7 +561,6 @@ impl Menu {
         self.shortcuts_status = None;
     }
 
-    /// Open [`MenuScreen::SaveLoad`] in Load or Save mode, remembering `self.screen`.
     pub fn open_save_load(&mut self, mode: SaveLoadMode) {
         if self.screen != MenuScreen::SaveLoad {
             self.return_screen = self.screen;
@@ -605,12 +581,10 @@ impl Menu {
         self.profile_modal = None;
     }
 
-    /// Configure the viewport dimensions before the first [`Self::draw`].
     pub fn set_view_size(&mut self, width: u32, height: u32) {
         self.last_view = (width.max(1) as i32, height.max(1) as i32);
     }
 
-    /// Handle an SDL3 event, updating menu state, playing `menu.fxg` SFX, and returning any [`UiAction`].
     pub fn handle_event(
         &mut self,
         event: &Event,
@@ -1506,7 +1480,12 @@ impl Menu {
 
     fn layout(&self, sys: &TextSystem) -> ScreenLayout {
         let (vw, vh) = self.last_view;
+        use BtnAction::*;
+
         let mut buttons = Vec::new();
+        let mut button = |rect, label, action, enabled, selected| {
+            buttons.push(BtnSpec { rect, label, action, enabled, selected });
+        };
         let mut sliders = Vec::new();
         let mut toggles = Vec::new();
         let mut mission_rows = Vec::new();
@@ -1526,45 +1505,29 @@ impl Menu {
                 let start_y = (vh as f32 * 0.54).round() as i32;
                 let can_play = !self.missions.is_empty();
                 let can_load = self.has_any_save();
-                let left_defs: Vec<(String, BtnAction, bool)> = if self.has_campaign_progress {
+                let mut left = if self.has_campaign_progress {
                     vec![
-                        (self.label_or(sys, 9, "Continue"), BtnAction::QuickPlay, can_play),
-                        ("New game".to_string(), BtnAction::NewGame, can_play),
-                        (self.label_or(sys, 297, "Select mission"), BtnAction::OpenMissionSelect, can_play),
-                        (self.label_or(sys, 10, "Load"), BtnAction::LoadGame, can_load),
-                        (self.label_or(sys, 4, "Exit to windows"), BtnAction::QuitGame, true),
+                        (self.label_or(sys, 9, "Continue"), QuickPlay, can_play),
+                        ("New game".to_string(), NewGame, can_play),
                     ]
                 } else {
-                    vec![
-                        (self.label_or(sys, 0, "Play!"), BtnAction::QuickPlay, can_play),
-                        (self.label_or(sys, 297, "Select mission"), BtnAction::OpenMissionSelect, can_play),
-                        (self.label_or(sys, 10, "Load"), BtnAction::LoadGame, can_load),
-                        (self.label_or(sys, 4, "Exit to windows"), BtnAction::QuitGame, true),
-                    ]
+                    vec![(self.label_or(sys, 0, "Play!"), QuickPlay, can_play)]
                 };
-                let right_defs: Vec<(String, BtnAction, bool)> = vec![
-                    (self.label_or(sys, 1, "Select player"), BtnAction::OpenProfiles, true),
-                    (self.label_or(sys, 12, "Options"), BtnAction::OpenOptions, true),
-                    (self.label_or(sys, 2, "Show movies"), BtnAction::OpenMovies, true),
-                    (self.label_or(sys, 3, "Credits"), BtnAction::OpenCredits, true),
+                left.extend([
+                    (self.label_or(sys, 297, "Select mission"), OpenMissionSelect, can_play),
+                    (self.label_or(sys, 10, "Load"), LoadGame, can_load),
+                    (self.label_or(sys, 4, "Exit to windows"), QuitGame, true),
+                ]);
+                let right = vec![
+                    (self.label_or(sys, 1, "Select player"), OpenProfiles, true),
+                    (self.label_or(sys, 12, "Options"), OpenOptions, true),
+                    (self.label_or(sys, 2, "Show movies"), OpenMovies, true),
+                    (self.label_or(sys, 3, "Credits"), OpenCredits, true),
                 ];
-                for (i, (label, action, enabled)) in left_defs.into_iter().enumerate() {
-                    buttons.push(BtnSpec {
-                        rect: RectI::new(lx, start_y + i as i32 * (bh + gap_y), bw, bh),
-                        label,
-                        action,
-                        enabled,
-                        selected: false,
-                    });
-                }
-                for (i, (label, action, enabled)) in right_defs.into_iter().enumerate() {
-                    buttons.push(BtnSpec {
-                        rect: RectI::new(rx, start_y + i as i32 * (bh + gap_y), bw, bh),
-                        label,
-                        action,
-                        enabled,
-                        selected: false,
-                    });
+                for (x, column) in [(lx, left), (rx, right)] {
+                    for (i, (label, action, enabled)) in column.into_iter().enumerate() {
+                        button(RectI::new(x, start_y + i as i32 * (bh + gap_y), bw, bh), label, action, enabled, false);
+                    }
                 }
             }
             MenuScreen::Pause => {
@@ -1578,21 +1541,15 @@ impl Menu {
                 let start_y = sy + 96;
                 let gap = 12;
                 let defs = [
-                    (self.label_or(sys, 9, "Continue"), BtnAction::ResumeGame, true),
-                    (self.label_or(sys, 10, "Load"), BtnAction::LoadGame, self.has_any_save()),
-                    (self.label_or(sys, 11, "Save"), BtnAction::SaveGame, true),
-                    (self.label_or(sys, 12, "Options"), BtnAction::OpenOptions, true),
-                    (self.label_or(sys, 13, "Restart"), BtnAction::RestartMission, true),
-                    (self.label_or(sys, 14, "Quit"), BtnAction::ReturnFromPause, true),
+                    (self.label_or(sys, 9, "Continue"), ResumeGame, true),
+                    (self.label_or(sys, 10, "Load"), LoadGame, self.has_any_save()),
+                    (self.label_or(sys, 11, "Save"), SaveGame, true),
+                    (self.label_or(sys, 12, "Options"), OpenOptions, true),
+                    (self.label_or(sys, 13, "Restart"), RestartMission, true),
+                    (self.label_or(sys, 14, "Quit"), ReturnFromPause, true),
                 ];
                 for (i, (label, action, enabled)) in defs.into_iter().enumerate() {
-                    buttons.push(BtnSpec {
-                        rect: RectI::new(bx, start_y + i as i32 * (bh + gap), bw, bh),
-                        label,
-                        action,
-                        enabled,
-                        selected: false,
-                    });
+                    button(RectI::new(bx, start_y + i as i32 * (bh + gap), bw, bh), label, action, enabled, false);
                 }
             }
             MenuScreen::Options => {
@@ -1656,86 +1613,59 @@ impl Menu {
                 .into_iter()
                 .enumerate()
                 {
-                    buttons.push(BtnSpec {
-                        rect: RectI::new(dx0 + i as i32 * (dbw + 10), diff_y, dbw, 34),
-                        label: self.label_or(sys, idx, fb),
-                        action: BtnAction::SetDifficulty(d),
-                        enabled: true,
-                        selected: self.settings.difficulty == d,
-                    });
+                    button(
+                        RectI::new(dx0 + i as i32 * (dbw + 10), diff_y, dbw, 34),
+                        self.label_or(sys, idx, fb), SetDifficulty(d), true, self.settings.difficulty == d,
+                    );
                 }
 
                 // UI size and zoom range [eng], then Cheats [eng]: the codes of the F11 console
                 // as buttons, while a mission runs. Use the last free graphics cell.
-                buttons.push(BtnSpec {
-                    rect: RectI::new(dx0, py + OPT_SCALE_Y, 120, 34),
-                    label: self.settings.ui_scale.label().to_string(),
-                    action: BtnAction::CycleUiScale,
-                    enabled: true,
-                    selected: false,
-                });
-                buttons.push(BtnSpec {
-                    rect: RectI::new(px + 348, py + OPT_SCALE_Y, 120, 34),
-                    label: if self.settings.wide_zoom { "Far" } else { "Classic" }.to_string(),
-                    action: BtnAction::ToggleWideZoom,
-                    enabled: true,
-                    selected: false,
-                });
-                buttons.push(BtnSpec {
-                    rect: RectI::new(px + 276, py + OPT_TOGGLE_Y + 3 * OPT_TOGGLE_STEP, 180, 26),
-                    label: "Cheats...".to_string(),
-                    action: BtnAction::OpenCheats,
-                    enabled: self.return_screen == MenuScreen::Pause,
-                    selected: false,
-                });
+                button(
+                    RectI::new(dx0, py + OPT_SCALE_Y, 120, 34),
+                    self.settings.ui_scale.label().to_string(), CycleUiScale, true, false,
+                );
+                button(
+                    RectI::new(px + 348, py + OPT_SCALE_Y, 120, 34),
+                    if self.settings.wide_zoom { "Far" } else { "Classic" }.to_string(), ToggleWideZoom, true, false,
+                );
+                button(
+                    RectI::new(px + 276, py + OPT_TOGGLE_Y + 3 * OPT_TOGGLE_STEP, 180, 26),
+                    "Cheats...".to_string(), OpenCheats, self.return_screen == MenuScreen::Pause, false,
+                );
 
                 let ks_y = py + OPT_KEYS_Y;
                 let kbw = dbw;
                 let gap = 10;
                 let kx0 = dx0;
-                for (i, (idx, fb, ks)) in [
-                    (0, "Modern", KeySet::Wasd),
-                    (0, "Original", KeySet::Default1),
-                    (0, "Numpad", KeySet::Default2),
+                for (i, (fb, ks)) in [
+                    ("Modern", KeySet::Wasd),
+                    ("Original", KeySet::Default1),
+                    ("Numpad", KeySet::Default2),
                 ]
                 .into_iter()
                 .enumerate()
                 {
-                    buttons.push(BtnSpec {
-                        rect: RectI::new(kx0 + i as i32 * (kbw + gap), ks_y, kbw, 34),
-                        label: if idx == 0 { fb.to_string() } else { self.label_or(sys, idx, fb) },
-                        action: BtnAction::SetKeySet(ks),
-                        enabled: true,
-                        selected: self.settings.key_set == ks,
-                    });
+                    button(
+                        RectI::new(kx0 + i as i32 * (kbw + gap), ks_y, kbw, 34),
+                        fb.to_string(), SetKeySet(ks), true, self.settings.key_set == ks,
+                    );
                 }
 
                 let act_y = py + OPT_ACTIONS_Y;
                 let abw = 132;
                 let agap = 10;
                 let ax0 = px + (pw - (abw * 3 + agap * 2)) / 2;
-                buttons.push(BtnSpec {
-                    rect: RectI::new(ax0, act_y, abw, 39),
-                    label: self.label_or(sys, 15, "OK"),
-                    action: BtnAction::ConfirmOptions,
-                    enabled: true,
-                    selected: false,
-                });
+                button(RectI::new(ax0, act_y, abw, 39), self.label_or(sys, 15, "OK"), ConfirmOptions, true, false);
                 let custom_lbl = self.label_or(sys, 20, "Shortcuts");
-                buttons.push(BtnSpec {
-                    rect: RectI::new(ax0 + abw + agap, act_y, abw, 39),
-                    label: custom_lbl,
-                    action: BtnAction::OpenShortcuts,
-                    enabled: true,
-                    selected: self.settings.key_set == KeySet::UserDefined,
-                });
-                buttons.push(BtnSpec {
-                    rect: RectI::new(ax0 + (abw + agap) * 2, act_y, abw, 39),
-                    label: self.label_or(sys, 16, "Cancel"),
-                    action: BtnAction::CancelOptions,
-                    enabled: true,
-                    selected: false,
-                });
+                button(
+                    RectI::new(ax0 + abw + agap, act_y, abw, 39),
+                    custom_lbl, OpenShortcuts, true, self.settings.key_set == KeySet::UserDefined,
+                );
+                button(
+                    RectI::new(ax0 + (abw + agap) * 2, act_y, abw, 39),
+                    self.label_or(sys, 16, "Cancel"), CancelOptions, true, false,
+                );
             }
             MenuScreen::MissionSelect => {
                 let panel_w = (vw - 64).min(960);
@@ -1761,40 +1691,24 @@ impl Menu {
                     ));
                 }
 
-                // Scroll arrows beside mission list
                 let arrow_x = list_rect.x + list_rect.w + 8;
-                buttons.push(BtnSpec {
-                    rect: RectI::new(arrow_x, list_rect.y, 26, 26),
-                    label: String::new(),
-                    action: BtnAction::ScrollMissionsUp,
-                    enabled: self.mission_scroll > 0,
-                    selected: false,
-                });
-                buttons.push(BtnSpec {
-                    rect: RectI::new(arrow_x, list_rect.y + list_rect.h - 26, 26, 26),
-                    label: String::new(),
-                    action: BtnAction::ScrollMissionsDown,
-                    enabled: self.mission_scroll + max_rows < self.missions.len(),
-                    selected: false,
-                });
+                button(
+                    RectI::new(arrow_x, list_rect.y, 26, 26),
+                    String::new(), ScrollMissionsUp, self.mission_scroll > 0, false,
+                );
+                button(
+                    RectI::new(arrow_x, list_rect.y + list_rect.h - 26, 26, 26),
+                    String::new(), ScrollMissionsDown, self.mission_scroll + max_rows < self.missions.len(), false,
+                );
 
                 let right_x = px + left_w + 26;
                 let right_w = panel_w - left_w - 50;
                 let btn_y = py + panel_h - 56;
-                buttons.push(BtnSpec {
-                    rect: RectI::new(right_x, btn_y, (right_w - 14).min(238), 39),
-                    label: self.label_or(sys, 323, "Play this mission"),
-                    action: BtnAction::StartSelectedMission,
-                    enabled: !self.missions.is_empty(),
-                    selected: false,
-                });
-                buttons.push(BtnSpec {
-                    rect: RectI::new(px + panel_w - 190, btn_y, 166, 39),
-                    label: self.label_or(sys, 17, "Back"),
-                    action: BtnAction::BackToMain,
-                    enabled: true,
-                    selected: false,
-                });
+                button(
+                    RectI::new(right_x, btn_y, (right_w - 14).min(238), 39),
+                    self.label_or(sys, 323, "Play this mission"), StartSelectedMission, !self.missions.is_empty(), false,
+                );
+                button(RectI::new(px + panel_w - 190, btn_y, 166, 39), self.label_or(sys, 17, "Back"), BackToMain, true, false);
             }
             MenuScreen::SaveLoad => {
                 if self.confirm.is_some() {
@@ -1807,20 +1721,8 @@ impl Menu {
                     let gap = 24;
                     let bx = mx + (mw - (bw * 2 + gap)) / 2;
                     let by = my + mh - bh - 20;
-                    buttons.push(BtnSpec {
-                        rect: RectI::new(bx, by, bw, bh),
-                        label: self.label_or(sys, 330, "Yes"),
-                        action: BtnAction::ConfirmYes,
-                        enabled: true,
-                        selected: false,
-                    });
-                    buttons.push(BtnSpec {
-                        rect: RectI::new(bx + bw + gap, by, bw, bh),
-                        label: self.label_or(sys, 331, "No"),
-                        action: BtnAction::ConfirmNo,
-                        enabled: true,
-                        selected: false,
-                    });
+                    button(RectI::new(bx, by, bw, bh), self.label_or(sys, 330, "Yes"), ConfirmYes, true, false);
+                    button(RectI::new(bx + bw + gap, by, bw, bh), self.label_or(sys, 331, "No"), ConfirmNo, true, false);
                 } else {
                     let panel_w = (vw - 64).min(760);
                     let panel_h = (vh - 64).min(560);
@@ -1847,27 +1749,15 @@ impl Menu {
                         SaveLoadMode::Load => (self.label_or(sys, 10, "Load"), selected.is_some_and(|s| s.header.is_some())),
                         SaveLoadMode::Save => (self.label_or(sys, 11, "Save"), valid_sel),
                     };
-                    buttons.push(BtnSpec {
-                        rect: RectI::new(px + 28, btn_y, 176, 39),
-                        label: confirm_label,
-                        action: BtnAction::ConfirmSlotAction,
-                        enabled: confirm_ok,
-                        selected: false,
-                    });
-                    buttons.push(BtnSpec {
-                        rect: RectI::new(px + 216, btn_y, 160, 39),
-                        label: self.label_or(sys, 8, "Delete"),
-                        action: BtnAction::DeleteSelectedSlot,
-                        enabled: occupied,
-                        selected: false,
-                    });
-                    buttons.push(BtnSpec {
-                        rect: RectI::new(px + panel_w - 194, btn_y, 166, 39),
-                        label: self.label_or(sys, 17, "Back"),
-                        action: BtnAction::BackFromSaveLoad,
-                        enabled: true,
-                        selected: false,
-                    });
+                    button(RectI::new(px + 28, btn_y, 176, 39), confirm_label, ConfirmSlotAction, confirm_ok, false);
+                    button(
+                        RectI::new(px + 216, btn_y, 160, 39),
+                        self.label_or(sys, 8, "Delete"), DeleteSelectedSlot, occupied, false,
+                    );
+                    button(
+                        RectI::new(px + panel_w - 194, btn_y, 166, 39),
+                        self.label_or(sys, 17, "Back"), BackFromSaveLoad, true, false,
+                    );
                 }
             }
             MenuScreen::Profiles => {
@@ -1883,20 +1773,14 @@ impl Menu {
                             let gap = 24;
                             let bx = mx + (mw - (bw * 2 + gap)) / 2;
                             let by = my + mh - bh - 20;
-                            buttons.push(BtnSpec {
-                                rect: RectI::new(bx, by, bw, bh),
-                                label: self.label_or(sys, 330, "Yes"),
-                                action: BtnAction::ProfileModalConfirm,
-                                enabled: true,
-                                selected: false,
-                            });
-                            buttons.push(BtnSpec {
-                                rect: RectI::new(bx + bw + gap, by, bw, bh),
-                                label: self.label_or(sys, 331, "No"),
-                                action: BtnAction::ProfileModalCancel,
-                                enabled: true,
-                                selected: false,
-                            });
+                            button(
+                                RectI::new(bx, by, bw, bh),
+                                self.label_or(sys, 330, "Yes"), ProfileModalConfirm, true, false,
+                            );
+                            button(
+                                RectI::new(bx + bw + gap, by, bw, bh),
+                                self.label_or(sys, 331, "No"), ProfileModalCancel, true, false,
+                            );
                         }
                         ProfileModal::New { difficulty, .. } => {
                             let mw = 480;
@@ -1915,33 +1799,21 @@ impl Menu {
                             .into_iter()
                             .enumerate()
                             {
-                                buttons.push(BtnSpec {
-                                    rect: RectI::new(dx0 + i as i32 * (dbw + dgap), dy, dbw, 34),
-                                    label: self.label_or(sys, idx, fb),
-                                    action: BtnAction::ProfileModalDifficulty(d),
-                                    enabled: true,
-                                    selected: *difficulty == d,
-                                });
+                                button(
+                                    RectI::new(dx0 + i as i32 * (dbw + dgap), dy, dbw, 34),
+                                    self.label_or(sys, idx, fb), ProfileModalDifficulty(d), true, *difficulty == d,
+                                );
                             }
                             let bw = 152;
                             let bh = 38;
                             let gap = 24;
                             let bx = mx + (mw - (bw * 2 + gap)) / 2;
                             let by = my + mh - bh - 18;
-                            buttons.push(BtnSpec {
-                                rect: RectI::new(bx, by, bw, bh),
-                                label: self.label_or(sys, 15, "OK"),
-                                action: BtnAction::ProfileModalConfirm,
-                                enabled: true,
-                                selected: false,
-                            });
-                            buttons.push(BtnSpec {
-                                rect: RectI::new(bx + bw + gap, by, bw, bh),
-                                label: self.label_or(sys, 16, "Cancel"),
-                                action: BtnAction::ProfileModalCancel,
-                                enabled: true,
-                                selected: false,
-                            });
+                            button(RectI::new(bx, by, bw, bh), self.label_or(sys, 15, "OK"), ProfileModalConfirm, true, false);
+                            button(
+                                RectI::new(bx + bw + gap, by, bw, bh),
+                                self.label_or(sys, 16, "Cancel"), ProfileModalCancel, true, false,
+                            );
                         }
                         ProfileModal::Rename { .. } => {
                             let mw = 460;
@@ -1953,20 +1825,11 @@ impl Menu {
                             let gap = 24;
                             let bx = mx + (mw - (bw * 2 + gap)) / 2;
                             let by = my + mh - bh - 18;
-                            buttons.push(BtnSpec {
-                                rect: RectI::new(bx, by, bw, bh),
-                                label: self.label_or(sys, 15, "OK"),
-                                action: BtnAction::ProfileModalConfirm,
-                                enabled: true,
-                                selected: false,
-                            });
-                            buttons.push(BtnSpec {
-                                rect: RectI::new(bx + bw + gap, by, bw, bh),
-                                label: self.label_or(sys, 16, "Cancel"),
-                                action: BtnAction::ProfileModalCancel,
-                                enabled: true,
-                                selected: false,
-                            });
+                            button(RectI::new(bx, by, bw, bh), self.label_or(sys, 15, "OK"), ProfileModalConfirm, true, false);
+                            button(
+                                RectI::new(bx + bw + gap, by, bw, bh),
+                                self.label_or(sys, 16, "Cancel"), ProfileModalCancel, true, false,
+                            );
                         }
                     }
                 } else {
@@ -1997,20 +1860,14 @@ impl Menu {
                     let bgap = 12;
                     let bx0 = px + (panel_w - (bw * 5 + bgap * 4)) / 2;
                     let defs = [
-                        (self.label_or(sys, 5, "Select"), BtnAction::SelectHighlightedProfile, has_sel),
-                        (self.label_or(sys, 6, "New"), BtnAction::OpenNewProfile, self.profiles.len() < MAX_PROFILES),
-                        (self.label_or(sys, 7, "Rename"), BtnAction::OpenRenameProfile, has_sel),
-                        (self.label_or(sys, 8, "Delete"), BtnAction::OpenDeleteProfile, has_sel && self.profiles.len() > 1),
-                        (self.label_or(sys, 17, "Back"), BtnAction::BackToMain, true),
+                        (self.label_or(sys, 5, "Select"), SelectHighlightedProfile, has_sel),
+                        (self.label_or(sys, 6, "New"), OpenNewProfile, self.profiles.len() < MAX_PROFILES),
+                        (self.label_or(sys, 7, "Rename"), OpenRenameProfile, has_sel),
+                        (self.label_or(sys, 8, "Delete"), OpenDeleteProfile, has_sel && self.profiles.len() > 1),
+                        (self.label_or(sys, 17, "Back"), BackToMain, true),
                     ];
                     for (i, (label, action, enabled)) in defs.into_iter().enumerate() {
-                        buttons.push(BtnSpec {
-                            rect: RectI::new(bx0 + i as i32 * (bw + bgap), btn_y, bw, 39),
-                            label,
-                            action,
-                            enabled,
-                            selected: false,
-                        });
+                        button(RectI::new(bx0 + i as i32 * (bw + bgap), btn_y, bw, 39), label, action, enabled, false);
                     }
                 }
             }
@@ -2024,27 +1881,15 @@ impl Menu {
                 let mgap = 36;
                 let mx0 = px + (panel_w - (mw * 2 + mgap)) / 2;
                 let my = py + 104;
-                buttons.push(BtnSpec {
-                    rect: RectI::new(mx0, my, mw, mh),
-                    label: "Intro".to_string(),
-                    action: BtnAction::PlayIntroMovie,
-                    enabled: true,
-                    selected: false,
-                });
-                buttons.push(BtnSpec {
-                    rect: RectI::new(mx0 + mw + mgap, my, mw, mh),
-                    label: "Outro".to_string(),
-                    action: BtnAction::PlayOutroMovie,
-                    enabled: self.outro_unlocked,
-                    selected: false,
-                });
-                buttons.push(BtnSpec {
-                    rect: RectI::new(px + (panel_w - 180) / 2, py + panel_h - 58, 180, 39),
-                    label: self.label_or(sys, 15, "OK"),
-                    action: BtnAction::BackToMain,
-                    enabled: true,
-                    selected: false,
-                });
+                button(RectI::new(mx0, my, mw, mh), "Intro".to_string(), PlayIntroMovie, true, false);
+                button(
+                    RectI::new(mx0 + mw + mgap, my, mw, mh),
+                    "Outro".to_string(), PlayOutroMovie, self.outro_unlocked, false,
+                );
+                button(
+                    RectI::new(px + (panel_w - 180) / 2, py + panel_h - 58, 180, 39),
+                    self.label_or(sys, 15, "OK"), BackToMain, true, false,
+                );
             }
             MenuScreen::Cheats => {
                 let (pw, ph) = (OPT_W, OPT_H);
@@ -2057,21 +1902,15 @@ impl Menu {
                         Some(false) => format!("{}: OFF", info.code),
                         None => info.code.to_string(),
                     };
-                    buttons.push(BtnSpec {
-                        rect: RectI::new(px + 52, py + CHEAT_ROW_Y + i as i32 * CHEAT_ROW_STEP, CHEAT_BTN_W, 34),
-                        label,
-                        action: BtnAction::RunCheat(info.cheat),
-                        enabled: true,
-                        selected: on == Some(true),
-                    });
+                    button(
+                        RectI::new(px + 52, py + CHEAT_ROW_Y + i as i32 * CHEAT_ROW_STEP, CHEAT_BTN_W, 34),
+                        label, RunCheat(info.cheat), true, on == Some(true),
+                    );
                 }
-                buttons.push(BtnSpec {
-                    rect: RectI::new(px + (pw - 132) / 2, py + OPT_ACTIONS_Y, 132, 39),
-                    label: self.label_or(sys, 15, "OK"),
-                    action: BtnAction::CloseCheats,
-                    enabled: true,
-                    selected: false,
-                });
+                button(
+                    RectI::new(px + (pw - 132) / 2, py + OPT_ACTIONS_Y, 132, 39),
+                    self.label_or(sys, 15, "OK"), CloseCheats, true, false,
+                );
             }
             MenuScreen::Credits => {
                 // Full-screen scrolling credits (`FUN_0052f540`): click anywhere or press Esc/Space/Enter to exit.
@@ -2082,7 +1921,6 @@ impl Menu {
                 let px = (vw - panel_w) / 2;
                 let py = (vh - panel_h) / 2;
 
-                // Top preset bar: Modern, Default 1, Default 2, User defined
                 let pbw = 166;
                 let pgap = 10;
                 let px0 = px + (panel_w - (pbw * 4 + pgap * 3)) / 2;
@@ -2096,13 +1934,10 @@ impl Menu {
                 .into_iter()
                 .enumerate()
                 {
-                    buttons.push(BtnSpec {
-                        rect: RectI::new(px0 + i as i32 * (pbw + pgap), preset_y, pbw, 34),
-                        label,
-                        action: BtnAction::ShortcutPreset(ks),
-                        enabled: true,
-                        selected: self.shortcuts_key_set == ks,
-                    });
+                    button(
+                        RectI::new(px0 + i as i32 * (pbw + pgap), preset_y, pbw, 34),
+                        label, ShortcutPreset(ks), true, self.shortcuts_key_set == ks,
+                    );
                 }
 
                 // Scrollable 28-action binding rows (`TEXT 0xF443B[151..=178]`)
@@ -2122,46 +1957,25 @@ impl Menu {
                 }
 
                 let arrow_x = list_x + list_w + 10;
-                buttons.push(BtnSpec {
-                    rect: RectI::new(arrow_x, list_y, 26, 26),
-                    label: String::new(),
-                    action: BtnAction::ScrollShortcutsUp,
-                    enabled: self.shortcuts_scroll > 0,
-                    selected: false,
-                });
-                buttons.push(BtnSpec {
-                    rect: RectI::new(arrow_x, list_y + list_h - 26, 26, 26),
-                    label: String::new(),
-                    action: BtnAction::ScrollShortcutsDown,
-                    enabled: self.shortcuts_scroll + max_rows < NUM_ACTIVE_KEYS,
-                    selected: false,
-                });
+                button(RectI::new(arrow_x, list_y, 26, 26), String::new(), ScrollShortcutsUp, self.shortcuts_scroll > 0, false);
+                button(
+                    RectI::new(arrow_x, list_y + list_h - 26, 26, 26),
+                    String::new(), ScrollShortcutsDown, self.shortcuts_scroll + max_rows < NUM_ACTIVE_KEYS, false,
+                );
 
                 let btn_y = py + panel_h - 56;
                 let bw = 166;
                 let bgap = 16;
                 let bx0 = px + (panel_w - (bw * 3 + bgap * 2)) / 2;
-                buttons.push(BtnSpec {
-                    rect: RectI::new(bx0, btn_y, bw, 39),
-                    label: self.label_or(sys, 15, "OK"),
-                    action: BtnAction::ConfirmShortcuts,
-                    enabled: true,
-                    selected: false,
-                });
-                buttons.push(BtnSpec {
-                    rect: RectI::new(bx0 + bw + bgap, btn_y, bw, 39),
-                    label: "Unbind".to_string(),
-                    action: BtnAction::ClearSelectedShortcut,
-                    enabled: self.shortcuts_selected < NUM_ACTIVE_KEYS,
-                    selected: false,
-                });
-                buttons.push(BtnSpec {
-                    rect: RectI::new(bx0 + (bw + bgap) * 2, btn_y, bw, 39),
-                    label: self.label_or(sys, 16, "Cancel"),
-                    action: BtnAction::CancelShortcuts,
-                    enabled: true,
-                    selected: false,
-                });
+                button(RectI::new(bx0, btn_y, bw, 39), self.label_or(sys, 15, "OK"), ConfirmShortcuts, true, false);
+                button(
+                    RectI::new(bx0 + bw + bgap, btn_y, bw, 39),
+                    "Unbind".to_string(), ClearSelectedShortcut, self.shortcuts_selected < NUM_ACTIVE_KEYS, false,
+                );
+                button(
+                    RectI::new(bx0 + (bw + bgap) * 2, btn_y, bw, 39),
+                    self.label_or(sys, 16, "Cancel"), CancelShortcuts, true, false,
+                );
             }
         }
 
@@ -2176,7 +1990,6 @@ impl Menu {
         }
     }
 
-    /// Render the active menu screen over the full canvas.
     pub fn draw<T: RenderTarget<Context = C>, C>(
         &mut self,
         canvas: &mut Canvas<T>,
@@ -2343,8 +2156,6 @@ impl Menu {
         Ok(())
     }
 
-    /// Options entry under the mouse: a toggle row (label or wax seal), a difficulty / filtering /
-    /// key-set button, or a volume slider.
     fn options_help_target(&self, layout: &ScreenLayout, px: i32) -> Option<OptionHelp> {
         let (mx, my) = self.mouse_pos;
         for tg in &layout.toggles {
@@ -2485,7 +2296,6 @@ impl Menu {
 
         self.draw_buttons(canvas, tex, tr, sys, &layout.buttons)?;
 
-        // Help line at the foot of the scroll for the option under the mouse.
         if let Some(lf) = label_font {
             let help = self.options_help_target(layout, px).map(option_help).filter(|t| !t.is_empty());
             let text = help.unwrap_or("Point at an option for a short explanation.");
@@ -2569,17 +2379,7 @@ impl Menu {
         let px = (vw - panel_w) / 2;
         let py = (vh - panel_h) / 2;
 
-        canvas.set_draw_color(Color::RGBA(20, 16, 11, 232));
-        let _ = canvas.fill_rect(FRect::new(px as f32, py as f32, panel_w as f32, panel_h as f32));
-        canvas.set_draw_color(Color::RGBA(154, 126, 72, 235));
-        let _ = canvas.draw_rect(FRect::new(px as f32, py as f32, panel_w as f32, panel_h as f32));
-        canvas.set_draw_color(Color::RGBA(82, 66, 38, 220));
-        let _ = canvas.draw_rect(FRect::new(
-            (px + 3) as f32,
-            (py + 3) as f32,
-            (panel_w - 6) as f32,
-            (panel_h - 6) as f32,
-        ));
+        draw_panel(canvas, RectI::new(px, py, panel_w, panel_h), 232);
 
         if let Some(title_font) = sys
             .font("MissionTitle")
@@ -2605,29 +2405,7 @@ impl Menu {
             let is_sel = idx == self.selected_slot;
             let is_hov = self.hover == Some(HoverTarget::SaveSlotRow(idx));
 
-            let slot = if is_sel { 2 } else if is_hov { 1 } else { 0 };
-            if let Some(ResBody::Masked { slots, .. }) = sys.default_res.get(NPTF_BAR).map(|e| &e.body)
-                && let Some(img) = find_slot(slots, slot).or_else(|| slots.first().map(|(_, i)| i))
-            {
-                tex.draw_res_rect(canvas, NPTF_BAR, slot, img, None, rect.to_frect())?;
-            } else {
-                canvas.set_draw_color(if is_sel {
-                    Color::RGBA(72, 58, 32, 235)
-                } else if is_hov {
-                    Color::RGBA(52, 42, 26, 220)
-                } else {
-                    Color::RGBA(32, 26, 18, 210)
-                });
-                let _ = canvas.fill_rect(rect.to_frect());
-            }
-
-            if is_sel {
-                canvas.set_draw_color(Color::RGBA(246, 212, 98, 240));
-                let _ = canvas.draw_rect(rect.to_frect());
-            } else if is_hov {
-                canvas.set_draw_color(Color::RGBA(175, 146, 86, 190));
-                let _ = canvas.draw_rect(rect.to_frect());
-            }
+            draw_list_row(canvas, tex, sys, rect, is_sel, is_hov)?;
 
             let label = match &entry.header {
                 Some(h) => {
@@ -2657,12 +2435,7 @@ impl Menu {
             let _ = canvas.fill_rect(FRect::new(0.0, 0.0, vw as f32, vh as f32));
             let mw = 460;
             let mh = 180;
-            let mx = (vw - mw) / 2;
-            let my = (vh - mh) / 2;
-            canvas.set_draw_color(Color::RGBA(26, 21, 14, 245));
-            let _ = canvas.fill_rect(FRect::new(mx as f32, my as f32, mw as f32, mh as f32));
-            canvas.set_draw_color(Color::RGBA(198, 162, 86, 245));
-            let _ = canvas.draw_rect(FRect::new(mx as f32, my as f32, mw as f32, mh as f32));
+            let (mx, my) = draw_modal(canvas, vw, vh, mw, mh);
             let prompt = match kind {
                 ConfirmKind::Delete(_) => self.label_or(sys, 32, "Are you sure you want to delete this saved game ?"),
                 ConfirmKind::Overwrite(_) => self.label_or(sys, 33, "Are you sure you want to overwrite this saved game ?"),
@@ -2697,17 +2470,7 @@ impl Menu {
         let px = (vw - panel_w) / 2;
         let py = (vh - panel_h) / 2;
 
-        canvas.set_draw_color(Color::RGBA(20, 16, 11, 232));
-        let _ = canvas.fill_rect(FRect::new(px as f32, py as f32, panel_w as f32, panel_h as f32));
-        canvas.set_draw_color(Color::RGBA(154, 126, 72, 235));
-        let _ = canvas.draw_rect(FRect::new(px as f32, py as f32, panel_w as f32, panel_h as f32));
-        canvas.set_draw_color(Color::RGBA(82, 66, 38, 220));
-        let _ = canvas.draw_rect(FRect::new(
-            (px + 3) as f32,
-            (py + 3) as f32,
-            (panel_w - 6) as f32,
-            (panel_h - 6) as f32,
-        ));
+        draw_panel(canvas, RectI::new(px, py, panel_w, panel_h), 232);
 
         if let Some(title_font) = sys
             .font("MissionTitle")
@@ -2731,29 +2494,7 @@ impl Menu {
             let is_hov = self.hover == Some(HoverTarget::ProfileRow(idx));
             let is_active = p.id == self.active_profile_id;
 
-            let slot = if is_sel { 2 } else if is_hov { 1 } else { 0 };
-            if let Some(ResBody::Masked { slots, .. }) = sys.default_res.get(NPTF_BAR).map(|e| &e.body)
-                && let Some(img) = find_slot(slots, slot).or_else(|| slots.first().map(|(_, i)| i))
-            {
-                tex.draw_res_rect(canvas, NPTF_BAR, slot, img, None, rect.to_frect())?;
-            } else {
-                canvas.set_draw_color(if is_sel {
-                    Color::RGBA(72, 58, 32, 235)
-                } else if is_hov {
-                    Color::RGBA(52, 42, 26, 220)
-                } else {
-                    Color::RGBA(32, 26, 18, 210)
-                });
-                let _ = canvas.fill_rect(rect.to_frect());
-            }
-
-            if is_sel {
-                canvas.set_draw_color(Color::RGBA(246, 212, 98, 240));
-                let _ = canvas.draw_rect(rect.to_frect());
-            } else if is_hov {
-                canvas.set_draw_color(Color::RGBA(175, 146, 86, 190));
-                let _ = canvas.draw_rect(rect.to_frect());
-            }
+            draw_list_row(canvas, tex, sys, rect, is_sel, is_hov)?;
 
             let marker = if is_active { "* " } else { "" };
             let label = format!("{marker}{} ({}%)", p.name, p.progress_pct);
@@ -2821,12 +2562,7 @@ impl Menu {
                 ProfileModal::Delete { .. } => {
                     let mw = 460;
                     let mh = 180;
-                    let mx = (vw - mw) / 2;
-                    let my = (vh - mh) / 2;
-                    canvas.set_draw_color(Color::RGBA(26, 21, 14, 245));
-                    let _ = canvas.fill_rect(FRect::new(mx as f32, my as f32, mw as f32, mh as f32));
-                    canvas.set_draw_color(Color::RGBA(198, 162, 86, 245));
-                    let _ = canvas.draw_rect(FRect::new(mx as f32, my as f32, mw as f32, mh as f32));
+                    let (mx, my) = draw_modal(canvas, vw, vh, mw, mh);
                     let prompt = self.label_or(sys, 254, "Do you want to erase this Player Profile?");
                     if let Some(font) = row_font_sel.or(list_font) {
                         let mut ty = my + 26;
@@ -2846,12 +2582,7 @@ impl Menu {
                     let is_new = matches!(modal, ProfileModal::New { .. });
                     let mw = if is_new { 480 } else { 460 };
                     let mh = if is_new { 280 } else { 210 };
-                    let mx = (vw - mw) / 2;
-                    let my = (vh - mh) / 2;
-                    canvas.set_draw_color(Color::RGBA(26, 21, 14, 245));
-                    let _ = canvas.fill_rect(FRect::new(mx as f32, my as f32, mw as f32, mh as f32));
-                    canvas.set_draw_color(Color::RGBA(198, 162, 86, 245));
-                    let _ = canvas.draw_rect(FRect::new(mx as f32, my as f32, mw as f32, mh as f32));
+                    let (mx, my) = draw_modal(canvas, vw, vh, mw, mh);
                     let title = if is_new {
                         self.label_or(sys, 30, "New player")
                     } else {
@@ -2908,17 +2639,7 @@ impl Menu {
         let px = (vw - panel_w) / 2;
         let py = (vh - panel_h) / 2;
 
-        canvas.set_draw_color(Color::RGBA(20, 16, 11, 232));
-        let _ = canvas.fill_rect(FRect::new(px as f32, py as f32, panel_w as f32, panel_h as f32));
-        canvas.set_draw_color(Color::RGBA(154, 126, 72, 235));
-        let _ = canvas.draw_rect(FRect::new(px as f32, py as f32, panel_w as f32, panel_h as f32));
-        canvas.set_draw_color(Color::RGBA(82, 66, 38, 220));
-        let _ = canvas.draw_rect(FRect::new(
-            (px + 3) as f32,
-            (py + 3) as f32,
-            (panel_w - 6) as f32,
-            (panel_h - 6) as f32,
-        ));
+        draw_panel(canvas, RectI::new(px, py, panel_w, panel_h), 232);
 
         if let Some(title_font) = sys
             .font("MissionTitle")
@@ -3036,17 +2757,7 @@ impl Menu {
         let px = (vw - panel_w) / 2;
         let py = (vh - panel_h) / 2;
 
-        canvas.set_draw_color(Color::RGBA(20, 16, 11, 236));
-        let _ = canvas.fill_rect(FRect::new(px as f32, py as f32, panel_w as f32, panel_h as f32));
-        canvas.set_draw_color(Color::RGBA(154, 126, 72, 235));
-        let _ = canvas.draw_rect(FRect::new(px as f32, py as f32, panel_w as f32, panel_h as f32));
-        canvas.set_draw_color(Color::RGBA(82, 66, 38, 220));
-        let _ = canvas.draw_rect(FRect::new(
-            (px + 3) as f32,
-            (py + 3) as f32,
-            (panel_w - 6) as f32,
-            (panel_h - 6) as f32,
-        ));
+        draw_panel(canvas, RectI::new(px, py, panel_w, panel_h), 236);
 
         if let Some(title_font) = sys
             .font("MissionTitle")
@@ -3170,18 +2881,7 @@ impl Menu {
         let px = (vw - panel_w) / 2;
         let py = (vh - panel_h) / 2;
 
-        // Framed parchment-trimmed wooden board
-        canvas.set_draw_color(Color::RGBA(20, 16, 11, 228));
-        let _ = canvas.fill_rect(FRect::new(px as f32, py as f32, panel_w as f32, panel_h as f32));
-        canvas.set_draw_color(Color::RGBA(154, 126, 72, 235));
-        let _ = canvas.draw_rect(FRect::new(px as f32, py as f32, panel_w as f32, panel_h as f32));
-        canvas.set_draw_color(Color::RGBA(82, 66, 38, 220));
-        let _ = canvas.draw_rect(FRect::new(
-            (px + 3) as f32,
-            (py + 3) as f32,
-            (panel_w - 6) as f32,
-            (panel_h - 6) as f32,
-        ));
+        draw_panel(canvas, RectI::new(px, py, panel_w, panel_h), 228);
 
         if let Some(title_font) = sys
             .font("MissionTitle")
@@ -3196,7 +2896,6 @@ impl Menu {
         }
         let _ = tex.draw_pic(canvas, sys, PIC_DIVIDER, (vw - 422) / 2, py + 60)?;
 
-        // Left list rows using NPTF 0xbf bar
         let list_font = sys
             .font("ActiveShortBriefing")
             .or_else(|| sys.font("PopupScroll"));
@@ -3209,29 +2908,7 @@ impl Menu {
             let is_sel = idx == self.selected_mission;
             let is_hov = self.hover == Some(HoverTarget::MissionRow(idx));
 
-            let slot = if is_sel { 2 } else if is_hov { 1 } else { 0 };
-            if let Some(ResBody::Masked { slots, .. }) = sys.default_res.get(NPTF_BAR).map(|e| &e.body)
-                && let Some(img) = find_slot(slots, slot).or_else(|| slots.first().map(|(_, i)| i))
-            {
-                tex.draw_res_rect(canvas, NPTF_BAR, slot, img, None, rect.to_frect())?;
-            } else {
-                canvas.set_draw_color(if is_sel {
-                    Color::RGBA(72, 58, 32, 235)
-                } else if is_hov {
-                    Color::RGBA(52, 42, 26, 220)
-                } else {
-                    Color::RGBA(32, 26, 18, 210)
-                });
-                let _ = canvas.fill_rect(rect.to_frect());
-            }
-
-            if is_sel {
-                canvas.set_draw_color(Color::RGBA(246, 212, 98, 240));
-                let _ = canvas.draw_rect(rect.to_frect());
-            } else if is_hov {
-                canvas.set_draw_color(Color::RGBA(175, 146, 86, 190));
-                let _ = canvas.draw_rect(rect.to_frect());
-            }
+            draw_list_row(canvas, tex, sys, rect, is_sel, is_hov)?;
 
             let label = format!("{}. {}", idx + 1, m.title);
             let f = if is_sel { row_font_sel } else { list_font };
@@ -3242,7 +2919,6 @@ impl Menu {
             }
         }
 
-        // Right detail pane with campaign scroll 0x7b + selected mission briefing
         let left_w = (panel_w * 46) / 100;
         let rx = px + left_w + 26;
         let rw = panel_w - left_w - 50;
@@ -3296,7 +2972,6 @@ impl Menu {
             }
         }
 
-        // Scroll arrows & action buttons
         for (i, b) in layout.buttons.iter().enumerate() {
             let state = btn_state(self.hover, self.pressed_btn, i, b);
             match b.action {
@@ -3356,8 +3031,60 @@ impl Menu {
     }
 }
 
-/// One-line explanation of an Options entry, shown at the foot of the Options scroll while the
-/// mouse is over it (playtest: the new options needed explaining).
+fn draw_panel<T: RenderTarget>(canvas: &mut Canvas<T>, panel: RectI, alpha: u8) {
+    let RectI { x, y, w, h } = panel;
+    let rect = FRect::new(x as f32, y as f32, w as f32, h as f32);
+    canvas.set_draw_color(Color::RGBA(20, 16, 11, alpha));
+    let _ = canvas.fill_rect(rect);
+    canvas.set_draw_color(Color::RGBA(154, 126, 72, 235));
+    let _ = canvas.draw_rect(rect);
+    canvas.set_draw_color(Color::RGBA(82, 66, 38, 220));
+    let _ = canvas.draw_rect(FRect::new((x + 3) as f32, (y + 3) as f32, (w - 6) as f32, (h - 6) as f32));
+}
+
+fn draw_modal<T: RenderTarget>(canvas: &mut Canvas<T>, vw: i32, vh: i32, mw: i32, mh: i32) -> (i32, i32) {
+    let rect = RectI::new((vw - mw) / 2, (vh - mh) / 2, mw, mh);
+    canvas.set_draw_color(Color::RGBA(26, 21, 14, 245));
+    let _ = canvas.fill_rect(rect.to_frect());
+    canvas.set_draw_color(Color::RGBA(198, 162, 86, 245));
+    let _ = canvas.draw_rect(rect.to_frect());
+    (rect.x, rect.y)
+}
+
+fn draw_list_row<T: RenderTarget<Context = C>, C>(
+    canvas: &mut Canvas<T>,
+    tex: &mut UiTextures<'_, C>,
+    sys: &TextSystem,
+    rect: RectI,
+    is_sel: bool,
+    is_hov: bool,
+) -> Result<()> {
+    let slot = if is_sel { 2 } else if is_hov { 1 } else { 0 };
+    if let Some(ResBody::Masked { slots, .. }) = sys.default_res.get(NPTF_BAR).map(|e| &e.body)
+        && let Some(img) = find_slot(slots, slot).or_else(|| slots.first().map(|(_, i)| i))
+    {
+        tex.draw_res_rect(canvas, NPTF_BAR, slot, img, None, rect.to_frect())?;
+    } else {
+        canvas.set_draw_color(if is_sel {
+            Color::RGBA(72, 58, 32, 235)
+        } else if is_hov {
+            Color::RGBA(52, 42, 26, 220)
+        } else {
+            Color::RGBA(32, 26, 18, 210)
+        });
+        let _ = canvas.fill_rect(rect.to_frect());
+    }
+
+    if is_sel {
+        canvas.set_draw_color(Color::RGBA(246, 212, 98, 240));
+        let _ = canvas.draw_rect(rect.to_frect());
+    } else if is_hov {
+        canvas.set_draw_color(Color::RGBA(175, 146, 86, 190));
+        let _ = canvas.draw_rect(rect.to_frect());
+    }
+    Ok(())
+}
+
 fn option_help(target: OptionHelp) -> &'static str {
     match target {
         OptionHelp::Toggle(ToggleId::TransparentShadows) => {
@@ -3417,7 +3144,6 @@ fn option_help(target: OptionHelp) -> &'static str {
     }
 }
 
-/// Options entry under the mouse, for [`option_help`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum OptionHelp {
     Toggle(ToggleId),
@@ -3519,7 +3245,6 @@ fn fit_line(font: &crate::formats::bfn::BitmapFont, s: &str, max_w: i32) -> Stri
     out
 }
 
-/// Discover all `.rhm` missions in `DATA/Levels/` and pair them with `.red` titles/briefings.
 pub fn discover_missions(gd: &GameData, sys: &TextSystem) -> Vec<MissionEntry> {
     let Some(dir) = gd.find(&["DATA", "Levels"]) else {
         return Vec::new();
@@ -3678,13 +3403,11 @@ mod tests {
             sample_slot(SaveSlot::Manual(2), false),
         ];
 
-        // Saving onto an empty slot (slot 2) acts immediately without confirmation.
         menu.selected_slot = 2;
         let act = menu.trigger_button(BtnAction::ConfirmSlotAction, None);
         assert_eq!(act, Some(UiAction::SaveSlot(SaveSlot::Manual(2))));
         assert!(!menu.pending_confirm());
 
-        // Saving onto an occupied slot (slot 1) opens the overwrite confirmation modal (TEXT[33]).
         menu.open_save_load(SaveLoadMode::Save);
         menu.save_slots = vec![
             sample_slot(SaveSlot::Quicksave, false),
@@ -3698,19 +3421,16 @@ mod tests {
         assert_eq!(menu_text(&sys, 33).trim(), "Are you sure to want to overwrite this saved game ?");
         assert_eq!(menu_text(&sys, 32).trim(), "Are you sure to want to delete this saved game ?");
 
-        // Cancelling with Escape/No keeps SaveLoad open and emits no SaveSlot.
         assert_eq!(menu.handle_key(Keycode::Escape, None), None);
         assert!(!menu.pending_confirm());
         assert_eq!(menu.screen, MenuScreen::SaveLoad);
 
-        // Confirming overwrite with Return/Yes emits SaveSlot(Manual(1)).
         assert_eq!(menu.trigger_button(BtnAction::ConfirmSlotAction, None), None);
         assert!(menu.pending_confirm());
         assert!(menu.is_capturing_input());
         assert_eq!(menu.handle_key(Keycode::Return, None), Some(UiAction::SaveSlot(SaveSlot::Manual(1))));
         assert!(!menu.pending_confirm());
 
-        // Deleting an occupied slot asks for confirmation and cancels cleanly on 'N'.
         menu.open_save_load(SaveLoadMode::Load);
         menu.save_slots = vec![
             sample_slot(SaveSlot::Quicksave, false),
@@ -3767,7 +3487,6 @@ mod tests {
         let mut menu = Menu::new(&gd, &sys).unwrap();
         menu.set_view_size(1280, 720);
 
-        // 1. Movies: Intro always unlocked; Outro locked until profile.progress_pct >= 100.
         menu.open(MenuScreen::Movies);
         assert_eq!(
             menu.trigger_button(BtnAction::PlayIntroMovie, None),
@@ -3783,7 +3502,6 @@ mod tests {
             Some(UiAction::PlayMovie("Outro".to_string()))
         );
 
-        // 2. Credits: scrolls at 50 px/s and returns to Main on Escape.
         menu.open(MenuScreen::Credits);
         assert_eq!(menu.credits_scroll, 0.0);
         menu.update(2.0);
@@ -3791,7 +3509,6 @@ mod tests {
         menu.handle_key(Keycode::Escape, None);
         assert_eq!(menu.screen, MenuScreen::Main);
 
-        // 3. Profiles: New player modal captures typed name + difficulty and emits CreateProfile.
         menu.open(MenuScreen::Profiles);
         assert_eq!(menu.trigger_button(BtnAction::OpenNewProfile, None), None);
         assert!(menu.is_capturing_input());
@@ -3814,7 +3531,6 @@ mod tests {
         );
         assert!(!menu.is_capturing_input());
 
-        // 4. Shortcuts: rebind CrouchDown -> V, reject reserved key Home, commit with OK.
         menu.open(MenuScreen::Options);
         menu.open(MenuScreen::Shortcuts);
         let crouch_slot = BindAction::CrouchDown.slot();
@@ -3850,7 +3566,6 @@ mod tests {
         assert!(matches!(act, Some(UiAction::UpdateSettings(s)) if s.key_set == KeySet::UserDefined && s.custom_keys[crouch_slot] == 0x2f));
         assert_eq!(menu.screen, MenuScreen::Options);
 
-        // 5. Cancel after a rebind + preset switch leaks nothing into the settings.
         let before = menu.settings;
         menu.open(MenuScreen::Shortcuts);
         menu.shortcuts_listening = Some(crouch_slot);
@@ -3909,7 +3624,6 @@ mod tests {
             menu.trigger_button(BtnAction::RunCheat(crate::ui::console::Cheat::Unlock), None),
             Some(UiAction::RunCheat("UNLOCK".into()))
         );
-        // Back keeps the Options draft (not re-saved as the Cancel target).
         assert_eq!(menu.trigger_button(BtnAction::CloseCheats, None), None);
         assert_eq!(menu.screen, MenuScreen::Options);
         assert_eq!(menu.return_screen, MenuScreen::Pause);

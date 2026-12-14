@@ -115,7 +115,6 @@ pub fn format_duration_hhmm(secs: u32) -> String {
     format!("{hours:02}:{mins:02}")
 }
 
-/// Replace `%i` / `%d` placeholders in a `Level.res` template string left-to-right.
 fn format_printf_ints(template: &str, args: &[i64]) -> String {
     let mut out = String::with_capacity(template.len() + 16);
     let mut rest = template;
@@ -143,7 +142,6 @@ fn format_printf_ints(template: &str, args: &[i64]) -> String {
     out
 }
 
-/// Replace the first `%s` placeholder in a `Level.res` template string.
 fn format_printf_str(template: &str, value: &str) -> String {
     if let Some(pos) = template.find("%s") {
         let mut out = String::with_capacity(template.len() + value.len());
@@ -176,11 +174,8 @@ pub struct MissionStats {
     pub enemies_neutralized: u32,
     /// Generic recruits earned on victory (`RHMissionStat +0x18`, 0 on defeat).
     pub new_men_recruited: u32,
-    /// Player characters killed during the mission (`RHMissionStat +0x1c`).
     pub merry_men_lost: u32,
-    /// Allied soldiers killed during the mission (`RHMissionStat +0x20`).
     pub allied_soldiers_lost: u32,
-    /// Final score for this mission (`RHMissionStat +0x24`).
     pub mission_score: i32,
     /// Elapsed mission duration in whole seconds (campaign value 6, `0x50e824`).
     pub duration_secs: u32,
@@ -358,7 +353,6 @@ pub fn outcome_title(sys: &TextSystem, outcome: Outcome) -> String {
     }
 }
 
-/// Compute the centered `PIC 0x93` (`496×463`) modal scroll rectangle inside `view`.
 fn scroll_rect(sys: &TextSystem, view: (u32, u32)) -> RectI {
     let (w, h) = sys
         .pic(PIC_PAUSE_SCROLL)
@@ -368,8 +362,6 @@ fn scroll_rect(sys: &TextSystem, view: (u32, u32)) -> RectI {
     RectI::new(x, y, w, h)
 }
 
-/// Draw the dimmed backdrop, centered `PIC 0x93` scroll, title, optional mission subtitle,
-/// and `PIC 0x11b` divider. Returns the `y` coordinate where body text should begin.
 #[allow(clippy::too_many_arguments)]
 fn draw_scroll_chrome<T: RenderTarget<Context = C>, C>(
     canvas: &mut Canvas<T>,
@@ -431,8 +423,6 @@ fn draw_scroll_chrome<T: RenderTarget<Context = C>, C>(
     Ok(y)
 }
 
-/// Lay out and draw a horizontal row of `BTTN 0xbe` buttons along the bottom of `panel`
-/// (`y = panel.y + 388`, matching retail button strip `y = 384` on `PIC 0x93`).
 #[allow(clippy::too_many_arguments)]
 fn draw_scroll_buttons<T: RenderTarget<Context = C>, C>(
     canvas: &mut Canvas<T>,
@@ -454,7 +444,6 @@ fn draw_scroll_buttons<T: RenderTarget<Context = C>, C>(
     let gap = 8i32;
     let max_row_w = panel.w - 48; // 448px inside 496px scroll
 
-    // Measure natural width for each button and shrink proportionally if total exceeds `max_row_w`.
     let mut widths: Vec<i32> = items
         .iter()
         .map(|(_, label)| {

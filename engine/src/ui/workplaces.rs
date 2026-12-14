@@ -34,7 +34,6 @@ pub fn workplace_at(rt: &ScriptRuntime, p: (f32, f32)) -> Option<(ProductionKind
     })
 }
 
-/// Hover text for workplace `kind`: name and leader, then who stands in it and the reserve.
 pub fn workplace_lines(kind: ProductionKind, reserve: Option<(u16, u16)>, standing: &[String]) -> Vec<String> {
     let mut head = format!("Workplace: {}", workplace_name(kind));
     if let Some(p) = kind.leader_profile() {
@@ -55,8 +54,6 @@ pub fn workplace_lines(kind: ProductionKind, reserve: Option<(u16, u16)>, standi
     vec![head, second]
 }
 
-/// Outline the workplace under the mouse (`map` = mouse in map pixels, `mouse` = on screen) and
-/// label it next to the pointer.
 #[allow(clippy::too_many_arguments)]
 pub fn draw_workplace_hover<T: RenderTarget<Context = C>, C>(
     canvas: &mut Canvas<T>,

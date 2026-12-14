@@ -45,7 +45,6 @@ fn tooltip(sys: &TextSystem, yes: bool) -> String {
     if s.is_empty() { fb } else { s }.to_string()
 }
 
-/// Draw the two answer buttons on `popup` and the hovered one's tooltip.
 pub fn draw<T: RenderTarget<Context = C>, C>(
     canvas: &mut Canvas<T>,
     tex: &mut UiTextures<'_, C>,

@@ -19,7 +19,6 @@ enum TileState {
     Failed,
 }
 
-/// Decoded tile: index, size, XRGB8888 bytes.
 type Decoded = (usize, anyhow::Result<(u32, u32, Vec<u8>)>);
 
 pub(super) struct HdBackdrop<'tc> {
@@ -89,8 +88,6 @@ impl<'tc> HdBackdrop<'tc> {
         }
     }
 
-    /// Queue tile `i` for decoding (once). Tiles missing on disk or over the renderer's texture
-    /// limit are marked failed and stay original.
     pub(super) fn request(&mut self, i: usize) {
         if self.state.get(i) != Some(&TileState::Idle) {
             return;
@@ -105,8 +102,6 @@ impl<'tc> HdBackdrop<'tc> {
         self.pending += 1;
     }
 
-    /// Upload decoded tiles: at most `max` (0 = all received), waiting for every pending tile when
-    /// `block`. Returns how many were uploaded.
     pub(super) fn poll<C>(&mut self, creator: &'tc TextureCreator<C>, scale: ScaleMode, max: usize, block: bool) -> usize {
         let mut n = 0;
         while self.pending > 0 && (max == 0 || n < max) {
@@ -135,7 +130,6 @@ impl<'tc> HdBackdrop<'tc> {
         n
     }
 
-    /// Texture and texel rectangle of tile `i`, once uploaded.
     pub(super) fn tile(&self, i: usize) -> Option<(&Texture<'tc>, FRect)> {
         self.tex.get(i)?.as_ref().map(|t| (t, self.src[i]))
     }
@@ -146,7 +140,6 @@ impl<'tc> HdBackdrop<'tc> {
         }
     }
 
-    /// (tiles uploaded, tiles in the pack, texture bytes uploaded).
     pub(super) fn stats(&self) -> (usize, usize, u64) {
         (self.state.iter().filter(|&&s| s == TileState::Ready).count(), self.state.len(), self.bytes)
     }

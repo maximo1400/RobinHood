@@ -85,7 +85,6 @@ pub const RETAIL_CODES: [(&str, Cheat); 9] = [
 /// Engine-only codes **[eng]**, accepted after the retail table (typed or from Options → Cheats).
 pub const ENGINE_CODES: [(&str, Cheat); 2] = [("TIMELESS", Cheat::Timeless), ("UNLOCK", Cheat::Unlock)];
 
-/// Every code the console accepts: the retail table, then the engine extras.
 pub fn all_codes() -> impl Iterator<Item = (&'static str, Cheat)> {
     RETAIL_CODES.iter().chain(ENGINE_CODES.iter()).copied()
 }
@@ -117,7 +116,6 @@ pub const CHEAT_INFO: [CheatInfo; 11] = [
     CheatInfo { code: "WINNER", cheat: Cheat::Winner, help: "Win the mission now", toggle: false, engine: false },
 ];
 
-/// Current on/off state of a toggle cheat (`None` for one-shot codes).
 pub fn toggle_state(cheat: Cheat, scene: &Scene, obstacles: bool) -> Option<bool> {
     match cheat {
         Cheat::Pam => Some(scene.ai.stupid_melee),
@@ -189,7 +187,6 @@ pub fn winner_rescues(mission: &str) -> &'static [u32] {
     }
 }
 
-/// What the game state a cheat may touch.
 pub struct CheatCtx<'a> {
     pub scene: &'a mut Scene,
     pub script: Option<&'a mut ScriptRuntime>,
@@ -217,7 +214,6 @@ pub fn set_pam(on: bool) {
     PAM.store(on, std::sync::atomic::Ordering::Relaxed);
 }
 
-/// Result of a console line.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct CheatResult {
     pub cheat: Option<Cheat>,
@@ -406,16 +402,13 @@ impl ConsoleKey {
     }
 }
 
-/// What a key did.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ConsoleInput {
     None,
-    /// Run this line.
     Execute(String),
     Closed,
 }
 
-/// The console window state.
 #[derive(Debug, Clone, Default)]
 pub struct Console {
     open: bool,
@@ -530,7 +523,6 @@ impl Console {
         ConsoleInput::None
     }
 
-    /// Apply a command result: print its lines, close when asked.
     pub fn show(&mut self, r: &CheatResult) {
         for l in &r.lines {
             self.print(l);

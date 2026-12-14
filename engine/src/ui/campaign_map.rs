@@ -125,14 +125,11 @@ pub fn banner_towns(level: Option<u8>) -> Vec<u32> {
     [5, 6, 4, 9, 7][..n].to_vec()
 }
 
-/// What a click on the map screen hits.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MapHit {
     /// An offered mission (index into `Campaign::missions`).
     Mission(usize),
-    /// "Select team" (confirm, flag +0x57 = 1).
     SelectTeam,
-    /// Back to the camp with the pick confirmed (flag 0).
     Camp,
     /// [326] "Buy a blazon" (button 0x146).
     Buy,
@@ -146,10 +143,8 @@ pub enum MapHit {
     Report,
 }
 
-/// What a click on the team screen hits.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TeamHit {
-    /// Band member index.
     Member(usize),
     /// [298] "Send the selected characters on a mission".
     Send,
@@ -168,7 +163,6 @@ pub struct Hit<A> {
     pub action: A,
 }
 
-/// The action under `(x, y)` (last drawn on top wins).
 pub fn hit_test<A: Copy>(hits: &[Hit<A>], x: f32, y: f32) -> Option<A> {
     hits.iter().rev().find(|h| inside(&h.rect, x, y)).map(|h| h.action)
 }
@@ -177,7 +171,6 @@ fn inside(r: &FRect, x: f32, y: f32) -> bool {
     x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h
 }
 
-/// Map origin on a `view`-sized screen: centred horizontally, near the top.
 pub fn map_origin(view: (u32, u32)) -> (i32, i32) {
     let x = (view.0 as i32 - MAP_SIZE.0) / 2;
     let y = ((view.1 as i32 - MAP_SIZE.1 - 190) / 2).max(8);
@@ -190,7 +183,6 @@ fn info_panel(view: (u32, u32), origin: (i32, i32)) -> FRect {
     FRect::new(origin.0 as f32, y as f32, MAP_SIZE.0 as f32, h as f32)
 }
 
-/// Screen rectangle of the location button of `mark`.
 pub fn mark_rect(sys: &TextSystem, view: (u32, u32), location: u32) -> Option<FRect> {
     let s = SLOTS.get(location as usize).copied().flatten()?;
     let (ox, oy) = map_origin(view);
@@ -237,7 +229,6 @@ fn button<T: RenderTarget<Context = C>, C>(
     Ok(())
 }
 
-/// Mission title for the info panel: the `.red` title, else the table name.
 fn mission_title(sys: &TextSystem, c: &Campaign, i: usize) -> (String, String) {
     let m = &c.missions[i];
     match crate::game::briefing_text(sys, &m.file) {
@@ -302,7 +293,6 @@ pub fn wrap_panel_lines(
     lines
 }
 
-/// Draw wrapped lines bounded by `max_width` and `max_y`, returning the next `y` position.
 #[allow(clippy::too_many_arguments)]
 fn draw_panel_wrapped<T: RenderTarget<Context = C>, C>(
     canvas: &mut Canvas<T>,
@@ -328,7 +318,6 @@ fn draw_panel_wrapped<T: RenderTarget<Context = C>, C>(
     Ok(cy)
 }
 
-/// Draw the campaign map over whatever is on screen; returns the clickable parts.
 #[allow(clippy::too_many_arguments)]
 pub fn draw_campaign_map<T: RenderTarget<Context = C>, C>(
     canvas: &mut Canvas<T>,
@@ -396,7 +385,6 @@ pub fn draw_campaign_map<T: RenderTarget<Context = C>, C>(
         }
         hits.push(Hit { rect: r, action: MapHit::Report });
     }
-    // Info panel under the map.
     let panel = info_panel(view, (ox, oy));
     canvas.set_draw_color(Color::RGBA(40, 28, 14, 225));
     canvas.fill_rect(panel)?;
@@ -409,7 +397,6 @@ pub fn draw_campaign_map<T: RenderTarget<Context = C>, C>(
     let bw = 190.0f32;
     let by = panel.y + panel.h - 38.0;
     let text_max_y = (by as i32 - 6).max(py);
-    // The purse, top right ([244]).
     let money_w = if let Some(f) = body_font {
         let money = fmt_i(menu_text(sys, 244), c.money);
         let w = f.measure_line(&money);
@@ -433,7 +420,6 @@ pub fn draw_campaign_map<T: RenderTarget<Context = C>, C>(
                 let line = format!("{} - {}  ({left} turn(s) left)", kind_label(m.kind), LOCATION_NAMES.get(m.location_id as usize).copied().unwrap_or("?"));
                 py = draw_panel_wrapped(canvas, tr, f, &line, px, py, panel_text_w, text_max_y, 1)? + 4;
             }
-            // Coat-of-arms boxes.
             let st = m.strategy;
             let (bx, bs) = (px, 22);
             let box_y = py;
@@ -542,8 +528,6 @@ fn fmt_i(template: &str, v: i32) -> String {
     template.replacen("%i", &v.to_string(), 1)
 }
 
-/// Coat-of-arms boxes of a strategic mission: `won` filled, the last `reserve` hatched (only the
-/// mission itself wins them). Returns the box under the mouse.
 fn blazon_boxes<T: RenderTarget>(canvas: &mut Canvas<T>, at: (i32, i32), size: i32, goal: u16, reserve: u16, won: i32, mouse: (f32, f32)) -> Result<Option<u16>> {
     let mut hovered = None;
     for k in 0..goal {
@@ -569,8 +553,6 @@ fn blazon_boxes<T: RenderTarget>(canvas: &mut Canvas<T>, at: (i32, i32), size: i
     Ok(hovered)
 }
 
-/// Messages under a mission: the last map action, the last defence ([260] / [259]) and the money
-/// the next story mission waits for. Returns the next line's y.
 #[allow(clippy::too_many_arguments)]
 fn status_lines<T: RenderTarget<Context = C>, C>(
     canvas: &mut Canvas<T>,
@@ -603,7 +585,6 @@ fn status_lines<T: RenderTarget<Context = C>, C>(
     Ok(y)
 }
 
-/// Draw one frame of a `DEFAULT.RES` `PICC` at `(x, y)`; false when it is missing.
 #[allow(clippy::too_many_arguments)]
 fn draw_picc<T: RenderTarget<Context = C>, C>(
     canvas: &mut Canvas<T>,
@@ -669,7 +650,6 @@ pub enum Requirement {
     Skill(u32),
 }
 
-/// Requirements of the chosen mission and whether the team meets each.
 pub fn team_requirements(c: &Campaign) -> Vec<(Requirement, bool)> {
     let missing_pcs = c.missing_required();
     let missing_skills = c.missing_skills();
@@ -685,7 +665,6 @@ pub fn team_requirements(c: &Campaign) -> Vec<(Requirement, bool)> {
     out
 }
 
-/// Text for a requirement (hover line and the "still needed" summary).
 fn requirement_text(c: &Campaign, r: Requirement, met: bool) -> String {
     match r {
         Requirement::Pc(p) => format!(
@@ -873,7 +852,6 @@ pub fn draw_team_select<T: RenderTarget<Context = C>, C>(
             cy += 50 + 6;
         }
     }
-    // Buttons and the two message lines above them stay put; the grid scrolls between.
     let send = FRect::new((x + 55) as f32, (y + h - 106) as f32, (w - 110) as f32, 30.0);
     let back = FRect::new((x + 55) as f32, (y + h - 70) as f32, (w - 110) as f32, 30.0);
     let lh = body_font.map_or(16, |f| f.height as i32 + 2);
@@ -951,7 +929,6 @@ pub fn draw_team_select<T: RenderTarget<Context = C>, C>(
             canvas.draw_rect(FRect::new(r.x - 1.0, r.y - 1.0, r.w + 2.0, r.h + 2.0))?;
             draw_picc(canvas, tex, sys, 0x8e, 0, px + TEAM_PORTRAIT.0 - 14, py + 2)?;
         }
-        // Health bar under the portrait (red when wounded).
         let hb = FRect::new(px as f32, (py + TEAM_PORTRAIT.1 + 2) as f32, TEAM_PORTRAIT.0 as f32, 4.0);
         canvas.set_draw_color(Color::RGBA(40, 25, 10, 200));
         canvas.fill_rect(hb)?;
@@ -982,7 +959,6 @@ pub fn draw_team_select<T: RenderTarget<Context = C>, C>(
         }
         hits.push(Hit { rect: cell, action: TeamHit::Member(b) });
     }
-    // Scroll bar (arrows, track, thumb) and the wheel when the band overflows the grid.
     if max_scroll > 0 {
         let (aw, ah) = (22, 22);
         let ax = inner_x + inner_w - aw;
@@ -1072,7 +1048,6 @@ mod tests {
         assert!(banner_towns(None).is_empty());
         assert_eq!(banner_towns(Some(2)), vec![5]);
         assert_eq!(banner_towns(Some(9)), vec![5, 6, 4, 9, 7]);
-        // Every location but 0 and Sherwood has a map slot.
         assert!(SLOTS.iter().enumerate().all(|(i, s)| s.is_some() == !matches!(i, 0 | 8)));
     }
 
@@ -1124,7 +1099,6 @@ mod tests {
         let mut c = Campaign::load(&gd, 1).unwrap();
         c.random_appearance = false;
 
-        // Every army-arrow PIC 0xe3..0xec exists in DEFAULT.RES and fits inside the 629x480 map.
         let sys = TextSystem::load(&gd).unwrap();
         for ov in ARMY_OVERLAYS {
             let pic = sys.pic(ov.pic).unwrap_or_else(|| panic!("missing PIC {:#x}", ov.pic));
@@ -1165,7 +1139,6 @@ mod tests {
         let ov4 = active_army_overlay(&c, &c.map_marks()).expect("level 4 AB should show army overlay 0xe6");
         assert_eq!((ov4.pic, ov4.pos, ov4.location), (0xe6, (141, 322), 4));
 
-        // Headless pixel check: drawing level 3 with DB draws PIC 0xe5 onto the map.
         let render = |camp: &Campaign| -> Vec<u8> {
             let mut canvas = Canvas::from_surface(
                 sdl3::surface::Surface::new(1280, 720, sdl3::pixels::PixelFormat::RGBA32).unwrap(),

@@ -10,7 +10,6 @@ use sdl3::rect::Rect;
 use sdl3::render::{BlendMode, Canvas, FRect, RenderTarget, ScaleMode, Texture, TextureCreator};
 use std::collections::HashMap;
 
-/// Owns cached SDL textures for `.bfn` font glyph strips and UI `ResImage`s.
 pub struct TextRenderer<'tc, C> {
     creator: &'tc TextureCreator<C>,
     font_tex: HashMap<String, Texture<'tc>>,
@@ -63,10 +62,6 @@ impl<'tc, C> TextRenderer<'tc, C> {
         Ok(&self.pic_tex[&id])
     }
 
-    /// Draw a single line of `text` at `(x, y)` using `font`, returning the ending pen x.
-    ///
-    /// Spaces (`' '`) advance without blitting strip pixels because several `.bfn` fonts alias
-    /// `' '` to `'!'`'s cell in the atlas strip.
     pub fn draw_line<T: RenderTarget<Context = C>>(
         &mut self,
         canvas: &mut Canvas<T>,
@@ -121,8 +116,6 @@ impl<'tc, C> TextRenderer<'tc, C> {
         Ok(())
     }
 
-    /// Word-wrap and draw `text` inside `rect = (x, y, w, h)` with `line_gap` pixels between lines.
-    /// Returns the total pixel height consumed by all wrapped lines.
     pub fn draw_wrapped<T: RenderTarget<Context = C>>(
         &mut self,
         canvas: &mut Canvas<T>,
@@ -171,7 +164,6 @@ impl<'tc, C> TextRenderer<'tc, C> {
         Ok(())
     }
 
-    /// Draw a `ResImage` (e.g. portrait, scroll, cursor, or HUD piece) at `(x, y)`.
     pub fn draw_res_image<T: RenderTarget<Context = C>>(
         &mut self,
         canvas: &mut Canvas<T>,
@@ -208,7 +200,6 @@ impl<'tc, C> TextRenderer<'tc, C> {
         let mid_h = out_h - top_h - bot_h;
         let w = *sw as f32;
 
-        // Top roll
         canvas
             .copy(
                 tex,
@@ -216,7 +207,6 @@ impl<'tc, C> TextRenderer<'tc, C> {
                 FRect::new(x as f32, y as f32, w, top_h as f32),
             )
             .map_err(|e| anyhow!("{e}"))?;
-        // Middle parchment body
         canvas
             .copy(
                 tex,
@@ -224,7 +214,6 @@ impl<'tc, C> TextRenderer<'tc, C> {
                 FRect::new(x as f32, (y + top_h as i32) as f32, w, mid_h as f32),
             )
             .map_err(|e| anyhow!("{e}"))?;
-        // Bottom roll
         canvas
             .copy(
                 tex,
@@ -235,7 +224,6 @@ impl<'tc, C> TextRenderer<'tc, C> {
         Ok(*sw as u32)
     }
 
-    /// Render all active popups stacked from top-center of the canvas.
     pub fn draw_popups<T: RenderTarget<Context = C>>(
         &mut self,
         canvas: &mut Canvas<T>,
@@ -245,8 +233,6 @@ impl<'tc, C> TextRenderer<'tc, C> {
         self.draw_popups_reserving(canvas, sys, popups, 0).map(|_| ())
     }
 
-    /// [`Self::draw_popups`], growing each box by `extra_bottom` pixels (room for the dialogue
-    /// menu's button row, `ui::dialogue`). Returns every drawn box as `(x, y, w, h)`.
     pub fn draw_popups_reserving<T: RenderTarget<Context = C>>(
         &mut self,
         canvas: &mut Canvas<T>,

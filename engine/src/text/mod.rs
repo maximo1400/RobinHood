@@ -29,7 +29,6 @@ pub const DEFAULT_POPUP_TICKS: u64 = 150;
 /// Wide top-and-bottom rolled parchment scroll in `DEFAULT.RES` (496×200).
 pub const WIDE_SCROLL_PARCHMENT_ID: u32 = 0xa2;
 
-/// Identifiable in-game HUD frame pieces in `DEFAULT.RES`.
 pub const HUD_FRAME_IDS: &[(u32, &str)] = &[
     (0x2e, "hud_top_left"),
     (0x2f, "hud_top_right"),
@@ -41,7 +40,6 @@ pub const HUD_FRAME_IDS: &[(u32, &str)] = &[
     (0x11b, "hud_divider"),
 ];
 
-/// Cursor entry decoded from `DEFAULT.RES` (`CUR ` tag).
 #[derive(Debug, Clone, Copy)]
 pub struct CursorEntry<'a> {
     pub id: u32,
@@ -49,7 +47,6 @@ pub struct CursorEntry<'a> {
     pub frames: &'a [ResImage],
 }
 
-/// Identified HUD frame entry from `DEFAULT.RES`.
 #[derive(Debug, Clone, Copy)]
 pub struct HudPiece<'a> {
     pub id: u32,
@@ -58,7 +55,6 @@ pub struct HudPiece<'a> {
     pub image: &'a ResImage,
 }
 
-/// Summary returned by [`TextSystem::export_cursors_and_hud`].
 #[derive(Debug, Clone, Copy, Default)]
 pub struct ExportStats {
     pub cursor_entries: usize,
@@ -72,7 +68,6 @@ pub struct ResolvedPopup {
     pub portrait_id: Option<u32>,
 }
 
-/// Loaded text, font, briefing, cursor, and UI image assets.
 pub struct TextSystem {
     pub default_res: ResArchive,
     pub level_res: ResArchive,
@@ -109,7 +104,6 @@ fn find_level_res(gd: &GameData) -> Result<PathBuf> {
 }
 
 impl TextSystem {
-    /// Load `DEFAULT.RES`, `Level.res`, `actors.res`, fonts + `manager.cfg`, and `.red` briefings.
     pub fn load(gd: &GameData) -> Result<Self> {
         let default_res = ResArchive::parse(&gd.read(&["DATA", "Interface", "DEFAULT.RES"])?)
             .context("parsing DEFAULT.RES")?;
@@ -184,8 +178,6 @@ impl TextSystem {
         })
     }
 
-    /// Look up a bitmap font by `manager.cfg` role name (e.g. `"PopupScroll"`) or filename
-    /// (e.g. `"Scroll.bfn"`), case-insensitively.
     pub fn font(&self, role_or_file: &str) -> Option<&BitmapFont> {
         let key = role_or_file.to_ascii_lowercase();
         if let Some(role) = self.roles.get(&key)
@@ -197,22 +189,18 @@ impl TextSystem {
         self.fonts.get(&key)
     }
 
-    /// Look up a `TEXT` entry's strings by resource id (searches `Level.res` then `DEFAULT.RES`).
     pub fn text_strings(&self, id: u32) -> Option<&[String]> {
         self.level_res.text(id).or_else(|| self.default_res.text(id))
     }
 
-    /// Look up a specific line within a `TEXT` entry.
     pub fn text(&self, id: u32, index: usize) -> Option<&str> {
         self.text_strings(id)?.get(index).map(String::as_str)
     }
 
-    /// Look up a `PIC ` image by resource id (searches `DEFAULT.RES` then `Level.res`).
     pub fn pic(&self, id: u32) -> Option<&ResImage> {
         self.default_res.pic(id).or_else(|| self.level_res.pic(id))
     }
 
-    /// Look up frame `frame` of a `PICC` strip by resource id (searches `DEFAULT.RES` then `Level.res`).
     pub fn picc_frame(&self, id: u32, frame: usize) -> Option<&ResImage> {
         self.default_res
             .picc(id)
@@ -220,7 +208,6 @@ impl TextSystem {
             .and_then(|frames| frames.get(frame))
     }
 
-    /// Look up a popup / dialogue portrait by resource id (`PIC ` or frame 0 of a `PICC` strip).
     pub fn portrait(&self, id: u32) -> Option<&ResImage> {
         self.portrait_frame(id, 0)
     }
@@ -230,12 +217,10 @@ impl TextSystem {
         self.pic(id).or_else(|| self.picc_frame(id, frame)).or_else(|| self.picc_frame(id, 0))
     }
 
-    /// Look up a `.red` briefing by two-letter code (`"HA"`) or stem (`"RHLevelHA"`).
     pub fn briefing(&self, code_or_stem: &str) -> Option<&BriefingRecord> {
         self.briefings.get(&code_or_stem.to_ascii_lowercase())
     }
 
-    /// Set the active `.red` briefing used when resolving short hint indices (`id < 1000`).
     pub fn set_briefing(&mut self, code_or_stem: &str) -> bool {
         let key = code_or_stem.to_ascii_lowercase();
         if self.briefings.contains_key(&key) {
@@ -255,7 +240,6 @@ impl TextSystem {
         false
     }
 
-    /// Resolve a popup entry into displayable text and an optional portrait `PIC ` id.
     pub fn resolve_popup_entry(&self, popup: &Popup) -> ResolvedPopup {
         if let Some(txt) = &popup.text_override {
             return ResolvedPopup {
@@ -332,12 +316,10 @@ impl TextSystem {
         Some((sp, txt, portrait_id))
     }
 
-    /// All mouse cursor (`CUR `) entries from `DEFAULT.RES`.
     pub fn cursors(&self) -> impl Iterator<Item = CursorEntry<'_>> {
         self.default_res.cursors().map(|(id, meta, frames)| CursorEntry { id, meta, frames })
     }
 
-    /// Single mouse cursor (`CUR `) entry by resource id.
     pub fn cursor(&self, id: u32) -> Option<CursorEntry<'_>> {
         let e = self.default_res.get(id)?;
         match &e.body {
@@ -346,7 +328,6 @@ impl TextSystem {
         }
     }
 
-    /// All identifiable HUD frame pieces in `DEFAULT.RES`.
     pub fn hud_frames(&self) -> Vec<HudPiece<'_>> {
         let mut out = Vec::new();
         for &(id, name) in HUD_FRAME_IDS {
@@ -370,7 +351,6 @@ impl TextSystem {
         out
     }
 
-    /// Decode and export every cursor frame and HUD frame image as RGBA PNGs under `out_dir`.
     pub fn export_cursors_and_hud(&self, out_dir: &Path) -> Result<ExportStats> {
         let cur_dir = out_dir.join("cursors");
         let hud_dir = out_dir.join("hud");
@@ -406,7 +386,6 @@ impl TextSystem {
     }
 }
 
-/// Write an RGBA8888 buffer as a PNG file (pure Rust, no SDL dependency).
 pub fn write_rgba_png(path: &Path, width: u32, height: u32, rgba: &[u8]) -> Result<()> {
     let file = std::io::BufWriter::new(
         std::fs::File::create(path).with_context(|| format!("creating {}", path.display()))?,
@@ -420,7 +399,6 @@ pub fn write_rgba_png(path: &Path, width: u32, height: u32, rgba: &[u8]) -> Resu
     Ok(())
 }
 
-/// Active popup overlay item.
 #[derive(Debug, Clone)]
 pub struct Popup {
     pub text_id: u32,
@@ -433,7 +411,6 @@ pub struct Popup {
     pub remaining_ticks: u64,
 }
 
-/// Queue of active timed popup messages for the script runtime and viewer overlay.
 #[derive(Debug, Clone, Default)]
 pub struct Popups {
     entries: Vec<Popup>,
@@ -444,8 +421,6 @@ impl Popups {
         Self::default()
     }
 
-    /// Show `text_id` (a `Level.res` / `DEFAULT.RES` id, or a `.red` hint index when `< 1000`)
-    /// with optional `speaker` name for `ticks` game ticks (25 ticks = 1 second).
     pub fn push(&mut self, text_id: u32, speaker: Option<&str>, ticks: u64) {
         if ticks == 0 {
             return;
@@ -461,7 +436,6 @@ impl Popups {
         });
     }
 
-    /// Show a specific string `line` within multi-string `TEXT` entry `text_id`.
     pub fn push_line(&mut self, text_id: u32, line: usize, speaker: Option<&str>, ticks: u64) {
         if ticks == 0 {
             return;
@@ -477,7 +451,6 @@ impl Popups {
         });
     }
 
-    /// Show a literal string with optional speaker and portrait `PIC` id.
     pub fn push_custom(
         &mut self,
         text: impl Into<String>,
@@ -499,17 +472,14 @@ impl Popups {
         });
     }
 
-    /// Show frame `frame` of the portraits that have several.
     pub fn set_portrait_frame(&mut self, frame: usize) {
         self.entries.iter_mut().for_each(|p| p.portrait_frame = frame);
     }
 
-    /// Advance popup timers by 1 tick (40 ms) and remove expired entries.
     pub fn tick(&mut self) {
         self.advance(1);
     }
 
-    /// Advance popup timers by `ticks` and remove expired entries.
     pub fn advance(&mut self, ticks: u64) {
         for p in &mut self.entries {
             p.remaining_ticks = p.remaining_ticks.saturating_sub(ticks);
@@ -525,7 +495,6 @@ impl Popups {
         self.entries.clear();
     }
 
-    /// Draw all active popups onto `canvas`.
     pub fn draw<T: RenderTarget<Context = C>, C>(
         &self,
         canvas: &mut Canvas<T>,
@@ -609,7 +578,6 @@ mod tests {
         popups.advance(50);
         assert!(popups.active().is_empty());
 
-        // Export cursors & HUD frames to a temp directory and check PNG headers
         let out = std::env::temp_dir().join(format!("rh_ui_export_test_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&out);
         let stats = sys.export_cursors_and_hud(&out).unwrap();

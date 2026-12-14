@@ -1,4 +1,3 @@
-//! Cheat console tests: parsing, keys, and each retail code on real mission data.
 
 use super::*;
 use crate::gamedata::test_game_data;
@@ -22,7 +21,6 @@ fn tokenizer_upper_cases_and_splits_on_single_spaces() {
         assert_eq!(lookup(&words(unknown)), None, "{unknown}");
     }
     assert_eq!(RETAIL_CODES.len(), 9);
-    // The Options → Cheats screen lists every code exactly once.
     let mut listed: Vec<&str> = CHEAT_INFO.iter().map(|i| i.code).collect();
     let mut known: Vec<&str> = all_codes().map(|(c, _)| c).collect();
     listed.sort_unstable();
@@ -230,7 +228,6 @@ fn winner_awards_the_coats_of_arms_left_in_the_level() {
         .map(|b| (b.index, b.value))
         .collect();
     assert_eq!(shields.iter().map(|s| s.1).sum::<u16>(), 12, "3+2+1+2+3+1");
-    // The first is picked up, the second won by `WinBlazon`.
     let hero = scene.heroes()[0];
     scene.world.bonuses.collect_now(hero, shields[0].0, &mut scene.sprites).unwrap();
     let e = rt.host.world.slot_entity(crate::script::world::EntityKind::Bonus, shields[1].0).unwrap();
