@@ -133,14 +133,25 @@ pub struct Audio {
     rng_state: u64,
 }
 
+impl LevelSourceRuntime {
+    fn play_loop(&mut self, mixer: &mut Mixer, gain: f32, pan: f32) -> Option<VoiceId> {
+        if let Some(id) = self.voice.filter(|&id| mixer.is_voice_playing(id)) {
+            mixer.set_voice_params(id, gain, pan);
+            Some(id)
+        } else {
+            let id = mixer.play_buffer(self.buffer.clone()?, gain, pan, true);
+            self.voice = Some(id);
+            Some(id)
+        }
+    }
+}
+
 impl Audio {
-    /// Initialize audio with SDL3 playback using a fresh SDL context.
     pub fn new(gd: &GameData) -> Result<Self> {
         let sdl = sdl3::init().map_err(|e| anyhow::anyhow!("SDL init failed: {e}"))?;
         Self::with_sdl(&sdl, gd)
     }
 
-    /// Initialize audio with SDL3 playback attached to an existing [`sdl3::Sdl`] context.
     pub fn with_sdl(sdl: &sdl3::Sdl, gd: &GameData) -> Result<Self> {
         let mut this = Self::new_offline(gd)?;
         let audio_sub = sdl.audio().map_err(|e| anyhow::anyhow!("SDL audio init failed: {e}"))?;
@@ -163,7 +174,6 @@ impl Audio {
         Ok(this)
     }
 
-    /// Initialize the audio engine without opening an SDL audio device (for offline dumps/tests).
     pub fn new_offline(gd: &GameData) -> Result<Self> {
         let fxg_game = FxgBank::parse(&gd.read(&["DATA", "Sounds", "Robin Hood.fxg"])?)?;
         let fxg_menu = FxgBank::parse(&gd.read(&["DATA", "Sounds", "Menu", "menu.fxg"])?)?;
@@ -299,7 +309,6 @@ impl Audio {
         self.mixer.lock().map_or(0, |m| m.active_voice_count())
     }
 
-    /// Load (and cache) a decoded audio buffer from a path on disk.
     pub fn load_buffer(&mut self, path: &Path) -> Result<Arc<AudioBuffer>> {
         if let Some(buf) = self.cache.get(path) {
             return Ok(Arc::clone(buf));
@@ -360,8 +369,6 @@ impl Audio {
         }
     }
 
-    /// Play an SFX id from `Robin Hood.fxg` (group random pick or sample), optionally positioned
-    /// in backdrop pixels relative to the current `camera_center`.
     pub fn play_sfx(&mut self, id: u32, pos: Option<(f32, f32)>) -> Result<Option<VoiceId>> {
         let Some(filename) = self.pick_fxg_filename(id, None) else {
             return Ok(None);
@@ -369,7 +376,6 @@ impl Audio {
         self.play_named_sfx(&filename, pos, 1.0)
     }
 
-    /// Play an SFX id using a ground material index (`0..=8`) for type-0 `.fxg` footstep groups.
     pub fn play_sfx_material(
         &mut self,
         id: u32,
@@ -382,7 +388,6 @@ impl Audio {
         self.play_named_sfx(&filename, pos, 1.0)
     }
 
-    /// Play a menu UI SFX id from `DATA/Sounds/Menu/menu.fxg`.
     pub fn play_menu_sfx(&mut self, id: u32) -> Result<Option<VoiceId>> {
         let r = self.next_rand();
         let Some(sample) = self.fxg_menu.pick_sample(id, r) else {
@@ -393,7 +398,6 @@ impl Audio {
         Ok(Some(vid))
     }
 
-    /// Play `DATA/Sounds/jingle_{id:02}.wav` (`PlayJingle6` #251 → `id = 6`).
     pub fn play_jingle(&mut self, id: u8) -> Result<VoiceId> {
         let filename = format!("jingle_{id:02}.wav");
         let path = self
@@ -426,14 +430,12 @@ impl Audio {
         Ok(Some(vid))
     }
 
-    /// Play any audio file by path on disk on the SFX bus.
     pub fn play_file(&mut self, path: &Path, volume: f32, pan: f32, looping: bool) -> Result<VoiceId> {
         let buf = self.load_buffer(path)?;
         let mut m = self.mixer.lock().map_err(|_| anyhow::anyhow!("mixer poisoned"))?;
         Ok(m.play_buffer(buf, volume, pan, looping))
     }
 
-    /// Play any audio file by path on disk on the dialogue bus.
     pub fn play_dialogue_file(&mut self, path: &Path, volume: f32, pan: f32) -> Result<VoiceId> {
         let buf = self.load_buffer(path)?;
         let mut m = self.mixer.lock().map_err(|_| anyhow::anyhow!("mixer poisoned"))?;
@@ -447,7 +449,6 @@ impl Audio {
         Ok(m.play_comment_buffer(buf, volume, pan, false))
     }
 
-    /// Play an actor bark/exclamation WAV through the comments bus with optional 2D attenuation & pan.
     pub fn play_comment_2d(
         &mut self,
         path: &Path,
@@ -469,7 +470,6 @@ impl Audio {
         Ok(Some(vid))
     }
 
-    /// Check whether map point `pos` is within audible 2D SFX range of `camera_center`.
     pub fn is_audible(&self, pos: (f32, f32)) -> bool {
         let (r0, r1) = sfx_radii_for_zoom(self.camera_zoom);
         attenuate_2d(self.camera_center, pos, r0, r1).gain >= CULL_VOLUME_THRESHOLD
@@ -481,7 +481,6 @@ impl Audio {
         attenuate_2d(self.camera_center, pos, r0, r1).gain >= CULL_VOLUME_THRESHOLD
     }
 
-    /// Play a category-local actor bark (`actor_code`, `situation`) through the comments bus.
     pub fn play_bark(
         &mut self,
         actor_code: &str,
@@ -512,8 +511,6 @@ impl Audio {
         self.play_comment_2d(&path, pos, 1.0)
     }
 
-    /// Resolve a mission dialogue WAV path (`Dialogues\DLG_*.wav` or bare filename) under
-    /// `2047/data/Text/` (with fallback to `DATA/Text/`).
     pub fn resolve_dialogue_path(&self, rel_or_name: &str) -> Option<PathBuf> {
         let parts: Vec<&str> = rel_or_name.split(['/', '\\']).filter(|s| !s.is_empty()).collect();
         if parts.is_empty() {
@@ -548,7 +545,6 @@ impl Audio {
         None
     }
 
-    /// Play a spoken mission dialogue WAV (`2047/data/Text/Dialogues/*.wav`) through the dialogue bus.
     pub fn play_dialog_wav(&mut self, rel_or_name: &str) -> Result<Option<VoiceId>> {
         let Some(path) = self.resolve_dialogue_path(rel_or_name) else {
             return Ok(None);
@@ -593,7 +589,6 @@ impl Audio {
         self.play_named_sfx(&filename, pos, 1.0)
     }
 
-    /// Play an SFX id from `Robin Hood.fxg` with an explicit volume multiplier.
     pub fn play_sfx_scaled(
         &mut self,
         id: u32,
@@ -606,8 +601,6 @@ impl Audio {
         self.play_named_sfx(&filename, pos, volume)
     }
 
-    /// Stream/play music from `DATA/Musics/` (e.g. `"Lincoln_D"` or `"Sherwood.wav"`),
-    /// crossfading from any currently playing track over 1.5 seconds.
     pub fn play_music(&mut self, name: &str) -> Result<VoiceId> {
         self.play_music_with_crossfade(name, 1.5, true)
     }
@@ -645,7 +638,6 @@ impl Audio {
         Ok(vid)
     }
 
-    /// Current playing music track name and elapsed position in seconds.
     pub fn current_music(&self) -> Option<(&str, f64)> {
         let name = self.current_music.as_deref()?;
         let pos = self.mixer.lock().ok().and_then(|m| m.music_position_secs())?;
@@ -680,7 +672,6 @@ impl Audio {
         }
     }
 
-    /// Open a streaming raw-PCM voice (e.g. for cinematic audio playback).
     pub fn play_pcm_stream(
         &self,
         sample_rate: u32,
@@ -716,13 +707,10 @@ impl Audio {
         self.gd.require(&mparts)
     }
 
-    /// Set active `LOUD` level ambient sources (all lighting modes included).
     pub fn set_level_sources(&mut self, sources: &[SoundSource]) {
         self.set_level_sources_for_mode(sources, u32::MAX);
     }
 
-    /// Set `LOUD` level ambient sources filtered by `mission.mode`, preserving original `LOUD`
-    /// indices so `GetSoundSource` (#7) and `#147..#151` address the exact source slots.
     pub fn set_level_sources_for_mode(&mut self, sources: &[SoundSource], mode: u32) {
         if let Ok(mut m) = self.mixer.lock() {
             for rt in &self.level_sources {
@@ -788,7 +776,6 @@ impl Audio {
         }
     }
 
-    /// Start/activate `LOUD` source `index` (`PlaySoundSource` #149).
     pub fn play_level_source(&mut self, index: usize) -> Option<VoiceId> {
         let filename = {
             let rt = self.level_sources.get(index)?;
@@ -822,35 +809,12 @@ impl Audio {
                     None
                 }
             }
-            SourceKind::Looping => {
-                if gain > 0.001 {
-                    if let Some(vid) = rt.voice.filter(|&v| m.is_voice_playing(v)) {
-                        m.set_voice_params(vid, gain, pan);
-                        Some(vid)
-                    } else if let Some(buf) = &rt.buffer {
-                        let vid = m.play_buffer(Arc::clone(buf), gain, pan, true);
-                        rt.voice = Some(vid);
-                        Some(vid)
-                    } else {
-                        None
-                    }
-                } else {
-                    None
-                }
-            }
+            SourceKind::Looping if gain > 0.001 => rt.play_loop(&mut m, gain, pan),
+            SourceKind::Looping => None,
             SourceKind::Periodic { min_ticks, max_ticks, .. } => {
                 rt.next_tick = 0;
                 if min_ticks == 0 && max_ticks == 0 && gain > 0.001 {
-                    if let Some(vid) = rt.voice.filter(|&v| m.is_voice_playing(v)) {
-                        m.set_voice_params(vid, gain, pan);
-                        Some(vid)
-                    } else if let Some(buf) = &rt.buffer {
-                        let vid = m.play_buffer(Arc::clone(buf), gain, pan, true);
-                        rt.voice = Some(vid);
-                        Some(vid)
-                    } else {
-                        None
-                    }
+                    rt.play_loop(&mut m, gain, pan)
                 } else {
                     rt.voice
                 }
@@ -858,7 +822,6 @@ impl Audio {
         }
     }
 
-    /// Stop `LOUD` source `index` (`StopSoundSource` #150).
     pub fn stop_level_source(&mut self, index: usize) {
         let Some(rt) = self.level_sources.get_mut(index) else { return };
         rt.source.active = false;
@@ -869,7 +832,6 @@ impl Audio {
         }
     }
 
-    /// Permanently stop and destroy `LOUD` source `index` (`DestroySoundSource` #151).
     pub fn destroy_level_source(&mut self, index: usize) {
         self.stop_level_source(index);
         if let Some(rt) = self.level_sources.get_mut(index) {
@@ -877,7 +839,6 @@ impl Audio {
         }
     }
 
-    /// Stop all active `LOUD` script/ambient sources (`StopAllScriptSounds` #147).
     pub fn stop_all_level_sources(&mut self) {
         let Ok(mut m) = self.mixer.lock() else { return };
         for rt in &mut self.level_sources {
@@ -904,7 +865,6 @@ impl Audio {
         }
     }
 
-    /// Dispatch a [`crate::script::host::SoundEvent`] from `ScriptRuntime::take_sound_events`.
     pub fn handle_script_sound(&mut self, ev: &crate::script::host::SoundEvent) {
         use crate::script::host::SoundEvent;
         match *ev {
@@ -940,7 +900,6 @@ impl Audio {
         self.level_sources.get(index).map(|rt| rt.destroyed)
     }
 
-    /// Update 2D positional attenuation/panning and periodic ambient triggers for `tick`.
     pub fn update(&mut self, camera_center: (f32, f32), tick: u64) {
         self.camera_center = camera_center;
         let zoom = self.camera_zoom;
@@ -965,50 +924,28 @@ impl Audio {
             };
 
             match rt.source.kind {
-                SourceKind::Looping => {
+                SourceKind::Looping | SourceKind::Periodic { min_ticks: 0, max_ticks: 0, .. } => {
                     if gain > 0.001 {
-                        if let Some(vid) = rt.voice
-                            && m.is_voice_playing(vid)
-                        {
-                            m.set_voice_params(vid, gain, pan);
-                        } else if let Some(buf) = &rt.buffer {
-                            rt.voice = Some(m.play_buffer(Arc::clone(buf), gain, pan, true));
-                        }
+                        rt.play_loop(&mut m, gain, pan);
                     } else if let Some(vid) = rt.voice.take() {
                         m.stop_voice(vid);
                     }
                 }
                 SourceKind::Periodic { min_ticks, max_ticks, .. } => {
-                    if min_ticks == 0 && max_ticks == 0 {
-                        // Zero interval behaves as continuous looping.
-                        if gain > 0.001 {
-                            if let Some(vid) = rt.voice
-                                && m.is_voice_playing(vid)
-                            {
-                                m.set_voice_params(vid, gain, pan);
-                            } else if let Some(buf) = &rt.buffer {
-                                rt.voice = Some(m.play_buffer(Arc::clone(buf), gain, pan, true));
-                            }
-                        } else if let Some(vid) = rt.voice.take() {
-                            m.stop_voice(vid);
-                        }
-                    } else if let Some(vid) = rt.voice
+                    if let Some(vid) = rt.voice
                         && m.is_voice_playing(vid)
                     {
                         // The countdown is held while the sound plays (`0x5a9420`) [bin].
                         m.set_voice_params(vid, gain, pan);
-                    } else if rt.voice.take().is_some() {
-                        // Ended: re-arm `min + rand · (max − min)` (`0x5a7220`) [bin].
-                        let lo = min_ticks.max(1) as u64;
-                        let hi = (max_ticks as u64).max(lo);
-                        rt.next_tick = tick + lo + (roll % (hi - lo + 1));
-                    } else if tick >= rt.next_tick {
-                        if gain > 0.001
-                            && let Some(buf) = &rt.buffer
-                        {
+                    } else {
+                        let ended = rt.voice.take().is_some();
+                        if !ended && tick < rt.next_tick {
+                            continue;
+                        }
+                        if !ended && gain > 0.001 && let Some(buf) = &rt.buffer {
                             rt.voice = Some(m.play_buffer(Arc::clone(buf), gain, pan, false));
                         } else {
-                            // Inaudible: re-arm as if it had played **[eng]**.
+                            // Re-arm after playback (0x5a7220 [bin]) or an inaudible trigger [eng].
                             let lo = min_ticks.max(1) as u64;
                             let hi = (max_ticks as u64).max(lo);
                             rt.next_tick = tick + lo + (roll % (hi - lo + 1));
@@ -1033,17 +970,14 @@ impl Audio {
         self.mixer.lock().is_ok_and(|m| m.is_voice_playing(id))
     }
 
-    /// Length of voice `id` in seconds (buffered voices only).
     pub fn voice_duration_secs(&self, id: VoiceId) -> Option<f64> {
         self.mixer.lock().ok().and_then(|m| m.voice_duration_secs(id))
     }
 
-    /// Loudness `0..=1` of voice `id` right now ([`Mixer::voice_level`]).
     pub fn voice_level(&self, id: VoiceId) -> Option<f32> {
         self.mixer.lock().ok().and_then(|m| m.voice_level(id))
     }
 
-    /// Render `frames` stereo frames directly from the mixer (for headless rendering/testing).
     pub fn render_frames(&self, frames: usize) -> Vec<f32> {
         let mut out = vec![0.0f32; frames * OUTPUT_CHANNELS as usize];
         if let Ok(mut m) = self.mixer.lock() {
@@ -1052,7 +986,6 @@ impl Audio {
         out
     }
 
-    /// Offline-render `duration_secs` of the active mix to a 16-bit stereo WAV file.
     pub fn render_to_wav(
         &mut self,
         out_path: &Path,
@@ -1120,18 +1053,15 @@ mod tests {
         let Some(gd) = test_game_data() else { return };
         let mut audio = Audio::new_offline(&gd).unwrap();
 
-        // Test FXG group & material pickup
         let vid = audio.play_sfx(150, None).unwrap();
         assert!(vid.is_some());
         let vid_mat = audio.play_sfx_material(150, 2, Some((100.0, 100.0))).unwrap();
         assert!(vid_mat.is_some());
 
-        // Test streaming Ogg music + crossfade + 8-bit WAV music
         audio.play_music("Sherwood").unwrap();
         audio.play_music_with_crossfade("The_Last_Dance", 0.25, true).unwrap();
         audio.play_menu_sfx(2).unwrap();
 
-        // Test LOUD sources from Sherwood
         let mission = Mission::parse(&gd.read(&["DATA", "Levels", "Sherwood.rhm"]).unwrap()).unwrap();
         let level = Level::parse(&gd.read(&["DATA", "Levels", &format!("{}.rhp", mission.level)]).unwrap()).unwrap();
         let loud = parse_loud_chunk(level.raw_chunk("LOUD").unwrap()).unwrap();
@@ -1159,25 +1089,21 @@ mod tests {
         assert_eq!(audio.level_source_active(18), Some(false));
         assert_eq!(audio.level_source_voice(18), None);
 
-        // PlaySoundSource(18) starts a live voice on index 18.
         audio.handle_script_sound(&SoundEvent::Play(18));
         let vid = audio.level_source_voice(18).expect("triggered voice started");
         assert_eq!(audio.level_source_active(18), Some(true));
         assert!(audio.is_voice_playing(vid));
 
-        // StopSoundSource(18) stops the voice and deactivates source 18.
         audio.handle_script_sound(&SoundEvent::Stop(18));
         assert_eq!(audio.level_source_active(18), Some(false));
         assert_eq!(audio.level_source_voice(18), None);
         assert!(!audio.is_voice_playing(vid));
 
-        // DestroySoundSource(18) prevents future Play(18) calls.
         audio.handle_script_sound(&SoundEvent::Destroy(18));
         assert_eq!(audio.level_source_destroyed(18), Some(true));
         audio.handle_script_sound(&SoundEvent::Play(18));
         assert_eq!(audio.level_source_voice(18), None);
 
-        // StopAll / RestartAmbient on Sherwood's active looping source 3.
         let sherwood_m = Mission::parse(&gd.read(&["DATA", "Levels", "Sherwood.rhm"]).unwrap()).unwrap();
         let sherwood_l = Level::parse(&gd.read(&["DATA", "Levels", &format!("{}.rhp", sherwood_m.level)]).unwrap()).unwrap();
         let sh_loud = parse_loud_chunk(sherwood_l.raw_chunk("LOUD").unwrap()).unwrap();
@@ -1196,7 +1122,6 @@ mod tests {
         audio.update(p3, 2);
         assert!(audio.level_source_voice(3).is_some());
 
-        // PlayJingle6 (#251) emits SoundEvent::Jingle(6) and plays jingle_06.wav.
         let voices_before = audio.active_voices();
         audio.handle_script_sound(&SoundEvent::Jingle(6));
         assert!(audio.active_voices() > voices_before, "jingle_06.wav should start a voice");
@@ -1235,7 +1160,6 @@ mod tests {
         let mut audio = Audio::new_offline(&gd).unwrap();
         assert!(audio.barks().is_some(), "Barks should load from game data");
 
-        // Comments volume controls actor barks independently of SFX & dialogue volume.
         audio.set_sfx_volume(1.0);
         audio.set_dialogue_volume(1.0);
         audio.set_comments_volume(0.0);
@@ -1250,7 +1174,6 @@ mod tests {
         assert!(b_loud.iter().any(|&s| s.abs() > 0.01), "comments_volume=0.75 must unmute barks");
         audio.stop_voice(b_vid);
 
-        // Dialogue volume controls spoken mission dialogues independently of comments volume.
         audio.set_dialogue_volume(0.0);
         let d_vid = audio
             .play_dialog_wav("Dialogues\\DLG_HE_D00_S00_Robin.wav")

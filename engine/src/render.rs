@@ -36,7 +36,6 @@ pub struct Camera {
 }
 
 impl Camera {
-    /// Camera whose view of `view_w × view_h` screen pixels is centred on map point `focus`.
     pub fn centered_on(focus: (f32, f32), view: (u32, u32), zoom: f32) -> Camera {
         Camera { x: focus.0 - view.0 as f32 / zoom / 2.0, y: focus.1 - view.1 as f32 / zoom / 2.0, zoom }
     }
@@ -101,36 +100,11 @@ pub const OVERSCROLL_SHARE: f32 = 0.35;
 /// Smallest scale of screen-space markers ([`Camera::marker_scale`]) **[eng]**.
 pub const MARKER_MIN_SCALE: f32 = 0.8;
 
-/// Texture filtering and optional CPU pixel-art upscaling mode for backdrops and sprites.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum UpscaleMode {
-    /// Crisp pixelated nearest-neighbour sampling (`ScaleMode::Nearest`).
-    Nearest,
-    /// Smooth bilinear GPU filtering (`ScaleMode::Linear`) with neighboring-border extruded
-    /// backdrop tiles and transparent-pixel RGB colour bleed on sprites.
-    #[default]
-    Linear,
-    /// Fast CPU 2× EPX / Scale2x edge-preserving upscaler combined with `ScaleMode::Linear`.
-    Sharp2x,
-}
-
-impl UpscaleMode {
-    fn scale_mode(self) -> ScaleMode {
-        match self {
-            Self::Nearest => ScaleMode::Nearest,
-            Self::Linear | Self::Sharp2x => ScaleMode::Linear,
-        }
-    }
-}
-
 #[derive(Debug, Clone, Copy)]
 pub struct DrawOptions {
     pub overlay: bool,
     pub labels: bool,
-    /// Render sprite shadows as translucent darkening (`BlendMode::Mod`); `false` draws opaque
-    /// shadows in the level's shadow colour (`MenuSettings::transparent_shadows`).
     pub transparent_shadows: bool,
-    /// Render enemy FOV cones in the F1 overlay with alpha-blended fills (`MenuSettings::alpha_fov`).
     pub alpha_fov: bool,
 }
 
@@ -145,7 +119,6 @@ impl Default for DrawOptions {
     }
 }
 
-/// How a sprite is drawn (see `notes/rendering.md`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 enum Style {
     /// Map element / patch with FLIM flag `+0xa8` = 1: translucent (darkening) shadow.
@@ -190,8 +163,6 @@ struct FrameTex<'tc> {
     shadow: Option<Texture<'tc>>,
 }
 
-/// One uploaded backdrop tile with its map rectangle and texel source sub-rectangle (skipping the
-/// 1-pixel / 2-texel extruded border so linear filtering never bleeds into black).
 struct BackdropTile<'tc> {
     world: FRect,
     src: FRect,
@@ -211,121 +182,37 @@ fn sample_backdrop(img: &Image565, x: i32, y: i32) -> u16 {
     img.pixels[(cy * img.width + cx) as usize]
 }
 
-#[inline]
-fn scale2x_quad<T: Copy + Eq>(p: T, b: T, d: T, f: T, h: T) -> (T, T, T, T) {
-    if b != h && d != f {
-        (
-            if d == b { d } else { p },
-            if b == f { f } else { p },
-            if d == h { d } else { p },
-            if h == f { f } else { p },
-        )
-    } else {
-        (p, p, p, p)
-    }
-}
-
-/// Upload backdrop tiles with a neighboring/clamped border so adjacent tiles sample true neighbors
-/// under bilinear filtering and never bleed black at tile edges.
 fn build_backdrop_tiles<'tc, C>(
     creator: &'tc TextureCreator<C>,
     img: &Image565,
-    mode: UpscaleMode,
+    filter: ScaleMode,
 ) -> Result<Vec<BackdropTile<'tc>>> {
     let mut tiles = Vec::new();
     if img.width == 0 || img.height == 0 {
         return Ok(tiles);
     }
-    let scale_mode = mode.scale_mode();
     for ty in (0..img.height).step_by(TILE as usize) {
         for tx in (0..img.width).step_by(TILE as usize) {
             let (w, h) = (TILE.min(img.width - tx), TILE.min(img.height - ty));
             let world = FRect::new(tx as f32, ty as f32, w as f32, h as f32);
-            let (tex_w, tex_h, src, bytes) = match mode {
-                UpscaleMode::Nearest | UpscaleMode::Linear => {
-                    let bw = w + 2;
-                    let bh = h + 2;
-                    let mut bytes = Vec::with_capacity((bw * bh * 2) as usize);
-                    for oy in 0..bh {
-                        let sy = ty as i32 + oy as i32 - 1;
-                        for ox in 0..bw {
-                            let sx = tx as i32 + ox as i32 - 1;
-                            bytes.extend_from_slice(&sample_backdrop(img, sx, sy).to_le_bytes());
-                        }
-                    }
-                    (bw, bh, FRect::new(1.0, 1.0, w as f32, h as f32), bytes)
+            let bw = w + 2;
+            let bh = h + 2;
+            let mut bytes = Vec::with_capacity((bw * bh * 2) as usize);
+            for oy in 0..bh {
+                let sy = ty as i32 + oy as i32 - 1;
+                for ox in 0..bw {
+                    let sx = tx as i32 + ox as i32 - 1;
+                    bytes.extend_from_slice(&sample_backdrop(img, sx, sy).to_le_bytes());
                 }
-                UpscaleMode::Sharp2x => {
-                    // Run 2x EPX/Scale2x on the (w + 2) x (h + 2) region sampling true neighbors
-                    // directly from `img`, producing (2w + 4) x (2h + 4) with seamless 2-texel borders.
-                    let bw = w + 2;
-                    let bh = h + 2;
-                    let out_w = bw * 2;
-                    let out_h = bh * 2;
-                    let mut bytes = vec![0u8; (out_w * out_h * 2) as usize];
-                    let row_stride = (out_w * 2) as usize;
-                    for oy in 0..bh {
-                        let sy = ty as i32 + oy as i32 - 1;
-                        let r0 = (oy as usize * 2) * row_stride;
-                        let r1 = r0 + row_stride;
-                        for ox in 0..bw {
-                            let sx = tx as i32 + ox as i32 - 1;
-                            let p = sample_backdrop(img, sx, sy);
-                            let b = sample_backdrop(img, sx, sy - 1);
-                            let h_px = sample_backdrop(img, sx, sy + 1);
-                            let d = sample_backdrop(img, sx - 1, sy);
-                            let f = sample_backdrop(img, sx + 1, sy);
-                            let (e0, e1, e2, e3) = scale2x_quad(p, b, d, f, h_px);
-                            let x0 = ox as usize * 4;
-                            bytes[r0 + x0..r0 + x0 + 2].copy_from_slice(&e0.to_le_bytes());
-                            bytes[r0 + x0 + 2..r0 + x0 + 4].copy_from_slice(&e1.to_le_bytes());
-                            bytes[r1 + x0..r1 + x0 + 2].copy_from_slice(&e2.to_le_bytes());
-                            bytes[r1 + x0 + 2..r1 + x0 + 4].copy_from_slice(&e3.to_le_bytes());
-                        }
-                    }
-                    (out_w, out_h, FRect::new(2.0, 2.0, (w * 2) as f32, (h * 2) as f32), bytes)
-                }
-            };
-            let mut tex = creator.create_texture_static(PixelFormat::RGB565, tex_w, tex_h)?;
-            tex.update(None, &bytes, (tex_w * 2) as usize)?;
-            tex.set_scale_mode(scale_mode);
+            }
+            let src = FRect::new(1.0, 1.0, w as f32, h as f32);
+            let mut tex = creator.create_texture_static(PixelFormat::RGB565, bw, bh)?;
+            tex.update(None, &bytes, (bw * 2) as usize)?;
+            tex.set_scale_mode(filter);
             tiles.push(BackdropTile { world, src, tex });
         }
     }
     Ok(tiles)
-}
-
-/// Fast CPU 2× EPX / Scale2x upscaler for packed RGBA32 sprite/shadow images.
-fn scale2x_rgba(src: &[u8], w: u32, h: u32) -> Vec<u8> {
-    let (wi, hi) = (w as i32, h as i32);
-    let out_w = (w * 2) as usize;
-    let out_h = (h * 2) as usize;
-    let mut dst = vec![0u8; out_w * out_h * 4];
-    let px = |x: i32, y: i32| -> u32 {
-        let cx = x.clamp(0, wi - 1) as usize;
-        let cy = y.clamp(0, hi - 1) as usize;
-        let o = (cy * w as usize + cx) * 4;
-        u32::from_ne_bytes([src[o], src[o + 1], src[o + 2], src[o + 3]])
-    };
-    let row_stride = out_w * 4;
-    for y in 0..hi {
-        let r0 = (y as usize * 2) * row_stride;
-        let r1 = r0 + row_stride;
-        for x in 0..wi {
-            let p = px(x, y);
-            let b = px(x, y - 1);
-            let h_px = px(x, y + 1);
-            let d = px(x - 1, y);
-            let f = px(x + 1, y);
-            let (e0, e1, e2, e3) = scale2x_quad(p, b, d, f, h_px);
-            let x0 = x as usize * 8;
-            dst[r0 + x0..r0 + x0 + 4].copy_from_slice(&e0.to_ne_bytes());
-            dst[r0 + x0 + 4..r0 + x0 + 8].copy_from_slice(&e1.to_ne_bytes());
-            dst[r1 + x0..r1 + x0 + 4].copy_from_slice(&e2.to_ne_bytes());
-            dst[r1 + x0 + 4..r1 + x0 + 8].copy_from_slice(&e3.to_ne_bytes());
-        }
-    }
-    dst
 }
 
 /// Copy nearest non-transparent neighbor RGB into `a == 0` pixels (keeping `a = 0`) so GPU
@@ -379,12 +266,11 @@ fn bleed_transparent_rgb(rgba: &mut [u8], w: u32, h: u32) {
     }
 }
 
-/// Owns the SDL textures for one scene: backdrop tiles and a lazily filled sprite-frame cache.
 pub struct SceneRenderer<'tc, C> {
     creator: &'tc TextureCreator<C>,
     bank: &'tc SpriteBank,
-    backdrop: Image565,
-    upscale_mode: UpscaleMode,
+    backdrop_size: (u32, u32),
+    filter: ScaleMode,
     tiles: Vec<BackdropTile<'tc>>,
     /// Backdrop file the scene loaded (finds its HD pack).
     backdrop_path: PathBuf,
@@ -400,12 +286,8 @@ pub struct SceneRenderer<'tc, C> {
     /// Draw hidden parts of characters as a silhouette outline (`FUN_005bc3c0`) instead of
     /// clearing them. In the game this is an option (`FUN_00546050()+0x17`, default 0).
     pub outlines: bool,
-    /// Apply FACE occlusion (on by default; off to compare).
     pub occlusion: bool,
-    /// Apply night/fog tint and the real shadow blend (on by default; off = round-2 look).
     pub lighting: bool,
-    /// Use translucent darkening (`BlendMode::Mod`) for soft shadows (`MenuSettings::transparent_shadows`);
-    /// when `false`, shadow pixels are drawn opaque in the level's shadow colour.
     pub transparent_shadows: bool,
     /// Readability aid **[eng]**: an enemy soldier mostly hidden behind scenery (FACE masks, or map
     /// elements drawn over him such as the 50 %-dithered animated tree canopies) gets a thick
@@ -536,9 +418,16 @@ fn hidden_share(enemy: &Body, at: (i32, i32), masks: &[&DecodedMask], over: &[(&
 
 impl<'tc, C> SceneRenderer<'tc, C> {
     pub fn new(creator: &'tc TextureCreator<C>, bank: &'tc SpriteBank, scene: &Scene) -> Result<Self> {
-        let upscale_mode = UpscaleMode::default();
-        let backdrop = scene.backdrop.clone();
-        let tiles = build_backdrop_tiles(creator, &backdrop, upscale_mode)?;
+        Self::with_filter(creator, bank, scene, ScaleMode::Linear)
+    }
+
+    fn with_filter(
+        creator: &'tc TextureCreator<C>,
+        bank: &'tc SpriteBank,
+        scene: &Scene,
+        filter: ScaleMode,
+    ) -> Result<Self> {
+        let tiles = build_backdrop_tiles(creator, &scene.backdrop, filter)?;
         let masks = scene
             .level
             .masks
@@ -549,8 +438,8 @@ impl<'tc, C> SceneRenderer<'tc, C> {
         Ok(SceneRenderer {
             creator,
             bank,
-            backdrop,
-            upscale_mode,
+            backdrop_size: (scene.backdrop.width, scene.backdrop.height),
+            filter,
             tiles,
             backdrop_path: scene.backdrop_path.clone(),
             hd: None,
@@ -570,27 +459,6 @@ impl<'tc, C> SceneRenderer<'tc, C> {
         })
     }
 
-    /// Active texture filtering / upscaling mode.
-    pub fn upscale_mode(&self) -> UpscaleMode {
-        self.upscale_mode
-    }
-
-    /// Change texture filtering / upscaling mode live, rebuilding backdrop tiles and clearing
-    /// cached sprite frames when the mode changes.
-    pub fn set_upscale_mode(&mut self, mode: UpscaleMode) -> Result<()> {
-        if self.upscale_mode == mode {
-            return Ok(());
-        }
-        self.tiles = build_backdrop_tiles(self.creator, &self.backdrop, mode)?;
-        if let Some(hd) = &mut self.hd {
-            hd.set_scale_mode(mode.scale_mode());
-        }
-        self.upscale_mode = mode;
-        self.frames.clear();
-        self.masked.clear();
-        Ok(())
-    }
-
     /// "HD backgrounds" **[eng]**: draw the backdrop from the AI-upscaled pack under `root`
     /// (`hdpack::default_root()` when `None`) wherever the camera zoom is above 1. Tiles load
     /// lazily as they come into view; without a pack (or with a stale one) the original stays.
@@ -607,7 +475,7 @@ impl<'tc, C> SceneRenderer<'tc, C> {
         let Some(root) = root.map(Path::to_path_buf).or_else(crate::hdpack::default_root) else {
             return "HD backgrounds: no pack directory".to_string();
         };
-        match crate::hdpack::HdPack::open(&root, &self.backdrop_path, self.backdrop.width, self.backdrop.height) {
+        match crate::hdpack::HdPack::open(&root, &self.backdrop_path, self.backdrop_size.0, self.backdrop_size.1) {
             Ok(Some(pack)) => {
                 let msg = format!(
                     "HD backgrounds: {} ({}/{} tiles, up to {:.0} MB of textures)",
@@ -628,24 +496,16 @@ impl<'tc, C> SceneRenderer<'tc, C> {
         }
     }
 
-    /// Whether an HD pack is loaded for this scene.
-    pub fn hd_active(&self) -> bool {
-        self.hd.is_some()
-    }
-
-    /// The "HD backgrounds" state last passed to [`Self::set_hd_backgrounds`].
     pub fn hd_requested(&self) -> bool {
         self.hd_requested
     }
 
-    /// Load every HD tile now (screenshots, tests); returns the tiles uploaded.
     pub fn preload_hd(&mut self) -> usize {
         let Some(hd) = &mut self.hd else { return 0 };
         (0..hd.pack.tiles.len()).for_each(|i| hd.request(i));
-        hd.poll(self.creator, self.upscale_mode.scale_mode(), 0, true)
+        hd.poll(self.creator, self.filter, 0, true)
     }
 
-    /// HD tiles uploaded, tiles in the pack and their texture bytes (`None` when HD is off).
     pub fn hd_stats(&self) -> Option<(usize, usize, u64)> {
         self.hd.as_ref().map(|h| h.stats())
     }
@@ -667,9 +527,6 @@ impl<'tc, C> SceneRenderer<'tc, C> {
         Some(b)
     }
 
-    /// Draw the occluded-enemy outline ([`Self::occluded_outlines`]) of every enemy in `enemies`
-    /// (draw order, placement, FACE masks, outline colour) hidden for at least [`OCCLUDED_SHARE`]
-    /// of his body by his masks and the `scenery` drawn after him.
     fn draw_occluded_outlines<T: RenderTarget<Context = C>>(
         &mut self,
         canvas: &mut Canvas<T>,
@@ -702,11 +559,10 @@ impl<'tc, C> SceneRenderer<'tc, C> {
             let key = (p.bank_frame, r, *colour);
             if !self.rings.contains_key(&key) {
                 let (w, h, rgba) = ring_rgba(&body, r as i32, rgb565_to_rgb888(*colour));
-                let scale_mode = self.upscale_mode.scale_mode();
                 let tex = self.creator.create_texture_static(PixelFormat::RGBA32, w, h).ok().and_then(|mut t| {
                     t.update(None, &rgba, (w * 4) as usize).ok()?;
                     t.set_blend_mode(BlendMode::Blend);
-                    t.set_scale_mode(scale_mode);
+                    t.set_scale_mode(self.filter);
                     Some(t)
                 });
                 self.rings.insert(key, tex.map(|tex| RingTex { pad: r as i32 + 1, w, h, tex }));
@@ -719,7 +575,6 @@ impl<'tc, C> SceneRenderer<'tc, C> {
         Ok(())
     }
 
-    /// Build the textures for one placed frame.
     fn build(&self, key: FrameKey, masks: &[usize]) -> Option<FrameTex<'tc>> {
         let (w, h, mut px) =
             self.bank.decode_565(key.frame).map_err(|e| eprintln!("warning: frame {}: {e:#}", key.frame)).ok()?;
@@ -758,35 +613,18 @@ impl<'tc, C> SceneRenderer<'tc, C> {
             }
         }
         let any_color = rgba.as_chunks::<4>().0.iter().any(|p| p[3] != 0);
-        let (tex_w, tex_h) = match self.upscale_mode {
-            UpscaleMode::Nearest => (w, h),
-            UpscaleMode::Linear => {
-                if any_color {
-                    bleed_transparent_rgb(&mut rgba, w, h);
-                }
-                (w, h)
-            }
-            UpscaleMode::Sharp2x => {
-                if any_color {
-                    rgba = scale2x_rgba(&rgba, w, h);
-                    bleed_transparent_rgb(&mut rgba, w * 2, h * 2);
-                }
-                if any_shadow {
-                    shadow = scale2x_rgba(&shadow, w, h);
-                }
-                (w * 2, h * 2)
-            }
-        };
-        let scale_mode = self.upscale_mode.scale_mode();
+        if any_color && self.filter == ScaleMode::Linear {
+            bleed_transparent_rgb(&mut rgba, w, h);
+        }
         let upload = |bytes: &[u8], mode: BlendMode| -> Option<Texture<'tc>> {
-            let mut t = self.creator.create_texture_static(PixelFormat::RGBA32, tex_w, tex_h).ok()?;
-            t.update(None, bytes, (tex_w * 4) as usize).ok()?;
+            let mut t = self.creator.create_texture_static(PixelFormat::RGBA32, w, h).ok()?;
+            t.update(None, bytes, (w * 4) as usize).ok()?;
             t.set_blend_mode(mode);
-            t.set_scale_mode(scale_mode);
+            t.set_scale_mode(self.filter);
             Some(t)
         };
         Some(FrameTex {
-            src: FRect::new(0.0, 0.0, tex_w as f32, tex_h as f32),
+            src: FRect::new(0.0, 0.0, w as f32, h as f32),
             color: if any_color { upload(&rgba, BlendMode::Blend) } else { None },
             shadow: if any_shadow { upload(&shadow, BlendMode::Mod) } else { None },
         })
@@ -816,7 +654,7 @@ impl<'tc, C> SceneRenderer<'tc, C> {
                     hd.request(i);
                 }
             }
-            hd.poll(self.creator, self.upscale_mode.scale_mode(), 2, false);
+            hd.poll(self.creator, self.filter, 2, false);
         }
         for (i, tile) in self.tiles.iter().enumerate() {
             let r = tile.world;
@@ -1202,7 +1040,6 @@ pub fn draw_overlay_with_alpha<T: RenderTarget>(
             }
         }
     }
-    // FACE masks: front polyline (purple) and rectangle (dark purple); DARK zones (yellow).
     for m in &lv.masks {
         canvas.set_draw_color(Color::RGB(90, 0, 120));
         let (x0, y0, x1, y1) = (m.x, m.y, m.x.saturating_add(m.w), m.y.saturating_add(m.h));
@@ -1243,11 +1080,9 @@ pub fn draw_overlay_with_alpha<T: RenderTarget>(
             dot(canvas, cam, b.x as f32, b.y as f32, 3.0, Color::RGB(255, 215, 0))?;
         }
     }
-    // Hiding spots (BUSH): forest green cross/diamond.
     for b in &scene.world.bushes.bushes {
         dot(canvas, cam, b.x as f32, b.y as f32, 3.0, Color::RGB(40, 200, 80))?;
     }
-    // Archery paths and shooting points (NLIP): amber polygon + path, bright yellow shooting points.
     for nlip in &scene.world.bushes.archery {
         canvas.set_draw_color(Color::RGB(255, 180, 40));
         poly(canvas, cam, &nlip.poly, true)?;
@@ -1259,13 +1094,11 @@ pub fn draw_overlay_with_alpha<T: RenderTarget>(
             dot(canvas, cam, pt.x as f32, pt.y as f32, if pt.shoot { 3.5 } else { 2.0 }, col)?;
         }
     }
-    // Scrolls (SKRO): pale yellow marker.
     for s in &scene.world.scrolls.scrolls {
         if !s.collected || !s.consumable {
             dot(canvas, cam, s.x as f32, s.y as f32, 3.0, Color::RGB(255, 255, 160))?;
         }
     }
-    // Carts (TING): brown footprint & centre.
     for c in &scene.world.carts.carts {
         let pts: Vec<Point> = c.transformed_poly().into_iter().map(|(x, y)| (x.round() as i16, y.round() as i16)).collect();
         canvas.set_draw_color(Color::RGB(180, 110, 50));
@@ -1276,7 +1109,6 @@ pub fn draw_overlay_with_alpha<T: RenderTarget>(
         dot(canvas, cam, h.x as f32, h.y as f32, 5.0, Color::RGB(255, 255, 255))?;
         dot(canvas, cam, h.x as f32, h.y as f32, 3.0, Color::RGB(0, 0, 255))?;
     }
-    // Actors (as rhlevel.py's actor overlay): dot by class, tick = facing, dark green = soldier -> its path start.
     for a in scene.actors.iter().filter(|a| a.kind != ActorKind::Hero) {
         let (x, y) = (a.x as f32, a.y as f32);
         if let Some(wp) = a.path.and_then(|p| m.paths.get(p as usize)).and_then(|p| p.first()) {
@@ -1295,13 +1127,10 @@ pub fn draw_overlay_with_alpha<T: RenderTarget>(
         canvas.draw_line(cam.to_screen(x, y), cam.to_screen(x + 12.0 * ang.sin(), y - 6.0 * ang.cos()))?;
         dot(canvas, cam, x, y, 2.0, c)?;
     }
-    // Guard/civilian AI: sight cones, suspicion meters, states.
     crate::ai::overlay::draw_with_alpha(canvas, scene, &scene.ai, cam, alpha_fov)?;
     Ok(())
 }
 
-/// Scanline even-odd fill of a polygon with holes in screen space, appending 1-pixel horizontal
-/// spans inside `(0..vw, 0..vh)` to `out`.
 fn collect_polygon_spans(
     outline: &[FPoint],
     holes: &[Vec<FPoint>],
@@ -1380,10 +1209,6 @@ fn draw_screen_ring<T: RenderTarget>(canvas: &mut Canvas<T>, pts: &[FPoint]) -> 
     Ok(())
 }
 
-/// Draw a toggleable overlay of walkable `STAT` areas (coloured by reachability for the lead
-/// selected hero), obstacle holes, and transitions (doors, locked doors, stairs, ladders, climbing
-/// walls, and jumps). Area-to-area anchor lines were dropped after playtest (too cluttered); the
-/// transition segments alone show how areas connect.
 pub fn draw_accessible_overlay<T: RenderTarget>(
     canvas: &mut Canvas<T>,
     scene: &Scene,
@@ -1431,7 +1256,6 @@ pub fn draw_accessible_overlay<T: RenderTarget>(
         return Ok(());
     };
 
-    // Determine lead selected hero's movement capabilities & current walk area.
     let (caps, start_area) = selected
         .iter()
         .copied()
@@ -1482,7 +1306,6 @@ pub fn draw_accessible_overlay<T: RenderTarget>(
         vec![true; nav.areas.len()]
     };
 
-    // 1. Collect screen-space walkable polygons, scanline fills, and hole rings.
     let mut reach_spans = Vec::new();
     let mut unreach_spans = Vec::new();
     let mut reach_outlines = Vec::new();
@@ -1536,7 +1359,6 @@ pub fn draw_accessible_overlay<T: RenderTarget>(
         draw_screen_ring(canvas, h)?;
     }
 
-    // 2. Area transitions (`nav.links`): doors, locked doors, stairs, ladders, walls, and jumps.
     for link in &nav.links {
         let pa = cam.to_screen(link.a.pos.0, link.a.pos.1);
         let pb = cam.to_screen(link.b.pos.0, link.b.pos.1);
@@ -1617,7 +1439,6 @@ mod tests {
 
     #[test]
     fn camera_clamp_allows_overscroll_padding_and_centers_small_maps() {
-        // Larger map than view: overscroll padding = 0.35 * view.
         let mut cam = Camera { x: -5000.0, y: -5000.0, zoom: 1.0 };
         cam.clamp((2000, 1500), (1000, 800));
         assert!((cam.x - (-350.0)).abs() < 1e-3, "got {}", cam.x);
@@ -1629,19 +1450,16 @@ mod tests {
         assert!((cam.x - 1350.0).abs() < 1e-3, "got {}", cam.x);
         assert!((cam.y - 980.0).abs() < 1e-3, "got {}", cam.y);
 
-        // Inside padded range stays untouched.
         cam.x = -120.0;
         cam.y = 900.0;
         cam.clamp((2000, 1500), (1000, 800));
         assert!((cam.x - (-120.0)).abs() < 1e-3);
         assert!((cam.y - 900.0).abs() < 1e-3);
 
-        // Level much smaller than the view (under 30 % of it): locked centred.
         let mut small = Camera { x: 400.0, y: -300.0, zoom: 1.0 };
         small.clamp((250, 200), (1024, 768));
         assert!((small.x - (-387.0)).abs() < 1e-3, "{small:?}");
         assert!((small.y - (-284.0)).abs() < 1e-3, "{small:?}");
-        // A little smaller: centred range, nudged by the padding left over (358.4 - 112).
         let mut near = Camera { x: 400.0, y: -300.0, zoom: 1.0 };
         near.clamp((800, 600), (1024, 768));
         assert!((near.x - (800.0 - 1024.0 + 358.4)).abs() < 1e-2, "{near:?}");
@@ -1678,7 +1496,6 @@ mod tests {
 
     #[test]
     fn ring_surrounds_the_body_in_colour_then_dark_edge() {
-        // 3x3 body in a 5x5 frame (one clear pixel around it).
         let mut bits = vec![false; 25];
         for y in 1..4 {
             for x in 1..4 {
@@ -1691,7 +1508,6 @@ mod tests {
         let px = |x: u32, y: u32| &rgba[((y * w + x) * 4) as usize..((y * w + x) * 4 + 4) as usize];
         // Frame (0,0) is at (3,3); the body spans 4..=6. Body pixels stay clear.
         assert_eq!(px(5, 5)[3], 0);
-        // Right next to the body: outline colour; 3 px out: dark edge; far corner: clear.
         assert_eq!(px(7, 5), &[255, 0, 0, 235]);
         assert_eq!(px(8, 5), &[255, 0, 0, 235]);
         assert_eq!(px(9, 5), &[0, 0, 0, 150]);
@@ -1717,7 +1533,6 @@ mod tests {
 
     #[test]
     fn bleed_transparent_rgb_copies_neighbor_color_preserving_zero_alpha() {
-        // 3x3 RGBA with one opaque red pixel in the center and transparent black around it.
         let mut rgba = vec![0u8; 3 * 3 * 4];
         let center = (1 * 3 + 1) * 4;
         rgba[center..center + 4].copy_from_slice(&[200, 80, 40, 255]);
@@ -1735,26 +1550,6 @@ mod tests {
                 }
             }
         }
-    }
-
-    #[test]
-    fn scale2x_rgba_smooths_diagonal_edges() {
-        // 3x3 diagonal: top and left of center are green, center/right/bottom are blue.
-        let g = [20u8, 200, 40, 255];
-        let b = [10u8, 30, 220, 255];
-        let grid = [
-            g, g, b,
-            g, b, b,
-            b, b, b,
-        ];
-        let src: Vec<u8> = grid.into_iter().flatten().collect();
-        let out = scale2x_rgba(&src, 3, 3);
-        assert_eq!(out.len(), 6 * 6 * 4);
-        // Center pixel (1,1) has top=g, left=g, right=b, bottom=b -> top-left subpixel (2,2) becomes g.
-        let tl = (2 * 6 + 2) * 4;
-        let br = (3 * 6 + 3) * 4;
-        assert_eq!(&out[tl..tl + 4], &g);
-        assert_eq!(&out[br..br + 4], &b);
     }
 
     fn read_canvas_rgba<'b>(c: &mut Canvas<Surface<'b>>) -> (usize, usize, Vec<u8>) {
@@ -1784,54 +1579,51 @@ mod tests {
             assert!(scene.backdrop.width > TILE, "{mission} must span x={TILE}");
             let mut renderer = SceneRenderer::new(&creator, &bank, &scene).unwrap();
 
-            for mode in [UpscaleMode::Nearest, UpscaleMode::Linear, UpscaleMode::Sharp2x] {
-                renderer.set_upscale_mode(mode).unwrap();
-                assert_eq!(renderer.upscale_mode(), mode);
-                for &zoom in &[1.0f32, 0.73, 1.37, 1.85] {
-                    // Place the tile seam inside the viewport with fractional camera coordinates,
-                    // keeping the entire viewport strictly within the backdrop bounds.
-                    let cam = Camera {
-                        x: seam_x - 157.37 / zoom,
-                        y: seam_y - 118.61 / zoom,
-                        zoom,
-                    };
-                    assert!(cam.x >= 0.0 && cam.x + vw as f32 / zoom <= scene.backdrop.width as f32);
-                    assert!(cam.y >= 0.0 && cam.y + vh as f32 / zoom <= scene.backdrop.height as f32);
+            assert!(renderer.tiles.iter().all(|t| t.tex.scale_mode() == ScaleMode::Linear));
+            for &zoom in &[1.0f32, 0.73, 1.37, 1.85] {
+                // Place the tile seam inside the viewport with fractional camera coordinates,
+                // keeping the entire viewport strictly within the backdrop bounds.
+                let cam = Camera {
+                    x: seam_x - 157.37 / zoom,
+                    y: seam_y - 118.61 / zoom,
+                    zoom,
+                };
+                assert!(cam.x >= 0.0 && cam.x + vw as f32 / zoom <= scene.backdrop.width as f32);
+                assert!(cam.y >= 0.0 && cam.y + vh as f32 / zoom <= scene.backdrop.height as f32);
 
-                    renderer.draw(&mut canvas, &scene, &cam, 0, DrawOptions::default()).unwrap();
-                    let (w, h, px) = read_canvas_rgba(&mut canvas);
+                renderer.draw(&mut canvas, &scene, &cam, 0, DrawOptions::default()).unwrap();
+                let (w, h, px) = read_canvas_rgba(&mut canvas);
 
-                    for y in 0..h {
-                        let black_in_row = (0..w)
-                            .filter(|&x| {
-                                let o = (y * w + x) * 4;
-                                px[o] == 0 && px[o + 1] == 0 && px[o + 2] == 0
-                            })
-                            .count();
-                        assert!(
-                            black_in_row < w / 2,
-                            "horizontal black seam gap on {mission} at y={y} ({black_in_row}/{w} black px) mode={mode:?} zoom={zoom}"
-                        );
-                    }
-                    for x in 0..w {
-                        let black_in_col = (0..h)
-                            .filter(|&y| {
-                                let o = (y * w + x) * 4;
-                                px[o] == 0 && px[o + 1] == 0 && px[o + 2] == 0
-                            })
-                            .count();
-                        assert!(
-                            black_in_col < h / 2,
-                            "vertical black seam gap on {mission} at x={x} ({black_in_col}/{h} black px) mode={mode:?} zoom={zoom}"
-                        );
-                    }
+                for y in 0..h {
+                    let black_in_row = (0..w)
+                        .filter(|&x| {
+                            let o = (y * w + x) * 4;
+                            px[o] == 0 && px[o + 1] == 0 && px[o + 2] == 0
+                        })
+                        .count();
+                    assert!(
+                        black_in_row < w / 2,
+                        "horizontal black seam gap on {mission} at y={y} ({black_in_row}/{w} black px) zoom={zoom}"
+                    );
+                }
+                for x in 0..w {
+                    let black_in_col = (0..h)
+                        .filter(|&y| {
+                            let o = (y * w + x) * 4;
+                            px[o] == 0 && px[o + 1] == 0 && px[o + 2] == 0
+                        })
+                        .count();
+                    assert!(
+                        black_in_col < h / 2,
+                        "vertical black seam gap on {mission} at x={x} ({black_in_col}/{h} black px) zoom={zoom}"
+                    );
                 }
             }
         }
     }
 
     #[test]
-    fn upscale_mode_switches_live_and_clears_cache() {
+    fn drawing_sprites_populates_frame_cache() {
         let Some(gd) = test_game_data() else { return };
         let bank = SpriteBank::open_game(&gd).unwrap();
         let scene = Scene::load(&gd, "H01_Lin_VL").unwrap();
@@ -1841,26 +1633,9 @@ mod tests {
         let mut canvas = Canvas::from_surface(Surface::new(320, 240, PixelFormat::RGBA32).unwrap()).unwrap();
         let creator = canvas.texture_creator();
         let mut renderer = SceneRenderer::new(&creator, &bank, &scene).unwrap();
-        assert_eq!(renderer.upscale_mode(), UpscaleMode::Linear);
 
         renderer.draw(&mut canvas, &scene, &cam, 0, DrawOptions::default()).unwrap();
         assert!(renderer.cached_frames() > 0);
-        let (_, _, linear_px) = read_canvas_rgba(&mut canvas);
-
-        renderer.set_upscale_mode(UpscaleMode::Nearest).unwrap();
-        assert_eq!(renderer.upscale_mode(), UpscaleMode::Nearest);
-        assert_eq!(renderer.cached_frames(), 0, "changing upscale mode must clear frame cache");
-        renderer.draw(&mut canvas, &scene, &cam, 0, DrawOptions::default()).unwrap();
-        let (_, _, nearest_px) = read_canvas_rgba(&mut canvas);
-
-        renderer.set_upscale_mode(UpscaleMode::Sharp2x).unwrap();
-        assert_eq!(renderer.upscale_mode(), UpscaleMode::Sharp2x);
-        assert_eq!(renderer.cached_frames(), 0);
-        renderer.draw(&mut canvas, &scene, &cam, 0, DrawOptions::default()).unwrap();
-        let (_, _, sharp2x_px) = read_canvas_rgba(&mut canvas);
-
-        assert_ne!(nearest_px, linear_px, "Nearest and Linear should differ under fractional zoom");
-        assert_ne!(nearest_px, sharp2x_px, "Nearest and Sharp2x should differ under fractional zoom");
     }
 
     #[test]
@@ -1917,17 +1692,14 @@ mod tests {
 
         let soft_px = render_pixels(&mut renderer, &mut canvas, &scene, &cam, DrawOptions::default());
 
-        // Toggle via SceneRenderer::transparent_shadows live (same renderer & cache).
         renderer.transparent_shadows = false;
         let hard_px = render_pixels(&mut renderer, &mut canvas, &scene, &cam, DrawOptions::default());
         assert_ne!(soft_px, hard_px, "disabling transparent_shadows should change shadow pixels live");
 
-        // Toggling back restores exact translucent rendering.
         renderer.transparent_shadows = true;
         let soft_again = render_pixels(&mut renderer, &mut canvas, &scene, &cam, DrawOptions::default());
         assert_eq!(soft_px, soft_again);
 
-        // DrawOptions::transparent_shadows = false also switches to opaque shadows.
         let hard_via_opts = render_pixels(
             &mut renderer,
             &mut canvas,
@@ -1997,7 +1769,6 @@ mod tests {
             .count();
         assert!(blipped_dots_before >= 3, "expected blipped minimap dots before UnBlip");
 
-        // Render the blipped soldier silhouette on an offscreen canvas.
         let focus = scene.sprites[target_sp].pos;
         let cam = Camera::centered_on((focus.0 as f32, focus.1 as f32), (160, 160), 1.0);
         let mut canvas = Canvas::from_surface(Surface::new(160, 160, PixelFormat::RGBA32).unwrap()).unwrap();
@@ -2006,7 +1777,6 @@ mod tests {
         renderer.draw(&mut canvas, &scene, &cam, 0, DrawOptions::default()).unwrap();
         let (_, _, blipped_px) = read_canvas_rgba(&mut canvas);
 
-        // Trigger the red info scroll (`Scroll_treffle_800003c1`) and advance through `RecordUnBlip`.
         let scroll_idx = scene
             .world
             .scrolls
@@ -2036,7 +1806,6 @@ mod tests {
             "after RecordUnBlip the soldier must draw its real sprite frame"
         );
 
-        // Rendering the same soldier at the same camera now shows the real sprite instead of Blip00.
         renderer.draw(&mut canvas, &scene, &cam, 0, DrawOptions::default()).unwrap();
         let (_, _, unblipped_px) = read_canvas_rgba(&mut canvas);
         assert_ne!(
@@ -2044,7 +1813,6 @@ mod tests {
             "rendered pixels must change when soldier swaps from Blip00 silhouette to real sprite"
         );
 
-        // Minimap blipped dot count drops after the three soldiers are revealed.
         hud.sync_from_scene(&scene, &[], 0);
         let blipped_dots_after = hud
             .actor_dots

@@ -1,11 +1,5 @@
-//! Sherwood workplaces made discoverable **[eng]** (round 44, open item from round 43).
-//!
-//! Game.exe marks the camp's workplaces only with hint scrolls (TEXT 0xf4319 [2]–[13]); a Merry
-//! Man who stands inside a workplace zone when the team leaves works there (`0x580520`). The
-//! engine outlines the zone under the mouse and names it: the workplace, its leader (whose
-//! presence multiplies the output, `FUN_005806c0`), who is standing in it now and, for the item
-//! workplaces, the reserve against its cap. The zones are the ones `sherwood.scb`
-//! `InitializeProductionZones` registers (`#199 SetProductionZone`, `EngineHost::production`).
+//! Sherwood workplace overlay [eng]. The game gives only hint scrolls (TEXT 0xf4319 [2]–[13]).
+//! #199 registers the zones. Occupants work on departure (0x580520), leaders boost output (FUN_005806c0).
 
 use crate::campaign::{ProductionKind, pc_display_name};
 use crate::render::Camera;
@@ -34,7 +28,6 @@ pub fn workplace_at(rt: &ScriptRuntime, p: (f32, f32)) -> Option<(ProductionKind
     })
 }
 
-/// Hover text for workplace `kind`: name and leader, then who stands in it and the reserve.
 pub fn workplace_lines(kind: ProductionKind, reserve: Option<(u16, u16)>, standing: &[String]) -> Vec<String> {
     let mut head = format!("Workplace: {}", workplace_name(kind));
     if let Some(p) = kind.leader_profile() {
@@ -55,8 +48,6 @@ pub fn workplace_lines(kind: ProductionKind, reserve: Option<(u16, u16)>, standi
     vec![head, second]
 }
 
-/// Outline the workplace under the mouse (`map` = mouse in map pixels, `mouse` = on screen) and
-/// label it next to the pointer.
 #[allow(clippy::too_many_arguments)]
 pub fn draw_workplace_hover<T: RenderTarget<Context = C>, C>(
     canvas: &mut Canvas<T>,

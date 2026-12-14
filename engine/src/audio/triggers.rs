@@ -373,8 +373,6 @@ enum PendingTrigger {
     },
 }
 
-/// Stateful observer that converts scene ticks, AI transitions, animation frame flags, and
-/// hero orders into rate-limited SFX and comments-bus voice barks.
 pub struct GameplayAudio {
     meta: Vec<ActorMeta>,
     /// Previous `(group_idx, frame_idx)` per sprite for frame-start edge detection.
@@ -408,7 +406,6 @@ pub struct GameplayAudio {
 }
 
 impl GameplayAudio {
-    /// Build a tracker synchronized to the initial state of `scene` (so tick 0 emits no false edges).
     pub fn new(gd: &GameData, scene: &Scene) -> Self {
         let profiles = Profiles::open_game(gd).ok();
         let meta = resolve_scene_actor_meta(scene, profiles.as_ref());
@@ -451,7 +448,6 @@ impl GameplayAudio {
         self.rng = if seed == 0 { 1 } else { seed };
     }
 
-    /// Synchronize `#264 ForbidNPCRemark` masks from the active script world onto sprite indices.
     pub fn sync_forbidden_remarks(&mut self, script: Option<&crate::script::ScriptRuntime>) {
         self.forbidden_remarks.clear();
         let Some(rt) = script else { return };
@@ -473,7 +469,6 @@ impl GameplayAudio {
         x
     }
 
-    /// Resolved 4-character bark code for `sprite_idx` (e.g. `"PCRH"`, `"SDHL"`, `"CVPM"`, `"VPSN"`).
     pub fn actor_code(&self, sprite_idx: usize) -> Option<&str> {
         self.meta.get(sprite_idx)?.code.as_deref()
     }
@@ -486,12 +481,10 @@ impl GameplayAudio {
         self.meta.get(sprite_idx).map_or(ArmorKind::Leather, |m| m.armor)
     }
 
-    /// Number of queued audio triggers awaiting [`Self::flush`].
     pub fn pending_count(&self) -> usize {
         self.pending.len()
     }
 
-    /// Drop queued triggers (used when running headless without an audio device).
     pub fn discard_pending(&mut self) {
         // A dropped end-event bark never starts: its speaker hears "ended" at once.
         for p in self.pending.drain(..) {
@@ -503,17 +496,22 @@ impl GameplayAudio {
         }
     }
 
+    fn hero_bark(&mut self, sprite: usize, global_sit: usize, pos: (f32, f32), tick: u64) {
+        self.pending.push(PendingTrigger::Bark { sprite, global_sit, pos, flags: 0, is_hero: true, tick });
+    }
+
+    fn npc_bark(&mut self, sprite: usize, global_sit: usize, pos: (f32, f32), flags: u16, tick: u64) {
+        self.pending.push(PendingTrigger::Bark { sprite, global_sit, pos, flags, is_hero: false, tick });
+    }
+
+    fn action_sfx(&mut self, sprite: Option<usize>, sfx_id: u32, pos: (f32, f32), volume: f32, tick: u64) {
+        self.pending.push(PendingTrigger::ActionSfx { sprite, sfx_id, pos, volume, tick });
+    }
+
     /// Queue a hero selection bark (`PC E11`, `Game.exe` `0x4dc0cb`) **[obs]**.
     pub fn on_hero_selected(&mut self, scene: &Scene, hero: usize, tick: u64) {
         if let Some(pos) = sprite_pos(scene, hero) {
-            self.pending.push(PendingTrigger::Bark {
-                sprite: hero,
-                global_sit: pc_sit::SELECTED,
-                pos,
-                flags: 0,
-                is_hero: true,
-                tick,
-            });
+            self.hero_bark(hero, pc_sit::SELECTED, pos, tick);
         }
     }
 
@@ -529,28 +527,14 @@ impl GameplayAudio {
         tick: u64,
     ) {
         if let Some(pos) = sprite_pos(scene, npc) {
-            self.pending.push(PendingTrigger::Bark {
-                sprite: npc,
-                global_sit,
-                pos,
-                flags: flags as u16,
-                is_hero: false,
-                tick,
-            });
+            self.npc_bark(npc, global_sit, pos, flags as u16, tick);
         }
     }
 
     /// Queue a hero movement bark (`PC E12` on valid path, `PC E14` on no path) **[obs]**.
     pub fn on_hero_move(&mut self, scene: &Scene, hero: usize, ok: bool, tick: u64) {
         if let Some(pos) = sprite_pos(scene, hero) {
-            self.pending.push(PendingTrigger::Bark {
-                sprite: hero,
-                global_sit: if ok { pc_sit::MOVE_ORDER } else { pc_sit::IMPOSSIBLE },
-                pos,
-                flags: 0,
-                is_hero: true,
-                tick,
-            });
+            self.hero_bark(hero, if ok { pc_sit::MOVE_ORDER } else { pc_sit::IMPOSSIBLE }, pos, tick);
         }
     }
 
@@ -584,20 +568,10 @@ impl GameplayAudio {
                 | Order::Pickpocket => pc_sit::MOVE_ORDER,
             }
         };
-        self.pending.push(PendingTrigger::Bark {
-            sprite: hero,
-            global_sit: sit,
-            pos,
-            flags: 0,
-            is_hero: true,
-            tick,
-        });
+        self.hero_bark(hero, sit, pos, tick);
     }
 
-    /// Observe one stepped simulation tick of `scene` and queue animation frame-flag SFX,
-    /// AI transition barks, and combat/item `ActionEvent` sounds.
     pub fn observe_tick(&mut self, scene: &Scene, tick: u64, action_events: &[ActionEvent]) {
-        // Resize tracking tables if sprites were appended dynamically.
         if self.last_frame.len() < scene.sprites.len() {
             self.last_frame.resize(scene.sprites.len(), None);
         }
@@ -646,7 +620,6 @@ impl GameplayAudio {
             frame_sfx_this_tick += 1;
         }
 
-        // 2. NPC AI state transitions (guards, civilians, VIPs).
         for (ni, npc) in scene.ai.npcs.iter().enumerate() {
             let cur = snapshot_npc(scene, npc);
             let prev = self.last_npc[ni];
@@ -669,18 +642,10 @@ impl GameplayAudio {
             if let Some((sit, flags)) =
                 self.classify_npc_transition(cat, &code, prev, cur)
             {
-                self.pending.push(PendingTrigger::Bark {
-                    sprite: si,
-                    global_sit: sit,
-                    pos,
-                    flags,
-                    is_hero: false,
-                    tick,
-                });
+                self.npc_bark(si, sit, pos, flags, tick);
             }
         }
 
-        // 2b. Explicit AI events (Alert / Detected) in case a guard re-alerts within the same state.
         for ev in &scene.ai.events {
             match *ev {
                 AiEvent::Alert { npc: si, pos } => {
@@ -699,14 +664,7 @@ impl GameplayAudio {
                             BarkCategory::Vip => npc_sit::VP_ATTACK,
                             BarkCategory::Pc => continue,
                         };
-                        self.pending.push(PendingTrigger::Bark {
-                            sprite: si,
-                            global_sit: sit,
-                            pos,
-                            flags: BARK_FLAG_INTERRUPT,
-                            is_hero: false,
-                            tick,
-                        });
+                        self.npc_bark(si, sit, pos, BARK_FLAG_INTERRUPT, tick);
                     }
                 }
                 AiEvent::Detected { npc: si, .. } => {
@@ -726,14 +684,7 @@ impl GameplayAudio {
                             BarkCategory::Vip => npc_sit::VP_ATTACK,
                             BarkCategory::Pc => continue,
                         };
-                        self.pending.push(PendingTrigger::Bark {
-                            sprite: si,
-                            global_sit: sit,
-                            pos,
-                            flags: 0,
-                            is_hero: false,
-                            tick,
-                        });
+                        self.npc_bark(si, sit, pos, 0, tick);
                     }
                 }
                 AiEvent::AdversaryWeak { npc: si, .. } => {
@@ -748,14 +699,7 @@ impl GameplayAudio {
                             BarkCategory::Vip => npc_sit::VP_SPECIAL_STRIKE,
                             BarkCategory::Civilian | BarkCategory::Pc => continue,
                         };
-                        self.pending.push(PendingTrigger::Bark {
-                            sprite: si,
-                            global_sit: sit,
-                            pos,
-                            flags: 0,
-                            is_hero: false,
-                            tick,
-                        });
+                        self.npc_bark(si, sit, pos, 0, tick);
                     }
                 }
                 AiEvent::SearchNothingFound { npc: si } => {
@@ -765,14 +709,7 @@ impl GameplayAudio {
                         && matches!(BarkCategory::from_code(code), Some(BarkCategory::Soldier))
                     {
                         let pos = sprite_pos(scene, si).unwrap_or((0.0, 0.0));
-                        self.pending.push(PendingTrigger::Bark {
-                            sprite: si,
-                            global_sit: npc_sit::SD_RETURN_POST,
-                            pos,
-                            flags: 0,
-                            is_hero: false,
-                            tick,
-                        });
+                        self.npc_bark(si, npc_sit::SD_RETURN_POST, pos, 0, tick);
                     }
                 }
                 _ => {}
@@ -786,21 +723,13 @@ impl GameplayAudio {
                 && matches!(BarkCategory::from_code(code), Some(BarkCategory::Soldier | BarkCategory::Civilian))
             {
                 let pos = sprite_pos(scene, rb.sprite).unwrap_or((0.0, 0.0));
-                self.pending.push(PendingTrigger::Bark {
-                    sprite: rb.sprite,
-                    global_sit: rb.bark as usize,
-                    pos,
-                    flags: rb.flags,
-                    is_hero: false,
-                    tick,
-                });
+                self.npc_bark(rb.sprite, rb.bark as usize, pos, rb.flags, tick);
             } else if rb.flags & BARK_FLAG_END_EVENT != 0 {
                 // Not a voiced soldier: the report bark never starts, so it ends at once.
                 self.bark_end_watch.push((rb.sprite, tick));
             }
         }
 
-        // 3. Action / combat / item events.
         self.downed_this_tick.clear();
         self.downed_this_tick.extend(action_events.iter().filter_map(|ev| match *ev {
             ActionEvent::Died { target, .. } | ActionEvent::KnockedOut { target, .. } => Some(target),
@@ -819,14 +748,7 @@ impl GameplayAudio {
                     .zip(hero.ammo.iter())
                     .any(|(&before, &after)| before > 0 && after == 0);
                 if depleted && let Some(pos) = sprite_pos(scene, si) {
-                    self.pending.push(PendingTrigger::Bark {
-                        sprite: si,
-                        global_sit: pc_sit::OUT_OF_AMMO,
-                        pos,
-                        flags: 0,
-                        is_hero: true,
-                        tick,
-                    });
+                    self.hero_bark(si, pc_sit::OUT_OF_AMMO, pos, tick);
                 }
             }
         }
@@ -980,13 +902,7 @@ impl GameplayAudio {
         match *ev {
             ActionEvent::ArrowShot { by, .. } => {
                 if let Some(pos) = sprite_pos(scene, by) {
-                    self.pending.push(PendingTrigger::ActionSfx {
-                        sprite: Some(by),
-                        sfx_id: sfx_id::BOW_RELEASE,
-                        pos,
-                        volume: 1.0,
-                        tick,
-                    });
+                    self.action_sfx(Some(by), sfx_id::BOW_RELEASE, pos, 1.0, tick);
                 }
             }
             ActionEvent::ArrowLanded { pos, hit, .. } => {
@@ -996,13 +912,7 @@ impl GameplayAudio {
                     let mat = scene.ai.materials.at(pos) as usize;
                     sfx_id::arrow_ground_sfx(mat)
                 };
-                self.pending.push(PendingTrigger::ActionSfx {
-                    sprite: None,
-                    sfx_id: sfx,
-                    pos,
-                    volume: 1.0,
-                    tick,
-                });
+                self.action_sfx(None, sfx, pos, 1.0, tick);
             }
             ActionEvent::Splash { pos, .. } => self.pending.push(PendingTrigger::ActionSfx {
                 sprite: None,
@@ -1028,13 +938,7 @@ impl GameplayAudio {
                         }
                     }
                 };
-                self.pending.push(PendingTrigger::ActionSfx {
-                    sprite: None,
-                    sfx_id: sfx,
-                    pos,
-                    volume: vol,
-                    tick,
-                });
+                self.action_sfx(None, sfx, pos, vol, tick);
             }
             ActionEvent::Strike { by, target, parried, health, .. } => {
                 let pos = sprite_pos(scene, target)
@@ -1066,77 +970,32 @@ impl GameplayAudio {
                     } else {
                         pc_sit::STRIKE_LOW
                     };
-                    self.pending.push(PendingTrigger::Bark {
-                        sprite: by,
-                        global_sit: sit,
-                        pos: hpos,
-                        flags: 0,
-                        is_hero: true,
-                        tick,
-                    });
+                    self.hero_bark(by, sit, hpos, tick);
                 }
             }
             ActionEvent::Noise { pos, kind, source, .. } => match kind {
                 NoiseKind::Punch => {
-                    self.pending.push(PendingTrigger::ActionSfx {
-                        sprite: Some(source),
-                        sfx_id: sfx_id::PUNCH,
-                        pos,
-                        volume: 1.0,
-                        tick,
-                    });
+                    self.action_sfx(Some(source), sfx_id::PUNCH, pos, 1.0, tick);
                 }
                 NoiseKind::BodyDrop => {
-                    self.pending.push(PendingTrigger::ActionSfx {
-                        sprite: Some(source),
-                        sfx_id: sfx_id::BODY_DROP,
-                        pos,
-                        volume: 0.9,
-                        tick,
-                    });
+                    self.action_sfx(Some(source), sfx_id::BODY_DROP, pos, 0.9, tick);
                 }
                 _ => {}
             },
             ActionEvent::Whistled { by, .. } => {
                 if let Some(pos) = sprite_pos(scene, by) {
-                    self.pending.push(PendingTrigger::ActionSfx {
-                        sprite: Some(by),
-                        sfx_id: sfx_id::WHISTLE,
-                        pos,
-                        volume: 1.0,
-                        tick,
-                    });
+                    self.action_sfx(Some(by), sfx_id::WHISTLE, pos, 1.0, tick);
                 }
             }
             ActionEvent::Healed { target, .. } => {
                 if let Some(pos) = sprite_pos(scene, target) {
-                    self.pending.push(PendingTrigger::Bark {
-                        sprite: target,
-                        global_sit: pc_sit::HEALED,
-                        pos,
-                        flags: 0,
-                        is_hero: true,
-                        tick,
-                    });
+                    self.hero_bark(target, pc_sit::HEALED, pos, tick);
                 }
             }
             ActionEvent::Stole { by, .. } => {
                 if let Some(pos) = sprite_pos(scene, by) {
-                    self.pending.push(PendingTrigger::ActionSfx {
-                        sprite: Some(by),
-                        sfx_id: sfx_id::PURSE_LAND,
-                        pos,
-                        volume: 0.65,
-                        tick,
-                    });
-                    self.pending.push(PendingTrigger::Bark {
-                        sprite: by,
-                        global_sit: pc_sit::LOOT_BODY,
-                        pos,
-                        flags: 0,
-                        is_hero: true,
-                        tick,
-                    });
+                    self.action_sfx(Some(by), sfx_id::PURSE_LAND, pos, 0.65, tick);
+                    self.hero_bark(by, pc_sit::LOOT_BODY, pos, tick);
                 }
             }
             ActionEvent::Dropped { by, .. } => {
@@ -1144,14 +1003,7 @@ impl GameplayAudio {
                 if scene.actions.heroes.contains_key(&by)
                     && let Some(pos) = sprite_pos(scene, by)
                 {
-                    self.pending.push(PendingTrigger::Bark {
-                        sprite: by,
-                        global_sit: pc_sit::DROP_BODY,
-                        pos,
-                        flags: 0,
-                        is_hero: true,
-                        tick,
-                    });
+                    self.hero_bark(by, pc_sit::DROP_BODY, pos, tick);
                 }
             }
             ActionEvent::WokeUp { target, .. } => {
@@ -1159,14 +1011,7 @@ impl GameplayAudio {
                 if scene.actions.heroes.contains_key(&target)
                     && let Some(pos) = sprite_pos(scene, target)
                 {
-                    self.pending.push(PendingTrigger::Bark {
-                        sprite: target,
-                        global_sit: pc_sit::REVIVED,
-                        pos,
-                        flags: 0,
-                        is_hero: true,
-                        tick,
-                    });
+                    self.hero_bark(target, pc_sit::REVIVED, pos, tick);
                 }
             }
             ActionEvent::Hit { target, source, hit, .. } => {
@@ -1183,14 +1028,7 @@ impl GameplayAudio {
                         } else {
                             pc_sit::HIT_TAKEN
                         };
-                        self.pending.push(PendingTrigger::Bark {
-                            sprite: target,
-                            global_sit: sit,
-                            pos,
-                            flags: 0,
-                            is_hero: true,
-                            tick,
-                        });
+                        self.hero_bark(target, sit, pos, tick);
                     } else if let Some(code) = self.actor_code(target)
                         && let Some(cat) = BarkCategory::from_code(code)
                     {
@@ -1209,14 +1047,7 @@ impl GameplayAudio {
                             BarkCategory::Pc => None,
                         };
                         if let Some(global_sit) = sit {
-                            self.pending.push(PendingTrigger::Bark {
-                                sprite: target,
-                                global_sit,
-                                pos,
-                                flags: BARK_FLAG_INTERRUPT,
-                                is_hero: false,
-                                tick,
-                            });
+                            self.npc_bark(target, global_sit, pos, BARK_FLAG_INTERRUPT, tick);
                         }
                     }
                 }
@@ -1234,14 +1065,7 @@ impl GameplayAudio {
                         } else {
                             pc_sit::BLOW_LIGHT
                         };
-                        self.pending.push(PendingTrigger::Bark {
-                            sprite: by,
-                            global_sit: sit,
-                            pos: apos,
-                            flags: 0,
-                            is_hero: true,
-                            tick,
-                        });
+                        self.hero_bark(by, sit, apos, tick);
                     } else if target_is_hero
                         && let Some(code) = self.actor_code(by)
                         && let Some(cat) = BarkCategory::from_code(code)
@@ -1261,14 +1085,7 @@ impl GameplayAudio {
                             BarkCategory::Civilian | BarkCategory::Pc => None,
                         };
                         if let Some(global_sit) = sit {
-                            self.pending.push(PendingTrigger::Bark {
-                                sprite: by,
-                                global_sit,
-                                pos: apos,
-                                flags: 0,
-                                is_hero: false,
-                                tick,
-                            });
+                            self.npc_bark(by, global_sit, apos, 0, tick);
                         }
                     }
                 }
@@ -1297,14 +1114,7 @@ impl GameplayAudio {
                             BarkCategory::Pc => None,
                         };
                         if let Some(global_sit) = sit {
-                            self.pending.push(PendingTrigger::Bark {
-                                sprite: target,
-                                global_sit,
-                                pos,
-                                flags: BARK_FLAG_INTERRUPT,
-                                is_hero: false,
-                                tick,
-                            });
+                            self.npc_bark(target, global_sit, pos, BARK_FLAG_INTERRUPT, tick);
                         }
                     }
                 }
@@ -1327,8 +1137,6 @@ impl GameplayAudio {
         }
     }
 
-    /// Play all queued triggers through `audio`, applying cooldowns, deduplication, and 2D
-    /// range checks. Returns the number of voices started.
     pub fn flush(&mut self, audio: &mut Audio) -> usize {
         let triggers = std::mem::take(&mut self.pending);
         let mut played = 0usize;
@@ -1412,7 +1220,6 @@ impl GameplayAudio {
         std::mem::take(&mut self.bark_end_watch)
     }
 
-    /// Observe one tick and immediately flush triggers to `audio`.
     pub fn step(
         &mut self,
         scene: &Scene,
@@ -1558,7 +1365,6 @@ impl GameplayAudio {
     }
 }
 
-/// Look up the spoken dialogue WAV filename for `(mission, dialog_idx, line_idx)` from `.red` + `Level.res`.
 pub fn resolve_dialog_wav(
     sys: &TextSystem,
     mission: &str,
@@ -1602,7 +1408,6 @@ pub fn play_script_ui_event(
             if text < 0 {
                 return None;
             }
-            // Direct Level.res WAVE ID?
             if text >= 0xf4240
                 && let Some(wav) = sys.level_res.wave(text as u32).and_then(|w| w.first())
             {
@@ -1620,7 +1425,6 @@ pub fn play_script_ui_event(
                     return Some(vid);
                 }
             }
-            // Fallback: spoken mission dialogue line from `2047/data/Text/Dialogues/`.
             let idx = text as usize;
             let wav = resolve_dialog_wav(sys, &scene.mission_name, idx, 0)
                 .or_else(|| resolve_dialog_wav(sys, &scene.mission_name, 0, idx))?;
@@ -1857,7 +1661,6 @@ mod tests {
         let pos = sprite_pos(&scene, robin).unwrap();
         audio.set_camera_center(pos);
 
-        // At least some soldiers & civilians in H01 resolve to SD* / CV* codes.
         let npc_codes: Vec<&str> = scene
             .ai
             .npcs
@@ -1867,15 +1670,12 @@ mod tests {
         assert!(npc_codes.iter().any(|c| c.starts_with("SD")), "expected SD* guards in H01");
         assert!(npc_codes.iter().any(|c| c.starts_with("CV")), "expected CV* civilians in H01");
 
-        // Hero selection bark plays immediately.
         trig.on_hero_selected(&scene, robin, 10);
         assert_eq!(trig.flush(&mut audio), 1);
 
-        // Immediate second command within cooldown is rate-limited.
         trig.on_hero_move(&scene, robin, true, 12);
         assert_eq!(trig.flush(&mut audio), 0);
 
-        // After per-hero cooldown expires (and previous voice finishes), attack/heal/item barks play.
         let _ = audio.render_frames(FRAMES_PER_TICK * 80);
         trig.on_hero_order(&scene, robin, Order::Shoot, true, 100);
         assert_eq!(trig.flush(&mut audio), 1);
@@ -1892,7 +1692,6 @@ mod tests {
         let mut audio = Audio::new_offline(&gd).unwrap();
         let mut trig = GameplayAudio::new(&gd, &scene);
 
-        // Pick a guard with a valid SD* code and center camera on them.
         let guard_idx = scene
             .ai
             .npcs
@@ -1903,26 +1702,21 @@ mod tests {
         let gpos = sprite_pos(&scene, guard_sp).unwrap();
         audio.set_camera_center(gpos);
 
-        // Transition: DEFAULT -> WONDERING_WATCHING (suspicious).
         scene.ai.npcs[guard_idx].main = main_state::WONDERING;
         scene.ai.npcs[guard_idx].sub = sub::WONDERING_WATCHING;
         assert!(trig.step(&scene, 10, &[], &mut audio) >= 1, "suspicious bark should play");
 
-        // Transition: immediately to SEEKPOINT within cooldown -> suppressed by per-actor cooldown.
         scene.ai.npcs[guard_idx].main = main_state::SEEKING;
         scene.ai.npcs[guard_idx].sub = sub::SEEKPOINT;
         assert_eq!(trig.step(&scene, 15, &[], &mut audio), 0, "cooldown should suppress spam");
 
-        // High-priority transition: stung by wasps (anim 166) overrides per-actor cooldown after global alert gap.
         scene.sprites[guard_sp].anim = actions::ids::STUNG;
         assert!(trig.step(&scene, 30, &[], &mut audio) >= 1, "wasps bark should play");
 
-        // Transition: caught under net after cooldown.
         let _ = audio.render_frames(FRAMES_PER_TICK * 80);
         scene.ai.npcs[guard_idx].sub = sub::UNDER_NET;
         assert!(trig.step(&scene, 200, &[], &mut audio) >= 1, "netted bark should play");
 
-        // Transition: noticing ale, coins, body, alarm.
         let _ = audio.render_frames(FRAMES_PER_TICK * 80);
         scene.ai.npcs[guard_idx].sub = sub::ALE_REACTIONTIME;
         assert!(trig.step(&scene, 400, &[], &mut audio) >= 1, "ale bark should play");
@@ -1997,7 +1791,6 @@ mod tests {
             assert!(audio.resolve_dialogue_path(&wav).is_some(), "missing {wav}");
         }
 
-        // UiEvent::Dialog plays line 0 through the dialogue channel.
         let v_dlg = play_script_ui_event(
             &mut audio,
             &sys,
@@ -2008,7 +1801,6 @@ mod tests {
         );
         assert!(v_dlg.is_some());
 
-        // UiEvent::Speech with no speaker falls back to mission dialogue WAV.
         let v_sp = play_script_ui_event(
             &mut audio,
             &sys,
@@ -2069,7 +1861,6 @@ mod tests {
             "other remarks for the same NPC must still play"
         );
 
-        // Lifting the forbid mask re-enables the remark.
         rt.host
             .call(
                 264,
@@ -2160,22 +1951,17 @@ mod tests {
         let pos = sprite_pos(&scene, robin).unwrap();
         audio.set_camera_center(pos);
 
-        // Frequency 0 suppresses all PC barks.
         audio.set_comments_frequency(0);
         assert!(!trig.try_play_bark(&mut audio, robin, pc_sit::DYING, pos, 0, true, 10));
 
-        // Frequency 5 allows E22 (HEALED) but blocks E11 (SELECTED, tier 9) and E12 (MOVE_ORDER, tier 8).
         audio.set_comments_frequency(5);
         assert!(!trig.try_play_bark(&mut audio, robin, pc_sit::SELECTED, pos, 0, true, 10));
         assert!(!trig.try_play_bark(&mut audio, robin, pc_sit::MOVE_ORDER, pos, 0, true, 10));
         assert!(trig.try_play_bark(&mut audio, robin, pc_sit::HEALED, pos, 0, true, 10));
 
-        // Global 25-tick PC cooldown blocks another PC bark at tick 30 even if voice finished.
         let _ = audio.render_frames(FRAMES_PER_TICK * 80);
         assert!(!trig.try_play_bark(&mut audio, robin, pc_sit::DYING, pos, 0, true, 30));
 
-        // After 25 ticks (tick 35), a different allowed PC sit succeeds, while E22 is still on
-        // its 75-tick per-hero cooldown until tick 85.
         assert!(!trig.try_play_bark(&mut audio, robin, pc_sit::HEALED, pos, 0, true, 80));
         assert!(trig.try_play_bark(&mut audio, robin, pc_sit::DYING, pos, 0, true, 35));
 
@@ -2206,7 +1992,6 @@ mod tests {
             .find(|&s| trig.actor_code(s).is_some_and(|c| c.starts_with("SD")))
             .unwrap();
 
-        // Hero: hit + death on the same tick -> DYING (E10) plays, no hit bark in front of it.
         let evs = [
             ActionEvent::Hit { tick: 10, target: robin, source: Some(guard), hit: Hit { health: 30, ko: 0 } },
             ActionEvent::Died { tick: 10, target: robin },
@@ -2216,13 +2001,11 @@ mod tests {
         assert!(trig.hero_sit_cooldowns.contains_key(&(robin, pc_sit::DYING)), "DYING swallowed by the hit bark");
         assert!(!trig.hero_sit_cooldowns.contains_key(&(robin, pc_sit::WOUNDED)));
 
-        // Even right after another PC comment (global 25-tick cooldown), a KO still voices.
         let _ = audio.render_frames(FRAMES_PER_TICK * 80);
         assert!(trig.try_play_bark(&mut audio, robin, pc_sit::HEALED, pos, 0, true, 200));
         trig.observe_tick(&scene, 201, &[ActionEvent::KnockedOut { tick: 201, target: robin, until: 400 }]);
         assert_eq!(trig.flush(&mut audio), 1, "KO bark blocked by the global PC cooldown");
 
-        // NPC: the same death bark queued twice in one tick plays once.
         let gpos = sprite_pos(&scene, guard).unwrap();
         audio.set_camera_center(gpos);
         for _ in 0..2 {
@@ -2275,16 +2058,11 @@ mod tests {
         let pos = sprite_pos(&scene, s1).unwrap();
         audio.set_camera_center(pos);
 
-        // s1 speaks SD_HALT (200-tick same-voice cooldown).
         assert!(trig.try_play_bark(&mut audio, s1, npc_sit::SD_HALT, pos, 0, false, 10));
-        // s2 with the same voice code is blocked from SD_HALT until tick 210.
         assert!(!trig.try_play_bark(&mut audio, s2, npc_sit::SD_HALT, pos, 0, false, 100));
-        // s2 can still speak a different situation (e.g. SD_WHAT) at tick 100.
         assert!(trig.try_play_bark(&mut audio, s2, npc_sit::SD_WHAT, pos, 0, false, 100));
-        // At tick 210, s2 can speak SD_HALT.
         let _ = audio.render_frames(FRAMES_PER_TICK * 80);
         assert!(trig.try_play_bark(&mut audio, s2, npc_sit::SD_HALT, pos, 0, false, 210));
-        // SD_DIE has no cooldown and BARK_FLAG_INTERRUPT interrupts an active voice on s2.
         assert!(trig.try_play_bark(
             &mut audio,
             s2,

@@ -336,6 +336,21 @@ struct VoiceMixState {
 }
 
 impl VoiceMixState {
+    fn music(pos: f64, step: f64, looping: bool, had_music: bool, crossfade_secs: f32) -> Self {
+        let (fade_gain, fade_rate) = if had_music && crossfade_secs > 0.0 {
+            (0.0, 1.0 / (crossfade_secs * OUTPUT_SAMPLE_RATE as f32))
+        } else {
+            (1.0, 0.0)
+        };
+        Self {
+            pos, step, looping, fade_gain, fade_rate,
+            cur_volume: 1.0,
+            target_volume: 1.0,
+            cur_pan: 0.0,
+            target_pan: 0.0,
+        }
+    }
+
     #[inline]
     fn step_envelope(&mut self) -> bool {
         self.cur_volume += (self.target_volume - self.cur_volume) * 0.005;
@@ -472,37 +487,9 @@ impl Mixer {
         let had_music = self.fade_out_music(crossfade_secs);
         let id = self.next_id;
         self.next_id += 1;
-        let (fade_gain, fade_rate) = if had_music && crossfade_secs > 0.0 {
-            (0.0, 1.0 / (crossfade_secs * OUTPUT_SAMPLE_RATE as f32))
-        } else {
-            (1.0, 0.0)
-        };
-        self.voices.push(Voice {
-            id,
-            source: VoiceSource::OggStream(Box::new(stream)),
-            mix: VoiceMixState {
-                pos: 0.0,
-                step,
-                cur_volume: 1.0,
-                target_volume: 1.0,
-                cur_pan: 0.0,
-                target_pan: 0.0,
-                looping,
-                fade_gain,
-                fade_rate,
-            },
-            bus: VoiceBus::Music,
-        });
+        let mix = VoiceMixState::music(0.0, step, looping, had_music, crossfade_secs);
+        self.voices.push(Voice { id, source: VoiceSource::OggStream(Box::new(stream)), mix, bus: VoiceBus::Music });
         Ok(id)
-    }
-
-    pub fn play_music_buffer(
-        &mut self,
-        buffer: Arc<AudioBuffer>,
-        crossfade_secs: f32,
-        looping: bool,
-    ) -> VoiceId {
-        self.play_music_buffer_at(buffer, 0.0, crossfade_secs, looping)
     }
 
     pub fn play_music_buffer_at(
@@ -523,27 +510,8 @@ impl Mixer {
         } else {
             0.0
         };
-        let (fade_gain, fade_rate) = if had_music && crossfade_secs > 0.0 {
-            (0.0, 1.0 / (crossfade_secs * OUTPUT_SAMPLE_RATE as f32))
-        } else {
-            (1.0, 0.0)
-        };
-        self.voices.push(Voice {
-            id,
-            source: VoiceSource::Buffer(buffer),
-            mix: VoiceMixState {
-                pos,
-                step,
-                cur_volume: 1.0,
-                target_volume: 1.0,
-                cur_pan: 0.0,
-                target_pan: 0.0,
-                looping,
-                fade_gain,
-                fade_rate,
-            },
-            bus: VoiceBus::Music,
-        });
+        let mix = VoiceMixState::music(pos, step, looping, had_music, crossfade_secs);
+        self.voices.push(Voice { id, source: VoiceSource::Buffer(buffer), mix, bus: VoiceBus::Music });
         id
     }
 
@@ -597,7 +565,6 @@ impl Mixer {
         Ok((id, handle))
     }
 
-    /// Fade out all active music voices over `fade_secs`. Returns `true` if any were active.
     pub fn fade_out_music(&mut self, fade_secs: f32) -> bool {
         let mut any = false;
         if fade_secs <= 0.0 {
@@ -840,8 +807,8 @@ mod tests {
         });
         let mut m = Mixer::new();
         m.music_volume = 1.0;
-        let id_a = m.play_music_buffer(a, 0.5, true);
-        let id_b = m.play_music_buffer(b, 0.1, true);
+        let id_a = m.play_music_buffer_at(a, 0.0, 0.5, true);
+        let id_b = m.play_music_buffer_at(b, 0.0, 0.1, true);
         assert!(m.is_voice_playing(id_a));
         assert!(m.is_voice_playing(id_b));
         let mut out = vec![0.0f32; OUTPUT_SAMPLE_RATE as usize / 2 * 2];
@@ -904,7 +871,7 @@ mod tests {
             m.comments_volume = com;
             m.dialogue_duck = duck;
             m.play_buffer(Arc::clone(&buf), 1.0, 0.0, false);
-            m.play_music_buffer(Arc::clone(&buf), 0.0, false);
+            m.play_music_buffer_at(Arc::clone(&buf), 0.0, 0.0, false);
             m.play_dialogue_buffer(Arc::clone(&buf), 1.0, 0.0, false);
             m.play_comment_buffer(Arc::clone(&buf), 1.0, 0.0, false);
             let mut out = vec![0.0f32; 64];

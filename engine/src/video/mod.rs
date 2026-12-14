@@ -23,7 +23,6 @@ use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
-/// Single decoded RGBA8888 video frame.
 #[derive(Debug, Clone)]
 pub struct VideoFrame {
     pub width: u32,
@@ -32,7 +31,6 @@ pub struct VideoFrame {
     pub rgba: Vec<u8>,
 }
 
-/// Metadata for an opened cinematic.
 #[derive(Debug, Clone)]
 pub struct VideoInfo {
     pub path: PathBuf,
@@ -44,7 +42,6 @@ pub struct VideoInfo {
     pub has_audio: bool,
 }
 
-/// Persistent SDL3 streaming texture cache for zero-allocation window playback.
 pub struct VideoTexture<'tc, C> {
     creator: &'tc TextureCreator<C>,
     tex: Option<(u32, u32, Texture<'tc>)>,
@@ -83,13 +80,6 @@ impl<'tc, C> VideoTexture<'tc, C> {
     }
 }
 
-/// Streaming Bink 1 cinematic player.
-///
-/// Decodes video frames to raw RGBA on an `ffmpeg` stdout pipe and (optionally) audio to
-/// interleaved `f32` PCM on a second `ffmpeg` stdout pipe fed into [`Audio`].
-///
-/// When `ffmpeg` is not available on `PATH`, [`Cinematic::open`] logs a warning and returns a
-/// gracefully skipped player (`finished() == true`) so the game does not fail.
 pub struct Cinematic {
     info: VideoInfo,
     ffmpeg_bin: String,
@@ -112,18 +102,14 @@ pub struct Cinematic {
 }
 
 impl Cinematic {
-    /// Open a cinematic by name (`"Intro"`, `"Outro"`) using `ffmpeg` on `PATH` (video only;
-    /// call [`Cinematic::attach_audio`] or [`Cinematic::open_with_audio`] for audio playback).
     pub fn open(gd: &GameData, name: &str) -> Result<Self> {
         Self::open_with_bin(gd, name, "ffmpeg", None)
     }
 
-    /// Open a cinematic and immediately attach audio playback to `audio`.
     pub fn open_with_audio(gd: &GameData, name: &str, audio: Option<&Audio>) -> Result<Self> {
         Self::open_with_bin(gd, name, "ffmpeg", audio)
     }
 
-    /// Open a cinematic using an explicit `ffmpeg` executable name/path (useful for tests).
     pub fn open_with_bin(
         gd: &GameData,
         name: &str,
@@ -259,8 +245,6 @@ impl Cinematic {
         Ok(true)
     }
 
-    /// Attach audio playback through `audio`'s mixer (if the video has an audio track and
-    /// `ffmpeg` is running).
     pub fn attach_audio(&mut self, audio: &Audio) -> Result<()> {
         if self.finished || self.ffmpeg_missing || !self.info.has_audio || self.audio_handle.is_some()
         {
@@ -390,15 +374,12 @@ impl Cinematic {
         self.finished
     }
 
-    /// Skip playback immediately and terminate decoding + audio.
     pub fn skip(&mut self) {
         self.skipped = true;
         self.finished = true;
         self.stop_streams();
     }
 
-    /// Handle an SDL3 input event; skips on `Esc`, `Space`, `Return`, or mouse button click.
-    /// Returns `true` if the event skipped the cinematic.
     pub fn handle_event(&mut self, event: &Event) -> bool {
         let should_skip = match event {
             Event::KeyDown { keycode: Some(kc), repeat: false, .. } => {
@@ -413,8 +394,6 @@ impl Cinematic {
         should_skip
     }
 
-    /// Advance the cinematic clock by `dt` seconds, keeping A/V in sync when audio is attached.
-    /// Returns `Some(frame)` whenever a new video frame becomes active.
     pub fn update(&mut self, dt: f64) -> Option<Arc<VideoFrame>> {
         if self.finished {
             return None;
@@ -443,7 +422,6 @@ impl Cinematic {
             return None;
         }
 
-        // Advance decoded frames up to `target_idx`.
         let need_frame = self
             .current_frame
             .as_ref()
@@ -500,7 +478,6 @@ impl Cinematic {
         }
     }
 
-    /// Compute aspect-ratio-preserving destination rectangle centered in `(out_w, out_h)`.
     pub fn fit_rect(&self, out_w: u32, out_h: u32) -> FRect {
         let vw = self.info.width as f32;
         let vh = self.info.height as f32;
@@ -514,8 +491,6 @@ impl Cinematic {
         FRect::new(dx, dy, dw, dh)
     }
 
-    /// Draw the current frame onto `canvas` (`Canvas<Window>` or `Canvas<Surface>`), centered and
-    /// letterboxed on black. For zero-allocation window playback, prefer [`Cinematic::draw_cached`].
     pub fn draw<T: VideoTarget>(&self, canvas: &mut Canvas<T>) -> Result<()> {
         canvas.set_draw_color(Color::RGB(0, 0, 0));
         canvas.clear();
@@ -527,7 +502,6 @@ impl Cinematic {
         T::draw_rgba_letterboxed(canvas, frame, dst)
     }
 
-    /// Draw using a persistent [`VideoTexture`] cache (recommended for window loops).
     pub fn draw_cached<T: RenderTarget<Context = C>, C>(
         &self,
         canvas: &mut Canvas<T>,
@@ -613,7 +587,6 @@ impl VideoTarget for sdl3::surface::Surface<'_> {
     }
 }
 
-/// Write an RGBA8888 [`VideoFrame`] directly to a PNG file.
 pub fn write_frame_png(path: &Path, frame: &VideoFrame) -> Result<()> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
@@ -681,7 +654,6 @@ mod tests {
         assert_eq!(f0.index, 0);
         assert_eq!(f0.rgba.len(), 640 * 320 * 4);
 
-        // Advance to t = 5.0s (frame 125) and render offline audio frames to confirm A/V mix.
         let mut latest = None;
         for _ in 0..125 {
             if let Some(f) = cin.update(0.04) {

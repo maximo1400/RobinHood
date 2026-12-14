@@ -108,8 +108,6 @@ impl Mouse<'_> {
         }
     }
 
-    // Z stores the next click in the game's real plan slot. Inspect a completed plan
-    // through its validation callback, then discard it without executing or ticking.
     fn order<C>(&mut self, s: &mut Session<C>, p: Point, btn: MouseButton, cursor: Cursor, expected: QuickCommand) {
         self.ms += 1000;
         self.press(s, Scancode::Z, Keycode::Z);
@@ -307,7 +305,6 @@ impl Mouse<'_> {
             }
             assert!(s.popup_open() || s.paused);
             if name == "pause" {
-                // Space stops the clock only: selecting and ordering go on, and play resumes normally.
                 s.quick_actions = Default::default();
                 self.press(s, Scancode::X, Keycode::X);
                 assert!(s.sel.heroes.is_empty());
@@ -1096,7 +1093,6 @@ fn round54_formation_v_queue_and_shield_fixes() {
     let heroes = s.scene.heroes();
     let f = s.scene.feet_of(heroes[0]);
 
-    // 1. Formation line with 1 downed hero among 3 selected still places the 2 able heroes.
     s.scene.actions.heroes.get_mut(&heroes[2]).unwrap().state = Some(NpcState::KnockedOut { until: 500 });
     let spots = formation::line(&s.scene, &heroes[..3], (f.0 - 30., f.1), (f.0 + 30., f.1))
         .expect("able heroes should still form a line");
@@ -1104,7 +1100,6 @@ fn round54_formation_v_queue_and_shield_fixes() {
     assert!(spots.iter().all(|&(h, _, _)| h != heroes[2]));
     s.scene.actions.heroes.get_mut(&heroes[2]).unwrap().state = None;
 
-    // 2. Formation line starting on an elevated wall (layer 1) stays on layer 1 near the parapet edge.
     {
         let nav = s.scene.nav.as_ref().unwrap();
         let (wall_area, p0, p1) = (0..nav.areas.len())
@@ -1147,7 +1142,6 @@ fn round54_formation_v_queue_and_shield_fixes() {
         );
     }
 
-    // 3. V + double right click B, then V + right click C: runs to B and continues to C.
     let h = heroes[0];
     s.sel.heroes = vec![h];
     s.scene.ai.enabled = false;
@@ -1188,7 +1182,6 @@ fn round54_formation_v_queue_and_shield_fixes() {
         "hero stopped at {end_pos:?} instead of reaching C {c_map:?}"
     );
 
-    // 4. Shield stays raised in QuickAction plan mode and on an unreachable move, and drops on a valid move.
     let will = *heroes.iter().find(|&&i| s.scene.sprites[i].label.starts_with("WillScarlet")).unwrap();
     let k = (0..3).find(|&k| s.scene.slot_order(will, k) == Some(Order::Shield)).unwrap();
     s.sel.heroes = vec![will];

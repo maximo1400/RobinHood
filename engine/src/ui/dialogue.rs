@@ -1,29 +1,12 @@
-//! Dialogue menu controls (`RHMenuDialogue.cpp`, `Game.exe` `0x52a6e0..0x52bfd0`).
-//!
-//! `ShowDialogBox` (#17, `0x5714a0` → `FUN_0052b070`) opens one modal `RHMenuDialogue` for a whole
-//! `.red` dialogue (all of its lines):
-//! - Constructor `FUN_0052a6e0`: background `DEFAULT.RES PIC 0x93` (`496×463`), dialogue record
-//!   from `FUN_0052b2e0` (`0x18`-byte entries), then `FUN_005a99b0` turns audio ducking on.
-//! - Layout `FUN_0052a9a0` **[bin]**: two icon buttons, `BTTN 0x91` (green check) at `+0x240`
-//!   with tooltip `Level.res TEXT 0xf443b[338]` "Skip to next line" and `BTTN 0x92` (red seal) at
-//!   `+0x140` with tooltip `[339]` "End of dialogue", appended in that order to a row placed at
-//!   `y = 384` with an 8 px gap (`FUN_005fc060(0, 384.0)`, `FUN_005449e0(list, 8)`); text box
-//!   `(50, 50)..(450, 350)` in the `"PopupScroll"` font; speaker portrait `(330, 50)..(450, 210)`.
-//! - Message handler `FUN_0052a660`: click on `+0x240` → `FUN_0052b510` → next line
-//!   (`FUN_0052b560`); click on `+0x140` → `FUN_0052b520` → close the menu (`FUN_00544b30`);
-//!   the per-frame message `0x1000` → `FUN_0052b530`: when the spoken line has ended
-//!   (`FUN_005a9bf0`, end-callback flag `+0x278`) it advances to the next line, otherwise it
-//!   updates the lip-sync mouth frame (`FUN_0052b760`).
-//! - Next line `FUN_0052b560`: stops the previous voice (`FUN_005a9c10`), shows the next sentence
-//!   and portrait (speaker clamped to `0..=15`, table `0x6b0b6c`), plays its `DLG_*.wav`
-//!   (`FUN_005a99d0`); past the last line it closes the menu.
-//! - Destructor `FUN_0052a830`: stops the voice and turns ducking off (`FUN_005a99c0`).
-//! - `TEXT [340]` "Stop dialogue" is not referenced by `RHMenuDialogue` (no `push 0x154` in
-//!   `0x52a6e0..0x52bfd0`) **[unk]**.
-//!
-//! Engine **[eng]**: the engine keeps its auto-sized parchment popup (`text::render`) and adds the
-//! two retail icon buttons as a centred row at its bottom (retail row centring is **[inf]**).
-//! `Return` / `Space` skip the line and `Escape` ends the dialogue.
+//! RHMenuDialogue.cpp 0x52a6e0..0x52bfd0 [bin]. ShowDialogBox #17 (0x5714a0 → FUN_0052b070)
+//! opens one modal per .red dialogue. FUN_0052a6e0 reads 0x18-byte entries (FUN_0052b2e0)
+//! and ducks audio (FUN_005a99b0). Destructor FUN_0052a830 stops voice and unducks (FUN_005a99c0).
+//! Layout FUN_0052a9a0 on PIC 0x93, row y=384 (FUN_005fc060), gap 8 (FUN_005449e0).
+//! FUN_0052a660 dispatches +0x240 skip (FUN_0052b510 → FUN_0052b560), +0x140 end
+//! (FUN_0052b520 → FUN_00544b30), 0x1000 frame (FUN_0052b530). Voice end (+0x278,
+//! FUN_005a9bf0) advances, else update mouth (FUN_0052b760). Next line stops old voice
+//! (FUN_005a9c10), clamps speaker to 0..=15 (0x6b0b6c), starts DLG WAV (FUN_005a99d0).
+//! Level.res TEXT 0xf443b[340] unused here [unk]. Auto-sized popup [eng], row centring [inf].
 
 //!
 //! The portraits are `PICC` strips of five mouths; [`Mouth`] picks the frame from the loudness of the voice.
@@ -47,8 +30,6 @@ pub struct Mouth {
 }
 
 impl Mouth {
-    /// One frame of the menu with the voice at loudness `level` (`0..=1`). A mouth that did not change three
-    /// times in a row is set to 0 or 1, as `random` says.
     pub fn step(&mut self, level: f32, random: bool) {
         let frame = [0.01, 0.02, 0.15, 0.3].iter().filter(|&&t| level >= t).count();
         self.same = if frame == self.frame { self.same + 1 } else { 0 };
@@ -76,9 +57,7 @@ const POPUP_PAD: i32 = 42;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DialogueButton {
-    /// Stop the current voice and show the next line (closes after the last one).
     SkipLine,
-    /// Close the whole dialogue.
     End,
 }
 
@@ -112,7 +91,6 @@ impl DialogueButton {
     }
 }
 
-/// Button rectangles for the popup box `popup` (as drawn with [`BUTTON_ROW_RESERVE`]).
 pub fn button_rects(popup: RectI) -> [(DialogueButton, RectI); 2] {
     let row_w = BUTTON_W * 2 + BUTTON_GAP;
     let x0 = popup.x + (popup.w - row_w) / 2;
@@ -123,12 +101,10 @@ pub fn button_rects(popup: RectI) -> [(DialogueButton, RectI); 2] {
     ]
 }
 
-/// The button under `(x, y)`, if any.
 pub fn hit(popup: RectI, x: f32, y: f32) -> Option<DialogueButton> {
     button_rects(popup).into_iter().find(|(_, r)| r.contains(x, y)).map(|(b, _)| b)
 }
 
-/// Draw the two buttons on `popup` and the hovered one's tooltip above the row.
 #[allow(clippy::too_many_arguments)]
 pub fn draw<T: RenderTarget<Context = C>, C>(
     canvas: &mut Canvas<T>,
@@ -179,7 +155,6 @@ mod tests {
         assert_eq!((a, b), (DialogueButton::SkipLine, DialogueButton::End));
         assert_eq!(rb.x - (ra.x + ra.w), BUTTON_GAP);
         assert!(ra.y >= popup.y && ra.y + ra.h <= popup.y + popup.h);
-        // Centred row.
         assert_eq!(ra.x - popup.x, popup.x + popup.w - (rb.x + rb.w));
         assert_eq!(hit(popup, (ra.x + 5) as f32, (ra.y + 5) as f32), Some(DialogueButton::SkipLine));
         assert_eq!(hit(popup, (rb.x + 5) as f32, (rb.y + 5) as f32), Some(DialogueButton::End));

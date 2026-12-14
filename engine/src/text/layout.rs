@@ -2,10 +2,6 @@
 
 use crate::formats::bfn::BitmapFont;
 
-/// Break `text` into lines that fit within `max_width` pixels using `font`.
-///
-/// Respects explicit `\n` (and `\r\n`) line breaks and wraps on ASCII spaces; a single word wider
-/// than `max_width` is split by characters so it still stays inside the box.
 pub fn wrap_text(font: &BitmapFont, text: &str, max_width: i32) -> Vec<String> {
     if max_width <= 0 {
         return text.split('\n').map(|s| s.trim_end_matches('\r').to_string()).collect();
@@ -75,7 +71,6 @@ fn push_broken_word(
     }
 }
 
-/// Measure total height of `lines` rendered with `font` and `line_gap`.
 pub fn block_height(font: &BitmapFont, line_count: usize, line_gap: i32) -> i32 {
     if line_count == 0 {
         return 0;

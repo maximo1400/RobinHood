@@ -1,21 +1,7 @@
-//! Optional "HD backgrounds" packs **[eng]**: AI-upscaled (2×) copies of the level backdrops,
-//! built on the player's machine by `rhhdpack` from their own game data and drawn by
-//! [`crate::render::SceneRenderer`] instead of the original backdrop when the option is on.
-//!
-//! Layout under the pack root (`$RH_HD_DIR`, else `<data_dir>/hd`, e.g.
-//! `~/.local/share/robinhood-rs/hd`): one directory per backdrop file, named after the
-//! lighting-mode folder and the file stem as they are on disk (`Day/Lincoln/`, `Night/sherwood/`):
-//!
-//! - `manifest.txt` — `key = value` lines: format version, source file (`Day/Lincoln.map`), its
-//!   CRC-32 and size (a pack whose source differs is stale and ignored), backdrop size, scale, tile
-//!   size, border and the upscaler model.
-//! - `tile_CC_RR.png` — 8-bit RGB, the source tile at column `CC`, row `RR` of the
-//!   [`HD_TILE`]-pixel grid scaled by [`HD_SCALE`], plus [`HD_BORDER`] texels of true neighbours on
-//!   every side (so bilinear filtering is seamless across tiles). A missing tile falls back to the
-//!   original pixels for that tile.
-//!
-//! World coordinates never change: an HD tile covers the same backdrop rectangle as the original,
-//! with `HD_SCALE` texels per backdrop pixel. Gameplay, picking and collision do not see packs.
+//! Local 2× backdrops [eng], built by rhhdpack under $RH_HD_DIR or <data_dir>/hd.
+//! Each mode/stem directory holds manifest.txt (source size and CRC-32 reject stale packs)
+//! and tile_CC_RR.png. True neighbour texels in the border prevent bilinear seams.
+//! Missing tiles fall back individually. HD changes texel density only, never map coordinates.
 
 use anyhow::{Context, Result, bail};
 use std::io::BufWriter;
@@ -30,7 +16,6 @@ pub const HD_SCALE: u32 = 2;
 pub const HD_TILE: u32 = 1024;
 /// Extra HD texels stored on each side of a tile (one backdrop pixel).
 pub const HD_BORDER: u32 = HD_SCALE;
-/// Manifest file name inside a pack directory.
 pub const MANIFEST: &str = "manifest.txt";
 
 /// Default pack root: `$RH_HD_DIR`, else `<data_dir>/hd`.
@@ -73,7 +58,6 @@ impl SourceId {
     }
 }
 
-/// One tile of the grid: column/row and backdrop rectangle.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TileRect {
     pub col: u32,
@@ -106,7 +90,6 @@ pub fn tile_grid(width: u32, height: u32) -> Vec<TileRect> {
     v
 }
 
-/// `manifest.txt` contents.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Manifest {
     pub version: u32,
@@ -194,7 +177,6 @@ impl Manifest {
         std::fs::write(&p, self.encode()).with_context(|| format!("writing {}", p.display()))
     }
 
-    /// Why this manifest does not describe a pack for `expected` (`None` = usable).
     pub fn mismatch(&self, expected: &Manifest) -> Option<String> {
         if self.version != HD_VERSION {
             return Some(format!("pack version {} (engine reads {HD_VERSION})", self.version));
@@ -226,7 +208,6 @@ impl Manifest {
     }
 }
 
-/// A validated pack for one backdrop: where its tiles live. Tiles are read on demand.
 #[derive(Debug, Clone)]
 pub struct HdPack {
     pub dir: PathBuf,
@@ -255,12 +236,10 @@ impl HdPack {
         self.dir.join(self.tiles[i].file_name())
     }
 
-    /// Tiles present on disk.
     pub fn present(&self) -> usize {
         (0..self.tiles.len()).filter(|&i| self.tile_path(i).is_file()).count()
     }
 
-    /// Bytes of GPU memory with every tile loaded (4 bytes per texel).
     pub fn full_texture_bytes(&self) -> u64 {
         self.tiles.iter().map(|t| t.hd_size()).map(|(w, h)| w as u64 * h as u64 * 4).sum()
     }
@@ -300,7 +279,6 @@ fn read_png(path: &Path, expected: Option<(u32, u32)>) -> Result<(u32, u32, Vec<
     Ok((w, h, rgb))
 }
 
-/// PNG size from its header only (cheap check that a tile is complete).
 pub fn png_size(path: &Path) -> Option<(u32, u32)> {
     let file = std::io::BufReader::new(std::fs::File::open(path).ok()?);
     let reader = png::Decoder::new(file).read_info().ok()?;

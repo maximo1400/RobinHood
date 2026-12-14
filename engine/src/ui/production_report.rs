@@ -1,29 +1,9 @@
-//! Sherwood production report screen (`Game.exe` `0x57b160` `#239 Debrief` → `0x5a1c30`
-//! `BuildProductionReport` → `0x53a000` → `0x539530` modal scroll dialog).
-//!
-//! Decoded from `Game.exe` **[bin]**:
-//! - Background: `DEFAULT.RES PIC 0x93` (`496×463`, `PIC_PAUSE_SCROLL`), centered on screen.
-//! - Fonts: `"Debrief"` (passed by `0x57b184`, with `"PopupScroll"` fallback `0x53964e`) and
-//!   `"MissionTitle"` for the heading (`0x6b0a50`).
-//! - Report text (`0x5a1c30`, `Level.res TEXT 0xf443b`):
-//!   - Header: `[72]` `"We have produced:"`.
-//!   - Item sectors `0..=8` (`0x5a1550`, `0x5a1370` jump table `0x5a152c`):
-//!     - `[89]` Arrows (`0`), `[97]` Purses (`1`), `[94]` Stones (`2`), `[90]` Apples (`3`),
-//!       `[95]` Ale (`4`), `[92]` Legs of Meat (`5`), `[93]` Medicinal Herbs (`6`),
-//!       `[96]` Nets (`7`), `[91]` Wasps Nests (`8`), skipped when `produced == 0`.
-//!     - Worker attribution: `" %s %i %s"` with `[86]` `"thanks to"`, `workers`, `[98]` `"Merry Man"`
-//!       (`workers == 1`) or `[99]` `"Merry Men"` (`workers != 1`).
-//!     - Leader attribution (`0x5a168b`): if `leader.is_some() && workers > 1`, append `[87]`
-//!       `" under the leadership of %s"`.
-//!     - Reserve-full suffix (`0x5a1749`): if `reserve_full`, append `" "` + `[71]`
-//!       `"(the reserve is full)"`.
-//!   - Training / healing sectors `9..=11` (`0x5a1f80`):
-//!     - `[69]` Archery (`9`), `[68]` Combat (`10`), `[70]` Healing (`11`), with worker count
-//!       excluding the leader (`0x5a1fd6..0x5a1fda`), plus `" "` + `[87]` `" under the leadership
-//!       of %s"` when the sector leader is present.
-//!   - Empty production (`0x5a1d0d`): `" "` + `[329]` `"Nothing"`.
-//!   - Campaign running totals (`0x5a1900`): `[79]` total score, `[81]` total spared percentage,
-//!     `[83]` total time spent on missions (`HH:MM`).
+//! Sherwood #239 Debrief [bin] 0x57b160 → 0x5a1c30 BuildProductionReport → 0x53a000 → 0x539530.
+//! Debrief font 0x57b184, PopupScroll fallback 0x53964e, MissionTitle 0x6b0a50.
+//! Level.res TEXT 0xf443b. Items 0..=8 (0x5a1550, 0x5a1370 table 0x5a152c)
+//! credit leaders only with >1 workers (0x5a168b), reserve suffix 0x5a1749.
+//! Training/healing 9..=11 (0x5a1f80) exclude the leader from worker counts
+//! (0x5a1fd6..0x5a1fda) and always credit a present leader. Empty result 0x5a1d0d, totals 0x5a1900.
 
 use crate::campaign::{ProductionKind, ProductionReport};
 use crate::game::PanelButton;
@@ -65,7 +45,6 @@ pub const TXT_MERRY_MEN: usize = 99;
 pub const TXT_NOTHING: usize = 329;
 pub const TXT_OK: usize = 332;
 
-/// Button action of the production report modal.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ProductionReportChoice {
     Close,
@@ -323,7 +302,6 @@ pub fn draw_production_report<T: RenderTarget<Context = C>, C>(
         }
     }
 
-    // Single OK button centered at the bottom of the scroll (`BTTN 0xbe`, `y = panel.y + 389`).
     let btn_font = sys
         .font("MenuButtonEnabled")
         .or_else(|| sys.font("Debrief"))
@@ -370,7 +348,6 @@ mod tests {
         let Some(gd) = test_game_data() else { return };
         let sys = TextSystem::load(&gd).unwrap();
 
-        // Empty production -> "We have produced: Nothing" + campaign totals.
         let empty = ProductionReport {
             items: Vec::new(),
             activities: Vec::new(),
@@ -385,7 +362,6 @@ mod tests {
         assert!(lines.iter().any(|l| l.contains("92")), "{lines:?}");
         assert!(lines.iter().any(|l| l.contains("01:02")), "{lines:?}");
 
-        // Populated report: singular/plural workers, leadership, reserve full, training & healing.
         let full = ProductionReport {
             items: vec![
                 ProductionItemEntry {

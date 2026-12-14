@@ -1,12 +1,4 @@
-//! In-game HUD and menus (Workstream R).
-//!
-//! Public entry points for the main game loop:
-//! - [`Hud::new`], [`Hud::draw`], [`Hud::handle_event`] — leafy frame, hero portrait bar with
-//!   selection & health bars, clickable `.min` minimap, objectives display, and context cursors.
-//! - [`Menu::new`], [`Menu::draw`], [`Menu::handle_event`] — Main, Pause, Options, and
-//!   39-mission Mission-Select screens using `DEFAULT.RES` widgets, `TEXT 0xF443B`, `.red` titles,
-//!   and `menu.fxg` sound effects.
-//! - [`UiTextures`] — shared SDL3 texture cache for `DEFAULT.RES` UI sprites and `Image565` bitmaps.
+//! HUD, menus and shared DEFAULT.RES textures. Menu labels use TEXT 0xF443B.
 
 pub mod dagger;
 pub mod assets;
@@ -27,42 +19,27 @@ pub use loading::{LoadingScreen, LoadingTexture};
 pub use menu::{Difficulty, KeySet, Menu, MenuScreen, MenuSettings, MissionEntry, SaveLoadMode, UiScale, discover_missions};
 pub use stats::MissionStats;
 
-/// Semantic actions emitted by [`Hud::handle_event`] and [`Menu::handle_event`].
 #[derive(Debug, Clone, PartialEq)]
 pub enum UiAction {
-    /// Center the camera on world coordinates `(x, y)` (e.g. from clicking/dragging the minimap).
     MoveCamera(f32, f32),
     /// Adjust camera zoom by `delta` (`ZoomIn` / `ZoomOut`).
     ZoomDelta(f32),
-    /// Select hero sprite index `sprite_idx`.
     SelectHero(usize),
-    /// Select every living hero in the mission.
     SelectAllHeroes,
-    /// Toggle crouched posture (`true` = crouch, `false` = stand).
     SetCrouch(bool),
-    /// Toggle display of the enemy field-of-vision cones.
     ToggleEnemyFov,
-    /// Toggle display of the accessible walk-areas & pathing-graph overlay.
     ToggleWalkOverlay,
-    /// Toggle visibility of the minimap panel.
     ToggleMinimap,
-    /// Sherwood HQ: open the campaign map ("Select mission") or, with a chosen mission, the team
-    /// screen ("Select team") (`GameFlow::open_map`).
     OpenCampaignMap,
-    /// Toggle visibility of the objectives panel.
     ToggleObjectives,
     /// Arm (or put away) action slot `0..=2` of the selected heroes, like keys G/H/J.
     ArmActionSlot(usize),
     /// Arm (or put away) slot `.1` of hero sprite `.0` (a HUD slot button; with several heroes
     /// selected each one shows his own slots).
     ArmHeroSlot(usize, usize),
-    /// Centre the camera on hero sprite `sprite_idx` (double click on his portrait).
     CenterOnHero(usize),
-    /// Trigger Robin Hood's horn signal (`BTTN 0x17`).
     SoundHorn,
-    /// Launch QuickAction slot `.1` of hero sprite `.0`, or of every hero when `None` (msg 1).
     LaunchQuickAction(Option<usize>, usize),
-    /// Clear QuickAction slot `.1` of hero sprite `.0`, or of every hero when `None` (msg 3).
     ClearQuickAction(Option<usize>, usize),
     /// Plan QuickAction slot `.0` (a portrait slot button clicked while planning), or toggle plan
     /// mode on the first free slot when `None`.
@@ -71,40 +48,24 @@ pub enum UiAction {
     CloverRevive(usize),
     /// The HUD leave button after a victory (`0x510a8b`): ask "leave now?" again.
     LeaveMission,
-    /// Open the in-game pause menu (`BTN_MENU` or `Escape`).
     OpenPauseMenu,
-    /// Resume gameplay from the pause menu.
     ResumeGame,
     /// "Play!" / "Continue": start or continue the campaign with its next mission (`crate::campaign`).
     PlayCampaign,
     /// "New game": reset campaign progress and start from the first mission.
     NewCampaign,
-    /// Start a mission by `.rhm` stem (e.g. `"H01_Lin_VL"`).
     StartMission(String),
-    /// Restart the current mission from the pause menu.
     RestartMission,
-    /// Save the active mission into `slot`.
     SaveSlot(crate::save::SaveSlot),
-    /// Load a saved mission from `slot`.
     LoadSlot(crate::save::SaveSlot),
-    /// Apply updated audio/graphics/difficulty/keyset settings from [`MenuScreen::Options`] /
-    /// [`MenuScreen::Shortcuts`].
     UpdateSettings(MenuSettings),
-    /// Run a cheat code from Options → Cheats (`MenuScreen::Cheats`) as if typed in the console.
     RunCheat(String),
-    /// Play a cinematic from [`MenuScreen::Movies`] (`"Intro"` or `"Outro"`).
     PlayMovie(String),
-    /// Switch active player profile to `id` (`MenuScreen::Profiles`).
     SelectProfile(u32),
-    /// Create a new player profile (`MenuScreen::Profiles` New modal) and make it active.
     CreateProfile { name: String, difficulty: Difficulty },
-    /// Rename player profile `id`.
     RenameProfile { id: u32, name: String },
-    /// Delete player profile `id` and its `Profile_%03i` folder.
     DeleteProfile(u32),
-    /// Leave the active mission and return to [`MenuScreen::Main`].
     QuitToMainMenu,
-    /// Exit the application.
     QuitGame,
 }
 

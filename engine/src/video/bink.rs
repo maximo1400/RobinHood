@@ -5,7 +5,6 @@ use crate::gamedata::GameData;
 use anyhow::{Context, Result, bail};
 use std::path::{Path, PathBuf};
 
-/// Parsed Bink 1 (`BIKi` / `BIK*`) file header.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct BinkHeader {
     pub signature: [u8; 4],
@@ -70,8 +69,6 @@ impl BinkHeader {
     }
 }
 
-/// Resolve a cinematic name (e.g. `"Intro"`, `"Intro.vid"`, or an explicit file path)
-/// inside `2047/data/Cinematics/` or `DATA/Cinematics/`.
 pub fn resolve_cinematic_path(gd: &GameData, name: &str) -> Result<PathBuf> {
     let direct = Path::new(name);
     if direct.is_file() {

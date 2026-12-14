@@ -1,30 +1,12 @@
-//! End-of-mission debrief & statistics screen (`RHMissionStat.cpp`, `0x54cf60..0x54e45b`,
-//! `0x528e00..0x52a340`).
-//!
-//! Decoded from `Game.exe` **[bin]**:
-//! - `RHMissionStat` (`engine + 0x4a5c`, vtable `0x679bc4` → `vfunc[0] = 0x54e090` `BuildSummary`):
-//!   - `+0x04 money_raised`: gold collected during the mission (`AddCampaignValue(1, delta)`).
-//!   - `+0x08 money_in_coffers`: initial sum of `ZORG` money bonuses (`BonusEffect::AddMoney`).
-//!   - `+0x0c money_on_characters`: initial sum of `wealth` on `Civilian` + `Soldier` actors.
-//!   - `+0x10 lives_spared`: hostile enemy soldiers still alive (`health > 0`) at mission end.
-//!   - `+0x14 total_enemies`: hostile enemy soldiers loaded in the mission.
-//!   - `+0x18 new_men_recruited`: victory recruits computed by `FUN_004e3260` (0 on defeat).
-//!   - `+0x1c merry_men_lost`: player characters killed in combat (`0x493cc6`).
-//!   - `+0x20 allied_soldiers_lost`: allied soldiers killed in combat (`0x4a2577`).
-//!   - `+0x24 mission_score`: accumulated via `AddCampaignValue(2, delta)` (`0x450b60`):
-//!     - `+50` per hostile enemy soldier killed (`0x4a5a3d`);
-//!     - `+70` per living hostile enemy soldier KO'd or tied at mission victory (`0x4e3315`);
-//!     - `+1000` on winning a non-ambush mission (`mission_type != 3`, `0x4e33be`);
-//!     - `+(amount * 10) / 100` per money coffer bonus picked up (`0x497a68`);
-//!     - `+1000` per royal treasure / relic bonus picked up (`0x497ae6`);
-//!     - `+100` per hero experience level-up (`0x49fcbb`).
-//!   - `+0x28 joined_names`: named PCs added by `#232 AddPCToGang` (`0x57b066`), removed if killed.
-//! - Duration is stored in seconds (`0x50e824`) and formatted as `HH:MM` (`%02i:%02i`, `0x5e2bf0`).
-//! - End-of-mission UI (`0x529ab0`) runs two sequential modal screens on `DEFAULT.RES PIC 0x93`
-//!   (`496×463`, `PIC_PAUSE_SCROLL`):
-//!   1. Debrief scroll (`0x529e60`): `.red` victory/defeat text.
-//!   2. Statistics scroll (`0x52a090` → `0x528e00`): `BuildSummary` lines from `Level.res TEXT 0xf443b`
-//!      `[73..=85]`, using `"MissionTitle"` (`Title.bfn`) and `"Debrief"` (`Debrief.bfn`).
+//! RHMissionStat.cpp [bin] 0x54cf60..0x54e45b, 0x528e00..0x52a340. Summary at engine+0x4a5c
+//! (vtable 0x679bc4 → 0x54e090). Money +0x04 raised, +0x08 initial ZORG, +0x0c actor wealth.
+//! Enemies +0x10 spared / +0x14 total. Recruits +0x18 (FUN_004e3260), deaths +0x1c PCs
+//! (0x493cc6) / +0x20 allies (0x4a2577). Joined names +0x28 (#232 0x57b066), minus deaths.
+//! Score +0x24 (0x450b60) awards +50 per kill (0x4a5a3d), +70 per living KO/tied enemy
+//! on victory (0x4e3315), +1000 non-ambush victory (0x4e33be), coffer × 10 / 100 (0x497a68),
+//! +1000 relic (0x497ae6), +100 level-up (0x49fcbb). Seconds 0x50e824 → HH:MM 0x5e2bf0.
+//! 0x529ab0 shows .red debrief (0x529e60) then stats (0x52a090 → 0x528e00,
+//! Level.res TEXT 0xf443b [73..=85]) on PIC 0x93.
 
 use crate::game::{OutcomeChoice, PanelButton};
 use crate::script::host::Outcome;
@@ -115,7 +97,6 @@ pub fn format_duration_hhmm(secs: u32) -> String {
     format!("{hours:02}:{mins:02}")
 }
 
-/// Replace `%i` / `%d` placeholders in a `Level.res` template string left-to-right.
 fn format_printf_ints(template: &str, args: &[i64]) -> String {
     let mut out = String::with_capacity(template.len() + 16);
     let mut rest = template;
@@ -143,7 +124,6 @@ fn format_printf_ints(template: &str, args: &[i64]) -> String {
     out
 }
 
-/// Replace the first `%s` placeholder in a `Level.res` template string.
 fn format_printf_str(template: &str, value: &str) -> String {
     if let Some(pos) = template.find("%s") {
         let mut out = String::with_capacity(template.len() + value.len());
@@ -176,11 +156,8 @@ pub struct MissionStats {
     pub enemies_neutralized: u32,
     /// Generic recruits earned on victory (`RHMissionStat +0x18`, 0 on defeat).
     pub new_men_recruited: u32,
-    /// Player characters killed during the mission (`RHMissionStat +0x1c`).
     pub merry_men_lost: u32,
-    /// Allied soldiers killed during the mission (`RHMissionStat +0x20`).
     pub allied_soldiers_lost: u32,
-    /// Final score for this mission (`RHMissionStat +0x24`).
     pub mission_score: i32,
     /// Elapsed mission duration in whole seconds (campaign value 6, `0x50e824`).
     pub duration_secs: u32,
@@ -358,7 +335,6 @@ pub fn outcome_title(sys: &TextSystem, outcome: Outcome) -> String {
     }
 }
 
-/// Compute the centered `PIC 0x93` (`496×463`) modal scroll rectangle inside `view`.
 fn scroll_rect(sys: &TextSystem, view: (u32, u32)) -> RectI {
     let (w, h) = sys
         .pic(PIC_PAUSE_SCROLL)
@@ -368,8 +344,6 @@ fn scroll_rect(sys: &TextSystem, view: (u32, u32)) -> RectI {
     RectI::new(x, y, w, h)
 }
 
-/// Draw the dimmed backdrop, centered `PIC 0x93` scroll, title, optional mission subtitle,
-/// and `PIC 0x11b` divider. Returns the `y` coordinate where body text should begin.
 #[allow(clippy::too_many_arguments)]
 fn draw_scroll_chrome<T: RenderTarget<Context = C>, C>(
     canvas: &mut Canvas<T>,
@@ -431,8 +405,6 @@ fn draw_scroll_chrome<T: RenderTarget<Context = C>, C>(
     Ok(y)
 }
 
-/// Lay out and draw a horizontal row of `BTTN 0xbe` buttons along the bottom of `panel`
-/// (`y = panel.y + 388`, matching retail button strip `y = 384` on `PIC 0x93`).
 #[allow(clippy::too_many_arguments)]
 fn draw_scroll_buttons<T: RenderTarget<Context = C>, C>(
     canvas: &mut Canvas<T>,
@@ -454,7 +426,6 @@ fn draw_scroll_buttons<T: RenderTarget<Context = C>, C>(
     let gap = 8i32;
     let max_row_w = panel.w - 48; // 448px inside 496px scroll
 
-    // Measure natural width for each button and shrink proportionally if total exceeds `max_row_w`.
     let mut widths: Vec<i32> = items
         .iter()
         .map(|(_, label)| {

@@ -1,28 +1,8 @@
-//! 2D positional audio attenuation and stereo panning relative to the camera centre.
-//!
-//! Decoded from `RHsoundgeometry.cpp` in `Game.exe` (`0x5b2410`, `0x5b2510`, `0x5b2560`,
-//! `0x5b2f30`, `0x5b2ff0`, `0x5b33b0`, `0x5b3420`) **[obs]**:
-//!
-//! - Although `Game.exe` initializes FMOD 3D with `DistanceFactor = 1.0`, `RolloffFactor = 1.0`,
-//!   and `MinMaxDistance = (2.0, 1000.0)` (`0x5a6dd7`, `0x5b1f1d`), it computes distance
-//!   attenuation and stereo pan in software inside `RHsoundgeometry` and drives `FSOUND_SetVolume`
-//!   (`vol * 255`) and either `FSOUND_SetPan` (`(pan + 1.0) * 127.5`) or unit-hemisphere
-//!   `FSOUND_3D_SetAttributes` (`r <= 1.0 < min_distance = 2.0`, so FMOD applies panning only).
-//! - World-plane distance scales the vertical screen delta by the isometric foreshortening factor
-//!   `ISO_Y_SCALE = 1.7434468` (`1 / cos(55°)`, `0x6774ec` at `0x5b31cc`):
-//!   `dist = hypot(dx, dy * ISO_Y_SCALE)`.
-//! - Linear distance falloff (`FUN_005b2510`):
-//!   - `dist <= min_radius`: `gain = max_vol` (`1.0`).
-//!   - `dist > max_radius`: `gain = min_vol` (`0.0`).
-//!   - `min_radius < dist <= max_radius`: linear ramp from `max_vol` down to `min_vol`.
-//!   - Voices with `gain < CULL_VOLUME_THRESHOLD` (`0.01`, `0x6774f0`) are culled.
-//! - Stereo pan (`FUN_005b2560`):
-//!   - Dead zone inside `min_radius`: `|dx| < min_radius` → `pan = 0.0`.
-//!   - Clamped at `±1.0` for `|dx| >= max_radius`.
-//!   - Linear ramp in between: `sign(dx) * (|dx| - min_radius) / (max_radius - min_radius)`.
-//! - Zoom-dependent radii (`FUN_005b2f30`, at `zoom = 1.0`):
-//!   - Positional SFX (types 2..=4): `min = 240.0` px, `max = 800.0` px.
-//!   - Positional barks/comments (type 5): `min = 240.0` px, `max = 640.0` px.
+//! RHsoundgeometry [obs] 0x5b2410, 0x5b2510, 0x5b2560, 0x5b2f30, 0x5b2ff0, 0x5b33b0, 0x5b3420.
+//! FMOD 3D (0x5a6dd7, 0x5b1f1d) pans only because hemisphere radius ≤ 1.0 is inside
+//! the minimum distance 2.0. Gain (FUN_005b2510) uses isometric distance, with
+//! vertical factor 1 / cos(55°) (0x6774ec at 0x5b31cc) and culling threshold 0x6774f0.
+//! Pan (FUN_005b2560) uses horizontal distance alone. FUN_005b2f30 scales radii with zoom.
 
 /// Isometric Y-axis foreshortening scale (`1 / cos(55°)`, `Game.exe` `0x6774ec` at `0x5b31cc`) **[obs]**.
 pub const ISO_Y_SCALE: f32 = 1.743_446_8;
@@ -136,7 +116,6 @@ mod tests {
             assert_eq!(bark_radii_for_zoom(z), bark_radii_for_zoom(2.0));
         }
         assert!(sfx_radii_for_zoom(4.0).1 >= 400.0);
-        // Zero radii: a source right at the camera x is centred, not hard right.
         assert_eq!(attenuate_2d((100.0, 100.0), (100.0, 300.0), 0.0, 0.0).pan, 0.0);
         assert_eq!(attenuate_2d((100.0, 100.0), (90.0, 100.0), 0.0, 0.0).pan, -1.0);
     }
@@ -145,7 +124,6 @@ mod tests {
     fn attenuation_and_pan_behavior() {
         let center = (500.0, 500.0);
 
-        // At camera center: full gain, centered pan.
         let s0 = attenuate_2d(center, (500.0, 500.0), 240.0, 800.0);
         assert_eq!(s0.gain, 1.0);
         assert_eq!(s0.pan, 0.0);
@@ -166,7 +144,6 @@ mod tests {
         assert!((vert.gain - expected_gain).abs() < 1e-5, "vert.gain={}", vert.gain);
         assert_eq!(vert.pan, 0.0);
 
-        // Beyond max_radius: zero gain, full pan clamp +/-1.
         let far = attenuate_2d(center, (1400.0, 500.0), 240.0, 800.0);
         assert_eq!(far.gain, 0.0);
         assert_eq!(far.pan, 1.0);
