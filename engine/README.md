@@ -58,6 +58,26 @@ Debug keys (F12 toggles them, `--debug` starts with them on): F1 overlay, Shift+
 L hero labels, O occlusion outlines, M wall masks, N night/fog tint, Space freezes time, F5 / F6
 force victory / defeat.
 
+### Headless long-session check
+
+Run `target/release/rhsmoke --soak` from `engine/` after a release build. It plays
+Emb02, H04 and Tac03 for 90,000 ticks each (one game hour at 25 Hz). Use repeated
+`--mission NAME` arguments to change the set, `--seeds 1,2` for more runs or
+`--ticks N` to change the duration. The mode makes heroes invulnerable and continues
+issuing orders after scripted outcomes to keep the simulation active.
+
+Every five game minutes it saves to memory, loads a fresh scene, checks session state
+and encoded bytes, then continues on the reloaded copy. No profile or slot is needed.
+Minute samples cover Linux process RSS, sprites, projectiles, action and script queues,
+AI commands and deferred events, temporary locations and mean simulation time per step.
+Timing excludes checkpoint work. Counts are samples, so short bursts can fall between them.
+
+The summary compares medians for three successive windows. With at least nine minutes of
+samples it fails on increases in both windows exceeding these total allowances across the
+run — 16 MiB RSS, 50% step time, 16 queue entries or four projectiles. Sprite and temporary
+location counts have no allowance. A single warm-up increase followed by a plateau passes.
+The timing check is sensitive to other processes using the CPU.
+
 ### Headless screenshots
 
 ```sh
