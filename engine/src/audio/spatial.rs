@@ -26,18 +26,8 @@
 
 /// Isometric Y-axis foreshortening scale (`1 / cos(55°)`, `Game.exe` `0x6774ec` at `0x5b31cc`) **[obs]**.
 pub const ISO_Y_SCALE: f32 = 1.743_446_8;
-/// Default inner full-volume radius for positional SFX at `zoom = 1.0` (`Game.exe` `0x5b2f30`) **[obs]**.
-pub const DEFAULT_SFX_MIN_RADIUS: f32 = 240.0;
-/// Default outer audible cutoff radius for positional SFX at `zoom = 1.0` (`Game.exe` `0x5b2f30`) **[obs]**.
-pub const DEFAULT_SFX_MAX_RADIUS: f32 = 800.0;
-/// Default inner full-volume radius for positional barks at `zoom = 1.0` (`Game.exe` `0x5b2f30`) **[obs]**.
-pub const DEFAULT_BARK_MIN_RADIUS: f32 = 240.0;
-/// Default outer audible cutoff radius for positional barks at `zoom = 1.0` (`Game.exe` `0x5b2f30`) **[obs]**.
-pub const DEFAULT_BARK_MAX_RADIUS: f32 = 640.0;
 /// Volume threshold below which `RHsoundgeometry::Compute` (`0x5b30e4`, `0x5b3225`) culls a voice **[obs]**.
 pub const CULL_VOLUME_THRESHOLD: f32 = 0.01;
-/// Volume threshold below which `RHsoundgeometry` (`0x5b33b7`, `0x5b342d`) outputs silence/center **[obs]**.
-pub const MUTE_VOLUME_THRESHOLD: f32 = 0.02;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct SpatialParams {

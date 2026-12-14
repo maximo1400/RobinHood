@@ -255,61 +255,6 @@ impl Prism {
         (above_a != above_b && through(ta, tb)) || (!self.flat && below_a != below_b && through(ua, ub))
     }
 
-    /// Earliest fraction `t ∈ [0, 1]` along 3D segment `a -> b` where it hits this prism (for
-    /// sight-cone clipping, matching [`Self::blocks`]).
-    pub fn first_hit(&self, a: [f32; 3], b: [f32; 3]) -> Option<f32> {
-        let (lo_x, hi_x) = (a[0].min(b[0]), a[0].max(b[0]));
-        let (lo_y, hi_y) = (a[1].min(b[1]), a[1].max(b[1]));
-        if hi_x < self.bbox.0 || lo_x > self.bbox.2 || hi_y < self.bbox.1 || lo_y > self.bbox.3 || a[2].min(b[2]) > self.zmax {
-            return None;
-        }
-        let n = self.ground.len();
-        if n < 3 {
-            return None;
-        }
-        let ta = a[2] - self.top.at(a[0], a[1]);
-        let tb = b[2] - self.top.at(b[0], b[1]);
-        let (ua, ub) = if self.flat { (1.0, 1.0) } else { (a[2] - self.bottom.at(a[0], a[1]), b[2] - self.bottom.at(b[0], b[1])) };
-        let (above_a, above_b, below_a, below_b) = (ta > 0.0, tb > 0.0, ua < 0.0, ub < 0.0);
-        if (above_a && above_b) || (below_a && below_b) {
-            return None;
-        }
-        let in_slab = !(above_a || above_b || below_a || below_b);
-        let (a2, b2) = ((a[0], a[1]), (b[0], b[1]));
-        let d = (b[0] - a[0], b[1] - a[1]);
-        let mut best: Option<f32> = None;
-        let mut record = |t: f32| {
-            let t = t.clamp(0.0, 1.0);
-            best = Some(best.map_or(t, |cur| cur.min(t)));
-        };
-        let mut prev = self.ground[n - 1];
-        for &cur in &self.ground {
-            if let Some(Some(t)) = segments_cross(a2, b2, prev, cur) {
-                if in_slab {
-                    record(t);
-                } else {
-                    let (x, y, z) = (a[0] + d.0 * t, a[1] + d.1 * t, a[2] + (b[2] - a[2]) * t);
-                    if z <= self.top.at(x, y) && (self.flat || self.bottom.at(x, y) <= z) {
-                        record(t);
-                    }
-                }
-            }
-            prev = cur;
-        }
-        if above_a != above_b {
-            let t = ta / (ta - tb);
-            if self.contains(a[0] + d.0 * t, a[1] + d.1 * t) {
-                record(t);
-            }
-        }
-        if !self.flat && below_a != below_b {
-            let t = ua / (ua - ub);
-            if self.contains(a[0] + d.0 * t, a[1] + d.1 * t) {
-                record(t);
-            }
-        }
-        best
-    }
 }
 
 /// `FUN_0060a990` + `FUN_0060ada0`: do ground segments a→b and p→q touch (bounding boxes overlap

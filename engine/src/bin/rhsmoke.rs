@@ -12,6 +12,7 @@
 //! team and script, linked to the campaign and run for `--ticks` ticks (default 100); the epilogue runs
 //! until its sequences end.
 
+//! `--trace` prints a running hash of the events and the encoded state every 50 ticks, to compare two builds.
 //! `rhsmoke --soak` keeps heroes invulnerable and exercises three busy missions
 //! for a game hour each, reloading every five minutes. Override with --mission or --ticks.
 
@@ -140,6 +141,8 @@ struct MissionReport {
     crouches_issued: usize,
     saves_checked: usize,
     ticks_run: u64,
+    /// `--trace`: running hash of every event, and of the whole encoded state every 50 ticks.
+    trace: Vec<(u64, u64)>,
 }
 
 impl MissionReport {
@@ -166,6 +169,7 @@ struct Args {
     no_load: bool,
     ticks_set: bool,
     soak: bool,
+    trace: bool,
 }
 
 fn parse_args() -> Result<Args> {
@@ -182,6 +186,7 @@ fn parse_args() -> Result<Args> {
         no_load: false,
         ticks_set: false,
         soak: false,
+        trace: false,
     };
     let mut it = std::env::args().skip(1);
     while let Some(arg) = it.next() {
@@ -211,6 +216,7 @@ fn parse_args() -> Result<Args> {
             }
             "--campaign" => a.campaign = true,
             "--soak" => a.soak = true,
+            "--trace" => a.trace = true,
             "--hunt" => a.hunt = true,
             "--abilities" => a.abilities = true,
             "--no-load" => a.no_load = true,
@@ -489,6 +495,13 @@ fn smoke_flow(campaign: Option<&Campaign>, mission: &str) -> GameFlow {
     f
 }
 
+/// FNV-1a.
+fn hash(h: &mut u64, bytes: &[u8]) {
+    for &b in bytes {
+        *h = (*h ^ b as u64).wrapping_mul(0x0100_0000_01b3);
+    }
+}
+
 fn run_mission(gd: &GameData, mission: &str, seed: u64, ticks: u64, no_script: bool, soak: bool) -> MissionReport {
     let mut rep = MissionReport::default();
     let campaign = Campaign::load(gd, 1).ok();
@@ -538,12 +551,20 @@ fn run_mission(gd: &GameData, mission: &str, seed: u64, ticks: u64, no_script: b
         rep.script_errors.extend(rt.errors.drain(..));
     }
     let _ = scene.drain_action_events();
+    let mut trace = 0xcbf2_9ce4_8422_2325;
 
     let mut trackers: HashMap<usize, HeroTracker> = HashMap::new();
     let mut pending_verify: Option<PendingVerify> = None;
 
     for t in 1..=ticks {
         rep.ticks_run = t;
+        if t.is_multiple_of(50) {
+            let state = make_session_state(t, &selected_heroes, armed, script.as_ref());
+            if let Ok(bytes) = encode_mission_save(&make_save_header(&scene, t), &state, &scene, script.as_ref()) {
+                hash(&mut trace, &bytes);
+            }
+            rep.trace.push((t, trace));
+        }
         let started = soak.then(std::time::Instant::now);
 
         if let Some(rt) = script.as_mut() {
@@ -552,6 +573,7 @@ fn run_mission(gd: &GameData, mission: &str, seed: u64, ticks: u64, no_script: b
 
         rhviewer::script::runtime::step_scene(&mut scene, script.as_mut(), t);
         for ev in scene.drain_action_events() {
+            hash(&mut trace, format!("{ev:?}").as_bytes());
             let hero_idx = match ev {
                 rhviewer::actions::ActionEvent::Crouched { hero, .. }
                 | rhviewer::actions::ActionEvent::Cancelled { hero, .. }
@@ -588,9 +610,8 @@ fn run_mission(gd: &GameData, mission: &str, seed: u64, ticks: u64, no_script: b
             while rt.tick <= t {
                 rt.tick(&mut scene);
             }
-            let _ = rt.host.dialog_boxes.drain(..);
-            let _ = rt.take_ui_events();
-            let _ = rt.take_sound_events();
+            let events = format!("{:?}{:?}{:?}", rt.host.dialog_boxes.drain(..).collect::<Vec<_>>(), rt.take_ui_events(), rt.take_sound_events());
+            hash(&mut trace, events.as_bytes());
             rep.script_errors.extend(rt.errors.drain(..));
             flow.check_blazon_victory(rt, &scene);
             // The victory flag counts as won at once: the smoke run answers "yes" to "You've won
@@ -1279,6 +1300,11 @@ fn main() -> Result<()> {
                 rep.stuck_events.len(),
                 rep.save_mismatches.len(),
             );
+            if args.trace {
+                for (t, h) in &rep.trace {
+                    println!("  {t} {h:016x}");
+                }
+            }
             if let Some(p) = &rep.panic {
                 println!("  PANIC: {p}");
             }

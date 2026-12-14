@@ -301,7 +301,7 @@ A list; order = SCOT, TOTO, OILE, BORG, BOOM, SKRO, TING, each in file order. Ev
 - FOOT trailing u32 and SPOK's last u32.
 - The RAIL waypoint `isScript` payload is RHD script text ("Structural error in RHD: a Waypoint…"); not decoded here.
 
-## Corrections from the round-2 review (`review/round2-review.md`, agy, 2026-12-03)
+## Corrections from the round-2 review
 - Walk `area` index space (`level+0x4064`): STAT pushes each walk area followed by each of its holes (`0x4eb4d3`, `0x4eb743`); indexing that flat (area + holes) list matches 100% of on-walk-area actors in all 39 missions.
 - `sight_area` (`level+0x4144`) indexes WOAW obstacles (`0x4ef5ee`).
 - BORG `path2` is -1 on 2,152 of 2,463 soldiers (311 valid RAIL indices).

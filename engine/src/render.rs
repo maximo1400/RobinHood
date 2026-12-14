@@ -1178,14 +1178,6 @@ fn dot<T: RenderTarget>(canvas: &mut Canvas<T>, cam: &Camera, x: f32, y: f32, r:
     Ok(())
 }
 
-/// Debug overlay in the style of `tools/rhlevel.py overlay`: walk areas per layer, obstacles (holes)
-/// red, sight obstacles grey, element baselines white, bonds orange, doors blue, patrol paths green,
-/// script sectors magenta, bonuses gold, hero starts white/blue, actors (PC cyan, civilian white, enemy red,
-/// ally green, target orange) with a facing tick.
-pub fn draw_overlay<T: RenderTarget>(canvas: &mut Canvas<T>, scene: &Scene, cam: &Camera) -> Result<()> {
-    draw_overlay_with_alpha(canvas, scene, cam, true)
-}
-
 pub fn draw_overlay_with_alpha<T: RenderTarget>(
     canvas: &mut Canvas<T>,
     scene: &Scene,

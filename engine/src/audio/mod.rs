@@ -191,10 +191,6 @@ impl Audio {
         })
     }
 
-    pub fn has_device(&self) -> bool {
-        self._sdl_stream.is_some()
-    }
-
     pub fn game_fxg(&self) -> &FxgBank {
         &self.fxg_game
     }
@@ -241,12 +237,6 @@ impl Audio {
             min
         } else {
             min + (self.next_rand() % (max - min + 1))
-        }
-    }
-
-    pub fn set_master_volume(&self, vol: f32) {
-        if let Ok(mut m) = self.mixer.lock() {
-            m.master_volume = vol.clamp(0.0, 2.0);
         }
     }
 
@@ -455,28 +445,6 @@ impl Audio {
         let buf = self.load_buffer(path)?;
         let mut m = self.mixer.lock().map_err(|_| anyhow::anyhow!("mixer poisoned"))?;
         Ok(m.play_comment_buffer(buf, volume, pan, false))
-    }
-
-    /// Play a dialogue WAV through the dialogue bus with optional 2D attenuation & pan.
-    pub fn play_dialogue_2d(
-        &mut self,
-        path: &Path,
-        pos: Option<(f32, f32)>,
-        volume: f32,
-    ) -> Result<Option<VoiceId>> {
-        let (gain, pan) = match pos {
-            Some(p) => {
-                let (r0, r1) = bark_radii_for_zoom(self.camera_zoom);
-                let sp = attenuate_2d(self.camera_center, p, r0, r1);
-                if sp.gain < CULL_VOLUME_THRESHOLD {
-                    return Ok(None);
-                }
-                (volume * sp.gain, sp.pan)
-            }
-            None => (volume, 0.0),
-        };
-        let vid = self.play_dialogue_file(path, gain, pan)?;
-        Ok(Some(vid))
     }
 
     /// Play an actor bark/exclamation WAV through the comments bus with optional 2D attenuation & pan.

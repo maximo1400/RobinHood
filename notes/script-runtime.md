@@ -262,7 +262,7 @@ patch on/off, door state and cart positions back, so the query natives see the s
 248 of 265 natives are real (`host::is_real` = `!host::is_stub`), including Game.exe no-ops
 (#58, #127 obsolete error, #129, #155). 17 remain stubs returning 0 (counted in
 `EngineHost::stub_calls`): 22, 23, 25, 104–108, 136, 141, 153, 154, 157, 176, 190, 225, 238. None is
-called by a shipped script (`review/gap-audit-2.md` P3-5). The Sherwood HQ / campaign natives
+called by a shipped script. The Sherwood HQ / campaign natives
 (165–171, 174, 199, 200, 241, 242, 257, 258) and 17 / 262 were stubs in earlier rounds and are now
 implemented.
 Test `all_missions_full_systems`: every mission 3 min of game time with scene step (AI, actions,

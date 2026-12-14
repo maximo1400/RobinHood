@@ -680,9 +680,6 @@ impl ProductionKind {
         matches!(self, ProductionKind::Archery | ProductionKind::Combat)
     }
 
-    pub const fn is_healing(self) -> bool {
-        matches!(self, ProductionKind::Healing)
-    }
 }
 
 /// One Sherwood production sector (`RHSectorProduction`, 0x34 bytes, `0x580050` / `0x580970`) **[bin]**.

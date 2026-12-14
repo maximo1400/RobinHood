@@ -124,13 +124,6 @@ impl SoundSource {
         }
     }
 
-    /// Hearing-deafness strength this source imposes at `dist` (`0x5b3c20`) [bin].
-    pub fn deafness_at(&self, dist: u16) -> u16 {
-        match &self.area {
-            Some(a) => a.volume_extra[1].saturating_sub(dist),
-            None => 0,
-        }
-    }
 }
 
 /// `FUN_005b32e0(gain, altitude)` with sound-manager zoom `z` (`+0x8`, set by `FUN_005b2f30`) [bin]:

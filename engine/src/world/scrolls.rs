@@ -1,6 +1,6 @@
 //! Scrolls (`SKRO`, `RHElementScroll.cpp`): drawing, hero collection, and `.scb` text id lookup.
 
-use crate::anim::{self, AnimTable};
+use crate::anim::AnimTable;
 use crate::formats::mission::{Mission, ScrollRecord};
 use crate::formats::rhs::Rhs;
 use crate::gamedata::GameData;
@@ -522,9 +522,4 @@ pub fn extract_all_scroll_scripts(script: &Script) -> HashMap<String, ScrollScri
         );
     }
     out
-}
-
-/// Ground distance helper kept consistent with `anim::ISO_Y`.
-pub fn scroll_anim_ticks(sp: &Sprite) -> u64 {
-    anim::group_ticks(sp.group())
 }

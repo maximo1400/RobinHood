@@ -865,17 +865,6 @@ impl NavMesh {
         Some(idx)
     }
 
-    /// Enable or disable a `FARM` door/gate link by flat `FARM` door index (`SetDoorActivation`, #191).
-    pub fn set_door_enabled(&mut self, door_idx: usize, enabled: bool) -> bool {
-        let Some(Some(li)) = self.door_links.get(door_idx).copied() else { return false };
-        if let Some(link) = self.links.get_mut(li) {
-            link.enabled = enabled;
-            true
-        } else {
-            false
-        }
-    }
-
     /// Set the trigger-sector active flag of a `FARM` door by flat door index (`SetDoorActivation`,
     /// #191; see [`Link::trigger_active`]).
     pub fn set_door_trigger(&mut self, door_idx: usize, active: bool) -> bool {

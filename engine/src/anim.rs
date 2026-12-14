@@ -23,11 +23,10 @@ pub const TICKS_PER_SECOND: u64 = 1000 / TICK_MS;
 /// Size of the per-sprite animation table (`FUN_005bf160`).
 pub const ANIM_TABLE_SIZE: usize = 0x11b;
 
-/// Animation/action ids with confirmed meaning (more names, with confidence, in `notes/anim_table.json`).
+/// Animation/action ids with confirmed meaning (more names, with confidence, in `notes/anim-ids.md`).
 pub mod ids {
     /// Standing idle, weapon at rest (alternates with 1; `FUN_00464b20` cases 0/1).
     pub const IDLE_REST: u16 = 0;
-    pub const IDLE_REST_2: u16 = 1;
     /// Standing, weapon ready: the usual initial action of mission actors.
     pub const STAND: u16 = 3;
     /// Walk loop (`RecordMove` style 0/2 → 6, native at 0x5740b0).

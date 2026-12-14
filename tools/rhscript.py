@@ -6,7 +6,7 @@ Usage:
   python3 -I tools/rhscript.py info   FILE.scb
   python3 -I tools/rhscript.py disasm FILE.scb [-o OUT.txt]
   python3 -I tools/rhscript.py verify [DIR_OR_FILES...]     (default: game/DATA/Levels)
-  python3 -I tools/rhscript.py natives [--json [-o F]]       (native table / notes/natives.json)
+  python3 -I tools/rhscript.py natives [--json [-o F]]       (native table)
   python3 -I tools/rhscript.py stats  [DIR_OR_FILES...]      (opcode / native usage)
 
 Format, VM semantics and the native table were recovered from Game.exe

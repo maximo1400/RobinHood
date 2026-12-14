@@ -236,9 +236,6 @@ impl Func {
         (self.param_size.saturating_sub(self.ret_size) / 4) as usize
     }
 
-    pub fn returns_value(&self) -> bool {
-        self.ret_size != 0
-    }
 }
 
 /// Script class (`"StartUp"` or `"<object>_<8-hex-id>"`).
@@ -407,10 +404,6 @@ impl Script {
 
     pub fn startup(&self) -> Option<&ScriptClass> {
         self.class("StartUp")
-    }
-
-    pub fn class_by_object_id(&self, id: u32) -> Option<&ScriptClass> {
-        self.object_ids.get(&id).map(|&idx| &self.classes[idx])
     }
 
     /// Runs the static semantic checks from `tools/rhscript.py check()`.

@@ -23,8 +23,6 @@ use std::collections::HashMap;
 /// Player character bark situation indices (`0..32`) verified in `Game.exe`
 /// (`RHelementactorpc` `vtable+0x104` → `0x49bfd0`, all 37 callers decoded) **[obs]**.
 pub mod pc_sit {
-    /// Draw sword / enter combat stance (PC order 52, `0x49ad47`) **[obs]**.
-    pub const DRAW_WEAPON: usize = 0;
     /// Hit taken reaction (orders 40/104/111 `0x49adfd`, order 96 `0x49ad6e`) **[obs]**.
     pub const HIT_TAKEN: usize = 1;
     /// Heavy blow landed on enemy (`damage > 50`, `0x47361d`) **[obs]**.
@@ -35,8 +33,6 @@ pub mod pc_sit {
     pub const STRIKE_HEAVY: usize = 4;
     /// Light blow landed on enemy (`damage <= 50`, `0x47362e`, `0x4737be`) **[obs]**.
     pub const BLOW_LIGHT: usize = 5;
-    /// Special combat order acknowledged (element `0x52`, `0x49bf03`) **[obs]**.
-    pub const SPECIAL_ATTACK_ORDER: usize = 6;
     /// Enemy killed / defeated (`0x473656`) **[obs]**.
     pub const ENEMY_DOWNED: usize = 7;
     /// Heavy wound taken (`> 20` HP lost in one hit, `0x49b9ac`) **[obs]**.
@@ -51,12 +47,8 @@ pub mod pc_sit {
     pub const ATTACK_ORDER: usize = 13;
     /// Order impossible / unreachable (`0x4df199`, `0x467d07`, `0x4cb280`, …) **[obs]**.
     pub const IMPOSSIBLE: usize = 14;
-    /// Hidden in bush / stealth posture `0x10` (`0x4a0b90`, `0x4a0c39`) **[obs]**.
-    pub const HIDDEN_BUSH: usize = 15;
     /// Throw / drop carried body (PC order 125, `0x49a4f5`) **[obs]**.
     pub const DROP_BODY: usize = 16;
-    /// Four-leaved clover recovery (`0x4a05c8` in `FUN_004a05a0`) **[obs]**.
-    pub const CLOVER_REVIVE: usize = 19;
     /// Special action / item use (`0x497ad1`) **[obs]**.
     pub const ITEM_USE: usize = 20;
     /// Loot / pickpocket body (`0x497d37`, `PCRH` & `PCLM`) **[obs]**.
@@ -67,8 +59,6 @@ pub mod pc_sit {
     pub const REVIVED: usize = 23;
     /// Last item charge / ammo exhausted (`0x49f5a9` in `use_item` `0x49f520`) **[obs]**.
     pub const OUT_OF_AMMO: usize = 24;
-    /// Hit / event reaction (`0x4744e7`) **[obs]**.
-    pub const STUNNED_EVENT: usize = 25;
 }
 
 /// Global NPC bark situation indices (`0..119`) verified against all 115 callers of
@@ -95,18 +85,6 @@ pub mod npc_sit {
     pub const SD_ATTACK: usize = 9;
     /// "Un de moins!" — downing a hero in combat (`0x42e063`, `0x42aeb5`) **[obs]**.
     pub const SD_HERO_DOWN: usize = 10;
-    /// "Il est trop fort !" — retreating from strong foe (`0x432097`) **[obs]**.
-    pub const SD_TOO_STRONG: usize = 11;
-    /// "Sire, un cadavre, Sire!" — soldier reporting body to officer (`0x0d`, `0x60`) **[obs]**.
-    pub const SD_REPORT_BODY: usize = 13;
-    /// "Sire, des ennemis, Sire!" — soldier reporting enemies to officer (`0x0e`, `0x60`) **[obs]**.
-    pub const SD_REPORT_ENEMY: usize = 14;
-    /// "Sire, un probleme, Sire !" — soldier reporting problem to officer (`0x0f`, `0x60`) **[obs]**.
-    pub const SD_REPORT_PROBLEM: usize = 15;
-    /// "Sire, un garde manque a l'appel, Sire!" — soldier reporting missing comrade (`0x10`, `0x60`) **[obs]**.
-    pub const SD_REPORT_MISSING: usize = 16;
-    /// "Sire, la-bas, Sire!" — soldier pointing during report (`0x11`, `0x61`) **[obs]**.
-    pub const SD_REPORT_THERE: usize = 17;
     /// "Où est-il?" — starting search (`0x4444fb`, `sub::SEEKPOINT`) **[obs]**.
     pub const SD_WHERE: usize = 21;
     /// "Je ne le trouve pas!" — search failed (`0x43ceca`) **[obs]**.
@@ -115,28 +93,20 @@ pub mod npc_sit {
     pub const SD_WASPS: usize = 25;
     /// "Au secours! Sortez-moi d'ici!" — caught under a net (`0x4781fe`, order 133) **[obs]**.
     pub const SD_NETTED: usize = 26;
-    /// "Aidons-les!" — discovering multiple downed bodies (`0x4345b4`) **[obs]**.
-    pub const SD_HELP_BODIES: usize = 27;
     /// "Qu'est-ce ?" — suspicious / shadow (`0x4271c0`, `0x4272d5`, `0x433d36`) **[obs]**.
     pub const SD_WHAT: usize = 28;
     /// "Ouille!" — hit while alive (`0x48ed57`, `flags = 0x02`) **[obs]**.
     pub const SD_OUCH: usize = 29;
     /// "Ahhhh..." — killed (`0x48ed57`, `flags = 0x02`) **[obs]**.
     pub const SD_DIE: usize = 30;
-    /// "Mohfefour!" — strangled / gagged (`0x49a6c4`) **[obs]**.
-    pub const SD_STRANGLED: usize = 32;
     /// "Qu'est-ce que c'est?" — suspicious object / noise (`0x4347c7`, `0x43491f`) **[obs]**.
     pub const SD_WHAT_IS_IT: usize = 33;
     /// "Hmm! Ca c'est gentil!" — noticing ale (`0x4255cd`) **[obs]**.
     pub const SD_ALE_NOTICE: usize = 34;
-    /// "On ne boit pas en service !" — refusing ale (`0x425691`) **[obs]**.
-    pub const SD_ALE_REFUSE: usize = 35;
     /// "HUPS On ne boit pas..." — drinking ale (`0x434cf9`) **[obs]**.
     pub const SD_ALE_DRINK: usize = 36;
     /// "Ah, de l'or!" — noticing coins / purse (`0x425a77`) **[obs]**.
     pub const SD_GOLD: usize = 40;
-    /// "Cet argent ne m'appartient pas!" — refusing gold (`0x425b43`) **[obs]**.
-    pub const SD_GOLD_REFUSE: usize = 41;
     /// "Il faut que je retourne a mon poste..." — search ended (`0x43d6e3`) **[obs]**.
     pub const SD_RETURN_POST: usize = 45;
     /// "Allons chercher des secours!" — fleeing to fetch help (`0x413538`, `0x432097`) **[obs]**.
@@ -149,10 +119,6 @@ pub mod npc_sit {
     pub const SD_OFFICER_SPOT: usize = 55;
     /// "A moi, la garde!" — officer raising alarm / calling search group (`0x43`, `0x43bf61`) **[obs]**.
     pub const SD_OFFICER_ALARM: usize = 67;
-    /// "Examinez les alentours! Execution!" — officer instructing group (`0x44`, `0x68`) **[obs]**.
-    pub const SD_OFFICER_SEARCH: usize = 68;
-    /// "Trouvez-moi ce tire au flanc! Execution!" — officer instructing missing-comrade search (`0x45`, `0x68`) **[obs]**.
-    pub const SD_OFFICER_FIND_MISSING: usize = 69;
 
     // Civilians (CV E00..E27 -> global 78..105)
     /// "Oh, le pauvre!" — finding downed body (`0x40d863`) **[obs]**.
@@ -169,17 +135,10 @@ pub mod npc_sit {
     pub const CV_MERCY: usize = 84;
     /// "hennnfff" — civilian killed (`0x48ed16`, `flags = 0x02`) **[obs]**.
     pub const CV_DIE: usize = 85;
-    /// "Une bonne chopine..." — civilian ale line: label only (`0x420d40` debug-name table); no
-    /// `FUN_00418c40` caller pushes `0x58` and civilians never take the ale reaction, so Game.exe
-    /// never plays it [bin: call-site scan]. Kept for the table; the engine does not trigger it.
-    pub const CV_ALE: usize = 88;
     /// "Mais qui a fait ca?" — civilian caught under a net (`0x478212`, order 133) **[obs]**.
     pub const CV_NETTED: usize = 91;
     /// "Au secours, des guepes!" — stung by wasps **[obs]**.
     pub const CV_WASPS: usize = 93;
-    /// "Oh! Quelle chance!" — civilian coin line: label only (`0x420d40`); no `FUN_00418c40` caller
-    /// pushes `0x60`, so Game.exe never plays it [bin: call-site scan]. Not triggered by the engine.
-    pub const CV_GOLD: usize = 96;
 
     // VIPs (VP E00..E13 -> global 106..119)
     /// "Qu'on l'echarpe!" — spotting hero (`0x431b20`) **[obs]**.
@@ -213,8 +172,6 @@ pub mod sfx_id {
     pub const BOW_RELEASE: u32 = 178;
     /// Punch impact group (`fx_0200`/`fx_0201`, anim 123) **[obs]**.
     pub const PUNCH: u32 = 199;
-    /// Arrow flight/release (`fx_0205.wav`, anim 93/94) **[obs]**.
-    pub const ARROW_WHOOSH: u32 = 205;
     /// Net throw/land (`fx_0209.wav`, anim 168) **[obs]**.
     pub const THROW_NET: u32 = 209;
     /// Apple throw (`fx_0210.wav`, anim 218) **[obs]**.
@@ -265,8 +222,6 @@ pub const NPC_OUCH_BARK_COOLDOWN: u64 = 10;
 /// Long per-actor cooldown for `SD_ALE_DRINK` (`36`) (`0x3e8` at `0x419526`, 40.0 s) **[obs]**.
 pub const NPC_DRUNK_BARK_COOLDOWN: u64 = 1000;
 
-/// Bark flags matching `FUN_00418c40` (`0x418d51..0x418dc3`) and `0x49bfd0` (`0x49c012..0x49c102`) **[obs]**.
-pub const BARK_FLAG_ALLOW_INCAPACITATED: u16 = 0x01;
 /// Stop and interrupt any currently playing bark of this actor (`0x418db0`, `0x49c0f2`) **[obs]**.
 pub const BARK_FLAG_INTERRUPT: u16 = 0x02;
 /// Bypass cooldown checks (`0x418d51`, `0x49c012`) **[obs]**.

@@ -382,16 +382,6 @@ impl TargetSystem {
         }
     }
 
-    /// Queue a walk-to-interact order for `hero` (sprite index) on `target`, inferring the
-    /// interaction kind from `target.flags`. Prefer [`Self::order_walk_to_interact_kind`] when the
-    /// caller already resolved `kind` with the hero's skills.
-    pub fn order_walk_to_interact(&mut self, hero: usize, target: usize) -> bool {
-        let Some(kind) = self.interact_kind(target, |_| true, true) else {
-            return false;
-        };
-        self.order_walk_to_interact_kind(hero, target, kind)
-    }
-
     /// Queue a walk-to-interact order for `hero` (sprite index) on `target` with an explicit
     /// [`TargetInteractKind`].
     pub fn order_walk_to_interact_kind(
@@ -518,25 +508,6 @@ impl TargetSystem {
             return false;
         }
         self.events.push(TargetEvent::Apple {
-            target,
-            hero: hero_sprite,
-        });
-        true
-    }
-
-    /// Record a heal interaction on `target_sprite` (`flags & 0x0080`).
-    pub fn on_heal_hit_sprite(&mut self, target_sprite: usize, hero_sprite: usize) -> bool {
-        let Some(target) = self.target_of_sprite(target_sprite) else {
-            return false;
-        };
-        if !self
-            .targets
-            .get(target)
-            .is_some_and(|t| t.active && t.flags & TARGET_FLAG_HEAL != 0)
-        {
-            return false;
-        }
-        self.events.push(TargetEvent::Heal {
             target,
             hero: hero_sprite,
         });

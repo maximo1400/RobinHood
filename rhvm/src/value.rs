@@ -81,7 +81,7 @@ impl fmt::Display for Value {
 }
 
 /// Typed argument passed to [`crate::NativeHost::call`], pairing a 4-byte VM value
-/// with the parameter [`ArgKind`] from `notes/natives.json`.
+/// with the parameter [`ArgKind`] of its native.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum NativeArg {
     Int(i32),

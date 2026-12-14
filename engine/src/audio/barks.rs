@@ -46,14 +46,6 @@ impl BarkCategory {
         }
     }
 
-    pub fn expected_situations(self) -> usize {
-        match self {
-            Self::Vip => 14,
-            Self::Civilian => 28,
-            Self::Pc => 32,
-            Self::Soldier => 78,
-        }
-    }
 }
 
 /// Raw parsed `NEUF` exclamation table from a single `actor<code>.dat` file.
@@ -302,16 +294,6 @@ impl Barks {
         codes
     }
 
-    /// French debug label from `Game.exe` (`0x420d40`) for NPC (`SD`/`CV`/`VP`) situations.
-    pub fn npc_situation_label(category: BarkCategory, situation: usize) -> Option<&'static str> {
-        let global = match category {
-            BarkCategory::Soldier => (situation < 78).then_some(situation)?,
-            BarkCategory::Civilian => (situation < 28).then_some(78 + situation)?,
-            BarkCategory::Vip => (situation < 14).then_some(106 + situation)?,
-            BarkCategory::Pc => return None,
-        };
-        NPC_SITUATION_LABELS.get(global).copied()
-    }
 }
 
 fn is_empty_marker(rel: &str) -> bool {
@@ -331,134 +313,6 @@ fn resolve_exclamation_wav(gd: &GameData, rel: &str) -> Option<PathBuf> {
     base.extend_from_slice(&parts);
     gd.find(&base)
 }
-
-/// Global 120-entry NPC remark labels extracted from `Game.exe` (`0x420d40` / `0x422990`).
-/// Indices `0..78` = Soldiers (`SD*`), `78..106` = Civilians (`CV*`), `106..120` = VIPs (`VP*`).
-pub const NPC_SITUATION_LABELS: [&str; 120] = [
-    // SD E00..E77
-    "Ca va?",
-    "Leve-toi!",
-    "Il est mort!",
-    "Declinez votre identite!",
-    "Halte!",
-    "Defends-toi !",
-    "Allez, viens!",
-    "Hahaaaaa!",
-    "Gibier de Potence!",
-    "A l'assaut!",
-    "Un de moins!",
-    "Il est trop fort !",
-    "Sire!",
-    "Sire, un cadavre, Sire!",
-    "Sire, des ennemis, Sire!",
-    "Sire, un probleme, Sire !",
-    "Sire, un garde manque a l'appel, Sire!",
-    "Sire, la-bas, Sire!",
-    "Sire, A vos ordres, Sire!",
-    "Sire, il n'y a rien, Sire!",
-    "Sire, je...",
-    "Où est-il?",
-    "Je ne le trouve pas!",
-    "Où etais-tu?",
-    "L'officier te demande!",
-    "Bon sang de guepe!",
-    "Au secours! Sortez-moi d'ici!",
-    "Aidons-les!",
-    "Qu'est-ce ?",
-    "Ouille!",
-    "Ahhhh...",
-    "Alagrll mmf rgh",
-    "Mohfefour!",
-    "Qu'est-ce que c'est?",
-    "Hmm! Ca c'est gentil!",
-    "On ne boit pas en service !",
-    "HUPS On ne boit pas HUPS pendant le s... HUPS service!",
-    "Qui a lance ca?",
-    "Encore ces gamins!",
-    "Tu vas voir, chenapan !",
-    "Ah, de l'or!",
-    "Cet argent ne m'appartient pas!",
-    "Eh! C'est a moi!",
-    "Ah! C'est donc lui qui l'avait!",
-    "C'est pas lui...",
-    "Il faut que je retourne a mon poste...",
-    "Allons chercher des secours!",
-    "Qui va la?...",
-    "Controle!",
-    "J'en tiens un!",
-    "Sire, il vous a insulte, Sire!",
-    "Alerte!!! Alerte!!!",
-    "A couvert! Ils ont des arcs!",
-    "En ligne!",
-    "Les archers, derriere!",
-    "Montrez-moi ce que vous savez faire!",
-    "Je vais vous montrer moi...",
-    "Qu'est-ce qu'ils font, encore?",
-    "Hkhmmmm!",
-    "Halte !",
-    "En avant, marche !",
-    "Bande d'incapables !",
-    "Qu' y a-t-il, Soldat?",
-    "Où ?",
-    "Rompez!",
-    "Soldat!",
-    "Va voir par la",
-    "A moi, la garde!",
-    "Examinez les alentours! Execution!",
-    "Trouvez-moi ce tire au flanc! Execution!",
-    "Alors? On quitte son poste?",
-    "Tu me feras trois jours!",
-    "Soldats! A l'attaaaaque!!!",
-    "J'ai plus de fleches!",
-    "hahaha",
-    "Alors ca ressemble a ca?",
-    "Bon sang! Il a disparu!",
-    "J'y vais!",
-    // CV E00..E27 (global 78..105)
-    "Oh, le pauvre!",
-    "Mais il est mort!",
-    "Eh, le garde!",
-    "Y sont passes par la!",
-    "Qu'il est beau!",
-    "A l'aide!",
-    "Pitie!",
-    "hennnfff",
-    "Oh, merci, merci",
-    "C'est affreux, affreux",
-    "Une bonne chopine, ca rechauffe...",
-    "Non, ca me ferait perdre la tete...",
-    "Tiens? Elle a fini par en attraper un?",
-    "Mais qui a fait ca?",
-    "Oh, le vilain petit garcon!",
-    "Au secours, des guepes!",
-    "Arretes, mon mari va t'entendre!",
-    "Quelle bande de brutes!",
-    "Oh! Quelle chance!",
-    "L'argent ne fait pas le bonheur...",
-    "L'aumone, mon bon seigneur, l'aumone!",
-    "Merci bien! Je vais vous dire...",
-    "Encore quelques sous, monseigneur?",
-    "Mon dernier conseil...",
-    "Oh, merci!",
-    "Voila, voila",
-    "C'etait pas moi",
-    "Tu m'attraperas pas!",
-    // VP E00..E13 (global 106..119)
-    "Qu'on l'echarpe!",
-    "Ahhh! Poussez-vous, bande d'incapables!",
-    "Je vais t'ecraser!",
-    "Argh!",
-    "Noir tout est si noir",
-    "Ca fait mal, hein?",
-    "Je ne vais pas te tuer tout de suite...",
-    "Pff trop facile",
-    "Une bataille! Qu'on me donne une bataille!",
-    "De la biere Tiede! Je ferait fouetter cet impudent!",
-    "Ah! Quelle idee grotesque!",
-    "Une pomme? J'ai demande du CHEVREUIL que diable!",
-    "Des guepes? Hmm C'est une idee...",
-    "Hmm Si un serviteur la ramasse, je le ferais fouetter..",
-];
 
 #[cfg(test)]
 mod tests {

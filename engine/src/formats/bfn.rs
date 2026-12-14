@@ -144,10 +144,6 @@ impl BitmapFont {
         self.glyphs.get(&ch).copied().or_else(|| self.glyphs.get(&'?').copied())
     }
 
-    pub fn exact_glyph(&self, ch: char) -> Option<Glyph> {
-        self.glyphs.get(&ch).copied()
-    }
-
     /// Horizontal advance in pixels for glyph `g`.
     #[inline]
     pub fn advance_of(&self, g: Glyph) -> i32 {

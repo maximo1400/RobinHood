@@ -1,7 +1,0 @@
-[package]
-name = "nav_audit"
-version = "0.1.0"
-edition = "2024"
-
-[dependencies]
-rhviewer = { path = "../../../engine" }

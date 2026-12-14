@@ -15,7 +15,7 @@ pub mod vm;
 pub use error::{HostError, LoadError, VmError};
 pub use host::{NativeHost, TraceEntry, TraceHost};
 pub use natives_table::{
-    ArgKind, NATIVES, NameSource, NativeSig, PurposeConfidence, ReturnKind, ThunkReturn,
+    ArgKind, NATIVES, NativeSig, ReturnKind, ThunkReturn,
     native_by_name, native_sig,
 };
 pub use scb::{Func, Instruction, Operand, Quad, Script, ScriptClass, Storage, Var, VarType};

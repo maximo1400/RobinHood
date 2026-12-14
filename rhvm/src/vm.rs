@@ -95,11 +95,6 @@ impl VmInstance {
         Self { class_index, h_vars: vec![0; slots] }
     }
 
-    pub fn read_var(&self, name: &str, cls: &ScriptClass) -> Option<Value> {
-        let var = cls.vars.iter().find(|v| v.name == name)?;
-        let idx = (var.offset / 4) as usize;
-        self.h_vars.get(idx).copied().map(Value)
-    }
 }
 
 #[derive(Clone, Debug)]
@@ -164,10 +159,6 @@ impl MissionVm {
 
     pub fn startup_index(&self) -> Option<usize> {
         self.script.class_index("StartUp")
-    }
-
-    pub fn instance_index_by_name(&self, name: &str) -> Option<usize> {
-        self.script.class_index(name)
     }
 
     pub fn instance_index_by_object_id(&self, object_id: u32) -> Option<usize> {

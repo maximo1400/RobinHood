@@ -810,11 +810,6 @@ pub fn shaft_anim(shaft: Shaft, going_up: bool, running: bool, table: &AnimTable
     }
 }
 
-/// True for an anim id that belongs to a layer transition (overlay / tests).
-pub fn is_transition_anim(a: u16) -> bool {
-    a == anims::STAIRS_WALK || (19..=39).contains(&a)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

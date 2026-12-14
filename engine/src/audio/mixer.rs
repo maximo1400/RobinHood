@@ -460,15 +460,6 @@ impl Mixer {
         id
     }
 
-    pub fn play_music_ogg(
-        &mut self,
-        ogg_bytes: Arc<Vec<u8>>,
-        crossfade_secs: f32,
-        looping: bool,
-    ) -> anyhow::Result<VoiceId> {
-        self.play_music_ogg_at(ogg_bytes, 0.0, crossfade_secs, looping)
-    }
-
     pub fn play_music_ogg_at(
         &mut self,
         ogg_bytes: Arc<Vec<u8>>,
@@ -633,10 +624,6 @@ impl Mixer {
 
     pub fn stop_voice(&mut self, id: VoiceId) {
         self.voices.retain(|v| v.id != id);
-    }
-
-    pub fn clear_non_music(&mut self) {
-        self.voices.retain(|v| v.bus == VoiceBus::Music);
     }
 
     pub fn is_voice_playing(&self, id: VoiceId) -> bool {

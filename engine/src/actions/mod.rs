@@ -111,10 +111,6 @@ pub const THROW_Y_STRETCH: f32 = 1.33;
 const THROW_DOWNHILL_SLOPE: f32 = 0.1;
 /// Downhill angle of the bow range (`[0x677b60]` = 0.3 rad in `FUN_0047b8a0`) [bin].
 const BOW_DOWNHILL_SLOPE: f32 = 0.3;
-/// Legacy arrow speed constant kept for callers; arrow flight now uses [`stats::arrow_flight`]
-/// (`FUN_0047bb60` + `FUN_004b4260`: direct `1 + floor(d * 0.003)` steps, arc `height = max(1, 0.1*d)`,
-/// `gravity = 0.9`, 4 ticks per segment) [bin].
-pub const ARROW_SPEED: f32 = 24.0;
 /// Fallback arrow health damage when `profile.cpf` section 2 is unavailable.
 ///
 /// `Game.exe` arrow hit callback `0x4a68e0` reads `ranged_profile->0x4502e0(is_arc)` (`profile.cpf`
@@ -190,7 +186,6 @@ pub const PURSE_COST: i32 = 50;
 /// KO damage of a punch: with item 3, without it, and by a non-player character (`FUN_00475bd0` 0x2e).
 pub const PUNCH_KO_STRONG: u16 = 150;
 pub const PUNCH_KO: u16 = 80;
-pub const PUNCH_KO_NPC: u16 = 40;
 /// Default health of civilians and generic humans (`0x486453`: `mov word ptr [esi+0x4c8], 0x64`) [bin].
 pub const DEFAULT_HEALTH: u16 = 100;
 /// Health of player characters (band member `+0x14`, initialized to 100 by `0x55bc30` / `0x55bc90`) [bin].
@@ -2517,20 +2512,6 @@ impl Scene {
             150.0
         } else {
             300.0
-        }
-    }
-
-    /// Difficulty-scaled max health (`0x4a1d00`: section 4 `+0x30` via `0x438710`
-    /// `×0.5 / ×1.0 / ×1.5` capped at 10000 for non-armoured enemy soldiers) [bin].
-    pub fn soldier_max_health(&self, i: usize) -> u16 {
-        let Some(&base) = self.actions.soldier_base_health.get(&i) else {
-            return self.actions.npcs.get(&i).map_or(DEFAULT_HEALTH, |n| n.max_health);
-        };
-        let armoured = self.actions.npcs.get(&i).is_some_and(|n| n.armoured);
-        if self.actions.enemy_soldiers.contains(&i) && !armoured {
-            sword::scale_by_difficulty(base, self.actions.difficulty, 0.5, 1.5, 10_000)
-        } else {
-            base
         }
     }
 

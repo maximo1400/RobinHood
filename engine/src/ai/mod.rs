@@ -214,9 +214,6 @@ pub const BODY_SIGHT_CALL_RADIUS: f32 = 100.0;
 pub const SIGHT_CALL_RADIUS: f32 = 100.0;
 /// Timer set by `CALL-LOOKTHERE` (`0x27`, `FUN_00439e70` at `0x439f48`: `push 0x64` = 100 ticks) [C].
 pub const LOOK_THERE_TICKS: u64 = 100;
-/// `FUN_0043a220` 4th-argument sentinel (`0x29a` = 666, tested at `0x43a634` & `0x43ad3b`):
-/// "no preferred direction / full 360° search" (NOT a tick duration) [C].
-pub const SEEK_NO_PREFERRED_DIR: u16 = 666;
 /// Radius of the post-body / lost-target `RHSeekPoint` search (`0x12c` = 300 px in `0x427776` /
 /// `0x427547` / `0x43dd52`) [C].
 pub const BODY_SEARCH_RADIUS: f32 = 300.0;

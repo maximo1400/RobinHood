@@ -81,33 +81,6 @@ fn runs_startup_on_all_39_missions_with_trace_host() {
 }
 
 #[test]
-fn natives_table_matches_natives_json() {
-    let json_path =
-        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..").join("notes").join("natives.json");
-    let raw = fs::read_to_string(&json_path).expect("read notes/natives.json");
-
-    // Lightweight structural verification without adding external JSON crate dependencies:
-    // check every index 0..265 and its `"name": "..."` and `"args": [...]` entries appear in order.
-    let mut search_from = 0usize;
-    for idx in 0..265u16 {
-        let sig = native_sig(idx).expect("native_sig");
-        assert_eq!(sig.index, idx);
-
-        let needle = format!("\"index\": {idx},");
-        let pos = raw[search_from..]
-            .find(&needle)
-            .unwrap_or_else(|| panic!("missing index {idx} in natives.json"));
-        search_from += pos;
-
-        let name_needle = format!("\"name\": \"{}\",", sig.name);
-        let name_pos = raw[search_from..]
-            .find(&name_needle)
-            .unwrap_or_else(|| panic!("missing name {} for #{idx}", sig.name));
-        assert!(name_pos < 200, "name {} too far from index #{idx}", sig.name);
-    }
-}
-
-#[test]
 fn h10_unresolved_goto_minus_one_stops_cleanly() {
     require_game!();
     let path = levels_dir().join("H10_Yor_VL.scb");

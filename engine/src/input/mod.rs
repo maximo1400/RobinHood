@@ -669,10 +669,6 @@ pub fn is_reserved_dik(dik: u16) -> bool {
     matches!(dik, 0x01 | 0x44 | 0x46 | 0x57 | 0x9c | 0xb7 | 0xc7 | 0xdb | 0xdc | 0xdd)
 }
 
-pub fn is_reserved_scancode(sc: Scancode) -> bool {
-    scancode_to_dik(sc).is_some_and(is_reserved_dik)
-}
-
 /// Format a DirectInput scan code for the Shortcuts UI using `Level.res TEXT 0xF443B[179..=233]`
 /// (`FUN_005cd010`) **[obs]**.
 pub fn key_display_name(dik: u16, sys: &TextSystem) -> String {

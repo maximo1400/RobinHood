@@ -6,7 +6,7 @@
 //! - Optional trailing offset table: `(count + 1) * u32` entry offsets, ending with table offset.
 
 use super::reader::Reader;
-use super::{KEY_TRANSPARENT, KEY_TRANSPARENT_ALT, rgb565_to_rgb888, sprite_pixel_rgba};
+use super::sprite_pixel_rgba;
 use anyhow::{Context, Result, bail};
 use std::collections::HashMap;
 use std::io::Read;
@@ -143,20 +143,6 @@ impl ResImage {
         Ok(out)
     }
 
-    /// Decode to RGBA8888 treating only `0x07C0`/`0x07E0` as transparent (preserving `0x001F`).
-    pub fn decode_rgba_key_only(&self) -> Result<Vec<u8>> {
-        let px = self.decode_rgb565()?;
-        let mut out = Vec::with_capacity(px.len() * 4);
-        for c in px {
-            if c == KEY_TRANSPARENT || c == KEY_TRANSPARENT_ALT {
-                out.extend_from_slice(&[0, 0, 0, 0]);
-            } else {
-                let [r, g, b] = rgb565_to_rgb888(c);
-                out.extend_from_slice(&[r, g, b, 255]);
-            }
-        }
-        Ok(out)
-    }
 }
 
 /// Tag-specific body of an `SRES` entry.

@@ -80,7 +80,6 @@ upscaler you download yourself; nothing upscaled ships with this project.
 | `rhvm/` | Standalone interpreter for the game's `.scb` mission-script bytecode |
 | `tools/` | Python format decoders used for the reverse engineering |
 | `notes/`, `NOTES.md` | File formats and engine behaviour, with Game.exe addresses and confidence marks |
-| `review/` | Independent reviews of the findings and their check scripts |
 
 ## Legal
 

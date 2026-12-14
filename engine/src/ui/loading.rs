@@ -31,7 +31,6 @@ pub const TEXT_LOADING_STEPS: u32 = 0x25;
 
 /// Loading stage indices in `DEFAULT.RES TEXT 0x25` (`RHloadingscreen.cpp` / `0x4c0bea..`) **[bin]**.
 pub const STEP_MAP: usize = 7;
-pub const STEP_ACTORS: usize = 9;
 pub const STEP_ELEMENTS: usize = 12;
 pub const STEP_SCRIPTS: usize = 20;
 pub const STEP_SOUND: usize = 26;

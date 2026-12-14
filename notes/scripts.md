@@ -1,6 +1,6 @@
 # Mission scripts (`.scb`) and the script VM
 
-Tool: `tools/rhscript.py` (`info`, `disasm [-o]`, `verify`, `stats`, `natives [--json [-o F]]`). Native table: `notes/natives.json`.
+Tool: `tools/rhscript.py` (`info`, `disasm [-o]`, `verify`, `stats`, `natives [--json [-o F]]`). Native table: `_SIG` in the tool.
 Sample listings: `extracted/scripts/{Emb01_FoA_EC,Tac05_FoC_MP,SherwoodOutro}.txt`.
 
 Confidence tags: **[O]** observed in code/bytes, **[I]** inferred, **[?]** unknown.
@@ -198,7 +198,7 @@ civilian. Object subtype at +0xb0 (0xc scroll, 0x1a..0x20 special items #215). O
 265 entries, registered by `FUN_004075c0` (`*0x6c1948 = 0x109`, table `*0x6c1944`) [O]. There
 is **no name table** in the exe or data: indices are fixed at compile time. Arg counts and
 thunk return width are [O] (thunks, confirmed by all 42,734 call sites). Machine-readable:
-`notes/natives.json` (generated: `rhscript.py natives --json -o notes/natives.json`; source of
+`rhscript.py natives --json` (source of
 truth is `_SIG` in `tools/rhscript.py`).
 
 - **src**: E = name verbatim from an error string in the implementation; I = descriptive name

@@ -1,7 +1,7 @@
 //! Background patches and gates (`TUPO` / `POUF`, `FUN_0054eea0`):
 //! toggling draw state, `FACE` occlusion cells, `WOAW` sight obstacles, and `FARM` doors.
 //!
-//! Script native ids involved (`notes/natives.json`, `engine/src/script/host.rs`):
+//! Script native ids involved (`rhvm::NATIVES`, `engine/src/script/host.rs`):
 //! - `#4 GetGate`, `#5 GetPatch`, `#11 GetGateIndex`, `#12 GetPatchIndex`
 //! - `#144 IsPatchActive`, `#145 ActivatePatch`, `#146 DeactivatePatch`
 //! - `#182..#189 Get/SetGateFlag8c/8f/8e/8d`, `#191 SetDoorActivation`

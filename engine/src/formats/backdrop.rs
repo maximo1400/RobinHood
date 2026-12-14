@@ -17,9 +17,6 @@ pub struct Image565 {
 }
 
 impl Image565 {
-    pub fn to_rgb888(&self) -> Vec<u8> {
-        self.pixels.iter().flat_map(|&p| super::rgb565_to_rgb888(p)).collect()
-    }
 
     /// Little-endian byte view of the pixels (for RGB565 texture uploads).
     pub fn as_le_bytes(&self) -> Vec<u8> {

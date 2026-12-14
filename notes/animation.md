@@ -2,7 +2,7 @@
 
 Sources: Ghidra 12.2 decompilation of `game/Game.exe` (all functions 0x400000–0x640000 exported with REA),
 `.rhs`/`.rhm` data. Tools: `tools/rhanim.py` (anim tables, contact sheets, JSON), engine module
-`engine/src/anim.rs`. Machine-readable table: `notes/anim_table.json`.
+`engine/src/anim.rs`. Machine-readable table: `notes/anim-ids.md`.
 
 Legend: **[bin]** read in Game.exe code · **[data]** checked against the shipped files · **[vis]** judged from the
 frames (`rhanim.py sheet`) · **[inf]** inferred, not proven.
@@ -67,7 +67,7 @@ climbing (19, 21, 24). That posture reading is **[inf]**: the values match the v
 GetPosture codes (0, 2, 4..16, 666) are a different encoding.
 Ladder actions 0x12a and 0x12b play anims 0x14 and 0x15 in mode 2. Actions 0x128 and 0x129 play 0x23 and 0x26.
 
-The 108 names in `notes/anim_table.json` carry a confidence: binary, data, visual or inferred (round 5 added 74,
+The 108 names in `notes/anim-ids.md` carry a confidence: binary, data, visual or inferred (round 5 added 74,
 see `notes/actions.md`). The other 162 ids only have their per-character availability and timing. Which characters have which ids splits as follows:
 - 0–12, 34–41, 44, 45, 47–51, 127, 215, 268–270: nearly all humans.
 - 13–18, 42, 43, 46, 81–84, 126, 134–139, 248: the 10 PC heroes.

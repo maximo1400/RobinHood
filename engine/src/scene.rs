@@ -1859,19 +1859,6 @@ impl Scene {
             .disembark_cart(cart_idx, hero, &mut self.sprites)
     }
 
-    /// Active `WOAW` sight obstacles (patch-filtered level obstacles plus translated cart obstacles).
-    pub fn active_sight_obstacles(&self) -> Vec<crate::formats::level::SightObstacle> {
-        let mut obs: Vec<_> = self
-            .level
-            .obstacles
-            .iter()
-            .enumerate()
-            .filter(|&(i, _)| self.world.patches.is_obstacle_enabled(i))
-            .map(|(_, o)| o.clone())
-            .collect();
-        obs.extend(self.world.carts.sight_obstacles());
-        obs
-    }
 }
 
 /// Whose door locks character `i` is held to ([`crate::nav::DoorUser`]): heroes by their skills,

@@ -1,4 +1,4 @@
-//! Animation (= action) ids used by hero actions and combat. Evidence per id in `notes/anim_table.json`.
+//! Animation (= action) ids used by hero actions and combat. Evidence per id in `notes/anim-ids.md`.
 
 /// Crouch down (`FUN_00475bd0`; keyset1 C).
 pub const CROUCH_DOWN: u16 = 13;
@@ -50,15 +50,11 @@ pub const HIT_SWORD: u16 = 104;
 /// Killed while in sword stance (`FUN_004748f0` / `FUN_00474ad0` / `FUN_00474d60`,
 /// `FUN_00475bd0` case 32: ends `vfunc+0x44(dead ? 12 : 3)`, sub-posture 7) [bin].
 pub const HIT_DEAD_SWORD: u16 = 105;
-/// Dead-lie loop after [`HIT_DEAD_SWORD`] (`FUN_00475bd0` case 33: `FUN_0046bcf0(0xc, 7)`) [bin].
-pub const DEAD_HIT_LIE_SWORD: u16 = 106;
 /// Knocked down / KO while in sword stance (`FUN_00474ad0` / `FUN_00474d60` / `FUN_00483d90`
 /// pseudo-order 317, `FUN_00475bd0` case 34: ends `FUN_0046bcf0(dead ? 13 : 3, 7)`) [bin].
 pub const FALL_KO_SWORD: u16 = 107;
 /// KO lie loop in sword stance (`FUN_00475bd0` case 35: `FUN_0046bcf0(3, 7)`) [bin].
 pub const KO_LIE_SWORD: u16 = 108;
-/// Dead-lie loop after [`FALL_KO_SWORD`] (`FUN_00475bd0` case 36: `FUN_0046bcf0(0xd, 7)`) [bin].
-pub const DEAD_FALL_LIE_SWORD: u16 = 109;
 /// Get up into sword stance after [`FALL_KO_SWORD`] (`FUN_00474d60` / `FUN_00483d90`,
 /// `FUN_00475bd0` case 37: faces opponent if fighting, ends `FUN_0046bcf0(1, 7)`) [bin].
 pub const GET_UP_SWORD: u16 = 110;
@@ -68,15 +64,11 @@ pub const HIT_BOW: u16 = 111;
 /// Killed while in bow stance (`FUN_004748f0` / `FUN_00474ad0` / `FUN_00474d60`,
 /// `FUN_00475bd0` case 39: ends `vfunc+0x44(dead ? 12 : 3)`, sub-posture 4) [bin].
 pub const HIT_DEAD_BOW: u16 = 112;
-/// Dead-lie loop after [`HIT_DEAD_BOW`] (`FUN_00475bd0` case 40: `FUN_0046bcf0(0xc, 4)`) [bin].
-pub const DEAD_HIT_LIE_BOW: u16 = 113;
 /// Knocked down / KO while in bow stance (`FUN_00474ad0` / `FUN_00474d60` / `FUN_00483d90`
 /// pseudo-order 316, `FUN_00475bd0` case 41: ends `FUN_0046bcf0(dead ? 13 : 3, 4)`) [bin].
 pub const FALL_KO_BOW: u16 = 114;
 /// KO lie loop in bow stance (`FUN_00475bd0` case 42: `FUN_0046bcf0(3, 4)`) [bin].
 pub const KO_LIE_BOW: u16 = 115;
-/// Dead-lie loop after [`FALL_KO_BOW`] (`FUN_00475bd0` case 43: `FUN_0046bcf0(0xd, 4)`) [bin].
-pub const DEAD_FALL_LIE_BOW: u16 = 116;
 /// Get up into bow stance after [`FALL_KO_BOW`] (`FUN_00474d60` / `FUN_00483d90`,
 /// `FUN_00475bd0` case 44: calls `vfunc+0x44(1)`, keeping sub-posture 4) [bin].
 pub const GET_UP_BOW: u16 = 117;
@@ -136,9 +128,6 @@ pub const CARRY_PUT_DOWN: u16 = 188;
 /// Little John walking with a rider on his hands (order 201 = 0xc9, case 0x2a `0x4966ea`):
 /// `FUN_00468f40` swaps any move order to 0xc9 in posture 0xf [bin].
 pub const LEGUP_WALK: u16 = 201;
-/// Take cover behind a raised shield (order 319 = 0x13f, element 0x6d; case 0x40 `0x499e57`) [bin].
-/// No anim of its own: a walk to the bearer [bin].
-pub const TAKE_COVER: u16 = 319;
 /// Punch / knock out (case 0x2e of `FUN_00475bd0`).
 pub const PUNCH: u16 = 123;
 /// Pickpocket a standing unaware NPC (RobinHood / RobinTown only) **[vis]**.

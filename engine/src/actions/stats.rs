@@ -129,11 +129,6 @@ impl RangedProfile {
     }
 }
 
-/// Isometric y-stretch in `FUN_0047b8a0` (`[0x677b68] = 1.33f`, same as throw range) [bin].
-pub const BOW_Y_STRETCH: f32 = 1.33;
-/// Downhill angle parameter in `FUN_0047b8a0` (`[0x677b60] = 0.3` rad; `r = max_range + dz * tan(0.3)`) [bin].
-pub const BOW_DOWNHILL_ANGLE: f32 = 0.3;
-
 /// Arrow flight duration in 40 ms ticks and arc peak height (`FUN_0047bb60` + `FUN_004b4260`) [bin].
 ///
 /// - Direct shots (`!is_arc`): `height = 0.001`, `gravity = 0.1`,
@@ -209,13 +204,6 @@ impl PcStats {
     /// Skill check `FUN_0049d560` (the four ids at `+0x5c`).
     pub fn has_skill(&self, skill: u32) -> bool {
         self.skills.contains(&skill)
-    }
-    /// Ammunition of the slot holding `item`.
-    pub fn ammo_of(&self, item: u32) -> u16 {
-        self.slots
-            .iter()
-            .position(|&s| s == item)
-            .map_or(0, |i| self.ammo[i])
     }
 }
 

@@ -47,8 +47,6 @@ pub const BTN_FOV: u32 = 0x3c;
 pub const BTN_OBJECTIVES: u32 = 0x3d;
 /// HUD "leave the mission" button (`+0x27d0`, green check, `0x50dc83`), enabled after a victory [bin].
 pub const BTN_LEAVE_MISSION: u32 = 0x119;
-/// HUD "abort the mission" button (`+0x28bc`, red cross, `0x50dd9a`) [bin; not used by the engine].
-pub const BTN_ABORT_MISSION: u32 = 0x11a;
 pub const PIC_HP_DARK: u32 = 0x46;
 /// Action icons (`PICC`, 11 frames of 40x50, green plate with a pale-yellow border), the strip of the
 /// mission "Required action" requirement icons (`FUN_005db920`, frame by `FUN_005dcb10`).
@@ -87,7 +85,6 @@ pub const PIC_CAMPAIGN_SCROLL: u32 = 0x7b;
 pub const PIC_PAUSE_SCROLL: u32 = 0x93;
 pub const PIC_WIDE_SCROLL: u32 = 0xa2;
 pub const PIC_MENU_COLUMN: u32 = 0xba;
-pub const PIC_MENU_COLUMN_ALT: u32 = 0xbc;
 pub const PIC_DIVIDER: u32 = 0x11b;
 /// Intro movie preview button (`264×134`, `RHMenuMovies` `0x53700f`) **[obs]**.
 pub const BTTN_MOVIE_INTRO: u32 = 0x129;
@@ -101,11 +98,9 @@ pub const PIC_MAIN_SPLASH: u32 = 0x135;
 pub const BTTN_MENU: u32 = 0xbe;
 pub const NPTF_BAR: u32 = 0xbf;
 pub const SLID_OPTIONS: u32 = 0xc9;
-pub const RDO_WAX: u32 = 0xd3;
 
 // Context cursors (CUR entries)
 pub const CUR_DEFAULT: u32 = 0x11;
-pub const CUR_OK_ANIM: u32 = 0x16;
 pub const CUR_CANCEL_X: u32 = 0x1d;
 pub const CUR_TARGET_GREEN: u32 = 0x34;
 pub const CUR_TARGET_RED: u32 = 0x35;
@@ -509,25 +504,6 @@ impl<'tc, C> UiTextures<'tc, C> {
         Ok(true)
     }
 
-    /// Draw an `RDO ` wax-seal toggle in `(checked, state)` at `pos = (x, y)`.
-    pub fn draw_rdo<T: RenderTarget<Context = C>>(
-        &mut self,
-        canvas: &mut Canvas<T>,
-        sys: &TextSystem,
-        id: u32,
-        checked: bool,
-        state: WidgetState,
-        pos: (i32, i32),
-    ) -> Result<Option<(u16, u16)>> {
-        let Some(entry) = sys.default_res.get(id) else {
-            return Ok(None);
-        };
-        let Some((slot, img)) = slot_for_rdo(entry, checked, state) else {
-            return Ok(None);
-        };
-        Ok(Some(self.draw_res_at(canvas, id, slot, img, pos.0, pos.1)?))
-    }
-
     /// Draw an [`Image565`] into `dst`.
     pub fn draw_img565<T: RenderTarget<Context = C>>(
         &mut self,
@@ -748,36 +724,6 @@ pub fn slot_for_bttn(entry: &ResEntry, state: WidgetState) -> Option<(u8, &ResIm
         WidgetState::Normal => &[1, 2, 3, 0],
         WidgetState::Hover => &[2, 3, 1, 0],
         WidgetState::Pressed => &[3, 2, 1, 0],
-    };
-    for &idx in order {
-        if let Some(img) = find_slot(slots, idx) {
-            return Some((idx, img));
-        }
-    }
-    slots.first().map(|(i, img)| (*i, img))
-}
-
-/// Pick the matching wax-seal image slot for an `RDO ` toggle (`0xd3`, `mask=0x7e`).
-///
-/// Visual inspection of `RDO 0xd3`:
-/// - `s1`: dark/disabled unchecked seal
-/// - `s2`: unchecked seal
-/// - `s3`: checked seal (normal)
-/// - `s4`: checked seal (hover)
-/// - `s5`: unchecked seal (hover)
-/// - `s6`: checked/pressed seal
-pub fn slot_for_rdo(entry: &ResEntry, checked: bool, state: WidgetState) -> Option<(u8, &ResImage)> {
-    let ResBody::Masked { slots, .. } = &entry.body else {
-        return None;
-    };
-    let order: &[u8] = match (checked, state) {
-        (_, WidgetState::Disabled) => &[1, 2, 3],
-        (true, WidgetState::Pressed) => &[6, 3, 4],
-        (true, WidgetState::Hover) => &[4, 3, 6],
-        (true, WidgetState::Normal) => &[3, 4, 2],
-        (false, WidgetState::Pressed) => &[6, 5, 2],
-        (false, WidgetState::Hover) => &[5, 2, 4],
-        (false, WidgetState::Normal) => &[2, 5, 1],
     };
     for &idx in order {
         if let Some(img) = find_slot(slots, idx) {

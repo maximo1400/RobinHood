@@ -49,7 +49,7 @@ Confidence tags: **[obs]** observed in `Game.exe` disassembly / strings, **[data
 
 ## 2. Per-Level `STAT` & Link Statistics (`game/DATA/Levels/*.rhp`) **[data]**
 
-Verified against all 9 `.rhp` files using [nav_audit](../review/round4-scripts/nav_audit/src/main.rs) (default box `DEFAULT_BOX = (6, 4)`, swept `half = (5, 3)`):
+Verified against all 9 `.rhp` files using an audit program (default box `DEFAULT_BOX = (6, 4)`, swept `half = (5, 3)`):
 
 | Level | Layers | Areas | Flat (`STAT` + holes) | Static holes | Switch holes | Waypoints (free) | Directed adj (blocked half) | Links (oneway) | Link breakdown | SCCs |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---|---:|

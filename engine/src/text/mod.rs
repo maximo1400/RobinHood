@@ -26,14 +26,8 @@ use std::path::{Path, PathBuf};
 /// Default popup duration in game ticks (150 ticks = 6.0 s at 25 ticks/s).
 pub const DEFAULT_POPUP_TICKS: u64 = 150;
 
-/// Horizontal rolled parchment scroll in `DEFAULT.RES` (400×200).
-pub const SCROLL_PARCHMENT_ID: u32 = 0x26;
 /// Wide top-and-bottom rolled parchment scroll in `DEFAULT.RES` (496×200).
 pub const WIDE_SCROLL_PARCHMENT_ID: u32 = 0xa2;
-/// Tall rolled parchment scroll in `DEFAULT.RES` (496×463).
-pub const TALL_SCROLL_PARCHMENT_ID: u32 = 0x93;
-/// Torn parchment note in `DEFAULT.RES` (220×100).
-pub const NOTE_PARCHMENT_ID: u32 = 0x85;
 
 /// Identifiable in-game HUD frame pieces in `DEFAULT.RES`.
 pub const HUD_FRAME_IDS: &[(u32, &str)] = &[
