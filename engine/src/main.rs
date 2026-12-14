@@ -808,6 +808,7 @@ impl<'tc, C> Session<'tc, C> {
         self.dialog_groups.pop_front();
         self.dialog_line_started = false;
         self.dialog_menu_voice = None;
+        self.dialog_mouth.0 = dialogue_menu::Mouth::default();
         self.stop_dialog_voice = true;
         if self.dialog_popups.is_empty() {
             // The next dialogue's first click must not hit-test this one's rectangle.
@@ -4724,7 +4725,10 @@ mod tests {
             secs += 1;
         }
         assert!(!audio.is_voice_playing(vid));
+        s.dialog_mouth.0.step(1.0, false);
+        s.dialog_mouth.1 = std::time::Instant::now();
         s.flush_audio(&mut audio, &sys);
+        assert_eq!(s.dialog_mouth.0.frame, 0, "the next line starts with a closed mouth");
         assert_eq!(s.dialog_popups.len(), 2);
         assert!(s.dialog_menu_voice.is_some_and(|v| v != vid));
     }

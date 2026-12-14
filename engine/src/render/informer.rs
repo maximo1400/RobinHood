@@ -27,11 +27,10 @@ pub fn informer_targets(scene: &Scene) -> Vec<(usize, bool)> {
         .map(|i| &scene.ai.npcs[i])
         .filter(|n| {
             // Townspeople only: Friar Tuck (H02) has the sheriff's side in the data too.
-            scene.sprites[n.sprite].label.starts_with("CV")
-                && !scene.sprites[n.sprite].hidden
+            scene.sprites.get(n.sprite).is_some_and(|s| !s.hidden && s.label.starts_with("CV"))
                 && !scene.is_blipped(n.sprite)
                 && !scene.npc_disabled(n.sprite)
-                && !scene.actions.npcs.get(&n.sprite).is_some_and(|a| a.tied)
+                && scene.net_of(n.sprite).is_none()
         })
         .map(|n| {
             let noticed = n.main == main_state::WONDERING
@@ -122,6 +121,10 @@ mod tests {
         assert_eq!(informer_targets(&s), [(cs, true)]);
         assert!(yellow(&s, ALARMED) > 50 && yellow(&s, CALM) == 0);
 
+        s.actions.npcs.get_mut(&cs).unwrap().netted = Some(0);
+        assert!(informer_targets(&s).is_empty(), "trapped civilians cannot report");
+        s.actions.npcs.get_mut(&cs).unwrap().netted = None;
+        assert_eq!(informer_targets(&s), [(cs, true)]);
         s.set_blipped(cs, true);
         assert!(informer_targets(&s).is_empty(), "a silhouette gives nothing away");
         s.set_blipped(cs, false);
