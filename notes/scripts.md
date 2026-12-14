@@ -498,18 +498,19 @@ civilian. Object subtype at +0xb0 (0xc scroll, 0x1a..0x20 special items #215). O
 | 0x005f8030 | RHScript error reporter (file, line, message) — source of E names |
 
 ## Open questions
-- [?] 17 natives remain stubbed in `engine/src/script/host.rs` (`is_stub`; all have 0 static uses in `game/DATA/Levels/*.scb`, and log a diagnostic once if ever invoked): #22 (`SetScreenFade`), #23 (`PostUIEvent24`), #25 (`ForceEmergencyBox`), #104 (`NPCSees`), #105 (`EnableViewCone`), #106 (`GetUIFlag17`), #107 (`SetUIFlag17`), #108 (`CallFilterAIEvent`), #136 (`ForceBattleDecision`), #141 (`GetRank`), #153 (`RemoveActorFromScriptZone`), #154 (`AddActorToScriptZone`), #157 (`SetZoneFlag`), #176 (`SetCompanyNumber`), #190 (`SetObjectFieldB4`), #225 (`SetEngineValue4cc0`), #238 (`GetScreenValue1c`). (#58, #127, #129, #155 are also no-ops/stubs in `Game.exe` itself.)
+- [?] [Runtime coverage](script-runtime.md#native-coverage) lists 17 unused stubs. Each logs once if called. #58, #127, #129 and #155 are also no-ops in Game.exe.
 - [?] Other natives implemented on the script host whose exact downstream engine/UI/campaign semantics remain unknown (all conf `?`): #29 (`SetMissionEndFlag`), #139, #171–#174 (campaign state), #254 (`SetPatchFlagC`), #261 (`GetCampaignFlag1c0`), #262 (`ScreenEffect262`).
-- [?] Implemented in Round 19 across subsystems:
+### Engine integration
   - `RecordAction` (#59): all shipped order ids `0..=20` are handled in `engine/src/script/player.rs`.
   - `#263 LinkTargetToPatch`: `ScriptRuntime::targets_activated` activates linked patches and elements when the linked `BOOM` target fires.
   - `#224`/`#227` Repulsive points: `ScriptRuntime::apply_world_ops` syncs `Scene::repulsive_points`, and `Ai::avoid_repulsive_points` steers non-attacking NPCs around active zones.
   - `#264 ForbidNPCRemark`: `GameplayAudio::sync_forbidden_remarks` blocks matching non-hero remarks.
-- [?] Meaning of the int parameter of StartUp Initialize/Hourglass/CheckVictoryCondition/Finalize,
-  ReachPoint, IsTaken, and the two params of ActionChange/FilterAIEvent.
-- [?] Animation ids: RecordPlayAnim* take engine animation ids (e.g. 3, 54, 158–160, 206, 210,
-  211, 216, 250, 269, 270); mapping them to action names (and to the 0–45 `.rhs` anim ids) was
-  not done.
+
+### VM questions
+
+- [?] Handler arguments: see [runtime events](script-runtime.md#events) for known cases.
+- RecordPlayAnim* takes animation IDs (3, 54, 158–160, 206, 210, 211, 216, 250, 269, 270). See [animation](animation.md).
+
 - [?] RETURN-value frame bookkeeping: RETURNV writes the top frame's +4 and `VMCore+0x2c`
   before popping; GETRETURN reads the (new) top frame's +4 — exact copy path not traced.
 - [I] Whether one VMCore exists per class or per object instance (class = one level object, so
