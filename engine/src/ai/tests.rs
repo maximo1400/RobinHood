@@ -431,7 +431,7 @@ fn patrols_follow_rails_on_walk_areas() {
         /// The first way to the rail: goal and length.
         first: Option<(Vec2, f32)>,
     }
-    let Some(gd) = test_game_data() else { return };
+    let gd = game_data!();
     let (mut total, mut along) = (0, 0);
     for m in missions(&gd) {
         let Some(mut s) = play(&gd, &m).filter(|s| s.nav.is_some()) else { continue };
@@ -524,7 +524,7 @@ fn real_obstacles_block_lines() {
 
 #[test]
 fn materials_parse() {
-    let Some(gd) = test_game_data() else { return };
+    let gd = game_data!();
     let mut any = false;
     for m in missions(&gd).iter().take(40) {
         let Some(s) = play(&gd, m) else { continue };
@@ -786,7 +786,7 @@ fn alerted_guard_loses_hero_searches_then_returns() {
 
 #[test]
 fn ranged_guard_retires_turns_and_shoots() {
-    let Some(gd) = test_game_data() else { return };
+    let gd = game_data!();
     let (mut s, g) = [H01, "H02_Not_EC", "H03_Der_MK"]
         .iter()
         .find_map(|m| {
@@ -1129,7 +1129,7 @@ fn civilian_does_not_alert_a_busy_guard() {
 
 #[test]
 fn ai_detours_around_script_repulsive_point() {
-    let Some(gd) = test_game_data() else { return };
+    let gd = game_data!();
     // A guard with 140 free px in some direction and room beside the middle of that way.
     let (mut s, g, start, dest, mid) = [H01, "H02_Not_EC", EMB01]
         .iter()
@@ -1194,7 +1194,7 @@ fn dark_lit_zone_extends_night_sight_range() {
 
     // A real night mission (`S04_Der_EC` / `H05_Lin_EC`): the lamp lies at the middle probe of the guard's cone
     // (half the reach), the hero in the dark 340 ground px ahead of him.
-    let Some(gd) = test_game_data() else { return };
+    let gd = game_data!();
     let find = |s: &Play| {
         let nav = s.nav.as_ref()?;
         let g = s.guards().into_iter().find(|&g| s.m(s.sp(g)).layer == 0)?;
@@ -2041,7 +2041,7 @@ fn radio_barks_emit_and_play_through_gameplay_audio() {
         assert_eq!(report_start_bark(kind), bark);
     }
 
-    let Some(gd) = test_game_data() else { return };
+    let gd = game_data!();
     for (kind, start, instruct) in [
         (REPORT_BODY, BARK_REPORT_BODY, BARK_OFFICER_SEARCH),
         (REPORT_MISSING, BARK_REPORT_MISSING, BARK_OFFICER_FIND_MISSING),
@@ -2195,7 +2195,7 @@ fn missing_comrade_report_spreads_searchers_along_comrade_rail() {
 /// WP-3 / P2-5: an archer runs to an authored `NLIP` shooting point that covers the target's zone and fires there.
 #[test]
 fn archer_moves_to_nlip_shooting_point_and_fires() {
-    let Some(gd) = test_game_data() else { return };
+    let gd = game_data!();
     let xy = |p: &crate::formats::mission::ArcheryPoint| (f32::from(p.x), f32::from(p.y));
     // The hero stands in the middle of a zone, more than 160 px from all its points and less than 390 px from the
     // shooting ones, the archer at another point of it.
@@ -2261,7 +2261,7 @@ fn pam_cheat_stops_guard_strikes() {
     }
 }
 
-// ------------------------------------------------------------------ shields and the phalanx
+// shields and the phalanx
 
 /// A mission with shield soldiers (and an archer when `archer`), the first shield soldier facing
 /// open ground: walkable 60..300 px in front and 80 px to both sides of the 250 px point.
@@ -2404,7 +2404,7 @@ fn archer_runs_behind_a_shield_bearer() {
     assert!(dist(archer, hero) > dist(bearer, hero));
 }
 
-// ------------------------------------------------------------------ noises
+// noises
 
 /// Game.exe has no sword-blow noise: what draws nearby soldiers to a fight is the victim's hit cry
 /// (`0x48ec70`, noise type 7, 70 px), which `FUN_00433830` answers with SEEKING HEARDSTEPS (0xf8) at
@@ -2470,7 +2470,7 @@ fn footsteps_send_only_soldiers_free_to_leave_their_post() {
     }
 }
 
-// ------------------------------------------------------------------ archers
+// archers
 
 /// An archer alone in the open (no shield bearer, no shooting path), with the hero `d` px ahead of him.
 fn archer_duel(d: f32) -> Option<(Play, usize, usize)> {
@@ -2536,7 +2536,7 @@ fn archer_without_arrows_flees() {
 /// away with 20 arrows, searching for the enemy.
 #[test]
 fn archer_fetches_arrows_from_the_reserve() {
-    let Some(gd) = test_game_data() else { return };
+    let gd = game_data!();
     // Shipped reserves (last byte of the `CAVE` records, `0x4c2078`); one record per enterable house.
     let mut fetched = false;
     for (m, houses) in [("H07", vec![34]), ("S01", vec![7, 19, 37]), ("Str03", vec![2, 45, 67])] {
@@ -2713,7 +2713,7 @@ fn archer_reserve_and_post_do_not_loop_or_match_wrong_layer() {
     assert!(s.ai.arrow_reserve(&s, g).is_none(), "locked for soldiers");
 }
 
-// ------------------------------------------------------------------ officers and their men
+// officers and their men
 
 /// The officer of [`lone_guard`], `n` other guards of whom the first is a free soldier 60 px behind him.
 fn officer_and_man(n: usize) -> Option<(Play, usize, Vec<usize>)> {
@@ -2867,7 +2867,7 @@ fn sword_opponents_last_up_to_the_reach() {
     assert!(!opponents(&mut s, g, h, 60.0, SWORDFIGHT));
 }
 
-// ------------------------------------------------------------------ searching and being shot at
+// searching and being shot at
 
 /// `FUN_0043d530` → `FUN_00412240(pos, !flags >> 2 & 1)`: a searcher runs from stop to stop, with flag
 /// 4 he walks.
@@ -3031,7 +3031,7 @@ fn shot_soldier_guesses_a_seek_point_near_the_archer() {
     });
 }
 
-// ------------------------------------------------------------------ patrols (`ai::patrol`)
+// patrols (`ai::patrol`)
 
 /// `mission` after `ticks` calm ticks, when every patrol walks in formation, with the men of chief `c`.
 fn patrol_scene(mission: &str, c: usize, ticks: u64) -> Option<(Play, Vec<usize>)> {
@@ -3253,7 +3253,7 @@ fn script_subordinates_join_and_leave_the_patrol() {
 /// (`(4, 0xd5)`) and stands up again (235). The pose survives a save (v36).
 #[test]
 fn archer_bends_over_the_parapet_and_stands_up_again() {
-    let Some(gd) = test_game_data() else { return };
+    let gd = game_data!();
     for name in missions(&gd) {
         let Some(mut s) = play(&gd, &name) else { continue };
         let Some(&h) = s.heroes().first() else { continue };
@@ -3631,7 +3631,7 @@ fn allied_soldier_reveals_the_enemy_he_sees() {
     }
 }
 
-// ------------------------------------------------------------------ civilians
+// civilians
 
 /// H01 with one free civilian of the heroes' side.
 fn civilian_alone() -> Option<(Play, usize)> {
@@ -4032,7 +4032,7 @@ fn forest_archers(gd: &GameData) -> impl Iterator<Item = (Play, usize, usize)> {
 /// (`FUN_0044d1d0`, `(6, 0xe8)` / `(6, 0xe9)`), with a save and load on the way, off the map and afterwards.
 #[test]
 fn forest_merry_archer_leaves_the_map_without_arrows() {
-    let Some(gd) = test_game_data() else { return };
+    let gd = game_data!();
     let mut tried = 0;
     for (mut s, i, sprite) in forest_archers(&gd) {
         if !s.ai(|ai, s| ai.start_leave_map(s, i, 0)) {
@@ -4058,7 +4058,7 @@ fn forest_merry_archer_leaves_the_map_without_arrows() {
 
 #[test]
 fn forest_merry_archer_shoots_three_arrows_and_goes() {
-    let Some(gd) = test_game_data() else { return };
+    let gd = game_data!();
     let mut done = false;
     for (mut s, i, sprite) in forest_archers(&gd) {
         let Some(&g) = s.npcs(|n| n.role == Role::Guard && !n.ranged).first() else { continue };

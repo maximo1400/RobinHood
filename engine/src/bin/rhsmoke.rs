@@ -27,7 +27,7 @@ use anyhow::{Context, Result, bail};
 use rhviewer::actions::Order;
 use rhviewer::campaign::{Campaign, pc_index};
 use rhviewer::game::GameFlow;
-use rhviewer::playthrough::{WalkOptions, walk};
+use rhviewer::playthrough::walk;
 use rhviewer::gamedata::GameData;
 use rhviewer::nav::{Caps, NavMesh, Vec2};
 use rhviewer::orders::Mover;
@@ -1137,7 +1137,6 @@ fn run_campaign(gd: &GameData, args: &Args, seed: u64) -> bool {
         println!("[FAIL] {}: {e}", dir.display());
         return false;
     }
-    let opts = WalkOptions { save_dir: Some(dir.clone()), ..Default::default() };
     let ticks = if args.ticks_set { args.ticks } else { 100 };
     let load = !args.no_load;
     let mut loaded = 0usize;
@@ -1167,7 +1166,7 @@ fn run_campaign(gd: &GameData, args: &Args, seed: u64) -> bool {
             }
         }
     };
-    let r = walk(&mut flow, &template, &opts, &mut hook);
+    let r = walk(&mut flow, &template, Some(&dir), &mut hook);
     let _ = std::fs::remove_dir_all(&dir);
     if args.verbose {
         for l in &r.log {

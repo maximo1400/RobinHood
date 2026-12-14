@@ -270,7 +270,7 @@ fn h01_intro_sequence() {
 /// kind; every script class is bound to an actor, a script sector or a RAIL waypoint.
 #[test]
 fn all_missions_full_systems() {
-    let Some(gd) = test_game_data() else { return };
+    let gd = game_data!();
     for name in missions(&gd) {
         let mut m = Run::load(&gd, &name);
         let world = &m.rt.host.world;
@@ -294,7 +294,7 @@ fn all_missions_full_systems() {
 
 #[test]
 fn scrolls_run_is_taken() {
-    let Some(gd) = test_game_data() else { return };
+    let gd = game_data!();
     let (mut taken, mut calls) = (0, 0);
     for name in missions(&gd) {
         let mut m = Run::load(&gd, &name);
@@ -523,7 +523,7 @@ fn gate_flag_8c_and_transform_take_target_sync_to_world() {
 /// A `ZORG` gold bag (kind 9) credits `host.purse` and, through the action effects, `scene.actions.purse`.
 #[test]
 fn bonus_gold_credits_purse_and_preserves_action_effect_queue() {
-    let Some(gd) = test_game_data() else { return };
+    let gd = game_data!();
     let mut found = missions(&gd).into_iter().filter_map(|name| {
         let m = Run::load(&gd, &name);
         let bag = m.scene.world.bonuses.bonuses.iter().find(|b| b.kind == 9).map(|b| (b.index, b.value))?;
@@ -1001,7 +1001,7 @@ fn s01_untied_merry_man_joins_as_controllable_hero() {
 #[test]
 fn embtut_forest_bow_targets_use_double_range() {
     use crate::ui::CursorKind;
-    let Some(gd) = test_game_data() else { return };
+    let gd = game_data!();
     let mut m = running("EmbTut_FoC_EC", 0).unwrap();
     assert!(m.scene.level.forest);
     let sys = crate::text::TextSystem::load(&gd).unwrap();
@@ -1232,7 +1232,7 @@ fn finalize_runs_once() {
 /// is given that path reports `ReachPoint` for it.
 #[test]
 fn reach_point_fires_on_first_waypoint() {
-    let Some(gd) = test_game_data() else { return };
+    let gd = game_data!();
     let mut checked = false;
     for name in missions(&gd) {
         let mut m = Run::load(&gd, &name);
@@ -1437,7 +1437,7 @@ fn a_door_locked_on_the_way_stops_the_hero() {
 /// the trainer (actor 21) stands in sword stance; element 0x32 engages him (`FUN_00472070` → `0x472d6e`) [bin].
 #[test]
 fn sherwood_trainer_spars_with_an_idle_pc_in_the_training_zone() {
-    let Some(gd) = test_game_data() else { return };
+    let gd = game_data!();
     let team = ["RobinHood".to_string(), "LittleJohn".to_string()];
     let scene = Scene::load_with_team(&gd, "Sherwood", Some(&team)).unwrap();
     let mut m = Run { rt: ScriptRuntime::load(&gd, &scene).unwrap().unwrap(), scene };
@@ -1668,7 +1668,7 @@ fn s02_will_parchment_revealed_by_beggar_wielfried() {
 /// and a WAV.
 #[test]
 fn s02_scarlet_dialogue_has_all_eight_lines_portraits_and_wavs() {
-    let Some(gd) = test_game_data() else { return };
+    let gd = game_data!();
     let sys = crate::text::TextSystem::load(&gd).unwrap();
     let mut audio = crate::audio::Audio::new_offline(&gd).unwrap();
     let mut m = running("S02_Lei_MP", 5).unwrap();
@@ -1744,7 +1744,7 @@ fn get_attitude_is_the_side() {
 
 #[test]
 fn sheriffs_civilians_act_in_their_missions() {
-    let Some(gd) = test_game_data() else { return };
+    let gd = game_data!();
     let (mut with_civilians, mut idle) = (0, Vec::new());
     for name in missions(&gd) {
         let mut m = Run::load(&gd, &name);

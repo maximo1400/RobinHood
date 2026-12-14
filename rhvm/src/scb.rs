@@ -1,6 +1,5 @@
 //! `.scb` bytecode loader (`SBSCRIPT` v1.5, `SCSerialize::OpenSCB`; `notes/scripts.md`).
 
-use std::collections::HashMap;
 
 use crate::error::LoadError;
 use crate::reader::Reader;
@@ -179,8 +178,6 @@ impl ScriptClass {
 #[derive(Clone, Debug, Default)]
 pub struct Script {
     pub classes: Vec<ScriptClass>,
-    /// Object id → index into `classes`.
-    pub object_ids: HashMap<u32, usize>,
 }
 
 impl Script {
@@ -197,8 +194,7 @@ impl Script {
         let class_count = r.u32()?;
         let classes = (0..class_count).map(|_| ScriptClass::read(&mut r)).collect::<Result<Vec<_>, _>>()?;
         r.expect_end()?;
-        let object_ids = classes.iter().enumerate().filter_map(|(i, c)| Some((c.object_id()?, i))).collect();
-        Ok(Self { classes, object_ids })
+        Ok(Self { classes })
     }
 
     pub fn class_index(&self, name: &str) -> Option<usize> {
