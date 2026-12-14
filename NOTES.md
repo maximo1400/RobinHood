@@ -181,3 +181,8 @@ object: char name[32]; u16 group_count; u16 max_w; u16 max_h; u32 anchor_x; u32 
   bounces off and tumbles down (`flight::tumble`). Sword opponents stay so up to their reach (`Ai::fights`, save v38). An officer sends
   a man to a far body, and soldiers leave a body to an officer who saw it (`Ai::delegate_body`). Sight cones lie on the floors they can
   see, rooftops included, instead of one flat wedge (`ai/overlay/cones.rs`); the sight rules are unchanged.
+- **Round 62 (reports and review, 2026-12-14)**: men sent out by an officer come back to him, also after a group search, and he waits for
+  them; a body found on the way is reported to him; a man who has looked at a body already reports at once; an officer weighs
+  a report against what he deals with (`ai/radio.rs`, `ai/dispatch.rs`, save v39, `notes/ai.md` "Coming back"). Review of rounds 59–61:
+  downed or netted opponents no longer count as fighting, no informer eye on a netted civilian, the mouth starts closed on
+  each dialogue line, saves with impossible sprite numbers are refused.

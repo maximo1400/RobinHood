@@ -2843,8 +2843,21 @@ fn soldier_reports_to_officer_who_sends_the_group_searching() {
     assert_eq!(fl & radio::GROUP_SEARCH_FLAGS, radio::GROUP_SEARCH_FLAGS);
     assert_eq!(fl & SEEK_FLAG_LOOK_DIRECTED != 0, dist(s.ai.pos(&s, o), at) > radio::GROUP_LOOK_DIST);
     // The report chain survives a save round trip mid-way and leaves no state behind once done.
-    for t in 1501..=1600u64 {
+    // The officer waits until the soldier is back from his search (`0x428f03`, `0x5e`).
+    let mut t = 1500;
+    while s.ai.npcs[o].sub == radio::OFFICER_WAIT_FOR_INSTRUCTED_GROUP || radio_busy(&s, o) {
+        t += 1;
+        assert!(t < 9000, "officer still waits: {:x?}", s.ai.npcs[g].sub);
         s.step(t);
+        if g_subs.last() != Some(&s.ai.npcs[g].sub) {
+            g_subs.push(s.ai.npcs[g].sub);
+        }
+    }
+    for sb in [dispatch::RETURN_TO_OFFICER, dispatch::GIVE_REPORT] {
+        assert!(g_subs.contains(&sb), "soldier skipped {sb:#x}: {g_subs:x?}");
+    }
+    for k in t + 1..=t + 200 {
+        s.step(k);
     }
     assert!(!radio_busy(&s, g) && !radio_busy(&s, o), "report state left behind");
 
@@ -4488,6 +4501,89 @@ fn officer_sends_a_man_to_a_far_body() {
         assert_eq!(officer.contains(&sub::SEEKING_BODY), !sends, "{case}");
         assert_eq!(found, sends, "{case}");
     }
+}
+
+/// A man sent to a body he has looked at before reports at once (`0x428799`).
+#[test]
+fn man_who_knows_the_body_reports_at_once() {
+    let Some((mut s, o, os)) = lone_guard() else { return };
+    let mut others = (0..s.ai.npcs.len()).filter(|&j| j != o && s.ai.npcs[j].role == Role::Guard && !s.sprites[s.ai.npcs[j].sprite].hidden);
+    let (m, v) = (others.next().unwrap(), others.next().unwrap());
+    let (ms, vs) = (s.ai.npcs[m].sprite, s.ai.npcs[v].sprite);
+    (s.ai.npcs[m].locked, s.ai.npcs[m].locks) = (false, 0);
+    s.set_soldier_profile_for_test(os, Some(1), None);
+    s.set_soldier_profile_for_test(ms, Some(0), None);
+    s.actions.set_soldier_quick_skill(os, 0);
+    let f = s.ai.view(&s, o).forward();
+    place_rel(&mut s, ms, os, 60.0, (-f.0, -f.1));
+    post_guard_here(&mut s, m);
+    place_rel(&mut s, vs, os, 220.0, f);
+    s.on_npc_hit(vs, None, crate::actions::Hit { health: 500, ko: 0 });
+    with_ai(&mut s, |ai, s| {
+        ai.npcs[m].known.push(vs);
+        ai.examined.insert((m, vs));
+        ai.on_body_seen(s, o, vs, 0);
+    });
+    let (mut officer, mut man) = (Vec::new(), Vec::new());
+    for t in 1..=900 {
+        s.step(t);
+        for (k, subs) in [(o, &mut officer), (m, &mut man)] {
+            if subs.last() != Some(&s.ai.npcs[k].sub) {
+                subs.push(s.ai.npcs[k].sub);
+            }
+        }
+    }
+    let case = format!("officer {officer:x?}, man {man:x?}");
+    assert!(officer.contains(&dispatch::GET_REPORT) && man.contains(&dispatch::GIVE_REPORT), "{case}");
+    assert!(!man.contains(&sub::SEEKING_BODY), "{case}");
+    assert!(!radio_busy(&s, o) && !radio_busy(&s, m), "{case}");
+}
+
+/// `0x43c995`: a man on an errand reports a body to the officer who sent him, who then calls a group
+/// (`0x58`); a member of a group runs back to him, who calls again only after a missing comrade (`0x69`).
+#[test]
+fn man_sent_out_reports_a_body_to_his_officer() {
+    use radio::{REPORT_BODY, REPORT_ENEMY, REPORT_MISSING, Radio};
+    let (alone, grouped) = (dispatch::WAIT_FOR_INSTRUCTED_SOLDIER, radio::OFFICER_WAIT_FOR_INSTRUCTED_GROUP);
+    for (state, kind, calls) in [(alone, 2, true), (grouped, REPORT_MISSING, true), (grouped, REPORT_ENEMY, false)] {
+        let Some((mut s, o, os)) = lone_guard() else { return };
+        let m = (0..s.ai.npcs.len())
+            .find(|&j| j != o && s.ai.npcs[j].role == Role::Guard && !s.sprites[s.ai.npcs[j].sprite].hidden)
+            .unwrap();
+        let ms = s.ai.npcs[m].sprite;
+        (s.ai.npcs[m].locked, s.ai.npcs[m].locks) = (false, 0);
+        s.set_soldier_profile_for_test(os, Some(1), None);
+        s.set_soldier_profile_for_test(ms, Some(0), None);
+        let f = s.ai.view(&s, o).forward();
+        place_rel(&mut s, ms, os, 100.0, f);
+        post_guard_here(&mut s, m);
+        let at = s.ai.pos(&s, m);
+        with_ai(&mut s, |ai, s| {
+            ai.set(m, main_state::SEEKING, sub::SEEKPOINT, u64::MAX);
+            ai.radio.insert(o, Radio { link: Some(m).filter(|_| state == alone), group: vec![m], kind, ..Default::default() });
+            ai.set(o, main_state::SEEKING, state, 30);
+            assert_eq!(ai.officer_waiting_for(m), Some(o));
+            assert!(ai.report_to_officer(s, m, at, REPORT_BODY, 0));
+        });
+        assert_eq!(s.ai.npcs[m].sub, if state == alone { radio::RUNNING_TO_OFFICER } else { dispatch::RETURN_TO_OFFICER });
+        let mut called = false;
+        for t in 1..=600 {
+            s.step(t);
+            called |= s.ai.npcs[o].sub == radio::OFFICER_GET_ALERTING_REPORT;
+        }
+        assert_eq!(called, calls, "state {state:#x}, kind {kind}");
+    }
+}
+
+/// The reporter points only when the officer does not deal with something as important (`0x42c664`).
+#[test]
+fn reporter_points_unless_the_officer_knows_worse() {
+    use radio::{REPORT_BODY, REPORT_ENEMY, REPORT_MISSING, points_for};
+    for k in [REPORT_MISSING, REPORT_BODY, REPORT_ENEMY] {
+        assert!(points_for(k, 0));
+        assert!(!points_for(k, REPORT_ENEMY));
+    }
+    assert!(points_for(REPORT_ENEMY, REPORT_BODY) && !points_for(REPORT_BODY, REPORT_MISSING));
 }
 
 /// A soldier leaves a body to an officer he sees who knows of it too (`0x443c40`).

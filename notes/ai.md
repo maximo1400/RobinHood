@@ -961,14 +961,25 @@ Substate handlers are in `FUN_00424d50`, whose case label is the substate − 4;
 - **Errand**: search of radius 0 at the noise with flags 0x12; the duty function `0x435530` sends a man with
   flag 0x10 back to his officer (`0x5e`), report `0x5f` (bark 0x13, 100 ticks), officer `0x59`, both → duty. An
   officer who has not seen his man for 100 ticks calls the group (0x43), or searches himself.
-- **[eng]**: fixed bark times; sight of a man tested each tick without the "new in view" edge. Not modelled:
-  group members returning to the officer after a group search.
+- **[eng]**: fixed bark times; sight of a man tested each tick without the "new in view" edge.
 - **Bodies** (case 0x69, `0x4272e3`, timer of `(3, 0x6d)`): a rank-0 soldier who sees an unlocked officer of his side
   that has noticed the same body (`0x443c40`: no longer in his list 1) leaves it to him, `(1, 0x12)`, 100 ticks. An
   officer more than 150 px off (`0x677430`) who has men or initiative < 50 (`FUN_00438cb0(0xc)`) looks for a man
   (`0x443af0(2)`), else goes himself; rank 2 always goes himself. The errand is the one above, at the body; it is
   put back on the man's list 1 (`0x42881b`), so he notices and examines it himself. One who has examined it before
-  (`+0x230`) reports at once (`0x428799`); in the engine he looks again **[eng]**.
+  (`+0x230`, a dead or tied body he knelt by; `Ai::examined`, save v39) reports at once (`0x428799`).
+- **Coming back (Round 62)** [bin]: a man with an officer (`+0x90`) and flag 0x10 never uses the quick search
+  (`0x43ce02`). When he finds a body (`0x43c995`), he runs to an officer in `0x58` to report it like any reporter,
+  or goes back (`0x5e`) to one in `0x69`. Members of a group search also come back when their search is over; the
+  officer stays in `0x69`, checking every 30 ticks, while one of them is in the substates of table `0x42c610`
+  (searching, at a body, reporting). He turns to each who comes; only a worse report during the search for a
+  missing comrade makes him call again (`FUN_004436e0(…, 1)`).
+- **Reports weighed** [bin]: `+0x718` of the officer is his AI `+0x27c` (0x49c + 0x27c), the kind he deals with
+  himself: 0 on duty, 2 a body noticed, 3 missing comrade, 4 body examined, 5 enemy. He takes a report above his own
+  kind and at least 3, else listens (`0x59`) and goes back to duty. The reporter points only for kinds 1 / 3 at 0,
+  2 / 4 up to 1, 5 up to 4 (table `0x42c664`). Officers in `0x58` / `0x69` take reports too (`0x42d423`).
+- **Not modelled**: after a search for a missing comrade the officer also waits while that man walks back (`0x85` /
+  `0x86`, `0x428fcc`); a man whose officer left goes to duty at once, not when he comes in sight **[eng]**.
 - ~~Noises carry no height~~: fixed — every noise (`actions::Noise::z`, `Heard::z`, script `MakeNoise`
   via `Scene::height_at`, save v30) now carries its source height `z` and `perception::hear` compares
   against `perception::noise_point3(pos, z) = [pos.0, pos.1 + z, z]`, matching `FUN_0048cca0` /

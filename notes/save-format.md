@@ -123,6 +123,7 @@ On load, `decode_mission_save` verifies the CRC32 and reads the deployed `team` 
 1. **Campaign and deployed team**:
    - (v37) `Option<String>` with the mission campaign snapshot (§3.1).
    - (v38, in the AI part after the patrol groups) sword opponents, list of `(hero, NPC)` sprite index pairs.
+   - (v39, next) dead or tied bodies a man has looked at, list of `(NPC index, body sprite index)`.
    - `team: Vec<String>` — `.rhs` hero stems passed to `Scene::load_with_team` (empty = default SCOT heroes).
 2. **`SessionState`**:
    - `time_bits: u64`, `sim_tick: u64`

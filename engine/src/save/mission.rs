@@ -50,7 +50,8 @@ pub const SAVE_MAGIC: &[u8; 6] = b"RHSAV\0";
 /// bent over a parapet (`actions::Npc::bent`).
 /// v37: optional MissionCampaign text before the team, covered by the payload CRC.
 /// v38: sword opponents (`Ai::fights`).
-pub const SAVE_VERSION: u16 = 38;
+/// v39: bodies a man has looked at (`Ai::examined`).
+pub const SAVE_VERSION: u16 = 39;
 
 /// Lightweight metadata stored in the uncompressed save header for slot listings.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -752,10 +753,14 @@ fn write_ai(w: &mut BinWriter, ai: &crate::ai::Ai) {
     w.since(35, |w| ai.patrols.serialize(w));
     // v38: sword opponents.
     let fights: Vec<_> = ai.fights.iter().copied().collect();
-    w.since(38, |w| w.vec(&fights, |w, &(h, g)| {
-        w.usize(h);
-        w.usize(g);
-    }));
+    let pair = |w: &mut BinWriter, &(a, b): &(usize, usize)| {
+        w.usize(a);
+        w.usize(b);
+    };
+    w.since(38, |w| w.vec(&fights, pair));
+    // v39: bodies looked at.
+    let examined: Vec<_> = ai.examined.iter().copied().collect();
+    w.since(39, |w| w.vec(&examined, pair));
 }
 
 fn read_ai(r: &mut BinReader<'_>, ai: &mut crate::ai::Ai) -> Result<()> {
@@ -832,6 +837,8 @@ fn read_ai(r: &mut BinReader<'_>, ai: &mut crate::ai::Ai) -> Result<()> {
     ai.patrols = r.since(35, crate::ai::patrol::Patrols::restore)?.unwrap_or_default();
     // Older saves: the pairs still fighting are found again at the next step.
     ai.fights = r.since(38, |r| r.vec(|r| Ok((r.usize()?, r.usize()?))))?.unwrap_or_default().into_iter().collect();
+    // Older saves: a man sent to a body he knows looks at it again.
+    ai.examined = r.since(39, |r| r.vec(|r| Ok((r.usize()?, r.usize()?))))?.unwrap_or_default().into_iter().collect();
     ai.rebuild_sprite_index();
     ai.restore_script_hold(script_hold);
     ai.restore_strike_fatigue(strike_fatigue);

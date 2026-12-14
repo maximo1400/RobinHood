@@ -589,6 +589,8 @@ pub struct Ai {
     pub patrols: patrol::Patrols,
     /// Sword opponents `(hero, NPC)`, sprite indices: the lists `+0x264` of Game.exe ([`Ai::has_opponents`]).
     pub fights: BTreeSet<(usize, usize)>,
+    /// Dead or tied bodies a man has looked at, `(NPC index, body sprite)` (list `+0x230`) [bin].
+    pub examined: BTreeSet<(usize, usize)>,
     /// Chief currently relaying an event (`ai::patrol::relay`, transient).
     active_relay: Option<usize>,
     /// Places of archers on the `NLIP` shooting paths (`ai::archery`).
@@ -795,6 +797,7 @@ impl Default for Ai {
             phalanx: phalanx::Phalanx::default(),
             patrols: patrol::Patrols::default(),
             fights: BTreeSet::new(),
+            examined: BTreeSet::new(),
             active_relay: None,
             archery: archery::Archery::default(),
             reserves: Vec::new(),
@@ -1046,6 +1049,7 @@ impl Ai {
         for n in &mut self.npcs {
             n.known.retain(|&k| k != sprite);
         }
+        self.examined.retain(|&(_, b)| b != sprite);
         self.patrols
             .last_event
             .retain(|_, e| !matches!(*e, QueuedEvent::Item(s) | QueuedEvent::Body(s) if s == sprite));
@@ -3726,6 +3730,9 @@ impl Ai {
         self.face_point(scene, i, bp);
         let wake = scene.actions.npcs.get(&b).is_some_and(|n| matches!(n.state, crate::actions::NpcState::KnockedOut { .. }) && !n.tied);
         let s = if wake { sub::AWAKENING_SLEEPER } else { sub::LOOKING_DEAD_BODY };
+        if !wake {
+            self.examined.insert((i, b));
+        }
         self.set(i, SEEKING, s, tick + 50);
         scene.npc_kneel(si, b, wake);
     }
@@ -3806,7 +3813,8 @@ impl Ai {
         let si = self.npcs[i].sprite;
         let radius = scene.soldier_search_radius(si);
         let rank = scene.soldier_ai_role(si);
-        let quick = rank == 0 && scene.soldier_quick_skill(si) >= SEEK_QUICK_SKILL_MIN;
+        // `0x43ce02`: a man sent by an officer always reports.
+        let quick = rank == 0 && scene.soldier_quick_skill(si) >= SEEK_QUICK_SKILL_MIN && self.officer_waiting_for(i).is_none();
         if !quick && self.npcs[i].role == Role::Guard {
             let me = self.pos(scene, i);
             let reported = match rank {

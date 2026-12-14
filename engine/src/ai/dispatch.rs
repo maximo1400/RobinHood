@@ -23,8 +23,12 @@
 //!   there with the body put back on his list of unseen ones (`0x42881b`): he notices and examines it himself.
 //!
 //! The barks run on fixed times instead of their end events, and the sight of a man is tested each tick
-//! without the "new in view" edge **[eng]**. A man who already examined the body (list `+0x230`) reports at
-//! once in Game.exe (`0x428799`); here he looks again **[eng]**.
+//! without the "new in view" edge **[eng]**. A man who already examined the body (list `+0x230`,
+//! [`Ai::examined`]) reports at once (`0x428799`). One who finds a body on his errand reports it to his officer,
+//! who calls a group (`0x43ca3b`).
+//!
+//! Men of a group (`radio`) come back the same way, to the officer in `0x69`; he turns to each and waits for the
+//! rest. A man whose officer no longer waits goes straight back to duty **[eng]** (Game.exe: once he sees him).
 
 use super::radio::{BARK_FLAGS_PLAIN, GROUP_SEARCH_RADIUS, GROUP_WAIT_TICKS, POINT_TICKS, REPORT_DIST, Radio};
 use super::*;
@@ -46,7 +50,7 @@ pub const LOOK_FOR_MAN_1: u8 = 0x73;
 pub const LOOK_FOR_MAN_6: u8 = 0x78;
 
 const ASK_TICKS: u64 = 100;
-const REPORT_TICKS: u64 = 100;
+pub(super) const REPORT_TICKS: u64 = 100;
 const MAN_RADIUS: f32 = 200.0;
 /// An officer goes to a body no further off than this himself (`0x677430`).
 const BODY_NEAR: f32 = 150.0;
@@ -163,7 +167,9 @@ impl Ai {
             }
             None => self.turn_by_five(scene, i),
         }
-        self.radio.insert(i, Radio { pos: self.npcs[i].last_seen, since: tick, ..Default::default() });
+        // A body he noticed counts as kind 2 (`0x4343b7`).
+        let kind = if self.npcs[i].body.is_some() { 2 } else { 0 };
+        self.radio.insert(i, Radio { pos: self.npcs[i].last_seen, kind, since: tick, ..Default::default() });
         self.npcs[i].head = 0.0;
         self.set(i, SEEKING, LOOK_FOR_MAN_1, tick + GROUP_WAIT_TICKS);
     }
@@ -176,16 +182,49 @@ impl Ai {
     /// The search of a man sent by an officer is over (`0x435530`: flag 0x10 and his officer known): back to
     /// the officer. False when nobody waits for him.
     pub(super) fn return_to_officer(&mut self, scene: &mut Scene, i: usize, tick: u64) -> bool {
-        let Some(o) = (0..self.npcs.len()).find(|&o| {
-            self.npcs[o].sub == WAIT_FOR_INSTRUCTED_SOLDIER && self.npcs[o].main == SEEKING && self.radio.get(&o).and_then(|r| r.link) == Some(i)
-        }) else {
-            return false;
-        };
+        let Some(o) = self.officer_waiting_for(i) else { return false };
+        let at = self.npcs[i].last_seen;
+        self.run_back(scene, i, o, at, 0, tick);
+        true
+    }
+
+    /// The officer who sent `i` out, alone (`0x58`) or in a group (`0x69`), and waits for him.
+    pub(super) fn officer_waiting_for(&self, i: usize) -> Option<usize> {
+        (0..self.npcs.len()).find(|&o| {
+            self.npcs[o].main == SEEKING
+                && self.radio.get(&o).is_some_and(|r| match self.npcs[o].sub {
+                    WAIT_FOR_INSTRUCTED_SOLDIER => r.link == Some(i),
+                    radio::OFFICER_WAIT_FOR_INSTRUCTED_GROUP => r.group.contains(&i),
+                    _ => false,
+                })
+        })
+    }
+
+    /// `(3, 0x5e)`: `i` runs back to officer `o` with a report of `kind` about `at` (0: nothing found).
+    pub(super) fn run_back(&mut self, scene: &mut Scene, i: usize, o: usize, at: Vec2, kind: u8, tick: u64) {
         let op = self.pos(scene, o);
-        self.radio.insert(i, Radio { link: Some(o), ..Default::default() });
+        self.release_seek_sprite(self.npcs[i].sprite);
+        self.radio.insert(i, Radio { link: Some(o), pos: at, kind, ..Default::default() });
         self.go(scene, i, op, true);
         self.set(i, SEEKING, RETURN_TO_OFFICER, tick + GROUP_WAIT_TICKS);
-        true
+    }
+
+    /// Event `0x29` of a man back from his errand: he reports, his officer listens (`0x4284a4`, `0x428ec9`).
+    fn give_report(&mut self, scene: &mut Scene, i: usize, o: usize, tick: u64) {
+        let (me, op) = (self.pos(scene, i), self.pos(scene, o));
+        self.halt(scene, i);
+        self.face_point(scene, i, op);
+        self.face_point(scene, o, me);
+        self.emit_radio_bark(self.npcs[i].sprite, BARK_NOTHING, BARK_FLAGS);
+        self.set(i, SEEKING, GIVE_REPORT, tick + REPORT_TICKS);
+        let r = self.radio.get(&i).cloned().unwrap_or_default();
+        if self.npcs[o].sub == WAIT_FOR_INSTRUCTED_SOLDIER {
+            if !self.take_report(o, &r, tick) {
+                self.set(o, SEEKING, GET_REPORT, tick + REPORT_TICKS);
+            }
+        } else if self.radio.get(&o).is_none_or(|x| x.kind != radio::REPORT_MISSING) || !self.take_report(o, &r, tick) {
+            self.npcs[o].until = tick + radio::OFFICER_REPORT_TICKS;
+        }
     }
 
     /// One tick of the substates above; true when handled.
@@ -276,10 +315,15 @@ impl Ai {
                     self.emit_radio_bark(si, BARK_INSTRUCT, BARK_FLAGS);
                     self.radio.insert(i, Radio { since: tick, ..r.clone() });
                     self.set(i, SEEKING, WAIT_FOR_INSTRUCTED_SOLDIER, tick + 30);
-                    self.radio.remove(&j);
                     if let Some(b) = self.npcs[i].body.take() {
+                        if self.examined.contains(&(j, b)) {
+                            self.radio.insert(j, Radio { link: Some(i), pos: r.pos, ..Default::default() });
+                            self.give_report(scene, j, i, tick);
+                            return true;
+                        }
                         self.npcs[j].known.retain(|&k| k != b);
                     }
+                    self.radio.remove(&j);
                     self.start_seek_search_with_flags(scene, j, r.pos, 0.0, SEEK_FLAG_LOOK_DIRECTED | SEEK_FLAG_QUIET, tick);
                 }
                 None => self.drop_radio(scene, i),
@@ -336,18 +380,13 @@ impl Ai {
                 }
             }
             RETURN_TO_OFFICER => {
-                let Some(o) = partner_in(self, WAIT_FOR_INSTRUCTED_SOLDIER..=WAIT_FOR_INSTRUCTED_SOLDIER) else {
+                let Some(o) = self.officer_waiting_for(i).filter(|&o| self.able(scene, o)) else {
                     self.drop_radio(scene, i);
                     return true;
                 };
                 let op = self.pos(scene, o);
                 if dist(me, op) <= TALK_DIST || (!self.moving(scene, i) && dist(me, op) <= REPORT_DIST) {
-                    self.halt(scene, i);
-                    self.face_point(scene, i, op);
-                    self.face_point(scene, o, me);
-                    self.emit_radio_bark(si, BARK_NOTHING, BARK_FLAGS);
-                    self.set(i, SEEKING, GIVE_REPORT, tick + REPORT_TICKS);
-                    self.set(o, SEEKING, GET_REPORT, tick + REPORT_TICKS);
+                    self.give_report(scene, i, o, tick);
                 } else if !self.moving(scene, i) && !self.go(scene, i, op, true) {
                     self.drop_radio(scene, i);
                 }

@@ -18,8 +18,8 @@
 //!   Officers call `FUN_0043b1b0` instead.
 //! * Round 29 [bin]: the report start `0x60` (case `0x5c`) ends on event `0x3b` — the end of the
 //!   report bark, posted with flags `0x102` on entering `0x60` — or its 150-tick timer. It sends
-//!   the report (`0x29`) to the officer and, unless the report kind and the officer's count
-//!   `+0x718` say no, enters `0x61` and posts event `0x3e` to itself; `0x61` (case `0x5d`) then
+//!   the report (`0x29`) to the officer and, unless the officer already deals with something as
+//!   important ([`points_for`]), enters `0x61` and posts event `0x3e` to itself; `0x61` (case `0x5d`) then
 //!   barks `0x11` and runs `FUN_004130b0(point)`: a turn (element `0x1a`) and element `0x77`, which
 //!   every soldier turns into order / anim **206** (`FUN_0048d1b0`: `0xce`), the pointing anim.
 //!   The anim's DONE (event 5) goes to `0x62` (30 ticks). The officer's `0x67` → `0x68` (case
@@ -49,6 +49,12 @@
 //!   "nothing found" bark), plus `2` (a look at the point) when the officer stands more than
 //!   100 px from it, kept only by the first member (`0x428e13`). A member in `0x6c` then searches: `FUN_0043a220(point, 300, flags, 666)`.
 //!   The officer waits `(3, 0x69)` 30 ticks and goes back to duty. For a missing comrade (kind 3)
+//!   Round 62 [bin]: he waits on, 30 ticks at a time (`0x428f03`), while a member still searches, looks at a
+//!   body or reports ([`group_member_busy`]). A member whose search is over runs back to him (`0x5e`,
+//!   `ai::dispatch`); one who found a body while a missing comrade is searched for brings a new report.
+//!   Another soldier's report is taken in `0x69` and `0x58` too (`0x42d423`), if it weighs more than his own.
+//!   Not modelled: after a search for a missing comrade he also waits while that man walks back
+//!   (`0x85` / `0x86`, `0x428fcc`). For a missing comrade (kind 3)
 //!   flag `0x40` is set and, when the missing man has a route, every member gets flag 2 and point
 //!   `(k * step) % n` of it, `step = (n - 1) / (count - 1)` ([`spread_route_targets`], `0x428d1b`).
 //!
@@ -60,7 +66,7 @@
 //! fixed [`REPORT_TICKS`] **[eng]**. The bark end is a sim tick (start tick + WAV length / 40 ms),
 //! applied to the reporter's timer the frame the bark starts, so AI timing never follows mixer
 //! playback and the mission save's timer already holds it; a bark that does not start ends at
-//! once **[eng]**; the reporter always points (the `+0x718` skip is not modelled); a sprite without anim
+//! once **[eng]**; a sprite without anim
 //! 206 points for [`POINT_TICKS`]; the missing man's route (`+0x2a4` → `+0x4cc`) is looked up as
 //! his `RAIL` (`missing_comrade_route`); a group that never gathers is
 //! released after [`GATHER_MAX_TICKS`] (a safety net Game.exe lacks).
@@ -210,6 +216,22 @@ pub(super) fn spread_route_targets(pts: &[RailPoint], count: usize) -> Vec<Vec2>
         .collect()
 }
 
+/// Does the reporter point at the place (`0x429647`, table `0x42c664`)? `officer` is the kind the officer
+/// already deals with (his own `+0x27c`, 0 on duty) [bin].
+pub fn points_for(kind: u8, officer: u8) -> bool {
+    match kind {
+        1 | REPORT_MISSING => officer == 0,
+        2 | REPORT_BODY => officer <= 1,
+        REPORT_ENEMY => officer <= 4,
+        _ => false,
+    }
+}
+
+/// Substates of a group member the officer waits for in `0x69` (table `0x42c610`) [bin].
+fn group_member_busy(s: u8) -> bool {
+    matches!(s, 0x49..=0x51 | 0x5e | 0x5f | 0x6d..=0x6f | 0x71 | 0x72 | 0x79 | 0x7a | 0x82)
+}
+
 fn radio_sub(s: u8) -> bool {
     matches!(
         s,
@@ -270,10 +292,16 @@ impl Ai {
         if self.npcs[i].role != Role::Guard || self.rank(scene, i) != 0 {
             return false;
         }
+        // `0x43c995`: a man sent out reports to the officer who waits for him.
+        let sender = self.officer_waiting_for(i);
+        if let Some(o) = sender.filter(|&o| self.npcs[o].sub == OFFICER_WAIT_FOR_INSTRUCTED_GROUP) {
+            self.run_back(scene, i, o, at, kind, tick);
+            return true;
+        }
         let me = self.pos(scene, i);
         let my_layer = self.layer_of(scene, i);
         let mut best: Option<(f32, usize)> = None;
-        for j in 0..self.npcs.len() {
+        for j in (0..self.npcs.len()).filter(|_| sender.is_none()) {
             if j == i || !self.able(scene, j) {
                 continue;
             }
@@ -297,7 +325,7 @@ impl Ai {
                 _ => {}
             }
         }
-        let Some((_, o)) = best else { return false };
+        let Some(o) = sender.or(best.map(|b| b.1)) else { return false };
         let si = self.npcs[i].sprite;
         scene.npc_cancel_glance(si);
         self.release_seek_sprite(si);
@@ -308,6 +336,18 @@ impl Ai {
         self.set(i, SEEKING, RUNNING_TO_OFFICER, tick + RUN_REPATH_TICKS);
         let op = self.pos(scene, o);
         self.go(scene, i, op, true);
+        true
+    }
+
+    /// `FUN_004436e0`: officer `o` takes report `r` if it weighs more than what he deals with. False when not.
+    pub(super) fn take_report(&mut self, o: usize, r: &Radio, tick: u64) -> bool {
+        let ro = self.radio.entry(o).or_default();
+        if r.kind < REPORT_MISSING || r.kind <= ro.kind {
+            return false;
+        }
+        (ro.pos, ro.kind, ro.route) = (r.pos, r.kind, r.route);
+        self.npcs[o].last_seen = r.pos;
+        self.set(o, SEEKING, OFFICER_GET_ALERTING_REPORT, tick + OFFICER_REPORT_TICKS);
         true
     }
 
@@ -414,7 +454,10 @@ impl Ai {
                 if dist(me, op) <= REPORT_DIST {
                     self.halt(scene, i);
                     self.face_point(scene, i, op);
-                    if self.npcs[o].main == DEFAULT {
+                    let duty = self.npcs[o].main == DEFAULT;
+                    if duty || matches!(self.npcs[o].sub, dispatch::WAIT_FOR_INSTRUCTED_SOLDIER | OFFICER_WAIT_FOR_INSTRUCTED_GROUP) {
+                        // What he already deals with weighs against the report.
+                        let kind = if duty { 0 } else { self.radio.get(&o).map_or(0, |x| x.kind) };
                         // CALL-ALERT 0x22 → officer `(3, 0x7b)`, facing the runner.
                         let so = self.npcs[o].sprite;
                         scene.npc_cancel_glance(so);
@@ -423,7 +466,7 @@ impl Ai {
                         self.face_point(scene, o, me);
                         self.radio.insert(
                             o,
-                            Radio { link: Some(i), pos: r.pos, kind: r.kind, route: r.route, group: Vec::new(), since: tick },
+                            Radio { link: Some(i), pos: r.pos, kind, route: r.route, group: Vec::new(), since: tick },
                         );
                         self.attention.insert(o, attention::ORDERS);
                         self.set(o, SEEKING, OFFICER_WAIT_FOR_ALERTING_SOLDIER, tick + GROUP_WAIT_TICKS);
@@ -451,13 +494,18 @@ impl Ai {
             }
             GIVE_ALERTING_REPORT_START => {
                 if timed_out {
-                    // `FUN_004436e0`: the officer takes a report of kind ≥ 3.
                     let o = r.link.unwrap_or(i);
-                    if o != i && self.able(scene, o) && self.npcs[o].sub == OFFICER_WAIT_FOR_ALERTING_SOLDIER && r.kind >= 3 {
-                        let ro = self.radio.entry(o).or_default();
-                        (ro.pos, ro.kind, ro.route) = (r.pos, r.kind, r.route);
-                        self.npcs[o].last_seen = r.pos;
-                        self.set(o, SEEKING, OFFICER_GET_ALERTING_REPORT, tick + OFFICER_REPORT_TICKS);
+                    let mut points = true;
+                    if o != i && self.able(scene, o) && self.npcs[o].sub == OFFICER_WAIT_FOR_ALERTING_SOLDIER {
+                        points = points_for(r.kind, self.radio.get(&o).map_or(0, |x| x.kind));
+                        if !self.take_report(o, &r, tick) {
+                            // `0x429854`: he has heard him and goes back to duty.
+                            self.set(o, SEEKING, dispatch::GET_REPORT, tick + dispatch::REPORT_TICKS);
+                        }
+                    }
+                    if !points {
+                        self.set(i, SEEKING, GIVE_ALERTING_REPORT_END, tick + 30);
+                        return true;
                     }
                     // `FUN_004130b0(point)`: bark `0x11`, turn, then anim 206; DONE ends `0x61`.
                     self.face_point(scene, i, r.pos);
@@ -574,6 +622,7 @@ impl Ai {
                     if spread.is_some() {
                         flags |= SEEK_FLAG_LOOK_DIRECTED;
                     }
+                    self.radio.entry(i).or_default().group = members.clone();
                     for (idx, &j) in members.iter().enumerate() {
                         let target_pos = spread.as_ref().map_or(r.pos, |v| v[idx]);
                         if spread.is_none() && idx > 0 {
@@ -588,7 +637,14 @@ impl Ai {
             }
             OFFICER_WAIT_FOR_INSTRUCTED_GROUP => {
                 if timed_out {
-                    self.drop_radio(scene, i);
+                    let mut group = r.group;
+                    group.retain(|&j| self.able(scene, j) && self.npcs[j].main == SEEKING && group_member_busy(self.npcs[j].sub));
+                    if group.is_empty() {
+                        self.drop_radio(scene, i);
+                    } else {
+                        self.radio.entry(i).or_default().group = group;
+                        self.npcs[i].until = tick + OFFICER_REPORT_TICKS;
+                    }
                 }
             }
             GROUP_CALLED_BY_OFFICER | GROUP_GO_TO_OFFICER | GROUP_GET_INSTRUCTED => {
