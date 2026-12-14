@@ -398,7 +398,7 @@ Rescues via #232: S01 (Stuteley), S02–S05, H04, H05, H07 (H07: two + `#241(3, 
   (`absorb_joined_pc`, before `Campaign::absorb`; `AddPCToGang` then adds nobody since the band has her).
   Shipped named TOTO PCs [data]: LadyMarian in H03, H04, H07, S05; Stuteley S01; WillScarlet S02; LittleJohn S03;
   Friar Tuck S04; RobinTown H09; Tuck, Marian, Little John, Will in SherwoodOutro. The rescue missions (S0x) meet
-  a band without that hero, so they share only if he is already in the band **[inf]**; Sherwood's TOTO PC is MerryManC (unaffected). Test `game::tests::named_toto_pc_shares_the_band_member_of_its_profile`.
+  a band without that hero, so they share only if he is already in the band **[inf]**; Sherwood's TOTO PC is MerryManC (unaffected).
   **[eng]** Differences: a member paired with a deployed SCOT hero is not shared (Game.exe would build both PCs on
   one object); lost members and members registered by an earlier TOTO PC but never added to the gang are not
   looked up (the engine keeps no `+0x108` registry).
