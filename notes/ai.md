@@ -343,7 +343,15 @@ Round 12 re-check of the whole chain against Game.exe (all **[C]** unless marked
   - `AiEvent::ReachPoint` runs the waypoint's `ReachPoint(actor)`.
   - Scripted NPC moves now use the pathfinder (`delegate_moves`).
 - Hooks in `Ai::events` (cleared each step): `ReachPoint`, `Detected`, `Alert`, `ReachedHero`.
-- F1 overlay: cone at the feet, coloured by main state:
+- F1 and Alt draw the cone on the ground and on each enabled walkable surface.
+  Map pixels already include the height of the floor. For each three-pixel row we lift
+  the floor back into 3D, check range and angle, and trace sight from the eye to just
+  above the floor. Walls, slabs with the sight flag and moving carts can interrupt a
+  row more than once. The highest surface covers the ones below, even in shadow.
+  The cone shows the floor itself. A standing person's head can be visible over a low
+  wall even when their feet are hidden. Thin shadows and gaps can fall between samples.
+  The overlay reuses each cone until the view, a patch or a cart changes.
+  The colour follows the NPC's main state.
   - green: default (civilians blue)
   - yellow: wondering
   - orange: seeking

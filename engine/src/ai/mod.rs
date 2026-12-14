@@ -539,6 +539,7 @@ pub struct Ai {
     pub prisms: Vec<Prism>,
     /// Walk area → the WOAW projection obstacles its ground is made of; see [`Ai::prism_under`].
     pub area_prism: HashMap<usize, Vec<usize>>,
+    cone_cache: overlay::ConeCache,
     /// Walk areas on elevated layers (`layer > 0`, including stairs, ladders, climbing walls and
     /// towers) that never fall back to plain ground `z = 0` (`Game.exe` keeps `sprite+0xec` across
     /// doorways and narrow polygon edges) [bin].
@@ -772,6 +773,7 @@ impl Default for Ai {
             seek_points: Vec::new(),
             prisms: Vec::new(),
             area_prism: HashMap::new(),
+            cone_cache: Default::default(),
             area_elevated: HashSet::new(),
             materials: Materials::default(),
             range: RANGE_DAY,
