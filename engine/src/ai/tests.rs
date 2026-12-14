@@ -6086,3 +6086,126 @@ fn sheriffs_civilian_errand_survives_a_save() {
         assert_eq!(save(&a, t + 400), save(&b, t + 400), "stop {stop:#x}");
     }
 }
+
+/// `0x40d690` type 10 + `0x470cc0`: children (`profile+0x30 == 3`) turn toward a whistle for 70
+/// ticks (`(2, 0x43)`), bark `0x5e`, run to within 50 px (`(2, 0x44)`), wait 100 ticks
+/// (`(1, 0x1a)`), and return to duty; adult civilians ignore whistles [bin].
+#[test]
+fn child_comes_to_a_whistle_adults_ignore_it() {
+    let Some(gd) = test_game_data() else { return };
+    let mut s = Scene::load(&gd, "H02_Not_EC").unwrap();
+    let john = s.heroes()[0];
+    for h in s.heroes() {
+        s.sprites[h].hidden = true;
+    }
+    let child = (0..s.ai.npcs.len())
+        .find(|&i| s.ai.is_child(&s, i) && !s.sprites[s.ai.npcs[i].sprite].hidden && !s.ai.npcs[i].locked)
+        .expect("a child civilian in H02_Not_EC");
+    let adult = (0..s.ai.npcs.len())
+        .find(|&i| {
+            s.ai.npcs[i].role == Role::Civilian
+                && !s.ai.is_child(&s, i)
+                && !s.sprites[s.ai.npcs[i].sprite].hidden
+                && !s.ai.npcs[i].locked
+        })
+        .expect("an adult civilian in H02_Not_EC");
+    let cp = s.ai.pos(&s, child);
+    let area = s.sprites[s.ai.npcs[child].sprite].motion.as_deref().and_then(|m| m.area).unwrap();
+    let layer = s.sprites[s.ai.npcs[child].sprite].motion.as_deref().unwrap().layer;
+    let nav = s.nav.as_ref().unwrap();
+    let whistle = [(110.0, 0.0), (-110.0, 0.0), (0.0, 90.0), (0.0, -90.0)]
+        .iter()
+        .filter_map(|d| nav.areas[area].nearest_free((cp.0 + d.0, cp.1 + d.1), nav.half, 16))
+        .find(|&p| dist(p, cp) > 70.0)
+        .expect("a walkable spot near the child");
+    // Put the adult right next to the child so both hear the same whistle.
+    let adult_sp = s.ai.npcs[adult].sprite;
+    place_at(&mut s, adult_sp, cp, layer);
+    let z = s.ai.point3(&s, s.ai.npcs[child].sprite)[2];
+    s.actions.stimuli.heard.push(crate::actions::Heard {
+        pos: whistle,
+        z,
+        radius: 400.0,
+        source: john,
+        kind: crate::actions::HeardKind::Whistle,
+        to: None,
+    });
+    s.step(1);
+    assert_eq!(s.ai.npcs[child].main, main_state::WONDERING);
+    assert_eq!(s.ai.npcs[child].sub, sub::WATCHING_WHISTLING);
+    assert_eq!(s.ai.npcs[child].until, 1 + 70);
+    assert_eq!(s.ai.npcs[adult].main, main_state::DEFAULT, "adults ignore whistles");
+    assert_ne!(s.ai.npcs[adult].sub, sub::WATCHING_WHISTLING);
+
+    let mut saw_run = false;
+    let mut saw_bark = false;
+    let mut saw_wait = false;
+    let mut resumed = false;
+    for t in 2..=600 {
+        s.step(t);
+        let n = &s.ai.npcs[child];
+        if s.ai.radio_barks.iter().any(|b| b.sprite == n.sprite && b.bark == 0x5e) {
+            saw_bark = true;
+        }
+        if n.sub == sub::CHILD_APPROACHING_WHISTLING {
+            saw_run = true;
+        }
+        if n.sub == sub::CHILD_APPROACHED_WHISTLING {
+            if !saw_wait {
+                assert!(dist(s.ai.pos(&s, child), whistle) <= 55.0, "stopped within ~50 px of whistle");
+            }
+            saw_wait = true;
+        }
+        if saw_wait && n.sub != sub::CHILD_APPROACHED_WHISTLING {
+            resumed = true;
+            break;
+        }
+    }
+    assert!(saw_bark && saw_run && saw_wait && resumed, "bark={saw_bark} run={saw_run} wait={saw_wait} resumed={resumed}");
+}
+
+/// `FUN_00489680` (`0x4897aa..0x489809`) → `FUN_0048a350`: side-0 observers (friendly civilians
+/// and merry men) in forest levels use a 0 / 1 sight test: front 180° half-plane (not 60° cone),
+/// close bypass within 50 px, plane reach and LOS, returning exact 1.0 or 0.0 [bin].
+#[test]
+fn forest_friendly_civilian_uses_simpler_zero_one_sight() {
+    let Some(gd) = test_game_data() else { return };
+    let mut s = Scene::load(&gd, "Emb02_FoC_MK").unwrap();
+    assert!(s.ai.forest);
+    let c = (0..s.ai.npcs.len())
+        .find(|&i| s.ai.npcs[i].role == Role::Civilian)
+        .expect("a civilian in Emb02_FoC_MK");
+    // Make this civilian friendly (side 0) for the test.
+    let ca = s.ai.npcs[c].actor;
+    s.actors[ca].sheriff_civilian = false;
+    let cs = s.ai.npcs[c].sprite;
+    let h = s.heroes()[0];
+    stand(&mut s, h);
+    s.sprites[h].hidden = false;
+    s.ai.prisms.clear();
+    s.ai.area_prism.clear();
+    let layer = s.sprites[cs].motion.as_deref().unwrap().layer;
+    let cp = s.ai.pos(&s, c);
+    // Face East (dir 4 -> forward = (1, 0)).
+    s.sprites[cs].motion.as_deref_mut().unwrap().dir = 4;
+    s.ai.npcs[c].head = 0.0;
+
+    // 1. 75° off-axis in front at 150 px: outside a 60° cone, inside the 180° half-plane -> 1.0!
+    let ang = 75.0f32.to_radians();
+    let p_wide = (cp.0 + 150.0 * ang.cos(), cp.1 + 150.0 * ang.sin() / Y_STRETCH);
+    place_at(&mut s, h, p_wide, layer);
+    assert_eq!(s.ai.visibility(&s, c, h), 1.0, "front half-plane returns exact 1.0");
+
+    // 2. Behind at 100 px (beyond 50 px bypass): 0.0.
+    place_at(&mut s, h, (cp.0 - 100.0, cp.1), layer);
+    assert_eq!(s.ai.visibility(&s, c, h), 0.0, "behind beyond 50 px is unseen");
+
+    // 3. Behind at 30 px (inside 50 px close bypass where perp² >= dot since dot < 0): 1.0.
+    place_at(&mut s, h, (cp.0 - 30.0, cp.1), layer);
+    assert_eq!(s.ai.visibility(&s, c, h), 1.0, "within 50 px bypass sees behind");
+
+    // 4. Beyond sight range in front: 0.0.
+    let range = s.ai.view(&s, c).range;
+    place_at(&mut s, h, (cp.0 + range + 40.0, cp.1), layer);
+    assert_eq!(s.ai.visibility(&s, c, h), 0.0, "beyond sight range is unseen");
+}

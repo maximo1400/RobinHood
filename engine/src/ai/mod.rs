@@ -71,6 +71,9 @@ pub mod sub {
     /// (`FUN_00424d50` cases 0x3e / 0x3f) [bin].
     pub const HEARD_WHISTLING: u8 = 0x42;
     pub const WATCHING_WHISTLING: u8 = 0x43;
+    /// Child running to a whistle (`0x40c330`) and waiting there (`0x40c370`) [bin].
+    pub const CHILD_APPROACHING_WHISTLING: u8 = 0x44;
+    pub const CHILD_APPROACHED_WHISTLING: u8 = 0x1a;
     /// Facing a noise, then walking to it (`FUN_00424d50` cases 0x43 / 0x44) [bin].
     pub const SEEKING_HEARDSTEPS_REACTIONTIME: u8 = 0x47;
     pub const SEEKING_HEARDSTEPS: u8 = 0x48;
@@ -1236,7 +1239,8 @@ impl Ai {
                 return 0.0;
             }
         }
-        if sp.kind == SpriteKind::Hero {
+        let forest_friendly = self.forest && !self.sheriff_side(scene, i);
+        if !forest_friendly && sp.kind == SpriteKind::Hero {
             let hp_map = sp.motion.as_deref().map_or((sp.pos.0 as f32, sp.pos.1 as f32), |m| m.pos);
             let h_layer = sp.motion.as_deref().map(|m| m.layer);
             if crouched
@@ -1294,6 +1298,35 @@ impl Ai {
                 reach,
                 RANGE_DAY,
             );
+        }
+        // `FUN_00489680` (`0x4897aa..0x489809`) → `FUN_0048a350`: side-0 observers in forest
+        // levels use a 0/1 test: within `range`, close bypass (`d² < 50²` and `|delta - dot·fwd|²
+        // >= dot`), else front half-plane (`dot >= 0`), within plane reach (`FUN_0048db80`), and
+        // line of sight (`FUN_004eff80`) [bin].
+        if forest_friendly {
+            let dx = t[0] - v.eye[0];
+            let dy = (t[1] - v.eye[1]) * Y_STRETCH;
+            let d2 = dx * dx + dy * dy;
+            if d2 > v.range * v.range {
+                return 0.0;
+            }
+            let f = v.forward();
+            let dot = dx * f.0 + dy * f.1;
+            if d2 < 2500.0 {
+                let rx = dx - dot * f.0;
+                let ry = dy - dot * f.1;
+                if rx * rx + ry * ry >= dot {
+                    return 1.0;
+                }
+            }
+            if dot < 0.0 || d2 > reach * reach {
+                return 0.0;
+            }
+            return if perception::line_of_sight_if(&self.prisms, enabled, &cart_prisms, v.eye, target) {
+                1.0
+            } else {
+                0.0
+            };
         }
         let seen = v.sees_point_reach_if(&self.prisms, enabled, &cart_prisms, target, reach);
         match seen {
@@ -1528,7 +1561,13 @@ impl Ai {
                 } else {
                     1.0
                 };
-                let s = score * mult * bush * suspicious;
+                let s = if self.forest && !sheriff {
+                    // `0x4897aa..0x489809`: returns `FUN_0048a350` (0 / 1) directly, skipping
+                    // crouch, movement and bush multipliers [bin].
+                    score
+                } else {
+                    score * mult * bush * suspicious
+                };
                 let raw = if sheriff {
                     let vis = hero_visibility(&hs.label, self.forest);
                     vis * 2.0 * s / 100.0
@@ -1763,6 +1802,9 @@ impl Ai {
     /// Noise substates in `behave` (`FUN_00424d50`, case label = substate − 4) [bin]; true when
     /// handled. A soldier who sees an officer asks him first, an officer sends a man ([`dispatch`]).
     fn behave_noise(&mut self, scene: &mut Scene, i: usize, tick: u64) -> bool {
+        if self.npcs[i].role == Role::Civilian {
+            return false;
+        }
         let (cur, at) = (self.npcs[i].sub, self.npcs[i].last_seen);
         let timed_out = tick >= self.npcs[i].until;
         let si = self.npcs[i].sprite;
@@ -1943,11 +1985,15 @@ impl Ai {
             QueuedEvent::Item(s) => self.on_item(scene, i, s, tick),
             QueuedEvent::Noise { pos, ty, .. } => match self.npcs[i].role {
                 Role::Guard if self.npcs[i].main < ATTACKING => self.hear_noise(scene, i, pos, ty, tick),
-                // `0x40d690`: civilians mind a victim's cry only. (Children also come to a whistle,
-                // `0x470cc0`; not modelled.)
-                Role::Civilian if self.npcs[i].main <= SEEKING && ty == crate::actions::noise_type::CRY => {
-                    self.civilian_hears_cry(scene, i, pos, tick);
-                }
+                // `0x40d690`: civilians mind a victim's cry (type 7), and children (`0x470cc0`,
+                // profile `+0x30 == 3`) come to a whistle (type 10) [bin].
+                Role::Civilian if self.npcs[i].main <= SEEKING => match ty {
+                    crate::actions::noise_type::CRY => self.civilian_hears_cry(scene, i, pos, tick),
+                    crate::actions::noise_type::WHISTLE if self.is_child(scene, i) => {
+                        self.child_hears_whistle(scene, i, pos, tick);
+                    }
+                    _ => {}
+                },
                 _ => {}
             },
             QueuedEvent::Apple { pos } => {
@@ -2404,7 +2450,10 @@ impl Ai {
                     let si = n.sprite;
                     let reacts = match n.role {
                         Role::Guard => self.guard_noise_reacts(scene, i, ty),
-                        Role::Civilian => ty == crate::actions::noise_type::CRY,
+                        Role::Civilian => {
+                            ty == crate::actions::noise_type::CRY
+                                || (ty == crate::actions::noise_type::WHISTLE && self.is_child(scene, i))
+                        }
                         Role::Friendly => false,
                     };
                     if reacts {
@@ -2423,8 +2472,12 @@ impl Ai {
         for h in st.heard {
             for i in 0..self.npcs.len() {
                 let n = &self.npcs[i];
+                let hears = n.role == Role::Guard
+                    || (n.role == Role::Civilian
+                        && h.kind == HeardKind::Whistle
+                        && self.is_child(scene, i));
                 if (n.locked && self.script_watching(scene, i).is_none())
-                    || n.role != Role::Guard
+                    || !hears
                     || n.sprite == h.source
                     || scene.npc_disabled(n.sprite)
                     || scene.sprites[n.sprite].hidden
