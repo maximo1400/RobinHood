@@ -1,4 +1,4 @@
-# Key Bindings (`keyset1.cfg` / `keyset2.cfg`, workstream AA)
+# Key bindings (`keyset1.cfg` / `keyset2.cfg`)
 
 Clean-room mapping of `DATA/Configuration/keyset1.cfg` and `DATA/Configuration/keyset2.cfg` into `engine/src/input/`.
 
@@ -64,12 +64,12 @@ Serialized by `FUN_0051ec40` / `FUN_0051ece0` (`RHkeyconfig.cpp`):
 
 ## 4. `rhviewer` Integration (`engine/src/input/`, `save/settings.rs`, `ui/menu.rs`) **[inf+eng]**
 
-- `KeyConfig::parse` / `KeyConfig::encode` round-trip `keyset1.cfg` / `keyset2.cfg` byte-for-byte (`MD5("RHKeyConfig")` + `keyset_id` + 29 DIK codes).
-- `InputBindings::from_config` translates the DIK codes of slots `0..=27` to SDL3 `Scancode`s for the two original presets. The default `KeySet::Wasd` preset adapts the keyset1 table.
+- Decode DIK slots 0..=27 into SDL3 scancodes. The 29th word round-trips unchanged.
+
 - The default **Modern** (`KeySet::Wasd`) preset scrolls the camera with WASD; the overlapping `Get up`, `Unselect all`, and `Save QuickAction` bindings move to E, X, and Z. Options also retains **Original** (`Default 1`), **Original numpad** (`Default 2`), and opens `MenuScreen::Shortcuts` to rebind any of the 28 slots on top of any preset (`KeySet::UserDefined`).
 - Rebinding (`InputBindings::rebind_slot`) enforces the exact 10 reserved DIK codes from `FUN_005ce660` (`"Reserved!"`) and clears conflicting slots (`"Empty!"`); `Escape` cancels key capture cleanly without wiping the existing key **[eng]**.
-- **Storage (`settings.toml` v4):** `SETTINGS_VERSION = 4` persists `key_set = "user_defined"` and a `[custom_keys]` section mapping each `BindAction::config_key()` to its DIK hex code (or `"none"` for unbound `0`) inside the active player profile's `settings.toml` (`profiles/Profile_%03i/settings.toml`). `KeyBindingSet::resolve` builds `InputBindings::from_dik_slots` for `UserDefined` (honouring explicit bindings on `QuickSave`/`QuickLoad` too); legacy v1–v3 files migrate cleanly.
-- QuickActions are decoded **[bin]** (`notes/actions.md`, QuickActions): Save QuickAction = plan mode on the first free of 3 per-hero slots (again = next slot), orders go into the slot instead of being carried out; Start QuickActions = lead hero's first QuickAction, double tap (250 ms) = everyone's first; slots are one-shot. In `rhviewer` Start is Shift+Space because plain Space pauses **[eng]**.
-- `Go behind house` uses the bound modifier with a left click near a building door to send the selected heroes through the closest door to its opposite endpoint. This is **[inf]** from the observed “key + click” control; Shift-add selection and Shift-right-click context orders remain supported.
-- **Quicksave / Quickload convention (`notes/save-format.md`):** Because the shipped `.cfg` files map slot 26 ("Quick Savegame") to `F1` and slot 27 ("Quick Load") to `F5`, while `rhviewer` uses `F1` for the debug overlay (behind `F12`) and `F5` / `F9` for quicksave / quickload, the built-in presets bind `F5` to Quicksave and `F9` to Quickload instead of mapping `F5` to Quick Load. Users can rebind both in `MenuScreen::Shortcuts`.
+- [bin] See [QuickActions](actions.md) for planning and playback. [eng] Shift+Space starts playback because Space pauses.
+- [eng] Custom bindings (since v4): `key_set = "user_defined"`, `[custom_keys]` maps config names to DIK hex or "none" (0). Explicit QuickSave and QuickLoad bindings override preset keys. See [settings](save-format.md).
+- [eng] Built-in presets use F5/F9 for save/load (original slots 26/27 use F1/F5). F12 enables the F1 overlay. Both save keys can be rebound.
+- [inf] Go behind house + left click uses the nearest door’s opposite endpoint. Shift adds to selection or modifies right-click orders.
 - Convenient secondary keys preserved in `main.rs`: `=`/`+` and `-` also zoom, `0` goes to the default zoom (0.6×; pressed there, 1:1), and Numpad 2/4/6/8 scroll alongside the arrow keys. Zoom is smooth and runs 0.3×–2× by default (never further out than the whole level filling 80 % of the window), 0.75×–2× with Options "Zoom: classic" **[eng]** (`notes/rendering.md`, *Far zoom*).
