@@ -1,96 +1,92 @@
 //! `ScriptRuntime`: runs a mission's `.scb` against the scene, one 40 ms game tick at a time.
 //!
-//! Per tick (order modelled on `FUN_004c6ef0`, the mission update):
-//! 1. sequences advance, scripted moves and the camera step;
-//! 2. zone enter/exit events (`EnterZone`/`ExitZone`, `FUN_0057fcc0`/`FUN_0057fdb0`);
-//! 3. every 25 ticks: `StartUp.Hourglass(seconds)` and the objects' `Hourglass()`; every 3rd second
-//!    (or when #29 asked for it) `StartUp.CheckVictoryCondition(seconds)` → 1 victory, 2 defeat;
-//! 4. queued `ProcessMessage` calls (scripts' `SendMessage` is deferred to here, see notes);
-//! 5. world-object requests of the natives ([`WorldOp`]) are applied to `Scene::world`, the AI and
-//!    the action stimuli; scrolls the heroes picked up run their `IsTaken(hero)` first (step 1).
-//!
-//! The scene step itself goes through [`ScriptRuntime::step_scene`] so that the AI can run the
-//! NPCs' `FilterAIEvent` handlers synchronously (`crate::ai::filter`).
+//! Order per tick ([`ScriptRuntime::tick`], modelled on the mission update `FUN_004c6ef0`): scene → script
+//! state, events of the scene (pickups, targets, ...), sequences and scripted moves, zones
+//! (`FUN_0057fcc0`/`FUN_0057fdb0`), every second `Hourglass` and every 3rd `CheckVictoryCondition`,
+//! queued messages, then the natives' requests and the script state → scene.
 
-use super::host::{EngineHost, Outcome, SoundEvent, UiEvent, WorldOp};
+use super::host::{EngineHost, Outcome, SoundEvent, Spar, UiEvent, WALK_SPEED, WorldOp};
+use super::player::{Player, anim_ticks, arrive, step_movement};
+use super::world::{AnimMode, AnimState, Entity, EntityKind, World, handle, tag, unhandle};
+use crate::actions::NpcState;
+use crate::actions::stats::Stats;
 use crate::ai::filter::EventFilter;
-use super::player::{Player, arrive, step_movement};
-use super::world::{AnimMode, AnimState, EntityKind, World, handle, tag};
+use crate::ai::perception::{Prism, Y_STRETCH, line_of_sight_if, within_listen};
+use crate::ai::{ScriptWatch, with_ai};
 use crate::anim::{self, AnimTable};
+use crate::campaign::ProductionKind;
+use crate::formats::actors::ActorKind;
 use crate::gamedata::GameData;
+use crate::save::codec::{BinReader, BinWriter};
 use crate::scene::Scene;
+use crate::ui::stats as score;
+use crate::world::bonuses::{ReservePile, reserve_bonus_kind};
+use crate::world::{BonusEffect, TargetEvent, bonus_effect};
 use anyhow::{Context, Result};
-use rhvm::{EventHandler, MissionVm, Script, Value};
+use rhvm::{MissionVm, Script, Value};
 use std::collections::{BTreeSet, HashMap};
+use std::mem::take;
 
 /// Instructions one handler may execute before it is aborted.
-pub const HANDLER_BUDGET: usize = 2_000_000;
-/// Messages processed per tick at most (guards against message ping-pong).
+const HANDLER_BUDGET: usize = 2_000_000;
+/// Guards against message ping-pong.
 const MAX_MESSAGES_PER_TICK: usize = 4096;
 
-/// Live mission statistics counters mirroring `RHMissionStat` (`0x54cf60..0x54e45b`) **[bin]**.
+/// Mission statistics, `RHMissionStat` (`0x54cf60..0x54e45b`) **[bin]**.
 #[derive(Debug, Clone, Default)]
 pub struct MissionCounters {
-    /// Initial gold in `ZORG` money coffers (`RHMissionStat +0x08`).
+    /// Gold in `ZORG` coffers at the start (`+0x08`).
     pub money_in_coffers: u32,
-    /// Initial gold carried by civilians & soldiers (`RHMissionStat +0x0c`).
+    /// Gold carried by civilians & soldiers at the start (`+0x0c`).
     pub money_on_characters: u32,
-    /// Total hostile enemy soldiers at mission load (`RHMissionStat +0x14`).
+    /// Hostile soldiers at the start (`+0x14`).
     pub total_enemies: u32,
-    /// Hostile enemy soldiers killed during the mission (`+50` score each, `0x4a5a3d`).
+    /// `0x4a5a3d`.
     pub enemies_killed: u32,
-    /// Player characters killed during the mission (`RHMissionStat +0x1c`, `0x493cc6`).
+    /// Player characters (`+0x1c`, `0x493cc6`).
     pub merry_men_lost: u32,
-    /// Allied soldiers killed during the mission (`RHMissionStat +0x20`, `0x4a2577`).
+    /// `+0x20`, `0x4a2577`.
     pub allied_soldiers_lost: u32,
-    /// Score from money coffers (`(amount * 10) / 100`, `0x497a68`).
+    /// `(amount * 10) / 100` (`0x497a68`).
     pub coffer_score: i32,
-    /// Score from royal treasure / relic pickups (`+1000` each, `0x497ae6`).
+    /// `0x497ae6`.
     pub relic_score: i32,
-    /// Score from enemy kills (`+50` each, `0x4a5a3d`).
+    /// `0x4a5a3d`.
     pub kill_score: i32,
-    /// Score from hero experience level-ups (`+100` each, `0x49fcbb`).
+    /// `0x49fcbb`.
     pub xp_score: i32,
-    seen_dead_enemies: BTreeSet<usize>,
-    seen_dead_allies: BTreeSet<usize>,
-    seen_dead_heroes: BTreeSet<usize>,
+    /// Entities already counted as dead.
+    seen_dead: BTreeSet<usize>,
 }
 
 impl MissionCounters {
-    /// Compute initial level totals from `scene` at mission load (`0x4c1da3`, `0x4c1e89`, `0x4c2876`).
+    /// Totals at mission load (`0x4c1da3`, `0x4c1e89`, `0x4c2876`).
     pub fn from_scene(scene: &Scene) -> Self {
-        let mut money_in_coffers = 0u32;
+        let mut c = Self::default();
         for b in &scene.mission.bonuses {
-            if let Some(crate::world::BonusEffect::AddMoney(amount)) =
-                crate::world::bonus_effect(b.kind, b.value)
-                && amount > 0
-            {
-                money_in_coffers = money_in_coffers.saturating_add(amount as u32);
+            if let Some(BonusEffect::AddMoney(amount)) = bonus_effect(b.kind, b.value) {
+                c.money_in_coffers = c.money_in_coffers.saturating_add(amount.max(0) as u32);
             }
         }
-        let mut money_on_characters = 0u32;
-        let mut total_enemies = 0u32;
         for a in &scene.actors {
-            match a.kind {
-                crate::formats::actors::ActorKind::Civilian => {
-                    money_on_characters = money_on_characters.saturating_add(u32::from(a.wealth));
-                }
-                crate::formats::actors::ActorKind::Soldier => {
-                    money_on_characters = money_on_characters.saturating_add(u32::from(a.wealth));
-                    if !a.ally {
-                        total_enemies += 1;
-                    }
-                }
-                _ => {}
+            if matches!(a.kind, ActorKind::Civilian | ActorKind::Soldier) {
+                c.money_on_characters = c.money_on_characters.saturating_add(a.wealth.into());
+                c.total_enemies += u32::from(a.kind == ActorKind::Soldier && !a.ally);
             }
         }
-        Self {
-            money_in_coffers,
-            money_on_characters,
-            total_enemies,
-            ..Default::default()
-        }
+        c
     }
+}
+
+/// The character of `e` is dead, for the script or in the scene.
+fn is_dead(e: &Entity, scene: &Scene) -> bool {
+    let actions = &scene.actions;
+    e.dead
+        || e.sprite.is_some_and(|s| {
+            let pc = actions.heroes.get(&s).filter(|_| e.kind.is_pc()).map(|h| (h.state, h.health));
+            let npc = actions.npcs.get(&s).filter(|_| e.kind.is_npc()).map(|n| (Some(n.state), n.health));
+            pc.or(npc).is_some_and(|(state, health)| state == Some(NpcState::Dead) || health <= 0)
+        })
 }
 
 pub struct ScriptRuntime {
@@ -99,13 +95,11 @@ pub struct ScriptRuntime {
     pub player: Player,
     /// Game ticks run so far.
     pub tick: u64,
-    /// Live mission statistics counters (`RHMissionStat`).
     pub counters: MissionCounters,
     /// VM errors (handler aborted), most recent last.
     pub errors: Vec<String>,
-    /// Close popups automatically after this many ticks (headless runs); `None` = wait for the player.
+    /// Close popups after this many ticks (headless runs); `None` = wait for the player.
     pub popup_auto_close: Option<u64>,
-    /// Handler calls made (for statistics).
     pub handler_calls: u64,
     startup: Option<usize>,
     /// Script class bound to each entity.
@@ -113,27 +107,25 @@ pub struct ScriptRuntime {
     /// (location index, class) of script sectors with a class.
     zones: Vec<(usize, usize)>,
     occupancy: Vec<BTreeSet<usize>>,
-    /// Entities hidden inside a building (`climb.inside`), refreshed from the scene every tick: they
-    /// are in no script sector, so a building interior drawn over a zone (H07's tower behind
-    /// `DIalogMarianne`) does not fire `EnterZone` **[inf: Game.exe puts the actor at the door's
-    /// inner point `+0x18`, off every walk area (`FUN_00469300`); the sector test `FUN_0057fcc0`
-    /// was not traced for it]**.
+    /// Entities inside a building are in no script sector: H07's tower is drawn over the zone
+    /// `DIalogMarianne` **[inf: Game.exe puts the actor at the door's inner point `+0x18`, off every walk
+    /// area (`FUN_00469300`); `FUN_0057fcc0` was not traced for it]**.
     in_building: BTreeSet<usize>,
-    /// Script class of RAIL waypoints with a script name (`<path>__<wp>___<id>`): (path, waypoint) → class.
+    /// (path, waypoint) → class of the RAIL waypoints with a script name (`<path>__<wp>___<id>`).
     pub(crate) waypoints: HashMap<(usize, usize), usize>,
+    /// (serial, first tick) of the popup on screen.
     popup_shown: Option<(u64, u64)>,
     started: bool,
-    /// Last action id seen per entity for `ActionChange` (`None` = not sampled yet).
+    /// Last action id reported per entity to `ActionChange`.
     actions: Vec<Option<u16>>,
-    /// Entities whose script class defines `FilterAIEvent` (the `actor +0x100` gate).
+    /// Entities whose script class defines `FilterAIEvent`.
     pub(crate) filter_entities: Vec<usize>,
     /// `StartUp.Finalize` already ran (`FUN_00404480`).
-    finalized: bool,
+    pub finalized: bool,
 }
 
-/// The script half of `FilterAIEvent` while the scene steps: the VM and the host are moved into
-/// it for the step ([`ScriptRuntime::step_scene`]) so the AI can call the handler synchronously,
-/// as `FUN_004032a0` does from the event entry `0x410620` [bin].
+/// `FilterAIEvent` while the scene steps: the VM and the host are moved in here for the step, so that the
+/// AI can call the handler synchronously, as `FUN_004032a0` does from `0x410620` [bin].
 struct ScriptFilter {
     vm: MissionVm,
     host: EngineHost,
@@ -143,22 +135,30 @@ struct ScriptFilter {
     errors: Vec<String>,
 }
 
+/// `args` padded / cut to the `n` parameters of a function.
+fn arguments(args: &[i32], n: usize) -> Vec<Value> {
+    (0..n).map(|k| Value::from_i32(args.get(k).copied().unwrap_or(0))).collect()
+}
+
+fn actor_arg(e: Option<usize>) -> i32 {
+    e.map_or(0, |e| handle(tag::ACTOR, e) as i32)
+}
+
 impl EventFilter for ScriptFilter {
     /// `FilterAIEvent(P0 = source actor or 0, P1 = code)` with the NPC as context actor; a missing
     /// handler or a VM error lets the event through.
     fn filter(&mut self, npc: usize, src: Option<usize>, code: i32) -> bool {
-        let Some(e) = self.host.world.entity_of_sprite(npc) else { return true };
+        let world = &self.host.world;
+        let Some(e) = world.entity_of_sprite(npc) else { return true };
         let Some(ci) = self.entity_class.get(e).copied().flatten() else { return true };
-        let Some(n) = self.vm.script.classes[ci].func("FilterAIEvent").map(|f| f.nparams()) else { return true };
-        let p0 = src.and_then(|s| self.host.world.entity_of_sprite(s)).map_or(0, |x| handle(tag::ACTOR, x) as i32);
-        let args = [p0, code];
-        let argv: Vec<Value> = (0..n).map(|k| Value::from_i32(args.get(k).copied().unwrap_or(0))).collect();
+        let Some(func) = self.vm.script.classes[ci].func("FilterAIEvent") else { return true };
+        let args = arguments(&[actor_arg(src.and_then(|s| world.entity_of_sprite(s))), code], func.nparams());
         let saved = self.host.context.replace(e);
         self.calls += 1;
-        let r = self.vm.call_handler(ci, "FilterAIEvent", &argv, &mut self.host, HANDLER_BUDGET);
+        let r = self.vm.call_handler(ci, "FilterAIEvent", &args, &mut self.host, HANDLER_BUDGET);
         self.host.context = saved;
         match r {
-            Ok(r) => r.return_value.is_none_or(|v| v.as_i32() != 0),
+            Ok(r) => r.return_value.is_none_or(|v| v.as_bool()),
             Err(err) => {
                 self.errors.push(format!("tick {}: FilterAIEvent: {err}", self.tick));
                 true
@@ -171,15 +171,13 @@ impl EventFilter for ScriptFilter {
     }
 }
 
-/// Step `scene` by one tick (`t` = the clock after the step), through `script`'s
-/// [`ScriptRuntime::step_scene`] when a script runs.
+/// Step `scene` by one tick (`t` = the clock after the step), with the AI filters of `script`.
 pub fn step_scene(scene: &mut Scene, script: Option<&mut ScriptRuntime>, t: u64) {
     match script {
         Some(rt) => rt.step_scene(scene, t),
         None => scene.step(t),
     }
 }
-
 
 impl ScriptRuntime {
     /// Loads `DATA/Levels/<mission>.scb` for `scene`; `Ok(None)` if the mission has no script.
@@ -191,9 +189,14 @@ impl ScriptRuntime {
         let script = Script::from_bytes(&data).with_context(|| format!("parsing {}", path.display()))?;
         let mut rt = ScriptRuntime::new(script, scene);
         if let Ok(d) = gd.read(&["DATA", "Configuration", "profile.cpf"])
-            && let Ok(stats) = crate::actions::stats::Stats::parse(&d)
+            && let Ok(stats) = Stats::parse(&d)
         {
-            rt.populate_pc_tables(&stats);
+            // PCs without `Hero::stats`, e.g. TOTO extra PCs.
+            for &e in &rt.host.world.pcs {
+                if let Some(st) = rt.host.world.entities[e].profile.as_deref().and_then(|p| stats.pc(p)) {
+                    rt.host.pc_tables.entry(e).or_insert((st.slots, st.skills));
+                }
+            }
         }
         Ok(Some(rt))
     }
@@ -204,17 +207,13 @@ impl ScriptRuntime {
         let startup = vm.startup_index();
         let mut entity_class = vec![None; world.entities.len()];
         let mut zones = Vec::new();
-        for (ci, cls) in vm.script.classes.iter().enumerate() {
-            if Some(ci) == startup {
-                continue;
-            }
+        for (ci, cls) in vm.script.classes.iter().enumerate().filter(|&(ci, _)| Some(ci) != startup) {
             if let Some(e) = world.entity_by_name(&cls.name) {
                 entity_class[e] = Some(ci);
             } else if let Some(l) = world.locations.iter().position(|l| l.name() == Some(cls.name.as_str())) {
                 zones.push((l, ci));
             }
         }
-        let occupancy = vec![BTreeSet::new(); zones.len()];
         let mut waypoints = HashMap::new();
         for (pi, path) in scene.mission.paths.iter().enumerate() {
             for (wi, wp) in path.iter().enumerate() {
@@ -224,19 +223,15 @@ impl ScriptRuntime {
             }
         }
         let mut host = EngineHost::new(world);
-        for ei in 0..host.world.entities.len() {
-            if let Some(s) = host.world.entities[ei].sprite
-                && let Some(h) = scene.actions.heroes.get(&s)
-            {
-                if let Some(st) = h.stats.as_ref() {
-                    host.set_pc_table(ei, st.slots, st.skills);
+        for (ei, e) in host.world.entities.iter_mut().enumerate() {
+            if let Some(h) = e.sprite.and_then(|s| scene.actions.heroes.get(&s)) {
+                if let Some(st) = &h.stats {
+                    host.pc_tables.insert(ei, (st.slots, st.skills));
                 }
-                // Property 0 = PC arrow ammo (`GetProperty(_, 0)` at `0x571ff4`, used by H07
-                // archery contest `iNumberOfArrowAtTheBeginning`).
-                host.world.entities[ei].properties.insert(0, h.arrows() as i32);
+                // Property 0 = arrows (`0x571ff4`), used by H07's archery contest.
+                e.properties.insert(0, h.arrows() as i32);
             }
         }
-        let counters = MissionCounters::from_scene(scene);
         let filter_entities = (0..entity_class.len())
             .filter(|&e| entity_class[e].is_some_and(|ci| vm.script.classes[ci].func("FilterAIEvent").is_some()))
             .collect();
@@ -245,14 +240,14 @@ impl ScriptRuntime {
             host,
             player: Player::default(),
             tick: 0,
-            counters,
+            counters: MissionCounters::from_scene(scene),
             errors: Vec::new(),
             popup_auto_close: None,
             handler_calls: 0,
             startup,
             entity_class,
+            occupancy: vec![BTreeSet::new(); zones.len()],
             zones,
-            occupancy,
             in_building: BTreeSet::new(),
             waypoints,
             popup_shown: None,
@@ -263,8 +258,8 @@ impl ScriptRuntime {
         }
     }
 
-    /// One scene step with the NPCs' `FilterAIEvent` handlers available to the AI
-    /// (`crate::ai::filter`). Use it instead of `Scene::step` whenever a script runs.
+    /// One scene step with the NPCs' `FilterAIEvent` handlers available to the AI; use it instead of
+    /// `Scene::step` whenever a script runs.
     pub fn step_scene(&mut self, scene: &mut Scene, t: u64) {
         self.sync_filtered(scene);
         scene.ai.reveals = true;
@@ -272,16 +267,10 @@ impl ScriptRuntime {
             scene.step(t);
             return;
         }
-        let placeholder = MissionVm {
-            script: Script { version: 0.0, size: 0, classes: Vec::new(), object_ids: HashMap::new() },
-            instances: Vec::new(),
-            g_vars: Vec::new(),
-            max_call_depth: 0,
-        };
         let agent = ScriptFilter {
-            vm: std::mem::replace(&mut self.vm, placeholder),
-            host: std::mem::replace(&mut self.host, EngineHost::new(World::default())),
-            entity_class: std::mem::take(&mut self.entity_class),
+            vm: take(&mut self.vm),
+            host: take(&mut self.host),
+            entity_class: take(&mut self.entity_class),
             tick: self.tick,
             calls: 0,
             errors: Vec::new(),
@@ -296,54 +285,19 @@ impl ScriptRuntime {
         self.errors.extend(errors);
     }
 
-    /// `StartUp.Finalize(arg)` (`FUN_00404480`), once per mission. Game.exe calls it from the end
-    /// tally (`FUN_004c6ef0`): `Finalize(0)` on a won mission (`+0x4a52`, `0x4c7036`) and
-    /// `Finalize(1)` on a lost one (`+0x4a54`, `0x4c70c5`; `FUN_004e3260` sets it when the victory
-    /// flag `+0x4a50` is clear), both only while scripts run (`DAT_006c0691`) [bin]. Most Emb/Tac
-    /// scripts set their debrief end state there (`SetMissionEndState(1)`). The engine calls it on a
-    /// script defeat (below) and from `GameFlow::finish_mission` for every end **[eng]**.
+    /// `StartUp.Finalize(arg)` (`FUN_00404480`), once per mission: 0 on a won (`+0x4a52`, `0x4c7036`), 1 on a lost
+    /// one (`+0x4a54`, `0x4c70c5`) [bin]. Most Emb/Tac scripts set their debrief end state there. Called on a
+    /// script defeat and from `GameFlow::finish_mission` **[eng]**.
     pub fn finalize(&mut self, arg: i32) {
-        if std::mem::replace(&mut self.finalized, true) {
-            return;
-        }
-        self.call_startup(EventHandler::Finalize, &[arg]);
-    }
-
-    /// Whether [`Self::finalize`] ran.
-    pub fn finalized(&self) -> bool {
-        self.finalized
-    }
-
-    /// Fill PC action/skill tables from `profile.cpf` for any PC entity missing `Hero::stats`
-    /// (for example `TOTO` extra PCs).
-    fn populate_pc_tables(&mut self, stats: &crate::actions::stats::Stats) {
-        let pcs = self.host.world.pcs.clone();
-        for ei in pcs {
-            if self.host.has_pc_table(ei) {
-                continue;
-            }
-            if let Some(st) = self.host.world.entities[ei].profile.as_deref().and_then(|p| stats.pc(p)) {
-                self.host.set_pc_table(ei, st.slots, st.skills);
-            }
+        if !std::mem::replace(&mut self.finalized, true) {
+            self.call_startup("Finalize", &[arg]);
         }
     }
 
-    /// Classes bound to no entity or zone (besides StartUp): e.g. FLIM elements and bonuses, which
-    /// carry no script name in the data.
-    pub fn unbound_classes(&self) -> Vec<&str> {
-        let bound: BTreeSet<usize> =
-            self.entity_class.iter().flatten().chain(self.waypoints.values()).copied().chain(self.zones.iter().map(|z| z.1)).collect();
-        (0..self.vm.script.classes.len())
-            .filter(|c| Some(*c) != self.startup && !bound.contains(c))
-            .map(|c| self.vm.script.classes[c].name.as_str())
-            .collect()
-    }
-
-    /// An actor reached waypoint `wp` of RAIL path `path`: runs that waypoint's `ReachPoint(actor)`
-    /// if it has a script (for the patrol / AI code; `FUN_004105e7` / `FUN_004ac036` call sites).
+    /// `ReachPoint(actor)` of waypoint `wp` of RAIL path `path` (`FUN_004105e7` / `FUN_004ac036`).
     pub fn reach_point(&mut self, path: usize, wp: usize, actor: usize) -> Option<Value> {
         let ci = *self.waypoints.get(&(path, wp))?;
-        let r = self.call(ci, "ReachPoint", &[handle(tag::ACTOR, actor) as i32], Some(actor));
+        let r = self.call(ci, "ReachPoint", &[actor_arg(Some(actor))], Some(actor));
         self.process_messages();
         r
     }
@@ -351,10 +305,9 @@ impl ScriptRuntime {
     /// Calls `handler` on class `ci` with `args` (padded/truncated to the function's parameters).
     pub fn call(&mut self, ci: usize, handler: &str, args: &[i32], context: Option<usize>) -> Option<Value> {
         let n = self.vm.script.classes.get(ci)?.func(handler)?.nparams();
-        let argv: Vec<Value> = (0..n).map(|k| Value::from_i32(args.get(k).copied().unwrap_or(0))).collect();
         self.host.context = context;
         self.handler_calls += 1;
-        match self.vm.call_handler(ci, handler, &argv, &mut self.host, HANDLER_BUDGET) {
+        match self.vm.call_handler(ci, handler, &arguments(args, n), &mut self.host, HANDLER_BUDGET) {
             Ok(r) => Some(r.return_value.unwrap_or(Value::ZERO)),
             Err(e) => {
                 self.errors.push(format!("tick {}: {e}", self.tick));
@@ -363,36 +316,36 @@ impl ScriptRuntime {
         }
     }
 
-    fn call_startup(&mut self, handler: EventHandler, args: &[i32]) -> Option<Value> {
-        let s = self.startup?;
-        self.call(s, handler.as_str(), args, None)
+    fn call_startup(&mut self, handler: &str, args: &[i32]) -> Option<Value> {
+        self.call(self.startup?, handler, args, None)
     }
 
     /// Mission startup: `StartUp.Initialize`, every object's `Initialize`, `StartUp.PostInitialize`.
-    pub fn start(&mut self, scene: &Scene) {
-        if self.started {
+    pub fn start(&mut self, _scene: &Scene) {
+        if std::mem::replace(&mut self.started, true) {
             return;
         }
-        self.started = true;
-        self.call_startup(EventHandler::Initialize, &[0]);
+        self.call_startup("Initialize", &[0]);
         for ci in 0..self.vm.script.classes.len() {
             if Some(ci) != self.startup {
-                let ctx = self.entity_class.iter().position(|c| *c == Some(ci));
-                self.call(ci, "Initialize", &[], ctx);
+                self.call(ci, "Initialize", &[], self.entity_of_class(ci));
             }
         }
-        self.call_startup(EventHandler::PostInitialize, &[]);
+        self.call_startup("PostInitialize", &[]);
         self.process_messages();
         self.launch_sequences();
         // Initial zone contents do not fire events [I]: occupancy starts from the startup state.
         for z in 0..self.zones.len() {
             self.occupancy[z] = self.zone_contents(z);
         }
-        let _ = scene;
+    }
+
+    fn entity_of_class(&self, ci: usize) -> Option<usize> {
+        self.entity_class.iter().position(|c| *c == Some(ci))
     }
 
     fn launch_sequences(&mut self) {
-        for s in std::mem::take(&mut self.host.new_sequences) {
+        for s in take(&mut self.host.new_sequences) {
             self.player.launch(s);
         }
     }
@@ -417,10 +370,10 @@ impl ScriptRuntime {
             let left: Vec<usize> = self.occupancy[z].difference(&now).copied().collect();
             self.occupancy[z] = now;
             for e in left {
-                self.call(ci, "ExitZone", &[handle(tag::ACTOR, e) as i32], Some(e));
+                self.call(ci, "ExitZone", &[actor_arg(Some(e))], Some(e));
             }
             for e in entered {
-                self.call(ci, "EnterZone", &[handle(tag::ACTOR, e) as i32], Some(e));
+                self.call(ci, "EnterZone", &[actor_arg(Some(e))], Some(e));
             }
         }
     }
@@ -444,19 +397,15 @@ impl ScriptRuntime {
                 }
                 None => self.host.diag(format!("message {} to actor {:?} without script class", m.msg, m.target)),
             }
-            if std::mem::take(&mut self.host.debrief_requested) {
-                self.call_startup(EventHandler::Debrief, &[]);
+            if take(&mut self.host.debrief_requested) {
+                self.call_startup("Debrief", &[]);
             }
         }
     }
 
-    /// One game tick (40 ms): read hero/patrol positions from `scene`, run the scripts, write
-    /// the scripted state back. Call it once per scene tick, with the scene clock equal to
-    /// [`Self::tick`] (both start at 0).
+    /// One game tick (40 ms), with the scene clock equal to [`Self::tick`] (both start at 0).
     pub fn tick(&mut self, scene: &mut Scene) {
-        if !self.started {
-            self.start(scene);
-        }
+        self.start(scene);
         self.host.tick = self.tick;
         self.sync_actions(scene);
         self.sync_from_scene(scene);
@@ -473,27 +422,24 @@ impl ScriptRuntime {
         self.update_zones();
         if self.tick.is_multiple_of(anim::TICKS_PER_SECOND) {
             let sec = (self.tick / anim::TICKS_PER_SECOND) as i32;
-            self.call_startup(EventHandler::Hourglass, &[sec]);
+            self.call_startup("Hourglass", &[sec]);
             for ci in 0..self.vm.script.classes.len() {
                 if Some(ci) == self.startup || self.vm.script.classes[ci].func("Hourglass").is_none() {
                     continue;
                 }
-                let ent = self.entity_class.iter().position(|c| *c == Some(ci));
+                let ent = self.entity_of_class(ci);
                 if ent.is_none_or(|e| self.host.world.entities[e].active) {
                     self.call(ci, "Hourglass", &[], ent);
                 }
             }
-            if sec % 3 == 0 || std::mem::take(&mut self.host.end_check_requested) {
-                let r = self.call_startup(EventHandler::CheckVictoryCondition, &[sec]);
+            if sec % 3 == 0 || take(&mut self.host.end_check_requested) {
+                let r = self.call_startup("CheckVictoryCondition", &[sec]);
                 match r.map(|v| v.as_i32()) {
-                    // `0x4c7215..0x4c7243`: result 1 while `+0x4a50 == 0` → `FUN_004e3220`; the
-                    // victory flag is `host.outcome == Some(Victory)` and `GameFlow::mission_end`
-                    // picks `show` from the mission type.
+                    // `0x4c7215..0x4c7243`; `GameFlow::mission_end` picks `FUN_004e3220`'s `show`.
                     Some(1) => self.host.outcome = self.host.outcome.or(Some(Outcome::Victory)),
-                    // Result 2 after the flag: `FUN_004e3260` still sees `+0x4a50` → won (`+0x4a52`).
+                    // `FUN_004e3260` still sees `+0x4a50`: won (`+0x4a52`).
                     Some(2) if self.host.outcome == Some(Outcome::Victory) => self.host.victory.end = true,
                     Some(2) if self.host.outcome.is_none() => {
-                        // Script defeat → `+0x4a53` → `FUN_004e3260` → `+0x4a54` → `Finalize(1)`.
                         self.host.outcome = Some(Outcome::Defeat);
                         self.finalize(1);
                     }
@@ -501,8 +447,8 @@ impl ScriptRuntime {
                 }
             }
         }
-        if std::mem::take(&mut self.host.debrief_requested) {
-            self.call_startup(EventHandler::Debrief, &[]);
+        if take(&mut self.host.debrief_requested) {
+            self.call_startup("Debrief", &[]);
         }
         self.process_messages();
         self.launch_sequences();
@@ -521,190 +467,121 @@ impl ScriptRuntime {
         self.tick += 1;
     }
 
-    /// Sherwood reserve piles (`RHSectorProduction`): once `InitializeProductionZones` (`#199`/`#200`)
-    /// has named the spawn points, lay out each item sector's stock (`0x580b70`) and the collected
-    /// relics (`0x580e80`); then keep the
-    /// leaving recount (`0x580430`) in the HQ link for `Campaign::absorb` **[bin]**.
+    /// Sherwood reserve piles (`RHSectorProduction`): once #199/#200 named the spawn points, lays out each
+    /// item sector's stock (`0x580b70`) and the relics (`0x580e80`); then keeps the leaving recount (`0x580430`)
+    /// in the HQ link for `Campaign::absorb` **[bin]**.
     fn sync_reserve(&mut self, scene: &mut Scene) {
-        if !self.host.hq.in_hq {
+        let host = &mut self.host;
+        if !host.hq.in_hq {
             return;
         }
         let bonuses = &mut scene.world.bonuses;
-        if !bonuses.reserve_spawned() && !self.host.production.is_empty() {
-            let w = &self.host.world;
-            let piles: Vec<crate::world::bonuses::ReservePile> = self
-                .host
+        if !bonuses.reserve_spawned() && !host.production.is_empty() {
+            let place = |&h: &u32| host.world.locations.get(unhandle(h, tag::LOCATION)?).map(|l| (l.pos, l.layer));
+            let places = |points: &[u32]| points.iter().filter_map(place).collect::<Vec<_>>();
+            let piles: Vec<ReservePile> = host
                 .production
                 .iter()
-                .filter_map(|(&sec, (_, _, pts))| {
-                    let kind = crate::campaign::ProductionKind::from_index(usize::try_from(sec).ok()?)?;
-                    let bonus_kind = crate::world::bonuses::reserve_bonus_kind(kind.item_id()?)?;
-                    let stock = *self.host.hq.reserve.get(kind as usize)?;
-                    let points = pts
-                        .iter()
-                        .filter_map(|&h| {
-                            let l = w.locations.get(crate::script::world::unhandle(h, crate::script::world::tag::LOCATION)?)?;
-                            Some((l.pos, l.layer))
-                        })
-                        .collect();
-                    Some(crate::world::bonuses::ReservePile { kind: bonus_kind, stock, points })
+                .filter_map(|(&sector, (_, _, points))| {
+                    let kind = ProductionKind::from_index(usize::try_from(sector).ok()?)?;
+                    let stock = *host.hq.reserve.get(kind as usize)?;
+                    Some(ReservePile { kind: reserve_bonus_kind(kind.item_id()?)?, stock, points: places(points) })
                 })
                 .collect();
             bonuses.spawn_reserve(&piles, &mut scene.sprites);
-            // Sector 12 lays the collected relics on its own points (`0x580e80`) **[bin]**.
-            let trophy_points: Vec<((f32, f32), u16)> = self
-                .host
-                .production
-                .get(&(crate::campaign::ProductionKind::Trophies as i32))
-                .map(|(_, _, pts)| {
-                    pts.iter()
-                        .filter_map(|&h| {
-                            let l = w.locations.get(crate::script::world::unhandle(h, crate::script::world::tag::LOCATION)?)?;
-                            Some((l.pos, l.layer))
-                        })
-                        .collect()
-                })
-                .unwrap_or_default();
-            bonuses.spawn_trophies(&self.host.hq.relics, &trophy_points, &mut scene.sprites);
+            let trophies = host.production.get(&(ProductionKind::Trophies as i32));
+            let trophies = trophies.map(|(_, _, points)| places(points)).unwrap_or_default();
+            bonuses.spawn_trophies(&host.hq.relics, &trophies, &mut scene.sprites);
         }
         if bonuses.reserve_spawned() {
             let left = bonuses.reserve_left();
-            let per_sector = crate::campaign::ProductionKind::ALL
-                .iter()
-                .filter(|k| k.is_item())
-                .map(|k| k.item_id().and_then(crate::world::bonuses::reserve_bonus_kind).map_or(0, |b| left[usize::from(b)]))
-                .collect();
-            self.host.hq.reserve_left = Some(per_sector);
+            let items = ProductionKind::ALL.iter().filter(|k| k.is_item());
+            let left_of = |k: &ProductionKind| {
+                k.item_id().and_then(reserve_bonus_kind).map_or(0, |b| left[usize::from(b)])
+            };
+            host.hq.reserve_left = Some(items.map(left_of).collect());
         }
     }
 
-    /// Update live `RHMissionStat` counters from current entity deaths and hero level-ups
-    /// (`0x493cc6`, `0x4a2577`, `0x4a5a3d`, `0x49fcbb`) **[bin]**.
+    /// Deaths and hero level-ups since the last call (`0x493cc6`, `0x4a2577`, `0x4a5a3d`, `0x49fcbb`) **[bin]**.
     pub fn update_counters(&mut self, scene: &Scene) {
+        let c = &mut self.counters;
         for (ei, e) in self.host.world.entities.iter().enumerate() {
-            match e.kind {
-                EntityKind::Soldier if !e.ally => {
-                    let dead = e.dead
-                        || e.sprite
-                            .and_then(|s| scene.actions.npcs.get(&s))
-                            .is_some_and(|n| n.state == crate::actions::NpcState::Dead || n.health <= 0);
-                    if dead && self.counters.seen_dead_enemies.insert(ei) {
-                        self.counters.enemies_killed += 1;
-                        self.counters.kill_score += crate::ui::stats::SCORE_ENEMY_KILLED;
-                    }
-                }
-                EntityKind::Soldier => {
-                    let dead = e.dead
-                        || e.sprite
-                            .and_then(|s| scene.actions.npcs.get(&s))
-                            .is_some_and(|n| n.state == crate::actions::NpcState::Dead || n.health <= 0);
-                    if dead && self.counters.seen_dead_allies.insert(ei) {
-                        self.counters.allied_soldiers_lost += 1;
-                    }
-                }
-                k if k.is_pc() => {
-                    let dead = e.dead
-                        || e.sprite
-                            .and_then(|s| scene.actions.heroes.get(&s))
-                            .is_some_and(|h| {
-                                h.state == Some(crate::actions::NpcState::Dead) || h.health <= 0
-                            });
-                    if dead && self.counters.seen_dead_heroes.insert(ei) {
-                        self.counters.merry_men_lost += 1;
-                    }
-                }
-                _ => {}
+            if !(e.kind == EntityKind::Soldier || e.kind.is_pc()) || !is_dead(e, scene) || !c.seen_dead.insert(ei) {
+                continue;
+            }
+            if e.kind.is_pc() {
+                c.merry_men_lost += 1;
+            } else if e.ally {
+                c.allied_soldiers_lost += 1;
+            } else {
+                c.enemies_killed += 1;
+                c.kill_score += score::SCORE_ENEMY_KILLED;
             }
         }
-        // `0x49fcbb`: only a PC's in-mission experience gain that changes its level scores
-        // (`0x49fc80`); `#242 SetExperiences` writes the levels directly (`0x51d540`) and scores
-        // nothing [bin].
-        self.counters.xp_score =
-            i32::try_from(scene.actions.level_ups).unwrap_or(i32::MAX / 2) * crate::ui::stats::SCORE_LEVEL_UP_BONUS;
+        // Only in-mission experience (`0x49fc80`); #242 writes the levels directly (`0x51d540`) [bin].
+        c.xp_score = i32::try_from(scene.actions.level_ups).unwrap_or(i32::MAX / 2) * score::SCORE_LEVEL_UP_BONUS;
     }
 
-    /// Build the end-of-mission [`crate::ui::stats::MissionStats`] snapshot (`RHMissionStat` +
-    /// `FUN_004e3260`) **[bin]**. Call before `GameFlow::absorb_script` drains `host.purse` / `host.hq`.
+    /// The end-of-mission statistics (`FUN_004e3260`) **[bin]**. Call before `GameFlow::absorb_script` drains
+    /// `host.purse` / `host.hq`.
     pub fn collect_mission_stats(
         &mut self,
         scene: &Scene,
         outcome: Outcome,
         is_ambush: bool,
         victory_recruits: u32,
-    ) -> crate::ui::stats::MissionStats {
+    ) -> score::MissionStats {
         self.update_counters(scene);
+        let (c, w) = (&self.counters, &self.host.world);
         let mut total_enemies = 0u32;
-        let mut lives_spared = 0u32;
         let mut enemies_killed = 0u32;
         let mut enemies_neutralized = 0u32;
-        for e in &self.host.world.entities {
-            if e.kind == EntityKind::Soldier && !e.ally {
-                total_enemies += 1;
+        for e in w.entities.iter().filter(|e| e.kind == EntityKind::Soldier && !e.ally) {
+            total_enemies += 1;
+            if is_dead(e, scene) {
+                enemies_killed += 1;
+            } else {
                 let npc = e.sprite.and_then(|s| scene.actions.npcs.get(&s));
-                let dead = e.dead
-                    || npc.is_some_and(|n| n.state == crate::actions::NpcState::Dead || n.health <= 0);
-                if dead {
-                    enemies_killed += 1;
-                } else {
-                    lives_spared += 1;
-                    let ko = e.ko
-                        || npc.is_some_and(|n| {
-                            matches!(n.state, crate::actions::NpcState::KnockedOut { .. })
-                        });
-                    let tied = e.tied || npc.is_some_and(|n| n.tied);
-                    if ko || tied {
-                        enemies_neutralized += 1;
-                    }
-                }
+                let down = npc.is_some_and(|n| n.tied || matches!(n.state, NpcState::KnockedOut { .. }));
+                enemies_neutralized += u32::from(e.ko || e.tied || down);
             }
         }
         if total_enemies == 0 {
-            total_enemies = self.counters.total_enemies;
-            lives_spared = total_enemies.saturating_sub(self.counters.enemies_killed);
-            enemies_killed = self.counters.enemies_killed;
+            (total_enemies, enemies_killed) = (c.total_enemies, c.enemies_killed);
         }
 
-        // Exact score formula (`0x450b60` + `0x4e3260`) [bin].
-        let mut mission_score = self.counters.kill_score
-            + self.counters.coffer_score
-            + self.counters.relic_score
-            + self.counters.xp_score;
-        if outcome == Outcome::Victory {
-            mission_score +=
-                enemies_neutralized as i32 * crate::ui::stats::SCORE_ENEMY_NEUTRALIZED;
+        // `0x450b60` + `0x4e3260` [bin].
+        let mut mission_score = c.kill_score + c.coffer_score + c.relic_score + c.xp_score;
+        let won = outcome == Outcome::Victory;
+        if won {
+            mission_score += enemies_neutralized as i32 * score::SCORE_ENEMY_NEUTRALIZED;
             if !is_ambush {
-                mission_score += crate::ui::stats::SCORE_MISSION_WIN_BONUS;
+                mission_score += score::SCORE_MISSION_WIN_BONUS;
             }
         }
 
-        // Named PCs recruited via #232 `AddPCToGang`, excluding any who died (`0x493ce3`).
-        let dead_profiles: BTreeSet<u32> = self
-            .host
-            .world
-            .entities
-            .iter()
-            .filter(|e| e.kind.is_pc() && e.dead)
-            .filter_map(|e| e.profile.as_deref().and_then(crate::campaign::pc_index))
-            .collect();
+        // Named PCs recruited by #232, except the dead (`0x493ce3`).
+        let died = |p: u32| w.entities.iter().any(|e| e.kind.is_pc() && e.dead && e.pc_index() == Some(p));
         let mut joined_profiles = Vec::new();
         for &p in &self.host.hq.gang_added {
-            if !dead_profiles.contains(&p) && !joined_profiles.contains(&p) {
+            if !died(p) && !joined_profiles.contains(&p) {
                 joined_profiles.push(p);
             }
         }
 
-        crate::ui::stats::MissionStats {
+        score::MissionStats {
             outcome,
             money_raised: self.host.purse,
-            money_in_coffers: self.counters.money_in_coffers,
-            money_on_characters: self.counters.money_on_characters,
-            lives_spared,
+            money_in_coffers: c.money_in_coffers,
+            money_on_characters: c.money_on_characters,
+            lives_spared: total_enemies.saturating_sub(enemies_killed),
             total_enemies,
             enemies_killed,
             enemies_neutralized,
-            new_men_recruited: if outcome == Outcome::Victory { victory_recruits } else { 0 },
-            merry_men_lost: self.counters.merry_men_lost,
-            allied_soldiers_lost: self.counters.allied_soldiers_lost,
+            new_men_recruited: if won { victory_recruits } else { 0 },
+            merry_men_lost: c.merry_men_lost,
+            allied_soldiers_lost: c.allied_soldiers_lost,
             mission_score,
             duration_secs: (self.tick / anim::TICKS_PER_SECOND) as u32,
             joined_profiles,
@@ -714,10 +591,8 @@ impl ScriptRuntime {
         }
     }
 
-    /// Scrolls a hero picked up this tick (`ScrollEvent::Collected` from `Scene::world.scrolls`):
-    /// runs the scroll class's `IsTaken(hero)` (`FUN_004ba4e0`, pickup sound 0xc0). A non-zero return
-    /// takes the scroll off the map; zero leaves it to be taken again. Scrolls without a script
-    /// class keep the world module's default (Game.exe: nothing happens, the scroll stays).
+    /// Scrolls picked up this tick: `IsTaken(hero)` (`FUN_004ba4e0`, sound 0xc0); a zero result leaves the
+    /// scroll on the map. Without a script class the world module's default stays (Game.exe: the scroll stays).
     fn scrolls_taken(&mut self, scene: &mut Scene) {
         for ev in scene.drain_scroll_events() {
             let crate::world::ScrollEvent::Collected { scroll, hero, .. } = ev;
@@ -726,105 +601,71 @@ impl ScriptRuntime {
             self.host.sound_events.push(SoundEvent::Effect { id: 0xc0, pos: Some(pos) });
             let Some(ci) = self.entity_class[se] else { continue };
             let he = self.host.world.entity_of_sprite(hero);
-            let arg = he.map_or(0, |h| handle(tag::ACTOR, h) as i32);
-            let taken = self.call(ci, "IsTaken", &[arg], he).is_some_and(|v| v.as_i32() != 0);
+            let taken = self.call(ci, "IsTaken", &[actor_arg(he)], he).is_some_and(|v| v.as_bool());
             scene.world.scrolls.set_taken(scroll, taken, &mut scene.sprites);
         }
     }
 
-    /// Bonus items a hero picked up this tick (`BonusEvent::Collected` from `Scene::world.bonuses`):
-    /// marks the ZORG bonus entity picked up so `#235 IsBonusItemPickedUp` sees it, and credits
-    /// `BONUS_GoldBagsRansom` (`AddMoney`) to the script/campaign purse (`FUN_00450b60(1, amount)`).
+    /// Bonuses picked up this tick: for #235, the purse (`FUN_00450b60(1, amount)`) and the score.
     fn bonuses_taken(&mut self, scene: &mut Scene) {
         for ev in scene.drain_bonus_events() {
             let crate::world::BonusEvent::Collected { bonus, kind, value, .. } = ev;
-            match crate::world::bonus_effect(kind, value) {
-                Some(crate::world::BonusEffect::AddMoney(amount)) => {
+            match bonus_effect(kind, value) {
+                Some(BonusEffect::AddMoney(amount)) => {
                     self.host.purse += amount;
-                    // Dropped coins (thrown purses, beggar alms) only return gold already counted:
-                    // crediting them would farm unbounded score from purse throws **[inf]**.
+                    // Dropped coins (thrown purses, alms) are gold already counted **[inf]**.
                     if !scene.world.bonuses.is_dynamic(bonus) {
-                        self.counters.coffer_score += crate::ui::stats::coffer_score(amount);
+                        self.counters.coffer_score += score::coffer_score(amount);
                     }
                 }
-                Some(crate::world::BonusEffect::Relic(_)) => {
-                    self.counters.relic_score += crate::ui::stats::SCORE_RELIC_BONUS;
-                }
+                Some(BonusEffect::Relic(_)) => self.counters.relic_score += score::SCORE_RELIC_BONUS,
                 _ => {}
             }
-            let Some(be) = self.host.world.slot_entity(EntityKind::Bonus, bonus) else { continue };
-            self.host.mark_bonus_picked_up(be);
+            self.host.picked_up_bonuses.extend(self.host.world.slot_entity(EntityKind::Bonus, bonus));
         }
     }
 
-    /// `BOOM` targets hit or interacted with this tick (`TargetEvent` from `Scene::world.targets`):
-    /// dispatches the target class's `ActivatedBy*` handler (`RHElementTarget::HandleEvent`,
-    /// `0x4bc1d0..0x4bc374`, `0x4bae60`) with the acting hero handle as argument and context.
+    /// `BOOM` targets hit or used this tick: `ActivatedBy*(hero)` of their class (`RHElementTarget::HandleEvent`,
+    /// `0x4bc1d0..0x4bc374`, `0x4bae60`).
     fn targets_activated(&mut self, scene: &mut Scene) {
         for ev in scene.world.targets.drain_events() {
-            let (target, hero, handler, fallback) = match ev {
-                crate::world::TargetEvent::Arrow { target, hero } => {
-                    (target, hero, "ActivatedByArrow", None)
-                }
-                crate::world::TargetEvent::Stone { target, hero } => {
-                    (target, hero, "ActivatedByStone", None)
-                }
-                crate::world::TargetEvent::Apple { target, hero } => {
-                    (target, hero, "ActivatedByApple", None)
-                }
-                crate::world::TargetEvent::Heal { target, hero } => {
-                    (target, hero, "ActivatedByHeal", None)
-                }
-                crate::world::TargetEvent::Listen { target, hero } => {
-                    (target, hero, "ActivatedByListenable", None)
-                }
-                crate::world::TargetEvent::Interact { target, hero, kind } => {
+            let mut fallback = None;
+            let (target, hero, handler) = match ev {
+                TargetEvent::Arrow { target, hero } => (target, hero, "ActivatedByArrow"),
+                TargetEvent::Stone { target, hero } => (target, hero, "ActivatedByStone"),
+                TargetEvent::Apple { target, hero } => (target, hero, "ActivatedByApple"),
+                TargetEvent::Heal { target, hero } => (target, hero, "ActivatedByHeal"),
+                TargetEvent::Listen { target, hero } => (target, hero, "ActivatedByListenable"),
+                TargetEvent::Interact { target, hero, kind } => {
                     scene.play_hero_action(hero, kind.hero_action());
-                    let fb = (kind == crate::world::TargetInteractKind::Search)
-                        .then_some("ActivatedBySearch");
-                    (target, hero, kind.script_handler(), fb)
+                    if kind == crate::world::TargetInteractKind::Search {
+                        fallback = Some("ActivatedBySearch");
+                    }
+                    (target, hero, kind.script_handler())
                 }
             };
-            let Some(te) = self.host.world.slot_entity(EntityKind::Target, target) else {
-                continue;
-            };
-            // `#263 LinkTargetToPatch`: activating a BOOM target activates its linked patches/elements
-            // even when the target itself defines no script handler.
-            let linked: Vec<usize> = self.host.linked_target_patches(te).to_vec();
-            for le in linked {
-                if let Some(en) = self.host.world.entities.get_mut(le) {
-                    match en.kind {
-                        EntityKind::Patch => {
-                            let slot = en.slot;
-                            en.active = true;
-                            scene.set_patch_active(slot, true, self.tick);
-                        }
-                        EntityKind::Element => {
-                            en.active = true;
-                        }
-                        _ => {}
-                    }
+            let Some(te) = self.host.world.slot_entity(EntityKind::Target, target) else { continue };
+            // The linked patches/elements (#263) go on even without a handler.
+            for &le in self.host.linked_target_patches.get(&te).into_iter().flatten() {
+                let Some(en) = self.host.world.entities.get_mut(le).filter(|e| e.kind.is_anim()) else { continue };
+                en.active = true;
+                if en.kind == EntityKind::Patch {
+                    scene.set_patch_active(en.slot, true, self.tick);
                 }
             }
-            let Some(ci) = self.entity_class[te] else {
-                continue;
-            };
-            let he = self.host.world.entity_of_sprite(hero);
-            let arg = he.map_or(0, |h| handle(tag::ACTOR, h) as i32);
-            let chosen = if self.vm.script.classes[ci].func(handler).is_some() {
-                handler
-            } else if let Some(fb) = fallback.filter(|f| self.vm.script.classes[ci].func(f).is_some()) {
-                fb
-            } else {
-                continue;
-            };
-            self.call(ci, chosen, &[arg], he);
+            let Some(ci) = self.entity_class[te] else { continue };
+            let class = &self.vm.script.classes[ci];
+            if let Some(name) = [Some(handler), fallback].into_iter().flatten().find(|n| class.func(n).is_some()) {
+                let he = self.host.world.entity_of_sprite(hero);
+                self.call(ci, name, &[actor_arg(he)], he);
+            }
         }
     }
 
-    /// Apply the natives' world-object requests to the scene.
+    /// Apply the natives' requests to the scene.
     fn apply_world_ops(&mut self, scene: &mut Scene) {
-        for op in std::mem::take(&mut self.host.world_ops) {
+        for op in take(&mut self.host.world_ops) {
+            let sprite = |entity: usize| self.host.world.entities[entity].sprite;
             match op {
                 WorldOp::Patch { patch, active: true } => {
                     scene.activate_patch(patch, self.tick);
@@ -845,125 +686,93 @@ impl ScriptRuntime {
                     scene.world.scrolls.set_status(scroll, status, &mut scene.sprites);
                 }
                 WorldOp::Noise { pos, area, layer, radius } => {
-                    // Heard by the AI on the next scene step (`Ai::stimuli`); no source sprite.
-                    // `MakeNoise(loc, 0 | 1)`: `FUN_0048ce80` lifts `(pos, area, layer)` to get `z`,
-                    // noise type 0xb (400) / 0xc (500) [bin].
+                    // `FUN_0048ce80` lifts `(pos, area, layer)` to get `z` [bin].
                     use crate::actions::{Noise, noise_type as nt};
-                    let ty = if radius > 400.0 { nt::SCRIPT_500 } else { nt::SCRIPT_400 };
+                    let game_type = if radius > 400.0 { nt::SCRIPT_500 } else { nt::SCRIPT_400 };
                     let z = scene.height_at(pos, area, layer);
-                    scene.actions.stimuli.noises.push(Noise { pos, z, radius, source: usize::MAX, game_type: ty });
+                    scene.actions.stimuli.noises.push(Noise { pos, z, radius, source: usize::MAX, game_type });
                 }
                 WorldOp::Stare { entity, at, ticks } => {
-                    if let Some(s) = self.host.world.entities[entity].sprite {
-                        let mut ai = std::mem::take(&mut scene.ai);
-                        ai.stare_at(scene, s, at, ticks, self.tick);
-                        scene.ai = ai;
+                    if let Some(s) = sprite(entity) {
+                        with_ai(scene, |ai, scene| ai.stare_at(scene, s, at, ticks, self.tick));
                     }
                 }
                 WorldOp::AlertPath { entity } => {
-                    if let Some(s) = self.host.world.entities[entity].sprite {
-                        let mut ai = std::mem::take(&mut scene.ai);
-                        ai.switch_to_alert_path(scene, s);
-                        scene.ai = ai;
+                    if let Some(s) = sprite(entity) {
+                        with_ai(scene, |ai, scene| ai.switch_to_alert_path(scene, s));
                     }
                 }
             }
         }
-        // `DeclareAsCombatTrainer` (#214, `FUN_00579160`): soldier `+0x496 = 1` (the human
-        // invulnerability byte, `Scene::on_npc_hit`) and `+0xa39 = 1` (no sword-stance steps, `ai`).
-        for e in self.host.world.entities.iter().filter(|e| e.combat_trainer) {
-            if let Some(s) = e.sprite {
-                scene.actions.invulnerable.insert(s);
-            }
+        let trainers = self.host.world.entities.iter().filter(|e| e.combat_trainer);
+        scene.actions.invulnerable.extend(trainers.filter_map(|e| e.sprite));
+        for (gate, slot, value) in take(&mut self.host.gate_flag_ops) {
+            scene.world.patches.set_gate_flag(gate, slot, value, scene.nav.as_mut());
         }
-        for (gate, slot, value) in self.host.take_gate_flag_ops() {
-            scene
-                .world
-                .patches
-                .set_gate_flag(gate, slot, value, scene.nav.as_mut());
-        }
-        for target in self.host.take_target_take_ops() {
+        for target in take(&mut self.host.target_take_ops) {
             scene.world.targets.toggle_take_target(target);
         }
-        scene.repulsive_points = self
-            .host
-            .repulsive_points()
-            .values()
-            .map(|rp| (rp.pos, rp.radius, rp.strength, rp.kind))
-            .collect();
+        let points = self.host.repulsive_points.values();
+        scene.repulsive_points = points.map(|rp| (rp.pos, rp.radius, rp.strength, rp.kind)).collect();
     }
 
-    /// `SetAIState` (#125) requests of this tick's handlers (and of the filters run during the
-    /// scene step), applied to the AI after the handlers and before the next mirror refresh in
-    /// [`Self::sync_ai`] (review B4).
+    /// `SetAIState` (#125) requests of this tick's handlers and of the filters during the scene step.
     fn apply_ai_state_writes(&mut self, scene: &mut Scene) {
-        for (e, state) in std::mem::take(&mut self.host.ai_state_writes) {
+        for (e, state) in take(&mut self.host.ai_state_writes) {
             let Some(s) = self.host.world.entities.get(e).and_then(|en| en.sprite) else { continue };
-            let mut ai = std::mem::take(&mut scene.ai);
-            if !ai.script_set_state(scene, s, state, self.tick) {
+            if !with_ai(scene, |ai, scene| ai.script_set_state(scene, s, state, self.tick)) {
                 self.host.diag(format!("SetAIState({e}, {state}): no AI"));
             }
-            scene.ai = ai;
         }
     }
 
-    /// Scrolls carried by NPCs (`AttachScrollToNPC`) are hidden; when the carrier goes down
-    /// (dead / knocked out / tied, or removed) the scroll drops where it stands **[I]**.
+    /// Scrolls carried by NPCs are hidden; when the carrier goes down the scroll drops where it stands **[I]**.
     fn drop_carried_scrolls(&mut self, scene: &mut Scene) {
         let w = &mut self.host.world;
         for i in 0..w.entities.len() {
-            let Some(se) = w.entities[i].carried_scroll else { continue };
-            let carrier = &w.entities[i];
+            let carrier = &mut w.entities[i];
+            let Some(se) = carrier.carried_scroll else { continue };
             let down = carrier.hs() || !carrier.present();
             let pos = carrier.pos;
-            let slot = w.entities[se].slot;
-            w.entities[se].pos = pos;
-            scene.world.scrolls.place(slot, pos, down, &mut scene.sprites);
             if down {
-                w.entities[i].carried_scroll = None;
+                carrier.carried_scroll = None;
             }
+            w.entities[se].pos = pos;
+            scene.world.scrolls.place(w.entities[se].slot, pos, down, &mut scene.sprites);
         }
     }
 
-    /// Beggars (`crate::world::beggars`): tell the scene which NPCs hold a scroll
-    /// (`AttachScrollToNPC`, `+0x500`) and mirror the scroll statuses a sale revealed into
-    /// `GetScrollStatus` (#193).
+    /// Beggars (`crate::world::beggars`): which NPCs hold a scroll (`+0x500`), and the statuses a sale revealed.
     fn sync_beggars(&mut self, scene: &mut Scene) {
         let w = &mut self.host.world;
-        for (scroll, status) in std::mem::take(&mut scene.world.beggars.script_sync) {
+        let beggars = &mut scene.world.beggars;
+        for (scroll, status) in take(&mut beggars.script_sync) {
             if let Some(e) = w.slot_entity(EntityKind::Scroll, scroll) {
                 w.entities[e].scroll_status = status as i32;
             }
         }
-        // A hero took the scroll an NPC was holding (element `0xaf`): detach it (`+0x500 = 0`).
-        for npc in std::mem::take(&mut scene.world.beggars.detached) {
+        // A hero took the scroll an NPC was holding (element `0xaf`).
+        for npc in take(&mut beggars.detached) {
             if let Some(e) = w.entity_of_sprite(npc) {
                 w.entities[e].carried_scroll = None;
             }
         }
-        let (mut holding, mut carried, mut held) = (Vec::new(), Vec::new(), Vec::new());
-        for e in &w.entities {
-            if let Some(se) = e.carried_scroll {
-                carried.push(w.entities[se].slot);
-                holding.extend(e.sprite);
-                held.extend(e.sprite.map(|s| (s, w.entities[se].slot)));
-            }
-        }
-        scene.world.beggars.holding = holding;
-        scene.world.beggars.carried_scrolls = carried;
-        scene.world.beggars.held = held;
+        let carriers: Vec<_> =
+            w.entities.iter().filter_map(|e| Some((e.sprite, w.entities[e.carried_scroll?].slot))).collect();
+        beggars.holding = carriers.iter().filter_map(|c| c.0).collect();
+        beggars.carried_scrolls = carriers.iter().map(|c| c.1).collect();
+        beggars.held = carriers.iter().filter_map(|&(s, slot)| Some((s?, slot))).collect();
     }
 
-    /// Sound requests of the scripts since the last call (for `crate::audio`).
     pub fn take_sound_events(&mut self) -> Vec<SoundEvent> {
-        std::mem::take(&mut self.host.sound_events)
+        take(&mut self.host.sound_events)
     }
 
-    /// Sync hero thefts and combat/KO/dead/tied states from `Scene::actions` into `EngineHost`.
+    /// Thefts, combat states and current actions of `Scene::actions` → host.
     fn sync_actions(&mut self, scene: &mut Scene) {
-        for (sprite, amount) in std::mem::take(&mut scene.actions.stolen) {
+        for (sprite, amount) in take(&mut scene.actions.stolen) {
             if let Some(e) = self.host.world.entities.iter_mut().find(|e| e.sprite == Some(sprite)) {
-                let taken = std::mem::take(&mut e.money);
+                let taken = take(&mut e.money);
                 let delta = if taken > 0 { taken } else { amount };
                 self.host.purse += delta;
                 if delta != amount {
@@ -973,9 +782,8 @@ impl ScriptRuntime {
                 self.host.purse += amount;
             }
         }
-        // Apply scene-side NPC money changes (beggar alms `-10`, soldier coin pickup `+10`)
-        // before `sync_money_to_scene` pushes `e.money` back.
-        for (sprite, delta) in std::mem::take(&mut scene.actions.npc_money_deltas) {
+        // Beggar alms `-10`, soldier coin pickup `+10`; `sync_money_to_scene` pushes `e.money` back.
+        for (sprite, delta) in take(&mut scene.actions.npc_money_deltas) {
             if let Some(e) = self.host.world.entities.iter_mut().find(|e| e.sprite == Some(sprite)) {
                 e.money = e.money.saturating_add(delta).max(0);
             }
@@ -983,372 +791,255 @@ impl ScriptRuntime {
         let mut felled = Vec::new();
         for (ei, e) in self.host.world.entities.iter_mut().enumerate() {
             let Some(s) = e.sprite else { continue };
-            if let Some(n) = scene.actions.npcs.get(&s) {
-                match n.state {
-                    crate::actions::NpcState::Dead => {
-                        if !e.dead && !e.ko {
-                            felled.push(ei);
-                        }
-                        e.dead = true;
-                        e.ko = false;
-                    }
-                    crate::actions::NpcState::KnockedOut { .. } => {
-                        if !e.ko {
-                            felled.push(ei);
-                        }
-                        e.ko = true;
-                    }
-                    crate::actions::NpcState::Active => {
-                        e.ko = false;
-                        if e.scripted && (scene.npc_floored(s) || n.netted.is_some()) {
-                            felled.push(ei);
-                        }
-                    }
+            let state = if let Some(n) = scene.actions.npcs.get(&s) {
+                let fell = match n.state {
+                    NpcState::Dead => !e.dead && !e.ko,
+                    NpcState::KnockedOut { .. } => !e.ko,
+                    NpcState::Active => e.scripted && (scene.npc_floored(s) || n.netted.is_some()),
+                };
+                if fell {
+                    felled.push(ei);
                 }
                 e.tied = n.tied;
-                // Properties 2 (life) and 3 (concussion) read the character (`FUN_00571fb0`).
+                // 2 = life, 3 = concussion (`FUN_00571fb0`).
                 e.properties.insert(2, n.health);
                 e.properties.insert(3, i32::from(n.ko_meter));
+                Some(n.state)
             } else if let Some(h) = scene.actions.heroes.get(&s) {
                 e.properties.insert(2, h.health);
                 e.properties.insert(3, i32::from(h.ko_meter));
-                match h.state {
-                    Some(crate::actions::NpcState::Dead) => {
-                        e.dead = true;
-                        e.ko = false;
-                    }
-                    Some(crate::actions::NpcState::KnockedOut { .. }) => {
-                        e.ko = true;
-                    }
-                    Some(crate::actions::NpcState::Active) => {
-                        e.ko = false;
-                    }
-                    None => {}
-                }
-                // Keep PC arrow count synced to script property 0 (`0x571ff4`).
                 e.properties.insert(0, h.arrows() as i32);
+                h.state
+            } else {
+                None
+            };
+            if let Some(state) = state {
+                e.dead |= state == NpcState::Dead;
+                e.ko = matches!(state, NpcState::KnockedOut { .. });
             }
         }
-        // A blow replaces whatever the script had the character doing: without this the body stood
-        // up again for the rest of the sequence (S02's officer 109 and his waypoint gestures).
+        // A blow replaces whatever the script had the character doing (S02's officer 109).
         for ei in felled {
             self.interrupt(ei);
         }
-        let mut actions_to_sync = Vec::new();
         for (ei, e) in self.host.world.entities.iter_mut().enumerate() {
             let Some(s) = e.sprite else { continue };
             let Some(sp) = scene.sprites.get(s) else { continue };
-            let crouched = scene.crouched(s);
-            let mv_state = if let Some(m) = sp.motion.as_deref() {
-                if m.is_moving() {
-                    if crouched {
-                        if m.running { 9 } else { 8 }
-                    } else if m.running {
-                        3
-                    } else {
-                        2
-                    }
-                } else if crouched {
-                    10
-                } else {
-                    1
-                }
-            } else if let Some(m) = e.moving {
-                let run = m.speed > super::host::WALK_SPEED;
-                if crouched {
-                    if run { 9 } else { 8 }
-                } else if run {
-                    3
-                } else {
-                    2
-                }
-            } else if crouched {
-                10
-            } else {
-                1
+            // `Some(running)` while moving.
+            let gait = match sp.motion.as_deref() {
+                Some(m) => m.is_moving().then_some(m.running),
+                None => e.moving.map(|m| m.speed > WALK_SPEED),
             };
             if sp.motion.is_some() || e.moving.is_some() {
-                e.action_state = mv_state;
+                e.action_state = match (gait, scene.crouched(s)) {
+                    (None, false) => 1,
+                    (Some(false), false) => 2,
+                    (Some(true), false) => 3,
+                    (Some(false), true) => 8,
+                    (Some(true), true) => 9,
+                    (None, true) => 10,
+                };
             }
-            let cur_act = if e.kind.is_pc() {
-                scene
-                    .actions
-                    .heroes
-                    .get(&s)
-                    .and_then(|h| h.action())
-                    .map(i32::from)
-                    .or_else(|| e.anim.map(|a| a.id as i32))
-                    .or_else(|| sp.motion.as_deref().filter(|m| m.is_moving()).map(|_| sp.anim as i32))
-                    .unwrap_or(0)
-            } else if let Some(a) = e.anim {
-                a.id as i32
-            } else if e.combat_trainer && e.moving.is_none() && !sp.motion.as_deref().is_some_and(|m| m.is_moving()) {
-                // `sherwood.scb` `MakeRandomSwordTraining` starts a bout only while
-                // `GetAction(trainer) == 54` (the sword stance); the trainer waits in it
-                // **[inf: how Game.exe puts it there was not traced]**.
-                i32::from(SPAR_STANCE)
-            } else if sp.motion.as_deref().is_some_and(|m| m.is_moving()) {
-                sp.anim as i32
-            } else if sp.anim != crate::anim::ids::STAND {
-                sp.anim as i32
-            } else {
-                0
+            let walking = sp.motion.as_deref().is_some_and(|m| m.is_moving());
+            let hero = scene.actions.heroes.get(&s).filter(|_| e.kind.is_pc());
+            let action = match hero.and_then(|h| h.action()).or(e.anim.map(|a| a.id)) {
+                Some(id) => id,
+                None if e.kind.is_pc() && !walking => 0,
+                // `MakeRandomSwordTraining` (`sherwood.scb`) starts a bout only while `GetAction(trainer) == 54`
+                // **[inf: how Game.exe puts him there was not traced]**.
+                None if e.kind.is_npc() && e.combat_trainer && e.moving.is_none() && !walking => SPAR_STANCE,
+                None if !walking && sp.anim == anim::ids::STAND => 0,
+                None => sp.anim,
             };
-            actions_to_sync.push((ei, cur_act));
-        }
-        for (ei, act) in actions_to_sync {
-            self.host.set_current_action(ei, act);
+            if action == 0 {
+                self.host.current_actions.remove(&ei);
+            } else {
+                self.host.current_actions.insert(ei, i32::from(action));
+            }
         }
     }
 
-    /// Push script `e.money` back to `Scene::actions.npcs` so `SetProperty(_, 1, _)` /
-    /// `ConfiscateMoney` stay visible to hero stealing, and push script PC arrow property 0 back
-    /// to `Scene::actions.heroes`.
+    /// Money (property 1, #229), arrows (property 0) and life / concussion set by the script → scene.
     fn sync_money_to_scene(&mut self, scene: &mut Scene) {
-        let confiscated = std::mem::take(&mut self.host.confiscated_purse);
-        if confiscated != 0 {
-            scene.actions.purse = scene.actions.purse.saturating_add(confiscated);
-        }
-        // `SetProperty(_, 2 | 3, v)`: life / concussion of the character (`FUN_00572300`) [bin]. The
-        // life is set as given (the Sheriff's duel life 250 is above his profile maximum) [inf].
-        for (ei, k, v) in std::mem::take(&mut self.host.vital_writes) {
+        let actions = &mut scene.actions;
+        actions.purse = actions.purse.saturating_add(take(&mut self.host.confiscated_purse));
+        // `FUN_00572300` [bin]. The life is set as given (the Sheriff's duel life 250 is above his maximum) [inf].
+        for (ei, property, v) in take(&mut self.host.vital_writes) {
             let Some(s) = self.host.world.entities.get(ei).and_then(|e| e.sprite) else { continue };
-            let ko = u16::try_from(v.clamp(0, 300)).unwrap_or(0);
-            if let Some(n) = scene.actions.npcs.get_mut(&s) {
-                if matches!(n.state, crate::actions::NpcState::Dead) {
-                    continue;
-                }
-                if k == 2 {
-                    n.health = v.max(1);
-                } else {
-                    n.ko_meter = ko;
-                }
-            } else if let Some(h) = scene.actions.heroes.get_mut(&s) {
-                if matches!(h.state, Some(crate::actions::NpcState::Dead)) {
-                    continue;
-                }
-                if k == 2 {
-                    h.health = v.max(1);
-                } else {
-                    h.ko_meter = ko;
-                }
+            let (state, health, ko_meter) = if let Some(n) = actions.npcs.get_mut(&s) {
+                (Some(n.state), &mut n.health, &mut n.ko_meter)
+            } else if let Some(h) = actions.heroes.get_mut(&s) {
+                (h.state, &mut h.health, &mut h.ko_meter)
+            } else {
+                continue;
+            };
+            if state == Some(NpcState::Dead) {
+                continue;
+            }
+            if property == 2 {
+                *health = v.max(1);
+            } else {
+                *ko_meter = v.clamp(0, 300) as u16;
             }
         }
         for e in &self.host.world.entities {
-            if let Some(s) = e.sprite {
-                if let Some(n) = scene.actions.npcs.get_mut(&s) {
-                    n.money = e.money;
-                }
-                if let Some(h) = scene.actions.heroes.get_mut(&s)
-                    && let Some(&v) = e.properties.get(&0)
-                    && let Some(slot) = h
-                        .stats
-                        .as_ref()
-                        .and_then(|st| st.slots.iter().position(|&id| id == 1))
-                {
-                    h.ammo[slot] = v.max(0) as u16;
-                }
+            let Some(s) = e.sprite else { continue };
+            if let Some(n) = actions.npcs.get_mut(&s) {
+                n.money = e.money;
+            }
+            if let Some(h) = actions.heroes.get_mut(&s)
+                && let Some(&v) = e.properties.get(&0)
+                && let Some(slot) = h.stats.as_ref().and_then(|st| st.slots.iter().position(|&id| id == 1))
+            {
+                h.ammo[slot] = v.max(0) as u16;
             }
         }
     }
 
-    /// `ActionChange(new, previous)` (`FUN_00403190` ← `FUN_00464230` `0x4644f4`) [bin]: when a
-    /// character's current element changes its action id (element `+0x24`; `0x11b` = 283 without
-    /// one) and differs from the last one reported (`+0x10c`), the character's class runs
-    /// `ActionChange` with P0 = new action, P1 = previous action, context = the character. An action
-    /// id is the `.rhs` anim id (`notes/animation.md` §2), so the engine samples the sprite's
-    /// action once per tick [inf: one report per tick; Game.exe reports at every element switch].
-    /// Only classes with an `ActionChange` handler are sampled (the `+0x100` gate) [inf].
-    /// Shipped uses: H07 Sheriff duel (flees at <= 150 health, msg 6), H07 Robin (first shot,
-    /// bush), `hidden_pc*` bush exits (P0 = 137) in the Emb/Tac missions, H01 archers.
+    /// `ActionChange(new, previous)` (`FUN_00403190` ← `FUN_00464230` `0x4644f4`) [bin], when the action id (the
+    /// anim id, element `+0x24`) differs from the last one reported (`+0x10c`). Sampled once per tick; Game.exe
+    /// reports at every element switch [inf].
     fn action_changes(&mut self) {
-        let n = self.host.world.entities.len();
-        if self.actions.len() < n {
-            self.actions.resize(n, None);
-        }
-        for e in 0..n {
+        self.actions.resize(self.actions.len().max(self.host.world.entities.len()), None);
+        for e in 0..self.host.world.entities.len() {
             let Some(ci) = self.entity_class[e] else { continue };
             if self.vm.script.classes[ci].func("ActionChange").is_none() {
                 continue;
             }
             let en = &self.host.world.entities[e];
             if en.sprite.is_none() || !en.present() {
-                // Forget the last report while absent, so a re-activated character does not fire
-                // `ActionChange(now, stale)` against an action from before it left (review R36 L1).
+                // Forget the last report, so that a re-activated character does not fire against it.
                 self.actions[e] = None;
                 continue;
             }
-            // A standing character reports 0, as `GetAction` (#101) does: `sherwood.scb` tests
-            // `GetAction(pc) != 0`, which would always hold if idle were 283 (`0x11b`, only
-            // without any element, `0x578060`) **[inf]**.
-            let now = self.host.current_action(e).and_then(|a| u16::try_from(a).ok()).unwrap_or(0);
-            match self.actions[e].replace(now) {
-                Some(prev) if prev != now => {
-                    self.call(ci, "ActionChange", &[i32::from(now), i32::from(prev)], Some(e));
-                }
-                _ => {}
+            // A standing character reports 0 like #101: `sherwood.scb` tests `GetAction(pc) != 0`; 283 (`0x11b`)
+            // is only for a character without any element (`0x578060`) **[inf]**.
+            let now = u16::try_from(self.host.current_action(e)).unwrap_or(0);
+            if let Some(prev) = self.actions[e].replace(now)
+                && prev != now
+            {
+                self.call(ci, "ActionChange", &[i32::from(now), i32::from(prev)], Some(e));
             }
         }
     }
 
-    /// Guard/civilian AI (`crate::ai`): scripts that hold an NPC lock its AI, and NPCs that reached
-    /// a scripted RAIL waypoint run its `ReachPoint`.
     /// Sprites of the NPCs with a `FilterAIEvent` handler, for the AI.
     fn sync_filtered(&self, scene: &mut Scene) {
         scene.ai.filtered = self.filter_entities.iter().filter_map(|&e| self.host.world.entities[e].sprite).collect();
     }
 
+    /// Locks the AI of the NPCs the scripts hold, hands over path and squad changes, reads the AI state back and
+    /// runs `ReachPoint` of the scripted waypoints.
     fn sync_ai(&mut self, scene: &mut Scene) {
         self.sync_filtered(scene);
         for s in scene.ai.take_script_breaks() {
-            if let Some(e) = self.host.world.entities.iter().position(|e| e.sprite == Some(s) && !e.ai_locked) {
+            let e = self.host.world.entity_of_sprite(s);
+            if let Some(e) = e.filter(|&e| !self.host.world.entities[e].ai_locked) {
                 self.interrupt(e);
             }
         }
         for e in &self.host.world.entities {
-            if let Some(s) = e.sprite {
-                let able = e.present() && !e.dead && !e.ko && !e.tied;
-                let held = e.ai_locked || e.scripted || e.moving.is_some() || !able;
-                scene.ai.set_locked(s, held);
-                let watch = match (held && able, e.ai_locked) {
-                    (false, _) => None,
-                    (true, true) if e.ai_lock_queues => Some(crate::ai::ScriptWatch::Queue),
-                    (true, true) => Some(crate::ai::ScriptWatch::Drop),
-                    // Walking in under a script: he reacts on arrival [eng: he may still be off the map].
-                    (true, false) if e.moving.is_some() => Some(crate::ai::ScriptWatch::Walk),
-                    (true, false) => Some(crate::ai::ScriptWatch::React),
-                };
-                scene.ai.set_script_watch(s, watch);
-                scene.ai.set_invisible(s, e.invisible);
-                if let Some(p) = e.path.map(usize::from).filter(|&p| scene.ai.patrol_path(s) != Some(p)) {
-                    let mut ai = std::mem::take(&mut scene.ai);
-                    ai.set_patrol_path(scene, s, p);
-                    scene.ai = ai;
-                }
+            let Some(s) = e.sprite else { continue };
+            let able = e.present() && !e.hs();
+            let held = e.ai_locked || e.scripted || e.moving.is_some() || !able;
+            scene.ai.set_locked(s, held);
+            let watch = if e.ai_locked {
+                if e.ai_lock_queues { ScriptWatch::Queue } else { ScriptWatch::Drop }
+            } else if e.moving.is_some() {
+                // Walking in under a script: he reacts on arrival [eng: he may still be off the map].
+                ScriptWatch::Walk
+            } else {
+                ScriptWatch::React
+            };
+            scene.ai.set_script_watch(s, (held && able).then_some(watch));
+            scene.ai.set_invisible(s, e.invisible);
+            if let Some(p) = e.path.map(usize::from).filter(|&p| scene.ai.patrol_path(s) != Some(p)) {
+                with_ai(scene, |ai, scene| ai.set_patrol_path(scene, s, p));
             }
         }
-        for (chief, man) in std::mem::take(&mut self.host.squad_changes) {
+        for (chief, man) in take(&mut self.host.squad_changes) {
             let sprite = |e: usize| self.host.world.entities[e].sprite;
             let Some(c) = sprite(chief) else { continue };
-            let mut ai = std::mem::take(&mut scene.ai);
-            match man.map(sprite) {
+            with_ai(scene, |ai, scene| match man.map(sprite) {
                 Some(Some(m)) => ai.add_subordinate(scene, c, m),
                 Some(None) => {}
                 None => ai.remove_subordinates(scene, c),
-            }
-            scene.ai = ai;
+            });
         }
-        // Alert level / AI state natives (#121–#126) read what the AI is doing.
         for e in &mut self.host.world.entities {
             if let Some((alert, state)) = e.sprite.and_then(|s| scene.ai.script_state(s)) {
                 (e.alert, e.ai_state) = (alert, state);
             }
         }
-        let reached: Vec<(usize, usize, usize)> = scene
-            .ai
-            .events
-            .iter()
-            .filter_map(|ev| match *ev {
-                crate::ai::AiEvent::ReachPoint { sprite, path, wp } => Some((sprite, path, wp)),
-                _ => None,
-            })
-            .collect();
-        for (sprite, path, wp) in reached {
-            if let Some(e) = self.host.world.entities.iter().position(|e| e.sprite == Some(sprite)) {
+        for ev in &scene.ai.events {
+            if let crate::ai::AiEvent::ReachPoint { sprite, path, wp } = *ev
+                && let Some(e) = self.host.world.entity_of_sprite(sprite)
+            {
                 self.reach_point(path, wp, e);
             }
         }
     }
 
-    /// Marian's listen (`0x496510` case 0x39, `crate::actions::disguise`): blipped civilians and
-    /// soldiers within 750 iso px of her (`FUN_004a05f0`, no line of sight) are unblipped (vfunc
-    /// +0x34) [bin].
+    /// Marian's listen (`0x496510` case 0x39): reveals civilians and soldiers within 750 iso px of her
+    /// (`FUN_004a05f0`, no line of sight) [bin].
     fn spy_unblips(&mut self, scene: &mut Scene) {
         for h in scene.take_spy_reveals() {
             let hp = scene.ai.point3(scene, h);
-            for e in &mut self.host.world.entities {
-                if !e.blipped || !e.present() || !matches!(e.kind, EntityKind::Soldier | EntityKind::Civilian) {
-                    continue;
-                }
+            for e in self.host.world.entities.iter_mut().filter(|e| e.blipped && e.present() && e.kind.is_npc()) {
                 let Some(si) = e.sprite else { continue };
-                if crate::ai::perception::within_listen(hp, scene.ai.point3(scene, si), crate::actions::disguise::LISTEN_RANGE) {
+                if within_listen(hp, scene.ai.point3(scene, si), crate::actions::disguise::LISTEN_RANGE) {
                     e.blipped = false;
                 }
             }
         }
     }
 
-    /// Reveal blipped NPCs in line of sight of an active hero (`FUN_00487df5..0x487f06` ->
-    /// `FUN_004a0a30`) [obs]. Evaluated every 16 ticks per NPC (`(actor_id + tick) % 16 == 0`);
-    /// allied soldiers unblip at once (`vfunc +0x130 == 0` at `0x487e52`).
+    /// Reveals NPCs in line of sight of an active hero (`FUN_00487df5..0x487f06` → `FUN_004a0a30`) [obs], each
+    /// every 16 ticks; allied soldiers at once (`0x487e52`).
     fn update_hero_sight_unblips(&mut self, scene: &Scene) {
         if scene.level.forest {
             return;
         }
         let tick = self.tick as usize;
-        let any_due = self.host.world.entities.iter().enumerate().any(|(ei, e)| {
-            e.blipped
-                && e.present()
-                && matches!(e.kind, EntityKind::Soldier | EntityKind::Civilian)
-                && (ei + tick).is_multiple_of(16)
-        });
-        if !any_due {
+        let due = |ei: usize, e: &Entity| {
+            e.blipped && e.present() && e.kind.is_npc() && (ei + tick).is_multiple_of(16)
+        };
+        let w = &mut self.host.world;
+        if !w.entities.iter().enumerate().any(|(ei, e)| due(ei, e)) {
             return;
         }
         let base_range: f32 = if scene.mission.mode & 6 != 0 { 300.0 } else { 400.0 };
-        let cart_prisms: Vec<crate::ai::perception::Prism> = scene
-            .world
-            .carts
-            .sight_obstacles()
-            .iter()
-            .map(crate::ai::perception::Prism::new)
-            .collect();
+        let cart_prisms: Vec<Prism> = scene.world.carts.sight_obstacles().iter().map(Prism::new).collect();
         let difficulty = match scene.difficulty() {
             0 => 1.3,
             2 => 0.7,
             _ => 1.0,
         };
-        let pc_eyes: Vec<([f32; 3], f32)> = self
-            .host
-            .world
+        // `0x487eba` / `0x487d81`: nobody hidden or inside a closed building reveals or is revealed [bin].
+        let in_sight = |si: usize| {
+            let sp = scene.sprites.get(si);
+            sp.is_some_and(|sp| !sp.hidden && !sp.motion.as_deref().is_some_and(|m| m.climb.inside))
+        };
+        let pc_eyes: Vec<([f32; 3], f32)> = w
             .pcs
             .iter()
             .filter_map(|&pi| {
-                let pc = self.host.world.entities.get(pi)?;
-                if !pc.present() || pc.dead || pc.ko {
-                    return None;
-                }
-                let si = pc.sprite?;
-                let sp = scene.sprites.get(si)?;
-                // `0x487eba`: hidden heroes (including inside a closed building) do not reveal [bin].
-                if sp.hidden || sp.motion.as_deref().is_some_and(|m| m.climb.inside) {
-                    return None;
-                }
-                // `FUN_004a0a30`: 1.5x normally, 1.95x in lookout posture 0x10; x1.3 on Easy, x0.7 on
-                // Hard [bin].
+                let pc = w.entities.get(pi).filter(|pc| pc.present() && !pc.dead && !pc.ko)?;
+                let si = pc.sprite.filter(|&si| in_sight(si))?;
+                // `FUN_004a0a30`: 1.95 in lookout posture 0x10 [bin].
                 let mult = if pc.posture == 0x10 { 1.95 } else { 1.5 };
                 Some((scene.ai.eye_point(scene, si), mult * difficulty))
             })
             .collect();
-        for (ei, e) in self.host.world.entities.iter_mut().enumerate() {
-            if !e.blipped
-                || !e.present()
-                || !matches!(e.kind, EntityKind::Soldier | EntityKind::Civilian)
-                || !(ei + tick).is_multiple_of(16)
-            {
+        for (ei, e) in w.entities.iter_mut().enumerate() {
+            if !due(ei, e) {
                 continue;
             }
             if e.kind == EntityKind::Soldier && e.ally {
                 e.blipped = false;
                 continue;
             }
-            let Some(si) = e.sprite else { continue };
-            // `0x487d81`: hidden NPCs (including inside a closed building) are not revealed [bin].
-            if scene.sprites.get(si).is_none_or(|sp| {
-                sp.hidden || sp.motion.as_deref().is_some_and(|m| m.climb.inside)
-            }) {
-                continue;
-            }
+            let Some(si) = e.sprite.filter(|&si| in_sight(si)) else { continue };
             // `FUN_00488b80` case 0: an allied soldier who sees him reveals him as well [bin].
             if e.kind == EntityKind::Soldier && scene.ai.ally_sees(scene, si) {
                 e.blipped = false;
@@ -1357,7 +1048,7 @@ impl ScriptRuntime {
             let target = scene.ai.eye_point(scene, si);
             let seen = pc_eyes.iter().any(|&(eye, mult)| {
                 let dx = target[0] - eye[0];
-                let dy = (target[1] - eye[1]) * crate::ai::perception::Y_STRETCH;
+                let dy = (target[1] - eye[1]) * Y_STRETCH;
                 let dz = target[2] - eye[2];
                 let in_range = if dz >= 0.0 {
                     let r = base_range * mult;
@@ -1366,23 +1057,14 @@ impl ScriptRuntime {
                     let r = (base_range - dz) * mult;
                     dx * dx + dy * dy < r * r
                 };
-                in_range
-                    && crate::ai::perception::line_of_sight_if(
-                        &scene.ai.prisms,
-                        |k| scene.world.patches.is_obstacle_enabled(k),
-                        &cart_prisms,
-                        eye,
-                        target,
-                    )
+                let patch_on = |k| scene.world.patches.is_obstacle_enabled(k);
+                in_range && line_of_sight_if(&scene.ai.prisms, patch_on, &cart_prisms, eye, target)
             });
-            if seen {
-                e.blipped = false;
-            }
+            e.blipped = !seen;
         }
     }
 
-    /// Positions the scene owns: heroes moved by the player (`Sprite::motion`), patrol walkers and
-    /// delegated scripted moves. Finished delegated moves arrive here.
+    /// Positions and world objects the scene owns; finished delegated moves arrive here.
     fn sync_from_scene(&mut self, scene: &Scene) {
         let mut msgs = Vec::new();
         self.in_building.clear();
@@ -1397,20 +1079,16 @@ impl ScriptRuntime {
                 e.area_building = building_of(m.area);
                 let delegated = e.moving.is_some_and(|m| m.delegated);
                 if delegated || m.is_moving() || !e.scripted {
-                    e.pos = m.pos;
-                    e.dir = m.dir;
-                    e.layer = m.layer;
+                    (e.pos, e.dir, e.layer) = (m.pos, m.dir, m.layer);
                 }
                 if delegated && !m.is_moving() {
                     arrive(e, &mut msgs);
                 }
             } else if !e.scripted && let Some(w) = sp.walk_state(self.tick) {
-                e.pos = (w.pos.0 as f32, w.pos.1 as f32);
-                e.dir = w.dir;
+                (e.pos, e.dir) = ((w.pos.0 as f32, w.pos.1 as f32), w.dir);
             }
         }
         self.host.messages.extend(msgs);
-        // World objects the scene owns: patch on/off (patch doors too), door state, cart positions.
         let w = &mut self.host.world;
         for (i, p) in w.patches.iter_mut().enumerate() {
             if i < scene.world.patches.patches.len() {
@@ -1432,25 +1110,20 @@ impl ScriptRuntime {
         }
     }
 
-    /// The player gave hero `sprite` a direct order: the sequences' steps for him are dropped
-    /// ([`Player::drop_actor`]) and his scripted move / anim end where he stands, so the order is
-    /// not undone by a delegated move's arrival or a later "return to duty" step.
+    /// The player gave hero `sprite` a direct order, which the sequences may not undo.
     pub fn player_ordered(&mut self, sprite: usize) {
-        let Some(e) = self.host.world.entities.iter().position(|en| en.sprite == Some(sprite)) else { return };
+        let Some(e) = self.host.world.entity_of_sprite(sprite) else { return };
         if let Some(sp) = self.host.spars.remove(&e) {
             end_spar_opponent(&mut self.host, sp.opponent);
         }
         self.interrupt(e);
     }
 
-    /// Entity `e` stops what the sequences had it doing: its steps still to come are dropped and
-    /// its scripted move / anim end where it stands.
+    /// Entity `e` stops what the sequences had it doing, and their steps still to come for it are dropped.
     fn interrupt(&mut self, e: usize) {
         self.player.drop_actor(&self.host, e);
         let en = &mut self.host.world.entities[e];
-        en.moving = None;
-        en.anim = None;
-        en.scripted = false;
+        (en.moving, en.anim, en.scripted) = (None, None, false);
     }
 
     /// Scripted moves of heroes go through the scene's pathfinding (`Scene::order_move`).
@@ -1466,7 +1139,7 @@ impl ScriptRuntime {
                     (mv.pos, mv.area) = (e.pos, None);
                 }
             }
-            if scene.order_move(&[si], m.target, m.speed > super::host::WALK_SPEED) > 0
+            if scene.order_move(&[si], m.target, m.speed > WALK_SPEED) > 0
                 && let Some(m) = e.moving.as_mut()
             {
                 m.delegated = true;
@@ -1475,23 +1148,20 @@ impl ScriptRuntime {
     }
 
     fn auto_close_popup(&mut self) {
-        let front = self.host.popups.front().map(|p| p.0);
-        match (front, self.popup_shown) {
-            (Some(s), Some((shown, at))) if s == shown => {
+        match (self.host.popups.front(), self.popup_shown) {
+            (Some(p), Some((shown, at))) if p.0 == shown => {
                 if self.popup_auto_close.is_some_and(|d| self.tick >= at + d) {
-                    self.host.close_popup();
-                    self.popup_shown = None;
+                    self.close_popup();
                 }
             }
-            (Some(s), _) => self.popup_shown = Some((s, self.tick)),
-            (None, _) => self.popup_shown = None,
+            (front, _) => self.popup_shown = front.map(|p| (p.0, self.tick)),
         }
     }
 
-    /// Close the popup on screen (player input).
+    /// Close the popup on screen.
     pub fn close_popup(&mut self) -> Option<i32> {
         self.popup_shown = None;
-        self.host.close_popup()
+        self.host.popups.pop_front().map(|p| p.1)
     }
 
     /// Text id of the popup on screen.
@@ -1500,7 +1170,7 @@ impl ScriptRuntime {
     }
 
     pub fn take_ui_events(&mut self) -> Vec<UiEvent> {
-        std::mem::take(&mut self.host.ui_events)
+        take(&mut self.host.ui_events)
     }
 
     /// Where scripts put the camera (map pixels), if they did.
@@ -1512,31 +1182,17 @@ impl ScriptRuntime {
         self.host.outcome
     }
 
-    /// NPCs the script only placed, turned or played a one-shot animation on, without `LockAI`,
-    /// go back to their AI once [`Self::apply`] has pushed that state into the sprite. Game.exe
-    /// has no separate "scripted" hold: an unlocked NPC is always driven by its AI **[I]**.
-    /// Loop / freeze animations (sleeping, sitting, tied poses) and running moves keep the hold.
+    /// Characters the script only placed, turned or played a one-shot animation on, without `LockAI`, go back to
+    /// their AI (or the player) once [`Self::apply`] has pushed that state into the sprite **[I]**: Game.exe has
+    /// no separate "scripted" hold. Loop / freeze animations and running moves keep it.
     fn release_idle_npcs(&mut self, scene: &Scene) {
-        let tick = self.tick;
         for e in &mut self.host.world.entities {
-            // PCs too (SCOT heroes and TOTO PCs): one the script placed (S01's untied merry men,
-            // `SetActorLocation` + `Activate`) is the player's again **[I]**.
-            if !matches!(e.kind, EntityKind::Soldier | EntityKind::Civilian | EntityKind::Pc | EntityKind::Hero)
-                || !e.scripted
-                || e.ai_locked
-                || e.moving.is_some()
-            {
+            if !e.kind.is_character() || !e.scripted || e.ai_locked || e.moving.is_some() {
                 continue;
             }
-            let idle = match e.anim {
-                None => true,
-                Some(a) if a.mode == AnimMode::Once => e.sprite.and_then(|s| scene.sprites.get(s)).is_some_and(|sp| {
-                    let obj = sp.object();
-                    let len = AnimTable::new(obj).group(obj, a.id, e.dir).map_or(0, |g| anim::group_ticks(&obj.groups[g]));
-                    tick >= a.start + len
-                }),
-                Some(_) => false,
-            };
+            let idle = e.anim.is_none_or(|a| {
+                a.mode == AnimMode::Once && anim_ticks(e, scene, a.id).is_some_and(|len| self.tick >= a.start + len)
+            });
             if idle {
                 e.release_to_ai();
                 e.scripted = false;
@@ -1544,102 +1200,89 @@ impl ScriptRuntime {
         }
     }
 
-    /// Play the running sparring bouts ([`super::host::Spar`]): PC low strike 59 / 60, its duck
-    /// 61 / 62, then a trainer strike 67..75, the idle fighter waiting in the sword stance (54).
-    /// Animations only: nothing is dealt **[bin: turn order `FUN_0047dc00`; eng: timing]**.
+    /// Plays the sparring bouts ([`Spar`]): PC low strike 59 / 60, its duck 61 / 62, trainer strike 67..75, the
+    /// idle fighter waiting in the sword stance **[bin: turn order `FUN_0047dc00`; eng: timing]**.
     fn step_spars(&mut self, scene: &Scene) {
         let tick = self.tick;
-        let pcs: Vec<usize> = self.host.spars.keys().copied().collect();
-        for pc in pcs {
-            let Some(mut sp) = self.host.spars.get(&pc).copied() else { continue };
-            let ents = &self.host.world.entities;
-            let fit = |e: usize| ents.get(e).is_some_and(|en| en.present() && !en.dead && !en.ko && en.moving.is_none());
+        let host = &mut self.host;
+        for (pc, mut sp) in host.spars.clone() {
+            let fit = |e: usize| {
+                let en = host.world.entities.get(e);
+                en.is_some_and(|en| en.present() && !en.dead && !en.ko && en.moving.is_none())
+            };
             if !fit(pc) || !fit(sp.opponent) {
-                self.host.spars.remove(&pc);
-                end_spar_opponent(&mut self.host, sp.opponent);
+                host.spars.remove(&pc);
+                end_spar_opponent(host, sp.opponent);
                 continue;
             }
             if tick < sp.until {
                 continue;
             }
-            let len = |host: &super::host::EngineHost, e: usize, id: u16| -> u64 {
-                let en = &host.world.entities[e];
-                en.sprite.and_then(|s| scene.sprites.get(s)).map_or(0, |spr| {
-                    let obj = spr.object();
-                    AnimTable::new(obj).group(obj, id, en.dir).map_or(0, |g| anim::group_ticks(&obj.groups[g]))
-                })
-            };
+            let len = |host: &EngineHost, e: usize, id: u16| anim_ticks(&host.world.entities[e], scene, id).unwrap_or(0);
             for (a, b) in [(pc, sp.opponent), (sp.opponent, pc)] {
-                let (pa, pb) = (self.host.world.entities[a].pos, self.host.world.entities[b].pos);
-                if pa != pb {
-                    self.host.world.entities[a].dir = anim::dir_from_vector(pb.0 - pa.0, pb.1 - pa.1);
-                }
+                let to = host.world.entities[b].pos;
+                host.world.entities[a].face(to);
             }
-            let (actor, id) = match sp.phase {
+            let (actor, idle, id) = match sp.phase {
                 0 => {
-                    sp.strike = if self.host.random(2) == 0 { 59 } else { 60 };
-                    (pc, sp.strike)
+                    sp.strike = if host.random(2) == 0 { 59 } else { 60 };
+                    (pc, sp.opponent, Some(sp.strike))
                 }
-                1 => (pc, sp.strike + 2),
+                1 => (pc, sp.opponent, Some(sp.strike + 2)),
                 _ => {
-                    let usable: Vec<u16> = (67..=75).filter(|&id| len(&self.host, sp.opponent, id) > 0).collect();
-                    let pick = if usable.is_empty() { 0 } else { usable[self.host.random(usable.len() as i32) as usize] };
-                    (sp.opponent, pick)
+                    let usable: Vec<u16> = (67..=75).filter(|&id| len(host, sp.opponent, id) > 0).collect();
+                    let pick = (!usable.is_empty()).then(|| usable[host.random(usable.len() as i32) as usize]);
+                    (sp.opponent, pc, pick)
                 }
             };
             sp.phase = (sp.phase + 1) % 3;
-            let n = if id == 0 { 0 } else { len(&self.host, actor, id) };
-            let idle = if actor == pc { sp.opponent } else { pc };
-            for (e, play) in [(actor, (n > 0).then_some(id)), (idle, None)] {
-                let stance = (len(&self.host, e, SPAR_STANCE) > 0).then_some(SPAR_STANCE);
-                let en = &mut self.host.world.entities[e];
+            let n = id.map_or(0, |id| len(host, actor, id));
+            for (e, play) in [(actor, id.filter(|_| n > 0)), (idle, None)] {
+                let stance = (len(host, e, SPAR_STANCE) > 0).then_some((SPAR_STANCE, AnimMode::Loop));
+                let en = &mut host.world.entities[e];
                 en.scripted = true;
-                en.anim = match play {
-                    Some(id) => Some(AnimState { id, start: tick, mode: AnimMode::Once }),
-                    None => stance.map(|id| AnimState { id, start: tick, mode: AnimMode::Loop }),
-                };
+                let play = play.map(|id| (id, AnimMode::Once)).or(stance);
+                en.anim = play.map(|(id, mode)| AnimState { id, start: tick, mode });
             }
             sp.until = tick + n.max(TURN_PAUSE_TICKS);
-            self.host.spars.insert(pc, sp);
+            host.spars.insert(pc, sp);
         }
     }
 
-    /// Push entity state (visibility, scripted position/facing/animation) into the scene sprites.
+    /// Push entity state (visibility, scripted position/facing/animation) into the scene.
     pub fn apply(&self, scene: &mut Scene) {
-        for e in self.host.world.entities.iter().filter(|e| e.kind == EntityKind::Cart) {
-            scene.set_cart_active(e.slot, e.active && !e.removed);
-        }
-        for e in self.host.world.entities.iter().filter(|e| e.kind == EntityKind::Target) {
-            scene.world.targets.set_active(e.slot, e.present());
-            // Keep `#247 TransformHandleTargetToTakeTarget` flag toggle in sync across save/load.
-            if e.take_target
-                && let Some(t) = scene.world.targets.targets.get(e.slot)
-                && t.flags & crate::world::TARGET_FLAG_TAKE == 0
-                && t.flags & crate::world::TARGET_FLAG_SEARCH != 0
-            {
-                scene.world.targets.toggle_take_target(e.slot);
-            }
-        }
-        for (ei, e) in self.host.world.entities.iter().enumerate() {
-            let Some(si) = e.sprite else { continue };
-            if si >= scene.sprites.len() {
-                continue;
-            }
-            if e.kind == EntityKind::Patch {
-                // `world::PatchSystem` draws present patches (on/off groups); scripts only hide them.
-                // Note: `SetInvisible` (`#180`, `actor+0x23e`) is AI stealth (`0x489021`), NOT sprite hidden!
-                if !e.present() {
-                    scene.sprites[si].hidden = true;
+        let host = &self.host;
+        for e in &host.world.entities {
+            match e.kind {
+                EntityKind::Cart => {
+                    scene.set_cart_active(e.slot, e.active && !e.removed);
                 }
+                EntityKind::Target => {
+                    let targets = &mut scene.world.targets;
+                    targets.set_active(e.slot, e.present());
+                    // Keeps the toggle of #247 across save/load.
+                    let flags = targets.targets.get(e.slot).map_or(0, |t| t.flags);
+                    if e.take_target
+                        && flags & crate::world::TARGET_FLAG_TAKE == 0
+                        && flags & crate::world::TARGET_FLAG_SEARCH != 0
+                    {
+                        targets.toggle_take_target(e.slot);
+                    }
+                }
+                _ => {}
+            }
+        }
+        for (ei, e) in host.world.entities.iter().enumerate() {
+            let Some(si) = e.sprite.filter(|&s| s < scene.sprites.len()) else { continue };
+            if e.kind == EntityKind::Patch {
+                // `world::PatchSystem` draws present patches; scripts only hide them.
+                scene.sprites[si].hidden |= !e.present();
                 continue;
             }
-            let carried = self.host.carried_corpses().values().any(|&c| c == ei);
-            let picked = e.kind == EntityKind::Bonus && self.host.is_bonus_picked_up(ei);
-            // `SetInvisible` (`#180`, `BYTE [actor+0x23e]`) only hides the character from AI sight
-            // checks (`0x489021`), never from rendering (e.g. H07_Not_MK disguises Robin Hood and
-            // the competing archer with `SetInvisible(..., 1)` during the archery contest).
-            // A character inside a building interior (`crate::climb`, `climb.inside`) stays hidden:
-            // Game.exe gives it no visibility while its area is a building (bit 13, `FUN_00489680`).
+            let carried = host.carried_corpses.values().any(|&c| c == ei);
+            let picked = host.picked_up_bonuses.contains(&ei);
+            // `SetInvisible` (#180, `BYTE [actor+0x23e]`) only hides from the AI (`0x489021`): H07_Not_MK. Inside a
+            // building (bit 13, `FUN_00489680`) a character is not drawn.
             let inside = scene.sprites[si].motion.as_deref().is_some_and(|m| m.climb.inside);
             let absent = !e.present() || carried || picked;
             scene.sprites[si].hidden = absent || inside || scene.ai.has_left_map(si);
@@ -1666,19 +1309,17 @@ impl ScriptRuntime {
             let obj = &sp.rhs.objects[sp.object];
             let table = AnimTable::new(obj);
             let (mut id, mut start, mut hold) = (sp.anim, sp.anim_start, false);
+            let standing = crate::scene::initial_anim(obj, anim::ids::STAND as u32);
             if let Some(a) = e.anim {
                 (id, start, hold) = (a.id, a.start, a.mode == AnimMode::Freeze);
-                if a.mode == AnimMode::Once {
-                    let len = table.group(obj, a.id, e.dir).map_or(0, |g| anim::group_ticks(&obj.groups[g]));
-                    if self.tick >= a.start + len {
-                        id = crate::scene::initial_anim(obj, anim::ids::STAND as u32).unwrap_or(a.id);
-                        start = a.start + len;
-                    }
+                let len = table.group(obj, a.id, e.dir).map_or(0, |g| anim::group_ticks(&obj.groups[g]));
+                if a.mode == AnimMode::Once && self.tick >= a.start + len {
+                    (id, start) = (standing.unwrap_or(a.id), a.start + len);
                 }
             } else if e.moving.is_none() && !table.has(id) {
-                id = crate::scene::initial_anim(obj, anim::ids::STAND as u32).unwrap_or(id);
+                id = standing.unwrap_or(id);
             }
-            id = self.host.resolve_anim(ei, id);
+            id = host.anim_replacements.get(&(ei, id)).copied().unwrap_or(id);
             if let Some(g) = table.group(obj, id, e.dir) {
                 sp.anim = id;
                 sp.group = g;
@@ -1691,15 +1332,15 @@ impl ScriptRuntime {
                 sp.sort_y = y;
             }
         }
-        // Present patches: `world::PatchSystem` redraws them (idempotent; restores a re-activated one).
-        for (i, p) in self.host.world.patches.iter().enumerate() {
-            if p.entity.is_some_and(|e| self.host.world.entities[e].present()) {
+        // Restores a re-activated patch.
+        for (i, p) in host.world.patches.iter().enumerate() {
+            if p.entity.is_some_and(|e| host.world.entities[e].present()) {
                 scene.set_patch_anim_active(i, p.anim_active);
             }
         }
     }
 
-    pub fn serialize_private_state(&self, w: &mut crate::save::codec::BinWriter) {
+    pub fn serialize_private_state(&self, w: &mut BinWriter) {
         w.vec(&self.occupancy, |w, set| w.btree_set(set, |w, &v| w.usize(v)));
         w.opt(self.popup_shown.as_ref(), |w, &(a, b)| {
             w.u64(a);
@@ -1708,8 +1349,7 @@ impl ScriptRuntime {
         w.bool(self.started);
         w.vec(&self.actions, |w, a| w.opt(a.as_ref(), |w, &v| w.u16(v)));
         w.bool(self.finalized);
-        // Sparring bouts (round 44), appended last so older saves — which end here — still load
-        // **[eng]**.
+        // Older saves end here.
         w.btree_map(&self.host.spars, |w, &pc| w.usize(pc), |w, s| {
             w.usize(s.opponent);
             w.u8(s.phase);
@@ -1718,7 +1358,7 @@ impl ScriptRuntime {
         });
     }
 
-    pub fn restore_private_state(&mut self, r: &mut crate::save::codec::BinReader<'_>) -> anyhow::Result<()> {
+    pub fn restore_private_state(&mut self, r: &mut BinReader<'_>) -> anyhow::Result<()> {
         self.occupancy = r.vec(|r| r.btree_set(|r| r.usize()))?;
         self.popup_shown = r.opt(|r| Ok((r.u64()?, r.u64()?)))?;
         self.started = r.bool()?;
@@ -1728,7 +1368,7 @@ impl ScriptRuntime {
             r.btree_map(
                 |r| r.usize(),
                 |r| {
-                    Ok(super::host::Spar {
+                    Ok(Spar {
                         opponent: r.usize()?,
                         phase: r.u8()?,
                         until: r.u64()?,
@@ -1748,13 +1388,11 @@ pub(crate) const SPAR_STANCE: u16 = 54;
 /// Shortest step of a sparring exchange when an animation is missing **[eng]**.
 const TURN_PAUSE_TICKS: u64 = 8;
 
-/// A bout with `opponent` ended: unless another PC still spars with him, the trainer leaves his
-/// scripted stance and goes back to his AI (`release_idle_npcs`).
-pub(crate) fn end_spar_opponent(host: &mut super::host::EngineHost, opponent: usize) {
-    if host.spars.values().any(|s| s.opponent == opponent) {
-        return;
-    }
-    if let Some(en) = host.world.entities.get_mut(opponent) {
+/// Unless another PC still spars with him, the trainer leaves his stance for his AI (`release_idle_npcs`).
+pub(crate) fn end_spar_opponent(host: &mut EngineHost, opponent: usize) {
+    if host.spars.values().all(|s| s.opponent != opponent)
+        && let Some(en) = host.world.entities.get_mut(opponent)
+    {
         en.anim = None;
     }
 }

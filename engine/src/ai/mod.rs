@@ -825,6 +825,14 @@ pub fn hero_visibility(label: &str, forest: bool) -> f32 {
     if forest { f } else { t }
 }
 
+/// Runs `f` with the AI of `scene` taken out of it.
+pub fn with_ai<T>(scene: &mut Scene, f: impl FnOnce(&mut Ai, &mut Scene) -> T) -> T {
+    let mut ai = std::mem::take(&mut scene.ai);
+    let result = f(&mut ai, scene);
+    scene.ai = ai;
+    result
+}
+
 impl Ai {
     /// Take over the NPCs of a freshly loaded scene (`rhm` = the mission file for RAIL programs).
     pub fn attach(scene: &mut Scene, rhm: &[u8]) -> Ai {

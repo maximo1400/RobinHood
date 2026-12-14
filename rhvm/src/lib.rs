@@ -1,7 +1,5 @@
-//! Robin Hood: The Legend of Sherwood — `.scb` script VM (`SBSCRIPT` v1.5).
-//!
-//! Standalone, SDL-free implementation of the mission script loader, 48-opcode VM interpreter,
-//! 265-entry native signature table, and `BeginSequence`/`Record*`/`EndSequence` action builder.
+//! Script VM for the `.scb` mission scripts (`SBSCRIPT` v1.5): loader, interpreter, native table,
+//! recorded sequences.
 
 pub mod error;
 pub mod host;
@@ -12,13 +10,10 @@ pub mod sequence;
 pub mod value;
 pub mod vm;
 
-pub use error::{HostError, LoadError, VmError};
-pub use host::{NativeHost, TraceEntry, TraceHost};
-pub use natives_table::{
-    ArgKind, NATIVES, NativeSig, ReturnKind, ThunkReturn,
-    native_by_name, native_sig,
-};
-pub use scb::{Func, Instruction, Operand, Quad, Script, ScriptClass, Storage, Var, VarType};
-pub use sequence::{RecordedAction, Sequence, SequenceBuilder, SequenceStep};
+pub use error::{Fault, HostError, LoadError, VmError};
+pub use host::{NativeHost, TraceHost};
+pub use natives_table::{ArgKind, NATIVES, native_sig};
+pub use scb::{Instruction, Operand, Script};
+pub use sequence::{RecordedAction, Sequence, SequenceStep};
 pub use value::{NativeArg, Value};
-pub use vm::{EventHandler, ExecutionResult, MissionVm, StartupReport, VmInstance};
+pub use vm::{ExecutionResult, MissionVm, VmInstance};

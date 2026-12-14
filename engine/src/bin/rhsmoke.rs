@@ -268,8 +268,8 @@ fn sync_script_selection(
         .and_then(|s| rt.host.world.entity_of_sprite(s))
         .and_then(|e| rt.host.world.pcs.iter().position(|&pc| pc == e))
         .map_or(0, |k| 1i32 << k.min(30));
-    rt.host.set_selected_mask(selected_mask);
-    rt.host.set_armed_mask(armed_mask);
+    rt.host.selected_mask = selected_mask;
+    rt.host.armed_mask = armed_mask;
 }
 
 fn hero_caps(scene: &Scene, h: usize) -> Caps {

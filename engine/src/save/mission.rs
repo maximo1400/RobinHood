@@ -1328,9 +1328,11 @@ fn read_target_event(r: &mut BinReader<'_>) -> Result<TargetEvent> {
 fn write_script(w: &mut BinWriter, rt: &ScriptRuntime) {
     // VM
     w.vec(&rt.vm.g_vars, |w, &v| w.u32(v));
+    let mut class_index = 0;
     w.vec(&rt.vm.instances, |w, inst| {
-        w.usize(inst.class_index);
+        w.usize(class_index);
         w.vec(&inst.h_vars, |w, &v| w.u32(v));
+        class_index += 1;
     });
 
     // Host World
@@ -1435,10 +1437,10 @@ fn read_script(r: &mut BinReader<'_>, rt: &mut ScriptRuntime) -> Result<()> {
     if n_inst != rt.vm.instances.len() {
         bail!("VM instance count mismatch (save {n_inst}, script {})", rt.vm.instances.len());
     }
-    for inst in &mut rt.vm.instances {
+    for (class_index, inst) in rt.vm.instances.iter_mut().enumerate() {
         let ci = r.usize()?;
-        if ci != inst.class_index {
-            bail!("VM instance class index mismatch ({ci} != {})", inst.class_index);
+        if ci != class_index {
+            bail!("VM instance class index mismatch ({ci} != {class_index})");
         }
         inst.h_vars = r.vec(|r| r.u32())?;
     }

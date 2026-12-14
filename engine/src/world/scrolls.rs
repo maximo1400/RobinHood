@@ -484,11 +484,11 @@ pub fn extract_all_scroll_scripts(script: &Script) -> HashMap<String, ScrollScri
             .or_else(|| cls.quads.get(func.start as usize..))
             .unwrap_or(&[]);
         for q in quads {
-            match q.instr {
+            match *q {
                 Instruction::LdI { dst, value } => {
                     regs.insert(dst, value);
                 }
-                Instruction::MovI { dst, src } => {
+                Instruction::Mov { dst, src } => {
                     if let Some(&v) = regs.get(&src) {
                         regs.insert(dst, v);
                     }

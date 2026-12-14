@@ -1,115 +1,71 @@
-//! `rhvm-trace MISSION.scb`: loads a compiled mission script, instantiates every class,
-//! runs its startup handlers with `TraceHost`, and prints the native call trace.
+//! `rhvm-trace MISSION.scb`: runs the startup handlers of a mission script with `TraceHost` and
+//! prints the native calls.
 
-use std::env;
 use std::io::{self, BufWriter, Write};
-use std::process;
+use std::process::exit;
 
 use rhvm::{MissionVm, Script, TraceHost};
 
-const DEFAULT_BUDGET: usize = 1_000_000;
+const USAGE: &str = "Usage: rhvm-trace [--budget N] [--sequences] MISSION.scb";
+
+fn fail(code: i32, message: String) -> ! {
+    eprintln!("{message}");
+    exit(code);
+}
 
 fn main() {
-    let mut args = env::args().skip(1);
-    let mut budget = DEFAULT_BUDGET;
+    let mut args = std::env::args().skip(1);
+    let mut budget = 1_000_000;
     let mut show_sequences = false;
-    let mut path: Option<String> = None;
-
+    let mut path = None;
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--budget" => {
-                let Some(val) = args.next() else {
-                    eprintln!("missing value after --budget");
-                    process::exit(2);
-                };
-                budget = val.parse::<usize>().unwrap_or_else(|_| {
-                    eprintln!("invalid --budget value: {val}");
-                    process::exit(2);
-                });
+                let val = args.next().unwrap_or_else(|| fail(2, "missing value after --budget".into()));
+                budget = val.parse().unwrap_or_else(|_| fail(2, format!("invalid --budget value: {val}")));
             }
-            "--sequences" => {
-                show_sequences = true;
-            }
-            "-h" | "--help" => {
-                print_usage();
-                return;
-            }
-            _ if path.is_none() => {
-                path = Some(arg);
-            }
-            other => {
-                eprintln!("unexpected argument: {other}");
-                print_usage();
-                process::exit(2);
-            }
+            "--sequences" => show_sequences = true,
+            "-h" | "--help" => return eprintln!("{USAGE}"),
+            _ if path.is_none() => path = Some(arg),
+            other => fail(2, format!("unexpected argument: {other}\n{USAGE}")),
         }
     }
+    let path = path.unwrap_or_else(|| fail(2, USAGE.into()));
+    let data = std::fs::read(&path).unwrap_or_else(|e| fail(1, format!("failed to load {path}: I/O error: {e}")));
+    let script = Script::from_bytes(&data).unwrap_or_else(|e| fail(1, format!("failed to load {path}: {e}")));
 
-    let Some(path) = path else {
-        print_usage();
-        process::exit(2);
-    };
-
-    let script = Script::from_file(&path).unwrap_or_else(|e| {
-        eprintln!("failed to load {path}: {e}");
-        process::exit(1);
-    });
-
-    let stdout = io::stdout();
-    let mut out = BufWriter::new(stdout.lock());
-
-    let _ = writeln!(
-        out,
-        "Loaded {path}: SBSCRIPT v{:.1}, {} bytes, {} classes, {} quads total",
-        script.version,
-        script.size,
-        script.classes.len(),
-        script.classes.iter().map(|c| c.quads.len()).sum::<usize>(),
-    );
-
-    let mut vm = MissionVm::new(script);
-    let mut host = TraceHost::new();
-
-    match vm.run_startup(&mut host, budget) {
-        Ok(report) => {
-            let _ = writeln!(
-                out,
-                "Startup complete: {} handlers run, {} instructions executed, {} native calls, {} sequences",
-                report.handlers_run,
-                report.total_steps,
-                host.log.len(),
-                host.sequences.len(),
-            );
-            for entry in &host.log {
-                if let Err(e) = writeln!(out, "  {entry}")
-                    && e.kind() == io::ErrorKind::BrokenPipe
-                {
-                    return;
-                }
-            }
-            if show_sequences && !host.sequences.is_empty() {
-                let _ = writeln!(out, "\nRecorded sequences ({}):", host.sequences.len());
-                for (i, seq) in host.sequences.iter().enumerate() {
-                    if let Err(e) = write!(out, "  [{i}] {seq}")
-                        && e.kind() == io::ErrorKind::BrokenPipe
-                    {
-                        return;
-                    }
-                }
-            }
-            let _ = out.flush();
-        }
-        Err(err) => {
-            eprintln!("VM error after {} native calls: {err}", host.log.len());
-            for entry in &host.log {
-                let _ = writeln!(out, "  {entry}");
-            }
-            let _ = out.flush();
-            process::exit(1);
-        }
-    }
+    // A closed pipe (`| head`) ends the output, nothing more.
+    let _ = trace(&path, data.len(), script, budget, show_sequences);
 }
 
-fn print_usage() {
-    eprintln!("Usage: rhvm-trace [--budget N] [--sequences] MISSION.scb");
+fn trace(path: &str, size: usize, script: Script, budget: usize, show_sequences: bool) -> io::Result<()> {
+    let mut out = BufWriter::new(io::stdout().lock());
+    let quads: usize = script.classes.iter().map(|c| c.quads.len()).sum();
+    let classes = script.classes.len();
+    writeln!(out, "Loaded {path}: SBSCRIPT v1.5, {size} bytes, {classes} classes, {quads} quads total")?;
+
+    let mut host = TraceHost::default();
+    let result = MissionVm::new(script).run_startup(&mut host, budget);
+    let (calls, sequences) = (host.log.len(), host.sequences.len());
+    if let Ok((handlers, steps)) = result {
+        writeln!(
+            out,
+            "Startup complete: {handlers} handlers run, {steps} instructions executed, \
+             {calls} native calls, {sequences} sequences"
+        )?;
+    }
+    for entry in &host.log {
+        writeln!(out, "  {entry}")?;
+    }
+    if let Err(err) = result {
+        out.flush()?;
+        fail(1, format!("VM error after {calls} native calls: {err}"));
+    }
+    if show_sequences && sequences > 0 {
+        writeln!(out, "\nRecorded sequences ({sequences}):")?;
+        for (i, seq) in host.sequences.iter().enumerate() {
+            write!(out, "  [{i}] {seq}")?;
+        }
+    }
+    out.flush()
 }

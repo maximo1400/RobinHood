@@ -1,7 +1,7 @@
 //! Little-endian binary codec and IEEE CRC32 checksum for versioned mission saves.
 
 use anyhow::{Context, Result, bail};
-use rhvm::{RecordedAction, Sequence, SequenceStep};
+use rhvm::{ArgKind, NativeArg, RecordedAction, Sequence, SequenceStep, native_sig};
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::hash::Hash;
 
@@ -360,136 +360,25 @@ pub fn read_sequence(r: &mut BinReader<'_>) -> Result<Sequence> {
     Ok(Sequence { steps })
 }
 
+/// Tag = place in [`RecordedAction::NATIVES`], then the arguments of the native.
 fn write_recorded_action(w: &mut BinWriter, a: &RecordedAction) {
-    use RecordedAction as A;
-    match *a {
-        A::ScrollCameraTo { location } => { w.u8(0); w.u32(location); }
-        A::JumpCameraTo { location } => { w.u8(1); w.u32(location); }
-        A::SetZoom { zoom } => { w.u8(2); w.f32(zoom); }
-        A::DisplayMap { state } => { w.u8(3); w.i32(state); }
-        A::ActionAvailable { pc, action, available } => { w.u8(4); w.u32(pc); w.i32(action); w.bool(available); }
-        A::CharacterAvailable { pc, available } => { w.u8(5); w.u32(pc); w.bool(available); }
-        A::LockCameraOn { actor } => { w.u8(6); w.u32(actor); }
-        A::ClearCameraLock => { w.u8(7); }
-        A::PlayDialog { text_id } => { w.u8(8); w.i32(text_id); }
-        A::MoveCameraTo { location, speed } => { w.u8(9); w.u32(location); w.i32(speed); }
-        A::SendMessage { target, msg } => { w.u8(10); w.u32(target); w.i32(msg); }
-        A::SendMessageWithArguments { target, msg, arg1, arg2 } => {
-            w.u8(11); w.u32(target); w.i32(msg); w.i32(arg1); w.i32(arg2);
+    let (index, args) = a.to_native();
+    w.u8(RecordedAction::NATIVES.iter().position(|&n| n == index).expect("native of an action") as u8);
+    for arg in args {
+        match arg {
+            NativeArg::Bool(b) => w.bool(b),
+            _ => w.u32(arg.raw_u32()),
         }
-        A::Move { actor, location, style } => { w.u8(12); w.u32(actor); w.u32(location); w.i32(style); }
-        A::EnterGame { actor, location, dir, style } => {
-            w.u8(13); w.u32(actor); w.u32(location); w.i32(dir); w.i32(style);
-        }
-        A::MoveAndFace { actor, location, dir, style } => {
-            w.u8(14); w.u32(actor); w.u32(location); w.i32(dir); w.i32(style);
-        }
-        A::TurnTo { actor, location } => { w.u8(15); w.u32(actor); w.u32(location); }
-        A::PlayAnim { actor, anim_id } => { w.u8(16); w.u32(actor); w.i32(anim_id); }
-        A::PlayAnimLoop { actor, anim_id } => { w.u8(17); w.u32(actor); w.i32(anim_id); }
-        A::PlayAnimFreeze { actor, anim_id } => { w.u8(18); w.u32(actor); w.i32(anim_id); }
-        A::LockAI { actor } => { w.u8(19); w.u32(actor); }
-        A::UnlockAI { actor } => { w.u8(20); w.u32(actor); }
-        A::LockUser => { w.u8(21); }
-        A::UnlockUser => { w.u8(22); }
-        A::Timer { ticks } => { w.u8(23); w.i32(ticks); }
-        A::SeekActor { actor, target, style, distance } => {
-            w.u8(24); w.u32(actor); w.u32(target); w.i32(style); w.f32(distance);
-        }
-        A::Action { actor, action, arg } => { w.u8(25); w.u32(actor); w.i32(action); w.i32(arg); }
-        A::ReplaceAnim { actor, old_anim_id, new_anim_id } => {
-            w.u8(26); w.u32(actor); w.i32(old_anim_id); w.i32(new_anim_id);
-        }
-        A::RestoreAnim { actor, anim_id } => { w.u8(27); w.u32(actor); w.i32(anim_id); }
-        A::SpeakPC { pc, text_id, arg } => { w.u8(28); w.u32(pc); w.i32(text_id); w.i32(arg); }
-        A::TakeCorpse { pc, corpse, run } => { w.u8(29); w.u32(pc); w.u32(corpse); w.bool(run); }
-        A::EnterBuilding { actor, location, style } => { w.u8(30); w.u32(actor); w.u32(location); w.i32(style); }
-        A::LeaveCorpse { pc } => { w.u8(31); w.u32(pc); }
-        A::RestartAnimation { anim } => { w.u8(32); w.u32(anim); }
-        A::StartMobileElement { id } => { w.u8(33); w.i32(id); }
-        A::StopMobileElement { id } => { w.u8(34); w.i32(id); }
-        A::Speak { human, text_id } => { w.u8(35); w.u32(human); w.i32(text_id); }
-        A::SeekActorMessage { actor, target, style, distance, msg_target, msg } => {
-            w.u8(36); w.u32(actor); w.u32(target); w.i32(style); w.f32(distance); w.u32(msg_target); w.i32(msg);
-        }
-        A::SeekActorMessageWithArguments { actor, target, style, distance, msg_target, msg, arg1, arg2 } => {
-            w.u8(37); w.u32(actor); w.u32(target); w.i32(style); w.f32(distance); w.u32(msg_target); w.i32(msg);
-            w.i32(arg1); w.i32(arg2);
-        }
-        A::ActiveMobileElement { id } => { w.u8(38); w.i32(id); }
-        A::DeactivateMobileElement { id } => { w.u8(39); w.i32(id); }
-        A::DisplayPopupText { text_id } => { w.u8(40); w.i32(text_id); }
-        A::MoveNear { actor, location, style, distance } => {
-            w.u8(41); w.u32(actor); w.u32(location); w.i32(style); w.i32(distance);
-        }
-        A::FreezeAll { freeze } => { w.u8(42); w.bool(freeze); }
-        A::UnBlip { actor } => { w.u8(43); w.u32(actor); }
     }
 }
 
 fn read_recorded_action(r: &mut BinReader<'_>) -> Result<RecordedAction> {
-    use RecordedAction as A;
-    Ok(match r.u8()? {
-        0 => A::ScrollCameraTo { location: r.u32()? },
-        1 => A::JumpCameraTo { location: r.u32()? },
-        2 => A::SetZoom { zoom: r.f32()? },
-        3 => A::DisplayMap { state: r.i32()? },
-        4 => A::ActionAvailable { pc: r.u32()?, action: r.i32()?, available: r.bool()? },
-        5 => A::CharacterAvailable { pc: r.u32()?, available: r.bool()? },
-        6 => A::LockCameraOn { actor: r.u32()? },
-        7 => A::ClearCameraLock,
-        8 => A::PlayDialog { text_id: r.i32()? },
-        9 => A::MoveCameraTo { location: r.u32()?, speed: r.i32()? },
-        10 => A::SendMessage { target: r.u32()?, msg: r.i32()? },
-        11 => A::SendMessageWithArguments { target: r.u32()?, msg: r.i32()?, arg1: r.i32()?, arg2: r.i32()? },
-        12 => A::Move { actor: r.u32()?, location: r.u32()?, style: r.i32()? },
-        13 => A::EnterGame { actor: r.u32()?, location: r.u32()?, dir: r.i32()?, style: r.i32()? },
-        14 => A::MoveAndFace { actor: r.u32()?, location: r.u32()?, dir: r.i32()?, style: r.i32()? },
-        15 => A::TurnTo { actor: r.u32()?, location: r.u32()? },
-        16 => A::PlayAnim { actor: r.u32()?, anim_id: r.i32()? },
-        17 => A::PlayAnimLoop { actor: r.u32()?, anim_id: r.i32()? },
-        18 => A::PlayAnimFreeze { actor: r.u32()?, anim_id: r.i32()? },
-        19 => A::LockAI { actor: r.u32()? },
-        20 => A::UnlockAI { actor: r.u32()? },
-        21 => A::LockUser,
-        22 => A::UnlockUser,
-        23 => A::Timer { ticks: r.i32()? },
-        24 => A::SeekActor { actor: r.u32()?, target: r.u32()?, style: r.i32()?, distance: r.f32()? },
-        25 => A::Action { actor: r.u32()?, action: r.i32()?, arg: r.i32()? },
-        26 => A::ReplaceAnim { actor: r.u32()?, old_anim_id: r.i32()?, new_anim_id: r.i32()? },
-        27 => A::RestoreAnim { actor: r.u32()?, anim_id: r.i32()? },
-        28 => A::SpeakPC { pc: r.u32()?, text_id: r.i32()?, arg: r.i32()? },
-        29 => A::TakeCorpse { pc: r.u32()?, corpse: r.u32()?, run: r.bool()? },
-        30 => A::EnterBuilding { actor: r.u32()?, location: r.u32()?, style: r.i32()? },
-        31 => A::LeaveCorpse { pc: r.u32()? },
-        32 => A::RestartAnimation { anim: r.u32()? },
-        33 => A::StartMobileElement { id: r.i32()? },
-        34 => A::StopMobileElement { id: r.i32()? },
-        35 => A::Speak { human: r.u32()?, text_id: r.i32()? },
-        36 => A::SeekActorMessage {
-            actor: r.u32()?,
-            target: r.u32()?,
-            style: r.i32()?,
-            distance: r.f32()?,
-            msg_target: r.u32()?,
-            msg: r.i32()?,
-        },
-        37 => A::SeekActorMessageWithArguments {
-            actor: r.u32()?,
-            target: r.u32()?,
-            style: r.i32()?,
-            distance: r.f32()?,
-            msg_target: r.u32()?,
-            msg: r.i32()?,
-            arg1: r.i32()?,
-            arg2: r.i32()?,
-        },
-        38 => A::ActiveMobileElement { id: r.i32()? },
-        39 => A::DeactivateMobileElement { id: r.i32()? },
-        40 => A::DisplayPopupText { text_id: r.i32()? },
-        41 => A::MoveNear { actor: r.u32()?, location: r.u32()?, style: r.i32()?, distance: r.i32()? },
-        42 => A::FreezeAll { freeze: r.bool()? },
-        43 => A::UnBlip { actor: r.u32()? },
-        tag => bail!("unknown RecordedAction tag {tag}"),
-    })
+    let tag = r.u8()?;
+    let index = RecordedAction::NATIVES.get(usize::from(tag)).copied().unwrap_or(u16::MAX);
+    let kinds = native_sig(index).map_or(&[][..], |s| s.args);
+    let args = kinds
+        .iter()
+        .map(|&k| Ok(NativeArg::from_raw(k, if k == ArgKind::Bool { u32::from(r.bool()?) } else { r.u32()? })))
+        .collect::<Result<Vec<_>>>()?;
+    RecordedAction::from_native(index, &args).with_context(|| format!("unknown RecordedAction tag {tag}"))
 }
