@@ -7,7 +7,8 @@ use super::host::{CAMERA_SPEED_UNIT, EngineHost, Message, SCROLL_SPEED, Spar, Ui
 use super::world::{AnimMode, AnimState, Arrival, Entity, EntityKind, Movement, tag, unhandle};
 use crate::actions::ids;
 use crate::anim::{self, AnimTable};
-use crate::save::codec::{BinReader, BinWriter, read_sequence, write_sequence};
+use crate::save::codec::{Bin, BinReader, BinWriter, Part, part, record, tagged};
+use anyhow::{Result, bail};
 use crate::scene::Scene;
 use rhvm::{RecordedAction, Sequence};
 
@@ -464,37 +465,6 @@ pub fn step_movement(host: &mut EngineHost) {
     }
 }
 
-impl Player {
-    pub fn serialize_state(&self, w: &mut BinWriter) {
-        w.usize(self.finished);
-        w.vec(&self.running, |w, r| {
-            write_sequence(w, &r.seq);
-            w.opt(r.level.as_ref(), |w, &lv| w.u32(lv));
-            w.vec(&r.waits, |w, wt| match *wt {
-                Wait::Until(t) => { w.u8(0); w.u64(t); }
-                Wait::Popup(s) => { w.u8(1); w.u64(s); }
-                Wait::Move(e) => { w.u8(2); w.usize(e); }
-                Wait::Camera => { w.u8(3); }
-            });
-        });
-    }
-
-    pub fn restore_state(&mut self, r: &mut BinReader<'_>) -> anyhow::Result<()> {
-        self.finished = r.usize()?;
-        self.running = r.vec(|r| {
-            let seq = read_sequence(r)?;
-            let level = r.opt(|r| r.u32())?;
-            let waits = r.vec(|r| {
-                Ok(match r.u8()? {
-                    0 => Wait::Until(r.u64()?),
-                    1 => Wait::Popup(r.u64()?),
-                    2 => Wait::Move(r.usize()?),
-                    3 => Wait::Camera,
-                    t => anyhow::bail!("unknown Wait tag {t}"),
-                })
-            })?;
-            Ok(Running { seq, level, waits })
-        })?;
-        Ok(())
-    }
-}
+tagged!(Wait, "Wait" { 0 => Until(t), 1 => Popup(s), 2 => Move(e), 3 => Camera });
+record!(Running { seq, level, waits });
+part!(Player { finished, running });

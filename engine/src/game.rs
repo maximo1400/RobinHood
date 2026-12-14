@@ -16,7 +16,6 @@ use anyhow::Result;
 use sdl3::pixels::Color;
 use sdl3::render::{BlendMode, Canvas, FRect, RenderTarget};
 
-/// Where the game is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum State {
     /// Front-end menus (the [`crate::ui::Menu`] screen says which one).
@@ -24,13 +23,9 @@ pub enum State {
     /// Mission loaded, its briefing on screen; the simulation waits.
     Briefing,
     Playing,
-    /// Pause menu (and the options reached from it) over the frozen mission.
     Paused,
-    /// Victory or defeat screen over the frozen mission.
     Outcome(Outcome),
-    /// Campaign map over the HQ (`RHMenuCampaignMap`): pick the next mission.
     CampaignMap,
-    /// Team selection for the chosen mission (the HQ's deployment zone as a screen).
     TeamSelect,
     /// Sherwood production report scroll (`0x57b160` `#239 Debrief` → `0x5a1c30` / `0x539530`).
     ProductionReport,
@@ -49,20 +44,15 @@ pub enum Command {
     NewCampaign(String),
     /// Load a saved mission from `slot` (skips briefing and enters Playing).
     LoadSave(crate::save::SaveSlot),
-    /// Save the active mission into `slot`.
     SaveToSlot(crate::save::SaveSlot),
-    /// Drop the current mission.
     Unload,
-    /// Switch the menu to this screen.
     OpenMenu(MenuScreen),
     /// Play `Data/Cinematics/<name>.vid`, then call [`GameFlow::cinematic_done`] (also when it cannot play).
     PlayCinematic(String),
     ApplySettings(MenuSettings),
     /// Switch active player profile to `id` (reload settings, campaign, save slots).
     SelectProfile(u32),
-    /// Create a new player profile, activate it, and reload settings/campaign/saves.
     CreateProfile { name: String, difficulty: crate::ui::Difficulty },
-    /// Rename player profile `id`.
     RenameProfile { id: u32, name: String },
     /// Delete player profile `id` and its folder (switching active profile if needed).
     DeleteProfile(u32),
@@ -79,7 +69,6 @@ pub enum OutcomePage {
     Stats,
 }
 
-/// Buttons of the victory/defeat screen.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OutcomeChoice {
     /// Advance from the debrief scroll to the mission statistics scroll (`0x529e60` → `0x52a090`).
@@ -90,14 +79,12 @@ pub enum OutcomeChoice {
     Menu,
 }
 
-/// Game state machine.
 pub struct GameFlow {
     pub state: State,
     /// Mission loaded (`.rhm` stem).
     pub mission: Option<String>,
     /// Campaign progress (`None` when `profile.cpf` has no mission table).
     pub campaign: Option<Campaign>,
-    /// The current mission was started from the campaign (a victory advances it).
     pub in_campaign: bool,
     /// Mission highlighted on the campaign map (index into `Campaign::missions`), not yet confirmed.
     pub map_pick: Option<usize>,
@@ -107,7 +94,6 @@ pub struct GameFlow {
     pub cinematics: bool,
     /// The intro already played this session (at start-up, WinMain `0x40b0b0`).
     pub intro_seen: bool,
-    /// Cinematic on screen, and the state / command it resumes with.
     pub cinematic: Option<String>,
     after_cinematic: Option<(State, Command)>,
     /// Campaign at the start of the current campaign mission; defeat and restart go back to it, keeping only the
@@ -211,7 +197,6 @@ impl GameFlow {
         self.with_cinematic("Intro", Command::None)
     }
 
-    /// Show cinematic `name` first, then go on with `then` (whose state transition is already done).
     fn with_cinematic(&mut self, name: &str, then: Command) -> Command {
         if !self.cinematics {
             return then;
@@ -247,7 +232,6 @@ impl GameFlow {
         self.campaign_total_duration_secs = duration_secs;
     }
 
-    /// Replace the loaded campaign (used when switching or creating a player profile).
     pub fn replace_campaign(&mut self, campaign: Option<Campaign>) {
         self.campaign = campaign;
         self.mission = None;
@@ -262,7 +246,6 @@ impl GameFlow {
         self.campaign_total_duration_secs = 0;
     }
 
-    /// The cinematic ended, was skipped, or could not play: carry on.
     pub fn cinematic_done(&mut self) -> Command {
         if self.state != State::Cinematic {
             return Command::None;
@@ -280,7 +263,6 @@ impl GameFlow {
         }
     }
 
-    /// The loaded mission is the epilogue (`SherwoodOutro`).
     pub fn in_epilogue(&self) -> bool {
         self.in_campaign
             && self
@@ -304,7 +286,6 @@ impl GameFlow {
         self.epilogue_locked || rt.tick >= EPILOGUE_MAX_TICKS
     }
 
-    /// The loaded mission is the HQ.
     pub fn in_hq(&self) -> bool {
         self.mission
             .as_deref()
@@ -324,7 +305,6 @@ impl GameFlow {
             .then(|| c.team_rhs())
     }
 
-    /// Go to the campaign's next stop: a mission (briefing first), the HQ with the map, or the main menu.
     pub fn advance_campaign(&mut self) -> Command {
         let Some(c) = self.campaign.as_mut() else {
             return Command::None;
@@ -387,7 +367,6 @@ impl GameFlow {
         }
     }
 
-    /// Campaign map: highlight an offered mission.
     pub fn map_select(&mut self, idx: usize) {
         if self.state == State::CampaignMap
             && self
@@ -541,7 +520,6 @@ impl GameFlow {
         }
     }
 
-    /// Team screen: toggle band member `b`.
     pub fn team_toggle(&mut self, b: usize) {
         if self.state != State::TeamSelect {
             return;
@@ -569,7 +547,6 @@ impl GameFlow {
         }
     }
 
-    /// Team screen: scroll the portrait grid by `rows` (clamped when drawn).
     pub fn team_scroll_by(&mut self, rows: i32) {
         if self.state == State::TeamSelect {
             self.team_scroll = self.team_scroll.saturating_add_signed(rows as isize);
@@ -600,7 +577,6 @@ impl GameFlow {
         }
     }
 
-    /// Team screen: "Select another mission".
     pub fn team_back(&mut self) {
         if self.state != State::TeamSelect {
             return;
@@ -652,7 +628,6 @@ impl GameFlow {
         cmd
     }
 
-    /// Team screen: "Send the selected characters on a mission".
     pub fn team_send(&mut self) -> Command {
         if self.state != State::TeamSelect {
             return Command::None;
@@ -732,7 +707,6 @@ impl GameFlow {
         self.state = State::ProductionReport;
     }
 
-    /// Dismiss the Sherwood production report modal and resume `production_report_return`.
     pub fn close_production_report(&mut self) {
         if self.state == State::ProductionReport {
             self.state = self.production_report_return;
@@ -806,7 +780,6 @@ impl GameFlow {
         }
     }
 
-    /// Hand the campaign state to a freshly loaded mission's script host.
     pub fn link_script(&self, rt: &mut ScriptRuntime) {
         let (Some(c), Some(m)) = (
             self.campaign.as_ref().filter(|_| self.in_campaign),
@@ -1016,7 +989,6 @@ impl GameFlow {
         }
     }
 
-    /// Type of the loaded mission in the campaign's mission table (also outside the campaign).
     pub fn mission_kind(&self) -> Option<crate::campaign::MissionType> {
         let stem = self.mission.as_deref()?;
         let c = self.campaign.as_ref()?;
@@ -1073,7 +1045,6 @@ impl GameFlow {
         Command::Load(stem.to_string())
     }
 
-    /// Put the campaign back as it was when the mission started, keeping the failure counts.
     fn restore_mission_start(&mut self) {
         if let (Some(start), Some(c)) = (self.mission_start.as_ref(), self.campaign.as_mut()) {
             let failed = std::mem::take(&mut c.failed);
@@ -1083,7 +1054,6 @@ impl GameFlow {
         }
     }
 
-    /// "Play!" / "Continue": the campaign's next stop (a chosen or direct mission, else the HQ).
     pub fn play_campaign(&mut self) -> Command {
         let Some(c) = self.campaign.as_mut() else {
             return Command::None;
@@ -1131,7 +1101,6 @@ impl GameFlow {
         }
     }
 
-    /// "New game": reset campaign progress and start from the first mission.
     pub fn new_campaign(&mut self) -> Command {
         if let Some(c) = self.campaign.as_mut() {
             let next_seed = c.rng_state().wrapping_add(1).max(1);
@@ -1155,7 +1124,6 @@ impl GameFlow {
         }
     }
 
-    /// Update state after a mid-mission save was loaded successfully.
     pub fn save_loaded(&mut self, mission: String, in_campaign: bool, snapshot: Option<crate::save::campaign::MissionCampaign>) {
         self.blazons_taken = 0;
         self.blazons_checked = 0;
@@ -1195,21 +1163,18 @@ impl GameFlow {
         self.state = State::Playing;
     }
 
-    /// Loading the mission failed: back to the menu.
     pub fn load_failed(&mut self) -> Command {
         self.mission = None;
         self.state = State::Menu;
         Command::OpenMenu(MenuScreen::Main)
     }
 
-    /// The briefing was dismissed.
     pub fn briefing_closed(&mut self) {
         if self.state == State::Briefing {
             self.state = State::Playing;
         }
     }
 
-    /// A victory advances the campaign by one turn; a defeat counts a failure.
     pub fn mission_over(&mut self, outcome: Outcome) {
         if self.state != State::Playing {
             return;
@@ -1341,7 +1306,6 @@ impl GameFlow {
             || self.defeated_strategic_attack()
     }
 
-    /// The buttons of the outcome screen, in order.
     pub fn outcome_choices(&self) -> Vec<OutcomeChoice> {
         let mut v = Vec::new();
         if self.has_next() {
@@ -1528,7 +1492,6 @@ pub fn briefing_text(sys: &TextSystem, mission: &str) -> Option<(String, String,
     Some((get(0), get(1), body.trim().to_string()))
 }
 
-/// Filter out blank and placeholder debrief strings (`"notused"`, `"not used"`, `"notsued"`).
 fn usable_debrief_line(s: &str) -> Option<String> {
     let t = s.trim();
     if t.is_empty()
@@ -1691,7 +1654,6 @@ pub fn on_body(scene: &Scene, i: usize, p: (f32, f32), tick: u64) -> bool {
     (p.0 - f.0).abs() <= hw && p.1 >= f.1 - above && p.1 <= f.1 + below
 }
 
-/// Characters the player can point at: heroes and NPCs, not carried, not hidden.
 fn pickable_characters(scene: &Scene) -> impl Iterator<Item = usize> + '_ {
     scene
         .actions
@@ -1729,12 +1691,10 @@ pub enum NearPick {
     Door(usize),
 }
 
-/// The net over the character under the cursor, if hero `h` can take it. Characters come before bonuses otherwise.
 pub fn net_under(scene: &Scene, h: usize, p: (f32, f32), tick: u64) -> Option<usize> {
     scene.net_to_take(h, pick_character(scene, p, tick)?)
 }
 
-/// Distance from `p` to the segment `a`–`b`.
 fn segment_distance(p: (f32, f32), a: (f32, f32), b: (f32, f32)) -> f32 {
     let (dx, dy) = (b.0 - a.0, b.1 - a.1);
     let len2 = dx * dx + dy * dy;
@@ -2038,7 +1998,6 @@ pub fn context_cursor_with_modifier(
         };
     }
     match armed {
-        // The bow keeps its aiming cursor everywhere; red where there is nothing to shoot.
         Some(Order::Shoot) => return TargetRed,
         Some(o) if item_cursor(o).is_some() && scene.armed_hero(selected, o).is_some() => return Item(o, false),
         Some(_) => return Cancel,
@@ -2091,7 +2050,6 @@ pub fn context_cursor_with_modifier(
         return if lock_picker_alone(scene, selected) { PickLockNo } else { Locked };
     }
     match (lead, nav.locate(p, None)) {
-        // Plain arrow over walkable ground (playtest: the sandal cursor read as "no cursor").
         (None, _) | (Some(_), Some(_)) => Default,
         (Some(_), None) => Blocked,
     }
@@ -2118,7 +2076,6 @@ pub fn target_cursor(kind: crate::world::TargetInteractKind) -> CursorKind {
     }
 }
 
-/// A clickable button of the briefing / outcome screens.
 #[derive(Debug, Clone, Copy)]
 pub struct PanelButton<A> {
     pub rect: FRect,
@@ -2129,7 +2086,6 @@ fn contains(r: &FRect, x: f32, y: f32) -> bool {
     x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h
 }
 
-/// The button under `(x, y)`.
 pub fn hit<A: Copy>(buttons: &[PanelButton<A>], x: f32, y: f32) -> Option<A> {
     buttons
         .iter()
@@ -2137,7 +2093,6 @@ pub fn hit<A: Copy>(buttons: &[PanelButton<A>], x: f32, y: f32) -> Option<A> {
         .map(|b| b.action)
 }
 
-/// Layout of a centred parchment panel with a title, a body and a row of buttons.
 struct Panel {
     rect: FRect,
 }
@@ -2169,7 +2124,6 @@ fn button_rects(p: &Panel, n: usize) -> Vec<FRect> {
         .collect()
 }
 
-/// Draw a panel: dimmed backdrop, parchment, title, body text, buttons (hovered one highlighted).
 #[allow(clippy::too_many_arguments)]
 fn draw_panel<T: RenderTarget<Context = C>, C>(
     canvas: &mut Canvas<T>,
@@ -2266,7 +2220,6 @@ fn line_width(f: &crate::formats::bfn::BitmapFont, s: &str) -> i32 {
     f.measure_line(s)
 }
 
-/// Draw the briefing screen of `mission`; returns its single button ("Start", Enter).
 #[allow(clippy::too_many_arguments)]
 pub fn draw_briefing<T: RenderTarget<Context = C>, C>(
     canvas: &mut Canvas<T>,
@@ -2420,12 +2373,11 @@ pub fn draw_production_report<T: RenderTarget<Context = C>, C>(
     crate::ui::production_report::draw_production_report(canvas, tex, tr, sys, report, mouse)
 }
 
-/// Camera after a minimap click: centred on `(x, y)`, clamped to the map.
 pub fn camera_on(scene: &Scene, view: (u32, u32), zoom: f32, at: (f32, f32)) -> Camera {
     let map = (scene.backdrop.width, scene.backdrop.height);
     let mut cam = Camera::centered_on(at, view, zoom);
     cam.clamp(map, view);
-    // A level smaller than the window (far zoom) is centred on that axis (R44) [eng].
+    // A level smaller than the window (far zoom) is centred on that axis [eng].
     cam.centre_small_axes(map, view);
     cam
 }
@@ -2435,6 +2387,7 @@ mod tests {
     use super::*;
     use crate::campaign::{CampaignMission, MissionType};
     use crate::gamedata::GameData;
+    use crate::actions::NpcState;
 
     fn campaign(gd: &GameData) -> Campaign {
         Campaign::load(gd, 1).unwrap()
@@ -2452,7 +2405,6 @@ mod tests {
         scene.actions.heroes.keys().copied().find(|&h| scene.sprites[h].label.starts_with(prefix)).unwrap()
     }
 
-    /// A reserve pile picked up in Sherwood: stock + band ammo is unchanged after leaving.
     #[test]
     fn sherwood_reserve_pickup_rides_on_in_band_ammo() {
         let gd = game_data!();
@@ -2572,7 +2524,6 @@ mod tests {
     fn cinematics_wrap_the_flow_and_defeat_restores_the_campaign() {
         let mut f = flow();
         f.cinematics = true;
-        // Start-up intro, then the menu; New game does not repeat it.
         assert_eq!(f.startup(), Command::PlayCinematic("Intro".into()));
         assert_eq!(f.state, State::Cinematic);
         assert_eq!(f.cinematic_done(), Command::None);
@@ -2584,7 +2535,6 @@ mod tests {
         assert_eq!(g.on_ui(&UiAction::NewCampaign), Command::PlayCinematic("Intro".into()));
         assert_eq!(g.cinematic_done(), Command::NewCampaign("H01_Lin_VL".into()));
         assert_eq!(g.state, State::Briefing);
-        // A lost attempt leaves no trace but the failure count.
         f.briefing_closed();
         let before = crate::save::CampaignProgress::from_campaign(f.campaign.as_ref().unwrap());
         f.campaign.as_mut().unwrap().recruit(1, 0, 0);
@@ -2595,19 +2545,16 @@ mod tests {
         let mut after = crate::save::CampaignProgress::from_campaign(c);
         after.failed.clear();
         assert_eq!(after, before);
-        // Quit mid-mission and Continue: the same mission again.
         assert_eq!(f.choose(OutcomeChoice::Retry), Command::Load("H01_Lin_VL".into()));
         f.briefing_closed();
         assert_eq!(f.on_ui(&UiAction::OpenPauseMenu), Command::OpenMenu(MenuScreen::Pause));
         assert_eq!(f.on_ui(&UiAction::QuitToMainMenu), Command::Unload);
         assert_eq!(f.on_ui(&UiAction::PlayCampaign), Command::Load("H01_Lin_VL".into()));
-        // A mid-mission save of another mission does not count for the campaign.
         f.save_loaded("S01_Not_VL".into(), true, None);
         assert!(!f.in_campaign);
         f.save_loaded("H01_Lin_VL".into(), true, None);
         assert!(f.in_campaign && f.state == State::Playing);
         f.mission_over(Outcome::Victory);
-        // Won and quit to the menu: Continue moves on instead of replaying it.
         assert_eq!(f.choose(OutcomeChoice::Menu), Command::Unload);
         assert_eq!(f.on_ui(&UiAction::PlayCampaign), Command::Load("S01_Not_VL".into()));
     }
@@ -2652,7 +2599,6 @@ mod tests {
         );
         assert_eq!(f.state, State::Briefing);
         assert!(f.in_campaign);
-        // Esc in the briefing does not pause; Enter starts.
         assert_eq!(f.on_ui(&UiAction::OpenPauseMenu), Command::None);
         f.briefing_closed();
         assert_eq!(f.state, State::Playing);
@@ -2668,7 +2614,6 @@ mod tests {
         assert_eq!(f.state, State::Paused);
         assert_eq!(f.on_ui(&UiAction::ResumeGame), Command::None);
         assert_eq!(f.state, State::Playing);
-        // Restart from the pause menu reloads the same mission.
         f.on_ui(&UiAction::OpenPauseMenu);
         assert_eq!(
             f.on_ui(&UiAction::RestartMission),
@@ -2698,7 +2643,6 @@ mod tests {
         );
         f.briefing_closed();
         f.mission_over(Outcome::Victory);
-        // A second outcome report is ignored.
         f.mission_over(Outcome::Defeat);
         assert_eq!(f.state, State::Outcome(Outcome::Victory));
         assert!(f.campaign.as_ref().unwrap().done.contains("HA"));
@@ -2709,7 +2653,6 @@ mod tests {
         );
         f.briefing_closed();
         f.mission_over(Outcome::Victory);
-        // Campaign finished: no next mission.
         assert!(!f.has_next());
         assert_eq!(f.choose(OutcomeChoice::Next), Command::None);
         assert_eq!(f.choose(OutcomeChoice::Menu), Command::Unload);
@@ -2728,7 +2671,6 @@ mod tests {
         f.mission_over(Outcome::Victory);
         assert!(f.campaign.as_ref().unwrap().done.is_empty());
         assert!(!f.has_next());
-        // Picking the campaign's next mission in mission select counts as campaign play.
         let mut f = flow();
         f.on_ui(&UiAction::StartMission("h01_lin_vl".into()));
         assert!(f.in_campaign);
@@ -2785,7 +2727,6 @@ mod tests {
         );
         ai.set_lock(g, LockOwner::Combat, false);
         assert!(!ai.is_locked(g));
-        // Taking the same lock twice is still one hold.
         ai.set_locked(g, true);
         ai.set_locked(g, true);
         ai.set_locked(g, false);
@@ -2816,7 +2757,6 @@ mod tests {
             ),
             CursorKind::SelectHero(_)
         ));
-        // Nothing selected over empty ground: plain cursor; far outside the walk areas: blocked.
         assert_eq!(
             context_cursor(&scene, &hud, &[], None, (1.0, 1.0), 0),
             CursorKind::Default
@@ -2846,7 +2786,6 @@ mod tests {
                 }
             }
         );
-        // Every standing hostile NPC under the cursor is an attack target for Robin.
         if let Some((&v, _)) = scene
             .actions
             .npcs
@@ -2957,7 +2896,6 @@ mod tests {
         assert_eq!(s.slot_order(robin, 0), Some(Order::Shoot));
     }
 
-    /// A corpse next to a live enemy never steals the cursor.
     #[test]
     fn picking_prefers_the_live_enemy_over_a_corpse_in_front() {
         let gd = game_data!();
@@ -2973,7 +2911,7 @@ mod tests {
         let Some((&v, rest)) = live.split_first() else { return };
         let Some(&b) = rest.first() else { return };
         // Kill `b` and move it just in front of `v` (larger y sorts in front).
-        scene.actions.npcs.get_mut(&b).unwrap().state = crate::actions::NpcState::Dead;
+        scene.actions.npcs.get_mut(&b).unwrap().state = NpcState::Dead;
         let (fv, fb) = (scene.feet_of(v), scene.feet_of(b));
         let d = ((fv.0 - fb.0 + 6.0) as i32, (fv.1 - fb.1 + 4.0) as i32);
         let sb = &mut scene.sprites[b];
@@ -3027,7 +2965,6 @@ mod tests {
                     && scene.bonus_hit(p, 0).is_none()
                     && scene.target_hit(p, 0).is_none()
                     && scene.door_hit(p).is_none();
-                // No other character is as close (the nearest must be `v`).
                 let alone = pickable_characters(&scene).filter(|&o| o != v).all(|o| {
                     let fo = scene.feet_of(o);
                     (fo.0 - p.0).hypot(fo.1 - p.1) > 120.0
@@ -3041,11 +2978,8 @@ mod tests {
         scene.set_pick_zoom(zoom);
         assert_eq!(pick_character(&scene, p, 0), Some(v), "zoom {zoom}: picked off its pixels");
         assert_eq!(near_pick(&scene, p, 0), Some(NearPick::Character(v)));
-        // Far beyond the minimum size: nothing.
         let far = (p.0 + 60.0 / zoom, p.1);
         assert_ne!(pick_character(&scene, far, 0), Some(v));
-        // A second character placed a little further away loses to the nearer one, and wins
-        // once it is nearer.
         let Some(&w) = npcs.iter().find(|&&o| o != v) else { return };
         let place = |scene: &mut Scene, at: (f32, f32)| {
             let fw = scene.feet_of(w);
@@ -3068,7 +3002,6 @@ mod tests {
                 assert_eq!(pick_character(&scene, p, 0), Some(w), "now the other one is nearer");
             }
         }
-        // Exact hits are untouched by the slack.
         let bank_hit = (0..80).map(|dy| (fv.0, fv.1 - dy as f32)).find(|&q| character_hit(&scene, q, 0) == Some(v));
         if let Some(q) = bank_hit {
             assert_eq!(pick_character(&scene, q, 0), Some(v));
@@ -3107,11 +3040,8 @@ mod tests {
             }
         }
         assert!(hit > 0 && miss > 0, "{w}x{h}: {hit} hits, {miss} misses");
-        // Just outside the frame: no tolerance margin.
         assert!(!on_body(&scene, v, (pl.x as f32 - 0.5, pl.y as f32 + h as f32 / 2.0), 0));
         if let Some(k) = shadow {
-            // Same frame, blipped flag set: the shadow pixel now picks (frames swapped back so
-            // only the flag differs).
             let blip_rhs = scene.blip_rhs.take();
             scene.set_blipped(v, true);
             assert_eq!(scene.sprite_placement_at(v, 0), Some(pl));
@@ -3120,7 +3050,6 @@ mod tests {
         }
     }
 
-    /// Without a pixel bank: frame rectangle and body box; frame sizes still come from the `.dic`.
     #[test]
     fn cursor_pick_falls_back_without_sprite_bank() {
         let gd = game_data!();
@@ -3171,7 +3100,6 @@ mod tests {
             assert!(!levers.is_empty(), "{m}: no mechanism");
             for (ti, si) in levers {
                 let (x, y, w, hh) = crate::scene::sprite_rect_at(&scene.sprites[si], &scene.frame_sizes, 0).unwrap();
-                // Exact pick: the drawn pixel nearest the frame centre.
                 scene.set_pick_zoom(1.0);
                 let c = (x + w / 2.0, y + hh / 2.0);
                 let mut best: Option<(f32, (f32, f32))> = None;
@@ -3189,7 +3117,6 @@ mod tests {
                 let (_, p) = best.unwrap_or_else(|| panic!("{m}: mechanism {ti} has no visible pixel"));
                 assert_eq!(context_cursor(&scene, &hud, &[h], None, p, 0), CursorKind::TargetMechanism, "{m} t{ti} at {p:?}");
                 assert_eq!(CursorKind::TargetMechanism.cur_id(), 0xc5);
-                // Far zoom: a point a few screen pixels right of the frame still finds it.
                 scene.set_pick_zoom(0.3);
                 let beside = (x + w + 6.0, c.1);
                 // (Skipped where an exact pick under the point wins.)
@@ -3292,7 +3219,6 @@ mod tests {
             assert_eq!(context_cursor(&scene, &hud, &[h], Some(o), p, 0), CursorKind::Item(o, true));
             assert_eq!(context_cursor(&scene, &hud, &[h], Some(o), open, 0), CursorKind::Item(o, false));
         }
-        // Mixed selection picks the hero who owns the armed slot.
         assert_eq!(
             context_cursor(&scene, &hud, &[john, stuteley], Some(Order::ThrowNet), near(&scene, stuteley, Order::ThrowNet), 0),
             CursorKind::Item(Order::ThrowNet, true)
@@ -3347,7 +3273,7 @@ mod tests {
 
         // A knocked out guard counts as spared; a dead hero does not reduce the survivors.
         if let Some(g0) = scene.actions.npcs.get_mut(&guards[0]) {
-            g0.state = crate::actions::NpcState::KnockedOut { until: 999 };
+            g0.state = NpcState::KnockedOut { until: 999 };
             assert!(g0.health > 0);
         }
         let h0 = scene.heroes()[0];
@@ -3367,7 +3293,7 @@ mod tests {
         for killed in [total / 2, total] {
             for g in &guards[..killed as usize] {
                 if let Some(a) = scene.actions.npcs.get_mut(g) {
-                    a.state = crate::actions::NpcState::Dead;
+                    a.state = NpcState::Dead;
                     a.health = 0;
                 }
             }
@@ -3479,13 +3405,10 @@ mod tests {
             f.outcome_choices(),
             vec![OutcomeChoice::Next, OutcomeChoice::Retry, OutcomeChoice::Menu]
         );
-        // Choosing Main Menu then Continue must not loop on the defeated Attack mission.
         assert_eq!(f.choose(OutcomeChoice::Menu), Command::Unload);
         assert_eq!(f.on_ui(&UiAction::PlayCampaign), Command::Load(HQ_FILE.into()));
-        // Back in the camp, not on the map (Game.exe opens the map only from its HUD button).
         assert_eq!(f.state, State::Playing);
 
-        // Choosing Next ("Return to Sherwood") directly from Defeat also returns to HQ.
         let mut c2 = campaign(&gd);
         c2.random_appearance = false;
         c2.done.extend(["HA", "SA", "EZ", "HB", "SB", "HC", "SC", "HD", "HE", "SD", "HF", "SE", "DB"].map(String::from));
@@ -3558,7 +3481,6 @@ mod tests {
         assert_eq!(f.team_send(), Command::None);
         let n = f.notice.clone().unwrap();
         assert!(n.starts_with(NOTICE_SKILL) && n.contains("Carry a body"), "{n}");
-        // Required Robin cannot leave the team.
         f.team_toggle(0);
         assert!(f.campaign.as_ref().unwrap().team.contains(&0));
         assert_eq!(f.notice.as_deref(), Some(NOTICE_REQUIRED));
@@ -3598,7 +3520,6 @@ mod tests {
         f.state = State::CampaignMap;
         f.map_pick = Some(db_idx);
 
-        // "Return to Sherwood" with a Defence selected closes the map and clears defence_result.
         assert_eq!(f.map_click(MapHit::Camp), Command::None);
         assert_eq!(f.state, State::Playing);
         assert!(f.campaign.as_ref().unwrap().chosen.is_none());
@@ -3775,7 +3696,7 @@ mod tests {
         if let Some(hero) = scene.actions.heroes.get_mut(&h) {
             hero.health = 5;
             hero.ko_meter = 300;
-            hero.state = Some(crate::actions::NpcState::KnockedOut { until: u64::MAX });
+            hero.state = Some(NpcState::KnockedOut { until: u64::MAX });
         }
         if let Some(e) = rt.host.world.entities.iter_mut().find(|e| e.sprite == Some(h)) {
             e.ko = true;
@@ -3788,11 +3709,10 @@ mod tests {
         let hero = &scene.actions.heroes[&h];
         assert!(hero.health >= 50, "expected >= 50 health after restore, got {}", hero.health);
         assert_eq!(hero.ko_meter, 0);
-        assert_eq!(hero.state, Some(crate::actions::NpcState::Active));
+        assert_eq!(hero.state, Some(NpcState::Active));
         let e = hero_entity(&rt, h).unwrap();
         assert!(!e.ko, "script KO flag cleared for restored lucky hero");
         assert_eq!(f.campaign.as_ref().unwrap().clovers, 2);
-        // Second call is a no-op once out of State::Playing.
         assert!(f.finish_mission(&mut scene, Some(&mut rt), Outcome::Defeat).is_empty());
     }
 
@@ -3871,7 +3791,6 @@ mod tests {
         }
     }
 
-    /// Armed bow out of range: walk-then-shoot cursor and preview; in range plain; a `BOOM` target stays red.
     #[test]
     fn armed_bow_cursor_shows_walk_to_range_for_characters_only() {
         let gd = game_data!();
@@ -3900,7 +3819,6 @@ mod tests {
         let range = scene.shoot_range_of(robin);
         let shoot = Some(Order::Shoot);
 
-        // A standing character the cursor picks.
         let mut npcs: Vec<usize> = scene.actions.npcs.iter().filter(|(_, n)| !n.down()).map(|(&v, _)| v).collect();
         npcs.sort_unstable();
         // Enemies Robin may shoot, none up on a tower: the range is measured on the ground.
@@ -3923,14 +3841,12 @@ mod tests {
         assert!(scene.can_order(robin, Order::Shoot, v).is_ok(), "Robin has a bow and arrows");
         let vf = scene.feet_of(v);
 
-        // In range: green target, no walk preview.
         put(&mut scene, (vf.0 + range * 0.5, vf.1));
         assert!(scene.target_in_bow_range(robin, v));
         assert_eq!(context_cursor(&scene, &hud, &[robin], shoot, vp, 0), CursorKind::Target);
         assert_eq!(shoot_walk_preview(&scene, &[robin], shoot, vp, 0), None);
         assert_eq!(scene.shoot_walk_stop(robin, v), None);
 
-        // Out of range: walk-then-shoot cursor, a preview stop inside bow range on the way.
         let walkable = |sc: &Scene, p: (f32, f32)| sc.nav.as_ref().and_then(|n| n.locate(p, None)).is_some();
         let out = [(1.6f32, 0.1f32), (-1.6, 0.1), (1.3, 0.5), (-1.3, 0.5), (1.3, -0.5), (-1.3, -0.5), (0.0, 1.0), (0.0, -1.0)]
             .into_iter()
@@ -3948,9 +3864,7 @@ mod tests {
         assert!(crate::actions::bow_dist(stop, vf) < range, "the stop is in bow range");
         let gd = crate::actions::ground_dist;
         assert!(gd(stop, vf) < gd(rf, vf) && gd(stop, rf) > 0.0, "the stop lies between Robin and the target");
-        // Not armed, or another order armed: no preview.
         assert_eq!(shoot_walk_preview(&scene, &[robin], None, vp, 0), None);
-        // The order agrees: an out-of-range shot at a character queues the walk-up.
         scene.order_action(robin, Order::Shoot, v).unwrap();
         for t in 1..20 {
             scene.step(t);
@@ -3960,7 +3874,6 @@ mod tests {
         assert!(scene.actions.heroes[&robin].busy() && scene.feet_of(robin) != rf, "Robin walks up");
         scene.cancel_actions(&[robin]);
 
-        // A `BOOM` target out of range: Game.exe's red target, no walk preview.
         let ti = scene
             .world
             .targets
@@ -3983,8 +3896,6 @@ mod tests {
         }
     }
 
-    /// `context_cursor_with_modifier` agrees with `order_context` for civilians with money, Shift tie and
-    /// search-only bodies.
     #[test]
     fn context_cursor_matches_order_context_for_friendly_shift_and_search() {
         let gd = game_data!();
@@ -3998,7 +3909,6 @@ mod tests {
             .find(|&h| scene.sprites[h].label.starts_with("RobinHood"))
             .expect("Robin in Emb01");
 
-        // Helper: find a map point that `pick_npc` resolves to `npc`.
         let pick_pt = |sc: &Scene, npc: usize| -> (f32, f32) {
             let f = sc.feet_of(npc);
             for dy in [15.0f32, 25.0, 5.0, 35.0, 0.0] {
@@ -4049,7 +3959,7 @@ mod tests {
             .sprite;
         {
             let gn = scene.actions.npcs.get_mut(&guard).unwrap();
-            gn.state = crate::actions::NpcState::KnockedOut { until: u64::MAX };
+            gn.state = NpcState::KnockedOut { until: u64::MAX };
             gn.tied = false;
             gn.money = 0;
         }
@@ -4092,7 +4002,6 @@ mod tests {
             CursorKind::Cancel
         );
 
-        // A hero who can search but not carry gets the loot cursor.
         let searcher = scene.heroes().into_iter().find(|&h| {
             if scene.can_order(h, Order::Carry, guard).is_ok() {
                 return false;
@@ -4110,7 +4019,7 @@ mod tests {
                 !scene.sprites[i].hidden && !crate::anim::AnimTable::new(scene.sprites[i].object()).has(119)
             }).expect("expected a Search-only body case in Emb01");
             let npc = scene.actions.npcs.get_mut(&body).unwrap();
-            npc.state = crate::actions::NpcState::Dead;
+            npc.state = NpcState::Dead;
             npc.money = 50;
             let pos = pick_pt(&scene, body);
             assert_eq!(pick_npc(&scene, pos, 0), Some(body));
@@ -4170,7 +4079,6 @@ mod tests {
         assert_eq!(stats.campaign_total_score, Some(2270));
         assert_eq!(stats.campaign_total_duration_secs, Some(125));
 
-        // Clicking Continue advances Debrief -> Stats without leaving State::Outcome.
         assert_eq!(f.choose(OutcomeChoice::Continue), Command::None);
         assert_eq!(f.outcome_page, OutcomePage::Stats);
         assert_eq!(f.state, State::Outcome(Outcome::Victory));
@@ -4244,7 +4152,6 @@ mod tests {
         assert_eq!(scene.actions.experience[&h].level, [40, 30]);
         f.heal_toto_members(&scene);
         assert_eq!(f.campaign.as_ref().unwrap().band[marian].health, 100);
-        // End of the mission: the PC's state is the member's.
         let mut rt = script(&gd, &scene);
         f.link_script(&mut rt);
         rt.start(&scene);
@@ -4487,7 +4394,6 @@ mod tests {
         }
     }
 
-    /// Mission-select flow for the first playable mission of `kind` (campaign table loaded).
     fn kind_flow(gd: &GameData, kind: MissionType) -> GameFlow {
         let c = Campaign::load(gd, 1).unwrap();
         let file = c.missions.iter().find(|m| m.kind == kind && m.playable()).unwrap().file.clone();
@@ -4537,7 +4443,6 @@ mod tests {
             assert_eq!(f.mission_end(&scene, Some(&mut rt)), None, "the mission ended after \"no\"");
         }
         assert!(!rt.host.victory.prompt, "the question came back by itself");
-        // The leave button opens the same question; "no" again.
         assert!(rt.host.victory.press_leave());
         assert!(rt.host.victory.prompt && !rt.host.victory.leave_button);
         rt.host.victory.answer(false);
@@ -4573,7 +4478,6 @@ mod tests {
         }
     }
 
-    /// A defeat before any victory still ends at once, and the victory gate survives a save.
     #[test]
     fn defeat_ends_at_once_and_the_victory_gate_is_saved() {
         let gd = game_data!();
@@ -4586,14 +4490,12 @@ mod tests {
         g.open_pending(false);
         g.answer(false);
         let mut w = crate::save::codec::BinWriter::new();
-        g.serialize(&mut w);
+        w.put(&g);
         let bytes = w.into_bytes();
         let mut r = crate::save::codec::BinReader::new(&bytes);
-        assert_eq!(crate::script::host::VictoryGate::restore(&mut r).unwrap(), g);
+        assert_eq!(r.get::<crate::script::host::VictoryGate>().unwrap(), g);
     }
 
-    /// A captured merry man leaves the band; his comrade of the same profile keeps his own wounds, arrows and
-    /// experience.
     #[test]
     fn mission_end_state_survives_a_captured_comrade_of_the_same_profile() {
         let gd = game_data!();
@@ -4780,7 +4682,6 @@ mod tests {
         step(&mut rt, &mut scene, 2);
         rt.host.hq.team.clear();
 
-        // Both same-profile merry men walk into the deployment zone.
         place(&mut scene, man1, inside);
         step(&mut rt, &mut scene, 3);
         place(&mut scene, man2, inside);
@@ -4798,7 +4699,6 @@ mod tests {
         }
         assert_eq!(rt.host.hq.team, [1, 2], "CheckDeploymentZone recognises both merry men");
 
-        // Walking the first merry man out removes only him; the second stays.
         place(&mut scene, man1, outside);
         step(&mut rt, &mut scene, 31);
         assert_eq!(rt.host.hq.team, [2], "only the exiting merry man was removed");
@@ -4860,7 +4760,6 @@ mod tests {
         assert!(!aa_win.to_ascii_lowercase().contains("notused"), "{aa_win}");
     }
 
-    /// Supplies and healing when stay-behind members had jobs, "Nothing" only without workers.
     #[test]
     fn sherwood_production_runs_on_return_from_auto_assigned_departure() {
         let gd = game_data!();

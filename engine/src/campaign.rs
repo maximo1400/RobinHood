@@ -42,7 +42,6 @@ impl MissionType {
     }
 }
 
-/// One mission record of the campaign table.
 #[derive(Debug, Clone)]
 pub struct CampaignMission {
     /// Two-letter id (`HA`, `SA`, `EZ` …).
@@ -112,7 +111,6 @@ impl Strategy {
 }
 
 impl CampaignMission {
-    /// Has a level to load.
     pub fn playable(&self) -> bool {
         !self.file.eq_ignore_ascii_case("Impossible_mission") && self.kind != MissionType::Headquarters
     }
@@ -122,16 +120,11 @@ fn tag(v: u32) -> String {
     latin1(&v.to_le_bytes()).trim_end_matches('\0').to_string()
 }
 
-fn str16(r: &mut Reader) -> Result<String> {
-    let n = r.u16()? as usize;
-    Ok(latin1(r.bytes(n)?))
-}
-
 fn parse_record(r: &mut Reader) -> Result<CampaignMission> {
     let id = tag(r.u32()?);
-    let location = str16(r)?;
-    let file = str16(r)?;
-    let name = str16(r)?;
+    let location = r.str16()?;
+    let file = r.str16()?;
+    let name = r.str16()?;
     let kind = MissionType::from_u32(r.u32()?);
     let location_id = r.u32()?;
     let via_hq = r.u8()? != 0;
@@ -160,7 +153,7 @@ fn parse_record(r: &mut Reader) -> Result<CampaignMission> {
     let extras: Vec<u16> = (0..7).map(|_| r.u16()).collect::<Result<_>>()?;
     let recruits = (extras[0], extras[1]);
     let strategy = Strategy { goal: extras[2], reserve: extras[3], price: extras[4], price_step: extras[5], men_per_coat: extras[6] };
-    let music = [str16(r)?, str16(r)?, str16(r)?];
+    let music = [r.str16()?, r.str16()?, r.str16()?];
     Ok(CampaignMission {
         id,
         location,
@@ -190,7 +183,6 @@ fn parse_record(r: &mut Reader) -> Result<CampaignMission> {
     })
 }
 
-/// Parse the mission table of `profile.cpf`, found by its first record (`HQ`) and ending at the civilian table.
 pub fn parse_missions(d: &[u8]) -> Result<Vec<CampaignMission>> {
     let mut from = 0;
     while let Some(off) = d[from..].windows(4).position(|w| w == b"HQ\0\0").map(|p| p + from) {
@@ -296,18 +288,15 @@ pub const MAX_TEAM: usize = 5;
 pub const LOCATION_NAMES: [&str; 10] =
     ["", "Forest crossroads (west)", "Forest crossroads (south)", "Forest crossroads (east)", "Derby", "Leicester", "Lincoln", "Nottingham", "Sherwood", "York"];
 
-/// `.rhs` stem of PC profile `i`.
 pub fn pc_profile(i: u32) -> Option<&'static str> {
     PC_PROFILES.get(i as usize).copied()
 }
 
-/// Profile index of a PC `.rhs` stem / sprite label (`"RobinHood (start)"`), case-insensitive.
 pub fn pc_index(name: &str) -> Option<u32> {
     let n = name.split(" (").next().unwrap_or(name).trim();
     PC_PROFILES.iter().position(|p| p.eq_ignore_ascii_case(n)).map(|i| i as u32)
 }
 
-/// HUD portrait name of PC profile `i`.
 pub fn pc_display_name(i: u32) -> &'static str {
     match i {
         0 | 1 => "Robin Hood",
@@ -426,7 +415,6 @@ impl Member {
             progress: self.exp_progress.map(u32::from),
         }
     }
-    /// Take back the deployed PC's experience after a mission.
     pub fn set_experience(&mut self, e: crate::actions::stats::Experience) {
         self.exp = e.level.map(|l| l.clamp(0, 100));
         self.exp_progress = e.progress.map(|p| p.min(99) as u8);
@@ -645,11 +633,8 @@ impl ProductionReport {
 /// Where the campaign goes after a mission (`FUN_004539f0`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Destination {
-    /// Load this mission (index into `missions`).
     Mission(usize),
-    /// Load the HQ (`Sherwood.rhm`) and let the player pick on the campaign map.
     Hq,
-    /// Nothing left to play.
     Finished,
 }
 
@@ -752,11 +737,9 @@ pub fn assign_team(lasts: &[u8], team: &[String]) -> Vec<Option<String>> {
     out
 }
 
-/// Campaign progress: missions won, how long each candidate has been on offer, and the current offer.
 #[derive(Debug, Clone)]
 pub struct Campaign {
     pub missions: Vec<CampaignMission>,
-    /// Ids of the missions won.
     pub done: HashSet<String>,
     /// Campaign turns each mission has been on offer.
     pub age: HashMap<String, u16>,
@@ -764,7 +747,6 @@ pub struct Campaign {
     pub offer: Vec<usize>,
     /// Missions that dropped out unplayed (expired).
     pub expired: HashSet<String>,
-    /// Number of failed attempts per mission id.
     pub failed: HashMap<String, u32>,
     /// Renown / completed mission count (incremented on campaign victories).
     pub renown: u32,
@@ -796,7 +778,6 @@ pub struct Campaign {
     pub auto_jobs: bool,
     /// `(band index, sector)` given on the last departure, for the report [eng].
     pub auto_assigned: Vec<(usize, ProductionKind)>,
-    /// The production report has not been shown yet. Not saved.
     pub production_report_ready: bool,
     /// "Select team" for the chosen mission (game flag +0x57, #173).
     pub prepare: bool,
@@ -842,7 +823,6 @@ pub struct Campaign {
 /// What [`Campaign::send_men`] did (`FUN_005145b0`).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct SendReport {
-    /// Coats of arms won.
     pub coats: i32,
     /// Members captured (to the lost list) and killed, by profile.
     pub captured: Vec<u32>,
@@ -909,7 +889,6 @@ impl Campaign {
         self.rng.0 = state;
     }
 
-    /// True if any mission has been won, failed, expired, or aged.
     pub fn has_progress(&self) -> bool {
         !self.done.is_empty()
             || !self.expired.is_empty()
@@ -920,7 +899,6 @@ impl Campaign {
             || self.band.len() > 1
     }
 
-    /// Reset all progress back to a fresh campaign with `seed`.
     pub fn reset(&mut self, seed: u32) {
         let missions = std::mem::take(&mut self.missions);
         let random = self.random_appearance;
@@ -980,7 +958,6 @@ impl Campaign {
         self.missions.iter().position(|m| m.id == id)
     }
 
-    /// Mission whose `.rhm` stem is `stem` (case-insensitive).
     pub fn by_file(&self, stem: &str) -> Option<&CampaignMission> {
         self.missions.iter().find(|m| m.file.eq_ignore_ascii_case(stem))
     }
@@ -1212,7 +1189,6 @@ impl Campaign {
         self.offer = cand;
     }
 
-    /// The mission auto-play would pick: the first of the current offer.
     pub fn next(&self) -> Option<&CampaignMission> {
         self.offer.first().map(|&i| &self.missions[i])
     }
@@ -1257,7 +1233,6 @@ impl Campaign {
         true
     }
 
-    /// Undo a map pick ("Select another mission"): the mission goes back on offer; the ages stay.
     pub fn unchoose(&mut self) {
         if let Some(i) = self.chosen.take().and_then(|id| self.index_of(&id)) {
             if self.missions[i].kind == MissionType::Tactical && self.strategic.is_some() {
@@ -1377,12 +1352,10 @@ impl Campaign {
         team
     }
 
-    /// Required PC profiles of the chosen mission.
     pub fn required(&self) -> Vec<u32> {
         self.chosen.as_deref().and_then(|id| self.by_id(id)).map(|m| m.pcs.clone()).unwrap_or_default()
     }
 
-    /// Skills required by the mission selected on the campaign map.
     pub fn required_skills(&self) -> Vec<u32> {
         self.chosen.as_deref().and_then(|id| self.by_id(id)).map(|m| m.required_skills.clone()).unwrap_or_default()
     }
@@ -1675,7 +1648,6 @@ impl Campaign {
         }
     }
 
-    /// The active strategic mission, when it is mission `idx` (or any, for `None`).
     fn active(&self, idx: Option<usize>) -> Option<&CampaignMission> {
         let s = self.strategic.as_deref().and_then(|id| self.index_of(id))?;
         (idx.is_none_or(|i| i == s) && self.offer.contains(&s)).then(|| &self.missions[s])
@@ -1697,12 +1669,10 @@ impl Campaign {
             .map(|m| (m.id.clone(), m.window.0))
     }
 
-    /// Coats of arms still to win on the map for mission `idx` (`goal − reserve − blazons`).
     fn open_coats(&self, idx: usize) -> i32 {
         self.active(Some(idx)).map_or(0, |m| m.strategy.fillable() - self.blazons)
     }
 
-    /// Price of the next coat of arms of mission `idx`.
     pub fn coat_price(&self, idx: usize) -> i32 {
         let m = &self.missions[idx];
         i32::from(self.price.get(&m.id).copied().unwrap_or(m.strategy.price))
@@ -1838,7 +1808,6 @@ impl Campaign {
         (self.level.is_some_and(|l| l >= LEVEL_OVER) && settled) || (self.won() && self.by_file(OUTRO_FILE).is_none())
     }
 
-    /// Record a victory by `.rhm` stem (missions outside the table are ignored).
     pub fn complete_file(&mut self, stem: &str) -> bool {
         match self.by_file(stem).map(|m| m.id.clone()) {
             Some(id) => {
@@ -1924,7 +1893,6 @@ impl Campaign {
         }
     }
 
-    /// Auto-play: spend money and merry men on the active defence.
     fn autoplay_strategy(&mut self) {
         while let Some(s) = self.active_strategic().filter(|&s| self.missions[s].kind == MissionType::Defence) {
             if self.buy_coat(s) {
@@ -1987,7 +1955,6 @@ impl Campaign {
         true
     }
 
-    /// Which Sherwood production sector band member `b` is currently assigned to, if any.
     pub fn member_production_zone(&self, b: usize) -> Option<ProductionKind> {
         self.production.iter().find(|s| s.workers.contains(&b)).map(|s| s.kind)
     }
@@ -2302,7 +2269,6 @@ mod tests {
         assert_eq!(ms.iter().find(|m| m.id == "HI").unwrap().music[0], "Nottingham_D");
         // +0x88 is filled from the level's SCOT records ([`scot_skills`]), not the table.
         assert!(ms.iter().all(|m| m.required_skills.is_empty()));
-        // Every playable mission has its level.
         for m in ms.iter().filter(|m| m.playable()) {
             assert!(gd.find(&["DATA", "Levels", &format!("{}.rhm", m.file)]).is_some(), "{}", m.file);
         }
@@ -2319,7 +2285,6 @@ mod tests {
         c.complete("EZ");
         let offer: Vec<&str> = c.offer.iter().map(|&i| c.missions[i].file.as_str()).collect();
         assert!(offer.contains(&"H02_Not_EC") && offer.contains(&"S02_Lei_MP"), "{offer:?}");
-        // Play the story chain to the end through the map model (HQ visits, picks, direct missions).
         let mut played = vec!["H01_Lin_VL", "S01_Not_VL", "EmbTut_FoC_EC"].into_iter().map(String::from).collect::<Vec<_>>();
         c.random_appearance = true;
         for _ in 0..200 {
@@ -2352,7 +2317,6 @@ mod tests {
         let link = HqLink { gang_added: vec![4], ..Default::default() };
         c.absorb(&link, &HashMap::new(), 0, &[]);
         c.complete("SA");
-        // The tutorial ambush goes through the HQ and the map.
         assert_eq!(c.advance(), Destination::Hq);
         assert_eq!(c.current.as_deref(), Some("HQ"));
         let marks = c.map_marks();
@@ -2508,7 +2472,6 @@ mod tests {
         assert_eq!((skill_icon_frame(23), skill_icon_frame(3), required_portrait_frame(4)), (10, 7, 2));
     }
 
-    /// Leaving Sherwood gives jobs to who stays; placements are kept; the option turns it off.
     #[test]
     fn leaving_sherwood_gives_the_members_who_stay_a_job() {
         let mut c = Campaign::new(Vec::new(), 1);
@@ -2610,7 +2573,6 @@ mod tests {
     fn scot_flags_give_the_mission_skills() {
         let gd = game_data!();
         let c = Campaign::load(&gd, 1).unwrap();
-        // Every skill comes from the SCOT flag table.
         for m in &c.missions {
             assert!(m.required_skills.iter().all(|s| SCOT_FLAG_SKILLS.contains(s)), "{} {:?}", m.id, m.required_skills);
         }
@@ -2625,7 +2587,6 @@ mod tests {
         assert_eq!(c.strategic.as_deref(), Some("DB"));
         let tac: Vec<&str> = c.tactical.iter().map(|&i| c.missions[i].id.as_str()).collect();
         assert_eq!(tac, ["TA", "TB"]);
-        // A defence is never played.
         assert!(!c.choose(db, true));
         assert!(!c.can_buy(db));
         c.money = 10_000;
@@ -2763,7 +2724,6 @@ mod tests {
         let mut c = Campaign::new(ms, 1);
         c.random_appearance = false;
         assert_eq!(c.money, 0);
-        // Throwing a purse without enough gold must never drive campaign money below zero.
         c.absorb(&HqLink::default(), &HashMap::new(), -50, &[]);
         assert_eq!(c.money, 0);
         c.complete("HA");
@@ -2782,14 +2742,12 @@ mod tests {
         c.band.extend((7..11).map(Member::new));
         c.refresh();
         assert!(c.begin_send_men(db));
-        // Malformed / duplicate indices in team must neither panic nor award extra coats.
         c.team = vec![1, 1, 2, 2, 3, 4, 4, 99];
         let r = c.send_men();
         assert_eq!(r.coats, 1);
         assert_eq!(r.captured.len() + r.killed.len(), 3);
         assert_eq!(c.band.len(), 2); // Robin + 1 remaining merry man
 
-        // Repeated index of a single merry man cannot mint a coat.
         c.team = vec![1, 1, 1];
         let r2 = c.send_men();
         assert_eq!(r2.coats, 0);
@@ -2845,14 +2803,12 @@ mod tests {
         assert!(c.apply_production("TA"));
         assert_eq!((c.band[4].health, c.band[4].state), (100, MemberState::Ready));
 
-        // Unwon mission does not produce.
         assert!(!c.apply_production("HB"));
 
         // Difficulty ammo caps (`0x49d5e0`).
         assert_eq!((max_slot_ammo(12, 0), max_slot_ammo(12, 1), max_slot_ammo(12, 2)), (15, 12, 9));
         assert_eq!((max_slot_ammo(6, 0), max_slot_ammo(6, 1), max_slot_ammo(6, 2)), (8, 6, 4));
 
-        // Restock departing team from Sherwood stock.
         c.difficulty = 1;
         c.band[0].ammo = Some([5, 0, 6]); // Robin spent 7 arrows (cap 12)
         c.team = vec![0];
@@ -2874,7 +2830,6 @@ mod tests {
         assert!(rep.activities.iter().any(|a| a.kind == Healing && a.men == 1 && a.leader == Some(3)));
     }
 
-    /// A tied merry man sends *his* member to `lost`.
     #[test]
     fn r36_absorb_loses_the_deployed_member_not_the_first_of_its_profile() {
         let mut c = Campaign::new(Vec::new(), 3);

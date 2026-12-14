@@ -1,5 +1,5 @@
 //! Civilians on the sheriff's side: whoever of them sees a hero runs to a soldier, tells him where, and hides
-//! (`notes/ai.md`, "Round 56").
+//! (`notes/ai.md`).
 //!
 //! `0x8e` runs to a soldier (`FUN_0040e290`) → `0x8f` is expected → `0x90` → points `0x91` → `0x92` → flees. The
 //! soldier: `0x93` waits → `0x95`, `0xfd` looks there → acts by rank; `0x94` when there was only a cry.
@@ -90,7 +90,7 @@ impl Ai {
                     self.flee_from(scene, i, None, flee::RUNS, tick);
                 } else {
                     self.note_report(i, at, REPORT_ENEMY, tick);
-                    self.informer_look(scene, i, at, sub::CIVILIAN_ENEMY_REACTIONTIME, tick + ENEMY_TICKS);
+                    self.informer_look(scene, i, at, CIVILIAN_ENEMY_REACTIONTIME, tick + ENEMY_TICKS);
                 }
             }
             SEEKING => self.note_report(i, at, REPORT_ENEMY, tick),
@@ -105,7 +105,7 @@ impl Ai {
             return;
         }
         self.note_report(i, at, REPORT_CIVILIAN_BODY, tick);
-        self.informer_look(scene, i, at, sub::CIVILIAN_BODY_REACTIONTIME, tick + BODY_TICKS);
+        self.informer_look(scene, i, at, CIVILIAN_BODY_REACTIONTIME, tick + BODY_TICKS);
     }
 
     /// A victim's cry at `at` (`0x40d690` type 7, both sides).
@@ -120,7 +120,7 @@ impl Ai {
     pub(super) fn child_hears_whistle(&mut self, scene: &mut Scene, i: usize, at: Vec2, tick: u64) {
         self.turn_to(scene, i, at);
         self.npcs[i].last_seen = at;
-        self.set(i, WONDERING, sub::WATCHING_WHISTLING, tick + CHILD_WHISTLE_LOOK_TICKS);
+        self.set(i, WONDERING, WATCHING_WHISTLING, tick + CHILD_WHISTLE_LOOK_TICKS);
     }
 
     /// What he will report (`+0x26c`, kind `+0x27c`): a body does not replace a hero.
@@ -154,7 +154,7 @@ impl Ai {
     fn callable(&self, scene: &Scene, j: usize) -> bool {
         let o = &self.npcs[j];
         self.able(scene, j)
-            && o.sub != sub::UNDER_NET
+            && o.sub != UNDER_NET
             && (matches!(o.main, DEFAULT..=SEEKING) || o.main == ATTACKING && !(0xa9..=0xab).contains(&o.sub))
     }
 
@@ -178,7 +178,7 @@ impl Ai {
                 continue;
             }
             self.errand(i, tick).link = Some(j);
-            self.set(i, SEEKING, sub::CIVILIAN_RUNNING_TO_SOLDIER, u64::MAX);
+            self.set(i, SEEKING, CIVILIAN_RUNNING_TO_SOLDIER, u64::MAX);
             self.informer_help(i);
             return true;
         }
@@ -201,7 +201,7 @@ impl Ai {
         let n = &mut self.npcs[j];
         (n.body, n.body_meter, n.head) = (None, 0.0, 0.0);
         self.attention.insert(j, attention::ORDERS);
-        self.set(j, SEEKING, sub::WAIT_FOR_ALERTING_CIVILIAN, tick + GROUP_WAIT_TICKS);
+        self.set(j, SEEKING, WAIT_FOR_ALERTING_CIVILIAN, tick + GROUP_WAIT_TICKS);
         true
     }
 
@@ -216,16 +216,16 @@ impl Ai {
             let r = self.radio.entry(j).or_default();
             (r.pos, r.kind) = (at, kind);
             self.npcs[j].last_seen = at;
-            sub::GET_ALERTING_REPORT_FROM_CIVILIAN
+            GET_ALERTING_REPORT_FROM_CIVILIAN
         } else {
-            sub::GET_REPORT_FROM_CIVILIAN
+            GET_REPORT_FROM_CIVILIAN
         };
         self.set(j, SEEKING, next, tick + SOLDIER_LOOK_TICKS);
     }
 
     /// Soldier `j` stands waiting for a civilian's report.
     fn waits_for(&self, scene: &Scene, j: usize) -> bool {
-        self.able(scene, j) && self.npcs[j].main == SEEKING && self.npcs[j].sub == sub::WAIT_FOR_ALERTING_CIVILIAN
+        self.able(scene, j) && self.npcs[j].main == SEEKING && self.npcs[j].sub == WAIT_FOR_ALERTING_CIVILIAN
     }
 
     /// `(3, 0x8e)`: a soldier he meets or reaches is called.
@@ -272,11 +272,11 @@ impl Ai {
 
     fn follow_soldier(&mut self, i: usize, j: usize, tick: u64) {
         self.radio.entry(i).or_default().link = Some(j);
-        self.set(i, SEEKING, sub::CIVILIAN_RUNNING_TO_SOLDIER_SEEN, tick + FOLLOW_TICKS);
+        self.set(i, SEEKING, CIVILIAN_RUNNING_TO_SOLDIER_SEEN, tick + FOLLOW_TICKS);
     }
 
     fn start_report(&mut self, i: usize, tick: u64) {
-        self.set(i, SEEKING, sub::CIVILIAN_REPORT_START, tick + START_TICKS);
+        self.set(i, SEEKING, CIVILIAN_REPORT_START, tick + START_TICKS);
     }
 
     /// He stands, or is within 70 px of where he is running to (`FUN_00412cf0(…, 0x46, 1)`).
@@ -288,15 +288,15 @@ impl Ai {
     pub(super) fn behave_informer(&mut self, scene: &mut Scene, i: usize, tick: u64) -> bool {
         let Npc { sub: cur, role, until, sprite: si, last_seen: at, .. } = self.npcs[i];
         let ours = match cur {
-            sub::WATCHING_WHISTLING | sub::CHILD_APPROACHING_WHISTLING | sub::CHILD_APPROACHED_WHISTLING => {
+            WATCHING_WHISTLING | CHILD_APPROACHING_WHISTLING | CHILD_APPROACHED_WHISTLING => {
                 role == Role::Civilian
             }
             _ => matches!(
                 cur,
-                sub::CIVILIAN_ENEMY_REACTIONTIME
-                    | sub::CIVILIAN_BODY_REACTIONTIME
-                    | sub::CIVILIAN_RUNNING_TO_SOLDIER..=sub::GET_ALERTING_REPORT_FROM_CIVILIAN
-                    | sub::GET_ALERTING_REPORT_LOOK
+                CIVILIAN_ENEMY_REACTIONTIME
+                    | CIVILIAN_BODY_REACTIONTIME
+                    | CIVILIAN_RUNNING_TO_SOLDIER..=GET_ALERTING_REPORT_FROM_CIVILIAN
+                    | GET_ALERTING_REPORT_LOOK
             ),
         };
         if !ours {
@@ -305,28 +305,28 @@ impl Ai {
         let timed_out = tick >= until;
         let link = self.radio.get(&i).and_then(|r| r.link);
         match cur {
-            sub::CIVILIAN_ENEMY_REACTIONTIME | sub::CIVILIAN_BODY_REACTIONTIME if timed_out => {
+            CIVILIAN_ENEMY_REACTIONTIME | CIVILIAN_BODY_REACTIONTIME if timed_out => {
                 if !self.run_to_soldier(scene, i, tick) {
                     self.informer_help(i);
                     self.flee(scene, i, tick);
                 }
             }
-            sub::WATCHING_WHISTLING if timed_out => {
+            WATCHING_WHISTLING if timed_out => {
                 self.emit_radio_bark(si, BARK_CHILD_WHISTLE, BARK_FLAGS_PLAIN);
-                self.set(i, WONDERING, sub::CHILD_APPROACHING_WHISTLING, 0);
+                self.set(i, WONDERING, CHILD_APPROACHING_WHISTLING, 0);
                 if dist(self.pos(scene, i), at) > CHILD_WHISTLE_DIST {
                     self.go(scene, i, at, true);
                 }
             }
-            sub::CHILD_APPROACHING_WHISTLING => {
+            CHILD_APPROACHING_WHISTLING => {
                 if !self.moving(scene, i) || dist(self.pos(scene, i), at) <= CHILD_WHISTLE_DIST {
                     self.halt(scene, i);
-                    self.set(i, DEFAULT, sub::CHILD_APPROACHED_WHISTLING, tick + CHILD_WHISTLE_WAIT_TICKS);
+                    self.set(i, DEFAULT, CHILD_APPROACHED_WHISTLING, tick + CHILD_WHISTLE_WAIT_TICKS);
                 }
             }
-            sub::CHILD_APPROACHED_WHISTLING if timed_out => self.resume(scene, i),
-            sub::CIVILIAN_RUNNING_TO_SOLDIER => self.running_to_soldier(scene, i, tick),
-            sub::CIVILIAN_RUNNING_TO_SOLDIER_SEEN => {
+            CHILD_APPROACHED_WHISTLING if timed_out => self.resume(scene, i),
+            CIVILIAN_RUNNING_TO_SOLDIER => self.running_to_soldier(scene, i, tick),
+            CIVILIAN_RUNNING_TO_SOLDIER_SEEN => {
                 let waits = link.is_some_and(|j| self.waits_for(scene, j));
                 let arrived = self.informer_arrived(scene, i);
                 if arrived {
@@ -339,24 +339,24 @@ impl Ai {
                     _ => self.npcs[i].until = tick + FOLLOW_TICKS,
                 }
             }
-            sub::CIVILIAN_REPORT_START if timed_out => {
+            CIVILIAN_REPORT_START if timed_out => {
                 if let Some(j) = link {
                     self.tell_soldier(scene, i, j, tick);
                 }
                 self.emit_radio_bark(si, BARK_THERE, BARK_FLAGS_PLAIN);
-                self.point_at(scene, i, at, sub::CIVILIAN_REPORT_POINT, tick);
+                self.point_at(scene, i, at, CIVILIAN_REPORT_POINT, tick);
             }
-            sub::CIVILIAN_REPORT_POINT if timed_out => {
+            CIVILIAN_REPORT_POINT if timed_out => {
                 if let Some(j) = link {
                     self.face_point(scene, i, self.pos(scene, j));
                 }
-                self.set(i, SEEKING, sub::CIVILIAN_REPORT_END, tick + END_TICKS);
+                self.set(i, SEEKING, CIVILIAN_REPORT_END, tick + END_TICKS);
             }
-            sub::CIVILIAN_REPORT_END if timed_out => self.flee(scene, i, tick),
-            sub::WAIT_FOR_ALERTING_CIVILIAN if timed_out => {
+            CIVILIAN_REPORT_END if timed_out => self.flee(scene, i, tick),
+            WAIT_FOR_ALERTING_CIVILIAN if timed_out => {
                 let comes = |c: &usize| {
                     let c = &self.npcs[*c];
-                    (sub::CIVILIAN_RUNNING_TO_SOLDIER_SEEN..=sub::CIVILIAN_REPORT_END).contains(&c.sub)
+                    (CIVILIAN_RUNNING_TO_SOLDIER_SEEN..=CIVILIAN_REPORT_END).contains(&c.sub)
                         && !scene.npc_disabled(c.sprite)
                 };
                 if let Some(c) = link.filter(comes) {
@@ -366,12 +366,12 @@ impl Ai {
                     self.drop_radio(scene, i);
                 }
             }
-            sub::GET_REPORT_FROM_CIVILIAN if timed_out => self.drop_radio(scene, i),
-            sub::GET_ALERTING_REPORT_FROM_CIVILIAN if timed_out => {
+            GET_REPORT_FROM_CIVILIAN if timed_out => self.drop_radio(scene, i),
+            GET_ALERTING_REPORT_FROM_CIVILIAN if timed_out => {
                 self.face_point(scene, i, at);
-                self.set(i, SEEKING, sub::GET_ALERTING_REPORT_LOOK, tick + SOLDIER_LOOK_TICKS);
+                self.set(i, SEEKING, GET_ALERTING_REPORT_LOOK, tick + SOLDIER_LOOK_TICKS);
             }
-            sub::GET_ALERTING_REPORT_LOOK if timed_out => self.act_on_report(scene, i, tick),
+            GET_ALERTING_REPORT_LOOK if timed_out => self.act_on_report(scene, i, tick),
             _ => {}
         }
         true
@@ -407,7 +407,7 @@ impl Ai {
         n.meter = 0.0;
         if n.main != DEFAULT {
             // `step` sends a man in this state back to his route.
-            (n.main, n.sub, n.lost, n.goal) = (DEFAULT, sub::SCRIPT_DRIVEN, 0, None);
+            (n.main, n.sub, n.lost, n.goal) = (DEFAULT, SCRIPT_DRIVEN, 0, None);
         }
     }
 }
