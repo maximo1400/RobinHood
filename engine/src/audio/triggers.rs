@@ -982,7 +982,7 @@ impl GameplayAudio {
             },
             BarkCategory::Civilian => match cur.sub {
                 sub::CIVILIAN_ADMIRING_HERO => Some((npc_sit::CV_ADMIRE, 0)),
-                sub::CIVILIAN_ENEMY_REACTIONTIME | sub::FLEEING_PANIC => {
+                sub::CIVILIAN_ENEMY_REACTIONTIME | sub::RUN_TO_DOOR | sub::FLEEING_PANIC => {
                     // `0x40c28b`/`0x40c308`/`0x40d289`/`0x40d589`/`0x40e7b2` -> CV_HELP (83) [obs].
                     Some((npc_sit::CV_HELP, 0))
                 }

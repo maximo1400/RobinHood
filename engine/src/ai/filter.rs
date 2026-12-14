@@ -41,6 +41,9 @@ pub mod event {
     pub const CALL_COMBAT_ALERT: u8 = 0x23;
     pub const CALL_LOOKTHERE: u8 = 0x27;
     pub const SEES_SHADOW: u8 = 0x35;
+    /// From a hero about to punch or strangle him (`FUN_0046bea0`); past the remap
+    /// table, so filters get −2, with P0 = 0 **[bin]**.
+    pub const STOP: u8 = 0x46;
 }
 
 /// Script code of internal AI event `ev`: the switch at `0x410620` **[bin]**. 0–7 keep their id,
@@ -115,7 +118,7 @@ mod tests {
             (0x2e, 37),
             (0x30, 35),
             (event::SEES_SHADOW, 52),
-            (0x46, -2),
+            (event::STOP, -2),
         ];
         for (ev, code) in pairs {
             assert_eq!(script_code(ev), code, "event {ev:#x}");

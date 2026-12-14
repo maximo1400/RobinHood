@@ -113,8 +113,8 @@ impl Ai {
 
     /// `0x41b5c0`: everybody in the house comes out in front of its door; the guards attack. The original
     /// lets pair after pair out, 10 ticks apart; here all come out at once, the heroes run to their places
-    /// and each guard starts from the doorstep **[eng]**. Civilians inside stay there (Game.exe: they
-    /// flee, `0x4132d0`) **[eng]**.
+    /// and each guard starts from the doorstep **[eng]**. Civilians inside flee, they do not know from where
+    /// (`0x41b423`: 8 runs, no enemy) [bin].
     fn leave_house_fighting(&mut self, scene: &mut Scene, i: usize, house: usize, heroes: &[usize], tick: u64) -> bool {
         let me = self.pos(scene, i);
         let Some(nav) = scene.nav.as_ref() else { return false };
@@ -155,6 +155,12 @@ impl Ai {
             m.climb.vis_change = None;
             sp.hidden = false;
             super::sync(sp);
+        }
+        for j in 0..self.npcs.len() {
+            let n = &self.npcs[j];
+            if n.role == Role::Civilian && !n.locked && house_of(scene, n.sprite) == Some(house) && !scene.npc_disabled(n.sprite) {
+                self.flee_from(scene, j, None, super::flee::RUNS, tick);
+            }
         }
         for (&h, &p) in heroes.iter().zip(&places) {
             scene.order_move_into(&[h], l.a.area, p, true);

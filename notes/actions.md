@@ -1527,13 +1527,26 @@ tested (`healed_or_woken_hero_only_gets_up`).
   line, not a running rider), who gets ENTER-SWORDFIGHT, stops and fights.
 
 **Engine**: `Scene::pursue` replaces the guessed lead of Round 49 (`approach_lead`, `target_velocity`, `attack_key_ticks`).
-`Approaching::aimed_tick` is saved (v36). **[eng]**: a standing target is approached as before (`approach_to`); a walk to a man a
-script moves gets no stop event and may miss, then auto-continue tries again **[inf]**; the sword keeps its stop of 0.8 x the
+`Approaching::aimed_tick` is saved (v36). **[eng]**: a standing target is approached as before (`approach_to`); EVENT-STOP to a man a script
+moves: `notes/ai.md`, Round 55; the sword keeps its stop of 0.8 x the
 strike's reach; only a *walking* guard is drawn into the fight on arrival, a standing one by the blow itself.
 From standing and within about 45 px of a man walking away the first blow falls short (he is 20 px on by the key frame), as
 the rule has it; the engine's second try then counts as made on the move, so he gets the stop event **[eng]**. Bowmen drawn
 into the fight stay in it while the hero is within 70 px, also those without a strike **[eng]**.
 Tests: `punch_walk_stops_a_walking_guard`, `event_stop_holds_a_guard_for_100_ticks`; those of Round 49 are unchanged.
+
+### Round 55: after a blow that missed
+
+- **Punch, strangle** (`FUN_0047ac90`) **[bin]**: nobody within 40 px at the key frame: nothing happens and the order is over. The
+  hero stands there until the next order, the guard goes on with what he does.
+- **Sword** **[bin]**: the opponents stay opponents (`FUN_0047cb00`, up to twice the reach) and the turn goes to the other man.
+  The stance tick `FUN_0047dc00` strikes for a hero only when he is **not selected** (list `+0x49fc` / `+0x4a00`, `0x47df57`); a selected
+  one waits for the player. A soldier strikes again when his turn comes. The engine's guards do (`Ai::chase`).
+- **Engine**: both the immediate second try (`Scene::retry_attack`, a playtest fix of Round 10) and the repeated blows belong to
+  "Auto-continue melee" (on by default) **[eng]**. With it off, a miss now ends the order as in the game; before, the hero went after
+  the man anyway. That a hero who is not selected fights on by himself is covered by the same option and by the counterattack
+  **[eng]**: the scene does not know the selection.
+- Tests: `missed_punch_ends_the_order`, `punch_retries_if_target_leaves_reach_during_the_animation`.
 
 ### Round 53: sneaking up, lost arrows, teammates in the line of fire
 

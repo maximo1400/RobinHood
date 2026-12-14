@@ -411,7 +411,8 @@ Round 12 re-check of the whole chain against Game.exe (all **[C]** unless marked
   - **Missing comrade**: a squad member whose sprite is gone or down is noticed
     (LOOKING_FOR_CHARLY 0x13 / 0x14 → DETECTED_CHARLY 0x15) → alert.
   - **Civilians**: they see a hero in a fight or a body (CIVILIAN_ENEMY_REACTIONTIME 0x3c /
-    CIVILIAN_BODY_REACTIONTIME 0x3d). Then either RUN_TO_ALERT_SOLDIERS 0xe5 (re-checks that the target guard is still active, unlocked, and `main < ATTACKING` before giving it SEEKING_COMBAT_ALERT_REACTIONTIME and an `Alert` event, else flees) or FLEEING_PANIC 0xe0 away from the hero.
+    CIVILIAN_BODY_REACTIONTIME 0x3d). (Round 55: from a hero in a fight they flee at once, into a house if they can; see
+    there.) Then either RUN_TO_ALERT_SOLDIERS 0xe5 (re-checks that the target guard is still active, unlocked, and `main < ATTACKING` before giving it SEEKING_COMBAT_ALERT_REACTIONTIME and an `Alert` event, else flees) or FLEEING_PANIC 0xe0 away from the hero.
   - **Melee** (RUNNING_TO_ENEMY → SWORDFIGHT 0xa0):
     - the soldier closes to 0.9 × the longest reach of his sword profile (re-pathing every 4 ticks when < 150 px, 8 ticks otherwise, with cross-layer fallback **[inf]**); if the hero steps out of reach, he immediately resumes chasing;
     - he picks a random strike from `Scene::strikes_against`: the usable strikes 67..75, plus the low strikes
@@ -970,7 +971,7 @@ Substate handlers are in `FUN_00424d50`, whose case label is the substate − 4;
 - Same building: `0x489680` gives a fixed score 0.5, whatever the target does, except in a doorway. VIEW
   indoors (`0x433060` / `0x42e450` → `0x41b220` → `0x41b5c0`) starts no fight inside: both sides come out by the
   nearest house door open to heroes and soldiers (no such door: nothing happens) and the soldiers attack.
-- **[eng]**: no 10-tick stagger between several soldiers; civilians inside do not flee (`0x4132d0`).
+- **[eng]**: no 10-tick stagger between several soldiers. Civilians inside flee since Round 55 (`0x41b423`).
 - Group-call variant `0x65` (`0x43b1b0`: an officer calls while himself in a house) is not modelled: practically
   unreachable **[inf]**.
 ### The call on sighting an enemy **[bin]**
@@ -1062,7 +1063,7 @@ Substate handlers are in `FUN_00424d50`, whose case label is the substate − 4;
   sword fight gets his ear. A guard who was shot hears nothing until he is back on duty.
 - A hero's steps post HEAR only when they *begin* to be heard (`FUN_00488a40`).
 - Engine: `ai::attention`, `Ai::attends`, `Ai::attention` (save v33). The Round-45 rule "a searching guard turns to fresh
-  footsteps" was wrong and is gone. [eng] "has melee opponents" = some soldier fights him in `0xa0`.
+  footsteps" was wrong and is gone. [eng] "has melee opponents": `Ai::has_opponents`, Round 55.
 
 ### Being shot (`EVENT-GET-ARROW` 0x20)
 
@@ -1208,7 +1209,7 @@ have the animations **[data]**.
 - Sight: view mode 4 (half angle 1.5208, no head turn) and suspicion x200 (`+0x654`, `0x487112`).
 - **Engine**: `archery::bends_over`, `Ai::hold_bent`, `Ai::straighten_archers`, `Scene::npc_bend` / `npc_unbend`,
   `actions::Npc::bent` (save v36). **[eng]**: the rule is asked at the decision before he aims, not on the sight event; the path
-  height `+0x286` is not used (the enemy's height decides); leaving for an archery path or a shield bearer skips 208.
+  height `+0x286` is not used (the enemy's height decides); order 208 before every run: Round 55.
 - Tests: `archer_bends_over_the_parapet_and_stands_up_again`, `bends_over_by_depth_and_distance`.
 
 ### EVENT-STOP (0x46) **[bin]**
@@ -1217,8 +1218,7 @@ have the animations **[data]**.
   ignored in main state 0 and in `(4, 0xa0..0xa2, 0xac, 0xad, 0xec)`; else he stops, attention 2, `(3, 0xfc)
   GOT-STOP-EVENT` for 100 ticks, then `(2, 0x1e)` for 30 and the usual look around. Civilian `0x40d37d`: the same 100 ticks.
 - It goes through the normal event entry (script filter, AI lock), so a man held by a script walks on.
-- **Engine**: `Ai::on_event_stop`. **[eng]**: any main state from ATTACKING on ignores it; the script filter is not asked and a
-  locked man drops it even when his lock queues events.
+- **Engine**: `Ai::on_event_stop`. **[eng]**: any main state from ATTACKING on ignores it. Script filter and lock: Round 55.
 
 ## Round 53: ground heights, bodies, archers, search spots (playtest part B)
 
@@ -1241,7 +1241,7 @@ have the animations **[data]**.
 - A soldier who is still a shadow does not notice heroes outdoors (`FUN_00488f60` case 0). Bodies, noises and
   arrows reach him. Engine: only while the mission script runs (`Ai::reveals`), which does the revealing **[eng]**.
   Loading a save restores who is revealed before the first step.
-- Open: an allied soldier who sees a shadow also reveals it (`FUN_00488b80` case 0); not in the engine.
+- An allied soldier who sees a shadow also reveals it: Round 55.
 
 ### Bodies **[bin]**
 
@@ -1264,5 +1264,62 @@ have the animations **[data]**.
   whether there is one. In S02 spot 2 (589, 1574) is 450 px from the gate wall in a straight line and 2340 px on
   foot. It enters the route once the near spots were visited in the last 200 s (15 of 20 second searches, 0 of 20
   first ones).
-- Open: `Δlayer` and the "same layer" test of the preferred direction use the layer of the searched place
-  (`param_5`); the engine uses the guard's own layer.
+- `Δlayer` and the "same layer" test of the preferred direction use the layer of the searched place (`param_5`):
+  Round 55.
+
+## Round 55 A: gaps against Game.exe
+
+### Allies reveal shadows (`FUN_00488b80` case 0) **[bin]**
+
+- Observer on the heroes' side (vfunc `+0x130` == 0), target a man (`type & 0xf == 4`) still blipped (`+8`): vfunc `+0x34`
+  (`0x487ce0`) reveals him. `FUN_004887a0` returns 1 for that side, so there is no meter; sight is taken every 16 ticks.
+  The list of seen people of an allied soldier holds only enemy soldiers (`FUN_0048c700` case 0). A script lock does not matter.
+- Engine: `Ai::ally_sees`, asked by `update_hero_sight_unblips`.
+
+### Layer of a search (`FUN_0043a220` param_5) **[bin]**
+
+- Kept at AI `+0x108`; used for `100·|Δlayer|` and for the "same layer" test of direction bins 0 / 1 and 2 / 14.
+- Engine: `Ai::place_layer` reads it off the searched place, so the save is unchanged. 2.6 % of the walkable ground lies on
+  more than one layer **[data]**; there: the target hero's layer, else that of somebody standing there, else the topmost **[eng]**.
+
+### Flight (`FUN_004132d0(runs, known, music)`, `ai::flee`) **[bin]**
+
+- **Yes, they run into houses.** Nearest door of type 1 (`FUN_00417ed0`) on the side away from the enemy, else the nearest of all;
+  +500 in another area, +300 on another layer; the sheriff's people skip a house with a hero in it. `(6, 0xdd)` on the run,
+  inside `(6, 0xde) HIDING` for 500 + rand % 500 ticks (`0x411462`), then back to duty.
+- No door, or no way to it: `(6, 0xe0)`, runs + 1 straight runs of 50 + rand % 120 px away from the enemy (`0x411502`). Blocked: the
+  nearest search spot (`FUN_004137a0`: +1000 other area, +5000 toward the enemy). After the last run he hides where he is.
+- A new sighting starts it again: civilian `0x40d244` fewer than 7 times, soldier `0x42e4f7` fewer than 20; always while hiding.
+  Civilians on the heroes' side run only from a hero with melee opponents, at once (`0x40d440`). 8 runs; by script
+  (`SetAIState` 5) 7, with the enemy unknown.
+- The old engine rule "civilians panic at any sword fight in view" is gone: they look at the hero, not at the guard.
+- Engine: counters are packed into `Npc::lost`, the save is unchanged. The runs stay on his own walk area, without links **[eng]**.
+- **Open**: the side of a civilian comes from profile u32 `+0x34` (0 = the sheriff's). In `profile.cpf` CVTC, CVRM and CVRW have
+  0 **[data]**. In Game.exe such people who see any hero run to alert soldiers (`(2, 0x3c)`, `FUN_0040d440`, `FUN_0040e290`). In the
+  engine all civilians are on the heroes' side. The reporting run is `(3, 0x8e)` in the game, 0xe5 in the engine.
+
+### "Has melee opponents" (`+0x264`, count `+0x268`) **[bin]**
+
+- `FUN_0047c600` puts both fighters on each other's list once one has come up to the other sword in hand; `FUN_0047cb00` ends it
+  beyond twice the reach (sword record `+0x06`), `0x47ca50` at death or knock-out. Fists never make an opponent.
+- Engine: `Ai::has_opponents` = somebody is in `0xa0` against him, or he strikes at somebody in front of him
+  (`Scene::hero_sword_opponent`) **[eng]**. Used for the noise type of his steps, for civilians, and for the sword stance factor
+  x 1.5 of his visibility, which asked the melee lock before and so also counted fists. Still different: a guard who has to run
+  after him (`0x9f`) does not count, although the list would last to twice the reach.
+
+### EVENT-STOP and scripts (`FUN_00410620`) **[bin]**
+
+- It passes the event entry like all others: script filter (code −2, P0 0), then the AI lock. Locked: lost; locked with the queue
+  flag: he walks on and stops for 100 ticks after the unlock. Walked about by a sequence without a lock: he stops at once
+  and the sequence loses him.
+- Engine: `QueuedEvent::Stop`, `ScriptWatch::Walk` (a man walking in a sequence: other events still wait for his arrival **[eng]**).
+  New tags 9 and 3 in the save, layout v36 unchanged.
+
+### Leaving the parapet (order 208, `FUN_0046e2e0`) **[bin]**
+
+- The walk element itself puts 208 before any *run* (gait 10) from posture 0x13, whatever the reason. A walk (gait 6) has none.
+- Engine: `Ai::step_back_from_parapet`, `Scene::npc_leaves_parapet`: his way waits while 208 plays.
+
+Tests: `allied_soldier_reveals_the_enemy_he_sees`, `search_uses_the_layer_of_the_searched_place`,
+`civilian_flees_into_a_house_and_comes_out_again`, `civilian_without_a_house_runs_in_panic`, `sword_opponent_counts_from_arrival`,
+`event_stop_passes_the_script_lock_like_other_events`, `bent_archer_steps_back_before_any_run`.
