@@ -720,6 +720,11 @@ fn inside(s: &Sprite) -> bool {
     s.motion.as_deref().is_some_and(|m| m.climb.inside)
 }
 
+/// Hero `h` is in play and not down.
+fn hero_up(scene: &Scene, h: usize) -> bool {
+    !scene.sprites[h].hidden && !scene.hero_down(h)
+}
+
 fn facing(s: &Sprite) -> u8 {
     s.motion.as_deref().map_or(0, |m| m.dir)
 }
@@ -1037,6 +1042,13 @@ impl Ai {
         }
     }
 
+    /// Which of the level's prisms are in place, and those of the moving carts.
+    fn sight_blockers<'a>(&self, scene: &'a Scene) -> (impl Fn(usize) -> bool + Copy + use<'a>, Vec<Prism>) {
+        let patched = self.prisms.len() == scene.level.obstacles.len();
+        let carts = scene.world.carts.sight_obstacles().iter().map(Prism::new).collect();
+        (move |k| !patched || scene.world.patches.is_obstacle_enabled(k), carts)
+    }
+
     /// Visibility score (0..1) of sprite `h` for NPC `i` (`FUN_00489680`, `FUN_00489d00`).
     pub fn visibility(&self, scene: &Scene, i: usize, h: usize) -> f32 {
         let n = &self.npcs[i];
@@ -1079,13 +1091,7 @@ impl Ai {
         } else {
             TARGET_HEIGHT
         };
-        let filter_patches = self.prisms.len() == scene.level.obstacles.len();
-        let enabled = |k: usize| !filter_patches || scene.world.patches.is_obstacle_enabled(k);
-        let carts: Vec<Prism> = if scene.world.carts.carts.is_empty() {
-            Vec::new()
-        } else {
-            scene.world.carts.sight_obstacles().iter().map(Prism::new).collect()
-        };
+        let (enabled, carts) = self.sight_blockers(scene);
         let target = [t[0], t[1], t[2] + tz];
         // `FUN_0048db80`: the reach on the target's plane, longer at night when the cone covers a visible lamp.
         // The score below still divides by the plain range `+0x6cc` [bin].
@@ -1098,7 +1104,7 @@ impl Ai {
             let lit = |c: Vec2| {
                 let mut at = self.lift_in(scene.nav.as_ref().and_then(|n| n.locate(c, Some(layer))), c);
                 at[2] += 0.1;
-                perception::line_of_sight_if(&self.prisms, enabled, &carts, v.eye, at)
+                perception::line_of_sight(&self.prisms, enabled, &carts, v.eye, at)
             };
             let lamps = perception::lamps(&scene.level, scene.mission.mode, layer);
             reach = perception::lit_effective_range(&probes, lamps, lit, reach, RANGE_DAY);
@@ -1123,10 +1129,10 @@ impl Ai {
             }
             let seen = dot >= 0.0
                 && d2 <= reach * reach
-                && perception::line_of_sight_if(&self.prisms, enabled, &carts, v.eye, target);
+                && perception::line_of_sight(&self.prisms, enabled, &carts, v.eye, target);
             return f32::from(u8::from(seen));
         }
-        match v.sees_point_reach_if(&self.prisms, enabled, &carts, target, reach) {
+        match v.sees_point(&self.prisms, enabled, &carts, target, reach) {
             // `FUN_00489d00`.
             Some(_) if dx.powi(2) + dy.powi(2) <= perception::NEAR2 => 1.0,
             Some(d) => perception::distance_score(d, v.range),
@@ -1153,10 +1159,7 @@ impl Ai {
         if !self.enabled || scene.nav.is_none() {
             return;
         }
-        let standing = |&i: &usize| {
-            let s = &scene.sprites[i];
-            s.kind == SpriteKind::Hero && !s.hidden && !scene.hero_down(i)
-        };
+        let standing = |&h: &usize| scene.sprites[h].kind == SpriteKind::Hero && hero_up(scene, h);
         let heroes: Vec<usize> = (0..scene.sprites.len()).filter(standing).collect();
         self.form_patrols(scene, tick);
         self.update_fights(scene);
@@ -1357,9 +1360,7 @@ impl Ai {
                     _ if n.main == MENACING => self.on_view(scene, i, h, tick),
                     Some(cur) if n.main != SEEKING => {
                         let sees_cur = cur == h
-                            || !scene.sprites[cur].hidden
-                                && !scene.hero_down(cur)
-                                && self.visibility(scene, i, cur) > 0.0;
+                            || hero_up(scene, cur) && self.visibility(scene, i, cur) > 0.0;
                         if cur == h || !sees_cur {
                             let n = &mut self.npcs[i];
                             (n.target, n.last_seen, n.lost) = (Some(h), hp, 0);
@@ -1419,7 +1420,7 @@ impl Ai {
             if m.crouched && m.is_moving() {
                 r *= 0.5;
             }
-            let s = perception::hear(me, self.point3(scene, h), r, 0.0);
+            let s = perception::hear(me, self.point3(scene, h), r);
             if s > 0.0 && heard.is_none_or(|b| s > b.0) {
                 heard = Some((s, m.pos, h));
             }
@@ -1679,7 +1680,7 @@ impl Ai {
         let Npc { role, main, sprite: si, .. } = self.npcs[i];
         match ev {
             QueuedEvent::View(h) => {
-                if !scene.sprites[h].hidden && !scene.hero_down(h) && main < ATTACKING {
+                if hero_up(scene, h) && main < ATTACKING {
                     self.engage(scene, i, h, tick);
                 }
             }
@@ -1797,7 +1798,7 @@ impl Ai {
                 self.set(i, SEEKING, sub::SEEKING_ARROW, tick + SHOT_RUN_TICKS);
                 self.go(scene, i, at, true);
                 self.call_look_there(scene, i, at, SHOT_RUN_CALL_RADIUS, tick);
-            } else if self.npcs[i].role != Role::Guard || !self.officer_call_group(scene, i, at, 0, tick) {
+            } else if self.npcs[i].role != Role::Guard || !self.officer_call_group(scene, i, at, 0, None, tick) {
                 // Game.exe calls the group at the end of the bark (event 0x3b) [eng].
                 self.resume(scene, i);
             }
@@ -2027,7 +2028,7 @@ impl Ai {
         }
         let hears = |ai: &Ai, scene: &Scene, i: usize, pos: Vec2, z: f32, radius: f32| {
             let me = ai.point3(scene, ai.npcs[i].sprite);
-            perception::hear(me, perception::noise_point3(pos, z), radius, 0.0) > 0.0
+            perception::hear(me, perception::noise_point3(pos, z), radius) > 0.0
         };
         let sprites = scene.sprites.len();
         let known = |s: usize| (s < sprites).then_some(s);
@@ -2578,10 +2579,9 @@ impl Ai {
                 self.behave_flee(scene, i, tick);
             }
             sub::MENACING_PC_IN_COMA => {
-                let up = |h: usize| !scene.sprites[h].hidden && !scene.hero_down(h);
-                if timed_out || target.is_some_and(|h| scene.sprites[h].hidden || up(h)) {
+                if timed_out || target.is_some_and(|h| scene.sprites[h].hidden || hero_up(scene, h)) {
                     (self.npcs[i].target, self.npcs[i].contact) = (None, false);
-                    if let Some(h) = target.filter(|&h| up(h) && self.visibility(scene, i, h) > 0.0) {
+                    if let Some(h) = target.filter(|&h| hero_up(scene, h) && self.visibility(scene, i, h) > 0.0) {
                         self.on_view(scene, i, h, tick);
                     } else {
                         self.resume(scene, i);
@@ -2770,10 +2770,8 @@ impl Ai {
         let reach_of = |k: usize| scene.sword_of(si).map_or(0.0, |p| p.reach(k).1);
         let max_reach = strikes.iter().map(|&k| reach_of(k)).fold(0.0f32, f32::max).max(CONTACT);
         let in_reach = |&hi: &usize| {
-            let s = &scene.sprites[hi];
-            s.kind == SpriteKind::Hero
-                && !s.hidden
-                && !scene.hero_down(hi)
+            scene.sprites[hi].kind == SpriteKind::Hero
+                && hero_up(scene, hi)
                 && dist(me, scene.feet_of(hi)) <= max_reach + STRIKE_SLACK
         };
         let foe = Melee {
@@ -3045,8 +3043,8 @@ impl Ai {
         if !quick && self.npcs[i].role == Role::Guard {
             let me = self.pos(scene, i);
             let reported = match rank {
-                0 => self.report_to_officer(scene, i, at, radio::REPORT_BODY, tick),
-                1 => self.officer_call_group(scene, i, me, radio::REPORT_BODY, tick),
+                0 => self.report_to_officer(scene, i, at, radio::REPORT_BODY, None, tick),
+                1 => self.officer_call_group(scene, i, me, radio::REPORT_BODY, None, tick),
                 _ => false,
             };
             if reported {
@@ -3080,8 +3078,8 @@ impl Ai {
         let route = self.missing_comrade_route(scene, i);
         let reported = self.npcs[i].role == Role::Guard
             && match scene.soldier_ai_role(si) {
-                0 => self.report_to_officer_with_route(scene, i, me, radio::REPORT_MISSING, route, tick),
-                1 => self.officer_call_group_with_route(scene, i, me, radio::REPORT_MISSING, route, tick),
+                0 => self.report_to_officer(scene, i, me, radio::REPORT_MISSING, route, tick),
+                1 => self.officer_call_group(scene, i, me, radio::REPORT_MISSING, route, tick),
                 _ => false,
             };
         if !reported {

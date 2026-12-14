@@ -120,7 +120,7 @@ impl GameRef {
             let lit = |c: (f32, f32)| {
                 let mut at = self.lift(nav, nav.locate(c, Some(layer)), c);
                 at[2] += 0.1;
-                perception::line_of_sight_if(&self.prisms, enabled, &[], eye, at)
+                perception::line_of_sight(&self.prisms, enabled, &[], eye, at)
             };
             reach = perception::lit_effective_range(
                 &probes,
@@ -144,7 +144,7 @@ impl GameRef {
                 return 0.0;
             }
         }
-        if !perception::line_of_sight_if(&self.prisms, enabled, &[], eye, target) {
+        if !perception::line_of_sight(&self.prisms, enabled, &[], eye, target) {
             return 0.0;
         }
         if d2_2d <= NEAR2 {
@@ -512,7 +512,7 @@ fn audit_cross_floor_sightlines() {
                         continue;
                     }
                     let target = [hf[0], hf[1], hf[2] + TARGET_HEIGHT];
-                    if perception::line_of_sight_if(&gref.prisms, enabled, &[], eye, target) {
+                    if perception::line_of_sight(&gref.prisms, enabled, &[], eye, target) {
                         seen_pts += 1;
                         // Check if this LOS segment actually passes through a NON-SIGHT prism (flags & 2 == 0)!
                         let passes_non_sight = gref.prisms.iter().enumerate().any(|(k, pr)| {
@@ -919,7 +919,7 @@ fn time_cones() {
                     scene.ai.npcs[i].head += delta;
                 }
                 let start = Instant::now();
-                rhviewer::ai::overlay::draw(&mut canvas, &scene, &scene.ai, &cam).unwrap();
+                rhviewer::ai::overlay::draw_with_alpha(&mut canvas, &scene, &scene.ai, &cam, true).unwrap();
                 assert!(canvas.present());
                 times.push(start.elapsed());
             }
@@ -1005,7 +1005,7 @@ fn lower_floor_cones_follow_surface_sightlines() {
                     let distance = (hx - gx).hypot((hy - gy) * Y_STRETCH);
                     let truth = !hidden
                         && distance <= reach
-                        && perception::line_of_sight_if(&scene.ai.prisms, enabled, &carts, eye, [hx, hy, hz + 0.1]);
+                        && perception::line_of_sight(&scene.ai.prisms, enabled, &carts, eye, [hx, hy, hz + 0.1]);
                     total += 1;
                     covered += usize::from(hidden);
                     visible += usize::from(truth);

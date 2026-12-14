@@ -11,7 +11,7 @@ use super::world::{AnimMode, AnimState, Entity, EntityKind, World, handle, tag, 
 use crate::actions::NpcState;
 use crate::actions::stats::Stats;
 use crate::ai::filter::EventFilter;
-use crate::ai::perception::{Prism, Y_STRETCH, line_of_sight_if, within_listen};
+use crate::ai::perception::{Prism, Y_STRETCH, line_of_sight, within_listen};
 use crate::ai::{ScriptWatch, with_ai};
 use crate::anim::{self, AnimTable};
 use crate::campaign::ProductionKind;
@@ -1058,7 +1058,7 @@ impl ScriptRuntime {
                     dx * dx + dy * dy < r * r
                 };
                 let patch_on = |k| scene.world.patches.is_obstacle_enabled(k);
-                in_range && line_of_sight_if(&scene.ai.prisms, patch_on, &cart_prisms, eye, target)
+                in_range && line_of_sight(&scene.ai.prisms, patch_on, &cart_prisms, eye, target)
             });
             e.blipped = !seen;
         }

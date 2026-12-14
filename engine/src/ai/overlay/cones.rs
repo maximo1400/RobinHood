@@ -1,5 +1,5 @@
-//! Horizontal strips in map pixels. Resolve overlapping floors once per patch change,
-//! then intersect those strips with each view and split them wherever LOS changes.
+//! Cones as horizontal strips in map pixels: the visible floor of each row is found once per patch change, then cut
+//! to each view and split wherever the line of sight changes.
 use super::{Ai, Scene, Y_STRETCH};
 use crate::ai::perception::{Prism, View};
 use std::sync::Mutex;
@@ -59,7 +59,7 @@ fn crossings(poly: &[(f32, f32)], y: f32, xs: &mut Vec<f32>) {
     }
 }
 
-// Higher faces own their pixels even when the guard cannot see them.
+// Higher faces come first and own their pixels, seen or not.
 fn add_floor(row: &mut Vec<Floor>, (mut l, r): Interval, prism: Option<usize>) {
     let n = row.len();
     for i in 0..n {
@@ -107,8 +107,7 @@ fn terrain(scene: &Scene, ai: &Ai) -> Vec<Vec<Floor>> {
         }
     }
     faces.sort_by(|a, b| b.2.total_cmp(&a.2));
-    let mut xs = Vec::new();
-    let mut cuts = Vec::new();
+    let (mut xs, mut cuts) = (Vec::new(), Vec::new());
     for (area, prism, _) in faces {
         let start = (area.bbox.1 / STEP) as usize;
         let end = (area.bbox.3 / STEP).ceil() as usize;
@@ -143,9 +142,8 @@ fn terrain(scene: &Scene, ai: &Ai) -> Vec<Vec<Floor>> {
     rows
 }
 
-// Bucket blockers by direction around the eye. The ratio along each side of
-// a diamond is monotone in angle. Each box covers a contiguous range of bins
-// (two ranges if it straddles the seam on the positive X axis).
+// Blockers by direction around the eye: the ratio along each side of a diamond is monotone in angle, so a box covers
+// a contiguous range of bins (two if it straddles the seam on the positive X axis).
 const BINS: usize = 64;
 fn direction(dx: f32, dy: f32) -> usize {
     let u = dy / (dx.abs() + dy.abs());
@@ -187,8 +185,8 @@ fn buckets(eye: [f32; 3], blockers: &[(f32, &Prism)]) -> [Vec<usize>; BINS] {
     bins
 }
 
-// Along a map row the lifted height is affine in x, even on stairs. Intersect
-// the line with the range sphere and the two sides of the cone before testing LOS.
+// Along a map row the lifted height is affine in x, even on stairs: the line is cut by the range sphere and the two
+// sides of the cone before the line of sight is tested.
 fn project(ai: &Ai, v: View, rows: &[Vec<Floor>], blockers: &[&Prism]) -> Vec<Strip> {
     let [ex, ey, ez] = v.eye;
     let mut sorted: Vec<_> = blockers
@@ -251,7 +249,7 @@ fn project(ai: &Ai, v: View, rows: &[Vec<Floor>], blockers: &[&Prism]) -> Vec<St
             }
             let mid = (radius2 - 0.75 * v.range * v.range / a).sqrt();
             let arc = [ex + center - mid, ex + center + mid];
-            // Intersect the centre ray with the full row so horizontal rays survive.
+            // The centre ray is cut by the full row so horizontal rays survive.
             let w = s.abs() * Y_STRETCH * STEP / 2.;
             let d = c + s * m;
             let center_line = if d.abs() < 1e-5 {
@@ -267,13 +265,12 @@ fn project(ai: &Ai, v: View, rows: &[Vec<Floor>], blockers: &[&Prism]) -> Vec<St
             };
             let clear = |x: f32| {
                 let h = z + slope * x;
-                // Stay just above the receiving face: touching its top counts as a hit.
+                // Just above the receiving face: touching its top counts as a hit.
                 let target = [ex + x, y + h, h + 0.1];
                 if target[2] < 0. && ez > 0. {
                     return false;
                 }
-                let dx = target[0] - ex;
-                let dy = target[1] - ey;
+                let (dx, dy) = (target[0] - ex, target[1] - ey);
                 let dist2 = dx * dx + dy * dy;
                 for &k in &bins[direction(dx, dy)] {
                     let (near2, p) = sorted[k];
@@ -286,23 +283,13 @@ fn project(ai: &Ai, v: View, rows: &[Vec<Floor>], blockers: &[&Prism]) -> Vec<St
                 }
                 true
             };
-            let mut emit = |left, right| {
-                out.push(Strip {
-                    y,
-                    left: ex + left,
-                    right: ex + right,
-                    prism: floor.prism,
-                    arc,
-                    center_line,
-                })
-            };
+            let prism = floor.prism;
+            let mut emit = |l, r| out.push(Strip { y, left: ex + l, right: ex + r, prism, arc, center_line });
             if blockers.is_empty() && z + slope * l >= 0. && z + slope * r >= 0. {
                 emit(l, r);
                 continue;
             }
-            let mut x = l;
-            let mut open = clear(x);
-            let mut from = x;
+            let (mut x, mut from, mut open) = (l, l, clear(l));
             while x < r {
                 let next = (x + 12.).min(r);
                 let visible = clear(next);
@@ -335,8 +322,7 @@ fn project(ai: &Ai, v: View, rows: &[Vec<Floor>], blockers: &[&Prism]) -> Vec<St
 
 impl ConeCache {
     pub(super) fn with_strips<R>(&self, scene: &Scene, ai: &Ai, i: usize, v: View, f: impl FnOnce(&[Strip]) -> R) -> R {
-        let mut cache = self.0.lock().unwrap();
-        let cache = &mut *cache;
+        let cache = &mut *self.0.lock().unwrap();
         let enabled = &scene.world.patches.obstacle_enabled;
         if cache.rows.is_empty() || cache.enabled != *enabled {
             cache.rows = terrain(scene, ai);
@@ -360,24 +346,19 @@ impl ConeCache {
         }
         let rx = v.range;
         let ry = rx / Y_STRETCH;
-        let blockers: Vec<_> = ai
-            .prisms
-            .iter()
-            .enumerate()
-            .filter(|(k, p)| p.blocks_sight() && scene.world.patches.is_obstacle_enabled(*k))
-            .map(|(_, p)| p)
-            .chain(&cache.moving)
-            .filter(|p| {
-                p.bbox.0 <= x + rx && p.bbox.2 >= x - rx && p.bbox.1 <= y + ry && p.bbox.3 >= y - ry && p.zmax >= z - rx
-            })
-            .collect();
+        let in_place = |(k, p): &(usize, &Prism)| p.blocks_sight() && scene.world.patches.is_obstacle_enabled(*k);
+        let near = |p: &&Prism| {
+            let b = p.bbox;
+            b.0 <= x + rx && b.2 >= x - rx && b.1 <= y + ry && b.3 >= y - ry && p.zmax >= z - rx
+        };
+        let fixed = ai.prisms.iter().enumerate().filter(in_place).map(|(_, p)| p);
+        let blockers: Vec<_> = fixed.chain(&cache.moving).filter(near).collect();
         let strips = project(ai, v, &cache.rows, &blockers);
         f(&entry.insert((key, strips)).1)
     }
 }
 
-/// The same visible map strips used by the renderer, for headless geometry checks.
+/// The strips the renderer draws, for headless geometry checks.
 pub fn cone_strips(scene: &Scene, ai: &Ai, i: usize) -> Vec<Strip> {
-    ai.cone_cache
-        .with_strips(scene, ai, i, ai.view(scene, i), |s| s.to_vec())
+    ai.cone_cache.with_strips(scene, ai, i, ai.view(scene, i), |s| s.to_vec())
 }

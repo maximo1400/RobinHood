@@ -1,28 +1,11 @@
-//! Running away: into a house, or in short panic runs, then hiding. Civilians mostly; soldiers without
-//! arrows and script `SetAIState(npc, 5)` use the same code. Addresses: Game.exe.
+//! Running away: into a house, or in short panic runs, then hiding (`notes/ai.md`, "Round 55 A").
 //!
-//! - Start `FUN_004132d0(runs, known, music)` **[bin]**: the nearest house door he may use
-//!   (`FUN_00417ed0`), first one on the side away from the enemy, else any; then he forgets where the enemy
-//!   was (`+0xfd` = 0). He runs inside, `(6, 0xdd) RUN-TO-DOOR`. Civilians and calling soldiers pass 8 runs,
-//!   the script 7 and no enemy.
-//! - No door, or no way to it: `(6, 0xe0) PANIC`, `runs + 1` runs (`0x411502..0x4118d1`). Each goes
-//!   50..169 px straight away from the enemy, up to 2/16 to either side; after a run that was blocked he turns 4/16
-//!   aside (which side depends on him) and up to 3/16 around that. Enemy unknown: any direction.
-//! - The straight line must be free (path flag 0x10). Else he runs to the nearest search spot
-//!   (`FUN_004137a0`: +1000 px on another area, +5000 toward the enemy).
-//! - In the house or after the last run: `(6, 0xde) HIDING` for 500..999 ticks (`0x4114ba`), facing the
-//!   enemy, then back to duty; from a house he comes out again by himself.
-//! - An enemy coming into sight (EVENT-VIEW, civilian `0x40d244`, soldier `0x42e4f7`) starts it anew: always
-//!   while hiding, else up to 7 times for a civilian and 20 for a soldier. For a civilian on the heroes' side the
-//!   "enemy" is a hero with melee opponents; one just walking by does not matter. One on the sheriff's side
-//!   ([`super::informer`]) runs from every hero. While he runs in panic and no
-//!   door is left he starts over only when the enemy is in front of him, else he just gets his runs back.
-//!
-//! Saves: the counters live in [`Npc::lost`], unused outside a chase ([`Panic`]).
+//! `FUN_004132d0` chooses a door (`RUN_TO_DOOR`) or `runs + 1` runs (`FLEEING_PANIC`), then `HIDING`. The counters
+//! live in [`Npc::lost`], unused outside a chase ([`Panic`]).
 
-use super::{Ai, FLEEING, Npc, Role, Vec2, dist, sub};
-use crate::anim::dir_from_vector;
-use crate::scene::{Scene, SpriteKind};
+use super::*;
+use crate::actions::items::dir_offset;
+use crate::scene::door_user;
 
 /// Runs of a civilian or a soldier without arrows (`FUN_00413240(8, 2)`), and of the script (`0x416a3b`) [bin].
 pub(super) const RUNS: u32 = 8;
@@ -71,7 +54,7 @@ impl Panic {
     }
 }
 
-/// A house door somebody may use: the place in front of it and the one inside.
+/// A house door: the place in front of it and the one inside.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(super) struct HouseDoor {
     pub outside: Vec2,
@@ -86,11 +69,9 @@ fn can_fight(scene: &Scene, i: usize) -> bool {
 }
 
 impl Ai {
-    /// Opponent list `+0x264` / `+0x268` of hero `h` not empty. `FUN_0047c600` puts both men on each other's
-    /// list when one has come up to the other sword in hand, whoever began; fists and the way there do not
-    /// count [bin]. Pairs stay in [`Ai::fights`] until the two are apart ([`Ai::update_fights`]).
+    /// Hero `h` fights sword in hand (opponent lists `+0x264`, `+0x268`, `FUN_0047c600`) [bin].
     pub(super) fn has_opponents(&self, scene: &Scene, h: usize) -> bool {
-        // Hidden and downed NPCs can keep their last AI state indefinitely.
+        // Hidden and downed NPCs can keep their last AI state.
         let active = |g| can_fight(scene, g);
         can_fight(scene, h)
             && (scene.hero_sword_opponent(h).is_some_and(active)
@@ -98,23 +79,24 @@ impl Ai {
                 || self.fights.iter().any(|&(x, g)| x == h && active(g)))
     }
 
-    /// Keeps the opponent lists. A pair begins when a soldier is in the sword fight state against the hero, or
-    /// the hero strikes at somebody in front of him **[eng]**. It ends when one of them is down (`0x47ca50`),
-    /// or when they are further apart than the reach (sword record `+0x06`) of both (`FUN_0047cb00`) [bin].
+    /// Keeps the pairs of fighters. One ends when one of them is down (`0x47ca50`), or when they are further apart
+    /// than the reach (sword record `+0x06`) of both (`FUN_0047cb00`) [bin].
     pub(super) fn update_fights(&mut self, scene: &Scene) {
         let heroes = (0..scene.sprites.len()).filter(|&i| scene.sprites[i].kind == SpriteKind::Hero);
         self.fights.extend(heroes.filter_map(|h| Some((h, scene.hero_sword_opponent(h)?))));
-        self.fights.extend(self.npcs.iter().filter(|n| n.sub == sub::SWORDFIGHT).filter_map(|n| Some((n.target?, n.sprite))));
+        let fighters = self.npcs.iter().filter(|n| n.sub == sub::SWORDFIGHT);
+        self.fights.extend(fighters.filter_map(|n| Some((n.target?, n.sprite))));
         let reach = |i: usize| scene.sword_of(i).map_or(0.0, |p| f32::from(p.dist[3]));
         self.fights.retain(|&(h, g)| {
-            can_fight(scene, h) && can_fight(scene, g) && dist(scene.feet_of(h), scene.feet_of(g)) <= reach(h).max(reach(g))
+            can_fight(scene, h)
+                && can_fight(scene, g)
+                && dist(scene.feet_of(h), scene.feet_of(g)) <= reach(h).max(reach(g))
         });
     }
 
-    /// `FUN_00417ed0`: nearest house door open to NPC `i` that does not lead to the building he is in;
-    /// with `away`, only doors on the side away from that point; with `stocked`, only houses with an arrow
-    /// reserve. Nobody on the sheriff's side enters a house with a hero in it. Distance +500 px on another area, +300 on
-    /// another layer; whether there is a way is not checked [bin].
+    /// `FUN_00417ed0`: nearest house door open to NPC `i` that does not lead to the building he is in; with `away`,
+    /// only on the side away from that point; with `stocked`, only houses with an arrow reserve. Nobody on the
+    /// sheriff's side enters a house with a hero in it. Whether there is a way is not checked [bin].
     pub(super) fn house_door(&self, scene: &Scene, i: usize, away: Option<Vec2>, stocked: bool) -> Option<HouseDoor> {
         let nav = scene.nav.as_ref()?;
         let si = self.npcs[i].sprite;
@@ -122,7 +104,7 @@ impl Ai {
         let (area, layer, here) = scene.sprites[si].motion.as_deref().map_or((None, 0, None), |m| {
             (m.area, m.layer, m.climb.inside.then_some(m.area).flatten())
         });
-        let user = crate::scene::door_user(&scene.actions, self, si);
+        let user = door_user(&scene.actions, self, si);
         let enemy = self.sheriff_side(scene, i);
         let (mut door, mut building) = (0, 0);
         let mut best: Option<(f32, HouseDoor)> = None;
@@ -133,18 +115,16 @@ impl Ai {
                 let Some(link) = nav.door_links.get(di).copied().flatten().filter(|_| usable) else { continue };
                 let l = &nav.links[link];
                 let house = l.b.area;
-                if here == Some(house) || !nav.is_link_open(link, user) {
-                    continue;
-                }
-                if away.is_some_and(|e| toward(me, l.a.pos, e) >= 0.0) {
-                    continue;
-                }
-                let hero_inside = |(h, sp): (usize, &crate::scene::Sprite)| {
+                let hero_inside = |(h, sp): (usize, &Sprite)| {
                     sp.kind == SpriteKind::Hero
                         && !scene.hero_down(h)
                         && sp.motion.as_deref().is_some_and(|m| m.climb.inside && m.area == Some(house))
                 };
-                if enemy && scene.sprites.iter().enumerate().any(hero_inside) {
+                if here == Some(house)
+                    || !nav.is_link_open(link, user)
+                    || away.is_some_and(|e| toward(me, l.a.pos, e) >= 0.0)
+                    || enemy && scene.sprites.iter().enumerate().any(hero_inside)
+                {
                     continue;
                 }
                 let door_layer = nav.areas[l.a.area].layer;
@@ -200,9 +180,8 @@ impl Ai {
                 }
             }
         }
-        let facing = scene.sprites[si].motion.as_deref().map_or(0, |m| m.dir);
         let ahead = enemy.is_some_and(|e| {
-            let f = crate::actions::items::dir_offset(facing, 100.0);
+            let f = dir_offset(facing(&scene.sprites[si]), 100.0);
             let me = self.pos(scene, i);
             toward(me, (me.0 + f.0, me.1 + f.1), e) > 0.0
         });
@@ -244,18 +223,14 @@ impl Ai {
             p.runs -= 1;
             let (me, enemy) = (self.pos(scene, i), self.npcs[i].last_seen);
             let roll = i32::from(self.next_rand());
-            let dir = if !p.known {
-                roll & 15
-            } else {
-                let away = i32::from(dir_from_vector(me.0 - enemy.0, me.1 - enemy.1));
-                if p.clear {
-                    away + roll % 5 - 2
-                } else {
-                    away + if si & 1 != 0 { 4 } else { -4 } + roll % 7 - 3
-                }
+            let away = i32::from(dir_from_vector(me.0 - enemy.0, me.1 - enemy.1));
+            let dir = match (p.known, p.clear) {
+                (false, _) => roll & 15,
+                (true, true) => away + roll % 5 - 2,
+                (true, false) => away + if si & 1 != 0 { 4 } else { -4 } + roll % 7 - 3,
             };
             let len = f32::from(RUN_MIN + self.next_rand() % RUN_SPAN);
-            let off = crate::actions::items::dir_offset(dir.rem_euclid(16) as u8, len);
+            let off = dir_offset(dir.rem_euclid(16) as u8, len);
             let to = (me.0 + off.0, me.1 + off.1);
             p.clear = true;
             p.store(&mut self.npcs[i]);
@@ -306,8 +281,7 @@ impl Ai {
     fn hide(&mut self, scene: &mut Scene, i: usize, tick: u64) {
         self.halt(scene, i);
         if Panic::of(&self.npcs[i]).known {
-            let at = self.npcs[i].last_seen;
-            self.face_point(scene, i, at);
+            self.face_point(scene, i, self.npcs[i].last_seen);
         } else {
             let dir = (self.next_rand() & 15) as u8;
             self.face(scene, i, dir);
@@ -321,21 +295,18 @@ impl Ai {
         let arrived = !self.moving(scene, i);
         match self.npcs[i].sub {
             sub::RUN_TO_DOOR if arrived => {
-                let inside = scene.sprites[self.npcs[i].sprite].motion.as_deref().is_some_and(|m| m.climb.inside);
-                if inside {
+                if inside(&scene.sprites[self.npcs[i].sprite]) {
                     self.hide(scene, i, tick);
                 } else {
                     // Pushed off his way, or the door was shut in front of him.
-                    let enemy = Panic::of(&self.npcs[i]).known.then_some(self.npcs[i].last_seen);
-                    Panic { runs: RUNS + 1, known: enemy.is_some(), ..Panic::of(&self.npcs[i]) }.store(&mut self.npcs[i]);
+                    Panic { runs: RUNS + 1, ..Panic::of(&self.npcs[i]) }.store(&mut self.npcs[i]);
                     self.set(i, FLEEING, sub::FLEEING_PANIC, u64::MAX);
                     self.panic_run(scene, i, tick);
                 }
             }
             sub::FLEEING_PANIC if arrived => self.panic_run(scene, i, tick),
             sub::HIDING if tick >= self.npcs[i].until => {
-                self.npcs[i].lost = 0;
-                self.npcs[i].body = None;
+                (self.npcs[i].lost, self.npcs[i].body) = (0, None);
                 self.resume(scene, i);
             }
             sub::RUN_TO_DOOR | sub::FLEEING_PANIC | sub::HIDING => {}
@@ -344,7 +315,7 @@ impl Ai {
         true
     }
 
-    /// EVENT-VIEW of a fleeing man: `enemy` in sight at this tick, or nobody.
+    /// EVENT-VIEW of a fleeing man: the `enemy` in sight at this tick.
     pub(super) fn sight_in_flight(&mut self, scene: &mut Scene, i: usize, enemy: Option<Vec2>, tick: u64) {
         let s = self.npcs[i].sub;
         if !matches!(s, sub::RUN_TO_DOOR | sub::FLEEING_PANIC | sub::HIDING) {

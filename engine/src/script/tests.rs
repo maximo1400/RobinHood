@@ -1654,7 +1654,7 @@ fn guard_beside_robin_on_raised_ground_is_revealed() {
     m.place_near(robin, guard, (15.0, 26.0));
     let (a, b) = (m.scene.ai.eye_point(&m.scene, robin), m.scene.ai.eye_point(&m.scene, guard));
     assert!(a[2] > 80.0 && b[2] > 80.0, "{a:?} {b:?}");
-    let free = |a, b| crate::ai::perception::line_of_sight_if(&m.scene.ai.prisms, |_| true, &[], a, b);
+    let free = |a, b| crate::ai::perception::line_of_sight(&m.scene.ai.prisms, |_| true, &[], a, b);
     let z = m.scene.ai.point3(&m.scene, guard)[2];
     let low = |p: [f32; 3]| [p[0], p[1] - z, p[2] - z];
     assert!(free(a, b) && !free(low(a), low(b)));

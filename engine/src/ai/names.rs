@@ -113,8 +113,11 @@ pub fn substate(s: u8) -> Option<&'static str> {
 mod tests {
     #[test]
     fn substate_names_by_code() {
-        let names = [(0x01, "SLEEPING-FOREVER"), (0x6e, "SEEKING-BODY"), (0xfd, "SEEKING-GET-ALERTING-REPORT-FROM-CIVILIAN-LOOK")];
-        for (code, name) in names {
+        for (code, name) in [
+            (0x01, "SLEEPING-FOREVER"),
+            (0x6e, "SEEKING-BODY"),
+            (0xfd, "SEEKING-GET-ALERTING-REPORT-FROM-CIVILIAN-LOOK"),
+        ] {
             assert_eq!(super::substate(code), Some(name));
         }
         assert_eq!((super::substate(0x00), super::substate(0x1b), super::substate(0xff)), (None, None, None));
