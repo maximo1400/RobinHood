@@ -1,4 +1,4 @@
-# Actor Voice Barks / Exclamations (workstream V, round 6)
+# Actor Voice Barks / Exclamations
 
 Clean-room loader and bark selector for `DATA/Sounds/Exclamations/actor*.dat`,
 `actors.res`, and `2047/data/Sounds/Exclamations/**/*.wav` (`engine/src/audio/barks.rs`).
@@ -63,18 +63,9 @@ of the 34 `.dat` tables:
   Every non-empty `WAVE` reference across all 34 `.dat` files resolves to an existing `.wav` file
   on disk **[data]**.
 
-## 4. Public API (`rhviewer::audio::barks`)
+## 4. Selection
 
-- `Barks::load(&GameData) -> Result<Self>`
-- `Barks::pick(&self, actor_code: &str, situation: usize) -> Option<PathBuf>` — category-local
-  0-based situation index, random variant via lock-free xorshift64 (`set_seed` available for tests)
-- `Barks::pick_global(&self, actor_code: &str, global_situation: usize) -> Option<PathBuf>` —
-  accepts `Game.exe`'s 120-entry global NPC table ID (`0..77` SD, `78..105` CV, `106..119` VP)
-- `Barks::variants(&self, actor_code: &str, situation: usize) -> &[PathBuf]`
-- `Barks::table(&self, actor_code: &str) -> Option<&ActorBarks>`, `Barks::codes(&self) -> Vec<&str>`
-- `Barks::npc_situation_label(category: BarkCategory, situation: usize) -> Option<&'static str>` —
-  French remark labels from `Game.exe` (`0x6ab3d8` / `0x420d40`) **[obs]**
-- `NeufTable::parse(&[u8])` / `NeufTable::to_bytes(&self)`
+`Barks::pick` uses zero-based local slots and lock-free xorshift64. `pick_global` takes one of 120 NPC IDs (SD 0..77, CV 78..105, VP 106..119). French labels: `0x6ab3d8` / `0x420d40` [obs].
 
 ## 5. Decoded PC & NPC trigger sites, cooldowns, and frequency tiers (`engine/src/audio/triggers.rs`)
 
