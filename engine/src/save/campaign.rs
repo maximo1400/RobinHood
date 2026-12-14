@@ -9,6 +9,7 @@ use crate::save::paths::{campaign_path, write_atomic};
 use anyhow::{Context, Result, bail};
 use std::collections::BTreeMap;
 use std::path::Path;
+use std::str::FromStr;
 
 /// 5: `exp` are absolute levels from `profile.cpf` (`0x51d480`); older files get the base added. 6: `relics`.
 pub const CAMPAIGN_VERSION: u32 = 6;
@@ -275,190 +276,171 @@ impl CampaignProgress {
     }
 }
 
-pub fn encode_campaign(p: &CampaignProgress) -> String {
-    let mut out = String::new();
-    out.push_str("# robinhood-rs campaign progress\n");
-    out.push_str(&format!("version = {}\n", p.version.max(CAMPAIGN_VERSION)));
-    out.push_str(&format!("renown = {}\n", p.renown));
-    out.push_str(&format!("rng = {}\n", p.rng));
-    out.push_str(&format!("random_appearance = {}\n", p.random_appearance));
-    out.push_str(&format!("done = {}\n", fmt_str_list(&p.done)));
-    out.push_str(&format!("expired = {}\n", fmt_str_list(&p.expired)));
-    out.push_str(&format!("offer = {}\n", fmt_str_list(&p.offer)));
-    for (k, v) in [("chosen", &p.chosen), ("current", &p.current), ("previous", &p.previous)] {
-        if let Some(v) = v {
-            out.push_str(&format!("{k} = {}\n", quote_str(v)));
+/// A `key = value` value; `None` is left out of the file. `what` names it in the parse error.
+trait Value: Sized {
+    fn text(&self) -> Option<String>;
+    fn parse(val: &str, line: usize, what: &str) -> Result<Self>;
+}
+
+fn parsed<T: FromStr>(val: &str, line: usize, what: &str) -> Result<T>
+where
+    T::Err: std::error::Error + Send + Sync + 'static,
+{
+    val.parse().with_context(|| format!("campaign line {line}: invalid {what}"))
+}
+
+macro_rules! scalar_values {
+    ($($t:ty)*) => {$(
+        impl Value for $t {
+            fn text(&self) -> Option<String> {
+                Some(self.to_string())
+            }
+            fn parse(val: &str, line: usize, what: &str) -> Result<Self> {
+                parsed(val, line, what)
+            }
         }
+    )*};
+}
+scalar_values!(u8 u16 u32 i32 bool);
+
+impl Value for String {
+    fn text(&self) -> Option<String> {
+        Some(quote_str(self))
     }
-    if let Some(l) = p.level {
-        out.push_str(&format!("level = {l}\n"));
+    fn parse(val: &str, _: usize, _: &str) -> Result<Self> {
+        Ok(unquote_str(val))
     }
-    out.push_str(&format!("money = {}\n", p.money));
-    out.push_str(&format!("prepare = {}\n", p.prepare));
-    out.push_str(&format!("flag_1c0 = {}\n", p.flag_1c0));
-    out.push_str(&format!("current_over = {}\n", p.current_over));
-    out.push_str(&format!("history = {}\n", fmt_str_list(&p.history)));
-    out.push_str(&format!("band = {}\n", fmt_str_list(&p.band)));
-    out.push_str(&format!("lost = {}\n", fmt_str_list(&p.lost)));
-    let team: Vec<String> = p.team.iter().map(|b| b.to_string()).collect();
-    out.push_str(&format!("team = [{}]\n", team.join(", ")));
-    out.push_str(&format!("defeated = {}\n", fmt_str_list(&p.defeated)));
-    out.push_str(&format!("blazons = {}\n", p.blazons));
-    out.push_str(&format!("clovers = {}\n", p.clovers));
-    if let Some(s) = &p.strategic {
-        out.push_str(&format!("strategic = {}\n", quote_str(s)));
+}
+
+impl<T: Value> Value for Option<T> {
+    fn text(&self) -> Option<String> {
+        self.as_ref().and_then(Value::text)
     }
-    out.push_str(&format!("tactical = {}\n", fmt_str_list(&p.tactical)));
-    if let Some((id, won)) = &p.defence_result {
-        out.push_str(&format!("defence_result = [{}, {}]\n", quote_str(id), quote_str(if *won { "won" } else { "lost" })));
+    fn parse(val: &str, line: usize, what: &str) -> Result<Self> {
+        T::parse(val, line, what).map(Some)
     }
-    out.push_str(&format!("difficulty = {}\n", p.difficulty));
-    let relics: Vec<String> = p.relics.iter().map(|r| r.to_string()).collect();
-    out.push_str(&format!("relics = [{}]\n", relics.join(", ")));
-    out.push_str(&format!("auto_jobs = {}\n", p.auto_jobs));
-    out.push_str(&format!("auto_assigned = {}\n", fmt_str_list(&p.auto_assigned)));
-    out.push_str("\n[age]\n");
-    for (k, v) in &p.age {
-        out.push_str(&format!("{} = {}\n", quote_str(k), v));
+}
+
+impl Value for Vec<String> {
+    fn text(&self) -> Option<String> {
+        Some(fmt_str_list(self))
     }
-    out.push_str("\n[failed]\n");
-    for (k, v) in &p.failed {
-        out.push_str(&format!("{} = {}\n", quote_str(k), v));
+    fn parse(val: &str, line: usize, _: &str) -> Result<Self> {
+        parse_str_list(val, line)
     }
-    out.push_str("\n[values]\n");
-    for (k, v) in &p.values {
-        out.push_str(&format!("{k} = {v}\n"));
-    }
-    out.push_str("\n[price]\n");
-    for (k, v) in &p.price {
-        out.push_str(&format!("{} = {}\n", quote_str(k), v));
-    }
-    out.push_str("\n[production]\n");
-    for (k, v) in &p.production {
-        out.push_str(&format!("{k} = {}\n", quote_str(v)));
-    }
+}
+
+macro_rules! number_lists {
+    ($($t:ty)*) => {$(
+        impl Value for Vec<$t> {
+            fn text(&self) -> Option<String> {
+                let parts: Vec<String> = self.iter().map(|v| v.to_string()).collect();
+                Some(format!("[{}]", parts.join(", ")))
+            }
+            fn parse(val: &str, line: usize, what: &str) -> Result<Self> {
+                parse_str_list(val, line)?.iter().map(|t| parsed(t, line, what)).collect()
+            }
+        }
+    )*};
+}
+number_lists!(usize u16);
+
+/// The root keys in file order, each with its name in parse errors. `defence_result` sits between the two groups.
+macro_rules! root_keys {
+    ([$($a:ident $aw:literal),*], [$($b:ident $bw:literal),*]) => {
+        fn encode_root(p: &CampaignProgress, out: &mut String) {
+            let mut put = |k: &str, v: Option<String>| {
+                if let Some(v) = v {
+                    out.push_str(&format!("{k} = {v}\n"));
+                }
+            };
+            $(put(stringify!($a), p.$a.text());)*
+            let won = |w| quote_str(if w { "won" } else { "lost" });
+            put("defence_result", p.defence_result.as_ref().map(|(id, w)| format!("[{}, {}]", quote_str(id), won(*w))));
+            $(put(stringify!($b), p.$b.text());)*
+        }
+        fn decode_root(out: &mut CampaignProgress, key: &str, val: &str, line: usize) -> Result<()> {
+            match key {
+                "auto_jobs" => out.auto_jobs = val != "false",
+                $(stringify!($a) => out.$a = Value::parse(val, line, $aw)?,)*
+                $(stringify!($b) => out.$b = Value::parse(val, line, $bw)?,)*
+                "version" => {
+                    out.version = parsed(val, line, "version")?;
+                    if out.version > CAMPAIGN_VERSION {
+                        bail!("unsupported campaign version {}", out.version);
+                    }
+                }
+                "defence_result" => {
+                    if let [id, r] = parse_str_list(val, line)?.as_slice() {
+                        out.defence_result = Some((id.clone(), r == "won"));
+                    }
+                }
+                _ => {}
+            }
+            Ok(())
+        }
+    };
+}
+root_keys!(
+    [renown "renown", rng "rng", random_appearance "bool", done "", expired "", offer "", chosen "", current "",
+     previous "", level "level", money "money", prepare "bool", flag_1c0 "bool", current_over "bool", history "",
+     band "", lost "", team "team", defeated "", blazons "blazons", clovers "clovers", strategic "", tactical ""],
+    [difficulty "difficulty", relics "relics", auto_jobs "bool", auto_assigned ""]
+);
+
+pub fn encode_campaign(p: &CampaignProgress) -> String {
+    let mut out = format!("# robinhood-rs campaign progress\nversion = {}\n", p.version.max(CAMPAIGN_VERSION));
+    encode_root(p, &mut out);
+    let mut section = |name: &str, rows: Vec<(String, String)>| {
+        out.push_str(&format!("\n[{name}]\n"));
+        for (k, v) in rows {
+            out.push_str(&format!("{k} = {v}\n"));
+        }
+    };
+    section("age", p.age.iter().map(|(k, v)| (quote_str(k), v.to_string())).collect());
+    section("failed", p.failed.iter().map(|(k, v)| (quote_str(k), v.to_string())).collect());
+    section("values", p.values.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect());
+    section("price", p.price.iter().map(|(k, v)| (quote_str(k), v.to_string())).collect());
+    section("production", p.production.iter().map(|(k, v)| (k.to_string(), quote_str(v))).collect());
     out
 }
 
 pub fn decode_campaign(text: &str) -> Result<CampaignProgress> {
-    #[derive(Copy, Clone, PartialEq, Eq)]
-    enum Section {
-        Root,
-        Age,
-        Failed,
-        Values,
-        Price,
-        Production,
-    }
-    let mut out = CampaignProgress {
-        version: 1,
-        random_appearance: true,
-        auto_jobs: true,
-        ..Default::default()
-    };
-    let mut sec = Section::Root;
-    for (line_no, raw) in text.lines().enumerate() {
-        let line = strip_comment(raw).trim();
+    let mut out = CampaignProgress { version: 1, random_appearance: true, auto_jobs: true, ..Default::default() };
+    let mut section = "";
+    for (n, raw) in text.lines().enumerate() {
+        let (line, n) = (strip_comment(raw).trim(), n + 1);
         if line.is_empty() {
             continue;
         }
-        if line.starts_with('[') && line.ends_with(']') {
-            let name = line[1..line.len() - 1].trim();
-            sec = match name {
-                "age" => Section::Age,
-                "failed" => Section::Failed,
-                "values" => Section::Values,
-                "price" => Section::Price,
-                "production" => Section::Production,
-                _ => Section::Root,
-            };
+        if let Some(name) = line.strip_prefix('[').and_then(|l| l.strip_suffix(']')) {
+            section = name.trim();
             continue;
         }
         let Some((k, v)) = line.split_once('=') else {
-            bail!("campaign line {}: expected key = value", line_no + 1);
+            bail!("campaign line {n}: expected key = value");
         };
-        let key = unquote_str(k.trim());
-        let val = v.trim();
-        match sec {
-            Section::Age => {
-                let n: u16 = val.parse().with_context(|| format!("campaign line {}: invalid age", line_no + 1))?;
-                out.age.insert(key, n);
+        let (key, val) = (unquote_str(k.trim()), v.trim());
+        match section {
+            "age" => {
+                out.age.insert(key, parsed(val, n, "age")?);
             }
-            Section::Failed => {
-                let n: u32 = val.parse().with_context(|| format!("campaign line {}: invalid failed count", line_no + 1))?;
-                out.failed.insert(key, n);
+            "failed" => {
+                out.failed.insert(key, parsed(val, n, "failed count")?);
             }
-            Section::Values => {
-                let k: i32 = key.parse().with_context(|| format!("campaign line {}: invalid value key", line_no + 1))?;
-                let n: i32 = val.parse().with_context(|| format!("campaign line {}: invalid value", line_no + 1))?;
-                out.values.insert(k, n);
+            "values" => {
+                out.values.insert(parsed(&key, n, "value key")?, parsed(val, n, "value")?);
             }
-            Section::Price => {
-                let n: u16 = val.parse().with_context(|| format!("campaign line {}: invalid price", line_no + 1))?;
-                out.price.insert(key, n);
+            "price" => {
+                out.price.insert(key, parsed(val, n, "price")?);
             }
-            Section::Production => {
-                let idx: usize = key.parse().with_context(|| format!("campaign line {}: invalid production sector", line_no + 1))?;
+            "production" => {
+                let idx: usize = parsed(&key, n, "production sector")?;
                 if idx < PRODUCTION_SECTOR_COUNT {
                     out.production.insert(idx, unquote_str(val));
                 }
             }
-            Section::Root => match key.as_str() {
-                "version" => {
-                    let ver: u32 = val.parse().with_context(|| format!("campaign line {}: invalid version", line_no + 1))?;
-                    if ver > CAMPAIGN_VERSION {
-                        bail!("unsupported campaign version {ver}");
-                    }
-                    out.version = ver;
-                }
-                "renown" => out.renown = val.parse().with_context(|| format!("campaign line {}: invalid renown", line_no + 1))?,
-                "rng" => out.rng = val.parse().with_context(|| format!("campaign line {}: invalid rng", line_no + 1))?,
-                "random_appearance" => {
-                    out.random_appearance = val.parse().with_context(|| format!("campaign line {}: invalid bool", line_no + 1))?
-                }
-                "done" => out.done = parse_str_list(val, line_no + 1)?,
-                "expired" => out.expired = parse_str_list(val, line_no + 1)?,
-                "offer" => out.offer = parse_str_list(val, line_no + 1)?,
-                "chosen" => out.chosen = Some(unquote_str(val)),
-                "current" => out.current = Some(unquote_str(val)),
-                "previous" => out.previous = Some(unquote_str(val)),
-                "level" => out.level = Some(val.parse().with_context(|| format!("campaign line {}: invalid level", line_no + 1))?),
-                "money" => out.money = val.parse().with_context(|| format!("campaign line {}: invalid money", line_no + 1))?,
-                "prepare" => out.prepare = val.parse().with_context(|| format!("campaign line {}: invalid bool", line_no + 1))?,
-                "flag_1c0" => out.flag_1c0 = val.parse().with_context(|| format!("campaign line {}: invalid bool", line_no + 1))?,
-                "history" => out.history = parse_str_list(val, line_no + 1)?,
-                "current_over" => out.current_over = val.parse().with_context(|| format!("campaign line {}: invalid bool", line_no + 1))?,
-                "band" => out.band = parse_str_list(val, line_no + 1)?,
-                "lost" => out.lost = parse_str_list(val, line_no + 1)?,
-                "defeated" => out.defeated = parse_str_list(val, line_no + 1)?,
-                "clovers" => out.clovers = val.parse().with_context(|| format!("campaign line {}: invalid clovers", line_no + 1))?,
-                "blazons" => out.blazons = val.parse().with_context(|| format!("campaign line {}: invalid blazons", line_no + 1))?,
-                "strategic" => out.strategic = Some(unquote_str(val)),
-                "tactical" => out.tactical = parse_str_list(val, line_no + 1)?,
-                "defence_result" => {
-                    if let [id, r] = parse_str_list(val, line_no + 1)?.as_slice() {
-                        out.defence_result = Some((id.clone(), r == "won"));
-                    }
-                }
-                "auto_jobs" => out.auto_jobs = val.trim() != "false",
-                "auto_assigned" => out.auto_assigned = parse_str_list(val, line_no + 1)?,
-                "relics" => {
-                    out.relics = parse_str_list(val, line_no + 1)?
-                        .iter()
-                        .map(|t| t.parse())
-                        .collect::<Result<_, _>>()
-                        .with_context(|| format!("campaign line {}: invalid relics", line_no + 1))?
-                }
-                "difficulty" => out.difficulty = val.parse().with_context(|| format!("campaign line {}: invalid difficulty", line_no + 1))?,
-                "team" => {
-                    out.team = parse_str_list(val, line_no + 1)?
-                        .iter()
-                        .map(|t| t.parse())
-                        .collect::<Result<_, _>>()
-                        .with_context(|| format!("campaign line {}: invalid team", line_no + 1))?
-                }
-                _ => {}
-            },
+            _ => decode_root(&mut out, &key, val, n)?,
         }
     }
     Ok(out)
