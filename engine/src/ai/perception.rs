@@ -645,7 +645,8 @@ impl View {
     {
         let d = [target[0] - self.eye[0], (target[1] - self.eye[1]) * Y_STRETCH, target[2] - self.eye[2]];
         let d2_2d = d[0] * d[0] + d[1] * d[1];
-        if d2_2d > self.range * self.range {
+        let max_r = self.range.max(reach);
+        if d2_2d > max_r * max_r {
             return None;
         }
         let f = self.forward();
@@ -657,7 +658,7 @@ impl View {
         if d2_3d < TOUCH2 {
             return Some(d2_3d.sqrt());
         }
-        if d2_2d > reach * reach {
+        if reach <= 0.0 || d2_2d > reach * reach {
             return None;
         }
         if d2_3d <= NEAR2 {
