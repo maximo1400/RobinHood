@@ -467,11 +467,26 @@ fn stuteley_takes_back_a_net_with_somebody_in_it() {
     let b = s.net_to_take(st, v).expect("his net");
     assert!(s.order_collect_bonus(st, b));
     let from = t;
+    while s.sprites[st].anim != ids::PICK_UP {
+        run(&mut s, &mut t, 1, &[st, v], &mut seen);
+        assert!(t < from + 300);
+    }
+    let pickup = s.actions.heroes[&st].running.unwrap();
+    let delay = pickup.key.unwrap_or(pickup.len);
+    assert!(delay > 1);
+    run(&mut s, &mut t, delay - 1, &[st, v], &mut seen);
+    s.cancel_actions(&[st]);
+    assert!(s.order_collect_bonus(st, b));
+    let restart = t;
     while s.sprites[net].anim != items::NET_TAKEN {
         run(&mut s, &mut t, 1, &[st, v], &mut seen);
         assert!(t < from + 400, "{:?}", seen[0]);
     }
+    assert_eq!(t - restart, delay, "interrupted pickup must restart before the key frame");
     assert_eq!(s.sprites[st].anim, ids::PICK_UP);
+    s.cancel_actions(&[st]);
+    assert!(!s.order_collect_bonus(st, b));
+    assert!(!s.npc_take_net_off(soldier(&s, 1), v));
     assert_eq!(s.net_of(v), Some(net), "still in it while it slides");
     assert_eq!(s.actions.heroes[&st].item_count(ITEM_NET), 5);
     let mut w = crate::save::codec::BinWriter::new();
@@ -1258,6 +1273,9 @@ fn net_catches_non_stuteley_hero_and_teammate_frees_them() {
     assert_eq!(ord, Order::Revive);
     for _ in 0..300 {
         run(&mut s, &mut t, 1, &[robin, stuteley], &mut seen);
+        if s.actions.items.nets.iter().any(|n| n.gone_at.is_some()) {
+            assert!(s.can_order(stuteley, Order::Revive, robin).is_err());
+        }
         if !s.hero_netted(robin) {
             break;
         }

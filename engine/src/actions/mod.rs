@@ -2051,6 +2051,9 @@ impl Scene {
             }
             let t = self.actions.heroes.get(&target).ok_or("not a teammate")?;
             let knocked_out = matches!(t.state, Some(NpcState::KnockedOut { .. }));
+            if !knocked_out && t.netted.is_some_and(|n| self.net_being_taken(n)) {
+                return Err("net already being removed");
+            }
             if !knocked_out && (t.state == Some(NpcState::Dead) || t.netted.is_none()) {
                 return Err("not knocked out");
             }

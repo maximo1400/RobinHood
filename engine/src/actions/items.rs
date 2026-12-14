@@ -793,6 +793,12 @@ impl Scene {
         self.ai.set_item_state(v, crate::ai::main_state::WONDERING, crate::ai::sub::WONDERING_WATCHING, now + len + 50);
     }
 
+    // Victims remain netted during the eight-tick slide. A new rescue order must
+    // not inherit the first taker's deadline.
+    pub(super) fn net_being_taken(&self, sprite: usize) -> bool {
+        self.actions.items.nets.iter().any(|n| n.sprite == sprite && n.gone_at.is_some())
+    }
+
     /// Sprite of the net holding NPC or hero `i`, if any.
     pub fn net_of(&self, i: usize) -> Option<usize> {
         self.actions
@@ -1272,7 +1278,7 @@ impl Scene {
     /// element 0x54 on the net (`0x427afd`, order 169), with no timer (`0x427b38`); event 5 (done) ends the
     /// state. The net slips off from the key frame of 169 ([`Self::free_net`]).
     pub fn npc_take_net_off(&mut self, i: usize, victim: usize) -> bool {
-        let Some(net) = self.net_of(victim) else {
+        let Some(net) = self.net_of(victim).filter(|&n| !self.net_being_taken(n)) else {
             return false;
         };
         let Some(sp) = self.sprites.get(i) else {
