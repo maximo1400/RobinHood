@@ -61,28 +61,22 @@ bks: no header. Paletted frame: h rows × ceil(w/4) u16 entry indices  (byte_siz
 ```
 u32 magic 0x0003EBC9; u16 object_count
 object: char name[32]; u16 group_count; u16 max_w; u16 max_h; u32 anchor_x; u32 anchor_y   // anchor (150,150) on 148 objects, (0,0) on 635, else other
-  group: u16 frame_count; u16 unk (0 <= unk < frame_count; = frame_count-1 on 76%, loop start?); u32 point_x; u32 point_y; u16 anim_id
+  group: u16 frame_count; u16 unk (0 <= unk < frame_count; = frame_count-1 on 76%, key frame); u32 point_x; u32 point_y; u16 anim_id
     frame: u32 bank_frame; u16 duration_ticks; i16 extra; u16 x; u16 y; u16 flags   // x,y = top-left on the object canvas
-    // extra: nonzero on 272,080/948,586 frames, range -10..15, meaning unknown (offset? sound cue?)
+    // extra: nonzero on 272,080/948,586 frames, range -10..15, motion
 ```
 - Characters: groups usually come in **blocks of 16 = 16 facing directions** (20 Character objects don't; `ACCESSORIES_*` use sparse anim_ids); `anim_id` = animation/action id, 0..282 across files (Allan has 46 of them × 16 dirs = 736 groups). Script/mission action ids ARE anim_ids (no mapping table). → `notes/animation.md`, `notes/anim-ids.md`
   Group `point` = head point of the lying anims 48 / 0x6c (ellipse 24 × 11 px around the anchor, opposite the facing; `FUN_00478e50`, used to place the KO stars); elsewhere the anchor or (0,0) [bin + data] (`notes/rendering.md`).
 - Map animation files (`Animations/Day|Fog|Night`) hold several objects (butterflies, torches, birds, patches).
 - Group `unk` = key frame (arrow released / blow lands). Frame `extra` = pixels moved at frame start (abs; walk 4, run 7). Frame `flags` = sound-effect id (footsteps).
 - Tick = 40 ms (25/s, `FUN_0050f710`); a frame lasts `duration + 1` ticks. Facing d: screen vector (sin(d·22.5°), −cos(d·22.5°)·0.5736), 0 = up, clockwise.
-- Known ids: 0/1 idles, 3 standing, 6 walk, 10 run. 231 of 270 ids still unnamed.
+- IDs include 0/1 idle, 3 standing, 6 walk, 10 run. See [animation IDs](notes/anim-ids.md).
 
-## Workstream notes (detail lives there)
+## Format references
 - `notes/rawsprites.md` — unpaletted sprite frames, blitter/tint functions
 - `notes/levels.md` — .rhp/.rhm chunk-by-chunk layouts, loaders (`FUN_004c0510`), file linkage, lighting mask → backdrop folder
 - `notes/scripts.md` — .scb format, opcode table, VM model, full 265-entry native table
 - `notes/ui-text-audio.md` — SRES, .red, fonts, .fxg, .cfg
 
 ## Open questions
-- BORG `path2`; TUPO cell pairs; `profile.cpf` sections 1, 2, 5; 20 natives without a known purpose (no shipped script needs them);
-  names of 158 anim ids (`notes/anim-ids.md`); FACE flag bit 2. Small known differences from Game.exe: "not modelled" in `notes/*.md`.
-
-## Engine
-`engine/` (Rust + SDL3, see its README) and `rhvm/` (script VM). What was found and decided is in `notes/`, one file per
-subject; the history of the work (rounds 1–62) and the independent reviews are in git (`git show 2c5eacf:NOTES.md`,
-`git ls-tree -r 2c5eacf review/`).
+BORG `path2`, TUPO cell pairs, unidentified animations, FACE flag bit 2 and uncertain native purposes remain open. See [scripts](notes/scripts.md), [animation](notes/animation.md), [rendering](notes/rendering.md) and individual “not modelled” notes.
