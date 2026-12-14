@@ -218,6 +218,12 @@ pub struct Cursor {
     pub forward: bool,
 }
 
+impl Default for Cursor {
+    fn default() -> Cursor {
+        Cursor::new(0)
+    }
+}
+
 impl Cursor {
     pub fn new(index: usize) -> Cursor {
         Cursor { index, prev: index, forward: true }

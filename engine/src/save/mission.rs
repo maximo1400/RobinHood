@@ -16,6 +16,7 @@ use crate::world::{BonusEvent, ScrollEvent, TargetEvent, TargetInteractKind};
 use anyhow::{Context, Result, bail};
 use flate2::{Compression, Decompress, FlushDecompress, Status};
 use flate2::write::ZlibEncoder;
+use std::collections::{BTreeSet, HashSet};
 use std::io::Write;
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -674,7 +675,7 @@ fn write_ai(w: &mut BinWriter, ai: &crate::ai::Ai) {
     w.bool(ai.perception);
     w.f32(ai.range);
     w.bool(ai.forest);
-    w.u32(ai.rng_state());
+    w.u32(ai.rng);
     w.vec(&ai.events, |w, ev| match *ev {
         AiEvent::ReachPoint { sprite, path, wp } => {
             w.u8(0);
@@ -708,41 +709,31 @@ fn write_ai(w: &mut BinWriter, ai: &crate::ai::Ai) {
         }
     });
     w.vec(&ai.npcs, write_ai_npc);
-    w.vec(&ai.strike_fatigue_entries(), |w, &(k, sf)| {
-        w.usize(k);
-        for v in sf {
-            w.u16(v);
-        }
-    });
-    w.vec(&ai.invisible_sprites(), |w, &s| w.usize(s));
-    w.vec(&ai.turn_wait_entries(), |w, &(k, t)| {
-        w.usize(k);
-        w.u64(t);
-    });
-    w.vec(&ai.seek_queue_entries(), |w, (k, steps)| {
-        w.usize(*k);
-        w.vec(steps, |w, st| {
-            w.f32_pair(st.pos);
-            w.u16(st.layer);
-            w.deque(&st.dirs, |w, &d| w.u8(d));
-            w.opt(st.point.as_ref(), |w, &k| w.usize(k));
-            w.bool(st.active);
-            w.opt(st.house.as_ref(), |w, &a| w.usize(a));
-        });
-    });
-    w.vec(&ai.seek_point_states(), |w, &(busy, taken)| {
-        w.u64(busy);
-        w.bool(taken);
+    let sorted = |set: &HashSet<usize>| set.iter().copied().collect::<BTreeSet<usize>>();
+    w.hash_map_sorted(&ai.strike_fatigue, |w, &k| w.usize(k), |w, sf| sf.iter().for_each(|&v| w.u16(v)));
+    w.btree_set(&sorted(&ai.invisible), |w, &s| w.usize(s));
+    w.hash_map_sorted(&ai.turn_wait, |w, &k| w.usize(k), |w, &t| w.u64(t));
+    w.hash_map_sorted(
+        &ai.seek_queue,
+        |w, &k| w.usize(k),
+        |w, steps| {
+            w.deque(steps, |w, st| {
+                w.f32_pair(st.pos);
+                w.u16(st.layer);
+                w.deque(&st.dirs, |w, &d| w.u8(d));
+                w.opt(st.point.as_ref(), |w, &k| w.usize(k));
+                w.bool(st.active);
+                w.opt(st.house.as_ref(), |w, &a| w.usize(a));
+            })
+        },
+    );
+    w.vec(&ai.seek_points, |w, sp| {
+        w.u64(sp.busy);
+        w.bool(sp.taken);
     });
     // v12: `FUN_0043a220` search flags (`[esi+0x134]`) and intel beggar-inspection queue (`[esi+0x78]`).
-    w.vec(&ai.seek_flags_entries(), |w, &(k, f)| {
-        w.usize(k);
-        w.u16(f);
-    });
-    w.vec(&ai.seek_beggars_entries(), |w, (k, list)| {
-        w.usize(*k);
-        w.vec(list, |w, &b| w.usize(b));
-    });
+    w.hash_map_sorted(&ai.seek_flags, |w, &k| w.usize(k), |w, &f| w.u16(f));
+    w.hash_map_sorted(&ai.seek_beggars, |w, &k| w.usize(k), |w, list| w.deque(list, |w, &b| w.usize(b)));
     // Officer reports and bush checks (`crate::ai::radio`, `crate::ai::ambush`).
     ai.serialize_radio(w);
     // Cheat PAM (`DAT_006c07de`, saved by `0x4148b0`).
@@ -752,7 +743,7 @@ fn write_ai(w: &mut BinWriter, ai: &crate::ai::Ai) {
     // v25: archers on `NLIP` paths (`ai::archery`).
     ai.archery.serialize(w);
     // v21: NPCs held in SCRIPT-DRIVEN by `SetAIState(npc, 7)`.
-    w.vec(&ai.script_hold_entries(), |w, &s| w.usize(s));
+    w.btree_set(&sorted(&ai.script_hold), |w, &s| w.usize(s));
     // v27: what script-held NPCs saw.
     ai.serialize_script_watch(w);
     // v35: patrol groups.
@@ -774,7 +765,7 @@ fn read_ai(r: &mut BinReader<'_>, ai: &mut crate::ai::Ai) -> Result<()> {
     ai.perception = r.bool()?;
     ai.range = r.f32()?;
     ai.forest = r.bool()?;
-    ai.set_rng_state(r.u32()?);
+    ai.rng = r.u32()?;
     ai.events = r.vec(|r| {
         Ok(match r.u8()? {
             0 => AiEvent::ReachPoint {
@@ -805,39 +796,42 @@ fn read_ai(r: &mut BinReader<'_>, ai: &mut crate::ai::Ai) -> Result<()> {
         })
     })?;
     ai.npcs = r.vec(read_ai_npc)?;
-    let strike_fatigue = r.vec(|r| {
-        Ok((
-            r.usize()?,
-            [
-                r.u16()?, r.u16()?, r.u16()?, r.u16()?, r.u16()?, r.u16()?, r.u16()?, r.u16()?,
-                r.u16()?,
-            ],
-        ))
-    })?;
-    let invisible = r.vec(|r| r.usize())?;
-    let turn_wait = r.vec(|r| Ok((r.usize()?, r.u64()?)))?;
-    let seek_queue = r.vec(|r| {
-        let k = r.usize()?;
-        let steps = r.vec(|r| {
-            Ok(crate::ai::SeekStep {
-                pos: r.f32_pair()?,
-                layer: r.u16()?,
-                dirs: r.deque(|r| r.u8())?,
-                point: r.opt(|r| r.usize())?,
-                active: r.bool()?,
-                house: r.opt(|r| r.usize())?,
+    ai.strike_fatigue = r.hash_map(
+        |r| r.usize(),
+        |r| {
+            let mut sf = [0; 9];
+            for v in &mut sf {
+                *v = r.u16()?;
+            }
+            Ok(sf)
+        },
+    )?;
+    ai.invisible = r.vec(|r| r.usize())?.into_iter().collect();
+    ai.turn_wait = r.hash_map(|r| r.usize(), |r| r.u64())?;
+    ai.seek_queue = r.hash_map(
+        |r| r.usize(),
+        |r| {
+            r.deque(|r| {
+                Ok(crate::ai::SeekStep {
+                    pos: r.f32_pair()?,
+                    layer: r.u16()?,
+                    dirs: r.deque(|r| r.u8())?,
+                    point: r.opt(|r| r.usize())?,
+                    active: r.bool()?,
+                    house: r.opt(|r| r.usize())?,
+                })
             })
-        })?;
-        Ok((k, steps))
-    })?;
+        },
+    )?;
     let seek_points = r.vec(|r| Ok((r.u64()?, r.bool()?)))?;
-    let seek_flags = r.vec(|r| Ok((r.usize()?, r.u16()?)))?;
-    let seek_beggars = r.vec(|r| Ok((r.usize()?, r.vec(|r| r.usize())?)))?;
+    ai.restore_seek_point_states(&seek_points);
+    ai.seek_flags = r.hash_map(|r| r.usize(), |r| r.u16())?;
+    ai.seek_beggars = r.hash_map(|r| r.usize(), |r| r.deque(|r| r.usize()))?;
     ai.deserialize_radio(r)?;
     ai.stupid_melee = r.bool()?;
     ai.phalanx = crate::ai::phalanx::Phalanx::restore(r)?;
     ai.archery = crate::ai::archery::Archery::restore(r)?;
-    let script_hold = r.vec(|r| r.usize())?;
+    ai.script_hold = r.vec(|r| r.usize())?.into_iter().collect();
     ai.restore_script_watch(r)?;
     // Older saves: the groups form at the next step.
     ai.patrols = r.since(35, crate::ai::patrol::Patrols::restore)?.unwrap_or_default();
@@ -846,14 +840,6 @@ fn read_ai(r: &mut BinReader<'_>, ai: &mut crate::ai::Ai) -> Result<()> {
     // Older saves: a man sent to a body he knows looks at it again.
     ai.examined = r.since(39, |r| r.vec(|r| Ok((r.usize()?, r.usize()?))))?.unwrap_or_default().into_iter().collect();
     ai.rebuild_sprite_index();
-    ai.restore_script_hold(script_hold);
-    ai.restore_strike_fatigue(strike_fatigue);
-    ai.restore_invisible(invisible);
-    ai.restore_turn_wait(turn_wait);
-    ai.restore_seek_queue(seek_queue);
-    ai.restore_seek_point_states(&seek_points);
-    ai.restore_seek_flags(seek_flags);
-    ai.restore_seek_beggars(seek_beggars);
     Ok(())
 }
 

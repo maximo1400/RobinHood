@@ -963,11 +963,11 @@ fn guards_react_to_item_stimuli() {
     s.actions.stimuli.heard.push(heard(from, gz, 0.0, HeardKind::Apple, Some(gs)));
     s.step(2);
     assert_eq!((s.ai.npcs[g].main, s.ai.npcs[g].sub), (main_state::WONDERING, sub::APPLE_SAUCE_IN_THE_VISOR));
-    assert!(s.ai.sight_regrow_range(gs).is_some_and(|r| r < 30), "blinded by the apple");
+    assert!(s.ai.npcs[g].sight_regrow().is_some_and(|r| r < 30), "blinded by the apple");
     for t in 3..=70u64 {
         s.step(t);
     }
-    assert_eq!((s.ai.npcs[g].sub, s.ai.sight_regrow_range(gs)), (sub::ONPOST, None), "sees again");
+    assert_eq!((s.ai.npcs[g].sub, s.ai.npcs[g].sight_regrow()), (sub::ONPOST, None), "sees again");
     assert!(dist(s.ai.npcs[g].last_seen, from) < 1.0);
 }
 
@@ -1938,7 +1938,7 @@ fn body_sighting_calls_nearby_guards_and_searches_666_ticks() {
     }
     let start = search_start.expect("guard A never started post-body search");
     assert!(
-        s.ai.seek_queue_of(gs).is_some_and(|q| !q.is_empty()),
+        s.ai.seek_queue.get(&gs).is_some_and(|q| !q.is_empty()),
         "post-body search should queue RHSeekPoint steps"
     );
     // Guard A visits the queued seek points with 20-tick look pauses and eventually resumes DEFAULT.
@@ -2006,7 +2006,7 @@ fn seek_points_walk_level_hole_points_and_fallback_when_none() {
     let mut ai = std::mem::take(&mut s.ai);
     ai.start_seek_search(&mut s, g, anchor.pos, BODY_SEARCH_RADIUS, 0);
     s.ai = ai;
-    let queued = s.ai.seek_queue_of(gs).expect("level seek queue").len();
+    let queued = s.ai.seek_queue.get(&gs).expect("level seek queue").len();
     assert!(queued >= 1, "expected at least one level RHSeekPoint within 300 px");
     // Verify 20-tick look pause (`SEEK_LOOK_TICKS = 20`) on SEEKPOINT_WATCHING.
     assert_eq!(s.ai.npcs[g].sub, sub::SEEKPOINT_WATCHING);
@@ -2039,7 +2039,7 @@ fn seek_points_walk_level_hole_points_and_fallback_when_none() {
     ai.start_seek_search(&mut s, g, here, BODY_SEARCH_RADIUS, t);
     s.ai = ai;
     // Only the look at the search spot is queued; its first direction is already active.
-    let q = s.ai.seek_queue_of(gs).expect("fallback queue");
+    let q = s.ai.seek_queue.get(&gs).expect("fallback queue");
     assert_eq!(q.len(), 1);
     let st = q.front().unwrap();
     assert_eq!(st.point, None);
@@ -2259,7 +2259,7 @@ fn seek_point_reservation_released_on_death_ko_and_script_lock() {
         s.ai = ai;
         let sp_idx = s
             .ai
-            .seek_queue_of(gs)
+            .seek_queue.get(&gs)
             .and_then(|q| q.front())
             .filter(|step| step.active)
             .and_then(|step| step.point)
@@ -2276,7 +2276,7 @@ fn seek_point_reservation_released_on_death_ko_and_script_lock() {
         s.step(2);
         assert_eq!(s.npc_state(gs), Some(crate::actions::NpcState::Dead));
         assert!(!s.ai.seek_points[sp_idx].taken, "dead searcher leaked seek point {sp_idx}");
-        assert!(s.ai.seek_queue_of(gs).is_none(), "dead searcher kept seek queue");
+        assert!(s.ai.seek_queue.get(&gs).is_none(), "dead searcher kept seek queue");
     }
 
     // 2. Knocking out the searcher frees the seek point.
@@ -2287,7 +2287,7 @@ fn seek_point_reservation_released_on_death_ko_and_script_lock() {
         s.step(2);
         assert!(matches!(s.npc_state(gs), Some(crate::actions::NpcState::KnockedOut { .. })));
         assert!(!s.ai.seek_points[sp_idx].taken, "KO'd searcher leaked seek point {sp_idx}");
-        assert!(s.ai.seek_queue_of(gs).is_none(), "KO'd searcher kept seek queue");
+        assert!(s.ai.seek_queue.get(&gs).is_none(), "KO'd searcher kept seek queue");
     }
 
     // 3. Script-locking the searcher into SCRIPT_DRIVEN frees the seek point.
@@ -2297,7 +2297,7 @@ fn seek_point_reservation_released_on_death_ko_and_script_lock() {
         s.ai.set_locked(gs, true);
         s.step(2);
         assert!(!s.ai.seek_points[sp_idx].taken, "script-locked searcher leaked seek point {sp_idx}");
-        assert!(s.ai.seek_queue_of(gs).is_none(), "script-locked searcher kept seek queue");
+        assert!(s.ai.seek_queue.get(&gs).is_none(), "script-locked searcher kept seek queue");
     }
 }
 
@@ -2335,23 +2335,23 @@ fn seek_quick_search_shrinks_clears_and_controls_nothing_found_bark() {
     // 1. Compare normal vs quick search queue length from the same point.
     let mut ai = std::mem::take(&mut s.ai);
     ai.start_seek_search_with_flags(&mut s, g, at, 350.0, SEEK_FLAG_DEFAULT, 10);
-    let normal_len = ai.seek_queue_of(gs).map_or(0, |q| q.len());
-    assert_eq!(ai.seek_flags_of(gs), Some(SEEK_FLAG_DEFAULT));
+    let normal_len = ai.seek_queue.get(&gs).map_or(0, |q| q.len());
+    assert_eq!(ai.seek_flags.get(&gs).copied(), Some(SEEK_FLAG_DEFAULT));
     ai.release_seek_sprite(gs);
     for sp in &mut ai.seek_points {
         sp.busy = 0;
         sp.taken = false;
     }
     ai.start_seek_search_with_flags(&mut s, g, at, 350.0, SEEK_FLAG_QUICK_DEFAULT, 10);
-    let quick_len = ai.seek_queue_of(gs).map_or(0, |q| q.len());
-    assert_eq!(ai.seek_flags_of(gs), Some(SEEK_FLAG_QUICK_DEFAULT));
+    let quick_len = ai.seek_queue.get(&gs).map_or(0, |q| q.len());
+    assert_eq!(ai.seek_flags.get(&gs).copied(), Some(SEEK_FLAG_QUICK_DEFAULT));
     assert!(
         normal_len >= 4 && quick_len < normal_len,
         "quick search should shrink target count (normal={normal_len}, quick={quick_len})"
     );
 
     // 2. Nearest seek point availability < 90 (`0x43a807`) clears flag 8.
-    let nearest_sp = ai.seek_queue_of(gs).and_then(|q| q.front()).and_then(|st| st.point).unwrap();
+    let nearest_sp = ai.seek_queue.get(&gs).and_then(|q| q.front()).and_then(|st| st.point).unwrap();
     ai.release_seek_sprite(gs);
     for sp in &mut ai.seek_points {
         sp.busy = 0;
@@ -2360,7 +2360,7 @@ fn seek_quick_search_shrinks_clears_and_controls_nothing_found_bark() {
     ai.seek_points[nearest_sp].visit(10); // availability(10) = 50 < 90
     ai.start_seek_search_with_flags(&mut s, g, at, 350.0, SEEK_FLAG_QUICK_DEFAULT, 10);
     assert_eq!(
-        ai.seek_flags_of(gs).unwrap_or(0) & SEEK_FLAG_QUICK,
+        ai.seek_flags.get(&gs).copied().unwrap_or(0) & SEEK_FLAG_QUICK,
         0,
         "low availability on nearest seek point must clear quick flag 8"
     );
@@ -2385,7 +2385,7 @@ fn seek_quick_search_shrinks_clears_and_controls_nothing_found_bark() {
     ai.seek_flags.insert(ps, SEEK_FLAG_QUICK_DEFAULT);
     ai.start_seek_search_with_flags(&mut s, g, at, 350.0, SEEK_FLAG_QUICK_DEFAULT, 10);
     assert_eq!(
-        ai.seek_flags_of(gs).unwrap_or(0) & SEEK_FLAG_QUICK,
+        ai.seek_flags.get(&gs).copied().unwrap_or(0) & SEEK_FLAG_QUICK,
         0,
         "nearby quick-searching peer must clear quick flag 8"
     );
@@ -2825,7 +2825,7 @@ fn soldier_reports_to_officer_who_sends_the_group_searching() {
                 subs.push(sb);
             }
         }
-        if let Some(fl) = s.ai.seek_flags_of(gs) {
+        if let Some(fl) = s.ai.seek_flags.get(&gs).copied() {
             searched = Some(fl);
             break;
         }
@@ -2922,7 +2922,7 @@ fn directional_seek_search_adds_point_ahead_and_directed_look() {
     let mut ai = std::mem::take(&mut s.ai);
     ai.start_seek_search_dir(&mut s, g, at, 10.0, SEEK_FLAG_LOOK_DIRECTED | SEEK_FLAG_QUIET, Some(pref), 0);
     s.ai = ai;
-    let q = s.ai.seek_queue_of(gs).expect("queue");
+    let q = s.ai.seek_queue.get(&gs).expect("queue");
     assert!(q.iter().any(|st| st.point == Some(expected)), "directional point {expected} missing: {:?}", q.iter().map(|st| st.point).collect::<Vec<_>>());
     let last = q.back().unwrap();
     assert_eq!((last.point, last.pos), (None, at));
@@ -2932,7 +2932,7 @@ fn directional_seek_search_adds_point_ahead_and_directed_look() {
     let mut ai = std::mem::take(&mut s.ai);
     ai.start_seek_search_dir(&mut s, g, at, 10.0, SEEK_FLAG_LOOK_DIRECTED, None, 0);
     s.ai = ai;
-    let last = s.ai.seek_queue_of(gs).unwrap().back().unwrap();
+    let last = s.ai.seek_queue.get(&gs).unwrap().back().unwrap();
     assert_eq!(last.point, None);
     assert!(SEEK_FALLBACK_DIRS.iter().any(|d| d.len() >= last.dirs.len() && d.ends_with(&last.dirs.iter().copied().collect::<Vec<_>>())));
 }
@@ -3135,16 +3135,6 @@ fn npcs_inside_buildings_ignore_the_outside() {
     assert!(checked > 0, "no patroller ever entered a building");
 }
 
-#[test]
-fn lost_enemy_search_gate_matches_438cb0_case_2() {
-    use super::lost_enemy_search_allowed as ok;
-    assert!(ok(0, false, 0), "constructor values always pass");
-    assert!(ok(1, false, 99));
-    assert!(!ok(2, false, 0), "base mode > 1 fails");
-    assert!(!ok(0, true, 0), "+0x351 set fails");
-    assert!(!ok(0, false, 100), "+0x338 == 100 fails");
-}
-
 /// WP-3 / P2-1: radio/officer barks (`0x0d..=0x11`, `0x43..=0x45`) are emitted from `ai/radio.rs`
 /// and play through `GameplayAudio` for both body reports and missing-comrade reports.
 #[test]
@@ -3232,7 +3222,7 @@ fn radio_barks_emit_and_play_through_gameplay_audio() {
                 s.ai.radio_bark_ended(sp, end);
             }
             let _ = audio.render_frames(crate::audio::FRAMES_PER_TICK);
-            if s.ai.seek_flags_of(gs).is_some() {
+            if s.ai.seek_flags.get(&gs).copied().is_some() {
                 break;
             }
         }
@@ -3338,12 +3328,12 @@ fn missing_comrade_report_spreads_searchers_along_comrade_rail() {
         s.step(t);
         for &(ni, sp) in &[(g1, g1s), (g2, g2s), (g3, g3s)] {
             if !assigned.contains_key(&sp)
-                && let Some(fl) = s.ai.seek_flags_of(sp)
+                && let Some(fl) = s.ai.seek_flags.get(&sp).copied()
             {
                 // The fallback step (point == None) records the exact search origin assigned to this member.
                 let origin = s
                     .ai
-                    .seek_queue_of(sp)
+                    .seek_queue.get(&sp)
                     .and_then(|q| q.iter().rev().find(|st| st.point.is_none()).map(|st| st.pos))
                     .unwrap_or(s.ai.npcs[ni].last_seen);
                 assigned.insert(sp, (fl, origin));
@@ -4427,19 +4417,19 @@ fn archer_reserve_and_post_do_not_loop_or_match_wrong_layer() {
         }
         found.expect("first reserve door in S01")
     };
-    assert!(s2.ai.arrow_reserve_for_test(&s2, g2).is_some(), "open empty reserve is chosen");
+    assert!(s2.ai.arrow_reserve(&s2, g2).is_some(), "open empty reserve is chosen");
     {
         let m = s2.sprites[h2].motion.as_deref_mut().unwrap();
         m.area = Some(house2);
         m.climb.inside = true;
     }
-    assert!(s2.ai.arrow_reserve_for_test(&s2, g2).is_none(), "hero-occupied reserve must be skipped");
+    assert!(s2.ai.arrow_reserve(&s2, g2).is_none(), "hero-occupied reserve must be skipped");
     {
         let m = s2.sprites[h2].motion.as_deref_mut().unwrap();
         m.climb.inside = false;
     }
     s2.nav.as_mut().unwrap().links[li2].door_flags[1] = true;
-    assert!(s2.ai.arrow_reserve_for_test(&s2, g2).is_none(), "soldier-locked reserve door must be skipped");
+    assert!(s2.ai.arrow_reserve(&s2, g2).is_none(), "soldier-locked reserve door must be skipped");
 }
 
 /// Guard `g` of H01 alone on his post, heroes out of the way.
@@ -4696,7 +4686,7 @@ fn searcher_does_not_look_back_the_way_he_came() {
         ai.arrive_at_seek(s, g, 0);
     });
     let first = s.sprites[gs].motion.as_deref().unwrap().dir;
-    let mut looks: Vec<u8> = s.ai.seek_queue_of(gs).unwrap()[0].dirs.iter().copied().chain([first]).collect();
+    let mut looks: Vec<u8> = s.ai.seek_queue.get(&gs).unwrap()[0].dirs.iter().copied().chain([first]).collect();
     looks.sort_unstable();
     assert_eq!(looks, [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 13, 14, 15], "facing 3, so 10..=12 are behind him");
 }
@@ -4707,7 +4697,7 @@ fn unreachable_search_spot_is_skipped() {
     let Some((mut s, g, gs)) = lone_guard() else { return };
     with_ai(&mut s, |ai, s| ai.start_seek_search_with_flags(s, g, (-9000.0, -9000.0), 0.0, SEEK_FLAG_LOOK_DIRECTED, 0));
     assert_eq!(s.ai.npcs[g].main, main_state::DEFAULT);
-    assert!(s.ai.seek_queue_of(gs).is_none());
+    assert!(s.ai.seek_queue.get(&gs).is_none());
 }
 
 /// `FUN_00438cb0(0xf)`: busy guards in WONDERING / SEEKING only mind what matters more than what they
@@ -4816,7 +4806,7 @@ fn shot_reaction_depends_on_rank_and_state() {
 
     with_ai(&mut s, |ai, s| {
         ai.set(g, main_state::ATTACKING, sub::SWORDFIGHT, 50);
-        ai.on_shot(s, g, from, 0, 20);
+        ai.handle_event(s, g, QueuedEvent::Shot { pos: from, layer: 0 }, false, 20);
     });
     assert_eq!(s.ai.npcs[g].sub, sub::SWORDFIGHT);
 
@@ -4840,13 +4830,15 @@ fn shot_reaction_depends_on_rank_and_state() {
 
     let c = (0..s.ai.npcs.len()).find(|&j| s.ai.npcs[j].role == Role::Civilian && !s.sprites[s.ai.npcs[j].sprite].hidden).unwrap();
     let before = (s.ai.npcs[c].main, s.ai.npcs[c].sub);
-    with_ai(&mut s, |ai, s| ai.on_shot(s, c, from, 0, 100));
+    let cs = s.ai.npcs[c].sprite;
+    post_arrow_hit(&mut s, cs, from);
+    with_ai(&mut s, |ai, s| ai.stimuli(s, 100));
     assert_eq!((s.ai.npcs[c].main, s.ai.npcs[c].sub), before);
 
     // Script-held with a queue.
     let ev = QueuedEvent::Shot { pos: from, layer: 2 };
     s.ai.script_watch.insert(gs, ScriptWatch::Queue);
-    assert!(s.ai.queue_script_event(gs, ev));
+    s.ai.queue_event(gs, ev, false);
     let mut w = crate::save::codec::BinWriter::new();
     s.ai.serialize_script_watch(&mut w);
     let bytes = w.into_bytes();
@@ -5837,7 +5829,7 @@ fn search_uses_the_layer_of_the_searched_place() {
     let mut ai = std::mem::take(&mut s.ai);
     ai.start_seek_search_dir(&mut s, g, at, 10.0, SEEK_FLAG_LOOK_DIRECTED | SEEK_FLAG_QUIET, Some(pref), 0);
     s.ai = ai;
-    let q = s.ai.seek_queue_of(gs).expect("queue");
+    let q = s.ai.seek_queue.get(&gs).expect("queue");
     assert!(q.iter().any(|st| st.point.is_some_and(|k| sps[k].layer == layer)), "no spot ahead: {q:?}");
     let last = q.back().unwrap();
     assert_eq!((last.point, last.pos, last.layer), (None, at, layer));
@@ -6455,7 +6447,7 @@ fn forest_merry_archer_leaves_the_map_without_arrows() {
         let si = s.ai.npcs[i].sprite;
         lock_other_npcs(&mut s, &[i]);
         (s.ai.npcs[i].locked, s.ai.npcs[i].locks) = (false, 0);
-        if !s.ai_start_leave_map(i, 0) {
+        if !with_ai(&mut s, |ai, s| ai.start_leave_map(s, i, 0)) {
             continue;
         }
         tried += 1;

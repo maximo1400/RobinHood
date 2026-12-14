@@ -422,8 +422,8 @@ fn describe_scene_diff(a: &Scene, b: &Scene, sa: Option<&ScriptRuntime>, sb: Opt
         }
     }
     if a.ai.npcs.len() == b.ai.npcs.len() {
-        if a.ai.rng_state() != b.ai.rng_state() {
-            diffs.push(format!("ai.rng {} != {}", a.ai.rng_state(), b.ai.rng_state()));
+        if a.ai.rng != b.ai.rng {
+            diffs.push(format!("ai.rng {} != {}", a.ai.rng, b.ai.rng));
         }
         for i in 0..a.ai.npcs.len() {
             let (na, nb) = (&a.ai.npcs[i], &b.ai.npcs[i]);

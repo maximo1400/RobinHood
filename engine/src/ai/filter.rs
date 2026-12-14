@@ -21,7 +21,7 @@
 
 use std::any::Any;
 
-/// Internal AI event ids (`ai::names::EVENTS`, `FUN_0041c130`).
+/// Internal AI event ids (names in `notes/ai.md`).
 pub mod event {
     pub const VIEW: u8 = 0x00;
     pub const HEAR: u8 = 0x02;
