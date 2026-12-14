@@ -1,4 +1,4 @@
-# Game flow and campaign (round 6, workstream T; round 8 campaign map / HQ)
+# Game flow and campaign
 
 Engine: `engine/src/game.rs` (state machine, briefing / outcome screens, context cursor, defeat
 check), `engine/src/campaign.rs` (mission table + offer rules), `engine/src/main.rs` (window loop).
@@ -192,12 +192,11 @@ Engine choices **[inf / stand-in]**:
   no longer sit in main map slots (`FUN_00455f00`), so `Emb09` (`EI`) is no longer delayed by 10–30
   side missions.
 - A won attack mission is not offered again **[inf]** (otherwise Str02 crowds out Str03 for ever).
-- Campaign progress is saved in `campaign.toml` (version 3, `notes/campaign.md`), and mission saves
-  (`.rhsav`) carry `<slot>.campaign.toml` sidecars (`FUN_00511340`).
+- Campaign progress is saved in `campaign.toml` (version 6, `notes/campaign.md`), and mission saves
+  (`.rhsav`) carry snapshots (`FUN_00511340`, [save format](save-format.md)).
 - The story order with random appearance: H01 → S01 → ambush tutorial → H02 / S02 → H03 → S03 → H04
   → H05 → S04 → H07 → S05 → (attack Str01 and tactical side missions until Emb09 shows) → H09 → H10
   → Str03 → H12
-  (`campaign::tests`).
 
 ## AI locks
 
@@ -207,83 +206,43 @@ tick) and combat (hit reactions, knocked out, carried — `actions`) both hold N
 when no owner holds the NPC, so a hit recovering no longer frees a script's `LockAI`.
 `Ai::set_locked` = the script owner. Test: `game::tests::combat_lock_does_not_release_script_lock`.
 
-## Playthrough check (round 14)
-
-Driver: `engine/src/playthrough.rs` (`playthrough::walk`, test
-`playthrough::tests::campaign_plays_from_new_game_to_the_outro`, seeds 1, 7, 42 + a run without
-cinematics) and `rhsmoke --campaign [--no-load] [--seeds …] [--ticks N] [-v]`, which also loads every
-level the walk reaches (with the campaign team, script linked to the campaign, 100 ticks; the
-epilogue until it ends) and hands the script effects back (`absorb_script`). The walk only uses
-`GameFlow` the way the window loop does: start-up intro → New game → briefing → mission → forced
-outcome → outcome screen → HQ map (pick the first marker: story first) → team screen → … → Outro →
-epilogue → main menu. On the way: every 4th mission is lost once and retried (the campaign must be
-unchanged except the failure count), every 5th HQ visit / mission quits to the main menu, reloads
-`campaign.toml` into a fresh campaign (as a restart) and "Continue"s, every 3rd victory saves and
-reloads `campaign.toml` (the progress must round-trip exactly), `settings.toml` round-trips once; the
-map close / reopen and "Select another mission" are tried once. Rescues the scripts would make
-(#232) are applied with `band_from_history`.
-
-Result (`rhsmoke --campaign --seeds 1,7,42`, round 15, all OK):
-
-| seed | won | HQ visits | levels loaded | retries | quit/continue | save round trips |
-|---|---|---|---|---|---|---|
-| 1 | 23 | 30 | 55 | 6 | 12 | 27 |
-| 7 | 20 | 30 | 49 | 6 | 12 | 25 |
-| 42 | 20 | 30 | 49 | 6 | 12 | 25 |
+## Campaign route and endings
 
 Story path (side missions omitted; seed 7):
 HA H01 → SA S01 → EZ EmbTut → HB H02 → SB S02 → HC H03 → SC S03 → HD H04 → HE H05 → SD S04 → HF H07 →
 SE S05 → EI Emb09 → HG H09 → HH H10 → AB Str02 (with DB/DC/DD defences settled via coats of arms on
 the campaign map) → AC Str03 → HI H12 → `Outro.vid` → EY SherwoodOutro (epilogue, 91.8 s) → main menu.
-Moving tactical missions into the ambush list per `FUN_00455f00` lets `EI` (Emb09) appear right after
-`SE` instead of waiting 10–30 side missions.
+`FUN_00455f00` places tactical missions in the ambush list, allowing EI directly after SE.
 
-Issues found and fixed:
-- **Outro never reached** — after H12 the outcome screen had no "Next" and the epilogue level was
-  never loaded. Game.exe WinMain (`0x40b436`..`0x40b726`, confirmed): a won mission with +0x60 = 9
+- WinMain (`0x40b436`..`0x40b726`, confirmed): a won mission with +0x60 = 9
+
   at level 9 plays `Data\Cinematics\Outro.vid` (when cinematics are on, `DAT_006c0685`) and sets
   level 10; level 10 loads `Sherwood` + `SherwoodOutro` with the heroes (`FUN_00455810`, only when
   the 7 HQ production zones at campaign +0x84 exist — assumed once the HQ was visited **[inf]**) and
   sets 11; a level above 9 after a mission returns to the main menu. Engine: `Campaign::complete`
   (level 10), `Campaign::advance` (epilogue, level 11, then `Finished`), `Campaign::outro_due/over`,
   `GameFlow::advance_campaign` wraps the epilogue in the `Outro` cinematic, `has_next` uses `over()`.
-- **Epilogue ended at once** — `SherwoodOutro`'s `CheckVictoryCondition` returns 1 on its first poll.
+- **Epilogue** — `SherwoodOutro`'s `CheckVictoryCondition` returns 1 on its first poll.
   Its show locks the user at tick 1 and `RecordUnLockUser`s at tick 2294 (~92 s), after which
   crowd sequences loop for ever. `GameFlow::outcome_ready` holds the epilogue's outcome until that
   lock is released (cap 5 min) **[eng]**; the epilogue has no briefing **[eng]**.
-- **Cinematics not hooked** — `Intro.vid` plays at start-up before the main menu (WinMain
+- **Cinematics** — `Intro.vid` plays at start-up before the main menu (WinMain
   `0x40b0b0`, skipped for `--mission`, as Game.exe skips it when a level is launched directly); New
   game plays it only if it did not play at start-up **[eng]**; `Outro.vid` before the epilogue. There
   are no other movies (no between-chapter cinematics exist in the data). `State::Cinematic` +
   `Command::PlayCinematic`; the window loop plays it with `video::Cinematic` (skip: Esc / Space /
   Enter / click) and calls `cinematic_done`. Without `ffmpeg` (`Cinematic::finished()` at once) or
   without the file, the flow goes straight on; `--no-cinematics` turns them off.
-- **Missions that could not be selected** — `Campaign::reset` (New game) dropped the PC skill table
-  read from `profile.cpf`, so every mission with a required skill (Str01–03 need skills 23/25/27)
-  could never get a valid team after New game. Kept now.
-- **"Recently played" filter missing** — `FUN_00452c90` (between the strategic and the other
-  appearance filters): the last three missions played (`+0x188`) leave the candidates, newest first,
-  while at least two remain, with their age reset. Without it the same tactical mission came back
-  turn after turn (one seed needed ~140 missions to reach Emb09). Also `FUN_00452d20` resets the age
-  of each mission it drops for its location. History is saved (`history` in `campaign.toml`).
-- **Continue replayed / skipped the wrong mission** — "Continue" decided "mission in progress" from
-  `done`, which is wrong for repeatable side missions (quitting a replayed Tac02 went to the HQ) and
-  for a won mission left by "Main menu" (fine only for story missions). `Campaign::current_over`
-  (saved) now says whether the current mission was won. "Continue" in the HQ goes back to the map
-  (or team screen) with the same offer instead of starting a new turn (which re-rolled the random
-  appearance and moved `previous`).
-- **Save/load lost the empty offer** — `CampaignProgress::apply_to` rebuilt an empty offer, so a
-  save made after picking the only offered mission re-offered it and rolled the RNG; it now only
-  rebuilds for version 1 files.
-- **Defeat → retry did not restore the state** — the script's effects (wounded / captured men,
-  recruits, campaign values, money) were absorbed on a defeat and kept for the retry. `GameFlow`
-  now snapshots the campaign when a campaign mission starts; a defeat or a restart / retry goes back
-  to it, keeping only the failure counter (and a strategic mission's defeat level) **[eng]**.
-- **Campaign saved too rarely** — only at New game and at a mission's end; a pick on the map or a sent
-  team was lost when the game was closed. `GameFlow::campaign_dirty` makes the window loop save
-  `campaign.toml` after every campaign step.
-- **Mid-mission save of another mission** — loading a `.rhsav` (v7) restores its deployed hero team directly from the payload (passing it to `Scene::load_with_team`, preventing sprite-count mismatches on custom teams even without a sidecar) and restores its `<slot>.campaign.toml` sidecar (`MissionCampaign` start + live state, matching `FUN_00511340`), rewinding the campaign when an older save is loaded; a save without a sidecar still plays as a free mission if it does not match the current campaign mission. Failed loads clear `loading_slot`.
-- **Defeated strategic Attack loop & stale defence banner** — losing a strategic Attack mission (`AA`/`AB`/`AC`) records `defeated`, drops the strategic level, and clears blazons; `Outcome::Defeat` now offers `"Return to Sherwood"` (`OutcomeChoice::Next`) alongside `Retry` and `Main menu`, and `play_campaign` (`Continue`) skips reloading a defeated strategic mission so it returns to HQ instead of looping. `Campaign::defence_result` is cleared once dismissed/acted on from the campaign map or when departing for a mission, and the strategic map panel includes a clickable `"Return to Sherwood"` button.
+
+## Campaign continuity
+
+- New game retains `profile.cpf` skills (Str01–03 need 23/25/27).
+- Between strategic and other appearance filters, `FUN_00452c90` excludes the last three missions (`+0x188`, newest first) while at least two remain. Reset their ages. `FUN_00452d20` also resets ages for location exclusions. Persist `history`.
+- Continue uses saved `current_over` for the current attempt, including repeats. HQ restores the map or team screen with the same offer. Only v1 rebuilds an empty offer.
+- [eng] Defeat, retry and restart restore the mission-start snapshot except failure count and strategic defeat level. Save after each campaign step (`campaign_dirty`).
+- Mission saves restore deployed heroes and rewind the campaign (`FUN_00511340`, [snapshot format](save-format.md)). Without a snapshot, an unrelated mission loads as free play. Failure clears `loading_slot`.
+
+- **Strategic defeat** — losing a strategic Attack mission (`AA`/`AB`/`AC`) records `defeated`, drops the strategic level, and clears blazons; `Outcome::Defeat` now offers `"Return to Sherwood"` (`OutcomeChoice::Next`) alongside `Retry` and `Main menu`, and `play_campaign` (`Continue`) skips reloading a defeated strategic mission so it returns to HQ instead of looping. `Campaign::defence_result` is cleared once dismissed/acted on from the campaign map or when departing for a mission, and the strategic map panel includes a clickable `"Return to Sherwood"` button.
 - **Victory recruits & negative money clamp** — `GameFlow::absorb_script` counts spared vs killed enemy soldiers (`Role::Guard`, matching `FUN_004e3260` `0x4e32bf..0x4e3330`) instead of player heroes; `Campaign::absorb` clamps `money >= 0` so negative purse deltas can never softlock `Campaign::eligible`.
 
 - **Mission start (review R36 H2/M1/L3)** — after `load_script` (`start`), the session pushes the scripts'
@@ -299,4 +258,3 @@ Left open:
   is not confirmed.
 - Whether Game.exe's HUD portraits list TOTO PCs before `AddPCToGang` (gang list vs the level PC list
   `+0x4940`) is [unk].
-
