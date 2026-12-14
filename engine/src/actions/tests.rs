@@ -43,6 +43,23 @@ fn scene() -> Option<(Scene, u64)> {
     Some((mission(false)?, 1))
 }
 
+pub(super) fn reload(gd: &GameData, s: &Scene, t: u64) -> Scene {
+    let header = crate::save::SaveHeader {
+        version: crate::save::SAVE_VERSION,
+        mission_name: s.mission_name.clone(),
+        mission_title: s.mission_name.clone(),
+        timestamp_secs: 0,
+        sim_tick: t,
+        in_campaign: false,
+        difficulty: crate::ui::Difficulty::Medium,
+    };
+    let bytes = crate::save::encode_mission_save(&header, &Default::default(), s, None).unwrap();
+    let mut s2 = Scene::load(gd, MISSION).unwrap();
+    s2.ai.enabled = false;
+    crate::save::decode_mission_save(&bytes).unwrap().restore(&mut s2, None).unwrap();
+    s2
+}
+
 impl Actions {
     pub(super) fn round_trip(&self) -> Self {
         let mut w = BinWriter::new();
@@ -170,11 +187,9 @@ fn profile_stats() {
     assert_eq!(st.soldiers[51].sword, 27);
     assert_eq!(st.soldiers[54].health, 125);
     // FUN_0056a7d0
-    assert_eq!(st.soldiers[0].ko_period, 64);
-    assert_eq!(st.soldiers[6].ko_period, 64);
-    assert_eq!(st.soldiers[12].ko_period, 64);
-    assert_eq!(st.soldiers[52].ko_period, 3);
-    assert_eq!(st.soldiers[59].ko_period, 10);
+    for (index, period) in [(0, 64), (6, 64), (12, 64), (52, 3), (59, 10)] {
+        assert_eq!(st.soldiers[index].ko_period, period, "soldier {index}");
+    }
     assert_eq!(st.soldiers[65].health, 150);
     assert_eq!(st.soldiers[6].sword, 15);
     assert_eq!(sword_index(Some(st.soldiers[51].sword), st.swords.len()), Some(26));
@@ -1533,19 +1548,7 @@ fn finishing_blow_edge_cases_and_save_load() {
         run(&mut s, &mut t, 1, &[will, v2], &mut seen);
         assert!(t < 400);
     }
-    let header = crate::save::SaveHeader {
-        version: crate::save::SAVE_VERSION,
-        mission_name: s.mission_name.clone(),
-        mission_title: s.mission_name.clone(),
-        timestamp_secs: 0,
-        sim_tick: t,
-        in_campaign: false,
-        difficulty: crate::ui::Difficulty::Medium,
-    };
-    let bytes = crate::save::encode_mission_save(&header, &Default::default(), &s, None).unwrap();
-    let mut s2 = Scene::load(&gd, MISSION).unwrap();
-    s2.ai.enabled = false;
-    crate::save::decode_mission_save(&bytes).unwrap().restore(&mut s2, None).unwrap();
+    let mut s2 = reload(&gd, &s, t);
     s2.drain_action_events();
     let mut t2 = t;
     let mut seen2 = vec![vec![], vec![]];

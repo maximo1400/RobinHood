@@ -711,26 +711,24 @@ mod tests {
             .unwrap();
         let profile = &stats.swords[(robin.sword - 1) as usize];
         let usable = [0, 2, 3, 4, 5, 6, 7, 8];
-        assert_eq!(profile.pick_gesture_slot(CombatGesture::Thrust, &usable), Some(0));
-        assert_eq!(profile.pick_gesture_slot(CombatGesture::HeavyThrust, &usable), Some(2));
-        assert_eq!(profile.pick_gesture_slot(CombatGesture::SlashLeft, &usable), Some(3));
-        assert_eq!(profile.pick_gesture_slot(CombatGesture::SlashRight, &usable), Some(4));
-        assert_eq!(profile.pick_gesture_slot(CombatGesture::HeavySlashLeft, &usable), Some(5));
-        assert_eq!(profile.pick_gesture_slot(CombatGesture::HeavySlashRight, &usable), Some(6));
-        assert_eq!(profile.pick_gesture_slot(CombatGesture::SweepLeft, &usable), Some(7));
-        assert_eq!(profile.pick_gesture_slot(CombatGesture::SweepRight, &usable), Some(8));
+        use CombatGesture::*;
+        for (gesture, slot) in [
+            (Thrust, 0), (HeavyThrust, 2), (SlashLeft, 3), (SlashRight, 4),
+            (HeavySlashLeft, 5), (HeavySlashRight, 6), (SweepLeft, 7), (SweepRight, 8),
+        ] {
+            assert_eq!(profile.pick_gesture_slot(gesture, &usable), Some(slot), "{gesture:?}");
+        }
     }
 
     #[test]
     fn turn_handover_chance_matches_game_formula() {
         // FUN_0047ebc0
-        assert_eq!(turn_skill_share(0, 0), 50);
-        assert_eq!(turn_skill_share(20, 20), 50);
-        assert_eq!(turn_skill_share(20, 5), 80);
-        assert_eq!(turn_skill_share(5, 20), 20);
-        assert_eq!(turn_skill_share(100, 20), 83);
-        assert_eq!(turn_skill_share(20, 100), 16);
-        assert_eq!(turn_skill_share(20, 120), 14);
+        for (a, b, share) in [
+            (0, 0, 50), (20, 20, 50), (20, 5, 80), (5, 20, 20),
+            (100, 20, 83), (20, 100, 16), (20, 120, 14),
+        ] {
+            assert_eq!(turn_skill_share(a, b), share, "{a} vs {b}");
+        }
         assert_eq!(turn_handover_chance(20, 20), 50);
         assert_eq!(turn_handover_chance(5, 20), 80);
         assert_eq!(turn_handover_chance(100, 20), 17);
@@ -752,40 +750,26 @@ mod tests {
 
     #[test]
     fn hit_posture_maps_all_four_reaction_families() {
-        assert_eq!(HitPosture::from_anim(0, false), HitPosture::Standing);
-        assert_eq!(HitPosture::Standing.hit_anim(), ids::HIT);
-        assert_eq!(HitPosture::Standing.killed_anim(), ids::HIT_DEAD);
-        assert_eq!(HitPosture::Standing.fall_ko_anim(), ids::FALL_KO);
-        assert_eq!(HitPosture::Standing.get_up_anim(), ids::GET_UP);
-
-        assert_eq!(HitPosture::from_anim(ids::CROUCH_IDLE, true), HitPosture::Crouched);
-        assert_eq!(HitPosture::from_anim(ids::SEARCH_BODY_CROUCHED, true), HitPosture::Crouched);
-        assert_eq!(HitPosture::Crouched.hit_anim(), ids::HIT_CROUCHED);
-        assert_eq!(HitPosture::Crouched.killed_anim(), ids::HIT_DEAD_CROUCHED);
-        assert_eq!(HitPosture::Crouched.fall_ko_anim(), ids::KNOCKED_FLAT);
-        assert_eq!(HitPosture::Crouched.get_up_anim(), ids::GET_UP);
-
-        for a in [ids::BOW_DRAW, ids::BOW_SHOOT, ids::BOW_PUT_AWAY, ids::HIT_BOW, ids::FALL_KO_BOW, ids::GET_UP_BOW] {
-            assert_eq!(HitPosture::from_anim(a, false), HitPosture::Bow, "anim {a}");
+        use HitPosture::*;
+        use ids::*;
+        for (posture, crouched, animations, hit, killed, fall, up) in [
+            (Standing, false, &[0][..], HIT, HIT_DEAD, FALL_KO, GET_UP),
+            (Crouched, true, &[CROUCH_IDLE, SEARCH_BODY_CROUCHED], HIT_CROUCHED, HIT_DEAD_CROUCHED, KNOCKED_FLAT, GET_UP),
+            (Bow, false, &[BOW_DRAW, BOW_SHOOT, BOW_PUT_AWAY, HIT_BOW, FALL_KO_BOW, GET_UP_BOW],
+                HIT_BOW, HIT_DEAD_BOW, FALL_KO_BOW, GET_UP_BOW),
+            (Sword, false, &[59, 67, 75, HIT_SWORD, FALL_KO_SWORD, GET_UP_SWORD, SWORD_DAZED],
+                HIT_SWORD, HIT_DEAD_SWORD, FALL_KO_SWORD, GET_UP_SWORD),
+        ] {
+            for &anim in animations {
+                assert_eq!(HitPosture::from_anim(anim, crouched), posture, "anim {anim}");
+            }
+            assert_eq!(posture.hit_anim(), hit);
+            assert_eq!(posture.killed_anim(), killed);
+            assert_eq!(posture.fall_ko_anim(), fall);
+            assert_eq!(posture.get_up_anim(), up);
+            // FUN_00474d60 FUN_00483d90
+            assert_eq!(get_up_for_fall(fall), up);
         }
-        assert_eq!(HitPosture::Bow.hit_anim(), ids::HIT_BOW);
-        assert_eq!(HitPosture::Bow.killed_anim(), ids::HIT_DEAD_BOW);
-        assert_eq!(HitPosture::Bow.fall_ko_anim(), ids::FALL_KO_BOW);
-        assert_eq!(HitPosture::Bow.get_up_anim(), ids::GET_UP_BOW);
-
-        for a in [59, 67, 75, ids::HIT_SWORD, ids::FALL_KO_SWORD, ids::GET_UP_SWORD, ids::SWORD_DAZED] {
-            assert_eq!(HitPosture::from_anim(a, false), HitPosture::Sword, "anim {a}");
-        }
-        assert_eq!(HitPosture::Sword.hit_anim(), ids::HIT_SWORD);
-        assert_eq!(HitPosture::Sword.killed_anim(), ids::HIT_DEAD_SWORD);
-        assert_eq!(HitPosture::Sword.fall_ko_anim(), ids::FALL_KO_SWORD);
-        assert_eq!(HitPosture::Sword.get_up_anim(), ids::GET_UP_SWORD);
-
-        // FUN_00474d60 FUN_00483d90
-        assert_eq!(get_up_for_fall(ids::FALL_KO), ids::GET_UP);
-        assert_eq!(get_up_for_fall(ids::KNOCKED_FLAT), ids::GET_UP);
-        assert_eq!(get_up_for_fall(ids::FALL_KO_SWORD), ids::GET_UP_SWORD);
-        assert_eq!(get_up_for_fall(ids::FALL_KO_BOW), ids::GET_UP_BOW);
 
         // 0x477ba6
         assert_eq!(punch_ko_for_difficulty(80, 0), 80);
@@ -794,8 +778,7 @@ mod tests {
         assert_eq!(punch_ko_for_difficulty(150, 2), 225);
     }
 
-    /// Real mission test (P2-6): crouched, bow-aiming, and sword-swinging Robin play their posture's
-    /// hit / KO / death / get-up reactions (`FUN_00475bd0` cases 2–4, 31–44) instead of standing 40/41/44/49.
+    /// FUN_00475bd0 cases 2–4, 31–44.
     #[test]
     fn hero_hit_reactions_follow_posture_on_real_data() {
         let Some(gd) = test_game_data() else { return };

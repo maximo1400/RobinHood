@@ -753,13 +753,14 @@ mod tests {
     #[test]
     fn shield_walk_side_follows_the_decoded_angle() {
         let east = (1.0, 0.0);
-        assert_eq!(walk_anim(east, (5.0, 0.0)), SHIELD_WALK_FWD);
-        assert_eq!(walk_anim(east, (-5.0, 0.0)), SHIELD_WALK_BACK);
-        assert_eq!(walk_anim(east, (0.0, -5.0)), SHIELD_WALK_SIDE);
-        assert_eq!(walk_anim(east, (0.0, 5.0)), SHIELD_WALK_SIDE2);
-        assert_eq!(walk_anim(east, (1.0, -1.0)), SHIELD_WALK_SIDE);
-        assert_eq!(walk_anim(east, (1.0, 1.0)), SHIELD_WALK_FWD);
-        assert_eq!(walk_anim(east, (2.0, -1.0)), SHIELD_WALK_FWD);
+        for (motion, anim) in [
+            ((5.0, 0.0), SHIELD_WALK_FWD), ((-5.0, 0.0), SHIELD_WALK_BACK),
+            ((0.0, -5.0), SHIELD_WALK_SIDE), ((0.0, 5.0), SHIELD_WALK_SIDE2),
+            ((1.0, -1.0), SHIELD_WALK_SIDE), ((1.0, 1.0), SHIELD_WALK_FWD),
+            ((2.0, -1.0), SHIELD_WALK_FWD),
+        ] {
+            assert_eq!(walk_anim(east, motion), anim, "{motion:?}");
+        }
         // FUN_0046dae0
         assert_eq!(walk_speed(24.9), 1.0);
         assert_eq!(walk_speed(25.0), 1.5);

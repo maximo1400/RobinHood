@@ -36,13 +36,12 @@ fn item_slots_map_to_orders() {
     let j = hero(&s, "LittleJohn");
     let tuck = hero(&s, "Friar Tuck");
     let st = hero(&s, "Stuteley");
-    assert_eq!(s.slot_order(r, 0), Some(Shoot));
-    assert_eq!(s.slot_order(r, 1), Some(Punch), "item 2 = knock out");
-    assert_eq!(s.slot_order(r, 2), Some(ThrowPurse));
-    assert_eq!(s.slot_order(w, 0), Some(Catapult));
-    assert_eq!(s.slot_order(j, 0), Some(Whistle));
-    assert_eq!(s.slot_order(tuck, 2), Some(EatMeat));
-    assert_eq!(s.slot_order(st, 1), Some(ThrowApple));
+    for (hero, slot, order) in [
+        (r, 0, Shoot), (r, 1, Punch), (r, 2, ThrowPurse), (w, 0, Catapult),
+        (j, 0, Whistle), (tuck, 2, EatMeat), (st, 1, ThrowApple),
+    ] {
+        assert_eq!(s.slot_order(hero, slot), Some(order), "hero {hero} slot {slot}");
+    }
     assert_eq!(s.actions.heroes[&r].item_count(ITEM_PURSE), 6);
     assert_eq!(s.actions.heroes[&w].item_count(ITEM_CATAPULT), 12);
     assert_eq!(s.actions.heroes[&tuck].item_count(ITEM_MEAT), 6);
@@ -199,18 +198,18 @@ fn leg_of_lamb_heals_tuck() {
 #[test]
 fn trajectory_solver_flight_times() {
     use Missile::*;
-    assert_eq!(items::solver_steps(15.0, 0.8), 4);
-    assert_eq!(items::solver_steps(15.0, 0.2), 6);
-    assert_eq!(items::solver_steps(30.0, 0.6), 6);
-    assert_eq!(items::solver_steps(50.0, 0.5), 8);
-    assert_eq!(items::solver_steps(0.001, 0.1), 2);
-    assert_eq!(items::solver_steps(3.0, 0.1), 4);
-    assert_eq!(items::flight(Apple), (5, 0.8));
-    assert_eq!(items::flight(Purse), (7, 0.2));
-    assert_eq!(items::flight(Net), (7, 0.6));
-    assert_eq!(items::flight(Nest), (9, 0.5));
-    assert_eq!(items::flight(Stone), (1, 0.1));
-    assert_eq!(items::flight(Coin), (5, 0.1));
+    for (distance, gravity, steps) in [
+        (15.0, 0.8, 4), (15.0, 0.2, 6), (30.0, 0.6, 6),
+        (50.0, 0.5, 8), (0.001, 0.1, 2), (3.0, 0.1, 4),
+    ] {
+        assert_eq!(items::solver_steps(distance, gravity), steps);
+    }
+    for (kind, expected) in [
+        (Apple, (5, 0.8)), (Purse, (7, 0.2)), (Net, (7, 0.6)),
+        (Nest, (9, 0.5)), (Stone, (1, 0.1)), (Coin, (5, 0.1)),
+    ] {
+        assert_eq!(items::flight(kind), expected, "{kind:?}");
+    }
     for d in 0..16 {
         let o = items::dir_offset(d, 30.0);
         assert_eq!(anim::dir_from_vector(o.0, o.1), d);
@@ -1549,19 +1548,7 @@ fn pickup_cancelled_carrying_stale_and_save_load() {
     run(&mut s, &mut t, 3, &[tuck], &mut seen);
     assert_eq!(s.sprites[tuck].anim, ids::PICK_UP);
     assert_eq!(s.actions.heroes[&tuck].item_count(ITEM_ALE), 5);
-    let header = crate::save::SaveHeader {
-        version: crate::save::SAVE_VERSION,
-        mission_name: s.mission_name.clone(),
-        mission_title: s.mission_name.clone(),
-        timestamp_secs: 0,
-        sim_tick: t,
-        in_campaign: false,
-        difficulty: crate::ui::Difficulty::Medium,
-    };
-    let bytes = crate::save::encode_mission_save(&header, &Default::default(), &s, None).unwrap();
-    let mut s2 = Scene::load(&gd, MISSION).unwrap();
-    s2.ai.enabled = false;
-    crate::save::decode_mission_save(&bytes).unwrap().restore(&mut s2, None).unwrap();
+    let mut s2 = super::tests::reload(&gd, &s, t);
     let mut t2 = t;
     let mut seen2 = vec![vec![]];
     run(&mut s2, &mut t2, 30, &[tuck], &mut seen2);
