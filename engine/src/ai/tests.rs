@@ -5639,6 +5639,9 @@ fn civilian_alone(gd: &crate::gamedata::GameData, level: &str) -> (Scene, usize)
         .iter()
         .position(|n| n.role == Role::Civilian && !s.sprites[n.sprite].hidden && !s.world.beggars.is_beggar(n.sprite))
         .expect("civilian");
+    // Whatever he is in the mission, here he is on the heroes' side.
+    let a = s.ai.npcs[c].actor;
+    s.actors[a].sheriff_civilian = false;
     for h in s.heroes() {
         s.sprites[h].hidden = true;
     }
@@ -5822,4 +5825,209 @@ fn bent_archer_steps_back_before_any_run() {
         assert!(!s.npc_bent(gs));
         assert!(dist(s.ai.pos(&s, g), from) > 20.0, "run {run}: he never left");
     }
+}
+
+/// H01 with guard `g` on open ground looking away, the rich civilian `c` of the sheriff's side 120 px behind
+/// him looking the same way as `hero` would be seen: the hero stands 60 px further on. Everybody else is held.
+fn informer_scene(gd: &crate::gamedata::GameData) -> (Scene, usize, usize, usize) {
+    let mut s = Scene::load(gd, "H01_Lin_VL").unwrap();
+    let g = find_open_melee_guard(&s).expect("melee guard");
+    let c = (0..s.ai.npcs.len()).find(|&i| s.is_sheriff_civilian(s.ai.npcs[i].sprite)).expect("a rich civilian");
+    let (gs, cs) = (s.ai.npcs[g].sprite, s.ai.npcs[c].sprite);
+    assert!(!s.is_hostile_npc(cs));
+    let h = s.heroes()[0];
+    for h in s.heroes() {
+        s.sprites[h].hidden = true;
+    }
+    lock_other_npcs(&mut s, &[g, c]);
+    post_guard_here(&mut s, g);
+    s.ai.prisms.clear();
+    s.ai.area_prism.clear();
+    let f = s.ai.view(&s, g).forward();
+    place_rel(&mut s, cs, gs, -120.0, f);
+    let away = (s.sprites[gs].motion.as_deref().unwrap().dir + 8) & 15;
+    s.sprites[cs].motion.as_deref_mut().unwrap().dir = away;
+    let home = s.ai.pos(&s, c);
+    let n = &mut s.ai.npcs[c];
+    (n.path, n.posted, n.home, n.main, n.sub, n.until) = (None, true, (home, away), main_state::DEFAULT, sub::ONPOST, u64::MAX);
+    stand(&mut s, h);
+    place_rel(&mut s, h, gs, -180.0, f);
+    s.sprites[h].hidden = false;
+    (s, g, c, h)
+}
+
+/// Substates of NPC `i` in the order he goes through them, until `stop`.
+fn substates(s: &mut Scene, i: usize, from: u64, to: u64, stop: impl Fn(&Npc) -> bool) -> (Vec<u8>, u64) {
+    let mut subs = vec![s.ai.npcs[i].sub];
+    for t in from..=to {
+        s.step(t);
+        let n = &s.ai.npcs[i];
+        if subs.last() != Some(&n.sub) {
+            subs.push(n.sub);
+        }
+        if stop(n) {
+            return (subs, t);
+        }
+    }
+    panic!("he never got there: {subs:x?}");
+}
+
+/// Round 56 (`0x40d440`, `0x40e290`, `0x40c140`, `0x42c9c0`): a rich civilian sees a hero, looks for 30 ticks,
+/// runs to the guard, tells him where the hero stood, points there and flees; the guard goes searching.
+#[test]
+fn sheriffs_civilian_tells_a_soldier_about_a_hero() {
+    let Some(gd) = test_game_data() else { return };
+    let (mut s, g, c, h) = informer_scene(&gd);
+    let spot = s.feet_of(h);
+    let (subs, seen) = substates(&mut s, c, 1, 600, |n| n.sub == sub::CIVILIAN_ENEMY_REACTIONTIME);
+    assert_eq!(subs.len(), 2, "{subs:x?}");
+    // The hero is gone: neither the guard nor the civilian sees him again.
+    s.sprites[h].hidden = true;
+    let (subs, left) = substates(&mut s, c, seen + 1, seen + 1500, |n| n.sub == sub::CIVILIAN_REPORT_POINT);
+    use sub::*;
+    let way = [CIVILIAN_ENEMY_REACTIONTIME, CIVILIAN_RUNNING_TO_SOLDIER, CIVILIAN_RUNNING_TO_SOLDIER_SEEN, CIVILIAN_REPORT_START, CIVILIAN_REPORT_POINT];
+    assert_eq!(subs, way, "{subs:x?}");
+    assert!(dist(s.ai.pos(&s, c), s.ai.pos(&s, g)) <= radio::REPORT_DIST + 1.0);
+    assert_eq!((s.ai.npcs[g].sub, s.ai.npcs[g].last_seen), (GET_ALERTING_REPORT_FROM_CIVILIAN, spot));
+    let (subs, _) = substates(&mut s, g, left + 1, left + 200, |n| matches!(n.sub, SEEKPOINT | RUNNING_TO_OFFICER_SUB | SEEKPOINT_WATCHING));
+    assert_eq!(subs[..2], [GET_ALERTING_REPORT_FROM_CIVILIAN, GET_ALERTING_REPORT_LOOK], "{subs:x?}");
+    assert!(matches!(s.ai.npcs[c].main, main_state::FLEEING | SEEKING), "he hides after that");
+}
+const RUNNING_TO_OFFICER_SUB: u8 = radio::RUNNING_TO_OFFICER;
+
+/// Without a free soldier he runs away (`0x40c28b`); a soldier already fighting near him has the same effect
+/// (`0x48a130` in `0x40e290`); and with a hero fighting in front of him he does not wait at all (`0x40d457`).
+#[test]
+fn sheriffs_civilian_flees_when_nobody_can_help() {
+    let Some(gd) = test_game_data() else { return };
+    for case in 0..3 {
+        let (mut s, g, c, h) = informer_scene(&gd);
+        match case {
+            0 => {
+                s.ai.npcs[g].locked = true;
+                s.ai.npcs[g].locks = LockOwner::Script as u8;
+            }
+            1 => {} // below, once he has seen the hero
+            _ => {
+                (s.ai.npcs[g].main, s.ai.npcs[g].sub, s.ai.npcs[g].target) = (ATTACKING, sub::SWORDFIGHT, Some(h));
+                s.ai.npcs[g].locks = LockOwner::Combat as u8; // keeps his state
+            }
+        }
+        let mut t = 1;
+        if case < 2 {
+            t = substates(&mut s, c, 1, 600, |n| n.sub == sub::CIVILIAN_ENEMY_REACTIONTIME).1 + 1;
+            s.sprites[h].hidden = true;
+        }
+        if case == 1 {
+            (s.ai.npcs[g].main, s.ai.npcs[g].sub) = (ATTACKING, sub::SWORDFIGHT);
+            s.ai.npcs[g].locks = LockOwner::Combat as u8;
+        }
+        let (subs, _) = substates(&mut s, c, t, t + 600, |n| n.main == FLEEING);
+        assert!(!subs.contains(&sub::CIVILIAN_RUNNING_TO_SOLDIER), "case {case}: {subs:x?}");
+        assert_eq!(subs.len(), 2, "case {case}: {subs:x?}");
+    }
+}
+
+/// A soldier who is busy when the civilian comes into his sight does not listen (`0x22` only in DEFAULT): the
+/// civilian flees. Knocked out on the way, he forgets everything (EVENT 0xd, `0x40d0ac`).
+#[test]
+fn sheriffs_civilian_refused_or_stopped() {
+    let Some(gd) = test_game_data() else { return };
+    for knocked in [false, true] {
+        let (mut s, g, c, h) = informer_scene(&gd);
+        let t = substates(&mut s, c, 1, 600, |n| n.sub == sub::CIVILIAN_RUNNING_TO_SOLDIER).1;
+        s.sprites[h].hidden = true;
+        let cs = s.ai.npcs[c].sprite;
+        if knocked {
+            s.on_npc_hit(cs, None, crate::actions::Hit { health: 0, ko: 100 });
+            let (_, t) = substates(&mut s, c, t + 1, t + 10, |n| n.main == main_state::DEFAULT);
+            for t in t + 1..t + 6000 {
+                s.step(t);
+                assert_eq!(s.ai.npcs[c].main, main_state::DEFAULT, "woken or not, he has no errand left");
+            }
+            assert!(!s.npc_disabled(cs), "awake again");
+            assert_eq!(s.ai.npcs[g].main, main_state::DEFAULT);
+        } else {
+            let n = &mut s.ai.npcs[g];
+            (n.main, n.sub, n.until) = (WONDERING, sub::WONDERING_WATCHING, u64::MAX);
+            let (subs, _) = substates(&mut s, c, t + 1, t + 600, |n| n.sub != sub::CIVILIAN_RUNNING_TO_SOLDIER);
+            assert!(subs.last().is_some_and(|&x| matches!(x, sub::RUN_TO_DOOR | sub::FLEEING_PANIC)), "{subs:x?}");
+            assert_eq!(s.ai.npcs[g].sub, sub::WONDERING_WATCHING);
+        }
+    }
+}
+
+/// `0x40d690`: civilians react to a victim's cry only. The sheriff's one fetches a soldier, who shrugs (nothing
+/// to report: `(3, 0x94)`), the others run away from it.
+#[test]
+fn civilians_mind_only_cries() {
+    let Some(gd) = test_game_data() else { return };
+    use crate::actions::noise_type as nt;
+    let (mut s, g, c, h) = informer_scene(&gd);
+    s.sprites[h].hidden = true;
+    let at = s.feet_of(h);
+    for ty in [nt::NET_LANDING, nt::ARROW_IMPACT, nt::FOOTSTEPS, nt::NET_WRIGGLE, nt::PURSE, nt::WHISTLE, nt::SCRIPT_500, nt::FIGHT_STEPS] {
+        with_ai(&mut s, |ai, s| ai.handle_event(s, c, QueuedEvent::Noise { pos: at, ty, radius: 500.0 }, false, 1));
+        assert_eq!(s.ai.npcs[c].main, main_state::DEFAULT, "noise {ty}");
+    }
+    with_ai(&mut s, |ai, s| ai.handle_event(s, c, QueuedEvent::Noise { pos: at, ty: nt::CRY, radius: 70.0 }, false, 1));
+    assert_eq!(s.ai.npcs[c].sub, sub::CIVILIAN_RUNNING_TO_SOLDIER);
+    let (subs, t) = substates(&mut s, g, 2, 600, |n| n.sub == sub::GET_REPORT_FROM_CIVILIAN);
+    assert_eq!(subs, [sub::ONPOST, sub::WAIT_FOR_ALERTING_CIVILIAN, sub::GET_REPORT_FROM_CIVILIAN], "{subs:x?}");
+    substates(&mut s, g, t + 1, t + 40, |n| n.main == main_state::DEFAULT);
+
+    let (mut s, c) = civilian_alone(&gd, "H01_Lin_VL");
+    let at = s.ai.pos(&s, c);
+    with_ai(&mut s, |ai, s| ai.handle_event(s, c, QueuedEvent::Noise { pos: (at.0 + 50.0, at.1), ty: nt::CRY, radius: 70.0 }, false, 1));
+    assert_eq!(s.ai.npcs[c].main, FLEEING);
+}
+
+/// Kinds 1..5 of `FUN_00488f60` give 0 for side 0: friendly civilians never notice a body, the sheriff's do
+/// (`(2, 0x3d)`, 60 ticks, then a soldier).
+#[test]
+fn only_the_sheriffs_civilians_notice_bodies() {
+    let Some(gd) = test_game_data() else { return };
+    for sheriff in [true, false] {
+        let (mut s, g, c, h) = informer_scene(&gd);
+        s.sprites[h].hidden = true;
+        if !sheriff {
+            let a = s.ai.npcs[c].actor;
+            s.actors[a].sheriff_civilian = false;
+        }
+        let b = (0..s.ai.npcs.len()).find(|&i| i != g && s.ai.npcs[i].role == Role::Guard).unwrap();
+        let bs = s.ai.npcs[b].sprite;
+        s.on_npc_hit(bs, None, crate::actions::Hit { health: 10_000, ko: 0 });
+        let (hp, layer) = (s.feet_of(h), s.sprites[h].motion.as_deref().unwrap().layer);
+        place_at(&mut s, bs, hp, layer);
+        if sheriff {
+            let (_, t) = substates(&mut s, c, 1, 100, |n| n.sub == sub::CIVILIAN_BODY_REACTIONTIME);
+            let (_, t2) = substates(&mut s, c, t + 1, t + 100, |n| n.sub == sub::CIVILIAN_RUNNING_TO_SOLDIER);
+            assert_eq!(t2 - t, 60);
+        } else {
+            for t in 1..=300 {
+                s.step(t);
+                assert_eq!(s.ai.npcs[c].main, main_state::DEFAULT);
+            }
+        }
+    }
+}
+
+/// He is fooled like a soldier: an invisible hero and one begging in disguise are not seen. A hero who stays in
+/// sight counts once (`FUN_00488b80`).
+#[test]
+fn sheriffs_civilian_sight_rules() {
+    let Some(gd) = test_game_data() else { return };
+    let (mut s, _, c, h) = informer_scene(&gd);
+    s.ai.set_invisible(h, true);
+    for t in 1..=600 {
+        s.step(t);
+        assert_eq!(s.ai.npcs[c].main, main_state::DEFAULT);
+    }
+    s.ai.set_invisible(h, false);
+    let (_, t) = substates(&mut s, c, 601, 1200, |n| n.sub == sub::CIVILIAN_ENEMY_REACTIONTIME);
+    assert!(s.ai.npcs[c].known.contains(&h));
+    let until = s.ai.npcs[c].until;
+    s.ai.npcs[c].meter = METER_VIEW; // another full meter does not start his reaction time anew
+    s.step(t + 1);
+    assert_eq!(s.ai.npcs[c].until, until);
 }

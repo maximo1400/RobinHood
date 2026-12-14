@@ -14,7 +14,8 @@
 //!   enemy, then back to duty; from a house he comes out again by himself.
 //! - An enemy coming into sight (EVENT-VIEW, civilian `0x40d244`, soldier `0x42e4f7`) starts it anew: always
 //!   while hiding, else up to 7 times for a civilian and 20 for a soldier. For a civilian on the heroes' side the
-//!   "enemy" is a hero with melee opponents; one just walking by does not matter. While he runs in panic and no
+//!   "enemy" is a hero with melee opponents; one just walking by does not matter. One on the sheriff's side
+//!   ([`super::informer`]) runs from every hero. While he runs in panic and no
 //!   door is left he starts over only when the enemy is in front of him, else he just gets his runs back.
 //!
 //! Saves: the counters live in [`Npc::lost`], unused outside a chase ([`Panic`]).
@@ -91,7 +92,7 @@ impl Ai {
 
     /// `FUN_00417ed0`: nearest house door open to NPC `i` that does not lead to the building he is in;
     /// with `away`, only doors on the side away from that point; with `stocked`, only houses with an arrow
-    /// reserve. Enemy soldiers do not enter a house with a hero in it. Distance +500 px on another area, +300 on
+    /// reserve. Nobody on the sheriff's side enters a house with a hero in it. Distance +500 px on another area, +300 on
     /// another layer; whether there is a way is not checked [bin].
     pub(super) fn house_door(&self, scene: &Scene, i: usize, away: Option<Vec2>, stocked: bool) -> Option<HouseDoor> {
         let nav = scene.nav.as_ref()?;
@@ -101,7 +102,7 @@ impl Ai {
             (m.area, m.layer, m.climb.inside.then_some(m.area).flatten())
         });
         let user = crate::scene::door_user(&scene.actions, self, si);
-        let enemy = self.npcs[i].role == Role::Guard;
+        let enemy = self.sheriff_side(scene, i);
         let (mut door, mut building) = (0, 0);
         let mut best: Option<(f32, HouseDoor)> = None;
         for x in &scene.level.buildings {
@@ -338,6 +339,14 @@ impl Ai {
         if again {
             self.flee_from(scene, i, enemy, RUNS, tick);
         }
+    }
+
+    /// The same for a civilian on the sheriff's side, who runs from any hero that comes into sight.
+    pub(super) fn scare(&mut self, scene: &mut Scene, i: usize, enemy: Vec2, tick: u64) {
+        let mut p = Panic::of(&self.npcs[i]);
+        p.seen = false;
+        p.store(&mut self.npcs[i]);
+        self.sight_in_flight(scene, i, Some(enemy), tick);
     }
 }
 

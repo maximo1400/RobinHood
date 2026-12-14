@@ -16,6 +16,7 @@ pub mod dispatch;
 pub mod filter;
 pub mod flee;
 pub mod house;
+pub mod informer;
 pub mod names;
 pub mod overlay;
 pub mod patrol;
@@ -123,6 +124,18 @@ pub mod sub {
     pub const RUN_TO_DOOR: u8 = 0xdd;
     pub const HIDING: u8 = 0xde;
     pub const FLEEING_PANIC: u8 = 0xe0;
+    /// A civilian of the sheriff's side on his way to a soldier, and his report ([`super::informer`]) [bin].
+    pub const CIVILIAN_RUNNING_TO_SOLDIER: u8 = 0x8e;
+    pub const CIVILIAN_RUNNING_TO_SOLDIER_SEEN: u8 = 0x8f;
+    pub const CIVILIAN_REPORT_START: u8 = 0x90;
+    pub const CIVILIAN_REPORT_POINT: u8 = 0x91;
+    pub const CIVILIAN_REPORT_END: u8 = 0x92;
+    /// The soldier who listens to him [bin].
+    pub const WAIT_FOR_ALERTING_CIVILIAN: u8 = 0x93;
+    pub const GET_REPORT_FROM_CIVILIAN: u8 = 0x94;
+    pub const GET_ALERTING_REPORT_FROM_CIVILIAN: u8 = 0x95;
+    pub const GET_ALERTING_REPORT_LOOK: u8 = 0xfd;
+    /// Never entered by Game.exe's civilian code; only saves from before round 56 hold it.
     pub const RUN_TO_ALERT_SOLDIERS: u8 = 0xe5;
     pub const MONEY_REACTIONTIME: u8 = 0x29;
     pub const APPROACHING_MONEY: u8 = 0x2a;
@@ -600,7 +613,7 @@ pub struct Ai {
 pub enum QueuedEvent {
     /// `EVENT-VIEW` (0) or hit from hero `h`.
     View(usize),
-    /// `EVENT-HEAR` (2): noise at `pos` with Game.exe type `ty` and `radius` (for civilians).
+    /// `EVENT-HEAR` (2): noise at `pos` with Game.exe type `ty` and `radius`.
     Noise { pos: Vec2, ty: u8, radius: f32 },
     /// `EVENT-APPLE` (0x1c): apple hit from `pos`.
     Apple { pos: Vec2 },
@@ -1030,7 +1043,9 @@ impl Ai {
     fn prune_known(&mut self, scene: &Scene, i: usize) {
         let seeking = self.seek_queue.contains_key(&self.npcs[i].sprite);
         self.npcs[i].known.retain(|&s| {
-            if let Some(n) = scene.actions.npcs.get(&s) {
+            if scene.sprites.get(s).is_some_and(|s| s.kind == SpriteKind::Hero) {
+                true // a sighting (`informer_sight`)
+            } else if let Some(n) = scene.actions.npcs.get(&s) {
                 n.down()
                     || n.netted.is_some()
                     || n.carried_by.is_some()
@@ -1333,6 +1348,9 @@ impl Ai {
             if scene.npc_disabled(si) {
                 self.release_seek_sprite(si);
                 self.queued_events.remove(&si);
+                if self.npcs[i].role == Role::Civilian {
+                    self.civilian_out_cold(scene, i);
+                }
                 continue;
             }
             // A combat hold (hit reaction) keeps the NPC's state: it fights on afterwards.
@@ -1447,7 +1465,7 @@ impl Ai {
     /// `0x13` sets `[ebx+0x654] == 1`) **[C]**, where `raw` from `FUN_00488f60` is:
     /// - enemy soldier seeing a PC: `V × 2 × s / 100` (`V` = profile `+0x92` forest / `+0x90`
     ///   town; recomputed every 2 ticks and reused in between, so it counts every tick);
-    /// - other observers (civilians): `16 × s` (recomputed every 16 ticks, reused in between)
+    /// - civilians on the sheriff's side: the same ([`informer`]); other civilians: `16 × s` (recomputed every 16 ticks, reused in between)
     ///   **[C]**; the engine recomputes every tick **[inf: same rate, finer sampling]**;
     /// - `s` = `FUN_00489680`: distance score × 0.5 for a crouched target (posture 10, no
     ///   movement factor), else × the movement factor (walk 3, run 20, bow 2, idle 1).
@@ -1458,12 +1476,14 @@ impl Ai {
     /// meter is ≥ 100, on the rising edge of that condition (`FUN_00488e00`).
     fn perceive(&mut self, scene: &mut Scene, i: usize, heroes: &[usize], tick: u64) {
         let role = self.npcs[i].role;
+        let sheriff = self.sheriff_side(scene, i);
         let mut added_input = false;
         {
             let me = self.pos(scene, i);
             let mut input = 0.0;
             let mut best: Option<(f32, usize)> = None;
             let mut fighter: Option<usize> = None;
+            let mut seen: Vec<usize> = Vec::new();
             let observer = self.npcs[i].sprite;
             // `FUN_00488f60` case 0: a man the player has not made out yet (`+8`, the grey silhouette)
             // does not see heroes either, unless he is indoors (`FUN_00485e60`) [bin].
@@ -1497,7 +1517,7 @@ impl Ai {
                 } else {
                     1.0
                 };
-                let suspicious = if role == Role::Guard
+                let suspicious = if sheriff
                     && scene
                         .actions
                         .heroes
@@ -1509,7 +1529,7 @@ impl Ai {
                     1.0
                 };
                 let s = score * mult * bush * suspicious;
-                let raw = if role == Role::Guard {
+                let raw = if sheriff {
                     let vis = hero_visibility(&hs.label, self.forest);
                     vis * 2.0 * s / 100.0
                 } else {
@@ -1519,9 +1539,17 @@ impl Ai {
                 let lookout = if scene.npc_bent(self.npcs[i].sprite) { PERCEPTION_LOOKOUT_MULT } else { PERCEPTION_MULT };
                 let value = (raw * lookout).floor();
                 input += value;
+                if value > 0.0 {
+                    seen.push(h);
+                }
                 if best.is_none_or(|b| score > b.0) {
                     best = Some((score, h));
                 }
+            }
+            if sheriff && role == Role::Civilian {
+                self.npcs[i].score = best.map_or(0.0, |b| b.0);
+                self.informer_sight(scene, i, &seen, input, tick);
+                return;
             }
             if self.npcs[i].main == FLEEING {
                 // Heroes do not frighten civilians unless they fight (`0x40d244`) [bin].
@@ -1913,10 +1941,12 @@ impl Ai {
                 self.set(i, DEFAULT, sub::LOOKING_SHADOW, tick + 10);
             }
             QueuedEvent::Item(s) => self.on_item(scene, i, s, tick),
-            QueuedEvent::Noise { pos, ty, radius } => match self.npcs[i].role {
+            QueuedEvent::Noise { pos, ty, .. } => match self.npcs[i].role {
                 Role::Guard if self.npcs[i].main < ATTACKING => self.hear_noise(scene, i, pos, ty, tick),
-                Role::Civilian if self.npcs[i].main < FLEEING && radius >= 150.0 => {
-                    self.civilian_alarm(scene, i, pos, false, tick);
+                // `0x40d690`: civilians mind a victim's cry only. (Children also come to a whistle,
+                // `0x470cc0`; not modelled.)
+                Role::Civilian if self.npcs[i].main <= SEEKING && ty == crate::actions::noise_type::CRY => {
+                    self.civilian_hears_cry(scene, i, pos, tick);
                 }
                 _ => {}
             },
@@ -2077,29 +2107,24 @@ impl Ai {
         if !n.known.contains(&b) {
             n.known.push(b);
         }
-        if n.role != Role::Civilian {
-            // `0x434467`: noted, but he has something better to do.
-            if !self.attends(i, attention::BODY) {
-                return;
-            }
-            self.attention.insert(i, attention::BODY);
-        }
-        let n = &mut self.npcs[i];
-        n.body = Some(b);
         let bp = scene.feet_of(b);
-        if self.npcs[i].role != Role::Civilian {
-            // `EVENT-SEESBODY` (`0x4345c1..0x4345d8`): call nearby guards within radius 100 to look at
-            // the body [C], before he changes state himself: his patrol looks there through him.
-            self.call_look_there(scene, i, bp, BODY_SIGHT_CALL_RADIUS, tick);
+        if n.role == Role::Civilian {
+            self.informer_body(scene, i, bp, tick);
+            return;
         }
+        // `0x434467`: noted, but he has something better to do.
+        if !self.attends(i, attention::BODY) {
+            return;
+        }
+        self.attention.insert(i, attention::BODY);
+        self.npcs[i].body = Some(b);
+        // `EVENT-SEESBODY` (`0x4345c1..0x4345d8`): call nearby guards within radius 100 to look at
+        // the body [C], before he changes state himself: his patrol looks there through him.
+        self.call_look_there(scene, i, bp, BODY_SIGHT_CALL_RADIUS, tick);
         self.halt(scene, i);
         self.face_point(scene, i, bp);
-        if self.npcs[i].role == Role::Civilian {
-            self.civilian_alarm(scene, i, bp, true, tick);
-        } else {
-            self.npcs[i].last_seen = bp;
-            self.set(i, SEEKING, sub::BODY_REACTIONTIME, tick + 20);
-        }
+        self.npcs[i].last_seen = bp;
+        self.set(i, SEEKING, sub::BODY_REACTIONTIME, tick + 20);
     }
 
     /// `EVENT-VIEW` (0) of hero `h` for NPC `i`, through the script filter.
@@ -2121,6 +2146,10 @@ impl Ai {
     /// React to hero `h` (seen, or striking this NPC): civilians admire, guards attack.
     fn engage(&mut self, scene: &mut Scene, i: usize, h: usize, tick: u64) {
         let hp = scene.sprites[h].motion.as_deref().map_or((0.0, 0.0), |m| m.pos);
+        if self.is_informer(scene, i) {
+            self.informer_view(scene, i, h, tick);
+            return;
+        }
         self.events.push(AiEvent::Detected { npc: i, hero: h });
         let me = self.pos(scene, i);
         if self.npcs[i].role == Role::Civilian {
@@ -2375,7 +2404,7 @@ impl Ai {
                     let si = n.sprite;
                     let reacts = match n.role {
                         Role::Guard => self.guard_noise_reacts(scene, i, ty),
-                        Role::Civilian => radius >= 150.0,
+                        Role::Civilian => ty == crate::actions::noise_type::CRY,
                         Role::Friendly => false,
                     };
                     if reacts {
@@ -2438,7 +2467,8 @@ impl Ai {
     /// it counts every tick), and `FUN_00487d00` multiplies by 20 → 480 × score per tick [bin]; the
     /// trigger level is the common 1000.
     fn perceive_bodies(&mut self, scene: &mut Scene, i: usize, tick: u64) {
-        if self.npcs[i].main >= ATTACKING || self.npcs[i].body.is_some() {
+        // Kinds 1..5 are worth nothing to an observer on the heroes' side (`0x489559..0x489582`) [bin].
+        if self.npcs[i].main >= ATTACKING || self.npcs[i].body.is_some() || !self.sheriff_side(scene, i) {
             return;
         }
         let me_sprite = self.npcs[i].sprite;
@@ -2723,19 +2753,6 @@ impl Ai {
         true
     }
 
-    /// A civilian saw a body, a fight or heard one: reaction time, then run to the nearest soldier to
-    /// report (`FLEEING-RUN-TO-ALERT-SOLDIERS`), or flee in panic if there is none.
-    fn civilian_alarm(&mut self, scene: &mut Scene, i: usize, at: Vec2, body: bool, tick: u64) {
-        if self.npcs[i].main >= FLEEING {
-            return;
-        }
-        self.halt(scene, i);
-        self.face_point(scene, i, at);
-        self.npcs[i].last_seen = at;
-        let s = if body { sub::CIVILIAN_BODY_REACTIONTIME } else { sub::CIVILIAN_ENEMY_REACTIONTIME };
-        self.set(i, WONDERING, s, tick + 20);
-    }
-
     /// Squad mates gone from their post (carried off, removed) are looked for (`EVENT-MISSES-CHARLY`,
     /// `SUBSTATE-DEFAULT-LOOKING-FOR-CHARLY`) **[inf: when the game notices; here every 25 ticks, within
     /// 400 px of the mate's post]**.
@@ -2929,7 +2946,7 @@ impl Ai {
     }
 
     fn behave(&mut self, scene: &mut Scene, i: usize, tick: u64) {
-        if self.behave_items(scene, i, tick) || self.behave_noise(scene, i, tick) || self.behave_shot(scene, i, tick) || self.behave_dispatch(scene, i, tick) || self.behave_radio(scene, i, tick) || self.behave_ambush(scene, i, tick) || self.behave_patrol(scene, i, tick) {
+        if self.behave_items(scene, i, tick) || self.behave_noise(scene, i, tick) || self.behave_shot(scene, i, tick) || self.behave_dispatch(scene, i, tick) || self.behave_informer(scene, i, tick) || self.behave_radio(scene, i, tick) || self.behave_ambush(scene, i, tick) || self.behave_patrol(scene, i, tick) {
             return;
         }
         let n = &self.npcs[i];
@@ -3040,66 +3057,7 @@ impl Ai {
                     self.missing_comrade_search(scene, i, tick);
                 }
             }
-            sub::CIVILIAN_ENEMY_REACTIONTIME | sub::CIVILIAN_BODY_REACTIONTIME => {
-                if timed_out {
-                    let me = self.pos(scene, i);
-                    let guard = (0..self.npcs.len())
-                        .filter(|&j| {
-                            let o = &self.npcs[j];
-                            o.role == Role::Guard && !o.locked && o.main < ATTACKING && !scene.npc_disabled(o.sprite) && !scene.sprites[o.sprite].hidden
-                        })
-                        .map(|j| (dist(self.pos(scene, j), me), j))
-                        .filter(|x| x.0 < 800.0)
-                        .min_by(|a, b| a.0.total_cmp(&b.0));
-                    match guard {
-                        Some((_, j)) => {
-                            self.npcs[i].target = Some(self.npcs[j].sprite);
-                            let gp = self.pos(scene, j);
-                            self.set(i, FLEEING, sub::RUN_TO_ALERT_SOLDIERS, u64::MAX);
-                            if !self.go(scene, i, gp, true) {
-                                self.flee(scene, i, tick);
-                            }
-                        }
-                        None => self.flee(scene, i, tick),
-                    }
-                }
-            }
-            sub::RUN_TO_ALERT_SOLDIERS => {
-                let g = self.npcs[i].target.and_then(|s| self.npc_of(s)).filter(|&j| {
-                    let o = &self.npcs[j];
-                    o.role == Role::Guard
-                        && !o.locked
-                        && o.main < ATTACKING
-                        && !matches!(o.sub, sub::WASP_IN_ARMOUR | sub::UNDER_NET)
-                        && !scene.npc_disabled(o.sprite)
-                        && scene.sprites.get(o.sprite).is_some_and(|sp| !sp.hidden)
-                });
-                let Some(j) = g else {
-                    self.npcs[i].target = None;
-                    self.flee(scene, i, tick);
-                    return;
-                };
-                let (me, gp) = (self.pos(scene, i), self.pos(scene, j));
-                if dist(me, gp) < 50.0 {
-                    // Report: the soldier gets the alert and goes to the spot (`SEEKING-GET-ALERTING-
-                    // REPORT-FROM-CIVILIAN` → combat alert).
-                    let at = self.npcs[i].last_seen;
-                    self.halt(scene, j);
-                    self.face_point(scene, j, me);
-                    let o = &mut self.npcs[j];
-                    (o.last_seen, o.body, o.body_meter, o.head) = (at, None, 0.0, 0.0);
-                    self.set(j, SEEKING, sub::SEEKING_COMBAT_ALERT_REACTIONTIME, tick + 25);
-                    self.events.push(AiEvent::Alert { npc: i, pos: at });
-                    self.npcs[i].target = None;
-                    self.flee(scene, i, tick);
-                } else if arrived || tick >= self.npcs[i].next_repath {
-                    self.npcs[i].next_repath = tick + 25;
-                    if !self.go(scene, i, gp, true) && arrived {
-                        self.npcs[i].target = None;
-                        self.flee(scene, i, tick);
-                    }
-                }
-            }
+            sub::RUN_TO_ALERT_SOLDIERS => self.flee(scene, i, tick),
             sub::RUN_FOR_ARROWS => self.run_for_arrows(scene, i, arrived, tick),
             sub::RUN_TO_DOOR | sub::FLEEING_PANIC | sub::HIDING => {
                 self.behave_flee(scene, i, tick);
@@ -3237,7 +3195,9 @@ impl Ai {
                 }
             }
             sub::SEEKING_GOT_STOP_EVENT => {
-                if timed_out {
+                if timed_out && n.role == Role::Civilian {
+                    self.resume(scene, i); // `0x40ca7f`
+                } else if timed_out {
                     self.set(i, WONDERING, sub::WONDERING_LOOKING_1, tick + WONDER_LOOK_FIRST_TICKS);
                 }
             }

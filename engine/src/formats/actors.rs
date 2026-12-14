@@ -45,6 +45,8 @@ pub struct Actor {
     pub anim: u16,
     pub class_code: Option<String>,
     pub ally: bool,
+    /// Civilian on the sheriff's side ([`crate::formats::profile::ProfileEntry::sheriff_civilian`]).
+    pub sheriff_civilian: bool,
     /// Projection sight-obstacle index (`BOYZ` `sight_area`, `-1` if none).
     pub sight_area: i16,
     /// Money carried (OILE / BORG `wealth`, actor+0x4f0: script property 1, `ConfiscateMoney`).
@@ -83,6 +85,7 @@ impl Actor {
             anim: 0,
             class_code: None,
             ally: false,
+            sheriff_civilian: false,
             sight_area: -1,
             wealth: 0,
             path: None,
@@ -163,6 +166,7 @@ pub fn parse_actors(m: &Mission, prof: &Profiles) -> Result<Vec<Actor>> {
                         }
                     }
                     a.script = script(&mut r)?;
+                    a.sheriff_civilian = p.sheriff_civilian;
                     (a.rhs, a.class_code) = (Some(p.rhs.clone()), Some(p.code.clone()));
                     a
                 }
@@ -219,15 +223,27 @@ mod tests {
         let prof = Profiles::open_game(&gd).unwrap();
         let dir = gd.require(&["DATA", "Levels"]).unwrap();
         let mut counts = [0usize; 5];
+        let mut sheriff = std::collections::BTreeMap::new();
         for e in std::fs::read_dir(dir).unwrap().flatten() {
             if e.path().extension().is_some_and(|x| x == "rhm") {
                 let m = Mission::parse(&std::fs::read(e.path()).unwrap()).unwrap();
                 let acts = parse_actors(&m, &prof).unwrap_or_else(|err| panic!("{}: {err:#}", e.path().display()));
                 for a in acts {
                     counts[a.kind as usize] += 1;
+                    if a.sheriff_civilian {
+                        assert_eq!(a.kind, ActorKind::Civilian);
+                        let name = e.path().file_stem().unwrap().to_string_lossy().into_owned();
+                        *sheriff.entry(name.split('_').next().unwrap().to_owned()).or_insert(0) += 1;
+                    }
                 }
             }
         }
+        // Civilians on the sheriff's side (profile `+0x34` = 0) [data].
+        let sheriff: Vec<String> = sheriff.iter().map(|(m, n)| format!("{m} {n}")).collect();
+        assert_eq!(
+            sheriff.join(", "),
+            "Emb02 1, Emb07 1, Emb08 1, H01 1, H02 6, H03 1, H04 2, H07 11, H09 3, H12 5, S01 5, S02 3, S05 13, Str03 15, Tac21 1"
+        );
         // totals from notes/levels.md (39 missions)
         assert_eq!(counts, [218, 27, 427, 2463, 478]);
         let m = Mission::parse(&gd.read(&["DATA", "Levels", "H01_Lin_VL.rhm"]).unwrap()).unwrap();

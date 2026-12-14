@@ -38,6 +38,8 @@ pub mod event {
     /// Posted by a flying arrow to the human it hits (`0x4a69d9`: event `+0x20` = 0x20, source
     /// kind 2, so P0 = 0) **[bin]**.
     pub const GET_ARROW: u8 = 0x20;
+    /// Sent by somebody who comes to report (`ai::informer`).
+    pub const CALL_ALERT: u8 = 0x22;
     pub const CALL_COMBAT_ALERT: u8 = 0x23;
     pub const CALL_LOOKTHERE: u8 = 0x27;
     pub const SEES_SHADOW: u8 = 0x35;
@@ -111,7 +113,7 @@ mod tests {
             (event::ENTER_SWORDFIGHT, 22),
             (event::QUIT_SWORDFIGHT, 23),
             (event::GET_ARROW, 31),
-            (0x22, 33),
+            (event::CALL_ALERT, 33),
             (event::CALL_COMBAT_ALERT, 34),
             (0x24, 36),
             (event::CALL_LOOKTHERE, 41),

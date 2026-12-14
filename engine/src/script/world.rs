@@ -167,6 +167,8 @@ pub struct Entity {
     pub take_target: bool,
     /// Allied soldier (BORG `ally`, merry men): not hostile to the heroes.
     pub ally: bool,
+    /// Civilian on the sheriff's side (`Actor::sheriff_civilian`).
+    pub sheriff_civilian: bool,
 }
 
 /// What happens when a scripted move arrives.
@@ -241,6 +243,7 @@ impl Entity {
             combat_trainer: false,
             take_target: false,
             ally: false,
+            sheriff_civilian: false,
         }
     }
 
@@ -427,6 +430,7 @@ impl World {
                 en.path = a.path;
                 en.class_code = a.class_code.clone();
                 en.ally = a.ally;
+                en.sheriff_civilian = a.sheriff_civilian;
                 en.blipped = !lv.forest && (ek == EntityKind::Civilian || (ek == EntityKind::Soldier && !en.ally));
                 en.money = a.wealth as i32;
                 en.profile = a.rhs.clone();

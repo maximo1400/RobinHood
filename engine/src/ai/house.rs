@@ -10,7 +10,8 @@
 //! - EVENT-VIEW while indoors (`FUN_00433060` / `FUN_0042e450` → `0x41b220` → `0x41b5c0`) **[bin]**: both
 //!   sides come out by the nearest house door open to heroes and soldiers (`+0x8c`, `+0x8d` clear; none:
 //!   nothing happens), spread over `outward + rand % 7 − 3` sixteenths, 30 + `rand & 63` px, up to ten tries
-//!   for a free straight line, and the soldiers attack.
+//!   for a free straight line, and the soldiers attack. A civilian on the sheriff's side who meets a hero
+//!   indoors runs out ([`super::informer`]).
 
 use super::{Ai, Npc, Role, SEEKING, SeekStep, Vec2, filter};
 use crate::nav::{LinkKind, NavMesh};
@@ -77,7 +78,7 @@ impl Ai {
 
     /// Sight of a guard indoors: only the heroes in the same building. True when they met and left.
     pub(super) fn perceive_indoors(&mut self, scene: &mut Scene, i: usize, tick: u64) -> bool {
-        if self.npcs[i].role != Role::Guard {
+        if !self.sheriff_side(scene, i) {
             return false;
         }
         let Some(house) = house_of(scene, self.npcs[i].sprite) else { return false };
@@ -96,6 +97,11 @@ impl Ai {
                 (vis * 2.0 * INDOOR_SCORE / 100.0 * super::PERCEPTION_MULT).floor()
             })
             .sum();
+        if self.npcs[i].role == Role::Civilian {
+            let before = self.npcs[i].sub;
+            self.informer_sight(scene, i, &heroes, input, tick);
+            return self.npcs[i].sub != before;
+        }
         if input <= 0.0 {
             return false;
         }

@@ -136,7 +136,7 @@ pub fn classify_mission_mood(scene: &Scene) -> MusicMood {
             return MusicMood::Fight;
         }
         if (npc.role == Role::Guard && npc.main == main_state::SEEKING)
-            || npc.sub == sub::RUN_TO_ALERT_SOLDIERS
+            || (sub::CIVILIAN_RUNNING_TO_SOLDIER..=sub::CIVILIAN_REPORT_END).contains(&npc.sub)
         {
             alarmed = true;
         }
