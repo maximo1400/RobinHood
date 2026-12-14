@@ -171,14 +171,14 @@ fog `Str03_Yor_MK_*` (guards behind a roof ridge; fog tint). Others: `H09_Not_VL
 
 ## Far zoom and readability from afar [eng]
 
-Engine extra (round 42), not original parity: the player can play from higher up.
+Engine extra, not original parity: the player can play from higher up.
 
-- **Zoom range** (`main.rs`): `MIN_ZOOM = 0.3` (round 44; 0.4 before) .. `MAX_ZOOM = 2.0`, missions
+- **Zoom range** (`main.rs`): `MIN_ZOOM = 0.3` .. `MAX_ZOOM = 2.0`, missions
   start at `DEFAULT_ZOOM = 0.6` (`--zoom` overrides). `zoom_range` never lets the view zoom out
   further than the zoom at which the whole level fills `LEVEL_FIT_SHARE = 0.8` of the window on its
-  tighter axis (a ~10 % border all round; capped at 1, so tiny levels never force a zoom-in). R44
-  playtest "I'd like to zoom out a little more": the R42–R43 floor stopped exactly at the fit (H01
-  at 1080p ≈0.86, now ≈0.69). While zooming out, each axis on which the level has become smaller
+  tighter axis (a ~10 % border all round; capped at 1, so tiny levels never force a zoom-in).
+  While zooming out, each axis on which the level has become smaller
+
   than the window eases to the centred position with the zoom (`recentre_small_level`, finished on
   the last zoom step), since the wheel zooms about the cursor; panning afterwards still has the
   overscroll padding below. Test `zooming_out_centres_a_level_smaller_than_the_window`. Centring
@@ -283,7 +283,7 @@ step every 3 ticks [bin], phase offset by sprite index instead of `rand()` **[in
 their stars **[inf]**. Test `render::tests::ko_stars_anchor_on_lying_head_point` (`RH_SHOT_DIR=dir` writes
 `ko_stars_head.png`).
 
-### Climbers and the ledge masks (playtest fix) [data + inf]
+### Climbers and the ledge masks [data + inf]
 - Mask mode 2 (`FUN_004ee120`) is **not** the climbing state: posture 9 (`sprite+0x8c`) is set only by
   action 0x12c in the human dispatcher `FUN_00475bd0` (`0x477349`, jump-table index 260 of `0x47881c`,
   when `+0x148` is set) [bin]. Climbers use mode 0 like everybody else.
@@ -294,8 +294,7 @@ their stars **[inf]**. Test `render::tests::ko_stars_anchor_on_lying_head_point`
   vanished for ~10 ticks); tested from the hang point 60 px below, none do [data].
 - Engine: during a key-frame `Play` (`from != to`) and the tick its last frame stays on screen, the masks
   are tested from its lower end, the hang point (`ClimbState::occlusion_feet`, used by
-  `SceneRenderer::draw`) **[inf: Game.exe's `sprite+0x24` during these anims not traced]**. Test
-  `climb::scene_tests::wall_get_off_is_not_hidden_by_the_ledge_masks`.
+  `SceneRenderer::draw`) **[inf: Game.exe's `sprite+0x24` during these anims not traced]**.
 
 ### Cutaway patches (playtest fix, H01 drawbridge tower) [bin + data]
 Bug: on lincoln a hero entering the gate tower's room vanished, and the room was only visible
@@ -323,7 +322,7 @@ reversed:
 - Engine (`world/patches.rs`, `recompute_masks_and_obstacles` / `apply_sprite`):
   - Single-group patches are now shown while inactive and hidden while active, and the lists are
     swapped as above.
-  - Multi-group patches (round 26): 149 plays once, then group 150 if `a2`; otherwise the element
+  - Multi-group patches: 149 plays once, then group 150 if `a2`; otherwise the element
     is hidden, but patches with `flags[1]` (`patch+7`) first paint 149's last frame into the
     backdrop (`FUN_0054fc40(1)`), so a lowered drawbridge stays. The engine keeps that frame and
     draws such "baked" patches before every sorted sprite (`PatchSystem::baked_sprites`), so
@@ -333,25 +332,14 @@ reversed:
   - Before the fix, area 19 (the tower room) was 100 % hidden, with the patch active as well as
     inactive. After it, the room is hidden ≥ 95 % while the patch is inactive (correct: closed
     tower) and on average 25 % (parapet) once the cutaway is open.
-  - The round-23 ledge-mask test (`climb::scene_tests::wall_get_off_is_not_hidden_by_the_ledge_masks`)
-    still passes.
-- Test: `render::tests::h01_drawbridge_tower_cutaway_shows_the_hero`. `RH_SHOT_DIR=dir` writes
-  `h01_tower_closed.png` / `h01_tower_cutaway.png`.
 
-### Sherwood treehouse draw order (round 41 check)
-- **[obs: engine]** The playtest said characters on and under the Sherwood treehouse platforms drew in the wrong
-  order. Headless engine shots (scratch only, not in the repo) put heroes on the deck (area 3, layer 2), on the
-  rope bridge (area 6, layer 4), on the trunk ladder (area 1) and on the ground below (area 2) at several feet-y
-  offsets. Each time the y-sort of `Scene::placements` plus that layer's FACE masks gave the expected result:
-  ground characters under the deck are hidden by the deck masks, and characters on the deck draw over the trunk
-  and ground characters. No code change.
+### Sherwood treehouse draw order
+- [obs] Feet-y order plus per-layer FACE masks hide ground actors (area 2) under the deck (area 3, layer 2). Deck actors draw above trunk and ground. Rope bridge: area 6, layer 4. Ladder: area 1.
+
 - **[bin]** In Game.exe, the comparator `0x4d1810` compares the float depth at `+0xf8`. The inlined `std::sort`
   `FUN_004d1f50` is called once at mission start (`0x4c37bd`) and sorts the FLIM elements. A PC draws through
   vtable `0x677dfc` slot `+0x24` (`FUN_00491570`). **[unk]** How Game.exe orders characters each frame (and so
-  whether a character's layer counts before its y) was not decoded. If a real case turns up where a platform
-  character draws wrongly, start from the callers of `FUN_00491570`.
-- Walking between the platforms and the ground through treehouse doors is the nav building-door issue
-  (review round 40 H1, owned by the R41-NAV work), not a draw-order bug.
+  whether layer takes precedence over y) remains open.
 
 ## Open questions
 - Mask flag bit 2 (0x04, present on most masks) — not read by any drawing code found; maybe used by the
@@ -359,7 +347,7 @@ reversed:
 - `sprite+0x8c == 9` state that switches to mask modes 1/2, and `level+0x3e9c`: posture 9 is set only by
   human action 0x12c with `+0x148` (`0x477349`); no issuer of that action was found (the many
   `push 0x12c` sites are KO = 300 via `vfunc +0xdc`) **[unk]**. Mask modes 1/2 stay unmodelled (WP-4).
-- ~~Whether TUPO/POUF patches toggle mask `+0`~~: yes, see *Cutaway patches* (`FUN_0054fe50`).
+- TUPO/POUF toggle mask `+0` (`FUN_0054fe50`, see Cutaway patches).
 - Is `sprite+0x24` exactly the feet for every actor (the frame offsets of some walking frames are large)?
 - BOOM targets: which draw path (tint/mask) they use; the engine gives them a translucent shadow only.
 - Hero / civilian outline colours; where the outline option is set in the UI.
@@ -412,10 +400,7 @@ outputs are reused. Upscaler from `--upscaler` / `$RH_UPSCALER` / `PATH`, models
   43.4/31.5/14.4 vs 43.5/31.6/14.6). Pack version 2.
 - *Seams*: the 2 border columns of a tile against the first 2 of its neighbour differ by 0.5 % mean
   (≈1.3/255), against 4.3 % between ordinary adjacent columns: invisible at zoom 2.
-- *Alignment*: `hdpack::tests::built_packs_line_up_with_the_backdrop_and_its_masks` (runs when a pack
-  exists) box-filters each tile back to 1× and compares with the original: no ±1-px shift beats (0, 0),
-  and the error on FACE-mask edge pixels is only 5–13 % above the error elsewhere (Lincoln 10.4 → 11.7,
-  Sherwood 8.7 → 9.1 per 255, after the colour fix), i.e. no halo or drift where masks cut characters.
+
 - Timings (Intel Iris Xe, Vulkan): Lincoln Day 2944×2176, 9 tiles: 527–557 s, 47.6 MB; Sherwood Day
   1920×1088, 4 tiles: 176–211 s, 14.7 MB; Night sherwood: 186 s, 11 MB. ≈11 kpx/s and ≈7.25 bytes/px:
   all 20 backdrops ≈ 2.7 h and ≈ 770 MB. Decoding a 2052² tile takes ≈60 ms (9 tiles in 0.28 s on 2
@@ -425,9 +410,8 @@ outputs are reused. Upscaler from `--upscaler` / `$RH_UPSCALER` / `PATH`, models
 `.map`); tiles are requested when within half a tile of the view, decoded on 2 worker threads, uploaded
 (XRGB8888, ≤ 2 per frame) and drawn into the *same* screen rectangle as the original tile with
 `src` = the texel rectangle inside the border, so world coordinates, picking and collision are untouched.
-Only at `cam.zoom > 1` (at ≤ 1 the original is as sharp and minifying the pack would alias; the test
-`render::hd::tests::hd_pack_replaces_the_backdrop_only_when_zoomed_in` checks pixel identity at 1 and
-0.75, and texel alignment across the x = 1024 seam at 2). Tiles not loaded yet, missing, or over
+Use HD only at `cam.zoom > 1`. Tiles still loading, missing or above
+
 `SDL_PROP_RENDERER_MAX_TEXTURE_SIZE_NUMBER` draw the original. Memory: 4 bytes per texel, only tiles that
 came near the view (full Lincoln 98 MB, Nottingham ≈ 130 MB; one 2052² tile 16.8 MB); turning the option
 off frees them. `rhshots ... --hd ROOT` writes `<mission>_hd.png` next to the other shots.
