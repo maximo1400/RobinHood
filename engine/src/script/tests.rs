@@ -2509,6 +2509,8 @@ fn building_interior_stays_hidden_under_the_script_runtime() {
             .find(|&&li| nav.find_path_caps(fa, from, nav.links[li].b.area, nav.links[li].b.pos, crate::nav::Caps::NPC).is_some())
             .expect("a reachable building door");
         let inside = nav.links[li].b;
+        // Keep guards out of the way while Robin walks across Derby's stairs to the door.
+        scene.ai.enabled = false;
         assert_eq!(scene.order_move_into(&[robin], inside.area, inside.pos, true), 1, "{mission}");
         let (mut inside_ticks, mut visible) = (0, 0);
         for t in 2..3000u64 {

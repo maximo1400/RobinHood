@@ -180,6 +180,8 @@ impl Ai {
         if !self.outdoors(scene, i)
             || scene.npc_disabled(self.npcs[i].sprite)
             || matches!(self.npcs[i].sub, sub::WASP_IN_ARMOUR | sub::UNDER_NET)
+            || scene.sprites[target].hidden
+            || scene.sprites[target].motion.as_deref().is_some_and(|m| m.climb.inside)
         {
             return false;
         }

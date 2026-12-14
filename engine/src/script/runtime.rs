@@ -1319,6 +1319,11 @@ impl ScriptRuntime {
                     return None;
                 }
                 let si = pc.sprite?;
+                let sp = scene.sprites.get(si)?;
+                // `0x487eba`: hidden heroes (including inside a closed building) do not reveal [bin].
+                if sp.hidden || sp.motion.as_deref().is_some_and(|m| m.climb.inside) {
+                    return None;
+                }
                 // `FUN_004a0a30`: 1.5x normally, 1.95x in lookout posture 0x10; x1.3 on Easy, x0.7 on
                 // Hard [bin].
                 let mult = if pc.posture == 0x10 { 1.95 } else { 1.5 };
@@ -1338,6 +1343,12 @@ impl ScriptRuntime {
                 continue;
             }
             let Some(si) = e.sprite else { continue };
+            // `0x487d81`: hidden NPCs (including inside a closed building) are not revealed [bin].
+            if scene.sprites.get(si).is_none_or(|sp| {
+                sp.hidden || sp.motion.as_deref().is_some_and(|m| m.climb.inside)
+            }) {
+                continue;
+            }
             // `FUN_00488b80` case 0: an allied soldier who sees him reveals him as well [bin].
             if e.kind == EntityKind::Soldier && scene.ai.ally_sees(scene, si) {
                 e.blipped = false;
