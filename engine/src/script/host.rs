@@ -891,9 +891,9 @@ impl EngineHost {
             125 => Value::from_bool(self.set_ai_state(h(0), i(1))),
             126 => Value::from_i32(w.entity(h(0)).map_or(0, |e| e.ai_state)),
             // GetAttitude (`FUN_00575f00`): humans only; 1 when the actor's vfunc +0x130 returns 1, else 0.
-            // Modelled as "hostile": enemy (non-ally) soldiers 1, allies and civilians 0 **[I]**.
+            // That is the side: enemy soldiers and the sheriff's civilians 1, everybody else 0 [bin].
             // Victory checks such as Tac04's `AreAllSoldiersHSorInHoles` count attitude-1 soldiers.
-            128 => Value::from_bool(w.entity(h(0)).is_some_and(|e| e.kind == EntityKind::Soldier && !e.ally)),
+            128 => Value::from_bool(w.entity(h(0)).is_some_and(|e| e.sheriff_civilian || e.kind == EntityKind::Soldier && !e.ally)),
             132 => {
                 let p = unhandle(h(1), tag::PATH).map(|p| p as u16);
                 self.with_ent(h(0), "SetPatrolPath", |e| e.path = p);

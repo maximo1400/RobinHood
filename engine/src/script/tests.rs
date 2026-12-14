@@ -3155,3 +3155,126 @@ fn standalone_hq_limit_and_redundant_mission_calls() {
     assert!(rt.host.squad_changes.is_empty());
     assert_eq!(rt.host.diagnostic_count, 1);
 }
+
+/// Round 56 (`0x575f00`, vfunc `+0x130`): GetAttitude is the side: 1 for enemy soldiers and for the civilians on
+/// the sheriff's side, 0 for everybody else. The pit traps of the ambush missions ask for it.
+#[test]
+fn get_attitude_is_the_side() {
+    let Some(gd) = test_game_data() else { return };
+    let (scene, mut rt) = runtime(&gd, "Emb08_FoA_JMS");
+    let collector = scene.actors.iter().find(|a| a.sheriff_civilian).expect("tax collector");
+    assert_eq!(collector.class_code.as_deref(), Some("CVTC"));
+    let mut ones = 0;
+    for (ei, e) in rt.host.world.entities.clone().iter().enumerate() {
+        let actor = e.kind.is_pc() || matches!(e.kind, EntityKind::Soldier | EntityKind::Civilian);
+        if !actor {
+            continue;
+        }
+        let side = rt.host.call_native_for_test(128, &[super::world::handle(super::world::tag::ACTOR, ei) as i32]);
+        let want = e.kind == EntityKind::Soldier && !e.ally || e.sheriff_civilian;
+        assert_eq!(side != 0, want, "{ei} {:?}", e.kind);
+        ones += usize::from(e.sheriff_civilian && side == 1);
+    }
+    assert_eq!(ones, 1, "the tax collector");
+}
+
+/// Round 56: in every mission with civilians on the sheriff's side a hero shows himself to them while the
+/// mission script runs. They notice him (unless the script holds them) and the script makes no mistakes.
+#[test]
+fn sheriffs_civilians_act_in_their_missions() {
+    let Some(gd) = test_game_data() else { return };
+    use crate::ai::sub;
+    let (mut report, mut idle) = (Vec::new(), Vec::new());
+    for name in missions(&gd) {
+        let (mut scene, mut rt) = runtime(&gd, &name);
+        let civs: Vec<usize> = (0..scene.ai.npcs.len()).filter(|&i| scene.is_sheriff_civilian(scene.ai.npcs[i].sprite)).collect();
+        if civs.is_empty() {
+            continue;
+        }
+        rt.popup_auto_close = Some(50);
+        let mut tick = 0u64;
+        let (mut noticed, mut told, mut fled, mut held) = (0, 0, 0, 0);
+        for &c in &civs {
+            let cs = scene.ai.npcs[c].sprite;
+            let mut subs = BTreeSet::new();
+            let mut free = false;
+            for k in 0..900 {
+                tick += 1;
+                rt.step_scene(&mut scene, tick);
+                rt.tick(&mut scene);
+                let n = &scene.ai.npcs[c];
+                free |= !n.locked && !scene.sprites[cs].hidden;
+                subs.insert(n.sub);
+                // Until he has noticed, a hero keeps turning up in front of him.
+                if k % 20 == 0
+                    && !n.locked
+                    && n.main == crate::ai::main_state::DEFAULT
+                    && let Some(h) = scene.heroes().into_iter().find(|&h| !scene.hero_down(h))
+                    && let Some(layer) = scene.sprites[cs].motion.as_deref().map(|m| m.layer)
+                {
+                    let (p, f) = (scene.feet_of(cs), scene.ai.view(&scene, c).forward());
+                    if let Some((area, pos)) = scene.nav.as_ref().unwrap().resolve((p.0 + f.0 * 50.0, p.1 + f.1 * 28.0), Some(layer), 48) {
+                        scene.actions.invulnerable.insert(h);
+                        scene.ai.set_invisible(h, false);
+                        scene.set_blipped(cs, false);
+                        // Out of the ambush posture of the forest missions.
+                        scene.sprites[h].anim = crate::anim::ids::STAND;
+                        let m = scene.sprites[h].motion.as_deref_mut().unwrap();
+                        (m.pos, m.area, m.layer, m.anim) = (pos, Some(area), layer, crate::anim::ids::STAND);
+                        m.path.clear();
+                        m.next = 0;
+                    }
+                }
+            }
+            let saw = subs.contains(&sub::CIVILIAN_ENEMY_REACTIONTIME);
+            let ran = [sub::RUN_TO_DOOR, sub::FLEEING_PANIC, sub::HIDING].iter().any(|s| subs.contains(s));
+            noticed += usize::from(saw);
+            told += usize::from(subs.contains(&sub::CIVILIAN_REPORT_END));
+            fled += usize::from(ran);
+            // Locked, inside, or still a grey silhouette, which sees nobody.
+            let no_chance = !free || scene.is_blipped(cs);
+            held += usize::from(no_chance);
+            if !saw && !ran && !no_chance {
+                idle.push(format!("{name} {c}"));
+            }
+        }
+        assert!(rt.errors.is_empty(), "{name}: {:?}", &rt.errors[..rt.errors.len().min(5)]);
+        report.push(format!("{name}: {} civilians, {held} held, {noticed} noticed, {told} told, {fled} fled", civs.len()));
+    }
+    assert_eq!(report.len(), 15, "{report:#?}");
+    // Seen on this data: one man of H07, whose script keeps making the heroes invisible.
+    assert!(idle.len() <= 2, "{idle:?}\n{report:#?}");
+    eprintln!("{}\nidle: {idle:?}", report.join("\n"));
+}
+
+/// Round 56: the pits (`hole*` / `trou*` zones) take whoever GetAttitude puts on the sheriff's side, so the tax
+/// collector of the robbery missions falls in, and the script has his money: the mission is won.
+#[test]
+fn tax_collector_falls_into_the_pit() {
+    let Some(gd) = test_game_data() else { return };
+    for name in ["Emb02_FoC_MK", "Emb07_FoB_JMS", "Emb08_FoA_JMS"] {
+        let (mut scene, mut rt) = runtime(&gd, name);
+        rt.popup_auto_close = Some(1);
+        for t in 1..50 {
+            game_tick(&mut scene, &mut rt, t);
+        }
+        let e = rt.host.world.entities.iter().position(|e| e.sheriff_civilian).expect("tax collector");
+        let s = rt.host.world.entities[e].sprite.unwrap();
+        assert!(rt.host.world.entities[e].money > 0, "{name}");
+        let pit = rt
+            .host
+            .world
+            .locations
+            .iter()
+            .find(|l| l.name().is_some_and(|n| n.starts_with("hole") || n.starts_with("trou")))
+            .expect("a pit");
+        let at = inside_point(pit);
+        teleport(&mut scene, s, at, 0);
+        for t in 50..1000 {
+            game_tick(&mut scene, &mut rt, t);
+        }
+        assert!(rt.errors.is_empty(), "{name}: {:?}", rt.errors);
+        assert_eq!(rt.host.world.entities[e].money, 0, "{name}: his money");
+        assert_eq!(rt.outcome(), Some(super::host::Outcome::Victory), "{name}");
+    }
+}

@@ -1941,7 +1941,8 @@ impl Scene {
 
     /// Validator of the knock-out punch (order 0x56) and the strangle (0x73, `strangle`) on a
     /// standing character (`0x49c680`) [bin]: an enemy, neither a rider nor in full armour. Nothing
-    /// asks for an approach from behind. (Civilians stay punchable when the click asks for it.)
+    /// asks for an approach from behind. Civilians on the sheriff's side can be punched, not strangled;
+    /// those on the heroes' side neither (`0x47ac90`: the target's side must be 1) [bin].
     fn can_grapple(&self, target: usize, strangle: bool) -> Result<(), &'static str> {
         let n = self.actions.npcs.get(&target).ok_or("not a character")?;
         if n.rider {
@@ -1953,7 +1954,7 @@ impl Scene {
         if strangle && n.is_civilian {
             return Err("not a soldier");
         }
-        if !n.is_civilian && !self.is_hostile_npc(target) {
+        if !self.is_hostile_npc(target) && !self.is_sheriff_civilian(target) {
             return Err("not an enemy");
         }
         Ok(())
@@ -2682,6 +2683,12 @@ impl Scene {
             .unwrap_or(ARROW_DAMAGE)
     }
 
+    /// Civilian on the sheriff's side (tax collectors, the rich; profile `+0x34` = 0): he betrays the
+    /// heroes to the soldiers ([`crate::ai::informer`]). Not a fighter, so not [`Self::is_hostile_npc`].
+    pub fn is_sheriff_civilian(&self, v: usize) -> bool {
+        self.ai.npc_of(v).is_some_and(|k| self.ai.is_informer(self, k))
+    }
+
     /// True if sprite `v` is a hostile NPC (enemy guard/soldier; false for civilians, allies, and heroes).
     pub fn is_hostile_npc(&self, v: usize) -> bool {
         let Some(n) = self.actions.npcs.get(&v) else {
@@ -3225,6 +3232,8 @@ impl Scene {
             {
                 Order::Pickpocket
             }
+            // Nor does a plain click do anything to a standing civilian of the sheriff's side
+            // (`0x470e50` → `0x48be40`): he is punched with the punch item armed [bin].
             (false, _) if !self.is_hostile_npc(target) => {
                 return Err("not hostile");
             }

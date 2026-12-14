@@ -1163,6 +1163,18 @@ fn is_hostile_npc_and_order_context_skip_non_hostiles() {
         assert!(!s.is_hostile_npc(civ));
         s.actions.npcs.get_mut(&civ).unwrap().money = 0;
         assert_eq!(s.order_context(h, civ, false), Err("not hostile"));
+        // The armed punch (element 0x56, `0x47ac90`) works on the sheriff's civilians only, the strangle
+        // and the bow on none (the sword gesture only takes enemies in `main.rs`).
+        let k = s.ai.npc_of(civ).unwrap();
+        let a = s.ai.npcs[k].actor;
+        for sheriff in [true, false] {
+            s.actors[a].sheriff_civilian = sheriff;
+            assert_eq!(s.can_order(h, Order::Punch, civ).is_ok(), sheriff);
+            for o in [Order::Strangle, Order::Shoot] {
+                assert!(s.can_order(h, o, civ).is_err(), "{o:?}");
+            }
+            assert_eq!(s.order_context(h, civ, false), Err("not hostile"));
+        }
     }
     // A friendly (ally) AI role is also non-hostile and rejected by `order_context`.
     if let Some(k) = s.ai.npc_of(guard) {

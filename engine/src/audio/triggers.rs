@@ -824,10 +824,11 @@ impl GameplayAudio {
             }
         }
 
-        // 2c. Radio / officer report barks (`0x0d..=0x11`, `0x43..=0x45`, `ai/radio.rs`) [obs].
+        // 2c. Radio / officer report barks (`0x0d..=0x11`, `0x43..=0x45`, `ai/radio.rs`) [obs] and those of
+        // civilians reporting to a soldier (`0x50`, `0x51`, `0x53`, `ai/informer.rs`) [bin].
         for rb in &scene.ai.radio_barks {
             if let Some(code) = self.actor_code(rb.sprite)
-                && matches!(BarkCategory::from_code(code), Some(BarkCategory::Soldier))
+                && matches!(BarkCategory::from_code(code), Some(BarkCategory::Soldier | BarkCategory::Civilian))
             {
                 let pos = sprite_pos(scene, rb.sprite).unwrap_or((0.0, 0.0));
                 self.pending.push(PendingTrigger::Bark {
@@ -982,11 +983,14 @@ impl GameplayAudio {
             },
             BarkCategory::Civilian => match cur.sub {
                 sub::CIVILIAN_ADMIRING_HERO => Some((npc_sit::CV_ADMIRE, 0)),
-                sub::CIVILIAN_ENEMY_REACTIONTIME | sub::RUN_TO_DOOR | sub::FLEEING_PANIC => {
-                    // `0x40c28b`/`0x40c308`/`0x40d289`/`0x40d589`/`0x40e7b2` -> CV_HELP (83) [obs].
+                // After a sighting or a report the barks come from `ai::informer`, through `radio_barks`.
+                sub::RUN_TO_DOOR | sub::FLEEING_PANIC
+                    if !matches!(prev.sub, sub::CIVILIAN_ENEMY_REACTIONTIME | sub::CIVILIAN_BODY_REACTIONTIME)
+                        && !(sub::CIVILIAN_RUNNING_TO_SOLDIER..=sub::CIVILIAN_REPORT_END).contains(&prev.sub) =>
+                {
+                    // `0x40d289`/`0x40d589` -> CV_HELP (83) [obs].
                     Some((npc_sit::CV_HELP, 0))
                 }
-                sub::RUN_TO_ALERT_SOLDIERS => Some((npc_sit::CV_CALL_GUARD, 0)),
                 sub::CIVILIAN_BODY_REACTIONTIME => Some((npc_sit::CV_POOR_BODY, 0)),
                 sub::LOOKING_DEAD_BODY => Some((npc_sit::CV_DEAD_BODY, 0)),
                 // `CV_ALE` / `CV_GOLD` have no caller in Game.exe [bin]: civilians stay silent.

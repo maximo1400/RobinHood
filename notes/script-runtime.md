@@ -195,8 +195,8 @@ patch on/off, door state and cart positions back, so the query natives see the s
   face, calm WONDERING-WATCHING for the duration **[I]**. `SwitchToAlertPath` (#220, soldiers,
   `FUN_0044cae0`) → `Ai::switch_to_alert_path`: patrol BORG `path2` from its nearest waypoint **[I]**.
 - `IsActorRider` (#221): soldiers whose vfunc +0xf4 is true; modelled as profile class `SDRD` **[I]**.
-- `GetAttitude` (#128, `FUN_00575f00`): humans; 1 iff vfunc +0x130 returns 1. Modelled as "enemy
-  soldier" (BORG not `ally`) **[I]**. Before this fix it returned 0, so Tac04–Tac06/Tac17–Tac19's
+- `GetAttitude` (#128, `FUN_00575f00`): humans; 1 iff vfunc +0x130 returns 1: enemy soldiers (BORG not
+  `ally`) and civilians with profile `+0x34` == 0 (Round 56, `notes/ai.md`) **[bin]**. Before this fix it returned 0, so Tac04–Tac06/Tac17–Tac19's
   `AreAllSoldiersHSorInHoles` was vacuously true and those missions were won at second 0.
 - Property 1 (#117/#118, `FUN_00571fb0`) is the NPC's money +0x4f0 = OILE / BORG `wealth` (now parsed in
   `formats/actors.rs`) [O]. It was 0 for everyone, which made Emb02/Emb07/Emb08 ("steal the money")

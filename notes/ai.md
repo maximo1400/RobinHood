@@ -179,7 +179,7 @@ Seeing a human, `FUN_00489680` **[C]**:
   at the animal, sets `+0x1d4 = 1` and runs `FUN_0046ec50(0)`; kinds 0/2/4/6/7 post nothing. The
   same `+0x1d0` indexes the animal tables `0x6ae2e4` (flee distance), `0x6ae2f8` / `0x6ae30c` /
   `0x6ae320` / `0x6ae334` (wander) **[bin]**. Soldiers ignore all three types: `FUN_00433830` has no
-  case for 0 / 4 / 5 / 6 **[bin]** (civilian handler not decoded **[unk]**). The engine has no animal
+  case for 0 / 4 / 5 / 6 **[bin]** (civilians `0x40d690`: 4 / 5 / 6 not handled in the engine, Round 56). The engine has no animal
   actors, so nothing models these; `noise_type::ANIMAL_*` only names them **[eng]**.
 - PC footsteps (noise radius at PC `+0x1e4`, `FUN_0047ef70`) by action and ground material
   (`sprite+0xfc`; the SCOT/actor "light" field is the material) **[C]**:
@@ -215,7 +215,7 @@ Round 12 re-check of the whole chain against Game.exe (all **[C]** unless marked
     cache (`item+0x10`) on the other ticks**, so it counts every tick;
   - enemy observer seeing a soldier-type human (type 0x14): `s × 16`, recomputed every 16 ticks,
     reused in between;
-  - other observers (civilians): `s × 16`, recomputed every 16 ticks, reused in between, no V.
+  - other observers (friendly civilians; the sheriff's use the soldiers' formula, Round 56): `s × 16`, recomputed every 16 ticks, reused in between, no V.
     In forest levels with side-0 observers `s` is the 0/1 test `FUN_0048a350` (front half-plane +
     LOS, no cone) **[C; the engine keeps the cone score for civilians, side mapping not traced]**;
   - V = PC profile u16 `+0x92` when `engine+0x4aa8` is set (forest), `+0x90` otherwise.
@@ -274,7 +274,7 @@ Round 12 re-check of the whole chain against Game.exe (all **[C]** unless marked
 
 - Engine (`Ai::perceive`), round 12 fixes:
   - crouched heroes: × 0.5 **instead of** the movement factor (was × 0.5 × walk 3 / run 20);
-  - civilians: `floor(16 × s)` every tick, no V (was `16 × s × V / 100` once per 16 ticks);
+  - friendly civilians: `floor(16 × s)` every tick, no V (was `16 × s × V / 100` once per 16 ticks);
   - decay on mission ticks % 20 == 0 without input (was after 20 idle ticks);
   - shadow on the rising edge of `value ≠ 0 && meter ≥ 100` (was only the crossing of 100), with
     the flag kept in `Npc::idle_ticks` bit 0;
@@ -329,7 +329,7 @@ Round 12 re-check of the whole chain against Game.exe (all **[C]** unless marked
   - HEARDSTEPS and the call on detection: replaced in Round 45.
   - Finding a body or missing a comrade still calls the squad and enemy soldiers within 300 px:
     (3, 0x8d) for 10 ticks, then 0x8c runs to the spot and searches **[inf]**.
-  - Civilians: VIEW → (2, 0x3b) admire, facing the hero, for 50 ticks.
+  - Friendly civilians: VIEW → (2, 0x3b) admire, facing the hero, for 50 ticks.
   - Allied soldiers and TOTO PCs only patrol.
 
 ## Engine integration
@@ -364,7 +364,7 @@ Round 12 re-check of the whole chain against Game.exe (all **[C]** unless marked
     - noises react by Game.exe type (`Ai::hear_noise`, see Hear above). Round 41 removed the
       engine-invented sword clash (radius ≥ 200 → `SEEKING_COMBAT_ALERT_REACTIONTIME` reinforcement
       **[eng]**): Game.exe's strike code posts no noise **[bin]**;
-    - a civilian who hears a loud noise flees or reports.
+    - civilians hear only a victim's cry (type 7) **[bin]**, Round 56.
   - **Friend in trouble** (`EVENT-SEESFRIENDINTROUBLE` 0xc): **no reaction in Game.exe**; the
     engine's earlier invented one (a guard seeing an `ATTACKING` comrade went
     `SEEKING_COMBAT_ALERT_REACTIONTIME`, `Ai::perceive_allies`) was removed in Round 41 and the
@@ -410,9 +410,8 @@ Round 12 re-check of the whole chain against Game.exe (all **[C]** unless marked
     body gets up) → alert call (`AiEvent::Alert`, squad and `CALL_RADIUS` SEEKING_COMBAT_ALERT). Woken comrades are cleared from `Npc::known` so guards react if they are downed again.
   - **Missing comrade**: a squad member whose sprite is gone or down is noticed
     (LOOKING_FOR_CHARLY 0x13 / 0x14 → DETECTED_CHARLY 0x15) → alert.
-  - **Civilians**: they see a hero in a fight or a body (CIVILIAN_ENEMY_REACTIONTIME 0x3c /
-    CIVILIAN_BODY_REACTIONTIME 0x3d). (Round 55: from a hero in a fight they flee at once, into a house if they can; see
-    there.) Then either RUN_TO_ALERT_SOLDIERS 0xe5 (re-checks that the target guard is still active, unlocked, and `main < ATTACKING` before giving it SEEKING_COMBAT_ALERT_REACTIONTIME and an `Alert` event, else flees) or FLEEING_PANIC 0xe0 away from the hero.
+  - **Civilians**: friendly ones flee from a hero in a sword fight (Round 55) and from a victim's cry, and never notice
+    bodies; the sheriff's ones run to a soldier (Round 56).
   - **Melee** (RUNNING_TO_ENEMY → SWORDFIGHT 0xa0):
     - the soldier closes to 0.9 × the longest reach of his sword profile (re-pathing every 4 ticks when < 150 px, 8 ticks otherwise, with cross-layer fallback **[inf]**); if the hero steps out of reach, he immediately resumes chasing;
     - he picks a random strike from `Scene::strikes_against`: the usable strikes 67..75, plus the low strikes
@@ -1294,9 +1293,7 @@ have the animations **[data]**.
   (`SetAIState` 5) 7, with the enemy unknown.
 - The old engine rule "civilians panic at any sword fight in view" is gone: they look at the hero, not at the guard.
 - Engine: counters are packed into `Npc::lost`, the save is unchanged. The runs stay on his own walk area, without links **[eng]**.
-- **Open**: the side of a civilian comes from profile u32 `+0x34` (0 = the sheriff's). In `profile.cpf` CVTC, CVRM and CVRW have
-  0 **[data]**. In Game.exe such people who see any hero run to alert soldiers (`(2, 0x3c)`, `FUN_0040d440`, `FUN_0040e290`). In the
-  engine all civilians are on the heroes' side. The reporting run is `(3, 0x8e)` in the game, 0xe5 in the engine.
+- The civilians on the sheriff's side: Round 56.
 
 ### "Has melee opponents" (`+0x264`, count `+0x268`) **[bin]**
 
@@ -1323,3 +1320,67 @@ have the animations **[data]**.
 Tests: `allied_soldier_reveals_the_enemy_he_sees`, `search_uses_the_layer_of_the_searched_place`,
 `civilian_flees_into_a_house_and_comes_out_again`, `civilian_without_a_house_runs_in_panic`, `sword_opponent_counts_from_arrival`,
 `event_stop_passes_the_script_lock_like_other_events`, `bent_archer_steps_back_before_any_run`.
+
+## Round 56: civilians on the sheriff's side (`engine/src/ai/informer.rs`)
+
+### Who **[bin + data]**
+
+- vfunc `+0x130`, civilians `0x470460`: 1 when profile u32 `+0x34` == 0. Classes CVTC (tax collector), CVRM / CVRW (rich man /
+  woman) and the civilian profile "Friar Tuck" of H02. Beggars, children and all VIP civilians are on the heroes' side.
+- Missions (people): Emb02 1, Emb07 1, Emb08 1, H01 1, H02 6, H03 1, H04 2, H07 11, H09 3, H12 5, S01 5, S02 3, S05 13, Str03 15,
+  Tac21 1. None in the others. Tax collectors: Emb02, Emb07, Emb08, H07, S01, S05, Str03.
+- Engine: `ProfileEntry::sheriff_civilian` → `Actor::sheriff_civilian` → `Scene::is_sheriff_civilian`.
+
+### What else asks for the side **[bin]**
+
+| Asks | Sheriff's civilian | Friendly civilian |
+|---|---|---|
+| punch (armed item) | yes | refused, cursor 0x5f |
+| plain click on him standing (`0x48be40`, `0x483500`) | nothing | nothing |
+| bow, strangle, apple, stone, finishing blow | refused: soldiers only | refused |
+| sword strikes | pass him | pass him |
+| soldiers' arrows | pass him | pass him |
+| heroes' arrows | wound him on Hard only | the same |
+| carry, tie, search a downed one | no side test | no side test |
+| spared lives, enemy counts | not counted: soldiers only | not counted |
+| `GetAttitude` (#128) | 1 | 0 |
+
+- Pickpocketing is the engine's own order and has no side test **[eng]**.
+- `GetAttitude` is used in Emb02, Emb07, Emb08 and Tac21 of the missions above: the pits take who is not a hero, not a rider and
+  has 1. So a tax collector falls in, `ConfiscateMoney` empties his purse and the robbery is won.
+
+### Seeing a hero **[bin]**
+
+- Sight: the soldiers' formula (2 V s / 100 x 20, meter 1000 in main 0..2, at once above). A hero counts once until he was out of
+  sight (`FUN_00488b80`, flag `+8`). Disguise, begging and `SetInvisible` hide as from soldiers. Still a grey silhouette: he sees nobody.
+- EVENT-VIEW `0x40d440`: hero in a sword fight → flees at once. In a building → "help!" 0x53, flees. Else `(2, 0x3c)` 30 ticks.
+- EVENT-SEESBODY `0x40d800`: the same, `(2, 0x3d)` 60 ticks. Kinds 1..5 give a friendly civilian no body at all.
+- EVENT-HEAR `0x40d690`: only type 7, a victim's cry. The sheriff's run to a soldier without a place to tell, the friendly ones flee.
+  Arrows, blows and steps: no reaction on either side.
+- The soldier, `FUN_0040e290`: conscious, AI free, in DEFAULT, nearest (3D, +250 on another layer), no distance limit, a way to him. None,
+  or a fighting soldier in sight → flees (8 runs).
+- `(3, 0x8e)` to within 70 px. Any soldier he sees on the way, or the one he reaches, gets CALL-ALERT 0x22. Refused (busy, script filter) →
+  flees. The chosen one busy when he arrives → another one, else back to duty.
+- `0x8f` runs up, `0x90` 10 ticks, `0x91` report 0x29 + speech 0x51 + pointing 206, `0x92` 30 ticks. Then he flees from that place, hides
+  500..999 ticks and goes back to duty.
+- Stopped: EVENT-STOP 100 ticks, then duty (the errand is gone). Knocked out: forgets everything.
+
+### The soldier (`FUN_0042c9c0`, `FUN_00424d50`) **[bin]**
+
+- `(3, 0x93)` turns to him and waits. A hero or a body: `(3, 0x95)` 30 ticks, `(3, 0xfd)` looks there 30 ticks. Then a soldier searches
+  300 px around the place or runs to a free officer; an officer calls his men, or looks himself with intelligence ≥ 50; a knight searches.
+- Only a cry: `(3, 0x94)` 30 ticks, duty.
+
+### Recognising them **[bin]**
+
+Outline (blue), minimap dot and bow cursor are those of all civilians. The cone colour (`0x48a650`) shows the alarm state, not the side.
+Only the cursor of the armed punch differs (0x5e / 0x5f), and their rich clothes.
+
+### Engine
+
+- The errand lives in the report table of `ai::radio`, "already seen" in `Npc::known`: save v37 unchanged. 0xe5 of old saves flees.
+- **[eng]**: soldiers inside houses are not chosen; the states 0x8e..0x92 count as alarm for the music.
+- **Open**: children who come to a whistle (`0x40d690` types 4 / 5 / 6); the 0/1 sight test of friendly civilians in forest levels.
+
+Tests: `ai::tests` (`sheriffs_civilian_*`, `civilians_mind_only_cries`, `only_the_sheriffs_civilians_notice_bodies`), `script::tests`
+(`get_attitude_is_the_side`, `sheriffs_civilians_act_in_their_missions`, `tax_collector_falls_into_the_pit`).

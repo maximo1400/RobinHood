@@ -33,6 +33,9 @@ pub struct ProfileEntry {
     /// Armor class (`vtable+0x114`) [bin]: PC u32 `+0x98` (`0x48fa00`), soldier u32 `+0x84`
     /// (`0x4a1da0`); civilians 0. `0=lt 1=cm 2=pl` (`0x5a8330`: `0x6b797c[weapon*3 + armor]`).
     pub armor_class: u32,
+    /// Civilian profile `+0x34` is 0: he is on the sheriff's side (`0x470460`, vfunc `+0x130`) [bin].
+    /// Always false for PCs and soldiers (those: [`ProfileEntry::is_ally_soldier`]).
+    pub sheriff_civilian: bool,
 }
 
 impl ProfileEntry {
@@ -99,6 +102,7 @@ impl Profiles {
                 flags: 0,
                 weapon_class,
                 armor_class,
+                sheriff_civilian: false,
             });
         }
         let mut soldiers = Vec::new();
@@ -128,6 +132,7 @@ impl Profiles {
                 flags,
                 weapon_class,
                 armor_class,
+                sheriff_civilian: false,
             });
         }
         let civilians = find_civilians(d, r.pos())?;
@@ -149,7 +154,7 @@ fn find_civilians(d: &[u8], start: usize) -> Result<Vec<ProfileEntry>> {
         let mut out = Vec::new();
         for _ in 0..n {
             let Ok((rhs, name_fr, label)) = common(&mut r) else { continue 'scan };
-            let (Ok(kind), Ok(_), Ok(code)) = (r.u32(), r.u32(), code(&mut r)) else { continue 'scan };
+            let (Ok(kind), Ok(side), Ok(code)) = (r.u32(), r.u32(), code(&mut r)) else { continue 'scan };
             if rhs.is_empty() || !rhs.chars().all(|c| (' '..='~').contains(&c)) {
                 continue 'scan;
             }
@@ -164,6 +169,7 @@ fn find_civilians(d: &[u8], start: usize) -> Result<Vec<ProfileEntry>> {
                 flags: 0,
                 weapon_class: 0,
                 armor_class: 0,
+                sheriff_civilian: side == 0,
             });
         }
         if r.remaining() == 0 {
@@ -222,6 +228,9 @@ mod tests {
         assert_eq!(wa(&p.soldiers[59]), (1, 2)); // Guisbourne
         assert!(p.pcs.iter().chain(&p.soldiers).all(|e| e.weapon_class < 4 && e.armor_class < 3));
         assert_eq!(p.civilians.len(), 24);
+        let sheriff: Vec<&str> = p.civilians.iter().filter(|e| e.sheriff_civilian).map(|e| e.rhs.as_str()).collect();
+        assert_eq!(sheriff, ["TaxeCollector", "ManCivilianRich", "WomanCivilianRich", "Friar Tuck"]);
+        assert!(p.pcs.iter().chain(&p.soldiers).all(|e| !e.sheriff_civilian));
         for e in p.pcs.iter().chain(&p.soldiers).chain(&p.civilians) {
             assert!(gd.character_path(&e.rhs).is_some(), "missing {}.rhs", e.rhs);
         }
