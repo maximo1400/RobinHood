@@ -65,10 +65,6 @@ pub(super) const MELEE_MAX: f32 = 70.0;
 /// foot in the forest get 3 (`0x435d6e`) and then run off the map (`(6, 0xe8)`, `FUN_0044d1d0`) [bin];
 /// the engine does not count theirs [eng].
 pub const QUIVER: u16 = 20;
-/// Extra distance to a reserve on another area (`+500`) or layer (`+300`) (`FUN_00417ed0`:
-/// `0x41818b` `add esi, 0x1f4`, `0x4181a2` `add esi, 0x12c`) [bin].
-const OTHER_AREA_RESERVE_COST: f32 = 500.0;
-const OTHER_LAYER_COST: f32 = 300.0;
 /// An archer this close to a point stands on it [eng].
 const ARRIVED: f32 = 24.0;
 
@@ -430,12 +426,32 @@ impl Ai {
         self.start_lost_enemy_search(scene, i, at, way, tick);
     }
 
+    /// Whatever sends a bent archer running (retreat, archery path, cover behind a shield, arrows, flight, an
+    /// alarm), he first steps back from the wall: the walk element puts order 208 before the run
+    /// (`FUN_0046e2e0`) [bin]. His way waits until then ([`crate::scene::Scene::npc_leaves_parapet`]).
+    pub(super) fn step_back_from_parapet(&self, scene: &mut Scene) {
+        for n in &self.npcs {
+            let si = n.sprite;
+            if scene.npc_bent(si)
+                && !n.locked
+                && !scene.npc_struck(si)
+                && scene.sprites[si].motion.as_deref().is_some_and(|m| m.is_moving() && m.running)
+            {
+                scene.npc_unbend(si, true);
+            }
+        }
+    }
+
     /// Per step: an archer bent over a parapet who left the fight stands up; a blow, a script or a
     /// walk ends the pose at once.
     pub(super) fn straighten_archers(&self, scene: &mut Scene) {
+        self.step_back_from_parapet(scene); // sent off between two steps, by a script
         for i in 0..self.npcs.len() {
             let si = self.npcs[i].sprite;
             if !scene.npc_bent(si) {
+                continue;
+            }
+            if scene.npc_leaves_parapet(si) && !self.npcs[i].locked {
                 continue;
             }
             if scene.npc_struck(si) || self.npcs[i].locked || self.moving(scene, i) {
@@ -528,11 +544,6 @@ impl Ai {
         let covered = self.phalanx.bearer_of.contains_key(&i);
         let danger = !covered && self.archers_fear(i) && Self::archer_in_danger(scene, self.pos(scene, i), h);
         if danger && self.archer_retire(scene, i, hp) {
-            // Bent over the parapet he steps back first, then runs (`0x42b7ff`, `FUN_0046e2e0`).
-            if scene.npc_bent(si) && scene.npc_unbend(si, true) {
-                self.halt(scene, i);
-                (self.npcs[i].sub, self.npcs[i].next_act) = (sub::BOW_OBSERVING, 0);
-            }
             return true;
         }
         let range = scene.shoot_range_of(si);
@@ -587,60 +598,12 @@ impl Ai {
     /// Door point of the nearest open building with an arrow reserve (`FUN_00417ed0(0, 1)`) [bin],
     /// and its layer.
     ///
-    /// Matches `FUN_00417ed0`: skips doors closed/locked to the soldier (`door->vfunc0(1, human)`
-    /// at `0x417fff`), the building the soldier is already inside (`0x417fdb`), and for enemy
-    /// soldiers any building currently containing a hero (`0x4181b7..0x418324`); scores by
-    /// `dist + 500*(other area) + 300*(other layer)`. Game.exe does **not** check pathability in
-    /// `FUN_00417ed0` and does **not** try a second stocked building when the nearest open reserve
-    /// is unreachable (`FUN_00433680` runs straight to that one door; on `COULDNT-REACHPOINT`,
-    /// `0x42cd9e` → `FUN_0044d0b0` returns to duty via `vfunc 0(2)`, while the engine flees cleanly
-    /// in `out_of_arrows` instead of looping).
+    /// The door is picked by [`Ai::house_door`]. Game.exe does not try a second stocked building when the
+    /// nearest one is unreachable (`FUN_00433680` runs straight to that one door; on `COULDNT-REACHPOINT`,
+    /// `0x42cd9e` → `FUN_0044d0b0` returns to duty via `vfunc 0(2)`, while the engine flees cleanly in
+    /// `out_of_arrows` instead of looping).
     fn arrow_reserve(&self, scene: &Scene, i: usize) -> Option<(Vec2, u16)> {
-        let nav = scene.nav.as_ref()?;
-        let si = self.npcs[i].sprite;
-        let me = self.pos(scene, i);
-        let (area, layer, here_inside) = scene.sprites[si].motion.as_deref().map_or((None, 0, None), |m| {
-            (m.area, m.layer, m.climb.inside.then_some(m.area).flatten())
-        });
-        let user = crate::scene::door_user(&scene.actions, self, si);
-        let enemy = self.npcs[i].role == Role::Guard;
-        let mut door = 0;
-        let mut best: Option<(f32, Vec2, u16)> = None;
-        let mut building = 0;
-        for x in &scene.level.buildings {
-            let stocked = x.is_building && self.reserves.contains(&building);
-            building += usize::from(x.is_building);
-            for di in door..door + x.doors.len() {
-                let Some(link) = nav.door_links.get(di).copied().flatten().filter(|_| stocked) else { continue };
-                if !nav.is_link_open(link, user) {
-                    continue;
-                }
-                let lk = &nav.links[link];
-                let house = lk.b.area;
-                if here_inside == Some(house) {
-                    continue;
-                }
-                if enemy
-                    && scene.sprites.iter().enumerate().any(|(h, sp)| {
-                        sp.kind == crate::scene::SpriteKind::Hero
-                            && !scene.hero_down(h)
-                            && sp.motion.as_deref().is_some_and(|m| m.climb.inside && m.area == Some(house))
-                    })
-                {
-                    continue;
-                }
-                let end = lk.a;
-                let l = nav.areas[end.area].layer;
-                let d = dist(me, end.pos)
-                    + if area == Some(end.area) { 0.0 } else { OTHER_AREA_RESERVE_COST }
-                    + if l == layer { 0.0 } else { OTHER_LAYER_COST };
-                if best.is_none_or(|b| d < b.0) {
-                    best = Some((d, end.pos, l));
-                }
-            }
-            door += x.doors.len();
-        }
-        best.map(|b| (b.1, b.2))
+        self.house_door(scene, i, None, true).map(|d| (d.outside, d.layer))
     }
 
     #[cfg(test)]

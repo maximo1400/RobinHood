@@ -1215,7 +1215,7 @@ impl ScriptRuntime {
                     (true, true) if e.ai_lock_queues => Some(crate::ai::ScriptWatch::Queue),
                     (true, true) => Some(crate::ai::ScriptWatch::Drop),
                     // Walking in under a script: he reacts on arrival [eng: he may still be off the map].
-                    (true, false) if e.moving.is_some() => Some(crate::ai::ScriptWatch::Queue),
+                    (true, false) if e.moving.is_some() => Some(crate::ai::ScriptWatch::Walk),
                     (true, false) => Some(crate::ai::ScriptWatch::React),
                 };
                 scene.ai.set_script_watch(s, watch);
@@ -1337,10 +1337,12 @@ impl ScriptRuntime {
                 e.blipped = false;
                 continue;
             }
-            if pc_eyes.is_empty() {
+            let Some(si) = e.sprite else { continue };
+            // `FUN_00488b80` case 0: an allied soldier who sees him reveals him as well [bin].
+            if e.kind == EntityKind::Soldier && scene.ai.ally_sees(scene, si) {
+                e.blipped = false;
                 continue;
             }
-            let Some(si) = e.sprite else { continue };
             let target = scene.ai.eye_point(scene, si);
             let seen = pc_eyes.iter().any(|&(eye, mult)| {
                 let dx = target[0] - eye[0];

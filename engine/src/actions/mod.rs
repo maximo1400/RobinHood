@@ -4381,6 +4381,11 @@ impl Scene {
         queued
     }
 
+    /// Archer `i` is stepping back from the parapet (208); a run ordered meanwhile starts afterwards.
+    pub(crate) fn npc_leaves_parapet(&self, i: usize) -> bool {
+        self.actions.npcs.get(&i).is_some_and(|n| n.running.is_some_and(|r| r.anim == ids::LEAVE_PARAPET))
+    }
+
     /// A blow, a script or a walk ended the bent pose of archer `i`.
     pub(crate) fn npc_bend_broken(&mut self, i: usize) {
         if let Some(n) = self.actions.npcs.get_mut(&i) {
@@ -4686,7 +4691,9 @@ impl Scene {
             let Some(s) = self.sprites.get_mut(i) else {
                 return;
             };
-            if let Some(m) = s.motion.as_deref_mut() {
+            if let Some(m) = s.motion.as_deref_mut()
+                && act.anim != ids::LEAVE_PARAPET // he runs on from there
+            {
                 m.path.clear();
                 m.next = 0;
             }

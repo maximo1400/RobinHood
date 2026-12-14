@@ -1420,11 +1420,8 @@ fn unreachable_item_body_checks_and_civilian_alert_guard() {
     }
     // Place civilian right next to guard (< 50 px).
     let gp = s2.ai.pos(&s2, guard);
-    {
-        let cm = s2.sprites[cs].motion.as_deref_mut().unwrap();
-        cm.pos = (gp.0 + 10.0, gp.1);
-        s2.sprites[cs].pos = cm.feet();
-    }
+    let gl = s2.sprites[gs2].motion.as_deref().unwrap().layer;
+    place_at(&mut s2, cs, (gp.0 + 10.0, gp.1), gl);
     let mut tc = 0u64;
     for case in 0..3 {
         // Reset civilian to RUN_TO_ALERT_SOLDIERS pointing at guard.
@@ -1462,7 +1459,11 @@ fn unreachable_item_body_checks_and_civilian_alert_guard() {
         }
         tc += 1;
         s2.step(tc);
-        assert_eq!(s2.ai.npcs[civ].sub, sub::FLEEING_PANIC, "case {case}: civilian did not flee");
+        assert!(
+            matches!(s2.ai.npcs[civ].sub, sub::RUN_TO_DOOR | sub::FLEEING_PANIC),
+            "case {case}: civilian did not flee: {:#x}",
+            s2.ai.npcs[civ].sub
+        );
         assert_ne!(
             s2.ai.npcs[guard].sub,
             sub::SEEKING_COMBAT_ALERT_REACTIONTIME,
@@ -5549,4 +5550,276 @@ fn archer_lost_sight_respects_crouched_cover() {
         s.ai.npcs[g].main != main_state::ATTACKING
     });
     assert!(left_attacking, "archer stayed stuck in ATTACKING (lost={})", s.ai.npcs[g].lost);
+}
+
+/// Round 55 (`FUN_00488b80` case 0): an allied soldier who sees an enemy soldier the player has not made out
+/// yet reveals him, also while a script holds the ally; with a wall between them he does not.
+#[test]
+fn allied_soldier_reveals_the_enemy_he_sees() {
+    let Some(gd) = test_game_data() else { return };
+    for (walled, held) in [(false, false), (false, true), (true, false)] {
+        let mut s = Scene::load(&gd, "Emb01_FoA_EC").unwrap();
+        let f = s.ai.npcs.iter().position(|n| n.role == Role::Friendly && !s.sprites[n.sprite].hidden).unwrap();
+        let g = s.ai.npcs.iter().position(|n| n.role == Role::Guard && !s.sprites[n.sprite].hidden).unwrap();
+        let (fs, gs) = (s.ai.npcs[f].sprite, s.ai.npcs[g].sprite);
+        s.ai.prisms.clear();
+        s.ai.area_prism.clear();
+        let (fwd, layer) = (s.ai.view(&s, f).forward(), s.sprites[fs].motion.as_deref().unwrap().layer);
+        for other in s.ai.npcs.iter().filter(|n| n.role == Role::Friendly && n.sprite != fs).map(|n| n.sprite).collect::<Vec<_>>() {
+            s.sprites[other].hidden = true;
+        }
+        let p = s.ai.pos(&s, f);
+        place_at(&mut s, gs, (p.0 + fwd.0 * 120.0, p.1 + fwd.1 * 120.0), layer);
+        s.ai.set_locked(fs, held);
+        if walled {
+            let m = (p.0 + fwd.0 * 60.0, p.1 + fwd.1 * 60.0);
+            let wall = crate::formats::level::SightObstacle {
+                area: None,
+                areas: Vec::new(),
+                points: [(-30.0, -30.0), (30.0, -30.0), (30.0, 30.0), (-30.0, 30.0)].map(|d: (f32, f32)| [m.0 + d.0, m.1 + d.1, 0.0, 300.0]).to_vec(),
+                min: [m.0 - 30.0, m.1 - 30.0, 0.0],
+                max: [m.0 + 30.0, m.1 + 30.0, 300.0],
+                flags: crate::formats::level::WOAW_SIGHT,
+            };
+            s.ai.prisms = vec![perception::Prism::new(&wall)];
+        }
+        assert_eq!(s.ai.ally_sees(&s, gs), !walled, "walled {walled}, held {held}");
+        assert!(!s.ai.ally_sees(&s, fs), "he does not reveal his own side");
+    }
+}
+
+/// Round 55 (`FUN_0043a220` `param_5`): the searched place's layer counts, not the searcher's. A guard on
+/// another layer who lost a hero here still picks the spot ahead of the hero on the place's layer, and the
+/// looks at the place happen there.
+#[test]
+fn search_uses_the_layer_of_the_searched_place() {
+    let Some(gd) = test_game_data() else { return };
+    let mut s = Scene::load(&gd, "H01_Lin_VL").unwrap();
+    let g = find_open_melee_guard(&s).expect("melee guard");
+    let gs = s.ai.npcs[g].sprite;
+    lock_other_npcs(&mut s, &[g]);
+    for h in s.heroes() {
+        s.sprites[h].hidden = true;
+    }
+    let sps = s.ai.seek_points.clone();
+    let nav = s.nav.as_ref().unwrap();
+    let one_layer = |p: Vec2| {
+        let mut l: Vec<u16> = nav.areas_at(p).into_iter().map(|a| nav.areas[a].layer).collect();
+        l.dedup();
+        l.len() == 1
+    };
+    let (a, b) = sps
+        .iter()
+        .enumerate()
+        .filter(|(_, p)| one_layer(p.pos))
+        .flat_map(|(x, p)| sps.iter().enumerate().map(move |(y, q)| (x, p, y, q)))
+        .find(|(x, p, y, q)| x != y && p.layer == q.layer && (60.0..250.0).contains(&dist(p.pos, q.pos)))
+        .map(|(x, _, y, _)| (x, y))
+        .expect("two close seek points");
+    let (at, layer) = (sps[a].pos, sps[a].layer);
+    // The guard stands on another layer than the place.
+    let far = s.ai.pos(&s, g);
+    place_at(&mut s, gs, far, layer + 1);
+    assert_eq!(s.ai.place_layer(&s, g, at), layer);
+    let pref = crate::anim::dir_from_vector(sps[b].pos.0 - at.0, sps[b].pos.1 - at.1);
+    let mut ai = std::mem::take(&mut s.ai);
+    ai.start_seek_search_dir(&mut s, g, at, 10.0, SEEK_FLAG_LOOK_DIRECTED | SEEK_FLAG_QUIET, Some(pref), 0);
+    s.ai = ai;
+    let q = s.ai.seek_queue_of(gs).expect("queue");
+    assert!(q.iter().any(|st| st.point.is_some_and(|k| sps[k].layer == layer)), "no spot ahead: {q:?}");
+    let last = q.back().unwrap();
+    assert_eq!((last.point, last.pos, last.layer), (None, at, layer));
+}
+
+fn civilian_alone(gd: &crate::gamedata::GameData, level: &str) -> (Scene, usize) {
+    let mut s = Scene::load(gd, level).unwrap();
+    let c = s
+        .ai
+        .npcs
+        .iter()
+        .position(|n| n.role == Role::Civilian && !s.sprites[n.sprite].hidden && !s.world.beggars.is_beggar(n.sprite))
+        .expect("civilian");
+    for h in s.heroes() {
+        s.sprites[h].hidden = true;
+    }
+    lock_other_npcs(&mut s, &[c]);
+    (s, c)
+}
+
+/// Round 55 (`FUN_004132d0`, `0x411462`): a frightened civilian runs into a house, hides there 500..999 ticks
+/// and comes out again.
+#[test]
+fn civilian_flees_into_a_house_and_comes_out_again() {
+    let Some(gd) = test_game_data() else { return };
+    let (mut s, c) = civilian_alone(&gd, "H01_Lin_VL");
+    let cs = s.ai.npcs[c].sprite;
+    let me = s.ai.pos(&s, c);
+    let door = s.ai.house_door(&s, c, None, false).expect("a house in Lincoln");
+    // The enemy stands on the far side from that door.
+    let enemy = (me.0 - (door.outside.0 - me.0).signum() * 80.0, me.1 - (door.outside.1 - me.1).signum() * 80.0);
+    let away = s.ai.house_door(&s, c, Some(enemy), false).expect("a door away from the enemy");
+    let mut ai = std::mem::take(&mut s.ai);
+    ai.flee_from(&mut s, c, Some(enemy), flee::RUNS, 0);
+    s.ai = ai;
+    assert_eq!((s.ai.npcs[c].main, s.ai.npcs[c].sub), (main_state::FLEEING, sub::RUN_TO_DOOR));
+    let (mut hid, mut out) = (None, None);
+    for t in 1..=6000u64 {
+        s.step(t);
+        let n = &s.ai.npcs[c];
+        let m = s.sprites[cs].motion.as_deref().unwrap();
+        if hid.is_none() && n.sub == sub::HIDING {
+            assert!(m.climb.inside && s.sprites[cs].hidden, "he hides indoors");
+            assert_eq!(m.area, Some(away.house));
+            hid = Some(t);
+        }
+        if let Some(h) = hid
+            && n.main == main_state::DEFAULT
+            && out.is_none()
+        {
+            assert!((500..1000).contains(&(t - h)), "hid for {} ticks", t - h);
+            out = Some(t);
+        }
+        if out.is_some() && !s.sprites[cs].hidden {
+            return;
+        }
+    }
+    panic!("hid {hid:?}, left {out:?}");
+}
+
+/// Round 55 (`0x411502..0x4118d1`): without a door he runs in short straight lines away from the enemy, then
+/// hides where he is. A hero walking by does not bother him, a fighting one sends him off again.
+#[test]
+fn civilian_without_a_house_runs_in_panic() {
+    let Some(gd) = test_game_data() else { return };
+    let h = Scene::load(&gd, "H01_Lin_VL").unwrap().heroes()[0];
+    let (mut s, c) = civilian_alone(&gd, "H01_Lin_VL");
+    s.level.buildings.clear();
+    assert_eq!(s.ai.house_door(&s, c, None, false), None);
+    let cs = s.ai.npcs[c].sprite;
+    let me = s.ai.pos(&s, c);
+    let enemy = (me.0 + 40.0, me.1);
+    let mut ai = std::mem::take(&mut s.ai);
+    ai.flee_from(&mut s, c, Some(enemy), flee::RUNS, 0);
+    s.ai = ai;
+    assert_eq!(s.ai.npcs[c].sub, sub::FLEEING_PANIC);
+    let mut far = 0.0f32;
+    let mut end = None;
+    for t in 1..=3000u64 {
+        s.step(t);
+        far = far.max(dist(s.ai.pos(&s, c), enemy));
+        if s.ai.npcs[c].sub == sub::HIDING {
+            end = Some(t);
+            break;
+        }
+        assert_eq!(s.ai.npcs[c].sub, sub::FLEEING_PANIC);
+        assert!(s.sprites[cs].motion.as_deref().unwrap().running);
+    }
+    let end = end.expect("the runs end");
+    assert!(far > 150.0, "got only {far} px away");
+    // A hero in front of him, first at peace, then in a sword fight.
+    let gs = s.ai.npcs.iter().find(|n| n.role == Role::Guard).unwrap().sprite;
+    s.ai.prisms.clear();
+    s.ai.area_prism.clear();
+    s.sprites[h].hidden = false;
+    stand(&mut s, h);
+    // Back on open ground: where he ended up he may have nowhere to run.
+    let layer = s.sprites[cs].motion.as_deref().unwrap().layer;
+    place_at(&mut s, cs, me, layer);
+    let cp = s.ai.pos(&s, c);
+    let f = s.ai.view(&s, c).forward();
+    place_at(&mut s, h, (cp.0 + f.0 * 40.0, cp.1 + f.1 * 40.0), layer);
+    s.step(end + 1);
+    let v = s.ai.visibility(&s, c, h);
+    assert!(v > 0.0, "{v} at {:?} from {cp:?} facing {f:?}", s.ai.view(&s, c).forward());
+    assert_eq!(s.ai.npcs[c].sub, sub::HIDING, "a hero at peace");
+    let g = s.ai.npc_of(gs).unwrap();
+    (s.ai.npcs[g].sub, s.ai.npcs[g].target) = (sub::SWORDFIGHT, Some(h));
+    s.ai.npcs[g].locks = LockOwner::Combat as u8; // keeps his state
+    s.step(end + 2);
+    assert_eq!(s.ai.npcs[c].sub, sub::FLEEING_PANIC, "a hero in a fight");
+}
+
+/// Round 55: EVENT-STOP (0x46) goes through the event entry `FUN_00410620`: lost while locked, kept for
+/// the unlock with the queue flag, and it stops a man whom a sequence merely walks about.
+#[test]
+fn event_stop_passes_the_script_lock_like_other_events() {
+    let Some(gd) = test_game_data() else { return };
+    for watch in [ScriptWatch::Drop, ScriptWatch::Queue, ScriptWatch::Walk, ScriptWatch::React] {
+        let mut s = patrol_scene(&gd, "H07_Not_MK", 400);
+        for h in s.heroes() {
+            s.sprites[h].hidden = true;
+        }
+        let i = (0..s.ai.npcs.len())
+            .find(|&i| s.ai.npcs[i].role == Role::Guard && !s.ai.npcs[i].locked && !s.sprites[s.ai.npcs[i].sprite].hidden)
+            .unwrap();
+        let si = s.ai.npcs[i].sprite;
+        s.ai.set_locked(si, true);
+        s.ai.set_script_watch(si, Some(watch));
+        s.step(401);
+        with_ai(&mut s, |ai, s| ai.on_event_stop(s, si));
+        assert_eq!(s.ai.npcs[i].sub, sub::SCRIPT_DRIVEN, "{watch:?}: the lock still holds");
+        let breaks = matches!(watch, ScriptWatch::Walk | ScriptWatch::React);
+        assert_eq!(s.ai.take_script_breaks().contains(&si), breaks, "{watch:?}");
+        let mut w = crate::save::codec::BinWriter::new();
+        s.ai.serialize_script_watch(&mut w);
+        let bytes = w.into_bytes();
+        s.ai.restore_script_watch(&mut crate::save::codec::BinReader::new(&bytes)).unwrap();
+        s.ai.set_locked(si, false);
+        s.step(402);
+        let stopped = s.ai.npcs[i].sub == sub::SEEKING_GOT_STOP_EVENT;
+        assert_eq!(stopped, watch != ScriptWatch::Drop, "{watch:?}");
+    }
+}
+
+/// Round 55 (`FUN_0046e2e0`): whatever sends a bent archer running, he first steps back from the parapet
+/// (208) on the spot; a mere walk needs no such step.
+#[test]
+fn bent_archer_steps_back_before_any_run() {
+    let Some(gd) = test_game_data() else { return };
+    use crate::actions::ids;
+    for run in [true, false] {
+        let mut s = Scene::load(&gd, "H09_Not_VL").unwrap();
+        for h in s.heroes() {
+            s.sprites[h].hidden = true;
+        }
+        let has = |s: &Scene, i: usize| crate::anim::AnimTable::new(s.sprites[i].object()).has(ids::LEAVE_PARAPET);
+        let (g, to) = (0..s.ai.npcs.len())
+            .filter(|&g| s.ai.npcs[g].ranged && !s.sprites[s.ai.npcs[g].sprite].hidden && has(&s, s.ai.npcs[g].sprite))
+            .find_map(|g| {
+                let m = s.sprites[s.ai.npcs[g].sprite].motion.as_deref()?;
+                let a = &s.nav.as_ref()?.areas[m.area?];
+                let half = s.nav.as_ref()?.half;
+                (0..16u8).find_map(|k| {
+                    let v = crate::anim::dir_vector(k);
+                    let to = (m.pos.0 + v.0 * 60.0, m.pos.1 + v.1 * 60.0);
+                    (a.point_free(to, half) && a.segment_free(m.pos, to, half)).then_some((g, to))
+                })
+            })
+            .expect("an archer with room");
+        let gs = s.ai.npcs[g].sprite;
+        let lone: Vec<usize> = vec![g];
+        lock_other_npcs(&mut s, &lone);
+        s.step(1);
+        s.actions.npcs.get_mut(&gs).unwrap().bent = true;
+        let from = s.ai.pos(&s, g);
+        let tick = s.actions.now;
+        with_ai(&mut s, |ai, s| {
+            ai.npcs[g].prog.clear();
+            ai.set(g, main_state::FLEEING, sub::FLEEING_PANIC, u64::MAX);
+            assert!(ai.go_to(s, g, to, None, run));
+        });
+        let mut back = 0;
+        for t in 1..=200u64 {
+            s.step(tick + t);
+            if s.sprites[gs].anim == ids::LEAVE_PARAPET {
+                assert_eq!(s.ai.pos(&s, g), from, "he steps back before he runs");
+                back += 1;
+            } else if dist(s.ai.pos(&s, g), from) > 20.0 {
+                break;
+            }
+        }
+        assert_eq!(back > 3, run, "run {run}: 208 for {back} ticks");
+        assert!(!s.npc_bent(gs));
+        assert!(dist(s.ai.pos(&s, g), from) > 20.0, "run {run}: he never left");
+    }
 }
