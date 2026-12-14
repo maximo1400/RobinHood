@@ -1,138 +1,35 @@
-//! Script VM interpreter for `.scb` bytecode (`VMCore` / `SBSimpleVirtualMachine`).
+//! Interpreter of the 48 opcodes (`VMCore` / `SBSimpleVirtualMachine`, `notes/scripts.md`).
 
-use crate::error::VmError;
+use crate::error::{Fault, VmError};
 use crate::host::NativeHost;
-use crate::natives_table::{ThunkReturn, native_sig};
-use crate::scb::{Instruction, Operand, Script, ScriptClass, Storage};
-use crate::sequence::{RecordedAction, SequenceBuilder};
+use crate::natives_table::native_sig;
+use crate::scb::{Instruction, Operand, Script, Storage};
+use crate::sequence::{RecordedAction, Sequence, SequenceStep};
 use crate::value::{NativeArg, Value};
 
-const DEFAULT_MAX_CALL_DEPTH: usize = 256;
-
-/// Summary of executing a single script handler or function.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// Outcome of one handler.
+#[derive(Clone, Copy, Debug)]
 pub struct ExecutionResult {
     pub return_value: Option<Value>,
     pub steps: usize,
 }
 
-/// Summary of running a mission's startup sequence (`StartUp.Initialize`, object `Initialize`,
-/// `StartUp.PostInitialize`).
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct StartupReport {
-    pub handlers_run: usize,
-    pub total_steps: usize,
-}
-
-/// Engine-called event handlers recovered from `Game.exe` (`notes/scripts.md`).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum EventHandler {
-    Initialize,
-    PostInitialize,
-    Hourglass,
-    CheckVictoryCondition,
-    Finalize,
-    ProcessMessage,
-    ActionChange,
-    FilterAIEvent,
-    EnterZone,
-    ExitZone,
-    ReachPoint,
-    IsTaken,
-    ActivatedByArrow,
-    ActivatedBySword,
-    ActivatedByHand,
-    ActivatedByLever,
-    ActivatedBySearch,
-    ActivatedByStone,
-    ActivatedByApple,
-    ActivatedByHeal,
-    ActivatedByMoney,
-    ActivatedByListenable,
-    Debrief,
-}
-
-impl EventHandler {
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Initialize => "Initialize",
-            Self::PostInitialize => "PostInitialize",
-            Self::Hourglass => "Hourglass",
-            Self::CheckVictoryCondition => "CheckVictoryCondition",
-            Self::Finalize => "Finalize",
-            Self::ProcessMessage => "ProcessMessage",
-            Self::ActionChange => "ActionChange",
-            Self::FilterAIEvent => "FilterAIEvent",
-            Self::EnterZone => "EnterZone",
-            Self::ExitZone => "ExitZone",
-            Self::ReachPoint => "ReachPoint",
-            Self::IsTaken => "IsTaken",
-            Self::ActivatedByArrow => "ActivatedByArrow",
-            Self::ActivatedBySword => "ActivatedBySword",
-            Self::ActivatedByHand => "ActivatedByHand",
-            Self::ActivatedByLever => "ActivatedByLever",
-            Self::ActivatedBySearch => "ActivatedBySearch",
-            Self::ActivatedByStone => "ActivatedByStone",
-            Self::ActivatedByApple => "ActivatedByApple",
-            Self::ActivatedByHeal => "ActivatedByHeal",
-            Self::ActivatedByMoney => "ActivatedByMoney",
-            Self::ActivatedByListenable => "ActivatedByListenable",
-            Self::Debrief => "Debrief",
-        }
-    }
-}
-
-/// Per-class-instance persistent VM state (`H` variable block).
+/// Persistent variables (`H`) of one class.
 #[derive(Clone, Debug)]
 pub struct VmInstance {
-    pub class_index: usize,
     pub h_vars: Vec<u32>,
 }
 
-impl VmInstance {
-    pub fn new(class_index: usize, cls: &ScriptClass) -> Self {
-        let slots = (cls.var_block_size as usize).div_ceil(4);
-        Self { class_index, h_vars: vec![0; slots] }
-    }
-
-}
-
-#[derive(Clone, Debug)]
+#[derive(Default)]
 struct Frame {
     params: Vec<u32>,
     locals: Vec<u32>,
     temps: Vec<u32>,
-    return_pc: Option<usize>,
-    last_call_return: Value,
+    last_call_return: u32,
 }
 
-impl Frame {
-    fn new(params: Vec<u32>, locals_size: usize, temps_size: usize, return_pc: Option<usize>) -> Self {
-        Self {
-            params,
-            locals: vec![0; locals_size.div_ceil(4)],
-            temps: vec![0; temps_size.div_ceil(4)],
-            return_pc,
-            last_call_return: Value::ZERO,
-        }
-    }
-
-    fn resize_blocks(&mut self, locals_size: u16, temps_size: u16) {
-        let l_slots = (locals_size as usize).div_ceil(4);
-        let t_slots = (temps_size as usize).div_ceil(4);
-        if self.locals.len() != l_slots {
-            self.locals.resize(l_slots, 0);
-        }
-        self.locals.fill(0);
-        if self.temps.len() != t_slots {
-            self.temps.resize(t_slots, 0);
-        }
-        self.temps.fill(0);
-    }
-}
-
-/// Runtime holding a parsed [`Script`] and one [`VmInstance`] per class in the script.
-#[derive(Clone, Debug)]
+/// A [`Script`] with one [`VmInstance`] per class.
+#[derive(Clone, Debug, Default)]
 pub struct MissionVm {
     pub script: Script,
     pub instances: Vec<VmInstance>,
@@ -141,803 +38,282 @@ pub struct MissionVm {
 }
 
 impl MissionVm {
-    /// Instantiates every class in `script` (`StartUp` plus every level object class).
     pub fn new(script: Script) -> Self {
         let instances = script
             .classes
             .iter()
-            .enumerate()
-            .map(|(idx, cls)| VmInstance::new(idx, cls))
+            .map(|cls| VmInstance { h_vars: vec![0; (cls.var_block_size as usize).div_ceil(4)] })
             .collect();
-        Self {
-            script,
-            instances,
-            g_vars: Vec::new(),
-            max_call_depth: DEFAULT_MAX_CALL_DEPTH,
-        }
+        Self { script, instances, g_vars: Vec::new(), max_call_depth: 256 }
     }
 
     pub fn startup_index(&self) -> Option<usize> {
         self.script.class_index("StartUp")
     }
 
-    pub fn instance_index_by_object_id(&self, object_id: u32) -> Option<usize> {
-        self.script.object_ids.get(&object_id).copied()
-    }
-
-    pub fn instance(&self, index: usize) -> Option<&VmInstance> {
-        self.instances.get(index)
-    }
-
-    /// Executes `StartUp.Initialize(0)`, `Initialize()` on every object class,
-    /// and `StartUp.PostInitialize()` using `budget` instructions per handler.
-    pub fn run_startup(
-        &mut self,
-        host: &mut dyn NativeHost,
-        budget_per_handler: usize,
-    ) -> Result<StartupReport, VmError> {
-        let mut handlers_run = 0usize;
-        let mut total_steps = 0usize;
-
-        if let Some(startup_idx) = self.startup_index()
-            && let Some(func) = self.script.classes[startup_idx].func("Initialize")
-        {
-            let args = vec![Value::ZERO; func.nparams()];
-            let res = self.call_handler(startup_idx, "Initialize", &args, host, budget_per_handler)?;
-            handlers_run += 1;
-            total_steps += res.steps;
-        }
-
-        let startup_idx = self.startup_index();
-        for idx in 0..self.script.classes.len() {
-            if Some(idx) == startup_idx {
-                continue;
-            }
-            if let Some(func) = self.script.classes[idx].func("Initialize") {
+    /// Runs `StartUp.Initialize`, `Initialize` of every object class and `StartUp.PostInitialize`,
+    /// with zero arguments and `budget` instructions each; returns the number of handlers and instructions.
+    pub fn run_startup(&mut self, host: &mut dyn NativeHost, budget: usize) -> Result<(usize, usize), VmError> {
+        let startup = self.startup_index();
+        let objects = (0..self.script.classes.len()).filter(|&i| Some(i) != startup);
+        let order = startup
+            .into_iter()
+            .chain(objects)
+            .map(|i| (i, "Initialize"))
+            .chain(startup.map(|i| (i, "PostInitialize")));
+        let (mut handlers, mut steps) = (0, 0);
+        for (idx, name) in order {
+            if let Some(func) = self.script.classes[idx].func(name) {
                 let args = vec![Value::ZERO; func.nparams()];
-                let res = self.call_handler(idx, "Initialize", &args, host, budget_per_handler)?;
-                handlers_run += 1;
-                total_steps += res.steps;
+                steps += self.call_handler(idx, name, &args, host, budget)?.steps;
+                handlers += 1;
             }
         }
-
-        if let Some(startup_idx) = startup_idx
-            && let Some(func) = self.script.classes[startup_idx].func("PostInitialize")
-        {
-            let args = vec![Value::ZERO; func.nparams()];
-            let res =
-                self.call_handler(startup_idx, "PostInitialize", &args, host, budget_per_handler)?;
-            handlers_run += 1;
-            total_steps += res.steps;
-        }
-
-        Ok(StartupReport { handlers_run, total_steps })
+        Ok((handlers, steps))
     }
 
-    /// Calls an [`EventHandler`] on `instance_idx` if present; returns `Ok(None)` if the class
-    /// does not define that handler.
-    pub fn dispatch_event(
-        &mut self,
-        instance_idx: usize,
-        event: EventHandler,
-        args: &[Value],
-        host: &mut dyn NativeHost,
-        budget: usize,
-    ) -> Result<Option<ExecutionResult>, VmError> {
-        let cls = self
-            .script
-            .classes
-            .get(instance_idx)
-            .ok_or_else(|| VmError::ClassNotFound(format!("index {instance_idx}")))?;
-        if cls.func(event.as_str()).is_none() {
-            return Ok(None);
-        }
-        self.call_handler(instance_idx, event.as_str(), args, host, budget).map(Some)
-    }
-
-    /// Calls a named function/handler on `instance_idx`, executing up to `budget` quads.
+    /// Calls function `func_name` of class `class_index`, executing up to `budget` instructions.
     pub fn call_handler(
         &mut self,
-        instance_idx: usize,
+        class_index: usize,
         func_name: &str,
         args: &[Value],
         host: &mut dyn NativeHost,
         budget: usize,
     ) -> Result<ExecutionResult, VmError> {
-        let cls = self
-            .script
-            .classes
-            .get(instance_idx)
-            .ok_or_else(|| VmError::ClassNotFound(format!("index {instance_idx}")))?;
-        let func = cls.func(func_name).ok_or_else(|| VmError::FunctionNotFound {
-            class_name: cls.name.clone(),
-            func_name: func_name.to_string(),
+        let cls = self.script.classes.get(class_index).ok_or(VmError::ClassNotFound(class_index))?;
+        let names = || (cls.name.clone(), func_name.to_string());
+        let func = cls.func(func_name).ok_or_else(|| {
+            let (class_name, func_name) = names();
+            VmError::FunctionNotFound { class_name, func_name }
         })?;
-        let expected_args = func.nparams();
-        if args.len() != expected_args {
-            return Err(VmError::WrongArgCount {
-                class_name: cls.name.clone(),
-                func_name: func_name.to_string(),
-                expected: expected_args,
-                got: args.len(),
-            });
+        if args.len() != func.nparams() {
+            let (class_name, func_name) = names();
+            return Err(VmError::WrongArgCount { class_name, func_name, expected: func.nparams(), got: args.len() });
         }
-
         host.enter_handler(&cls.name, cls.object_id(), func_name);
 
-        let initial_frame = Frame::new(
-            args.iter().map(|v| v.as_u32()).collect(),
-            func.locals_size as usize,
-            func.temps_size as usize,
-            None,
-        );
-        let mut pc = func.start as usize;
-        let mut frames = vec![initial_frame];
-        let mut pending_params: Vec<u32> = Vec::new();
-        let mut pending_native_params: Vec<u32> = Vec::new();
-        let mut last_native_return = Value::ZERO;
-        let mut active_sequence: Option<SequenceBuilder> = None;
-        let mut steps = 0usize;
-
-        let h_vars = &mut self.instances[instance_idx].h_vars;
-        let g_vars = &mut self.g_vars;
-        let max_depth = self.max_call_depth;
-
-        loop {
+        let mut run = Run {
+            g_vars: &mut self.g_vars,
+            h_vars: &mut self.instances[class_index].h_vars,
+            max_depth: self.max_call_depth,
+            pc: func.start as usize,
+            frame: Frame { params: args.iter().map(|v| v.0).collect(), ..Frame::default() },
+            callers: Vec::new(),
+            params: Vec::new(),
+            native_params: Vec::new(),
+            native_return: Value::ZERO,
+            sequence: None,
+        };
+        let mut steps = 0;
+        let result = loop {
             if steps >= budget {
-                return Err(VmError::BudgetExceeded {
-                    class_name: cls.name.clone(),
-                    pc,
-                    budget,
-                });
+                break Err(Fault::BudgetExceeded { budget });
             }
             steps += 1;
+            let Some(&instruction) = cls.quads.get(run.pc) else {
+                break Err(Fault::PcOutOfBounds { quad_count: cls.quads.len() });
+            };
+            match run.step(instruction, host) {
+                Ok(None) => {}
+                Ok(Some(return_value)) => break Ok(ExecutionResult { return_value, steps }),
+                Err(fault) => break Err(fault),
+            }
+        };
+        result.map_err(|fault| VmError::Fault { class_name: cls.name.clone(), pc: run.pc, fault })
+    }
+}
 
-            let quad = cls.quads.get(pc).ok_or_else(|| VmError::PcOutOfBounds {
-                class_name: cls.name.clone(),
-                pc,
-                quad_count: cls.quads.len(),
-            })?;
+/// State of one running handler.
+struct Run<'a> {
+    g_vars: &'a mut Vec<u32>,
+    h_vars: &'a mut Vec<u32>,
+    max_depth: usize,
+    pc: usize,
+    frame: Frame,
+    /// Suspended frames with the instruction they continue at.
+    callers: Vec<(Frame, usize)>,
+    params: Vec<u32>,
+    native_params: Vec<u32>,
+    native_return: Value,
+    /// Level and content of the sequence being recorded.
+    sequence: Option<(u32, Sequence)>,
+}
 
-            match quad.instr {
-                Instruction::Empty => {
-                    return Err(VmError::EmptyOpcode { class_name: cls.name.clone(), pc });
+impl Run<'_> {
+    fn slot(&mut self, op: Operand) -> Result<&mut u32, Fault> {
+        let index = usize::from(op.offset / 4);
+        let bank = match op.storage {
+            Storage::Global => {
+                // Grows on demand, like `VMArray`.
+                if index >= self.g_vars.len() {
+                    self.g_vars.resize(index + 1, 0);
                 }
-                Instruction::Nop => {
-                    pc += 1;
-                }
-                Instruction::Param(op) => {
-                    let frame = frames.last().ok_or_else(|| VmError::CallStackEmpty {
-                        class_name: cls.name.clone(),
-                        pc,
-                    })?;
-                    let val = read_op(&cls.name, pc, op, g_vars, h_vars, frame)?;
-                    pending_params.push(val);
-                    pc += 1;
-                }
-                Instruction::BeginFunc { locals_size, temps_size } => {
-                    let frame = frames.last_mut().ok_or_else(|| VmError::CallStackEmpty {
-                        class_name: cls.name.clone(),
-                        pc,
-                    })?;
-                    frame.resize_blocks(locals_size, temps_size);
-                    pc += 1;
-                }
-                Instruction::EndFunc => {
-                    return Err(VmError::EndFuncReached { class_name: cls.name.clone(), pc });
-                }
-                Instruction::Call(target) => {
-                    if frames.len() >= max_depth {
-                        return Err(VmError::CallDepthExceeded {
-                            class_name: cls.name.clone(),
-                            pc,
-                            max_depth,
-                        });
-                    }
-                    let target_pc = target as usize;
-                    if target_pc >= cls.quads.len() {
-                        return Err(VmError::PcOutOfBounds {
-                            class_name: cls.name.clone(),
-                            pc: target_pc,
-                            quad_count: cls.quads.len(),
-                        });
-                    }
-                    let called_params = core::mem::take(&mut pending_params);
-                    let (locals_size, temps_size) = match cls.func_at(target) {
-                        Some(f) => (f.locals_size as usize, f.temps_size as usize),
-                        None => (0, 0),
-                    };
-                    frames.push(Frame::new(called_params, locals_size, temps_size, Some(pc + 1)));
-                    pc = target_pc;
-                }
-                Instruction::Return => {
-                    let frame = frames.pop().ok_or_else(|| VmError::CallStackEmpty {
-                        class_name: cls.name.clone(),
-                        pc,
-                    })?;
-                    match frame.return_pc {
-                        Some(next_pc) => pc = next_pc,
-                        None => return Ok(ExecutionResult { return_value: None, steps }),
-                    }
-                }
-                Instruction::ReturnV(op) => {
-                    let val = {
-                        let frame = frames.last().ok_or_else(|| VmError::CallStackEmpty {
-                            class_name: cls.name.clone(),
-                            pc,
-                        })?;
-                        Value(read_op(&cls.name, pc, op, g_vars, h_vars, frame)?)
-                    };
-                    let frame = frames.pop().ok_or_else(|| VmError::CallStackEmpty {
-                        class_name: cls.name.clone(),
-                        pc,
-                    })?;
-                    match frame.return_pc {
-                        Some(next_pc) => {
-                            if let Some(caller) = frames.last_mut() {
-                                caller.last_call_return = val;
-                            }
-                            pc = next_pc;
-                        }
-                        None => return Ok(ExecutionResult { return_value: Some(val), steps }),
-                    }
-                }
-                Instruction::GetParam { dst, offset } => {
-                    let frame = frames.last_mut().ok_or_else(|| VmError::CallStackEmpty {
-                        class_name: cls.name.clone(),
-                        pc,
-                    })?;
-                    if offset % 4 != 0 {
-                        return Err(VmError::InvalidParamOffset {
-                            class_name: cls.name.clone(),
-                            pc,
-                            offset,
-                        });
-                    }
-                    let slot = (offset / 4) as usize;
-                    let val = *frame.params.get(slot).ok_or_else(|| {
-                        VmError::InvalidParamOffset { class_name: cls.name.clone(), pc, offset }
-                    })?;
-                    write_op(&cls.name, pc, dst, val, g_vars, h_vars, frame)?;
-                    pc += 1;
-                }
-                Instruction::SetParam { src, offset } => {
-                    let frame = frames.last_mut().ok_or_else(|| VmError::CallStackEmpty {
-                        class_name: cls.name.clone(),
-                        pc,
-                    })?;
-                    if offset % 4 != 0 {
-                        return Err(VmError::InvalidParamOffset {
-                            class_name: cls.name.clone(),
-                            pc,
-                            offset,
-                        });
-                    }
-                    let val = read_op(&cls.name, pc, src, g_vars, h_vars, frame)?;
-                    let slot = (offset / 4) as usize;
-                    if slot >= frame.params.len() {
-                        frame.params.resize(slot + 1, 0);
-                    }
-                    frame.params[slot] = val;
-                    pc += 1;
-                }
-                Instruction::GetReturn(dst) => {
-                    let frame = frames.last_mut().ok_or_else(|| VmError::CallStackEmpty {
-                        class_name: cls.name.clone(),
-                        pc,
-                    })?;
-                    let val = frame.last_call_return.as_u32();
-                    write_op(&cls.name, pc, dst, val, g_vars, h_vars, frame)?;
-                    pc += 1;
-                }
-                Instruction::NativeParam(op) => {
-                    let frame = frames.last().ok_or_else(|| VmError::CallStackEmpty {
-                        class_name: cls.name.clone(),
-                        pc,
-                    })?;
-                    let val = read_op(&cls.name, pc, op, g_vars, h_vars, frame)?;
-                    pending_native_params.push(val);
-                    pc += 1;
-                }
-                Instruction::NativeCall(raw_idx) => {
-                    let idx = u16::try_from(raw_idx).ok();
-                    let sig = idx.and_then(native_sig).ok_or_else(|| VmError::UnknownNative {
-                        class_name: cls.name.clone(),
-                        pc,
-                        index: raw_idx,
-                    })?;
-                    let idx = sig.index;
-                    let pushed = pending_native_params.len();
-                    if pushed != sig.args.len() {
-                        pending_native_params.clear();
-                        return Err(VmError::NativeArgCountMismatch {
-                            class_name: cls.name.clone(),
-                            pc,
-                            index: idx,
-                            expected: sig.args.len(),
-                            got: pushed,
-                        });
-                    }
+                &mut *self.g_vars
+            }
+            Storage::Class => &mut *self.h_vars,
+            Storage::Local => &mut self.frame.locals,
+            Storage::Temp => &mut self.frame.temps,
+        };
+        bank.get_mut(index).filter(|_| op.offset.is_multiple_of(4)).ok_or(Fault::InvalidOperand(op))
+    }
 
-                    let typed_args: Vec<NativeArg> = pending_native_params
-                        .drain(..)
-                        .zip(sig.args.iter().copied())
-                        .map(|(raw, kind)| NativeArg::from_raw(kind, raw))
-                        .collect();
+    fn get(&mut self, op: Operand) -> Result<u32, Fault> {
+        self.slot(op).copied()
+    }
 
-                    let raw_ret = host.call(idx, &typed_args).map_err(|error| VmError::Host {
-                        class_name: cls.name.clone(),
-                        pc,
-                        index: idx,
-                        error,
-                    })?;
+    /// Executes one instruction; `Some` = the handler ended, with its return value.
+    fn step(&mut self, instruction: Instruction, host: &mut dyn NativeHost) -> Result<Option<Option<Value>>, Fault> {
+        let mut next = self.pc + 1;
+        match instruction {
+            Instruction::Empty => return Err(Fault::EmptyOpcode),
+            Instruction::EndFunc => return Err(Fault::EndFuncReached),
+            Instruction::Nop => {}
+            Instruction::Param(op) => {
+                let v = self.get(op)?;
+                self.params.push(v);
+            }
+            Instruction::BeginFunc { locals_size, temps_size } => {
+                self.frame.locals = vec![0; usize::from(locals_size).div_ceil(4)];
+                self.frame.temps = vec![0; usize::from(temps_size).div_ceil(4)];
+            }
+            Instruction::Call(target) => {
+                if self.callers.len() + 1 >= self.max_depth {
+                    return Err(Fault::CallDepthExceeded { max_depth: self.max_depth });
+                }
+                let called = Frame { params: std::mem::take(&mut self.params), ..Frame::default() };
+                self.callers.push((std::mem::replace(&mut self.frame, called), next));
+                next = target as usize;
+            }
+            Instruction::Return | Instruction::ReturnV(_) => {
+                let value = match instruction {
+                    Instruction::ReturnV(op) => Some(self.get(op)?),
+                    _ => None,
+                };
+                let Some((caller, return_pc)) = self.callers.pop() else { return Ok(Some(value.map(Value))) };
+                self.frame = caller;
+                // A plain RETURN leaves the last value.
+                if let Some(v) = value {
+                    self.frame.last_call_return = v;
+                }
+                next = return_pc;
+            }
+            Instruction::GetParam { dst, offset } => {
+                let fault = Fault::InvalidParamOffset(offset);
+                let param = self.frame.params.get(offset as usize / 4).filter(|_| offset.is_multiple_of(4));
+                *self.slot(dst)? = *param.ok_or(fault)?;
+            }
+            Instruction::SetParam { src, offset } => {
+                if !offset.is_multiple_of(4) {
+                    return Err(Fault::InvalidParamOffset(offset));
+                }
+                let value = self.get(src)?;
+                let index = offset as usize / 4;
+                if index >= self.frame.params.len() {
+                    self.frame.params.resize(index + 1, 0);
+                }
+                self.frame.params[index] = value;
+            }
+            Instruction::GetReturn(dst) => *self.slot(dst)? = self.frame.last_call_return,
+            Instruction::NativeParam(op) => {
+                let v = self.get(op)?;
+                self.native_params.push(v);
+            }
+            Instruction::NativeCall(index) => self.native_call(index, host)?,
+            Instruction::NativeGetReturn(dst) => *self.slot(dst)? = self.native_return.0,
+            // Unresolved jump of the compiler (H10_Yor_VL): `VMCore::Run` stops at pc -1.
+            Instruction::Goto(u32::MAX) => return Ok(Some(None)),
+            Instruction::Goto(target) => next = target as usize,
+            Instruction::If { when, cond, target } => {
+                if (self.get(cond)? != 0) == when {
+                    next = target as usize;
+                }
+            }
+            Instruction::Mov { dst, src } => *self.slot(dst)? = self.get(src)?,
+            Instruction::LdI { dst, value } => *self.slot(dst)? = value as u32,
+            Instruction::LdF { dst, value } => *self.slot(dst)? = value.to_bits(),
+            Instruction::Unary { op, dst, src } => *self.slot(dst)? = unary(op, self.get(src)?),
+            Instruction::Binary { op, dst, lhs, rhs } => {
+                *self.slot(dst)? = binary(op, self.get(lhs)?, self.get(rhs)?).ok_or(Fault::DivisionByZero)?;
+            }
+        }
+        self.pc = next;
+        Ok(None)
+    }
 
-                    last_native_return = match sig.thunk_return {
-                        ThunkReturn::Void => Value::ZERO,
-                        ThunkReturn::Bool => Value::from_u32(raw_ret.as_u32() & 0xff),
-                        ThunkReturn::Int => raw_ret,
-                    };
+    fn native_call(&mut self, raw_index: u32, host: &mut dyn NativeHost) -> Result<(), Fault> {
+        let sig = u16::try_from(raw_index).ok().and_then(native_sig).ok_or(Fault::UnknownNative(raw_index))?;
+        let index = sig.index;
+        let (expected, got) = (sig.args.len(), self.native_params.len());
+        if got != expected {
+            return Err(Fault::NativeArgCountMismatch { index, expected, got });
+        }
+        let args: Vec<NativeArg> =
+            self.native_params.drain(..).zip(sig.args).map(|(raw, &kind)| NativeArg::from_raw(kind, raw)).collect();
+        let fault = |error| Fault::Host { index, error };
+        self.native_return = sig.mask(host.call(index, &args).map_err(fault)?);
 
-                    match idx {
-                        30 => {
-                            active_sequence = Some(SequenceBuilder::new());
-                        }
-                        32 => {
-                            if let Some(seq) = &mut active_sequence {
-                                seq.increment_level();
-                            }
-                        }
-                        31 => {
-                            if let Some(seq) = active_sequence.take() {
-                                host.submit_sequence(seq.finish()).map_err(|error| VmError::Host {
-                                    class_name: cls.name.clone(),
-                                    pc,
-                                    index: idx,
-                                    error,
-                                })?;
-                            }
-                        }
-                        _ => {
-                            if let Some(action) = RecordedAction::from_native(idx, &typed_args) {
-                                if let Some(seq) = &mut active_sequence {
-                                    seq.push(action);
-                                } else {
-                                    host.on_unsequenced_record(action).map_err(|error| {
-                                        VmError::Host {
-                                            class_name: cls.name.clone(),
-                                            pc,
-                                            index: idx,
-                                            error,
-                                        }
-                                    })?;
-                                }
-                            }
-                        }
+        match (index, &mut self.sequence) {
+            (30, _) => self.sequence = Some((0, Sequence::default())),
+            (31, recorded) => {
+                if let Some((_, sequence)) = recorded.take() {
+                    host.submit_sequence(sequence).map_err(fault)?;
+                }
+            }
+            (32, Some((level, _))) => *level += 1,
+            (_, recorded) => {
+                if let Some(action) = RecordedAction::from_native(index, &args) {
+                    match recorded {
+                        Some((level, sequence)) => sequence.steps.push(SequenceStep { level: *level, action }),
+                        None => host.on_unsequenced_record(action).map_err(fault)?,
                     }
-
-                    pc += 1;
-                }
-                Instruction::NativeGetReturn(dst) => {
-                    let frame = frames.last_mut().ok_or_else(|| VmError::CallStackEmpty {
-                        class_name: cls.name.clone(),
-                        pc,
-                    })?;
-                    write_op(
-                        &cls.name,
-                        pc,
-                        dst,
-                        last_native_return.as_u32(),
-                        g_vars,
-                        h_vars,
-                        frame,
-                    )?;
-                    pc += 1;
-                }
-                Instruction::Goto(target) => {
-                    if target == u32::MAX {
-                        // Compiler-emitted unresolved jump (`GOTO -1` in H10_Yor_VL.scb);
-                        // treat as stopping execution of the current handler cleanly.
-                        return Ok(ExecutionResult { return_value: None, steps });
-                    }
-                    pc = target as usize;
-                }
-                Instruction::IfNz { cond, target } => {
-                    let frame = frames.last().ok_or_else(|| VmError::CallStackEmpty {
-                        class_name: cls.name.clone(),
-                        pc,
-                    })?;
-                    let v = read_op(&cls.name, pc, cond, g_vars, h_vars, frame)?;
-                    if v != 0 {
-                        pc = target as usize;
-                    } else {
-                        pc += 1;
-                    }
-                }
-                Instruction::IfZ { cond, target } => {
-                    let frame = frames.last().ok_or_else(|| VmError::CallStackEmpty {
-                        class_name: cls.name.clone(),
-                        pc,
-                    })?;
-                    let v = read_op(&cls.name, pc, cond, g_vars, h_vars, frame)?;
-                    if v == 0 {
-                        pc = target as usize;
-                    } else {
-                        pc += 1;
-                    }
-                }
-                Instruction::MovI { dst, src } | Instruction::MovF { dst, src } => {
-                    let frame = frames.last_mut().ok_or_else(|| VmError::CallStackEmpty {
-                        class_name: cls.name.clone(),
-                        pc,
-                    })?;
-                    let v = read_op(&cls.name, pc, src, g_vars, h_vars, frame)?;
-                    write_op(&cls.name, pc, dst, v, g_vars, h_vars, frame)?;
-                    pc += 1;
-                }
-                Instruction::LdI { dst, value } => {
-                    let frame = frames.last_mut().ok_or_else(|| VmError::CallStackEmpty {
-                        class_name: cls.name.clone(),
-                        pc,
-                    })?;
-                    write_op(&cls.name, pc, dst, value as u32, g_vars, h_vars, frame)?;
-                    pc += 1;
-                }
-                Instruction::LdF { dst, value } => {
-                    let frame = frames.last_mut().ok_or_else(|| VmError::CallStackEmpty {
-                        class_name: cls.name.clone(),
-                        pc,
-                    })?;
-                    write_op(&cls.name, pc, dst, value.to_bits(), g_vars, h_vars, frame)?;
-                    pc += 1;
-                }
-                Instruction::NegI { dst, src } => {
-                    let frame = frames.last_mut().ok_or_else(|| VmError::CallStackEmpty {
-                        class_name: cls.name.clone(),
-                        pc,
-                    })?;
-                    let v = read_op(&cls.name, pc, src, g_vars, h_vars, frame)? as i32;
-                    write_op(&cls.name, pc, dst, v.wrapping_neg() as u32, g_vars, h_vars, frame)?;
-                    pc += 1;
-                }
-                Instruction::NegF { dst, src } => {
-                    let frame = frames.last_mut().ok_or_else(|| VmError::CallStackEmpty {
-                        class_name: cls.name.clone(),
-                        pc,
-                    })?;
-                    let f = f32::from_bits(read_op(&cls.name, pc, src, g_vars, h_vars, frame)?);
-                    write_op(&cls.name, pc, dst, (-f).to_bits(), g_vars, h_vars, frame)?;
-                    pc += 1;
-                }
-                Instruction::FtoI { dst, src } => {
-                    let frame = frames.last_mut().ok_or_else(|| VmError::CallStackEmpty {
-                        class_name: cls.name.clone(),
-                        pc,
-                    })?;
-                    let f = f32::from_bits(read_op(&cls.name, pc, src, g_vars, h_vars, frame)?);
-                    write_op(&cls.name, pc, dst, (f as i32) as u32, g_vars, h_vars, frame)?;
-                    pc += 1;
-                }
-                Instruction::ItoF { dst, src } => {
-                    let frame = frames.last_mut().ok_or_else(|| VmError::CallStackEmpty {
-                        class_name: cls.name.clone(),
-                        pc,
-                    })?;
-                    let i = read_op(&cls.name, pc, src, g_vars, h_vars, frame)? as i32;
-                    write_op(&cls.name, pc, dst, (i as f32).to_bits(), g_vars, h_vars, frame)?;
-                    pc += 1;
-                }
-                Instruction::AddI { dst, lhs, rhs } => {
-                    bin_int(&cls.name, pc, dst, lhs, rhs, g_vars, h_vars, &mut frames, |a, b| {
-                        Ok(a.wrapping_add(b) as u32)
-                    })?;
-                    pc += 1;
-                }
-                Instruction::SubI { dst, lhs, rhs } => {
-                    bin_int(&cls.name, pc, dst, lhs, rhs, g_vars, h_vars, &mut frames, |a, b| {
-                        Ok(a.wrapping_sub(b) as u32)
-                    })?;
-                    pc += 1;
-                }
-                Instruction::MulI { dst, lhs, rhs } => {
-                    bin_int(&cls.name, pc, dst, lhs, rhs, g_vars, h_vars, &mut frames, |a, b| {
-                        Ok(a.wrapping_mul(b) as u32)
-                    })?;
-                    pc += 1;
-                }
-                Instruction::DivI { dst, lhs, rhs } => {
-                    bin_int(&cls.name, pc, dst, lhs, rhs, g_vars, h_vars, &mut frames, |a, b| {
-                        if b == 0 {
-                            Err(VmError::DivisionByZero { class_name: cls.name.clone(), pc })
-                        } else {
-                            Ok(a.wrapping_div(b) as u32)
-                        }
-                    })?;
-                    pc += 1;
-                }
-                Instruction::OrI { dst, lhs, rhs } => {
-                    bin_u32(&cls.name, pc, dst, lhs, rhs, g_vars, h_vars, &mut frames, |a, b| {
-                        a | b
-                    })?;
-                    pc += 1;
-                }
-                Instruction::AndI { dst, lhs, rhs } => {
-                    bin_u32(&cls.name, pc, dst, lhs, rhs, g_vars, h_vars, &mut frames, |a, b| {
-                        a & b
-                    })?;
-                    pc += 1;
-                }
-                Instruction::XorI { dst, lhs, rhs } => {
-                    bin_u32(&cls.name, pc, dst, lhs, rhs, g_vars, h_vars, &mut frames, |a, b| {
-                        a ^ b
-                    })?;
-                    pc += 1;
-                }
-                Instruction::AddF { dst, lhs, rhs } => {
-                    bin_float(&cls.name, pc, dst, lhs, rhs, g_vars, h_vars, &mut frames, |a, b| {
-                        (a + b).to_bits()
-                    })?;
-                    pc += 1;
-                }
-                Instruction::SubF { dst, lhs, rhs } => {
-                    bin_float(&cls.name, pc, dst, lhs, rhs, g_vars, h_vars, &mut frames, |a, b| {
-                        (a - b).to_bits()
-                    })?;
-                    pc += 1;
-                }
-                Instruction::MulF { dst, lhs, rhs } => {
-                    bin_float(&cls.name, pc, dst, lhs, rhs, g_vars, h_vars, &mut frames, |a, b| {
-                        (a * b).to_bits()
-                    })?;
-                    pc += 1;
-                }
-                Instruction::DivF { dst, lhs, rhs } => {
-                    bin_float(&cls.name, pc, dst, lhs, rhs, g_vars, h_vars, &mut frames, |a, b| {
-                        (a / b).to_bits()
-                    })?;
-                    pc += 1;
-                }
-                Instruction::LeI { dst, lhs, rhs } => {
-                    bin_int(&cls.name, pc, dst, lhs, rhs, g_vars, h_vars, &mut frames, |a, b| {
-                        Ok(u32::from(a <= b))
-                    })?;
-                    pc += 1;
-                }
-                Instruction::LtI { dst, lhs, rhs } => {
-                    bin_int(&cls.name, pc, dst, lhs, rhs, g_vars, h_vars, &mut frames, |a, b| {
-                        Ok(u32::from(a < b))
-                    })?;
-                    pc += 1;
-                }
-                Instruction::GeI { dst, lhs, rhs } => {
-                    bin_int(&cls.name, pc, dst, lhs, rhs, g_vars, h_vars, &mut frames, |a, b| {
-                        Ok(u32::from(a >= b))
-                    })?;
-                    pc += 1;
-                }
-                Instruction::GtI { dst, lhs, rhs } => {
-                    bin_int(&cls.name, pc, dst, lhs, rhs, g_vars, h_vars, &mut frames, |a, b| {
-                        Ok(u32::from(a > b))
-                    })?;
-                    pc += 1;
-                }
-                Instruction::NeI { dst, lhs, rhs } => {
-                    bin_int(&cls.name, pc, dst, lhs, rhs, g_vars, h_vars, &mut frames, |a, b| {
-                        Ok(u32::from(a != b))
-                    })?;
-                    pc += 1;
-                }
-                Instruction::EqI { dst, lhs, rhs } => {
-                    bin_int(&cls.name, pc, dst, lhs, rhs, g_vars, h_vars, &mut frames, |a, b| {
-                        Ok(u32::from(a == b))
-                    })?;
-                    pc += 1;
-                }
-                // Per notes/scripts.md, float comparisons store float 1.0 or 0.0 (`fild`/`fstp`),
-                // whose raw bits (0x3f800000 / 0) also work with IFNZ/IFZ.
-                Instruction::LeF { dst, lhs, rhs } => {
-                    bin_float(&cls.name, pc, dst, lhs, rhs, g_vars, h_vars, &mut frames, |a, b| {
-                        if a <= b { 1.0f32.to_bits() } else { 0.0f32.to_bits() }
-                    })?;
-                    pc += 1;
-                }
-                Instruction::LtF { dst, lhs, rhs } => {
-                    bin_float(&cls.name, pc, dst, lhs, rhs, g_vars, h_vars, &mut frames, |a, b| {
-                        if a < b { 1.0f32.to_bits() } else { 0.0f32.to_bits() }
-                    })?;
-                    pc += 1;
-                }
-                Instruction::GeF { dst, lhs, rhs } => {
-                    bin_float(&cls.name, pc, dst, lhs, rhs, g_vars, h_vars, &mut frames, |a, b| {
-                        if a >= b { 1.0f32.to_bits() } else { 0.0f32.to_bits() }
-                    })?;
-                    pc += 1;
-                }
-                Instruction::GtF { dst, lhs, rhs } => {
-                    bin_float(&cls.name, pc, dst, lhs, rhs, g_vars, h_vars, &mut frames, |a, b| {
-                        if a > b { 1.0f32.to_bits() } else { 0.0f32.to_bits() }
-                    })?;
-                    pc += 1;
-                }
-                Instruction::NeF { dst, lhs, rhs } => {
-                    bin_float(&cls.name, pc, dst, lhs, rhs, g_vars, h_vars, &mut frames, |a, b| {
-                        if a != b { 1.0f32.to_bits() } else { 0.0f32.to_bits() }
-                    })?;
-                    pc += 1;
-                }
-                Instruction::EqF { dst, lhs, rhs } => {
-                    bin_float(&cls.name, pc, dst, lhs, rhs, g_vars, h_vars, &mut frames, |a, b| {
-                        if a == b { 1.0f32.to_bits() } else { 0.0f32.to_bits() }
-                    })?;
-                    pc += 1;
                 }
             }
         }
+        Ok(())
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-fn bin_int(
-    class_name: &str,
-    pc: usize,
-    dst: Operand,
-    lhs: Operand,
-    rhs: Operand,
-    g_vars: &mut Vec<u32>,
-    h_vars: &mut [u32],
-    frames: &mut [Frame],
-    op: impl FnOnce(i32, i32) -> Result<u32, VmError>,
-) -> Result<(), VmError> {
-    let frame = frames.last_mut().ok_or_else(|| VmError::CallStackEmpty {
-        class_name: class_name.to_string(),
-        pc,
-    })?;
-    let a = read_op(class_name, pc, lhs, g_vars, h_vars, frame)? as i32;
-    let b = read_op(class_name, pc, rhs, g_vars, h_vars, frame)? as i32;
-    let res = op(a, b)?;
-    write_op(class_name, pc, dst, res, g_vars, h_vars, frame)
-}
-
-#[allow(clippy::too_many_arguments)]
-fn bin_u32(
-    class_name: &str,
-    pc: usize,
-    dst: Operand,
-    lhs: Operand,
-    rhs: Operand,
-    g_vars: &mut Vec<u32>,
-    h_vars: &mut [u32],
-    frames: &mut [Frame],
-    op: impl FnOnce(u32, u32) -> u32,
-) -> Result<(), VmError> {
-    let frame = frames.last_mut().ok_or_else(|| VmError::CallStackEmpty {
-        class_name: class_name.to_string(),
-        pc,
-    })?;
-    let a = read_op(class_name, pc, lhs, g_vars, h_vars, frame)?;
-    let b = read_op(class_name, pc, rhs, g_vars, h_vars, frame)?;
-    write_op(class_name, pc, dst, op(a, b), g_vars, h_vars, frame)
-}
-
-#[allow(clippy::too_many_arguments)]
-fn bin_float(
-    class_name: &str,
-    pc: usize,
-    dst: Operand,
-    lhs: Operand,
-    rhs: Operand,
-    g_vars: &mut Vec<u32>,
-    h_vars: &mut [u32],
-    frames: &mut [Frame],
-    op: impl FnOnce(f32, f32) -> u32,
-) -> Result<(), VmError> {
-    let frame = frames.last_mut().ok_or_else(|| VmError::CallStackEmpty {
-        class_name: class_name.to_string(),
-        pc,
-    })?;
-    let a = f32::from_bits(read_op(class_name, pc, lhs, g_vars, h_vars, frame)?);
-    let b = f32::from_bits(read_op(class_name, pc, rhs, g_vars, h_vars, frame)?);
-    write_op(class_name, pc, dst, op(a, b), g_vars, h_vars, frame)
-}
-
-fn read_op(
-    class_name: &str,
-    pc: usize,
-    op: Operand,
-    g_vars: &[u32],
-    h_vars: &[u32],
-    frame: &Frame,
-) -> Result<u32, VmError> {
-    if !op.offset.is_multiple_of(4) {
-        return Err(VmError::InvalidStorageOffset {
-            class_name: class_name.to_string(),
-            pc,
-            storage: op.storage.letter(),
-            offset: op.offset,
-        });
-    }
-    let idx = (op.offset / 4) as usize;
-    match op.storage {
-        Storage::Global => Ok(g_vars.get(idx).copied().unwrap_or(0)),
-        Storage::Class => h_vars.get(idx).copied().ok_or_else(|| VmError::InvalidStorageOffset {
-            class_name: class_name.to_string(),
-            pc,
-            storage: "H",
-            offset: op.offset,
-        }),
-        Storage::Local => {
-            frame.locals.get(idx).copied().ok_or_else(|| VmError::InvalidStorageOffset {
-                class_name: class_name.to_string(),
-                pc,
-                storage: "S",
-                offset: op.offset,
-            })
-        }
-        Storage::Temp => {
-            frame.temps.get(idx).copied().ok_or_else(|| VmError::InvalidStorageOffset {
-                class_name: class_name.to_string(),
-                pc,
-                storage: "T",
-                offset: op.offset,
-            })
-        }
+fn unary(op: u8, a: u32) -> u32 {
+    match op {
+        0x15 => (a as i32).wrapping_neg() as u32,
+        0x16 => (-f32::from_bits(a)).to_bits(),
+        0x17 => f32::from_bits(a) as i32 as u32,
+        _ => (a as i32 as f32).to_bits(),
     }
 }
 
-fn write_op(
-    class_name: &str,
-    pc: usize,
-    op: Operand,
-    val: u32,
-    g_vars: &mut Vec<u32>,
-    h_vars: &mut [u32],
-    frame: &mut Frame,
-) -> Result<(), VmError> {
-    if !op.offset.is_multiple_of(4) {
-        return Err(VmError::InvalidStorageOffset {
-            class_name: class_name.to_string(),
-            pc,
-            storage: op.storage.letter(),
-            offset: op.offset,
-        });
-    }
-    let idx = (op.offset / 4) as usize;
-    match op.storage {
-        Storage::Global => {
-            if idx >= g_vars.len() {
-                g_vars.resize(idx + 1, 0);
-            }
-            g_vars[idx] = val;
-            Ok(())
-        }
-        Storage::Class => {
-            let slot = h_vars.get_mut(idx).ok_or_else(|| VmError::InvalidStorageOffset {
-                class_name: class_name.to_string(),
-                pc,
-                storage: "H",
-                offset: op.offset,
-            })?;
-            *slot = val;
-            Ok(())
-        }
-        Storage::Local => {
-            let slot = frame.locals.get_mut(idx).ok_or_else(|| VmError::InvalidStorageOffset {
-                class_name: class_name.to_string(),
-                pc,
-                storage: "S",
-                offset: op.offset,
-            })?;
-            *slot = val;
-            Ok(())
-        }
-        Storage::Temp => {
-            let slot = frame.temps.get_mut(idx).ok_or_else(|| VmError::InvalidStorageOffset {
-                class_name: class_name.to_string(),
-                pc,
-                storage: "T",
-                offset: op.offset,
-            })?;
-            *slot = val;
-            Ok(())
-        }
-    }
+/// `None` = integer division by zero.
+fn binary(op: u8, a: u32, b: u32) -> Option<u32> {
+    let (ia, ib) = (a as i32, b as i32);
+    let (fa, fb) = (f32::from_bits(a), f32::from_bits(b));
+    let int = |v: i32| v as u32;
+    // Float comparisons give 1.0 or 0.0 (`fild`/`fstp`).
+    let float_test = |t: bool| f32::from(t).to_bits();
+    Some(match op {
+        0x19 => int(ia.wrapping_add(ib)),
+        0x1a => int(ia.wrapping_sub(ib)),
+        0x1b => int(ia.wrapping_mul(ib)),
+        0x1c if b == 0 => return None,
+        0x1c => int(ia.wrapping_div(ib)),
+        0x1d => a | b,
+        0x1e => a & b,
+        0x1f => a ^ b,
+        0x20 => (fa + fb).to_bits(),
+        0x21 => (fa - fb).to_bits(),
+        0x22 => (fa * fb).to_bits(),
+        0x23 => (fa / fb).to_bits(),
+        0x24 => u32::from(ia <= ib),
+        0x25 => u32::from(ia < ib),
+        0x26 => u32::from(ia >= ib),
+        0x27 => u32::from(ia > ib),
+        0x28 => u32::from(ia != ib),
+        0x29 => u32::from(ia == ib),
+        0x2a => float_test(fa <= fb),
+        0x2b => float_test(fa < fb),
+        0x2c => float_test(fa >= fb),
+        0x2d => float_test(fa > fb),
+        0x2e => float_test(fa != fb),
+        _ => float_test(fa == fb),
+    })
 }

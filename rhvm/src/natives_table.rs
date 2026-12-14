@@ -1,7 +1,9 @@
 //! The 265 natives of Game.exe, from the `_SIG` table of `tools/rhscript.py` (which also has their
-//! purpose, confidence and addresses): name, arguments, result, and what the thunk leaves in `eax`.
+//! purpose, confidence and addresses): name, arguments and result.
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+use crate::value::Value;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ArgKind {
     /// plain integer
     Int,
@@ -66,322 +68,316 @@ impl ArgKind {
         use ArgKind::*;
         !matches!(self, Int | Bool | Float | Text | Msg | AnimId | Action | Dir | Posture | Style | Any)
     }
-
 }
 
 impl core::fmt::Display for ArgKind {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         match self {
             Self::AnimId => f.write_str("anim_id"),
-            k => f.write_str(&format!("{k:?}").to_lowercase()),
+            k => write!(f, "{}", format!("{k:?}").to_lowercase()),
         }
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum ReturnKind {
-    Void,
-    Kind(ArgKind),
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum ThunkReturn {
-    Void,
-    Bool,
-    Int,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// Signature of one native.
+#[derive(Debug)]
 pub struct NativeSig {
     pub index: u16,
     pub name: &'static str,
     pub args: &'static [ArgKind],
-    pub returns: ReturnKind,
-    pub thunk_return: ThunkReturn,
+    pub returns: Option<ArgKind>,
+}
+
+impl NativeSig {
+    /// What the thunk leaves in `eax`: nothing for a void native, one byte for a `bool`.
+    pub fn mask(&self, ret: Value) -> Value {
+        match self.returns {
+            None => Value::ZERO,
+            Some(ArgKind::Bool) => Value(ret.0 & 0xff),
+            Some(_) => ret,
+        }
+    }
 }
 
 macro_rules! natives {
-    ($($i:literal $name:ident($($arg:ident),*) -> $ret:expr, $thunk:ident;)*) => {
+    (@ret) => { None };
+    (@ret $ret:ident) => { Some($ret) };
+    ($($i:literal $name:ident($($arg:ident),*) $(-> $ret:ident)?;)*) => {
         pub static NATIVES: [NativeSig; 265] = {
             use ArgKind::*;
-            use ReturnKind::{Kind as K, Void as V};
-            [$(NativeSig { index: $i, name: stringify!($name), args: &[$($arg),*], returns: $ret, thunk_return: ThunkReturn::$thunk }),*]
+            [$(NativeSig { index: $i, name: stringify!($name), args: &[$($arg),*], returns: natives!(@ret $($ret)?) }),*]
         };
     };
 }
 
 natives! {
-    0 InitScriptGlobal(Int, Int) -> V, Void;
-    1 SetScriptGlobal(Int, Int) -> V, Void;
-    2 GetScriptGlobal(Int) -> K(Int), Int;
-    3 GetActor(Int) -> K(Actor), Int;
-    4 GetGate(Int) -> K(Gate), Int;
-    5 GetPatch(Int) -> K(Patch), Int;
-    6 GetLocation(Int) -> K(Location), Int;
-    7 GetSoundSource(Int) -> K(Sound), Int;
-    8 GetBuilding(Int) -> K(Building), Int;
-    9 GetPath(Int) -> K(Path), Int;
-    10 GetActorIndex(Actor) -> K(Int), Int;
-    11 GetGateIndex(Gate) -> K(Int), Int;
-    12 GetPatchIndex(Patch) -> K(Int), Int;
-    13 GetLocationIndex(Location) -> K(Int), Int;
-    14 GetSoundSourceIndex(Sound) -> K(Int), Int;
-    15 GetBuildingIndex(Building) -> K(Int), Int;
-    16 GetPathIndex(Path) -> K(Int), Int;
-    17 ShowDialogBox(Int) -> V, Void;
-    18 CameraScrollTo(Location) -> K(Bool), Bool;
-    19 CameraMoveTo(Location, Float) -> K(Bool), Bool;
-    20 CameraJumpTo(Location) -> K(Bool), Bool;
-    21 SetZoom(Float) -> K(Bool), Bool;
-    22 SetScreenFade(Bool) -> K(Bool), Bool;
-    23 PostUIEvent24() -> V, Void;
-    24 SetMinimapDisplay(Actor, Int) -> V, Void;
-    25 ForceEmergencyBox(Zone, Int) -> V, Void;
-    26 AddObjective(Text, Bool) -> V, Void;
-    27 CompleteObjective(Text) -> V, Void;
-    28 SetMissionEndState(Int) -> V, Void;
-    29 SetMissionEndFlag() -> V, Void;
-    30 BeginSequence() -> K(Bool), Bool;
-    31 EndSequence() -> K(Bool), Bool;
-    32 IncrementSequenceLevel() -> K(Int), Int;
-    33 RecordScrollCameraTo(Location) -> K(Bool), Bool;
-    34 RecordJumpCameraTo(Location) -> K(Bool), Bool;
-    35 RecordSetZoom(Float) -> K(Bool), Bool;
-    36 RecordDisplayMap(Int) -> K(Bool), Bool;
-    37 RecordActionAvailable(Pc, Action, Bool) -> K(Bool), Bool;
-    38 RecordCharacterAvailable(Pc, Bool) -> K(Bool), Bool;
-    39 RecordLockCameraOn(Actor) -> K(Bool), Bool;
-    40 RecordClearCameraLock() -> K(Bool), Bool;
-    41 RecordPlayDialog(Text) -> K(Bool), Bool;
-    42 RecordMoveCameraTo(Location, Int) -> K(Bool), Bool;
-    43 RecordSendMessage(Actor, Msg) -> V, Void;
-    44 RecordSendMessageWithArguments(Actor, Msg, Int, Int) -> V, Void;
-    45 RecordMove(Actor, Location, Style) -> K(Bool), Bool;
-    46 RecordEnterGame(Actor, Location, Dir, Style) -> K(Bool), Bool;
-    47 RecordMoveAndFace(Actor, Location, Dir, Style) -> K(Bool), Bool;
-    48 RecordTurnTo(Actor, Location) -> K(Bool), Bool;
-    49 RecordPlayAnim(Actor, AnimId) -> K(Bool), Bool;
-    50 RecordPlayAnimLoop(Actor, AnimId) -> K(Bool), Bool;
-    51 RecordPlayAnimFreeze(Actor, AnimId) -> K(Bool), Bool;
-    52 RecordLockAI(Actor) -> K(Bool), Bool;
-    53 RecordUnlockAI(Actor) -> K(Bool), Bool;
-    54 RecordLockUser() -> K(Bool), Bool;
-    55 RecordUnLockUser() -> K(Bool), Bool;
-    56 RecordTimer(Int) -> K(Bool), Bool;
-    57 RecordSeekActor(Actor, Actor, Style, Float) -> K(Bool), Bool;
-    58 Stub58(Any) -> K(Bool), Bool;
-    59 RecordAction(Actor, Action, Int) -> K(Bool), Bool;
-    60 RecordReplaceAnim(Actor, AnimId, AnimId) -> K(Bool), Bool;
-    61 RecordRestoreAnim(Actor, AnimId) -> K(Bool), Bool;
-    62 RecordSpeakPC(Pc, Text, Int) -> K(Bool), Bool;
-    63 RecordTakeCorpse(Pc, Actor, Bool) -> K(Bool), Bool;
-    64 RecordEnterBuilding(Actor, Location, Style) -> K(Bool), Bool;
-    65 RecordLeaveCorpse(Pc) -> K(Bool), Bool;
-    66 RecordRestartAnimation(Anim) -> K(Bool), Bool;
-    67 RecordStartMobileElement(Int) -> V, Void;
-    68 RecordStopMobileElement(Int) -> V, Void;
-    69 RecordSpeak(Human, Text) -> K(Bool), Bool;
-    70 RecordSeekActorMessage(Actor, Actor, Style, Float, Actor, Msg) -> K(Bool), Bool;
-    71 RecordSeekActorMessageWithArguments(Actor, Actor, Style, Float, Actor, Msg, Int, Int) -> K(Bool), Bool;
-    72 RecordActiveMobileElement(Int) -> V, Void;
-    73 RecordDeactivateMobileElement(Int) -> V, Void;
-    74 GetContextActor() -> K(Actor), Int;
-    75 GetNumberOfActors() -> K(Int), Int;
-    76 IsActorAnimation(Actor) -> K(Bool), Bool;
-    77 IsActorObject(Actor) -> K(Bool), Bool;
-    78 IsActorCharacter(Actor) -> K(Bool), Bool;
-    79 IsActorPC(Actor) -> K(Bool), Bool;
-    80 IsActorNPC(Actor) -> K(Bool), Bool;
-    81 IsActorSoldier(Actor) -> K(Bool), Bool;
-    82 IsActorCivilian(Actor) -> K(Bool), Bool;
-    83 IsActorAnimal(Actor) -> K(Bool), Bool;
-    84 IsActorCart(Actor) -> K(Bool), Bool;
-    85 IsNull(Any) -> K(Bool), Bool;
-    86 IsSame(Any, Any) -> K(Bool), Bool;
-    87 IsActorDead(Actor) -> K(Bool), Bool;
-    88 IsActorKO(Actor) -> K(Bool), Bool;
-    89 IsActorTied(Actor) -> K(Bool), Bool;
-    90 IsActorHS(Actor) -> K(Bool), Bool;
-    91 GetPosture(Human) -> K(Posture), Int;
-    92 SetPosture(Human, Posture) -> V, Void;
-    93 GetActorDirection(Actor) -> K(Dir), Int;
-    94 SetActorDirection(Actor, Dir) -> K(Bool), Bool;
-    95 GetActorLocation(Actor) -> K(Location), Int;
-    96 SetActorLocation(Actor, Location) -> K(Bool), Bool;
-    97 IsCharacterInside(Actor, Zone) -> K(Bool), Bool;
-    98 IsActorInBuilding(Actor, Building) -> K(Bool), Bool;
-    99 UnBlip(Actor) -> K(Bool), Bool;
-    100 GetMovementStyle(Actor) -> K(Bool), Int;
-    101 GetAction(Actor) -> K(Action), Int;
-    102 InflictPain(Actor, Int, Bool) -> V, Void;
-    103 StopActor(Actor) -> K(Bool), Bool;
-    104 NPCSees(Npc, Human) -> K(Bool), Bool;
-    105 EnableViewCone(Npc) -> V, Void;
-    106 GetUIFlag17() -> K(Bool), Bool;
-    107 SetUIFlag17(Bool) -> V, Void;
-    108 CallFilterAIEvent(Any, Int, Int) -> K(Bool), Bool;
-    109 SendMessage(Actor, Msg) -> V, Void;
-    110 SendMessageWithArguments(Actor, Msg, Int, Int) -> V, Void;
-    111 GetNullActor() -> K(Actor), Int;
-    112 Select(Int) -> K(Bool), Bool;
-    113 Deactivate(Actor) -> K(Bool), Bool;
-    114 Activate(Actor) -> K(Bool), Bool;
-    115 SetActionAvailable(Pc, Action, Bool) -> K(Bool), Bool;
-    116 SetCharacterAvailable(Pc, Bool) -> K(Bool), Bool;
-    117 SetProperty(Actor, Int, Int) -> K(Bool), Bool;
-    118 GetProperty(Actor, Int) -> K(Int), Int;
-    119 IsAnyCivilianDead() -> K(Bool), Bool;
-    120 IsAnySoldierDead() -> K(Bool), Bool;
-    121 GetMaxSoldierAlertState() -> K(Int), Int;
-    122 GetMaxCivilianAlertState() -> K(Int), Int;
-    123 SetAlertState(Npc, Int) -> K(Bool), Bool;
-    124 GetAlertState(Npc) -> K(Int), Int;
-    125 SetAIState(Npc, Int) -> K(Bool), Bool;
-    126 GetAIState(Npc) -> K(Int), Int;
-    127 SetAIAttitude(Npc, Int) -> K(Bool), Bool;
-    128 GetAttitude(Npc) -> K(Int), Int;
-    129 SetAILevel(Npc, Int, Int) -> K(Bool), Bool;
-    130 StareAtActor(Npc, Actor, Int) -> V, Void;
-    131 StareAtLocation(Npc, Location, Int) -> V, Void;
-    132 SetPatrolPath(Npc, Path) -> V, Void;
-    133 SetPost(Npc, Location, Dir) -> V, Void;
-    134 LockAI(Actor, Bool) -> V, Void;
-    135 UnlockAI(Actor) -> V, Void;
-    136 ForceBattleDecision(Soldier, Int) -> V, Void;
-    137 MakeNoise(Location, Int) -> V, Void;
-    138 Freeze(Human, Bool) -> V, Void;
-    139 SetEngineFlag4d84(Bool) -> V, Void;
-    140 SetPathWalkingStyle(Npc, Style) -> V, Void;
-    141 GetRank(Soldier) -> K(Int), Int;
-    142 IsAnimationActive(Anim) -> K(Bool), Bool;
-    143 SetAnimationState(Anim, Bool) -> K(Bool), Bool;
-    144 IsPatchActive(Patch) -> K(Bool), Bool;
-    145 ActivatePatch(Patch) -> K(Bool), Bool;
-    146 DeactivatePatch(Patch) -> K(Bool), Bool;
-    147 StopAllScriptSounds() -> K(Bool), Bool;
-    148 RestartAmbientSounds() -> K(Bool), Bool;
-    149 PlaySoundSource(Sound) -> K(Bool), Bool;
-    150 StopSoundSource(Sound) -> K(Bool), Bool;
-    151 DestroySoundSource(Sound) -> K(Bool), Bool;
-    152 RemoveActorFromBuilding(Actor) -> K(Bool), Bool;
-    153 RemoveActorFromScriptZone(Actor, Zone) -> K(Bool), Bool;
-    154 AddActorToScriptZone(Actor, Zone) -> K(Bool), Bool;
-    155 Stub155(Any) -> V, Void;
-    156 PutActorInBuilding(Actor, Building) -> V, Void;
-    157 SetZoneFlag(Zone, Bool) -> V, Void;
-    158 GetFirstActorInSector(Zone) -> K(Actor), Int;
-    159 GetNullLocation() -> K(Location), Int;
-    160 GetDistance(Location, Location) -> K(Int), Int;
-    161 Random(Int) -> K(Int), Int;
-    162 DebugPrint(Int) -> V, Void;
-    163 GetNumberOfGangMembers() -> K(Int), Int;
-    164 GetGangMemberPC(Int) -> K(Pc), Int;
-    165 AddPCToNextMissionTeam(Pc) -> V, Void;
-    166 RemovePCFromNextMissionTeam(Pc) -> V, Void;
-    167 GetNumberOfMissionTeamProfiles() -> K(Int), Int;
-    168 GetMissionTeamPC(Int) -> K(Pc), Int;
-    169 IsPCInMissionTeam(Pc) -> K(Bool), Bool;
-    170 IsMissionTeamComplete() -> K(Bool), Bool;
-    171 GetCampaignCurrent171() -> K(Int), Int;
-    172 GetCampaignCurrent172() -> K(Int), Int;
-    173 GetGameFlag57() -> K(Bool), Bool;
-    174 HQMissionMethod() -> K(Int), Int;
-    175 SetBeamMeLocation(Int, Location) -> V, Void;
-    176 SetCompanyNumber(Soldier, Int) -> V, Void;
-    177 SetAlwaysAttentive(Npc, Bool) -> V, Void;
-    178 WinBlazon(Actor) -> V, Void;
-    179 LoseBlazon(Actor) -> V, Void;
-    180 SetInvisible(Actor, Bool) -> V, Void;
-    181 IsInvisible(Actor) -> K(Bool), Bool;
-    182 GetGateFlag8c(Gate) -> K(Bool), Bool;
-    183 GetGateFlag8f(Gate) -> K(Bool), Bool;
-    184 GetGateFlag8e(Gate) -> K(Bool), Bool;
-    185 GetGateFlag8d(Gate) -> K(Bool), Bool;
-    186 SetGateFlag8c(Gate, Bool) -> V, Void;
-    187 SetGateFlag8f(Gate, Bool) -> V, Void;
-    188 SetGateFlag8e(Gate, Bool) -> V, Void;
-    189 SetGateFlag8d(Gate, Bool) -> V, Void;
-    190 SetObjectFieldB4(Any, Any, Any) -> V, Void;
-    191 SetDoorActivation(Bool, Gate) -> V, Void;
-    192 GetSelfObject() -> K(Object), Int;
-    193 GetScrollStatus(Scroll) -> K(Int), Int;
-    194 SetScrollStatus(Scroll, Int) -> V, Void;
-    195 GetCampaignValue(Int) -> K(Int), Int;
-    196 SetCampaignCustomValue(Int, Int) -> V, Void;
-    197 GetNPCCustomValue(Npc, Int) -> K(Int), Int;
-    198 SetNPCCustomValue(Npc, Int, Int) -> V, Void;
-    199 SetProductionZone(Int, Location, Int) -> V, Void;
-    200 AddProductionZonePoint(Int, Location) -> V, Void;
-    201 GetBeamMe(Int) -> K(Pc), Int;
-    202 DisplayPopupText(Text) -> V, Void;
-    203 RecordDisplayPopupText(Text) -> V, Void;
-    204 GetNumberOfActorsInSector(Zone) -> K(Int), Int;
-    205 GetActorInSector(Zone, Int) -> K(Actor), Int;
-    206 BitAnd(Int, Int) -> K(Int), Int;
-    207 BitOr(Int, Int) -> K(Int), Int;
-    208 BitXor(Int, Int) -> K(Int), Int;
-    209 HasPCAction(Pc, Action) -> K(Bool), Bool;
-    210 HasAnyPCAction(Action) -> K(Bool), Bool;
-    211 GetMainPC() -> K(Pc), Int;
-    212 RecordMoveNear(Actor, Location, Style, Int) -> K(Bool), Bool;
-    213 ComputeLocationBetween(Location, Location, Float) -> K(Location), Int;
-    214 DeclareAsCombatTrainer(Npc) -> V, Void;
-    215 GetSpecialItem(Int) -> K(Object), Int;
-    216 GetNumberOfPCs() -> K(Int), Int;
-    217 GetPC(Int) -> K(Pc), Int;
-    218 AddAsSubordinate(Npc, Npc) -> V, Void;
-    219 RemoveAllSubordinates(Npc) -> V, Void;
-    220 SwitchToAlertPath(Npc) -> V, Void;
-    221 IsActorRider(Actor) -> K(Bool), Bool;
-    222 IsUnblipped(Actor) -> K(Bool), Bool;
-    223 IsBlazonWon(Actor) -> K(Bool), Bool;
-    224 CreateRepulsivePoint(Location, Float, Float, Int) -> K(Repulsor), Int;
-    225 SetEngineValue4cc0(Int) -> V, Void;
-    226 RecordFreezeAll(Bool) -> V, Void;
-    227 RemoveRepulsivePoint(Repulsor) -> V, Void;
-    228 SetEmoticon(Npc, Int, Int) -> V, Void;
-    229 ConfiscateMoney(Human) -> V, Void;
-    230 AreAllPCsInside(Zone) -> K(Bool), Bool;
-    231 AreAllEnemiesInsideHS(Zone) -> K(Bool), Bool;
-    232 AddPCToGang(Pc) -> V, Void;
-    233 AttachScrollToNPC(Npc, Scroll) -> V, Void;
-    234 AreAllBlazonsWon() -> K(Bool), Bool;
-    235 IsBonusItemPickedUp(Object) -> K(Bool), Bool;
-    236 GetRansomMoney() -> K(Int), Int;
-    237 SetRansomMoney(Int) -> V, Void;
-    238 GetScreenValue1c() -> K(Int), Int;
-    239 Debrief() -> V, Void;
-    240 IsActorActive(Actor) -> K(Bool), Bool;
-    241 SetProfileExperiences(Int, Int, Int) -> V, Void;
-    242 SetExperiences(Pc, Int, Int) -> V, Void;
-    243 RecordUnBlip(Actor) -> K(Bool), Bool;
-    244 SetPatchAnimationActive(Patch, Bool) -> V, Void;
-    245 GetNumberOfLivingPCs() -> K(Int), Int;
-    246 AreAllLivingPCsInside(Zone) -> K(Bool), Bool;
-    247 TransformHandleTargetToTakeTarget(Target) -> V, Void;
-    248 IsPCSelected(Pc) -> K(Bool), Bool;
-    249 GetNumberOfSelectedPCs() -> K(Int), Int;
-    250 GetSelectedPC(Int) -> K(Pc), Int;
-    251 PlayJingle6() -> V, Void;
-    252 MakePCCrouched(Pc) -> V, Void;
-    253 TestPCActionTable253(Action) -> K(Bool), Bool;
-    254 SetPatchFlagC(Patch, Bool) -> V, Void;
-    255 TestPCActionTable255(Action) -> K(Bool), Bool;
-    256 GetPCType(Pc) -> K(Int), Int;
-    257 SelectPC(Pc, Bool) -> V, Void;
-    258 HasAnyActionSelected(Pc) -> K(Bool), Bool;
-    259 GetActionState(Human) -> K(Int), Int;
-    260 SetActionState(Human, Int) -> V, Void;
-    261 GetCampaignFlag1c0() -> K(Bool), Bool;
-    262 ScreenEffect262(Int) -> V, Void;
-    263 LinkTargetToPatch(Target, Anim) -> V, Void;
-    264 ForbidNPCRemark(Npc, Int, Bool) -> V, Void;
+    0 InitScriptGlobal(Int, Int);
+    1 SetScriptGlobal(Int, Int);
+    2 GetScriptGlobal(Int) -> Int;
+    3 GetActor(Int) -> Actor;
+    4 GetGate(Int) -> Gate;
+    5 GetPatch(Int) -> Patch;
+    6 GetLocation(Int) -> Location;
+    7 GetSoundSource(Int) -> Sound;
+    8 GetBuilding(Int) -> Building;
+    9 GetPath(Int) -> Path;
+    10 GetActorIndex(Actor) -> Int;
+    11 GetGateIndex(Gate) -> Int;
+    12 GetPatchIndex(Patch) -> Int;
+    13 GetLocationIndex(Location) -> Int;
+    14 GetSoundSourceIndex(Sound) -> Int;
+    15 GetBuildingIndex(Building) -> Int;
+    16 GetPathIndex(Path) -> Int;
+    17 ShowDialogBox(Int);
+    18 CameraScrollTo(Location) -> Bool;
+    19 CameraMoveTo(Location, Float) -> Bool;
+    20 CameraJumpTo(Location) -> Bool;
+    21 SetZoom(Float) -> Bool;
+    22 SetScreenFade(Bool) -> Bool;
+    23 PostUIEvent24();
+    24 SetMinimapDisplay(Actor, Int);
+    25 ForceEmergencyBox(Zone, Int);
+    26 AddObjective(Text, Bool);
+    27 CompleteObjective(Text);
+    28 SetMissionEndState(Int);
+    29 SetMissionEndFlag();
+    30 BeginSequence() -> Bool;
+    31 EndSequence() -> Bool;
+    32 IncrementSequenceLevel() -> Int;
+    33 RecordScrollCameraTo(Location) -> Bool;
+    34 RecordJumpCameraTo(Location) -> Bool;
+    35 RecordSetZoom(Float) -> Bool;
+    36 RecordDisplayMap(Int) -> Bool;
+    37 RecordActionAvailable(Pc, Action, Bool) -> Bool;
+    38 RecordCharacterAvailable(Pc, Bool) -> Bool;
+    39 RecordLockCameraOn(Actor) -> Bool;
+    40 RecordClearCameraLock() -> Bool;
+    41 RecordPlayDialog(Text) -> Bool;
+    42 RecordMoveCameraTo(Location, Int) -> Bool;
+    43 RecordSendMessage(Actor, Msg);
+    44 RecordSendMessageWithArguments(Actor, Msg, Int, Int);
+    45 RecordMove(Actor, Location, Style) -> Bool;
+    46 RecordEnterGame(Actor, Location, Dir, Style) -> Bool;
+    47 RecordMoveAndFace(Actor, Location, Dir, Style) -> Bool;
+    48 RecordTurnTo(Actor, Location) -> Bool;
+    49 RecordPlayAnim(Actor, AnimId) -> Bool;
+    50 RecordPlayAnimLoop(Actor, AnimId) -> Bool;
+    51 RecordPlayAnimFreeze(Actor, AnimId) -> Bool;
+    52 RecordLockAI(Actor) -> Bool;
+    53 RecordUnlockAI(Actor) -> Bool;
+    54 RecordLockUser() -> Bool;
+    55 RecordUnLockUser() -> Bool;
+    56 RecordTimer(Int) -> Bool;
+    57 RecordSeekActor(Actor, Actor, Style, Float) -> Bool;
+    58 Stub58(Any) -> Bool;
+    59 RecordAction(Actor, Action, Int) -> Bool;
+    60 RecordReplaceAnim(Actor, AnimId, AnimId) -> Bool;
+    61 RecordRestoreAnim(Actor, AnimId) -> Bool;
+    62 RecordSpeakPC(Pc, Text, Int) -> Bool;
+    63 RecordTakeCorpse(Pc, Actor, Bool) -> Bool;
+    64 RecordEnterBuilding(Actor, Location, Style) -> Bool;
+    65 RecordLeaveCorpse(Pc) -> Bool;
+    66 RecordRestartAnimation(Anim) -> Bool;
+    67 RecordStartMobileElement(Int);
+    68 RecordStopMobileElement(Int);
+    69 RecordSpeak(Human, Text) -> Bool;
+    70 RecordSeekActorMessage(Actor, Actor, Style, Float, Actor, Msg) -> Bool;
+    71 RecordSeekActorMessageWithArguments(Actor, Actor, Style, Float, Actor, Msg, Int, Int) -> Bool;
+    72 RecordActiveMobileElement(Int);
+    73 RecordDeactivateMobileElement(Int);
+    74 GetContextActor() -> Actor;
+    75 GetNumberOfActors() -> Int;
+    76 IsActorAnimation(Actor) -> Bool;
+    77 IsActorObject(Actor) -> Bool;
+    78 IsActorCharacter(Actor) -> Bool;
+    79 IsActorPC(Actor) -> Bool;
+    80 IsActorNPC(Actor) -> Bool;
+    81 IsActorSoldier(Actor) -> Bool;
+    82 IsActorCivilian(Actor) -> Bool;
+    83 IsActorAnimal(Actor) -> Bool;
+    84 IsActorCart(Actor) -> Bool;
+    85 IsNull(Any) -> Bool;
+    86 IsSame(Any, Any) -> Bool;
+    87 IsActorDead(Actor) -> Bool;
+    88 IsActorKO(Actor) -> Bool;
+    89 IsActorTied(Actor) -> Bool;
+    90 IsActorHS(Actor) -> Bool;
+    91 GetPosture(Human) -> Posture;
+    92 SetPosture(Human, Posture);
+    93 GetActorDirection(Actor) -> Dir;
+    94 SetActorDirection(Actor, Dir) -> Bool;
+    95 GetActorLocation(Actor) -> Location;
+    96 SetActorLocation(Actor, Location) -> Bool;
+    97 IsCharacterInside(Actor, Zone) -> Bool;
+    98 IsActorInBuilding(Actor, Building) -> Bool;
+    99 UnBlip(Actor) -> Bool;
+    100 GetMovementStyle(Actor) -> Bool;
+    101 GetAction(Actor) -> Action;
+    102 InflictPain(Actor, Int, Bool);
+    103 StopActor(Actor) -> Bool;
+    104 NPCSees(Npc, Human) -> Bool;
+    105 EnableViewCone(Npc);
+    106 GetUIFlag17() -> Bool;
+    107 SetUIFlag17(Bool);
+    108 CallFilterAIEvent(Any, Int, Int) -> Bool;
+    109 SendMessage(Actor, Msg);
+    110 SendMessageWithArguments(Actor, Msg, Int, Int);
+    111 GetNullActor() -> Actor;
+    112 Select(Int) -> Bool;
+    113 Deactivate(Actor) -> Bool;
+    114 Activate(Actor) -> Bool;
+    115 SetActionAvailable(Pc, Action, Bool) -> Bool;
+    116 SetCharacterAvailable(Pc, Bool) -> Bool;
+    117 SetProperty(Actor, Int, Int) -> Bool;
+    118 GetProperty(Actor, Int) -> Int;
+    119 IsAnyCivilianDead() -> Bool;
+    120 IsAnySoldierDead() -> Bool;
+    121 GetMaxSoldierAlertState() -> Int;
+    122 GetMaxCivilianAlertState() -> Int;
+    123 SetAlertState(Npc, Int) -> Bool;
+    124 GetAlertState(Npc) -> Int;
+    125 SetAIState(Npc, Int) -> Bool;
+    126 GetAIState(Npc) -> Int;
+    127 SetAIAttitude(Npc, Int) -> Bool;
+    128 GetAttitude(Npc) -> Int;
+    129 SetAILevel(Npc, Int, Int) -> Bool;
+    130 StareAtActor(Npc, Actor, Int);
+    131 StareAtLocation(Npc, Location, Int);
+    132 SetPatrolPath(Npc, Path);
+    133 SetPost(Npc, Location, Dir);
+    134 LockAI(Actor, Bool);
+    135 UnlockAI(Actor);
+    136 ForceBattleDecision(Soldier, Int);
+    137 MakeNoise(Location, Int);
+    138 Freeze(Human, Bool);
+    139 SetEngineFlag4d84(Bool);
+    140 SetPathWalkingStyle(Npc, Style);
+    141 GetRank(Soldier) -> Int;
+    142 IsAnimationActive(Anim) -> Bool;
+    143 SetAnimationState(Anim, Bool) -> Bool;
+    144 IsPatchActive(Patch) -> Bool;
+    145 ActivatePatch(Patch) -> Bool;
+    146 DeactivatePatch(Patch) -> Bool;
+    147 StopAllScriptSounds() -> Bool;
+    148 RestartAmbientSounds() -> Bool;
+    149 PlaySoundSource(Sound) -> Bool;
+    150 StopSoundSource(Sound) -> Bool;
+    151 DestroySoundSource(Sound) -> Bool;
+    152 RemoveActorFromBuilding(Actor) -> Bool;
+    153 RemoveActorFromScriptZone(Actor, Zone) -> Bool;
+    154 AddActorToScriptZone(Actor, Zone) -> Bool;
+    155 Stub155(Any);
+    156 PutActorInBuilding(Actor, Building);
+    157 SetZoneFlag(Zone, Bool);
+    158 GetFirstActorInSector(Zone) -> Actor;
+    159 GetNullLocation() -> Location;
+    160 GetDistance(Location, Location) -> Int;
+    161 Random(Int) -> Int;
+    162 DebugPrint(Int);
+    163 GetNumberOfGangMembers() -> Int;
+    164 GetGangMemberPC(Int) -> Pc;
+    165 AddPCToNextMissionTeam(Pc);
+    166 RemovePCFromNextMissionTeam(Pc);
+    167 GetNumberOfMissionTeamProfiles() -> Int;
+    168 GetMissionTeamPC(Int) -> Pc;
+    169 IsPCInMissionTeam(Pc) -> Bool;
+    170 IsMissionTeamComplete() -> Bool;
+    171 GetCampaignCurrent171() -> Int;
+    172 GetCampaignCurrent172() -> Int;
+    173 GetGameFlag57() -> Bool;
+    174 HQMissionMethod() -> Int;
+    175 SetBeamMeLocation(Int, Location);
+    176 SetCompanyNumber(Soldier, Int);
+    177 SetAlwaysAttentive(Npc, Bool);
+    178 WinBlazon(Actor);
+    179 LoseBlazon(Actor);
+    180 SetInvisible(Actor, Bool);
+    181 IsInvisible(Actor) -> Bool;
+    182 GetGateFlag8c(Gate) -> Bool;
+    183 GetGateFlag8f(Gate) -> Bool;
+    184 GetGateFlag8e(Gate) -> Bool;
+    185 GetGateFlag8d(Gate) -> Bool;
+    186 SetGateFlag8c(Gate, Bool);
+    187 SetGateFlag8f(Gate, Bool);
+    188 SetGateFlag8e(Gate, Bool);
+    189 SetGateFlag8d(Gate, Bool);
+    190 SetObjectFieldB4(Any, Any, Any);
+    191 SetDoorActivation(Bool, Gate);
+    192 GetSelfObject() -> Object;
+    193 GetScrollStatus(Scroll) -> Int;
+    194 SetScrollStatus(Scroll, Int);
+    195 GetCampaignValue(Int) -> Int;
+    196 SetCampaignCustomValue(Int, Int);
+    197 GetNPCCustomValue(Npc, Int) -> Int;
+    198 SetNPCCustomValue(Npc, Int, Int);
+    199 SetProductionZone(Int, Location, Int);
+    200 AddProductionZonePoint(Int, Location);
+    201 GetBeamMe(Int) -> Pc;
+    202 DisplayPopupText(Text);
+    203 RecordDisplayPopupText(Text);
+    204 GetNumberOfActorsInSector(Zone) -> Int;
+    205 GetActorInSector(Zone, Int) -> Actor;
+    206 BitAnd(Int, Int) -> Int;
+    207 BitOr(Int, Int) -> Int;
+    208 BitXor(Int, Int) -> Int;
+    209 HasPCAction(Pc, Action) -> Bool;
+    210 HasAnyPCAction(Action) -> Bool;
+    211 GetMainPC() -> Pc;
+    212 RecordMoveNear(Actor, Location, Style, Int) -> Bool;
+    213 ComputeLocationBetween(Location, Location, Float) -> Location;
+    214 DeclareAsCombatTrainer(Npc);
+    215 GetSpecialItem(Int) -> Object;
+    216 GetNumberOfPCs() -> Int;
+    217 GetPC(Int) -> Pc;
+    218 AddAsSubordinate(Npc, Npc);
+    219 RemoveAllSubordinates(Npc);
+    220 SwitchToAlertPath(Npc);
+    221 IsActorRider(Actor) -> Bool;
+    222 IsUnblipped(Actor) -> Bool;
+    223 IsBlazonWon(Actor) -> Bool;
+    224 CreateRepulsivePoint(Location, Float, Float, Int) -> Repulsor;
+    225 SetEngineValue4cc0(Int);
+    226 RecordFreezeAll(Bool);
+    227 RemoveRepulsivePoint(Repulsor);
+    228 SetEmoticon(Npc, Int, Int);
+    229 ConfiscateMoney(Human);
+    230 AreAllPCsInside(Zone) -> Bool;
+    231 AreAllEnemiesInsideHS(Zone) -> Bool;
+    232 AddPCToGang(Pc);
+    233 AttachScrollToNPC(Npc, Scroll);
+    234 AreAllBlazonsWon() -> Bool;
+    235 IsBonusItemPickedUp(Object) -> Bool;
+    236 GetRansomMoney() -> Int;
+    237 SetRansomMoney(Int);
+    238 GetScreenValue1c() -> Int;
+    239 Debrief();
+    240 IsActorActive(Actor) -> Bool;
+    241 SetProfileExperiences(Int, Int, Int);
+    242 SetExperiences(Pc, Int, Int);
+    243 RecordUnBlip(Actor) -> Bool;
+    244 SetPatchAnimationActive(Patch, Bool);
+    245 GetNumberOfLivingPCs() -> Int;
+    246 AreAllLivingPCsInside(Zone) -> Bool;
+    247 TransformHandleTargetToTakeTarget(Target);
+    248 IsPCSelected(Pc) -> Bool;
+    249 GetNumberOfSelectedPCs() -> Int;
+    250 GetSelectedPC(Int) -> Pc;
+    251 PlayJingle6();
+    252 MakePCCrouched(Pc);
+    253 TestPCActionTable253(Action) -> Bool;
+    254 SetPatchFlagC(Patch, Bool);
+    255 TestPCActionTable255(Action) -> Bool;
+    256 GetPCType(Pc) -> Int;
+    257 SelectPC(Pc, Bool);
+    258 HasAnyActionSelected(Pc) -> Bool;
+    259 GetActionState(Human) -> Int;
+    260 SetActionState(Human, Int);
+    261 GetCampaignFlag1c0() -> Bool;
+    262 ScreenEffect262(Int);
+    263 LinkTargetToPatch(Target, Anim);
+    264 ForbidNPCRemark(Npc, Int, Bool);
 }
 
 pub fn native_sig(index: u16) -> Option<&'static NativeSig> {
     NATIVES.get(index as usize)
-}
-
-pub fn native_by_name(name: &str) -> Option<&'static NativeSig> {
-    NATIVES.iter().find(|n| n.name == name)
 }

@@ -356,7 +356,7 @@ fn lower_floor_cones_follow_surface_sightlines() {
                     let distance = (hx - gx).hypot((hy - gy) * Y_STRETCH);
                     let truth = !hidden
                         && distance <= reach
-                        && perception::line_of_sight_if(&scene.ai.prisms, enabled, &carts, eye, [hx, hy, hz + 0.1]);
+                        && perception::line_of_sight(&scene.ai.prisms, enabled, &carts, eye, [hx, hy, hz + 0.1]);
                     total += 1;
                     covered += usize::from(hidden);
                     visible += usize::from(truth);

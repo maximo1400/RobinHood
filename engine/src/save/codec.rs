@@ -1,8 +1,8 @@
 //! Little-endian binary codec and IEEE CRC32 checksum for versioned mission saves.
 
 use anyhow::{Context, Result, bail};
-use rhvm::{RecordedAction, Sequence, SequenceStep};
-use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
+use rhvm::{ArgKind, NativeArg, RecordedAction, Sequence, SequenceStep, native_sig};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::hash::Hash;
 
 /// IEEE 802.3 CRC32 checksum (deterministic, catches truncation or corruption).
@@ -544,54 +544,42 @@ impl<K: Bin + Ord + Clone + Hash, V: Bin + Clone> Bin for HashMap<K, V> {
     }
 }
 
+/// Written in order.
+impl<T: Bin + Ord + Clone + Hash> Bin for HashSet<T> {
+    fn write(&self, w: &mut BinWriter) {
+        self.iter().cloned().collect::<BTreeSet<T>>().write(w);
+    }
+    fn read(r: &mut BinReader<'_>) -> Result<Self> {
+        Ok(Vec::read(r)?.into_iter().collect())
+    }
+}
+
 record!(Sequence { steps });
 record!(SequenceStep { level, action });
-tagged!(RecordedAction, "RecordedAction" {
-    0 => ScrollCameraTo { location },
-    1 => JumpCameraTo { location },
-    2 => SetZoom { zoom },
-    3 => DisplayMap { state },
-    4 => ActionAvailable { pc, action, available },
-    5 => CharacterAvailable { pc, available },
-    6 => LockCameraOn { actor },
-    7 => ClearCameraLock,
-    8 => PlayDialog { text_id },
-    9 => MoveCameraTo { location, speed },
-    10 => SendMessage { target, msg },
-    11 => SendMessageWithArguments { target, msg, arg1, arg2 },
-    12 => Move { actor, location, style },
-    13 => EnterGame { actor, location, dir, style },
-    14 => MoveAndFace { actor, location, dir, style },
-    15 => TurnTo { actor, location },
-    16 => PlayAnim { actor, anim_id },
-    17 => PlayAnimLoop { actor, anim_id },
-    18 => PlayAnimFreeze { actor, anim_id },
-    19 => LockAI { actor },
-    20 => UnlockAI { actor },
-    21 => LockUser,
-    22 => UnlockUser,
-    23 => Timer { ticks },
-    24 => SeekActor { actor, target, style, distance },
-    25 => Action { actor, action, arg },
-    26 => ReplaceAnim { actor, old_anim_id, new_anim_id },
-    27 => RestoreAnim { actor, anim_id },
-    28 => SpeakPC { pc, text_id, arg },
-    29 => TakeCorpse { pc, corpse, run },
-    30 => EnterBuilding { actor, location, style },
-    31 => LeaveCorpse { pc },
-    32 => RestartAnimation { anim },
-    33 => StartMobileElement { id },
-    34 => StopMobileElement { id },
-    35 => Speak { human, text_id },
-    36 => SeekActorMessage { actor, target, style, distance, msg_target, msg },
-    37 => SeekActorMessageWithArguments { actor, target, style, distance, msg_target, msg, arg1, arg2 },
-    38 => ActiveMobileElement { id },
-    39 => DeactivateMobileElement { id },
-    40 => DisplayPopupText { text_id },
-    41 => MoveNear { actor, location, style, distance },
-    42 => FreezeAll { freeze },
-    43 => UnBlip { actor },
-});
+
+/// Tag = place in [`RecordedAction::NATIVES`], then the arguments of the native.
+impl Bin for RecordedAction {
+    fn write(&self, w: &mut BinWriter) {
+        let (index, args) = self.to_native();
+        w.u8(Self::NATIVES.iter().position(|&n| n == index).expect("native of an action") as u8);
+        for arg in args {
+            match arg {
+                NativeArg::Bool(b) => w.bool(b),
+                _ => w.u32(arg.raw_u32()),
+            }
+        }
+    }
+    fn read(r: &mut BinReader<'_>) -> Result<Self> {
+        let tag = r.u8()?;
+        let index = Self::NATIVES.get(usize::from(tag)).copied().unwrap_or(u16::MAX);
+        let kinds = native_sig(index).map_or(&[][..], |s| s.args);
+        let args = kinds
+            .iter()
+            .map(|&k| Ok(NativeArg::from_raw(k, if k == ArgKind::Bool { u32::from(r.bool()?) } else { r.u32()? })))
+            .collect::<Result<Vec<_>>>()?;
+        Self::from_native(index, &args).with_context(|| format!("unknown RecordedAction tag {tag}"))
+    }
+}
 
 pub fn write_sequence(w: &mut BinWriter, seq: &Sequence) {
     seq.write(w);

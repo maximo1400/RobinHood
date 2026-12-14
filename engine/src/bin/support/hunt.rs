@@ -529,7 +529,7 @@ fn hunt_mission(gd: &GameData, mission: &str) -> MissionHunt {
                         let mut last_progress = (
                             scene.ai.npcs[i].main,
                             scene.ai.npcs[i].sub,
-                            scene.ai.seek_queue_of(si).map_or(0, |q| q.len()),
+                            scene.ai.seek_queue.get(&si).map_or(0, |q| q.len()),
                             scene.feet_of(si),
                         );
                         let mut stagnant = 0u64;
@@ -547,7 +547,7 @@ fn hunt_mission(gd: &GameData, mission: &str) -> MissionHunt {
                                 returned = true;
                                 break;
                             }
-                            let cur = (n.main, n.sub, scene.ai.seek_queue_of(si).map_or(0, |q| q.len()), scene.feet_of(si));
+                            let cur = (n.main, n.sub, scene.ai.seek_queue.get(&si).map_or(0, |q| q.len()), scene.feet_of(si));
                             if cur.0 != last_progress.0
                                 || cur.1 != last_progress.1
                                 || cur.2 != last_progress.2
@@ -565,7 +565,7 @@ fn hunt_mission(gd: &GameData, mission: &str) -> MissionHunt {
                         }
                         if !returned {
                             let n = &scene.ai.npcs[i];
-                            let sq = scene.ai.seek_queue_of(si).map_or(0, |q| q.len());
+                            let sq = scene.ai.seek_queue.get(&si).map_or(0, |q| q.len());
                             rep.issue(
                                 "return_route",
                                 format!(

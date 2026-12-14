@@ -1,79 +1,49 @@
-//! NPC perception: sight cone, line of sight through WOAW sight obstacles, visibility score,
-//! hearing. See `notes/ai.md` for the Game.exe addresses and what is confirmed or inferred.
+//! NPC perception: sight cone, line of sight through WOAW sight obstacles, visibility score, hearing
+//! (`notes/ai.md`).
 //!
-//! 3D convention (`FUN_0055f290`): a point has ground coordinates (X, Y) and height Z; it is drawn
-//! at screen (X, Y − Z). Distances are measured with Y stretched by 1/0.5736 (`1.7434468`, undoing
-//! the isometric compression), so they are ground pixels.
+//! 3D convention (`FUN_0055f290`): a point has ground coordinates (X, Y) and height Z, drawn at screen (X, Y − Z).
+//! Distances are in ground pixels: Y is stretched by [`Y_STRETCH`] to undo the isometric compression.
 
-use crate::formats::level::{Level, SightObstacle, WOAW_PROJECTION, WOAW_SIGHT};
+use crate::actions::sword::HitPosture;
+use crate::formats::level::{Level, SightObstacle, WOAW_PROJECTION, WOAW_SIGHT, read_poly};
 use crate::formats::reader::Reader;
+use crate::scene::Scene;
 
-/// `1 / sin 35°`: ground distance of one screen pixel in y (constant in `FUN_00489eb0` etc.).
+type P2 = (f32, f32);
+type P3 = [f32; 3];
+
+/// `1 / sin 35°` (constant in `FUN_00489eb0`).
 pub const Y_STRETCH: f32 = 1.743_446_8;
-/// Distance (squared) under which the cone is replaced by the front half plane (`3600.0`).
+/// Squared distance under which the cone is the front half plane.
 pub const NEAR2: f32 = 3600.0;
-/// Distance (squared) under which a visible target scores 1 without LOS (`400.0`, `FUN_00489680`).
+/// Squared distance under which a target is seen without line of sight (`FUN_00489680`).
 pub const TOUCH2: f32 = 400.0;
-/// Sight cone half angle in radians (`+0x674` = 0.5, ×0.7 while tracking a target).
+/// Half angle of the cone in radians (`+0x674`, ×0.7 while tracking a target).
 pub const HALF_ANGLE: f32 = 0.5;
-/// Eye height of a standing character (`FUN_00478c20`: z + 45; riders + 60, crouched + 25,
-/// on Little John's hands + 85).
+/// Eye heights (`FUN_00478c20`; crouched 25) [bin].
 pub const EYE_STANDING: f32 = 45.0;
 pub const EYE_RIDER: f32 = 60.0;
+/// On Little John's hands.
 pub const EYE_HANDS: f32 = 85.0;
-/// Height of the point looked at on a target: human vfunc `+0x30` = `0x478960` (all human vtables
-/// `0x6779d0` / PC `0x677dfc` / soldier `0x677ff4` / civilian `0x677824`), postures
-/// `1,4,5,6,9,0xb,0xe,0xf,0x15,0x17,0x18` → z + 45 (riders + 60) [bin].
-pub const TARGET_HEIGHT: f32 = 45.0;
-/// Crouched target point (`0x478960`: postures `7,8,10,0x14,0x16` → z + 25) [bin]. Lying postures
-/// (`3,0xc,0xd,0x11,0x12`) use z + 2 and posture 0x10 (on Little John's hands) z + 85 [bin].
-pub const TARGET_CROUCHED: f32 = 25.0;
-/// Looked-at point of somebody lying on the ground (dead, knocked out, tied, under a net) [bin].
-pub const TARGET_LYING: f32 = 2.0;
-/// Eye height of somebody lying on the ground (`FUN_00478c20`) [bin].
 pub const EYE_LYING: f32 = 5.0;
-/// Visibility multiplier when crouched (`FUN_00489680`: target posture 10 -> x0.5) **[C]**.
-pub const CROUCH_VIS_MULT: f32 = 0.5;
-/// Visibility multiplier when standing in sword stance (`FUN_00489680`: sub-posture `+0x144` in
-/// `{7, 10, 11}` -> ×1.5; `notes/actions.md:210` decodes `7..11` as sword stance) **[C]**.
-pub const SWORD_VIS_MULT: f32 = 1.5;
-/// Visibility multiplier when standing in bow stance (`FUN_00489680`: `+0x144` in `{4, 5, 6}` -> ×2) **[C]**.
-pub const BOW_VIS_MULT: f32 = 2.0;
-/// Visibility multiplier when walking (`FUN_00489680`: `+0x144` in `{2, 8, 0xe}` -> ×3) **[C]**.
-pub const WALK_VIS_MULT: f32 = 3.0;
-/// Visibility multiplier when running (`FUN_00489680`: `+0x144` in `{3, 9}` -> ×20) **[C]**.
-pub const RUN_VIS_MULT: f32 = 20.0;
+/// Heights of the point looked at (human vfunc `+0x30` = `0x478960`; riders 60, on hands 85) [bin].
+pub const TARGET_HEIGHT: f32 = 45.0;
+pub const TARGET_CROUCHED: f32 = 25.0;
+pub const TARGET_LYING: f32 = 2.0;
 
-/// Target posture / movement visibility multiplier from `FUN_00489680` **[C]**:
-/// - `sprite+0x8c == 10` (crouched): `×0.5` and return (no movement factor);
-/// - else `human+0x144` sub-posture:
-///   - `{3, 9}` (running, unarmed or sword stance): `×20.0`;
-///   - `{2, 8, 0xe}` (walking, unarmed / sword / shield): `×3.0`;
-///   - `{4, 5, 6}` (bow stance): `×2.0`;
-///   - `{7, 10, 11}` (sword stance stationary / fighting): `×1.5`;
-///   - else (idle): `×1.0`.
-///
-/// Mapping engine animations + `in_melee` to `{7, 10, 11}` (since the engine does not keep a raw
-/// `human+0x144` byte) is **[inf]**.
-pub fn movement_vis_mult(
-    crouched: bool,
-    moving: bool,
-    running: bool,
-    anim: u16,
-    in_melee: bool,
-) -> f32 {
+/// Visibility multiplier of a target's posture and movement (`FUN_00489680`) [bin]; which anims are the sword
+/// stance is [inf].
+pub fn movement_vis_mult(crouched: bool, moving: bool, running: bool, anim: u16, in_melee: bool) -> f32 {
     if crouched {
-        return CROUCH_VIS_MULT;
+        return 0.5;
     }
     if moving {
-        return if running { RUN_VIS_MULT } else { WALK_VIS_MULT };
+        return if running { 20.0 } else { 3.0 };
     }
-    use crate::actions::sword::HitPosture;
     match HitPosture::from_anim(anim, false) {
-        HitPosture::Bow => BOW_VIS_MULT,
-        HitPosture::Sword => SWORD_VIS_MULT,
-        // Orders 52 (draw sword), 53 (sheathe sword), 54 (sword stance idle) or active melee lock.
-        _ if in_melee || matches!(anim, 52..=54) => SWORD_VIS_MULT,
+        HitPosture::Bow => 2.0,
+        HitPosture::Sword => 1.5,
+        _ if in_melee || matches!(anim, 52..=54) => 1.5,
         _ => 1.0,
     }
 }
@@ -91,10 +61,9 @@ impl Plane {
         self.p * x + self.q * y + self.r
     }
 
-    /// Plane through the first three points (`FUN_005a3810` → `FUN_005df860`: a WOAW obstacle's
-    /// top and bottom planes are built from its points 0, 1, 2) [bin]; `None` when they are
-    /// collinear on the ground.
-    pub fn three(pts: &[(f32, f32, f32)]) -> Option<Plane> {
+    /// Through the first three points (`FUN_005a3810` → `FUN_005df860`) [bin]; `None` when they are collinear on
+    /// the ground.
+    fn three(pts: &[(f32, f32, f32)]) -> Option<Plane> {
         let [p0, p1, p2] = [pts.first()?, pts.get(1)?, pts.get(2)?].map(|p| (p.0 as f64, p.1 as f64, p.2 as f64));
         let (u, v) = ((p1.0 - p0.0, p1.1 - p0.1, p1.2 - p0.2), (p2.0 - p0.0, p2.1 - p0.1, p2.2 - p0.2));
         let n = (u.1 * v.2 - u.2 * v.1, u.2 * v.0 - u.0 * v.2, u.0 * v.1 - u.1 * v.0);
@@ -105,13 +74,15 @@ impl Plane {
         Some(Plane { p: p as f32, q: q as f32, r: (p0.2 - p * p0.0 - q * p0.1) as f32 })
     }
 
-    /// Least-squares plane through `pts` (x, y, z); flat at the mean height if degenerate.
-    pub fn fit(pts: &[(f32, f32, f32)]) -> Plane {
+    /// Least-squares plane; flat at the mean height if degenerate.
+    fn fit(pts: &[(f32, f32, f32)]) -> Plane {
         let n = pts.len() as f64;
         if n == 0.0 {
             return Plane::default();
         }
-        let (mx, my, mz) = pts.iter().fold((0.0, 0.0, 0.0), |a, p| (a.0 + p.0 as f64 / n, a.1 + p.1 as f64 / n, a.2 + p.2 as f64 / n));
+        let (mx, my, mz) = pts.iter().fold((0.0, 0.0, 0.0), |a, p| {
+            (a.0 + p.0 as f64 / n, a.1 + p.1 as f64 / n, a.2 + p.2 as f64 / n)
+        });
         let (mut sxx, mut sxy, mut syy, mut sxz, mut syz) = (0.0, 0.0, 0.0, 0.0, 0.0);
         for p in pts {
             let (x, y, z) = (p.0 as f64 - mx, p.1 as f64 - my, p.2 as f64 - mz);
@@ -131,68 +102,70 @@ impl Plane {
     }
 }
 
-/// A WOAW sight obstacle as a prism: ground polygon, bottom and top planes.
+/// A WOAW sight obstacle as a prism.
 #[derive(Debug, Clone)]
 pub struct Prism {
-    pub ground: Vec<(f32, f32)>,
+    pub ground: Vec<P2>,
     pub bottom: Plane,
     pub top: Plane,
     pub bbox: (f32, f32, f32, f32),
     pub zmax: f32,
-    /// `+0x158`: every bottom height is 0 (`< 0.1` on load), so `FUN_004f0230` tests the top
-    /// plane only [bin].
+    /// `+0x158`: every bottom height is 0, so only the top plane is tested (`FUN_004f0230`) [bin].
     pub flat: bool,
-    /// WOAW flag word (`SightObstacle::flags`, `FUN_005a3810`): `FUN_004eff80(…, 2)` (sight)
-    /// gathers only [`WOAW_SIGHT`] obstacles, `FUN_004eff80(…, 1)` (leg-up headroom) only
-    /// [`WOAW_PROJECTION`] ones (`FUN_004ee770`: `flags & mode == mode`) [bin].
+    /// `SightObstacle::flags`: sight needs [`WOAW_SIGHT`], leg-up headroom [`WOAW_PROJECTION`] (`FUN_004ee770`)
+    /// [bin].
     pub flags: u32,
-    /// Screen outline of the top face (ground y − top height).
-    pub screen: Vec<(f32, f32)>,
+    /// Screen outline of the top face.
+    pub screen: Vec<P2>,
 }
 
 impl Prism {
     pub fn new(o: &SightObstacle) -> Prism {
-        let ground: Vec<(f32, f32)> = o.points.iter().map(|p| (p[0], p[1])).collect();
-        let bottoms: Vec<(f32, f32, f32)> = o.points.iter().map(|p| (p[0], p[1], if p[2] < 0.1 { 0.0 } else { p[2] })).collect();
-        let tops: Vec<(f32, f32, f32)> = o.points.iter().map(|p| (p[0], p[1], p[3])).collect();
-        let bottom = Plane::three(&bottoms).unwrap_or_else(|| Plane::fit(&bottoms));
-        let top = Plane::three(&tops).unwrap_or_else(|| Plane::fit(&tops));
-        let bbox = ground.iter().fold((f32::MAX, f32::MAX, f32::MIN, f32::MIN), |b, p| (b.0.min(p.0), b.1.min(p.1), b.2.max(p.0), b.3.max(p.1)));
-        let zmax = o.points.iter().map(|p| p[3]).fold(0.0, f32::max);
-        let flat = bottoms.iter().all(|p| p.2 == 0.0);
-        let screen = ground.iter().map(|&(x, y)| (x, y - top.at(x, y))).collect();
-        Prism { ground, bottom, top, bbox, zmax, flat, flags: o.flags, screen }
+        let heights = |z: fn(&[f32; 4]) -> f32| o.points.iter().map(|p| (p[0], p[1], z(p))).collect::<Vec<_>>();
+        let plane = |pts: &[(f32, f32, f32)]| Plane::three(pts).unwrap_or_else(|| Plane::fit(pts));
+        let bottoms = heights(|p| if p[2] < 0.1 { 0.0 } else { p[2] });
+        let top = plane(&heights(|p| p[3]));
+        let ground: Vec<P2> = o.points.iter().map(|p| (p[0], p[1])).collect();
+        let bbox = ground.iter().fold((f32::MAX, f32::MAX, f32::MIN, f32::MIN), |b, p| {
+            (b.0.min(p.0), b.1.min(p.1), b.2.max(p.0), b.3.max(p.1))
+        });
+        Prism {
+            bottom: plane(&bottoms),
+            top,
+            bbox,
+            zmax: o.points.iter().map(|p| p[3]).fold(0.0, f32::max),
+            flat: bottoms.iter().all(|p| p.2 == 0.0),
+            flags: o.flags,
+            screen: ground.iter().map(|&(x, y)| (x, y - top.at(x, y))).collect(),
+            ground,
+        }
     }
 
-    /// Blocks sight lines (`FUN_004eff80(…, 2)` gathers it) [bin].
     pub fn blocks_sight(&self) -> bool {
         self.flags & WOAW_SIGHT != 0
     }
 
-    /// Ground 3D point of a character standing on this prism at screen `s` (`FUN_0055f290`).
-    pub fn lift(&self, s: (f32, f32)) -> [f32; 3] {
+    /// 3D point of a character standing on this prism at screen `s` (`FUN_0055f290`).
+    pub fn lift(&self, s: P2) -> P3 {
         let t = self.top;
         let z = if (1.0 - t.q).abs() < 1e-3 { t.at(s.0, s.1) } else { (t.p * s.0 + t.q * s.1 + t.r) / (1.0 - t.q) };
         [s.0, s.1 + z, z]
     }
 
-    /// Distance of a 3D point to the top plane, in ground units (`FUN_005df5f0`).
-    pub fn height_above_top(&self, p: [f32; 3]) -> f32 {
+    /// Distance of a 3D point to the top plane (`FUN_005df5f0`).
+    pub fn height_above_top(&self, p: P3) -> f32 {
         let t = self.top;
         (p[2] - t.at(p[0], p[1])) / (1.0 + t.p * t.p + (t.q / Y_STRETCH).powi(2)).sqrt()
     }
 
-    /// `FUN_00608400` + `FUN_0060c660`: the ground point lies in the bounding box and the footprint.
+    /// `FUN_00608400` + `FUN_0060c660`: the ground point lies in the footprint.
     fn contains(&self, x: f32, y: f32) -> bool {
-        x >= self.bbox.0 && x <= self.bbox.2 && y >= self.bbox.1 && y <= self.bbox.3 && point_in_poly((x, y), &self.ground)
+        let b = self.bbox;
+        x >= b.0 && x <= b.2 && y >= b.1 && y <= b.3 && point_in_poly((x, y), &self.ground)
     }
 
-    /// `FUN_004f0230` on a vertical segment (ground point `(x, y)`, heights `z0` and `z1`): no
-    /// footprint edge can be crossed, so the prism blocks only when `(x, y)` lies in its footprint
-    /// and the segment crosses its bottom or its top plane (one end strictly beyond it, the other
-    /// not). A segment wholly between the planes is not blocked. Only projection obstacles are
-    /// gathered by the leg-up query `FUN_004eff80(…, 1)`, and a flat-bottomed prism (`+0x158`) has
-    /// no bottom plane to cross [bin].
+    /// `FUN_004f0230` on a vertical segment over `(x, y)`: it must cross the top or the bottom plane inside the
+    /// footprint. Projection obstacles only (`FUN_004eff80(…, 1)`) [bin].
     pub fn blocks_vertical(&self, x: f32, y: f32, z0: f32, z1: f32) -> bool {
         if self.flags & WOAW_PROJECTION == 0 || !self.contains(x, y) {
             return false;
@@ -201,46 +174,36 @@ impl Prism {
         (!self.flat && ((z0 < b) != (z1 < b))) || ((z0 > t) != (z1 > t))
     }
 
-    /// Does the 3D segment a→b pass through the prism? `FUN_004f0230` for one obstacle [bin]:
-    ///
-    /// 1. Ends both above the top plane, or both below the bottom plane: not blocked.
-    /// 2. Every footprint edge the ground segment crosses (`FUN_0060a990`, inclusive sign tests):
-    ///    with both ends between the planes it blocks at once; otherwise at the single crossing
-    ///    point (`FUN_0060ada0`) the segment height must lie between the planes (inclusive).
-    /// 3. A segment crossing the top (or bottom) plane blocks when that crossing point lies in the
-    ///    footprint (`FUN_00608400` box + `FUN_0060c660` point-in-polygon).
-    ///
-    /// There is no chord tolerance, and the footprint need not be convex. A segment wholly inside
-    /// the footprint and between the planes crosses nothing and is not blocked.
-    pub fn blocks(&self, a: [f32; 3], b: [f32; 3]) -> bool {
-        let (lo_x, hi_x) = (a[0].min(b[0]), a[0].max(b[0]));
-        let (lo_y, hi_y) = (a[1].min(b[1]), a[1].max(b[1]));
-        if hi_x < self.bbox.0 || lo_x > self.bbox.2 || hi_y < self.bbox.1 || lo_y > self.bbox.3 || a[2].min(b[2]) > self.zmax {
+    /// `FUN_004f0230`: does the 3D segment a→b pass through the prism? It blocks when it crosses a footprint edge
+    /// between the planes, or a plane inside the footprint. A segment wholly inside crosses nothing [bin].
+    pub fn blocks(&self, a: P3, b: P3) -> bool {
+        let bb = self.bbox;
+        if a[0].max(b[0]) < bb.0
+            || a[0].min(b[0]) > bb.2
+            || a[1].max(b[1]) < bb.1
+            || a[1].min(b[1]) > bb.3
+            || a[2].min(b[2]) > self.zmax
+            || self.ground.len() < 3
+        {
             return false;
         }
-        let n = self.ground.len();
-        if n < 3 {
-            return false;
-        }
-        let ta = a[2] - self.top.at(a[0], a[1]);
-        let tb = b[2] - self.top.at(b[0], b[1]);
-        let (ua, ub) = if self.flat { (1.0, 1.0) } else { (a[2] - self.bottom.at(a[0], a[1]), b[2] - self.bottom.at(b[0], b[1])) };
+        let over = |p: P3, plane: &Plane| p[2] - plane.at(p[0], p[1]);
+        let (ta, tb) = (over(a, &self.top), over(b, &self.top));
+        let (ua, ub) = if self.flat { (1.0, 1.0) } else { (over(a, &self.bottom), over(b, &self.bottom)) };
         let (above_a, above_b, below_a, below_b) = (ta > 0.0, tb > 0.0, ua < 0.0, ub < 0.0);
         if (above_a && above_b) || (below_a && below_b) {
             return false;
         }
         let in_slab = !(above_a || above_b || below_a || below_b);
-        let (a2, b2) = ((a[0], a[1]), (b[0], b[1]));
-        let d = (b[0] - a[0], b[1] - a[1]);
-        // Edges from the last vertex round to the first (`FUN_005c8e40(count − 1)` then 0..count).
-        let mut prev = self.ground[n - 1];
+        let at = |t: f32| (a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t);
+        let mut prev = self.ground[self.ground.len() - 1];
         for &cur in &self.ground {
-            if let Some(t) = segments_cross(a2, b2, prev, cur) {
+            if let Some(t) = segments_cross((a[0], a[1]), (b[0], b[1]), prev, cur) {
                 if in_slab {
                     return true;
                 }
                 if let Some(t) = t {
-                    let (x, y, z) = (a[0] + d.0 * t, a[1] + d.1 * t, a[2] + (b[2] - a[2]) * t);
+                    let ((x, y), z) = (at(t), a[2] + (b[2] - a[2]) * t);
                     if z <= self.top.at(x, y) && (self.flat || self.bottom.at(x, y) <= z) {
                         return true;
                     }
@@ -249,175 +212,145 @@ impl Prism {
             prev = cur;
         }
         let through = |fa: f32, fb: f32| {
-            let t = fa / (fa - fb);
-            self.contains(a[0] + d.0 * t, a[1] + d.1 * t)
+            let (x, y) = at(fa / (fa - fb));
+            self.contains(x, y)
         };
         (above_a != above_b && through(ta, tb)) || (!self.flat && below_a != below_b && through(ua, ub))
     }
-
 }
 
-/// `FUN_0060a990` + `FUN_0060ada0`: do ground segments a→b and p→q touch (bounding boxes overlap
-/// and each segment's ends lie on opposite sides of, or on, the other's line)? `Some(Some(t))`
-/// gives the single crossing point at a + t·(b − a); `Some(None)` is a parallel (collinear)
-/// touch, which has no single crossing point (`FUN_0063b9a0` ≠ 1) [bin].
-fn segments_cross(a: (f32, f32), b: (f32, f32), p: (f32, f32), q: (f32, f32)) -> Option<Option<f32>> {
-    if a.0.max(b.0) < p.0.min(q.0) || p.0.max(q.0) < a.0.min(b.0) || a.1.max(b.1) < p.1.min(q.1) || p.1.max(q.1) < a.1.min(b.1) {
+/// `FUN_0060a990` + `FUN_0060ada0`: do ground segments a→b and p→q touch? `Some(Some(t))` = the crossing point
+/// a + t·(b − a), `Some(None)` = a collinear touch, which has none (`FUN_0063b9a0` ≠ 1) [bin].
+fn segments_cross(a: P2, b: P2, p: P2, q: P2) -> Option<Option<f32>> {
+    if a.0.max(b.0) < p.0.min(q.0)
+        || p.0.max(q.0) < a.0.min(b.0)
+        || a.1.max(b.1) < p.1.min(q.1)
+        || p.1.max(q.1) < a.1.min(b.1)
+    {
         return None;
     }
-    let cross = |o: (f32, f32), u: (f32, f32), v: (f32, f32)| (u.0 - o.0) * (v.1 - o.1) - (u.1 - o.1) * (v.0 - o.0);
+    let cross = |o: P2, u: P2, v: P2| (u.0 - o.0) * (v.1 - o.1) - (u.1 - o.1) * (v.0 - o.0);
     let straddles = |c0: f32, c1: f32| (c0 >= 0.0 && c1 <= 0.0) || (c0 <= 0.0 && c1 >= 0.0);
     if !straddles(cross(p, q, a), cross(p, q, b)) || !straddles(cross(a, b, p), cross(a, b, q)) {
         return None;
     }
     let (d, e) = ((b.0 - a.0, b.1 - a.1), (q.0 - p.0, q.1 - p.1));
     let den = d.0 * e.1 - d.1 * e.0;
-    if den == 0.0 {
-        return Some(None);
-    }
-    Some(Some((((p.0 - a.0) * e.1 - (p.1 - a.1) * e.0) / den).clamp(0.0, 1.0)))
+    Some((den != 0.0).then(|| (((p.0 - a.0) * e.1 - (p.1 - a.1) * e.0) / den).clamp(0.0, 1.0)))
 }
 
 /// Ground material zones (`.rhp` TEXT, `u16 n × {u8 material, poly}`).
 #[derive(Debug, Clone, Default)]
 pub struct Materials {
-    zones: Vec<(u8, Vec<(f32, f32)>)>,
+    zones: Vec<(u8, Vec<P2>)>,
 }
 
 impl Materials {
     pub fn new(level: &Level) -> Materials {
         let Some(c) = level.raw_chunk("TEXT") else { return Materials::default() };
-        let mut r = Reader::new(&c.data);
-        let zones = r
-            .list(|r| {
-                let m = r.u8()?;
-                let poly = crate::formats::level::read_poly(r)?;
-                Ok((m, poly.iter().map(|&(x, y)| (x as f32, y as f32)).collect()))
-            })
-            .unwrap_or_default();
-        Materials { zones }
+        let zone = |r: &mut Reader| {
+            let m = r.u8()?;
+            Ok((m, read_poly(r)?.iter().map(|&(x, y)| (x as f32, y as f32)).collect()))
+        };
+        Materials { zones: Reader::new(&c.data).list(zone).unwrap_or_default() }
     }
 
     #[cfg(test)]
-    pub(crate) fn push(&mut self, material: u8, zone: Vec<(f32, f32)>) {
+    pub(crate) fn push(&mut self, material: u8, zone: Vec<P2>) {
         self.zones.push((material, zone));
     }
 
     /// Material of the first zone under `p` that `keep(index, material)` accepts (0 if none).
-    pub fn find(&self, p: (f32, f32), keep: impl Fn(usize, u8) -> bool) -> u8 {
+    pub fn find(&self, p: P2, keep: impl Fn(usize, u8) -> bool) -> u8 {
         let hit = self.zones.iter().enumerate().find(|(k, (m, poly))| keep(*k, *m) && point_in_poly(p, poly));
         hit.map_or(0, |(_, z)| z.0)
     }
 
-    /// Material under a map point (0 if none).
-    pub fn at(&self, p: (f32, f32)) -> u8 {
-        self.zones.iter().find(|(_, poly)| point_in_poly(p, poly)).map_or(0, |z| z.0)
+    pub fn at(&self, p: P2) -> u8 {
+        self.find(p, |_, _| true)
     }
 }
 
-pub fn point_in_poly(p: (f32, f32), poly: &[(f32, f32)]) -> bool {
-    let mut inside = false;
-    let n = poly.len();
-    for i in 0..n {
-        let (a, b) = (poly[i], poly[(i + 1) % n]);
-        if (a.1 > p.1) != (b.1 > p.1) && p.0 < a.0 + (b.0 - a.0) * (p.1 - a.1) / (b.1 - a.1) {
-            inside = !inside;
-        }
-    }
-    inside
+/// The edges of a polygon, the closing one last.
+fn edges(poly: &[P2]) -> impl Iterator<Item = (P2, P2)> {
+    poly.iter().copied().zip(poly.iter().copied().cycle().skip(1))
 }
 
-/// Squared Euclidean distance from `p` to the boundary edges of `poly` (`f32::MAX` if empty).
-pub fn dist_sq_to_poly(p: (f32, f32), poly: &[(f32, f32)]) -> f32 {
-    let n = poly.len();
-    if n == 0 {
-        return f32::MAX;
-    }
-    let mut best = f32::MAX;
-    for i in 0..n {
-        let (a, b) = (poly[i], poly[(i + 1) % n]);
+pub fn point_in_poly(p: P2, poly: &[P2]) -> bool {
+    let crosses = |(a, b): &(P2, P2)| {
+        (a.1 > p.1) != (b.1 > p.1) && p.0 < a.0 + (b.0 - a.0) * (p.1 - a.1) / (b.1 - a.1)
+    };
+    edges(poly).filter(crosses).count() % 2 == 1
+}
+
+/// Squared distance from `p` to the outline of `poly` (`f32::MAX` if empty).
+pub fn dist_sq_to_poly(p: P2, poly: &[P2]) -> f32 {
+    let to_edge = |(a, b): (P2, P2)| {
         let (dx, dy) = (b.0 - a.0, b.1 - a.1);
         let l2 = dx * dx + dy * dy;
-        let t = if l2 < 1e-9 {
-            0.0
-        } else {
-            (((p.0 - a.0) * dx + (p.1 - a.1) * dy) / l2).clamp(0.0, 1.0)
-        };
-        let (qx, qy) = (a.0 + t * dx, a.1 + t * dy);
-        let d2 = (p.0 - qx) * (p.0 - qx) + (p.1 - qy) * (p.1 - qy);
-        if d2 < best {
-            best = d2;
-        }
-    }
-    best
+        let t = if l2 < 1e-9 { 0.0 } else { (((p.0 - a.0) * dx + (p.1 - a.1) * dy) / l2).clamp(0.0, 1.0) };
+        let (x, y) = (p.0 - (a.0 + t * dx), p.1 - (a.1 + t * dy));
+        x * x + y * y
+    };
+    edges(poly).map(to_edge).fold(f32::MAX, f32::min)
 }
 
-/// Walk noise radius of a player character (`FUN_0047ef70`, PC `+0x1e4`) by movement and ground
-/// material (`sprite+0xfc`, the SCOT/actor "light" field).
+/// Walk noise radius of a player character by ground material (`FUN_0047ef70`).
 pub fn walk_noise(moving: bool, running: bool, material: u8) -> f32 {
-    if !moving {
-        return 15.0; // idle actions 0, 1, 3, 0xe
-    }
-    if running {
-        match material {
-            0 => 70.0,
-            1 | 3 | 6 => 150.0,
-            2 | 7 => 75.0,
-            4 => 50.0,
-            5 => 400.0,
-            _ => 0.0,
-        }
-    } else {
-        match material {
-            0 | 2 | 7 => 20.0,
-            1 | 3 | 6 => 40.0,
-            4 => 10.0,
-            5 => 200.0,
-            _ => 0.0,
-        }
+    match (running, material) {
+        _ if !moving => 15.0,
+        (true, 0) => 70.0,
+        (true, 1 | 3 | 6) => 150.0,
+        (true, 2 | 7) => 75.0,
+        (true, 4) => 50.0,
+        (true, 5) => 400.0,
+        (false, 0 | 2 | 7) => 20.0,
+        (false, 1 | 3 | 6) => 40.0,
+        (false, 4) => 10.0,
+        (false, 5) => 200.0,
+        _ => 0.0,
     }
 }
 
-/// 3D world point of a noise stored as map `(x, y)` and height `z` (`FUN_0048cec0`
-/// `0x48ceec..0x48cf2b`: `(x, y + z, z)`) [bin].
-pub fn noise_point3(pos: (f32, f32), z: f32) -> [f32; 3] {
+/// Place of a noise stored as a map point and a height (`0x48ceec..0x48cf2b`) [bin].
+pub fn noise_point3(pos: P2, z: f32) -> P3 {
     [pos.0, pos.1 + z, z]
 }
 
-/// Hearing strength (`FUN_0048cec0`): radius − 3D distance − deafness; heard if > 0.
-pub fn hear(listener: [f32; 3], source: [f32; 3], radius: f32, deafness: f32) -> f32 {
-    radius - dist3(listener, source) - deafness
+/// Hearing strength (`FUN_0048cec0`): heard if > 0.
+pub fn hear(listener: P3, source: P3, radius: f32) -> f32 {
+    radius - dist3(listener, source)
 }
 
-/// Ground distance with y stretched (`FUN_005df550` + `* 1.7434468`).
-/// Marian's listen reach test (`FUN_004a05f0`): `dx² + (1.7434·dy)² + dz² < range²` [bin].
-pub fn within_listen(a: [f32; 3], b: [f32; 3], range: f32) -> bool {
+/// Marian's listen reach test (`FUN_004a05f0`) [bin].
+pub fn within_listen(a: P3, b: P3, range: f32) -> bool {
+    dist3_sq(a, b) < range * range
+}
+
+pub fn dist3(a: P3, b: P3) -> f32 {
+    dist3_sq(a, b).sqrt()
+}
+
+/// `FUN_005df550`.
+fn dist3_sq(a: P3, b: P3) -> f32 {
     let d = [b[0] - a[0], (b[1] - a[1]) * Y_STRETCH, b[2] - a[2]];
-    d[0] * d[0] + d[1] * d[1] + d[2] * d[2] < range * range
+    d[0] * d[0] + d[1] * d[1] + d[2] * d[2]
 }
 
-/// Stuteley disguised as a beggar (posture 0x14, `crate::actions::disguise`) does not feed the
-/// sight meter of `observer` unless that observer saw him change (byte `+0x7e4` set by
-/// `FUN_00488f60` while order 0xf6 / 0xf7 plays in view) **[inf: the exemption itself]**.
-pub fn disguise_hides(scene: &crate::scene::Scene, observer: usize, hero: usize) -> bool {
+/// Stuteley disguised as a beggar does not feed the sight meter of an `observer` who has not seen him change
+/// (`+0x7e4`) [inf: the exemption itself].
+pub fn disguise_hides(scene: &Scene, observer: usize, hero: usize) -> bool {
     scene.is_disguised(hero) && !scene.disguise_witnessed(observer, hero)
 }
 
-/// `FUN_00488f60`: an observer that sees `hero` (value > 0) while the disguise anim 246 / 247 plays
-/// remembers it saw him change [bin].
-pub fn note_disguise_change(scene: &mut crate::scene::Scene, observer: usize, hero: usize) {
+/// `FUN_00488f60`: an observer who sees `hero` change remembers it [bin].
+pub fn note_disguise_change(scene: &mut Scene, observer: usize, hero: usize) {
     if scene.disguise_changing(hero) {
         scene.note_disguise_witness(observer, hero);
     }
 }
 
-pub fn dist3(a: [f32; 3], b: [f32; 3]) -> f32 {
-    let d = [b[0] - a[0], (b[1] - a[1]) * Y_STRETCH, b[2] - a[2]];
-    (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt()
-}
-
-/// Visibility by distance fraction of the view range (`FUN_00489d00`): 1 within 60 px, then
-/// 1 − f/6 (f < 0.3), 0.95 − 1.75 (f − 0.3) (f < 0.7), 0.25 − (f − 0.7)/3, never below 0.
+/// Visibility by distance (`FUN_00489d00`).
 pub fn distance_score(dist: f32, range: f32) -> f32 {
     if dist * dist <= NEAR2 {
         return 1.0;
@@ -433,15 +366,12 @@ pub fn distance_score(dist: f32, range: f32) -> f32 {
     v.max(0.0)
 }
 
-/// Reach of a view of range `range` on the target's plane (`FUN_0048db80`, `0x48dbf6..0x48dd21`):
-/// `sqrt(range² − h²)` with `h` the eye's height above that plane, 0 when the plane is out of
-/// reach [bin].
+/// Reach of a view on a plane `eye_height` below the eye (`0x48dbf6..0x48dd21`) [bin].
 pub fn plane_reach(range: f32, eye_height: f32) -> f32 {
     (range * range - eye_height * eye_height).max(0.0).sqrt()
 }
 
-/// How much a lamp at distance `d` (map pixels) lights a probe point (`0x48e050..0x48e2ca`): 1
-/// under 10 px, `1.05 − 0.005·d` up to 110 px, 0.5 (no light) beyond [bin].
+/// Light of a lamp at map distance `d`; 0.5 = none (`0x48e050..0x48e2ca`) [bin].
 pub fn lamp_light(d: f32) -> f32 {
     if d < 10.0 {
         1.0
@@ -452,28 +382,23 @@ pub fn lamp_light(d: f32) -> f32 {
     }
 }
 
-/// The three map points `FUN_0048db80` samples for light, halfway along the view: straight ahead
-/// (`+0x69c`, whose y is not compressed) and along both cone edges (`+0x6a4`, `+0x6ac`). `plane_z`
-/// gives the height of the target's plane under a ground point [bin].
-pub fn light_probes(view: &View, reach: f32, plane_z: impl Fn(f32, f32) -> f32) -> [(f32, f32); 3] {
+/// The three map points `FUN_0048db80` samples for light, halfway along the view: straight ahead (`+0x69c`, its y
+/// not compressed) and along both cone edges (`+0x6a4`, `+0x6ac`). `plane_z` = height of the target's plane [bin].
+pub fn light_probes(view: &View, reach: f32, plane_z: impl Fn(f32, f32) -> f32) -> [P2; 3] {
     let half = reach * 0.5;
-    let f = view.forward();
     let edge = |a: f32| (a.sin(), -a.cos() / Y_STRETCH);
-    [f, edge(view.angle - view.half_angle), edge(view.angle + view.half_angle)].map(|(dx, dy)| {
+    [view.forward(), edge(view.angle - view.half_angle), edge(view.angle + view.half_angle)].map(|(dx, dy)| {
         let (x, y) = (view.eye[0] + dx * half, view.eye[1] + dy * half);
         (x, y - plane_z(x, y))
     })
 }
 
-/// Sight reach at night or in fog (`FUN_0048db80`, modes 4 and 2) [bin]: the reach grows from
-/// `reach` towards `day_range` with the best light the lamps (`DARK` polygon centres, already
-/// filtered by line of sight in `visible`) throw on one of the three `probes`.
-///
-/// So a guard sees further when *his cone covers a lamp*, wherever the hero stands in that cone.
+/// Sight reach at night or in fog (`FUN_0048db80`, modes 4 and 2): it grows from `reach` towards `day_range` with
+/// the best light a visible lamp throws on one of the `probes` [bin].
 pub fn lit_effective_range(
-    probes: &[(f32, f32); 3],
-    lamps: impl IntoIterator<Item = (f32, f32)>,
-    mut visible: impl FnMut((f32, f32)) -> bool,
+    probes: &[P2; 3],
+    lamps: impl IntoIterator<Item = P2>,
+    mut visible: impl FnMut(P2) -> bool,
     reach: f32,
     day_range: f32,
 ) -> f32 {
@@ -491,132 +416,74 @@ pub fn lit_effective_range(
     (1.0 - t) * reach + t * day_range
 }
 
-/// Lamps of a `layer` lit in `mode`: the mean of each `DARK` polygon's vertices (`+0x5c`,
-/// `FUN_0057ef70`) [bin].
-pub fn lamps(level: &Level, mode: u32, layer: u16) -> impl Iterator<Item = (f32, f32)> + '_ {
-    level.dark_zones.iter().filter(move |z| z.layer == layer && z.modes & mode != 0 && !z.poly.is_empty()).map(|z| {
+/// Lamps of a `layer` lit in `mode`: the mean of each `DARK` polygon's vertices (`FUN_0057ef70`) [bin].
+pub fn lamps(level: &Level, mode: u32, layer: u16) -> impl Iterator<Item = P2> + '_ {
+    let lit = level.dark_zones.iter().filter(move |z| z.layer == layer && z.modes & mode != 0 && !z.poly.is_empty());
+    lit.map(|z| {
         let n = z.poly.len() as f32;
         let s = z.poly.iter().fold((0.0f32, 0.0f32), |a, &(x, y)| (a.0 + x as f32, a.1 + y as f32));
         (s.0 / n, s.1 / n)
     })
 }
 
-/// Line of sight between two 3D points through enabled prisms (`FUN_004eff80(…, 2)` /
-/// `FUN_004f0230`). `FUN_004eff80` also caches results in a 2000-slot table keyed by a hash of the
-/// coordinates (`0x4effed`), which can return a stale answer on a collision; not modelled [eng].
-pub fn line_of_sight_if<F>(prisms: &[Prism], enabled: F, extra: &[Prism], a: [f32; 3], b: [f32; 3]) -> bool
-where
-    F: Fn(usize) -> bool,
-{
+/// Line of sight between two 3D points (`FUN_004eff80(…, 2)`) through the sight prisms `enabled` (the `+8` byte,
+/// `FUN_004ee770`) and all `extra` ones, the moving carts (`FUN_004eea50`) [bin]. The game's cache, which can
+/// answer wrongly on a hash collision (`0x4effed`), is not modelled [eng].
+pub fn line_of_sight(prisms: &[Prism], enabled: impl Fn(usize) -> bool, extra: &[Prism], a: P3, b: P3) -> bool {
     // Points on opposite sides of z = 0 never see each other.
     if (a[2] > 0.0 && b[2] < 0.0) || (a[2] < 0.0 && b[2] > 0.0) {
         return false;
     }
-    // Static obstacles: sight flag and the `+8` enabled byte (`FUN_004ee770`); moving carts are
-    // added by `FUN_004eea50` whatever their flags [bin].
-    !prisms.iter().enumerate().any(|(k, p)| p.blocks_sight() && enabled(k) && p.blocks(a, b)) && !extra.iter().any(|p| p.blocks(a, b))
-}
-
-/// Line of sight between two 3D points through all prisms (`FUN_004eff80` / `FUN_004f0230`).
-pub fn line_of_sight(prisms: &[Prism], a: [f32; 3], b: [f32; 3]) -> bool {
-    line_of_sight_if(prisms, |_| true, &[], a, b)
+    !prisms.iter().enumerate().any(|(k, p)| p.blocks_sight() && enabled(k) && p.blocks(a, b))
+        && !extra.iter().any(|p| p.blocks(a, b))
 }
 
 /// The view of one NPC at one moment.
 #[derive(Debug, Clone, Copy)]
 pub struct View {
-    pub eye: [f32; 3],
-    /// Ground-space direction of the head (angle, radians clockwise from "up").
+    pub eye: P3,
+    /// Ground direction of the head (radians clockwise from "up").
     pub angle: f32,
     pub half_angle: f32,
-    /// Effective range `+0x6cc`.
+    /// `+0x6cc`.
     pub range: f32,
 }
 
 impl View {
-    /// Ground unit vector of the head direction (y in stretched ground units).
-    pub fn forward(&self) -> (f32, f32) {
+    /// Ground unit vector of the head direction.
+    pub fn forward(&self) -> P2 {
         (self.angle.sin(), -self.angle.cos())
     }
 
-    /// Geometric part of `FUN_00489680` / `FUN_00489eb0` for a target point: `Some(dist)` if the
-    /// target is inside the view (cone, or front half plane within 60 px) and in range.
-    pub fn sees_point(&self, prisms: &[Prism], target: [f32; 3]) -> Option<f32> {
-        self.sees_point_if(prisms, |_| true, &[], target)
-    }
-
-    /// Same as [`Self::sees_point`], filtering prisms by `enabled` and also checking `extra` prisms.
-    pub fn sees_point_if<F>(&self, prisms: &[Prism], enabled: F, extra: &[Prism], target: [f32; 3]) -> Option<f32>
-    where
-        F: Fn(usize) -> bool,
-    {
-        let d = [target[0] - self.eye[0], (target[1] - self.eye[1]) * Y_STRETCH, target[2] - self.eye[2]];
-        let d2 = d[0] * d[0] + d[1] * d[1] + d[2] * d[2];
-        if d2 > self.range * self.range {
-            return None;
-        }
-        let f = self.forward();
-        let front = f.0 * d[0] + f.1 * d[1];
-        if d2 < TOUCH2 {
-            return (front >= 0.0 || d2 <= NEAR2).then_some(d2.sqrt());
-        }
-        if d2 <= NEAR2 {
-            if front < 0.0 {
-                return None;
-            }
-        } else {
-            let g = (d[0] * d[0] + d[1] * d[1]).sqrt().max(1e-6);
-            if front / g < self.half_angle.cos() {
-                return None;
-            }
-        }
-        line_of_sight_if(prisms, enabled, extra, self.eye, target).then_some(d2.sqrt())
-    }
-
-    /// `FUN_00489680` (`0x489872..0x489962`) + `FUN_00489eb0` [bin]: compares the **2D** ground
-    /// squared distance `dx² + (dy·Y_STRETCH)²` against both `self.range²` and the plane-projected
-    /// `reach²` from `FUN_0048db80` (avoiding double-subtracting vertical height), while using 3D
-    /// distance for `TOUCH2` (20 px), `NEAR2` (60 px cone fallback) and the returned score distance.
-    pub fn sees_point_reach_if<F>(
+    /// `FUN_00489680` (`0x489872..0x489962`) + `FUN_00489eb0`: the 3D distance of a target seen. Range and reach
+    /// (of `FUN_0048db80`) bound the distance on the ground, the near tests take the 3D one [bin].
+    pub fn sees_point(
         &self,
         prisms: &[Prism],
-        enabled: F,
+        enabled: impl Fn(usize) -> bool,
         extra: &[Prism],
-        target: [f32; 3],
+        target: P3,
         reach: f32,
-    ) -> Option<f32>
-    where
-        F: Fn(usize) -> bool,
-    {
+    ) -> Option<f32> {
         let d = [target[0] - self.eye[0], (target[1] - self.eye[1]) * Y_STRETCH, target[2] - self.eye[2]];
         let d2_2d = d[0] * d[0] + d[1] * d[1];
+        let d2_3d = d2_2d + d[2] * d[2];
         let max_r = self.range.max(reach);
-        if d2_2d > max_r * max_r {
-            return None;
-        }
         let f = self.forward();
         let front = f.0 * d[0] + f.1 * d[1];
-        if front < 0.0 && d2_2d > NEAR2 {
+        if d2_2d > max_r * max_r || front < 0.0 && d2_2d > NEAR2 {
             return None;
         }
-        let d2_3d = d2_2d + d[2] * d[2];
         if d2_3d < TOUCH2 {
             return Some(d2_3d.sqrt());
         }
-        if reach <= 0.0 || d2_2d > reach * reach {
-            return None;
-        }
-        if d2_3d <= NEAR2 {
-            if front < 0.0 {
-                return None;
-            }
+        let in_cone = if d2_3d <= NEAR2 {
+            front >= 0.0
         } else {
-            let g = d2_2d.sqrt().max(1e-6);
-            if front / g < self.half_angle.cos() {
-                return None;
-            }
-        }
-        line_of_sight_if(prisms, enabled, extra, self.eye, target).then_some(d2_3d.sqrt())
+            front / d2_2d.sqrt().max(1e-6) >= self.half_angle.cos()
+        };
+        let in_reach = reach > 0.0 && d2_2d <= reach * reach;
+        (in_reach && in_cone && line_of_sight(prisms, enabled, extra, self.eye, target)).then(|| d2_3d.sqrt())
     }
 }
 
@@ -627,7 +494,7 @@ mod tests {
     fn wall() -> Prism {
         let o = SightObstacle {
             area: None,
-            points: vec![[100.0, 100.0, 0.0, 80.0], [200.0, 100.0, 0.0, 80.0], [200.0, 110.0, 0.0, 80.0], [100.0, 110.0, 0.0, 80.0]],
+            points: [(100.0, 100.0), (200.0, 100.0), (200.0, 110.0), (100.0, 110.0)].map(|(x, y)| [x, y, 0.0, 80.0]).to_vec(),
             min: [100.0, 100.0, 0.0],
             max: [200.0, 110.0, 80.0],
             areas: vec![],
@@ -657,39 +524,43 @@ mod tests {
     #[test]
     fn cone() {
         let v = View { eye: [0.0, 0.0, 45.0], angle: 0.0, half_angle: HALF_ANGLE, range: 400.0 };
-        // In front (up = −y), 200 ground px away: 200 / Y_STRETCH screen px.
-        assert!(v.sees_point(&[], [0.0, -200.0 / Y_STRETCH, 30.0]).is_some());
-        assert!(v.sees_point(&[], [0.0, 200.0 / Y_STRETCH, 30.0]).is_none(), "behind");
-        assert!(v.sees_point(&[], [150.0, -10.0, 30.0]).is_none(), "outside the cone");
-        assert!(v.sees_point(&[], [0.0, -500.0 / Y_STRETCH, 30.0]).is_none(), "out of range");
-        assert!(v.sees_point(&[], [40.0, -5.0, 30.0]).is_some(), "near: front half plane");
+        // Up = −y; `gy` in ground pixels.
+        let sees = |x: f32, gy: f32| v.sees_point(&[], |_| true, &[], [x, gy / Y_STRETCH, 30.0], v.range).is_some();
+        assert!(sees(0.0, -200.0), "in front");
+        assert!(!sees(0.0, 200.0), "behind");
+        assert!(!sees(150.0, -17.0), "outside the cone");
+        assert!(!sees(0.0, -500.0), "out of range");
+        assert!(sees(40.0, -8.0), "near: front half plane");
     }
 
     #[test]
     fn movement_vis_mult_covers_all_groups() {
-        use crate::actions::ids;
-        assert_eq!(movement_vis_mult(true, false, false, ids::CROUCH_IDLE, false), CROUCH_VIS_MULT);
-        assert_eq!(movement_vis_mult(true, true, true, ids::CROUCH_WALK, true), CROUCH_VIS_MULT);
-        assert_eq!(movement_vis_mult(false, true, true, crate::anim::ids::RUN, false), RUN_VIS_MULT);
-        assert_eq!(movement_vis_mult(false, true, false, crate::anim::ids::WALK, false), WALK_VIS_MULT);
-        assert_eq!(movement_vis_mult(false, false, false, ids::BOW_SHOOT, false), BOW_VIS_MULT);
-        assert_eq!(movement_vis_mult(false, false, false, ids::SWORD_STRIKE_FIRST, false), SWORD_VIS_MULT);
-        assert_eq!(movement_vis_mult(false, false, false, 54, false), SWORD_VIS_MULT);
-        assert_eq!(movement_vis_mult(false, false, false, crate::anim::ids::STAND, true), SWORD_VIS_MULT);
-        assert_eq!(movement_vis_mult(false, false, false, crate::anim::ids::STAND, false), 1.0);
+        use crate::actions::ids::{BOW_SHOOT, CROUCH_IDLE, CROUCH_WALK, SWORD_STRIKE_FIRST};
+        use crate::anim::ids::{RUN, STAND, WALK};
+        for (crouched, moving, running, anim, in_melee, mult) in [
+            (true, false, false, CROUCH_IDLE, false, 0.5),
+            (true, true, true, CROUCH_WALK, true, 0.5),
+            (false, true, true, RUN, false, 20.0),
+            (false, true, false, WALK, false, 3.0),
+            (false, false, false, BOW_SHOOT, false, 2.0),
+            (false, false, false, SWORD_STRIKE_FIRST, false, 1.5),
+            (false, false, false, 54, false, 1.5),
+            (false, false, false, STAND, true, 1.5),
+            (false, false, false, STAND, false, 1.0),
+        ] {
+            assert_eq!(movement_vis_mult(crouched, moving, running, anim, in_melee), mult, "{anim} {in_melee}");
+        }
     }
 
     #[test]
     fn wall_guard_hears_same_level_noise_and_measures_vertical_drop() {
-        // Guard on top of a wall (height 100) at screen (150, 25) -> 3D [150, 125, 100].
+        // On top of a wall of height 100, at screen (150, 25).
         let guard = [150.0, 125.0, 100.0];
-        // Cry (radius 70) 30 px away on the same wall (screen (180, 25), z = 100) -> dist 30, heard.
-        let same_wall = noise_point3((180.0, 25.0), 100.0);
-        assert!((hear(guard, same_wall, 70.0, 0.0) - 40.0).abs() < 1e-4);
-        // Cry on the ground directly below the wall (screen (150, 125), z = 0) -> dist 100, unheard.
-        let ground_below = noise_point3((150.0, 125.0), 0.0);
-        assert!(hear(guard, ground_below, 70.0, 0.0) < 0.0);
-        // Whistle (radius 400) on the ground directly below -> dist 100, heard at strength 300.
-        assert!((hear(guard, ground_below, 400.0, 0.0) - 300.0).abs() < 1e-4);
+        let near = |pos, z, radius, strength: f32| {
+            (hear(guard, noise_point3(pos, z), radius) - strength).abs() < 1e-4
+        };
+        assert!(near((180.0, 25.0), 100.0, 70.0, 40.0), "a cry on the same wall");
+        assert!(near((150.0, 125.0), 0.0, 70.0, -30.0), "a cry right below");
+        assert!(near((150.0, 125.0), 0.0, 400.0, 300.0), "a whistle right below");
     }
 }

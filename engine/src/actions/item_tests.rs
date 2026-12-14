@@ -532,7 +532,7 @@ fn ale_is_drunk_by_a_guard() {
             let o = items::dir_offset(dir, 50.0);
             let pos = (vp.0 + o.0, vp.1 + o.1);
             s.nav.as_ref().is_some_and(|nv| nv.locate(pos, Some(0)).is_some())
-                && s.ai.view(&s, k).sees_point(&s.ai.prisms, [pos.0, pos.1, 30.0]).is_some()
+                && s.ai.view(&s, k).sees_point(&s.ai.prisms, |_| true, &[], [pos.0, pos.1, 30.0], s.ai.view(&s, k).range).is_some()
         })
         .expect("an open guard with profile +0x50 > 0 in H02_Not_EC");
     let expected_drunk = s.actions.npcs[&v].ale_drunk.min(100) as u8;

@@ -548,17 +548,17 @@ fn write_ai(w: &mut BinWriter, ai: &crate::ai::Ai) {
     w.put(&ai.perception);
     w.put(&ai.range);
     w.put(&ai.forest);
-    w.u32(ai.rng_state());
+    w.put(&ai.rng);
     w.put(&ai.events);
     w.put(&ai.npcs);
-    w.put(&ai.strike_fatigue_entries());
-    w.put(&ai.invisible_sprites());
-    w.put(&ai.turn_wait_entries());
-    w.put(&ai.seek_queue_entries());
-    w.put(&ai.seek_point_states());
+    w.put(&ai.strike_fatigue);
+    w.put(&ai.invisible);
+    w.put(&ai.turn_wait);
+    w.put(&ai.seek_queue);
+    w.vec(&ai.seek_points, |w, p| w.put(&(p.busy, p.taken)));
     // v12: search flags (`[esi+0x134]`) and beggar-inspection queue (`[esi+0x78]`) of `0x43a220`.
-    w.put(&ai.seek_flags_entries());
-    w.put(&ai.seek_beggars_entries());
+    w.put(&ai.seek_flags);
+    w.put(&ai.seek_beggars);
     // Officer reports and bush checks.
     ai.serialize_radio(w);
     // Cheat PAM (`0x6c07de`).
@@ -566,7 +566,7 @@ fn write_ai(w: &mut BinWriter, ai: &crate::ai::Ai) {
     // v18 phalanx, v25 archers on `NLIP` paths, v21 `SetAIState(npc, 7)` holds, v27 what held NPCs saw.
     ai.phalanx.serialize(w);
     ai.archery.serialize(w);
-    w.put(&ai.script_hold_entries());
+    w.put(&ai.script_hold);
     ai.serialize_script_watch(w);
     w.since(35, |w| ai.patrols.serialize(w));
     // v38 sword opponents, v39 bodies looked at.
@@ -579,35 +579,27 @@ fn read_ai(r: &mut BinReader<'_>, ai: &mut crate::ai::Ai) -> Result<()> {
     ai.perception = r.get()?;
     ai.range = r.get()?;
     ai.forest = r.get()?;
-    ai.set_rng_state(r.get()?);
+    ai.rng = r.get()?;
     ai.events = r.get()?;
     ai.npcs = r.get()?;
-    let strike_fatigue = r.get()?;
-    let invisible: Vec<usize> = r.get()?;
-    let turn_wait = r.get()?;
-    let seek_queue = r.get()?;
-    let seek_points: Vec<_> = r.get()?;
-    let seek_flags = r.get()?;
-    let seek_beggars = r.get()?;
+    ai.strike_fatigue = r.get()?;
+    ai.invisible = r.get()?;
+    ai.turn_wait = r.get()?;
+    ai.seek_queue = r.get()?;
+    ai.restore_seek_point_states(&r.get::<Vec<_>>()?);
+    ai.seek_flags = r.get()?;
+    ai.seek_beggars = r.get()?;
     ai.deserialize_radio(r)?;
     ai.stupid_melee = r.get()?;
     ai.phalanx = crate::ai::phalanx::Phalanx::restore(r)?;
     ai.archery = crate::ai::archery::Archery::restore(r)?;
-    let script_hold = r.get()?;
+    ai.script_hold = r.get()?;
     ai.restore_script_watch(r)?;
     // Older saves: the groups form, the fighting pairs are found and bodies are looked at again.
     ai.patrols = r.since(35, crate::ai::patrol::Patrols::restore)?.unwrap_or_default();
     ai.fights = r.since(38, |r| r.get())?.unwrap_or_default();
     ai.examined = r.since(39, |r| r.get())?.unwrap_or_default();
     ai.rebuild_sprite_index();
-    ai.restore_script_hold(script_hold);
-    ai.restore_strike_fatigue(strike_fatigue);
-    ai.restore_invisible(invisible);
-    ai.restore_turn_wait(turn_wait);
-    ai.restore_seek_queue(seek_queue);
-    ai.restore_seek_point_states(&seek_points);
-    ai.restore_seek_flags(seek_flags);
-    ai.restore_seek_beggars(seek_beggars);
     Ok(())
 }
 
@@ -745,21 +737,6 @@ fn read_world_objects(r: &mut BinReader<'_>, wo: &mut crate::world::WorldObjects
 
 // ------ ScriptRuntime ------
 
-impl Part for rhvm::VmInstance {
-    fn save(&self, w: &mut BinWriter) {
-        w.put(&self.class_index);
-        w.put(&self.h_vars);
-    }
-    fn load(&mut self, r: &mut BinReader<'_>) -> Result<()> {
-        let ci = r.usize()?;
-        if ci != self.class_index {
-            bail!("VM instance class index mismatch ({ci} != {})", self.class_index);
-        }
-        self.h_vars = r.get()?;
-        Ok(())
-    }
-}
-
 record!(Gate { flags, activation });
 record!(PatchState { active, anim_active, flag_c, entity });
 record!(Objective { text, primary, done });
@@ -806,7 +783,11 @@ tagged!(SoundEvent, "SoundEvent" {
 
 fn write_script(w: &mut BinWriter, rt: &ScriptRuntime) {
     w.put(&rt.vm.g_vars);
-    w.vec(&rt.vm.instances, |w, i| i.save(w));
+    w.u32(rt.vm.instances.len() as u32);
+    for (class, i) in rt.vm.instances.iter().enumerate() {
+        w.put(&class);
+        w.put(&i.h_vars);
+    }
 
     let hw = &rt.host.world;
     w.vec(&hw.entities, |w, e| e.save(w));
@@ -827,7 +808,17 @@ fn write_script(w: &mut BinWriter, rt: &ScriptRuntime) {
 
 fn read_script(r: &mut BinReader<'_>, rt: &mut ScriptRuntime) -> Result<()> {
     rt.vm.g_vars = r.get()?;
-    load_each(r, &mut rt.vm.instances, "VM instance", "script")?;
+    let n = r.u32()? as usize;
+    if n != rt.vm.instances.len() {
+        bail!("VM instance count mismatch (save {n}, script {})", rt.vm.instances.len());
+    }
+    for (class, i) in rt.vm.instances.iter_mut().enumerate() {
+        let ci: usize = r.get()?;
+        if ci != class {
+            bail!("VM instance class index mismatch ({ci} != {class})");
+        }
+        i.h_vars = r.get()?;
+    }
 
     let hw = &mut rt.host.world;
     load_each(r, &mut hw.entities, "script entity", "scene")?;

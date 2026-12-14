@@ -1,5 +1,5 @@
 //! Script-side model of a mission: every object a script can name by index, with the state the
-//! natives read and write. Built from a loaded [`Scene`]; no SDL, no VM.
+//! natives read and write.
 //!
 //! Index spaces (confirmed in Game.exe, see `notes/script-runtime.md`):
 //! - actors (`GetActor`, #3): the script actor list `0x6c0f34`, filled in load order by
@@ -38,23 +38,26 @@ pub fn unhandle(h: u32, tag: u32) -> Option<usize> {
     (h != 0 && h >> 24 == tag).then_some((h & 0x00ff_ffff) as usize)
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum EntityKind {
     /// Level FLIM element (background animation actor, `type & 3 == 1`).
+    #[default]
     Element,
     /// TUPO/POUF patch animation.
     Patch,
+    /// OILE.
     Civilian,
     /// TOTO extra player character.
     Pc,
+    /// BORG.
     Soldier,
-    /// BOOM target.
+    /// BOOM.
     Target,
     /// ZORG bonus pickup (object).
     Bonus,
-    /// SKRO scroll (object, subtype 0xc).
+    /// SKRO (object, subtype 0xc).
     Scroll,
-    /// TING cart.
+    /// TING.
     Cart,
     /// Player character on a SCOT start point.
     Hero,
@@ -62,7 +65,7 @@ pub enum EntityKind {
 
 impl EntityKind {
     pub fn is_character(self) -> bool {
-        matches!(self, Self::Civilian | Self::Pc | Self::Soldier | Self::Hero)
+        self.is_pc() || self.is_npc()
     }
     pub fn is_pc(self) -> bool {
         matches!(self, Self::Pc | Self::Hero)
@@ -70,8 +73,8 @@ impl EntityKind {
     pub fn is_npc(self) -> bool {
         matches!(self, Self::Civilian | Self::Soldier)
     }
-    pub fn is_object(self) -> bool {
-        matches!(self, Self::Bonus | Self::Scroll | Self::Target)
+    pub fn is_anim(self) -> bool {
+        matches!(self, Self::Element | Self::Patch)
     }
 }
 
@@ -93,22 +96,22 @@ pub struct AnimState {
     pub mode: AnimMode,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct Entity {
     pub kind: EntityKind,
-    /// Script object name (`<name>_<8 hex id>`), if any.
+    /// Script object name (`<name>_<8 hex id>`).
     pub name: Option<String>,
     pub pos: (f32, f32),
     pub dir: u8,
     pub layer: u16,
-    /// Index into `Scene::sprites` drawing this entity.
+    /// Index into `Scene::sprites`.
     pub sprite: Option<usize>,
     /// actor+0x12.
     pub active: bool,
-    /// Removed from the map by `SetActorLocation(a, NULL)` (actor+0x88).
+    /// Off the map by `SetActorLocation(a, NULL)` (actor+0x88).
     pub removed: bool,
     pub invisible: bool,
-    /// actor+8; `UnBlip` clears it.
+    /// actor+8.
     pub blipped: bool,
     pub dead: bool,
     pub ko: bool,
@@ -117,7 +120,7 @@ pub struct Entity {
     /// `LockAI`'s second argument (AI `+0x1c5`): events met while locked are kept for the unlock
     /// (`FUN_00410620`) instead of dropped. `RecordLockAI` pushes 0 (`0x48daac`) [bin].
     pub ai_lock_queues: bool,
-    /// Script took over position/animation (patrol stand-in stops).
+    /// The script took over position/animation.
     pub scripted: bool,
     pub anim: Option<AnimState>,
     pub path: Option<u16>,
@@ -134,40 +137,36 @@ pub struct Entity {
     pub minimap: i32,
     pub scroll_status: i32,
     pub building: Option<usize>,
-    /// Building (`GetBuilding` index) whose interior the character's scene mover is in, having
-    /// walked in through a door (`crate::nav::NavArea::building`); refreshed from the scene every
-    /// tick, not saved. `IsActorInBuilding` (#98) reads the actor's area (`actor+0x50 → +0xe0`),
-    /// which a door crossing and `PutActorInBuilding` both set (`0x577cf0`) **[bin]**.
+    /// Building whose interior the scene mover walked into (`crate::nav::NavArea::building`), refreshed
+    /// every tick, not saved: #98 reads the actor's area (`actor+0x50 → +0xe0`), which a door
+    /// crossing and `PutActorInBuilding` both set (`0x577cf0`) **[bin]**.
     pub area_building: Option<usize>,
     pub subordinates: Vec<usize>,
     pub character_available: bool,
-    /// Scripted straight-line move in progress (sequence `Record*Move*`).
+    /// Scripted move in progress.
     pub moving: Option<Movement>,
-    /// Index inside its own kind: scroll `i` of `Scene::world.scrolls`, cart `i` of
-    /// `Scene::world.carts` (the `engine+0x497c` index of `Record*MobileElement`), ZORG bonus `i`.
+    /// Index inside its own kind: scrolls and carts (`engine+0x497c`) of `Scene::world`, bonuses, targets.
     pub slot: usize,
-    /// ZORG bonus `kind` (object subtype at +0xb0 that `GetSpecialItem` #215 matches) **[I]**.
+    /// Bonus `kind` (+0xb0) that #215 matches **[I]**.
     pub subtype: u16,
     /// Profile class code of soldiers (`SDRD` rider, `SDSW` swordsman, ...).
     pub class_code: Option<String>,
-    /// Character file / label of the drawing sprite (PC type of `GetPCType` #256).
+    /// Character file / label of the drawing sprite.
     pub profile: Option<String>,
-    /// Money the NPC carries (actor+0x4f0, taken by `ConfiscateMoney` #229).
+    /// Money the NPC carries (actor+0x4f0).
     pub money: i32,
-    /// Scroll (entity index) attached by `AttachScrollToNPC` (#233); dropped when the NPC goes down.
+    /// Scroll entity attached by #233; dropped when the NPC goes down.
     pub carried_scroll: Option<usize>,
-    /// Remark ids an NPC may not shout (`ForbidNPCRemark` #264, < 120).
+    /// #264.
     pub forbidden_remarks: Vec<i32>,
-    /// `DeclareAsCombatTrainer` (#214, `FUN_00579160`, soldiers only): `+0x496` (invulnerable:
-    /// `0x471e54` / `0x482203`) and `+0xa39` (`FUN_0047e1e0` returns at `0x47e263`: no sword-stance
-    /// steps) **[bin]**; mirrored into `Scene::actions.invulnerable` by the runtime. Sherwood
-    /// declares actor 21, the camp sparring soldier.
+    /// #214 (`FUN_00579160`): `+0x496` (invulnerable: `0x471e54` / `0x482203`) and `+0xa39` (no
+    /// sword-stance steps, `0x47e263`) **[bin]**; Sherwood's sparring soldier, actor 21.
     pub combat_trainer: bool,
-    /// `TransformHandleTargetToTakeTarget` (#247) toggled target+0x168 bits 0x404.
+    /// #247 toggled target+0x168 bits 0x404.
     pub take_target: bool,
-    /// Allied soldier (BORG `ally`, merry men): not hostile to the heroes.
+    /// Allied soldier (BORG `ally`).
     pub ally: bool,
-    /// Civilian on the sheriff's side (`Actor::sheriff_civilian`).
+    /// Civilian on the sheriff's side.
     pub sheriff_civilian: bool,
 }
 
@@ -197,86 +196,47 @@ pub struct Movement {
 
 impl Entity {
     fn new(kind: EntityKind, pos: (i32, i32)) -> Entity {
-        Entity {
-            kind,
-            name: None,
-            pos: (pos.0 as f32, pos.1 as f32),
-            dir: 0,
-            layer: 0,
-            sprite: None,
-            active: true,
-            removed: false,
-            invisible: false,
-            blipped: false,
-            dead: false,
-            ko: false,
-            tied: false,
-            ai_locked: false,
-            ai_lock_queues: false,
-            scripted: false,
-            anim: None,
-            path: None,
-            walk_style: 0,
-            post: None,
-            properties: HashMap::new(),
-            custom: HashMap::new(),
-            alert: 0,
-            ai_state: 0,
-            posture: 0,
-            action_state: 0,
-            attentive: false,
-            emoticon: None,
-            minimap: 0,
-            scroll_status: 0,
-            building: None,
-            area_building: None,
-            subordinates: Vec::new(),
-            character_available: true,
-            moving: None,
-            slot: 0,
-            subtype: 0,
-            class_code: None,
-            profile: None,
-            money: 0,
-            carried_scroll: None,
-            forbidden_remarks: Vec::new(),
-            combat_trainer: false,
-            take_target: false,
-            ally: false,
-            sheriff_civilian: false,
-        }
+        let pos = (pos.0 as f32, pos.1 as f32);
+        Entity { kind, pos, active: true, character_available: true, ..Default::default() }
     }
 
     pub fn ipos(&self) -> (i32, i32) {
         (self.pos.0.round() as i32, self.pos.1.round() as i32)
     }
 
-    /// `UnlockAI` (#135 / `RecordUnlockAI` #53): the AI owns the actor again, from where the script
-    /// left it. Clears the engine-side `scripted` hold (set by scripted positions, turns and
-    /// animations) unless a scripted move is still running (it finishes under script control).
-    /// Without this, Debut's soldiers marched in by their `ProcessMessage(0)` sequences stayed
-    /// frozen after `RecordUnlockAI` **[I]** (Game.exe has no such flag: the AI simply resumes).
-    ///
-    /// Characters keep `scripted` until [`super::runtime::ScriptRuntime`]'s `release_idle_npcs`,
-    /// which runs after `apply` has pushed the scripted position into the sprite: a sequence that
-    /// does `EnterGame` + `UnlockAI` in one tick (Tac03's reinforcements) must not hand the AI the
-    /// sprite's stale off-map position **[eng]**.
+    /// `UnlockAI`: the AI owns the actor again, unless a scripted move still runs **[I]**. Characters
+    /// keep `scripted` until `ScriptRuntime::release_idle_npcs`, after `apply` pushed the scripted position
+    /// into the sprite: Tac03's reinforcements do `EnterGame` + `UnlockAI` in one tick **[eng]**.
     pub fn release_to_ai(&mut self) {
         if self.moving.is_none() {
             self.anim = None;
-            if !matches!(self.kind, EntityKind::Soldier | EntityKind::Civilian | EntityKind::Pc | EntityKind::Hero) {
-                self.scripted = false;
-            }
+            self.scripted &= self.kind.is_character();
         }
     }
 
-    /// On the map and taking part in the game (for zones, counts, ...).
+    /// Turns towards `p`; false when already there.
+    pub fn face(&mut self, p: (f32, f32)) -> bool {
+        let (dx, dy) = (p.0 - self.pos.0, p.1 - self.pos.1);
+        let turn = dx != 0.0 || dy != 0.0;
+        if turn {
+            self.dir = crate::anim::dir_from_vector(dx, dy);
+        }
+        turn
+    }
+
+    /// On the map and taking part in the game.
     pub fn present(&self) -> bool {
         self.active && !self.removed && self.building.is_none()
     }
 
+    /// `hors service`: dead, knocked out or tied.
     pub fn hs(&self) -> bool {
         self.dead || self.ko || self.tied
+    }
+
+    /// `campaign::PC_PROFILES` index of the profile.
+    pub fn pc_index(&self) -> Option<u32> {
+        crate::campaign::pc_index(self.profile.as_deref()?)
     }
 }
 
@@ -302,10 +262,7 @@ impl Location {
         matches!(self.kind, LocationKind::Sector { .. })
     }
     pub fn contains(&self, p: (f32, f32)) -> bool {
-        match &self.kind {
-            LocationKind::Sector { poly, .. } => point_in_poly(poly, p.0, p.1),
-            LocationKind::Point => false,
-        }
+        matches!(&self.kind, LocationKind::Sector { poly, .. } if point_in_poly(poly, p.0, p.1))
     }
     pub fn name(&self) -> Option<&str> {
         match &self.kind {
@@ -319,14 +276,8 @@ impl Location {
 pub struct Gate {
     /// Gate flags +0x8c, +0x8d, +0x8e, +0x8f (#182..#189).
     pub flags: [bool; 4],
-    /// `SetDoorActivation` (#191, door+0x34): the door can be used (passable in the nav mesh) **[I]**.
+    /// #191 (door+0x34): the door can be used **[I]**.
     pub activation: bool,
-}
-
-impl Default for Gate {
-    fn default() -> Gate {
-        Gate { flags: [false; 4], activation: true }
-    }
 }
 
 #[derive(Debug, Clone, Default)]
@@ -334,7 +285,7 @@ pub struct PatchState {
     pub active: bool,
     pub anim_active: bool,
     pub flag_c: bool,
-    /// Script actor index of the patch's animation.
+    /// The patch's animation.
     pub entity: Option<usize>,
 }
 
@@ -348,19 +299,17 @@ pub struct Objective {
 
 #[derive(Default)]
 pub struct World {
-    /// Static level identity, including standalone Sherwood without a campaign link.
+    /// Sherwood, with or without a campaign.
     pub is_hq: bool,
     pub entities: Vec<Entity>,
     pub locations: Vec<Location>,
-    /// Temporary locations from `GetActorLocation` / `ComputeLocationBetween`: `(pos, layer)`.
+    /// Temporary locations from #95 / #213: `(pos, layer)`.
     pub temps: Vec<((f32, f32), u16)>,
     pub gates: Vec<Gate>,
     pub patches: Vec<PatchState>,
-    /// Per patch: `flags[0] != 0`, so `ActivatePatch` on an active patch toggles it off
-    /// (`0x550174`). Static level data, rebuilt on load.
+    /// Per patch: `flags[0] != 0`, `ActivatePatch` on an active patch toggles it off (`0x550174`).
     pub patch_repeatable: Vec<bool>,
-    /// Per patch: `a1 != 0`, so `ActivatePatch` first plays group 149 and `IsPatchActive` only
-    /// changes when it ends (`0x550186`, `FUN_004aa2f0`). Static level data, rebuilt on load.
+    /// Per patch: `a1 != 0`, `ActivatePatch` first plays group 149 (`0x550186`, `FUN_004aa2f0`).
     pub patch_animates: Vec<bool>,
     pub path_count: usize,
     pub building_count: usize,
@@ -368,8 +317,8 @@ pub struct World {
     pub pcs: Vec<usize>,
 }
 
-/// Script points/sectors, patches and every actor of `scene` in script index order.
 impl World {
+    /// Script points/sectors, patches and every actor of `scene` in script index order.
     pub fn from_scene(scene: &Scene) -> World {
         let m = &scene.mission;
         let lv = &scene.level;
@@ -383,156 +332,133 @@ impl World {
             Some(i)
         };
 
-        for e in &lv.elements {
-            let mut en = Entity::new(EntityKind::Element, (e.x as i32, e.y as i32));
-            en.sprite = bind(SpriteKind::Element, (e.x as i32, e.y as i32), Some(&e.object));
-            entities.push(en);
-        }
         let mut patches = Vec::new();
-        let mut patch_repeatable = Vec::new();
-        let mut patch_animates = Vec::new();
-        for p in lv.patches.iter().chain(m.patches.iter()) {
-            let e = &p.element;
-            let mut en = Entity::new(EntityKind::Patch, (e.x as i32, e.y as i32));
-            en.sprite = bind(SpriteKind::Patch, (e.x as i32, e.y as i32), Some(&e.object));
-            // Every patch starts inactive (`0x54ec14`); flags[0] only marks it repeatable
-            // (as `world::PatchSystem`).
-            patch_repeatable.push(crate::world::patches::patch_repeatable(p));
-            patch_animates.push(crate::world::patches::patch_animates(p));
-            patches.push(PatchState {
-                active: false,
-                anim_active: true,
-                flag_c: false,
-                entity: Some(entities.len()),
-            });
-            entities.push(en);
+        let level_elements = lv.elements.iter().map(|e| (e, EntityKind::Element, SpriteKind::Element));
+        let all_patches: Vec<_> = lv.patches.iter().chain(&m.patches).collect();
+        let patch_elements = all_patches.iter().map(|p| (&p.element, EntityKind::Patch, SpriteKind::Patch));
+        for (e, kind, sprite_kind) in level_elements.chain(patch_elements) {
+            let pos = (e.x as i32, e.y as i32);
+            if kind == EntityKind::Patch {
+                // Every patch starts inactive (`0x54ec14`).
+                patches.push(PatchState { active: false, anim_active: true, flag_c: false, entity: Some(entities.len()) });
+            }
+            entities.push(Entity { sprite: bind(sprite_kind, pos, Some(&e.object)), ..Entity::new(kind, pos) });
         }
         // BOYZ sub-chunks in file order. `scene.actors` holds SCOT, TOTO, OILE, BORG, BOOM.
-        let by_kind = |k: ActorKind| scene.actors.iter().filter(move |a| a.kind == k);
-        let mut target_slot = 0usize;
-        // BORG squads (`human +0x79c`, the list natives 218 / 219 change) by actor index.
-        let mut soldiers = std::collections::HashMap::new();
+        // BORG squads (`human +0x79c`, changed by #218 / #219) by actor index.
+        let mut soldiers = HashMap::new();
         let mut squads = Vec::new();
         for c in &m.actor_chunks {
-            let (ak, ek, sk) = match c.tag.as_str() {
+            let (actor_kind, kind, sprite_kind) = match c.tag.as_str() {
                 "OILE" => (ActorKind::Civilian, EntityKind::Civilian, SpriteKind::Actor),
                 "TOTO" => (ActorKind::Pc, EntityKind::Pc, SpriteKind::Hero),
                 "BORG" => (ActorKind::Soldier, EntityKind::Soldier, SpriteKind::Actor),
                 "BOOM" => (ActorKind::Target, EntityKind::Target, SpriteKind::Target),
                 _ => continue,
             };
-            for a in by_kind(ak) {
+            for (slot, a) in scene.actors.iter().filter(|a| a.kind == actor_kind).enumerate() {
                 let pos = (a.x as i32, a.y as i32);
-                let mut en = Entity::new(ek, pos);
-                en.dir = a.facing;
-                en.layer = a.layer;
-                en.name = a.script.clone();
-                en.path = a.path;
-                en.class_code = a.class_code.clone();
-                en.ally = a.ally;
-                en.sheriff_civilian = a.sheriff_civilian;
-                en.blipped = !lv.forest && (ek == EntityKind::Civilian || (ek == EntityKind::Soldier && !en.ally));
-                en.money = a.wealth as i32;
-                en.profile = a.rhs.clone();
-                if ek == EntityKind::Target {
-                    en.slot = target_slot;
-                    target_slot += 1;
-                    en.sprite = bind(sk, pos, a.object.as_deref()).or_else(|| bind(sk, pos, None));
-                } else if ek == EntityKind::Pc {
-                    // TOTO PCs are hero sprites labelled `<rhs> (<class>)` (`Scene::load`); the label
-                    // keeps a SCOT hero standing on the same spot from being taken.
-                    let label = a.rhs.as_deref().map(|r| format!("{r} ({})", a.class_code.as_deref().unwrap_or("toto")));
-                    en.sprite = bind(sk, pos, label.as_deref());
-                } else {
-                    en.sprite = bind(sk, pos, None);
+                // TOTO PCs are hero sprites labelled `<rhs> (<class>)` (`Scene::load`): a SCOT hero may stand
+                // on the same spot.
+                let label = match kind {
+                    EntityKind::Target => a.object.clone(),
+                    EntityKind::Pc => {
+                        a.rhs.as_deref().map(|r| format!("{r} ({})", a.class_code.as_deref().unwrap_or("toto")))
+                    }
+                    _ => None,
+                };
+                let mut sprite = bind(sprite_kind, pos, label.as_deref());
+                if kind == EntityKind::Target && sprite.is_none() {
+                    sprite = bind(sprite_kind, pos, None);
                 }
-                if ek == EntityKind::Soldier {
+                if kind == EntityKind::Soldier {
                     soldiers.insert(a.index, entities.len());
                     squads.push((entities.len(), &a.squad));
                 }
-                entities.push(en);
+                entities.push(Entity {
+                    dir: a.facing,
+                    layer: a.layer,
+                    name: a.script.clone(),
+                    path: a.path,
+                    class_code: a.class_code.clone(),
+                    ally: a.ally,
+                    sheriff_civilian: a.sheriff_civilian,
+                    blipped: !lv.forest && kind.is_npc() && (kind == EntityKind::Civilian || !a.ally),
+                    money: a.wealth as i32,
+                    profile: a.rhs.clone(),
+                    slot: if kind == EntityKind::Target { slot } else { 0 },
+                    sprite,
+                    ..Entity::new(kind, pos)
+                });
             }
         }
         for (e, squad) in squads {
             entities[e].subordinates = squad.iter().filter_map(|&k| soldiers.get(&usize::from(k)).copied()).collect();
         }
-        for (k, b) in m.bonuses.iter().enumerate() {
+        for (slot, b) in m.bonuses.iter().enumerate() {
             let pos = (b.x as i32, b.y as i32);
-            let mut en = Entity::new(EntityKind::Bonus, pos);
-            en.dir = (b.dir & 15) as u8;
-            en.layer = b.layer;
-            en.slot = k;
-            en.subtype = crate::world::bonus_subtype(b.kind);
-            en.sprite = bind(SpriteKind::Bonus, pos, None);
-            entities.push(en);
-        }
-        if let Some(c) = m.raw.iter().find(|c| c.tag == "SKRO") {
-            entities.extend(parse_scrolls(&c.data).into_iter().enumerate().map(|(k, mut e)| {
-                e.slot = k;
-                e
-            }));
-        }
-        if let Some(c) = m.raw.iter().find(|c| c.tag == "TING") {
-            let n = Reader::new(&c.data).u16().unwrap_or(0) as usize;
-            entities.extend((0..n).map(|k| {
-                let pos = scene.world.carts.carts.get(k).map_or((0, 0), |c| (c.pos.0 as i32, c.pos.1 as i32));
-                let mut e = Entity::new(EntityKind::Cart, pos);
-                e.slot = k;
-                e
-            }));
-        }
-        let mut pcs = Vec::new();
-        for h in &m.heroes {
-            let pos = (h.x as i32, h.y as i32);
-            let mut en = Entity::new(EntityKind::Hero, pos);
-            en.dir = (h.dir & 15) as u8;
-            en.layer = h.layer;
-            en.name = h.name.clone();
-            en.blipped = false;
-            en.sprite = bind(SpriteKind::Hero, pos, None);
-            en.profile = en.sprite.map(|s| scene.sprites[s].label.clone());
-            pcs.push(entities.len());
-            entities.push(en);
-        }
-        pcs.extend(entities.iter().enumerate().filter(|(_, e)| e.kind == EntityKind::Pc).map(|(i, _)| i));
-
-        let mut locations: Vec<Location> = m
-            .script_points
-            .iter()
-            .map(|&(p, area, layer)| Location { pos: (p.0 as f32, p.1 as f32), area, layer, kind: LocationKind::Point })
-            .collect();
-        for s in &m.script_sectors {
-            let n = s.poly.len().max(1) as f32;
-            let c = s.poly.iter().fold((0.0, 0.0), |a, p| (a.0 + p.0 as f32 / n, a.1 + p.1 as f32 / n));
-            locations.push(Location {
-                pos: c,
-                area: -1,
-                layer: s.layer,
-                kind: LocationKind::Sector { poly: s.poly.clone(), name: s.name.clone() },
+            entities.push(Entity {
+                dir: (b.dir & 15) as u8,
+                layer: b.layer,
+                slot,
+                subtype: crate::world::bonus_subtype(b.kind),
+                sprite: bind(SpriteKind::Bonus, pos, None),
+                ..Entity::new(EntityKind::Bonus, pos)
             });
         }
-        let mut gates: Vec<Gate> = lv
-            .buildings
-            .iter()
-            .flat_map(|b| &b.doors)
-            .enumerate()
-            .map(|(gi, d)| Gate {
-                flags: d.flags,
-                activation: scene.is_gate_open(gi),
-            })
-            .collect();
+        let chunk = |tag: &str| m.raw.iter().find(|c| c.tag == tag);
+        if let Some(c) = chunk("SKRO")
+            && let Err(e) = read_scrolls(&c.data, &mut entities)
+        {
+            eprintln!("warning: SKRO: {e:#}");
+        }
+        if let Some(c) = chunk("TING") {
+            for slot in 0..Reader::new(&c.data).u16().unwrap_or(0).into() {
+                let cart = scene.world.carts.carts.get(slot);
+                let pos = cart.map_or((0, 0), |c| (c.pos.0 as i32, c.pos.1 as i32));
+                entities.push(Entity { slot, ..Entity::new(EntityKind::Cart, pos) });
+            }
+        }
+        let first_hero = entities.len();
+        for h in &m.heroes {
+            let pos = (h.x as i32, h.y as i32);
+            let sprite = bind(SpriteKind::Hero, pos, None);
+            entities.push(Entity {
+                dir: (h.dir & 15) as u8,
+                layer: h.layer,
+                name: h.name.clone(),
+                profile: sprite.map(|s| scene.sprites[s].label.clone()),
+                sprite,
+                ..Entity::new(EntityKind::Hero, pos)
+            });
+        }
+        let toto = (0..first_hero).filter(|&i| entities[i].kind == EntityKind::Pc);
+        let pcs = (first_hero..entities.len()).chain(toto).collect();
+
+        let points = m.script_points.iter().map(|&(p, area, layer)| {
+            Location { pos: (p.0 as f32, p.1 as f32), area, layer, kind: LocationKind::Point }
+        });
+        let sectors = m.script_sectors.iter().map(|s| {
+            let n = s.poly.len().max(1) as f32;
+            let pos = s.poly.iter().fold((0.0, 0.0), |a, p| (a.0 + p.0 as f32 / n, a.1 + p.1 as f32 / n));
+            let kind = LocationKind::Sector { poly: s.poly.clone(), name: s.name.clone() };
+            Location { pos, area: -1, layer: s.layer, kind }
+        });
+        let doors = lv.buildings.iter().flat_map(|b| &b.doors).enumerate();
+        let mut gates: Vec<Gate> =
+            doors.map(|(i, d)| Gate { flags: d.flags, activation: scene.is_gate_open(i) }).collect();
         if gates.is_empty() {
-            gates.push(Gate::default());
+            gates.push(Gate { flags: [false; 4], activation: true });
         }
         World {
             is_hq: scene.mission_name.eq_ignore_ascii_case(crate::campaign::HQ_FILE),
             entities,
-            locations,
+            locations: points.chain(sectors).collect(),
             temps: Vec::new(),
             gates,
             patches,
-            patch_repeatable,
-            patch_animates,
+            patch_repeatable: all_patches.iter().map(|p| crate::world::patches::patch_repeatable(p)).collect(),
+            patch_animates: all_patches.iter().map(|p| crate::world::patches::patch_animates(p)).collect(),
             path_count: m.paths.len(),
             building_count: lv.buildings.len(),
             pcs,
@@ -546,12 +472,12 @@ impl World {
         self.entities.get_mut(unhandle(h, tag::ACTOR)?)
     }
 
-    /// Map position of a location handle (script point, sector centre or temporary location).
+    /// Position of a script point, sector centre or temporary location.
     pub fn location_pos(&self, h: u32) -> Option<(f32, f32)> {
         self.location_pos_area_layer(h).map(|(pos, _, _)| pos)
     }
 
-    /// Map position, walk-area hint (`-1` if none) and layer of a location handle.
+    /// Position, walk area (`-1` = none) and layer.
     pub fn location_pos_area_layer(&self, h: u32) -> Option<((f32, f32), i16, u16)> {
         if let Some(i) = unhandle(h, tag::LOCATION) {
             return self.locations.get(i).map(|l| (l.pos, l.area, l.layer));
@@ -568,47 +494,32 @@ impl World {
         handle(tag::TEMP_LOCATION, self.temps.len() - 1)
     }
 
-    /// Entity index of scroll `slot` / cart `slot` (`kind` = Scroll or Cart).
     pub fn slot_entity(&self, kind: EntityKind, slot: usize) -> Option<usize> {
         self.entities.iter().position(|e| e.kind == kind && e.slot == slot)
     }
 
-    /// Entity index drawn by scene sprite `sprite`.
     pub fn entity_of_sprite(&self, sprite: usize) -> Option<usize> {
         self.entities.iter().position(|e| e.sprite == Some(sprite))
     }
 
-    /// Entity index whose script name is `name`.
     pub fn entity_by_name(&self, name: &str) -> Option<usize> {
         self.entities.iter().position(|e| e.name.as_deref() == Some(name))
     }
 }
 
 /// SKRO records (`notes/levels.md`).
-fn parse_scrolls(data: &[u8]) -> Vec<Entity> {
+fn read_scrolls(data: &[u8], out: &mut Vec<Entity>) -> anyhow::Result<()> {
     let mut r = Reader::new(data);
-    let mut out = Vec::new();
-    let res: anyhow::Result<()> = (|| {
-        for _ in 0..r.u16()? {
-            let (x, y) = (r.s16()?, r.s16()?);
-            let dir = r.u32()?;
-            r.u32()?; // action
-            r.s16()?; // sight area
-            r.s16()?; // area
-            let layer = r.u16()?;
-            r.skip(3 + 1)?;
-            // `FUN_004ba030`: a non-zero flag byte starts the scroll revealed (`FUN_004ba7a0(1)`) [bin].
-            let shown = r.u8()? != 0;
-            let name = if r.u8()? != 0 { Some(r.str16()?) } else { None };
-            let mut e = Entity::new(EntityKind::Scroll, (x as i32, y as i32));
-            (e.dir, e.layer, e.name) = ((dir & 15) as u8, layer, name);
-            e.scroll_status = i32::from(shown);
-            out.push(e);
-        }
-        Ok(())
-    })();
-    if let Err(e) = res {
-        eprintln!("warning: SKRO: {e:#}");
+    for slot in 0..r.u16()?.into() {
+        let pos = (r.s16()? as i32, r.s16()? as i32);
+        let dir = (r.u32()? & 15) as u8;
+        r.skip(8)?; // action, sight area, area
+        let layer = r.u16()?;
+        r.skip(4)?;
+        // Non-zero: the scroll starts revealed (`FUN_004ba030` → `FUN_004ba7a0(1)`) [bin].
+        let scroll_status = i32::from(r.u8()? != 0);
+        let name = if r.u8()? != 0 { Some(r.str16()?) } else { None };
+        out.push(Entity { slot, dir, layer, name, scroll_status, ..Entity::new(EntityKind::Scroll, pos) });
     }
-    out
+    Ok(())
 }

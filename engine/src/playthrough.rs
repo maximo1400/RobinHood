@@ -13,7 +13,9 @@
 //! mission's royal treasure (`Campaign::autoplay_relics`, needed for the epilogue) and, in an
 //! ambush, one coat of arms (`WinBlazon`) **[eng]**.
 
-use crate::campaign::{AUTOPLAY_LOOT, Campaign, MemberState, MissionType, OUTRO_FILE, ProductionKind};
+use crate::campaign::{
+    AUTOPLAY_LOOT, Campaign, HQ_FILE, HQ_LOCATION, MemberState, MissionType, OUTRO_FILE, ProductionKind,
+};
 use crate::game::{Command, GameFlow, OutcomeChoice, State};
 use crate::save::CampaignProgress;
 use crate::script::host::Outcome;
@@ -74,9 +76,82 @@ pub struct WalkReport {
 /// the level and runs its script there. An error is recorded as an issue.
 pub type MissionHook<'a> = dyn FnMut(&mut GameFlow, &str) -> Result<(), String> + 'a;
 
-/// Progress snapshot used to compare campaign states.
-fn progress(flow: &GameFlow) -> Option<CampaignProgress> {
-    flow.campaign.as_ref().map(CampaignProgress::from_campaign)
+fn camp(flow: &GameFlow) -> &Campaign {
+    flow.campaign.as_ref().expect("campaign")
+}
+
+fn camp_mut(flow: &mut GameFlow) -> &mut Campaign {
+    flow.campaign.as_mut().expect("campaign")
+}
+
+fn progress(flow: &GameFlow) -> CampaignProgress {
+    CampaignProgress::from_campaign(camp(flow))
+}
+
+/// Defences won so far.
+fn defences(c: &Campaign) -> usize {
+    c.done.iter().filter(|d| c.by_id(d).is_some_and(|m| m.kind == MissionType::Defence)).count()
+}
+
+/// Coats of arms, money, merry men.
+fn means(c: &Campaign) -> (i32, i32, usize) {
+    (c.blazons, c.money, c.merry_men())
+}
+
+/// Leaves to the main menu, reads `campaign.toml` back and continues; true when that starts `stem` in `state`.
+fn quit_and_continue(
+    flow: &mut GameFlow,
+    template: &Campaign,
+    opts: &WalkOptions,
+    r: &mut WalkReport,
+    when: &str,
+    (stem, state): (&str, State),
+) -> Result<(), String> {
+    let quit = flow.on_ui(&UiAction::QuitToMainMenu);
+    reload(flow, template, opts, r, when);
+    let cont = flow.on_ui(&UiAction::PlayCampaign);
+    r.resumes += 1;
+    if quit == Command::Unload && load_stem(&cont) == Some(stem) && flow.state == state {
+        return Ok(());
+    }
+    Err(format!("{quit:?} then {cont:?} in {:?}", flow.state))
+}
+
+/// Is the `n`-th time one of every `every` (0 = never)?
+fn due(n: usize, every: usize) -> bool {
+    every > 0 && n.is_multiple_of(every)
+}
+
+/// Fills the team until the mission's PCs and skills are there (the player's job).
+fn fill_team(c: &mut Campaign) {
+    for b in 0..c.band.len() {
+        if c.team_complete() {
+            break;
+        }
+        if !c.team.contains(&b) {
+            if c.team.len() >= crate::campaign::MAX_TEAM
+                && let Some(k) = c.team.iter().rposition(|&x| x != 0)
+            {
+                c.team.remove(k);
+            }
+            c.toggle_member(b);
+        }
+    }
+}
+
+/// Puts the band members who stay in Sherwood to work, the wounded into the infirmary.
+fn assign_workers(c: &mut Campaign) {
+    let spare: Vec<usize> = (0..c.band.len()).filter(|b| !c.team.contains(b)).collect();
+    for (k, &b) in spare.iter().enumerate() {
+        let zone = match k % 3 {
+            _ if c.band[b].health < 100 => ProductionKind::Healing,
+            0 => ProductionKind::Arrows,
+            1 => ProductionKind::Combat,
+            _ if c.member_can_archery(b) => ProductionKind::Archery,
+            _ => ProductionKind::Herbs,
+        };
+        c.assign_production(b, Some(zone));
+    }
 }
 
 fn load_stem(cmd: &Command) -> Option<&str> {
@@ -97,6 +172,13 @@ pub fn walk(flow: &mut GameFlow, template: &Campaign, opts: &WalkOptions, hook: 
             r.issues.push(m);
         }};
     }
+    macro_rules! check {
+        ($ok:expr, $($t:tt)*) => {
+            if !$ok {
+                issue!($($t)*);
+            }
+        };
+    }
     if flow.campaign.is_none() {
         issue!("no campaign (profile.cpf mission table missing)");
         return r;
@@ -113,24 +195,22 @@ pub fn walk(flow: &mut GameFlow, template: &Campaign, opts: &WalkOptions, hook: 
         } else {
             r.cinematics.push("Intro".into());
             let after = flow.cinematic_done();
-            if after != Command::None || flow.state != State::Menu {
-                issue!("after the intro: {after:?} in {:?}, expected the main menu", flow.state);
-            }
+            let in_menu = after == Command::None && flow.state == State::Menu;
+            check!(in_menu, "after the intro: {after:?} in {:?}, expected the main menu", flow.state);
         }
     }
 
     // "New game".
     let cmd = flow.on_ui(&UiAction::NewCampaign);
-    let first = flow.campaign.as_ref().and_then(|c| c.by_id("HA")).map(|m| m.file.clone());
+    let first = camp(flow).by_id("HA").map(|m| m.file.clone());
     match &cmd {
         Command::NewCampaign(f) if Some(f) == first.as_ref() && flow.state == State::Briefing => {
             r.log.push(format!("new campaign -> {f}"));
         }
         other => issue!("New game gave {other:?} in {:?}, expected NewCampaign(H01) + briefing", flow.state),
     }
-    if flow.campaign.as_ref().is_some_and(|c| c.band.len() != 1 || !c.done.is_empty()) {
-        issue!("New game did not reset the band / progress");
-    }
+    let reset = camp(flow).band.len() == 1 && camp(flow).done.is_empty();
+    check!(reset, "New game did not reset the band / progress");
 
     let mut defeated: Option<String> = None;
     let mut wins = 0usize;
@@ -151,23 +231,21 @@ pub fn walk(flow: &mut GameFlow, template: &Campaign, opts: &WalkOptions, hook: 
                 r.log.push(format!("cinematic {name}"));
                 r.cinematics.push(name);
                 let cmd = flow.cinematic_done();
-                if load_stem(&cmd).is_none() && flow.state != State::Menu {
-                    issue!("cinematic resumed with {cmd:?} in {:?}", flow.state);
-                }
+                let resumed = load_stem(&cmd).is_some() || flow.state == State::Menu;
+                check!(resumed, "cinematic resumed with {cmd:?} in {:?}", flow.state);
             }
             State::Briefing => {
                 let stem = flow.mission.clone().unwrap_or_default();
-                let c = flow.campaign.as_ref().expect("campaign");
+                let c = camp(flow);
                 let cur = c.current.as_deref().and_then(|id| c.by_id(id));
-                if !cur.is_some_and(|m| m.file.eq_ignore_ascii_case(&stem)) {
-                    issue!("briefing for {stem} but the campaign's current mission is {:?}", c.current);
-                }
-                if !flow.in_campaign {
-                    issue!("{stem} started outside the campaign");
-                }
-                if flow.team_for_load(&stem).is_none_or(|t| t.is_empty()) {
-                    issue!("{stem}: no team to deploy");
-                }
+                check!(
+                    cur.is_some_and(|m| m.file.eq_ignore_ascii_case(&stem)),
+                    "briefing for {stem} but the campaign's current mission is {:?}",
+                    c.current
+                );
+                check!(flow.in_campaign, "{stem} started outside the campaign");
+                let team = flow.team_for_load(&stem).is_some_and(|t| !t.is_empty());
+                check!(team, "{stem}: no team to deploy");
                 flow.briefing_closed();
                 if flow.state != State::Playing {
                     issue!("briefing for {stem} did not start the mission");
@@ -175,20 +253,18 @@ pub fn walk(flow: &mut GameFlow, template: &Campaign, opts: &WalkOptions, hook: 
                 }
             }
             State::ProductionReport => {
-                if !flow.in_hq() || flow.production_report.is_none() {
+                let Some(rep) = flow.production_report.as_ref().filter(|_| flow.in_hq()) else {
                     issue!("production report open outside HQ or without report data");
                     break;
-                }
-                if let Some(rep) = flow.production_report.as_ref() {
-                    r.production_reports += 1;
-                    r.production_items_made += rep.items.iter().map(|i| u32::from(i.produced)).sum::<u32>();
-                    r.log.push(format!(
-                        "production report #{}: {} item kinds, {} activities",
-                        r.production_reports,
-                        rep.items.len(),
-                        rep.activities.len()
-                    ));
-                }
+                };
+                r.production_reports += 1;
+                r.production_items_made += rep.items.iter().map(|i| u32::from(i.produced)).sum::<u32>();
+                r.log.push(format!(
+                    "production report #{}: {} item kinds, {} activities",
+                    r.production_reports,
+                    rep.items.len(),
+                    rep.activities.len()
+                ));
                 flow.close_production_report();
                 if !matches!(flow.state, State::CampaignMap | State::Playing) {
                     issue!("closing production report did not return to the camp / map ({:?})", flow.state);
@@ -199,22 +275,15 @@ pub fn walk(flow: &mut GameFlow, template: &Campaign, opts: &WalkOptions, hook: 
                 r.hq_visits += 1;
                 if !hq_hooked {
                     hq_hooked = true;
-                    if let Err(e) = hook(flow, crate::campaign::HQ_FILE) {
-                        issue!("{}: {e}", crate::campaign::HQ_FILE);
+                    if let Err(e) = hook(flow, HQ_FILE) {
+                        issue!("{HQ_FILE}: {e}");
                     }
                 }
-                let c = flow.campaign.as_ref().expect("campaign");
-                if !flow.in_hq() {
-                    issue!("campaign map outside the HQ ({:?})", flow.mission);
-                }
-                if tested_infirmary
-                    && c.production[ProductionKind::Healing.index()]
-                        .workers
-                        .iter()
-                        .all(|&w| c.band.get(w).is_none_or(|m| m.health == 100 && m.state == MemberState::Ready))
-                {
-                    infirmary_healed = true;
-                }
+                let c = camp(flow);
+                check!(flow.in_hq(), "campaign map outside the HQ ({:?})", flow.mission);
+                let well = |&w: &usize| c.band.get(w).is_none_or(|m| m.health == 100 && m.state == MemberState::Ready);
+                let patients = &c.production[ProductionKind::Healing.index()].workers;
+                infirmary_healed |= tested_infirmary && patients.iter().all(well);
                 let marks = c.map_marks();
                 if marks.is_empty() {
                     issue!("empty campaign map (done {:?})", sorted(&c.done));
@@ -222,38 +291,29 @@ pub fn walk(flow: &mut GameFlow, template: &Campaign, opts: &WalkOptions, hook: 
                 }
                 for m in &marks {
                     let mission = &c.missions[m.mission];
-                    let settled_on_map = mission.kind == MissionType::Defence;
-                    if !(mission.playable() || settled_on_map) || m.location == crate::campaign::HQ_LOCATION || !(1..=9).contains(&m.location) {
-                        issue!("map offers {} at location {}", mission.id, m.location);
-                    }
-                    if !c.eligible(mission) {
-                        issue!("map offers {} outside its money / level window", mission.id);
-                    }
+                    let (id, at) = (&mission.id, m.location);
+                    let shown = mission.playable() || mission.kind == MissionType::Defence; // settled on the map
+                    let placed = at != HQ_LOCATION && (1..=9).contains(&at);
+                    check!(shown && placed, "map offers {id} at location {at}");
+                    check!(c.eligible(mission), "map offers {id} outside its money / level window");
                 }
                 // Tactical missions only show through an ambush (`FUN_00455f00`).
-                if marks.iter().any(|m| c.missions[m.mission].kind == MissionType::Tactical) {
-                    issue!("a tactical mission holds a map slot");
-                }
+                let tactical = marks.iter().any(|m| c.missions[m.mission].kind == MissionType::Tactical);
+                check!(!tactical, "a tactical mission holds a map slot");
                 let offer: Vec<String> = marks.iter().map(|m| c.missions[m.mission].id.clone()).collect();
                 r.log.push(format!("HQ #{}: offer {offer:?}", r.hq_visits));
                 // Quit to the menu from the map and continue: same HQ, same offer, no new turn.
-                if opts.quit_every > 0 && r.hq_visits.is_multiple_of(opts.quit_every) {
+                if due(r.hq_visits, opts.quit_every) {
                     let before = progress(flow);
-                    let q = flow.on_ui(&UiAction::QuitToMainMenu);
-                    reload(flow, template, opts, &mut r, "quit at the map");
-                    let cont = flow.on_ui(&UiAction::PlayCampaign);
-                    r.resumes += 1;
                     // Continue lands in the camp (as on arrival); the HUD button reopens the map.
-                    if q != Command::Unload || load_stem(&cont) != Some(crate::campaign::HQ_FILE) || flow.state != State::Playing {
-                        issue!("quit at the map / Continue: {q:?} then {cont:?} in {:?}", flow.state);
+                    let to = (HQ_FILE, State::Playing);
+                    if let Err(e) = quit_and_continue(flow, template, opts, &mut r, "quit at the map", to) {
+                        issue!("quit at the map / Continue: {e}");
                     }
                     flow.open_map();
-                    if flow.state != State::CampaignMap {
-                        issue!("Continue in the camp: the map did not reopen ({:?})", flow.state);
-                    }
-                    if progress(flow) != before {
-                        issue!("Continue at the map changed the campaign");
-                    }
+                    let open = flow.state == State::CampaignMap;
+                    check!(open, "Continue in the camp: the map did not reopen ({:?})", flow.state);
+                    check!(progress(flow) == before, "Continue at the map changed the campaign");
                 }
                 if !tried_map_close {
                     // "Return to Sherwood" and M again.
@@ -261,48 +321,44 @@ pub fn walk(flow: &mut GameFlow, template: &Campaign, opts: &WalkOptions, hook: 
                     flow.map_close();
                     let in_camp = flow.state == State::Playing;
                     flow.open_map();
-                    if !in_camp || flow.state != State::CampaignMap {
-                        issue!("map close / reopen in the camp failed ({:?})", flow.state);
-                    }
+                    let reopened = in_camp && flow.state == State::CampaignMap;
+                    check!(reopened, "map close / reopen in the camp failed ({:?})", flow.state);
                 }
                 // The active defence: coats of arms first (buy, then convert merry men).
-                if let Some(s) = flow.campaign.as_ref().and_then(Campaign::active_strategic).filter(|&s| flow.campaign.as_ref().is_some_and(|c| c.missions[s].kind == MissionType::Defence)) {
+                let c = camp(flow);
+                if let Some(s) = c.active_strategic().filter(|&s| c.missions[s].kind == MissionType::Defence) {
                     flow.map_select(s);
-                    let (id, can_buy, can_send, can_ambush, before) = {
-                        let c = flow.campaign.as_ref().expect("campaign");
-                        (
-                            c.missions[s].id.clone(),
-                            c.can_buy(s),
-                            c.can_send_men(s),
-                            c.can_ambush(s),
-                            (c.blazons, c.money, c.merry_men()),
-                        )
-                    };
+                    let c = camp(flow);
+                    let (id, before) = (c.missions[s].id.clone(), means(c));
+                    let (can_buy, can_send, can_ambush) = (c.can_buy(s), c.can_send_men(s), c.can_ambush(s));
                     if can_buy || can_send {
                         if can_buy {
                             flow.map_click(MapHit::Buy);
                             r.coats_bought += 1;
                         } else {
                             flow.map_click(MapHit::SendMen);
-                            if flow.state != State::TeamSelect || !flow.campaign.as_ref().is_some_and(|c| c.sending_men) {
+                            if flow.state != State::TeamSelect || !camp(flow).sending_men {
                                 issue!("{id}: Swap companions did not open the team screen");
                                 break;
                             }
                             flow.team_send();
                             r.men_sent += 1;
                         }
-                        let c = flow.campaign.as_ref().expect("campaign");
-                        let after = (c.blazons, c.money, c.merry_men());
+                        let c = camp(flow);
+                        let after = means(c);
                         let won = c.done.contains(&id);
                         if won {
                             r.defences_won.push(id.clone());
-                            if c.offer.contains(&s) || c.blazons < 0 {
-                                issue!("{id}: won defence still on the map");
-                            }
-                        } else if after.0 <= before.0 || (can_buy && after.1 >= before.1) || (!can_buy && after.2 >= before.2) {
-                            issue!("{id}: coat-of-arms action changed nothing ({before:?} -> {after:?})");
+                            let settled = !c.offer.contains(&s) && c.blazons >= 0;
+                            check!(settled, "{id}: won defence still on the map");
+                        } else {
+                            let paid = if can_buy { after.1 < before.1 } else { after.2 < before.2 };
+                            let changed = after.0 > before.0 && paid;
+                            check!(changed, "{id}: coat-of-arms action changed nothing ({before:?} -> {after:?})");
                         }
-                        r.log.push(format!("{id}: coats {} (money {}, merry men {}){}", after.0, after.1, after.2, if won { ", defence won" } else { "" }));
+                        let (coats, money, men) = after;
+                        let end = if won { ", defence won" } else { "" };
+                        r.log.push(format!("{id}: coats {coats} (money {money}, merry men {men}){end}"));
                         if flow.state != State::CampaignMap {
                             issue!("after a coat-of-arms action: {:?}", flow.state);
                             break;
@@ -311,7 +367,7 @@ pub fn walk(flow: &mut GameFlow, template: &Campaign, opts: &WalkOptions, hook: 
                     }
                     if can_ambush {
                         flow.map_click(MapHit::Ambush);
-                        let c = flow.campaign.as_ref().expect("campaign");
+                        let c = camp(flow);
                         let t = c.tactical_marks();
                         if !c.ambush_view || t.is_empty() || flow.map_pick != t.first().map(|m| m.mission) {
                             issue!("{id}: ambush view did not show the ambush list");
@@ -327,14 +383,13 @@ pub fn walk(flow: &mut GameFlow, template: &Campaign, opts: &WalkOptions, hook: 
                         continue;
                     }
                 }
-                let Some(pick) = flow.campaign.as_ref().and_then(|c| c.map_marks().iter().map(|m| m.mission).find(|&i| c.missions[i].playable())) else {
+                let c = camp(flow);
+                let Some(pick) = c.map_marks().iter().map(|m| m.mission).find(|&i| c.missions[i].playable()) else {
                     issue!("nothing playable on the map ({offer:?})");
                     break;
                 };
                 flow.map_select(pick);
-                if flow.map_pick != Some(pick) {
-                    issue!("map pick of mission #{pick} ignored");
-                }
+                check!(flow.map_pick == Some(pick), "map pick of mission #{pick} ignored");
                 flow.map_confirm(true);
                 if flow.state != State::TeamSelect {
                     issue!("Select team did not open the team screen ({:?})", flow.state);
@@ -344,58 +399,33 @@ pub fn walk(flow: &mut GameFlow, template: &Campaign, opts: &WalkOptions, hook: 
             State::TeamSelect => {
                 if !tried_team_back {
                     tried_team_back = true;
-                    let chosen = flow.campaign.as_ref().and_then(|c| c.chosen.clone());
+                    let chosen = camp(flow).chosen.clone();
                     flow.team_back();
-                    let back = flow.state == State::CampaignMap && flow.campaign.as_ref().is_some_and(|c| c.chosen.is_none());
-                    let idx = chosen.as_deref().and_then(|id| flow.campaign.as_ref()?.missions.iter().position(|m| m.id == id));
-                    let reoffered = idx.is_some_and(|i| flow.campaign.as_ref().is_some_and(|c| c.offer.contains(&i)));
-                    if !back || !reoffered {
-                        issue!("Select another mission did not put {chosen:?} back on the map");
-                    }
+                    let c = camp(flow);
+                    let back = flow.state == State::CampaignMap && c.chosen.is_none();
+                    let offered = c.offer.iter().any(|&i| Some(&c.missions[i].id) == chosen.as_ref());
+                    check!(back && offered, "Select another mission did not put {chosen:?} back on the map");
                     continue;
                 }
-                let c = flow.campaign.as_mut().expect("campaign");
+                let c = camp_mut(flow);
                 let chosen = c.chosen.clone().unwrap_or_default();
-                // Fill the team until the mission's PCs and skills are there (the player's job).
-                for b in 0..c.band.len() {
-                    if c.team_complete() {
-                        break;
-                    }
-                    if !c.team.contains(&b) {
-                        if c.team.len() >= crate::campaign::MAX_TEAM
-                            && let Some(k) = c.team.iter().rposition(|&x| x != 0)
-                        {
-                            c.team.remove(k);
-                        }
-                        c.toggle_member(b);
-                    }
+                fill_team(c);
+                check!(
+                    c.team_complete(),
+                    "{chosen}: no valid team (required PCs {:?}, missing skills {:?}, band {:?})",
+                    c.required(),
+                    c.missing_skills(),
+                    c.band.iter().map(|m| m.rhs()).collect::<Vec<_>>()
+                );
+                let healthy = (0..c.band.len()).find(|b| !c.team.contains(b) && c.band[*b].health == 100);
+                if let Some(b) = healthy.filter(|_| !tested_infirmary) {
+                    (c.band[b].health, c.band[b].state) = (40, MemberState::Wounded);
+                    tested_infirmary = true;
                 }
-                if !c.team_complete() {
-                    issue!("{chosen}: no valid team (required PCs {:?}, missing skills {:?}, band {:?})", c.required(), c.missing_skills(), c.band.iter().map(|m| m.rhs()).collect::<Vec<_>>());
-                }
-                // Assign non-deployed band members to Sherwood production zones so between-mission
-                // production (items, combat/archery training, infirmary healing) runs on real turns.
-                let spare: Vec<usize> = (0..c.band.len()).filter(|b| !c.team.contains(b)).collect();
-                for (k, &b) in spare.iter().enumerate() {
-                    if !tested_infirmary && c.band[b].health == 100 {
-                        c.band[b].health = 40;
-                        c.band[b].state = MemberState::Wounded;
-                        c.assign_production(b, Some(ProductionKind::Healing));
-                        tested_infirmary = true;
-                    } else if c.band[b].health < 100 {
-                        c.assign_production(b, Some(ProductionKind::Healing));
-                    } else {
-                        let zone = match k % 3 {
-                            0 => ProductionKind::Arrows,
-                            1 => ProductionKind::Combat,
-                            _ if c.member_can_archery(b) => ProductionKind::Archery,
-                            _ => ProductionKind::Herbs,
-                        };
-                        c.assign_production(b, Some(zone));
-                    }
-                }
-                // Once Arrows stock has built up, spend 2 arrows from Robin and verify departure restocks him.
-                let stock_before = c.production[ProductionKind::Arrows.index()].stock;
+                assign_workers(c);
+                // Once there are arrows in stock, Robin spends 2 and gets them back on departure.
+                let arrows = |c: &Campaign| c.production[ProductionKind::Arrows.index()].stock;
+                let stock_before = arrows(c);
                 if !tested_restock && stock_before >= 2 && c.team.contains(&0) {
                     tested_restock = true;
                     c.band[0].ammo = Some([10, 0, 6]);
@@ -403,14 +433,9 @@ pub fn walk(flow: &mut GameFlow, template: &Campaign, opts: &WalkOptions, hook: 
                 let file = c.by_id(&chosen).map(|m| m.file.clone());
                 let cmd = flow.team_send();
                 if tested_restock && !restock_applied {
-                    if let Some(c) = flow.campaign.as_ref()
-                        && c.band[0].ammo == Some([12, 0, 6])
-                        && c.production[ProductionKind::Arrows.index()].stock <= stock_before - 2
-                    {
-                        restock_applied = true;
-                    } else {
-                        issue!("{chosen}: departure did not restock Robin's arrows from Sherwood reserve");
-                    }
+                    let c = camp(flow);
+                    restock_applied = c.band[0].ammo == Some([12, 0, 6]) && arrows(c) <= stock_before - 2;
+                    check!(restock_applied, "{chosen}: departure did not restock Robin's arrows from Sherwood reserve");
                 }
                 if load_stem(&cmd) != file.as_deref() || flow.state != State::Briefing {
                     issue!("Send team for {chosen}: {cmd:?} in {:?}", flow.state);
@@ -421,9 +446,7 @@ pub fn walk(flow: &mut GameFlow, template: &Campaign, opts: &WalkOptions, hook: 
                 // Arrival is the camp itself: read a new production report (the map's button, or
                 // the camp's #239 scroll), then the HUD "Select mission" button.
                 if flow.report_unread {
-                    if flow.report_button() != Some(true) {
-                        issue!("unread production report has no map button");
-                    }
+                    check!(flow.report_button() == Some(true), "unread production report has no map button");
                     flow.open_production_report(State::Playing);
                     continue;
                 }
@@ -435,10 +458,11 @@ pub fn walk(flow: &mut GameFlow, template: &Campaign, opts: &WalkOptions, hook: 
             }
             State::Playing => {
                 let stem = flow.mission.clone().unwrap_or_default();
-                let Some((id, kind, level_change)) = flow.campaign.as_ref().and_then(|c| c.by_file(&stem)).map(|m| (m.id.clone(), m.kind, m.level_change)) else {
+                let Some(m) = camp(flow).by_file(&stem) else {
                     issue!("{stem} is not in the mission table");
                     break;
                 };
+                let (id, kind, level) = (m.id.clone(), m.kind, m.level_change[0]);
                 missions_seen += 1;
                 hq_hooked = false;
                 // Baseline for the defeat check: the hook may run the script and hand its effects back.
@@ -448,58 +472,40 @@ pub fn walk(flow: &mut GameFlow, template: &Campaign, opts: &WalkOptions, hook: 
                 }
                 let epilogue = stem.eq_ignore_ascii_case(OUTRO_FILE);
                 // Quit mid-mission, restart the game (campaign.toml) and Continue.
-                if opts.quit_every > 0 && missions_seen.is_multiple_of(opts.quit_every) && !epilogue {
+                if due(missions_seen, opts.quit_every) && !epilogue {
                     flow.on_ui(&UiAction::OpenPauseMenu);
-                    let q = flow.on_ui(&UiAction::QuitToMainMenu);
-                    reload(flow, template, opts, &mut r, "quit mid-mission");
-                    let cont = flow.on_ui(&UiAction::PlayCampaign);
-                    r.resumes += 1;
-                    if q != Command::Unload || load_stem(&cont) != Some(stem.as_str()) || flow.state != State::Briefing {
-                        issue!("quit in {stem} / Continue: {q:?} then {cont:?} in {:?}", flow.state);
+                    let to = (stem.as_str(), State::Briefing);
+                    if let Err(e) = quit_and_continue(flow, template, opts, &mut r, "quit mid-mission", to) {
+                        issue!("quit in {stem} / Continue: {e}");
                         break;
                     }
                     continue;
                 }
                 // Defeat → retry restores the campaign (only the failure count moves).
-                if opts.defeat_every > 0 && missions_seen.is_multiple_of(opts.defeat_every) && defeated.as_deref() != Some(&stem) && !epilogue {
+                if due(missions_seen, opts.defeat_every) && defeated.as_deref() != Some(&stem) && !epilogue {
                     defeated = Some(stem.clone());
-                    let before = before_hook;
                     // Something the failed attempt did (a recruit) must not stick.
-                    if let Some(c) = flow.campaign.as_mut() {
-                        c.recruit(1, 5, 5);
-                    }
+                    camp_mut(flow).recruit(1, 5, 5);
                     flow.mission_over(Outcome::Defeat);
                     let choices = flow.outcome_choices();
-                    let expected = if kind == MissionType::Attack {
-                        vec![OutcomeChoice::Next, OutcomeChoice::Retry, OutcomeChoice::Menu]
-                    } else {
-                        vec![OutcomeChoice::Retry, OutcomeChoice::Menu]
-                    };
-                    if choices != expected {
-                        issue!("{stem} defeat screen offers {choices:?}");
+                    let all = [OutcomeChoice::Next, OutcomeChoice::Retry, OutcomeChoice::Menu];
+                    let expected = if kind == MissionType::Attack { &all[..] } else { &all[1..] };
+                    check!(choices == expected, "{stem} defeat screen offers {choices:?}");
+                    let (mut a, b) = (progress(flow), before_hook);
+                    let losses = |p: &CampaignProgress| p.failed.get(&id).copied().unwrap_or(0);
+                    check!(losses(&a) == losses(&b) + 1, "{stem} defeat not counted");
+                    a.failed = b.failed.clone();
+                    if kind.strategic() {
+                        // `FUN_00456540(0)`: level +0x61, state 2, the coats of arms gone.
+                        let lost = a.defeated.contains(&id) && a.blazons == 0;
+                        check!(lost, "{id} defeat not recorded as a strategic loss");
+                        r.strategic_lost.push(id.clone());
+                        (a.level, a.blazons) = (b.level, b.blazons);
+                        a.defeated = b.defeated.clone();
+                        a.done = b.done.clone();
+                        a.defence_result = b.defence_result.clone();
                     }
-                    let mut after = progress(flow);
-                    if let (Some(a), Some(b)) = (after.as_mut(), before.as_ref()) {
-                        if a.failed.get(&id).copied().unwrap_or(0) != b.failed.get(&id).copied().unwrap_or(0) + 1 {
-                            issue!("{stem} defeat not counted");
-                        }
-                        a.failed = b.failed.clone();
-                        if kind.strategic() {
-                            // `FUN_00456540(0)`: level +0x61, state 2, the coats of arms gone.
-                            if !a.defeated.contains(&id) || a.blazons != 0 {
-                                issue!("{id} defeat not recorded as a strategic loss");
-                            }
-                            r.strategic_lost.push(id.clone());
-                            a.level = b.level;
-                            a.defeated = b.defeated.clone();
-                            a.done = b.done.clone();
-                            a.blazons = b.blazons;
-                            a.defence_result = b.defence_result.clone();
-                        }
-                        if a != b {
-                            issue!("{stem} defeat changed the campaign beyond the failure count");
-                        }
-                    }
+                    check!(a == b, "{stem} defeat changed the campaign beyond the failure count");
                     let cmd = flow.choose(OutcomeChoice::Retry);
                     r.retries += 1;
                     if load_stem(&cmd) != Some(stem.as_str()) || flow.state != State::Briefing {
@@ -509,23 +515,20 @@ pub fn walk(flow: &mut GameFlow, template: &Campaign, opts: &WalkOptions, hook: 
                     r.log.push(format!("{id} lost, retried"));
                     continue;
                 }
-                let renown = flow.campaign.as_ref().map_or(0, |c| c.renown);
-                let defences = |f: &GameFlow| f.campaign.as_ref().map_or(0, |c| c.done.iter().filter(|d| c.by_id(d).is_some_and(|m| m.kind == MissionType::Defence)).count());
-                let defences_before = defences(flow);
                 // What the level would have given (loot, survivors, an ambush's coat of arms).
-                let mut recruits = 0;
-                if let Some(c) = flow.campaign.as_mut() {
-                    c.money += AUTOPLAY_LOOT;
-                    c.survivors = (c.team.len() as u32, 0);
-                    if kind == MissionType::Tactical && c.strategic.is_some() {
-                        c.blazons += 1;
-                    }
-                    if let Some(i) = c.missions.iter().position(|m| m.id == id) {
-                        recruits = c.victory_recruits(i);
-                        c.autoplay_relics(i);
-                    }
+                let c = camp_mut(flow);
+                let (renown, defended) = (c.renown, defences(c));
+                c.money += AUTOPLAY_LOOT;
+                c.survivors = (c.team.len() as u32, 0);
+                if kind == MissionType::Tactical && c.strategic.is_some() {
+                    c.blazons += 1;
                 }
-                let band_before = flow.campaign.as_ref().map_or(0, |c| c.band.len());
+                let mut recruits = 0;
+                if let Some(i) = c.missions.iter().position(|m| m.id == id) {
+                    recruits = c.victory_recruits(i);
+                    c.autoplay_relics(i);
+                }
+                let band = c.band.len();
                 // The mission save carries its campaign (sidecar of the `.rhsav`).
                 if let Some(dir) = &opts.save_dir
                     && missions_seen.is_multiple_of(3)
@@ -533,57 +536,43 @@ pub fn walk(flow: &mut GameFlow, template: &Campaign, opts: &WalkOptions, hook: 
                     check_mission_campaign(flow, dir, &stem, &mut r);
                 }
                 flow.mission_over(Outcome::Victory);
-                if let Some(c) = flow.campaign.as_ref()
-                    && c.band.len() < band_before + recruits as usize
-                {
-                    issue!("{id}: {recruits} recruits expected, band {band_before} -> {}", c.band.len());
-                }
+                let now = camp(flow).band.len();
+                check!(now >= band + recruits as usize, "{id}: {recruits} recruits expected, band {band} -> {now}");
                 // The rescue scripts' #232 AddPCToGang (scripts do not run to their end here).
-                if let Some(c) = flow.campaign.as_mut() {
-                    c.band_from_history();
-                }
+                camp_mut(flow).band_from_history();
+                let c = camp(flow);
                 // An ambush that fills a defence's coats of arms wins it (`FUN_00514730`), with its level.
-                let defence_resolved = defences(flow) != defences_before;
+                let defence_resolved = defences(c) != defended;
                 if defence_resolved {
-                    r.defences_won.push(flow.campaign.as_ref().and_then(|c| c.defence_result.as_ref().map(|d| d.0.clone())).unwrap_or_default());
+                    r.defences_won.push(c.defence_result.as_ref().map(|d| d.0.clone()).unwrap_or_default());
                 }
-                let c = flow.campaign.as_ref().expect("campaign");
-                if !c.done.contains(&id) || c.renown != renown + 1 {
-                    issue!("{id} victory not recorded");
-                }
-                if level_change[0] != 0xff && !defence_resolved && !(c.level == Some(level_change[0]) || (level_change[0] == 9 && c.outro_due())) {
-                    issue!("{id} victory set level {:?}, table says {}", c.level, level_change[0]);
-                }
-                if kind == MissionType::Story && c.offer.iter().any(|&i| c.missions[i].id == id) {
-                    issue!("{id} offered again after its victory");
-                }
+                check!(c.done.contains(&id) && c.renown == renown + 1, "{id} victory not recorded");
+                let levelled = level == 0xff || c.level == Some(level) || level == 9 && c.outro_due();
+                check!(levelled || defence_resolved, "{id} victory set level {:?}, table says {level}", c.level);
+                let again = kind == MissionType::Story && c.offer.iter().any(|&i| c.missions[i].id == id);
+                check!(!again, "{id} offered again after its victory");
                 wins += 1;
                 r.played.push(id.clone());
                 r.log.push(format!("{id} ({stem}) won; level {:?}, band {}", c.level, c.band.len()));
-                if opts.save_every > 0 && wins.is_multiple_of(opts.save_every) {
+                if due(wins, opts.save_every) {
                     reload(flow, template, opts, &mut r, &format!("after {id}"));
                 }
-                let over = flow.campaign.as_ref().is_some_and(Campaign::over);
+                let over = camp(flow).over();
                 let choices = flow.outcome_choices();
-                if over != !choices.contains(&OutcomeChoice::Next) {
-                    issue!("{id} victory screen offers {choices:?} (campaign over: {over})");
-                }
+                let next = choices.contains(&OutcomeChoice::Next);
+                check!(over != next, "{id} victory screen offers {choices:?} (campaign over: {over})");
                 let cmd = flow.choose(if over { OutcomeChoice::Menu } else { OutcomeChoice::Next });
                 if over {
-                    if cmd != Command::Unload || flow.state != State::Menu {
-                        issue!("the end did not go back to the menu: {cmd:?}");
-                    }
+                    let in_menu = cmd == Command::Unload && flow.state == State::Menu;
+                    check!(in_menu, "the end did not go back to the menu: {cmd:?}");
                 } else if cmd == Command::None {
                     issue!("{id}: Next did nothing");
                     break;
                 }
             }
             State::Menu => {
-                let over = flow.campaign.as_ref().is_some_and(Campaign::over);
-                if !over {
-                    issue!("back at the main menu before the end");
-                }
-                r.finished = over;
+                r.finished = camp(flow).over();
+                check!(r.finished, "back at the main menu before the end");
                 break;
             }
             s => {
@@ -592,38 +581,31 @@ pub fn walk(flow: &mut GameFlow, template: &Campaign, opts: &WalkOptions, hook: 
             }
         }
     }
-    if steps >= opts.max_steps {
-        issue!("step cap reached ({steps})");
-    }
+    check!(steps < opts.max_steps, "step cap reached ({steps})");
     // The end: every story mission, the outro movie, the epilogue, "Continue" has nothing left.
-    if let Some(c) = flow.campaign.as_ref() {
-        let missing: Vec<&str> = c.missions.iter().filter(|m| m.kind == MissionType::Story && m.playable() && !c.done.contains(&m.id)).map(|m| m.id.as_str()).collect();
-        if !missing.is_empty() {
-            issue!("story missions never played: {missing:?}");
-        }
-        if !r.played.last().is_some_and(|id| c.by_id(id).is_some_and(|m| m.file.eq_ignore_ascii_case(OUTRO_FILE))) {
-            issue!("the epilogue ({OUTRO_FILE}) was not the last mission: {:?}", r.played.last());
-        }
-        if r.production_reports == 0 || r.production_items_made == 0 {
-            issue!("Sherwood production did not run (reports={}, items={})", r.production_reports, r.production_items_made);
-        }
-        // Members start from their profile base (campaign v5), so compare against it.
-        if !c.band.iter().any(|m| m.exp_progress != [0, 0] || (0..2).any(|k| m.exp[k] > c.base_experience(m.profile)[k])) {
-            issue!("Sherwood training did not raise any band member's combat/archery experience");
-        }
-        if tested_infirmary && !infirmary_healed {
-            issue!("Sherwood infirmary did not heal the wounded member between missions");
-        }
-        if tested_restock && !restock_applied {
-            issue!("Sherwood arrow reserve did not restock Robin on mission departure");
-        }
-    }
-    if flow.cinematics && !r.cinematics.iter().any(|c| c == "Outro") {
-        issue!("the outro movie never played");
-    }
-    if r.finished && flow.on_ui(&UiAction::PlayCampaign) != Command::None {
-        issue!("Continue after the end still starts something");
-    }
+    let c = camp(flow);
+    let story = c.missions.iter().filter(|m| m.kind == MissionType::Story && m.playable());
+    let missing: Vec<&str> = story.filter(|m| !c.done.contains(&m.id)).map(|m| m.id.as_str()).collect();
+    check!(missing.is_empty(), "story missions never played: {missing:?}");
+    let last = r.played.last().cloned();
+    let epilogue = last.as_ref().and_then(|id| c.by_id(id)).is_some_and(|m| m.file.eq_ignore_ascii_case(OUTRO_FILE));
+    check!(epilogue, "the epilogue ({OUTRO_FILE}) was not the last mission: {last:?}");
+    let (reports, items) = (r.production_reports, r.production_items_made);
+    check!(reports > 0 && items > 0, "Sherwood production did not run (reports={reports}, items={items})");
+    // Members start from their profile base (campaign v5), so compare against it.
+    let trained = c.band.iter().any(|m| {
+        let base = c.base_experience(m.profile);
+        m.exp_progress != [0, 0] || m.exp[0] > base[0] || m.exp[1] > base[1]
+    });
+    check!(trained, "Sherwood training did not raise any band member's combat/archery experience");
+    let healed = infirmary_healed || !tested_infirmary;
+    check!(healed, "Sherwood infirmary did not heal the wounded member between missions");
+    let restocked = restock_applied || !tested_restock;
+    check!(restocked, "Sherwood arrow reserve did not restock Robin on mission departure");
+    let outro = r.cinematics.iter().any(|c| c == "Outro");
+    check!(outro || !flow.cinematics, "the outro movie never played");
+    let idle = !r.finished || flow.on_ui(&UiAction::PlayCampaign) == Command::None;
+    check!(idle, "Continue after the end still starts something");
     r
 }
 
@@ -636,7 +618,7 @@ fn sorted(s: &std::collections::HashSet<String>) -> Vec<&str> {
 /// Save `campaign.toml`, read it back into a fresh campaign (as a restarted game would) and swap it in.
 fn reload(flow: &mut GameFlow, template: &Campaign, opts: &WalkOptions, r: &mut WalkReport, when: &str) {
     let Some(dir) = opts.save_dir.as_ref() else { return };
-    let Some(c) = flow.campaign.as_ref() else { return };
+    let c = camp(flow);
     let path = dir.join("campaign.toml");
     let res = crate::save::save_campaign_to(&path, c).and_then(|()| crate::save::load_campaign_from(&path));
     match res {
@@ -653,19 +635,15 @@ fn reload(flow: &mut GameFlow, template: &Campaign, opts: &WalkOptions, r: &mut 
             }
             flow.campaign = Some(fresh);
         }
-        Err(e) => {
-            let m = format!("campaign.toml {when}: {e:#}");
-            r.issues.push(m);
-        }
+        Err(e) => r.issues.push(format!("campaign.toml {when}: {e:#}")),
     }
 }
 
 /// Mission save sidecar round trip: the live and mission-start campaign come back unchanged.
 fn check_mission_campaign(flow: &GameFlow, dir: &std::path::Path, stem: &str, r: &mut WalkReport) {
     use crate::save::campaign::{MissionCampaign, load_mission_campaign, save_mission_campaign};
-    let Some(c) = flow.campaign.as_ref() else { return };
     let slot = dir.join("walk.rhsav");
-    let m = MissionCampaign { mission: stem.to_string(), start: Some(CampaignProgress::from_campaign(c)), live: CampaignProgress::from_campaign(c) };
+    let m = MissionCampaign { mission: stem.to_string(), start: Some(progress(flow)), live: progress(flow) };
     match save_mission_campaign(&slot, &m).and_then(|()| load_mission_campaign(&slot)) {
         Ok(Some(back)) if back == m => r.saves_checked += 1,
         Ok(back) => r.issues.push(format!("mission save campaign round trip in {stem}: {back:?}")),
@@ -703,24 +681,16 @@ mod tests {
             let mut flow = GameFlow::new(Some(c));
             let opts = WalkOptions { save_dir: Some(dir.clone()), ..Default::default() };
             let r = walk(&mut flow, &template, &opts, &mut |_, _| Ok(()));
-            if std::env::var_os("RH_PLAYTHROUGH_LOG").is_some() {
-                eprintln!("seed {seed}:\n{}", r.log.join("\n"));
-            }
-            assert!(r.issues.is_empty(), "seed {seed}: {:#?}\n{}", r.issues, r.log.join("\n"));
-            assert!(r.finished, "seed {seed}");
-            assert_eq!(r.cinematics, ["Intro", "Outro"], "seed {seed}");
-            assert!(r.retries > 0 && r.resumes > 0 && r.saves_checked > 2, "seed {seed}: {r:?}");
-            assert_eq!(r.played.first().map(String::as_str), Some("HA"));
-            assert_eq!(r.played.last().map(String::as_str), Some("EY"));
+            let case = format!("seed {seed}: {r:#?}");
+            assert!(r.issues.is_empty() && r.finished, "{case}");
+            assert_eq!(r.cinematics, ["Intro", "Outro"], "{case}");
+            assert!(r.retries > 0 && r.resumes > 0 && r.saves_checked > 2, "{case}");
+            assert!(r.played[0] == "HA" && r.played.last().unwrap() == "EY", "{case}");
             // The strategic chain: DB, DC and DD defended, AB and AC taken, on the way to H12.
-            for id in ["DB", "DC", "DD"] {
-                assert!(r.defences_won.iter().any(|d| d == id), "seed {seed}: {id} not defended: {:?}", r.defences_won);
-            }
-            for id in ["AB", "AC"] {
-                assert!(r.played.iter().any(|p| p == id), "seed {seed}: {id} not played");
-            }
-            assert!(r.coats_bought + r.men_sent > 0, "seed {seed}: {r:?}");
-            assert!(r.production_reports > 0 && r.production_items_made > 0, "seed {seed}: {r:?}");
+            assert!(["DB", "DC", "DD"].iter().all(|id| r.defences_won.iter().any(|d| d == id)), "{case}");
+            assert!(["AB", "AC"].iter().all(|id| r.played.iter().any(|p| p == id)), "{case}");
+            assert!(r.coats_bought + r.men_sent > 0, "{case}");
+            assert!(r.production_reports > 0 && r.production_items_made > 0, "{case}");
         }
         // Without cinematics (or without ffmpeg) the flow goes straight on.
         let mut c = template.clone();

@@ -271,8 +271,8 @@ fn sync_script_selection(
         .and_then(|s| rt.host.world.entity_of_sprite(s))
         .and_then(|e| rt.host.world.pcs.iter().position(|&pc| pc == e))
         .map_or(0, |k| 1i32 << k.min(30));
-    rt.host.set_selected_mask(selected_mask);
-    rt.host.set_armed_mask(armed_mask);
+    rt.host.selected_mask = selected_mask;
+    rt.host.armed_mask = armed_mask;
 }
 
 fn hero_caps(scene: &Scene, h: usize) -> Caps {
@@ -417,8 +417,8 @@ fn describe_scene_diff(a: &Scene, b: &Scene, sa: Option<&ScriptRuntime>, sb: Opt
         }
     }
     if a.ai.npcs.len() == b.ai.npcs.len() {
-        if a.ai.rng_state() != b.ai.rng_state() {
-            diffs.push(format!("ai.rng {} != {}", a.ai.rng_state(), b.ai.rng_state()));
+        if a.ai.rng != b.ai.rng {
+            diffs.push(format!("ai.rng {} != {}", a.ai.rng, b.ai.rng));
         }
         for (i, (na, nb)) in a.ai.npcs.iter().zip(&b.ai.npcs).enumerate() {
             if (na.main, na.sub, na.target, na.locked, na.until, na.meter, na.head, na.next_repath, na.prog.len())

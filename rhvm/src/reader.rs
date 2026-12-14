@@ -2,7 +2,6 @@
 
 use crate::error::LoadError;
 
-#[derive(Clone)]
 pub struct Reader<'a> {
     data: &'a [u8],
     pos: usize,
@@ -13,66 +12,40 @@ impl<'a> Reader<'a> {
         Self { data, pos: 0 }
     }
 
-    pub fn pos(&self) -> usize {
-        self.pos
-    }
-
-    pub fn remaining(&self) -> usize {
-        self.data.len() - self.pos
-    }
-
-    pub fn bytes(&mut self, n: usize) -> Result<&'a [u8], LoadError> {
-        if n > self.remaining() {
-            return Err(LoadError::UnexpectedEof {
-                pos: self.pos,
-                need: n,
-                end: self.data.len(),
-            });
-        }
-        let s = &self.data[self.pos..self.pos + n];
-        self.pos += n;
-        Ok(s)
+    pub fn bytes<const N: usize>(&mut self) -> Result<[u8; N], LoadError> {
+        Ok(self.slice(N)?.try_into().expect("slice of N bytes"))
     }
 
     pub fn u8(&mut self) -> Result<u8, LoadError> {
-        Ok(self.bytes(1)?[0])
-    }
-
-    pub fn u16(&mut self) -> Result<u16, LoadError> {
-        let b = self.bytes(2)?;
-        Ok(u16::from_le_bytes([b[0], b[1]]))
+        Ok(self.bytes::<1>()?[0])
     }
 
     pub fn u32(&mut self) -> Result<u32, LoadError> {
-        let b = self.bytes(4)?;
-        Ok(u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
+        self.bytes().map(u32::from_le_bytes)
     }
 
-    pub fn f32(&mut self) -> Result<f32, LoadError> {
-        Ok(f32::from_bits(self.u32()?))
+    /// `n` latin-1 characters.
+    pub fn text(&mut self, n: usize) -> Result<String, LoadError> {
+        Ok(self.slice(n)?.iter().map(|&b| b as char).collect())
     }
 
-    /// `u8` length followed by latin-1 bytes (no NUL terminator).
-    pub fn str8(&mut self) -> Result<String, LoadError> {
-        let n = self.u8()? as usize;
-        Ok(latin1(self.bytes(n)?))
-    }
-
-    /// `u32` length followed by latin-1 bytes (no NUL terminator).
+    /// `u32` length and that many characters.
     pub fn str32(&mut self) -> Result<String, LoadError> {
         let n = self.u32()? as usize;
-        Ok(latin1(self.bytes(n)?))
+        self.text(n)
     }
 
     pub fn expect_end(&self) -> Result<(), LoadError> {
-        let rem = self.remaining();
-        if rem != 0 {
-            return Err(LoadError::TrailingBytes { remaining: rem, pos: self.pos });
+        match self.data.len() - self.pos {
+            0 => Ok(()),
+            remaining => Err(LoadError::TrailingBytes { remaining, pos: self.pos }),
         }
-        Ok(())
     }
-}
 
-pub fn latin1(bytes: &[u8]) -> String {
-    bytes.iter().map(|&b| b as char).collect()
+    fn slice(&mut self, n: usize) -> Result<&'a [u8], LoadError> {
+        let rest = &self.data[self.pos..];
+        let part = rest.get(..n).ok_or(LoadError::UnexpectedEof { pos: self.pos, need: n, end: self.data.len() })?;
+        self.pos += n;
+        Ok(part)
+    }
 }

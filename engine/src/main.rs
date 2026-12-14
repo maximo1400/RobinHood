@@ -647,7 +647,7 @@ impl<'tc, C> Session<'tc, C> {
             self.sync_script_selection();
             if let Some(rt) = self.script.as_mut() {
                 rt.tick(&mut self.scene);
-                if let Some(show) = rt.host.take_map_displayed() {
+                if let Some(show) = rt.host.map_displayed.take() {
                     self.hud.show_minimap = show != 0;
                 }
                 for ev in rt.take_ui_events() {
@@ -792,13 +792,13 @@ impl<'tc, C> Session<'tc, C> {
             .and_then(|s| rt.host.world.entity_of_sprite(s))
             .and_then(|e| rt.host.world.pcs.iter().position(|&pc| pc == e))
             .map_or(0, |k| 1i32 << k.min(30));
-        rt.host.set_selected_mask(selected_mask);
-        rt.host.set_armed_mask(armed_mask);
+        rt.host.selected_mask = selected_mask;
+        rt.host.armed_mask = armed_mask;
     }
 
     fn consume_script_ui(&mut self, sys: &TextSystem) {
         let Some(rt) = self.script.as_mut() else { return };
-        if let Some(show) = rt.host.take_map_displayed() {
+        if let Some(show) = rt.host.map_displayed.take() {
             self.hud.show_minimap = show != 0;
         }
         let boxes = std::mem::take(&mut rt.host.dialog_boxes);
@@ -4229,15 +4229,15 @@ mod tests {
         assert!(!s.popup_open());
 
         // #36 RecordDisplayMap consumes map_displayed and toggles HUD minimap.
-        s.script.as_mut().unwrap().host.set_map_displayed(0);
+        s.script.as_mut().unwrap().host.map_displayed = Some(0);
         s.advance(TICK_SECONDS, (1280, 720));
         assert!(!s.hud.show_minimap);
-        assert_eq!(s.script.as_ref().unwrap().host.map_displayed(), None);
+        assert_eq!(s.script.as_ref().unwrap().host.map_displayed, None);
 
-        s.script.as_mut().unwrap().host.set_map_displayed(1);
+        s.script.as_mut().unwrap().host.map_displayed = Some(1);
         s.advance(TICK_SECONDS, (1280, 720));
         assert!(s.hud.show_minimap);
-        assert_eq!(s.script.as_ref().unwrap().host.map_displayed(), None);
+        assert_eq!(s.script.as_ref().unwrap().host.map_displayed, None);
     }
 
     #[test]
