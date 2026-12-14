@@ -204,36 +204,40 @@ pub enum LegUp {
     },
 }
 
+pub(super) fn write_goal(w: &mut BinWriter, g: &Option<Goal>) {
+    w.opt(g.as_ref(), |w, g| {
+        w.usize(g.area);
+        w.f32_pair(g.pos);
+        w.bool(g.run);
+    });
+}
+
+pub(super) fn read_goal(r: &mut BinReader<'_>) -> anyhow::Result<Option<Goal>> {
+    r.opt(|r| Ok(Goal { area: r.usize()?, pos: r.f32_pair()?, run: r.bool()? }))
+}
+
 impl LegUp {
     pub fn serialize(&self, w: &mut BinWriter) {
-        let goal = |w: &mut BinWriter, g: &Option<Goal>| {
-            w.opt(g.as_ref(), |w, g| {
-                w.usize(g.area);
-                w.f32_pair(g.pos);
-                w.bool(g.run);
-            })
-        };
         match *self {
             LegUp::Base { phase, rider, since, quit, after } => {
                 w.u8(0);
                 w.u8(phase as u8);
-                w.opt(rider.as_ref(), |w, &r| w.usize(r));
+                w.optional_index(rider);
                 w.u64(since);
                 w.bool(quit);
-                goal(w, &after);
+                write_goal(w, &after);
             }
             LegUp::Rider { phase, base, since, after } => {
                 w.u8(1);
                 w.u8(phase as u8);
                 w.usize(base);
                 w.u64(since);
-                goal(w, &after);
+                write_goal(w, &after);
             }
         }
     }
 
     pub fn restore(r: &mut BinReader<'_>) -> anyhow::Result<LegUp> {
-        let goal = |r: &mut BinReader<'_>| r.opt(|r| Ok(Goal { area: r.usize()?, pos: r.f32_pair()?, run: r.bool()? }));
         Ok(match r.u8()? {
             0 => {
                 let phase = match r.u8()? {
@@ -246,7 +250,7 @@ impl LegUp {
                     6 => BasePhase::Recover,
                     t => anyhow::bail!("unknown leg-up base phase {t}"),
                 };
-                LegUp::Base { phase, rider: r.opt(|r| r.usize())?, since: r.u64()?, quit: r.bool()?, after: goal(r)? }
+                LegUp::Base { phase, rider: r.optional_index()?, since: r.u64()?, quit: r.bool()?, after: read_goal(r)? }
             }
             1 => {
                 let phase = match r.u8()? {
@@ -256,7 +260,7 @@ impl LegUp {
                     3 => RiderPhase::GetOff,
                     t => anyhow::bail!("unknown leg-up rider phase {t}"),
                 };
-                LegUp::Rider { phase, base: r.usize()?, since: r.u64()?, after: goal(r)? }
+                LegUp::Rider { phase, base: r.usize()?, since: r.u64()?, after: read_goal(r)? }
             }
             t => anyhow::bail!("unknown leg-up tag {t}"),
         })
@@ -307,9 +311,7 @@ impl Scene {
         if !hero.stats.as_ref().is_some_and(|st| st.slots.contains(&ITEM_LEGUP)) {
             return Err("no leg-up");
         }
-        if hero.carrying.is_some() {
-            return Err("carrying a body");
-        }
+        hero.free_hands()?;
         if !self.hero_has_anim(h, anims::STANCE_UP) {
             return Err("no leg-up anim");
         }
@@ -507,20 +509,22 @@ impl Scene {
     /// flinch.
     /// FUN_0049e8f0 0x49519b 0x498faa [bin]
     pub(crate) fn legup_on_hit(&mut self, h: usize, floor_self: bool) -> bool {
+        use LegUp::*;
         let Some(st) = self.legup_of(h) else { return false };
         match st {
-            LegUp::Base { phase: BasePhase::Raise, .. } => {
+            Base { phase: BasePhase::Raise, .. } => {
                 self.legup_break(h);
                 false
             }
-            LegUp::Rider { phase: RiderPhase::Approach, .. } => {
+            Rider { phase: RiderPhase::Approach, .. } => {
                 self.legup_break(h);
                 false
             }
-            LegUp::Base { phase, rider, .. } => {
+            Base { phase, rider, .. } => {
                 let attached = rider.filter(|&r| {
                     matches!(phase, BasePhase::Mount | BasePhase::Hold | BasePhase::Release)
-                        && matches!(self.legup_of(r), Some(LegUp::Rider { base, phase: rp, .. }) if base == h && rp != RiderPhase::Approach)
+                        && matches!(self.legup_of(r), Some(Rider { base, phase: rp, .. })
+                            if base == h && rp != RiderPhase::Approach)
                 });
                 self.set_legup(h, None);
                 if let Some(r) = attached {
@@ -538,7 +542,7 @@ impl Scene {
                 }
                 true
             }
-            LegUp::Rider { base, .. } => {
+            Rider { base, .. } => {
                 self.place_on(h, base);
                 self.set_legup(h, None);
                 self.sprites[h].sort_y = self.sprites[h].pos.1;
@@ -550,7 +554,7 @@ impl Scene {
                     let a = s.rhs.objects[s.object].anchor;
                     s.origin = (s.pos.0 - a.0 as i32, s.pos.1 - a.1 as i32 - HANDS_HEIGHT.round() as i32);
                 }
-                if matches!(self.legup_of(base), Some(LegUp::Base { rider: Some(x), .. }) if x == h) {
+                if matches!(self.legup_of(base), Some(Base { rider: Some(x), .. }) if x == h) {
                     self.stop_base_walk(base);
                     self.set_legup(base, None);
                     self.legup_fall_flat(base, false);
@@ -609,20 +613,21 @@ impl Scene {
     /// `advance_hero` waits until `legup_of(h)` becomes `None`.
     /// 0x496270 [bin]
     pub(crate) fn legup_exit_before_action(&mut self, h: usize) {
+        use LegUp::*;
         match self.legup_of(h) {
             None => {}
-            Some(LegUp::Rider { phase: RiderPhase::Approach, .. }) => self.legup_break(h),
-            Some(LegUp::Rider { phase: RiderPhase::OnHands, base, .. }) => {
+            Some(Rider { phase: RiderPhase::Approach, .. }) => self.legup_break(h),
+            Some(Rider { phase: RiderPhase::OnHands, base, .. }) => {
                 let base_after = match self.legup_of(base) {
-                    Some(LegUp::Base { after, .. }) => after,
+                    Some(Base { after, .. }) => after,
                     _ => None,
                 };
                 self.rider_get_off(h, base, None, false, base_after);
             }
-            Some(LegUp::Rider { phase, base, since, .. }) => {
-                self.set_legup(h, Some(LegUp::Rider { phase, base, since, after: None }));
+            Some(Rider { phase, base, since, .. }) => {
+                self.set_legup(h, Some(Rider { phase, base, since, after: None }));
             }
-            Some(LegUp::Base { phase: BasePhase::Ready, rider, .. }) => {
+            Some(Base { phase: BasePhase::Ready, rider, .. }) => {
                 if let Some(r) = rider {
                     self.set_legup(r, None);
                     self.order_stop(&[r]);
@@ -630,35 +635,36 @@ impl Scene {
                 }
                 self.base_lower(h, None);
             }
-            Some(LegUp::Base { phase: BasePhase::Hold, rider: Some(r), .. }) => {
+            Some(Base { phase: BasePhase::Hold, rider: Some(r), .. }) => {
                 self.rider_get_off(r, h, None, true, None);
             }
-            Some(LegUp::Base { phase, rider, since, .. }) => {
-                self.set_legup(h, Some(LegUp::Base { phase, rider, since, quit: true, after: None }));
+            Some(Base { phase, rider, since, .. }) => {
+                self.set_legup(h, Some(Base { phase, rider, since, quit: true, after: None }));
             }
         }
     }
 
     fn legup_break(&mut self, h: usize) {
+        use LegUp::*;
         match self.legup_of(h) {
-            Some(LegUp::Base { rider, .. }) => {
+            Some(Base { rider, .. }) => {
                 self.set_legup(h, None);
                 self.legup_idle(h);
                 if let Some(r) = rider
-                    && matches!(self.legup_of(r), Some(LegUp::Rider { base, .. }) if base == h)
+                    && matches!(self.legup_of(r), Some(Rider { base, .. }) if base == h)
                 {
                     self.set_legup(r, None);
                     self.legup_idle(r);
                 }
             }
-            Some(LegUp::Rider { base, phase, .. }) => {
+            Some(Rider { base, phase, .. }) => {
                 self.set_legup(h, None);
                 self.legup_idle(h);
-                if let Some(LegUp::Base { rider: Some(x), phase: bphase, since, quit, after }) = self.legup_of(base)
+                if let Some(Base { rider: Some(x), phase: bphase, since, quit, after }) = self.legup_of(base)
                     && x == h
                 {
                     if phase == RiderPhase::Approach {
-                        self.set_legup(base, Some(LegUp::Base { phase: bphase, rider: None, since, quit, after }));
+                        self.set_legup(base, Some(Base { phase: bphase, rider: None, since, quit, after }));
                     } else {
                         self.set_legup(base, None);
                         self.legup_idle(base);
@@ -683,34 +689,35 @@ impl Scene {
     }
 
     pub(crate) fn legup_intercept_move(&mut self, i: usize, area: usize, goal: (f32, f32), run: bool) -> bool {
+        use LegUp::*;
         let g = Some(Goal { area, pos: goal, run });
         match self.legup_of(i) {
             None => false,
-            Some(LegUp::Rider { phase: RiderPhase::Approach, .. }) => {
+            Some(Rider { phase: RiderPhase::Approach, .. }) => {
                 self.legup_break(i);
                 false
             }
-            Some(LegUp::Rider { phase: RiderPhase::OnHands, base, .. }) => {
+            Some(Rider { phase: RiderPhase::OnHands, base, .. }) => {
                 if self.legup_launch(i, base, area, goal, run) {
                     return true;
                 }
                 let base_after = match self.legup_of(base) {
-                    Some(LegUp::Base { after, .. }) => after,
+                    Some(Base { after, .. }) => after,
                     _ => None,
                 };
                 self.rider_get_off(i, base, g, false, base_after);
                 true
             }
-            Some(LegUp::Rider { phase, base, since, .. }) => {
-                self.set_legup(i, Some(LegUp::Rider { phase, base, since, after: g }));
+            Some(Rider { phase, base, since, .. }) => {
+                self.set_legup(i, Some(Rider { phase, base, since, after: g }));
                 if phase == RiderPhase::Mount
-                    && let Some(LegUp::Base { phase, rider, since, quit, .. }) = self.legup_of(base)
+                    && let Some(Base { phase, rider, since, quit, .. }) = self.legup_of(base)
                 {
-                    self.set_legup(base, Some(LegUp::Base { phase, rider, since, quit, after: None }));
+                    self.set_legup(base, Some(Base { phase, rider, since, quit, after: None }));
                 }
                 true
             }
-            Some(LegUp::Base { phase: BasePhase::Ready, rider, .. }) => {
+            Some(Base { phase: BasePhase::Ready, rider, .. }) => {
                 if let Some(r) = rider {
                     self.set_legup(r, None);
                     self.order_stop(&[r]);
@@ -718,11 +725,11 @@ impl Scene {
                 self.base_lower(i, g);
                 true
             }
-            Some(LegUp::Base { phase: BasePhase::Hold, rider: Some(r), .. }) => {
-                if let Some(LegUp::Rider { phase: RiderPhase::OnHands, base, since, after: Some(_) }) = self.legup_of(r)
+            Some(Base { phase: BasePhase::Hold, rider: Some(r), .. }) => {
+                if let Some(Rider { phase: RiderPhase::OnHands, base, since, after: Some(_) }) = self.legup_of(r)
                     && base == i
                 {
-                    self.set_legup(r, Some(LegUp::Rider { phase: RiderPhase::OnHands, base, since, after: None }));
+                    self.set_legup(r, Some(Rider { phase: RiderPhase::OnHands, base, since, after: None }));
                 }
                 // FUN_00468f40 [bin]
                 if !self.legup_walk(i, r, area, goal, run) {
@@ -730,8 +737,8 @@ impl Scene {
                 }
                 true
             }
-            Some(LegUp::Base { phase, rider, since, .. }) => {
-                self.set_legup(i, Some(LegUp::Base { phase, rider, since, quit: true, after: g }));
+            Some(Base { phase, rider, since, .. }) => {
+                self.set_legup(i, Some(Base { phase, rider, since, quit: true, after: g }));
                 true
             }
         }
@@ -846,13 +853,14 @@ impl Scene {
         true
     }
 
-    fn anim_len(&self, i: usize) -> u64 {
+    pub(super) fn anim_len(&self, i: usize) -> u64 {
         let s = &self.sprites[i];
         s.object().groups.get(s.group).map_or(0, crate::anim::group_ticks)
     }
 
     /// One tick of every leg-up (called after `step_actions`).
     pub(crate) fn step_legup(&mut self, tick: u64) {
+        use LegUp::*;
         self.step_carriers();
         let mut who: Vec<usize> = self.actions.heroes.keys().copied().filter(|&h| self.legup_of(h).is_some()).collect();
         who.sort_unstable();
@@ -862,7 +870,7 @@ impl Scene {
                 self.legup_break(h);
                 continue;
             }
-            if let LegUp::Base { phase: BasePhase::Hold, rider: Some(r), .. } = st
+            if let Base { phase: BasePhase::Hold, rider: Some(r), .. } = st
                 && !self.hero_down(h)
                 && !self.hero_netted(h)
                 && !self.step_base_walk(h, r)
@@ -870,7 +878,7 @@ impl Scene {
                 continue;
             }
             let own = match st {
-                LegUp::Base { phase, .. } => Some(match phase {
+                Base { phase, .. } => Some(match phase {
                     BasePhase::Raise => anims::STANCE_UP,
                     BasePhase::Ready => anims::STANCE_IDLE,
                     BasePhase::Mount => anims::BASE_MOUNT,
@@ -879,14 +887,14 @@ impl Scene {
                     BasePhase::Lower => anims::STANCE_DOWN,
                     BasePhase::Recover => anims::BASE_RECOVER,
                 }),
-                LegUp::Rider { phase, .. } => match phase {
+                Rider { phase, .. } => match phase {
                     RiderPhase::Approach => None,
                     RiderPhase::Mount => Some(anims::RIDER_MOUNT),
                     RiderPhase::OnHands => Some(anims::RIDER_ON_HANDS),
                     RiderPhase::GetOff => Some(anims::RIDER_GET_OFF),
                 },
             };
-            let walking = matches!(st, LegUp::Base { phase: BasePhase::Hold, .. })
+            let walking = matches!(st, Base { phase: BasePhase::Hold, .. })
                 && (self.sprites[h].anim == ids::LEGUP_WALK
                     || self.sprites[h].motion.as_deref().is_some_and(|m| m.is_moving()));
             let broken = self.hero_down(h)
@@ -898,14 +906,14 @@ impl Scene {
                 continue;
             }
             match st {
-                LegUp::Base { phase, rider, since, quit, after } => {
+                Base { phase, rider, since, quit, after } => {
                     let done = tick.saturating_sub(since) >= self.anim_len(h);
                     match phase {
                         BasePhase::Raise if done && quit => self.base_lower(h, after),
                         BasePhase::Raise if done => {
                             let dir = sprite_dir(&self.sprites[h]);
                             self.play(h, anims::STANCE_IDLE, dir, false);
-                            self.set_legup(h, Some(LegUp::Base { phase: BasePhase::Ready, rider, since: tick, quit, after }));
+                            self.set_legup(h, Some(Base { phase: BasePhase::Ready, rider, since: tick, quit, after }));
                         }
                         BasePhase::Lower | BasePhase::Recover if done => {
                             self.set_legup(h, None);
@@ -917,8 +925,8 @@ impl Scene {
                         _ => {}
                     }
                 }
-                LegUp::Rider { phase, base, since, after } => {
-                    let base_ok = matches!(self.legup_of(base), Some(LegUp::Base { rider: Some(x), .. }) if x == h);
+                Rider { phase, base, since, after } => {
+                    let base_ok = matches!(self.legup_of(base), Some(Base { rider: Some(x), .. }) if x == h);
                     if !base_ok {
                         self.legup_break(h);
                         continue;
@@ -931,7 +939,7 @@ impl Scene {
                                 None => continue,
                             };
                             let bp = self.feet_of(base);
-                            let ready = matches!(self.legup_of(base), Some(LegUp::Base { phase: BasePhase::Ready, .. }));
+                            let ready = matches!(self.legup_of(base), Some(Base { phase: BasePhase::Ready, .. }));
                             if self.actions.heroes.get(&h).is_some_and(|x| x.busy()) {
                                 continue;
                             }
@@ -952,9 +960,11 @@ impl Scene {
                                 let bdir = sprite_dir(&self.sprites[base]);
                                 self.play(h, anims::RIDER_MOUNT, (bdir + 8) & 15, true);
                                 self.play(base, anims::BASE_MOUNT, bdir, true);
-                                self.set_legup(h, Some(LegUp::Rider { phase: RiderPhase::Mount, base, since: tick, after }));
-                                if let Some(LegUp::Base { quit, after, .. }) = self.legup_of(base) {
-                                    self.set_legup(base, Some(LegUp::Base { phase: BasePhase::Mount, rider: Some(h), since: tick, quit, after }));
+                                self.set_legup(h, Some(Rider { phase: RiderPhase::Mount, base, since: tick, after }));
+                                if let Some(Base { quit, after, .. }) = self.legup_of(base) {
+                                    self.set_legup(base, Some(Base {
+                                        phase: BasePhase::Mount, rider: Some(h), since: tick, quit, after,
+                                    }));
                                 }
                             } else if !moving {
                                 self.legup_break(h);
@@ -964,9 +974,11 @@ impl Scene {
                             let bdir = sprite_dir(&self.sprites[base]);
                             self.play(h, anims::RIDER_ON_HANDS, (bdir + 8) & 15, false);
                             self.play(base, anims::BASE_HOLD, bdir, false);
-                            self.set_legup(h, Some(LegUp::Rider { phase: RiderPhase::OnHands, base, since: tick, after: None }));
-                            if let Some(LegUp::Base { quit, after, .. }) = self.legup_of(base) {
-                                self.set_legup(base, Some(LegUp::Base { phase: BasePhase::Hold, rider: Some(h), since: tick, quit, after }));
+                            self.set_legup(h, Some(Rider { phase: RiderPhase::OnHands, base, since: tick, after: None }));
+                            if let Some(Base { quit, after, .. }) = self.legup_of(base) {
+                                self.set_legup(base, Some(Base {
+                                    phase: BasePhase::Hold, rider: Some(h), since: tick, quit, after,
+                                }));
                                 if quit || after.is_some() {
                                     self.rider_get_off(h, base, None, true, after);
                                     continue;
@@ -982,10 +994,10 @@ impl Scene {
                             if let Some(g) = after
                                 && !self.sprites[base].motion.as_deref().is_some_and(|m| m.is_moving())
                             {
-                                self.set_legup(h, Some(LegUp::Rider { phase: RiderPhase::OnHands, base, since, after: None }));
+                                self.set_legup(h, Some(Rider { phase: RiderPhase::OnHands, base, since, after: None }));
                                 if !self.legup_launch_now(h, base, g) {
                                     let base_after = match self.legup_of(base) {
-                                        Some(LegUp::Base { after, .. }) => after,
+                                        Some(Base { after, .. }) => after,
                                         _ => None,
                                     };
                                     self.rider_get_off(h, base, Some(g), false, base_after);
@@ -995,7 +1007,7 @@ impl Scene {
                         RiderPhase::GetOff if done => {
                             self.rider_off(h, base);
                             let (quit, bafter) = match self.legup_of(base) {
-                                Some(LegUp::Base { quit, after, .. }) => (quit, after),
+                                Some(Base { quit, after, .. }) => (quit, after),
                                 _ => (true, None),
                             };
                             if quit || bafter.is_some() {
@@ -1003,7 +1015,9 @@ impl Scene {
                             } else {
                                 let bdir = sprite_dir(&self.sprites[base]);
                                 self.play(base, anims::STANCE_IDLE, bdir, false);
-                                self.set_legup(base, Some(LegUp::Base { phase: BasePhase::Ready, rider: None, since: tick, quit: false, after: None }));
+                                self.set_legup(base, Some(Base {
+                                    phase: BasePhase::Ready, rider: None, since: tick, quit: false, after: None,
+                                }));
                             }
                             if let Some(g) = after {
                                 self.order_move_into(&[h], g.area, g.pos, g.run);

@@ -186,10 +186,6 @@ impl Sprite {
     /// Map position of the object canvas origin (feet − anchor, lift included) and the group drawn at `tick`.
     pub fn canvas_at(&self, tick: u64) -> Option<((i32, i32), &RhsGroup)> {
         let a = self.object().anchor;
-        if let Some(m) = self.motion.as_deref().filter(|m| m.is_moving()) {
-            let (x, y) = m.feet();
-            return Some(((x - a.0 as i32, y - a.1 as i32), self.object().groups.get(m.group)?));
-        }
         match self.walk_state(tick) {
             Some(w) => Some(((w.pos.0 - a.0 as i32, w.pos.1 - a.1 as i32), self.object().groups.get(w.group)?)),
             None => Some((self.origin, self.object().groups.get(self.group)?)),
@@ -781,39 +777,30 @@ impl Scene {
         })
     }
 
+    fn door_polygons(&self) -> impl Iterator<Item = (usize, &crate::formats::level::Door)> {
+        self.level.buildings.iter().flat_map(|b| &b.doors).enumerate().filter(|(_, d)| d.poly.len() >= 3)
+    }
+
+    fn active_door(&self, di: usize) -> Option<usize> {
+        use crate::nav::LinkKind;
+        let nav = self.nav.as_ref()?;
+        let li = (*nav.door_links.get(di)?)?;
+        let link = &nav.links[li];
+        (matches!(link.kind, LinkKind::Door | LinkKind::BuildingDoor) && link.trigger_active).then_some(li)
+    }
+
     pub(crate) fn hot_doors(&self) -> impl Iterator<Item = (usize, &[crate::formats::level::Point])> + '_ {
-        let nav = self.nav.as_ref();
-        self.level
-            .buildings
-            .iter()
-            .flat_map(|b| b.doors.iter())
-            .enumerate()
-            .filter(|(_, d)| d.poly.len() >= 3)
-            .filter_map(move |(di, d)| {
-                let nav = nav?;
-                let li = (*nav.door_links.get(di)?)?;
-                let l = &nav.links[li];
-                let door = matches!(l.kind, crate::nav::LinkKind::Door | crate::nav::LinkKind::BuildingDoor);
-                (door && l.trigger_active).then_some((li, d.poly.as_slice()))
-            })
+        self.door_polygons().filter_map(|(di, d)| Some((self.active_door(di)?, d.poly.as_slice())))
     }
 
     pub(crate) fn door_hit(&self, p: (f32, f32)) -> Option<usize> {
-        let nav = self.nav.as_ref()?;
-        self.level
-            .buildings
-            .iter()
-            .flat_map(|b| b.doors.iter())
-            .enumerate()
-            .filter(|(_, d)| d.poly.len() >= 3 && crate::formats::level::point_in_poly(&d.poly, p.0, p.1))
+        self.nav.as_ref()?;
+        self.door_polygons()
+            .filter(|(_, d)| crate::formats::level::point_in_poly(&d.poly, p.0, p.1))
             .filter_map(|(di, d)| {
-                let li = (*nav.door_links.get(di)?)?;
-                let l = &nav.links[li];
-                let door = matches!(l.kind, crate::nav::LinkKind::Door | crate::nav::LinkKind::BuildingDoor);
-                (door && l.trigger_active).then(|| {
-                    let (dx, dy) = (p.0 - d.door_point.0 as f32, p.1 - d.door_point.1 as f32);
-                    (li, dx.hypot(dy))
-                })
+                let li = self.active_door(di)?;
+                let (dx, dy) = (p.0 - d.door_point.0 as f32, p.1 - d.door_point.1 as f32);
+                Some((li, dx.hypot(dy)))
             })
             .min_by(|a, b| a.1.total_cmp(&b.1))
             .map(|(i, _)| i)
@@ -823,14 +810,9 @@ impl Scene {
     pub fn locked_door_frame_at(&self, p: (f32, f32)) -> Option<usize> {
         let nav = self.nav.as_ref()?;
         let patches = &self.world.patches;
-        self.level
-            .buildings
-            .iter()
-            .flat_map(|b| b.doors.iter())
-            .enumerate()
+        self.door_polygons()
             .find(|&(di, d)| {
-                d.poly.len() >= 3
-                    && nav.door_links.get(di).copied().flatten().is_none()
+                nav.door_links.get(di).copied().flatten().is_none()
                     && patches.is_gate_open(di)
                     && patches.gate_flag(di, 0)
                     && crate::formats::level::point_in_poly(&d.poly, p.0, p.1)

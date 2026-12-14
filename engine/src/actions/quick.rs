@@ -189,31 +189,32 @@ pub mod icon {
 }
 
 fn order_icon(order: Order) -> u16 {
+    use Order::*;
     use icon::*;
     match order {
-        Order::Punch => PUNCH,
-        Order::Shoot => SHOOT,
-        Order::Tie => TIE,
-        Order::Finish => FINISH,
-        Order::Carry => CARRY,
-        Order::Sword => SWORD,
-        Order::Search => SEARCH,
-        Order::Pickpocket => PICKPOCKET,
-        Order::Revive => REVIVE,
-        Order::Heal => HEAL,
-        Order::ThrowApple => APPLE,
-        Order::Catapult => CATAPULT,
-        Order::ThrowPurse => PURSE,
-        Order::EatMeat => EAT,
-        Order::Whistle => WHISTLE,
-        Order::ThrowNet => NET,
-        Order::ThrowWasps => WASPS,
-        Order::SetAle => ALE,
-        Order::Strangle => STRANGLE,
-        Order::Shield => SHIELD,
-        Order::LegUp => LEG_UP,
-        Order::Disguise => BEGGAR,
-        Order::Spy => SPY,
+        Punch => PUNCH,
+        Shoot => SHOOT,
+        Tie => TIE,
+        Finish => FINISH,
+        Carry => CARRY,
+        Sword => SWORD,
+        Search => SEARCH,
+        Pickpocket => PICKPOCKET,
+        Revive => REVIVE,
+        Heal => HEAL,
+        ThrowApple => APPLE,
+        Catapult => CATAPULT,
+        ThrowPurse => PURSE,
+        EatMeat => EAT,
+        Whistle => WHISTLE,
+        ThrowNet => NET,
+        ThrowWasps => WASPS,
+        SetAle => ALE,
+        Strangle => STRANGLE,
+        Shield => SHIELD,
+        LegUp => LEG_UP,
+        Disguise => BEGGAR,
+        Spy => SPY,
     }
 }
 
@@ -454,28 +455,29 @@ impl QuickActions {
     /// A double right-click upgrades the last queued walk/door to run instead of duplicating it.
     /// [eng]
     pub fn append(&mut self, command: QuickCommand) {
+        use QuickCommand::*;
         let h = command.hero();
         self.issued.insert(h);
         let q = self.playback.entry(h).or_default();
         if let Some(prev) = q.back_mut() {
             match (prev, &command) {
                 (
-                    QuickCommand::Move { target: pt, run: pr @ false, .. },
-                    QuickCommand::Move { target: ct, run: true, .. },
+                    Move { target: pt, run: pr @ false, .. },
+                    Move { target: ct, run: true, .. },
                 ) if (pt.0 - ct.0).hypot(pt.1 - ct.1) <= 12.0 => {
                     *pr = true;
                     return;
                 }
                 (
-                    QuickCommand::MoveInto { area: pa, target: pt, run: pr @ false, .. },
-                    QuickCommand::MoveInto { area: ca, target: ct, run: true, .. },
+                    MoveInto { area: pa, target: pt, run: pr @ false, .. },
+                    MoveInto { area: ca, target: ct, run: true, .. },
                 ) if *pa == *ca && (pt.0 - ct.0).hypot(pt.1 - ct.1) <= 12.0 => {
                     *pr = true;
                     return;
                 }
                 (
-                    QuickCommand::Door { link: pl, run: pr @ false, .. },
-                    QuickCommand::Door { link: cl, run: true, .. },
+                    Door { link: pl, run: pr @ false, .. },
+                    Door { link: cl, run: true, .. },
                 ) if *pl == *cl => {
                     *pr = true;
                     return;
@@ -510,14 +512,12 @@ impl QuickActions {
 
     /// 0x493da0
     pub(crate) fn serialize_state(&self, w: &mut BinWriter) {
-        let slots: Vec<(&usize, &[Vec<QuickCommand>; QUICK_SLOTS])> = self.slots.iter().collect();
-        w.vec(&slots, |w, (h, s)| {
-            w.usize(**h);
+        w.btree_map(&self.slots, |w, &h| w.usize(h), |w, s| {
             for list in s.iter() {
                 w.vec(list, write_command);
             }
         });
-        w.opt(self.planning.as_ref(), |w, &s| w.usize(s));
+        w.optional_index(self.planning);
         let fresh: Vec<usize> = self.fresh.iter().copied().collect();
         w.vec(&fresh, |w, &h| w.usize(h));
         w.btree_map(&self.playback, |w, &h| w.usize(h), |w, q| w.deque(q, write_command));
@@ -537,7 +537,7 @@ impl QuickActions {
         })? {
             q.slots.insert(h, s);
         }
-        q.planning = r.opt(|r| r.usize())?;
+        q.planning = r.optional_index()?;
         if q.planning.is_some_and(|s| s >= QUICK_SLOTS) {
             anyhow::bail!("bad QuickAction plan slot");
         }
@@ -590,12 +590,13 @@ mod tests {
 
     #[test]
     fn append_upgrades_double_click_walk_to_run_in_place() {
+        use QuickCommand::*;
         let mut q = QuickActions::default();
-        q.append(QuickCommand::Move { hero: 1, target: (50.0, 10.0), run: false });
-        q.append(QuickCommand::Move { hero: 1, target: (51.0, 10.0), run: true });
-        q.append(QuickCommand::Move { hero: 1, target: (90.0, 10.0), run: false });
-        assert_eq!(q.next_when(|_| false), [QuickCommand::Move { hero: 1, target: (50.0, 10.0), run: true }]);
-        assert_eq!(q.next_when(|_| false), [QuickCommand::Move { hero: 1, target: (90.0, 10.0), run: false }]);
+        q.append(Move { hero: 1, target: (50.0, 10.0), run: false });
+        q.append(Move { hero: 1, target: (51.0, 10.0), run: true });
+        q.append(Move { hero: 1, target: (90.0, 10.0), run: false });
+        assert_eq!(q.next_when(|_| false), [Move { hero: 1, target: (50.0, 10.0), run: true }]);
+        assert_eq!(q.next_when(|_| false), [Move { hero: 1, target: (90.0, 10.0), run: false }]);
         assert!(q.next_when(|_| false).is_empty());
     }
 
@@ -684,29 +685,30 @@ mod tests {
 
     #[test]
     fn slots_plan_mode_and_playback_round_trip() {
+        use QuickCommand::*;
         let mut q = QuickActions::default();
         q.plan_slot(0);
         q.plan(mv(1, 1.0));
-        q.plan(QuickCommand::Action { hero: 2, order: Order::Punch, target: 7 });
+        q.plan(Action { hero: 2, order: Order::Punch, target: 7 });
         q.plan_slot(2);
-        q.plan(QuickCommand::Context { hero: 1, target: 9, modifier: true });
-        q.plan(QuickCommand::Collect { hero: 3, scroll: 4 });
+        q.plan(Context { hero: 1, target: 9, modifier: true });
+        q.plan(Collect { hero: 3, scroll: 4 });
         for c in [
-            QuickCommand::ActionAt { hero: 3, order: Order::ThrowNet, at: (10.5, 20.0) },
-            QuickCommand::ShootTarget { hero: 3, order: Order::ThrowApple, target: 2 },
-            QuickCommand::Bonus { hero: 3, bonus: 1 },
-            QuickCommand::Drop { hero: 3 },
-            QuickCommand::Crouch { hero: 3, crouch: true },
-            QuickCommand::MoveInto { hero: 3, area: 5, target: (1.0, 2.0), run: false },
-            QuickCommand::Door { hero: 3, link: 6, run: true },
-            QuickCommand::Interact { hero: 3, target: 8 },
-            QuickCommand::Mount { hero: 3, base: 1 },
+            ActionAt { hero: 3, order: Order::ThrowNet, at: (10.5, 20.0) },
+            ShootTarget { hero: 3, order: Order::ThrowApple, target: 2 },
+            Bonus { hero: 3, bonus: 1 },
+            Drop { hero: 3 },
+            Crouch { hero: 3, crouch: true },
+            MoveInto { hero: 3, area: 5, target: (1.0, 2.0), run: false },
+            Door { hero: 3, link: 6, run: true },
+            Interact { hero: 3, target: 8 },
+            Mount { hero: 3, base: 1 },
         ] {
             q.plan(c);
         }
         q.end_plan();
         q.plan_slot(1);
-        q.plan(QuickCommand::Move { hero: 2, target: (5.5, -2.25), run: true });
+        q.plan(Move { hero: 2, target: (5.5, -2.25), run: true });
         q.plan(mv(2, 6.0));
         assert!(q.launch(2, 1, |_| true));
         assert_eq!(q.next_when(|_| false).len(), 1, "hero 2 carries out his first order");
@@ -743,6 +745,7 @@ mod tests {
 
     #[test]
     fn slot_icons_follow_the_decoded_marker_subtypes() {
+        use Order::*;
         let hero = |i: usize| i < 10;
         let c = |c: QuickCommand| c.icon(hero);
         assert_eq!(c(mv(1, 0.0)), icon::WALK);
@@ -751,11 +754,11 @@ mod tests {
         assert_eq!(c(QuickCommand::Crouch { hero: 1, crouch: false }), 4);
         assert_eq!(c(QuickCommand::Context { hero: 1, target: 20, modifier: false }), 0x31);
         assert_eq!(c(QuickCommand::Context { hero: 1, target: 2, modifier: false }), 0x35);
-        assert_eq!(c(QuickCommand::ActionAt { hero: 1, order: Order::ThrowPurse, at: (0.0, 0.0) }), 0x1e);
-        assert_eq!(c(QuickCommand::ActionAt { hero: 1, order: Order::ThrowNet, at: (0.0, 0.0) }), 0x1a);
-        assert_eq!(c(QuickCommand::Action { hero: 1, order: Order::ThrowApple, target: 20 }), 0x25);
-        assert_eq!(c(QuickCommand::Action { hero: 1, order: Order::Shoot, target: 20 }), 0xe);
-        assert_eq!(c(QuickCommand::ActionAt { hero: 1, order: Order::Whistle, at: (0.0, 0.0) }), 0x2c);
+        assert_eq!(c(QuickCommand::ActionAt { hero: 1, order: ThrowPurse, at: (0.0, 0.0) }), 0x1e);
+        assert_eq!(c(QuickCommand::ActionAt { hero: 1, order: ThrowNet, at: (0.0, 0.0) }), 0x1a);
+        assert_eq!(c(QuickCommand::Action { hero: 1, order: ThrowApple, target: 20 }), 0x25);
+        assert_eq!(c(QuickCommand::Action { hero: 1, order: Shoot, target: 20 }), 0xe);
+        assert_eq!(c(QuickCommand::ActionAt { hero: 1, order: Whistle, at: (0.0, 0.0) }), 0x2c);
 
         let mut q = QuickActions::default();
         q.plan_slot(1);

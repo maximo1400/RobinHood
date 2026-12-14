@@ -33,13 +33,14 @@ pub(super) struct Flight {
 }
 
 fn throw_anim(kind: Missile) -> Option<u16> {
+    use Missile::*;
     Some(match kind {
-        Missile::Apple => ids::THROW_APPLE,
-        Missile::Stone => ids::CATAPULT,
-        Missile::Purse => ids::THROW_PURSE,
-        Missile::Net => ids::THROW_NET,
-        Missile::Nest => ids::THROW_WASPS,
-        Missile::Arrow | Missile::Coin => return None,
+        Apple => ids::THROW_APPLE,
+        Stone => ids::CATAPULT,
+        Purse => ids::THROW_PURSE,
+        Net => ids::THROW_NET,
+        Nest => ids::THROW_WASPS,
+        Arrow | Coin => return None,
     })
 }
 

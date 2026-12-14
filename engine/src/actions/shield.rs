@@ -67,12 +67,10 @@ pub struct Shields {
 
 impl Shields {
     pub fn serialize(&self, w: &mut crate::save::codec::BinWriter) {
-        let v: Vec<_> = self.raised.iter().collect();
-        w.vec(&v, |w, (k, s)| {
-            w.usize(**k);
+        w.btree_map(&self.raised, |w, &k| w.usize(k), |w, s| {
             w.u8(s.dir);
             w.opt(s.point.as_ref(), |w, &p| w.f32_pair(p));
-            w.opt(s.protege.as_ref(), |w, &p| w.usize(p));
+            w.optional_index(s.protege);
             w.u64(s.block_until);
             w.bool(s.cover);
         });
@@ -85,7 +83,7 @@ impl Shields {
                 ShieldState {
                     dir: r.u8()? & 15,
                     point: r.opt(|r| r.f32_pair())?,
-                    protege: r.opt(|r| r.usize())?,
+                    protege: r.optional_index()?,
                     block_until: r.u64()?,
                     cover: r.bool()?,
                 },
@@ -244,9 +242,7 @@ impl Scene {
         if !AnimTable::new(self.sprites[h].object()).has(SHIELD_RAISE) {
             return Err("no such item");
         }
-        if hero.carrying.is_some() {
-            return Err("carrying a body");
-        }
+        hero.free_hands()?;
         Ok(())
     }
 
@@ -632,25 +628,26 @@ mod tests {
 
     #[test]
     fn will_slot_raises_and_lowers_the_shield() {
+        use Order::*;
         let Some(mut s) = mission(false) else { return };
         let w = hero(&s, "WillScarlet");
         assert!(
-            (0..3).any(|k| s.slot_order(w, k) == Some(Order::Shield)),
+            (0..3).any(|k| s.slot_order(w, k) == Some(Shield)),
             "Will's item 7 maps to the shield order"
         );
-        assert!(s.can_order(w, Order::Shield, usize::MAX).is_ok());
+        assert!(s.can_order(w, Shield, usize::MAX).is_ok());
         let r = hero(&s, "RobinHood");
-        assert_eq!(s.can_order(r, Order::Shield, usize::MAX), Err("no such item"));
+        assert_eq!(s.can_order(r, Shield, usize::MAX), Err("no such item"));
         let p = s.feet_of(w);
         let point = (p.0 + 200.0, p.1);
-        s.order_at(w, Order::Shield, point).unwrap();
+        s.order_at(w, Shield, point).unwrap();
         let (mut t, mut seen) = (1, vec![vec![]]);
         run(&mut s, &mut t, 40, &[w], &mut seen);
         assert!(s.shield_raised(w));
         assert!(seen[0].contains(&SHIELD_RAISE), "anims {:?}", seen[0]);
         assert_eq!(s.sprites[w].anim, SHIELD_HOLD, "anims {:?}", seen[0]);
         assert_eq!(sprite_dir(&s.sprites[w]), feet_dir(&s, w, point));
-        s.order_action(w, Order::Shield, w).unwrap();
+        s.order_action(w, Shield, w).unwrap();
         run(&mut s, &mut t, 40, &[w], &mut seen);
         assert!(!s.shield_raised(w));
         assert!(seen[0].contains(&SHIELD_LOWER), "anims {:?}", seen[0]);

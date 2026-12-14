@@ -968,7 +968,7 @@ mod tests {
 mod scene_tests {
     use super::anims;
     use crate::gamedata::test_game_data;
-    use crate::nav::LinkKind;
+    use crate::nav::{Link, LinkKind, NavMesh, Vec2};
     use crate::scene::Scene;
 
     type Rec = (u64, u16, (i32, i32), u16, bool);
@@ -1046,6 +1046,21 @@ mod scene_tests {
         panic!("no usable jump found");
     }
 
+    fn closest_ladder(nav: &NavMesh, start: Vec2, by_top: bool) -> (&Link, &Link) {
+        let distance = |&(bottom, top): &(&Link, &Link)| {
+            let p = if by_top { top } else { bottom }.a.pos;
+            (p.0 - start.0).hypot(p.1 - start.1)
+        };
+        nav.links.iter()
+            .filter(|l| l.kind == (LinkKind::Lift { kind: 2 }) && l.stop == 5)
+            .filter_map(|b| {
+                let t = nav.links.iter().find(|t| t.kind == b.kind && t.stop == 4 && t.b.area == b.b.area)?;
+                Some((b, t))
+            })
+            .min_by(|x, y| distance(x).total_cmp(&distance(y)))
+            .unwrap()
+    }
+
     fn on_ladder(mounting: bool) -> Option<(Scene, usize, (f32, f32))> {
         let gd = test_game_data()?;
         let mut s = Scene::load(&gd, "S04_Der_EC").unwrap();
@@ -1053,16 +1068,7 @@ mod scene_tests {
         let h = s.heroes().into_iter().find(|&h| s.actor_of_sprite(h).is_none()).unwrap();
         let nav = s.nav.clone().unwrap();
         let start = s.sprites[h].motion.as_deref().unwrap().pos;
-        let top = nav
-            .links
-            .iter()
-            .filter(|l| l.kind == (LinkKind::Lift { kind: 2 }) && l.stop == 5)
-            .filter_map(|b| nav.links.iter().find(|t| t.kind == b.kind && t.stop == 4 && t.b.area == b.b.area))
-            .min_by(|x, y| {
-                let d = |l: &crate::nav::Link| (l.a.pos.0 - start.0).hypot(l.a.pos.1 - start.1);
-                d(x).total_cmp(&d(y))
-            })
-            .unwrap();
+        let (_, top) = closest_ladder(&nav, start, true);
         let target = nav.areas[top.a.area].nearest_free(top.a.pos, nav.half, 16).unwrap();
         assert_eq!(s.order_move(&[h], target, false), 1);
         for t in 1..6000 {
@@ -1151,17 +1157,7 @@ mod scene_tests {
         let Some(mut s) = Scene::test_load("S04_Der_EC") else { return };
         let h = s.heroes().into_iter().find(|&h| s.actor_of_sprite(h).is_none()).unwrap();
         let nav = s.nav.clone().unwrap();
-        let start = s.sprites[h].motion.as_deref().unwrap().pos;
-        let (bot, top) = nav
-            .links
-            .iter()
-            .filter(|l| l.kind == (LinkKind::Lift { kind: 2 }) && l.stop == 5)
-            .filter_map(|b| nav.links.iter().find(|t| t.kind == b.kind && t.stop == 4 && t.b.area == b.b.area).map(|t| (b, t)))
-            .min_by(|x, y| {
-                let d = |l: &crate::nav::Link| (l.a.pos.0 - start.0).hypot(l.a.pos.1 - start.1);
-                d(x.0).total_cmp(&d(y.0))
-            })
-            .unwrap();
+        let (bot, top) = closest_ladder(&nav, s.sprites[h].motion.as_deref().unwrap().pos, false);
         let target = nav.areas[top.a.area].nearest_free(top.a.pos, nav.half, 16).unwrap();
         let ticks = walk(&mut s, h, target, 6000);
         let first = |a: u16| ticks.iter().find(|x| x.1 == a).map(|x| x.0);
@@ -1178,19 +1174,7 @@ mod scene_tests {
         s.ai.enabled = false;
         let h = s.heroes().into_iter().find(|&h| s.actor_of_sprite(h).is_none()).unwrap();
         let nav = s.nav.clone().unwrap();
-        let start = s.sprites[h].motion.as_deref().unwrap().pos;
-        let top = nav
-            .links
-            .iter()
-            .filter(|l| l.kind == (LinkKind::Lift { kind: 2 }) && l.stop == 5)
-            .filter_map(|b| nav.links.iter().find(|t| t.kind == b.kind && t.stop == 4 && t.b.area == b.b.area).map(|t| (b, t)))
-            .min_by(|x, y| {
-                let d = |l: &crate::nav::Link| (l.a.pos.0 - start.0).hypot(l.a.pos.1 - start.1);
-                d(x.0).total_cmp(&d(y.0))
-            })
-            .unwrap()
-            .1
-            .clone();
+        let (_, top) = closest_ladder(&nav, s.sprites[h].motion.as_deref().unwrap().pos, false);
         let door = top.door.unwrap();
         let target = nav.areas[top.a.area].nearest_free(top.a.pos, nav.half, 16).unwrap();
         assert_eq!(s.order_move(&[h], target, false), 1);

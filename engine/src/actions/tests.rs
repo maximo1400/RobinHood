@@ -226,6 +226,7 @@ fn crouch_sneak_and_stand() {
 
 #[test]
 fn punches_knock_out_and_soldier_gets_up() {
+    use NpcState::*;
     let Some((mut s, mut t)) = scene() else {
         return;
     };
@@ -235,13 +236,13 @@ fn punches_knock_out_and_soldier_gets_up() {
         place_near(&mut s, h, v, 20.0);
         let mut seen = vec![vec![], vec![]];
         let mut punches = 0;
-        while s.npc_state(v) == Some(NpcState::Active) && punches < 3 {
+        while s.npc_state(v) == Some(Active) && punches < 3 {
             s.order_action(h, Order::Punch, v).unwrap();
             run(&mut s, &mut t, 40, &[h, v], &mut seen);
             punches += 1;
         }
         assert!(
-            matches!(s.npc_state(v), Some(NpcState::KnockedOut { .. })),
+            matches!(s.npc_state(v), Some(KnockedOut { .. })),
             "{stem}"
         );
         assert!(seen[0].contains(&ids::PUNCH), "{stem}: {:?}", seen[0]);
@@ -265,15 +266,15 @@ fn punches_knock_out_and_soldier_gets_up() {
         )));
         assert!(s.can_order(h, Order::Punch, v).is_err());
         let until = match s.npc_state(v).unwrap() {
-            NpcState::KnockedOut { until } => until,
+            KnockedOut { until } => until,
             state => panic!("{state:?}"),
         };
         let remaining = until.saturating_sub(t);
         assert!(remaining > 1, "{stem}: wake tick {until}, now {t}");
         run(&mut s, &mut t, remaining - 1, &[h, v], &mut seen);
-        assert!(matches!(s.npc_state(v), Some(NpcState::KnockedOut { .. })));
+        assert!(matches!(s.npc_state(v), Some(KnockedOut { .. })));
         run(&mut s, &mut t, 1, &[h, v], &mut seen);
-        assert_eq!(s.npc_state(v), Some(NpcState::Active));
+        assert_eq!(s.npc_state(v), Some(Active));
         run(&mut s, &mut t, 40, &[h, v], &mut seen);
         assert!(
             contains_seq(&seen[1], &[ids::FALL_KO, ids::GET_UP, anim::ids::STAND]),
@@ -653,6 +654,7 @@ fn tied_soldier_stays_down() {
 /// 0x48c065 0x48c1c4 0x477166 0x4737fe [bin] 0x48af40
 #[test]
 fn finishing_blow_kills_a_knocked_out_soldier() {
+    use Order::*;
     let Some((mut s, mut t)) = scene() else {
         return;
     };
@@ -660,33 +662,33 @@ fn finishing_blow_kills_a_knocked_out_soldier() {
     let robin = hero(&s, "RobinHood");
     let v = soldier(&s, 1);
     place_near(&mut s, h, v, 120.0);
-    assert_eq!(s.can_order(h, Order::Finish, v), Err("not knocked out"));
-    assert_ne!(s.npc_context_order(h, v, false), Ok(Order::Finish));
+    assert_eq!(s.can_order(h, Finish, v), Err("not knocked out"));
+    assert_ne!(s.npc_context_order(h, v, false), Ok(Finish));
     {
         let n = s.actions.npcs.get_mut(&v).unwrap();
         n.ko_meter = 300;
         n.state = NpcState::KnockedOut { until: u64::MAX };
         n.money = 0;
     }
-    assert_eq!(s.can_order(robin, Order::Finish, v), Err("cannot finish off"));
+    assert_eq!(s.can_order(robin, Finish, v), Err("cannot finish off"));
     // The plain click never kills: Ctrl is needed (`game::finish_target`).
-    assert_ne!(s.npc_context_order(h, v, false), Ok(Order::Finish));
+    assert_ne!(s.npc_context_order(h, v, false), Ok(Finish));
     let set = |s: &mut Scene, tied: bool, armoured: bool| {
         let n = s.actions.npcs.get_mut(&v).unwrap();
         (n.tied, n.armoured) = (tied, armoured);
     };
     set(&mut s, true, false);
-    assert_eq!(s.can_order(h, Order::Finish, v), Err("tied"));
+    assert_eq!(s.can_order(h, Finish, v), Err("tied"));
     set(&mut s, false, true);
-    assert_eq!(s.can_order(h, Order::Finish, v), Err("in full armour"));
+    assert_eq!(s.can_order(h, Finish, v), Err("in full armour"));
     set(&mut s, false, false);
     s.actions.npcs.get_mut(&v).unwrap().money = 10;
-    if s.can_order(h, Order::Search, v).is_ok() {
-        assert_eq!(s.npc_context_order(h, v, false), Ok(Order::Search));
+    if s.can_order(h, Search, v).is_ok() {
+        assert_eq!(s.npc_context_order(h, v, false), Ok(Search));
     }
     s.actions.npcs.get_mut(&v).unwrap().money = 0;
     s.drain_action_events();
-    s.order_action(h, Order::Finish, v).unwrap();
+    s.order_action(h, Finish, v).unwrap();
     let mut seen = vec![vec![], vec![]];
     let (mut started, mut noises) = (None, 0);
     while s.npc_state(v) != Some(NpcState::Dead) {
@@ -760,6 +762,7 @@ fn tie_needs_a_body_out_cold() {
 /// 0x48af40 0x48b2e6..0x48b313 0x4833ef..0x483409 FUN_0048efa0 [bin]
 #[test]
 fn cannot_tie_rider_armoured_boss_or_forest_friendly() {
+    use Order::*;
     let Some((mut s, _)) = scene() else {
         return;
     };
@@ -773,16 +776,16 @@ fn cannot_tie_rider_armoured_boss_or_forest_friendly() {
         n.tied = false;
         n.money = 0;
     }
-    assert_eq!(s.can_order(h, Order::Tie, v), Ok(()));
+    assert_eq!(s.can_order(h, Tie, v), Ok(()));
 
     s.actions.npcs.get_mut(&v).unwrap().rider = true;
-    assert_eq!(s.can_order(h, Order::Tie, v), Err("cannot tie a rider"));
+    assert_eq!(s.can_order(h, Tie, v), Err("cannot tie a rider"));
     assert_eq!(s.order_context(h, v, false), Err("cannot tie a rider"));
     assert_eq!(s.order_context(h, v, true), Err("cannot tie a rider"));
     s.actions.npcs.get_mut(&v).unwrap().rider = false;
 
     s.actions.npcs.get_mut(&v).unwrap().armoured = true;
-    assert_eq!(s.can_order(h, Order::Tie, v), Err("in full armour"));
+    assert_eq!(s.can_order(h, Tie, v), Err("in full armour"));
     assert_eq!(s.order_context(h, v, false), Err("in full armour"));
     assert_eq!(s.order_context(h, v, true), Err("in full armour"));
     s.actions.npcs.get_mut(&v).unwrap().armoured = false;
@@ -791,9 +794,9 @@ fn cannot_tie_rider_armoured_boss_or_forest_friendly() {
     let k = s.ai.npc_of(v).unwrap();
     s.ai.npcs[k].role = crate::ai::Role::Friendly;
     s.level.forest = false;
-    assert_eq!(s.can_order(h, Order::Tie, v), Ok(()));
+    assert_eq!(s.can_order(h, Tie, v), Ok(()));
     s.level.forest = true;
-    assert_eq!(s.can_order(h, Order::Tie, v), Err("friendly in the forest"));
+    assert_eq!(s.can_order(h, Tie, v), Err("friendly in the forest"));
     assert_eq!(s.order_context(h, v, false), Err("friendly in the forest"));
 }
 
@@ -1168,6 +1171,7 @@ fn shoot_target_records_hit_and_approach_does_not_self_cancel() {
 /// `order_context` never punches or sword-attacks standing non-hostile NPCs.
 #[test]
 fn is_hostile_npc_and_order_context_skip_non_hostiles() {
+    use Order::*;
     let Some((mut s, _)) = scene() else { return };
     let h = hero(&s, "RobinHood");
     let guard = soldier(&s, 0);
@@ -1184,8 +1188,8 @@ fn is_hostile_npc_and_order_context_skip_non_hostiles() {
         let a = s.ai.npcs[k].actor;
         for sheriff in [true, false] {
             s.actors[a].sheriff_civilian = sheriff;
-            assert_eq!(s.can_order(h, Order::Punch, civ).is_ok(), sheriff);
-            for o in [Order::Strangle, Order::Shoot] {
+            assert_eq!(s.can_order(h, Punch, civ).is_ok(), sheriff);
+            for o in [Strangle, Shoot] {
                 assert!(s.can_order(h, o, civ).is_err(), "{o:?}");
             }
             assert_eq!(s.order_context(h, civ, false), Err("not hostile"));
@@ -1197,7 +1201,7 @@ fn is_hostile_npc_and_order_context_skip_non_hostiles() {
         assert_eq!(s.order_context(h, guard, false), Err("not hostile"));
         s.ai.npcs[k].role = crate::ai::Role::Guard;
         assert!(s.is_hostile_npc(guard));
-        assert!(matches!(s.order_context(h, guard, false), Ok(Order::Punch | Order::Sword)));
+        assert!(matches!(s.order_context(h, guard, false), Ok(Punch | Sword)));
     }
 }
 

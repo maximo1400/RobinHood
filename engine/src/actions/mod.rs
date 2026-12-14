@@ -196,9 +196,7 @@ fn ko_recovery_ticks(meter: u16, countdown: u16, period: u16) -> u64 {
     if period == 0 {
         return u64::MAX;
     }
-    u64::from(countdown)
-        .saturating_add(1)
-        .saturating_add(u64::from(meter - KO_UP_THRESHOLD).saturating_mul(u64::from(period) + 1))
+    u64::from(countdown) + 1 + u64::from(meter - KO_UP_THRESHOLD) * (u64::from(period) + 1)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -215,11 +213,11 @@ pub enum NpcState {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NoiseKind {
     Punch,
+    /// Obsolete, retained for old saves [eng].
     Bowstring,
     ArrowImpact,
     BodyDrop,
-    /// Kept so the save tag 4 still decodes.
-    /// [eng]
+    /// Obsolete, retained for save tag 4 [eng].
     Sword,
     /// 0x48ec70 FUN_0048cca0 0x48ed82 FUN_004748f0 0x47490e FUN_00474ad0 0x474aee FUN_00474d60 0x474de7
     /// FUN_00483d90 0x483dbb [bin]
@@ -227,31 +225,28 @@ pub enum NoiseKind {
 }
 
 impl NoiseKind {
-    /// FUN_0048cc20 0x48cc64 [bin]
+    /// Hearing radius in ground pixels. FUN_0048cc20 0x48cc64 [bin]
     pub fn radius(self) -> f32 {
         match self {
             // NPC hit / KO / death cry (`vfunc +0x164` = `0x48ec70` at `0x48ed82`): noise type 7 = 70 [bin].
-            NoiseKind::Punch => 70.0,
+            Self::Punch | Self::BodyDrop | Self::Cry => 70.0,
             // 0x48cca0/0x48ce80 0x46f31a/37/54 0x478238 0x48ed82 0x497c4c 0x4b0a75 0x4b82c7 0x4b87c4 0x4b941f
             // 0x48cea4 0x5711e5 FUN_0047bb60 [bin] [eng]
-            NoiseKind::Bowstring => 60.0,
+            Self::Bowstring => 60.0,
             // 0x4b82c7 [bin]
-            NoiseKind::ArrowImpact => 50.0,
-            // 0x4b0a75 [bin]
-            NoiseKind::BodyDrop => 70.0,
+            Self::ArrowImpact => 50.0,
             // 0x48cca0 [bin] 0x46f290 [eng]
-            NoiseKind::Sword => 200.0,
-            NoiseKind::Cry => 70.0,
+            Self::Sword => 200.0,
         }
     }
 
-    /// FUN_0048cca0 FUN_00433830
+    /// Guard hearing follows the victim’s cry for a punch. FUN_0048cca0 FUN_00433830
     pub fn game_type(self) -> u8 {
         match self {
-            NoiseKind::BodyDrop | NoiseKind::Cry => noise_type::CRY,
-            NoiseKind::ArrowImpact => noise_type::ARROW_IMPACT,
+            Self::BodyDrop | Self::Cry => noise_type::CRY,
+            Self::ArrowImpact => noise_type::ARROW_IMPACT,
             // [bin]
-            NoiseKind::Punch | NoiseKind::Bowstring | NoiseKind::Sword => noise_type::NONE,
+            Self::Punch | Self::Bowstring | Self::Sword => noise_type::NONE,
         }
     }
 }
@@ -543,16 +538,17 @@ pub enum Order {
 
 impl Order {
     pub fn item(self) -> Option<u32> {
+        use Order::*;
         Some(match self {
-            Order::ThrowApple => ITEM_APPLE,
-            Order::Catapult => ITEM_CATAPULT,
-            Order::ThrowPurse => ITEM_PURSE,
-            Order::EatMeat => ITEM_MEAT,
-            Order::Whistle => ITEM_WHISTLE,
-            Order::ThrowNet => ITEM_NET,
-            Order::ThrowWasps => ITEM_WASPS,
-            Order::SetAle => ITEM_ALE,
-            Order::Strangle => ITEM_STRANGLE,
+            ThrowApple => ITEM_APPLE,
+            Catapult => ITEM_CATAPULT,
+            ThrowPurse => ITEM_PURSE,
+            EatMeat => ITEM_MEAT,
+            Whistle => ITEM_WHISTLE,
+            ThrowNet => ITEM_NET,
+            ThrowWasps => ITEM_WASPS,
+            SetAle => ITEM_ALE,
+            Strangle => ITEM_STRANGLE,
             _ => return None,
         })
     }
@@ -561,7 +557,8 @@ impl Order {
         matches!(self, Order::ThrowPurse | Order::ThrowNet | Order::ThrowWasps | Order::Shield)
     }
     pub fn on_self(self) -> bool {
-        matches!(self, Order::EatMeat | Order::Whistle | Order::SetAle | Order::LegUp | Order::Disguise | Order::Spy)
+        use Order::*;
+        matches!(self, EatMeat | Whistle | SetAle | LegUp | Disguise | Spy)
     }
     /// Items without ammunition: the whistle and the strangle (their slot counts are 0, and their key
     /// frames use none) [bin + data].
@@ -809,46 +806,48 @@ impl Hero {
 }
 
 fn effect_item_order(e: Effect) -> Option<Order> {
+    use Order::*;
     match e {
         Effect::Throw {
             kind: Missile::Apple,
             ..
-        } => Some(Order::ThrowApple),
+        } => Some(ThrowApple),
         Effect::Throw {
             kind: Missile::Stone,
             ..
-        } => Some(Order::Catapult),
+        } => Some(Catapult),
         Effect::Throw {
             kind: Missile::Purse,
             ..
-        } => Some(Order::ThrowPurse),
+        } => Some(ThrowPurse),
         Effect::Throw {
             kind: Missile::Net,
             ..
-        } => Some(Order::ThrowNet),
+        } => Some(ThrowNet),
         Effect::Throw {
             kind: Missile::Nest,
             ..
-        } => Some(Order::ThrowWasps),
-        Effect::Eat => Some(Order::EatMeat),
-        Effect::Whistle => Some(Order::Whistle),
-        Effect::SetAle => Some(Order::SetAle),
-        Effect::Strangle(_) => Some(Order::Strangle),
+        } => Some(ThrowWasps),
+        Effect::Eat => Some(EatMeat),
+        Effect::Whistle => Some(Whistle),
+        Effect::SetAle => Some(SetAle),
+        Effect::Strangle(_) => Some(Strangle),
         _ => None,
     }
 }
 
 fn item_anim(order: Order) -> u16 {
+    use Order::*;
     match order {
-        Order::ThrowApple => ids::THROW_APPLE,
-        Order::Catapult => ids::CATAPULT,
-        Order::ThrowPurse => ids::THROW_PURSE,
-        Order::EatMeat => ids::EAT_MEAT,
-        Order::Whistle => ids::WHISTLE,
-        Order::ThrowNet => ids::THROW_NET,
-        Order::ThrowWasps => ids::THROW_WASPS,
-        Order::SetAle => ids::SET_ALE,
-        Order::Strangle => ids::STRANGLE,
+        ThrowApple => ids::THROW_APPLE,
+        Catapult => ids::CATAPULT,
+        ThrowPurse => ids::THROW_PURSE,
+        EatMeat => ids::EAT_MEAT,
+        Whistle => ids::WHISTLE,
+        ThrowNet => ids::THROW_NET,
+        ThrowWasps => ids::THROW_WASPS,
+        SetAle => ids::SET_ALE,
+        Strangle => ids::STRANGLE,
         _ => 0,
     }
 }
@@ -1373,9 +1372,10 @@ impl Scene {
 
     /// FUN_004a16c0 0x4a1894 [bin]
     pub fn throw_range(order: Order) -> Option<f32> {
+        use Order::*;
         match order {
-            Order::Catapult => Some(CATAPULT_RANGE),
-            Order::ThrowApple | Order::ThrowPurse | Order::ThrowNet | Order::ThrowWasps => {
+            Catapult => Some(CATAPULT_RANGE),
+            ThrowApple | ThrowPurse | ThrowNet | ThrowWasps => {
                 Some(THROW_RANGE)
             }
             _ => None,
@@ -1744,12 +1744,10 @@ impl Scene {
                 }
                 // Game.exe offers "take a body" only to PCs with skill 25 or 26 (Little John,
                 // MerryManC) [bin]; heroes without stats (test rigs) keep the anim check alone.
-                if let Some(st) = hero.stats.as_ref() {
-                    if !st.skills.contains(&legup::SKILL_CARRY)
-                        && !st.skills.contains(&legup::SKILL_CARRY_HANG)
-                    {
-                        return Err("cannot carry");
-                    }
+                if let Some(st) = &hero.stats
+                    && !st.has_skill(legup::SKILL_CARRY) && !st.has_skill(legup::SKILL_CARRY_HANG)
+                {
+                    return Err("cannot carry");
                 }
                 tt.has(ids::BODY_CARRIED)
                     .then_some(())
@@ -2469,45 +2467,46 @@ impl Scene {
         target: usize,
         tie: bool,
     ) -> Result<Order, &'static str> {
+        use Order::*;
         let n = self.actions.npcs.get(&target).ok_or("not a character")?;
         let down = n.down();
         let has_money = n.money > 0;
         let is_civ = n.is_civilian;
         let alerted = self.npc_alerted(target);
         let order = match (down, tie) {
-            (true, true) => Order::Tie,
-            (true, false) if has_money && self.can_order(h, Order::Search, target).is_ok() => {
-                Order::Search
+            (true, true) => Tie,
+            (true, false) if has_money && self.can_order(h, Search, target).is_ok() => {
+                Search
             }
             // The plain click ties when there is nothing to loot, ahead of the revive / take-body branch
             // (`FUN_0048be40`: `0x48c177`, `0x48c225`, then `FUN_00483500`) [bin].
             // 0x48c177..0x48c1cd [eng, user choice]
-            (true, false) if self.can_order(h, Order::Tie, target).is_ok() => Order::Tie,
-            (true, false) if self.can_order(h, Order::Carry, target).is_ok() => Order::Carry,
-            (true, false) if self.hero_has_skill(h, SKILL_TIE) => Order::Tie,
-            (true, false) => Order::Carry,
+            (true, false) if self.can_order(h, Tie, target).is_ok() => Tie,
+            (true, false) if self.can_order(h, Carry, target).is_ok() => Carry,
+            (true, false) if self.hero_has_skill(h, SKILL_TIE) => Tie,
+            (true, false) => Carry,
             (false, _)
                 if !alerted
                     && has_money
                     && (is_civ || tie)
-                    && self.can_order(h, Order::Pickpocket, target).is_ok() =>
+                    && self.can_order(h, Pickpocket, target).is_ok() =>
             {
-                Order::Pickpocket
+                Pickpocket
             }
             // 0x470e50 0x48be40 [bin]
             (false, _) if !self.is_hostile_npc(target) => {
                 return Err("not hostile");
             }
-            (false, _) if alerted && self.can_order(h, Order::Sword, target).is_ok() => {
-                Order::Sword
+            (false, _) if alerted && self.can_order(h, Sword, target).is_ok() => {
+                Sword
             }
             (false, _)
-                if self.can_order(h, Order::Punch, target).is_err()
-                    && self.can_order(h, Order::Sword, target).is_ok() =>
+                if self.can_order(h, Punch, target).is_err()
+                    && self.can_order(h, Sword, target).is_ok() =>
             {
-                Order::Sword
+                Sword
             }
-            (false, _) => Order::Punch,
+            (false, _) => Punch,
         };
         Ok(order)
     }
@@ -2536,24 +2535,25 @@ impl Scene {
     }
 
     pub fn slot_order(&self, h: usize, slot: usize) -> Option<Order> {
+        use Order::*;
         let st = self.actions.heroes.get(&h)?.stats.as_ref()?;
         match *st.slots.get(slot)? {
-            ITEM_BOW => Some(Order::Shoot),
-            ITEM_STRONG_PUNCH | ITEM_KNOCKOUT => Some(Order::Punch),
-            ITEM_HEAL => Some(Order::Heal),
-            ITEM_APPLE => Some(Order::ThrowApple),
-            ITEM_CATAPULT => Some(Order::Catapult),
-            ITEM_PURSE => Some(Order::ThrowPurse),
-            ITEM_FOOD | ITEM_MEAT => Some(Order::EatMeat),
-            ITEM_WHISTLE => Some(Order::Whistle),
-            ITEM_NET => Some(Order::ThrowNet),
-            ITEM_WASPS => Some(Order::ThrowWasps),
-            ITEM_ALE => Some(Order::SetAle),
-            ITEM_STRANGLE => Some(Order::Strangle),
-            shield::ITEM_SHIELD | shield::ITEM_SHIELD_A => Some(Order::Shield),
-            legup::ITEM_LEGUP => Some(Order::LegUp),
-            disguise::ITEM_BEGGAR => Some(Order::Disguise),
-            disguise::ITEM_SPY => Some(Order::Spy),
+            ITEM_BOW => Some(Shoot),
+            ITEM_STRONG_PUNCH | ITEM_KNOCKOUT => Some(Punch),
+            ITEM_HEAL => Some(Heal),
+            ITEM_APPLE => Some(ThrowApple),
+            ITEM_CATAPULT => Some(Catapult),
+            ITEM_PURSE => Some(ThrowPurse),
+            ITEM_FOOD | ITEM_MEAT => Some(EatMeat),
+            ITEM_WHISTLE => Some(Whistle),
+            ITEM_NET => Some(ThrowNet),
+            ITEM_WASPS => Some(ThrowWasps),
+            ITEM_ALE => Some(SetAle),
+            ITEM_STRANGLE => Some(Strangle),
+            shield::ITEM_SHIELD | shield::ITEM_SHIELD_A => Some(Shield),
+            legup::ITEM_LEGUP => Some(LegUp),
+            disguise::ITEM_BEGGAR => Some(Disguise),
+            disguise::ITEM_SPY => Some(Spy),
             _ => None,
         }
     }
@@ -2746,10 +2746,11 @@ impl Scene {
         source: Option<usize>,
         hit: Hit,
     ) -> Option<NpcState> {
+        use NpcState::*;
         let now = self.actions.now;
         let n = self.actions.npcs.get(&target)?;
-        if n.state == NpcState::Dead {
-            return Some(NpcState::Dead);
+        if n.state == Dead {
+            return Some(Dead);
         }
         // 0x471e54 0x482203 [bin]
         let mut hit = hit;
@@ -2784,7 +2785,7 @@ impl Scene {
         let t = AnimTable::new(self.sprites[target].object());
         let mut play = None;
         if n.health <= 0 {
-            n.state = NpcState::Dead;
+            n.state = Dead;
             n.recover_at = None;
             events.push(ActionEvent::Died { tick: now, target });
             if !was_down {
@@ -2798,7 +2799,7 @@ impl Scene {
             }
             let until =
                 now.saturating_add(ko_recovery_ticks(n.ko_meter, n.ko_countdown, n.ko_period));
-            n.state = NpcState::KnockedOut { until };
+            n.state = KnockedOut { until };
             n.recover_at = None;
             events.push(ActionEvent::KnockedOut {
                 tick: now,
@@ -2815,7 +2816,7 @@ impl Scene {
             play = Some((anim, true));
         }
         let state = n.state;
-        if was_down && state == NpcState::Dead {
+        if was_down && state == Dead {
             self.ai.forget_body(target);
         }
         // FUN_004748f0 FUN_00474ad0 0x48ec70 [bin]
@@ -2877,6 +2878,7 @@ impl Scene {
     }
 
     pub fn on_hero_hit(&mut self, h: usize, source: Option<usize>, mut hit: Hit) -> Option<NpcState> {
+        use NpcState::*;
         let now = self.actions.now;
         // Cheat IMMUNITY (`+0x496`): `0x471e54` skips the KO damage, `0x482203` keeps the health [bin].
         if self.actions.invulnerable.contains(&h) {
@@ -2884,8 +2886,8 @@ impl Scene {
             hit.ko = 0;
         }
         let hero = self.actions.heroes.get(&h)?;
-        if hero.state == Some(NpcState::Dead) {
-            return Some(NpcState::Dead);
+        if hero.state == Some(Dead) {
+            return Some(Dead);
         }
         let legup_hit = self.legup_in_hit_posture(h);
         let in_legup = self.legup_of(h).is_some();
@@ -2927,7 +2929,7 @@ impl Scene {
         let mut play = None;
         let mut clear_crouch = false;
         if hero.health <= 0 {
-            hero.state = Some(NpcState::Dead);
+            hero.state = Some(Dead);
             hero.recover_at = None;
             hero.resume = None;
             hero.melee_lock = None;
@@ -2949,7 +2951,7 @@ impl Scene {
             } else {
                 now.saturating_add(ko_recovery_ticks(hero.ko_meter, hero.ko_countdown, hero.ko_period))
             };
-            hero.state = Some(NpcState::KnockedOut { until });
+            hero.state = Some(KnockedOut { until });
             hero.recover_at = None;
             hero.resume = None;
             hero.melee_lock = None;
@@ -2985,7 +2987,7 @@ impl Scene {
         let state = self.actions.heroes[&h].state;
         // FUN_0049e760 0x49e8e8 FUN_0049e8f0 [bin]
         if legup_hit && !was_down {
-            let survived = state == Some(NpcState::Active);
+            let survived = state == Some(Active);
             self.legup_on_hit(h, survived);
             if survived {
                 play = None;
@@ -4292,23 +4294,24 @@ impl Scene {
     }
 
     fn can_still(&self, h: usize, effect: Effect, t: usize) -> Result<(), &'static str> {
+        use Order::*;
         match effect {
-            Effect::Punch(_) => self.can_order(h, Order::Punch, t),
-            Effect::Sword(..) => self.can_order(h, Order::Sword, t),
+            Effect::Punch(_) => self.can_order(h, Punch, t),
+            Effect::Sword(..) => self.can_order(h, Sword, t),
             Effect::Shoot(_) => {
                 if self.is_shootable_target(t) {
                     self.can_shoot_target(h, t)
                 } else {
-                    self.can_order(h, Order::Shoot, t)
+                    self.can_order(h, Shoot, t)
                 }
             }
-            Effect::Tie(_) => self.can_order(h, Order::Tie, t),
-            Effect::Finish(_) => self.can_order(h, Order::Finish, t),
-            Effect::Lift(_) => self.can_order(h, Order::Carry, t),
-            Effect::Search(_) => self.can_order(h, Order::Search, t),
-            Effect::Pickpocket(_) => self.can_order(h, Order::Pickpocket, t),
-            Effect::Revive(_) => self.can_order(h, Order::Revive, t),
-            Effect::Heal(_) => self.can_order(h, Order::Heal, t),
+            Effect::Tie(_) => self.can_order(h, Tie, t),
+            Effect::Finish(_) => self.can_order(h, Finish, t),
+            Effect::Lift(_) => self.can_order(h, Carry, t),
+            Effect::Search(_) => self.can_order(h, Search, t),
+            Effect::Pickpocket(_) => self.can_order(h, Pickpocket, t),
+            Effect::Revive(_) => self.can_order(h, Revive, t),
+            Effect::Heal(_) => self.can_order(h, Heal, t),
             _ => Ok(()),
         }
     }
@@ -5208,6 +5211,7 @@ impl Scene {
     }
 
     fn hero_timers(&mut self, h: usize, tick: u64) {
+        use NpcState::*;
         // Order 301 (`0x498faa`): a rider knocked off Little John's hands drops 40 px at 10 px/tick [bin].
         if let Some(m) = self.sprites[h].motion.as_deref_mut()
             && m.climb.transit.is_none()
@@ -5223,7 +5227,7 @@ impl Scene {
             let Some(hero) = self.actions.heroes.get_mut(&h) else {
                 return;
             };
-            if hero.state != Some(NpcState::Dead) {
+            if hero.state != Some(Dead) {
                 tick_ko_meter(
                     &mut hero.ko_meter,
                     &mut hero.ko_countdown,
@@ -5231,10 +5235,10 @@ impl Scene {
                     false,
                 );
             }
-            if matches!(hero.state, Some(NpcState::KnockedOut { .. }))
+            if matches!(hero.state, Some(KnockedOut { .. }))
                 && hero.ko_meter < KO_UP_THRESHOLD
             {
-                hero.state = Some(NpcState::Active);
+                hero.state = Some(Active);
                 true
             } else {
                 false
@@ -5285,7 +5289,7 @@ impl Scene {
         if let Some(at) = hero.recover_at
             && tick >= at
         {
-            let (active, rising, ko) = (hero.state == Some(NpcState::Active), hero.rising, hero.ko_meter);
+            let (active, rising, ko) = (hero.state == Some(Active), hero.rising, hero.ko_meter);
             if active
                 && rising == Some(ids::GET_UP_SWORD)
                 && let Some(end) = self.dazed_after_get_up(h, ids::GET_UP_SWORD, ko, sprite_dir(&self.sprites[h]), tick)
@@ -5296,7 +5300,7 @@ impl Scene {
                 return;
             }
             let hero = &self.actions.heroes[&h];
-            let active = hero.state == Some(NpcState::Active);
+            let active = hero.state == Some(Active);
             let was_rising = hero.rising.is_some();
             let hero = self.actions.heroes.get_mut(&h).unwrap();
             hero.recover_at = None;

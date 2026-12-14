@@ -29,28 +29,29 @@ fn run_item(
 
 #[test]
 fn item_slots_map_to_orders() {
+    use Order::*;
     let Some(s) = scene(false) else { return };
     let r = hero(&s, "RobinHood");
     let w = hero(&s, "WillScarlet");
     let j = hero(&s, "LittleJohn");
     let tuck = hero(&s, "Friar Tuck");
     let st = hero(&s, "Stuteley");
-    assert_eq!(s.slot_order(r, 0), Some(Order::Shoot));
-    assert_eq!(s.slot_order(r, 1), Some(Order::Punch), "item 2 = knock out");
-    assert_eq!(s.slot_order(r, 2), Some(Order::ThrowPurse));
-    assert_eq!(s.slot_order(w, 0), Some(Order::Catapult));
-    assert_eq!(s.slot_order(j, 0), Some(Order::Whistle));
-    assert_eq!(s.slot_order(tuck, 2), Some(Order::EatMeat));
-    assert_eq!(s.slot_order(st, 1), Some(Order::ThrowApple));
+    assert_eq!(s.slot_order(r, 0), Some(Shoot));
+    assert_eq!(s.slot_order(r, 1), Some(Punch), "item 2 = knock out");
+    assert_eq!(s.slot_order(r, 2), Some(ThrowPurse));
+    assert_eq!(s.slot_order(w, 0), Some(Catapult));
+    assert_eq!(s.slot_order(j, 0), Some(Whistle));
+    assert_eq!(s.slot_order(tuck, 2), Some(EatMeat));
+    assert_eq!(s.slot_order(st, 1), Some(ThrowApple));
     assert_eq!(s.actions.heroes[&r].item_count(ITEM_PURSE), 6);
     assert_eq!(s.actions.heroes[&w].item_count(ITEM_CATAPULT), 12);
     assert_eq!(s.actions.heroes[&tuck].item_count(ITEM_MEAT), 6);
     assert_eq!(s.actions.heroes[&st].item_count(ITEM_APPLE), 6);
-    assert_eq!(s.armed_hero(&[r, w], Order::Catapult), Some(w));
+    assert_eq!(s.armed_hero(&[r, w], Catapult), Some(w));
     let v = soldier(&s, 0);
-    assert_eq!(s.can_order(r, Order::Catapult, v), Err("no such item"));
-    assert_eq!(s.can_order(j, Order::Whistle, v), Err("used on oneself"));
-    assert!(s.can_order(j, Order::Whistle, j).is_ok());
+    assert_eq!(s.can_order(r, Catapult, v), Err("no such item"));
+    assert_eq!(s.can_order(j, Whistle, v), Err("used on oneself"));
+    assert!(s.can_order(j, Whistle, j).is_ok());
 }
 
 #[test]
@@ -197,18 +198,19 @@ fn leg_of_lamb_heals_tuck() {
 /// FUN_004b4260 FUN_004b44b0 0x4b52b2 0x4b82e0 0x49efbd [bin]
 #[test]
 fn trajectory_solver_flight_times() {
+    use Missile::*;
     assert_eq!(items::solver_steps(15.0, 0.8), 4);
     assert_eq!(items::solver_steps(15.0, 0.2), 6);
     assert_eq!(items::solver_steps(30.0, 0.6), 6);
     assert_eq!(items::solver_steps(50.0, 0.5), 8);
     assert_eq!(items::solver_steps(0.001, 0.1), 2);
     assert_eq!(items::solver_steps(3.0, 0.1), 4);
-    assert_eq!(items::flight(Missile::Apple), (5, 0.8));
-    assert_eq!(items::flight(Missile::Purse), (7, 0.2));
-    assert_eq!(items::flight(Missile::Net), (7, 0.6));
-    assert_eq!(items::flight(Missile::Nest), (9, 0.5));
-    assert_eq!(items::flight(Missile::Stone), (1, 0.1));
-    assert_eq!(items::flight(Missile::Coin), (5, 0.1));
+    assert_eq!(items::flight(Apple), (5, 0.8));
+    assert_eq!(items::flight(Purse), (7, 0.2));
+    assert_eq!(items::flight(Net), (7, 0.6));
+    assert_eq!(items::flight(Nest), (9, 0.5));
+    assert_eq!(items::flight(Stone), (1, 0.1));
+    assert_eq!(items::flight(Coin), (5, 0.1));
     for d in 0..16 {
         let o = items::dir_offset(d, 30.0);
         assert_eq!(anim::dir_from_vector(o.0, o.1), d);
@@ -217,20 +219,21 @@ fn trajectory_solver_flight_times() {
 
 #[test]
 fn round15_item_slots() {
+    use Order::*;
     let Some(s) = scene(false) else { return };
     let w = hero(&s, "WillScarlet");
     let tuck = hero(&s, "Friar Tuck");
     let st = hero(&s, "Stuteley");
-    assert_eq!(s.slot_order(st, 0), Some(Order::ThrowNet));
-    assert_eq!(s.slot_order(tuck, 0), Some(Order::ThrowWasps));
-    assert_eq!(s.slot_order(tuck, 1), Some(Order::SetAle));
-    assert_eq!(s.slot_order(w, 1), Some(Order::Strangle));
+    assert_eq!(s.slot_order(st, 0), Some(ThrowNet));
+    assert_eq!(s.slot_order(tuck, 0), Some(ThrowWasps));
+    assert_eq!(s.slot_order(tuck, 1), Some(SetAle));
+    assert_eq!(s.slot_order(w, 1), Some(Strangle));
     assert_eq!(s.actions.heroes[&st].item_count(ITEM_NET), 6);
     assert_eq!(s.actions.heroes[&tuck].item_count(ITEM_WASPS), 6);
     assert_eq!(s.actions.heroes[&tuck].item_count(ITEM_ALE), 6);
     let v = soldier(&s, 0);
-    assert!(s.can_order(w, Order::Strangle, v).is_ok());
-    assert!(s.can_order(tuck, Order::SetAle, tuck).is_ok());
+    assert!(s.can_order(w, Strangle, v).is_ok());
+    assert!(s.can_order(tuck, SetAle, tuck).is_ok());
     // Pool sprites for the carried items, hidden until used.
     for p in [items::Prop::Net, items::Prop::Nest, items::Prop::Wasp, items::Prop::Ale, items::Prop::Coin, items::Prop::Apple] {
         let n = s.actions.items.pool.iter().filter(|x| x.0 == p).count();
@@ -1071,21 +1074,22 @@ fn malformed_items_restore_does_not_panic() {
 
 #[test]
 fn merry_man_c_item_13_heals_40_and_ground_throw_faces_target() {
+    use Order::*;
     let Some(gd) = test_game_data() else { return };
     let mut s = Scene::load_with_team(&gd, "Emb01_FoA_EC", Some(&["RobinHood".into(), "MerryManC".into()])).unwrap();
     s.ai.enabled = false;
     let mc = hero(&s, "MerryManC");
-    assert_eq!(s.slot_order(mc, 1), Some(Order::EatMeat));
+    assert_eq!(s.slot_order(mc, 1), Some(EatMeat));
     assert_eq!(s.actions.heroes[&mc].item_count(ITEM_FOOD), 5);
     s.actions.heroes.get_mut(&mc).unwrap().health = 20;
-    s.order_action(mc, Order::EatMeat, mc).unwrap();
+    s.order_action(mc, EatMeat, mc).unwrap();
     let (mut t, mut seen) = (1, vec![vec![]]);
     run_item(&mut s, &mut t, mc, &[mc], &mut seen);
     assert!(seen[0].contains(&ids::EAT_MEAT), "MerryManC anims {:?}", seen[0]);
     assert_eq!(s.actions.heroes[&mc].health, 60, "item 13 heals +40 HP");
     assert_eq!(s.actions.heroes[&mc].item_count(ITEM_FOOD), 4);
     s.actions.heroes.get_mut(&mc).unwrap().health = 80;
-    s.order_action(mc, Order::EatMeat, mc).unwrap();
+    s.order_action(mc, EatMeat, mc).unwrap();
     run_item(&mut s, &mut t, mc, &[mc], &mut seen);
     assert_eq!(s.actions.heroes[&mc].health, 100);
     assert_eq!(s.actions.heroes[&mc].item_count(ITEM_FOOD), 3);
@@ -1097,10 +1101,10 @@ fn merry_man_c_item_13_heals_40_and_ground_throw_faces_target() {
         let target = (2..=10)
             .rev()
             .map(|k| (rp.0 + dx * k as f32 / 10.0, rp.1 + dy * k as f32 / 10.0))
-            .find(|&p| s.can_throw_at(r, Order::ThrowPurse, p).is_ok())
+            .find(|&p| s.can_throw_at(r, ThrowPurse, p).is_ok())
             .expect("no spot for a purse");
         let want_dir = anim::dir_from_vector(dx, dy);
-        s.order_at(r, Order::ThrowPurse, target).unwrap();
+        s.order_at(r, ThrowPurse, target).unwrap();
         assert_eq!(
             sprite_dir(&s.sprites[r]),
             want_dir,

@@ -1078,15 +1078,16 @@ fn run_until_idle(s: &mut Scene, h: usize, t: &mut u64, seen: &mut [Vec<u16>], w
 
 #[test]
 fn healer_heals_a_wounded_teammate() {
+    use Order::*;
     let Some((mut s, m, r)) = h09_marian() else { return };
-    assert_eq!(s.slot_order(m, 1), Some(Order::Heal));
-    assert_eq!(s.armed_hero(&[r, m], Order::Heal), Some(m));
+    assert_eq!(s.slot_order(m, 1), Some(Heal));
+    assert_eq!(s.armed_hero(&[r, m], Heal), Some(m));
     let charges = s.actions.heroes[&m].heal_charges();
     assert_eq!(charges, 12);
     s.on_hero_hit(r, None, Hit { health: 60, ko: 300 });
     assert!(s.hero_down(r));
     assert_eq!(s.actions.heroes[&r].health, 40);
-    s.order_action(m, Order::Heal, r).unwrap();
+    s.order_action(m, Heal, r).unwrap();
     let (mut t, mut seen) = (1, vec![vec![], vec![]]);
     let mut healed = None;
     for _ in 0..600 {
@@ -1110,13 +1111,13 @@ fn healer_heals_a_wounded_teammate() {
     assert!(!s.hero_down(r), "the KO meter went to 0; robin anims {:?}", seen[1]);
     assert_eq!(s.actions.heroes[&m].heal_charges(), charges - 1);
     s.actions.heroes.get_mut(&r).unwrap().health = 10;
-    s.order_action(m, Order::Heal, r).unwrap();
+    s.order_action(m, Heal, r).unwrap();
     run_until_idle(&mut s, m, &mut t, &mut seen, &[m, r]);
     assert_eq!(s.actions.heroes[&r].health, 85);
     assert_eq!(s.actions.heroes[&m].heal_charges(), charges - 2);
     let slot = 1;
     s.actions.heroes.get_mut(&m).unwrap().ammo[slot] = 0;
-    assert_eq!(s.can_order(m, Order::Heal, r), Err("no charges"));
+    assert_eq!(s.can_order(m, Heal, r), Err("no charges"));
 }
 
 #[test]
@@ -1459,12 +1460,13 @@ fn auto_continue_melee_keeps_swinging_sword_and_punch_with_natural_cadence() {
 
 #[test]
 fn auto_continue_melee_respects_range_cap_cancels_and_toggle() {
+    use Order::*;
     let Some((mut s, h, g)) = h01_guard_a00() else { return };
     s.actions.npcs.get_mut(&g).unwrap().health = 800;
     place_near(&mut s, h, g, 28.0);
     s.drain_action_events();
 
-    s.order_action(h, Order::Sword, g).unwrap();
+    s.order_action(h, Sword, g).unwrap();
     let mut t = 1u64;
     let mut seen = vec![vec![]];
     for _ in 0..60 {
@@ -1473,7 +1475,7 @@ fn auto_continue_melee_respects_range_cap_cancels_and_toggle() {
             break;
         }
     }
-    assert!(matches!(s.actions.heroes[&h].melee_lock, Some((_, Order::Sword, r)) if r > 0));
+    assert!(matches!(s.actions.heroes[&h].melee_lock, Some((_, Sword, r)) if r > 0));
     let hp = s.feet_of(h);
     let sp = &mut s.sprites[g];
     let anchor = sp.object().anchor;
@@ -1495,7 +1497,7 @@ fn auto_continue_melee_respects_range_cap_cancels_and_toggle() {
     );
 
     place_near(&mut s, h, g, 28.0);
-    s.order_action(h, Order::Sword, g).unwrap();
+    s.order_action(h, Sword, g).unwrap();
     for _ in 0..60 {
         run(&mut s, &mut t, 1, &[h], &mut seen);
         if matches!(s.actions.heroes[&h].melee_lock, Some((_, _, r)) if r > 0) {
@@ -1511,7 +1513,7 @@ fn auto_continue_melee_respects_range_cap_cancels_and_toggle() {
     assert!(s.actions.heroes[&h].melee_lock.is_none());
 
     place_near(&mut s, h, g, 28.0);
-    s.order_action(h, Order::Sword, g).unwrap();
+    s.order_action(h, Sword, g).unwrap();
     for _ in 0..60 {
         run(&mut s, &mut t, 1, &[h], &mut seen);
         if matches!(s.actions.heroes[&h].melee_lock, Some((_, _, r)) if r > 0) {
@@ -1527,7 +1529,7 @@ fn auto_continue_melee_respects_range_cap_cancels_and_toggle() {
     s.actions.auto_continue_melee = false;
     place_near(&mut s, h, g, 28.0);
     s.drain_action_events();
-    s.order_action(h, Order::Sword, g).unwrap();
+    s.order_action(h, Sword, g).unwrap();
     let mut strikes = 0usize;
     for _ in 0..80 {
         run(&mut s, &mut t, 1, &[h], &mut seen);

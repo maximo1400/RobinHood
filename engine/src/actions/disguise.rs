@@ -7,7 +7,7 @@
 
 use super::*;
 use crate::save::codec::{BinReader, BinWriter};
-use legup::Goal;
+use legup::{Goal, read_goal, write_goal};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// [bin + data]
@@ -90,23 +90,9 @@ pub struct Disguises {
     pub alms_given: BTreeSet<usize>,
 }
 
-fn write_goal(w: &mut BinWriter, g: &Option<Goal>) {
-    w.opt(g.as_ref(), |w, g| {
-        w.usize(g.area);
-        w.f32_pair(g.pos);
-        w.bool(g.run);
-    });
-}
-
-fn read_goal(r: &mut BinReader<'_>) -> anyhow::Result<Option<Goal>> {
-    r.opt(|r| Ok(Goal { area: r.usize()?, pos: r.f32_pair()?, run: r.bool()? }))
-}
-
 impl Disguises {
     pub fn serialize(&self, w: &mut BinWriter) {
-        let v: Vec<_> = self.heroes.iter().collect();
-        w.vec(&v, |w, (h, s)| {
-            w.usize(**h);
+        w.btree_map(&self.heroes, |w, &h| w.usize(h), |w, s| {
             w.u8(s.phase as u8);
             w.u64(s.since);
             write_goal(w, &s.after);
@@ -116,9 +102,7 @@ impl Disguises {
             w.usize(o);
             w.usize(h);
         });
-        let v: Vec<_> = self.spies.iter().collect();
-        w.vec(&v, |w, (h, s)| {
-            w.usize(**h);
+        w.btree_map(&self.spies, |w, &h| w.usize(h), |w, s| {
             w.u8(s.phase as u8);
             w.u64(s.since);
             write_goal(w, &s.after);
@@ -195,9 +179,7 @@ impl Scene {
         if !hero.stats.as_ref().is_some_and(|st| st.slots.contains(&item)) {
             return Err("no such item");
         }
-        if hero.carrying.is_some() {
-            return Err("carrying a body");
-        }
+        hero.free_hands()?;
         if !AnimTable::new(self.sprites[h].object()).has(anim) {
             return Err("no anim");
         }
@@ -317,11 +299,6 @@ impl Scene {
             }
         }
         (taken, rest)
-    }
-
-    fn self_item_len(&self, i: usize) -> u64 {
-        let s = &self.sprites[i];
-        s.object().groups.get(s.group).map_or(0, crate::anim::group_ticks)
     }
 
     /// 0x496510
@@ -467,7 +444,7 @@ impl Scene {
             }
             match d.phase {
                 DisguisePhase::On => {
-                    if tick.saturating_sub(d.since) < self.self_item_len(h) {
+                    if tick.saturating_sub(d.since) < self.anim_len(h) {
                         continue;
                     }
                     self.actions.disguise.heroes.insert(h, DisguiseState { phase: DisguisePhase::Held, since: tick, after: None });
@@ -486,7 +463,7 @@ impl Scene {
                     self.step_beggar_alms(h);
                 }
                 DisguisePhase::Off => {
-                    if tick.saturating_sub(d.since) < self.self_item_len(h) {
+                    if tick.saturating_sub(d.since) < self.anim_len(h) {
                         continue;
                     }
                     self.actions.disguise.heroes.remove(&h);
@@ -516,7 +493,7 @@ impl Scene {
                 continue;
             }
             match s.phase {
-                SpyPhase::Down if tick.saturating_sub(s.since) >= self.self_item_len(h) => {
+                SpyPhase::Down if tick.saturating_sub(s.since) >= self.anim_len(h) => {
                     if let Some(g) = s.after {
                         self.spy_up(h, Some(g));
                         continue;
@@ -529,7 +506,7 @@ impl Scene {
                     self.spy_scan(h);
                     self.spy_up(h, None);
                 }
-                SpyPhase::Up if tick.saturating_sub(s.since) >= self.self_item_len(h) => {
+                SpyPhase::Up if tick.saturating_sub(s.since) >= self.anim_len(h) => {
                     self.actions.disguise.spies.remove(&h);
                     self.hero_idle(h);
                     if let Some(g) = s.after {

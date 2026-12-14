@@ -186,29 +186,30 @@ fn flight_follows_the_original_steps() {
 
 #[test]
 fn orders_refuse_the_targets_the_original_refuses() {
+    use Order::*;
     let Some((mut s, r, v)) = range() else { return };
     let w = hero(&s, "WillScarlet");
     let john = hero(&s, "LittleJohn");
-    assert_eq!(s.can_order(r, Order::Shoot, v), Ok(()));
-    assert_eq!(s.can_order(w, Order::Strangle, v), Ok(()));
+    assert_eq!(s.can_order(r, Shoot, v), Ok(()));
+    assert_eq!(s.can_order(w, Strangle, v), Ok(()));
     let set = |s: &mut Scene, f: fn(&mut Npc)| f(s.actions.npcs.get_mut(&v).unwrap());
     set(&mut s, |n| n.rider = true);
-    assert_eq!(s.can_order(r, Order::Punch, v), Err("on horseback"));
-    assert_eq!(s.can_order(w, Order::Strangle, v), Err("on horseback"));
-    assert_eq!(s.can_order(r, Order::Shoot, v), Ok(()));
+    assert_eq!(s.can_order(r, Punch, v), Err("on horseback"));
+    assert_eq!(s.can_order(w, Strangle, v), Err("on horseback"));
+    assert_eq!(s.can_order(r, Shoot, v), Ok(()));
     set(&mut s, |n| (n.rider, n.armoured) = (false, true));
-    for (h, o) in [(r, Order::Punch), (r, Order::Shoot), (w, Order::Strangle), (w, Order::Catapult)] {
+    for (h, o) in [(r, Punch), (r, Shoot), (w, Strangle), (w, Catapult)] {
         assert_eq!(s.can_order(h, o, v), Err("in full armour"), "{o:?}");
     }
-    assert_eq!(s.can_order(r, Order::Sword, v), Ok(()));
-    assert_eq!(s.can_order(john, Order::Sword, v), Err("only Robin can fight this one"));
+    assert_eq!(s.can_order(r, Sword, v), Ok(()));
+    assert_eq!(s.can_order(john, Sword, v), Err("only Robin can fight this one"));
     set(&mut s, |n| (n.armoured, n.state) = (false, NpcState::KnockedOut { until: 9999 }));
-    assert_eq!(s.can_order(r, Order::Shoot, v), Err("already down"));
+    assert_eq!(s.can_order(r, Shoot, v), Err("already down"));
     let civ = s.actions.npcs.iter().find(|(_, n)| n.is_civilian && !n.down()).map(|(&i, _)| i);
     if let Some(c) = civ {
-        assert_eq!(s.can_order(r, Order::Shoot, c), Err("not an enemy soldier"));
-        assert_eq!(s.can_order(w, Order::Strangle, c), Err("not a soldier"));
-        assert_eq!(s.can_order(w, Order::Catapult, c), Err("not an enemy soldier"));
+        assert_eq!(s.can_order(r, Shoot, c), Err("not an enemy soldier"));
+        assert_eq!(s.can_order(w, Strangle, c), Err("not a soldier"));
+        assert_eq!(s.can_order(w, Catapult, c), Err("not an enemy soldier"));
     }
 }
 
@@ -265,23 +266,24 @@ fn give(s: &mut Scene, h: usize, o: Order) {
 /// A wall stops every throw; without it the stone and the apple hit (`FUN_004b44b0`).
 #[test]
 fn walls_stop_throws() {
+    use Missile::*;
     let Some((mut s, h, v)) = range() else { return };
     let p = s.feet_of(v);
-    for k in [Missile::Apple, Missile::Stone] {
+    for k in [Apple, Stone] {
         s.launch_missile(h, k, v, p);
         assert_eq!(came_down(&fly_out(&mut s), k).expect("no hit").1, Some(v), "{k:?}");
     }
     wall(&mut s, p.0 + 95.0, p.0 + 105.0, p.1, 400.0);
     let hp = s.health_of(v);
-    for k in [Missile::Stone, Missile::Apple, Missile::Purse, Missile::Net, Missile::Nest] {
-        let to = if matches!(k, Missile::Stone | Missile::Apple) { v } else { usize::MAX };
+    for k in [Stone, Apple, Purse, Net, Nest] {
+        let to = if matches!(k, Stone | Apple) { v } else { usize::MAX };
         s.launch_missile(h, k, to, p);
         let start = s.actions.now;
         let (at, hit) = came_down(&fly_out(&mut s), k).unwrap_or_else(|| panic!("{k:?} never landed"));
         assert_eq!(hit, None, "{k:?}");
         assert!(at.0 >= p.0 + 104.0, "{k:?} at {at:?}, wall at {}", p.0 + 105.0);
         // FUN_004f3510
-        if matches!(k, Missile::Net | Missile::Nest) {
+        if matches!(k, Net | Nest) {
             assert!(s.actions.now > start + 8 && (at.1 - p.1).abs() < 40.0, "{k:?} at {at:?}");
         }
     }
@@ -348,6 +350,7 @@ fn purse_refusals() {
 
 #[test]
 fn no_missiles_from_ladders_and_buildings() {
+    use Order::*;
     let Some((mut s, h, v)) = range() else { return };
     let at = s.feet_of(v);
     let at = (at.0 + 120.0, at.1);
@@ -356,15 +359,15 @@ fn no_missiles_from_ladders_and_buildings() {
     };
     for kind in [2, 3] {
         shaft(&mut s, kind);
-        assert_eq!(s.can_throw_at(h, Order::ThrowPurse, at), Err("on a ladder"));
-        assert_eq!(s.can_order(h, Order::Shoot, v), Err("on a ladder"));
+        assert_eq!(s.can_throw_at(h, ThrowPurse, at), Err("on a ladder"));
+        assert_eq!(s.can_order(h, Shoot, v), Err("on a ladder"));
     }
     shaft(&mut s, 1);
-    assert_eq!(s.can_throw_at(h, Order::ThrowPurse, at), Ok(()));
-    assert_eq!(s.can_order(h, Order::Shoot, v), Ok(()));
+    assert_eq!(s.can_throw_at(h, ThrowPurse, at), Ok(()));
+    assert_eq!(s.can_order(h, Shoot, v), Ok(()));
     s.sprites[h].motion.as_deref_mut().unwrap().climb.inside = true;
-    assert_eq!(s.can_throw_at(h, Order::ThrowPurse, at), Err("inside a building"));
-    assert_eq!(s.can_order(h, Order::Shoot, v), Err("inside a building"));
+    assert_eq!(s.can_throw_at(h, ThrowPurse, at), Err("inside a building"));
+    assert_eq!(s.can_order(h, Shoot, v), Err("inside a building"));
 }
 
 /// FUN_004bc660

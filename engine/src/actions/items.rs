@@ -125,13 +125,14 @@ impl Prop {
 }
 
 pub fn missile_prop(kind: Missile) -> Prop {
+    use Missile::*;
     match kind {
-        Missile::Arrow | Missile::Apple => Prop::Apple,
-        Missile::Stone => Prop::Stone,
-        Missile::Purse => Prop::Purse,
-        Missile::Net => Prop::Net,
-        Missile::Nest => Prop::Nest,
-        Missile::Coin => Prop::Coin,
+        Arrow | Apple => Prop::Apple,
+        Stone => Prop::Stone,
+        Purse => Prop::Purse,
+        Net => Prop::Net,
+        Nest => Prop::Nest,
+        Coin => Prop::Coin,
     }
 }
 
@@ -151,13 +152,14 @@ pub const SEGMENT_TICKS: u64 = 4;
 
 /// FUN_004b4260 [bin] 0x49efbd 0x4b42c4
 pub fn flight(kind: Missile) -> (u64, f32) {
+    use Missile::*;
     let (h, g) = match kind {
-        Missile::Arrow | Missile::Stone => return (1, 0.1),
-        Missile::Apple => (15.0, 0.8),
-        Missile::Purse => (15.0, 0.2),
-        Missile::Net => (30.0, 0.6),
-        Missile::Nest => (50.0, 0.5),
-        Missile::Coin => (3.0, 0.1),
+        Arrow | Stone => return (1, 0.1),
+        Apple => (15.0, 0.8),
+        Purse => (15.0, 0.2),
+        Net => (30.0, 0.6),
+        Nest => (50.0, 0.5),
+        Coin => (3.0, 0.1),
     };
     (solver_steps(h, g) + 1, g)
 }
@@ -1450,7 +1452,7 @@ impl Items {
             w.vec(&n.victims, |w, &v| w.usize(v));
             w.u64(n.since);
             w.opt(n.gone_at.as_ref(), |w, &t| w.u64(t));
-            w.opt(n.taker.as_ref(), |w, &t| w.usize(t));
+            w.optional_index(n.taker);
             w.f32_pair(n.slide);
         });
         w.vec(&self.wasps, |w, x| {
@@ -1464,7 +1466,7 @@ impl Items {
             w.f32(x.nest.0);
             w.f32(x.nest.1);
             w.f32(x.nest.2);
-            w.opt(x.target.as_ref(), |w, &t| w.usize(t));
+            w.optional_index(x.target);
             w.u64(x.retarget_at);
             w.opt(x.landed.as_ref(), |w, &t| w.u64(t));
             w.u64(x.born);
@@ -1494,7 +1496,7 @@ impl Items {
                 victims: r.vec(|r| r.usize())?,
                 since: r.u64()?,
                 gone_at: r.opt(|r| r.u64())?,
-                taker: r.opt(|r| r.usize())?,
+                taker: r.optional_index()?,
                 slide: r.f32_pair()?,
             })
         })?;
@@ -1504,7 +1506,7 @@ impl Items {
                 pos: (r.f32()?, r.f32()?, r.f32()?),
                 vel: (r.f32()?, r.f32()?, r.f32()?),
                 nest: (r.f32()?, r.f32()?, r.f32()?),
-                target: r.opt(|r| r.usize())?,
+                target: r.optional_index()?,
                 retarget_at: r.u64()?,
                 landed: r.opt(|r| r.u64())?,
                 born: r.u64()?,
