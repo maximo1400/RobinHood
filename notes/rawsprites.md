@@ -20,10 +20,7 @@ u16 x_end          // inclusive; 0xFFFF = empty row (no pixel data follows)
   4971-5067, 5553, 6025-6040, 6062-6077, 6125-7250, 9516-9616, 9983-17996, 18037-18051, 58692-58707,
   286263-286390, 387641.
 
-## Verification (observed)
-`python3 -I tools/rhsprites_raw.py verify`:
-**10,134 / 10,134 frames consume exactly `byte_size` bytes**, 0 bad; 764,582 rows, 31,832,261 span pixels; every
-`x_end < w`. Runs in ~1 s. Visual check of several PNGs: clean, correct colours, no shear.
+[data] 10,134 frames, 764,582 rows and 31,832,261 span pixels. Every frame consumes exactly `byte_size` bytes and every `x_end < w`.
 
 ## Game.exe functions (Ghidra, image base 0x400000)
 | Address | Role | Status |
