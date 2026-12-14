@@ -479,13 +479,35 @@ struct NpcAct {
 }
 
 #[derive(Debug, Clone, Copy)]
-struct NpcRun {
+struct Running<E> {
     anim: u16,
     start: u64,
     key: Option<u64>,
     len: u64,
-    effect: NpcEffect,
+    effect: E,
     fired: bool,
+}
+
+impl<E: Copy> Running<E> {
+    fn write(&self, w: &mut BinWriter, effect: fn(&mut BinWriter, E)) {
+        w.u16(self.anim);
+        w.u64(self.start);
+        w.opt(self.key.as_ref(), |w, &k| w.u64(k));
+        w.u64(self.len);
+        effect(w, self.effect);
+        w.bool(self.fired);
+    }
+
+    fn read(r: &mut BinReader<'_>, effect: fn(&mut BinReader<'_>) -> anyhow::Result<E>) -> anyhow::Result<Self> {
+        Ok(Self {
+            anim: r.u16()?,
+            start: r.u64()?,
+            key: r.opt(|r| r.u64())?,
+            len: r.u64()?,
+            effect: effect(r)?,
+            fired: r.bool()?,
+        })
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -625,7 +647,7 @@ pub struct Npc {
     /// [bin]
     pub bent: bool,
     acts: VecDeque<NpcAct>,
-    running: Option<NpcRun>,
+    running: Option<Running<NpcEffect>>,
 }
 
 impl Npc {
@@ -683,16 +705,6 @@ enum Step {
 }
 
 #[derive(Debug, Clone, Copy)]
-struct Running {
-    anim: u16,
-    start: u64,
-    key: Option<u64>,
-    len: u64,
-    effect: Effect,
-    fired: bool,
-}
-
-#[derive(Debug, Clone, Copy)]
 struct Approaching {
     goal: (f32, f32),
     aimed_at: (i32, i32),
@@ -722,7 +734,7 @@ pub struct Hero {
     resume: Option<(Vec<crate::nav::PathPoint>, bool)>,
     next_strike: usize,
     steps: VecDeque<Step>,
-    running: Option<Running>,
+    running: Option<Running<Effect>>,
     approaching: Option<Approaching>,
     /// Tick until which standing knock-down sweeps are ignored after finishing `GET_UP` (runtime-only).
     knock_grace_until: u64,
@@ -732,6 +744,18 @@ pub struct Hero {
 }
 
 impl Hero {
+    fn free_hands(&self) -> Result<(), &'static str> {
+        self.carrying.is_none().then_some(()).ok_or("carrying a body")
+    }
+
+    fn check_bow(&self, table: &AnimTable) -> Result<(), &'static str> {
+        if !table.has(ids::BOW_SHOOT) || !self.stats.as_ref().is_some_and(|s| s.has_item(ITEM_BOW)) {
+            return Err("no bow");
+        }
+        (self.arrows() != 0).then_some(()).ok_or("no arrows")
+    }
+
+
     pub fn action(&self) -> Option<u16> {
         self.running.map(|r| r.anim)
     }
@@ -1531,9 +1555,7 @@ impl Scene {
         if !order.uses_no_charge() && hero.item_count(item) == 0 {
             return Err("none left");
         }
-        if hero.carrying.is_some() {
-            return Err("carrying a body");
-        }
+        hero.free_hands()?;
         if Self::throw_range(order).is_some() {
             if self.inside_building(h) {
                 return Err("inside a building");
@@ -1546,17 +1568,13 @@ impl Scene {
     }
 
     pub fn can_order(&self, h: usize, order: Order, target: usize) -> Result<(), &'static str> {
-        if order == Order::Shield {
-            return self.can_shield(h);
-        }
-        if order == Order::LegUp {
-            return self.can_legup(h);
-        }
-        if order == Order::Disguise {
-            return self.can_disguise(h);
-        }
-        if order == Order::Spy {
-            return self.can_spy(h);
+        use Order::*;
+        match order {
+            Shield => return self.can_shield(h),
+            LegUp => return self.can_legup(h),
+            Disguise => return self.can_disguise(h),
+            Spy => return self.can_spy(h),
+            _ => {}
         }
         let hero = self.standing_hero(h)?;
         if order.item().is_some() {
@@ -1566,7 +1584,7 @@ impl Scene {
                     return Err("used on oneself");
                 }
                 // FUN_0047ac90 [bin]
-                if order == Order::EatMeat && hero.health >= HEAL_CAP {
+                if order == EatMeat && hero.health >= HEAL_CAP {
                     return Err("not hurt");
                 }
                 return Ok(());
@@ -1580,17 +1598,17 @@ impl Scene {
             }
             // 0x49c680 [bin]
             match order {
-                Order::Strangle => return self.can_grapple(target, true),
+                Strangle => return self.can_grapple(target, true),
                 // 0x58 / 0x59: enemy soldiers; a stone also needs one without full armour.
-                Order::ThrowApple | Order::Catapult if !self.is_hostile_npc(target) => {
+                ThrowApple | Catapult if !self.is_hostile_npc(target) => {
                     return Err("not an enemy soldier");
                 }
-                Order::Catapult if n.armoured => return Err("in full armour"),
+                Catapult if n.armoured => return Err("in full armour"),
                 _ => {}
             }
             return Ok(());
         }
-        if order == Order::Revive {
+        if order == Revive {
             if target == h {
                 return Err("cannot revive oneself");
             }
@@ -1602,9 +1620,7 @@ impl Scene {
             if !knocked_out && (t.state == Some(NpcState::Dead) || t.netted.is_none()) {
                 return Err("not knocked out");
             }
-            if hero.carrying.is_some() {
-                return Err("carrying a body");
-            }
+            hero.free_hands()?;
             if knocked_out
                 && (!hero
                     .stats
@@ -1616,15 +1632,13 @@ impl Scene {
             }
             return Ok(());
         }
-        if order == Order::Heal {
+        if order == Heal {
             // FUN_0047ac90 0x497e83 [bin]
             let t = self.actions.heroes.get(&target).ok_or("not a teammate")?;
             if t.state == Some(NpcState::Dead) {
                 return Err("dead");
             }
-            if hero.carrying.is_some() {
-                return Err("carrying a body");
-            }
+            hero.free_hands()?;
             let anim = if target == h { ids::HEAL_SELF } else { ids::HEAL };
             if !hero.stats.as_ref().is_some_and(|s| s.has_item(ITEM_HEAL))
                 || !AnimTable::new(self.sprites[h].object()).has(anim)
@@ -1640,10 +1654,10 @@ impl Scene {
             return Ok(());
         }
         // FUN_004df070 [bin]
-        if order == Order::Shoot && self.inside_building(h) {
+        if order == Shoot && self.inside_building(h) {
             return Err("inside a building");
         }
-        if order == Order::Shoot && self.on_ladder(h) {
+        if order == Shoot && self.on_ladder(h) {
             return Err("on a ladder");
         }
         let n = self.actions.npcs.get(&target).ok_or("not a character")?;
@@ -1654,21 +1668,16 @@ impl Scene {
         let ht = AnimTable::new(hs.object());
         let tt = AnimTable::new(self.sprites[target].object());
         match order {
-            Order::Punch => {
-                if n.down() {
-                    return Err("already down");
-                }
-                if hero.carrying.is_some() {
-                    return Err("carrying a body");
-                }
+            Punch | Shoot | Sword | Pickpocket if n.down() => return Err("already down"),
+            Carry | Search if !n.down() => return Err("not down"),
+            Tie | Finish if !matches!(n.state, NpcState::KnockedOut { .. }) => return Err("not knocked out"),
+            Punch => {
+                hero.free_hands()?;
                 self.can_grapple(target, false)?;
                 ht.has(ids::PUNCH).then_some(()).ok_or("cannot punch")
             }
-            Order::Shoot => {
+            Shoot => {
                 // Order 0x23 (`0x49c680`): a standing enemy soldier without full armour [bin].
-                if n.down() {
-                    return Err("already down");
-                }
                 if n.tied || n.netted.is_some() {
                     return Err("cannot defend");
                 }
@@ -1678,23 +1687,10 @@ impl Scene {
                 if n.armoured {
                     return Err("in full armour");
                 }
-                if hero.carrying.is_some() {
-                    return Err("carrying a body");
-                }
-                if !ht.has(ids::BOW_SHOOT)
-                    || !hero.stats.as_ref().is_some_and(|s| s.has_item(ITEM_BOW))
-                {
-                    return Err("no bow");
-                }
-                if hero.arrows() == 0 {
-                    return Err("no arrows");
-                }
-                Ok(())
+                hero.free_hands()?;
+                hero.check_bow(&ht)
             }
-            Order::Tie => {
-                if !matches!(n.state, NpcState::KnockedOut { .. }) {
-                    return Err("not knocked out");
-                }
+            Tie => {
                 if n.tied {
                     return Err("already tied");
                 }
@@ -1709,20 +1705,15 @@ impl Scene {
                 if self.level.forest && !self.is_hostile_npc(target) && !self.is_sheriff_civilian(target) {
                     return Err("friendly in the forest");
                 }
-                if hero.carrying.is_some() {
-                    return Err("carrying a body");
-                }
+                hero.free_hands()?;
                 // Heroes without stats (test rigs) keep the anim check alone.
                 (ht.has(ids::TIE_UP) && hero.stats.as_ref().is_none_or(|s| s.has_skill(SKILL_TIE)))
                     .then_some(())
                     .ok_or("cannot tie")
             }
-            Order::Finish => {
+            Finish => {
                 // `0x48c177..0x48c1cd`: out cold but alive, a soldier without full armour, lying loose
                 // (posture 3); the cursor test `0x48af40` case 3 adds: not of the player's side [bin].
-                if !matches!(n.state, NpcState::KnockedOut { .. }) {
-                    return Err("not knocked out");
-                }
                 if n.tied {
                     return Err("tied");
                 }
@@ -1732,17 +1723,12 @@ impl Scene {
                 if n.armoured {
                     return Err("in full armour");
                 }
-                if hero.carrying.is_some() {
-                    return Err("carrying a body");
-                }
+                hero.free_hands()?;
                 (ht.has(ids::FINISH_OFF) && hero.stats.as_ref().is_some_and(|s| s.has_skill(SKILL_FINISH)))
                     .then_some(())
                     .ok_or("cannot finish off")
             }
-            Order::Carry => {
-                if !n.down() {
-                    return Err("not down");
-                }
+            Carry => {
                 // 0x483160 0x4834bc 0x48325e 0x4a4c4f [bin]
                 if n.rider {
                     return Err("cannot carry a rider");
@@ -1769,13 +1755,8 @@ impl Scene {
                     .then_some(())
                     .ok_or("cannot be carried")
             }
-            Order::Sword => {
-                if n.down() {
-                    return Err("already down");
-                }
-                if hero.carrying.is_some() {
-                    return Err("carrying a body");
-                }
+            Sword => {
+                hero.free_hands()?;
                 if self.hero_strikes(h).is_empty() {
                     return Err("no sword");
                 }
@@ -1788,17 +1769,12 @@ impl Scene {
                 }
                 Ok(())
             }
-            Order::Search => {
-                if !n.down() {
-                    return Err("not down");
-                }
+            Search => {
                 // 0x48af40 0x48b217..0x48b239 0x4a4c4f [bin]
                 if n.armoured && !matches!(hero_stem(hs), "RobinHood" | "RobinTown") {
                     return Err("only Robin can search this one");
                 }
-                if hero.carrying.is_some() {
-                    return Err("carrying a body");
-                }
+                hero.free_hands()?;
                 if !ht.has(ids::SEARCH_BODY) {
                     return Err("cannot search");
                 }
@@ -1807,13 +1783,8 @@ impl Scene {
                 }
                 Ok(())
             }
-            Order::Pickpocket => {
-                if n.down() {
-                    return Err("already down");
-                }
-                if hero.carrying.is_some() {
-                    return Err("carrying a body");
-                }
+            Pickpocket => {
+                hero.free_hands()?;
                 if !ht.has(ids::PICKPOCKET) {
                     return Err("cannot pickpocket");
                 }
@@ -1825,21 +1796,7 @@ impl Scene {
                 }
                 Ok(())
             }
-            Order::Revive
-            | Order::Heal
-            | Order::ThrowApple
-            | Order::Catapult
-            | Order::ThrowPurse
-            | Order::EatMeat
-            | Order::Whistle
-            | Order::ThrowNet
-            | Order::ThrowWasps
-            | Order::SetAle
-            | Order::Strangle
-            | Order::Shield
-            | Order::LegUp
-            | Order::Disguise
-            | Order::Spy => unreachable!("handled above"),
+            _ => unreachable!("handled above"),
         }
     }
 
@@ -1892,14 +1849,16 @@ impl Scene {
 
     /// 0x4a1cc0 0x438710
     pub fn soldier_skill(&self, i: usize) -> u16 {
-        let Some(&base) = self.actions.soldier_skills.get(&i) else {
-            return 100;
-        };
-        if self.actions.enemy_soldiers.contains(&i) {
+        self.scaled_skill(i, &self.actions.soldier_skills).unwrap_or(100)
+    }
+
+    fn scaled_skill(&self, i: usize, skills: &HashMap<usize, u16>) -> Option<u16> {
+        let &base = skills.get(&i)?;
+        Some(if self.is_enemy_soldier(i) {
             sword::scale_by_difficulty(base, self.actions.difficulty, 0.5, 2.0, 100)
         } else {
             base
-        }
+        })
     }
 
     /// FUN_00569f40 [bin]
@@ -1932,17 +1891,9 @@ impl Scene {
 
     /// 0x48f9b0 0x4a1cc0 0x438710 FUN_0047ebc0 [bin]
     pub fn melee_skill(&self, i: usize) -> u16 {
-        if let Some(&s) = self.actions.pc_skills.get(&i) {
-            return s;
-        }
-        if let Some(&base) = self.actions.soldier_skills.get(&i) {
-            return if self.actions.enemy_soldiers.contains(&i) {
-                sword::scale_by_difficulty(base, self.actions.difficulty, 0.5, 2.0, 100)
-            } else {
-                base
-            };
-        }
-        0
+        self.actions.pc_skills.get(&i).copied()
+            .or_else(|| self.scaled_skill(i, &self.actions.soldier_skills))
+            .unwrap_or(0)
     }
 
     /// 0x48f9c0 0x4a5ba0 0x438710 [bin]
@@ -1950,14 +1901,7 @@ impl Scene {
         if let Some(&s) = self.actions.pc_ranged_skills.get(&i) {
             return s;
         }
-        let Some(&base) = self.actions.soldier_ranged_skills.get(&i) else {
-            return 0;
-        };
-        let scaled = if self.actions.enemy_soldiers.contains(&i) {
-            sword::scale_by_difficulty(base, self.actions.difficulty, 0.5, 2.0, 100)
-        } else {
-            base
-        };
+        let Some(scaled) = self.scaled_skill(i, &self.actions.soldier_ranged_skills) else { return 0 };
         let drunk = self.actions.npcs.get(&i).map_or(0, |n| n.drunk);
         if drunk > 0 {
             (f32::from(scaled) * (1.0 - 0.01 * f32::from(drunk))).max(0.0) as u16
@@ -1968,14 +1912,7 @@ impl Scene {
 
     /// 0x438600 0x438710 [bin]
     pub fn soldier_intel(&self, i: usize) -> u16 {
-        let Some(&base) = self.actions.soldier_intel_skills.get(&i) else {
-            return 0;
-        };
-        if self.actions.enemy_soldiers.contains(&i) {
-            sword::scale_by_difficulty(base, self.actions.difficulty, 0.5, 2.0, 100)
-        } else {
-            base
-        }
+        self.scaled_skill(i, &self.actions.soldier_intel_skills).unwrap_or(0)
     }
 
     /// Soldier of the enemy side (vfunc `+0x130` == 1).
@@ -2217,19 +2154,11 @@ impl Scene {
     /// FUN_004df070 FUN_0047b760 FUN_004dd410 [bin]
     pub fn can_shoot_target(&self, h: usize, target: usize) -> Result<(), &'static str> {
         let hero = self.standing_hero(h)?;
-        if hero.carrying.is_some() {
-            return Err("carrying a body");
-        }
+        hero.free_hands()?;
         if !self.is_shootable_target(target) {
             return Err("not a target");
         }
-        let ht = AnimTable::new(self.sprites[h].object());
-        if !ht.has(ids::BOW_SHOOT) || !hero.stats.as_ref().is_some_and(|s| s.has_item(ITEM_BOW)) {
-            return Err("no bow");
-        }
-        if hero.arrows() == 0 {
-            return Err("no arrows");
-        }
+        hero.check_bow(&AnimTable::new(self.sprites[h].object()))?;
         if self.inside_building(h) {
             return Err("inside a building"); // as `can_order` [bin]
         }
@@ -3690,92 +3619,33 @@ impl Scene {
     }
 
     pub fn npc_shoot(&mut self, i: usize, target: usize) -> bool {
+        use ids::*;
         let face = Some(target);
+        let pose = |anim| NpcAct { anim, face, effect: NpcEffect::None };
+        let shot = |anim| NpcAct { anim, face, effect: NpcEffect::Arrow { target } };
         if self.npc_bent(i) {
             // 0x47b8a0 0x472cfb [bin]
-            let act = |anim, effect| NpcAct { anim, face, effect };
-            return self.npc_queue(
-                i,
-                &[
-                    act(ids::BOW_SHOOT_DOWN, NpcEffect::Arrow { target }),
-                    act(ids::BOW_STRETCH, NpcEffect::None),
-                    act(ids::BOW_BEND, NpcEffect::None),
-                ],
-            );
+            self.npc_queue(i, &[shot(BOW_SHOOT_DOWN), pose(BOW_STRETCH), pose(BOW_BEND)])
+        } else if self.shoots_arc(i, target) && AnimTable::new(self.sprites[i].object()).has(BOW_RAISE) {
+            self.npc_queue(i, &[pose(BOW_DRAW), pose(BOW_RAISE), shot(BOW_SHOOT_ARC), pose(BOW_PUT_AWAY)])
+        } else {
+            self.npc_queue(i, &[pose(BOW_DRAW), shot(BOW_SHOOT), pose(BOW_PUT_AWAY)])
         }
-        if self.shoots_arc(i, target) && AnimTable::new(self.sprites[i].object()).has(ids::BOW_RAISE) {
-            let act = |anim, effect| NpcAct { anim, face, effect };
-            return self.npc_queue(
-                i,
-                &[
-                    act(ids::BOW_DRAW, NpcEffect::None),
-                    act(ids::BOW_RAISE, NpcEffect::None),
-                    act(ids::BOW_SHOOT_ARC, NpcEffect::Arrow { target }),
-                    act(ids::BOW_PUT_AWAY, NpcEffect::None),
-                ],
-            );
-        }
-        self.npc_queue(
-            i,
-            &[
-                NpcAct {
-                    anim: ids::BOW_DRAW,
-                    face,
-                    effect: NpcEffect::None,
-                },
-                NpcAct {
-                    anim: ids::BOW_SHOOT,
-                    face,
-                    effect: NpcEffect::Arrow { target },
-                },
-                NpcAct {
-                    anim: ids::BOW_PUT_AWAY,
-                    face,
-                    effect: NpcEffect::None,
-                },
-            ],
-        )
     }
 
     /// Sprites without anim 189 fall back to kneeling with the wake at 159 **[inf]**.
     /// FUN_00424d50 FUN_00472070 [bin]
     pub fn npc_kneel(&mut self, i: usize, body: usize, wake: bool) -> bool {
         let face = Some(body);
+        let effect = if wake { NpcEffect::Wake { target: body } } else { NpcEffect::None };
         if wake && AnimTable::new(self.sprites[i].object()).has(ids::WAKE_COMRADE) {
-            return self.npc_queue(
-                i,
-                &[NpcAct {
-                    anim: ids::WAKE_COMRADE,
-                    face,
-                    effect: NpcEffect::Wake { target: body },
-                }],
-            );
+            return self.npc_queue(i, &[NpcAct { anim: ids::WAKE_COMRADE, face, effect }]);
         }
-        let effect = if wake {
-            NpcEffect::Wake { target: body }
-        } else {
-            NpcEffect::None
-        };
-        self.npc_queue(
-            i,
-            &[
-                NpcAct {
-                    anim: ids::KNEEL_DOWN,
-                    face,
-                    effect: NpcEffect::None,
-                },
-                NpcAct {
-                    anim: ids::KNEELING,
-                    face,
-                    effect,
-                },
-                NpcAct {
-                    anim: ids::KNEEL_UP,
-                    face,
-                    effect: NpcEffect::None,
-                },
-            ],
-        )
+        self.npc_queue(i, &[
+            NpcAct { anim: ids::KNEEL_DOWN, face, effect: NpcEffect::None },
+            NpcAct { anim: ids::KNEELING, face, effect },
+            NpcAct { anim: ids::KNEEL_UP, face, effect: NpcEffect::None },
+        ])
     }
 
     /// FUN_00471090 [obs]
@@ -3877,10 +3747,7 @@ impl Scene {
             if let Some(mut r) = n.running {
                 let t = now.saturating_sub(r.start);
                 // Never on the start tick: the AI queues actions while `Scene::ai` is taken out.
-                if !r.fired
-                    && t > 0
-                    && r.key.is_none_or(|k| t >= k)
-                    && (r.key.is_some() || t >= r.len)
+                if !r.fired && t > 0 && t >= r.key.unwrap_or(r.len)
                 {
                     r.fired = true;
                     self.actions.npcs.get_mut(&i).unwrap().running = Some(r);
@@ -3980,7 +3847,7 @@ impl Scene {
                 return;
             };
             let key = key_tick(&s.object().groups[s.group]);
-            self.actions.npcs.get_mut(&i).unwrap().running = Some(NpcRun {
+            self.actions.npcs.get_mut(&i).unwrap().running = Some(Running {
                 anim: act.anim,
                 start: now,
                 key,
@@ -5786,14 +5653,7 @@ impl Actions {
                         w.f32(reach);
                     }
                 });
-                w.opt(h.running.as_ref(), |w, rn| {
-                    w.u16(rn.anim);
-                    w.u64(rn.start);
-                    w.opt(rn.key.as_ref(), |w, &k| w.u64(k));
-                    w.u64(rn.len);
-                    write_effect(w, rn.effect);
-                    w.bool(rn.fired);
-                });
+                w.opt(h.running.as_ref(), |w, run| run.write(w, write_effect));
                 w.opt(h.approaching.as_ref(), |w, ap| {
                     w.f32_pair(ap.goal);
                     w.i32(ap.aimed_at.0);
@@ -5818,7 +5678,7 @@ impl Actions {
                 w.optional_index(h.auto_counter);
                 w.opt(h.melee_lock.as_ref(), |w, &(t, o, r)| {
                     w.usize(t);
-                    w.u8(o.tag());
+                    w.order(o);
                     w.u64(r);
                 });
                 w.optional_index(h.netted);
@@ -5854,14 +5714,7 @@ impl Actions {
                     w.optional_index(act.face);
                     write_npc_effect(w, act.effect);
                 });
-                w.opt(n.running.as_ref(), |w, rn| {
-                    w.u16(rn.anim);
-                    w.u64(rn.start);
-                    w.opt(rn.key.as_ref(), |w, &k| w.u64(k));
-                    w.u64(rn.len);
-                    write_npc_effect(w, rn.effect);
-                    w.bool(rn.fired);
-                });
+                w.opt(n.running.as_ref(), |w, run| run.write(w, write_npc_effect));
             },
         );
         w.vec(&self.projectiles, |w, p| {
@@ -5941,32 +5794,14 @@ impl Actions {
             w.usize(s);
         });
         w.u8(self.difficulty);
-        let mut fatigue: Vec<_> = self.melee_fatigue.iter().map(|(&k, &v)| (k, v)).collect();
-        fatigue.sort_unstable();
-        w.vec(&fatigue, |w, &(k, v)| {
-            w.usize(k);
-            w.u16(v);
-        });
-        let mut exh: Vec<_> = self.exhausted.iter().map(|(&k, &v)| (k, v)).collect();
-        exh.sort_unstable();
-        w.vec(&exh, |w, &(k, v)| {
-            w.usize(k);
-            w.u64(v);
-        });
-        let mut grace: Vec<_> = self.npc_knock_grace.iter().map(|(&k, &v)| (k, v)).collect();
-        grace.sort_unstable();
-        w.vec(&grace, |w, &(k, v)| {
-            w.usize(k);
-            w.u64(v);
-        });
+        w.hash_map_sorted(&self.melee_fatigue, |w, &k| w.usize(k), |w, &v| w.u16(v));
+        w.hash_map_sorted(&self.exhausted, |w, &k| w.usize(k), |w, &v| w.u64(v));
+        w.hash_map_sorted(&self.npc_knock_grace, |w, &k| w.usize(k), |w, &v| w.u64(v));
         self.disguise.serialize(w);
         // Invulnerable characters (`+0x496`, cheat IMMUNITY).
         w.vec(&self.invulnerable.iter().copied().collect::<Vec<_>>(), |w, &k| w.usize(k));
         // v16: experience objects (`+0x1c4`) and hero level-ups.
-        let mut exp: Vec<_> = self.experience.iter().map(|(&k, &v)| (k, v)).collect();
-        exp.sort_unstable_by_key(|&(k, _)| k);
-        w.vec(&exp, |w, &(k, e)| {
-            w.usize(k);
+        w.hash_map_sorted(&self.experience, |w, &k| w.usize(k), |w, e| {
             for s in 0..2 {
                 w.i32(e.level[s]);
                 w.u32(e.progress[s]);
@@ -6014,16 +5849,7 @@ impl Actions {
                     t => anyhow::bail!("unknown Step tag {t}"),
                 })
             })?;
-            let running = r.opt(|r| {
-                Ok(Running {
-                    anim: r.u16()?,
-                    start: r.u64()?,
-                    key: r.opt(|r| r.u64())?,
-                    len: r.u64()?,
-                    effect: read_effect(r)?,
-                    fired: r.bool()?,
-                })
-            })?;
+            let running = r.opt(|r| Running::read(r, read_effect))?;
             let approaching = r.opt(|r| {
                 Ok(Approaching {
                     goal: r.f32_pair()?,
@@ -6048,7 +5874,7 @@ impl Actions {
             })?;
             let knock_grace_until = r.u64()?;
             let auto_counter = r.optional_index()?;
-            let melee_lock = r.opt(|r| Ok((r.usize()?, Order::from_tag(r.u8()?)?, r.u64()?)))?;
+            let melee_lock = r.opt(|r| Ok((r.usize()?, r.order()?, r.u64()?)))?;
             let netted = r.optional_index()?;
             Ok((
                 k,
@@ -6153,16 +5979,7 @@ impl Actions {
                         effect: read_npc_effect(r)?,
                     })
                 })?,
-                running: r.opt(|r| {
-                    Ok(NpcRun {
-                        anim: r.u16()?,
-                        start: r.u64()?,
-                        key: r.opt(|r| r.u64())?,
-                        len: r.u64()?,
-                        effect: read_npc_effect(r)?,
-                        fired: r.bool()?,
-                    })
-                })?,
+                running: r.opt(|r| Running::read(r, read_npc_effect))?,
             };
             Ok((k, npc))
         })?;
@@ -6422,6 +6239,10 @@ fn read_npc_effect(r: &mut BinReader<'_>) -> anyhow::Result<NpcEffect> {
 }
 
 impl BinWriter {
+    fn order(&mut self, order: Order) {
+        self.u8(order.tag());
+    }
+
     fn optional_index(&mut self, index: Option<usize>) {
         self.opt(index.as_ref(), |w, &i| w.usize(i));
     }
@@ -6441,6 +6262,10 @@ impl BinWriter {
 }
 
 impl BinReader<'_> {
+    fn order(&mut self) -> anyhow::Result<Order> {
+        Order::from_tag(self.u8()?)
+    }
+
     fn optional_index(&mut self) -> anyhow::Result<Option<usize>> {
         self.opt(|r| r.usize())
     }
@@ -6458,47 +6283,49 @@ impl BinReader<'_> {
     }
 }
 
-// Event fields follow the tick in wire order. Each codec names a reader/writer pair.
-macro_rules! event_codec {
-    ($($tag:literal => $event:ident { $($field:ident: $codec:ident),+ }),+ $(,)?) => {
-        fn write_action_event(w: &mut BinWriter, ev: &ActionEvent) {
-            match *ev {
-                $(ActionEvent::$event { tick, $($field),+ } => {
+// Fields follow the tag in wire order. Each codec names a reader/writer pair.
+macro_rules! record_codec {
+    ($ty:ident, $write:ident, $read:ident, $error:literal,
+     $($tag:literal => $variant:ident { $($field:ident: $codec:ident),+ }),+ $(,)?) => {
+        fn $write(w: &mut BinWriter, record: &$ty) {
+            match *record {
+                $($ty::$variant { $($field),+ } => {
                     w.u8($tag);
-                    w.u64(tick);
                     $(w.$codec($field);)+
                 })+
             }
         }
 
-        fn read_action_event(r: &mut BinReader<'_>) -> anyhow::Result<ActionEvent> {
+        fn $read(r: &mut BinReader<'_>) -> anyhow::Result<$ty> {
             Ok(match r.u8()? {
-                $($tag => ActionEvent::$event { tick: r.u64()?, $($field: r.$codec()?),+ },)+
-                t => anyhow::bail!("unknown ActionEvent tag {t}"),
+                $($tag => $ty::$variant { $($field: r.$codec()?),+ },)+
+                t => anyhow::bail!($error, t),
             })
         }
     };
 }
+use record_codec;
 
-event_codec! {
-    0 => Hit { target: usize, source: optional_index, hit: damage },
-    1 => KnockedOut { target: usize, until: u64 },
-    2 => Died { target: usize },
-    3 => WokeUp { target: usize },
-    4 => Tied { target: usize, by: usize },
-    5 => PickedUp { target: usize, by: usize },
-    6 => Dropped { target: usize, by: usize },
-    7 => Noise { pos: f32_pair, kind: noise_kind, radius: f32, source: usize },
-    8 => ArrowShot { by: usize, target: usize },
-    9 => ArrowLanded { pos: f32_pair, hit: optional_index },
-    10 => Crouched { hero: usize, crouched: bool },
-    11 => Cancelled { hero: usize },
-    12 => Strike { by: usize, target: usize, slot: usize, health: u16, ko: u16, parried: bool },
-    13 => Awakened { target: usize, by: usize },
-    14 => Stole { target: usize, by: usize, amount: i32 },
-    15 => Healed { target: usize, by: usize, amount: i32 },
-    16 => MissileLanded { kind: missile, pos: f32_pair, hit: optional_index },
-    17 => Whistled { by: usize },
-    18 => Exhausted { sprite: usize },
-    19 => Splash { pos: f32_pair },
+record_codec! {
+    ActionEvent, write_action_event, read_action_event, "unknown ActionEvent tag {}",
+    0 => Hit { tick: u64, target: usize, source: optional_index, hit: damage },
+    1 => KnockedOut { tick: u64, target: usize, until: u64 },
+    2 => Died { tick: u64, target: usize },
+    3 => WokeUp { tick: u64, target: usize },
+    4 => Tied { tick: u64, target: usize, by: usize },
+    5 => PickedUp { tick: u64, target: usize, by: usize },
+    6 => Dropped { tick: u64, target: usize, by: usize },
+    7 => Noise { tick: u64, pos: f32_pair, kind: noise_kind, radius: f32, source: usize },
+    8 => ArrowShot { tick: u64, by: usize, target: usize },
+    9 => ArrowLanded { tick: u64, pos: f32_pair, hit: optional_index },
+    10 => Crouched { tick: u64, hero: usize, crouched: bool },
+    11 => Cancelled { tick: u64, hero: usize },
+    12 => Strike { tick: u64, by: usize, target: usize, slot: usize, health: u16, ko: u16, parried: bool },
+    13 => Awakened { tick: u64, target: usize, by: usize },
+    14 => Stole { tick: u64, target: usize, by: usize, amount: i32 },
+    15 => Healed { tick: u64, target: usize, by: usize, amount: i32 },
+    16 => MissileLanded { tick: u64, kind: missile, pos: f32_pair, hit: optional_index },
+    17 => Whistled { tick: u64, by: usize },
+    18 => Exhausted { tick: u64, sprite: usize },
+    19 => Splash { tick: u64, pos: f32_pair },
 }

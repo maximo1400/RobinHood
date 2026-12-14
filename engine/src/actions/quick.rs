@@ -520,12 +520,7 @@ impl QuickActions {
         w.opt(self.planning.as_ref(), |w, &s| w.usize(s));
         let fresh: Vec<usize> = self.fresh.iter().copied().collect();
         w.vec(&fresh, |w, &h| w.usize(h));
-        let playback: Vec<(&usize, &VecDeque<QuickCommand>)> = self.playback.iter().collect();
-        w.vec(&playback, |w, (h, q)| {
-            w.usize(**h);
-            let q: Vec<&QuickCommand> = q.iter().collect();
-            w.vec(&q, |w, c| write_command(w, c));
-        });
+        w.btree_map(&self.playback, |w, &h| w.usize(h), |w, q| w.deque(q, write_command));
         let issued: Vec<usize> = self.issued.iter().copied().collect();
         w.vec(&issued, |w, &h| w.usize(h));
     }
@@ -555,100 +550,21 @@ impl QuickActions {
     }
 }
 
-fn write_command(w: &mut BinWriter, c: &QuickCommand) {
-    match *c {
-        QuickCommand::Move { hero, target, run } => {
-            w.u8(0);
-            w.usize(hero);
-            w.f32_pair(target);
-            w.bool(run);
-        }
-        QuickCommand::Action { hero, order, target } => {
-            w.u8(1);
-            w.usize(hero);
-            w.u8(order.tag());
-            w.usize(target);
-        }
-        QuickCommand::Context { hero, target, modifier } => {
-            w.u8(2);
-            w.usize(hero);
-            w.usize(target);
-            w.bool(modifier);
-        }
-        QuickCommand::Collect { hero, scroll } => {
-            w.u8(3);
-            w.usize(hero);
-            w.usize(scroll);
-        }
-        QuickCommand::ActionAt { hero, order, at } => {
-            w.u8(4);
-            w.usize(hero);
-            w.u8(order.tag());
-            w.f32_pair(at);
-        }
-        QuickCommand::ShootTarget { hero, order, target } => {
-            w.u8(5);
-            w.usize(hero);
-            w.u8(order.tag());
-            w.usize(target);
-        }
-        QuickCommand::Bonus { hero, bonus } => {
-            w.u8(6);
-            w.usize(hero);
-            w.usize(bonus);
-        }
-        QuickCommand::Drop { hero } => {
-            w.u8(7);
-            w.usize(hero);
-        }
-        QuickCommand::Crouch { hero, crouch } => {
-            w.u8(8);
-            w.usize(hero);
-            w.bool(crouch);
-        }
-        QuickCommand::MoveInto { hero, area, target, run } => {
-            w.u8(9);
-            w.usize(hero);
-            w.usize(area);
-            w.f32_pair(target);
-            w.bool(run);
-        }
-        QuickCommand::Door { hero, link, run } => {
-            w.u8(10);
-            w.usize(hero);
-            w.usize(link);
-            w.bool(run);
-        }
-        QuickCommand::Interact { hero, target } => {
-            w.u8(11);
-            w.usize(hero);
-            w.usize(target);
-        }
-        QuickCommand::Mount { hero, base } => {
-            w.u8(12);
-            w.usize(hero);
-            w.usize(base);
-        }
-    }
-}
-
-fn read_command(r: &mut BinReader<'_>) -> anyhow::Result<QuickCommand> {
-    Ok(match r.u8()? {
-        0 => QuickCommand::Move { hero: r.usize()?, target: r.f32_pair()?, run: r.bool()? },
-        1 => QuickCommand::Action { hero: r.usize()?, order: Order::from_tag(r.u8()?)?, target: r.usize()? },
-        2 => QuickCommand::Context { hero: r.usize()?, target: r.usize()?, modifier: r.bool()? },
-        3 => QuickCommand::Collect { hero: r.usize()?, scroll: r.usize()? },
-        4 => QuickCommand::ActionAt { hero: r.usize()?, order: Order::from_tag(r.u8()?)?, at: r.f32_pair()? },
-        5 => QuickCommand::ShootTarget { hero: r.usize()?, order: Order::from_tag(r.u8()?)?, target: r.usize()? },
-        6 => QuickCommand::Bonus { hero: r.usize()?, bonus: r.usize()? },
-        7 => QuickCommand::Drop { hero: r.usize()? },
-        8 => QuickCommand::Crouch { hero: r.usize()?, crouch: r.bool()? },
-        9 => QuickCommand::MoveInto { hero: r.usize()?, area: r.usize()?, target: r.f32_pair()?, run: r.bool()? },
-        10 => QuickCommand::Door { hero: r.usize()?, link: r.usize()?, run: r.bool()? },
-        11 => QuickCommand::Interact { hero: r.usize()?, target: r.usize()? },
-        12 => QuickCommand::Mount { hero: r.usize()?, base: r.usize()? },
-        t => anyhow::bail!("bad QuickCommand tag {t}"),
-    })
+super::record_codec! {
+    QuickCommand, write_command, read_command, "bad QuickCommand tag {}",
+    0 => Move { hero: usize, target: f32_pair, run: bool },
+    1 => Action { hero: usize, order: order, target: usize },
+    2 => Context { hero: usize, target: usize, modifier: bool },
+    3 => Collect { hero: usize, scroll: usize },
+    4 => ActionAt { hero: usize, order: order, at: f32_pair },
+    5 => ShootTarget { hero: usize, order: order, target: usize },
+    6 => Bonus { hero: usize, bonus: usize },
+    7 => Drop { hero: usize },
+    8 => Crouch { hero: usize, crouch: bool },
+    9 => MoveInto { hero: usize, area: usize, target: f32_pair, run: bool },
+    10 => Door { hero: usize, link: usize, run: bool },
+    11 => Interact { hero: usize, target: usize },
+    12 => Mount { hero: usize, base: usize },
 }
 
 #[cfg(test)]
