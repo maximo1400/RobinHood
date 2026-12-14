@@ -51,6 +51,10 @@ impl BinWriter {
         &self.buf
     }
 
+    pub fn put<T: Bin>(&mut self, v: &T) {
+        v.write(self);
+    }
+
     pub fn raw(&mut self, bytes: &[u8]) {
         self.buf.extend_from_slice(bytes);
     }
@@ -199,6 +203,10 @@ impl<'a> BinReader<'a> {
         }
     }
 
+    pub fn get<T: Bin>(&mut self) -> Result<T> {
+        T::read(self)
+    }
+
     pub fn remaining(&self) -> usize {
         self.data.len().saturating_sub(self.pos)
     }
@@ -344,152 +352,251 @@ impl<'a> BinReader<'a> {
     }
 }
 
-pub fn write_sequence(w: &mut BinWriter, seq: &Sequence) {
-    w.vec(&seq.steps, |w, step| {
-        w.u32(step.level);
-        write_recorded_action(w, &step.action);
-    });
+/// One layout for both directions.
+pub trait Bin: Sized {
+    fn write(&self, w: &mut BinWriter);
+    fn read(r: &mut BinReader<'_>) -> Result<Self>;
 }
 
-pub fn read_sequence(r: &mut BinReader<'_>) -> Result<Sequence> {
-    let steps = r.vec(|r| {
-        let level = r.u32()?;
-        let action = read_recorded_action(r)?;
-        Ok(SequenceStep { level, action })
-    })?;
-    Ok(Sequence { steps })
+/// The saved part of a value that already exists (the scene supplies the rest).
+pub trait Part {
+    fn save(&self, w: &mut BinWriter);
+    fn load(&mut self, r: &mut BinReader<'_>) -> Result<()>;
 }
 
-fn write_recorded_action(w: &mut BinWriter, a: &RecordedAction) {
-    use RecordedAction as A;
-    match *a {
-        A::ScrollCameraTo { location } => { w.u8(0); w.u32(location); }
-        A::JumpCameraTo { location } => { w.u8(1); w.u32(location); }
-        A::SetZoom { zoom } => { w.u8(2); w.f32(zoom); }
-        A::DisplayMap { state } => { w.u8(3); w.i32(state); }
-        A::ActionAvailable { pc, action, available } => { w.u8(4); w.u32(pc); w.i32(action); w.bool(available); }
-        A::CharacterAvailable { pc, available } => { w.u8(5); w.u32(pc); w.bool(available); }
-        A::LockCameraOn { actor } => { w.u8(6); w.u32(actor); }
-        A::ClearCameraLock => { w.u8(7); }
-        A::PlayDialog { text_id } => { w.u8(8); w.i32(text_id); }
-        A::MoveCameraTo { location, speed } => { w.u8(9); w.u32(location); w.i32(speed); }
-        A::SendMessage { target, msg } => { w.u8(10); w.u32(target); w.i32(msg); }
-        A::SendMessageWithArguments { target, msg, arg1, arg2 } => {
-            w.u8(11); w.u32(target); w.i32(msg); w.i32(arg1); w.i32(arg2);
+/// [`Part`] from a field list, in file order.
+macro_rules! part {
+    ($t:ty { $($($f:ident).+),* $(,)? }) => {
+        impl Part for $t {
+            fn save(&self, w: &mut BinWriter) {
+                $(w.put(&self.$($f).+);)*
+            }
+            fn load(&mut self, r: &mut BinReader<'_>) -> Result<()> {
+                $(self.$($f).+ = r.get()?;)*
+                Ok(())
+            }
         }
-        A::Move { actor, location, style } => { w.u8(12); w.u32(actor); w.u32(location); w.i32(style); }
-        A::EnterGame { actor, location, dir, style } => {
-            w.u8(13); w.u32(actor); w.u32(location); w.i32(dir); w.i32(style);
+    };
+}
+
+/// [`Bin`] for a struct (or one-variant enum) from its field list, in file order. `name since N = old` is a field
+/// added in save version N.
+macro_rules! record {
+    ($t:ty { $($body:tt)* }) => { record!($t => Self { $($body)* }); };
+    ($t:ty => $($p:ident)::+ { $($f:ident $(since $v:literal = $old:expr)?),* $(,)? }) => {
+        impl Bin for $t {
+            fn write(&self, w: &mut BinWriter) {
+                let $($p)::+ { $($f),* } = self;
+                $(record!(@write w, $f $(, $v)?);)*
+            }
+            fn read(r: &mut BinReader<'_>) -> Result<Self> {
+                Ok($($p)::+ { $($f: record!(@read r $(, $v, $old)?)),* })
+            }
         }
-        A::MoveAndFace { actor, location, dir, style } => {
-            w.u8(14); w.u32(actor); w.u32(location); w.i32(dir); w.i32(style);
+    };
+    (@write $w:ident, $f:ident) => { $w.put($f) };
+    (@write $w:ident, $f:ident, $v:literal) => { $w.since($v, |w| w.put($f)) };
+    (@read $r:ident) => { $r.get()? };
+    (@read $r:ident, $v:literal, $old:expr) => { $r.since($v, |r| r.get())?.unwrap_or($old) };
+}
+
+/// [`Bin`] for an enum: a `u8` tag, then the variant's fields.
+macro_rules! tagged {
+    ($t:ty, $name:literal { $($tag:literal => $v:ident $({ $($f:ident),* })? $(($($a:ident),*))?),* $(,)? }) => {
+        impl Bin for $t {
+            fn write(&self, w: &mut BinWriter) {
+                match self {
+                    $(Self::$v $({ $($f),* })? $(($($a),*))? => {
+                        w.u8($tag);
+                        $($(w.put($f);)*)?
+                        $($(w.put($a);)*)?
+                    })*
+                }
+            }
+            fn read(r: &mut BinReader<'_>) -> Result<Self> {
+                Ok(match r.u8()? {
+                    $($tag => Self::$v $({ $($f: r.get()?),* })? $(($(tagged!(@get r $a)),*))?,)*
+                    t => bail!(concat!("unknown ", $name, " tag {}"), t),
+                })
+            }
         }
-        A::TurnTo { actor, location } => { w.u8(15); w.u32(actor); w.u32(location); }
-        A::PlayAnim { actor, anim_id } => { w.u8(16); w.u32(actor); w.i32(anim_id); }
-        A::PlayAnimLoop { actor, anim_id } => { w.u8(17); w.u32(actor); w.i32(anim_id); }
-        A::PlayAnimFreeze { actor, anim_id } => { w.u8(18); w.u32(actor); w.i32(anim_id); }
-        A::LockAI { actor } => { w.u8(19); w.u32(actor); }
-        A::UnlockAI { actor } => { w.u8(20); w.u32(actor); }
-        A::LockUser => { w.u8(21); }
-        A::UnlockUser => { w.u8(22); }
-        A::Timer { ticks } => { w.u8(23); w.i32(ticks); }
-        A::SeekActor { actor, target, style, distance } => {
-            w.u8(24); w.u32(actor); w.u32(target); w.i32(style); w.f32(distance);
+    };
+    (@get $r:ident $a:ident) => {{
+        let $a = $r.get()?;
+        $a
+    }};
+}
+pub(super) use {part, record, tagged};
+
+macro_rules! bin_primitive {
+    ($($t:ident)*) => {$(
+        impl Bin for $t {
+            fn write(&self, w: &mut BinWriter) {
+                w.$t(*self);
+            }
+            fn read(r: &mut BinReader<'_>) -> Result<Self> {
+                r.$t()
+            }
         }
-        A::Action { actor, action, arg } => { w.u8(25); w.u32(actor); w.i32(action); w.i32(arg); }
-        A::ReplaceAnim { actor, old_anim_id, new_anim_id } => {
-            w.u8(26); w.u32(actor); w.i32(old_anim_id); w.i32(new_anim_id);
+    )*};
+}
+bin_primitive!(bool u8 u16 i16 u32 i32 u64 usize f32 f64);
+
+macro_rules! bin_tuple {
+    ($($t:ident $i:tt),*) => {
+        impl<$($t: Bin),*> Bin for ($($t,)*) {
+            fn write(&self, w: &mut BinWriter) {
+                $(self.$i.write(w);)*
+            }
+            fn read(r: &mut BinReader<'_>) -> Result<Self> {
+                Ok(($($t::read(r)?,)*))
+            }
         }
-        A::RestoreAnim { actor, anim_id } => { w.u8(27); w.u32(actor); w.i32(anim_id); }
-        A::SpeakPC { pc, text_id, arg } => { w.u8(28); w.u32(pc); w.i32(text_id); w.i32(arg); }
-        A::TakeCorpse { pc, corpse, run } => { w.u8(29); w.u32(pc); w.u32(corpse); w.bool(run); }
-        A::EnterBuilding { actor, location, style } => { w.u8(30); w.u32(actor); w.u32(location); w.i32(style); }
-        A::LeaveCorpse { pc } => { w.u8(31); w.u32(pc); }
-        A::RestartAnimation { anim } => { w.u8(32); w.u32(anim); }
-        A::StartMobileElement { id } => { w.u8(33); w.i32(id); }
-        A::StopMobileElement { id } => { w.u8(34); w.i32(id); }
-        A::Speak { human, text_id } => { w.u8(35); w.u32(human); w.i32(text_id); }
-        A::SeekActorMessage { actor, target, style, distance, msg_target, msg } => {
-            w.u8(36); w.u32(actor); w.u32(target); w.i32(style); w.f32(distance); w.u32(msg_target); w.i32(msg);
+    };
+}
+bin_tuple!(A 0, B 1);
+bin_tuple!(A 0, B 1, C 2);
+bin_tuple!(A 0, B 1, C 2, D 3);
+
+impl<T: Bin + Copy + Default, const N: usize> Bin for [T; N] {
+    fn write(&self, w: &mut BinWriter) {
+        self.iter().for_each(|v| v.write(w));
+    }
+    fn read(r: &mut BinReader<'_>) -> Result<Self> {
+        let mut out = [T::default(); N];
+        for v in &mut out {
+            *v = T::read(r)?;
         }
-        A::SeekActorMessageWithArguments { actor, target, style, distance, msg_target, msg, arg1, arg2 } => {
-            w.u8(37); w.u32(actor); w.u32(target); w.i32(style); w.f32(distance); w.u32(msg_target); w.i32(msg);
-            w.i32(arg1); w.i32(arg2);
-        }
-        A::ActiveMobileElement { id } => { w.u8(38); w.i32(id); }
-        A::DeactivateMobileElement { id } => { w.u8(39); w.i32(id); }
-        A::DisplayPopupText { text_id } => { w.u8(40); w.i32(text_id); }
-        A::MoveNear { actor, location, style, distance } => {
-            w.u8(41); w.u32(actor); w.u32(location); w.i32(style); w.i32(distance);
-        }
-        A::FreezeAll { freeze } => { w.u8(42); w.bool(freeze); }
-        A::UnBlip { actor } => { w.u8(43); w.u32(actor); }
+        Ok(out)
     }
 }
 
-fn read_recorded_action(r: &mut BinReader<'_>) -> Result<RecordedAction> {
-    use RecordedAction as A;
-    Ok(match r.u8()? {
-        0 => A::ScrollCameraTo { location: r.u32()? },
-        1 => A::JumpCameraTo { location: r.u32()? },
-        2 => A::SetZoom { zoom: r.f32()? },
-        3 => A::DisplayMap { state: r.i32()? },
-        4 => A::ActionAvailable { pc: r.u32()?, action: r.i32()?, available: r.bool()? },
-        5 => A::CharacterAvailable { pc: r.u32()?, available: r.bool()? },
-        6 => A::LockCameraOn { actor: r.u32()? },
-        7 => A::ClearCameraLock,
-        8 => A::PlayDialog { text_id: r.i32()? },
-        9 => A::MoveCameraTo { location: r.u32()?, speed: r.i32()? },
-        10 => A::SendMessage { target: r.u32()?, msg: r.i32()? },
-        11 => A::SendMessageWithArguments { target: r.u32()?, msg: r.i32()?, arg1: r.i32()?, arg2: r.i32()? },
-        12 => A::Move { actor: r.u32()?, location: r.u32()?, style: r.i32()? },
-        13 => A::EnterGame { actor: r.u32()?, location: r.u32()?, dir: r.i32()?, style: r.i32()? },
-        14 => A::MoveAndFace { actor: r.u32()?, location: r.u32()?, dir: r.i32()?, style: r.i32()? },
-        15 => A::TurnTo { actor: r.u32()?, location: r.u32()? },
-        16 => A::PlayAnim { actor: r.u32()?, anim_id: r.i32()? },
-        17 => A::PlayAnimLoop { actor: r.u32()?, anim_id: r.i32()? },
-        18 => A::PlayAnimFreeze { actor: r.u32()?, anim_id: r.i32()? },
-        19 => A::LockAI { actor: r.u32()? },
-        20 => A::UnlockAI { actor: r.u32()? },
-        21 => A::LockUser,
-        22 => A::UnlockUser,
-        23 => A::Timer { ticks: r.i32()? },
-        24 => A::SeekActor { actor: r.u32()?, target: r.u32()?, style: r.i32()?, distance: r.f32()? },
-        25 => A::Action { actor: r.u32()?, action: r.i32()?, arg: r.i32()? },
-        26 => A::ReplaceAnim { actor: r.u32()?, old_anim_id: r.i32()?, new_anim_id: r.i32()? },
-        27 => A::RestoreAnim { actor: r.u32()?, anim_id: r.i32()? },
-        28 => A::SpeakPC { pc: r.u32()?, text_id: r.i32()?, arg: r.i32()? },
-        29 => A::TakeCorpse { pc: r.u32()?, corpse: r.u32()?, run: r.bool()? },
-        30 => A::EnterBuilding { actor: r.u32()?, location: r.u32()?, style: r.i32()? },
-        31 => A::LeaveCorpse { pc: r.u32()? },
-        32 => A::RestartAnimation { anim: r.u32()? },
-        33 => A::StartMobileElement { id: r.i32()? },
-        34 => A::StopMobileElement { id: r.i32()? },
-        35 => A::Speak { human: r.u32()?, text_id: r.i32()? },
-        36 => A::SeekActorMessage {
-            actor: r.u32()?,
-            target: r.u32()?,
-            style: r.i32()?,
-            distance: r.f32()?,
-            msg_target: r.u32()?,
-            msg: r.i32()?,
-        },
-        37 => A::SeekActorMessageWithArguments {
-            actor: r.u32()?,
-            target: r.u32()?,
-            style: r.i32()?,
-            distance: r.f32()?,
-            msg_target: r.u32()?,
-            msg: r.i32()?,
-            arg1: r.i32()?,
-            arg2: r.i32()?,
-        },
-        38 => A::ActiveMobileElement { id: r.i32()? },
-        39 => A::DeactivateMobileElement { id: r.i32()? },
-        40 => A::DisplayPopupText { text_id: r.i32()? },
-        41 => A::MoveNear { actor: r.u32()?, location: r.u32()?, style: r.i32()?, distance: r.i32()? },
-        42 => A::FreezeAll { freeze: r.bool()? },
-        43 => A::UnBlip { actor: r.u32()? },
-        tag => bail!("unknown RecordedAction tag {tag}"),
-    })
+impl Bin for String {
+    fn write(&self, w: &mut BinWriter) {
+        w.str(self);
+    }
+    fn read(r: &mut BinReader<'_>) -> Result<Self> {
+        r.str()
+    }
+}
+
+impl<T: Bin> Bin for Box<T> {
+    fn write(&self, w: &mut BinWriter) {
+        T::write(self, w);
+    }
+    fn read(r: &mut BinReader<'_>) -> Result<Self> {
+        T::read(r).map(Box::new)
+    }
+}
+
+impl<T: Bin> Bin for Option<T> {
+    fn write(&self, w: &mut BinWriter) {
+        w.opt(self.as_ref(), |w, v| v.write(w));
+    }
+    fn read(r: &mut BinReader<'_>) -> Result<Self> {
+        r.opt(T::read)
+    }
+}
+
+impl<T: Bin> Bin for Vec<T> {
+    fn write(&self, w: &mut BinWriter) {
+        w.vec(self, |w, v| v.write(w));
+    }
+    fn read(r: &mut BinReader<'_>) -> Result<Self> {
+        r.vec(T::read)
+    }
+}
+
+impl<T: Bin> Bin for VecDeque<T> {
+    fn write(&self, w: &mut BinWriter) {
+        w.deque(self, |w, v| v.write(w));
+    }
+    fn read(r: &mut BinReader<'_>) -> Result<Self> {
+        r.deque(T::read)
+    }
+}
+
+impl<T: Bin + Ord> Bin for BTreeSet<T> {
+    fn write(&self, w: &mut BinWriter) {
+        w.btree_set(self, |w, v| v.write(w));
+    }
+    fn read(r: &mut BinReader<'_>) -> Result<Self> {
+        r.btree_set(T::read)
+    }
+}
+
+impl<K: Bin + Ord, V: Bin> Bin for BTreeMap<K, V> {
+    fn write(&self, w: &mut BinWriter) {
+        w.btree_map(self, |w, k| k.write(w), |w, v| v.write(w));
+    }
+    fn read(r: &mut BinReader<'_>) -> Result<Self> {
+        r.btree_map(K::read, V::read)
+    }
+}
+
+/// Written in key order.
+impl<K: Bin + Ord + Clone + Hash, V: Bin + Clone> Bin for HashMap<K, V> {
+    fn write(&self, w: &mut BinWriter) {
+        w.hash_map_sorted(self, |w, k| k.write(w), |w, v| v.write(w));
+    }
+    fn read(r: &mut BinReader<'_>) -> Result<Self> {
+        r.hash_map(K::read, V::read)
+    }
+}
+
+record!(Sequence { steps });
+record!(SequenceStep { level, action });
+tagged!(RecordedAction, "RecordedAction" {
+    0 => ScrollCameraTo { location },
+    1 => JumpCameraTo { location },
+    2 => SetZoom { zoom },
+    3 => DisplayMap { state },
+    4 => ActionAvailable { pc, action, available },
+    5 => CharacterAvailable { pc, available },
+    6 => LockCameraOn { actor },
+    7 => ClearCameraLock,
+    8 => PlayDialog { text_id },
+    9 => MoveCameraTo { location, speed },
+    10 => SendMessage { target, msg },
+    11 => SendMessageWithArguments { target, msg, arg1, arg2 },
+    12 => Move { actor, location, style },
+    13 => EnterGame { actor, location, dir, style },
+    14 => MoveAndFace { actor, location, dir, style },
+    15 => TurnTo { actor, location },
+    16 => PlayAnim { actor, anim_id },
+    17 => PlayAnimLoop { actor, anim_id },
+    18 => PlayAnimFreeze { actor, anim_id },
+    19 => LockAI { actor },
+    20 => UnlockAI { actor },
+    21 => LockUser,
+    22 => UnlockUser,
+    23 => Timer { ticks },
+    24 => SeekActor { actor, target, style, distance },
+    25 => Action { actor, action, arg },
+    26 => ReplaceAnim { actor, old_anim_id, new_anim_id },
+    27 => RestoreAnim { actor, anim_id },
+    28 => SpeakPC { pc, text_id, arg },
+    29 => TakeCorpse { pc, corpse, run },
+    30 => EnterBuilding { actor, location, style },
+    31 => LeaveCorpse { pc },
+    32 => RestartAnimation { anim },
+    33 => StartMobileElement { id },
+    34 => StopMobileElement { id },
+    35 => Speak { human, text_id },
+    36 => SeekActorMessage { actor, target, style, distance, msg_target, msg },
+    37 => SeekActorMessageWithArguments { actor, target, style, distance, msg_target, msg, arg1, arg2 },
+    38 => ActiveMobileElement { id },
+    39 => DeactivateMobileElement { id },
+    40 => DisplayPopupText { text_id },
+    41 => MoveNear { actor, location, style, distance },
+    42 => FreezeAll { freeze },
+    43 => UnBlip { actor },
+});
+
+pub fn write_sequence(w: &mut BinWriter, seq: &Sequence) {
+    seq.write(w);
+}
+
+pub fn read_sequence(r: &mut BinReader<'_>) -> Result<Sequence> {
+    Sequence::read(r)
 }

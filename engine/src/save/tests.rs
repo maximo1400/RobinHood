@@ -1,4 +1,5 @@
 use super::*;
+use crate::save::mission::save_snapshot;
 use crate::actions::Order;
 use crate::campaign::Campaign;
 use crate::gamedata::test_game_data;
@@ -605,7 +606,7 @@ fn verify_mission_determinism(mission: &str, n_ticks: u64, m_ticks: u64) {
         music_pos_secs: 4.25,
         quick_actions: Default::default(),
     };
-    save_mission_to(&save_path, &hdr_n, &st_n, &scene_a, rt_a.as_ref()).unwrap();
+    save_snapshot(&save_path, &hdr_n, &st_n, &scene_a, rt_a.as_ref(), &[], None).unwrap();
 
     // Header check & CRC tampering check.
     let raw_bytes = std::fs::read(&save_path).unwrap();
@@ -695,7 +696,7 @@ fn custom_team_mission_save_round_trip() {
         selected_heroes: scene_a.heroes().into_iter().take(2).collect(),
         ..Default::default()
     };
-    save_mission_to_with_team(&save_path, &hdr, &st, &scene_a, rt_a.as_ref(), &team).unwrap();
+    save_snapshot(&save_path, &hdr, &st, &scene_a, rt_a.as_ref(), &team, None).unwrap();
 
     // Self-contained load (no sidecar): decoded.team restores the exact custom team.
     let decoded = load_mission_from(&save_path).unwrap();
@@ -782,7 +783,7 @@ fn beggar_payment_round_trip() {
         difficulty: Difficulty::Medium,
     };
     let st = SessionState { sim_tick: t, ..Default::default() };
-    save_mission_to(&save_path, &hdr, &st, &scene_a, rt_a.as_ref()).unwrap();
+    save_snapshot(&save_path, &hdr, &st, &scene_a, rt_a.as_ref(), &[], None).unwrap();
 
     let decoded = load_mission_from(&save_path).unwrap();
     assert_eq!(decoded.header.version, SAVE_VERSION);
@@ -852,7 +853,7 @@ fn minimap_reveal_queue_round_trip() {
         minimap_reveal: hud_a.reveal.clone(),
         ..Default::default()
     };
-    save_mission_to(&save_path, &hdr, &st, &scene_a, rt_a.as_ref()).unwrap();
+    save_snapshot(&save_path, &hdr, &st, &scene_a, rt_a.as_ref(), &[], None).unwrap();
 
     let decoded = load_mission_from(&save_path).unwrap();
     assert_eq!(decoded.header.version, SAVE_VERSION);

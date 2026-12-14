@@ -21,9 +21,7 @@ pub use campaign::{
 };
 pub use mission::{
     DecodedSave, MIN_SAVE_VERSION, SAVE_MAGIC, SAVE_VERSION, SaveHeader, SaveSlotInfo, SessionState, decode_mission_save,
-    decode_save_header, delete_slot, encode_mission_save, encode_mission_save_with_team,
-    format_timestamp, list_slots, load_from_slot, load_mission_from, now_unix_secs,
-    save_mission_to, save_mission_to_with_team, save_to_slot, save_to_slot_with_team,
+    decode_save_header, delete_slot, encode_mission_save, encode_mission_save_with_team, format_timestamp, list_slots, load_from_slot, load_mission_from, now_unix_secs,
 };
 pub use paths::{
     DEFAULT_PROFILE_NAME, MAX_PROFILE_NAME_LEN, MAX_PROFILES, PROFILES_VERSION, PlayerProfile,
