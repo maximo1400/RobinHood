@@ -2,13 +2,9 @@
 
 Tool: `tools/rhlevel.py` (`tags`, `dump FILE [--json OUT]`, `actors RHM [--json OUT]`, `check [FILE...]`,
 `overlay RHP MAP OUT.png [--rhm RHM] [--scale N]`).
-Samples: `extracted/levels/` (JSON dumps of Croisement01.rhp, lincoln.rhp, Emb01_FoA_EC.rhm, H01_Lin_VL.rhm;
-actor lists `*.actors.json`; overlay PNGs `Croisement01_Emb01_overlay.png`, `lincoln_H01_overlay.png`, and with actors
-`Croisement01_Emb01_actors.png`, `lincoln_H01_actors.png`).
 
-Status: **everything parses to the exact byte**: all 13 `.rhp` chunk types in 9 files, all 10 `.rhm` chunk types
-and all BOYZ/HIRN sub-chunks in 39 files (`rhlevel.py check` → `48/48 files … 507 chunks ok`). Sub-chunk handlers
-raise on any leftover byte, so "ok" covers every sub-chunk. Remaining unknowns are field *meanings*, not lengths.
+[obs] 9 levels (13 chunk types), 39 missions (10 types plus BOYZ/HIRN subchunks), 507 chunks. All lengths known.
+
 `.rhm` parsing needs `DATA/Configuration/profile.cpf` (character type tables, see below) because the OILE record
 length depends on the civilian's class.
 
@@ -238,7 +234,7 @@ follows, FUN_00550f60), `u32 path_start` (+0x184, FUN_005505b0; **[inf]** waypoi
 10 entries (one `chariotNN` cart per Emb*/Tac* convoy mission).
 
 ### HIRN sub-chunks [obs]
-- `HOLE` (FUN_005223f0): `{s16 x, y, u16 area, u16 a, u16 b}` (round 1).
+- `HOLE` (FUN_005223f0): `{s16 x, y, u16 area, u16 a, u16 b}`.
 - `BUSH` (FUN_005215f0): `{s16 x, s16 y, s16 area, u16 layer}`, bush hiding spots (up to 609 per mission).
 - `POW ` (FUN_004faaa0): `{s16 x, y, u32 dir, u32, u16, s16 area, u16 layer}`; the area must have flags 1|2 or the
   engine warns (RHfastfindgrid.cpp); builds a 0xbc object (door-like, FUN_0051aa00) **[unk purpose]**.
@@ -291,8 +287,16 @@ A list; order = SCOT, TOTO, OILE, BORG, BOOM, SKRO, TING, each in file order. Ev
 - profile.cpf: FUN_00564580 (ctor/load), sections FUN_00568e00, FUN_00569f40, FUN_00565490, FUN_0056a7d0, FUN_00566570, FUN_00564ea0;
   SBGeoBound FUN_00607c70 (4×f32+u8), SBGeoPoint FUN_005fc2a0 (2×f32).
 
+## Index spaces and record counts
+- Walk `area` index space (`level+0x4064`): STAT pushes each walk area followed by each of its holes (`0x4eb4d3`, `0x4eb743`); indexing that flat (area + holes) list matches 100% of on-walk-area actors in all 39 missions.
+- `sight_area` (`level+0x4144`) indexes WOAW obstacles (`0x4ef5ee`).
+- BORG `path2` is -1 on 2,152 of 2,463 soldiers (311 valid RAIL indices).
+- SCOT `last` is 0 for every entry in 26/39 missions; it selects a fixed hero when non-zero (see `notes/animation.md`).
+- CAVE: entry count = FARM entries with kind != 0 (39/39); `actorIdx` indexes `engine+0x48dc` (`0x4c2018`, `0x4d8460`).
+- TING's nested WOAW has no leading `areas[]` (unlike the `.rhp` WOAW).
+
 ## Open questions
-- FACE mask encoding; how it is composited (probably foreground occlusion of the backdrop).
+
 - STAT graph semantics (what the per-node byte list and the edge `extra` lists are; probably cell bitmaps or visibility).
 - Field names in door (`FUN_0051b2a0`), patch, and WOAW flags.
 - Actor field meanings still open: `action` id → behaviour names, BORG `b_a38`/`u_a20`, `path2` semantics, SCOT `flags`/`last`, BOOM `u168`/`u2`, TING second u32, the `sight_area` table (+0x4144).
@@ -300,11 +304,3 @@ A list; order = SCOT, TOTO, OILE, BORG, BOOM, SKRO, TING, each in file order. Ev
 - Inventory/equipment is not stored per actor in the mission; it seems to come from the profile class and scripts **[inf]**.
 - FOOT trailing u32 and SPOK's last u32.
 - The RAIL waypoint `isScript` payload is RHD script text ("Structural error in RHD: a Waypoint…"); not decoded here.
-
-## Corrections from the round-2 review
-- Walk `area` index space (`level+0x4064`): STAT pushes each walk area followed by each of its holes (`0x4eb4d3`, `0x4eb743`); indexing that flat (area + holes) list matches 100% of on-walk-area actors in all 39 missions.
-- `sight_area` (`level+0x4144`) indexes WOAW obstacles (`0x4ef5ee`).
-- BORG `path2` is -1 on 2,152 of 2,463 soldiers (311 valid RAIL indices).
-- SCOT `last` is 0 for every entry in 26/39 missions; it selects a fixed hero when non-zero (see `notes/animation.md`).
-- CAVE: entry count = FARM entries with kind != 0 (39/39); `actorIdx` indexes `engine+0x48dc` (`0x4c2018`, `0x4d8460`).
-- TING's nested WOAW has no leading `areas[]` (unlike the `.rhp` WOAW).
