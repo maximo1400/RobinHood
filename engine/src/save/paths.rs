@@ -5,7 +5,7 @@
 //! - Per-profile folder: `<data_dir>/profiles/Profile_%03i/`
 //!   - `settings.toml` (per-profile sound, graphics, difficulty, key bindings)
 //!   - `campaign.toml` (per-profile campaign progression)
-//!   - `saves/<slot>.rhsav` (+ `.campaign.toml` sidecars)
+//!   - `saves/<slot>.rhsav` (legacy saves also use `.campaign.toml`)
 //!
 //! When no active profile has been activated via [`set_active_profile`] (e.g. unit tests),
 //! [`settings_path`], [`campaign_path`], and [`saves_dir`] fall back to the legacy root paths:
@@ -175,12 +175,39 @@ pub fn slot_path(slot: SaveSlot) -> Option<PathBuf> {
 
 /// Write `bytes` atomically via a sibling temporary file in the same directory.
 pub fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)?;
-    }
+    publish(path, bytes, |_| Ok(()))
+}
+
+pub(super) fn publish(
+    path: &Path,
+    bytes: &[u8],
+    checkpoint: impl Fn(&str) -> std::io::Result<()>,
+) -> std::io::Result<()> {
+    use std::io::Write;
+
+    let parent = path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
+    std::fs::create_dir_all(parent)?;
+    checkpoint("directory")?;
     let tmp = path.with_extension("tmp");
-    std::fs::write(&tmp, bytes)?;
-    std::fs::rename(&tmp, path)
+    let mut file = std::fs::File::create(&tmp)?;
+    checkpoint("created")?;
+    #[cfg(test)]
+    let bytes = {
+        let (first, rest) = bytes.split_at(bytes.len() / 2);
+        file.write_all(first)?;
+        checkpoint("partial")?;
+        rest
+    };
+    file.write_all(bytes)?;
+    checkpoint("written")?;
+    file.sync_all()?;
+    drop(file);
+    checkpoint("synced")?;
+    std::fs::rename(&tmp, path)?;
+    checkpoint("renamed")?;
+    #[cfg(unix)]
+    std::fs::File::open(parent)?.sync_all()?;
+    checkpoint("durable")
 }
 
 /// Player profile metadata matching `RHPlayerProfile` (`0x55d1a0`, displayed in `RHMenuMain`

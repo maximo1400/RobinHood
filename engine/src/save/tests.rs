@@ -1226,3 +1226,51 @@ fn save_load_round51_and_53_behaviours_and_v35_compat() {
         "scripted save/load with blipped shadow guards diverged"
     );
 }
+
+#[test]
+fn interrupted_slot_upgrade_never_mixes_snapshots() {
+    use campaign::{MissionCampaign, save_mission_campaign};
+    let Some(gd) = test_game_data() else { return };
+    let dir = TempDir::new("atomic_slot");
+    let path = dir.0.join("slot.rhsav");
+    let mut scene = Scene::load(&gd, "Emb01_FoA_EC").unwrap();
+    let mut hdr = SaveHeader {
+        version: SAVE_VERSION,
+        mission_name: scene.mission_name.clone(),
+        mission_title: String::new(),
+        timestamp_secs: 0,
+        sim_tick: 1,
+        in_campaign: true,
+        difficulty: Difficulty::Easy,
+    };
+    let mut st = SessionState { sim_tick: 1, ..Default::default() };
+    let old = mission::encode_old_save(36, &hdr, &st, &scene, None).unwrap();
+    let mut live = CampaignProgress::from_campaign(&Campaign::new(vec![], 1));
+    live.money = 1;
+    let mut mc = MissionCampaign { mission: hdr.mission_name.clone(), start: Some(live.clone()), live };
+    save_mission_campaign(&path, &mc).unwrap();
+    mc.live.money = 2;
+    hdr.sim_tick = 2;
+    st.sim_tick = 2;
+    for campaign in [true, false] {
+        hdr.in_campaign = campaign;
+        mission::save_snapshot(&path, &hdr, &st, &scene, None, &[], campaign.then_some(&mc)).unwrap();
+        let new = std::fs::read(&path).unwrap();
+        for stop in ["directory", "created", "partial", "written", "synced", "renamed", "durable"] {
+            std::fs::write(&path, &old).unwrap();
+            paths::publish(&path, &new, |stage| {
+                if stage == stop { Err(std::io::Error::other("interrupted")) } else { Ok(()) }
+            }).unwrap_err();
+            let save = load_mission_from(&path).unwrap();
+            let committed = matches!(stop, "renamed" | "durable");
+            let tick = if committed { 2 } else { 1 };
+            assert_eq!(save.restore(&mut scene, None).unwrap().sim_tick, tick);
+            assert_eq!(save.header.sim_tick, tick);
+            let money = save.campaign.map(|c| {
+                assert_eq!(c.start.unwrap().money, 1);
+                c.live.money
+            });
+            assert_eq!(money, (!committed || campaign).then_some(tick as i32));
+        }
+    }
+}

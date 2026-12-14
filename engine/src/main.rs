@@ -20,7 +20,7 @@ use rhviewer::render::{stroke, Camera, DrawOptions, SceneRenderer};
 use rhviewer::save::{
     ProfileStore, SaveHeader, SaveSlot, SessionState, load_campaign_progress, load_from_slot,
     load_settings, now_unix_secs, profiles_root, save_campaign_progress, save_settings,
-    save_mission_to_with_team, set_active_profile, slot_path,
+    mission::save_snapshot, set_active_profile, slot_path,
 };
 use rhviewer::scene::{Scene, TICK_SECONDS};
 use rhviewer::script::ScriptRuntime;
@@ -689,9 +689,7 @@ impl<'tc, C> Session<'tc, C> {
             quick_actions: self.quick_actions.clone(),
         };
         let path = slot_path(slot).context("cannot determine save directory")?;
-        flow.save_with_campaign(&path, || {
-            save_mission_to_with_team(&path, &header, &st, &self.scene, self.script.as_ref(), &self.team)
-        })
+        save_snapshot(&path, &header, &st, &self.scene, self.script.as_ref(), &self.team, flow.campaign_snapshot().as_ref())
     }
 
     fn tick(&self) -> u64 {
@@ -3171,10 +3169,10 @@ fn run_game(args: &Args, gd: &Gd, bank: &SpriteBank) -> Result<()> {
                                 );
                             },
                         )
-                        .map(|(s, st)| (decoded.header, s, st))
+                        .map(|(s, st)| (decoded.header, decoded.campaign, s, st))
                     }) {
-                        Ok((hdr, mut s, st)) => {
-                            flow.save_loaded(hdr.mission_name.clone(), hdr.in_campaign);
+                        Ok((hdr, snapshot, mut s, st)) => {
+                            flow.save_loaded(hdr.mission_name.clone(), hdr.in_campaign, snapshot);
                             s.set_campaign_money(&flow);
                             s.sync_hud(&sys);
                             if let Some(a) = audio.as_mut() {
@@ -3188,7 +3186,6 @@ fn run_game(args: &Args, gd: &Gd, bank: &SpriteBank) -> Result<()> {
                         Err(e) => {
                             eprintln!("error: loading {}: {e:#}", slot.display_name());
                             toast = Some((format!("Load failed: {e}"), Instant::now()));
-                            flow.save_load_failed();
                             if flow.state == State::Menu
                                 && let Command::OpenMenu(m) = flow.load_failed()
                             {

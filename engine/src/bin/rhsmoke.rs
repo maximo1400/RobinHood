@@ -464,7 +464,6 @@ fn describe_scene_diff(a: &Scene, b: &Scene, sa: Option<&ScriptRuntime>, sb: Opt
 fn smoke_flow(campaign: Option<&Campaign>, mission: &str) -> GameFlow {
     let mut f = GameFlow::new(campaign.cloned());
     f.cinematics = false;
-    f.save_sidecars = false;
     let _ = f.start_mission(mission, false);
     f
 }
