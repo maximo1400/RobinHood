@@ -1,8 +1,5 @@
-//! Character type tables, `DATA/Configuration/profile.cpf` (RHProfileManager, `FUN_00564580`).
-//!
-//! Six sections, each `u32 count` + records: (1) 348-byte records, (2) 81-byte records, (3) player
-//! characters, (4) soldier types, (5) not decoded, (6) civilian types running to EOF. Section 6 is found
-//! by scanning for a count whose records end exactly at EOF (as `tools/rhlevel.py` does).
+//! Character types, `profile.cpf` (`0x564580`): six sections of `u32 count` + records: 348-byte, 81-byte, PCs,
+//! soldiers, not decoded, civilians to EOF (found by scanning, as `tools/rhlevel.py`).
 
 use super::reader::{Reader, latin1};
 use anyhow::{Result, bail};
@@ -17,24 +14,18 @@ pub struct ProfileEntry {
     pub code: String,
     /// PCs: hero flag; civilians: kind (0 man, 1 woman, 3 child, 4 beggar, 5 VIP); soldiers: 0.
     pub kind: u32,
-    /// Soldier profile `+0x42` (`FUN_0056a7d0`): flailing orders (0xa6) queued per wasp sting
-    /// (doubled if apple-marked; 0 for non-soldiers) [bin].
+    /// Soldier `+0x42`: flailing orders per wasp sting [bin].
     pub wasp_stings: u16,
-    /// Soldier profile `+0x50` (`FUN_0056a7d0`): drunkenness added to `+0x4c0` per ale drunk,
-    /// capped at 100 (0 for non-soldiers) [bin].
+    /// Soldier `+0x50`: drunkenness per ale [bin].
     pub ale_drunk: u16,
-    /// Soldier profile `+0x5c` flags byte (`FUN_0056a7d0`): bit 1 = rider (`vfunc 0xf4`, `0x4a5680`),
-    /// bit 2 = `vfunc 0xf0` (`0x4a5670`), bit 3 = armoured/boss (`vfunc 0xf8`, `0x4a5690`) [bin].
+    /// Soldier `+0x5c`: bit 1 rider (`0x4a5680`), bit 2 (`0x4a5670`), bit 3 armoured/boss (`0x4a5690`) [bin].
     pub flags: u8,
-    /// Melee weapon class for clash / impact sounds (`vtable+0x110`) [bin]: PC section-3 u32 `+0x94`
-    /// (`0x48f9f0`), soldier section-4 u32 `+0x80` (`0x4a1d90`); civilians 0 (`0x486790`).
-    /// Indexes `0=wo 1=st 2=ci 3=sw` of the `0x6b8100`/`0x6b8128` tables (`0x5a8220`, `0x5a8330`).
+    /// Weapon class for impact sounds (PC `+0x94`, soldier `+0x80`; `0=wo 1=st 2=ci 3=sw`, tables
+    /// `0x6b8100`/`0x6b8128`) [bin].
     pub weapon_class: u32,
-    /// Armor class (`vtable+0x114`) [bin]: PC u32 `+0x98` (`0x48fa00`), soldier u32 `+0x84`
-    /// (`0x4a1da0`); civilians 0. `0=lt 1=cm 2=pl` (`0x5a8330`: `0x6b797c[weapon*3 + armor]`).
+    /// Armor class (PC `+0x98`, soldier `+0x84`; `0=lt 1=cm 2=pl`, `0x6b797c`) [bin].
     pub armor_class: u32,
-    /// Civilian profile `+0x34` is 0: he is on the sheriff's side (`0x470460`, vfunc `+0x130`) [bin].
-    /// Always false for PCs and soldiers (those: [`ProfileEntry::is_ally_soldier`]).
+    /// Civilian `+0x34` == 0: on the sheriff's side (`0x470460`) [bin].
     pub sheriff_civilian: bool,
 }
 
@@ -49,8 +40,7 @@ impl ProfileEntry {
         self.flags & 0x02 != 0
     }
 
-    /// Armoured / boss soldier (`vfunc 0xf8` = `0x4a5690`: `(profile[+0x5c] >> 3) & 1`),
-    /// immune to wasp stings, Stuteley's net and catapult stones [bin].
+    /// Armoured / boss soldier (`0x4a5690`): immune to wasps, net and catapult [bin].
     pub fn is_armoured(&self) -> bool {
         self.flags & 0x08 != 0
     }
@@ -85,8 +75,8 @@ impl Profiles {
             let hero = r.u8()?;
             r.skip(6)?;
             let code = code(&mut r)?;
-            // `FUN_00565490`: … bound (17), point (8), u16 +0x8e (KO period), u32 +0x94 (weapon
-            // class), u32 +0x98 (armor class), u16 +0x92, u16 +0x90 [bin].
+            // `0x565490`: … bound (17), point (8), u16 +0x8e (KO period), u32 +0x94, u32 +0x98, u16 +0x92, u16
+            // +0x90 [bin].
             r.skip(43 + 17 + 8 + 2)?;
             let weapon_class = r.u32()?;
             let armor_class = r.u32()?;
@@ -110,10 +100,8 @@ impl Profiles {
             let (rhs, name_fr, label) = common(&mut r)?;
             r.skip(2 + 8 + 1 + 6 + 4)?;
             let code = code(&mut r)?;
-            // `FUN_0056a7d0` field order after class code `+0x44`:
-            // u16 +0x42 (wasp stings), u8 +0x5c (flags), u16 +0x54, u16 +0x52, u16 +0x50 (ale drunk),
-            // u16 +0x56, u32 +0x48 (sword), u32 +0x4c (ranged), u8 +0x5d, bound (17), point (8),
-            // u16 +0x7c (ko_period), u32 +0x80, u32 +0x84.
+            // `0x56a7d0` after `+0x44`: u16 +0x42, u8 +0x5c, u16 +0x54, +0x52, +0x50, +0x56, u32 +0x48 (sword),
+            // u32 +0x4c (ranged), u8 +0x5d, bound (17), point (8), u16 +0x7c, u32 +0x80, u32 +0x84.
             let wasp_stings = r.u16()?;
             let flags = r.u8()?;
             r.skip(2 + 2)?; // +0x54, +0x52

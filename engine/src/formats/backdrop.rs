@@ -1,7 +1,5 @@
-//! bzip2-compressed 16-bit images (`.map` backdrops, `.min` minimaps, `.pak` image packs).
-//!
-//! Repeated: `u16 w, u16 h, u32 codec (2 = bzip2, 1 = zlib), u32 compressed_size, stream of w*h RGB565 u16`.
-//! (zlib is used by `Levels/{Day,Fog}/sherwood.min`.)
+//! Compressed RGB565 images (`.map`, `.min`, `.pak`), repeated: `u16 w, u16 h, u32 codec (2 bzip2, 1 zlib), u32
+//! size, stream`.
 
 use anyhow::{Context, Result, bail};
 use std::io::Read;

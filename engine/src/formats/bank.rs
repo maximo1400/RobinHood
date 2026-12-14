@@ -76,9 +76,7 @@ impl SpriteBank {
         )
     }
 
-    /// [`Self::open_game`], shared per thread: every mission load (and the renderer) reuses the same
-    /// parsed `.dic` and `.bks` mapping instead of re-reading 9 MB and re-mapping 565 MB each time.
-    /// A failed open is not cached, so it is retried on the next call.
+    /// [`Self::open_game`], shared per thread so missions do not re-parse the `.dic` and re-map 565 MB.
     pub fn open_game_shared(gd: &crate::gamedata::GameData) -> Result<std::rc::Rc<Self>> {
         use std::cell::RefCell;
         use std::rc::Rc;
@@ -125,8 +123,7 @@ impl SpriteBank {
             .get(f.offset as usize..(f.offset + f.size) as usize)
     }
 
-    /// One pixel of frame `id` at `(x, y)`, RGB565 with colour keys preserved (as [`Self::decode_565`]);
-    /// `None` outside the frame. Used for the pixel-exact cursor pick (`FUN_005b9e30`).
+    /// One RGB565 pixel of frame `id`, colour keys kept, `None` outside (`0x5b9e30`).
     pub fn pixel(&self, id: u32, x: i32, y: i32) -> Option<u16> {
         let f = *self.frame(id)?;
         let (w, h) = (f.width as usize, f.height as usize);

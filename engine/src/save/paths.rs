@@ -1,16 +1,6 @@
-//! Platform configuration, per-profile data directories, and profile registry for `robinhood-rs`.
-//!
-//! Original layout (`RHPlayerProfileManager` `0x55dea0`, `RHPlayerProfile` `0x55cf73`):
-//! - Profile index: `<data_dir>/profiles.toml` (retail `\Profiles`, magic `'PROF'` v6)
-//! - Per-profile folder: `<data_dir>/profiles/Profile_%03i/`
-//!   - `settings.toml` (per-profile sound, graphics, difficulty, key bindings)
-//!   - `campaign.toml` (per-profile campaign progression)
-//!   - `saves/<slot>.rhsav` (legacy saves also use `.campaign.toml`)
-//!
-//! When no active profile has been activated via [`set_active_profile`] (e.g. unit tests),
-//! [`settings_path`], [`campaign_path`], and [`saves_dir`] fall back to the legacy root paths:
-//! `$XDG_CONFIG_HOME/robinhood-rs/settings.toml`, `$XDG_DATA_HOME/robinhood-rs/campaign.toml`,
-//! and `$XDG_DATA_HOME/robinhood-rs/saves/`.
+//! Configuration and per-profile data directories, and the profile registry.
+//! After `0x55dea0` / `0x55cf73`: `<data_dir>/profiles.toml`, `<data_dir>/profiles/Profile_%03i/{settings.toml,
+//! campaign.toml, saves/}`. Without an active profile (unit tests) the legacy root paths are used.
 
 use crate::campaign::{Campaign, MissionType};
 use anyhow::{Context, Result, bail};
@@ -31,8 +21,7 @@ pub const PROFILES_VERSION: u32 = 1;
 const NO_ACTIVE_PROFILE: u32 = u32::MAX;
 static ACTIVE_PROFILE_ID: AtomicU32 = AtomicU32::new(NO_ACTIVE_PROFILE);
 
-/// Activate per-profile save/settings routing (`Some(id)` -> `profiles/Profile_{id:03}/`,
-/// `None` -> legacy root directories).
+/// Route saves and settings to profile `id`; `None` = the legacy root.
 pub fn set_active_profile(id: Option<u32>) {
     ACTIVE_PROFILE_ID.store(id.unwrap_or(NO_ACTIVE_PROFILE), Ordering::Release);
 }
@@ -210,8 +199,7 @@ pub(super) fn publish(
     checkpoint("durable")
 }
 
-/// Player profile metadata matching `RHPlayerProfile` (`0x55d1a0`, displayed in `RHMenuMain`
-/// `0x52f180..0x52f372` and `RHMenuSelectPlayer` `0x53e900..0x53f9ef`) **[obs]**.
+/// `RHPlayerProfile` (`0x55d1a0`, shown at `0x52f180` and `0x53e900`) [obs].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PlayerProfile {
     /// Numeric folder ID (`RHPlayerProfile+0x18`, folder `Profile_%03i`).
@@ -226,8 +214,7 @@ pub struct PlayerProfile {
     pub money: i32,
     /// Total percentage of enemy lives spared (`RHPlayerProfile+0x28`, `TEXT[65]`).
     pub spared_pct: u32,
-    /// Campaign completion percentage `0..=100` (`RHPlayerProfile+0x2c`, `TEXT[66]`;
-    /// `>= 100` unlocks `Outro.vid` in `RHMenuMovies` `0x5371da`).
+    /// `0..=100` (`+0x2c`); 100 unlocks `Outro.vid` (`0x5371da`).
     pub progress_pct: u32,
     /// Total play duration in seconds (`RHPlayerProfile+0x30`, `TEXT[258]`, formatted `HH:MM`).
     pub duration_secs: u32,
@@ -257,8 +244,7 @@ impl PlayerProfile {
     }
 }
 
-/// Sanitize a user-entered profile name, trimming whitespace, stripping control characters,
-/// truncating to [`MAX_PROFILE_NAME_LEN`], and falling back to [`DEFAULT_PROFILE_NAME`].
+/// Trim, strip controls, truncate; empty becomes [`DEFAULT_PROFILE_NAME`].
 pub fn sanitize_profile_name(raw: &str) -> String {
     let cleaned: String = raw
         .chars()
@@ -272,11 +258,7 @@ pub fn sanitize_profile_name(raw: &str) -> String {
     }
 }
 
-/// Compute campaign progress percentage `0..=100` (`FUN_00456db0` `0x456db0..0x456e3c`) **[obs]**.
-///
-/// Counts all campaign missions except `Ambush` (kind 3) and `Tactical` (kind 6). Completing
-/// `"HI"` (the final mission) yields `100` (unlocking `Outro.vid`); completing `"DD"` yields `95`;
-/// otherwise `done * 100 / total`.
+/// `0x456db0` [obs]: won / total missions without ambush and tactical ones; "HI" gives 100, "DD" 95.
 pub fn campaign_progress_pct(c: &Campaign) -> u32 {
     let mut total = 0u32;
     let mut done = 0u32;
@@ -307,8 +289,7 @@ pub fn campaign_progress_pct(c: &Campaign) -> u32 {
     }
 }
 
-/// Collection of player profiles and active selection (`profiles.toml`, analogous to retail
-/// `RHPlayerProfileManager` `\Profiles` `0x55dea0`) **[obs]**.
+/// `profiles.toml` (`RHPlayerProfileManager`, `0x55dea0`) [obs].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProfileStore {
     pub next_id: u32,
@@ -363,9 +344,7 @@ impl ProfileStore {
         if self.profiles.len() >= MAX_PROFILES {
             bail!("maximum of {MAX_PROFILES} player profiles reached");
         }
-        // Never reuse an ID whose `Profile_%03i` folder already exists on disk (e.g. orphaned by a
-        // lost `profiles.toml`): attaching a new profile to it would clobber, and a later delete
-        // would destroy, someone else's campaign and saves.
+        // Never reuse the ID of an existing folder: a later delete would destroy its saves.
         let mut id = self.next_id.max(next_free_profile_id(profiles_root));
         while self.profiles.iter().any(|p| p.id == id) || profiles_root.join(profile_folder_name(id)).exists() {
             id = id.checked_add(1).context("profile IDs exhausted")?;
@@ -402,8 +381,7 @@ impl ProfileStore {
         }
     }
 
-    /// Delete profile `id` and its `Profile_%03i` folder. Refuses to delete the last remaining
-    /// profile so an active profile always exists.
+    /// Delete a profile and its folder; refuses the last one.
     pub fn delete_in(&mut self, profiles_root: &Path, id: u32) -> Result<bool> {
         if self.profiles.len() <= 1 {
             return Ok(false);
@@ -449,13 +427,9 @@ impl ProfileStore {
         }
     }
 
-    /// Load profiles from `index_path`, or create the default `"Anonymous"` profile (`Profile_000`)
-    /// and migrate any legacy root `campaign.toml`, `saves/`, and `settings.toml` into it.
-    ///
-    /// Never loses user data: an unreadable (or newer-version) `profiles.toml` is backed up to
-    /// `profiles.toml.bak[.N]` before being replaced, existing `Profile_%03i` folders are recovered
-    /// as profiles, and `next_id` is always kept above every existing folder. If the legacy
-    /// migration fails, `profiles.toml` is not written so the migration is retried next launch.
+    /// Load, or create the "Anonymous" profile and migrate the legacy files. Never loses data: an unreadable index
+    /// is backed up, existing folders are recovered, and after a failed migration the index is not written, so it
+    /// is retried.
     pub fn load_or_create_in(
         index_path: &Path,
         profiles_root: &Path,
@@ -490,9 +464,8 @@ impl ProfileStore {
         if store.profiles.is_empty() {
             store = Self::default();
         }
-        // Run (or resume) the legacy migration on a first launch (no index yet) or into a fresh
-        // Profile_000; after a lost index an existing Profile_000 may hold progress the player
-        // deliberately changed since.
+        // Migrate on a first launch or into a fresh Profile_000; after a lost index an existing one may have been
+        // changed.
         if store.profiles.iter().any(|p| p.id == 0) {
             let p0 = profiles_root.join(profile_folder_name(0));
             let p0_existed = p0.is_dir();
@@ -507,8 +480,7 @@ impl ProfileStore {
         Ok(store)
     }
 
-    /// Rebuild a store from the existing `Profile_%03i` folders in `profiles_root` (names are lost
-    /// with the index, so recovered profiles get placeholder names). Empty if there are none.
+    /// Rebuild from the `Profile_%03i` folders, with placeholder names.
     fn recover_from_folders(profiles_root: &Path) -> Self {
         let mut ids = existing_profile_ids(profiles_root);
         ids.sort_unstable();
@@ -530,8 +502,7 @@ impl ProfileStore {
             .with_context(|| format!("writing {}", index_path.display()))
     }
 
-    /// Load (or initialize + migrate) profiles in the platform data directory and activate the
-    /// active profile in [`set_active_profile`].
+    /// Load or initialize in the platform data directory and activate the active profile.
     pub fn load_or_init() -> Self {
         let (Some(idx), Some(root)) = (profiles_index_path(), profiles_root()) else {
             return Self::default();
@@ -595,10 +566,7 @@ fn backup_path_for(index_path: &Path) -> PathBuf {
     }
 }
 
-/// Copy any pre-profiles `campaign.toml`, `saves/*`, and `settings.toml` into `Profile_000/`.
-///
-/// Idempotent and per-file: only files missing from the profile are copied, so an interrupted
-/// migration resumes on the next launch. Any copy failure is returned.
+/// Copy the legacy files missing from `Profile_000/`; resumes after a failure.
 fn migrate_legacy_profile(
     profile_dir: &Path,
     legacy_data_dir: Option<&Path>,

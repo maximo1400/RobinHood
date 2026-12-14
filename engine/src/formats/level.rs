@@ -1,6 +1,5 @@
-//! Level files (`.rhp`, root `MEUH` v2). Coordinates are backdrop pixels.
-//! Layouts: `notes/levels.md` and `tools/rhlevel.py`. Chunks the viewer does not need yet are kept
-//! as [`RawChunk`]s so later code can parse them without touching the loader.
+//! Level files (`.rhp`, root `MEUH` v2) in backdrop pixels (`notes/levels.md`, `tools/rhlevel.py`). Unneeded
+//! chunks stay [`RawChunk`]s.
 
 use super::chunk::{self, Chunk};
 use super::reader::Reader;
@@ -65,9 +64,7 @@ pub struct Patch {
     pub anim: [u8; 3],
     pub pos: Point,
     pub flags: [u8; 2],
-    /// First FACE list: `(layer, mask_index_in_layer)` pairs enabled while this patch is
-    /// **inactive** (loader `0x54eea0` sets 1, `FUN_0054fe50(on)` sets `!on`) [bin]. The `_on` /
-    /// `_off` names are historical: `_on` = first list in the file.
+    /// First FACE list, `(layer, mask index)`: enabled while the patch is **inactive** (`0x54fe50`) [bin].
     pub cells_on: Vec<(u16, u16)>,
     /// First WOAW list: sight-obstacle indices enabled while this patch is **inactive** [bin].
     pub obs_on: Vec<u16>,
@@ -199,18 +196,16 @@ pub struct SightObstacle {
     pub max: [f32; 3],
     /// `TEXT` material zones lying on it (`+0x174` list, `FUN_005a3810`) [bin].
     pub areas: Vec<u16>,
-    /// Obstacle flag word `+0x00` as `FUN_005a3810` builds it from the file bytes [bin]:
-    /// [`WOAW_HAS_AREA`] (4), [`WOAW_SIGHT`] (2), [`WOAW_PROJECTION`] (1), 8 (with 1), 0x20.
+    /// Obstacle flags as `0x5a3810` builds them: [`WOAW_HAS_AREA`] 4, [`WOAW_SIGHT`] 2, [`WOAW_PROJECTION`] 1, 8
+    /// (with 1), 0x20 [bin].
     pub flags: u32,
-    /// Walk area (flat index like [`super::actors::Actor::area`], `+0x15c`) and layer (`+0x15a`) of
-    /// a [`WOAW_HAS_AREA`] obstacle: the ground people of that area stand on [bin].
+    /// Walk area and layer (`+0x15c`, `+0x15a`) of a [`WOAW_HAS_AREA`] obstacle [bin].
     pub area: Option<(u16, u16)>,
 }
 
 /// `+0x00` bit 0: projection (stand-on) obstacle (`FUN_005a3810`, 3rd flag byte).
 pub const WOAW_PROJECTION: u32 = 1;
-/// `+0x00` bit 1: blocks sight. `FUN_004eff80(…, 2)` gathers only obstacles with `flags & 2`
-/// (`FUN_004ee770`), so the others never block a sight line [bin].
+/// Bit 1: blocks sight; only these are gathered for sight lines (`0x4eff80`) [bin].
 pub const WOAW_SIGHT: u32 = 2;
 /// `+0x00` bit 2: has a motion area / layer (`+0x15c`, `+0x15a`).
 pub const WOAW_HAS_AREA: u32 = 4;
@@ -221,8 +216,8 @@ pub fn read_woaw_obstacles(r: &mut Reader) -> Result<Vec<SightObstacle>> {
         let points = r.list(|r| Ok([r.f32()?, r.f32()?, r.f32()?, r.f32()?]))?;
         let min = [r.f32()?, r.f32()?, r.f32()?];
         let max = [r.f32()?, r.f32()?, r.f32()?];
-        // `FUN_005a3810`: has-area byte (+ u16 area `+0x15c`, u16 layer `+0x15a`), then the sight,
-        // projection, 0x8 and 0x20 bytes and a byte kept at `+0x168` [bin].
+        // `0x5a3810`: has-area byte (+ u16 area, u16 layer), sight, projection, 0x8, 0x20 bytes, one kept at
+        // `+0x168` [bin].
         let mut flags = 0;
         let mut area = None;
         if r.u8()? != 0 {
@@ -261,17 +256,9 @@ pub struct Bond {
     pub layer: u16,
 }
 
-/// Door (`FUN_0051b2a0`).
-///
-/// The 9 flag bytes after `kind` are read in `Game.exe` order:
-/// `active` (`+0x08`), `flags` (`+0x8c`, `+0x8f`, `+0x8d`, `+0x8e`), and alternate flags
-/// (`+0x90`, `+0x93`, `+0x91`, `+0x92`, swapped with `+0x8c..+0x8f` by `FUN_0051b660` when an
-/// owning `TUPO`/`POUF` patch toggles). Here `flags` and `unknown` are stored in normalized
-/// `[+0x8c, +0x8d, +0x8e, +0x8f]` / `[+0x90, +0x91, +0x92, +0x93]` order matching `script::world::Gate`:
-/// - `flags[0]` (`+0x8c`): locked for PCs (unless PC has skill `0x1c` and `flags[3]`)
-/// - `flags[1]` (`+0x8d`): locked for soldiers
-/// - `flags[2]` (`+0x8e`): locked for civilians
-/// - `flags[3]` (`+0x8f`): lockpickable by PCs with skill `0x1c` (Friar Tuck / Stuteley / MerryManB)
+/// Door (`0x51b2a0`). After `kind`: `active` (+0x08), `flags` in file order `+0x8c, +0x8f, +0x8d, +0x8e`,
+/// alternates `+0x90, +0x93, +0x91, +0x92` (swapped in by `0x51b660`). Stored here in offset order: `+0x8c` locked
+/// for PCs, `+0x8d` soldiers, `+0x8e` civilians, `+0x8f` lockpickable.
 #[derive(Debug, Clone)]
 pub struct Door {
     pub kind: u8,
@@ -279,8 +266,7 @@ pub struct Door {
     pub active: bool,
     /// Initial lock flags `[+0x8c, +0x8d, +0x8e, +0x8f]` (read from file as `8c, 8f, 8d, 8e`).
     pub flags: [bool; 4],
-    /// Alternate lock flags `[+0x90, +0x91, +0x92, +0x93]` (read from file as `90, 93, 91, 92`),
-    /// swapped with `flags` by `FUN_0051b660` when an owning patch switches state.
+    /// Alternate flags `+0x90..+0x93`.
     pub unknown: [u8; 4],
     pub poly: Vec<Point>,
     pub a: (Point, u16, u16),
@@ -315,17 +301,13 @@ fn read_door(r: &mut Reader) -> Result<Door> {
     })
 }
 
-/// Occlusion mask (FACE, `RHmask.cpp`: loader `FUN_004fbc30`, reader `FUN_00523df0`, 0x90-byte object).
-///
-/// A 1-bit-per-pixel, row-RLE bitmap over the backdrop rectangle `(x, y, w, h)`. Set bits are
-/// foreground (wall, roof, tree trunk): when a character stands behind the mask, those pixels are
-/// cleared from the character's sprite (`FUN_005bbf20`). Decoding: [`FaceMask::row_bits`].
+/// Occlusion mask (`FACE`, `0x4fbc30`, `0x523df0`): row-RLE bitmap over `(x, y, w, h)`; set bits are cleared from
+/// the sprite of a character behind it (`0x5bbf20`).
 #[derive(Debug, Clone)]
 pub struct FaceMask {
     /// Walk layer the mask is registered on (`FUN_004eda80`).
     pub layer: u16,
-    /// Bit 0: has `front` (used for normal characters), bit 1: has `back` (also registered on the
-    /// level's special layer `+0x3e9c`, used for draw modes 1/2), bit 4: has `obstacles`.
+    /// Bit 0: has `front`, bit 1: has `back` (level layer `+0x3e9c`, draw modes 1/2), bit 4: has `obstacles`.
     pub flags: u8,
     /// Polyline sorted by x: a point is behind the mask when it lies strictly above it
     /// (`FUN_005243a0`, object `+0x28`).
@@ -348,11 +330,8 @@ impl FaceMask {
         (self.w.max(0) as usize).div_ceil(8)
     }
 
-    /// Decode every row into packed bits (`stride()` bytes per row, `h` rows).
-    ///
-    /// Row = `u8 len` followed by `len` bytes of tokens. Token header `t`: `n = t & 0x7f` bytes;
-    /// `t & 0x80 == 0` → `n` literal bytes follow; else one byte follows, repeated `n` times.
-    /// Each byte is 8 pixels, bit 7 first (`FUN_005bbf20` / `FUN_00524800`).
+    /// Decode to packed rows of `stride()` bytes: `u8 len`, then tokens `t`: `t & 0x80 == 0` → `t & 0x7f` literal
+    /// bytes, else one byte repeated; bit 7 first.
     pub fn row_bits(&self) -> Result<Vec<u8>> {
         let stride = self.stride();
         let h = self.h.max(0) as usize;
@@ -398,16 +377,12 @@ impl FaceMask {
         Ok(out)
     }
 
-    /// `FUN_005243a0`: is map point `(px, py)` behind the mask's `front` polyline? True when `px`
-    /// lies within the x-range of `front` (inclusive) and the interpolated line y is strictly
-    /// greater than `py`. Used for draw mode 0 (normal characters, `FUN_004ede00`).
+    /// `p` is behind the `front` polyline: within its x range and the line is strictly below `py` (`0x5243a0`).
     pub fn is_behind(&self, px: f32, py: f32) -> bool {
         polyline_above(&self.front, px, py)
     }
 
-    /// `FUN_00524530`: is map point `(px, py)` behind the mask's `back` polyline? Same strict
-    /// `y_line > py` test as [`Self::is_behind`], used only by draw modes 1/2 (`FUN_004ee120`) on
-    /// masks with `flags & 2 != 0`.
+    /// The same for `back` (`0x524530`), draw modes 1/2 on masks with `flags & 2`.
     pub fn is_behind_back(&self, px: f32, py: f32) -> bool {
         polyline_above(&self.back, px, py)
     }
@@ -442,9 +417,7 @@ fn read_face(r: &mut Reader) -> Result<FaceMask> {
     Ok(FaceMask { layer, flags, front, back, x, y, w, h, data, obstacles })
 }
 
-/// DARK zone (`FUN_004ebab0`, object type 0x4000): polygon on a walk layer, present only in the
-/// lighting modes of `modes`. Characters standing inside one are not night/fog tinted
-/// (`FUN_004e9570` in `FUN_00491570`), so these are lit areas (torches, fires) **[inf: purpose]**.
+/// DARK zone (`0x4ebab0`): characters inside are not night/fog tinted (`0x4e9570`), so lit areas [inf].
 #[derive(Debug, Clone)]
 pub struct DarkZone {
     pub layer: u16,
@@ -574,8 +547,7 @@ mod tests {
         assert_eq!(lin.walk.layers.len(), 14);
         let doors: Vec<&Door> = lin.buildings.iter().flat_map(|b| &b.doors).collect();
         assert!(doors.iter().all(|d| d.active));
-        // Lincoln door 7 (Patch03): unlocked for PCs (+0x8c=0), locked for soldiers/civilians (+0x8d=1,+0x8e=1),
-        // with alternate flags [0, 0, 0, 0] swapped in by FUN_0051b660 when Patch03 activates.
+        // Door 7: open to PCs, locked for soldiers and civilians; Patch03 swaps in all-clear flags.
         assert_eq!(doors[7].flags, [false, true, true, false]);
         assert_eq!(doors[7].unknown, [0, 0, 0, 0]);
     }

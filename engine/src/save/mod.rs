@@ -1,17 +1,10 @@
-//! Persistence: settings (`settings.toml`), campaign progress (`campaign.toml`), and full
-//! mission savegames (`saves/*.rhsav`). See `notes/save-format.md`.
+//! Persistence: `settings.toml`, `campaign.toml` and mission saves (`saves/*.rhsav`); see `notes/save-format.md`.
 
-//! ## How to change the save format
-//!
-//! Mission fields are positional. Bump `SAVE_VERSION`, describe the layout in
-//! `mission.rs`, and write the current layout only. At the matching read position,
-//! use e.g. `r.since(35, BinReader::u32)?.unwrap_or(0)` for a new counter.
-//! For changed layouts branch on `r.version()` and convert the old representation.
-//! Write such a field through `w.since(35, |w| ...)`: the game always writes the current
-//! layout, the compatibility tests can still build an older one ([`codec::BinWriter::with_layout`]).
-//! Keep existing tag numbers stable. Never default a read error or EOF.
-//! Test the previous layout and a current round trip. Raise `MIN_SAVE_VERSION`
-//! only when older state cannot be reconstructed safely.
+//! ## Changing the save format
+//! Fields are positional: bump `SAVE_VERSION`, describe it in `mission.rs` and write only the current layout,
+//! through `w.since(N, ..)` so tests can still write older ones. Read with `r.since(N, ..)?.unwrap_or(default)` or
+//! branch on `r.version()`. Keep tag numbers. Never default a read error. Test the previous layout and a round
+//! trip. Raise `MIN_SAVE_VERSION` only when old state cannot be rebuilt.
 
 pub mod campaign;
 pub mod codec;

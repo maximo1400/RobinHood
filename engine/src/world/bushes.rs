@@ -4,8 +4,7 @@ use crate::anim;
 use crate::formats::level::point_in_poly;
 use crate::formats::mission::{ArcheryPath, ArcheryPoint, BushRecord, Mission};
 
-/// Ground radius (pixels, with y stretched by `1 / ISO_Y`) within which a character is inside a
-/// `BUSH` hiding spot **[inf]**.
+/// Radius of a `BUSH` hiding spot, y stretched by `1 / ISO_Y` [inf].
 pub const BUSH_RADIUS: f32 = 28.0;
 
 const Y_STRETCH: f32 = 1.0 / anim::ISO_Y;
@@ -25,8 +24,7 @@ impl BushSystem {
         }
     }
 
-    /// Nearest `BUSH` hiding spot covering map point `p` (within [`BUSH_RADIUS`]), optionally
-    /// restricted to `layer` when `Some`.
+    /// Nearest hiding spot covering `p`, on `layer` when given.
     pub fn bush_at(&self, p: (f32, f32), layer: Option<u16>) -> Option<usize> {
         let mut best: Option<(f32, usize)> = None;
         for (i, b) in self.bushes.iter().enumerate() {
@@ -55,8 +53,7 @@ impl BushSystem {
             .position(|n| point_in_poly(&n.poly, p.0, p.1))
     }
 
-    /// Indices of all `NLIP` archery paths whose target polygon covers `target` (matching
-    /// `target_layer` against `ArcheryPath::u` when `Some`) **[inf]**.
+    /// `NLIP` paths whose target polygon covers `target` [inf].
     pub fn archery_paths_covering(&self, target: (f32, f32), target_layer: Option<u16>) -> Vec<usize> {
         self.archery
             .iter()

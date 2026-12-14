@@ -1,11 +1,5 @@
-//! Interactive world objects (workstream W):
-//! - [`scrolls`]: `SKRO` scrolls (`BONUS_parchment.rhs`), hero walk-to-collect, `.scb` text id lookup
-//! - [`bonuses`]: `ZORG` bonus pickups (`BONUS_*.rhs` / `RELIC_*.rhs`), hero walk-to-collect
-//! - [`carts`]: `TING` carts (`chariot*.rhs`), `RAIL` movement, nested `WOAW` translation, rider hiding
-//! - [`bushes`]: `HIRN/BUSH` hiding spots and `HIRN/NLIP` archery paths/targets
-//! - [`patches`]: `TUPO`/`POUF` background patches and `FARM` gate/door switching
-//! - [`targets`]: `BOOM` interactive targets (arrow targets, levers, kickable logs/rocks, handles)
-//! - [`beggars`]: beggars who sell scroll locations for 50 gold
+//! Interactive world objects: `SKRO` scrolls, `ZORG` bonuses, `TING` carts, `HIRN` bushes and archery paths,
+//! `TUPO`/`POUF` patches and `FARM` gates, `BOOM` targets, beggars.
 
 pub mod beggars;
 pub mod bonuses;
@@ -279,10 +273,8 @@ mod tests {
         );
     }
 
-    /// `Game.exe` patch semantics on real data: every patch starts inactive (`0x54ec14`); `flags[0]`
-    /// (`0x54f011..0x54f027`) only makes it repeatable, so a second `ActivatePatch` (`0x550150`)
-    /// switches it off again; one-shot patches ignore it. `DeactivatePatch` (`0x550220`) always
-    /// switches off. Repeatable patches: derby TUPO[6], lincoln TUPO[9].
+    /// Every patch starts inactive (`0x54ec14`); `flags[0]` makes it repeatable; `DeactivatePatch` always switches
+    /// off (`0x550220`).
     #[test]
     fn patches_start_inactive_and_activate_toggles_only_repeatable() {
         let Some(gd) = test_game_data() else { return };
@@ -319,8 +311,7 @@ mod tests {
     fn toggling_gate_and_patch_swaps_door_flags_masks_and_obstacles() {
         let Some(gd) = test_game_data() else { return };
         let mut s = Scene::load(&gd, "H01_Lin_VL").unwrap();
-        // TUPO[1] = Lincoln - Patch03: doors=[7], cells_on=8 (first list: on while inactive),
-        // cells_off=23 (on while active) (`FUN_0054fe50`).
+        // TUPO[1] Patch03: doors [7]; the first cell list is on while inactive (`0x54fe50`).
         assert!(!s.is_patch_active(1));
         let sp = s.world.patches.patches[1].sprite.unwrap();
         assert!(
@@ -328,8 +319,7 @@ mod tests {
             "single-group patch (closed state) is drawn while inactive"
         );
 
-        // Door 7 joins areas on layer 4. A patch never disables its doors (`FUN_0054fe10` only swaps
-        // lock flags), so door 7 is passable for PCs throughout: flags [pc 0, soldier 1, civ 1, 0].
+        // A patch never disables its doors, so door 7 stays passable for PCs.
         let nav = s.nav.as_ref().unwrap();
         let li = nav.door_links[7].expect("door 7 has a nav link");
         let link = &nav.links[li];
@@ -338,8 +328,7 @@ mod tests {
         assert!(nav.links[li].enabled && nav.is_door_open_for_pc(li));
         assert_eq!(nav.links[li].door_flags, [false, true, true, false]);
 
-        // ActivatePatch(1): hides Patch03 (`0x550150`, anim flag `+9 == 0`), toggles
-        // cells_on/cells_off, swaps door 7's lock flags.
+        // Hides Patch03 (`0x550150`), swaps the cell lists and door 7's lock flags.
         assert!(s.set_patch_active(1, true, 10));
         assert!(s.is_patch_active(1));
         assert!(s.sprites[sp].hidden);
@@ -351,8 +340,7 @@ mod tests {
             .expect("door 7 open -> path exists");
         assert!(!path_open.is_empty());
 
-        // Check a patch with WOAW sight obstacles (TUPO[2] Lincoln - patch08: obs_on=[462] is the
-        // first list, enabled while inactive; obs_off=[463] while active).
+        // TUPO[2] has WOAW sight obstacles: list 462 while inactive, 463 while active.
         assert!(!s.is_patch_active(2));
         assert!(s.world.patches.is_obstacle_enabled(462));
         assert!(!s.world.patches.is_obstacle_enabled(463));
@@ -472,8 +460,7 @@ mod tests {
             frame.x as f32 + w as f32 / 2.0,
             frame.y as f32 + h as f32 / 2.0,
         );
-        // The centre of Emb01's first bonus is in the gap between the two
-        // drawn parts of the frame. Check both the hole and the item below it.
+        // Emb01's first bonus: its centre is in a gap of the frame.
         assert_eq!(s.bank.as_ref().unwrap().pixel(frame.bank_frame, i32::from(w / 2), i32::from(h / 2)), Some(crate::formats::KEY_TRANSPARENT));
         assert_eq!(s.bonus_at_tick(centre, 0), None);
         let item = (centre.0, centre.1 + h as f32 / 4.0);
@@ -497,9 +484,7 @@ mod tests {
         assert_eq!(s.bonus_at(item), None);
     }
 
-    /// `FUN_004ba030`: a scroll starts revealed (status 1, drawn) only when its SKRO flag byte is
-    /// set; the others start at status 0, hidden and not pickable (`0x4ba470`), until a beggar or
-    /// the script reveals them [bin]. H01 opens with 7 of its 15 scrolls shown.
+    /// Scrolls start revealed only with the SKRO flag byte (`0x4ba030`); H01 shows 7 of 15.
     #[test]
     fn scrolls_start_hidden_unless_flagged() {
         let Some(gd) = test_game_data() else { return };
@@ -529,10 +514,8 @@ mod tests {
         assert!(!s.sprites[sp].hidden);
     }
 
-    /// Playtest "I could read that paper from the ground": a scroll is taken from its own point on
-    /// its own area and layer (`FUN_004b26a0`, reach 6 / 16) [bin]. Robin standing on the ground
-    /// right under the Sherwood treehouse scroll `Info_filets` (layer 4, the ground area runs under
-    /// the deck) cannot take it from below; he climbs the ladder and takes it on the deck.
+    /// A scroll is taken on its own area and layer (`0x4b26a0`): the Sherwood treehouse one not from the ground
+    /// below.
     #[test]
     fn platform_scroll_needs_the_platform() {
         let Some(gd) = test_game_data() else { return };
@@ -562,10 +545,7 @@ mod tests {
         assert_eq!(m.layer, 4);
     }
 
-    /// Playtest "can't reach that paper" (Sherwood, `Info_guepes` on the rock by the stream): the
-    /// route from the treehouses runs through a hut's building door, which hides the hero while
-    /// inside; the walk-to-scroll order used to be dropped there. Every hero now gets every
-    /// revealed ground scroll from his start position (Stuteley from the treehouse, layer 4).
+    /// The route to a Sherwood scroll runs through a building door, which hides the hero; the order survives.
     #[test]
     fn sherwood_heroes_reach_scrolls_through_huts() {
         let Some(gd) = test_game_data() else { return };
@@ -587,9 +567,8 @@ mod tests {
         }
     }
 
-    /// `FUN_004debf0` → `FUN_004e9760`: a click resolves to the highest layer with a floor under
-    /// the point, whatever the hero's own layer [bin]. A click on a Sherwood treehouse floor (layer
-    /// 4) sends a hero standing on the ground up the ladder.
+    /// A click resolves to the highest layer with a floor (`0x4e9760`) [bin]: a treehouse floor sends a grounded
+    /// hero up the ladder.
     #[test]
     fn click_on_treehouse_targets_the_platform() {
         let Some(gd) = test_game_data() else { return };

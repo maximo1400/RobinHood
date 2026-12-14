@@ -1,5 +1,4 @@
-//! Round 55 part C: headless audit and regression tests for vision between floors,
-//! towers, wall walks, stairs, ladders, platforms, building interiors, and view cones.
+//! Vision between floors, towers, stairs, ladders, building interiors and view cones.
 
 use rhviewer::ai::overlay::cone_strips;
 use rhviewer::ai::perception::{
@@ -9,17 +8,8 @@ use rhviewer::gamedata::test_game_data;
 use rhviewer::nav::NavMesh;
 use rhviewer::scene::{Scene, SpriteKind};
 
-/// Reference implementation of `Game.exe` `FUN_00489680` + `FUN_0048db80` + `FUN_00489eb0`
-/// + `FUN_004eff80(…, 2)` + `FUN_004ef63c` (`flags & 4` area prisms).
-///
-/// Key differences from the pre-fix engine checked here:
-/// 1. `area_prisms`: `Game.exe` `0x4ef63c` registers every WOAW with `has_area` (bit 2, `o.area.is_some()`),
-///    not requiring `WOAW_PROJECTION` (bit 0).
-/// 2. `FUN_00489680` `0x489936..0x48994c`: compares **2D** ground squared distance (`dx² + (dy·Y_STRETCH)²`)
-///    against `reach²` (`FUN_0048db80`), NOT 3D distance squared!
-/// 3. `FUN_00489680` `0x4898d2..0x489922`: `d2_3d < 400` returns `1.0` unconditionally (no LOS),
-///    and `d2_2d <= 3600` lets `dot < 0` pass into `FUN_00489eb0`, which then uses `d2_3d <= 3600`
-///    for the ±4-sector near check vs cone half-planes.
+/// Reference of `0x489680` + `0x48db80` + `0x489eb0` + `0x4eff80(…, 2)` + the area prisms of `0x4ef63c`: every
+/// WOAW with an area is a prism; reach is compared with the **2D** ground distance; under 20 px no LOS test.
 struct GameRef {
     prisms: Vec<Prism>,
     area_prisms: std::collections::HashMap<usize, Vec<usize>>,
@@ -420,10 +410,7 @@ fn audit_places() {
     }
 }
 
-/// Deep cross-floor audit: for every pair of different-layer (or different-height) areas within
-/// 350 px in S02_Lei_MP and the 5 big castles + Emb03 + Sherwood, find where `Game.exe` sees
-/// between floors, classify WHY (floor without WOAW_SIGHT, cutaway patch, open stairs/parapet),
-/// and check shadow revealing + building interiors + sees_around.
+/// Audit of cross-floor sight between areas within 350 px on the big maps.
 #[test]
 #[ignore]
 fn audit_cross_floor_sightlines() {
@@ -559,20 +546,14 @@ fn audit_cross_floor_sightlines() {
     }
 }
 
-// =========================================================================
-// Regression tests reproducing each Round 55 part C defect against Game.exe
-// =========================================================================
+// === One regression test per defect found against Game.exe ===
 
-/// Defect 1 (`FUN_00489680` `0x489936..0x48994c` [bin]): `FUN_0048db80` already shrinks the
-/// horizontal reach to `sqrt(range² − h²)`, and `FUN_00489680` compares the **2D** ground distance
-/// squared (`dx² + (dy·Y_STRETCH)²`) against `reach²` — not the 3D distance squared.
-/// Subtracting vertical separation twice blinded guards on elevated towers/platforms at mid-long
-/// diagonal range (e.g. Derby Keep L10->L6 crouched, York Citadel L4->L2, Emb03 rock platform).
+/// `0x489936` [bin]: the reach already accounts for height (`0x48db80`), so it is compared with the 2D distance;
+/// subtracting it twice blinded tower guards at mid range.
 #[test]
 fn cross_floor_visibility_uses_2d_distance_against_plane_reach() {
     let Some(gd) = test_game_data() else { return };
-    // Derby Keep (H03_Der_MK): guard on L10 (fa=49, z=530) looking down at crouched hero on L6
-    // (fa=38, z=470), horizontal 3D-ground distance ~267 px, vertical drop h=105 px.
+    // Derby Keep: guard on L10 (z=530) looking down at a crouched hero on L6 (z=470), ~267 px, 105 px lower.
     let mut scene = Scene::load(&gd, "H03_Der_MK").unwrap();
     let nav = scene.nav.as_ref().unwrap().clone();
     let a_l6 = nav.flat[38].unwrap();
@@ -591,9 +572,8 @@ fn cross_floor_visibility_uses_2d_distance_against_plane_reach() {
     scene.ai.npcs[g].head = 0.0;
     scene.ai.npcs[g].tracking = false;
     scene.ai.npcs[g].sub = rhviewer::ai::sub::ONPOST;
-    // Stand hero on Derby L6 (fa=38, z=445..470) outside any HIRN/BUSH spot, guard on L10 (fa=49, z=530)
-    // in day mode: d2d ≈ 376..390, vertical h = 575 - 445 = 130, plane_reach = sqrt(400² - 130²) = 378.3.
-    // With 3D distance against plane_reach (the old double-subtraction bug), d2_3d = d2_2d + 85² > reach²!
+    // d2d ≈ 376..390, h = 130, reach = sqrt(400² - 130²) = 378.3; with the 3D distance (d2d² + 85²) he is out of
+    // reach.
     scene.mission.mode = 1; // day: base range 400
     scene.ai.range = 400.0;
     let gp = (871.0, 377.0);
@@ -639,10 +619,8 @@ fn cross_floor_visibility_uses_2d_distance_against_plane_reach() {
     );
 }
 
-/// Defect 2 (`FUN_004ef63c` [bin]): `Game.exe` registers every WOAW obstacle with `has_area`
-/// (bit 2, `o.area.is_some()`) on its walk area, without requiring `WOAW_PROJECTION` (bit 0).
-/// Three elevated castle areas (Derby L11 fa=51 obs 270 z=269, Nottingham L5 fa=107 obs 379 z=292,
-/// York L1 fa=49 obs 372 z=195) lack bit 0 and previously dropped to z=0.
+/// `0x4ef63c` [bin]: a WOAW with an area needs no `WOAW_PROJECTION` to raise its floor (three castle areas dropped
+/// to z=0).
 #[test]
 fn area_prisms_registers_has_area_obstacles_without_projection_bit() {
     let Some(gd) = test_game_data() else { return };
@@ -675,11 +653,8 @@ fn area_prisms_registers_has_area_obstacles_without_projection_bit() {
     }
 }
 
-/// Defect 3 (`FUN_0046d6a4` / `FUN_00462aa0` [bin]): in `Game.exe`, `sprite+0xec` stays on the
-/// area's projection obstacle across doorways, stairs, ladders, climbing walls, and elevated floor
-/// edges. Stateless strict `point_in_poly` previously dropped characters to `z = 0` mid-climb
-/// (Lincoln climbing wall fa=77, York climbing wall fa=55, Sherwood ladder fa=26), at elevated
-/// doorways (142/171 AZ stops, 75/81 FARM doors), and on elevated walk edges (Lincoln L4 fa=75).
+/// `0x46d6a4` / `0x462aa0` [bin]: height follows the area's projection obstacle across doorways, stairs, ladders,
+/// climbing walls and floor edges.
 #[test]
 fn elevated_stairs_ladders_and_floor_edges_never_drop_to_ground_zero() {
     let Some(gd) = test_game_data() else { return };
@@ -740,17 +715,14 @@ fn elevated_stairs_ladders_and_floor_edges_never_drop_to_ground_zero() {
     }
 }
 
-/// Defect 4 (`FUN_00487df5`, `FUN_00489680`, `FUN_0048a130` [bin]): a character hidden inside a
-/// closed FARM building interior (`climb.inside`, `hidden`) must neither reveal outside grey-shadow
-/// guards, be revealed from outside, nor be seen by `Ai::visibility` or `Ai::sees_around`.
+/// `0x487df5`, `0x48a130` [bin]: a hero inside a closed building neither reveals nor is seen.
 #[test]
 fn closed_building_interior_blocks_sight_and_shadow_reveals() {
     let Some(gd) = test_game_data() else { return };
     let mut scene = Scene::load(&gd, "S02_Lei_MP").unwrap();
     let mut rt = rhviewer::script::ScriptRuntime::load(&gd, &scene).unwrap().unwrap();
     let nav = scene.nav.as_ref().unwrap().clone();
-    // Pick a courtyard guard on L0 fa=33 and a hero standing right next to him, then put the hero
-    // inside a building (`climb.inside = true`, `hidden = true`).
+    // A courtyard guard and a hero next to him who goes inside.
     let g = scene
         .ai
         .npcs
@@ -784,8 +756,7 @@ fn closed_building_interior_blocks_sight_and_shadow_reveals() {
         "guard outdoors must not see a hero inside a building"
     );
 
-    // Put hero inside building while guard is blipped (grey shadow) right beside him; stepping
-    // the script runtime for 16 ticks must NOT reveal the guard!
+    // Inside, he must not reveal the grey shadow beside him.
     for e in &mut rt.host.world.entities {
         if e.sprite == Some(gs) {
             e.blipped = true;
@@ -813,9 +784,7 @@ fn closed_building_interior_blocks_sight_and_shadow_reveals() {
     );
 }
 
-/// Defect 5 (`rhshadowpolygon.cpp` `0x58e7f0` [bin]): the drawn green FOV cone must be clipped by
-/// enabled `WOAW_SIGHT` walls/tower obstacles instead of painting an unoccluded flat wedge through
-/// solid tower walls.
+/// `0x58e7f0` [bin]: the view cone is clipped by sight walls.
 #[test]
 fn drawn_view_cone_is_clipped_by_tower_walls() {
     let Some(gd) = test_game_data() else { return };

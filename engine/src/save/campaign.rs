@@ -1,25 +1,8 @@
-//! Persistent campaign progression (`campaign.toml` in the platform data directory).
-//!
-//! Version 2 (round 8) adds the HQ state: chosen / current / previous mission, strategic level,
-//! money, the "Select team" flag (+0x57), flag +0x1c0, the band (members, lost members), the next
-//! mission team and the campaign values (`SetCampaignValue`). A version 1 file loads with the band
-//! rebuilt from the rescue missions it has won ([`Campaign::band_from_history`]).
-//!
-//! Version 3 adds the strategic state: missions lost (offer state 2), coats of arms (campaign
-//! value 3), the active strategic mission, the ambush list, the coat prices, the last defence
-//! result and the difficulty.
-//!
-//! Version 4 adds Sherwood production state (`RHSectorProduction`): per-sector rate, spawn-point
-//! count, reserve stock, last turn's output, reserve-full flag, and assigned worker band indices,
-//! plus each band member's sub-level experience progress (`0..100`) and carried slot ammunition.
-//!
-//! Version 6 adds the royal treasures collected (`campaign+0x84`, relic indices in collection
-//! order); older files credit the relics of the relic missions already won
-//! ([`Campaign::relics_from_history`]).
-//!
-//! A mission save (`.rhsav`) carries its campaign in the payload (before v37, in a sidecar `<slot>.campaign.toml`
-//! via [`save_mission_campaign`]): the original's mission save holds both the campaign as it was when
-//! the mission started (`Campaign.bck`) and the live one (`FUN_00511340`).
+//! Campaign progression (`campaign.toml`). Versions: 2 HQ state (mission choice, strategic level, money, band,
+//! team, values); 3 strategic state (losses, coats of arms, ambushes, prices, difficulty); 4 Sherwood production,
+//! experience progress and slot ammunition; 5 and 6 see [`CAMPAIGN_VERSION`].
+//! A mission save carries its campaign in the payload (before v37 in `<slot>.campaign.toml`), as the original
+//! keeps `Campaign.bck` and the live one (`0x511340`).
 
 use crate::campaign::{Campaign, Member, MemberState, PRODUCTION_SECTOR_COUNT, ProductionKind, ProductionSector};
 use crate::save::paths::{campaign_path, write_atomic};
@@ -27,9 +10,7 @@ use anyhow::{Context, Result, bail};
 use std::collections::BTreeMap;
 use std::path::Path;
 
-/// Version 5: band members' `exp` are absolute levels seeded from `profile.cpf` (`0x51d480`); older
-/// files counted named heroes' trained levels from 0 and are migrated by adding the profile base.
-/// Version 6: `relics` (royal treasures, `campaign+0x84`).
+/// 5: `exp` are absolute levels from `profile.cpf` (`0x51d480`); older files get the base added. 6: `relics`.
 pub const CAMPAIGN_VERSION: u32 = 6;
 
 /// Serializable snapshot of [`Campaign`] progression.
@@ -229,8 +210,7 @@ impl CampaignProgress {
             }
             c.lost = self.lost.iter().filter_map(|s| parse_member(s)).collect();
             if self.version < 5 {
-                // Named heroes joined at `[0, 0]` before version 5; Merry Men got absolute levels
-                // from #241, so only heroes take the profile base **[eng]**.
+                // Before v5 only heroes counted from 0 (Merry Men got #241's levels) [eng].
                 let base: Vec<[i32; 2]> = c.band.iter().chain(&c.lost).map(|m| c.base_experience(m.profile)).collect();
                 for (m, b) in c.band.iter_mut().chain(c.lost.iter_mut()).zip(base) {
                     if m.is_hero() {
@@ -287,8 +267,8 @@ impl CampaignProgress {
         if self.version < 6 {
             c.relics_from_history();
         }
-        // Version 2 keeps the offer as it was (it may be empty: the only offered mission was picked);
-        // rebuilding it here would re-offer the current mission and roll the random appearance again.
+        // Version 2 keeps the offer, even when empty: rebuilding would re-offer the current mission and roll the
+        // random again.
         if self.version < 2 && c.offer.is_empty() && !c.won() {
             c.refresh();
         }
@@ -681,8 +661,7 @@ mod tests {
     use crate::campaign::{Member, MemberState, ProductionKind};
     use crate::gamedata::test_game_data;
 
-    /// Round 44: the "Auto-assign camp jobs" option and the last departure's jobs are kept; a file
-    /// without them (any older save) reads as option on, no jobs.
+    /// "Auto-assign camp jobs" and the last jobs are saved; older files read as on, none.
     #[test]
     fn auto_camp_jobs_round_trip_and_default_on() {
         let mut c = Campaign::new(Vec::new(), 3);

@@ -1,8 +1,5 @@
-//! Level ambient sound source parser (`.rhp` `LOUD` chunk, `FUN_005a8470` → `FUN_005b4b50`).
-//!
-//! Each entry references `DATA/Sounds/snd_{sound_id:03}.wav`, carries a lighting-mode mask
-//! (`modes & mission.mode`), playback type (looping / periodic / triggered), and optional
-//! 2D positional geometry (point or polyline with inner/outer radii and percentage volume).
+//! `.rhp` `LOUD` ambient sources (`0x5a8470` → `0x5b4b50`): `snd_{id:03}.wav`, lighting-mode mask, playback type,
+//! optional point or polyline geometry.
 
 use super::level::{Point, RawChunk};
 use super::reader::Reader;
@@ -14,11 +11,8 @@ pub enum SourceKind {
     Triggered,
     /// `1`: continuous looping ambient.
     Looping,
-    /// `2`: periodic one-shot (`+0x44` min, `+0x46` max, `+0x48` = `count + 1`). Game.exe re-arms the
-    /// countdown `+0x4a` when the sound ends (`0x5a7220`, type 2 at `0x5a724f`) with
-    /// `min + rand()/32767 · (count+1) · (max − min) / (count+1)` — `count` cancels out, so it has no
-    /// effect [bin] — and counts it down once per sound update (`0x5a9420`: `0x5a948a`) only while
-    /// the source is silent, playing it at 0 (`0x5a7110`) [bin].
+    /// `2`: periodic one-shot (`+0x44` min, `+0x46` max, `+0x48` count + 1). Re-armed at sound end (`0x5a724f`)
+    /// with a random time in `min..max` (count cancels out), counted down only while silent (`0x5a948a`) [bin].
     Periodic { min_ticks: u16, max_ticks: u16, count: u16 },
     Unknown(u8),
 }
@@ -35,13 +29,8 @@ pub struct PositionalArea {
     pub points: Vec<Point>,
     /// Volume percentage inside `min_radius` (`+0x18`, clamped to 100, stored ×2.55) [bin].
     pub volume: u16,
-    /// `[outer_volume, deaf_radius]` [bin]:
-    /// - `[0]` (`+0x1a`, clamped to 100, ×2.55): volume percentage at and **beyond** `max_radius`.
-    ///   `FUN_005b2ff0` builds the rect `(max_r, outer/255, min_r, inner/255)` for `FUN_005b2510`,
-    ///   a clamped lerp, so a source never fades below it (10 on `snd_075` / `snd_076`, else 0).
-    /// - `[1]` (`+0x16`): hearing-deafness radius. `FUN_0048a830` (NPC deafness) takes the max over
-    ///   sources of `FUN_005b3c40` = `+0x16 − distance` (`0x5b3c20`; not distance-reduced for global
-    ///   sources). 0 in every shipped level, so ambient sources never deafen guards [bin + data].
+    /// `[outer volume, deaf radius]` [bin]: `[0]` (`+0x1a`) volume % at and beyond `max_radius` (`0x5b2ff0`);
+    /// `[1]` (`+0x16`) deafens NPCs by `radius − distance` (`0x48a830`), 0 in every shipped level.
     pub volume_extra: [u16; 2],
 }
 
@@ -92,9 +81,7 @@ pub struct SoundSource {
     pub shape: u8,
     /// Positional area when `shape == 0`; `None` for global ambients (`shape == 1`).
     pub area: Option<PositionalArea>,
-    /// "Altitude" of the source (`+0x40`, `RHsoundgeometry.cpp` "Unknown altitude for sound source"):
-    /// how its gain follows the camera zoom, see [`altitude_gain`] [bin]. Shipped: 0 (90 sources),
-    /// 1 (28), 2 (1) [data].
+    /// Altitude (`+0x40`): how gain follows the zoom, see [`altitude_gain`] [bin].
     pub unk_c: u8,
     /// Lighting mode bitmask (ANDed with `Mission::mode`).
     pub modes: u32,
@@ -126,13 +113,9 @@ impl SoundSource {
 
 }
 
-/// `FUN_005b32e0(gain, altitude)` with sound-manager zoom `z` (`+0x8`, set by `FUN_005b2f30`) [bin]:
-/// - 0: `z · gain · 0.5` (every positional SFX / bark also passes altitude 0, `FUN_005b2ff0`);
-/// - 1: `z > 1` → `(1 − (z − 1)/2) · gain`, else `z · gain`;
-/// - 2: `z > 1` → `(0.5 − (z − 1)/4) · gain`, else `(0.5 / z) · gain`;
-/// - 3: `gain`; anything else 0 (with a warning).
-///
-/// `z` is clamped to the retail range `0.5..=2.0` here **[eng]** (beyond 2 altitude 2 goes negative).
+/// `0x5b32e0`, zoom `z` clamped to `0.5..=2.0` [eng] (beyond 2, altitude 2 goes negative):
+/// 0: `z·g·0.5`; 1: `z > 1` → `(1 − (z − 1)/2)·g`, else `z·g`; 2: `z > 1` → `(0.5 − (z − 1)/4)·g`, else `(0.5 /
+/// z)·g`; 3: `g`; else 0.
 pub fn altitude_gain(gain: f32, altitude: u8, zoom: f32) -> f32 {
     let z = zoom.clamp(0.5, 2.0);
     match altitude {

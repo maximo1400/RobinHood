@@ -23,34 +23,13 @@ use std::time::{SystemTime, UNIX_EPOCH};
 /// v32 lacks the nested AI and projectile state introduced in v33.
 pub const MIN_SAVE_VERSION: u16 = 33;
 pub const SAVE_MAGIC: &[u8; 6] = b"RHSAV\0";
-/// v17: shield state `cover` flag (order 319, `actions::shield`).
-/// v18: soldier shield lines and archer cover (`ai::phalanx`).
-/// v19: wasp headings (`actions::items::Wasp::vel`).
-/// v20: script `ActionChange` last action id per entity (`ScriptRuntime` private state).
-/// v21: `SetAIState` 7 holds (`Ai::script_hold`) and the `Finalize` flag (`ScriptRuntime`).
-/// v22: the victory "leave now?" gate (`EngineHost::victory`, `game+0x4a50/+0x4a51`).
-/// v23: Game.exe noise type on each pending noise stimulus (`Stimuli::noises`, `noise_type`).
-/// v24: one hidden interior node per building (`NavMesh::add_interior`): saved nav area / link
-/// indices of older saves point elsewhere.
-/// v25: archers on their shooting paths (`ai::archery`); `Npc::noise` dropped.
-/// v26: trajectory of each arrow in flight (`actions::flight::Flight`).
-/// v27: queue flag of a script's AI lock (`Entity::ai_lock_queues`) and what held NPCs saw (`Ai::queued_views`).
-/// v28: lock being picked (`climb::Pick`), seek steps inside houses (`ai::SeekStep::house`).
-/// v29: thrown items' flight, bouncing nets / nests, soldiers' arrows (round 46).
-/// v30: noise heights (`actions::Noise::z`, `Heard::z`, `WorldOp::Noise` area/layer, temp location layer).
-/// v31: who pulls a net away and its slide (`items::NetItem::taker` / `slide`), `Order::Finish`, and the
-/// hero effects `Finish` / `PickUp` (round 48).
-/// v32: full queued script-held AI event FIFO (`Ai::queued_events` replacing `queued_views`: views, noises, apples, bodies, comrade calls).
-/// v33: guards' attention ranks (`Ai::attention`), queued shots (`ai::QueuedEvent::Shot`), the launch point
-/// of arrows (`Projectile::origin`) and pending arrow hits (`Stimuli::arrow_hits`).
-/// v34: header CRC32 after difficulty. The compressed payload is unchanged.
-/// v35: patrol groups (`Ai::patrols`), relayed marks of queued events (`ai::Queued::relayed`) and the
-/// stride factor of a move (`orders::Mover::speed`).
-/// v36: tick a hero last aimed his walk at a target (`actions::Approaching::aimed_tick`) and archers
-/// bent over a parapet (`actions::Npc::bent`).
-/// v37: optional MissionCampaign text before the team, covered by the payload CRC.
-/// v38: sword opponents (`Ai::fights`).
-/// v39: bodies a man has looked at (`Ai::examined`).
+/// Changes per version (older saves: see the `since` / `version()` branches):
+/// 17 shield cover; 18 shield lines, archer cover; 19 wasp headings; 20 `ActionChange` last action; 21
+/// `SetAIState` 7 holds, `Finalize`; 22 victory gate; 23 noise types; 24 hidden interior nav nodes; 25 archer
+/// paths; 26 arrow flights; 27 AI lock queue, queued views; 28 lock picking, seek in houses; 29 thrown items,
+/// nets, soldiers' arrows; 30 noise heights; 31 net taker, `Finish` / `PickUp`; 32 queued AI events; 33 attention
+/// ranks, queued shots, arrow origin and hits; 34 header CRC32 (payload unchanged); 35 patrol groups, relayed
+/// marks, stride; 36 `aimed_tick`, `bent`; 37 campaign in payload; 38 sword opponents; 39 examined bodies.
 pub const SAVE_VERSION: u16 = 39;
 
 /// Lightweight metadata stored in the uncompressed save header for slot listings.
@@ -158,8 +137,8 @@ pub fn encode_mission_save(
     encode_mission_save_with_team(header, session, scene, script, &[])
 }
 
-/// Encode the full mission state into versioned `.rhsav` bytes, recording the deployed hero `.rhs`
-/// stem list (`team`, empty when loaded with default SCOT heroes) inside the CRC-verified payload.
+/// Encode the mission state as `.rhsav` bytes; `team` is the deployed hero `.rhs` stems (empty for the default
+/// heroes).
 pub fn encode_mission_save_with_team(
     header: &SaveHeader,
     session: &SessionState,
@@ -322,8 +301,7 @@ impl DecodedSave {
         (!self.team.is_empty()).then_some(self.team.as_slice())
     }
 
-    /// Apply the decoded save onto a freshly loaded `scene` and `script` for `header.mission_name`.
-    /// Discard these fresh objects on error. Only install the session after success.
+    /// Apply the save onto a freshly loaded `scene` and `script`; discard them on error.
     pub fn restore(
         &self,
         scene: &mut crate::scene::Scene,
@@ -461,9 +439,7 @@ pub fn list_slots() -> Vec<SaveSlotInfo> {
         .collect()
 }
 
-// ---------------------------------------------------------------------------
-// Session
-// ---------------------------------------------------------------------------
+// ------ Session ------
 
 fn write_session(w: &mut BinWriter, s: &SessionState) {
     w.u64(s.time_bits);
@@ -523,9 +499,7 @@ fn read_session(r: &mut BinReader<'_>) -> Result<SessionState> {
     })
 }
 
-// ---------------------------------------------------------------------------
-// Scene (Sprites, Nav, Ai, Actions, WorldObjects)
-// ---------------------------------------------------------------------------
+// ------ Scene ------
 
 fn write_scene(w: &mut BinWriter, s: &crate::scene::Scene) {
     w.vec(&s.sprites, |w, sp| {
@@ -665,9 +639,7 @@ fn read_mover(r: &mut BinReader<'_>) -> Result<Mover> {
     })
 }
 
-// ---------------------------------------------------------------------------
-// AI
-// ---------------------------------------------------------------------------
+// ------ AI ------
 
 fn write_ai(w: &mut BinWriter, ai: &crate::ai::Ai) {
     w.bool(ai.enabled);
@@ -998,9 +970,7 @@ fn read_rail_cmd(r: &mut BinReader<'_>) -> Result<Cmd> {
     })
 }
 
-// ---------------------------------------------------------------------------
-// WorldObjects (scrolls, carts, patches)
-// ---------------------------------------------------------------------------
+// ------ WorldObjects ------
 
 fn write_world_objects(w: &mut BinWriter, wo: &crate::world::WorldObjects) {
     w.vec(&wo.scrolls.scrolls, |w, s| {
@@ -1321,9 +1291,7 @@ fn read_target_event(r: &mut BinReader<'_>) -> Result<TargetEvent> {
     })
 }
 
-// ---------------------------------------------------------------------------
-// ScriptRuntime (VM + EngineHost + Player)
-// ---------------------------------------------------------------------------
+// ------ ScriptRuntime ------
 
 fn write_script(w: &mut BinWriter, rt: &ScriptRuntime) {
     // VM

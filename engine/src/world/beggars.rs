@@ -1,31 +1,13 @@
-//! Beggars who sell information (civilian kind 4, `OILE` lists read by `FUN_00470a10`).
-//!
-//! A named hero with at least [`BEGGAR_PRICE`] in the purse right-clicks a beggar (cursor `0x67`,
-//! `0x68` when the purse is short, `FUN_00470f70`) [obs]. The beggar's action vfunc
-//! (`FUN_00470e50`) posts element `0x71` with a 36 px approach; the PC accept function
-//! (`FUN_00494920`) turns it into order `0x7d` = 125 [obs]. The hero plays anim 125 facing the
-//! beggar; at its end the beggar gets element `0x76` and the purse loses 50 (`FUN_00450b60(1, -50)`,
-//! case `0x11` of `FUN_00496510`) [obs]. The beggar plays order `0x109` (anim 265) and at its key
-//! frame `FUN_00471090` reveals the scrolls of list `paid` (`+0x704`) and barks [obs]
-//! (element `0x76` → order `0x109` [inf]).
-//!
-//! `FUN_00471090`: after ten payments the beggar barks `0x66` (`FUN_00418c40(0x66, 0)`). Otherwise
-//! list `paid` is checked for scrolls still on the map and unrevealed (`FUN_004ba4c0`: `+0x12 &&
-//! +0x164 == 0`, `+0x164` = scroll status); each one gets status 1 (`FUN_004ba7a0(1)`) or, when an
-//! NPC carries it, status 2 and a marker on the carrier (`FUN_004ba550` / `FUN_004ba5d0`), and is
-//! queued on the minimap (`FUN_0054a440`, see `crate::ui::hud::MinimapReveal`) [obs]. The bark is 99
-//! when a list from `paid` on still holds such a scroll (`FUN_00470310`), else 101; with nothing to
-//! reveal it is 100 / 102 (`FUN_00418c40(id, 10)`) [obs]. Then `+0x6fc = 3`, `paid += 1` [obs].
-//!
-//! Any NPC holding a scroll (`AttachScrollToNPC`, `+0x500`), a beggar included, is not paid: the
-//! action vfunc falls back to `FUN_0048be40`, whose `+0x500 != 0` branch builds a talk sequence
-//! (elements `0x7f`, `0x1b` hero→NPC and NPC→hero, `0x80`, then `0xaf` with params `0x28` scroll,
-//! `0x29` hero, `0x2a` NPC; approach 30..50 px, `FUN_004a0340(.., 0x1e, 0x32, ..)`) [obs]. Element
-//! `0xaf` (`FUN_004ca410` case `0xaf`) calls `FUN_004ba4e0(hero)` on the scroll: the same "taken"
-//! routine as a ground pickup (status 3, sound `0xc0`, script `IsTaken`) [obs]. The NPC's cursor is
-//! `0xf8` (talk, `FUN_0048c380`) except a beggar facing a named hero, who keeps `0x67` / `0x68` [obs].
-//! Engine: [`BeggarSystem::take_pending`] / [`BeggarSystem::step_take`]; the NPC keeps walking
-//! (elements `0x7f` / `0x80` / `0x1b` are AI-side) [unk/impl].
+//! Beggars who sell information (civilian kind 4, `OILE` lists, `0x470a10`).
+//! A named hero with [`BEGGAR_PRICE`] right-clicks one (cursor `0x67`, `0x68` when short, `0x470f70`; approach 36
+//! px), plays anim 125, the purse loses 50 (`0x496510` case 0x11), the beggar plays anim 265 and at its key frame
+//! `FUN_00471090` reveals the scrolls of list `paid` (`+0x704`) and barks [obs]. Carried scrolls get status 2 and
+//! a marker; revealed ones are queued on the minimap. Bark 99 while a list from `paid` on still holds such a
+//! scroll, else 101; 100 / 102 with nothing to reveal; 0x66 after ten payments [obs].
+//! An NPC holding a scroll (`AttachScrollToNPC`, `+0x500`), beggar or not, is never paid: the hero talks to it
+//! (30..50 px) and takes the scroll as a ground pickup (`0x48be40`, element 0xaf → `0x4ba4e0`) [obs]. Cursor
+//! `0xf8`, but a beggar facing a named hero keeps `0x67` / `0x68` [obs]. Here the NPC keeps walking meanwhile
+//! [unk/impl].
 
 use crate::formats::actors::Actor;
 
@@ -53,8 +35,7 @@ pub const BARK_PAID_OUT: u16 = 102;
 pub const BEGGAR_BARK_PRIORITY: u8 = 10;
 /// Bark priority once paid out (`FUN_00418c40(0x66, 0)`) [obs].
 pub const BEGGAR_PAID_OUT_PRIORITY: u8 = 0;
-/// Approach of the take-scroll talk sequence (`FUN_004a0340(.., 0x1e, 0x32, ..)`: 30..50 px) [obs];
-/// the engine takes the scroll anywhere within the outer bound [inf].
+/// Outer bound of the talk approach (`0x4a0340`, 30..50 px) [obs]; anywhere within it here [inf].
 pub const NPC_SCROLL_REACH: f32 = 50.0;
 
 /// One beggar of the mission.
@@ -73,9 +54,8 @@ pub struct Beggar {
 /// Something a beggar did.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum BeggarEvent {
-    /// `hero` paid `beggar` (sprite) [`BEGGAR_PRICE`]; `revealed` scrolls got shown on the map
-    /// (minimap reveal queue) and the beggar barks `bark`, a global NPC remark id (civilian
-    /// situation `bark - 78`, `notes/barks.md`).
+    /// `hero` paid `beggar`: `revealed` scrolls go to the minimap and the beggar barks remark `bark` (situation
+    /// `bark - 78`, `notes/barks.md`).
     Paid {
         hero: usize,
         beggar: usize,
@@ -143,9 +123,8 @@ impl BeggarSystem {
         self.holding.contains(&sprite)
     }
 
-    /// `FUN_00471090`: beggar `sprite` was paid. `available(scroll)` tells whether a scroll is
-    /// still on the map and not taken. Returns the scrolls to reveal (with their new status),
-    /// the bark id and its `FUN_00418c40` priority (10 normal, 0 paid-out), and counts the payment.
+    /// `FUN_00471090`: counts the payment and returns the scrolls to reveal with their new status, the bark and
+    /// its priority (10, or 0 when paid out). `available` = still on the map and not taken.
     pub fn sell_info(
         &mut self,
         sprite: usize,
@@ -183,9 +162,8 @@ impl BeggarSystem {
         self.held.iter().find(|&&(n, _)| n == sprite).map(|&(_, s)| s)
     }
 
-    /// Advance the take-scroll order: within [`NPC_SCROLL_REACH`] of the NPC the hero takes its
-    /// scroll (element `0xaf` → `FUN_004ba4e0`, as a ground pickup); the order is dropped when the
-    /// hero stops short, the NPC no longer holds a scroll or either one goes away.
+    /// Within [`NPC_SCROLL_REACH`] the hero takes the NPC's scroll (element 0xaf); dropped when he stops short,
+    /// the scroll is gone or either one goes away.
     pub fn step_take(&mut self, scrolls: &mut super::ScrollSystem, sprites: &mut [crate::scene::Sprite]) {
         let Some((hero, npc)) = self.take_pending else { return };
         let pos = |sp: &crate::scene::Sprite| {
@@ -257,8 +235,7 @@ mod tests {
         }
     }
 
-    /// `FUN_00471090` bark selection: 99 / 101 with a reveal, 100 / 102 without, `0x66` when
-    /// paid out; carried scrolls get status 2.
+    /// Barks of `FUN_00471090`; carried scrolls get status 2.
     #[test]
     fn sell_info_barks_and_statuses() {
         let mut info = vec![Vec::new(); 10];
@@ -292,9 +269,7 @@ mod tests {
         assert_eq!(b.sell_info(8, avail), None);
     }
 
-    /// An NPC holding a scroll (`AttachScrollToNPC`) hands it over to a hero who talks to it
-    /// (element `0xaf`): the scroll is taken like a ground pickup and the script detaches it from
-    /// the NPC.
+    /// A scroll held by an NPC is taken by talking to it, and the script detaches it.
     #[test]
     fn hero_takes_scroll_held_by_npc() {
         use crate::gamedata::test_game_data;
@@ -352,12 +327,9 @@ mod tests {
         assert_eq!(scene.npc_scroll_for(h, npc), None);
     }
 
-    /// H01's beggar (actor 6, `CVMT Mendicant`, lists `[12] [11] [10] [9] [13]`) as a player meets
-    /// him: Robin selected, hover, right click, then ticks until the order ends. Under 50 in the
-    /// band purse (H01 opens the campaign with £0) the cursor is `0x68` and the click does nothing
-    /// (`FUN_00470e50` returns 0); with the money (campaign or a theft) the cursor is `0x67`, Robin
-    /// walks up, plays anim 125, the purse loses 50, scroll 12 is revealed and the beggar barks 99
-    /// while playing anim 265. A beggar holding a scroll hands it over whatever the purse.
+    /// H01's beggar (actor 6, lists `[12] [11] [10] [9] [13]`): under 50 nothing happens (`0x470e50`); with the
+    /// money Robin walks up, pays, scroll 12 is revealed with bark 99; a held scroll is handed over whatever the
+    /// purse.
     #[test]
     fn h01_player_pays_beggar() {
         use crate::game::{context_cursor, pick_npc};
@@ -438,8 +410,7 @@ mod tests {
             assert!(crate::actions::ground_dist(scene.feet_of(robin), scene.feet_of(b)) <= BEGGAR_REACH * 2.0);
         }
 
-        // A beggar holding a scroll (`AttachScrollToNPC`) is talked to and hands it over, even with
-        // an empty purse (cursor still `0x68`, the `+0x500` test comes first) [obs].
+        // The `+0x500` test comes first: a beggar holding a scroll hands it over even to an empty purse [obs].
         let mut scene = Scene::load(&gd, "H01_Lin_VL").unwrap();
         let mut rt = ScriptRuntime::load(&gd, &scene).unwrap().expect("H01 script");
         rt.popup_auto_close = Some(5);
