@@ -1953,3 +1953,49 @@ fn event_stop_holds_a_guard_for_100_ticks() {
     assert!((99..=101).contains(&(t - at)), "{} ticks", t - at);
     assert_eq!(s.ai.npcs[g].sub, sub::WONDERING_LOOKING_1);
 }
+
+/// Round 54: `Scene::pursue` must not engage a guard standing on a wall high above the hero
+/// (`FUN_0047c600`: same area or height difference <= 40 px).
+#[test]
+fn pursue_does_not_engage_guard_across_wall_height() {
+    let Some(gd) = test_game_data() else { return };
+    let mut s = Scene::load(&gd, "H09_Not_VL").unwrap();
+    let h = s.heroes()[0];
+    let nav = s.nav.as_ref().unwrap();
+    let (gi, gs, a0, p0) = s
+        .ai
+        .npcs
+        .iter()
+        .enumerate()
+        .find_map(|(gi, n)| {
+            if n.role != Role::Guard || s.sprites[n.sprite].hidden || s.npc_disabled(n.sprite) {
+                return None;
+            }
+            let gm = s.sprites[n.sprite].motion.as_deref()?;
+            if gm.layer == 0 || s.ai.point3(&s, n.sprite)[2] < 60.0 {
+                return None;
+            }
+            let (a0, p0) = nav.resolve(gm.pos, Some(0), 20)?;
+            let z0 = s.ai.lift_in(Some(a0), p0)[2];
+            (nav.areas[a0].layer == 0 && (p0.0 - gm.pos.0).hypot(p0.1 - gm.pos.1) < 25.0 && (s.ai.point3(&s, n.sprite)[2] - z0).abs() > 50.0)
+                .then_some((gi, n.sprite, a0, p0))
+        })
+        .expect("wall guard above ground");
+    for (j, n) in s.ai.npcs.iter().enumerate() {
+        if j != gi {
+            s.sprites[n.sprite].hidden = true;
+        }
+    }
+    s.sprites[gs].anim = crate::anim::ids::WALK;
+    let hm = s.sprites[h].motion.as_deref_mut().unwrap();
+    (hm.pos, hm.area, hm.layer) = (p0, Some(a0), 0);
+    hm.path.clear();
+    s.sprites[h].pos = hm.feet();
+    let _ = s.order_action(h, Order::Sword, gs);
+    s.step(1);
+    assert_ne!(
+        s.ai.npcs[gi].sub,
+        sub::SWORDFIGHT,
+        "hero at ground level pulled a wall guard into a swordfight through the wall"
+    );
+}

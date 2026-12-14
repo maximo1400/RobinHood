@@ -5238,7 +5238,9 @@ impl Scene {
         } else {
             (hp.0 - tp.0).hypot(hp.1 - tp.1) < stop * ARRIVE_FACTOR
         };
-        if near && !in_transit && !self.inside_building(h) && (area == target_area || !moving) {
+        let same_level = area == target_area
+            || (!moving && (self.foot3(h).2 - self.foot3(target).2).abs() <= 40.0);
+        if near && !in_transit && !self.inside_building(h) && same_level {
             if sword {
                 self.draw_into_swordfight(target, h);
             }

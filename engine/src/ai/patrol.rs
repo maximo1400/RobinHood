@@ -185,7 +185,13 @@ impl Ai {
         }
         let v = self.view(scene, i);
         let mut t = self.point3(scene, target);
-        t[2] += TARGET_HEIGHT;
+        t[2] += if scene.is_down(target) {
+            perception::TARGET_LYING
+        } else if scene.crouched(target) {
+            perception::TARGET_CROUCHED
+        } else {
+            TARGET_HEIGHT
+        };
         let d = [t[0] - v.eye[0], (t[1] - v.eye[1]) * Y_STRETCH, t[2] - v.eye[2]];
         if d[0] * d[0] + d[1] * d[1] + d[2] * d[2] > v.range * v.range {
             return false;
