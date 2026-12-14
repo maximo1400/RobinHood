@@ -1999,3 +1999,117 @@ fn pursue_does_not_engage_guard_across_wall_height() {
         "hero at ground level pulled a wall guard into a swordfight through the wall"
     );
 }
+
+/// Round 54: a crouched bow hero on raised ground stands up before walking into range and fires
+/// instead of cancelling at the firing spot (where crouched aim height is 15 px lower).
+#[test]
+fn crouched_bow_hero_on_raised_ground_stands_up_and_shoots() {
+    let Some(gd) = test_game_data() else { return };
+    let mut s = Scene::load(&gd, "H09_Not_VL").unwrap();
+    let h = s.heroes().into_iter().find(|&h| s.shoot_range_of(h) == 250.0).expect("Marian");
+    let g = s
+        .ai
+        .npcs
+        .iter()
+        .position(|n| n.role == Role::Guard && !s.sprites[n.sprite].hidden && !s.npc_disabled(n.sprite) && s.can_order(h, Order::Shoot, n.sprite).is_ok())
+        .expect("shootable guard");
+    let gs = s.ai.npcs[g].sprite;
+    s.ai.enabled = false;
+    let nav = s.nav.as_ref().unwrap();
+    let mut tested = false;
+    'areas: for (ai, a) in nav.areas.iter().enumerate() {
+        if a.interior || a.outline.is_empty() {
+            continue;
+        }
+        let n = a.outline.len() as f32;
+        let c = a.outline.iter().fold((0.0, 0.0), |acc, p| (acc.0 + p.0 / n, acc.1 + p.1 / n));
+        let Some(hp) = a.nearest_free(c, nav.half, 16) else { continue };
+        let hw = s.ai.lift_in(Some(ai), hp);
+        if hw[2] < 50.0 {
+            continue;
+        }
+        for dist_x in [310.0, -310.0, 320.0, -320.0, 340.0, -340.0] {
+            let Some((ga, gp)) = s.nav.as_ref().unwrap().resolve((hw[0] + dist_x, hw[1]), Some(0), 24) else {
+                continue;
+            };
+            if s.ai.lift_in(Some(ga), gp)[2] >= 5.0 {
+                continue;
+            }
+            let alayer = s.nav.as_ref().unwrap().areas[ai].layer;
+            let glayer = s.nav.as_ref().unwrap().areas[ga].layer;
+            let m = s.sprites[h].motion.as_deref_mut().unwrap();
+            (m.pos, m.area, m.layer, m.crouched) = (hp, Some(ai), alayer, true);
+            m.path.clear();
+            s.sprites[h].pos = m.feet();
+            let gm = s.sprites[gs].motion.as_deref_mut().unwrap();
+            (gm.pos, gm.area, gm.layer) = (gp, Some(ga), glayer);
+            s.sprites[gs].pos = gm.feet();
+            if s.target_in_bow_range(h, gs) || s.shoot_walk_stop(h, gs).is_none() {
+                continue;
+            }
+            s.order_action(h, Order::Shoot, gs).unwrap();
+            let (mut stood_early, mut fired, mut cancelled) = (false, false, false);
+            for t in 1..=300 {
+                s.step(t);
+                if t == 20 && !s.crouched(h) {
+                    stood_early = true;
+                }
+                if matches!(s.sprites[h].anim, ids::BOW_SHOOT | ids::BOW_SHOOT_ARC) {
+                    fired = true;
+                }
+                for ev in s.drain_action_events() {
+                    if matches!(ev, ActionEvent::Cancelled { hero, .. } if hero == h) {
+                        cancelled = true;
+                    }
+                }
+                if fired || cancelled {
+                    break;
+                }
+            }
+            assert!(stood_early, "bow hero should stand up before walking into range");
+            assert!(fired && !cancelled, "crouched bow hero on raised ground failed to shoot (fired={fired}, cancelled={cancelled})");
+            tested = true;
+            break 'areas;
+        }
+    }
+    assert!(tested, "no raised-ground spot found");
+}
+
+/// Round 54: `firing_spot` evaluates sloped/ramped ground (e.g. Leicester bridge `S02_Lei_MP`) instead
+/// of discarding both height-refinement iterations when `q.2` shifts with `y`.
+#[test]
+fn shoot_walk_finds_spot_on_sloped_ramp() {
+    let Some(gd) = test_game_data() else { return };
+    let mut s = Scene::load(&gd, "S02_Lei_MP").unwrap();
+    s.ai.enabled = false;
+    let h = hero(&s, "RobinHood");
+    // Place Robin at the SW end of Leicester's sloped bridge ramp (area 16) and a guard in the
+    // courtyard NE of it so the firing range circle crosses the sloped ramp.
+    let ramp_pt = (659.0, 1500.0);
+    let (ra, rp) = s.nav.as_ref().unwrap().resolve(ramp_pt, Some(0), 16).unwrap();
+    let rz = s.ai.lift_in(Some(ra), rp)[2];
+    assert!(rz > 10.0, "expected sloped ramp height, got {rz}");
+    let (ha, hp) = s.nav.as_ref().unwrap().resolve((589.0, 1574.0), Some(0), 32).unwrap();
+    let (ga, gp) = s.nav.as_ref().unwrap().resolve((rp.0 + 230.0, rp.1 - 250.0), Some(0), 48).unwrap();
+    let hlayer = s.nav.as_ref().unwrap().areas[ha].layer;
+    let glayer = s.nav.as_ref().unwrap().areas[ga].layer;
+    let m = s.sprites[h].motion.as_deref_mut().unwrap();
+    (m.pos, m.area, m.layer, m.climb.inside) = (hp, Some(ha), hlayer, false);
+    m.path.clear();
+    let feet = m.feet();
+    s.sprites[h].pos = feet;
+    s.sprites[h].hidden = false;
+    let g = s
+        .ai
+        .npcs
+        .iter()
+        .position(|n| n.role == Role::Guard && !s.sprites[n.sprite].hidden && !s.npc_disabled(n.sprite) && s.can_order(h, Order::Shoot, n.sprite).is_ok())
+        .expect("guard");
+    let gs = s.ai.npcs[g].sprite;
+    let gm = s.sprites[gs].motion.as_deref_mut().unwrap();
+    (gm.pos, gm.area, gm.layer) = (gp, Some(ga), glayer);
+    s.sprites[gs].pos = gm.feet();
+    assert!(!s.target_in_bow_range(h, gs), "hero should start out of bow range");
+    let stop = s.shoot_walk_stop(h, gs).expect("spot on or near sloped ramp");
+    assert!(bow_dist(stop, s.feet_of(gs)) > 200.0, "stop {stop:?} should not collapse close to target");
+}

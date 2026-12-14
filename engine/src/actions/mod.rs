@@ -2865,13 +2865,13 @@ impl Scene {
             Order::Shoot => {
                 // Out of bow range (the `FUN_0047b760` test, [`Self::target_in_bow_range`]):
                 // walk up first **[eng]** (Game.exe refuses the shot); `shoot_walk_stop` previews it.
+                stand(&mut steps);
                 if !self.target_in_bow_range(h, target) {
                     steps.push_back(Step::Approach {
                         target,
                         reach: self.shoot_range_at(h, target),
                     });
                 }
-                stand(&mut steps);
                 steps.push_back(Step::Play {
                     anim: ids::BOW_DRAW,
                     face: Some(target),

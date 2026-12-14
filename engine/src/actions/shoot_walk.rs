@@ -50,26 +50,34 @@ impl Scene {
             for i in 0..samples {
                 let turn = if close { i as f32 * std::f32::consts::TAU / samples as f32 } else { bearings[i] };
                 let (sin, cos) = (dir + turn).sin_cos();
+                let valid = |area: usize, p: (f32, f32), q: (f32, f32, f32)| {
+                    bow_dist((q.0, q.1), (b.0, b.1)) < range + slope * (q.2 + 25. - b.2).max(0.) - 2.
+                        && !self.line_blocked((q.0, q.1, q.2 + 40.), b)
+                        && self.can_walk_to(h, area, p)
+                };
                 for &(mut z, preferred) in &floors[..count] {
-                    for _ in 0..2 {
+                    let mut fallback = None;
+                    for iter in 0..2 {
                         let r = (range + slope * (z + 25. - b.2).max(0.)) * fraction;
                         let at = (b.0 + cos * r, b.1 + sin * r / THROW_Y_STRETCH - z);
                         let Some((area, p)) = nav.resolve(at, Some(preferred), SEARCH) else {
                             break;
                         };
                         let q = self.flight_ground(p, Some(area));
-                        if (q.2 - z).abs() > 1. {
+                        if iter == 0 && (q.2 - z).abs() > 1. {
+                            fallback = Some((area, p, q));
                             z = q.2;
                             continue;
                         }
-                        let d = bow_dist((q.0, q.1), (b.0, b.1));
-                        if d < range + slope * (q.2 + 25. - b.2).max(0.) - 2.
-                            && !self.line_blocked((q.0, q.1, q.2 + 40.), b)
-                            && self.can_walk_to(h, area, p)
-                        {
+                        if valid(area, p, q) {
                             return Some((area, p));
                         }
                         break;
+                    }
+                    if let Some((area, p, q)) = fallback
+                        && valid(area, p, q)
+                    {
+                        return Some((area, p));
                     }
                 }
             }
@@ -86,7 +94,7 @@ impl Scene {
                 .motion
                 .as_deref()
                 .and_then(|m| m.path.last())
-                .is_some_and(|p| p.pos != ap.goal)
+                .is_some_and(|p| (p.pos.0 - ap.goal.0).abs() + (p.pos.1 - ap.goal.1).abs() > 0.5)
             {
                 self.cancel(h);
                 return false;
@@ -113,6 +121,11 @@ impl Scene {
             && let Some((area, goal)) = self.firing_spot(h, target)
             && self.order_move_into(&[h], area, goal, false) > 0
         {
+            let goal = self.sprites[h]
+                .motion
+                .as_deref()
+                .and_then(|m| m.path.last())
+                .map_or(goal, |p| p.pos);
             self.actions.heroes.get_mut(&h).unwrap().approaching = Some(Approaching {
                 goal,
                 aimed_at,
