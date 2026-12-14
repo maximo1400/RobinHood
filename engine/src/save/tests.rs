@@ -997,3 +997,232 @@ fn save_load_patrol_relay_search_shot_and_v33_v34_compat() {
         "patrol 30 broke formation"
     );
 }
+
+/// Round 54: save/load determinism in the middle of Round 51 + Round 53 behaviours:
+/// - `Scene::pursue` mid-chase (`aimed_tick`), `EVENT-STOP` (`SEEKING_GOT_STOP_EVENT`),
+///   parapet-bent archer (`Npc::bent`), and v35 -> v36 compatibility;
+/// - crouched approach (`Step::Approach` + `STAND_UP` + `Punch`), `archer_lost_sight` watch,
+///   blipped shadows restored with `ScriptRuntime` before the first step;
+/// - `shoot_walk` mid-approach to `firing_spot`, and `QuickActions::append` playback queue.
+#[test]
+fn save_load_round51_and_53_behaviours_and_v35_compat() {
+    use crate::actions::quick::{QuickActions, QuickCommand};
+    use crate::ai::{Role, main_state, sub};
+    let Some(gd) = test_game_data() else { return };
+
+    // 1. Mid-shoot-walk, mid-crouched-approach, mid-EVENT-STOP, mid-archer-lost-sight, bent archer,
+    //    and v35 -> v36 backward compatibility on H02_Not_EC.
+    let mission = "H02_Not_EC";
+    let mut scene_a = Scene::load(&gd, mission).unwrap();
+    for t in 1..=25 {
+        scene_a.step(t);
+    }
+    let heroes = scene_a.heroes();
+    let robin = *heroes.iter().find(|&&h| scene_a.sprites[h].label.starts_with("RobinHood")).unwrap();
+    let will = *heroes.iter().find(|&&h| scene_a.sprites[h].label.starts_with("WillScarlet")).unwrap();
+
+    // Put Robin walking to shoot an out-of-range guard.
+    let shoot_target = scene_a
+        .ai
+        .npcs
+        .iter()
+        .find_map(|n| {
+            let v = n.sprite;
+            (n.role == Role::Guard
+                && !scene_a.sprites[v].hidden
+                && scene_a.can_order(robin, Order::Shoot, v).is_ok()
+                && !scene_a.target_in_bow_range(robin, v)
+                && scene_a.shoot_walk_stop(robin, v).is_some())
+            .then_some(v)
+        })
+        .expect("out-of-range shootable guard");
+    scene_a.order_action(robin, Order::Shoot, shoot_target).unwrap();
+
+    // Put Will crouched and sneaking up to strangle a nearby guard.
+    let punch_target = scene_a
+        .ai
+        .npcs
+        .iter()
+        .find_map(|n| {
+            let v = n.sprite;
+            (n.role == Role::Guard
+                && v != shoot_target
+                && !scene_a.sprites[v].hidden
+                && scene_a.can_order(will, Order::Strangle, v).is_ok())
+            .then_some(v)
+        })
+        .expect("strangleable guard");
+    scene_a.sprites[will].motion.as_deref_mut().unwrap().crouched = true;
+    scene_a.order_action(will, Order::Strangle, punch_target).unwrap();
+
+    // Put one guard into EVENT-STOP (SEEKING_GOT_STOP_EVENT), one ranged guard mid archer_lost_sight,
+    // and one ranged guard bent over a parapet.
+    let stop_guard = scene_a
+        .ai
+        .npcs
+        .iter()
+        .position(|n| {
+            n.role == Role::Guard
+                && !scene_a.sprites[n.sprite].hidden
+                && n.sprite != shoot_target
+                && n.sprite != punch_target
+                && n.main != 0
+                && n.main < main_state::ATTACKING
+        })
+        .expect("guard for EVENT-STOP");
+    let stop_sprite = scene_a.ai.npcs[stop_guard].sprite;
+    let mut ai_tmp = std::mem::take(&mut scene_a.ai);
+    ai_tmp.on_event_stop(&mut scene_a, stop_sprite);
+    scene_a.ai = ai_tmp;
+    assert_eq!(scene_a.ai.npcs[stop_guard].sub, sub::SEEKING_GOT_STOP_EVENT);
+
+    let archers: Vec<usize> = scene_a
+        .ai
+        .npcs
+        .iter()
+        .enumerate()
+        .filter_map(|(i, n)| {
+            (n.role == Role::Guard
+                && n.ranged
+                && !scene_a.sprites[n.sprite].hidden
+                && n.sprite != shoot_target
+                && n.sprite != punch_target
+                && i != stop_guard)
+                .then_some(i)
+        })
+        .collect();
+    assert!(archers.len() >= 2, "need 2 archers");
+    let (lost_archer, bent_archer) = (archers[0], archers[1]);
+    {
+        let rf_seen = scene_a.feet_of(robin);
+        let n = &mut scene_a.ai.npcs[lost_archer];
+        (n.main, n.sub, n.target, n.last_seen, n.lost, n.until) = (
+            main_state::ATTACKING,
+            sub::BOW_OBSERVING,
+            Some(robin),
+            rf_seen,
+            25,
+            u64::MAX,
+        );
+    }
+    let bent_sprite = scene_a.ai.npcs[bent_archer].sprite;
+    {
+        let rf_seen = scene_a.feet_of(robin);
+        let n = &mut scene_a.ai.npcs[bent_archer];
+        (n.main, n.sub, n.target, n.last_seen, n.lost, n.until) = (
+            main_state::ATTACKING,
+            sub::BOW_OBSERVING,
+            Some(robin),
+            rf_seen,
+            10,
+            u64::MAX,
+        );
+        if let Some(m) = scene_a.sprites[bent_sprite].motion.as_deref_mut() {
+            m.path.clear();
+            m.next = 0;
+        }
+    }
+    scene_a.actions.npcs.get_mut(&bent_sprite).unwrap().bent = true;
+
+    // Step 5 ticks so both heroes are mid-walk and timers are ticking.
+    for t in 26..=30 {
+        scene_a.step(t);
+    }
+    assert!(scene_a.crouched(will), "Will stays crouched while sneaking up");
+    assert!(scene_a.actions.heroes[&robin].busy(), "Robin is mid shoot-walk");
+
+    // Save v36 with a live V+right-click QuickActions queue and restore into scene_b.
+    let mut qa = QuickActions::default();
+    let rf = scene_a.feet_of(robin);
+    qa.append(QuickCommand::Move { hero: robin, target: (rf.0 + 40.0, rf.1), run: true });
+    qa.append(QuickCommand::Move { hero: robin, target: (rf.0 + 80.0, rf.1), run: false });
+    let hdr = SaveHeader {
+        version: SAVE_VERSION,
+        mission_name: mission.to_string(),
+        mission_title: mission.to_string(),
+        timestamp_secs: 0,
+        sim_tick: 30,
+        in_campaign: true,
+        difficulty: Difficulty::Medium,
+    };
+    let st = SessionState {
+        time_bits: (30.0 * crate::scene::TICK_SECONDS).to_bits(),
+        sim_tick: 30,
+        cam_x: 0.0,
+        cam_y: 0.0,
+        cam_zoom: 1.0,
+        selected_heroes: vec![robin, will],
+        armed: None,
+        script_focus: None,
+        show_minimap: true,
+        show_objectives: false,
+        show_enemy_fov: false,
+        minimap_reveal: Default::default(),
+        music_track: None,
+        music_pos_secs: 0.0,
+        quick_actions: qa.clone(),
+    };
+    let bytes_v36 = encode_mission_save(&hdr, &st, &scene_a, None).unwrap();
+    let dec = decode_mission_save(&bytes_v36).unwrap();
+    let mut scene_b = Scene::load(&gd, mission).unwrap();
+    let st_b = dec.restore(&mut scene_b, None).unwrap();
+    assert_eq!(st_b.quick_actions, qa, "V-queue playback must round-trip exactly");
+    assert!(scene_b.npc_bent(bent_sprite), "parapet bent flag must survive save/load");
+    assert_eq!(scene_b.ai.npcs[stop_guard].sub, sub::SEEKING_GOT_STOP_EVENT);
+    assert_eq!(scene_b.ai.npcs[lost_archer].lost, scene_a.ai.npcs[lost_archer].lost);
+
+    // v35 -> v36 compatibility load: loads cleanly with defaults (aimed_tick = 0, bent = false).
+    let bytes_v35 = mission::encode_old_save(35, &hdr, &st, &scene_a, None).unwrap();
+    let dec_v35 = decode_mission_save(&bytes_v35).unwrap();
+    assert_eq!(dec_v35.header.version, 35);
+    let mut scene_v35 = Scene::load(&gd, mission).unwrap();
+    dec_v35.restore(&mut scene_v35, None).unwrap();
+    assert!(!scene_v35.npc_bent(bent_sprite), "v35 save defaults bent to false");
+    for t in 31..=50 {
+        scene_v35.step(t);
+    }
+
+    // Continue A and B identically for 100 ticks: states must stay bit-for-bit identical.
+    for t in 31..=130 {
+        scene_a.step(t);
+        scene_b.step(t);
+    }
+    assert_eq!(
+        canonical_bytes(&scene_a, None, 130),
+        canonical_bytes(&scene_b, None, 130),
+        "v36 save/load diverged across shoot_walk, crouched approach, EVENT-STOP, archer_lost_sight, and bent archer"
+    );
+
+    // 2. Blipped shadow guard restored with ScriptRuntime before tick 1: stays blipped & deterministic.
+    let mut sc_a = Scene::load(&gd, "H01_Lin_VL").unwrap();
+    let mut rt_a = ScriptRuntime::load(&gd, &sc_a).unwrap().unwrap();
+    rt_a.start(&sc_a);
+    for t in 1..=15 {
+        crate::script::runtime::step_scene(&mut sc_a, Some(&mut rt_a), t);
+        rt_a.tick(&mut sc_a);
+    }
+    let blipped_guard = sc_a
+        .ai
+        .npcs
+        .iter()
+        .find_map(|n| (n.role == Role::Guard && sc_a.is_blipped(n.sprite)).then_some(n.sprite))
+        .expect("blipped guard in H01");
+    let snap = canonical_bytes(&sc_a, Some(&rt_a), 15);
+    let dec_s = decode_mission_save(&snap).unwrap();
+    let mut sc_b = Scene::load(&gd, "H01_Lin_VL").unwrap();
+    let mut rt_b = ScriptRuntime::load(&gd, &sc_b).unwrap().unwrap();
+    rt_b.start(&sc_b);
+    dec_s.restore(&mut sc_b, Some(&mut rt_b)).unwrap();
+    assert!(sc_b.is_blipped(blipped_guard), "blipped state must be restored before first step");
+    for t in 16..=45 {
+        crate::script::runtime::step_scene(&mut sc_a, Some(&mut rt_a), t);
+        rt_a.tick(&mut sc_a);
+        crate::script::runtime::step_scene(&mut sc_b, Some(&mut rt_b), t);
+        rt_b.tick(&mut sc_b);
+    }
+    assert_eq!(
+        canonical_bytes(&sc_a, Some(&rt_a), 45),
+        canonical_bytes(&sc_b, Some(&rt_b), 45),
+        "scripted save/load with blipped shadow guards diverged"
+    );
+}
